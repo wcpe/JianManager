@@ -1076,28 +1076,81 @@
 - **关联 FR**: FR-466
 
 ### POST /api/v1/instances/:id/business
-- **描述**: JBIS 业务对接——向某实例下发一条业务命令（`domain.action` + 结构化 `payload`）并取回结果（FR-116/FR-121，见 ADR-026/027/029）。CP **插件无关**：经既有探针桥（ADR-016）把信封下发到目标实例 ServerProbe 业务对接层（BusinessHost→per-plugin Provider 执行），结果 JSON 原样透传，CP 不解析。`domain` 区分业务域（`economy`/`inventory`…），与监控/治理（`core.*`）同桥分流
-- **权限**: 读动作（`write=false`/缺省）`instance.operate`；**写动作（`write=true`，对应 manifest `readOnly=false`，如改余额/改背包）`instance.business.write`**（FR-121）。两者均须实例可访问
-- **请求**: `{ "domain":"economy", "action":"balance", "payload":"{\"player\":\"alice\",\"currency\":\"coin\"}", "write":false }`
-  - `payload`：结构化参数 JSON 字符串，CP 不解析原样下发；`domain`/`action` 必填
-  - `write`（可选，默认 `false`）：是否为高危写动作；前端据 manifest `readOnly` 取反设置
-  - `operationId`（可选，写动作必带）：**幂等标识**，对同一逻辑操作的重试必须稳定。CP 用作 payload `taskId`（探针→插件 mce `BusinessOrder` 幂等键，跨节点重试天然防重）；缺省时 CP 兜底生成（但失去重试去重）
-  - `reason`（可选）：操作原因，透传进插件流水 `reason` + JM 审计
-  - 写动作时 CP 向 payload 注入 `taskId`/`operator`/`operatorId`/`nodeId`/`reason`（仅当业务方未显式同名入参时），使插件审计流水记录操作者（哪个管理员/哪个节点/为什么）
-- **响应**: `200`，`{ "instanceId":3, "domain":"economy", "action":"balance", "available":true, "output": {...业务结果JSON...}, "error":"" }`
-  - `available=false`：探针未连入/域不可用/Provider 执行失败 → `output` 为 `null` + `error` 说明（HTTP 200，降级不 5xx）
-- **背包域当前写能力**: `domain=inventory, action=writeBasicAttrs` 写玩家基础属性；payload 形如 `{player, base:{dataVersion,basicAttrs}, edited:{dataVersion,basicAttrs}}`。物品发放/回收因 AllinInventorySync 2.0.0 未导出可外部消费的结构化物品写门面，当前不在 manifest 中
-- **审计**: 写动作记 `business.write`（detail 含 domain/action/operationId/reason/available）；`inventory.writeBasicAttrs` 额外记录 `player` 与变更字段列表 `fields`；审计中间件兜底记 `business.dispatch`（覆盖读+写）
-- **错误**: `400 INVALID_REQUEST`（缺 domain/action 或 payload 非法 JSON）、`403 FORBIDDEN`（读缺 `instance.operate` / 写缺 `instance.business.write`）、`404 NOT_FOUND`（实例不可见/不存在）
-- **关联 FR**: FR-116, FR-121 ｜ **关联 ADR**: ADR-026, ADR-027, ADR-029
+- **描述**: 经既有探针桥（ADR-016）向实例下发 `domain.action` 并原样回传插件结果。CP 不解释插件业务字段；`domain` 和 `action` 去除首尾空白后按大小写精确匹配。
+- **权限**: 先核对实例范围，再按服务端动作策略选择权限：`READ` 要求 `instance:operate`，`WRITE` 要求 `instance:business:write`（不要求同时持有）。未登记动作、保留域及通用入口无法确认的 `DESTRUCTIVE` 动作均不下发。第三方动作须按目标实例在 CP 启动策略中显式登记；manifest 不授予权限。
+- **请求**: `{ "domain":"serverops", "action":"status", "payload":"{}" }`
+  - `payload`：不透明的 JSON 字符串；`domain`/`action` 必填。旧 `write` 字段仍可传入，但已弃用，不影响授权、上下文注入或审计。
+  - `operationId`：写动作的幂等标识，同一逻辑操作重试应复用。CP 将其作为 `taskId`，与每次传输的请求标识独立；缺省由 CP 生成。
+  - `reason`：写操作原因（可选）。写信封的 `taskId`、`operator`、`operatorId`、`nodeId`、`reason` 均以可信调用上下文为准；正文同名字段与可信值冲突时拒绝，不下发。
+- **响应**: `200`，`{ "instanceId":3, "domain":"serverops", "action":"status", "available":true, "output": {...业务结果JSON...}, "error":"" }`
+  - 已授权但实例离线 / 探针未连入 / 域或 Provider 不可用时保留 `200 + available=false` 可用性回执；不得把 HTTP 200 当作业务成功。
+- **背包 Provider 契约**: `inventory.writeBasicAttrs` 的参数形如 `{player, base:{dataVersion,basicAttrs}, edited:{dataVersion,basicAttrs}}`；能力发现不代表已授权，通用下发须先登记策略。物品发放/回收不在所述 Provider 契约中。
+- **审计**: 记录实际通道、域、动作、目标及结果，区分拒绝、不可用和结果未知；不记录业务正文、回执正文、凭据或未脱敏错误。
+- **错误**: `400 INVALID_REQUEST`（缺 domain/action、请求或写信封非法）；`403 FORBIDDEN`（缺策略要求的权限）；`403 BUSINESS_ACTION_FORBIDDEN`（通用入口不允许该动作）；`404 NOT_FOUND`（实例不可见/不存在）。
+- **关联 FR**: FR-116, FR-121 ｜ **关联 ADR**: ADR-026, ADR-027, [ADR-046](adr/046-business-action-authorization.md)
 
 ### GET /api/v1/instances/:id/business/manifest
-- **描述**: 取某实例的业务能力清单（JBIS 元查询，FR-116）。CP 复用业务下发通道下发保留元命令（`domain=jbis` + `action=manifest`），探针侧 `BusinessHost` 返回各业务 Provider 汇总的能力清单 JSON（`{"domains":{...}}`），供前端**动态发现各域能力、动态渲染**（不硬编码具体插件）。元命令不派发到任何业务 Provider
+- **描述**: 取某实例的业务能力清单（JBIS 元查询，FR-116）。此专用入口只发送固定的 `jbis.manifest`，探针返回各 Provider 的声明；用于能力发现、动态渲染和制品核验，不授予运行时权限，也不派发到业务 Provider。保留域不能从通用下发入口调用。
 - **权限**: `instance.read`（只读发现；且实例须可访问）
 - **响应**: `200`，`{ "instanceId":3, "domain":"jbis", "action":"manifest", "available":true, "output": { "domains": { "economy": { "actions":[{"action":"balance","args":["player","currency"],"readOnly":true}] } } }, "error":"" }`
   - `available=false`：探针未连入/无业务 Provider → `output` 为 `null` + `error`（HTTP 200，降级不 5xx）
 - **错误**: `403 FORBIDDEN`（无 `instance.read`）、`404 NOT_FOUND`（实例不可见/不存在）
 - **关联 FR**: FR-116 ｜ **关联 ADR**: ADR-026, ADR-027
+
+### GET /api/v1/instances/:id/bridge/status
+- **描述**: 探针桥**线路**健康度（FR-580）。数字描述的是「CP ↔ Worker ↔ 探针」这条通道本身，不含任何业务语义：连没连、重连几次、队列多深、丢了几帧、几个重载在途
+- **权限**: `instance.read`
+- **响应** (200): `{ "instanceId":3, "connected":true, "connectedSince":"...", "reconnectCount":0, "lastDisconnectReason":"", "queueDepth":0, "droppedFrames":0, "pendingReloads":0, "probeVersion":"...", "fetchedAt":"...", "error":"" }`
+- **重要语义**: `error` 是**降级原因**而非请求失败——探针未连/查询失败时仍回 200，把原因放这里。理由是排障接口不该在你想查的东西恰好不在时返回错误，否则前端只能渲染成红框。前端因此在降级时继续展示最后已知数值
+- **`droppedFrames` 非零是明确异常**：契约要求可靠事件不得丢弃。丢弃在下游表现为「对账对不上」这种极难定位的问题，必须在发生那一刻可见
+- **错误**: `403` 无权限、`404` 实例不可见（探针不可达不走这里，走 `error` 字段）
+- **关联 FR**: FR-580 ｜ **关联 ADR**: ADR-016, ADR-027
+
+### PUT /api/v1/instances/:id/bridge/subscription
+- **描述**: 设置事件主题订阅（整批覆盖，幂等）（FR-580）
+- **权限**: `instance.read`
+- **请求**: `{ "topics":["..."], "domains":["serverops"] }`
+- **语义（最容易搞反的部分）**:
+  - **未设置过**：探针全量上报
+  - **设置后**：只上报匹配 `topics`/`domains` 的事件，**外加所有非业务事件**（`connected` / `heartbeat` / `bridge_status` 不受过滤影响）
+  - **空数组 = 订阅全部**，不是「什么都不订阅」
+  - 重复 PUT 是覆盖而非追加
+- **响应** (200): `{ "applied":true, "topics":[...], "domains":[...] }`
+- **关联 FR**: FR-580
+
+### POST /api/v1/business/batch/preview
+- **描述**: 解析范围内的批量目标，逐个按服务端策略核对动作，取最高可信动作风险再结合影响面评估；必要时签发 `confirmToken`。不下发业务动作，可重复调用。
+- **权限**: `instance:operate`；目标按调用者的实例范围收敛。
+- **请求**: `{ "target":{"groupIds":[1],"includeDescendants":true}, "domain":"serverops", "action":"status" }`。三个字段必填；目标选择条件为 **AND** 语义。旧 `actionRisk` 可传但会忽略，不授权、也不能降低风险；新客户端不应发送它。
+- **响应** (200): `{ "resolved":{"instanceCount":87,"online":80,"offline":7,"instanceIds":[...],"truncated":false}, "groups":[...], "risk":{"level":"high","reasons":["影响 87 个实例"],"requiresConfirmation":true,"requiresReason":false}, "confirmToken":"...", "expiresAt":"..." }`。客户端按服务端的 `risk`、`requiresConfirmation` 和 `requiresReason` 展示与确认，不自行评估风险。
+- **票据**: 仅在需要确认时签发，绑定签发者、解析后的目标集合、规范化动作和确认风险；票据不授予权限。
+- **错误**: `400 INVALID_REQUEST`（包括旧版只传目标的请求；升级客户端后重新预览）、`400 TARGET_EMPTY`（无目标）、`403 FORBIDDEN`（权限不足）、`403 BUSINESS_ACTION_FORBIDDEN`（任一目标的动作未获策略授权）。
+- **关联 FR**: FR-523, FR-535
+
+### POST /api/v1/business/batch
+- **描述**: 对多台实例执行同一已登记的业务动作。执行前重验调用者权限、目标集合、动作策略及确认风险；JSON/SSE 用同一套前置校验，失败时返回 JSON，不写 SSE 帧、不下发。
+- **权限**: `instance:business:write` 且目标在实例范围内，持确认票据也不例外。
+- **请求**: 必填 `domain`、`action`、`requestId`（同一操作重试复用）；`payload` 可省略，若填写则用 JSON 对象而非字符串。无需票据时须传 `target`；`high` / `critical` 须携带预览 `confirmToken`，且显式传入的 `target` 必须与票据选择一致。`DESTRUCTIVE` 须填写 `reason`。旧 `actionRisk` 被忽略。
+- **错误**: `400 INVALID_REQUEST` / `TARGET_EMPTY` / `REASON_REQUIRED`；`403 FORBIDDEN` / `BUSINESS_ACTION_FORBIDDEN` / `TOKEN_MISMATCH`（签发者不符）；`409 CONFIRMATION_REQUIRED` / `TOKEN_EXPIRED`（过期、旧版票据或动作/风险不符）/ `TARGET_CHANGED`（目标变化）/ `IDEMPOTENCY_KEY_REUSED`。票据失效、缺失或确认依据变化时重新预览。
+- **响应**:
+  - 默认：`200` + `{ "succeeded":N, "failed":N, "offline":N, "total":N, "results":[{instanceId,status,output,error,durationMs}] }`
+  - 传 `Accept: text/event-stream`：SSE 推送 `event: progress`（`{done,total,succeeded,failed,offline}`）与 `event: done`（完整结果，结构与同步模式一致）
+- **断开 ≠ 取消**：客户端断开只停止接收进度，已下发的实例继续完成。没收到终态时不自动重发；手动重试必须复用原 `requestId`、票据及完整参数。若原票据已失效、确认依据变化或控制面重启可能导致幂等记录丢失，先核验原请求结果，不换票据或请求标识自动重派。
+- **前端选路**: >20 台走流式（目标一多，用户在几十秒里看不到反馈就分不清「在跑」和「卡住」），≤20 台走同步（不用建流更快）。两条路径返回同一个终态结构
+- **前端实现注意**: 流式必须用 `fetch` 绕过 axios——`EventSource` 无法携带 `Authorization` 头，只能把 JWT 塞进 URL，那会把凭据留在浏览器历史与服务端访问日志里
+- **关联 FR**: FR-523, FR-535, FR-537, FR-580
+
+### POST /api/v1/business/reconcile
+- **描述**: 按调用者指定的 `domain` / `action` 拉取插件快照，CP 不解读或比对业务内容。所有范围内的目标（含离线实例）均须由服务端策略明确分类为 `READ`，否则整单在派发前拒绝。
+- **权限**: `instance:operate`；目标按调用者的实例范围收敛。
+- **请求**: `target`、`domain`、`action`、`requestId` 必填，`payload` 可选（不透明 JSON）。请求体只接受一个完整 JSON 值，可带尾部空白；额外内容返回 `400 INVALID_REQUEST`。
+- **响应**: 默认返回 `200` 和逐实例结果；`Accept: text/event-stream` 时推送 `result` 与 `done`。已授权的停止态实例继续在逐实例结果标记 `INSTANCE_OFFLINE`，不发快照请求。
+- **幂等**: 同号且同参数的并发请求等待或读取首次结果，不重复下发；重放仍重验当前范围与策略。同 `requestId` 的实际授权目标集合变化返回 `409 IDEMPOTENCY_KEY_REUSED`（若范围内已无目标则为 `400 TARGET_EMPTY`）。
+- **错误**: 策略未登记返回 `403 BUSINESS_ACTION_FORBIDDEN`，已登记但非 `READ` 返回 `422 ACTION_UNSUPPORTED`。幂等容量全部占用于在途请求时，对新请求号返回可重试的 `503 BUSINESS_RECONCILE_BUSY`，不认领请求号也不下发。两种响应模式均在任何结果帧前返回前置 JSON 错误。
+- **关联 FR**: FR-525
+
+### POST /api/v1/instances/:id/business（Agent 侧见 Agent 接入章节）
+- 机器身份（Agent Token）访问同一业务能力走 `/api/v1/agent/instances/:id/business`，权限模型不同（按动作粒度收窄，仅 V2），详见「Agent 接入」章节。
 
 ### GET /api/v1/business/economy/mirror
 - **描述**: 经济余额镜像（FR-122，CP 自有汇聚镜像、非业务真源）：逐 `node→zone` 行返回最新余额（跨区同名玩家分行不混）。Query `?player=&currency=&node=&zone=&limit=`（任意组合过滤）
@@ -1659,7 +1712,6 @@
 - **响应**: `{ "baselineId": 3, "targeted": 5, "succeeded": 5, "failed": 0, "results": [{ "instanceId": 1, "success": true, "versionId": 42 }], "residualDrift": [] }`
 
 ---
-
 
 ## 插件 / 模组
 
@@ -2822,10 +2874,16 @@
   - `from`/`to`: RFC3339 格式时间，按 created_at 筛选范围
   - `page`/`pageSize`: 传入任一分页参数时返回分页 envelope；`pageSize` 上限 200
   - `limit`: 仅旧数组模式兼容使用；新前端应使用 `page/pageSize`
+  - `domain`/`verb`/`channel`（FR-580）: 业务通道维度。三个字段都是**独立可索引列**（不是 detail JSON 里的键），专为「按业务域回溯」而做；留空表示该维度不过滤（行为与既有完全一致）
+    - `domain`: 业务域，如 `serverops`
+    - `verb`: 业务动作名，如 `player.action`
+    - `channel`: 下发入口，`human`（浏览器 JWT）/ `agent`（Agent Token）。**不靠 `userId` 推断**：Agent Token 调用时 userId 是签发者的，混在一起就再也分不开「这条是谁下的」
+    - 非业务审计行（登录/改配置/启停实例）三列均为 NULL，选中任一业务维度后它们自然不参与匹配
 - **响应**:
   - 分页模式：`{ "items": [AuditLogInfo], "total": 123, "page": 1, "pageSize": 50 }`
   - 旧数组模式：`AuditLogInfo[]`
   - `AuditLogInfo` 含 `failed`（bool，FR-321：失败操作也留痕；历史行零值=未失败）与 `error`（失败时响应 error body 截断，≤512 字符）
+  - 含业务通道事实 `domain` / `verb` / `channel`（FR-580，仅业务下发相关行有值，其余缺省）。这三个字段回答「谁从哪条路往哪个域下了什么动作」；**不含 payload/output**——平台只记通道事实（ADR-106）
 
 ### GET /api/v1/audit/export
 - **描述**: 按过滤条件导出审计日志 NDJSON（平台管理员）
@@ -4559,6 +4617,35 @@ Agent 使用独立 Bearer Token（明文前缀 `jmat_`），与人类 JWT 分离
 - **V2**: 能力 `node.operate` + 节点 scope
 - **错误**: 403
 
+### POST /api/v1/agent/instances/:id/business
+- **描述**: Agent 侧业务下发（JBIS 透传）。让持 Agent Token 的程序（CLI / MCP 客户端 / AI 助手 / CI 脚本）在 token 的 scope 与能力内访问实例业务能力，而不必持管理员账密
+- **权限**: 仅 V2 Agent Token（`AgentAuth`）。保留实例/节点 scope、基础 `instance.read` 和既有动作能力档；目标实例的服务端动作策略也必须明确许可。策略登记不改变令牌能力或 scope。
+- **请求**: `{ "domain":"serverops", "action":"players", "payload":"{}" }`。`payload` 是不透明的 JSON 字符串；可选 `operationId`、`reason` 的写上下文语义与人类单发一致。旧 `write` 字段可传但忽略。
+- **响应** (200): `{ "instanceId":3, "domain":"serverops", "action":"players", "available":true, "output":{...}, "error":"" }`。实例未运行 / 节点未连 / 域不可用 / Provider 失败一律 **200 + available=false + error**（降级不 5xx）
+- **能力档映射**（`serverops` 域，唯一由 JM 维护动作表的域）:
+  | 能力 | 典型动作 |
+  |---|---|
+  | `instance.read` | `status` `players` `whitelist` `settings.runtime` `config.list` `config.catalog` `config.read` `gamerule.list` `plugin.list` `world.list` `tick.samples` `chunk.heat` |
+  | `instance.configure` | `setting.set` `config.set` `config.unset` `gamerule.set` `whitelist.update` `world.update` `world.save` `world.spawn` `world.border` `world.viewdistance` `server.save` |
+  | `instance.command` | `command.execute` `server.broadcast` `server.title` `server.actionbar` |
+  | `instance.write` | `world.create` `plugin.toggle` `chunk.forceload` |
+  | `instance.destructive` | `world.unload` `player.action` `player.admin` `player.clear` |
+
+  **未登记的动作一律拒绝**，持最高能力也不能放行。已登记的第三方动作仍须满足原有 `instance.destructive` 能力门槛，策略不从 manifest 自动推导 Agent 能力。
+- **写通道**: 由服务端风险分类决定；`WRITE` 使用可信写信封，通用单发不执行未确认的 `DESTRUCTIVE`。客户端 `write` 不影响通道或审计。
+- **V1**: 恒 403。V1 的两个白名单项表达不了业务动作粒度，否则「换个 Token 版本」就是绕过能力模型的路径。两个 action 也不进 `AgentOpsContract`
+- **审计**: 成功/失败都记 `agent.instance_business_call`，`channel=agent`，并写结构化列 `domain`/`verb`（可按业务域筛选，不必 LIKE JSON）；**不记 payload/output**（ADR-106）
+- **流水**: `agent_call_logs` 记**实际生效**的能力档
+- **错误**: `401 UNAUTHORIZED`（缺/无效 Agent Token）；`403 FORBIDDEN`（V1、范围或能力不足，能力拒绝可带 `requiredCapability`）；`403 BUSINESS_ACTION_FORBIDDEN`（通用入口不允许该动作）；`400 INVALID_REQUEST`（参数或写信封非法）。
+- **关联 FR**: FR-581 ｜ **关联 ADR**: 026 / 027 / 106 / [046](adr/046-business-action-authorization.md)
+
+### GET /api/v1/agent/instances/:id/business/manifest
+- **描述**: Agent 侧业务能力清单。只读发现，不派发到业务 Provider；清单中出现的动作不因此获得策略或 Agent 能力授权。
+- **权限**: `instance.read`（且实例在 scope 内）；与人类侧 manifest 同权限面
+- **响应** (200): 同人类侧 manifest 形状（`available` + `output.domains`）；不可用时 200 + `available=false`
+- **错误**: 401 / 403
+- **关联 FR**: FR-581
+
 ### 策略错误码（Agent）
 | HTTP | error | 含义 |
 |---|---|---|
@@ -4631,6 +4718,7 @@ Control Plane 内嵌 MCP 网关（最小 JSON-RPC over HTTP，无第三方 MCP S
 - **FR-467 工具约定**：`instance_quota_status` 为观测聚合读（`observability.read`），不改实例。`V1Allowed=false`、`HTTPInContract=false`（HTTP 侧另有 `/instances/:id/quota`）。**能力面口径（M-2）**：本工具与 `instance_crash_trend` 走 `observability.read`，是其 HTTP 端点权限（`instance.read`）的**有意放宽**，与既有 `instance_list_crash_snapshots` 沿袭同一面——目的是让「纯观测 Token」无需持有实例读写能力即可读取配额与崩溃趋势；HTTP 侧仍按 `instance.read` 收敛，两侧差异以本节为准（不再视为漂移）。
 - **FR-468 工具约定**：读 `instance.read`、升级/回滚 `instance.write`（改可执行内容但可一级回滚，比 destructive 轻）。升级/回滚都要求实例**已停止**（运行中返回中文错误），且都记 `binary_upgrade` 任务。三者均 `V1Allowed=false`、`HTTPInContract=false`（HTTP 侧另有 `/binary-version` 三端点）。
 - **FR-470 工具约定**：`instance_crash_trend` 返回按 (天 × 根因) 聚合的趋势 + 同类聚合，来源是**独立汇总表**（`InstanceCrashStat`，不随 K=5 快照裁剪而丢失历史）；可选 `days` 默认 30、上限 365。`V1Allowed=false`、`HTTPInContract=false`（HTTP 侧另有 `/crash-trend`）。
+- **探针只读诊断**（`observability.read` 且实例在 scope 内）：`probe_tools` 保持 `{tools:[...]}` 形状，只返回探针声明与 CP 精确只读名单的交集。`probe_diagnose` 独立核验工具名在 CP 精确只读名单内；当前实例实际可用项以 `probe_tools` 的交集为准。未知或改变状态的工具不经观察权限下发。失败流水只记固定结果码，不存参数、回执或未脱敏错误。
 - **tools/list**：按当前 Token 的能力与潜在可用 scope **动态裁剪**（V1 兼容解释器；V2 capability）。空能力 V2 仅见 `agent_whoami`。
 - **tools/call**：无论是否出现在 list，均做最终授权；可信目标由 CP 解析；生命周期写操作使用 expected-node 派发。策略拒绝 → HTTP **200** + MCP `result.isError=true` + 中文 message（**不得 5xx**）。
 - **错误语义**：`404 SESSION_GONE` 与超限 **429** 已随无状态化移除（无会话可失效、无并发配额可超）；无凭据 / Token 无效、吊销或过期仍 **401**，策略拒绝语义不变（见上条 `tools/call`）。

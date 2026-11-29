@@ -237,7 +237,7 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-118 | 经济 Provider（只读，JBIS M1） | — | ✅ 已交付@v0.10.0·验收经 FR-122 覆盖 |
 | FR-119 | 业务掌控台 UI v1（manifest 驱动，JBIS M1） | — | ✅ 已交付@v0.10.0·验收经 FR-123 覆盖 |
 | FR-120 | 经济 Provider（写，JBIS M2） | — | ✅ 已交付@v0.10.0·验收经 FR-123 覆盖 |
-| FR-121 | 业务写横切硬化（幂等 + 二次确认 + 审计，JBIS M2） | — | ✅ 已交付@v0.10.0·验收经 FR-123 覆盖 |
+| FR-121 | 业务写横切硬化（幂等 + 二次确认 + 审计，JBIS M2） | — | ✅ 已交付@v0.10.0·原验收经 FR-123 覆盖；补充鉴权验收：读写凭服务端动作策略选权限；旧 `write` 不影响通道或审计，未登记和通用入口未确认的破坏性动作不下发，冲突的写信封不派发 |
 | FR-122 | 经济汇聚与多区聚合（JBIS M2） | — | ✅ 已交付@v0.10.0·四档验收 |
 | FR-123 | 经济定制页（JBIS M2） | — | ✅ 已交付@v0.10.0·四档验收 |
 | FR-124 | AIS 背包读写门面（含离线读取与基础属性写，物品写不在范围） [规格][s006] | P2 | ✅ 已交付@v0.14.0·真机读取/基础属性写已验；物品写按ADR-0017降级 |
@@ -628,9 +628,9 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-520 | AI Dashboard 默认首页与经典首页切换 [规格][s184] | P1 | ✅ 已交付@v0.24.0 |
 | FR-521 | 退役 JM 业务能力 [规格][s185] | P0 | ✅ 已交付@v0.24.0 |
 | FR-522 | 业务事件纯透传 + SSE 事件流 [规格][s186] | P0 | ✅ 已交付@v0.24.0 |
-| FR-523 | 业务批量命令接口 [规格][s187] | P0 | ✅ 已交付@v0.24.0 |
+| FR-523 | 业务批量命令接口 [规格][s187] | P0 | ✅ 已交付@v0.24.0·补充鉴权验收：JSON/SSE 派发前逐目标校验服务端动作策略；未登记拒绝，执行权限与实例范围不变 |
 | FR-524 | 写穿与离线禁改 [规格][s188] | P0 | ✅ 已交付@v0.24.0·写穿链路、审计只记通道事实、幂等键注入均在。**2026-11-10 补齐离线禁改**：原 `DispatchWrite → resolveTarget` 只校验实例存在性与节点存在性，不看实例状态，离线时返回 `200 + available=false + error="节点未连接"`，规格 §6 第 1 条「实例离线→409 INSTANCE_OFFLINE」未实现。**事实安全**：探针（ServerProbe）跑在游戏服进程内，实例停止则进程消失、探针随之不可达，业务数据无法写入；JM 也不持有业务数据（全仓无业务数据表，仅游标表），所以「库内零变更」结果成立。**坏的是可归因性**：运维看到「节点未连接」会去查网络/Worker，实际原因是该实例未启动；巡检脚本无法据此区分，会把已停服的预期状态报成故障。修法是在 `resolveTarget` 源头统一校验 `inst.Status != Running`，与对账路径同语义同错误码；已加 `TestBusinessWrite_OfflineInstanceMustBeRejected`（断言**必须含** INSTANCE_OFFLINE），并做过反向验证（把检查改成 `if false && …` 则立刻转红）。对照证据：对账路径（`business_reconcile.go`）一直有这道检查，两条路径现已一致 |
-| FR-525 | 对账协调接口 [规格][s188] | P1 | ✅ 已交付@v0.24.0 |
+| FR-525 | 对账协调接口 [规格][s188] | P1 | ✅ 已交付@v0.24.0·补充鉴权验收：全部范围内目标均须有明确 READ 策略，否则 JSON/SSE 均不派发；已授权离线目标仍返回逐目标离线标记 |
 | FR-526 | 桥能力接入 [规格][s188] | P1 | ✅ 已交付@v0.24.0 |
 | FR-527 | 对外只读统计契约 [规格][s189] | P1 | ✅ 已交付@v0.24.0 |
 | FR-528 | 对外 API 规范与错误码统一 | P1 | ✅ 已交付@v0.24.0 |
@@ -640,7 +640,7 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-532 | 配置生效编排 [规格][s191] | P0 | ✅ 已交付@v0.24.0 |
 | FR-533 | Beacon 配置纳管 [规格][s192] | P1 | ✅ 已交付@v0.24.0 |
 | FR-534 | 业务插件面板 [规格][s193] | P1 | ✅ 已交付@v0.24.0 |
-| FR-535 | 批量目标解析与跨区二次确认 [规格][s187] | P0 | ✅ 已交付@v0.24.0 |
+| FR-535 | 批量目标解析与跨区二次确认 [规格][s187] | P0 | ✅ 已交付@v0.24.0·补充鉴权验收：预览必带目标及动作；票据绑定签发者、目标集合、动作和确认风险；旧票据或确认依据变化必须重预览，客户端 `actionRisk` 不影响确认 |
 | FR-536 | SSE 连接治理与慢消费者保护 [规格][s194] | P0 | ✅ 已交付@v0.24.0 |
 | FR-537 | 批量命令流式进度 [规格][s194] | P1 | ✅ 已交付@v0.24.0 |
 | FR-538 | 供应商协议三选与模型自动发现 [规格][s195] | P0 | ✅ 已交付@v0.24.0·契约补测 |
@@ -681,6 +681,8 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-572 | 运行时路径探测与本机登记：按用户给定路径探测运行时类型与版本（jdk/nodejs），支持把本机自定义路径下已有的运行时登记入库 | P1 | ✅ 已交付@v0.25.0 |
 | FR-573 | 探针托管配置运营面：三层配置、灰度下发编排、对账矩阵与可视化/YAML 编辑 [规格][s199] | P1 | ✅ 已交付@v0.25.0 |
 | FR-574 | 探针托管协议地基与控制面接入（补录上游存量）[规格][s200] | P1 | ✅ 已交付@v0.24.0 |
+| FR-580 | 业务链可视化：桥线路面板、审计通道维度（domain/verb/channel）与批量进度 [规格][s201] | P1 | 🔨 开发中（代码与回归已落地，未发版）·① `audit_logs` 增三个可空索引列（Domain/Verb/Channel）＋ `RecordChannelSafe` ＋ 查询 `?domain=&verb=&channel=`，改变「按业务域回溯只能 LIKE 全表扫」；② 桥线路可视面：消费此前零消费者的 `GET /instances/:id/bridge/status` 与 `PUT /instances/:id/bridge/subscription`，降级不当错误页、`droppedFrames>0` 标红、空数组=订阅全部；③ `POST /business/batch` 流式进度（`fetch` 手写 SSE，不用 EventSource 以免 JWT 进 URL），>20 台走流式，断开≠取消。**未做**：业务链总览卡、manifest 原文抽屉、实例详情 `?tab=bridge` 深链。迁移与渲染用例已备（`audit_channel_migration_test.go`、`BridgeStatusPanel.dom.test.tsx`、`BridgeSubscriptionEditor.dom.test.tsx`、`BusinessBatchPanel.progress.dom.test.tsx`、`businessBatch.test.ts`） |
+| FR-581 | Agent 侧业务桥：V2 Token 按动作粒度访问业务能力 [规格][s201] | P1 | 🔨 开发中（代码与回归已落地，未发版）·新增 `GET /api/v1/agent/instances/:id/business/manifest` 与 `POST /api/v1/agent/instances/:id/business`，让持 Token 的 CLI/MCP/AI 助手/CI 在 scope 与能力内访问业务能力，而不必持管理员账密。核心是 `BusinessCapabilityFor(domain, action)` 把 `serverops` 的 40+ 动作分到 read/configure/command/write/destructive 五档——否则「查一眼 TPS」与「踢掉一个玩家」在授权上无从区分，只能一律要 write；**补充鉴权验收**：实例/节点 scope、V2 和既有能力档不变；未登记动作即使持有最高能力也返回 `403 BUSINESS_ACTION_FORBIDDEN`。第三方策略不授予 Agent 能力，通用单发不代理破坏性动作确认。客户端 `write` 不选择读写通道，写信封以可信上下文为准。能力不足仍返回原有 403。回归：动作表/失败关闭/细粒度区分/V1 隔离/写标志不可绕过/人类 JWT 401/审计三列非空/能力目录一致性共 8 组；动作表完整性做过变异验证（删掉 `config.catalog`、`whitelist` 登记即转红——这两条曾漏登记，使只读面板被要求最高档能力） |
 ### 范围外（后续版本，暂不纳入 V1）
 
 | 编号 | 需求 | 预计版本 |
@@ -1088,3 +1090,4 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 [s198]: specs/logs-live-streaming/spec.md
 [s199]: specs/probe-managed-config/spec.md
 [s200]: specs/probe-managed-mode/spec.md
+[s201]: specs/jbis-business-chain/spec.md
