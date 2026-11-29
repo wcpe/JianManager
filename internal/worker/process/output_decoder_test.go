@@ -1,0 +1,202 @@
+package process
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+
+	"golang.org/x/text/encoding/simplifiedchinese"
+	"golang.org/x/text/transform"
+)
+
+// mustGBKEncode 把文本编码为 GBK 字节。
+func mustGBKEncode(t *testing.T, s string) []byte {
+	t.Helper()
+	b, _, err := transform.Bytes(simplifiedchinese.GBK.NewEncoder(), []byte(s))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// decodeAll 按给定切分点把 data 分块喂入解码器，返回拼接后的全部输出。
+func decodeAll(d *outputDecoder, data []byte, cuts []int) []byte {
+	var out bytes.Buffer
+	prev := 0
+	for _, c := range cuts {
+		if c > len(data) {
+			c = len(data)
+		}
+		if c < prev {
+			continue
+		}
+		out.Write(d.Write(data[prev:c]))
+		prev = c
+	}
+	out.Write(d.Write(data[prev:]))
+	return out.Bytes()
+}
+
+// TestOutputDecoder_UTF8SurvivesEveryChunkBoundary 是本次缺陷的核心回归测试。
+//
+// 旧实现下，只要切块边界落在多字节字符中间就会产生乱码（实测 46% 的切点）。
+// 新解码器要求：**任意**切块方式都必须完整还原原文。
+func TestOutputDecoder_UTF8SurvivesEveryChunkBoundary(t *testing.T) {
+	const original = "服主: 地址已解析，玩家数 0，逻辑处理器 36\n"
+	raw := []byte(original)
+
+	for cut := 1; cut < len(raw); cut++ {
+		d := newOutputDecoder()
+		got := string(decodeAll(d, raw, []int{cut}))
+		if got != original {
+			t.Fatalf("在字节 %d 处切块后内容被破坏:\n got: %q\nwant: %q", cut, got, original)
+		}
+	}
+}
+
+// TestOutputDecoder_MultiChunkArbitrarySplits 用逐字节喂入（最恶劣的切分）验证不丢字。
+func TestOutputDecoder_MultiChunkArbitrarySplits(t *testing.T) {
+	const original = "[23:06:23] [Folia Async Scheduler Thread #17/INFO]: [AllinMobs] 任务重置：第36个刷怪区 · 本区域修复 0 个玩家\n"
+	raw := []byte(original)
+
+	// 每 1 字节一块。
+	cuts := make([]int, 0, len(raw))
+	for i := 1; i < len(raw); i++ {
+		cuts = append(cuts, i)
+	}
+	d := newOutputDecoder()
+	got := string(decodeAll(d, raw, cuts))
+	if got != original {
+		t.Fatalf("逐字节喂入后内容被破坏:\n got: %q\nwant: %q", got, original)
+	}
+}
+
+// TestOutputDecoder_NoMojibakeAcrossBoundaries 确认不会产出典型 GBK 误判乱码。
+func TestOutputDecoder_NoMojibakeAcrossBoundaries(t *testing.T) {
+	// 这些是 UTF-8 中文被当成 GBK 解码后最常见的产物。
+	mojibake := []string{"鏈", "嶄", "鍦", "宸", "潃", "\ufffd"}
+
+	const original = "服主: 地址已解析，玩家数 0\n"
+	raw := []byte(original)
+	for cut := 1; cut < len(raw); cut++ {
+		d := newOutputDecoder()
+		got := string(decodeAll(d, raw, []int{cut}))
+		for _, m := range mojibake {
+			if strings.Contains(got, m) {
+				t.Fatalf("切点 %d 产出乱码字符 %q: %q", cut, m, got)
+			}
+		}
+	}
+}
+
+// TestOutputDecoder_GBKStillDecoded 确认真 GBK 源仍然被正确解码（不因修复而退化）。
+func TestOutputDecoder_GBKStillDecoded(t *testing.T) {
+	const original = "[Lodestone] 已解析 BC 实例\n"
+	raw := mustGBKEncode(t, original)
+
+	// 整块
+	d := newOutputDecoder()
+	if got := string(decodeAll(d, raw, nil)); got != original {
+		t.Fatalf("整块 GBK 未正确解码: %q", got)
+	}
+
+	// 任意切块（GBK 双字节也可能被切断）
+	for cut := 1; cut < len(raw); cut++ {
+		d := newOutputDecoder()
+		got := string(decodeAll(d, raw, []int{cut}))
+		if got != original {
+			t.Fatalf("在字节 %d 处切块后 GBK 解码错误:\n got: %q\nwant: %q", cut, got, original)
+		}
+	}
+}
+
+// TestOutputDecoder_UTF8FastPathZeroCopy 确认 UTF-8 稳态走原切片直传（零拷贝）。
+func TestOutputDecoder_UTF8FastPathZeroCopy(t *testing.T) {
+	d := newOutputDecoder()
+	first := []byte("第一块中文\n")
+	if out := d.Write(first); string(out) != string(first) {
+		t.Fatalf("首块被改动: %q", out)
+	}
+
+	second := []byte("第二块中文\n")
+	out := d.Write(second)
+	if string(out) != string(second) {
+		t.Fatalf("第二块被改动: %q", out)
+	}
+	if len(out) > 0 && &out[0] != &second[0] {
+		t.Fatal("UTF-8 快路径未零拷贝直传（返回了新切片）")
+	}
+}
+
+// TestOutputDecoder_ConcurrentSafe 确认 stdout/stderr 并发写入不会数据竞争或崩坏。
+func TestOutputDecoder_ConcurrentSafe(t *testing.T) {
+	d := newOutputDecoder()
+	done := make(chan struct{})
+	for i := 0; i < 4; i++ {
+		go func() {
+			defer func() { done <- struct{}{} }()
+			for j := 0; j < 200; j++ {
+				_ = d.Write([]byte("并发输出测试 line\n"))
+			}
+		}()
+	}
+	for i := 0; i < 4; i++ {
+		<-done
+	}
+}
+
+// TestOutputDecoder_EmptyInput 空块不应破坏状态。
+func TestOutputDecoder_EmptyInput(t *testing.T) {
+	d := newOutputDecoder()
+	_ = d.Write([]byte("前缀\n"))
+	if got := d.Write(nil); len(got) != 0 {
+		t.Fatalf("空输入应返回空，得到 %q", got)
+	}
+	got := string(d.Write([]byte("后缀\n")))
+	if got != "后缀\n" {
+		t.Fatalf("空输入后状态异常: %q", got)
+	}
+}
+
+// TestOutputDecoder_SplitInsideThreeByteChar 精确锁定「解」字被切开的原始现场。
+func TestOutputDecoder_SplitInsideThreeByteChar(t *testing.T) {
+	const line = "地址已解析\n"
+	raw := []byte(line)
+	// 「解」= E8 A7 A3，找到它的起始位置并在中间切断。
+	idx := bytes.Index(raw, []byte("解"))
+	if idx < 0 {
+		t.Fatal("测试数据缺少目标字符")
+	}
+	for off := 1; off < 3; off++ {
+		d := newOutputDecoder()
+		got := string(decodeAll(d, raw, []int{idx + off}))
+		if got != line {
+			t.Fatalf("在「解」的第 %d 字节后切块导致损坏: %q", off, got)
+		}
+	}
+}
+
+// TestCompleteUTF8Prefix 单测边界计算。
+func TestCompleteUTF8Prefix(t *testing.T) {
+	tests := []struct {
+		name string
+		in   []byte
+		want int
+	}{
+		{"空", nil, 0},
+		{"纯 ASCII", []byte("abc"), 3},
+		{"完整中文", []byte("中"), 3},
+		{"中文缺第3字节", []byte{0xE4, 0xB8}, 0},
+		{"中文缺第2字节", []byte{0xE4}, 0},
+		{"中文后接半截", []byte{0xE4, 0xB8, 0xAD, 0xE4}, 3},
+		{"四字节 emoji 缺尾", []byte{0xF0, 0x9F, 0x98}, 0},
+		{"四字节完整", []byte{0xF0, 0x9F, 0x98, 0x80}, 4},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := completeUTF8Prefix(tt.in); got != tt.want {
+				t.Fatalf("completeUTF8Prefix(%v) = %d, 期望 %d", tt.in, got, tt.want)
+			}
+		})
+	}
+}

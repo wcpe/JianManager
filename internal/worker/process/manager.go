@@ -124,6 +124,13 @@ type Manager struct {
 	onCrash func(instanceID string, info CrashInfo)
 	// onInstanceStart 「新一轮运行开始」回调（缺陷修复）；用于按本次运行重置跨运行共享状态。
 	onInstanceStart func(instanceID string)
+	// outputDecoders 是每实例的流式字符集解码器（见 output_decoder.go）。
+	//
+	// 为何按实例持有而非每次新建：编码判定必须**按源粘滞**，跨块保留残字节与
+	// 已判定结论。每次 Write 新建会让判定逐块翻转，正是旧缺陷的成因。
+	// 由 outputDecodersMu 保护，与主锁分离以免输出热路径与实例表锁相互争用。
+	outputDecodersMu sync.Mutex
+	outputDecoders   map[string]*outputDecoder
 	// memGuard 启动内存闸配置；readMem 系统内存读数器（nil=真读数，测试注入）。
 	memGuard MemGuardConfig
 	readMem  readSysMem
@@ -291,10 +298,11 @@ func NewManager(serversDir string) *Manager {
 	// 只删空目录、失败静默，对非 systemd 环境与测试环境均为无副作用的空操作。
 	daemon.SweepEmptyDaemonCgroupDirs()
 	return &Manager{
-		instances:  make(map[string]*Instance),
-		serversDir: serversDir,
-		pidDir:     serversDir,
-		health:     newHealthState(),
+		instances:      make(map[string]*Instance),
+		serversDir:     serversDir,
+		pidDir:         serversDir,
+		health:         newHealthState(),
+		outputDecoders: make(map[string]*outputDecoder),
 	}
 }
 
@@ -302,6 +310,43 @@ func NewManager(serversDir string) *Manager {
 // 输出会路由到此处（用于桥接 WebSocket 终端）。
 func (m *Manager) SetOutputHandler(handler func(instanceID string, stream string, data []byte)) {
 	m.onOutput = handler
+}
+
+// decodeOutput 用**按实例**的流式解码器把原始输出字节转成 UTF-8。
+//
+// 取代旧的全局部级 gbkToUTF8：后者对每个字节块独立判定，块边界切断多字节字符时
+// 会把 UTF-8 误判成 GBK 而产生乱码（详见 output_decoder.go 文件头）。
+//
+// 同时容忍 nil 解码器表（测试可能用零值 Manager），此时退化为原样返回。
+func (m *Manager) decodeOutput(instanceID string, data []byte) []byte {
+	if m == nil {
+		return data
+	}
+	m.outputDecodersMu.Lock()
+	if m.outputDecoders == nil {
+		m.outputDecoders = make(map[string]*outputDecoder)
+	}
+	dec, ok := m.outputDecoders[instanceID]
+	if !ok {
+		dec = newOutputDecoder()
+		m.outputDecoders[instanceID] = dec
+	}
+	m.outputDecodersMu.Unlock()
+	return dec.Write(data)
+}
+
+// resetOutputDecoder 丢弃实例的解码器，使下一次输出重新判定编码。
+//
+// 必须在新一轮运行开始时调用：上一轮的判定结论（如"该实例是 UTF-8"）属于上一轮
+// 的进程，实例换 JDK、换启动命令后编码可能已经不同。与 RingBuffer 的按运行重置
+// 是同一条"新一次运行即新纪元"原则。
+func (m *Manager) resetOutputDecoder(instanceID string) {
+	if m == nil {
+		return
+	}
+	m.outputDecodersMu.Lock()
+	delete(m.outputDecoders, instanceID)
+	m.outputDecodersMu.Unlock()
 }
 
 // SetStateChangeHandler 设置实例状态变更回调。
@@ -848,6 +893,10 @@ func (m *Manager) startLocked(ctx context.Context, uuid string, inst *Instance) 
 	if m.onInstanceStart != nil {
 		m.onInstanceStart(uuid)
 	}
+
+	// 输出解码器同属「新纪元」：上一轮的编码判定（如「该实例是 UTF-8」）属于上一轮的进程。
+	// 实例换 JDK、换启动命令或改 locale 后编码可能已不同，必须重新判定而不是继承旧结论。
+	m.resetOutputDecoder(uuid)
 
 	m.emitStateChange(uuid, oldState, StateStarting)
 

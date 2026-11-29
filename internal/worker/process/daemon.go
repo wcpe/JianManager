@@ -264,7 +264,8 @@ func (d *daemonStrategy) readLoop(conn net.Conn) {
 				if fr.Channel == daemon.ChannelStderr {
 					stream = "stderr"
 				}
-				data := decodeGBK(fr.Payload)
+				// 按实例流式解码（跨块续传、源级粘滞），见 output_decoder.go。
+				data := d.mgr.decodeOutput(d.spec.UUID, fr.Payload)
 				d.mgr.onOutput(d.spec.UUID, stream, data)
 			}
 		case daemon.ChannelControl:
@@ -705,12 +706,6 @@ func (d *daemonStrategy) GetPID() int {
 		return d.wrapperCmd.Process.Pid
 	}
 	return d.wrapperPID
-}
-
-// decodeGBK 将 GBK 字节解码为 UTF-8（中文 locale 的 JVM 输出常见，不限 Windows）。
-func decodeGBK(p []byte) []byte {
-	// 复用 direct 包内转换器，避免重复导入 transform
-	return gbkToUTF8(p)
 }
 
 // newSlogWriter 把 wrapper 子进程的标准输出/错误写到 slog。

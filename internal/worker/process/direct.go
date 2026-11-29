@@ -234,7 +234,7 @@ func (d *directStrategy) GetPID() int {
 }
 
 // instanceWriter 将进程输出路由到 Manager 的 onOutput 回调。
-// 自动将 GBK/GB18030 编码转换为 UTF-8（见 gbk.go 的 auto 判定）。
+// 字符集转码按实例粘滞、跨块续传（见 output_decoder.go）。
 type instanceWriter struct {
 	manager    *Manager
 	instanceID string
@@ -243,8 +243,8 @@ type instanceWriter struct {
 
 func (w *instanceWriter) Write(p []byte) (n int, err error) {
 	if w.manager != nil && w.manager.onOutput != nil {
-		// 子进程输出可能为 GBK（Windows cmd / 中文 locale JVM），转换为 UTF-8
-		w.manager.onOutput(w.instanceID, w.stream, gbkToUTF8(p))
+		// 输出可能为 GBK（Windows cmd / 中文 locale JVM）；按实例流式解码为 UTF-8。
+		w.manager.onOutput(w.instanceID, w.stream, w.manager.decodeOutput(w.instanceID, p))
 	}
 	return len(p), nil
 }
