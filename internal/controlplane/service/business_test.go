@@ -1,12 +1,15 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 	"gorm.io/gorm"
 
 	cpgrpc "github.com/wcpe/JianManager/internal/controlplane/grpc"
@@ -53,7 +56,7 @@ func TestBusiness_Dispatch_InvalidCommand(t *testing.T) {
 func TestBusiness_Dispatch_NotFound(t *testing.T) {
 	db := newBusinessTestDB(t)
 	svc := NewBusinessService(db, cpgrpc.NewClientPool())
-	_, err := svc.Dispatch(999, "economy", "balance", `{"player":"alice"}`)
+	_, err := svc.Dispatch(999, "serverops", "status", `{"player":"alice"}`)
 	require.ErrorIs(t, err, ErrInstanceNotFound)
 }
 
@@ -63,11 +66,11 @@ func TestBusiness_Dispatch_NodeMissing(t *testing.T) {
 	svc := NewBusinessService(db, cpgrpc.NewClientPool())
 	inst := mkBizInstance(t, db, "biz", 42) // 节点 42 不存在
 
-	res, err := svc.Dispatch(inst.ID, "economy", "balance", "")
+	res, err := svc.Dispatch(inst.ID, "serverops", "status", "")
 	require.NoError(t, err)
 	assert.Equal(t, inst.ID, res.InstanceID)
-	assert.Equal(t, "economy", res.Domain)
-	assert.Equal(t, "balance", res.Action)
+	assert.Equal(t, "serverops", res.Domain)
+	assert.Equal(t, "status", res.Action)
 	assert.False(t, res.Available)
 	assert.Nil(t, res.Output)
 	assert.Equal(t, "节点不存在", res.Error)
@@ -80,7 +83,7 @@ func TestBusiness_Dispatch_NodeNotConnected(t *testing.T) {
 	require.NoError(t, db.Create(&model.Node{Name: "n1", UUID: "node-uuid-1", GRPCPort: 9100, WSPort: 9102}).Error)
 	inst := mkBizInstance(t, db, "biz", 1)
 
-	res, err := svc.Dispatch(inst.ID, "economy", "balance", "")
+	res, err := svc.Dispatch(inst.ID, "serverops", "status", "")
 	require.NoError(t, err)
 	assert.False(t, res.Available)
 	assert.Nil(t, res.Output)
@@ -136,14 +139,27 @@ func TestInjectWriteContext(t *testing.T) {
 		assert.Equal(t, "carol", m[payloadKeyOperator])
 	})
 
-	t.Run("不覆盖业务方已显式传入的同名键", func(t *testing.T) {
-		out, err := injectWriteContext(`{"taskId":"caller-key","reason":"调用方原因"}`, WriteContext{
-			TaskID: "cp-key", Reason: "CP原因",
-		})
+	t.Run("接受同名且一致的上下文并保持重试幂等", func(t *testing.T) {
+		wc := WriteContext{TaskID: "op-1", Operator: "alice", OperatorID: 7, NodeID: "node-uuid", Reason: "测试"}
+		out, err := injectWriteContext(`{"taskId":"op-1","operator":"alice","operatorId":7,"nodeId":"node-uuid","reason":"测试","business":true}`, wc)
 		require.NoError(t, err)
-		m := parse(t, out)
-		assert.Equal(t, "caller-key", m[payloadKeyTaskID], "调用方 taskId 不被覆盖")
-		assert.Equal(t, "调用方原因", m[payloadKeyReason], "调用方 reason 不被覆盖")
+		assert.Equal(t, true, parse(t, out)["business"])
+		again, err := injectWriteContext(out, wc)
+		require.NoError(t, err)
+		assert.JSONEq(t, out, again)
+	})
+
+	t.Run("拒绝与受信值冲突的同名字段", func(t *testing.T) {
+		wc := WriteContext{TaskID: "op-1", Operator: "alice", OperatorID: 7, NodeID: "node-uuid"}
+		for key, payload := range map[string]string{
+			"taskId": `{"taskId":"op-2"}`, "operator": `{"operator":"bob"}`, "operatorId": `{"operatorId":"7"}`,
+			"nodeId": `{"nodeId":"other"}`, "reason": `{"reason":"不同原因"}`,
+		} {
+			t.Run(key, func(t *testing.T) {
+				_, err := injectWriteContext(payload, wc)
+				require.Error(t, err)
+			})
+		}
 	})
 
 	t.Run("TaskID 为空兜底生成非空 UUID", func(t *testing.T) {
@@ -180,7 +196,7 @@ func TestBusiness_DispatchWrite_NodeMissing(t *testing.T) {
 	svc := NewBusinessService(db, cpgrpc.NewClientPool())
 	inst := mkBizInstance(t, db, "biz", 77) // 节点 77 不存在
 
-	res, err := svc.DispatchWrite(inst.ID, "economy", "deposit", `{"player":"a","amount":"10"}`, WriteContext{
+	res, err := svc.DispatchWrite(inst.ID, "serverops", "config.set", `{"player":"a","amount":"10"}`, WriteContext{
 		TaskID: "op-1", Operator: "alice", OperatorID: 1,
 	})
 	require.NoError(t, err)
@@ -195,7 +211,7 @@ func TestBusiness_DispatchWrite_InvalidPayload(t *testing.T) {
 	require.NoError(t, db.Create(&model.Node{Name: "n1", UUID: "node-uuid-1", GRPCPort: 9100, WSPort: 9102}).Error)
 	inst := mkBizInstance(t, db, "biz", 1)
 
-	_, err := svc.DispatchWrite(inst.ID, "economy", "deposit", "{bad", WriteContext{TaskID: "op-1"})
+	_, err := svc.DispatchWrite(inst.ID, "serverops", "config.set", "{bad", WriteContext{TaskID: "op-1"})
 	require.ErrorIs(t, err, ErrInvalidBusinessCommand)
 }
 
@@ -205,6 +221,92 @@ func TestBusiness_DispatchWrite_InvalidCommand(t *testing.T) {
 	svc := NewBusinessService(db, cpgrpc.NewClientPool())
 	_, err := svc.DispatchWrite(1, "", "deposit", "", WriteContext{})
 	require.ErrorIs(t, err, ErrInvalidBusinessCommand)
+}
+
+type businessWorkerStub struct {
+	workerpb.WorkerServiceClient
+	commands []*workerpb.PluginCommand
+}
+
+func (w *businessWorkerStub) SendPluginCommand(_ context.Context, req *workerpb.SendPluginCommandRequest, _ ...grpc.CallOption) (*workerpb.SendPluginCommandResponse, error) {
+	w.commands = append(w.commands, req.Command)
+	return &workerpb.SendPluginCommandResponse{Success: true, Output: `{}`, RequestId: req.Command.RequestId}, nil
+}
+
+func TestBusinessDispatch_PolicyAndDedicatedCalls(t *testing.T) {
+	db := newBusinessTestDB(t)
+	node := &model.Node{Name: "n1", UUID: "node-uuid-1"}
+	require.NoError(t, db.Create(node).Error)
+	inst := mkBizInstance(t, db, "biz", node.ID)
+	pool := cpgrpc.NewClientPool()
+	worker := &businessWorkerStub{}
+	pool.SetWorkerClientForTest(node.UUID, worker)
+	svc := NewBusinessService(db, pool)
+	wc := WriteContext{TaskID: "op", Operator: "alice", OperatorID: 7}
+
+	_, err := svc.DispatchWithTimeout(inst.ID, "serverops", "config.set", "", time.Second)
+	require.ErrorIs(t, err, ErrBusinessActionForbidden)
+	_, err = svc.DispatchWrite(inst.ID, "serverops", "status", "", wc)
+	require.ErrorIs(t, err, ErrBusinessActionForbidden)
+	_, err = svc.dispatchBatchWrite(inst.ID, "serverops", "status", "", wc)
+	require.ErrorIs(t, err, ErrBusinessActionForbidden)
+	require.Empty(t, worker.commands)
+
+	read, err := svc.Dispatch(inst.ID, " serverops ", " status ", `{"filter":"summary"}`)
+	require.NoError(t, err)
+	require.True(t, read.Available)
+	for range 2 {
+		write, err := svc.DispatchWrite(inst.ID, "serverops", "config.set", `{}`, wc)
+		require.NoError(t, err)
+		require.True(t, write.Available)
+		require.Equal(t, "op", write.OperationID())
+	}
+	_, err = svc.Manifest(inst.ID)
+	require.NoError(t, err)
+	_, err = svc.ProbeTools(inst.ID)
+	require.NoError(t, err)
+	_, err = svc.ProbeDiagnose(inst.ID, "server_status", map[string]any{})
+	require.NoError(t, err)
+	_, err = svc.ProbeDiagnose(inst.ID, "fixture_unregistered", nil)
+	require.ErrorIs(t, err, ErrBusinessActionForbidden)
+
+	require.Len(t, worker.commands, 6)
+	for _, command := range worker.commands {
+		assert.Nil(t, command.GetPrincipal(), "既有通用调用和专用查询不能声明用户入口来源")
+	}
+	assert.Equal(t, "serverops", worker.commands[0].Domain)
+	assert.Equal(t, "status", worker.commands[0].Action)
+	assert.JSONEq(t, `{"filter":"summary"}`, worker.commands[0].PayloadJson)
+	assert.JSONEq(t, `{"taskId":"op","operator":"alice","operatorId":7,"nodeId":"node-uuid-1"}`, worker.commands[1].PayloadJson)
+	assert.Equal(t, worker.commands[1].PayloadJson, worker.commands[2].PayloadJson)
+	assert.NotEqual(t, worker.commands[1].RequestId, worker.commands[2].RequestId)
+	assert.Equal(t, "jbis", worker.commands[3].Domain)
+	assert.Equal(t, "manifest", worker.commands[3].Action)
+	assert.Empty(t, worker.commands[3].PayloadJson)
+	assert.Equal(t, "core", worker.commands[4].Domain)
+	assert.Equal(t, "mcp", worker.commands[4].Action)
+	assert.JSONEq(t, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, worker.commands[4].PayloadJson)
+	assert.JSONEq(t, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"server_status","arguments":{}}}`, worker.commands[5].PayloadJson)
+}
+
+// TestBusinessAuditOutcome 只用固定分类表达结果，不把无明确回执的下游错误当成业务失败。
+func TestBusinessAuditOutcome(t *testing.T) {
+	for _, tc := range []struct{ detail, want string }{
+		{"本节点未启用插件桥", BusinessOutcomeUnavailable},
+		{"探针未连接", BusinessOutcomeUnavailable},
+		{"探针指令执行超时", BusinessOutcomeUnknown},
+		{"业务执行异常或超时:TimeoutException", BusinessOutcomeUnknown},
+		{"业务执行被中断", BusinessOutcomeUnknown},
+		{"下游未分类错误", BusinessOutcomeUnknown},
+	} {
+		t.Run(tc.detail, func(t *testing.T) {
+			result := &BusinessResult{}
+			mapBusinessResponse(result, &workerpb.SendPluginCommandResponse{Error: tc.detail})
+			ok, outcome := result.AuditOutcome()
+			require.False(t, ok)
+			require.Equal(t, tc.want, outcome)
+		})
+	}
 }
 
 // TestMapBusinessResponse 覆盖 Worker 响应到透传结果的全降级矩阵（纯函数，免 mock gRPC）。

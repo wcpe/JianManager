@@ -68,6 +68,10 @@ business_cursor:
   queue_size: 10000      # 异步写队列容量；满则丢最旧并计数（绝不阻塞事件投递）
   batch_size: 500        # 单批落库条数（满批或满 1 秒先到者触发）
 
+# 默认不授权任何第三方业务动作。仅在控制面启动配置中登记已审批的精确规则：
+# instance_id（正整数）、domain、action、risk（READ / WRITE / DESTRUCTIVE）；无环境变量覆盖。
+business_action_policy: []
+
 # 通用文件改前快照与版本回滚
 file_version:
   max_per_file: 20        # 单文件保留版本上限，超出删最旧；<=0 不限制

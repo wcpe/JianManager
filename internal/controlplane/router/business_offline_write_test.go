@@ -1,11 +1,19 @@
 package router
 
 import (
+	"context"
+	"net/http"
 	"testing"
 
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 
+	cpgrpc "github.com/wcpe/JianManager/internal/controlplane/grpc"
+	"github.com/wcpe/JianManager/internal/controlplane/middleware"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/controlplane/service"
+	"github.com/wcpe/JianManager/proto/workerpb"
 )
 
 // 离线实例的业务写穿必须被拒且可归因。
@@ -32,8 +40,8 @@ func TestBusinessWrite_OfflineInstanceMustBeRejected(t *testing.T) {
 		Update("status", model.InstanceStatusStopped).Error)
 
 	body := map[string]any{
-		"domain": "economy", "action": "deposit",
-		"payload":     `{"player":"alice","amount":"100"}`,
+		"domain": "serverops", "action": "config.set",
+		"payload":     `{}`,
 		"write":       true,
 		"operationId": "op-offline-1",
 	}
@@ -75,4 +83,106 @@ func TestBusinessReconcile_OfflineInstancePrefixedLikeWritePath(t *testing.T) {
 	var inst model.Instance
 	require.NoError(t, db.First(&inst, instID).Error)
 	require.NotEqual(t, model.InstanceStatusRunning, inst.Status, "前置条件：实例应为非运行态")
+}
+
+type singleBusinessWorkerStub struct {
+	workerpb.WorkerServiceClient
+	calls []*workerpb.PluginCommand
+	reply *workerpb.SendPluginCommandResponse
+}
+
+func (w *singleBusinessWorkerStub) SendPluginCommand(_ context.Context, req *workerpb.SendPluginCommandRequest, _ ...grpc.CallOption) (*workerpb.SendPluginCommandResponse, error) {
+	w.calls = append(w.calls, req.Command)
+	if w.reply != nil {
+		return w.reply, nil
+	}
+	return &workerpb.SendPluginCommandResponse{Success: true, Output: `{}`}, nil
+}
+
+func TestHumanBusinessDispatch_PermissionMatrixAndAudit(t *testing.T) {
+	db := setupTestDB(t)
+	node := createTestNode(t, db)
+	inst := &model.Instance{NodeID: node.ID, Name: "fixture", ProcessType: model.ProcessTypeDirect, Status: model.InstanceStatusRunning}
+	require.NoError(t, db.Create(inst).Error)
+	const groupID uint = 42
+	require.NoError(t, db.Create(&model.GroupInstance{InstanceID: inst.ID, GroupID: groupID}).Error)
+	worker := &singleBusinessWorkerStub{}
+	pool := cpgrpc.NewClientPool()
+	pool.SetWorkerClientForTest(node.UUID, worker)
+	policy, err := service.NewBusinessActionPolicy([]service.BusinessActionPolicyRule{
+		{InstanceID: inst.ID, Domain: "cardpack", Action: "list", Risk: service.BusinessActionRiskRead},
+	})
+	require.NoError(t, err)
+	h := NewBusinessHandler(service.NewBusinessService(db, pool, policy), service.NewAuthzService(db), service.NewAuditService(db))
+	access := &service.UserAccess{UserID: 8, AccessibleGroups: map[uint]struct{}{groupID: {}}}
+	r := gin.New()
+	r.POST("/instances/:id/business", func(c *gin.Context) {
+		c.Set(middleware.CtxAccess, access)
+		c.Set(middleware.CtxUserID, access.UserID)
+		c.Set(middleware.CtxUsername, "fixture-user")
+		h.Dispatch(c)
+	})
+	path := "/instances/" + itoa(inst.ID) + "/business"
+	const op = "9dab287d-044c-426f-9159-9ccbddeb72a1"
+	for _, tc := range []struct {
+		name        string
+		perm        service.PermissionNode
+		domain      string
+		action      string
+		legacyWrite bool
+		wantStatus  int
+		wantCalls   int
+	}{
+		{"读权限可以读", service.PermInstanceOperate, " cardpack ", " list ", true, http.StatusOK, 1},
+		{"读权限不能写", service.PermInstanceOperate, "serverops", "config.set", true, http.StatusForbidden, 0},
+		{"独立写权限可以写", service.PermInstanceBusinessWrite, "serverops", "config.set", false, http.StatusOK, 1},
+		{"独立写权限不能读", service.PermInstanceBusinessWrite, "cardpack", "list", false, http.StatusForbidden, 0},
+		{"读权限不能绕过动作策略", service.PermInstanceOperate, "cardpack", "unregistered", false, http.StatusForbidden, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			access.Nodes = map[string]struct{}{string(tc.perm): {}}
+			before := len(worker.calls)
+			w := makeRequest(r, "POST", path, map[string]any{
+				"domain": tc.domain, "action": tc.action, "write": tc.legacyWrite,
+				"payload": `{}`, "operationId": op, "reason": "fixture-context",
+			}, "")
+			require.Equal(t, tc.wantStatus, w.Code, w.Body.String())
+			require.Len(t, worker.calls, before+tc.wantCalls)
+		})
+	}
+	require.JSONEq(t, `{}`, worker.calls[0].PayloadJson)
+	require.JSONEq(t, `{"taskId":"`+op+`","operator":"fixture-user","operatorId":8,"nodeId":"`+node.UUID+`","reason":"fixture-context"}`, worker.calls[1].PayloadJson)
+	t.Run("读路径附带用户来源", func(t *testing.T) {
+		principal := worker.calls[0].GetPrincipal()
+		require.NotNil(t, principal)
+		require.Equal(t, "fixture-user", principal.GetOperator())
+		require.EqualValues(t, 8, principal.GetOperatorId())
+		require.Equal(t, node.UUID, principal.GetNodeId())
+		require.Empty(t, principal.GetReason(), "读请求的 reason 不属于已校验的写上下文")
+	})
+	t.Run("写路径附带已校验的写上下文", func(t *testing.T) {
+		principal := worker.calls[1].GetPrincipal()
+		require.NotNil(t, principal)
+		require.Equal(t, "fixture-user", principal.GetOperator())
+		require.EqualValues(t, 8, principal.GetOperatorId())
+		require.Equal(t, node.UUID, principal.GetNodeId())
+		require.Equal(t, "fixture-context", principal.GetReason())
+	})
+
+	access.Nodes = map[string]struct{}{string(service.PermInstanceBusinessWrite): {}}
+	worker.reply = &workerpb.SendPluginCommandResponse{Success: false, Error: "fixture-private-error"}
+	w := makeRequest(r, "POST", path, map[string]any{"domain": "serverops", "action": "config.set"}, "")
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Equal(t, false, parseJSON(t, w)["available"])
+	var last model.AuditLog
+	require.NoError(t, db.Where("action = ?", "business.write").Last(&last).Error)
+	require.True(t, last.Failed)
+	require.Equal(t, service.BusinessOutcomeUnknown, last.Error)
+	require.NotContains(t, last.Detail, "fixture-private-error")
+	require.NotContains(t, last.Detail, "fixture-context")
+
+	access.AccessibleGroups = nil
+	w = makeRequest(r, "POST", path, map[string]any{"domain": "serverops", "action": "config.set"}, "")
+	require.Equal(t, http.StatusNotFound, w.Code)
+	require.Len(t, worker.calls, 3)
 }

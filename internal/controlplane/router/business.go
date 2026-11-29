@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 
 	"github.com/wcpe/JianManager/internal/controlplane/middleware"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
@@ -15,8 +16,7 @@ import (
 // 把前端发起的业务动作（domain.action + payload）经探针桥下发到目标实例的业务对接层；
 // CP 插件无关，仅转发信封、透传结果。探针未连/域不可用由 service 层降级（200 + available=false）。
 //
-// 高危写（write=true，对应 manifest readOnly=false）叠加横切硬化：独立权限节点
-// instance:business:write + 注入幂等键/操作者上下文（service.DispatchWrite）+ 既有审计留痕。
+// 读写通道由服务端动作策略决定，通用单发不接受需要确认的破坏性动作。
 //
 // 本文件只保留 Dispatch 与 Manifest 两个通道端点。JM 不做任何业务——
 // 不认识 domain 语义、不为任何业务域做特判，四个业务读接口（events / economy.*）已退役。
@@ -37,22 +37,17 @@ type businessDispatchRequest struct {
 	Domain  string `json:"domain"`
 	Action  string `json:"action"`
 	Payload string `json:"payload"` // 结构化业务参数 JSON 字符串（CP 不解析，原样下发）
-	// Write 标记是否为高危写动作（前端据 manifest readOnly 取反）。
-	// true → 需 instance:business:write + 注入幂等键/操作者上下文 + 审计留痕；
-	// false/缺省 → 维持只读行为（instance:operate，不注入、不记业务写审计）。
-	Write bool `json:"write"`
+	// 旧客户端的 write 字段可继续传送，但不会被绑定或使用。
 	// OperationID 写动作幂等标识（前端生成的稳定 UUID，对同一逻辑操作的重试不变）。
 	// CP 原样注入 payload taskId；缺省时 service 兜底生成（但失去重试去重）。
 	OperationID string `json:"operationId"`
-	// Reason 操作原因（可选，写动作原样透传给下游 + JM 审计）。
+	// Reason 操作原因（可选，与写上下文一同透传；审计不记录原文）。
 	Reason string `json:"reason"`
 }
 
 // Dispatch POST /instances/:id/business — 向某实例下发一条业务命令并取回结果。
 //
-// 读动作（write=false/缺省）：权限 instance:operate，payload 原样下发。
-// 写动作（write=true）：权限 instance:business:write，注入幂等键 + 操作者上下文并记审计。
-// 两者均须实例可访问。探针未连/域不可用由 service 降级（200 + available=false + error），不返回 5xx。
+// 策略 READ 要求 instance:operate，策略 WRITE 要求 instance:business:write；两者均须实例可访问。
 func (h *BusinessHandler) Dispatch(c *gin.Context) {
 	id, err := parseID(c)
 	if err != nil {
@@ -65,12 +60,7 @@ func (h *BusinessHandler) Dispatch(c *gin.Context) {
 	}
 
 	access := getAccess(c)
-	// 写动作要求独立高危写权限节点；读动作维持 instance:operate。
-	requiredPerm := service.PermInstanceOperate
-	if req.Write {
-		requiredPerm = service.PermInstanceBusinessWrite
-	}
-	if access == nil || !access.HasPermission(requiredPerm) {
+	if access == nil {
 		c.JSON(http.StatusForbidden, gin.H{"error": "FORBIDDEN", "message": "权限不足"})
 		return
 	}
@@ -79,51 +69,109 @@ func (h *BusinessHandler) Dispatch(c *gin.Context) {
 		return
 	}
 
+	resolved, err := h.bizSvc.ResolveAction(id, req.Domain, req.Action)
+	if err == nil && resolved.Risk != service.BusinessActionRiskRead && resolved.Risk != service.BusinessActionRiskWrite {
+		err = service.ErrBusinessActionForbidden
+	}
+	if err != nil {
+		h.recordBusinessAudit(c, id, resolved, nil, false, businessDispatchErrorStatus(err))
+		respondBusinessDispatchError(c, err, "")
+		return
+	}
+	write := resolved.Risk == service.BusinessActionRiskWrite
+	requiredPerm := service.PermInstanceOperate
+	if write {
+		requiredPerm = service.PermInstanceBusinessWrite
+	}
+	if !access.HasPermission(requiredPerm) {
+		h.recordBusinessAudit(c, id, resolved, nil, false, "forbidden")
+		c.JSON(http.StatusForbidden, gin.H{"error": "FORBIDDEN", "message": "权限不足"})
+		return
+	}
+
 	var res *service.BusinessResult
-	if req.Write {
-		res, err = h.bizSvc.DispatchWrite(id, req.Domain, req.Action, req.Payload, service.WriteContext{
+	if write {
+		res, err = h.bizSvc.DispatchUserWrite(id, resolved.Domain, resolved.Action, req.Payload, service.WriteContext{
 			TaskID:     req.OperationID,
 			Operator:   getUsername(c),
 			OperatorID: getUserID(c),
 			Reason:     req.Reason,
 		})
 	} else {
-		res, err = h.bizSvc.Dispatch(id, req.Domain, req.Action, req.Payload)
+		res, err = h.bizSvc.DispatchUserRead(id, resolved.Domain, resolved.Action, req.Payload, getUsername(c), getUserID(c))
 	}
 	if err != nil {
-		switch {
-		case errors.Is(err, service.ErrInstanceNotFound):
-			c.JSON(http.StatusNotFound, gin.H{"error": "NOT_FOUND", "message": "实例不存在"})
-		case errors.Is(err, service.ErrInvalidBusinessCommand):
-			c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "缺少 domain 或 action，或 payload 非法"})
-		default:
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "INTERNAL_ERROR", "message": "业务命令下发失败"})
-		}
+		h.recordBusinessAudit(c, id, resolved, nil, false, businessDispatchErrorStatus(err))
+		respondBusinessDispatchError(c, err, "")
 		return
 	}
-	if req.Write {
-		h.recordWriteAudit(c, id, req, res)
-	}
+	ok, outcome := res.AuditOutcome()
+	h.recordBusinessAudit(c, id, resolved, res, ok, outcome)
 	c.JSON(http.StatusOK, res)
 }
 
-// recordWriteAudit 记录高危写的 JM 侧审计（复用既有 AuditService）。
-// 仅在成功下发后记录；审计失败不阻断主流程（与 PlayerHandler.recordAudit 一致）。
-//
-// 审计边界：只记通道事实（domain/action/幂等键/原因/是否可用），
-// payload 与 output 一律不入审计——JM 不理解任何业务语义，也不承担业务数据的存储与查询责任。
-func (h *BusinessHandler) recordWriteAudit(c *gin.Context, instanceID uint, req businessDispatchRequest, res *service.BusinessResult) {
+func respondBusinessDispatchError(c *gin.Context, err error, requiredCapability string) {
+	switch {
+	case errors.Is(err, service.ErrBusinessActionForbidden):
+		body := gin.H{"error": "BUSINESS_ACTION_FORBIDDEN", "message": "业务动作未获策略授权或须使用已确认的专用流程"}
+		if requiredCapability != "" {
+			body["requiredCapability"] = requiredCapability
+			body["instanceId"] = c.Param("id")
+		}
+		c.JSON(http.StatusForbidden, body)
+	case errors.Is(err, service.ErrInstanceNotFound):
+		c.JSON(http.StatusNotFound, gin.H{"error": "NOT_FOUND", "message": "实例不存在"})
+	case errors.Is(err, service.ErrInvalidBusinessCommand):
+		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "缺少 domain 或 action，或写信封非法"})
+	default:
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "INTERNAL_ERROR", "message": "业务命令下发失败"})
+	}
+}
+
+// businessDispatchErrorStatus 将下发错误压缩为固定的审计分类，不透传内部错误原文。
+func businessDispatchErrorStatus(err error) string {
+	switch {
+	case errors.Is(err, service.ErrBusinessActionForbidden):
+		return "business_action_forbidden"
+	case errors.Is(err, service.ErrInstanceNotFound):
+		return "instance_not_found"
+	case errors.Is(err, service.ErrInvalidBusinessCommand):
+		return "invalid_request"
+	default:
+		return service.BusinessOutcomeUnknown
+	}
+}
+
+// recordBusinessAudit 只记录已知通道结果及实例目标，不记录业务正文、回执或原因原文。
+func (h *BusinessHandler) recordBusinessAudit(c *gin.Context, instanceID uint, resolved service.BusinessAction, res *service.BusinessResult, success bool, outcome string) {
 	if h.audit == nil {
 		return
 	}
-	detail := map[string]any{
-		"domain":      req.Domain,
-		"action":      req.Action,
-		"operationId": req.OperationID,
-		"reason":      req.Reason,
-		"available":   res.Available,
+	action := "business.call"
+	switch resolved.Risk {
+	case service.BusinessActionRiskRead:
+		action = "business.read"
+	case service.BusinessActionRiskWrite:
+		action = "business.write"
 	}
-	h.audit.RecordSafe(getUserID(c), "business.write", "instance", strconv.FormatUint(uint64(instanceID), 10), marshalAuditDetail(detail), c.ClientIP())
+	detail := businessAuditDetail(resolved.Domain, resolved.Action, res)
+	h.audit.RecordChannelSafe(
+		getUserID(c), action, "instance", strconv.FormatUint(uint64(instanceID), 10),
+		marshalAuditDetail(detail), c.ClientIP(), success, outcome,
+		service.BusinessFact(resolved.Domain, resolved.Action),
+	)
+}
+
+// businessAuditDetail 只允许标准 UUID 格式的操作号入审计，免把任意客户端文本带入留痕。
+func businessAuditDetail(domain, verb string, res *service.BusinessResult) map[string]any {
+	detail := map[string]any{"domain": domain, "action": verb}
+	if res != nil {
+		detail["available"] = res.Available
+		if op := res.OperationID(); len(op) == 36 && uuid.Validate(op) == nil {
+			detail["operationId"] = op
+		}
+	}
+	return detail
 }
 
 // getUserID 取当前操作用户 ID。

@@ -73,6 +73,16 @@ type Config struct {
 	LogExport LogExportConfig `mapstructure:"log_export"`
 	// BusinessCursor 业务事件位点账本。零值走默认：保留 7 天。
 	BusinessCursor BusinessCursorConfig `mapstructure:"business_cursor"`
+	// BusinessActionPolicy 只接受启动 YAML 中的精确规则，默认不登记第三方动作。
+	BusinessActionPolicy []BusinessActionPolicyRule `yaml:"business_action_policy" mapstructure:"-"`
+}
+
+// BusinessActionPolicyRule 是启动配置中的单实例动作条目；策略语义由服务层校验。
+type BusinessActionPolicyRule struct {
+	InstanceID uint   `yaml:"instance_id" mapstructure:"instance_id"`
+	Domain     string `yaml:"domain" mapstructure:"domain"`
+	Action     string `yaml:"action" mapstructure:"action"`
+	Risk       string `yaml:"risk" mapstructure:"risk"`
 }
 
 // BusinessCursorConfig 业务事件位点账本的运维参数。
@@ -349,9 +359,93 @@ type FileVersionConfig struct {
 	MaxSizeBytes int64 `mapstructure:"max_size_bytes"`
 }
 
+const businessActionPolicyConfigKey = "business_action_policy"
+
+// 在 Viper 折叠键名及弱类型转换之前解码授权配置，避免模糊字段与非整数实例 ID 被接受。
+type businessActionConfigRegistry struct {
+	viper.DecoderRegistry
+	rules []BusinessActionPolicyRule
+}
+
+type businessActionConfigDecoder struct {
+	viper.Decoder
+	registry *businessActionConfigRegistry
+	yaml     bool
+}
+
+func (r *businessActionConfigRegistry) Decoder(format string) (viper.Decoder, error) {
+	decoder, err := r.DecoderRegistry.Decoder(format)
+	if err != nil {
+		return nil, err
+	}
+	return businessActionConfigDecoder{Decoder: decoder, registry: r, yaml: format == "yaml" || format == "yml"}, nil
+}
+
+func (d businessActionConfigDecoder) Decode(src []byte, values map[string]any) error {
+	if err := d.Decoder.Decode(src, values); err != nil {
+		if d.yaml {
+			// YAML 解码错误可能包含配置原值，不直接写到启动日志。
+			return errors.New("YAML 配置格式无效")
+		}
+		return err
+	}
+	for key, raw := range values {
+		if !strings.EqualFold(key, businessActionPolicyConfigKey) {
+			continue
+		}
+		if key != businessActionPolicyConfigKey || !d.yaml {
+			return errors.New("需在启动 YAML 中使用精确的 business_action_policy 键")
+		}
+		rules, err := decodeBusinessActionConfigRules(raw)
+		if err != nil {
+			return err
+		}
+		d.registry.rules = rules
+		delete(values, key) // 策略只取启动文件，不参与 Viper 环境变量覆盖。
+	}
+	return nil
+}
+
+func decodeBusinessActionConfigRules(raw any) ([]BusinessActionPolicyRule, error) {
+	rows, ok := raw.([]any)
+	if !ok {
+		return nil, errors.New("business_action_policy 必须为规则列表")
+	}
+	rules := make([]BusinessActionPolicyRule, 0, len(rows))
+	for i, rawRow := range rows {
+		row, ok := rawRow.(map[string]any)
+		if !ok || len(row) != 4 {
+			return nil, fmt.Errorf("business_action_policy 第 %d 条规则必须恰含 instance_id、domain、action、risk", i+1)
+		}
+		var id uint
+		switch n := row["instance_id"].(type) {
+		case int:
+			if n > 0 {
+				id = uint(n)
+			}
+		case uint64:
+			if uint64(uint(n)) == n {
+				id = uint(n)
+			}
+		}
+		if id == 0 {
+			return nil, fmt.Errorf("business_action_policy 第 %d 条规则的 instance_id 必须为正整数", i+1)
+		}
+		domain, domainOK := row["domain"].(string)
+		action, actionOK := row["action"].(string)
+		risk, riskOK := row["risk"].(string)
+		if !domainOK || !actionOK || !riskOK {
+			return nil, fmt.Errorf("business_action_policy 第 %d 条规则的 domain、action、risk 必须为字符串", i+1)
+		}
+		rules = append(rules, BusinessActionPolicyRule{InstanceID: id, Domain: domain, Action: action, Risk: risk})
+	}
+	return rules, nil
+}
+
 // Load 从文件和环境变量加载配置。
 func Load(path string) (*Config, error) {
-	v := viper.New()
+	policyConfig := &businessActionConfigRegistry{DecoderRegistry: viper.NewCodecRegistry()}
+	v := viper.NewWithOptions(viper.WithDecoderRegistry(policyConfig))
 
 	// 默认值
 	v.SetDefault("server.host", "0.0.0.0")
@@ -451,6 +545,7 @@ func Load(path string) (*Config, error) {
 	if err := v.Unmarshal(&cfg); err != nil {
 		return nil, err
 	}
+	cfg.BusinessActionPolicy = policyConfig.rules
 
 	return &cfg, nil
 }

@@ -194,6 +194,15 @@ func main() {
 	if err := config.ValidateLogExportConfig(cfg.LogExport); err != nil {
 		log.Fatalf("日志导出配置无效: %v", err)
 	}
+	// 在数据和网络服务初始化前验证整份动作策略，不带着部分规则启动。
+	actionRules := make([]service.BusinessActionPolicyRule, 0, len(cfg.BusinessActionPolicy))
+	for _, rule := range cfg.BusinessActionPolicy {
+		actionRules = append(actionRules, service.BusinessActionPolicyRule(rule))
+	}
+	businessActionPolicy, err := service.NewBusinessActionPolicy(actionRules)
+	if err != nil {
+		log.Fatalf("business_action_policy 配置无效: %v", err)
+	}
 
 	// 日志装配：stdout 之外再写一份自轮转文件（见 process_log.go）。
 	// stdout 保留，journald/容器场景不受影响；文件供面板诊断与运维 grep。
@@ -618,9 +627,8 @@ func main() {
 	// 崩溃与资源关联（§2.3）：查崩前 5min 的进程 RSS / 堆指标，为 OOM 提供证据链。
 	crashCorrelationSvc := service.NewCrashCorrelationService(db)
 	crashSnapshotSvc.SetCorrelation(crashCorrelationSvc)
-	// 业务对接编排服务：经探针桥下发业务命令（domain.action+payload）
-	// 并透传结果，CP 插件无关、降级即默认。此处是纯透传通道，不持有任何业务语义。
-	businessSvc := service.NewBusinessService(db, pool)
+	// 控制面按启动策略授权精确动作，业务正文和结果仍经探针桥原样透传。
+	businessSvc := service.NewBusinessService(db, pool, businessActionPolicy)
 	// 业务批量命令：目标解析 + 跨区风险分级 + confirmToken + 流式进度。
 	// 令牌密钥从主密钥域分离派生（与 Agent 传输票据、压测计划令牌同一套手法），
 	// 明文 JWT 密钥绝不复用为签名密钥。
@@ -632,8 +640,7 @@ func main() {
 		businessConfirmSigner = signer
 	}
 	businessBatchSvc := service.NewBusinessBatchService(db, businessSvc, businessConfirmSigner)
-	// 业务对账协调接口：复用批量引擎的目标解析与并发模型，只读透传插件快照。
-	// JM 不做差异计算、不预设动作名、不缓存快照；动作只读校验查 manifest。
+	// 业务对账协调接口：逐目标按启动策略校验只读，只透传插件快照，不计算差异或缓存快照。
 	businessReconcileSvc := service.NewBusinessReconcileService(db, businessSvc)
 	// 桥能力接入：桥状态 / 主题订阅 / 业务域状态，全部经既有插件桥的
 	// `core.*` 治理命令到达探针。域状态带 30s 内存缓存（不落库）。
