@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -205,6 +206,169 @@ func TestApprovalGet_ReissueFailsAfterScopeRevoked(t *testing.T) {
 	txt := firstText(res)
 	require.Contains(t, txt, "重新签发失败", "收权后重签必须失败")
 	require.NotContains(t, txt, "tk-stale", "失败时也不得把过期票交出去")
+}
+
+// ── 历史遗留：已 succeeded 但结果为空 ─────────────────────────────────────
+//
+// 下面这组用例守的是另一条缺口：结果落库能力上线**之前**就已成功的票，
+// result_json 是空的。这类票的表现为「批准了却拿不到」，与过期票同样致命，
+// 但成因不同——不是凭据过期，而是凭据根本没被存下来。
+
+// seedEmptyResultTransferCase 造一张已 succeeded、result_json 为空的历史票据。
+//
+// 用真实授权链路（不是假主体），因为恢复路径必须复用当前主体做实时授权。
+func seedEmptyResultTransferCase(
+	t *testing.T, action string,
+) (*gorm.DB, *service.ApprovalService, *service.AgentTransferTicketService, *service.AgentPrincipal, *model.Instance, *model.ApprovalTicket) {
+	t.Helper()
+	db := newStatelessTestDB(t)
+	require.NoError(t, db.AutoMigrate(
+		&model.ApprovalTicket{}, &model.ApprovalReceipt{},
+		&model.Node{}, &model.Instance{}, &model.AgentTransferTicket{},
+	))
+	agentSvc, principal, inst := seedContentPrincipal(t, db)
+	tickets, terr := service.NewAgentTransferTicketService(
+		service.DeriveAgentTransferTicketSecret([]byte("master")), agentSvc, nil)
+	require.NoError(t, terr)
+
+	svc := service.NewApprovalService(db)
+	ticket, _, err := svc.SubmitApproval(service.SubmitApprovalParams{
+		ApplicantUserID:  1,
+		ApplicantKind:    model.ApprovalApplicantAgent,
+		TokenID:          fmt.Sprintf("%d", principal.TokenID),
+		Action:           action,
+		TargetType:       "instance",
+		TargetID:         fmt.Sprintf("%d", inst.ID),
+		Payload:          map[string]any{"id": inst.ID, "direction": "upload", "path": "plugins/folia.jar"},
+		Evidence:         map[string]any{"status": model.InstanceStatusStopped},
+		Reason:           "上传 Folia jar",
+		RequireApplicant: true,
+	})
+	require.NoError(t, err)
+	// 关键前置：状态已成功，但结果为空——历史遗留的真实形态。
+	require.NoError(t, db.Model(&model.ApprovalTicket{}).Where("id = ?", ticket.ID).
+		Updates(map[string]any{
+			"status":      model.ApprovalStatusSucceeded,
+			"result_json": "",
+		}).Error)
+	return db, svc, tickets, principal, inst, ticket
+}
+
+// transferTicketRowCount 数一下库里已签发的传输票据行数，用来断言「没有重复签发」。
+func transferTicketRowCount(t *testing.T, db *gorm.DB) int64 {
+	t.Helper()
+	var n int64
+	require.NoError(t, db.Model(&model.AgentTransferTicket{}).Count(&n).Error)
+	return n
+}
+
+// TestApprovalGet_RecoversMissingTransferTicketResult 空结果的历史票据应被重建并能真用。
+//
+// 修复前：这张票永远只能返回状态 succeeded 而没有任何票据，申请人拿不到凭据。
+func TestApprovalGet_RecoversMissingTransferTicketResult(t *testing.T) {
+	_, svc, tickets, principal, inst, ticket := seedEmptyResultTransferCase(t, "file_issue_transfer_ticket")
+	deps := ToolDeps{Approval: svc, Transfer: tickets}
+
+	res := CallTool(t.Context(), deps, principal, "approval_get", map[string]any{"id": float64(ticket.ID)})
+	require.False(t, res.IsError, firstText(res))
+	txt := firstText(res)
+	require.Contains(t, txt, `"reissued":true`, "空结果应被重建而不是一直空着")
+	require.NotContains(t, txt, "resultError", "恢复成功不应带失败原因")
+
+	var payload struct {
+		Result struct {
+			Ticket    string `json:"ticket"`
+			Direction string `json:"direction"`
+			Path      string `json:"path"`
+		} `json:"result"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(txt), &payload))
+	require.NotEmpty(t, payload.Result.Ticket, "响应应包含重建后的票据")
+	require.Equal(t, "upload", payload.Result.Direction)
+	require.Equal(t, "plugins/folia.jar", payload.Result.Path)
+
+	// 「取回」必须连上「能用」：重建的票要能通过 Consume 的三重校验。
+	claims, cerr := tickets.Consume(payload.Result.Ticket)
+	require.NoError(t, cerr, "重建的票必须真能消费")
+	require.Equal(t, inst.ID, claims.InstanceID)
+}
+
+// TestApprovalGet_RecoveredResultIsPersisted 重建产物必须回写，否则每次轮询都会重新签票。
+func TestApprovalGet_RecoveredResultIsPersisted(t *testing.T) {
+	db, svc, tickets, principal, _, ticket := seedEmptyResultTransferCase(t, "file_issue_transfer_ticket")
+	deps := ToolDeps{Approval: svc, Transfer: tickets}
+	first := CallTool(t.Context(), deps, principal, "approval_get", map[string]any{"id": float64(ticket.ID)})
+	require.False(t, first.IsError, firstText(first))
+
+	// 回写生效：库里的 result_json 已非空，且内容就是本次签发的那张票。
+	var stored model.ApprovalTicket
+	require.NoError(t, db.First(&stored, ticket.ID).Error)
+	require.NotEmpty(t, stored.ResultJSON, "重建产物必须回写，否则一次性凭据可被无限刷新")
+	require.Contains(t, stored.ResultJSON, `"ticket"`)
+
+	rowsAfterFirst := transferTicketRowCount(t, db)
+
+	// 第二次读取：必须复用已回写的结果，不再签发新票。
+	second := CallTool(t.Context(), deps, principal, "approval_get", map[string]any{"id": float64(ticket.ID)})
+	require.False(t, second.IsError, firstText(second))
+	require.Equal(t, rowsAfterFirst, transferTicketRowCount(t, db), "回写后重复读取不得再签发新票")
+
+	var firstTicket, secondTicket struct {
+		Result struct {
+			Ticket string `json:"ticket"`
+		} `json:"result"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(firstText(first)), &firstTicket))
+	require.NoError(t, json.Unmarshal([]byte(firstText(second)), &secondTicket))
+	require.Equal(t, firstTicket.Result.Ticket, secondTicket.Result.Ticket,
+		"重复读取应拿到同一张票（未过期时不重签）")
+}
+
+// TestApprovalGet_RecoveredResultNotVisibleToOtherToken 恢复路径不得成为越权读取的新入口。
+func TestApprovalGet_RecoveredResultNotVisibleToOtherToken(t *testing.T) {
+	_, svc, tickets, principal, _, ticket := seedEmptyResultTransferCase(t, "file_issue_transfer_ticket")
+	deps := ToolDeps{Approval: svc, Transfer: tickets}
+
+	foreign := &service.AgentPrincipal{
+		TokenID:       principal.TokenID + 1,
+		PolicyVersion: service.AgentPolicyVersionV2,
+		Capabilities:  []string{service.AgentCapabilityInstanceContent},
+	}
+	res := CallTool(t.Context(), deps, foreign, "approval_get", map[string]any{"id": float64(ticket.ID)})
+	require.True(t, res.IsError)
+	require.Contains(t, firstText(res), "不存在")
+	require.NotContains(t, firstText(res), `"ticket"`, "越权调用不得触发重建、更不得泄露凭据")
+}
+
+// TestApprovalGet_EmptyResultWithoutTransferServiceReportsError 未装配传输服务时要说清原因。
+func TestApprovalGet_EmptyResultWithoutTransferServiceReportsError(t *testing.T) {
+	_, svc, _, principal, _, ticket := seedEmptyResultTransferCase(t, "file_issue_transfer_ticket")
+	deps := ToolDeps{Approval: svc} // Transfer 故意缺失
+
+	res := CallTool(t.Context(), deps, principal, "approval_get", map[string]any{"id": float64(ticket.ID)})
+	require.False(t, res.IsError, "取票本身不应失败："+firstText(res))
+	require.Contains(t, firstText(res), "重新签发失败", "应明确告知重建失败的原因")
+}
+
+// TestApprovalGet_EmptyResultForOtherActionStaysEmpty 只有传输票据可重建，其余动作不得凭空造结果。
+func TestApprovalGet_EmptyResultForOtherActionStaysEmpty(t *testing.T) {
+	_, svc, tickets, principal, _, ticket := seedEmptyResultTransferCase(t, "instance_stop")
+	deps := ToolDeps{Approval: svc, Transfer: tickets}
+
+	res := CallTool(t.Context(), deps, principal, "approval_get", map[string]any{"id": float64(ticket.ID)})
+	require.False(t, res.IsError, firstText(res))
+	require.NotContains(t, firstText(res), `"result"`, "非传输票据动作没有可重建的凭据")
+	require.NotContains(t, firstText(res), "resultError", "没结果不等于出错")
+}
+
+// TestApprovalGet_RecoversActionWithMCPPrefix 历史票据的 action 带 mcp. 前缀时同样能恢复。
+func TestApprovalGet_RecoversActionWithMCPPrefix(t *testing.T) {
+	_, svc, tickets, principal, _, ticket := seedEmptyResultTransferCase(t, "mcp.file_issue_transfer_ticket")
+	deps := ToolDeps{Approval: svc, Transfer: tickets}
+
+	res := CallTool(t.Context(), deps, principal, "approval_get", map[string]any{"id": float64(ticket.ID)})
+	require.False(t, res.IsError, firstText(res))
+	require.Contains(t, firstText(res), `"reissued":true`, "mcp. 前缀不应让恢复失效")
 }
 
 // 保证测试用的 DB 类型显式可见（helper 返回 *gorm.DB）。
