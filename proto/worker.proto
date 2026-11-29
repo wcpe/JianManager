@@ -2304,6 +2304,8 @@ message PluginCommand {
   // payload_json 结构化业务参数（JBIS）：业务动作的入参以 JSON 承载（如 economy.balance 的 player/currency），
   // 与 args（治理用 repeated string）并存；治理命令此字段空。
   string payload_json = 7;
+  // 单实例用户业务入口完成授权后附带的来源上下文；缺省为未知，不参与授权。
+  PluginCommandPrincipal principal = 8;
 }
 
 message SendPluginCommandRequest {
@@ -3360,4 +3362,12 @@ message LogClearIdentityConflictsResponse {
   // 与"实际改了谁"在同一份凭据里可对照。
   repeated string skipped_sources = 4;
   LogError error = 5;
+}
+
+// PluginCommandPrincipal 是下发给探针的业务来源上下文，与业务参数及治理原因独立。
+message PluginCommandPrincipal {
+  string operator = 1;
+  uint64 operator_id = 2;
+  string node_id = 3;
+  string reason = 4;
 }

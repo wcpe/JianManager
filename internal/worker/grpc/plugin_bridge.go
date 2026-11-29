@@ -290,6 +290,15 @@ func pluginCommandFrame(cmd *workerpb.PluginCommand) map[string]interface{} {
 	// payloadJson 承载结构化业务参数。仅非空时附带，治理命令帧保持原样不变。
 	if cmd.Domain != "" {
 		frame["domain"] = cmd.Domain
+		// 业务来源只信独立字段；缺省时不从业务参数或治理字段推断身份。
+		if principal := cmd.GetPrincipal(); principal != nil && cmd.Domain != "core" && cmd.Domain != "jbis" {
+			frame["principal"] = map[string]interface{}{
+				"operator":   principal.GetOperator(),
+				"operatorId": principal.GetOperatorId(),
+				"nodeId":     principal.GetNodeId(),
+				"reason":     principal.GetReason(),
+			}
+		}
 	}
 	if cmd.PayloadJson != "" {
 		frame["payloadJson"] = cmd.PayloadJson

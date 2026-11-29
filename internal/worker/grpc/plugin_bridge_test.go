@@ -163,3 +163,31 @@ func TestPluginCommandFrame_BusinessDomainPayload(t *testing.T) {
 	assert.Equal(t, "kick", gov["action"])
 	assert.Equal(t, "bob", gov["target"])
 }
+
+func TestPluginCommandFrame_BusinessPrincipal(t *testing.T) {
+	principal := &workerpb.PluginCommandPrincipal{
+		Operator: "fixture-user", OperatorId: 8, NodeId: "fixture-node", Reason: "fixture-context",
+	}
+	const payload = `{"operator":"payload-value","operatorId":17,"nodeId":"payload-node","reason":"payload-context"}`
+	t.Run("独立来源且用户 ID 为数字", func(t *testing.T) {
+		frame := pluginCommandFrame(&workerpb.PluginCommand{
+			Domain: "cardpack", Action: "list", PayloadJson: payload, Principal: principal,
+		})
+		assert.Equal(t, map[string]interface{}{
+			"operator": "fixture-user", "operatorId": uint64(8), "nodeId": "fixture-node", "reason": "fixture-context",
+		}, frame["principal"])
+		assert.Equal(t, payload, frame["payloadJson"])
+		assert.Empty(t, frame["reason"], "业务来源原因不得进入治理原因字段")
+	})
+	t.Run("旧业务帧不从 payload 推断来源", func(t *testing.T) {
+		frame := pluginCommandFrame(&workerpb.PluginCommand{Domain: "cardpack", Action: "list", PayloadJson: payload})
+		assert.NotContains(t, frame, "principal")
+	})
+	for _, domain := range []string{"", "core", "jbis"} {
+		t.Run("治理或元查询帧忽略业务来源/"+domain, func(t *testing.T) {
+			frame := pluginCommandFrame(&workerpb.PluginCommand{Domain: domain, Action: "kick", Reason: "fixture-governance", Principal: principal})
+			assert.NotContains(t, frame, "principal")
+			assert.Equal(t, "fixture-governance", frame["reason"])
+		})
+	}
+}
