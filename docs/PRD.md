@@ -665,8 +665,6 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-557 | 实例日志检索分析与字段探索 [规格][s196] | P1 | ✅ 已交付@v0.24.0 |
 | FR-558 | 实例日志安全高级查询表达式与预算控制 [规格][s197] | P1 | ✅ 已交付@v0.24.0 |
 | FR-559 | 实例日志浏览器端实时流式跟随 [规格][s198] | P1 | ✅ 已交付@v0.24.0 |
-| FR-560 | 探针托管配置运营面：三层配置、灰度下发编排、对账矩阵与可视化/YAML 编辑 [规格][s199] | P1 | ✅ 已交付@v0.25.0 |
-| FR-561 | 探针托管协议地基与控制面接入（补录上游存量）[规格][s200] | P1 | ✅ 已交付@v0.24.0 |
 
 | FR-560 | 用户令牌数据模型与服务（feat，净新）：新建 `user_token` 表（**不复用 agent_token**，审计主体分离），字段含 user_id/name/device_label/token_hash/token_prefix/scoped_node_ids/scoped_instance_ids/capabilities/expires_at/revoked/auth_version/last_used_at；明文 `jmut_*` 仅创建时返回一次；权限 = **token scope ∩ 用户 RBAC**（不能放大，降权自动收窄，AuthVersion 递增全部失效）→ `docs/specs/user-token/spec.md`（需 spec + ADR-112） | P0 | ✅ 已交付@v0.25.0 |
 | FR-561 | 用户令牌管理 API（feat，净新）：`POST/GET/DELETE /api/v1/user/tokens`；仅操作本人，平台管理员可吊销任意；与 `/agent/tokens` 完全隔离；越权 403 → `docs/specs/user-token/spec.md`（需 spec） | P0 | ✅ 已交付@v0.25.0 |
@@ -681,6 +679,8 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-570 | 重型任务数据库级单在途队列：同节点同类重型操作在数据库层保证单在途——同参数请求幂等复用在途任务、异参冲突返回占用者信息、失联任务自愈回收、支持就地强停 | P1 | ✅ 已交付@v0.25.0 |
 | FR-571 | 通用设置组件：声明式字段类型、草稿模型与行级校验的通用设置编辑组件，落地为设置类页面唯一实现，含成对路径覆盖表的可视化编辑 | P1 | ✅ 已交付@v0.25.0 |
 | FR-572 | 运行时路径探测与本机登记：按用户给定路径探测运行时类型与版本（jdk/nodejs），支持把本机自定义路径下已有的运行时登记入库 | P1 | ✅ 已交付@v0.25.0 |
+| FR-573 | 探针托管配置运营面：三层配置、灰度下发编排、对账矩阵与可视化/YAML 编辑 [规格][s199] | P1 | ✅ 已交付@v0.25.0 |
+| FR-574 | 探针托管协议地基与控制面接入（补录上游存量）[规格][s200] | P1 | ✅ 已交付@v0.24.0 |
 ### 范围外（后续版本，暂不纳入 V1）
 
 | 编号 | 需求 | 预计版本 |

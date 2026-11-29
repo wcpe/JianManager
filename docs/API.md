@@ -4669,14 +4669,14 @@ Control Plane 内嵌 MCP 网关（最小 JSON-RPC over HTTP，无第三方 MCP S
 - **错误**: 400 `window` 非时长字符串或超出 1h~168h | 401 未认证 | 403 无权限 | 404 调用流水未启用 | 500 聚合查询失败
 - **管理员干预**：无会话可踢——需要立即阻断某凭据时**吊销该 Token**，下一个请求即失效。
 
-## 探针托管配置（FR-560 / 协议 FR-561）
+## 探针托管配置（FR-573 / 协议 FR-574）
 
 托管模式下探针不再以本地 `config.yml` 为权威配置，而由控制面经插件桥下发。本组端点覆盖三层配置、
 灰度下发编排与对账矩阵。
 
-- **协议权威定义**：[specs/probe-managed-mode/spec.md](specs/probe-managed-mode/spec.md)（FR-561）——
+- **协议权威定义**：[specs/probe-managed-mode/spec.md](specs/probe-managed-mode/spec.md)（FR-574）——
   帧格式、载荷位置、字段语义与三档分级。改协议先改那份，本文只描述对外 HTTP 面。
-- **运营面设计**：[specs/probe-managed-config/spec.md](specs/probe-managed-config/spec.md)（FR-560）。
+- **运营面设计**：[specs/probe-managed-config/spec.md](specs/probe-managed-config/spec.md)（FR-573）。
 
 **权限**：读写统一走 `instance.read` / `instance.write`。托管配置会改变所有被覆盖实例的运行行为，
 与「改实例配置」同一风险档，故沿用既有权限节点，不新造。
