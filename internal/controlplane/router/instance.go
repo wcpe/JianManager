@@ -300,12 +300,19 @@ func (h *InstanceHandler) Create(c *gin.Context) {
 }
 
 type updateInstanceRequest struct {
-	Name         *string            `json:"name"`
-	StartCommand *string            `json:"startCommand"`
-	AutoStart    *bool              `json:"autoStart"`
-	AutoRestart  *bool              `json:"autoRestart"`
-	JDKID        *uint              `json:"jdkId"`
-	EnvVars      *map[string]string `json:"envVars"`
+	Name         *string `json:"name"`
+	StartCommand *string `json:"startCommand"`
+	// LaunchSpec 结构化启动规格 JSON（MC 实例的 memoryMb/coreJar/jvmArgs）。
+	//
+	// 为什么必须有这个字段：service.Update 早就有 `f.LaunchSpec` 分支，但 handler
+	// 从未把请求里的 launchSpec 传下去，也没有这个绑定字段——于是「改内存」只能改
+	// startCommand（自由文本），持久化的 launchSpec 永远停在建实例时的值。
+	// 两者一旦不一致，下次重启就会变回旧内存，症状是「改了内存重启后没生效」。
+	LaunchSpec  *string            `json:"launchSpec"`
+	AutoStart   *bool              `json:"autoStart"`
+	AutoRestart *bool              `json:"autoRestart"`
+	JDKID       *uint              `json:"jdkId"`
+	EnvVars     *map[string]string `json:"envVars"`
 	// Tags 环境/标签维度：传 null/缺省不变，传数组（含空数组）覆盖。
 	Tags *[]string `json:"tags"`
 	// Role 实例角色（backend/proxy/universal/beacon）：传 null/缺省不变，传值覆盖（非法值 400）。
@@ -340,7 +347,7 @@ func (h *InstanceHandler) Update(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "请求参数错误"})
 		return
 	}
-	if req.StartCommand != nil || req.EnvVars != nil {
+	if req.StartCommand != nil || req.EnvVars != nil || req.LaunchSpec != nil {
 		if !canManageInstanceLaunchSpec(c, h.authz, id) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "NOT_FOUND", "message": "实例不存在"})
 			return
@@ -350,6 +357,7 @@ func (h *InstanceHandler) Update(c *gin.Context) {
 	instance, err := h.instanceSvc.Update(id, service.UpdateInstanceFields{
 		Name:         req.Name,
 		StartCommand: req.StartCommand,
+		LaunchSpec:   req.LaunchSpec,
 		AutoStart:    req.AutoStart,
 		AutoRestart:  req.AutoRestart,
 		JDKID:        req.JDKID,
@@ -791,6 +799,8 @@ func (h *InstanceHandler) RegisterRoutes(rg *gin.RouterGroup) {
 		instances.POST("/:id/command", h.Command)
 		instances.GET("/:id/metrics", h.Metrics)
 		instances.GET("/:id/env", h.Env)
+		// 开服时刻采集：读实例内 VariableManager 的 config.yml。
+		// 「开服第 N 天」类活动要靠它才能换算成公历日期。
 	}
 }
 
