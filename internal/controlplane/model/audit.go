@@ -37,6 +37,26 @@ type AuditLog struct {
 	ConversationID *uint  `gorm:"index" json:"conversationId,omitempty"`
 	RunID          *uint  `gorm:"index" json:"runId,omitempty"`
 	CallID         string `gorm:"type:varchar(64);index" json:"callId,omitempty"`
+
+	// 业务通道维度（domain / verb / channel）。
+	//
+	// 与上面三项同一个理由：业务下发审计原本把 domain/action 塞在 Detail JSON 里，
+	// 想按业务域筛选就只剩 `LIKE '%"domain":"economy"%'` 全表扫描。审计表恰恰是最容易
+	// 变大的那张表，所以这三个「要被筛」的维度必须是独立可索引列。
+	//
+	// **只记通道事实，不记业务内容**（ADR-106 铁律）：这里存的是「往哪个域发了什么动作、
+	// 从哪条入口进来」，不是 payload/output。payload 列一旦出现，紧接着的需求必然是
+	// 按 payload 查询与聚合，那正是花力气退役掉的能力。
+	//
+	// 三个列都可空：绝大多数审计行与业务通道无关（登录、改配置、启停实例），
+	// 它们保持 NULL 即可，不参与业务筛选也不影响既有查询。
+	Domain *string `gorm:"type:varchar(64);index:idx_audit_channel_domain" json:"domain,omitempty"`
+	Verb   *string `gorm:"type:varchar(64);index:idx_audit_channel_verb" json:"verb,omitempty"`
+	// Channel 下发入口：human（浏览器 JWT）/ agent（Agent Token）。
+	//
+	// 为什么不靠 UserID 推断：Agent Token 调用时 UserID 是签发者的，
+	// 与人手动操作的历史记录混在一起就再也分不开「这条是谁下的」。
+	Channel *string `gorm:"type:varchar(16);index:idx_audit_channel_channel" json:"channel,omitempty"`
 }
 
 // BeforeCreate 创建前自动生成 UUID。
