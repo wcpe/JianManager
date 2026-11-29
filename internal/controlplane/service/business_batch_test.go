@@ -93,7 +93,18 @@ func newBatchExecuteFixture(t *testing.T, n int) *batchExecuteFixture {
 	pool.SetWorkerClientForTest(node.UUID, worker)
 
 	signer := newTestSigner(t)
-	svc := NewBusinessBatchService(db, NewBusinessService(db, pool), signer)
+	var rules []BusinessActionPolicyRule
+	for _, inst := range insts {
+		for action, risk := range map[string]string{
+			"start": BusinessActionRiskWrite, "stop": BusinessActionRiskWrite,
+			"query": BusinessActionRiskRead, "purge": BusinessActionRiskDestructive,
+		} {
+			rules = append(rules, BusinessActionPolicyRule{InstanceID: inst.ID, Domain: "activity", Action: action, Risk: risk})
+		}
+	}
+	policy, err := NewBusinessActionPolicy(rules)
+	require.NoError(t, err)
+	svc := NewBusinessBatchService(db, NewBusinessService(db, pool, policy), signer)
 	return &batchExecuteFixture{
 		db: db, svc: svc, signer: signer, worker: worker, pool: pool,
 		group: g.ID, insts: insts,
@@ -105,38 +116,54 @@ func (f *batchExecuteFixture) target() BusinessTarget {
 	return BusinessTarget{GroupIDs: []uint{f.group}}
 }
 
-// TestBusinessBatch_Execute_PartialFailureIsNotOverallFailure
-// 5 台里 1 台回执失败 → 整体仍成功返回（无 error），计数 4 success + 1 failed。
-func TestBusinessBatch_Execute_PartialFailureIsNotOverallFailure(t *testing.T) {
+// TestBusinessBatch_Execute_PartialOutcomes 区分未知回执与明确不可用，不将两者计为失败。
+func TestBusinessBatch_Execute_PartialOutcomes(t *testing.T) {
 	f := newBatchExecuteFixture(t, 5)
-	failMsg := "插件拒绝执行"
-	f.worker.behavior = map[string]*string{f.insts[2].UUID: &failMsg}
+	unknown := "假宿主回执不可判定"
+	offline := "探针未连接"
+	f.worker.behavior = map[string]*string{f.insts[2].UUID: &unknown, f.insts[3].UUID: &offline}
 
 	resp, err := f.svc.Execute(context.Background(), BusinessBatchRequest{
-		Target:     f.target(),
-		Domain:     "activity",
-		Action:     "start",
-		RequestID:  "req-1",
-		ActionRisk: BusinessActionRiskWrite,
+		Target:    f.target(),
+		Domain:    "activity",
+		Action:    "start",
+		RequestID: "req-1",
 	}, BusinessTargetScope{})
 	require.NoError(t, err, "部分失败不应变成整体错误")
 	assert.Equal(t, 5, resp.Total)
-	assert.Equal(t, 4, resp.Succeeded)
-	assert.Equal(t, 1, resp.Failed)
-	assert.Equal(t, 0, resp.Offline)
+	assert.Equal(t, 3, resp.Succeeded)
+	assert.Zero(t, resp.Failed)
+	assert.Equal(t, 1, resp.Timeout)
+	assert.Equal(t, 1, resp.Offline)
 	assert.Len(t, resp.Results, 5)
 
 	for _, r := range resp.Results {
-		if r.InstanceID == f.insts[2].ID {
-			assert.Equal(t, BusinessInstanceFailed, r.Status)
-			assert.Equal(t, failMsg, r.Error)
-		} else {
+		switch r.InstanceID {
+		case f.insts[2].ID:
+			assert.Equal(t, BusinessInstanceTimeout, r.Status)
+			assert.Contains(t, r.Error, "结果未知")
+			assert.NotContains(t, r.Error, unknown)
+		case f.insts[3].ID:
+			assert.Equal(t, BusinessInstanceOffline, r.Status)
+		default:
 			assert.Equal(t, BusinessInstanceSuccess, r.Status)
 			assert.JSONEq(t, `{"ok":true}`, string(r.Output))
 		}
 	}
 	// total == 各状态之和（对账口径）
 	assert.Equal(t, resp.Total, resp.Succeeded+resp.Failed+resp.Offline+resp.Timeout+resp.Skipped)
+}
+
+// TestBusinessBatch_RunOne_TransportPreconditionFailed 明确的派发前拒绝仍记为失败，而不是未知。
+func TestBusinessBatch_RunOne_TransportPreconditionFailed(t *testing.T) {
+	f := newBatchExecuteFixture(t, 1)
+	inst := *f.insts[0]
+	// 用过时的节点快照模拟派发前的已知失败，不连接真实 Worker。
+	inst.Node.UUID = "fixture-old-node"
+	result := f.svc.runOne(context.Background(), inst, BusinessBatchRequest{RequestID: "fixture"},
+		BusinessAction{Domain: "activity", Action: "start", Risk: BusinessActionRiskWrite}, "")
+	assert.Equal(t, BusinessInstanceFailed, result.Status)
+	assert.Zero(t, f.worker.callCount())
 }
 
 // TestBusinessBatch_Execute_OfflineNotDispatched 非 RUNNING 实例记 offline 且**不下发**。
@@ -147,7 +174,6 @@ func TestBusinessBatch_Execute_OfflineNotDispatched(t *testing.T) {
 
 	resp, err := f.svc.Execute(context.Background(), BusinessBatchRequest{
 		Target: f.target(), Domain: "activity", Action: "start", RequestID: "req-off",
-		ActionRisk: BusinessActionRiskWrite,
 	}, BusinessTargetScope{})
 	require.NoError(t, err)
 	assert.Equal(t, 2, resp.Succeeded)
@@ -170,7 +196,6 @@ func TestBusinessBatch_Execute_NodeNotConnectedIsOffline(t *testing.T) {
 
 	resp, err := f.svc.Execute(context.Background(), BusinessBatchRequest{
 		Target: f.target(), Domain: "activity", Action: "start", RequestID: "req-nc",
-		ActionRisk: BusinessActionRiskWrite,
 	}, BusinessTargetScope{})
 	require.NoError(t, err)
 	assert.Equal(t, 2, resp.Offline, "节点未连属于「未下发」，应计 offline")
@@ -187,7 +212,6 @@ func TestBusinessBatch_Execute_TimeoutDoesNotBlockOthers(t *testing.T) {
 	start := time.Now()
 	resp, err := f.svc.Execute(context.Background(), BusinessBatchRequest{
 		Target: f.target(), Domain: "activity", Action: "start", RequestID: "req-timeout",
-		ActionRisk: BusinessActionRiskWrite,
 	}, BusinessTargetScope{})
 	require.NoError(t, err)
 	elapsed := time.Since(start)
@@ -203,7 +227,6 @@ func TestBusinessBatch_Execute_IdempotentReplay(t *testing.T) {
 	f := newBatchExecuteFixture(t, 3)
 	req := BusinessBatchRequest{
 		Target: f.target(), Domain: "activity", Action: "start", RequestID: "req-idem",
-		ActionRisk: BusinessActionRiskWrite,
 	}
 	first, err := f.svc.Execute(context.Background(), req, BusinessTargetScope{})
 	require.NoError(t, err)
@@ -223,7 +246,6 @@ func TestBusinessBatch_Execute_IdempotencyKeyReused(t *testing.T) {
 	f := newBatchExecuteFixture(t, 2)
 	req := BusinessBatchRequest{
 		Target: f.target(), Domain: "activity", Action: "start", RequestID: "req-reuse",
-		ActionRisk: BusinessActionRiskWrite,
 	}
 	_, err := f.svc.Execute(context.Background(), req, BusinessTargetScope{})
 	require.NoError(t, err)
@@ -242,7 +264,6 @@ func TestBusinessBatch_Execute_IdempotencyScopedByIssuer(t *testing.T) {
 	f := newBatchExecuteFixture(t, 2)
 	base := BusinessBatchRequest{
 		Target: f.target(), Domain: "activity", Action: "start", RequestID: "shared-id",
-		ActionRisk: BusinessActionRiskWrite,
 	}
 	base.IssuerKey = "user:1"
 	first, err := f.svc.Execute(context.Background(), base, BusinessTargetScope{})
@@ -262,7 +283,6 @@ func TestBusinessBatch_Execute_TargetEmpty(t *testing.T) {
 	f := newBatchExecuteFixture(t, 0)
 	_, err := f.svc.Execute(context.Background(), BusinessBatchRequest{
 		Target: f.target(), Domain: "activity", Action: "start", RequestID: "req-empty",
-		ActionRisk: BusinessActionRiskWrite,
 	}, BusinessTargetScope{})
 	require.ErrorIs(t, err, ErrBusinessTargetEmpty)
 	code, status := BusinessBatchErrorCode(err)
@@ -272,19 +292,15 @@ func TestBusinessBatch_Execute_TargetEmpty(t *testing.T) {
 
 // TestBusinessBatch_Execute_ConfirmationRequired 跨大区无 token → CONFIRMATION_REQUIRED。
 func TestBusinessBatch_Execute_ConfirmationRequired(t *testing.T) {
-	f := newBatchExecuteFixture(t, 1)
-	// 再造一个大区，把目标铺到两个大区上
+	f := newBatchExecuteFixture(t, 2)
+	// 建两个大区，把目标铺到两处。
 	regionA := mkGroup(t, f.db, "region-a", &f.group)
 	regionB := mkGroup(t, f.db, "region-b", &f.group)
-	require.NoError(t, f.db.Create(&model.InstanceGroupMember{
-		GroupID: regionA.ID, InstanceID: f.insts[0].ID}).Error)
-	other := mkBatchInstance(t, f.db, "other", f.insts[0].NodeID, model.InstanceStatusRunning)
-	require.NoError(t, f.db.Create(&model.InstanceGroupMember{
-		GroupID: regionB.ID, InstanceID: other.ID}).Error)
+	linkGroup(t, f.db, regionA.ID, f.insts[0].ID)
+	linkGroup(t, f.db, regionB.ID, f.insts[1].ID)
 
 	_, err := f.svc.Execute(context.Background(), BusinessBatchRequest{
 		Target: f.target(), Domain: "activity", Action: "start", RequestID: "req-confirm",
-		ActionRisk: BusinessActionRiskWrite,
 	}, BusinessTargetScope{})
 	require.ErrorIs(t, err, ErrBusinessConfirmationRequired)
 	code, status := BusinessBatchErrorCode(err)
@@ -297,7 +313,7 @@ func TestBusinessBatch_Execute_ConfirmationRequired(t *testing.T) {
 func TestBusinessBatch_Execute_ReasonRequired(t *testing.T) {
 	f := newBatchExecuteFixture(t, 1)
 	// 先预览拿 token（critical 需要 token + reason）
-	preview, err := f.svc.Preview(f.target(), BusinessActionRiskDestructive, "user:1", BusinessTargetScope{})
+	preview, err := f.svc.Preview(f.target(), "activity", "purge", "user:1", BusinessTargetScope{})
 	require.NoError(t, err)
 	require.Equal(t, BusinessRiskCritical, preview.Risk.Level)
 	require.NotEmpty(t, preview.ConfirmToken)
@@ -305,8 +321,7 @@ func TestBusinessBatch_Execute_ReasonRequired(t *testing.T) {
 	_, err = f.svc.Execute(context.Background(), BusinessBatchRequest{
 		ConfirmToken: preview.ConfirmToken,
 		Domain:       "activity", Action: "purge", RequestID: "req-reason",
-		ActionRisk: BusinessActionRiskDestructive,
-		IssuerKey:  "user:1",
+		IssuerKey: "user:1",
 	}, BusinessTargetScope{})
 	require.ErrorIs(t, err, ErrBusinessReasonRequired)
 	code, status := BusinessBatchErrorCode(err)
@@ -319,7 +334,7 @@ func TestBusinessBatch_Execute_ReasonRequired(t *testing.T) {
 func TestBusinessBatch_Execute_TargetChanged(t *testing.T) {
 	f := newBatchExecuteFixture(t, 1)
 	// 用 DESTRUCTIVE 强制走 token 路径（单实例 low 风险不签 token）
-	preview, err := f.svc.Preview(f.target(), BusinessActionRiskDestructive, "user:1", BusinessTargetScope{})
+	preview, err := f.svc.Preview(f.target(), "activity", "purge", "user:1", BusinessTargetScope{})
 	require.NoError(t, err)
 	require.NotEmpty(t, preview.ConfirmToken)
 
@@ -330,7 +345,7 @@ func TestBusinessBatch_Execute_TargetChanged(t *testing.T) {
 	_, err = f.svc.Execute(context.Background(), BusinessBatchRequest{
 		ConfirmToken: preview.ConfirmToken,
 		Domain:       "activity", Action: "purge", RequestID: "req-changed",
-		ActionRisk: BusinessActionRiskDestructive, Reason: "清理活动数据",
+		Reason:    "清理活动数据",
 		IssuerKey: "user:1",
 	}, BusinessTargetScope{})
 	require.ErrorIs(t, err, ErrBusinessTargetChanged)
@@ -343,13 +358,13 @@ func TestBusinessBatch_Execute_TargetChanged(t *testing.T) {
 // TestBusinessBatch_Execute_TokenCrossAccount 他人 token → TOKEN_MISMATCH。
 func TestBusinessBatch_Execute_TokenCrossAccount(t *testing.T) {
 	f := newBatchExecuteFixture(t, 1)
-	preview, err := f.svc.Preview(f.target(), BusinessActionRiskDestructive, "user:1", BusinessTargetScope{})
+	preview, err := f.svc.Preview(f.target(), "activity", "purge", "user:1", BusinessTargetScope{})
 	require.NoError(t, err)
 
 	_, err = f.svc.Execute(context.Background(), BusinessBatchRequest{
 		ConfirmToken: preview.ConfirmToken,
 		Domain:       "activity", Action: "purge", RequestID: "req-cross",
-		ActionRisk: BusinessActionRiskDestructive, Reason: "x",
+		Reason:    "x",
 		IssuerKey: "user:2",
 	}, BusinessTargetScope{})
 	require.ErrorIs(t, err, ErrBusinessTokenMismatch)
@@ -365,7 +380,7 @@ func TestBusinessBatch_Execute_TokenExpired(t *testing.T) {
 	f.signer.SetTTL(time.Minute)
 	f.signer.SetClock(func() time.Time { return base })
 
-	preview, err := f.svc.Preview(f.target(), BusinessActionRiskDestructive, "user:1", BusinessTargetScope{})
+	preview, err := f.svc.Preview(f.target(), "activity", "purge", "user:1", BusinessTargetScope{})
 	require.NoError(t, err)
 	require.NotEmpty(t, preview.ConfirmToken)
 
@@ -373,7 +388,7 @@ func TestBusinessBatch_Execute_TokenExpired(t *testing.T) {
 	_, err = f.svc.Execute(context.Background(), BusinessBatchRequest{
 		ConfirmToken: preview.ConfirmToken,
 		Domain:       "activity", Action: "purge", RequestID: "req-exp",
-		ActionRisk: BusinessActionRiskDestructive, Reason: "x",
+		Reason:    "x",
 		IssuerKey: "user:1",
 	}, BusinessTargetScope{})
 	require.ErrorIs(t, err, ErrBusinessTokenExpired)
@@ -385,7 +400,7 @@ func TestBusinessBatch_Execute_TokenExpired(t *testing.T) {
 // TestBusinessBatch_Preview_LowRiskNoToken 低风险预览不签发 token。
 func TestBusinessBatch_Preview_LowRiskNoToken(t *testing.T) {
 	f := newBatchExecuteFixture(t, 3)
-	preview, err := f.svc.Preview(f.target(), BusinessActionRiskWrite, "user:1", BusinessTargetScope{})
+	preview, err := f.svc.Preview(f.target(), "activity", "start", "user:1", BusinessTargetScope{})
 	require.NoError(t, err)
 	assert.Equal(t, BusinessRiskLow, preview.Risk.Level)
 	assert.Empty(t, preview.ConfirmToken, "low 风险不该诱导用户走确认流程")
@@ -396,7 +411,7 @@ func TestBusinessBatch_Preview_LowRiskNoToken(t *testing.T) {
 // TestBusinessBatch_Preview_Empty 空目标预览返回 TARGET_EMPTY。
 func TestBusinessBatch_Preview_Empty(t *testing.T) {
 	f := newBatchExecuteFixture(t, 0)
-	_, err := f.svc.Preview(f.target(), BusinessActionRiskWrite, "user:1", BusinessTargetScope{})
+	_, err := f.svc.Preview(f.target(), "activity", "start", "user:1", BusinessTargetScope{})
 	require.ErrorIs(t, err, ErrBusinessTargetEmpty)
 }
 
@@ -410,7 +425,6 @@ func TestBusinessBatch_Progress_MonotonicAndConsistent(t *testing.T) {
 	var frames []BusinessBatchProgress
 	resp, err := f.svc.ExecuteWithProgress(context.Background(), BusinessBatchRequest{
 		Target: f.target(), Domain: "activity", Action: "start", RequestID: "req-progress",
-		ActionRisk: BusinessActionRiskWrite,
 	}, BusinessTargetScope{}, func(p BusinessBatchProgress) {
 		mu.Lock()
 		frames = append(frames, p)
@@ -439,7 +453,6 @@ func TestBusinessBatch_Execute_ScopeConvergence(t *testing.T) {
 	f := newBatchExecuteFixture(t, 2)
 	resp, err := f.svc.Execute(context.Background(), BusinessBatchRequest{
 		Target: f.target(), Domain: "activity", Action: "start", RequestID: "req-scope",
-		ActionRisk: BusinessActionRiskWrite,
 	}, BusinessTargetScope{IDs: []uint{f.insts[0].ID}, Scoped: true})
 	require.NoError(t, err)
 	assert.Equal(t, 1, resp.Total)
@@ -452,7 +465,7 @@ func TestBusinessBatch_Execute_InvalidPayload(t *testing.T) {
 	f := newBatchExecuteFixture(t, 2)
 	_, err := f.svc.Execute(context.Background(), BusinessBatchRequest{
 		Target: f.target(), Domain: "activity", Action: "start", RequestID: "req-payload",
-		Payload: json.RawMessage(`"a string"`), ActionRisk: BusinessActionRiskWrite,
+		Payload: json.RawMessage(`"a string"`),
 	}, BusinessTargetScope{})
 	require.ErrorIs(t, err, ErrInvalidBusinessCommand)
 	assert.Equal(t, 0, f.worker.callCount())
@@ -463,7 +476,7 @@ func TestBusinessBatch_Execution_WriteContextInjected(t *testing.T) {
 	f := newBatchExecuteFixture(t, 1)
 	_, err := f.svc.Execute(context.Background(), BusinessBatchRequest{
 		Target: f.target(), Domain: "activity", Action: "start", RequestID: "task-key-1",
-		Payload: json.RawMessage(`{"activityId":"spring"}`), ActionRisk: BusinessActionRiskWrite,
+		Payload:  json.RawMessage(`{"activityId":"spring"}`),
 		Operator: "alice", OperatorID: 7,
 	}, BusinessTargetScope{})
 	require.NoError(t, err)
@@ -507,15 +520,14 @@ func TestBusinessBatchErrorCode(t *testing.T) {
 // 前置校验失败后，用同一个 requestId 修正参数重试必须真的执行（占位已撤销）。
 func TestBusinessBatch_RetryAfterPrecheckFailure_NotSwallowedByPlaceholder(t *testing.T) {
 	f := newBatchExecuteFixture(t, 2)
-	preview, err := f.svc.Preview(f.target(), BusinessActionRiskDestructive, "", BusinessTargetScope{})
+	preview, err := f.svc.Preview(f.target(), "activity", "purge", "user:1", BusinessTargetScope{})
 	require.NoError(t, err)
 	require.NotEmpty(t, preview.ConfirmToken)
 
 	// 首次：有 token 但缺 reason → critical 被 REASON_REQUIRED 拦下
 	base := BusinessBatchRequest{
 		ConfirmToken: preview.ConfirmToken,
-		Target:       f.target(), Domain: "activity", Action: "start", RequestID: "req-retry",
-		ActionRisk: BusinessActionRiskDestructive,
+		Target:       f.target(), Domain: "activity", Action: "purge", RequestID: "req-retry", IssuerKey: "user:1",
 	}
 	_, err = f.svc.Execute(context.Background(), base, BusinessTargetScope{})
 	require.ErrorIs(t, err, ErrBusinessReasonRequired)
@@ -536,7 +548,7 @@ func TestBusinessBatch_Execute_ReadActionSkipsWriteContext(t *testing.T) {
 	f := newBatchExecuteFixture(t, 1)
 	_, err := f.svc.Execute(context.Background(), BusinessBatchRequest{
 		Target: f.target(), Domain: "activity", Action: "query", RequestID: "task-read",
-		Payload: json.RawMessage(`{"activityId":"spring"}`), ActionRisk: BusinessActionRiskRead,
+		Payload:  json.RawMessage(`{"activityId":"spring"}`),
 		Operator: "alice", OperatorID: 7,
 	}, BusinessTargetScope{})
 	require.NoError(t, err)
@@ -549,14 +561,150 @@ func TestBusinessBatch_Execute_ReadActionSkipsWriteContext(t *testing.T) {
 	assert.Equal(t, "spring", sent["activityId"])
 }
 
+// TestBusinessBatch_WriteEnvelopeCheckedForAllTargets 第二台节点与信封冲突时，整批不得派发或进入幂等窗口。
+func TestBusinessBatch_WriteEnvelopeCheckedForAllTargets(t *testing.T) {
+	f := newBatchExecuteFixture(t, 2)
+	otherNode := &model.Node{Name: "n2", UUID: "node-uuid-2", GRPCPort: 9200, WSPort: 9202}
+	require.NoError(t, f.db.Create(otherNode).Error)
+	require.NoError(t, f.db.Model(&model.Instance{}).Where("id = ?", f.insts[1].ID).Update("node_id", otherNode.ID).Error)
+	f.pool.SetWorkerClientForTest(otherNode.UUID, f.worker)
+	var firstNode model.Node
+	require.NoError(t, f.db.First(&firstNode, f.insts[0].NodeID).Error)
+	payload, err := json.Marshal(map[string]string{"nodeId": firstNode.UUID, "activityId": "spring"})
+	require.NoError(t, err)
+	req := BusinessBatchRequest{Target: f.target(), Domain: "activity", Action: "start", RequestID: "write-envelope", Payload: payload}
+	_, err = f.svc.ExecuteWithProgress(context.Background(), req, BusinessTargetScope{}, func(BusinessBatchProgress) {
+		t.Error("信封冲突是前置错误，不应发进度")
+	})
+	require.ErrorIs(t, err, ErrInvalidBusinessCommand)
+	assert.Zero(t, f.worker.callCount())
+	assert.Zero(t, f.svc.IdempotencyWindowSize())
+
+	req.Payload = json.RawMessage(`{"activityId":"spring"}`)
+	resp, err := f.svc.Execute(context.Background(), req, BusinessTargetScope{})
+	require.NoError(t, err)
+	assert.Equal(t, 2, resp.Succeeded)
+}
+
+// TestBusinessBatch_ScopeConvergesBeforeActionPolicy 只评估范围内目标；范围内有未知动作则整批拒绝。
+func TestBusinessBatch_ScopeConvergesBeforeActionPolicy(t *testing.T) {
+	f := newBatchExecuteFixture(t, 2)
+	policy, err := NewBusinessActionPolicy([]BusinessActionPolicyRule{{
+		InstanceID: f.insts[0].ID, Domain: "fixture", Action: "measure", Risk: BusinessActionRiskRead,
+	}})
+	require.NoError(t, err)
+	f.svc.biz = NewBusinessService(f.db, f.pool, policy)
+	req := BusinessBatchRequest{Target: f.target(), Domain: "fixture", Action: "measure", RequestID: "scope-policy"}
+	_, err = f.svc.Preview(f.target(), req.Domain, req.Action, "user:1", BusinessTargetScope{})
+	require.ErrorIs(t, err, ErrBusinessActionForbidden)
+	_, err = f.svc.ExecuteWithProgress(context.Background(), req, BusinessTargetScope{}, func(BusinessBatchProgress) {
+		t.Error("校验拒绝时不应发进度")
+	})
+	require.ErrorIs(t, err, ErrBusinessActionForbidden)
+	assert.Zero(t, f.worker.callCount())
+	// 未获 scope 的第二台不参与策略判断。
+	scope := BusinessTargetScope{Scoped: true, IDs: []uint{f.insts[0].ID}}
+	preview, err := f.svc.Preview(f.target(), req.Domain, req.Action, "user:1", scope)
+	require.NoError(t, err)
+	require.Equal(t, 1, preview.Resolved.Count())
+	resp, err := f.svc.Execute(context.Background(), req, scope)
+	require.NoError(t, err)
+	assert.Equal(t, 1, resp.Succeeded)
+	assert.Equal(t, 1, f.worker.callCount())
+}
+
+// TestBusinessBatch_ConfirmationBindsPerTargetRisk 主风险相同时，任一目标分类变化仍需重新预览。
+func TestBusinessBatch_ConfirmationBindsPerTargetRisk(t *testing.T) {
+	f := newBatchExecuteFixture(t, 2)
+	rules := []BusinessActionPolicyRule{
+		{InstanceID: f.insts[0].ID, Domain: "fixture", Action: "measure", Risk: BusinessActionRiskRead},
+		{InstanceID: f.insts[1].ID, Domain: "fixture", Action: "measure", Risk: BusinessActionRiskDestructive},
+	}
+	setPolicy := func() {
+		policy, err := NewBusinessActionPolicy(rules)
+		require.NoError(t, err)
+		f.svc.biz = NewBusinessService(f.db, f.pool, policy)
+	}
+	setPolicy()
+	preview, err := f.svc.Preview(f.target(), " fixture ", " measure ", "user:1", BusinessTargetScope{})
+	require.NoError(t, err)
+	require.NotEmpty(t, preview.ConfirmToken)
+	assert.Equal(t, BusinessRiskCritical, preview.Risk.Level)
+	assert.True(t, preview.Risk.RequiresReason)
+	base := BusinessBatchRequest{ConfirmToken: preview.ConfirmToken, Domain: "\tfixture", Action: "measure ",
+		RequestID: "bound-confirmation", IssuerKey: "user:1", Reason: "验证测试回执", Operator: "operator-test", OperatorID: 7}
+	changed := base
+	changed.Action = "other-measure"
+	_, err = f.svc.Execute(context.Background(), changed, BusinessTargetScope{})
+	require.ErrorIs(t, err, ErrBusinessTokenInvalid)
+	changed = base
+	changed.Target = BusinessTarget{InstanceIDs: []uint{f.insts[0].ID}}
+	_, err = f.svc.Execute(context.Background(), changed, BusinessTargetScope{})
+	require.ErrorIs(t, err, ErrBusinessTargetChanged)
+	rules[0].Risk = BusinessActionRiskWrite
+	setPolicy()
+	_, err = f.svc.Execute(context.Background(), base, BusinessTargetScope{})
+	require.ErrorIs(t, err, ErrBusinessTokenInvalid)
+	assert.Zero(t, f.worker.callCount())
+
+	rules[0].Risk = BusinessActionRiskRead
+	setPolicy()
+	resp, err := f.svc.Execute(context.Background(), base, BusinessTargetScope{})
+	require.NoError(t, err)
+	require.Equal(t, 2, resp.Succeeded)
+	require.Equal(t, 2, f.worker.callCount())
+	for _, call := range f.worker.calls {
+		var payload map[string]any
+		if call.Command.PayloadJson != "" {
+			require.NoError(t, json.Unmarshal([]byte(call.Command.PayloadJson), &payload))
+		}
+		if call.InstanceUuid == f.insts[0].UUID {
+			assert.NotContains(t, payload, "taskId", "读目标不因此批次需要确认而走写通道")
+		} else {
+			assert.Equal(t, base.RequestID, payload["taskId"])
+			assert.Equal(t, base.Reason, payload["reason"])
+		}
+	}
+}
+
+// TestBusinessBatch_ConfirmationBindsCombinedRisk 目标 ID 不变但分布风险变化时仍需重预览。
+func TestBusinessBatch_ConfirmationBindsCombinedRisk(t *testing.T) {
+	f := newBatchExecuteFixture(t, 2)
+	regionA := mkGroup(t, f.db, "region-a", &f.group)
+	regionB := mkGroup(t, f.db, "region-b", &f.group)
+	linkGroup(t, f.db, regionA.ID, f.insts[0].ID)
+	linkGroup(t, f.db, regionB.ID, f.insts[1].ID)
+	preview, err := f.svc.Preview(f.target(), "activity", "query", "user:1", BusinessTargetScope{})
+	require.NoError(t, err)
+	require.Equal(t, BusinessRiskHigh, preview.Risk.Level)
+	require.NoError(t, f.db.Where("group_id IN ?", []uint{regionA.ID, regionB.ID}).Delete(&model.InstanceGroupMember{}).Error)
+	_, err = f.svc.Execute(context.Background(), BusinessBatchRequest{
+		ConfirmToken: preview.ConfirmToken, Domain: "activity", Action: "query", RequestID: "combined-risk", IssuerKey: "user:1",
+	}, BusinessTargetScope{})
+	require.ErrorIs(t, err, ErrBusinessTokenInvalid)
+	assert.Zero(t, f.worker.callCount())
+}
+
+// TestBusinessBatch_ReplayRequiresCurrentScope 缩小 scope 后不能回放原来更大范围的结果。
+func TestBusinessBatch_ReplayRequiresCurrentScope(t *testing.T) {
+	f := newBatchExecuteFixture(t, 2)
+	req := BusinessBatchRequest{Target: f.target(), Domain: "activity", Action: "query", RequestID: "scope-replay", IssuerKey: "user:1"}
+	resp, err := f.svc.Execute(context.Background(), req, BusinessTargetScope{})
+	require.NoError(t, err)
+	require.Equal(t, 2, resp.Succeeded)
+	scope := BusinessTargetScope{Scoped: true, IDs: []uint{f.insts[0].ID}}
+	resp, err = f.svc.Execute(context.Background(), req, scope)
+	require.ErrorIs(t, err, ErrBusinessTargetChanged)
+	assert.Nil(t, resp)
+	assert.Equal(t, 2, f.worker.callCount(), "拒绝重放不能派发新动作")
+}
+
 // TestBusinessBatch_ConcurrentSameRequestID_NoDoubleDispatch
-// 并发用同一 requestId 提交：第二个请求看到占位（尚未产生结果）会继续执行一次，
-// 最终两条都写回，窗口里只留一份结果；关键是不得因占位而卡死或返回 nil。
+// 并发重传等待原操作结果，不能重复派发。
 func TestBusinessBatch_ConcurrentSameRequestID_NoDoubleDispatch(t *testing.T) {
 	f := newBatchExecuteFixture(t, 2)
 	req := BusinessBatchRequest{
 		Target: f.target(), Domain: "activity", Action: "start", RequestID: "req-concurrent",
-		ActionRisk: BusinessActionRiskWrite,
 	}
 
 	const n = 4
@@ -577,6 +725,6 @@ func TestBusinessBatch_ConcurrentSameRequestID_NoDoubleDispatch(t *testing.T) {
 		require.NotNilf(t, responses[i], "第 %d 个并发请求必须拿到结果（不能因占位返回 nil）", i)
 		assert.Equal(t, 2, responses[i].Total)
 	}
-	// 幂等窗口里只留一条记录
 	assert.Equal(t, 1, f.svc.IdempotencyWindowSize())
+	assert.Equal(t, 2, f.worker.callCount(), "每个目标只能收到一次")
 }

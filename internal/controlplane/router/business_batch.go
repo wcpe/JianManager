@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -67,9 +68,8 @@ func (in businessTargetIn) toService() service.BusinessTarget {
 // businessBatchPreviewRequest 预览请求体（对应 BatchPreviewRequest schema）。
 type businessBatchPreviewRequest struct {
 	Target businessTargetIn `json:"target"`
-	// ActionRisk 动作自身风险等级（READ / WRITE / DESTRUCTIVE），由业务台从 manifest 读取后透传。
-	// 缺省按 WRITE 处理（规格 §5：插件未声明时按 WRITE，需要确认但非 critical）。
-	ActionRisk string `json:"actionRisk"`
+	Domain string           `json:"domain"`
+	Action string           `json:"action"`
 }
 
 // businessBatchExecuteRequest 执行请求体（对应 BatchExecuteRequest schema）。
@@ -80,11 +80,21 @@ type businessBatchExecuteRequest struct {
 	Payload      json.RawMessage `json:"payload"`
 	RequestID    string          `json:"requestId"`
 	Reason       string          `json:"reason"`
-	// Target 契约里不存在（执行只认 token），但低风险批量可以不带 token 直接执行，
-	// 此时必须能指定目标——因此保留为可选字段，带 token 时一律以 token 正文为准。
+	// Target 带票据时可省略；提供时必须与确认目标选择一致。
 	Target *businessTargetIn `json:"target"`
-	// ActionRisk 同预览，用于执行期复核风险（无 token 但实际是高风险时拒绝）。
-	ActionRisk string `json:"actionRisk"`
+}
+
+// bindStrictBusinessJSON 只接受一个完整 JSON 值；允许尾部空白，不接受多余内容。
+func bindStrictBusinessJSON(c *gin.Context, dst any) error {
+	decoder := json.NewDecoder(c.Request.Body)
+	if err := decoder.Decode(dst); err != nil {
+		return err
+	}
+	var extra json.RawMessage
+	if err := decoder.Decode(&extra); err != io.EOF {
+		return fmt.Errorf("请求体必须仅包含一个完整 JSON 值")
+	}
+	return nil
 }
 
 // businessBatchResolvedView 预览响应中的 resolved 段。
@@ -120,7 +130,7 @@ func (h *BusinessBatchHandler) Preview(c *gin.Context) {
 		return
 	}
 	var req businessBatchPreviewRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := bindStrictBusinessJSON(c, &req); err != nil {
 		writeBusinessBatchError(c, fmt.Errorf("%w: 请求体不是合法 JSON", service.ErrInvalidBusinessCommand))
 		return
 	}
@@ -129,7 +139,7 @@ func (h *BusinessBatchHandler) Preview(c *gin.Context) {
 	if !ok {
 		return
 	}
-	preview, err := h.batch.Preview(req.Target.toService(), req.ActionRisk, businessBatchIssuerKey(c), scope)
+	preview, err := h.batch.Preview(req.Target.toService(), req.Domain, req.Action, businessBatchIssuerKey(c), scope)
 	if err != nil {
 		writeBusinessBatchError(c, err)
 		return
@@ -185,7 +195,7 @@ func (h *BusinessBatchHandler) Execute(c *gin.Context) {
 		return
 	}
 	var req businessBatchExecuteRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := bindStrictBusinessJSON(c, &req); err != nil {
 		writeBusinessBatchError(c, fmt.Errorf("%w: 请求体不是合法 JSON", service.ErrInvalidBusinessCommand))
 		return
 	}
@@ -201,10 +211,9 @@ func (h *BusinessBatchHandler) Execute(c *gin.Context) {
 
 	svcReq := service.BusinessBatchRequest{
 		ConfirmToken: req.ConfirmToken,
-		Domain:       strings.TrimSpace(req.Domain),
-		Action:       strings.TrimSpace(req.Action),
+		Domain:       req.Domain,
+		Action:       req.Action,
 		Payload:      req.Payload,
-		ActionRisk:   req.ActionRisk,
 		RequestID:    strings.TrimSpace(req.RequestID),
 		Reason:       strings.TrimSpace(req.Reason),
 		IssuerKey:    businessBatchIssuerKey(c),
@@ -226,6 +235,7 @@ func (h *BusinessBatchHandler) Execute(c *gin.Context) {
 func (h *BusinessBatchHandler) executeSync(c *gin.Context, req service.BusinessBatchRequest, scope service.BusinessTargetScope) {
 	resp, err := h.batch.Execute(c.Request.Context(), req, scope)
 	if err != nil {
+		h.recordRejectedAudit(c, err)
 		writeBusinessBatchError(c, err)
 		return
 	}
@@ -270,35 +280,13 @@ func (h *BusinessBatchHandler) executeStream(c *gin.Context, req service.Busines
 	// await 取执行终态。调用前必须已把 frames 排干（channel 已关闭），否则会阻塞。
 	await := func() streamResult { return <-finished }
 
-	// 先等到首个进度帧或执行结束——这样「token 校验失败 / 目标为空」这类前置错误
-	// 仍然能以 JSON 错误返回（此时还没写过任何 SSE 帧）。
-	select {
-	case first, ok := <-frames:
-		if !ok {
-			// 无进度帧就结束了：要么瞬间完成，要么前置失败。按结论分流。
-			res := await()
-			if res.err != nil {
-				writeBusinessBatchError(c, res.err)
-				return
-			}
-			h.streamHeaders(c)
-			h.writeSSE(c, "done", donePayload(res.resp))
-			h.recordAudit(c, req, res.resp)
-			return
-		}
-		h.streamHeaders(c)
-		if !h.writeSSE(c, "progress", first) {
-			// 客户端已断：继续让执行跑完（断开 ≠ 取消），只是不再推送。
-			h.drainFrames(frames)
-			h.recordAudit(c, req, await().resp)
-			return
-		}
-	case <-time.After(businessBatchStreamFirstFrameTimeout):
-		// 超时没等到任何帧（大批量首批尚未回执）：仍开帧，后续进度照常推送。
-		h.streamHeaders(c)
-	}
-
+	// 首帧只允许在共享前置校验完成后发送，不能用固定定时器提前提交 HTTP 200。
+	started := false
 	for p := range frames {
+		if !started {
+			h.streamHeaders(c)
+			started = true
+		}
 		if !h.writeSSE(c, "progress", p) {
 			// 写失败：不再推送，但等执行收尾以便审计（不取消执行）。
 			h.drainFrames(frames)
@@ -308,8 +296,16 @@ func (h *BusinessBatchHandler) executeStream(c *gin.Context, req service.Busines
 	}
 	res := await()
 	if res.err != nil {
-		h.writeSSE(c, "error", errorPayload(res.err))
+		h.recordRejectedAudit(c, res.err)
+		if started {
+			h.writeSSE(c, "error", errorPayload(res.err))
+		} else {
+			writeBusinessBatchError(c, res.err)
+		}
 		return
+	}
+	if !started {
+		h.streamHeaders(c)
 	}
 	h.writeSSE(c, "done", donePayload(res.resp))
 	h.recordAudit(c, req, res.resp)
@@ -320,12 +316,6 @@ func (h *BusinessBatchHandler) drainFrames(frames <-chan service.BusinessBatchPr
 	for range frames {
 	}
 }
-
-// businessBatchStreamFirstFrameTimeout 是「等首帧」的窗口。
-//
-// 太短会让正常但稍慢的批量提前开帧（无害），太长会让调用方盯着空白连接。取 3s：
-// 小批量（几台）在此之内必定完成，大批量首批 20 个通常也在 1s 内返回。
-const businessBatchStreamFirstFrameTimeout = 3 * time.Second
 
 // donePayload 构造 done 帧正文：终态计数 + 完整逐实例结果。
 func donePayload(resp *service.BusinessBatchResponse) map[string]any {
@@ -390,8 +380,8 @@ func wantsEventStream(c *gin.Context) bool {
 func (h *BusinessBatchHandler) targetScope(c *gin.Context) (service.BusinessTargetScope, bool) {
 	access := getAccess(c)
 	if h.authz == nil || access == nil {
-		// 无 authz 设施（测试/内部路径）：不收敛。
-		return service.BusinessTargetScope{}, true
+		c.JSON(http.StatusServiceUnavailable, gin.H{"code": "BATCH_UNAVAILABLE", "message": "业务批量权限范围不可用"})
+		return service.BusinessTargetScope{}, false
 	}
 	ids, scoped, err := h.authz.AccessibleInstanceIDs(access)
 	if err != nil {
@@ -403,26 +393,52 @@ func (h *BusinessBatchHandler) targetScope(c *gin.Context) (service.BusinessTarg
 
 // recordAudit 记录批量执行的 JM 侧审计。
 //
-// 审计边界：只记通道事实（domain/action/requestId/reason/风险等级/各项计数），
-// **payload 与 output 一律不入审计**——JM 不理解业务语义，也不承担业务数据存储责任。
+// 审计只记核验后的通道与计数，不记录业务正文、回执或下游错误。
 func (h *BusinessBatchHandler) recordAudit(c *gin.Context, req service.BusinessBatchRequest, resp *service.BusinessBatchResponse) {
-	if h.audit == nil || resp == nil {
+	if h.audit == nil || resp == nil || resp.IdempotentReplay {
 		return
 	}
 	detail := map[string]any{
-		"domain":    req.Domain,
-		"action":    req.Action,
-		"requestId": req.RequestID,
-		"reason":    req.Reason,
-		"risk":      req.ActionRisk,
-		"total":     resp.Total,
-		"succeeded": resp.Succeeded,
-		"failed":    resp.Failed,
-		"offline":   resp.Offline,
-		"timeout":   resp.Timeout,
-		"skipped":   resp.Skipped,
+		"domain":          resp.Action.Domain,
+		"action":          resp.Action.Action,
+		"instanceSetHash": resp.InstancesHash,
+		"reasonProvided":  req.Reason != "",
+		"risk":            resp.Risk.Level,
+		"actionRisk":      resp.Action.Risk,
+		"total":           resp.Total,
+		"succeeded":       resp.Succeeded,
+		"failed":          resp.Failed,
+		"offline":         resp.Offline,
+		"timeout":         resp.Timeout,
+		"skipped":         resp.Skipped,
 	}
-	h.audit.RecordSafe(getUserID(c), "business.batch", "business", req.Domain+"."+req.Action, marshalAuditDetail(detail), c.ClientIP())
+	success := resp.Succeeded == resp.Total
+	outcome := ""
+	if resp.Timeout > 0 {
+		outcome = service.BusinessOutcomeUnknown
+	} else if !success {
+		outcome = "partial_or_unavailable"
+	}
+	h.audit.RecordChannelSafe(getUserID(c), "business.batch", "business", resp.InstancesHash,
+		marshalAuditDetail(detail), c.ClientIP(), success, outcome, businessBatchAuditFact(c, resp.Action))
+}
+
+// recordRejectedAudit 单独记录已拒绝的通道结果，不写未获认可的客户端字段或错误正文。
+func (h *BusinessBatchHandler) recordRejectedAudit(c *gin.Context, err error) {
+	if h.audit == nil {
+		return
+	}
+	code, _ := service.BusinessBatchErrorCode(err)
+	h.audit.RecordChannelSafe(getUserID(c), "business.batch.rejected", "business", "", "", c.ClientIP(),
+		false, code, businessBatchAuditFact(c, service.BusinessAction{}))
+}
+
+func businessBatchAuditFact(c *gin.Context, action service.BusinessAction) service.AuditChannelFact {
+	fact := service.BusinessFact(action.Domain, action.Action)
+	if middleware.GetAgentPrincipal(c) != nil {
+		return fact.WithChannel(service.AuditChannelAgent)
+	}
+	return fact
 }
 
 // businessBatchIssuerKey 构造确认令牌归属键与幂等作用域键。

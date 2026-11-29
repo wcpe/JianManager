@@ -8,6 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -67,7 +70,7 @@ type BusinessInstanceResult struct {
 
 // BusinessBatchRequest 已校验的批量执行请求（服务层入参）。
 type BusinessBatchRequest struct {
-	// Target 目标选择。同步/流式执行时若带 confirmToken，则由令牌正文提供并覆盖此字段。
+	// Target 目标选择。带确认令牌时可省略；若提供则必须与令牌一致。
 	Target BusinessTarget
 	// ConfirmToken 预览返回的确认令牌。
 	ConfirmToken string
@@ -76,8 +79,6 @@ type BusinessBatchRequest struct {
 	Action string
 	// Payload 不透明载荷（CP 不解析业务内容）。
 	Payload json.RawMessage
-	// ActionRisk 动作自身风险（READ / WRITE / DESTRUCTIVE），由业务台按 manifest 透传。
-	ActionRisk string
 	// RequestID 必填幂等键。
 	RequestID string
 	// Reason critical 动作必填。
@@ -103,6 +104,10 @@ type BusinessBatchResponse struct {
 	Results []BusinessInstanceResult `json:"results"`
 	// IdempotentReplay 标记本次响应是幂等重放（§8 IDEMPOTENT_REPLAY），便于调用方区分。
 	IdempotentReplay bool `json:"idempotentReplay,omitempty"`
+	// Action 与 Risk 携带服务端核验的审计信息，不属于 HTTP 响应契约。
+	Action        BusinessAction         `json:"-"`
+	Risk          BusinessRiskAssessment `json:"-"`
+	InstancesHash string                 `json:"-"`
 }
 
 // BusinessBatchProgress 流式进度帧（§3）。
@@ -130,8 +135,24 @@ type BusinessBatchPreview struct {
 // 会被当成新请求重新执行——这是规格接受的取舍（结果本身不落库，不持有业务数据）。
 type idempotencyRecord struct {
 	digest    string
+	binding   businessBatchBinding
+	finished  chan struct{}
 	response  *BusinessBatchResponse
 	createdAt time.Time
+}
+
+// businessBatchBinding 描述重新核验后可执行的快照，防止幂等重传返回已失去权限或另一次预览的结果。
+type businessBatchBinding struct {
+	instancesHash   string
+	actionRisksHash string
+	riskLevel       string
+}
+
+// businessBatchActionPlan 保留每台实际目标的通道选择；最高风险只用于确认。
+type businessBatchActionPlan struct {
+	maxAction BusinessAction
+	perTarget map[uint]BusinessAction
+	risksHash string
 }
 
 // BusinessBatchService 业务批量命令服务。
@@ -219,9 +240,13 @@ func (s *BusinessBatchService) Signer() *BusinessConfirmTokenSigner {
 // Preview 解析目标并评估风险，签发 confirmToken（§3.1 / §7.1）。
 //
 // 无副作用、可重复调用。目标解析为空返回 ErrBusinessTargetEmpty。
-func (s *BusinessBatchService) Preview(target BusinessTarget, actionRisk, issuerKey string, scope BusinessTargetScope) (*BusinessBatchPreview, error) {
+func (s *BusinessBatchService) Preview(target BusinessTarget, domain, action, issuerKey string, scope BusinessTargetScope) (*BusinessBatchPreview, error) {
 	if s == nil {
 		return nil, fmt.Errorf("业务批量服务未初始化")
+	}
+	domain, action = strings.TrimSpace(domain), strings.TrimSpace(action)
+	if domain == "" || action == "" {
+		return nil, fmt.Errorf("%w: 批量预览需要 domain 和 action，请升级客户端后重新预览", ErrInvalidBusinessCommand)
 	}
 	resolved, err := s.resolver.ResolveScoped(target, scope)
 	if err != nil {
@@ -230,15 +255,10 @@ func (s *BusinessBatchService) Preview(target BusinessTarget, actionRisk, issuer
 	if resolved.Count() == 0 {
 		return nil, ErrBusinessTargetEmpty
 	}
-	msgScope, err := s.resolver.ClassifyScope(resolved, DefaultBusinessScopeLevels)
+	plan, risk, err := s.assessBatchAction(resolved, domain, action)
 	if err != nil {
 		return nil, err
 	}
-	risk := AssessBusinessRisk(BusinessRiskInput{
-		Target:     resolved,
-		Scope:      msgScope,
-		ActionRisk: actionRisk,
-	})
 	preview := &BusinessBatchPreview{Resolved: resolved, Risk: risk}
 
 	// 低风险不签发令牌（前端不展示确认步骤，凭空给一个令牌只会诱导误用）。
@@ -248,13 +268,45 @@ func (s *BusinessBatchService) Preview(target BusinessTarget, actionRisk, issuer
 	if s.signer == nil {
 		return nil, fmt.Errorf("高风险批量预览需要确认令牌签名器，但未配置签名密钥")
 	}
-	token, expiresAt, err := s.signer.Issue(issuerKey, target, resolved.Hash(), risk.Level)
+	token, expiresAt, err := s.signer.Issue(issuerKey, target, resolved.Hash(), plan.maxAction, plan.risksHash, risk.Level)
 	if err != nil {
 		return nil, err
 	}
 	preview.ConfirmToken = token
 	preview.ExpiresAt = expiresAt
 	return preview, nil
+}
+
+// assessBatchAction 先校验范围内每台目标，再计算确认风险；任一目标未登记即拒绝整批。
+func (s *BusinessBatchService) assessBatchAction(resolved *BusinessResolvedTarget, domain, action string) (businessBatchActionPlan, BusinessRiskAssessment, error) {
+	if s.biz == nil {
+		return businessBatchActionPlan{}, BusinessRiskAssessment{}, ErrBusinessActionForbidden
+	}
+	plan := businessBatchActionPlan{perTarget: make(map[uint]BusinessAction, resolved.Count())}
+	fingerprint := sha256.New()
+	// 目标解析器保证 ID 升序，指纹绑定每个实例的风险，即使最高档未变也能检测变化。
+	for _, id := range resolved.InstanceIDs {
+		resolvedAction, err := s.biz.ResolveAction(id, domain, action)
+		if err != nil {
+			return businessBatchActionPlan{}, BusinessRiskAssessment{}, err
+		}
+		rank := businessActionRiskRank(resolvedAction.Risk)
+		if rank == 0 {
+			return businessBatchActionPlan{}, BusinessRiskAssessment{}, ErrBusinessActionForbidden
+		}
+		plan.perTarget[id] = resolvedAction
+		if rank > businessActionRiskRank(plan.maxAction.Risk) {
+			plan.maxAction = resolvedAction
+		}
+		_, _ = fingerprint.Write([]byte(strconv.FormatUint(uint64(id), 10) + ":" + resolvedAction.Risk + ";"))
+	}
+	plan.risksHash = hex.EncodeToString(fingerprint.Sum(nil))
+	msgScope, err := s.resolver.ClassifyScope(resolved, DefaultBusinessScopeLevels)
+	if err != nil {
+		return businessBatchActionPlan{}, BusinessRiskAssessment{}, err
+	}
+	risk := AssessBusinessRisk(BusinessRiskInput{Target: resolved, Scope: msgScope, ActionRisk: plan.maxAction.Risk})
+	return plan, risk, nil
 }
 
 // Execute 同步执行批量命令，返回完整结果集（§7.2）。
@@ -281,8 +333,10 @@ func (s *BusinessBatchService) ExecuteWithProgress(
 		ctx = context.Background()
 	}
 	if req.RequestID == "" {
-		return nil, fmt.Errorf("requestId 必填")
+		return nil, fmt.Errorf("%w: requestId 必填", ErrInvalidBusinessCommand)
 	}
+	req.Domain, req.Action = strings.TrimSpace(req.Domain), strings.TrimSpace(req.Action)
+	req.Reason = strings.TrimSpace(req.Reason)
 	if req.Domain == "" || req.Action == "" {
 		return nil, ErrInvalidBusinessCommand
 	}
@@ -298,127 +352,106 @@ func (s *BusinessBatchService) ExecuteWithProgress(
 		return nil, err
 	}
 
-	// ── ② 幂等检查：同一 requestId + 同一参数直接回放首次结果 ─────────────
-	//
-	// 幂等闸刻意放在「目标漂移比对」之前：客户端超时重试时，分组可能已经又变了，
-	// 此时期望的是拿回首次结果（那才是它当初确认并执行的那一次），而不是 TARGET_CHANGED。
+	// 重放也必须先通过当前授权；缓存里的结果可能包含不再可见的实例。
+	resolved, risk, plan, err := s.prepareExecution(req, target, claims, scope)
+	if err != nil {
+		return nil, err
+	}
+	binding := businessBatchBinding{instancesHash: resolved.Hash(), actionRisksHash: plan.risksHash, riskLevel: risk.Level}
 	digest := businessBatchRequestDigest(target, req)
-	if cached, idemErr := s.beginIdempotent(req.IssuerKey, req.RequestID, digest); idemErr != nil {
-		return nil, idemErr
-	} else if cached != nil {
-		replay := *cached
+	record, owner, err := s.beginIdempotent(req.IssuerKey, req.RequestID, digest, binding)
+	if err != nil {
+		return nil, err
+	}
+	if !owner {
+		select {
+		case <-record.finished:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		replay := *record.response
 		replay.IdempotentReplay = true
-		// 重放同样要给出进度终态，否则流式调用方永远等不到 done 帧的 progress 对齐。
 		if progress != nil {
 			progress(progressOf(&replay))
 		}
 		return &replay, nil
 	}
 
-	resolved, risk, effectiveActionRisk, err := s.prepareExecution(req, target, claims, scope)
-	if err != nil {
-		// 前置校验未通过：撤销本次幂等占位。
-		// 为什么必须撤销：调用方修正参数（或补上 token）后用同一个 requestId 重试时，
-		// 若占位还在，会被判为「同请求正在执行中」而走进一条不会再产生结果的路径，
-		// 表现为「重试静默什么都没做」。失败不构成一次成功的幂等记录。
-		s.abortIdempotent(req.IssuerKey, req.RequestID, digest)
-		return nil, err
-	}
-
-	// ── ⑥ 执行 ───────────────────────────────────────────────────────
-	resp := s.run(ctx, resolved, req, effectiveActionRisk, progress)
-	s.finishIdempotent(req.IssuerKey, req.RequestID, digest, resp)
+	resp := s.run(ctx, resolved, req, plan.perTarget, progress)
+	resp.Action = plan.maxAction
+	resp.Risk = risk
+	resp.InstancesHash = binding.instancesHash
+	s.finishIdempotent(record, resp)
 	logBusinessBatchSummary(resp, risk.Level)
 	return resp, nil
 }
 
-// prepareExecution 完成执行前的全部校验与解析：目标漂移比对 → 规模上限 → 风险复核 → reason。
-//
-// 抽成独立函数的目的不只是可读性：所有失败路径都必须让调用方撤销幂等占位，
-// 把校验集中在一处才不会漏掉某条 return。
-// 返回值里带 `effectiveActionRisk`（请求体与令牌 RiskLevel 取高）：
-// 执行期必须按它判定 readOnly，否则客户端改一个字段就能让写动作降级成只读透传。
+// prepareExecution 在派发和幂等重放前统一校验目标、策略与确认条件。
 func (s *BusinessBatchService) prepareExecution(
 	req BusinessBatchRequest, target BusinessTarget, claims *BusinessConfirmClaims, scope BusinessTargetScope,
-) (*BusinessResolvedTarget, BusinessRiskAssessment, string, error) {
-	// ── 重新解析目标并比对 token 绑定的 hash（§4.2）────────────────────
+) (*BusinessResolvedTarget, BusinessRiskAssessment, businessBatchActionPlan, error) {
 	resolved, err := s.resolver.ResolveScoped(target, scope)
 	if err != nil {
-		return nil, BusinessRiskAssessment{}, "", err
+		return nil, BusinessRiskAssessment{}, businessBatchActionPlan{}, err
 	}
 	if claims != nil && (resolved.Count() == 0 || resolved.Hash() != claims.InstancesHash) {
-		// 目标漂移：必须重新预览——这正是「确认时看到的就是将要执行的」的保证。
-		return nil, BusinessRiskAssessment{}, "", ErrBusinessTargetChanged
+		return nil, BusinessRiskAssessment{}, businessBatchActionPlan{}, ErrBusinessTargetChanged
 	}
 	if resolved.Count() == 0 {
-		return nil, BusinessRiskAssessment{}, "", ErrBusinessTargetEmpty
+		return nil, BusinessRiskAssessment{}, businessBatchActionPlan{}, ErrBusinessTargetEmpty
 	}
 	if resolved.Count() > businessBatchMaxTargets {
-		return nil, BusinessRiskAssessment{}, "", fmt.Errorf("批量目标数 %d 超过上限 %d", resolved.Count(), businessBatchMaxTargets)
+		return nil, BusinessRiskAssessment{}, businessBatchActionPlan{}, fmt.Errorf("批量目标数 %d 超过上限 %d", resolved.Count(), businessBatchMaxTargets)
 	}
-
-	// ── 风险复核：无令牌也要判断是否该拒绝 ──────────────────────────────
-	msgScope, err := s.resolver.ClassifyScope(resolved, DefaultBusinessScopeLevels)
+	plan, risk, err := s.assessBatchAction(resolved, req.Domain, req.Action)
 	if err != nil {
-		return nil, BusinessRiskAssessment{}, "", err
+		return nil, BusinessRiskAssessment{}, businessBatchActionPlan{}, err
 	}
-	// **动作风险取「请求体」与「令牌内」的较高者**（本文件此前最严重的一处缺陷）。
-	//
-	// 原先只信 `req.ActionRisk`（客户端字段），而票据里的 `claims.RiskLevel` 虽然签发了、
-	// 却从未被比对。于是有两条绕过路径：
-	//   ① 预览时用 DESTRUCTIVE 拿到令牌 → 执行时改传 READ → `RequiresReason` 变 false
-	//      → 绕过「critical 必须填 reason」；
-	//   ② 同一份客户端输入还决定 `readOnly`（见 executeOne）→ 从 DispatchWrite 降级为
-	//      Dispatch → 写上下文（operator/operatorId/taskId）不再注入，下游审计与对账断链。
-	//
-	// 取 max 而不是「一律用令牌」：令牌只覆盖签发那一刻，无法表达执行期**新增**的风险
-	// （例如目标集合里多出了离线实例、或调用方把动作换成了更高危的同类动作）。
-	// 两者取高，两边都不会被对方的低估掩盖。
-	effectiveActionRisk := resolveEffectiveActionRisk(req.ActionRisk, claims)
-	risk := AssessBusinessRisk(BusinessRiskInput{Target: resolved, Scope: msgScope, ActionRisk: effectiveActionRisk})
-	if req.ConfirmToken == "" && risk.RequiresConfirmation {
-		return nil, BusinessRiskAssessment{}, "", ErrBusinessConfirmationRequired
+	if claims != nil && (claims.ActionRisk != plan.maxAction.Risk || claims.ActionRisksHash != plan.risksHash || claims.RiskLevel != risk.Level) {
+		return nil, BusinessRiskAssessment{}, businessBatchActionPlan{}, ErrBusinessTokenInvalid
 	}
-
-	// ── critical 必须填 reason ──────────────────────────────────────
+	if claims == nil && risk.RequiresConfirmation {
+		return nil, BusinessRiskAssessment{}, businessBatchActionPlan{}, ErrBusinessConfirmationRequired
+	}
 	if risk.RequiresReason && req.Reason == "" {
-		return nil, BusinessRiskAssessment{}, "", ErrBusinessReasonRequired
+		return nil, BusinessRiskAssessment{}, businessBatchActionPlan{}, ErrBusinessReasonRequired
 	}
-	return resolved, risk, effectiveActionRisk, nil
+	// 先验证每台可运行写目标的可信信封；任一冲突时整批不认领幂等、不派发。
+	payload := businessBatchWritePayload(string(req.Payload))
+	for _, inst := range resolved.Instances {
+		if inst.Status == model.InstanceStatusRunning && plan.perTarget[inst.ID].Risk != BusinessActionRiskRead {
+			if _, err := injectWriteContext(payload, req.writeContext(inst.Node.UUID)); err != nil {
+				return nil, BusinessRiskAssessment{}, businessBatchActionPlan{}, ErrInvalidBusinessCommand
+			}
+		}
+	}
+	return resolved, risk, plan, nil
 }
 
-// abortIdempotent 撤销一次未产生结果的幂等占位（仅当尚未写入 response）。
-func (s *BusinessBatchService) abortIdempotent(issuerKey, requestID, digest string) {
-	if requestID == "" {
-		return
-	}
-	s.idemMu.Lock()
-	defer s.idemMu.Unlock()
-	key := idempotencyKey(issuerKey, requestID)
-	if rec, ok := s.idem[key]; ok && rec.digest == digest && rec.response == nil {
-		delete(s.idem, key)
-	}
-}
-
-// authenticateConfirmation 校验 confirmToken（若有），返回应当执行的目标选择与令牌正文。
-//
-// 只做「验签 / 归属 / 时效」，**不比对目标 hash**——hash 比对需要重新解析目标，
-// 而幂等回放应当优先于漂移检查（见 ExecuteWithProgress 的步骤②）。
-//
-// 有令牌时**以令牌正文里的 target 为准**：令牌是签名的，它承载的是「用户确认时看到的选择」；
-// 请求体里的 target 只在无令牌的低风险路径使用。
+// authenticateConfirmation 验签并检查归属、时效和动作；实例集与风险在重新解析后比对。
 func (s *BusinessBatchService) authenticateConfirmation(req BusinessBatchRequest, bodyTarget BusinessTarget) (BusinessTarget, *BusinessConfirmClaims, error) {
 	if req.ConfirmToken == "" {
 		return bodyTarget, nil, nil
 	}
-	if s.signer == nil {
+	if s.signer == nil || req.IssuerKey == "" {
 		return BusinessTarget{}, nil, ErrBusinessTokenInvalid
 	}
-	claims, err := s.signer.Verify(req.ConfirmToken, BusinessConfirmExpectation{IssuerKey: req.IssuerKey})
+	claims, err := s.signer.Verify(req.ConfirmToken, BusinessConfirmExpectation{IssuerKey: req.IssuerKey, Domain: req.Domain, Action: req.Action})
 	if err != nil {
 		return BusinessTarget{}, nil, err
 	}
+	if !bodyTarget.Empty() && !sameBusinessTarget(bodyTarget, claims.Target) {
+		return BusinessTarget{}, nil, ErrBusinessTargetChanged
+	}
 	return claims.Target, claims, nil
+}
+
+// sameBusinessTarget 比较目标选择，不因 ID 排序或重复传参而误判。
+func sameBusinessTarget(a, b BusinessTarget) bool {
+	return a.IncludeDescendants == b.IncludeDescendants &&
+		slices.Equal(canonicalInstanceIDs(a.GroupIDs), canonicalInstanceIDs(b.GroupIDs)) &&
+		slices.Equal(canonicalInstanceIDs(a.InstanceIDs), canonicalInstanceIDs(b.InstanceIDs)) &&
+		reflect.DeepEqual(a.Filters, b.Filters)
 }
 
 // validateBatchPayload 校验批量载荷形态：空载荷或 JSON 对象均可，其余拒绝。
@@ -441,7 +474,7 @@ func (s *BusinessBatchService) run(
 	ctx context.Context,
 	resolved *BusinessResolvedTarget,
 	req BusinessBatchRequest,
-	effectiveActionRisk string,
+	actions map[uint]BusinessAction,
 	progress func(BusinessBatchProgress),
 ) *BusinessBatchResponse {
 	total := resolved.Count()
@@ -451,8 +484,8 @@ func (s *BusinessBatchService) run(
 		Results:   make([]BusinessInstanceResult, total),
 	}
 
-	// payload 已在此前统一注入操作者上下文与幂等键（见 buildPayload），这里只做下发。
-	payload := req.payloadString()
+	// 原始载荷沿用同一信封；写通道逐目标补受信上下文。
+	payload := string(req.Payload)
 
 	conc := s.concurrency
 	if conc <= 0 {
@@ -464,13 +497,34 @@ func (s *BusinessBatchService) run(
 		mu sync.Mutex
 	)
 	done := 0
+	var frames chan BusinessBatchProgress
+	var framesDone chan struct{}
+	if progress != nil {
+		// 容量覆盖本批全部中间帧，持锁登记顺序时不会等待回调。
+		frames = make(chan BusinessBatchProgress, total/s.progressEveryOr())
+		framesDone = make(chan struct{})
+		go func() {
+			defer close(framesDone)
+			for frame := range frames {
+				progress(frame)
+			}
+		}()
+	}
+	finishProgress := func() {
+		if frames != nil {
+			close(frames)
+			<-framesDone
+			progress(progressOf(resp))
+		}
+	}
 	for i := range resolved.Instances {
 		inst := resolved.Instances[i]
 		// 拿 token 之前检查取消：客户端「取消」不该继续抢占新实例（已下发的照旧完成）。
 		select {
 		case sem <- struct{}{}:
 		case <-ctx.Done():
-			// 未派发的实例统一记 skipped，保证 total == 各状态之和。
+			// 未派发的实例统一记 skipped；需与并发进度快照共用同一把锁。
+			mu.Lock()
 			for j := i; j < total; j++ {
 				resp.Results[j] = BusinessInstanceResult{
 					InstanceID: resolved.Instances[j].ID,
@@ -478,11 +532,10 @@ func (s *BusinessBatchService) run(
 					Error:      "调用已取消，未下发",
 				}
 			}
+			mu.Unlock()
 			wg.Wait()
 			s.aggregate(resp)
-			if progress != nil {
-				progress(progressOf(resp))
-			}
+			finishProgress()
 			return resp
 		}
 
@@ -491,28 +544,21 @@ func (s *BusinessBatchService) run(
 			defer wg.Done()
 			defer func() { <-sem }()
 
-			result := s.runOne(ctx, target, req, effectiveActionRisk, payload)
+			result := s.runOne(ctx, target, req, actions[target.ID], payload)
 			mu.Lock()
 			resp.Results[idx] = result
 			done++
-			batch := done
-			mu.Unlock()
-
-			// 每完成一批推一次进度；最后一批由调用方在聚合后补终态帧，避免重复。
-			if progress != nil && batch%s.progressEveryOr() == 0 && batch < total {
-				mu.Lock()
-				snapshot := progressOf(resp)
-				mu.Unlock()
-				progress(snapshot)
+			// 快照入队顺序与完成顺序一致，回调由单一的锁外消费协程触发。
+			if frames != nil && done%s.progressEveryOr() == 0 && done < total {
+				frames <- progressOf(resp)
 			}
+			mu.Unlock()
 		}(i, inst)
 	}
 	wg.Wait()
 
 	s.aggregate(resp)
-	if progress != nil {
-		progress(progressOf(resp))
-	}
+	finishProgress()
 	return resp
 }
 
@@ -529,10 +575,10 @@ func (s *BusinessBatchService) progressEveryOr() int {
 // 分类规则（§6.2）：
 //   - 实例非 RUNNING        → offline（未下发）
 //   - 节点未连入连接池      → offline（未下发）
-//   - 下发超时              → timeout
-//   - 探针回执失败          → failed
+//   - 下发超时或结果未知    → timeout（待确认）
+//   - 明确无法执行          → failed
 //   - 回执成功              → success
-func (s *BusinessBatchService) runOne(ctx context.Context, inst model.Instance, req BusinessBatchRequest, effectiveActionRisk, payload string) BusinessInstanceResult {
+func (s *BusinessBatchService) runOne(ctx context.Context, inst model.Instance, req BusinessBatchRequest, action BusinessAction, payload string) BusinessInstanceResult {
 	started := s.now()
 	out := BusinessInstanceResult{InstanceID: inst.ID}
 
@@ -558,28 +604,20 @@ func (s *BusinessBatchService) runOne(ctx context.Context, inst model.Instance, 
 		res *BusinessResult
 		err error
 	}
-	// READ 动作走纯透传 Dispatch（不注入写上下文）；其余按写动作处理。
-	// 理由与单实例路径一致：给只读动作注入 operator/taskId 会污染插件侧流水，
-	// 且写上下文是「高危写」的审计约定，不该套在只读动作上。
-	// 判据取**生效风险**而不是 `req.ActionRisk`：后者是客户端字段，
-	// 用它决定「走 Dispatch 还是 DispatchWrite」等于让调用方自己选要不要注入写上下文
-	// （operator / operatorId / taskId），进而绕开下游审计与对账。
-	readOnly := NormalizeActionRisk(effectiveActionRisk) == BusinessActionRiskRead
+	// 每台目标的服务端动作风险独立选择派发通道，批次确认风险不参与选择。
 	ch := make(chan outcome, 1)
 	go func() {
 		var (
 			res *BusinessResult
 			err error
 		)
-		if readOnly {
-			res, err = s.biz.Dispatch(inst.ID, req.Domain, req.Action, payload)
-		} else {
-			res, err = s.biz.DispatchWrite(inst.ID, req.Domain, req.Action, payload, WriteContext{
-				TaskID:     req.RequestID,
-				Operator:   req.Operator,
-				OperatorID: req.OperatorID,
-				Reason:     req.Reason,
-			})
+		switch action.Risk {
+		case BusinessActionRiskRead:
+			res, err = s.biz.Dispatch(inst.ID, action.Domain, action.Action, payload)
+		case BusinessActionRiskWrite, BusinessActionRiskDestructive:
+			res, err = s.biz.dispatchBatchWrite(inst.ID, action.Domain, action.Action, businessBatchWritePayload(payload), req.writeContext(inst.Node.UUID))
+		default:
+			err = ErrBusinessActionForbidden
 		}
 		ch <- outcome{res: res, err: err}
 	}()
@@ -598,20 +636,21 @@ func (s *BusinessBatchService) runOne(ctx context.Context, inst model.Instance, 
 			out.Error = got.err.Error()
 			return out
 		}
+		available, outcome := got.res.AuditOutcome()
 		switch {
-		case got.res == nil:
-			out.Status = BusinessInstanceFailed
-			out.Error = "无业务响应"
-		case got.res.Available:
+		case available:
 			out.Status = BusinessInstanceSuccess
 			out.Output = got.res.Output
-		case isBusinessOfflineReason(got.res.Error):
-			// 节点未连/探针未连：语义上是「没下发」，归 offline 而不是 failed。
+		case outcome == BusinessOutcomeUnavailable:
 			out.Status = BusinessInstanceOffline
 			out.Error = got.res.Error
+		case outcome == BusinessOutcomeUnknown:
+			// 宿主或传输未能证明动作失败，沿用 timeout 状态表示结果待确认。
+			out.Status = BusinessInstanceTimeout
+			out.Error = "业务动作结果未知，请核实后再决定是否重试"
 		default:
 			out.Status = BusinessInstanceFailed
-			out.Error = got.res.Error
+			out.Error = "业务动作执行失败"
 		}
 		return out
 	}
@@ -676,12 +715,20 @@ func progressOf(resp *BusinessBatchResponse) BusinessBatchProgress {
 	return p
 }
 
-// payloadString 序列化已注入上下文的不透明载荷。
-func (req BusinessBatchRequest) payloadString() string {
-	if len(req.Payload) == 0 {
+// businessBatchWritePayload 将旧客户端写请求中的 null 视为空信封；读请求仍透传。
+func businessBatchWritePayload(payload string) string {
+	if strings.TrimSpace(payload) == "null" {
 		return ""
 	}
-	return string(req.Payload)
+	return payload
+}
+
+// writeContext 在预检和实际派发使用相同的可信写信封。
+func (req BusinessBatchRequest) writeContext(nodeUUID string) WriteContext {
+	return WriteContext{
+		TaskID: req.RequestID, Operator: req.Operator, OperatorID: req.OperatorID,
+		NodeID: nodeUUID, Reason: req.Reason,
+	}
 }
 
 // businessBatchRequestDigest 计算「这组请求参数」的指纹，用于幂等冲突检测。
@@ -725,11 +772,8 @@ func idempotencyKey(issuerKey, requestID string) string {
 	return issuerKey + "\x00" + requestID
 }
 
-// beginIdempotent 检查幂等窗口。
-//
-// 返回 (非 nil, nil) 表示命中并回放；(nil, nil) 表示是新请求，已占位；
-// (nil, err) 表示同 key 但 payload 不同。
-func (s *BusinessBatchService) beginIdempotent(issuerKey, requestID, digest string) (*BusinessBatchResponse, error) {
+// beginIdempotent 在完成当前授权后认领记录，同一操作仅由先到的调用派发。
+func (s *BusinessBatchService) beginIdempotent(issuerKey, requestID, digest string, binding businessBatchBinding) (*idempotencyRecord, bool, error) {
 	s.idemMu.Lock()
 	defer s.idemMu.Unlock()
 	s.evictExpiredLocked()
@@ -737,44 +781,36 @@ func (s *BusinessBatchService) beginIdempotent(issuerKey, requestID, digest stri
 	key := idempotencyKey(issuerKey, requestID)
 	rec, ok := s.idem[key]
 	if !ok {
-		// 先占位：并发同 requestId 的第二个请求会看到 digest 相同但 response 为 nil，
-		// 此时阻塞等待是不必要的复杂度——直接当作「已在执行」不返回结果会让调用方困惑，
-		// 因此占位记录同时登记 digest，只有拿到 response 才回放（见 finishIdempotent）。
-		s.idem[key] = &idempotencyRecord{digest: digest, createdAt: s.now()}
-		return nil, nil
+		rec = &idempotencyRecord{digest: digest, binding: binding, finished: make(chan struct{})}
+		s.idem[key] = rec
+		return rec, true, nil
 	}
 	if rec.digest != digest {
-		return nil, ErrBusinessIdempotencyKeyReused
+		return nil, false, ErrBusinessIdempotencyKeyReused
 	}
-	if rec.response == nil {
-		// 同请求正在执行中：按「首次结果尚未产生」处理，允许本次继续（并发重复提交极罕见，
-		// 且两次都会写回结果，最终一致）。这里不返回错误，避免把并发重试变成业务失败。
-		return nil, nil
+	if rec.binding.instancesHash != binding.instancesHash {
+		return nil, false, ErrBusinessTargetChanged
 	}
-	return rec.response, nil
+	if rec.binding != binding {
+		return nil, false, ErrBusinessTokenInvalid
+	}
+	return rec, false, nil
 }
 
-// finishIdempotent 写回首次结果。
-func (s *BusinessBatchService) finishIdempotent(issuerKey, requestID, digest string, resp *BusinessBatchResponse) {
-	if resp == nil {
-		return
-	}
+// finishIdempotent 发布首次执行结果，唤醒等待重放的调用。
+func (s *BusinessBatchService) finishIdempotent(rec *idempotencyRecord, resp *BusinessBatchResponse) {
 	s.idemMu.Lock()
 	defer s.idemMu.Unlock()
-	key := idempotencyKey(issuerKey, requestID)
-	rec, ok := s.idem[key]
-	if !ok || rec.digest != digest {
-		s.idem[key] = &idempotencyRecord{digest: digest, response: resp, createdAt: s.now()}
-		return
-	}
 	rec.response = resp
+	rec.createdAt = s.now()
+	close(rec.finished)
 }
 
 // evictExpiredLocked 清理超出幂等窗口的记录（调用方须持锁）。
 func (s *BusinessBatchService) evictExpiredLocked() {
 	cutoff := s.now().Add(-BusinessBatchIdempotencyWindow)
 	for key, rec := range s.idem {
-		if rec.createdAt.Before(cutoff) {
+		if rec.response != nil && rec.createdAt.Before(cutoff) {
 			delete(s.idem, key)
 		}
 	}
@@ -809,6 +845,8 @@ func BusinessBatchErrorCode(err error) (code string, status int) {
 		return "TOKEN_EXPIRED", 409
 	case errors.Is(err, ErrBusinessTokenMismatch):
 		return "TOKEN_MISMATCH", 403
+	case errors.Is(err, ErrBusinessActionForbidden):
+		return "BUSINESS_ACTION_FORBIDDEN", 403
 	case errors.Is(err, ErrBusinessConfirmationRequired):
 		return "CONFIRMATION_REQUIRED", 409
 	case errors.Is(err, ErrBusinessReasonRequired):

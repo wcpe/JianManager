@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -60,7 +59,7 @@ type businessReconcileIn struct {
 //   - text/event-stream → SSE 逐实例推送（spec §5「建议流式」）
 //   - 其余              → 同步返回完整结果集（HTTP 200，部分失败不整体失败）
 //
-// **前置错误（参数非法/目标为空/写动作）在任何 SSE 帧写出之前以 JSON 返回**：
+// **前置错误（参数、目标或动作策略）在任何 SSE 帧写出之前以 JSON 返回**：
 // 一旦开帧状态码就固定为 200，错误只能塞进 error 帧，对调用方更不友好。
 func (h *BusinessReconcileHandler) Reconcile(c *gin.Context) {
 	if h.reconcile == nil {
@@ -74,7 +73,7 @@ func (h *BusinessReconcileHandler) Reconcile(c *gin.Context) {
 	}
 
 	var req businessReconcileIn
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := bindStrictBusinessJSON(c, &req); err != nil {
 		writeBusinessReconcileError(c, fmt.Errorf("%w: 请求体不是合法 JSON", service.ErrInvalidBusinessCommand))
 		return
 	}
@@ -151,54 +150,32 @@ func (h *BusinessReconcileHandler) reconcileStream(
 		finished <- streamResult{resp: resp, err: err}
 	}()
 
-	await := func() streamResult { return <-finished }
-
-	// 先等到首个结果帧或执行结束：让「目标为空 / 写动作拒绝」这类前置错误
-	// 仍能以 JSON 错误返回（此时还没写过任何 SSE 帧）。
-	select {
-	case first, ok := <-frames:
-		if !ok {
-			// 无结果帧就结束了：要么瞬间完成（零结果不可能，目标非空），要么前置失败。
-			res := await()
-			if res.err != nil {
-				writeBusinessReconcileError(c, res.err)
-				return
-			}
-			h.streamHeaders(c)
-			h.writeReconcileSSE(c, "done", reconcileDonePayload(res.resp))
-			h.recordAudit(c, req, res.resp)
-			return
-		}
-		h.streamHeaders(c)
-		if !h.writeReconcileSSE(c, "result", first) {
-			h.drainReconcileFrames(frames)
-			h.recordAudit(c, req, await().resp)
-			return
-		}
-	case <-time.After(businessReconcileStreamFirstFrameTimeout):
-		// 超时没等到任何结果（大目标首批尚未回执）：仍开帧，后续照常推送。
-		h.streamHeaders(c)
-	}
-
+	// 首个结果才证明前置检查已通过，不能按等待时长提前切换到 200/SSE。
 	for r := range frames {
+		if !c.Writer.Written() {
+			h.streamHeaders(c)
+		}
 		if !h.writeReconcileSSE(c, "result", r) {
 			h.drainReconcileFrames(frames)
-			h.recordAudit(c, req, await().resp)
+			h.recordAudit(c, req, (<-finished).resp)
 			return
 		}
 	}
-	res := await()
+	res := <-finished
 	if res.err != nil {
-		h.writeReconcileSSE(c, "error", reconcileErrorPayload(res.err))
+		if c.Writer.Written() {
+			h.writeReconcileSSE(c, "error", reconcileErrorPayload(res.err))
+		} else {
+			writeBusinessReconcileError(c, res.err)
+		}
 		return
+	}
+	if !c.Writer.Written() {
+		h.streamHeaders(c)
 	}
 	h.writeReconcileSSE(c, "done", reconcileDonePayload(res.resp))
 	h.recordAudit(c, req, res.resp)
 }
-
-// businessReconcileStreamFirstFrameTimeout 是「等首帧」的窗口。
-// 取 5s（略宽于批量命令的 3s）：对账单实例超时 60s，首批回执可能比命令慢。
-const businessReconcileStreamFirstFrameTimeout = 5 * time.Second
 
 // drainReconcileFrames 排空并丢弃剩余结果帧，让执行协程能继续投递直到结束。
 func (h *BusinessReconcileHandler) drainReconcileFrames(frames <-chan service.BusinessReconcileResult) {
@@ -278,12 +255,12 @@ func (h *BusinessReconcileHandler) reconcileTargetScope(c *gin.Context) (service
 
 // recordAudit 记录对账的 JM 侧审计。
 //
-// 审计边界：只记通道事实（domain/action/requestId/规模/成功数），
-// **payload 与 output 一律不入审计**——JM 不理解业务语义，也不承担业务数据存储责任。
+// 只为实际执行记录 domain/action/requestId/规模/成功数，回放不重复审计。
+// payload 和 output 一律不入审计。
 func (h *BusinessReconcileHandler) recordAudit(
 	c *gin.Context, req service.BusinessReconcileRequest, resp *service.BusinessReconcileResponse,
 ) {
-	if h.audit == nil || resp == nil {
+	if h.audit == nil || resp == nil || resp.IdempotentReplay {
 		return
 	}
 	detail := map[string]any{

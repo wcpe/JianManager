@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -23,17 +24,9 @@ import (
 //
 //	**JM 只做摆渡，不做差异计算。**
 //
-// 差异计算需要理解业务语义，那是业务台的职责。因此本服务刻意只做四件事：
-// 解析目标 → 并发下发调用方指定的读动作 → 逐实例原样透传插件 output → 返回。
-//
-// 明确不做的事（每一条都是刻意的设计选择，不是实现偷懒）：
-//   - **不预设动作名**：`action` 由业务台指定，代码里不存在 `if action == "snapshot"` 这类分支。
-//   - **不解析 output**：output 以 json.RawMessage 原样搬运，JM 不 unmarshal、不校验结构、不做差异。
-//   - **不缓存、不落库**：快照内容仅在请求生命周期内存在于响应体；幂等重放除外（见下）。
-// **不算风险**：对账是只读动作，不适用的风险分级，也不需要 confirmToken。
-//
-// 唯一保留的写侧约束是「拒绝 WRITE/DESTRUCTIVE 动作」：对账通道是只读入口，
-// 若允许它跑写动作，就等于绕开了批量命令的权限节点与二次确认。
+// 差异计算属于业务台。控制面先收敛目标范围，再逐目标核验服务端策略明确为 READ，
+// 然后并发下发并逐实例透传插件 output。不预设业务动作、不解析快照、不落库；
+// 幂等重放例外地在有界窗口内保留快照。已登记的写动作也不能通过对账绕过写权限和二次确认。
 
 const (
 	// BusinessReconcileConcurrency 单次对账并发默认值（规格 §5：默认 20，避免打爆 Worker）。
@@ -53,20 +46,15 @@ const (
 	// 折中是给幂等记录一个硬的条数上限：既保留「超时重试能拿回同一批快照」的能力，
 	// 又保证最坏情况下的内存占用是常数而非随调用量线性增长。
 	//
-	// 超限时淘汰最旧的记录：被淘汰的 requestId 再来会当成新请求重新拉一次快照，
-	// 代价是「多拉一次」而不是「拿到错的快照」，方向是安全的。
+	// 容量紧张时只淘汰最早完成的记录；若全在途，新请求须稍后重试。
 	businessReconcileIdempotencyMaxRecords = 128
 )
 
-// 对账相关错误（对应契约错误码）。
-var (
-	// ErrBusinessReconcileWriteAction 对账通道收到写动作：只读入口不许跑写（422 ACTION_UNSUPPORTED）。
-	//
-	// 复用 ACTION_UNSUPPORTED 而不是新造错误码：对调用方而言处置动作一致——
-	// 「这个动作不能走这条通道」。契约里 409 段声明的是 ErrorBase，code 可自由取值；
-	// 这里选 ACTION_UNSUPPORTED 是为了让调用方按一个已知 code 分支即可。
-	ErrBusinessReconcileWriteAction = errors.New("对账通道只接受只读动作，该动作在 manifest 中声明为写操作")
-)
+// ErrBusinessReconcileWriteAction 表示服务端已登记该动作，但其风险级别不适用于只读对账。
+var ErrBusinessReconcileWriteAction = errors.New("对账通道只接受服务端策略明确为只读的动作")
+
+// ErrBusinessReconcileBusy 表示幂等窗口已满且没有可淘汰的完成项。
+var ErrBusinessReconcileBusy = errors.New("对账并发容量暂满，请稍后重试")
 
 // BusinessReconcileRequest 已校验的对账请求（服务层入参）。
 //
@@ -134,9 +122,18 @@ func (r *BusinessReconcileResponse) SuccessfulCount() int {
 // 调用方超时重试时能拿到同一批快照，避免「第一次成功第二次部分失败」让业务台
 // 以为数据不一致。记录存在内存，进程重启即失（与批量命令同一取舍）。
 type reconcileIdempotencyRecord struct {
-	digest    string
-	response  *BusinessReconcileResponse
-	createdAt time.Time
+	digest   string
+	ready    chan struct{}
+	response *BusinessReconcileResponse
+
+	// 已发给调用方的回执可先超时；底层派发返回前仍须保留认领。
+	activeDispatches int
+	completedAt      time.Time
+}
+
+// canEvict 仅在持有幂等锁时读取。结果已可读不等于底层派发已结束。
+func (r *reconcileIdempotencyRecord) canEvict() bool {
+	return r.response != nil && r.activeDispatches == 0
 }
 
 // BusinessReconcileService 业务对账服务。
@@ -154,8 +151,6 @@ type BusinessReconcileService struct {
 	instanceTimeout time.Duration
 	now             func() time.Time
 
-	// manifestLookup 拉取某实例的业务能力清单（默认为 biz.Manifest）。抽成字段便于测试注入。
-	manifestLookup func(instanceID uint) (*BusinessResult, error)
 	// dispatch 下发一次只读业务命令（默认为 biz.DispatchWithTimeout）。
 	//
 	// 抽成字段不只是为了测试：对账的单实例超时（60s）必须真正传到 gRPC 层，
@@ -181,7 +176,6 @@ func NewBusinessReconcileService(db *gorm.DB, biz *BusinessService) *BusinessRec
 		idem:            make(map[string]*reconcileIdempotencyRecord),
 	}
 	if biz != nil {
-		s.manifestLookup = biz.Manifest
 		s.dispatch = biz.DispatchWithTimeout
 	}
 	return s
@@ -211,28 +205,16 @@ func (s *BusinessReconcileService) SetClock(now func() time.Time) {
 	s.now = now
 }
 
-// SetManifestLookup 覆盖 manifest 拉取实现（测试注入用；nil 时恢复默认）。
-func (s *BusinessReconcileService) SetManifestLookup(fn func(instanceID uint) (*BusinessResult, error)) {
-	if s == nil {
-		return
-	}
-	if fn == nil {
-		if s.biz != nil {
-			s.manifestLookup = s.biz.Manifest
-		} else {
-			s.manifestLookup = nil
-		}
-		return
-	}
-	s.manifestLookup = fn
-}
-
-// SetIdempotencyMaxRecords 覆盖幂等记录条数上限（测试/运维调参用）。
+// SetIdempotencyMaxRecords 覆盖幂等记录条数上限，不追溯缩减已占用的配额。
 func (s *BusinessReconcileService) SetIdempotencyMaxRecords(n int) {
 	if s == nil || n <= 0 {
 		return
 	}
-	s.idemMax = n
+	s.idemMu.Lock()
+	defer s.idemMu.Unlock()
+	if len(s.idem) <= n {
+		s.idemMax = n
+	}
 }
 
 // Resolver 暴露目标解析器（与批量命令同一实例口径）。
@@ -274,39 +256,45 @@ func (s *BusinessReconcileService) Reconcile(
 		return nil, ErrInvalidBusinessCommand
 	}
 
-	// ② 幂等检查：同 requestId + 同参数直接回放首次结果，不重复下发。
-	digest := businessReconcileRequestDigest(req)
-	if cached, idemErr := s.beginIdempotent(req.IssuerKey, req.RequestID, digest); idemErr != nil {
-		return nil, idemErr
-	} else if cached != nil {
-		replay := *cached
-		replay.IdempotentReplay = true
-		if progress != nil {
-			for _, item := range replay.Results {
-				progress(item)
-			}
-		}
-		return &replay, nil
-	}
-
-	// ③ 目标解析（复用的解析器与范围收敛）。
+	// 幂等重放也是一次快照读取，必须按本次调用者范围及策略重新校验。
 	resolved, err := s.prepareTarget(req.Target, scope)
 	if err != nil {
-		// 前置失败不构成一次成功的幂等记录，必须撤销占位，否则调用方修正参数后
-		// 用同一 requestId 重试会拿到一个不存在的「首次结果」。
-		s.abortIdempotent(req.IssuerKey, req.RequestID, digest)
 		return nil, err
 	}
-
-	// ④ 动作只读校验（需要 manifest 的那一步）。
-	if err := s.guardReadOnlyAction(resolved, req); err != nil {
-		s.abortIdempotent(req.IssuerKey, req.RequestID, digest)
+	action, err := s.guardReadOnlyAction(resolved, req.Domain, req.Action)
+	if err != nil {
 		return nil, err
 	}
+	req.Domain, req.Action = action.Domain, action.Action
 
-	// ⑤ 执行。
-	resp := s.run(ctx, resolved, req, progress)
-	s.finishIdempotent(req.IssuerKey, req.RequestID, digest, resp)
+	// 只有通过前置检查才能占用或读取幂等记录；目标变化时不能回放旧快照。
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	digest := businessReconcileRequestDigest(req, resolved.Hash())
+	record, owner, err := s.beginIdempotent(req.IssuerKey, req.RequestID, digest)
+	if err != nil {
+		return nil, err
+	}
+	if !owner {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-record.ready:
+			// 关闭 ready 发布不可修改的快照；等待者不参与派发或写回。
+			replay := cloneReconcileResponse(record.response)
+			replay.IdempotentReplay = true
+			if progress != nil {
+				for _, item := range replay.Results {
+					progress(item)
+				}
+			}
+			return replay, nil
+		}
+	}
+
+	resp := s.run(ctx, resolved, req, record, progress)
+	s.finishIdempotent(record, resp)
 	logBusinessReconcileSummary(resp)
 	return resp, nil
 }
@@ -326,110 +314,33 @@ func (s *BusinessReconcileService) prepareTarget(target BusinessTarget, scope Bu
 	return resolved, nil
 }
 
-// guardReadOnlyAction 确认动作是只读的，否则拒绝整个请求。
-//
-// 【为什么要调 manifest】对账是只读入口。若允许它跑写动作，就等于给了调用方一条
-// 绕过批量命令权限节点（instance:business:write）与二次确认的旁路——同一个写动作
-// 换条通道就能执行，整个535 的写侧硬化就失效了。
-//
-// 【为什么只查一台实例】manifest 是插件侧的声明，同一业务的多个实例通常跑同一插件；
-// 逐台拉 100 份 manifest 只为确认一个动作名，成本（100 次跨网络往返）远超收益。
-// 取解析后的**第一台运行中实例**；一台都不可达时无从校验。
-//
-// 【降级策略】拉不到 manifest（探针未连／节点未连／插件无业务 Provider）时**放行**：
-//   - 放行的代价有限：真正的下发仍会逐实例失败并给出明确错误；
-//   - 拒绝的代价很大：探针刚重连（恰好是规格 §6 列的对账触发时机）时 manifest 可能
-//     还取不到，此时拒绝会让「重连后立即对账」这个最常见的用法完全不可用。
-//
-// 【为什么声明缺失也放行】动作未在 manifest 中声明时，插件自己会拒绝并回执错误，
-// 逐实例错误比整体 422 的信息量更大（可能只是那台实例的插件版本旧）。
-// 但声明为 WRITE / DESTRUCTIVE 必须拒绝——这是「这条通道不许跑写」的硬边界。
-func (s *BusinessReconcileService) guardReadOnlyAction(resolved *BusinessResolvedTarget, req BusinessReconcileRequest) error {
-	if resolved == nil || s.manifestLookup == nil {
-		return nil
+// guardReadOnlyAction 在派发前校验全部范围内目标。动作策略按实例登记，
+// 同名动作不能借用其他实例的分类，实例状态和探针连接也不参与授权。
+func (s *BusinessReconcileService) guardReadOnlyAction(resolved *BusinessResolvedTarget, domain, action string) (BusinessAction, error) {
+	if s.biz == nil {
+		return BusinessAction{}, ErrBusinessActionForbidden
 	}
-	probeID, ok := firstRunningInstanceID(resolved.Instances)
-	if !ok {
-		// 没有任何运行中实例：无从校验，且每台都会在 run 阶段被判 offline。
-		return nil
-	}
-	manifest, err := s.manifestLookup(probeID)
-	if err != nil {
-		slog.Warn("对账动作只读校验：manifest 拉取失败，放行（由插件侧最终裁决）",
-			"instanceId", probeID, "domain", req.Domain, "action", req.Action, "error", err)
-		return nil
-	}
-	if manifest == nil || !manifest.Available {
-		slog.Warn("对账动作只读校验：manifest 不可用，放行（由插件侧最终裁决）",
-			"instanceId", probeID, "domain", req.Domain, "action", req.Action)
-		return nil
-	}
-	risk, declared, parseErr := lookupActionRisk(manifest.Output, req.Domain, req.Action)
-	if parseErr != nil {
-		// 清单结构不符合预期：按「不可判定」处理，不因为 JM 解析失败而拒绝只读请求。
-		slog.Warn("对账动作只读校验：manifest 结构无法解析，放行",
-			"instanceId", probeID, "domain", req.Domain, "action", req.Action, "error", parseErr)
-		return nil
-	}
-	if !declared {
-		// 未声明：交给插件裁决（逐实例错误比整体 422 更有信息量）。
-		return nil
-	}
-	if NormalizeActionRisk(risk) != BusinessActionRiskRead {
-		return fmt.Errorf("%w（%s.%s 声明为 %s）", ErrBusinessReconcileWriteAction, req.Domain, req.Action, risk)
-	}
-	return nil
-}
-
-// firstRunningInstanceID 返回第一台运行中实例的 ID。
-func firstRunningInstanceID(instances []model.Instance) (uint, bool) {
-	for _, inst := range instances {
-		if inst.Status == model.InstanceStatusRunning {
-			return inst.ID, true
+	var canonical BusinessAction
+	var hasWrite bool
+	for _, inst := range resolved.Instances {
+		decision, err := s.biz.ResolveAction(inst.ID, domain, action)
+		if err != nil {
+			return BusinessAction{}, err
+		}
+		switch decision.Risk {
+		case BusinessActionRiskRead:
+			canonical = decision
+		case BusinessActionRiskWrite, BusinessActionRiskDestructive:
+			// 仍检查其余目标：策略缺失优先报未授权，不能受排序影响。
+			hasWrite = true
+		default:
+			return BusinessAction{}, ErrBusinessActionForbidden
 		}
 	}
-	return 0, false
-}
-
-// manifestEnvelope 只抽取 manifest 输出里跟「动作是否只读」有关的最小结构。
-//
-// 这是 JM 对 manifest 内容的**唯一**一处读取，且刻意做得极窄：只找
-// domains.<domain>.actions[] 里与请求同名的动作，读它的 risk 字段。
-// 其余内容（inputSchema / outputSchema / attributes…）一律不碰——边界是
-// 「不把 manifest 内容当业务语义来源」，而区分 READ 与 WRITE 是通道安全约束，不是业务语义。
-type manifestEnvelope struct {
-	Domains map[string]struct {
-		Actions []struct {
-			Name string `json:"name"`
-			Risk string `json:"risk"`
-		} `json:"actions"`
-	} `json:"domains"`
-}
-
-// lookupActionRisk 在 manifest 输出里查某域某动作的风险等级。
-//
-// 返回 (risk, declared, err)：
-//   - declared=false 表示清单里没有这个域或这个动作；
-//   - err 非 nil 表示清单整体结构无法解析（调用方按「不可判定」放行）。
-func lookupActionRisk(output json.RawMessage, domain, action string) (string, bool, error) {
-	trimmed := strings.TrimSpace(string(output))
-	if trimmed == "" || trimmed == "null" {
-		return "", false, nil
+	if hasWrite {
+		return BusinessAction{}, ErrBusinessReconcileWriteAction
 	}
-	var env manifestEnvelope
-	if err := json.Unmarshal([]byte(trimmed), &env); err != nil {
-		return "", false, err
-	}
-	d, ok := env.Domains[domain]
-	if !ok {
-		return "", false, nil
-	}
-	for _, a := range d.Actions {
-		if a.Name == action {
-			return a.Risk, true, nil
-		}
-	}
-	return "", false, nil
+	return canonical, nil
 }
 
 // run 是执行主体：有界并发下发，逐实例收敛结果。
@@ -442,6 +353,7 @@ func (s *BusinessReconcileService) run(
 	ctx context.Context,
 	resolved *BusinessResolvedTarget,
 	req BusinessReconcileRequest,
+	record *reconcileIdempotencyRecord,
 	progress func(BusinessReconcileResult),
 ) *BusinessReconcileResponse {
 	total := resolved.Count()
@@ -481,7 +393,7 @@ func (s *BusinessReconcileService) run(
 		go func(idx int, target model.Instance) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			result := s.runOne(ctx, target, req, payload)
+			result := s.runOne(ctx, target, req, payload, record)
 			resp.Results[idx] = result
 			// 逐实例回调：对账的流式语义是「拿到一个推一个」，不是按批。
 			if progress != nil {
@@ -502,7 +414,7 @@ func (s *BusinessReconcileService) run(
 //   - 探针回执失败                → 回执里的原始原因；
 //   - 回执成功                    → output 原样透传（json.RawMessage，不解析）。
 func (s *BusinessReconcileService) runOne(
-	ctx context.Context, inst model.Instance, req BusinessReconcileRequest, payload string,
+	ctx context.Context, inst model.Instance, req BusinessReconcileRequest, payload string, record *reconcileIdempotencyRecord,
 ) BusinessReconcileResult {
 	started := s.now()
 	out := BusinessReconcileResult{InstanceID: inst.ID}
@@ -528,6 +440,7 @@ func (s *BusinessReconcileService) runOne(
 		err error
 	}
 	ch := make(chan outcome, 1)
+	s.updateActiveDispatches(record, 1)
 	go func() {
 		// 只读动作走纯透传（不注入写上下文）——对账是读，注入 operator/taskId
 		// 会污染插件侧流水，且写上下文是「高危写」的审计约定。
@@ -535,6 +448,7 @@ func (s *BusinessReconcileService) runOne(
 		// 超时同样传给业务层：否则它内部的 8s 单命令超时会先掐断，
 		// 使这里配的 60s 成为不可达的上限。
 		res, err := s.dispatch(inst.ID, req.Domain, req.Action, payload, s.instanceTimeout)
+		s.updateActiveDispatches(record, -1)
 		ch <- outcome{res: res, err: err}
 	}()
 
@@ -568,15 +482,15 @@ func (s *BusinessReconcileService) runOne(
 
 // businessReconcileRequestDigest 计算对账请求参数指纹（幂等冲突检测）。
 //
-// 覆盖目标集合 + 业务信封 + payload：任一变化都说明「同一个 requestId 被用在了
-// 不同的事情上」，必须拒绝而不是静默返回旧快照——那样业务台会拿着上一轮的
-// 数据去做差异计算，得出完全错误的结论。
-func businessReconcileRequestDigest(req BusinessReconcileRequest) string {
+// 除原始选择器和业务信封外，还绑定当前范围内的实际目标集合。
+// 同一选择器可能因范围或分组变更而命中不同目标，此时不能拿旧快照对账。
+func businessReconcileRequestDigest(req BusinessReconcileRequest, targetHash string) string {
 	canonical := struct {
 		GroupIDs           []uint               `json:"groupIds"`
 		IncludeDescendants bool                 `json:"includeDescendants"`
 		InstanceIDs        []uint               `json:"instanceIds"`
 		Filters            *BusinessBatchFilter `json:"filters"`
+		TargetHash         string               `json:"targetHash"`
 		Domain             string               `json:"domain"`
 		Action             string               `json:"action"`
 		Payload            json.RawMessage      `json:"payload"`
@@ -585,6 +499,7 @@ func businessReconcileRequestDigest(req BusinessReconcileRequest) string {
 		IncludeDescendants: req.Target.IncludeDescendants,
 		InstanceIDs:        canonicalInstanceIDs(req.Target.InstanceIDs),
 		Filters:            req.Target.Filters,
+		TargetHash:         targetHash,
 		Domain:             req.Domain,
 		Action:             req.Action,
 		Payload:            req.Payload,
@@ -599,95 +514,83 @@ func businessReconcileRequestDigest(req BusinessReconcileRequest) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// beginIdempotent 检查幂等窗口（返回语义与批量命令同名方法一致）。
-func (s *BusinessReconcileService) beginIdempotent(issuerKey, requestID, digest string) (*BusinessReconcileResponse, error) {
+// beginIdempotent 原子认领幂等键；已认领的同指纹请求只能等待结果。
+func (s *BusinessReconcileService) beginIdempotent(issuerKey, requestID, digest string) (*reconcileIdempotencyRecord, bool, error) {
 	s.idemMu.Lock()
 	defer s.idemMu.Unlock()
 	s.evictExpiredLocked()
 
 	key := idempotencyKey(issuerKey, requestID)
-	rec, ok := s.idem[key]
-	if !ok {
-		s.idem[key] = &reconcileIdempotencyRecord{digest: digest, createdAt: s.now()}
-		// 插入后再压一次上限：只在检查前裁剪会让实际条数恒为「上限 + 1」，
-		// 长期高频调用下内存仍会超出一格。
-		s.trimLocked()
-		return nil, nil
+	if rec, ok := s.idem[key]; ok {
+		if rec.digest != digest {
+			return nil, false, ErrBusinessIdempotencyKeyReused
+		}
+		return rec, false, nil
 	}
-	if rec.digest != digest {
-		return nil, ErrBusinessIdempotencyKeyReused
+	if len(s.idem) >= s.idemMax && !s.evictOldestCompletedLocked() {
+		return nil, false, ErrBusinessReconcileBusy
 	}
-	if rec.response == nil {
-		// 同请求正在执行中：允许本次继续（并发重复提交极罕见，且两次都会写回结果）。
-		return nil, nil
-	}
-	return rec.response, nil
+	rec := &reconcileIdempotencyRecord{digest: digest, ready: make(chan struct{})}
+	s.idem[key] = rec
+	return rec, true, nil
 }
 
-// finishIdempotent 写回首次结果。
-func (s *BusinessReconcileService) finishIdempotent(issuerKey, requestID, digest string, resp *BusinessReconcileResponse) {
-	if resp == nil {
-		return
+// cloneReconcileResponse 复制回放快照，不解析不透明的输出，也不与其他调用方共享可变字节。
+func cloneReconcileResponse(resp *BusinessReconcileResponse) *BusinessReconcileResponse {
+	copy := *resp
+	copy.Results = slices.Clone(resp.Results)
+	for i := range copy.Results {
+		copy.Results[i].Output = slices.Clone(copy.Results[i].Output)
 	}
+	return &copy
+}
+
+// finishIdempotent 只由认领者发布一次；回放读取不写回记录。
+func (s *BusinessReconcileService) finishIdempotent(rec *reconcileIdempotencyRecord, resp *BusinessReconcileResponse) {
+	cache := cloneReconcileResponse(resp)
 	s.idemMu.Lock()
 	defer s.idemMu.Unlock()
-	key := idempotencyKey(issuerKey, requestID)
-	rec, ok := s.idem[key]
-	if !ok || rec.digest != digest {
-		s.idem[key] = &reconcileIdempotencyRecord{digest: digest, response: resp, createdAt: s.now()}
-		return
+	rec.response = cache
+	if rec.canEvict() {
+		rec.completedAt = s.now()
 	}
-	rec.response = resp
+	close(rec.ready)
 }
 
-// abortIdempotent 撤销一次未产生结果的幂等占位（仅当尚未写入 response）。
-func (s *BusinessReconcileService) abortIdempotent(issuerKey, requestID, digest string) {
-	if requestID == "" {
-		return
-	}
+// updateActiveDispatches 跟踪本地派发的生命周期；在回执先超时时仍保护认领。
+func (s *BusinessReconcileService) updateActiveDispatches(rec *reconcileIdempotencyRecord, delta int) {
 	s.idemMu.Lock()
 	defer s.idemMu.Unlock()
-	key := idempotencyKey(issuerKey, requestID)
-	if rec, ok := s.idem[key]; ok && rec.digest == digest && rec.response == nil {
-		delete(s.idem, key)
+	rec.activeDispatches += delta
+	if rec.canEvict() {
+		rec.completedAt = s.now()
 	}
 }
 
-// evictExpiredLocked 清理超窗记录（调用方须持锁）。
+// evictExpiredLocked 只清理已经完全结束的超窗记录（调用方须持锁）。
 func (s *BusinessReconcileService) evictExpiredLocked() {
 	cutoff := s.now().Add(-BusinessReconcileIdempotencyWindow)
 	for key, rec := range s.idem {
-		if rec.createdAt.Before(cutoff) {
+		if rec.canEvict() && rec.completedAt.Before(cutoff) {
 			delete(s.idem, key)
 		}
 	}
-	s.trimLocked()
 }
 
-// trimLocked 把记录数压到上限以内（调用方须持锁）。
-//
-// 时间窗与条数上限缺一不可：前者管「多久以前的不再回放」，后者管「最多占多少内存」。
-// 只有时间窗时，24 小时内的高频调用仍能把内存堆满（每份记录都含完整快照）。
-func (s *BusinessReconcileService) trimLocked() {
-	limit := s.idemMax
-	if limit <= 0 {
-		limit = businessReconcileIdempotencyMaxRecords
-	}
-	for len(s.idem) > limit {
-		// 淘汰最旧的一条。map 遍历无序，因此每轮找最小 createdAt——
-		// 上限通常是几十~上百条，线性扫描的成本远低于维护一个额外索引的复杂度。
-		var oldestKey string
-		var oldestAt time.Time
-		for key, rec := range s.idem {
-			if oldestKey == "" || rec.createdAt.Before(oldestAt) {
-				oldestKey, oldestAt = key, rec.createdAt
-			}
+// evictOldestCompletedLocked 只为新请求淘汰一条完成项，绝不淘汰在途（调用方须持锁）。
+func (s *BusinessReconcileService) evictOldestCompletedLocked() bool {
+	var oldestKey string
+	var oldestAt time.Time
+	for key, rec := range s.idem {
+		if rec.canEvict() && (oldestKey == "" || rec.completedAt.Before(oldestAt)) {
+			oldestKey, oldestAt = key, rec.completedAt
 		}
-		if oldestKey == "" {
-			return
-		}
-		delete(s.idem, oldestKey)
 	}
+	if oldestKey == "" {
+		return false
+	}
+	delete(s.idem, oldestKey)
+	return true
 }
 
 // IdempotencyWindowSize 返回当前内存中的对账幂等记录数（诊断/测试）。
@@ -702,13 +605,17 @@ func (s *BusinessReconcileService) IdempotencyWindowSize() int {
 
 // BusinessReconcileErrorCode 把对账错误映射为契约错误码与 HTTP 状态码。
 //
-// 复用批量命令的错误映射（同一套 code ↔ status 口径），只额外处理对账特有的两条。
+// 区分无可信策略与本通道不支持已登记的写动作，其余沿用批量错误口径。
 func BusinessReconcileErrorCode(err error) (code string, status int) {
 	switch {
 	case err == nil:
 		return "", 200
+	case errors.Is(err, ErrBusinessActionForbidden):
+		return "BUSINESS_ACTION_FORBIDDEN", 403
 	case errors.Is(err, ErrBusinessReconcileWriteAction):
 		return "ACTION_UNSUPPORTED", 422
+	case errors.Is(err, ErrBusinessReconcileBusy):
+		return "BUSINESS_RECONCILE_BUSY", 503
 	}
 	return BusinessBatchErrorCode(err)
 }
