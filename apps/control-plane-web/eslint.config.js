@@ -1,5 +1,5 @@
 import { defineConfig, globalIgnores } from 'eslint/config'
-import { reactBase } from '@jianmanager/eslint-config'
+import { reactBase, makeNoRefInCodeConfig } from '@jianmanager/eslint-config'
 
 /**
  * 禁止直接用原生 `<select>` 的回潮闸（本轮 UI 组件收敛）。
@@ -100,4 +100,16 @@ export default defineConfig([
       'no-restricted-syntax': ['error', NO_RAW_SELECT, NO_RAW_TEXTAREA, NO_RAW_TABLE],
     },
   },
+  //  编号闸：代码里不得出现 FR / ADR / PR 编号（.claude/rules/no-ref-in-code.md）。
+  //
+  //  单独一条、覆盖全量 src 与 e2e：编号会出现在**测试标题**与**用例数据**里
+  //  （describe 的标题、QueryRequest 的 RequestID），而上面那条 no-restricted-syntax
+  //  为了不误伤 '<select' 反而把测试排除了——两件事判据不同，不能挤同一条规则。
+  //
+  //  不复用上面的规则数组：no-restricted-syntax 在 flat config 里是**覆盖**而非追加，
+  //  同一 files 下写两次只有最后一次生效，所以这里得用独立的 files 作用域。
+  //
+  //  没有存量豁免清单：全量存量已在本轮清完（截图名、测试夹具名、真机验收的
+  //  环境变量名全部改成主题词）。以后新增的违规应当直接改掉，不要再往清单里加。
+  makeNoRefInCodeConfig(),
 ])

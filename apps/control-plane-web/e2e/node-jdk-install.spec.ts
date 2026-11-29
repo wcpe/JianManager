@@ -32,7 +32,7 @@ test.describe('JDK 与运行时管理（mock 模式真浏览器）', () => {
     // ---- 清单可见：表体 + 种子 JDK 可见 ----
     await expect(page.getByTestId('runtime-inventory-table')).toBeVisible({ timeout: 90_000 })
     await expect(page.getByText('/opt/jdks/temurin-21')).toBeVisible()
-    await page.screenshot({ path: path.join(artifactsDir, 'fr033-e2e-runtime-inventory.png'), fullPage: true })
+    await page.screenshot({ path: path.join(artifactsDir, 'runtime-inventory.png'), fullPage: true })
 
     /*
       登记已有 JDK：抽屉 → 「登记已有 JDK」分段 → 探测 → 保存 → 清单可见新登记路径。
@@ -48,14 +48,14 @@ test.describe('JDK 与运行时管理（mock 模式真浏览器）', () => {
     const saveBtn = page.getByRole('button', { name: '保存', exact: true })
     await expect(saveBtn).toBeEnabled({ timeout: 30_000 })
     await saveBtn.click()
-    await page.screenshot({ path: path.join(artifactsDir, 'fr033-e2e-jdk-register.png'), fullPage: true })
+    await page.screenshot({ path: path.join(artifactsDir, 'jdk-register.png'), fullPage: true })
 
     // ---- 下载安装 JDK：切到「安装 JDK」分段并实际下发 ----
     await page.getByTestId('runtime-add-jdk').click()
     const installSubmit = page.getByTestId('jdk-install-submit')
     await expect(installSubmit).toBeVisible({ timeout: 30_000 })
     await installSubmit.click()
-    await page.screenshot({ path: path.join(artifactsDir, 'fr033-e2e-jdk-install.png'), fullPage: true })
+    await page.screenshot({ path: path.join(artifactsDir, 'jdk-install.png'), fullPage: true })
 
     // 关抽屉回到清单表，断言登记的外部 JDK 已持久化可见。
     await page.keyboard.press('Escape')
