@@ -60,6 +60,11 @@ type quotaSample struct {
 	RSSBytes int64
 	// DiskBytes 工作目录占用（字节）；0 = 未采集（不参与磁盘判定）。
 	DiskBytes int64
+	// 各维度可用性独立标记：缺测维度必须跳过判定且保留其连续计数——
+	// 若以零值进入判定会把持续超限实例的计数清空，永远达不到处置门槛。
+	CPUAvailable  bool
+	RSSAvailable  bool
+	DiskAvailable bool
 }
 
 // quotaMetricSource 提供实例运行期用量（*MetricService 实现）。
@@ -337,9 +342,12 @@ func (e *QuotaEnforcer) sampleInstance(inst *model.Instance) (*quotaSample, bool
 	sample, ok, err := e.metrics.InstanceResourceUsage(context.Background(), inst.ID, inst.UUID)
 	if err == nil && ok && sample != nil {
 		// CPU 维度在按需快照不可用时用心跳样本兜底（磁盘维度只信按需采集）。
-		if sample.CPUPercent <= 0 {
-			if hb, herr := e.metrics.LatestProcessSample(inst.UUID, time.Now().Add(-3*e.interval())); herr == nil && hb != nil {
+		if !sample.CPUAvailable {
+			// 仅在取得可用心跳数据时补齐 CPU——补不到就保持缺测，
+			// 让 classify 跳过该维度保留计数，而不是拿零值清零。
+			if hb, herr := e.metrics.LatestProcessSample(inst.UUID, time.Now().Add(-3*e.interval())); herr == nil && hb != nil && hb.CPUPercent > 0 {
 				sample.CPUPercent = hb.CPUPercent
+				sample.CPUAvailable = true
 			}
 		}
 		return sample, true, nil
@@ -358,8 +366,13 @@ func (e *QuotaEnforcer) sampleInstance(inst *model.Instance) (*quotaSample, bool
 	}
 	if diskBytes, derr := e.metrics.InstanceWorkDirBytes(context.Background(), inst.ID, inst.UUID); derr == nil && diskBytes > 0 {
 		hbSample.DiskBytes = diskBytes
+		hbSample.DiskAvailable = true
 	}
-	return hbSample, hbSample.CPUPercent > 0 || hbSample.RSSBytes > 0 || hbSample.DiskBytes > 0, nil
+	// 心跳兜底路径没有 worker 侧的可用性位：按值非零推断维度可用，
+	// 宁可保守标缺测跳过，也不让零值清零连续计数。
+	hbSample.CPUAvailable = hbSample.CPUPercent > 0
+	hbSample.RSSAvailable = hbSample.RSSBytes > 0
+	return hbSample, hbSample.CPUAvailable || hbSample.RSSAvailable || hbSample.DiskAvailable, nil
 }
 
 // classify 对一拍采样做各维度的连续计数判定，返回需要处理的判定（含未达阈值时的状态更新）。
@@ -377,23 +390,30 @@ func (e *QuotaEnforcer) classify(inst *model.Instance, quota *EffectiveQuota, sa
 	}
 
 	checks := []struct {
-		kind  quotaKind
-		usage float64
-		limit float64
-		ratio float64
-		unit  string
+		kind      quotaKind
+		usage     float64
+		available bool
+		limit     float64
+		ratio     float64
+		unit      string
 	}{
-		{quotaKindMem, float64(sample.RSSBytes) / (1 << 20), float64(quota.MemLimitMB), quotaMemHeadroomRatio, "MiB"},
-		{quotaKindCPU, sample.CPUPercent, quota.CPUCores * 100, quotaCPUHeadroomRatio, "%"},
-		{quotaKindDisk, float64(sample.DiskBytes) / (1 << 20), float64(quota.DiskLimitMB), quotaDiskHeadroomRatio, "MiB"},
+		{quotaKindMem, float64(sample.RSSBytes) / (1 << 20), sample.RSSAvailable, float64(quota.MemLimitMB), quotaMemHeadroomRatio, "MiB"},
+		{quotaKindCPU, sample.CPUPercent, sample.CPUAvailable, quota.CPUCores * 100, quotaCPUHeadroomRatio, "%"},
+		{quotaKindDisk, float64(sample.DiskBytes) / (1 << 20), sample.DiskAvailable, float64(quota.DiskLimitMB), quotaDiskHeadroomRatio, "MiB"},
 	}
 
 	var out []quotaDecision
 	for _, c := range checks {
-		if c.limit <= 0 || c.usage <= 0 {
-			// 该维度未设限 / 未采到用量：清零计数，避免「限额被删后仍带着旧计数触发」。
+		if c.limit <= 0 {
+			// 限额被移除：清零计数，避免「限额被删后仍带着旧计数触发」。
 			st.Streak[c.kind] = 0
 			st.NormalStreak[c.kind] = 0
+			continue
+		}
+		if !c.available {
+			// 缺测维度跳过判定且保留计数——规格要求缺测不参与连续计数：
+			// 既不计入超限拍数，也不得清零既有计数（否则持续超限的实例
+			// 会因反复缺测永远达不到处置门槛）。
 			continue
 		}
 		exceeded := c.usage >= c.limit*c.ratio

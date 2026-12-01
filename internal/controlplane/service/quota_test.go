@@ -207,7 +207,22 @@ type stubQuotaMetrics struct {
 func (s *stubQuotaMetrics) LatestProcessSample(string, time.Time) (*quotaSample, error) {
 	s.calls++
 	out := s.sample
+	inferSampleAvailability(&out)
 	return &out, nil
+}
+
+// inferSampleAvailability 测试桩的可用性推断：与生产侧心跳路径同口径（非零即可用）。
+// 显式构造 usage/flags 的用例不受影响——仅补零值 flag，不改显式 true/false 语义。
+func inferSampleAvailability(out *quotaSample) {
+	if !out.CPUAvailable && out.CPUPercent != 0 {
+		out.CPUAvailable = true
+	}
+	if !out.RSSAvailable && out.RSSBytes != 0 {
+		out.RSSAvailable = true
+	}
+	if !out.DiskAvailable && out.DiskBytes != 0 {
+		out.DiskAvailable = true
+	}
 }
 
 func (s *stubQuotaMetrics) InstanceWorkDirBytes(context.Context, uint, string) (int64, error) {
@@ -234,6 +249,7 @@ func (s *stubQuotaMetrics) InstanceResourceUsage(context.Context, uint, string) 
 	}
 	out := s.sample
 	out.DiskBytes = s.disk
+	inferSampleAvailability(&out)
 	return &out, true, nil
 }
 
@@ -740,4 +756,64 @@ func TestQuotaEnforcer_ClearThrottlePerDimension(t *testing.T) {
 	require.Zero(t, got.ThrottleCPULimit, "CPU 已恢复 → 只清 CPU 的待收紧值")
 	require.Greater(t, got.ThrottleMemLimitMB, int64(0),
 		"内存仍超限 → 必须保留内存待收紧值（部分恢复不得误清仍在生效的维度）")
+}
+
+// TestQuotaEnforcer_MissingDimensionPreservesStreak 缺测维度跳过判定且保留连续计数：
+// 进程树读取失败但磁盘采样成功时，磁盘维度照常判定，内存维度的既有超限计数不得清零——
+// 否则持续超限的实例会因反复缺测永远达不到处置门槛。
+func TestQuotaEnforcer_MissingDimensionPreservesStreak(t *testing.T) {
+	db := quotaTestDB(t)
+	inst := makeQuotaInstance(t, db, "a", 0, 100, 100, 0) // mem 限额 100MB、disk 限额 100MB
+	metrics := &stubQuotaMetrics{usage: &quotaSample{RSSBytes: 120 << 20, RSSAvailable: true}}
+	e, _ := newEnforcer(t, db, metrics)
+
+	// 两拍内存超限：内存计数 = 2（阈值 3，未触发）。
+	e.evaluate()
+	e.evaluate()
+	streakOf := func(kind quotaKind) int {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		st := e.states[inst.ID]
+		if st == nil {
+			return -1
+		}
+		return st.Streak[kind]
+	}
+	require.Equal(t, 2, streakOf(quotaKindMem), "前置：内存计数应为 2")
+
+	// 第三拍：内存维度缺测（进程树读不出），磁盘维度可用且超限。
+	// 修复前：内存以零值进入判定，计数被清为 0；磁盘未采不参与。
+	metrics.usage = &quotaSample{DiskBytes: 120 << 20, DiskAvailable: true}
+	e.evaluate()
+	require.Equal(t, 2, streakOf(quotaKindMem), "内存缺测不得清零既有计数")
+	require.Equal(t, 1, streakOf(quotaKindDisk), "磁盘维度照常判定计数")
+
+	// 第四拍：内存恢复可用且仍超限——计数应从 3 续上并触发，而非从 1 重来。
+	metrics.usage = &quotaSample{RSSBytes: 120 << 20, RSSAvailable: true}
+	e.evaluate()
+	var auditCount int64
+	require.NoError(t, db.Model(&model.AuditLog{}).Where("action = ?", "instance.quota_exceeded").Count(&auditCount).Error)
+	require.EqualValues(t, 1, auditCount, "计数续上第 3 拍应触发处置")
+}
+
+// TestQuotaEnforcer_LimitRemovalStillClearsStreak 限额被移除时清零语义保留：
+// 缺测保留计数不等于永不清零——用户删掉限额后旧计数必须作废。
+func TestQuotaEnforcer_LimitRemovalStillClearsStreak(t *testing.T) {
+	db := quotaTestDB(t)
+	// 实例须保留另一维度限额，否则删限后不再是巡检对象，classify 根本不会执行。
+	inst := makeQuotaInstance(t, db, "a", 0, 100, 100, 0)
+	metrics := &stubQuotaMetrics{sample: quotaSample{RSSBytes: 120 << 20, RSSAvailable: true, DiskBytes: 10 << 20, DiskAvailable: true}}
+	e, _ := newEnforcer(t, db, metrics)
+
+	e.evaluate()
+	e.evaluate()
+	// 删除实例内存限额（写库为零=未设限）。
+	require.NoError(t, db.Model(&model.Instance{}).Where("id = ?", inst.ID).Update("mem_limit_mb", 0).Error)
+	e.evaluate()
+
+	e.mu.Lock()
+	st := e.states[inst.ID]
+	e.mu.Unlock()
+	require.NotNil(t, st)
+	require.Zero(t, st.Streak[quotaKindMem], "限额移除后计数必须清零")
 }
