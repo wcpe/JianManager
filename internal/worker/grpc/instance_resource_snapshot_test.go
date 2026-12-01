@@ -96,7 +96,7 @@ func TestInstanceWorkDirBytes_SumsRegularFilesOnly(t *testing.T) {
 // TestSnapshotInstanceProcessTree_RootHandleFailureKeepsDiskSample 根进程句柄建不出时
 // 磁盘维度仍须照常返回——磁盘配额采样不依赖进程树，不能因进程故障整维静默无值。
 // 进程树读取失败分支（completeProcessTree error）在 proc_tree_test.go 有独立覆盖
-//（根创建时间读不出返回错误），两条失败路径在此函数内汇合同一处理，无需重复。
+// （根创建时间读不出返回错误），两条失败路径在此函数内汇合同一处理，无需重复。
 func TestSnapshotInstanceProcessTree_RootHandleFailureKeepsDiskSample(t *testing.T) {
 	// 不存在的超大 pid：gopsutil 建句柄时检查 pid 存在性即失败 → 根句柄 error 分支。
 	resp := snapshotInstanceProcessTree(context.Background(), int32(1<<30), func(ctx context.Context) (int64, bool) {
