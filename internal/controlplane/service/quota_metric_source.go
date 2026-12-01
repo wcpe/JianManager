@@ -79,16 +79,28 @@ func (s *MetricQuotaSource) LatestProcessSample(instanceUUID string, since time.
 		return nil, err
 	}
 	var agg struct {
-		CPU float64
-		RSS uint64
+		CPU        float64
+		RSS        uint64
+		CPUMissing int
+		RSSMissing int
 	}
+	// 任一进程该维缺测时，整树求和都不完整，不能把部分求和当真实用量。
+	// 旧心跳行没有可用性标记（布尔零值 false），因此自然保守按缺测处理。
 	if err := s.db.Model(&model.ProcessMetricSnapshot{}).
 		Where("instance_uuid = ? AND sampled_at = ?", instanceUUID, latest.SampledAt).
-		Select("COALESCE(SUM(cpu_percent), 0) as cpu, COALESCE(SUM(rss_bytes), 0) as rss").
+		Select(`COALESCE(SUM(cpu_percent), 0) as cpu,
+			COALESCE(SUM(rss_bytes), 0) as rss,
+			COALESCE(SUM(CASE WHEN cpu_available = 1 THEN 0 ELSE 1 END), 0) as cpu_missing,
+			COALESCE(SUM(CASE WHEN rss_available = 1 THEN 0 ELSE 1 END), 0) as rss_missing`).
 		Scan(&agg).Error; err != nil {
 		return nil, err
 	}
-	return &quotaSample{CPUPercent: agg.CPU, RSSBytes: int64(agg.RSS), CPUAvailable: true, RSSAvailable: true}, nil
+	return &quotaSample{
+		CPUPercent:   agg.CPU,
+		RSSBytes:     int64(agg.RSS),
+		CPUAvailable: agg.CPUMissing == 0,
+		RSSAvailable: agg.RSSMissing == 0,
+	}, nil
 }
 
 // InstanceResourceUsage 取实例**全进程树**的 RSS / CPU 与工作目录占用（M-2 修复）。

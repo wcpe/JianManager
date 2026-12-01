@@ -340,8 +340,9 @@ const quotaSampleConcurrency = 8
 
 // sampleInstance 取单实例本轮用量（M-2：全树 RSS/CPU 优先，心跳 TOPN 仅兜底 CPU）。
 //
-// 优先级：按需全树快照（不受 10 进程截断影响）→ 心跳 TOPN 样本（节点离线时至少给 CPU 判据）。
-// 两者都取不到才返回 false，让本轮不参与连续计数（不用「无数据」冒充「未超限」）。
+// 优先级：按需全树快照（不受 10 进程截断影响）→ 心跳 TOPN 样本（仅给确有采集成功的 CPU 判据）。
+// 心跳 RSS 受 TOPN 截断，只用于展示，不参与内存强制；两者都取不到才返回 false，
+// 让本轮不参与连续计数（不用「无数据」冒充「未超限」）。
 //
 // R12：返回值第三项区分「采样失败」（DB/RPC 异常，需留痕告警）与「不可用」
 // （节点离线 / 实例未运行，属预期状态）。错误传到 evaluate 后统一计数 + Warn。
@@ -349,13 +350,14 @@ func (e *QuotaEnforcer) sampleInstance(inst *model.Instance) (*quotaSample, bool
 	sample, ok, err := e.metrics.InstanceResourceUsage(context.Background(), inst.ID, inst.UUID)
 	if err == nil && ok && sample != nil {
 		// CPU 维度在按需快照不可用时用心跳样本兜底（磁盘维度只信按需采集）。
-		if !sample.CPUAvailable {
+		merged := *sample
+		if !merged.CPUAvailable {
 			if hb, herr := e.metrics.LatestProcessSample(inst.UUID, time.Now().Add(-3*e.interval())); herr == nil && hb != nil && hb.CPUAvailable {
-				sample.CPUPercent = hb.CPUPercent
-				sample.CPUAvailable = true
+				merged.CPUPercent = hb.CPUPercent
+				merged.CPUAvailable = true
 			}
 		}
-		return sample, true, nil
+		return &merged, true, nil
 	}
 	if err != nil {
 		// 采样失败：不再退化成「无数据」，把错误交给调用方计数告警。
@@ -369,6 +371,10 @@ func (e *QuotaEnforcer) sampleInstance(inst *model.Instance) (*quotaSample, bool
 	if hbSample == nil {
 		return nil, false, nil
 	}
+	// 心跳 RSS 是 TOPN 截断样本，只用于展示，绝不参与内存配额强制判定；
+	// 内存超限/恢复只信按需全树 RSS（M-2 的权威来源）。
+	hbSample.RSSBytes = 0
+	hbSample.RSSAvailable = false
 	if diskBytes, derr := e.metrics.InstanceWorkDirBytes(context.Background(), inst.ID, inst.UUID); derr == nil && diskBytes > 0 {
 		hbSample.DiskBytes = diskBytes
 		hbSample.DiskAvailable = true

@@ -334,6 +334,77 @@ func TestQuotaEnforcer_TransientSpikeDoesNotFire(t *testing.T) {
 	require.Zero(t, auditCount, "抖动序列不得触发处置")
 }
 
+// newEnforcerWithMetrics 用真实 metrics 实现建巡检器（用于心跳/按需快照联动回归）。
+func newEnforcerWithMetrics(db *gorm.DB, metrics quotaMetricSource) *QuotaEnforcer {
+	quotas := NewQuotaService(db)
+	e := NewQuotaEnforcer(db, quotas)
+	e.SetMetrics(metrics)
+	e.SetAudit(NewAuditService(db))
+	e.SetSettingsReader(stubSettings{SettingKeyQuotaEnforceStreak: "3"})
+	return e
+}
+
+// TestQuotaEnforcer_MissingHeartbeatCPUDoesNotRecover 心跳 CPU 读取失败编码为 0 时，
+// 0 不是「真实回落」。按需快照缺 CPU、心跳又缺测的连续拍不得解除已触发的 CPU 超限状态。
+func TestQuotaEnforcer_MissingHeartbeatCPUDoesNotRecover(t *testing.T) {
+	db := quotaTestDB(t)
+	inst := makeQuotaInstance(t, db, "cpu-missing", 1, 0, 100, 0)
+	var node model.Node
+	require.NoError(t, db.First(&node, inst.NodeID).Error)
+	worker := &quotaSnapshotWorker{resp: &workerpb.GetInstanceResourceSnapshotResponse{
+		CpuPercent:       200,
+		CpuAvailable:     true,
+		WorkDirBytes:     1,
+		WorkDirAvailable: true,
+	}}
+	pool := cpgrpc.NewClientPool()
+	pool.SetWorkerClientForTest(node.UUID, worker)
+	metrics := NewMetricQuotaSource(db, NewMetricService(db), pool)
+	e := newEnforcerWithMetrics(db, metrics)
+
+	for i := 0; i < 3; i++ {
+		e.evaluate()
+	}
+	require.True(t, e.enforced(inst.ID, quotaKindCPU), "前置：有效 CPU 超限已连续触发")
+
+	// 之后按需快照缺 CPU；心跳只有「CPU 读取失败后的 0」。若把 0 当真实用量，3 拍后会误解除。
+	worker.resp = &workerpb.GetInstanceResourceSnapshotResponse{
+		WorkDirBytes:     1,
+		WorkDirAvailable: true,
+	}
+	require.NoError(t, db.Create(&model.ProcessMetricSnapshot{
+		NodeUUID: node.UUID, InstanceUUID: inst.UUID, PID: 10, Name: "java",
+		CPUPercent: 0, CPUAvailable: false, SampledAt: time.Now().UTC(),
+	}).Error)
+	for i := 0; i < 3; i++ {
+		e.evaluate()
+	}
+	require.True(t, e.enforced(inst.ID, quotaKindCPU), "心跳 CPU 缺测不得制造恢复证据")
+}
+
+// TestQuotaEnforcer_HeartbeatRSSNotUsedForEnforcement 心跳 RSS 是 TOPN 截断样本，
+// 只能展示，不能进入内存配额强制判定；按需全树 RSS 缺席时内存维度必须保持缺测。
+func TestQuotaEnforcer_HeartbeatRSSNotUsedForEnforcement(t *testing.T) {
+	db := quotaTestDB(t)
+	inst := makeQuotaInstance(t, db, "rss-topn", 0, 100, 0, 0)
+	var node model.Node
+	require.NoError(t, db.First(&node, inst.NodeID).Error)
+	pool := cpgrpc.NewClientPool() // 节点离线：按需快照不可用，只剩心跳兜底路径。
+	metrics := NewMetricQuotaSource(db, NewMetricService(db), pool)
+	e := newEnforcerWithMetrics(db, metrics)
+
+	require.NoError(t, db.Create(&model.ProcessMetricSnapshot{
+		NodeUUID: node.UUID, InstanceUUID: inst.UUID, PID: 11, Name: "java",
+		RSSBytes: 120 << 20, RSSAvailable: true, SampledAt: time.Now().UTC(),
+	}).Error)
+
+	sample, ok, err := e.sampleInstance(inst)
+	require.NoError(t, err)
+	require.False(t, ok, "心跳 RSS 不得让配额样本变成可判定样本")
+	require.NotNil(t, sample)
+	require.False(t, sample.RSSAvailable, "内存强制判定只信按需全树 RSS")
+}
+
 // TestQuotaEnforcer_MissingMemorySamplePreservesStreak 进程树读不出但磁盘采样成功时，
 // 内存维度属于缺测而非「归零回落」：本轮不参与计数，也不得清掉已累计的超限连续计数。
 func TestQuotaEnforcer_MissingMemorySamplePreservesStreak(t *testing.T) {

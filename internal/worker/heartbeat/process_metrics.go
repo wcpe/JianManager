@@ -193,14 +193,18 @@ func processTreeNodes(ctx context.Context, root treeNode, limit int) []treeNode 
 
 func sampleProcess(ctx context.Context, instanceUUID string, p *gopsprocess.Process, sampledAt int64) *workerpb.ProcessMetricSample {
 	name := optionalMetricValue(p.NameWithContext(ctx))
-	cpuPercent := optionalMetricValue(p.CPUPercentWithContext(ctx))
-	mem := optionalMetricValue(p.MemoryInfoWithContext(ctx))
-	user := optionalMetricValue(p.UsernameWithContext(ctx))
-	args := optionalMetricValue(p.CmdlineSliceWithContext(ctx))
+	cpuPercent, cpuErr := p.CPUPercentWithContext(ctx)
+	if cpuErr != nil {
+		cpuPercent = 0
+	}
+	mem, memErr := p.MemoryInfoWithContext(ctx)
 	rss := uint64(0)
-	if mem != nil {
+	rssAvailable := memErr == nil && mem != nil
+	if rssAvailable {
 		rss = mem.RSS
 	}
+	user := optionalMetricValue(p.UsernameWithContext(ctx))
+	args := optionalMetricValue(p.CmdlineSliceWithContext(ctx))
 	if name == "" && len(args) == 0 && rss == 0 && cpuPercent == 0 {
 		return nil
 	}
@@ -211,6 +215,8 @@ func sampleProcess(ctx context.Context, instanceUUID string, p *gopsprocess.Proc
 		Name:             name,
 		CpuPercent:       cpuPercent,
 		RssBytes:         rss,
+		CpuAvailable:     cpuErr == nil,
+		RssAvailable:     rssAvailable,
 		User:             user,
 		CommandSummary:   sanitizeCommandSummary(args),
 		SampledAtUnixMs:  sampledAt,
