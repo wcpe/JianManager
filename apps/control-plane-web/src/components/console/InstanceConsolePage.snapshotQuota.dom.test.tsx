@@ -236,6 +236,7 @@ describe('实例控制台 快照 / 配额 / 二进制版本（467/468）', () =>
   })
 
   it('配额面板：显示限额、来源与强制档位；docker 模式不标注降级', async () => {
+    db<MockInstance>('instances').update(3, { status: 'RUNNING' })
     renderWithProviders(<InstanceConsolePage instanceId={3} />, { route: '/instances/3' })
     await gotoTab('概览')
 
@@ -245,6 +246,9 @@ describe('实例控制台 快照 / 配额 / 二进制版本（467/468）', () =>
     expect(await within(details).findByText(/\/ 2048 MiB/)).toBeInTheDocument()
     expect(within(panel).getAllByText('实例级').length).toBeGreaterThan(0)
     expect(within(panel).getByTestId('quota-mode')).toHaveTextContent('超限只告警')
+    // mock 提供的真实模拟读数必须显示数值，不能因缺可用位被降级成「未知」。
+    expect(within(panel).getAllByText(/42\.5%/).length).toBeGreaterThan(0)
+    expect(within(panel).getAllByText(/512\.0 MiB/).length).toBeGreaterThan(0)
     // 实例 3 种子 processType=docker → 支持内核级限流，不标注降级提示。
     expect(within(panel).queryByTestId('quota-throttle-unsupported')).not.toBeInTheDocument()
   })

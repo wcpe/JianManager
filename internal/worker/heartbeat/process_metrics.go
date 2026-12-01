@@ -2,6 +2,7 @@ package heartbeat
 
 import (
 	"context"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -68,27 +69,121 @@ func sampleInstanceProcesses(ctx context.Context, snap process.InstanceSnapshot,
 	return out
 }
 
+// createTimeSkewToleranceLinuxMs 是 Linux 下创建时间因果剪枝的时钟余量（毫秒）。
+// 与 internal/worker/grpc/proc_tree.go 同名常量同值同因：Linux 容器内 gopsutil 逐进程
+// 估算开机基准可差约 1 秒，启动间隔不足 1 秒的真实父子边会被误判倒挂；2 秒余量吸收测量噪声。
+// Windows 创建时间系内核精确值无估算噪声，零余量保持最严幻影判据。
+const createTimeSkewToleranceLinuxMs int64 = 2000
+
+// createTimeSkewToleranceMs 按平台取余量：Windows 零余量（精确时钟），其余按 Linux 噪声余量。
+func createTimeSkewToleranceMs() int64 {
+	if runtime.GOOS == "windows" {
+		return 0
+	}
+	return createTimeSkewToleranceLinuxMs
+}
+
+// isPhantomEdge 判定父子边是否幻影：子进程创建时间显著早于其父（超出平台时钟余量）。
+func isPhantomEdge(childCreated, parentCreated int64) bool {
+	return childCreated+createTimeSkewToleranceMs() < parentCreated
+}
+
+// treeNode 是进程树枚举所需的最小只读能力。
+// 生产实现包装 *gopsprocess.Process；测试可注入内存树，不启动任何真实进程。
+type treeNode interface {
+	pid() int32
+	children(ctx context.Context) ([]treeNode, error)
+	createTimeMs(ctx context.Context) (int64, error)
+}
+
+// gopsutilTreeNode 把 *gopsprocess.Process 适配为 treeNode。
+type gopsutilTreeNode struct {
+	proc *gopsprocess.Process
+}
+
+func (n *gopsutilTreeNode) pid() int32 { return n.proc.Pid }
+
+func (n *gopsutilTreeNode) children(ctx context.Context) ([]treeNode, error) {
+	children, err := n.proc.ChildrenWithContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]treeNode, 0, len(children))
+	for _, child := range children {
+		out = append(out, &gopsutilTreeNode{proc: child})
+	}
+	return out, nil
+}
+
+func (n *gopsutilTreeNode) createTimeMs(ctx context.Context) (int64, error) {
+	return n.proc.CreateTimeWithContext(ctx)
+}
+
+// processTree 枚举实例进程树（含根），按 PID 去重并受规模上限保护。
+//
+// 创建时间因果剪枝（issue #108）：Windows 不重新挂靠孤儿进程，父 PID 复用后陈旧
+// ParentProcessID 会把无关进程枚举成本实例子进程，污染 CPU/RSS 指标采样。
+// 判据是纯因果的——子进程创建时间不可能显著早于其父；凡「子进程创建时间早于其声称的父
+// 且超出时钟余量」的边一律不认。创建时间读取失败时按不信任该边处理，
+// 宁可少算也不混入无法证明归属的进程。
+// 与 internal/worker/grpc/proc_tree.go 的 collectProcessTreeIn 同一判据。
 func processTree(ctx context.Context, root *gopsprocess.Process, limit int) []*gopsprocess.Process {
 	if root == nil || limit <= 0 {
 		return nil
 	}
+	nodes := processTreeNodes(ctx, &gopsutilTreeNode{proc: root}, limit)
+	out := make([]*gopsprocess.Process, 0, len(nodes))
+	for _, node := range nodes {
+		if adapter, ok := node.(*gopsutilTreeNode); ok {
+			out = append(out, adapter.proc)
+		}
+	}
+	return out
+}
+
+// processTreeNodes 是纯算法遍历：只依赖 treeNode，可用内存树验证幻影剪枝。
+func processTreeNodes(ctx context.Context, root treeNode, limit int) []treeNode {
+	if root == nil || limit <= 0 {
+		return nil
+	}
 	seen := map[int32]struct{}{}
-	var out []*gopsprocess.Process
-	var walk func(*gopsprocess.Process)
-	walk = func(p *gopsprocess.Process) {
+	var out []treeNode
+	// 已入树节点的创建时间缓存，作为父子边比对基准。根读不出时 fail-closed——
+	// 归属基准缺失，所有子边不信任（只留根本身），与 grpc 侧 collectProcessTreeIn 同一判据。
+	rootCreated, rootErr := root.createTimeMs(ctx)
+	rootCreatedReadable := rootErr == nil
+	parentCreated := map[int32]int64{root.pid(): rootCreated}
+	var walk func(treeNode)
+	walk = func(p treeNode) {
 		if p == nil || len(out) >= limit {
 			return
 		}
-		if _, ok := seen[p.Pid]; ok {
+		if _, ok := seen[p.pid()]; ok {
 			return
 		}
-		seen[p.Pid] = struct{}{}
+		seen[p.pid()] = struct{}{}
 		out = append(out, p)
-		children, err := p.ChildrenWithContext(ctx)
+		if !rootCreatedReadable {
+			return // 根创建时间不可读：所有子边不信任（fail-closed）
+		}
+		children, err := p.children(ctx)
 		if err != nil {
 			return
 		}
 		for _, child := range children {
+			if child == nil {
+				continue
+			}
+			childCreated, cerr := child.createTimeMs(ctx)
+			if cerr != nil {
+				continue // 读不出创建时间即无法证明归属，不信任该边
+			}
+			if isPhantomEdge(childCreated, parentCreated[p.pid()]) {
+				continue // 幻影边：创建时间显著早于其声称的父（陈旧 ParentProcessID）
+			}
+			if _, dup := seen[child.pid()]; !dup {
+				parentCreated[child.pid()] = childCreated
+			}
 			walk(child)
 		}
 	}
@@ -98,14 +193,18 @@ func processTree(ctx context.Context, root *gopsprocess.Process, limit int) []*g
 
 func sampleProcess(ctx context.Context, instanceUUID string, p *gopsprocess.Process, sampledAt int64) *workerpb.ProcessMetricSample {
 	name := optionalMetricValue(p.NameWithContext(ctx))
-	cpuPercent := optionalMetricValue(p.CPUPercentWithContext(ctx))
-	mem := optionalMetricValue(p.MemoryInfoWithContext(ctx))
-	user := optionalMetricValue(p.UsernameWithContext(ctx))
-	args := optionalMetricValue(p.CmdlineSliceWithContext(ctx))
+	cpuPercent, cpuErr := p.CPUPercentWithContext(ctx)
+	if cpuErr != nil {
+		cpuPercent = 0
+	}
+	mem, memErr := p.MemoryInfoWithContext(ctx)
 	rss := uint64(0)
-	if mem != nil {
+	rssAvailable := memErr == nil && mem != nil
+	if rssAvailable {
 		rss = mem.RSS
 	}
+	user := optionalMetricValue(p.UsernameWithContext(ctx))
+	args := optionalMetricValue(p.CmdlineSliceWithContext(ctx))
 	if name == "" && len(args) == 0 && rss == 0 && cpuPercent == 0 {
 		return nil
 	}
@@ -116,6 +215,8 @@ func sampleProcess(ctx context.Context, instanceUUID string, p *gopsprocess.Proc
 		Name:             name,
 		CpuPercent:       cpuPercent,
 		RssBytes:         rss,
+		CpuAvailable:     cpuErr == nil,
+		RssAvailable:     rssAvailable,
 		User:             user,
 		CommandSummary:   sanitizeCommandSummary(args),
 		SampledAtUnixMs:  sampledAt,

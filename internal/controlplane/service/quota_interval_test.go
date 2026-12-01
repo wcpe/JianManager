@@ -109,16 +109,16 @@ func TestP3Fix_LatestProcessSampleScanDoesNotFail(t *testing.T) {
 	// ② 有样本：必须按「最大 sampled_at 的一拍」求和（多个进程共享同一拍）。
 	require.NoError(t, db.Create(&model.ProcessMetricSnapshot{
 		NodeUUID: "n", InstanceUUID: inst.UUID, PID: 1, Name: "p1",
-		CPUPercent: 30, RSSBytes: 100 << 20, SampledAt: now,
+		CPUPercent: 30, RSSBytes: 100 << 20, CPUAvailable: true, RSSAvailable: true, SampledAt: now,
 	}).Error)
 	require.NoError(t, db.Create(&model.ProcessMetricSnapshot{
 		NodeUUID: "n", InstanceUUID: inst.UUID, PID: 2, Name: "p2",
-		CPUPercent: 20, RSSBytes: 50 << 20, SampledAt: now, // 同拍
+		CPUPercent: 20, RSSBytes: 50 << 20, CPUAvailable: true, RSSAvailable: true, SampledAt: now, // 同拍
 	}).Error)
 	// 更早的一拍不应被计入（否则把不同时刻的占用叠加成虚高值）。
 	require.NoError(t, db.Create(&model.ProcessMetricSnapshot{
 		NodeUUID: "n", InstanceUUID: inst.UUID, PID: 3, Name: "p3",
-		CPUPercent: 99, RSSBytes: 900 << 20, SampledAt: now.Add(-30 * time.Minute),
+		CPUPercent: 99, RSSBytes: 900 << 20, CPUAvailable: true, RSSAvailable: true, SampledAt: now.Add(-30 * time.Minute),
 	}).Error)
 
 	sample2, err := src.LatestProcessSample(inst.UUID, now.Add(-time.Hour))
@@ -126,4 +126,40 @@ func TestP3Fix_LatestProcessSampleScanDoesNotFail(t *testing.T) {
 	require.NotNil(t, sample2)
 	assert.InDelta(t, 50.0, sample2.CPUPercent, 0.001, "同拍 CPU 求和（30+20），不含更早那拍")
 	assert.EqualValues(t, 150<<20, sample2.RSSBytes, "同拍 RSS 求和（100+50 MiB），不含更早那拍")
+	assert.True(t, sample2.CPUAvailable)
+	assert.True(t, sample2.RSSAvailable)
+}
+
+// TestLatestProcessSample_DimensionAvailability 心跳逐维可用性必须参与聚合：
+// 任一进程缺测都会让整树求和不完整；旧行没有标记时保守按未知，不得把零值当真实回落。
+func TestLatestProcessSample_DimensionAvailability(t *testing.T) {
+	db := quotaTestDB(t)
+	inst := makeQuotaInstance(t, db, "hb-availability", 0, 0, 0, 0)
+	src := NewMetricQuotaSource(db, NewMetricService(db), nil)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	require.NoError(t, db.Create(&model.ProcessMetricSnapshot{
+		NodeUUID: "n", InstanceUUID: inst.UUID, PID: 1, Name: "p1",
+		CPUPercent: 0, RSSBytes: 100 << 20, CPUAvailable: false, RSSAvailable: true, SampledAt: now,
+	}).Error)
+	require.NoError(t, db.Create(&model.ProcessMetricSnapshot{
+		NodeUUID: "n", InstanceUUID: inst.UUID, PID: 2, Name: "p2",
+		CPUPercent: 20, RSSBytes: 50 << 20, CPUAvailable: true, RSSAvailable: true, SampledAt: now,
+	}).Error)
+
+	sample, err := src.LatestProcessSample(inst.UUID, now.Add(-time.Hour))
+	require.NoError(t, err)
+	assert.False(t, sample.CPUAvailable, "任一进程 CPU 缺测时整树 CPU 求和不得标记可用")
+	assert.True(t, sample.RSSAvailable, "两进程 RSS 都采到时 RSS 求和可用")
+
+	// 纯旧格式行（可用性零值 false）即使数值非零，也必须按未知处理。
+	legacy := makeQuotaInstance(t, db, "hb-legacy", 0, 0, 0, 0)
+	require.NoError(t, db.Create(&model.ProcessMetricSnapshot{
+		NodeUUID: "n", InstanceUUID: legacy.UUID, PID: 3, Name: "old",
+		CPUPercent: 0, RSSBytes: 200 << 20, SampledAt: now,
+	}).Error)
+	legacySample, err := src.LatestProcessSample(legacy.UUID, now.Add(-time.Hour))
+	require.NoError(t, err)
+	assert.False(t, legacySample.CPUAvailable, "旧心跳无法区分真实零值与读取失败，CPU 必须按缺测")
+	assert.False(t, legacySample.RSSAvailable, "旧心跳无法区分真实零值与读取失败，RSS 必须按缺测")
 }

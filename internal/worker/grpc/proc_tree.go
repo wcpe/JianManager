@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"runtime"
 	"strings"
 	"time"
 
@@ -89,10 +90,37 @@ func asProcess(node procNode) *psproc.Process {
 // 受管实例树很小（wrapper/sh/java + 少量子工具），64 足够，同时防环。
 const procTreeMaxNodes = 64
 
+// createTimeSkewToleranceLinuxMs 是 Linux 下创建时间因果剪枝的时钟余量（毫秒）。
+//
+// 为什么 Linux 需要余量：gopsutil 在 Linux 容器内按「当前墙钟 - /proc/uptime」逐进程估算
+// 开机基准，uptime 只保留两位小数且每个进程分别读取——同一棵树内父先采、子后采时基准
+// 可差约 1 秒，启动间隔不足 1 秒的真实父子边会被误判倒挂（Docker 场景实证）。
+// Windows 创建时间取自内核精确记录、无此估算噪声，余量为零——幻影判据在 Windows 上
+// 必须保持最严，任何余量都会给陈旧 ParentProcessID 幻影放行窗口。
+const createTimeSkewToleranceLinuxMs int64 = 2000
+
+// createTimeSkewToleranceMs 按平台取余量：Windows 零余量（精确时钟），其余按 Linux 噪声余量。
+func createTimeSkewToleranceMs() int64 {
+	if runtime.GOOS == "windows" {
+		return 0
+	}
+	return createTimeSkewToleranceLinuxMs
+}
+
+// isPhantomEdge 判定父子边是否幻影：子进程创建时间显著早于其父（超出平台时钟余量）。
+// childCreated <= 0 表示读不出创建时间，调用方按不信任该边处理。
+func isPhantomEdge(childCreated, parentCreated int64) bool {
+	return childCreated+createTimeSkewToleranceMs() < parentCreated
+}
+
 // ├─ 纯算法：只依赖 procNode，可用内存树验证 ├─
 
 // resolveGameProcIn 在给定进程树中选择游戏进程。
 // 规则与拆分前一致：优先最深层的 java；无 java 命名者回退最深后代；无后代回退根。
+//
+// 遍历时同步应用创建时间因果剪枝（issue #108 复审）：Windows 上陈旧 ParentProcessID
+// 幻影可能枚举出更深的假 java 后代，若无剪枝会把指标回退采样选到无关进程上。
+// 与 collectProcessTreeIn 同一判据：创建时间读取失败的边不信任。
 func resolveGameProcIn(ctx context.Context, root procNode) procNode {
 	if root == nil {
 		return nil
@@ -101,6 +129,15 @@ func resolveGameProcIn(ctx context.Context, root procNode) procNode {
 	var javaDeepest procNode
 	javaDepth := -1
 	seen := map[int32]struct{}{}
+	// 已入树节点的创建时间缓存；根读不出时 fail-closed——归属基准缺失，所有子边不信任，
+	// 直接回退根进程（不深入可能混有幻影的后代）。
+	var rootCreated int64
+	rootCreatedReadable := false
+	if created, err := root.CreatedAtUnixMs(ctx); err == nil {
+		rootCreated = created
+		rootCreatedReadable = true
+	}
+	parentCreated := map[int32]int64{root.PID(): rootCreated}
 	var walk func(node procNode, depth int)
 	walk = func(node procNode, depth int) {
 		if node == nil || len(seen) >= procTreeMaxNodes {
@@ -124,7 +161,21 @@ func resolveGameProcIn(ctx context.Context, root procNode) procNode {
 		if err != nil {
 			return
 		}
+		if !rootCreatedReadable {
+			return // 根创建时间不可读：所有子边不信任（fail-closed）
+		}
 		for _, child := range children {
+			if child == nil {
+				continue
+			}
+			childCreated, cerr := child.CreatedAtUnixMs(ctx)
+			if cerr != nil {
+				continue // 读不出创建时间即无法证明归属，不信任该边
+			}
+			if isPhantomEdge(childCreated, parentCreated[node.PID()]) {
+				continue // 幻影边：创建时间显著早于其声称的父
+			}
+			parentCreated[child.PID()] = childCreated
 			walk(child, depth+1)
 		}
 	}
@@ -136,9 +187,40 @@ func resolveGameProcIn(ctx context.Context, root procNode) procNode {
 }
 
 // collectProcessTreeIn 深度优先收集整棵进程树（含根），按 PID 去重并受规模上限保护。
+//
+// 为什么做创建时间校验（issue #108）：gopsutil 在 Windows 上枚举子进程靠
+// CreateToolhelp32Snapshot + 比对 ParentProcessID，而 Windows **不会**重新挂靠孤儿进程——
+// 父进程退出后其子进程仍保留陈旧 ParentProcessID。一旦该 PID 被内核复用给本实例根进程，
+// 「旧父留下的孩子」就会被枚举成本实例的子进程。它会被计入 RSS/CPU 汇总、被面板展示，
+// 甚至穿透 TerminateManagedProcess 的 PID_NOT_MANAGED 归属校验而被**误杀**。
+//
+// 判据是纯因果的：**子进程的创建时间不可能显著早于其父进程**。
+// 沿父子边下溯时，凡「子进程创建时间早于其声称的父进程且超出时钟余量」的边一律不认
+// （陈旧引用必然是这种形态）；余量（createTimeSkewToleranceMs）吸收 Linux 容器内逐进程
+// 开机基准估算的测量噪声，防止把启动间隔不足 1 秒的真实后代误剪。
+// 创建时间读取失败时按不信任该边处理：宁可少算一个真后代，也不放进一个无法证明归属的进程——
+// 对 TerminateManagedProcess 而言这是唯一安全的方向。
 func collectProcessTreeIn(ctx context.Context, root procNode) ([]procNode, error) {
 	seen := make(map[int32]struct{})
 	processes := make([]procNode, 0, 4)
+	// 根自身的创建时间：作为第一层父子边的比对基准。根读不出创建时间时直接报错——
+	// 归属基准缺失意味着任何子边都无法证明归属，而返回裸根树会被调用方当完整树：
+	// 强制终止会只杀根却报告成功。error 让终止/检查路径走 PROCESS_TREE_UNAVAILABLE 失败，
+	// 这才是 fail-closed 的正确形态（宁可操作不可用，不错杀也不漏杀还报成功）。
+	if root == nil {
+		return nil, fmt.Errorf("进程根节点为空")
+	}
+	var rootCreated int64
+	created, rerr := root.CreatedAtUnixMs(ctx)
+	if rerr != nil {
+		return nil, fmt.Errorf("读取根进程创建时间失败，无法建立归属基准: %w", rerr)
+	}
+	rootCreated = created
+	// parentCreated 缓存已入树节点的创建时间，避免重复系统调用。
+	parentCreated := make(map[int32]int64)
+	if root != nil {
+		parentCreated[root.PID()] = rootCreated
+	}
 	var walk func(procNode) error
 	walk = func(current procNode) error {
 		if current == nil {
@@ -157,11 +239,26 @@ func collectProcessTreeIn(ctx context.Context, root procNode) ([]procNode, error
 			return err
 		}
 		for _, child := range children {
+			if child == nil {
+				continue
+			}
+			// 创建时间因果剪枝：子进程不可能比父进程更早创建。
+			// 早于父 → 陈旧 ParentProcessID 幻影，剔除（只不入树，绝不处置它）。
+			childCreated, cerr := child.CreatedAtUnixMs(ctx)
+			if cerr != nil {
+				continue // 读不出创建时间即无法证明归属，不信任该边
+			}
+			if isPhantomEdge(childCreated, parentCreated[current.PID()]) {
+				continue // 幻影边：创建时间显著早于其声称的父
+			}
+			parentCreated[child.PID()] = childCreated
 			if err := walk(child); err != nil {
 				return err
 			}
 		}
-		return nil
+		// 枚举结束后复验取消状态：末段子进程全部走剪枝路径时 walk 入口的 ctx 检查
+		// 不会触发，预算耗尽不能只剪枝不报错——残缺的树不得当完整结果返回（终止操作依赖完整性）。
+		return ctx.Err()
 	}
 	if err := walk(root); err != nil {
 		return nil, err

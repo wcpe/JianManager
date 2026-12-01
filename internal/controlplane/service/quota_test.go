@@ -234,7 +234,45 @@ func (s *stubQuotaMetrics) InstanceResourceUsage(context.Context, uint, string) 
 	}
 	out := s.sample
 	out.DiskBytes = s.disk
+	out.DiskAvailable = s.disk > 0
 	return &out, true, nil
+}
+
+// quotaSnapshotWorker 返回预置资源快照响应的假 Worker。
+type quotaSnapshotWorker struct {
+	workerpb.WorkerServiceClient
+	resp *workerpb.GetInstanceResourceSnapshotResponse
+}
+
+func (w *quotaSnapshotWorker) GetInstanceResourceSnapshot(context.Context, *workerpb.GetInstanceResourceSnapshotRequest, ...grpc.CallOption) (*workerpb.GetInstanceResourceSnapshotResponse, error) {
+	return w.resp, nil
+}
+
+// TestMetricQuotaSource_InstanceResourceUsageKeepsDimensionAvailability 资源快照的
+// 可用性必须按维度落入样本：进程树失败但磁盘扫描成功时，磁盘是有效采样、内存是缺测，
+// 二者不能压成「整体可用 + 缺测维度零值」。
+func TestMetricQuotaSource_InstanceResourceUsageKeepsDimensionAvailability(t *testing.T) {
+	db := quotaTestDB(t)
+	inst := makeQuotaInstance(t, db, "a", 0, 100, 100, 0)
+	var node model.Node
+	require.NoError(t, db.First(&node, inst.NodeID).Error)
+	pool := cpgrpc.NewClientPool()
+	pool.SetWorkerClientForTest(node.UUID, &quotaSnapshotWorker{resp: &workerpb.GetInstanceResourceSnapshotResponse{
+		RootPid:           100,
+		WorkDirBytes:      12345,
+		WorkDirAvailable:  true,
+		UnavailableReason: "读取实例子进程树失败: 读取根进程创建时间失败",
+	}})
+
+	src := NewMetricQuotaSource(db, nil, pool)
+	sample, ok, err := src.InstanceResourceUsage(context.Background(), inst.ID, inst.UUID)
+	require.NoError(t, err)
+	require.True(t, ok, "磁盘维度可用即本轮样本有效")
+	require.True(t, sample.DiskAvailable)
+	require.EqualValues(t, 12345, sample.DiskBytes)
+	require.False(t, sample.RSSAvailable, "进程树失败必须保持内存维度缺测")
+	require.False(t, sample.CPUAvailable)
+	require.Zero(t, sample.RSSBytes)
 }
 
 // newEnforcer 建配额巡检器（不启动后台循环，测试直接调 evaluate）。
@@ -255,7 +293,7 @@ func newEnforcer(t *testing.T, db *gorm.DB, metrics *stubQuotaMetrics) (*QuotaEn
 func TestQuotaEnforcer_StreakThenFire(t *testing.T) {
 	db := quotaTestDB(t)
 	inst := makeQuotaInstance(t, db, "a", 0, 100, 0, 0)
-	metrics := &stubQuotaMetrics{sample: quotaSample{RSSBytes: 120 << 20}} // 120MB > 100MB*1.1=110MB
+	metrics := &stubQuotaMetrics{sample: quotaSample{RSSBytes: 120 << 20, RSSAvailable: true}} // 120MB > 100MB*1.1=110MB
 	e, _ := newEnforcer(t, db, metrics)
 
 	// 第 1、2 拍：仅累计计数，不触发（Fired 未达成）。
@@ -282,13 +320,13 @@ func TestQuotaEnforcer_StreakThenFire(t *testing.T) {
 func TestQuotaEnforcer_TransientSpikeDoesNotFire(t *testing.T) {
 	db := quotaTestDB(t)
 	makeQuotaInstance(t, db, "a", 0, 100, 0, 0)
-	metrics := &stubQuotaMetrics{sample: quotaSample{RSSBytes: 120 << 20}}
+	metrics := &stubQuotaMetrics{sample: quotaSample{RSSBytes: 120 << 20, RSSAvailable: true}}
 	e, _ := newEnforcer(t, db, metrics)
 
 	e.evaluate() // 超限 1 次
-	metrics.sample = quotaSample{RSSBytes: 50 << 20}
+	metrics.sample = quotaSample{RSSBytes: 50 << 20, RSSAvailable: true}
 	e.evaluate() // 回落 → 计数清零
-	metrics.sample = quotaSample{RSSBytes: 120 << 20}
+	metrics.sample = quotaSample{RSSBytes: 120 << 20, RSSAvailable: true}
 	e.evaluate() // 又超 1 次（不足 K=3）
 
 	var auditCount int64
@@ -296,18 +334,111 @@ func TestQuotaEnforcer_TransientSpikeDoesNotFire(t *testing.T) {
 	require.Zero(t, auditCount, "抖动序列不得触发处置")
 }
 
+// newEnforcerWithMetrics 用真实 metrics 实现建巡检器（用于心跳/按需快照联动回归）。
+func newEnforcerWithMetrics(db *gorm.DB, metrics quotaMetricSource) *QuotaEnforcer {
+	quotas := NewQuotaService(db)
+	e := NewQuotaEnforcer(db, quotas)
+	e.SetMetrics(metrics)
+	e.SetAudit(NewAuditService(db))
+	e.SetSettingsReader(stubSettings{SettingKeyQuotaEnforceStreak: "3"})
+	return e
+}
+
+// TestQuotaEnforcer_MissingHeartbeatCPUDoesNotRecover 心跳 CPU 读取失败编码为 0 时，
+// 0 不是「真实回落」。按需快照缺 CPU、心跳又缺测的连续拍不得解除已触发的 CPU 超限状态。
+func TestQuotaEnforcer_MissingHeartbeatCPUDoesNotRecover(t *testing.T) {
+	db := quotaTestDB(t)
+	inst := makeQuotaInstance(t, db, "cpu-missing", 1, 0, 100, 0)
+	var node model.Node
+	require.NoError(t, db.First(&node, inst.NodeID).Error)
+	worker := &quotaSnapshotWorker{resp: &workerpb.GetInstanceResourceSnapshotResponse{
+		CpuPercent:       200,
+		CpuAvailable:     true,
+		WorkDirBytes:     1,
+		WorkDirAvailable: true,
+	}}
+	pool := cpgrpc.NewClientPool()
+	pool.SetWorkerClientForTest(node.UUID, worker)
+	metrics := NewMetricQuotaSource(db, NewMetricService(db), pool)
+	e := newEnforcerWithMetrics(db, metrics)
+
+	for i := 0; i < 3; i++ {
+		e.evaluate()
+	}
+	require.True(t, e.enforced(inst.ID, quotaKindCPU), "前置：有效 CPU 超限已连续触发")
+
+	// 之后按需快照缺 CPU；心跳只有「CPU 读取失败后的 0」。若把 0 当真实用量，3 拍后会误解除。
+	worker.resp = &workerpb.GetInstanceResourceSnapshotResponse{
+		WorkDirBytes:     1,
+		WorkDirAvailable: true,
+	}
+	require.NoError(t, db.Create(&model.ProcessMetricSnapshot{
+		NodeUUID: node.UUID, InstanceUUID: inst.UUID, PID: 10, Name: "java",
+		CPUPercent: 0, CPUAvailable: false, SampledAt: time.Now().UTC(),
+	}).Error)
+	for i := 0; i < 3; i++ {
+		e.evaluate()
+	}
+	require.True(t, e.enforced(inst.ID, quotaKindCPU), "心跳 CPU 缺测不得制造恢复证据")
+}
+
+// TestQuotaEnforcer_HeartbeatRSSNotUsedForEnforcement 心跳 RSS 是 TOPN 截断样本，
+// 只能展示，不能进入内存配额强制判定；按需全树 RSS 缺席时内存维度必须保持缺测。
+func TestQuotaEnforcer_HeartbeatRSSNotUsedForEnforcement(t *testing.T) {
+	db := quotaTestDB(t)
+	inst := makeQuotaInstance(t, db, "rss-topn", 0, 100, 0, 0)
+	var node model.Node
+	require.NoError(t, db.First(&node, inst.NodeID).Error)
+	pool := cpgrpc.NewClientPool() // 节点离线：按需快照不可用，只剩心跳兜底路径。
+	metrics := NewMetricQuotaSource(db, NewMetricService(db), pool)
+	e := newEnforcerWithMetrics(db, metrics)
+
+	require.NoError(t, db.Create(&model.ProcessMetricSnapshot{
+		NodeUUID: node.UUID, InstanceUUID: inst.UUID, PID: 11, Name: "java",
+		RSSBytes: 120 << 20, RSSAvailable: true, SampledAt: time.Now().UTC(),
+	}).Error)
+
+	sample, ok, err := e.sampleInstance(inst)
+	require.NoError(t, err)
+	require.False(t, ok, "心跳 RSS 不得让配额样本变成可判定样本")
+	require.NotNil(t, sample)
+	require.False(t, sample.RSSAvailable, "内存强制判定只信按需全树 RSS")
+}
+
+// TestQuotaEnforcer_MissingMemorySamplePreservesStreak 进程树读不出但磁盘采样成功时，
+// 内存维度属于缺测而非「归零回落」：本轮不参与计数，也不得清掉已累计的超限连续计数。
+func TestQuotaEnforcer_MissingMemorySamplePreservesStreak(t *testing.T) {
+	db := quotaTestDB(t)
+	inst := makeQuotaInstance(t, db, "a", 0, 100, 1000, 0)
+	metrics := &stubQuotaMetrics{}
+	e, _ := newEnforcer(t, db, metrics)
+
+	overLimit := &quotaSample{RSSBytes: 120 << 20, RSSAvailable: true}
+	metrics.usage = overLimit
+	e.evaluate()
+	e.evaluate()
+
+	// 进程树故障、磁盘维度仍可用：若零值内存被当成真实回落，已连续 2 拍的超限计数会被清零。
+	metrics.usage = &quotaSample{DiskBytes: 10 << 20, DiskAvailable: true}
+	e.evaluate()
+
+	metrics.usage = overLimit
+	e.evaluate()
+	require.True(t, e.enforced(inst.ID, quotaKindMem), "缺测拍不得清零内存超限连续计数，第三拍有效超限应触发")
+}
+
 // TestQuotaEnforcer_RecoverAfterStreak 回落连续 K 次解除强制状态。
 func TestQuotaEnforcer_RecoverAfterStreak(t *testing.T) {
 	db := quotaTestDB(t)
 	inst := makeQuotaInstance(t, db, "a", 0, 100, 0, 0)
-	metrics := &stubQuotaMetrics{sample: quotaSample{RSSBytes: 120 << 20}}
+	metrics := &stubQuotaMetrics{sample: quotaSample{RSSBytes: 120 << 20, RSSAvailable: true}}
 	e, _ := newEnforcer(t, db, metrics)
 	for i := 0; i < 3; i++ {
 		e.evaluate()
 	}
 	require.True(t, e.enforced(inst.ID, quotaKindMem))
 
-	metrics.sample = quotaSample{RSSBytes: 20 << 20}
+	metrics.sample = quotaSample{RSSBytes: 20 << 20, RSSAvailable: true}
 	e.evaluate()
 	e.evaluate()
 	require.True(t, e.enforced(inst.ID, quotaKindMem), "未连续 K 次回落前不解除")
@@ -335,7 +466,7 @@ func TestQuotaEnforcer_StopModeStopsInstance(t *testing.T) {
 	db := quotaTestDB(t)
 	require.NoError(t, db.Create(&model.GroupQuota{GroupID: 51, MaxStorageMB: 1000, EnforceMode: "stop"}).Error)
 	inst := makeQuotaInstance(t, db, "a", 0, 64, 0, 51)
-	metrics := &stubQuotaMetrics{sample: quotaSample{RSSBytes: 128 << 20}}
+	metrics := &stubQuotaMetrics{sample: quotaSample{RSSBytes: 128 << 20, RSSAvailable: true}}
 	e, _ := newEnforcer(t, db, metrics)
 
 	pool := newStopRecordingPool(t, db, inst)
@@ -360,7 +491,7 @@ func TestQuotaEnforcer_CPUAlertOnly(t *testing.T) {
 	db := quotaTestDB(t)
 	// CPU 1 核 = 100%，阈值 110%。用量 150% 持续超限。
 	inst := makeQuotaInstance(t, db, "a", 1.0, 0, 0, 0)
-	metrics := &stubQuotaMetrics{sample: quotaSample{CPUPercent: 150}}
+	metrics := &stubQuotaMetrics{sample: quotaSample{CPUPercent: 150, CPUAvailable: true}}
 	e, _ := newEnforcer(t, db, metrics)
 
 	pool := newStopRecordingPool(t, db, inst)
@@ -387,7 +518,7 @@ func TestQuotaEnforcer_ThrottleOnNonDockerDegradesHonestly(t *testing.T) {
 	db := quotaTestDB(t)
 	require.NoError(t, db.Create(&model.GroupQuota{GroupID: 61, MaxStorageMB: 1000, EnforceMode: "throttle"}).Error)
 	inst := makeQuotaInstance(t, db, "a", 0, 64, 0, 61)
-	metrics := &stubQuotaMetrics{sample: quotaSample{RSSBytes: 128 << 20}}
+	metrics := &stubQuotaMetrics{sample: quotaSample{RSSBytes: 128 << 20, RSSAvailable: true}}
 	e, _ := newEnforcer(t, db, metrics)
 
 	for i := 0; i < 3; i++ {
@@ -415,7 +546,7 @@ func TestQuotaEnforcer_ThrottleOnDockerRecordsIntent(t *testing.T) {
 	inst := makeQuotaInstance(t, db, "a", 0, 64, 0, 71)
 	require.NoError(t, db.Model(&model.Instance{}).Where("id = ?", inst.ID).
 		Update("process_type", model.ProcessTypeDocker).Error)
-	metrics := &stubQuotaMetrics{sample: quotaSample{RSSBytes: 128 << 20}}
+	metrics := &stubQuotaMetrics{sample: quotaSample{RSSBytes: 128 << 20, RSSAvailable: true}}
 	e, _ := newEnforcer(t, db, metrics)
 
 	for i := 0; i < 3; i++ {
@@ -459,7 +590,7 @@ func TestQuotaThrottleCPU_TightensAcrossHalfCoreDomain(t *testing.T) {
 			require.NoError(t, db.Model(&model.Instance{}).Where("id = ?", inst.ID).
 				Update("process_type", model.ProcessTypeDocker).Error)
 			// CPU 用量取限额的 150%：稳定越过 quotaCPUHeadroomRatio=1.1 的判定阈值。
-			metrics := &stubQuotaMetrics{sample: quotaSample{CPUPercent: limit * 100 * 1.5}}
+			metrics := &stubQuotaMetrics{sample: quotaSample{CPUPercent: limit * 100 * 1.5, CPUAvailable: true}}
 			e, _ := newEnforcer(t, db, metrics)
 
 			var got model.Instance
@@ -535,7 +666,7 @@ func TestQuotaEnforcer_RecoverResolvesActiveAlert(t *testing.T) {
 		TargetID: &inst.ID, Level: model.AlertLevelWarn,
 	}).Error)
 
-	metrics := &stubQuotaMetrics{sample: quotaSample{RSSBytes: 128 << 20}}
+	metrics := &stubQuotaMetrics{sample: quotaSample{RSSBytes: 128 << 20, RSSAvailable: true}}
 	e, _ := newEnforcer(t, db, metrics)
 	e.SetDispatcher(NewAlertDispatcher(db))
 
@@ -549,7 +680,7 @@ func TestQuotaEnforcer_RecoverResolvesActiveAlert(t *testing.T) {
 	require.EqualValues(t, 1, activeCount, "超限应产生一条活跃告警")
 
 	// 用量回落 → 连续 3 拍正常后 Recovered → Resolve。
-	metrics.sample = quotaSample{RSSBytes: 8 << 20}
+	metrics.sample = quotaSample{RSSBytes: 8 << 20, RSSAvailable: true}
 	for i := 0; i < 3; i++ {
 		e.evaluate()
 	}
@@ -558,7 +689,7 @@ func TestQuotaEnforcer_RecoverResolvesActiveAlert(t *testing.T) {
 	require.EqualValues(t, 0, activeCount, "回落必须真正解除活跃告警（s-3）")
 
 	// 再次超限必须能重新告警（验证 Resolve 后不是「永久静默」）。
-	metrics.sample = quotaSample{RSSBytes: 128 << 20}
+	metrics.sample = quotaSample{RSSBytes: 128 << 20, RSSAvailable: true}
 	for i := 0; i < 3; i++ {
 		e.evaluate()
 	}
@@ -588,7 +719,7 @@ func TestQuotaEnforcer_DiskDimension(t *testing.T) {
 func TestQuotaEnforcer_NoLimitsSkipped(t *testing.T) {
 	db := quotaTestDB(t)
 	makeQuotaInstance(t, db, "a", 0, 0, 0, 0)
-	metrics := &stubQuotaMetrics{sample: quotaSample{RSSBytes: 1 << 30}}
+	metrics := &stubQuotaMetrics{sample: quotaSample{RSSBytes: 1 << 30, RSSAvailable: true}}
 	e, _ := newEnforcer(t, db, metrics)
 
 	e.evaluate()
@@ -600,7 +731,7 @@ func TestQuotaEnforcer_Status(t *testing.T) {
 	db := quotaTestDB(t)
 	require.NoError(t, db.Create(&model.GroupQuota{GroupID: 81, MaxStorageMB: 1000}).Error)
 	inst := makeQuotaInstance(t, db, "a", 1.5, 512, 0, 81)
-	metrics := &stubQuotaMetrics{sample: quotaSample{CPUPercent: 42, RSSBytes: 256 << 20}, disk: 300 << 20}
+	metrics := &stubQuotaMetrics{sample: quotaSample{CPUPercent: 42, RSSBytes: 256 << 20, CPUAvailable: true, RSSAvailable: true}, disk: 300 << 20}
 	e, _ := newEnforcer(t, db, metrics)
 
 	status, err := e.Status(inst.ID)
@@ -613,11 +744,29 @@ func TestQuotaEnforcer_Status(t *testing.T) {
 	require.Equal(t, "alert", status.EnforceMode)
 	require.Equal(t, 42.0, status.CPUPercent)
 	require.Equal(t, int64(256<<20), status.RSSBytes)
+	require.True(t, status.CPUAvailable)
+	require.True(t, status.RSSAvailable)
 	require.Equal(t, int64(300<<20), status.DiskBytes)
 	require.False(t, status.SupportedThrottle, "daemon 模式不支持内核级限流")
 
 	_, err = e.Status(999999)
 	require.ErrorIs(t, err, ErrQuotaInstanceNotFound)
+}
+
+// TestQuotaEnforcer_StatusMissingProcessSampleMarksUnknown 心跳缺测时配额状态必须显式暴露
+// 「未知」：数值零值不能冒充真实 0，否则面板会把读取失败展示成空闲。
+func TestQuotaEnforcer_StatusMissingProcessSampleMarksUnknown(t *testing.T) {
+	db := quotaTestDB(t)
+	inst := makeQuotaInstance(t, db, "a", 1, 512, 0, 0)
+	metrics := &stubQuotaMetrics{sample: quotaSample{CPUPercent: 0, RSSBytes: 0, CPUAvailable: false, RSSAvailable: false}}
+	e, _ := newEnforcer(t, db, metrics)
+
+	status, err := e.Status(inst.ID)
+	require.NoError(t, err)
+	require.False(t, status.CPUAvailable)
+	require.False(t, status.RSSAvailable)
+	require.Contains(t, status.SampleNote, "缺测")
+	require.Contains(t, status.SampleNote, "未知")
 }
 
 // TestQuotaEnforcer_StatusNotRunning 未运行实例不取实时用量并给出说明。
@@ -661,7 +810,7 @@ func TestQuotaEnforcer_RestoreClearsThrottleOnRecover(t *testing.T) {
 	inst := makeQuotaInstance(t, db, "a", 2, 64, 0, 72)
 	require.NoError(t, db.Model(&model.Instance{}).Where("id = ?", inst.ID).
 		Update("process_type", model.ProcessTypeDocker).Error)
-	metrics := &stubQuotaMetrics{sample: quotaSample{CPUPercent: 300, RSSBytes: 96 << 20}}
+	metrics := &stubQuotaMetrics{sample: quotaSample{CPUPercent: 300, RSSBytes: 96 << 20, CPUAvailable: true, RSSAvailable: true}}
 	e, _ := newEnforcer(t, db, metrics)
 
 	// ① 超限 3 拍 → 登记收紧（两维）。
@@ -676,7 +825,7 @@ func TestQuotaEnforcer_RestoreClearsThrottleOnRecover(t *testing.T) {
 	require.Equal(t, tightened.ThrottleCPULimit, effectiveCPULimit(&tightened))
 
 	// ② 用量回落（模拟运维扩容/清理）→ 连续 3 拍正常后 Recovered。
-	metrics.sample = quotaSample{CPUPercent: 10, RSSBytes: 8 << 20}
+	metrics.sample = quotaSample{CPUPercent: 10, RSSBytes: 8 << 20, CPUAvailable: true, RSSAvailable: true}
 	for i := 0; i < 3; i++ {
 		e.evaluate()
 	}
@@ -717,16 +866,16 @@ func TestQuotaEnforcer_ClearThrottlePerDimension(t *testing.T) {
 	// 前置：两维均已登记待收紧值（先超限再回落，模拟「曾超限」的历史状态）。
 	require.NoError(t, db.Model(&model.Instance{}).Where("id = ?", inst.ID).
 		Updates(map[string]any{"throttle_cpu_limit": 1.8, "throttle_mem_limit_mb": 57}).Error)
-	metrics := &stubQuotaMetrics{sample: quotaSample{CPUPercent: 10, RSSBytes: 96 << 20}} // CPU 正常、内存超限
+	metrics := &stubQuotaMetrics{sample: quotaSample{CPUPercent: 10, RSSBytes: 96 << 20, CPUAvailable: true, RSSAvailable: true}} // CPU 正常、内存超限
 	e, _ := newEnforcer(t, db, metrics)
 
 	// 先制造 CPU 维的已触发状态（CPU 超限 3 拍）。
-	metrics.sample = quotaSample{CPUPercent: 300, RSSBytes: 8 << 20}
+	metrics.sample = quotaSample{CPUPercent: 300, RSSBytes: 8 << 20, CPUAvailable: true, RSSAvailable: true}
 	for i := 0; i < 3; i++ {
 		e.evaluate()
 	}
 	// 内存维也超限 3 拍（此时 CPU 已回落，内存触发）。
-	metrics.sample = quotaSample{CPUPercent: 10, RSSBytes: 96 << 20}
+	metrics.sample = quotaSample{CPUPercent: 10, RSSBytes: 96 << 20, CPUAvailable: true, RSSAvailable: true}
 	for i := 0; i < 3; i++ {
 		e.evaluate()
 	}

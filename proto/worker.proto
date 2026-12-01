@@ -853,6 +853,10 @@ message ProcessMetricSample {
   string user = 8;
   string command_summary = 9;
   int64 sampled_at_unix_ms = 10;
+  // cpu_available/rss_available 区分「真实零值」与「读取失败」。旧 Worker 不上报时为 false，
+  // CP 必须保守按缺测处理，禁止把缺测零值当成回落证据。
+  bool cpu_available = 11;
+  bool rss_available = 12;
 }
 
 // ManagedRuntimeSnapshot 只描述 Worker 自身和它已运行的共享 Bot Worker。

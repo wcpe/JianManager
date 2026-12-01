@@ -4811,6 +4811,7 @@
     "quotaCores": "cores",
     "quotaUnlimited": "unlimited",
     "quotaNone": "none",
+    "quotaUnknown": "unknown",
     "quotaLoadFailed": "Failed to load quota (this does not mean the limits were removed — please retry)",
     "quotaEnforced": "enforcement active",
     "quotaEnforceStateScope": "Enforcement state scope: {{scope}} (in-process counter, re-accumulated after a process restart; see the audit log for history)",
