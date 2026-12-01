@@ -2,6 +2,7 @@ package heartbeat
 
 import (
 	"context"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -68,15 +69,23 @@ func sampleInstanceProcesses(ctx context.Context, snap process.InstanceSnapshot,
 	return out
 }
 
-// createTimeSkewToleranceMs 是创建时间因果剪枝的时钟余量（毫秒）。
-// 与 internal/worker/grpc/proc_tree.go 的同名常量同值同因：Linux 容器内 gopsutil 逐进程
-// 估算开机基准可差约 1 秒，启动间隔不足 1 秒的真实父子边会被误判倒挂；2 秒余量吸收测量噪声，
-// 而陈旧 ParentProcessID 幻影的倒挂量取决于 PID 复用间隔（通常秒级以上），不受影响。
-const createTimeSkewToleranceMs int64 = 2000
+// createTimeSkewToleranceLinuxMs 是 Linux 下创建时间因果剪枝的时钟余量（毫秒）。
+// 与 internal/worker/grpc/proc_tree.go 同名常量同值同因：Linux 容器内 gopsutil 逐进程
+// 估算开机基准可差约 1 秒，启动间隔不足 1 秒的真实父子边会被误判倒挂；2 秒余量吸收测量噪声。
+// Windows 创建时间系内核精确值无估算噪声，零余量保持最严幻影判据。
+const createTimeSkewToleranceLinuxMs int64 = 2000
 
-// isPhantomEdge 判定父子边是否幻影：子进程创建时间显著早于其父（超出时钟余量）。
+// createTimeSkewToleranceMs 按平台取余量：Windows 零余量（精确时钟），其余按 Linux 噪声余量。
+func createTimeSkewToleranceMs() int64 {
+	if runtime.GOOS == "windows" {
+		return 0
+	}
+	return createTimeSkewToleranceLinuxMs
+}
+
+// isPhantomEdge 判定父子边是否幻影：子进程创建时间显著早于其父（超出平台时钟余量）。
 func isPhantomEdge(childCreated, parentCreated int64) bool {
-	return childCreated+createTimeSkewToleranceMs < parentCreated
+	return childCreated+createTimeSkewToleranceMs() < parentCreated
 }
 
 // treeNode 是进程树枚举所需的最小只读能力。
@@ -139,8 +148,10 @@ func processTreeNodes(ctx context.Context, root treeNode, limit int) []treeNode 
 	}
 	seen := map[int32]struct{}{}
 	var out []treeNode
-	// 已入树节点的创建时间缓存，作为父子边比对基准。根读不出时按 0 处理（不剪枝）。
-	rootCreated, _ := root.createTimeMs(ctx)
+	// 已入树节点的创建时间缓存，作为父子边比对基准。根读不出时 fail-closed——
+	// 归属基准缺失，所有子边不信任（只留根本身），与 grpc 侧 collectProcessTreeIn 同一判据。
+	rootCreated, rootErr := root.createTimeMs(ctx)
+	rootCreatedReadable := rootErr == nil
 	parentCreated := map[int32]int64{root.pid(): rootCreated}
 	var walk func(treeNode)
 	walk = func(p treeNode) {
@@ -152,6 +163,9 @@ func processTreeNodes(ctx context.Context, root treeNode, limit int) []treeNode 
 		}
 		seen[p.pid()] = struct{}{}
 		out = append(out, p)
+		if !rootCreatedReadable {
+			return // 根创建时间不可读：所有子边不信任（fail-closed）
+		}
 		children, err := p.children(ctx)
 		if err != nil {
 			return
@@ -175,15 +189,6 @@ func processTreeNodes(ctx context.Context, root treeNode, limit int) []treeNode 
 	}
 	walk(root)
 	return out
-}
-
-// processCreateTimeMs 读取进程创建时刻（毫秒），失败返回 0。
-func processCreateTimeMs(ctx context.Context, p *gopsprocess.Process) int64 {
-	created, err := p.CreateTimeWithContext(ctx)
-	if err != nil {
-		return 0
-	}
-	return created
 }
 
 func sampleProcess(ctx context.Context, instanceUUID string, p *gopsprocess.Process, sampledAt int64) *workerpb.ProcessMetricSample {

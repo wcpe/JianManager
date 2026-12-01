@@ -2,6 +2,8 @@ package heartbeat
 
 import (
 	"context"
+	"errors"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -63,6 +65,7 @@ func TestProcessIOBytesPerSec_HandlesCounterReset(t *testing.T) {
 type memTreeNode struct {
 	id        int32
 	createdMs int64
+	createErr error
 	kids      []*memTreeNode
 }
 
@@ -76,7 +79,12 @@ func (n *memTreeNode) children(ctx context.Context) ([]treeNode, error) {
 	return out, nil
 }
 
-func (n *memTreeNode) createTimeMs(ctx context.Context) (int64, error) { return n.createdMs, nil }
+func (n *memTreeNode) createTimeMs(ctx context.Context) (int64, error) {
+	if n.createErr != nil {
+		return 0, n.createErr
+	}
+	return n.createdMs, nil
+}
 
 func treePIDs(nodes []treeNode) []int32 {
 	out := make([]int32, 0, len(nodes))
@@ -104,21 +112,37 @@ func TestProcessTreeNodes_PrunesPhantomBranch(t *testing.T) {
 }
 
 func TestProcessTreeNodes_KeepsRealChildWithinClockSkew(t *testing.T) {
-	// 容器内逐进程开机基准估算噪声可致真实父子边倒挂约 1 秒：余量内不得误剪。
+	// 容器内逐进程开机基准估算噪声可致真实父子边倒挂约 1 秒：Linux 余量内不得误剪。
+	// Windows 零余量（内核精确时钟无此噪声），同输入按幻影剪除——两种断言都是正确语义。
 	root := &memTreeNode{id: 1, createdMs: 2000}
-	child := &memTreeNode{id: 2, createdMs: 1050} // 比父早 950ms，余量内
+	child := &memTreeNode{id: 2, createdMs: 1050} // 比父早 950ms
 	root.kids = []*memTreeNode{child}
 
 	got := treePIDs(processTreeNodes(context.Background(), root, 128))
 
-	require.Equal(t, []int32{1, 2}, got, "余量内的测量噪声倒挂不得误剪真实后代")
+	if runtime.GOOS == "windows" {
+		require.Equal(t, []int32{1}, got, "Windows 零余量：任何倒挂即幻影")
+	} else {
+		require.Equal(t, []int32{1, 2}, got, "Linux 余量内的测量噪声倒挂不得误剪真实后代")
+	}
 }
 
 func TestProcessTreeNodes_DropsChildWithUnreadableCreateTime(t *testing.T) {
-	// 创建时间为 0（读取失败语义由包装层保证不外传错误，此处直接构造 0）：
-	// 0+余量 < 父创建时间 → 按幻影边剪除，与「读不出即不信任」一致。
+	// 读取失败走错误分支而非零值时间戳：子节点注入非空错误，
+	// 其时间戳本身即使远晚于父（不会触发幻影比较）也必须被「读不出即不信任」剪除。
 	root := &memTreeNode{id: 1, createdMs: 100000}
-	child := &memTreeNode{id: 2, createdMs: 0}
+	child := &memTreeNode{id: 2, createdMs: 200000, createErr: errors.New("拒绝访问")}
+	root.kids = []*memTreeNode{child}
+
+	got := treePIDs(processTreeNodes(context.Background(), root, 128))
+
+	require.Equal(t, []int32{1}, got)
+}
+
+func TestProcessTreeNodes_RootUnreadableFailsClosed(t *testing.T) {
+	// 根创建时间读不出：归属基准缺失，所有子边不信任，只留根本身。
+	root := &memTreeNode{id: 1, createErr: errors.New("拒绝访问")}
+	child := &memTreeNode{id: 2, createdMs: 200000}
 	root.kids = []*memTreeNode{child}
 
 	got := treePIDs(processTreeNodes(context.Background(), root, 128))

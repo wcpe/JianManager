@@ -242,15 +242,15 @@ func TestCollectProcessTreeInPrunesPhantom(t *testing.T) {
 		assert.ElementsMatch(t, []int32{1, 2}, pids(nodes))
 	})
 
-	t.Run("根读不出创建时间时退化为不剪枝", func(t *testing.T) {
-		// 根创建时间不可得时按 0 处理，所有子进程创建时间都不小于 0，
-		// 等价于保留旧的宽松行为——不为剪枝而阻断整棵快照。
+	t.Run("根读不出创建时间时fail-closed只留根本身", func(t *testing.T) {
+		// 归属基准缺失意味着任何子边都无法证明归属——宁可指标缺测，
+		// 也不放进无法证明归属的进程（终止路径唯一安全方向）。
 		root := &fakeProcNode{pid: 1, createErr: errors.New("拒绝访问"), children: []procNode{
 			&fakeProcNode{pid: 2, createdAtUnixMs: 100010},
 		}}
 		nodes, err := collectProcessTreeIn(context.Background(), root)
 		require.NoError(t, err)
-		assert.ElementsMatch(t, []int32{1, 2}, pids(nodes))
+		assert.ElementsMatch(t, []int32{1}, pids(nodes), "根不可读时子进程一律不得入树")
 	})
 }
 
