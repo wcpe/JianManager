@@ -80,10 +80,9 @@ func (n *memTreeNode) children(ctx context.Context) ([]treeNode, error) {
 }
 
 func (n *memTreeNode) createTimeMs(ctx context.Context) (int64, error) {
-	if n.createErr != nil {
-		return 0, n.createErr
-	}
-	return n.createdMs, nil
+	// 错误与时戳同时返回：唯有如此「读不出即不信任」分支才独立决定剔除——
+	// 若错误时返回零值，删掉错误检查后时间比较同样会剪枝，测试锁不住错误处理。
+	return n.createdMs, n.createErr
 }
 
 func treePIDs(nodes []treeNode) []int32 {

@@ -203,17 +203,19 @@ func resolveGameProcIn(ctx context.Context, root procNode) procNode {
 func collectProcessTreeIn(ctx context.Context, root procNode) ([]procNode, error) {
 	seen := make(map[int32]struct{})
 	processes := make([]procNode, 0, 4)
-	// 根自身的创建时间：作为第一层父子边的比对基准。根读不出创建时间时按 fail-closed 处理——
-	// 归属基准缺失意味着任何子边都无法证明归属，全部不信任（只留根本身）。
-	// 对 TerminateManagedProcess 这是唯一安全方向：宁可指标缺测，也不放进无法证明归属的进程。
-	var rootCreated int64
-	rootCreatedReadable := false
-	if root != nil {
-		if created, err := root.CreatedAtUnixMs(ctx); err == nil {
-			rootCreated = created
-			rootCreatedReadable = true
-		}
+	// 根自身的创建时间：作为第一层父子边的比对基准。根读不出创建时间时直接报错——
+	// 归属基准缺失意味着任何子边都无法证明归属，而返回裸根树会被调用方当完整树：
+	// 强制终止会只杀根却报告成功。error 让终止/检查路径走 PROCESS_TREE_UNAVAILABLE 失败，
+	// 这才是 fail-closed 的正确形态（宁可操作不可用，不错杀也不漏杀还报成功）。
+	if root == nil {
+		return nil, fmt.Errorf("进程根节点为空")
 	}
+	var rootCreated int64
+	created, rerr := root.CreatedAtUnixMs(ctx)
+	if rerr != nil {
+		return nil, fmt.Errorf("读取根进程创建时间失败，无法建立归属基准: %w", rerr)
+	}
+	rootCreated = created
 	// parentCreated 缓存已入树节点的创建时间，避免重复系统调用。
 	parentCreated := make(map[int32]int64)
 	if root != nil {
@@ -235,9 +237,6 @@ func collectProcessTreeIn(ctx context.Context, root procNode) ([]procNode, error
 		children, err := current.Children(ctx)
 		if err != nil {
 			return err
-		}
-		if !rootCreatedReadable {
-			return nil // 根创建时间不可读：归属基准缺失，所有子边不信任（fail-closed）
 		}
 		for _, child := range children {
 			if child == nil {
