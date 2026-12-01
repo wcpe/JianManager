@@ -89,10 +89,29 @@ func asProcess(node procNode) *psproc.Process {
 // 受管实例树很小（wrapper/sh/java + 少量子工具），64 足够，同时防环。
 const procTreeMaxNodes = 64
 
+// createTimeSkewToleranceMs 是创建时间因果剪枝的时钟余量（毫秒）。
+//
+// 为什么需要余量：gopsutil 在 Linux 容器内按「当前墙钟 - /proc/uptime」逐进程估算开机基准，
+// uptime 只保留两位小数且每个进程分别读取——同一棵树内父先采、子后采时基准可差约 1 秒，
+// 启动间隔不足 1 秒的真实父子边会被误判倒挂（Docker 场景实证，见 PR #121 复审）。
+// 而陈旧 ParentProcessID 幻影的倒挂量取决于 PID 复用间隔，通常是秒级以上乃至分钟级，
+// 2 秒余量足以吸收测量噪声又不会放过真实幻影。
+const createTimeSkewToleranceMs int64 = 2000
+
+// isPhantomEdge 判定父子边是否幻影：子进程创建时间显著早于其父（超出时钟余量）。
+// childCreated <= 0 表示读不出创建时间，调用方按不信任该边处理。
+func isPhantomEdge(childCreated, parentCreated int64) bool {
+	return childCreated+createTimeSkewToleranceMs < parentCreated
+}
+
 // ├─ 纯算法：只依赖 procNode，可用内存树验证 ├─
 
 // resolveGameProcIn 在给定进程树中选择游戏进程。
 // 规则与拆分前一致：优先最深层的 java；无 java 命名者回退最深后代；无后代回退根。
+//
+// 遍历时同步应用创建时间因果剪枝（issue #108 复审）：Windows 上陈旧 ParentProcessID
+// 幻影可能枚举出更深的假 java 后代，若无剪枝会把指标回退采样选到无关进程上。
+// 与 collectProcessTreeIn 同一判据：创建时间读取失败的边不信任。
 func resolveGameProcIn(ctx context.Context, root procNode) procNode {
 	if root == nil {
 		return nil
@@ -101,6 +120,12 @@ func resolveGameProcIn(ctx context.Context, root procNode) procNode {
 	var javaDeepest procNode
 	javaDepth := -1
 	seen := map[int32]struct{}{}
+	// 已入树节点的创建时间缓存；根读不出时按 0 处理（不剪枝）。
+	var rootCreated int64
+	if created, err := root.CreatedAtUnixMs(ctx); err == nil {
+		rootCreated = created
+	}
+	parentCreated := map[int32]int64{root.PID(): rootCreated}
 	var walk func(node procNode, depth int)
 	walk = func(node procNode, depth int) {
 		if node == nil || len(seen) >= procTreeMaxNodes {
@@ -125,6 +150,17 @@ func resolveGameProcIn(ctx context.Context, root procNode) procNode {
 			return
 		}
 		for _, child := range children {
+			if child == nil {
+				continue
+			}
+			childCreated, cerr := child.CreatedAtUnixMs(ctx)
+			if cerr != nil {
+				continue // 读不出创建时间即无法证明归属，不信任该边
+			}
+			if isPhantomEdge(childCreated, parentCreated[node.PID()]) {
+				continue // 幻影边：创建时间显著早于其声称的父
+			}
+			parentCreated[child.PID()] = childCreated
 			walk(child, depth+1)
 		}
 	}
@@ -136,9 +172,35 @@ func resolveGameProcIn(ctx context.Context, root procNode) procNode {
 }
 
 // collectProcessTreeIn 深度优先收集整棵进程树（含根），按 PID 去重并受规模上限保护。
+//
+// 为什么做创建时间校验（issue #108）：gopsutil 在 Windows 上枚举子进程靠
+// CreateToolhelp32Snapshot + 比对 ParentProcessID，而 Windows **不会**重新挂靠孤儿进程——
+// 父进程退出后其子进程仍保留陈旧 ParentProcessID。一旦该 PID 被内核复用给本实例根进程，
+// 「旧父留下的孩子」就会被枚举成本实例的子进程。它会被计入 RSS/CPU 汇总、被面板展示，
+// 甚至穿透 TerminateManagedProcess 的 PID_NOT_MANAGED 归属校验而被**误杀**。
+//
+// 判据是纯因果的：**子进程的创建时间不可能显著早于其父进程**。
+// 沿父子边下溯时，凡「子进程创建时间早于其声称的父进程且超出时钟余量」的边一律不认
+// （陈旧引用必然是这种形态）；余量（createTimeSkewToleranceMs）吸收 Linux 容器内逐进程
+// 开机基准估算的测量噪声，防止把启动间隔不足 1 秒的真实后代误剪。
+// 创建时间读取失败时按不信任该边处理：宁可少算一个真后代，也不放进一个无法证明归属的进程——
+// 对 TerminateManagedProcess 而言这是唯一安全的方向。
 func collectProcessTreeIn(ctx context.Context, root procNode) ([]procNode, error) {
 	seen := make(map[int32]struct{})
 	processes := make([]procNode, 0, 4)
+	// 根自身的创建时间：作为第一层父子边的比对基准。根读不出创建时间时按 0 处理，
+	// 此时所有子进程创建时间都不小于 0，等价于不做剪枝（保留旧的宽松行为，不阻断快照）。
+	var rootCreated int64
+	if root != nil {
+		if created, err := root.CreatedAtUnixMs(ctx); err == nil {
+			rootCreated = created
+		}
+	}
+	// parentCreated 缓存已入树节点的创建时间，避免重复系统调用。
+	parentCreated := make(map[int32]int64)
+	if root != nil {
+		parentCreated[root.PID()] = rootCreated
+	}
 	var walk func(procNode) error
 	walk = func(current procNode) error {
 		if current == nil {
@@ -157,6 +219,19 @@ func collectProcessTreeIn(ctx context.Context, root procNode) ([]procNode, error
 			return err
 		}
 		for _, child := range children {
+			if child == nil {
+				continue
+			}
+			// 创建时间因果剪枝：子进程不可能比父进程更早创建。
+			// 早于父 → 陈旧 ParentProcessID 幻影，剔除（只不入树，绝不处置它）。
+			childCreated, cerr := child.CreatedAtUnixMs(ctx)
+			if cerr != nil {
+				continue // 读不出创建时间即无法证明归属，不信任该边
+			}
+			if isPhantomEdge(childCreated, parentCreated[current.PID()]) {
+				continue // 幻影边：创建时间显著早于其声称的父
+			}
+			parentCreated[child.PID()] = childCreated
 			if err := walk(child); err != nil {
 				return err
 			}

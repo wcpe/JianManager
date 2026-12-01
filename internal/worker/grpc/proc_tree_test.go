@@ -161,6 +161,99 @@ func TestCollectProcessTreeIn(t *testing.T) {
 	})
 }
 
+// TestCollectProcessTreeInPrunesPhantom 锁住 issue #108 的幻影剪枝规则。
+//
+// 场景复刻 Windows 语义：父进程退出后其子进程保留陈旧 ParentProcessID，该 PID 被复用给
+// 本实例根进程后，「旧父留下的孩子」会被 gopsutil 枚举成本实例的子进程。
+// 判据只有一条——子进程的创建时间不可能早于其父。这些用例不启动任何真实进程，
+// 用内存树直接构造「创建时间倒挂」的父子边，与平台无关。
+func TestCollectProcessTreeInPrunesPhantom(t *testing.T) {
+	pids := func(nodes []procNode) []int32 {
+		out := make([]int32, 0, len(nodes))
+		for _, node := range nodes {
+			out = append(out, node.PID())
+		}
+		return out
+	}
+
+	t.Run("真实后代按创建时间递增全部保留", func(t *testing.T) {
+		root := &fakeProcNode{pid: 1, createdAtUnixMs: 100000, children: []procNode{
+			&fakeProcNode{pid: 2, createdAtUnixMs: 100010, children: []procNode{
+				&fakeProcNode{pid: 3, createdAtUnixMs: 100020, children: []procNode{
+					&fakeProcNode{pid: 4, createdAtUnixMs: 100030},
+				}},
+			}},
+		}}
+		nodes, err := collectProcessTreeIn(context.Background(), root)
+		require.NoError(t, err)
+		assert.ElementsMatch(t, []int32{1, 2, 3, 4}, pids(nodes))
+	})
+
+	t.Run("创建时间早于根的陈旧子进程被剔除", func(t *testing.T) {
+		// phantom 由「上一个占用 PID 1 的进程」创建，创建时间早于本实例根。
+		phantom := &fakeProcNode{pid: 99, createdAtUnixMs: 100}
+		root := &fakeProcNode{pid: 1, createdAtUnixMs: 100000, children: []procNode{
+			&fakeProcNode{pid: 2, createdAtUnixMs: 100010},
+			phantom,
+		}}
+		nodes, err := collectProcessTreeIn(context.Background(), root)
+		require.NoError(t, err)
+		assert.ElementsMatch(t, []int32{1, 2}, pids(nodes), "不得把他人进程纳入受管树")
+	})
+
+	t.Run("挂在中间层上的陈旧子进程同样被剔除", func(t *testing.T) {
+		// orphan 创建时间早于其声称的父（pid 2，created 1020）：链上一处不成立即整条不认。
+		orphan := &fakeProcNode{pid: 98, createdAtUnixMs: 10}
+		root := &fakeProcNode{pid: 1, createdAtUnixMs: 100000, children: []procNode{
+			&fakeProcNode{pid: 2, createdAtUnixMs: 100020, children: []procNode{
+				&fakeProcNode{pid: 3, createdAtUnixMs: 100030},
+				orphan,
+			}},
+		}}
+		nodes, err := collectProcessTreeIn(context.Background(), root)
+		require.NoError(t, err)
+		assert.ElementsMatch(t, []int32{1, 2, 3}, pids(nodes))
+	})
+
+	t.Run("幻影子进程的子进程按不可达一并剔除", func(t *testing.T) {
+		// phantom 是幻影；它的孩子即使创建时间晚于根，也不属本实例。
+		phantom := &fakeProcNode{pid: 99, createdAtUnixMs: 100, children: []procNode{
+			&fakeProcNode{pid: 100, createdAtUnixMs: 101200},
+		}}
+		root := &fakeProcNode{pid: 1, createdAtUnixMs: 100000, children: []procNode{
+			&fakeProcNode{pid: 2, createdAtUnixMs: 100010},
+			phantom,
+		}}
+		nodes, err := collectProcessTreeIn(context.Background(), root)
+		require.NoError(t, err)
+		assert.ElementsMatch(t, []int32{1, 2}, pids(nodes))
+	})
+
+	t.Run("创建时间读取失败的子进程不信任该边", func(t *testing.T) {
+		// 读不出创建时间即无法证明归属——宁可少算也不放进无法证明归属的进程。
+		// 这对 TerminateManagedProcess 是唯一安全方向：无法证明归属就不该可被终止。
+		unreadable := &fakeProcNode{pid: 97, createErr: errors.New("拒绝访问")}
+		root := &fakeProcNode{pid: 1, createdAtUnixMs: 100000, children: []procNode{
+			&fakeProcNode{pid: 2, createdAtUnixMs: 100010},
+			unreadable,
+		}}
+		nodes, err := collectProcessTreeIn(context.Background(), root)
+		require.NoError(t, err)
+		assert.ElementsMatch(t, []int32{1, 2}, pids(nodes))
+	})
+
+	t.Run("根读不出创建时间时退化为不剪枝", func(t *testing.T) {
+		// 根创建时间不可得时按 0 处理，所有子进程创建时间都不小于 0，
+		// 等价于保留旧的宽松行为——不为剪枝而阻断整棵快照。
+		root := &fakeProcNode{pid: 1, createErr: errors.New("拒绝访问"), children: []procNode{
+			&fakeProcNode{pid: 2, createdAtUnixMs: 100010},
+		}}
+		nodes, err := collectProcessTreeIn(context.Background(), root)
+		require.NoError(t, err)
+		assert.ElementsMatch(t, []int32{1, 2}, pids(nodes))
+	})
+}
+
 // TestSumTreeMetricsIn 覆盖整树聚合与不可用语义。
 func TestSumTreeMetricsIn(t *testing.T) {
 	ctx := context.Background()
