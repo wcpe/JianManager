@@ -54,12 +54,24 @@ const (
 )
 
 // quotaSample 一拍采样的实例用量。
+//
+// 三个维度各自携带可用性：进程树故障只让 CPU/RSS 缺测，磁盘扫描仍可能成功；
+// 缺测维度本轮不参与连续计数且**不得清零既有计数**——否则零值会伪装成「回落正常」，
+// 让持续超限的实例永远攒不到处置门槛。
 type quotaSample struct {
 	CPUPercent float64
 	// RSSBytes 进程树 RSS（字节）。
 	RSSBytes int64
-	// DiskBytes 工作目录占用（字节）；0 = 未采集（不参与磁盘判定）。
+	// DiskBytes 工作目录占用（字节）。
 	DiskBytes int64
+
+	CPUAvailable  bool
+	RSSAvailable  bool
+	DiskAvailable bool
+}
+
+func (s *quotaSample) anyAvailable() bool {
+	return s != nil && (s.CPUAvailable || s.RSSAvailable || s.DiskAvailable)
 }
 
 // quotaMetricSource 提供实例运行期用量（*MetricService 实现）。
@@ -337,9 +349,10 @@ func (e *QuotaEnforcer) sampleInstance(inst *model.Instance) (*quotaSample, bool
 	sample, ok, err := e.metrics.InstanceResourceUsage(context.Background(), inst.ID, inst.UUID)
 	if err == nil && ok && sample != nil {
 		// CPU 维度在按需快照不可用时用心跳样本兜底（磁盘维度只信按需采集）。
-		if sample.CPUPercent <= 0 {
-			if hb, herr := e.metrics.LatestProcessSample(inst.UUID, time.Now().Add(-3*e.interval())); herr == nil && hb != nil {
+		if !sample.CPUAvailable {
+			if hb, herr := e.metrics.LatestProcessSample(inst.UUID, time.Now().Add(-3*e.interval())); herr == nil && hb != nil && hb.CPUAvailable {
 				sample.CPUPercent = hb.CPUPercent
+				sample.CPUAvailable = true
 			}
 		}
 		return sample, true, nil
@@ -358,8 +371,9 @@ func (e *QuotaEnforcer) sampleInstance(inst *model.Instance) (*quotaSample, bool
 	}
 	if diskBytes, derr := e.metrics.InstanceWorkDirBytes(context.Background(), inst.ID, inst.UUID); derr == nil && diskBytes > 0 {
 		hbSample.DiskBytes = diskBytes
+		hbSample.DiskAvailable = true
 	}
-	return hbSample, hbSample.CPUPercent > 0 || hbSample.RSSBytes > 0 || hbSample.DiskBytes > 0, nil
+	return hbSample, hbSample.anyAvailable(), nil
 }
 
 // classify 对一拍采样做各维度的连续计数判定，返回需要处理的判定（含未达阈值时的状态更新）。
@@ -377,23 +391,29 @@ func (e *QuotaEnforcer) classify(inst *model.Instance, quota *EffectiveQuota, sa
 	}
 
 	checks := []struct {
-		kind  quotaKind
-		usage float64
-		limit float64
-		ratio float64
-		unit  string
+		kind      quotaKind
+		usage     float64
+		available bool
+		limit     float64
+		ratio     float64
+		unit      string
 	}{
-		{quotaKindMem, float64(sample.RSSBytes) / (1 << 20), float64(quota.MemLimitMB), quotaMemHeadroomRatio, "MiB"},
-		{quotaKindCPU, sample.CPUPercent, quota.CPUCores * 100, quotaCPUHeadroomRatio, "%"},
-		{quotaKindDisk, float64(sample.DiskBytes) / (1 << 20), float64(quota.DiskLimitMB), quotaDiskHeadroomRatio, "MiB"},
+		{quotaKindMem, float64(sample.RSSBytes) / (1 << 20), sample.RSSAvailable, float64(quota.MemLimitMB), quotaMemHeadroomRatio, "MiB"},
+		{quotaKindCPU, sample.CPUPercent, sample.CPUAvailable, quota.CPUCores * 100, quotaCPUHeadroomRatio, "%"},
+		{quotaKindDisk, float64(sample.DiskBytes) / (1 << 20), sample.DiskAvailable, float64(quota.DiskLimitMB), quotaDiskHeadroomRatio, "MiB"},
 	}
 
 	var out []quotaDecision
 	for _, c := range checks {
-		if c.limit <= 0 || c.usage <= 0 {
-			// 该维度未设限 / 未采到用量：清零计数，避免「限额被删后仍带着旧计数触发」。
+		if c.limit <= 0 {
+			// 该维度未设限：清零计数，避免「限额被删后仍带着旧计数触发」。
 			st.Streak[c.kind] = 0
 			st.NormalStreak[c.kind] = 0
+			continue
+		}
+		if !c.available {
+			// 缺测不是归零：本轮不参与连续计数，且必须保留既有超限/恢复计数。
+			// 否则进程树短暂不可读会把内存零值伪装成回落，持续超限永远到不了处置门槛。
 			continue
 		}
 		exceeded := c.usage >= c.limit*c.ratio
@@ -797,7 +817,12 @@ func (e *QuotaEnforcer) Status(instanceID uint) (*QuotaStatus, error) {
 	}
 	if e.metrics != nil && inst.Status == model.InstanceStatusRunning {
 		if sample, serr := e.metrics.LatestProcessSample(inst.UUID, time.Now().Add(-3*e.interval())); serr == nil {
-			out.CPUPercent, out.RSSBytes = sample.CPUPercent, sample.RSSBytes
+			if sample.CPUAvailable {
+				out.CPUPercent = sample.CPUPercent
+			}
+			if sample.RSSAvailable {
+				out.RSSBytes = sample.RSSBytes
+			}
 		} else {
 			out.SampleNote = "暂无运行期进程样本"
 		}

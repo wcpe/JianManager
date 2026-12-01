@@ -88,7 +88,7 @@ func (s *MetricQuotaSource) LatestProcessSample(instanceUUID string, since time.
 		Scan(&agg).Error; err != nil {
 		return nil, err
 	}
-	return &quotaSample{CPUPercent: agg.CPU, RSSBytes: int64(agg.RSS)}, nil
+	return &quotaSample{CPUPercent: agg.CPU, RSSBytes: int64(agg.RSS), CPUAvailable: true, RSSAvailable: true}, nil
 }
 
 // InstanceResourceUsage 取实例**全进程树**的 RSS / CPU 与工作目录占用（M-2 修复）。
@@ -146,7 +146,11 @@ func (s *MetricQuotaSource) InstanceResourceUsage(ctx context.Context, instanceI
 	if resp == nil {
 		return nil, false, errNilResourceSnapshot
 	}
-	sample := &quotaSample{}
+	sample := &quotaSample{
+		CPUAvailable:  resp.CpuAvailable,
+		RSSAvailable:  resp.RssAvailable,
+		DiskAvailable: resp.WorkDirAvailable,
+	}
 	if resp.RssAvailable {
 		sample.RSSBytes = resp.ProcessRssBytes
 	}
@@ -156,7 +160,7 @@ func (s *MetricQuotaSource) InstanceResourceUsage(ctx context.Context, instanceI
 	if resp.WorkDirAvailable {
 		sample.DiskBytes = resp.WorkDirBytes
 	}
-	return sample, resp.RssAvailable || resp.CpuAvailable || resp.WorkDirAvailable, nil
+	return sample, sample.anyAvailable(), nil
 }
 
 // InstanceWorkDirBytes 只取实例工作目录占用（磁盘维度）。
