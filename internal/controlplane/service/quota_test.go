@@ -744,11 +744,29 @@ func TestQuotaEnforcer_Status(t *testing.T) {
 	require.Equal(t, "alert", status.EnforceMode)
 	require.Equal(t, 42.0, status.CPUPercent)
 	require.Equal(t, int64(256<<20), status.RSSBytes)
+	require.True(t, status.CPUAvailable)
+	require.True(t, status.RSSAvailable)
 	require.Equal(t, int64(300<<20), status.DiskBytes)
 	require.False(t, status.SupportedThrottle, "daemon 模式不支持内核级限流")
 
 	_, err = e.Status(999999)
 	require.ErrorIs(t, err, ErrQuotaInstanceNotFound)
+}
+
+// TestQuotaEnforcer_StatusMissingProcessSampleMarksUnknown 心跳缺测时配额状态必须显式暴露
+// 「未知」：数值零值不能冒充真实 0，否则面板会把读取失败展示成空闲。
+func TestQuotaEnforcer_StatusMissingProcessSampleMarksUnknown(t *testing.T) {
+	db := quotaTestDB(t)
+	inst := makeQuotaInstance(t, db, "a", 1, 512, 0, 0)
+	metrics := &stubQuotaMetrics{sample: quotaSample{CPUPercent: 0, RSSBytes: 0, CPUAvailable: false, RSSAvailable: false}}
+	e, _ := newEnforcer(t, db, metrics)
+
+	status, err := e.Status(inst.ID)
+	require.NoError(t, err)
+	require.False(t, status.CPUAvailable)
+	require.False(t, status.RSSAvailable)
+	require.Contains(t, status.SampleNote, "缺测")
+	require.Contains(t, status.SampleNote, "未知")
 }
 
 // TestQuotaEnforcer_StatusNotRunning 未运行实例不取实时用量并给出说明。

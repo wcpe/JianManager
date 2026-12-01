@@ -4811,6 +4811,7 @@
     "quotaCores": "核",
     "quotaUnlimited": "不限",
     "quotaNone": "无",
+    "quotaUnknown": "未知",
     "quotaLoadFailed": "加载配额失败（这不代表限额已取消，请重试）",
     "quotaEnforced": "已触发强制",
     "quotaEnforceStateScope": "强制状态作用域：{{scope}}（本进程内存计数，进程重启后重新累积；历史记录见审计）",

@@ -18,10 +18,12 @@ export interface InstanceQuotaStatus {
   cpuSource: string
   /** 派生组配额时所属组 ID；0=无组。 */
   groupId: number
-  /** 实时用量（采样失败时为 0）。 */
+  /** 实时用量。对应 available 为 false 时数值未知，不得把 0 当真实用量。 */
   cpuPercent: number
   rssBytes: number
   diskBytes: number
+  cpuAvailable: boolean
+  rssAvailable: boolean
   /** 无实时数据时的说明（如「实例未运行，无实时用量」）。 */
   sampleNote?: string
   /** 

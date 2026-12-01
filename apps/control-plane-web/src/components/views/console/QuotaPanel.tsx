@@ -37,6 +37,10 @@ export function QuotaPanel({ quota, isLoading, isError, onRetry }: QuotaPanelPro
   // 原来只取 isLoading 且用 `isLoading || !quota` 兜底：请求失败后 isLoading 转 false
   // 但 data 恒为 undefined → 面板**永久停在「加载中…」**，运维永远等不到结果也看不到失败原因。
   const pendingThrottle = !!quota && (quota.throttleCpuLimit > 0 || quota.throttleMemLimitMb > 0)
+  const unknownUsage = t('serverConsole.quotaUnknown', { defaultValue: '未知' })
+  // CPU/RSS 的 0 只有在采集成功时才是真实占用；缺测必须显示未知，不能把读取失败伪装成空闲。
+  const cpuUsage = quota ? (quota.cpuAvailable ? `${quota.cpuPercent.toFixed(1)}%` : unknownUsage) : ''
+  const rssUsage = quota ? (quota.rssAvailable ? formatMiB(quota.rssBytes) : unknownUsage) : ''
 
   return (
     <Panel
@@ -60,8 +64,8 @@ export function QuotaPanel({ quota, isLoading, isError, onRetry }: QuotaPanelPro
       ) : (
         <div className="space-y-2 text-xs">
           <div data-testid="quota-summary" className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span className="font-mono">CPU {quota.cpuPercent.toFixed(1)}% / {quota.cpuCores > 0 ? `${quota.cpuCores} ${t('serverConsole.quotaCores')}` : t('serverConsole.quotaUnlimited')}</span>
-            <span className="font-mono">{t('serverConsole.quotaMemory')} {formatMiB(quota.rssBytes)} / {quota.memLimitMb > 0 ? `${quota.memLimitMb} MiB` : t('serverConsole.quotaUnlimited')}</span>
+            <span className="font-mono">CPU {cpuUsage} / {quota.cpuCores > 0 ? `${quota.cpuCores} ${t('serverConsole.quotaCores')}` : t('serverConsole.quotaUnlimited')}</span>
+            <span className="font-mono">{t('serverConsole.quotaMemory')} {rssUsage} / {quota.memLimitMb > 0 ? `${quota.memLimitMb} MiB` : t('serverConsole.quotaUnlimited')}</span>
             <span className="font-mono">{t('serverConsole.quotaDisk')} {formatMiB(quota.diskBytes)} / {quota.diskLimitMb > 0 ? `${quota.diskLimitMb} MiB` : t('serverConsole.quotaUnlimited')}</span>
             <span data-testid="quota-mode" className="rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
               {t(`serverConsole.quotaMode.${quota.enforceMode}`, { defaultValue: quota.enforceMode })}
@@ -78,14 +82,14 @@ export function QuotaPanel({ quota, isLoading, isError, onRetry }: QuotaPanelPro
           <ul className="grid gap-2 sm:grid-cols-3">
             <QuotaRow
               label={t('serverConsole.quotaCpu')}
-              usage={`${quota.cpuPercent.toFixed(1)}%`}
+              usage={cpuUsage}
               limit={quota.cpuCores > 0 ? `${quota.cpuCores} ${t('serverConsole.quotaCores')}` : t('serverConsole.quotaUnlimited')}
               source={quota.cpuSource}
               enforced={quota.enforcedCpu}
             />
             <QuotaRow
               label={t('serverConsole.quotaMemory')}
-              usage={formatMiB(quota.rssBytes)}
+              usage={rssUsage}
               limit={quota.memLimitMb > 0 ? `${quota.memLimitMb} MiB` : t('serverConsole.quotaUnlimited')}
               source={quota.memSource}
               enforced={quota.enforcedMem}

@@ -771,11 +771,13 @@ type QuotaStatus struct {
 	DiskSource  string  `json:"diskSource"`
 	CPUSource   string  `json:"cpuSource"`
 	GroupID     uint    `json:"groupId"`
-	// 实时用量（采样失败时为 0 + SampleNote）。
-	CPUPercent float64 `json:"cpuPercent"`
-	RSSBytes   int64   `json:"rssBytes"`
-	DiskBytes  int64   `json:"diskBytes"`
-	SampleNote string  `json:"sampleNote,omitempty"`
+	// 实时用量。CPUAvailable/RSSAvailable 为 false 时对应数值未知，调用方不得把 0 当真实用量。
+	CPUPercent   float64 `json:"cpuPercent"`
+	RSSBytes     int64   `json:"rssBytes"`
+	DiskBytes    int64   `json:"diskBytes"`
+	CPUAvailable bool    `json:"cpuAvailable"`
+	RSSAvailable bool    `json:"rssAvailable"`
+	SampleNote   string  `json:"sampleNote,omitempty"`
 	// Enforced 当前是否处于已触发的强制状态（按维度）。
 	//
 	// **本次进程内**语义（s-2）：连续计数是 CP 内存态，进程重启后重新累积，
@@ -822,22 +824,34 @@ func (e *QuotaEnforcer) Status(instanceID uint) (*QuotaStatus, error) {
 		ThrottleMemLimitMB: inst.ThrottleMemLimitMB,
 	}
 	if e.metrics != nil && inst.Status == model.InstanceStatusRunning {
+		var notes []string
 		if sample, serr := e.metrics.LatestProcessSample(inst.UUID, time.Now().Add(-3*e.interval())); serr == nil {
+			out.CPUAvailable = sample.CPUAvailable
+			out.RSSAvailable = sample.RSSAvailable
 			if sample.CPUAvailable {
 				out.CPUPercent = sample.CPUPercent
 			}
 			if sample.RSSAvailable {
 				out.RSSBytes = sample.RSSBytes
 			}
+			switch {
+			case !sample.CPUAvailable && !sample.RSSAvailable:
+				notes = append(notes, "进程 CPU/内存用量缺测，实时值未知")
+			case !sample.CPUAvailable:
+				notes = append(notes, "进程 CPU 用量缺测，实时值未知")
+			case !sample.RSSAvailable:
+				notes = append(notes, "进程内存用量缺测，实时值未知")
+			}
 		} else {
-			out.SampleNote = "暂无运行期进程样本"
+			notes = append(notes, "暂无运行期进程样本")
 		}
 		if disk, derr := e.metrics.InstanceWorkDirBytes(context.Background(), inst.ID, inst.UUID); derr == nil {
 			out.DiskBytes = disk
 		} else {
 			// R12：磁盘读取失败必须让读侧看见，不能与「占用为 0」混同。
-			out.SampleNote = "磁盘占用读取失败，本次未取到实时值"
+			notes = append(notes, "磁盘占用读取失败，本次未取到实时值")
 		}
+		out.SampleNote = strings.Join(notes, "；")
 	} else if inst.Status != model.InstanceStatusRunning {
 		out.SampleNote = "实例未运行，无实时用量"
 	}
