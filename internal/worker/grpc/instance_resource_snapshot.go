@@ -72,18 +72,16 @@ func unavailableInstanceResourceSnapshot(reason string) *workerpb.GetInstanceRes
 }
 
 func snapshotInstanceProcessTree(ctx context.Context, rootPID int32, workDirBytes func(context.Context) (int64, bool)) *workerpb.GetInstanceResourceSnapshotResponse {
-	root, err := psproc.NewProcessWithContext(ctx, rootPID)
-	if err != nil {
-		return unavailableInstanceResourceSnapshot("读取实例根进程失败: " + err.Error())
-	}
-	processes, err := completeProcessTree(ctx, root)
 	response := &workerpb.GetInstanceResourceSnapshotResponse{
 		RootPid: int64(rootPID),
 	}
+	// 进程维度失败（根句柄建不出/进程树读不出）只影响进程指标——磁盘扫描不依赖进程树，
+	// 照常执行；否则磁盘配额维度会因一个无关的进程读取故障整维静默无值。
+	root, err := psproc.NewProcessWithContext(ctx, rootPID)
 	if err != nil {
-		// 进程树读不出只影响进程维度指标——磁盘扫描（工作目录遍历）不依赖进程树，
-		// 照常执行；否则磁盘配额维度会因一个无关的进程读取故障整维静默无值。
-		response.UnavailableReason = "读取实例子进程树失败: " + err.Error()
+		response.UnavailableReason = "读取实例根进程失败: " + err.Error()
+	} else if processes, terr := completeProcessTree(ctx, root); terr != nil {
+		response.UnavailableReason = "读取实例子进程树失败: " + terr.Error()
 	} else {
 		response.ProcessCount = int32(len(processes))
 		response.ProcessRssBytes, response.RssAvailable = processTreeRSS(ctx, processes)
@@ -93,7 +91,7 @@ func snapshotInstanceProcessTree(ctx context.Context, rootPID int32, workDirByte
 	if workDirBytes != nil {
 		response.WorkDirBytes, response.WorkDirAvailable = workDirBytes(ctx)
 	}
-	if err == nil {
+	if response.UnavailableReason == "" {
 		response.UnavailableReason = unavailableInstanceResourceReason(response)
 	}
 	return response

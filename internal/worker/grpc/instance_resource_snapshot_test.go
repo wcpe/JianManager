@@ -92,3 +92,16 @@ func TestInstanceWorkDirBytes_SumsRegularFilesOnly(t *testing.T) {
 	_, ok = srv.instanceWorkDirBytes(cancelled, uuid)
 	require.False(t, ok)
 }
+
+// TestSnapshotInstanceProcessTree_ProcessTreeFailureKeepsDiskSample 进程树读取失败时
+// 磁盘维度仍须照常返回——磁盘配额采样不依赖进程树，不能因进程故障整维静默无值。
+func TestSnapshotInstanceProcessTree_ProcessTreeFailureKeepsDiskSample(t *testing.T) {
+	// 不存在的超大 pid：gopsutil 惰性建句柄成功，但读取创建时间必失败 → 进程树 error 路径。
+	resp := snapshotInstanceProcessTree(context.Background(), int32(1<<30), func(ctx context.Context) (int64, bool) {
+		return 1234, true
+	})
+	require.False(t, resp.RssAvailable, "进程维度应标不可用")
+	require.True(t, resp.WorkDirAvailable, "磁盘维度必须照常可用")
+	require.Equal(t, int64(1234), resp.WorkDirBytes)
+	require.NotEmpty(t, resp.UnavailableReason, "不可用原因必须留给调用方")
+}
