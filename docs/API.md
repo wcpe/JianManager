@@ -997,7 +997,7 @@
 ### GET /api/v1/instances/:id/quota
 - **描述**: 实例运行期配额与实时用量（FR-467）：限额（含来源）+ 实时用量 + 强制状态。配额来源优先级为**实例级字段 > 组配额派生 > 不限**
 - **权限**: `instance.read`（且实例须可访问）
-- **响应**: `200`，`{ "instanceId":3, "cpuCores":1.5, "memLimitMb":2048, "diskLimitMb":0, "enforceMode":"alert", "memSource":"instance", "diskSource":"group", "cpuSource":"instance", "groupId":2, "cpuPercent":42.5, "rssBytes":536870912, "diskBytes":3221225472, "cpuAvailable":true, "rssAvailable":true, "sampleNote":"实例未运行，无实时用量", "enforcedCpu":false, "enforcedMem":false, "enforcedDisk":false, "supportedThrottle":true }`
+- **响应**: `200`，`{ "instanceId":3, "cpuCores":1.5, "memLimitMb":2048, "diskLimitMb":0, "enforceMode":"alert", "memSource":"instance", "diskSource":"group", "cpuSource":"instance", "groupId":2, "cpuPercent":42.5, "rssBytes":536870912, "diskBytes":3221225472, "cpuAvailable":true, "rssAvailable":true, "enforcedCpu":false, "enforcedMem":false, "enforcedDisk":false, "supportedThrottle":true }`
   - `*Source`：`instance`（实例级字段）/ `group`（组配额派生，磁盘按「组 MaxStorageMB − 组内已用」软限）/ `none`（不限）
   - `enforceMode`：`alert` | `throttle` | `stop`（实例所属组的 `enforceMode` 覆盖平台默认 `quota.enforce_mode`）
   - `cpuAvailable` / `rssAvailable`：CPU/内存实时用量是否确为采集成功值；为 `false` 时对应数值未知，调用方不得把 0 展示成真实空闲。旧 Worker 心跳与存量快照没有可用位，按缺测处理

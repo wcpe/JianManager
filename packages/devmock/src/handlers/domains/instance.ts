@@ -1494,6 +1494,8 @@ export const handlers = [
       groupId,
       cpuPercent: inst.status === 'RUNNING' ? 42.5 : 0,
       rssBytes: inst.status === 'RUNNING' ? 512 * 1024 * 1024 : 0,
+      cpuAvailable: inst.status === 'RUNNING',
+      rssAvailable: inst.status === 'RUNNING',
       diskBytes: 3 * 1024 * 1024 * 1024,
       sampleNote: inst.status === 'RUNNING' ? undefined : '实例未运行，无实时用量',
       enforcedCpu: false,
