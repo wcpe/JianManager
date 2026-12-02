@@ -1097,27 +1097,6 @@
 - **错误**: `403 FORBIDDEN`（无 `instance.read`）、`404 NOT_FOUND`（实例不可见/不存在）
 - **关联 FR**: FR-116 ｜ **关联 ADR**: ADR-026, ADR-027
 
-### GET /api/v1/instances/:id/bridge/status
-- **描述**: 探针桥**线路**健康度（FR-580）。数字描述的是「CP ↔ Worker ↔ 探针」这条通道本身，不含任何业务语义：连没连、重连几次、队列多深、丢了几帧、几个重载在途
-- **权限**: `instance.read`
-- **响应** (200): `{ "instanceId":3, "connected":true, "connectedSince":"...", "reconnectCount":0, "lastDisconnectReason":"", "queueDepth":0, "droppedFrames":0, "pendingReloads":0, "probeVersion":"...", "fetchedAt":"...", "error":"" }`
-- **重要语义**: `error` 是**降级原因**而非请求失败——探针未连/查询失败时仍回 200，把原因放这里。理由是排障接口不该在你想查的东西恰好不在时返回错误，否则前端只能渲染成红框。前端因此在降级时继续展示最后已知数值
-- **`droppedFrames` 非零是明确异常**：契约要求可靠事件不得丢弃。丢弃在下游表现为「对账对不上」这种极难定位的问题，必须在发生那一刻可见
-- **错误**: `403` 无权限、`404` 实例不可见（探针不可达不走这里，走 `error` 字段）
-- **关联 FR**: FR-580 ｜ **关联 ADR**: ADR-016, ADR-027
-
-### PUT /api/v1/instances/:id/bridge/subscription
-- **描述**: 设置事件主题订阅（整批覆盖，幂等）（FR-580）
-- **权限**: `instance.read`
-- **请求**: `{ "topics":["..."], "domains":["serverops"] }`
-- **语义（最容易搞反的部分）**:
-  - **未设置过**：探针全量上报
-  - **设置后**：只上报匹配 `topics`/`domains` 的事件，**外加所有非业务事件**（`connected` / `heartbeat` / `bridge_status` 不受过滤影响）
-  - **空数组 = 订阅全部**，不是「什么都不订阅」
-  - 重复 PUT 是覆盖而非追加
-- **响应** (200): `{ "applied":true, "topics":[...], "domains":[...] }`
-- **关联 FR**: FR-580
-
 ### POST /api/v1/business/batch/preview
 - **描述**: 解析范围内的批量目标，逐个按服务端策略核对动作，取最高可信动作风险再结合影响面评估；必要时签发 `confirmToken`。不下发业务动作，可重复调用。
 - **权限**: `instance:operate`；目标按调用者的实例范围收敛。
@@ -1148,9 +1127,6 @@
 - **幂等**: 同号且同参数的并发请求等待或读取首次结果，不重复下发；重放仍重验当前范围与策略。同 `requestId` 的实际授权目标集合变化返回 `409 IDEMPOTENCY_KEY_REUSED`（若范围内已无目标则为 `400 TARGET_EMPTY`）。
 - **错误**: 策略未登记返回 `403 BUSINESS_ACTION_FORBIDDEN`，已登记但非 `READ` 返回 `422 ACTION_UNSUPPORTED`。幂等容量全部占用于在途请求时，对新请求号返回可重试的 `503 BUSINESS_RECONCILE_BUSY`，不认领请求号也不下发。两种响应模式均在任何结果帧前返回前置 JSON 错误。
 - **关联 FR**: FR-525
-
-### POST /api/v1/instances/:id/business（Agent 侧见 Agent 接入章节）
-- 机器身份（Agent Token）访问同一业务能力走 `/api/v1/agent/instances/:id/business`，权限模型不同（按动作粒度收窄，仅 V2），详见「Agent 接入」章节。
 
 ### GET /api/v1/business/economy/mirror
 - **描述**: 经济余额镜像（FR-122，CP 自有汇聚镜像、非业务真源）：逐 `node→zone` 行返回最新余额（跨区同名玩家分行不混）。Query `?player=&currency=&node=&zone=&limit=`（任意组合过滤）
@@ -4616,35 +4592,6 @@ Agent 使用独立 Bearer Token（明文前缀 `jmat_`），与人类 JWT 分离
 - **V1**: 写白名单 `node.maintenance` + 节点 scope  
 - **V2**: 能力 `node.operate` + 节点 scope
 - **错误**: 403
-
-### POST /api/v1/agent/instances/:id/business
-- **描述**: Agent 侧业务下发（JBIS 透传）。让持 Agent Token 的程序（CLI / MCP 客户端 / AI 助手 / CI 脚本）在 token 的 scope 与能力内访问实例业务能力，而不必持管理员账密
-- **权限**: 仅 V2 Agent Token（`AgentAuth`）。保留实例/节点 scope、基础 `instance.read` 和既有动作能力档；目标实例的服务端动作策略也必须明确许可。策略登记不改变令牌能力或 scope。
-- **请求**: `{ "domain":"serverops", "action":"players", "payload":"{}" }`。`payload` 是不透明的 JSON 字符串；可选 `operationId`、`reason` 的写上下文语义与人类单发一致。旧 `write` 字段可传但忽略。
-- **响应** (200): `{ "instanceId":3, "domain":"serverops", "action":"players", "available":true, "output":{...}, "error":"" }`。实例未运行 / 节点未连 / 域不可用 / Provider 失败一律 **200 + available=false + error**（降级不 5xx）
-- **能力档映射**（`serverops` 域，唯一由 JM 维护动作表的域）:
-  | 能力 | 典型动作 |
-  |---|---|
-  | `instance.read` | `status` `players` `whitelist` `settings.runtime` `config.list` `config.catalog` `config.read` `gamerule.list` `plugin.list` `world.list` `tick.samples` `chunk.heat` |
-  | `instance.configure` | `setting.set` `config.set` `config.unset` `gamerule.set` `whitelist.update` `world.update` `world.save` `world.spawn` `world.border` `world.viewdistance` `server.save` |
-  | `instance.command` | `command.execute` `server.broadcast` `server.title` `server.actionbar` |
-  | `instance.write` | `world.create` `plugin.toggle` `chunk.forceload` |
-  | `instance.destructive` | `world.unload` `player.action` `player.admin` `player.clear` |
-
-  **未登记的动作一律拒绝**，持最高能力也不能放行。已登记的第三方动作仍须满足原有 `instance.destructive` 能力门槛，策略不从 manifest 自动推导 Agent 能力。
-- **写通道**: 由服务端风险分类决定；`WRITE` 使用可信写信封，通用单发不执行未确认的 `DESTRUCTIVE`。客户端 `write` 不影响通道或审计。
-- **V1**: 恒 403。V1 的两个白名单项表达不了业务动作粒度，否则「换个 Token 版本」就是绕过能力模型的路径。两个 action 也不进 `AgentOpsContract`
-- **审计**: 成功/失败都记 `agent.instance_business_call`，`channel=agent`，并写结构化列 `domain`/`verb`（可按业务域筛选，不必 LIKE JSON）；**不记 payload/output**（ADR-106）
-- **流水**: `agent_call_logs` 记**实际生效**的能力档
-- **错误**: `401 UNAUTHORIZED`（缺/无效 Agent Token）；`403 FORBIDDEN`（V1、范围或能力不足，能力拒绝可带 `requiredCapability`）；`403 BUSINESS_ACTION_FORBIDDEN`（通用入口不允许该动作）；`400 INVALID_REQUEST`（参数或写信封非法）。
-- **关联 FR**: FR-581 ｜ **关联 ADR**: 026 / 027 / 106 / [046](adr/046-business-action-authorization.md)
-
-### GET /api/v1/agent/instances/:id/business/manifest
-- **描述**: Agent 侧业务能力清单。只读发现，不派发到业务 Provider；清单中出现的动作不因此获得策略或 Agent 能力授权。
-- **权限**: `instance.read`（且实例在 scope 内）；与人类侧 manifest 同权限面
-- **响应** (200): 同人类侧 manifest 形状（`available` + `output.domains`）；不可用时 200 + `available=false`
-- **错误**: 401 / 403
-- **关联 FR**: FR-581
 
 ### 策略错误码（Agent）
 | HTTP | error | 含义 |
