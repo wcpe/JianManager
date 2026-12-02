@@ -423,11 +423,14 @@ func (h *BusinessBatchHandler) recordAudit(c *gin.Context, req service.BusinessB
 		outcome = "partial_or_unavailable"
 	}
 	targetID := resp.InstancesHash
+	targetType := "business"
 	if len(resp.Results) == 1 {
 		// 单实例写经批量确认链执行时仍保留实例级审计目标；批量集合才使用集合指纹。
+		// 目标类型同步归为 instance:按实例筛选审计时这类写入不应漏掉。
 		targetID = strconv.FormatUint(uint64(resp.Results[0].InstanceID), 10)
+		targetType = "instance"
 	}
-	h.audit.RecordChannelSafe(getUserID(c), "business.batch", "business", targetID,
+	h.audit.RecordChannelSafe(getUserID(c), "business.batch", targetType, targetID,
 		marshalAuditDetail(detail), c.ClientIP(), success, outcome, businessBatchAuditFact(c, resp.Action))
 }
 
