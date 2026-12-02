@@ -66,6 +66,8 @@ export default function BusinessSegment({ instanceId }: { instanceId: number }) 
           available: first?.status === 'success',
           output: (first?.output ?? null) as never,
           error: first?.status === 'success' ? undefined : first?.error || '业务动作执行失败',
+          // 超时是「结果未知」而非「失败」:命令可能已送达,调用方不得据此轮换幂等键。
+          outcomeUnknown: first?.status === 'timeout',
         }
       }}
     />

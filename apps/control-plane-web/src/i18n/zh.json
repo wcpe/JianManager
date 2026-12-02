@@ -7292,6 +7292,49 @@
     "streamEndedWithoutResult": "未收到本批次的最终回执",
     "progressLabel": "已处理 {{done}} / {{total}}",
     "progressHint": "关闭面板或断开连接不会取消已下发的命令，它们会继续执行完成。"
+  },
+
+  "bridgeStatus": {
+    "title": "桥线路",
+    "description": "CP ↔ Worker ↔ 探针 这条线路本身的健康度，与业务域无关",
+    "connected": "已连接",
+    "disconnected": "未连接",
+    "probeVersion": "探针 {{version}}",
+    "fetchedAt": "采集于 {{time}}",
+    "degraded": "线路降级",
+    "degradedHint": "以下为最后一次已知数值，不代表当前实时状态。",
+    "reconnectCount": "重连次数",
+    "queueDepth": "队列深度",
+    "queueDepthHint": "探针待发送帧的积压量；持续升高说明上行跟不上。",
+    "droppedFrames": "丢弃帧",
+    "droppedFramesHint": "可靠事件不应丢弃，非零即为异常。",
+    "pendingReloads": "在途重载",
+    "droppedAlert": "有事件被丢弃",
+    "droppedAlertHint": "可靠事件丢弃会导致下游漏事件（表现为对账对不上），请排查背压原因。",
+    "connectedSince": "连接建立于 {{time}}",
+    "lastDisconnectReason": "最近断开原因：{{reason}}",
+    "loadFailed": "无法获取桥线路状态"
+  },
+
+  "bridgeSubscription": {
+    "title": "事件订阅",
+    "description": "控制探针上报哪些事件，减少上行流量",
+    "semantics": "未设置过订阅时探针全量上报；设置后只上报匹配项。留空表示订阅全部（不过滤）。",
+    "nonBusinessNote": "连接状态、心跳等非业务事件不受过滤影响——否则平台会失去连接感知。",
+    "topicsLabel": "主题（topics）",
+    "topicsHint": "事件主题标识，按前缀匹配。",
+    "topicsPlaceholder": "输入主题后回车添加",
+    "domainsLabel": "业务域（domains）",
+    "domainsHint": "只订阅这些业务域的事件；平台不解释域名的业务含义。",
+    "domainsPlaceholder": "输入域名后回车添加",
+    "allNote": "当前为空：提交后将订阅全部事件（等价于不过滤）。",
+    "pendingChange": "待提交的变更",
+    "apply": "应用订阅",
+    "reset": "撤销改动",
+    "applied": "订阅已生效",
+    "notApplied": "订阅未生效：探针可能未连接",
+    "applyFailed": "订阅设置失败",
+    "unknownNotice": "当前生效的订阅无法查询（接口只支持写入）：下方列表是本次编辑的起点，不代表探针此刻的真实订阅。提交后将以本次提交为准。"
   }
 
 }

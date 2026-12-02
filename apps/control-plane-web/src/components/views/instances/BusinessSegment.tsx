@@ -90,6 +90,10 @@ export default function BusinessSegment({
   // 幂等键按「逻辑操作」持有：收到服务端终态（无论成败）后轮换；网络层丢响应时保留，
   // 这样人工重试复用同一 requestId，服务端幂等去重，不会把已生效的写再执行一遍。
   const operationIdRef = useRef(newUUID())
+  // 上次实际下发内容的规范化快照：幂等键轮换按「内容是否真变」在下发时判定——
+  // 输入处即时轮换会把排版/空白差异放大成新操作（重复执行已生效的写），
+  // 而只按结果轮换又会让改参后的新操作被服务端同键拒绝、永远发不出去。
+  const lastPayloadKeyRef = useRef<string | null>(null)
 
   // 确认弹窗展示的服务端风险等级与票据；null 表示尚未预览/预览失败。
   // 票据必须随确认一路带到执行:操作者认可的是这份评估,执行期重新预览的评估未经确认不得使用。
@@ -114,6 +118,19 @@ export default function BusinessSegment({
     setDispatching(true)
     setDispatchError('')
     const write = isWriteAction(selected.action)
+    // 内容快照判定：与上次实际下发逐字节一致 = 同一次逻辑操作（沿用键让服务端去重）；
+    // 有任何差异 = 新操作（轮换键）。空白/排版差异无法证明语义等价，按新操作处理是
+    // 保守方向——其代价（极端下重复执行天然幂等的写）远小于新参数永远发不出去。
+    const payloadKey = JSON.stringify({
+      d: selected.domain,
+      a: selected.action.action,
+      args,
+      r: reason.trim(),
+    })
+    if (payloadKey !== lastPayloadKeyRef.current) {
+      operationIdRef.current = newUUID()
+      lastPayloadKeyRef.current = payloadKey
+    }
     try {
       const res = await onDispatch({
         domain: selected.domain,
@@ -127,8 +144,11 @@ export default function BusinessSegment({
         previewRequiresReason: writeRisk?.requiresReason,
       })
       setResult(res)
-      // 拿到服务端终态即视为本次逻辑操作结束：下一次下发是新操作，换新幂等键。
-      operationIdRef.current = newUUID()
+      // 拿到服务端**确定**终态才视为本次逻辑操作结束并轮换幂等键;
+      // 超时(结果未知)保留原键——命令可能已送达,重试必须让服务端按同键去重,否则重复执行。
+      if (!res.outcomeUnknown) {
+        operationIdRef.current = newUUID()
+      }
     } catch (err: unknown) {
       // 异常路径不换键：无法区分「没下发」与「下发了但响应丢失」，保守复用让服务端去重。
       const respMsg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message

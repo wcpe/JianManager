@@ -5,6 +5,7 @@ import MetricsTabSegment from './MetricsTabSegment'
 import ServerStateSegment from './ServerStateSegment'
 import BusinessSegment from './BusinessSegment'
 import BusinessDomainStatus from './BusinessDomainStatus'
+import BridgeStatusSegment from './BridgeStatusSegment'
 import InstanceResourceCard from './InstanceResourceCard'
 import PluginManager from '@/components/plugins/PluginManager'
 import ServerOpsSegment from './ServerOpsSegment'
@@ -77,8 +78,15 @@ export default function WorkspaceCardBody({ instanceId, type, persistTerminal = 
       // 再叠一块「域状态」总览在最上面——上半回答「注册了哪些域、健不健康」（只读），
       // 下半回答「能对它做什么动作」（manifest 驱动的下发台）。两块回答的是不同问题，
       // 故并存而非互相取代；域块限高（自身卡内滚），不抢下发台的可用高度。
+      //
+      // 桥线路（{@link BridgeStatusSegment}）排在最前：它回答的是**这条通道本身通不通**，
+      // 是下面两块的前提——探针没连时域状态与下发台都只会显示降级，先看到原因比先看到结果有用。
+      // 它只展示通道事实（连接/队列/丢弃/重载）与订阅设置，不涉及任何业务语义。
       return (
         <div className="flex h-full min-h-0 flex-col overflow-y-auto">
+          <div className="shrink-0 px-3 pt-3">
+            <BridgeStatusSegment instanceId={instanceId} className="max-h-96 overflow-y-auto" />
+          </div>
           <div className="shrink-0 px-3 pt-3">
             <BusinessDomainStatus instanceId={instanceId} className="max-h-72" />
           </div>

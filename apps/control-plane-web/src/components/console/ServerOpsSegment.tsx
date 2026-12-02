@@ -206,8 +206,6 @@ export default function ServerOpsSegment({ instanceId }: { instanceId: number })
       reload()
     },
     onError: (error: Error) => toast.error(error.message),
-    // 断网不排队:破坏性写一旦离线立即失败,避免重连后脱离用户意图自动补发。
-    networkMode: 'always',
   })
 
   const worldAction = useMutation({
@@ -218,8 +216,6 @@ export default function ServerOpsSegment({ instanceId }: { instanceId: number })
       reload()
     },
     onError: (error: Error) => toast.error(error.message),
-    // 断网不排队:破坏性写一旦离线立即失败,避免重连后脱离用户意图自动补发。
-    networkMode: 'always',
   })
 
   const whitelistAction = useMutation({
@@ -230,8 +226,6 @@ export default function ServerOpsSegment({ instanceId }: { instanceId: number })
       reload()
     },
     onError: (error: Error) => toast.error(error.message),
-    // 断网不排队:破坏性写一旦离线立即失败,避免重连后脱离用户意图自动补发。
-    networkMode: 'always',
   })
 
   if (status.isLoading) {

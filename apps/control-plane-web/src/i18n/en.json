@@ -7292,6 +7292,49 @@
     "streamEndedWithoutResult": "No final result was received for the batch",
     "progressLabel": "Processed {{done}} / {{total}}",
     "progressHint": "Closing the panel or losing connection does not cancel dispatched commands; they keep running to completion."
+  },
+
+  "bridgeStatus": {
+    "title": "Bridge line",
+    "description": "Health of the CP ↔ Worker ↔ probe line itself; unrelated to business domains",
+    "connected": "Connected",
+    "disconnected": "Disconnected",
+    "probeVersion": "Probe {{version}}",
+    "fetchedAt": "Fetched {{time}}",
+    "degraded": "Line degraded",
+    "degradedHint": "Values below are the last known snapshot, not current realtime state.",
+    "reconnectCount": "Reconnects",
+    "queueDepth": "Queue depth",
+    "queueDepthHint": "Frames pending send on the probe; a sustained rise means uplink cannot keep up.",
+    "droppedFrames": "Dropped frames",
+    "droppedFramesHint": "Reliable events must not be dropped; any non-zero value is abnormal.",
+    "pendingReloads": "Pending reloads",
+    "droppedAlert": "Events were dropped",
+    "droppedAlertHint": "Dropping reliable events makes downstream miss events (shows up as reconciliation mismatch). Investigate backpressure.",
+    "connectedSince": "Connected since {{time}}",
+    "lastDisconnectReason": "Last disconnect reason: {{reason}}",
+    "loadFailed": "Cannot load bridge line status"
+  },
+
+  "bridgeSubscription": {
+    "title": "Event subscription",
+    "description": "Control which events the probe reports to reduce uplink traffic",
+    "semantics": "Without a subscription the probe reports everything; once set, only matching items are reported. Empty means subscribe to all (no filtering).",
+    "nonBusinessNote": "Connection state, heartbeat and other non-business events are not filtered — otherwise the platform loses connectivity awareness.",
+    "topicsLabel": "Topics",
+    "topicsHint": "Event topic identifiers, matched by prefix.",
+    "topicsPlaceholder": "Type a topic and press Enter",
+    "domainsLabel": "Business domains",
+    "domainsHint": "Subscribe only to these domains; the platform does not interpret domain meaning.",
+    "domainsPlaceholder": "Type a domain and press Enter",
+    "allNote": "Currently empty: submitting will subscribe to all events (equivalent to no filtering).",
+    "pendingChange": "Pending change",
+    "apply": "Apply subscription",
+    "reset": "Discard changes",
+    "applied": "Subscription applied",
+    "notApplied": "Subscription not applied: the probe may be disconnected",
+    "applyFailed": "Failed to apply subscription",
+    "unknownNotice": "The effective subscription cannot be read back (the API is write-only): the lists below are an empty starting point, not the probe's current subscription. Once you submit, your submission becomes authoritative."
   }
 
 }

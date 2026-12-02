@@ -1097,6 +1097,27 @@
 - **错误**: `403 FORBIDDEN`（无 `instance.read`）、`404 NOT_FOUND`（实例不可见/不存在）
 - **关联 FR**: FR-116 ｜ **关联 ADR**: ADR-026, ADR-027
 
+### GET /api/v1/instances/:id/bridge/status
+- **描述**: 探针桥**线路**健康度（FR-580）。数字描述的是「CP ↔ Worker ↔ 探针」这条通道本身，不含任何业务语义：连没连、重连几次、队列多深、丢了几帧、几个重载在途
+- **权限**: `instance.read`
+- **响应** (200): `{ "instanceId":3, "connected":true, "connectedSince":"...", "reconnectCount":0, "lastDisconnectReason":"", "queueDepth":0, "droppedFrames":0, "pendingReloads":0, "probeVersion":"...", "fetchedAt":"...", "error":"" }`
+- **重要语义**: `error` 是**降级原因**而非请求失败——探针未连/查询失败时仍回 200，把原因放这里。理由是排障接口不该在你想查的东西恰好不在时返回错误，否则前端只能渲染成红框。前端因此在降级时继续展示最后已知数值
+- **`droppedFrames` 非零是明确异常**：契约要求可靠事件不得丢弃。丢弃在下游表现为「对账对不上」这种极难定位的问题，必须在发生那一刻可见
+- **错误**: `403` 无权限、`404` 实例不可见（探针不可达不走这里，走 `error` 字段）
+- **关联 FR**: FR-580 ｜ **关联 ADR**: ADR-016, ADR-027
+
+### PUT /api/v1/instances/:id/bridge/subscription
+- **描述**: 设置事件主题订阅（整批覆盖，幂等）（FR-580）
+- **权限**: `instance.read`
+- **请求**: `{ "topics":["..."], "domains":["serverops"] }`
+- **语义（最容易搞反的部分）**:
+  - **未设置过**：探针全量上报
+  - **设置后**：只上报匹配 `topics`/`domains` 的事件，**外加所有非业务事件**（`connected` / `heartbeat` / `bridge_status` 不受过滤影响）
+  - **空数组 = 订阅全部**，不是「什么都不订阅」
+  - 重复 PUT 是覆盖而非追加
+- **响应** (200): `{ "applied":true, "topics":[...], "domains":[...] }`
+- **关联 FR**: FR-580
+
 ### POST /api/v1/business/batch/preview
 - **描述**: 解析范围内的批量目标，逐个按服务端策略核对动作，取最高可信动作风险再结合影响面评估；必要时签发 `confirmToken`。不下发业务动作，可重复调用。
 - **权限**: `instance:operate` 或 `instance:business:write`；目标按调用者的实例范围收敛。写权限可预览是执行确认链的必要前置，票据本身不授予执行权限。
