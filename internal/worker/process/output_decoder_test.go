@@ -377,3 +377,13 @@ func TestOutputDecoder_EmojiUTF8NotMislockedAsGB(t *testing.T) {
 		t.Fatalf("UTF-8 中文被错误转码: %q", second)
 	}
 }
+
+func TestOutputDecoder_ASCIIPrefixedGBKLineStillLocksGB(t *testing.T) {
+	// 回归:「[INFO] 状态」这类 ASCII 前缀混合行是 GBK 控制台的真实形态——
+	// 证据须看字节结构而非整体密度,否则前缀稀释会把 GBK 锁错成 UTF-8。
+	dec := newOutputDecoder()
+	out := dec.Write([]byte("[INFO] \xD7\xB4\xCC\xAC\n"))
+	if string(out) != "[INFO] 状态\n" {
+		t.Fatalf("ASCII 前缀混合 GBK 行误判: %q", out)
+	}
+}
