@@ -141,7 +141,9 @@ type idempotencyRecord struct {
 	binding   businessBatchBinding
 	finished  chan struct{}
 	response  *BusinessBatchResponse
-	createdAt time.Time
+	createdAt time.Time	// validationErr 非空表示首次执行在确认/风险校验阶段失败:此时 response 为 nil,
+	// 重放方按同一错误失败而不是拿到 nil 响应。
+	validationErr error
 }
 
 // businessBatchBinding 描述重新核验后可执行的快照，防止幂等重传返回已失去权限或另一次预览的结果。
@@ -353,8 +355,10 @@ func (s *BusinessBatchService) ExecuteWithProgress(
 		return nil, err
 	}
 
-	// 重放也必须先通过当前授权；缓存里的结果可能包含不再可见的实例。
-	resolved, risk, plan, err := s.prepareExecution(req, target, claims, scope)
+	// 目标解析与授权属于重放也必须通过的门槛:缓存里的结果可能包含不再可见的实例。
+	// 但确认条件与风险评估只对「真正执行」生效——重放只是取回首次结果,并不产生新的风险,
+	// 用当前状态重校验会让风险漂移后的同号重试永远取不到已完成的执行结果,幂等设计落空。
+	resolved, err := s.resolveExecutionTarget(target, claims, scope)
 	if err != nil {
 		return nil, err
 	}
@@ -372,12 +376,24 @@ func (s *BusinessBatchService) ExecuteWithProgress(
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
+		if record.response == nil {
+			// 首次执行在确认/风险校验阶段即失败并已放弃登记:重放方按同一错误失败,
+			// 语义与「自己首次发起」一致。
+			return nil, record.validationErr
+		}
 		replay := *record.response
 		replay.IdempotentReplay = true
 		if progress != nil {
 			progress(progressOf(&replay))
 		}
 		return &replay, nil
+	}
+
+	// 只有真正执行的一方才校验确认条件、风险评估与可信信封。
+	risk, plan, err := s.validateExecution(req, resolved, claims)
+	if err != nil {
+		s.abortIdempotent(req.IssuerKey, req.RequestID, record, err)
+		return nil, err
 	}
 
 	resp := s.run(ctx, resolved, req, plan.perTarget, progress)
@@ -389,46 +405,55 @@ func (s *BusinessBatchService) ExecuteWithProgress(
 	return resp, nil
 }
 
-// prepareExecution 在派发和幂等重放前统一校验目标、策略与确认条件。
-func (s *BusinessBatchService) prepareExecution(
-	req BusinessBatchRequest, target BusinessTarget, claims *BusinessConfirmClaims, scope BusinessTargetScope,
-) (*BusinessResolvedTarget, BusinessRiskAssessment, businessBatchActionPlan, error) {
+// resolveExecutionTarget 解析并校验目标本身:授权可见性、票据目标一致、非空与上限。
+// 这层校验对派发与幂等重放一体适用——重放缓存里的结果可能包含不再可见的实例。
+func (s *BusinessBatchService) resolveExecutionTarget(
+	target BusinessTarget, claims *BusinessConfirmClaims, scope BusinessTargetScope,
+) (*BusinessResolvedTarget, error) {
 	resolved, err := s.resolver.ResolveScoped(target, scope)
 	if err != nil {
-		return nil, BusinessRiskAssessment{}, businessBatchActionPlan{}, err
+		return nil, err
 	}
 	if claims != nil && (resolved.Count() == 0 || resolved.Hash() != claims.InstancesHash) {
-		return nil, BusinessRiskAssessment{}, businessBatchActionPlan{}, ErrBusinessTargetChanged
+		return nil, ErrBusinessTargetChanged
 	}
 	if resolved.Count() == 0 {
-		return nil, BusinessRiskAssessment{}, businessBatchActionPlan{}, ErrBusinessTargetEmpty
+		return nil, ErrBusinessTargetEmpty
 	}
 	if resolved.Count() > businessBatchMaxTargets {
-		return nil, BusinessRiskAssessment{}, businessBatchActionPlan{}, fmt.Errorf("批量目标数 %d 超过上限 %d", resolved.Count(), businessBatchMaxTargets)
+		return nil, fmt.Errorf("批量目标数 %d 超过上限 %d", resolved.Count(), businessBatchMaxTargets)
 	}
+	return resolved, nil
+}
+
+// validateExecution 校验只在真正执行时生效的部分:动作策略风险评估、确认票据风险一致、
+// 确认/原因要求与可信信封。幂等重放不走这里——已完成的执行结果不因当前风险漂移而不可及。
+func (s *BusinessBatchService) validateExecution(
+	req BusinessBatchRequest, resolved *BusinessResolvedTarget, claims *BusinessConfirmClaims,
+) (BusinessRiskAssessment, businessBatchActionPlan, error) {
 	plan, risk, err := s.assessBatchAction(resolved, req.Domain, req.Action)
 	if err != nil {
-		return nil, BusinessRiskAssessment{}, businessBatchActionPlan{}, err
+		return BusinessRiskAssessment{}, businessBatchActionPlan{}, err
 	}
 	if claims != nil && (claims.ActionRisk != plan.maxAction.Risk || claims.ActionRisksHash != plan.risksHash || claims.RiskLevel != risk.Level) {
-		return nil, BusinessRiskAssessment{}, businessBatchActionPlan{}, ErrBusinessTokenInvalid
+		return BusinessRiskAssessment{}, businessBatchActionPlan{}, ErrBusinessTokenInvalid
 	}
 	if claims == nil && risk.RequiresConfirmation {
-		return nil, BusinessRiskAssessment{}, businessBatchActionPlan{}, ErrBusinessConfirmationRequired
+		return BusinessRiskAssessment{}, businessBatchActionPlan{}, ErrBusinessConfirmationRequired
 	}
 	if risk.RequiresReason && req.Reason == "" {
-		return nil, BusinessRiskAssessment{}, businessBatchActionPlan{}, ErrBusinessReasonRequired
+		return BusinessRiskAssessment{}, businessBatchActionPlan{}, ErrBusinessReasonRequired
 	}
 	// 先验证每台可运行写目标的可信信封；任一冲突时整批不认领幂等、不派发。
 	payload := businessBatchWritePayload(string(req.Payload))
 	for _, inst := range resolved.Instances {
 		if inst.Status == model.InstanceStatusRunning && plan.perTarget[inst.ID].Risk != BusinessActionRiskRead {
 			if _, err := injectWriteContext(payload, req.writeContext(inst.Node.UUID)); err != nil {
-				return nil, BusinessRiskAssessment{}, businessBatchActionPlan{}, ErrInvalidBusinessCommand
+				return BusinessRiskAssessment{}, businessBatchActionPlan{}, ErrInvalidBusinessCommand
 			}
 		}
 	}
-	return resolved, risk, plan, nil
+	return risk, plan, nil
 }
 
 // authenticateConfirmation 验签并检查归属、时效和动作；实例集与风险在重新解析后比对。
@@ -810,6 +835,20 @@ func (s *BusinessBatchService) finishIdempotent(rec *idempotencyRecord, resp *Bu
 	defer s.idemMu.Unlock()
 	rec.response = resp
 	rec.createdAt = s.now()
+	close(rec.finished)
+}
+
+// abortIdempotent 放弃首次登记:确认/风险校验失败的执行不产生结果。
+// 唤醒可能已存在的同号等待方(按同一校验错误失败),并删除记录——
+// 校验取决于当前状态,后续同号重试应重新评估而非被本次失败永久占住键位。
+func (s *BusinessBatchService) abortIdempotent(issuerKey, requestID string, rec *idempotencyRecord, cause error) {
+	s.idemMu.Lock()
+	defer s.idemMu.Unlock()
+	key := idempotencyKey(issuerKey, requestID)
+	if cur, ok := s.idem[key]; ok && cur == rec {
+		delete(s.idem, key)
+	}
+	rec.validationErr = cause
 	close(rec.finished)
 }
 

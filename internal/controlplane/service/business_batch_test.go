@@ -772,3 +772,29 @@ func TestBusinessBatch_Execute_IdempotentReplaySurvivesRiskDrift(t *testing.T) {
 	assert.Equal(t, first.Total, second.Total)
 	assert.Equal(t, calls, f.worker.callCount(), "重放不得重复下发")
 }
+
+// TestBusinessBatch_Execute_TokenReplaySurvivesRiskDrift 带确认票据的执行完成后风险漂移,
+// 同号重试仍须取回首执结果——确认与风险校验只约束真正执行,不得阻断幂等重放。
+func TestBusinessBatch_Execute_TokenReplaySurvivesRiskDrift(t *testing.T) {
+	f := newBatchExecuteFixture(t, 2)
+	preview, err := f.svc.Preview(f.target(), "activity", "purge", "user:1", BusinessTargetScope{})
+	require.NoError(t, err)
+	req := BusinessBatchRequest{
+		ConfirmToken: preview.ConfirmToken,
+		Domain:       "activity", Action: "purge", RequestID: "req-token-drift",
+		Reason: "x", IssuerKey: "user:1",
+	}
+	first, err := f.svc.Execute(context.Background(), req, BusinessTargetScope{})
+	require.NoError(t, err)
+	require.False(t, first.IdempotentReplay)
+	calls := f.worker.callCount()
+
+	require.NoError(t, f.db.Model(&model.Instance{}).Where("id = ?", f.insts[0].ID).
+		Update("status", model.InstanceStatusStopped).Error)
+
+	second, err := f.svc.Execute(context.Background(), req, BusinessTargetScope{})
+	require.NoError(t, err, "确认/风险校验不得阻断幂等重放取回首执结果")
+	require.True(t, second.IdempotentReplay)
+	assert.Equal(t, first.Total, second.Total)
+	assert.Equal(t, calls, f.worker.callCount(), "重放不得重复下发")
+}
