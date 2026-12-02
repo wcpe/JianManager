@@ -2,6 +2,7 @@ package router
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -399,18 +400,19 @@ func (h *BusinessBatchHandler) recordAudit(c *gin.Context, req service.BusinessB
 		return
 	}
 	detail := map[string]any{
-		"domain":          resp.Action.Domain,
-		"action":          resp.Action.Action,
-		"instanceSetHash": resp.InstancesHash,
-		"reasonProvided":  req.Reason != "",
-		"risk":            resp.Risk.Level,
-		"actionRisk":      resp.Action.Risk,
-		"total":           resp.Total,
-		"succeeded":       resp.Succeeded,
-		"failed":          resp.Failed,
-		"offline":         resp.Offline,
-		"timeout":         resp.Timeout,
-		"skipped":         resp.Skipped,
+		"domain":               resp.Action.Domain,
+		"action":               resp.Action.Action,
+		"instanceSetHash":      resp.InstancesHash,
+		"requestIdFingerprint": fmt.Sprintf("%x", sha256.Sum256([]byte(req.RequestID))),
+		"reasonProvided":       req.Reason != "",
+		"risk":                 resp.Risk.Level,
+		"actionRisk":           resp.Action.Risk,
+		"total":                resp.Total,
+		"succeeded":            resp.Succeeded,
+		"failed":               resp.Failed,
+		"offline":              resp.Offline,
+		"timeout":              resp.Timeout,
+		"skipped":              resp.Skipped,
 	}
 	success := resp.Succeeded == resp.Total
 	outcome := ""

@@ -10,6 +10,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/wcpe/JianManager/internal/controlplane/middleware"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
 )
 
@@ -270,7 +271,11 @@ func (h *BusinessReconcileHandler) recordAudit(
 		"total":     len(resp.Results),
 		"succeeded": resp.SuccessfulCount(),
 	}
-	h.audit.RecordSafe(getUserID(c), "business.reconcile", "business", req.Domain+"."+req.Action, marshalAuditDetail(detail), c.ClientIP())
+	fact := service.BusinessFact(req.Domain, req.Action)
+	if middleware.GetAgentPrincipal(c) != nil {
+		fact = fact.WithChannel(service.AuditChannelAgent)
+	}
+	h.audit.RecordChannelSafe(getUserID(c), "business.reconcile", "business", req.Domain+"."+req.Action, marshalAuditDetail(detail), c.ClientIP(), true, "", fact)
 }
 
 // writeBusinessReconcileError 统一输出对账错误。

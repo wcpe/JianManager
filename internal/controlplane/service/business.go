@@ -103,6 +103,7 @@ type BusinessResult struct {
 const (
 	BusinessOutcomeUnavailable = "unavailable"
 	BusinessOutcomeUnknown     = "result_unknown"
+	BusinessOutcomeFailed      = "failed"
 )
 
 // AuditOutcome 只返回可安全留痕的回执分类，不使用 Worker 或探针返回的原始文案。
@@ -428,7 +429,11 @@ func mapBusinessResponse(result *BusinessResult, resp *workerpb.SendPluginComman
 		case "本节点未启用插件桥", "探针未连接":
 			result.auditStatus = BusinessOutcomeUnavailable
 		default:
-			result.auditStatus = BusinessOutcomeUnknown
+			if resp.Outcome == "receipt" {
+				result.auditStatus = BusinessOutcomeFailed
+			} else {
+				result.auditStatus = BusinessOutcomeUnknown
+			}
 		}
 		result.Error = fallbackBusinessMsg(resp.Error, "业务动作执行失败")
 		return

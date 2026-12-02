@@ -10,34 +10,14 @@ import (
 	"github.com/wcpe/JianManager/internal/controlplane/service"
 )
 
-// ServerProbe 诊断工具代理。
-//
-// ## 为什么必须由 CP 代理
-// 托管模式下探针**零监听**：`config.yml` 里的 metrics/mcp 端口一个都不会真的开
-// （真机核实过：9943/9945/29940–29945 全部未监听）。外部没有任何办法直连探针。
-// 唯一可达路径是 Worker 上的反向 WS 桥——而 CP 正是那座桥的持有者。
-//
-// 所以把 42 个诊断工具经 CP 的 MCP 暴露出去是**唯一可行**的做法，
-// 否则调用方要自己去连 Worker、自己说桥协议、自己处理 JSON-RPC 包装。
-//
-// ## 为什么不逐个注册 42 个工具
-// 探针的工具集随版本演进（0.7.2 是 38 个，0.8.0 是 42 个），
-// 在 CP 里硬编码一份清单会立刻变成会漂移的第二真源：
-// 探针加了工具 CP 不知道，删了工具 CP 还在列。
-// 这里只暴露**两个**稳定的入口工具：
-//
-//   - `probe_tools`     列探针当前实际支持哪些工具（现问现取，不缓存）
-//   - `probe_diagnose`  调其中任意一个（名称原样透传）
-//
-// 调用方先 `probe_tools` 再 `probe_diagnose`，与探针版本自动保持一致。
-
-// probeToolSpecs ServerProbe 诊断代理工具（两个稳定入口）。
+// probeToolSpecs 定义 ServerProbe 的两个只读诊断入口。
+// 托管模式通过 Worker 的反向桥访问探针；探针清单只用于发现，不能授予权限。
 var probeToolSpecs = []toolSpec{
 	{
 		Def: ToolDef{
 			Name: "probe_tools",
-			Description: "列出某实例 ServerProbe 探针当前支持的全部诊断工具（现问现取，随探针版本变化）。" +
-				"返回的工具名可直接传给 probe_diagnose。托管模式下探针不监听任何本地端口，只能经此代理访问。",
+			Description: "列出实例 ServerProbe 当前支持且获准经此入口调用的只读诊断工具。" +
+				"返回的工具名可传给 probe_diagnose。",
 			InputSchema: idSchema("实例 ID"),
 		},
 		Action: service.AgentActionProbeDiagnose,
@@ -46,10 +26,8 @@ var probeToolSpecs = []toolSpec{
 	{
 		Def: ToolDef{
 			Name: "probe_diagnose",
-			Description: "调用实例 ServerProbe 的某个诊断工具。常用：server_status（JVM/内存/线程总览）、" +
-				"thread_top（线程 CPU 排名）、thread_dump（线程栈）、gc_stats（GC 与内存池）、" +
-				"plugin_list（插件清单）、plugin_cpu（插件 CPU 归因）、log_tail（日志尾部）、" +
-				"player_lookup（玩家详情）、arthas_*（深度诊断）。先用 probe_tools 取最新工具名。",
+			Description: "调用实例 ServerProbe 已获准的只读诊断工具，例如 server_status、thread_top、thread_dump、" +
+				"plugin_list、plugin_cpu、log_tail 和 player_lookup。先用 probe_tools 查询当前可用名称。",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -69,25 +47,12 @@ func init() {
 	allToolSpecs = append(allToolSpecs, probeToolSpecs...)
 }
 
-// probeRPC 经桥向探针发一条 JSON-RPC 并取回 result。
-//
-// 桥协议细节（踩过的坑全在这里）：
-//   - domain 恒为 "core"，action 恒为 "mcp"（探针侧 McpBridgeService.ACTION_MCP）
-//   - payload 必须是**字符串**（CP 不解析，原样下发）；传对象会被 CP 的参数绑定拒掉
-//   - 载荷必须是完整 JSON-RPC 2.0；缺 jsonrpc 字段探针回 -32600
-func probeRPC(ctx context.Context, deps ToolDeps, instanceID uint, method string, params map[string]any) (json.RawMessage, error) {
+// probeRPC 经已授权的专用探针调用取回 JSON-RPC result。
+func probeRPC(deps ToolDeps, invoke func(*service.BusinessService) (*service.BusinessResult, error)) (json.RawMessage, error) {
 	if deps.Business == nil {
 		return nil, fmt.Errorf("业务下发服务不可用")
 	}
-	req := map[string]any{"jsonrpc": "2.0", "id": 1, "method": method}
-	if params != nil {
-		req["params"] = params
-	}
-	raw, err := json.Marshal(req)
-	if err != nil {
-		return nil, err
-	}
-	res, err := deps.Business.Dispatch(instanceID, "core", "mcp", string(raw))
+	res, err := invoke(deps.Business)
 	if err != nil {
 		return nil, err
 	}
@@ -118,11 +83,7 @@ func probeRPC(ctx context.Context, deps ToolDeps, instanceID uint, method string
 	if resp.Error != nil {
 		return nil, fmt.Errorf("探针返回错误 %d: %s", resp.Error.Code, resp.Error.Message)
 	}
-	// 探针的 tools/call 返回的是 **MCP 结果形状**（`{"content":[{"type":"text","text":"<真正数据>"}],"isError":bool}`），
-	// 直接原样返回会让上层看到两层 content 嵌套（CP 的 ToolResult 再包一层）。
-	// 这里拆到最内层：把 content[0].text 当正文。
-	// 拆不了（如 tools/list 的 result 是普通对象）就原样返回。
-	return unwrapProbeResult(resp.Result), nil
+	return resp.Result, nil
 }
 
 // unwrapProbeResult 把探针 tools/call 的 MCP 结果形状拆到内层文本。
@@ -158,10 +119,7 @@ func unwrapProbeResult(raw json.RawMessage) json.RawMessage {
 	return b
 }
 
-// execProbeTools 列探针支持的工具（tools/list）。
-//
-// 注意：tools/list 的 result 是 `{"tools":[...]}`（不是 content 形状），
-// unwrapProbeResult 会原样透传；这正是预期行为。
+// execProbeTools 列出探针实际返回且已通过只读策略的工具。
 func execProbeTools(ctx context.Context, deps ToolDeps, p *service.AgentPrincipal, action string, args map[string]any) ToolResult {
 	id, ok := argUint(args, "id")
 	if !ok {
@@ -176,12 +134,37 @@ func execProbeTools(ctx context.Context, deps ToolDeps, p *service.AgentPrincipa
 	if res, ok := authorizeProbeTarget(deps, p, action, id); !ok {
 		return res
 	}
-	// tools/list 不经过 unwrap：直接拿原结果，避免万一探针也把 tools 包进 content 时丢结构。
-	res, err := probeRPC(ctx, deps, id, "tools/list", nil)
+	res, err := probeRPC(deps, func(biz *service.BusinessService) (*service.BusinessResult, error) {
+		return biz.ProbeTools(id)
+	})
 	if err != nil {
 		return toolErr(err.Error())
 	}
-	return toolOK(res)
+	filtered, err := filterProbeTools(res)
+	if err != nil {
+		return toolErr(err.Error())
+	}
+	return toolOK(filtered)
+}
+
+// filterProbeTools 保留允许项的原始定义；空交集也返回工具数组，方便客户端区分查询失败。
+func filterProbeTools(raw json.RawMessage) (map[string][]json.RawMessage, error) {
+	var result struct {
+		Tools []json.RawMessage `json:"tools"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil || result.Tools == nil {
+		return nil, errors.New("探针工具清单格式无效")
+	}
+	filtered := make([]json.RawMessage, 0, len(result.Tools))
+	for _, entry := range result.Tools {
+		var fields map[string]json.RawMessage
+		var name string
+		if json.Unmarshal(entry, &fields) == nil && json.Unmarshal(fields["name"], &name) == nil &&
+			service.IsReadOnlyProbeDiagnostic(name) {
+			filtered = append(filtered, entry)
+		}
+	}
+	return map[string][]json.RawMessage{"tools": filtered}, nil
 }
 
 // authorizeProbeTarget 对探针代理工具做实例级授权。
@@ -227,19 +210,24 @@ func agentScopeHasInstance(p *service.AgentPrincipal, instanceID uint) bool {
 	return false
 }
 
-// execProbeDiagnose 调探针的某个工具（tools/call）。
-//
-// tool 名原样透传：CP 不维护工具白名单，也不解析参数语义。
-// 这样做的好处是探针升级后新工具立刻可用、不需要改 CP；
-// 代价是拼错的工具名要等探针侧报错——所以报错时把探针原始信息带回去。
-func execProbeDiagnose(ctx context.Context, deps ToolDeps, p *service.AgentPrincipal, action string, args map[string]any) ToolResult {
+// execProbeDiagnose 仅代理通过实例授权和只读策略的探针调用。
+func execProbeDiagnose(_ context.Context, deps ToolDeps, p *service.AgentPrincipal, action string, args map[string]any) ToolResult {
+	return execProbeDiagnoseWith(deps, p, action, args, func(id uint, name string, params map[string]any) (json.RawMessage, error) {
+		return probeRPC(deps, func(biz *service.BusinessService) (*service.BusinessResult, error) {
+			return biz.ProbeDiagnose(id, name, params)
+		})
+	})
+}
+
+func execProbeDiagnoseWith(deps ToolDeps, p *service.AgentPrincipal, action string, args map[string]any,
+	invoke func(uint, string, map[string]any) (json.RawMessage, error),
+) ToolResult {
 	id, ok := argUint(args, "id")
 	if !ok {
 		return toolErr("缺少参数 id（实例 ID）")
 	}
 	tool, _ := args["tool"].(string)
-	tool = strings.TrimSpace(tool)
-	if tool == "" {
+	if strings.TrimSpace(tool) == "" {
 		return toolErr("缺少参数 tool（探针工具名，可先用 probe_tools 获取）")
 	}
 	var toolArgs map[string]any
@@ -255,14 +243,36 @@ func execProbeDiagnose(ctx context.Context, deps ToolDeps, p *service.AgentPrinc
 	if res, ok := authorizeProbeTarget(deps, p, action, id); !ok {
 		return res
 	}
-	res, err := probeRPC(ctx, deps, id, "tools/call", map[string]any{
-		"name":      tool,
-		"arguments": toolArgs,
-	})
+	if !service.IsReadOnlyProbeDiagnostic(tool) {
+		return toolErr("此入口仅支持允许名单中的只读探针工具，请先用 probe_tools 查询")
+	}
+	res, err := invoke(id, tool, toolArgs)
 	if err != nil {
 		return toolErr(err.Error())
 	}
-	return toolOK(res)
+	// 探针工具错误不是诊断数据；不把其正文用作错误分类。
+	var status *struct {
+		IsError bool `json:"isError"`
+	}
+	if json.Unmarshal(res, &status) != nil || status == nil {
+		return toolErr("探针诊断响应格式无效")
+	}
+	if status.IsError {
+		return toolErr("探针诊断失败")
+	}
+	return toolOK(unwrapProbeResult(res))
+}
+
+// probeAuditErrorCode 将诊断专用入口的失败归为固定码，不从工具输出推断原因。
+func probeAuditErrorCode(toolName string) string {
+	switch toolName {
+	case "probe_diagnose":
+		return "PROBE_DIAGNOSE_FAILED"
+	case "probe_tools":
+		return "PROBE_TOOLS_FAILED"
+	default:
+		return ""
+	}
 }
 
 // argUint 从参数里取一个正整数（JSON 解出来是 float64）。

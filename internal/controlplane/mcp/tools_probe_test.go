@@ -20,10 +20,7 @@ func probeTestPrincipal() *service.AgentPrincipal {
 	}
 }
 
-// TestProbeTools_Registered probe_tools / probe_diagnose 必须出现在工具目录里。
-//
-// 它们是把 ServerProbe 的 42 个诊断工具经 CP 代理出去的**唯一入口**：
-// 托管模式下探针零监听，外部直连不了，没有这两个工具就等于诊断能力在 MCP 面完全缺失。
+// TestProbeTools_Registered 验证托管探针的两个只读入口仍在工具目录中。
 func TestProbeTools_Registered(t *testing.T) {
 	names := map[string]bool{}
 	for _, n := range ToolNames() {
@@ -213,4 +210,73 @@ func TestProbeRPC_PayloadIsJSONRPCString(t *testing.T) {
 	assert.Equal(t, "2.0", back["jsonrpc"], "必须带 jsonrpc 版本")
 	assert.Equal(t, "tools/call", back["method"])
 	assert.NotNil(t, back["params"])
+}
+
+func TestProbeDiagnose_RejectsBeforeDispatch(t *testing.T) {
+	withoutObservability := probeTestPrincipal()
+	withoutObservability.Capabilities = []string{service.AgentCapabilityInstanceRead}
+	for _, tc := range []struct {
+		name      string
+		principal *service.AgentPrincipal
+		id        float64
+		tool      string
+	}{
+		{"名单外", probeTestPrincipal(), 1, "future_diagnostic"},
+		{"观测能力不足", withoutObservability, 1, "server_status"},
+		{"实例不在范围内", probeTestPrincipal(), 2, "server_status"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			res := execProbeDiagnoseWith(ToolDeps{}, tc.principal, service.AgentActionProbeDiagnose,
+				map[string]any{"id": tc.id, "tool": tc.tool},
+				func(uint, string, map[string]any) (json.RawMessage, error) {
+					calls++
+					return nil, nil
+				})
+			require.True(t, res.IsError)
+			assert.Zero(t, calls)
+		})
+	}
+}
+
+func TestProbeDiagnose_DispatchesAuthorizedReadOnly(t *testing.T) {
+	params := map[string]any{"lines": float64(2)}
+	calls := 0
+	res := execProbeDiagnoseWith(ToolDeps{}, probeTestPrincipal(), service.AgentActionProbeDiagnose,
+		map[string]any{"id": float64(1), "tool": "log_tail", "params": params},
+		func(id uint, name string, args map[string]any) (json.RawMessage, error) {
+			calls++
+			assert.Equal(t, uint(1), id)
+			assert.Equal(t, "log_tail", name)
+			assert.Equal(t, params, args)
+			return json.RawMessage(`{"content":[{"type":"text","text":"{\"lines\":[]}"}]}`), nil
+		})
+	require.False(t, res.IsError)
+	require.Len(t, res.Content, 1)
+	assert.JSONEq(t, `{"lines":[]}`, res.Content[0].Text)
+	assert.Equal(t, 1, calls)
+}
+
+func TestProbeTools_FiltersDiscoveryByExactReadOnlyNames(t *testing.T) {
+	filtered, err := filterProbeTools(json.RawMessage(`{"tools":[
+		{"name":"server_status","description":"实例快照","inputSchema":{"type":"object"}},
+		{"name":"future_diagnostic"}, {"name":"gc_stats"}, {"name":"THREAD_TOP"},
+		{"Name":"thread_top"}, null, {"name":"thread_dump"}
+	]}`))
+	require.NoError(t, err)
+	data, err := json.Marshal(filtered)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"tools":[{"name":"server_status","description":"实例快照","inputSchema":{"type":"object"}},{"name":"thread_dump"}]}`, string(data))
+
+	filtered, err = filterProbeTools(json.RawMessage(`{"tools":[{"name":"future_diagnostic"}]}`))
+	require.NoError(t, err)
+	data, err = json.Marshal(filtered)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"tools":[]}`, string(data))
+}
+
+func TestProbeAuditErrorCode_OnlyDedicatedTools(t *testing.T) {
+	assert.Equal(t, "PROBE_TOOLS_FAILED", probeAuditErrorCode("probe_tools"))
+	assert.Equal(t, "PROBE_DIAGNOSE_FAILED", probeAuditErrorCode("probe_diagnose"))
+	assert.Empty(t, probeAuditErrorCode("agent_get_instance"))
 }

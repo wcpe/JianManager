@@ -2322,6 +2322,9 @@ message SendPluginCommandResponse {
   string request_id = 3;
   // output 是探针执行指令的输出（list/whitelist 等查询结果；wait=true 且执行成功时填充）。
   string output = 4;
+  // outcome 区分「已收到探针回执」与传输/等待失败：receipt 表示 success/error 来自探针确认回执；
+  // transport 表示未连接、发送失败或等待超时。旧 Worker 留空时 CP 必须按结果未知保守处理。
+  string outcome = 5;
 }
 
 message QueryServerStateRequest {

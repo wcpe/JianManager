@@ -347,3 +347,13 @@ func TestMapBusinessResponse(t *testing.T) {
 		})
 	}
 }
+
+// TestBusinessAuditOutcome_ConfirmedReceiptFailure 确认探针否定回执与传输未知分离：
+// 新 Worker 用 outcome=receipt 表明错误来自已收到的业务回执，可安全记为失败。
+func TestBusinessAuditOutcome_ConfirmedReceiptFailure(t *testing.T) {
+	result := &BusinessResult{}
+	mapBusinessResponse(result, &workerpb.SendPluginCommandResponse{Success: false, Error: "参数无效", Outcome: "receipt"})
+	ok, outcome := result.AuditOutcome()
+	require.False(t, ok)
+	require.Equal(t, BusinessOutcomeFailed, outcome)
+}

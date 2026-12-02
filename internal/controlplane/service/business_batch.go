@@ -648,6 +648,9 @@ func (s *BusinessBatchService) runOne(ctx context.Context, inst model.Instance, 
 			// 宿主或传输未能证明动作失败，沿用 timeout 状态表示结果待确认。
 			out.Status = BusinessInstanceTimeout
 			out.Error = "业务动作结果未知，请核实后再决定是否重试"
+		case outcome == BusinessOutcomeFailed:
+			out.Status = BusinessInstanceFailed
+			out.Error = got.res.Error
 		default:
 			out.Status = BusinessInstanceFailed
 			out.Error = "业务动作执行失败"
