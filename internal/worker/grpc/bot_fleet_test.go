@@ -1152,7 +1152,9 @@ rl.on("line", (line) => {
 
 func waitBotManagerReady(t *testing.T, mgr *bot.Manager) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	// Windows CI 上 node 进程冷启动加就绪握手常超过 1s（尤其 child 重启路径），
+	// 1s 超时把慢机器误判成未就绪；就绪语义本身由 WaitReady 保证，放宽的只是等待上限。
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	require.NoError(t, mgr.WaitReady(ctx))
 }
