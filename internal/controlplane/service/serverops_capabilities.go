@@ -28,6 +28,7 @@ var serverOpsCapabilities = map[string]string{
 	// 真正的改动动作是 whitelist.update，已在下方「运维」段。
 	"whitelist":     AgentCapabilityInstanceRead,
 	"gamerule.list": AgentCapabilityInstanceRead,
+	"gamerules":     AgentCapabilityInstanceRead,
 	"plugin.list":   AgentCapabilityInstanceRead,
 	"world.list":    AgentCapabilityInstanceRead,
 	"chunk.heat":    AgentCapabilityInstanceRead,

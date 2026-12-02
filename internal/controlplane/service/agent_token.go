@@ -76,6 +76,15 @@ const (
 	AgentActionApprovalGet         = "agent.approval_get"
 	AgentActionApprovalWithdraw    = "agent.approval_withdraw"
 	AgentActionInstanceSendCommand = "agent.instance_send_command"
+	// 业务桥（JBIS）：让持有 Agent Token 的程序（CLI / MCP 客户端 / AI 助手 / CI 脚本，
+	// 见 docs/specs/agent-token/spec.md）能在 scope 内读能力清单、下发业务命令，
+	// 而不必持有平台管理员账密。具体 domain.action 再按 serverOps 动作表细分到
+	// configure/command/write/destructive（见 agent_business.go）。
+	//
+	// 仅对 V2 Token 开放：V1 的两个白名单项（instance.life / node.maintenance）
+	// 表达不了业务动作的粒度，故 AuthorizeBusinessCall 对 V1 一律拒绝。
+	AgentActionInstanceBusinessManifest = "agent.instance_business_manifest"
+	AgentActionInstanceBusinessCall     = "agent.instance_business_call"
 	// 实例分组：分组仅承载运维归类，读走 instance.read、写走 instance.write。
 	AgentActionInstanceGroupList          = "agent.instance_group_list"
 	AgentActionInstanceGroupRead          = "agent.instance_group_read"
