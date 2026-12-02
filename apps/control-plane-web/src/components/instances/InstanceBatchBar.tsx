@@ -3,6 +3,7 @@ import { useInstanceBatch } from '@/api/instances'
 import type { BatchSelectedInstance } from '@/components/views/instances/InstanceBatchBar'
 import InstanceBatchBarView from '@/components/views/instances/InstanceBatchBar'
 import RollingBatchDialog from './RollingBatchDialog'
+import BusinessBatchPanel from '@/components/console/BusinessBatchPanel'
 
 // 原文件的导出名必须原样再导出，否则调用点（RollingBatchDialog 等）会断。
 export type { BatchSelectedInstance } from '@/components/views/instances/InstanceBatchBar'
@@ -40,6 +41,20 @@ export default function InstanceBatchBar({
         else toast.error(message)
       }}
       rollingDialog={(onClose) => <RollingBatchDialog selected={selected} onClose={onClose} />}
+      businessBatchDialog={(onClose) => (
+        <BusinessBatchPanel
+          instanceIds={selected.map((i) => i.id)}
+          notify={(kind, message) => {
+            if (kind === 'success') toast.success(message)
+            else if (kind === 'warning') toast.warning(message)
+            else toast.error(message)
+          }}
+          onClear={() => {
+            onClear()
+            onClose()
+          }}
+        />
+      )}
     />
   )
 }

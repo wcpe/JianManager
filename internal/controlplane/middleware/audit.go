@@ -126,6 +126,13 @@ func maskSensitiveValues(v interface{}) (interface{}, bool) {
 				changed = true
 				continue
 			}
+			// payload 是业务正文（常为内嵌 JSON 字符串）：键级掩蔽无法深入字符串内部，
+			// 而业务审计边界本就是「payload 不入审计」——整值掩蔽,既不泄漏嵌套凭据也不越界持有业务数据。
+			if strings.EqualFold(k, "payload") {
+				t[k] = "***"
+				changed = true
+				continue
+			}
 			if nv, c := maskSensitiveValues(val); c {
 				t[k] = nv
 				changed = true
