@@ -184,6 +184,21 @@ func (d *outputDecoder) decide(head []byte) []byte {
 		return head
 	}
 	if utf8.Valid(head) {
+		// 「合法 UTF-8」不等于「就是 UTF-8」:GBK 双字节序列偶发整体落在合法 UTF-8
+		// 区间(如「状态」的 GBK 字节解出的是希伯来文/组合符而非中文)。真实场景里
+		// 中文服首行若是「状态」「载入」这类短词,误判会把全程锁进 UTF-8 再不乱码才怪。
+		// 因此做合理性投票:UTF-8 解码出常见 CJK 才是真的中文 UTF-8;若 UTF-8 解出的
+		// 全是生僻文字而 GBK 能解出常见 CJK,采信 GBK。非中文内容(emoji/日文等)不含
+		// 常见 CJK 时维持 UTF-8 判定——退化方向与原来一致,不会更糟。
+		if hasCommonCJK(head) {
+			d.charset = charsetUTF8
+			return head
+		}
+		if decoded, ok := decodeGBTrusted(head); ok && hasCommonCJK(decoded) {
+			d.charset = charsetGB
+			d.gbk = simplifiedchinese.GB18030.NewDecoder()
+			return decoded
+		}
 		d.charset = charsetUTF8
 		return head
 	}
@@ -196,6 +211,20 @@ func (d *outputDecoder) decide(head []byte) []byte {
 	// 刻意不「猜」GBK —— 猜错会静默制造乱码，比保留原始字节更糟。
 	d.charset = charsetUTF8
 	return head
+}
+
+// hasCommonCJK 报告字节串按 UTF-8 解读后是否含常见汉字(CJK 统一表意文字基本区)。
+// 误判的 GBK 字节按 UTF-8 解出的一般是生僻区块(希伯来文/组合符/罕见音节),
+// 而真中文内容几乎必含基本区汉字——这是区分「合法 UTF-8 的 GBK」与「真 UTF-8」的投票证据。
+func hasCommonCJK(p []byte) bool {
+	for len(p) > 0 {
+		r, size := utf8.DecodeRune(p)
+		if r >= '\u4e00' && r <= '\u9fff' {
+			return true
+		}
+		p = p[size:]
+	}
+	return false
 }
 
 // decideBestEffort 在无换行的缓存达到上限时尽力判定。

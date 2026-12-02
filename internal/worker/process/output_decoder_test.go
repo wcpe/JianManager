@@ -340,3 +340,25 @@ func TestOutputDecoder_FlushGBBranchSanitizesInvalidTail(t *testing.T) {
 	out := d.Flush()
 	require.True(t, utf8.Valid(out), "GB 分支 flush 必须保证合法 UTF-8,实际: %q", out)
 }
+
+// TestOutputDecoder_ShortGBKLineNotMislockedAsUTF8 GBK 短行(如「状态」)字节序列偶发整体合法
+// UTF-8,但解出的是生僻文字而非中文;判定必须投票给能解出常见 CJK 的 GBK,否则全程锁错。
+func TestOutputDecoder_ShortGBKLineNotMislockedAsUTF8(t *testing.T) {
+	d := newOutputDecoder()
+	// 「状态」GBK = D7 B4 CC AC,四个字节恰好是两组合法 UTF-8 双字节序列。
+	gbkLine := []byte{0xD7, 0xB4, 0xCC, 0xAC, '\n'}
+	out := d.Write(gbkLine)
+	require.Equal(t, "状态\n", string(out), "短 GBK 行不得因字节巧合锁进 UTF-8")
+	// 锁定后后续 GBK 必须持续转码:「失败」GBK = CA A7 B0 DC
+	more := d.Write([]byte{0xCA, 0xA7, 0xB0, 0xDC, '\n'})
+	require.Equal(t, "失败\n", string(more))
+}
+
+// TestOutputDecoder_RealUTF8ChineseStillLocksUTF8 真 UTF-8 中文不受投票影响:本身就能解出常见 CJK。
+func TestOutputDecoder_RealUTF8ChineseStillLocksUTF8(t *testing.T) {
+	d := newOutputDecoder()
+	out := d.Write([]byte("状态正常\n"))
+	require.Equal(t, "状态正常\n", string(out))
+	more := d.Write([]byte("继续\n"))
+	require.Equal(t, "继续\n", string(more), "真 UTF-8 源不得被误转 GBK")
+}
