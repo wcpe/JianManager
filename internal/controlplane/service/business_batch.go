@@ -141,7 +141,7 @@ type idempotencyRecord struct {
 	binding   businessBatchBinding
 	finished  chan struct{}
 	response  *BusinessBatchResponse
-	createdAt time.Time	// validationErr 非空表示首次执行在确认/风险校验阶段失败:此时 response 为 nil,
+	createdAt time.Time // validationErr 非空表示首次执行在确认/风险校验阶段失败:此时 response 为 nil,
 	// 重放方按同一错误失败而不是拿到 nil 响应。
 	validationErr error
 }
