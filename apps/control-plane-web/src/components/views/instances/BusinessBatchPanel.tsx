@@ -72,12 +72,10 @@ interface PendingBatchExecution {
 }
 
 // 批量请求可跨弹窗卸载等待回执。只存在当前页面内存；登出或换账号立即清除。
-const emptyExecution = { pending: null, result: null, resultKey: null as string | null }
+const emptyExecution = { pending: null, result: null }
 const useBatchExecution = create<{
   pending: PendingBatchExecution | null
   result: BusinessBatchExecuteResponse | null
-  // resultKey 记录回执所属目标指纹;换目标后旧回执不再展示,避免张冠李戴。
-  resultKey: string | null
 }>(() => emptyExecution)
 
 useAuthStore.subscribe((current, previous) => {
@@ -104,7 +102,7 @@ export default function BusinessBatchPanel({
     response: BusinessBatchPreviewResponse
   } | null>(null)
   const [previewing, setPreviewing] = useState(false)
-  const { pending, result: storedResult, resultKey } = useBatchExecution()
+  const { pending, result } = useBatchExecution()
   const executing = pending?.inFlight === true
   const mounted = useRef(false)
   useEffect(() => {
@@ -122,8 +120,6 @@ export default function BusinessBatchPanel({
 
   // 选择可能在预览请求期间变化；只显示并使用针对当前目标的预览。
   const targetKey = useMemo(() => [...instanceIds].sort((a, b) => a - b).join(','), [instanceIds])
-  // 只展示针对当前目标选择的回执;切换选择后上一批结果不得出现在新面板。
-  const result = resultKey === targetKey ? storedResult : null
   const preview = pending?.preview ?? (assessment?.targetKey === targetKey ? assessment.response : null)
   const missingToken = preview?.risk.requiresConfirmation && !preview.confirmToken
 
@@ -226,7 +222,7 @@ export default function BusinessBatchPanel({
       ...res,
       results: res.results.map(({ instanceId, status, error, durationMs }) => ({ instanceId, status, error, durationMs })),
     }
-    useBatchExecution.setState({ pending: null, result, resultKey: targetKey })
+    useBatchExecution.setState({ pending: null, result })
     if (res.succeeded === res.total) {
       notify('success', t('businessBatch.allSucceeded', { succeeded: res.succeeded, total: res.total }))
       if (mounted.current) onClear?.()
