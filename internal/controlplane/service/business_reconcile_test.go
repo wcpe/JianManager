@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -90,32 +91,46 @@ type reconcileFixture struct {
 	insts  []*model.Instance
 }
 
-// newReconcileFixture 装配「一个节点 + 一个分组 + n 个运行中实例」并注入伪 Worker。
-func newReconcileFixture(t *testing.T, n int) *reconcileFixture {
+const (
+	reconcileFixtureDomain = "activity"
+	reconcileFixtureAction = "list"
+)
+
+// newReconcileFixture 装配同组实例与伪 Worker。默认逐台登记 READ；空风险表示该实例没有条目。
+func newReconcileFixture(t *testing.T, n int, risks ...string) *reconcileFixture {
 	t.Helper()
+	if len(risks) != 0 {
+		require.Len(t, risks, n)
+	}
 	db := newBatchTestDB(t)
 	node := &model.Node{Name: "n1", UUID: "node-uuid-1", GRPCPort: 9100, WSPort: 9102}
 	require.NoError(t, db.Create(node).Error)
 	g := mkGroup(t, db, "cluster", nil)
 
 	insts := make([]*model.Instance, n)
+	rules := make([]BusinessActionPolicyRule, 0, n)
 	for i := 0; i < n; i++ {
 		inst := mkBatchInstance(t, db, fmt.Sprintf("inst-%d", i), node.ID, model.InstanceStatusRunning)
 		linkGroup(t, db, g.ID, inst.ID)
 		insts[i] = inst
+		risk := BusinessActionRiskRead
+		if len(risks) != 0 {
+			risk = risks[i]
+		}
+		if risk != "" {
+			rules = append(rules, BusinessActionPolicyRule{
+				InstanceID: inst.ID, Domain: reconcileFixtureDomain, Action: reconcileFixtureAction, Risk: risk,
+			})
+		}
 	}
+	policy, err := NewBusinessActionPolicy(rules)
+	require.NoError(t, err)
 
 	pool := cpgrpc.NewClientPool()
 	worker := &fakeReconcilePluginWorker{}
 	pool.SetWorkerClientForTest(node.UUID, worker)
 
-	svc := NewBusinessReconcileService(db, NewBusinessService(db, pool))
-	// 默认把 manifest 探针短路为「不可用」：否则每次对账都会额外拉一次清单，
-	// 污染 worker 调用计数（那是用来断言「下发了几次」的）。需要验证只读校验的
-	// 用例自行 SetManifestLookup 覆盖。
-	svc.SetManifestLookup(func(uint) (*BusinessResult, error) {
-		return &BusinessResult{Available: false}, nil
-	})
+	svc := NewBusinessReconcileService(db, NewBusinessService(db, pool, policy))
 	return &reconcileFixture{
 		db: db, svc: svc, worker: worker, pool: pool, group: g.ID, insts: insts,
 	}
@@ -130,8 +145,8 @@ func (f *reconcileFixture) target() BusinessTarget {
 func (f *reconcileFixture) request(requestID string) BusinessReconcileRequest {
 	return BusinessReconcileRequest{
 		Target:    f.target(),
-		Domain:    "activity",
-		Action:    "snapshot",
+		Domain:    reconcileFixtureDomain,
+		Action:    reconcileFixtureAction,
 		RequestID: requestID,
 		IssuerKey: "user:1",
 	}
@@ -196,126 +211,98 @@ func TestBusinessReconcile_OfflineInstance_ReturnsExplicitError(t *testing.T) {
 	assert.Equal(t, 0, f.worker.callsFor(f.insts[1].UUID), "离线实例不应被下发")
 }
 
+// TestBusinessReconcile_UnknownAction_OfflineTargetsRejected 全部离线也不能把未登记动作当作只读。
+func TestBusinessReconcile_UnknownAction_OfflineTargetsRejected(t *testing.T) {
+	f := newReconcileFixture(t, 2)
+	require.NoError(t, f.db.Model(&model.Instance{}).
+		Where("id IN ?", []uint{f.insts[0].ID, f.insts[1].ID}).
+		Update("status", model.InstanceStatusStopped).Error)
+	request := f.request("req-unknown-offline")
+	request.Action = "unregistered-test-query"
+
+	resp, err := f.svc.Reconcile(context.Background(), request, BusinessTargetScope{}, nil)
+	assert.Nil(t, resp)
+	require.Error(t, err)
+	code, status := BusinessReconcileErrorCode(err)
+	assert.Equal(t, "BUSINESS_ACTION_FORBIDDEN", code)
+	assert.Equal(t, 403, status)
+	assert.Zero(t, f.worker.callCount())
+}
+
 // TestBusinessReconcile_ProbeOffline_DegradesToOfflineError 节点未连（探针不可达）按 offline 表达。
 func TestBusinessReconcile_ProbeOffline_DegradesToOfflineError(t *testing.T) {
 	f := newReconcileFixture(t, 1)
 	// 换一个未连入连接池的节点 UUID：service 层的降级文案是「节点未连接」。
 	orphan := &model.Node{Name: "n2", UUID: "node-uuid-orphan", GRPCPort: 9200, WSPort: 9202}
 	require.NoError(t, f.svc.db.Create(orphan).Error)
-	inst := mkBatchInstance(t, f.svc.db, "orphan-inst", orphan.ID, model.InstanceStatusRunning)
+	require.NoError(t, f.db.Model(f.insts[0]).Update("node_id", orphan.ID).Error)
 
-	resp, err := f.svc.Reconcile(context.Background(), BusinessReconcileRequest{
-		Target:    BusinessTarget{InstanceIDs: []uint{inst.ID}},
-		Domain:    "activity",
-		Action:    "snapshot",
-		RequestID: "req-probe-offline",
-		IssuerKey: "user:1",
-	}, BusinessTargetScope{}, nil)
+	resp, err := f.svc.Reconcile(context.Background(), f.request("req-probe-offline"), BusinessTargetScope{}, nil)
 	require.NoError(t, err)
 	require.Len(t, resp.Results, 1)
 	assert.False(t, resp.Results[0].Success)
 	assert.Contains(t, resp.Results[0].Error, "INSTANCE_OFFLINE")
 }
 
-// TestBusinessReconcile_WriteAction_Rejected 动作在 manifest 中声明为 WRITE → 整体拒绝（422 语义）。
-func TestBusinessReconcile_WriteAction_Rejected(t *testing.T) {
-	f := newReconcileFixture(t, 2)
-	f.svc.SetManifestLookup(func(uint) (*BusinessResult, error) {
-		return &BusinessResult{
-			Available: true,
-			Output:    json.RawMessage(`{"domains":{"activity":{"actions":[{"name":"grant","risk":"WRITE"}]}}}`),
-		}, nil
-	})
-
-	_, err := f.svc.Reconcile(context.Background(), BusinessReconcileRequest{
-		Target:    f.target(),
-		Domain:    "activity",
-		Action:    "grant",
-		RequestID: "req-write",
-		IssuerKey: "user:1",
-	}, BusinessTargetScope{}, nil)
-	require.Error(t, err)
-	assert.True(t, errors.Is(err, ErrBusinessReconcileWriteAction), "应映射为写动作拒绝错误")
-
-	code, status := BusinessReconcileErrorCode(err)
-	assert.Equal(t, "ACTION_UNSUPPORTED", code)
-	assert.Equal(t, 422, status)
-	assert.Equal(t, 0, f.worker.callCount(), "被拒绝的请求不得下发任何实例")
+// TestBusinessReconcile_PolicyClassifiesEveryTarget 任一目标没有明确的只读策略都应在派发前拒绝整单。
+func TestBusinessReconcile_PolicyClassifiesEveryTarget(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		risk   string
+		err    error
+		code   string
+		status int
+	}{
+		{"未登记", "", ErrBusinessActionForbidden, "BUSINESS_ACTION_FORBIDDEN", 403},
+		{"写动作", BusinessActionRiskWrite, ErrBusinessReconcileWriteAction, "ACTION_UNSUPPORTED", 422},
+		{"破坏性动作", BusinessActionRiskDestructive, ErrBusinessReconcileWriteAction, "ACTION_UNSUPPORTED", 422},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newReconcileFixture(t, 2, BusinessActionRiskRead, tc.risk)
+			progress := make(chan BusinessReconcileResult, 2)
+			resp, err := f.svc.Reconcile(context.Background(), f.request("req-policy"), BusinessTargetScope{}, func(result BusinessReconcileResult) {
+				progress <- result
+			})
+			assert.Nil(t, resp)
+			require.ErrorIs(t, err, tc.err)
+			code, status := BusinessReconcileErrorCode(err)
+			assert.Equal(t, tc.code, code)
+			assert.Equal(t, tc.status, status)
+			assert.Empty(t, progress, "策略检查失败不得输出任何目标结果")
+			assert.Zero(t, f.worker.callCount(), "策略检查失败不得调用任何目标或查询清单")
+		})
+	}
 }
 
-// TestBusinessReconcile_DestructiveAction_Rejected DESTRUCTIVE 同样拒绝。
-func TestBusinessReconcile_DestructiveAction_Rejected(t *testing.T) {
-	f := newReconcileFixture(t, 1)
-	f.svc.SetManifestLookup(func(uint) (*BusinessResult, error) {
-		return &BusinessResult{
-			Available: true,
-			Output:    json.RawMessage(`{"domains":{"activity":{"actions":[{"name":"purge","risk":"DESTRUCTIVE"}]}}}`),
-		}, nil
-	})
-	_, err := f.svc.Reconcile(context.Background(), BusinessReconcileRequest{
-		Target:    f.target(),
-		Domain:    "activity",
-		Action:    "purge",
-		RequestID: "req-destructive",
-		IssuerKey: "user:1",
-	}, BusinessTargetScope{}, nil)
-	require.Error(t, err)
-	assert.True(t, errors.Is(err, ErrBusinessReconcileWriteAction))
-}
-
-// TestBusinessReconcile_ReadAction_Allowed manifest 声明 READ 时放行。
+// TestBusinessReconcile_ReadAction_Allowed 已登记的 READ 动作使用规范化标识下发，不查询探针清单。
 func TestBusinessReconcile_ReadAction_Allowed(t *testing.T) {
 	f := newReconcileFixture(t, 1)
-	f.svc.SetManifestLookup(func(uint) (*BusinessResult, error) {
-		return &BusinessResult{
-			Available: true,
-			Output:    json.RawMessage(`{"domains":{"activity":{"actions":[{"name":"snapshot","risk":"READ"}]}}}`),
-		}, nil
-	})
-	resp, err := f.svc.Reconcile(context.Background(), f.request("req-read"), BusinessTargetScope{}, nil)
+	req := f.request("req-read")
+	req.Domain, req.Action = " "+req.Domain+" ", "\t"+req.Action+"\n"
+	resp, err := f.svc.Reconcile(context.Background(), req, BusinessTargetScope{}, nil)
 	require.NoError(t, err)
 	require.Len(t, resp.Results, 1)
 	assert.True(t, resp.Results[0].Success)
+	require.Len(t, f.worker.calls, 1, "只下发查询动作，不请求探针清单")
+	assert.Equal(t, reconcileFixtureDomain, f.worker.calls[0].GetCommand().GetDomain())
+	assert.Equal(t, reconcileFixtureAction, f.worker.calls[0].GetCommand().GetAction())
 }
 
-// TestBusinessReconcile_ManifestUnavailable_DegradesToAllow
-// manifest 拉不到（探针刚重连等）时放行：真正的裁决交给插件，逐实例错误更有信息量。
-func TestBusinessReconcile_ManifestUnavailable_DegradesToAllow(t *testing.T) {
-	f := newReconcileFixture(t, 1)
-	f.svc.SetManifestLookup(func(uint) (*BusinessResult, error) {
-		return &BusinessResult{Available: false, Error: "探针未连接"}, nil
-	})
-	resp, err := f.svc.Reconcile(context.Background(), f.request("req-manifest-down"), BusinessTargetScope{}, nil)
-	require.NoError(t, err, "manifest 不可用不应拒绝只读请求")
-	require.Len(t, resp.Results, 1)
-	assert.True(t, resp.Results[0].Success)
-}
-
-// TestBusinessReconcile_ManifestError_DegradesToAllow manifest 调用硬失败时同样放行。
-func TestBusinessReconcile_ManifestError_DegradesToAllow(t *testing.T) {
-	f := newReconcileFixture(t, 1)
-	f.svc.SetManifestLookup(func(uint) (*BusinessResult, error) {
-		return nil, errors.New("gRPC 调用失败")
-	})
-	resp, err := f.svc.Reconcile(context.Background(), f.request("req-manifest-err"), BusinessTargetScope{}, nil)
+// TestBusinessReconcile_ReadAction_AllOffline 全部离线时仍为已核实的 READ 返回逐目标离线回执。
+func TestBusinessReconcile_ReadAction_AllOffline(t *testing.T) {
+	f := newReconcileFixture(t, 2)
+	require.NoError(t, f.db.Model(&model.Instance{}).
+		Where("id IN ?", []uint{f.insts[0].ID, f.insts[1].ID}).
+		Update("status", model.InstanceStatusStopped).Error)
+	resp, err := f.svc.Reconcile(context.Background(), f.request("req-read-offline"), BusinessTargetScope{}, nil)
 	require.NoError(t, err)
-	require.Len(t, resp.Results, 1)
-	assert.True(t, resp.Results[0].Success)
-}
-
-// TestBusinessReconcile_ActionNotDeclared_DegradesToAllow 动作未声明时放行（由插件最终裁决）。
-func TestBusinessReconcile_ActionNotDeclared_DegradesToAllow(t *testing.T) {
-	f := newReconcileFixture(t, 1)
-	f.svc.SetManifestLookup(func(uint) (*BusinessResult, error) {
-		return &BusinessResult{
-			Available: true,
-			Output:    json.RawMessage(`{"domains":{"economy":{"actions":[{"name":"balance","risk":"READ"}]}}}`),
-		}, nil
-	})
-	resp, err := f.svc.Reconcile(context.Background(), f.request("req-undeclared"), BusinessTargetScope{}, nil)
-	require.NoError(t, err)
-	require.Len(t, resp.Results, 1)
-	assert.True(t, resp.Results[0].Success)
+	require.Len(t, resp.Results, 2)
+	for _, result := range resp.Results {
+		assert.False(t, result.Success)
+		assert.Contains(t, result.Error, "INSTANCE_OFFLINE")
+		assert.Empty(t, result.Output)
+	}
+	assert.Zero(t, f.worker.callCount())
 }
 
 // TestBusinessReconcile_IdempotentReplay 同 requestId 重放返回首次结果，不重复下发。
@@ -438,34 +425,16 @@ func TestBusinessReconcile_MissingRequestID(t *testing.T) {
 }
 
 // TestBusinessReconcile_FailedPrecheck_DoesNotPoisonIdempotency
-// 前置失败后撤销幂等占位：调用方修正参数后用同一 requestId 重试必须能真正执行。
+// 未登记动作不应占用幂等键；修正请求后用同一 requestId 重试必须能真正执行。
 func TestBusinessReconcile_FailedPrecheck_DoesNotPoisonIdempotency(t *testing.T) {
 	f := newReconcileFixture(t, 1)
-	f.svc.SetManifestLookup(func(uint) (*BusinessResult, error) {
-		return &BusinessResult{
-			Available: true,
-			Output:    json.RawMessage(`{"domains":{"activity":{"actions":[{"name":"grant","risk":"WRITE"}]}}}`),
-		}, nil
-	})
-	req := BusinessReconcileRequest{
-		Target:    f.target(),
-		Domain:    "activity",
-		Action:    "grant",
-		RequestID: "req-retry",
-		IssuerKey: "user:1",
-	}
+	req := f.request("req-retry")
+	req.Action = "unregistered-test-query"
 	_, err := f.svc.Reconcile(context.Background(), req, BusinessTargetScope{}, nil)
-	require.Error(t, err)
-	assert.Equal(t, 0, f.svc.IdempotencyWindowSize(), "前置失败应撤销幂等占位")
+	require.ErrorIs(t, err, ErrBusinessActionForbidden)
+	assert.Zero(t, f.svc.IdempotencyWindowSize(), "前置失败不能占用幂等键")
 
-	// 换成只读动作重试：必须真正执行，而不是拿回一个不存在的「首次结果」。
-	req.Action = "snapshot"
-	f.svc.SetManifestLookup(func(uint) (*BusinessResult, error) {
-		return &BusinessResult{
-			Available: true,
-			Output:    json.RawMessage(`{"domains":{"activity":{"actions":[{"name":"snapshot","risk":"READ"}]}}}`),
-		}, nil
-	})
+	req.Action = reconcileFixtureAction
 	resp, err := f.svc.Reconcile(context.Background(), req, BusinessTargetScope{}, nil)
 	require.NoError(t, err)
 	require.Len(t, resp.Results, 1)
@@ -491,15 +460,39 @@ func TestBusinessReconcile_ProgressCallbackPerInstance(t *testing.T) {
 	assert.Len(t, seen, 4, "每完成一个实例就应回调一次")
 }
 
-// TestBusinessReconcile_ScopeConverged 越权目标不出现在结果里（跨组隔离）。
+// TestBusinessReconcile_ScopeConverged 范围外目标不应参与策略校验或下发。
 func TestBusinessReconcile_ScopeConverged(t *testing.T) {
-	f := newReconcileFixture(t, 2)
-	// 只允许访问第一台。
+	f := newReconcileFixture(t, 2, BusinessActionRiskRead, BusinessActionRiskWrite)
 	resp, err := f.svc.Reconcile(context.Background(), f.request("req-scope"),
 		BusinessTargetScope{IDs: []uint{f.insts[0].ID}, Scoped: true}, nil)
 	require.NoError(t, err)
 	require.Len(t, resp.Results, 1)
 	assert.Equal(t, f.insts[0].ID, resp.Results[0].InstanceID)
+	assert.True(t, resp.Results[0].Success)
+	assert.Equal(t, 1, f.worker.callCount())
+	assert.Zero(t, f.worker.callsFor(f.insts[1].UUID))
+}
+
+// TestBusinessReconcile_IdempotentReplayRejectsScopeChange 重放不能取回不再属于本次范围的结果。
+func TestBusinessReconcile_IdempotentReplayRejectsScopeChange(t *testing.T) {
+	f := newReconcileFixture(t, 2)
+	require.NoError(t, f.db.Model(&model.Instance{}).
+		Where("id IN ?", []uint{f.insts[0].ID, f.insts[1].ID}).
+		Update("status", model.InstanceStatusStopped).Error)
+	req := f.request("req-replay-scope")
+	first, err := f.svc.Reconcile(context.Background(), req, BusinessTargetScope{}, nil)
+	require.NoError(t, err)
+	require.Len(t, first.Results, 2)
+
+	progress := make(chan BusinessReconcileResult, 2)
+	resp, err := f.svc.Reconcile(context.Background(), req,
+		BusinessTargetScope{IDs: []uint{f.insts[0].ID}, Scoped: true}, func(result BusinessReconcileResult) {
+			progress <- result
+		})
+	assert.Nil(t, resp)
+	require.ErrorIs(t, err, ErrBusinessIdempotencyKeyReused)
+	assert.Empty(t, progress)
+	assert.Zero(t, f.worker.callCount())
 }
 
 // TestBusinessReconcile_DifferentIssuer_SameRequestIDNotShared 不同调用方偶然同 requestId
@@ -519,35 +512,128 @@ func TestBusinessReconcile_DifferentIssuer_SameRequestIDNotShared(t *testing.T) 
 	assert.Equal(t, 2, f.worker.callCount())
 }
 
-// TestBusinessReconcile_LookupActionRisk 清单解析的最小结构测试。
-func TestBusinessReconcile_LookupActionRisk(t *testing.T) {
-	cases := []struct {
-		name      string
-		output    string
-		wantRisk  string
-		wantFound bool
-		wantErr   bool
-	}{
-		{name: "声明为 READ", output: `{"domains":{"a":{"actions":[{"name":"s","risk":"READ"}]}}}`, wantRisk: "READ", wantFound: true},
-		{name: "声明为 WRITE", output: `{"domains":{"a":{"actions":[{"name":"s","risk":"WRITE"}]}}}`, wantRisk: "WRITE", wantFound: true},
-		{name: "域不存在", output: `{"domains":{"b":{"actions":[{"name":"s","risk":"READ"}]}}}`, wantFound: false},
-		{name: "动作不存在", output: `{"domains":{"a":{"actions":[{"name":"x","risk":"READ"}]}}}`, wantFound: false},
-		{name: "空清单", output: `{}`, wantFound: false},
-		{name: "空输出", output: ``, wantFound: false},
-		{name: "非法 JSON", output: `{`, wantErr: true},
+type reconcileTestReply struct {
+	response *BusinessReconcileResponse
+	err      error
+}
+
+// reconcileWaitContext 不靠睡眠判断第二个调用是否已经到达等待点。
+type reconcileWaitContext struct {
+	context.Context
+	waiting chan struct{}
+	once    sync.Once
+}
+
+func (c *reconcileWaitContext) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.waiting) })
+	return c.Context.Done()
+}
+
+func receiveReconcileTest[T any](t *testing.T, ch <-chan T) T {
+	t.Helper()
+	select {
+	case result := <-ch:
+		return result
+	case <-time.After(5 * time.Second):
+		t.Fatal("未收到对账测试信号")
+		var zero T
+		return zero
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			risk, found, err := lookupActionRisk(json.RawMessage(tc.output), "a", "s")
-			if tc.wantErr {
-				require.Error(t, err)
-				return
-			}
-			require.NoError(t, err)
-			assert.Equal(t, tc.wantFound, found)
-			assert.Equal(t, tc.wantRisk, risk)
-		})
+}
+
+func runReconcileTestAsync(f *reconcileFixture, ctx context.Context, req BusinessReconcileRequest) <-chan reconcileTestReply {
+	ch := make(chan reconcileTestReply, 1)
+	go func() {
+		resp, err := f.svc.Reconcile(ctx, req, BusinessTargetScope{}, nil)
+		ch <- reconcileTestReply{response: resp, err: err}
+	}()
+	return ch
+}
+
+func stubBlockedReconcile(t *testing.T, f *reconcileFixture) (<-chan struct{}, func(), *atomic.Int32) {
+	t.Helper()
+	entered := make(chan struct{})
+	finished := make(chan struct{})
+	release := sync.OnceFunc(func() { close(finished) })
+	t.Cleanup(release)
+	var calls atomic.Int32
+	f.svc.dispatch = func(uint, string, string, string, time.Duration) (*BusinessResult, error) {
+		if calls.Add(1) == 1 {
+			close(entered)
+			<-finished
+		}
+		return &BusinessResult{Available: true, Output: json.RawMessage(`{"snapshot":1}`)}, nil
 	}
+	return entered, release, &calls
+}
+
+// TestBusinessReconcile_ConcurrentSameKey 同指纹观察者等待唯一派发结果，不重新执行。
+func TestBusinessReconcile_ConcurrentSameKey(t *testing.T) {
+	f := newReconcileFixture(t, 1)
+	entered, release, calls := stubBlockedReconcile(t, f)
+	req := f.request("req-concurrent")
+	owner := runReconcileTestAsync(f, context.Background(), req)
+	receiveReconcileTest(t, entered)
+	ctx := &reconcileWaitContext{Context: context.Background(), waiting: make(chan struct{})}
+	observer := runReconcileTestAsync(f, ctx, req)
+	receiveReconcileTest(t, ctx.waiting)
+	release()
+
+	first := receiveReconcileTest(t, owner)
+	second := receiveReconcileTest(t, observer)
+	require.NoError(t, first.err)
+	require.NoError(t, second.err)
+	assert.False(t, first.response.IdempotentReplay)
+	assert.True(t, second.response.IdempotentReplay)
+	assert.Equal(t, first.response.Results, second.response.Results)
+	assert.EqualValues(t, 1, calls.Load())
+
+	// 回放具有独立的原始输出副本，调用方不能修改后续快照。
+	first.response.Results[0].Output[0] = ' '
+	second.response.Results[0].Output[0] = ' '
+	later, err := f.svc.Reconcile(context.Background(), req, BusinessTargetScope{}, nil)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"snapshot":1}`, string(later.Results[0].Output))
+}
+
+// TestBusinessReconcile_ProtectedInFlight 在途认领不随容量、窗口或提前回执被清除。
+func TestBusinessReconcile_ProtectedInFlight(t *testing.T) {
+	f := newReconcileFixture(t, 1)
+	f.svc.SetIdempotencyMaxRecords(1)
+	var clockShift atomic.Int64
+	base := time.Now()
+	f.svc.SetClock(func() time.Time { return base.Add(time.Duration(clockShift.Load())) })
+	entered, release, calls := stubBlockedReconcile(t, f)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	req := f.request("req-in-flight")
+	owner := runReconcileTestAsync(f, ctx, req)
+	receiveReconcileTest(t, entered)
+
+	clockShift.Store(int64(2 * BusinessReconcileIdempotencyWindow))
+	conflict := req
+	conflict.Payload = json.RawMessage(`{"snapshot":1}`)
+	_, err := f.svc.Reconcile(context.Background(), conflict, BusinessTargetScope{}, nil)
+	assert.ErrorIs(t, err, ErrBusinessIdempotencyKeyReused)
+
+	for _, afterCancel := range []bool{false, true} {
+		if afterCancel {
+			// 回执可先结束，但桩仍在执行，同号仍不能被淘汰。
+			cancel()
+			first := receiveReconcileTest(t, owner)
+			require.NoError(t, first.err)
+			require.Contains(t, first.response.Results[0].Error, "INSTANCE_TIMEOUT")
+		}
+		resp, err := f.svc.Reconcile(context.Background(), f.request("req-new"), BusinessTargetScope{}, nil)
+		assert.Nil(t, resp)
+		require.ErrorIs(t, err, ErrBusinessReconcileBusy)
+		code, status := BusinessReconcileErrorCode(err)
+		assert.Equal(t, "BUSINESS_RECONCILE_BUSY", code)
+		assert.Equal(t, 503, status)
+		assert.Equal(t, 1, f.svc.IdempotencyWindowSize())
+		assert.EqualValues(t, 1, calls.Load())
+	}
+	release()
 }
 
 // TestBusinessReconcile_IdempotencyMemoryBounded 幂等记录条数有硬上限：
@@ -618,7 +704,7 @@ func TestBusinessDispatchWithTimeout_DefaultFallback(t *testing.T) {
 
 	// 0 与负数都应回落到默认值，而不是变成「立即超时」。
 	for _, timeout := range []time.Duration{0, -time.Second} {
-		res, err := svc.DispatchWithTimeout(inst.ID, "activity", "snapshot", "", timeout)
+		res, err := svc.DispatchWithTimeout(inst.ID, "serverops", "status", "", timeout)
 		require.NoError(t, err)
 		assert.True(t, res.Available, "timeout=%s 应回落到默认超时而不是立即失败", timeout)
 	}

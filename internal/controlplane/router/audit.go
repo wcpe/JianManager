@@ -197,6 +197,19 @@ func parseAuditFilter(c *gin.Context) service.AuditFilter {
 			filter.To = &t
 		}
 	}
+	// 业务通道维度：按业务域 / 动作 / 下发入口收敛。
+	//
+	// 这三项只影响「筛选」，不改变任何写入语义；不传时行为与既有完全一致
+	// （三列为 NULL 的非业务行本来就不参与这三个条件）。
+	if v := c.Query("domain"); v != "" {
+		filter.Domain = &v
+	}
+	if v := c.Query("verb"); v != "" {
+		filter.Verb = &v
+	}
+	if v := c.Query("channel"); v != "" {
+		filter.Channel = &v
+	}
 	return filter
 }
 

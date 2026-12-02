@@ -55,14 +55,7 @@ payload:
 
 ### 2. 动态路由
 
-`domain.action` 是动态的，OpenAPI 无法表达枚举。用 `pattern` 约束格式，用 `description` 说明取值不枚举：
-
-```yaml
-domain:
-  type: string
-  pattern: '^[a-z0-9-]{1,32}$'
-  description: 格式受约束，但取值不枚举——由插件注册决定
-```
+`domain.action` 的取值依赖实例，不在 OpenAPI 中枚举。通用业务下发修剪两端空白、区分大小写；运行时权限按控制面动作策略判定，插件清单只用于发现。
 
 ### 3. SSE 的表达
 

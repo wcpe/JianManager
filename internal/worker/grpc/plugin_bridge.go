@@ -203,17 +203,17 @@ func (s *Server) SendPluginCommand(_ context.Context, req *workerpb.SendPluginCo
 		requestID = req.Command.RequestId
 	}
 	if s.bridge == nil {
-		return &workerpb.SendPluginCommandResponse{Success: false, Error: "本节点未启用插件桥", RequestId: requestID}, nil
+		return &workerpb.SendPluginCommandResponse{Success: false, Error: "本节点未启用插件桥", RequestId: requestID, Outcome: "transport"}, nil
 	}
 	payload := pluginCommandFrame(req.Command)
 
 	if !req.Wait {
 		ok, err := s.bridge.SendCommand(req.InstanceUuid, payload)
 		if err != nil {
-			return &workerpb.SendPluginCommandResponse{Success: false, Error: err.Error(), RequestId: requestID}, nil
+			return &workerpb.SendPluginCommandResponse{Success: false, Error: err.Error(), RequestId: requestID, Outcome: "transport"}, nil
 		}
 		if !ok {
-			return &workerpb.SendPluginCommandResponse{Success: false, Error: "探针未连接", RequestId: requestID}, nil
+			return &workerpb.SendPluginCommandResponse{Success: false, Error: "探针未连接", RequestId: requestID, Outcome: "transport"}, nil
 		}
 		return &workerpb.SendPluginCommandResponse{Success: true, RequestId: requestID}, nil
 	}
@@ -222,13 +222,14 @@ func (s *Server) SendPluginCommand(_ context.Context, req *workerpb.SendPluginCo
 	res, err := s.bridge.SendCommandAndWait(req.InstanceUuid, requestID, payload, pluginCommandTimeout)
 	if err != nil {
 		// 未连接/超时：success=false + error，CP 据此优雅降级。
-		return &workerpb.SendPluginCommandResponse{Success: false, Error: err.Error(), RequestId: requestID}, nil
+		return &workerpb.SendPluginCommandResponse{Success: false, Error: err.Error(), RequestId: requestID, Outcome: "transport"}, nil
 	}
 	return &workerpb.SendPluginCommandResponse{
 		Success:   res.Success,
 		Error:     res.Error,
 		RequestId: requestID,
 		Output:    res.Output,
+		Outcome:   "receipt",
 	}, nil
 }
 
@@ -290,6 +291,15 @@ func pluginCommandFrame(cmd *workerpb.PluginCommand) map[string]interface{} {
 	// payloadJson 承载结构化业务参数。仅非空时附带，治理命令帧保持原样不变。
 	if cmd.Domain != "" {
 		frame["domain"] = cmd.Domain
+		// 业务来源只信独立字段；缺省时不从业务参数或治理字段推断身份。
+		if principal := cmd.GetPrincipal(); principal != nil && cmd.Domain != "core" && cmd.Domain != "jbis" {
+			frame["principal"] = map[string]interface{}{
+				"operator":   principal.GetOperator(),
+				"operatorId": principal.GetOperatorId(),
+				"nodeId":     principal.GetNodeId(),
+				"reason":     principal.GetReason(),
+			}
+		}
 	}
 	if cmd.PayloadJson != "" {
 		frame["payloadJson"] = cmd.PayloadJson

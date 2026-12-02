@@ -72,7 +72,7 @@ type BusinessGroupRef struct {
 	Name string `json:"name"`
 	// Path 完整路径，形如 cluster-main/region1（根到本节点，用 / 连接）。
 	Path string `json:"path"`
-	// InstanceCount 本分组（按 includeDescendants 口径）命中的实例数。
+	// InstanceCount 本分组（按 includeDescendants 口径）与最终已授权目标的交集大小。
 	InstanceCount int `json:"instanceCount"`
 }
 
@@ -252,14 +252,18 @@ func (s *groupTreeSnapshot) path(id uint) string {
 	return strings.Join(names, "/")
 }
 
-// resolveGroupInstanceIDs 展开分组集合（含可选后代）对应的实例 ID 集合。
-//
-// 同时返回每个**请求分组**（groupIds 里的那个）命中的实例数，供预览的 groups 字段展示。
+// businessGroupMembership 保留展开后的成员关系，等最终授权和筛选完成后再计数。
+type businessGroupMembership struct {
+	nodesByGroup    map[uint][]uint
+	instancesByNode map[uint][]uint
+}
+
+// resolveGroupInstanceIDs 展开分组集合（含可选后代）对应的实例 ID 集合及成员关系。
 func (s *BusinessTargetResolver) resolveGroupInstanceIDs(
 	target BusinessTarget, snap *groupTreeSnapshot,
-) (map[uint]struct{}, map[uint]int, error) {
+) (map[uint]struct{}, businessGroupMembership, error) {
 	if len(target.GroupIDs) == 0 {
-		return nil, nil, nil
+		return nil, businessGroupMembership{}, nil
 	}
 	// 请求分组 → 展开的节点 ID 集合（含重复节点，下面合并成一张表）。
 	perGroupNodes := make(map[uint][]uint, len(target.GroupIDs))
@@ -268,7 +272,6 @@ func (s *BusinessTargetResolver) resolveGroupInstanceIDs(
 		nodes := snap.subtreeIDs(gid, target.IncludeDescendants)
 		if len(nodes) == 0 {
 			// 分组不存在：按空集合处理（不报错），由最终 TARGET_EMPTY 统一表达。
-			perGroupNodes[gid] = nil
 			continue
 		}
 		perGroupNodes[gid] = nodes
@@ -277,7 +280,7 @@ func (s *BusinessTargetResolver) resolveGroupInstanceIDs(
 		}
 	}
 	if len(allNodes) == 0 {
-		return map[uint]struct{}{}, make(map[uint]int, len(target.GroupIDs)), nil
+		return map[uint]struct{}{}, businessGroupMembership{}, nil
 	}
 	nodeIDs := make([]uint, 0, len(allNodes))
 	for n := range allNodes {
@@ -287,31 +290,15 @@ func (s *BusinessTargetResolver) resolveGroupInstanceIDs(
 	// 一次查询拿到「节点 → 实例」关系，避免按组循环打库。
 	var members []model.InstanceGroupMember
 	if err := s.db.Where("group_id IN ?", nodeIDs).Find(&members).Error; err != nil {
-		return nil, nil, fmt.Errorf("查询分组实例关系失败: %w", err)
+		return nil, businessGroupMembership{}, fmt.Errorf("查询分组实例关系失败: %w", err)
 	}
 	instByNode := make(map[uint][]uint, len(nodeIDs))
+	result := map[uint]struct{}{}
 	for _, m := range members {
 		instByNode[m.GroupID] = append(instByNode[m.GroupID], m.InstanceID)
+		result[m.InstanceID] = struct{}{}
 	}
-
-	result := map[uint]struct{}{}
-	for _, ids := range instByNode {
-		for _, id := range ids {
-			result[id] = struct{}{}
-		}
-	}
-
-	counts := make(map[uint]int, len(target.GroupIDs))
-	for gid, nodes := range perGroupNodes {
-		seen := map[uint]struct{}{}
-		for _, n := range nodes {
-			for _, id := range instByNode[n] {
-				seen[id] = struct{}{}
-			}
-		}
-		counts[gid] = len(seen)
-	}
-	return result, counts, nil
+	return result, businessGroupMembership{nodesByGroup: perGroupNodes, instancesByNode: instByNode}, nil
 }
 
 // BusinessTargetScope 是调用方的可访问实例范围（跨组隔离）。
@@ -363,7 +350,7 @@ func (s *BusinessTargetResolver) ResolveScoped(target BusinessTarget, scope Busi
 	}
 
 	// ① 分组展开
-	groupInstances, groupCounts, err := s.resolveGroupInstanceIDs(target, snap)
+	groupInstances, groupMembership, err := s.resolveGroupInstanceIDs(target, snap)
 	if err != nil {
 		return nil, err
 	}
@@ -392,7 +379,7 @@ func (s *BusinessTargetResolver) ResolveScoped(target BusinessTarget, scope Busi
 
 	if len(candidate) == 0 {
 		return &BusinessResolvedTarget{
-			Groups: buildGroupRefs(target.GroupIDs, snap, groupCounts),
+			Groups: buildGroupRefs(target.GroupIDs, snap, groupMembership, nil),
 		}, nil
 	}
 
@@ -432,14 +419,19 @@ func (s *BusinessTargetResolver) ResolveScoped(target BusinessTarget, scope Busi
 	return &BusinessResolvedTarget{
 		InstanceIDs: finalIDs,
 		Instances:   instances,
-		Groups:      buildGroupRefs(target.GroupIDs, snap, groupCounts),
+		Groups:      buildGroupRefs(target.GroupIDs, snap, groupMembership, finalIDs),
 	}, nil
 }
 
 // buildGroupRefs 按请求顺序（去重）构造命中分组展示项；不存在的分组跳过。
-func buildGroupRefs(groupIDs []uint, snap *groupTreeSnapshot, counts map[uint]int) []BusinessGroupRef {
+// 只统计最终实例集合中的成员，避免预览计数暴露未授权或已被筛掉的实例。
+func buildGroupRefs(groupIDs []uint, snap *groupTreeSnapshot, membership businessGroupMembership, finalIDs []uint) []BusinessGroupRef {
 	if len(groupIDs) == 0 || snap == nil {
 		return nil
+	}
+	final := make(map[uint]struct{}, len(finalIDs))
+	for _, id := range finalIDs {
+		final[id] = struct{}{}
 	}
 	seen := map[uint]struct{}{}
 	refs := make([]BusinessGroupRef, 0, len(groupIDs))
@@ -452,11 +444,23 @@ func buildGroupRefs(groupIDs []uint, snap *groupTreeSnapshot, counts map[uint]in
 		if !ok {
 			continue
 		}
+		count := 0
+		if len(final) > 0 {
+			matched := map[uint]struct{}{}
+			for _, nodeID := range membership.nodesByGroup[gid] {
+				for _, instanceID := range membership.instancesByNode[nodeID] {
+					if _, ok := final[instanceID]; ok {
+						matched[instanceID] = struct{}{}
+					}
+				}
+			}
+			count = len(matched)
+		}
 		refs = append(refs, BusinessGroupRef{
 			ID:            node.ID,
 			Name:          node.Name,
 			Path:          snap.path(node.ID),
-			InstanceCount: counts[gid],
+			InstanceCount: count,
 		})
 	}
 	return refs

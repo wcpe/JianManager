@@ -14,7 +14,31 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/controlplane/service"
 )
+
+// TestBusinessBatch_AuditUsesInstanceSetHash 动作标识长于 TargetID 列容量时仍独立留痕。
+func TestBusinessBatch_AuditUsesInstanceSetHash(t *testing.T) {
+	db := setupTestDB(t)
+	h := NewBusinessBatchHandler(nil, nil, service.NewAuditService(db))
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest("POST", "/api/v1/business/batch", nil)
+	setHash := service.BusinessTargetHash([]uint{11, 22})
+	domain, action := strings.Repeat("d", 40), strings.Repeat("a", 40)
+	h.recordAudit(c, service.BusinessBatchRequest{}, &service.BusinessBatchResponse{
+		Total: 2, Succeeded: 1, Timeout: 1, InstancesHash: setHash,
+		Action: service.BusinessAction{Domain: domain, Action: action, Risk: service.BusinessActionRiskRead},
+	})
+	var got model.AuditLog
+	require.NoError(t, db.Where("action = ?", "business.batch").First(&got).Error)
+	assert.Equal(t, setHash, got.TargetID)
+	assert.Len(t, got.TargetID, 64)
+	require.NotNil(t, got.Domain)
+	require.NotNil(t, got.Verb)
+	assert.Equal(t, domain, *got.Domain)
+	assert.Equal(t, action, *got.Verb)
+	assert.Equal(t, service.BusinessOutcomeUnknown, got.Error)
+}
 
 // mkBatchRouterGroup 通过平台管理员 API 建实例组织分组（分组树），返回分组 ID。
 func mkBatchRouterGroup(t *testing.T, r *gin.Engine, admin string, name string, parentID *uint) uint {
@@ -65,8 +89,8 @@ func TestBusinessBatchPreview_LowRisk(t *testing.T) {
 	r, _, admin, orgGroup, ids := newBatchRouterFixture(t, 3)
 
 	w := makeRequest(r, "POST", "/api/v1/business/batch/preview", map[string]any{
-		"target":     map[string]any{"groupIds": []uint{orgGroup}, "includeDescendants": true},
-		"actionRisk": "WRITE",
+		"target": map[string]any{"groupIds": []uint{orgGroup}, "includeDescendants": true},
+		"domain": "serverops", "action": "config.set",
 	}, admin)
 	require.Equalf(t, http.StatusOK, w.Code, "预览应 200: %s", w.Body.String())
 	res := parseJSON(t, w)
@@ -94,6 +118,7 @@ func TestBusinessBatchPreview_TargetEmpty(t *testing.T) {
 	r, _, admin, orgGroup, _ := newBatchRouterFixture(t, 0)
 	w := makeRequest(r, "POST", "/api/v1/business/batch/preview", map[string]any{
 		"target": map[string]any{"groupIds": []uint{orgGroup}},
+		"domain": "serverops", "action": "status",
 	}, admin)
 	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 	assert.Equal(t, "TARGET_EMPTY", parseJSON(t, w)["code"])
@@ -103,8 +128,8 @@ func TestBusinessBatchPreview_TargetEmpty(t *testing.T) {
 func TestBusinessBatchPreview_DestructiveGivesToken(t *testing.T) {
 	r, _, admin, orgGroup, _ := newBatchRouterFixture(t, 1)
 	w := makeRequest(r, "POST", "/api/v1/business/batch/preview", map[string]any{
-		"target":     map[string]any{"groupIds": []uint{orgGroup}},
-		"actionRisk": "DESTRUCTIVE",
+		"target": map[string]any{"groupIds": []uint{orgGroup}},
+		"domain": "serverops", "action": "world.unload", "actionRisk": "READ",
 	}, admin)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	res := parseJSON(t, w)
@@ -123,6 +148,7 @@ func TestBusinessBatch_Preview_ScopeHidesInstances(t *testing.T) {
 	member := getMemberToken(t, r, "batch-nobody", "password123")
 	w := makeRequest(r, "POST", "/api/v1/business/batch/preview", map[string]any{
 		"target": map[string]any{"groupIds": []uint{orgGroup}},
+		"domain": "serverops", "action": "status",
 	}, member)
 	require.Equalf(t, http.StatusBadRequest, w.Code, w.Body.String())
 	assert.Equal(t, "TARGET_EMPTY", parseJSON(t, w)["code"])
@@ -133,7 +159,7 @@ func TestBusinessBatch_ExecuteForbidden(t *testing.T) {
 	r, _, _, orgGroup, _ := newBatchRouterFixture(t, 1)
 	member := getMemberToken(t, r, "batch-nobody", "password123")
 	w := makeRequest(r, "POST", "/api/v1/business/batch", map[string]any{
-		"domain": "activity", "action": "start", "requestId": "req-forbidden",
+		"domain": "serverops", "action": "config.set", "requestId": "req-forbidden",
 		"target": map[string]any{"groupIds": []uint{orgGroup}}, "actionRisk": "WRITE",
 	}, member)
 	require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
@@ -147,8 +173,8 @@ func TestBusinessBatch_ExecuteSync(t *testing.T) {
 	require.NoError(t, db.Model(&model.Instance{}).Where("id = ?", ids[0]).
 		Update("status", model.InstanceStatusStopped).Error)
 	w := makeRequest(r, "POST", "/api/v1/business/batch", map[string]any{
-		"domain":     "activity",
-		"action":     "start",
+		"domain":     "serverops",
+		"action":     "config.set",
 		"payload":    map[string]any{"activityId": "spring"},
 		"requestId":  "req-sync-1",
 		"target":     map[string]any{"groupIds": []uint{orgGroup}},
@@ -174,7 +200,7 @@ func TestBusinessBatch_ExecuteSync(t *testing.T) {
 func TestBusinessBatch_ExecuteIdempotentReplay(t *testing.T) {
 	r, _, admin, orgGroup, _ := newBatchRouterFixture(t, 2)
 	body := map[string]any{
-		"domain": "activity", "action": "start", "requestId": "req-replay",
+		"domain": "serverops", "action": "config.set", "requestId": "req-replay",
 		"target": map[string]any{"groupIds": []uint{orgGroup}}, "actionRisk": "WRITE",
 	}
 	first := makeRequest(r, "POST", "/api/v1/business/batch", body, admin)
@@ -190,7 +216,7 @@ func TestBusinessBatch_ExecuteIdempotentReplay(t *testing.T) {
 func TestBusinessBatch_ExecuteMissingRequestID(t *testing.T) {
 	r, _, admin, orgGroup, _ := newBatchRouterFixture(t, 1)
 	w := makeRequest(r, "POST", "/api/v1/business/batch", map[string]any{
-		"domain": "activity", "action": "start",
+		"domain": "serverops", "action": "config.set",
 		"target": map[string]any{"groupIds": []uint{orgGroup}},
 	}, admin)
 	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
@@ -209,7 +235,7 @@ func TestBusinessBatch_ExecuteConfirmationRequired(t *testing.T) {
 	addInstancesToOrgGroup(t, r, admin, regionB, other)
 
 	w := makeRequest(r, "POST", "/api/v1/business/batch", map[string]any{
-		"domain": "activity", "action": "start", "requestId": "req-conf",
+		"domain": "serverops", "action": "config.set", "requestId": "req-conf",
 		"target":     map[string]any{"groupIds": []uint{cluster}, "includeDescendants": true},
 		"actionRisk": "WRITE",
 	}, admin)
@@ -221,7 +247,7 @@ func TestBusinessBatch_ExecuteConfirmationRequired(t *testing.T) {
 func TestBusinessBatch_ExecuteStream(t *testing.T) {
 	r, _, admin, orgGroup, ids := newBatchRouterFixture(t, 5)
 	body := map[string]any{
-		"domain": "activity", "action": "start", "requestId": "req-stream",
+		"domain": "serverops", "action": "config.set", "requestId": "req-stream",
 		"target": map[string]any{"groupIds": []uint{orgGroup}}, "actionRisk": "WRITE",
 	}
 	raw, _ := json.Marshal(body)
@@ -278,11 +304,64 @@ func TestBusinessBatch_ExecuteStream(t *testing.T) {
 	assert.Equal(t, float64(len(ids)), doneEvent["offline"])
 }
 
+// TestBusinessBatchPreview_RequiresAction 旧预览缺少明确动作，不返回目标或票据。
+func TestBusinessBatchPreview_RequiresAction(t *testing.T) {
+	r, _, admin, orgGroup, _ := newBatchRouterFixture(t, 1)
+	w := makeRequest(r, "POST", "/api/v1/business/batch/preview", map[string]any{
+		"target": map[string]any{"groupIds": []uint{orgGroup}}, "actionRisk": "WRITE",
+	}, admin)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	body := parseJSON(t, w)
+	assert.Equal(t, "INVALID_REQUEST", body["code"])
+	assert.Contains(t, body["message"], "重新预览")
+	assert.NotContains(t, body, "resolved")
+	assert.NotContains(t, body, "confirmToken")
+}
+
+// TestBusinessBatch_RejectsTrailingJSON 批量入口拒绝请求体中的第二个 JSON 值。
+func TestBusinessBatch_RejectsTrailingJSON(t *testing.T) {
+	r, _, admin, _, _ := newBatchRouterFixture(t, 0)
+	for _, path := range []string{"/api/v1/business/batch/preview", "/api/v1/business/batch"} {
+		req := httptest.NewRequest("POST", path, strings.NewReader(`{"domain":"serverops","action":"status","requestId":"one-request"} {}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "text/event-stream")
+		req.Header.Set("Authorization", "Bearer "+admin)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+		assert.Equal(t, "INVALID_REQUEST", parseJSON(t, w)["code"])
+		assert.NotContains(t, w.Header().Get("Content-Type"), "text/event-stream")
+	}
+}
+
+// TestBusinessBatch_PolicyRejectionIsJSON 同一服务端拒绝在同步和 SSE 请求中都由 HTTP JSON 返回。
+func TestBusinessBatch_PolicyRejectionIsJSON(t *testing.T) {
+	r, _, admin, orgGroup, _ := newBatchRouterFixture(t, 1)
+	for _, accept := range []string{"application/json", "text/event-stream"} {
+		t.Run(accept, func(t *testing.T) {
+			raw, err := json.Marshal(map[string]any{
+				"domain": "fixture", "action": "measure", "requestId": "unknown-action",
+				"target": map[string]any{"groupIds": []uint{orgGroup}},
+			})
+			require.NoError(t, err)
+			req := httptest.NewRequest("POST", "/api/v1/business/batch", strings.NewReader(string(raw)))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept", accept)
+			req.Header.Set("Authorization", "Bearer "+admin)
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+			assert.Contains(t, w.Header().Get("Content-Type"), "application/json")
+			assert.Equal(t, "BUSINESS_ACTION_FORBIDDEN", parseJSON(t, w)["code"])
+		})
+	}
+}
+
 // TestBusinessBatch_ExecuteStream_TokenErrorIsJSON token 校验失败必须返回 JSON 错误而不是 SSE 帧。
 func TestBusinessBatch_ExecuteStream_TokenErrorIsJSON(t *testing.T) {
 	r, _, admin, orgGroup, _ := newBatchRouterFixture(t, 1)
 	body := map[string]any{
-		"domain": "activity", "action": "purge", "requestId": "req-badtoken",
+		"domain": "serverops", "action": "world.unload", "requestId": "req-badtoken",
 		"confirmToken": "bpt_not-a-real-token",
 		"actionRisk":   "DESTRUCTIVE", "reason": "x",
 	}
