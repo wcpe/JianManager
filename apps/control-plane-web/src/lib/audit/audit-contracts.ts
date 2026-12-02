@@ -18,6 +18,17 @@ export interface AuditLogInfo {
   error: string
   createdAt: string
   user?: { id: number; username: string }
+  /**
+   * 业务通道维度（仅业务下发相关审计行有值，其余为 undefined）。
+   *
+   * 这些字段是**通道事实**：往哪个域发了什么动作、从哪条入口进来。
+   * 不含 payload/output——平台不存业务内容。
+   */
+  domain?: string
+  /** 业务动作名（如 `player.kick`）。 */
+  verb?: string
+  /** 下发入口：`human`（浏览器 JWT）/ `agent`（Agent Token）。 */
+  channel?: string
 }
 
 /** 
@@ -34,6 +45,16 @@ export interface AuditQueryParams {
   from?: string
   /** 结束时间（RFC3339，含时区）。 */
   to?: string
+  /**
+   * 业务通道维度筛选。
+   *
+   * 后端把这三项做成独立可索引列（而不是塞在 detail JSON 里），
+   * 所以按业务域回溯走索引而非全表扫描。留空表示该维度不过滤。
+   */
+  domain?: string
+  verb?: string
+  /** `human` / `agent`。 */
+  channel?: string
 }
 
 export interface AuditLogPage {

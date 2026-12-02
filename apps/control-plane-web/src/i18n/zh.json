@@ -3498,7 +3498,16 @@
       "mcp.session.kick": "MCP 会话踢线"
     },
     "failed": "失败",
-    "errorContent": "错误内容"
+    "errorContent": "错误内容",
+    "domain": "业务域",
+    "domainPlaceholder": "业务域",
+    "verb": "业务动作",
+    "verbPlaceholder": "业务动作",
+    "channel": "下发入口",
+    "allChannels": "全部入口",
+    "channelHuman": "人工（浏览器）",
+    "channelAgent": "Agent（程序/CLI）",
+    "businessChannelHint": "业务下发入口与目标域；平台只记通道事实，不存 payload"
   },
   "importServer": {
     "entry": "导入现有服务器",

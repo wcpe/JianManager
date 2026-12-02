@@ -55,6 +55,8 @@ func (h *BusinessHandler) Dispatch(c *gin.Context) {
 	}
 	var req businessDispatchRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
+		// 中间件不再兜底业务审计,拒绝路径必须自行留痕——谁在尝试下发属于安全审计事实。
+		h.recordBusinessRejectedAudit(c, "invalid_request")
 		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "请求参数错误"})
 		return
 	}
@@ -65,6 +67,8 @@ func (h *BusinessHandler) Dispatch(c *gin.Context) {
 		return
 	}
 	if !canAccessInstance(c, h.authz, id) {
+		// 越权/越界访问尝试同样留痕;目标类型仍记 instance(若存在)以便按实例维度审计。
+		h.recordBusinessRejectedAudit(c, "not_found")
 		c.JSON(http.StatusNotFound, gin.H{"error": "NOT_FOUND", "message": "实例不存在"})
 		return
 	}
@@ -159,6 +163,20 @@ func (h *BusinessHandler) recordBusinessAudit(c *gin.Context, instanceID uint, r
 		getUserID(c), action, "instance", strconv.FormatUint(uint64(instanceID), 10),
 		marshalAuditDetail(detail), c.ClientIP(), success, outcome,
 		service.BusinessFact(resolved.Domain, resolved.Action),
+	)
+}
+
+// recordBusinessRejectedAudit 记录未进入下发阶段的拒绝(畸形请求/无权访问)。
+// 中间件兜底取消后,这类尝试不再有任何留痕;拒绝审计只记固定分类码,不带请求正文。
+func (h *BusinessHandler) recordBusinessRejectedAudit(c *gin.Context, outcome string) {
+	if h.audit == nil {
+		return
+	}
+	id, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	h.audit.RecordChannelSafe(
+		getUserID(c), "business.rejected", "instance", strconv.FormatUint(id, 10),
+		"", c.ClientIP(), false, outcome,
+		service.BusinessFact("", ""),
 	)
 }
 

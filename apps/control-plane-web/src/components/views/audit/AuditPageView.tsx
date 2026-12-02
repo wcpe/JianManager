@@ -32,6 +32,20 @@ import { cardSurface, cardSurfaceTone, cn } from '@jianmanager/ui'
  */
 const SENTINEL_ALL = '__all__'
 
+/**
+ * 业务下发入口选项。
+ *
+ * 只区分「谁下的」这一件事：浏览器里的人（human）还是持有 Agent Token 的
+ * 程序/CLI（agent）。不含任何业务语义。
+ */
+function CHANNEL_OPTIONS(t: TFunction): ComboboxOption[] {
+  return [
+    { value: SENTINEL_ALL, label: t('audit.allChannels') },
+    { value: 'human', label: t('audit.channelHuman') },
+    { value: 'agent', label: t('audit.channelAgent') },
+  ]
+}
+
 /** 
  * 行高估算（px阶段 6 视口裁剪用）。行高由行内单元格的行数唯一决定：
  * `px-3 py-2`(16) + 最高单元格 + `border-b`(1)，实测（Chromium 1440×900，root 16px）：
@@ -301,6 +315,32 @@ export function AuditPageView({
           aria-label={t('audit.to')}
           className="h-9 w-52"
         />
+        {/* 业务通道维度：选中任一项后自然只剩业务下发记录
+            （非业务审计行这三列是 NULL，不参与匹配）。 */}
+        <Input
+          value={filter.domain}
+          onChange={(e) => onChangeFilter({ domain: e.target.value })}
+          placeholder={t('audit.domainPlaceholder')}
+          aria-label={t('audit.domain')}
+          className="h-9 w-36"
+        />
+        <Input
+          value={filter.verb}
+          onChange={(e) => onChangeFilter({ verb: e.target.value })}
+          placeholder={t('audit.verbPlaceholder')}
+          aria-label={t('audit.verb')}
+          className="h-9 w-36"
+        />
+        <Combobox
+          options={CHANNEL_OPTIONS(t)}
+          value={filter.channel === '' ? SENTINEL_ALL : filter.channel}
+          onChange={(v) => onChangeFilter({ channel: v === SENTINEL_ALL ? '' : v })}
+          placeholder={t('audit.channel')}
+          className="h-9 w-32"
+          // 入口是受控词表(human/agent):自由输入只会精确匹配不到任何记录,
+          // 输入错误回车即把列表清空且无从下手排查,故禁止自定义值。
+          allowCustom={false}
+        />
       </ScopeBar>
 
       {/*阶段 6 补丁：数据未到时不再只显示一行「加载中」文字。页头与筛选条本来就先渲染，
@@ -462,6 +502,19 @@ function AuditRow({
         <span className="min-w-0 flex-1 truncate text-muted-foreground">
           {log.targetType && `${log.targetType}#${log.targetId}`}
         </span>
+        {/* 业务通道徽标：只有业务下发审计行才有 domain/verb。
+            展示「域·动作」与入口，回答「谁从哪条路往哪个域下了什么动作」；
+            payload/output 不在审计里，故这里也不可能展示内容。 */}
+        {log.domain && (
+          <span
+            className="shrink-0 rounded bg-primary/10 px-2 py-0.5 font-mono text-[11px] text-primary"
+            title={t('audit.businessChannelHint')}
+          >
+            {log.domain}
+            {log.verb ? `.${log.verb}` : ''}
+            {log.channel ? ` · ${log.channel}` : ''}
+          </span>
+        )}
         {/*失败操作红色徽章，一眼定位报错操作。 */}
         {log.failed && (
           <span className="shrink-0 rounded-full bg-destructive/10 px-2 py-0.5 text-[11px] font-medium text-destructive">
