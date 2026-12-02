@@ -3544,7 +3544,16 @@
       "mcp.session.kick": "MCP session kick"
     },
     "failed": "Failed",
-    "errorContent": "Error"
+    "errorContent": "Error",
+    "domain": "Domain",
+    "domainPlaceholder": "Domain",
+    "verb": "Business action",
+    "verbPlaceholder": "Business action",
+    "channel": "Channel",
+    "allChannels": "All channels",
+    "channelHuman": "Human (browser)",
+    "channelAgent": "Agent (program/CLI)",
+    "businessChannelHint": "Business dispatch channel and target domain; only channel facts are recorded, never payload"
   },
   "importServer": {
     "entry": "Import existing server",
