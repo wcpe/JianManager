@@ -362,3 +362,18 @@ func TestOutputDecoder_RealUTF8ChineseStillLocksUTF8(t *testing.T) {
 	more := d.Write([]byte("继续\n"))
 	require.Equal(t, "继续\n", string(more), "真 UTF-8 源不得被误转 GBK")
 }
+
+func TestOutputDecoder_EmojiUTF8NotMislockedAsGB(t *testing.T) {
+	// 回归:首块为 emoji+ASCII 的 UTF-8 输出不得被 GB 投票误判——
+	// 「🚀 Ready」按 GB18030 强解会凑出基本区汉字(馃殌),但高字节占比不过半,
+	// 真实身份是 UTF-8,后续中文输出必须照常解码。
+	dec := newOutputDecoder()
+	first := dec.Write([]byte("🚀 Ready\n"))
+	if !utf8.Valid(first) {
+		t.Fatalf("首块输出不是合法 UTF-8: %q", first)
+	}
+	second := dec.Write([]byte("准备就绪\n"))
+	if string(second) != "准备就绪\n" {
+		t.Fatalf("UTF-8 中文被错误转码: %q", second)
+	}
+}

@@ -194,7 +194,13 @@ func (d *outputDecoder) decide(head []byte) []byte {
 			d.charset = charsetUTF8
 			return head
 		}
-		if decoded, ok := decodeGBTrusted(head); ok && hasCommonCJK(decoded) {
+		// 密度护栏:emoji 等 UTF-8 多字节字符按 GB18030 强解也能凑出基本区汉字
+		// (如「🚀 Ready」解出「馃殌 Ready」),单靠 CJK 投票会把真 UTF-8 误判成 GB。
+		// 真实 GBK 中文内容高字节占比极高(每个汉字两字节皆高位),而 UTF-8 混杂内容
+		// (emoji+ASCII)密度低得多——高字节未过半时不采信 GB 投票,维持 UTF-8 判定。
+		// 取舍:密集的 UTF-8 非 CJK 文字(如纯西里尔)仍可能被 GB 投票抢走,
+		// 但游戏控制台内容以英文/中文/emoji 为主,此方向代价可接受。
+		if decoded, ok := decodeGBTrusted(head); ok && hasCommonCJK(decoded) && highByteDominant(head) {
 			d.charset = charsetGB
 			d.gbk = simplifiedchinese.GB18030.NewDecoder()
 			return decoded
@@ -211,6 +217,20 @@ func (d *outputDecoder) decide(head []byte) []byte {
 	// 刻意不「猜」GBK —— 猜错会静默制造乱码，比保留原始字节更糟。
 	d.charset = charsetUTF8
 	return head
+}
+
+// highByteDominant 报告高字节(>=0x80)是否占比过半——GBK 中文密度的必要特征。
+func highByteDominant(p []byte) bool {
+	if len(p) == 0 {
+		return false
+	}
+	high := 0
+	for _, b := range p {
+		if b >= 0x80 {
+			high++
+		}
+	}
+	return high*2 > len(p)
 }
 
 // hasCommonCJK 报告字节串按 UTF-8 解读后是否含常见汉字(CJK 统一表意文字基本区)。
