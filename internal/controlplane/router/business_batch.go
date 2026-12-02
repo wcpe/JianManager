@@ -126,7 +126,7 @@ func (h *BusinessBatchHandler) Preview(c *gin.Context) {
 		return
 	}
 	access := getAccess(c)
-	if access == nil || !access.HasPermission(service.PermInstanceOperate) {
+	if access == nil || (!access.HasPermission(service.PermInstanceOperate) && !access.HasPermission(service.PermInstanceBusinessWrite)) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "FORBIDDEN", "message": "权限不足"})
 		return
 	}
@@ -421,7 +421,12 @@ func (h *BusinessBatchHandler) recordAudit(c *gin.Context, req service.BusinessB
 	} else if !success {
 		outcome = "partial_or_unavailable"
 	}
-	h.audit.RecordChannelSafe(getUserID(c), "business.batch", "business", resp.InstancesHash,
+	targetID := resp.InstancesHash
+	if len(resp.Results) == 1 {
+		// 单实例写经批量确认链执行时仍保留实例级审计目标；批量集合才使用集合指纹。
+		targetID = strconv.FormatUint(uint64(resp.Results[0].InstanceID), 10)
+	}
+	h.audit.RecordChannelSafe(getUserID(c), "business.batch", "business", targetID,
 		marshalAuditDetail(detail), c.ClientIP(), success, outcome, businessBatchAuditFact(c, resp.Action))
 }
 

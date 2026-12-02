@@ -1099,7 +1099,7 @@
 
 ### POST /api/v1/business/batch/preview
 - **描述**: 解析范围内的批量目标，逐个按服务端策略核对动作，取最高可信动作风险再结合影响面评估；必要时签发 `confirmToken`。不下发业务动作，可重复调用。
-- **权限**: `instance:operate`；目标按调用者的实例范围收敛。
+- **权限**: `instance:operate` 或 `instance:business:write`；目标按调用者的实例范围收敛。写权限可预览是执行确认链的必要前置，票据本身不授予执行权限。
 - **请求**: `{ "target":{"groupIds":[1],"includeDescendants":true}, "domain":"serverops", "action":"status" }`。三个字段必填；目标选择条件为 **AND** 语义。旧 `actionRisk` 可传但会忽略，不授权、也不能降低风险；新客户端不应发送它。
 - **响应** (200): `{ "resolved":{"instanceCount":87,"online":80,"offline":7,"instanceIds":[...],"truncated":false}, "groups":[...], "risk":{"level":"high","reasons":["影响 87 个实例"],"requiresConfirmation":true,"requiresReason":false}, "confirmToken":"...", "expiresAt":"..." }`。客户端按服务端的 `risk`、`requiresConfirmation` 和 `requiresReason` 展示与确认，不自行评估风险。
 - **票据**: 仅在需要确认时签发，绑定签发者、解析后的目标集合、规范化动作和确认风险；票据不授予权限。

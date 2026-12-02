@@ -120,7 +120,7 @@ paths:
       tags: [business]
       summary: 解析批量目标并评估风险（两阶段流程第一步）
       description: |
-        需要 `instance:operate`，目标按实例权限范围收敛。提交目标与明确的 `domain` / `action`；
+        需要 `instance:operate` 或 `instance:business:write`，目标按实例权限范围收敛。提交目标与明确的 `domain` / `action`；
         旧客户端只发送目标会收到 400，升级客户端后重新预览。此接口不下发业务动作，可重复调用。
 
         控制面为每个目标验证动作策略，取最高可信分类，再结合目标规模、拓扑和在线状态评估影响面。
