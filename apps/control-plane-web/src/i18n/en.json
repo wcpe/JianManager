@@ -592,7 +592,9 @@
       "ops": "Ops console",
       "terminal": "Terminal only",
       "resource": "Resources"
-    }
+    },
+    "cardServerOps": "Server ops",
+    "cardServerOpsDesc": "serverops domain: players / worlds / config / whitelist"
   },
   "superWorkbench": {
     "title": "Super Workbench",
@@ -7253,5 +7255,43 @@
     "pathRequired": "Enter the log path",
     "pathMustBeRelative": "Must be relative to the instance work dir (no leading / or drive letter)",
     "pathEscapes": "Path must not escape the instance work dir (..)"
+  },
+  "businessBatch": {
+    "title": "Batch business command",
+    "subtitle": "Dispatch the same domain.action to selected instances; preview risk first, then execute",
+    "targetCount": "{{count}} selected",
+    "domain": "Domain",
+    "action": "Action",
+    "payload": "Payload",
+    "payloadHint": "Enter a JSON object or leave blank. The platform does not interpret business fields.",
+    "preview": "Preview & assess",
+    "execute": "Confirm & execute",
+    "domainActionRequired": "Fill in both domain and action first",
+    "reason": "Reason (required)",
+    "reasonPlaceholder": "This risk level requires a reason; it is forwarded to the plugin audit trail",
+    "reasonRequired": "A reason is required at this risk level",
+    "resolved": "Affects {{count}} instances ({{online}} online / {{offline}} offline)",
+    "truncated": "Instance ID list truncated (first 100 shown); use groups and counts for the full set",
+    "tokenExpires": "Confirmation token valid until {{at}}; preview again after expiry or target drift",
+    "previewAgain": "The confirmation is no longer valid. Preview again before executing.",
+    "retrySameRequest": "Retry original request",
+    "awaitingReceipt": "Waiting for the outcome of request {{id}}. Closing this panel does not cancel it.",
+    "unknownOutcome": "Outcome unknown (request {{id}}). You can only retry the original request. If the control plane may have restarted, verify its outcome first.",
+    "verifyOutcome": "Verify the outcome of request {{id}} before sending any new request.",
+    "resultSummary": "Done: {{succeeded}} succeeded / {{failed}} failed / {{offline}} offline / {{timeout}} timed out / {{skipped}} skipped, {{total}} total",
+    "partialFailure": "Batch not fully successful: {{succeeded}} succeeded / {{failed}} failed / {{offline}} offline / {{timeout}} timed out / {{skipped}} skipped, {{total}} total",
+    "allSucceeded": "Batch complete: {{succeeded}}/{{total}} succeeded",
+    "risk": {
+      "low": "Low risk",
+      "medium": "Caution",
+      "high": "High risk",
+      "critical": "Critical risk"
+    },
+    "executeFailed": "Batch business command failed",
+    "open": "Batch business command",
+    "streamEndedWithoutResult": "No final result was received for the batch",
+    "progressLabel": "Processed {{done}} / {{total}}",
+    "progressHint": "Closing the panel or losing connection does not cancel dispatched commands; they keep running to completion."
   }
+
 }

@@ -592,7 +592,9 @@
       "ops": "运维台",
       "terminal": "纯终端",
       "resource": "资源"
-    }
+    },
+    "cardServerOps": "服务器运维",
+    "cardServerOpsDesc": "serverops 业务域：玩家 / 世界 / 配置 / 白名单"
   },
   "superWorkbench": {
     "title": "超级工作台",
@@ -7253,5 +7255,43 @@
     "pathRequired": "请填写日志路径",
     "pathMustBeRelative": "必须是相对实例工作目录的路径（不能以 / 或盘符开头）",
     "pathEscapes": "路径不能跳出实例工作目录（.. 越界）"
+  },
+  "businessBatch": {
+    "title": "业务批量命令",
+    "subtitle": "对选中实例批量下发同一 domain.action；先预览风险评估，再执行",
+    "targetCount": "已选 {{count}} 台",
+    "domain": "业务域（domain）",
+    "action": "动作（action）",
+    "payload": "载荷（payload）",
+    "payloadHint": "填写 JSON 对象或留空，平台不解释业务字段。",
+    "preview": "预览与评估",
+    "execute": "确认执行",
+    "domainActionRequired": "请先填写业务域与动作",
+    "reason": "操作原因（必填）",
+    "reasonPlaceholder": "该级别动作要求说明原因，将透传给插件审计流水",
+    "reasonRequired": "该风险级别必须先填写操作原因",
+    "resolved": "影响 {{count}} 台（在线 {{online}} / 离线 {{offline}}）",
+    "truncated": "实例 ID 列表已截断（仅展示前 100 个），完整集合以分组与数量为准",
+    "tokenExpires": "确认令牌有效至 {{at}}，超时或目标变动需重新预览",
+    "previewAgain": "确认已失效，请重新预览后再执行。",
+    "retrySameRequest": "重试原请求",
+    "awaitingReceipt": "正在等待请求 {{id}} 的执行回执。关闭面板不会取消该请求。",
+    "unknownOutcome": "执行结果未知（请求 {{id}}），只可重试原请求。若控制面可能已重启，请先核验结果。",
+    "verifyOutcome": "执行结果待核验（请求 {{id}}），请先确认实际结果，再发起新操作。",
+    "resultSummary": "执行完成：成功 {{succeeded}} / 失败 {{failed}} / 离线 {{offline}} / 超时 {{timeout}} / 跳过 {{skipped}}，共 {{total}} 台",
+    "partialFailure": "批量执行未全部成功：成功 {{succeeded}} / 失败 {{failed}} / 离线 {{offline}} / 超时 {{timeout}} / 跳过 {{skipped}}，共 {{total}} 台",
+    "allSucceeded": "批量执行完成：{{succeeded}}/{{total}} 台全部成功",
+    "risk": {
+      "low": "低风险",
+      "medium": "需留意",
+      "high": "高风险",
+      "critical": "高危"
+    },
+    "executeFailed": "业务批量命令执行失败",
+    "open": "业务批量命令",
+    "streamEndedWithoutResult": "未收到本批次的最终回执",
+    "progressLabel": "已处理 {{done}} / {{total}}",
+    "progressHint": "关闭面板或断开连接不会取消已下发的命令，它们会继续执行完成。"
   }
+
 }

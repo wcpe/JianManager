@@ -7,6 +7,7 @@ import BusinessSegment from './BusinessSegment'
 import BusinessDomainStatus from './BusinessDomainStatus'
 import InstanceResourceCard from './InstanceResourceCard'
 import PluginManager from '@/components/plugins/PluginManager'
+import ServerOpsSegment from './ServerOpsSegment'
 
 /** 
  * 卡片内容分发器：按卡片类型渲染既有工作区面板。
@@ -15,6 +16,7 @@ import PluginManager from '@/components/plugins/PluginManager'
  * 终端 {@link TerminalPane} / 资源（{@link InstanceResourceCard}，文件+配置合一，承213）/
  * 插件 {@link PluginManager} / 监控 {@link MetricsTabSegment} / 服务器状态 {@link ServerStateSegment} /
  * JBIS 业务 {@link BusinessSegment}（manifest 驱动的通用业务台后具体业务操作统一由它承载）/
+ * 服务器运维 {@link ServerOpsSegment}（serverops 域的可操作面板）/
  * 业务域状态 {@link BusinessDomainStatus}（业务卡片内的只读概览）/
  * Bot {@link BotSegment}。
  *
@@ -81,6 +83,13 @@ export default function WorkspaceCardBody({ instanceId, type, persistTerminal = 
             <BusinessDomainStatus instanceId={instanceId} className="max-h-72" />
           </div>
           <BusinessSegment instanceId={instanceId} />
+        </div>
+      )
+    case 'serverops':
+      // 服务器运维专用卡：把 serverops 回执渲染成可直接操作的面板（玩家/世界/配置/白名单）。
+      return (
+        <div className="flex h-full min-h-0 flex-col overflow-hidden">
+          <ServerOpsSegment instanceId={instanceId} />
         </div>
       )
     case 'bot':
