@@ -33,6 +33,8 @@ var (
 	ErrInvalidInstanceType = errors.New("无效的实例类型")
 	// ErrStartCommandRequired 非 docker 实例缺启动命令（docker 可空，交镜像 entrypoint 自管启动）。
 	ErrStartCommandRequired = errors.New("非 docker 实例必须提供启动命令")
+	// ErrInvalidLaunchSpec 结构化启动规格不是可派生启动命令的有效 JSON。
+	ErrInvalidLaunchSpec = errors.New("无效的结构化启动规格")
 )
 
 // PreflightError 启动预检未通过错误：携带面向用户的原因，供 HTTP 层映射 422 PREFLIGHT_FAILED。
@@ -885,6 +887,13 @@ func (s *InstanceService) Update(id uint, f UpdateInstanceFields) (*model.Instan
 		updates["start_command"] = sanitized
 	}
 	if f.LaunchSpec != nil {
+		if spec, err := parseLaunchSpec(*f.LaunchSpec); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidLaunchSpec, err)
+		} else if spec != nil {
+			if _, err := deriveStartCommand(spec); err != nil {
+				return nil, fmt.Errorf("%w: %v", ErrInvalidLaunchSpec, err)
+			}
+		}
 		updates["launch_spec"] = *f.LaunchSpec
 	}
 	if f.AutoStart != nil {

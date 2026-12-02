@@ -374,6 +374,10 @@ func (h *InstanceHandler) Update(c *gin.Context) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "NOT_FOUND", "message": "实例不存在"})
 			return
 		}
+		if errors.Is(err, service.ErrInvalidLaunchSpec) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": err.Error()})
+			return
+		}
 		if errors.Is(err, service.ErrInvalidInstanceRole) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": err.Error()})
 			return

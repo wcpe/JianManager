@@ -251,6 +251,39 @@ func TestManagerDecodeOutputSeparatesStdoutAndStderr(t *testing.T) {
 	}
 }
 
+// TestOutputDecoder_UTF8SplitAfterDetection 锁定稳态 UTF-8 快路径回归：
+// 第一行完成编码判定后，后续块仍必须保留被切断的多字节字符，不能逐块直接交给 JSON 编码。
+func TestOutputDecoder_UTF8SplitAfterDetection(t *testing.T) {
+	d := newOutputDecoder()
+	require.Equal(t, "启动完成\n", string(d.Write([]byte("启动完成\n"))))
+	raw := []byte("解")
+	require.Empty(t, d.Write(raw[:2]))
+	require.Equal(t, "解", string(d.Write(raw[2:])))
+	require.Empty(t, d.Flush())
+}
+
+// TestOutputDecoder_FlushDecodesGBKTail 锁定 EOF 场景：无换行 GBK 诊断必须按完整缓存判定，
+// 不能再按 UTF-8 前缀裁剪尾部导致完整 GBK 字符被拆坏。
+func TestOutputDecoder_FlushDecodesGBKTail(t *testing.T) {
+	d := newOutputDecoder()
+	require.Empty(t, d.Write(mustGBKEncode(t, "启动失败")))
+	require.Equal(t, "启动失败", string(d.Flush()))
+}
+
+// TestOutputDecoder_UndecidedLimitDoesNotCorruptPrefix 锁定缓存达到判定上限时的切片别名问题：
+// 释放完整前缀与保存尾部残字必须不共享 backing array。
+func TestOutputDecoder_UndecidedLimitDoesNotCorruptPrefix(t *testing.T) {
+	d := newOutputDecoder()
+	prefix := bytes.Repeat([]byte{'a'}, 255)
+	ch := []byte("中")
+	first := append(append([]byte(nil), prefix...), ch[0])
+	out := d.Write(first)
+	require.Len(t, out, 255)
+	require.Equal(t, string(prefix), string(out))
+	require.Empty(t, d.Write(ch[1:]))
+	require.Equal(t, "中", string(d.Flush()))
+}
+
 // noNewlineCrashCmd 输出一段无换行短诊断后以非零码退出。
 func noNewlineCrashCmd() string {
 	if runtime.GOOS == "windows" {

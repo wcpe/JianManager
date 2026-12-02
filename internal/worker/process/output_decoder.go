@@ -84,10 +84,6 @@ func (d *outputDecoder) Write(p []byte) []byte {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	// 快路径：已判定 UTF-8 且无残字节 —— 直接透传，零扫描零分配。
-	if d.charset == charsetUTF8 && len(d.carry) == 0 {
-		return p
-	}
 	return d.writeLocked(p)
 }
 
@@ -119,7 +115,7 @@ func (d *outputDecoder) Flush() []byte {
 		// 末尾残缺字节已经没有补齐机会，原样放出比静默丢掉更可诊断。
 		return pending
 	default:
-		out := d.decideBestEffort(pending)
+		out := d.decide(pending)
 		if len(d.carry) > 0 {
 			out = append(out, d.carry...)
 			d.carry = d.carry[:0]
@@ -169,7 +165,7 @@ func (d *outputDecoder) detect(buf []byte) []byte {
 		return nil
 	}
 	// 达到上限仍无换行：尽力判定，避免无限缓存。
-	pending := d.carry
+	pending := append([]byte(nil), d.carry...)
 	d.carry = d.carry[:0]
 	return d.decideBestEffort(pending)
 }

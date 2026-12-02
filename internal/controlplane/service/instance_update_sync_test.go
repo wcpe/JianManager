@@ -119,3 +119,27 @@ func TestDelegateRestart_StopsWhenLaunchSpecRegistrationFails(t *testing.T) {
 	require.Equal(t, model.InstanceStatusStopping, got.Status, "未派发重启不能冒称服务器已崩溃，等待心跳收敛")
 	require.Contains(t, got.StatusReason, "重启前同步最新启动规格失败")
 }
+
+// TestInstanceUpdate_RejectsInvalidLaunchSpec 验证结构化启动规格必须先通过创建同款校验，
+// 否则数据库会保存后续克隆/启动都无法解析或派生命令的坏 JSON。
+func TestInstanceUpdate_RejectsInvalidLaunchSpec(t *testing.T) {
+	db := newInstanceUpdateSyncDB(t)
+	node := &model.Node{UUID: "node-invalid-launchspec", Name: "invalid-launchspec-node", Host: "127.0.0.1", Status: model.NodeStatusOnline, OS: "linux"}
+	require.NoError(t, db.Create(node).Error)
+	inst := &model.Instance{NodeID: node.ID, Name: "invalid-launchspec", Type: model.InstanceTypeMinecraftJava, ProcessType: model.ProcessTypeDaemon, StartCommand: "java -jar server.jar", WorkDir: "var/servers/invalid-launchspec"}
+	require.NoError(t, db.Create(inst).Error)
+	svc := NewInstanceService(db, NewGroupService(db), cpgrpc.NewClientPool())
+	t.Cleanup(svc.Shutdown)
+
+	badJSON := `{"memoryMb":2048,"coreJar":"server.jar"`
+	_, err := svc.Update(inst.ID, UpdateInstanceFields{LaunchSpec: &badJSON})
+	require.ErrorIs(t, err, ErrInvalidLaunchSpec)
+
+	missingJar := `{"memoryMb":2048}`
+	_, err = svc.Update(inst.ID, UpdateInstanceFields{LaunchSpec: &missingJar})
+	require.ErrorIs(t, err, ErrInvalidLaunchSpec)
+
+	clear := ""
+	_, err = svc.Update(inst.ID, UpdateInstanceFields{LaunchSpec: &clear})
+	require.NoError(t, err, "显式清空 launchSpec 的既有语义必须保留")
+}

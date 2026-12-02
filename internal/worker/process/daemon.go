@@ -276,6 +276,9 @@ func (d *daemonStrategy) readLoop(conn net.Conn) {
 			// 经此扇出崩溃现场供组装快照上报 CP。老 wrapper 不发事件帧，此分支自然不触达。
 			if fr.Type == daemon.TypeEvent {
 				if ev, ok := daemon.DecodeExitEvent(fr.Payload); ok {
+					// 退出事件先于 socket 关闭到达：崩溃快照同步取终端缓冲，必须先排空
+					// 无换行的尾部输出；连接关闭时的兜底 flush 仍保留，兼容旧 wrapper。
+					d.mgr.flushOutputStreams(d.spec.UUID)
 					d.mgr.emitCrash(d.spec.UUID, CrashInfo{
 						ExitCode:   ev.ExitCode,
 						Signal:     ev.Signal,
