@@ -45,6 +45,17 @@ type TerminalSession struct {
 	InstanceID string
 	Permission string
 	Conn       *websocket.Conn
+	// writeMu 串行化该连接上的全部写。gorilla 连接只允许一个并发写者，
+	// 而广播(多路输出泵)与欢迎/回放写可能同时落到同一连接——并发写会
+	// 直接 panic 拖垮整个 Worker，绝非单个终端断开那么简单。
+	writeMu sync.Mutex
+}
+
+// writeJSON 串行化写入一帧；调用方不得绕过它直接写 session.Conn。
+func (t *TerminalSession) writeJSON(v any) error {
+	t.writeMu.Lock()
+	defer t.writeMu.Unlock()
+	return t.Conn.WriteJSON(v)
 }
 
 // TerminalServer 终端 WebSocket 服务器。
@@ -161,8 +172,8 @@ func (s *TerminalServer) Handler() http.HandlerFunc {
 		s.addSession(instanceID, session)
 		slog.Info("终端已连接", "instanceId", instanceID, "permission", permission, "remote", r.RemoteAddr)
 
-		// 发送欢迎消息
-		if err := conn.WriteJSON(TerminalMessage{
+		// 发送欢迎消息（addSession 之后广播即可达本连接，必须走串行写）
+		if err := session.writeJSON(TerminalMessage{
 			Type:       "stdout",
 			InstanceID: instanceID,
 			Data:       "已连接到实例 " + instanceID + "\r\n",
@@ -177,7 +188,7 @@ func (s *TerminalServer) Handler() http.HandlerFunc {
 
 		// 回放环形缓冲区中的历史输出
 		if history := buf.ReadAll(); len(history) > 0 {
-			if err := conn.WriteJSON(TerminalMessage{
+			if err := session.writeJSON(TerminalMessage{
 				Type:       "stdout",
 				InstanceID: instanceID,
 				Data:       string(history),
@@ -285,7 +296,7 @@ func (s *TerminalServer) Broadcast(instanceID string, msgType, data string) {
 	}
 
 	for _, session := range sessions {
-		if err := session.Conn.WriteJSON(msg); err != nil {
+		if err := session.writeJSON(msg); err != nil {
 			slog.Warn("广播消息失败", "instanceId", instanceID, "error", err)
 		}
 	}
