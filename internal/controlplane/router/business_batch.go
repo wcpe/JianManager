@@ -223,6 +223,7 @@ func (h *BusinessBatchHandler) Execute(c *gin.Context) {
 	}
 	if req.Target != nil {
 		svcReq.Target = req.Target.toService()
+		svcReq.TargetProvided = true
 	}
 
 	if wantsEventStream(c) {

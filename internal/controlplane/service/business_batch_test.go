@@ -639,6 +639,7 @@ func TestBusinessBatch_ConfirmationBindsPerTargetRisk(t *testing.T) {
 	require.ErrorIs(t, err, ErrBusinessTokenInvalid)
 	changed = base
 	changed.Target = BusinessTarget{InstanceIDs: []uint{f.insts[0].ID}}
+	changed.TargetProvided = true
 	_, err = f.svc.Execute(context.Background(), changed, BusinessTargetScope{})
 	require.ErrorIs(t, err, ErrBusinessTargetChanged)
 	rules[0].Risk = BusinessActionRiskWrite
@@ -727,4 +728,47 @@ func TestBusinessBatch_ConcurrentSameRequestID_NoDoubleDispatch(t *testing.T) {
 	}
 	assert.Equal(t, 1, f.svc.IdempotencyWindowSize())
 	assert.Equal(t, 2, f.worker.callCount(), "每个目标只能收到一次")
+}
+
+// TestBusinessBatch_Execute_ExplicitEmptyTargetWithToken 显式传空目标(而非省略)带票据时必须拒绝,
+// 不得静默沿用票据内目标执行写操作。
+func TestBusinessBatch_Execute_ExplicitEmptyTargetWithToken(t *testing.T) {
+	f := newBatchExecuteFixture(t, 1)
+	preview, err := f.svc.Preview(f.target(), "activity", "purge", "user:1", BusinessTargetScope{})
+	require.NoError(t, err)
+	require.NotEmpty(t, preview.ConfirmToken)
+
+	_, err = f.svc.Execute(context.Background(), BusinessBatchRequest{
+		ConfirmToken:   preview.ConfirmToken,
+		Target:         BusinessTarget{InstanceIDs: []uint{}},
+		TargetProvided: true,
+		Domain:         "activity", Action: "purge", RequestID: "req-explicit-empty",
+		Reason:    "x",
+		IssuerKey: "user:1",
+	}, BusinessTargetScope{})
+	require.ErrorIs(t, err, ErrBusinessTargetChanged, "显式空目标与票据目标不一致,必须拒绝")
+	assert.Equal(t, 0, f.worker.callCount(), "拒绝后不得派发任何写操作")
+}
+
+// TestBusinessBatch_Execute_IdempotentReplaySurvivesRiskDrift 实例上下线导致风险快照漂移时,
+// 同 requestId 重试仍应取回首执结果(幂等重放不重新执行,风险漂移无关)。
+func TestBusinessBatch_Execute_IdempotentReplaySurvivesRiskDrift(t *testing.T) {
+	f := newBatchExecuteFixture(t, 2)
+	req := BusinessBatchRequest{
+		Target: f.target(), Domain: "activity", Action: "start", RequestID: "req-drift",
+	}
+	first, err := f.svc.Execute(context.Background(), req, BusinessTargetScope{})
+	require.NoError(t, err)
+	require.False(t, first.IdempotentReplay)
+	calls := f.worker.callCount()
+
+	// 首执后让一台实例下线:风险快照(逐目标风险散列/等级)随之漂移。
+	require.NoError(t, f.db.Model(&model.Instance{}).Where("id = ?", f.insts[0].ID).
+		Update("status", model.InstanceStatusStopped).Error)
+
+	second, err := f.svc.Execute(context.Background(), req, BusinessTargetScope{})
+	require.NoError(t, err, "风险漂移不应阻断同号重试取回结果")
+	assert.True(t, second.IdempotentReplay)
+	assert.Equal(t, first.Total, second.Total)
+	assert.Equal(t, calls, f.worker.callCount(), "重放不得重复下发")
 }

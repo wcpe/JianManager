@@ -72,6 +72,9 @@ type BusinessInstanceResult struct {
 type BusinessBatchRequest struct {
 	// Target 目标选择。带确认令牌时可省略；若提供则必须与令牌一致。
 	Target BusinessTarget
+	// TargetProvided 标记调用方是否显式传了 target——显式传空目标与「未传」语义不同:
+	// 前者必须与票据逐字段一致(空目标永远不一致),后者才可省略沿用票据。
+	TargetProvided bool
 	// ConfirmToken 预览返回的确认令牌。
 	ConfirmToken string
 	// Domain / Action 业务信封。
@@ -143,9 +146,7 @@ type idempotencyRecord struct {
 
 // businessBatchBinding 描述重新核验后可执行的快照，防止幂等重传返回已失去权限或另一次预览的结果。
 type businessBatchBinding struct {
-	instancesHash   string
-	actionRisksHash string
-	riskLevel       string
+	instancesHash string
 }
 
 // businessBatchActionPlan 保留每台实际目标的通道选择；最高风险只用于确认。
@@ -357,7 +358,9 @@ func (s *BusinessBatchService) ExecuteWithProgress(
 	if err != nil {
 		return nil, err
 	}
-	binding := businessBatchBinding{instancesHash: resolved.Hash(), actionRisksHash: plan.risksHash, riskLevel: risk.Level}
+	// 绑定只含实例集指纹:风险快照会随实例上下线漂移,而幂等重放并不重新执行,
+	// 漂移不该阻断同号重试取回首执结果。
+	binding := businessBatchBinding{instancesHash: resolved.Hash()}
 	digest := businessBatchRequestDigest(target, req)
 	record, owner, err := s.beginIdempotent(req.IssuerKey, req.RequestID, digest, binding)
 	if err != nil {
@@ -440,7 +443,8 @@ func (s *BusinessBatchService) authenticateConfirmation(req BusinessBatchRequest
 	if err != nil {
 		return BusinessTarget{}, nil, err
 	}
-	if !bodyTarget.Empty() && !sameBusinessTarget(bodyTarget, claims.Target) {
+	// 显式提供的目标(哪怕是空选择)必须与票据内目标一致;未提供时沿用票据目标。
+	if req.TargetProvided && !sameBusinessTarget(bodyTarget, claims.Target) {
 		return BusinessTarget{}, nil, ErrBusinessTargetChanged
 	}
 	return claims.Target, claims, nil
