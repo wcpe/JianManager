@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/text/encoding/simplifiedchinese"
 	"golang.org/x/text/transform"
@@ -325,4 +326,17 @@ func TestDirect_ProcessExitFlushesNoNewlineOutput(t *testing.T) {
 	}
 	waitDirectStrategy(t, direct)
 	require.NoError(t, m.Remove(uuid))
+}
+
+// TestOutputDecoder_FlushGBBranchSanitizesInvalidTail GB 源 flush 的残缺尾部必须净化为合法
+// UTF-8:崩溃快照走 protobuf 字符串,一段非法尾部会让整个快照编码失败。
+func TestOutputDecoder_FlushGBBranchSanitizesInvalidTail(t *testing.T) {
+	d := newOutputDecoder()
+	// 先喂一段带换行的真 GBK 完成判定(「服」GBK=0xB7 0xFE,「务」=0xCE 0xF1)。
+	gbkLine := []byte{0xB7, 0xFE, 0xCE, 0xF1, '\n'}
+	_ = d.Write(gbkLine)
+	// 再喂半个 GBK 字符(0xB7 单独不成字)作为无换行尾部。
+	_ = d.Write([]byte{0xB7})
+	out := d.Flush()
+	require.True(t, utf8.Valid(out), "GB 分支 flush 必须保证合法 UTF-8,实际: %q", out)
 }

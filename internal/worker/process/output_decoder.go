@@ -105,12 +105,14 @@ func (d *outputDecoder) Flush() []byte {
 	switch d.charset {
 	case charsetGB:
 		// 末尾残缺的 GBK 字节无法组成字符；尽力解已完整部分，残缺字节原样附上。
+		// 与 UTF-8 分支同理：原始残缺字节不是合法 UTF-8，必须净化后才能进
+		// protobuf/JSON 字符串，否则崩溃快照整体编码失败。
 		out := d.decodeGB(pending)
 		if len(d.carry) > 0 {
 			out = append(out, d.carry...)
 			d.carry = d.carry[:0]
 		}
-		return out
+		return bytes.ToValidUTF8(out, []byte("\uFFFD"))
 	case charsetUTF8:
 		// 末尾残缺字节已经没有补齐机会；下游 protobuf/JSON 字符串只接受合法 UTF-8，
 		// 用替换符保留证据位置，避免一段残缺尾部导致整个崩溃快照无法编码。
