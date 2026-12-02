@@ -52,10 +52,9 @@ const (
 	charsetGB
 )
 
-// outputDecoder 是单个实例的输出流解码器，跨块保留状态。
+// outputDecoder 是单条输出流（某实例的 stdout 或 stderr）的解码器，跨块保留状态。
 //
-// 并发约定：同一实例的输出可能来自 stdout/stderr 两条 goroutine，内部加锁，
-// Write 可安全并发调用（每块一次锁，成本可忽略）。
+// 并发约定：内部加锁，Write/Flush 可安全并发调用（每块一次锁，成本可忽略）。
 type outputDecoder struct {
 	mu sync.Mutex
 
@@ -90,6 +89,43 @@ func (d *outputDecoder) Write(p []byte) []byte {
 		return p
 	}
 	return d.writeLocked(p)
+}
+
+// Flush 在输出流结束时排空缓存。
+//
+// 进程退出不会再有「下一块」提供字符边界；短小的崩溃诊断往往既没有换行也不到
+// 判定上限，若按 Write 的缓存语义处理会整段丢失。Flush 因此放宽判定时机：
+// 尽力解码已缓存内容，实在无法确认的尾部按原字节放行——保留原始证据比追求完美
+// 编码判定更重要。
+func (d *outputDecoder) Flush() []byte {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.carry) == 0 {
+		return nil
+	}
+	pending := append([]byte(nil), d.carry...)
+	d.carry = d.carry[:0]
+
+	switch d.charset {
+	case charsetGB:
+		// 末尾残缺的 GBK 字节无法组成字符；尽力解已完整部分，残缺字节原样附上。
+		out := d.decodeGB(pending)
+		if len(d.carry) > 0 {
+			out = append(out, d.carry...)
+			d.carry = d.carry[:0]
+		}
+		return out
+	case charsetUTF8:
+		// 末尾残缺字节已经没有补齐机会，原样放出比静默丢掉更可诊断。
+		return pending
+	default:
+		out := d.decideBestEffort(pending)
+		if len(d.carry) > 0 {
+			out = append(out, d.carry...)
+			d.carry = d.carry[:0]
+		}
+		return out
+	}
 }
 
 // writeLocked 是 Write 的无锁主体（供内部在已持锁时递归处理尾片段）。

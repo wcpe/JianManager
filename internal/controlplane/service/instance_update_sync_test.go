@@ -84,7 +84,7 @@ func TestInstanceUpdate_SyncsLaunchSpecToOnlineWorker(t *testing.T) {
 	require.Len(t, worker.requests, 1)
 
 	req := worker.requests[0]
-	require.Equal(t, updated.StartCommand, req.StartCommand)
+	require.Equal(t, "java -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8 -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8   -jar   new.jar", req.StartCommand, "同步给在线 Worker 的启动命令应固定控制台编码")
 	require.Equal(t, "/opt/jdk-21", req.JdkPath)
 	require.Equal(t, env, req.EnvVars)
 	require.True(t, req.AutoRestart)

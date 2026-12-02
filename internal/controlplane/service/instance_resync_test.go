@@ -59,7 +59,7 @@ func TestBuildCreateInstanceRequest(t *testing.T) {
 	assert.Equal(t, inst.UUID, spec.InstanceUuid)
 	assert.Equal(t, "lobby", spec.Name)
 	assert.Equal(t, "daemon", spec.ProcessType)
-	assert.Equal(t, "java -jar proxy.jar", spec.StartCommand)
+	assert.Equal(t, "java -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8 -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 -jar proxy.jar", spec.StartCommand, "下发给 Worker 的 Java 启动命令应固定控制台编码")
 	assert.Equal(t, "var/servers/lobby-ab12", spec.WorkDir)
 	assert.Equal(t, "/opt/jdks/temurin-21", spec.JdkPath, "应解析绑定 JDK 安装路径")
 	assert.Equal(t, "end", spec.StopCommand, "代理角色派生优雅停止命令 end")

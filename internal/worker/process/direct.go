@@ -96,6 +96,9 @@ func (d *directStrategy) waitLoop() {
 	defer d.wg.Done()
 	cmd := d.cmd
 	err := cmd.Wait()
+	// Wait 返回时 stdout/stderr 拷贝已经结束；进程不会再补齐无换行的尾部。
+	// 先排空两条流的解码缓存，避免「Missing server.jar」这类短崩溃诊断消失。
+	d.mgr.flushOutputStreams(d.spec.UUID)
 
 	d.mu.Lock()
 	if d.stdin != nil {
@@ -244,7 +247,7 @@ type instanceWriter struct {
 func (w *instanceWriter) Write(p []byte) (n int, err error) {
 	if w.manager != nil && w.manager.onOutput != nil {
 		// 输出可能为 GBK（Windows cmd / 中文 locale JVM）；按实例流式解码为 UTF-8。
-		w.manager.onOutput(w.instanceID, w.stream, w.manager.decodeOutput(w.instanceID, p))
+		w.manager.onOutput(w.instanceID, w.stream, w.manager.decodeOutput(w.instanceID, w.stream, p))
 	}
 	return len(p), nil
 }

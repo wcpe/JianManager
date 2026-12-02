@@ -2,11 +2,15 @@ package process
 
 import (
 	"bytes"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/text/encoding/simplifiedchinese"
 	"golang.org/x/text/transform"
+
+	"github.com/stretchr/testify/require"
 )
 
 // mustGBKEncode 把文本编码为 GBK 字节。
@@ -199,4 +203,93 @@ func TestCompleteUTF8Prefix(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestOutputDecoder_FlushEmitsShortNoNewlineOutput 锁定进程崩溃诊断丢失场景：
+// 「Missing server.jar」没有换行、也不到未判定缓存上限；进程退出时必须能排空，
+// 不能因为等不到下一块而整段消失。
+func TestOutputDecoder_FlushEmitsShortNoNewlineOutput(t *testing.T) {
+	d := newOutputDecoder()
+	if out := d.Write([]byte("Missing server.jar")); len(out) != 0 {
+		t.Fatalf("未判定的无换行短输出应先缓存，得到 %q", out)
+	}
+	if got := string(d.Flush()); got != "Missing server.jar" {
+		t.Fatalf("Flush 未排出短输出: %q", got)
+	}
+	if got := d.Flush(); len(got) != 0 {
+		t.Fatalf("Flush 应幂等排空，二次调用得到 %q", got)
+	}
+}
+
+// TestOutputDecoder_FlushEmitsUTF8Tail 确认 UTF-8 无换行尾部在进程退出时不丢。
+func TestOutputDecoder_FlushEmitsUTF8Tail(t *testing.T) {
+	d := newOutputDecoder()
+	if out := d.Write([]byte("启动失败")); len(out) != 0 {
+		t.Fatalf("无换行中文应先缓存，得到 %q", out)
+	}
+	if got := string(d.Flush()); got != "启动失败" {
+		t.Fatalf("Flush 未还原 UTF-8 尾部: %q", got)
+	}
+}
+
+// TestManagerDecodeOutputSeparatesStdoutAndStderr 确认两条流不共享跨块缓存。
+// stdout 的半个 UTF-8 字符必须等 stdout 自己的下一字节；stderr 到达时不能被拼进去。
+func TestManagerDecodeOutputSeparatesStdoutAndStderr(t *testing.T) {
+	m := NewManager(t.TempDir())
+	raw := []byte("解")
+	if out := m.decodeOutput("inst", "stdout", raw[:2]); len(out) != 0 {
+		t.Fatalf("stdout 半字符应先缓存，得到 %q", out)
+	}
+	if got := string(m.decodeOutput("inst", "stderr", []byte("err\n"))); got != "err\n" {
+		t.Fatalf("stderr 被 stdout 的半字符污染: %q", got)
+	}
+	if out := m.decodeOutput("inst", "stdout", raw[2:]); len(out) != 0 {
+		t.Fatalf("stdout 无换行尾部应等 Flush，得到 %q", out)
+	}
+	if got := string(m.flushOutputDecoder("inst", "stdout")); got != "解" {
+		t.Fatalf("stdout 半字符未在同流内补齐: %q", got)
+	}
+}
+
+// noNewlineCrashCmd 输出一段无换行短诊断后以非零码退出。
+func noNewlineCrashCmd() string {
+	if runtime.GOOS == "windows" {
+		return "<nul set /p=Missing server.jar& exit 1"
+	}
+	return "printf 'Missing server.jar'; exit 1"
+}
+
+// TestDirect_ProcessExitFlushesNoNewlineOutput 是端到端回归：
+// 进程只输出无换行短文本就崩溃时，Wait 后必须排空解码缓存并交付 stdout。
+func TestDirect_ProcessExitFlushesNoNewlineOutput(t *testing.T) {
+	m := NewManager(t.TempDir())
+	m.SetMemGuard(MemGuardConfig{Disabled: true})
+	uuid := "flush-crash-output"
+	require.NoError(t, createDirect(m, uuid, "CrashOutput", noNewlineCrashCmd(), t.TempDir()))
+
+	outputs := make(chan string, 4)
+	m.SetOutputHandler(func(id, stream string, data []byte) {
+		if id == uuid && stream == "stdout" && len(data) > 0 {
+			outputs <- string(data)
+		}
+	})
+
+	require.NoError(t, m.Start(uuid))
+	inst, ok := m.GetInstance(uuid)
+	require.True(t, ok)
+	direct, ok := inst.strategy.(*directStrategy)
+	require.True(t, ok)
+	t.Cleanup(func() {
+		_ = m.Remove(uuid)
+		waitDirectStrategy(t, direct)
+	})
+
+	select {
+	case got := <-outputs:
+		require.Equal(t, "Missing server.jar", got)
+	case <-time.After(10 * time.Second):
+		t.Fatal("进程退出后未收到无换行 stdout 尾部")
+	}
+	waitDirectStrategy(t, direct)
+	require.NoError(t, m.Remove(uuid))
 }

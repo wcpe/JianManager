@@ -312,13 +312,15 @@ func (m *Manager) SetOutputHandler(handler func(instanceID string, stream string
 	m.onOutput = handler
 }
 
-// decodeOutput 用**按实例**的流式解码器把原始输出字节转成 UTF-8。
+// decodeOutput 用**按实例 + 流**的流式解码器把原始输出字节转成 UTF-8。
 //
 // 取代旧的全局部级 gbkToUTF8：后者对每个字节块独立判定，块边界切断多字节字符时
 // 会把 UTF-8 误判成 GBK 而产生乱码（详见 output_decoder.go 文件头）。
+// stdout 与 stderr 不能共享解码状态：两条流的字节边界互不相关，共享 carry 会把
+// stdout 的半个字符拼到 stderr 的下一块前面。
 //
 // 同时容忍 nil 解码器表（测试可能用零值 Manager），此时退化为原样返回。
-func (m *Manager) decodeOutput(instanceID string, data []byte) []byte {
+func (m *Manager) decodeOutput(instanceID, stream string, data []byte) []byte {
 	if m == nil {
 		return data
 	}
@@ -326,13 +328,47 @@ func (m *Manager) decodeOutput(instanceID string, data []byte) []byte {
 	if m.outputDecoders == nil {
 		m.outputDecoders = make(map[string]*outputDecoder)
 	}
-	dec, ok := m.outputDecoders[instanceID]
+	key := outputDecoderKey(instanceID, stream)
+	dec, ok := m.outputDecoders[key]
 	if !ok {
 		dec = newOutputDecoder()
-		m.outputDecoders[instanceID] = dec
+		m.outputDecoders[key] = dec
 	}
 	m.outputDecodersMu.Unlock()
 	return dec.Write(data)
+}
+
+// outputDecoderKey 让实例 UUID 与流名之间出现不可见分隔符，避免字符串拼接歧义。
+func outputDecoderKey(instanceID, stream string) string {
+	return instanceID + "\x00" + stream
+}
+
+// flushOutputDecoder 在一条输出流结束时排空缓存，返回最后一段解码输出。
+func (m *Manager) flushOutputDecoder(instanceID, stream string) []byte {
+	if m == nil {
+		return nil
+	}
+	m.outputDecodersMu.Lock()
+	key := outputDecoderKey(instanceID, stream)
+	dec := m.outputDecoders[key]
+	delete(m.outputDecoders, key)
+	m.outputDecodersMu.Unlock()
+	if dec == nil {
+		return nil
+	}
+	return dec.Flush()
+}
+
+// flushOutputStreams 在进程输出流关闭时把 stdout/stderr 的残留分别交付给输出回调。
+func (m *Manager) flushOutputStreams(instanceID string) {
+	if m == nil || m.onOutput == nil {
+		return
+	}
+	for _, stream := range []string{"stdout", "stderr"} {
+		if data := m.flushOutputDecoder(instanceID, stream); len(data) > 0 {
+			m.onOutput(instanceID, stream, data)
+		}
+	}
 }
 
 // resetOutputDecoder 丢弃实例的解码器，使下一次输出重新判定编码。
@@ -344,8 +380,13 @@ func (m *Manager) resetOutputDecoder(instanceID string) {
 	if m == nil {
 		return
 	}
+	prefix := instanceID + "\x00"
 	m.outputDecodersMu.Lock()
-	delete(m.outputDecoders, instanceID)
+	for key := range m.outputDecoders {
+		if strings.HasPrefix(key, prefix) {
+			delete(m.outputDecoders, key)
+		}
+	}
 	m.outputDecodersMu.Unlock()
 }
 

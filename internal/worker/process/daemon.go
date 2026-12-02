@@ -244,6 +244,9 @@ func (d *daemonStrategy) readLoop(conn net.Conn) {
 	// 的存活判定退化（进程其实在跑，却因探活被抑制而报不在跑）。
 	// 身份比对不可省：换连后旧 readLoop 也会走到这里，不能把新连接一并清掉。
 	defer func() {
+		// 连接关闭意味着这条输出通道结束。无换行的尾部没有下一块可等，
+		// 在这里排空；若 wrapper 只是重启而实例仍存活，后续输出会开启新的判定纪元。
+		d.mgr.flushOutputStreams(d.spec.UUID)
 		d.mu.Lock()
 		if d.conn == conn {
 			d.conn = nil
@@ -265,7 +268,7 @@ func (d *daemonStrategy) readLoop(conn net.Conn) {
 					stream = "stderr"
 				}
 				// 按实例流式解码（跨块续传、源级粘滞），见 output_decoder.go。
-				data := d.mgr.decodeOutput(d.spec.UUID, fr.Payload)
+				data := d.mgr.decodeOutput(d.spec.UUID, stream, fr.Payload)
 				d.mgr.onOutput(d.spec.UUID, stream, data)
 			}
 		case daemon.ChannelControl:
