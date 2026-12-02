@@ -124,6 +124,13 @@ type Manager struct {
 	onCrash func(instanceID string, info CrashInfo)
 	// onInstanceStart 「新一轮运行开始」回调（缺陷修复）；用于按本次运行重置跨运行共享状态。
 	onInstanceStart func(instanceID string)
+	// outputDecoders 是每实例的流式字符集解码器（见 output_decoder.go）。
+	//
+	// 为何按实例持有而非每次新建：编码判定必须**按源粘滞**，跨块保留残字节与
+	// 已判定结论。每次 Write 新建会让判定逐块翻转，正是旧缺陷的成因。
+	// 由 outputDecodersMu 保护，与主锁分离以免输出热路径与实例表锁相互争用。
+	outputDecodersMu sync.Mutex
+	outputDecoders   map[string]*outputDecoder
 	// memGuard 启动内存闸配置；readMem 系统内存读数器（nil=真读数，测试注入）。
 	memGuard MemGuardConfig
 	readMem  readSysMem
@@ -291,10 +298,11 @@ func NewManager(serversDir string) *Manager {
 	// 只删空目录、失败静默，对非 systemd 环境与测试环境均为无副作用的空操作。
 	daemon.SweepEmptyDaemonCgroupDirs()
 	return &Manager{
-		instances:  make(map[string]*Instance),
-		serversDir: serversDir,
-		pidDir:     serversDir,
-		health:     newHealthState(),
+		instances:      make(map[string]*Instance),
+		serversDir:     serversDir,
+		pidDir:         serversDir,
+		health:         newHealthState(),
+		outputDecoders: make(map[string]*outputDecoder),
 	}
 }
 
@@ -302,6 +310,98 @@ func NewManager(serversDir string) *Manager {
 // 输出会路由到此处（用于桥接 WebSocket 终端）。
 func (m *Manager) SetOutputHandler(handler func(instanceID string, stream string, data []byte)) {
 	m.onOutput = handler
+}
+
+// decodeOutput 用**按实例 + 流**的流式解码器把原始输出字节转成 UTF-8。
+//
+// 取代旧的全局部级 gbkToUTF8：后者对每个字节块独立判定，块边界切断多字节字符时
+// 会把 UTF-8 误判成 GBK 而产生乱码（详见 output_decoder.go 文件头）。
+// stdout 与 stderr 不能共享解码状态：两条流的字节边界互不相关，共享 carry 会把
+// stdout 的半个字符拼到 stderr 的下一块前面。
+//
+// 同时容忍 nil 解码器表（测试可能用零值 Manager），此时退化为原样返回。
+func (m *Manager) decodeOutput(instanceID, stream string, data []byte) []byte {
+	if m == nil {
+		return data
+	}
+	m.outputDecodersMu.Lock()
+	if m.outputDecoders == nil {
+		m.outputDecoders = make(map[string]*outputDecoder)
+	}
+	key := outputDecoderKey(instanceID, stream)
+	dec, ok := m.outputDecoders[key]
+	if !ok {
+		dec = newOutputDecoder()
+		m.outputDecoders[key] = dec
+	}
+	m.outputDecodersMu.Unlock()
+	return dec.Write(data)
+}
+
+// outputDecoderKey 让实例 UUID 与流名之间出现不可见分隔符，避免字符串拼接歧义。
+func outputDecoderKey(instanceID, stream string) string {
+	return instanceID + "\x00" + stream
+}
+
+// flushOutputDecoder 在一条输出流结束时排空缓存，返回最后一段解码输出。
+func (m *Manager) flushOutputDecoder(instanceID, stream string) []byte {
+	if m == nil {
+		return nil
+	}
+	m.outputDecodersMu.Lock()
+	key := outputDecoderKey(instanceID, stream)
+	dec := m.outputDecoders[key]
+	delete(m.outputDecoders, key)
+	m.outputDecodersMu.Unlock()
+	if dec == nil {
+		return nil
+	}
+	return dec.Flush()
+}
+
+// flushOutputStreams 在进程输出流关闭时把 stdout/stderr 的残留分别交付给输出回调。
+func (m *Manager) flushOutputStreams(instanceID string) {
+	if m == nil || m.onOutput == nil {
+		return
+	}
+	for _, stream := range []string{"stdout", "stderr"} {
+		if data := m.flushOutputDecoder(instanceID, stream); len(data) > 0 {
+			m.onOutput(instanceID, stream, data)
+		}
+	}
+}
+
+// resetOutputDecoder 排空并丢弃实例的解码器，使下一次输出按新纪元重新判定编码。
+// 排空与删除必须在同一次持锁内完成：先排空再删除存在窗口——窗口内到达的字节会
+// 建立新解码器，随后被无排空删除，重启关服期的在途输出就凭空丢失。
+// 删除后到达的字节另起新解码器正常投递，仅按新纪元重新判定编码，不构成丢失。
+func (m *Manager) resetOutputDecoder(instanceID string) {
+	if m == nil {
+		return
+	}
+	prefix := instanceID + "\x00"
+	m.outputDecodersMu.Lock()
+	var pending []flushedStreamOutput
+	for key, dec := range m.outputDecoders {
+		if strings.HasPrefix(key, prefix) {
+			if data := dec.Flush(); len(data) > 0 {
+				pending = append(pending, flushedStreamOutput{stream: key[len(prefix):], data: data})
+			}
+			delete(m.outputDecoders, key)
+		}
+	}
+	m.outputDecodersMu.Unlock()
+	// 回调在锁外扇出，与包内既有约定一致。
+	if m.onOutput != nil {
+		for _, po := range pending {
+			m.onOutput(instanceID, po.stream, po.data)
+		}
+	}
+}
+
+type flushedStreamOutput struct {
+	stream string
+	data   []byte
 }
 
 // SetStateChangeHandler 设置实例状态变更回调。
@@ -848,6 +948,13 @@ func (m *Manager) startLocked(ctx context.Context, uuid string, inst *Instance) 
 	if m.onInstanceStart != nil {
 		m.onInstanceStart(uuid)
 	}
+
+	// 输出解码器同属「新纪元」：上一轮的编码判定（如「该实例是 UTF-8」）属于上一轮的进程。
+	// 实例换 JDK、换启动命令或改 locale 后编码可能已不同，必须重新判定而不是继承旧结论。
+	// 重置本身原子地完成「排空+丢弃」:重启时旧进程往往还在优雅关服,解码缓存里
+	// 可能有未交付的无换行输出——直接丢弃会让关服诊断(常见正是崩溃线索)凭空消失;
+	// 持锁内先排空再删键,之后到达的字节另起新纪元解码器正常投递,两端都不丢失。
+	m.resetOutputDecoder(uuid)
 
 	m.emitStateChange(uuid, oldState, StateStarting)
 

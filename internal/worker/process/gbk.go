@@ -7,29 +7,46 @@ import (
 	"golang.org/x/text/transform"
 )
 
-// gbkToUTF8 将 GBK 字节解码为 UTF-8。
+// 本文件保留受管进程输出字符集处理的**共享判据**。
 //
-// Windows 上 cmd.exe / Java 子进程输出常为 GBK；Linux 上中文 locale 的 JVM
-// 同样会按 GBK 写出（日志现场事故：`[Lodestone] �Ѱַ�ѽ�`），所以**不再限定平台**，
-// 改用与 logs/normalize/charset.go 相同的 auto 判定：
-//   - 合法 UTF-8 → 原样返回（绝不误判）；
-//   - 非法 UTF-8 → 尝试 GB18030（GBK 超集）解码，解码结果含 U+FFFD 视为不可信并回退原数据。
+// 历史：这里原先是 gbkToUTF8——对每个字节块独立判定「合法 UTF-8 就原样、否则按 GBK 解」。
+// 该实现在块边界切断多字节字符时会把 UTF-8 误判为 GBK，产生 `鏈嶄富: 鍦板潃宸茶` 这类乱码，
+// 已由 output_decoder.go 的按实例流式解码器取代（见该文件头部取证）。
 //
-// 受管进程的输出行经该函数的两处调用点：instanceWriter.onOutput（direct spawn）
-// 与 daemon.go 的帧转发（托管实例）。
-func gbkToUTF8(p []byte) []byte {
-	if utf8.Valid(p) {
-		return p
+// 现在这里只保留两处仍被复用、且与「按块」无关的纯函数：字节序列的编码判据。
+// 它们不再单独承担「一块字节该按什么编码解」的判定职责——那必须由持有跨块状态的
+// outputDecoder 决定，才能保证按源粘滞、残字节续传。
+
+// decodeGBTrusted 尝试按 GB18030 解码；结果含替换字符即判为不可信。
+//
+// 判据依据（与 logs/normalize 的 auto 模式一致）：真实 GBK 中文解码后不含 U+FFFD；
+// 而随机损坏字节（0xff 0xfe）、孤立截断字节（0xc4）解码后必然出现 U+FFFD。
+// 用「无替换字符」区分二者，避免把损坏数据硬解成伪文字。
+func decodeGBTrusted(p []byte) ([]byte, bool) {
+	if len(p) == 0 {
+		return p, true
 	}
-	utf8Data, _, err := transform.Bytes(simplifiedchinese.GB18030.NewDecoder(), p)
-	if err != nil || !utf8.Valid(utf8Data) {
-		return p
+	out, _, err := transform.Bytes(simplifiedchinese.GB18030.NewDecoder(), p)
+	if err != nil || !utf8.Valid(out) {
+		return nil, false
 	}
-	// GB18030 解码失败字节会产生 U+FFFD；真实 GBK 中文不会。含替换符视为不可信。
-	for i := 0; i+2 < len(utf8Data); i++ {
-		if utf8Data[i] == 0xef && utf8Data[i+1] == 0xbf && utf8Data[i+2] == 0xbd {
-			return p
+	for i := 0; i+2 < len(out); i++ {
+		if out[i] == 0xef && out[i+1] == 0xbf && out[i+2] == 0xbd {
+			return nil, false
 		}
 	}
-	return utf8Data
+	return out, true
+}
+
+// isASCII 判断整段是否全为 ASCII（无多字节字符）。
+//
+// 用途：ASCII 在 GBK 与 UTF-8 下字节完全相同，因此纯 ASCII 片段**不构成**任何
+// 编码判定证据，必须在判定阶段原样放行并推迟判定。
+func isASCII(p []byte) bool {
+	for _, b := range p {
+		if b >= 0x80 {
+			return false
+		}
+	}
+	return true
 }

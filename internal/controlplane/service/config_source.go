@@ -263,6 +263,21 @@ func (s *ConfigSourceService) UpdateSource(instanceID uint, items []SurfaceUpdat
 	if err != nil {
 		return nil, err
 	}
+	// 启动规格校验必须先于任何启动项落库：一批里同时改 startCommand 与 launchSpec 时，
+	// 若先写命令再发现规格不可派生，调用方看到的是失败但下次启动却已改用新命令。
+	for _, it := range items {
+		if it.Source == model.ConfigSourceInline && it.ItemKey == ConfigItemStartupLaunchSpec && it.InlineValue != nil {
+			spec, err := parseLaunchSpec(*it.InlineValue)
+			if err != nil {
+				return nil, err
+			}
+			if spec != nil {
+				if _, err := deriveStartCommand(spec); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
 	for _, it := range items {
 		if err := s.applySourceUpdate(inst, it, authorID); err != nil {
 			return nil, err

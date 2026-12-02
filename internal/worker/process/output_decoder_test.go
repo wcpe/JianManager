@@ -1,0 +1,403 @@
+package process
+
+import (
+	"bytes"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"golang.org/x/text/encoding/simplifiedchinese"
+	"golang.org/x/text/transform"
+
+	"github.com/stretchr/testify/require"
+)
+
+// mustGBKEncode 把文本编码为 GBK 字节。
+func mustGBKEncode(t *testing.T, s string) []byte {
+	t.Helper()
+	b, _, err := transform.Bytes(simplifiedchinese.GBK.NewEncoder(), []byte(s))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// decodeAll 按给定切分点把 data 分块喂入解码器，返回拼接后的全部输出。
+func decodeAll(d *outputDecoder, data []byte, cuts []int) []byte {
+	var out bytes.Buffer
+	prev := 0
+	for _, c := range cuts {
+		if c > len(data) {
+			c = len(data)
+		}
+		if c < prev {
+			continue
+		}
+		out.Write(d.Write(data[prev:c]))
+		prev = c
+	}
+	out.Write(d.Write(data[prev:]))
+	return out.Bytes()
+}
+
+// TestOutputDecoder_UTF8SurvivesEveryChunkBoundary 是本次缺陷的核心回归测试。
+//
+// 旧实现下，只要切块边界落在多字节字符中间就会产生乱码（实测 46% 的切点）。
+// 新解码器要求：**任意**切块方式都必须完整还原原文。
+func TestOutputDecoder_UTF8SurvivesEveryChunkBoundary(t *testing.T) {
+	const original = "服主: 地址已解析，玩家数 0，逻辑处理器 36\n"
+	raw := []byte(original)
+
+	for cut := 1; cut < len(raw); cut++ {
+		d := newOutputDecoder()
+		got := string(decodeAll(d, raw, []int{cut}))
+		if got != original {
+			t.Fatalf("在字节 %d 处切块后内容被破坏:\n got: %q\nwant: %q", cut, got, original)
+		}
+	}
+}
+
+// TestOutputDecoder_MultiChunkArbitrarySplits 用逐字节喂入（最恶劣的切分）验证不丢字。
+func TestOutputDecoder_MultiChunkArbitrarySplits(t *testing.T) {
+	const original = "[23:06:23] [Folia Async Scheduler Thread #17/INFO]: [AllinMobs] 任务重置：第36个刷怪区 · 本区域修复 0 个玩家\n"
+	raw := []byte(original)
+
+	// 每 1 字节一块。
+	cuts := make([]int, 0, len(raw))
+	for i := 1; i < len(raw); i++ {
+		cuts = append(cuts, i)
+	}
+	d := newOutputDecoder()
+	got := string(decodeAll(d, raw, cuts))
+	if got != original {
+		t.Fatalf("逐字节喂入后内容被破坏:\n got: %q\nwant: %q", got, original)
+	}
+}
+
+// TestOutputDecoder_NoMojibakeAcrossBoundaries 确认不会产出典型 GBK 误判乱码。
+func TestOutputDecoder_NoMojibakeAcrossBoundaries(t *testing.T) {
+	// 这些是 UTF-8 中文被当成 GBK 解码后最常见的产物。
+	mojibake := []string{"鏈", "嶄", "鍦", "宸", "潃", "\ufffd"}
+
+	const original = "服主: 地址已解析，玩家数 0\n"
+	raw := []byte(original)
+	for cut := 1; cut < len(raw); cut++ {
+		d := newOutputDecoder()
+		got := string(decodeAll(d, raw, []int{cut}))
+		for _, m := range mojibake {
+			if strings.Contains(got, m) {
+				t.Fatalf("切点 %d 产出乱码字符 %q: %q", cut, m, got)
+			}
+		}
+	}
+}
+
+// TestOutputDecoder_GBKStillDecoded 确认真 GBK 源仍然被正确解码（不因修复而退化）。
+func TestOutputDecoder_GBKStillDecoded(t *testing.T) {
+	const original = "[Lodestone] 已解析 BC 实例\n"
+	raw := mustGBKEncode(t, original)
+
+	// 整块
+	d := newOutputDecoder()
+	if got := string(decodeAll(d, raw, nil)); got != original {
+		t.Fatalf("整块 GBK 未正确解码: %q", got)
+	}
+
+	// 任意切块（GBK 双字节也可能被切断）
+	for cut := 1; cut < len(raw); cut++ {
+		d := newOutputDecoder()
+		got := string(decodeAll(d, raw, []int{cut}))
+		if got != original {
+			t.Fatalf("在字节 %d 处切块后 GBK 解码错误:\n got: %q\nwant: %q", cut, got, original)
+		}
+	}
+}
+
+// TestOutputDecoder_UTF8FastPathZeroCopy 确认 UTF-8 稳态走原切片直传（零拷贝）。
+func TestOutputDecoder_UTF8FastPathZeroCopy(t *testing.T) {
+	d := newOutputDecoder()
+	first := []byte("第一块中文\n")
+	if out := d.Write(first); string(out) != string(first) {
+		t.Fatalf("首块被改动: %q", out)
+	}
+
+	second := []byte("第二块中文\n")
+	out := d.Write(second)
+	if string(out) != string(second) {
+		t.Fatalf("第二块被改动: %q", out)
+	}
+	if len(out) > 0 && &out[0] != &second[0] {
+		t.Fatal("UTF-8 快路径未零拷贝直传（返回了新切片）")
+	}
+}
+
+// TestOutputDecoder_ConcurrentSafe 确认 stdout/stderr 并发写入不会数据竞争或崩坏。
+func TestOutputDecoder_ConcurrentSafe(t *testing.T) {
+	d := newOutputDecoder()
+	done := make(chan struct{})
+	for i := 0; i < 4; i++ {
+		go func() {
+			defer func() { done <- struct{}{} }()
+			for j := 0; j < 200; j++ {
+				_ = d.Write([]byte("并发输出测试 line\n"))
+			}
+		}()
+	}
+	for i := 0; i < 4; i++ {
+		<-done
+	}
+}
+
+// TestOutputDecoder_EmptyInput 空块不应破坏状态。
+func TestOutputDecoder_EmptyInput(t *testing.T) {
+	d := newOutputDecoder()
+	_ = d.Write([]byte("前缀\n"))
+	if got := d.Write(nil); len(got) != 0 {
+		t.Fatalf("空输入应返回空，得到 %q", got)
+	}
+	got := string(d.Write([]byte("后缀\n")))
+	if got != "后缀\n" {
+		t.Fatalf("空输入后状态异常: %q", got)
+	}
+}
+
+// TestOutputDecoder_SplitInsideThreeByteChar 精确锁定「解」字被切开的原始现场。
+func TestOutputDecoder_SplitInsideThreeByteChar(t *testing.T) {
+	const line = "地址已解析\n"
+	raw := []byte(line)
+	// 「解」= E8 A7 A3，找到它的起始位置并在中间切断。
+	idx := bytes.Index(raw, []byte("解"))
+	if idx < 0 {
+		t.Fatal("测试数据缺少目标字符")
+	}
+	for off := 1; off < 3; off++ {
+		d := newOutputDecoder()
+		got := string(decodeAll(d, raw, []int{idx + off}))
+		if got != line {
+			t.Fatalf("在「解」的第 %d 字节后切块导致损坏: %q", off, got)
+		}
+	}
+}
+
+// TestCompleteUTF8Prefix 单测边界计算。
+func TestCompleteUTF8Prefix(t *testing.T) {
+	tests := []struct {
+		name string
+		in   []byte
+		want int
+	}{
+		{"空", nil, 0},
+		{"纯 ASCII", []byte("abc"), 3},
+		{"完整中文", []byte("中"), 3},
+		{"中文缺第3字节", []byte{0xE4, 0xB8}, 0},
+		{"中文缺第2字节", []byte{0xE4}, 0},
+		{"中文后接半截", []byte{0xE4, 0xB8, 0xAD, 0xE4}, 3},
+		{"四字节 emoji 缺尾", []byte{0xF0, 0x9F, 0x98}, 0},
+		{"四字节完整", []byte{0xF0, 0x9F, 0x98, 0x80}, 4},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := completeUTF8Prefix(tt.in); got != tt.want {
+				t.Fatalf("completeUTF8Prefix(%v) = %d, 期望 %d", tt.in, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestOutputDecoder_FlushEmitsShortNoNewlineOutput 锁定进程崩溃诊断丢失场景：
+// 「Missing server.jar」没有换行、也不到未判定缓存上限；进程退出时必须能排空，
+// 不能因为等不到下一块而整段消失。
+func TestOutputDecoder_FlushEmitsShortNoNewlineOutput(t *testing.T) {
+	d := newOutputDecoder()
+	if out := d.Write([]byte("Missing server.jar")); len(out) != 0 {
+		t.Fatalf("未判定的无换行短输出应先缓存，得到 %q", out)
+	}
+	if got := string(d.Flush()); got != "Missing server.jar" {
+		t.Fatalf("Flush 未排出短输出: %q", got)
+	}
+	if got := d.Flush(); len(got) != 0 {
+		t.Fatalf("Flush 应幂等排空，二次调用得到 %q", got)
+	}
+}
+
+// TestOutputDecoder_FlushEmitsUTF8Tail 确认 UTF-8 无换行尾部在进程退出时不丢。
+func TestOutputDecoder_FlushEmitsUTF8Tail(t *testing.T) {
+	d := newOutputDecoder()
+	if out := d.Write([]byte("启动失败")); len(out) != 0 {
+		t.Fatalf("无换行中文应先缓存，得到 %q", out)
+	}
+	if got := string(d.Flush()); got != "启动失败" {
+		t.Fatalf("Flush 未还原 UTF-8 尾部: %q", got)
+	}
+}
+
+// TestManagerDecodeOutputSeparatesStdoutAndStderr 确认两条流不共享跨块缓存。
+// stdout 的半个 UTF-8 字符必须等 stdout 自己的下一字节；stderr 到达时不能被拼进去。
+func TestManagerDecodeOutputSeparatesStdoutAndStderr(t *testing.T) {
+	m := NewManager(t.TempDir())
+	raw := []byte("解")
+	if out := m.decodeOutput("inst", "stdout", raw[:2]); len(out) != 0 {
+		t.Fatalf("stdout 半字符应先缓存，得到 %q", out)
+	}
+	if got := string(m.decodeOutput("inst", "stderr", []byte("err\n"))); got != "err\n" {
+		t.Fatalf("stderr 被 stdout 的半字符污染: %q", got)
+	}
+	if out := m.decodeOutput("inst", "stdout", raw[2:]); len(out) != 0 {
+		t.Fatalf("stdout 无换行尾部应等 Flush，得到 %q", out)
+	}
+	if got := string(m.flushOutputDecoder("inst", "stdout")); got != "解" {
+		t.Fatalf("stdout 半字符未在同流内补齐: %q", got)
+	}
+}
+
+// TestOutputDecoder_UTF8SplitAfterDetection 锁定稳态 UTF-8 快路径回归：
+// 第一行完成编码判定后，后续块仍必须保留被切断的多字节字符，不能逐块直接交给 JSON 编码。
+func TestOutputDecoder_UTF8SplitAfterDetection(t *testing.T) {
+	d := newOutputDecoder()
+	require.Equal(t, "启动完成\n", string(d.Write([]byte("启动完成\n"))))
+	raw := []byte("解")
+	require.Empty(t, d.Write(raw[:2]))
+	require.Equal(t, "解", string(d.Write(raw[2:])))
+	require.Empty(t, d.Flush())
+}
+
+// TestOutputDecoder_FlushDecodesGBKTail 锁定 EOF 场景：无换行 GBK 诊断必须按完整缓存判定，
+// 不能再按 UTF-8 前缀裁剪尾部导致完整 GBK 字符被拆坏。
+func TestOutputDecoder_FlushDecodesGBKTail(t *testing.T) {
+	d := newOutputDecoder()
+	require.Empty(t, d.Write(mustGBKEncode(t, "启动失败")))
+	require.Equal(t, "启动失败", string(d.Flush()))
+}
+
+// TestOutputDecoder_UndecidedLimitDoesNotCorruptPrefix 锁定缓存达到判定上限时的切片别名问题：
+// 释放完整前缀与保存尾部残字必须不共享 backing array。
+func TestOutputDecoder_UndecidedLimitDoesNotCorruptPrefix(t *testing.T) {
+	d := newOutputDecoder()
+	prefix := bytes.Repeat([]byte{'a'}, 255)
+	ch := []byte("中")
+	first := append(append([]byte(nil), prefix...), ch[0])
+	out := d.Write(first)
+	require.Len(t, out, 255)
+	require.Equal(t, string(prefix), string(out))
+	require.Empty(t, d.Write(ch[1:]))
+	require.Equal(t, "中", string(d.Flush()))
+}
+
+// noNewlineCrashCmd 输出一段无换行短诊断后以非零码退出。
+func noNewlineCrashCmd() string {
+	if runtime.GOOS == "windows" {
+		return "<nul set /p=Missing server.jar& exit 1"
+	}
+	return "printf 'Missing server.jar'; exit 1"
+}
+
+// TestDirect_ProcessExitFlushesNoNewlineOutput 是端到端回归：
+// 进程只输出无换行短文本就崩溃时，Wait 后必须排空解码缓存并交付 stdout。
+func TestDirect_ProcessExitFlushesNoNewlineOutput(t *testing.T) {
+	m := NewManager(t.TempDir())
+	m.SetMemGuard(MemGuardConfig{Disabled: true})
+	uuid := "flush-crash-output"
+	require.NoError(t, createDirect(m, uuid, "CrashOutput", noNewlineCrashCmd(), t.TempDir()))
+
+	outputs := make(chan string, 4)
+	m.SetOutputHandler(func(id, stream string, data []byte) {
+		if id == uuid && stream == "stdout" && len(data) > 0 {
+			outputs <- string(data)
+		}
+	})
+
+	require.NoError(t, m.Start(uuid))
+	inst, ok := m.GetInstance(uuid)
+	require.True(t, ok)
+	direct, ok := inst.strategy.(*directStrategy)
+	require.True(t, ok)
+	t.Cleanup(func() {
+		_ = m.Remove(uuid)
+		waitDirectStrategy(t, direct)
+	})
+
+	select {
+	case got := <-outputs:
+		require.Equal(t, "Missing server.jar", got)
+	case <-time.After(10 * time.Second):
+		t.Fatal("进程退出后未收到无换行 stdout 尾部")
+	}
+	waitDirectStrategy(t, direct)
+	require.NoError(t, m.Remove(uuid))
+}
+
+// TestOutputDecoder_FlushGBBranchSanitizesInvalidTail GB 源 flush 的残缺尾部必须净化为合法
+// UTF-8:崩溃快照走 protobuf 字符串,一段非法尾部会让整个快照编码失败。
+func TestOutputDecoder_FlushGBBranchSanitizesInvalidTail(t *testing.T) {
+	d := newOutputDecoder()
+	// 先喂一段带换行的真 GBK 完成判定(「服」GBK=0xB7 0xFE,「务」=0xCE 0xF1)。
+	gbkLine := []byte{0xB7, 0xFE, 0xCE, 0xF1, '\n'}
+	_ = d.Write(gbkLine)
+	// 再喂半个 GBK 字符(0xB7 单独不成字)作为无换行尾部。
+	_ = d.Write([]byte{0xB7})
+	out := d.Flush()
+	require.True(t, utf8.Valid(out), "GB 分支 flush 必须保证合法 UTF-8,实际: %q", out)
+}
+
+// TestOutputDecoder_ShortGBKLineNotMislockedAsUTF8 GBK 短行(如「状态」)字节序列偶发整体合法
+// UTF-8,但解出的是生僻文字而非中文;判定必须投票给能解出常见 CJK 的 GBK,否则全程锁错。
+func TestOutputDecoder_ShortGBKLineNotMislockedAsUTF8(t *testing.T) {
+	d := newOutputDecoder()
+	// 「状态」GBK = D7 B4 CC AC,四个字节恰好是两组合法 UTF-8 双字节序列。
+	gbkLine := []byte{0xD7, 0xB4, 0xCC, 0xAC, '\n'}
+	out := d.Write(gbkLine)
+	require.Equal(t, "状态\n", string(out), "短 GBK 行不得因字节巧合锁进 UTF-8")
+	// 锁定后后续 GBK 必须持续转码:「失败」GBK = CA A7 B0 DC
+	more := d.Write([]byte{0xCA, 0xA7, 0xB0, 0xDC, '\n'})
+	require.Equal(t, "失败\n", string(more))
+}
+
+// TestOutputDecoder_RealUTF8ChineseStillLocksUTF8 真 UTF-8 中文不受投票影响:本身就能解出常见 CJK。
+func TestOutputDecoder_RealUTF8ChineseStillLocksUTF8(t *testing.T) {
+	d := newOutputDecoder()
+	out := d.Write([]byte("状态正常\n"))
+	require.Equal(t, "状态正常\n", string(out))
+	more := d.Write([]byte("继续\n"))
+	require.Equal(t, "继续\n", string(more), "真 UTF-8 源不得被误转 GBK")
+}
+
+func TestOutputDecoder_EmojiUTF8NotMislockedAsGB(t *testing.T) {
+	// 回归:首块为 emoji+ASCII 的 UTF-8 输出不得被 GB 投票误判——
+	// 「🚀 Ready」按 GB18030 强解会凑出基本区汉字(馃殌),但高字节占比不过半,
+	// 真实身份是 UTF-8,后续中文输出必须照常解码。
+	dec := newOutputDecoder()
+	first := dec.Write([]byte("🚀 Ready\n"))
+	if !utf8.Valid(first) {
+		t.Fatalf("首块输出不是合法 UTF-8: %q", first)
+	}
+	second := dec.Write([]byte("准备就绪\n"))
+	if string(second) != "准备就绪\n" {
+		t.Fatalf("UTF-8 中文被错误转码: %q", second)
+	}
+}
+
+func TestOutputDecoder_ASCIIPrefixedGBKLineStillLocksGB(t *testing.T) {
+	// 回归:「[INFO] 状态」这类 ASCII 前缀混合行是 GBK 控制台的真实形态——
+	// 证据须看字节结构而非整体密度,否则前缀稀释会把 GBK 锁错成 UTF-8。
+	dec := newOutputDecoder()
+	out := dec.Write([]byte("[INFO] \xD7\xB4\xCC\xAC\n"))
+	if string(out) != "[INFO] 状态\n" {
+		t.Fatalf("ASCII 前缀混合 GBK 行误判: %q", out)
+	}
+}
+
+func TestOutputDecoder_AccentedUTF8NotMislockedAsGB(t *testing.T) {
+	// 回归:「Démarrage terminé」的孤立 é 对与 GBK 常见区结构互撞,
+	// 但重音彼此稀疏不相邻成团,不得误判为 GB——误判会让整行及后续输出乱码。
+	dec := newOutputDecoder()
+	first := dec.Write([]byte("Démarrage terminé\n"))
+	if string(first) != "Démarrage terminé\n" {
+		t.Fatalf("带重音 UTF-8 行被误判: %q", first)
+	}
+	second := dec.Write([]byte("prêt\n"))
+	if string(second) != "prêt\n" {
+		t.Fatalf("后续重音输出被错误转码: %q", second)
+	}
+}
