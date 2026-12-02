@@ -219,20 +219,25 @@ func (d *outputDecoder) decide(head []byte) []byte {
 	return head
 }
 
-// gbkCommonHanziEvidence 统计输入里符合 GBK 常见汉字区(lead 0xB0-0xF7 + trail 0xA1-0xFE)
-// 结构的相邻字节对数。GBK 中文内容几乎每个汉字贡献一对;UTF-8 多字节序列的
-// continuation 落在 0x80-0xBF,罕见同时满足 lead/trail 区间——emoji/符号类内容通常为零。
+// gbkCommonHanziEvidence 报告输入里符合 GBK 常见汉字区(lead 0xB0-0xF7 + trail 0xA1-0xFE)
+// 结构的最长相邻对数。单对结构在编码上必然互撞——法语重音 é(C3 A9)本身即合法
+// 常见区 GBK 对,孤立对不构成证据;但真实 GBK 中文以词为单位出现,汉字对几乎总是
+// 相邻成行,而 UTF-8 拉丁/西里尔内容的重音彼此稀疏——相邻成团才是中文的字节指纹。
 func gbkCommonHanziEvidence(p []byte) int {
-	evidence := 0
+	best, run := 0, 0
 	for i := 0; i+1 < len(p); {
 		if p[i] >= 0xB0 && p[i] <= 0xF7 && p[i+1] >= 0xA1 && p[i+1] <= 0xFE {
-			evidence++
+			run++
+			if run > best {
+				best = run
+			}
 			i += 2
 			continue
 		}
+		run = 0
 		i++
 	}
-	return evidence
+	return best
 }
 
 // hasCommonCJK 报告字节串按 UTF-8 解读后是否含常见汉字(CJK 统一表意文字基本区)。

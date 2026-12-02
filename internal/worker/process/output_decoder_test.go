@@ -387,3 +387,17 @@ func TestOutputDecoder_ASCIIPrefixedGBKLineStillLocksGB(t *testing.T) {
 		t.Fatalf("ASCII 前缀混合 GBK 行误判: %q", out)
 	}
 }
+
+func TestOutputDecoder_AccentedUTF8NotMislockedAsGB(t *testing.T) {
+	// 回归:「Démarrage terminé」的孤立 é 对与 GBK 常见区结构互撞,
+	// 但重音彼此稀疏不相邻成团,不得误判为 GB——误判会让整行及后续输出乱码。
+	dec := newOutputDecoder()
+	first := dec.Write([]byte("Démarrage terminé\n"))
+	if string(first) != "Démarrage terminé\n" {
+		t.Fatalf("带重音 UTF-8 行被误判: %q", first)
+	}
+	second := dec.Write([]byte("prêt\n"))
+	if string(second) != "prêt\n" {
+		t.Fatalf("后续重音输出被错误转码: %q", second)
+	}
+}
