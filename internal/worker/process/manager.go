@@ -371,23 +371,37 @@ func (m *Manager) flushOutputStreams(instanceID string) {
 	}
 }
 
-// resetOutputDecoder 丢弃实例的解码器，使下一次输出重新判定编码。
-//
-// 必须在新一轮运行开始时调用：上一轮的判定结论（如"该实例是 UTF-8"）属于上一轮
-// 的进程，实例换 JDK、换启动命令后编码可能已经不同。与 RingBuffer 的按运行重置
-// 是同一条"新一次运行即新纪元"原则。
+// resetOutputDecoder 排空并丢弃实例的解码器，使下一次输出按新纪元重新判定编码。
+// 排空与删除必须在同一次持锁内完成：先排空再删除存在窗口——窗口内到达的字节会
+// 建立新解码器，随后被无排空删除，重启关服期的在途输出就凭空丢失。
+// 删除后到达的字节另起新解码器正常投递，仅按新纪元重新判定编码，不构成丢失。
 func (m *Manager) resetOutputDecoder(instanceID string) {
 	if m == nil {
 		return
 	}
 	prefix := instanceID + "\x00"
 	m.outputDecodersMu.Lock()
-	for key := range m.outputDecoders {
+	var pending []flushedStreamOutput
+	for key, dec := range m.outputDecoders {
 		if strings.HasPrefix(key, prefix) {
+			if data := dec.Flush(); len(data) > 0 {
+				pending = append(pending, flushedStreamOutput{stream: key[len(prefix):], data: data})
+			}
 			delete(m.outputDecoders, key)
 		}
 	}
 	m.outputDecodersMu.Unlock()
+	// 回调在锁外扇出，与包内既有约定一致。
+	if m.onOutput != nil {
+		for _, po := range pending {
+			m.onOutput(instanceID, po.stream, po.data)
+		}
+	}
+}
+
+type flushedStreamOutput struct {
+	stream string
+	data   []byte
 }
 
 // SetStateChangeHandler 设置实例状态变更回调。
@@ -937,10 +951,9 @@ func (m *Manager) startLocked(ctx context.Context, uuid string, inst *Instance) 
 
 	// 输出解码器同属「新纪元」：上一轮的编码判定（如「该实例是 UTF-8」）属于上一轮的进程。
 	// 实例换 JDK、换启动命令或改 locale 后编码可能已不同，必须重新判定而不是继承旧结论。
-	// 但重置前必须先排空:重启时旧进程往往还在优雅关服,解码缓存里可能有未交付的
-	// 无换行输出——直接丢弃会让关服诊断(常见正是崩溃线索)凭空消失;排空同时即删除键,
-	// 后续输出自然按新纪元重新判定。
-	m.flushOutputStreams(uuid)
+	// 重置本身原子地完成「排空+丢弃」:重启时旧进程往往还在优雅关服,解码缓存里
+	// 可能有未交付的无换行输出——直接丢弃会让关服诊断(常见正是崩溃线索)凭空消失;
+	// 持锁内先排空再删键,之后到达的字节另起新纪元解码器正常投递,两端都不丢失。
 	m.resetOutputDecoder(uuid)
 
 	m.emitStateChange(uuid, oldState, StateStarting)
