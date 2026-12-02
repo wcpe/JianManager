@@ -998,6 +998,7 @@
     "reason": "原因（可选）",
     "reasonPlaceholder": "记录本次操作的原因，将写入插件流水与平台审计",
     "confirmWriteTitle": "确认高危业务写",
+    "confirmWriteRisk": "风险等级:{{level}}。确认前请核实该动作的影响范围与目标实例。",
     "confirmWriteDesc": "即将对真实业务数据执行写操作 {{domain}}.{{action}}（如改余额/改背包）。误操作可能刷钱或吞物品，请确认无误后继续。",
     "confirmWrite": "确认下发",
     "pickAction": "从左侧选择一个业务动作",
@@ -3640,6 +3641,7 @@
       "instanceCommand": "实例命令执行",
       "instanceProvision": "实例搭建/导入/克隆",
       "instanceConfigure": "实例结构化配置",
+      "instanceWrite": "实例结构性修改",
       "instanceContent": "实例文件与插件内容",
       "instanceDestructive": "实例破坏性操作",
       "botRead": "Bot 只读",
@@ -3694,7 +3696,13 @@
     "revealDone": "我已保存",
     "copy": "复制",
     "copied": "已复制到剪贴板",
-    "copyFailed": "复制失败，请手动选择复制"
+    "copyFailed": "复制失败，请手动选择复制",
+    "capabilityGroup": {
+      "read": "只读（看状态，不改任何东西）",
+      "operate": "运维（启停、改参数、发命令）",
+      "danger": "高危（踢人封禁、卸载世界、删数据）",
+      "dangerHint": "默认不给"
+    }
   },
   "mcpActivity": {
     "title": "MCP 活动",

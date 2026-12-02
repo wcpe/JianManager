@@ -1020,6 +1020,7 @@
     "reason": "Reason (optional)",
     "reasonPlaceholder": "Record why you run this; written to plugin ledger and platform audit",
     "confirmWriteTitle": "Confirm high-risk business write",
+    "confirmWriteRisk": "Risk level: {{level}}. Verify the blast radius and target instance before confirming.",
     "confirmWriteDesc": "About to write real business data via {{domain}}.{{action}} (e.g. change balance/inventory). A mistake may dupe currency or wipe items — confirm before proceeding.",
     "confirmWrite": "Confirm dispatch",
     "pickAction": "Pick a business action on the left",
@@ -3686,6 +3687,7 @@
       "instanceCommand": "Instance command",
       "instanceProvision": "Instance provision/import/clone",
       "instanceConfigure": "Instance configuration",
+      "instanceWrite": "Instance structural write",
       "instanceContent": "Instance files and plugins",
       "instanceDestructive": "Instance destructive",
       "botRead": "Bot read",
@@ -3740,7 +3742,13 @@
     "revealDone": "I have saved it",
     "copy": "Copy",
     "copied": "Copied to clipboard",
-    "copyFailed": "Copy failed — select and copy manually"
+    "copyFailed": "Copy failed — select and copy manually",
+    "capabilityGroup": {
+      "read": "Read-only (view state, change nothing)",
+      "operate": "Operate (lifecycle, settings, commands)",
+      "danger": "Destructive (kick/ban, unload world, delete)",
+      "dangerHint": "off by default"
+    }
   },
   "mcpActivity": {
     "title": "MCP Activity",

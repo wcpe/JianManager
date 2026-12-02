@@ -10,22 +10,37 @@ export const WRITE_ALLOWLIST_OPTIONS = [
   { value: 'node.maintenance', labelKey: 'agentTokens.write.nodeMaintenance' },
 ] as const
 
-/** V2 能力分组选项（与后端 service.AgentCapability* 对齐）。 */
+/**
+ * V2 能力分组选项（与后端 service.AgentCapability* / AgentCapabilityCatalog 对齐）。
+ *
+ * `group` 是本轮新增的：能力项平铺给勾选框时，人往往“全选最省事”；分成只读/运维/高危三档后，
+ * 默认路径变成“只勾只读”，高危需要主动去展开——这也是后端默认拒绕的 UI 侧对应。
+ */
+export const CAPABILITY_GROUPS = [
+  { key: 'read', labelKey: 'agentTokens.capabilityGroup.read' },
+  { key: 'operate', labelKey: 'agentTokens.capabilityGroup.operate' },
+  { key: 'danger', labelKey: 'agentTokens.capabilityGroup.danger' },
+] as const
+
+/** 一个能力的分组键。 */
+export type CapabilityGroupKey = (typeof CAPABILITY_GROUPS)[number]['key']
+
 export const CAPABILITY_OPTIONS = [
-  { value: 'node.read', labelKey: 'agentTokens.capability.nodeRead' },
-  { value: 'node.operate', labelKey: 'agentTokens.capability.nodeOperate' },
-  { value: 'node.destructive', labelKey: 'agentTokens.capability.nodeDestructive' },
-  { value: 'instance.read', labelKey: 'agentTokens.capability.instanceRead' },
-  { value: 'instance.life', labelKey: 'agentTokens.capability.instanceLife' },
-  { value: 'instance.command', labelKey: 'agentTokens.capability.instanceCommand' },
-  { value: 'instance.provision', labelKey: 'agentTokens.capability.instanceProvision' },
-  { value: 'instance.configure', labelKey: 'agentTokens.capability.instanceConfigure' },
-  { value: 'instance.content', labelKey: 'agentTokens.capability.instanceContent' },
-  { value: 'instance.destructive', labelKey: 'agentTokens.capability.instanceDestructive' },
-  { value: 'bot.read', labelKey: 'agentTokens.capability.botRead' },
-  { value: 'bot.manage', labelKey: 'agentTokens.capability.botManage' },
-  { value: 'bot.load', labelKey: 'agentTokens.capability.botLoad' },
-  { value: 'observability.read', labelKey: 'agentTokens.capability.observabilityRead' },
+  { value: 'node.read', labelKey: 'agentTokens.capability.nodeRead', group: 'read' },
+  { value: 'instance.read', labelKey: 'agentTokens.capability.instanceRead', group: 'read' },
+  { value: 'observability.read', labelKey: 'agentTokens.capability.observabilityRead', group: 'read' },
+  { value: 'bot.read', labelKey: 'agentTokens.capability.botRead', group: 'read' },
+  { value: 'node.operate', labelKey: 'agentTokens.capability.nodeOperate', group: 'operate' },
+  { value: 'instance.life', labelKey: 'agentTokens.capability.instanceLife', group: 'operate' },
+  { value: 'instance.command', labelKey: 'agentTokens.capability.instanceCommand', group: 'operate' },
+  { value: 'instance.configure', labelKey: 'agentTokens.capability.instanceConfigure', group: 'operate' },
+  { value: 'instance.write', labelKey: 'agentTokens.capability.instanceWrite', group: 'operate' },
+  { value: 'instance.content', labelKey: 'agentTokens.capability.instanceContent', group: 'operate' },
+  { value: 'instance.provision', labelKey: 'agentTokens.capability.instanceProvision', group: 'operate' },
+  { value: 'bot.manage', labelKey: 'agentTokens.capability.botManage', group: 'operate' },
+  { value: 'bot.load', labelKey: 'agentTokens.capability.botLoad', group: 'operate' },
+  { value: 'node.destructive', labelKey: 'agentTokens.capability.nodeDestructive', group: 'danger' },
+  { value: 'instance.destructive', labelKey: 'agentTokens.capability.instanceDestructive', group: 'danger' },
 ] as const
 
 /** 新建 V2 Token 的默认能力：仅只读，服务端不隐式补能力。 */
