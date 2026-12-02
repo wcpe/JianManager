@@ -937,6 +937,10 @@ func (m *Manager) startLocked(ctx context.Context, uuid string, inst *Instance) 
 
 	// 输出解码器同属「新纪元」：上一轮的编码判定（如「该实例是 UTF-8」）属于上一轮的进程。
 	// 实例换 JDK、换启动命令或改 locale 后编码可能已不同，必须重新判定而不是继承旧结论。
+	// 但重置前必须先排空:重启时旧进程往往还在优雅关服,解码缓存里可能有未交付的
+	// 无换行输出——直接丢弃会让关服诊断(常见正是崩溃线索)凭空消失;排空同时即删除键,
+	// 后续输出自然按新纪元重新判定。
+	m.flushOutputStreams(uuid)
 	m.resetOutputDecoder(uuid)
 
 	m.emitStateChange(uuid, oldState, StateStarting)

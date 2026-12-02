@@ -890,9 +890,13 @@ func (s *InstanceService) Update(id uint, f UpdateInstanceFields) (*model.Instan
 		if spec, err := parseLaunchSpec(*f.LaunchSpec); err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrInvalidLaunchSpec, err)
 		} else if spec != nil {
-			if _, err := deriveStartCommand(spec); err != nil {
-				return nil, fmt.Errorf("%w: %v", ErrInvalidLaunchSpec, err)
+			derived, derr := deriveStartCommand(spec)
+			if derr != nil {
+				return nil, fmt.Errorf("%w: %v", ErrInvalidLaunchSpec, derr)
 			}
+			// 与 Create 同语义：结构化规格是启动命令的权威来源，派生结果必须落库——
+			// 只存规格不写命令会让 Worker 下发沿用旧命令，重启后规格根本不生效。
+			updates["start_command"] = sanitizeStartCommand(derived)
 		}
 		updates["launch_spec"] = *f.LaunchSpec
 	}

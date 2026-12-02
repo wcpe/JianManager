@@ -143,3 +143,26 @@ func TestInstanceUpdate_RejectsInvalidLaunchSpec(t *testing.T) {
 	_, err = svc.Update(inst.ID, UpdateInstanceFields{LaunchSpec: &clear})
 	require.NoError(t, err, "显式清空 launchSpec 的既有语义必须保留")
 }
+
+// TestInstanceUpdate_LaunchSpecOnlyRederivesStartCommand 验证只改结构化启动规格时
+// 派生命令必须写回 start_command——否则 Worker 下发沿用旧命令,重启后规格不生效。
+func TestInstanceUpdate_LaunchSpecOnlyRederivesStartCommand(t *testing.T) {
+	db := newInstanceUpdateSyncDB(t)
+	node := &model.Node{UUID: "node-launchspec-rederive", Name: "launchspec-rederive-node", Host: "127.0.0.1", Status: model.NodeStatusOnline, OS: "linux"}
+	require.NoError(t, db.Create(node).Error)
+	inst := &model.Instance{NodeID: node.ID, Name: "launchspec-rederive", Type: model.InstanceTypeMinecraftJava, ProcessType: model.ProcessTypeDaemon, StartCommand: "java -jar old.jar", WorkDir: "var/servers/launchspec-rederive"}
+	require.NoError(t, db.Create(inst).Error)
+	svc := NewInstanceService(db, NewGroupService(db), cpgrpc.NewClientPool())
+	t.Cleanup(svc.Shutdown)
+
+	spec := `{"memoryMb":2048,"coreJar":"new.jar"}`
+	updated, err := svc.Update(inst.ID, UpdateInstanceFields{LaunchSpec: &spec})
+	require.NoError(t, err)
+	require.NotEqual(t, "java -jar old.jar", updated.StartCommand, "派生命令必须取代旧命令")
+	require.Contains(t, updated.StartCommand, "new.jar")
+	require.Contains(t, updated.StartCommand, "2048")
+
+	var persisted model.Instance
+	require.NoError(t, db.First(&persisted, inst.ID).Error)
+	require.Equal(t, updated.StartCommand, persisted.StartCommand, "派生命令必须落库, Worker 下发读取的是持久化命令")
+}
