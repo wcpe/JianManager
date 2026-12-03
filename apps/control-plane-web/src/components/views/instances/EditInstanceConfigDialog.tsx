@@ -76,7 +76,9 @@ export default function EditInstanceConfigDialog({
     改进②「启动命令必填校验」：留空会让实例再也起不来，而此前可以静默保存一个空命令。
     这里做最小非空校验（不猜命令格式：不同核心/包装器写法差异太大，误判比不判更有害）。
   */
-  const cmdEmpty = cmd.trim() === ''
+  // docker 镜像实例的启动命令合法为空（入口在镜像内）：初始即空的命令允许保持空，
+  // 否则这类实例连「只改控制台编码」都无法保存；非空初始命令清空仍属非法。
+  const cmdEmpty = cmd.trim() === '' && startCommand.trim() !== ''
   const canSubmit = dirty && !cmdEmpty && !saving
 
   const submit = async (e: FormEvent) => {

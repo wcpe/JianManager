@@ -9,19 +9,19 @@ import (
 )
 
 func TestEncodingMemoryKeyUsesJarBasename(t *testing.T) {
-	require.Equal(t, "minecraft_java|paper-1.20.4.jar",
-		encodingMemoryKey("minecraft_java", "java -Xmx2G -jar paper-1.20.4.jar nogui"))
-	require.Equal(t, "minecraft_java|paper-1.20.4.jar",
-		encodingMemoryKey("minecraft_java", "/opt/jdk/bin/java -jar /srv/paper-1.20.4.jar"))
+	require.Equal(t, "minecraft_java|daemon|paper-1.20.4.jar",
+		encodingMemoryKey("minecraft_java", "daemon", "java -Xmx2G -jar paper-1.20.4.jar nogui"))
+	require.Equal(t, "minecraft_java|daemon|paper-1.20.4.jar",
+		encodingMemoryKey("minecraft_java", "daemon", "/opt/jdk/bin/java -jar /srv/paper-1.20.4.jar"))
 }
 
 func TestEncodingMemoryKeyFallbackFirstToken(t *testing.T) {
-	require.Equal(t, "generic|bedrock_server",
-		encodingMemoryKey("generic", "/opt/bds/bedrock_server"))
-	require.Equal(t, "|bedrock_server",
-		encodingMemoryKey("", "bedrock_server"))
+	require.Equal(t, "generic|direct|bedrock_server",
+		encodingMemoryKey("generic", "direct", "/opt/bds/bedrock_server"))
+	require.Equal(t, "|direct|bedrock_server",
+		encodingMemoryKey("", "direct", "bedrock_server"))
 	// 空命令返回空键：不键控不记忆，避免污染同类型全部实例。
-	require.Equal(t, "", encodingMemoryKey("minecraft_java", ""))
+	require.Equal(t, "", encodingMemoryKey("minecraft_java", "daemon", ""))
 }
 
 func TestEncodingMemoryPersistAndReload(t *testing.T) {
@@ -73,13 +73,13 @@ func TestManagerResolveExplicitAndMemory(t *testing.T) {
 		got = append(got, data...)
 	})
 	// 显式 gbk：首行单字直接正确。
-	m.SetConsoleEncoding("inst-gbk", "gbk", "minecraft_java", "java -jar paper.jar")
+	m.SetConsoleEncoding("inst-gbk", "gbk", "minecraft_java", "daemon", "java -jar paper.jar")
 	out := m.decodeOutput("inst-gbk", "stdout", []byte{0xD7, 0xB4, '\n'})
 	require.Equal(t, "状\n", string(out))
 
 	// 记忆命中：预先写入记忆后 auto 实例首行即按记忆解码。
-	m.encodingMemory.store(encodingMemoryKey("minecraft_java", "java -jar paper.jar"), "gbk")
-	m.SetConsoleEncoding("inst-auto", "auto", "minecraft_java", "java -jar paper.jar")
+	m.encodingMemory.store(encodingMemoryKey("minecraft_java", "daemon", "java -jar paper.jar"), "gbk")
+	m.SetConsoleEncoding("inst-auto", "auto", "minecraft_java", "daemon", "java -jar paper.jar")
 	out2 := m.decodeOutput("inst-auto", "stdout", []byte{0xD7, 0xB4, '\n'})
 	require.Equal(t, "状\n", string(out2), "记忆命中应首行即正确")
 }
@@ -88,22 +88,22 @@ func TestManagerMemoryLearnsFromStrongDecision(t *testing.T) {
 	m := NewManager(t.TempDir())
 	memPath := filepath.Join(t.TempDir(), "mem.json")
 	m.SetEncodingMemoryPath(memPath)
-	m.SetConsoleEncoding("inst-x", "auto", "minecraft_java", "java -jar paper.jar")
+	m.SetConsoleEncoding("inst-x", "auto", "minecraft_java", "daemon", "java -jar paper.jar")
 	// 多汉字 GBK 行构成强证据 → 锁定 GB → 写入记忆。
 	// 加载失败=BC D4 D4 D8 B0 DC(GBK)
 	line := []byte{0xBC, 0xD3, 0xD4, 0xD8, 0xB0, 0xDC, '\n'}
 	m.decodeOutput("inst-x", "stdout", line)
-	require.Equal(t, "gbk", m.encodingMemory.lookup(encodingMemoryKey("minecraft_java", "java -jar paper.jar")),
+	require.Equal(t, "gbk", m.encodingMemory.lookup(encodingMemoryKey("minecraft_java", "daemon", "java -jar paper.jar")),
 		"强证据判定应写入类型记忆")
 }
 
 func TestManagerExplicitConfigTeachesMemory(t *testing.T) {
 	m := NewManager(t.TempDir())
 	m.SetEncodingMemoryPath(filepath.Join(t.TempDir(), "mem.json"))
-	m.SetConsoleEncoding("inst-a", "gbk", "minecraft_java", "java -jar paper.jar")
-	require.Equal(t, "gbk", m.encodingMemory.lookup(encodingMemoryKey("minecraft_java", "java -jar paper.jar")),
+	m.SetConsoleEncoding("inst-a", "gbk", "minecraft_java", "daemon", "java -jar paper.jar")
+	require.Equal(t, "gbk", m.encodingMemory.lookup(encodingMemoryKey("minecraft_java", "daemon", "java -jar paper.jar")),
 		"显式配置应写入类型记忆：一台配置全群受益")
 	// auto 不写入。
-	m.SetConsoleEncoding("inst-b", "auto", "minecraft_java", "java -jar other.jar")
-	require.Equal(t, "", m.encodingMemory.lookup(encodingMemoryKey("minecraft_java", "java -jar other.jar")))
+	m.SetConsoleEncoding("inst-b", "auto", "minecraft_java", "daemon", "java -jar other.jar")
+	require.Equal(t, "", m.encodingMemory.lookup(encodingMemoryKey("minecraft_java", "daemon", "java -jar other.jar")))
 }

@@ -295,6 +295,10 @@ func (h *InstanceHandler) Create(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "START_COMMAND_REQUIRED", "message": err.Error()})
 			return
 		}
+		if errors.Is(err, service.ErrInvalidConsoleEncoding) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": err.Error()})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "INTERNAL_ERROR", "message": "创建实例失败"})
 		return
 	}
@@ -389,6 +393,10 @@ func (h *InstanceHandler) Update(c *gin.Context) {
 			return
 		}
 		if errors.Is(err, service.ErrInvalidInstanceType) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": err.Error()})
+			return
+		}
+		if errors.Is(err, service.ErrInvalidConsoleEncoding) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": err.Error()})
 			return
 		}

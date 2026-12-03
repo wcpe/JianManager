@@ -80,7 +80,7 @@ func (m *encodingMemory) store(key, encoding string) {
 // 键里带核心文件名避免同类型不同核心（如 paper 与 bungee 混部）互相污染。
 // 命令行首 token 为 java 时取其第一个 .jar 参数名，否则取首 token  basename；
 // 两者都取不到时退回纯类型键。
-func encodingMemoryKey(instanceType, startCommand string) string {
+func encodingMemoryKey(instanceType, processType, startCommand string) string {
 	fields := strings.Fields(startCommand)
 	core := ""
 	for _, f := range fields {
@@ -96,5 +96,7 @@ func encodingMemoryKey(instanceType, startCommand string) string {
 		// 无命令可键控时退回纯类型键会污染同类型所有实例——宁可不记忆。
 		return ""
 	}
-	return instanceType + "|" + core
+	// processType 进键：同一核心在 direct/daemon（Java 命令源头钉 UTF-8）与 docker
+	// （镜像入口未经钉码）下编码前提不同，混用一键会把钉死 UTF-8 的结论错发给 docker 实例。
+	return instanceType + "|" + processType + "|" + core
 }

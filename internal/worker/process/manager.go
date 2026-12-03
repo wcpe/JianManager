@@ -348,6 +348,7 @@ func (m *Manager) decodeOutput(instanceID, stream string, data []byte) []byte {
 type instanceEncodingSpec struct {
 	encoding     string // auto / utf8 / gbk；空同 auto
 	instanceType string
+	processType  string
 	startCommand string
 }
 
@@ -356,7 +357,7 @@ type instanceEncodingSpec struct {
 // 取值语义：utf8/gbk 为显式钉死（解码器旁路全部启发式）；auto/空为自动判定+
 // 类型记忆。配置在**下一次**解码器创建时生效；已在进行中的输出流不重建
 // （编码粘滞是按源语义，中途切换只会制造新的乱码）。
-func (m *Manager) SetConsoleEncoding(instanceID, encoding, instanceType, startCommand string) {
+func (m *Manager) SetConsoleEncoding(instanceID, encoding, instanceType, processType, startCommand string) {
 	if m == nil {
 		return
 	}
@@ -367,6 +368,7 @@ func (m *Manager) SetConsoleEncoding(instanceID, encoding, instanceType, startCo
 	m.encodingSpecs[instanceID] = instanceEncodingSpec{
 		encoding:     encoding,
 		instanceType: instanceType,
+		processType:  processType,
 		startCommand: startCommand,
 	}
 	mem := m.encodingMemory
@@ -374,7 +376,7 @@ func (m *Manager) SetConsoleEncoding(instanceID, encoding, instanceType, startCo
 	// 显式配置是用户给出的最强类型信号：一台手动配置，同类型全部受益——
 	// 百台规模只需配一台（用户运维经验：一类服务器一般都是一个编码不会搞特殊）。
 	if mem != nil && (encoding == "utf8" || encoding == "gbk") {
-		if key := encodingMemoryKey(instanceType, startCommand); key != "" {
+		if key := encodingMemoryKey(instanceType, processType, startCommand); key != "" {
 			mem.store(key, encoding)
 		}
 	}
@@ -405,7 +407,7 @@ func (m *Manager) newOutputDecoderForInstance(instanceID string) *outputDecoder 
 	if explicit == "gbk" {
 		return newOutputDecoderPinned(true)
 	}
-	key := encodingMemoryKey(spec.instanceType, spec.startCommand)
+	key := encodingMemoryKey(spec.instanceType, spec.processType, spec.startCommand)
 	mem := m.encodingMemory
 	if mem != nil && key != "" {
 		switch mem.lookup(key) {

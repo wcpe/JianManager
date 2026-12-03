@@ -249,6 +249,9 @@ type CreateInstanceRequest struct {
 
 // Create 创建实例。
 func (s *InstanceService) Create(req CreateInstanceRequest) (*model.Instance, error) {
+	if !validConsoleEncoding(req.ConsoleEncoding) {
+		return nil, fmt.Errorf("%w: %s（合法值 auto/utf8/gbk）", ErrInvalidConsoleEncoding, req.ConsoleEncoding)
+	}
 	// 调度拦截：维护模式（cordon）节点拒绝接纳新实例。
 	// 直接查目标节点的维护标记，避免 InstanceService 反向依赖 NodeService。
 	// 节点不存在时不在此处硬失败（沿用既有创建行为，注册/启动阶段另有校验），
@@ -932,7 +935,7 @@ func (s *InstanceService) Update(id uint, f UpdateInstanceFields) (*model.Instan
 	}
 	if f.ConsoleEncoding != nil {
 		if !validConsoleEncoding(*f.ConsoleEncoding) {
-			return nil, fmt.Errorf("非法控制台编码配置: %s（合法值 auto/utf8/gbk）", *f.ConsoleEncoding)
+			return nil, fmt.Errorf("%w: %s（合法值 auto/utf8/gbk）", ErrInvalidConsoleEncoding, *f.ConsoleEncoding)
 		}
 		updates["console_encoding"] = normalizeConsoleEncoding(*f.ConsoleEncoding)
 	}
@@ -1009,7 +1012,7 @@ func (s *InstanceService) Update(id uint, f UpdateInstanceFields) (*model.Instan
 	if err != nil {
 		return nil, err
 	}
-	launchSpecChanged := f.StartCommand != nil || f.LaunchSpec != nil || f.AutoRestart != nil || f.JDKID != nil || f.EnvVars != nil
+	launchSpecChanged := f.StartCommand != nil || f.LaunchSpec != nil || f.AutoRestart != nil || f.JDKID != nil || f.EnvVars != nil || f.ConsoleEncoding != nil
 	if launchSpecChanged && s.pool != nil {
 		// 保存只更新 Worker 的下次启动规格，不触发任何生命周期动作；同步失败由后续 Start/Restart 重注册兜底。
 		if err := s.registerOnWorkerLocked(updated); err != nil {
@@ -1937,6 +1940,9 @@ func (s *InstanceService) buildCreateInstanceRequest(instance *model.Instance) (
 		DiskLimitMb:                instance.DiskLimitMB,
 	}, nil
 }
+
+// ErrInvalidConsoleEncoding 控制台编码配置取值非法（合法值 auto/utf8/gbk）。
+var ErrInvalidConsoleEncoding = errors.New("非法控制台编码配置")
 
 // validConsoleEncoding 报告控制台编码配置取值是否合法。
 func validConsoleEncoding(v string) bool {
