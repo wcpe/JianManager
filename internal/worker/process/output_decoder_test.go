@@ -837,3 +837,56 @@ func TestOutputDecoder_InteractivePromptNotWithheld(t *testing.T) {
 	out := dec.Write([]byte{'b', 'a', 'd', ' ', 0xff, '\n', '>', ' '})
 	require.Contains(t, string(out), "> ", "交互提示不得被扣留: %q", out)
 }
+
+func TestOutputDecoder_StrayByteValidPairNotFlipped(t *testing.T) {
+	// 回归(review):杂散字节与 ASCII 字母碰巧配成合法 GB18030 对(抯)时,
+	// 连贯 UTF-8 中文行不得供给正向证据——健康行与后续输出不得乱码。
+	dec := newOutputDecoder()
+	dec.Write([]byte("Démarrage terminé\n"))
+	out := dec.Write([]byte{'i', 't', 0x92, 's', ' ', 'r', 'e', 'a', 'd', 'y', '\n'})
+	out = append(out, dec.Write([]byte("你好\n"))...)
+	require.Contains(t, string(out), "你好", "健康中文行不得乱码: %q", out)
+	after := dec.Write([]byte("服务器正常运行\n"))
+	require.Equal(t, "服务器正常运行\n", string(after), "后续输出不得乱码: %q", after)
+}
+
+func TestOutputDecoder_SplitANSIEscapeKeepsContext(t *testing.T) {
+	// 回归(review):转义残段随提示发射会丢逃逸语境,下块的签名分析被抑制——
+	// 残段须留存 carry,下块合并后完整逃逸照常剥离,GBK 恢复不因分块失效。
+	dec := newOutputDecoder()
+	dec.Write([]byte{0xD7, 0xB4, '\n'}) // 状(锁 UTF-8)
+	// 第一块:GBK 错(单汉字证据不足) + 转义残段 ESC[3
+	dec.Write([]byte{0xB4, 0xED, '\n', 0x1b, '[', '3'})
+	// 第二块:1m + GBK 停通 + 换行
+	out := dec.Write([]byte{'1', 'm', 0xCD, 0xA3, 0xCD, 0xA8, '\n'})
+	full := append(out, dec.Flush()...)
+	require.Contains(t, string(full), "停", "分块逃逸场景必须恢复: %q", full)
+	require.Contains(t, string(full), "通", "分块逃逸场景必须恢复: %q", full)
+}
+
+func TestOutputDecoder_SplitAccentBaseNotFalseFlip(t *testing.T) {
+	// 回归(review):合法分解重音的基字符若在上一批被先行发射,下块开头的
+	// 组合符会被误判孤立——末尾字母须留存作附着上下文,合法 UTF-8 不得误翻。
+	dec := newOutputDecoder()
+	dec.Write([]byte("Démarrage terminé\n"))
+	// 坏字节行进入嫌疑(门禁失败),同批 ASCII 尾巴以字母 e 结尾
+	dec.Write([]byte{'b', 'a', 'd', ' ', 0xff, '\n', 'T', 'i', 'e'})
+	// 下块开头是分解重音(U+0302 U+0301)——e 的合法越南语式叠音
+	out := dec.Write([]byte("̂́ng\n"))
+	full := append(out, dec.Flush()...)
+	require.Contains(t, string(full), "ng", "分解重音行不得乱码: %q", full)
+	after := dec.Write([]byte("服务器正常运行\n"))
+	require.Equal(t, "服务器正常运行\n", string(after), "后续输出不得乱码: %q", after)
+}
+
+func TestOutputDecoder_LiteralFFFDInGBKRecovers(t *testing.T) {
+	// 回归(review):GB18030 显式编码的 U+FFFD(84 31 A4 37)是合法帧,
+	// 不得计为解码错误否决翻转——含字面替换符的诊断照常恢复。
+	dec := newOutputDecoder()
+	dec.Write([]byte{0xD7, 0xB4, '\n'}) // 状(锁 UTF-8)
+	// 失败 GBK = CA A7 B0 DC;字面 U+FFFD = 84 31 A4 37
+	out := dec.Write([]byte{0xCA, 0xA7, 0xB0, 0xDC, 0x84, 0x31, 0xA4, 0x37, '\n'})
+	full := append(out, dec.Flush()...)
+	require.Contains(t, string(full), "失败", "含字面替换符的诊断必须恢复: %q", full)
+	require.True(t, utf8.Valid(full))
+}

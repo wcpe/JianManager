@@ -557,6 +557,34 @@ func chunkHasFlipTrigger(p []byte) bool {
 // 以及这些行按 GB18030 宽容解码累计的常见汉字数。强触发证据只有两种——
 // 完整前缀内含非法 UTF-8,或整行带完整巧合签名;末尾不完整行的孤立单组合符
 // 只是「值得留存等行尾」的候选信号,不足以授权不可逆的整流翻转。
+// positiveCJKEvidence 报告嫌疑缓存的 GB18030 正向汉字证据是否达标(>=2)。
+// 逐行累计,但排除本身是连贯 UTF-8 中文的行:合法 UTF-8 中文行按 GBK 强解
+// 常能错位凑出几个汉字(如「你好」解出浣犲ソ),把它们计入正向证据会让一个
+// 碰巧配成合法 GBK 对的杂散字节借健康行翻过门禁——真 GBK 字节按 UTF-8 解读
+// 几乎不可能落在常见汉字区(需连续多个三字节序列巧合对齐),排除无真实代价。
+func positiveCJKEvidence(p []byte) bool {
+	cjk := 0
+	for len(p) > 0 {
+		idx := bytes.IndexByte(p, '\n')
+		line := p
+		if idx >= 0 {
+			line = p[:idx+1]
+			p = p[idx+1:]
+		} else {
+			p = nil
+		}
+		if utf8.Valid(line) && hasCommonCJK(line) {
+			continue
+		}
+		decoded, _ := decodeGBLenientCount(line)
+		cjk += countCommonCJK(decoded)
+		if cjk >= 2 {
+			return true
+		}
+	}
+	return false
+}
+
 func suspectHasStrongTrigger(p []byte) bool {
 	for len(p) > 0 {
 		idx := bytes.IndexByte(p, '\n')
@@ -604,8 +632,8 @@ func (d *outputDecoder) resolveSuspect() []byte {
 	// 邻行巧合合法 UTF-8 不计触发)整块汉字照算,照样翻转恢复。
 	// 风险不对称取舍:误翻会把健康流不可逆破坏,漏翻只是维持 master 原状,
 	// 严格零替换符是有意向安全侧倾斜。
-	if suspectHasStrongTrigger(d.suspect) {
-		if decoded, replacements := decodeGBLenientCount(d.suspect); countCommonCJK(decoded) >= 2 && replacements == 0 {
+	if suspectHasStrongTrigger(d.suspect) && positiveCJKEvidence(d.suspect) {
+		if _, errors := decodeGBLenientCount(d.suspect); errors == 0 {
 			d.charset = charsetGB
 			d.gbk = simplifiedchinese.GB18030.NewDecoder()
 			suspect := d.suspect
@@ -630,7 +658,16 @@ func (d *outputDecoder) resolveSuspect() []byte {
 			// 可能是证据未凑齐的 GBK 残片(如 Player 小按 UTF-8 读作 Player С 看似无辜),
 			// 必须留存等行尾/EOF 裁决,提前放行会永久销毁跨读累计的恢复证据。
 			if isASCII(rest) && len(rest) < suspectBufferLimit {
-				out = append(out, rest...)
+				// 放行前须把两类分析上下文留存进 carry(不发射,下块合并后自然参与
+				// 分析与裁决,且无重复输出):末尾未闭合的 ANSI 转义残段——残段先行
+				// 发射会让下块脱离逃逸语境,内部字节被当成可见文字,恰好抑制或伪造
+				// 巧合签名;末尾单个字母——组合符附着判定需要基字符,基字符先发射
+				// 会让下块开头的合法分解重音被当成孤立组合符。
+				hold := asciiTailHoldback(rest)
+				out = append(out, rest[:len(rest)-hold]...)
+				if hold > 0 {
+					d.carry = append(d.carry, rest[len(rest)-hold:]...)
+				}
 				return out
 			}
 			// 行未齐但带候选证据:留缓存等下块。上限截断必须落在完整 UTF-8 字符边界,
@@ -649,40 +686,138 @@ func (d *outputDecoder) resolveSuspect() []byte {
 	return out
 }
 
-// decodeGBLenientCount 按 GB18030 宽容解码,返回剔除替换符后的结果与替换符个数。
-// 替换符计数是翻转门的反向证据:真 GBK 文本解码几乎不出替换符(至多末尾残缺一个),
-// 而 UTF-8 三字节中文或随机二进制强解 GBK 必然错位出大量不可解字节——
-// 只数汉字不数替换符会把「碰巧解出几个汉字的 UTF-8 文本」误判为 GBK。
+// asciiTailHoldback 报告纯 ASCII 尾巴末尾应留存(不随提示立即发射)的字节数:
+// 末尾未闭合 ANSI 转义残段的整体,或末尾单个字母(组合符附着判定的基字符上下文)。
+func asciiTailHoldback(p []byte) int {
+	n := len(p)
+	if n == 0 {
+		return 0
+	}
+	if esc := bytes.LastIndexByte(p, 0x1b); esc >= 0 {
+		// 转义未闭合判据:ESC 之后仅出现 CSI 参数字节('['、';'、数字),
+		// 覆盖颜色序列这一对签名分析最关键的逃逸形态;终止字母一出现即视为闭合。
+		partial := true
+		for _, b := range p[esc+1:] {
+			if b != '[' && b != ';' && (b < '0' || b > '9') {
+				partial = false
+				break
+			}
+		}
+		if partial {
+			return n - esc
+		}
+	}
+	if c := p[n-1]; (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+		return 1
+	}
+	return 0
+}
+
+// decodeGBLenientCount 按 GB18030 探测解码,返回剔除替换符后的文本与结构错误数。
+// 错误计数是翻转门的反向证据:真 GBK 文本解码结构必然完好,
+// 而 UTF-8 三字节中文或随机二进制强解 GBK 必然错位出大量非法帧——
+// 只数汉字不数错误会把「碰巧解出几个汉字的 UTF-8 文本」误判为 GBK。
 func decodeGBLenientCount(p []byte) ([]byte, int) {
 	// 换行在 GB18030 与 UTF-8 里都是硬字符边界(0x0A 不出现在任何多字节序列的
 	// 非首位置):换行终止的内容不存在「还没来齐」——序列若在换行前 dangling 就是
-	// 真非法,必须按端到端语义计替换符,否则以数字结尾的行(数字恰是 GB18030
-	// 四字节序列的合法第二/四字节)会把真非法序列伪装成残缺字符漏计否决证据。
-	// 仅末尾无换行的尾巴享受流式宽限(atEOF=false):它可能被管道读切断,
-	// 残缺不算证据;真正非法的字节在流中照常产出替换符,反向证据效力不变。
+	// 真非法,必须按端到端语义计错误;仅末尾无换行的尾巴享受流式宽限。
+	// 错误计数用结构扫描而非 transform 输出的替换符计数:GB18030 能显式编码
+	// U+FFFD(84 31 A4 37),输出里的替换符无法区分「合法编码的替换符」与
+	// 「非法字节的替代」,会把完好的一批误判拒绝;结构扫描只问帧能不能走通,
+	// 合法编码的替换符是合法帧不计错误。
 	var head, tail []byte
 	if idx := bytes.LastIndexByte(p, '\n'); idx >= 0 {
 		head, tail = p[:idx+1], p[idx+1:]
 	} else {
 		tail = p
 	}
-	outHead, rHead := decodeGBCount(head, true)
-	outTail, rTail := decodeGBCount(tail, false)
-	return append(outHead, outTail...), rHead + rTail
+	errors := gb18030ErrorCount(head, true) + gb18030ErrorCount(tail, false)
+	out := decodeGBStream(p)
+	return bytes.ReplaceAll(out, []byte("\uFFFD"), nil), errors
 }
 
-// decodeGBCount 按 GB18030 探测解码,返回剔除替换符后的结果与替换符个数。
-// atEOF 为真时末尾残缺序列按非法计(产出替换符),为假时宽限为「尚未来齐」。
-func decodeGBCount(p []byte, atEOF bool) ([]byte, int) {
+// gb18030ErrorCount 按 GB18030 帧结构扫描输入,报告非法序列数量。
+// 帧形态:单字节 0x00-0x80;双字节 lead 0x81-0xFE + trail 0x40-0xFE(不含 0x7F);
+// 四字节 lead + 0x30-0x39 + lead + 0x30-0x39。strictTail 为假时末尾不完整帧
+// (可能被管道读切断)宽限不计;非法字节按错一处、前进一字节重新对齐。
+func gb18030ErrorCount(p []byte, strictTail bool) int {
+	errors := 0
+	i := 0
+	for i < len(p) {
+		b := p[i]
+		if b <= 0x80 {
+			i++
+			continue
+		}
+		if b == 0xff {
+			errors++
+			i++
+			continue
+		}
+		// b 在 0x81-0xFE:lead 字节
+		if i+1 >= len(p) {
+			if strictTail {
+				errors++
+			}
+			break
+		}
+		b2 := p[i+1]
+		if b2 >= 0x30 && b2 <= 0x39 {
+			// 可能四字节帧
+			if i+3 >= len(p) {
+				// 输入不足:若现有后缀与合法帧前缀一致,按宽限/严格语义处理尾巴;
+				// 中间字节已明确非法则计错。
+				valid := true
+				need := []byte{0, 0, 0x81, 0x30} // 第三字节 lead 0x81-0xFE,第四字节 0x30-0x39
+				_ = need
+				if i+2 < len(p) {
+					b3 := p[i+2]
+					if b3 < 0x81 || b3 > 0xfe {
+						valid = false
+					}
+				}
+				if !valid {
+					errors++
+					i++
+					continue
+				}
+				if strictTail {
+					errors++
+				}
+				break
+			}
+			b3 := p[i+2]
+			b4 := p[i+3]
+			if b3 >= 0x81 && b3 <= 0xfe && b4 >= 0x30 && b4 <= 0x39 {
+				i += 4
+				continue
+			}
+			errors++
+			i++
+			continue
+		}
+		if b2 >= 0x40 && b2 != 0x7f && b2 <= 0xfe {
+			i += 2
+			continue
+		}
+		errors++
+		i++
+	}
+	return errors
+}
+
+// decodeGBStream 按 GB18030 流式(atEOF=false)解码,末尾不完整帧宽限不产出替换符。
+// 仅用于取得解码文本;错误计数由结构扫描独立完成。
+func decodeGBStream(p []byte) []byte {
 	if len(p) == 0 {
-		return nil, 0
+		return nil
 	}
 	dec := simplifiedchinese.GB18030.NewDecoder()
 	var out []byte
 	tmp := make([]byte, len(p)*2+16)
 	src := p
 	for len(src) > 0 {
-		nDst, nSrc, err := dec.Transform(tmp, src, atEOF)
+		nDst, nSrc, err := dec.Transform(tmp, src, false)
 		out = append(out, tmp[:nDst]...)
 		src = src[nSrc:]
 		if err == nil {
@@ -694,8 +829,7 @@ func decodeGBCount(p []byte, atEOF bool) ([]byte, int) {
 		}
 		break
 	}
-	replacements := bytes.Count(out, []byte("\uFFFD"))
-	return bytes.ReplaceAll(out, []byte("\uFFFD"), nil), replacements
+	return out
 }
 
 // countCommonCJK 统计 UTF-8 字节串里常见汉字(CJK 基本区)的个数。
