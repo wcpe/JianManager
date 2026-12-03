@@ -369,7 +369,15 @@ func (m *Manager) SetConsoleEncoding(instanceID, encoding, instanceType, startCo
 		instanceType: instanceType,
 		startCommand: startCommand,
 	}
+	mem := m.encodingMemory
 	m.outputDecodersMu.Unlock()
+	// 显式配置是用户给出的最强类型信号：一台手动配置，同类型全部受益——
+	// 百台规模只需配一台（用户运维经验：一类服务器一般都是一个编码不会搞特殊）。
+	if mem != nil && (encoding == "utf8" || encoding == "gbk") {
+		if key := encodingMemoryKey(instanceType, startCommand); key != "|" {
+			mem.store(key, encoding)
+		}
+	}
 }
 
 // SetEncodingMemoryPath 启用类型编码记忆并指定持久化文件路径。

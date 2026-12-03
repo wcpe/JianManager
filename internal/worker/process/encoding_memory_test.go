@@ -94,3 +94,14 @@ func TestManagerMemoryLearnsFromStrongDecision(t *testing.T) {
 	require.Equal(t, "gbk", m.encodingMemory.lookup(encodingMemoryKey("minecraft_java", "java -jar paper.jar")),
 		"强证据判定应写入类型记忆")
 }
+
+func TestManagerExplicitConfigTeachesMemory(t *testing.T) {
+	m := NewManager(t.TempDir())
+	m.SetEncodingMemoryPath(filepath.Join(t.TempDir(), "mem.json"))
+	m.SetConsoleEncoding("inst-a", "gbk", "minecraft_java", "java -jar paper.jar")
+	require.Equal(t, "gbk", m.encodingMemory.lookup(encodingMemoryKey("minecraft_java", "java -jar paper.jar")),
+		"显式配置应写入类型记忆：一台配置全群受益")
+	// auto 不写入。
+	m.SetConsoleEncoding("inst-b", "auto", "minecraft_java", "java -jar other.jar")
+	require.Equal(t, "", m.encodingMemory.lookup(encodingMemoryKey("minecraft_java", "java -jar other.jar")))
+}
