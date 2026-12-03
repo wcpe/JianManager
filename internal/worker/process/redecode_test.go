@@ -118,3 +118,59 @@ func TestRedecodeOutput_EpochClearsRaw(t *testing.T) {
 		t.Fatal("新纪元后上一轮原始留存应已清空")
 	}
 }
+
+// TestRedecodeOutput_FutureStreamAlsoPinned 回归（review）：只有 stdout 输出过时重解，
+// stderr 尚未有解码器可翻——其首个解码器必须同样钉到人工裁决编码，
+// 否则显式配错编码的实例在另一条流首次输出时继续乱码。
+func TestRedecodeOutput_FutureStreamAlsoPinned(t *testing.T) {
+	m := NewManager(t.TempDir())
+	// 显式钉错：实例配置 utf8，实际输出 GBK。
+	m.SetConsoleEncoding("inst-1", "utf8", "minecraft_java", "daemon", "java -jar server.jar")
+	_ = m.decodeOutput("inst-1", "stdout", gbkEncode(t, "系统\n"))
+
+	if _, ok := m.RedecodeOutput("inst-1", "gbk"); !ok {
+		t.Fatal("重解应成功")
+	}
+	// stderr 首次输出（此前无解码器）：必须按人工裁决的 GBK 解码。
+	out := string(m.decodeOutput("inst-1", "stderr", gbkEncode(t, "失败\n")))
+	if !strings.Contains(out, "失败") {
+		t.Fatalf("重解后新流应按裁决编码解码，得到: %q", out)
+	}
+}
+
+// TestRemoveInstanceFreesRawRing 回归（review）：实例删除必须回收原始输出留存，
+// 否则建删循环无界累积内存。
+func TestRemoveInstanceFreesRawRing(t *testing.T) {
+	m := NewManager(t.TempDir())
+	m.mu.Lock()
+	m.instances["inst-1"] = &Instance{UUID: "inst-1", Name: "inst-1"}
+	inst := m.instances["inst-1"]
+	m.mu.Unlock()
+
+	_ = m.decodeOutput("inst-1", "stdout", gbkEncode(t, "系统\n"))
+	m.outputDecodersMu.Lock()
+	_, hasRing := m.rawRings["inst-1"]
+	m.outputDecodersMu.Unlock()
+	if !hasRing {
+		t.Fatal("前置：输出后应有原始留存")
+	}
+
+	if err := m.removeLocked("inst-1", inst); err != nil {
+		t.Fatalf("移除实例失败: %v", err)
+	}
+	m.outputDecodersMu.Lock()
+	_, ringLeft := m.rawRings["inst-1"]
+	decLeft := 0
+	for k := range m.outputDecoders {
+		if strings.HasPrefix(k, "inst-1\x00") {
+			decLeft++
+		}
+	}
+	m.outputDecodersMu.Unlock()
+	if ringLeft {
+		t.Fatal("实例移除后原始输出留存应回收")
+	}
+	if decLeft > 0 {
+		t.Fatalf("实例移除后流解码器应回收，残留 %d 个", decLeft)
+	}
+}

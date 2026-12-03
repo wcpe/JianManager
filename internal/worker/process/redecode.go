@@ -68,11 +68,21 @@ func (m *Manager) RedecodeOutput(instanceID, charset string) (text string, ok bo
 		}
 	}
 
-	// 人工确认是最强类型信号：写记忆让同类型实例首行即对。
+	// 尚未首次输出的流（典型：stderr 尚无输出）此时没有存活解码器可翻，
+	// 它们的首个解码器走 newOutputDecoderForInstance 读生效快照——快照不改，
+	// 显式配错编码的实例会在另一条流首次输出时继续乱码。
+	// 把本纪元生效快照同步为人工裁决：新流与已翻流一致（下一纪元仍回到实例配置）。
 	spec := m.activeEncodingSpecs[instanceID]
 	if spec.instanceType == "" {
 		spec = m.encodingSpecs[instanceID]
 	}
+	if m.activeEncodingSpecs == nil {
+		m.activeEncodingSpecs = make(map[string]instanceEncodingSpec)
+	}
+	spec.encoding = charset
+	m.activeEncodingSpecs[instanceID] = spec
+
+	// 人工确认是最强类型信号：写记忆让同类型实例首行即对。
 	mem := m.encodingMemory
 	m.outputDecodersMu.Unlock()
 
@@ -119,4 +129,3 @@ func (m *Manager) captureRawLocked(instanceID, stream string, data []byte) {
 	}
 	ring.append(stream, data)
 }
-

@@ -131,7 +131,7 @@ type Manager struct {
 	// 由 outputDecodersMu 保护，与主锁分离以免输出热路径与实例表锁相互争用。
 	outputDecodersMu sync.Mutex
 	outputDecoders   map[string]*outputDecoder
-	rawRings             map[string]*rawOutputRing
+	rawRings         map[string]*rawOutputRing
 	// encodingSpecs 是每实例的控制台编码配置：显式取值（auto/utf8/gbk）+ 实例类型标签
 	// （类型记忆键的组成部分）。由 CP 随 CreateInstance 下发登记。
 	encodingSpecs map[string]instanceEncodingSpec
@@ -1531,6 +1531,20 @@ func (m *Manager) removeLocked(uuid string, inst *Instance) error {
 	// 复审项 10：实例移除时回收健康记账，避免残留记录随 UUID 复用污染后续熔断判定。
 	m.dropHealthAccounting(uuid)
 	m.mu.Unlock()
+
+	// 控制台编码状态一并回收：原始输出留存（重解用，单实例上限 256KiB）与
+	// 流解码器都按实例键控，实例删除后不释放会随建删循环无界累积。
+	m.outputDecodersMu.Lock()
+	prefix := uuid + "\x00"
+	for key := range m.outputDecoders {
+		if strings.HasPrefix(key, prefix) {
+			delete(m.outputDecoders, key)
+		}
+	}
+	if m.rawRings != nil {
+		delete(m.rawRings, uuid)
+	}
+	m.outputDecodersMu.Unlock()
 
 	// 排空实例清单的异步写盘：崩溃记账经 markStrategyState 触发 refreshInstanceIndexAsync，
 	// Remove 返回后 serversDir 里可能仍有在飞的 instances.json 写操作，会与调用方清理

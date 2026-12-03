@@ -36,10 +36,10 @@ type TerminalMessage struct {
 	InstanceID string `json:"instanceId,omitempty"`
 	Data       string `json:"data,omitempty"`
 	// Charset 仅 redecode 请求使用：utf8 / gbk。
-	Charset    string `json:"charset,omitempty"`
-	Cols       int    `json:"cols,omitempty"`
-	Rows       int    `json:"rows,omitempty"`
-	State      string `json:"state,omitempty"`
+	Charset string `json:"charset,omitempty"`
+	Cols    int    `json:"cols,omitempty"`
+	Rows    int    `json:"rows,omitempty"`
+	State   string `json:"state,omitempty"`
 }
 
 // TerminalSession 终端会话。
@@ -64,15 +64,15 @@ func (t *TerminalSession) writeJSON(v any) error {
 type TerminalServer struct {
 	// jwtSecret 终端一次性 token 校验密钥，secretMu 保护：CP 经注册/心跳下发新值时
 	// 由 SetJWTSecret 热更新，与握手校验读并发安全。
-	jwtSecret string
-	secretMu  sync.RWMutex
-	upgrader  websocket.Upgrader
-	tokens    *onetimetoken.Store
-	mu        sync.RWMutex
-	sessions  map[string][]*TerminalSession
-	buffers   map[string]*daemon.RingBuffer // per-instance 环形缓冲区
-	onStdin   StdinHandler
-	onResize  ResizeHandler
+	jwtSecret  string
+	secretMu   sync.RWMutex
+	upgrader   websocket.Upgrader
+	tokens     *onetimetoken.Store
+	mu         sync.RWMutex
+	sessions   map[string][]*TerminalSession
+	buffers    map[string]*daemon.RingBuffer // per-instance 环形缓冲区
+	onStdin    StdinHandler
+	onResize   ResizeHandler
 	onRedecode func(instanceID, charset string) (string, bool)
 
 	// pingPeriod / pongWait 控制保活心跳，默认取包级常量；
