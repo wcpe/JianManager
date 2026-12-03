@@ -213,7 +213,7 @@ func execInstanceCreate(ctx context.Context, deps ToolDeps, p *service.AgentPrin
 		StartCommand: stringArg(args, "startCommand"),
 		Image:        stringArg(args, "image"),
 		AutoStart:    boolArg(args, "autoStart"),
-		AutoRestart:  boolArg(args, "autoRestart"),
+		AutoRestart:  autoRestartArg(args),
 	}
 	if v, ok := args["jdkId"]; ok {
 		if n, e := toUint(v); e == nil {
@@ -536,6 +536,15 @@ func requireNodeID(args map[string]any) (uint, error) {
 func boolArg(args map[string]any, key string) bool {
 	v, _ := args[key].(bool)
 	return v
+}
+
+// autoRestartArg 缺省返回 true：与 HTTP API「未提供=开」语义一致。
+// 若用 boolArg，缺省 false 会把「未提供」误判为「显式关闭」。
+func autoRestartArg(args map[string]any) bool {
+	if v, ok := args["autoRestart"].(bool); ok {
+		return v
+	}
+	return true
 }
 
 func toStringSlice(v any) []string {
