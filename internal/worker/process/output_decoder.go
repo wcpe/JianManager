@@ -479,29 +479,43 @@ func (d *outputDecoder) emitUTF8(buf []byte) []byte {
 // 连进入嫌疑态之前的合法前缀一并纠正);行尾证据仍不足按 UTF-8 净化放行本行——
 // 与既往退化方向一致,剩余字节退出嫌疑态回到正常路径,下一行非法字节会重新进入裁决。
 func (d *outputDecoder) resolveSuspect() []byte {
-	if decoded, replacements := decodeGBLenientCount(d.suspect); countCommonCJK(decoded) >= 2 && replacements <= 1 {
-		d.charset = charsetGB
-		d.gbk = simplifiedchinese.GB18030.NewDecoder()
-		suspect := d.suspect
-		d.suspect = nil
-		return d.decodeGB(suspect)
-	}
-	if idx := bytes.IndexByte(d.suspect, '\n'); idx >= 0 {
-		line := append([]byte(nil), d.suspect[:idx+1]...)
-		rest := append([]byte(nil), d.suspect[idx+1:]...)
-		d.suspect = nil
-		out := bytes.ToValidUTF8(line, []byte("\uFFFD"))
-		if len(rest) > 0 {
-			out = append(out, d.emitUTF8(rest)...)
+	// 逐行裁决:换行是两种编码共同的字符边界,也是翻转评估的证据单位——把下一行
+	// 卷进评估会让真 UTF-8 中文(按 GBK 强解常能凑出汉字)误判翻转。每行只评估一次,
+	// 避免逐行剥离重扫的平方开销。
+	var out []byte
+	rest := d.suspect
+	d.suspect = nil
+	for len(rest) > 0 {
+		idx := bytes.IndexByte(rest, '\n')
+		complete := idx >= 0
+		scope := rest
+		if complete {
+			scope = rest[:idx+1]
 		}
-		return out
+		// 只有本身含非法 UTF-8 的行才是误锁证据;干净的合法 UTF-8 行直接放行——
+		// 真 UTF-8 中文强解 GBK 常能凑出汉字,对干净行评估翻转会把好流误判成 GBK。
+		if !utf8.Valid(scope) {
+			if decoded, replacements := decodeGBLenientCount(scope); countCommonCJK(decoded) >= 2 && replacements <= 1 {
+				d.charset = charsetGB
+				d.gbk = simplifiedchinese.GB18030.NewDecoder()
+				return append(out, d.decodeGB(rest)...)
+			}
+		}
+		if !complete {
+			// 行未齐:留缓存等下块。上限截断必须落在完整 UTF-8 字符边界,
+			// 否则截断点把字符切成两半,下块送来剩余字节也无法还原。
+			if len(rest) >= suspectBufferLimit {
+				cut := completeUTF8Prefix(rest)
+				out = append(out, bytes.ToValidUTF8(rest[:cut], []byte("\uFFFD"))...)
+				rest = rest[cut:]
+			}
+			d.suspect = append(d.suspect, rest...)
+			return out
+		}
+		out = append(out, bytes.ToValidUTF8(scope, []byte("\uFFFD"))...)
+		rest = rest[idx+1:]
 	}
-	if len(d.suspect) >= suspectBufferLimit {
-		out := bytes.ToValidUTF8(d.suspect, []byte("\uFFFD"))
-		d.suspect = nil
-		return out
-	}
-	return nil
+	return out
 }
 
 // decodeGBLenientCount 按 GB18030 宽容解码,返回剔除替换符后的结果与替换符个数。

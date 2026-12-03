@@ -594,3 +594,32 @@ func TestOutputDecoder_ByteByByteCrashDiagnosticRecovers(t *testing.T) {
 	full = append(full, dec.Flush()...)
 	require.Equal(t, "启动失败", string(full), "逐字节分割的崩溃诊断必须完整还原: %q", full)
 }
+
+func TestOutputDecoder_CorruptLineDoesNotDragNextUTF8Line(t *testing.T) {
+	// 回归(review):坏字节行的换行与下一行同批到达时,干净的 UTF-8 中文下一行
+	// 不得被卷进 GBK 证据评估——真 UTF-8 中文强解 GBK 常能凑出汉字,会造成误判翻转。
+	dec := newOutputDecoder()
+	first := dec.Write([]byte("服务器启动完成\n"))
+	require.Equal(t, "服务器启动完成\n", string(first))
+	// 坏字节行与干净的 UTF-8 中文行同批到达:后者必须原样保留,流不得翻转。
+	out := dec.Write([]byte("玩家\xff加入\n世界加载完成\n"))
+	require.True(t, utf8.Valid(out), "输出必须合法 UTF-8: %q", out)
+	require.Contains(t, string(out), "世界加载完成\n", "干净的 UTF-8 行不得被误判翻转: %q", out)
+	after := dec.Write([]byte("玩家进入游戏\n"))
+	require.Equal(t, "玩家进入游戏\n", string(after), "流必须保持 UTF-8")
+}
+
+func TestOutputDecoder_SuspectLimitCutOnCharBoundary(t *testing.T) {
+	// 回归(review):嫌疑缓存达上限时截断必须落在完整 UTF-8 字符边界——
+	// 截断点把多字节字符切成两半则下块送来剩余字节也无法还原。
+	dec := newOutputDecoder()
+	dec.Write([]byte{0xD7, 0xB4, '\n'}) // 状(锁 UTF-8)
+	dec.Write([]byte{0xff})             // 坏字节进入嫌疑缓存
+	// 用 ASCII 填充到接近上限,再让一个三字节 UTF-8 字符横跨上限截断点。
+	pad := bytes.Repeat([]byte{'x'}, suspectBufferLimit-2)
+	dec.Write(pad)
+	var full []byte
+	full = append(full, dec.Write([]byte("中"))...)
+	full = append(full, dec.Flush()...)
+	require.Contains(t, string(full), "中", "横跨截断点的字符必须完整保留: 尾部 %q", full[len(full)-8:])
+}
