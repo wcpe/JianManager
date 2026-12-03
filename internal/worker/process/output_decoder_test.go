@@ -487,3 +487,36 @@ func TestOutputDecoder_MislockedCrashDiagnosticSelfHealsClean(t *testing.T) {
 	require.Equal(t, "失败", string(full), "自愈后崩溃诊断内容必须完整")
 	require.True(t, utf8.Valid(full), "自愈后整体必须是合法 UTF-8")
 }
+
+func TestOutputDecoder_CorruptByteDoesNotFlipUTF8ToGB(t *testing.T) {
+	// 回归(review):真 UTF-8 中文流混入坏字节时,强解 GBK 必然错位出大量替换符,
+	// 不得因此把整个流翻转为 GBK——翻转会让后续所有 UTF-8 中文永远乱码。
+	dec := newOutputDecoder()
+	first := dec.Write([]byte("服务器启动完成\n"))
+	require.Equal(t, "服务器启动完成\n", string(first))
+	// 混入坏字节的 UTF-8 中文块:不得翻转,输出净化但流保持 UTF-8。
+	out := dec.Write([]byte("玩家\xff加入\n"))
+	require.True(t, utf8.Valid(out), "输出必须合法 UTF-8: %q", out)
+	after := dec.Write([]byte("世界加载完成\n"))
+	require.Equal(t, "世界加载完成\n", string(after), "坏字节不得把 UTF-8 流翻转成 GBK")
+}
+
+func TestOutputDecoder_GreekUTF8NotMislockedAsGB(t *testing.T) {
+	// 回归(review):连贯单脚本的希腊语是合法控制台文字;GBK 巧合解读跨区离散,
+	// 连贯性判据区分二者,希腊语不得误锁 GBK。
+	dec := newOutputDecoder()
+	first := dec.Write([]byte("Γεια σας κόσμε\n"))
+	require.Equal(t, "Γεια σας κόσμε\n", string(first), "连贯希腊语不得误判 GBK")
+	second := dec.Write([]byte("ετοιμο\n"))
+	require.Equal(t, "ετοιμο\n", string(second))
+}
+
+func TestOutputDecoder_SingleRangeCombiningCoincidenceDetectsGB(t *testing.T) {
+	// 回归(review):「A=停 B=通」两个汉字被字段分隔,UTF-8 巧合解读全部落在组合符区
+	// 同一区段——但成串裸组合符不是任何真实文字,仍须判为 GBK。
+	dec := newOutputDecoder()
+	line := []byte{'A', '=', 0xCD, 0xA3, ' ', 'B', '=', 0xCD, 0xA8, '\n'} // 停 通
+	require.True(t, utf8.Valid(line), "前提:整体巧合为合法 UTF-8")
+	out := dec.Write(line)
+	require.Equal(t, "A=停 B=通\n", string(out), "单区段组合符巧合仍须判为 GBK")
+}

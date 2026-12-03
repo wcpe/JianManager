@@ -204,7 +204,7 @@ func (d *outputDecoder) decide(head []byte) []byte {
 		// 连贯文字否决:UTF-8 解读若本身是成串的西里尔/希腊字母(俄语等控制台合法文字),
 		// 其二字节序列在字节结构上与 GBK 汉字对天然互撞,任何字节证据都会说谎——
 		// 此时不得翻转,否则俄语控制台整路乱码。
-		if plausibleConsoleScriptCount(head) < 2 {
+		if !plausibleConsoleScriptCount(head) {
 			if decoded, ok := decodeGBTrusted(head); ok && hasCommonCJK(decoded) {
 				// 相邻成团证据(强度最高):真实 GBK 中文以词为单位成行。
 				// 隔离汉字证据:字段分隔符/ANSI 颜色码会把汉字隔开,相邻对数永远到不了 2,
@@ -212,7 +212,7 @@ func (d *outputDecoder) decide(head []byte) []byte {
 				// 不会出现的文字区——巧合签名本身就是证据,且法语重音/俄语西里尔等合法
 				// 文本不落在这些区间,不受误伤。
 				if gbkCommonHanziEvidence(head) >= 2 ||
-					(gbkCommonHanziPairTotal(head) >= 2 && bits.OnesCount(uint(implausibleConsoleRangeMask(head))) >= 2) {
+					(gbkCommonHanziPairTotal(head) >= 2 && gbkCoincidenceSignature(head)) {
 					d.charset = charsetGB
 					d.gbk = simplifiedchinese.GB18030.NewDecoder()
 					return decoded
@@ -295,23 +295,52 @@ func implausibleConsoleRangeMask(p []byte) int {
 	return mask
 }
 
-// plausibleConsoleScriptCount 统计按 UTF-8 解读后落在西里尔字母区(U+0400-U+04FF)的字符数。
-// 成串出现的西里尔说明输入是连贯的俄语控制台文字(真实存在),而非 GBK 字节巧合。
-// 希腊区刻意不收:希腊语控制台事实上不存在,而 GBK 短行巧合解读落入希腊区是实证案例
-// (「系统状态」→ ϵͳ״̬),收进来反而否决正确的 GBK 判定。
-func plausibleConsoleScriptCount(p []byte) int {
-	count := 0
+// gbkCoincidenceSignature 判定 UTF-8 解读是否带「巧合签名」:要么稀有文字落在至少两个
+// 不同区段(真实文本是单一区段连贯文字,巧合解读才离散跨区),要么出现两个以上裸组合附加符——
+// 组合符在现实文字里必须附着基字符零星出现,成串裸组合符(如「停」「通」巧合解读)不是任何真实文字。
+func gbkCoincidenceSignature(p []byte) bool {
+	if bits.OnesCount(uint(implausibleConsoleRangeMask(p))) >= 2 {
+		return true
+	}
+	combining := 0
 	for len(p) > 0 {
 		r, size := utf8.DecodeRune(p)
 		if r == utf8.RuneError && size <= 1 {
 			break
 		}
-		if r >= '\u0400' && r <= '\u04ff' {
-			count++
+		if r >= '\u0300' && r <= '\u036f' {
+			combining++
 		}
 		p = p[size:]
 	}
-	return count
+	return combining >= 2
+}
+
+// plausibleConsoleScriptCount 判定 UTF-8 解读是否为「连贯单脚本文字」:非拉丁字母集中落在
+// 同一个文字区(西里尔/希腊)且数量足够。真实俄语/希腊语控制台文字是连贯单脚本的;GBK 字节
+// 巧合解读则离散跨多个区段(如「系统状态」同落希腊/塔纳/组合符),不构成连贯文字,不否决。
+func plausibleConsoleScriptCount(p []byte) bool {
+	cyrillic, greek, other := 0, 0, 0
+	for len(p) > 0 {
+		r, size := utf8.DecodeRune(p)
+		if r == utf8.RuneError && size <= 1 {
+			break
+		}
+		switch {
+		case r >= '\u0400' && r <= '\u04ff':
+			cyrillic++
+		case r >= '\u0370' && r <= '\u03ff':
+			greek++
+		case r >= '\u0590' && r <= '\u08ff':
+			other++
+		}
+		p = p[size:]
+	}
+	// 跨区混合(巧合特征)不否决;单一区段成串才是否决对象。
+	if other > 0 || (cyrillic > 0 && greek > 0) {
+		return false
+	}
+	return cyrillic >= 2 || greek >= 2
 }
 
 // hasCommonCJK 报告字节串按 UTF-8 解读后是否含常见汉字(CJK 统一表意文字基本区)。
@@ -369,7 +398,7 @@ func (d *outputDecoder) emitUTF8(buf []byte) []byte {
 		// 评估须用整块而非 UTF-8 假定裁出的前缀:裁切点可能落在 GBK 字符中间,
 		// 残缺尾部会让可信校验失败,把真 GBK 证据误判为不可信。宽容解读忽略末尾残缺,
 		// 只问「能解出的部分里有没有常见汉字」。decodeGB 内部自会留存不完整尾部。
-		if decoded := decodeGBLenient(buf); hasCommonCJK(decoded) {
+		if decoded, replacements := decodeGBLenientCount(buf); countCommonCJK(decoded) >= 2 && replacements <= 1 {
 			d.charset = charsetGB
 			d.gbk = simplifiedchinese.GB18030.NewDecoder()
 			return d.decodeGB(buf)
@@ -383,14 +412,33 @@ func (d *outputDecoder) emitUTF8(buf []byte) []byte {
 	return buf[:complete]
 }
 
-// decodeGBLenient 按 GB18030 宽容解码:忽略末尾残缺与不可解字节(替换符剔除),
-// 只用于「这段字节按 GBK 解能不能得到常见汉字」的证据评估,不用于产出输出。
-func decodeGBLenient(p []byte) []byte {
+// decodeGBLenientCount 按 GB18030 宽容解码,返回剔除替换符后的结果与替换符个数。
+// 替换符计数是翻转门的反向证据:真 GBK 文本解码几乎不出替换符(至多末尾残缺一个),
+// 而 UTF-8 三字节中文或随机二进制强解 GBK 必然错位出大量不可解字节——
+// 只数汉字不数替换符会把「碰巧解出几个汉字的 UTF-8 文本」误判为 GBK。
+func decodeGBLenientCount(p []byte) ([]byte, int) {
 	out, _, err := transform.Bytes(simplifiedchinese.GB18030.NewDecoder(), p)
 	if err != nil && out == nil {
-		return nil
+		return nil, len(p)
 	}
-	return bytes.ReplaceAll(out, []byte("\uFFFD"), nil)
+	replacements := bytes.Count(out, []byte("\uFFFD"))
+	return bytes.ReplaceAll(out, []byte("\uFFFD"), nil), replacements
+}
+
+// countCommonCJK 统计 UTF-8 字节串里常见汉字(CJK 基本区)的个数。
+func countCommonCJK(p []byte) int {
+	count := 0
+	for len(p) > 0 {
+		r, size := utf8.DecodeRune(p)
+		if r == utf8.RuneError && size <= 1 {
+			break
+		}
+		if r >= '\u4e00' && r <= '\u9fff' {
+			count++
+		}
+		p = p[size:]
+	}
+	return count
 }
 
 // decodeGB 用有状态 transformer 解码 GB 系源；不完整的尾部留到下一块。
