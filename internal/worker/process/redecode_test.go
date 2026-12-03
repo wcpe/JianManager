@@ -2,7 +2,9 @@ package process
 
 import (
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 // gbkEncode 测试助手：把UTF-8中文转成GBK字节（复用包内转码能力反向构造）。
@@ -139,7 +141,8 @@ func TestRedecodeOutput_FutureStreamAlsoPinned(t *testing.T) {
 }
 
 // TestRemoveInstanceFreesRawRing 回归（review）：实例删除必须回收原始输出留存，
-// 否则建删循环无界累积内存。
+// 否则建删循环无界累积内存；流解码器不在移除时强删——它在流 EOF 排空时自清，
+// 强删会让 EOF 排空找不到解码器、丢失无换行的末行尾部输出。
 func TestRemoveInstanceFreesRawRing(t *testing.T) {
 	m := NewManager(t.TempDir())
 	m.mu.Lock()
@@ -154,23 +157,79 @@ func TestRemoveInstanceFreesRawRing(t *testing.T) {
 	if !hasRing {
 		t.Fatal("前置：输出后应有原始留存")
 	}
+	// 合成实例无真实管道，EOF 永不到达：模拟 waitLoop 的流 EOF 排空在移除前发生，
+	// 避免 removeLocked 的排空等待走满超时。
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		m.flushOutputDecoder("inst-1", "stdout")
+		m.flushOutputDecoder("inst-1", "stderr")
+	}()
 
 	if err := m.removeLocked("inst-1", inst); err != nil {
 		t.Fatalf("移除实例失败: %v", err)
 	}
 	m.outputDecodersMu.Lock()
 	_, ringLeft := m.rawRings["inst-1"]
-	decLeft := 0
-	for k := range m.outputDecoders {
-		if strings.HasPrefix(k, "inst-1\x00") {
-			decLeft++
-		}
-	}
 	m.outputDecodersMu.Unlock()
 	if ringLeft {
 		t.Fatal("实例移除后原始输出留存应回收")
 	}
-	if decLeft > 0 {
-		t.Fatalf("实例移除后流解码器应回收，残留 %d 个", decLeft)
+}
+
+// TestRemoveWaitsForEOFFlushAndPreservesTail 回归（review）：删除实例必须等输出流
+// EOF 排空后再回收——尾部（无换行末行）由 waitLoop 的排空交付，抢先回收会丢失它。
+func TestRemoveWaitsForEOFFlushAndPreservesTail(t *testing.T) {
+	m := NewManager(t.TempDir())
+	m.mu.Lock()
+	m.instances["inst-1"] = &Instance{UUID: "inst-1", Name: "inst-1"}
+	inst := m.instances["inst-1"]
+	m.mu.Unlock()
+
+	var mu sync.Mutex
+	var got []byte
+	m.SetOutputHandler(func(id, stream string, data []byte) {
+		if id != "inst-1" {
+			return
+		}
+		mu.Lock()
+		got = append(got, data...)
+		mu.Unlock()
+	})
+
+	// 无换行末行进解码器缓存（ASCII 直通路径会立即交付，故这里直接用解码器内部
+	// 缓存语义：写入不完整行后再无后续—— flush 时才交付的内容即以不完整多字节字符
+	// 形式残存。改用不完整 GBK 尾字节确保内容留在解码器内）。
+	_ = m.decodeOutput("inst-1", "stdout", []byte("tail-marker-\xe4\xb8"))
+
+	// 模拟真实时序：waitLoop 在进程被强杀后 100ms 才走到 EOF 排空。
+	flushed := make(chan struct{})
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		m.flushOutputStreams("inst-1")
+		close(flushed)
+	}()
+
+	start := time.Now()
+	if err := m.removeLocked("inst-1", inst); err != nil {
+		t.Fatalf("移除实例失败: %v", err)
+	}
+	// removeLocked 必须等到排空发生（>=100ms），而不是抢先回收后秒回。
+	if elapsed := time.Since(start); elapsed < 90*time.Millisecond {
+		t.Fatalf("移除未等待输出流排空，%v 即返回", elapsed)
+	}
+	<-flushed
+	// 排空交付的尾部必须完整到达输出回调。
+	mu.Lock()
+	text := string(got)
+	mu.Unlock()
+	if !strings.Contains(text, "tail-marker-") {
+		t.Fatalf("尾部输出应随 EOF 排空交付，实际收到: %q", text)
+	}
+	// 留存回收不受影响。
+	m.outputDecodersMu.Lock()
+	_, ringLeft := m.rawRings["inst-1"]
+	m.outputDecodersMu.Unlock()
+	if ringLeft {
+		t.Fatal("实例移除后原始输出留存应回收")
 	}
 }
