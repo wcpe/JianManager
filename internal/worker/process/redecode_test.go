@@ -235,7 +235,7 @@ func TestRemoveWaitsForEOFFlushAndPreservesTail(t *testing.T) {
 }
 
 // TestRemoveForceCleansDecoderAfterDrainTimeout 回归（review）：管道永不 EOF
-//（孤立孙进程持有）时，等待超时后仍须强清残留流解码器，否则随建删循环泄漏。
+// （孤立孙进程持有）时，等待超时后仍须强清残留流解码器，否则随建删循环泄漏。
 func TestRemoveForceCleansDecoderAfterDrainTimeout(t *testing.T) {
 	m := NewManager(t.TempDir())
 	m.mu.Lock()
