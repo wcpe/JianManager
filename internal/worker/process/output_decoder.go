@@ -478,6 +478,18 @@ func (d *outputDecoder) emitUTF8(buf []byte) []byte {
 		return d.resolveSuspect()
 	}
 	d.carry = append(d.carry, buf[complete:]...)
+	// 合法 UTF-8 不等于真 UTF-8:误锁流上巧合合法的 GBK 行(ANSI 着色隔离汉字等)会
+	// 沿快路径永远发射乱码,安全网永无触发机会。巧合签名是正向证据——稀有文字跨区离散
+	// 或成串裸组合符在真实文字中不存在,而法语/越南语等合法分解重音按设计不命中;
+	// 命中且 GBK 重解出门槛即翻转。
+	if gbkCoincidenceSignature(buf[:complete]) {
+		if decoded, replacements := decodeGBLenientCount(buf[:complete]); countCommonCJK(decoded) >= 2 && replacements <= 1 {
+			d.carry = d.carry[:0]
+			d.charset = charsetGB
+			d.gbk = simplifiedchinese.GB18030.NewDecoder()
+			return d.decodeGB(buf)
+		}
+	}
 	return buf[:complete]
 }
 

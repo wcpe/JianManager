@@ -674,3 +674,21 @@ func TestOutputDecoder_EOFTruncatedUTF8DiagnosticNotFlipped(t *testing.T) {
 	require.True(t, utf8.Valid(full), "输出必须是合法 UTF-8")
 	require.Contains(t, string(full), "连接失", "完整汉字不得被改写成 GBK 乱码: %q", full)
 }
+
+func TestOutputDecoder_ValidCoincidenceLineTriggersFlip(t *testing.T) {
+	// 回归(真机验收):误锁流上 ANSI 着色的隔离 GBK 汉字行整体巧合合法 UTF-8,
+	// 快路径不得永远发射乱码——巧合签名命中且 GBK 重解出门槛即翻转,
+	// 其后分块到达的崩溃诊断一并正确还原。
+	dec := newOutputDecoder()
+	dec.Write([]byte{0xD7, 0xB4, '\n'}) // 状(单对巧合,锁 UTF-8)
+	line := []byte{'\x1b', '[', '3', '1', 'm', 0xCD, 0xA3, '\x1b', '[', '0', 'm', ' ', '\x1b', '[', '3', '2', 'm', 0xCD, 0xA8, '\x1b', '[', '0', 'm', '\n'}
+	out := dec.Write(line)
+	require.Contains(t, string(out), "停", "ANSI 行必须翻转还原: %q", out)
+	require.Contains(t, string(out), "通", "ANSI 行必须翻转还原: %q", out)
+	// 翻转后 GBK 流正常工作:分块「失败」完整还原。
+	var full []byte
+	full = append(full, dec.Write([]byte{0xCA, 0xA7})...)
+	full = append(full, dec.Write([]byte{0xB0, 0xDC})...)
+	full = append(full, dec.Flush()...)
+	require.Equal(t, "失败", string(full), "翻转后崩溃诊断必须完整: %q", full)
+}
