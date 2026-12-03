@@ -657,3 +657,20 @@ func TestOutputDecoder_EOFRecoversGBKDiagnosticAcrossReads(t *testing.T) {
 	require.Equal(t, "Player 小瀚", string(full), "EOF 必须整行评估还原 GBK 诊断: %q", full)
 	require.True(t, utf8.Valid(full), "输出必须是合法 UTF-8")
 }
+
+func TestOutputDecoder_EOFTruncatedUTF8DiagnosticNotFlipped(t *testing.T) {
+	// 回归(review):末字残缺的 UTF-8 中文诊断强解 GBK 常能凑出无替换符的完整解码——
+	// 严格门不够,EOF 不得把原本完整的汉字改写成 GBK 错位乱码。
+	dec := newOutputDecoder()
+	first := dec.Write([]byte("服务器启动完成\n"))
+	require.Equal(t, "服务器启动完成\n", string(first))
+	dec.Write([]byte("玩家\xff加入\n")) // 坏字节行:进入嫌疑裁决后放行
+	// 合法 UTF-8 诊断「连接失败」末字被截断一字节,进程退出。
+	diag := []byte("连接失败")
+	truncated := diag[:len(diag)-1]
+	out := dec.Write(truncated)
+	tail := dec.Flush()
+	full := append(out, tail...)
+	require.True(t, utf8.Valid(full), "输出必须是合法 UTF-8")
+	require.Contains(t, string(full), "连接失", "完整汉字不得被改写成 GBK 乱码: %q", full)
+}

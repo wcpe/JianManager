@@ -135,7 +135,11 @@ func (d *outputDecoder) Flush() []byte {
 			// UTF-8 未完成序列)藏掉,让整行走有损净化变成乱码。
 			// 模糊尾部收紧门槛:要求完整 GB18030 解码无任何替换字符,且汉字证据照旧——
 			// 真 UTF-8 截断尾强解 GBK 必然错位出替换符,过不了完整解码门。
-			if !utf8.Valid(suspect) {
+			// UTF-8 解读本身含常见汉字即是否决:截断的 UTF-8 中文诊断强解 GBK 也常能
+			// 凑出无替换符的完整解码(错位字节恰好配成合法对),仅靠严格门照样误翻——
+			// 但真 GBK 字节按 UTF-8 解读几乎不可能落在常见汉字区(需连续多个三字
+			// 节序列巧合对齐),而真 UTF-8 中文诊断必然整行连贯汉字。
+			if !utf8.Valid(suspect) && !hasCommonCJK(suspect) {
 				if decoded, ok := decodeGBTrusted(suspect); ok && countCommonCJK(decoded) >= 2 {
 					d.charset = charsetGB
 					d.gbk = simplifiedchinese.GB18030.NewDecoder()
