@@ -560,9 +560,37 @@ func TestOutputDecoder_ShortGBKArchaicGreekCoincidenceDetectsGB(t *testing.T) {
 // 回归(review):GBK 行跨读边界(split 在换行前)时自愈仍完整还原。
 func TestOutputDecoder_SplitReadRecoveryIntact(t *testing.T) {
 	dec := newOutputDecoder()
-	_ = dec.Write([]byte{0xD7, 0xB4, '\n'})       // 状(单对,锁 UTF-8)
+	_ = dec.Write([]byte{0xD7, 0xB4, '\n'})           // 状(单对,锁 UTF-8)
 	out2 := dec.Write([]byte{0xCA, 0xA7, 0xB0, 0xDC}) // 失败(无换行)
 	out3 := dec.Write([]byte{'\n'})
 	full := append(append(out2, out3...), dec.Flush()...)
 	require.Equal(t, "失败\n", string(full))
+}
+
+func TestOutputDecoder_SplitMidCharacterRecoveryIntact(t *testing.T) {
+	// 回归(review):误锁流上「失败」按块分割到达(第二字被切开)时,自愈不得按 UTF-8
+	// 假定裁切销毁证据——缓存到字符/行边界一次性裁决,内容必须完整还原。
+	dec := newOutputDecoder()
+	dec.Write([]byte{0xD7, 0xB4, '\n'})         // 状(单对巧合,锁 UTF-8)
+	out1 := dec.Write([]byte{0xCA, 0xA7, 0xB0}) // 失 + 败的首字节(末字被切开)
+	out2 := dec.Write([]byte{0xDC})             // 败的次字节:证据凑齐,应整体翻转还原
+	full := append(append(out1, out2...), dec.Flush()...)
+	require.Equal(t, "失败", string(full), "切开的 GBK 崩溃诊断必须完整还原: %q", full)
+	require.True(t, utf8.Valid(full), "输出必须是合法 UTF-8")
+}
+
+func TestOutputDecoder_ByteByByteCrashDiagnosticRecovers(t *testing.T) {
+	// 回归(review):逐字节到达的 GBK 崩溃诊断「启动失败」——最极端的分割——也必须
+	// 在证据凑齐时整体自愈,全程输出合法 UTF-8 且最终内容完整。
+	dec := newOutputDecoder()
+	dec.Write([]byte{0xD7, 0xB4, '\n'})                           // 状(锁 UTF-8)
+	gbk := []byte{0xC6, 0xF4, 0xB6, 0xAF, 0xCA, 0xA7, 0xB0, 0xDC} // 启动失败
+	var full []byte
+	for _, b := range gbk {
+		out := dec.Write([]byte{b})
+		require.True(t, utf8.Valid(out), "每块输出必须是合法 UTF-8: %q", out)
+		full = append(full, out...)
+	}
+	full = append(full, dec.Flush()...)
+	require.Equal(t, "启动失败", string(full), "逐字节分割的崩溃诊断必须完整还原: %q", full)
 }

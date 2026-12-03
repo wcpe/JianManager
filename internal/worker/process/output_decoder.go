@@ -45,6 +45,10 @@ import (
 // 即可获得充分证据，故取 256 字节，使这类流的延迟可忽略。
 const undecidedBufferLimit = 256
 
+// suspectBufferLimit 是嫌疑缓存的上限。真 GBK 误锁流在远小于此的证据内即凑齐汉字对翻转;
+// 到上限仍无证据说明不是可恢复的 GBK 中文流,净化放行避免无限缓存(不换行的进度条类输出)。
+const suspectBufferLimit = 4096
+
 // outputCharset 是输出流的已判定编码。
 type outputCharset int8
 
@@ -66,6 +70,10 @@ type outputDecoder struct {
 	// carry 保存上一块末尾不完整的字节，与下一块拼接后再解码。
 	// 判定完成后上限为 3（UTF-8 最长 4 字节）；未判定时受 undecidedBufferLimit 约束。
 	carry []byte
+
+	// suspect 保存「已锁 UTF-8 但出现非法 UTF-8」后的原始字节,等待换行/上限/Flush 一次性裁决。
+	// 与 carry 互斥:嫌疑态期间一切输入进 suspect,carry 恒空。
+	suspect []byte
 
 	// gbk 是 GB18030 的有状态解码器，跨块保留内部状态。
 	gbk transform.Transformer
@@ -98,7 +106,7 @@ func (d *outputDecoder) Write(p []byte) []byte {
 func (d *outputDecoder) Flush() []byte {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if len(d.carry) == 0 {
+	if len(d.carry) == 0 && len(d.suspect) == 0 {
 		return nil
 	}
 	pending := append([]byte(nil), d.carry...)
@@ -116,6 +124,24 @@ func (d *outputDecoder) Flush() []byte {
 		}
 		return bytes.ToValidUTF8(out, []byte("\uFFFD"))
 	case charsetUTF8:
+		// 进程结束是最后裁决时机:等不到换行的崩溃诊断(如「失败」)在此对累计证据
+		// 一次性判决——凑齐汉字对即按 GBK 还原整段,否则净化放行,两种方向都保证
+		// 输出是合法 UTF-8,崩溃快照不会因编码失败整体报废。
+		if len(d.suspect) > 0 {
+			suspect := append([]byte(nil), d.suspect...)
+			d.suspect = d.suspect[:0]
+			if decoded, replacements := decodeGBLenientCount(suspect); countCommonCJK(decoded) >= 2 && replacements <= 1 {
+				d.charset = charsetGB
+				d.gbk = simplifiedchinese.GB18030.NewDecoder()
+				out := d.decodeGB(suspect)
+				if len(d.carry) > 0 {
+					out = append(out, d.carry...)
+					d.carry = d.carry[:0]
+				}
+				return bytes.ToValidUTF8(out, []byte("\uFFFD"))
+			}
+			return bytes.ToValidUTF8(suspect, []byte("\uFFFD"))
+		}
 		// 末尾残缺字节已经没有补齐机会；下游 protobuf/JSON 字符串只接受合法 UTF-8，
 		// 用替换符保留证据位置，避免一段残缺尾部导致整个崩溃快照无法编码。
 		return bytes.ToValidUTF8(pending, []byte("\uFFFD"))
@@ -420,6 +446,10 @@ func (d *outputDecoder) decideBestEffort(buf []byte) []byte {
 // 单向翻转不回摆：GBK 分支本身能正确透传 ASCII，而真 UTF-8 源不会被误翻
 // （随机二进制按 GBK 解出常见汉字区的概率极低）。
 func (d *outputDecoder) emitUTF8(buf []byte) []byte {
+	if len(d.suspect) > 0 {
+		d.suspect = append(d.suspect, buf...)
+		return d.resolveSuspect()
+	}
 	complete := completeUTF8Prefix(buf)
 	if complete == 0 {
 		d.carry = append(d.carry, buf...)
@@ -434,13 +464,44 @@ func (d *outputDecoder) emitUTF8(buf []byte) []byte {
 			d.gbk = simplifiedchinese.GB18030.NewDecoder()
 			return d.decodeGB(buf)
 		}
-		// 翻转证据不足时也不得原样放行:非法 UTF-8 下游(protobuf/JSON)无法编码,
-		// 会让崩溃快照整体报废。净化保留证据位置,比静默损坏整段快照更好。
-		d.carry = append(d.carry, buf[complete:]...)
-		return bytes.ToValidUTF8(buf[:complete], []byte("\uFFFD"))
+		// 翻转证据不足不得逐块净化发射:裁切边界按 UTF-8 假定计算,可能落在 GBK 字符
+		// 中间(如「失败」的末字),发射即销毁原始字节与累计证据,自愈再无可能——崩溃
+		// 诊断恰是这种无换行短行。换行是两种编码共同的字符边界,缓存原始字节待边界
+		// 处一次性裁决,证据随新块累计,凑齐即翻转。
+		d.suspect = append(d.suspect, buf...)
+		return d.resolveSuspect()
 	}
 	d.carry = append(d.carry, buf[complete:]...)
 	return buf[:complete]
+}
+
+// resolveSuspect 裁决嫌疑缓存:累计证据足够即翻转 GBK(整块原始字节按 GBK 重解,
+// 连进入嫌疑态之前的合法前缀一并纠正);行尾证据仍不足按 UTF-8 净化放行本行——
+// 与既往退化方向一致,剩余字节退出嫌疑态回到正常路径,下一行非法字节会重新进入裁决。
+func (d *outputDecoder) resolveSuspect() []byte {
+	if decoded, replacements := decodeGBLenientCount(d.suspect); countCommonCJK(decoded) >= 2 && replacements <= 1 {
+		d.charset = charsetGB
+		d.gbk = simplifiedchinese.GB18030.NewDecoder()
+		suspect := d.suspect
+		d.suspect = nil
+		return d.decodeGB(suspect)
+	}
+	if idx := bytes.IndexByte(d.suspect, '\n'); idx >= 0 {
+		line := append([]byte(nil), d.suspect[:idx+1]...)
+		rest := append([]byte(nil), d.suspect[idx+1:]...)
+		d.suspect = nil
+		out := bytes.ToValidUTF8(line, []byte("\uFFFD"))
+		if len(rest) > 0 {
+			out = append(out, d.emitUTF8(rest)...)
+		}
+		return out
+	}
+	if len(d.suspect) >= suspectBufferLimit {
+		out := bytes.ToValidUTF8(d.suspect, []byte("\uFFFD"))
+		d.suspect = nil
+		return out
+	}
+	return nil
 }
 
 // decodeGBLenientCount 按 GB18030 宽容解码,返回剔除替换符后的结果与替换符个数。
