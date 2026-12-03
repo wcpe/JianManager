@@ -1537,7 +1537,7 @@ func (m *Manager) removeLocked(uuid string, inst *Instance) error {
 	// 诊断往往正是它）就此丢失——解码器在流 EOF 时由 flushOutputDecoder 自清，
 	// 无需在此删除；这里只等它收敛。超时兜底管道被孤立孙进程继承、永不闭合的
 	// 病态场景：彼时尾部本就不可达，不再等。
-	m.waitOutputDrained(uuid, 2*time.Second)
+	drained := m.waitOutputDrained(uuid, 2*time.Second)
 
 	// 原始输出留存（重解用，单实例上限 256KiB）按实例键控、无 EOF 自清路径，
 	// 实例删除后必须在此释放，否则随建删循环无界累积。管道闭合后不会再有新字节
@@ -1545,6 +1545,17 @@ func (m *Manager) removeLocked(uuid string, inst *Instance) error {
 	m.outputDecodersMu.Lock()
 	if m.rawRings != nil {
 		delete(m.rawRings, uuid)
+	}
+	if !drained {
+		// 超时仍未 EOF 的流解码器在此强清：宿主实例已删除，留着只会随建删循环
+		// 无界累积。流若仍在产出（孤立孙进程持续写），下一块输出会按需重建解码器
+		// 继续服务，仅缺席静默流的残留被清掉。
+		prefix := uuid + "\x00"
+		for key := range m.outputDecoders {
+			if strings.HasPrefix(key, prefix) {
+				delete(m.outputDecoders, key)
+			}
+		}
 	}
 	m.outputDecodersMu.Unlock()
 
@@ -1573,7 +1584,8 @@ func (m *Manager) waitInstanceIndexIdle(timeout time.Duration) {
 
 // waitOutputDrained 等待实例的全部输出流 EOF 自清（流解码器清空）或超时。
 // 管道闭合后不会再有新字节到达，是回收实例级输出状态的安全时点。
-func (m *Manager) waitOutputDrained(uuid string, timeout time.Duration) {
+// 返回是否自然排空（false=超时，调用方须兜底强清）。
+func (m *Manager) waitOutputDrained(uuid string, timeout time.Duration) bool {
 	prefix := uuid + "\x00"
 	deadline := time.Now().Add(timeout)
 	for {
@@ -1585,8 +1597,11 @@ func (m *Manager) waitOutputDrained(uuid string, timeout time.Duration) {
 			}
 		}
 		m.outputDecodersMu.Unlock()
-		if remaining == 0 || time.Now().After(deadline) {
-			return
+		if remaining == 0 {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
 		}
 		time.Sleep(10 * time.Millisecond)
 	}

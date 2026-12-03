@@ -233,3 +233,35 @@ func TestRemoveWaitsForEOFFlushAndPreservesTail(t *testing.T) {
 		t.Fatal("实例移除后原始输出留存应回收")
 	}
 }
+
+// TestRemoveForceCleansDecoderAfterDrainTimeout 回归（review）：管道永不 EOF
+//（孤立孙进程持有）时，等待超时后仍须强清残留流解码器，否则随建删循环泄漏。
+func TestRemoveForceCleansDecoderAfterDrainTimeout(t *testing.T) {
+	m := NewManager(t.TempDir())
+	m.mu.Lock()
+	m.instances["inst-1"] = &Instance{UUID: "inst-1", Name: "inst-1"}
+	inst := m.instances["inst-1"]
+	m.mu.Unlock()
+
+	// 制造解码器且永不 EOF（合成实例无真实管道，不模拟 flush）。
+	_ = m.decodeOutput("inst-1", "stdout", []byte("partial"))
+
+	if err := m.removeLocked("inst-1", inst); err != nil {
+		t.Fatalf("移除实例失败: %v", err)
+	}
+	m.outputDecodersMu.Lock()
+	left := 0
+	for k := range m.outputDecoders {
+		if strings.HasPrefix(k, "inst-1\x00") {
+			left++
+		}
+	}
+	_, ringLeft := m.rawRings["inst-1"]
+	m.outputDecodersMu.Unlock()
+	if left > 0 {
+		t.Fatalf("超时后残留流解码器应被强清，残留 %d 个", left)
+	}
+	if ringLeft {
+		t.Fatal("原始输出留存应回收")
+	}
+}
