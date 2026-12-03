@@ -355,7 +355,10 @@ func stripANSIEscapes(p []byte) []byte {
 func gbkCoincidenceSignature(p []byte) bool {
 	// ANSI 转义序列是终端控制指令而非可见文字:其收尾字母(如颜色序列的 m)会被误认为
 	// 组合符的附着基字符,从而抑制巧合签名。分析副本先剥离转义序列,仅用于判定,不影响输出。
-	p = stripANSIEscapes(p)
+	// 无 ESC 时零分配直接用原切片——热路径不为小概率形态付拷贝成本。
+	if bytes.IndexByte(p, 0x1b) >= 0 {
+		p = stripANSIEscapes(p)
+	}
 	if bits.OnesCount(uint(implausibleConsoleRangeMask(p))) >= 2 {
 		return true
 	}
