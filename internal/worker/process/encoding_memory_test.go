@@ -107,3 +107,19 @@ func TestManagerExplicitConfigTeachesMemory(t *testing.T) {
 	m.SetConsoleEncoding("inst-b", "auto", "minecraft_java", "daemon", "java -jar other.jar")
 	require.Equal(t, "", m.encodingMemory.lookup(encodingMemoryKey("minecraft_java", "daemon", "java -jar other.jar")))
 }
+
+func TestManagerEncodingChangeAppliesNextEpoch(t *testing.T) {
+	// 编码变更语义是「对下次启动生效」：运行中改编码不得作用于当前纪元的流。
+	m := NewManager(t.TempDir())
+	m.SetConsoleEncoding("inst-e", "utf8", "minecraft_java", "daemon", "java -jar paper.jar")
+	m.resetOutputDecoder("inst-e") // 首轮启动（纪元边界）
+	// 运行中改成 gbk。
+	m.SetConsoleEncoding("inst-e", "gbk", "minecraft_java", "daemon", "java -jar paper.jar")
+	// 当前纪元新流仍按 utf8 解码：GBK「状」应按 UTF-8 路径处理而非还原成汉字。
+	out := m.decodeOutput("inst-e", "stderr", []byte{0xD7, 0xB4, '\n'})
+	require.NotEqual(t, "状\n", string(out), "运行中改编码不得作用于当前纪元")
+	// 下一轮启动（新纪元）后按 gbk 解码。
+	m.resetOutputDecoder("inst-e")
+	out2 := m.decodeOutput("inst-e", "stderr", []byte{0xD7, 0xB4, '\n'})
+	require.Equal(t, "状\n", string(out2), "新纪元应按改编后的 gbk 解码")
+}

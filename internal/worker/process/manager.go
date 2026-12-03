@@ -134,6 +134,11 @@ type Manager struct {
 	// encodingSpecs 是每实例的控制台编码配置：显式取值（auto/utf8/gbk）+ 实例类型标签
 	// （类型记忆键的组成部分）。由 CP 随 CreateInstance 下发登记。
 	encodingSpecs map[string]instanceEncodingSpec
+	// activeEncodingSpecs 是**本运行纪元**生效的规格快照：编码变更的语义是
+	// 「对下次启动生效」（与启动命令一致），运行中的进程仍按原编码输出——
+	// 若改编码立即作用于尚未输出的流，旧进程的新流首条输出就会被按新编码误解。
+	// 快照在 resetOutputDecoder 的纪元边界更新。
+	activeEncodingSpecs map[string]instanceEncodingSpec
 	// encodingMemory 是类型编码记忆（见 encoding_memory.go）；nil=未启用（测试零值）。
 	encodingMemory *encodingMemory
 	// memGuard 启动内存闸配置；readMem 系统内存读数器（nil=真读数，测试注入）。
@@ -303,12 +308,13 @@ func NewManager(serversDir string) *Manager {
 	// 只删空目录、失败静默，对非 systemd 环境与测试环境均为无副作用的空操作。
 	daemon.SweepEmptyDaemonCgroupDirs()
 	return &Manager{
-		instances:      make(map[string]*Instance),
-		serversDir:     serversDir,
-		pidDir:         serversDir,
-		health:         newHealthState(),
-		outputDecoders: make(map[string]*outputDecoder),
-		encodingSpecs:  make(map[string]instanceEncodingSpec),
+		instances:           make(map[string]*Instance),
+		serversDir:          serversDir,
+		pidDir:              serversDir,
+		health:              newHealthState(),
+		outputDecoders:      make(map[string]*outputDecoder),
+		encodingSpecs:       make(map[string]instanceEncodingSpec),
+		activeEncodingSpecs: make(map[string]instanceEncodingSpec),
 	}
 }
 
@@ -399,7 +405,11 @@ func (m *Manager) SetEncodingMemoryPath(path string) {
 // 显式与记忆命中都跳过启发式（首字节起按结论解码）——同类服务器共用编码，
 // 一次判对全群受益，这是 100+ 服规模下免逐实例配置的关键。
 func (m *Manager) newOutputDecoderForInstance(instanceID string) *outputDecoder {
-	spec := m.encodingSpecs[instanceID]
+	// 优先读本纪元快照；尚未启动过的实例（登记后即输出）回退到最新登记值。
+	spec, ok := m.activeEncodingSpecs[instanceID]
+	if !ok {
+		spec = m.encodingSpecs[instanceID]
+	}
 	explicit := spec.encoding
 	if explicit == "utf8" {
 		return newOutputDecoderPinned(false)
@@ -476,6 +486,13 @@ func (m *Manager) resetOutputDecoder(instanceID string) {
 	}
 	prefix := instanceID + "\x00"
 	m.outputDecodersMu.Lock()
+	// 新纪元开始：把最新登记的编码规格提升为本纪元生效快照（「对下次启动生效」语义）。
+	if m.encodingSpecs != nil {
+		if m.activeEncodingSpecs == nil {
+			m.activeEncodingSpecs = make(map[string]instanceEncodingSpec)
+		}
+		m.activeEncodingSpecs[instanceID] = m.encodingSpecs[instanceID]
+	}
 	var pending []flushedStreamOutput
 	for key, dec := range m.outputDecoders {
 		if strings.HasPrefix(key, prefix) {
