@@ -343,6 +343,24 @@ func (m *Manager) decodeOutput(instanceID, stream string, data []byte) []byte {
 	key := outputDecoderKey(instanceID, stream)
 	dec, ok := m.outputDecoders[key]
 	if !ok {
+		// 实例无任何存活解码器 = 上一进程的所有流都已 EOF 清空（或尚未启动）——
+		// 这是流层面的纪元边界：daemon wrapper 内部自动重启游戏进程不经 manager.Start，
+		// 管理面纪元钩子不触发，若不在此提升快照，编码变更要等手动重启才生效。
+		// 反之只要还有流存活，中途新流沿用旧快照，运行中改编码不会误解当前进程输出。
+		hasLive := false
+		prefix := instanceID + "\x00"
+		for k := range m.outputDecoders {
+			if strings.HasPrefix(k, prefix) {
+				hasLive = true
+				break
+			}
+		}
+		if !hasLive && m.encodingSpecs != nil {
+			if m.activeEncodingSpecs == nil {
+				m.activeEncodingSpecs = make(map[string]instanceEncodingSpec)
+			}
+			m.activeEncodingSpecs[instanceID] = m.encodingSpecs[instanceID]
+		}
 		dec = m.newOutputDecoderForInstance(instanceID)
 		m.outputDecoders[key] = dec
 	}

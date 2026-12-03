@@ -113,13 +113,33 @@ func TestManagerEncodingChangeAppliesNextEpoch(t *testing.T) {
 	m := NewManager(t.TempDir())
 	m.SetConsoleEncoding("inst-e", "utf8", "minecraft_java", "daemon", "java -jar paper.jar")
 	m.resetOutputDecoder("inst-e") // 首轮启动（纪元边界）
+	// 首轮已有存活流（stdout）——这是「当前进程仍在输出」的前提。
+	m.decodeOutput("inst-e", "stdout", []byte("booting\n"))
 	// 运行中改成 gbk。
 	m.SetConsoleEncoding("inst-e", "gbk", "minecraft_java", "daemon", "java -jar paper.jar")
-	// 当前纪元新流仍按 utf8 解码：GBK「状」应按 UTF-8 路径处理而非还原成汉字。
+	// 有流存活时新流沿用本纪元快照（utf8）：GBK「状」不得按 gbk 还原。
 	out := m.decodeOutput("inst-e", "stderr", []byte{0xD7, 0xB4, '\n'})
 	require.NotEqual(t, "状\n", string(out), "运行中改编码不得作用于当前纪元")
 	// 下一轮启动（新纪元）后按 gbk 解码。
 	m.resetOutputDecoder("inst-e")
 	out2 := m.decodeOutput("inst-e", "stderr", []byte{0xD7, 0xB4, '\n'})
 	require.Equal(t, "状\n", string(out2), "新纪元应按改编后的 gbk 解码")
+}
+
+func TestManagerEncodingAppliesAfterStreamsEOF(t *testing.T) {
+	// daemon wrapper 内部重启不经 manager.Start：所有流 EOF 清空后的新输出构成
+	// 流层面纪元边界，编码变更应在此生效而不是等手动重启。
+	m := NewManager(t.TempDir())
+	m.SetConsoleEncoding("inst-d", "utf8", "minecraft_java", "daemon", "java -jar paper.jar")
+	out := m.decodeOutput("inst-d", "stdout", []byte("boot\n"))
+	require.NotNil(t, out)
+	// 运行中改编码；stdout 仍存活时新流(stderr)沿用旧快照（纪元内一致性）。
+	m.SetConsoleEncoding("inst-d", "gbk", "minecraft_java", "daemon", "java -jar paper.jar")
+	m.decodeOutput("inst-d", "stderr", []byte{0xD7, 0xB4, '\n'})
+	// 进程退出：两流 EOF 清空解码器。
+	m.flushOutputDecoder("inst-d", "stdout")
+	m.flushOutputDecoder("inst-d", "stderr")
+	// wrapper 内部重启后的新输出：按新编码 gbk 解码。
+	out2 := m.decodeOutput("inst-d", "stdout", []byte{0xD7, 0xB4, '\n'})
+	require.Equal(t, "状\n", string(out2), "流 EOF 后的新纪元应按改编后的 gbk 解码")
 }
