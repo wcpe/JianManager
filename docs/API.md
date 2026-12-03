@@ -443,10 +443,11 @@
     "diskLimitMb": 10240,
     "autoStart": false,
     "autoRestart": true,
+    "consoleEncoding": "auto",
     "groupId": 1
   }
   ```
-- **说明**: `processType=docker` 时 `image` 必填（容器镜像引用，默认 Docker Hub，本地缺失时启动前自动拉取，FR-078/ADR-019）；其它启动方式忽略 `image`。docker 模式宿主端口（FR-032 端口池分配）映射到容器内端口（MC 约定 25565），工作目录 bind-mount 到容器 `/data`。`cpuLimit`（核数，可小数）/`memLimitMb`（MiB）/`diskLimitMb`（MiB）为 docker 模式资源限额（FR-079/ADR-019），`0`、负值或缺省=不限制，仅 docker 模式生效（其它启动方式忽略）；启动时 `cpuLimit`→`HostConfig.NanoCPUs`、`memLimitMb`→`HostConfig.Memory` 注入容器 cgroup，`diskLimitMb` 当前仅持久化展示，不向 bind mount 假装注入强制限制。
+- **说明**: `processType=docker` 时 `image` 必填（容器镜像引用，默认 Docker Hub，本地缺失时启动前自动拉取，FR-078/ADR-019）；其它启动方式忽略 `image`。docker 模式宿主端口（FR-032 端口池分配）映射到容器内端口（MC 约定 25565），工作目录 bind-mount 到容器 `/data`。`cpuLimit`（核数，可小数）/`memLimitMb`（MiB）/`diskLimitMb`（MiB）为 docker 模式资源限额（FR-079/ADR-019），`0`、负值或缺省=不限制，仅 docker 模式生效（其它启动方式忽略）；启动时 `cpuLimit`→`HostConfig.NanoCPUs`、`memLimitMb`→`HostConfig.Memory` 注入容器 cgroup，`diskLimitMb` 当前仅持久化展示，不向 bind mount 假装注入强制限制。`consoleEncoding` 控制台输出编码：`auto`（缺省）=自动判定+类型记忆（同类型服务器一次判对全群生效，Worker 持久化于节点 `etc/console-encoding-memory.json`），`utf8`/`gbk`=显式钉死（解码器旁路全部启发式，首字节起按指定编码解码）；变更对下次启动生效。
 
 ### GET /api/v1/instances/:id
 - **描述**: 实例详情
@@ -465,6 +466,7 @@
     "startCommand": "java -jar paper.jar nogui",
     "autoStart": true,
     "autoRestart": true,
+    "consoleEncoding": "gbk",
     "jdkId": 3,
     "envVars": { "TZ": "Asia/Shanghai" },
     "tags": ["env:prod", "survival"],

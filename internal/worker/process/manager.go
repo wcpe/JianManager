@@ -131,6 +131,11 @@ type Manager struct {
 	// 由 outputDecodersMu 保护，与主锁分离以免输出热路径与实例表锁相互争用。
 	outputDecodersMu sync.Mutex
 	outputDecoders   map[string]*outputDecoder
+	// encodingSpecs 是每实例的控制台编码配置：显式取值（auto/utf8/gbk）+ 实例类型标签
+	// （类型记忆键的组成部分）。由 CP 随 CreateInstance 下发登记。
+	encodingSpecs map[string]instanceEncodingSpec
+	// encodingMemory 是类型编码记忆（见 encoding_memory.go）；nil=未启用（测试零值）。
+	encodingMemory *encodingMemory
 	// memGuard 启动内存闸配置；readMem 系统内存读数器（nil=真读数，测试注入）。
 	memGuard MemGuardConfig
 	readMem  readSysMem
@@ -303,6 +308,7 @@ func NewManager(serversDir string) *Manager {
 		pidDir:         serversDir,
 		health:         newHealthState(),
 		outputDecoders: make(map[string]*outputDecoder),
+		encodingSpecs:  make(map[string]instanceEncodingSpec),
 	}
 }
 
@@ -331,11 +337,90 @@ func (m *Manager) decodeOutput(instanceID, stream string, data []byte) []byte {
 	key := outputDecoderKey(instanceID, stream)
 	dec, ok := m.outputDecoders[key]
 	if !ok {
-		dec = newOutputDecoder()
+		dec = m.newOutputDecoderForInstance(instanceID)
 		m.outputDecoders[key] = dec
 	}
 	m.outputDecodersMu.Unlock()
 	return dec.Write(data)
+}
+
+// instanceEncodingSpec 是实例的控制台编码配置：显式取值 + 类型记忆键素材。
+type instanceEncodingSpec struct {
+	encoding     string // auto / utf8 / gbk；空同 auto
+	instanceType string
+	startCommand string
+}
+
+// SetConsoleEncoding 登记实例的控制台编码配置（CP 随 CreateInstance 下发）。
+//
+// 取值语义：utf8/gbk 为显式钉死（解码器旁路全部启发式）；auto/空为自动判定+
+// 类型记忆。配置在**下一次**解码器创建时生效；已在进行中的输出流不重建
+// （编码粘滞是按源语义，中途切换只会制造新的乱码）。
+func (m *Manager) SetConsoleEncoding(instanceID, encoding, instanceType, startCommand string) {
+	if m == nil {
+		return
+	}
+	m.outputDecodersMu.Lock()
+	if m.encodingSpecs == nil {
+		m.encodingSpecs = make(map[string]instanceEncodingSpec)
+	}
+	m.encodingSpecs[instanceID] = instanceEncodingSpec{
+		encoding:     encoding,
+		instanceType: instanceType,
+		startCommand: startCommand,
+	}
+	m.outputDecodersMu.Unlock()
+}
+
+// SetEncodingMemoryPath 启用类型编码记忆并指定持久化文件路径。
+func (m *Manager) SetEncodingMemoryPath(path string) {
+	if m == nil || path == "" {
+		return
+	}
+	m.outputDecodersMu.Lock()
+	m.encodingMemory = loadEncodingMemory(path)
+	m.outputDecodersMu.Unlock()
+}
+
+// newOutputDecoderForInstance 按实例配置与类型记忆创建解码器。
+// 调用方必须已持有 outputDecodersMu。
+//
+// 优先级：显式配置 > 类型记忆 > 自动判定。
+// 显式与记忆命中都跳过启发式（首字节起按结论解码）——同类服务器共用编码，
+// 一次判对全群受益，这是 100+ 服规模下免逐实例配置的关键。
+func (m *Manager) newOutputDecoderForInstance(instanceID string) *outputDecoder {
+	spec := m.encodingSpecs[instanceID]
+	explicit := spec.encoding
+	if explicit == "utf8" {
+		return newOutputDecoderPinned(false)
+	}
+	if explicit == "gbk" {
+		return newOutputDecoderPinned(true)
+	}
+	key := encodingMemoryKey(spec.instanceType, spec.startCommand)
+	mem := m.encodingMemory
+	if mem != nil && key != "|" {
+		switch mem.lookup(key) {
+		case "utf8":
+			return newOutputDecoderPinned(false)
+		case "gbk":
+			return newOutputDecoderPinned(true)
+		}
+	}
+	dec := newOutputDecoder()
+	if mem != nil && key != "|" {
+		dec.onDecision = func(cs outputCharset, strong bool) {
+			if !strong {
+				return
+			}
+			if cs == charsetGB {
+				mem.store(key, "gbk")
+			} else if cs == charsetUTF8 {
+				mem.store(key, "utf8")
+			}
+		}
+	}
+	return dec
 }
 
 // outputDecoderKey 让实例 UUID 与流名之间出现不可见分隔符，避免字符串拼接歧义。

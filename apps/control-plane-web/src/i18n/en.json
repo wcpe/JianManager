@@ -1916,7 +1916,10 @@
     "helpBulkBody": "Select rows to reveal the bulk bar. Start/stop are applied per machine; partial failures report only the machines that failed — there is no rollback.",
     "helpCreateTitle": "Four ways to create",
     "helpCreateBody": "The main button opens Create instance; the dropdown also offers one-click backend provisioning (downloads the core and sets up the directory), proxy setup, and adopting an existing server directory.",
-    "updateFailed": "Failed to update instance"
+    "updateFailed": "Failed to update instance",
+    "consoleEncoding": "Console encoding",
+    "consoleEncodingAuto": "Auto (type memory + auto-detection)",
+    "consoleEncodingHint": "Pick GBK when a legacy Chinese server's console shows mojibake; detection results are memorized per server type, so per-instance configuration is rarely needed. Applies to the next start."
   },
   "diagnostics": {
     "linesLabel": "Lines",

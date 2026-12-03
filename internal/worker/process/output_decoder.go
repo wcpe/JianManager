@@ -77,11 +77,33 @@ type outputDecoder struct {
 
 	// gbk 是 GB18030 的有状态解码器，跨块保留内部状态。
 	gbk transform.Transformer
+
+	// pinned 为真表示编码由实例显式配置钉死：跳过全部自动判定与翻转启发式。
+	// 显式配置是消除「猜编码」问题域的正解——配置后零猜测零误判，
+	// UTF-8 钉死也免去逐块扫描，性能优于任何启发式路径。
+	pinned bool
+
+	// onDecision 在编码判定/翻转发生时回调（charset, strongEvidence），
+	// 供类型记忆持久化高置信结论；nil 表示不上报。
+	onDecision func(charset outputCharset, strong bool)
 }
 
 // newOutputDecoder 创建单实例解码器。
 func newOutputDecoder() *outputDecoder {
 	return &outputDecoder{}
+}
+
+// newOutputDecoderPinned 创建显式编码钉死的解码器：gb 为真钉 GB18030，否则钉 UTF-8。
+// 钉死后跳过全部自动判定与翻转启发式，首字节起即按指定编码解码。
+func newOutputDecoderPinned(gb bool) *outputDecoder {
+	d := &outputDecoder{pinned: true}
+	if gb {
+		d.charset = charsetGB
+		d.gbk = simplifiedchinese.GB18030.NewDecoder()
+	} else {
+		d.charset = charsetUTF8
+	}
+	return d
 }
 
 // Write 解码一块进程输出，返回**保证合法 UTF-8** 的字节。
@@ -143,6 +165,7 @@ func (d *outputDecoder) Flush() []byte {
 				if decoded, ok := decodeGBTrusted(suspect); ok && countCommonCJK(decoded) >= 2 {
 					d.charset = charsetGB
 					d.gbk = simplifiedchinese.GB18030.NewDecoder()
+					d.reportDecision(charsetGB, true)
 					return decoded
 				}
 			}
@@ -176,6 +199,12 @@ func (d *outputDecoder) writeLocked(p []byte) []byte {
 	case charsetGB:
 		return d.decodeGB(buf)
 	case charsetUTF8:
+		if d.pinned {
+			// 显式钉死 UTF-8：只摘末尾不完整字符，不做任何翻转扫描。
+			complete := completeUTF8Prefix(buf)
+			d.carry = append(d.carry, buf[complete:]...)
+			return bytes.ToValidUTF8(buf[:complete], []byte("�"))
+		}
 		out := d.emitUTF8(buf)
 		// 尾片段若仍含未完成字符（emitUTF8 已存入 carry），下一块再处理。
 		return out
@@ -226,6 +255,7 @@ func (d *outputDecoder) decide(head []byte) []byte {
 		// 常见 CJK 时维持 UTF-8 判定——退化方向与原来一致,不会更糟。
 		if hasCommonCJK(head) {
 			d.charset = charsetUTF8
+			d.reportDecision(charsetUTF8, true)
 			return head
 		}
 		// 字节结构护栏:emoji/拉丁扩展等 UTF-8 多字节字符按 GB18030 强解也能凑出
@@ -248,22 +278,33 @@ func (d *outputDecoder) decide(head []byte) []byte {
 					(gbkCommonHanziPairTotal(head) >= 2 && gbkCoincidenceSignature(head)) {
 					d.charset = charsetGB
 					d.gbk = simplifiedchinese.GB18030.NewDecoder()
+					d.reportDecision(charsetGB, true)
 					return decoded
 				}
 			}
 		}
 		d.charset = charsetUTF8
+		d.reportDecision(charsetUTF8, false)
 		return head
 	}
 	if decoded, ok := decodeGBTrusted(head); ok {
 		d.charset = charsetGB
 		d.gbk = simplifiedchinese.GB18030.NewDecoder()
+		d.reportDecision(charsetGB, true)
 		return decoded
 	}
 	// 无法判定为 GB 系：按 UTF-8 处理，原样交给下游净化。
 	// 刻意不「猜」GBK —— 猜错会静默制造乱码，比保留原始字节更糟。
 	d.charset = charsetUTF8
+	d.reportDecision(charsetUTF8, false)
 	return head
+}
+
+// reportDecision 在编码锁定/翻转时上报结论（供类型记忆持久化高置信判定）。
+func (d *outputDecoder) reportDecision(cs outputCharset, strong bool) {
+	if d.onDecision != nil {
+		d.onDecision(cs, strong)
+	}
 }
 
 // gbkCommonHanziEvidence 报告输入里符合 GBK 常见汉字区(lead 0xB0-0xF7 + trail 0xA1-0xFE)
@@ -636,6 +677,7 @@ func (d *outputDecoder) resolveSuspect() []byte {
 		if _, errors := decodeGBLenientCount(d.suspect); errors == 0 {
 			d.charset = charsetGB
 			d.gbk = simplifiedchinese.GB18030.NewDecoder()
+			d.reportDecision(charsetGB, true)
 			suspect := d.suspect
 			d.suspect = nil
 			return d.decodeGB(suspect)

@@ -33,11 +33,13 @@ export interface EditInstanceConfigDialogProps {
   /** 当前绑定的 JDK id（0=未绑定/系统默认）。 */
   jdkId: number
   autoRestart: boolean
+  /** 控制台编码显式配置（auto/utf8/gbk；缺省按 auto 展示）。 */
+  consoleEncoding?: string
   onClose: () => void
   /** 可绑定的 JDK 选项（外壳按实例所属节点取）。 */
   jdkOptions: ComboboxOption[]
   /** 保存。失败请抛错，视图取服务端 message 提示；成功后视图自行关窗。 */
-  onSave: (payload: { startCommand: string; jdkId: number; autoRestart: boolean }) => Promise<void>
+  onSave: (payload: { startCommand: string; jdkId: number; autoRestart: boolean; consoleEncoding: string }) => Promise<void>
   /** 提示通道。 */
   notify: EditInstanceConfigNotice
 }
@@ -47,6 +49,7 @@ export default function EditInstanceConfigDialog({
   startCommand,
   jdkId,
   autoRestart,
+  consoleEncoding,
   onClose,
   jdkOptions,
   onSave,
@@ -57,6 +60,7 @@ export default function EditInstanceConfigDialog({
   const [cmd, setCmd] = useState(startCommand)
   const [jdk, setJdk] = useState(jdkId ? String(jdkId) : '')
   const [restart, setRestart] = useState(autoRestart)
+  const [encoding, setEncoding] = useState(consoleEncoding || 'auto')
   const [saving, setSaving] = useState(false)
 
   /* 
@@ -66,7 +70,7 @@ export default function EditInstanceConfigDialog({
     jdk 用字符串态（''=未绑定），比较时对回数字，避免 '0' 与 '' 的假差异。
   */
   const jdkNumber = jdk ? Number(jdk) : 0
-  const dirty = cmd !== startCommand || jdkNumber !== jdkId || restart !== autoRestart
+  const dirty = cmd !== startCommand || jdkNumber !== jdkId || restart !== autoRestart || encoding !== (consoleEncoding || 'auto')
 
   /* 
     改进②「启动命令必填校验」：留空会让实例再也起不来，而此前可以静默保存一个空命令。
@@ -85,6 +89,7 @@ export default function EditInstanceConfigDialog({
         // jdk 留空=解绑（系统默认）；选中=绑定该 JDK。变更对下一次启动生效。
         jdkId: jdk ? Number(jdk) : 0,
         autoRestart: restart,
+        consoleEncoding: encoding,
       })
       notify('success', t('instances.configSaved'))
       onClose()
@@ -137,6 +142,24 @@ export default function EditInstanceConfigDialog({
                 />
               </div>
               <p className="mt-1 text-xs text-muted-foreground">{t('instances.jdkBindingHint')}</p>
+            </div>
+            <div>
+              <FieldLabel>{t('instances.consoleEncoding', '控制台编码')}</FieldLabel>
+              <div className="mt-1">
+                <Combobox
+                  options={[
+                    { value: 'auto', label: t('instances.consoleEncodingAuto', '自动（类型记忆 + 自动判定）') },
+                    { value: 'utf8', label: 'UTF-8' },
+                    { value: 'gbk', label: 'GBK' },
+                  ]}
+                  value={encoding}
+                  onChange={setEncoding}
+                  allowCustom={false}
+                />
+              </div>
+              <p className="mt-1 text-xs text-muted-foreground">
+                {t('instances.consoleEncodingHint', '老中文服控制台乱码时选 GBK；同类型服务器的判定结论会被记忆，通常无需逐台配置。变更对下次启动生效。')}
+              </p>
             </div>
             <div className="flex items-center gap-2 text-sm">
               {/* 开关语义（启用/禁用）用 Switch；标签用 id + aria-labelledby 关联，

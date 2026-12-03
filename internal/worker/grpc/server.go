@@ -367,6 +367,7 @@ func (s *Server) registerInstanceFromProto(req *workerpb.CreateInstanceRequest) 
 			// 刷新启动配置（启动命令 / 绑定 JDK / 环境变量），使配置编辑（重绑 JDK 等）对下次启动生效——
 			// 否则 worker 保留旧 spec，重绑的 JDK 不被采用、preflight 仍报「未绑定 JDK」。
 			s.manager.SetLaunchConfig(req.InstanceUuid, req.StartCommand, req.JdkPath, req.JdkBinPath, req.EnvVars, req.AutoRestart, req.StopCommand)
+			s.manager.SetConsoleEncoding(req.InstanceUuid, req.ConsoleEncoding, req.Type, req.StartCommand)
 			if req.ProcessType == string(process.ProcessTypeDocker) {
 				s.manager.SetDockerConfig(req.InstanceUuid, req.Image, portMappingsFromProto(req.PortMappings), req.CpuLimit, req.MemLimitMb, req.DiskLimitMb)
 			}
@@ -381,6 +382,7 @@ func (s *Server) registerInstanceFromProto(req *workerpb.CreateInstanceRequest) 
 	// 直探端口：新登记实例同步记下 server_port / query_port（心跳据此直探）。
 	s.manager.SetServerPort(req.InstanceUuid, int(req.ServerPort))
 	s.manager.SetQueryPort(req.InstanceUuid, int(req.QueryPort))
+	s.manager.SetConsoleEncoding(req.InstanceUuid, req.ConsoleEncoding, req.Type, req.StartCommand)
 	return true, nil
 }
 

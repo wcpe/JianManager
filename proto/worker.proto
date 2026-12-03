@@ -1006,6 +1006,10 @@ message CreateInstanceRequest {
   // log_relative_path 是实例级活动日志相对路径覆盖（相对 work_dir）。
   // 空 = 使用 log_rule_key 对应规则的默认路径。用于规则外的自定义日志布局。
   string log_relative_path = 26;
+  // console_encoding 是实例控制台输出编码的显式配置：auto（默认，留空同义）/ utf8 / gbk。
+  // 非 auto 时 Worker 解码器旁路全部自动判定启发式，直接从首字节按指定编码解码——
+  // 显式配置是消除「猜编码」问题域的正解（见 output_decoder.go 文件头）。
+  string console_encoding = 27;
 }
 
 // PortMapping 描述一条容器端口到宿主端口的发布关系（docker 模式）。

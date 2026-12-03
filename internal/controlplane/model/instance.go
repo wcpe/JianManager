@@ -224,6 +224,11 @@ type Instance struct {
 	ThrottleMemLimitMB int64   `gorm:"default:0" json:"throttleMemLimitMb"`
 	AutoStart          bool    `gorm:"default:false" json:"autoStart"`
 	AutoRestart        bool    `gorm:"default:true" json:"autoRestart"`
+	// ConsoleEncoding 控制台输出编码显式配置："" / "auto"=自动判定+类型记忆，
+	// "utf8" / "gbk"=钉死（Worker 解码器旁路全部启发式，首字节起按指定编码解码）。
+	// 显式配置是消除「猜编码」问题域的正解；同类型服务器编码记忆由 Worker 持久化，
+	// 绝大多数实例无需配置。
+	ConsoleEncoding string `gorm:"type:varchar(16);default:''" json:"consoleEncoding"`
 	// Deprecated: RCON 已退役——治理改走 ServerProbe 探针。
 	// 列保留仅为迁移安全（不破坏既有库与历史实例数据），新实例不再写入、读取方不再使用。
 	RCONPort     int    `gorm:"default:0" json:"rconPort"`
