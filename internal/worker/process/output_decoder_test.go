@@ -641,3 +641,19 @@ func TestOutputDecoder_TruncatedWriteBoundaryNotEvidence(t *testing.T) {
 	require.Contains(t, string(full), "世界加载完成\n", "截断不得导致误判翻转: %q", full)
 	require.Contains(t, string(full), "玩家进入游戏\n", "流必须保持 UTF-8: %q", full)
 }
+
+func TestOutputDecoder_EOFRecoversGBKDiagnosticAcrossReads(t *testing.T) {
+	// 回归(review):EOF 处末尾残缺不是写边界截断而是最终证据——GBK「瀚」E5AB 恰似
+	// UTF-8 未完成序列,若按 Write 的截断假设排除尾部会藏掉唯一非法性证据,
+	// 整行走有损净化成乱码。分段送达的 GBK 崩溃诊断必须在 Flush 完整还原。
+	dec := newOutputDecoder()
+	dec.Write([]byte{0xD7, 0xB4, '\n'}) // 状(单对巧合,锁 UTF-8)
+	// 第二块:×行(单字符证据不足,放行) + Player 小(小=D0A1 恰为合法 UTF-8 的 С)
+	dec.Write([]byte{0xA1, 0xC1, '\n', 'P', 'l', 'a', 'y', 'e', 'r', ' ', 0xD0, 0xA1})
+	// 最后一块:瀚=E5AB 无换行,进程退出
+	out := dec.Write([]byte{0xE5, 0xAB})
+	tail := dec.Flush()
+	full := append(out, tail...)
+	require.Equal(t, "Player 小瀚", string(full), "EOF 必须整行评估还原 GBK 诊断: %q", full)
+	require.True(t, utf8.Valid(full), "输出必须是合法 UTF-8")
+}

@@ -130,17 +130,16 @@ func (d *outputDecoder) Flush() []byte {
 		if len(d.suspect) > 0 {
 			suspect := append([]byte(nil), d.suspect...)
 			d.suspect = d.suspect[:0]
-			probe := suspect[:completeUTF8Prefix(suspect)]
-			if !utf8.Valid(probe) {
-				if decoded, replacements := decodeGBLenientCount(suspect); countCommonCJK(decoded) >= 2 && replacements <= 1 {
+			// EOF 不再有下一块:末尾残缺不是写边界截断而是最终证据,必须整行评估——
+			// 按 Write 的截断假设排除尾部会把唯一的非法性证据(如 GBK「瀚」E5AB 恰似
+			// UTF-8 未完成序列)藏掉,让整行走有损净化变成乱码。
+			// 模糊尾部收紧门槛:要求完整 GB18030 解码无任何替换字符,且汉字证据照旧——
+			// 真 UTF-8 截断尾强解 GBK 必然错位出替换符,过不了完整解码门。
+			if !utf8.Valid(suspect) {
+				if decoded, ok := decodeGBTrusted(suspect); ok && countCommonCJK(decoded) >= 2 {
 					d.charset = charsetGB
 					d.gbk = simplifiedchinese.GB18030.NewDecoder()
-					out := d.decodeGB(suspect)
-					if len(d.carry) > 0 {
-						out = append(out, d.carry...)
-						d.carry = d.carry[:0]
-					}
-					return bytes.ToValidUTF8(out, []byte("\uFFFD"))
+					return decoded
 				}
 			}
 			return bytes.ToValidUTF8(suspect, []byte("\uFFFD"))
