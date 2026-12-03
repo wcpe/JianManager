@@ -361,17 +361,22 @@ func gbkCoincidenceSignature(p []byte) bool {
 	}
 	// 组合符附着对象为字母时是真实排版(越南语等分解重音文字合法存在),
 	// 只有附着标点/符号/其他组合符的才算巧合签名——真实文字不存在那种附着形态。
+	// 附着基字符是「最近一个非组合符」而非紧邻前一字符:越南语叠加重音(如 ê 再加声调)
+	// 第二层组合符的紧邻前字符是上一层组合符,若按紧邻判定会把合法叠音误当孤立符号。
 	combining := 0
-	var prev rune
+	var lastBase rune
 	for len(p) > 0 {
 		r, size := utf8.DecodeRune(p)
 		if r == utf8.RuneError && size <= 1 {
 			break
 		}
-		if r >= '\u0300' && r <= '\u036f' && !unicode.IsLetter(prev) {
-			combining++
+		if r >= '\u0300' && r <= '\u036f' {
+			if lastBase == 0 || !unicode.IsLetter(lastBase) {
+				combining++
+			}
+		} else {
+			lastBase = r
 		}
-		prev = r
 		p = p[size:]
 	}
 	return combining >= 2
@@ -482,15 +487,35 @@ func (d *outputDecoder) emitUTF8(buf []byte) []byte {
 	// 沿快路径永远发射乱码,安全网永无触发机会。巧合签名是正向证据——稀有文字跨区离散
 	// 或成串裸组合符在真实文字中不存在,而法语/越南语等合法分解重音按设计不命中;
 	// 命中且 GBK 重解出门槛即翻转。
-	if gbkCoincidenceSignature(buf[:complete]) {
-		if decoded, replacements := decodeGBLenientCount(buf[:complete]); countCommonCJK(decoded) >= 2 && replacements <= 1 {
-			d.carry = d.carry[:0]
-			d.charset = charsetGB
-			d.gbk = simplifiedchinese.GB18030.NewDecoder()
-			return d.decodeGB(buf)
-		}
+	if gbkLineCoincidenceFlip(buf[:complete]) {
+		d.carry = d.carry[:0]
+		d.charset = charsetGB
+		d.gbk = simplifiedchinese.GB18030.NewDecoder()
+		return d.decodeGB(buf)
 	}
 	return buf[:complete]
+}
+
+// gbkLineCoincidenceFlip 逐行检查巧合签名与 GBK 重解证据。换行是两种编码共同的
+// 字符边界,证据不得跨行合算:希伯来语与阿拉伯语日志同批到达时各自单区连贯,
+// 合算会把合法多语言输出误判成跨区离散的巧合签名。
+func gbkLineCoincidenceFlip(p []byte) bool {
+	for len(p) > 0 {
+		line := p
+		if idx := bytes.IndexByte(p, '\n'); idx >= 0 {
+			line = p[:idx+1]
+			p = p[idx+1:]
+		} else {
+			p = nil
+		}
+		if !gbkCoincidenceSignature(line) {
+			continue
+		}
+		if decoded, replacements := decodeGBLenientCount(line); countCommonCJK(decoded) >= 2 && replacements <= 1 {
+			return true
+		}
+	}
+	return false
 }
 
 // resolveSuspect 裁决嫌疑缓存:累计证据足够即翻转 GBK(整块原始字节按 GBK 重解,

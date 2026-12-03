@@ -79,7 +79,7 @@ func TestOutputDecoder_MultiChunkArbitrarySplits(t *testing.T) {
 // TestOutputDecoder_NoMojibakeAcrossBoundaries 确认不会产出典型 GBK 误判乱码。
 func TestOutputDecoder_NoMojibakeAcrossBoundaries(t *testing.T) {
 	// 这些是 UTF-8 中文被当成 GBK 解码后最常见的产物。
-	mojibake := []string{"鏈", "嶄", "鍦", "宸", "潃", "\ufffd"}
+	mojibake := []string{"鏈", "嶄", "鍦", "宸", "潃", "�"}
 
 	const original = "服主: 地址已解析，玩家数 0\n"
 	raw := []byte(original)
@@ -691,4 +691,30 @@ func TestOutputDecoder_ValidCoincidenceLineTriggersFlip(t *testing.T) {
 	full = append(full, dec.Write([]byte{0xB0, 0xDC})...)
 	full = append(full, dec.Flush()...)
 	require.Equal(t, "失败", string(full), "翻转后崩溃诊断必须完整: %q", full)
+}
+
+func TestOutputDecoder_VietnameseStackedAccentsNotFlipped(t *testing.T) {
+	// 回归(review):越南语叠加重音(字母+多层组合符)第二层不得被误当孤立符号——
+	// 附着基字符是最近一个非组合符,合法叠音不触发翻转。
+	dec := newOutputDecoder()
+	first := dec.Write([]byte("Démarrage terminé\n"))
+	require.Equal(t, "Démarrage terminé\n", string(first))
+	// 「Tiếng Việt」分解形式:ê = e+U+0302+U+0301 叠加重音等多处堆叠
+	stacked := "Ti" + "ế" + "ng Vie" + "à" + "t khô̂ng\n"
+	line := []byte(stacked)
+	out := dec.Write(line)
+	require.Equal(t, stacked, string(out), "叠加重音不得触发翻转: %q", out)
+	after := dec.Write([]byte("tiếp tục\n"))
+	require.Equal(t, "tiếp tục\n", string(after), "流必须保持 UTF-8")
+}
+
+func TestOutputDecoder_HebrewArabicSameBatchNotFlipped(t *testing.T) {
+	// 回归(review):希伯来语与阿拉伯语各占一行同批到达,各自单区连贯不构成巧合签名——
+	// 证据不得跨行合算,合法多语言输出不得误判翻转。
+	dec := newOutputDecoder()
+	first := dec.Write([]byte("Démarrage terminé\n"))
+	require.Equal(t, "Démarrage terminé\n", string(first))
+	batch := "שלום עולם\nمرحبا بالعالم\n"
+	out := dec.Write([]byte(batch))
+	require.Equal(t, batch, string(out), "多语言同批不得误判翻转: %q", out)
 }
