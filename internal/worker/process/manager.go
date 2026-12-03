@@ -374,7 +374,7 @@ func (m *Manager) SetConsoleEncoding(instanceID, encoding, instanceType, startCo
 	// 显式配置是用户给出的最强类型信号：一台手动配置，同类型全部受益——
 	// 百台规模只需配一台（用户运维经验：一类服务器一般都是一个编码不会搞特殊）。
 	if mem != nil && (encoding == "utf8" || encoding == "gbk") {
-		if key := encodingMemoryKey(instanceType, startCommand); key != "|" {
+		if key := encodingMemoryKey(instanceType, startCommand); key != "" {
 			mem.store(key, encoding)
 		}
 	}
@@ -407,7 +407,7 @@ func (m *Manager) newOutputDecoderForInstance(instanceID string) *outputDecoder 
 	}
 	key := encodingMemoryKey(spec.instanceType, spec.startCommand)
 	mem := m.encodingMemory
-	if mem != nil && key != "|" {
+	if mem != nil && key != "" {
 		switch mem.lookup(key) {
 		case "utf8":
 			return newOutputDecoderPinned(false)
@@ -416,7 +416,7 @@ func (m *Manager) newOutputDecoderForInstance(instanceID string) *outputDecoder 
 		}
 	}
 	dec := newOutputDecoder()
-	if mem != nil && key != "|" {
+	if mem != nil && key != "" {
 		dec.onDecision = func(cs outputCharset, strong bool) {
 			if !strong {
 				return

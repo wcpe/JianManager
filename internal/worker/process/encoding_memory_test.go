@@ -20,6 +20,8 @@ func TestEncodingMemoryKeyFallbackFirstToken(t *testing.T) {
 		encodingMemoryKey("generic", "/opt/bds/bedrock_server"))
 	require.Equal(t, "|bedrock_server",
 		encodingMemoryKey("", "bedrock_server"))
+	// 空命令返回空键：不键控不记忆，避免污染同类型全部实例。
+	require.Equal(t, "", encodingMemoryKey("minecraft_java", ""))
 }
 
 func TestEncodingMemoryPersistAndReload(t *testing.T) {

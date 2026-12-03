@@ -92,5 +92,9 @@ func encodingMemoryKey(instanceType, startCommand string) string {
 	if core == "" && len(fields) > 0 {
 		core = filepath.Base(fields[0])
 	}
+	if core == "" {
+		// 无命令可键控时退回纯类型键会污染同类型所有实例——宁可不记忆。
+		return ""
+	}
 	return instanceType + "|" + core
 }
