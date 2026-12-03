@@ -911,3 +911,24 @@ func TestOutputDecoder_CompleteEscapeTailNotSplit(t *testing.T) {
 	require.Contains(t, string(full), "停", "闭合逃逸尾巴不得抑制恢复: %q", full)
 	require.Contains(t, string(full), "通", "闭合逃逸尾巴不得抑制恢复: %q", full)
 }
+
+func TestOutputDecoder_PrivateUseCharDoesNotBlockRecovery(t *testing.T) {
+	// 回归(review):GBK 用户自定义区的合法私用字符(如 AAA1)不得计为错误否决
+	// 翻转——同一行本可恢复的中文诊断照常还原。
+	dec := newOutputDecoder()
+	dec.Write([]byte{0xD7, 0xB4, '\n'}) // 状(锁 UTF-8)
+	// 失败 GBK = CA A7 B0 DC;私用字符帧 = AA A1(UDC 区)
+	out := dec.Write([]byte{0xCA, 0xA7, 0xB0, 0xDC, 0xAA, 0xA1, '\n'})
+	full := append(out, dec.Flush()...)
+	require.Contains(t, string(full), "失败", "含私用字符的诊断必须恢复: %q", full)
+	require.True(t, utf8.Valid(full))
+}
+
+func TestOutputDecoder_NonUDCUnmappedStillVetoes(t *testing.T) {
+	// 回归:豁免区之外的不可映射帧照旧计错——多语言 emoji 聊天不误翻的保护不变。
+	dec := newOutputDecoder()
+	dec.Write([]byte("Démarrage terminé\n"))
+	line := "[chat] שלום مرحبا 🤖\n"
+	out := dec.Write([]byte(line))
+	require.Equal(t, line, string(out), "合法聊天不得误翻: %q", out)
+}

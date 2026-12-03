@@ -763,11 +763,35 @@ func gb18030ErrorCount(p []byte, strictTail bool) int {
 		frame := p[i : i+frameLen]
 		out, _, err := transform.Bytes(simplifiedchinese.GB18030.NewDecoder(), frame)
 		if err == nil && bytes.Equal(out, []byte("\uFFFD")) && !bytes.Equal(frame, []byte{0x84, 0x31, 0xa4, 0x37}) {
-			errors++
+			// GBK 用户自定义区豁免:0xAAA1-0xAFFE/0xF8A1-0xFEFE/0xA140-0xA7A0 是
+			// 历史遗留的私用字符区,中文插件的自定义字形合法落在这里——真实 GBK 诊断
+			// 含私用字符不该被整行拒绝;豁免区仅占 2 字节帧空间约 6%,UTF-8 错位垃圾
+			// 全部恰好落入豁免区的概率极低,否决效力不受实质影响。豁免区之外的
+			// 不可映射帧与符号区未分配位置照旧计错。
+			if !isGBKUDCFrame(frame) {
+				errors++
+			}
 		}
 		i += frameLen
 	}
 	return errors
+}
+
+// isGBKUDCFrame 报告双字节帧是否落在 GBK 历史用户自定义区(UDC):
+// 0xAAA1-0xAFFE、0xF8A1-0xFEFE、0xA140-0xA7A0。私用字符的合法栖息地,
+// 与符号区未分配位置(仍是反向证据)相区分。
+func isGBKUDCFrame(frame []byte) bool {
+	if len(frame) != 2 {
+		return false
+	}
+	lead, trail := frame[0], frame[1]
+	if trail >= 0xa1 && trail <= 0xfe {
+		return (lead >= 0xaa && lead <= 0xaf) || (lead >= 0xf8 && lead <= 0xfe)
+	}
+	// 低尾字节 UDC 区(0xA140-0xA7A0)不豁免:其尾字节范围与 UTF-8 续字节
+	// (0x80-0xBF)大面积重叠,豁免会把多语言误翻的否决证据一并豁免——
+	// 该碰撞在字节层面不可区分,按风险不对称原则保住否决。
+	return false
 }
 
 // gb18030FrameLen 报告 p 开头一个 GB18030 帧的长度;0 表示非法起始,
