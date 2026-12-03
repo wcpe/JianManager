@@ -864,21 +864,6 @@ func TestOutputDecoder_SplitANSIEscapeKeepsContext(t *testing.T) {
 	require.Contains(t, string(full), "通", "分块逃逸场景必须恢复: %q", full)
 }
 
-func TestOutputDecoder_SplitAccentBaseNotFalseFlip(t *testing.T) {
-	// 回归(review):合法分解重音的基字符若在上一批被先行发射,下块开头的
-	// 组合符会被误判孤立——末尾字母须留存作附着上下文,合法 UTF-8 不得误翻。
-	dec := newOutputDecoder()
-	dec.Write([]byte("Démarrage terminé\n"))
-	// 坏字节行进入嫌疑(门禁失败),同批 ASCII 尾巴以字母 e 结尾
-	dec.Write([]byte{'b', 'a', 'd', ' ', 0xff, '\n', 'T', 'i', 'e'})
-	// 下块开头是分解重音(U+0302 U+0301)——e 的合法越南语式叠音
-	out := dec.Write([]byte("̂́ng\n"))
-	full := append(out, dec.Flush()...)
-	require.Contains(t, string(full), "ng", "分解重音行不得乱码: %q", full)
-	after := dec.Write([]byte("服务器正常运行\n"))
-	require.Equal(t, "服务器正常运行\n", string(after), "后续输出不得乱码: %q", after)
-}
-
 func TestOutputDecoder_LiteralFFFDInGBKRecovers(t *testing.T) {
 	// 回归(review):GB18030 显式编码的 U+FFFD(84 31 A4 37)是合法帧,
 	// 不得计为解码错误否决翻转——含字面替换符的诊断照常恢复。
@@ -889,4 +874,40 @@ func TestOutputDecoder_LiteralFFFDInGBKRecovers(t *testing.T) {
 	full := append(out, dec.Flush()...)
 	require.Contains(t, string(full), "失败", "含字面替换符的诊断必须恢复: %q", full)
 	require.True(t, utf8.Valid(full))
+}
+
+func TestOutputDecoder_MultilingualEmojiChatNotFlipped(t *testing.T) {
+	// 回归(review):希伯来文+阿拉伯文+emoji 的合法聊天行——emoji 强解 GBK 落进
+	// 不可映射字节对,结构扫描必须经逐帧核验计为错误,门禁否决翻转,
+	// 合法聊天与后续输出不得乱码。
+	dec := newOutputDecoder()
+	dec.Write([]byte("Démarrage terminé\n"))
+	line := "[chat] שלום مرحبا 🤖\n"
+	out := dec.Write([]byte(line))
+	require.Equal(t, line, string(out), "合法多语言聊天不得误翻: %q", out)
+	after := dec.Write([]byte("服务器正常运行\n"))
+	require.Equal(t, "服务器正常运行\n", string(after), "后续输出不得乱码: %q", after)
+}
+
+func TestOutputDecoder_LetterTerminatedPromptNotWithheld(t *testing.T) {
+	// 回归(review):交互提示常以字母结尾(Y/N),末尾字母不得被扣留——
+	// 进程停下等输入时管理员必须看到完整提示。
+	dec := newOutputDecoder()
+	dec.Write([]byte("Démarrage terminé\n"))
+	out := dec.Write([]byte{'b', 'a', 'd', ' ', 0xff, '\n', 'Y', '/', 'N'})
+	require.Contains(t, string(out), "Y/N", "字母结尾的提示必须完整发射: %q", out)
+}
+
+func TestOutputDecoder_CompleteEscapeTailNotSplit(t *testing.T) {
+	// 回归(review):行尾完整闭合的颜色码不得被拆——终止字母 m 随序列整体发射,
+	// 下块开头的组合符不会把它误认作附着基字符,GBK 恢复签名不被抑制。
+	dec := newOutputDecoder()
+	dec.Write([]byte{0xD7, 0xB4, '\n'}) // 状(锁 UTF-8)
+	// 同批:坏字节行(触发但门禁失败) + 无换行尾巴以完整颜色码结尾
+	dec.Write([]byte{'x', 0xff, '\n', 0x1b, '[', '0', 'm'})
+	// 下块:GBK 停通 + 换行
+	out := dec.Write([]byte{0xCD, 0xA3, 0xCD, 0xA8, '\n'})
+	full := append(out, dec.Flush()...)
+	require.Contains(t, string(full), "停", "闭合逃逸尾巴不得抑制恢复: %q", full)
+	require.Contains(t, string(full), "通", "闭合逃逸尾巴不得抑制恢复: %q", full)
 }

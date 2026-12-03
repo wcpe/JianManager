@@ -658,11 +658,11 @@ func (d *outputDecoder) resolveSuspect() []byte {
 			// 可能是证据未凑齐的 GBK 残片(如 Player 小按 UTF-8 读作 Player С 看似无辜),
 			// 必须留存等行尾/EOF 裁决,提前放行会永久销毁跨读累计的恢复证据。
 			if isASCII(rest) && len(rest) < suspectBufferLimit {
-				// 放行前须把两类分析上下文留存进 carry(不发射,下块合并后自然参与
-				// 分析与裁决,且无重复输出):末尾未闭合的 ANSI 转义残段——残段先行
-				// 发射会让下块脱离逃逸语境,内部字节被当成可见文字,恰好抑制或伪造
-				// 巧合签名;末尾单个字母——组合符附着判定需要基字符,基字符先发射
-				// 会让下块开头的合法分解重音被当成孤立组合符。
+				// 放行前只把未闭合的 ANSI 转义残段留存进 carry(不发射,下块合并后
+				// 自然参与分析与裁决,且无重复输出):残段先行发射会让下块脱离逃逸语境,
+				// 内部字节被当成可见文字,恰好抑制或伪造巧合签名。
+				// 末尾字母不留存:交互提示常以字母结尾(Y/N),扣留会让等待输入的
+				// 管理员看到残缺提示——留存代价高于分块分解重音这一罕见误翻残留。
 				hold := asciiTailHoldback(rest)
 				out = append(out, rest[:len(rest)-hold]...)
 				if hold > 0 {
@@ -687,7 +687,8 @@ func (d *outputDecoder) resolveSuspect() []byte {
 }
 
 // asciiTailHoldback 报告纯 ASCII 尾巴末尾应留存(不随提示立即发射)的字节数:
-// 末尾未闭合 ANSI 转义残段的整体,或末尾单个字母(组合符附着判定的基字符上下文)。
+// 仅末尾未闭合 ANSI 转义残段的整体;完整闭合的转义序列尾巴不在此列——
+// 把闭合序列的终止字母拆走反而会让下块把它当可见字母,抑制签名判定。
 func asciiTailHoldback(p []byte) int {
 	n := len(p)
 	if n == 0 {
@@ -706,9 +707,6 @@ func asciiTailHoldback(p []byte) int {
 		if partial {
 			return n - esc
 		}
-	}
-	if c := p[n-1]; (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
-		return 1
 	}
 	return 0
 }
@@ -741,69 +739,70 @@ func decodeGBLenientCount(p []byte) ([]byte, int) {
 // 四字节 lead + 0x30-0x39 + lead + 0x30-0x39。strictTail 为假时末尾不完整帧
 // (可能被管道读切断)宽限不计;非法字节按错一处、前进一字节重新对齐。
 func gb18030ErrorCount(p []byte, strictTail bool) int {
+	// 结构合法不等于可映射:字节范围合法的帧里存在解码器无法映射的字节对
+	// (四字节区尤其多),transform 会为它们产出替换符而纯范围校验漏计——
+	// 合法多语言文本(希伯来/阿拉伯/emoji)强解出的帧大量落在这种区间,
+	// 漏计会把本应在门禁否决的误翻放行。逐帧过一遍真实解码:
+	// 解出替换符时,只有帧本身恰是 U+FFFD 的合法编码(84 31 A4 37)才豁免——
+	// 显式编码的替换符是合法内容不是错误;其余替换符即不可映射/非法证据。
 	errors := 0
 	i := 0
 	for i < len(p) {
-		b := p[i]
-		if b <= 0x80 {
-			i++
-			continue
-		}
-		if b == 0xff {
-			errors++
-			i++
-			continue
-		}
-		// b 在 0x81-0xFE:lead 字节
-		if i+1 >= len(p) {
+		frameLen, incomplete := gb18030FrameLen(p[i:])
+		if incomplete {
 			if strictTail {
 				errors++
 			}
 			break
 		}
-		b2 := p[i+1]
-		if b2 >= 0x30 && b2 <= 0x39 {
-			// 可能四字节帧
-			if i+3 >= len(p) {
-				// 输入不足:若现有后缀与合法帧前缀一致,按宽限/严格语义处理尾巴;
-				// 中间字节已明确非法则计错。
-				valid := true
-				need := []byte{0, 0, 0x81, 0x30} // 第三字节 lead 0x81-0xFE,第四字节 0x30-0x39
-				_ = need
-				if i+2 < len(p) {
-					b3 := p[i+2]
-					if b3 < 0x81 || b3 > 0xfe {
-						valid = false
-					}
-				}
-				if !valid {
-					errors++
-					i++
-					continue
-				}
-				if strictTail {
-					errors++
-				}
-				break
-			}
-			b3 := p[i+2]
-			b4 := p[i+3]
-			if b3 >= 0x81 && b3 <= 0xfe && b4 >= 0x30 && b4 <= 0x39 {
-				i += 4
-				continue
-			}
+		if frameLen == 0 {
 			errors++
 			i++
 			continue
 		}
-		if b2 >= 0x40 && b2 != 0x7f && b2 <= 0xfe {
-			i += 2
-			continue
+		frame := p[i : i+frameLen]
+		out, _, err := transform.Bytes(simplifiedchinese.GB18030.NewDecoder(), frame)
+		if err == nil && bytes.Equal(out, []byte("\uFFFD")) && !bytes.Equal(frame, []byte{0x84, 0x31, 0xa4, 0x37}) {
+			errors++
 		}
-		errors++
-		i++
+		i += frameLen
 	}
 	return errors
+}
+
+// gb18030FrameLen 报告 p 开头一个 GB18030 帧的长度;0 表示非法起始,
+// incomplete 为真表示输入末尾是不完整帧(可能被管道切断,本身不是非法证据)。
+// 帧形态:单字节 0x00-0x80;双字节 lead 0x81-0xFE + trail 0x40-0xFE(不含 0x7F);
+// 四字节 lead + 0x30-0x39 + lead + 0x30-0x39。
+func gb18030FrameLen(p []byte) (int, bool) {
+	b := p[0]
+	if b <= 0x80 {
+		return 1, false
+	}
+	if b == 0xff {
+		return 0, false
+	}
+	if len(p) < 2 {
+		return 0, true
+	}
+	b2 := p[1]
+	if b2 >= 0x30 && b2 <= 0x39 {
+		// 四字节帧:第三字节 lead 0x81-0xFE、第四字节 0x30-0x39。
+		if len(p) >= 3 && (p[2] < 0x81 || p[2] > 0xfe) {
+			return 0, false
+		}
+		if len(p) >= 4 && (p[3] < 0x30 || p[3] > 0x39) {
+			return 0, false
+		}
+		if len(p) < 4 {
+			return 0, true
+		}
+		return 4, false
+	}
+	if b2 >= 0x40 && b2 != 0x7f && b2 <= 0xfe {
+		return 2, false
+	}
+	return 0, false
 }
 
 // decodeGBStream 按 GB18030 流式(atEOF=false)解码,末尾不完整帧宽限不产出替换符。
