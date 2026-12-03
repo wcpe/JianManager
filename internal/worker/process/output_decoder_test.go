@@ -623,3 +623,21 @@ func TestOutputDecoder_SuspectLimitCutOnCharBoundary(t *testing.T) {
 	full = append(full, dec.Flush()...)
 	require.Contains(t, string(full), "中", "横跨截断点的字符必须完整保留: 尾部 %q", full[len(full)-8:])
 }
+
+func TestOutputDecoder_TruncatedWriteBoundaryNotEvidence(t *testing.T) {
+	// 回归(review):坏字节行之后的合法 UTF-8 行,写边界在汉字中间截断不构成坏字节证据——
+	// 不得把分块截断误判成 GBK 翻转,后续输出必须原样保留。
+	dec := newOutputDecoder()
+	first := dec.Write([]byte("服务器启动完成\n"))
+	require.Equal(t, "服务器启动完成\n", string(first))
+	dec.Write([]byte("玩家\xff加入\n")) // 坏字节行:进入嫌疑裁决后放行
+	// 干净 UTF-8 中文行在汉字中间被写边界切断:不得误判翻转。
+	hanzi := []byte("世界加载完成\n")
+	cut := len(hanzi) - 2 // 切在末字「成」的中间
+	var full []byte
+	full = append(full, dec.Write(hanzi[:cut])...)
+	full = append(full, dec.Write(hanzi[cut:])...)
+	full = append(full, dec.Write([]byte("玩家进入游戏\n"))...)
+	require.Contains(t, string(full), "世界加载完成\n", "截断不得导致误判翻转: %q", full)
+	require.Contains(t, string(full), "玩家进入游戏\n", "流必须保持 UTF-8: %q", full)
+}

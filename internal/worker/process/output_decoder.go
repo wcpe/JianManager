@@ -130,15 +130,18 @@ func (d *outputDecoder) Flush() []byte {
 		if len(d.suspect) > 0 {
 			suspect := append([]byte(nil), d.suspect...)
 			d.suspect = d.suspect[:0]
-			if decoded, replacements := decodeGBLenientCount(suspect); countCommonCJK(decoded) >= 2 && replacements <= 1 {
-				d.charset = charsetGB
-				d.gbk = simplifiedchinese.GB18030.NewDecoder()
-				out := d.decodeGB(suspect)
-				if len(d.carry) > 0 {
-					out = append(out, d.carry...)
-					d.carry = d.carry[:0]
+			probe := suspect[:completeUTF8Prefix(suspect)]
+			if !utf8.Valid(probe) {
+				if decoded, replacements := decodeGBLenientCount(suspect); countCommonCJK(decoded) >= 2 && replacements <= 1 {
+					d.charset = charsetGB
+					d.gbk = simplifiedchinese.GB18030.NewDecoder()
+					out := d.decodeGB(suspect)
+					if len(d.carry) > 0 {
+						out = append(out, d.carry...)
+						d.carry = d.carry[:0]
+					}
+					return bytes.ToValidUTF8(out, []byte("\uFFFD"))
 				}
-				return bytes.ToValidUTF8(out, []byte("\uFFFD"))
 			}
 			return bytes.ToValidUTF8(suspect, []byte("\uFFFD"))
 		}
@@ -494,7 +497,13 @@ func (d *outputDecoder) resolveSuspect() []byte {
 		}
 		// 只有本身含非法 UTF-8 的行才是误锁证据;干净的合法 UTF-8 行直接放行——
 		// 真 UTF-8 中文强解 GBK 常能凑出汉字,对干净行评估翻转会把好流误判成 GBK。
-		if !utf8.Valid(scope) {
+		// 行未齐时末尾残缺是写边界截断而非损坏——截断不构成证据,只对完整前缀判非法性,
+		// 否则任何在汉字中间结束的分块都会被误当坏字节,合法 UTF-8 行被永久误判成 GBK。
+		probe := scope
+		if !complete {
+			probe = scope[:completeUTF8Prefix(scope)]
+		}
+		if !utf8.Valid(probe) {
 			if decoded, replacements := decodeGBLenientCount(scope); countCommonCJK(decoded) >= 2 && replacements <= 1 {
 				d.charset = charsetGB
 				d.gbk = simplifiedchinese.GB18030.NewDecoder()
