@@ -805,3 +805,35 @@ func TestOutputDecoder_SplitFourByteGB18030StillRecovers(t *testing.T) {
 	require.Contains(t, string(full), "😀", "切碎的四字节字符必须还原: %q", full)
 	require.True(t, utf8.Valid(full))
 }
+
+func TestOutputDecoder_ShortGBKBatchRecoversAcrossLines(t *testing.T) {
+	// 回归(review):真 GBK 短行批——触发行只解出一个汉字、邻行巧合是合法 UTF-8
+	// 不构成触发时,整块汉字证据照算,整批仍应翻转恢复。
+	dec := newOutputDecoder()
+	dec.Write([]byte{0xD7, 0xB4, '\n'}) // 状(锁 UTF-8)
+	// 错 GBK=B4ED(非法 UTF-8,触发行,只一个汉字);停 GBK=CDA3(巧合合法 UTF-8,不触发)
+	batch := []byte{0xB4, 0xED, '\n', 0xCD, 0xA3, '\n'}
+	out := dec.Write(batch)
+	full := append(out, dec.Flush()...)
+	require.Contains(t, string(full), "错", "触发行汉字必须恢复: %q", full)
+	require.Contains(t, string(full), "停", "邻行汉字必须一并恢复: %q", full)
+}
+
+func TestDecodeGBLenientCountNewlineBoundaryStrict(t *testing.T) {
+	// 回归(review):0x94 0x39 是 GB18030 四字节序列的合法前缀,换行前的 dangling
+	// 序列必须计替换符(换行是硬边界,不存在「还没来齐」);仅末尾无换行尾巴宽限。
+	_, withNewline := decodeGBLenientCount([]byte{0x94, 0x39, '\n'})
+	require.GreaterOrEqual(t, withNewline, 1, "换行前 dangling 序列必须计替换符")
+	_, noNewline := decodeGBLenientCount([]byte{0x94, 0x39})
+	require.Equal(t, 0, noNewline, "末尾无换行尾巴按流式宽限")
+}
+
+func TestOutputDecoder_InteractivePromptNotWithheld(t *testing.T) {
+	// 回归(review):门禁未通过时,不带候选证据的无换行提示必须立即放行——
+	// 进程等待输入的提示被扣留,管理员永远看不到。
+	dec := newOutputDecoder()
+	dec.Write([]byte("Démarrage terminé\n"))
+	// 坏字节行触发嫌疑但门禁必然失败(零替换符门),同批的无换行提示应照常输出
+	out := dec.Write([]byte{'b', 'a', 'd', ' ', 0xff, '\n', '>', ' '})
+	require.Contains(t, string(out), "> ", "交互提示不得被扣留: %q", out)
+}

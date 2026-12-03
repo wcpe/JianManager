@@ -557,9 +557,7 @@ func chunkHasFlipTrigger(p []byte) bool {
 // 以及这些行按 GB18030 宽容解码累计的常见汉字数。强触发证据只有两种——
 // 完整前缀内含非法 UTF-8,或整行带完整巧合签名;末尾不完整行的孤立单组合符
 // 只是「值得留存等行尾」的候选信号,不足以授权不可逆的整流翻转。
-func suspectTriggeredGBEvidence(p []byte) (bool, int) {
-	triggered := false
-	cjk := 0
+func suspectHasStrongTrigger(p []byte) bool {
 	for len(p) > 0 {
 		idx := bytes.IndexByte(p, '\n')
 		complete := idx >= 0
@@ -575,12 +573,10 @@ func suspectTriggeredGBEvidence(p []byte) (bool, int) {
 			probe = line[:completeUTF8Prefix(line)]
 		}
 		if !utf8.Valid(probe) || gbkCoincidenceSignature(line) {
-			triggered = true
-			decoded, _ := decodeGBLenientCount(line)
-			cjk += countCommonCJK(decoded)
+			return true
 		}
 	}
-	return triggered, cjk
+	return false
 }
 
 // resolveSuspect 裁决嫌疑缓存:累计证据足够即翻转 GBK(整块原始字节按 GBK 重解,
@@ -598,9 +594,18 @@ func (d *outputDecoder) resolveSuspect() []byte {
 	// 孤立单组合符只是留存信号不作翻转授权:删除线等组合符附着在数字/符号上是
 	// 合法排版,单标记授权翻转会把合法 UTF-8 文本误判;成串裸组合符(签名)才是
 	// 真实文字不存在的形态。替换符否决保持整块——它作用在将被重解码的全部字节上。
-	triggered, positiveCJK := suspectTriggeredGBEvidence(d.suspect)
-	if triggered && positiveCJK >= 2 {
-		if _, replacements := decodeGBLenientCount(d.suspect); replacements <= 1 {
+	// 强触发是前提:没有任何行带非法 UTF-8 或完整巧合签名时,根本不存在
+	// 「这可能是 GBK」的怀疑,不得翻转(孤立单组合符只是留存信号不作授权——
+	// 删除线等组合符附着数字/符号是合法排版)。
+	// 门禁按整块且替换符零容忍:换行在两种编码里都是硬字符边界,真 GBK 内容
+	// 整块解码必然零替换符(末尾被管道切断的尾巴由流式探测宽限,不计入);
+	// UTF-8 健康内容或混入了真坏字节的内容强解 GBK 必然错位出替换符——
+	// 坏字节行因此无法借邻行汉字蒙混,而真 GBK 短行批(触发行只解出一个汉字、
+	// 邻行巧合合法 UTF-8 不计触发)整块汉字照算,照样翻转恢复。
+	// 风险不对称取舍:误翻会把健康流不可逆破坏,漏翻只是维持 master 原状,
+	// 严格零替换符是有意向安全侧倾斜。
+	if suspectHasStrongTrigger(d.suspect) {
+		if decoded, replacements := decodeGBLenientCount(d.suspect); countCommonCJK(decoded) >= 2 && replacements == 0 {
 			d.charset = charsetGB
 			d.gbk = simplifiedchinese.GB18030.NewDecoder()
 			suspect := d.suspect
@@ -619,7 +624,16 @@ func (d *outputDecoder) resolveSuspect() []byte {
 			scope = rest[:idx+1]
 		}
 		if !complete {
-			// 行未齐:留缓存等下块。上限截断必须落在完整 UTF-8 字符边界,
+			// 行未齐的纯 ASCII 尾巴:两种编码的 ASCII 区间字节相同,放行永不出错,
+			// 即便后续内容触发翻转,已放行的 ASCII 也不需要任何纠正——进程等待输入的
+			// 交互提示正是此类,扣留它管理员永远看不到提示。含非 ASCII 的尾巴则相反:
+			// 可能是证据未凑齐的 GBK 残片(如 Player 小按 UTF-8 读作 Player С 看似无辜),
+			// 必须留存等行尾/EOF 裁决,提前放行会永久销毁跨读累计的恢复证据。
+			if isASCII(rest) && len(rest) < suspectBufferLimit {
+				out = append(out, rest...)
+				return out
+			}
+			// 行未齐但带候选证据:留缓存等下块。上限截断必须落在完整 UTF-8 字符边界,
 			// 否则截断点把字符切成两半,下块送来剩余字节也无法还原。
 			if len(rest) >= suspectBufferLimit {
 				cut := completeUTF8Prefix(rest)
@@ -640,17 +654,35 @@ func (d *outputDecoder) resolveSuspect() []byte {
 // 而 UTF-8 三字节中文或随机二进制强解 GBK 必然错位出大量不可解字节——
 // 只数汉字不数替换符会把「碰巧解出几个汉字的 UTF-8 文本」误判为 GBK。
 func decodeGBLenientCount(p []byte) ([]byte, int) {
-	// 流式探测(atEOF=false):管道读可能把字符切成两半,末尾不完整序列只是
-	// 「还没来齐」而非「字节非法」——按端到端语义(transform.Bytes 隐含 atEOF=true)
-	// 残缺尾部会被替换成多个 U+FFFD,四字节 GB18030 字符(如 emoji)切在第三字节时
-	// 甚至计出两个替换符,直接把本可翻转恢复的诊断否决掉。流式语义下未消费的
-	// 尾部不产生替换符;真正非法的字节在流中照常产出替换符,反向证据效力不变。
+	// 换行在 GB18030 与 UTF-8 里都是硬字符边界(0x0A 不出现在任何多字节序列的
+	// 非首位置):换行终止的内容不存在「还没来齐」——序列若在换行前 dangling 就是
+	// 真非法,必须按端到端语义计替换符,否则以数字结尾的行(数字恰是 GB18030
+	// 四字节序列的合法第二/四字节)会把真非法序列伪装成残缺字符漏计否决证据。
+	// 仅末尾无换行的尾巴享受流式宽限(atEOF=false):它可能被管道读切断,
+	// 残缺不算证据;真正非法的字节在流中照常产出替换符,反向证据效力不变。
+	var head, tail []byte
+	if idx := bytes.LastIndexByte(p, '\n'); idx >= 0 {
+		head, tail = p[:idx+1], p[idx+1:]
+	} else {
+		tail = p
+	}
+	outHead, rHead := decodeGBCount(head, true)
+	outTail, rTail := decodeGBCount(tail, false)
+	return append(outHead, outTail...), rHead + rTail
+}
+
+// decodeGBCount 按 GB18030 探测解码,返回剔除替换符后的结果与替换符个数。
+// atEOF 为真时末尾残缺序列按非法计(产出替换符),为假时宽限为「尚未来齐」。
+func decodeGBCount(p []byte, atEOF bool) ([]byte, int) {
+	if len(p) == 0 {
+		return nil, 0
+	}
 	dec := simplifiedchinese.GB18030.NewDecoder()
 	var out []byte
 	tmp := make([]byte, len(p)*2+16)
 	src := p
 	for len(src) > 0 {
-		nDst, nSrc, err := dec.Transform(tmp, src, false)
+		nDst, nSrc, err := dec.Transform(tmp, src, atEOF)
 		out = append(out, tmp[:nDst]...)
 		src = src[nSrc:]
 		if err == nil {
