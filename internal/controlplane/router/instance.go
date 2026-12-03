@@ -217,7 +217,7 @@ type createInstanceRequest struct {
 	CPULimit    float64 `json:"cpuLimit"`
 	MemLimitMB  int64   `json:"memLimitMb"`
 	DiskLimitMB int64   `json:"diskLimitMb"`
-	AutoStart bool `json:"autoStart"`
+	AutoStart   bool    `json:"autoStart"`
 	// AutoRestart 指针以区分「未提供」（默认开）与「显式关闭」——
 	// 非指针 bool 无法区分两者，省掉指针会把显式关闭静默吞掉。
 	AutoRestart *bool `json:"autoRestart"`
