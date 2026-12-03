@@ -1333,6 +1333,7 @@ export default function InstancesPage() {
           jdkId={editConfigTarget.jdkId ?? 0}
           startCommand={editConfigTarget.startCommand}
           autoRestart={editConfigTarget.autoRestart}
+          consoleEncoding={editConfigTarget.consoleEncoding}
           onClose={() => setEditConfigTarget(null)}
         />
       )}

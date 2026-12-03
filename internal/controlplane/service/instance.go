@@ -233,10 +233,12 @@ type CreateInstanceRequest struct {
 	DiskLimitMB int64   `json:"diskLimitMb"`
 	AutoStart   bool    `json:"autoStart"`
 	AutoRestart bool    `json:"autoRestart"`
-	GroupID     uint    `json:"groupId"`
-	ServerPort  int     `json:"serverPort"`
-	QueryPort   int     `json:"queryPort"`
-	ProbePort   int     `json:"probePort"`
+	// ConsoleEncoding 控制台编码显式配置：""/auto=自动+类型记忆，utf8/gbk=钉死。
+	ConsoleEncoding string `json:"consoleEncoding"`
+	GroupID         uint   `json:"groupId"`
+	ServerPort      int    `json:"serverPort"`
+	QueryPort       int    `json:"queryPort"`
+	ProbePort       int    `json:"probePort"`
 
 	// importWorkDir / importInPlace 仅供包内导入流程预置工作目录：
 	// 就地=原目录绝对路径、搬迁=已搬迁的系统分配相对路径，绕过下方系统分配。
@@ -247,6 +249,9 @@ type CreateInstanceRequest struct {
 
 // Create 创建实例。
 func (s *InstanceService) Create(req CreateInstanceRequest) (*model.Instance, error) {
+	if !validConsoleEncoding(req.ConsoleEncoding) {
+		return nil, fmt.Errorf("%w: %s（合法值 auto/utf8/gbk）", ErrInvalidConsoleEncoding, req.ConsoleEncoding)
+	}
 	// 调度拦截：维护模式（cordon）节点拒绝接纳新实例。
 	// 直接查目标节点的维护标记，避免 InstanceService 反向依赖 NodeService。
 	// 节点不存在时不在此处硬失败（沿用既有创建行为，注册/启动阶段另有校验），
@@ -340,6 +345,7 @@ func (s *InstanceService) Create(req CreateInstanceRequest) (*model.Instance, er
 		DiskLimitMB:      req.DiskLimitMB,
 		AutoStart:        req.AutoStart,
 		AutoRestart:      req.AutoRestart,
+		ConsoleEncoding:  normalizeConsoleEncoding(req.ConsoleEncoding),
 		ServerPort:       req.ServerPort,
 		QueryPort:        req.QueryPort,
 		ProbePort:        probePort,
@@ -862,6 +868,8 @@ type UpdateInstanceFields struct {
 	CPULimit    *float64
 	MemLimitMB  *int64
 	DiskLimitMB *int64
+	// ConsoleEncoding 控制台编码显式配置；nil=不变。合法值：""/auto/utf8/gbk。
+	ConsoleEncoding *string
 }
 
 // Update 更新实例配置。各字段为 nil 时表示不变。
@@ -924,6 +932,12 @@ func (s *InstanceService) Update(id uint, f UpdateInstanceFields) (*model.Instan
 			return nil, fmt.Errorf("%w: %s", ErrInvalidInstanceType, *f.Type)
 		}
 		updates["type"] = *f.Type
+	}
+	if f.ConsoleEncoding != nil {
+		if !validConsoleEncoding(*f.ConsoleEncoding) {
+			return nil, fmt.Errorf("%w: %s（合法值 auto/utf8/gbk）", ErrInvalidConsoleEncoding, *f.ConsoleEncoding)
+		}
+		updates["console_encoding"] = normalizeConsoleEncoding(*f.ConsoleEncoding)
 	}
 	if f.EnvVars != nil {
 		raw, err := json.Marshal(*f.EnvVars)
@@ -998,7 +1012,7 @@ func (s *InstanceService) Update(id uint, f UpdateInstanceFields) (*model.Instan
 	if err != nil {
 		return nil, err
 	}
-	launchSpecChanged := f.StartCommand != nil || f.LaunchSpec != nil || f.AutoRestart != nil || f.JDKID != nil || f.EnvVars != nil
+	launchSpecChanged := f.StartCommand != nil || f.LaunchSpec != nil || f.AutoRestart != nil || f.JDKID != nil || f.EnvVars != nil || f.ConsoleEncoding != nil
 	if launchSpecChanged && s.pool != nil {
 		// 保存只更新 Worker 的下次启动规格，不触发任何生命周期动作；同步失败由后续 Start/Restart 重注册兜底。
 		if err := s.registerOnWorkerLocked(updated); err != nil {
@@ -1907,7 +1921,9 @@ func (s *InstanceService) buildCreateInstanceRequest(instance *model.Instance) (
 		LogRuleKey:                 s.logRuleKeyForInstance(instance),
 		Name:                       instance.Name,
 		ProcessType:                string(instance.ProcessType),
+		Type:                       string(instance.Type),
 		StartCommand:               withConsoleEncoding(instance.StartCommand),
+		ConsoleEncoding:            instance.ConsoleEncoding,
 		StopCommand:                gracefulStopCommand(instance.Role),
 		WorkDir:                    instance.WorkDir,
 		EnvVars:                    envVars,
@@ -1923,6 +1939,26 @@ func (s *InstanceService) buildCreateInstanceRequest(instance *model.Instance) (
 		MemLimitMb:                 effectiveMemLimitMB(instance),
 		DiskLimitMb:                instance.DiskLimitMB,
 	}, nil
+}
+
+// ErrInvalidConsoleEncoding 控制台编码配置取值非法（合法值 auto/utf8/gbk）。
+var ErrInvalidConsoleEncoding = errors.New("非法控制台编码配置")
+
+// validConsoleEncoding 报告控制台编码配置取值是否合法。
+func validConsoleEncoding(v string) bool {
+	switch v {
+	case "", "auto", "utf8", "gbk":
+		return true
+	}
+	return false
+}
+
+// normalizeConsoleEncoding 归一控制台编码取值：空与 auto 同义，统一落 "auto"。
+func normalizeConsoleEncoding(v string) string {
+	if v == "" {
+		return "auto"
+	}
+	return v
 }
 
 // javaToken 是命令中允许被插入编码参数的 java 可执行名。

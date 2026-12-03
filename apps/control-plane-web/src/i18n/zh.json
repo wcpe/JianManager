@@ -1848,7 +1848,10 @@
     "helpBulkBody": "勾选多行后顶部出现批量条。启停类操作会逐台下发，部分失败时只报失败的机器，不会整体回滚。",
     "helpCreateTitle": "四种新建入口",
     "helpCreateBody": "主按钮进「创建实例」；右侧下拉另有「一键搭建后端子服」（自动下载核心并配好目录）、「搭建代理」、「导入现有服务器」（接管已经在跑的目录）。",
-    "updateFailed": "更新实例失败"
+    "updateFailed": "更新实例失败",
+    "consoleEncoding": "控制台编码",
+    "consoleEncodingAuto": "自动（类型记忆 + 自动判定）",
+    "consoleEncodingHint": "老中文服控制台乱码时选 GBK；同类型服务器的判定结论会被记忆，通常无需逐台配置。变更对下次启动生效。"
   },
   "diagnostics": {
     "linesLabel": "显示行数",

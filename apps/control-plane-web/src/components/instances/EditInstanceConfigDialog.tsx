@@ -17,6 +17,7 @@ export default function EditInstanceConfigDialog({
   jdkId,
   startCommand,
   autoRestart,
+  consoleEncoding,
   onClose,
 }: {
   instanceId: number
@@ -27,6 +28,8 @@ export default function EditInstanceConfigDialog({
   jdkId: number
   startCommand: string
   autoRestart: boolean
+  /** 控制台编码显式配置（auto/utf8/gbk；缺省按 auto 展示）。 */
+  consoleEncoding?: string
   onClose: () => void
 }) {
   const { data: jdks } = useNodeJDKs(nodeId)
@@ -43,6 +46,7 @@ export default function EditInstanceConfigDialog({
       startCommand={startCommand}
       jdkId={jdkId}
       autoRestart={autoRestart}
+      consoleEncoding={consoleEncoding}
       onClose={onClose}
       jdkOptions={jdkOptions}
       onSave={(payload) => update.mutateAsync({ id: instanceId, body: payload }).then(() => undefined)}

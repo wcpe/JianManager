@@ -131,6 +131,16 @@ type Manager struct {
 	// 由 outputDecodersMu 保护，与主锁分离以免输出热路径与实例表锁相互争用。
 	outputDecodersMu sync.Mutex
 	outputDecoders   map[string]*outputDecoder
+	// encodingSpecs 是每实例的控制台编码配置：显式取值（auto/utf8/gbk）+ 实例类型标签
+	// （类型记忆键的组成部分）。由 CP 随 CreateInstance 下发登记。
+	encodingSpecs map[string]instanceEncodingSpec
+	// activeEncodingSpecs 是**本运行纪元**生效的规格快照：编码变更的语义是
+	// 「对下次启动生效」（与启动命令一致），运行中的进程仍按原编码输出——
+	// 若改编码立即作用于尚未输出的流，旧进程的新流首条输出就会被按新编码误解。
+	// 快照在 resetOutputDecoder 的纪元边界更新。
+	activeEncodingSpecs map[string]instanceEncodingSpec
+	// encodingMemory 是类型编码记忆（见 encoding_memory.go）；nil=未启用（测试零值）。
+	encodingMemory *encodingMemory
 	// memGuard 启动内存闸配置；readMem 系统内存读数器（nil=真读数，测试注入）。
 	memGuard MemGuardConfig
 	readMem  readSysMem
@@ -298,11 +308,13 @@ func NewManager(serversDir string) *Manager {
 	// 只删空目录、失败静默，对非 systemd 环境与测试环境均为无副作用的空操作。
 	daemon.SweepEmptyDaemonCgroupDirs()
 	return &Manager{
-		instances:      make(map[string]*Instance),
-		serversDir:     serversDir,
-		pidDir:         serversDir,
-		health:         newHealthState(),
-		outputDecoders: make(map[string]*outputDecoder),
+		instances:           make(map[string]*Instance),
+		serversDir:          serversDir,
+		pidDir:              serversDir,
+		health:              newHealthState(),
+		outputDecoders:      make(map[string]*outputDecoder),
+		encodingSpecs:       make(map[string]instanceEncodingSpec),
+		activeEncodingSpecs: make(map[string]instanceEncodingSpec),
 	}
 }
 
@@ -331,11 +343,122 @@ func (m *Manager) decodeOutput(instanceID, stream string, data []byte) []byte {
 	key := outputDecoderKey(instanceID, stream)
 	dec, ok := m.outputDecoders[key]
 	if !ok {
-		dec = newOutputDecoder()
+		// 实例无任何存活解码器 = 上一进程的所有流都已 EOF 清空（或尚未启动）——
+		// 这是流层面的纪元边界：daemon wrapper 内部自动重启游戏进程不经 manager.Start，
+		// 管理面纪元钩子不触发，若不在此提升快照，编码变更要等手动重启才生效。
+		// 反之只要还有流存活，中途新流沿用旧快照，运行中改编码不会误解当前进程输出。
+		hasLive := false
+		prefix := instanceID + "\x00"
+		for k := range m.outputDecoders {
+			if strings.HasPrefix(k, prefix) {
+				hasLive = true
+				break
+			}
+		}
+		if !hasLive && m.encodingSpecs != nil {
+			if m.activeEncodingSpecs == nil {
+				m.activeEncodingSpecs = make(map[string]instanceEncodingSpec)
+			}
+			m.activeEncodingSpecs[instanceID] = m.encodingSpecs[instanceID]
+		}
+		dec = m.newOutputDecoderForInstance(instanceID)
 		m.outputDecoders[key] = dec
 	}
 	m.outputDecodersMu.Unlock()
 	return dec.Write(data)
+}
+
+// instanceEncodingSpec 是实例的控制台编码配置：显式取值 + 类型记忆键素材。
+type instanceEncodingSpec struct {
+	encoding     string // auto / utf8 / gbk；空同 auto
+	instanceType string
+	processType  string
+	startCommand string
+}
+
+// SetConsoleEncoding 登记实例的控制台编码配置（CP 随 CreateInstance 下发）。
+//
+// 取值语义：utf8/gbk 为显式钉死（解码器旁路全部启发式）；auto/空为自动判定+
+// 类型记忆。配置在**下一次**解码器创建时生效；已在进行中的输出流不重建
+// （编码粘滞是按源语义，中途切换只会制造新的乱码）。
+func (m *Manager) SetConsoleEncoding(instanceID, encoding, instanceType, processType, startCommand string) {
+	if m == nil {
+		return
+	}
+	m.outputDecodersMu.Lock()
+	if m.encodingSpecs == nil {
+		m.encodingSpecs = make(map[string]instanceEncodingSpec)
+	}
+	m.encodingSpecs[instanceID] = instanceEncodingSpec{
+		encoding:     encoding,
+		instanceType: instanceType,
+		processType:  processType,
+		startCommand: startCommand,
+	}
+	mem := m.encodingMemory
+	m.outputDecodersMu.Unlock()
+	// 显式配置是用户给出的最强类型信号：一台手动配置，同类型全部受益——
+	// 百台规模只需配一台（用户运维经验：一类服务器一般都是一个编码不会搞特殊）。
+	if mem != nil && (encoding == "utf8" || encoding == "gbk") {
+		if key := encodingMemoryKey(instanceType, processType, startCommand); key != "" {
+			mem.store(key, encoding)
+		}
+	}
+}
+
+// SetEncodingMemoryPath 启用类型编码记忆并指定持久化文件路径。
+func (m *Manager) SetEncodingMemoryPath(path string) {
+	if m == nil || path == "" {
+		return
+	}
+	m.outputDecodersMu.Lock()
+	m.encodingMemory = loadEncodingMemory(path)
+	m.outputDecodersMu.Unlock()
+}
+
+// newOutputDecoderForInstance 按实例配置与类型记忆创建解码器。
+// 调用方必须已持有 outputDecodersMu。
+//
+// 优先级：显式配置 > 类型记忆 > 自动判定。
+// 显式与记忆命中都跳过启发式（首字节起按结论解码）——同类服务器共用编码，
+// 一次判对全群受益，这是 100+ 服规模下免逐实例配置的关键。
+func (m *Manager) newOutputDecoderForInstance(instanceID string) *outputDecoder {
+	// 优先读本纪元快照；尚未启动过的实例（登记后即输出）回退到最新登记值。
+	spec, ok := m.activeEncodingSpecs[instanceID]
+	if !ok {
+		spec = m.encodingSpecs[instanceID]
+	}
+	explicit := spec.encoding
+	if explicit == "utf8" {
+		return newOutputDecoderPinned(false)
+	}
+	if explicit == "gbk" {
+		return newOutputDecoderPinned(true)
+	}
+	key := encodingMemoryKey(spec.instanceType, spec.processType, spec.startCommand)
+	mem := m.encodingMemory
+	if mem != nil && key != "" {
+		switch mem.lookup(key) {
+		case "utf8":
+			return newOutputDecoderPinned(false)
+		case "gbk":
+			return newOutputDecoderPinned(true)
+		}
+	}
+	dec := newOutputDecoder()
+	if mem != nil && key != "" {
+		dec.onDecision = func(cs outputCharset, strong bool) {
+			if !strong {
+				return
+			}
+			if cs == charsetGB {
+				mem.store(key, "gbk")
+			} else if cs == charsetUTF8 {
+				mem.store(key, "utf8")
+			}
+		}
+	}
+	return dec
 }
 
 // outputDecoderKey 让实例 UUID 与流名之间出现不可见分隔符，避免字符串拼接歧义。
@@ -381,6 +504,13 @@ func (m *Manager) resetOutputDecoder(instanceID string) {
 	}
 	prefix := instanceID + "\x00"
 	m.outputDecodersMu.Lock()
+	// 新纪元开始：把最新登记的编码规格提升为本纪元生效快照（「对下次启动生效」语义）。
+	if m.encodingSpecs != nil {
+		if m.activeEncodingSpecs == nil {
+			m.activeEncodingSpecs = make(map[string]instanceEncodingSpec)
+		}
+		m.activeEncodingSpecs[instanceID] = m.encodingSpecs[instanceID]
+	}
 	var pending []flushedStreamOutput
 	for key, dec := range m.outputDecoders {
 		if strings.HasPrefix(key, prefix) {

@@ -417,6 +417,8 @@ export interface UpdateInstanceBody {
   startCommand?: string
   autoStart?: boolean
   autoRestart?: boolean
+  /** 控制台编码显式配置：auto=自动+类型记忆，utf8/gbk=钉死。变更对下次启动生效。 */
+  consoleEncoding?: string
   jdkId?: number
   /** 传数组（含空数组）覆盖标签；不传则不变。 */
   tags?: string[]

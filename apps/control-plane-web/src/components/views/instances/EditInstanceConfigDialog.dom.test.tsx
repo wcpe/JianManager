@@ -108,6 +108,7 @@ describe('EditInstanceConfigDialog', () => {
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
     expect(vi.mocked(onSave).mock.calls[0][0]).toEqual({
       startCommand: 'java -Xmx4G -jar server.jar',
+      consoleEncoding: 'auto',
       jdkId: 4,
       autoRestart: true,
     })

@@ -485,6 +485,8 @@ func runWorker() {
 	}
 	// 初始化进程管理器
 	manager := process.NewManager(serversDir)
+	// 控制台编码类型记忆：同类服务器一次判对、全群首行即按记忆解码。
+	manager.SetEncodingMemoryPath(filepath.Join(root.EtcDir(), "console-encoding-memory.json"))
 	// 2026-11-10：原先这里有一个 procManager 别名，仅服务于已删除的「实例 gz 吸存」。
 	// 吸存功能随冷热分层一并移除（它需要归档目的地，单 VL 架构下没有）。
 	// 接管重试窗口（①）：Worker 重启后对存活 wrapper 的 reconnect 重试序列（默认 ≈127s），

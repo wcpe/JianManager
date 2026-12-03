@@ -219,7 +219,9 @@ type createInstanceRequest struct {
 	DiskLimitMB int64   `json:"diskLimitMb"`
 	AutoStart   bool    `json:"autoStart"`
 	AutoRestart bool    `json:"autoRestart"`
-	GroupID     uint    `json:"groupId"`
+	// ConsoleEncoding 控制台编码显式配置：""/auto=自动+类型记忆，utf8/gbk=钉死。
+	ConsoleEncoding string `json:"consoleEncoding"`
+	GroupID         uint   `json:"groupId"`
 	// ServerPort/QueryPort/ProbePort 是 MC 实例的宿主监听端口（真机验收抓到：
 	// 此前缺这三个字段导致 gin 绑定静默丢弃、创建后恒为 0，ServerProbe 插件桥上联 Worker 失败）。
 	ServerPort int `json:"serverPort"`
@@ -272,6 +274,7 @@ func (h *InstanceHandler) Create(c *gin.Context) {
 		DiskLimitMB:      req.DiskLimitMB,
 		AutoStart:        req.AutoStart,
 		AutoRestart:      req.AutoRestart,
+		ConsoleEncoding:  req.ConsoleEncoding,
 		GroupID:          req.GroupID,
 		ServerPort:       req.ServerPort,
 		QueryPort:        req.QueryPort,
@@ -290,6 +293,10 @@ func (h *InstanceHandler) Create(c *gin.Context) {
 		// 非 docker 实例缺启动命令：docker 可空、其它必填。
 		if errors.Is(err, service.ErrStartCommandRequired) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "START_COMMAND_REQUIRED", "message": err.Error()})
+			return
+		}
+		if errors.Is(err, service.ErrInvalidConsoleEncoding) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": err.Error()})
 			return
 		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "INTERNAL_ERROR", "message": "创建实例失败"})
@@ -325,6 +332,8 @@ type updateInstanceRequest struct {
 	CPULimit    *float64 `json:"cpuLimit"`
 	MemLimitMB  *int64   `json:"memLimitMb"`
 	DiskLimitMB *int64   `json:"diskLimitMb"`
+	// ConsoleEncoding 控制台编码显式配置：传 null/缺省不变，传值覆盖（非法值 400）。
+	ConsoleEncoding *string `json:"consoleEncoding"`
 }
 
 // Update 更新实例配置。
@@ -355,19 +364,20 @@ func (h *InstanceHandler) Update(c *gin.Context) {
 	}
 
 	instance, err := h.instanceSvc.Update(id, service.UpdateInstanceFields{
-		Name:         req.Name,
-		StartCommand: req.StartCommand,
-		LaunchSpec:   req.LaunchSpec,
-		AutoStart:    req.AutoStart,
-		AutoRestart:  req.AutoRestart,
-		JDKID:        req.JDKID,
-		EnvVars:      req.EnvVars,
-		Tags:         req.Tags,
-		Role:         req.Role,
-		Type:         req.Type,
-		CPULimit:     req.CPULimit,
-		MemLimitMB:   req.MemLimitMB,
-		DiskLimitMB:  req.DiskLimitMB,
+		Name:            req.Name,
+		StartCommand:    req.StartCommand,
+		LaunchSpec:      req.LaunchSpec,
+		AutoStart:       req.AutoStart,
+		AutoRestart:     req.AutoRestart,
+		JDKID:           req.JDKID,
+		EnvVars:         req.EnvVars,
+		Tags:            req.Tags,
+		Role:            req.Role,
+		Type:            req.Type,
+		CPULimit:        req.CPULimit,
+		MemLimitMB:      req.MemLimitMB,
+		DiskLimitMB:     req.DiskLimitMB,
+		ConsoleEncoding: req.ConsoleEncoding,
 	})
 	if err != nil {
 		if errors.Is(err, service.ErrInstanceNotFound) {
@@ -383,6 +393,10 @@ func (h *InstanceHandler) Update(c *gin.Context) {
 			return
 		}
 		if errors.Is(err, service.ErrInvalidInstanceType) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": err.Error()})
+			return
+		}
+		if errors.Is(err, service.ErrInvalidConsoleEncoding) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": err.Error()})
 			return
 		}

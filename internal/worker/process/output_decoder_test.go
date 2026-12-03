@@ -79,7 +79,7 @@ func TestOutputDecoder_MultiChunkArbitrarySplits(t *testing.T) {
 // TestOutputDecoder_NoMojibakeAcrossBoundaries 确认不会产出典型 GBK 误判乱码。
 func TestOutputDecoder_NoMojibakeAcrossBoundaries(t *testing.T) {
 	// 这些是 UTF-8 中文被当成 GBK 解码后最常见的产物。
-	mojibake := []string{"鏈", "嶄", "鍦", "宸", "潃", "\ufffd"}
+	mojibake := []string{"鏈", "嶄", "鍦", "宸", "潃", "�"}
 
 	const original = "服主: 地址已解析，玩家数 0\n"
 	raw := []byte(original)
@@ -400,4 +400,523 @@ func TestOutputDecoder_AccentedUTF8NotMislockedAsGB(t *testing.T) {
 	if string(second) != "prêt\n" {
 		t.Fatalf("后续重音输出被错误转码: %q", second)
 	}
+}
+
+func TestOutputDecoder_IsolatedGBKHanziNotMislockedAsUTF8(t *testing.T) {
+	// 回归(Devin Review BUG_0001):被 ANSI 颜色码/分隔符隔离的 GBK 汉字没有相邻成团证据,
+	// 但整体巧合合法 UTF-8 时不得误锁——「状」「态」各自成对、互不相邻,
+	// UTF-8 解读落入塔纳文/组合符等控制台不可能出现的文字区,须采信 GBK。
+	dec := newOutputDecoder()
+	line := []byte("\x1b[32m")
+	line = append(line, 0xD7, 0xB4) // 状
+	line = append(line, []byte("\x1b[0m:\x1b[33m")...)
+	line = append(line, 0xCC, 0xAC) // 态
+	line = append(line, []byte("\x1b[0m\n")...)
+	require.True(t, utf8.Valid(line), "前提:该 GBK 行整体巧合为合法 UTF-8")
+	require.Less(t, gbkCommonHanziEvidence(line), 2, "前提:隔离汉字无相邻成团证据")
+	out := dec.Write(line)
+	require.Equal(t, "\x1b[32m状\x1b[0m:\x1b[33m态\x1b[0m\n", string(out), "隔离 GBK 汉字不得误锁 UTF-8")
+	// 锁定后后续 GBK 持续转码
+	more := dec.Write([]byte{0xCA, 0xA7, 0xB0, 0xDC, '\n'})
+	require.Equal(t, "失败\n", string(more))
+}
+
+func TestOutputDecoder_MislockedStreamSelfCorrects(t *testing.T) {
+	// 安全网:首段判定误锁 UTF-8 后(此处用合法法语重音行建立 UTF-8 锁定),
+	// 后续出现字符完整位置上的非法 UTF-8 且按 GBK 能解出常见汉字时,流必须翻转回 GBK,
+	// 而不是把剩余输出全程乱码。
+	dec := newOutputDecoder()
+	first := dec.Write([]byte("Démarrage terminé\n"))
+	require.Equal(t, "Démarrage terminé\n", string(first))
+	// 「失败」GBK = CA A7 B0 DC:B0 孤立续字节在完整位置上非法,触发安全网。
+	out := dec.Write([]byte{0xCA, 0xA7, 0xB0, 0xDC, '\n'})
+	require.Equal(t, "失败\n", string(out), "误锁流应在证据出现时翻转回 GBK")
+	more := dec.Write([]byte{0xB3, 0xC9, 0xB9, 0xA6, '\n'}) // 成功
+	require.Equal(t, "成功\n", string(more), "翻转后持续按 GBK 解码")
+}
+
+func TestOutputDecoder_PureUTF8NotFlippedBySafetyNet(t *testing.T) {
+	// 安全网不得误伤真 UTF-8 源:合法 UTF-8 输出全程无非法字节,翻转逻辑不应触发。
+	dec := newOutputDecoder()
+	first := dec.Write([]byte("服务器启动完成\n"))
+	require.Equal(t, "服务器启动完成\n", string(first))
+	second := dec.Write([]byte("玩家 张三 加入了游戏\n"))
+	require.Equal(t, "玩家 张三 加入了游戏\n", string(second))
+}
+
+func TestOutputDecoder_CyrillicUTF8NotMislockedAsGB(t *testing.T) {
+	// 俄语西里尔(U+0400-04FF)是控制台合法文字,不在稀有问题区——不得因字节结构误判 GB。
+	dec := newOutputDecoder()
+	first := dec.Write([]byte("Сервер запущен\n"))
+	require.Equal(t, "Сервер запущен\n", string(first), "西里尔 UTF-8 不得误判")
+}
+
+func TestOutputDecoder_HebrewUTF8NotMislockedAsGB(t *testing.T) {
+	// 回归(review):真实希伯来文控制台输出是单一区段连贯文字,不构成巧合签名,
+	// 不得被误判为 GBK——误判会把整路流永久锁死。
+	dec := newOutputDecoder()
+	first := dec.Write([]byte("שלום עולם\n"))
+	require.Equal(t, "שלום עולם\n", string(first), "连贯希伯来文不得误判 GBK")
+	second := dec.Write([]byte("שרת מוכן\n"))
+	require.Equal(t, "שרת מוכן\n", string(second))
+}
+
+func TestOutputDecoder_GBKDecodingToGreekStillDetectsGB(t *testing.T) {
+	// 回归(review):「系统状态」GBK 字节巧合为合法 UTF-8 且解读落入希腊区,
+	// 希腊不是控制台合法文字,不得否决正确的 GBK 判定。
+	dec := newOutputDecoder()
+	// 系=CF B5 统=CD B3 状=D7 B4 态=CC AC(GBK)
+	line := []byte{0xCF, 0xB5, 0xCD, 0xB3, 0xD7, 0xB4, 0xCC, 0xAC, '\n'}
+	require.True(t, utf8.Valid(line), "前提:该 GBK 行整体巧合为合法 UTF-8")
+	out := dec.Write(line)
+	require.Equal(t, "系统状态\n", string(out), "巧合落入希腊区不得否决 GBK 判定")
+}
+
+func TestOutputDecoder_MislockedCrashDiagnosticSelfHealsClean(t *testing.T) {
+	// 回归(review):误锁流上的 GBK 崩溃诊断(无换行)自愈时不得把字符从中间切坏,
+	// 输出必须始终是合法 UTF-8,崩溃快照可编码。
+	dec := newOutputDecoder()
+	first := dec.Write([]byte("Démarrage terminé\n"))
+	require.Equal(t, "Démarrage terminé\n", string(first))
+	// 「失败」GBK 无换行到达:触发安全网,输出必须合法 UTF-8 且内容完整。
+	out := dec.Write([]byte{0xCA, 0xA7, 0xB0, 0xDC})
+	require.True(t, utf8.Valid(out), "自愈输出必须是合法 UTF-8: %q", out)
+	// 不完整尾部可能在 carry,Flush 后整体必须还原「失败」。
+	tail := dec.Flush()
+	full := append(out, tail...)
+	require.Equal(t, "失败", string(full), "自愈后崩溃诊断内容必须完整")
+	require.True(t, utf8.Valid(full), "自愈后整体必须是合法 UTF-8")
+}
+
+func TestOutputDecoder_CorruptByteDoesNotFlipUTF8ToGB(t *testing.T) {
+	// 回归(review):真 UTF-8 中文流混入坏字节时,强解 GBK 必然错位出大量替换符,
+	// 不得因此把整个流翻转为 GBK——翻转会让后续所有 UTF-8 中文永远乱码。
+	dec := newOutputDecoder()
+	first := dec.Write([]byte("服务器启动完成\n"))
+	require.Equal(t, "服务器启动完成\n", string(first))
+	// 混入坏字节的 UTF-8 中文块:不得翻转,输出净化但流保持 UTF-8。
+	out := dec.Write([]byte("玩家\xff加入\n"))
+	require.True(t, utf8.Valid(out), "输出必须合法 UTF-8: %q", out)
+	after := dec.Write([]byte("世界加载完成\n"))
+	require.Equal(t, "世界加载完成\n", string(after), "坏字节不得把 UTF-8 流翻转成 GBK")
+}
+
+func TestOutputDecoder_GreekUTF8NotMislockedAsGB(t *testing.T) {
+	// 回归(review):连贯单脚本的希腊语是合法控制台文字;GBK 巧合解读跨区离散,
+	// 连贯性判据区分二者,希腊语不得误锁 GBK。
+	dec := newOutputDecoder()
+	first := dec.Write([]byte("Γεια σας κόσμε\n"))
+	require.Equal(t, "Γεια σας κόσμε\n", string(first), "连贯希腊语不得误判 GBK")
+	second := dec.Write([]byte("ετοιμο\n"))
+	require.Equal(t, "ετοιμο\n", string(second))
+}
+
+func TestOutputDecoder_SingleRangeCombiningCoincidenceDetectsGB(t *testing.T) {
+	// 回归(review):「A=停 B=通」两个汉字被字段分隔,UTF-8 巧合解读全部落在组合符区
+	// 同一区段——但成串裸组合符不是任何真实文字,仍须判为 GBK。
+	dec := newOutputDecoder()
+	line := []byte{'A', '=', 0xCD, 0xA3, ' ', 'B', '=', 0xCD, 0xA8, '\n'} // 停 通
+	require.True(t, utf8.Valid(line), "前提:整体巧合为合法 UTF-8")
+	out := dec.Write(line)
+	require.Equal(t, "A=停 B=通\n", string(out), "单区段组合符巧合仍须判为 GBK")
+}
+
+func TestOutputDecoder_VietnameseCombiningUTF8NotMislockedAsGB(t *testing.T) {
+	// 回归(review):越南语分解重音的组合符附着在字母上,是真实排版,
+	// 不得算作巧合签名误锁 GBK。
+	dec := newOutputDecoder()
+	first := dec.Write([]byte("Xin chào thế giới\n"))
+	require.Equal(t, "Xin chào thế giới\n", string(first), "越南语组合重音不得误判 GBK")
+}
+
+// 回归(review):ANSI 颜色转义是终端控制指令而非文字,其收尾字母不得被当作组合符的附着基字符。
+func TestOutputDecoder_ANSIEscapesDontSuppressSignature(t *testing.T) {
+	dec := newOutputDecoder()
+	line := []byte("\x1b[31m")
+	line = append(line, 0xCD, 0xA3) // 停
+	line = append(line, []byte("\x1b[0m \x1b[32m")...)
+	line = append(line, 0xCD, 0xA8) // 通
+	line = append(line, []byte("\x1b[0m\n")...)
+	out := dec.Write(line)
+	require.Equal(t, "\x1b[31m停\x1b[0m \x1b[32m通\x1b[0m\n", string(out))
+}
+
+// 回归:连贯现代希腊语单词受连贯性否决保护,不得误锁 GBK。
+func TestOutputDecoder_CoherentGreekWordNotMislocked(t *testing.T) {
+	dec := newOutputDecoder()
+	first := dec.Write([]byte("Σφάλμα\n"))
+	require.Equal(t, "Σφάλμα\n", string(first), "连贯希腊语不得误判 GBK")
+	second := dec.Write([]byte("Γεια σας\n"))
+	require.Equal(t, "Γεια σας\n", string(second))
+}
+
+// 回归(review):「系统」巧合解读落古文字符号区(ϵͳ)而非现代希腊字母,不得触发否决。
+func TestOutputDecoder_ShortGBKArchaicGreekCoincidenceDetectsGB(t *testing.T) {
+	dec := newOutputDecoder()
+	out := dec.Write([]byte{0xCF, 0xB5, 0xCD, 0xB3, '\n'}) // 系统
+	require.Equal(t, "系统\n", string(out))
+}
+
+// 回归(review):GBK 行跨读边界(split 在换行前)时自愈仍完整还原。
+func TestOutputDecoder_SplitReadRecoveryIntact(t *testing.T) {
+	dec := newOutputDecoder()
+	_ = dec.Write([]byte{0xD7, 0xB4, '\n'})           // 状(单对,锁 UTF-8)
+	out2 := dec.Write([]byte{0xCA, 0xA7, 0xB0, 0xDC}) // 失败(无换行)
+	out3 := dec.Write([]byte{'\n'})
+	full := append(append(out2, out3...), dec.Flush()...)
+	require.Equal(t, "失败\n", string(full))
+}
+
+func TestOutputDecoder_SplitMidCharacterRecoveryIntact(t *testing.T) {
+	// 回归(review):误锁流上「失败」按块分割到达(第二字被切开)时,自愈不得按 UTF-8
+	// 假定裁切销毁证据——缓存到字符/行边界一次性裁决,内容必须完整还原。
+	dec := newOutputDecoder()
+	dec.Write([]byte{0xD7, 0xB4, '\n'})         // 状(单对巧合,锁 UTF-8)
+	out1 := dec.Write([]byte{0xCA, 0xA7, 0xB0}) // 失 + 败的首字节(末字被切开)
+	out2 := dec.Write([]byte{0xDC})             // 败的次字节:证据凑齐,应整体翻转还原
+	full := append(append(out1, out2...), dec.Flush()...)
+	require.Equal(t, "失败", string(full), "切开的 GBK 崩溃诊断必须完整还原: %q", full)
+	require.True(t, utf8.Valid(full), "输出必须是合法 UTF-8")
+}
+
+func TestOutputDecoder_ByteByByteCrashDiagnosticRecovers(t *testing.T) {
+	// 回归(review):逐字节到达的 GBK 崩溃诊断「启动失败」——最极端的分割——也必须
+	// 在证据凑齐时整体自愈,全程输出合法 UTF-8 且最终内容完整。
+	dec := newOutputDecoder()
+	dec.Write([]byte{0xD7, 0xB4, '\n'})                           // 状(锁 UTF-8)
+	gbk := []byte{0xC6, 0xF4, 0xB6, 0xAF, 0xCA, 0xA7, 0xB0, 0xDC} // 启动失败
+	var full []byte
+	for _, b := range gbk {
+		out := dec.Write([]byte{b})
+		require.True(t, utf8.Valid(out), "每块输出必须是合法 UTF-8: %q", out)
+		full = append(full, out...)
+	}
+	full = append(full, dec.Flush()...)
+	require.Equal(t, "启动失败", string(full), "逐字节分割的崩溃诊断必须完整还原: %q", full)
+}
+
+func TestOutputDecoder_CorruptLineDoesNotDragNextUTF8Line(t *testing.T) {
+	// 回归(review):坏字节行的换行与下一行同批到达时,干净的 UTF-8 中文下一行
+	// 不得被卷进 GBK 证据评估——真 UTF-8 中文强解 GBK 常能凑出汉字,会造成误判翻转。
+	dec := newOutputDecoder()
+	first := dec.Write([]byte("服务器启动完成\n"))
+	require.Equal(t, "服务器启动完成\n", string(first))
+	// 坏字节行与干净的 UTF-8 中文行同批到达:后者必须原样保留,流不得翻转。
+	out := dec.Write([]byte("玩家\xff加入\n世界加载完成\n"))
+	require.True(t, utf8.Valid(out), "输出必须合法 UTF-8: %q", out)
+	require.Contains(t, string(out), "世界加载完成\n", "干净的 UTF-8 行不得被误判翻转: %q", out)
+	after := dec.Write([]byte("玩家进入游戏\n"))
+	require.Equal(t, "玩家进入游戏\n", string(after), "流必须保持 UTF-8")
+}
+
+func TestOutputDecoder_SuspectLimitCutOnCharBoundary(t *testing.T) {
+	// 回归(review):嫌疑缓存达上限时截断必须落在完整 UTF-8 字符边界——
+	// 截断点把多字节字符切成两半则下块送来剩余字节也无法还原。
+	dec := newOutputDecoder()
+	dec.Write([]byte{0xD7, 0xB4, '\n'}) // 状(锁 UTF-8)
+	dec.Write([]byte{0xff})             // 坏字节进入嫌疑缓存
+	// 用 ASCII 填充到接近上限,再让一个三字节 UTF-8 字符横跨上限截断点。
+	pad := bytes.Repeat([]byte{'x'}, suspectBufferLimit-2)
+	dec.Write(pad)
+	var full []byte
+	full = append(full, dec.Write([]byte("中"))...)
+	full = append(full, dec.Flush()...)
+	require.Contains(t, string(full), "中", "横跨截断点的字符必须完整保留: 尾部 %q", full[len(full)-8:])
+}
+
+func TestOutputDecoder_TruncatedWriteBoundaryNotEvidence(t *testing.T) {
+	// 回归(review):坏字节行之后的合法 UTF-8 行,写边界在汉字中间截断不构成坏字节证据——
+	// 不得把分块截断误判成 GBK 翻转,后续输出必须原样保留。
+	dec := newOutputDecoder()
+	first := dec.Write([]byte("服务器启动完成\n"))
+	require.Equal(t, "服务器启动完成\n", string(first))
+	dec.Write([]byte("玩家\xff加入\n")) // 坏字节行:进入嫌疑裁决后放行
+	// 干净 UTF-8 中文行在汉字中间被写边界切断:不得误判翻转。
+	hanzi := []byte("世界加载完成\n")
+	cut := len(hanzi) - 2 // 切在末字「成」的中间
+	var full []byte
+	full = append(full, dec.Write(hanzi[:cut])...)
+	full = append(full, dec.Write(hanzi[cut:])...)
+	full = append(full, dec.Write([]byte("玩家进入游戏\n"))...)
+	require.Contains(t, string(full), "世界加载完成\n", "截断不得导致误判翻转: %q", full)
+	require.Contains(t, string(full), "玩家进入游戏\n", "流必须保持 UTF-8: %q", full)
+}
+
+func TestOutputDecoder_EOFRecoversGBKDiagnosticAcrossReads(t *testing.T) {
+	// 回归(review):EOF 处末尾残缺不是写边界截断而是最终证据——GBK「瀚」E5AB 恰似
+	// UTF-8 未完成序列,若按 Write 的截断假设排除尾部会藏掉唯一非法性证据,
+	// 整行走有损净化成乱码。分段送达的 GBK 崩溃诊断必须在 Flush 完整还原。
+	dec := newOutputDecoder()
+	dec.Write([]byte{0xD7, 0xB4, '\n'}) // 状(单对巧合,锁 UTF-8)
+	// 第二块:×行(单字符证据不足,放行) + Player 小(小=D0A1 恰为合法 UTF-8 的 С)
+	dec.Write([]byte{0xA1, 0xC1, '\n', 'P', 'l', 'a', 'y', 'e', 'r', ' ', 0xD0, 0xA1})
+	// 最后一块:瀚=E5AB 无换行,进程退出
+	out := dec.Write([]byte{0xE5, 0xAB})
+	tail := dec.Flush()
+	full := append(out, tail...)
+	require.Equal(t, "Player 小瀚", string(full), "EOF 必须整行评估还原 GBK 诊断: %q", full)
+	require.True(t, utf8.Valid(full), "输出必须是合法 UTF-8")
+}
+
+func TestOutputDecoder_EOFTruncatedUTF8DiagnosticNotFlipped(t *testing.T) {
+	// 回归(review):末字残缺的 UTF-8 中文诊断强解 GBK 常能凑出无替换符的完整解码——
+	// 严格门不够,EOF 不得把原本完整的汉字改写成 GBK 错位乱码。
+	dec := newOutputDecoder()
+	first := dec.Write([]byte("服务器启动完成\n"))
+	require.Equal(t, "服务器启动完成\n", string(first))
+	dec.Write([]byte("玩家\xff加入\n")) // 坏字节行:进入嫌疑裁决后放行
+	// 合法 UTF-8 诊断「连接失败」末字被截断一字节,进程退出。
+	diag := []byte("连接失败")
+	truncated := diag[:len(diag)-1]
+	out := dec.Write(truncated)
+	tail := dec.Flush()
+	full := append(out, tail...)
+	require.True(t, utf8.Valid(full), "输出必须是合法 UTF-8")
+	require.Contains(t, string(full), "连接失", "完整汉字不得被改写成 GBK 乱码: %q", full)
+}
+
+func TestOutputDecoder_ValidCoincidenceLineTriggersFlip(t *testing.T) {
+	// 回归(真机验收):误锁流上 ANSI 着色的隔离 GBK 汉字行整体巧合合法 UTF-8,
+	// 快路径不得永远发射乱码——巧合签名命中且 GBK 重解出门槛即翻转,
+	// 其后分块到达的崩溃诊断一并正确还原。
+	dec := newOutputDecoder()
+	dec.Write([]byte{0xD7, 0xB4, '\n'}) // 状(单对巧合,锁 UTF-8)
+	line := []byte{'\x1b', '[', '3', '1', 'm', 0xCD, 0xA3, '\x1b', '[', '0', 'm', ' ', '\x1b', '[', '3', '2', 'm', 0xCD, 0xA8, '\x1b', '[', '0', 'm', '\n'}
+	out := dec.Write(line)
+	require.Contains(t, string(out), "停", "ANSI 行必须翻转还原: %q", out)
+	require.Contains(t, string(out), "通", "ANSI 行必须翻转还原: %q", out)
+	// 翻转后 GBK 流正常工作:分块「失败」完整还原。
+	var full []byte
+	full = append(full, dec.Write([]byte{0xCA, 0xA7})...)
+	full = append(full, dec.Write([]byte{0xB0, 0xDC})...)
+	full = append(full, dec.Flush()...)
+	require.Equal(t, "失败", string(full), "翻转后崩溃诊断必须完整: %q", full)
+}
+
+func TestOutputDecoder_VietnameseStackedAccentsNotFlipped(t *testing.T) {
+	// 回归(review):越南语叠加重音(字母+多层组合符)第二层不得被误当孤立符号——
+	// 附着基字符是最近一个非组合符,合法叠音不触发翻转。
+	dec := newOutputDecoder()
+	first := dec.Write([]byte("Démarrage terminé\n"))
+	require.Equal(t, "Démarrage terminé\n", string(first))
+	// 「Tiếng Việt」分解形式:ê = e+U+0302+U+0301 叠加重音等多处堆叠
+	stacked := "Ti" + "ế" + "ng Vie" + "à" + "t khô̂ng\n"
+	line := []byte(stacked)
+	out := dec.Write(line)
+	require.Equal(t, stacked, string(out), "叠加重音不得触发翻转: %q", out)
+	after := dec.Write([]byte("tiếp tục\n"))
+	require.Equal(t, "tiếp tục\n", string(after), "流必须保持 UTF-8")
+}
+
+func TestOutputDecoder_HebrewArabicSameBatchNotFlipped(t *testing.T) {
+	// 回归(review):希伯来语与阿拉伯语各占一行同批到达,各自单区连贯不构成巧合签名——
+	// 证据不得跨行合算,合法多语言输出不得误判翻转。
+	dec := newOutputDecoder()
+	first := dec.Write([]byte("Démarrage terminé\n"))
+	require.Equal(t, "Démarrage terminé\n", string(first))
+	batch := "שלום עולם\nمرحبا بالعالم\n"
+	out := dec.Write([]byte(batch))
+	require.Equal(t, batch, string(out), "多语言同批不得误判翻转: %q", out)
+}
+
+func TestOutputDecoder_MultilingualBatchNotFlipped(t *testing.T) {
+	// 回归(review):含希伯来语和阿拉伯语的聊天行与其他 UTF-8 行同批到达时,
+	// 门禁作用在整块重解码内容上——合法行错位产生的替换符否决翻转,
+	// 健康流及其后续输出不得乱码。
+	dec := newOutputDecoder()
+	first := dec.Write([]byte("Démarrage terminé\n"))
+	require.Equal(t, "Démarrage terminé\n", string(first))
+	chunk := "[INFO] ✓ Backup complete ✓\n[chat] שלום: مرحبا\n"
+	out := dec.Write([]byte(chunk))
+	require.Equal(t, chunk, string(out), "多语言同批不得误翻: %q", out)
+	after := dec.Write([]byte("服务器正常运行\n"))
+	require.Equal(t, "服务器正常运行\n", string(after), "后续 UTF-8 中文不得乱码: %q", after)
+}
+
+func TestOutputDecoder_SplitANSILineStillRecovers(t *testing.T) {
+	// 回归(review):ANSI 着色 GBK 行在两个着色字段之间被管道分块切断时,
+	// 候选行留存到行尾再裁决,恢复不得因分块失效。
+	dec := newOutputDecoder()
+	dec.Write([]byte{0xD7, 0xB4, '\n'}) // 状(锁 UTF-8)
+	part1 := []byte{'\x1b', '[', '3', '1', 'm', 0xCD, 0xA3, '\x1b', '[', '0', 'm', ' '}
+	part2 := []byte{'\x1b', '[', '3', '2', 'm', 0xCD, 0xA8, '\x1b', '[', '0', 'm', '\n'}
+	out1 := dec.Write(part1)
+	out2 := dec.Write(part2)
+	full := append(append(out1, out2...), dec.Flush()...)
+	require.Contains(t, string(full), "停", "分块 ANSI 行必须恢复: %q", full)
+	require.Contains(t, string(full), "通", "分块 ANSI 行必须恢复: %q", full)
+	require.True(t, utf8.Valid(full))
+}
+
+func TestOutputDecoder_SplitInsideEscapeSequenceRecovers(t *testing.T) {
+	// 回归(review):分块切在 ANSI 转义序列内部时恢复同样成立。
+	dec := newOutputDecoder()
+	dec.Write([]byte{0xD7, 0xB4, '\n'}) // 状(锁 UTF-8)
+	line := []byte{'\x1b', '[', '3', '1', 'm', 0xCD, 0xA3, '\x1b', '[', '0', 'm', ' ', '\x1b', '[', '3', '2', 'm', 0xCD, 0xA8, '\x1b', '[', '0', 'm', '\n'}
+	var full []byte
+	// 逐字节送达是最极端的分块形态
+	for _, b := range line {
+		full = append(full, dec.Write([]byte{b})...)
+	}
+	full = append(full, dec.Flush()...)
+	require.Contains(t, string(full), "停", "转义序列内切分必须恢复: %q", full)
+	require.Contains(t, string(full), "通", "转义序列内切分必须恢复: %q", full)
+}
+
+func TestOutputDecoder_StrikethroughDigitNotFlipped(t *testing.T) {
+	// 回归(review):组合删除线附着在数字上是合法排版,孤立单组合符只做行尾留存,
+	// 不作翻转授权——含 U+0336 的合法 UTF-8 行被分块切断时不得误翻整流。
+	dec := newOutputDecoder()
+	first := dec.Write([]byte("Démarrage terminé\n"))
+	require.Equal(t, "Démarrage terminé\n", string(first))
+	line := "[chat] 2̶0 你好"
+	out1 := dec.Write([]byte(line))
+	out2 := dec.Write([]byte("\n"))
+	full := append(out1, out2...)
+	require.Equal(t, line+"\n", string(full), "删除线数字行不得误翻: %q", full)
+	after := dec.Write([]byte("服务器正常运行\n"))
+	require.Equal(t, "服务器正常运行\n", string(after), "后续输出不得乱码: %q", after)
+}
+
+func TestOutputDecoder_CorruptByteDoesNotBorrowNeighborEvidence(t *testing.T) {
+	// 回归(review):正向汉字证据只来自带触发证据的行——坏字节行本身凑不够汉字时,
+	// 不得借后续健康中文行的 GBK 巧合解读凑数翻转,健康行与后续输出不得乱码。
+	dec := newOutputDecoder()
+	dec.Write([]byte("Démarrage terminé\n"))
+	out1 := dec.Write([]byte{'b', 'a', 'd', ' ', 0xff, ' '})
+	out2 := dec.Write([]byte("\n启动完成\n"))
+	full := append(out1, out2...)
+	require.Contains(t, string(full), "启动完成", "健康行不得乱码: %q", full)
+	after := dec.Write([]byte("服务器正常运行\n"))
+	require.Equal(t, "服务器正常运行\n", string(after), "后续输出不得乱码: %q", after)
+}
+
+func TestOutputDecoder_SplitFourByteGB18030StillRecovers(t *testing.T) {
+	// 回归(review):管道读切在四字节 GB18030 字符(如 emoji)第三字节时,
+	// 流式探测不把残缺尾部计成替换符——前一行完整诊断照常翻转恢复,
+	// 残缺尾部留存 carry,末字节到达后字符完整还原。
+	dec := newOutputDecoder()
+	dec.Write([]byte{0xD7, 0xB4, '\n'}) // 状(锁 UTF-8)
+	// 失败 GBK = CA A7 B0 DC;94 39 FC 36 是 GB18030 四字节 emoji 😀
+	out1 := dec.Write([]byte{0xCA, 0xA7, 0xB0, 0xDC, '\n', 0x94, 0x39, 0xFC})
+	out2 := dec.Write([]byte{0x36})
+	full := append(append(out1, out2...), dec.Flush()...)
+	require.Contains(t, string(full), "失败", "诊断必须恢复: %q", full)
+	require.Contains(t, string(full), "😀", "切碎的四字节字符必须还原: %q", full)
+	require.True(t, utf8.Valid(full))
+}
+
+func TestOutputDecoder_ShortGBKBatchRecoversAcrossLines(t *testing.T) {
+	// 回归(review):真 GBK 短行批——触发行只解出一个汉字、邻行巧合是合法 UTF-8
+	// 不构成触发时,整块汉字证据照算,整批仍应翻转恢复。
+	dec := newOutputDecoder()
+	dec.Write([]byte{0xD7, 0xB4, '\n'}) // 状(锁 UTF-8)
+	// 错 GBK=B4ED(非法 UTF-8,触发行,只一个汉字);停 GBK=CDA3(巧合合法 UTF-8,不触发)
+	batch := []byte{0xB4, 0xED, '\n', 0xCD, 0xA3, '\n'}
+	out := dec.Write(batch)
+	full := append(out, dec.Flush()...)
+	require.Contains(t, string(full), "错", "触发行汉字必须恢复: %q", full)
+	require.Contains(t, string(full), "停", "邻行汉字必须一并恢复: %q", full)
+}
+
+func TestDecodeGBLenientCountNewlineBoundaryStrict(t *testing.T) {
+	// 回归(review):0x94 0x39 是 GB18030 四字节序列的合法前缀,换行前的 dangling
+	// 序列必须计替换符(换行是硬边界,不存在「还没来齐」);仅末尾无换行尾巴宽限。
+	_, withNewline := decodeGBLenientCount([]byte{0x94, 0x39, '\n'})
+	require.GreaterOrEqual(t, withNewline, 1, "换行前 dangling 序列必须计替换符")
+	_, noNewline := decodeGBLenientCount([]byte{0x94, 0x39})
+	require.Equal(t, 0, noNewline, "末尾无换行尾巴按流式宽限")
+}
+
+func TestOutputDecoder_InteractivePromptNotWithheld(t *testing.T) {
+	// 回归(review):门禁未通过时,不带候选证据的无换行提示必须立即放行——
+	// 进程等待输入的提示被扣留,管理员永远看不到。
+	dec := newOutputDecoder()
+	dec.Write([]byte("Démarrage terminé\n"))
+	// 坏字节行触发嫌疑但门禁必然失败(零替换符门),同批的无换行提示应照常输出
+	out := dec.Write([]byte{'b', 'a', 'd', ' ', 0xff, '\n', '>', ' '})
+	require.Contains(t, string(out), "> ", "交互提示不得被扣留: %q", out)
+}
+
+func TestOutputDecoder_StrayByteValidPairNotFlipped(t *testing.T) {
+	// 回归(review):杂散字节与 ASCII 字母碰巧配成合法 GB18030 对(抯)时,
+	// 连贯 UTF-8 中文行不得供给正向证据——健康行与后续输出不得乱码。
+	dec := newOutputDecoder()
+	dec.Write([]byte("Démarrage terminé\n"))
+	out := dec.Write([]byte{'i', 't', 0x92, 's', ' ', 'r', 'e', 'a', 'd', 'y', '\n'})
+	out = append(out, dec.Write([]byte("你好\n"))...)
+	require.Contains(t, string(out), "你好", "健康中文行不得乱码: %q", out)
+	after := dec.Write([]byte("服务器正常运行\n"))
+	require.Equal(t, "服务器正常运行\n", string(after), "后续输出不得乱码: %q", after)
+}
+
+func TestOutputDecoder_SplitANSIEscapeKeepsContext(t *testing.T) {
+	// 回归(review):转义残段随提示发射会丢逃逸语境,下块的签名分析被抑制——
+	// 残段须留存 carry,下块合并后完整逃逸照常剥离,GBK 恢复不因分块失效。
+	dec := newOutputDecoder()
+	dec.Write([]byte{0xD7, 0xB4, '\n'}) // 状(锁 UTF-8)
+	// 第一块:GBK 错(单汉字证据不足) + 转义残段 ESC[3
+	dec.Write([]byte{0xB4, 0xED, '\n', 0x1b, '[', '3'})
+	// 第二块:1m + GBK 停通 + 换行
+	out := dec.Write([]byte{'1', 'm', 0xCD, 0xA3, 0xCD, 0xA8, '\n'})
+	full := append(out, dec.Flush()...)
+	require.Contains(t, string(full), "停", "分块逃逸场景必须恢复: %q", full)
+	require.Contains(t, string(full), "通", "分块逃逸场景必须恢复: %q", full)
+}
+
+func TestOutputDecoder_LiteralFFFDInGBKRecovers(t *testing.T) {
+	// 回归(review):GB18030 显式编码的 U+FFFD(84 31 A4 37)是合法帧,
+	// 不得计为解码错误否决翻转——含字面替换符的诊断照常恢复。
+	dec := newOutputDecoder()
+	dec.Write([]byte{0xD7, 0xB4, '\n'}) // 状(锁 UTF-8)
+	// 失败 GBK = CA A7 B0 DC;字面 U+FFFD = 84 31 A4 37
+	out := dec.Write([]byte{0xCA, 0xA7, 0xB0, 0xDC, 0x84, 0x31, 0xA4, 0x37, '\n'})
+	full := append(out, dec.Flush()...)
+	require.Contains(t, string(full), "失败", "含字面替换符的诊断必须恢复: %q", full)
+	require.True(t, utf8.Valid(full))
+}
+
+func TestOutputDecoder_MultilingualEmojiChatNotFlipped(t *testing.T) {
+	// 回归(review):希伯来文+阿拉伯文+emoji 的合法聊天行——emoji 强解 GBK 落进
+	// 不可映射字节对,结构扫描必须经逐帧核验计为错误,门禁否决翻转,
+	// 合法聊天与后续输出不得乱码。
+	dec := newOutputDecoder()
+	dec.Write([]byte("Démarrage terminé\n"))
+	line := "[chat] שלום مرحبا 🤖\n"
+	out := dec.Write([]byte(line))
+	require.Equal(t, line, string(out), "合法多语言聊天不得误翻: %q", out)
+	after := dec.Write([]byte("服务器正常运行\n"))
+	require.Equal(t, "服务器正常运行\n", string(after), "后续输出不得乱码: %q", after)
+}
+
+func TestOutputDecoder_LetterTerminatedPromptNotWithheld(t *testing.T) {
+	// 回归(review):交互提示常以字母结尾(Y/N),末尾字母不得被扣留——
+	// 进程停下等输入时管理员必须看到完整提示。
+	dec := newOutputDecoder()
+	dec.Write([]byte("Démarrage terminé\n"))
+	out := dec.Write([]byte{'b', 'a', 'd', ' ', 0xff, '\n', 'Y', '/', 'N'})
+	require.Contains(t, string(out), "Y/N", "字母结尾的提示必须完整发射: %q", out)
+}
+
+func TestOutputDecoder_CompleteEscapeTailNotSplit(t *testing.T) {
+	// 回归(review):行尾完整闭合的颜色码不得被拆——终止字母 m 随序列整体发射,
+	// 下块开头的组合符不会把它误认作附着基字符,GBK 恢复签名不被抑制。
+	dec := newOutputDecoder()
+	dec.Write([]byte{0xD7, 0xB4, '\n'}) // 状(锁 UTF-8)
+	// 同批:坏字节行(触发但门禁失败) + 无换行尾巴以完整颜色码结尾
+	dec.Write([]byte{'x', 0xff, '\n', 0x1b, '[', '0', 'm'})
+	// 下块:GBK 停通 + 换行
+	out := dec.Write([]byte{0xCD, 0xA3, 0xCD, 0xA8, '\n'})
+	full := append(out, dec.Flush()...)
+	require.Contains(t, string(full), "停", "闭合逃逸尾巴不得抑制恢复: %q", full)
+	require.Contains(t, string(full), "通", "闭合逃逸尾巴不得抑制恢复: %q", full)
+}
+
+func TestOutputDecoder_NonUDCUnmappedStillVetoes(t *testing.T) {
+	// 回归:豁免区之外的不可映射帧照旧计错——多语言 emoji 聊天不误翻的保护不变。
+	dec := newOutputDecoder()
+	dec.Write([]byte("Démarrage terminé\n"))
+	line := "[chat] שלום مرحبا 🤖\n"
+	out := dec.Write([]byte(line))
+	require.Equal(t, line, string(out), "合法聊天不得误翻: %q", out)
 }
