@@ -528,3 +528,41 @@ func TestOutputDecoder_VietnameseCombiningUTF8NotMislockedAsGB(t *testing.T) {
 	first := dec.Write([]byte("Xin chào thế giới\n"))
 	require.Equal(t, "Xin chào thế giới\n", string(first), "越南语组合重音不得误判 GBK")
 }
+
+// 回归(review):ANSI 颜色转义是终端控制指令而非文字,其收尾字母不得被当作组合符的附着基字符。
+func TestOutputDecoder_ANSIEscapesDontSuppressSignature(t *testing.T) {
+	dec := newOutputDecoder()
+	line := []byte("\x1b[31m")
+	line = append(line, 0xCD, 0xA3) // 停
+	line = append(line, []byte("\x1b[0m \x1b[32m")...)
+	line = append(line, 0xCD, 0xA8) // 通
+	line = append(line, []byte("\x1b[0m\n")...)
+	out := dec.Write(line)
+	require.Equal(t, "\x1b[31m停\x1b[0m \x1b[32m通\x1b[0m\n", string(out))
+}
+
+// 回归:连贯现代希腊语单词受连贯性否决保护,不得误锁 GBK。
+func TestOutputDecoder_CoherentGreekWordNotMislocked(t *testing.T) {
+	dec := newOutputDecoder()
+	first := dec.Write([]byte("Σφάλμα\n"))
+	require.Equal(t, "Σφάλμα\n", string(first), "连贯希腊语不得误判 GBK")
+	second := dec.Write([]byte("Γεια σας\n"))
+	require.Equal(t, "Γεια σας\n", string(second))
+}
+
+// 回归(review):「系统」巧合解读落古文字符号区(ϵͳ)而非现代希腊字母,不得触发否决。
+func TestOutputDecoder_ShortGBKArchaicGreekCoincidenceDetectsGB(t *testing.T) {
+	dec := newOutputDecoder()
+	out := dec.Write([]byte{0xCF, 0xB5, 0xCD, 0xB3, '\n'}) // 系统
+	require.Equal(t, "系统\n", string(out))
+}
+
+// 回归(review):GBK 行跨读边界(split 在换行前)时自愈仍完整还原。
+func TestOutputDecoder_SplitReadRecoveryIntact(t *testing.T) {
+	dec := newOutputDecoder()
+	_ = dec.Write([]byte{0xD7, 0xB4, '\n'})       // 状(单对,锁 UTF-8)
+	out2 := dec.Write([]byte{0xCA, 0xA7, 0xB0, 0xDC}) // 失败(无换行)
+	out3 := dec.Write([]byte{'\n'})
+	full := append(append(out2, out3...), dec.Flush()...)
+	require.Equal(t, "失败\n", string(full))
+}

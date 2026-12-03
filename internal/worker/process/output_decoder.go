@@ -296,10 +296,34 @@ func implausibleConsoleRangeMask(p []byte) int {
 	return mask
 }
 
+// stripANSIEscapes 剥离 ANSI CSI 转义序列(ESC [ 参数字节 终结字节),
+// 返回仅供编码判定分析用的副本;不在分析内的字节原样保留。
+func stripANSIEscapes(p []byte) []byte {
+	out := make([]byte, 0, len(p))
+	for i := 0; i < len(p); {
+		if p[i] == 0x1b && i+1 < len(p) && p[i+1] == '[' {
+			j := i + 2
+			for j < len(p) && p[j] >= 0x30 && p[j] <= 0x3f {
+				j++
+			}
+			if j < len(p) && p[j] >= 0x40 && p[j] <= 0x7e {
+				i = j + 1
+				continue
+			}
+		}
+		out = append(out, p[i])
+		i++
+	}
+	return out
+}
+
 // gbkCoincidenceSignature 判定 UTF-8 解读是否带「巧合签名」:要么稀有文字落在至少两个
 // 不同区段(真实文本是单一区段连贯文字,巧合解读才离散跨区),要么出现两个以上裸组合附加符——
 // 组合符在现实文字里必须附着基字符零星出现,成串裸组合符(如「停」「通」巧合解读)不是任何真实文字。
 func gbkCoincidenceSignature(p []byte) bool {
+	// ANSI 转义序列是终端控制指令而非可见文字:其收尾字母(如颜色序列的 m)会被误认为
+	// 组合符的附着基字符,从而抑制巧合签名。分析副本先剥离转义序列,仅用于判定,不影响输出。
+	p = stripANSIEscapes(p)
 	if bits.OnesCount(uint(implausibleConsoleRangeMask(p))) >= 2 {
 		return true
 	}
@@ -334,7 +358,9 @@ func plausibleConsoleScriptCount(p []byte) bool {
 		switch {
 		case r >= '\u0400' && r <= '\u04ff':
 			cyrillic++
-		case r >= '\u0370' && r <= '\u03ff':
+		case (r >= '\u0391' && r <= '\u03a9') || (r >= '\u03ac' && r <= '\u03ce'):
+			// 仅现代希腊字母成字:古文字/符号区(如 ϵ ͳ)虽在希腊块内却不构成现代希腊词,
+			// 而它们恰是 GBK 短行巧合解读的实证落点(「系统」→ ϵͳ),计入会否决正确判定。
 			greek++
 		case r >= '\u0590' && r <= '\u08ff':
 			other++
