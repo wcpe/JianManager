@@ -520,3 +520,11 @@ func TestOutputDecoder_SingleRangeCombiningCoincidenceDetectsGB(t *testing.T) {
 	out := dec.Write(line)
 	require.Equal(t, "A=停 B=通\n", string(out), "单区段组合符巧合仍须判为 GBK")
 }
+
+func TestOutputDecoder_VietnameseCombiningUTF8NotMislockedAsGB(t *testing.T) {
+	// 回归(review):越南语分解重音的组合符附着在字母上,是真实排版,
+	// 不得算作巧合签名误锁 GBK。
+	dec := newOutputDecoder()
+	first := dec.Write([]byte("Xin chào thế giới\n"))
+	require.Equal(t, "Xin chào thế giới\n", string(first), "越南语组合重音不得误判 GBK")
+}

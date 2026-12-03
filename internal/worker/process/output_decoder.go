@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"math/bits"
 	"sync"
+	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/text/encoding/simplifiedchinese"
@@ -302,15 +303,19 @@ func gbkCoincidenceSignature(p []byte) bool {
 	if bits.OnesCount(uint(implausibleConsoleRangeMask(p))) >= 2 {
 		return true
 	}
+	// 组合符附着对象为字母时是真实排版(越南语等分解重音文字合法存在),
+	// 只有附着标点/符号/其他组合符的才算巧合签名——真实文字不存在那种附着形态。
 	combining := 0
+	var prev rune
 	for len(p) > 0 {
 		r, size := utf8.DecodeRune(p)
 		if r == utf8.RuneError && size <= 1 {
 			break
 		}
-		if r >= '\u0300' && r <= '\u036f' {
+		if r >= '\u0300' && r <= '\u036f' && !unicode.IsLetter(prev) {
 			combining++
 		}
+		prev = r
 		p = p[size:]
 	}
 	return combining >= 2
