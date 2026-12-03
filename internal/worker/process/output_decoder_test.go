@@ -450,3 +450,40 @@ func TestOutputDecoder_CyrillicUTF8NotMislockedAsGB(t *testing.T) {
 	first := dec.Write([]byte("Сервер запущен\n"))
 	require.Equal(t, "Сервер запущен\n", string(first), "西里尔 UTF-8 不得误判")
 }
+
+func TestOutputDecoder_HebrewUTF8NotMislockedAsGB(t *testing.T) {
+	// 回归(review):真实希伯来文控制台输出是单一区段连贯文字,不构成巧合签名,
+	// 不得被误判为 GBK——误判会把整路流永久锁死。
+	dec := newOutputDecoder()
+	first := dec.Write([]byte("שלום עולם\n"))
+	require.Equal(t, "שלום עולם\n", string(first), "连贯希伯来文不得误判 GBK")
+	second := dec.Write([]byte("שרת מוכן\n"))
+	require.Equal(t, "שרת מוכן\n", string(second))
+}
+
+func TestOutputDecoder_GBKDecodingToGreekStillDetectsGB(t *testing.T) {
+	// 回归(review):「系统状态」GBK 字节巧合为合法 UTF-8 且解读落入希腊区,
+	// 希腊不是控制台合法文字,不得否决正确的 GBK 判定。
+	dec := newOutputDecoder()
+	// 系=CF B5 统=CD B3 状=D7 B4 态=CC AC(GBK)
+	line := []byte{0xCF, 0xB5, 0xCD, 0xB3, 0xD7, 0xB4, 0xCC, 0xAC, '\n'}
+	require.True(t, utf8.Valid(line), "前提:该 GBK 行整体巧合为合法 UTF-8")
+	out := dec.Write(line)
+	require.Equal(t, "系统状态\n", string(out), "巧合落入希腊区不得否决 GBK 判定")
+}
+
+func TestOutputDecoder_MislockedCrashDiagnosticSelfHealsClean(t *testing.T) {
+	// 回归(review):误锁流上的 GBK 崩溃诊断(无换行)自愈时不得把字符从中间切坏,
+	// 输出必须始终是合法 UTF-8,崩溃快照可编码。
+	dec := newOutputDecoder()
+	first := dec.Write([]byte("Démarrage terminé\n"))
+	require.Equal(t, "Démarrage terminé\n", string(first))
+	// 「失败」GBK 无换行到达:触发安全网,输出必须合法 UTF-8 且内容完整。
+	out := dec.Write([]byte{0xCA, 0xA7, 0xB0, 0xDC})
+	require.True(t, utf8.Valid(out), "自愈输出必须是合法 UTF-8: %q", out)
+	// 不完整尾部可能在 carry,Flush 后整体必须还原「失败」。
+	tail := dec.Flush()
+	full := append(out, tail...)
+	require.Equal(t, "失败", string(full), "自愈后崩溃诊断内容必须完整")
+	require.True(t, utf8.Valid(full), "自愈后整体必须是合法 UTF-8")
+}

@@ -2,6 +2,7 @@ package process
 
 import (
 	"bytes"
+	"math/bits"
 	"sync"
 	"unicode/utf8"
 
@@ -211,7 +212,7 @@ func (d *outputDecoder) decide(head []byte) []byte {
 				// 不会出现的文字区——巧合签名本身就是证据,且法语重音/俄语西里尔等合法
 				// 文本不落在这些区间,不受误伤。
 				if gbkCommonHanziEvidence(head) >= 2 ||
-					(gbkCommonHanziPairTotal(head) >= 2 && implausibleConsoleRuneCount(head) >= 1) {
+					(gbkCommonHanziPairTotal(head) >= 2 && bits.OnesCount(uint(implausibleConsoleRangeMask(head))) >= 2) {
 					d.charset = charsetGB
 					d.gbk = simplifiedchinese.GB18030.NewDecoder()
 					return decoded
@@ -269,30 +270,35 @@ func gbkCommonHanziPairTotal(p []byte) int {
 	return total
 }
 
-// implausibleConsoleRuneCount 统计按 UTF-8 解读后落在「游戏机控制台事实上不会出现」
-// 的文字区的字符数:希伯来/阿拉伯/叙利亚/塔纳(U+0590-U+07FF)与组合附加符(U+0300-U+036F)。
-// GBK 字节巧合为合法 UTF-8 时二字节序列恰好大量落在这些区(如「状态」解出塔纳文/组合符),
-// 而法语/德语重音在拉丁补充区、俄语在西里尔区、日语在假名区——都不在此集合,不受误伤。
-func implausibleConsoleRuneCount(p []byte) int {
-	count := 0
+// implausibleConsoleRangeMask 报告按 UTF-8 解读后命中「游戏机控制台事实上不会出现」
+// 文字区的**区段位掩码**:位0 希伯来(U+0590-U+05FF)、位1 阿拉伯/叙利亚/塔纳(U+0600-U+08FF)、
+// 位2 组合附加符(U+0300-U+036F)。GBK 字节巧合为合法 UTF-8 时解读离散地散落在多个区段
+// (如「状态」同时解出塔纳文与组合符),而真实的希伯来/阿拉伯文本是**单一区段连贯文字**——
+// 因此证据要求命中至少两个不同区段(用 bits.OnesCount 判定),连贯真文字不构成巧合签名。
+func implausibleConsoleRangeMask(p []byte) int {
+	mask := 0
 	for len(p) > 0 {
 		r, size := utf8.DecodeRune(p)
 		if r == utf8.RuneError && size <= 1 {
 			break
 		}
-		if (r >= '\u0600' && r <= '\u08ff') || // 阿拉伯/叙利亚/塔纳等
-			(r >= '\u0590' && r <= '\u05ff') || // 希伯来
-			(r >= '\u0300' && r <= '\u036f') { // 组合附加符
-			count++
+		switch {
+		case r >= '\u0590' && r <= '\u05ff':
+			mask |= 1
+		case r >= '\u0600' && r <= '\u08ff':
+			mask |= 2
+		case r >= '\u0300' && r <= '\u036f':
+			mask |= 4
 		}
 		p = p[size:]
 	}
-	return count
+	return mask
 }
 
-// plausibleConsoleScriptCount 统计按 UTF-8 解读后落在西里尔(U+0400-U+04FF)与
-// 希腊(U+0370-U+03FF)字母区的字符数。成串出现的这些文字说明输入是连贯的合法控制台文字
-// (俄语/希腊语伺服器真实存在),而非 GBK 字节巧合——巧合解码落在这些区的字符彼此稀疏不成串。
+// plausibleConsoleScriptCount 统计按 UTF-8 解读后落在西里尔字母区(U+0400-U+04FF)的字符数。
+// 成串出现的西里尔说明输入是连贯的俄语控制台文字(真实存在),而非 GBK 字节巧合。
+// 希腊区刻意不收:希腊语控制台事实上不存在,而 GBK 短行巧合解读落入希腊区是实证案例
+// (「系统状态」→ ϵͳ״̬),收进来反而否决正确的 GBK 判定。
 func plausibleConsoleScriptCount(p []byte) int {
 	count := 0
 	for len(p) > 0 {
@@ -300,7 +306,7 @@ func plausibleConsoleScriptCount(p []byte) int {
 		if r == utf8.RuneError && size <= 1 {
 			break
 		}
-		if r >= '\u0370' && r <= '\u04ff' {
+		if r >= '\u0400' && r <= '\u04ff' {
 			count++
 		}
 		p = p[size:]
@@ -360,16 +366,31 @@ func (d *outputDecoder) emitUTF8(buf []byte) []byte {
 		return nil
 	}
 	if !utf8.Valid(buf[:complete]) {
-		if decoded, ok := decodeGBTrusted(buf[:complete]); ok && hasCommonCJK(decoded) {
+		// 评估须用整块而非 UTF-8 假定裁出的前缀:裁切点可能落在 GBK 字符中间,
+		// 残缺尾部会让可信校验失败,把真 GBK 证据误判为不可信。宽容解读忽略末尾残缺,
+		// 只问「能解出的部分里有没有常见汉字」。decodeGB 内部自会留存不完整尾部。
+		if decoded := decodeGBLenient(buf); hasCommonCJK(decoded) {
 			d.charset = charsetGB
 			d.gbk = simplifiedchinese.GB18030.NewDecoder()
-			out := d.decodeGB(buf[:complete])
-			d.carry = append(d.carry, buf[complete:]...)
-			return out
+			return d.decodeGB(buf)
 		}
+		// 翻转证据不足时也不得原样放行:非法 UTF-8 下游(protobuf/JSON)无法编码,
+		// 会让崩溃快照整体报废。净化保留证据位置,比静默损坏整段快照更好。
+		d.carry = append(d.carry, buf[complete:]...)
+		return bytes.ToValidUTF8(buf[:complete], []byte("\uFFFD"))
 	}
 	d.carry = append(d.carry, buf[complete:]...)
 	return buf[:complete]
+}
+
+// decodeGBLenient 按 GB18030 宽容解码:忽略末尾残缺与不可解字节(替换符剔除),
+// 只用于「这段字节按 GBK 解能不能得到常见汉字」的证据评估,不用于产出输出。
+func decodeGBLenient(p []byte) []byte {
+	out, _, err := transform.Bytes(simplifiedchinese.GB18030.NewDecoder(), p)
+	if err != nil && out == nil {
+		return nil
+	}
+	return bytes.ReplaceAll(out, []byte("\uFFFD"), nil)
 }
 
 // decodeGB 用有状态 transformer 解码 GB 系源；不完整的尾部留到下一块。
