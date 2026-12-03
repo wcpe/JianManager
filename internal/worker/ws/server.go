@@ -35,6 +35,8 @@ type TerminalMessage struct {
 	Type       string `json:"type"`
 	InstanceID string `json:"instanceId,omitempty"`
 	Data       string `json:"data,omitempty"`
+	// Charset 仅 redecode 请求使用：utf8 / gbk。
+	Charset    string `json:"charset,omitempty"`
 	Cols       int    `json:"cols,omitempty"`
 	Rows       int    `json:"rows,omitempty"`
 	State      string `json:"state,omitempty"`
@@ -71,6 +73,7 @@ type TerminalServer struct {
 	buffers   map[string]*daemon.RingBuffer // per-instance 环形缓冲区
 	onStdin   StdinHandler
 	onResize  ResizeHandler
+	onRedecode func(instanceID, charset string) (string, bool)
 
 	// pingPeriod / pongWait 控制保活心跳，默认取包级常量；
 	// pingPeriod<=0 禁用主动 ping、pongWait<=0 不设读超时（仅测试用于模拟「无心跳」链路）。
@@ -111,6 +114,11 @@ func (s *TerminalServer) currentJWTSecret() string {
 // SetStdinHandler 设置 stdin 输入处理函数。
 func (s *TerminalServer) SetStdinHandler(handler StdinHandler) {
 	s.onStdin = handler
+}
+
+// SetRedecodeHandler 设置控制台编码重解回调（返回重解后的历史文本）。
+func (s *TerminalServer) SetRedecodeHandler(handler func(instanceID, charset string) (string, bool)) {
+	s.onRedecode = handler
 }
 
 // SetResizeHandler 设置终端大小调整处理函数。
@@ -262,6 +270,17 @@ func (s *TerminalServer) handleSession(session *TerminalSession) {
 		case "resize":
 			if s.onResize != nil {
 				s.onResize(session.InstanceID, msg.Cols, msg.Rows)
+			}
+		case "redecode":
+			// 人工编码裁决：重放留存原始输出重解，整屏重绘所有观察者。
+			// 与 stdin 同级要 write 权限——它翻转存活解码器并写类型记忆，不是只读动作。
+			if session.Permission == "write" && s.onRedecode != nil {
+				if text, ok := s.onRedecode(session.InstanceID, msg.Charset); ok {
+					// 先清环形缓冲再广播：广播会把重绘文本写回空缓冲，
+					// 新连接回放到的即是重解后的内容，与在连观察者一致。
+					s.ResetBuffer(session.InstanceID)
+					s.Broadcast(session.InstanceID, "redraw", text)
+				}
 			}
 		}
 	}

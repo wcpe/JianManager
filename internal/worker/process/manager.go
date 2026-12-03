@@ -131,6 +131,7 @@ type Manager struct {
 	// 由 outputDecodersMu 保护，与主锁分离以免输出热路径与实例表锁相互争用。
 	outputDecodersMu sync.Mutex
 	outputDecoders   map[string]*outputDecoder
+	rawRings             map[string]*rawOutputRing
 	// encodingSpecs 是每实例的控制台编码配置：显式取值（auto/utf8/gbk）+ 实例类型标签
 	// （类型记忆键的组成部分）。由 CP 随 CreateInstance 下发登记。
 	encodingSpecs map[string]instanceEncodingSpec
@@ -337,6 +338,9 @@ func (m *Manager) decodeOutput(instanceID, stream string, data []byte) []byte {
 		return data
 	}
 	m.outputDecodersMu.Lock()
+	// 留存未解码原始字节：控制台「按编码重解」以它重放历史——解码后文本不可逆，
+	// 误判锁定时替换符已销毁原始信息，重解必须从原始字节出发。
+	m.captureRawLocked(instanceID, stream, data)
 	if m.outputDecoders == nil {
 		m.outputDecoders = make(map[string]*outputDecoder)
 	}
@@ -504,6 +508,9 @@ func (m *Manager) resetOutputDecoder(instanceID string) {
 	}
 	prefix := instanceID + "\x00"
 	m.outputDecodersMu.Lock()
+	// 新运行纪元的原始留存一并清空：重解语义对齐终端环形缓冲（只含本轮输出），
+	// 否则上一轮的原始字节会被翻进新一轮的重绘。
+	m.clearRawOutputLocked(instanceID)
 	// 新纪元开始：把最新登记的编码规格提升为本纪元生效快照（「对下次启动生效」语义）。
 	if m.encodingSpecs != nil {
 		if m.activeEncodingSpecs == nil {

@@ -298,6 +298,15 @@ export class TerminalSessionManager {
     return this.send(instanceId, { type: 'stdin', instanceId: String(instanceId), data: line })
   }
 
+  /** 
+   * 控制台编码重解（人在回路裁决乱码）：请 Worker 以指定编码重放留存的原始输出。
+   * 成功的重解以 `redraw` 消息回到本会话——缓冲清空后按重解文本重建，
+   * 存活解码器同步钉到该编码，后续输出不再乱码。
+   */
+  redecode(instanceId: number, charset: 'utf8' | 'gbk'): boolean {
+    return this.send(instanceId, { type: 'redecode', instanceId: String(instanceId), charset })
+  }
+
   /** 暂停/恢复向缓冲落行（导播台节流）：暂停期输出累积，恢复时一次性 flush。 */
   setPaused(instanceId: number, paused: boolean): void {
     const session = this.sessions.get(instanceId)
@@ -552,6 +561,14 @@ export class TerminalSessionManager {
         data?: unknown
         state?: string
         code?: string
+      }
+      if (msg.type === 'redraw') {
+        // 编码重解的整屏重绘：清空缓冲按重解文本重建。重解是流交织文本，
+        // 按 stdout 落定（stderr 着色在重绘中不保留，见 worker redecode 契约）。
+        session.buffer.clear()
+        session.buffer.appendChunk(String(msg.data ?? ''), 'stdout')
+        this.notifyLines(session.instanceId)
+        return
       }
       if (msg.type === 'stdout' || msg.type === 'stderr') {
         const text = String(msg.data ?? '')
