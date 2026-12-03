@@ -401,3 +401,52 @@ func TestOutputDecoder_AccentedUTF8NotMislockedAsGB(t *testing.T) {
 		t.Fatalf("后续重音输出被错误转码: %q", second)
 	}
 }
+
+func TestOutputDecoder_IsolatedGBKHanziNotMislockedAsUTF8(t *testing.T) {
+	// 回归(Devin Review BUG_0001):被 ANSI 颜色码/分隔符隔离的 GBK 汉字没有相邻成团证据,
+	// 但整体巧合合法 UTF-8 时不得误锁——「状」「态」各自成对、互不相邻,
+	// UTF-8 解读落入塔纳文/组合符等控制台不可能出现的文字区,须采信 GBK。
+	dec := newOutputDecoder()
+	line := []byte("\x1b[32m")
+	line = append(line, 0xD7, 0xB4) // 状
+	line = append(line, []byte("\x1b[0m:\x1b[33m")...)
+	line = append(line, 0xCC, 0xAC) // 态
+	line = append(line, []byte("\x1b[0m\n")...)
+	require.True(t, utf8.Valid(line), "前提:该 GBK 行整体巧合为合法 UTF-8")
+	require.Less(t, gbkCommonHanziEvidence(line), 2, "前提:隔离汉字无相邻成团证据")
+	out := dec.Write(line)
+	require.Equal(t, "\x1b[32m状\x1b[0m:\x1b[33m态\x1b[0m\n", string(out), "隔离 GBK 汉字不得误锁 UTF-8")
+	// 锁定后后续 GBK 持续转码
+	more := dec.Write([]byte{0xCA, 0xA7, 0xB0, 0xDC, '\n'})
+	require.Equal(t, "失败\n", string(more))
+}
+
+func TestOutputDecoder_MislockedStreamSelfCorrects(t *testing.T) {
+	// 安全网:首段判定误锁 UTF-8 后(此处用合法法语重音行建立 UTF-8 锁定),
+	// 后续出现字符完整位置上的非法 UTF-8 且按 GBK 能解出常见汉字时,流必须翻转回 GBK,
+	// 而不是把剩余输出全程乱码。
+	dec := newOutputDecoder()
+	first := dec.Write([]byte("Démarrage terminé\n"))
+	require.Equal(t, "Démarrage terminé\n", string(first))
+	// 「失败」GBK = CA A7 B0 DC:B0 孤立续字节在完整位置上非法,触发安全网。
+	out := dec.Write([]byte{0xCA, 0xA7, 0xB0, 0xDC, '\n'})
+	require.Equal(t, "失败\n", string(out), "误锁流应在证据出现时翻转回 GBK")
+	more := dec.Write([]byte{0xB3, 0xC9, 0xB9, 0xA6, '\n'}) // 成功
+	require.Equal(t, "成功\n", string(more), "翻转后持续按 GBK 解码")
+}
+
+func TestOutputDecoder_PureUTF8NotFlippedBySafetyNet(t *testing.T) {
+	// 安全网不得误伤真 UTF-8 源:合法 UTF-8 输出全程无非法字节,翻转逻辑不应触发。
+	dec := newOutputDecoder()
+	first := dec.Write([]byte("服务器启动完成\n"))
+	require.Equal(t, "服务器启动完成\n", string(first))
+	second := dec.Write([]byte("玩家 张三 加入了游戏\n"))
+	require.Equal(t, "玩家 张三 加入了游戏\n", string(second))
+}
+
+func TestOutputDecoder_CyrillicUTF8NotMislockedAsGB(t *testing.T) {
+	// 俄语西里尔(U+0400-04FF)是控制台合法文字,不在稀有问题区——不得因字节结构误判 GB。
+	dec := newOutputDecoder()
+	first := dec.Write([]byte("Сервер запущен\n"))
+	require.Equal(t, "Сервер запущен\n", string(first), "西里尔 UTF-8 不得误判")
+}

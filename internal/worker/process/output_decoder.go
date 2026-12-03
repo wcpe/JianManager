@@ -200,10 +200,23 @@ func (d *outputDecoder) decide(head []byte) []byte {
 		// 而 UTF-8 continuation(0x80-0xBF)大量落在 trail<0xA1 的生僻/自定义区——
 		// 统计输入里符合常见汉字区结构的对数作为证据,比逐字符块投票更贴近字节真相,
 		// 且 ASCII 前缀(日志级别等)不稀释证据,「[INFO] 状态」这类混合行也能判对。
-		if decoded, ok := decodeGBTrusted(head); ok && hasCommonCJK(decoded) && gbkCommonHanziEvidence(head) >= 2 {
-			d.charset = charsetGB
-			d.gbk = simplifiedchinese.GB18030.NewDecoder()
-			return decoded
+		// 连贯文字否决:UTF-8 解读若本身是成串的西里尔/希腊字母(俄语等控制台合法文字),
+		// 其二字节序列在字节结构上与 GBK 汉字对天然互撞,任何字节证据都会说谎——
+		// 此时不得翻转,否则俄语控制台整路乱码。
+		if plausibleConsoleScriptCount(head) < 2 {
+			if decoded, ok := decodeGBTrusted(head); ok && hasCommonCJK(decoded) {
+				// 相邻成团证据(强度最高):真实 GBK 中文以词为单位成行。
+				// 隔离汉字证据:字段分隔符/ANSI 颜色码会把汉字隔开,相邻对数永远到不了 2,
+				// 但这类流的 UTF-8 解读会落在希伯来/阿拉伯/组合符等游戏机控制台事实上
+				// 不会出现的文字区——巧合签名本身就是证据,且法语重音/俄语西里尔等合法
+				// 文本不落在这些区间,不受误伤。
+				if gbkCommonHanziEvidence(head) >= 2 ||
+					(gbkCommonHanziPairTotal(head) >= 2 && implausibleConsoleRuneCount(head) >= 1) {
+					d.charset = charsetGB
+					d.gbk = simplifiedchinese.GB18030.NewDecoder()
+					return decoded
+				}
+			}
 		}
 		d.charset = charsetUTF8
 		return head
@@ -238,6 +251,61 @@ func gbkCommonHanziEvidence(p []byte) int {
 		i++
 	}
 	return best
+}
+
+// gbkCommonHanziPairTotal 统计输入里符合 GBK 常见汉字区结构的对数(不要求相邻)。
+// 与 gbkCommonHanziEvidence 互补:被分隔符/ANSI 颜色码隔离的汉字相邻成团证据恒为 1,
+// 但一行真实中文通常仍有多个汉字,总量证据能覆盖这类隔离分布。
+func gbkCommonHanziPairTotal(p []byte) int {
+	total := 0
+	for i := 0; i+1 < len(p); {
+		if p[i] >= 0xB0 && p[i] <= 0xF7 && p[i+1] >= 0xA1 && p[i+1] <= 0xFE {
+			total++
+			i += 2
+			continue
+		}
+		i++
+	}
+	return total
+}
+
+// implausibleConsoleRuneCount 统计按 UTF-8 解读后落在「游戏机控制台事实上不会出现」
+// 的文字区的字符数:希伯来/阿拉伯/叙利亚/塔纳(U+0590-U+07FF)与组合附加符(U+0300-U+036F)。
+// GBK 字节巧合为合法 UTF-8 时二字节序列恰好大量落在这些区(如「状态」解出塔纳文/组合符),
+// 而法语/德语重音在拉丁补充区、俄语在西里尔区、日语在假名区——都不在此集合,不受误伤。
+func implausibleConsoleRuneCount(p []byte) int {
+	count := 0
+	for len(p) > 0 {
+		r, size := utf8.DecodeRune(p)
+		if r == utf8.RuneError && size <= 1 {
+			break
+		}
+		if (r >= '\u0600' && r <= '\u08ff') || // 阿拉伯/叙利亚/塔纳等
+			(r >= '\u0590' && r <= '\u05ff') || // 希伯来
+			(r >= '\u0300' && r <= '\u036f') { // 组合附加符
+			count++
+		}
+		p = p[size:]
+	}
+	return count
+}
+
+// plausibleConsoleScriptCount 统计按 UTF-8 解读后落在西里尔(U+0400-U+04FF)与
+// 希腊(U+0370-U+03FF)字母区的字符数。成串出现的这些文字说明输入是连贯的合法控制台文字
+// (俄语/希腊语伺服器真实存在),而非 GBK 字节巧合——巧合解码落在这些区的字符彼此稀疏不成串。
+func plausibleConsoleScriptCount(p []byte) int {
+	count := 0
+	for len(p) > 0 {
+		r, size := utf8.DecodeRune(p)
+		if r == utf8.RuneError && size <= 1 {
+			break
+		}
+		if r >= '\u0370' && r <= '\u04ff' {
+			count++
+		}
+		p = p[size:]
+	}
+	return count
 }
 
 // hasCommonCJK 报告字节串按 UTF-8 解读后是否含常见汉字(CJK 统一表意文字基本区)。
@@ -278,11 +346,27 @@ func (d *outputDecoder) decideBestEffort(buf []byte) []byte {
 }
 
 // emitUTF8 在已判定 UTF-8 的源上处理后续块：只摘出末尾不完整的字符。
+//
+// 安全网：真 UTF-8 源在字符完整处不可能出现非法 UTF-8。首段判定存在理论盲区
+// （隔离分布的 GBK 汉字整体巧合为合法 UTF-8 且 UTF-8 解读未落入稀有文字区），
+// 一旦误判会把整路流锁死成乱码。此处发现完整位置上的非法 UTF-8 且按 GBK 重解
+// 得到常见汉字时翻转为 GBK——把误锁损害从整路乱码收敛到翻转前的头几行。
+// 单向翻转不回摆：GBK 分支本身能正确透传 ASCII，而真 UTF-8 源不会被误翻
+// （随机二进制按 GBK 解出常见汉字区的概率极低）。
 func (d *outputDecoder) emitUTF8(buf []byte) []byte {
 	complete := completeUTF8Prefix(buf)
 	if complete == 0 {
 		d.carry = append(d.carry, buf...)
 		return nil
+	}
+	if !utf8.Valid(buf[:complete]) {
+		if decoded, ok := decodeGBTrusted(buf[:complete]); ok && hasCommonCJK(decoded) {
+			d.charset = charsetGB
+			d.gbk = simplifiedchinese.GB18030.NewDecoder()
+			out := d.decodeGB(buf[:complete])
+			d.carry = append(d.carry, buf[complete:]...)
+			return out
+		}
 	}
 	d.carry = append(d.carry, buf[complete:]...)
 	return buf[:complete]
