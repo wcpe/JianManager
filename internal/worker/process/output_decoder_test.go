@@ -762,3 +762,46 @@ func TestOutputDecoder_SplitInsideEscapeSequenceRecovers(t *testing.T) {
 	require.Contains(t, string(full), "停", "转义序列内切分必须恢复: %q", full)
 	require.Contains(t, string(full), "通", "转义序列内切分必须恢复: %q", full)
 }
+
+func TestOutputDecoder_StrikethroughDigitNotFlipped(t *testing.T) {
+	// 回归(review):组合删除线附着在数字上是合法排版,孤立单组合符只做行尾留存,
+	// 不作翻转授权——含 U+0336 的合法 UTF-8 行被分块切断时不得误翻整流。
+	dec := newOutputDecoder()
+	first := dec.Write([]byte("Démarrage terminé\n"))
+	require.Equal(t, "Démarrage terminé\n", string(first))
+	line := "[chat] 2̶0 你好"
+	out1 := dec.Write([]byte(line))
+	out2 := dec.Write([]byte("\n"))
+	full := append(out1, out2...)
+	require.Equal(t, line+"\n", string(full), "删除线数字行不得误翻: %q", full)
+	after := dec.Write([]byte("服务器正常运行\n"))
+	require.Equal(t, "服务器正常运行\n", string(after), "后续输出不得乱码: %q", after)
+}
+
+func TestOutputDecoder_CorruptByteDoesNotBorrowNeighborEvidence(t *testing.T) {
+	// 回归(review):正向汉字证据只来自带触发证据的行——坏字节行本身凑不够汉字时,
+	// 不得借后续健康中文行的 GBK 巧合解读凑数翻转,健康行与后续输出不得乱码。
+	dec := newOutputDecoder()
+	dec.Write([]byte("Démarrage terminé\n"))
+	out1 := dec.Write([]byte{'b', 'a', 'd', ' ', 0xff, ' '})
+	out2 := dec.Write([]byte("\n启动完成\n"))
+	full := append(out1, out2...)
+	require.Contains(t, string(full), "启动完成", "健康行不得乱码: %q", full)
+	after := dec.Write([]byte("服务器正常运行\n"))
+	require.Equal(t, "服务器正常运行\n", string(after), "后续输出不得乱码: %q", after)
+}
+
+func TestOutputDecoder_SplitFourByteGB18030StillRecovers(t *testing.T) {
+	// 回归(review):管道读切在四字节 GB18030 字符(如 emoji)第三字节时,
+	// 流式探测不把残缺尾部计成替换符——前一行完整诊断照常翻转恢复,
+	// 残缺尾部留存 carry,末字节到达后字符完整还原。
+	dec := newOutputDecoder()
+	dec.Write([]byte{0xD7, 0xB4, '\n'}) // 状(锁 UTF-8)
+	// 失败 GBK = CA A7 B0 DC;94 39 FC 36 是 GB18030 四字节 emoji 😀
+	out1 := dec.Write([]byte{0xCA, 0xA7, 0xB0, 0xDC, '\n', 0x94, 0x39, 0xFC})
+	out2 := dec.Write([]byte{0x36})
+	full := append(append(out1, out2...), dec.Flush()...)
+	require.Contains(t, string(full), "失败", "诊断必须恢复: %q", full)
+	require.Contains(t, string(full), "😀", "切碎的四字节字符必须还原: %q", full)
+	require.True(t, utf8.Valid(full))
+}
