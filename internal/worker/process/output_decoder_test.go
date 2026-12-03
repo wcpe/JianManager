@@ -718,3 +718,47 @@ func TestOutputDecoder_HebrewArabicSameBatchNotFlipped(t *testing.T) {
 	out := dec.Write([]byte(batch))
 	require.Equal(t, batch, string(out), "多语言同批不得误判翻转: %q", out)
 }
+
+func TestOutputDecoder_MultilingualBatchNotFlipped(t *testing.T) {
+	// 回归(review):含希伯来语和阿拉伯语的聊天行与其他 UTF-8 行同批到达时,
+	// 门禁作用在整块重解码内容上——合法行错位产生的替换符否决翻转,
+	// 健康流及其后续输出不得乱码。
+	dec := newOutputDecoder()
+	first := dec.Write([]byte("Démarrage terminé\n"))
+	require.Equal(t, "Démarrage terminé\n", string(first))
+	chunk := "[INFO] ✓ Backup complete ✓\n[chat] שלום: مرحبا\n"
+	out := dec.Write([]byte(chunk))
+	require.Equal(t, chunk, string(out), "多语言同批不得误翻: %q", out)
+	after := dec.Write([]byte("服务器正常运行\n"))
+	require.Equal(t, "服务器正常运行\n", string(after), "后续 UTF-8 中文不得乱码: %q", after)
+}
+
+func TestOutputDecoder_SplitANSILineStillRecovers(t *testing.T) {
+	// 回归(review):ANSI 着色 GBK 行在两个着色字段之间被管道分块切断时,
+	// 候选行留存到行尾再裁决,恢复不得因分块失效。
+	dec := newOutputDecoder()
+	dec.Write([]byte{0xD7, 0xB4, '\n'}) // 状(锁 UTF-8)
+	part1 := []byte{'\x1b', '[', '3', '1', 'm', 0xCD, 0xA3, '\x1b', '[', '0', 'm', ' '}
+	part2 := []byte{'\x1b', '[', '3', '2', 'm', 0xCD, 0xA8, '\x1b', '[', '0', 'm', '\n'}
+	out1 := dec.Write(part1)
+	out2 := dec.Write(part2)
+	full := append(append(out1, out2...), dec.Flush()...)
+	require.Contains(t, string(full), "停", "分块 ANSI 行必须恢复: %q", full)
+	require.Contains(t, string(full), "通", "分块 ANSI 行必须恢复: %q", full)
+	require.True(t, utf8.Valid(full))
+}
+
+func TestOutputDecoder_SplitInsideEscapeSequenceRecovers(t *testing.T) {
+	// 回归(review):分块切在 ANSI 转义序列内部时恢复同样成立。
+	dec := newOutputDecoder()
+	dec.Write([]byte{0xD7, 0xB4, '\n'}) // 状(锁 UTF-8)
+	line := []byte{'\x1b', '[', '3', '1', 'm', 0xCD, 0xA3, '\x1b', '[', '0', 'm', ' ', '\x1b', '[', '3', '2', 'm', 0xCD, 0xA8, '\x1b', '[', '0', 'm', '\n'}
+	var full []byte
+	// 逐字节送达是最极端的分块形态
+	for _, b := range line {
+		full = append(full, dec.Write([]byte{b})...)
+	}
+	full = append(full, dec.Flush()...)
+	require.Contains(t, string(full), "停", "转义序列内切分必须恢复: %q", full)
+	require.Contains(t, string(full), "通", "转义序列内切分必须恢复: %q", full)
+}

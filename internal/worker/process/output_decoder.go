@@ -485,36 +485,73 @@ func (d *outputDecoder) emitUTF8(buf []byte) []byte {
 		d.suspect = append(d.suspect, buf...)
 		return d.resolveSuspect()
 	}
-	d.carry = append(d.carry, buf[complete:]...)
-	// 合法 UTF-8 不等于真 UTF-8:误锁流上巧合合法的 GBK 行(ANSI 着色隔离汉字等)会
-	// 沿快路径永远发射乱码,安全网永无触发机会。巧合签名是正向证据——稀有文字跨区离散
-	// 或成串裸组合符在真实文字中不存在,而法语/越南语等合法分解重音按设计不命中;
-	// 命中且 GBK 重解出门槛即翻转。
-	if gbkLineCoincidenceFlip(buf[:complete]) {
+	// 块级原子扫描:任何行带触发证据(非法 UTF-8、合法但带巧合签名、末尾不完整行
+	// 已带候选信号)即将整块移交嫌疑裁决——不得在评估完所有行之前发射前面的行:
+	// 翻转门禁作用在整块重解码内容上,提前发射会让门禁漏算已发射行的替换符,
+	// 合法多语言同批输出因此被误翻成整路乱码。无触发则零拷贝直通,普通输出不受影响。
+	if chunkHasFlipTrigger(buf[:complete]) {
 		d.carry = d.carry[:0]
-		d.charset = charsetGB
-		d.gbk = simplifiedchinese.GB18030.NewDecoder()
-		return d.decodeGB(buf)
+		d.suspect = append(d.suspect, buf...)
+		return d.resolveSuspect()
 	}
+	d.carry = append(d.carry, buf[complete:]...)
 	return buf[:complete]
 }
 
-// gbkLineCoincidenceFlip 逐行检查巧合签名与 GBK 重解证据。换行是两种编码共同的
-// 字符边界,证据不得跨行合算:希伯来语与阿拉伯语日志同批到达时各自单区连贯,
-// 合算会把合法多语言输出误判成跨区离散的巧合签名。
-func gbkLineCoincidenceFlip(p []byte) bool {
+// orphanCombiningCount 统计附着基字符不是字母的组合符个数(见 gbkCoincidenceSignature 的附着判定)。
+func orphanCombiningCount(p []byte) int {
+	// 与 gbkCoincidenceSignature 同理:ANSI 收尾字母会被误认为附着基字符,先条件剥离。
+	if bytes.IndexByte(p, 0x1b) >= 0 {
+		p = stripANSIEscapes(p)
+	}
+	count := 0
+	var lastBase rune
 	for len(p) > 0 {
+		r, size := utf8.DecodeRune(p)
+		if r == utf8.RuneError && size <= 1 {
+			break
+		}
+		if r >= '\u0300' && r <= '\u036f' {
+			if lastBase == 0 || !unicode.IsLetter(lastBase) {
+				count++
+			}
+		} else {
+			lastBase = r
+		}
+		p = p[size:]
+	}
+	return count
+}
+
+// chunkHasFlipTrigger 逐行扫描块内是否存在翻转触发证据,三种形态:
+//  1. 行在完整前缀内含非法 UTF-8——误锁 GBK 流的典型证据;
+//  2. 合法行带完整巧合签名(稀有文字跨区离散或成串裸组合符)——巧合合法 GBK 行的证据;
+//  3. 末尾不完整行已出现孤立组合符——行被管道分块切碎时证据永远凑不齐,
+//     单个孤立组合符在真实文字中不存在(合法分解重音必附着字母),足以作为候选留存信号。
+//
+// 扫描只决定「要不要裁决」,翻转与否由门禁单独判定;扫描成本是一趟字符迭代,无分配。
+func chunkHasFlipTrigger(p []byte) bool {
+	for len(p) > 0 {
+		idx := bytes.IndexByte(p, '\n')
+		complete := idx >= 0
 		line := p
-		if idx := bytes.IndexByte(p, '\n'); idx >= 0 {
+		if complete {
 			line = p[:idx+1]
 			p = p[idx+1:]
 		} else {
 			p = nil
 		}
-		if !gbkCoincidenceSignature(line) {
-			continue
+		probe := line
+		if !complete {
+			probe = line[:completeUTF8Prefix(line)]
 		}
-		if decoded, replacements := decodeGBLenientCount(line); countCommonCJK(decoded) >= 2 && replacements <= 1 {
+		if !utf8.Valid(probe) {
+			return true
+		}
+		if gbkCoincidenceSignature(line) {
+			return true
+		}
+		if !complete && orphanCombiningCount(line) >= 1 {
 			return true
 		}
 	}
@@ -528,6 +565,18 @@ func (d *outputDecoder) resolveSuspect() []byte {
 	// 逐行裁决:换行是两种编码共同的字符边界,也是翻转评估的证据单位——把下一行
 	// 卷进评估会让真 UTF-8 中文(按 GBK 强解常能凑出汉字)误判翻转。每行只评估一次,
 	// 避免逐行剥离重扫的平方开销。
+	// 触发按行、门禁按整块:任何行带触发证据时,只有整块缓存按 GBK 重解达到门槛
+	// 才翻转——替换符限额作用在全部将被重解码的内容上,合法 UTF-8 行错位产生的
+	// 替换符会否决翻转,多语言同批的健康流不被破坏;真 GBK 误锁流整块解码干净,照翻。
+	if chunkHasFlipTrigger(d.suspect) {
+		if decoded, replacements := decodeGBLenientCount(d.suspect); countCommonCJK(decoded) >= 2 && replacements <= 1 {
+			d.charset = charsetGB
+			d.gbk = simplifiedchinese.GB18030.NewDecoder()
+			suspect := d.suspect
+			d.suspect = nil
+			return d.decodeGB(suspect)
+		}
+	}
 	var out []byte
 	rest := d.suspect
 	d.suspect = nil
@@ -537,21 +586,6 @@ func (d *outputDecoder) resolveSuspect() []byte {
 		scope := rest
 		if complete {
 			scope = rest[:idx+1]
-		}
-		// 只有本身含非法 UTF-8 的行才是误锁证据;干净的合法 UTF-8 行直接放行——
-		// 真 UTF-8 中文强解 GBK 常能凑出汉字,对干净行评估翻转会把好流误判成 GBK。
-		// 行未齐时末尾残缺是写边界截断而非损坏——截断不构成证据,只对完整前缀判非法性,
-		// 否则任何在汉字中间结束的分块都会被误当坏字节,合法 UTF-8 行被永久误判成 GBK。
-		probe := scope
-		if !complete {
-			probe = scope[:completeUTF8Prefix(scope)]
-		}
-		if !utf8.Valid(probe) {
-			if decoded, replacements := decodeGBLenientCount(scope); countCommonCJK(decoded) >= 2 && replacements <= 1 {
-				d.charset = charsetGB
-				d.gbk = simplifiedchinese.GB18030.NewDecoder()
-				return append(out, d.decodeGB(rest)...)
-			}
 		}
 		if !complete {
 			// 行未齐:留缓存等下块。上限截断必须落在完整 UTF-8 字符边界,
