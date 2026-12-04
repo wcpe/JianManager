@@ -564,27 +564,33 @@ export class TerminalSessionManager {
         code?: string
       }
       if (msg.type === 'redraw') {
-        // 编码重解的整屏重绘：清空缓冲后按带流身份的分块走普通 append 路径，
-        // 跨流半行仍按行缓冲既有边界落定，stderr 分类也不丢。
-        session.buffer.clear()
-        if (Array.isArray(msg.chunks)) {
-          // 相邻同流分块先拼接再入行缓冲：Worker 按管道原始帧切块，CRLF 可能正好像
-          // 实时输出跨 WS 帧一样被切开；不合并会把回车与换行当成两次断行多出空行。
-          const runs: Array<{ stream: 'stdout' | 'stderr'; data: string }> = []
-          for (const chunk of msg.chunks) {
-            const stream = chunk.stream === 'stderr' ? 'stderr' : 'stdout'
-            const data = String(chunk.data ?? '')
-            const last = runs.at(-1)
-            if (last?.stream === stream) {
-              last.data += data
-            } else {
-              runs.push({ stream, data })
+        // 编码重解只覆盖 Worker 留存的尾部进程输出：按换行数替换尾部行，保留更早
+        // 仍在浏览器行上限内的日志，以及 Worker 无法回放的本地命令/系统行。
+        const sourceChunks = Array.isArray(msg.chunks)
+          ? msg.chunks
+          : [{ stream: 'stdout', data: String(msg.data ?? '') }]
+        const runs: Array<{ stream: 'stdout' | 'stderr'; data: string }> = []
+        let coveredLines = 0
+        for (const chunk of sourceChunks) {
+          const stream = chunk.stream === 'stderr' ? 'stderr' : 'stdout'
+          const data = String(chunk.data ?? '')
+          for (let pos = 0; pos < data.length; pos++) {
+            const code = data.charCodeAt(pos)
+            if (code === 10) coveredLines++
+            if (code === 13) {
+              coveredLines++
+              if (data.charCodeAt(pos + 1) === 10) pos++
             }
           }
-          for (const run of runs) session.buffer.appendChunk(run.data, run.stream)
-        } else {
-          session.buffer.appendChunk(String(msg.data ?? ''), 'stdout')
+
+          const last = runs.at(-1)
+          if (last?.stream === stream) {
+            last.data += data
+          } else {
+            runs.push({ stream, data })
+          }
         }
+        session.buffer.replaceDecodedTail(runs, coveredLines)
         this.notifyLines(session.instanceId)
         return
       }

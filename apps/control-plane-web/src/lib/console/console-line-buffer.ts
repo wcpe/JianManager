@@ -96,6 +96,38 @@ export class ConsoleLineBuffer {
     return new Date(firstReceivedAt)
   }
 
+  /** 
+   * 用编码重绘内容替换尾部进程输出，保留覆盖范围之前的旧行与浏览器合成行。
+   * coveredLines 是重绘覆盖的完整进程行数；换行字节在 UTF-8/GBK 中一致，
+   * 所以重解只改字符内容、不改覆盖范围内有多少条完整行。
+   */
+  replaceDecodedTail(runs: Array<{ stream: LogStream; data: string }>, coveredLines: number): void {
+    const isProcessLine = (line: LogLine) => line.kind === 'log' || line.kind === 'stack-frame' || line.kind === 'stack-cause'
+    const totalProcessLines = this.lines.filter(isProcessLine).length
+    const preserveProcessLines = Math.max(0, totalProcessLines - coveredLines)
+    const keptLines: LogLine[] = []
+    const keptReceivedAt: number[] = []
+    let processSeen = 0
+    this.lines.forEach((line, index) => {
+      if (!isProcessLine(line)) {
+        keptLines.push(line)
+        keptReceivedAt.push(this.receivedAt[index] ?? Date.now())
+        return
+      }
+      processSeen++
+      if (processSeen <= preserveProcessLines) {
+        keptLines.push(line)
+        keptReceivedAt.push(this.receivedAt[index] ?? Date.now())
+      }
+    })
+    this.lines = keptLines
+    this.receivedAt = keptReceivedAt
+    this.pendingText = ''
+    this.parser.reset()
+    for (const run of runs) this.appendChunk(run.data, run.stream)
+    this.invalidate()
+  }
+
   /** 清空缓冲（「清屏」）。seq 不回绕——已被复制/引用的 seq 不能指向别的行。 */
   clear(): void {
     this.lines = []

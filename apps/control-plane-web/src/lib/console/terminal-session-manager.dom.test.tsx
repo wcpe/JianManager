@@ -225,6 +225,24 @@ describe('TerminalSessionManager 状态机（296后缓冲为行缓冲）', () =>
     expect(manager.getLines(1).map((line) => line.body)).toEqual(['ready', 'next'])
   })
 
+  it('编码重绘只替换覆盖尾部：更早日志与本地命令回显保留', async () => {
+    const fetchCreds = credsStub()
+    manager.acquire(1, fetchCreds)
+    await flush()
+    lastSocket().serverOpen()
+    lastSocket().serverMessage({ type: 'stdout', data: 'old-1\nold-2\n' })
+    manager.sendCommand(1, 'say hi')
+
+    lastSocket().serverMessage({
+      type: 'redraw',
+      chunks: [{ stream: 'stdout', data: 'fixed-2\n' }],
+    })
+
+    const lines = manager.getLines(1)
+    expect(lines.map((line) => line.body)).toEqual(['old-1', 'say hi', 'fixed-2'])
+    expect(lines[1]).toMatchObject({ kind: 'command' })
+  })
+
   it('subscribeLines：每次落行都通知；退订后不再通知', async () => {
     const fetchCreds = credsStub()
     const notify = vi.fn()
