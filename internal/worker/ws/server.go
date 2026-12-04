@@ -65,6 +65,7 @@ type TerminalSession struct {
 func (t *TerminalSession) writeJSON(v any) error {
 	t.writeMu.Lock()
 	defer t.writeMu.Unlock()
+	_ = t.Conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
 	return t.Conn.WriteJSON(v)
 }
 
@@ -87,10 +88,10 @@ type TerminalServer struct {
 	// pingPeriod<=0 禁用主动 ping、pongWait<=0 不设读超时（仅测试用于模拟「无心跳」链路）。
 	pingPeriod time.Duration
 	pongWait   time.Duration
-	// outputMu 按实例哈希分条，串行化普通输出与整屏重绘的发布顺序。
-	// 重绘快照前的输出必然先落入原始留存；保证它若先广播就已包含在重绘中，
-	// 而后到的输出必须等重绘落盘后再广播，不能先出现又被快照覆盖。
-	outputMu [128]sync.Mutex
+	// outputLocks 按实例串行化普通输出与整屏重绘的发布顺序；引用计数随用随删，
+	// 既不用条纹锁牵连无关实例，也不随建删循环积累锁对象。
+	outputLocks   map[string]*outputLockEntry
+	outputLocksMu sync.Mutex
 }
 
 // NewTerminalServer 创建终端服务器。
@@ -101,10 +102,11 @@ func NewTerminalServer(jwtSecret string) *TerminalServer {
 		upgrader: websocket.Upgrader{
 			CheckOrigin: func(r *http.Request) bool { return true },
 		},
-		sessions:   make(map[string][]*TerminalSession),
-		buffers:    make(map[string]*outputChunkRing),
-		pingPeriod: wsPingPeriod,
-		pongWait:   wsPongWait,
+		sessions:    make(map[string][]*TerminalSession),
+		buffers:     make(map[string]*outputChunkRing),
+		outputLocks: make(map[string]*outputLockEntry),
+		pingPeriod:  wsPingPeriod,
+		pongWait:    wsPongWait,
 	}
 }
 
@@ -287,15 +289,14 @@ func (s *TerminalServer) handleSession(session *TerminalSession) {
 			// 人工编码裁决：重放留存原始输出重解，整屏重绘所有观察者。
 			// 与 stdin 同级要 write 权限——它翻转存活解码器并写类型记忆，不是只读动作。
 			if session.Permission == "write" && s.onRedecode != nil {
-				lock := s.outputLock(session.InstanceID)
-				lock.Lock()
+				release := s.acquireOutputLock(session.InstanceID)
 				if chunks, ok := s.onRedecode(session.InstanceID, msg.Charset); ok {
 					// 普通 Broadcast 使用同一把实例锁：快照后的新输出不能在重绘前抢先入屏；
 					// 快照前已广播的输出又因原始帧先留存必然包含在重绘中。
 					s.ResetBuffer(session.InstanceID)
 					s.BroadcastRedraw(session.InstanceID, chunks)
 				}
-				lock.Unlock()
+				release()
 			}
 		}
 	}
@@ -317,13 +318,30 @@ func (s *TerminalServer) pingLoop(conn *websocket.Conn, stop <-chan struct{}) {
 	}
 }
 
-func (s *TerminalServer) outputLock(instanceID string) *sync.Mutex {
-	h := uint32(2166136261)
-	for i := 0; i < len(instanceID); i++ {
-		h ^= uint32(instanceID[i])
-		h *= 16777619
+type outputLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+func (s *TerminalServer) acquireOutputLock(instanceID string) func() {
+	s.outputLocksMu.Lock()
+	entry := s.outputLocks[instanceID]
+	if entry == nil {
+		entry = &outputLockEntry{}
+		s.outputLocks[instanceID] = entry
 	}
-	return &s.outputMu[h%uint32(len(s.outputMu))]
+	entry.refs++
+	s.outputLocksMu.Unlock()
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		s.outputLocksMu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(s.outputLocks, instanceID)
+		}
+		s.outputLocksMu.Unlock()
+	}
 }
 
 func mergeAdjacentChunks(chunks []RedrawChunk) []RedrawChunk {
@@ -373,9 +391,8 @@ func (s *TerminalServer) BroadcastRedraw(instanceID string, chunks []RedrawChunk
 
 // Broadcast 向指定实例的所有观察者广播消息，同时写入共享环形缓冲区。
 func (s *TerminalServer) Broadcast(instanceID string, msgType, data string) {
-	lock := s.outputLock(instanceID)
-	lock.Lock()
-	defer lock.Unlock()
+	release := s.acquireOutputLock(instanceID)
+	defer release()
 	s.mu.RLock()
 	sessions := s.sessions[instanceID]
 	s.mu.RUnlock()
