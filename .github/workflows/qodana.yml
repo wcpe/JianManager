@@ -34,7 +34,7 @@ jobs:
         uses: JetBrains/qodana-action@v2026.3
         with:
           args: |
-            --only-directory client-updater --config qodana-client-updater.yaml
+            --only-directory client-updater --config qodana-client-updater.yaml --within-docker false
           artifact-name: qodana-client-updater
           upload-result: true
           use-annotations: false
