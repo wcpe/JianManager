@@ -50,6 +50,10 @@ class CoreSelectorTest {
         return p;
     }
 
+    private static boolean isNotEmptyForTest(String value) {
+        return value != null && !value.isEmpty();
+    }
+
     @Test
     void freshReturnsNullWhenNoCore(@TempDir Path tmp) throws Exception {
         File coreDir = tmp.resolve(".jm-updater/core").toFile();
@@ -159,7 +163,7 @@ class CoreSelectorTest {
     }
 
     @Test
-    void rollbackFlagWithoutPrevKeepsSelected(@TempDir Path tmp) throws Exception {
+    void freshRollbackWithoutPrevClearsSelected(@TempDir Path tmp) throws Exception {
         File coreDir = tmp.resolve(".jm-updater/core").toFile();
         stageJar(coreDir, "shaCUR");
         writeState(coreDir, "selectedSha", "shaCUR", "selectedVersion", "8");
@@ -167,11 +171,35 @@ class CoreSelectorTest {
 
         CoreSelector.Selection sel = CoreSelector.select(coreDir);
 
-        assertEquals(new File(coreDir, "shaCUR.jar"), sel.coreJar,
-                "无可回退 prev 时必须保留当前 selected，避免标志删除失败后的重复回退误清版本");
-        assertEquals(8, sel.coreVersion);
-        assertEquals("shaCUR", readState(coreDir).getProperty("selectedSha"));
+        assertNull(sel.coreJar, "首次手动回退且没有 prev 时应清 selected，走无 core 启动路径");
+        Properties st = readState(coreDir);
+        assertNull(st.getProperty("selectedSha"));
+        assertTrue(isNotEmptyForTest(st.getProperty("rollbackConsumedToken")), "应记录一次性回退消费 token");
         assertFalse(new File(coreDir, "rollback.flag").exists(), "rollback.flag 仍应尝试消费删除");
+    }
+
+    @Test
+    void replayedConsumedRollbackDoesNotClearRestoredSelection(@TempDir Path tmp) throws Exception {
+        File coreDir = tmp.resolve(".jm-updater/core").toFile();
+        stageJar(coreDir, "shaCUR");
+        stageJar(coreDir, "shaPRV");
+        writeState(coreDir, "selectedSha", "shaCUR", "selectedVersion", "8",
+                "prevSha", "shaPRV", "prevVersion", "7");
+        File rollbackFlag = new File(coreDir, "rollback.flag");
+        Files.write(rollbackFlag.toPath(), new byte[0]);
+
+        CoreSelector.Selection first = CoreSelector.select(coreDir);
+        assertEquals(new File(coreDir, "shaPRV.jar"), first.coreJar, "首次回退应恢复 prev");
+        String token = readState(coreDir).getProperty("rollbackConsumedToken");
+        assertTrue(isNotEmptyForTest(token), "首次回退应记录消费 token");
+
+        // 模拟标志删除失败：同一个已消费 token 的 rollback.flag 在下次启动仍存在。
+        Files.write(rollbackFlag.toPath(), token.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        CoreSelector.Selection replay = CoreSelector.select(coreDir);
+
+        assertEquals(new File(coreDir, "shaPRV.jar"), replay.coreJar,
+                "同一 rollback.flag 重放不得再次应用回退，更不得清空已恢复 selected");
+        assertEquals("shaPRV", readState(coreDir).getProperty("selectedSha"));
     }
 
     @Test
