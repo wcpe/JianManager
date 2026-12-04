@@ -366,14 +366,18 @@ final class CoreSelector {
 
         String token = UUID.randomUUID().toString();
         File processing = new File(coreDir, ROLLBACK_PROCESSING_PREFIX + token + ROLLBACK_PROCESSING_SUFFIX);
+        boolean claimed = false;
         try {
             claimRollbackFlag(rollbackFlag, processing);
-            applyRollback(token, processing, stateFile, confirmedFlag, p, log);
-            return;
+            claimed = true;
         } catch (IOException | SecurityException e) {
             if (log != null) {
                 log.warn("无法改名认领 rollback.flag，尝试写入消费 token: " + e);
             }
+        }
+        if (claimed) {
+            applyRollback(token, processing, stateFile, confirmedFlag, p, log);
+            return;
         }
 
         try {
