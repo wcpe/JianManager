@@ -189,6 +189,25 @@ describe('TerminalSessionManager 状态机（296后缓冲为行缓冲）', () =>
     expect(manager.getLines(1)[0]).toMatchObject({ level: 'ERROR', body: 'boom' })
   })
 
+  it('编码重绘按分块保留流身份：跨流半行不合并，stderr 仍兜底 ERROR', async () => {
+    const fetchCreds = credsStub()
+    manager.acquire(1, fetchCreds)
+    await flush()
+    lastSocket().serverOpen()
+
+    lastSocket().serverMessage({
+      type: 'redraw',
+      chunks: [
+        { stream: 'stdout', data: 'Loading ' },
+        { stream: 'stderr', data: 'Permission denied\n' },
+      ],
+    })
+
+    const lines = manager.getLines(1)
+    expect(lines.map((line) => line.body)).toEqual(['Loading ', 'Permission denied'])
+    expect(lines[1]).toMatchObject({ level: 'ERROR' })
+  })
+
   it('subscribeLines：每次落行都通知；退订后不再通知', async () => {
     const fetchCreds = credsStub()
     const notify = vi.fn()

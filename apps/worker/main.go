@@ -1148,8 +1148,16 @@ func runWorker() {
 	})
 
 	// 控制台编码重解：人在回路裁决乱码，重放留存原始字节整屏重绘。
-	terminalServer.SetRedecodeHandler(func(instanceID, charset string) (string, bool) {
-		return manager.RedecodeOutput(instanceID, charset)
+	terminalServer.SetRedecodeHandler(func(instanceID, charset string) ([]ws.RedrawChunk, bool) {
+		chunks, ok := manager.RedecodeOutput(instanceID, charset)
+		if !ok {
+			return nil, false
+		}
+		out := make([]ws.RedrawChunk, len(chunks))
+		for i, chunk := range chunks {
+			out[i] = ws.RedrawChunk{Stream: chunk.Stream, Data: chunk.Data}
+		}
+		return out, true
 	})
 
 	// 插件桥服务端（ServerProbe 反向 WS）：与终端 WS 并列、同一监听端口。

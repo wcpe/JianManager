@@ -7,6 +7,14 @@ import (
 	"time"
 )
 
+func redrawText(chunks []RedecodeChunk) string {
+	var b strings.Builder
+	for _, chunk := range chunks {
+		b.WriteString(chunk.Data)
+	}
+	return b.String()
+}
+
 // gbkEncode 测试助手：把UTF-8中文转成GBK字节（复用包内转码能力反向构造）。
 func gbkEncode(t *testing.T, s string) []byte {
 	t.Helper()
@@ -43,11 +51,11 @@ func TestRedecodeOutput_RawReplayUTF8ToGBK(t *testing.T) {
 	raw := gbkEncode(t, "系统停止\n")
 	_ = m.decodeOutput("inst-1", "stdout", raw)
 
-	text, ok := m.RedecodeOutput("inst-1", "gbk")
+	chunks, ok := m.RedecodeOutput("inst-1", "gbk")
 	if !ok {
 		t.Fatal("有留存输出时重解应成功")
 	}
-	if !strings.Contains(text, "系统") {
+	if text := redrawText(chunks); !strings.Contains(text, "系统") {
 		t.Fatalf("重解应还原 GBK 中文，得到: %q", text)
 	}
 }
@@ -137,6 +145,46 @@ func TestRedecodeOutput_FutureStreamAlsoPinned(t *testing.T) {
 	out := string(m.decodeOutput("inst-1", "stderr", gbkEncode(t, "失败\n")))
 	if !strings.Contains(out, "失败") {
 		t.Fatalf("重解后新流应按裁决编码解码，得到: %q", out)
+	}
+}
+
+// TestRedecodeOutput_PreservesSplitCharacterState 回归（review）：重解恰好落在
+// 多字节字符中间时，存活解码器必须从原始帧重放继承完整字符边界状态；
+// 否则后续半个字会变成孤立 continuation byte，控制台与日志采集一起损坏。
+func TestRedecodeOutput_PreservesSplitCharacterState(t *testing.T) {
+	m := NewManager(t.TempDir())
+	m.SetConsoleEncoding("inst-1", "auto", "minecraft_java", "daemon", "java -jar server.jar")
+
+	utf8Bytes := []byte("中")
+	_ = m.decodeOutput("inst-1", "stdout", utf8Bytes[:2])
+	if _, ok := m.RedecodeOutput("inst-1", "utf8"); !ok {
+		t.Fatal("重解应成功")
+	}
+
+	out := string(m.decodeOutput("inst-1", "stdout", utf8Bytes[2:]))
+	if !strings.Contains(out, "中") {
+		t.Fatalf("重解后的存活解码器应拼接被切断的 UTF-8 字符，得到: %q", out)
+	}
+}
+
+// TestRedecodeOutput_ChunksPreserveStreams 回归（review）：重绘必须保留按帧交织的
+// stdout/stderr 身份；拼成单个 stdout 文本会把跨流半行并成一行，并让未带前缀的
+// stderr 诊断丢掉 ERROR 分类。
+func TestRedecodeOutput_ChunksPreserveStreams(t *testing.T) {
+	m := NewManager(t.TempDir())
+	m.SetConsoleEncoding("inst-1", "auto", "minecraft_java", "daemon", "java -jar server.jar")
+
+	_ = m.decodeOutput("inst-1", "stdout", []byte("Loading "))
+	_ = m.decodeOutput("inst-1", "stderr", []byte("Permission denied\n"))
+	chunks, ok := m.RedecodeOutput("inst-1", "utf8")
+	if !ok {
+		t.Fatal("重解应成功")
+	}
+	if len(chunks) < 2 {
+		t.Fatalf("跨流重绘应保留分块身份，得到: %#v", chunks)
+	}
+	if chunks[0].Stream != "stdout" || chunks[1].Stream != "stderr" {
+		t.Fatalf("重绘分块流身份错误: %#v", chunks)
 	}
 }
 

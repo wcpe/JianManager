@@ -1,9 +1,5 @@
 package process
 
-import (
-	"bytes"
-)
-
 // rawOutputRingCap 是单实例原始输出留存的字节上限（跨 stdout/stderr 合并计）。
 // 与终端环形缓冲（64KiB 解码后文本）同量级放大到 256KiB：重解要覆盖足够上下文，
 // 内存代价按 100+ 实例同节点估算约数十 MiB 上限，可接受。
@@ -13,6 +9,13 @@ const rawOutputRingCap = 256 * 1024
 type rawFrame struct {
 	stream string
 	data   []byte
+}
+
+// RedecodeChunk 是一段重解后的输出，保留原始 stdout/stderr 身份。
+// 前端按分块顺序走普通行缓冲路径，跨流半行不会被拼成一行。
+type RedecodeChunk struct {
+	Stream string
+	Data   string
 }
 
 // rawOutputRing 按到达顺序跨流留存原始输出帧，超 cap 丢最旧。
@@ -36,17 +39,17 @@ func (r *rawOutputRing) append(stream string, data []byte) {
 // RedecodeOutput 以指定编码重解实例当前留存的原始输出，并把存活解码器钉到该编码。
 //
 // 这是人在回路的终极裁决：机器猜编码存在理论不可判定区，人一眼能看懂乱码。
-// 返回重解后的文本（按帧到达顺序交织），供终端整屏重绘；实例无留存输出时 ok=false。
+// 返回按帧到达顺序交织且保留流身份的重绘分块；实例无留存输出时 ok=false。
 //
 // 副作用：存活的流解码器立即翻转为钉死模式（后续输出按同一编码解码），
 // 并按类型记忆键写入持久记忆——人工确认是最强类型信号，同类型实例跟着受益。
 // 运行期动作不落实例配置：要持久化请走实例配置（显式配置在下一纪元仍覆盖此处翻转）。
-func (m *Manager) RedecodeOutput(instanceID, charset string) (text string, ok bool) {
+func (m *Manager) RedecodeOutput(instanceID, charset string) (chunks []RedecodeChunk, ok bool) {
 	if m == nil {
-		return "", false
+		return nil, false
 	}
 	if charset != "utf8" && charset != "gbk" {
-		return "", false
+		return nil, false
 	}
 	gb := charset == "gbk"
 
@@ -54,16 +57,46 @@ func (m *Manager) RedecodeOutput(instanceID, charset string) (text string, ok bo
 	ring := m.rawRings[instanceID]
 	if ring == nil || len(ring.frames) == 0 {
 		m.outputDecodersMu.Unlock()
-		return "", false
+		return nil, false
 	}
-	frames := make([]rawFrame, len(ring.frames))
-	copy(frames, ring.frames)
 
-	// 翻转存活解码器为钉死模式：human 指令立即生效，不等纪元。
+	// 在同一锁内用原始帧同时构造两套钉死解码器：一套生成重绘分块，一套接管后续输出。
+	// 必须重放原始帧而不是新建空解码器：重解可能恰好落在多字节字符中间，空解码器
+	// 会把后续半个字当成孤立字节；重放后的解码器则保留完整 carry/转换器状态。
+	// 锁内重放也让帧快照与解码器接管处在同一输出边界——后续 decodeOutput 先阻塞在
+	// 原始帧捕获上，解锁后自然进入新解码器。留存上限 256KiB，罕见人工操作的毫秒级
+	// 停顿可接受。
+	replayDecs := map[string]*outputDecoder{}
+	liveDecs := map[string]*outputDecoder{}
+	streamOrder := make([]string, 0, 2)
+	for _, f := range ring.frames {
+		replayDec, exists := replayDecs[f.stream]
+		if !exists {
+			replayDec = newOutputDecoderPinned(gb)
+			replayDecs[f.stream] = replayDec
+			liveDecs[f.stream] = newOutputDecoderPinned(gb)
+			streamOrder = append(streamOrder, f.stream)
+		}
+		if data := replayDec.Write(f.data); len(data) > 0 {
+			chunks = append(chunks, RedecodeChunk{Stream: f.stream, Data: string(data)})
+		}
+		_ = liveDecs[f.stream].Write(f.data)
+	}
+
+	// 接管存活解码器。流已 EOF 的解码器通常已自清，不在 map 中；没有后续输出的
+	// 流无需接管。decodeOutput 与替换 decoder 的并发间隙已在既有设计评审中按
+	// 毫秒级显示竞态接受，本处保证的是接管状态本身不丢字符边界。
 	prefix := instanceID + "\x00"
-	for key, dec := range m.outputDecoders {
-		if len(key) >= len(prefix) && key[:len(prefix)] == prefix {
-			_ = dec
+	for key := range m.outputDecoders {
+		if len(key) < len(prefix) || key[:len(prefix)] != prefix {
+			continue
+		}
+		stream := key[len(prefix):]
+		if dec, exists := liveDecs[stream]; exists {
+			m.outputDecoders[key] = dec
+		} else {
+			// 该流的原始帧可能已被 256KiB 留存窗口挤掉，无法重建字符边界；
+			// 仍必须把后续输出钉到人工裁决编码，不能留在旧判定结果上。
 			m.outputDecoders[key] = newOutputDecoderPinned(gb)
 		}
 	}
@@ -92,21 +125,14 @@ func (m *Manager) RedecodeOutput(instanceID, charset string) (text string, ok bo
 		}
 	}
 
-	// 按帧序重解：每流一个钉死解码器保持字符边界，输出按到达顺序交织。
-	decs := map[string]*outputDecoder{}
-	var out bytes.Buffer
-	for _, f := range frames {
-		dec, exists := decs[f.stream]
-		if !exists {
-			dec = newOutputDecoderPinned(gb)
-			decs[f.stream] = dec
+	// 重绘尾部按首次出现流序追加。此时流并未结束，Flush 只用于把快照末尾的
+	// 证据展示给操作者；接管后续输出的 liveDecs 不经过 Flush，字符边界状态完整保留。
+	for _, stream := range streamOrder {
+		if data := replayDecs[stream].Flush(); len(data) > 0 {
+			chunks = append(chunks, RedecodeChunk{Stream: stream, Data: string(data)})
 		}
-		out.Write(dec.Write(f.data))
 	}
-	for _, dec := range decs {
-		out.Write(dec.Flush())
-	}
-	return out.String(), true
+	return chunks, true
 }
 
 // clearRawOutput 清空实例原始输出留存（新运行纪元调用）。

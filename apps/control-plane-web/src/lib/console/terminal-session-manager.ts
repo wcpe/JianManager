@@ -300,7 +300,7 @@ export class TerminalSessionManager {
 
   /** 
    * 控制台编码重解（人在回路裁决乱码）：请 Worker 以指定编码重放留存的原始输出。
-   * 成功的重解以 `redraw` 消息回到本会话——缓冲清空后按重解文本重建，
+   * 成功的重解以 `redraw` 消息回到本会话——缓冲清空后按带流身份的重绘分块重建，
    * 存活解码器同步钉到该编码，后续输出不再乱码。
    */
   redecode(instanceId: number, charset: 'utf8' | 'gbk'): boolean {
@@ -559,14 +559,21 @@ export class TerminalSessionManager {
       const msg = JSON.parse(String(event.data)) as {
         type?: string
         data?: unknown
+        chunks?: Array<{ stream?: unknown; data?: unknown }>
         state?: string
         code?: string
       }
       if (msg.type === 'redraw') {
-        // 编码重解的整屏重绘：清空缓冲按重解文本重建。重解是流交织文本，
-        // 按 stdout 落定（stderr 着色在重绘中不保留，见 worker redecode 契约）。
+        // 编码重解的整屏重绘：清空缓冲后按带流身份的分块走普通 append 路径，
+        // 跨流半行仍按行缓冲既有边界落定，stderr 分类也不丢。
         session.buffer.clear()
-        session.buffer.appendChunk(String(msg.data ?? ''), 'stdout')
+        if (Array.isArray(msg.chunks)) {
+          for (const chunk of msg.chunks) {
+            session.buffer.appendChunk(String(chunk.data ?? ''), chunk.stream === 'stderr' ? 'stderr' : 'stdout')
+          }
+        } else {
+          session.buffer.appendChunk(String(msg.data ?? ''), 'stdout')
+        }
         this.notifyLines(session.instanceId)
         return
       }
