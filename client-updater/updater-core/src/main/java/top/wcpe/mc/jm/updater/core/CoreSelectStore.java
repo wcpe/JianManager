@@ -17,7 +17,7 @@ import java.util.Properties;
  *
  * <p>键：{@code selectedSha/selectedVersion}（当前应加载的 core）、{@code prevSha/prevVersion}（N-1）、
  * {@code pendingSha/pendingVersion}（已下载待首启确认）、{@code pendingTried}（已被加载过一次）、
- * {@code rollbackConsumedToken}（wedge 手动回退一次性消费标记；core 不解释，仅随状态透传）。
+ * {@code rollbackConsumedTokens}（wedge 手动回退一次性消费标记列表；core 不解释，仅随状态透传）。
  */
 final class CoreSelectStore {
 

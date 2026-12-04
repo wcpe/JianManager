@@ -174,7 +174,7 @@ class CoreSelectorTest {
         assertNull(sel.coreJar, "首次手动回退且没有 prev 时应清 selected，走无 core 启动路径");
         Properties st = readState(coreDir);
         assertNull(st.getProperty("selectedSha"));
-        assertTrue(isNotEmptyForTest(st.getProperty("rollbackConsumedToken")), "应记录一次性回退消费 token");
+        assertTrue(isNotEmptyForTest(st.getProperty("rollbackConsumedTokens")), "应记录一次性回退消费 token");
         assertFalse(new File(coreDir, "rollback.flag").exists(), "rollback.flag 仍应尝试消费删除");
     }
 
@@ -190,16 +190,51 @@ class CoreSelectorTest {
 
         CoreSelector.Selection first = CoreSelector.select(coreDir);
         assertEquals(new File(coreDir, "shaPRV.jar"), first.coreJar, "首次回退应恢复 prev");
-        String token = readState(coreDir).getProperty("rollbackConsumedToken");
+        String token = readState(coreDir).getProperty("rollbackConsumedTokens");
         assertTrue(isNotEmptyForTest(token), "首次回退应记录消费 token");
 
-        // 模拟标志删除失败：同一个已消费 token 的 rollback.flag 在下次启动仍存在。
-        Files.write(rollbackFlag.toPath(), token.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        // 模拟 processing 文件删除失败：同一个已消费 token 在下次启动仍存在。
+        Files.write(new File(coreDir, "rollback." + token + ".processing").toPath(), new byte[0]);
         CoreSelector.Selection replay = CoreSelector.select(coreDir);
 
         assertEquals(new File(coreDir, "shaPRV.jar"), replay.coreJar,
                 "同一 rollback.flag 重放不得再次应用回退，更不得清空已恢复 selected");
         assertEquals("shaPRV", readState(coreDir).getProperty("selectedSha"));
+    }
+
+    @Test
+    void readOnlyRollbackFlagIsClaimedByRename(@TempDir Path tmp) throws Exception {
+        File coreDir = tmp.resolve(".jm-updater/core").toFile();
+        stageJar(coreDir, "shaCUR");
+        stageJar(coreDir, "shaPRV");
+        writeState(coreDir, "selectedSha", "shaCUR", "selectedVersion", "8",
+                "prevSha", "shaPRV", "prevVersion", "7");
+        File rollbackFlag = new File(coreDir, "rollback.flag");
+        Files.write(rollbackFlag.toPath(), new byte[0]);
+        assertTrue(rollbackFlag.setReadOnly(), "测试前置：应能把哨兵设为只读");
+
+        CoreSelector.Selection sel = CoreSelector.select(coreDir);
+
+        assertEquals(new File(coreDir, "shaPRV.jar"), sel.coreJar,
+                "只读哨兵也应通过目录内改名认领并完成手动回退");
+        assertEquals(7, sel.coreVersion);
+        assertFalse(rollbackFlag.exists(), "原 rollback.flag 应被改名认领并清理");
+    }
+
+    @Test
+    void claimedRollbackRequestResumesAfterCrash(@TempDir Path tmp) throws Exception {
+        File coreDir = tmp.resolve(".jm-updater/core").toFile();
+        stageJar(coreDir, "shaCUR");
+        stageJar(coreDir, "shaPRV");
+        writeState(coreDir, "selectedSha", "shaCUR", "selectedVersion", "8",
+                "prevSha", "shaPRV", "prevVersion", "7");
+        Files.write(new File(coreDir, "rollback.crash-token.processing").toPath(), new byte[0]);
+
+        CoreSelector.Selection sel = CoreSelector.select(coreDir);
+
+        assertEquals(new File(coreDir, "shaPRV.jar"), sel.coreJar,
+                "已认领但未落账的 processing 请求应在下次启动恢复执行");
+        assertEquals("crash-token", readState(coreDir).getProperty("rollbackConsumedTokens"));
     }
 
     @Test

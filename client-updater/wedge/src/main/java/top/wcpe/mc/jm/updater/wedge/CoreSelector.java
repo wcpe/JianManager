@@ -7,7 +7,6 @@ import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Properties;
 import java.util.UUID;
@@ -37,7 +36,9 @@ final class CoreSelector {
     private static final String K_PENDING_VERSION = "pendingVersion";
     private static final String K_PENDING_TRIED = "pendingTried";
     private static final String K_FAILED_VERSION = "failedVersion";
-    private static final String K_ROLLBACK_CONSUMED_TOKEN = "rollbackConsumedToken";
+    private static final String K_ROLLBACK_CONSUMED_TOKENS = "rollbackConsumedTokens";
+    private static final String ROLLBACK_PROCESSING_PREFIX = "rollback.";
+    private static final String ROLLBACK_PROCESSING_SUFFIX = ".processing";
 
     /** 本地保留的 core jar 数量上限。 */
     static final int KEEP_JARS = 3;
@@ -188,37 +189,9 @@ final class CoreSelector {
         Properties p = load(stateFile);
 
         // 手动回退：运营/玩家放置 rollback.flag → 弃 pending，selected 回 prev（无 prev 则无 core）。
-        // 给标志写入一次性 token 并与状态同事务记录，删除失败后的重放可识别，绝不重复应用同一次回退。
-        if (rollbackFlag.isFile()) {
-            String consumedToken = p.getProperty(K_ROLLBACK_CONSUMED_TOKEN, "");
-            String flagToken = readSmallText(rollbackFlag);
-            if (notEmpty(consumedToken) && consumedToken.equals(flagToken)) {
-                if (log != null) {
-                    log.warn("检测到已消费的 rollback.flag，跳过重复回退并重试删除");
-                }
-                deleteFlagBestEffort(rollbackFlag, log);
-            } else {
-                if (log != null) {
-                    log.warn("检测到 rollback.flag，执行手动回退");
-                }
-                String token = UUID.randomUUID().toString();
-                Files.write(rollbackFlag.toPath(), token.getBytes(StandardCharsets.UTF_8));
-                deleteFlagBestEffort(confirmedFlag, log);
-                clearPending(p);
-                if (notEmpty(p.getProperty(K_PREV_SHA))) {
-                    p.setProperty(K_SELECTED_SHA, p.getProperty(K_PREV_SHA));
-                    p.setProperty(K_SELECTED_VERSION, p.getProperty(K_PREV_VERSION, "0"));
-                    p.remove(K_PREV_SHA);
-                    p.remove(K_PREV_VERSION);
-                } else {
-                    p.remove(K_SELECTED_SHA);
-                    p.remove(K_SELECTED_VERSION);
-                }
-                p.setProperty(K_ROLLBACK_CONSUMED_TOKEN, token);
-                store(stateFile, p);
-                deleteFlagBestEffort(rollbackFlag, log);
-            }
-        }
+        // 先把哨兵改名认领为带 token 的 processing 文件，再把 token 与状态变更一起持久化；
+        // 这样无需改写只读哨兵，且崩溃恢复/清理失败都不会重复应用同一次回退。
+        processRollbackRequests(coreDir, stateFile, confirmedFlag, rollbackFlag, p, log);
 
         String pendingSha = p.getProperty(K_PENDING_SHA, "");
         if (notEmpty(pendingSha)) {
@@ -348,12 +321,94 @@ final class CoreSelector {
         }
     }
 
-    private static String readSmallText(File file) throws IOException {
-        byte[] buffer = new byte[128];
-        try (InputStream in = Files.newInputStream(file.toPath())) {
-            int read = in.read(buffer);
-            return read <= 0 ? "" : new String(buffer, 0, read, StandardCharsets.UTF_8).trim();
+    private static void processRollbackRequests(File coreDir, File stateFile, File confirmedFlag,
+                                                File rollbackFlag, Properties p, WedgeLogger log) throws Exception {
+        File[] claimed = coreDir.listFiles((dir, name) -> name.startsWith(ROLLBACK_PROCESSING_PREFIX)
+                && name.endsWith(ROLLBACK_PROCESSING_SUFFIX));
+        if (claimed != null) {
+            Arrays.sort(claimed, (a, b) -> a.getName().compareTo(b.getName()));
+            for (File processing : claimed) {
+                String token = rollbackProcessingToken(processing.getName());
+                if (!notEmpty(token)) {
+                    continue;
+                }
+                if (isRollbackConsumed(p, token)) {
+                    if (log != null) {
+                        log.warn("检测到已消费的 " + processing.getName() + "，跳过重复回退并重试删除");
+                    }
+                    deleteFlagBestEffort(processing, log);
+                } else {
+                    applyRollback(token, processing, stateFile, confirmedFlag, p, log);
+                }
+            }
         }
+
+        if (!rollbackFlag.isFile()) {
+            return;
+        }
+        String token = UUID.randomUUID().toString();
+        File processing = new File(coreDir, ROLLBACK_PROCESSING_PREFIX + token + ROLLBACK_PROCESSING_SUFFIX);
+        try {
+            claimRollbackFlag(rollbackFlag, processing);
+        } catch (IOException | SecurityException e) {
+            if (log != null) {
+                log.warn("无法认领 rollback.flag，本次跳过手动回退: " + e);
+            }
+            return;
+        }
+        applyRollback(token, processing, stateFile, confirmedFlag, p, log);
+    }
+
+    private static void claimRollbackFlag(File rollbackFlag, File processing) throws IOException {
+        try {
+            Files.move(rollbackFlag.toPath(), processing.toPath(), StandardCopyOption.ATOMIC_MOVE);
+        } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+            Files.move(rollbackFlag.toPath(), processing.toPath());
+        }
+    }
+
+    private static String rollbackProcessingToken(String name) {
+        int end = name.length() - ROLLBACK_PROCESSING_SUFFIX.length();
+        if (end <= ROLLBACK_PROCESSING_PREFIX.length()) {
+            return "";
+        }
+        return name.substring(ROLLBACK_PROCESSING_PREFIX.length(), end);
+    }
+
+    private static boolean isRollbackConsumed(Properties p, String token) {
+        String consumed = p.getProperty(K_ROLLBACK_CONSUMED_TOKENS, "");
+        for (String item : consumed.split(",")) {
+            if (token.equals(item.trim())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void markRollbackConsumed(Properties p, String token) {
+        String consumed = p.getProperty(K_ROLLBACK_CONSUMED_TOKENS, "");
+        p.setProperty(K_ROLLBACK_CONSUMED_TOKENS, consumed.isEmpty() ? token : consumed + "," + token);
+    }
+
+    private static void applyRollback(String token, File processing, File stateFile, File confirmedFlag,
+                                      Properties p, WedgeLogger log) throws Exception {
+        if (log != null) {
+            log.warn("执行手动回退 token=" + token);
+        }
+        deleteFlagBestEffort(confirmedFlag, log);
+        clearPending(p);
+        if (notEmpty(p.getProperty(K_PREV_SHA))) {
+            p.setProperty(K_SELECTED_SHA, p.getProperty(K_PREV_SHA));
+            p.setProperty(K_SELECTED_VERSION, p.getProperty(K_PREV_VERSION, "0"));
+            p.remove(K_PREV_SHA);
+            p.remove(K_PREV_VERSION);
+        } else {
+            p.remove(K_SELECTED_SHA);
+            p.remove(K_SELECTED_VERSION);
+        }
+        markRollbackConsumed(p, token);
+        store(stateFile, p);
+        deleteFlagBestEffort(processing, log);
     }
 
     private static void deleteFlagBestEffort(File flag, WedgeLogger log) {
