@@ -75,7 +75,7 @@ export class ConsoleLineBuffer {
   snapshot(): readonly LogLine[] {
     if (this.snapshotCache) return this.snapshotCache
     const out = this.pendingText
-      ? [...this.lines, this.parser.preview(this.pendingText, { seq: this.nextSeq, stream: this.pendingStream })]
+      ? [...this.lines, this.parser.preview(this.pendingTextForParse(), { seq: this.nextSeq, stream: this.pendingStream })]
       : this.lines.slice()
     this.snapshotCache = out
     return out
@@ -166,9 +166,14 @@ export class ConsoleLineBuffer {
 
   private flushPending(): void {
     if (!this.pendingText) return
-    const raw = this.pendingText
+    const raw = this.pendingTextForParse()
     this.pendingText = ''
     this.commit(this.parser.parse(raw, { seq: this.nextSeq, stream: this.pendingStream }))
+  }
+
+  private pendingTextForParse(): string {
+    // CR 只是等待下一帧判断 CRLF 的协议边界，不是日志正文；落行/预览都不能带进导出文本。
+    return this.pendingText.endsWith(String.fromCharCode(13)) ? this.pendingText.slice(0, -1) : this.pendingText
   }
 
   private commit(line: LogLine): void {

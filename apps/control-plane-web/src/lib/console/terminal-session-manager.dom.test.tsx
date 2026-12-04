@@ -291,6 +291,22 @@ describe('TerminalSessionManager 状态机（296后缓冲为行缓冲）', () =>
     expect(manager.getLines(1).map((line) => line.body)).toEqual(['Server ready', 'status', 'partial reply'])
   })
 
+  it('实时输出末尾 CR 遇流切换不落进日志正文', async () => {
+    const fetchCreds = credsStub()
+    manager.acquire(1, fetchCreds)
+    await flush()
+    lastSocket().serverOpen()
+    const cr = String.fromCharCode(13)
+    const nl = String.fromCharCode(10)
+
+    lastSocket().serverMessage({ type: 'stdout', data: `ready${cr}` })
+    lastSocket().serverMessage({ type: 'stderr', data: `warning${nl}` })
+
+    const lines = manager.getLines(1)
+    expect(lines[0].raw).toBe('ready')
+    expect(lines.map((line) => line.body)).toEqual(['ready', 'warning'])
+  })
+
   it('subscribeLines：每次落行都通知；退订后不再通知', async () => {
     const fetchCreds = credsStub()
     const notify = vi.fn()
