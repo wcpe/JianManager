@@ -296,7 +296,7 @@ final class CoreFetcher {
         }
         try {
             Files.deleteIfExists(file.toPath());
-        } catch (IOException ignored) {
+        } catch (IOException | SecurityException ignored) {
             // 临时文件清理失败不覆盖下载主错误。
         }
     }
