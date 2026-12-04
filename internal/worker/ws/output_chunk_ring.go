@@ -27,6 +27,9 @@ func (r *outputChunkRing) Write(stream, data string) {
 	defer r.mu.Unlock()
 	if r.head >= 64 {
 		active := copy(r.chunks, r.chunks[r.head:])
+		for i := active; i < len(r.chunks); i++ {
+			r.chunks[i] = RedrawChunk{}
+		}
 		r.chunks = r.chunks[:active]
 		r.head = 0
 	}

@@ -50,6 +50,12 @@ func TestOutputChunkRingCompactsEvictedSlots(t *testing.T) {
 	if got := len(ring.chunks); got >= 64+2 {
 		t.Fatalf("淘汰槽位未压实复用，chunks 长度: %d", got)
 	}
+	full := ring.chunks[:cap(ring.chunks)]
+	for i := len(ring.chunks); i < len(full); i++ {
+		if full[i].Data != "" {
+			t.Fatalf("压实尾部仍引用旧日志 slot=%d len=%d", i, len(full[i].Data))
+		}
+	}
 	if len(ring.Text()) > 4 {
 		t.Fatalf("字节窗口超过容量: %d", len(ring.Text()))
 	}
