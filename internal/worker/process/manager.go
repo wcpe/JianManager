@@ -338,20 +338,13 @@ func (m *Manager) decodeOutput(instanceID, stream string, data []byte) []byte {
 		return data
 	}
 	m.outputDecodersMu.Lock()
-	// 留存未解码原始字节：控制台「按编码重解」以它重放历史——解码后文本不可逆，
-	// 误判锁定时替换符已销毁原始信息，重解必须从原始字节出发。
-	m.captureRawLocked(instanceID, stream, data)
 	if m.outputDecoders == nil {
 		m.outputDecoders = make(map[string]*outputDecoder)
 	}
 	key := outputDecoderKey(instanceID, stream)
-	dec, ok := m.outputDecoders[key]
-	if !ok {
-		// 实例无任何存活解码器 = 上一进程的所有流都已 EOF 清空（或尚未启动）——
-		// 这是流层面的纪元边界：daemon wrapper 内部自动重启游戏进程不经 manager.Start，
-		// 管理面纪元钩子不触发，若不在此提升快照，编码变更要等手动重启才生效。
-		// 反之只要还有流存活，中途新流沿用旧快照，运行中改编码不会误解当前进程输出。
-		hasLive := false
+	_, decoderExists := m.outputDecoders[key]
+	hasLive := decoderExists
+	if !hasLive {
 		prefix := instanceID + "\x00"
 		for k := range m.outputDecoders {
 			if strings.HasPrefix(k, prefix) {
@@ -359,15 +352,28 @@ func (m *Manager) decodeOutput(instanceID, stream string, data []byte) []byte {
 				break
 			}
 		}
-		if !hasLive && m.encodingSpecs != nil {
+	}
+	if !hasLive {
+		// 所有流都 EOF 后的第一块输出是 wrapper 内部新 Java 运行纪元（自动重启不经过
+		// manager.Start）。原始留存必须与解码器同纪元轮转，否则重解会把上一轮崩溃文本
+		// 翻进新一轮控制台和崩溃快照。须在捕获本帧前清上一轮留存；实例首次输出时
+		// 没有旧 ring，本操作自然为空。
+		m.clearRawOutputLocked(instanceID)
+		if m.encodingSpecs != nil {
 			if m.activeEncodingSpecs == nil {
 				m.activeEncodingSpecs = make(map[string]instanceEncodingSpec)
 			}
 			m.activeEncodingSpecs[instanceID] = m.encodingSpecs[instanceID]
 		}
-		dec = m.newOutputDecoderForInstance(instanceID)
+	}
+	// 留存未解码原始字节：控制台「按编码重解」以它重放历史——解码后文本不可逆，
+	// 误判锁定时替换符已销毁原始信息，重解必须从原始字节出发。
+	m.captureRawLocked(instanceID, stream, data)
+	if !decoderExists {
+		dec := m.newOutputDecoderForInstance(instanceID)
 		m.outputDecoders[key] = dec
 	}
+	dec := m.outputDecoders[key]
 	m.outputDecodersMu.Unlock()
 	return dec.Write(data)
 }
