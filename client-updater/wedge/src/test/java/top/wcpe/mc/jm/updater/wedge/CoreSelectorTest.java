@@ -159,6 +159,22 @@ class CoreSelectorTest {
     }
 
     @Test
+    void rollbackFlagWithoutPrevKeepsSelected(@TempDir Path tmp) throws Exception {
+        File coreDir = tmp.resolve(".jm-updater/core").toFile();
+        stageJar(coreDir, "shaCUR");
+        writeState(coreDir, "selectedSha", "shaCUR", "selectedVersion", "8");
+        Files.write(new File(coreDir, "rollback.flag").toPath(), new byte[0]);
+
+        CoreSelector.Selection sel = CoreSelector.select(coreDir);
+
+        assertEquals(new File(coreDir, "shaCUR.jar"), sel.coreJar,
+                "无可回退 prev 时必须保留当前 selected，避免标志删除失败后的重复回退误清版本");
+        assertEquals(8, sel.coreVersion);
+        assertEquals("shaCUR", readState(coreDir).getProperty("selectedSha"));
+        assertFalse(new File(coreDir, "rollback.flag").exists(), "rollback.flag 仍应尝试消费删除");
+    }
+
+    @Test
     void selectReturnsNullOnGarbageState(@TempDir Path tmp) throws Exception {
         File coreDir = tmp.resolve(".jm-updater/core").toFile();
         coreDir.mkdirs();

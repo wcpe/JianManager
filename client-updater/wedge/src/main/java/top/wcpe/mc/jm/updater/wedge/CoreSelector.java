@@ -1,6 +1,7 @@
 package top.wcpe.mc.jm.updater.wedge;
 
 import java.io.File;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
@@ -183,24 +184,24 @@ final class CoreSelector {
         File rollbackFlag = new File(coreDir, "rollback.flag");
         Properties p = load(stateFile);
 
-        // 手动回退：运营/玩家放置 rollback.flag → 弃 pending，selected 回 prev（无 prev 则清 selected）。
+        // 手动回退：运营/玩家放置 rollback.flag → 弃 pending，selected 回 prev。
+        // 无 prev 时不清空 selected：否则标志删除失败会在下一次启动重复回退并误删已恢复版本。
         if (rollbackFlag.isFile()) {
             if (log != null) {
                 log.warn("检测到 rollback.flag，执行手动回退");
             }
-            Files.deleteIfExists(confirmedFlag.toPath());
+            deleteFlagBestEffort(confirmedFlag, log);
             clearPending(p);
             if (notEmpty(p.getProperty(K_PREV_SHA))) {
                 p.setProperty(K_SELECTED_SHA, p.getProperty(K_PREV_SHA));
                 p.setProperty(K_SELECTED_VERSION, p.getProperty(K_PREV_VERSION, "0"));
                 p.remove(K_PREV_SHA);
                 p.remove(K_PREV_VERSION);
-            } else {
-                p.remove(K_SELECTED_SHA);
-                p.remove(K_SELECTED_VERSION);
+            } else if (log != null) {
+                log.warn("rollback.flag 存在但没有可回退的 prev core，保留当前 selected");
             }
             store(stateFile, p);
-            Files.deleteIfExists(rollbackFlag.toPath());
+            deleteFlagBestEffort(rollbackFlag, log);
         }
 
         String pendingSha = p.getProperty(K_PENDING_SHA, "");
@@ -328,6 +329,19 @@ final class CoreSelector {
             Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         } catch (java.nio.file.AtomicMoveNotSupportedException e) {
             Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
+    private static void deleteFlagBestEffort(File flag, WedgeLogger log) {
+        try {
+            boolean deleted = Files.deleteIfExists(flag.toPath());
+            if (!deleted && flag.isFile() && log != null) {
+                log.warn("标志文件未删除 path=" + flag.getAbsolutePath());
+            }
+        } catch (IOException | SecurityException e) {
+            if (log != null) {
+                log.warn("删除标志文件失败 path=" + flag.getAbsolutePath() + ": " + e);
+            }
         }
     }
 
