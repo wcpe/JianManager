@@ -1,6 +1,7 @@
 package ws
 
 import (
+	"strings"
 	"sync"
 	"unicode/utf8"
 )
@@ -53,7 +54,13 @@ func (r *outputChunkRing) Write(stream, data string) {
 		// UTF-8 字符边界，半截字符会让 protobuf 拒绝编码整段崩溃快照。
 		trimmed := trimUTF8Prefix(r.chunks[r.head].Data, overflow)
 		r.bytes -= len(r.chunks[r.head].Data) - len(trimmed)
-		r.chunks[r.head].Data = trimmed
+		if trimmed == "" {
+			r.chunks[r.head] = RedrawChunk{}
+			r.head++
+		} else {
+			// 子串会钉住原始超大写入的整块底层内存；克隆尾窗后才能让丢弃前缀真正释放。
+			r.chunks[r.head].Data = strings.Clone(trimmed)
+		}
 		overflow = 0
 	}
 	if r.head == len(r.chunks) {
