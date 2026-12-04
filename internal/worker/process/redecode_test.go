@@ -414,7 +414,7 @@ func TestRawOutputRingPreservesSplitCRLFBoundary(t *testing.T) {
 		bytes: rawOutputRingCap,
 	}
 	ring.append("stdout", []byte("z"))
-	if len(ring.frames) == 0 || len(ring.frames[0].data) < 2 || ring.frames[0].data[0] != 13 || ring.frames[0].data[1] != 10 {
-		t.Fatalf("淘汰后应补回 CRLF 边界: %+v", ring.frames)
+	if len(ring.frames) == 0 || !ring.frames[0].leadingCR || len(ring.frames[0].data) == 0 || ring.frames[0].data[0] != 10 {
+		t.Fatalf("淘汰后应以边界元数据保留 CRLF: %+v", ring.frames)
 	}
 }

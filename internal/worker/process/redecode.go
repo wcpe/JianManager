@@ -9,6 +9,9 @@ const rawOutputRingCap = 256 * 1024
 type rawFrame struct {
 	stream string
 	data   []byte
+	// leadingCR 表示被淘汰上一帧以 CR 结尾、本帧以 LF 开头，重放时须在帧首补回 CR。
+	// 只作边界元数据不改动 data：窗口账本始终按原始帧长记账，不会因补偿字节漂移。
+	leadingCR bool
 }
 
 // RedecodeChunk 是一段重解后的输出，保留原始 stdout/stderr 身份。
@@ -39,8 +42,7 @@ func (r *rawOutputRing) append(stream string, data []byte) {
 		// 代价最多一个字节，换行边界与重绘行数保持真实。
 		if len(r.frames) > 0 && len(dropped.data) > 0 && len(r.frames[0].data) > 0 &&
 			dropped.stream == r.frames[0].stream && dropped.data[len(dropped.data)-1] == 13 && r.frames[0].data[0] == 10 {
-			r.frames[0].data = append([]byte{13}, r.frames[0].data...)
-			// 补回字节属于刚淘汰帧的边界，不计入留存账本，避免压线窗口继续淘汰刚修好的 LF 帧。
+			r.frames[0].leadingCR = true
 		}
 	}
 }
@@ -79,6 +81,10 @@ func (m *Manager) RedecodeOutput(instanceID, charset string) (chunks []RedecodeC
 	liveDecs := map[string]*outputDecoder{}
 	streamOrder := make([]string, 0, 2)
 	for _, f := range ring.frames {
+		data := f.data
+		if f.leadingCR {
+			data = append([]byte{13}, f.data...)
+		}
 		replayDec, exists := replayDecs[f.stream]
 		if !exists {
 			replayDec = newOutputDecoderPinned(gb)
@@ -86,10 +92,10 @@ func (m *Manager) RedecodeOutput(instanceID, charset string) (chunks []RedecodeC
 			liveDecs[f.stream] = newOutputDecoderPinned(gb)
 			streamOrder = append(streamOrder, f.stream)
 		}
-		if data := replayDec.Write(f.data); len(data) > 0 {
-			chunks = append(chunks, RedecodeChunk{Stream: f.stream, Data: string(data)})
+		if decoded := replayDec.Write(data); len(decoded) > 0 {
+			chunks = append(chunks, RedecodeChunk{Stream: f.stream, Data: string(decoded)})
 		}
-		_ = liveDecs[f.stream].Write(f.data)
+		_ = liveDecs[f.stream].Write(data)
 	}
 
 	// 接管存活解码器。流已 EOF 的解码器通常已自清，不在 map 中；没有后续输出的
