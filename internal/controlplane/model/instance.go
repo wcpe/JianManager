@@ -223,7 +223,7 @@ type Instance struct {
 	ThrottleCPULimit   float64 `gorm:"default:0" json:"throttleCpuLimit"`
 	ThrottleMemLimitMB int64   `gorm:"default:0" json:"throttleMemLimitMb"`
 	AutoStart          bool    `gorm:"default:false" json:"autoStart"`
-	AutoRestart        bool    `gorm:"default:true" json:"autoRestart"`
+	AutoRestart        bool    `json:"autoRestart"`
 	// ConsoleEncoding 控制台输出编码显式配置："" / "auto"=自动判定+类型记忆，
 	// "utf8" / "gbk"=钉死（Worker 解码器旁路全部启发式，首字节起按指定编码解码）。
 	// 显式配置是消除「猜编码」问题域的正解；同类型服务器编码记忆由 Worker 持久化，

@@ -218,7 +218,9 @@ type createInstanceRequest struct {
 	MemLimitMB  int64   `json:"memLimitMb"`
 	DiskLimitMB int64   `json:"diskLimitMb"`
 	AutoStart   bool    `json:"autoStart"`
-	AutoRestart bool    `json:"autoRestart"`
+	// AutoRestart 指针以区分「未提供」（默认开）与「显式关闭」——
+	// 非指针 bool 无法区分两者，省掉指针会把显式关闭静默吞掉。
+	AutoRestart *bool `json:"autoRestart"`
 	// ConsoleEncoding 控制台编码显式配置：""/auto=自动+类型记忆，utf8/gbk=钉死。
 	ConsoleEncoding string `json:"consoleEncoding"`
 	GroupID         uint   `json:"groupId"`
@@ -256,6 +258,13 @@ func (h *InstanceHandler) Create(c *gin.Context) {
 		}
 	}
 
+	// 缺省开崩溃自动重启：与历史行为一致（原靠 GORM default:true 隐式兜底，
+	// 显式传 false 时反被吞掉——GORM 对带 default 标签的字段跳过零值写入）。
+	autoRestart := true
+	if req.AutoRestart != nil {
+		autoRestart = *req.AutoRestart
+	}
+
 	instance, err := h.instanceSvc.Create(service.CreateInstanceRequest{
 		NodeID:           req.NodeID,
 		Name:             req.Name,
@@ -273,7 +282,7 @@ func (h *InstanceHandler) Create(c *gin.Context) {
 		MemLimitMB:       req.MemLimitMB,
 		DiskLimitMB:      req.DiskLimitMB,
 		AutoStart:        req.AutoStart,
-		AutoRestart:      req.AutoRestart,
+		AutoRestart:      autoRestart,
 		ConsoleEncoding:  req.ConsoleEncoding,
 		GroupID:          req.GroupID,
 		ServerPort:       req.ServerPort,
