@@ -253,7 +253,7 @@ final class Reconciler {
             int n;
             while ((n = net.read(buf)) != -1) {
                 out.write(buf, 0, n);
-                onBytes.accept((long) n); // 进度推进 + 取消检查（关窗时抛异常中止）
+                onBytes.accept(n); // 进度推进 + 取消检查（关窗时抛异常中止）
             }
         }
 
@@ -309,7 +309,7 @@ final class Reconciler {
             int n;
             while ((n = net.read(buf)) != -1) {
                 out.write(buf, 0, n);
-                onBytes.accept((long) n);
+                onBytes.accept(n);
             }
         }
         if (!Hashes.sha256(patchTmp).equalsIgnoreCase(entry.patchArtifactSha256)) {
@@ -409,8 +409,11 @@ final class Reconciler {
     private void removeStale(List<String> managedDirs, List<String> cleanExclude,
                              Set<String> desiredPaths,
                              Set<String> protectedFromRemoval, Result result) {
+        if (managedDirs == null || managedDirs.isEmpty()) {
+            return;
+        }
         // clean-all 哨兵 → 遍历整个 gameDir。
-        if (managedDirs != null && managedDirs.contains(PathRules.ALL_GAMEDIR_SENTINEL)) {
+        if (managedDirs.contains(PathRules.ALL_GAMEDIR_SENTINEL)) {
             removeStaleInDir(gameDir, "", cleanExclude, desiredPaths, protectedFromRemoval, result);
             return;
         }

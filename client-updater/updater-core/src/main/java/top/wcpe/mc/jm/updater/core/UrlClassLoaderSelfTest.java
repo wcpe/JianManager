@@ -24,8 +24,11 @@ final class UrlClassLoaderSelfTest implements CoreSelfTest {
             ClassLoader parent = ClassLoader.getSystemClassLoader().getParent();
             try (URLClassLoader loader = new URLClassLoader(urls, parent)) {
                 Class<?> coreClass = Class.forName("top.wcpe.mc.jm.updater.core.Core", true, loader);
-                // 入口必须存在（ABI 完整）。
-                coreClass.getMethod("run", Map.class);
+                // 入口必须存在且保持 int 返回（ABI 完整）。
+                Method run = coreClass.getMethod("run", Map.class);
+                if (!int.class.equals(run.getReturnType())) {
+                    return false;
+                }
                 Method selfTest = coreClass.getMethod("selfTest");
                 Object rc = selfTest.invoke(null);
                 return rc instanceof Integer && (Integer) rc == Core.SELFTEST_OK;

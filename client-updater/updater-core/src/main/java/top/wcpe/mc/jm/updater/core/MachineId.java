@@ -52,15 +52,15 @@ final class MachineId {
 
     /** 组合多硬件/环境特征 → SHA-256（纯函数，不读写持久化）。 */
     static String compute() {
-        StringBuilder sb = new StringBuilder("jm-machine|v1");
-        sb.append("|os=").append(System.getProperty("os.name", ""));
-        sb.append("|arch=").append(System.getProperty("os.arch", ""));
-        sb.append("|user=").append(System.getProperty("user.name", ""));
-        sb.append("|cpu=").append(Runtime.getRuntime().availableProcessors());
-        sb.append("|mem=").append(totalMemory());
-        sb.append("|host=").append(hostname());
-        sb.append("|mac=").append(macFingerprint());
-        return Hashes.sha256(sb.toString().getBytes(StandardCharsets.UTF_8));
+        String seed = "jm-machine|v1"
+                + "|os=" + System.getProperty("os.name", "")
+                + "|arch=" + System.getProperty("os.arch", "")
+                + "|user=" + System.getProperty("user.name", "")
+                + "|cpu=" + Runtime.getRuntime().availableProcessors()
+                + "|mem=" + totalMemory()
+                + "|host=" + hostname()
+                + "|mac=" + macFingerprint();
+        return Hashes.sha256(seed.getBytes(StandardCharsets.UTF_8));
     }
 
     private static String readPersisted(Path f) {
@@ -118,7 +118,7 @@ final class MachineId {
         List<String> out = new ArrayList<>();
         try {
             Enumeration<NetworkInterface> e = NetworkInterface.getNetworkInterfaces();
-            while (e != null && e.hasMoreElements()) {
+            while (e.hasMoreElements()) {
                 NetworkInterface ni = e.nextElement();
                 try {
                     if (ni.isLoopback() || ni.isVirtual()) {

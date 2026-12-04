@@ -45,6 +45,8 @@
 #   scripts/go-test.sh，同一个包在两平台落同一片，便于对比红/绿。
 #   注意：windows-latest 按 CPU 核数计费倍率高于 linux，这是为堵住平台分叉付的成本。
 #
+# java-quality：client-updater 的 updater-core / wedge 两模块矩阵并行执行 Gradle build
+#   （含单元测试与 jar）。发布产物内嵌这两个 jar，PR 阶段必须拦住编译/测试回归。
 # workflow-contract：发布工作流契约闸（脚本 release-metadata.test.mjs）。
 #   断言 ci.yml / release.yml 的触发条件、runner 与版本来源；原先只在 release.yml 里跑，
 #   而 release.yml 不挂 PR，故契约被改坏时 PR 全绿、合入主干才红。前移到 PR 门禁堵住该缺口。
@@ -327,6 +329,40 @@ jobs:
         run: |
           set -euo pipefail
           go test ./internal/controlplane/router -run 'LogFederation|WriteFederationError|FederationPermissionScopeDigest' -count=1
+
+  # client-updater 是发布内嵌的 Java 运行时组件；PR 阶段按模块并行跑 build（含 test 与 jar），
+  # 不把 wedge 与 updater-core 串在同一条关键路径上。CI 与 release 统一使用 JDK21 运行 Gradle，
+  # 编译目标仍由各模块的 --release 8 约束，口径与发版一致。
+  java-quality:
+    name: Java Test / ${{ matrix.module }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - module: updater-core
+            task: ':updater-core:build'
+          - module: wedge
+            task: ':wedge:build'
+    steps:
+      - name: Checkout（不需子模块，Java 质量门禁）
+        uses: actions/checkout@v7
+        with:
+          submodules: false
+
+      - name: Setup Java
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+          cache-dependency-path: client-updater/**/*.gradle*
+
+      - name: Gradle build（含单元测试与 jar）
+        shell: bash
+        working-directory: client-updater
+        run: ./gradlew --no-daemon --stacktrace ${{ matrix.task }}
 
   # Agent 可证安全闸（FR-388）：策略契约 + 运维面 HTTP 矩阵 + MCP 无状态化契约 + jmagent 单测。
   # 不替代全量 go test ./...（release 仍跑）；本 job 在 PR/分支 push 快速拦截 agent 策略回归。

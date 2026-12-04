@@ -58,10 +58,7 @@ final class ProgressModel {
             return 0.0;
         }
         double f = (double) doneBytes / (double) totalBytes;
-        if (f < 0) {
-            return 0.0;
-        }
-        return f > 1.0 ? 1.0 : f;
+        return Math.min(1.0, Math.max(0.0, f));
     }
 
     /** 当前速度（字节/秒）；样本不足或停滞为 0。 */

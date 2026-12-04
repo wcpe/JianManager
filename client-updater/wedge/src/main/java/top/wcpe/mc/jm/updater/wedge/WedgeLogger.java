@@ -2,6 +2,7 @@ package top.wcpe.mc.jm.updater.wedge;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.util.logging.FileHandler;
 import java.util.logging.Formatter;
 import java.util.logging.Level;
@@ -28,15 +29,13 @@ final class WedgeLogger implements AutoCloseable {
     }
 
     static WedgeLogger create(File gameDir) {
-        FileHandler handler = null;
+        FileHandler handler;
         Logger logger = Logger.getLogger("top.wcpe.mc.jm.updater.wedge." + System.identityHashCode(gameDir));
         logger.setUseParentHandlers(false);
         logger.setLevel(Level.ALL);
         try {
             File logDir = new File(new File(gameDir, ".jm-updater"), "logs");
-            if (!logDir.isDirectory()) {
-                logDir.mkdirs();
-            }
+            Files.createDirectories(logDir.toPath());
             File logFile = new File(logDir, "wedge.log");
             LocalLogRotator.prepare(logFile);
             handler = new FileHandler(logFile.getAbsolutePath(), true);
