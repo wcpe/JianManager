@@ -402,3 +402,19 @@ func TestRedecodeOutput_RotatesWrapperRestartEpoch(t *testing.T) {
 		t.Fatalf("自动重启后重解不得混入上一轮输出: %q", text)
 	}
 }
+
+// TestRawOutputRingPreservesSplitCRLFBoundary 回归：CRLF 跨帧时，淘汰 CR 所在帧
+// 不得让留下的裸 LF 在重绘里变成额外空行。
+func TestRawOutputRingPreservesSplitCRLFBoundary(t *testing.T) {
+	ring := &rawOutputRing{
+		frames: []rawFrame{
+			{stream: "stdout", data: []byte{'x', 13}},
+			{stream: "stdout", data: []byte{10, 'n', 'e', 'x', 't'}},
+		},
+		bytes: rawOutputRingCap,
+	}
+	ring.append("stdout", []byte("z"))
+	if len(ring.frames) == 0 || len(ring.frames[0].data) < 2 || ring.frames[0].data[0] != 13 || ring.frames[0].data[1] != 10 {
+		t.Fatalf("淘汰后应补回 CRLF 边界: %+v", ring.frames)
+	}
+}

@@ -31,8 +31,17 @@ func (r *rawOutputRing) append(stream string, data []byte) {
 	r.frames = append(r.frames, rawFrame{stream: stream, data: cp})
 	r.bytes += len(cp)
 	for r.bytes > rawOutputRingCap && len(r.frames) > 0 {
-		r.bytes -= len(r.frames[0].data)
+		dropped := r.frames[0]
+		r.bytes -= len(dropped.data)
 		r.frames = r.frames[1:]
+		// 管道分包可能把 CRLF 拆在两帧。若 CR 所在帧被挤出而 LF 帧留下，
+		// 重绘会把裸 LF 当成额外空行并多删一行旧日志；把 CR 补回留存帧，
+		// 代价最多一个字节，换行边界与重绘行数保持真实。
+		if len(r.frames) > 0 && len(dropped.data) > 0 && len(r.frames[0].data) > 0 &&
+			dropped.stream == r.frames[0].stream && dropped.data[len(dropped.data)-1] == 13 && r.frames[0].data[0] == 10 {
+			r.frames[0].data = append([]byte{13}, r.frames[0].data...)
+			r.bytes++
+		}
 	}
 }
 
