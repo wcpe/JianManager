@@ -33,9 +33,8 @@ func (r *outputChunkRing) Write(stream, data string) {
 		r.chunks = r.chunks[:active]
 		r.head = 0
 	}
-	if len(data) > r.cap {
-		data = trimUTF8Prefix(data, len(data)-r.cap)
-	}
+	// 超大新块不提前裁剪：先按全量计入窗口，再由统一淘汰逻辑裁掉越窗前缀。
+	// 若先在字符边界多裁掉几字节又用旧输出填满窗口，回放会把本不相邻的文本拼起来。
 	r.chunks = append(r.chunks, RedrawChunk{Stream: stream, Data: data})
 	r.bytes += len(data)
 	for overflow := r.bytes - r.cap; overflow > 0 && r.head < len(r.chunks); {

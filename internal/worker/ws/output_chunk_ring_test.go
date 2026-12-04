@@ -60,3 +60,13 @@ func TestOutputChunkRingCompactsEvictedSlots(t *testing.T) {
 		t.Fatalf("字节窗口超过容量: %d", len(ring.Text()))
 	}
 }
+
+// TestOutputChunkRingOversizedWriteKeepsContiguousSuffix 回归（review）：超大写入
+// 在 UTF-8 边界多裁掉的字节也是已丢弃历史，不能用更旧输出回填窗口。
+func TestOutputChunkRingOversizedWriteKeepsContiguousSuffix(t *testing.T) {
+	ring := newOutputChunkRing(10)
+	ring.Write("stdout", "old-")
+	ring.Write("stdout", "中abcdefghi")
+
+	assert.Equal(t, "abcdefghi", ring.Text())
+}
