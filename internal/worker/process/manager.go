@@ -131,6 +131,11 @@ type Manager struct {
 	// 由 outputDecodersMu 保护，与主锁分离以免输出热路径与实例表锁相互争用。
 	outputDecodersMu sync.Mutex
 	outputDecoders   map[string]*outputDecoder
+	rawRings         map[string]*rawOutputRing
+	// outputPublicationLocks 按实例串行「解码+发布」整段动作。人工重解复用同一把锁
+	// 包住快照与重绘发布，避免已解码未发布的输出在重绘后重复插队。
+	outputPublicationLocks map[string]*outputPublicationLockEntry
+	outputPublicationMu    sync.Mutex
 	// encodingSpecs 是每实例的控制台编码配置：显式取值（auto/utf8/gbk）+ 实例类型标签
 	// （类型记忆键的组成部分）。由 CP 随 CreateInstance 下发登记。
 	encodingSpecs map[string]instanceEncodingSpec
@@ -324,6 +329,47 @@ func (m *Manager) SetOutputHandler(handler func(instanceID string, stream string
 	m.onOutput = handler
 }
 
+type outputPublicationLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+func (m *Manager) acquireOutputPublicationLock(instanceID string) func() {
+	m.outputPublicationMu.Lock()
+	if m.outputPublicationLocks == nil {
+		m.outputPublicationLocks = make(map[string]*outputPublicationLockEntry)
+	}
+	entry := m.outputPublicationLocks[instanceID]
+	if entry == nil {
+		entry = &outputPublicationLockEntry{}
+		m.outputPublicationLocks[instanceID] = entry
+	}
+	entry.refs++
+	m.outputPublicationMu.Unlock()
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		m.outputPublicationMu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(m.outputPublicationLocks, instanceID)
+		}
+		m.outputPublicationMu.Unlock()
+	}
+}
+
+// emitOutput 串行完成一路原始输出的解码与发布。重解必须观察「原始帧已留存且
+// 对应解码文本已发布」的干净边界；若只串行 WS 写，已解码未发布的帧会被重绘包含、
+// 随后又以普通输出重复出现。
+func (m *Manager) emitOutput(instanceID, stream string, data []byte) {
+	if m == nil || m.onOutput == nil {
+		return
+	}
+	release := m.acquireOutputPublicationLock(instanceID)
+	defer release()
+	m.onOutput(instanceID, stream, m.decodeOutput(instanceID, stream, data))
+}
+
 // decodeOutput 用**按实例 + 流**的流式解码器把原始输出字节转成 UTF-8。
 //
 // 取代旧的全局部级 gbkToUTF8：后者对每个字节块独立判定，块边界切断多字节字符时
@@ -341,13 +387,9 @@ func (m *Manager) decodeOutput(instanceID, stream string, data []byte) []byte {
 		m.outputDecoders = make(map[string]*outputDecoder)
 	}
 	key := outputDecoderKey(instanceID, stream)
-	dec, ok := m.outputDecoders[key]
-	if !ok {
-		// 实例无任何存活解码器 = 上一进程的所有流都已 EOF 清空（或尚未启动）——
-		// 这是流层面的纪元边界：daemon wrapper 内部自动重启游戏进程不经 manager.Start，
-		// 管理面纪元钩子不触发，若不在此提升快照，编码变更要等手动重启才生效。
-		// 反之只要还有流存活，中途新流沿用旧快照，运行中改编码不会误解当前进程输出。
-		hasLive := false
+	_, decoderExists := m.outputDecoders[key]
+	hasLive := decoderExists
+	if !hasLive {
 		prefix := instanceID + "\x00"
 		for k := range m.outputDecoders {
 			if strings.HasPrefix(k, prefix) {
@@ -355,15 +397,28 @@ func (m *Manager) decodeOutput(instanceID, stream string, data []byte) []byte {
 				break
 			}
 		}
-		if !hasLive && m.encodingSpecs != nil {
+	}
+	if !hasLive {
+		// 所有流都 EOF 后的第一块输出是 wrapper 内部新 Java 运行纪元（自动重启不经过
+		// manager.Start）。原始留存必须与解码器同纪元轮转，否则重解会把上一轮崩溃文本
+		// 翻进新一轮控制台和崩溃快照。须在捕获本帧前清上一轮留存；实例首次输出时
+		// 没有旧 ring，本操作自然为空。
+		m.clearRawOutputLocked(instanceID)
+		if m.encodingSpecs != nil {
 			if m.activeEncodingSpecs == nil {
 				m.activeEncodingSpecs = make(map[string]instanceEncodingSpec)
 			}
 			m.activeEncodingSpecs[instanceID] = m.encodingSpecs[instanceID]
 		}
-		dec = m.newOutputDecoderForInstance(instanceID)
+	}
+	// 留存未解码原始字节：控制台「按编码重解」以它重放历史——解码后文本不可逆，
+	// 误判锁定时替换符已销毁原始信息，重解必须从原始字节出发。
+	m.captureRawLocked(instanceID, stream, data)
+	if !decoderExists {
+		dec := m.newOutputDecoderForInstance(instanceID)
 		m.outputDecoders[key] = dec
 	}
+	dec := m.outputDecoders[key]
 	m.outputDecodersMu.Unlock()
 	return dec.Write(data)
 }
@@ -487,6 +542,8 @@ func (m *Manager) flushOutputStreams(instanceID string) {
 	if m == nil || m.onOutput == nil {
 		return
 	}
+	release := m.acquireOutputPublicationLock(instanceID)
+	defer release()
 	for _, stream := range []string{"stdout", "stderr"} {
 		if data := m.flushOutputDecoder(instanceID, stream); len(data) > 0 {
 			m.onOutput(instanceID, stream, data)
@@ -504,6 +561,9 @@ func (m *Manager) resetOutputDecoder(instanceID string) {
 	}
 	prefix := instanceID + "\x00"
 	m.outputDecodersMu.Lock()
+	// 新运行纪元的原始留存一并清空：重解语义对齐终端环形缓冲（只含本轮输出），
+	// 否则上一轮的原始字节会被翻进新一轮的重绘。
+	m.clearRawOutputLocked(instanceID)
 	// 新纪元开始：把最新登记的编码规格提升为本纪元生效快照（「对下次启动生效」语义）。
 	if m.encodingSpecs != nil {
 		if m.activeEncodingSpecs == nil {
@@ -1525,6 +1585,51 @@ func (m *Manager) removeLocked(uuid string, inst *Instance) error {
 	m.dropHealthAccounting(uuid)
 	m.mu.Unlock()
 
+	// 控制台编码状态回收前先等输出流自然排空。强杀后管道闭合有毫秒级延迟，若抢先删除
+	// 流解码器，waitLoop 的 EOF 排空会找不到解码器，无换行的末行尾部（崩溃/停止
+	// 诊断往往正是它）就此丢失——解码器在流 EOF 时由 flushOutputDecoder 自清，
+	// 无需在此删除；这里只等它收敛。超时兜底管道被孤立孙进程继承、永不闭合的
+	// 病态场景：彼时尾部本就不可达，不再等。
+	drained := m.waitOutputDrained(uuid, 2*time.Second)
+
+	// 原始输出留存（重解用，单实例上限 256KiB）按实例键控、无 EOF 自清路径，
+	// 实例删除后必须在此释放，否则随建删循环无界累积。管道闭合后不会再有新字节
+	// 到达，此时删除不会被迟到输出重建。
+	type retainedDecoder struct {
+		stream string
+		dec    *outputDecoder
+	}
+	var retained []retainedDecoder
+	m.outputDecodersMu.Lock()
+	if m.rawRings != nil {
+		delete(m.rawRings, uuid)
+	}
+	if !drained {
+		// 超时仍未 EOF 的流解码器在此强清：宿主实例已删除，留着只会随建删循环
+		// 无界累积。强清前先取出解码器，锁外 Flush 交付已接收但未排空的尾部——
+		// 崩溃/停止诊断常是无换行末行，直接丢弃会把删除前最后的证据抹掉。
+		prefix := uuid + "\x00"
+		for key, dec := range m.outputDecoders {
+			if strings.HasPrefix(key, prefix) {
+				delete(m.outputDecoders, key)
+				retained = append(retained, retainedDecoder{stream: key[len(prefix):], dec: dec})
+			}
+		}
+	}
+	m.outputDecodersMu.Unlock()
+	if m.onOutput != nil {
+		for _, item := range retained {
+			// 超时强清不是 EOF：Flush 只为保留尾部证据，半截字符触发的强判定
+			// 不得写入同类实例共享的编码记忆。
+			item.dec.mu.Lock()
+			item.dec.onDecision = nil
+			item.dec.mu.Unlock()
+			if data := item.dec.Flush(); len(data) > 0 {
+				m.onOutput(uuid, item.stream, data)
+			}
+		}
+	}
+
 	// 排空实例清单的异步写盘：崩溃记账经 markStrategyState 触发 refreshInstanceIndexAsync，
 	// Remove 返回后 serversDir 里可能仍有在飞的 instances.json 写操作，会与调用方清理
 	// 数据根（测试里的 t.TempDir）竞出 "directory not empty" 的偶发失败。
@@ -1545,6 +1650,31 @@ func (m *Manager) waitInstanceIndexIdle(timeout time.Duration) {
 			return
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// waitOutputDrained 等待实例的全部输出流 EOF 自清（流解码器清空）或超时。
+// 管道闭合后不会再有新字节到达，是回收实例级输出状态的安全时点。
+// 返回是否自然排空（false=超时，调用方须兜底强清）。
+func (m *Manager) waitOutputDrained(uuid string, timeout time.Duration) bool {
+	prefix := uuid + "\x00"
+	deadline := time.Now().Add(timeout)
+	for {
+		m.outputDecodersMu.Lock()
+		remaining := 0
+		for key := range m.outputDecoders {
+			if strings.HasPrefix(key, prefix) {
+				remaining++
+			}
+		}
+		m.outputDecodersMu.Unlock()
+		if remaining == 0 {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

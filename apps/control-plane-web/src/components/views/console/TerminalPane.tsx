@@ -1,8 +1,14 @@
 import { useState, type KeyboardEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Eye, Maximize2, Minimize2, Pencil, Play, RotateCcw, Search, ZoomIn, ZoomOut } from 'lucide-react'
+import { Eye, Languages, Maximize2, Minimize2, Pencil, Play, RotateCcw, Search, ZoomIn, ZoomOut } from 'lucide-react'
 
 import { Button } from '@jianmanager/ui/components/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@jianmanager/ui/components/dropdown-menu'
 import { Toggle } from '@jianmanager/ui/components/toggle'
 import { cn } from '@jianmanager/ui'
 import { ConsoleCommandBar } from '@/components/views/console/ConsoleCommandBar'
@@ -202,6 +208,31 @@ export function TerminalPane({
             <RotateCcw className="mr-1 size-3.5" />
             {t('instanceDetail.terminalReconnect')}
           </Button>
+          {/* 编码重解：人在回路裁决乱码——机器猜编码存在理论不可判定区，
+              用户一眼看懂乱码时点一下即整屏重绘；Worker 侧同步钉死存活解码器
+              （作用域限于本实例本纪元）。持久化仍走实例配置的编码下拉。 */}
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="h-7 rounded-md px-2 text-xs"
+                title={t('instanceDetail.terminalRedecodeHint')}
+                data-testid="terminal-redecode-trigger"
+              >
+                <Languages className="mr-1 size-3.5" />
+                {t('instanceDetail.terminalRedecode')}
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem data-testid="terminal-redecode-gbk" onClick={() => terminalSessionManager.redecode(instanceId, 'gbk')}>
+                {t('instanceDetail.terminalRedecodeGbk')}
+              </DropdownMenuItem>
+              <DropdownMenuItem data-testid="terminal-redecode-utf8" onClick={() => terminalSessionManager.redecode(instanceId, 'utf8')}>
+                {t('instanceDetail.terminalRedecodeUtf8')}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
           {/*
             搜索是**单个开关态**（点开即开、面板关闭即关），不是动作按钮 —— 正是 Toggle 的语义
             （data-state=on/off + aria-pressed）。此前用 Button + 手写 aria-pressed，二者靠人肉

@@ -1147,6 +1147,17 @@ func runWorker() {
 		}
 	})
 
+	// 控制台编码重解：人在回路裁决乱码，重放留存原始字节整屏重绘。
+	terminalServer.SetRedecodeHandler(func(instanceID, charset string, publish func([]ws.RedrawChunk)) bool {
+		return manager.RedecodeOutputAndPublish(instanceID, charset, func(chunks []process.RedecodeChunk) {
+			out := make([]ws.RedrawChunk, len(chunks))
+			for i, chunk := range chunks {
+				out[i] = ws.RedrawChunk{Stream: chunk.Stream, Data: chunk.Data}
+			}
+			publish(out)
+		})
+	})
+
 	// 插件桥服务端（ServerProbe 反向 WS）：与终端 WS 并列、同一监听端口。
 	// 探针主动连入 /ws/plugin-bridge，事件经 gRPC StreamPluginEvents 冒泡到 CP；token 校验使用 CP 下发的专用 WS 密钥。
 	pluginBridge := ws.NewPluginBridgeServer(wsTokenSecret)
