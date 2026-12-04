@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -311,13 +312,25 @@ func (s *TerminalServer) pingLoop(conn *websocket.Conn, stop <-chan struct{}) {
 
 func mergeAdjacentChunks(chunks []RedrawChunk) []RedrawChunk {
 	out := make([]RedrawChunk, 0, len(chunks))
-	for _, chunk := range chunks {
-		if n := len(out); n > 0 && out[n-1].Stream == chunk.Stream {
-			out[n-1].Data += chunk.Data
-		} else {
-			out = append(out, chunk)
+	var data strings.Builder
+	stream := ""
+	started := false
+	flush := func() {
+		if started {
+			out = append(out, RedrawChunk{Stream: stream, Data: data.String()})
+			data.Reset()
 		}
 	}
+	for _, chunk := range chunks {
+		if started && chunk.Stream != stream {
+			flush()
+			started = false
+		}
+		stream = chunk.Stream
+		started = true
+		data.WriteString(chunk.Data)
+	}
+	flush()
 	return out
 }
 
