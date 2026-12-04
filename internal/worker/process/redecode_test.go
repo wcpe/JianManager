@@ -77,14 +77,14 @@ func TestRedecodeOutput_FlipsLiveDecoder(t *testing.T) {
 	}
 }
 
-// TestRedecodeOutput_WritesTypeMemory 覆盖人工裁决写类型记忆：同类型实例跟着受益。
-func TestRedecodeOutput_WritesTypeMemory(t *testing.T) {
+// TestRedecodeOutput_DoesNotWriteTypeMemory 覆盖越权防线：人工裁决只作用于本实例。
+func TestRedecodeOutput_DoesNotWriteTypeMemory(t *testing.T) {
 	m := NewManager(t.TempDir())
 	memPath := t.TempDir() + "/mem.json"
 	m.SetEncodingMemoryPath(memPath)
 	m.SetConsoleEncoding("inst-1", "auto", "minecraft_java", "daemon", "java -jar server.jar")
 
-	_ = m.decodeOutput("inst-1", "stdout", gbkEncode(t, "系统\n"))
+	_ = m.decodeOutput("inst-1", "stdout", []byte("hello\n"))
 	if _, ok := m.RedecodeOutput("inst-1", "gbk"); !ok {
 		t.Fatal("重解应成功")
 	}
@@ -96,8 +96,8 @@ func TestRedecodeOutput_WritesTypeMemory(t *testing.T) {
 		t.Fatal("记忆应已启用")
 	}
 	key := encodingMemoryKey("minecraft_java", "daemon", "java -jar server.jar")
-	if got := mem.lookup(key); got != "gbk" {
-		t.Fatalf("人工重解应写类型记忆 gbk，得到: %q", got)
+	if got := mem.lookup(key); got != "" {
+		t.Fatalf("人工重解不得写节点级类型记忆，得到: %q", got)
 	}
 }
 
@@ -383,5 +383,22 @@ func TestRemoveForceFlushDoesNotWriteTypeMemory(t *testing.T) {
 	key := encodingMemoryKey("minecraft_java", "daemon", "java -jar server.jar")
 	if got := mem.lookup(key); got != "" {
 		t.Fatalf("超时强清不得写共享类型记忆，得到: %q", got)
+	}
+}
+
+// TestRedecodeOutput_RotatesWrapperRestartEpoch 回归：daemon 内部自动重启不经过
+// manager.Start；全部流 EOF 后第一块输出必须开启新的原始留存纪元。
+func TestRedecodeOutput_RotatesWrapperRestartEpoch(t *testing.T) {
+	m := NewManager(t.TempDir())
+	_ = m.decodeOutput("inst-1", "stdout", []byte("old crash\n"))
+	_ = m.flushOutputDecoder("inst-1", "stdout")
+	_ = m.decodeOutput("inst-1", "stdout", []byte("new boot\n"))
+
+	chunks, ok := m.RedecodeOutput("inst-1", "utf8")
+	if !ok {
+		t.Fatal("重解应成功")
+	}
+	if text := redrawText(chunks); strings.Contains(text, "old crash") || !strings.Contains(text, "new boot") {
+		t.Fatalf("自动重启后重解不得混入上一轮输出: %q", text)
 	}
 }

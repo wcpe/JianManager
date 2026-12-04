@@ -42,7 +42,7 @@ func (r *rawOutputRing) append(stream string, data []byte) {
 // 返回按帧到达顺序交织且保留流身份的重绘分块；实例无留存输出时 ok=false。
 //
 // 副作用：存活的流解码器立即翻转为钉死模式（后续输出按同一编码解码），
-// 并按类型记忆键写入持久记忆——人工确认是最强类型信号，同类型实例跟着受益。
+// 但不写节点级类型记忆——终端授权按实例收口，不能扩散到操作者无权访问的实例。
 // 运行期动作不落实例配置：要持久化请走实例配置（显式配置在下一纪元仍覆盖此处翻转）。
 func (m *Manager) RedecodeOutput(instanceID, charset string) (chunks []RedecodeChunk, ok bool) {
 	if m == nil {
@@ -117,15 +117,10 @@ func (m *Manager) RedecodeOutput(instanceID, charset string) (chunks []RedecodeC
 	spec.encoding = charset
 	m.activeEncodingSpecs[instanceID] = spec
 
-	// 人工确认是最强类型信号：写记忆让同类型实例首行即对。
-	mem := m.encodingMemory
+	// 不写节点级类型记忆：终端令牌只授权当前实例，人工重解若扩散到同键实例，
+	// 就越过该令牌边界改写了操作者无权访问的控制台。类型记忆只保留输出 EOF
+	// 自然判定的信号；人工裁决的作用域止于本实例本纪元。
 	m.outputDecodersMu.Unlock()
-
-	if mem != nil {
-		if key := encodingMemoryKey(spec.instanceType, spec.processType, spec.startCommand); key != "" {
-			mem.store(key, charset)
-		}
-	}
 
 	// 只有已结束（EOF 自清后无存活解码器）的流才在重绘里 Flush：存活流的末尾
 	// 可能只是写边界切开的多字节字符，剩余字节随后会经接管解码器补发；提前 Flush
