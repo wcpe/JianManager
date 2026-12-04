@@ -87,11 +87,13 @@ func (m *Manager) RedecodeOutput(instanceID, charset string) (chunks []RedecodeC
 	// 流无需接管。decodeOutput 与替换 decoder 的并发间隙已在既有设计评审中按
 	// 毫秒级显示竞态接受，本处保证的是接管状态本身不丢字符边界。
 	prefix := instanceID + "\x00"
+	streamLive := map[string]bool{}
 	for key := range m.outputDecoders {
 		if len(key) < len(prefix) || key[:len(prefix)] != prefix {
 			continue
 		}
 		stream := key[len(prefix):]
+		streamLive[stream] = true
 		if dec, exists := liveDecs[stream]; exists {
 			m.outputDecoders[key] = dec
 		} else {
@@ -125,9 +127,13 @@ func (m *Manager) RedecodeOutput(instanceID, charset string) (chunks []RedecodeC
 		}
 	}
 
-	// 重绘尾部按首次出现流序追加。此时流并未结束，Flush 只用于把快照末尾的
-	// 证据展示给操作者；接管后续输出的 liveDecs 不经过 Flush，字符边界状态完整保留。
+	// 只有已结束（EOF 自清后无存活解码器）的流才在重绘里 Flush：存活流的末尾
+	// 可能只是写边界切开的多字节字符，剩余字节随后会经接管解码器补发；提前 Flush
+	// 会先画一个替换符、后再补完整字符，造成重复与假损坏。
 	for _, stream := range streamOrder {
+		if streamLive[stream] {
+			continue
+		}
 		if data := replayDecs[stream].Flush(); len(data) > 0 {
 			chunks = append(chunks, RedecodeChunk{Stream: stream, Data: string(data)})
 		}

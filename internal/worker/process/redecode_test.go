@@ -157,8 +157,12 @@ func TestRedecodeOutput_PreservesSplitCharacterState(t *testing.T) {
 
 	utf8Bytes := []byte("中")
 	_ = m.decodeOutput("inst-1", "stdout", utf8Bytes[:2])
-	if _, ok := m.RedecodeOutput("inst-1", "utf8"); !ok {
+	chunks, ok := m.RedecodeOutput("inst-1", "utf8")
+	if !ok {
 		t.Fatal("重解应成功")
+	}
+	if text := redrawText(chunks); text != "" {
+		t.Fatalf("存活流的未完成字符不得提前 Flush 成替换符，重绘得到: %q", text)
 	}
 
 	out := string(m.decodeOutput("inst-1", "stdout", utf8Bytes[2:]))
