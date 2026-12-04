@@ -40,3 +40,4 @@ jobs:
           use-annotations: false
           post-pr-comment: false
           pr-mode: false
+          use-caches: false

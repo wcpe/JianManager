@@ -68,6 +68,7 @@ test('Java 矩阵留在 CI 门禁，Qodana 独立为信息性 workflow', () => {
   assert.match(qodanaWorkflow, /--only-directory client-updater --config qodana-client-updater\.yaml/)
   assert.match(qodanaWorkflow, /upload-result:\s*true/)
   assert.match(qodanaWorkflow, /pr-mode:\s*false/)
+  assert.match(qodanaWorkflow, /use-caches:\s*false/)
   assert.match(qodanaConfig, /linter:\s*jetbrains\/qodana-jvm-community:2026\.3/)
   assert.match(qodanaConfig, /projectJDK:\s*['"]21['"]/)
 })
