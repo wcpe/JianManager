@@ -47,9 +47,6 @@
 #
 # java-quality：client-updater 的 updater-core / wedge 两模块矩阵并行执行 Gradle build
 #   （含单元测试与 jar）。发布产物内嵌这两个 jar，PR 阶段必须拦住编译/测试回归。
-# qodana-client-updater：Qodana Community 只扫描 client-updater，首轮作为信息性检查，
-#   报告以工件留存；待人工评估误报后再决定是否收紧为阻断质量门。
-#
 # workflow-contract：发布工作流契约闸（脚本 release-metadata.test.mjs）。
 #   断言 ci.yml / release.yml 的触发条件、runner 与版本来源；原先只在 release.yml 里跑，
 #   而 release.yml 不挂 PR，故契约被改坏时 PR 全绿、合入主干才红。前移到 PR 门禁堵住该缺口。
@@ -366,33 +363,6 @@ jobs:
         shell: bash
         working-directory: client-updater
         run: ./gradlew --no-daemon --stacktrace ${{ matrix.task }}
-
-  # Qodana Community 覆盖 Java/Kotlin/Groovy；本仓只有 client-updater 是 JVM 项目，
-  # 按 monorepo 方式用 --only-directory 限定扫描范围。首轮先作为信息性检查：
-  # 不设 fail-threshold、不发 PR 评论/注解，报告以工件留存，待人工评估误报后再收紧质量门。
-  qodana-client-updater:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout（Qodana 需要完整历史定位变更）
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          fetch-depth: 0
-          submodules: false
-
-      - name: Qodana Scan（client-updater）
-        uses: JetBrains/qodana-action@v2026.3
-        with:
-          args: |
-            --only-directory client-updater --config qodana-client-updater.yaml
-          artifact-name: qodana-client-updater
-          upload-result: true
-          use-annotations: false
-          post-pr-comment: false
-          pr-mode: false
 
   # Agent 可证安全闸（FR-388）：策略契约 + 运维面 HTTP 矩阵 + MCP 无状态化契约 + jmagent 单测。
   # 不替代全量 go test ./...（release 仍跑）；本 job 在 PR/分支 push 快速拦截 agent 策略回归。

@@ -1,0 +1,42 @@
+# client-updater 的 Qodana Community 静态扫描。
+#
+# 独立 workflow 是有意的：扫描结果首轮只做信息性报告，不能成为 ci.yml 整体结论的一部分，
+# 否则 release.yml 的 verify-ci 会把扫描器自身故障也当成发布阻断。待人工评估误报与稳定性后，
+# 再决定是否收紧质量门或并入正式门禁。
+
+name: qodana
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qodana-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  qodana-client-updater:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout（使用事件合并 revision，兼容未带扫描配置的旧分支）
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          submodules: false
+
+      - name: Qodana Scan（client-updater）
+        uses: JetBrains/qodana-action@v2026.3
+        with:
+          args: |
+            --only-directory client-updater --config qodana-client-updater.yaml
+          artifact-name: qodana-client-updater
+          upload-result: true
+          use-annotations: false
+          post-pr-comment: false
+          pr-mode: false
