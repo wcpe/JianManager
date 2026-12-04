@@ -132,6 +132,10 @@ type Manager struct {
 	outputDecodersMu sync.Mutex
 	outputDecoders   map[string]*outputDecoder
 	rawRings         map[string]*rawOutputRing
+	// outputPublicationLocks 按实例串行「解码+发布」整段动作。人工重解复用同一把锁
+	// 包住快照与重绘发布，避免已解码未发布的输出在重绘后重复插队。
+	outputPublicationLocks map[string]*outputPublicationLockEntry
+	outputPublicationMu    sync.Mutex
 	// encodingSpecs 是每实例的控制台编码配置：显式取值（auto/utf8/gbk）+ 实例类型标签
 	// （类型记忆键的组成部分）。由 CP 随 CreateInstance 下发登记。
 	encodingSpecs map[string]instanceEncodingSpec
@@ -325,6 +329,47 @@ func (m *Manager) SetOutputHandler(handler func(instanceID string, stream string
 	m.onOutput = handler
 }
 
+type outputPublicationLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+func (m *Manager) acquireOutputPublicationLock(instanceID string) func() {
+	m.outputPublicationMu.Lock()
+	if m.outputPublicationLocks == nil {
+		m.outputPublicationLocks = make(map[string]*outputPublicationLockEntry)
+	}
+	entry := m.outputPublicationLocks[instanceID]
+	if entry == nil {
+		entry = &outputPublicationLockEntry{}
+		m.outputPublicationLocks[instanceID] = entry
+	}
+	entry.refs++
+	m.outputPublicationMu.Unlock()
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		m.outputPublicationMu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(m.outputPublicationLocks, instanceID)
+		}
+		m.outputPublicationMu.Unlock()
+	}
+}
+
+// emitOutput 串行完成一路原始输出的解码与发布。重解必须观察「原始帧已留存且
+// 对应解码文本已发布」的干净边界；若只串行 WS 写，已解码未发布的帧会被重绘包含、
+// 随后又以普通输出重复出现。
+func (m *Manager) emitOutput(instanceID, stream string, data []byte) {
+	if m == nil || m.onOutput == nil {
+		return
+	}
+	release := m.acquireOutputPublicationLock(instanceID)
+	defer release()
+	m.onOutput(instanceID, stream, m.decodeOutput(instanceID, stream, data))
+}
+
 // decodeOutput 用**按实例 + 流**的流式解码器把原始输出字节转成 UTF-8。
 //
 // 取代旧的全局部级 gbkToUTF8：后者对每个字节块独立判定，块边界切断多字节字符时
@@ -497,6 +542,8 @@ func (m *Manager) flushOutputStreams(instanceID string) {
 	if m == nil || m.onOutput == nil {
 		return
 	}
+	release := m.acquireOutputPublicationLock(instanceID)
+	defer release()
 	for _, stream := range []string{"stdout", "stderr"} {
 		if data := m.flushOutputDecoder(instanceID, stream); len(data) > 0 {
 			m.onOutput(instanceID, stream, data)

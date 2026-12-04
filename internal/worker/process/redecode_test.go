@@ -418,3 +418,50 @@ func TestRawOutputRingPreservesSplitCRLFBoundary(t *testing.T) {
 		t.Fatalf("淘汰后应以边界元数据保留 CRLF: %+v", ring.frames)
 	}
 }
+
+// TestRedecodeOutputAndPublishWaitsForInFlightOutput 回归：已解码但卡在发布回调里的
+// 输出仍持有实例发布锁，重绘必须排在它之后；否则同一帧会先被重绘包含、随后又以普通输出重复。
+func TestRedecodeOutputAndPublishWaitsForInFlightOutput(t *testing.T) {
+	m := NewManager(t.TempDir())
+	outputStarted := make(chan struct{})
+	releaseOutput := make(chan struct{})
+	published := make(chan struct{})
+	m.SetOutputHandler(func(_, _ string, _ []byte) {
+		close(outputStarted)
+		<-releaseOutput
+	})
+
+	line := "hello" + string(byte(10))
+	outputDone := make(chan struct{})
+	go func() {
+		m.emitOutput("inst-1", "stdout", []byte(line))
+		close(outputDone)
+	}()
+	<-outputStarted
+
+	redecodeDone := make(chan bool, 1)
+	go func() {
+		redecodeDone <- m.RedecodeOutputAndPublish("inst-1", "utf8", func(chunks []RedecodeChunk) {
+			if redrawText(chunks) != line {
+				t.Errorf("重绘应包含已留存输出，实际 %q", redrawText(chunks))
+			}
+			close(published)
+		})
+	}()
+
+	select {
+	case <-published:
+		t.Fatal("普通输出发布完成前重绘不得插队")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(releaseOutput)
+	<-outputDone
+	select {
+	case ok := <-redecodeDone:
+		if !ok {
+			t.Fatal("已有输出时重解应成功")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("重解未在普通输出发布后完成")
+	}
+}

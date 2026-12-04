@@ -82,7 +82,7 @@ type TerminalServer struct {
 	buffers    map[string]*outputChunkRing // per-instance 分块环形缓冲区
 	onStdin    StdinHandler
 	onResize   ResizeHandler
-	onRedecode func(instanceID, charset string) ([]RedrawChunk, bool)
+	onRedecode func(instanceID, charset string, publish func([]RedrawChunk)) bool
 
 	// pingPeriod / pongWait 控制保活心跳，默认取包级常量；
 	// pingPeriod<=0 禁用主动 ping、pongWait<=0 不设读超时（仅测试用于模拟「无心跳」链路）。
@@ -130,8 +130,9 @@ func (s *TerminalServer) SetStdinHandler(handler StdinHandler) {
 	s.onStdin = handler
 }
 
-// SetRedecodeHandler 设置控制台编码重解回调（返回按序且保留流身份的重绘分块）。
-func (s *TerminalServer) SetRedecodeHandler(handler func(instanceID, charset string) ([]RedrawChunk, bool)) {
+// SetRedecodeHandler 设置控制台编码重解回调。publish 由服务端提供，
+// 回调必须在持有自身输出边界锁时调用它，保证快照到重绘之间无普通输出插队。
+func (s *TerminalServer) SetRedecodeHandler(handler func(instanceID, charset string, publish func([]RedrawChunk)) bool) {
 	s.onRedecode = handler
 }
 
@@ -289,14 +290,12 @@ func (s *TerminalServer) handleSession(session *TerminalSession) {
 			// 人工编码裁决：重放留存原始输出重解，整屏重绘所有观察者。
 			// 与 stdin 同级要 write 权限——它翻转存活解码器并触达进程输出状态，不是只读动作。
 			if session.Permission == "write" && s.onRedecode != nil {
-				release := s.acquireOutputLock(session.InstanceID)
-				if chunks, ok := s.onRedecode(session.InstanceID, msg.Charset); ok {
-					// 普通 Broadcast 使用同一把实例锁：快照后的新输出不能在重绘前抢先入屏；
-					// 快照前已广播的输出又因原始帧先留存必然包含在重绘中。
+				s.onRedecode(session.InstanceID, msg.Charset, func(chunks []RedrawChunk) {
+					release := s.acquireOutputLock(session.InstanceID)
+					defer release()
 					s.ResetBuffer(session.InstanceID)
 					s.BroadcastRedraw(session.InstanceID, chunks)
-				}
-				release()
+				})
 			}
 		}
 	}

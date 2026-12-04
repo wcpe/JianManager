@@ -151,6 +151,23 @@ func (m *Manager) RedecodeOutput(instanceID, charset string) (chunks []RedecodeC
 	return chunks, true
 }
 
+// RedecodeOutputAndPublish 在实例输出发布锁内完成重解快照与重绘发布。
+// publish 回调必须把 chunks 写入终端后再返回；这样已解码未发布的输出不可能
+// 在重绘后重复插队，后续新输出也必然排在重绘之后。
+func (m *Manager) RedecodeOutputAndPublish(instanceID, charset string, publish func([]RedecodeChunk)) bool {
+	if m == nil {
+		return false
+	}
+	release := m.acquireOutputPublicationLock(instanceID)
+	defer release()
+	chunks, ok := m.RedecodeOutput(instanceID, charset)
+	if !ok {
+		return false
+	}
+	publish(chunks)
+	return true
+}
+
 // clearRawOutput 清空实例原始输出留存（新运行纪元调用）。
 // 调用方须持有 outputDecodersMu。
 func (m *Manager) clearRawOutputLocked(instanceID string) {

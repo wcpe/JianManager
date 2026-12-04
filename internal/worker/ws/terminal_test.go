@@ -49,11 +49,12 @@ func TestTerminalServerAcceptsControlPlaneToken(t *testing.T) {
 // 分块身份，前端才能按普通行缓冲路径处理跨流半行与 stderr 级别。
 func TestRedecodeBroadcastsStreamChunks(t *testing.T) {
 	server := NewTerminalServer(testSecret)
-	server.SetRedecodeHandler(func(instanceID, charset string) ([]RedrawChunk, bool) {
-		return []RedrawChunk{
+	server.SetRedecodeHandler(func(instanceID, charset string, publish func([]RedrawChunk)) bool {
+		publish([]RedrawChunk{
 			{Stream: "stdout", Data: "Loading "},
 			{Stream: "stderr", Data: "Permission denied\n"},
-		}, true
+		})
+		return true
 	})
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws/terminal", server.Handler())

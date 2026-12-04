@@ -262,14 +262,13 @@ func (d *daemonStrategy) readLoop(conn net.Conn) {
 		}
 		switch fr.Channel {
 		case daemon.ChannelStdout, daemon.ChannelStderr:
-			if d.mgr.onOutput != nil {
+			{
 				stream := "stdout"
 				if fr.Channel == daemon.ChannelStderr {
 					stream = "stderr"
 				}
 				// 按实例流式解码（跨块续传、源级粘滞），见 output_decoder.go。
-				data := d.mgr.decodeOutput(d.spec.UUID, stream, fr.Payload)
-				d.mgr.onOutput(d.spec.UUID, stream, data)
+				d.mgr.emitOutput(d.spec.UUID, stream, fr.Payload)
 			}
 		case daemon.ChannelControl:
 			// wrapper 上抛的进程退出事件：daemon 模式退出码只有 wrapper 能拿到，

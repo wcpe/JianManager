@@ -245,9 +245,9 @@ type instanceWriter struct {
 }
 
 func (w *instanceWriter) Write(p []byte) (n int, err error) {
-	if w.manager != nil && w.manager.onOutput != nil {
+	if w.manager != nil {
 		// 输出可能为 GBK（Windows cmd / 中文 locale JVM）；按实例流式解码为 UTF-8。
-		w.manager.onOutput(w.instanceID, w.stream, w.manager.decodeOutput(w.instanceID, w.stream, p))
+		w.manager.emitOutput(w.instanceID, w.stream, p)
 	}
 	return len(p), nil
 }
