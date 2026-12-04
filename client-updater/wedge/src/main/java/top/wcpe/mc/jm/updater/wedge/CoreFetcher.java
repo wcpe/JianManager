@@ -157,7 +157,8 @@ final class CoreFetcher {
             return target; // 同 sha256 已下载过
         }
 
-        for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+        // 成功 return、末次失败 throw；循环自然出口不可达，边界由循环体内判断表达。
+        for (int attempt = 1; ; attempt++) {
             File tmpFile = null;
             HttpURLConnection conn = null;
             try {
@@ -223,7 +224,6 @@ final class CoreFetcher {
                 // 网络错误，重试
             }
         }
-        throw new IOException("下载 core jar 失败");
     }
 
     // ---- 内部工具 ----
