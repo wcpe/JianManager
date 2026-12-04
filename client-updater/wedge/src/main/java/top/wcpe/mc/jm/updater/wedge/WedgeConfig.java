@@ -4,7 +4,7 @@ import java.io.File;
 import java.io.IOException;
 import java.io.UnsupportedEncodingException;
 import java.net.URLEncoder;
-import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Map;
 
@@ -43,7 +43,7 @@ final class WedgeConfig {
 
     /** 从配置文件加载；文件缺失/字段缺省按默认值。 */
     static WedgeConfig load(File configFile) throws IOException {
-        String text = new String(Files.readAllBytes(configFile.toPath()), Charset.forName("UTF-8"));
+        String text = new String(Files.readAllBytes(configFile.toPath()), StandardCharsets.UTF_8);
         return fromJson(text);
     }
 

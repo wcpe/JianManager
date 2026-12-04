@@ -74,7 +74,7 @@ final class Json {
         } else if (value instanceof String) {
             writeString((String) value, sb);
         } else if (value instanceof Boolean) {
-            sb.append(value.toString());
+            sb.append(value);
         } else if (value instanceof Number) {
             sb.append(numberToString((Number) value));
         } else {

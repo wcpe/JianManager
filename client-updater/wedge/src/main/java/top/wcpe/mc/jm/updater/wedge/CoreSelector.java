@@ -188,7 +188,7 @@ final class CoreSelector {
             if (log != null) {
                 log.warn("检测到 rollback.flag，执行手动回退");
             }
-            confirmedFlag.delete();
+            Files.deleteIfExists(confirmedFlag.toPath());
             clearPending(p);
             if (notEmpty(p.getProperty(K_PREV_SHA))) {
                 p.setProperty(K_SELECTED_SHA, p.getProperty(K_PREV_SHA));
@@ -200,7 +200,7 @@ final class CoreSelector {
                 p.remove(K_SELECTED_VERSION);
             }
             store(stateFile, p);
-            rollbackFlag.delete();
+            Files.deleteIfExists(rollbackFlag.toPath());
         }
 
         String pendingSha = p.getProperty(K_PENDING_SHA, "");
@@ -219,7 +219,7 @@ final class CoreSelector {
                 p.setProperty(K_SELECTED_VERSION, p.getProperty(K_PENDING_VERSION, "0"));
                 clearPending(p);
                 store(stateFile, p);
-                confirmedFlag.delete();
+                Files.deleteIfExists(confirmedFlag.toPath());
                 // 落到下方 normal 加载新 selected。
             } else if (tried) {
                 // 上次 trial 未确认（崩溃/早退）→ 回退：弃 pending，保留 selected（N-1）。
@@ -285,7 +285,7 @@ final class CoreSelector {
             public void run() {
                 try {
                     Thread.sleep(Math.max(1, seconds) * 1000L);
-                    coreDir.mkdirs();
+                    Files.createDirectories(coreDir.toPath());
                     if (!flag.exists()) {
                         // 仅 touch（建空文件）——无读改写竞态。
                         Files.write(flag.toPath(), new byte[0]);

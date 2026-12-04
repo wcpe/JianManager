@@ -27,13 +27,7 @@ final class GameDirResolver {
             }
         }
         // 2. 兜底：解析 sun.java.command 的 --gameDir <值> 或 --gameDir=<值>。
-        if (javaCommand != null) {
-            String fromCmd = parseGameDirFlag(javaCommand);
-            if (fromCmd != null) {
-                return fromCmd;
-            }
-        }
-        return null;
+        return javaCommand == null ? null : parseGameDirFlag(javaCommand);
     }
 
     /** 从命令行字符串解析 {@code --gameDir <值>} / {@code --gameDir=<值>}（值可带引号、可含空格当被引号包裹）。 */

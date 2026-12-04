@@ -157,7 +157,6 @@ final class CoreFetcher {
             return target; // 同 sha256 已下载过
         }
 
-        IOException lastError = null;
         for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
             File tmpFile = null;
             HttpURLConnection conn = null;
@@ -173,7 +172,7 @@ final class CoreFetcher {
                     throw new IOException("下载 core jar 失败，HTTP " + code + error);
                 }
 
-                coreDir.mkdirs();
+                Files.createDirectories(coreDir.toPath());
                 tmpFile = File.createTempFile("jm-core-", ".tmp", coreDir);
                 tmpFile.deleteOnExit();
 
@@ -196,7 +195,7 @@ final class CoreFetcher {
 
                 String actualSha = hexEncode(md.digest());
                 if (!actualSha.equalsIgnoreCase(info.sha256)) {
-                    tmpFile.delete();
+                    deleteQuietly(tmpFile);
                     throw new Sha256MismatchException(info.sha256, actualSha);
                 }
 
@@ -214,17 +213,17 @@ final class CoreFetcher {
                 if (log != null) {
                     log.warn("下载 core jar 异常 attempt=" + attempt + ": " + e);
                 }
-                lastError = e;
-                if (tmpFile != null) {
-                    tmpFile.delete();
-                }
+                deleteQuietly(tmpFile);
                 if (conn != null) {
                     try { conn.disconnect(); } catch (Exception ignore) { /* 关闭失败忽略 */ }
+                }
+                if (attempt == MAX_ATTEMPTS) {
+                    throw e;
                 }
                 // 网络错误，重试
             }
         }
-        throw lastError != null ? lastError : new IOException("下载 core jar 失败");
+        throw new IOException("下载 core jar 失败");
     }
 
     // ---- 内部工具 ----
@@ -289,6 +288,17 @@ final class CoreFetcher {
             buf.write(b, 0, n);
         }
         return new String(buf.toByteArray(), StandardCharsets.UTF_8);
+    }
+
+    private static void deleteQuietly(File file) {
+        if (file == null) {
+            return;
+        }
+        try {
+            Files.deleteIfExists(file.toPath());
+        } catch (IOException ignored) {
+            // 临时文件清理失败不覆盖下载主错误。
+        }
     }
 
     private static void atomicMove(File source, File target) throws IOException {
