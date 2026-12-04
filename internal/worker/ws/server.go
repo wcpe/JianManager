@@ -287,7 +287,7 @@ func (s *TerminalServer) handleSession(session *TerminalSession) {
 			}
 		case "redecode":
 			// 人工编码裁决：重放留存原始输出重解，整屏重绘所有观察者。
-			// 与 stdin 同级要 write 权限——它翻转存活解码器并写类型记忆，不是只读动作。
+			// 与 stdin 同级要 write 权限——它翻转存活解码器并触达进程输出状态，不是只读动作。
 			if session.Permission == "write" && s.onRedecode != nil {
 				release := s.acquireOutputLock(session.InstanceID)
 				if chunks, ok := s.onRedecode(session.InstanceID, msg.Charset); ok {

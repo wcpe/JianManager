@@ -210,7 +210,7 @@ export function TerminalPane({
           </Button>
           {/* 编码重解：人在回路裁决乱码——机器猜编码存在理论不可判定区，
               用户一眼看懂乱码时点一下即整屏重绘；Worker 侧同步钉死存活解码器
-              并写类型记忆（同类型实例随后受益）。持久化仍走实例配置的编码下拉。 */}
+              （作用域限于本实例本纪元）。持久化仍走实例配置的编码下拉。 */}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button
