@@ -568,9 +568,20 @@ export class TerminalSessionManager {
         // 跨流半行仍按行缓冲既有边界落定，stderr 分类也不丢。
         session.buffer.clear()
         if (Array.isArray(msg.chunks)) {
+          // 相邻同流分块先拼接再入行缓冲：Worker 按管道原始帧切块，CRLF 可能正好像
+          // 实时输出跨 WS 帧一样被切开；不合并会把回车与换行当成两次断行多出空行。
+          const runs: Array<{ stream: 'stdout' | 'stderr'; data: string }> = []
           for (const chunk of msg.chunks) {
-            session.buffer.appendChunk(String(chunk.data ?? ''), chunk.stream === 'stderr' ? 'stderr' : 'stdout')
+            const stream = chunk.stream === 'stderr' ? 'stderr' : 'stdout'
+            const data = String(chunk.data ?? '')
+            const last = runs.at(-1)
+            if (last?.stream === stream) {
+              last.data += data
+            } else {
+              runs.push({ stream, data })
+            }
           }
+          for (const run of runs) session.buffer.appendChunk(run.data, run.stream)
         } else {
           session.buffer.appendChunk(String(msg.data ?? ''), 'stdout')
         }

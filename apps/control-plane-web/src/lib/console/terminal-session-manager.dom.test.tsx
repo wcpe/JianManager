@@ -208,6 +208,23 @@ describe('TerminalSessionManager 状态机（296后缓冲为行缓冲）', () =>
     expect(lines[1]).toMatchObject({ level: 'ERROR' })
   })
 
+  it('编码重绘合并相邻同流分块：CRLF 跨分块不产生额外空行', async () => {
+    const fetchCreds = credsStub()
+    manager.acquire(1, fetchCreds)
+    await flush()
+    lastSocket().serverOpen()
+
+    lastSocket().serverMessage({
+      type: 'redraw',
+      chunks: [
+        { stream: 'stdout', data: 'ready\r' },
+        { stream: 'stdout', data: '\nnext\r\n' },
+      ],
+    })
+
+    expect(manager.getLines(1).map((line) => line.body)).toEqual(['ready', 'next'])
+  })
+
   it('subscribeLines：每次落行都通知；退订后不再通知', async () => {
     const fetchCreds = credsStub()
     const notify = vi.fn()
