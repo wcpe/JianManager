@@ -238,6 +238,22 @@ class CoreSelectorTest {
     }
 
     @Test
+    void consumedRollbackTokenWrittenInPlaceDoesNotReplay(@TempDir Path tmp) throws Exception {
+        File coreDir = tmp.resolve(".jm-updater/core").toFile();
+        stageJar(coreDir, "shaCUR");
+        writeState(coreDir, "selectedSha", "shaCUR", "selectedVersion", "8",
+                "rollbackConsumedTokens", "in-place-token");
+        File rollbackFlag = new File(coreDir, "rollback.flag");
+        Files.write(rollbackFlag.toPath(), "in-place-token".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+
+        CoreSelector.Selection sel = CoreSelector.select(coreDir);
+
+        assertEquals(new File(coreDir, "shaCUR.jar"), sel.coreJar,
+                "写入哨兵内的已消费 token 重放时不得再次回退");
+        assertEquals("shaCUR", readState(coreDir).getProperty("selectedSha"));
+    }
+
+    @Test
     void selectReturnsNullOnGarbageState(@TempDir Path tmp) throws Exception {
         File coreDir = tmp.resolve(".jm-updater/core").toFile();
         coreDir.mkdirs();

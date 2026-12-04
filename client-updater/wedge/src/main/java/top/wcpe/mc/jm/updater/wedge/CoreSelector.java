@@ -7,6 +7,7 @@ import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Properties;
 import java.util.UUID;
@@ -321,6 +322,14 @@ final class CoreSelector {
         }
     }
 
+    private static String readSmallText(File file) throws IOException {
+        byte[] buffer = new byte[128];
+        try (InputStream in = Files.newInputStream(file.toPath())) {
+            int read = in.read(buffer);
+            return read <= 0 ? "" : new String(buffer, 0, read, StandardCharsets.UTF_8).trim();
+        }
+    }
+
     private static void processRollbackRequests(File coreDir, File stateFile, File confirmedFlag,
                                                 File rollbackFlag, Properties p, WedgeLogger log) throws Exception {
         File[] claimed = coreDir.listFiles((dir, name) -> name.startsWith(ROLLBACK_PROCESSING_PREFIX)
@@ -346,17 +355,36 @@ final class CoreSelector {
         if (!rollbackFlag.isFile()) {
             return;
         }
+        String existingToken = readSmallText(rollbackFlag);
+        if (isRollbackConsumed(p, existingToken)) {
+            if (log != null) {
+                log.warn("检测到已消费的 rollback.flag，跳过重复回退并重试删除");
+            }
+            deleteFlagBestEffort(rollbackFlag, log);
+            return;
+        }
+
         String token = UUID.randomUUID().toString();
         File processing = new File(coreDir, ROLLBACK_PROCESSING_PREFIX + token + ROLLBACK_PROCESSING_SUFFIX);
         try {
             claimRollbackFlag(rollbackFlag, processing);
+            applyRollback(token, processing, stateFile, confirmedFlag, p, log);
+            return;
+        } catch (IOException | SecurityException e) {
+            if (log != null) {
+                log.warn("无法改名认领 rollback.flag，尝试写入消费 token: " + e);
+            }
+        }
+
+        try {
+            Files.write(rollbackFlag.toPath(), token.getBytes(StandardCharsets.UTF_8));
         } catch (IOException | SecurityException e) {
             if (log != null) {
                 log.warn("无法认领 rollback.flag，本次跳过手动回退: " + e);
             }
             return;
         }
-        applyRollback(token, processing, stateFile, confirmedFlag, p, log);
+        applyRollback(token, rollbackFlag, stateFile, confirmedFlag, p, log);
     }
 
     private static void claimRollbackFlag(File rollbackFlag, File processing) throws IOException {
@@ -376,6 +404,9 @@ final class CoreSelector {
     }
 
     private static boolean isRollbackConsumed(Properties p, String token) {
+        if (!notEmpty(token)) {
+            return false;
+        }
         String consumed = p.getProperty(K_ROLLBACK_CONSUMED_TOKENS, "");
         for (String item : consumed.split(",")) {
             if (token.equals(item.trim())) {
