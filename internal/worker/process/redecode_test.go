@@ -265,3 +265,39 @@ func TestRemoveForceCleansDecoderAfterDrainTimeout(t *testing.T) {
 		t.Fatal("原始输出留存应回收")
 	}
 }
+
+// TestRemoveForceFlushPreservesBufferedTail 回归（review）：排空超时强清解码器前，
+// 已接收但仍在解码器缓存里的无换行尾部必须 Flush 交付——崩溃/停止诊断常正是这种尾部，
+// 直接删除解码器会把删除前最后的证据抹掉。
+func TestRemoveForceFlushPreservesBufferedTail(t *testing.T) {
+	m := NewManager(t.TempDir())
+	m.mu.Lock()
+	m.instances["inst-1"] = &Instance{UUID: "inst-1", Name: "inst-1"}
+	inst := m.instances["inst-1"]
+	m.mu.Unlock()
+
+	var mu sync.Mutex
+	var got []byte
+	m.SetOutputHandler(func(id, stream string, data []byte) {
+		if id != "inst-1" {
+			return
+		}
+		mu.Lock()
+		got = append(got, data...)
+		mu.Unlock()
+	})
+
+	// 无换行且不足判定上限：Write 阶段只进解码器缓存、不交付；永不 EOF 时
+	// 只能依赖移除超时时机把这段尾部 Flush 出来。
+	_ = m.decodeOutput("inst-1", "stdout", []byte("tail-without-newline"))
+
+	if err := m.removeLocked("inst-1", inst); err != nil {
+		t.Fatalf("移除实例失败: %v", err)
+	}
+	mu.Lock()
+	text := string(got)
+	mu.Unlock()
+	if !strings.Contains(text, "tail-without-newline") {
+		t.Fatalf("超时强清前应 Flush 交付缓存尾部，实际收到: %q", text)
+	}
+}

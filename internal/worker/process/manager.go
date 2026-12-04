@@ -1542,22 +1542,35 @@ func (m *Manager) removeLocked(uuid string, inst *Instance) error {
 	// 原始输出留存（重解用，单实例上限 256KiB）按实例键控、无 EOF 自清路径，
 	// 实例删除后必须在此释放，否则随建删循环无界累积。管道闭合后不会再有新字节
 	// 到达，此时删除不会被迟到输出重建。
+	type retainedDecoder struct {
+		stream string
+		dec    *outputDecoder
+	}
+	var retained []retainedDecoder
 	m.outputDecodersMu.Lock()
 	if m.rawRings != nil {
 		delete(m.rawRings, uuid)
 	}
 	if !drained {
 		// 超时仍未 EOF 的流解码器在此强清：宿主实例已删除，留着只会随建删循环
-		// 无界累积。流若仍在产出（孤立孙进程持续写），下一块输出会按需重建解码器
-		// 继续服务，仅缺席静默流的残留被清掉。
+		// 无界累积。强清前先取出解码器，锁外 Flush 交付已接收但未排空的尾部——
+		// 崩溃/停止诊断常是无换行末行，直接丢弃会把删除前最后的证据抹掉。
 		prefix := uuid + "\x00"
-		for key := range m.outputDecoders {
+		for key, dec := range m.outputDecoders {
 			if strings.HasPrefix(key, prefix) {
 				delete(m.outputDecoders, key)
+				retained = append(retained, retainedDecoder{stream: key[len(prefix):], dec: dec})
 			}
 		}
 	}
 	m.outputDecodersMu.Unlock()
+	if m.onOutput != nil {
+		for _, item := range retained {
+			if data := item.dec.Flush(); len(data) > 0 {
+				m.onOutput(uuid, item.stream, data)
+			}
+		}
+	}
 
 	// 排空实例清单的异步写盘：崩溃记账经 markStrategyState 触发 refreshInstanceIndexAsync，
 	// Remove 返回后 serversDir 里可能仍有在飞的 instances.json 写操作，会与调用方清理
