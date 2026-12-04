@@ -25,6 +25,8 @@ export class ConsoleLineBuffer {
   private receivedAt: number[] = []
   /** 尚未收到换行的尾段（WS 分包会把一行切两半）。 */
   private pendingText = ''
+  /** 当前未终止尾段是否曾被命令/系统行落定成可见进程行。 */
+  private trailingFragmentCommitted = false
   private pendingStream: LogStream = 'stdout'
   /** 
    * 快照缓存。`useSyncExternalStore` 要求 getSnapshot 在无变更时返回同一引用，
@@ -36,12 +38,20 @@ export class ConsoleLineBuffer {
   appendChunk(text: string, stream: LogStream): void {
     if (!text) return
     // 流切换时先把尾段落定：stdout 的半行与 stderr 的半行拼成一行会造出不存在的日志。
-    if (this.pendingText && this.pendingStream !== stream) this.flushPending()
+    if (this.pendingText && this.pendingStream !== stream) {
+      this.flushPending()
+      this.trailingFragmentCommitted = false
+    }
     this.pendingStream = stream
 
-    const parts = (this.pendingText + text).split(LINE_BREAK)
-    // 最后一段没有行尾终止符，仍是未完成的尾段。
-    this.pendingText = parts.pop() ?? ''
+    const combined = this.pendingText + text
+    // 末尾孤零零的 CR 还不能落定：下一帧可能补 LF 组成同一个 CRLF。
+    // 先把它留在尾段里，避免实时分包把一行切成额外空行。
+    const danglingCR = combined.endsWith(String.fromCharCode(13))
+    const parseTarget = danglingCR ? combined.slice(0, -1) : combined
+    const parts = parseTarget.split(LINE_BREAK)
+    this.pendingText = (parts.pop() ?? '') + (danglingCR ? String.fromCharCode(13) : '')
+    if (parts.length > 0) this.trailingFragmentCommitted = false
     for (const part of parts) this.commit(this.parser.parse(part, { seq: this.nextSeq, stream }))
     this.invalidate()
   }
@@ -105,13 +115,7 @@ export class ConsoleLineBuffer {
     const probe = new ConsoleLineBuffer()
     for (const run of runs) probe.appendChunk(run.data, run.stream)
     const isProcessLine = (line: LogLine) => line.kind === 'log' || line.kind === 'stack-frame' || line.kind === 'stack-cause'
-    let latestProcessIndex = -1
-    let latestSyntheticIndex = -1
-    this.lines.forEach((line, index) => {
-      if (isProcessLine(line)) latestProcessIndex = index
-      if (line.kind === 'command' || line.kind === 'system') latestSyntheticIndex = index
-    })
-    const trailingPartialCommitted = probe.pendingText !== '' && latestSyntheticIndex > latestProcessIndex
+    const trailingPartialCommitted = probe.pendingText !== '' && this.trailingFragmentCommitted
     const coveredLines = probe.lines.length + (trailingPartialCommitted ? 1 : 0)
     const totalProcessLines = this.lines.filter(isProcessLine).length
     const preserveProcessLines = Math.max(0, totalProcessLines - coveredLines)
@@ -133,6 +137,7 @@ export class ConsoleLineBuffer {
     this.lines = keptLines
     this.receivedAt = keptReceivedAt
     this.pendingText = ''
+    this.trailingFragmentCommitted = false
     this.parser.reset()
     for (const run of runs) this.appendChunk(run.data, run.stream)
     this.invalidate()
@@ -150,7 +155,9 @@ export class ConsoleLineBuffer {
 
   private appendSynthetic(text: string, kind: 'command' | 'system'): LogLine {
     // 先落定尾段：合成行插到半行中间会让那半行的 seq 排到合成行之后，顺序就乱了。
+    const flushedPending = this.pendingText !== ''
     this.flushPending()
+    if (flushedPending) this.trailingFragmentCommitted = true
     const line = this.parser.synthesize(text, this.nextSeq, kind)
     this.commit(line)
     this.invalidate()

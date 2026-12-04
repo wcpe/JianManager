@@ -262,6 +262,35 @@ describe('TerminalSessionManager 状态机（296后缓冲为行缓冲）', () =>
     expect(manager.getLines(1).map((line) => line.body)).toEqual(['partial', 'denied'])
   })
 
+  it('实时输出 CRLF 跨帧不产生额外空行', async () => {
+    const fetchCreds = credsStub()
+    manager.acquire(1, fetchCreds)
+    await flush()
+    lastSocket().serverOpen()
+    const nl = String.fromCharCode(10)
+    const cr = String.fromCharCode(13)
+
+    lastSocket().serverMessage({ type: 'stdout', data: `ready${cr}` })
+    lastSocket().serverMessage({ type: 'stdout', data: `${nl}next${nl}` })
+
+    expect(manager.getLines(1).map((line) => line.body)).toEqual(['ready', 'next'])
+  })
+
+  it('命令后的未落定回复不算已提交行：重绘不多删更早日志', async () => {
+    const fetchCreds = credsStub()
+    manager.acquire(1, fetchCreds)
+    await flush()
+    lastSocket().serverOpen()
+    const nl = String.fromCharCode(10)
+
+    lastSocket().serverMessage({ type: 'stdout', data: `Server ready${nl}` })
+    manager.sendCommand(1, 'status')
+    lastSocket().serverMessage({ type: 'stdout', data: 'partial reply' })
+    lastSocket().serverMessage({ type: 'redraw', chunks: [{ stream: 'stdout', data: 'partial reply' }] })
+
+    expect(manager.getLines(1).map((line) => line.body)).toEqual(['Server ready', 'status', 'partial reply'])
+  })
+
   it('subscribeLines：每次落行都通知；退订后不再通知', async () => {
     const fetchCreds = credsStub()
     const notify = vi.fn()
