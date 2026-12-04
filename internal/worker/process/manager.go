@@ -1566,6 +1566,11 @@ func (m *Manager) removeLocked(uuid string, inst *Instance) error {
 	m.outputDecodersMu.Unlock()
 	if m.onOutput != nil {
 		for _, item := range retained {
+			// 超时强清不是 EOF：Flush 只为保留尾部证据，半截字符触发的强判定
+			// 不得写入同类实例共享的编码记忆。
+			item.dec.mu.Lock()
+			item.dec.onDecision = nil
+			item.dec.mu.Unlock()
 			if data := item.dec.Flush(); len(data) > 0 {
 				m.onOutput(uuid, item.stream, data)
 			}

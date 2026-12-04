@@ -353,3 +353,35 @@ func TestRemoveForceFlushPreservesBufferedTail(t *testing.T) {
 		t.Fatalf("超时强清前应 Flush 交付缓存尾部，实际收到: %q", text)
 	}
 }
+
+// TestRemoveForceFlushDoesNotWriteTypeMemory 回归（review）：超时强清不是 EOF，
+// 只是为了保留证据而尽力 Flush；半截字符造成的强判定不得写入共享类型记忆，
+// 否则同类实例下次启动会被这处删除路径污染成乱码。
+func TestRemoveForceFlushDoesNotWriteTypeMemory(t *testing.T) {
+	m := NewManager(t.TempDir())
+	memPath := t.TempDir() + "/mem.json"
+	m.SetEncodingMemoryPath(memPath)
+	m.SetConsoleEncoding("inst-1", "auto", "minecraft_java", "daemon", "java -jar server.jar")
+	m.SetOutputHandler(func(_, _ string, _ []byte) {})
+	m.mu.Lock()
+	m.instances["inst-1"] = &Instance{UUID: "inst-1", Name: "inst-1"}
+	inst := m.instances["inst-1"]
+	m.mu.Unlock()
+
+	// 无换行 GBK 诊断留在未判定缓存；若强清 Flush 上报判定，会写入类型记忆。
+	_ = m.decodeOutput("inst-1", "stdout", gbkEncode(t, "失败"))
+	if err := m.removeLocked("inst-1", inst); err != nil {
+		t.Fatalf("移除实例失败: %v", err)
+	}
+
+	m.outputDecodersMu.Lock()
+	mem := m.encodingMemory
+	m.outputDecodersMu.Unlock()
+	if mem == nil {
+		t.Fatal("记忆应已启用")
+	}
+	key := encodingMemoryKey("minecraft_java", "daemon", "java -jar server.jar")
+	if got := mem.lookup(key); got != "" {
+		t.Fatalf("超时强清不得写共享类型记忆，得到: %q", got)
+	}
+}
