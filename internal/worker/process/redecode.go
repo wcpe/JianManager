@@ -40,7 +40,7 @@ func (r *rawOutputRing) append(stream string, data []byte) {
 		if len(r.frames) > 0 && len(dropped.data) > 0 && len(r.frames[0].data) > 0 &&
 			dropped.stream == r.frames[0].stream && dropped.data[len(dropped.data)-1] == 13 && r.frames[0].data[0] == 10 {
 			r.frames[0].data = append([]byte{13}, r.frames[0].data...)
-			r.bytes++
+			// 补回字节属于刚淘汰帧的边界，不计入留存账本，避免压线窗口继续淘汰刚修好的 LF 帧。
 		}
 	}
 }
