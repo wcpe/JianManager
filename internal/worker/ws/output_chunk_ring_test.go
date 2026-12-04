@@ -39,3 +39,18 @@ func TestOutputChunkRingTrimKeepsUTF8Boundary(t *testing.T) {
 		t.Fatalf("展平崩溃尾部不是合法 UTF-8: %q", ring.Text())
 	}
 }
+
+// TestOutputChunkRingCompactsEvictedSlots 回归（review）：持续输出时淘汰槽位
+// 必须定期压实复用；只前移切片起点会让底层数组随日志量无上限增长。
+func TestOutputChunkRingCompactsEvictedSlots(t *testing.T) {
+	ring := newOutputChunkRing(4)
+	for i := 0; i < 200; i++ {
+		ring.Write("stdout", "ab")
+	}
+	if got := len(ring.chunks); got >= 64+2 {
+		t.Fatalf("淘汰槽位未压实复用，chunks 长度: %d", got)
+	}
+	if len(ring.Text()) > 4 {
+		t.Fatalf("字节窗口超过容量: %d", len(ring.Text()))
+	}
+}

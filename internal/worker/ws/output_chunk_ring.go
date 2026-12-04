@@ -25,6 +25,11 @@ func (r *outputChunkRing) Write(stream, data string) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.head >= 64 {
+		active := copy(r.chunks, r.chunks[r.head:])
+		r.chunks = r.chunks[:active]
+		r.head = 0
+	}
 	if len(data) > r.cap {
 		data = trimUTF8Prefix(data, len(data)-r.cap)
 	}
