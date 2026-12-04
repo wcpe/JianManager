@@ -243,6 +243,25 @@ describe('TerminalSessionManager 状态机（296后缓冲为行缓冲）', () =>
     expect(lines[1]).toMatchObject({ kind: 'command' })
   })
 
+  it('编码重绘覆盖跨流半行：不重复保留旧进程行', async () => {
+    const fetchCreds = credsStub()
+    manager.acquire(1, fetchCreds)
+    await flush()
+    lastSocket().serverOpen()
+    lastSocket().serverMessage({ type: 'stdout', data: 'partial' })
+    lastSocket().serverMessage({ type: 'stderr', data: `denied${String.fromCharCode(10)}` })
+
+    lastSocket().serverMessage({
+      type: 'redraw',
+      chunks: [
+        { stream: 'stdout', data: 'partial' },
+        { stream: 'stderr', data: `denied${String.fromCharCode(10)}` },
+      ],
+    })
+
+    expect(manager.getLines(1).map((line) => line.body)).toEqual(['partial', 'denied'])
+  })
+
   it('subscribeLines：每次落行都通知；退订后不再通知', async () => {
     const fetchCreds = credsStub()
     const notify = vi.fn()

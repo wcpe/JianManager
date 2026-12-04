@@ -570,19 +570,9 @@ export class TerminalSessionManager {
           ? msg.chunks
           : [{ stream: 'stdout', data: String(msg.data ?? '') }]
         const runs: Array<{ stream: 'stdout' | 'stderr'; data: string }> = []
-        let coveredLines = 0
         for (const chunk of sourceChunks) {
           const stream = chunk.stream === 'stderr' ? 'stderr' : 'stdout'
           const data = String(chunk.data ?? '')
-          for (let pos = 0; pos < data.length; pos++) {
-            const code = data.charCodeAt(pos)
-            if (code === 10) coveredLines++
-            if (code === 13) {
-              coveredLines++
-              if (data.charCodeAt(pos + 1) === 10) pos++
-            }
-          }
-
           const last = runs.at(-1)
           if (last?.stream === stream) {
             last.data += data
@@ -590,7 +580,7 @@ export class TerminalSessionManager {
             runs.push({ stream, data })
           }
         }
-        session.buffer.replaceDecodedTail(runs, coveredLines)
+        session.buffer.replaceDecodedTail(runs)
         this.notifyLines(session.instanceId)
         return
       }

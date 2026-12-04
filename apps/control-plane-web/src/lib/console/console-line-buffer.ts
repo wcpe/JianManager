@@ -101,8 +101,18 @@ export class ConsoleLineBuffer {
    * coveredLines 是重绘覆盖的完整进程行数；换行字节在 UTF-8/GBK 中一致，
    * 所以重解只改字符内容、不改覆盖范围内有多少条完整行。
    */
-  replaceDecodedTail(runs: Array<{ stream: LogStream; data: string }>, coveredLines: number): void {
+  replaceDecodedTail(runs: Array<{ stream: LogStream; data: string }>): void {
+    const probe = new ConsoleLineBuffer()
+    for (const run of runs) probe.appendChunk(run.data, run.stream)
     const isProcessLine = (line: LogLine) => line.kind === 'log' || line.kind === 'stack-frame' || line.kind === 'stack-cause'
+    let latestProcessIndex = -1
+    let latestSyntheticIndex = -1
+    this.lines.forEach((line, index) => {
+      if (isProcessLine(line)) latestProcessIndex = index
+      if (line.kind === 'command' || line.kind === 'system') latestSyntheticIndex = index
+    })
+    const trailingPartialCommitted = probe.pendingText !== '' && latestSyntheticIndex > latestProcessIndex
+    const coveredLines = probe.lines.length + (trailingPartialCommitted ? 1 : 0)
     const totalProcessLines = this.lines.filter(isProcessLine).length
     const preserveProcessLines = Math.max(0, totalProcessLines - coveredLines)
     const keptLines: LogLine[] = []
