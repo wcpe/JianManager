@@ -26,9 +26,19 @@ func (r *outputChunkRing) Write(stream, data string) {
 	}
 	r.chunks = append(r.chunks, RedrawChunk{Stream: stream, Data: data})
 	r.bytes += len(data)
-	for r.bytes > r.cap && len(r.chunks) > 0 {
-		r.bytes -= len(r.chunks[0].Data)
-		r.chunks = r.chunks[1:]
+	for overflow := r.bytes - r.cap; overflow > 0 && len(r.chunks) > 0; {
+		first := len(r.chunks[0].Data)
+		if first <= overflow {
+			r.bytes -= first
+			r.chunks = r.chunks[1:]
+			overflow -= first
+			continue
+		}
+		// 最旧分块只有前缀越窗：剪掉该前缀即可。整块丢弃会把仍在 64KiB
+		// 尾窗内的崩溃诊断一并抹掉，崩溃快照无法再从别处补回。
+		r.chunks[0].Data = r.chunks[0].Data[overflow:]
+		r.bytes -= overflow
+		overflow = 0
 	}
 }
 
