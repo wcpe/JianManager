@@ -555,7 +555,6 @@ export function ClientPublishPageView({
                     className="hidden"
                     onChange={onPickFiles}
                     disabled={publishing}
-                    // @ts-expect-error 非标准属性，浏览器支持目录选择
                     webkitdirectory=""
                     directory=""
                   />
