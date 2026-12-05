@@ -560,7 +560,7 @@ jobs:
       contents: write
     steps:
       - name: 检出仓库
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: 下载全部二进制产物到 dist/
         uses: actions/download-artifact@v8
