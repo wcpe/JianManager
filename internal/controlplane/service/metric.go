@@ -547,6 +547,8 @@ func (s *MetricService) IngestProcessMetrics(nodeUUID string, samples []*workerp
 			Name:             trimMetricText(sm.Name, 128),
 			CPUPercent:       sm.CpuPercent,
 			RSSBytes:         sm.RssBytes,
+			CPUAvailable:     sm.CpuAvailable,
+			RSSAvailable:     sm.RssAvailable,
 			ReadBytesPerSec:  sm.ReadBytesPerSec,
 			WriteBytesPerSec: sm.WriteBytesPerSec,
 			User:             trimMetricText(sm.User, 128),

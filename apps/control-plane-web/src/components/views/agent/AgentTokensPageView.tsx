@@ -313,6 +313,26 @@ function formatCapabilities(
     .join('、')
 }
 
+/**
+ * 能力值 → 分组。
+ *
+ * 按值的后缀推断而不是再加一个 prop：这只影响“怎么摆列”，不影响“能不能授”；
+ * 而能力值在后端已有统一命名约定（`*.destructive` 高危、`*.read` 只读、其余运维），
+ * 再开一个 prop 只会多一处需要与后端对齐的真源。
+ */
+function capabilityGroupOf(value: string): 'read' | 'operate' | 'danger' {
+  if (value.endsWith('.destructive')) return 'danger'
+  if (value.endsWith('.read')) return 'read'
+  return 'operate'
+}
+
+/** 勾选框的分组顺序：从“最安全”到“最危险”。 */
+const CAPABILITY_GROUP_ORDER = [
+  { key: 'read' as const, labelKey: 'agentTokens.capabilityGroup.read' },
+  { key: 'operate' as const, labelKey: 'agentTokens.capabilityGroup.operate' },
+  { key: 'danger' as const, labelKey: 'agentTokens.capabilityGroup.danger' },
+]
+
 /** 权限列：V2 显示能力，V1 显示旧写白名单。 */
 function formatPermissions(
   tok: Pick<AgentTokenRow, 'policyVersion' | 'capabilities' | 'writeAllowlist'>,
@@ -851,16 +871,35 @@ function CreateAgentTokenDialog({
               <Label>{t('agentTokens.field.capabilities')}</Label>
               <p className="text-xs text-muted-foreground">{t('agentTokens.field.capabilitiesHint')}</p>
               <div className="max-h-48 space-y-1 overflow-y-auto rounded-md border p-2">
-                {capabilityOptions.map((opt) => (
-                  <label key={opt.value} className="flex cursor-pointer items-center gap-2 text-sm">
-                    <Checkbox
-                      checked={capabilities.includes(opt.value)}
-                      onCheckedChange={() => toggleCapability(opt.value)}
-                    />
-                    <span>{t(opt.labelKey)}</span>
-                    <code className="ml-auto font-mono text-[10px] text-muted-foreground">{opt.value}</code>
-                  </label>
-                ))}
+                {/* 按只读 / 运维 / 高危分组：14 项平铺时默认路径往往是“全选”。 */}
+                {CAPABILITY_GROUP_ORDER.map((group) => {
+                  const options = capabilityOptions.filter((opt) => capabilityGroupOf(opt.value) === group.key)
+                  if (options.length === 0) return null
+                  const granted = options.filter((opt) => capabilities.includes(opt.value)).length
+                  return (
+                    <div key={group.key} className="space-y-1">
+                      <div className="flex items-center gap-2 pt-1 text-[11px] font-medium text-muted-foreground">
+                        <span>{t(group.labelKey)}</span>
+                        <span className="font-mono">
+                          {granted}/{options.length}
+                        </span>
+                        {group.key === 'danger' && granted === 0 && (
+                          <span className="text-[10px] font-normal">{t('agentTokens.capabilityGroup.dangerHint')}</span>
+                        )}
+                      </div>
+                      {options.map((opt) => (
+                        <label key={opt.value} className="flex cursor-pointer items-center gap-2 text-sm">
+                          <Checkbox
+                            checked={capabilities.includes(opt.value)}
+                            onCheckedChange={() => toggleCapability(opt.value)}
+                          />
+                          <span>{t(opt.labelKey)}</span>
+                          <code className="ml-auto font-mono text-[10px] text-muted-foreground">{opt.value}</code>
+                        </label>
+                      ))}
+                    </div>
+                  )
+                })}
               </div>
             </div>
 

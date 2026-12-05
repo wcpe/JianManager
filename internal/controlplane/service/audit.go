@@ -103,7 +103,78 @@ func (s *AuditService) RecordCorrelatedSafe(
 	}
 }
 
-// List 查询审计日志。
+// AuditChannel 下发入口枚举。
+//
+// 只区分「谁下的」这一件事，不含任何业务语义。
+const (
+	AuditChannelHuman = "human"
+	AuditChannelAgent = "agent"
+)
+
+// AuditChannelFact 业务通道的结构化事实（domain / verb / channel）。
+//
+// 三个字段都可空：非业务审计行不填。用指针而非空串是为了让数据库里
+// 「没有这个概念」与「有这个字段但值为空」区分开——历史行全都是前者。
+type AuditChannelFact struct {
+	Domain  *string
+	Verb    *string
+	Channel *string
+}
+
+// BusinessFact 由域名与动作名构造通道事实（人类入口）。
+func BusinessFact(domain, verb string) AuditChannelFact {
+	return AuditChannelFact{
+		Domain:  stringPtrOrNil(domain),
+		Verb:    stringPtrOrNil(verb),
+		Channel: stringPtrOrNil(AuditChannelHuman),
+	}
+}
+
+// WithChannel 覆盖入口标记，用于 Agent 侧复用同一套构造。
+func (f AuditChannelFact) WithChannel(channel string) AuditChannelFact {
+	f.Channel = stringPtrOrNil(channel)
+	return f
+}
+
+// stringPtrOrNil 空串返回 nil，避免把「没有」写成空字符串污染索引。
+func stringPtrOrNil(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+// RecordChannelSafe 记录带业务通道维度的审计；失败只告警，不阻断主流程。
+//
+// 与 RecordResultSafe 分开而不加参数：既有调用点有几十处，
+// 给它们全加一个「用不到的结构体」只会让每次调用都多一行噪音。
+func (s *AuditService) RecordChannelSafe(
+	userID uint, action, targetType, targetID, detail, ip string,
+	success bool, errMsg string, fact AuditChannelFact,
+) {
+	if len(errMsg) > 512 {
+		errMsg = errMsg[:512]
+	}
+	log := &model.AuditLog{
+		UserID:     userID,
+		Action:     action,
+		TargetType: targetType,
+		TargetID:   targetID,
+		Detail:     detail,
+		IP:         ip,
+		Failed:     !success,
+		Error:      errMsg,
+		Domain:     fact.Domain,
+		Verb:       fact.Verb,
+		Channel:    fact.Channel,
+	}
+	if err := s.db.Create(log).Error; err != nil {
+		slog.Warn("记录业务通道审计失败", "action", action, "domain", fact.Domain,
+			"verb", fact.Verb, "error", err)
+	}
+}
+
+// AuditFilter 审计日志查询条件。
 type AuditFilter struct {
 	UserID     *uint
 	Action     *string
@@ -121,8 +192,16 @@ type AuditFilter struct {
 	ConversationID *uint
 	RunID          *uint
 	CallID         *string
+	// 业务通道维度：按业务域/动作/入口收敛。
+	//
+	// 只在这三列非空时追加条件，因此非业务审计（它们这三列为 NULL）
+	// 在既有查询里的行为完全不变。
+	Domain  *string
+	Verb    *string
+	Channel *string
 }
 
+// AuditPage 审计分页结果。
 type AuditPage struct {
 	Items    []model.AuditLog `json:"items"`
 	Total    int64            `json:"total"`
@@ -130,12 +209,14 @@ type AuditPage struct {
 	PageSize int              `json:"pageSize"`
 }
 
+// auditExportCursor 导出流式分页游标。
 type auditExportCursor struct {
 	createdAt time.Time
 	id        uint
 	set       bool
 }
 
+// defaultAuditExportBatchSize 导出时的默认批大小。
 const defaultAuditExportBatchSize = 200
 
 func (s *AuditService) auditQuery(filter AuditFilter) *gorm.DB {
@@ -167,6 +248,19 @@ func (s *AuditService) auditQuery(filter AuditFilter) *gorm.DB {
 	}
 	if filter.CallID != nil && *filter.CallID != "" {
 		q = q.Where("call_id = ?", *filter.CallID)
+	}
+	// 业务通道维度：只在非空时追加条件。
+	//
+	// 非业务审计行这三列是 NULL，因此既有查询（不传这三项）行为完全不变。
+	// 用列而不是 Detail JSON 匹配，是为了让「按业务域回溯」走索引而不是全表扫描。
+	if filter.Domain != nil && *filter.Domain != "" {
+		q = q.Where("domain = ?", *filter.Domain)
+	}
+	if filter.Verb != nil && *filter.Verb != "" {
+		q = q.Where("verb = ?", *filter.Verb)
+	}
+	if filter.Channel != nil && *filter.Channel != "" {
+		q = q.Where("channel = ?", *filter.Channel)
 	}
 	return q
 }

@@ -1,6 +1,6 @@
 # 功能规格：探针托管模式协议（权威定义）
 
-> 状态：已交付（上游实现，本次补录文档）　·　关联 PRD：FR-561　·　协议实现：`internal/controlplane/service/managed_mode*.go`
+> 状态：已交付（上游实现，本次补录文档）　·　关联 PRD：FR-574　·　协议实现：`internal/controlplane/service/managed_mode*.go`
 >
 > **本文是探针托管模式的协议权威定义。** ServerProbe 仓库的 `docs/specs/managed-mode.md`
 > 引用本文而不复制帧定义；两边若出现分歧，以本文 + 探针源码为准。
@@ -262,7 +262,7 @@ check-then-act，并发会让两条推送双双通过 `baseVersion` 校验、互
 - [x] 指标推送与零监听（探针侧）
 - [x] CP 侧协议对象与帧构造（`managed_mode*.go`，上游「探针托管协议地基」那次提交）
 - [x] CP 侧身份文件生成与下发装配（`probe_managed_assembly.go`）
-- [x] **补录本文档与 FR-561 溯源**（本次）
+- [x] **补录本文档与 FR-574 溯源**（本次）
 
 ## 5. 验收标准
 

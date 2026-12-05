@@ -126,6 +126,12 @@ func TestBusinessTarget_Resolve_IntersectWithInstanceIDs(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, []uint{inGroup.ID}, got.InstanceIDs, "交集应只剩同时在分组与实例列表里的那个")
+
+	got, err = r.Resolve(BusinessTarget{GroupIDs: []uint{g.ID}, InstanceIDs: []uint{outGroup.ID}})
+	require.NoError(t, err)
+	assert.Equal(t, &BusinessResolvedTarget{
+		Groups: []BusinessGroupRef{{ID: g.ID, Name: g.Name, Path: g.Name}},
+	}, got, "候选交集为空时仍展示已请求的分组，计数为零")
 }
 
 // TestBusinessTarget_Resolve_InstanceIDsOnly 只给实例列表时不再受分组约束。
@@ -183,6 +189,8 @@ func TestBusinessTarget_Resolve_Filters(t *testing.T) {
 		})
 		require.NoError(t, err)
 		assert.Empty(t, got.InstanceIDs)
+		assert.Equal(t, []BusinessGroupRef{{ID: g.ID, Name: g.Name, Path: g.Name}}, got.Groups,
+			"过滤后无实例时仍展示已请求的分组，计数为零")
 	})
 }
 
@@ -248,12 +256,57 @@ func TestBusinessTarget_Scope_Convergence(t *testing.T) {
 		BusinessTargetScope{IDs: []uint{mine.ID}, Scoped: true})
 	require.NoError(t, err)
 	assert.Equal(t, []uint{mine.ID}, got.InstanceIDs)
+	assert.Equal(t, []BusinessGroupRef{{ID: g.ID, Name: g.Name, Path: g.Name, InstanceCount: 1}}, got.Groups)
 
 	// Scoped 但集合为空 → 直接空结果（不打库也不报错）。
 	got, err = r.ResolveScoped(BusinessTarget{GroupIDs: []uint{g.ID}},
 		BusinessTargetScope{Scoped: true})
 	require.NoError(t, err)
-	assert.Equal(t, 0, got.Count())
+	assert.Equal(t, &BusinessResolvedTarget{}, got)
+}
+
+// TestBusinessTarget_GroupCountsFollowFinalTargets 各组只统计最终目标，同一实例在组内去重。
+func TestBusinessTarget_GroupCountsFollowFinalTargets(t *testing.T) {
+	db := newBatchTestDB(t)
+	root := mkGroup(t, db, "cluster", nil)
+	child := mkGroup(t, db, "zone", &root.ID)
+	other := mkGroup(t, db, "other", nil)
+	shared := mkBatchInstance(t, db, "shared", 1, model.InstanceStatusRunning)
+	rootOnly := mkBatchInstance(t, db, "root-only", 1, model.InstanceStatusRunning)
+	stopped := mkBatchInstance(t, db, "stopped", 1, model.InstanceStatusStopped)
+	omitted := mkBatchInstance(t, db, "omitted", 1, model.InstanceStatusRunning)
+	outOfScope := mkBatchInstance(t, db, "out-of-scope", 1, model.InstanceStatusRunning)
+	const missingInstance, missingGroup uint = 9998, 9999
+	for _, id := range []uint{shared.ID, rootOnly.ID, stopped.ID, omitted.ID, missingInstance} {
+		linkGroup(t, db, root.ID, id)
+	}
+	linkGroup(t, db, child.ID, shared.ID)
+	linkGroup(t, db, child.ID, outOfScope.ID)
+	linkGroup(t, db, other.ID, outOfScope.ID)
+
+	r := NewBusinessTargetResolver(db)
+	status := string(model.InstanceStatusRunning)
+	got, err := r.ResolveScoped(BusinessTarget{
+		GroupIDs:           []uint{child.ID, missingGroup, root.ID, child.ID, other.ID},
+		IncludeDescendants: true,
+		InstanceIDs:        []uint{rootOnly.ID, shared.ID, stopped.ID, outOfScope.ID, missingInstance},
+		Filters:            &BusinessBatchFilter{Status: &status},
+	}, BusinessTargetScope{
+		Scoped: true,
+		IDs:    []uint{shared.ID, rootOnly.ID, stopped.ID, omitted.ID, missingInstance},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []uint{shared.ID, rootOnly.ID}, got.InstanceIDs)
+	assert.Equal(t, 2, got.Count(), "总数按最终实例去重，不叠加各组计数")
+	assert.Equal(t, []BusinessGroupRef{
+		{ID: child.ID, Name: child.Name, Path: "cluster/zone", InstanceCount: 1},
+		{ID: root.ID, Name: root.Name, Path: "cluster", InstanceCount: 2},
+		{ID: other.ID, Name: other.Name, Path: "other", InstanceCount: 0},
+	}, got.Groups)
+
+	stats, err := r.ClassifyScope(got, DefaultBusinessScopeLevels)
+	require.NoError(t, err)
+	assert.Equal(t, 1, stats.ClusterCount, "没有最终目标的另一集群不参与范围分级")
 }
 
 // TestBusinessTarget_Hash 指纹对顺序不敏感、对内容敏感。

@@ -33,6 +33,8 @@ var (
 	ErrInvalidInstanceType = errors.New("无效的实例类型")
 	// ErrStartCommandRequired 非 docker 实例缺启动命令（docker 可空，交镜像 entrypoint 自管启动）。
 	ErrStartCommandRequired = errors.New("非 docker 实例必须提供启动命令")
+	// ErrInvalidLaunchSpec 结构化启动规格不是可派生启动命令的有效 JSON。
+	ErrInvalidLaunchSpec = errors.New("无效的结构化启动规格")
 )
 
 // PreflightError 启动预检未通过错误：携带面向用户的原因，供 HTTP 层映射 422 PREFLIGHT_FAILED。
@@ -231,10 +233,12 @@ type CreateInstanceRequest struct {
 	DiskLimitMB int64   `json:"diskLimitMb"`
 	AutoStart   bool    `json:"autoStart"`
 	AutoRestart bool    `json:"autoRestart"`
-	GroupID     uint    `json:"groupId"`
-	ServerPort  int     `json:"serverPort"`
-	QueryPort   int     `json:"queryPort"`
-	ProbePort   int     `json:"probePort"`
+	// ConsoleEncoding 控制台编码显式配置：""/auto=自动+类型记忆，utf8/gbk=钉死。
+	ConsoleEncoding string `json:"consoleEncoding"`
+	GroupID         uint   `json:"groupId"`
+	ServerPort      int    `json:"serverPort"`
+	QueryPort       int    `json:"queryPort"`
+	ProbePort       int    `json:"probePort"`
 
 	// importWorkDir / importInPlace 仅供包内导入流程预置工作目录：
 	// 就地=原目录绝对路径、搬迁=已搬迁的系统分配相对路径，绕过下方系统分配。
@@ -245,6 +249,9 @@ type CreateInstanceRequest struct {
 
 // Create 创建实例。
 func (s *InstanceService) Create(req CreateInstanceRequest) (*model.Instance, error) {
+	if !validConsoleEncoding(req.ConsoleEncoding) {
+		return nil, fmt.Errorf("%w: %s（合法值 auto/utf8/gbk）", ErrInvalidConsoleEncoding, req.ConsoleEncoding)
+	}
 	// 调度拦截：维护模式（cordon）节点拒绝接纳新实例。
 	// 直接查目标节点的维护标记，避免 InstanceService 反向依赖 NodeService。
 	// 节点不存在时不在此处硬失败（沿用既有创建行为，注册/启动阶段另有校验），
@@ -338,6 +345,7 @@ func (s *InstanceService) Create(req CreateInstanceRequest) (*model.Instance, er
 		DiskLimitMB:      req.DiskLimitMB,
 		AutoStart:        req.AutoStart,
 		AutoRestart:      req.AutoRestart,
+		ConsoleEncoding:  normalizeConsoleEncoding(req.ConsoleEncoding),
 		ServerPort:       req.ServerPort,
 		QueryPort:        req.QueryPort,
 		ProbePort:        probePort,
@@ -860,6 +868,8 @@ type UpdateInstanceFields struct {
 	CPULimit    *float64
 	MemLimitMB  *int64
 	DiskLimitMB *int64
+	// ConsoleEncoding 控制台编码显式配置；nil=不变。合法值：""/auto/utf8/gbk。
+	ConsoleEncoding *string
 }
 
 // Update 更新实例配置。各字段为 nil 时表示不变。
@@ -885,6 +895,17 @@ func (s *InstanceService) Update(id uint, f UpdateInstanceFields) (*model.Instan
 		updates["start_command"] = sanitized
 	}
 	if f.LaunchSpec != nil {
+		if spec, err := parseLaunchSpec(*f.LaunchSpec); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidLaunchSpec, err)
+		} else if spec != nil {
+			derived, derr := deriveStartCommand(spec)
+			if derr != nil {
+				return nil, fmt.Errorf("%w: %v", ErrInvalidLaunchSpec, derr)
+			}
+			// 与 Create 同语义：结构化规格是启动命令的权威来源，派生结果必须落库——
+			// 只存规格不写命令会让 Worker 下发沿用旧命令，重启后规格根本不生效。
+			updates["start_command"] = sanitizeStartCommand(derived)
+		}
 		updates["launch_spec"] = *f.LaunchSpec
 	}
 	if f.AutoStart != nil {
@@ -911,6 +932,12 @@ func (s *InstanceService) Update(id uint, f UpdateInstanceFields) (*model.Instan
 			return nil, fmt.Errorf("%w: %s", ErrInvalidInstanceType, *f.Type)
 		}
 		updates["type"] = *f.Type
+	}
+	if f.ConsoleEncoding != nil {
+		if !validConsoleEncoding(*f.ConsoleEncoding) {
+			return nil, fmt.Errorf("%w: %s（合法值 auto/utf8/gbk）", ErrInvalidConsoleEncoding, *f.ConsoleEncoding)
+		}
+		updates["console_encoding"] = normalizeConsoleEncoding(*f.ConsoleEncoding)
 	}
 	if f.EnvVars != nil {
 		raw, err := json.Marshal(*f.EnvVars)
@@ -985,7 +1012,7 @@ func (s *InstanceService) Update(id uint, f UpdateInstanceFields) (*model.Instan
 	if err != nil {
 		return nil, err
 	}
-	launchSpecChanged := f.StartCommand != nil || f.LaunchSpec != nil || f.AutoRestart != nil || f.JDKID != nil || f.EnvVars != nil
+	launchSpecChanged := f.StartCommand != nil || f.LaunchSpec != nil || f.AutoRestart != nil || f.JDKID != nil || f.EnvVars != nil || f.ConsoleEncoding != nil
 	if launchSpecChanged && s.pool != nil {
 		// 保存只更新 Worker 的下次启动规格，不触发任何生命周期动作；同步失败由后续 Start/Restart 重注册兜底。
 		if err := s.registerOnWorkerLocked(updated); err != nil {
@@ -1894,7 +1921,9 @@ func (s *InstanceService) buildCreateInstanceRequest(instance *model.Instance) (
 		LogRuleKey:                 s.logRuleKeyForInstance(instance),
 		Name:                       instance.Name,
 		ProcessType:                string(instance.ProcessType),
-		StartCommand:               instance.StartCommand,
+		Type:                       string(instance.Type),
+		StartCommand:               withConsoleEncoding(instance.StartCommand),
+		ConsoleEncoding:            instance.ConsoleEncoding,
 		StopCommand:                gracefulStopCommand(instance.Role),
 		WorkDir:                    instance.WorkDir,
 		EnvVars:                    envVars,
@@ -1910,6 +1939,118 @@ func (s *InstanceService) buildCreateInstanceRequest(instance *model.Instance) (
 		MemLimitMb:                 effectiveMemLimitMB(instance),
 		DiskLimitMb:                instance.DiskLimitMB,
 	}, nil
+}
+
+// ErrInvalidConsoleEncoding 控制台编码配置取值非法（合法值 auto/utf8/gbk）。
+var ErrInvalidConsoleEncoding = errors.New("非法控制台编码配置")
+
+// validConsoleEncoding 报告控制台编码配置取值是否合法。
+func validConsoleEncoding(v string) bool {
+	switch v {
+	case "", "auto", "utf8", "gbk":
+		return true
+	}
+	return false
+}
+
+// normalizeConsoleEncoding 归一控制台编码取值：空与 auto 同义，统一落 "auto"。
+func normalizeConsoleEncoding(v string) string {
+	if v == "" {
+		return "auto"
+	}
+	return v
+}
+
+// javaToken 是命令中允许被插入编码参数的 java 可执行名。
+// 只认 `java` 本身（含带路径写法），避免误改 docker run、sh -c 等其它命令行。
+const javaToken = "java"
+
+// consoleEncodingJVMArgs 把 JVM 的控制台（stdout/stderr）编码钉为 UTF-8。
+//
+// 为什么需要它：JVM 的控制台编码不由平台决定，而由**启动进程的 locale** 决定。
+// 真机取证（节点 LANG=zh_CN、无 .UTF-8 后缀）：
+//   - JDK 8/17：file.encoding=GBK
+//   - JDK 21/25：native.encoding=GBK、stdout.encoding=GBK
+//
+// 于是 Java 把中文按 GBK 写出，而平台按 UTF-8 读，产生 `���Ĳ���` 这类乱码。
+//
+// 为什么是这四个属性、且**不含 file.encoding**：
+//   - sun.stdout/sun.stderr.encoding 覆盖 JDK 8~17；
+//   - stdout/stderr.encoding 覆盖 JDK 19+（JEP 400 之后）；
+//   - 两套并存对各自版本互不干扰，实测 JDK 8/17/21/25 全部输出正确；
+//   - 故意**不设** file.encoding：它决定插件读写配置文件的编码，改动会波及既有
+//     中文插件（大量插件以 GBK 存配置）。治乱码不能以改变应用文件语义为代价。
+//
+// 编码一旦在源头确定，下游就不再需要猜测——这正是 process 包流式解码器快路径的前提。
+var consoleEncodingJVMArgs = []string{
+	"-Dsun.stdout.encoding=UTF-8",
+	"-Dsun.stderr.encoding=UTF-8",
+	"-Dstdout.encoding=UTF-8",
+	"-Dstderr.encoding=UTF-8",
+}
+
+// withConsoleEncoding 在下发给 Worker 的启动命令里补齐 JVM 控制台编码参数。
+//
+// 为什么在**下发时**补而不是只靠创建时派生：start_command 是创建时由 deriveStartCommand
+// 派生并落库的字符串（见 InstanceService.Create），派生结果随后不再重算。因此只改
+// deriveStartCommand 只能救新实例，存量实例会带着旧命令继续 GBK 输出。
+// 本函数每次下发都补齐，对存量实例立即生效且无需改库；已带参数时原样返回（幂等）。
+//
+// 适用范围刻意收窄：
+//   - 只在命令首 token 是 java（或形如 /path/to/java）时注入——非 Java 进程没有 JVM 属性；
+//   - 只补 stdout/stderr 编码，不补 file.encoding（不影响插件读写配置文件的语义）；
+//   - 命令里已出现任一编码参数即视为「调用方自己管编码」，完全不介入。
+func withConsoleEncoding(startCommand string) string {
+	cmd := strings.TrimSpace(startCommand)
+	if cmd == "" {
+		return startCommand
+	}
+	// 只在**首 token 之后**插入，其余部分逐字节原样保留。
+	// 绝不重新拼装整条命令：命令里含引号（`-jar "paper 1.21.jar"`）、转义与 Windows
+	// 路径分隔符，按空白切分再 join 会静默改写引号语义，属于破坏性改动。
+	end := strings.IndexAny(cmd, " \t")
+	if end < 0 {
+		// 只有可执行名、没有任何参数（如裸 `java`）：不注入，保持原样。
+		return startCommand
+	}
+	head, tail := cmd[:end], cmd[end:]
+
+	if !isJavaExecutable(head) {
+		return startCommand
+	}
+	if containsConsoleEncodingArg(tail) {
+		return startCommand
+	}
+	// tail 自带前导空白，拼接后自然分隔。
+	rewritten := head + " " + strings.Join(consoleEncodingJVMArgs, " ") + tail
+
+	// 还原原串末尾空白，使改写对原串的可见差异最小。
+	if n := len(startCommand) - len(strings.TrimSpace(startCommand)); n > 0 {
+		rewritten += strings.Repeat(" ", n)
+	}
+	return rewritten
+}
+
+// containsConsoleEncodingArg 判断参数区是否已出现任一种控制台编码参数。
+func containsConsoleEncodingArg(args string) bool {
+	for _, p := range consoleEncodingJVMArgs {
+		key := p[:strings.Index(p, "=")+1]
+		if strings.Contains(args, key) {
+			return true
+		}
+	}
+	return false
+}
+
+// isJavaExecutable 判断首个 token 是否为 java 可执行文件。
+// 允许 `java`、`/usr/bin/java`、`C:\jdk\bin\java`、`java.exe` 等形态；
+// 不接受 `bash`、`docker`、`sh` 等其它可执行名。
+func isJavaExecutable(token string) bool {
+	base := token
+	if i := strings.LastIndexAny(base, `/\`); i >= 0 {
+		base = base[i+1:]
+	}
+	return base == javaToken || base == javaToken+".exe"
 }
 
 // effectiveCPULimit 合并「运维配置的 cgroup 限额」与「运行期配额强制登记待收紧的限额」（M-1）。

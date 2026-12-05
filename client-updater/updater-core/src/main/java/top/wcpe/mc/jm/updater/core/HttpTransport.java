@@ -117,8 +117,7 @@ final class HttpTransport implements Transport {
             }
             return conn;
         }, sleeper, java.time.Instant.now());
-        final HttpURLConnection connection = c;
-        final InputStream raw = connection.getInputStream();
+        final InputStream raw = c.getInputStream();
         // 包装：close 时断开连接，避免底层 socket 泄漏。
         return new InputStream() {
             @Override
@@ -136,7 +135,7 @@ final class HttpTransport implements Transport {
                 try {
                     raw.close();
                 } finally {
-                    connection.disconnect();
+                    c.disconnect();
                 }
             }
         };
@@ -240,7 +239,7 @@ final class HttpTransport implements Transport {
             while ((n = in.read(buf)) != -1) {
                 bos.write(buf, 0, n);
                 if (onBytes != null) {
-                    onBytes.accept((long) n);
+                    onBytes.accept(n);
                 }
             }
         } finally {

@@ -30,7 +30,7 @@ final class LaunchArgs {
         if (command == null || command.isEmpty()) {
             return "";
         }
-        Matcher m = Pattern.compile("--username(?:=|\\s+)([^\\s]+)").matcher(command);
+        Matcher m = Pattern.compile("--username(?:=|\\s+)(\\S+)").matcher(command);
         return m.find() ? m.group(1) : "";
     }
 
@@ -42,8 +42,8 @@ final class LaunchArgs {
         if (command == null || command.isEmpty()) {
             return "";
         }
-        String r = command.replaceAll("(--accessToken\\s+)([^\\s]+)", "$1***");
-        r = r.replaceAll("(--accessToken=)([^\\s]+)", "$1***");
+        String r = command.replaceAll("(--accessToken\\s+)(\\S+)", "$1***");
+        r = r.replaceAll("(--accessToken=)(\\S+)", "$1***");
         return r;
     }
 

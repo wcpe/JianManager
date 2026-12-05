@@ -47,6 +47,8 @@ export interface InstanceInfo {
   probePort?: number
   autoStart: boolean
   autoRestart: boolean
+  /** 控制台编码显式配置：auto=自动+类型记忆，utf8/gbk=钉死。 */
+  consoleEncoding?: string
   /** 
    * 标签集合：环境维度复用 `env:` 前缀（如 `env:prod`），其余为自由标签。
    * 后端以原始 JSON 字符串返回（空为 ""、有值为 `'["env:prod"]'`、清空为 "null"），与

@@ -251,6 +251,7 @@ func TestJavaBranchSubstringPollutionRejected(t *testing.T) {
 		// 典型真机形态：监控/脚本把某实例 UUID 写进自己的变量值（「看过」而非「就是」）。
 		javaPID := startJavaDecoy(t, workDir, "MONITOR_TARGETS=sandbox-"+adoptUUID+"-replica")
 		waitProcessCwd(t, javaPID, workDir)
+		waitEnvHasMaybe(t, javaPID, adoptUUID)
 
 		env, err := readProcessEnviron(javaPID)
 		require.NoError(t, err)

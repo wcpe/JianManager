@@ -106,6 +106,27 @@ func TestConfigSource_InlineStartupCommandPersists(t *testing.T) {
 	require.Equal(t, "new-cmd -Xmx1G", row.InlineValue)
 }
 
+func TestConfigSource_InvalidLaunchSpecDoesNotPartiallySaveCommand(t *testing.T) {
+	db := newConfigSourceTestDB(t)
+	inst := seedConfigSourceInstance(t, db, "srv-atomic", "old-cmd")
+	instanceSvc := NewInstanceService(db, NewGroupService(db), nil)
+	defer instanceSvc.Shutdown()
+	svc := NewConfigSourceService(db, instanceSvc, nil)
+
+	newCmd := "new-cmd"
+	// 合法 JSON 但缺 coreJar，deriveStartCommand 拒绝；同批的 startCommand 不得抢先落库。
+	badSpec := `{"type":"vanilla","mcVersion":"1.20.1"}`
+	_, err := svc.UpdateSource(inst.ID, []SurfaceUpdateItem{
+		{ItemKey: ConfigItemStartupCommand, Source: model.ConfigSourceInline, InlineValue: &newCmd},
+		{ItemKey: ConfigItemStartupLaunchSpec, Source: model.ConfigSourceInline, InlineValue: &badSpec},
+	}, 7)
+	require.Error(t, err)
+
+	var got model.Instance
+	require.NoError(t, db.First(&got, inst.ID).Error)
+	require.Equal(t, "old-cmd", got.StartCommand, "整批失败时 startCommand 必须保持原值")
+}
+
 func TestConfigSource_FileModeRegistersAndPreviews(t *testing.T) {
 	db := newConfigSourceTestDB(t)
 	inst := seedConfigSourceInstance(t, db, "srv-file", "cmd")

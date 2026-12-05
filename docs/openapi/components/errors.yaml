@@ -55,6 +55,22 @@ RateLimitedError:
 
 # ── 业务通道 ──────────────────────────────────────────
 
+BusinessForbiddenError:
+  type: object
+  required: [message]
+  anyOf:
+    - required: [error]
+    - required: [code]
+  properties:
+    error:
+      enum: [FORBIDDEN, BUSINESS_ACTION_FORBIDDEN]
+    code:
+      enum: [FORBIDDEN, BUSINESS_ACTION_FORBIDDEN]
+    message:
+      type: string
+  description: |
+    `FORBIDDEN` 表示普通权限不足；`BUSINESS_ACTION_FORBIDDEN` 表示通用入口不允许该动作，未下发。
+
 InstanceOfflineError:
   allOf:
     - $ref: '#/ErrorBase'
@@ -93,7 +109,7 @@ ActionUnsupportedError:
         code:
           const: ACTION_UNSUPPORTED
           description: |
-            动作未在该域的 manifest 中声明。调用前应先查询 manifest。
+            该入口不支持此动作；对账时表示策略已登记，但动作不是 READ。
         domain:
           type: string
         action:
@@ -143,7 +159,7 @@ TokenExpiredError:
       properties:
         code:
           const: TOKEN_EXPIRED
-          description: "`confirmToken` 已过期（默认 5 分钟）"
+          description: 确认票据已过期、不受支持（包括旧版），或绑定的动作/风险不符；须重新预览。
 
 TokenMismatchError:
   allOf:

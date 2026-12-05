@@ -280,6 +280,25 @@ var capabilityDomainActions = []AgentActionDescriptor{
 		Summary: "从实例分组移除成员"},
 	{Action: AgentActionInstanceSendCommand, V2Capability: AgentCapabilityInstanceCommand, ResourceType: AgentResourceInstance, Operation: AgentOperationWrite,
 		Summary: "向运行中实例下发控制台命令"},
+	// 业务桥（JBIS）：让 Agent Token 在 scope 内读能力清单、下发业务命令。
+	// 清单是纯发现，走 instance.read；下发的**基础门**也是 instance.read，
+	// 真正的细粒度收窄在 handler 里按 BusinessCapabilityFor(domain, action) 再做一次
+	// （未知动作落到 instance.destructive，即默认拒绝而不是默认放行）。
+	//
+	// 【为什么这两条 HTTPInContract=false】契约表（AgentOpsContract）表达的是
+	// **V1 运维面**：CLI/MCP/curl 拿 WriteAllowlist 能直接调到的 HTTP 投影。
+	// 而业务通道对 V1 恒拒绝——V1 的两个白名单项（instance.life / node.maintenance）
+	// 表达不了业务动作粒度，强行投影只会让契约表出现「Kind=write 但 WriteAllow 为空」
+	// 这种自相矛盾的行。放进契约表等于对外承诺一个 V1 永远调不通的端点。
+	//
+	// 两者仍保留 Operation/V2Capability：V2 的鉴权走 authorizeCapability 读 V2Capability，
+	// 与是否进契约表无关。
+	{Action: AgentActionInstanceBusinessManifest, V2Capability: AgentCapabilityInstanceRead, ResourceType: AgentResourceInstance, Operation: AgentOperationRead,
+		HTTPMethod: "GET", HTTPPath: "/api/v1/agent/instances/:id/business/manifest", HTTPInContract: false,
+		Summary: "读取实例业务能力清单"},
+	{Action: AgentActionInstanceBusinessCall, V2Capability: AgentCapabilityInstanceRead, ResourceType: AgentResourceInstance, Operation: AgentOperationWrite,
+		HTTPMethod: "POST", HTTPPath: "/api/v1/agent/instances/:id/business", HTTPInContract: false,
+		Summary: "下发实例业务动作"},
 	{Action: AgentActionInstanceBatch, V2Capability: AgentCapabilityInstanceLife, ResourceType: AgentResourceInstance, Operation: AgentOperationWrite,
 		Summary: "批量下发实例生命周期操作"},
 	{Action: AgentActionInstanceKill, V2Capability: AgentCapabilityInstanceDestructive, ResourceType: AgentResourceInstance, Operation: AgentOperationDestructive, RequiresConfirm: true,

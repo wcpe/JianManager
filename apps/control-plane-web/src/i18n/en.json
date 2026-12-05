@@ -592,7 +592,9 @@
       "ops": "Ops console",
       "terminal": "Terminal only",
       "resource": "Resources"
-    }
+    },
+    "cardServerOps": "Server ops",
+    "cardServerOpsDesc": "serverops domain: players / worlds / config / whitelist"
   },
   "superWorkbench": {
     "title": "Super Workbench",
@@ -1020,6 +1022,7 @@
     "reason": "Reason (optional)",
     "reasonPlaceholder": "Record why you run this; written to plugin ledger and platform audit",
     "confirmWriteTitle": "Confirm high-risk business write",
+    "confirmWriteRisk": "Risk level: {{level}}. Verify the blast radius and target instance before confirming.",
     "confirmWriteDesc": "About to write real business data via {{domain}}.{{action}} (e.g. change balance/inventory). A mistake may dupe currency or wipe items — confirm before proceeding.",
     "confirmWrite": "Confirm dispatch",
     "pickAction": "Pick a business action on the left",
@@ -1913,7 +1916,10 @@
     "helpBulkBody": "Select rows to reveal the bulk bar. Start/stop are applied per machine; partial failures report only the machines that failed — there is no rollback.",
     "helpCreateTitle": "Four ways to create",
     "helpCreateBody": "The main button opens Create instance; the dropdown also offers one-click backend provisioning (downloads the core and sets up the directory), proxy setup, and adopting an existing server directory.",
-    "updateFailed": "Failed to update instance"
+    "updateFailed": "Failed to update instance",
+    "consoleEncoding": "Console encoding",
+    "consoleEncodingAuto": "Auto (type memory + auto-detection)",
+    "consoleEncodingHint": "Pick GBK when a legacy Chinese server's console shows mojibake; detection results are memorized per server type, so per-instance configuration is rarely needed. Applies to the next start."
   },
   "diagnostics": {
     "linesLabel": "Lines",
@@ -2012,6 +2018,10 @@
     "terminalWritable": "Writable",
     "terminalReadOnlyBadge": "Read-only",
     "terminalReconnect": "Reconnect",
+    "terminalRedecode": "Re-decode",
+    "terminalRedecodeHint": "Garbled output? Re-decode the retained output with the chosen charset (also pins subsequent output and remembers it for same-type instances)",
+    "terminalRedecodeGbk": "Re-decode as GBK",
+    "terminalRedecodeUtf8": "Re-decode as UTF-8",
     "terminalSearchOpen": "Search terminal",
     "terminalSearchInput": "Terminal search input",
     "terminalSearchPlaceholder": "Search terminal output",
@@ -3544,7 +3554,16 @@
       "mcp.session.kick": "MCP session kick"
     },
     "failed": "Failed",
-    "errorContent": "Error"
+    "errorContent": "Error",
+    "domain": "Domain",
+    "domainPlaceholder": "Domain",
+    "verb": "Business action",
+    "verbPlaceholder": "Business action",
+    "channel": "Channel",
+    "allChannels": "All channels",
+    "channelHuman": "Human (browser)",
+    "channelAgent": "Agent (program/CLI)",
+    "businessChannelHint": "Business dispatch channel and target domain; only channel facts are recorded, never payload"
   },
   "importServer": {
     "entry": "Import existing server",
@@ -3677,6 +3696,7 @@
       "instanceCommand": "Instance command",
       "instanceProvision": "Instance provision/import/clone",
       "instanceConfigure": "Instance configuration",
+      "instanceWrite": "Instance structural write",
       "instanceContent": "Instance files and plugins",
       "instanceDestructive": "Instance destructive",
       "botRead": "Bot read",
@@ -3731,7 +3751,13 @@
     "revealDone": "I have saved it",
     "copy": "Copy",
     "copied": "Copied to clipboard",
-    "copyFailed": "Copy failed — select and copy manually"
+    "copyFailed": "Copy failed — select and copy manually",
+    "capabilityGroup": {
+      "read": "Read-only (view state, change nothing)",
+      "operate": "Operate (lifecycle, settings, commands)",
+      "danger": "Destructive (kick/ban, unload world, delete)",
+      "dangerHint": "off by default"
+    }
   },
   "mcpActivity": {
     "title": "MCP Activity",
@@ -4811,6 +4837,7 @@
     "quotaCores": "cores",
     "quotaUnlimited": "unlimited",
     "quotaNone": "none",
+    "quotaUnknown": "unknown",
     "quotaLoadFailed": "Failed to load quota (this does not mean the limits were removed — please retry)",
     "quotaEnforced": "enforcement active",
     "quotaEnforceStateScope": "Enforcement state scope: {{scope}} (in-process counter, re-accumulated after a process restart; see the audit log for history)",
@@ -7235,5 +7262,86 @@
     "pathRequired": "Enter the log path",
     "pathMustBeRelative": "Must be relative to the instance work dir (no leading / or drive letter)",
     "pathEscapes": "Path must not escape the instance work dir (..)"
+  },
+  "businessBatch": {
+    "title": "Batch business command",
+    "subtitle": "Dispatch the same domain.action to selected instances; preview risk first, then execute",
+    "targetCount": "{{count}} selected",
+    "domain": "Domain",
+    "action": "Action",
+    "payload": "Payload",
+    "payloadHint": "Enter a JSON object or leave blank. The platform does not interpret business fields.",
+    "preview": "Preview & assess",
+    "execute": "Confirm & execute",
+    "domainActionRequired": "Fill in both domain and action first",
+    "reason": "Reason (required)",
+    "reasonPlaceholder": "This risk level requires a reason; it is forwarded to the plugin audit trail",
+    "reasonRequired": "A reason is required at this risk level",
+    "resolved": "Affects {{count}} instances ({{online}} online / {{offline}} offline)",
+    "truncated": "Instance ID list truncated (first 100 shown); use groups and counts for the full set",
+    "tokenExpires": "Confirmation token valid until {{at}}; preview again after expiry or target drift",
+    "previewAgain": "The confirmation is no longer valid. Preview again before executing.",
+    "retrySameRequest": "Retry original request",
+    "awaitingReceipt": "Waiting for the outcome of request {{id}}. Closing this panel does not cancel it.",
+    "unknownOutcome": "Outcome unknown (request {{id}}). You can only retry the original request. If the control plane may have restarted, verify its outcome first.",
+    "verifyOutcome": "Verify the outcome of request {{id}} before sending any new request.",
+    "resultSummary": "Done: {{succeeded}} succeeded / {{failed}} failed / {{offline}} offline / {{timeout}} timed out / {{skipped}} skipped, {{total}} total",
+    "partialFailure": "Batch not fully successful: {{succeeded}} succeeded / {{failed}} failed / {{offline}} offline / {{timeout}} timed out / {{skipped}} skipped, {{total}} total",
+    "allSucceeded": "Batch complete: {{succeeded}}/{{total}} succeeded",
+    "risk": {
+      "low": "Low risk",
+      "medium": "Caution",
+      "high": "High risk",
+      "critical": "Critical risk"
+    },
+    "executeFailed": "Batch business command failed",
+    "open": "Batch business command",
+    "streamEndedWithoutResult": "No final result was received for the batch",
+    "progressLabel": "Processed {{done}} / {{total}}",
+    "progressHint": "Closing the panel or losing connection does not cancel dispatched commands; they keep running to completion."
+  },
+
+  "bridgeStatus": {
+    "title": "Bridge line",
+    "description": "Health of the CP ↔ Worker ↔ probe line itself; unrelated to business domains",
+    "connected": "Connected",
+    "disconnected": "Disconnected",
+    "probeVersion": "Probe {{version}}",
+    "fetchedAt": "Fetched {{time}}",
+    "degraded": "Line degraded",
+    "degradedHint": "Values below are the last known snapshot, not current realtime state.",
+    "reconnectCount": "Reconnects",
+    "queueDepth": "Queue depth",
+    "queueDepthHint": "Frames pending send on the probe; a sustained rise means uplink cannot keep up.",
+    "droppedFrames": "Dropped frames",
+    "droppedFramesHint": "Reliable events must not be dropped; any non-zero value is abnormal.",
+    "pendingReloads": "Pending reloads",
+    "droppedAlert": "Events were dropped",
+    "droppedAlertHint": "Dropping reliable events makes downstream miss events (shows up as reconciliation mismatch). Investigate backpressure.",
+    "connectedSince": "Connected since {{time}}",
+    "lastDisconnectReason": "Last disconnect reason: {{reason}}",
+    "loadFailed": "Cannot load bridge line status"
+  },
+
+  "bridgeSubscription": {
+    "title": "Event subscription",
+    "description": "Control which events the probe reports to reduce uplink traffic",
+    "semantics": "Without a subscription the probe reports everything; once set, only matching items are reported. Empty means subscribe to all (no filtering).",
+    "nonBusinessNote": "Connection state, heartbeat and other non-business events are not filtered — otherwise the platform loses connectivity awareness.",
+    "topicsLabel": "Topics",
+    "topicsHint": "Event topic identifiers, matched by prefix.",
+    "topicsPlaceholder": "Type a topic and press Enter",
+    "domainsLabel": "Business domains",
+    "domainsHint": "Subscribe only to these domains; the platform does not interpret domain meaning.",
+    "domainsPlaceholder": "Type a domain and press Enter",
+    "allNote": "Currently empty: submitting will subscribe to all events (equivalent to no filtering).",
+    "pendingChange": "Pending change",
+    "apply": "Apply subscription",
+    "reset": "Discard changes",
+    "applied": "Subscription applied",
+    "notApplied": "Subscription not applied: the probe may be disconnected",
+    "applyFailed": "Failed to apply subscription",
+    "unknownNotice": "The effective subscription cannot be read back (the API is write-only): the lists below are an empty starting point, not the probe's current subscription. Once you submit, your submission becomes authoritative."
   }
+
 }

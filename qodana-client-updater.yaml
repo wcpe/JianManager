@@ -1,0 +1,14 @@
+# client-updater 子项目的 Qodana Community 配置。
+# Java/Kotlin/Groovy 属 Community 覆盖范围；Go 与 TypeScript 不在本配置扫描范围内。
+version: "1.0"
+linter: jetbrains/qodana-jvm-community:2026.3
+# 与 release 构建统一使用 JDK21；源码兼容性仍由 Gradle 的 --release 8 约束。
+projectJDK: "21"
+profile:
+  name: qodana.recommended
+exclude:
+  - name: All
+    paths:
+      - client-updater/.gradle
+      - client-updater/wedge/build
+      - client-updater/updater-core/build

@@ -145,6 +145,8 @@ interface QuotaStatus {
   enforceStateScope: string
   throttleCpuLimit: number
   throttleMemLimitMb: number
+  cpuAvailable: boolean
+  rssAvailable: boolean
 }
 
 describe('配额 mock 来源判定（W-09 / W-17）', () => {
@@ -169,6 +171,20 @@ describe('配额 mock 来源判定（W-09 / W-17）', () => {
     expect(q.enforceStateScope).toBe('in_process')
     expect(q.throttleCpuLimit).toBe(0)
     expect(q.throttleMemLimitMb).toBe(0)
+  })
+
+  it('运行中实例的模拟 CPU/RSS 读数必须标为可用', async () => {
+    db<MockInstance>('instances').update(3, { status: 'RUNNING' })
+    const q = await getJson<QuotaStatus>('/instances/3/quota')
+    expect(q.cpuAvailable).toBe(true)
+    expect(q.rssAvailable).toBe(true)
+  })
+
+  it('停止实例的 CPU/RSS 无实时读数，必须标为不可用', async () => {
+    stopInstance(3)
+    const q = await getJson<QuotaStatus>('/instances/3/quota')
+    expect(q.cpuAvailable).toBe(false)
+    expect(q.rssAvailable).toBe(false)
   })
 })
 

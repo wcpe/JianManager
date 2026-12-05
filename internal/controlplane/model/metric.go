@@ -175,10 +175,14 @@ type ProcessMetricSnapshot struct {
 	InstanceUUID string `gorm:"type:varchar(64);not null;index:idx_process_metric_instance_sampled,priority:1" json:"instanceUuid"`
 	// PID 显式列名 pid：避免 GORM 把 PID 缩写蛇形化为 p_id，与 managedProcessHistory 的
 	// WHERE pid = ? 查询对齐（真机验收抓到：SQL logic error: no such column: pid）。
-	PID              int32     `gorm:"column:pid;not null" json:"pid"`
-	Name             string    `gorm:"type:varchar(128)" json:"name"`
-	CPUPercent       float64   `json:"cpuPercent"`
-	RSSBytes         uint64    `json:"rssBytes"`
+	PID        int32   `gorm:"column:pid;not null" json:"pid"`
+	Name       string  `gorm:"type:varchar(128)" json:"name"`
+	CPUPercent float64 `json:"cpuPercent"`
+	RSSBytes   uint64  `json:"rssBytes"`
+	// CPUAvailable/RSSAvailable 区分真实零值与采集失败。存量行默认 false，
+	// 配额判定必须保守按缺测处理，不能把旧零值当成回落证据。
+	CPUAvailable     bool      `gorm:"not null;default:false" json:"cpuAvailable"`
+	RSSAvailable     bool      `gorm:"not null;default:false" json:"rssAvailable"`
 	ReadBytesPerSec  uint64    `json:"readBytesPerSec"`
 	WriteBytesPerSec uint64    `json:"writeBytesPerSec"`
 	User             string    `gorm:"type:varchar(128)" json:"user"`

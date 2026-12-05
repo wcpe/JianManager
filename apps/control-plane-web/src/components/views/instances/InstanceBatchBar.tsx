@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '@jianmanager/ui/components/button'
 import { Input } from '@jianmanager/ui/components/input'
 import { Separator } from '@jianmanager/ui/components/separator'
-import { Layers } from 'lucide-react'
+import { Layers, Boxes } from 'lucide-react'
 import {
   Dialog,
   DialogContent,
@@ -12,6 +12,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@jianmanager/ui/components/dialog'
+import { scrollableDialogContentClass, ScrollableDialogBody } from '@jianmanager/ui/components/scrollable-dialog'
 import type { InstanceBatchAction, InstanceBatchResult } from '@/lib/instances/instance-batch'
 
 /** 批量栏所需的选中实例最小信息（含状态，用于状态感知禁用与失败明细）。 */
@@ -66,6 +67,14 @@ export interface InstanceBatchBarProps {
    * 视图只持有它的开闭状态。
    */
   rollingDialog?: (onClose: () => void) => ReactNode
+  /**
+   * 业务批量命令对话框插槽（JBIS）。
+   *
+   * 与 {@link rollingDialog} 同一范式：批量命令面板要取数、发请求、弹 toast，
+   * 那些都是外壳的职责；视图只持有开闭状态并渲染插槽。
+   * 省略时不渲染入口按钮——没有装配能力的部署不该看到点不动的按钮。
+   */
+  businessBatchDialog?: (onClose: () => void) => ReactNode
 }
 
 export default function InstanceBatchBar({
@@ -76,6 +85,7 @@ export default function InstanceBatchBar({
   onRun,
   notify,
   rollingDialog,
+  businessBatchDialog,
 }: InstanceBatchBarProps) {
   const { t } = useTranslation()
   const [command, setCommand] = useState('')
@@ -85,6 +95,8 @@ export default function InstanceBatchBar({
   const [running, setRunning] = useState(false)
   // 集群级滚动/分批/灰度编排入口。
   const [rollingOpen, setRollingOpen] = useState(false)
+  // 业务批量命令（JBIS）入口。
+  const [businessBatchOpen, setBusinessBatchOpen] = useState(false)
 
   const selectedIds = selected.map((s) => s.id)
   const count = selectedIds.length
@@ -251,6 +263,39 @@ export default function InstanceBatchBar({
         <Layers className="mr-1 size-3.5" />
         {t('rolling.open')}
       </Button>
+
+      {/*
+        业务批量命令（JBIS）：对选中实例下发同一 domain.action。
+        与上面「启停/命令」的区别：那些是实例的进程控制（instance.life），
+        这个经探针桥把业务动作透传给插件，平台不理解其语义。
+        入口放这里是因为目标选择与上面同源——用户已经选好了实例，不必再选一遍。
+      */}
+      {businessBatchDialog && (
+        <Button
+          variant="outline"
+          size="sm"
+          title={count === 0 ? t('instanceBatch.selectFirst') : undefined}
+          disabled={count === 0}
+          onClick={() => setBusinessBatchOpen(true)}
+          data-testid="instance-batch-business"
+        >
+          <Boxes className="mr-1 size-3.5" />
+          {t('businessBatch.open')}
+        </Button>
+      )}
+
+      {/* 业务批量命令对话框：内容由外壳注入（视图不取数、不发请求）。 */}
+      {businessBatchDialog && (
+        <Dialog open={businessBatchOpen} onOpenChange={setBusinessBatchOpen}>
+          <DialogContent className={`${scrollableDialogContentClass} sm:max-w-3xl`}>
+            <DialogHeader>
+              <DialogTitle>{t('businessBatch.title')}</DialogTitle>
+              <DialogDescription>{t('businessBatch.subtitle')}</DialogDescription>
+            </DialogHeader>
+            <ScrollableDialogBody>{businessBatchDialog(() => setBusinessBatchOpen(false))}</ScrollableDialogBody>
+          </DialogContent>
+        </Dialog>
+      )}
 
       {/* 停止/强杀/命令下发的二次确认。 */}
       <Dialog open={pending !== null} onOpenChange={(v) => { if (!v) setPending(null) }}>

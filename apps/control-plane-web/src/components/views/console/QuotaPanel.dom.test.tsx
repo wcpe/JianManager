@@ -30,6 +30,7 @@ void testI18n.use(initReactI18next).init({
           quotaCores: '核',
           quotaUnlimited: '不限',
           quotaNone: '无',
+          quotaUnknown: '未知',
           quotaEnforced: '已强制',
           quotaLoadFailed: '配额读取失败',
           quotaThrottleUnsupported: '当前模式不支持内核级限流',
@@ -59,6 +60,8 @@ function quota(over: Partial<InstanceQuotaStatus> = {}): InstanceQuotaStatus {
     cpuPercent: 12.34,
     rssBytes: 512 * 1024 * 1024,
     diskBytes: 0,
+    cpuAvailable: true,
+    rssAvailable: true,
     enforcedCpu: true,
     enforcedMem: false,
     enforcedDisk: false,
@@ -130,6 +133,22 @@ describe('QuotaPanel（实例配额区受控视图）', () => {
     expect(screen.getAllByText('实例级').length).toBeGreaterThan(0)
     // 磁盘：限额为 0 → 显示「不限」。
     expect(screen.getAllByText('不限').length).toBeGreaterThan(0)
+  })
+
+  it('CPU/RSS 缺测时显示未知，不把零值伪装成真实空闲。', () => {
+    renderPanel({
+      quota: quota({
+        cpuPercent: 0,
+        rssBytes: 0,
+        cpuAvailable: false,
+        rssAvailable: false,
+        sampleNote: '进程 CPU/内存用量缺测，实时值未知',
+      }),
+    })
+
+    expect(screen.queryByText('0.0%')).toBeNull()
+    expect(screen.getAllByText('未知').length).toBeGreaterThanOrEqual(2)
+    expect(screen.getByText('进程 CPU/内存用量缺测，实时值未知')).toBeInTheDocument()
   })
 
   it('不支持内核级限流时如实标注。', () => {

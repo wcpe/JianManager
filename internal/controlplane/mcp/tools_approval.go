@@ -162,6 +162,9 @@ func appendApprovalResult(
 	deps ToolDeps, p *service.AgentPrincipal, t *model.ApprovalTicket, out map[string]any,
 ) {
 	if t.ResultJSON == "" {
+		// 历史遗留：执行已 succeeded 但库里没有结果（结果写入能力上线前落库的票）。
+		// 这类票的表现为「批准了却拿不到」，只能按同一份冻结参数重建一次凭据。
+		recoverMissingResult(deps, p, t, out)
 		return
 	}
 	var result map[string]any
@@ -190,6 +193,64 @@ func appendApprovalResult(
 		// 记录首次取走时刻（审计用）。失败不影响本次返回。
 		_ = deps.Approval.MarkResultConsumed(t.ID)
 	}
+}
+
+// recoverMissingResult 为「已 succeeded 但结果为空」的历史票据重建一次凭据。
+//
+// 【为什么需要它】结果落库能力上线前就已成功的票，result_json 是空的。
+// approval_get 对它们只能回一句「没有结果」，而这批票对应的动作**已经真实发生过**
+// （传输票据当时签过，只是没存），申请人却永远拿不到——与「批准了却拿不到」同构。
+// 按冻结参数重建即可恢复，且不削弱任何约束：仍走当前主体的实时授权。
+//
+// 【为什么重建后要回写】不回写的话，每一次轮询都会签一张新票，
+// 一次性凭据就变成了可无限刷新的东西，也把过期重签的保护绕开了。
+// 回写走 ApprovalService 的条件写（result_json 为空才写），并发重建只会生效一次。
+//
+// 【为什么只对传输票据做】其它结果不是凭据而是「做成了什么」的记录，
+// 无法从冻结参数重建；凭空造一个只会有误导性。
+func recoverMissingResult(
+	deps ToolDeps, p *service.AgentPrincipal, t *model.ApprovalTicket, out map[string]any,
+) {
+	if !isTransferTicketAction(t.Action) || t.Status != model.ApprovalStatusSucceeded {
+		return
+	}
+	refreshed, rerr := reissueTransferTicket(deps, p, t)
+	if rerr != nil {
+		// 失败原因要说清楚：调用方看到 succeeded 却拿不到结果时，
+		// 唯一能解释的就是这句话（与过期重签失败同一套话术）。
+		out["resultError"] = "审批结果缺失且重新签发失败：" + rerr.Error()
+		return
+	}
+	if raw, merr := json.Marshal(refreshed); merr == nil {
+		// 条件写：并发轮询时只有第一个写入者生效。若已有其它副本先写入，
+		// 读回库内结果，确保所有响应都返回同一张一次性票据。
+		saved, serr := deps.Approval.SaveResultIfAbsent(t.ID, string(raw))
+		if serr != nil {
+			// 回写失败不改变本次返回（凭据可用是当务之急），
+			// 代价是下次查询会再签一张——这比让申请人拿不到结果更可取。
+			out["resultPersistError"] = "审批结果回写失败，下次查询会重新签发"
+		} else if !saved {
+			if latest, gerr := deps.Approval.GetApproval(t.ID, nil); gerr == nil && latest.ResultJSON != "" {
+				var persisted map[string]any
+				if json.Unmarshal([]byte(latest.ResultJSON), &persisted) == nil {
+					refreshed = persisted
+				}
+			}
+		}
+	}
+	out["result"] = refreshed
+	if t.ResultConsumedAt == nil {
+		_ = deps.Approval.MarkResultConsumed(t.ID)
+	}
+}
+
+// isTransferTicketAction 判断票据动作是否为传输票据签发。
+//
+// 兼容两种写法：执行器登记用的是工具名 file_issue_transfer_ticket，
+// 而历史票据里也出现过带 mcp. 前缀的写法（测试与早期路径造的票），
+// 两者指的是同一件事，不该因为前缀让恢复失效。
+func isTransferTicketAction(action string) bool {
+	return strings.TrimPrefix(strings.TrimSpace(action), "mcp.") == "file_issue_transfer_ticket"
 }
 
 // ticketExpired 判断结果里的 expiresAt 是否已过期。
