@@ -221,7 +221,7 @@ func TestQuotaSampleInstance_DistinguishesFailureFromUnavailable(t *testing.T) {
 	}{
 		{name: "查询失败必须带 error", err: failure, wantErr: true},
 		{name: "不可用但无错误属预期状态", unavailable: true, wantErr: false, wantOK: false},
-		{name: "正常采样", sample: &quotaSample{RSSBytes: 1024}, wantErr: false, wantOK: true, wantSampled: true},
+		{name: "正常采样", sample: &quotaSample{RSSBytes: 1024, RSSAvailable: true}, wantErr: false, wantOK: true, wantSampled: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -278,7 +278,7 @@ func TestQuotaEvaluate_DoesNotTreatUnavailableAsUnderLimit(t *testing.T) {
 func TestQuotaStatus_SurfacesDiskReadFailure(t *testing.T) {
 	db := quotaTestDB(t)
 	inst := makeQuotaInstance(t, db, "a", 1, 100, 0, 0)
-	metrics := &stubQuotaMetrics{usage: &quotaSample{RSSBytes: 10 << 20}, diskErr: errors.New("节点离线")}
+	metrics := &stubQuotaMetrics{usage: &quotaSample{RSSBytes: 10 << 20, RSSAvailable: true}, diskErr: errors.New("节点离线")}
 	e, _ := newEnforcer(t, db, metrics)
 
 	status, err := e.Status(inst.ID)

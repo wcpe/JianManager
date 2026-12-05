@@ -12,6 +12,16 @@ export interface AuditFilterState {
   /** datetime-local 本地时间，空串表示不限。 */
   from: string
   to: string
+  /**
+   * 业务通道维度（留空表示不过滤）。
+   *
+   * 这三项对应后端的独立可索引列，专门回答「某个业务域被下发过什么」。
+   * 非业务审计行没有这三个维度，选中任一项后自然只剩业务下发记录。
+   */
+  domain: string
+  verb: string
+  /** `human` / `agent` / 空串（不限）。 */
+  channel: string
 }
 
 /** 默认筛选状态：全部不过滤。 */
@@ -21,6 +31,9 @@ export const DEFAULT_AUDIT_FILTER: AuditFilterState = {
   targetType: '',
   from: '',
   to: '',
+  domain: '',
+  verb: '',
+  channel: '',
 }
 
 /** 
@@ -59,6 +72,16 @@ export function toAuditParams(filter: AuditFilterState): AuditQueryParams {
 
   const to = toRFC3339(filter.to)
   if (to) params.to = to
+
+  // 业务通道三维度：后端是独立可索引列，透传即走索引。
+  const domain = filter.domain.trim()
+  if (domain) params.domain = domain
+
+  const verb = filter.verb.trim()
+  if (verb) params.verb = verb
+
+  const channel = filter.channel.trim()
+  if (channel) params.channel = channel
 
   return params
 }

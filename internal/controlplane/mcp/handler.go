@@ -439,7 +439,9 @@ func (h *Handler) recordToolCall(c *gin.Context, p *service.AgentPrincipal, tran
 	capability := service.CapabilityForCallLog(p, action)
 	errMsg := ""
 	if result.IsError {
-		if len(result.Content) > 0 {
+		if fixed := probeAuditErrorCode(toolName); fixed != "" {
+			errMsg = fixed
+		} else if len(result.Content) > 0 {
 			errMsg = result.Content[0].Text
 		} else {
 			errMsg = "tool error"

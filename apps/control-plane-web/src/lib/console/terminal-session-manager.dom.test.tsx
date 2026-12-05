@@ -189,6 +189,124 @@ describe('TerminalSessionManager 状态机（296后缓冲为行缓冲）', () =>
     expect(manager.getLines(1)[0]).toMatchObject({ level: 'ERROR', body: 'boom' })
   })
 
+  it('编码重绘按分块保留流身份：跨流半行不合并，stderr 仍兜底 ERROR', async () => {
+    const fetchCreds = credsStub()
+    manager.acquire(1, fetchCreds)
+    await flush()
+    lastSocket().serverOpen()
+
+    lastSocket().serverMessage({
+      type: 'redraw',
+      chunks: [
+        { stream: 'stdout', data: 'Loading ' },
+        { stream: 'stderr', data: 'Permission denied\n' },
+      ],
+    })
+
+    const lines = manager.getLines(1)
+    expect(lines.map((line) => line.body)).toEqual(['Loading ', 'Permission denied'])
+    expect(lines[1]).toMatchObject({ level: 'ERROR' })
+  })
+
+  it('编码重绘合并相邻同流分块：CRLF 跨分块不产生额外空行', async () => {
+    const fetchCreds = credsStub()
+    manager.acquire(1, fetchCreds)
+    await flush()
+    lastSocket().serverOpen()
+
+    lastSocket().serverMessage({
+      type: 'redraw',
+      chunks: [
+        { stream: 'stdout', data: 'ready\r' },
+        { stream: 'stdout', data: '\nnext\r\n' },
+      ],
+    })
+
+    expect(manager.getLines(1).map((line) => line.body)).toEqual(['ready', 'next'])
+  })
+
+  it('编码重绘只替换覆盖尾部：更早日志与本地命令回显保留', async () => {
+    const fetchCreds = credsStub()
+    manager.acquire(1, fetchCreds)
+    await flush()
+    lastSocket().serverOpen()
+    lastSocket().serverMessage({ type: 'stdout', data: 'old-1\nold-2\n' })
+    manager.sendCommand(1, 'say hi')
+
+    lastSocket().serverMessage({
+      type: 'redraw',
+      chunks: [{ stream: 'stdout', data: 'fixed-2\n' }],
+    })
+
+    const lines = manager.getLines(1)
+    expect(lines.map((line) => line.body)).toEqual(['old-1', 'say hi', 'fixed-2'])
+    expect(lines[1]).toMatchObject({ kind: 'command' })
+  })
+
+  it('编码重绘覆盖跨流半行：不重复保留旧进程行', async () => {
+    const fetchCreds = credsStub()
+    manager.acquire(1, fetchCreds)
+    await flush()
+    lastSocket().serverOpen()
+    lastSocket().serverMessage({ type: 'stdout', data: 'partial' })
+    lastSocket().serverMessage({ type: 'stderr', data: `denied${String.fromCharCode(10)}` })
+
+    lastSocket().serverMessage({
+      type: 'redraw',
+      chunks: [
+        { stream: 'stdout', data: 'partial' },
+        { stream: 'stderr', data: `denied${String.fromCharCode(10)}` },
+      ],
+    })
+
+    expect(manager.getLines(1).map((line) => line.body)).toEqual(['partial', 'denied'])
+  })
+
+  it('实时输出 CRLF 跨帧不产生额外空行', async () => {
+    const fetchCreds = credsStub()
+    manager.acquire(1, fetchCreds)
+    await flush()
+    lastSocket().serverOpen()
+    const nl = String.fromCharCode(10)
+    const cr = String.fromCharCode(13)
+
+    lastSocket().serverMessage({ type: 'stdout', data: `ready${cr}` })
+    lastSocket().serverMessage({ type: 'stdout', data: `${nl}next${nl}` })
+
+    expect(manager.getLines(1).map((line) => line.body)).toEqual(['ready', 'next'])
+  })
+
+  it('命令后的未落定回复不算已提交行：重绘不多删更早日志', async () => {
+    const fetchCreds = credsStub()
+    manager.acquire(1, fetchCreds)
+    await flush()
+    lastSocket().serverOpen()
+    const nl = String.fromCharCode(10)
+
+    lastSocket().serverMessage({ type: 'stdout', data: `Server ready${nl}` })
+    manager.sendCommand(1, 'status')
+    lastSocket().serverMessage({ type: 'stdout', data: 'partial reply' })
+    lastSocket().serverMessage({ type: 'redraw', chunks: [{ stream: 'stdout', data: 'partial reply' }] })
+
+    expect(manager.getLines(1).map((line) => line.body)).toEqual(['Server ready', 'status', 'partial reply'])
+  })
+
+  it('实时输出末尾 CR 遇流切换不落进日志正文', async () => {
+    const fetchCreds = credsStub()
+    manager.acquire(1, fetchCreds)
+    await flush()
+    lastSocket().serverOpen()
+    const cr = String.fromCharCode(13)
+    const nl = String.fromCharCode(10)
+
+    lastSocket().serverMessage({ type: 'stdout', data: `ready${cr}` })
+    lastSocket().serverMessage({ type: 'stderr', data: `warning${nl}` })
+
+    const lines = manager.getLines(1)
+    expect(lines[0].raw).toBe('ready')
+    expect(lines.map((line) => line.body)).toEqual(['ready', 'warning'])
+  })
+
   it('subscribeLines：每次落行都通知；退订后不再通知', async () => {
     const fetchCreds = credsStub()
     const notify = vi.fn()

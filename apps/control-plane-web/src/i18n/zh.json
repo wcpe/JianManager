@@ -592,7 +592,9 @@
       "ops": "运维台",
       "terminal": "纯终端",
       "resource": "资源"
-    }
+    },
+    "cardServerOps": "服务器运维",
+    "cardServerOpsDesc": "serverops 业务域：玩家 / 世界 / 配置 / 白名单"
   },
   "superWorkbench": {
     "title": "超级工作台",
@@ -998,6 +1000,7 @@
     "reason": "原因（可选）",
     "reasonPlaceholder": "记录本次操作的原因，将写入插件流水与平台审计",
     "confirmWriteTitle": "确认高危业务写",
+    "confirmWriteRisk": "风险等级:{{level}}。确认前请核实该动作的影响范围与目标实例。",
     "confirmWriteDesc": "即将对真实业务数据执行写操作 {{domain}}.{{action}}（如改余额/改背包）。误操作可能刷钱或吞物品，请确认无误后继续。",
     "confirmWrite": "确认下发",
     "pickAction": "从左侧选择一个业务动作",
@@ -1845,7 +1848,10 @@
     "helpBulkBody": "勾选多行后顶部出现批量条。启停类操作会逐台下发，部分失败时只报失败的机器，不会整体回滚。",
     "helpCreateTitle": "四种新建入口",
     "helpCreateBody": "主按钮进「创建实例」；右侧下拉另有「一键搭建后端子服」（自动下载核心并配好目录）、「搭建代理」、「导入现有服务器」（接管已经在跑的目录）。",
-    "updateFailed": "更新实例失败"
+    "updateFailed": "更新实例失败",
+    "consoleEncoding": "控制台编码",
+    "consoleEncodingAuto": "自动（类型记忆 + 自动判定）",
+    "consoleEncodingHint": "老中文服控制台乱码时选 GBK；同类型服务器的判定结论会被记忆，通常无需逐台配置。变更对下次启动生效。"
   },
   "diagnostics": {
     "linesLabel": "显示行数",
@@ -1966,6 +1972,10 @@
     "terminalWritable": "可写",
     "terminalReadOnlyBadge": "只读",
     "terminalReconnect": "重新连接",
+    "terminalRedecode": "编码重解",
+    "terminalRedecodeHint": "输出乱码？按指定编码重新解码已留存的输出（同时钉住后续输出并记忆同类型实例）",
+    "terminalRedecodeGbk": "按 GBK 重解",
+    "terminalRedecodeUtf8": "按 UTF-8 重解",
     "terminalSearchOpen": "搜索终端",
     "terminalSearchInput": "搜索终端输入",
     "terminalSearchPlaceholder": "搜索终端输出",
@@ -3498,7 +3508,16 @@
       "mcp.session.kick": "MCP 会话踢线"
     },
     "failed": "失败",
-    "errorContent": "错误内容"
+    "errorContent": "错误内容",
+    "domain": "业务域",
+    "domainPlaceholder": "业务域",
+    "verb": "业务动作",
+    "verbPlaceholder": "业务动作",
+    "channel": "下发入口",
+    "allChannels": "全部入口",
+    "channelHuman": "人工（浏览器）",
+    "channelAgent": "Agent（程序/CLI）",
+    "businessChannelHint": "业务下发入口与目标域；平台只记通道事实，不存 payload"
   },
   "importServer": {
     "entry": "导入现有服务器",
@@ -3631,6 +3650,7 @@
       "instanceCommand": "实例命令执行",
       "instanceProvision": "实例搭建/导入/克隆",
       "instanceConfigure": "实例结构化配置",
+      "instanceWrite": "实例结构性修改",
       "instanceContent": "实例文件与插件内容",
       "instanceDestructive": "实例破坏性操作",
       "botRead": "Bot 只读",
@@ -3685,7 +3705,13 @@
     "revealDone": "我已保存",
     "copy": "复制",
     "copied": "已复制到剪贴板",
-    "copyFailed": "复制失败，请手动选择复制"
+    "copyFailed": "复制失败，请手动选择复制",
+    "capabilityGroup": {
+      "read": "只读（看状态，不改任何东西）",
+      "operate": "运维（启停、改参数、发命令）",
+      "danger": "高危（踢人封禁、卸载世界、删数据）",
+      "dangerHint": "默认不给"
+    }
   },
   "mcpActivity": {
     "title": "MCP 活动",
@@ -4811,6 +4837,7 @@
     "quotaCores": "核",
     "quotaUnlimited": "不限",
     "quotaNone": "无",
+    "quotaUnknown": "未知",
     "quotaLoadFailed": "加载配额失败（这不代表限额已取消，请重试）",
     "quotaEnforced": "已触发强制",
     "quotaEnforceStateScope": "强制状态作用域：{{scope}}（本进程内存计数，进程重启后重新累积；历史记录见审计）",
@@ -7235,5 +7262,86 @@
     "pathRequired": "请填写日志路径",
     "pathMustBeRelative": "必须是相对实例工作目录的路径（不能以 / 或盘符开头）",
     "pathEscapes": "路径不能跳出实例工作目录（.. 越界）"
+  },
+  "businessBatch": {
+    "title": "业务批量命令",
+    "subtitle": "对选中实例批量下发同一 domain.action；先预览风险评估，再执行",
+    "targetCount": "已选 {{count}} 台",
+    "domain": "业务域（domain）",
+    "action": "动作（action）",
+    "payload": "载荷（payload）",
+    "payloadHint": "填写 JSON 对象或留空，平台不解释业务字段。",
+    "preview": "预览与评估",
+    "execute": "确认执行",
+    "domainActionRequired": "请先填写业务域与动作",
+    "reason": "操作原因（必填）",
+    "reasonPlaceholder": "该级别动作要求说明原因，将透传给插件审计流水",
+    "reasonRequired": "该风险级别必须先填写操作原因",
+    "resolved": "影响 {{count}} 台（在线 {{online}} / 离线 {{offline}}）",
+    "truncated": "实例 ID 列表已截断（仅展示前 100 个），完整集合以分组与数量为准",
+    "tokenExpires": "确认令牌有效至 {{at}}，超时或目标变动需重新预览",
+    "previewAgain": "确认已失效，请重新预览后再执行。",
+    "retrySameRequest": "重试原请求",
+    "awaitingReceipt": "正在等待请求 {{id}} 的执行回执。关闭面板不会取消该请求。",
+    "unknownOutcome": "执行结果未知（请求 {{id}}），只可重试原请求。若控制面可能已重启，请先核验结果。",
+    "verifyOutcome": "执行结果待核验（请求 {{id}}），请先确认实际结果，再发起新操作。",
+    "resultSummary": "执行完成：成功 {{succeeded}} / 失败 {{failed}} / 离线 {{offline}} / 超时 {{timeout}} / 跳过 {{skipped}}，共 {{total}} 台",
+    "partialFailure": "批量执行未全部成功：成功 {{succeeded}} / 失败 {{failed}} / 离线 {{offline}} / 超时 {{timeout}} / 跳过 {{skipped}}，共 {{total}} 台",
+    "allSucceeded": "批量执行完成：{{succeeded}}/{{total}} 台全部成功",
+    "risk": {
+      "low": "低风险",
+      "medium": "需留意",
+      "high": "高风险",
+      "critical": "高危"
+    },
+    "executeFailed": "业务批量命令执行失败",
+    "open": "业务批量命令",
+    "streamEndedWithoutResult": "未收到本批次的最终回执",
+    "progressLabel": "已处理 {{done}} / {{total}}",
+    "progressHint": "关闭面板或断开连接不会取消已下发的命令，它们会继续执行完成。"
+  },
+
+  "bridgeStatus": {
+    "title": "桥线路",
+    "description": "CP ↔ Worker ↔ 探针 这条线路本身的健康度，与业务域无关",
+    "connected": "已连接",
+    "disconnected": "未连接",
+    "probeVersion": "探针 {{version}}",
+    "fetchedAt": "采集于 {{time}}",
+    "degraded": "线路降级",
+    "degradedHint": "以下为最后一次已知数值，不代表当前实时状态。",
+    "reconnectCount": "重连次数",
+    "queueDepth": "队列深度",
+    "queueDepthHint": "探针待发送帧的积压量；持续升高说明上行跟不上。",
+    "droppedFrames": "丢弃帧",
+    "droppedFramesHint": "可靠事件不应丢弃，非零即为异常。",
+    "pendingReloads": "在途重载",
+    "droppedAlert": "有事件被丢弃",
+    "droppedAlertHint": "可靠事件丢弃会导致下游漏事件（表现为对账对不上），请排查背压原因。",
+    "connectedSince": "连接建立于 {{time}}",
+    "lastDisconnectReason": "最近断开原因：{{reason}}",
+    "loadFailed": "无法获取桥线路状态"
+  },
+
+  "bridgeSubscription": {
+    "title": "事件订阅",
+    "description": "控制探针上报哪些事件，减少上行流量",
+    "semantics": "未设置过订阅时探针全量上报；设置后只上报匹配项。留空表示订阅全部（不过滤）。",
+    "nonBusinessNote": "连接状态、心跳等非业务事件不受过滤影响——否则平台会失去连接感知。",
+    "topicsLabel": "主题（topics）",
+    "topicsHint": "事件主题标识，按前缀匹配。",
+    "topicsPlaceholder": "输入主题后回车添加",
+    "domainsLabel": "业务域（domains）",
+    "domainsHint": "只订阅这些业务域的事件；平台不解释域名的业务含义。",
+    "domainsPlaceholder": "输入域名后回车添加",
+    "allNote": "当前为空：提交后将订阅全部事件（等价于不过滤）。",
+    "pendingChange": "待提交的变更",
+    "apply": "应用订阅",
+    "reset": "撤销改动",
+    "applied": "订阅已生效",
+    "notApplied": "订阅未生效：探针可能未连接",
+    "applyFailed": "订阅设置失败",
+    "unknownNotice": "当前生效的订阅无法查询（接口只支持写入）：下方列表是本次编辑的起点，不代表探针此刻的真实订阅。提交后将以本次提交为准。"
   }
+
 }

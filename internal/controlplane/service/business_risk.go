@@ -9,8 +9,7 @@ import (
 // 业务批量风险分级（§5）。
 //
 // 分级只回答一件事：**这次批量影响面有多大、是否需要用户再做一次确认**。
-// 动作自身的风险（READ / WRITE / DESTRUCTIVE）由插件的 manifest 声明、经业务台透传进来；
-// JM **不推断风险**（平台不解析 manifest 内容），未声明时按 WRITE 处理。
+// 批量入口传入服务端策略给出的最高动作风险，不依据请求或插件清单。
 
 // 业务批量风险等级字面量（对应 RiskAssessment.level）。
 //
@@ -25,52 +24,25 @@ const (
 	BusinessRiskCritical = "critical"
 )
 
-// 动作风险枚举（插件 manifest ActionSpec.risk 的三档），与 RiskLevel schema 一致。
+// 动作风险枚举。只有这三档可以来自服务端动作策略。
 const (
 	BusinessActionRiskRead        = "READ"
 	BusinessActionRiskWrite       = "WRITE"
 	BusinessActionRiskDestructive = "DESTRUCTIVE"
 )
 
-// businessActionRiskRank 给出**动作风险**（READ/WRITE/DESTRUCTIVE）的可比较序。
-//
-// 与 `businessRiskRank` 是两套枚举，不能混用：前者描述「这个动作能造成多大后果」
-// （来自插件 manifest），后者描述「这一次批量操作的综合风险」（跨区/规模/离线叠加）。
-// 混用会让 READ 被当成 low 之类的错误映射。
+// businessActionRiskRank 比较可信动作风险。未知等级返回零，不能代替授权结论。
 func businessActionRiskRank(level string) int {
-	switch NormalizeActionRisk(level) {
+	switch level {
 	case BusinessActionRiskDestructive:
 		return 3
 	case BusinessActionRiskWrite:
 		return 2
 	case BusinessActionRiskRead:
 		return 1
+	default:
+		return 0
 	}
-	return 2 // 兜底按 WRITE：与 NormalizeActionRisk「宁严勿宽」一致
-}
-
-// resolveEffectiveActionRisk 合并「客户端声明的动作风险」与「确认令牌签发的风险」，取较高者。
-//
-// ## 为什么必须是「取高」而不是二选一
-//
-// 只信客户端（修复前的行为）：预览时用 DESTRUCTIVE 拿到令牌、执行时改传 READ，
-// 就能让 `RequiresReason` 变 false（绕过「critical 必须填 reason」），
-// 并让 readOnly 从 DispatchWrite 降级为 Dispatch（不注入 operator/taskId，审计断链）。
-//
-// 只信令牌：令牌只覆盖签发那一刻，无法表达执行期**新增**的风险
-// （目标集合里多出离线实例、动作被换成同类更高危的）。那会让「预览之后风险变高」
-// 这一类真实情况被令牌里过时的低风险掩盖。
-//
-// 取高，两边都不会被对方的低估掩盖。
-func resolveEffectiveActionRisk(clientRisk string, claims *BusinessConfirmClaims) string {
-	effective := clientRisk
-	if claims == nil || claims.RiskLevel == "" {
-		return effective
-	}
-	if businessActionRiskRank(claims.RiskLevel) > businessActionRiskRank(NormalizeActionRisk(effective)) {
-		effective = claims.RiskLevel
-	}
-	return effective
 }
 
 // businessRiskRank 给出等级的可比较序（多条件命中取最高）。

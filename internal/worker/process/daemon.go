@@ -244,6 +244,9 @@ func (d *daemonStrategy) readLoop(conn net.Conn) {
 	// 的存活判定退化（进程其实在跑，却因探活被抑制而报不在跑）。
 	// 身份比对不可省：换连后旧 readLoop 也会走到这里，不能把新连接一并清掉。
 	defer func() {
+		// 连接关闭意味着这条输出通道结束。无换行的尾部没有下一块可等，
+		// 在这里排空；若 wrapper 只是重启而实例仍存活，后续输出会开启新的判定纪元。
+		d.mgr.flushOutputStreams(d.spec.UUID)
 		d.mu.Lock()
 		if d.conn == conn {
 			d.conn = nil
@@ -259,19 +262,22 @@ func (d *daemonStrategy) readLoop(conn net.Conn) {
 		}
 		switch fr.Channel {
 		case daemon.ChannelStdout, daemon.ChannelStderr:
-			if d.mgr.onOutput != nil {
+			{
 				stream := "stdout"
 				if fr.Channel == daemon.ChannelStderr {
 					stream = "stderr"
 				}
-				data := decodeGBK(fr.Payload)
-				d.mgr.onOutput(d.spec.UUID, stream, data)
+				// 按实例流式解码（跨块续传、源级粘滞），见 output_decoder.go。
+				d.mgr.emitOutput(d.spec.UUID, stream, fr.Payload)
 			}
 		case daemon.ChannelControl:
 			// wrapper 上抛的进程退出事件：daemon 模式退出码只有 wrapper 能拿到，
 			// 经此扇出崩溃现场供组装快照上报 CP。老 wrapper 不发事件帧，此分支自然不触达。
 			if fr.Type == daemon.TypeEvent {
 				if ev, ok := daemon.DecodeExitEvent(fr.Payload); ok {
+					// 退出事件先于 socket 关闭到达：崩溃快照同步取终端缓冲，必须先排空
+					// 无换行的尾部输出；连接关闭时的兜底 flush 仍保留，兼容旧 wrapper。
+					d.mgr.flushOutputStreams(d.spec.UUID)
 					d.mgr.emitCrash(d.spec.UUID, CrashInfo{
 						ExitCode:   ev.ExitCode,
 						Signal:     ev.Signal,
@@ -705,12 +711,6 @@ func (d *daemonStrategy) GetPID() int {
 		return d.wrapperCmd.Process.Pid
 	}
 	return d.wrapperPID
-}
-
-// decodeGBK 将 GBK 字节解码为 UTF-8（中文 locale 的 JVM 输出常见，不限 Windows）。
-func decodeGBK(p []byte) []byte {
-	// 复用 direct 包内转换器，避免重复导入 transform
-	return gbkToUTF8(p)
 }
 
 // newSlogWriter 把 wrapper 子进程的标准输出/错误写到 slog。

@@ -3,8 +3,6 @@ package top.wcpe.mc.jm.updater.wedge;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -70,9 +68,9 @@ final class LocalLogRotator {
 
     private static void gzip(Path archive) throws IOException {
         Path compressed = archive.resolveSibling(archive.getFileName() + ".gz");
-        try (BufferedInputStream input = new BufferedInputStream(new FileInputStream(archive.toFile()));
+        try (BufferedInputStream input = new BufferedInputStream(Files.newInputStream(archive));
              GZIPOutputStream output = new GZIPOutputStream(
-                     new BufferedOutputStream(new FileOutputStream(compressed.toFile())))) {
+                     new BufferedOutputStream(Files.newOutputStream(compressed)))) {
             byte[] buffer = new byte[8192];
             int read;
             while ((read = input.read(buffer)) != -1) {

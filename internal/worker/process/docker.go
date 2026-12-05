@@ -235,6 +235,9 @@ func (d *dockerStrategy) pipeOutput(r io.Reader) {
 	if _, err := stdcopy.StdCopy(outW, errW, r); err != nil && err != io.EOF {
 		slog.Debug("docker 输出流结束", "instanceId", d.spec.UUID, "err", err)
 	}
+	// 与 direct/daemon 同理:容器退出前最后一段无换行输出仍卡在流式解码缓存里,
+	// 流关闭必须排空,否则短诊断(往往正是崩溃原因)在终端与崩溃快照里双双丢失。
+	d.mgr.flushOutputStreams(d.spec.UUID)
 }
 
 // waitLoop 等待容器退出并按需触发指数退避重启（语义同 direct.waitLoop）。

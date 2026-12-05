@@ -16,17 +16,14 @@ BusinessDispatchRequest:
   properties:
     domain:
       type: string
-      pattern: '^[a-z0-9-]{1,32}$'
-      description: |
-        业务域标识。格式受约束（小写字母/数字/连字符），但**取值不枚举**——
-        由插件注册决定。平台将其视为不透明标签，不解释语义。
-      examples: [activity]
+      minLength: 1
+      description: 业务域标识；服务端修剪首尾空白，区分大小写。
+      examples: [serverops]
     action:
       type: string
-      description: |
-        动作名。**由业务台与插件约定，平台不预设任何取值**（包括快照动作）。
-        调用前应通过 manifest 确认该动作存在。
-      examples: [start]
+      minLength: 1
+      description: 动作标识；服务端按实例及精确域和动作判定授权。manifest 仅用于发现。
+      examples: [status]
     payload:
       type: string
       description: |
@@ -37,10 +34,8 @@ BusinessDispatchRequest:
       examples: ['{"player":"alice"}']
     write:
       type: boolean
-      default: false
-      description: |
-        是否高危写动作。`true` 时需 `instance.business.write`，
-        且服务端会注入幂等键/操作者上下文并记审计。
+      deprecated: true
+      description: 仅为旧客户端保留，服务端忽略；不影响授权、上下文注入或审计。
     operationId:
       type: string
       description: |
@@ -130,21 +125,15 @@ RiskLevel:
   type: string
   enum: [READ, WRITE, DESTRUCTIVE]
   description: |
-    动作的风险等级，由插件在 manifest 中声明。
-    - `READ`：只读，无副作用
-    - `WRITE`：有副作用，可重复执行
-    - `DESTRUCTIVE`：有副作用且不可逆（如删除、清空、结算发放）
-
-    **平台不推断风险**——插件未声明时按 `WRITE` 处理（需确认但非 critical）。
+    动作风险等级：`READ` 为只读，`WRITE` 为有副作用的写入，`DESTRUCTIVE` 为破坏性动作。
+    manifest 中的声明仅供发现；运行时风险按控制面策略逐目标判定，无可信条目即拒绝。
 
 BatchRiskLevel:
   type: string
   enum: [low, medium, high, critical]
   description: |
-    **批量操作影响面**的风险等级（由 JM 按目标规模与跨区范围计算）。
-
-    与 `RiskLevel` 是两个正交维度：`RiskLevel` 描述「单个动作是否可逆」，
-    `BatchRiskLevel` 描述「这次批量会波及多大的范围」。多条件命中取最高级别。
+    服务端综合目标规模、拓扑、在线情况与逐目标授权得到的最高动作风险，
+    得出本批的影响等级。它不是客户端提交的 `RiskLevel`；客户端直接采用返回值。
 
     - `low`：单实例 / 同小区 ≤10 台，无需确认
     - `medium`：同小区 >10 台、跨小区同大区、或含离线实例；前端提示，可继续
@@ -188,12 +177,22 @@ BatchTarget:
 
 BatchPreviewRequest:
   type: object
-  required: [target]
+  required: [target, domain, action]
   properties:
     target:
       $ref: '#/BatchTarget'
+    domain:
+      type: string
+      minLength: 1
+      description: 业务域标识；同批量执行，修剪首尾空白并区分大小写。
+    action:
+      type: string
+      minLength: 1
+      description: 待评估的动作标识，不能为空白。
     actionRisk:
-      $ref: '#/RiskLevel'
+      type: string
+      deprecated: true
+      description: 旧字段仅兼容接收，服务端忽略，不授权也不影响风险等级。
 
 BatchPreviewResponse:
   type: object
@@ -243,8 +242,8 @@ BatchPreviewResponse:
     confirmToken:
       type: string
       description: |
-        不透明令牌，绑定本次解析的实例集哈希。执行时必须在请求体回传。
-        **分组在预览后发生增删会导致 token 失效**（返回 `TARGET_CHANGED`）。
+        不透明令牌，绑定签发者、目标集合、规范化动作和确认风险，不授予权限。
+        执行时回传；旧版、目标变化或不再匹配的令牌必须重新预览。
     expiresAt:
       type: string
       format: date-time
@@ -282,17 +281,18 @@ BatchExecuteRequest:
   properties:
     confirmToken:
       type: string
-      description: |
-        预览返回的令牌。**风险为 high/critical 时必填**，
-        否则返回 `CONFIRMATION_REQUIRED`。
+      description: 预览令牌。high / critical 时必填，否则返回 CONFIRMATION_REQUIRED。
     domain:
       type: string
-      pattern: '^[a-z0-9-]{1,32}$'
+      minLength: 1
+      description: 修剪首尾空白后按大小写精确匹配。
     action:
       type: string
+      minLength: 1
+      description: 须与预览所用动作一致。
     payload:
-      description: 不透明载荷，同单实例接口
-      type: [object, array, string, number, boolean, 'null']
+      description: 可省略的 JSON 对象（不是 JSON 字符串）；服务端验证写信封保留字段。
+      type: [object, 'null']
     requestId:
       type: string
       format: uuid
@@ -302,9 +302,12 @@ BatchExecuteRequest:
         `DESTRUCTIVE` 级动作必填，否则返回 `REASON_REQUIRED`。
         该原因会透传给插件的审计流水。
     actionRisk:
-      $ref: '#/RiskLevel'
+      type: string
+      deprecated: true
+      description: 旧字段仅兼容接收，服务端忽略，不授权也不影响风险等级。
     target:
       $ref: '#/BatchTarget'
+      description: 无令牌时必填；有令牌时可省略，显式指定须与令牌绑定的选择一致。
 
 BatchExecuteResponse:
   type: object
@@ -363,16 +366,16 @@ InstanceResult:
 
 ReconcileRequest:
   type: object
-  required: [domain, action, requestId]
+  required: [domain, action, target, requestId]
   properties:
     domain:
       type: string
-      pattern: '^[a-z0-9-]{1,32}$'
+      minLength: 1
+      description: 修剪首尾空白后按大小写精确匹配。
     action:
       type: string
-      description: |
-        **由业务台指定，平台不预设任何快照动作名**。
-        这是业务台与插件之间的约定，平台只负责转发。
+      minLength: 1
+      description: 由业务台指定；控制面须为每个范围内目标明确许可 READ。
       examples: [snapshot]
     payload:
       description: 不透明载荷

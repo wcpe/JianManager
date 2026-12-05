@@ -955,6 +955,14 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 		// 三入口同策略：HTTP/CLI 入口也必须过审批闸，
 		// 否则同一个 Token 换个 transport 就能跳过人工批准。
 		opsHandler.SetApproval(svcs.Approval)
+		// 业务桥（serverops 等）：让持有 Agent Token 的程序（CLI / MCP 客户端 /
+		// AI 助手 / 脚本 CI，见 docs/specs/agent-token/spec.md）在 token 的 scope 与
+		// 能力范围内访问实例业务能力，而不必持有平台管理员账密。
+		//
+		// 注意：下游业务面板（Loom）并不走这条路径——它消费的是人类侧 JWT 鉴权的
+		// /business/stream、/business/cursor、/business/reconcile。本端点面向机器身份，
+		// 且 Agent 侧业务通道仅对 V2 Token 开放（V1 白名单表达不了业务动作粒度）。
+		opsHandler.SetBusiness(svcs.Business)
 		opsHandler.RegisterOpsRoutes(agentGroup)
 	}
 

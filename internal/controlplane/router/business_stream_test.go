@@ -337,7 +337,9 @@ func TestBusinessStream_Heartbeat(t *testing.T) {
 	var ping map[string]any
 	require.NoError(t, json.Unmarshal([]byte(frame.Data), &ping))
 	require.NotNil(t, ping["t"], "心跳必须带服务端时间戳")
-	require.GreaterOrEqual(t, svc.Metrics().HeartbeatSent, uint64(1))
+	// 客户端读到帧与处理器递增指标之间没有 happens-before；指标口径是写完之后计数，
+	// 因此这里等待计数落账，而不是把读取先后当成实现错误。
+	require.Eventually(t, func() bool { return svc.Metrics().HeartbeatSent >= 1 }, time.Second, 10*time.Millisecond)
 }
 
 // TestBusinessStream_SlowConsumerGetErrorFrame 慢消费者终止帧的内容契约（§3.3 / §8 验收 2）。

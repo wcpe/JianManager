@@ -35,6 +35,8 @@ export interface BusinessResult<T = unknown> {
   output: T | null
   /** 降级 / 失败原因（探针未连 / 域不可用 / 执行失败），成功时空。 */
   error?: string
+  /** 超时等「结果未知」标记:命令可能已送达,调用方不得据此轮换幂等键。 */
+  outcomeUnknown?: boolean
 }
 
 /** 业务写动作的审计选项。 */

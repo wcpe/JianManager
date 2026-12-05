@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -11,7 +12,6 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/wcpe/JianManager/internal/platform/onetimetoken"
-	"github.com/wcpe/JianManager/internal/worker/daemon"
 )
 
 // WS 保活心跳参数（加固）：空闲终端（如 Paper 长时间无输出）经反代/LB 时，
@@ -31,13 +31,23 @@ type StdinHandler func(instanceID, data string)
 
 // ResizeHandler 终端大小调整处理函数。
 type ResizeHandler func(instanceID string, cols, rows int)
+
+// RedrawChunk 是编码重绘的一段输出，保留 stdout/stderr 身份。
+type RedrawChunk struct {
+	Stream string `json:"stream"`
+	Data   string `json:"data"`
+}
+
 type TerminalMessage struct {
 	Type       string `json:"type"`
 	InstanceID string `json:"instanceId,omitempty"`
 	Data       string `json:"data,omitempty"`
-	Cols       int    `json:"cols,omitempty"`
-	Rows       int    `json:"rows,omitempty"`
-	State      string `json:"state,omitempty"`
+	// Charset 仅 redecode 请求使用：utf8 / gbk。
+	Charset string        `json:"charset,omitempty"`
+	Chunks  []RedrawChunk `json:"chunks,omitempty"`
+	Cols    int           `json:"cols,omitempty"`
+	Rows    int           `json:"rows,omitempty"`
+	State   string        `json:"state,omitempty"`
 }
 
 // TerminalSession 终端会话。
@@ -45,26 +55,43 @@ type TerminalSession struct {
 	InstanceID string
 	Permission string
 	Conn       *websocket.Conn
+	// writeMu 串行化该连接上的全部写。gorilla 连接只允许一个并发写者，
+	// 而广播(多路输出泵)与欢迎/回放写可能同时落到同一连接——并发写会
+	// 直接 panic 拖垮整个 Worker，绝非单个终端断开那么简单。
+	writeMu sync.Mutex
+}
+
+// writeJSON 串行化写入一帧；调用方不得绕过它直接写 session.Conn。
+func (t *TerminalSession) writeJSON(v any) error {
+	t.writeMu.Lock()
+	defer t.writeMu.Unlock()
+	_ = t.Conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
+	return t.Conn.WriteJSON(v)
 }
 
 // TerminalServer 终端 WebSocket 服务器。
 type TerminalServer struct {
 	// jwtSecret 终端一次性 token 校验密钥，secretMu 保护：CP 经注册/心跳下发新值时
 	// 由 SetJWTSecret 热更新，与握手校验读并发安全。
-	jwtSecret string
-	secretMu  sync.RWMutex
-	upgrader  websocket.Upgrader
-	tokens    *onetimetoken.Store
-	mu        sync.RWMutex
-	sessions  map[string][]*TerminalSession
-	buffers   map[string]*daemon.RingBuffer // per-instance 环形缓冲区
-	onStdin   StdinHandler
-	onResize  ResizeHandler
+	jwtSecret  string
+	secretMu   sync.RWMutex
+	upgrader   websocket.Upgrader
+	tokens     *onetimetoken.Store
+	mu         sync.RWMutex
+	sessions   map[string][]*TerminalSession
+	buffers    map[string]*outputChunkRing // per-instance 分块环形缓冲区
+	onStdin    StdinHandler
+	onResize   ResizeHandler
+	onRedecode func(instanceID, charset string, publish func([]RedrawChunk)) bool
 
 	// pingPeriod / pongWait 控制保活心跳，默认取包级常量；
 	// pingPeriod<=0 禁用主动 ping、pongWait<=0 不设读超时（仅测试用于模拟「无心跳」链路）。
 	pingPeriod time.Duration
 	pongWait   time.Duration
+	// outputLocks 按实例串行化普通输出与整屏重绘的发布顺序；引用计数随用随删，
+	// 既不用条纹锁牵连无关实例，也不随建删循环积累锁对象。
+	outputLocks   map[string]*outputLockEntry
+	outputLocksMu sync.Mutex
 }
 
 // NewTerminalServer 创建终端服务器。
@@ -75,10 +102,11 @@ func NewTerminalServer(jwtSecret string) *TerminalServer {
 		upgrader: websocket.Upgrader{
 			CheckOrigin: func(r *http.Request) bool { return true },
 		},
-		sessions:   make(map[string][]*TerminalSession),
-		buffers:    make(map[string]*daemon.RingBuffer),
-		pingPeriod: wsPingPeriod,
-		pongWait:   wsPongWait,
+		sessions:    make(map[string][]*TerminalSession),
+		buffers:     make(map[string]*outputChunkRing),
+		outputLocks: make(map[string]*outputLockEntry),
+		pingPeriod:  wsPingPeriod,
+		pongWait:    wsPongWait,
 	}
 }
 
@@ -100,6 +128,12 @@ func (s *TerminalServer) currentJWTSecret() string {
 // SetStdinHandler 设置 stdin 输入处理函数。
 func (s *TerminalServer) SetStdinHandler(handler StdinHandler) {
 	s.onStdin = handler
+}
+
+// SetRedecodeHandler 设置控制台编码重解回调。publish 由服务端提供，
+// 回调必须在持有自身输出边界锁时调用它，保证快照到重绘之间无普通输出插队。
+func (s *TerminalServer) SetRedecodeHandler(handler func(instanceID, charset string, publish func([]RedrawChunk)) bool) {
+	s.onRedecode = handler
 }
 
 // SetResizeHandler 设置终端大小调整处理函数。
@@ -161,8 +195,8 @@ func (s *TerminalServer) Handler() http.HandlerFunc {
 		s.addSession(instanceID, session)
 		slog.Info("终端已连接", "instanceId", instanceID, "permission", permission, "remote", r.RemoteAddr)
 
-		// 发送欢迎消息
-		if err := conn.WriteJSON(TerminalMessage{
+		// 发送欢迎消息（addSession 之后广播即可达本连接，必须走串行写）
+		if err := session.writeJSON(TerminalMessage{
 			Type:       "stdout",
 			InstanceID: instanceID,
 			Data:       "已连接到实例 " + instanceID + "\r\n",
@@ -175,12 +209,12 @@ func (s *TerminalServer) Handler() http.HandlerFunc {
 			return
 		}
 
-		// 回放环形缓冲区中的历史输出
-		if history := buf.ReadAll(); len(history) > 0 {
-			if err := conn.WriteJSON(TerminalMessage{
-				Type:       "stdout",
+		// 回放环形缓冲区中的历史输出；相邻同流分块合并减少帧数，流身份不丢。
+		for _, chunk := range mergeAdjacentChunks(buf.ReadAll()) {
+			if err := session.writeJSON(TerminalMessage{
+				Type:       chunk.Stream,
 				InstanceID: instanceID,
-				Data:       string(history),
+				Data:       chunk.Data,
 			}); err != nil {
 				slog.Warn("回放终端历史输出失败", "instanceId", instanceID, "error", err)
 				s.removeSession(instanceID, session)
@@ -252,6 +286,17 @@ func (s *TerminalServer) handleSession(session *TerminalSession) {
 			if s.onResize != nil {
 				s.onResize(session.InstanceID, msg.Cols, msg.Rows)
 			}
+		case "redecode":
+			// 人工编码裁决：重放留存原始输出重解，整屏重绘所有观察者。
+			// 与 stdin 同级要 write 权限——它翻转存活解码器并触达进程输出状态，不是只读动作。
+			if session.Permission == "write" && s.onRedecode != nil {
+				s.onRedecode(session.InstanceID, msg.Charset, func(chunks []RedrawChunk) {
+					release := s.acquireOutputLock(session.InstanceID)
+					defer release()
+					s.ResetBuffer(session.InstanceID)
+					s.BroadcastRedraw(session.InstanceID, chunks)
+				})
+			}
 		}
 	}
 }
@@ -272,8 +317,81 @@ func (s *TerminalServer) pingLoop(conn *websocket.Conn, stop <-chan struct{}) {
 	}
 }
 
+type outputLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+func (s *TerminalServer) acquireOutputLock(instanceID string) func() {
+	s.outputLocksMu.Lock()
+	entry := s.outputLocks[instanceID]
+	if entry == nil {
+		entry = &outputLockEntry{}
+		s.outputLocks[instanceID] = entry
+	}
+	entry.refs++
+	s.outputLocksMu.Unlock()
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		s.outputLocksMu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(s.outputLocks, instanceID)
+		}
+		s.outputLocksMu.Unlock()
+	}
+}
+
+func mergeAdjacentChunks(chunks []RedrawChunk) []RedrawChunk {
+	out := make([]RedrawChunk, 0, len(chunks))
+	var data strings.Builder
+	stream := ""
+	started := false
+	flush := func() {
+		if started {
+			out = append(out, RedrawChunk{Stream: stream, Data: data.String()})
+			data.Reset()
+		}
+	}
+	for _, chunk := range chunks {
+		if started && chunk.Stream != stream {
+			flush()
+			started = false
+		}
+		stream = chunk.Stream
+		started = true
+		data.WriteString(chunk.Data)
+	}
+	flush()
+	return out
+}
+
+// BroadcastRedraw 向所有观察者广播编码重绘分块，并把重绘后的可见文本写回共享环形缓冲区。
+func (s *TerminalServer) BroadcastRedraw(instanceID string, chunks []RedrawChunk) {
+	s.mu.RLock()
+	sessions := s.sessions[instanceID]
+	s.mu.RUnlock()
+
+	msg := TerminalMessage{
+		Type:       "redraw",
+		InstanceID: instanceID,
+		Chunks:     chunks,
+	}
+	for _, session := range sessions {
+		if err := session.writeJSON(msg); err != nil {
+			slog.Warn("广播重绘消息失败", "instanceId", instanceID, "error", err)
+		}
+	}
+
+	buf := s.getOrCreateBuffer(instanceID)
+	buf.WriteChunks(chunks)
+}
+
 // Broadcast 向指定实例的所有观察者广播消息，同时写入共享环形缓冲区。
 func (s *TerminalServer) Broadcast(instanceID string, msgType, data string) {
+	release := s.acquireOutputLock(instanceID)
+	defer release()
 	s.mu.RLock()
 	sessions := s.sessions[instanceID]
 	s.mu.RUnlock()
@@ -285,14 +403,14 @@ func (s *TerminalServer) Broadcast(instanceID string, msgType, data string) {
 	}
 
 	for _, session := range sessions {
-		if err := session.Conn.WriteJSON(msg); err != nil {
+		if err := session.writeJSON(msg); err != nil {
 			slog.Warn("广播消息失败", "instanceId", instanceID, "error", err)
 		}
 	}
 
 	// 写入共享环形缓冲区（无论是否有连接）
 	buf := s.getOrCreateBuffer(instanceID)
-	buf.Write([]byte(data))
+	buf.Write(msgType, data)
 }
 
 func (s *TerminalServer) addSession(instanceID string, session *TerminalSession) {
@@ -318,13 +436,13 @@ func (s *TerminalServer) removeSession(instanceID string, session *TerminalSessi
 }
 
 // getOrCreateBuffer 获取或创建实例的共享环形缓冲区。
-func (s *TerminalServer) getOrCreateBuffer(instanceID string) *daemon.RingBuffer {
+func (s *TerminalServer) getOrCreateBuffer(instanceID string) *outputChunkRing {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	buf, ok := s.buffers[instanceID]
 	if !ok {
-		buf = daemon.NewRingBuffer(64 * 1024)
+		buf = newOutputChunkRing(64 * 1024)
 		s.buffers[instanceID] = buf
 	}
 	return buf
@@ -339,7 +457,7 @@ func (s *TerminalServer) BufferedOutput(instanceID string) []byte {
 	if !ok {
 		return nil
 	}
-	return buf.ReadAll()
+	return []byte(buf.Text())
 }
 
 // ResetBuffer 清空实例的终端环形缓冲区（实例每次启动时调用缺陷修复）。

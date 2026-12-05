@@ -18,6 +18,7 @@ export type CardType =
   | 'metrics'
   | 'serverstate'
   | 'business'
+  | 'serverops'
   | 'bot'
 
 /** 单种卡片类型的静态定义。 */
@@ -85,6 +86,13 @@ export const CARD_TYPES: readonly CardTypeDef[] = [
     titleKey: 'workspace.cardBusiness',
     descKey: 'workspace.cardBusinessDesc',
     defaultSize: { w: 6, h: 9 },
+    minSize: { w: 3, h: 5 },
+  },
+  {
+    type: 'serverops',
+    titleKey: 'workspace.cardServerOps',
+    descKey: 'workspace.cardServerOpsDesc',
+    defaultSize: { w: 7, h: 11 },
     minSize: { w: 3, h: 5 },
   },
   {

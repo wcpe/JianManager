@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -32,8 +33,8 @@ const (
 	businessConfirmTokenDomain = "jianmanager/business/batch-confirm-token/v1"
 	// businessConfirmTokenPrefix 令牌可见前缀，便于日志与人工辨识（非安全边界）。
 	businessConfirmTokenPrefix = "bpt_"
-	// businessConfirmTokenVersion 令牌格式版本，为将来演进留位。
-	businessConfirmTokenVersion = 1
+	// businessConfirmTokenVersion 当前正文格式；旧格式没有动作绑定，不可执行。
+	businessConfirmTokenVersion = 2
 )
 
 // 令牌校验失败的稳定错误（对应 §8 错误码表）。
@@ -83,7 +84,13 @@ type BusinessConfirmClaims struct {
 	Target BusinessTarget `json:"tgt"`
 	// InstancesHash 当时解析出的实例集合稳定指纹。
 	InstancesHash string `json:"h"`
-	// RiskLevel 签发时的风险等级，防止「预览时 high，执行时降级绕过」。
+	// Domain / Action 是规范化后的动作标识，不包含业务正文。
+	Domain string `json:"d"`
+	Action string `json:"a"`
+	// ActionRisk 是所有目标动作风险的最高档；ActionRisksHash 还绑定逐目标风险。
+	ActionRisk      string `json:"ar"`
+	ActionRisksHash string `json:"ah"`
+	// RiskLevel 是签发时的综合风险，只用于确认，不决定派发通道。
 	RiskLevel string `json:"r"`
 	// IssuedAtUnix / ExpiresAtUnix 签发与过期时间（秒级：避免平台间时钟精度差异）。
 	IssuedAtUnix  int64 `json:"iat"`
@@ -143,28 +150,29 @@ func (s *BusinessConfirmTokenSigner) TTL() time.Duration {
 
 // Issue 签发确认令牌，返回令牌串与过期时间。
 //
-// instancesHash 为空或 riskLevel 为空视为调用方错误（签一个不绑任何东西的令牌毫无意义）。
-func (s *BusinessConfirmTokenSigner) Issue(issuerKey string, target BusinessTarget, instancesHash, riskLevel string) (string, time.Time, error) {
+// 缺少签发者、目标、动作或风险绑定时不签发。
+func (s *BusinessConfirmTokenSigner) Issue(issuerKey string, target BusinessTarget, instancesHash string, action BusinessAction, actionRisksHash, riskLevel string) (string, time.Time, error) {
 	if s == nil {
 		return "", time.Time{}, fmt.Errorf("确认令牌签名器未初始化")
-	}
-	if instancesHash == "" {
-		return "", time.Time{}, fmt.Errorf("签发确认令牌需要实例集指纹")
-	}
-	if riskLevel == "" {
-		return "", time.Time{}, fmt.Errorf("签发确认令牌需要风险等级")
 	}
 	now := s.now().UTC()
 	expiresAt := now.Add(s.ttl)
 	claims := BusinessConfirmClaims{
-		Version:       businessConfirmTokenVersion,
-		TokenID:       uuid.NewString(),
-		IssuerKey:     issuerKey,
-		Target:        target,
-		InstancesHash: instancesHash,
-		RiskLevel:     riskLevel,
-		IssuedAtUnix:  now.Unix(),
-		ExpiresAtUnix: expiresAt.Unix(),
+		Version:         businessConfirmTokenVersion,
+		TokenID:         uuid.NewString(),
+		IssuerKey:       issuerKey,
+		Target:          target,
+		InstancesHash:   instancesHash,
+		Domain:          action.Domain,
+		Action:          action.Action,
+		ActionRisk:      action.Risk,
+		ActionRisksHash: actionRisksHash,
+		RiskLevel:       riskLevel,
+		IssuedAtUnix:    now.Unix(),
+		ExpiresAtUnix:   expiresAt.Unix(),
+	}
+	if !claims.validBinding() {
+		return "", time.Time{}, fmt.Errorf("签发确认令牌需要完整的目标、动作和风险绑定")
 	}
 	payload, err := json.Marshal(claims)
 	if err != nil {
@@ -182,6 +190,9 @@ type BusinessConfirmExpectation struct {
 	IssuerKey string
 	// InstancesHash 本次重新解析得到的实例集指纹；为空表示本次不做目标漂移检查。
 	InstancesHash string
+	// Domain / Action 非空时要求与确认动作一致。
+	Domain string
+	Action string
 }
 
 // Verify 校验令牌并返回其正文。
@@ -203,6 +214,9 @@ func (s *BusinessConfirmTokenSigner) Verify(token string, expect BusinessConfirm
 	if !s.now().UTC().Before(time.Unix(claims.ExpiresAtUnix, 0)) {
 		return nil, ErrBusinessTokenExpired
 	}
+	if (expect.Domain != "" && claims.Domain != expect.Domain) || (expect.Action != "" && claims.Action != expect.Action) {
+		return nil, ErrBusinessTokenInvalid
+	}
 	if expect.InstancesHash != "" && !hmac.Equal([]byte(claims.InstancesHash), []byte(expect.InstancesHash)) {
 		return nil, ErrBusinessTargetChanged
 	}
@@ -214,7 +228,7 @@ func (s *BusinessConfirmTokenSigner) Verify(token string, expect BusinessConfirm
 // 所有格式类失败都归为 ErrBusinessTokenInvalid：对调用方而言「这个令牌不可采信」的
 // 处置动作与「过期」完全一致——重新预览。
 func (s *BusinessConfirmTokenSigner) parseAndAuthenticate(token string) (*BusinessConfirmClaims, error) {
-	if len(token) <= len(businessConfirmTokenPrefix) {
+	if !strings.HasPrefix(token, businessConfirmTokenPrefix) {
 		return nil, ErrBusinessTokenInvalid
 	}
 	body := token[len(businessConfirmTokenPrefix):]
@@ -240,10 +254,21 @@ func (s *BusinessConfirmTokenSigner) parseAndAuthenticate(token string) (*Busine
 	if err := json.Unmarshal(payload, &claims); err != nil {
 		return nil, ErrBusinessTokenInvalid
 	}
-	if claims.Version != businessConfirmTokenVersion {
+	if !claims.validBinding() {
 		return nil, ErrBusinessTokenInvalid
 	}
 	return &claims, nil
+}
+
+// validBinding 验证当前格式中的必填绑定，拒绝缺少动作的旧票据。
+func (c BusinessConfirmClaims) validBinding() bool {
+	return c.Version == businessConfirmTokenVersion && strings.TrimSpace(c.IssuerKey) != "" &&
+		!c.Target.Empty() && c.InstancesHash != "" && c.ActionRisksHash != "" &&
+		c.Domain != "" && strings.TrimSpace(c.Domain) == c.Domain &&
+		c.Action != "" && strings.TrimSpace(c.Action) == c.Action &&
+		businessActionRiskRank(c.ActionRisk) > 0 &&
+		(c.RiskLevel == BusinessRiskHigh || c.RiskLevel == BusinessRiskCritical) &&
+		(c.ActionRisk == BusinessActionRiskDestructive) == (c.RiskLevel == BusinessRiskCritical)
 }
 
 // sign 计算 HMAC-SHA256 签名。

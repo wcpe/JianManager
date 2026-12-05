@@ -25,7 +25,7 @@ interface Transport {
     default byte[] fetchArtifact(String artifactSha256, LongConsumer onBytes) throws IOException {
         byte[] b = fetchArtifact(artifactSha256);
         if (onBytes != null && b != null) {
-            onBytes.accept((long) b.length);
+            onBytes.accept(b.length);
         }
         return b;
     }

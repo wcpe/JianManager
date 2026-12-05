@@ -126,6 +126,13 @@ func maskSensitiveValues(v interface{}) (interface{}, bool) {
 				changed = true
 				continue
 			}
+			// payload 是业务正文（常为内嵌 JSON 字符串）：键级掩蔽无法深入字符串内部，
+			// 而业务审计边界本就是「payload 不入审计」——整值掩蔽,既不泄漏嵌套凭据也不越界持有业务数据。
+			if strings.EqualFold(k, "payload") {
+				t[k] = "***"
+				changed = true
+				continue
+			}
 			if nv, c := maskSensitiveValues(val); c {
 				t[k] = nv
 				changed = true
@@ -197,9 +204,10 @@ func determineActionWithBody(method, path string, body []byte) string {
 		// 单实例探针在线更新：留痕，含目标实例与 restart。
 		return "probe.update"
 	case method == "POST" && strings.Contains(path, "/instances") && strings.HasSuffix(path, "/business"):
-		// JBIS 业务命令下发：中间件兜底留痕（覆盖读+写），
-		// 写动作另由 BusinessHandler 记结构化 business.write（含 taskId/reason）。请求体含 domain/action/payload。
-		return "business.dispatch"
+		// JBIS 业务下发由 BusinessHandler 记录结构化审计(business.read/write/call,含 domain/verb/channel
+		// 可索引列);中间件再记一条无业务维度的 business.dispatch 只会制造重复且无法与业务筛选组合,
+		// 故不再兜底。
+		return ""
 	case method == "POST" && strings.Contains(path, "/instances"):
 		return "instance.create"
 	case method == "PUT" && strings.Contains(path, "/instances"):

@@ -2,6 +2,8 @@
 
 记录本项目的重大架构决策：背景、决策、理由、后果与被否的备选。每条决策一个文件，便于后来者理解「为什么是这样」。文件名 `NNN-标题.md`，编号 = 目录内现有最大编号 + 1，**永不复用、不补洞**。
 
+> **唯一例外（2026-11-19）**：[ADR-046](046-business-action-authorization.md) 回填了 2026-06-28 因同批规划中途撤销而空出的历史空号。该号经全分支与全部历史提交核实从未存在、从未被引用，使用系用户逐条裁定。**因此 046 的编号小于其实际决策时间（晚于 ADR-110），排序请以日期为准。**除本例外，其他空号仍不得回填。
+
 ## 生命周期（不可变 + 取代）
 
 - ADR 一旦「accepted」即**不可变**：不编辑旧 ADR 的决策正文——它是决策史，只增不删。
@@ -16,6 +18,7 @@
 
 ## 索引（最近新增）
 
+- [ADR-046](046-business-action-authorization.md) 业务动作权限由控制面策略判定（**历史空号回填，编号破例**：决策时间 2026-11-18，晚于 110；部分取代 ADR-029 中由客户端声明 `write` 决定权限与审计的约定；内置动作按能力目录推导风险，第三方动作须在启动 YAML 逐条登记，默认空；未登记一律不派发，与 ADR-106 的业务语义边界一致）
 - [ADR-112](112-user-token-separation.md) 用户令牌与 Agent Token 的凭证分离（`jmut_` 人类凭证 vs `jmat_` 机器凭证；权限取交集；device flow + keyring；FR-560～566）
 - [ADR-111](111-agent-knowledge-and-risk-annotation.md) Agent 运维知识双通道分发与工具风险标注（skill 走 GitHub + CP 静态路由；MCP 工具按 catalog 派生 destructiveHint；FR-566）
 - [ADR-110](110-native-instance-log-tail-stream.md) 实例 VL 原生尾流经反向隧道与认证 HTTP SSE 桥接（兼容新增 `LogTailLive`；有界队列、权限复核、取消与有限回放；节点/平台仍读文件）

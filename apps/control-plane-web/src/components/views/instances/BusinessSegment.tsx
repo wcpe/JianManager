@@ -1,5 +1,6 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { newUUID } from '@/lib/shared/uuid'
 import { Boxes, Loader2, Play, ShieldAlert } from 'lucide-react'
 
 import { Button } from '@jianmanager/ui/components/button'
@@ -49,7 +50,22 @@ export interface BusinessSegmentProps {
     write: boolean
     operationId: string
     reason?: string
+    /** 操作者确认时看到的预览所签发的票据;服务端校验目标与风险绑定,评估漂移即拒绝。 */
+    confirmToken?: string
+    /** 与票据同源的 requiresReason 标记,供执行链做执行前拦截而不必另取新评估。 */
+    previewRequiresReason?: boolean
   }) => Promise<BusinessResult>
+  /**
+   * 写动作确认前的风险预览(单实例批量通道)。提供时,确认弹窗会先展示服务端裁决的
+   * 风险等级——操作者不得在不知情的状态下确认高危写。
+   */
+  onPreviewWrite?: (input: { domain: string; action: string }) => Promise<{
+    level: string
+    requiresConfirmation?: boolean
+    requiresReason?: boolean
+    /** 预览签发的确认票据;执行必须复用它——操作者确认的就是这份评估,不得换成执行期另取的新评估。 */
+    confirmToken?: string
+  }>
 }
 
 export default function BusinessSegment({
@@ -60,6 +76,7 @@ export default function BusinessSegment({
   manifestError,
   onRefreshManifest,
   onDispatch,
+  onPreviewWrite,
 }: BusinessSegmentProps) {
   const { t } = useTranslation()
   const [selected, setSelected] = useState<{ domain: string; action: BusinessAction } | null>(null)
@@ -70,6 +87,18 @@ export default function BusinessSegment({
   const [dispatchError, setDispatchError] = useState('')
   // 写动作二次确认弹窗；非 null 时展示，确认后才真正下发。
   const [confirmOpen, setConfirmOpen] = useState(false)
+  // 幂等键按「逻辑操作」持有：收到服务端终态（无论成败）后轮换；网络层丢响应时保留，
+  // 这样人工重试复用同一 requestId，服务端幂等去重，不会把已生效的写再执行一遍。
+  const operationIdRef = useRef(newUUID())
+  // 上次实际下发内容的规范化快照：幂等键轮换按「内容是否真变」在下发时判定——
+  // 输入处即时轮换会把排版/空白差异放大成新操作（重复执行已生效的写），
+  // 而只按结果轮换又会让改参后的新操作被服务端同键拒绝、永远发不出去。
+  const lastPayloadKeyRef = useRef<string | null>(null)
+
+  // 确认弹窗展示的服务端风险等级与票据；null 表示尚未预览/预览失败。
+  // 票据必须随确认一路带到执行:操作者认可的是这份评估,执行期重新预览的评估未经确认不得使用。
+  const [writeRisk, setWriteRisk] = useState<{ level: string; confirmToken?: string; requiresReason?: boolean } | null>(null)
+
 
   const domainEntries = Object.entries(domains)
 
@@ -79,6 +108,8 @@ export default function BusinessSegment({
     setReason('')
     setResult(null)
     setDispatchError('')
+    setWriteRisk(null)
+    operationIdRef.current = newUUID()
   }, [])
 
   // 真正执行下发：写动作注入幂等键（稳定 operationId）+ 操作原因。
@@ -87,6 +118,19 @@ export default function BusinessSegment({
     setDispatching(true)
     setDispatchError('')
     const write = isWriteAction(selected.action)
+    // 内容快照判定：与上次实际下发逐字节一致 = 同一次逻辑操作（沿用键让服务端去重）；
+    // 有任何差异 = 新操作（轮换键）。空白/排版差异无法证明语义等价，按新操作处理是
+    // 保守方向——其代价（极端下重复执行天然幂等的写）远小于新参数永远发不出去。
+    const payloadKey = JSON.stringify({
+      d: selected.domain,
+      a: selected.action.action,
+      args,
+      r: reason.trim(),
+    })
+    if (payloadKey !== lastPayloadKeyRef.current) {
+      operationIdRef.current = newUUID()
+      lastPayloadKeyRef.current = payloadKey
+    }
     try {
       const res = await onDispatch({
         domain: selected.domain,
@@ -94,27 +138,51 @@ export default function BusinessSegment({
         // 对象/数组入参还原为真嵌套结构后下发，避免探针 getObject 拿不到对象；标量保持字符串。
         payload: buildBusinessPayload(args),
         write,
-        operationId: crypto.randomUUID(),
+        operationId: operationIdRef.current,
         reason: reason.trim() || undefined,
+        confirmToken: writeRisk?.confirmToken,
+        previewRequiresReason: writeRisk?.requiresReason,
       })
       setResult(res)
+      // 拿到服务端**确定**终态才视为本次逻辑操作结束并轮换幂等键;
+      // 超时(结果未知)保留原键——命令可能已送达,重试必须让服务端按同键去重,否则重复执行。
+      if (!res.outcomeUnknown) {
+        operationIdRef.current = newUUID()
+      }
     } catch (err: unknown) {
-      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message
-      setDispatchError(msg || t('business.dispatchFailed'))
+      // 异常路径不换键：无法区分「没下发」与「下发了但响应丢失」，保守复用让服务端去重。
+      const respMsg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message
+      const errMsg = err instanceof Error && !respMsg ? err.message : ''
+      setDispatchError(respMsg || errMsg || t('business.dispatchFailed'))
     } finally {
       setDispatching(false)
     }
-  }, [selected, args, reason, onDispatch, t])
+  }, [selected, args, reason, onDispatch, writeRisk, t])
 
-  // 「下发」入口：写动作先弹二次确认，读动作直接下发。
-  const run = useCallback(() => {
+  // 「下发」入口：写动作先预览风险再弹二次确认(确认时知情),读动作直接下发。
+  // 普通函数而非 useCallback:内嵌异步预览链使手工依赖与编译器推断无法对齐,
+  // 点击处理本身无 memo 价值。
+  const run = () => {
     if (!selected) return
     if (isWriteAction(selected.action)) {
-      setConfirmOpen(true)
+      if (!onPreviewWrite) {
+        setConfirmOpen(true)
+        return
+      }
+      setWriteRisk(null)
+      void onPreviewWrite({ domain: selected.domain, action: selected.action.action })
+        .then((preview) => {
+          setWriteRisk({ level: preview.level, confirmToken: preview.confirmToken, requiresReason: preview.requiresReason })
+          setConfirmOpen(true)
+        })
+        .catch((err: unknown) => {
+          const respMsg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message
+          setDispatchError(respMsg || t('business.dispatchFailed'))
+        })
       return
     }
     void doDispatch()
-  }, [selected, doDispatch])
+  }
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 p-4">
@@ -293,17 +361,20 @@ export default function BusinessSegment({
       <DangerConfirm
         open={confirmOpen}
         title={t('business.confirmWriteTitle')}
-        description={t('business.confirmWriteDesc', {
+        description={`${t('business.confirmWriteDesc', {
           domain: selected?.domain ?? '',
           action: selected?.action.action ?? '',
-        })}
+        })}${writeRisk ? ` ${t('business.confirmWriteRisk', { level: writeRisk.level })}` : ''}`}
         confirmLabel={t('business.confirmWrite')}
         scope="group"
         onConfirm={() => {
           setConfirmOpen(false)
           void doDispatch()
         }}
-        onCancel={() => setConfirmOpen(false)}
+        onCancel={() => {
+          setConfirmOpen(false)
+          setWriteRisk(null)
+        }}
       />
     </div>
   )

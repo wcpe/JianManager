@@ -54,12 +54,24 @@ const (
 )
 
 // quotaSample 一拍采样的实例用量。
+//
+// 三个维度各自携带可用性：进程树故障只让 CPU/RSS 缺测，磁盘扫描仍可能成功；
+// 缺测维度本轮不参与连续计数且**不得清零既有计数**——否则零值会伪装成「回落正常」，
+// 让持续超限的实例永远攒不到处置门槛。
 type quotaSample struct {
 	CPUPercent float64
 	// RSSBytes 进程树 RSS（字节）。
 	RSSBytes int64
-	// DiskBytes 工作目录占用（字节）；0 = 未采集（不参与磁盘判定）。
+	// DiskBytes 工作目录占用（字节）。
 	DiskBytes int64
+
+	CPUAvailable  bool
+	RSSAvailable  bool
+	DiskAvailable bool
+}
+
+func (s *quotaSample) anyAvailable() bool {
+	return s != nil && (s.CPUAvailable || s.RSSAvailable || s.DiskAvailable)
 }
 
 // quotaMetricSource 提供实例运行期用量（*MetricService 实现）。
@@ -328,8 +340,9 @@ const quotaSampleConcurrency = 8
 
 // sampleInstance 取单实例本轮用量（M-2：全树 RSS/CPU 优先，心跳 TOPN 仅兜底 CPU）。
 //
-// 优先级：按需全树快照（不受 10 进程截断影响）→ 心跳 TOPN 样本（节点离线时至少给 CPU 判据）。
-// 两者都取不到才返回 false，让本轮不参与连续计数（不用「无数据」冒充「未超限」）。
+// 优先级：按需全树快照（不受 10 进程截断影响）→ 心跳 TOPN 样本（仅给确有采集成功的 CPU 判据）。
+// 心跳 RSS 受 TOPN 截断，只用于展示，不参与内存强制；两者都取不到才返回 false，
+// 让本轮不参与连续计数（不用「无数据」冒充「未超限」）。
 //
 // R12：返回值第三项区分「采样失败」（DB/RPC 异常，需留痕告警）与「不可用」
 // （节点离线 / 实例未运行，属预期状态）。错误传到 evaluate 后统一计数 + Warn。
@@ -337,12 +350,14 @@ func (e *QuotaEnforcer) sampleInstance(inst *model.Instance) (*quotaSample, bool
 	sample, ok, err := e.metrics.InstanceResourceUsage(context.Background(), inst.ID, inst.UUID)
 	if err == nil && ok && sample != nil {
 		// CPU 维度在按需快照不可用时用心跳样本兜底（磁盘维度只信按需采集）。
-		if sample.CPUPercent <= 0 {
-			if hb, herr := e.metrics.LatestProcessSample(inst.UUID, time.Now().Add(-3*e.interval())); herr == nil && hb != nil {
-				sample.CPUPercent = hb.CPUPercent
+		merged := *sample
+		if !merged.CPUAvailable {
+			if hb, herr := e.metrics.LatestProcessSample(inst.UUID, time.Now().Add(-3*e.interval())); herr == nil && hb != nil && hb.CPUAvailable {
+				merged.CPUPercent = hb.CPUPercent
+				merged.CPUAvailable = true
 			}
 		}
-		return sample, true, nil
+		return &merged, true, nil
 	}
 	if err != nil {
 		// 采样失败：不再退化成「无数据」，把错误交给调用方计数告警。
@@ -356,10 +371,15 @@ func (e *QuotaEnforcer) sampleInstance(inst *model.Instance) (*quotaSample, bool
 	if hbSample == nil {
 		return nil, false, nil
 	}
+	// 心跳 RSS 是 TOPN 截断样本，只用于展示，绝不参与内存配额强制判定；
+	// 内存超限/恢复只信按需全树 RSS（M-2 的权威来源）。
+	hbSample.RSSBytes = 0
+	hbSample.RSSAvailable = false
 	if diskBytes, derr := e.metrics.InstanceWorkDirBytes(context.Background(), inst.ID, inst.UUID); derr == nil && diskBytes > 0 {
 		hbSample.DiskBytes = diskBytes
+		hbSample.DiskAvailable = true
 	}
-	return hbSample, hbSample.CPUPercent > 0 || hbSample.RSSBytes > 0 || hbSample.DiskBytes > 0, nil
+	return hbSample, hbSample.anyAvailable(), nil
 }
 
 // classify 对一拍采样做各维度的连续计数判定，返回需要处理的判定（含未达阈值时的状态更新）。
@@ -377,23 +397,29 @@ func (e *QuotaEnforcer) classify(inst *model.Instance, quota *EffectiveQuota, sa
 	}
 
 	checks := []struct {
-		kind  quotaKind
-		usage float64
-		limit float64
-		ratio float64
-		unit  string
+		kind      quotaKind
+		usage     float64
+		available bool
+		limit     float64
+		ratio     float64
+		unit      string
 	}{
-		{quotaKindMem, float64(sample.RSSBytes) / (1 << 20), float64(quota.MemLimitMB), quotaMemHeadroomRatio, "MiB"},
-		{quotaKindCPU, sample.CPUPercent, quota.CPUCores * 100, quotaCPUHeadroomRatio, "%"},
-		{quotaKindDisk, float64(sample.DiskBytes) / (1 << 20), float64(quota.DiskLimitMB), quotaDiskHeadroomRatio, "MiB"},
+		{quotaKindMem, float64(sample.RSSBytes) / (1 << 20), sample.RSSAvailable, float64(quota.MemLimitMB), quotaMemHeadroomRatio, "MiB"},
+		{quotaKindCPU, sample.CPUPercent, sample.CPUAvailable, quota.CPUCores * 100, quotaCPUHeadroomRatio, "%"},
+		{quotaKindDisk, float64(sample.DiskBytes) / (1 << 20), sample.DiskAvailable, float64(quota.DiskLimitMB), quotaDiskHeadroomRatio, "MiB"},
 	}
 
 	var out []quotaDecision
 	for _, c := range checks {
-		if c.limit <= 0 || c.usage <= 0 {
-			// 该维度未设限 / 未采到用量：清零计数，避免「限额被删后仍带着旧计数触发」。
+		if c.limit <= 0 {
+			// 该维度未设限：清零计数，避免「限额被删后仍带着旧计数触发」。
 			st.Streak[c.kind] = 0
 			st.NormalStreak[c.kind] = 0
+			continue
+		}
+		if !c.available {
+			// 缺测不是归零：本轮不参与连续计数，且必须保留既有超限/恢复计数。
+			// 否则进程树短暂不可读会把内存零值伪装成回落，持续超限永远到不了处置门槛。
 			continue
 		}
 		exceeded := c.usage >= c.limit*c.ratio
@@ -745,11 +771,13 @@ type QuotaStatus struct {
 	DiskSource  string  `json:"diskSource"`
 	CPUSource   string  `json:"cpuSource"`
 	GroupID     uint    `json:"groupId"`
-	// 实时用量（采样失败时为 0 + SampleNote）。
-	CPUPercent float64 `json:"cpuPercent"`
-	RSSBytes   int64   `json:"rssBytes"`
-	DiskBytes  int64   `json:"diskBytes"`
-	SampleNote string  `json:"sampleNote,omitempty"`
+	// 实时用量。CPUAvailable/RSSAvailable 为 false 时对应数值未知，调用方不得把 0 当真实用量。
+	CPUPercent   float64 `json:"cpuPercent"`
+	RSSBytes     int64   `json:"rssBytes"`
+	DiskBytes    int64   `json:"diskBytes"`
+	CPUAvailable bool    `json:"cpuAvailable"`
+	RSSAvailable bool    `json:"rssAvailable"`
+	SampleNote   string  `json:"sampleNote,omitempty"`
 	// Enforced 当前是否处于已触发的强制状态（按维度）。
 	//
 	// **本次进程内**语义（s-2）：连续计数是 CP 内存态，进程重启后重新累积，
@@ -796,17 +824,34 @@ func (e *QuotaEnforcer) Status(instanceID uint) (*QuotaStatus, error) {
 		ThrottleMemLimitMB: inst.ThrottleMemLimitMB,
 	}
 	if e.metrics != nil && inst.Status == model.InstanceStatusRunning {
+		var notes []string
 		if sample, serr := e.metrics.LatestProcessSample(inst.UUID, time.Now().Add(-3*e.interval())); serr == nil {
-			out.CPUPercent, out.RSSBytes = sample.CPUPercent, sample.RSSBytes
+			out.CPUAvailable = sample.CPUAvailable
+			out.RSSAvailable = sample.RSSAvailable
+			if sample.CPUAvailable {
+				out.CPUPercent = sample.CPUPercent
+			}
+			if sample.RSSAvailable {
+				out.RSSBytes = sample.RSSBytes
+			}
+			switch {
+			case !sample.CPUAvailable && !sample.RSSAvailable:
+				notes = append(notes, "进程 CPU/内存用量缺测，实时值未知")
+			case !sample.CPUAvailable:
+				notes = append(notes, "进程 CPU 用量缺测，实时值未知")
+			case !sample.RSSAvailable:
+				notes = append(notes, "进程内存用量缺测，实时值未知")
+			}
 		} else {
-			out.SampleNote = "暂无运行期进程样本"
+			notes = append(notes, "暂无运行期进程样本")
 		}
 		if disk, derr := e.metrics.InstanceWorkDirBytes(context.Background(), inst.ID, inst.UUID); derr == nil {
 			out.DiskBytes = disk
 		} else {
 			// R12：磁盘读取失败必须让读侧看见，不能与「占用为 0」混同。
-			out.SampleNote = "磁盘占用读取失败，本次未取到实时值"
+			notes = append(notes, "磁盘占用读取失败，本次未取到实时值")
 		}
+		out.SampleNote = strings.Join(notes, "；")
 	} else if inst.Status != model.InstanceStatusRunning {
 		out.SampleNote = "实例未运行，无实时用量"
 	}

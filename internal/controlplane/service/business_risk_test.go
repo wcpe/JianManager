@@ -1,6 +1,8 @@
 package service
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -280,13 +282,15 @@ func TestNormalizeActionRisk(t *testing.T) {
 	assert.Equal(t, BusinessActionRiskWrite, NormalizeActionRisk("write"), "大小写不匹配也降为 WRITE")
 }
 
+var testConfirmAction = BusinessAction{Domain: "activity", Action: "start", Risk: BusinessActionRiskWrite}
+
 // TestBusinessConfirmToken_RoundTrip 正常签发与校验。
 func TestBusinessConfirmToken_RoundTrip(t *testing.T) {
 	signer := newTestSigner(t)
 	target := BusinessTarget{GroupIDs: []uint{3, 7}, IncludeDescendants: true}
 	hash := BusinessTargetHash([]uint{1, 2, 5})
 
-	token, expiresAt, err := signer.Issue("user:1", target, hash, BusinessRiskHigh)
+	token, expiresAt, err := signer.Issue("user:1", target, hash, testConfirmAction, "risk-hash", BusinessRiskHigh)
 	require.NoError(t, err)
 	require.NotEmpty(t, token)
 	assert.True(t, expiresAt.After(time.Now()))
@@ -299,6 +303,22 @@ func TestBusinessConfirmToken_RoundTrip(t *testing.T) {
 	assert.True(t, claims.Target.IncludeDescendants)
 }
 
+// TestBusinessConfirmToken_LegacyV1RequiresNewPreview 验证旧格式即使签名有效也须重新预览。
+func TestBusinessConfirmToken_LegacyV1RequiresNewPreview(t *testing.T) {
+	signer := newTestSigner(t)
+	legacy := BusinessConfirmClaims{
+		Version: 1, IssuerKey: "user:1", Target: BusinessTarget{InstanceIDs: []uint{1}},
+		InstancesHash: BusinessTargetHash([]uint{1}), RiskLevel: BusinessRiskHigh,
+		ExpiresAtUnix: time.Now().Add(time.Minute).Unix(),
+	}
+	payload, err := json.Marshal(legacy)
+	require.NoError(t, err)
+	token := businessConfirmTokenPrefix + base64.RawURLEncoding.EncodeToString(payload) + "." +
+		base64.RawURLEncoding.EncodeToString(signer.sign(payload))
+	_, err = signer.Verify(token, BusinessConfirmExpectation{IssuerKey: "user:1"})
+	require.ErrorIs(t, err, ErrBusinessTokenInvalid)
+}
+
 // TestBusinessConfirmToken_Expired 过期令牌返回 ErrBusinessTokenExpired。
 func TestBusinessConfirmToken_Expired(t *testing.T) {
 	signer := newTestSigner(t)
@@ -307,7 +327,7 @@ func TestBusinessConfirmToken_Expired(t *testing.T) {
 	signer.SetClock(func() time.Time { return base })
 
 	hash := BusinessTargetHash([]uint{1})
-	token, _, err := signer.Issue("user:1", BusinessTarget{InstanceIDs: []uint{1}}, hash, BusinessRiskHigh)
+	token, _, err := signer.Issue("user:1", BusinessTarget{InstanceIDs: []uint{1}}, hash, testConfirmAction, "risk-hash", BusinessRiskHigh)
 	require.NoError(t, err)
 
 	// 前进 2 分钟 → 已过期
@@ -320,7 +340,7 @@ func TestBusinessConfirmToken_Expired(t *testing.T) {
 func TestBusinessConfirmToken_TargetChanged(t *testing.T) {
 	signer := newTestSigner(t)
 	token, _, err := signer.Issue("user:1", BusinessTarget{GroupIDs: []uint{1}},
-		BusinessTargetHash([]uint{1, 2}), BusinessRiskHigh)
+		BusinessTargetHash([]uint{1, 2}), testConfirmAction, "risk-hash", BusinessRiskHigh)
 	require.NoError(t, err)
 
 	_, err = signer.Verify(token, BusinessConfirmExpectation{
@@ -334,7 +354,7 @@ func TestBusinessConfirmToken_TargetChanged(t *testing.T) {
 func TestBusinessConfirmToken_CrossAccount(t *testing.T) {
 	signer := newTestSigner(t)
 	hash := BusinessTargetHash([]uint{1})
-	token, _, err := signer.Issue("user:1", BusinessTarget{InstanceIDs: []uint{1}}, hash, BusinessRiskHigh)
+	token, _, err := signer.Issue("user:1", BusinessTarget{InstanceIDs: []uint{1}}, hash, testConfirmAction, "risk-hash", BusinessRiskHigh)
 	require.NoError(t, err)
 
 	_, err = signer.Verify(token, BusinessConfirmExpectation{IssuerKey: "user:2", InstancesHash: hash})
@@ -345,7 +365,7 @@ func TestBusinessConfirmToken_CrossAccount(t *testing.T) {
 func TestBusinessConfirmToken_Tampered(t *testing.T) {
 	signer := newTestSigner(t)
 	hash := BusinessTargetHash([]uint{1})
-	token, _, err := signer.Issue("user:1", BusinessTarget{InstanceIDs: []uint{1}}, hash, BusinessRiskHigh)
+	token, _, err := signer.Issue("user:1", BusinessTarget{InstanceIDs: []uint{1}}, hash, testConfirmAction, "risk-hash", BusinessRiskHigh)
 	require.NoError(t, err)
 
 	// 翻转最后一个字节
@@ -368,7 +388,7 @@ func TestBusinessConfirmToken_VerifyOrder(t *testing.T) {
 	base := time.Now()
 	signer.SetClock(func() time.Time { return base })
 	hash := BusinessTargetHash([]uint{1})
-	token, _, err := signer.Issue("user:1", BusinessTarget{InstanceIDs: []uint{1}}, hash, BusinessRiskHigh)
+	token, _, err := signer.Issue("user:1", BusinessTarget{InstanceIDs: []uint{1}}, hash, testConfirmAction, "risk-hash", BusinessRiskHigh)
 	require.NoError(t, err)
 
 	signer.SetClock(func() time.Time { return base.Add(time.Hour) })
@@ -403,124 +423,15 @@ func newTestSigner(t *testing.T) *BusinessConfirmTokenSigner {
 	return signer
 }
 
-// ── 动作风险的信任链（~537 安全修复）──────────────────────────
-//
-// ## 守的是什么
-//
-// 执行期的动作风险原先把**客户端字段** `req.ActionRisk` 当唯一依据，
-// 而确认令牌里签发的 `claims.RiskLevel` 从未被比对。两条绕过路径：
-//
-//  1. 预览时用 DESTRUCTIVE 拿令牌 → 执行时改传 READ
-//     → `RequiresReason` 变 false，绕过「critical 必须填 reason」；
-//  2. 同一份客户端输入还决定 `readOnly` → 从 DispatchWrite 降级为 Dispatch
-//     → operator/operatorId/taskId 不再注入，下游审计与对账断链。
-//
-// 修复是「请求体与令牌取高」。下面的用例分别钉住这两条路径与「取高」本身的语义。
-
-// TestBusinessActionRiskRank_Ordering 三档动作风险的序必须严格递增。
-//
-// 这是「取高」正确性的前提：序错了，max 会静默选错。
-func TestBusinessActionRiskRank_Ordering(t *testing.T) {
+// TestBusinessActionRiskRank 可信动作风险严格递增；未知值不得视为已分类。
+func TestBusinessActionRiskRank(t *testing.T) {
 	read := businessActionRiskRank(BusinessActionRiskRead)
 	write := businessActionRiskRank(BusinessActionRiskWrite)
 	destructive := businessActionRiskRank(BusinessActionRiskDestructive)
-
-	assert.Less(t, read, write, "READ 必须低于 WRITE")
-	assert.Less(t, write, destructive, "WRITE 必须低于 DESTRUCTIVE")
-}
-
-// TestBusinessActionRiskRank_UnknownFallsBackToWrite 未知/空值按 WRITE 处理（宁严勿宽）。
-func TestBusinessActionRiskRank_UnknownFallsBackToWrite(t *testing.T) {
-	writeRank := businessActionRiskRank(BusinessActionRiskWrite)
-	for _, raw := range []string{"", "read", "READONLY", "bogus", "  "} {
-		assert.Equal(t, writeRank, businessActionRiskRank(raw),
-			"%q 应按 WRITE 处理——与 NormalizeActionRisk「宁严勿宽」保持一致", raw)
-	}
-}
-
-// TestResolveEffectiveActionRisk_ClientCannotDowngrade 客户端把 DESTRUCTIVE 降级成 READ 无效。
-//
-// **直接调用生产函数**（`resolveEffectiveActionRisk`）而不是在用例里重写一遍取高逻辑——
-// 后者会变成空转断言：回退修复后用例照样绿，等于什么都没守。
-// 本用例第一版就是这么写的，反向验证时发现拦不住回退，才改成现在这样。
-func TestResolveEffectiveActionRisk_ClientCannotDowngrade(t *testing.T) {
-	claims := &BusinessConfirmClaims{RiskLevel: BusinessActionRiskDestructive}
-
-	got := resolveEffectiveActionRisk(BusinessActionRiskRead, claims)
-	assert.Equal(t, BusinessActionRiskDestructive, got,
-		"令牌里是 DESTRUCTIVE 时，客户端改传 READ 不得把生效风险降下来")
-}
-
-// TestResolveEffectiveActionRisk_CriticalStillRequiresReason 降级尝试仍必须填 reason。
-//
-// 端到端串起来：合并后的生效风险喂给 AssessBusinessRisk，必须仍是 critical + 要 reason。
-func TestResolveEffectiveActionRisk_CriticalStillRequiresReason(t *testing.T) {
-	target := &BusinessResolvedTarget{
-		InstanceIDs: []uint{1},
-		Instances:   []model.Instance{{ID: 1, Status: model.InstanceStatusRunning}},
-	}
-	scope := BusinessScopeStats{ClusterCount: 1, RegionCount: 1, ZoneCount: 1}
-
-	effective := resolveEffectiveActionRisk(BusinessActionRiskRead,
-		&BusinessConfirmClaims{RiskLevel: BusinessActionRiskDestructive})
-	risk := AssessBusinessRisk(BusinessRiskInput{Target: target, Scope: scope, ActionRisk: effective})
-
-	assert.Equal(t, BusinessRiskCritical, risk.Level)
-	assert.True(t, risk.RequiresReason,
-		"critical 必须填 reason —— 这正是「降级成 READ」想绕过的那道闸")
-
-	// 对照：若只看客户端字段（修复前的行为），会得到 low 且不要 reason。
-	// 这条对照证明本用例守的是一个**真实存在的行为差异**，不是同义反复。
-	naive := AssessBusinessRisk(BusinessRiskInput{
-		Target: target, Scope: scope, ActionRisk: BusinessActionRiskRead,
-	})
-	assert.Equal(t, BusinessRiskLow, naive.Level)
-	assert.False(t, naive.RequiresReason)
-}
-
-// TestResolveEffectiveActionRisk_TokenCannotMaskClient 令牌里的低风险不得掩盖执行期更高风险。
-func TestResolveEffectiveActionRisk_TokenCannotMaskClient(t *testing.T) {
-	got := resolveEffectiveActionRisk(BusinessActionRiskWrite,
-		&BusinessConfirmClaims{RiskLevel: BusinessActionRiskRead})
-	assert.Equal(t, BusinessActionRiskWrite, got,
-		"令牌是 READ、请求是 WRITE 时应取 WRITE：令牌只覆盖签发那一刻，表达不了执行期新增的风险")
-}
-
-// TestResolveEffectiveActionRisk_NilClaimsFallsBackToClient 无令牌时按客户端。
-func TestResolveEffectiveActionRisk_NilClaimsFallsBackToClient(t *testing.T) {
-	assert.Equal(t, BusinessActionRiskWrite, resolveEffectiveActionRisk(BusinessActionRiskWrite, nil))
-	assert.Equal(t, BusinessActionRiskRead, resolveEffectiveActionRisk(BusinessActionRiskRead, nil))
-	// 空 RiskLevel 视同未签发（历史令牌/字段缺失），同样回落到客户端。
-	assert.Equal(t, BusinessActionRiskWrite,
-		resolveEffectiveActionRisk(BusinessActionRiskWrite, &BusinessConfirmClaims{}))
-}
-
-// TestResolveEffectiveActionRisk_ReadOnlyOnlyWhenBothRead readOnly 只在两个来源都是 READ 时成立。
-//
-// 直接对应绕过路径 ②：readOnly 决定走 Dispatch 还是 DispatchWrite。
-// 只要任一来源为写，就必须走写路径（注入 operator/taskId 并留审计）。
-func TestResolveEffectiveActionRisk_ReadOnlyOnlyWhenBothRead(t *testing.T) {
-	cases := []struct {
-		name     string
-		token    string
-		client   string
-		wantRisk string
-	}{
-		{"双 READ 才是只读", BusinessActionRiskRead, BusinessActionRiskRead, BusinessActionRiskRead},
-		{"令牌写、客户端谎报读", BusinessActionRiskWrite, BusinessActionRiskRead, BusinessActionRiskWrite},
-		{"令牌 DESTRUCTIVE、客户端谎报读", BusinessActionRiskDestructive, BusinessActionRiskRead, BusinessActionRiskDestructive},
-		{"令牌读、客户端写", BusinessActionRiskRead, BusinessActionRiskWrite, BusinessActionRiskWrite},
-		{"令牌空 → 按客户端", "", BusinessActionRiskWrite, BusinessActionRiskWrite},
-		{"都空 → 兜底 WRITE", "", "", BusinessActionRiskWrite},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			claims := &BusinessConfirmClaims{RiskLevel: c.token}
-			effective := resolveEffectiveActionRisk(c.client, claims)
-			norm := NormalizeActionRisk(effective)
-			assert.Equal(t, c.wantRisk, norm, "生效动作风险不符")
-			assert.Equal(t, c.wantRisk == BusinessActionRiskRead, norm == BusinessActionRiskRead,
-				"readOnly 必须由生效风险决定，不能被客户端字段单独决定")
-		})
+	assert.Positive(t, read)
+	assert.Less(t, read, write)
+	assert.Less(t, write, destructive)
+	for _, raw := range []string{"", "read", "READONLY", BusinessRiskHigh, "  "} {
+		assert.Zero(t, businessActionRiskRank(raw), "%q 不是可信动作风险", raw)
 	}
 }

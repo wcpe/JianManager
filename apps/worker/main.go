@@ -485,6 +485,8 @@ func runWorker() {
 	}
 	// 初始化进程管理器
 	manager := process.NewManager(serversDir)
+	// 控制台编码类型记忆：同类服务器一次判对、全群首行即按记忆解码。
+	manager.SetEncodingMemoryPath(filepath.Join(root.EtcDir(), "console-encoding-memory.json"))
 	// 2026-11-10：原先这里有一个 procManager 别名，仅服务于已删除的「实例 gz 吸存」。
 	// 吸存功能随冷热分层一并移除（它需要归档目的地，单 VL 架构下没有）。
 	// 接管重试窗口（①）：Worker 重启后对存活 wrapper 的 reconnect 重试序列（默认 ≈127s），
@@ -1143,6 +1145,17 @@ func runWorker() {
 		if err := manager.SendCommand(instanceID, data); err != nil {
 			slog.Warn("终端输入发送失败", "instanceId", instanceID, "error", err)
 		}
+	})
+
+	// 控制台编码重解：人在回路裁决乱码，重放留存原始字节整屏重绘。
+	terminalServer.SetRedecodeHandler(func(instanceID, charset string, publish func([]ws.RedrawChunk)) bool {
+		return manager.RedecodeOutputAndPublish(instanceID, charset, func(chunks []process.RedecodeChunk) {
+			out := make([]ws.RedrawChunk, len(chunks))
+			for i, chunk := range chunks {
+				out[i] = ws.RedrawChunk{Stream: chunk.Stream, Data: chunk.Data}
+			}
+			publish(out)
+		})
 	})
 
 	// 插件桥服务端（ServerProbe 反向 WS）：与终端 WS 并列、同一监听端口。

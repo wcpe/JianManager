@@ -263,8 +263,13 @@ func TestReconcile_InflightDedup(t *testing.T) {
 	}, 5*time.Second, 10*time.Millisecond, "解除阻塞后对账应完成")
 
 	h.store.blockList = nil
-	_, err = h.svc.ReconcileSync(h.ch.ID, model.ArtifactReconcileTriggerManual)
-	require.NoError(t, err, "在途释放后可再次触发")
+	// 终态落库与在途标记释放之间存在调度窗口：run 已 Succeeded 但 executeRun 的
+	// defer release 尚未执行时，立刻重触发会拿到 ErrReconcileInProgress（保守方向，
+	// 不会双跑）。语义断言的是「终态后一定能再触发」，而非「零窗口」。
+	require.Eventually(t, func() bool {
+		_, err = h.svc.ReconcileSync(h.ch.ID, model.ArtifactReconcileTriggerManual)
+		return err == nil
+	}, 5*time.Second, 20*time.Millisecond, "在途释放后可再次触发")
 }
 
 // TestReconcile_TriggerAll 全局触发：s3 渠道逐个起 run、在途渠道跳过回报；local 不参与。

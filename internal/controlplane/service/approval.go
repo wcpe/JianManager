@@ -257,6 +257,31 @@ func (s *ApprovalService) MarkResultConsumed(ticketID uint) error {
 		Update("result_consumed_at", s.now()).Error
 }
 
+// SaveResultIfAbsent 在结果缺失时补写 result_json（幂等：已有结果则不覆盖）。
+//
+// 【为什么需要这个后门】历史遗留票据在执行结果落库能力上线前就已 succeeded，
+// result_json 为空。这类票的表现为「批准了却拿不到」，只能在读取时按同一份
+// 冻结参数重建一次凭据。重建产物与执行时产出等价，可以回写——否则每次轮询
+// 都会重新签发一张新票，把「一次性凭据」变成可无限刷新的东西。
+//
+// 【为什么带 result_json 为空的 CAS】并发轮询（Agent 重试、双副本）可能同时
+// 重建。条件写保证只有第一个写入者生效，后写者命中 0 行并读回已存在的结果，
+// 从而不会出现「同一张票返回两份不同凭据、只有一份能被消费」的错乱。
+//
+// 返回 true 表示本次写入生效（调用方是重建者），false 表示已有结果未覆盖。
+func (s *ApprovalService) SaveResultIfAbsent(ticketID uint, resultJSON string) (bool, error) {
+	if strings.TrimSpace(resultJSON) == "" {
+		return false, nil
+	}
+	res := s.db.Model(&model.ApprovalTicket{}).
+		Where("id = ? AND (result_json IS NULL OR result_json = '')", ticketID).
+		Update("result_json", resultJSON)
+	if res.Error != nil {
+		return false, res.Error
+	}
+	return res.RowsAffected > 0, nil
+}
+
 // GetApproval 单张详情；applicantID 非空时校验归属（越权与不存在共用 not found）。
 func (s *ApprovalService) GetApproval(id uint, applicantID *uint) (*model.ApprovalTicket, error) {
 	var t model.ApprovalTicket

@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 import { SESSION_FAILURES_PAGE_SIZE, SessionFailures as SessionFailuresView } from '@/components/views/bot-load/session/SessionFailures'
 import { useBotLoadFailures, useRetryBotLoadFailed } from '@/api/bot-load'
 import { readFailureFilter, writeFailureFilter } from '@/lib/bot-load/bot-load-filters'
+import { newUUID } from '@/lib/shared/uuid'
 import { useSessionEvents } from './SessionEventProvider'
 
 /**
@@ -30,7 +31,7 @@ export function SessionFailures({ runId }: { runId: number | string }) {
   })
 
   const doRetry = (botUuids?: string[]) => {
-    const requestId = crypto.randomUUID()
+    const requestId = newUUID()
     retryMut.mutate(
       {
         id: runId,

@@ -36,6 +36,43 @@ test('ci.yml 包含独立 Go 质量门禁与日志联邦回归命令', () => {
   assert.match(goQuality, /go test \.\/internal\/controlplane\/router -run ['"]LogFederation\|WriteFederationError\|FederationPermissionScopeDigest['"] -count=1/)
 })
 
+test('Java 矩阵留在 CI 门禁，Qodana 独立为信息性 workflow', () => {
+  const ciWorkflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8')
+  const qodanaWorkflow = readFileSync(new URL('../.github/workflows/qodana.yml', import.meta.url), 'utf8')
+  const qodanaConfig = readFileSync(new URL('../qodana-client-updater.yaml', import.meta.url), 'utf8')
+
+  const javaStart = ciWorkflow.indexOf('\n  java-quality:')
+  const javaEnd = ciWorkflow.indexOf('\n  agent-gate:', javaStart)
+  assert.ok(javaStart >= 0, 'ci.yml 必须包含 java-quality job')
+  assert.ok(javaEnd > javaStart, 'java-quality 必须有完整边界')
+  assert.equal(ciWorkflow.includes('\n  qodana-client-updater:'), false, 'advisory Qodana 不得进入 release verify-ci 观察的 ci.yml')
+
+  const javaQuality = ciWorkflow.slice(javaStart, javaEnd)
+  assert.match(javaQuality, /fail-fast:\s*false/, 'Java 矩阵单个模块失败不得阻断另一模块')
+  assert.match(javaQuality, /module:\s*updater-core/)
+  assert.match(javaQuality, /module:\s*wedge/)
+  assert.match(javaQuality, /task:\s*['"]:updater-core:build['"]/)
+  assert.match(javaQuality, /task:\s*['"]:wedge:build['"]/)
+  assert.match(javaQuality, /actions\/setup-java@v6/)
+  assert.match(javaQuality, /java-version:\s*['"]21['"]/)
+  assert.match(javaQuality, /working-directory:\s*client-updater/)
+  assert.match(javaQuality, /\.\/gradlew --no-daemon --stacktrace \$\{\{ matrix\.task \}\}/)
+
+  assert.match(qodanaWorkflow, /^  pull_request:\s*$/m)
+  assert.match(qodanaWorkflow, /^    branches: \[master\]\s*$/m)
+  assert.match(qodanaWorkflow, /^    tags: \['v\*'\]\s*$/m)
+  assert.match(qodanaWorkflow, /^\s+qodana-client-updater:/m)
+  assert.match(qodanaWorkflow, /fetch-depth:\s*0/)
+  assert.doesNotMatch(qodanaWorkflow, /ref:\s*\$\{\{/, 'Qodana 必须使用事件合并 revision，兼容未带配置的旧分支')
+  assert.match(qodanaWorkflow, /JetBrains\/qodana-action@v2026\.3/)
+  assert.match(qodanaWorkflow, /--only-directory client-updater --config qodana-client-updater\.yaml/)
+  assert.match(qodanaWorkflow, /upload-result:\s*true/)
+  assert.match(qodanaWorkflow, /pr-mode:\s*false/)
+  assert.match(qodanaWorkflow, /use-caches:\s*false/)
+  assert.match(qodanaConfig, /linter:\s*jetbrains\/qodana-jvm-community:2026\.3/)
+  assert.match(qodanaConfig, /projectJDK:\s*['"]21['"]/)
+})
+
 test('ci.yml 必须同时在 Windows 上跑 Go 单测（堵平台分叉）', () => {
   // 【为何立这道契约】CP 与 Worker 都发布 windows 产物，但 Windows 上从未跑过 go test，
   // 导致 filepath.IsAbs 这类**编译期按 GOOS 绑定**的判据可以在 Linux 上全绿、在 Windows

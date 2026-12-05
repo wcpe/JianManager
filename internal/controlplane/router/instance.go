@@ -218,8 +218,12 @@ type createInstanceRequest struct {
 	MemLimitMB  int64   `json:"memLimitMb"`
 	DiskLimitMB int64   `json:"diskLimitMb"`
 	AutoStart   bool    `json:"autoStart"`
-	AutoRestart bool    `json:"autoRestart"`
-	GroupID     uint    `json:"groupId"`
+	// AutoRestart 指针以区分「未提供」（默认开）与「显式关闭」——
+	// 非指针 bool 无法区分两者，省掉指针会把显式关闭静默吞掉。
+	AutoRestart *bool `json:"autoRestart"`
+	// ConsoleEncoding 控制台编码显式配置：""/auto=自动+类型记忆，utf8/gbk=钉死。
+	ConsoleEncoding string `json:"consoleEncoding"`
+	GroupID         uint   `json:"groupId"`
 	// ServerPort/QueryPort/ProbePort 是 MC 实例的宿主监听端口（真机验收抓到：
 	// 此前缺这三个字段导致 gin 绑定静默丢弃、创建后恒为 0，ServerProbe 插件桥上联 Worker 失败）。
 	ServerPort int `json:"serverPort"`
@@ -254,6 +258,13 @@ func (h *InstanceHandler) Create(c *gin.Context) {
 		}
 	}
 
+	// 缺省开崩溃自动重启：与历史行为一致（原靠 GORM default:true 隐式兜底，
+	// 显式传 false 时反被吞掉——GORM 对带 default 标签的字段跳过零值写入）。
+	autoRestart := true
+	if req.AutoRestart != nil {
+		autoRestart = *req.AutoRestart
+	}
+
 	instance, err := h.instanceSvc.Create(service.CreateInstanceRequest{
 		NodeID:           req.NodeID,
 		Name:             req.Name,
@@ -271,7 +282,8 @@ func (h *InstanceHandler) Create(c *gin.Context) {
 		MemLimitMB:       req.MemLimitMB,
 		DiskLimitMB:      req.DiskLimitMB,
 		AutoStart:        req.AutoStart,
-		AutoRestart:      req.AutoRestart,
+		AutoRestart:      autoRestart,
+		ConsoleEncoding:  req.ConsoleEncoding,
 		GroupID:          req.GroupID,
 		ServerPort:       req.ServerPort,
 		QueryPort:        req.QueryPort,
@@ -292,6 +304,10 @@ func (h *InstanceHandler) Create(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "START_COMMAND_REQUIRED", "message": err.Error()})
 			return
 		}
+		if errors.Is(err, service.ErrInvalidConsoleEncoding) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": err.Error()})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "INTERNAL_ERROR", "message": "创建实例失败"})
 		return
 	}
@@ -300,12 +316,19 @@ func (h *InstanceHandler) Create(c *gin.Context) {
 }
 
 type updateInstanceRequest struct {
-	Name         *string            `json:"name"`
-	StartCommand *string            `json:"startCommand"`
-	AutoStart    *bool              `json:"autoStart"`
-	AutoRestart  *bool              `json:"autoRestart"`
-	JDKID        *uint              `json:"jdkId"`
-	EnvVars      *map[string]string `json:"envVars"`
+	Name         *string `json:"name"`
+	StartCommand *string `json:"startCommand"`
+	// LaunchSpec 结构化启动规格 JSON（MC 实例的 memoryMb/coreJar/jvmArgs）。
+	//
+	// 为什么必须有这个字段：service.Update 早就有 `f.LaunchSpec` 分支，但 handler
+	// 从未把请求里的 launchSpec 传下去，也没有这个绑定字段——于是「改内存」只能改
+	// startCommand（自由文本），持久化的 launchSpec 永远停在建实例时的值。
+	// 两者一旦不一致，下次重启就会变回旧内存，症状是「改了内存重启后没生效」。
+	LaunchSpec  *string            `json:"launchSpec"`
+	AutoStart   *bool              `json:"autoStart"`
+	AutoRestart *bool              `json:"autoRestart"`
+	JDKID       *uint              `json:"jdkId"`
+	EnvVars     *map[string]string `json:"envVars"`
 	// Tags 环境/标签维度：传 null/缺省不变，传数组（含空数组）覆盖。
 	Tags *[]string `json:"tags"`
 	// Role 实例角色（backend/proxy/universal/beacon）：传 null/缺省不变，传值覆盖（非法值 400）。
@@ -318,6 +341,8 @@ type updateInstanceRequest struct {
 	CPULimit    *float64 `json:"cpuLimit"`
 	MemLimitMB  *int64   `json:"memLimitMb"`
 	DiskLimitMB *int64   `json:"diskLimitMb"`
+	// ConsoleEncoding 控制台编码显式配置：传 null/缺省不变，传值覆盖（非法值 400）。
+	ConsoleEncoding *string `json:"consoleEncoding"`
 }
 
 // Update 更新实例配置。
@@ -340,7 +365,7 @@ func (h *InstanceHandler) Update(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "请求参数错误"})
 		return
 	}
-	if req.StartCommand != nil || req.EnvVars != nil {
+	if req.StartCommand != nil || req.EnvVars != nil || req.LaunchSpec != nil {
 		if !canManageInstanceLaunchSpec(c, h.authz, id) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "NOT_FOUND", "message": "实例不存在"})
 			return
@@ -348,22 +373,28 @@ func (h *InstanceHandler) Update(c *gin.Context) {
 	}
 
 	instance, err := h.instanceSvc.Update(id, service.UpdateInstanceFields{
-		Name:         req.Name,
-		StartCommand: req.StartCommand,
-		AutoStart:    req.AutoStart,
-		AutoRestart:  req.AutoRestart,
-		JDKID:        req.JDKID,
-		EnvVars:      req.EnvVars,
-		Tags:         req.Tags,
-		Role:         req.Role,
-		Type:         req.Type,
-		CPULimit:     req.CPULimit,
-		MemLimitMB:   req.MemLimitMB,
-		DiskLimitMB:  req.DiskLimitMB,
+		Name:            req.Name,
+		StartCommand:    req.StartCommand,
+		LaunchSpec:      req.LaunchSpec,
+		AutoStart:       req.AutoStart,
+		AutoRestart:     req.AutoRestart,
+		JDKID:           req.JDKID,
+		EnvVars:         req.EnvVars,
+		Tags:            req.Tags,
+		Role:            req.Role,
+		Type:            req.Type,
+		CPULimit:        req.CPULimit,
+		MemLimitMB:      req.MemLimitMB,
+		DiskLimitMB:     req.DiskLimitMB,
+		ConsoleEncoding: req.ConsoleEncoding,
 	})
 	if err != nil {
 		if errors.Is(err, service.ErrInstanceNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "NOT_FOUND", "message": "实例不存在"})
+			return
+		}
+		if errors.Is(err, service.ErrInvalidLaunchSpec) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": err.Error()})
 			return
 		}
 		if errors.Is(err, service.ErrInvalidInstanceRole) {
@@ -371,6 +402,10 @@ func (h *InstanceHandler) Update(c *gin.Context) {
 			return
 		}
 		if errors.Is(err, service.ErrInvalidInstanceType) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": err.Error()})
+			return
+		}
+		if errors.Is(err, service.ErrInvalidConsoleEncoding) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": err.Error()})
 			return
 		}
@@ -791,6 +826,8 @@ func (h *InstanceHandler) RegisterRoutes(rg *gin.RouterGroup) {
 		instances.POST("/:id/command", h.Command)
 		instances.GET("/:id/metrics", h.Metrics)
 		instances.GET("/:id/env", h.Env)
+		// 开服时刻采集：读实例内 VariableManager 的 config.yml。
+		// 「开服第 N 天」类活动要靠它才能换算成公历日期。
 	}
 }
 

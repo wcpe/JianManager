@@ -790,6 +790,71 @@ export const handlers = [
 
   // ---------- 业务域状态 ----------
 
+
+  // 单实例业务台的写动作现在走批量确认链。mock 只表达通道形状与 inventory 写联动，
+  // 不复刻真实服务端的风险分级；需要确认/失败分支时由具体用例注入覆盖。
+  domainRoute('post', '/business/batch/preview', async (info) => {
+    const denied = requireAuth(info)
+    if (denied) return denied
+    const body = (await info.request.json()) as { target?: { instanceIds?: number[] } }
+    const ids = body.target?.instanceIds ?? []
+    return HttpResponse.json({
+      resolved: { instanceCount: ids.length, online: ids.length, offline: 0, instanceIds: ids, truncated: false },
+      groups: [],
+      risk: { level: 'low', reasons: [], requiresConfirmation: false, requiresReason: false },
+    })
+  }),
+
+  domainRoute('post', '/business/batch', async (info) => {
+    const denied = requireAuth(info)
+    if (denied) return denied
+    const body = (await info.request.json()) as {
+      target?: { instanceIds?: number[] }
+      domain: string
+      action: string
+      payload?: Record<string, unknown> | string | null
+      requestId: string
+    }
+    const ids = body.target?.instanceIds ?? []
+    const results = ids.map((id) => {
+      let payload: Record<string, unknown> = {}
+      if (typeof body.payload === 'string') {
+        try {
+          payload = JSON.parse(body.payload || '{}') as Record<string, unknown>
+        } catch {
+          payload = {}
+        }
+      } else if (body.payload && typeof body.payload === 'object') {
+        payload = body.payload
+      }
+      let output: unknown = { ok: true, action: body.action }
+      if (body.domain === 'inventory' && body.action === 'writeBasicAttrs') {
+        const player = asText(payload.player)
+        const row = inventorySnapshots.find((r) => r.instanceId === id && r.player === player)
+        const edited = payload.edited as { basicAttrs?: Record<string, unknown> } | undefined
+        const basicAttrs = edited?.basicAttrs
+        if (row && basicAttrs) {
+          const nextVersion = row.dataVersion + 1
+          inventorySnapshots.update(row.id, { basicAttrs, dataVersion: nextVersion })
+          output = { success: true, online: row.online, newDataVersion: nextVersion, errorCode: '' }
+        } else {
+          output = { success: false, online: false, newDataVersion: 0, errorCode: 'PLAYER_NOT_FOUND' }
+        }
+      }
+      return { instanceId: id, status: 'success', output, durationMs: 1 }
+    })
+    return HttpResponse.json({
+      requestId: body.requestId,
+      total: results.length,
+      succeeded: results.length,
+      failed: 0,
+      offline: 0,
+      timeout: 0,
+      skipped: 0,
+      results,
+    })
+  }),
+
   // 已注册业务域与健康状态：与 defaultManifest 的域集对齐（economy / inventory 两域，均可用）。
   // **只渲染不解释**：这里回的字段就是 OpenAPI BusinessStatus / DomainStatus 的形态，
   // 平台侧不解析 manifest 内容，DOM 用例要验降级/过期分支时用 mockInject 注入整份 body 覆盖。

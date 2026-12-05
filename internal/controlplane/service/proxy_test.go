@@ -304,7 +304,7 @@ func TestProvisionProxyCreatesVelocityAndSyncsBackend(t *testing.T) {
 
 	require.NotNil(t, worker.created)
 	require.Equal(t, inst.UUID, worker.created.InstanceUuid)
-	require.Equal(t, inst.StartCommand, worker.created.StartCommand)
+	require.Equal(t, "java -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8 -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 -Xms1024M -Xmx1024M -XX:+UseG1GC -jar server.jar", worker.created.StartCommand, "Worker 下发的 Java 启动命令应固定控制台编码")
 	require.Equal(t, "/opt/jdks/temurin-21", worker.created.JdkPath)
 	require.NotNil(t, worker.download)
 	require.Equal(t, "server.jar", worker.download.DestFilename)
