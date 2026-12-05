@@ -7,10 +7,10 @@ settings:
 overrides:
   i18next: 26.3.1
   react-i18next: 17.0.8
-  zustand: 5.0.14
+  zustand: 5.1.0
   immer: 11.1.11
-  '@tanstack/react-query': 5.101.0
-  '@tanstack/query-core': 5.101.0
+  '@tanstack/react-query': 5.108.4
+  '@tanstack/query-core': 5.108.4
 
 importers:
 
@@ -20,15 +20,15 @@ importers:
         specifier: ^0.7.16
         version: 0.7.17(@stylexjs/stylex@0.19.1)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
       '@astryxdesign/theme-neutral':
-        specifier: ^0.6.3
-        version: 0.6.3(@astryxdesign/core@0.7.17(@stylexjs/stylex@0.19.1)(react-dom@19.2.7(react@19.2.7))(react@19.2.7))(react@19.2.7)
+        specifier: ^0.7.17
+        version: 0.7.19(@astryxdesign/core@0.7.17(@stylexjs/stylex@0.19.1)(react-dom@19.2.7(react@19.2.7))(react@19.2.7))(@types/react@19.2.17)(react@19.2.7)
       '@stylexjs/stylex':
         specifier: ^0.19.1
         version: 0.19.1
     devDependencies:
       '@astryxdesign/cli':
         specifier: ^0.6.3
-        version: 0.6.3(@astryxdesign/core@0.7.17(@stylexjs/stylex@0.19.1)(react-dom@19.2.7(react@19.2.7))(react@19.2.7))(@astryxdesign/theme-neutral@0.6.3(@astryxdesign/core@0.7.17(@stylexjs/stylex@0.19.1)(react-dom@19.2.7(react@19.2.7))(react@19.2.7))(react@19.2.7))(gpt-tokenizer@3.4.0)
+        version: 0.6.3(@astryxdesign/core@0.7.17(@stylexjs/stylex@0.19.1)(react-dom@19.2.7(react@19.2.7))(react@19.2.7))(@astryxdesign/theme-neutral@0.7.19(@astryxdesign/core@0.7.17(@stylexjs/stylex@0.19.1)(react-dom@19.2.7(react@19.2.7))(react@19.2.7))(@types/react@19.2.17)(react@19.2.7))(gpt-tokenizer@3.4.0)
 
   apps/control-plane-web:
     dependencies:
@@ -57,8 +57,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/ui
       '@tanstack/react-query':
-        specifier: 5.101.0
-        version: 5.101.0(react@19.2.7)
+        specifier: 5.108.4
+        version: 5.108.4(@types/react@19.2.17)(react@19.2.7)
       axios:
         specifier: ^1.18.0
         version: 1.18.0
@@ -117,8 +117,8 @@ importers:
         specifier: ^2.9.1
         version: 2.9.1
       zustand:
-        specifier: 5.0.14
-        version: 5.0.14(@types/react@19.2.17)(immer@11.1.11)(react@19.2.7)(use-sync-external-store@1.6.0(react@19.2.7))
+        specifier: 5.1.0
+        version: 5.1.0(@types/react@19.2.17)(immer@11.1.11)(react@19.2.7)(use-sync-external-store@1.6.0(react@19.2.7))
     devDependencies:
       '@eslint/js':
         specifier: ^10.0.1
@@ -407,10 +407,10 @@ packages:
       react: '>=19.0.0'
       react-dom: '>=19.0.0'
 
-  '@astryxdesign/theme-neutral@0.6.3':
-    resolution: {integrity: sha512-6l2u3qVcs5TkN4YUMUrSlMdmRmzt+/nB1pJqZopn3/nylVZcxSql+wzeD7T1VyinM+wHAokoaRD6xmCa2abNDg==}
+  '@astryxdesign/theme-neutral@0.7.19':
+    resolution: {integrity: sha512-KyWLGy8xhKxIQ7gEg1O6qI1VxI/A+73qkRqqbYRiyCCh3SalcqhNO32PTvaAoPOxrOsgdP5ImWG032pP7kaiZg==}
     peerDependencies:
-      '@astryxdesign/core': 0.6.3
+      '@astryxdesign/core': 0.7.19
       react: '>=19'
 
   '@babel/code-frame@7.29.7':
@@ -1869,13 +1869,17 @@ packages:
     peerDependencies:
       vite: ^5.2.0 || ^6 || ^7 || ^8
 
-  '@tanstack/query-core@5.101.0':
-    resolution: {integrity: sha512-cQetA74EB+seWySv1TTKr828TnP0u39m6LykwDXIo84SNortpDkp30TMEjkqtYCNP9c40uT/iwl6MLiufEt0Ow==}
+  '@tanstack/query-core@5.108.4':
+    resolution: {integrity: sha512-2Ks5dlLWz4eXJrthOyG0qW3SLt3xx0RrQmAmN0rnmogiaaOYuWiAe6HAm9KE2b2v8nig+vraNz8fsfZ6fF6zFg==}
 
-  '@tanstack/react-query@5.101.0':
-    resolution: {integrity: sha512-rLlJXSpkqfizLWgkR5+eLeIk0MvTx/meEIR7LRjxic+qxiQP8zVjq7BqQkiCMNLQBlLfuOLqqr6KO5GtrDlmSg==}
+  '@tanstack/react-query@5.108.4':
+    resolution: {integrity: sha512-GlTa94kfEKTVsbzXe58rFA3GZ0ZE7N1aFtbZAfOS3XxMv8YNn4C+8rsz40LorHLazdm5PsqCroWaYAR+ZkMXMQ==}
     peerDependencies:
+      '@types/react': ^18 || ^19
       react: ^18 || ^19
+    peerDependenciesMeta:
+      '@types/react':
+        optional: true
 
   '@testing-library/dom@10.4.1':
     resolution: {integrity: sha512-o4PXJQidqJl82ckFaXUeoAW+XysPLauYI43Abki5hABd853iMhitooc6znOnczgbTYmEP6U6/y1ZyKAIsvMKGg==}
@@ -3056,6 +3060,15 @@ packages:
     peerDependencies:
       react: ^16.5.1 || ^17.0.0 || ^18.0.0 || ^19.0.0
 
+  lucide-react@1.88.0:
+    resolution: {integrity: sha512-kXYtoW6WrOopqyMdqOogyUb1LgTQp2RkXtvq3OyQz2owX895fkxaVwQO/eS63ToBCqrUa/BXyd4XM47dzLVs5Q==}
+    peerDependencies:
+      '@types/react': '*'
+      react: ^16.5.1 || ^17.0.0 || ^18.0.0 || ^19.0.0
+    peerDependenciesMeta:
+      '@types/react':
+        optional: true
+
   lz-string@1.5.0:
     resolution: {integrity: sha512-h5bgJWpxJNswbU7qCrV0tIKQCaS3blPDrqKWx+QxzuzL1zGUzij9XCWLrSLsJPu5t+eWA/ycetzYAO5IOMcWAQ==}
     hasBin: true
@@ -4233,8 +4246,8 @@ packages:
   zod@4.4.3:
     resolution: {integrity: sha512-ytENFjIJFl2UwYglde2jchW2Hwm4GJFLDiSXWdTrJQBIN9Fcyp7n4DhxJEiWNAJMV1/BqWfW/kkg71UDcHJyTQ==}
 
-  zustand@5.0.14:
-    resolution: {integrity: sha512-/8tAspM5LMPr28b3fwLYrtdj77ECpfZviaP75CMTnwO8ISyaE4GDIG/9rDDYq/cH9D2Xw2A2RXglLInmVBQB/g==}
+  zustand@5.1.0:
+    resolution: {integrity: sha512-ciJZlP48M1PTQbVQq81CGVFxHTLpZNrFjKqwjtCU34AWuXTZT/jrF3p9+fI84Cf1eSCMLapxqBy/SNTfwOBuqA==}
     engines: {node: '>=12.20.0'}
     peerDependencies:
       '@types/react': '>=18.0.0'
@@ -4278,7 +4291,7 @@ snapshots:
 
   '@asamuzakjp/nwsapi@2.3.9': {}
 
-  '@astryxdesign/cli@0.6.3(@astryxdesign/core@0.7.17(@stylexjs/stylex@0.19.1)(react-dom@19.2.7(react@19.2.7))(react@19.2.7))(@astryxdesign/theme-neutral@0.6.3(@astryxdesign/core@0.7.17(@stylexjs/stylex@0.19.1)(react-dom@19.2.7(react@19.2.7))(react@19.2.7))(react@19.2.7))(gpt-tokenizer@3.4.0)':
+  '@astryxdesign/cli@0.6.3(@astryxdesign/core@0.7.17(@stylexjs/stylex@0.19.1)(react-dom@19.2.7(react@19.2.7))(react@19.2.7))(@astryxdesign/theme-neutral@0.7.19(@astryxdesign/core@0.7.17(@stylexjs/stylex@0.19.1)(react-dom@19.2.7(react@19.2.7))(react@19.2.7))(@types/react@19.2.17)(react@19.2.7))(gpt-tokenizer@3.4.0)':
     dependencies:
       '@babel/core': 7.29.7
       '@babel/parser': 7.29.8
@@ -4296,7 +4309,7 @@ snapshots:
       zod: 4.4.3
     optionalDependencies:
       '@astryxdesign/core': 0.7.17(@stylexjs/stylex@0.19.1)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
-      '@astryxdesign/theme-neutral': 0.6.3(@astryxdesign/core@0.7.17(@stylexjs/stylex@0.19.1)(react-dom@19.2.7(react@19.2.7))(react@19.2.7))(react@19.2.7)
+      '@astryxdesign/theme-neutral': 0.7.19(@astryxdesign/core@0.7.17(@stylexjs/stylex@0.19.1)(react-dom@19.2.7(react@19.2.7))(react@19.2.7))(@types/react@19.2.17)(react@19.2.7)
     transitivePeerDependencies:
       - '@babel/preset-env'
       - supports-color
@@ -4308,11 +4321,13 @@ snapshots:
       react: 19.2.7
       react-dom: 19.2.7(react@19.2.7)
 
-  '@astryxdesign/theme-neutral@0.6.3(@astryxdesign/core@0.7.17(@stylexjs/stylex@0.19.1)(react-dom@19.2.7(react@19.2.7))(react@19.2.7))(react@19.2.7)':
+  '@astryxdesign/theme-neutral@0.7.19(@astryxdesign/core@0.7.17(@stylexjs/stylex@0.19.1)(react-dom@19.2.7(react@19.2.7))(react@19.2.7))(@types/react@19.2.17)(react@19.2.7)':
     dependencies:
       '@astryxdesign/core': 0.7.17(@stylexjs/stylex@0.19.1)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
-      lucide-react: 1.18.0(react@19.2.7)
+      lucide-react: 1.88.0(@types/react@19.2.17)(react@19.2.7)
       react: 19.2.7
+    transitivePeerDependencies:
+      - '@types/react'
 
   '@babel/code-frame@7.29.7':
     dependencies:
@@ -5893,12 +5908,14 @@ snapshots:
       tailwindcss: 4.3.1
       vite: 8.0.16(@types/node@24.13.3)(jiti@2.7.0)(yaml@2.9.1)
 
-  '@tanstack/query-core@5.101.0': {}
+  '@tanstack/query-core@5.108.4': {}
 
-  '@tanstack/react-query@5.101.0(react@19.2.7)':
+  '@tanstack/react-query@5.108.4(@types/react@19.2.17)(react@19.2.7)':
     dependencies:
-      '@tanstack/query-core': 5.101.0
+      '@tanstack/query-core': 5.108.4
       react: 19.2.7
+    optionalDependencies:
+      '@types/react': 19.2.17
 
   '@testing-library/dom@10.4.1':
     dependencies:
@@ -7044,6 +7061,12 @@ snapshots:
   lucide-react@1.18.0(react@19.2.7):
     dependencies:
       react: 19.2.7
+
+  lucide-react@1.88.0(@types/react@19.2.17)(react@19.2.7):
+    dependencies:
+      react: 19.2.7
+    optionalDependencies:
+      '@types/react': 19.2.17
 
   lz-string@1.5.0: {}
 
@@ -8496,7 +8519,7 @@ snapshots:
 
   zod@4.4.3: {}
 
-  zustand@5.0.14(@types/react@19.2.17)(immer@11.1.11)(react@19.2.7)(use-sync-external-store@1.6.0(react@19.2.7)):
+  zustand@5.1.0(@types/react@19.2.17)(immer@11.1.11)(react@19.2.7)(use-sync-external-store@1.6.0(react@19.2.7)):
     optionalDependencies:
       '@types/react': 19.2.17
       immer: 11.1.11
