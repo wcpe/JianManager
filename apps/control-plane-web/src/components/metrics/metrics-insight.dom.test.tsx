@@ -175,8 +175,11 @@ describe('metrics 观测增强组件（mock 假后端）', () => {
     // 取可用率 StatCard 内的进度条：修复前未传 level，走 resourceLevel 会把 99.75% 判为 danger（红）。
     const bar = screen.getByText('可用率').closest('[data-slot="stat-card"]')?.querySelector('[style*="width"]')
     expect(bar).toBeTruthy()
-    expect(bar).toHaveStyle({ backgroundColor: 'var(--status-success)' })
-    expect(bar).not.toHaveStyle({ backgroundColor: 'var(--status-danger)' })
+    // 断言的是「绑定到哪个 CSS 变量」，而非最终计算出的颜色：jsdom 31 起会尝试解析并
+    // 归一化声明值，var(--status-success) 经 toHaveStyle 比对不再等值，故直接读行内样式。
+    const inlineStyle = (bar as HTMLElement).getAttribute('style') ?? ''
+    expect(inlineStyle).toContain('--status-success')
+    expect(inlineStyle).not.toContain('--status-danger')
   })
 
   it('24 时段柱图渲染 24 根柱并提供小时 title', () => {

@@ -741,7 +741,6 @@ export default function FileExplorer({
             className="hidden"
             data-testid="fe-upload-folder-input"
             onChange={onUploadPicked}
-            // @ts-expect-error 非标准属性，浏览器支持目录选择
             webkitdirectory=""
             directory=""
           />
