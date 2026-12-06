@@ -246,15 +246,17 @@ func (s *BotLoadExecutionService) applyRetryCandidates(ctx context.Context, sess
 				if errorCode == "scenario_expired" {
 					if original, ok := originalByID[item.bot.ID]; ok {
 						restore := map[string]any{
-							"desired_state":            original.DesiredState,
-							"desired_state_generation": original.DesiredStateGeneration,
+							// 代次只能单调前进，不能回滚：reconcile 可能已经按新代次同步过。
+							// 用同一新代次把意图改为 stopped，既阻止补发 running assignment，也不破坏后续状态采纳。
+							"desired_state":            model.BotDesiredStopped,
+							"desired_state_generation": item.bot.DesiredStateGeneration,
 							"last_error":               original.LastError,
 							"error_code":               original.ErrorCode,
 							"status":                   original.Status,
 						}
-						// 只在本次 bump 后的代次上回滚，避免覆盖用户/控制面并发写入的新状态。
+						// 只在本次 bump 后的代次上落 stopped，避免覆盖用户/控制面并发写入的新状态。
 						if err := s.db.WithContext(ctx).Model(&model.Bot{}).Where("id = ? AND desired_state_generation = ?", item.bot.ID, item.bot.DesiredStateGeneration).Updates(restore).Error; err != nil {
-							message += "；恢复重试前状态失败: " + err.Error()
+							message += "；标记停止意图失败: " + err.Error()
 						}
 					}
 				}
