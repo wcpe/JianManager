@@ -77,6 +77,7 @@ const ApprovalsPage = lazy(ROUTE_CHUNKS['/approvals'])
 const McpActivityPage = lazy(ROUTE_CHUNKS['/mcp-activity'])
 // 我的令牌：用户自助的人类凭证，不走平台管理员守卫。
 const UserTokensPage = lazy(ROUTE_CHUNKS['/my-tokens'])
+const OAuthGrantsPage = lazy(ROUTE_CHUNKS['/oauth-grants'])
 const AgentCallLogsPage = lazy(ROUTE_CHUNKS['/agent-call-logs'])
 const LicensesPage = lazy(ROUTE_CHUNKS['/licenses'])
 const TasksPage = lazy(ROUTE_CHUNKS['/tasks'])
@@ -331,6 +332,7 @@ export default function Workspace() {
             <Route path="mcp-sessions" element={<Navigate to="/mcp-activity" replace />} />
             {/* 我的令牌：所有登录用户都能管理自己的 jmut_ 令牌，不加管理员守卫。 */}
             <Route path="my-tokens" element={<UserTokensPage />} />
+            <Route path="oauth-grants" element={<OAuthGrantsPage />} />
             <Route path="agent-call-logs" element={<RequirePlatformAdmin><AgentCallLogsPage /></RequirePlatformAdmin>} />
             <Route path="licenses" element={<RequirePlatformAdmin><LicensesPage /></RequirePlatformAdmin>} />
             <Route path="*" element={<WorkspaceEmpty />} />

@@ -87,6 +87,8 @@ export const ROUTE_CHUNKS = {
   '/agent-tokens': () => import('@/pages/AgentTokensPage'),
   // 我的令牌：用户自助的人类凭证，所有登录用户可访问。
   '/my-tokens': () => import('@/pages/UserTokensPage'),
+  // OAuth 授权管理：外部客户端被允许代表我访问 JM 的委派授权，可在此撤销。
+  '/oauth-grants': () => import('@/pages/OAuthGrantsPage'),
   // 平台审批中心。
   '/approvals': () => import('@/pages/ApprovalsPage'),
   '/mcp-activity': () => import('@/pages/McpActivityPage'),

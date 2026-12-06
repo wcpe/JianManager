@@ -7300,7 +7300,6 @@
     "progressLabel": "Processed {{done}} / {{total}}",
     "progressHint": "Closing the panel or losing connection does not cancel dispatched commands; they keep running to completion."
   },
-
   "bridgeStatus": {
     "title": "Bridge line",
     "description": "Health of the CP ↔ Worker ↔ probe line itself; unrelated to business domains",
@@ -7322,7 +7321,6 @@
     "lastDisconnectReason": "Last disconnect reason: {{reason}}",
     "loadFailed": "Cannot load bridge line status"
   },
-
   "bridgeSubscription": {
     "title": "Event subscription",
     "description": "Control which events the probe reports to reduce uplink traffic",
@@ -7342,6 +7340,22 @@
     "notApplied": "Subscription not applied: the probe may be disconnected",
     "applyFailed": "Failed to apply subscription",
     "unknownNotice": "The effective subscription cannot be read back (the API is write-only): the lists below are an empty starting point, not the probe's current subscription. Once you submit, your submission becomes authoritative."
+  },
+  "oauthGrants": {
+    "title": "OAuth Grants",
+    "subtitle": "External clients allowed to act on your behalf. Revoking takes effect immediately and cannot be renewed.",
+    "client": "Client",
+    "scope": "Scope",
+    "authorizedAt": "Authorized",
+    "expiresAt": "Expires",
+    "actions": "Actions",
+    "revoke": "Revoke",
+    "revoked": "Authorization revoked",
+    "revokeFailed": "Revoke failed",
+    "revokeTitle": "Revoke this client's authorization?",
+    "revokeBody": "After revoking, the refresh token for \"{{name}}\" is invalidated immediately and cannot be renewed. Access tokens already issued remain valid until they expire (at most one hour).",
+    "loadFailed": "Failed to load grants",
+    "empty": "No external client has been authorized",
+    "emptyHint": "When a third-party tool or AI assistant connects via OAuth, its grant appears here and you can revoke it at any time."
   }
-
 }
