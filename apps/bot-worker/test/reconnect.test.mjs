@@ -168,8 +168,9 @@ test('连续失败进入 degraded 后 delay 固定为 max', () => {
   clock.advance(0)
   // 不 spawn，直接 end 模拟连不上：需要先有 mcBot
   connections[0].bot.emit('end')
-  // 连续 10 次失败后 delay 应为 60s
-  for (let i = 0; i < 10; i++) {
+  // 连续失败后 delay 进入 degraded 固定 60s；注意重连总次数有硬上限（见上限测试），
+  // 这里在上限预算内验证 degraded 节奏。
+  for (let i = 0; i < 8; i++) {
     const before = connections.length
     // 等待当前排队的 reconnect
     clock.advance(60_000)

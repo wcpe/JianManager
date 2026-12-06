@@ -119,6 +119,41 @@ const RECONNECT_BASE_MS = 1_000
 const RECONNECT_MAX_MS = 60_000
 const RECONNECT_JITTER_RATIO = 0.2
 const RECONNECT_DEGRADED_ATTEMPTS = 10
+/**
+ * 自动重连累计次数硬上限（方案 C 兜底）。
+ *
+ * 压测 Bot 使用确定性用户名，重连必然顶掉同名旧会话；若旧会话因 TCP 注销延迟
+ * 反过来把新连接顶掉，就形成「顶号乒乓」——每次成功 spawn 都会清零 consecutiveFailures，
+ * 使纯退避永不饱和。reconnectCount 只增不清，超限后放弃重连把 Bot 置为终态，
+ * 等待 CP 显式处置（retry-failed 或会话停止），打破无限循环。
+ */
+const RECONNECT_COUNT_HARD_LIMIT = 10
+/**
+ * 同名会话顶号踢出特征：离线/在线模式服务端文案均含其中一段。
+ * 被顶号说明同名会话仍在线（或服务端尚未完成旧会话注销），继续重连只会反向顶号乒乓。
+ */
+const DUPLICATE_LOGIN_KICK_PATTERN = /logged in from another location|duplicate/i
+
+/**
+ * 聊天通道尚未就绪的专用错误码。
+ *
+ * mineflayer 的 client.chat 在连接进入 PLAY 状态时才由 minecraft-protocol 赋值；
+ * 在那之前调用 bot.chat 会抛裸 TypeError（"bot._client.chat is not a function"）。
+ * 用可识别错误码区分「时序未就绪」与真正的内部错误：错误对象以 ChatNotReadyError
+ * 类型携带，runner 捕获后按 errorCode 原样透传（而非一概包装成 ACTION_INTERNAL_ERROR），
+ * CP 与重试逻辑便可把它归类为可重试的时序错误。
+ */
+export const CHAT_NOT_READY = 'CHAT_NOT_READY'
+
+/** 携带结构化错误码的聊天未就绪错误。 */
+export class ChatNotReadyError extends Error {
+  readonly errorCode = CHAT_NOT_READY
+
+  constructor(message: string) {
+    super(message)
+    this.name = 'ChatNotReadyError'
+  }
+}
 
 interface McEntityLike {
   id: string | number
@@ -147,6 +182,8 @@ interface McBotLike {
   removeListener?(event: string, listener: (...args: never[]) => void): unknown
   quit(): void
   chat(message: string): void
+  /** mineflayer 内部协议客户端：chat 函数仅在连接进入 PLAY 状态后才赋值。 */
+  _client?: { chat?: unknown }
 }
 
 interface ScenarioCapabilityState {
@@ -175,6 +212,15 @@ interface BotInstance {
   reconnectTimer: unknown | null
   reconnectCount: number
   consecutiveFailures: number
+  /**
+   * 终态停机标记：Scenario 已自然终态、重连次数耗尽或被同名顶号时置 true。
+   * 置位后实例保留在 bots 表中（快照持续上报，CP 不会把它当缺口重新武装），
+   * 但一切自动重连路径都不再放行；只有 CP 显式 stop/retry（新 assignment）能改变它。
+   */
+  terminalStop: boolean
+  /** 终态错误码与说明：随每次快照持续上报，保证 CP last_error 不被周期快照清空。 */
+  terminalErrorCode?: string
+  terminalError?: string
   /** 持有进程级连接信号量时为 true，释放时必须归还。 */
   holdingConnectSlot: boolean
   eventCleanup: (() => void) | null
@@ -578,7 +624,7 @@ export class FleetController {
     const instance: BotInstance = {
       config, fleetManaged, desiredRunning: true, behavior, scenarioRunner: null, scenarioState,
       status: 'connecting', mcBot: null, connectTimer: null, reconnectTimer: null,
-      reconnectCount: 0, consecutiveFailures: 0, holdingConnectSlot: false, eventCleanup: null,
+      reconnectCount: 0, consecutiveFailures: 0, terminalStop: false, holdingConnectSlot: false, eventCleanup: null,
     }
     if (scenarioState) instance.scenarioRunner = this.createScenarioRunner(config, scenarioState, instance)
     this.bots.set(config.id, instance)
@@ -741,14 +787,22 @@ export class FleetController {
     }) as (...args: never[]) => void)
     bind('kicked', ((reason: string) => {
       if (this.bots.get(botId) !== instance) return
+      // end/error 先至并已判终态时，迟到的 kicked 不得覆盖终态状态；踢出事件仍上报供审计。
+      if (instance.terminalStop) {
+        this.sendEvent({ evt: 'bot-event', botId, type: 'kicked', data: { reason } })
+        return
+      }
       instance.status = 'disconnected'
       if (instance.scenarioState) instance.scenarioState.endReason = `kicked: ${reason}`
       this.emitBotState(botId, instance)
       this.sendEvent({ evt: 'bot-event', botId, type: 'kicked', data: { reason } })
-      this.releaseDisconnectedResources(botId, instance, mcBot, 'kicked')
+      // 携带原始踢出文案：重连决策需要识别「同名会话顶号」直接放弃重连。
+      this.releaseDisconnectedResources(botId, instance, mcBot, 'kicked', reason)
     }) as (...args: never[]) => void)
     bind('error', ((error: Error) => {
       if (this.bots.get(botId) !== instance) return
+      // 终态判决已下达后，迟到的 error 不得覆盖终态状态（如 scenario_completed）。
+      if (instance.terminalStop) return
       instance.status = 'error'
       this.emitBotState(botId, instance, { lastError: error.message, errorCode: 'connection_error' })
       this.sendEvent({ evt: 'bot-error', botId, error: error.message })
@@ -759,6 +813,9 @@ export class FleetController {
     }) as (...args: never[]) => void)
     bind('end', (() => {
       if (this.bots.get(botId) !== instance) return
+      // kicked → end 常成对触发：若 kicked 已把实例判为终态（terminalStop），
+      // end 不得再用裸 disconnected 覆盖终态状态与错误码。
+      if (instance.terminalStop) return
       instance.status = 'disconnected'
       if (instance.scenarioState) instance.scenarioState.endReason = 'end'
       this.emitBotState(botId, instance)
@@ -770,13 +827,20 @@ export class FleetController {
     botId: string,
     instance: BotInstance,
     mcBot: McBotLike,
-    reason: string
+    reason: string,
+    kickDetail?: string
   ): void {
     if (this.bots.get(botId) !== instance || instance.mcBot !== mcBot) return
     instance.eventCleanup?.()
     instance.eventCleanup = null
     instance.scenarioState?.capabilities.clearPathfinderGoal()
     const runner = instance.scenarioRunner
+    // 方案 A 关键时序：必须在 connectionEnded/dispose 之前捕获 runner 的终态。
+    // connectionEnded 会把「进行中」的 runner 取消成终态（wait_spawn 有容忍除外），
+    // 之后再读 isTerminal 会把「被踢的进行中 Scenario」误判为「已自然终态的 Scenario」，
+    // 从而错误地跳过意外掉线本应进行的自动重连。
+    const scenarioTerminalBeforeDisconnect = runner?.isTerminal === true
+    const scenarioOutcome = runner?.terminalOutcome
     instance.scenarioRunner = null
     instance.mcBot = null
     this.releaseConnectSlot(instance)
@@ -784,6 +848,12 @@ export class FleetController {
       instance.scenarioState.mcBot = null
       instance.scenarioState.pathfinderInit = null
       instance.scenarioState.pathfinderGoals = null
+      // 根因修复：连接周期结束必须把 spawned/dead 复位。否则重连后重建的 runner
+      // 会看到跨连接残留的 spawned=true，wait_spawn 被瞬间跳过、send_command 在
+      // 新连接尚未进入 PLAY 状态时就执行 chat，撞上 client.chat 未赋值的时序窗。
+      // 对终态（terminalStop）实例无副作用：它们本就留表不重连，spawned 不再被读取。
+      instance.scenarioState.spawned = false
+      instance.scenarioState.dead = false
     }
     if (runner) {
       void runner.connectionEnded(reason, this.now())
@@ -792,18 +862,79 @@ export class FleetController {
     } else {
       this.releaseBehavior(instance)
     }
+    // 方案 A：断开前 Scenario 已自然终态（全部步骤完成或失败/超时耗尽）——不再自动重连。
+    // 压测语义下终态即结束，重试是 CP retry-failed 的显式职责；worker 擅自重连会让
+    // Scenario 从头重跑（resumeStepId worker 侧不推进）、Bot 重新进房战斗，叠加确定性
+    // 用户名顶号形成无限重连循环。实例保留在 bots 表中持续上报快照，CP 侧 refill/
+    // reconcile/僵尸回收均以「Worker 实存中存在」为不干预依据，因此不会被当缺口复活。
+    if (scenarioTerminalBeforeDisconnect) {
+      const succeeded = scenarioOutcome === 'succeeded'
+      this.markTerminalStop(botId, instance, {
+        status: succeeded ? 'disconnected' : 'error',
+        errorCode: succeeded ? 'scenario_completed' : 'scenario_failed',
+        lastError: succeeded ? undefined : `Scenario 已终态（${scenarioOutcome ?? 'unknown'}），不再自动重连`,
+      })
+      return
+    }
     // 非人工 stop 且 desired running：指数退避自动重连。
-    this.scheduleReconnect(botId, instance, reason)
+    this.scheduleReconnect(botId, instance, reason, kickDetail)
   }
 
-  /** 
+  /**
+   * 把实例置为终态停机：取消任何 pending 连接/重连，状态上报后保留在 bots 表中。
+   *
+   * 不删除实例是刻意的——CP refill 的缺口判定以「Worker 实存快照中是否存在该 Bot」
+   * 为准（不看快照内 status），删除实例会让 CP 把它当缺口重新武装复活。
+   */
+  private markTerminalStop(
+    botId: string,
+    instance: BotInstance,
+    overrides: { status: string; errorCode: string; lastError?: string }
+  ): void {
+    instance.terminalStop = true
+    instance.terminalErrorCode = overrides.errorCode
+    instance.terminalError = overrides.lastError
+    this.cancelReconnect(instance, botId)
+    instance.status = overrides.status
+    this.emitBotState(botId, instance, { lastError: overrides.lastError, errorCode: overrides.errorCode })
+    this.sendEvent({
+      evt: 'bot-event', botId, type: 'terminal-stop',
+      data: { errorCode: overrides.errorCode, reason: overrides.lastError ?? overrides.errorCode },
+    })
+  }
+
+  /**
    * ReconnectController：kicked/end/error 且 desiredRunning 时调度重连。
    * delay = min(base*2^attempt, max) + jitter；≥10 次后固定 max delay。
+   *
+   * 三条放弃路径（方案 A/C）：
+   *  - terminalStop 已置位（Scenario 终态/上限/顶号已判决）：任何调用路径都不再放行；
+   *  - reconnectCount 累计达到硬上限：顶号乒乓下 consecutiveFailures 会被成功 spawn
+   *    反复清零，纯退避永不饱和，必须看只增不清的 reconnectCount；
+   *  - 踢出文案含「logged in from another location / duplicate」：同名会话仍在线，
+   *    继续重连只会反向顶号，直接判终态。
    */
-  private scheduleReconnect(botId: string, instance: BotInstance, reason: string): void {
+  private scheduleReconnect(botId: string, instance: BotInstance, reason: string, kickDetail?: string): void {
     if (this.stopped || !instance.desiredRunning || this.bots.get(botId) !== instance) return
+    if (instance.terminalStop) return
     if (instance.reconnectTimer !== null || instance.connectTimer !== null) return
     if (instance.mcBot) return
+    if (reason === 'kicked' && kickDetail !== undefined && DUPLICATE_LOGIN_KICK_PATTERN.test(kickDetail)) {
+      this.markTerminalStop(botId, instance, {
+        status: 'error',
+        errorCode: 'duplicate_login',
+        lastError: `检测到同名会话在线（${kickDetail}），放弃自动重连`,
+      })
+      return
+    }
+    if (instance.reconnectCount + 1 > RECONNECT_COUNT_HARD_LIMIT) {
+      this.markTerminalStop(botId, instance, {
+        status: 'error',
+        errorCode: 'reconnect_exhausted',
+        lastError: `自动重连次数达到上限 ${RECONNECT_COUNT_HARD_LIMIT}，放弃重连`,
+      })
+      return
+    }
     instance.consecutiveFailures++
     instance.reconnectCount++
     const delay = this.reconnectDelayMs(instance.consecutiveFailures)
@@ -815,6 +946,7 @@ export class FleetController {
     instance.reconnectTimer = this.schedule(() => {
       instance.reconnectTimer = null
       if (this.stopped || this.bots.get(botId) !== instance || !instance.desiredRunning) return
+      if (instance.terminalStop) return
       this.resumeAfterReconnect(botId, instance)
     }, delay)
   }
@@ -833,6 +965,12 @@ export class FleetController {
     if (hasScenario(instance.config.scenario) && !instance.scenarioRunner) {
       const state = instance.scenarioState ?? createScenarioCapabilityState(this.now)
       instance.scenarioState = state
+      // endReason 是「上一连接周期」的结束原因，对新 runner 而言是残留：
+      // 若不清零，重跑 wait_spawn 的 start 会把上一周期的 end/kicked 误读成
+      // 本周期 spawn 失败的证据（CONNECT_ENDED），在新连接还没来得及 spawn 时
+      // 就把 Scenario 判死。spawned 已在掉线时复位，这里同步清掉 endReason——
+      // 新连接周期结束后事件处理器会重新写入本周期的值。
+      state.endReason = undefined
       // CP 下发的 resumeStepId 优先；否则沿用 config 内既有值。
       instance.scenarioRunner = this.createScenarioRunner(instance.config, state, instance)
       void instance.scenarioRunner.start().catch((error) => {
@@ -1046,6 +1184,12 @@ export class FleetController {
       reconnectCount: instance.reconnectCount,
       observedAt: this.now(),
     }
+    // 终态实例随每次快照携带稳定错误码：CP retry-failed 的 errorCodes 筛选匹配 last_error，
+    // 若只在置终态当次事件携带，后续周期快照会把它清空，导致按错误码重试失配。
+    if (instance.terminalStop) {
+      snapshot.errorCode = instance.terminalErrorCode
+      snapshot.lastError = instance.terminalError
+    }
     if (instance.mcBot && instance.status === 'connected') {
       snapshot.health = instance.mcBot.health
       snapshot.food = instance.mcBot.food
@@ -1185,7 +1329,14 @@ function createScenarioCapabilityState(now: () => number): ScenarioCapabilitySta
     respawn: () => state.mcBot?.respawn?.(),
     spawnEventSeq: () => state.spawnEventSeq,
     chat: (message) => {
-      if (!state.mcBot) throw new Error('Bot 尚未连接，无法发送命令')
+      if (!state.mcBot) throw new ChatNotReadyError('Bot 尚未连接，无法发送命令')
+      // 防御纵深：除「当前连接周期已 spawn」外，还必须确认 protocol 层的 chat 函数
+      // 已赋值——spawn 事件与 PLAY 状态就绪之间存在极小窗口，且跨连接残留的
+      // spawned 一旦被复位逻辑漏过，这里仍是最后一道闸。未就绪抛 ChatNotReadyError
+      // 而非让 mineflayer 抛裸 TypeError，便于 CP 按错误码归类为可重试时序错误。
+      if (!state.spawned || typeof state.mcBot._client?.chat !== 'function') {
+        throw new ChatNotReadyError('聊天通道尚未就绪（连接未进入 PLAY 状态），无法发送命令')
+      }
       state.mcBot.chat(message)
     },
   }
