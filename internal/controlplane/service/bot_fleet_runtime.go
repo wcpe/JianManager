@@ -199,7 +199,8 @@ func runtimeExecutorScope(query *gorm.DB, executorNodeID uint) *gorm.DB {
 func runtimeUpdateValues(snapshot *workerpb.BotRuntimeSnapshot, status model.BotStatus, observedAt time.Time) map[string]any {
 	updates := map[string]any{
 		"status": status, "last_error": snapshot.LastError, "error_code": snapshot.ErrorCode,
-		"worker_epoch": snapshot.WorkerEpoch, "worker_epoch_generation": snapshot.WorkerEpochGeneration,
+		"current_step_id": snapshot.CurrentStepId,
+		"worker_epoch":    snapshot.WorkerEpoch, "worker_epoch_generation": snapshot.WorkerEpochGeneration,
 		"last_event_seq": snapshot.EventSeq,
 		// 仅在 runtime 上报更大值时上调，避免迟到事件回退累计重连次数。
 		"reconnect_count": gorm.Expr("CASE WHEN reconnect_count < ? THEN ? ELSE reconnect_count END", snapshot.ReconnectCount, snapshot.ReconnectCount),

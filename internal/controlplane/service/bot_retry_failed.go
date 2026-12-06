@@ -269,6 +269,8 @@ func (s *BotLoadExecutionService) dispatchRetryBots(ctx context.Context, session
 
 func (s *BotLoadExecutionService) dispatchRetryBotChunk(ctx context.Context, session *model.BotStressSession, nodeUUID string, bots []model.Bot, fromStepID string) ([]botLoadDispatchItem, error) {
 	assignments := make([]*workerpb.BotAssignment, 0, len(bots))
+	assignmentBots := make([]model.Bot, 0, len(bots))
+	items := make([]botLoadDispatchItem, 0, len(bots))
 	for index := range bots {
 		bot := &bots[index]
 		assignment, err := s.rebuildRunningAssignment(ctx, session, bot)
@@ -277,10 +279,26 @@ func (s *BotLoadExecutionService) dispatchRetryBotChunk(ctx context.Context, ses
 		}
 		if fromStepID != "" {
 			assignment.ResumeStepId = fromStepID
+		} else if bot.CurrentStepID != "" {
+			assignment.ResumeStepId = bot.CurrentStepID
 		}
-		// retry 立即连接，不等待原 connectNotBefore。
-		assignment.ConnectNotBeforeUnixMs = time.Now().UTC().UnixMilli()
+		// retry 立即连接，不等待原 connectNotBefore；但全局场景截止时间已过时不派发，
+		// 否则 Worker 受理后会在执行任何动作前直接判超时，形成“已接受但必然失败”的假回执。
+		nowMS := time.Now().UTC().UnixMilli()
+		assignment.ConnectNotBeforeUnixMs = nowMS
+		var envelope struct {
+			RunDeadlineUnixMS int64 `json:"runDeadlineUnixMs"`
+		}
+		if assignment.ScenarioJson != "" && json.Unmarshal([]byte(assignment.ScenarioJson), &envelope) == nil &&
+			envelope.RunDeadlineUnixMS > 0 && nowMS >= envelope.RunDeadlineUnixMS {
+			items = append(items, botLoadDispatchItem{bot: *bot, accepted: false, lastErr: "场景运行截止时间已过"})
+			continue
+		}
 		assignments = append(assignments, assignment)
+		assignmentBots = append(assignmentBots, *bot)
+	}
+	if len(assignments) == 0 {
+		return items, nil
 	}
 	raw, err := json.Marshal(assignments)
 	if err != nil {
@@ -293,7 +311,7 @@ func (s *BotLoadExecutionService) dispatchRetryBotChunk(ctx context.Context, ses
 		Assignments:    assignments,
 	}
 	response, rpcErr := s.applyBotLoadBatch(ctx, nodeUUID, request)
-	return normalizeBotLoadDispatchItems(bots, request, response, rpcErr), nil
+	return append(items, normalizeBotLoadDispatchItems(assignmentBots, request, response, rpcErr)...), nil
 }
 
 func (s *BotLoadExecutionService) loadRetryIdempotentResult(ctx context.Context, sessionID uint, requestID string) (*BotLoadRetryResult, bool, error) {
