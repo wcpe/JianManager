@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -161,6 +162,9 @@ type UserTokenPrincipal struct {
 	AuthVersion uint
 	// Capabilities 交集后的有效能力。
 	Capabilities []string
+	// CapabilitiesRestricted 表示令牌签发时显式声明了能力数组。
+	// 必须独立于 len(Capabilities)：交集为空也是有效收窄结果，不能被当成未限制。
+	CapabilitiesRestricted bool
 	// NodeIDs / InstanceIDs 交集后的有效 scope；nil 表示不额外收窄。
 	NodeIDs     []uint
 	InstanceIDs []uint
@@ -214,12 +218,14 @@ func (s *UserTokenService) Authenticate(plaintext string) (*UserTokenPrincipal, 
 
 // Resolve 把令牌的 scope 与用户权限求交集。
 func (s *UserTokenService) resolve(user *model.User, tok *model.UserToken) (*UserTokenPrincipal, error) {
+	capabilitiesRestricted := strings.TrimSpace(tok.Capabilities) != "" && strings.TrimSpace(tok.Capabilities) != "null"
 	p := &UserTokenPrincipal{
-		TokenID:     tok.ID,
-		UserID:      user.ID,
-		Username:    user.Username,
-		Role:        user.Role,
-		AuthVersion: tok.AuthVersion,
+		TokenID:                tok.ID,
+		UserID:                 user.ID,
+		Username:               user.Username,
+		Role:                   user.Role,
+		AuthVersion:            tok.AuthVersion,
+		CapabilitiesRestricted: capabilitiesRestricted,
 	}
 	caps := decodeJSONStrings(tok.Capabilities)
 	nodes := decodeJSONUints(tok.ScopedNodeIDs)

@@ -88,6 +88,27 @@ func TestUserToken_CapabilityNarrowingEnforced(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, tokenReq(r, "POST", "/write", res.Plaintext), "只读令牌写操作应 403")
 }
 
+func TestUserToken_EmptyCapabilityIntersectionStaysDenied(t *testing.T) {
+	r, tokenSvc, authz, db := setupTokenScopeChain(t)
+
+	user := model.User{Username: "u1n", Password: "x", Role: model.RoleMember, Status: model.UserStatusActive}
+	require.NoError(t, db.Create(&user).Error)
+	// 用户只有写权限；令牌只声明读权限，交集为空。空交集必须表示「无一能力」，
+	// 不能被当成「未声明限制」而回落到用户权限。
+	role, err := authz.Permissions().CreateRole("write-only", "", []string{"instance.write"})
+	require.NoError(t, err)
+	require.NoError(t, authz.Permissions().BindUserRole(user.ID, role.ID))
+
+	res, err := tokenSvc.Create(user.ID, service.CreateUserTokenRequest{
+		Name:         "empty-intersection",
+		Capabilities: []string{"instance.read"},
+	})
+	require.NoError(t, err)
+
+	assert.Equal(t, http.StatusForbidden, tokenReq(r, "GET", "/read", res.Plaintext))
+	assert.Equal(t, http.StatusForbidden, tokenReq(r, "POST", "/write", res.Plaintext), "空权限交集不得放大为签发人权限")
+}
+
 func TestUserToken_InstanceScopeEnforced(t *testing.T) {
 	r, tokenSvc, _, db := setupTokenScopeChain(t)
 
