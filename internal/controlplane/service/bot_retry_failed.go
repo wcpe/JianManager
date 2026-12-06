@@ -170,6 +170,10 @@ func (s *BotLoadExecutionService) applyRetryCandidates(ctx context.Context, sess
 	}
 
 	// 事务内 bump generation、清 last_error、desired=running。
+	originalByID := make(map[uint]model.Bot, len(actionable))
+	for index := range actionable {
+		originalByID[actionable[index].ID] = actionable[index]
+	}
 	bumped := make([]model.Bot, 0, len(actionable))
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		for index := range actionable {
@@ -234,8 +238,28 @@ func (s *BotLoadExecutionService) applyRetryCandidates(ctx context.Context, sess
 				accepted++
 			} else {
 				skipped++
+				errorCode := item.errorCode
+				if errorCode == "" {
+					errorCode = "apply_rejected"
+				}
+				message := item.lastErr
+				if errorCode == "scenario_expired" {
+					if original, ok := originalByID[item.bot.ID]; ok {
+						restore := map[string]any{
+							"desired_state":            original.DesiredState,
+							"desired_state_generation": original.DesiredStateGeneration,
+							"last_error":               original.LastError,
+							"error_code":               original.ErrorCode,
+							"status":                   original.Status,
+						}
+						// 只在本次 bump 后的代次上回滚，避免覆盖用户/控制面并发写入的新状态。
+						if err := s.db.WithContext(ctx).Model(&model.Bot{}).Where("id = ? AND desired_state_generation = ?", item.bot.ID, item.bot.DesiredStateGeneration).Updates(restore).Error; err != nil {
+							message += "；恢复重试前状态失败: " + err.Error()
+						}
+					}
+				}
 				itemErrors = append(itemErrors, BotLoadRetryItemError{
-					BotUUID: item.bot.UUID, ErrorCode: "apply_rejected", Message: item.lastErr,
+					BotUUID: item.bot.UUID, ErrorCode: errorCode, Message: message,
 				})
 			}
 		}
@@ -295,6 +319,14 @@ func (s *BotLoadExecutionService) dispatchRetryBotChunk(ctx context.Context, ses
 		assignment, err := s.rebuildRunningAssignment(ctx, session, bot)
 		if err != nil {
 			return nil, err
+		}
+		// Apply 按 50 个分片串行等待 Worker 回执；前序分片可能把后序 Bot 拖过场景截止时间。
+		// 因此每个分片真正下发前必须重查，不能只依赖事务开始前的预过滤。
+		if retryAssignmentExpired(assignment, time.Now().UTC().UnixMilli()) {
+			items = append(items, botLoadDispatchItem{
+				bot: *bot, accepted: false, errorCode: "scenario_expired", lastErr: "场景运行截止时间已过",
+			})
+			continue
 		}
 		if fromStepID != "" {
 			assignment.ResumeStepId = fromStepID

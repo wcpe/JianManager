@@ -114,9 +114,10 @@ type botLoadStartPreparation struct {
 }
 
 type botLoadDispatchItem struct {
-	bot      model.Bot
-	accepted bool
-	lastErr  string
+	bot       model.Bot
+	accepted  bool
+	lastErr   string
+	errorCode string
 }
 
 type botLoadStopGroup struct {
