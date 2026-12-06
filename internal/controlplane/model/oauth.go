@@ -30,7 +30,7 @@ type OAuthClient struct {
 	ResponseTypes string `gorm:"type:varchar(128)" json:"responseTypes"`
 
 	// Public 为真表示无 secret 的公开客户端，必须使用 PKCE。
-	Public bool `gorm:"not null;default:true" json:"public"`
+	Public bool `gorm:"not null" json:"public"`
 	// CreatedAt 注册时间；CreatedByIP 便于排查滥用。
 	CreatedAt   time.Time `json:"createdAt"`
 	CreatedByIP string    `gorm:"type:varchar(64)" json:"createdByIp"`

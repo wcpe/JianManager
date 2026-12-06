@@ -62,9 +62,18 @@ func (h *OAuthHandler) RegisterManagementRoutes(rg *gin.RouterGroup) {
 //
 // 按规范：无论令牌是否存在都返回 200，避免用它探测令牌有效性。
 func (h *OAuthHandler) Revoke(c *gin.Context) {
-	token := c.PostForm("token")
-	if token != "" {
-		_ = h.svc.RevokeByRefreshToken(token)
+	// RFC 7009 允许公共客户端不带 secret，但 client_id 仍必须用来限定所有权；
+	// 机密客户端则与 token 端点一样校验 secret。令牌不存在/不属于该客户端时
+	// 同样返回 200，避免撤销端点成为令牌有效性探针。
+	clientID := c.PostForm("client_id")
+	clientSecret := c.PostForm("client_secret")
+	if u, p, ok := c.Request.BasicAuth(); ok && clientID == "" {
+		clientID, clientSecret = u, p
+	}
+	if token := c.PostForm("token"); token != "" && clientID != "" {
+		if client, err := h.svc.GetClient(clientID); err == nil && h.svc.VerifyClientSecret(client, clientSecret) == nil {
+			_ = h.svc.RevokeByRefreshToken(token, clientID)
+		}
 	}
 	c.Status(http.StatusOK)
 }
@@ -192,8 +201,16 @@ func (h *OAuthHandler) AuthorizeGet(c *gin.Context) {
 		redirectOAuthError(c, redirectURI, state, "invalid_request", "缺少 code_challenge（必须使用 PKCE）")
 		return
 	}
-	if method != "" && method != "S256" {
+	if method != "S256" {
 		redirectOAuthError(c, redirectURI, state, "invalid_request", "仅支持 S256")
+		return
+	}
+	if err := h.svc.ValidateScope(scope); err != nil {
+		redirectOAuthError(c, redirectURI, state, "invalid_scope", err.Error())
+		return
+	}
+	if err := h.svc.ValidateResource(resource); err != nil {
+		redirectOAuthError(c, redirectURI, state, "invalid_target", err.Error())
 		return
 	}
 
@@ -216,6 +233,12 @@ func (h *OAuthHandler) AuthorizeConfirm(c *gin.Context) {
 		oauthError(c, http.StatusUnauthorized, "access_denied", "需要登录后才能授权")
 		return
 	}
+	// 同意授权必须是浏览器交互登录态；用户自助 jmut_ 只是 API 凭证，
+	// 不能反过来替用户点击「同意」，否则受限令牌会自我扩权成 OAuth 授权。
+	if middleware.GetUserTokenPrincipal(c) != nil {
+		oauthError(c, http.StatusForbidden, "access_denied", "用户令牌不能用于交互式授权确认")
+		return
+	}
 	clientID, redirectURI, _, scope, state, challenge, method, resource := authorizeParams(c)
 
 	client, err := h.svc.GetClient(clientID)
@@ -225,6 +248,18 @@ func (h *OAuthHandler) AuthorizeConfirm(c *gin.Context) {
 	}
 	if err := h.svc.ValidateRedirect(client, redirectURI); err != nil {
 		oauthError(c, http.StatusBadRequest, "invalid_request", "回调地址不在白名单")
+		return
+	}
+	if challenge == "" || method != "S256" {
+		oauthError(c, http.StatusBadRequest, "invalid_request", "必须使用 S256 PKCE")
+		return
+	}
+	if err := h.svc.ValidateScope(scope); err != nil {
+		oauthError(c, http.StatusBadRequest, "invalid_scope", err.Error())
+		return
+	}
+	if err := h.svc.ValidateResource(resource); err != nil {
+		oauthError(c, http.StatusBadRequest, "invalid_target", err.Error())
 		return
 	}
 
@@ -304,11 +339,12 @@ func (h *OAuthHandler) Token(c *gin.Context) {
 	}
 }
 
-// issuerFor 按当前请求拼装 issuer（反代后 scheme/host 与监听地址不同）。
+// issuerFor 返回服务启动时配置的固定 issuer。
+//
+// 不能按 Host/X-Forwarded-Host 动态拼装：那会让客户端无法控制的主机头
+// 影响元数据与令牌签发，并让服务级 issuer 成为并发共享状态。
 func (h *OAuthHandler) issuerFor(c *gin.Context) string {
-	base := buildBaseURL(c)
-	h.svc.SetIssuer(base)
-	return base
+	return h.svc.Issuer()
 }
 
 // oauthError 按 RFC 6749 §5.2 输出错误。
@@ -317,7 +353,7 @@ func oauthError(c *gin.Context, status int, code, desc string) {
 	c.JSON(status, gin.H{"error": code, "error_description": desc})
 }
 
-// redirectOAuthError 把错误通过回调地址带回客户端（RFC 6749 §4.1.2.1）。
+// redirectOAuthError 把错误通过回调地址带回客户端（RFC 6749 授权码错误重定向章节）。
 func redirectOAuthError(c *gin.Context, redirectURI, state, code, desc string) {
 	sep := "?"
 	if strings.Contains(redirectURI, "?") {

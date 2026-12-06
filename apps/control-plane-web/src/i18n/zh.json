@@ -551,6 +551,7 @@
     "configAdopt": "配置纳管",
     "configDeliveries": "配置交付",
     "myTokens": "我的令牌",
+    "oauthGrants": "OAuth 授权",
     "probeManaged": "探针托管"
   },
   "console": {

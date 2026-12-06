@@ -33,6 +33,7 @@ var (
 	ErrOAuthCodeUsed            = errors.New("oauth: 授权码已被使用")
 	ErrOAuthUnsupportedGrant    = errors.New("oauth: 不支持的 grant_type")
 	ErrOAuthRefreshRevoked      = errors.New("oauth: 刷新令牌已撤销")
+	ErrOAuthInvalidResource     = errors.New("oauth: resource 不是受保护 MCP 资源")
 )
 
 // OAuth 授权码与令牌的默认有效期。
@@ -66,13 +67,38 @@ func NewOAuthService(db *gorm.DB, jwtSecret, issuerURL string) *OAuthService {
 	}
 }
 
-// SetIssuer 在请求上下文中覆盖 issuer（反代场景下按 Host 动态拼装）。
-func (s *OAuthService) SetIssuer(issuer string) {
-	s.issuerURL = strings.TrimSuffix(issuer, "/")
+// Issuer 返回配置固定的 issuer。
+//
+// issuer 必须是不可变的部署身份：OAuth 客户端会把它与发现端点、令牌 iss
+// 逐项比对；若按请求 Host 动态改写进程级字段，反向代理后的任意 Host 头都能
+// 让已签发令牌验发方失败，且并发请求之间存在数据竞争。
+func (s *OAuthService) Issuer() string { return s.issuerURL }
+
+// ResourceURI 返回本授权服务器保护的 MCP 资源标识（RFC 8707/9728）。
+func (s *OAuthService) ResourceURI() string {
+	return strings.TrimSuffix(s.issuerURL, "/") + "/api/v1/mcp"
 }
 
-// Issuer 返回当前 issuer。
-func (s *OAuthService) Issuer() string { return s.issuerURL }
+// ValidateResource 校验客户端声明的 resource 是否确为本服务的 MCP 端点。
+func (s *OAuthService) ValidateResource(resource string) error {
+	if resource == "" || resource != s.ResourceURI() {
+		return ErrOAuthInvalidResource
+	}
+	return nil
+}
+
+// ValidateScope 校验申请 scope。当前只暴露 mcp；未知 scope 必须拒绝而不是静默降级。
+func (s *OAuthService) ValidateScope(scope string) error {
+	if scope == "" {
+		return nil
+	}
+	for _, item := range strings.Fields(scope) {
+		if item != OAuthDefaultScope {
+			return fmt.Errorf("oauth: 不支持的 scope %q", item)
+		}
+	}
+	return nil
+}
 
 // deriveOAuthSigningKey 从主密钥派生 OAuth 专用签名子密钥。
 //
@@ -255,6 +281,17 @@ func (s *OAuthService) VerifyClientSecret(c *model.OAuthClient, secret string) e
 
 // IssueAuthorizationCode 在用户同意后签发一次性授权码。
 func (s *OAuthService) IssueAuthorizationCode(clientID string, userID uint, redirectURI, scope, resource, challenge, challengeMethod string) (string, error) {
+	// 授权确认与令牌兑换都必须保持同一条 PKCE 边界；只在 GET 展示页校验
+	// 会让攻击者绕过页面直接 POST 确认，拿到无 PKCE 绑定的授权码。
+	if challenge == "" || challengeMethod != "S256" {
+		return "", ErrOAuthInvalidCodeVerifier
+	}
+	if err := s.ValidateScope(scope); err != nil {
+		return "", err
+	}
+	if err := s.ValidateResource(resource); err != nil {
+		return "", err
+	}
 	code, err := randomToken(32)
 	if err != nil {
 		return "", err
@@ -326,11 +363,7 @@ func (s *OAuthService) ConsumeAuthorizationCode(code, clientID, redirectURI, ver
 // 只支持 S256：MCP 生态一律用 S256，plain 已被 OAuth 2.1 废弃，
 // 接受它等于留一条降级路径。
 func verifyPKCE(challenge, method, verifier string) error {
-	if challenge == "" {
-		// 未携带 challenge 的授权码不接受 verifier 校验，直接放行给机密客户端场景。
-		return nil
-	}
-	if method != "" && method != "S256" {
+	if challenge == "" || method != "S256" {
 		return ErrOAuthInvalidCodeVerifier
 	}
 	if verifier == "" {
@@ -363,18 +396,23 @@ type OAuthTokenResponse struct {
 // 一律在每次请求时从数据库重新解析（见 ResolvePrincipal），不写进令牌——
 // 否则改权限或吊销账号后，旧令牌仍能在有效期内继续横行。
 type oauthAccessClaims struct {
-	Iss string `json:"iss"`
-	Sub string `json:"sub"`
-	Aud string `json:"aud,omitempty"`
-	Exp int64  `json:"exp"`
-	Iat int64  `json:"iat"`
-	Jti string `json:"jti"`
+	Iss   string `json:"iss"`
+	Sub   string `json:"sub"`
+	Aud   string `json:"aud"`
+	Exp   int64  `json:"exp"`
+	Iat   int64  `json:"iat"`
+	Jti   string `json:"jti"`
+	Scope string `json:"scope"`
 	// ClientID 便于审计区分是哪个连接器在用。
 	ClientID string `json:"client_id"`
 }
 
 // IssueTokens 签发 access token 与（可选）refresh token。
 func (s *OAuthService) IssueTokens(userID uint, clientID, scope, resource string) (*OAuthTokenResponse, error) {
+	return issueTokensWithDB(s.db, s, userID, clientID, scope, resource)
+}
+
+func issueTokensWithDB(db *gorm.DB, s *OAuthService, userID uint, clientID, scope, resource string) (*OAuthTokenResponse, error) {
 	now := time.Now()
 	jti, err := randomToken(16)
 	if err != nil {
@@ -387,6 +425,7 @@ func (s *OAuthService) IssueTokens(userID uint, clientID, scope, resource string
 		Exp:      now.Add(OAuthAccessTokenTTL).Unix(),
 		Iat:      now.Unix(),
 		Jti:      jti,
+		Scope:    scope,
 		ClientID: clientID,
 	}
 	access, err := s.signClaims(claims)
@@ -406,7 +445,7 @@ func (s *OAuthService) IssueTokens(userID uint, clientID, scope, resource string
 		Resource:  resource,
 		ExpiresAt: now.Add(OAuthRefreshTokenTTL),
 	}
-	if err := s.db.Create(rec).Error; err != nil {
+	if err := db.Create(rec).Error; err != nil {
 		return nil, fmt.Errorf("保存刷新令牌失败: %w", err)
 	}
 
@@ -420,47 +459,82 @@ func (s *OAuthService) IssueTokens(userID uint, clientID, scope, resource string
 }
 
 // RefreshTokens 用刷新令牌换新令牌，并轮换（旧令牌立即失效）。
+//
+// 撤销、签发、链指针必须在同一事务里提交：否则进程在半途退出会留下
+// 「旧令牌已死、新令牌未生」或「新令牌可用但轮换链断裂」的半成品状态。
 func (s *OAuthService) RefreshTokens(refreshToken, clientID string) (*OAuthTokenResponse, error) {
-	var rec model.OAuthRefreshToken
-	if err := s.db.Where("token_hash = ?", hashToken(refreshToken)).First(&rec).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, ErrOAuthInvalidGrant
+	var out *OAuthTokenResponse
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var rec model.OAuthRefreshToken
+		if err := tx.Where("token_hash = ?", hashToken(refreshToken)).First(&rec).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrOAuthInvalidGrant
+			}
+			return err
 		}
-		return nil, err
-	}
-	if rec.Revoked {
-		// 已撤销的刷新令牌被再次使用 ⇒ 视为泄露，调用方应撤销整条链。
-		return nil, ErrOAuthRefreshRevoked
-	}
-	if !time.Now().Before(rec.ExpiresAt) {
-		return nil, ErrOAuthInvalidGrant
-	}
-	if rec.ClientID != clientID {
-		return nil, ErrOAuthInvalidGrant
-	}
+		if rec.ClientID != clientID {
+			return ErrOAuthInvalidGrant
+		}
+		if rec.Revoked {
+			// 重用已撤销令牌是泄露信号：沿轮换链向后撤销全部后代，
+			// 不能只返回错误而让已换出的新令牌继续有效。
+			if err := revokeRefreshDescendants(tx, rec.ID); err != nil {
+				return err
+			}
+			return ErrOAuthRefreshRevoked
+		}
+		if !time.Now().Before(rec.ExpiresAt) {
+			return ErrOAuthInvalidGrant
+		}
 
-	// 先原子撤销旧令牌，确保并发换新只成功一次。
-	res := s.db.Model(&model.OAuthRefreshToken{}).
-		Where("id = ? AND revoked = ?", rec.ID, false).
-		Update("revoked", true)
-	if res.Error != nil {
-		return nil, res.Error
-	}
-	if res.RowsAffected == 0 {
-		return nil, ErrOAuthRefreshRevoked
-	}
+		res := tx.Model(&model.OAuthRefreshToken{}).
+			Where("id = ? AND revoked = ?", rec.ID, false).
+			Update("revoked", true)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return ErrOAuthRefreshRevoked
+		}
 
-	out, err := s.IssueTokens(rec.UserID, rec.ClientID, rec.Scope, rec.Resource)
+		var err error
+		out, err = issueTokensWithDB(tx, s, rec.UserID, rec.ClientID, rec.Scope, rec.Resource)
+		if err != nil {
+			return err
+		}
+		var newRec model.OAuthRefreshToken
+		if err := tx.Where("token_hash = ?", hashToken(out.RefreshToken)).First(&newRec).Error; err != nil {
+			return err
+		}
+		return tx.Model(&model.OAuthRefreshToken{}).Where("id = ?", rec.ID).
+			Update("replaced_by", newRec.ID).Error
+	})
 	if err != nil {
 		return nil, err
 	}
-	// 记录轮换链：新令牌指向旧记录的反向引用，便于泄露追溯。
-	var newRec model.OAuthRefreshToken
-	if err := s.db.Where("token_hash = ?", hashToken(out.RefreshToken)).First(&newRec).Error; err == nil {
-		s.db.Model(&model.OAuthRefreshToken{}).Where("id = ?", rec.ID).
-			Update("replaced_by", newRec.ID)
-	}
 	return out, nil
+}
+
+// revokeRefreshDescendants 沿 ReplacedBy 链撤销后继令牌，用于刷新令牌重放处置。
+func revokeRefreshDescendants(tx *gorm.DB, id uint) error {
+	current := id
+	for depth := 0; depth < 128; depth++ {
+		var rec model.OAuthRefreshToken
+		if err := tx.Select("id", "replaced_by").First(&rec, current).Error; err != nil {
+			return err
+		}
+		if rec.ReplacedBy == nil || *rec.ReplacedBy == 0 {
+			return nil
+		}
+		next := *rec.ReplacedBy
+		if err := tx.Model(&model.OAuthRefreshToken{}).
+			Where("id = ? AND revoked = ?", next, false).
+			Update("revoked", true).Error; err != nil {
+			return err
+		}
+		current = next
+	}
+	return errors.New("oauth: 刷新令牌轮换链异常")
 }
 
 // signClaims 对载荷签名（HS256 手写，不引入额外依赖）。
@@ -481,10 +555,11 @@ func (s *OAuthService) signClaims(c oauthAccessClaims) (string, error) {
 
 // OAuthTokenClaims 解析后的访问令牌载荷。
 type OAuthTokenClaims struct {
-	UserID   uint
-	ClientID string
-	Scope    string
-	Audience string
+	UserID    uint
+	ClientID  string
+	Scope     string
+	Audience  string
+	SessionID string
 }
 
 // ParseAccessToken 校验签名与有效期，返回载荷。
@@ -513,14 +588,19 @@ func (s *OAuthService) ParseAccessToken(token string) (*OAuthTokenClaims, error)
 	if time.Now().Unix() >= c.Exp {
 		return nil, ErrOAuthInvalidGrant
 	}
+	if c.Iss != s.issuerURL || c.Aud != s.ResourceURI() {
+		return nil, ErrOAuthInvalidGrant
+	}
 	var uid uint
 	if _, err := fmt.Sscanf(c.Sub, "%d", &uid); err != nil {
 		return nil, ErrOAuthInvalidGrant
 	}
 	return &OAuthTokenClaims{
-		UserID:   uid,
-		ClientID: c.ClientID,
-		Audience: c.Aud,
+		UserID:    uid,
+		ClientID:  c.ClientID,
+		Scope:     c.Scope,
+		Audience:  c.Aud,
+		SessionID: c.Jti,
 	}, nil
 }
 
@@ -580,9 +660,10 @@ func (s *OAuthService) RevokeGrant(userID uint, clientID string) error {
 }
 
 // RevokeByRefreshToken 按刷新令牌明文撤销（RFC 7009 token 撤销端点用）。
-func (s *OAuthService) RevokeByRefreshToken(plaintext string) error {
+// clientID 作为所有权边界：知道令牌明文并不代表可把别的客户端的授权撤掉。
+func (s *OAuthService) RevokeByRefreshToken(plaintext, clientID string) error {
 	return s.db.Model(&model.OAuthRefreshToken{}).
-		Where("token_hash = ? AND revoked = ?", hashToken(plaintext), false).
+		Where("token_hash = ? AND client_id = ? AND revoked = ?", hashToken(plaintext), clientID, false).
 		Update("revoked", true).Error
 }
 

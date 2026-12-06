@@ -93,7 +93,7 @@ const SUB_ROUTE_PARENT: Record<string, string> = {
  * 它们是本层自己的登记项，与子路由深链分开记账——子路由必须能追到旧入口页 inherit perm，
  * 而新增目的地自带 perm 语义（`/my-tokens` 无 perm，所有登录用户可见）。
  */
-const ADDED_NAV_PATHS = new Set<string>(['/my-tokens'])
+const ADDED_NAV_PATHS = new Set<string>(['/my-tokens', '/oauth-grants'])
 
 /** 
  * 新层里「非旧快照、也非子路由」的合法新增项。
@@ -315,7 +315,7 @@ describe('workspace-navigation：四工作区 × 组 × 页面（阶段 5）', (
       {
         key: 'platform',
         groups: [
-          { key: 'platformIdentity', labelKey: 'nav.identityAccess', pages: ['/users', '/groups', '/permissions', '/my-tokens'] },
+          { key: 'platformIdentity', labelKey: 'nav.identityAccess', pages: ['/users', '/groups', '/permissions', '/my-tokens', '/oauth-grants'] },
           {
             key: 'platformRuntimeContent',
             labelKey: 'nav.runtimeAndContent',
@@ -355,7 +355,7 @@ describe('workspace-navigation：四工作区 × 组 × 页面（阶段 5）', (
       ['ops', 3, 10],
       ['observability', 3, 13],
       ['operation', 2, 6],
-      ['platform', 5, 19],
+      ['platform', 5, 20],
     ])
 
     const allPaths = NEW_ENTRIES.map((e) => e.to)
@@ -374,8 +374,8 @@ describe('workspace-navigation：四工作区 × 组 × 页面（阶段 5）', (
       '四类路径互不相交且覆盖全部登记项',
     ).toBe(allPaths.length)
 
-    // 51 = 43 导航（41 旧 + 1 自助入口 + 1 冻结后新增） + 5 子路由 + 3 认证页
-    expect(allPaths.length + AUTH_ROUTE_PATHS.length).toBe(51)
+    // 52 = 44 导航（41 旧 + 2 自助入口 + 1 冻结后新增） + 5 子路由 + 3 认证页
+    expect(allPaths.length + AUTH_ROUTE_PATHS.length).toBe(52)
 
     // 组 key 全局唯一（折叠态 / 图标映射按 key 记账）
     const groupKeys = WORKSPACE_GROUP_LIST.map((g) => g.key)
@@ -508,6 +508,7 @@ describe('workspace-navigation：四工作区 × 组 × 页面（阶段 5）', (
       // 无 perm 的自助入口对所有登录用户可见，不受上面这组权限影响。
       // 顺序按工作区排列：operation 工作区在 platform 之前。
       '/my-tokens',
+      '/oauth-grants',
     ])
   })
 

@@ -551,6 +551,7 @@
     "configAdopt": "Config adoption",
     "configDeliveries": "Config delivery",
     "myTokens": "My Tokens",
+    "oauthGrants": "OAuth Grants",
     "probeManaged": "Probe management"
   },
   "console": {

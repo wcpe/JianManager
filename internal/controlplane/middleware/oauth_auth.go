@@ -21,9 +21,9 @@ import (
 // 关键设计：OAuth token 会被映射成 **AgentPrincipal 的等价物**（ActAsUserID
 // 指向授权用户），这样 MCP 工具层、审批拦截层、审计层的权限判定逻辑全部复用，
 // 不需要为 OAuth 单独开一条代码路径——否则两套判定迟早分叉。
-func OAuthAuth(oauthSvc *service.OAuthService, agentSvc *service.AgentTokenService) gin.HandlerFunc {
+func OAuthAuth(oauthSvc *service.OAuthService, agentSvc *service.AgentTokenService, authzSvc *service.AuthzService) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if oauthSvc == nil || agentSvc == nil {
+		if oauthSvc == nil || agentSvc == nil || authzSvc == nil {
 			c.Next()
 			return
 		}
@@ -48,13 +48,27 @@ func OAuthAuth(oauthSvc *service.OAuthService, agentSvc *service.AgentTokenServi
 			return
 		}
 
-		// 每次请求都从数据库重新解析用户权限与 scope，不信任令牌里可能过期的快照：
-		// 改权限、吊销账号、收窄 scope 之后，旧令牌必须立刻失去相应能力。
-		p, err := agentSvc.PrincipalForUser(claims.UserID)
-		if err != nil {
+		if claims.Scope != service.OAuthDefaultScope {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
+				"error":   "UNAUTHORIZED",
+				"message": "OAuth 令牌 scope 无效",
+			})
+			return
+		}
+		// PrincipalForUser 先确认用户仍存在且未停用；能力/资源 scope 则复用助手身份
+		// 同一条 RBAC 降权派生链，不给 OAuth 另造一套迟早分叉的权限语义。
+		if _, err := agentSvc.PrincipalForUser(claims.UserID); err != nil {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
 				"error":   "UNAUTHORIZED",
 				"message": "OAuth 令牌对应的用户不可用",
+			})
+			return
+		}
+		p, err := service.AssistantPrincipalForOwner(authzSvc, claims.UserID)
+		if err != nil || p == nil {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
+				"error":   "FORBIDDEN",
+				"message": "OAuth 令牌对应的用户没有可用 MCP 权限",
 			})
 			return
 		}
@@ -62,6 +76,7 @@ func OAuthAuth(oauthSvc *service.OAuthService, agentSvc *service.AgentTokenServi
 		// 用客户端标识占位名称，让审计能区分是哪个连接器在操作。
 		p.Name = "oauth:" + claims.ClientID
 		p.TokenPrefix = "oauth"
+		p.CredentialID = claims.SessionID
 
 		c.Set(CtxAgentPrincipal, p)
 		c.Set(CtxActorKind, "agent")

@@ -314,7 +314,10 @@ type AgentPrincipal struct {
 	// 因此这里显式带上用户 id，由审批拦截层优先采用。
 	ActAsUserID uint
 	// TokenPrefix 明文前缀（如 jmat_ab12），供 MCP 会话列表展示；不泄露全文。
-	TokenPrefix       string
+	TokenPrefix string
+	// CredentialID 是非持久化凭证的唯一会话标识（OAuth access token 的 jti）。
+	// TokenID 只能隔离 Agent Token；OAuth 没有 Token 行，靠它隔离同用户同客户端的不同授权会话。
+	CredentialID      string
 	PolicyVersion     int
 	ScopedInstanceIDs []uint
 	ScopedNodeIDs     []uint

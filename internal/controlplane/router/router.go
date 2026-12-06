@@ -1027,7 +1027,7 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 	if svcs.MCP != nil && svcs.AgentToken != nil {
 		mcpGroup := api.Group("/mcp")
 		mcpGroup.Use(middleware.AgentAuth(svcs.AgentToken))
-		mcpGroup.Use(middleware.OAuthAuth(svcs.OAuth, svcs.AgentToken))
+		mcpGroup.Use(middleware.OAuthAuth(svcs.OAuth, svcs.AgentToken, svcs.Authz))
 		mcpGroup.Use(func(c *gin.Context) {
 			if middleware.GetAgentPrincipal(c) == nil {
 				// 按 MCP 授权规范返回 WWW-Authenticate，客户端据此发现授权服务器。

@@ -23,11 +23,12 @@ func oauthTestEnv(t *testing.T) (*gin.Engine, *service.OAuthService, *service.Ag
 	t.Helper()
 	db := setupTestDB(t)
 
-	user := &model.User{Username: "oauth-user", Status: model.UserStatusActive}
+	user := &model.User{Username: "oauth-user", Role: model.RolePlatformAdmin, Status: model.UserStatusActive}
 	require.NoError(t, db.Create(user).Error)
 
 	oauthSvc := service.NewOAuthService(db, "test-jwt-secret", "https://jm.example.com")
 	agentSvc := service.NewAgentTokenService(db)
+	authzSvc := service.NewAuthzService(db)
 
 	r := gin.New()
 	api := r.Group("/api/v1")
@@ -50,7 +51,7 @@ func oauthTestEnv(t *testing.T) (*gin.Engine, *service.OAuthService, *service.Ag
 	// 映射成 AgentPrincipal 这一步。
 	{
 		grp := api.Group("/mcp")
-		grp.Use(middleware.OAuthAuth(oauthSvc, agentSvc))
+		grp.Use(middleware.OAuthAuth(oauthSvc, agentSvc, authzSvc))
 		grp.Use(func(c *gin.Context) {
 			if middleware.GetAgentPrincipal(c) == nil {
 				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "UNAUTHORIZED"})
@@ -59,7 +60,11 @@ func oauthTestEnv(t *testing.T) (*gin.Engine, *service.OAuthService, *service.Ag
 			c.Next()
 		})
 		grp.POST("", func(c *gin.Context) {
-			c.JSON(http.StatusOK, gin.H{"ok": true})
+			p := middleware.GetAgentPrincipal(c)
+			c.JSON(http.StatusOK, gin.H{
+				"ok": true, "capabilities": len(p.Capabilities),
+				"instances": len(p.ScopedInstanceIDs), "nodes": len(p.ScopedNodeIDs),
+			})
 		})
 	}
 	return r, oauthSvc, agentSvc, user
@@ -101,6 +106,7 @@ func authorize(t *testing.T, r *gin.Engine, clientID, redirect, challenge, state
 		"response_type":         {"code"},
 		"scope":                 {"mcp"},
 		"state":                 {state},
+		"resource":              {"https://jm.example.com/api/v1/mcp"},
 		"code_challenge":        {challenge},
 		"code_challenge_method": {"S256"},
 	}
@@ -194,6 +200,11 @@ func TestOAuth_AuthorizationCodeFlow(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+tok.AccessToken)
 	r.ServeHTTP(w, req)
 	require.Equal(t, http.StatusOK, w.Code, "OAuth 令牌应能通过 MCP 鉴权")
+	var mcpBody struct {
+		Capabilities int `json:"capabilities"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &mcpBody))
+	require.Positive(t, mcpBody.Capabilities, "OAuth principal 必须按用户 RBAC 派生能力，不能是空能力身份")
 
 	// 刷新令牌换新令牌。
 	form = url.Values{
@@ -396,4 +407,116 @@ func TestOAuth_RevokeEndpoint(t *testing.T) {
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	r.ServeHTTP(w, req)
 	require.Equal(t, http.StatusOK, w.Code)
+}
+
+func TestOAuth_ConfirmRequiresPKCEAndResource(t *testing.T) {
+	r, _, _, _ := oauthTestEnv(t)
+	const redirect = "https://client.example.com/oauth/callback"
+	clientID := registerClient(t, r, redirect)
+	_, challenge := pkcePair()
+
+	base := url.Values{
+		"client_id":     {clientID},
+		"redirect_uri":  {redirect},
+		"response_type": {"code"},
+		"scope":         {"mcp"},
+		"resource":      {"https://jm.example.com/api/v1/mcp"},
+	}
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/oauth/authorize?"+base.Encode(), nil)
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusBadRequest, w.Code, "缺少 PKCE 的确认请求必须失败")
+
+	base.Set("code_challenge", challenge)
+	base.Set("code_challenge_method", "S256")
+	base.Del("resource")
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/oauth/authorize?"+base.Encode(), nil)
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusBadRequest, w.Code, "缺少 resource 的确认请求必须失败")
+
+	base.Set("resource", "https://attacker.example.com/api/v1/mcp")
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/oauth/authorize?"+base.Encode(), nil)
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusBadRequest, w.Code, "外部 resource 必须失败")
+}
+
+func TestOAuth_ConfidentialClientStaysConfidential(t *testing.T) {
+	db := setupTestDB(t)
+	svc := service.NewOAuthService(db, "test-jwt-secret", "https://jm.example.com")
+	out, err := svc.RegisterClient(service.OAuthClientRegistration{
+		ClientName:              "server-client",
+		RedirectURIs:            []string{"https://client.example.com/cb"},
+		TokenEndpointAuthMethod: "client_secret_post",
+	}, "192.0.2.1")
+	require.NoError(t, err)
+	require.NotEmpty(t, out.ClientSecret)
+	client, err := svc.GetClient(out.ClientID)
+	require.NoError(t, err)
+	require.False(t, client.Public, "机密客户端不得因布尔零值/default 标签退化成为公开客户端")
+}
+
+func TestOAuth_AudienceAndResourceAreValidated(t *testing.T) {
+	db := setupTestDB(t)
+	svc := service.NewOAuthService(db, "test-jwt-secret", "https://jm.example.com")
+	out, err := svc.IssueTokens(1, "client", service.OAuthDefaultScope, "https://attacker.example.com/api/v1/mcp")
+	require.NoError(t, err)
+	_, err = svc.ParseAccessToken(out.AccessToken)
+	require.Error(t, err, "其他受众签发的令牌不得被 MCP 接受")
+}
+
+func TestOAuth_RevokeRequiresOwningClient(t *testing.T) {
+	r, _, _, _ := oauthTestEnv(t)
+	const redirect = "https://client.example.com/oauth/callback"
+	owner := registerClient(t, r, redirect)
+	other := registerClient(t, r, redirect)
+	verifier, challenge := pkcePair()
+	code := authorize(t, r, owner, redirect, challenge, "s")
+	form := url.Values{
+		"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {redirect},
+		"client_id": {owner}, "code_verifier": {verifier},
+	}
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/oauth/token", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var tok struct {
+		RefreshToken string `json:"refresh_token"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &tok))
+
+	revoke := func(clientID, refreshToken string) {
+		body := url.Values{"token": {refreshToken}, "client_id": {clientID}}
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/oauth/revoke", strings.NewReader(body.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.ServeHTTP(w, req)
+		require.Equal(t, http.StatusOK, w.Code)
+	}
+	refresh := func(refreshToken string) (int, string) {
+		body := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refreshToken}, "client_id": {owner}}
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/oauth/token", strings.NewReader(body.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			return w.Code, ""
+		}
+		var out struct {
+			RefreshToken string `json:"refresh_token"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
+		return w.Code, out.RefreshToken
+	}
+
+	revoke(other, tok.RefreshToken)
+	status, rotated := refresh(tok.RefreshToken)
+	require.Equal(t, http.StatusOK, status, "其他客户端不得撤销本客户端令牌")
+	require.NotEmpty(t, rotated)
+
+	revoke(owner, rotated)
+	status, _ = refresh(rotated)
+	require.Equal(t, http.StatusBadRequest, status, "持有令牌所属客户端撤销后必须不能续期")
 }
