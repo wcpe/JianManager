@@ -2042,14 +2042,51 @@ func (s *BotLoadExecutionService) rebuildRunningAssignment(ctx context.Context, 
 	if username == "" {
 		username = sanitizeMCUsername(bot.Name)
 	}
+	connectNotBefore := s.deterministicBotConnectNotBefore(ctx, session, bot)
+	scenarioJSON, err := rebuildScenarioRuntimeJSON(session, bot, connectNotBefore)
+	if err != nil {
+		return nil, err
+	}
 	return &workerpb.BotAssignment{
 		BotUuid: bot.UUID, InstanceUuid: instance.UUID, SessionUuid: session.UUID,
 		Generation: bot.DesiredStateGeneration, DesiredState: "running", ConfigHash: bot.ConfigHash,
 		Name: bot.Name, Host: config.Server, Port: int32(config.Port), Username: username,
-		Version: config.Version, Auth: config.Auth, CohortKey: bot.CohortKey,
-		ConnectNotBeforeUnixMs: s.deterministicBotConnectNotBefore(ctx, session, bot),
+		Version: config.Version, Auth: config.Auth, CohortKey: bot.CohortKey, ScenarioJson: scenarioJSON,
+		ConnectNotBeforeUnixMs: connectNotBefore,
 		CorrelationSeed:        stableBotLoadDigest(session.UUID + "|" + bot.UUID + "|correlation"),
 	}, nil
+}
+
+// rebuildScenarioRuntimeJSON 用会话快照重建该 Bot 的场景信封。
+// retry/reconcile 不能只重建连接字段：少了 ScenarioJson，Worker 只会登入一个空转 Bot。
+func rebuildScenarioRuntimeJSON(session *model.BotStressSession, bot *model.Bot, connectNotBefore int64) (string, error) {
+	if session == nil || bot == nil || strings.TrimSpace(session.ScenarioSnapshot) == "" {
+		return "", nil
+	}
+	plan, err := decodeStartAllocationPlan(session)
+	if err != nil {
+		return "", err
+	}
+	ordinal := botLoadOrdinalFromUUID(session.UUID, plan.TargetBots, bot.UUID)
+	if ordinal <= 0 {
+		return "", fmt.Errorf("重建场景分配失败: Bot 不属于当前运行计划")
+	}
+	cohortAssignments, cohortJSON, cohortBudgetMS, err := prepareBotLoadScenarioAssignments(session)
+	if err != nil {
+		return "", err
+	}
+	cohortKey := bot.CohortKey
+	if cohortKey == "" && ordinal <= len(cohortAssignments) {
+		cohortKey = cohortAssignments[ordinal-1]
+	}
+	if cohortKey == "" {
+		return "", nil
+	}
+	runDeadline, err := botLoadScenarioRunDeadlineUnixMS(session, connectNotBefore, cohortBudgetMS[cohortKey])
+	if err != nil {
+		return "", err
+	}
+	return scenarioRuntimeJSON(cohortJSON[cohortKey], ordinal, runDeadline), nil
 }
 
 // deterministicBotConnectNotBefore 由批次 ConnectStartAt + 该 Bot 在批次内的 ordinal 偏移

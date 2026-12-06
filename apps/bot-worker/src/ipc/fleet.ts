@@ -134,6 +134,16 @@ const RECONNECT_COUNT_HARD_LIMIT = 10
  */
 const DUPLICATE_LOGIN_KICK_PATTERN = /logged in from another location|duplicate/i
 
+/** Mineflayer 新旧版本的 kicked reason 可能是字符串、Chat/NBT 对象或原始值；统一序列化后再匹配。 */
+function normalizeKickReason(reason: unknown): string {
+  if (typeof reason === 'string') return reason
+  try {
+    return JSON.stringify(reason) ?? String(reason)
+  } catch {
+    return String(reason)
+  }
+}
+
 /**
  * 聊天通道尚未就绪的专用错误码。
  *
@@ -259,6 +269,8 @@ export interface FleetControllerOptions {
   maxConcurrentConnecting?: number
   /** 可注入抖动 [0,1)，测试可固定为 0。 */
   random?: () => number
+  /** 单 Bot 自动重连累计上限；默认 10，运维可按节点网络/维护窗口调宽。 */
+  reconnectHardLimit?: number
   signalRouter?: (signal: ActionSignal, config: BotConfig) => SignalItemResult
   onBotStopped?: (diagnostic: StopDiagnostic) => void
 }
@@ -282,6 +294,7 @@ export class FleetController {
   private readonly idempotencyCacheSize: number
   private readonly maxConcurrentConnecting: number
   private readonly random: () => number
+  private readonly reconnectHardLimit: number
   private readonly signalRouter?: FleetControllerOptions['signalRouter']
   private readonly onBotStopped?: FleetControllerOptions['onBotStopped']
   private eventSeq = 0
@@ -310,6 +323,7 @@ export class FleetController {
     this.maxConcurrentConnecting = options.maxConcurrentConnecting
       ?? Math.max(1, Math.min(10, Math.floor(options.maxBots / 5) || 1))
     this.random = options.random ?? Math.random
+    this.reconnectHardLimit = Math.max(1, Math.floor(options.reconnectHardLimit ?? RECONNECT_COUNT_HARD_LIMIT))
     this.signalRouter = options.signalRouter
     this.onBotStopped = options.onBotStopped
   }
@@ -785,8 +799,9 @@ export class FleetController {
       if (username === mcBot.username || this.bots.get(botId) !== instance) return
       this.sendEvent({ evt: 'bot-event', botId, type: 'chat', data: { username, message } })
     }) as (...args: never[]) => void)
-    bind('kicked', ((reason: string) => {
+    bind('kicked', ((rawReason: unknown) => {
       if (this.bots.get(botId) !== instance) return
+      const reason = normalizeKickReason(rawReason)
       // end/error 先至并已判终态时，迟到的 kicked 不得覆盖终态状态；踢出事件仍上报供审计。
       if (instance.terminalStop) {
         this.sendEvent({ evt: 'bot-event', botId, type: 'kicked', data: { reason } })
@@ -796,7 +811,7 @@ export class FleetController {
       if (instance.scenarioState) instance.scenarioState.endReason = `kicked: ${reason}`
       this.emitBotState(botId, instance)
       this.sendEvent({ evt: 'bot-event', botId, type: 'kicked', data: { reason } })
-      // 携带原始踢出文案：重连决策需要识别「同名会话顶号」直接放弃重连。
+      // 携带归一化踢出文案：重连决策需要识别「同名会话顶号」直接放弃重连。
       this.releaseDisconnectedResources(botId, instance, mcBot, 'kicked', reason)
     }) as (...args: never[]) => void)
     bind('error', ((error: Error) => {
@@ -927,11 +942,11 @@ export class FleetController {
       })
       return
     }
-    if (instance.reconnectCount + 1 > RECONNECT_COUNT_HARD_LIMIT) {
+    if (instance.reconnectCount + 1 > this.reconnectHardLimit) {
       this.markTerminalStop(botId, instance, {
         status: 'error',
         errorCode: 'reconnect_exhausted',
-        lastError: `自动重连次数达到上限 ${RECONNECT_COUNT_HARD_LIMIT}，放弃重连`,
+        lastError: `自动重连次数达到上限 ${this.reconnectHardLimit}，放弃重连`,
       })
       return
     }

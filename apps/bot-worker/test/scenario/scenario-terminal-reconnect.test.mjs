@@ -36,6 +36,7 @@ function createFleetHarness(overrides = {}) {
     workerEpoch: 'epoch-1',
     workerEpochGeneration: 7,
     random: () => 0,
+    reconnectHardLimit: overrides.reconnectHardLimit,
     sendEvent: (event) => events.push(structuredClone(event)),
     createBot: () => {
       const bot = new FakeMcBot()
@@ -256,6 +257,50 @@ test('顶号踢出（logged in from another location）直接放弃重连置终�
   assert.equal(harness.bots.length, before, '顶号踢出不得再重连')
 
   const states = botStateEvents(harness.events, 'dup-bot')
+  assert.equal(states.at(-1).status, 'error')
+  assert.equal(states.at(-1).errorCode, 'duplicate_login')
+})
+
+
+
+test('重连硬上限可由 Fleet 配置调宽或收紧', async () => {
+  const harness = createFleetHarness({ reconnectHardLimit: 1 })
+  harness.fleet.handleCommand({
+    cmd: 'create-bots', requestId: 'r1', batchId: 'b1', idempotencyKey: 'k1',
+    bots: [assignment('limited-bot', { scenario: scenario([step('wait', 'wait', { durationMs: 600_000, timeoutMs: 601_000 })]) })],
+  })
+  await harness.flush()
+  harness.bots[0].emit('spawn')
+  await harness.flush()
+  harness.bots[0].emit('end')
+  await harness.flush()
+  harness.advance(120_000)
+  await harness.flush()
+  harness.bots[1].emit('spawn')
+  await harness.flush()
+  harness.bots[1].emit('end')
+  await harness.flush()
+
+  const states = botStateEvents(harness.events, 'limited-bot')
+  assert.equal(states.at(-1).errorCode, 'reconnect_exhausted')
+})
+
+test('对象/NBT 形态的顶号踢出原因同样判 duplicate_login 终态', async () => {
+  const harness = createFleetHarness()
+  harness.fleet.handleCommand({
+    cmd: 'create-bots', requestId: 'r1', batchId: 'b1', idempotencyKey: 'k1',
+    bots: [assignment('dup-object-bot', { scenario: scenario([step('wait', 'wait', { durationMs: 600_000, timeoutMs: 601_000 })]) })],
+  })
+  await harness.flush()
+  harness.bots[0].emit('spawn')
+  await harness.flush()
+
+  harness.bots[0].emit('kicked', { translate: 'multiplayer.disconnect.duplicate_login' })
+  await harness.flush()
+  harness.advance(120_000)
+  await harness.flush()
+
+  const states = botStateEvents(harness.events, 'dup-object-bot')
   assert.equal(states.at(-1).status, 'error')
   assert.equal(states.at(-1).errorCode, 'duplicate_login')
 })

@@ -22,6 +22,7 @@ import type {
 } from './types.js'
 
 const MAX_BOTS = Number.parseInt(process.env.JM_BOT_WORKER_MAX_BOTS || '50', 10) || 50
+const RECONNECT_HARD_LIMIT = Number.parseInt(process.env.JM_BOT_RECONNECT_HARD_LIMIT || '10', 10) || 10
 const BOT_WORKER_VERSION = '0.4.0'
 
 const prewarmPool = new PrewarmPool({ count: 0, maxPoolSize: MAX_BOTS })
@@ -39,6 +40,7 @@ const workerEpochGeneration = parseWorkerEpochGeneration()
 
 const fleet = new FleetController({
   maxBots: MAX_BOTS,
+  reconnectHardLimit: RECONNECT_HARD_LIMIT,
   workerEpoch: randomUUID(),
   workerEpochGeneration,
   sendEvent,

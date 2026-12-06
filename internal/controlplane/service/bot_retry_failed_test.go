@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"testing"
 	"time"
@@ -118,6 +119,55 @@ func TestRetryFailed_IdempotentSameRequestID(t *testing.T) {
 	var loaded model.Bot
 	require.NoError(t, db.First(&loaded, bot.ID).Error)
 	require.Equal(t, int64(99), loaded.DesiredStateGeneration)
+}
+
+func TestRetryFailed_RebuildsScenarioAssignmentAndResumeStep(t *testing.T) {
+	svc, db, session, bot, node, dispatcher := newRetryHarness(t)
+	startedAt := time.Now().UTC().Add(-time.Minute)
+	connectAt := startedAt.Add(time.Second)
+	scenario, err := ParseScenarioV2([]byte(`{"version":2,"seed":7,"cohorts":[{"key":"all","percent":100,"steps":[{"id":"step-1","type":"roam_in_area","observationStep":true,"durationMs":1000,"area":{"type":"radius","center":{"x":0,"y":64,"z":0},"radius":2}}]}]}`))
+	require.NoError(t, err)
+	snapshot, err := CanonicalScenarioSnapshot(scenario, false)
+	require.NoError(t, err)
+	batch := &model.BotLoadBatch{StressSessionID: session.ID, Ordinal: 1, State: model.BotLoadBatchRunning, PlannedCount: 1, ConnectStartAt: connectAt, ConnectIntervalMS: 1}
+	require.NoError(t, db.Create(batch).Error)
+	plan := BotLoadAllocationPlan{RunID: session.ID, RunUUID: session.UUID, TargetBots: 1, Allocations: []BotLoadAllocation{{BatchID: batch.UUID, Ordinal: 1, ExecutorNodeID: node.ID, ExecutorNodeUUID: node.UUID, ExecutorNodeName: node.Name, PlannedCount: 1, ConnectStartAt: connectAt, ConnectIntervalMS: 1, IdempotencyKey: "idem"}}}
+	rawPlan, err := json.Marshal(plan)
+	require.NoError(t, err)
+	require.NoError(t, db.Model(session).Updates(map[string]any{"scenario_snapshot": snapshot, "allocation_plan": string(rawPlan), "started_at": startedAt}).Error)
+	require.NoError(t, db.Model(bot).Updates(map[string]any{"uuid": stableBotLoadUUID(session.UUID + "|bot|1"), "load_batch_id": batch.ID, "cohort_key": "all"}).Error)
+	session.ScenarioSnapshot = snapshot
+	session.StartedAt = &startedAt
+
+	result, err := svc.RetryFailed(context.Background(), session.ID, BotLoadRetryRequest{RequestID: uuid.NewString(), FromStepID: "step-1"})
+	require.NoError(t, err)
+	require.Equal(t, 1, result.Accepted)
+	assignment := dispatcher.last.Assignments[0]
+	require.NotEmpty(t, assignment.ScenarioJson)
+	require.Equal(t, "step-1", assignment.ResumeStepId)
+	var envelope struct {
+		BotOrdinal int `json:"botOrdinal"`
+		Scenario   struct {
+			Key string `json:"key"`
+		} `json:"scenario"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(assignment.ScenarioJson), &envelope))
+	require.Equal(t, 1, envelope.BotOrdinal)
+	require.Equal(t, "all", envelope.Scenario.Key)
+}
+
+func TestRetryFailed_ErrorCodeFilteringAndSuccessTerminalExclusion(t *testing.T) {
+	svc, db, session, bot, _, dispatcher := newRetryHarness(t)
+	require.NoError(t, db.Model(bot).Updates(map[string]any{"error_code": "reconnect_exhausted", "last_error": "network unstable"}).Error)
+	success := &model.Bot{InstanceID: bot.InstanceID, StressSessionID: &session.ID, ExecutorNodeID: bot.ExecutorNodeID, Name: "done", Status: model.BotStatusDisconnected, DesiredState: model.BotDesiredRunning, ErrorCode: "scenario_completed", ConfigHash: bot.ConfigHash, Config: bot.Config}
+	require.NoError(t, db.Create(success).Error)
+
+	result, err := svc.RetryFailed(context.Background(), session.ID, BotLoadRetryRequest{RequestID: uuid.NewString(), ErrorCodes: []string{"reconnect_exhausted"}})
+	require.NoError(t, err)
+	require.Equal(t, 1, result.Requested)
+	require.Equal(t, 1, result.Accepted)
+	require.Len(t, dispatcher.last.Assignments, 1)
+	require.Equal(t, bot.UUID, dispatcher.last.Assignments[0].BotUuid)
 }
 
 func TestRetryFailed_RejectsInvalidState(t *testing.T) {

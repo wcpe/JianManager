@@ -120,21 +120,23 @@ func (s *BotLoadExecutionService) loadRetrySession(ctx context.Context, sessionI
 func (s *BotLoadExecutionService) selectRetryCandidates(ctx context.Context, session *model.BotStressSession, req BotLoadRetryRequest) ([]model.Bot, error) {
 	query := s.db.WithContext(ctx).Where("stress_session_id = ?", session.ID).
 		Where("status IN ?", []model.BotStatus{model.BotStatusError, model.BotStatusDisconnected}).
-		Where("desired_state = ? OR desired_state = ''", model.BotDesiredRunning)
+		Where("desired_state = ? OR desired_state = ''", model.BotDesiredRunning).
+		// scenario_completed 是成功跑完后的终态停机，不是失败；无筛选的重试不得把它重新拉活。
+		Where("error_code IS NULL OR error_code = '' OR error_code != ?", "scenario_completed")
 	if len(req.BotUUIDs) > 0 {
 		query = query.Where("uuid IN ?", req.BotUUIDs)
 	}
 	if len(req.ErrorCodes) > 0 {
-		// last_error 可能是完整文案或错误码；按包含匹配。
 		ors := make([]string, 0, len(req.ErrorCodes))
-		args := make([]any, 0, len(req.ErrorCodes))
+		args := make([]any, 0, len(req.ErrorCodes)*2)
 		for _, code := range req.ErrorCodes {
 			code = strings.TrimSpace(code)
 			if code == "" {
 				continue
 			}
-			ors = append(ors, "last_error LIKE ?")
-			args = append(args, "%"+code+"%")
+			// error_code 是 worker 上报的稳定机器码；last_error 保留兼容旧 worker 的文案匹配。
+			ors = append(ors, "(error_code = ? OR last_error LIKE ?)")
+			args = append(args, code, "%"+code+"%")
 		}
 		if len(ors) > 0 {
 			query = query.Where(strings.Join(ors, " OR "), args...)
@@ -157,6 +159,7 @@ func (s *BotLoadExecutionService) applyRetryCandidates(ctx context.Context, sess
 				"desired_state":            model.BotDesiredRunning,
 				"desired_state_generation": gorm.Expr("desired_state_generation + 1"),
 				"last_error":               "",
+				"error_code":               "",
 				"status":                   model.BotStatusPending,
 			}
 			result := tx.Model(&model.Bot{}).Where("id = ? AND stress_session_id = ?", bot.ID, session.ID).Updates(updates)
