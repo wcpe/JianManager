@@ -337,7 +337,7 @@ func (h *OAuthHandler) Token(c *gin.Context) {
 			oauthError(c, http.StatusBadRequest, code, err.Error())
 			return
 		}
-		out, err := h.svc.IssueTokens(rec.UserID, clientID, rec.Scope, rec.Resource)
+		out, err := h.svc.IssueTokensForSession(rec.UserID, clientID, rec.Scope, rec.Resource, rec.SessionID)
 		if err != nil {
 			oauthError(c, http.StatusInternalServerError, "server_error", "签发令牌失败")
 			return

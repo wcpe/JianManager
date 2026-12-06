@@ -347,6 +347,10 @@ func (s *OAuthService) IssueAuthorizationCode(clientID string, userID uint, redi
 	if scope == "" {
 		scope = OAuthDefaultScope
 	}
+	sessionID, err := randomToken(16)
+	if err != nil {
+		return "", err
+	}
 	rec := &model.OAuthAuthorizationCode{
 		Code:                code,
 		ClientID:            clientID,
@@ -355,6 +359,7 @@ func (s *OAuthService) IssueAuthorizationCode(clientID string, userID uint, redi
 		CodeChallenge:       challenge,
 		CodeChallengeMethod: challengeMethod,
 		Scope:               scope,
+		SessionID:           sessionID,
 		Resource:            resource,
 		ExpiresAt:           time.Now().Add(OAuthAuthorizationCodeTTL),
 	}
@@ -364,10 +369,10 @@ func (s *OAuthService) IssueAuthorizationCode(clientID string, userID uint, redi
 	return code, nil
 }
 
-func oauthGrantRevoked(db *gorm.DB, userID uint, clientID string) (bool, error) {
+func oauthGrantRevoked(db *gorm.DB, userID uint, clientID, sessionID string) (bool, error) {
 	var count int64
 	if err := db.Model(&model.OAuthGrantRevocation{}).
-		Where("user_id = ? AND client_id = ?", userID, clientID).
+		Where("user_id = ? AND client_id = ? AND session_id = ?", userID, clientID, sessionID).
 		Count(&count).Error; err != nil {
 		return false, err
 	}
@@ -386,7 +391,7 @@ func (s *OAuthService) ConsumeAuthorizationCode(code, clientID, redirectURI, ver
 		}
 		return nil, err
 	}
-	revoked, err := oauthGrantRevoked(s.db, rec.UserID, rec.ClientID)
+	revoked, err := oauthGrantRevoked(s.db, rec.UserID, rec.ClientID, rec.SessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -480,6 +485,11 @@ func (s *OAuthService) IssueTokens(userID uint, clientID, scope, resource string
 	return issueTokensWithDB(s.db, s, userID, clientID, scope, resource, "")
 }
 
+// IssueTokensForSession 按授权码携带的授权族标识签发首轮令牌。
+func (s *OAuthService) IssueTokensForSession(userID uint, clientID, scope, resource, sessionID string) (*OAuthTokenResponse, error) {
+	return issueTokensWithDB(s.db, s, userID, clientID, scope, resource, sessionID)
+}
+
 func issueTokensWithDB(db *gorm.DB, s *OAuthService, userID uint, clientID, scope, resource, sessionID string) (*OAuthTokenResponse, error) {
 	now := time.Now()
 	jti, err := randomToken(16)
@@ -549,7 +559,7 @@ func (s *OAuthService) RefreshTokens(refreshToken, clientID string) (*OAuthToken
 		if rec.ClientID != clientID {
 			return ErrOAuthInvalidGrant
 		}
-		revoked, err := oauthGrantRevoked(tx, rec.UserID, rec.ClientID)
+		revoked, err := oauthGrantRevoked(tx, rec.UserID, rec.ClientID, rec.SessionID)
 		if err != nil {
 			return err
 		}
@@ -731,7 +741,7 @@ func (s *OAuthService) ListUserGrants(userID uint) ([]OAuthGrantView, error) {
 	seen := map[string]bool{}
 	out := make([]OAuthGrantView, 0, len(rows))
 	for _, r := range rows {
-		revoked, err := oauthGrantRevoked(s.db, r.UserID, r.ClientID)
+		revoked, err := oauthGrantRevoked(s.db, r.UserID, r.ClientID, r.SessionID)
 		if err != nil {
 			return nil, err
 		}
@@ -763,11 +773,34 @@ func (s *OAuthService) ListUserGrants(userID uint) ([]OAuthGrantView, error) {
 // 只撤销最新一条会留下旧链仍可用的漏洞。
 func (s *OAuthService) RevokeGrant(userID uint, clientID string) error {
 	return s.db.Transaction(func(tx *gorm.DB) error {
-		revocation := model.OAuthGrantRevocation{UserID: userID, ClientID: clientID}
-		// 并发撤销同一个授权族时只允许一行闸门；冲突不做更新，避免唯一索引错误
-		// 把已经完成的令牌/授权码清理误报成失败。
-		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&revocation).Error; err != nil {
+		// 撤销边界是授权族而不是客户端永久黑名单：同一客户端以后可以重新授权，
+		// 但撤销时已经存在的授权码/刷新链（包括正在轮换、尚未落库的后继）必须全部失效。
+		sessionIDs := make([]string, 0)
+		seen := map[string]struct{}{}
+		var refreshSessions []string
+		if err := tx.Model(&model.OAuthRefreshToken{}).
+			Where("user_id = ? AND client_id = ? AND session_id <> ''", userID, clientID).
+			Distinct().Pluck("session_id", &refreshSessions).Error; err != nil {
 			return err
+		}
+		var codeSessions []string
+		if err := tx.Model(&model.OAuthAuthorizationCode{}).
+			Where("user_id = ? AND client_id = ? AND session_id <> ''", userID, clientID).
+			Distinct().Pluck("session_id", &codeSessions).Error; err != nil {
+			return err
+		}
+		for _, sessionID := range append(refreshSessions, codeSessions...) {
+			if _, ok := seen[sessionID]; ok {
+				continue
+			}
+			seen[sessionID] = struct{}{}
+			sessionIDs = append(sessionIDs, sessionID)
+		}
+		for _, sessionID := range sessionIDs {
+			revocation := model.OAuthGrantRevocation{UserID: userID, ClientID: clientID, SessionID: sessionID}
+			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&revocation).Error; err != nil {
+				return err
+			}
 		}
 		// 未兑换授权码也是授权链入口，必须随授权一并失效。
 		if err := tx.Model(&model.OAuthAuthorizationCode{}).

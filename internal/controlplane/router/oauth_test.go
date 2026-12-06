@@ -722,3 +722,26 @@ func TestOAuthAuthorizeConfirmDenyReturnsClientCallback(t *testing.T) {
 	require.Equal(t, "deny-state", callback.Query().Get("state"))
 	require.Empty(t, callback.Query().Get("code"), "拒绝授权不得签发授权码")
 }
+
+func TestOAuthRevokeGrantUsesAuthorizationFamilyAndAllowsReauthorization(t *testing.T) {
+	db := setupTestDB(t)
+	svc := service.NewOAuthService(db, "test-jwt-secret", "https://jm.example.com")
+	tokens, err := svc.IssueTokens(1, "client", service.OAuthDefaultScope, svc.ResourceURI())
+	require.NoError(t, err)
+	var stored model.OAuthRefreshToken
+	require.NoError(t, db.Where("token_hash = ?", sha256Hex(tokens.RefreshToken)).First(&stored).Error)
+	require.NotEmpty(t, stored.SessionID)
+
+	// 模拟竞态后继：撤销扫描之后才落库，因此行本身未被标记 revoked；
+	// 授权族闸门仍必须阻止它继续轮换。
+	require.NoError(t, svc.RevokeGrant(1, "client"))
+	require.NoError(t, db.Model(&model.OAuthRefreshToken{}).Where("id = ?", stored.ID).Update("revoked", false).Error)
+	_, err = svc.RefreshTokens(tokens.RefreshToken, "client")
+	require.ErrorIs(t, err, service.ErrOAuthRefreshRevoked)
+
+	// 撤销不是客户端永久黑名单：用户之后重新授权同一客户端会得到新授权族，必须可用。
+	reauthorized, err := svc.IssueTokens(1, "client", service.OAuthDefaultScope, svc.ResourceURI())
+	require.NoError(t, err)
+	_, err = svc.RefreshTokens(reauthorized.RefreshToken, "client")
+	require.NoError(t, err, "重新授权的新刷新链不得被旧授权族撤销误伤")
+}

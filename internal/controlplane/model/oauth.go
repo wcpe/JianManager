@@ -58,6 +58,9 @@ type OAuthAuthorizationCode struct {
 	CodeChallengeMethod string `gorm:"type:varchar(16)" json:"-"`
 	// Scope 本次授权的范围（空格分隔）。
 	Scope string `gorm:"type:varchar(255)" json:"scope"`
+	// SessionID 是本次授权链的稳定族标识，兑换后原样进入刷新令牌。
+	// 撤销必须按授权族生效；否则撤销后再次授权同一客户端会被永久误拒。
+	SessionID string `gorm:"type:varchar(64);not null;default:'';index" json:"-"`
 
 	// Resource RFC 8707 目标资源标识；令牌只对该受众有效。
 	Resource string `gorm:"type:varchar(255)" json:"resource"`
@@ -106,8 +109,9 @@ func (OAuthRefreshToken) TableName() string { return "oauth_refresh_tokens" }
 // 兑换授权码与每次刷新轮换都必须检查这个族级闸门。
 type OAuthGrantRevocation struct {
 	ID        uint      `gorm:"primaryKey" json:"id"`
-	UserID    uint      `gorm:"not null;uniqueIndex:idx_oauth_grant_revocation_user_client" json:"userId"`
-	ClientID  string    `gorm:"type:varchar(64);not null;uniqueIndex:idx_oauth_grant_revocation_user_client" json:"clientId"`
+	UserID    uint      `gorm:"not null;uniqueIndex:idx_oauth_grant_revocation_chain" json:"userId"`
+	ClientID  string    `gorm:"type:varchar(64);not null;uniqueIndex:idx_oauth_grant_revocation_chain" json:"clientId"`
+	SessionID string    `gorm:"type:varchar(64);not null;uniqueIndex:idx_oauth_grant_revocation_chain" json:"-"`
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
 }
