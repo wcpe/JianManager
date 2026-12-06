@@ -150,11 +150,30 @@ func (s *BotLoadExecutionService) selectRetryCandidates(ctx context.Context, ses
 }
 
 func (s *BotLoadExecutionService) applyRetryCandidates(ctx context.Context, session *model.BotStressSession, candidates []model.Bot, fromStepID string) (accepted, skipped int, itemErrors []BotLoadRetryItemError, err error) {
+	// 过期场景必须先于状态变更拦截：否则接口返回 skipped，Bot 却已从 error
+	// 被改成 pending，后续重试候选里消失，形成「未执行且不可再试」。
+	actionable := make([]model.Bot, 0, len(candidates))
+	for index := range candidates {
+		bot := candidates[index]
+		assignment, buildErr := s.rebuildRunningAssignment(ctx, session, &bot)
+		if buildErr != nil {
+			return 0, 0, nil, buildErr
+		}
+		if retryAssignmentExpired(assignment, time.Now().UTC().UnixMilli()) {
+			skipped++
+			itemErrors = append(itemErrors, BotLoadRetryItemError{
+				BotUUID: bot.UUID, ErrorCode: "scenario_expired", Message: "场景运行截止时间已过",
+			})
+			continue
+		}
+		actionable = append(actionable, bot)
+	}
+
 	// 事务内 bump generation、清 last_error、desired=running。
-	bumped := make([]model.Bot, 0, len(candidates))
+	bumped := make([]model.Bot, 0, len(actionable))
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		for index := range candidates {
-			bot := candidates[index]
+		for index := range actionable {
+			bot := actionable[index]
 			updates := map[string]any{
 				"desired_state":            model.BotDesiredRunning,
 				"desired_state_generation": gorm.Expr("desired_state_generation + 1"),
@@ -282,18 +301,8 @@ func (s *BotLoadExecutionService) dispatchRetryBotChunk(ctx context.Context, ses
 		} else if bot.CurrentStepID != "" {
 			assignment.ResumeStepId = bot.CurrentStepID
 		}
-		// retry 立即连接，不等待原 connectNotBefore；但全局场景截止时间已过时不派发，
-		// 否则 Worker 受理后会在执行任何动作前直接判超时，形成“已接受但必然失败”的假回执。
-		nowMS := time.Now().UTC().UnixMilli()
-		assignment.ConnectNotBeforeUnixMs = nowMS
-		var envelope struct {
-			RunDeadlineUnixMS int64 `json:"runDeadlineUnixMs"`
-		}
-		if assignment.ScenarioJson != "" && json.Unmarshal([]byte(assignment.ScenarioJson), &envelope) == nil &&
-			envelope.RunDeadlineUnixMS > 0 && nowMS >= envelope.RunDeadlineUnixMS {
-			items = append(items, botLoadDispatchItem{bot: *bot, accepted: false, lastErr: "场景运行截止时间已过"})
-			continue
-		}
+		// retry 立即连接，不等待原 connectNotBefore。
+		assignment.ConnectNotBeforeUnixMs = time.Now().UTC().UnixMilli()
 		assignments = append(assignments, assignment)
 		assignmentBots = append(assignmentBots, *bot)
 	}
@@ -312,6 +321,19 @@ func (s *BotLoadExecutionService) dispatchRetryBotChunk(ctx context.Context, ses
 	}
 	response, rpcErr := s.applyBotLoadBatch(ctx, nodeUUID, request)
 	return append(items, normalizeBotLoadDispatchItems(assignmentBots, request, response, rpcErr)...), nil
+}
+
+func retryAssignmentExpired(assignment *workerpb.BotAssignment, nowMS int64) bool {
+	if assignment == nil || assignment.ScenarioJson == "" {
+		return false
+	}
+	var envelope struct {
+		RunDeadlineUnixMS int64 `json:"runDeadlineUnixMs"`
+	}
+	if json.Unmarshal([]byte(assignment.ScenarioJson), &envelope) != nil {
+		return false
+	}
+	return envelope.RunDeadlineUnixMS > 0 && nowMS >= envelope.RunDeadlineUnixMS
 }
 
 func (s *BotLoadExecutionService) loadRetryIdempotentResult(ctx context.Context, sessionID uint, requestID string) (*BotLoadRetryResult, bool, error) {

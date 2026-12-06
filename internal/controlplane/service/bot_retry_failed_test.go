@@ -190,6 +190,10 @@ func TestRetryFailed_SkipsExpiredScenarioInsteadOfAccepting(t *testing.T) {
 	require.Equal(t, 1, result.Skipped)
 	require.Zero(t, dispatcher.calls)
 	require.NotEmpty(t, result.Errors)
+	var loaded model.Bot
+	require.NoError(t, db.First(&loaded, bot.ID).Error)
+	require.Equal(t, model.BotStatusError, loaded.Status, "过期跳过重试不得先把 Bot 改成待连接")
+	require.Equal(t, int64(2), loaded.DesiredStateGeneration, "过期跳过重试不得递增期望代次")
 }
 
 func TestRetryFailed_ErrorCodeFilteringAndSuccessTerminalExclusion(t *testing.T) {
