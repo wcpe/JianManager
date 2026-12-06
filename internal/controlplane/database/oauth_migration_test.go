@@ -56,6 +56,8 @@ func TestMigrateOAuthGrantRevocationFamilies(t *testing.T) {
 	require.NoError(t, db.Exec(`INSERT INTO oauth_refresh_tokens
 		(token_hash, client_id, user_id, scope, resource, expires_at, revoked, created_at)
 		VALUES ('legacy-hash', 'client-a', 7, 'mcp:read', 'resource', ?, false, CURRENT_TIMESTAMP)`, expires).Error)
+	require.NoError(t, db.Exec(`CREATE UNIQUE INDEX idx_oauth_grant_revocation_user_client
+		ON oauth_grant_revocations (user_id, client_id)`).Error)
 	require.NoError(t, db.Exec(`INSERT INTO oauth_grant_revocations (user_id, client_id, created_at, updated_at)
 		VALUES (7, 'client-a', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`).Error)
 
@@ -88,4 +90,9 @@ func TestMigrateOAuthGrantRevocationFamilies(t *testing.T) {
 		Where("user_id = ? AND client_id = ? AND session_id = ?", 7, "client-a", "new-authorization-session").
 		Count(&unrelated).Error)
 	require.Zero(t, unrelated, "迁移不得阻断同一客户端后续重新授权的新授权族")
+
+	var oldIndex int64
+	require.NoError(t, db.Raw(`SELECT COUNT(*) FROM sqlite_master
+		WHERE type = 'index' AND name = 'idx_oauth_grant_revocation_user_client'`).Scan(&oldIndex).Error)
+	require.Zero(t, oldIndex, "旧 user+client 唯一索引必须退役，否则族级撤销无法写入多行")
 }

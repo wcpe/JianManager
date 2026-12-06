@@ -403,6 +403,14 @@ func migrateOAuthGrantRevocationFamilies(db *gorm.DB) error {
 		return nil
 	}
 	return db.Transaction(func(tx *gorm.DB) error {
+		// 初版撤销表的唯一索引只有 (user_id, client_id)。族级撤销会为同一对键写多行，
+		// 必须先退役旧索引；AutoMigrate 不会自动改写既有索引定义。
+		if err := tx.Exec("DROP INDEX IF EXISTS idx_oauth_grant_revocation_user_client").Error; err != nil {
+			return fmt.Errorf("删除旧 OAuth 撤销唯一索引失败: %w", err)
+		}
+		if err := tx.Exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_oauth_grant_revocation_chain ON oauth_grant_revocations (user_id, client_id, session_id)").Error; err != nil {
+			return fmt.Errorf("重建 OAuth 撤销授权族唯一索引失败: %w", err)
+		}
 		if err := backfillOAuthCodeSessions(tx); err != nil {
 			return err
 		}
