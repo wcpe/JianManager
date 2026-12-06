@@ -15,7 +15,7 @@
     "radix-ui": "^1.6.0",
     "react": "^19.2.6",
     "react-dom": "^19.2.6",
-    "react-i18next": "^17.0.8"
+    "react-i18next": "^18.0.3"
   },
   "devDependencies": {
     "@jianmanager/tsconfig": "workspace:*",
