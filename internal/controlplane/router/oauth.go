@@ -1,0 +1,334 @@
+package router
+
+import (
+	"errors"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/wcpe/JianManager/internal/controlplane/middleware"
+	"github.com/wcpe/JianManager/internal/controlplane/service"
+)
+
+// OAuthHandler 面向外部客户端的授权服务器端点。
+//
+// 与既有 /oauth/device（RFC 8628 设备授权）是两套东西，不能混用：
+//   - 设备授权签发的仍是长期 jmut_ 令牌，给 CLI 用；
+//   - 这里的 Authorization Code + PKCE 签发短时 access token，给无法保存
+//     长期凭证、也不支持设备授权的外部连接器用。
+//
+// 端点布局遵循 MCP 授权规范与 RFC 8414：
+//
+//	GET  /.well-known/oauth-authorization-server   授权服务器元数据
+//	GET  /.well-known/oauth-protected-resource     受保护资源元数据
+//	POST /oauth/register                           动态客户端注册（RFC 7591）
+//	GET  /oauth/authorize                          授权端点（需已登录）
+//	POST /oauth/token                              令牌端点（code / refresh）
+type OAuthHandler struct {
+	svc *service.OAuthService
+}
+
+// NewOAuthHandler 创建处理器。
+func NewOAuthHandler(svc *service.OAuthService) *OAuthHandler {
+	return &OAuthHandler{svc: svc}
+}
+
+// RegisterWellKnownRoutes 挂匿名发现端点。
+//
+// 必须在根路径注册（非 /api/v1）：客户端按 issuer 域名直接拼 /.well-known/... 探测。
+func (h *OAuthHandler) RegisterWellKnownRoutes(r gin.IRouter) {
+	r.GET("/.well-known/oauth-authorization-server", h.AuthorizationServerMetadata)
+	r.GET("/.well-known/oauth-protected-resource", h.ProtectedResourceMetadata)
+}
+
+// RegisterOAuthRoutes 挂 OAuth 业务端点。匿名：这些端点本身就是认证入口。
+func (h *OAuthHandler) RegisterOAuthRoutes(rg *gin.RouterGroup) {
+	rg.POST("/oauth/register", h.Register)
+	rg.GET("/oauth/authorize", h.AuthorizeGet)
+	rg.POST("/oauth/token", h.Token)
+	// RFC 7009 令牌撤销：客户端主动登出时调用。
+	rg.POST("/oauth/revoke", h.Revoke)
+}
+
+// RegisterManagementRoutes 挂后台管理端点：列出/撤销自己的连接器授权。
+func (h *OAuthHandler) RegisterManagementRoutes(rg *gin.RouterGroup) {
+	rg.GET("/oauth/grants", h.ListGrants)
+	rg.DELETE("/oauth/grants/:clientId", h.RevokeGrant)
+}
+
+// Revoke POST /api/v1/oauth/revoke（RFC 7009）
+//
+// 按规范：无论令牌是否存在都返回 200，避免用它探测令牌有效性。
+func (h *OAuthHandler) Revoke(c *gin.Context) {
+	token := c.PostForm("token")
+	if token != "" {
+		_ = h.svc.RevokeByRefreshToken(token)
+	}
+	c.Status(http.StatusOK)
+}
+
+// ListGrants GET /api/v1/oauth/grants —— 当前用户已授权的连接器。
+func (h *OAuthHandler) ListGrants(c *gin.Context) {
+	userID := middleware.GetUserID(c)
+	if userID == 0 {
+		oauthError(c, http.StatusUnauthorized, "access_denied", "需要登录")
+		return
+	}
+	grants, err := h.svc.ListUserGrants(userID)
+	if err != nil {
+		oauthError(c, http.StatusInternalServerError, "server_error", "查询授权失败")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"grants": grants})
+}
+
+// RevokeGrant DELETE /api/v1/oauth/grants/:clientId —— 取消对某连接器的授权。
+func (h *OAuthHandler) RevokeGrant(c *gin.Context) {
+	userID := middleware.GetUserID(c)
+	if userID == 0 {
+		oauthError(c, http.StatusUnauthorized, "access_denied", "需要登录")
+		return
+	}
+	clientID := c.Param("clientId")
+	if clientID == "" {
+		oauthError(c, http.StatusBadRequest, "invalid_request", "缺少 clientId")
+		return
+	}
+	if err := h.svc.RevokeGrant(userID, clientID); err != nil {
+		oauthError(c, http.StatusInternalServerError, "server_error", "撤销授权失败")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"revoked": true})
+}
+
+// RegisterAuthorizeConfirmRoutes 挂需登录的授权确认端点。
+func (h *OAuthHandler) RegisterAuthorizeConfirmRoutes(rg *gin.RouterGroup) {
+	rg.POST("/oauth/authorize", h.AuthorizeConfirm)
+}
+
+// AuthorizationServerMetadata GET /.well-known/oauth-authorization-server（RFC 8414）
+func (h *OAuthHandler) AuthorizationServerMetadata(c *gin.Context) {
+	issuer := h.issuerFor(c)
+	c.JSON(http.StatusOK, gin.H{
+		"issuer":                                issuer,
+		"authorization_endpoint":                issuer + "/api/v1/oauth/authorize",
+		"token_endpoint":                        issuer + "/api/v1/oauth/token",
+		"registration_endpoint":                 issuer + "/api/v1/oauth/register",
+		"response_types_supported":              []string{"code"},
+		"grant_types_supported":                 []string{"authorization_code", "refresh_token"},
+		"code_challenge_methods_supported":      []string{"S256"},
+		"token_endpoint_auth_methods_supported": []string{"none", "client_secret_post"},
+		"scopes_supported":                      []string{service.OAuthDefaultScope},
+	})
+}
+
+// ProtectedResourceMetadata GET /.well-known/oauth-protected-resource（RFC 9728）
+//
+// 告诉客户端「访问这个资源要用哪个授权服务器」，是 MCP 客户端发现流程的起点。
+func (h *OAuthHandler) ProtectedResourceMetadata(c *gin.Context) {
+	issuer := h.issuerFor(c)
+	c.JSON(http.StatusOK, gin.H{
+		"resource":              issuer + "/api/v1/mcp",
+		"authorization_servers": []string{issuer},
+		"scopes_supported":      []string{service.OAuthDefaultScope},
+		"bearer_methods_supported": []string{
+			"header",
+		},
+	})
+}
+
+// Register POST /api/v1/oauth/register（RFC 7591 动态客户端注册）
+func (h *OAuthHandler) Register(c *gin.Context) {
+	var req service.OAuthClientRegistration
+	if err := c.ShouldBindJSON(&req); err != nil {
+		oauthError(c, http.StatusBadRequest, "invalid_client_metadata", "请求体不是合法的 JSON")
+		return
+	}
+	out, err := h.svc.RegisterClient(req, c.ClientIP())
+	if err != nil {
+		// 注册参数问题按 RFC 7591 §3.2.2 返回 invalid_redirect_uri。
+		oauthError(c, http.StatusBadRequest, "invalid_redirect_uri", err.Error())
+		return
+	}
+	c.JSON(http.StatusCreated, out)
+}
+
+// authorizeParams 从 query 读取授权请求参数（GET/POST 共用）。
+func authorizeParams(c *gin.Context) (clientID, redirectURI, responseType, scope, state, challenge, method, resource string) {
+	get := func(k string) string {
+		if v := c.Query(k); v != "" {
+			return v
+		}
+		return c.PostForm(k)
+	}
+	return get("client_id"), get("redirect_uri"), get("response_type"), get("scope"),
+		get("state"), get("code_challenge"), get("code_challenge_method"), get("resource")
+}
+
+// AuthorizeGet GET /api/v1/oauth/authorize
+//
+// 校验请求后把客户端信息回给前端，由前端渲染同意页。不直接签发授权码——
+// 必须等用户在页面上明确同意，否则等于任何人都能凭 client_id 拿到授权。
+func (h *OAuthHandler) AuthorizeGet(c *gin.Context) {
+	clientID, redirectURI, responseType, scope, state, challenge, method, resource := authorizeParams(c)
+
+	client, err := h.svc.GetClient(clientID)
+	if err != nil {
+		oauthError(c, http.StatusBadRequest, "invalid_client", "客户端不存在")
+		return
+	}
+	if err := h.svc.ValidateRedirect(client, redirectURI); err != nil {
+		// 回调不合法时不重定向（会被用来钓鱼），直接报错。
+		oauthError(c, http.StatusBadRequest, "invalid_request", "回调地址不在白名单")
+		return
+	}
+	if responseType != "code" {
+		redirectOAuthError(c, redirectURI, state, "unsupported_response_type", "仅支持 code")
+		return
+	}
+	if challenge == "" {
+		redirectOAuthError(c, redirectURI, state, "invalid_request", "缺少 code_challenge（必须使用 PKCE）")
+		return
+	}
+	if method != "" && method != "S256" {
+		redirectOAuthError(c, redirectURI, state, "invalid_request", "仅支持 S256")
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"clientId":            clientID,
+		"clientName":          client.ClientName,
+		"redirectUri":         redirectURI,
+		"scope":               scope,
+		"state":               state,
+		"resource":            resource,
+		"codeChallenge":       challenge,
+		"codeChallengeMethod": method,
+	})
+}
+
+// AuthorizeConfirm POST /api/v1/oauth/authorize —— 用户同意后签发授权码。
+func (h *OAuthHandler) AuthorizeConfirm(c *gin.Context) {
+	userID := middleware.GetUserID(c)
+	if userID == 0 {
+		oauthError(c, http.StatusUnauthorized, "access_denied", "需要登录后才能授权")
+		return
+	}
+	clientID, redirectURI, _, scope, state, challenge, method, resource := authorizeParams(c)
+
+	client, err := h.svc.GetClient(clientID)
+	if err != nil {
+		oauthError(c, http.StatusBadRequest, "invalid_client", "客户端不存在")
+		return
+	}
+	if err := h.svc.ValidateRedirect(client, redirectURI); err != nil {
+		oauthError(c, http.StatusBadRequest, "invalid_request", "回调地址不在白名单")
+		return
+	}
+
+	code, err := h.svc.IssueAuthorizationCode(clientID, userID, redirectURI, scope, resource, challenge, method)
+	if err != nil {
+		oauthError(c, http.StatusInternalServerError, "server_error", "签发授权码失败")
+		return
+	}
+
+	sep := "?"
+	if strings.Contains(redirectURI, "?") {
+		sep = "&"
+	}
+	location := redirectURI + sep + "code=" + url.QueryEscape(code)
+	if state != "" {
+		location += "&state=" + url.QueryEscape(state)
+	}
+	c.JSON(http.StatusOK, gin.H{"redirect": location})
+}
+
+// Token POST /api/v1/oauth/token —— 授权码兑换 / 刷新令牌。
+func (h *OAuthHandler) Token(c *gin.Context) {
+	grantType := c.PostForm("grant_type")
+	clientID := c.PostForm("client_id")
+	clientSecret := c.PostForm("client_secret")
+
+	// 支持 HTTP Basic 客户端认证（机密客户端的惯用做法）。
+	if u, p, ok := c.Request.BasicAuth(); ok && clientID == "" {
+		clientID, clientSecret = u, p
+	}
+
+	client, err := h.svc.GetClient(clientID)
+	if err != nil {
+		oauthError(c, http.StatusUnauthorized, "invalid_client", "客户端不存在")
+		return
+	}
+	if err := h.svc.VerifyClientSecret(client, clientSecret); err != nil {
+		oauthError(c, http.StatusUnauthorized, "invalid_client", "客户端认证失败")
+		return
+	}
+
+	switch grantType {
+	case "authorization_code":
+		code := c.PostForm("code")
+		redirectURI := c.PostForm("redirect_uri")
+		verifier := c.PostForm("code_verifier")
+
+		rec, err := h.svc.ConsumeAuthorizationCode(code, clientID, redirectURI, verifier)
+		if err != nil {
+			code := "invalid_grant"
+			if errors.Is(err, service.ErrOAuthInvalidCodeVerifier) {
+				code = "invalid_grant"
+			}
+			oauthError(c, http.StatusBadRequest, code, err.Error())
+			return
+		}
+		out, err := h.svc.IssueTokens(rec.UserID, clientID, rec.Scope, rec.Resource)
+		if err != nil {
+			oauthError(c, http.StatusInternalServerError, "server_error", "签发令牌失败")
+			return
+		}
+		c.Header("Cache-Control", "no-store")
+		c.JSON(http.StatusOK, out)
+
+	case "refresh_token":
+		refresh := c.PostForm("refresh_token")
+		out, err := h.svc.RefreshTokens(refresh, clientID)
+		if err != nil {
+			oauthError(c, http.StatusBadRequest, "invalid_grant", err.Error())
+			return
+		}
+		c.Header("Cache-Control", "no-store")
+		c.JSON(http.StatusOK, out)
+
+	default:
+		oauthError(c, http.StatusBadRequest, "unsupported_grant_type", "仅支持 authorization_code 与 refresh_token")
+	}
+}
+
+// issuerFor 按当前请求拼装 issuer（反代后 scheme/host 与监听地址不同）。
+func (h *OAuthHandler) issuerFor(c *gin.Context) string {
+	base := buildBaseURL(c)
+	h.svc.SetIssuer(base)
+	return base
+}
+
+// oauthError 按 RFC 6749 §5.2 输出错误。
+func oauthError(c *gin.Context, status int, code, desc string) {
+	c.Header("Cache-Control", "no-store")
+	c.JSON(status, gin.H{"error": code, "error_description": desc})
+}
+
+// redirectOAuthError 把错误通过回调地址带回客户端（RFC 6749 §4.1.2.1）。
+func redirectOAuthError(c *gin.Context, redirectURI, state, code, desc string) {
+	sep := "?"
+	if strings.Contains(redirectURI, "?") {
+		sep = "&"
+	}
+	loc := redirectURI + sep + "error=" + url.QueryEscape(code)
+	if desc != "" {
+		loc += "&error_description=" + url.QueryEscape(desc)
+	}
+	if state != "" {
+		loc += "&state=" + url.QueryEscape(state)
+	}
+	c.JSON(http.StatusOK, gin.H{"redirect": loc})
+}

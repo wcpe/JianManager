@@ -158,6 +158,12 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.UserToken{},
 		// 设备授权一次性码（RFC 8628）。
 		&model.DeviceCode{},
+		// OAuth 2.1 授权服务器：外部客户端无法使用长期 Token，
+		// 必须走 Authorization Code + PKCE。三张表分别是动态注册客户端、
+		// 一次性授权码、可轮换刷新令牌。
+		&model.OAuthClient{},
+		&model.OAuthAuthorizationCode{},
+		&model.OAuthRefreshToken{},
 		// Agent 调用流水：读+写 Ops 与日后 MCP tool。
 		&model.AgentCallLog{},
 		&model.AgentTransferTicket{},

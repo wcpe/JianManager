@@ -443,6 +443,9 @@ func main() {
 	userTokenSvc := service.NewUserTokenService(db, authzSvc)
 	// 设备授权流程（RFC 8628）：CLI 通过浏览器确认换取 user_token。
 	deviceFlowSvc := service.NewDeviceFlowService(db, userTokenSvc)
+	// OAuth 2.1 授权服务器：外部客户端只认 Authorization Code + PKCE，
+	// 既不支持长期 Token 也不支持设备授权。签名密钥从主密钥单向派生，与用户 JWT 互不通用。
+	oauthSvc := service.NewOAuthService(db, cfg.JWT.Secret, "")
 	// Agent 流式传输票据：MCP 不承载大文件字节，改签发短时单用途票据换取数据面。
 	// 密钥从服务端主密钥域分离派生，与计划令牌互不通用。
 	agentTransferSvc, err := service.NewAgentTransferTicketService(
@@ -1280,6 +1283,7 @@ func main() {
 		AgentToken:              agentTokenSvc,
 		UserToken:               userTokenSvc,
 		DeviceFlow:              deviceFlowSvc,
+		OAuth:                   oauthSvc,
 		AgentCallLog:            agentCallLogSvc,
 		AgentTransfer:           agentTransferSvc,
 		MCP:                     mcpHandler,

@@ -616,6 +616,41 @@ func principalFromToken(tok *model.AgentToken) (*AgentPrincipal, error) {
 	}, nil
 }
 
+// PrincipalForUser 为「代表人类用户行事」的场景构造 principal（当前用于 OAuth）。
+//
+// 与 Token 派生的 principal 有两点本质区别：
+//  1. TokenID 恒为 0 —— 这条路径没有 Agent Token 记录，任何按 TokenID 反查的
+//     逻辑都必须改看 ActAsUserID（审批拦截层已如此处理）。
+//  2. scope 与能力来自**用户自身的 RBAC**，而不是令牌上的收窄字段。因此这里
+//     不设 ScopedInstanceIDs/ScopedNodeIDs（nil 表示不收窄），能力清单也留空，
+//     由 Authorize 在每次请求时按用户权限判定——权限一改立即生效。
+func (s *AgentTokenService) PrincipalForUser(userID uint) (*AgentPrincipal, error) {
+	if s == nil || s.db == nil {
+		return nil, fmt.Errorf("agent token service 未初始化")
+	}
+	if userID == 0 {
+		return nil, ErrAgentTokenInvalid
+	}
+	var u model.User
+	if err := s.db.First(&u, userID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrAgentTokenInvalid
+		}
+		return nil, fmt.Errorf("查询用户失败: %w", err)
+	}
+	// 停用账号不得再通过任何派生凭证行事。
+	if u.Status == model.UserStatusDisabled {
+		return nil, ErrAgentTokenInvalid
+	}
+	return &AgentPrincipal{
+		TokenID:       0,
+		Name:          "oauth",
+		ActAsUserID:   userID,
+		TokenPrefix:   "oauth",
+		PolicyVersion: AgentPolicyVersionV2,
+	}, nil
+}
+
 func generateAgentToken() (plaintext, hash, prefix string, err error) {
 	b := make([]byte, 32)
 	if _, err = rand.Read(b); err != nil {
