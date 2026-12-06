@@ -111,7 +111,7 @@ type OAuthGrantRevocation struct {
 	ID        uint      `gorm:"primaryKey" json:"id"`
 	UserID    uint      `gorm:"not null;uniqueIndex:idx_oauth_grant_revocation_chain" json:"userId"`
 	ClientID  string    `gorm:"type:varchar(64);not null;uniqueIndex:idx_oauth_grant_revocation_chain" json:"clientId"`
-	SessionID string    `gorm:"type:varchar(64);not null;uniqueIndex:idx_oauth_grant_revocation_chain" json:"-"`
+	SessionID *string   `gorm:"type:varchar(64);uniqueIndex:idx_oauth_grant_revocation_chain" json:"-"`
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
 }

@@ -220,7 +220,7 @@ var capabilityDomainActions = []AgentActionDescriptor{
 		Summary: "查看节点详情"},
 	{Action: AgentActionNodeGetMetrics, V2Capability: AgentCapabilityObservabilityRead, ResourceType: AgentResourceNode, Operation: AgentOperationRead,
 		Summary: "读取节点运行指标"},
-	{Action: AgentActionNodeCheckDocker, V2Capability: AgentCapabilityNodeRead, ResourceType: AgentResourceNode, Operation: AgentOperationRead,
+	{Action: AgentActionNodeCheckDocker, V2Capability: AgentCapabilityNodeOperate, ResourceType: AgentResourceNode, Operation: AgentOperationRead,
 		Summary: "检查节点 Docker 环境"},
 	{Action: AgentActionNodeDrain, V2Capability: AgentCapabilityNodeOperate, ResourceType: AgentResourceNode, Operation: AgentOperationWrite,
 		Summary: "排空节点上的实例"},
@@ -729,7 +729,7 @@ func PrincipalCanAccessNode(p *AgentPrincipal, nodeID uint) bool {
 	return principalCanAccessNode(p, nodeID)
 }
 
-// PrincipalHasNodeScope 判断主体是否具备节点 scope（V2 节点 scope 可继承实例）。
+// PrincipalHasNodeScope 判断主体是否具备可继承实例的节点 scope。
 //
 // 供实例分组、群组等「非实例、非节点」目标的 destructive 授权使用：这类资源自身无独立资源类型
 // （descriptor 复用 instance 以便按节点/实例 scope 判定可发现性），其 id 也不是实例 id，

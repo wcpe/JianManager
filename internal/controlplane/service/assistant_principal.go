@@ -194,7 +194,7 @@ func AssistantPrincipalForOwner(authz *AuthzService, owner uint) (*AgentPrincipa
 		}
 		instanceIDs = ids
 		var nids []uint
-		if err := authz.db.Model(&model.Node{}).Pluck("id", &nids).Error; err != nil {
+		if err := authz.db.Model(&model.Node{}).Unscoped().Pluck("id", &nids).Error; err != nil {
 			return nil, fmt.Errorf("查询节点列表失败: %w", err)
 		}
 		nodeIDs = nids
@@ -209,7 +209,7 @@ func AssistantPrincipalForOwner(authz *AuthzService, owner uint) (*AgentPrincipa
 		// 同时标记节点 scope 不继承实例，实例权限仍只来自实例/组授权。
 		if access.HasNode("node.read") || access.HasNode("node.manage") {
 			var ids []uint
-			if err := authz.db.Model(&model.Node{}).Pluck("id", &ids).Error; err != nil {
+			if err := authz.db.Model(&model.Node{}).Unscoped().Pluck("id", &ids).Error; err != nil {
 				return nil, fmt.Errorf("查询可访问节点失败: %w", err)
 			}
 			nodeIDs = ids
@@ -224,10 +224,12 @@ func AssistantPrincipalForOwner(authz *AuthzService, owner uint) (*AgentPrincipa
 		ActAsUserID: owner,
 		// PolicyVersion 用当前策略版本：助手身份不走 Token 策略演进，
 		// 但确认票据会记版本，写一个真实值以便区分「策略变更前的旧确认」。
-		PolicyVersion:                  AgentPolicyVersionV2,
-		ScopedInstanceIDs:              instanceIDs,
-		ScopedNodeIDs:                  nodeIDs,
-		NodeScopeNoInstanceInheritance: true,
+		PolicyVersion:     AgentPolicyVersionV2,
+		ScopedInstanceIDs: instanceIDs,
+		ScopedNodeIDs:     nodeIDs,
+		// 平台管理员已显式持有全部实例 scope，节点继承不会扩大权限；
+		// 关闭继承只保护非管理员，避免 node.read 可见性反向授予实例访问。
+		NodeScopeNoInstanceInheritance: !access.IsPlatformAdmin,
 		Capabilities:                   capList,
 	}, nil
 }

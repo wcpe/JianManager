@@ -4512,6 +4512,7 @@ CP 侧路由与前端「手动导入归档」对话框均已删除。
 | GET | `/.well-known/oauth-protected-resource` | RFC 9728 受保护 MCP 资源元数据 |
 | POST | `/api/v1/oauth/register` | RFC 7591 动态客户端注册 |
 | GET | `/api/v1/oauth/authorize` | 浏览器授权入口；校验后进入站内登录/确认流程 |
+| GET | `/api/v1/oauth/client-info` | 站内确认页按 client_id 回查受信任注册展示名 |
 | POST | `/api/v1/oauth/authorize` | 站内确认页提交同意/拒绝；必须使用交互登录态，用户自助令牌不得代确认 |
 | POST | `/api/v1/oauth/token` | 授权码兑换或刷新令牌轮换 |
 | POST | `/api/v1/oauth/revoke` | RFC 7009 按 refresh token 撤销 |

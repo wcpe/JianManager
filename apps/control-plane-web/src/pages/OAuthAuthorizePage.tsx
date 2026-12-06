@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Navigate, useLocation, useSearchParams } from 'react-router'
 import api from '@/api/client'
@@ -18,6 +18,8 @@ export default function OAuthAuthorizePage() {
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated)
   const [pending, setPending] = useState<'approve' | 'deny' | ''>('')
   const [error, setError] = useState('')
+  const clientID = params.get('client_id') ?? ''
+  const [clientName, setClientName] = useState(clientID)
 
   const request = useMemo(() => {
     const keys = [
@@ -38,13 +40,27 @@ export default function OAuthAuthorizePage() {
     return body
   }, [params])
 
+  useEffect(() => {
+    if (!clientID) return
+    let cancelled = false
+    api
+      .get<{ clientName?: string }>('/oauth/client-info', { params: { client_id: clientID } })
+      .then(({ data }) => {
+        if (!cancelled) setClientName(data.clientName || clientID)
+      })
+      .catch(() => {
+        if (!cancelled) setClientName(clientID)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [clientID])
+
   if (!isAuthenticated) {
     const returnTo = `${location.pathname}${location.search}`
     return <Navigate to={`/login?returnTo=${encodeURIComponent(returnTo)}`} replace />
   }
 
-  const clientID = params.get('client_id') ?? ''
-  const clientName = params.get('client_name') ?? clientID
   const invalid = !clientID || !params.get('redirect_uri') || !params.get('code_challenge')
 
   async function decide(decision: 'approve' | 'deny') {

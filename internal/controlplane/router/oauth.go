@@ -51,6 +51,7 @@ func (h *OAuthHandler) RegisterWellKnownRoutes(r gin.IRouter) {
 func (h *OAuthHandler) RegisterOAuthRoutes(rg *gin.RouterGroup) {
 	rg.POST("/oauth/register", h.Register)
 	rg.GET("/oauth/authorize", h.AuthorizeGet)
+	rg.GET("/oauth/client-info", h.ClientInfo)
 	rg.POST("/oauth/token", h.Token)
 	// RFC 7009 令牌撤销：客户端主动登出时调用。
 	rg.POST("/oauth/revoke", h.Revoke)
@@ -194,6 +195,17 @@ func authorizeParams(c *gin.Context) (clientID, redirectURI, responseType, scope
 		get("state"), get("code_challenge"), get("code_challenge_method"), get("resource")
 }
 
+// ClientInfo GET /api/v1/oauth/client-info —— 同意页按 client_id 回查受信任注册信息。
+// client_id 本身是高熵公开标识；返回展示名不扩大任何授权。
+func (h *OAuthHandler) ClientInfo(c *gin.Context) {
+	client, err := h.svc.GetClient(c.Query("client_id"))
+	if err != nil {
+		oauthError(c, http.StatusBadRequest, "invalid_client", "客户端不存在")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"clientId": client.ClientID, "clientName": client.ClientName})
+}
+
 // AuthorizeGet GET /api/v1/oauth/authorize
 //
 // 校验请求后把客户端信息回给前端，由前端渲染同意页。不直接签发授权码——
@@ -235,9 +247,8 @@ func (h *OAuthHandler) AuthorizeGet(c *gin.Context) {
 	// OAuth 授权端点是浏览器导航入口，不是给前端轮询的 JSON API。
 	// 校验回调合法后转入站内交互确认页；原 query 原样携带，确认页再用登录态提交。
 	values := c.Request.URL.Query()
-	// client_name 只允许由服务端按注册记录注入；客户端自报的同名字段必须丢弃。
+	// client_name 绝不进入可 bookmark/手改的页面 query；确认页按 client_id 回查注册记录。
 	values.Del("client_name")
-	values.Set("client_name", client.ClientName)
 	location := "/oauth/authorize?" + values.Encode()
 	c.Redirect(http.StatusFound, location)
 }

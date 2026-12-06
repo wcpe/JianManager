@@ -667,8 +667,14 @@ func TestOAuthAuthorizeGetRedirectsToInteractiveConfirmPage(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "/oauth/authorize", location.Path)
 	require.Equal(t, clientID, location.Query().Get("client_id"))
-	require.Equal(t, "ExampleClient", location.Query().Get("client_name"))
+	require.Empty(t, location.Query().Get("client_name"), "客户端展示名不得进入可篡改的页面 query")
 	require.Equal(t, challenge, location.Query().Get("code_challenge"))
+
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/oauth/client-info?client_id="+url.QueryEscape(clientID), nil)
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), "ExampleClient", "确认页必须能通过 client_id 回查受信任注册名")
 }
 
 func TestOAuthAuthorizeGetErrorNavigatesBackToClient(t *testing.T) {
