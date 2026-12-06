@@ -3,6 +3,7 @@ package router
 import (
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,11 @@ import (
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
 )
+
+func sha256Hex(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:])
+}
 
 // oauthTestEnv 装配只含 OAuth 与 MCP 的最小路由。
 func oauthTestEnv(t *testing.T) (*gin.Engine, *service.OAuthService, *service.AgentTokenService, *model.User) {
@@ -401,12 +407,57 @@ func TestOAuth_RevokeEndpoint(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, refreshTokens(t, r, clientID, refresh))
 
 	// 未知令牌同样返回 200（规范要求，避免探测）。
-	form = url.Values{"token": {"not-a-real-token"}}
+	form = url.Values{"token": {"not-a-real-token"}, "client_id": {clientID}}
 	w = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/oauth/revoke", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	r.ServeHTTP(w, req)
 	require.Equal(t, http.StatusOK, w.Code)
+}
+
+func TestOAuth_RefreshRotationKeepsSessionAndReplayRevokesSuccessor(t *testing.T) {
+	db := setupTestDB(t)
+	svc := service.NewOAuthService(db, "test-jwt-secret", "https://jm.example.com")
+	out, err := svc.IssueTokens(1, "client", service.OAuthDefaultScope, svc.ResourceURI())
+	require.NoError(t, err)
+	first, err := svc.ParseAccessToken(out.AccessToken)
+	require.NoError(t, err)
+
+	rotated, err := svc.RefreshTokens(out.RefreshToken, "client")
+	require.NoError(t, err)
+	second, err := svc.ParseAccessToken(rotated.AccessToken)
+	require.NoError(t, err)
+	require.Equal(t, first.SessionID, second.SessionID, "refresh 轮换必须保留授权族标识，SSE 才不会被正常续期踢断")
+	require.NotEqual(t, first.SessionID, "", "授权族标识不能为空")
+
+	_, err = svc.RefreshTokens(out.RefreshToken, "client")
+	require.Error(t, err, "旧 refresh token 重放必须失败")
+	var successor model.OAuthRefreshToken
+	require.NoError(t, db.Where("token_hash = ?", sha256Hex(rotated.RefreshToken)).First(&successor).Error)
+	require.True(t, successor.Revoked, "重放处置必须把后继令牌落库撤销")
+	_, err = svc.RefreshTokens(rotated.RefreshToken, "client")
+	require.Error(t, err, "检测到重放后，已换出的后继令牌也必须失效")
+}
+
+func TestOAuth_SSEAudienceAndDuplicateScope(t *testing.T) {
+	db := setupTestDB(t)
+	svc := service.NewOAuthService(db, "test-jwt-secret", "https://jm.example.com")
+	require.NoError(t, svc.ValidateResource("https://jm.example.com/api/v1/mcp/sse"))
+	out, err := svc.IssueTokens(1, "client", service.OAuthDefaultScope, "https://jm.example.com/api/v1/mcp/sse")
+	require.NoError(t, err)
+	_, err = svc.ParseAccessToken(out.AccessToken)
+	require.NoError(t, err, "SSE 实际端点受众签发的令牌必须可用于 MCP")
+	require.Error(t, svc.ValidateScope("mcp mcp"), "重复 scope 不得签发不可用令牌")
+}
+
+func TestOAuth_RevokeRejectsBadClientSecret(t *testing.T) {
+	r, _, _, _ := oauthTestEnv(t)
+	form := url.Values{"token": {"anything"}, "client_id": {"missing-or-bad"}, "client_secret": {"wrong"}}
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/oauth/revoke", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusUnauthorized, w.Code, "客户端认证失败不能伪装成撤销成功")
 }
 
 func TestOAuth_ConfirmRequiresPKCEAndResource(t *testing.T) {

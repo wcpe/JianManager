@@ -70,11 +70,20 @@ func (h *OAuthHandler) Revoke(c *gin.Context) {
 	if u, p, ok := c.Request.BasicAuth(); ok && clientID == "" {
 		clientID, clientSecret = u, p
 	}
-	if token := c.PostForm("token"); token != "" && clientID != "" {
-		if client, err := h.svc.GetClient(clientID); err == nil && h.svc.VerifyClientSecret(client, clientSecret) == nil {
-			_ = h.svc.RevokeByRefreshToken(token, clientID)
-		}
+	token := c.PostForm("token")
+	if token == "" || clientID == "" {
+		// 参数缺失不是「令牌不存在」；按 invalid_request 明确失败。
+		oauthError(c, http.StatusBadRequest, "invalid_request", "缺少 token 或 client_id")
+		return
 	}
+	client, err := h.svc.GetClient(clientID)
+	if err != nil || h.svc.VerifyClientSecret(client, clientSecret) != nil {
+		// RFC 7009：客户端认证失败必须按 invalid_client 失败；
+		// 只有「客户端合法但令牌未知/不属于它」才返回 200 防探测。
+		oauthError(c, http.StatusUnauthorized, "invalid_client", "客户端认证失败")
+		return
+	}
+	_ = h.svc.RevokeByRefreshToken(token, clientID)
 	c.Status(http.StatusOK)
 }
 

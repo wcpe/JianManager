@@ -17,6 +17,8 @@ services:
       - JIANMANAGER_JWT_SECRET=${JIANMANAGER_JWT_SECRET:-dev-secret-change-me}
       # CP↔Worker WS 令牌密钥（FR-275，见 ADR-061）：留空=生产自动生成持久化 + 注册自动下发 Worker
       - JIANMANAGER_JWT_WS_SECRET=${JIANMANAGER_JWT_WS_SECRET:-}
+      # OAuth 对外 issuer；反代/远程客户端部署时必须显式注入公网基址
+      - JIANMANAGER_OAUTH_ISSUER_URL=${JIANMANAGER_OAUTH_ISSUER_URL:-}
     volumes:
       - cp-data:/app/data
 

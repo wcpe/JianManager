@@ -4532,7 +4532,7 @@ Agent 使用独立 Bearer Token（明文前缀 `jmat_`），与人类 JWT 分离
     "policyVersion": 2,
     "scopedInstanceIds": [1],
     "scopedNodeIds": [2],
-    "capabilities": ["node.read", "instance.read", "instance.life", "observability.read"],
+    "capabilities": ["node.read", "instance.read", "file.read", "instance.life", "observability.read"],
     "ttlDays": 90
   }
   ```

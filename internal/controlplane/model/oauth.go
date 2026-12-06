@@ -85,6 +85,9 @@ type OAuthRefreshToken struct {
 	UserID   uint   `gorm:"not null;index" json:"userId"`
 	Scope    string `gorm:"type:varchar(255)" json:"scope"`
 	Resource string `gorm:"type:varchar(255)" json:"resource"`
+	// SessionID 是同一次授权轮换链共享的稳定族标识；access token 每次轮换，
+	// 但 SSE 等长连接归属必须跟随授权族而不是单个 access token。
+	SessionID string `gorm:"type:varchar(64);not null;default:'';index" json:"-"`
 
 	// ExpiresAt 刷新令牌有效期（默认 30 天）。
 	ExpiresAt time.Time `gorm:"not null;index" json:"expiresAt"`

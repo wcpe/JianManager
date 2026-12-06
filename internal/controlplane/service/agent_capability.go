@@ -15,6 +15,7 @@ const (
 	AgentCapabilityNodeOperate         = "node.operate"
 	AgentCapabilityNodeDestructive     = "node.destructive"
 	AgentCapabilityInstanceRead        = "instance.read"
+	AgentCapabilityFileRead            = "file.read"
 	AgentCapabilityInstanceWrite       = "instance.write"
 	AgentCapabilityInstanceLife        = "instance.life"
 	AgentCapabilityInstanceCommand     = "instance.command"
@@ -105,6 +106,7 @@ var agentKnownCapabilities = map[string]struct{}{
 	AgentCapabilityNodeOperate:         {},
 	AgentCapabilityNodeDestructive:     {},
 	AgentCapabilityInstanceRead:        {},
+	AgentCapabilityFileRead:            {},
 	AgentCapabilityInstanceWrite:       {},
 	AgentCapabilityInstanceLife:        {},
 	AgentCapabilityInstanceCommand:     {},
@@ -479,7 +481,7 @@ func init() {
 // init 追加内容运维 action（文件/配置/插件/传输票据）。
 // 全部 V1Allowed=false、MCP 专属（无 HTTP 契约投影），资源恒为 instance。
 func init() {
-	registerAgentInstanceActions(AgentCapabilityInstanceRead, AgentOperationRead,
+	registerAgentInstanceActions(AgentCapabilityFileRead, AgentOperationRead,
 		AgentActionFileList, AgentActionFileCheckAccess, AgentActionFileReadText,
 		AgentActionFileVersions, AgentActionFileDiff,
 		AgentActionConfigDiscover, AgentActionConfigRead, AgentActionConfigCrossCheck,

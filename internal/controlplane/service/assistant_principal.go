@@ -57,9 +57,8 @@ var agentCapabilitiesForPermissions = map[string][]string{
 	"monitor.read": {AgentCapabilityObservabilityRead},
 	"stats.read":   {AgentCapabilityObservabilityRead},
 
-	// 内容运维（file.* 在 agent 能力目录里没有独立能力项：
-	// 文件工具的 action 走 instance.content，故此处映射到它，不造不存在的能力名）
-	"file.read":  {AgentCapabilityInstanceRead},
+	// 文件/配置读有独立能力：instance.read 只看实例元数据，不能绕过面板 file.read 读内容。
+	"file.read":  {AgentCapabilityFileRead},
 	"file.write": {AgentCapabilityInstanceContent},
 
 	// Bot 与压测
@@ -87,7 +86,8 @@ var capabilityRequiredPermissions = map[string][]string{
 	AgentCapabilityNodeRead:            {"node.read"},
 	AgentCapabilityNodeOperate:         {"node.manage"},
 	AgentCapabilityNodeDestructive:     {"node.manage"},
-	AgentCapabilityInstanceRead:        {"instance.read", "file.read"},
+	AgentCapabilityInstanceRead:        {"instance.read"},
+	AgentCapabilityFileRead:            {"file.read"},
 	AgentCapabilityInstanceWrite:       {"instance.write"},
 	AgentCapabilityInstanceLife:        {"instance.operate"},
 	AgentCapabilityInstanceCommand:     {"instance.operate"},

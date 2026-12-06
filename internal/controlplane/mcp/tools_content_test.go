@@ -14,7 +14,7 @@ import (
 	"github.com/wcpe/JianManager/internal/controlplane/service"
 )
 
-// catalogReadTools 只读内容工具（instance.read 可见）。
+// catalogReadTools 只读内容工具（file.read 可见；instance.read 不能越权读文件内容）。
 var catalogReadTools = []string{
 	"file_list", "file_check_access", "file_read_text", "file_versions", "file_diff",
 	"config_discover", "config_read", "config_cross_check", "config_versions", "config_diff",
@@ -63,10 +63,23 @@ func TestToolsForPrincipal_CapabilityMatrix(t *testing.T) {
 	}
 	names := toolNameSet(ToolsForPrincipal(readOnly))
 	for _, n := range catalogReadTools {
-		assert.True(t, names[n], "instance.read 应可见 %s", n)
+		assert.False(t, names[n], "instance.read 不应越过 file.read 可见 %s", n)
 	}
 	for _, n := range append(append([]string{}, catalogContentTools...), catalogConfigureTools...) {
 		assert.False(t, names[n], "instance.read 不应可见写类 %s", n)
+	}
+
+	fileRead := &service.AgentPrincipal{
+		PolicyVersion:     service.AgentPolicyVersionV2,
+		ScopedInstanceIDs: []uint{1},
+		Capabilities:      []string{service.AgentCapabilityFileRead},
+	}
+	names = toolNameSet(ToolsForPrincipal(fileRead))
+	for _, n := range catalogReadTools {
+		assert.True(t, names[n], "file.read 应可见 %s", n)
+	}
+	for _, n := range append(append([]string{}, catalogContentTools...), catalogConfigureTools...) {
+		assert.False(t, names[n], "file.read 不应可见写类 %s", n)
 	}
 
 	content := &service.AgentPrincipal{
@@ -142,6 +155,7 @@ func setupContentToolsDeps(t *testing.T) (ToolDeps, *service.AgentPrincipal, uin
 		PolicyVersion:        service.AgentPolicyVersionV2,
 		CapabilitiesProvided: true,
 		Capabilities: []string{
+			service.AgentCapabilityFileRead,
 			service.AgentCapabilityInstanceRead,
 			service.AgentCapabilityInstanceContent,
 			service.AgentCapabilityInstanceConfigure,

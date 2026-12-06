@@ -79,9 +79,26 @@ func (s *OAuthService) ResourceURI() string {
 	return strings.TrimSuffix(s.issuerURL, "/") + "/api/v1/mcp"
 }
 
+// ResourceURIs 返回本授权服务器保护的 MCP 资源标识集合。
+// Streamable HTTP 根端点与 SSE 建连端点都是客户端会真实访问的资源；
+// RFC 8707 的 resource 必须匹配实际目标，不能只认逻辑根路径。
+func (s *OAuthService) ResourceURIs() []string {
+	base := s.ResourceURI()
+	return []string{base, base + "/sse"}
+}
+
+func (s *OAuthService) validResource(resource string) bool {
+	for _, item := range s.ResourceURIs() {
+		if resource == item {
+			return true
+		}
+	}
+	return false
+}
+
 // ValidateResource 校验客户端声明的 resource 是否确为本服务的 MCP 端点。
 func (s *OAuthService) ValidateResource(resource string) error {
-	if resource == "" || resource != s.ResourceURI() {
+	if resource == "" || !s.validResource(resource) {
 		return ErrOAuthInvalidResource
 	}
 	return nil
@@ -92,10 +109,15 @@ func (s *OAuthService) ValidateScope(scope string) error {
 	if scope == "" {
 		return nil
 	}
+	seen := map[string]struct{}{}
 	for _, item := range strings.Fields(scope) {
 		if item != OAuthDefaultScope {
 			return fmt.Errorf("oauth: 不支持的 scope %q", item)
 		}
+		if _, dup := seen[item]; dup {
+			return fmt.Errorf("oauth: scope %q 重复", item)
+		}
+		seen[item] = struct{}{}
 	}
 	return nil
 }
@@ -405,14 +427,17 @@ type oauthAccessClaims struct {
 	Scope string `json:"scope"`
 	// ClientID 便于审计区分是哪个连接器在用。
 	ClientID string `json:"client_id"`
+	// SessionID 是授权族标识，refresh 轮换时保持不变；access token 的 jti
+	// 每次都变，不能拿它当 SSE 连接归属，否则正常续期会踢断原有连接。
+	SessionID string `json:"sid,omitempty"`
 }
 
 // IssueTokens 签发 access token 与（可选）refresh token。
 func (s *OAuthService) IssueTokens(userID uint, clientID, scope, resource string) (*OAuthTokenResponse, error) {
-	return issueTokensWithDB(s.db, s, userID, clientID, scope, resource)
+	return issueTokensWithDB(s.db, s, userID, clientID, scope, resource, "")
 }
 
-func issueTokensWithDB(db *gorm.DB, s *OAuthService, userID uint, clientID, scope, resource string) (*OAuthTokenResponse, error) {
+func issueTokensWithDB(db *gorm.DB, s *OAuthService, userID uint, clientID, scope, resource, sessionID string) (*OAuthTokenResponse, error) {
 	now := time.Now()
 	jti, err := randomToken(16)
 	if err != nil {
@@ -428,6 +453,10 @@ func issueTokensWithDB(db *gorm.DB, s *OAuthService, userID uint, clientID, scop
 		Scope:    scope,
 		ClientID: clientID,
 	}
+	if sessionID == "" {
+		sessionID = jti
+	}
+	claims.SessionID = sessionID
 	access, err := s.signClaims(claims)
 	if err != nil {
 		return nil, err
@@ -443,6 +472,7 @@ func issueTokensWithDB(db *gorm.DB, s *OAuthService, userID uint, clientID, scop
 		UserID:    userID,
 		Scope:     scope,
 		Resource:  resource,
+		SessionID: sessionID,
 		ExpiresAt: now.Add(OAuthRefreshTokenTTL),
 	}
 	if err := db.Create(rec).Error; err != nil {
@@ -464,6 +494,7 @@ func issueTokensWithDB(db *gorm.DB, s *OAuthService, userID uint, clientID, scop
 // 「旧令牌已死、新令牌未生」或「新令牌可用但轮换链断裂」的半成品状态。
 func (s *OAuthService) RefreshTokens(refreshToken, clientID string) (*OAuthTokenResponse, error) {
 	var out *OAuthTokenResponse
+	replayDetected := false
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		var rec model.OAuthRefreshToken
 		if err := tx.Where("token_hash = ?", hashToken(refreshToken)).First(&rec).Error; err != nil {
@@ -476,12 +507,13 @@ func (s *OAuthService) RefreshTokens(refreshToken, clientID string) (*OAuthToken
 			return ErrOAuthInvalidGrant
 		}
 		if rec.Revoked {
-			// 重用已撤销令牌是泄露信号：沿轮换链向后撤销全部后代，
-			// 不能只返回错误而让已换出的新令牌继续有效。
+			// 重用已撤销令牌是泄露信号：沿轮换链向后撤销全部后代。
+			// 注意不能在事务里直接返回业务错误——GORM 会回滚，刚撤销的后继又被恢复。
 			if err := revokeRefreshDescendants(tx, rec.ID); err != nil {
 				return err
 			}
-			return ErrOAuthRefreshRevoked
+			replayDetected = true
+			return nil
 		}
 		if !time.Now().Before(rec.ExpiresAt) {
 			return ErrOAuthInvalidGrant
@@ -494,11 +526,17 @@ func (s *OAuthService) RefreshTokens(refreshToken, clientID string) (*OAuthToken
 			return res.Error
 		}
 		if res.RowsAffected == 0 {
-			return ErrOAuthRefreshRevoked
+			// 并发下另一方已抢先轮换：这同样构成旧令牌重用信号，
+			// 必须撤销其后继，否则攻击者换出的新令牌仍可续期。
+			if err := revokeRefreshDescendants(tx, rec.ID); err != nil {
+				return err
+			}
+			replayDetected = true
+			return nil
 		}
 
 		var err error
-		out, err = issueTokensWithDB(tx, s, rec.UserID, rec.ClientID, rec.Scope, rec.Resource)
+		out, err = issueTokensWithDB(tx, s, rec.UserID, rec.ClientID, rec.Scope, rec.Resource, rec.SessionID)
 		if err != nil {
 			return err
 		}
@@ -511,6 +549,9 @@ func (s *OAuthService) RefreshTokens(refreshToken, clientID string) (*OAuthToken
 	})
 	if err != nil {
 		return nil, err
+	}
+	if replayDetected {
+		return nil, ErrOAuthRefreshRevoked
 	}
 	return out, nil
 }
@@ -562,6 +603,13 @@ type OAuthTokenClaims struct {
 	SessionID string
 }
 
+func cmpSessionID(sessionID, fallback string) string {
+	if sessionID != "" {
+		return sessionID
+	}
+	return fallback
+}
+
 // ParseAccessToken 校验签名与有效期，返回载荷。
 func (s *OAuthService) ParseAccessToken(token string) (*OAuthTokenClaims, error) {
 	parts := strings.Split(token, ".")
@@ -588,7 +636,7 @@ func (s *OAuthService) ParseAccessToken(token string) (*OAuthTokenClaims, error)
 	if time.Now().Unix() >= c.Exp {
 		return nil, ErrOAuthInvalidGrant
 	}
-	if c.Iss != s.issuerURL || c.Aud != s.ResourceURI() {
+	if c.Iss != s.issuerURL || !s.validResource(c.Aud) {
 		return nil, ErrOAuthInvalidGrant
 	}
 	var uid uint
@@ -596,11 +644,13 @@ func (s *OAuthService) ParseAccessToken(token string) (*OAuthTokenClaims, error)
 		return nil, ErrOAuthInvalidGrant
 	}
 	return &OAuthTokenClaims{
-		UserID:    uid,
-		ClientID:  c.ClientID,
-		Scope:     c.Scope,
-		Audience:  c.Aud,
-		SessionID: c.Jti,
+		UserID:   uid,
+		ClientID: c.ClientID,
+		Scope:    c.Scope,
+		Audience: c.Aud,
+		// 旧令牌没有 sid（一小时 TTL 内自然淘汰），回退 jti 保持兼容；
+		// 新令牌用授权族 sid，保证 refresh 后 SSE 归属不变。
+		SessionID: cmpSessionID(c.SessionID, c.Jti),
 	}, nil
 }
 
