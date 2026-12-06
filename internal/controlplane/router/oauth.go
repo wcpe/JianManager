@@ -40,7 +40,11 @@ func NewOAuthHandler(svc *service.OAuthService) *OAuthHandler {
 // 必须在根路径注册（非 /api/v1）：客户端按 issuer 域名直接拼 /.well-known/... 探测。
 func (h *OAuthHandler) RegisterWellKnownRoutes(r gin.IRouter) {
 	r.GET("/.well-known/oauth-authorization-server", h.AuthorizationServerMetadata)
+	// 根路径保留给旧客户端；质询实际下发带资源路径的元数据 URL，保证 metadata.resource
+	// 与客户端正在访问的 /api/v1/mcp 或 /api/v1/mcp/sse 精确一致。
 	r.GET("/.well-known/oauth-protected-resource", h.ProtectedResourceMetadata)
+	r.GET("/.well-known/oauth-protected-resource/api/v1/mcp", h.ProtectedResourceMetadata)
+	r.GET("/.well-known/oauth-protected-resource/api/v1/mcp/sse", h.ProtectedResourceMetadata)
 }
 
 // RegisterOAuthRoutes 挂 OAuth 业务端点。匿名：这些端点本身就是认证入口。
@@ -80,6 +84,7 @@ func (h *OAuthHandler) Revoke(c *gin.Context) {
 	if err != nil || h.svc.VerifyClientSecret(client, clientSecret) != nil {
 		// RFC 7009：客户端认证失败必须按 invalid_client 失败；
 		// 只有「客户端合法但令牌未知/不属于它」才返回 200 防探测。
+		c.Header("WWW-Authenticate", `Basic realm="oauth"`)
 		oauthError(c, http.StatusUnauthorized, "invalid_client", "客户端认证失败")
 		return
 	}
@@ -147,8 +152,12 @@ func (h *OAuthHandler) AuthorizationServerMetadata(c *gin.Context) {
 // 告诉客户端「访问这个资源要用哪个授权服务器」，是 MCP 客户端发现流程的起点。
 func (h *OAuthHandler) ProtectedResourceMetadata(c *gin.Context) {
 	issuer := h.issuerFor(c)
+	resourcePath := "/api/v1/mcp"
+	if strings.HasSuffix(c.Request.URL.Path, "/api/v1/mcp/sse") {
+		resourcePath += "/sse"
+	}
 	c.JSON(http.StatusOK, gin.H{
-		"resource":              issuer + "/api/v1/mcp",
+		"resource":              issuer + resourcePath,
 		"authorization_servers": []string{issuer},
 		"scopes_supported":      []string{service.OAuthDefaultScope},
 		"bearer_methods_supported": []string{

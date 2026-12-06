@@ -1030,9 +1030,14 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 		mcpGroup.Use(middleware.OAuthAuth(svcs.OAuth, svcs.AgentToken, svcs.Authz))
 		mcpGroup.Use(func(c *gin.Context) {
 			if middleware.GetAgentPrincipal(c) == nil {
-				// 按 MCP 授权规范返回 WWW-Authenticate，客户端据此发现授权服务器。
+				// 按 MCP 授权规范返回 WWW-Authenticate。元数据 URL 必须对应当前资源：
+				// SSE 客户端会校验 metadata.resource 与 /api/v1/mcp/sse 精确一致。
+				resourcePath := "/api/v1/mcp"
+				if strings.HasSuffix(c.Request.URL.Path, "/api/v1/mcp/sse") || strings.HasSuffix(c.Request.URL.Path, "/api/v1/mcp/message") {
+					resourcePath += "/sse"
+				}
 				c.Header("WWW-Authenticate",
-					`Bearer resource_metadata="`+buildBaseURL(c)+`/.well-known/oauth-protected-resource"`)
+					`Bearer resource_metadata="`+buildBaseURL(c)+`/.well-known/oauth-protected-resource`+resourcePath+`"`)
 				c.AbortWithStatusJSON(401, gin.H{"error": "UNAUTHORIZED", "message": "需要有效的 Bearer 令牌"})
 				return
 			}

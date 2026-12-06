@@ -28,6 +28,7 @@ export type CapabilityGroupKey = (typeof CAPABILITY_GROUPS)[number]['key']
 export const CAPABILITY_OPTIONS = [
   { value: 'node.read', labelKey: 'agentTokens.capability.nodeRead', group: 'read' },
   { value: 'instance.read', labelKey: 'agentTokens.capability.instanceRead', group: 'read' },
+  { value: 'file.read', labelKey: 'agentTokens.capability.fileRead', group: 'read' },
   { value: 'observability.read', labelKey: 'agentTokens.capability.observabilityRead', group: 'read' },
   { value: 'bot.read', labelKey: 'agentTokens.capability.botRead', group: 'read' },
   { value: 'node.operate', labelKey: 'agentTokens.capability.nodeOperate', group: 'operate' },

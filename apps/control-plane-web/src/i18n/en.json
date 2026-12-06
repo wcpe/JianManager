@@ -3693,6 +3693,7 @@
       "nodeOperate": "Node operate (maintenance)",
       "nodeDestructive": "Node destructive",
       "instanceRead": "Instance read",
+      "fileRead": "File read",
       "instanceLife": "Instance lifecycle (start/stop/restart)",
       "instanceCommand": "Instance command",
       "instanceProvision": "Instance provision/import/clone",

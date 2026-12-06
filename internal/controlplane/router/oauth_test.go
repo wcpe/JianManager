@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -154,7 +155,14 @@ func TestOAuth_DiscoveryMetadata(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code)
 	var pr map[string]any
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &pr))
-	require.Contains(t, pr["resource"], "/api/v1/mcp")
+	require.Equal(t, "https://jm.example.com/api/v1/mcp", pr["resource"])
+
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/.well-known/oauth-protected-resource/api/v1/mcp/sse", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	pr = map[string]any{}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &pr))
+	require.Equal(t, "https://jm.example.com/api/v1/mcp/sse", pr["resource"], "SSE 发现元数据必须精确声明 SSE 资源地址")
 }
 
 // TestOAuth_AuthorizationCodeFlow 覆盖完整链路：注册 → 授权 → 换令牌 → 访问 MCP → 刷新。
@@ -439,6 +447,26 @@ func TestOAuth_RefreshRotationKeepsSessionAndReplayRevokesSuccessor(t *testing.T
 	require.Error(t, err, "检测到重放后，已换出的后继令牌也必须失效")
 }
 
+func TestOAuth_ExpiredRefreshReplayDoesNotRevokeSuccessor(t *testing.T) {
+	db := setupTestDB(t)
+	svc := service.NewOAuthService(db, "test-jwt-secret", "https://jm.example.com")
+	out, err := svc.IssueTokens(1, "client", service.OAuthDefaultScope, svc.ResourceURI())
+	require.NoError(t, err)
+	rotated, err := svc.RefreshTokens(out.RefreshToken, "client")
+	require.NoError(t, err)
+
+	// 旧令牌已经过期后，重放它只能按 invalid_grant 失败；它不再拥有触发
+	// 授权族撤销的权力，否则公开客户端旧令牌可破坏仍有效的继任令牌。
+	require.NoError(t, db.Model(&model.OAuthRefreshToken{}).
+		Where("token_hash = ?", sha256Hex(out.RefreshToken)).
+		Update("expires_at", time.Now().Add(-time.Minute)).Error)
+	_, err = svc.RefreshTokens(out.RefreshToken, "client")
+	require.Error(t, err)
+	var successor model.OAuthRefreshToken
+	require.NoError(t, db.Where("token_hash = ?", sha256Hex(rotated.RefreshToken)).First(&successor).Error)
+	require.False(t, successor.Revoked, "过期旧令牌重放不得撤销仍有效的继任令牌")
+}
+
 func TestOAuth_SSEAudienceAndDuplicateScope(t *testing.T) {
 	db := setupTestDB(t)
 	svc := service.NewOAuthService(db, "test-jwt-secret", "https://jm.example.com")
@@ -458,6 +486,7 @@ func TestOAuth_RevokeRejectsBadClientSecret(t *testing.T) {
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	r.ServeHTTP(w, req)
 	require.Equal(t, http.StatusUnauthorized, w.Code, "客户端认证失败不能伪装成撤销成功")
+	require.NotEmpty(t, w.Header().Get("WWW-Authenticate"), "401 invalid_client 必须携带认证质询")
 }
 
 func TestOAuth_ConfirmRequiresPKCEAndResource(t *testing.T) {

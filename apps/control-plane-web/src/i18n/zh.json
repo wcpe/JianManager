@@ -3647,6 +3647,7 @@
       "nodeOperate": "节点运维（维护态）",
       "nodeDestructive": "节点破坏性操作",
       "instanceRead": "实例只读",
+      "fileRead": "文件读取",
       "instanceLife": "实例生命周期（启停/重启）",
       "instanceCommand": "实例命令执行",
       "instanceProvision": "实例搭建/导入/克隆",

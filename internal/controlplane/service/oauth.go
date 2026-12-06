@@ -506,17 +506,19 @@ func (s *OAuthService) RefreshTokens(refreshToken, clientID string) (*OAuthToken
 		if rec.ClientID != clientID {
 			return ErrOAuthInvalidGrant
 		}
+		if !time.Now().Before(rec.ExpiresAt) {
+			// 过期令牌本身已无任何权力，不能再触发授权族撤销；否则公开客户端的
+			// 旧令牌持有人会获得「让当前有效 refresh token 全家失效」的破坏能力。
+			return ErrOAuthInvalidGrant
+		}
 		if rec.Revoked {
-			// 重用已撤销令牌是泄露信号：沿轮换链向后撤销全部后代。
+			// 重用已撤销但仍未过期的令牌是泄露信号：沿轮换链向后撤销全部后代。
 			// 注意不能在事务里直接返回业务错误——GORM 会回滚，刚撤销的后继又被恢复。
 			if err := revokeRefreshDescendants(tx, rec.ID); err != nil {
 				return err
 			}
 			replayDetected = true
 			return nil
-		}
-		if !time.Now().Before(rec.ExpiresAt) {
-			return ErrOAuthInvalidGrant
 		}
 
 		res := tx.Model(&model.OAuthRefreshToken{}).
