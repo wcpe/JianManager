@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// catalogReadActions 只读内容域 action（capability=instance.read）。
+// catalogReadActions 只读内容域 action（capability=file.read）。
 var catalogReadActions = []string{
 	AgentActionFileList,
 	AgentActionFileCheckAccess,
@@ -55,7 +55,7 @@ func TestActionCatalogDescriptors(t *testing.T) {
 		actions    []string
 		capability string
 	}{
-		{catalogReadActions, AgentCapabilityInstanceRead},
+		{catalogReadActions, AgentCapabilityFileRead},
 		{catalogContentActions, AgentCapabilityInstanceContent},
 		{catalogConfigureActions, AgentCapabilityInstanceConfigure},
 	}
@@ -98,13 +98,23 @@ func TestV2CapabilityMatrix(t *testing.T) {
 		ScopedInstanceIDs: []uint{1},
 		Capabilities:      []string{AgentCapabilityInstanceRead},
 	}
-	for _, action := range catalogReadActions {
+	for _, action := range catalogAllActions() {
 		_, err := CanDiscover(readOnly, action)
-		assert.NoError(t, err, "instance.read 应可发现 %s", action)
+		assert.ErrorIs(t, err, ErrAgentForbidden, "instance.read 不再隐式放行文件/配置/插件内容 %s", action)
+	}
+
+	fileRead := &AgentPrincipal{
+		PolicyVersion:     AgentPolicyVersionV2,
+		ScopedInstanceIDs: []uint{1},
+		Capabilities:      []string{AgentCapabilityFileRead},
+	}
+	for _, action := range catalogReadActions {
+		_, err := CanDiscover(fileRead, action)
+		assert.NoError(t, err, "file.read 应可发现 %s", action)
 	}
 	for _, action := range append(append([]string{}, catalogContentActions...), catalogConfigureActions...) {
-		_, err := CanDiscover(readOnly, action)
-		assert.ErrorIs(t, err, ErrAgentForbidden, "instance.read 不得发现写类 %s", action)
+		_, err := CanDiscover(fileRead, action)
+		assert.ErrorIs(t, err, ErrAgentForbidden, "file.read 不得发现写类 %s", action)
 	}
 
 	content := &AgentPrincipal{
@@ -141,7 +151,7 @@ func TestScopeOutsideDenied(t *testing.T) {
 		PolicyVersion:     AgentPolicyVersionV2,
 		ScopedInstanceIDs: []uint{1},
 		Capabilities: []string{
-			AgentCapabilityInstanceRead, AgentCapabilityInstanceContent, AgentCapabilityInstanceConfigure,
+			AgentCapabilityInstanceRead, AgentCapabilityFileRead, AgentCapabilityInstanceContent, AgentCapabilityInstanceConfigure,
 		},
 	}
 	for _, action := range catalogAllActions() {
