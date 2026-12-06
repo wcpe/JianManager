@@ -148,6 +148,7 @@ func TestBackfillBotStopErrorCopiesLegacyFailure(t *testing.T) {
 		Status: model.BotStatusError, DesiredState: model.BotDesiredStopped, LastError: "Worker 不可达",
 	}
 	require.NoError(t, db.Create(bot).Error)
+	require.NoError(t, db.Model(bot).Update("stop_error", nil).Error, "模拟旧库新增列后的 NULL")
 
 	require.NoError(t, backfillBotStopError(db))
 	require.NoError(t, backfillBotStopError(db))

@@ -621,7 +621,7 @@ func backfillBotStopError(db *gorm.DB) error {
 		return nil
 	}
 	if err := db.Model(&model.Bot{}).
-		Where("deleted_at IS NULL AND stress_session_id IN ? AND stop_error = '' AND last_error <> ''", sessionIDs).
+		Where("deleted_at IS NULL AND stress_session_id IN ? AND (stop_error = '' OR stop_error IS NULL) AND last_error <> ''", sessionIDs).
 		Update("stop_error", gorm.Expr("last_error")).Error; err != nil {
 		return fmt.Errorf("回填 Bot stop_error 失败: %w", err)
 	}
