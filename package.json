@@ -21,7 +21,7 @@
   "dependencies": {
     "@astryxdesign/core": "^0.7.16",
     "@astryxdesign/theme-neutral": "^0.7.17",
-    "@stylexjs/stylex": "^0.19.1"
+    "@stylexjs/stylex": "^0.19.2"
   },
   "devDependencies": {
     "@astryxdesign/cli": "^0.6.3"
