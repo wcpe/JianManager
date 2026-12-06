@@ -40,6 +40,7 @@ func setupTokenScopeChain(t *testing.T) (*gin.Engine, *service.UserTokenService,
 	r.Use(LoadAccess(authz))
 	r.GET("/read", RequirePerm("instance.read"), func(c *gin.Context) { c.Status(http.StatusOK) })
 	r.POST("/write", RequirePerm("instance.write"), func(c *gin.Context) { c.Status(http.StatusOK) })
+	r.POST("/operate", RequirePerm("instance.operate"), func(c *gin.Context) { c.Status(http.StatusOK) })
 	r.GET("/inst/:id", func(c *gin.Context) {
 		var id uint
 		if _, err := fmt.Sscanf(c.Param("id"), "%d", &id); err != nil || id == 0 {
@@ -107,6 +108,40 @@ func TestUserToken_EmptyCapabilityIntersectionStaysDenied(t *testing.T) {
 
 	assert.Equal(t, http.StatusForbidden, tokenReq(r, "GET", "/read", res.Plaintext))
 	assert.Equal(t, http.StatusForbidden, tokenReq(r, "POST", "/write", res.Plaintext), "空权限交集不得放大为签发人权限")
+}
+
+func TestUserToken_AgentCapabilityMapsToRBACNode(t *testing.T) {
+	r, tokenSvc, authz, db := setupTokenScopeChain(t)
+
+	user := model.User{Username: "u1m", Password: "x", Role: model.RoleMember, Status: model.UserStatusActive}
+	require.NoError(t, db.Create(&user).Error)
+	role, err := authz.Permissions().CreateRole("operator-only", "", []string{"instance.operate"})
+	require.NoError(t, err)
+	require.NoError(t, authz.Permissions().BindUserRole(user.ID, role.ID))
+
+	res, err := tokenSvc.Create(user.ID, service.CreateUserTokenRequest{
+		Name:         "life",
+		Capabilities: []string{"instance.life"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, tokenReq(r, "POST", "/operate", res.Plaintext), "instance.life 必须映射到 instance.operate")
+}
+
+func TestUserToken_ExplicitEmptyCapabilitiesMeansUnrestricted(t *testing.T) {
+	r, tokenSvc, authz, db := setupTokenScopeChain(t)
+
+	user := model.User{Username: "u1e", Password: "x", Role: model.RoleMember, Status: model.UserStatusActive}
+	require.NoError(t, db.Create(&user).Error)
+	role, err := authz.Permissions().CreateRole("rw-empty", "", []string{"instance.read", "instance.write"})
+	require.NoError(t, err)
+	require.NoError(t, authz.Permissions().BindUserRole(user.ID, role.ID))
+
+	res, err := tokenSvc.Create(user.ID, service.CreateUserTokenRequest{
+		Name:         "empty-caps",
+		Capabilities: []string{},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, tokenReq(r, "GET", "/read", res.Plaintext), "显式空数组必须与省略字段同义，不额外收窄")
 }
 
 func TestUserToken_InstanceScopeEnforced(t *testing.T) {

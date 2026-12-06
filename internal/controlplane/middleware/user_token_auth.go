@@ -77,8 +77,10 @@ func NarrowAccessForUserToken(access *service.UserAccess, p *service.UserTokenPr
 	if !access.IsPlatformAdmin && p.CapabilitiesRestricted {
 		allowed := make(map[string]struct{}, len(p.Capabilities)*2)
 		for _, c := range p.Capabilities {
-			allowed[c] = struct{}{}
-			allowed[strings.ReplaceAll(c, ":", ".")] = struct{}{}
+			for _, node := range service.RequiredPermissionsForCapability(c) {
+				allowed[node] = struct{}{}
+				allowed[strings.ReplaceAll(node, ":", ".")] = struct{}{}
+			}
 		}
 		nodes := make(map[string]struct{}, len(access.Nodes))
 		for n := range access.Nodes {

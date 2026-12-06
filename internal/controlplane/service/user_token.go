@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -218,7 +217,10 @@ func (s *UserTokenService) Authenticate(plaintext string) (*UserTokenPrincipal, 
 
 // Resolve 把令牌的 scope 与用户权限求交集。
 func (s *UserTokenService) resolve(user *model.User, tok *model.UserToken) (*UserTokenPrincipal, error) {
-	capabilitiesRestricted := strings.TrimSpace(tok.Capabilities) != "" && strings.TrimSpace(tok.Capabilities) != "null"
+	caps := decodeJSONStrings(tok.Capabilities)
+	// 空数组与省略字段同义：表示不额外收窄。真正的安全边界是「声明过非空能力，
+	// 但交集为空」也必须保持收窄，因此这里只能看原始声明长度，不能看交集后长度。
+	capabilitiesRestricted := len(caps) > 0
 	p := &UserTokenPrincipal{
 		TokenID:                tok.ID,
 		UserID:                 user.ID,
@@ -227,7 +229,6 @@ func (s *UserTokenService) resolve(user *model.User, tok *model.UserToken) (*Use
 		AuthVersion:            tok.AuthVersion,
 		CapabilitiesRestricted: capabilitiesRestricted,
 	}
-	caps := decodeJSONStrings(tok.Capabilities)
 	nodes := decodeJSONUints(tok.ScopedNodeIDs)
 	instances := decodeJSONUints(tok.ScopedInstanceIDs)
 
@@ -354,7 +355,7 @@ func intersectCapabilities(tokenCaps []string, access *UserAccess) []string {
 	}
 	out := make([]string, 0, len(tokenCaps))
 	for _, c := range tokenCaps {
-		if access.HasPermission(PermissionNode(c)) || access.HasNode(c) {
+		if access.CanWithCapability(c) {
 			out = append(out, c)
 		}
 	}

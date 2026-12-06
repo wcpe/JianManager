@@ -101,6 +101,12 @@ var capabilityRequiredPermissions = map[string][]string{
 	AgentCapabilityObservabilityRead:   {"monitor.read", "log.read", "stats.read"},
 }
 
+// RequiredPermissionsForCapability 返回能力对应的 RBAC 权限节点候选。
+// 返回 nil 表示未知能力；调用方必须按 fail-closed 处理。
+func RequiredPermissionsForCapability(capability string) []string {
+	return capabilityRequiredPermissions[capability]
+}
+
 // CanWithCapability 判断用户是否具备某个 agent 能力（按反查表落到权限节点）。
 //
 // 判据是 any-of：反查表里任一节点命中即放行。这与 `agentCapabilitiesForPermissions`
