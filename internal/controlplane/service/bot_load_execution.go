@@ -1645,7 +1645,9 @@ func (s *BotLoadExecutionService) loadStopGroups(ctx context.Context, sessionID 
 	query := s.db.WithContext(ctx).Preload("Instance.Node").Preload("ExecutorNode").
 		Where("stress_session_id = ? AND status <> ?", sessionID, model.BotStatusStopped)
 	if botLoadStopIntentState(session.LastError) == "failed" {
-		query = query.Where("stop_error <> ''")
+		// 升级前的停止派发失败只可能记在 last_error；首次重试兼容旧行。
+		// 新一代写 stop_error 后，原连接失败不会再把会话误判成停止失败。
+		query = query.Where("stop_error <> '' OR last_error <> ''")
 	}
 	if err := query.Order("uuid ASC").Find(&bots).Error; err != nil {
 		return nil, fmt.Errorf("查询待停止 Bot 失败: %w", err)
