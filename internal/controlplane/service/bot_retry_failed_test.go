@@ -192,11 +192,15 @@ func TestRetryFailed_SkipsExpiredScenarioInsteadOfAccepting(t *testing.T) {
 	require.NotEmpty(t, result.Errors)
 	var loaded model.Bot
 	require.NoError(t, db.First(&loaded, bot.ID).Error)
-	require.Equal(t, model.BotStatusStopped, loaded.Status, "过期场景必须落 stopped 终态")
+	require.Equal(t, model.BotStatusError, loaded.Status, "过期跳过重试不能伪造 stopped 执行结果")
 	require.Equal(t, int64(2), loaded.DesiredStateGeneration, "过期跳过重试不得递增期望代次")
 	require.Equal(t, model.BotDesiredStopped, loaded.DesiredState, "过期场景必须落停止意图，reconcile 才不会补发 running assignment")
-	require.Equal(t, "scenario_expired", loaded.ErrorCode)
-	require.Equal(t, "场景运行截止时间已过", loaded.LastError)
+	require.Empty(t, loaded.ErrorCode, "未发起新尝试时不得覆盖原错误码")
+	require.Equal(t, "RUNTIME_MISSING", loaded.LastError, "未发起新尝试时不得覆盖原失败原因")
+
+	count, _, err := svc.prepareStopIntent(context.Background(), session.ID, "test")
+	require.NoError(t, err)
+	require.Equal(t, int64(1), count, "status 非 stopped 才会纳入停止派发，避免 Worker 运行时隐形占容量")
 }
 
 func TestRetryFailed_ErrorCodeFilteringAndSuccessTerminalExclusion(t *testing.T) {

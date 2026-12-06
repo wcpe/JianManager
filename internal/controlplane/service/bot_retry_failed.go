@@ -248,8 +248,7 @@ func (s *BotLoadExecutionService) applyRetryCandidates(ctx context.Context, sess
 				message := item.lastErr
 				if errorCode == "scenario_expired" {
 					// 代次只能单调前进，不能回滚：reconcile 可能已经按新代次同步过。
-					// 用同一新代次落 stopped 终态，既阻止补发 running assignment，也不留下
-					//「status=error 但原因后来被停止清理抹掉」的不可诊断状态。
+					// 用同一新代次落停止意图即可；status/error 仍是原失败事实，不能抹掉。
 					if err := s.db.WithContext(ctx).Model(&model.Bot{}).Where("id = ? AND desired_state_generation = ?", item.bot.ID, item.bot.DesiredStateGeneration).Updates(retryScenarioExpiredUpdates(item.bot.DesiredStateGeneration)).Error; err != nil {
 						message += "；标记停止意图失败: " + err.Error()
 					}
@@ -352,12 +351,12 @@ func (s *BotLoadExecutionService) dispatchRetryBotChunk(ctx context.Context, ses
 }
 
 func retryScenarioExpiredUpdates(generation int64) map[string]any {
+	// 只落停止意图，不改写当前 status/error：过期跳过重试并没有产生一次新的执行结果，
+	// 原失败原因仍是排障事实；同时 status 保持非 stopped，停止会话时会继续向 Worker
+	// 发移除，未退出的运行时不会隐形占用容量。
 	return map[string]any{
 		"desired_state":            model.BotDesiredStopped,
 		"desired_state_generation": generation,
-		"status":                   model.BotStatusStopped,
-		"error_code":               "scenario_expired",
-		"last_error":               "场景运行截止时间已过",
 	}
 }
 
