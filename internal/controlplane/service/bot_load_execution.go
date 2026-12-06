@@ -1809,7 +1809,12 @@ func (s *BotLoadExecutionService) persistStopBatchResult(ctx context.Context, it
 		for _, item := range items {
 			updates := map[string]any{"last_error": item.lastErr}
 			if item.accepted {
-				updates = map[string]any{"last_error": ""}
+				// 停止成功不是新的运行结果：不得抹掉此前连接/join 的失败原因。
+				// 无既有错误时本来就没有内容需要清，保持原值即可。
+				updates = map[string]any{}
+			}
+			if len(updates) == 0 {
+				continue
 			}
 			if err := tx.Model(&model.Bot{}).Where("id = ?", item.bot.ID).Updates(updates).Error; err != nil {
 				return fmt.Errorf("回写 Bot 停止逐项结果失败: %w", err)
@@ -2228,10 +2233,13 @@ func persistBotLoadReconcileItem(tx *gorm.DB, item botLoadReconcileItem, result 
 	}
 	updates := map[string]any{}
 	switch {
-	case result.accepted:
+	case result.accepted && item.mode != botLoadReconcileStopped:
 		updates = map[string]any{"last_error": ""}
 	case !result.accepted:
 		updates = map[string]any{"last_error": result.lastErr}
+	}
+	if len(updates) == 0 {
+		return nil
 	}
 	if err := tx.Model(&model.Bot{}).Where("id = ?", item.bot.ID).Updates(updates).Error; err != nil {
 		return fmt.Errorf("回写 snapshot reconcile 结果失败: %w", err)

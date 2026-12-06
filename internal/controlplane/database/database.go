@@ -616,7 +616,7 @@ func backfillBotDesiredState(db *gorm.DB) error {
 	if err := db.Exec(`
 		UPDATE bots SET desired_state = ?
 		WHERE deleted_at IS NULL
-		  AND (desired_state = '' OR desired_state IS NULL OR desired_state = ?)
+		  AND (desired_state = '' OR desired_state IS NULL OR (desired_state = ? AND desired_state_generation <= 1))
 		  AND status IN (?,?,?,?,?)
 		  AND stress_session_id IS NOT NULL
 		  AND stress_session_id IN (
@@ -635,7 +635,7 @@ func backfillBotDesiredState(db *gorm.DB) error {
 	}
 	// 其余仍为空或默认 stopped 的行保持 stopped；generation ≤0 修正为 1。
 	if err := db.Model(&model.Bot{}).
-		Where("deleted_at IS NULL AND desired_state_generation <= 0").
+		Where("deleted_at IS NULL AND desired_state_generation <= 1").
 		Update("desired_state_generation", 1).Error; err != nil {
 		return fmt.Errorf("回填 Bot desired_state_generation 失败: %w", err)
 	}
@@ -657,7 +657,7 @@ func backfillBotDesiredStateGORM(db *gorm.DB, activeStatuses []model.BotStatus) 
 		Where("deleted_at IS NULL").
 		Where("stress_session_id IN ?", activeSessionIDs).
 		Where("status IN ?", activeStatuses).
-		Where("desired_state = ? OR desired_state = ''", model.BotDesiredStopped).
+		Where("desired_state = '' OR (desired_state = ? AND desired_state_generation <= 1)", model.BotDesiredStopped).
 		Update("desired_state", model.BotDesiredRunning).Error
 }
 

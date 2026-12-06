@@ -43,24 +43,31 @@ func TestBackfillBotDesiredState_ActiveSessionRunning(t *testing.T) {
 		InstanceID: instance.ID, StressSessionID: &session.ID, Name: "stopped",
 		Status: model.BotStatusStopped, DesiredState: model.BotDesiredStopped, DesiredStateGeneration: 0,
 	}
+	protected := &model.Bot{
+		InstanceID: instance.ID, StressSessionID: &session.ID, Name: "protected",
+		Status: model.BotStatusError, DesiredState: model.BotDesiredStopped, DesiredStateGeneration: 2,
+	}
 	orphan := &model.Bot{
 		InstanceID: instance.ID, Name: "orphan",
 		Status: model.BotStatusConnected, DesiredState: model.BotDesiredStopped, DesiredStateGeneration: 1,
 	}
 	require.NoError(t, db.Create(active).Error)
 	require.NoError(t, db.Create(stopped).Error)
+	require.NoError(t, db.Create(protected).Error)
 	require.NoError(t, db.Create(orphan).Error)
 
 	require.NoError(t, backfillBotDesiredState(db))
 	// 幂等再跑一次。
 	require.NoError(t, backfillBotDesiredState(db))
 
-	var loadedActive, loadedStopped, loadedOrphan model.Bot
+	var loadedActive, loadedStopped, loadedProtected, loadedOrphan model.Bot
 	require.NoError(t, db.First(&loadedActive, active.ID).Error)
 	require.NoError(t, db.First(&loadedStopped, stopped.ID).Error)
+	require.NoError(t, db.First(&loadedProtected, protected.ID).Error)
 	require.NoError(t, db.First(&loadedOrphan, orphan.ID).Error)
 	require.Equal(t, model.BotDesiredRunning, loadedActive.DesiredState)
 	require.Equal(t, model.BotDesiredStopped, loadedStopped.DesiredState)
+	require.Equal(t, model.BotDesiredStopped, loadedProtected.DesiredState, "显式停止意图不得被重启回填改回 running")
 	require.Equal(t, model.BotDesiredStopped, loadedOrphan.DesiredState)
 	require.Equal(t, int64(1), loadedStopped.DesiredStateGeneration)
 }
