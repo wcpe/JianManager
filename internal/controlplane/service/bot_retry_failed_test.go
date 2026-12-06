@@ -204,6 +204,10 @@ func TestRetryFailed_SkipsExpiredScenarioInsteadOfAccepting(t *testing.T) {
 	require.NoError(t, svc.persistStopBatchResult(context.Background(), []botLoadDispatchItem{{bot: loaded, accepted: true}}))
 	require.NoError(t, db.First(&loaded, bot.ID).Error)
 	require.Equal(t, "RUNTIME_MISSING", loaded.LastError, "停止成功不得抹掉原失败原因")
+	require.Empty(t, loaded.StopError, "Worker 已接受停止时不得残留停止派发错误")
+	require.NoError(t, svc.finishStopSession(context.Background(), session.ID))
+	require.NoError(t, db.First(&session, session.ID).Error)
+	require.Equal(t, "waiting_runtime", botLoadStopIntentState(session.LastError), "原失败原因不得被当成停止派发失败")
 }
 
 func TestRetryFailed_ErrorCodeFilteringAndSuccessTerminalExclusion(t *testing.T) {

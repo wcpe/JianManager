@@ -1175,9 +1175,9 @@ func TestBotLoadExecutionStop_GroupsChunksAndDoesNotFakeUnreachableBots(t *testi
 	require.NotEqual(t, model.BotStressSessionStopped, session.Status)
 	require.True(t, botLoadStopIntentRecorded(session.LastError))
 	var failedBotCount int64
-	require.NoError(t, h.db.Model(&model.Bot{}).Where("executor_node_id = ? AND last_error <> ''", h.nodes[1].ID).Count(&failedBotCount).Error)
+	require.NoError(t, h.db.Model(&model.Bot{}).Where("executor_node_id = ? AND stop_error <> ''", h.nodes[1].ID).Count(&failedBotCount).Error)
 	require.Equal(t, int64(50), failedBotCount)
-	require.NoError(t, h.db.Model(&model.Bot{}).Where("executor_node_id = ? AND last_error <> ''", h.nodes[0].ID).Count(&failedBotCount).Error)
+	require.NoError(t, h.db.Model(&model.Bot{}).Where("executor_node_id = ? AND stop_error <> ''", h.nodes[0].ID).Count(&failedBotCount).Error)
 	require.Zero(t, failedBotCount, "重试只能选择仍有错误且未收束的 Bot")
 
 	failNode = false
@@ -1195,7 +1195,7 @@ func TestBotLoadExecutionStop_GroupsChunksAndDoesNotFakeUnreachableBots(t *testi
 	require.NoError(t, h.db.Model(&model.Bot{}).Where("status = ?", model.BotStatusStopped).Count(&stopped).Error)
 	require.Zero(t, stopped)
 	require.Equal(t, "waiting_runtime", botLoadStopIntentState(session.LastError))
-	require.NoError(t, h.db.Model(&model.Bot{}).Where("last_error <> ''").Count(&failedBotCount).Error)
+	require.NoError(t, h.db.Model(&model.Bot{}).Where("stop_error <> ''").Count(&failedBotCount).Error)
 	require.Zero(t, failedBotCount)
 	var failedBatchCount int64
 	require.NoError(t, h.db.Model(&model.BotLoadBatch{}).Where("state = ?", model.BotLoadBatchFailed).Count(&failedBatchCount).Error)

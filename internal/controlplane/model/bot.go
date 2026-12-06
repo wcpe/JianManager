@@ -52,6 +52,9 @@ type Bot struct {
 	// LastError 最近一次委托 Worker 失败的原因（如 bot-worker 依赖未装、节点未连）。
 	// 委托成功即清空；status=error 时前端据此显示可操作指引，杜绝「创建 201 但永远 pending 零反馈」。
 	LastError string `gorm:"type:text" json:"lastError,omitempty"`
+	// StopError 最近一次停止派发失败原因。它必须与 LastError 分列：原连接/join 失败是排障事实，
+	// 停止是否送达 Worker 是另一件事，混写会让已接受的停止被旧错误误判为失败。
+	StopError string `gorm:"type:text" json:"stopError,omitempty"`
 	// ErrorCode 是 Worker 上报的稳定机器码，供 retry-failed 精确筛选；旧 Worker 可为空。
 	ErrorCode string `gorm:"type:varchar(64);not null;default:''" json:"errorCode,omitempty"`
 	// CurrentStepID 是 Worker 最近上报的场景步骤；retry-failed 未显式指定 fromStepId 时从它恢复，

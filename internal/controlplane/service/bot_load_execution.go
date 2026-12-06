@@ -1509,6 +1509,7 @@ func (s *BotLoadExecutionService) prepareStopIntent(ctx context.Context, session
 			Updates(map[string]any{
 				"desired_state":            model.BotDesiredStopped,
 				"desired_state_generation": gorm.Expr("desired_state_generation + 1"),
+				"stop_error":               "",
 			}).Error
 	})
 	if err != nil {
@@ -1644,7 +1645,7 @@ func (s *BotLoadExecutionService) loadStopGroups(ctx context.Context, sessionID 
 	query := s.db.WithContext(ctx).Preload("Instance.Node").Preload("ExecutorNode").
 		Where("stress_session_id = ? AND status <> ?", sessionID, model.BotStatusStopped)
 	if botLoadStopIntentState(session.LastError) == "failed" {
-		query = query.Where("last_error <> ''")
+		query = query.Where("stop_error <> ''")
 	}
 	if err := query.Order("uuid ASC").Find(&bots).Error; err != nil {
 		return nil, fmt.Errorf("查询待停止 Bot 失败: %w", err)
@@ -1807,14 +1808,9 @@ func botLoadStopIdentity(sessionUUID string, nodeID uint, bots []model.Bot) stri
 func (s *BotLoadExecutionService) persistStopBatchResult(ctx context.Context, items []botLoadDispatchItem) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		for _, item := range items {
-			updates := map[string]any{"last_error": item.lastErr}
+			updates := map[string]any{"stop_error": item.lastErr}
 			if item.accepted {
-				// 停止成功不是新的运行结果：不得抹掉此前连接/join 的失败原因。
-				// 无既有错误时本来就没有内容需要清，保持原值即可。
-				updates = map[string]any{}
-			}
-			if len(updates) == 0 {
-				continue
+				updates["stop_error"] = ""
 			}
 			if err := tx.Model(&model.Bot{}).Where("id = ?", item.bot.ID).Updates(updates).Error; err != nil {
 				return fmt.Errorf("回写 Bot 停止逐项结果失败: %w", err)
@@ -1848,8 +1844,8 @@ func (s *BotLoadExecutionService) reconcileStoppedBatch(ctx context.Context, bat
 			continue
 		}
 		remaining++
-		if lastErr == "" && bot.LastError != "" {
-			lastErr = bot.LastError
+		if lastErr == "" && bot.StopError != "" {
+			lastErr = bot.StopError
 		}
 	}
 	updates := map[string]any{"state": model.BotLoadBatchStopped, "last_error": "", "ended_at": s.clock.Now().UTC()}
@@ -1880,8 +1876,8 @@ func (s *BotLoadExecutionService) finishStopSession(ctx context.Context, session
 			continue
 		}
 		remaining++
-		if lastErr == "" && bot.LastError != "" {
-			lastErr = bot.LastError
+		if lastErr == "" && bot.StopError != "" {
+			lastErr = bot.StopError
 		}
 	}
 	updates := map[string]any{"status": model.BotStressSessionStopped, "last_error": "", "ended_at": s.clock.Now().UTC()}
@@ -2232,11 +2228,15 @@ func persistBotLoadReconcileItem(tx *gorm.DB, item botLoadReconcileItem, result 
 		return nil
 	}
 	updates := map[string]any{}
+	errorField := "last_error"
+	if item.mode == botLoadReconcileStopped {
+		errorField = "stop_error"
+	}
 	switch {
-	case result.accepted && item.mode != botLoadReconcileStopped:
-		updates = map[string]any{"last_error": ""}
+	case result.accepted:
+		updates = map[string]any{errorField: ""}
 	case !result.accepted:
-		updates = map[string]any{"last_error": result.lastErr}
+		updates = map[string]any{errorField: result.lastErr}
 	}
 	if len(updates) == 0 {
 		return nil
