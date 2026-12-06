@@ -124,3 +124,36 @@ func TestBackfillBotDesiredState_LegacyTableAfterMigrate(t *testing.T) {
 	require.Equal(t, int64(1), loaded.DesiredStateGeneration)
 	require.Zero(t, loaded.ReconnectCount)
 }
+
+func TestBackfillBotStopErrorCopiesLegacyFailure(t *testing.T) {
+	dsn := filepath.Join(t.TempDir(), "stop-error-backfill.db")
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+	require.NoError(t, db.AutoMigrate(&model.Node{}, &model.Instance{}, &model.BotStressSession{}, &model.Bot{}))
+
+	node := &model.Node{Name: "n", Host: "127.0.0.1", Secret: "s"}
+	require.NoError(t, db.Create(node).Error)
+	instance := &model.Instance{NodeID: node.ID, Name: "i", Type: model.InstanceTypeMinecraftJava, ProcessType: model.ProcessTypeDirect, WorkDir: "var/servers/i", StartCommand: "java"}
+	require.NoError(t, db.Create(instance).Error)
+	session := &model.BotStressSession{
+		InstanceID: instance.ID, Name: "s", NamePrefix: "s", BotCount: 1,
+		Status: model.BotStressSessionError, LastError: `{"operation":"stop","state":"failed","message":"Worker 不可达"}`,
+	}
+	require.NoError(t, db.Create(session).Error)
+	bot := &model.Bot{
+		InstanceID: instance.ID, StressSessionID: &session.ID, Name: "b",
+		Status: model.BotStatusError, DesiredState: model.BotDesiredStopped, LastError: "Worker 不可达",
+	}
+	require.NoError(t, db.Create(bot).Error)
+
+	require.NoError(t, backfillBotStopError(db))
+	require.NoError(t, backfillBotStopError(db))
+
+	var loaded model.Bot
+	require.NoError(t, db.First(&loaded, bot.ID).Error)
+	require.Equal(t, "Worker 不可达", loaded.StopError)
+	require.Equal(t, "Worker 不可达", loaded.LastError, "迁移不得抹掉原失败现场")
+}

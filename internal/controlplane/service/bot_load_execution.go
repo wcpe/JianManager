@@ -1645,9 +1645,7 @@ func (s *BotLoadExecutionService) loadStopGroups(ctx context.Context, sessionID 
 	query := s.db.WithContext(ctx).Preload("Instance.Node").Preload("ExecutorNode").
 		Where("stress_session_id = ? AND status <> ?", sessionID, model.BotStatusStopped)
 	if botLoadStopIntentState(session.LastError) == "failed" {
-		// 升级前的停止派发失败只可能记在 last_error；首次重试兼容旧行。
-		// 新一代写 stop_error 后，原连接失败不会再把会话误判成停止失败。
-		query = query.Where("stop_error <> '' OR last_error <> ''")
+		query = query.Where("stop_error <> ''")
 	}
 	if err := query.Order("uuid ASC").Find(&bots).Error; err != nil {
 		return nil, fmt.Errorf("查询待停止 Bot 失败: %w", err)
@@ -1656,7 +1654,13 @@ func (s *BotLoadExecutionService) loadStopGroups(ctx context.Context, sessionID 
 	for index := range bots {
 		node, _, err := s.resolver.Resolve(&bots[index])
 		if err != nil {
-			return nil, err
+			// 执行节点被归档/删除时本机已无法投递，但不能因此中断其他节点的停止派发。
+			// 把该 Bot 记为停止失败，会话仍会如实保持 error 供人工处理。
+			if updateErr := s.db.WithContext(ctx).Model(&model.Bot{}).Where("id = ?", bots[index].ID).
+				Update("stop_error", err.Error()).Error; updateErr != nil {
+				return nil, fmt.Errorf("记录无法解析执行节点的停止失败失败: %w", updateErr)
+			}
+			continue
 		}
 		group := byNode[node.ID]
 		if group == nil {

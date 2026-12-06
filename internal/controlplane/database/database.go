@@ -380,6 +380,9 @@ func AutoMigrate(db *gorm.DB) error {
 	if err := backfillBotDesiredState(db); err != nil {
 		return err
 	}
+	if err := backfillBotStopError(db); err != nil {
+		return err
+	}
 	// 幂等预置推荐告警规则（**默认不启用**）。
 	//
 	// 生产实测 alert_rules 表原本一条规则都没有——指标采了、时序库写了，
@@ -598,6 +601,31 @@ func listBeaconNamedNonBeaconInstances(db *gorm.DB) []uint {
 		return nil
 	}
 	return ids
+}
+
+// backfillBotStopError 把升级前停止失败会话里的 Bot last_error 迁移为 stop_error。
+// 旧版本停止派发失败只能写 last_error；新版本分列后，只有停止失败会话中的旧错误
+// 才可视为停止派发结果。原 last_error 不清空，保留连接/join 排障现场。
+func backfillBotStopError(db *gorm.DB) error {
+	if !db.Migrator().HasTable("bots") || !db.Migrator().HasTable("bot_stress_sessions") ||
+		!db.Migrator().HasColumn(&model.Bot{}, "StopError") {
+		return nil
+	}
+	var sessionIDs []uint
+	if err := db.Model(&model.BotStressSession{}).
+		Where("deleted_at IS NULL AND last_error LIKE ? AND last_error LIKE ?", `%"operation":"stop"%`, `%"state":"failed"%`).
+		Pluck("id", &sessionIDs).Error; err != nil {
+		return fmt.Errorf("查询升级前停止失败会话失败: %w", err)
+	}
+	if len(sessionIDs) == 0 {
+		return nil
+	}
+	if err := db.Model(&model.Bot{}).
+		Where("deleted_at IS NULL AND stress_session_id IN ? AND stop_error = '' AND last_error <> ''", sessionIDs).
+		Update("stop_error", gorm.Expr("last_error")).Error; err != nil {
+		return fmt.Errorf("回填 Bot stop_error 失败: %w", err)
+	}
+	return nil
 }
 
 // backfillBotDesiredState 将历史 Bot 的 desired_state 按活动会话与 runtime status 回填。

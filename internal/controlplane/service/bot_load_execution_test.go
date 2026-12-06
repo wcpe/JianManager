@@ -1130,6 +1130,25 @@ func TestBotLoadExecutionDispatch_ReloadKeepsThousandBotOrderAndAssignmentHash(t
 	require.Equal(t, stableBotLoadBotName(h.session.NamePrefix, h.session.UUID, 1000), lastBatch[len(lastBatch)-1].Name)
 }
 
+func TestBotLoadExecutionStop_UnresolvableNodeDoesNotBlockOtherGroups(t *testing.T) {
+	h := newBotLoadExecutionHarness(t, []int{1, 1}, 2, nil)
+	_, err := h.service.Start(context.Background(), h.session.ID, h.token)
+	require.NoError(t, err)
+	require.NoError(t, h.db.Delete(&model.Node{}, h.nodes[1].ID).Error, "归档第二个执行节点")
+
+	_, _, err = h.service.prepareStopIntent(context.Background(), h.session.ID, "test")
+	require.NoError(t, err)
+	groups, err := h.service.loadStopGroups(context.Background(), h.session.ID)
+	require.NoError(t, err, "单个节点不可解析不得阻断其他节点停止派发")
+	require.Len(t, groups, 1)
+	require.Equal(t, h.nodes[0].ID, groups[0].node.ID)
+
+	var archivedStopError string
+	require.NoError(t, h.db.Model(&model.Bot{}).Where("executor_node_id = ?", h.nodes[1].ID).
+		Select("stop_error").Limit(1).Scan(&archivedStopError).Error)
+	require.NotEmpty(t, archivedStopError, "不可解析节点上的 Bot 必须显式记录停止失败")
+}
+
 func TestBotLoadExecutionStop_GroupsChunksAndDoesNotFakeUnreachableBots(t *testing.T) {
 	h := newBotLoadExecutionHarness(t, []int{70, 50}, 120, nil)
 	_, err := h.service.Start(context.Background(), h.session.ID, h.token)
