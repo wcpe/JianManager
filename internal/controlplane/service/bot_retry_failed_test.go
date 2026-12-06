@@ -192,8 +192,11 @@ func TestRetryFailed_SkipsExpiredScenarioInsteadOfAccepting(t *testing.T) {
 	require.NotEmpty(t, result.Errors)
 	var loaded model.Bot
 	require.NoError(t, db.First(&loaded, bot.ID).Error)
-	require.Equal(t, model.BotStatusError, loaded.Status, "过期跳过重试不得先把 Bot 改成待连接")
+	require.Equal(t, model.BotStatusStopped, loaded.Status, "过期场景必须落 stopped 终态")
 	require.Equal(t, int64(2), loaded.DesiredStateGeneration, "过期跳过重试不得递增期望代次")
+	require.Equal(t, model.BotDesiredStopped, loaded.DesiredState, "过期场景必须落停止意图，reconcile 才不会补发 running assignment")
+	require.Equal(t, "scenario_expired", loaded.ErrorCode)
+	require.Equal(t, "场景运行截止时间已过", loaded.LastError)
 }
 
 func TestRetryFailed_ErrorCodeFilteringAndSuccessTerminalExclusion(t *testing.T) {

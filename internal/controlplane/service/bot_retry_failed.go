@@ -150,8 +150,8 @@ func (s *BotLoadExecutionService) selectRetryCandidates(ctx context.Context, ses
 }
 
 func (s *BotLoadExecutionService) applyRetryCandidates(ctx context.Context, session *model.BotStressSession, candidates []model.Bot, fromStepID string) (accepted, skipped int, itemErrors []BotLoadRetryItemError, err error) {
-	// 过期场景必须先于状态变更拦截：否则接口返回 skipped，Bot 却已从 error
-	// 被改成 pending，后续重试候选里消失，形成「未执行且不可再试」。
+	// 过期场景必须先于重试状态变更拦截，并把意图落为 stopped：reconcile 对
+	// desired=running 且 runtime 缺失的 Bot 会补发 assignment，仅跳过本接口还不够。
 	actionable := make([]model.Bot, 0, len(candidates))
 	for index := range candidates {
 		bot := candidates[index]
@@ -160,6 +160,13 @@ func (s *BotLoadExecutionService) applyRetryCandidates(ctx context.Context, sess
 			return 0, 0, nil, buildErr
 		}
 		if retryAssignmentExpired(assignment, time.Now().UTC().UnixMilli()) {
+			// 不递增代次：这不是重试下发，而是把已经不可能再执行的场景收敛为停止意图。
+			// 代次条件避免覆盖并发的新 desired 写入；并发赢时本 Bot 仍按过期跳过本次重试。
+			if err := s.db.WithContext(ctx).Model(&model.Bot{}).
+				Where("id = ? AND desired_state_generation = ?", bot.ID, bot.DesiredStateGeneration).
+				Updates(retryScenarioExpiredUpdates(bot.DesiredStateGeneration)).Error; err != nil {
+				return 0, 0, nil, fmt.Errorf("标记过期重试 Bot 停止意图失败: %w", err)
+			}
 			skipped++
 			itemErrors = append(itemErrors, BotLoadRetryItemError{
 				BotUUID: bot.UUID, ErrorCode: "scenario_expired", Message: "场景运行截止时间已过",
@@ -170,10 +177,6 @@ func (s *BotLoadExecutionService) applyRetryCandidates(ctx context.Context, sess
 	}
 
 	// 事务内 bump generation、清 last_error、desired=running。
-	originalByID := make(map[uint]model.Bot, len(actionable))
-	for index := range actionable {
-		originalByID[actionable[index].ID] = actionable[index]
-	}
 	bumped := make([]model.Bot, 0, len(actionable))
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		for index := range actionable {
@@ -244,20 +247,11 @@ func (s *BotLoadExecutionService) applyRetryCandidates(ctx context.Context, sess
 				}
 				message := item.lastErr
 				if errorCode == "scenario_expired" {
-					if original, ok := originalByID[item.bot.ID]; ok {
-						restore := map[string]any{
-							// 代次只能单调前进，不能回滚：reconcile 可能已经按新代次同步过。
-							// 用同一新代次把意图改为 stopped，既阻止补发 running assignment，也不破坏后续状态采纳。
-							"desired_state":            model.BotDesiredStopped,
-							"desired_state_generation": item.bot.DesiredStateGeneration,
-							"last_error":               original.LastError,
-							"error_code":               original.ErrorCode,
-							"status":                   original.Status,
-						}
-						// 只在本次 bump 后的代次上落 stopped，避免覆盖用户/控制面并发写入的新状态。
-						if err := s.db.WithContext(ctx).Model(&model.Bot{}).Where("id = ? AND desired_state_generation = ?", item.bot.ID, item.bot.DesiredStateGeneration).Updates(restore).Error; err != nil {
-							message += "；标记停止意图失败: " + err.Error()
-						}
+					// 代次只能单调前进，不能回滚：reconcile 可能已经按新代次同步过。
+					// 用同一新代次落 stopped 终态，既阻止补发 running assignment，也不留下
+					//「status=error 但原因后来被停止清理抹掉」的不可诊断状态。
+					if err := s.db.WithContext(ctx).Model(&model.Bot{}).Where("id = ? AND desired_state_generation = ?", item.bot.ID, item.bot.DesiredStateGeneration).Updates(retryScenarioExpiredUpdates(item.bot.DesiredStateGeneration)).Error; err != nil {
+						message += "；标记停止意图失败: " + err.Error()
 					}
 				}
 				itemErrors = append(itemErrors, BotLoadRetryItemError{
@@ -355,6 +349,16 @@ func (s *BotLoadExecutionService) dispatchRetryBotChunk(ctx context.Context, ses
 	}
 	response, rpcErr := s.applyBotLoadBatch(ctx, nodeUUID, request)
 	return append(items, normalizeBotLoadDispatchItems(assignmentBots, request, response, rpcErr)...), nil
+}
+
+func retryScenarioExpiredUpdates(generation int64) map[string]any {
+	return map[string]any{
+		"desired_state":            model.BotDesiredStopped,
+		"desired_state_generation": generation,
+		"status":                   model.BotStatusStopped,
+		"error_code":               "scenario_expired",
+		"last_error":               "场景运行截止时间已过",
+	}
 }
 
 func retryAssignmentExpired(assignment *workerpb.BotAssignment, nowMS int64) bool {
