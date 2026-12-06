@@ -108,9 +108,11 @@ func (OAuthRefreshToken) TableName() string { return "oauth_refresh_tokens" }
 // 不能只靠刷新令牌行：轮换事务可能已读过旧行、撤销扫描后才提交后继令牌。
 // 兑换授权码与每次刷新轮换都必须检查这个族级闸门。
 type OAuthGrantRevocation struct {
-	ID        uint      `gorm:"primaryKey" json:"id"`
-	UserID    uint      `gorm:"not null;uniqueIndex:idx_oauth_grant_revocation_chain" json:"userId"`
-	ClientID  string    `gorm:"type:varchar(64);not null;uniqueIndex:idx_oauth_grant_revocation_chain" json:"clientId"`
+	ID       uint   `gorm:"primaryKey" json:"id"`
+	UserID   uint   `gorm:"not null;uniqueIndex:idx_oauth_grant_revocation_chain" json:"userId"`
+	ClientID string `gorm:"type:varchar(64);not null;uniqueIndex:idx_oauth_grant_revocation_chain" json:"clientId"`
+	// NULL 只表示迁移前的旧 user+client 级撤销行；启动迁移会展开成族级行并删除它。
+	// 可空是为了让已有撤销表的 SQLite 升级能先加列，再由数据迁移精确收口。
 	SessionID *string   `gorm:"type:varchar(64);uniqueIndex:idx_oauth_grant_revocation_chain" json:"-"`
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`

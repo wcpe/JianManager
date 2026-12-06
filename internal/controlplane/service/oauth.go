@@ -372,7 +372,7 @@ func (s *OAuthService) IssueAuthorizationCode(clientID string, userID uint, redi
 func oauthGrantRevoked(db *gorm.DB, userID uint, clientID, sessionID string) (bool, error) {
 	var count int64
 	if err := db.Model(&model.OAuthGrantRevocation{}).
-		Where("user_id = ? AND client_id = ? AND (session_id = ? OR session_id IS NULL OR session_id = '')", userID, clientID, sessionID).
+		Where("user_id = ? AND client_id = ? AND session_id = ?", userID, clientID, sessionID).
 		Count(&count).Error; err != nil {
 		return false, err
 	}
