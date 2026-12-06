@@ -7343,6 +7343,20 @@
     "applyFailed": "订阅设置失败",
     "unknownNotice": "当前生效的订阅无法查询（接口只支持写入）：下方列表是本次编辑的起点，不代表探针此刻的真实订阅。提交后将以本次提交为准。"
   },
+  "oauthAuthorize": {
+    "title": "授权外部客户端",
+    "subtitle": "「{{name}}」请求代表你访问 JianManager MCP。确认后将把授权码送回该客户端。",
+    "client": "客户端",
+    "scope": "授权范围",
+    "defaultScope": "mcp:read（默认只读）",
+    "warning": "只授权你信任的客户端。授予写范围后，客户端可在你已有权限范围内执行实例操作；你可以随时在 OAuth 授权设置中撤销。",
+    "approve": "同意授权",
+    "deny": "拒绝",
+    "approving": "授权中…",
+    "denying": "拒绝中…",
+    "invalid": "授权请求缺少必要参数，请从客户端重新发起连接。",
+    "failed": "授权请求失败"
+  },
   "oauthGrants": {
     "title": "OAuth 授权",
     "subtitle": "这些外部客户端已被允许代表你访问 JianManager；撤销后立即失效且无法续期",

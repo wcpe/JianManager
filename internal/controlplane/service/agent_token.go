@@ -321,8 +321,12 @@ type AgentPrincipal struct {
 	PolicyVersion     int
 	ScopedInstanceIDs []uint
 	ScopedNodeIDs     []uint
-	WriteAllowlist    []string
-	Capabilities      []string
+	// NodeScopeNoInstanceInheritance 为真时，节点 scope 只用于节点资源本身。
+	// 用户委托身份（助手/OAuth）按面板权限可见节点，但实例权限仍必须来自实例/组授权；
+	// 自动化 Agent Token 保持零值，继续享有 V2 节点 scope 继承实例的既有语义。
+	NodeScopeNoInstanceInheritance bool
+	WriteAllowlist                 []string
+	Capabilities                   []string
 }
 
 // AgentTokenService Agent Token 管理与策略引擎。

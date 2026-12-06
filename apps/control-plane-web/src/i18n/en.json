@@ -7343,6 +7343,20 @@
     "applyFailed": "Failed to apply subscription",
     "unknownNotice": "The effective subscription cannot be read back (the API is write-only): the lists below are an empty starting point, not the probe's current subscription. Once you submit, your submission becomes authoritative."
   },
+  "oauthAuthorize": {
+    "title": "Authorize external client",
+    "subtitle": "\"{{name}}\" requests access to JianManager MCP on your behalf. Confirming returns an authorization code to that client.",
+    "client": "Client",
+    "scope": "Scope",
+    "defaultScope": "mcp:read (read-only default)",
+    "warning": "Authorize only clients you trust. A write scope lets the client operate instances within your existing permissions; you can revoke it anytime in OAuth grant settings.",
+    "approve": "Authorize",
+    "deny": "Deny",
+    "approving": "Authorizing…",
+    "denying": "Denying…",
+    "invalid": "The authorization request is missing required parameters. Restart the connection from the client.",
+    "failed": "Authorization request failed"
+  },
   "oauthGrants": {
     "title": "OAuth Grants",
     "subtitle": "External clients allowed to act on your behalf. Revoking takes effect immediately and cannot be renewed.",

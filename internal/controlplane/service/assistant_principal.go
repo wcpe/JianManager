@@ -204,18 +204,12 @@ func AssistantPrincipalForOwner(authz *AuthzService, owner uint) (*AgentPrincipa
 			return nil, ierr
 		}
 		instanceIDs = ids
-		// 非管理员的节点可见性来自 UserAccess.Nodes。
-		// 该集合的键是**节点标识**（uuid 或名称，取决于授权来源），不是数字 id，
-		// 因此必须回表解析——把字符串直接当 id 会得到 0，scope 静默变空。
-		if len(access.Nodes) > 0 {
-			keys := make([]string, 0, len(access.Nodes))
-			for k := range access.Nodes {
-				keys = append(keys, k)
-			}
+		// UserAccess.Nodes 装的是 RBAC 权限名（node.read 等），不是 Worker 节点标识。
+		// 节点面板对该权限的语义是可见节点列表，因此这里按权限枚举真实节点；
+		// 同时标记节点 scope 不继承实例，实例权限仍只来自实例/组授权。
+		if access.HasNode("node.read") || access.HasNode("node.manage") {
 			var ids []uint
-			if err := authz.db.Model(&model.Node{}).
-				Where("uuid IN ? OR name IN ?", keys, keys).
-				Pluck("id", &ids).Error; err != nil {
+			if err := authz.db.Model(&model.Node{}).Pluck("id", &ids).Error; err != nil {
 				return nil, fmt.Errorf("查询可访问节点失败: %w", err)
 			}
 			nodeIDs = ids
@@ -230,10 +224,11 @@ func AssistantPrincipalForOwner(authz *AuthzService, owner uint) (*AgentPrincipa
 		ActAsUserID: owner,
 		// PolicyVersion 用当前策略版本：助手身份不走 Token 策略演进，
 		// 但确认票据会记版本，写一个真实值以便区分「策略变更前的旧确认」。
-		PolicyVersion:     AgentPolicyVersionV2,
-		ScopedInstanceIDs: instanceIDs,
-		ScopedNodeIDs:     nodeIDs,
-		Capabilities:      capList,
+		PolicyVersion:                  AgentPolicyVersionV2,
+		ScopedInstanceIDs:              instanceIDs,
+		ScopedNodeIDs:                  nodeIDs,
+		NodeScopeNoInstanceInheritance: true,
+		Capabilities:                   capList,
 	}, nil
 }
 

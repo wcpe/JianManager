@@ -4502,6 +4502,24 @@ CP 侧路由与前端「手动导入归档」对话框均已删除。
 
 ---
 
+## OAuth 2.1 外部 MCP 客户端授权
+
+外部连接器不能复用长期用户令牌；必须通过 Authorization Code + PKCE 获得短时 access token 与可轮换 refresh token。授权端点是浏览器导航入口：已验证回调地址后，授权成功、拒绝与授权协议错误都会通过浏览器重定向送回客户端；`/api/v1/oauth/authorize` 的 POST 仅供站内确认页携带用户登录态提交。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/.well-known/oauth-authorization-server` | RFC 8414 授权服务器元数据 |
+| GET | `/.well-known/oauth-protected-resource` | RFC 9728 受保护 MCP 资源元数据 |
+| POST | `/api/v1/oauth/register` | RFC 7591 动态客户端注册 |
+| GET | `/api/v1/oauth/authorize` | 浏览器授权入口；校验后进入站内登录/确认流程 |
+| POST | `/api/v1/oauth/authorize` | 站内确认页提交同意/拒绝；必须使用交互登录态，用户自助令牌不得代确认 |
+| POST | `/api/v1/oauth/token` | 授权码兑换或刷新令牌轮换 |
+| POST | `/api/v1/oauth/revoke` | RFC 7009 按 refresh token 撤销 |
+| GET | `/api/v1/oauth/grants` | 当前用户查看已授权客户端 |
+| DELETE | `/api/v1/oauth/grants/:clientId` | 当前用户撤销某客户端授权；未兑换授权码与刷新链同步失效 |
+
+scope 只暴露 `mcp:read` 与 `mcp:write`。省略 scope 默认为 `mcp:read`：即使授权用户在面板内拥有写权限，OAuth 身份也只保留节点/实例/文件/Bot/观测读能力；`mcp:write` 才继承用户 RBAC 派生的写能力，且仍受实例与节点 scope 收敛。撤销授权是授权族级闸门：撤销后再用未兑换授权码、当前刷新令牌或轮换出的后继令牌建立新链都会被拒绝；已签发 access token 是无状态短时令牌，最长一小时自然过期。
+
 ## Agent 接入（FR-384 / FR-388 / FR-395）
 
 Agent 使用独立 Bearer Token（明文前缀 `jmat_`），与人类 JWT 分离。策略真源在 CP：  

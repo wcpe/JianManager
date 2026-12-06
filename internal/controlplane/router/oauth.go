@@ -143,7 +143,7 @@ func (h *OAuthHandler) AuthorizationServerMetadata(c *gin.Context) {
 		"grant_types_supported":                 []string{"authorization_code", "refresh_token"},
 		"code_challenge_methods_supported":      []string{"S256"},
 		"token_endpoint_auth_methods_supported": []string{"none", "client_secret_post"},
-		"scopes_supported":                      []string{service.OAuthDefaultScope},
+		"scopes_supported":                      []string{service.OAuthReadScope, service.OAuthWriteScope},
 	})
 }
 
@@ -159,7 +159,7 @@ func (h *OAuthHandler) ProtectedResourceMetadata(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"resource":              issuer + resourcePath,
 		"authorization_servers": []string{issuer},
-		"scopes_supported":      []string{service.OAuthDefaultScope},
+		"scopes_supported":      []string{service.OAuthReadScope, service.OAuthWriteScope},
 		"bearer_methods_supported": []string{
 			"header",
 		},
@@ -232,16 +232,14 @@ func (h *OAuthHandler) AuthorizeGet(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"clientId":            clientID,
-		"clientName":          client.ClientName,
-		"redirectUri":         redirectURI,
-		"scope":               scope,
-		"state":               state,
-		"resource":            resource,
-		"codeChallenge":       challenge,
-		"codeChallengeMethod": method,
-	})
+	// OAuth 授权端点是浏览器导航入口，不是给前端轮询的 JSON API。
+	// 校验回调合法后转入站内交互确认页；原 query 原样携带，确认页再用登录态提交。
+	values := c.Request.URL.Query()
+	// client_name 只允许由服务端按注册记录注入；客户端自报的同名字段必须丢弃。
+	values.Del("client_name")
+	values.Set("client_name", client.ClientName)
+	location := "/oauth/authorize?" + values.Encode()
+	c.Redirect(http.StatusFound, location)
 }
 
 // AuthorizeConfirm POST /api/v1/oauth/authorize —— 用户同意后签发授权码。
@@ -278,6 +276,11 @@ func (h *OAuthHandler) AuthorizeConfirm(c *gin.Context) {
 	}
 	if err := h.svc.ValidateResource(resource); err != nil {
 		oauthError(c, http.StatusBadRequest, "invalid_target", err.Error())
+		return
+	}
+
+	if c.PostForm("decision") == "deny" {
+		redirectOAuthError(c, redirectURI, state, "access_denied", "用户拒绝授权")
 		return
 	}
 
@@ -384,5 +387,11 @@ func redirectOAuthError(c *gin.Context, redirectURI, state, code, desc string) {
 	if state != "" {
 		loc += "&state=" + url.QueryEscape(state)
 	}
-	c.JSON(http.StatusOK, gin.H{"redirect": loc})
+	// GET 是浏览器导航，必须真正跳转；POST 是站内确认页发起的 API 调用，
+	// 返回回调地址由前端执行导航，避免 axios 自动跟随外部/custom-scheme 回调。
+	if c.Request.Method == http.MethodPost {
+		c.JSON(http.StatusOK, gin.H{"redirect": loc})
+		return
+	}
+	c.Redirect(http.StatusFound, loc)
 }

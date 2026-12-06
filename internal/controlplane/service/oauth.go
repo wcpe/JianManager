@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 )
@@ -41,8 +42,10 @@ const (
 	OAuthAuthorizationCodeTTL = 60 * time.Second
 	OAuthAccessTokenTTL       = time.Hour
 	OAuthRefreshTokenTTL      = 30 * 24 * time.Hour
+	OAuthReadScope            = "mcp:read"
+	OAuthWriteScope           = "mcp:write"
 	// OAuthDefaultScope 未显式申请时的默认范围：只读权限。
-	OAuthDefaultScope = "mcp"
+	OAuthDefaultScope = OAuthReadScope
 )
 
 // OAuthService 外部连接器的授权服务器。
@@ -104,14 +107,14 @@ func (s *OAuthService) ValidateResource(resource string) error {
 	return nil
 }
 
-// ValidateScope 校验申请 scope。当前只暴露 mcp；未知 scope 必须拒绝而不是静默降级。
+// ValidateScope 校验申请 scope。未知 scope 必须拒绝而不是静默降级。
 func (s *OAuthService) ValidateScope(scope string) error {
 	if scope == "" {
 		return nil
 	}
 	seen := map[string]struct{}{}
 	for _, item := range strings.Fields(scope) {
-		if item != OAuthDefaultScope {
+		if item != OAuthReadScope && item != OAuthWriteScope {
 			return fmt.Errorf("oauth: 不支持的 scope %q", item)
 		}
 		if _, dup := seen[item]; dup {
@@ -120,6 +123,29 @@ func (s *OAuthService) ValidateScope(scope string) error {
 		seen[item] = struct{}{}
 	}
 	return nil
+}
+
+// OAuthScopeAllowsWrite 判断授权范围是否包含写能力。
+// 空 scope 在签发时已归一为默认只读；这里仍按只读处理以保持 fail-closed。
+func OAuthScopeAllowsWrite(scope string) bool {
+	for _, item := range strings.Fields(scope) {
+		if item == OAuthWriteScope {
+			return true
+		}
+	}
+	return false
+}
+
+// OAuthReadCapabilities 过滤 OAuth 只读授权允许保留的 agent 能力。
+func OAuthReadCapabilities(capabilities []string) []string {
+	out := make([]string, 0, len(capabilities))
+	for _, capability := range capabilities {
+		switch capability {
+		case AgentCapabilityNodeRead, AgentCapabilityInstanceRead, AgentCapabilityFileRead, AgentCapabilityBotRead, AgentCapabilityObservabilityRead:
+			out = append(out, capability)
+		}
+	}
+	return out
 }
 
 // deriveOAuthSigningKey 从主密钥派生 OAuth 专用签名子密钥。
@@ -338,6 +364,16 @@ func (s *OAuthService) IssueAuthorizationCode(clientID string, userID uint, redi
 	return code, nil
 }
 
+func oauthGrantRevoked(db *gorm.DB, userID uint, clientID string) (bool, error) {
+	var count int64
+	if err := db.Model(&model.OAuthGrantRevocation{}).
+		Where("user_id = ? AND client_id = ?", userID, clientID).
+		Count(&count).Error; err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
 // ConsumeAuthorizationCode 兑换授权码：校验 PKCE、一次性语义与有效期。
 //
 // 兑换成功即把该码标记 Used；同一码再次兑换会返回 ErrOAuthCodeUsed，
@@ -349,6 +385,13 @@ func (s *OAuthService) ConsumeAuthorizationCode(code, clientID, redirectURI, ver
 			return nil, ErrOAuthInvalidGrant
 		}
 		return nil, err
+	}
+	revoked, err := oauthGrantRevoked(s.db, rec.UserID, rec.ClientID)
+	if err != nil {
+		return nil, err
+	}
+	if revoked {
+		return nil, ErrOAuthInvalidGrant
 	}
 	if rec.Used {
 		return nil, ErrOAuthCodeUsed
@@ -506,6 +549,13 @@ func (s *OAuthService) RefreshTokens(refreshToken, clientID string) (*OAuthToken
 		if rec.ClientID != clientID {
 			return ErrOAuthInvalidGrant
 		}
+		revoked, err := oauthGrantRevoked(tx, rec.UserID, rec.ClientID)
+		if err != nil {
+			return err
+		}
+		if revoked {
+			return ErrOAuthRefreshRevoked
+		}
 		if !time.Now().Before(rec.ExpiresAt) {
 			// 过期令牌本身已无任何权力，不能再触发授权族撤销；否则公开客户端的
 			// 旧令牌持有人会获得「让当前有效 refresh token 全家失效」的破坏能力。
@@ -537,7 +587,6 @@ func (s *OAuthService) RefreshTokens(refreshToken, clientID string) (*OAuthToken
 			return nil
 		}
 
-		var err error
 		out, err = issueTokensWithDB(tx, s, rec.UserID, rec.ClientID, rec.Scope, rec.Resource, rec.SessionID)
 		if err != nil {
 			return err
@@ -682,6 +731,13 @@ func (s *OAuthService) ListUserGrants(userID uint) ([]OAuthGrantView, error) {
 	seen := map[string]bool{}
 	out := make([]OAuthGrantView, 0, len(rows))
 	for _, r := range rows {
+		revoked, err := oauthGrantRevoked(s.db, r.UserID, r.ClientID)
+		if err != nil {
+			return nil, err
+		}
+		if revoked {
+			continue
+		}
 		if seen[r.ClientID] {
 			continue
 		}
@@ -706,9 +762,23 @@ func (s *OAuthService) ListUserGrants(userID uint) ([]OAuthGrantView, error) {
 // 按 userID + clientID 而不是按记录 ID：同一次授权可能已轮换过多次刷新令牌，
 // 只撤销最新一条会留下旧链仍可用的漏洞。
 func (s *OAuthService) RevokeGrant(userID uint, clientID string) error {
-	return s.db.Model(&model.OAuthRefreshToken{}).
-		Where("user_id = ? AND client_id = ? AND revoked = ?", userID, clientID, false).
-		Update("revoked", true).Error
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		revocation := model.OAuthGrantRevocation{UserID: userID, ClientID: clientID}
+		// 并发撤销同一个授权族时只允许一行闸门；冲突不做更新，避免唯一索引错误
+		// 把已经完成的令牌/授权码清理误报成失败。
+		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&revocation).Error; err != nil {
+			return err
+		}
+		// 未兑换授权码也是授权链入口，必须随授权一并失效。
+		if err := tx.Model(&model.OAuthAuthorizationCode{}).
+			Where("user_id = ? AND client_id = ? AND used = ?", userID, clientID, false).
+			Update("used", true).Error; err != nil {
+			return err
+		}
+		return tx.Model(&model.OAuthRefreshToken{}).
+			Where("user_id = ? AND client_id = ? AND revoked = ?", userID, clientID, false).
+			Update("revoked", true).Error
+	})
 }
 
 // RevokeByRefreshToken 按刷新令牌明文撤销（RFC 7009 token 撤销端点用）。

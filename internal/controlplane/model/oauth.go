@@ -100,3 +100,17 @@ type OAuthRefreshToken struct {
 
 // TableName 显式指定表名。
 func (OAuthRefreshToken) TableName() string { return "oauth_refresh_tokens" }
+
+// OAuthGrantRevocation 是用户撤销某客户端授权后的独立闸门。
+// 不能只靠刷新令牌行：轮换事务可能已读过旧行、撤销扫描后才提交后继令牌。
+// 兑换授权码与每次刷新轮换都必须检查这个族级闸门。
+type OAuthGrantRevocation struct {
+	ID        uint      `gorm:"primaryKey" json:"id"`
+	UserID    uint      `gorm:"not null;uniqueIndex:idx_oauth_grant_revocation_user_client" json:"userId"`
+	ClientID  string    `gorm:"type:varchar(64);not null;uniqueIndex:idx_oauth_grant_revocation_user_client" json:"clientId"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// TableName 显式指定表名。
+func (OAuthGrantRevocation) TableName() string { return "oauth_grant_revocations" }

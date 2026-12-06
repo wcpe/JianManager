@@ -69,7 +69,7 @@ func oauthTestEnv(t *testing.T) (*gin.Engine, *service.OAuthService, *service.Ag
 		grp.POST("", func(c *gin.Context) {
 			p := middleware.GetAgentPrincipal(c)
 			c.JSON(http.StatusOK, gin.H{
-				"ok": true, "capabilities": len(p.Capabilities),
+				"ok": true, "capabilities": len(p.Capabilities), "capabilityList": p.Capabilities,
 				"instances": len(p.ScopedInstanceIDs), "nodes": len(p.ScopedNodeIDs),
 			})
 		})
@@ -111,7 +111,7 @@ func authorize(t *testing.T, r *gin.Engine, clientID, redirect, challenge, state
 		"client_id":             {clientID},
 		"redirect_uri":          {redirect},
 		"response_type":         {"code"},
-		"scope":                 {"mcp"},
+		"scope":                 {"mcp:write"},
 		"state":                 {state},
 		"resource":              {"https://jm.example.com/api/v1/mcp"},
 		"code_challenge":        {challenge},
@@ -475,7 +475,7 @@ func TestOAuth_SSEAudienceAndDuplicateScope(t *testing.T) {
 	require.NoError(t, err)
 	_, err = svc.ParseAccessToken(out.AccessToken)
 	require.NoError(t, err, "SSE 实际端点受众签发的令牌必须可用于 MCP")
-	require.Error(t, svc.ValidateScope("mcp mcp"), "重复 scope 不得签发不可用令牌")
+	require.Error(t, svc.ValidateScope("mcp:read mcp:read"), "重复 scope 不得签发不可用令牌")
 }
 
 func TestOAuth_RevokeRejectsBadClientSecret(t *testing.T) {
@@ -499,7 +499,7 @@ func TestOAuth_ConfirmRequiresPKCEAndResource(t *testing.T) {
 		"client_id":     {clientID},
 		"redirect_uri":  {redirect},
 		"response_type": {"code"},
-		"scope":         {"mcp"},
+		"scope":         {"mcp:write"},
 		"resource":      {"https://jm.example.com/api/v1/mcp"},
 	}
 	w := httptest.NewRecorder()
@@ -599,4 +599,126 @@ func TestOAuth_RevokeRequiresOwningClient(t *testing.T) {
 	revoke(owner, rotated)
 	status, _ = refresh(rotated)
 	require.Equal(t, http.StatusBadRequest, status, "持有令牌所属客户端撤销后必须不能续期")
+}
+
+func TestOAuthReadScopeFiltersWriteCapabilities(t *testing.T) {
+	r, svc, _, user := oauthTestEnv(t)
+	readTokens, err := svc.IssueTokens(user.ID, "client-read", service.OAuthDefaultScope, svc.ResourceURI())
+	require.NoError(t, err)
+	writeTokens, err := svc.IssueTokens(user.ID, "client-write", service.OAuthWriteScope, svc.ResourceURI())
+	require.NoError(t, err)
+
+	call := func(token string) map[string]any {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/mcp", strings.NewReader(`{}`))
+		req.Header.Set("Authorization", "Bearer "+token)
+		r.ServeHTTP(w, req)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var out map[string]any
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
+		return out
+	}
+	read := call(readTokens.AccessToken)
+	write := call(writeTokens.AccessToken)
+	require.Less(t, read["capabilities"].(float64), write["capabilities"].(float64), "默认只读授权不得继承写能力")
+	require.NotContains(t, read["capabilityList"], service.AgentCapabilityInstanceLife)
+	require.NotContains(t, read["capabilityList"], service.AgentCapabilityInstanceWrite)
+	require.Contains(t, read["capabilityList"], service.AgentCapabilityInstanceRead)
+	require.Contains(t, write["capabilityList"], service.AgentCapabilityInstanceLife)
+}
+
+func TestOAuthRevokeGrantBlocksAuthorizationCodeAndRefreshChain(t *testing.T) {
+	r, svc, _, user := oauthTestEnv(t)
+	const redirect = "https://client.example.com/oauth/callback"
+	clientID := registerClient(t, r, redirect)
+	verifier, challenge := pkcePair()
+	code := authorize(t, r, clientID, redirect, challenge, "state")
+
+	require.NoError(t, svc.RevokeGrant(user.ID, clientID))
+	_, err := svc.ConsumeAuthorizationCode(code, clientID, redirect, verifier)
+	require.Error(t, err, "撤销授权后未兑换授权码不得再换令牌")
+
+	tokens, err := svc.IssueTokens(user.ID, clientID, service.OAuthDefaultScope, svc.ResourceURI())
+	require.NoError(t, err)
+	require.NoError(t, svc.RevokeGrant(user.ID, clientID))
+	_, err = svc.RefreshTokens(tokens.RefreshToken, clientID)
+	require.ErrorIs(t, err, service.ErrOAuthRefreshRevoked, "撤销授权后刷新链不得继续轮换")
+}
+
+func TestOAuthAuthorizeGetRedirectsToInteractiveConfirmPage(t *testing.T) {
+	r, _, _, _ := oauthTestEnv(t)
+	const redirect = "https://client.example.com/oauth/callback"
+	clientID := registerClient(t, r, redirect)
+	_, challenge := pkcePair()
+	q := url.Values{
+		"client_id":             {clientID},
+		"redirect_uri":          {redirect},
+		"response_type":         {"code"},
+		"state":                 {"browser-state"},
+		"resource":              {"https://jm.example.com/api/v1/mcp"},
+		"code_challenge":        {challenge},
+		"code_challenge_method": {"S256"},
+	}
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/oauth/authorize?"+q.Encode(), nil)
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusFound, w.Code, "浏览器授权端点必须进入交互确认页而不是显示 JSON")
+	location, err := url.Parse(w.Header().Get("Location"))
+	require.NoError(t, err)
+	require.Equal(t, "/oauth/authorize", location.Path)
+	require.Equal(t, clientID, location.Query().Get("client_id"))
+	require.Equal(t, "ExampleClient", location.Query().Get("client_name"))
+	require.Equal(t, challenge, location.Query().Get("code_challenge"))
+}
+
+func TestOAuthAuthorizeGetErrorNavigatesBackToClient(t *testing.T) {
+	r, _, _, _ := oauthTestEnv(t)
+	const redirect = "https://client.example.com/oauth/callback"
+	clientID := registerClient(t, r, redirect)
+	q := url.Values{
+		"client_id":     {clientID},
+		"redirect_uri":  {redirect},
+		"response_type": {"token"},
+		"state":         {"err-state"},
+		"resource":      {"https://jm.example.com/api/v1/mcp"},
+	}
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/oauth/authorize?"+q.Encode(), nil)
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusFound, w.Code, "回调已验证的授权错误必须导航回客户端")
+	location, err := url.Parse(w.Header().Get("Location"))
+	require.NoError(t, err)
+	require.Equal(t, "unsupported_response_type", location.Query().Get("error"))
+	require.Equal(t, "err-state", location.Query().Get("state"))
+}
+
+func TestOAuthAuthorizeConfirmDenyReturnsClientCallback(t *testing.T) {
+	r, _, _, _ := oauthTestEnv(t)
+	const redirect = "https://client.example.com/oauth/callback"
+	clientID := registerClient(t, r, redirect)
+	_, challenge := pkcePair()
+	form := url.Values{
+		"client_id":             {clientID},
+		"redirect_uri":          {redirect},
+		"response_type":         {"code"},
+		"state":                 {"deny-state"},
+		"resource":              {"https://jm.example.com/api/v1/mcp"},
+		"code_challenge":        {challenge},
+		"code_challenge_method": {"S256"},
+		"decision":              {"deny"},
+	}
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/oauth/authorize", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code)
+	var out struct {
+		Redirect string `json:"redirect"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
+	callback, err := url.Parse(out.Redirect)
+	require.NoError(t, err)
+	require.Equal(t, "access_denied", callback.Query().Get("error"))
+	require.Equal(t, "deny-state", callback.Query().Get("state"))
+	require.Empty(t, callback.Query().Get("code"), "拒绝授权不得签发授权码")
 }

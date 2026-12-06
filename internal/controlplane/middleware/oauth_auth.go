@@ -48,7 +48,7 @@ func OAuthAuth(oauthSvc *service.OAuthService, agentSvc *service.AgentTokenServi
 			return
 		}
 
-		if claims.Scope != service.OAuthDefaultScope {
+		if err := oauthSvc.ValidateScope(claims.Scope); err != nil {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
 				"error":   "UNAUTHORIZED",
 				"message": "OAuth 令牌 scope 无效",
@@ -71,6 +71,9 @@ func OAuthAuth(oauthSvc *service.OAuthService, agentSvc *service.AgentTokenServi
 				"message": "OAuth 令牌对应的用户没有可用 MCP 权限",
 			})
 			return
+		}
+		if !service.OAuthScopeAllowsWrite(claims.Scope) {
+			p.Capabilities = service.OAuthReadCapabilities(p.Capabilities)
 		}
 		p.ActAsUserID = claims.UserID
 		// 用客户端标识占位名称，让审计能区分是哪个连接器在操作。
