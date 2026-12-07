@@ -621,7 +621,7 @@ func backfillBotStopError(db *gorm.DB) error {
 		return nil
 	}
 	if err := db.Model(&model.Bot{}).
-		Where("deleted_at IS NULL AND stress_session_id IN ? AND (stop_error = '' OR stop_error IS NULL) AND last_error <> ''", sessionIDs).
+		Where("deleted_at IS NULL AND stress_session_id IN ? AND status <> ? AND (stop_error = '' OR stop_error IS NULL) AND last_error <> ''", sessionIDs, model.BotStatusStopped).
 		Update("stop_error", gorm.Expr("last_error")).Error; err != nil {
 		return fmt.Errorf("回填 Bot stop_error 失败: %w", err)
 	}
@@ -661,10 +661,11 @@ func backfillBotDesiredState(db *gorm.DB) error {
 			return fmt.Errorf("回填 Bot desired_state 失败: %w", err)
 		}
 	}
-	// 其余仍为空或默认 stopped 的行保持 stopped；generation ≤0 修正为 1。
+	// 其余仍为空或默认 stopped 的行保持 stopped；只有非法 generation 才修正为 1。
+	// generation=1 本来就是合法现值，重复 Update 会连带刷新 updated_at，制造「重启即修改」假象。
 	if err := db.Model(&model.Bot{}).
-		Where("deleted_at IS NULL AND desired_state_generation <= 1").
-		Update("desired_state_generation", 1).Error; err != nil {
+		Where("deleted_at IS NULL AND desired_state_generation < 1").
+		UpdateColumn("desired_state_generation", 1).Error; err != nil {
 		return fmt.Errorf("回填 Bot desired_state_generation 失败: %w", err)
 	}
 	return nil

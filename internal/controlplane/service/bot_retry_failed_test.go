@@ -20,6 +20,17 @@ type retryFakeDispatcher struct {
 	last  *workerpb.ApplyBotBatchRequest
 }
 
+type steppingBotLoadClock struct {
+	now  time.Time
+	step time.Duration
+}
+
+func (c *steppingBotLoadClock) Now() time.Time {
+	current := c.now
+	c.now = c.now.Add(c.step)
+	return current
+}
+
 func (d *retryFakeDispatcher) ApplyBotCommandSchedules(context.Context, string, *workerpb.ApplyBotCommandSchedulesRequest) (*workerpb.ApplyBotCommandSchedulesResponse, error) {
 	return &workerpb.ApplyBotCommandSchedulesResponse{}, nil
 }
@@ -208,6 +219,42 @@ func TestRetryFailed_SkipsExpiredScenarioInsteadOfAccepting(t *testing.T) {
 	require.NoError(t, svc.finishStopSession(context.Background(), session.ID))
 	require.NoError(t, db.First(&session, session.ID).Error)
 	require.Equal(t, "waiting_runtime", botLoadStopIntentState(session.LastError), "原失败原因不得被当成停止派发失败")
+}
+
+func TestRetryFailed_MidDispatchExpiredRestoresFailureState(t *testing.T) {
+	_, db, session, bot, node, dispatcher := newRetryHarness(t)
+	base := time.Now().UTC()
+	clock := &steppingBotLoadClock{now: base, step: 2 * time.Minute}
+	svc := NewBotLoadExecutionService(db, nil, nil, nil, dispatcher, BotLoadGoroutineRunner{}, clock)
+	startedAt := base.Add(-time.Minute)
+	connectAt := startedAt.Add(time.Second)
+	scenario, err := ParseScenarioV2([]byte(`{"version":2,"seed":7,"cohorts":[{"key":"all","percent":100,"steps":[{"id":"step-1","type":"roam_in_area","observationStep":true,"durationMs":120000,"area":{"type":"radius","center":{"x":0,"y":64,"z":0},"radius":2}}]}]}`))
+	require.NoError(t, err)
+	snapshot, err := CanonicalScenarioSnapshot(scenario, false)
+	require.NoError(t, err)
+	batch := &model.BotLoadBatch{StressSessionID: session.ID, Ordinal: 1, State: model.BotLoadBatchRunning, PlannedCount: 1, ConnectStartAt: connectAt, ConnectIntervalMS: 1}
+	require.NoError(t, db.Create(batch).Error)
+	plan := BotLoadAllocationPlan{RunID: session.ID, RunUUID: session.UUID, TargetBots: 1, Allocations: []BotLoadAllocation{{BatchID: batch.UUID, Ordinal: 1, ExecutorNodeID: node.ID, ExecutorNodeUUID: node.UUID, ExecutorNodeName: node.Name, PlannedCount: 1, ConnectStartAt: connectAt, ConnectIntervalMS: 1, IdempotencyKey: "idem"}}}
+	rawPlan, err := json.Marshal(plan)
+	require.NoError(t, err)
+	require.NoError(t, db.Model(session).Updates(map[string]any{"scenario_snapshot": snapshot, "allocation_plan": string(rawPlan), "started_at": startedAt}).Error)
+	require.NoError(t, db.Model(bot).Updates(map[string]any{"uuid": stableBotLoadUUID(session.UUID + "|bot|1"), "load_batch_id": batch.ID, "cohort_key": "all", "error_code": "runtime_missing"}).Error)
+	session.ScenarioSnapshot = snapshot
+	session.StartedAt = &startedAt
+
+	result, err := svc.RetryFailed(context.Background(), session.ID, BotLoadRetryRequest{RequestID: uuid.NewString()})
+	require.NoError(t, err)
+	require.Equal(t, 0, result.Accepted)
+	require.Equal(t, 1, result.Skipped)
+	require.Zero(t, dispatcher.calls)
+
+	var loaded model.Bot
+	require.NoError(t, db.First(&loaded, bot.ID).Error)
+	require.Equal(t, model.BotStatusError, loaded.Status, "派发前场景已过期时必须恢复原失败状态，不能遗留 pending")
+	require.Equal(t, model.BotDesiredStopped, loaded.DesiredState)
+	require.Equal(t, int64(3), loaded.DesiredStateGeneration, "代次已递增后只能保持新代次，不能回滚")
+	require.Equal(t, "runtime_missing", loaded.ErrorCode, "派发前过期不得清空原错误码")
+	require.Equal(t, "RUNTIME_MISSING", loaded.LastError, "派发前过期不得清空原失败原因")
 }
 
 func TestRetryFailed_ErrorCodeFilteringAndSuccessTerminalExclusion(t *testing.T) {

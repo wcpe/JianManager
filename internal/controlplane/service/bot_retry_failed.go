@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -159,7 +158,7 @@ func (s *BotLoadExecutionService) applyRetryCandidates(ctx context.Context, sess
 		if buildErr != nil {
 			return 0, 0, nil, buildErr
 		}
-		if retryAssignmentExpired(assignment, time.Now().UTC().UnixMilli()) {
+		if retryAssignmentExpired(assignment, s.nowUnixMilli()) {
 			// 不递增代次：这不是重试下发，而是把已经不可能再执行的场景收敛为停止意图。
 			// 代次条件避免覆盖并发的新 desired 写入；并发赢时本 Bot 仍按过期跳过本次重试。
 			if err := s.db.WithContext(ctx).Model(&model.Bot{}).
@@ -174,6 +173,12 @@ func (s *BotLoadExecutionService) applyRetryCandidates(ctx context.Context, sess
 			continue
 		}
 		actionable = append(actionable, bot)
+	}
+
+	// 事务会先把候选置为 pending 并清空错误；若分片等待期间场景过期，必须能恢复这些原失败事实。
+	originalByID := make(map[uint]model.Bot, len(actionable))
+	for _, bot := range actionable {
+		originalByID[bot.ID] = bot
 	}
 
 	// 事务内 bump generation、清 last_error、desired=running。
@@ -248,8 +253,14 @@ func (s *BotLoadExecutionService) applyRetryCandidates(ctx context.Context, sess
 				message := item.lastErr
 				if errorCode == "scenario_expired" {
 					// 代次只能单调前进，不能回滚：reconcile 可能已经按新代次同步过。
-					// 用同一新代次落停止意图即可；status/error 仍是原失败事实，不能抹掉。
-					if err := s.db.WithContext(ctx).Model(&model.Bot{}).Where("id = ? AND desired_state_generation = ?", item.bot.ID, item.bot.DesiredStateGeneration).Updates(retryScenarioExpiredUpdates(item.bot.DesiredStateGeneration)).Error; err != nil {
+					// 用同一新代次落停止意图；同时恢复事务前保存的原失败事实，不能让未派发的 Bot 卡在 pending。
+					updates := retryScenarioExpiredUpdates(item.bot.DesiredStateGeneration)
+					if original, ok := originalByID[item.bot.ID]; ok {
+						updates["status"] = original.Status
+						updates["last_error"] = original.LastError
+						updates["error_code"] = original.ErrorCode
+					}
+					if err := s.db.WithContext(ctx).Model(&model.Bot{}).Where("id = ? AND desired_state_generation = ?", item.bot.ID, item.bot.DesiredStateGeneration).Updates(updates).Error; err != nil {
 						message += "；标记停止意图失败: " + err.Error()
 					}
 				}
@@ -317,7 +328,7 @@ func (s *BotLoadExecutionService) dispatchRetryBotChunk(ctx context.Context, ses
 		}
 		// Apply 按 50 个分片串行等待 Worker 回执；前序分片可能把后序 Bot 拖过场景截止时间。
 		// 因此每个分片真正下发前必须重查，不能只依赖事务开始前的预过滤。
-		if retryAssignmentExpired(assignment, time.Now().UTC().UnixMilli()) {
+		if retryAssignmentExpired(assignment, s.nowUnixMilli()) {
 			items = append(items, botLoadDispatchItem{
 				bot: *bot, accepted: false, errorCode: "scenario_expired", lastErr: "场景运行截止时间已过",
 			})
@@ -329,7 +340,7 @@ func (s *BotLoadExecutionService) dispatchRetryBotChunk(ctx context.Context, ses
 			assignment.ResumeStepId = bot.CurrentStepID
 		}
 		// retry 立即连接，不等待原 connectNotBefore。
-		assignment.ConnectNotBeforeUnixMs = time.Now().UTC().UnixMilli()
+		assignment.ConnectNotBeforeUnixMs = s.nowUnixMilli()
 		assignments = append(assignments, assignment)
 		assignmentBots = append(assignmentBots, *bot)
 	}
@@ -348,6 +359,10 @@ func (s *BotLoadExecutionService) dispatchRetryBotChunk(ctx context.Context, ses
 	}
 	response, rpcErr := s.applyBotLoadBatch(ctx, nodeUUID, request)
 	return append(items, normalizeBotLoadDispatchItems(assignmentBots, request, response, rpcErr)...), nil
+}
+
+func (s *BotLoadExecutionService) nowUnixMilli() int64 {
+	return s.clock.Now().UTC().UnixMilli()
 }
 
 func retryScenarioExpiredUpdates(generation int64) map[string]any {

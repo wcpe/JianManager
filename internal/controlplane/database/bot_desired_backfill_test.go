@@ -47,9 +47,11 @@ func TestBackfillBotDesiredState_ActiveSessionRunning(t *testing.T) {
 		InstanceID: instance.ID, StressSessionID: &session.ID, Name: "protected",
 		Status: model.BotStatusError, DesiredState: model.BotDesiredStopped, DesiredStateGeneration: 2,
 	}
+	orphanUpdatedAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	orphan := &model.Bot{
 		InstanceID: instance.ID, Name: "orphan",
 		Status: model.BotStatusConnected, DesiredState: model.BotDesiredStopped, DesiredStateGeneration: 1,
+		UpdatedAt: orphanUpdatedAt,
 	}
 	require.NoError(t, db.Create(active).Error)
 	require.NoError(t, db.Create(stopped).Error)
@@ -70,6 +72,7 @@ func TestBackfillBotDesiredState_ActiveSessionRunning(t *testing.T) {
 	require.Equal(t, model.BotDesiredStopped, loadedProtected.DesiredState, "显式停止意图不得被重启回填改回 running")
 	require.Equal(t, model.BotDesiredStopped, loadedOrphan.DesiredState)
 	require.Equal(t, int64(1), loadedStopped.DesiredStateGeneration)
+	require.True(t, loadedOrphan.UpdatedAt.Equal(orphanUpdatedAt), "幂等回填不得触碰本已正确的 generation=1 行的 updated_at，实际 %v", loadedOrphan.UpdatedAt)
 }
 
 func TestBackfillBotDesiredState_LegacyTableAfterMigrate(t *testing.T) {
@@ -147,8 +150,14 @@ func TestBackfillBotStopErrorCopiesLegacyFailure(t *testing.T) {
 		InstanceID: instance.ID, StressSessionID: &session.ID, Name: "b",
 		Status: model.BotStatusError, DesiredState: model.BotDesiredStopped, LastError: "Worker 不可达",
 	}
+	stoppedBot := &model.Bot{
+		InstanceID: instance.ID, StressSessionID: &session.ID, Name: "stopped",
+		Status: model.BotStatusStopped, DesiredState: model.BotDesiredStopped, LastError: "join 超时",
+	}
 	require.NoError(t, db.Create(bot).Error)
+	require.NoError(t, db.Create(stoppedBot).Error)
 	require.NoError(t, db.Model(bot).Update("stop_error", nil).Error, "模拟旧库新增列后的 NULL")
+	require.NoError(t, db.Model(stoppedBot).Update("stop_error", nil).Error, "模拟旧库新增列后的 NULL")
 
 	require.NoError(t, backfillBotStopError(db))
 	require.NoError(t, backfillBotStopError(db))
@@ -157,4 +166,8 @@ func TestBackfillBotStopErrorCopiesLegacyFailure(t *testing.T) {
 	require.NoError(t, db.First(&loaded, bot.ID).Error)
 	require.Equal(t, "Worker 不可达", loaded.StopError)
 	require.Equal(t, "Worker 不可达", loaded.LastError, "迁移不得抹掉原失败现场")
+	var loadedStopped model.Bot
+	require.NoError(t, db.First(&loadedStopped, stoppedBot.ID).Error)
+	require.Empty(t, loadedStopped.StopError, "已停止 Bot 的原连接错误不得被迁移成停止派发失败")
+	require.Equal(t, "join 超时", loadedStopped.LastError)
 }
