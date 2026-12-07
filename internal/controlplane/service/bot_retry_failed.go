@@ -75,6 +75,11 @@ func (s *BotLoadExecutionService) RetryFailed(ctx context.Context, sessionID uin
 		return nil, ErrBotLoadInvalidState
 	}
 
+	// desired 变更与分片判定是一个临界区：快照对账若穿插进来，可能先按新代次启动 Bot，
+	// 再被过期重试的回写覆盖运行状态。按会话串行后，对账只看到重试前或重试后的完整状态。
+	unlockSession := s.lockBotLoadSession(session.UUID)
+	defer unlockSession()
+
 	candidates, err := s.selectRetryCandidates(ctx, session, req)
 	if err != nil {
 		return nil, err
@@ -253,15 +258,18 @@ func (s *BotLoadExecutionService) applyRetryCandidates(ctx context.Context, sess
 				message := item.lastErr
 				if errorCode == "scenario_expired" {
 					// 代次只能单调前进，不能回滚：reconcile 可能已经按新代次同步过。
-					// 用同一新代次落停止意图；同时恢复事务前保存的原失败事实，不能让未派发的 Bot 卡在 pending。
-					updates := retryScenarioExpiredUpdates(item.bot.DesiredStateGeneration)
-					if original, ok := originalByID[item.bot.ID]; ok {
-						updates["status"] = original.Status
-						updates["last_error"] = original.LastError
-						updates["error_code"] = original.ErrorCode
-					}
-					if err := s.db.WithContext(ctx).Model(&model.Bot{}).Where("id = ? AND desired_state_generation = ?", item.bot.ID, item.bot.DesiredStateGeneration).Updates(updates).Error; err != nil {
+					// 停止意图与原失败事实分开写；后者只在行仍保持事务制造的 pending/空错误时恢复，
+					// 避免覆盖 Worker 或对账刚刚上报的新运行状态。
+					if err := s.db.WithContext(ctx).Model(&model.Bot{}).Where("id = ? AND desired_state_generation = ?", item.bot.ID, item.bot.DesiredStateGeneration).Updates(retryScenarioExpiredUpdates(item.bot.DesiredStateGeneration)).Error; err != nil {
 						message += "；标记停止意图失败: " + err.Error()
+					}
+					if original, ok := originalByID[item.bot.ID]; ok {
+						restore := map[string]any{"status": original.Status, "last_error": original.LastError, "error_code": original.ErrorCode}
+						if err := s.db.WithContext(ctx).Model(&model.Bot{}).
+							Where("id = ? AND desired_state_generation = ? AND status = ? AND (last_error = '' OR last_error IS NULL) AND (error_code = '' OR error_code IS NULL)", item.bot.ID, item.bot.DesiredStateGeneration, model.BotStatusPending).
+							Updates(restore).Error; err != nil {
+							message += "；恢复原失败状态失败: " + err.Error()
+						}
 					}
 				}
 				itemErrors = append(itemErrors, BotLoadRetryItemError{

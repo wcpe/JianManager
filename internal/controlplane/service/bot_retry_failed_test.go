@@ -21,13 +21,19 @@ type retryFakeDispatcher struct {
 }
 
 type steppingBotLoadClock struct {
-	now  time.Time
-	step time.Duration
+	now   time.Time
+	step  time.Duration
+	calls int
+	onNow func(call int)
 }
 
 func (c *steppingBotLoadClock) Now() time.Time {
 	current := c.now
 	c.now = c.now.Add(c.step)
+	c.calls++
+	if c.onNow != nil {
+		c.onNow(c.calls)
+	}
 	return current
 }
 
@@ -90,6 +96,29 @@ func newRetryHarness(t *testing.T) (*BotLoadExecutionService, *gorm.DB, *model.B
 	dispatcher := &retryFakeDispatcher{}
 	svc := NewBotLoadExecutionService(db, nil, nil, nil, dispatcher, BotLoadGoroutineRunner{}, botFleetTestClock{now: time.Now().UTC()})
 	return svc, db, session, bot, node, dispatcher
+}
+
+func TestBotLoadSessionLockSerializesSessionCriticalSections(t *testing.T) {
+	svc := NewBotLoadExecutionService(nil, nil, nil, nil, nil, BotLoadGoroutineRunner{}, nil)
+	unlock := svc.lockBotLoadSession("session-1")
+	acquired := make(chan struct{})
+	go func() {
+		secondUnlock := svc.lockBotLoadSession("session-1")
+		close(acquired)
+		secondUnlock()
+	}()
+
+	select {
+	case <-acquired:
+		t.Fatal("同会话临界区在持锁期间被并发进入")
+	case <-time.After(20 * time.Millisecond):
+	}
+	unlock()
+	select {
+	case <-acquired:
+	case <-time.After(time.Second):
+		t.Fatal("释放锁后同会话临界区仍无法进入")
+	}
 }
 
 func TestRetryFailed_BumpsGenerationAndDispatches(t *testing.T) {
@@ -255,6 +284,43 @@ func TestRetryFailed_MidDispatchExpiredRestoresFailureState(t *testing.T) {
 	require.Equal(t, int64(3), loaded.DesiredStateGeneration, "代次已递增后只能保持新代次，不能回滚")
 	require.Equal(t, "runtime_missing", loaded.ErrorCode, "派发前过期不得清空原错误码")
 	require.Equal(t, "RUNTIME_MISSING", loaded.LastError, "派发前过期不得清空原失败原因")
+}
+
+func TestRetryFailed_MidDispatchExpiredDoesNotOverwriteNewRuntimeState(t *testing.T) {
+	_, db, session, bot, node, dispatcher := newRetryHarness(t)
+	base := time.Now().UTC()
+	clock := &steppingBotLoadClock{now: base, step: 2 * time.Minute}
+	svc := NewBotLoadExecutionService(db, nil, nil, nil, dispatcher, BotLoadGoroutineRunner{}, clock)
+	startedAt := base.Add(-time.Minute)
+	connectAt := startedAt.Add(time.Second)
+	scenario, err := ParseScenarioV2([]byte(`{"version":2,"seed":7,"cohorts":[{"key":"all","percent":100,"steps":[{"id":"step-1","type":"roam_in_area","observationStep":true,"durationMs":120000,"area":{"type":"radius","center":{"x":0,"y":64,"z":0},"radius":2}}]}]}`))
+	require.NoError(t, err)
+	snapshot, err := CanonicalScenarioSnapshot(scenario, false)
+	require.NoError(t, err)
+	batch := &model.BotLoadBatch{StressSessionID: session.ID, Ordinal: 1, State: model.BotLoadBatchRunning, PlannedCount: 1, ConnectStartAt: connectAt, ConnectIntervalMS: 1}
+	require.NoError(t, db.Create(batch).Error)
+	plan := BotLoadAllocationPlan{RunID: session.ID, RunUUID: session.UUID, TargetBots: 1, Allocations: []BotLoadAllocation{{BatchID: batch.UUID, Ordinal: 1, ExecutorNodeID: node.ID, ExecutorNodeUUID: node.UUID, ExecutorNodeName: node.Name, PlannedCount: 1, ConnectStartAt: connectAt, ConnectIntervalMS: 1, IdempotencyKey: "idem"}}}
+	rawPlan, err := json.Marshal(plan)
+	require.NoError(t, err)
+	require.NoError(t, db.Model(session).Updates(map[string]any{"scenario_snapshot": snapshot, "allocation_plan": string(rawPlan), "started_at": startedAt}).Error)
+	require.NoError(t, db.Model(bot).Updates(map[string]any{"uuid": stableBotLoadUUID(session.UUID + "|bot|1"), "load_batch_id": batch.ID, "cohort_key": "all", "error_code": "runtime_missing"}).Error)
+	session.ScenarioSnapshot = snapshot
+	session.StartedAt = &startedAt
+	clock.onNow = func(call int) {
+		if call == 2 {
+			require.NoError(t, db.Model(&model.Bot{}).Where("id = ?", bot.ID).Updates(map[string]any{"status": model.BotStatusConnected}).Error)
+		}
+	}
+
+	result, err := svc.RetryFailed(context.Background(), session.ID, BotLoadRetryRequest{RequestID: uuid.NewString()})
+	require.NoError(t, err)
+	require.Equal(t, 0, result.Accepted)
+	require.Equal(t, 1, result.Skipped)
+
+	var loaded model.Bot
+	require.NoError(t, db.First(&loaded, bot.ID).Error)
+	require.Equal(t, model.BotDesiredStopped, loaded.DesiredState)
+	require.Equal(t, model.BotStatusConnected, loaded.Status, "过期回写不得覆盖 Worker 刚上报的新运行状态")
 }
 
 func TestRetryFailed_ErrorCodeFilteringAndSuccessTerminalExclusion(t *testing.T) {

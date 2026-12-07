@@ -149,6 +149,11 @@ type botLoadSerialQueue struct {
 	identities map[string]struct{}
 }
 
+type botLoadSessionLock struct {
+	mu   sync.RWMutex
+	refs int
+}
+
 // ScenarioRunLifecycle 收束场景内存任务，不介入后续运行状态机字段。
 type ScenarioRunLifecycle interface {
 	StopRun(runID string)
@@ -175,10 +180,11 @@ type BotLoadExecutionService struct {
 	// intents 可选：schemaVersion=2 会话 stop 时走 V2 状态机并写 bot_load_run_events。
 	intents *BotLoadRunIntentService
 
-	startMu     sync.Mutex
-	taskMu      sync.Mutex
-	tasks       map[string]struct{}
-	serialTasks map[string]*botLoadSerialQueue
+	startMu      sync.Mutex
+	taskMu       sync.Mutex
+	tasks        map[string]struct{}
+	serialTasks  map[string]*botLoadSerialQueue
+	sessionLocks map[string]*botLoadSessionLock
 }
 
 // NewBotLoadExecutionService 创建可注入容量、RPC、runner 和时钟的分布式运行核心。
@@ -190,7 +196,7 @@ func NewBotLoadExecutionService(db *gorm.DB, capacities BotLoadCapacityRefresher
 		db: db, capacities: capacities, reservations: reservations, signer: signer,
 		dispatcher: dispatcher, runner: runner, clock: normalizeBotLoadClock(clock),
 		resolver: NewBotExecutorResolver(db), tasks: make(map[string]struct{}),
-		serialTasks: make(map[string]*botLoadSerialQueue),
+		serialTasks: make(map[string]*botLoadSerialQueue), sessionLocks: make(map[string]*botLoadSessionLock),
 	}
 }
 
@@ -1949,6 +1955,10 @@ func (s *BotLoadExecutionService) ReconcileBotFleetSnapshot(ctx context.Context,
 	if snapshot == nil {
 		return nil
 	}
+	// retry-failed 会先改 desired，再按分片等待 Worker 回执。快照对账必须与其串行，
+	// 否则会在重试判定场景过期前抢先补发 running assignment，之后的过期回写便可能覆盖新运行状态。
+	unlockSession := s.rlockBotLoadSession(sessionUUID)
+	defer unlockSession()
 	key := "reconcile:" + stableBotLoadDigest(fmt.Sprintf("%d|%s|%s|%d|%d", nodeID, nodeUUID, sessionUUID, snapshot.CapacityGeneration, snapshot.ObservedAtUnixMs))
 	if !s.beginTask(key) {
 		return nil
@@ -2371,6 +2381,46 @@ func (s *BotLoadExecutionService) drainLifecycle(key string) {
 				s.taskMu.Unlock()
 				return
 			}
+		}
+		s.taskMu.Unlock()
+	}
+}
+
+func (s *BotLoadExecutionService) lockBotLoadSession(sessionUUID string) func() {
+	s.taskMu.Lock()
+	lock := s.sessionLocks[sessionUUID]
+	if lock == nil {
+		lock = &botLoadSessionLock{}
+		s.sessionLocks[sessionUUID] = lock
+	}
+	lock.refs++
+	s.taskMu.Unlock()
+
+	lock.mu.Lock()
+	return s.unlockBotLoadSession(sessionUUID, lock, lock.mu.Unlock)
+}
+
+func (s *BotLoadExecutionService) rlockBotLoadSession(sessionUUID string) func() {
+	s.taskMu.Lock()
+	lock := s.sessionLocks[sessionUUID]
+	if lock == nil {
+		lock = &botLoadSessionLock{}
+		s.sessionLocks[sessionUUID] = lock
+	}
+	lock.refs++
+	s.taskMu.Unlock()
+
+	lock.mu.RLock()
+	return s.unlockBotLoadSession(sessionUUID, lock, lock.mu.RUnlock)
+}
+
+func (s *BotLoadExecutionService) unlockBotLoadSession(sessionUUID string, lock *botLoadSessionLock, unlock func()) func() {
+	return func() {
+		unlock()
+		s.taskMu.Lock()
+		lock.refs--
+		if lock.refs == 0 {
+			delete(s.sessionLocks, sessionUUID)
 		}
 		s.taskMu.Unlock()
 	}
