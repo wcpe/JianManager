@@ -57,6 +57,7 @@ type Config struct {
 	GRPC        GRPCConfig        `mapstructure:"grpc"`
 	Database    DatabaseConfig    `mapstructure:"database"`
 	JWT         JWTConfig         `mapstructure:"jwt"`
+	OAuth       OAuthConfig       `mapstructure:"oauth"`
 	Log         LogConfig         `mapstructure:"log"`
 	FileVersion FileVersionConfig `mapstructure:"file_version"`
 	ClientDist  ClientDistConfig  `mapstructure:"client_dist"`
@@ -228,6 +229,14 @@ type GRPCConfig struct {
 type DatabaseConfig struct {
 	Driver string `mapstructure:"driver"`
 	DSN    string `mapstructure:"dsn"`
+}
+
+// OAuthConfig OAuth 2.1 授权服务器配置。
+type OAuthConfig struct {
+	// IssuerURL 对外固定的授权服务器 issuer（如 https://cp.example.com），不带尾斜杠。
+	// 留空时开发态回退 http://localhost:<server.port>；生产反代部署必须显式配置，
+	// 不能按请求 Host 动态推导，否则 Host 头会污染令牌 iss 与发现元数据。
+	IssuerURL string `mapstructure:"issuer_url"`
 }
 
 // JWTConfig JWT 认证配置。
@@ -457,6 +466,8 @@ func Load(path string) (*Config, error) {
 	v.SetDefault("jwt.secret", defaultJWTSecret)
 	v.SetDefault("jwt.access_ttl", "15m")
 	v.SetDefault("jwt.refresh_ttl", "168h")
+	// OAuth issuer 默认空：main 在 dev 下回退 localhost；生产应显式配置。
+	v.SetDefault("oauth.issuer_url", "")
 	// CP↔Worker WS 令牌密钥：默认空 = 生产 autogen 持久化 / dev 回退。
 	v.SetDefault("jwt.ws_secret", "")
 	v.SetDefault("log.level", "info")

@@ -57,9 +57,8 @@ var agentCapabilitiesForPermissions = map[string][]string{
 	"monitor.read": {AgentCapabilityObservabilityRead},
 	"stats.read":   {AgentCapabilityObservabilityRead},
 
-	// 内容运维（file.* 在 agent 能力目录里没有独立能力项：
-	// 文件工具的 action 走 instance.content，故此处映射到它，不造不存在的能力名）
-	"file.read":  {AgentCapabilityInstanceRead},
+	// 文件/配置读有独立能力：instance.read 只看实例元数据，不能绕过面板 file.read 读内容。
+	"file.read":  {AgentCapabilityFileRead},
 	"file.write": {AgentCapabilityInstanceContent},
 
 	// Bot 与压测
@@ -87,7 +86,8 @@ var capabilityRequiredPermissions = map[string][]string{
 	AgentCapabilityNodeRead:            {"node.read"},
 	AgentCapabilityNodeOperate:         {"node.manage"},
 	AgentCapabilityNodeDestructive:     {"node.manage"},
-	AgentCapabilityInstanceRead:        {"instance.read", "file.read"},
+	AgentCapabilityInstanceRead:        {"instance.read"},
+	AgentCapabilityFileRead:            {"file.read"},
 	AgentCapabilityInstanceWrite:       {"instance.write"},
 	AgentCapabilityInstanceLife:        {"instance.operate"},
 	AgentCapabilityInstanceCommand:     {"instance.operate"},
@@ -99,6 +99,12 @@ var capabilityRequiredPermissions = map[string][]string{
 	AgentCapabilityBotManage:           {"bot.manage"},
 	AgentCapabilityBotLoad:             {"bot.manage"},
 	AgentCapabilityObservabilityRead:   {"monitor.read", "log.read", "stats.read"},
+}
+
+// RequiredPermissionsForCapability 返回能力对应的 RBAC 权限节点候选。
+// 返回 nil 表示未知能力；调用方必须按 fail-closed 处理。
+func RequiredPermissionsForCapability(capability string) []string {
+	return capabilityRequiredPermissions[capability]
 }
 
 // CanWithCapability 判断用户是否具备某个 agent 能力（按反查表落到权限节点）。
@@ -188,7 +194,7 @@ func AssistantPrincipalForOwner(authz *AuthzService, owner uint) (*AgentPrincipa
 		}
 		instanceIDs = ids
 		var nids []uint
-		if err := authz.db.Model(&model.Node{}).Pluck("id", &nids).Error; err != nil {
+		if err := authz.db.Model(&model.Node{}).Unscoped().Pluck("id", &nids).Error; err != nil {
 			return nil, fmt.Errorf("查询节点列表失败: %w", err)
 		}
 		nodeIDs = nids
@@ -198,18 +204,12 @@ func AssistantPrincipalForOwner(authz *AuthzService, owner uint) (*AgentPrincipa
 			return nil, ierr
 		}
 		instanceIDs = ids
-		// 非管理员的节点可见性来自 UserAccess.Nodes。
-		// 该集合的键是**节点标识**（uuid 或名称，取决于授权来源），不是数字 id，
-		// 因此必须回表解析——把字符串直接当 id 会得到 0，scope 静默变空。
-		if len(access.Nodes) > 0 {
-			keys := make([]string, 0, len(access.Nodes))
-			for k := range access.Nodes {
-				keys = append(keys, k)
-			}
+		// UserAccess.Nodes 装的是 RBAC 权限名（node.read 等），不是 Worker 节点标识。
+		// 节点面板对该权限的语义是可见节点列表，因此这里按权限枚举真实节点；
+		// 同时标记节点 scope 不继承实例，实例权限仍只来自实例/组授权。
+		if access.HasNode("node.read") || access.HasNode("node.manage") {
 			var ids []uint
-			if err := authz.db.Model(&model.Node{}).
-				Where("uuid IN ? OR name IN ?", keys, keys).
-				Pluck("id", &ids).Error; err != nil {
+			if err := authz.db.Model(&model.Node{}).Unscoped().Pluck("id", &ids).Error; err != nil {
 				return nil, fmt.Errorf("查询可访问节点失败: %w", err)
 			}
 			nodeIDs = ids
@@ -227,7 +227,10 @@ func AssistantPrincipalForOwner(authz *AuthzService, owner uint) (*AgentPrincipa
 		PolicyVersion:     AgentPolicyVersionV2,
 		ScopedInstanceIDs: instanceIDs,
 		ScopedNodeIDs:     nodeIDs,
-		Capabilities:      capList,
+		// 平台管理员已显式持有全部实例 scope，节点继承不会扩大权限；
+		// 关闭继承只保护非管理员，避免 node.read 可见性反向授予实例访问。
+		NodeScopeNoInstanceInheritance: !access.IsPlatformAdmin,
+		Capabilities:                   capList,
 	}, nil
 }
 

@@ -551,6 +551,7 @@
     "configAdopt": "Config adoption",
     "configDeliveries": "Config delivery",
     "myTokens": "My Tokens",
+    "oauthGrants": "OAuth Grants",
     "probeManaged": "Probe management"
   },
   "console": {
@@ -3692,6 +3693,7 @@
       "nodeOperate": "Node operate (maintenance)",
       "nodeDestructive": "Node destructive",
       "instanceRead": "Instance read",
+      "fileRead": "File read",
       "instanceLife": "Instance lifecycle (start/stop/restart)",
       "instanceCommand": "Instance command",
       "instanceProvision": "Instance provision/import/clone",
@@ -7300,7 +7302,6 @@
     "progressLabel": "Processed {{done}} / {{total}}",
     "progressHint": "Closing the panel or losing connection does not cancel dispatched commands; they keep running to completion."
   },
-
   "bridgeStatus": {
     "title": "Bridge line",
     "description": "Health of the CP ↔ Worker ↔ probe line itself; unrelated to business domains",
@@ -7322,7 +7323,6 @@
     "lastDisconnectReason": "Last disconnect reason: {{reason}}",
     "loadFailed": "Cannot load bridge line status"
   },
-
   "bridgeSubscription": {
     "title": "Event subscription",
     "description": "Control which events the probe reports to reduce uplink traffic",
@@ -7342,6 +7342,36 @@
     "notApplied": "Subscription not applied: the probe may be disconnected",
     "applyFailed": "Failed to apply subscription",
     "unknownNotice": "The effective subscription cannot be read back (the API is write-only): the lists below are an empty starting point, not the probe's current subscription. Once you submit, your submission becomes authoritative."
+  },
+  "oauthAuthorize": {
+    "title": "Authorize external client",
+    "subtitle": "\"{{name}}\" requests access to JianManager MCP on your behalf. Confirming returns an authorization code to that client.",
+    "client": "Client",
+    "scope": "Scope",
+    "defaultScope": "mcp:read (read-only default)",
+    "warning": "Authorize only clients you trust. A write scope lets the client operate instances within your existing permissions; you can revoke it anytime in OAuth grant settings.",
+    "approve": "Authorize",
+    "deny": "Deny",
+    "approving": "Authorizing…",
+    "denying": "Denying…",
+    "invalid": "The authorization request is missing required parameters. Restart the connection from the client.",
+    "failed": "Authorization request failed"
+  },
+  "oauthGrants": {
+    "title": "OAuth Grants",
+    "subtitle": "External clients allowed to act on your behalf. Revoking takes effect immediately and cannot be renewed.",
+    "client": "Client",
+    "scope": "Scope",
+    "authorizedAt": "Authorized",
+    "expiresAt": "Expires",
+    "actions": "Actions",
+    "revoke": "Revoke",
+    "revoked": "Authorization revoked",
+    "revokeFailed": "Revoke failed",
+    "revokeTitle": "Revoke this client's authorization?",
+    "revokeBody": "After revoking, the refresh token for \"{{name}}\" is invalidated immediately and cannot be renewed. Access tokens already issued remain valid until they expire (at most one hour).",
+    "loadFailed": "Failed to load grants",
+    "empty": "No external client has been authorized",
+    "emptyHint": "When a third-party tool or AI assistant connects via OAuth, its grant appears here and you can revoke it at any time."
   }
-
 }

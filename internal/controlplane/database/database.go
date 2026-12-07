@@ -2,6 +2,8 @@ package database
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"log"
@@ -158,6 +160,13 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.UserToken{},
 		// 设备授权一次性码（RFC 8628）。
 		&model.DeviceCode{},
+		// OAuth 2.1 授权服务器：外部客户端无法使用长期 Token，
+		// 必须走 Authorization Code + PKCE。三张表分别是动态注册客户端、
+		// 一次性授权码、可轮换刷新令牌。
+		&model.OAuthClient{},
+		&model.OAuthAuthorizationCode{},
+		&model.OAuthRefreshToken{},
+		&model.OAuthGrantRevocation{},
 		// Agent 调用流水：读+写 Ops 与日后 MCP tool。
 		&model.AgentCallLog{},
 		&model.AgentTransferTicket{},
@@ -356,6 +365,11 @@ func AutoMigrate(db *gorm.DB) error {
 	if err := migrateRetireBusinessTables(db); err != nil {
 		return err
 	}
+	// OAuth 授权族迁移：旧 user+client 级撤销行必须落成当时已存在的授权族，
+	// 否则要么误永久拉黑重新授权，要么让撤销绕过存活。
+	if err := migrateOAuthGrantRevocationFamilies(db); err != nil {
+		return err
+	}
 	// 幂等归正 role=beacon 的历史实例 type（早期误记为 minecraft_java）→ generic，
 	// 并顺带归零非适用实例的历史脏 probe_port。best-effort：这是「仅告警/补偿」的数据归正，
 	// 不承担 CP 启动的关键路径（失败不阻断启动，仅日志告警，因而不 return err）。
@@ -377,6 +391,148 @@ func AutoMigrate(db *gorm.DB) error {
 		slog.Warn("预置推荐告警规则未完成（不阻断启动）", "error", err)
 	}
 	return nil
+}
+
+// migrateOAuthGrantRevocationFamilies 把授权族列上线前的 user+client 级撤销迁移为族级撤销。
+//
+// 旧行只知道用户与客户端，不知道当时撤销的是哪条授权链。启动迁移是唯一能在流量进入前
+// 盘点既有授权码/刷新链的时机：先给遗留空 session_id 行补族标识，再把旧撤销行展开到这些
+// 既有族并删除旧行。这样旧授权链仍被撤销，而同一客户端之后重新授权生成的新族不受牵连。
+func migrateOAuthGrantRevocationFamilies(db *gorm.DB) error {
+	if !db.Migrator().HasTable("oauth_grant_revocations") {
+		return nil
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		// 初版撤销表的唯一索引只有 (user_id, client_id)。族级撤销会为同一对键写多行，
+		// 必须先退役旧索引；AutoMigrate 不会自动改写既有索引定义。
+		if err := tx.Exec("DROP INDEX IF EXISTS idx_oauth_grant_revocation_user_client").Error; err != nil {
+			return fmt.Errorf("删除旧 OAuth 撤销唯一索引失败: %w", err)
+		}
+		if err := tx.Exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_oauth_grant_revocation_chain ON oauth_grant_revocations (user_id, client_id, session_id)").Error; err != nil {
+			return fmt.Errorf("重建 OAuth 撤销授权族唯一索引失败: %w", err)
+		}
+		if err := backfillOAuthCodeSessions(tx); err != nil {
+			return err
+		}
+		if err := backfillOAuthRefreshSessions(tx); err != nil {
+			return err
+		}
+
+		type legacyRevocation struct {
+			ID       uint
+			UserID   uint
+			ClientID string
+		}
+		var legacy []legacyRevocation
+		if err := tx.Table("oauth_grant_revocations").
+			Select("id, user_id, client_id").
+			Where("session_id IS NULL OR session_id = ''").
+			Find(&legacy).Error; err != nil {
+			return fmt.Errorf("查询旧 OAuth 撤销记录失败: %w", err)
+		}
+		for _, row := range legacy {
+			sessions, err := oauthSessionsForGrant(tx, row.UserID, row.ClientID)
+			if err != nil {
+				return err
+			}
+			for _, sessionID := range sessions {
+				revocation := model.OAuthGrantRevocation{UserID: row.UserID, ClientID: row.ClientID, SessionID: &sessionID}
+				if err := tx.Where(model.OAuthGrantRevocation{UserID: row.UserID, ClientID: row.ClientID, SessionID: &sessionID}).
+					FirstOrCreate(&revocation).Error; err != nil {
+					return fmt.Errorf("迁移 OAuth 撤销授权族失败: %w", err)
+				}
+			}
+			// 没有可盘点的旧授权链时，旧撤销行不再对应任何仍可用的凭据；
+			// 删除它才能符合「撤销不永久拉黑后续重新授权」的新语义。
+			if err := tx.Exec("DELETE FROM oauth_grant_revocations WHERE id = ?", row.ID).Error; err != nil {
+				return fmt.Errorf("删除旧 OAuth 撤销记录失败: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
+func backfillOAuthCodeSessions(tx *gorm.DB) error {
+	if !tx.Migrator().HasTable("oauth_authorization_codes") {
+		return nil
+	}
+	var rows []model.OAuthAuthorizationCode
+	if err := tx.Where("session_id = ''").Find(&rows).Error; err != nil {
+		return fmt.Errorf("查询遗留 OAuth 授权码失败: %w", err)
+	}
+	for _, row := range rows {
+		sessionID, err := newOAuthMigrationSessionID()
+		if err != nil {
+			return err
+		}
+		if err := tx.Model(&model.OAuthAuthorizationCode{}).
+			Where("id = ? AND session_id = ''", row.ID).
+			Update("session_id", sessionID).Error; err != nil {
+			return fmt.Errorf("回填 OAuth 授权码授权族失败: %w", err)
+		}
+	}
+	return nil
+}
+
+func backfillOAuthRefreshSessions(tx *gorm.DB) error {
+	if !tx.Migrator().HasTable("oauth_refresh_tokens") {
+		return nil
+	}
+	var rows []model.OAuthRefreshToken
+	if err := tx.Where("session_id = ''").Find(&rows).Error; err != nil {
+		return fmt.Errorf("查询遗留 OAuth 刷新令牌失败: %w", err)
+	}
+	for _, row := range rows {
+		sessionID, err := newOAuthMigrationSessionID()
+		if err != nil {
+			return err
+		}
+		if err := tx.Model(&model.OAuthRefreshToken{}).
+			Where("id = ? AND session_id = ''", row.ID).
+			Update("session_id", sessionID).Error; err != nil {
+			return fmt.Errorf("回填 OAuth 刷新令牌授权族失败: %w", err)
+		}
+	}
+	return nil
+}
+
+func oauthSessionsForGrant(tx *gorm.DB, userID uint, clientID string) ([]string, error) {
+	seen := map[string]struct{}{}
+	out := make([]string, 0)
+	collect := func(table string) error {
+		if !tx.Migrator().HasTable(table) {
+			return nil
+		}
+		var sessions []string
+		if err := tx.Table(table).
+			Where("user_id = ? AND client_id = ? AND session_id <> ''", userID, clientID).
+			Distinct().Pluck("session_id", &sessions).Error; err != nil {
+			return fmt.Errorf("盘点 OAuth 授权族失败: %w", err)
+		}
+		for _, sessionID := range sessions {
+			if _, ok := seen[sessionID]; ok {
+				continue
+			}
+			seen[sessionID] = struct{}{}
+			out = append(out, sessionID)
+		}
+		return nil
+	}
+	if err := collect("oauth_refresh_tokens"); err != nil {
+		return nil, err
+	}
+	if err := collect("oauth_authorization_codes"); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func newOAuthMigrationSessionID() (string, error) {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", fmt.Errorf("生成 OAuth 授权族迁移标识失败: %w", err)
+	}
+	return hex.EncodeToString(raw[:]), nil
 }
 
 // backfillBeaconInstanceType 幂等归正 role=beacon 的历史实例 type → generic（验收③），

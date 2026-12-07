@@ -553,3 +553,10 @@ func TestToolsCall_ClientUnreportedIsUnknown(t *testing.T) {
 	require.NoError(t, db.Order("id desc").First(&row).Error)
 	assert.Equal(t, service.AgentClientUnknown, row.Client, "无 client 上下文时归 unknown")
 }
+
+func TestSSEConnOwnerSeparatesOAuthSessions(t *testing.T) {
+	base := service.AgentPrincipal{ActAsUserID: 7, Name: "oauth:client-a", CredentialID: "jti-1"}
+	require.True(t, sameSSEConnOwner(&base, &service.AgentPrincipal{ActAsUserID: 7, Name: "oauth:client-a", CredentialID: "jti-1"}))
+	require.False(t, sameSSEConnOwner(&base, &service.AgentPrincipal{ActAsUserID: 7, Name: "oauth:client-a", CredentialID: "jti-2"}))
+	require.False(t, sameSSEConnOwner(&base, &service.AgentPrincipal{ActAsUserID: 7, Name: "oauth:client-a"}))
+}

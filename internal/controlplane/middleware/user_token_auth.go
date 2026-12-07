@@ -66,7 +66,7 @@ func UserTokenAuth(svc *service.UserTokenService) gin.HandlerFunc {
 // 使 RequirePerm / RequirePermission / CanAccessInstance 等下游判定自动生效。
 //
 // 收窄规则（与 spec 对齐：能力不放大、scope 取交、越权 403）：
-//   - Capabilities 非空：权限树 Nodes 收敛到令牌声明的节点集合（含冒号→点号兼容）。
+//   - CapabilitiesRestricted：权限树 Nodes 收敛到令牌声明的节点集合（含冒号→点号兼容）；交集为空即全拒。
 //     平台管理员令牌不裁能力（服务层语义：admin 能力不裁剪，scope 仍生效）。
 //   - NodeIDs / InstanceIDs 非空：写入 access.TokenScoped*，由 AuthzService 的
 //     实例/节点判定与集合投影消费。
@@ -74,11 +74,13 @@ func NarrowAccessForUserToken(access *service.UserAccess, p *service.UserTokenPr
 	if access == nil || p == nil {
 		return
 	}
-	if !access.IsPlatformAdmin && len(p.Capabilities) > 0 {
+	if !access.IsPlatformAdmin && p.CapabilitiesRestricted {
 		allowed := make(map[string]struct{}, len(p.Capabilities)*2)
 		for _, c := range p.Capabilities {
-			allowed[c] = struct{}{}
-			allowed[strings.ReplaceAll(c, ":", ".")] = struct{}{}
+			for _, node := range service.RequiredPermissionsForCapability(c) {
+				allowed[node] = struct{}{}
+				allowed[strings.ReplaceAll(node, ":", ".")] = struct{}{}
+			}
 		}
 		nodes := make(map[string]struct{}, len(access.Nodes))
 		for n := range access.Nodes {

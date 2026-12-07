@@ -15,6 +15,7 @@ const (
 	AgentCapabilityNodeOperate         = "node.operate"
 	AgentCapabilityNodeDestructive     = "node.destructive"
 	AgentCapabilityInstanceRead        = "instance.read"
+	AgentCapabilityFileRead            = "file.read"
 	AgentCapabilityInstanceWrite       = "instance.write"
 	AgentCapabilityInstanceLife        = "instance.life"
 	AgentCapabilityInstanceCommand     = "instance.command"
@@ -105,6 +106,7 @@ var agentKnownCapabilities = map[string]struct{}{
 	AgentCapabilityNodeOperate:         {},
 	AgentCapabilityNodeDestructive:     {},
 	AgentCapabilityInstanceRead:        {},
+	AgentCapabilityFileRead:            {},
 	AgentCapabilityInstanceWrite:       {},
 	AgentCapabilityInstanceLife:        {},
 	AgentCapabilityInstanceCommand:     {},
@@ -218,7 +220,7 @@ var capabilityDomainActions = []AgentActionDescriptor{
 		Summary: "查看节点详情"},
 	{Action: AgentActionNodeGetMetrics, V2Capability: AgentCapabilityObservabilityRead, ResourceType: AgentResourceNode, Operation: AgentOperationRead,
 		Summary: "读取节点运行指标"},
-	{Action: AgentActionNodeCheckDocker, V2Capability: AgentCapabilityNodeRead, ResourceType: AgentResourceNode, Operation: AgentOperationRead,
+	{Action: AgentActionNodeCheckDocker, V2Capability: AgentCapabilityNodeOperate, ResourceType: AgentResourceNode, Operation: AgentOperationRead,
 		Summary: "检查节点 Docker 环境"},
 	{Action: AgentActionNodeDrain, V2Capability: AgentCapabilityNodeOperate, ResourceType: AgentResourceNode, Operation: AgentOperationWrite,
 		Summary: "排空节点上的实例"},
@@ -479,7 +481,7 @@ func init() {
 // init 追加内容运维 action（文件/配置/插件/传输票据）。
 // 全部 V1Allowed=false、MCP 专属（无 HTTP 契约投影），资源恒为 instance。
 func init() {
-	registerAgentInstanceActions(AgentCapabilityInstanceRead, AgentOperationRead,
+	registerAgentInstanceActions(AgentCapabilityFileRead, AgentOperationRead,
 		AgentActionFileList, AgentActionFileCheckAccess, AgentActionFileReadText,
 		AgentActionFileVersions, AgentActionFileDiff,
 		AgentActionConfigDiscover, AgentActionConfigRead, AgentActionConfigCrossCheck,
@@ -696,7 +698,7 @@ func principalHasPotentialScope(p *AgentPrincipal, resourceType string) bool {
 			return true
 		}
 		// 仅 V2 节点 scope 可继承实例。
-		return p.PolicyVersion == AgentPolicyVersionV2 && len(p.ScopedNodeIDs) > 0
+		return p.PolicyVersion == AgentPolicyVersionV2 && len(p.ScopedNodeIDs) > 0 && !p.NodeScopeNoInstanceInheritance
 	default:
 		return false
 	}
@@ -709,7 +711,7 @@ func principalCanAccessInstance(p *AgentPrincipal, instanceID, nodeID uint) bool
 	if agentContainsUint(p.ScopedInstanceIDs, instanceID) {
 		return true
 	}
-	if p.PolicyVersion == AgentPolicyVersionV2 && nodeID != 0 && agentContainsUint(p.ScopedNodeIDs, nodeID) {
+	if p.PolicyVersion == AgentPolicyVersionV2 && !p.NodeScopeNoInstanceInheritance && nodeID != 0 && agentContainsUint(p.ScopedNodeIDs, nodeID) {
 		return true
 	}
 	return false
@@ -727,14 +729,14 @@ func PrincipalCanAccessNode(p *AgentPrincipal, nodeID uint) bool {
 	return principalCanAccessNode(p, nodeID)
 }
 
-// PrincipalHasNodeScope 判断主体是否具备节点 scope（V2 节点 scope 可继承实例）。
+// PrincipalHasNodeScope 判断主体是否具备可继承实例的节点 scope。
 //
 // 供实例分组、群组等「非实例、非节点」目标的 destructive 授权使用：这类资源自身无独立资源类型
 // （descriptor 复用 instance 以便按节点/实例 scope 判定可发现性），其 id 也不是实例 id，
 // 无法按实例目标授权；改按节点 scope 判定（与可发现性口径一致），避免把分组/群组 id 误当实例 id
 // 而导致授权恒拒。
 func PrincipalHasNodeScope(p *AgentPrincipal) bool {
-	return p != nil && p.PolicyVersion == AgentPolicyVersionV2 && len(p.ScopedNodeIDs) > 0
+	return p != nil && p.PolicyVersion == AgentPolicyVersionV2 && len(p.ScopedNodeIDs) > 0 && !p.NodeScopeNoInstanceInheritance
 }
 
 // CanDiscover 判断 Token 是否可在 tools/list / 契约枚举中看到该 action。
