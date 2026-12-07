@@ -61,30 +61,23 @@ interface CodeEditorProps {
 }
 
 /** 
- * 判断 props 传来的 value 是否是「父层滞后一拍的过期回灌」。
+ * 判断 `shorter` 是否恰好是「`longer` 删掉一段连续区间」后的结果。
  *
- * 场景：用户连续按键时，父层 state 的更新可能晚于编辑器的实际输入。此时父层回灌的
- * value 是「更早一次按键」后的内容，与当前文档的差异恰好是编辑器随后插入的那几个字符。
- * 若此时照旧整篇替换，就会把用户刚敲的字符抹掉（表现为连打若干字符只留下前几个）。
- *
- * 判据同时满足两条才认定为过期回灌，避免误伤真正的外部改值（载入新文件、回滚版本）：
- * 1. 当前文档正好是本编辑器最后一次经 onChange 发出的内容（doc === lastEmitted）；
- * 2. value 可由 doc 删掉一段连续区间得到（即 value 比 doc 短，且差异是单段插入）。
+ * 用于识别连打时的过期回声：父层回传的旧值等于当前文档去掉刚敲入的那几个字符。
+ * 求公共前缀与公共后缀，两者拼接覆盖 `shorter` 全长即可。
  */
-function isStaleEcho(value: string, doc: string, lastEmitted: string | null): boolean {
-  if (lastEmitted === null || doc !== lastEmitted) return false
-  if (value.length >= doc.length) return false
-  // 求公共前缀与公共后缀，两者拼接覆盖 value 全长即说明差异是单段插入。
+function isShorterByOneRun(shorter: string, longer: string): boolean {
+  if (shorter.length >= longer.length) return false
   let prefix = 0
-  while (prefix < value.length && value[prefix] === doc[prefix]) prefix++
+  while (prefix < shorter.length && shorter[prefix] === longer[prefix]) prefix++
   let suffix = 0
   while (
-    suffix < value.length - prefix &&
-    value[value.length - 1 - suffix] === doc[doc.length - 1 - suffix]
+    suffix < shorter.length - prefix &&
+    shorter[shorter.length - 1 - suffix] === longer[longer.length - 1 - suffix]
   ) {
     suffix++
   }
-  return prefix + suffix === value.length
+  return prefix + suffix === shorter.length
 }
 
 /** 
@@ -106,8 +99,10 @@ export default function CodeEditor({
   const viewRef = useRef<EditorView | null>(null)
   const onChangeRef = useRef(onChange)
   const onSaveRef = useRef(onSave)
-  /** 本编辑器最近一次经 onChange 发出的文档内容，用于识别「父层回灌的是过期值」。 */
+  /** 本编辑器最近一次经 onChange 发出的文档内容，用于识别「父层回执」。 */
   const lastEmittedRef = useRef<string | null>(null)
+  /** 是否还有一次「已发出、父层尚未回执」的输入；只有这段时间内的回灌才可能是回声。 */
+  const awaitingEchoRef = useRef(false)
 
   useEffect(() => {
     onChangeRef.current = onChange
@@ -150,8 +145,8 @@ export default function CodeEditor({
       EditorView.updateListener.of((u) => {
         if (!u.docChanged) return
         const next = u.state.doc.toString()
-        // 记下「本编辑器刚发出的值」，供下方受控同步 effect 判断回灌是否已过期。
         lastEmittedRef.current = next
+        awaitingEchoRef.current = true
         onChangeRef.current?.(next)
       }),
       EditorView.theme({
@@ -204,12 +199,20 @@ export default function CodeEditor({
     const view = viewRef.current
     if (!view) return
     const doc = view.state.doc.toString()
-    if (value === doc) return
-    // 父层回灌的 value 可能滞后于本编辑器的实际输入：它反映的是「更早某次按键」后的状态，
-    // 与当前文档的差别恰好是编辑器随后插入的那几个字符。此时若照旧整篇替换，
-    // 就会把用户刚敲的字符抹掉——表现为连打若干字符只留下前几个。
-    // 判据：value 能作为「doc 删掉一段连续区间」得到，且被删的那段是编辑器自己插进去的。
-    if (isStaleEcho(value, doc, lastEmittedRef.current)) return
+    if (value === doc) {
+      // 父层已回执到当前文档：这轮回声结束。
+      awaitingEchoRef.current = false
+      return
+    }
+    // 父层回灌的可能是**更早某次按键**的快照：用户连打时 React 的 state 更新会落后，
+    // 回灌的 value 因此是「前几个字符」的版本，而文档已含更多字符。
+    // 若照旧整篇替换，就会把后敲的字符抹掉（表现为连打若干字符只留下前几个）。
+    //
+    // 判据：处在「等待回执」窗口内，且 value 恰好是 doc 删掉一段连续区间后的结果
+    // （连打的回声就是「少了刚敲的那几个字符」）。撤销 / 回滚发生在窗口之外——
+    // 它们由外部动作触发，此时没有待回执的输入，故不会被误拦。
+    if (awaitingEchoRef.current && isShorterByOneRun(value, doc)) return
+    awaitingEchoRef.current = false
     view.dispatch({ changes: { from: 0, to: doc.length, insert: value } })
   }, [value])
 
