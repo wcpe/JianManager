@@ -22,6 +22,8 @@ test('Runner 按 start→step→terminal 顺序推进并仅发一次终态', asy
       step('send', 'send_command', { command: '/join {{botUuid}} {{correlationToken}}' }),
     ]),
   })
+  // send 步骤需要已 spawn 才会真正发送；这里测推进顺序，不涉及连接周期。
+  capabilities.spawned = true
   const runner = new ScenarioRunner(options)
 
   await runner.start()

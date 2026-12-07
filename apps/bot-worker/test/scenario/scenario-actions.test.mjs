@@ -52,6 +52,8 @@ test('send_command 展开白名单变量并复用 UUID correlationToken', async 
       step('probe', 'wait_probe_event', { event: 'room_joined' }),
     ]),
   })
+  // send_command 现在只在当前连接周期已 spawn 后发送；本测试测模板与 token 语义，显式置 spawn。
+  capabilities.spawned = true
   const runner = new ScenarioRunner(options)
   await runner.start()
 
@@ -67,6 +69,8 @@ test('send_command retry 生成新 UUID，同一 attempt 内保持 token 不变'
       command: '/join {{correlationToken}}', maxAttempts: 2, retryBackoffMs: 10,
     })]),
   })
+  // 已 spawn：让 chat 直达能力层，由注入的 chatError 驱动首次失败。
+  run.capabilities.spawned = true
   run.capabilities.chatError = new Error('first failed')
   const runner = new ScenarioRunner(run.options)
   await runner.start()
@@ -92,6 +96,8 @@ test('send_command 对未知变量、缺值和 chat 异常统一结构化失败'
     const { options, capabilities, events } = runnerOptions({
       scenario: scenario([step('send', 'send_command', { command })]),
     })
+    // 已 spawn：让流程直达 chat 调用点，三条失败路径分别覆盖模板与能力层异常。
+    capabilities.spawned = true
     configure(capabilities)
     const runner = new ScenarioRunner(options)
     await runner.start()

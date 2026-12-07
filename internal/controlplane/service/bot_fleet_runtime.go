@@ -198,8 +198,11 @@ func runtimeExecutorScope(query *gorm.DB, executorNodeID uint) *gorm.DB {
 
 func runtimeUpdateValues(snapshot *workerpb.BotRuntimeSnapshot, status model.BotStatus, observedAt time.Time) map[string]any {
 	updates := map[string]any{
-		"status": status, "last_error": snapshot.LastError,
-		"worker_epoch": snapshot.WorkerEpoch, "worker_epoch_generation": snapshot.WorkerEpochGeneration,
+		"status": status, "last_error": snapshot.LastError, "error_code": snapshot.ErrorCode,
+		// 终态清理会先移除 runner 再上报，快照步骤因此为空；空值不得覆盖最后进度，
+		// 否则 retry-failed 会从第一步重放已完成命令。
+		"current_step_id": gorm.Expr("CASE WHEN ? != '' THEN ? ELSE current_step_id END", snapshot.CurrentStepId, snapshot.CurrentStepId),
+		"worker_epoch":    snapshot.WorkerEpoch, "worker_epoch_generation": snapshot.WorkerEpochGeneration,
 		"last_event_seq": snapshot.EventSeq,
 		// 仅在 runtime 上报更大值时上调，避免迟到事件回退累计重连次数。
 		"reconnect_count": gorm.Expr("CASE WHEN reconnect_count < ? THEN ? ELSE reconnect_count END", snapshot.ReconnectCount, snapshot.ReconnectCount),

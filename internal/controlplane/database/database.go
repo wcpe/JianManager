@@ -380,6 +380,9 @@ func AutoMigrate(db *gorm.DB) error {
 	if err := backfillBotDesiredState(db); err != nil {
 		return err
 	}
+	if err := backfillBotStopError(db); err != nil {
+		return err
+	}
 	// 幂等预置推荐告警规则（**默认不启用**）。
 	//
 	// 生产实测 alert_rules 表原本一条规则都没有——指标采了、时序库写了，
@@ -600,6 +603,31 @@ func listBeaconNamedNonBeaconInstances(db *gorm.DB) []uint {
 	return ids
 }
 
+// backfillBotStopError 把升级前停止失败会话里的 Bot last_error 迁移为 stop_error。
+// 旧版本停止派发失败只能写 last_error；新版本分列后，只有停止失败会话中的旧错误
+// 才可视为停止派发结果。原 last_error 不清空，保留连接/join 排障现场。
+func backfillBotStopError(db *gorm.DB) error {
+	if !db.Migrator().HasTable("bots") || !db.Migrator().HasTable("bot_stress_sessions") ||
+		!db.Migrator().HasColumn(&model.Bot{}, "StopError") {
+		return nil
+	}
+	var sessionIDs []uint
+	if err := db.Model(&model.BotStressSession{}).
+		Where("deleted_at IS NULL AND last_error LIKE ? AND last_error LIKE ?", `%"operation":"stop"%`, `%"state":"failed"%`).
+		Pluck("id", &sessionIDs).Error; err != nil {
+		return fmt.Errorf("查询升级前停止失败会话失败: %w", err)
+	}
+	if len(sessionIDs) == 0 {
+		return nil
+	}
+	if err := db.Model(&model.Bot{}).
+		Where("deleted_at IS NULL AND stress_session_id IN ? AND status <> ? AND (stop_error = '' OR stop_error IS NULL) AND last_error <> ''", sessionIDs, model.BotStatusStopped).
+		Update("stop_error", gorm.Expr("last_error")).Error; err != nil {
+		return fmt.Errorf("回填 Bot stop_error 失败: %w", err)
+	}
+	return nil
+}
+
 // backfillBotDesiredState 将历史 Bot 的 desired_state 按活动会话与 runtime status 回填。
 // 活动会话中 status=pending/connecting/connected/disconnected/error → running；
 // stopped 或无活动会话 → stopped；DesiredStateGeneration≤0 时修正为 1。可重复运行。
@@ -616,7 +644,7 @@ func backfillBotDesiredState(db *gorm.DB) error {
 	if err := db.Exec(`
 		UPDATE bots SET desired_state = ?
 		WHERE deleted_at IS NULL
-		  AND (desired_state = '' OR desired_state IS NULL OR desired_state = ?)
+		  AND (desired_state = '' OR desired_state IS NULL OR (desired_state = ? AND desired_state_generation <= 1))
 		  AND status IN (?,?,?,?,?)
 		  AND stress_session_id IS NOT NULL
 		  AND stress_session_id IN (
@@ -633,10 +661,11 @@ func backfillBotDesiredState(db *gorm.DB) error {
 			return fmt.Errorf("回填 Bot desired_state 失败: %w", err)
 		}
 	}
-	// 其余仍为空或默认 stopped 的行保持 stopped；generation ≤0 修正为 1。
+	// 其余仍为空或默认 stopped 的行保持 stopped；只有非法 generation 才修正为 1。
+	// generation=1 本来就是合法现值，重复 Update 会连带刷新 updated_at，制造「重启即修改」假象。
 	if err := db.Model(&model.Bot{}).
-		Where("deleted_at IS NULL AND desired_state_generation <= 0").
-		Update("desired_state_generation", 1).Error; err != nil {
+		Where("deleted_at IS NULL AND desired_state_generation < 1").
+		UpdateColumn("desired_state_generation", 1).Error; err != nil {
 		return fmt.Errorf("回填 Bot desired_state_generation 失败: %w", err)
 	}
 	return nil
@@ -657,7 +686,7 @@ func backfillBotDesiredStateGORM(db *gorm.DB, activeStatuses []model.BotStatus) 
 		Where("deleted_at IS NULL").
 		Where("stress_session_id IN ?", activeSessionIDs).
 		Where("status IN ?", activeStatuses).
-		Where("desired_state = ? OR desired_state = ''", model.BotDesiredStopped).
+		Where("desired_state = '' OR (desired_state = ? AND desired_state_generation <= 1)", model.BotDesiredStopped).
 		Update("desired_state", model.BotDesiredRunning).Error
 }
 

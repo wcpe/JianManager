@@ -94,6 +94,25 @@ func (h *botFleetRuntimeHarness) reloadBatch(t *testing.T) model.BotLoadBatch {
 	return batch
 }
 
+func TestBotFleetRuntimeService_TerminalSnapshotPreservesCurrentStep(t *testing.T) {
+	h := newBotFleetRuntimeHarness(t)
+	ctx := context.Background()
+
+	running := h.snapshot(3, 1, 1, "connected")
+	running.CurrentStepId = "step-3"
+	result, err := h.service.Ingest(ctx, h.node.ID, running)
+	require.NoError(t, err)
+	require.Equal(t, BotFleetRuntimeApplied, result.Decision)
+	require.Equal(t, "step-3", h.reload(t).CurrentStepID)
+
+	terminal := h.snapshot(3, 1, 2, "disconnected")
+	terminal.CurrentStepId = ""
+	result, err = h.service.Ingest(ctx, h.node.ID, terminal)
+	require.NoError(t, err)
+	require.Equal(t, BotFleetRuntimeApplied, result.Decision)
+	require.Equal(t, "step-3", h.reload(t).CurrentStepID, "终态清理上报的空步骤不得覆盖最后进度")
+}
+
 func TestBotFleetRuntimeService_GenerationEpochAndSequenceGuards(t *testing.T) {
 	h := newBotFleetRuntimeHarness(t)
 	ctx := context.Background()

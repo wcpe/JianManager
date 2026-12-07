@@ -51,13 +51,21 @@ type Bot struct {
 	CohortKey      string `gorm:"type:varchar(64);not null;default:''" json:"cohortKey"`
 	// LastError 最近一次委托 Worker 失败的原因（如 bot-worker 依赖未装、节点未连）。
 	// 委托成功即清空；status=error 时前端据此显示可操作指引，杜绝「创建 201 但永远 pending 零反馈」。
-	LastError string         `gorm:"type:text" json:"lastError,omitempty"`
-	Config    string         `gorm:"type:text" json:"config"` // JSON: server, port, auth
-	Behavior  string         `gorm:"type:varchar(64)" json:"behavior"`
-	WorkerID  string         `gorm:"type:varchar(128)" json:"workerId"`
-	CreatedAt time.Time      `json:"createdAt"`
-	UpdatedAt time.Time      `json:"updatedAt"`
-	DeletedAt gorm.DeletedAt `gorm:"index" json:"-"`
+	LastError string `gorm:"type:text" json:"lastError,omitempty"`
+	// StopError 最近一次停止派发失败原因。它必须与 LastError 分列：原连接/join 失败是排障事实，
+	// 停止是否送达 Worker 是另一件事，混写会让已接受的停止被旧错误误判为失败。
+	StopError string `gorm:"type:text" json:"stopError,omitempty"`
+	// ErrorCode 是 Worker 上报的稳定机器码，供 retry-failed 精确筛选；旧 Worker 可为空。
+	ErrorCode string `gorm:"type:varchar(64);not null;default:''" json:"errorCode,omitempty"`
+	// CurrentStepID 是 Worker 最近上报的场景步骤；retry-failed 未显式指定 fromStepId 时从它恢复，
+	// 避免新 assignment 缺省从第一步重放已经完成的命令。
+	CurrentStepID string         `gorm:"type:varchar(128);not null;default:''" json:"currentStepId,omitempty"`
+	Config        string         `gorm:"type:text" json:"config"` // JSON: server, port, auth
+	Behavior      string         `gorm:"type:varchar(64)" json:"behavior"`
+	WorkerID      string         `gorm:"type:varchar(128)" json:"workerId"`
+	CreatedAt     time.Time      `json:"createdAt"`
+	UpdatedAt     time.Time      `json:"updatedAt"`
+	DeletedAt     gorm.DeletedAt `gorm:"index" json:"-"`
 
 	// Instance 表示被测目标实例和权限归属，不代表 Bot 实际执行位置。
 	Instance Instance `gorm:"foreignKey:InstanceID" json:"-"`

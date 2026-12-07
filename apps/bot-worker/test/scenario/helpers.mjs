@@ -90,6 +90,21 @@ export class FakeMcBot extends EventEmitter {
     },
   }
 
+  constructor() {
+    super()
+    // 模拟 minecraft-protocol 行为：client.chat 仅在连接进入 PLAY 状态后赋值。
+    // 测试里用 emit('spawn') 等价于进入 PLAY；未 spawn 的连接保持 undefined。
+    // 不用 on('spawn') 自绑监听器——fleet 测试断言监听器在断开后被完全清零，
+    // 自绑监听器 fleet 无法移除会造成残留；改写 emit 插桩达到同样效果。
+    this._client = { chat: undefined }
+  }
+
+  emit(eventName, ...args) {
+    // spawn 是 mineflayer 在 PLAY 就绪后才发出的事件，此处同步补齐 chat 赋值。
+    if (eventName === 'spawn') this._client.chat = () => {}
+    return super.emit(eventName, ...args)
+  }
+
   quit() {
     this.quitCount++
   }
