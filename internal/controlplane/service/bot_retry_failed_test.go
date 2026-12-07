@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,6 +19,23 @@ import (
 type retryFakeDispatcher struct {
 	calls int
 	last  *workerpb.ApplyBotBatchRequest
+}
+
+type blockingRetryDispatcher struct {
+	retryFakeDispatcher
+	started   chan struct{}
+	release   chan struct{}
+	startOnce sync.Once
+}
+
+func (d *blockingRetryDispatcher) ApplyBotBatch(ctx context.Context, nodeUUID string, request *workerpb.ApplyBotBatchRequest) (*workerpb.ApplyBotBatchResponse, error) {
+	d.startOnce.Do(func() { close(d.started) })
+	select {
+	case <-d.release:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return d.retryFakeDispatcher.ApplyBotBatch(ctx, nodeUUID, request)
 }
 
 type steppingBotLoadClock struct {
@@ -139,6 +157,56 @@ func TestRetryFailed_BumpsGenerationAndDispatches(t *testing.T) {
 	require.Equal(t, model.BotDesiredRunning, loaded.DesiredState)
 	require.Empty(t, loaded.LastError)
 	require.Equal(t, model.BotStatusPending, loaded.Status)
+}
+
+func TestRetryFailed_IdempotentReplayReturnsFirstResult(t *testing.T) {
+	_, db, session, _, _, _ := newRetryHarness(t)
+	dispatcher := &blockingRetryDispatcher{started: make(chan struct{}), release: make(chan struct{})}
+	svc := NewBotLoadExecutionService(db, nil, nil, nil, dispatcher, BotLoadGoroutineRunner{}, botFleetTestClock{now: time.Now().UTC()})
+	reqID := uuid.NewString()
+	type outcome struct {
+		result *BotLoadRetryResult
+		err    error
+	}
+	firstCh := make(chan outcome, 1)
+	secondCh := make(chan outcome, 1)
+	go func() {
+		result, err := svc.RetryFailed(context.Background(), session.ID, BotLoadRetryRequest{RequestID: reqID})
+		firstCh <- outcome{result: result, err: err}
+	}()
+	<-dispatcher.started
+	go func() {
+		result, err := svc.RetryFailed(context.Background(), session.ID, BotLoadRetryRequest{RequestID: reqID})
+		secondCh <- outcome{result: result, err: err}
+	}()
+
+	deadline := time.Now().Add(time.Second)
+	for {
+		svc.taskMu.Lock()
+		lock := svc.sessionLocks[session.UUID]
+		refs := 0
+		if lock != nil {
+			refs = lock.refs
+		}
+		svc.taskMu.Unlock()
+		if refs >= 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("重放请求没有进入同会话锁等待")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	close(dispatcher.release)
+
+	first := <-firstCh
+	second := <-secondCh
+	require.NoError(t, first.err)
+	require.NoError(t, second.err)
+	require.Equal(t, 1, first.result.Accepted)
+	require.Equal(t, first.result.Accepted, second.result.Accepted, "同 requestId 重放必须返回首次回执")
+	require.Equal(t, first.result.Requested, second.result.Requested)
+	require.Equal(t, 1, dispatcher.calls)
 }
 
 func TestRetryFailed_IdempotentSameRequestID(t *testing.T) {

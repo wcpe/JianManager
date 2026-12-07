@@ -80,6 +80,14 @@ func (s *BotLoadExecutionService) RetryFailed(ctx context.Context, sessionID uin
 	unlockSession := s.lockBotLoadSession(session.UUID)
 	defer unlockSession()
 
+	// 首个请求可能正拿着会话锁等待 Worker 回执；同 requestId 的重放此时查不到审计。
+	// 进入临界区后必须再查一次，否则会把首次请求已受理的 Bot 误算成零候选回执。
+	if cached, ok, err := s.loadRetryIdempotentResult(ctx, sessionID, requestID); err != nil {
+		return nil, err
+	} else if ok {
+		return cached, nil
+	}
+
 	candidates, err := s.selectRetryCandidates(ctx, session, req)
 	if err != nil {
 		return nil, err
@@ -258,18 +266,28 @@ func (s *BotLoadExecutionService) applyRetryCandidates(ctx context.Context, sess
 				message := item.lastErr
 				if errorCode == "scenario_expired" {
 					// 代次只能单调前进，不能回滚：reconcile 可能已经按新代次同步过。
-					// 停止意图与原失败事实分开写；后者只在行仍保持事务制造的 pending/空错误时恢复，
+					// 停止意图与原失败事实必须同事务提交；否则请求在两次写入间取消时，
+					// Bot 会停留在 pending 且丢失原失败原因。恢复仍带 pending/空错误条件，
 					// 避免覆盖 Worker 或对账刚刚上报的新运行状态。
-					if err := s.db.WithContext(ctx).Model(&model.Bot{}).Where("id = ? AND desired_state_generation = ?", item.bot.ID, item.bot.DesiredStateGeneration).Updates(retryScenarioExpiredUpdates(item.bot.DesiredStateGeneration)).Error; err != nil {
-						message += "；标记停止意图失败: " + err.Error()
-					}
-					if original, ok := originalByID[item.bot.ID]; ok {
+					if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+						if err := tx.Model(&model.Bot{}).
+							Where("id = ? AND desired_state_generation = ?", item.bot.ID, item.bot.DesiredStateGeneration).
+							Updates(retryScenarioExpiredUpdates(item.bot.DesiredStateGeneration)).Error; err != nil {
+							return fmt.Errorf("标记停止意图失败: %w", err)
+						}
+						original, ok := originalByID[item.bot.ID]
+						if !ok {
+							return nil
+						}
 						restore := map[string]any{"status": original.Status, "last_error": original.LastError, "error_code": original.ErrorCode}
-						if err := s.db.WithContext(ctx).Model(&model.Bot{}).
+						if err := tx.Model(&model.Bot{}).
 							Where("id = ? AND desired_state_generation = ? AND status = ? AND (last_error = '' OR last_error IS NULL) AND (error_code = '' OR error_code IS NULL)", item.bot.ID, item.bot.DesiredStateGeneration, model.BotStatusPending).
 							Updates(restore).Error; err != nil {
-							message += "；恢复原失败状态失败: " + err.Error()
+							return fmt.Errorf("恢复原失败状态失败: %w", err)
 						}
+						return nil
+					}); err != nil {
+						message += "；" + err.Error()
 					}
 				}
 				itemErrors = append(itemErrors, BotLoadRetryItemError{
