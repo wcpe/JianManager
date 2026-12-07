@@ -1130,6 +1130,25 @@ func TestBotLoadExecutionDispatch_ReloadKeepsThousandBotOrderAndAssignmentHash(t
 	require.Equal(t, stableBotLoadBotName(h.session.NamePrefix, h.session.UUID, 1000), lastBatch[len(lastBatch)-1].Name)
 }
 
+func TestBotLoadExecutionStop_UnresolvableNodeDoesNotBlockOtherGroups(t *testing.T) {
+	h := newBotLoadExecutionHarness(t, []int{1, 1}, 2, nil)
+	_, err := h.service.Start(context.Background(), h.session.ID, h.token)
+	require.NoError(t, err)
+	require.NoError(t, h.db.Delete(&model.Node{}, h.nodes[1].ID).Error, "归档第二个执行节点")
+
+	_, _, err = h.service.prepareStopIntent(context.Background(), h.session.ID, "test")
+	require.NoError(t, err)
+	groups, err := h.service.loadStopGroups(context.Background(), h.session.ID)
+	require.NoError(t, err, "单个节点不可解析不得阻断其他节点停止派发")
+	require.Len(t, groups, 1)
+	require.Equal(t, h.nodes[0].ID, groups[0].node.ID)
+
+	var archivedStopError string
+	require.NoError(t, h.db.Model(&model.Bot{}).Where("executor_node_id = ?", h.nodes[1].ID).
+		Select("stop_error").Limit(1).Scan(&archivedStopError).Error)
+	require.NotEmpty(t, archivedStopError, "不可解析节点上的 Bot 必须显式记录停止失败")
+}
+
 func TestBotLoadExecutionStop_GroupsChunksAndDoesNotFakeUnreachableBots(t *testing.T) {
 	h := newBotLoadExecutionHarness(t, []int{70, 50}, 120, nil)
 	_, err := h.service.Start(context.Background(), h.session.ID, h.token)
@@ -1175,9 +1194,9 @@ func TestBotLoadExecutionStop_GroupsChunksAndDoesNotFakeUnreachableBots(t *testi
 	require.NotEqual(t, model.BotStressSessionStopped, session.Status)
 	require.True(t, botLoadStopIntentRecorded(session.LastError))
 	var failedBotCount int64
-	require.NoError(t, h.db.Model(&model.Bot{}).Where("executor_node_id = ? AND last_error <> ''", h.nodes[1].ID).Count(&failedBotCount).Error)
+	require.NoError(t, h.db.Model(&model.Bot{}).Where("executor_node_id = ? AND stop_error <> ''", h.nodes[1].ID).Count(&failedBotCount).Error)
 	require.Equal(t, int64(50), failedBotCount)
-	require.NoError(t, h.db.Model(&model.Bot{}).Where("executor_node_id = ? AND last_error <> ''", h.nodes[0].ID).Count(&failedBotCount).Error)
+	require.NoError(t, h.db.Model(&model.Bot{}).Where("executor_node_id = ? AND stop_error <> ''", h.nodes[0].ID).Count(&failedBotCount).Error)
 	require.Zero(t, failedBotCount, "重试只能选择仍有错误且未收束的 Bot")
 
 	failNode = false
@@ -1195,7 +1214,7 @@ func TestBotLoadExecutionStop_GroupsChunksAndDoesNotFakeUnreachableBots(t *testi
 	require.NoError(t, h.db.Model(&model.Bot{}).Where("status = ?", model.BotStatusStopped).Count(&stopped).Error)
 	require.Zero(t, stopped)
 	require.Equal(t, "waiting_runtime", botLoadStopIntentState(session.LastError))
-	require.NoError(t, h.db.Model(&model.Bot{}).Where("last_error <> ''").Count(&failedBotCount).Error)
+	require.NoError(t, h.db.Model(&model.Bot{}).Where("stop_error <> ''").Count(&failedBotCount).Error)
 	require.Zero(t, failedBotCount)
 	var failedBatchCount int64
 	require.NoError(t, h.db.Model(&model.BotLoadBatch{}).Where("state = ?", model.BotLoadBatchFailed).Count(&failedBatchCount).Error)

@@ -193,7 +193,7 @@ Agent 运维 API（/api/v1/agent/*）  +  内嵌 MCP（/api/v1/mcp）
 | 层 | 规则 |
 |---|---|
 | 策略版本 | `policy_version=1` 保留旧 `write_allowlist` 精确语义且**不启用**节点继承；`=2` 使用固定 capability 分组，节点 scope 单向覆盖该节点当前与未来实例 |
-| V2 能力 | `node.read/operate/destructive`、`instance.read/life/command/provision/configure/content/destructive`、`bot.read/manage/load`、`observability.read`；未知 capability/action 默认拒绝 |
+| V2 能力 | `node.read/operate/destructive`、`instance.read/life/command/provision/configure/content/destructive`、`file.read`、`bot.read/manage/load`、`observability.read`；未知 capability/action 默认拒绝 |
 | 资源 scope | 实例 ID 显式白名单 ∪（仅 V2）节点 ID 下当前实例；越界 403；实例 scope 不反向授权节点 |
 | 发现 / 执行 | `CanDiscover` 驱动 MCP `tools/list` 与契约枚举；`Authorize` 在可信目标解析后执行最终授权；生命周期写操作派发前锁内重验归属 |
 | 永久禁区 | 用户/组/RBAC、Agent Token 管理、密钥/准入凭据明文、数据库浏览、自更新、平台设置永不进入 action 目录；实例删除/强杀/节点删除等须后续 FR 以 destructive 能力显式登记 |

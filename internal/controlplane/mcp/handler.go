@@ -211,6 +211,22 @@ func (h *Handler) HandleSSE(c *gin.Context) {
 	}
 }
 
+// sameSSEConnOwner 判定 /message 凭证是否能操作建连时的 SSE 连接。
+// Agent Token 用持久化 TokenID；OAuth 没有 Token 行，使用 access token 的 jti，
+// 避免同一用户不同连接器/授权会话因 TokenID 全为 0 而互相接管连接。
+func sameSSEConnOwner(a, b *service.AgentPrincipal) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	if a.TokenID != 0 || b.TokenID != 0 {
+		return a.TokenID != 0 && a.TokenID == b.TokenID
+	}
+	if a.CredentialID != "" || b.CredentialID != "" {
+		return a.CredentialID != "" && a.CredentialID == b.CredentialID
+	}
+	return a.ActAsUserID != 0 && a.ActAsUserID == b.ActAsUserID && a.Name == b.Name
+}
+
 // HandleSSEMessage POST /api/v1/mcp/message?sessionId=
 //
 // 行为与无状态化前一致（仅会话→连接登记改名）：查连接 → 校验归属 →
@@ -234,8 +250,8 @@ func (h *Handler) HandleSSEMessage(c *gin.Context) {
 		writeConnGone(c)
 		return
 	}
-	if conn.Principal == nil || conn.Principal.TokenID != p.TokenID {
-		c.JSON(http.StatusForbidden, gin.H{"error": "FORBIDDEN", "message": "SSE 连接不属于当前 Token"})
+	if !sameSSEConnOwner(conn.Principal, p) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "FORBIDDEN", "message": "SSE 连接不属于当前凭证"})
 		return
 	}
 

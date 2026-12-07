@@ -201,6 +201,10 @@ type Services struct {
 	UserToken *service.UserTokenService
 	// DeviceFlow 设备授权流程（RFC 8628）；nil 时 /oauth/device 关闭。
 	DeviceFlow *service.DeviceFlowService
+	// OAuth 外部客户端的授权服务器（Authorization Code + PKCE）。
+	// 与 DeviceFlow 是两套流程：设备授权发给 CLI 长期令牌，这里发给外部
+	// 客户端短时令牌。nil 时 /.well-known 与 /oauth/* 关闭。
+	OAuth *service.OAuthService
 	// AgentCallLog Agent 调用流水；nil 时不记流水、无 call-logs/count。
 	AgentCallLog *service.AgentCallLogService
 	// AgentTransfer 流式传输票据：MCP 不承载大文件字节，改由票据换取一次性数据面。
@@ -392,6 +396,22 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 		publicGroup := api.Group("")
 		deviceHandler.RegisterAnonymousRoutes(publicGroup)
 		deviceHandler.RegisterAuthorizeRoutes(protected)
+	}
+
+	// OAuth 2.1 授权服务器：外部客户端无法使用长期 Token，
+	// 只能走 Authorization Code + PKCE。
+	//
+	// 发现端点挂在**根路径**（/.well-known/...）：客户端按 issuer 域名直接拼该
+	// 路径探测，不会带 /api/v1 前缀。注册/授权/令牌端点匿名（它们本身就是
+	// 认证入口），仅授权确认需要登录态。
+	if svcs.OAuth != nil {
+		oauthHandler := NewOAuthHandler(svcs.OAuth)
+		oauthHandler.RegisterWellKnownRoutes(r)
+		publicGroup := api.Group("")
+		oauthHandler.RegisterOAuthRoutes(publicGroup)
+		oauthHandler.RegisterAuthorizeConfirmRoutes(protected)
+		// 后台管理：用户查看并撤销自己已授权的连接器。
+		oauthHandler.RegisterManagementRoutes(protected)
 	}
 
 	// 所有认证用户可访问的资源（路由组挂权限节点，清空模板后 API 403）
@@ -1001,13 +1021,24 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 		NewStatsHandler(svcs.Stats, svcs.Authz).RegisterRoutes(statsGroup)
 	}
 
-	// CP 内嵌 MCP 网关：Streamable HTTP + SSE；仅 Agent Token。
+	// CP 内嵌 MCP 网关：Streamable HTTP + SSE。
+	// 认证接受两种 Bearer：jmat_ 长期 Agent Token（CLI/CI），与 OAuth access token
+	// （外部连接器）。两者都归结为 AgentPrincipal，MCP 工具层的权限判定完全复用。
 	if svcs.MCP != nil && svcs.AgentToken != nil {
 		mcpGroup := api.Group("/mcp")
 		mcpGroup.Use(middleware.AgentAuth(svcs.AgentToken))
+		mcpGroup.Use(middleware.OAuthAuth(svcs.OAuth, svcs.AgentToken, svcs.Authz))
 		mcpGroup.Use(func(c *gin.Context) {
 			if middleware.GetAgentPrincipal(c) == nil {
-				c.AbortWithStatusJSON(401, gin.H{"error": "UNAUTHORIZED", "message": "需要有效的 Agent Token（jmat_ 前缀）"})
+				// 按 MCP 授权规范返回 WWW-Authenticate。元数据 URL 必须对应当前资源：
+				// SSE 客户端会校验 metadata.resource 与 /api/v1/mcp/sse 精确一致。
+				resourcePath := "/api/v1/mcp"
+				if strings.HasSuffix(c.Request.URL.Path, "/api/v1/mcp/sse") || strings.HasSuffix(c.Request.URL.Path, "/api/v1/mcp/message") {
+					resourcePath += "/sse"
+				}
+				c.Header("WWW-Authenticate",
+					`Bearer resource_metadata="`+buildBaseURL(c)+`/.well-known/oauth-protected-resource`+resourcePath+`"`)
+				c.AbortWithStatusJSON(401, gin.H{"error": "UNAUTHORIZED", "message": "需要有效的 Bearer 令牌"})
 				return
 			}
 			c.Next()

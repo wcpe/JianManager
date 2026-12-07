@@ -34,6 +34,7 @@ const SEGMENT_TITLE_KEYS: Record<string, string> = {
   'agent-tokens': 'nav.agentTokens',
   'mcp-activity': 'nav.mcpActivity',
   'my-tokens': 'nav.myTokens',
+  'oauth-grants': 'nav.oauthGrants',
   'agent-call-logs': 'nav.agentCallLogs',
   licenses: 'licenses.title',
 }

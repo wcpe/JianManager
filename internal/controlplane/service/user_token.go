@@ -161,6 +161,9 @@ type UserTokenPrincipal struct {
 	AuthVersion uint
 	// Capabilities 交集后的有效能力。
 	Capabilities []string
+	// CapabilitiesRestricted 表示令牌签发时显式声明了能力数组。
+	// 必须独立于 len(Capabilities)：交集为空也是有效收窄结果，不能被当成未限制。
+	CapabilitiesRestricted bool
 	// NodeIDs / InstanceIDs 交集后的有效 scope；nil 表示不额外收窄。
 	NodeIDs     []uint
 	InstanceIDs []uint
@@ -214,14 +217,18 @@ func (s *UserTokenService) Authenticate(plaintext string) (*UserTokenPrincipal, 
 
 // Resolve 把令牌的 scope 与用户权限求交集。
 func (s *UserTokenService) resolve(user *model.User, tok *model.UserToken) (*UserTokenPrincipal, error) {
-	p := &UserTokenPrincipal{
-		TokenID:     tok.ID,
-		UserID:      user.ID,
-		Username:    user.Username,
-		Role:        user.Role,
-		AuthVersion: tok.AuthVersion,
-	}
 	caps := decodeJSONStrings(tok.Capabilities)
+	// 空数组与省略字段同义：表示不额外收窄。真正的安全边界是「声明过非空能力，
+	// 但交集为空」也必须保持收窄，因此这里只能看原始声明长度，不能看交集后长度。
+	capabilitiesRestricted := len(caps) > 0
+	p := &UserTokenPrincipal{
+		TokenID:                tok.ID,
+		UserID:                 user.ID,
+		Username:               user.Username,
+		Role:                   user.Role,
+		AuthVersion:            tok.AuthVersion,
+		CapabilitiesRestricted: capabilitiesRestricted,
+	}
 	nodes := decodeJSONUints(tok.ScopedNodeIDs)
 	instances := decodeJSONUints(tok.ScopedInstanceIDs)
 
@@ -348,7 +355,7 @@ func intersectCapabilities(tokenCaps []string, access *UserAccess) []string {
 	}
 	out := make([]string, 0, len(tokenCaps))
 	for _, c := range tokenCaps {
-		if access.HasPermission(PermissionNode(c)) || access.HasNode(c) {
+		if access.CanWithCapability(c) {
 			out = append(out, c)
 		}
 	}
