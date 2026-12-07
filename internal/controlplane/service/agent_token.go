@@ -314,12 +314,19 @@ type AgentPrincipal struct {
 	// 因此这里显式带上用户 id，由审批拦截层优先采用。
 	ActAsUserID uint
 	// TokenPrefix 明文前缀（如 jmat_ab12），供 MCP 会话列表展示；不泄露全文。
-	TokenPrefix       string
+	TokenPrefix string
+	// CredentialID 是非持久化凭证的唯一会话标识（OAuth access token 的 jti）。
+	// TokenID 只能隔离 Agent Token；OAuth 没有 Token 行，靠它隔离同用户同客户端的不同授权会话。
+	CredentialID      string
 	PolicyVersion     int
 	ScopedInstanceIDs []uint
 	ScopedNodeIDs     []uint
-	WriteAllowlist    []string
-	Capabilities      []string
+	// NodeScopeNoInstanceInheritance 为真时，节点 scope 只用于节点资源本身。
+	// 用户委托身份（助手/OAuth）按面板权限可见节点，但实例权限仍必须来自实例/组授权；
+	// 自动化 Agent Token 保持零值，继续享有 V2 节点 scope 继承实例的既有语义。
+	NodeScopeNoInstanceInheritance bool
+	WriteAllowlist                 []string
+	Capabilities                   []string
 }
 
 // AgentTokenService Agent Token 管理与策略引擎。
@@ -613,6 +620,41 @@ func principalFromToken(tok *model.AgentToken) (*AgentPrincipal, error) {
 		ScopedNodeIDs:     nodeIDs,
 		WriteAllowlist:    allow,
 		Capabilities:      caps,
+	}, nil
+}
+
+// PrincipalForUser 为「代表人类用户行事」的场景构造 principal（当前用于 OAuth）。
+//
+// 与 Token 派生的 principal 有两点本质区别：
+//  1. TokenID 恒为 0 —— 这条路径没有 Agent Token 记录，任何按 TokenID 反查的
+//     逻辑都必须改看 ActAsUserID（审批拦截层已如此处理）。
+//  2. scope 与能力来自**用户自身的 RBAC**，而不是令牌上的收窄字段。因此这里
+//     不设 ScopedInstanceIDs/ScopedNodeIDs（nil 表示不收窄），能力清单也留空，
+//     由 Authorize 在每次请求时按用户权限判定——权限一改立即生效。
+func (s *AgentTokenService) PrincipalForUser(userID uint) (*AgentPrincipal, error) {
+	if s == nil || s.db == nil {
+		return nil, fmt.Errorf("agent token service 未初始化")
+	}
+	if userID == 0 {
+		return nil, ErrAgentTokenInvalid
+	}
+	var u model.User
+	if err := s.db.First(&u, userID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrAgentTokenInvalid
+		}
+		return nil, fmt.Errorf("查询用户失败: %w", err)
+	}
+	// 停用账号不得再通过任何派生凭证行事。
+	if u.Status == model.UserStatusDisabled {
+		return nil, ErrAgentTokenInvalid
+	}
+	return &AgentPrincipal{
+		TokenID:       0,
+		Name:          "oauth",
+		ActAsUserID:   userID,
+		TokenPrefix:   "oauth",
+		PolicyVersion: AgentPolicyVersionV2,
 	}, nil
 }
 

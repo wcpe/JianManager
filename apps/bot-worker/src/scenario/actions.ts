@@ -52,16 +52,37 @@ class WaitAction extends BaseScenarioAction {
 }
 
 class SendCommandAction extends BaseScenarioAction {
+  private command: string | undefined
+
   async start(ctx: ScenarioActionContext): Promise<ActionStartResult> {
     if (typeof ctx.step.command !== 'string') return invalidStep('send_command 缺少 command')
+    // correlationToken 保持「每 attempt 一个、先于模板展开」的既有语义：
+    // 等待 spawn 属于同一 attempt 内部的事，token 不因此多生成或后移。
     ctx.newCorrelationToken()
     const expanded = expandTemplate(ctx.step.command, ctx.templateVariables())
     if (expanded.error) return invalidStep(expanded.error)
-    ctx.capabilities.chat(expanded.value)
-    return { ...succeeded({ sent: true }), correlationToken: ctx.currentCorrelationToken() }
+    // 未 spawn 时不得同步调 chat：重连后的新连接尚未进入 PLAY 状态时 client.chat
+    // 未赋值，同步调用只会撞 TypeError 空转重试。这里先记录命令并进入 running，
+    // 由 tick 等待当前连接周期真正 spawn 后再发送；step timeout 是兜底上限。
+    if (!ctx.capabilities.isSpawned()) {
+      this.command = expanded.value
+      return { ...running({ type: 'waiting', wait: 'spawn' }), correlationToken: ctx.currentCorrelationToken() }
+    }
+    return this.sendNow(ctx, expanded.value)
   }
 
-  async tick(): Promise<ActionTickResult> { return succeeded({ sent: true }) }
+  async tick(ctx: ScenarioActionContext): Promise<ActionTickResult> {
+    if (this.command === undefined) return succeeded({ sent: true })
+    if (!ctx.capabilities.isSpawned()) return running({ type: 'waiting', wait: 'spawn' })
+    const command = this.command
+    this.command = undefined
+    return this.sendNow(ctx, command)
+  }
+
+  private sendNow(ctx: ScenarioActionContext, command: string): ActionTickResult {
+    ctx.capabilities.chat(command)
+    return { ...succeeded({ sent: true }), correlationToken: ctx.currentCorrelationToken() }
+  }
 }
 
 class WaitProbeEventAction extends BaseScenarioAction {

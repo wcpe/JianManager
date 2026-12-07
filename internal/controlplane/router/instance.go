@@ -728,7 +728,7 @@ type instanceCommandRequest struct {
 // Command 向运行中的实例下发控制台命令。
 // 仅对 RUNNING 实例生效，复用既有 SendCommand 委托；命令不改变实例状态。
 func (h *InstanceHandler) Command(c *gin.Context) {
-	if !requireNodes(c, "terminal.access", "instance.operate") {
+	if !requireNodes(c, "terminal.access", "instance.operate") || !requireUserTokenCapability(c, service.AgentCapabilityInstanceCommand) {
 		return
 	}
 	id, err := parseID(c)

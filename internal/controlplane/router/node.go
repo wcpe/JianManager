@@ -163,7 +163,7 @@ func (h *NodeHandler) Drain(c *gin.Context) {
 // 删除实例平台记录（不清理远端文件）；在线节点无论 force 一律拒绝。
 // Delete 删除节点（写）。
 func (h *NodeHandler) Delete(c *gin.Context) {
-	if !requireNodeManage(c) {
+	if !requireNodeManage(c) || !requireUserTokenCapability(c, service.AgentCapabilityNodeDestructive) {
 		return
 	}
 	id, err := parseID(c)

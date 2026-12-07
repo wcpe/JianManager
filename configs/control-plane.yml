@@ -20,6 +20,13 @@ jwt:
   access_ttl: 15m
   refresh_ttl: 168h
 
+# OAuth 2.1 授权服务器（外部 MCP 客户端接入）。
+# issuer_url 是对外固定基址（如 https://cp.example.com），不带尾斜杠；
+# 生产反代部署必须显式配置。留空时开发态回退 http://localhost:<server.port>，
+# 不会按请求 Host 动态推导，避免 Host 头污染令牌 issuer。
+oauth:
+  issuer_url: ""
+
 log:
   level: info
   format: text

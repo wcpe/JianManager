@@ -30,7 +30,7 @@ func init() {
 		toolSpec{
 			Def: ToolDef{
 				Name:        "node_check_docker",
-				Description: "探测节点 Docker 守护进程可用性（须在 scope 内且具备 node.read）",
+				Description: "探测节点 Docker 守护进程可用性（须在 scope 内且具备节点运维权限）",
 				InputSchema: idSchema("节点 ID"),
 			},
 			Action: service.AgentActionNodeCheckDocker,

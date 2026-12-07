@@ -44,6 +44,7 @@ func AgentCapabilityCatalog() []AgentCapabilityGroup {
 			Description: "看看状态、指标、玩家与配置，不改变任何东西",
 			Capabilities: []AgentCapabilityInfo{
 				{Key: AgentCapabilityInstanceRead, Label: "实例读取", Description: "实例列表/详情、业务只读动作", Operation: AgentOperationRead, Resource: AgentResourceInstance},
+				{Key: AgentCapabilityFileRead, Label: "文件读取", Description: "读取实例文件、配置与插件清单，不含写入", Operation: AgentOperationRead, Resource: AgentResourceInstance},
 				{Key: AgentCapabilityObservabilityRead, Label: "观测读取", Description: "指标、日志、崩溃诊断", Operation: AgentOperationRead, Resource: AgentResourceInstance},
 				{Key: AgentCapabilityNodeRead, Label: "节点读取", Description: "节点列表与节点指标", Operation: AgentOperationRead, Resource: AgentResourceNode},
 				{Key: AgentCapabilityBotRead, Label: "Bot 读取", Description: "Bot 列表与运行状态", Operation: AgentOperationRead, Resource: AgentResourceBot},

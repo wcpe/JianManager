@@ -14,19 +14,19 @@ FR-397 把这套内容运维以强类型 MCP 工具开放给 scoped Agent，同�
 
 全部 `V1Allowed=false`。resource=instance，实例目标经 `AuthorizeInstanceAction` 解析与授权。
 
-#### 文件域（capability=`instance.content`；只读部分 `instance.read`）
+#### 文件域（capability=`instance.content`；只读部分 `file.read`）
 
 | MCP 工具 | action | capability | 操作 | 复用 service |
 |---|---|---|---|---|
-| `file_list` | `agent.file_list` | `instance.read` | read | `FileService.ListFiles` |
-| `file_check_access` | `agent.file_check_access` | `instance.read` | read | `FileService.CheckPathAccess` |
-| `file_read_text` | `agent.file_read_text` | `instance.read` | read | `FileService.ReadFile`（含文本判定与上限，见 2.3） |
+| `file_list` | `agent.file_list` | `file.read` | read | `FileService.ListFiles` |
+| `file_check_access` | `agent.file_check_access` | `file.read` | read | `FileService.CheckPathAccess` |
+| `file_read_text` | `agent.file_read_text` | `file.read` | read | `FileService.ReadFile`（含文本判定与上限，见 2.3） |
 | `file_write_text` | `agent.file_write_text` | `instance.content` | write | `FileVersionService.SnapshotBeforeWrite` + `FileService.WriteFile` |
 | `file_rename` | `agent.file_rename` | `instance.content` | write | `FileService.RenameFile` |
 | `file_chmod` | `agent.file_chmod` | `instance.content` | write | `FileService.ChmodPath` |
 | `file_delete` | `agent.file_delete` | `instance.content` | destructive | `FileService.DeleteFile` + 精确确认 `confirmPath` |
-| `file_versions` | `agent.file_versions` | `instance.read` | read | `FileVersionService.Versions` |
-| `file_diff` | `agent.file_diff` | `instance.read` | read | `FileVersionService.Diff` |
+| `file_versions` | `agent.file_versions` | `file.read` | read | `FileVersionService.Versions` |
+| `file_diff` | `agent.file_diff` | `file.read` | read | `FileVersionService.Diff` |
 | `file_rollback` | `agent.file_rollback` | `instance.content` | write | `FileVersionService.Rollback` |
 
 #### 配置域（capability=`instance.configure`）
@@ -150,7 +150,7 @@ Consume(ticket string) (*TransferClaims, error)   // 校验签名/TTL/一次性/
 4. **版本与回滚**：MCP 文本写与票据上传覆盖已存在文件前有改前快照；`file_rollback`/`config_rollback` 可恢复（测试）。
 5. **危险确认**：delete/plugin_delete 缺确认或不匹配即拒 + 写流水。
 6. **scope 硬边界**：实例目标全部经归属解析授权；scope 外收敛错误；路径穿越拒绝。
-7. **tools/list 裁剪**：仅 `instance.content`/`instance.configure`/`instance.read` 持有者可见对应工具（矩阵测试）。
+7. **tools/list 裁剪**：仅 `instance.content`/`instance.configure`/`file.read` 持有者可见对应工具（矩阵测试）。
 8. **流水**：读写与票据签发/消费均入调用流水。
 9. **回归**：`go test ./internal/controlplane/...` 全绿；管理面文件/配置/插件行为零变化。
 10. **真机**（需用户确认通过）：§4 最后一项闭环证据。
