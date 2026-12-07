@@ -206,7 +206,9 @@ func (s *BotLoadExecutionService) applyRetryCandidates(ctx context.Context, sess
 				"error_code":               "",
 				"status":                   model.BotStatusPending,
 			}
-			result := tx.Model(&model.Bot{}).Where("id = ? AND stress_session_id = ?", bot.ID, session.ID).Updates(updates)
+			result := tx.Model(&model.Bot{}).
+				Where("id = ? AND stress_session_id = ? AND desired_state_generation = ?", bot.ID, session.ID, bot.DesiredStateGeneration).
+				Updates(updates)
 			if result.Error != nil {
 				return result.Error
 			}
@@ -267,9 +269,11 @@ func (s *BotLoadExecutionService) applyRetryCandidates(ctx context.Context, sess
 				if errorCode == "scenario_expired" {
 					// 代次只能单调前进，不能回滚：reconcile 可能已经按新代次同步过。
 					// 停止意图与原失败事实必须同事务提交；否则请求在两次写入间取消时，
-					// Bot 会停留在 pending 且丢失原失败原因。恢复仍带 pending/空错误条件，
+					// Bot 会停留在 pending 且丢失原失败原因。补偿写入脱离请求取消：
+					// 若沿用请求上下文，取消连同事务一起回滚，对账又会把过期场景重新下发。
+					// 恢复仍带 pending/空错误条件，
 					// 避免覆盖 Worker 或对账刚刚上报的新运行状态。
-					if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+					if err := s.db.WithContext(context.WithoutCancel(ctx)).Transaction(func(tx *gorm.DB) error {
 						if err := tx.Model(&model.Bot{}).
 							Where("id = ? AND desired_state_generation = ?", item.bot.ID, item.bot.DesiredStateGeneration).
 							Updates(retryScenarioExpiredUpdates(item.bot.DesiredStateGeneration)).Error; err != nil {
