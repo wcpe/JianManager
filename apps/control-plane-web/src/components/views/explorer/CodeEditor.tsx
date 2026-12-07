@@ -61,6 +61,33 @@ interface CodeEditorProps {
 }
 
 /** 
+ * 判断 props 传来的 value 是否是「父层滞后一拍的过期回灌」。
+ *
+ * 场景：用户连续按键时，父层 state 的更新可能晚于编辑器的实际输入。此时父层回灌的
+ * value 是「更早一次按键」后的内容，与当前文档的差异恰好是编辑器随后插入的那几个字符。
+ * 若此时照旧整篇替换，就会把用户刚敲的字符抹掉（表现为连打若干字符只留下前几个）。
+ *
+ * 判据同时满足两条才认定为过期回灌，避免误伤真正的外部改值（载入新文件、回滚版本）：
+ * 1. 当前文档正好是本编辑器最后一次经 onChange 发出的内容（doc === lastEmitted）；
+ * 2. value 可由 doc 删掉一段连续区间得到（即 value 比 doc 短，且差异是单段插入）。
+ */
+function isStaleEcho(value: string, doc: string, lastEmitted: string | null): boolean {
+  if (lastEmitted === null || doc !== lastEmitted) return false
+  if (value.length >= doc.length) return false
+  // 求公共前缀与公共后缀，两者拼接覆盖 value 全长即说明差异是单段插入。
+  let prefix = 0
+  while (prefix < value.length && value[prefix] === doc[prefix]) prefix++
+  let suffix = 0
+  while (
+    suffix < value.length - prefix &&
+    value[value.length - 1 - suffix] === doc[doc.length - 1 - suffix]
+  ) {
+    suffix++
+  }
+  return prefix + suffix === value.length
+}
+
+/** 
  * 轻量 CodeMirror 编辑器封装。
  * 编辑器实例随 filename/readOnly 变化重建；外部 value 变化（载入新文件）经第二个 effect 同步，不打断输入。
  * onChange/onSave 经 ref 取最新，避免每次回调变化都重建编辑器。
@@ -79,6 +106,8 @@ export default function CodeEditor({
   const viewRef = useRef<EditorView | null>(null)
   const onChangeRef = useRef(onChange)
   const onSaveRef = useRef(onSave)
+  /** 本编辑器最近一次经 onChange 发出的文档内容，用于识别「父层回灌的是过期值」。 */
+  const lastEmittedRef = useRef<string | null>(null)
 
   useEffect(() => {
     onChangeRef.current = onChange
@@ -119,7 +148,11 @@ export default function CodeEditor({
       EditorView.editable.of(!readOnly),
       EditorView.lineWrapping,
       EditorView.updateListener.of((u) => {
-        if (u.docChanged) onChangeRef.current?.(u.state.doc.toString())
+        if (!u.docChanged) return
+        const next = u.state.doc.toString()
+        // 记下「本编辑器刚发出的值」，供下方受控同步 effect 判断回灌是否已过期。
+        lastEmittedRef.current = next
+        onChangeRef.current?.(next)
       }),
       EditorView.theme({
         '&': {
@@ -169,9 +202,15 @@ export default function CodeEditor({
 
   useEffect(() => {
     const view = viewRef.current
-    if (view && value !== view.state.doc.toString()) {
-      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: value } })
-    }
+    if (!view) return
+    const doc = view.state.doc.toString()
+    if (value === doc) return
+    // 父层回灌的 value 可能滞后于本编辑器的实际输入：它反映的是「更早某次按键」后的状态，
+    // 与当前文档的差别恰好是编辑器随后插入的那几个字符。此时若照旧整篇替换，
+    // 就会把用户刚敲的字符抹掉——表现为连打若干字符只留下前几个。
+    // 判据：value 能作为「doc 删掉一段连续区间」得到，且被删的那段是编辑器自己插进去的。
+    if (isStaleEcho(value, doc, lastEmittedRef.current)) return
+    view.dispatch({ changes: { from: 0, to: doc.length, insert: value } })
   }, [value])
 
   // 搜索结果点击跳转：把光标置于目标行并滚动居中。
