@@ -61,6 +61,26 @@ interface CodeEditorProps {
 }
 
 /** 
+ * 判断 `shorter` 是否恰好是「`longer` 删掉一段连续区间」后的结果。
+ *
+ * 用于识别连打时的过期回声：父层回传的旧值等于当前文档去掉刚敲入的那几个字符。
+ * 求公共前缀与公共后缀，两者拼接覆盖 `shorter` 全长即可。
+ */
+function isShorterByOneRun(shorter: string, longer: string): boolean {
+  if (shorter.length >= longer.length) return false
+  let prefix = 0
+  while (prefix < shorter.length && shorter[prefix] === longer[prefix]) prefix++
+  let suffix = 0
+  while (
+    suffix < shorter.length - prefix &&
+    shorter[shorter.length - 1 - suffix] === longer[longer.length - 1 - suffix]
+  ) {
+    suffix++
+  }
+  return prefix + suffix === shorter.length
+}
+
+/** 
  * 轻量 CodeMirror 编辑器封装。
  * 编辑器实例随 filename/readOnly 变化重建；外部 value 变化（载入新文件）经第二个 effect 同步，不打断输入。
  * onChange/onSave 经 ref 取最新，避免每次回调变化都重建编辑器。
@@ -79,6 +99,10 @@ export default function CodeEditor({
   const viewRef = useRef<EditorView | null>(null)
   const onChangeRef = useRef(onChange)
   const onSaveRef = useRef(onSave)
+  /** 本编辑器最近一次经 onChange 发出的文档内容，用于识别「父层回执」。 */
+  const lastEmittedRef = useRef<string | null>(null)
+  /** 是否还有一次「已发出、父层尚未回执」的输入；只有这段时间内的回灌才可能是回声。 */
+  const awaitingEchoRef = useRef(false)
 
   useEffect(() => {
     onChangeRef.current = onChange
@@ -119,7 +143,11 @@ export default function CodeEditor({
       EditorView.editable.of(!readOnly),
       EditorView.lineWrapping,
       EditorView.updateListener.of((u) => {
-        if (u.docChanged) onChangeRef.current?.(u.state.doc.toString())
+        if (!u.docChanged) return
+        const next = u.state.doc.toString()
+        lastEmittedRef.current = next
+        awaitingEchoRef.current = true
+        onChangeRef.current?.(next)
       }),
       EditorView.theme({
         '&': {
@@ -169,9 +197,23 @@ export default function CodeEditor({
 
   useEffect(() => {
     const view = viewRef.current
-    if (view && value !== view.state.doc.toString()) {
-      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: value } })
+    if (!view) return
+    const doc = view.state.doc.toString()
+    if (value === doc) {
+      // 父层已回执到当前文档：这轮回声结束。
+      awaitingEchoRef.current = false
+      return
     }
+    // 父层回灌的可能是**更早某次按键**的快照：用户连打时 React 的 state 更新会落后，
+    // 回灌的 value 因此是「前几个字符」的版本，而文档已含更多字符。
+    // 若照旧整篇替换，就会把后敲的字符抹掉（表现为连打若干字符只留下前几个）。
+    //
+    // 判据：处在「等待回执」窗口内，且 value 恰好是 doc 删掉一段连续区间后的结果
+    // （连打的回声就是「少了刚敲的那几个字符」）。撤销 / 回滚发生在窗口之外——
+    // 它们由外部动作触发，此时没有待回执的输入，故不会被误拦。
+    if (awaitingEchoRef.current && isShorterByOneRun(value, doc)) return
+    awaitingEchoRef.current = false
+    view.dispatch({ changes: { from: 0, to: doc.length, insert: value } })
   }, [value])
 
   // 搜索结果点击跳转：把光标置于目标行并滚动居中。

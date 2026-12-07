@@ -24,7 +24,7 @@ func (s *AgentTokenService) ListAccessibleInstances(p *AgentPrincipal, optionalN
 	switch {
 	case p.PolicyVersion == AgentPolicyVersionV2:
 		hasInst := len(p.ScopedInstanceIDs) > 0
-		hasNode := len(p.ScopedNodeIDs) > 0
+		hasNode := len(p.ScopedNodeIDs) > 0 && !p.NodeScopeNoInstanceInheritance
 		switch {
 		case hasInst && hasNode:
 			q = q.Where("id IN ? OR node_id IN ?", p.ScopedInstanceIDs, p.ScopedNodeIDs)

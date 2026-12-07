@@ -220,7 +220,7 @@ func TestAuthorizeBusinessCall_NilPrincipal(t *testing.T) {
 func TestAgentCapabilityCatalog_CoversEveryCapability(t *testing.T) {
 	all := []string{
 		AgentCapabilityNodeRead, AgentCapabilityNodeOperate, AgentCapabilityNodeDestructive,
-		AgentCapabilityInstanceRead, AgentCapabilityInstanceWrite, AgentCapabilityInstanceLife,
+		AgentCapabilityInstanceRead, AgentCapabilityFileRead, AgentCapabilityInstanceWrite, AgentCapabilityInstanceLife,
 		AgentCapabilityInstanceCommand, AgentCapabilityInstanceProvision,
 		AgentCapabilityInstanceConfigure, AgentCapabilityInstanceContent,
 		AgentCapabilityInstanceDestructive,

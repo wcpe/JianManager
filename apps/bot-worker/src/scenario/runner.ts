@@ -76,6 +76,7 @@ export class ScenarioRunner {
   private readonly cancelToken = { cancelled: false, reason: undefined as string | undefined }
   private started = false
   private terminal = false
+  private outcome: 'succeeded' | 'failed' | 'cancelled' | undefined
   private disposed = false
 
   constructor(options: ScenarioRunnerOptions) {
@@ -94,6 +95,18 @@ export class ScenarioRunner {
 
   get isTerminal(): boolean {
     return this.terminal
+  }
+
+  /**
+   * 终态结局：succeeded=全部步骤完成；failed=失败/超时/截止耗尽；cancelled=外部取消。
+   *
+   * Fleet 重连决策依赖它区分「Scenario 已自然终态」与「连接断开导致的被动取消」：
+   * 前者不应再自动重连（重试是 CP retry-failed 的显式职责），后者仍按意外掉线处理。
+   * 必须在 connectionEnded/cancel 调用之前读取——那些调用本身会把 runner 取消成终态，
+   * 之后再读会把「被踢的进行中 Scenario」误判为「已完成的 Scenario」。
+   */
+  get terminalOutcome(): 'succeeded' | 'failed' | 'cancelled' | undefined {
+    return this.outcome
   }
 
   start(now = this.options.capabilities.now()): Promise<void> {
@@ -197,9 +210,17 @@ export class ScenarioRunner {
     if (stepDeadlineReached || this.runDeadlineReached(now)) await this.timeoutAttempt(now)
   }
 
+  /** 统一记录终态与结局；已终态时不覆盖既有结局（先到终态的原因为准）。 */
+  private markTerminal(outcome: 'succeeded' | 'failed' | 'cancelled'): void {
+    if (this.terminal) return
+    this.terminal = true
+    this.outcome = outcome
+  }
+
   private async startAttempt(now: number): Promise<void> {
     if (this.terminal || this.disposed || this.stepIndex >= this.runtime.steps.length) {
-      this.terminal = true
+      // stepIndex 越界表示全部步骤已走完，属于自然完成而非失败。
+      this.markTerminal(this.stepIndex >= this.runtime.steps.length ? 'succeeded' : 'failed')
       return
     }
     this.retryAt = undefined
@@ -255,13 +276,13 @@ export class ScenarioRunner {
       return
     }
     if (effective.status !== 'succeeded') {
-      this.terminal = true
+      this.markTerminal('failed')
       return
     }
     this.stepIndex = effective.jumpIndex ?? this.stepIndex + 1
     this.attempt = 0
     if (this.stepIndex >= this.runtime.steps.length) {
-      this.terminal = true
+      this.markTerminal('succeeded')
       return
     }
     await this.startAttempt(now)
@@ -299,7 +320,7 @@ export class ScenarioRunner {
       await this.cleanupCurrent()
     }
     this.retryAt = undefined
-    this.terminal = true
+    this.markTerminal('failed')
   }
 
   private async timeoutAttempt(now: number): Promise<void> {
@@ -312,7 +333,7 @@ export class ScenarioRunner {
     if (!this.runDeadlineReached(now) && this.attempt < step.maxAttempts) {
       this.retryAt = now + step.retryBackoffMs
     } else {
-      this.terminal = true
+      this.markTerminal('failed')
     }
   }
 
@@ -329,11 +350,15 @@ export class ScenarioRunner {
       await this.cleanupCurrent()
     }
     this.retryAt = undefined
-    this.terminal = true
+    this.markTerminal('cancelled')
   }
 
   private async connectionEndedInternal(reason: string, now: number): Promise<void> {
     if (this.current?.step.type === 'wait_spawn') {
+      // wait_spawn 容忍特例：先给它一次按当前证据结算的机会——
+      // 若 endReason 已置（本连接真的没等到 spawn 就结束了），它失败为
+      // CONNECT_ENDED 并终态，fleet 据此做重连决策；若它已凭新 spawn 成功
+      // 或仍在合法等待，则不落入下方无差别的取消。
       await this.tickInternal(now)
       if (this.terminal || !this.current) return
     }
@@ -437,7 +462,11 @@ export class ScenarioRunner {
     try {
       return await call()
     } catch (error) {
-      return { state: 'failed', errorCode: 'ACTION_INTERNAL_ERROR', message: String(error) }
+      // 动作/能力层抛出的错误若已携带结构化 errorCode（如 CHAT_NOT_READY 这类
+      // 可识别的时序错误），按原码透传，让 CP 能按语义归类（可重试/终态）；
+      // 完全无码的未知异常才统一包装为 ACTION_INTERNAL_ERROR。
+      const errorCode = readStructuredErrorCode(error) ?? 'ACTION_INTERNAL_ERROR'
+      return { state: 'failed', errorCode, message: String(error) }
     }
   }
 
@@ -530,7 +559,9 @@ function timeoutErrorCode(type: string): string {
   if (type === 'barrier') return 'BARRIER_TIMEOUT'
   if (type === 'move_to_and_wait') return 'MOVE_TIMEOUT'
   if (type === 'attack_until') return 'ATTACK_ASSERTION_UNMET'
-  if (type === 'wait_spawn') return 'CONNECT_TIMEOUT'
+  // wait_spawn 与「等 spawn 的 send_command」超时同属连接未就绪范畴，
+  // CP 对 CONNECT_TIMEOUT 已有分类，避免落成无语义的 ACTION_INTERNAL_ERROR。
+  if (type === 'wait_spawn' || type === 'send_command') return 'CONNECT_TIMEOUT'
   return 'ACTION_INTERNAL_ERROR'
 }
 
@@ -569,6 +600,18 @@ function attackSignalMatches(step: ScenarioStep, eventType: unknown): boolean {
   if (eventType === 'observation-start' || eventType === 'observation-complete') return true
   const stop = step.stop as Record<string, unknown> | undefined
   return typeof eventType === 'string' && eventType !== '' && eventType === stop?.probeEvent
+}
+
+/**
+ * 从异常对象上读取结构化错误码（仅接受形态为 `SCREAMING_SNAKE` 的自定义码，
+ * 避免把 TypeError 等内建 name 误当错误码透传）。bot-worker 与 CP 解耦：
+ * 这里不做白名单校验，由 CP 决定未知码如何归类。
+ */
+function readStructuredErrorCode(error: unknown): string | undefined {
+  if (error === null || typeof error !== 'object') return undefined
+  const code = (error as { errorCode?: unknown }).errorCode
+  if (typeof code !== 'string' || !/^[A-Z][A-Z0-9_]{2,63}$/.test(code)) return undefined
+  return code
 }
 
 function acceptedSignal(signalId: string): ScenarioSignalReceipt {

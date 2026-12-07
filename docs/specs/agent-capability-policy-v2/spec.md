@@ -27,6 +27,7 @@ V2 支持以下固定能力标识；签发时出现未知标识返回 `400 BAD_R
 | `node.operate` | 节点非破坏性运维 | 维护模式进入/离开 |
 | `node.destructive` | 节点破坏性运维 | 本 FR 仅定义能力，不新增工具 |
 | `instance.read` | 实例元数据只读 | 实例列表、实例详情 |
+| `file.read` | 文件与配置内容只读 | 文件列表/读取/版本/差异、配置读取、插件清单 |
 | `instance.life` | 实例常规生命周期 | 启动、停止、重启 |
 | `instance.command` | 实例命令执行 | 本 FR 仅定义能力，不新增工具 |
 | `instance.provision` | 创建、搭建、导入、克隆、重建 | 本 FR 仅定义能力，不新增工具 |
@@ -38,7 +39,7 @@ V2 支持以下固定能力标识；签发时出现未知标识返回 `400 BAD_R
 | `bot.load` | 压测模板与运行编排 | 本 FR 仅定义能力，不新增工具 |
 | `observability.read` | 指标、日志、报告只读 | 实例指标、实例日志 |
 
-`agent.whoami` 只要求 Token 有效，不要求业务能力。
+`agent.whoami` 只要求 Token 有效，不要求业务能力。`file.read` 与 `instance.read` 刻意分离：实例元数据可见不代表可读取文件内容。
 
 能力分组是显式授权单元。后续 FR 向某一分组加入新 action 时，仅影响已明确持有该 V2 能力的 Token；V1 Token 不得因分组扩展获得新 action。
 

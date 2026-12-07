@@ -114,9 +114,10 @@ type botLoadStartPreparation struct {
 }
 
 type botLoadDispatchItem struct {
-	bot      model.Bot
-	accepted bool
-	lastErr  string
+	bot       model.Bot
+	accepted  bool
+	lastErr   string
+	errorCode string
 }
 
 type botLoadStopGroup struct {
@@ -148,6 +149,11 @@ type botLoadSerialQueue struct {
 	identities map[string]struct{}
 }
 
+type botLoadSessionLock struct {
+	mu   sync.RWMutex
+	refs int
+}
+
 // ScenarioRunLifecycle 收束场景内存任务，不介入后续运行状态机字段。
 type ScenarioRunLifecycle interface {
 	StopRun(runID string)
@@ -174,10 +180,11 @@ type BotLoadExecutionService struct {
 	// intents 可选：schemaVersion=2 会话 stop 时走 V2 状态机并写 bot_load_run_events。
 	intents *BotLoadRunIntentService
 
-	startMu     sync.Mutex
-	taskMu      sync.Mutex
-	tasks       map[string]struct{}
-	serialTasks map[string]*botLoadSerialQueue
+	startMu      sync.Mutex
+	taskMu       sync.Mutex
+	tasks        map[string]struct{}
+	serialTasks  map[string]*botLoadSerialQueue
+	sessionLocks map[string]*botLoadSessionLock
 }
 
 // NewBotLoadExecutionService 创建可注入容量、RPC、runner 和时钟的分布式运行核心。
@@ -189,7 +196,7 @@ func NewBotLoadExecutionService(db *gorm.DB, capacities BotLoadCapacityRefresher
 		db: db, capacities: capacities, reservations: reservations, signer: signer,
 		dispatcher: dispatcher, runner: runner, clock: normalizeBotLoadClock(clock),
 		resolver: NewBotExecutorResolver(db), tasks: make(map[string]struct{}),
-		serialTasks: make(map[string]*botLoadSerialQueue),
+		serialTasks: make(map[string]*botLoadSerialQueue), sessionLocks: make(map[string]*botLoadSessionLock),
 	}
 }
 
@@ -1508,6 +1515,7 @@ func (s *BotLoadExecutionService) prepareStopIntent(ctx context.Context, session
 			Updates(map[string]any{
 				"desired_state":            model.BotDesiredStopped,
 				"desired_state_generation": gorm.Expr("desired_state_generation + 1"),
+				"stop_error":               "",
 			}).Error
 	})
 	if err != nil {
@@ -1643,7 +1651,7 @@ func (s *BotLoadExecutionService) loadStopGroups(ctx context.Context, sessionID 
 	query := s.db.WithContext(ctx).Preload("Instance.Node").Preload("ExecutorNode").
 		Where("stress_session_id = ? AND status <> ?", sessionID, model.BotStatusStopped)
 	if botLoadStopIntentState(session.LastError) == "failed" {
-		query = query.Where("last_error <> ''")
+		query = query.Where("stop_error <> ''")
 	}
 	if err := query.Order("uuid ASC").Find(&bots).Error; err != nil {
 		return nil, fmt.Errorf("查询待停止 Bot 失败: %w", err)
@@ -1652,7 +1660,13 @@ func (s *BotLoadExecutionService) loadStopGroups(ctx context.Context, sessionID 
 	for index := range bots {
 		node, _, err := s.resolver.Resolve(&bots[index])
 		if err != nil {
-			return nil, err
+			// 执行节点被归档/删除时本机已无法投递，但不能因此中断其他节点的停止派发。
+			// 把该 Bot 记为停止失败，会话仍会如实保持 error 供人工处理。
+			if updateErr := s.db.WithContext(ctx).Model(&model.Bot{}).Where("id = ?", bots[index].ID).
+				Update("stop_error", err.Error()).Error; updateErr != nil {
+				return nil, fmt.Errorf("记录无法解析执行节点的停止失败失败: %w", updateErr)
+			}
+			continue
 		}
 		group := byNode[node.ID]
 		if group == nil {
@@ -1806,9 +1820,9 @@ func botLoadStopIdentity(sessionUUID string, nodeID uint, bots []model.Bot) stri
 func (s *BotLoadExecutionService) persistStopBatchResult(ctx context.Context, items []botLoadDispatchItem) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		for _, item := range items {
-			updates := map[string]any{"last_error": item.lastErr}
+			updates := map[string]any{"stop_error": item.lastErr}
 			if item.accepted {
-				updates = map[string]any{"last_error": ""}
+				updates["stop_error"] = ""
 			}
 			if err := tx.Model(&model.Bot{}).Where("id = ?", item.bot.ID).Updates(updates).Error; err != nil {
 				return fmt.Errorf("回写 Bot 停止逐项结果失败: %w", err)
@@ -1842,8 +1856,8 @@ func (s *BotLoadExecutionService) reconcileStoppedBatch(ctx context.Context, bat
 			continue
 		}
 		remaining++
-		if lastErr == "" && bot.LastError != "" {
-			lastErr = bot.LastError
+		if lastErr == "" && bot.StopError != "" {
+			lastErr = bot.StopError
 		}
 	}
 	updates := map[string]any{"state": model.BotLoadBatchStopped, "last_error": "", "ended_at": s.clock.Now().UTC()}
@@ -1874,8 +1888,8 @@ func (s *BotLoadExecutionService) finishStopSession(ctx context.Context, session
 			continue
 		}
 		remaining++
-		if lastErr == "" && bot.LastError != "" {
-			lastErr = bot.LastError
+		if lastErr == "" && bot.StopError != "" {
+			lastErr = bot.StopError
 		}
 	}
 	updates := map[string]any{"status": model.BotStressSessionStopped, "last_error": "", "ended_at": s.clock.Now().UTC()}
@@ -1941,6 +1955,10 @@ func (s *BotLoadExecutionService) ReconcileBotFleetSnapshot(ctx context.Context,
 	if snapshot == nil {
 		return nil
 	}
+	// retry-failed 会先改 desired，再按分片等待 Worker 回执。快照对账必须与其串行，
+	// 否则会在重试判定场景过期前抢先补发 running assignment，之后的过期回写便可能覆盖新运行状态。
+	unlockSession := s.rlockBotLoadSession(sessionUUID)
+	defer unlockSession()
 	key := "reconcile:" + stableBotLoadDigest(fmt.Sprintf("%d|%s|%s|%d|%d", nodeID, nodeUUID, sessionUUID, snapshot.CapacityGeneration, snapshot.ObservedAtUnixMs))
 	if !s.beginTask(key) {
 		return nil
@@ -2042,14 +2060,51 @@ func (s *BotLoadExecutionService) rebuildRunningAssignment(ctx context.Context, 
 	if username == "" {
 		username = sanitizeMCUsername(bot.Name)
 	}
+	connectNotBefore := s.deterministicBotConnectNotBefore(ctx, session, bot)
+	scenarioJSON, err := rebuildScenarioRuntimeJSON(session, bot, connectNotBefore)
+	if err != nil {
+		return nil, err
+	}
 	return &workerpb.BotAssignment{
 		BotUuid: bot.UUID, InstanceUuid: instance.UUID, SessionUuid: session.UUID,
 		Generation: bot.DesiredStateGeneration, DesiredState: "running", ConfigHash: bot.ConfigHash,
 		Name: bot.Name, Host: config.Server, Port: int32(config.Port), Username: username,
-		Version: config.Version, Auth: config.Auth, CohortKey: bot.CohortKey,
-		ConnectNotBeforeUnixMs: s.deterministicBotConnectNotBefore(ctx, session, bot),
+		Version: config.Version, Auth: config.Auth, CohortKey: bot.CohortKey, ScenarioJson: scenarioJSON,
+		ConnectNotBeforeUnixMs: connectNotBefore,
 		CorrelationSeed:        stableBotLoadDigest(session.UUID + "|" + bot.UUID + "|correlation"),
 	}, nil
+}
+
+// rebuildScenarioRuntimeJSON 用会话快照重建该 Bot 的场景信封。
+// retry/reconcile 不能只重建连接字段：少了 ScenarioJson，Worker 只会登入一个空转 Bot。
+func rebuildScenarioRuntimeJSON(session *model.BotStressSession, bot *model.Bot, connectNotBefore int64) (string, error) {
+	if session == nil || bot == nil || strings.TrimSpace(session.ScenarioSnapshot) == "" {
+		return "", nil
+	}
+	plan, err := decodeStartAllocationPlan(session)
+	if err != nil {
+		return "", err
+	}
+	ordinal := botLoadOrdinalFromUUID(session.UUID, plan.TargetBots, bot.UUID)
+	if ordinal <= 0 {
+		return "", fmt.Errorf("重建场景分配失败: Bot 不属于当前运行计划")
+	}
+	cohortAssignments, cohortJSON, cohortBudgetMS, err := prepareBotLoadScenarioAssignments(session)
+	if err != nil {
+		return "", err
+	}
+	cohortKey := bot.CohortKey
+	if cohortKey == "" && ordinal <= len(cohortAssignments) {
+		cohortKey = cohortAssignments[ordinal-1]
+	}
+	if cohortKey == "" {
+		return "", nil
+	}
+	runDeadline, err := botLoadScenarioRunDeadlineUnixMS(session, connectNotBefore, cohortBudgetMS[cohortKey])
+	if err != nil {
+		return "", err
+	}
+	return scenarioRuntimeJSON(cohortJSON[cohortKey], ordinal, runDeadline), nil
 }
 
 // deterministicBotConnectNotBefore 由批次 ConnectStartAt + 该 Bot 在批次内的 ordinal 偏移
@@ -2189,11 +2244,18 @@ func persistBotLoadReconcileItem(tx *gorm.DB, item botLoadReconcileItem, result 
 		return nil
 	}
 	updates := map[string]any{}
+	errorField := "last_error"
+	if item.mode == botLoadReconcileStopped {
+		errorField = "stop_error"
+	}
 	switch {
 	case result.accepted:
-		updates = map[string]any{"last_error": ""}
+		updates = map[string]any{errorField: ""}
 	case !result.accepted:
-		updates = map[string]any{"last_error": result.lastErr}
+		updates = map[string]any{errorField: result.lastErr}
+	}
+	if len(updates) == 0 {
+		return nil
 	}
 	if err := tx.Model(&model.Bot{}).Where("id = ?", item.bot.ID).Updates(updates).Error; err != nil {
 		return fmt.Errorf("回写 snapshot reconcile 结果失败: %w", err)
@@ -2319,6 +2381,46 @@ func (s *BotLoadExecutionService) drainLifecycle(key string) {
 				s.taskMu.Unlock()
 				return
 			}
+		}
+		s.taskMu.Unlock()
+	}
+}
+
+func (s *BotLoadExecutionService) lockBotLoadSession(sessionUUID string) func() {
+	s.taskMu.Lock()
+	lock := s.sessionLocks[sessionUUID]
+	if lock == nil {
+		lock = &botLoadSessionLock{}
+		s.sessionLocks[sessionUUID] = lock
+	}
+	lock.refs++
+	s.taskMu.Unlock()
+
+	lock.mu.Lock()
+	return s.unlockBotLoadSession(sessionUUID, lock, lock.mu.Unlock)
+}
+
+func (s *BotLoadExecutionService) rlockBotLoadSession(sessionUUID string) func() {
+	s.taskMu.Lock()
+	lock := s.sessionLocks[sessionUUID]
+	if lock == nil {
+		lock = &botLoadSessionLock{}
+		s.sessionLocks[sessionUUID] = lock
+	}
+	lock.refs++
+	s.taskMu.Unlock()
+
+	lock.mu.RLock()
+	return s.unlockBotLoadSession(sessionUUID, lock, lock.mu.RUnlock)
+}
+
+func (s *BotLoadExecutionService) unlockBotLoadSession(sessionUUID string, lock *botLoadSessionLock, unlock func()) func() {
+	return func() {
+		unlock()
+		s.taskMu.Lock()
+		lock.refs--
+		if lock.refs == 0 {
+			delete(s.sessionLocks, sessionUUID)
 		}
 		s.taskMu.Unlock()
 	}

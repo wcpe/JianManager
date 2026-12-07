@@ -69,7 +69,7 @@ FR-515 能跑对话循环，但还没有任何工具可调。FR-516 交付**工�
 
 - **action 目录已是唯一真源**：`agentActionCatalog` 与各 `frNNNDomainActions` 登记了 `Action / V2Capability / ResourceType / Operation / V1Allowed / V1WriteAllow / HTTPMethod / HTTPPath / HTTPInContract / RequiresConfirm`（[internal/controlplane/service/agent_capability.go](../../../internal/controlplane/service/agent_capability.go#L46-L57)）。FR-516 **复用这张表**，不新建平行目录。
 - **`RequiresConfirm` 目前只是目录标记，没有执行骨架**：注释明写「FR-396：destructive 操作须服务端精确确认参数」（同文件 L57），而 `mcp/tools_bot.go` L14、`mcp/tools_content.go` L88 都注明「待 FR-396 的骨架合入后可整体收敛为一份」。即：**当前危险操作靠逐个工具的参数名精确确认**（如 `confirmBotName`、`confirmPath`），不是统一票据机制。
-- **capability 分类已足够细**：`node.read/operate/destructive`、`instance.read/write/life/command/provision/configure/content/destructive`、`bot.read/manage/load`、`observability.read`（能力常量在 [agent_capability.go L13-L27](../../../internal/controlplane/service/agent_capability.go#L13-L27)，完整已知能力集合在 L72-L88）。读写分界无需重新发明。
+- **capability 分类已足够细**：`node.read/operate/destructive`、`instance.read/write/life/command/provision/configure/content/destructive`、`file.read`、`bot.read/manage/load`、`observability.read`（能力常量在 [agent_capability.go L13-L27](../../../internal/controlplane/service/agent_capability.go#L13-L27)，完整已知能力集合在 L72-L88）。读写分界无需重新发明。
 - **已有可信目标解析**：`AgentTrustedTarget`（`ResourceType / InstanceID / NodeID`）由 CP 侧数据解析，客户端不得伪造归属（[agent_capability.go L65-L70](../../../internal/controlplane/service/agent_capability.go#L65-L70)）。注意 L59-L63 是 `AgentAuthorization`，不是 TrustedTarget。用户委托执行器沿用同一解析路径。
 - **`UserAccess` 是授权真源**（[internal/controlplane/service/authz.go](../../../internal/controlplane/service/authz.go#L59-L69)），每轮重新装载，不缓存。
 - **无平台审批中心**：FR-490～493 仍为计划，本 FR **不得伪称已存在**，也不改变既有 jmat 调用策略。
