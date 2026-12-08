@@ -340,7 +340,7 @@ export function ScheduleFormDialogView({
                 <p className="text-xs text-destructive">{t(cron.messageKey ?? 'schedules.cronInvalidChar')}</p>
               ) : cron.valid ? (
                 <div className="space-y-1 text-xs text-muted-foreground">
-                  {cronDesc && <p className="text-foreground">{t(cronDesc.key, cronDesc.params)}</p>}
+                  {cronDesc && <p className="text-foreground">{t(cronDesc.key, cronDesc.params ?? {})}</p>}
                   {cronNext.length > 0 && (
                     <p>{t('schedules.nextRuns')}: {cronNext.map((d) => d.toLocaleString()).join(' · ')}</p>
                   )}
@@ -436,7 +436,8 @@ export function SchedulesPageView({
   // cron 人类可读文案：可识别则译，否则退回原表达式。
   const cronReadable = (expr: string): string => {
     const desc = describeCron(expr)
-    return desc ? t(desc.key, desc.params) : expr
+    // i18next 27 起第二参数不接受 undefined，故缺省时传空对象。
+    return desc ? t(desc.key, desc.params ?? {}) : expr
   }
 
   const enabledCount = (schedules ?? []).filter((s) => s.enabled).length

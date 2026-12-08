@@ -10,6 +10,7 @@
  * @sync apps/control-plane-web/src/pages/ConfigBaselinesPage.tsx、apps/control-plane-web/src/pages/ConfigBaselinesPage.dom.test.tsx
  * @since（组件受控化迁包；原页配置基线模板下发、跨实例漂移检测与一键收敛）
  */
+import type { TFunction } from 'i18next'
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { GitCompareArrows, Plus, Trash2 } from 'lucide-react'
@@ -554,7 +555,7 @@ export function BaselineEditorDialogView({
  * 原始 key 直接摆给用户是看不懂的（尤其 `group:2` 里的数字是内部 id）；
  * 保留原始值在单元格 title 里，需要精确值时仍可看到。
  */
-function scopeLabel(scopeKey: string, t: (k: string, o?: Record<string, unknown>) => string): string {
+function scopeLabel(scopeKey: string, t: TFunction): string {
   if (!scopeKey || scopeKey === '*') return t('baselines.scopeGlobal')
   const kind = scopeKindOf(scopeKey)
   const value = scopeValueOf(scopeKey)

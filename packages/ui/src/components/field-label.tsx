@@ -44,5 +44,5 @@ interface FieldErrorProps {
 export function FieldError({ error, values }: FieldErrorProps) {
   const { t } = useTranslation()
   if (!error) return null
-  return <p className="mt-1 text-xs text-destructive">{t(error, values)}</p>
+  return <p className="mt-1 text-xs text-destructive">{t(error, values ?? {})}</p>
 }

@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next'
 import { cloneElement, memo, useRef, useState, type ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ArrowUpDown, Play, RotateCw, Square, Wrench } from 'lucide-react'
@@ -212,7 +213,7 @@ export function InstanceTableHeader({
   onColumnResizeEnd,
   onResetColumnWidth,
 }: {
-  t: (k: string, options?: Record<string, unknown>) => string
+  t: TFunction
   allSelected: boolean
   onToggleAll: () => void
   sortKey: InstanceSortKey

@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
@@ -398,7 +399,7 @@ function buildRows(
   instances: SelectorInstance[],
   groupBy: GroupBy,
   nodeNames: Map<number, string>,
-  t: (key: string, options?: Record<string, unknown>) => string,
+  t: TFunction,
 ): SelectorRow[] {
   const groups = new Map<string, { label: string; items: SelectorInstance[] }>()
   for (const instance of instances) {
