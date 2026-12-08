@@ -1,5 +1,6 @@
 /* eslint-disable react-refresh/only-export-components -- 视图与随其导出的纯逻辑/变体同文件（沿用原组织方式），非组件导出按仓库约定在此豁免 */
 import type { LucideIcon } from 'lucide-react'
+import type { TFunction } from 'i18next'
 import { cn } from '@jianmanager/ui'
 import { Card } from '@jianmanager/ui/components/card'
 
@@ -45,8 +46,14 @@ export function formatUptime(sec: number | undefined): string {
   return `${Math.floor(sec)}s`
 }
 
-/** 关注事项文案的翻译签名（够用即可，不引 i18next 全量类型）。 */
-export type Translate = (key: string, opts?: Record<string, unknown>) => string
+/**
+ * 关注事项文案的翻译签名。
+ *
+ * 直接取 i18next 的 `TFunction`：i18next 27 起 `t` 是带品牌标记的重载接口，
+ * 不再可赋值给「key + 可选参数 → string」这种窄函数类型（会报 TS2322/TS2345）。
+ * 沿用自家窄类型就必须在每个调用点强转，故改为别名，签名随上游演进。
+ */
+export type Translate = TFunction
 
 /** 由实例状态与指标派生「关注事项」清单（文案走 i18n）。 */
 export function buildWatchItems({

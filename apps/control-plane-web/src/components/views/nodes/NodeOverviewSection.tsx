@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useEffect, useState } from 'react'
@@ -522,7 +523,7 @@ function formatRelativeAge(iso: string | null | undefined): string {
 }
 
 /** 时长格式化（天/时）：避免直接暴露原始毫秒差。 */
-function formatDuration(ms: number, t: (k: string, o?: Record<string, unknown>) => unknown): string {
+function formatDuration(ms: number, t: TFunction): string {
   if (!Number.isFinite(ms) || ms < 0) return '--'
   const days = Math.floor(ms / 86_400_000)
   const hours = Math.floor((ms % 86_400_000) / 3_600_000)

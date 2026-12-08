@@ -1,4 +1,5 @@
 /* eslint-disable react-refresh/only-export-components -- 共享展示件与格式化/常量同文件导出（仅影响 Fast Refresh） */
+import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { Badge } from '@jianmanager/ui/components/badge'
 import { Button } from '@jianmanager/ui/components/button'
@@ -190,7 +191,7 @@ export function targetOf(e: ClientDistEvent): string {
 }
 
 /** 版本滞后 → 本地化标签。 */
-export function lagLabel(lag: number, t: (key: string, opts?: Record<string, number>) => string): string {
+export function lagLabel(lag: number, t: TFunction): string {
   return lag === 0 ? t('clientDistOps.lagLatest') : t('clientDistOps.lagBehind', { n: lag })
 }
 

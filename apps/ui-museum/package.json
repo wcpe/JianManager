@@ -10,12 +10,12 @@
   },
   "dependencies": {
     "@jianmanager/ui": "workspace:*",
-    "i18next": "^26.3.1",
+    "i18next": "^27.2.10",
     "lucide-react": "^1.18.0",
     "radix-ui": "^1.6.0",
     "react": "^19.2.6",
     "react-dom": "^19.2.6",
-    "react-i18next": "^17.0.8"
+    "react-i18next": "^18.0.3"
   },
   "devDependencies": {
     "@jianmanager/tsconfig": "workspace:*",

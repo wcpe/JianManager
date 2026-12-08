@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next'
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Maximize2, Search } from 'lucide-react'
@@ -432,7 +433,7 @@ function StatusFilterPills({
 }: {
   active: Set<StatusFilterKey>
   onToggle: (k: StatusFilterKey) => void
-  t: (k: string, o?: Record<string, unknown>) => string
+  t: TFunction
 }) {
   const items: { key: StatusFilterKey; className: string; label: string }[] = [
     { key: 'success', className: 'bg-status-success', label: t('networks.healthRunning') },
@@ -469,7 +470,7 @@ function StatusFilterPills({
 /** 分组带标题：有外层值（region 的大区 / groupTree 的祖先路径）时拼「外层 / 内层」；
  *  内层空名回落该维度的「未分…」文案（region 无 zone → 「未分小区」，与列表 zoneNone 一致）；
  *  无外层且无名称 → 「未分组」。 */
-function bandLabel(band: LaidBand, t: (k: string, o?: Record<string, unknown>) => string): string {
+function bandLabel(band: LaidBand, t: TFunction): string {
   if (band.parent) {
     return t('networks.topoLevel', { parent: band.parent, name: band.name || t('grouping.zoneNone') })
   }
@@ -492,7 +493,7 @@ function TopoNodeBox({
   load,
 }: {
   node: LaidNode
-  t: (k: string, o?: Record<string, unknown>) => string
+  t: TFunction
   dim: boolean
   multiHomed: boolean
   load?: TopoNodeLoad

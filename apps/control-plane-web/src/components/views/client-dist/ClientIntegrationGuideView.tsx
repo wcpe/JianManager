@@ -8,6 +8,7 @@
  *       apps/control-plane-web/src/components/ClientIntegrationGuide.dom.test.tsx
  * @since（组件受控化迁包；原接入指引楔子与更新核心拆分wedge 自动拉 core）
  */
+import type { TFunction } from 'i18next'
 import { useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Copy, Download } from 'lucide-react'
@@ -294,7 +295,7 @@ export function ClientIntegrationGuideView({
 /** jar 可用性与体积文案。 */
 function formatJarState(
   jar: { available: boolean; size: number },
-  t: (key: string, fallback: string, options?: Record<string, unknown>) => string,
+  t: TFunction,
 ): string {
   if (!jar.available) return t('clientGuide.jarUnavailable', '不可用 · 0 B')
   return t('clientGuide.jarAvailable', '可用 · {{size}}', { size: formatFileSize(jar.size) })
@@ -319,7 +320,7 @@ function CodeBlock({
 }: {
   text: string
   onCopy: (text: string) => void
-  t: (key: string, fallback: string) => string
+  t: TFunction
 }) {
   return (
     <div className="relative mt-2">
