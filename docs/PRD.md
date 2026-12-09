@@ -683,6 +683,12 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-574 | 探针托管协议地基与控制面接入（补录上游存量）[规格][s200] | P1 | ✅ 已交付@v0.24.0 |
 | FR-580 | 业务链可视化：桥线路面板、审计通道维度（domain/verb/channel）与批量进度 [规格][s201] | P1 | 🔨 开发中（代码与回归已落地，未发版）·① `audit_logs` 增三个可空索引列（Domain/Verb/Channel）＋ `RecordChannelSafe` ＋ 查询 `?domain=&verb=&channel=`，改变「按业务域回溯只能 LIKE 全表扫」；② 桥线路可视面：消费此前零消费者的 `GET /instances/:id/bridge/status` 与 `PUT /instances/:id/bridge/subscription`，降级不当错误页、`droppedFrames>0` 标红、空数组=订阅全部；③ `POST /business/batch` 流式进度（`fetch` 手写 SSE，不用 EventSource 以免 JWT 进 URL），>20 台走流式，断开≠取消。**未做**：业务链总览卡、manifest 原文抽屉、实例详情 `?tab=bridge` 深链。迁移与渲染用例已备（`audit_channel_migration_test.go`、`BridgeStatusPanel.dom.test.tsx`、`BridgeSubscriptionEditor.dom.test.tsx`、`BusinessBatchPanel.progress.dom.test.tsx`、`businessBatch.test.ts`） |
 | FR-581 | Agent 侧业务桥：V2 Token 按动作粒度访问业务能力 [规格][s201] | P1 | 🔨 开发中（代码与回归已落地，未发版）·新增 `GET /api/v1/agent/instances/:id/business/manifest` 与 `POST /api/v1/agent/instances/:id/business`，让持 Token 的 CLI/MCP/AI 助手/CI 在 scope 与能力内访问业务能力，而不必持管理员账密。核心是 `BusinessCapabilityFor(domain, action)` 把 `serverops` 的 40+ 动作分到 read/configure/command/write/destructive 五档——否则「查一眼 TPS」与「踢掉一个玩家」在授权上无从区分，只能一律要 write；**补充鉴权验收**：实例/节点 scope、V2 和既有能力档不变；未登记动作即使持有最高能力也返回 `403 BUSINESS_ACTION_FORBIDDEN`。第三方策略不授予 Agent 能力，通用单发不代理破坏性动作确认。客户端 `write` 不选择读写通道，写信封以可信上下文为准。能力不足仍返回原有 403。回归：动作表/失败关闭/细粒度区分/V1 隔离/写标志不可绕过/人类 JWT 401/审计三列非空/能力目录一致性共 8 组；动作表完整性做过变异验证（删掉 `config.catalog`、`whitelist` 登记即转红——这两条曾漏登记，使只读面板被要求最高档能力） |
+| FR-582 | ServerProbe MCP 深诊接入与实例详情钻取（feat，需 spec，依赖 ServerProbe FR-50）：Worker/CP 侧对接探针 MCP 深诊通道（线程明细/玩家诊断/取证查询/日志检索），实例详情页分层钻取展示；连接失败按探针不可用优雅降级。**验收**：真机实例详情页逐类钻取数据可见可用；探针离线时页面降级不报错 | P1 | 计划 |
+| FR-583 | Folia 区域数据实例页展示（feat，依赖 ServerProbe FR-49）：observed-region 每区域 TPS/MSPT/实体/区块在实例页完整可视化，非 Folia 实例不显示该区块。**验收**：Folia 真机实例页面区域数据完整展示 | P1 | 计划 |
+| FR-584 | 实例控制台全面重做（feat，需 spec，依赖 FR-585）：布局/信息密度/样式重构，控制台交互与显示信息全面优化。**验收**：真机实例控制台操作验收（命令收发/滚动/搜索/状态展示） | P1 | 计划 |
+| FR-585 | shadcn 升级与控件 primitives 统一层重写（ref，需 spec）：shadcn 依赖升级至最新，控件底层抽成统一 primitives 层到 packages/ui 并全站替换。**红线（ADR-103）**：只抽无业务语义原语（逐条过进包判据：被至少两处复用或纯展示、不 import 应用层、不依赖路由/查询库），业务视图与页面级视图一律留在应用侧不得入包。**验收**：全站控件替换完成；边界测试守门通过；lint/test 全绿；博物馆原语分区覆盖新控件 | P1 | 计划 |
+| FR-586 | Magic UI 引入与动效体系（feat）：引入 Magic UI 组件库，建立动效 token 体系并落地主要页面。**验收**：博物馆演示分区覆盖；主要页面动效真机浏览验收 | P2 | 计划 |
+| FR-587 | 图表体系升级：全量 tooltip 与十字轴时间点钻取（feat，需 spec）：所有实例图表带 tooltip 图标说明，支持横纵轴十字线查看任意时间点数据。**验收**：实例页全部图表可十字钻取某时间点数值 | P1 | 计划 |
 ### 范围外（后续版本，暂不纳入 V1）
 
 | 编号 | 需求 | 预计版本 |
