@@ -733,7 +733,9 @@ export function InstanceConsoleOverviewPanel({
       )}
 
       {configuration}
-      <div className="grid min-w-0 gap-3 xl:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
+      {/* 双栏在 lg（1024px）即生效：xl 才分栏会让常见笔记本宽度下整页竖排长条，
+          左栏 1.6fr 在 1024px 视口仍有 ~500px 图表宽度，可读性不受影响。 */}
+      <div className="grid min-w-0 gap-3 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
         <div className="flex min-w-0 flex-col gap-3">
           <InstanceOverviewLatestLogs
             logs={logs}
@@ -772,14 +774,19 @@ export function InstanceConsoleOverviewPanel({
 
         </div>
 
-        {/* 右栏 38%：三卡合流——最近事件 + 关注事项 + 崩溃诊断同一条时间线。 */}
-        <Card className="min-h-0 flex-1 py-0">
-          <div className="flex flex-none items-center justify-between gap-2 border-b px-3 py-2">
-            <h2 className="text-sm font-semibold">{t('serverConsole.activityFeed')}</h2>
-            <span className="text-[11px] text-muted-foreground">{t('serverConsole.activityFeedHint')}</span>
-          </div>
-          {activityFeed}
-        </Card>
+        {/* 右栏 38%：三卡合流——最近事件 + 关注事项 + 崩溃诊断同一条时间线。
+            分栏模式下卡片绝对填充栅格格（absolute 子元素不参与行高计算），
+            行动态时间线再长也只在自己的栏内滚动，不再把整行撑高拉长整页；
+            行高由左栏（日志+图表）自然高度决定。窄屏堆叠模式走正常文档流。 */}
+        <div className="lg:relative">
+          <Card className="min-h-0 py-0 lg:absolute lg:inset-0">
+            <div className="flex flex-none items-center justify-between gap-2 border-b px-3 py-2">
+              <h2 className="text-sm font-semibold">{t('serverConsole.activityFeed')}</h2>
+              <span className="text-[11px] text-muted-foreground">{t('serverConsole.activityFeedHint')}</span>
+            </div>
+            {activityFeed}
+          </Card>
+        </div>
       </div>
     </div>
   )
