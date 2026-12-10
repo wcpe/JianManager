@@ -233,21 +233,25 @@ export default function BinaryVersionPanel({
             {/* M-3：磁盘内容比对是「是否真的读过盘」的显式标记——
                 未校验（节点离线/文件过大/运行中）与「已核对且一致」必须区分开。
                 N-4：「读过但没算成」写成独立的跳过原因，绝不并入 driftDetected。 */}
-            {view.diskSha256Checked ? (
-              <p data-testid="binary-version-disk-checked" className="text-meta text-muted-foreground">
-                {t('serverConsole.binaryVersionDiskChecked')}
-              </p>
-            ) : (
-              <p data-testid="binary-version-disk-unchecked" className="text-meta text-muted-foreground">
-                {t('serverConsole.binaryVersionDiskUnchecked')}
-              </p>
+            {/* 磁盘校验状态合并为一行：校验态+跳过原因同属一行诊断信息，
+                原三行竖排占掉面板一半高度（FR-584 密度治理）。 */}
+            <p className="text-meta text-muted-foreground">
+              {view.diskSha256Checked ? (
+                <span data-testid="binary-version-disk-checked">{t('serverConsole.binaryVersionDiskChecked')}</span>
+              ) : (
+                <span data-testid="binary-version-disk-unchecked">{t('serverConsole.binaryVersionDiskUnchecked')}</span>
+              )}
+              {view.diskCheckSkippedReason && (
+                <span data-testid="binary-version-disk-skipped">
+                  {' '}· {t('serverConsole.binaryVersionDiskSkipped')}：{view.diskCheckSkippedReason}
+                </span>
+              )}
+            </p>
+            {/* 停止要求提示只在实例运行中显示：已停止时该约束已满足，常驻一行是纯占垂直空间。
+                运行中按钮禁用态的 tooltip（changeBlockedTitle）同款文案外，此处给不悬停的用户一个可见说明。 */}
+            {instanceLive && (
+              <p data-testid="binary-version-stop-hint" className="text-meta text-status-warning">{t('serverConsole.binaryVersionStopHint')}</p>
             )}
-            {view.diskCheckSkippedReason && (
-              <p data-testid="binary-version-disk-skipped" className="text-meta text-muted-foreground">
-                {t('serverConsole.binaryVersionDiskSkipped')}：{view.diskCheckSkippedReason}
-              </p>
-            )}
-            <p className="text-meta text-muted-foreground">{t('serverConsole.binaryVersionStopHint')}</p>
           </>
         )}
       </div>
@@ -298,18 +302,20 @@ function BinaryVersionSummary({ view }: { view: BinaryVersionView }) {
   const { t } = useTranslation()
   return (
     <>
+      {/* sha 摘要并进当前版本行（FR-584 密度治理）：独立一行只有 16 个字符的信息量，
+          竖排三行压缩为两行；完整 sha 仍在 title 悬停可取。 */}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <span className="text-muted-foreground">{t('serverConsole.binaryVersionCurrent')}</span>
         <span data-testid="binary-version-current" className="font-mono text-foreground">
           {view.currentVersion || view.currentFilename || '—'}
         </span>
         {view.currentAssetId > 0 && <span className="font-mono text-muted-foreground">asset#{view.currentAssetId}</span>}
+        {view.currentSha256 && (
+          <span className="font-mono text-meta text-muted-foreground" title={view.currentSha256}>
+            sha256 {view.currentSha256.slice(0, 12)}…
+          </span>
+        )}
       </div>
-      {view.currentSha256 && (
-        <div className="truncate font-mono text-meta text-muted-foreground" title={view.currentSha256}>
-          sha256 {view.currentSha256.slice(0, 16)}…
-        </div>
-      )}
       {view.hasRollback && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <span className="text-muted-foreground">{t('serverConsole.binaryVersionPrevious')}</span>
