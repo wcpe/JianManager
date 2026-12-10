@@ -480,7 +480,7 @@ export function ConsoleCommandBar({
                     aria-selected={index === reverseIndex}
                     onClick={() => fillFromReverseSearch(match.value)}
                     className={cn(
-                      'block w-full truncate px-3 py-1 text-left font-mono text-xs',
+                      'block w-full truncate px-3 py-1 text-left font-mono text-xs transition-colors',
                       index === reverseIndex ? 'bg-accent text-accent-foreground' : 'hover:bg-accent/50',
                     )}
                   >
@@ -519,7 +519,7 @@ export function ConsoleCommandBar({
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => acceptCompletion(candidate)}
                     className={cn(
-                      'flex w-full items-center gap-1.5 px-2.5 py-1 text-left font-mono text-xs',
+                      'flex w-full items-center gap-1.5 px-2.5 py-1 text-left font-mono text-xs transition-colors',
                       index === completion.index ? 'bg-accent text-accent-foreground' : 'hover:bg-accent/50',
                     )}
                   >
