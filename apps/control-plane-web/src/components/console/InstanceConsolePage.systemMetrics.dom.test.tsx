@@ -67,8 +67,8 @@ describe('InstanceConsolePage 无探针可用性契约（447）', () => {
 
     renderWithProviders(<InstanceConsolePage instanceId={1} />, { route: '/instances/1' })
 
-    // CPU 现在顶栏指标条与概览 KPI 卡各一份；RSS/运行时长与探针无关，仍显示真实值。
-    expect(await screen.findAllByText('37%')).toHaveLength(2)
+    // 密度治理后：指标条数字段在概览省略，CPU 仅 KPI 卡一份；RSS/运行时长与探针无关，仍显示真实值。
+    expect(await screen.findAllByText('37%')).toHaveLength(1)
     expect(screen.getByText('1536 MB')).toBeInTheDocument()
     expect(screen.getByText('RSS')).toBeInTheDocument()
     expect(screen.getByText('1h 1m')).toBeInTheDocument()
@@ -77,16 +77,14 @@ describe('InstanceConsolePage 无探针可用性契约（447）', () => {
     const chip = screen.getByText('ServerProbe 未连接')
     expect(chip.closest('span')).toHaveAttribute('title', '探针未连入，部分在线玩家与世界数据为预览值')
 
-    // 概览 KPI：TPS 与 在线 均显「不可用」——不出现 0 / -1 / 「需探针」。
+    // 概览 KPI：TPS/MSPT/在线 均显「不可用」——不出现 0 / -1 / 「需探针」。
     expect(kpiValue('TPS')).toHaveTextContent('不可用')
+    expect(kpiValue('MSPT')).toHaveTextContent('不可用')
     expect(kpiValue('在线')).toHaveTextContent('不可用')
     expect(screen.queryByText('需探针')).not.toBeInTheDocument()
     expect(screen.queryByText('-1/—')).not.toBeInTheDocument()
-    // 顶栏同样显「不可用」（TPS 段 + 在线段）。
-    expect(screen.getAllByText('不可用').length).toBeGreaterThanOrEqual(4)
-
-    // MSPT（方案 B）：探针缺失时不渲染任何分段/KPI 单元格。
-    expect(screen.queryAllByText('MSPT').filter((el) => el.tagName === 'P' || el.tagName === 'SPAN')).toHaveLength(0)
+    // 指标条数字段在概览省略（FR-584 去重），「不可用」仅 KPI 三处（TPS/MSPT/在线）。
+    expect(screen.getAllByText('不可用')).toHaveLength(3)
 
     // 该卡片容器已由手写 `<section>` 换成共享 Card（渲染为 div + data-slot="card"），
     // 故定位方式随之改为按 data-slot 取整块卡片，断言内容不变。
