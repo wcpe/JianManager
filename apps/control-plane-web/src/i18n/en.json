@@ -1733,7 +1733,8 @@
       "memoryNoLimit": "No memory limit configured; showing actual usage",
       "playersUnavailable": "Player count requires ServerProbe, SLP or Query",
       "players": "Players",
-      "tpsUnavailable": "TPS requires ServerProbe"
+      "tpsUnavailable": "TPS requires ServerProbe",
+      "stoppedNoMetrics": "Stopped — no live resource usage"
     },
     "overview": {
       "title": "Server overview",

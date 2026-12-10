@@ -1665,7 +1665,8 @@
       "memoryNoLimit": "未设置内存上限，显示实际已用内存",
       "playersUnavailable": "在线人数需要 ServerProbe、SLP 或 Query 上报",
       "players": "在线",
-      "tpsUnavailable": "TPS 需要 ServerProbe 上报"
+      "tpsUnavailable": "TPS 需要 ServerProbe 上报",
+      "stoppedNoMetrics": "已停止，无实时资源占用"
     },
     "overview": {
       "title": "服务器运行概览",
