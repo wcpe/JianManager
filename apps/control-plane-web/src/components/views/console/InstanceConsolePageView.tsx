@@ -642,7 +642,7 @@ function useMeasuredHeight(floor: number): [(el: HTMLElement | null) => void, nu
     const observer = new ResizeObserver(measure)
     observer.observe(el)
     observerRef.current = observer
-  }, [])
+  }, [floor])
   return [ref, height]
 }
 
