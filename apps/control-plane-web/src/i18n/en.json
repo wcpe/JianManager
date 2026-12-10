@@ -4887,7 +4887,6 @@
     "instanceTabs": "Instance tabs",
     "viewAllLogs": "View all logs",
     "moreActions": "More actions",
-    "tpsSparklineAria": "TPS over the last hour: average {{avg}}, min {{min}}, max {{max}}",
     "watch": {
       "crashed": "Server is in a crashed state; check the startup logs",
       "transition": "Server is transitioning; actions are temporarily gated",

@@ -4887,7 +4887,6 @@
     "instanceTabs": "实例页签",
     "viewAllLogs": "查看全部日志",
     "moreActions": "更多操作",
-    "tpsSparklineAria": "近 1 小时 TPS 走势：均值 {{avg}}，最低 {{min}}，最高 {{max}}",
     "watch": {
       "crashed": "服务器处于崩溃状态，请检查启动日志",
       "transition": "服务器处于过渡态，操作按钮已收敛",

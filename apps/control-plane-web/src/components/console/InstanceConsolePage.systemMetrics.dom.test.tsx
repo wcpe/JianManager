@@ -87,7 +87,9 @@ describe('InstanceConsolePage 无探针可用性契约（447）', () => {
     // 故定位方式随之改为按 data-slot 取整块卡片，断言内容不变。
     const chart = screen.getByRole('heading', { name: 'TPS / MSPT' }).closest('[data-slot="card"]') as HTMLElement
     expect(within(chart).getByText('探针未连入，部分在线玩家与世界数据为预览值')).toBeInTheDocument()
+    // 折条时代遗留类名已随手写 sparkline 一并移除；探针缺失时连图表曲线也不应渲染。
     expect(chart.querySelector('.grid-cols-24')).not.toBeInTheDocument()
+    expect(chart.querySelector('.recharts-line-curve')).not.toBeInTheDocument()
     expect(screen.queryByText('TPS 低于 18，建议检查插件或实体数量')).not.toBeInTheDocument()
     expect(screen.queryByText('mock-api')).not.toBeInTheDocument()
   })
