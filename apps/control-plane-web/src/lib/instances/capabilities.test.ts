@@ -20,7 +20,7 @@ describe('capabilityProfileFor（本地兜底表）', () => {
     const p = capabilityProfileFor('minecraft_java', 'backend')
     expect(p.mcSemantics).toBe(true)
     expect(p.capabilities).toEqual([
-      'overview', 'terminal', 'files', 'plugins', 'metrics', 'players', 'business', 'bot', 'backup', 'clone',
+      'overview', 'terminal', 'files', 'plugins', 'metrics', 'players', 'business', 'bot', 'settings', 'backup', 'clone',
     ])
   })
 
@@ -55,7 +55,7 @@ describe('capabilityProfileFor（本地兜底表）', () => {
     for (const role of ['beacon', 'universal'] as const) {
       const p = capabilityProfileFor('generic', role)
       expect(p.mcSemantics).toBe(false)
-      expect(p.capabilities).toEqual(['overview', 'terminal', 'files', 'process', 'health', 'config', 'backup'])
+      expect(p.capabilities).toEqual(['overview', 'terminal', 'files', 'process', 'health', 'config', 'settings', 'backup'])
       for (const cap of ['metrics', 'plugins', 'players', 'business', 'bot'] as const) {
         expect(p.capabilities).not.toContain(cap)
       }
@@ -64,7 +64,7 @@ describe('capabilityProfileFor（本地兜底表）', () => {
 
   it('未知 (type, role) 回退安全子集，不白屏', () => {
     expect(capabilityProfileFor('mythical_binary', 'wizard')).toBe(UNIVERSAL_FALLBACK)
-    expect(UNIVERSAL_FALLBACK.capabilities).toEqual(['overview', 'terminal', 'files', 'backup'])
+    expect(UNIVERSAL_FALLBACK.capabilities).toEqual(['overview', 'terminal', 'files', 'settings', 'backup'])
   })
 
   it('注册表四种内置画像齐全', () => {
