@@ -20,9 +20,9 @@ export function MetricSegment({ label, value, tone, dot }: { label: string; valu
           )}
         />
       )}
-      <span className="text-[11px] text-muted-foreground">{label}</span>
+      <span className="text-[11px] text-muted-foreground lg:text-xs">{label}</span>
       <b className={cn(
-        'font-mono text-xs font-semibold tabular-nums',
+        'font-mono text-xs font-semibold tabular-nums lg:text-sm',
         tone === 'warn' && 'text-status-warning',
         tone === 'danger' && 'text-status-danger',
       )}>{value}</b>
@@ -57,9 +57,9 @@ export function VitalBarSegment({
   const barTone = tone === 'danger' ? 'bg-status-danger' : tone === 'warn' || percent > 80 ? 'bg-status-warning' : 'bg-primary'
   return (
     <span className="inline-flex items-center gap-1.5" title={`${label} ${value}`}>
-      <span className="text-[11px] text-muted-foreground">{label}</span>
+      <span className="text-[11px] text-muted-foreground lg:text-xs">{label}</span>
       <b className={cn(
-        'font-mono text-xs font-semibold tabular-nums',
+        'font-mono text-xs font-semibold tabular-nums lg:text-sm',
         tone === 'warn' && 'text-status-warning',
         tone === 'danger' && 'text-status-danger',
       )}>{value}</b>

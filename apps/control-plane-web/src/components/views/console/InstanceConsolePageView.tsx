@@ -16,7 +16,7 @@
  *失败原因横幅搭建中禁启损毁重建TPS 真时序瘦身顶栏、
  *445/448 页签重组与能力门控失败原因复制423 视口自适应与分栏运行态漂移）
  */
-import { Activity, Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Activity, Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   AlertTriangle,
@@ -334,7 +334,7 @@ export function InstanceConsolePageView({
                 label={t(`instances.${instance.status.toLowerCase()}`, instance.status)}
                 pulse={instance.status === 'STARTING' || instance.status === 'STOPPING'}
               />
-              <h1 className="truncate text-base font-semibold tracking-tight">{instance.name}</h1>
+              <h1 className="truncate text-base font-semibold tracking-tight lg:text-lg">{instance.name}</h1>
               <div className="hidden min-w-0 items-center gap-1.5 border-l pl-2 text-xs text-muted-foreground md:flex">
                 <span className="truncate">{node?.name ?? t('console.unknownNode', { id: instance.nodeId })}</span>
                 <span aria-hidden>·</span>
@@ -426,43 +426,46 @@ export function InstanceConsolePageView({
               概览页签不再重复渲染 KPI 卡行（双份合一到此处）。
               TPS/MSPT 是世界语义专属字段（mcSemantics）；探针不可用显「不可用」而非 0；
               在线数三源皆无亦显「不可用」，来源由右侧芯片标注。 */}
-          <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1">
-            {mcSemantics && (richMetricsAvailable ? (
-              <>
-                <MetricSegment label={t('serverConsole.tps')} value={formatNumber(metrics?.tps, 1)} tone={metrics?.tps != null && metrics.tps < 18 ? 'warn' : undefined} dot />
-                <MetricDivider />
-                <MetricSegment label={t('serverConsole.mspt')} value={`${formatNumber(metrics?.msptMillis, 0)}ms`} tone={metrics?.msptMillis != null && metrics.msptMillis > 50 ? 'danger' : undefined} dot />
-                <MetricDivider />
-              </>
-            ) : (
-              <>
-                <MetricSegment label={t('serverConsole.tps')} value={t('metrics.unavailable')} />
-                <MetricDivider />
-                <MetricSegment label={t('serverConsole.mspt')} value={t('metrics.unavailable')} />
-                <MetricDivider />
-              </>
-            ))}
+          {/* lg 起簇间均摊：指标按语义簇（世界/在线/资源/芯片）分组，分布的是簇而不是
+              单个分段——直接 justify-between 会把 TPS/MSPT 这对拆到两行两端、divider 浮空，
+              毁分组换填充是本末倒置。窄屏保持左聚换行。 */}
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 lg:justify-between lg:gap-x-4">
+            {mcSemantics && (
+              <span className="inline-flex items-center gap-x-2.5">
+                {richMetricsAvailable ? (
+                  <>
+                    <MetricSegment label={t('serverConsole.tps')} value={formatNumber(metrics?.tps, 1)} tone={metrics?.tps != null && metrics.tps < 18 ? 'warn' : undefined} dot />
+                    <MetricDivider />
+                    <MetricSegment label={t('serverConsole.mspt')} value={`${formatNumber(metrics?.msptMillis, 0)}ms`} tone={metrics?.msptMillis != null && metrics.msptMillis > 50 ? 'danger' : undefined} dot />
+                  </>
+                ) : (
+                  <>
+                    <MetricSegment label={t('serverConsole.tps')} value={t('metrics.unavailable')} />
+                    <MetricDivider />
+                    <MetricSegment label={t('serverConsole.mspt')} value={t('metrics.unavailable')} />
+                  </>
+                )}
+              </span>
+            )}
             <MetricSegment
               label={t('serverConsole.online')}
               value={players.onlineAvailable ? `${players.online}/${players.maxAvailable ? players.maxPlayers : '—'}` : t('metrics.unavailable')}
             />
-            <MetricDivider />
-            <VitalBarSegment label={t('serverConsole.cpu')} value={`${Math.round(metrics?.cpuPercent ?? 0)}%`} percent={metrics?.cpuPercent ?? 0} tone={(metrics?.cpuPercent ?? 0) > 85 ? 'warn' : undefined} />
-            <MetricDivider />
-            <VitalBarSegment
-              label={t('serverConsole.memory')}
-              value={(metrics?.heapMaxMb ?? 0) > 0 ? `${formatNumber(metrics?.memoryMb, 0)}/${formatNumber(metrics?.heapMaxMb, 0)}M` : `${formatNumber(metrics?.memoryMb, 0)}M`}
-              percent={(metrics?.heapMaxMb ?? 0) > 0 ? ((metrics?.memoryMb ?? 0) / metrics!.heapMaxMb) * 100 : -1}
-            />
-            <MetricDivider />
-            <VitalBarSegment label={t('serverConsole.diskNode')} value={`${Math.round(node?.diskUsage ?? 0)}%`} percent={node?.diskUsage ?? 0} tone={(node?.diskUsage ?? 0) > 85 ? 'warn' : undefined} />
+            <span className="inline-flex items-center gap-x-2.5 lg:gap-x-4">
+              <VitalBarSegment label={t('serverConsole.cpu')} value={`${Math.round(metrics?.cpuPercent ?? 0)}%`} percent={metrics?.cpuPercent ?? 0} tone={(metrics?.cpuPercent ?? 0) > 85 ? 'warn' : undefined} />
+              <MetricDivider />
+              <VitalBarSegment
+                label={t('serverConsole.memory')}
+                value={(metrics?.heapMaxMb ?? 0) > 0 ? `${formatNumber(metrics?.memoryMb, 0)}/${formatNumber(metrics?.heapMaxMb, 0)}M` : `${formatNumber(metrics?.memoryMb, 0)}M`}
+                percent={(metrics?.heapMaxMb ?? 0) > 0 ? ((metrics?.memoryMb ?? 0) / metrics!.heapMaxMb) * 100 : -1}
+              />
+              <MetricDivider />
+              <VitalBarSegment label={t('serverConsole.diskNode')} value={`${Math.round(node?.diskUsage ?? 0)}%`} percent={node?.diskUsage ?? 0} tone={(node?.diskUsage ?? 0) > 85 ? 'warn' : undefined} />
+            </span>
             {alertCount > 0 && (
-              <>
-                <MetricDivider />
-                <MetricSegment label={t('serverConsole.alerts')} value={String(alertCount)} tone="danger" />
-              </>
+              <MetricSegment label={t('serverConsole.alerts')} value={String(alertCount)} tone="danger" />
             )}
-            <span className="ml-auto flex items-center gap-1.5">
+            <span className="flex items-center gap-1.5 lg:ml-0 ml-auto">
               <MetricSourceChips metrics={metrics ?? {}} />
               {showProbeChip && <ProbeMissingChip />}
             </span>
@@ -533,7 +536,7 @@ export function InstanceConsolePageView({
                   tabIndex={activeTab === key ? 0 : -1}
                   onClick={() => onActiveTabChange(key)}
                   className={cn(
-                    'inline-flex shrink-0 items-center gap-1.5 rounded-t-[var(--radius-sm)] border-b-2 px-2.5 py-1.5 text-xs font-medium transition-colors',
+                    'inline-flex shrink-0 items-center gap-1.5 rounded-t-[var(--radius-sm)] border-b-2 px-2.5 py-1.5 text-xs font-medium transition-colors lg:text-[13px]',
                     activeTab === key
                       ? 'border-primary text-primary'
                       : 'border-transparent text-muted-foreground hover:bg-accent/60 hover:text-foreground',
@@ -601,6 +604,27 @@ function useIsNarrowViewport(): boolean {
   return narrow
 }
 
+/** ResizeObserver 实测元素高度的轻量 hook：初始 floor 值，实测后取 max(floor, 实测-余量)。 */
+function useMeasuredHeight(floor: number): [(el: HTMLElement | null) => void, number] {
+  const [height, setHeight] = useState(floor)
+  const observerRef = useRef<ResizeObserver | null>(null)
+  const ref = useCallback((el: HTMLElement | null) => {
+    observerRef.current?.disconnect()
+    observerRef.current = null
+    if (!el) return
+    const measure = () => {
+      // 扣掉容器自身 padding（px-2 py-2 = 16px 纵向），下限 floor。
+      const next = Math.max(floor, Math.floor(el.clientHeight - 16))
+      setHeight((prev) => (prev === next ? prev : next))
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    observerRef.current = observer
+  }, [])
+  return [ref, height]
+}
+
 /** 概览面板的注入契约（数据由容器取数后传入；本面板不取数、不弹 toast）。 */
 export interface InstanceConsoleOverviewPanelProps {
   /** 实例 id（日志预览「查看全部」深链的 `?instanceId=` 参数）。 */
@@ -649,10 +673,16 @@ export function InstanceConsoleOverviewPanel({
   const { t } = useTranslation()
   const hasProbe = metrics?.probeAvailable ?? false
 
+  // 图表高度跟随卡片拉伸：ResizeObserver 实测容器高（扣 padding 近似），下限 150。
+  // 固定高在 1080p 下只画出 150px 迷你图、卡片其余全空——垂直填充的关键一环。
+  const [chartBoxRef, chartHeight] = useMeasuredHeight(150)
+
   // KPI 卡行已上提为顶栏常显 vitals 带（迷你条等价物）——概览不再重复渲染，
   // 第一屏直接就是趋势/日志/动态等监控内容。
   return (
-    <div className="flex min-h-0 flex-col gap-3">
+    // min-h-full：内容不足一屏时面板仍撑满页签可视高——垂直空间利用率是 1080p
+    // 下「页面显小」的首因（实测内容仅到视口 46%，下半屏全白）；超出则正常滚动。
+    <div className="flex min-h-full flex-col gap-3">
       {/* 探针缺失横幅是世界语义专属：非 MC 实例（proxy/generic/beacon）本不该有
           ServerProbe，横幅只会误导；与顶栏 showProbeChip 的 mcSemantics 门控保持一致。
 
@@ -668,7 +698,7 @@ export function InstanceConsoleOverviewPanel({
 
       {/* 双栏在 lg（1024px）即生效：xl 才分栏会让常见笔记本宽度下整页竖排长条，
           左栏 1.6fr 在 1024px 视口仍有 ~500px 图表宽度，可读性不受影响。 */}
-      <div className="grid min-w-0 gap-3 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
+      <div className="grid min-w-0 flex-1 gap-3 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
         <div className="flex min-w-0 flex-col gap-3">
           <InstanceOverviewLatestLogs
             logs={logs}
@@ -680,7 +710,7 @@ export function InstanceConsoleOverviewPanel({
               return renderLink ? renderLink(link) : <a href={link.to} className={link.className}>{link.children}</a>
             }}
           />
-          <Card className="min-h-[140px] gap-0 py-0">
+          <Card className="min-h-[140px] flex-1 gap-0 py-0">
             <h2 className="flex-none border-b px-3 py-2 text-sm font-semibold">{mcSemantics ? `${t('serverConsole.tps')} / ${t('serverConsole.mspt')}` : t('serverConsole.nonMcTitle')}</h2>
             {!mcSemantics ? (
               <div className="flex min-h-0 flex-1 items-center justify-center px-3 text-center text-xs text-muted-foreground">
@@ -691,13 +721,13 @@ export function InstanceConsoleOverviewPanel({
               // 吸附真实采样时刻。历史序列是真实留存数据——即使探针当前断开也照画（时间轴
               // 本身标明了数据止点）；只有「探针从未接入」才落空态，故不按 hasProbe 提前分支。
               // 注：点击钉住时间点能力随 FR-587 合并自动生效（同一共享组件），本分支不含。
-              <div className="px-2 py-2">
+              <div ref={chartBoxRef} className="min-h-[150px] flex-1 px-2 py-2">
                 <TimeSeriesChart
                   series={[
                     { key: 'tps', name: t('serverConsole.tps'), points: tpsPoints },
                     { key: 'mspt', name: t('serverConsole.mspt'), points: msptPoints, color: 'var(--chart-2)', axis: 'right' },
                   ]}
-                  height={150}
+                  height={chartHeight}
                   emptyHint={hasProbe ? t('serverConsole.noSeriesYet') : t('serverConsole.probeUnavailable')}
                   valueFormatter={(v, name) => (name === t('serverConsole.mspt') ? `${v.toFixed(1)} ms` : v.toFixed(1))}
                 />
