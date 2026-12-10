@@ -73,4 +73,31 @@ describe('TimeSeriesChart 双纵轴', () => {
     // 双序列两条线都渲染（recharts 不在 DOM 标注 yAxisId，挂轴正确性由视觉验收兜底）。
     expect(container.querySelectorAll('.recharts-line-curve')).toHaveLength(2)
   })
+
+  it('窄幅域纵轴刻度经 toFixed(1) 格式化后互不重复', () => {
+    // 缺陷背景：TPS 19.5~19.8 窄幅域下 recharts 自动刻度步长 0.05，
+    // 19.55/19.60 都被 toFixed(1) 舍入成 "19.6"，轴上撞名。
+    const narrow: ChartSeries[] = [
+      {
+        key: 'tps',
+        name: 'TPS',
+        points: [
+          { ts: '2025-01-01T00:00:00Z', value: 19.5 },
+          { ts: '2025-01-01T00:30:00Z', value: 19.62 },
+          { ts: '2025-01-01T01:00:00Z', value: 19.8 },
+        ],
+      },
+    ]
+    const result = wrap(<TimeSeriesChart series={narrow} width={600} valueFormatter={(v) => v.toFixed(1)} />)
+    act(() => {
+      vi.advanceTimersByTime(2100)
+    })
+    // recharts v3 刻度文本不与轴线同组（tick-label 独立图层），左轴标签以 text-anchor=end 区别于 X 轴的 middle。
+    const labels = [...result.container.querySelectorAll('.recharts-cartesian-axis-tick-value[text-anchor="end"]')].map(
+      (el) => el.textContent ?? '',
+    )
+    // 正向控制：刻度确实存在（断言不空转），且两两不重名。
+    expect(labels.length).toBeGreaterThanOrEqual(2)
+    expect(new Set(labels).size).toBe(labels.length)
+  })
 })
