@@ -21,6 +21,13 @@ import type { TerminalSessionManager } from '@/lib/console/terminal-session-mana
  * `crypto.subtle.digest('SHA-256', …)` 算秒传预查 hash，jsdom 的 window.crypto 只有
  * getRandomValues——桥接 Node 内建 WebCrypto 的 subtle（与浏览器同规范实现）。
  */
+// Radix Select/Checkbox 在 jsdom 缺的四个 API（FR-584 全站控件 Radix 化后升为全局 polyfill，
+// 原散落各测试文件的 beforeAll 局部版本由本处统一承担）。
+if (!Element.prototype.scrollIntoView) Element.prototype.scrollIntoView = () => {}
+if (!Element.prototype.hasPointerCapture) Element.prototype.hasPointerCapture = () => false
+if (!Element.prototype.setPointerCapture) Element.prototype.setPointerCapture = () => {}
+if (!Element.prototype.releasePointerCapture) Element.prototype.releasePointerCapture = () => {}
+
 if (globalThis.crypto && !globalThis.crypto.subtle) {
   Object.defineProperty(globalThis.crypto, 'subtle', {
     configurable: true,

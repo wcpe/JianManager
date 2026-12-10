@@ -1,3 +1,4 @@
+import { selectValueLike } from '@/test/select-like'
 import { describe, expect, it, vi } from 'vitest'
 import { useState } from 'react'
 import { screen, waitFor, within } from '@testing-library/react'
@@ -85,14 +86,12 @@ describe('ConfigBaselinesPage（配置基线与漂移收敛）', () => {
     const dialog = await screen.findByRole('dialog')
 
     // 分组 scope 不再让用户手填数字：改为从组织树分组列表选择（假后端种子：亚洲区/生存/创造）。
-    await user.selectOptions(within(dialog).getByLabelText('范围类型'), 'group')
+    await selectValueLike(user, within(dialog).getByLabelText('范围类型'), 'group');
     const scopeSelect = within(dialog).getByTestId('baseline-scope-value')
-    await waitFor(() =>
-      expect(within(scopeSelect).getByRole('option', { name: /生存/ })).toBeInTheDocument(),
-    )
+    // Radix 选项仅打开时挂载：分组异步加载的就绪与「生存」存在性由 selectValueLike 内部同步校验。
     expect(within(dialog).getByTestId('baseline-scope-group-hint')).toBeInTheDocument()
 
-    await user.selectOptions(scopeSelect, '2')
+    await selectValueLike(user, scopeSelect, '2');
     await user.clear(within(dialog).getByLabelText('文件路径'))
     await user.type(within(dialog).getByLabelText('文件路径'), 'ops.properties')
     await user.type(within(dialog).getByLabelText('基线内容'), 'x=1')
@@ -131,8 +130,9 @@ describe('ConfigBaselinesPage（配置基线与漂移收敛）', () => {
 
     await user.click(screen.getByRole('button', { name: '编辑' }))
     const dialog = await screen.findByRole('dialog')
-    const scopeSelect = within(dialog).getByTestId('baseline-scope-value') as HTMLSelectElement
-    expect(scopeSelect.value).toBe('9999')
+    // Radix trigger 无 .value 属性：孤立分组取值经适配层合成的 orphan 选项渲染进 trigger 文本。
+    const scopeSelect = within(dialog).getByTestId('baseline-scope-value')
+    expect(scopeSelect.textContent).toContain('9999')
     expect(within(dialog).getByTestId('baseline-scope-group-hint')).toBeInTheDocument()
   })
 

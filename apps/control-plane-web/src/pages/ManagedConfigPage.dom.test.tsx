@@ -1,3 +1,4 @@
+import { selectValueLike } from '@/test/select-like'
 import { describe, expect, it } from 'vitest'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -566,7 +567,7 @@ describe('托管配置层：校验 / 影响预演 / 保存', () => {
     renderWithProviders(<ManagedConfigPage />)
     await screen.findByTestId('managed-layer-editor')
 
-    await user.selectOptions(screen.getByTestId('managed-scope'), 'node')
+    await selectValueLike(user, screen.getByTestId('managed-scope'), 'node');
 
     expect(await screen.findByTestId('managed-layer-need-target')).toBeInTheDocument()
     expect(screen.queryByTestId('managed-layer-editor')).not.toBeInTheDocument()
@@ -842,7 +843,7 @@ describe('实例作用域：只有一台实例时自动选中', () => {
     renderWithProviders(<ManagedConfigPage />)
 
     // 切到实例作用域：此时 scopeRefId 为空，正是自动选中的触发条件。
-    await user.selectOptions(screen.getByTestId('managed-scope'), 'instance')
+    await selectValueLike(user, screen.getByTestId('managed-scope'), 'instance');
 
     // 单机运维时，选择一个已经确定的目标纯属多余——自动选中后编辑器应直接可用。
     await waitFor(() => {
@@ -864,7 +865,7 @@ describe('实例作用域：只有一台实例时自动选中', () => {
     ])
 
     renderWithProviders(<ManagedConfigPage />)
-    await user.selectOptions(screen.getByTestId('managed-scope'), 'instance')
+    await selectValueLike(user, screen.getByTestId('managed-scope'), 'instance');
 
     // 自动选谁都可能选错，而配置会真的下发到那台探针——多台时必须留空。
     await waitFor(() => {

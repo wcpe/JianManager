@@ -5,6 +5,7 @@ import { Badge } from '@jianmanager/ui/components/badge'
 import { Card } from '@jianmanager/ui/components/card'
 import { MiniBar } from '@jianmanager/ui/components/mini-bar'
 import { nodeStatusLevel } from '@/lib/nodes/node-list'
+import { Checkbox } from '@jianmanager/ui/components/checkbox'
 import { Button } from '@jianmanager/ui/components/button'
 import {
   DropdownMenu,
@@ -192,14 +193,10 @@ export function NodeCard({
           否则勾选会同时把卡片打开（批量选择直接变成跳转）。
         */}
         {selectable && (
-          <input
-            type="checkbox"
-            className="size-3.5 shrink-0 cursor-pointer accent-[var(--primary)]"
+          <Checkbox
+            className="size-3.5 shrink-0 cursor-pointer"
             checked={!!selected}
-            onChange={(e) => {
-              e.stopPropagation()
-              onToggleSelect?.(node.id)
-            }}
+            onCheckedChange={() => onToggleSelect?.(node.id)}
             onClick={(e) => e.stopPropagation()}
             aria-label={t('nodes.selectNode', { name: node.name })}
             data-testid={`node-card-select-${node.id}`}

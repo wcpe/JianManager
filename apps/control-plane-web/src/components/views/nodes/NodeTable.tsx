@@ -5,6 +5,7 @@ import { cloneElement, Fragment, useEffect, useRef, useState, type ReactElement,
 import { cn } from '@jianmanager/ui'
 import { Button } from '@jianmanager/ui/components/button'
 import { ColumnResizeHandle } from '@jianmanager/ui/components/column-resize-handle'
+import { Checkbox } from '@jianmanager/ui/components/checkbox'
 import { NativeSelect } from '@jianmanager/ui/components/native-select'
 import { MiniBar } from '@jianmanager/ui/components/mini-bar'
 import { StatusBadge } from '@jianmanager/ui/components/status-badge'
@@ -468,11 +469,10 @@ export function NodeTable({
                     点击时 stopPropagation，避免与「整行打开详情」冲突。
                   */}
                   {selectable && (
-                    <input
-                      type="checkbox"
-                      className="size-3.5 shrink-0 cursor-pointer accent-[var(--primary)]"
+                    <Checkbox
+                      className="size-3.5 shrink-0 cursor-pointer"
                       checked={selectedIds?.has(node.id) ?? false}
-                      onChange={() => onToggleRow?.(node.id)}
+                      onCheckedChange={() => onToggleRow?.(node.id)}
                       onClick={(e) => e.stopPropagation()}
                       aria-label={t('nodes.selectNode', { name: node.name })}
                       data-testid={`node-select-${node.id}`}

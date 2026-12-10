@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { Alert, AlertDescription, Badge, Button, Panel, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@jianmanager/ui'
+import { Checkbox } from '@jianmanager/ui/components/checkbox'
 import { NativeSelect } from '@jianmanager/ui/components/native-select'
 import { Textarea } from '@jianmanager/ui/components/textarea'
 import { toast } from 'sonner'
@@ -454,10 +455,9 @@ export function MCPConnectionsPanel() {
                 </span>
               </label>
               <label className="col-span-2 flex items-center gap-2">
-                <input
-                  type="checkbox"
+                <Checkbox
                   checked={draft.enabled}
-                  onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })}
+                  onCheckedChange={(v) => setDraft({ ...draft, enabled: v === true })}
                 />
                 <span>{t('assistant.mcpEnableConnection', '启用该连接')}</span>
               </label>
@@ -536,12 +536,11 @@ function ToolTable({ connectionId }: { connectionId: number }) {
                 </NativeSelect>
               </TableCell>
               <TableCell>
-                <input
-                  type="checkbox"
+                <Checkbox
                   checked={tool.enabled}
                   aria-label={t('assistant.mcpToolEnabled', '工具可执行')}
-                  onChange={(e) =>
-                    updateTool.mutate({ connectionId, toolId: tool.id, enabled: e.target.checked })
+                  onCheckedChange={(v) =>
+                    updateTool.mutate({ connectionId, toolId: tool.id, enabled: v === true })
                   }
                 />
               </TableCell>

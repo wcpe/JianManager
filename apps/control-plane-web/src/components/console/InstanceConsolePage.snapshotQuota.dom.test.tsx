@@ -307,13 +307,15 @@ describe('实例控制台 快照 / 配额 / 二进制版本（467/468）', () =>
     // 实例 30 种子 status=RUNNING → 先停服，否则按钮被运行态守卫禁用（W-06 的另一条用例覆盖）。
     db<MockInstance>('instances').update(30, { status: 'STOPPED' })
     renderWithProviders(<InstanceConsolePage instanceId={30} />, { route: '/instances/30' })
-    await gotoTab('概览')
+    const user = await gotoTab('概览')
 
     const panel = await screen.findByTestId('binary-version-panel')
     const current = await within(panel).findByTestId('binary-version-current')
     expect(current).toHaveTextContent('1.1.0')
-    // 候选下拉含可升级版本。
-    expect(within(panel).getByRole('option', { name: /1\.2\.0/ })).toBeInTheDocument()
+    // 候选下拉含可升级版本（Radix 选项仅打开时挂载：点开断言后 Esc 关闭）。
+    await user.click(within(panel).getByRole('combobox'))
+    expect(await screen.findByRole('option', { name: /1\.2\.0/ })).toBeInTheDocument()
+    await user.keyboard('{Escape}')
     // W-07：mock 现预置回滚点 → 回滚按钮**可用**（原先 hasRollback 恒 false、按钮永远禁用，
     // 回滚的二次确认路径在 mock 下完全不可达）。
     expect(within(panel).getByRole('button', { name: /回滚上一版本/ })).toBeEnabled()
@@ -346,7 +348,8 @@ describe('实例控制台 快照 / 配额 / 二进制版本（467/468）', () =>
     await within(panel).findByTestId('binary-version-current')
     // 升级按钮在未选目标版本时即禁用，故先等下拉可用。
     await waitFor(() => expect(within(panel).getByRole('combobox')).toBeEnabled())
-    await user.selectOptions(within(panel).getByRole('combobox'), within(panel).getByRole('option', { name: /1\.2\.0/ }))
+    await user.click(within(panel).getByRole('combobox'))
+    await user.click(await screen.findByRole('option', { name: /1\.2\.0/ }))
     await user.click(within(panel).getByRole('button', { name: '升级' }))
 
     const dialog = await screen.findByRole('dialog')
