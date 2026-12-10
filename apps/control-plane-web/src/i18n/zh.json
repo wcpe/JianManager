@@ -4605,7 +4605,12 @@
     "proxySafety": "出站代理只作用于下载类 HTTP 请求（JDK / 自更新 / 制品 / 服务端 jar）。Worker 与主控之间的 gRPC 通道不经过它，代理配错不会导致节点失联。",
     "dirtyHint": "有未保存修改",
     "cleanHint": "无改动",
-    "dirtyInvalid": "存在非法值，修正后才能保存"
+    "dirtyInvalid": "存在非法值，修正后才能保存",
+    "motionLevel": "动效强度",
+    "motionLevelDesc": "全站动画与过渡的强度分级：精简档装饰动画静止、过渡瞬时完成；关闭档全部禁用，适合低配设备与远程桌面",
+    "motionLevelFull": "完整",
+    "motionLevelReduced": "精简",
+    "motionLevelOff": "关闭"
   },
   "nodeProxy": {
     "title": "出站代理",

@@ -197,6 +197,10 @@ export interface SettingsPageViewProps {
   language: 'zh' | 'en'
   /** 语言变更上报（外壳落盘并切换）。 */
   onLanguageChange: (language: 'zh' | 'en') => void
+  /** 当前动效档位（外壳从主题 store 注入）。 */
+  motionLevel: 'full' | 'reduced' | 'off'
+  /** 动效档位变更上报（外壳落盘并套用）。 */
+  onMotionLevelChange: (level: 'full' | 'reduced' | 'off') => void
   /** 出站连通性测试入口插槽（网络/运行时分类各一处）；缺省则该分类不渲染测试入口。 */
   renderOutboundTest?: (args: SettingsOutboundTestArgs) => ReactNode
   /** 取数失败时的重试（外壳注入）。 */
@@ -229,6 +233,8 @@ export function SettingsPageView({
   onThemeChange,
   language,
   onLanguageChange,
+  motionLevel,
+  onMotionLevelChange,
   renderOutboundTest,
   assistantEntry,
   onRetry,
@@ -341,6 +347,8 @@ export function SettingsPageView({
               onThemeChange={onThemeChange}
               language={language}
               onLanguageChange={onLanguageChange}
+              motionLevel={motionLevel}
+              onMotionLevelChange={onMotionLevelChange}
             />
           ) : (
             <PlatformCategory
@@ -390,10 +398,14 @@ interface AppearanceSettingsProps {
   language: 'zh' | 'en'
   /** 语言变更上报。 */
   onLanguageChange: (language: 'zh' | 'en') => void
+  /** 当前动效档位（客户端偏好，全站动画/过渡分级）。 */
+  motionLevel: 'full' | 'reduced' | 'off'
+  /** 动效档位变更上报。 */
+  onMotionLevelChange: (level: 'full' | 'reduced' | 'off') => void
 }
 
 /** 外观：主题模式 + 语言（客户端偏好）。主题色切换在侧栏，此处不重复。 */
-function AppearanceSettings({ theme, onThemeChange, language, onLanguageChange }: AppearanceSettingsProps) {
+function AppearanceSettings({ theme, onThemeChange, language, onLanguageChange, motionLevel, onMotionLevelChange }: AppearanceSettingsProps) {
   const { t } = useTranslation()
   return (
     <Panel bodyClassName="space-y-4 p-4">
@@ -431,6 +443,23 @@ function AppearanceSettings({ theme, onThemeChange, language, onLanguageChange }
           <SelectContent>
             <SelectItem value="zh">{t('language.zh')}</SelectItem>
             <SelectItem value="en">{t('language.en')}</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+
+      <div className="flex items-center justify-between gap-4">
+        <div>
+          <p className="text-sm font-medium">{t('settings.motionLevel')}</p>
+          <p className="text-xs text-muted-foreground">{t('settings.motionLevelDesc')}</p>
+        </div>
+        <Select value={motionLevel} onValueChange={(v: string) => onMotionLevelChange(v as 'full' | 'reduced' | 'off')}>
+          <SelectTrigger size="sm" className="w-36" aria-label={t('settings.motionLevel')} data-testid="motion-level-select">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="full">{t('settings.motionLevelFull')}</SelectItem>
+            <SelectItem value="reduced">{t('settings.motionLevelReduced')}</SelectItem>
+            <SelectItem value="off">{t('settings.motionLevelOff')}</SelectItem>
           </SelectContent>
         </Select>
       </div>

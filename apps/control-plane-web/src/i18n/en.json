@@ -4651,7 +4651,12 @@
     "proxySafety": "The outbound proxy only applies to HTTP downloads (JDK / self-update / artifacts / server jars). The Worker↔Control Plane gRPC channel does not use it, so a wrong proxy cannot disconnect a node.",
     "dirtyHint": "Unsaved changes",
     "cleanHint": "No changes",
-    "dirtyInvalid": "Fix invalid values before saving"
+    "dirtyInvalid": "Fix invalid values before saving",
+    "motionLevel": "Motion intensity",
+    "motionLevelDesc": "Global animation and transition level: Reduced freezes decorative animation and makes transitions instant; Off disables everything (low-end devices, remote desktop)",
+    "motionLevelFull": "Full",
+    "motionLevelReduced": "Reduced",
+    "motionLevelOff": "Off"
   },
   "theme": {
     "toggle": "Toggle Theme",
