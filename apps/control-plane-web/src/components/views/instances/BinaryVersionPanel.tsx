@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { ArrowDownUp, Package } from 'lucide-react'
 
 import { Button } from '@jianmanager/ui/components/button'
-import { NativeSelect } from '@jianmanager/ui/components/native-select'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@jianmanager/ui/components/select'
 import { Panel } from '@jianmanager/ui/components/panel'
 import DangerConfirm from '@/components/views/common/DangerConfirm'
 
@@ -173,24 +173,27 @@ export default function BinaryVersionPanel({
       bodyClassName="p-2.5"
       actions={
         <div className="flex items-center gap-2">
-          {/* 候选是制品库版本（数量随发布累积，可达数百）→ 原生下拉 + 统一外观。
-              宽度上限（FR-584 验收修正）：版本文件名可达数十字符（beacon-x.y.z-linux-amd64），
-              w-fit 自适应会把面板标题栏撑溢出；超长截断，完整名在下拉选项与升级确认框仍可见。 */}
-          <NativeSelect
-            aria-label={t('serverConsole.binaryVersionTargetLabel')}
-            value={target}
-            onChange={(e) => setTarget(e.target.value === '' ? '' : Number(e.target.value))}
+          {/* 候选是制品库版本。FR-584 验收修正：按用户要求从原生下拉换成 shadcn Select
+              统一全站控件观感；宽度上限保留——版本文件名可达数十字符（beacon-x.y.z-linux-amd64），
+              w-fit 自适应会把面板标题栏撑溢出，超长截断，完整名在下拉选项与升级确认框仍可见。
+              空选 sentinel：Radix SelectItem 不允许空字符串 value。 */}
+          <Select
+            value={target === '' ? '__none__' : String(target)}
+            onValueChange={(v) => setTarget(v === '__none__' ? '' : Number(v))}
             disabled={!view.bound || view.noLibraryVersion || instanceLive || !canWrite}
-            size="sm"
-            className="w-auto max-w-40 text-xs xl:max-w-56"
           >
-            <option value="">{t('serverConsole.binaryVersionPickTarget')}</option>
-            {view.candidates.map((c) => (
-              <option key={c.assetId} value={c.assetId}>
-                {c.version || c.filename} (asset#{c.assetId})
-              </option>
-            ))}
-          </NativeSelect>
+            <SelectTrigger aria-label={t('serverConsole.binaryVersionTargetLabel')} size="sm" className="w-auto max-w-40 text-xs xl:max-w-56">
+              <SelectValue placeholder={t('serverConsole.binaryVersionPickTarget')} />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="__none__">{t('serverConsole.binaryVersionPickTarget')}</SelectItem>
+              {view.candidates.map((c) => (
+                <SelectItem key={c.assetId} value={String(c.assetId)}>
+                  {c.version || c.filename} (asset#{c.assetId})
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
           <Button
             size="sm"
             disabled={target === '' || upgrading || !view.bound || instanceLive || !canWrite}

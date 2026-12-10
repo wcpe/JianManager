@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import i18n from 'i18next'
@@ -16,6 +16,14 @@ import { Role } from '@/lib/shared/danger'
  * 取消、X 关闭与确认三个按钮，按位置取会随 DialogContent 结构变化而错位。
  * 文案取自 zh.json 原值。
  */
+
+// Radix Select 在 jsdom 缺这几个 API（与 test/notification-ux.dom.test.tsx 同款 polyfill）。
+beforeAll(() => {
+  if (!Element.prototype.scrollIntoView) Element.prototype.scrollIntoView = () => {}
+  if (!Element.prototype.hasPointerCapture) Element.prototype.hasPointerCapture = () => false
+  if (!Element.prototype.setPointerCapture) Element.prototype.setPointerCapture = () => {}
+  if (!Element.prototype.releasePointerCapture) Element.prototype.releasePointerCapture = () => {}
+})
 const testI18n = i18n.createInstance()
 void testI18n.use(initReactI18next).init({
   lng: 'zh-CN',
@@ -144,8 +152,9 @@ describe('BinaryVersionPanel', () => {
     const onUpgrade = vi.fn().mockResolvedValue(true)
     renderPanel({ onUpgrade })
 
-    // 选目标版本 → 点升级 → 弹确认框。
-    await user.selectOptions(screen.getByLabelText('目标版本'), '9')
+    // 选目标版本 → 点升级 → 弹确认框。shadcn Select（Radix）：点开 trigger 再点选项。
+    await user.click(screen.getByLabelText('目标版本'))
+    await user.click(await screen.findByRole('option', { name: /1\.2\.0/ }))
     await user.click(screen.getByRole('button', { name: '升级' }))
 
     expect(await screen.findByText('确认升级二进制版本？')).toBeInTheDocument()
