@@ -23,6 +23,7 @@ import {
   AlertTriangle,
   ChevronDown,
   ChevronUp,
+  Clock,
   Copy,
   Gauge,
   Hammer,
@@ -430,12 +431,17 @@ export function InstanceConsolePageView({
             )}
           </div>
 
+          {/* 密度治理：概览页签内 KPI 卡（含 MSPT）已覆盖指标条全部数字字段——
+              概览下数字段省略（同屏双份纯冗余），但来源芯片/探针芯片/窄屏元信息 pill
+              是指标条独有的 provenance 信息，全页签保留；切到其他页签数字段照常。 */}
           {metricsBarOpen && (
             <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1">
               {/* 方案 B 分段状态条（446/447/448）：TPS/MSPT 是世界语义专属字段（mcSemantics），
                   仅在 MC 实例出现；探针可用显真实值，否则显「不可用」；在线数由探针 → SLP → Query
                   任一来源提供，三源皆无亦显「不可用」——不再以 0 冒充「0 人在线」；
                   来源由右侧来源芯片标注（探针/SLP/Query）。 */}
+              {activeTab !== 'overview' && (
+                <>
               {mcSemantics && (richMetricsAvailable ? (
                 <>
                   <MetricSegment label={t('serverConsole.tps')} value={formatNumber(metrics?.tps, 1)} tone={metrics?.tps != null && metrics.tps < 18 ? 'warn' : undefined} dot />
@@ -459,6 +465,8 @@ export function InstanceConsolePageView({
               <MetricSegment label={t('serverConsole.memory')} value={(metrics?.heapMaxMb ?? 0) > 0 ? `${formatNumber(metrics?.memoryMb, 0)}/${formatNumber(metrics?.heapMaxMb, 0)}M` : `${formatNumber(metrics?.memoryMb, 0)}M`} />
               <MetricDivider />
               <MetricSegment label={t('serverConsole.diskNode')} value={`${Math.round(node?.diskUsage ?? 0)}%`} tone={(node?.diskUsage ?? 0) > 85 ? 'warn' : undefined} />
+                </>
+              )}
               <span className="ml-auto flex items-center gap-1.5">
                 <MetricSourceChips metrics={metrics ?? {}} />
                 {showProbeChip && <ProbeMissingChip />}
@@ -701,6 +709,10 @@ export function InstanceConsoleOverviewPanel({
             探针不可用时显「不可用」而非 0（447 诚实标记）。 */}
         {mcSemantics && (
           <KpiCard icon={ActivityIcon} label={t('serverConsole.tps')} value={hasProbe ? formatNumber(metrics?.tps, 1) : t('metrics.unavailable')} progress={hasProbe ? Math.min(100, ((metrics?.tps ?? 0) / 20) * 100) : 0} />
+        )}
+        {/* MSPT 入 KPI：概览页签省略顶栏指标条后不能产生数据缺口（mspt>50ms  danger 口径与指标条一致）。 */}
+        {mcSemantics && (
+          <KpiCard icon={Clock} label={t('serverConsole.mspt')} value={hasProbe ? `${formatNumber(metrics?.msptMillis, 0)}ms` : t('metrics.unavailable')} progress={hasProbe ? Math.min(100, ((metrics?.msptMillis ?? 0) / 100) * 100) : 0} danger={hasProbe && (metrics?.msptMillis ?? 0) > 50} />
         )}
         <KpiCard icon={Users} label={t('serverConsole.online')} value={mcSemantics ? (playersAvailable ? `${online}/${maxPlayersAvailable ? maxPlayers : '—'}` : t('metrics.unavailable')) : String(online)} progress={mcSemantics && playersAvailable && maxPlayers > 0 ? (online / maxPlayers) * 100 : 0} />
         <KpiCard icon={Layers} label={t('serverConsole.diskNode')} value={`${diskPct}%`} progress={diskPct} />
