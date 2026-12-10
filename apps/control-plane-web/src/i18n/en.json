@@ -4902,7 +4902,8 @@
     "config": "Config",
     "nonMcTitle": "World metrics",
     "nonMcHint": "TPS/world metrics do not apply to this instance (no MC world semantics). See the dedicated tabs for process and health.",
-    "loadFailed": "Failed to load server information"
+    "loadFailed": "Failed to load server information",
+    "settings": "Settings"
   },
   "palette": {
     "title": "Command palette",

@@ -22,7 +22,7 @@ describe('InstanceConsolePage 能力画像门控', () => {
   it('backend（id=1）：保留原 9 Tab，含监控/业务/Bot', async () => {
     renderWithProviders(<InstanceConsolePage instanceId={1} />)
     const bar = await tabBar()
-    for (const label of ['概览', '控制台', '文件配置', '监控', '玩家', '插件', '备份定时', '业务', 'Bot']) {
+    for (const label of ['概览', '控制台', '文件配置', '监控', '玩家', '插件', '备份定时', '业务', 'Bot', '设置']) {
       expect(within(bar).getByRole('tab', { name: label })).toBeInTheDocument()
     }
     // 非 MC 专有 Tab 不出现在 backend 上。
@@ -33,7 +33,7 @@ describe('InstanceConsolePage 能力画像门控', () => {
   it('proxy（id=2）：有子服拓扑/进程/健康/配置，无监控(TPS)/业务/Bot', async () => {
     renderWithProviders(<InstanceConsolePage instanceId={2} />)
     const bar = await tabBar()
-    for (const label of ['子服拓扑', '玩家', '插件', '进程', '健康检查', '配置']) {
+    for (const label of ['子服拓扑', '玩家', '插件', '进程', '健康检查', '配置', '设置']) {
       expect(within(bar).getByRole('tab', { name: label })).toBeInTheDocument()
     }
     for (const label of ['监控', '业务', 'Bot']) {
@@ -44,7 +44,7 @@ describe('InstanceConsolePage 能力画像门控', () => {
   it('generic/beacon（id=30）：仅有通用 Tab，无任何 MC 专有 Tab', async () => {
     renderWithProviders(<InstanceConsolePage instanceId={30} />)
     const bar = await tabBar()
-    for (const label of ['概览', '控制台', '文件配置', '进程', '健康检查', '配置', '备份定时']) {
+    for (const label of ['概览', '控制台', '文件配置', '进程', '健康检查', '配置', '备份定时', '设置']) {
       expect(within(bar).getByRole('tab', { name: label })).toBeInTheDocument()
     }
     for (const label of ['监控', '玩家', '插件', '业务', 'Bot']) {

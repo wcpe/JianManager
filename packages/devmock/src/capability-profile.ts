@@ -25,7 +25,7 @@ export interface MockCapabilityProfile {
 }
 
 /** 未知 (type, role) 的安全回退：overview/terminal/files + backup，任何进程都成立。 */
-export const UNIVERSAL_CAPABILITIES: readonly string[] = ['overview', 'terminal', 'files', 'backup']
+export const UNIVERSAL_CAPABILITIES: readonly string[] = ['overview', 'terminal', 'files', 'settings', 'backup']
 
 /** 
  * 画像表（键 `${type}:${role}`），与后端 `capabilityRegistry` 一一对应（含 sources）。
@@ -36,22 +36,22 @@ export const UNIVERSAL_CAPABILITIES: readonly string[] = ['overview', 'terminal'
 export const CAPABILITY_PROFILES: Record<string, Omit<MockCapabilityProfile, 'type' | 'role'>> = {
   'minecraft_java:backend': {
     mcSemantics: true,
-    capabilities: ['overview', 'terminal', 'files', 'plugins', 'metrics', 'players', 'business', 'bot', 'backup', 'clone'],
+    capabilities: ['overview', 'terminal', 'files', 'plugins', 'metrics', 'players', 'business', 'bot', 'settings', 'backup', 'clone'],
     sources: { metrics: ['probe', 'direct'], players: ['probe', 'direct'], process: ['node'] },
   },
   'minecraft_java:proxy': {
     mcSemantics: false,
-    capabilities: ['overview', 'terminal', 'files', 'bcTopology', 'players', 'plugins', 'process', 'health', 'config', 'backup'],
+    capabilities: ['overview', 'terminal', 'files', 'bcTopology', 'players', 'plugins', 'process', 'health', 'config', 'settings', 'backup'],
     sources: { bcTopology: ['node'], players: ['probe', 'direct'], process: ['node'], health: ['direct'], config: ['node'] },
   },
   'generic:beacon': {
     mcSemantics: false,
-    capabilities: ['overview', 'terminal', 'files', 'process', 'health', 'config', 'backup'],
+    capabilities: ['overview', 'terminal', 'files', 'process', 'health', 'config', 'settings', 'backup'],
     sources: { process: ['node'], health: ['direct'], config: ['node'] },
   },
   'generic:universal': {
     mcSemantics: false,
-    capabilities: ['overview', 'terminal', 'files', 'process', 'health', 'config', 'backup'],
+    capabilities: ['overview', 'terminal', 'files', 'process', 'health', 'config', 'settings', 'backup'],
     sources: { process: ['node'], health: ['direct'], config: ['node'] },
   },
 }

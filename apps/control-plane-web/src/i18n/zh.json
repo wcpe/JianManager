@@ -4902,7 +4902,8 @@
     "config": "配置",
     "nonMcTitle": "世界语义指标",
     "nonMcHint": "该实例不适用 TPS/世界指标（非 MC 世界语义）；进程与端口健康见对应页签。",
-    "loadFailed": "服务器信息加载失败"
+    "loadFailed": "服务器信息加载失败",
+    "settings": "设置"
   },
   "palette": {
     "title": "命令面板",

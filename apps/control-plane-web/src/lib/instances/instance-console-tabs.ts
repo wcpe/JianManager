@@ -11,6 +11,7 @@ import {
   LayoutDashboard,
   Network,
   Puzzle,
+  Settings,
   TerminalSquare,
   Users,
 } from 'lucide-react'
@@ -23,7 +24,7 @@ import type { Capability } from './capabilities'
  */
 
 /** 控制台页签键。 */
-export type TabKey = 'overview' | 'terminal' | 'resource' | 'metrics' | 'players' | 'plugins' | 'backup' | 'business' | 'bot' | 'bcTopology' | 'process' | 'health' | 'config'
+export type TabKey = 'overview' | 'terminal' | 'resource' | 'metrics' | 'players' | 'plugins' | 'backup' | 'business' | 'bot' | 'bcTopology' | 'process' | 'health' | 'config' | 'settings'
 
 /** 资源页（页签名「文件配置」）的三个分段。 */
 export type ResourceSegment = 'files' | 'config' | 'env'
@@ -40,7 +41,7 @@ export const TAB_CARD_TYPE: Partial<Record<TabKey, CardType>> = {
 // Tab 全量登记表（448）：这是「有哪些 Tab、顺序如何、图标标签是什么」的唯一登记处；
 // **实际渲染的可见集合由能力画像 `capabilities` 过滤**（见 useInstanceCapabilities），不再硬编码角色分支。
 // Tab 重组：原「环境变量」并入「文件配置」的一个分段；分隔线按职能分组（运行/配置/观测/运营）。
-export const TAB_KEYS: TabKey[] = ['overview', 'terminal', 'resource', 'plugins', 'metrics', 'players', 'business', 'bot', 'backup', 'bcTopology', 'process', 'health', 'config']
+export const TAB_KEYS: TabKey[] = ['overview', 'terminal', 'resource', 'plugins', 'metrics', 'players', 'business', 'bot', 'backup', 'bcTopology', 'process', 'health', 'config', 'settings']
 
 /** 在该 key 之前插入分组分隔线。 */
 export const TAB_GROUP_BREAK: ReadonlySet<TabKey> = new Set<TabKey>(['resource', 'metrics', 'business', 'bcTopology', 'process'])
@@ -59,6 +60,7 @@ export const TAB_LABEL_KEY: Record<TabKey, string> = {
   process: 'serverConsole.process',
   health: 'serverConsole.health',
   config: 'serverConsole.config',
+  settings: 'serverConsole.settings',
 }
 
 export const TAB_ICON: Record<TabKey, LucideIcon> = {
@@ -75,6 +77,7 @@ export const TAB_ICON: Record<TabKey, LucideIcon> = {
   process: Gauge,
   health: HeartPulse,
   config: FileCog,
+  settings: Settings,
 }
 
 /** 
@@ -97,6 +100,7 @@ export const CAPABILITY_TAB: Partial<Record<Capability, TabKey>> = {
   process: 'process',
   health: 'health',
   config: 'config',
+  settings: 'settings',
 }
 
 /** 按画像能力集合推导有序可见 Tab（画像为空回退全量，保证非白屏）。 */
