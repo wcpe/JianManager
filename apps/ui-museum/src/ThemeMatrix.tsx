@@ -50,17 +50,9 @@ function useResolvedTokens(theme: string, mode: 'light' | 'dark', names: string[
   }, [theme, mode])
 }
 
-const ALL_TOKENS = [
-  '--background',
-  '--foreground',
-  '--card',
-  '--primary',
-  '--primary-foreground',
-  '--accent',
-  '--accent-foreground',
-  '--border',
-  '--muted-foreground',
-]
+// 从 PAIRS 并集派生：手工另维护一份清单已出现过漏采（--card-foreground 缺席导致
+// 对比度自检整列「解析失败」误报），派生后新增检查对自动被采集。
+const ALL_TOKENS = [...new Set(PAIRS.flatMap((pair) => [pair.fg, pair.bg]))]
 
 /** 一个主题 × 明暗的样张卡片。 */
 function ThemeCell({ theme, mode }: { theme: string; mode: 'light' | 'dark' }) {
