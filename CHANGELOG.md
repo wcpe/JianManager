@@ -10,6 +10,12 @@
 
 ### 新增
 - **OAuth 2.1 授权服务器供外部客户端接入 MCP**：新增授权服务器，让外部 MCP 客户端经标准 OAuth 2.1 流程获取凭据后访问，改变此前只能依赖静态凭据（`none` / `header` / `bearer`）的接入面。
+### 变更
+- **控件原语统一层治理与底层依赖升级（FR-585）**：packages/ui 生态依赖升级（radix-ui 1.8.4 / lucide-react 1.89 / recharts 3.11 / tailwind-merge 3.7 / Tailwind 4.3 链）；四维统一审计（API 风格/语义 token/尺寸系统/导出）结论——包内已零 forwardRef、零硬编码色值、零裸调色板类、统一焦点环与交互覆盖层常量，应用侧 372 个文件全部经 @jianmanager/ui 消费、无平行原语与直连 radix 进口；新增边界守门静态测试（进包判据/逃逸 import/硬编码色值/调色板类逐项扫描实证，ADR-103 红线守门）；packages/ui README 沉淀进包判据与统一规范。radix-ui 1.8 dismissable-layer 交互时序变化已适配（左键 outside 按下延迟到 click 后 microtask 分发）。
+
+### 修复
+- **控制台编码误判锁死与不可恢复**：被 ANSI 颜色码/分隔符隔离的 GBK 汉字整体巧合合法 UTF-8 时，旧判定因无相邻成团证据把整路控制台锁错乱码；现 UTF-8 巧合解读落在希伯来/阿拉伯/组合符等控制台不可能文字区即采信 GBK，UTF-8 解读本身为成串西里尔/希腊字母时否决翻转（修复俄语控制台误锁），并为已误锁的流加单向自愈——后续出现非法 UTF-8 且能按 GBK 解出常见汉字时翻转回 GBK，误锁损害从整路乱码收敛到头几行。
+- **实例启动规格与控制台诊断可靠性**：实例更新请求补齐 launchSpec 绑定，避免修改内存等结构化启动规格只改自由文本命令、重启后回退旧值；Java 实例下发固定控制台编码，Worker 按 stdout/stderr 分流做流式解码，并在进程退出时排空无换行尾部，避免中文乱码与崩溃前短诊断丢失。
 - **业务动作授权与审计通道维度**：业务单发、批量与对账统一由服务端按实例和精确 domain.action 判定 READ/WRITE/DESTRUCTIVE，未登记默认拒绝，客户端 write/actionRisk 不再影响授权与确认；批量票据绑定签发者、目标集合、动作和风险；审计新增 domain/verb/channel 可索引列，业务桥下发携带独立操作者来源上下文，不记录业务 payload/output。
 - **审计业务通道筛选**：审计页支持按业务域、动作和下发入口过滤，直接使用后端索引列查询，不再依赖 JSON 文本匹配；筛选语义与人工/Agent 通道审计事实保持一致。
 - **Agent 侧业务桥与能力分组**：V2 Agent Token 可按实例 scope 与动作粒度读取业务清单、下发业务动作，V1 恒拒绝；serverops 动作映射到 read/configure/command/write/destructive 能力档，未知动作保守拒绝；探针诊断仅放行显式只读工具，Agent Token 签发表单按风险分组并补齐实例结构性修改能力。
