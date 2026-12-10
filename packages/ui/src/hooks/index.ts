@@ -13,6 +13,7 @@ export {
   isVisiblyFocusable,
 } from './focusable'
 export { useFocusTrap, type UseFocusTrapOptions, type UseFocusTrapReturn } from './useFocusTrap'
+export { useReducedMotion } from './useReducedMotion'
 export {
   useScrollableArea,
   type ScrollableElementProps,
