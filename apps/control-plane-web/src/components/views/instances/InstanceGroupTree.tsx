@@ -221,7 +221,7 @@ export function InstanceGroupTree({
           aria-selected={selectedGroupId === null}
           onClick={() => onSelect(null)}
           className={cn(
-            'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm',
+            'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors',
             selectedGroupId === null ? 'bg-accent font-medium' : 'hover:bg-accent/50',
           )}
         >
@@ -359,7 +359,7 @@ function GroupRow({
       aria-selected={selected}
       aria-expanded={row.hasChildren ? !collapsed : undefined}
       className={cn(
-        'group flex items-center gap-1 rounded-md',
+        'group flex items-center gap-1 rounded-md transition-colors',
         selected ? 'bg-accent' : 'hover:bg-accent/50',
         isDropTarget && 'ring-2 ring-primary ring-inset',
       )}

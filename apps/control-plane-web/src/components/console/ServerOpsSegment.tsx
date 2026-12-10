@@ -674,7 +674,7 @@ function ConfigSection({ instanceId }: { instanceId: number }) {
             key={file.file}
             type="button"
             disabled={!file.exists}
-            className={`rounded border px-2 py-0.5 text-xs ${
+            className={`rounded border px-2 py-0.5 text-xs transition-colors ${
               active === file.file ? 'bg-primary text-primary-foreground' : 'hover:bg-accent'
             } ${file.exists ? '' : 'opacity-50'}`}
             onClick={() => setActive(file.file)}
