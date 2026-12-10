@@ -1,4 +1,4 @@
-import { startTransition, useCallback, useMemo, useRef, useState } from 'react'
+import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   CartesianGrid,
@@ -11,6 +11,8 @@ import {
   YAxis,
 } from 'recharts'
 import { chartAccessibleName } from '../lib/chart-a11y'
+import { crosshairPrimaryValue, nextPinnedTs } from '../lib/chart-drilldown'
+import { nearestRowIndex, type SampleRow } from '../lib/chart-hover'
 
 /** 一条曲线序列（消费 /metrics/series 的点；value=avg，null 为缺测断点）。 */
 export interface ChartSeries {
@@ -18,6 +20,8 @@ export interface ChartSeries {
   name: string
   /** 线色，默认按序取 --chart-1..5。 */
   color?: string
+  /** 指标含义简述（FR-587）：tooltip 里以信息图标+说明呈现，走 i18n 文案。 */
+  description?: string
   /** 
    * 初始是否隐藏该线。
    *
@@ -171,6 +175,48 @@ export function TimeSeriesChart({
   const effectiveWidth = fixedWidth && fixedWidth > 0 ? fixedWidth : width
 
   const hasData = data.some((row) => series.some((s) => row[s.key] != null))
+
+  // 十字轴钻取（FR-587）：纵线吸附最近采样时刻、横线指示主序列值；
+  // 点击钉住该时刻——tooltip 定格常驻可离开图表对照他处，Esc/再点同一时刻/解除按钮解锁。
+  const [pinnedTs, setPinnedTs] = useState<string | null>(null)
+  useEffect(() => {
+    if (pinnedTs == null) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setPinnedTs(null)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [pinnedTs])
+
+  const fmt = valueFormatter ?? ((v: number) => String(v))
+  const tickFormatter = makeTickFormatter(spanMs)
+
+  // hover 时间戳恒内部跟踪（十字轴纵线需要），onHoverTs 是附加给调用方的外发通道。
+  const [hoverTs, setHoverTs] = useState<string | null>(null)
+
+  // 钉住时刻的快照行：参考线锚点与常驻面板共用；吸附语义——锁定的是最接近的真实
+  // 采样行，显示值为该采样时刻精确读数而非插值（lib/chart-drilldown）。
+  const pinnedRow = useMemo(() => {
+    if (pinnedTs == null) return null
+    const idx = nearestRowIndex(data as SampleRow[], pinnedTs)
+    return idx >= 0 ? (data[idx] ?? null) : null
+  }, [pinnedTs, data])
+
+  // 十字线锚点：钉住优先于悬停（钉住后鼠标移开参考线仍定格）。
+  const crosshairTs = pinnedTs ?? hoverTs
+  const crosshairRow = useMemo(() => {
+    if (crosshairTs == null) return null
+    const idx = nearestRowIndex(data as SampleRow[], crosshairTs)
+    return idx >= 0 ? (data[idx] ?? null) : null
+  }, [crosshairTs, data])
+  const crosshairPrimary = useMemo(() => {
+    if (crosshairRow == null) return null
+    const entries = series.map((s) => ({ key: s.key, name: s.name, value: (crosshairRow[s.key] as number | null) ?? null }))
+    return crosshairPrimaryValue({ ts: String(crosshairRow.ts), entries })
+  }, [crosshairRow, series])
+
+  // 空态 return 必须在全部 hooks 之后：否则数据从无到有时 hook 数量变化触发
+  // React hooks-order 崩溃（本票初版实证——DOM 分片测试大面积失败）。
   if (!hasData) {
     return (
       <div
@@ -182,11 +228,45 @@ export function TimeSeriesChart({
     )
   }
 
-  const fmt = valueFormatter ?? ((v: number) => String(v))
-  const tickFormatter = makeTickFormatter(spanMs)
-
   return (
-    <div className="space-y-1">
+    <div className="relative space-y-1">
+      {pinnedRow != null && (
+        <div
+          className="absolute right-2 top-0 z-10 rounded-md border bg-popover px-2 py-1 text-xs text-popover-foreground shadow-sm"
+          data-testid="chart-pinned-panel"
+        >
+          <div className="mb-0.5 flex items-center gap-2 opacity-75">
+            <span>{new Date(String(pinnedRow.ts)).toLocaleString()}</span>
+            <span className="rounded bg-primary/10 px-1 text-primary">{t('chart.pinned')}</span>
+            <button
+              type="button"
+              className="rounded px-0.5 hover:bg-accent"
+              aria-label={t('chart.unpin')}
+              onClick={() => setPinnedTs(null)}
+            >
+              ✕
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-x-3 gap-y-0.5">
+            {series.map((serie) => {
+              const v = pinnedRow[serie.key]
+              const num = typeof v === 'number' ? v : null
+              return (
+                <span key={serie.key} className="inline-flex items-center gap-1">
+                  <span
+                    className="inline-block size-2 rounded-full"
+                    style={{ background: serie.color ?? CHART_COLORS[series.indexOf(serie) % CHART_COLORS.length] }}
+                  />
+                  <span className="text-muted-foreground">{serie.name}</span>
+                  <span className="font-medium tabular-nums">
+                    {num != null && Number.isFinite(num) ? fmt(num, serie.name) : t('chart.missingData')}
+                  </span>
+                </span>
+              )
+            })}
+          </div>
+        </div>
+      )}
       {/* role="img" + aria-label：recharts 画出来的是裸 SVG（一堆 <path>/<text>），读屏既读不出
           趋势也读不出「这是什么图」，等于对读屏用户完全不可见。整块标成图像并给替代文本，
           是把图形内容传达给非视觉用户的标准做法（与 Sparkline 同一约定）。
@@ -203,15 +283,21 @@ export function TimeSeriesChart({
             height={height}
             data={data}
             margin={{ top: 6, right: 12, bottom: 0, left: 4 }}
-            {...(onHoverTs
-              ? {
-                  onMouseMove: (state: { activeLabel?: string | number }) => {
-                    // recharts 把当前激活的 x 值放在 activeLabel；离开时给 null。
-                    onHoverTs(state.activeLabel != null ? String(state.activeLabel) : null)
-                  },
-                  onMouseLeave: () => onHoverTs(null),
-                }
-              : {})}
+            onMouseMove={(state: { activeLabel?: string | number }) => {
+              // recharts 把当前激活的 x 值放在 activeLabel；离开时给 null。
+              const ts = state.activeLabel != null ? String(state.activeLabel) : null
+              setHoverTs(ts)
+              onHoverTs?.(ts)
+            }}
+            onMouseLeave={() => {
+              setHoverTs(null)
+              onHoverTs?.(null)
+            }}
+            onClick={(state) => {
+              // 钉住钻取（FR-587）：点击锁定当前采样时刻；再点同一时刻解除、点另一时刻移钉。
+              const label = (state as { activeLabel?: string | number } | null)?.activeLabel
+              if (label != null) setPinnedTs((current) => nextPinnedTs(current, String(label)))
+            }}
           >
             <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
             <XAxis
@@ -229,59 +315,63 @@ export function TimeSeriesChart({
               width={48}
             />
             <Tooltip
-              contentStyle={{
-                background: 'var(--popover)',
-                border: '1px solid var(--border)',
-                borderRadius: 8,
-                fontSize: 12,
-                color: 'var(--popover-foreground)',
-              }}
-              labelFormatter={(ts) => new Date(String(ts)).toLocaleString()}
-              formatter={(value, name) => {
-                const num = typeof value === 'number' ? value : Number(value)
-                return [Number.isFinite(num) ? fmt(num, String(name)) : '—', name]
-              }}
               /* 
-                用 `content` 包一层而不是替换：recharts 的默认渲染（label + 各序列值）保持不变，
-                只在下方追加调用方给的归属明细。这样没传 `tooltipExtra` 的图表行为逐字不变。
+                统一钻取 tooltip（FR-587）：不再区分「默认/定制」两条路径——所有图恒定渲染
+                全精度时间点 + 各序列精确值 + 缺测显式标注 + 指标含义说明图标；
+                tooltipExtra（归属明细）作为附加层叠在下方。
               */
-              content={
-                tooltipExtra
-                  ? ({ active, payload, label }) => {
-                      if (!active || !payload || payload.length === 0) return null
+              content={({ active, payload, label }) => {
+                if (!active || !payload || payload.length === 0) return null
+                return (
+                  <div
+                    style={{
+                      background: 'var(--popover)',
+                      border: '1px solid var(--border)',
+                      borderRadius: 8,
+                      fontSize: 12,
+                      color: 'var(--popover-foreground)',
+                      padding: '6px 8px',
+                      maxWidth: 320,
+                    }}
+                  >
+                    <div style={{ marginBottom: 4, opacity: 0.75 }}>
+                      {new Date(String(label)).toLocaleString()}
+                    </div>
+                    {payload.map((entry) => {
+                      const num = typeof entry.value === 'number' ? entry.value : Number(entry.value)
+                      // 按 dataKey 而非 name 匹配：同名序列不串描述（payload 自带 dataKey）
+                      const desc = series.find((x) => x.key === String(entry.dataKey))?.description
                       return (
-                        <div
-                          style={{
-                            background: 'var(--popover)',
-                            border: '1px solid var(--border)',
-                            borderRadius: 8,
-                            fontSize: 12,
-                            color: 'var(--popover-foreground)',
-                            padding: '6px 8px',
-                            maxWidth: 320,
-                          }}
-                        >
-                          <div style={{ marginBottom: 4, opacity: 0.75 }}>
-                            {new Date(String(label)).toLocaleString()}
+                        <div key={String(entry.name)}>
+                          <div style={{ display: 'flex', gap: 8, justifyContent: 'space-between', alignItems: 'center' }}>
+                            <span>{String(entry.name)}</span>
+                            <span style={{ fontVariantNumeric: 'tabular-nums' }}>
+                              {/* null/非数值是缺测（没采到）不是零，显式标注不冒充（FR-587） */}
+                              {Number.isFinite(num) ? fmt(num, String(entry.name)) : t('chart.missingData')}
+                            </span>
                           </div>
-                          {payload.map((entry) => {
-                            const num = typeof entry.value === 'number' ? entry.value : Number(entry.value)
-                            return (
-                              <div key={String(entry.name)} style={{ display: 'flex', gap: 8, justifyContent: 'space-between' }}>
-                                <span>{String(entry.name)}</span>
-                                <span style={{ fontVariantNumeric: 'tabular-nums' }}>
-                                  {Number.isFinite(num) ? fmt(num, String(entry.name)) : '—'}
-                                </span>
-                              </div>
-                            )
-                          })}
-                          <div style={{ marginTop: 6 }}>{tooltipExtra(String(label))}</div>
+                          {/* 含义内联直显而非悬停 title：recharts tooltip wrapper 是 pointer-events:none
+                              且跟随鼠标移动，原生 title 依赖命中测试永远不可达（真机验收实证 FAIL）。 */}
+                          {desc ? (
+                            <div style={{ opacity: 0.55, fontSize: 11, maxWidth: 260, marginBottom: 2 }}>
+                              ⓘ {desc}
+                            </div>
+                          ) : null}
                         </div>
                       )
-                    }
-                  : undefined
-              }
+                    })}
+                    {tooltipExtra ? <div style={{ marginTop: 6 }}>{tooltipExtra(String(label))}</div> : null}
+                  </div>
+                )
+              }}
             />
+            {/* 十字轴钻取参考线：纵线吸附最近采样时刻，横线指示主序列数值（FR-587） */}
+            {crosshairRow != null && (
+              <ReferenceLine x={String(crosshairRow.ts)} stroke="var(--muted-foreground)" strokeDasharray="3 3" strokeOpacity={0.6} />
+            )}
+            {crosshairPrimary != null && (
+              <ReferenceLine y={crosshairPrimary.value} stroke="var(--muted-foreground)" strokeDasharray="3 3" strokeOpacity={0.4} />
+            )}
             {series.length > 1 && (
               <Legend wrapperStyle={{ fontSize: 11 }} iconType="plainline" iconSize={12} />
             )}

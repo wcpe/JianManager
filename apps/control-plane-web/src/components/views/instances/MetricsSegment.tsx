@@ -436,10 +436,17 @@ export default function MetricsSegment({
 }: MetricsSegmentProps) {
   const { t } = useTranslation()
 
+  // 指标含义说明（FR-587）：按 metricKey 查 i18n 文案挂到序列，tooltip 信息图标展示；
+  // 键缺失时回落空串不挂（未写说明的指标不硬凑）。
+  const descOf = (metricKey: string): string | undefined => {
+    const text = t(`metrics.desc.${metricKey}`, { defaultValue: '' })
+    return text || undefined
+  }
+
   const one = (metricKey: string, name: string): ChartSeries[] => {
     const s = series.find((x) => x.metricKey === metricKey && x.world === '')
     if (!s) return []
-    return [{ key: metricKey, name, points: s.points.map((p) => ({ ts: p.ts, value: p.avg })) }]
+    return [{ key: metricKey, name, description: descOf(metricKey), points: s.points.map((p) => ({ ts: p.ts, value: p.avg })) }]
   }
   // 多指标同图（如堆 used·max 叠加）
   const many = (...pairs: [string, string][]): ChartSeries[] => pairs.flatMap(([k, n]) => one(k, n))
@@ -447,7 +454,7 @@ export default function MetricsSegment({
   const byWorld = (metricKey: string): ChartSeries[] =>
     series
       .filter((x) => x.metricKey === metricKey && x.world !== '')
-      .map((s) => ({ key: s.world, name: s.world, points: s.points.map((p) => ({ ts: p.ts, value: p.avg })) }))
+      .map((s) => ({ key: s.world, name: s.world, description: descOf(metricKey), points: s.points.map((p) => ({ ts: p.ts, value: p.avg })) }))
 
   if (loading) {
     return <div className="p-4 text-sm text-muted-foreground">{t('common.loading')}</div>
