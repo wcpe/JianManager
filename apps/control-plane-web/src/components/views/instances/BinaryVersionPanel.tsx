@@ -173,14 +173,16 @@ export default function BinaryVersionPanel({
       bodyClassName="p-2.5"
       actions={
         <div className="flex items-center gap-2">
-          {/* 候选是制品库版本（数量随发布累积，可达数百）→ 原生下拉 + 统一外观 */}
+          {/* 候选是制品库版本（数量随发布累积，可达数百）→ 原生下拉 + 统一外观。
+              宽度上限（FR-584 验收修正）：版本文件名可达数十字符（beacon-x.y.z-linux-amd64），
+              w-fit 自适应会把面板标题栏撑溢出；超长截断，完整名在下拉选项与升级确认框仍可见。 */}
           <NativeSelect
             aria-label={t('serverConsole.binaryVersionTargetLabel')}
             value={target}
             onChange={(e) => setTarget(e.target.value === '' ? '' : Number(e.target.value))}
             disabled={!view.bound || view.noLibraryVersion || instanceLive || !canWrite}
             size="sm"
-            className="w-auto text-xs"
+            className="w-auto max-w-40 text-xs xl:max-w-56"
           >
             <option value="">{t('serverConsole.binaryVersionPickTarget')}</option>
             {view.candidates.map((c) => (
