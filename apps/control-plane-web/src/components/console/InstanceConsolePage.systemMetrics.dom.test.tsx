@@ -58,6 +58,11 @@ describe('InstanceConsolePage 无探针可用性契约（447）', () => {
         state: null,
         error: '探针未连入',
       })),
+      // 探针从未接入的实例没有任何历史序列（数据面一致口径：没有探针就没有采集），
+      // devmock 默认供给序列不符合该场景——桩为空序列，图表走空态提示分支。
+      http.get(API('/metrics/series'), () =>
+        HttpResponse.json({ resolution: 'raw', from: '', to: '', series: [] }),
+      ),
     )
 
     renderWithProviders(<InstanceConsolePage instanceId={1} />, { route: '/instances/1' })

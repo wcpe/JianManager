@@ -739,13 +739,11 @@ export function InstanceConsoleOverviewPanel({
               <div className="flex min-h-0 flex-1 items-center justify-center px-3 text-center text-xs text-muted-foreground">
                 {t('serverConsole.nonMcHint')}
               </div>
-            ) : !hasProbe ? (
-              <div className="flex min-h-0 flex-1 items-center justify-center px-3 text-center text-xs text-muted-foreground">
-                {t('serverConsole.probeUnavailable')}
-              </div>
             ) : (
-              // 手写折条换成包层 TimeSeriesChart：tooltip 全精度时刻+精确值、
-              // 十字轴吸附真实采样时刻、点击钉住对照——与全站图表体系一致（FR-587）。
+              // 手写折条换成包层 TimeSeriesChart：tooltip 全精度时刻+各序列精确值、十字纵线
+              // 吸附真实采样时刻。历史序列是真实留存数据——即使探针当前断开也照画（时间轴
+              // 本身标明了数据止点）；只有「探针从未接入」才落空态，故不按 hasProbe 提前分支。
+              // 注：点击钉住时间点能力随 FR-587 合并自动生效（同一共享组件），本分支不含。
               <div className="px-2 py-2">
                 <TimeSeriesChart
                   series={[
@@ -753,7 +751,7 @@ export function InstanceConsoleOverviewPanel({
                     { key: 'mspt', name: t('serverConsole.mspt'), points: msptPoints, color: 'var(--chart-2)' },
                   ]}
                   height={150}
-                  emptyHint={t('serverConsole.noSeriesYet')}
+                  emptyHint={hasProbe ? t('serverConsole.noSeriesYet') : t('serverConsole.probeUnavailable')}
                   valueFormatter={(v, name) => (name === t('serverConsole.mspt') ? `${v.toFixed(1)} ms` : v.toFixed(1))}
                 />
               </div>
