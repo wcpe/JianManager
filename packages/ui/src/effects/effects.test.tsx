@@ -50,6 +50,19 @@ describe('effects 动效三件套', () => {
     })
   })
 
+  it('direction=down 倒数终值与 reduced-motion 终值一致（语义统一回归钉）', () => {
+    // 真机验收钓出的上游矛盾：down 时正常模式曾停在 startValue 而降级落 value。
+    // 统一后：initial 恒 startValue，reduced-motion 终值恒 value——两模式停靠同一真实值。
+    mockReducedMotion(true)
+    render(<NumberTicker value={0} startValue={100} direction="down" data-testid="down" />)
+    expect(screen.getByTestId('down').textContent).toBe('0')
+  })
+
+  it('正常模式首帧渲染 startValue（含 value===startValue 零值不死空白）', () => {
+    render(<NumberTicker value={0} startValue={0} data-testid="zero" />)
+    expect(screen.getByTestId('zero').textContent).toBe('0')
+  })
+
   it('BlurFade 正常模式渲染子内容', () => {
     render(
       <BlurFade>
