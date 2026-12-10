@@ -17,6 +17,8 @@
     "./components/nav": "./src/components/nav/index.ts",
     "./components/views/*": "./src/components/views/*.tsx",
     "./charts/*": "./src/charts/*.tsx",
+    "./effects/*": "./src/effects/*.tsx",
+    "./hooks/*": "./src/hooks/*.ts",
     "./lib/*": "./src/lib/*.ts"
   },
   "dependencies": {
@@ -24,7 +26,8 @@
     "clsx": "^2.1.1",
     "lucide-react": "^1.18.0",
     "recharts": "^3.8.1",
-    "tailwind-merge": "^3.6.0"
+    "tailwind-merge": "^3.6.0",
+    "motion": "^15.0.2"
   },
   "peerDependencies": {
     "i18next": "^26.3.1",
