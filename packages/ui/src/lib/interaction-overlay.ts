@@ -89,11 +89,12 @@ export type CardSurfaceTone = keyof typeof cardSurfaceTone
 /** 
  * 中性悬停涂层：浅色主色底（accent）+ 对应前景色。
  *
- * 取值从「实色 accent」改为「accent/70」：实色 hover 在密集工具栏里会跳出来抢注意力，
- * 一排按钮鼠标掠过时像在闪烁；70% 的浅涂足够表达「指针在这上面」，又不改变该区域的
- * 视觉重量。深色模式再降一档（/40），因为深色底上浅色涂层的观感差异被放大。
+ * 取值从「实色 accent」改为「accent/85」：实色 hover 在密集工具栏里会跳出来抢注意力，
+ * 一排按钮鼠标掠过时像在闪烁；但 /70 在 1920 宽屏实测几乎不可察觉（实例页审计反馈），
+ * 反馈不可见等于没有反馈——85% 在「可感知」与「不抢夺」之间取平衡。
+ * 深色模式 /55：深色底上浅色涂层观感差异被放大，档位相应降低。
  */
-export const hoverOverlay = 'hover:bg-accent/70 hover:text-accent-foreground dark:hover:bg-accent/40'
+export const hoverOverlay = 'hover:bg-accent/85 hover:text-accent-foreground dark:hover:bg-accent/55'
 
 /** 
  * 中性按压涂层：同色系加深一档，与悬停可区分。
