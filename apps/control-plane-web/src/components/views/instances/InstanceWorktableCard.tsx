@@ -373,7 +373,14 @@ export function InstanceWorktableCard({
             <Users className="size-3 shrink-0" aria-hidden />
             {t('instances.card.players', '在线人数')}
           </span>
-          <span className={cn('truncate text-xs font-semibold tabular-nums', running && !playersAvailable ? 'font-normal text-muted-foreground' : 'text-primary')}>
+          <span className={cn(
+            'truncate text-xs font-semibold tabular-nums',
+            running && !playersAvailable
+              ? 'font-normal text-muted-foreground'
+              : playersAvailable && maxPlayersAvailable && onlinePlayers != null && maxPlayers != null && onlinePlayers >= maxPlayers
+                ? 'text-status-warning'
+                : 'text-primary',
+          )}>
             {playersLabel}
           </span>
         </span>
@@ -386,7 +393,12 @@ export function InstanceWorktableCard({
               <Zap className="size-3 shrink-0" aria-hidden />
               TPS
             </span>
-            <span className="truncate text-xs tabular-nums text-muted-foreground">{tpsLabel}</span>
+            <span className={cn(
+              'truncate text-xs font-semibold tabular-nums',
+              tpsAvailable && tps != null
+                ? tps < 16 ? 'text-status-danger' : tps < 18 ? 'text-status-warning' : 'text-status-success'
+                : 'font-normal text-muted-foreground',
+            )}>{tpsLabel}</span>
           </span>
         )}
         <div className="ml-auto flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
