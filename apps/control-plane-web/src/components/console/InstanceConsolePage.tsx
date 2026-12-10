@@ -227,7 +227,7 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
       return (
         <div className="space-y-3">
           <OverviewTpsData instanceUuid={instance.uuid} mcSemantics={profile.mcSemantics}>
-            {(tpsPoints) => (
+            {(overviewSeries) => (
               <InstanceConsoleOverviewPanel
                 instanceId={instance.id}
                 metrics={metrics}
@@ -249,7 +249,8 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
                 watchItems={watchItems}
                 probeConnected={serverState?.connected ?? false}
                 mcSemantics={profile.mcSemantics}
-                tpsPoints={tpsPoints}
+                tpsPoints={overviewSeries.tps}
+                msptPoints={overviewSeries.mspt}
                 activityFeed={activityFeed}
                 renderLink={renderLink}
               />
@@ -388,18 +389,19 @@ function OverviewTpsData({
 }: {
   instanceUuid: string
   mcSemantics: boolean
-  children: (tpsPoints: number[]) => ReactNode
+  children: (series: { tps: { ts: string; value: number | null }[]; mspt: { ts: string; value: number | null }[] }) => ReactNode
 }) {
   const { data } = useMetricSeries({
     scope: 'instance',
     targetId: instanceUuid,
     range: '1h',
-    metrics: ['inst_tps'],
+    metrics: ['inst_tps', 'inst_mspt'],
     enabled: mcSemantics,
   })
-  // 取该实例的末段 avg 序列，缺测点丢弃（不补 0 假图）。折条与 aria 统计属展示，留包内面板。
-  const tpsPoints = (data?.series.find((s) => s.metricKey === 'inst_tps' && s.world === '')?.points ?? [])
-    .filter((p) => p.avg != null)
-    .map((p) => p.avg as number)
-  return <>{children(tpsPoints)}</>
+  // 保留时间戳与缺测 null（TimeSeriesChart 断点语义）：十字轴钻取需要真实采样时刻，
+  // 缺测丢弃会让点位与时刻错位。序列映射与空态属展示，留面板侧。
+  const pick = (metricKey: string) =>
+    (data?.series.find((s) => s.metricKey === metricKey && s.world === '')?.points ?? [])
+      .map((p) => ({ ts: p.ts, value: p.avg }))
+  return <>{children({ tps: pick('inst_tps'), mspt: pick('inst_mspt') })}</>
 }

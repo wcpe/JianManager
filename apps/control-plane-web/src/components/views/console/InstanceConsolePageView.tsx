@@ -48,6 +48,7 @@ import {
 } from '@jianmanager/ui/components/dropdown-menu'
 import { PageShell } from '@jianmanager/ui/components/layout'
 import { StatusBadge } from '@jianmanager/ui/components/status-badge'
+import { TimeSeriesChart } from '@jianmanager/ui/charts/TimeSeriesChart'
 import { InstanceOverviewLatestLogs } from './InstanceOverviewLatestLogs'
 import { KpiCard, formatNumber, formatUptime } from '@/components/views/console/console-kpi-parts'
 import { MetricDivider, MetricSegment, ProbeMissingChip } from '@/components/views/console/metric-segment'
@@ -645,8 +646,10 @@ export interface InstanceConsoleOverviewPanelProps {
   probeConnected: boolean
   /** 是否具备 MC 世界语义：只决定本面板内字段取舍，不作页签级门控。 */
   mcSemantics: boolean
-  /** TPS 时序点位（容器取数后注入；空数组=暂无序列，不画假图）。 */
-  tpsPoints: number[]
+  /** TPS 时序点位（带时间戳与缺测 null 断点；容器取数后注入，空数组=暂无序列）。 */
+  tpsPoints: { ts: string; value: number | null }[]
+  /** MSPT 时序点位（同 TPS 契约）。 */
+  msptPoints: { ts: string; value: number | null }[]
   /** 动态与告警流（自带崩溃诊断接线的组件，容器注入）。 */
   activityFeed?: ReactNode
   /** 渲染「查看全部日志」路由链接；缺省退化为原生 `<a href>`。 */
@@ -656,7 +659,7 @@ export interface InstanceConsoleOverviewPanelProps {
 /** 
  * 概览页签面板（447·448）。
  *
- * 纯展示 + 派生计算：KPI 卡、TPS 火花线（由 `tpsPoints` 折条与统计，aria 摘要读得到 min/max/avg）、
+ * 纯展示 + 派生计算：KPI 卡、TPS/MSPT 历史曲线（包层 TimeSeriesChart，带 tooltip 与十字轴时间点钻取）、
  * 日志预览表与右栏「动态与告警」流。所有数据、时序点位与日志都由容器注入——本面板不取数。
  */
 export function InstanceConsoleOverviewPanel({
@@ -676,6 +679,7 @@ export function InstanceConsoleOverviewPanel({
   probeConnected,
   mcSemantics,
   tpsPoints,
+  msptPoints,
   activityFeed,
   renderLink,
 }: InstanceConsoleOverviewPanelProps) {
@@ -686,17 +690,6 @@ export function InstanceConsoleOverviewPanel({
   const diskPct = Math.round(nodeDiskUsage ?? 0)
   const alertCount = watchItems.length
   const hasProbe = metrics?.probeAvailable ?? false
-  // 去 mock-api：实例 TPS 真实时序火花线（取末段点位），无数据/无探针显空态而非假图。
-  // 点位由容器按实例 uuid 取数注入（隐藏页签停轮询的既有语义不变）。
-  const tpsBars = tpsPoints.slice(-24).map((v) => Math.max(2, Math.min(100, (v / 20) * 100)))
-  // 火花线的 aria 摘要（可访问性）：屏幕阅读器拿得到 min/max/avg，而不是一片空 span。
-  const tpsStats = tpsPoints.length > 0
-    ? {
-        min: Math.min(...tpsPoints),
-        max: Math.max(...tpsPoints),
-        avg: tpsPoints.reduce((sum, v) => sum + v, 0) / tpsPoints.length,
-      }
-    : null
 
   return (
     // KPI 在前，运行配置并排；下方最近日志与趋势、动态告警两栏，窄屏自然堆叠。
@@ -746,23 +739,23 @@ export function InstanceConsoleOverviewPanel({
               <div className="flex min-h-0 flex-1 items-center justify-center px-3 text-center text-xs text-muted-foreground">
                 {t('serverConsole.nonMcHint')}
               </div>
-            ) : hasProbe && tpsBars.length > 0 ? (
-              <div
-                role="img"
-                aria-label={tpsStats ? t('serverConsole.tpsSparklineAria', {
-                  min: tpsStats.min.toFixed(1),
-                  max: tpsStats.max.toFixed(1),
-                  avg: tpsStats.avg.toFixed(1),
-                }) : undefined}
-                className="grid h-[100px] grid-cols-24 items-end gap-1 p-3"
-              >
-                {tpsBars.map((v, i) => (
-                  <span key={i} className="rounded-t-sm bg-primary/75" style={{ height: `${v}%` }} />
-                ))}
+            ) : !hasProbe ? (
+              <div className="flex min-h-0 flex-1 items-center justify-center px-3 text-center text-xs text-muted-foreground">
+                {t('serverConsole.probeUnavailable')}
               </div>
             ) : (
-              <div className="flex min-h-0 flex-1 items-center justify-center px-3 text-center text-xs text-muted-foreground">
-                {hasProbe ? t('serverConsole.noSeriesYet') : t('serverConsole.probeUnavailable')}
+              // 手写折条换成包层 TimeSeriesChart：tooltip 全精度时刻+精确值、
+              // 十字轴吸附真实采样时刻、点击钉住对照——与全站图表体系一致（FR-587）。
+              <div className="px-2 py-2">
+                <TimeSeriesChart
+                  series={[
+                    { key: 'tps', name: t('serverConsole.tps'), points: tpsPoints },
+                    { key: 'mspt', name: t('serverConsole.mspt'), points: msptPoints, color: 'var(--chart-2)' },
+                  ]}
+                  height={150}
+                  emptyHint={t('serverConsole.noSeriesYet')}
+                  valueFormatter={(v, name) => (name === t('serverConsole.mspt') ? `${v.toFixed(1)} ms` : v.toFixed(1))}
+                />
               </div>
             )}
           </Card>
