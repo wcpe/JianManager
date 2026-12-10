@@ -32,6 +32,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@jianmanager/ui/compone
 import { ResourceGauge } from '@jianmanager/ui/components/gauge'
 import { Skeleton } from '@jianmanager/ui/components/skeleton'
 import { StatCard } from '@jianmanager/ui/components/stat-card'
+import { NumberTicker } from '@jianmanager/ui/effects/number-ticker'
 import { RangePicker } from '@jianmanager/ui/charts/RangePicker'
 import type { ChartSeries } from '@jianmanager/ui/charts/TimeSeriesChart'
 import type { MetricRange } from '@jianmanager/ui/charts/RangePicker'
@@ -1391,7 +1392,7 @@ export function OverviewPageView({
           icon={<Activity className="size-3.5" />}
           tone="success"
           label={t('dashboard.runningInstances')}
-          value={hasTotals ? String(totals.runningInstances) : '--'}
+          value={hasTotals ? <NumberTicker value={totals.runningInstances} /> : '--'}
           sub={t('dashboard.instances')}
           {...(metricsPendingHint ? { title: metricsPendingHint } : {})}
         />
@@ -1399,7 +1400,7 @@ export function OverviewPageView({
           icon={<Users className="size-3.5" />}
           tone="primary"
           label={t('dashboard.onlinePlayers')}
-          value={hasTotals ? String(totals.onlinePlayers) : '--'}
+          value={hasTotals ? <NumberTicker value={totals.onlinePlayers} /> : '--'}
           sub={t('nav.players')}
           {...(metricsPendingHint ? { title: metricsPendingHint } : {})}
         />
@@ -1408,7 +1409,7 @@ export function OverviewPageView({
           tone="danger"
           valueTone={platformOverview?.health.crashedInstanceCount ? 'danger' : 'default'}
           label={t('dashboard.crashedInstances', '崩溃实例')}
-          value={platformOverview ? String(platformOverview.health.crashedInstanceCount ?? 0) : '--'}
+          value={platformOverview ? <NumberTicker value={platformOverview.health.crashedInstanceCount ?? 0} /> : '--'}
           sub={t('dashboard.needAttention', '需处理')}
           {...(platformCardHint ? { title: platformCardHint } : {})}
         />
@@ -1416,7 +1417,7 @@ export function OverviewPageView({
           icon={<Ban className="size-3.5" />}
           tone="neutral"
           label={t('dashboard.stoppedInstances', '停止实例')}
-          value={platformOverview ? String(platformOverview.health.stoppedInstanceCount ?? 0) : '--'}
+          value={platformOverview ? <NumberTicker value={platformOverview.health.stoppedInstanceCount ?? 0} /> : '--'}
           sub={t('dashboard.stopped', '已停止')}
           {...(platformCardHint ? { title: platformCardHint } : {})}
         />
