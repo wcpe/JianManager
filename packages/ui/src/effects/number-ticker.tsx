@@ -5,7 +5,10 @@
  * ① cn 路径改包内 lib/utils（上游 @/lib/utils 是其站点别名）；
  * ② 接入 useReducedMotion：偏好减少动效时直接落终值——上游不做无障碍降级，
  *    而数值翻滚对前庭敏感用户是典型刺激源；
- * ③ 数值格式化千分位交给调用方（value 仍是 number），行为不变。
+ * ③ 数值格式化千分位交给调用方（value 仍是 number），行为不变；
+ * ④ 终值语义修正：上游 direction='down' 时滚动终值停在 startValue，
+ *    与 reduced-motion 降级落 value 互相矛盾；本件统一为「终值恒是真实值 value」，
+ *    direction 退化为表达性标记（倒数写法 startValue>value 自然下滚）。
  */
 'use client'
 
@@ -33,7 +36,9 @@ export function NumberTicker({
   ...props
 }: NumberTickerProps) {
   const ref = useRef<HTMLSpanElement>(null)
-  const motionValue = useMotionValue(direction === 'down' ? value : startValue)
+  // 终值恒为 value（与上游分歧，见文件头注释③）：initial 恒 startValue，
+  // direction 不再改变方向语义，只是调用方的表达性标记。
+  const motionValue = useMotionValue(startValue)
   const springValue = useSpring(motionValue, {
     damping: 60,
     stiffness: 100,
@@ -47,7 +52,7 @@ export function NumberTicker({
     if (isInView) {
       timer = setTimeout(
         () => {
-          motionValue.set(direction === 'down' ? startValue : value)
+          motionValue.set(value)
         },
         reducedMotion ? 0 : delay * 1000,
       )
@@ -81,9 +86,7 @@ export function NumberTicker({
       minimumFractionDigits: decimalPlaces,
       maximumFractionDigits: decimalPlaces,
     }).format(n)
-  const finalText = reducedMotion
-    ? fmt(value)
-    : fmt(direction === 'down' ? value : startValue)
+  const finalText = reducedMotion ? fmt(value) : fmt(startValue)
 
   return (
     <span
