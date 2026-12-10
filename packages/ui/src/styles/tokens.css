@@ -245,3 +245,28 @@
   --info-ink: color-mix(in srgb, var(--status-info) 88%, #ffffff);
   --info-line: color-mix(in srgb, var(--status-info) 34%, var(--card));
 }
+
+/* ── 全局焦点兜底（FR-588）────────────────────────────────────────────
+   背景：设计系统组件用 ring 工具类（box-shadow）画焦点环、并以 outline-none 压住
+   浏览器默认黑框；但应用侧手写交互元素（页签、树行、图标 hot spot）常漏掉这两件，
+   于是键盘/程序化 focus 时暴露 Chromium 默认 outline——浅色下是黑框、深色下是白框，
+   与品牌焦点体系完全脱节（真机侦察实证：实例控制台页签 outline:auto 1px rgb(16,16,16)）。
+
+   在这里而不是应用层兜底的判据：黑框问题对任何消费方都存在，且取值必须与
+   lib/focus-ring.ts 的收敛决策同源（2px、ring 色系）——散到各应用必然漂移。
+
+   层序安全：本规则在 @layer base，组件的 outline-none / ring 工具类在 utilities 层，
+   层序保证组件自身表达永远胜出，兜底只覆盖什么都没写的元素。 */
+@layer base {
+  /* 键盘/程序化 focus-visible：浏览器默认 auto 黑框换成品牌色环。
+     outline 自 2022 起跟随 border-radius，圆角控件不会出现方角框。 */
+  :focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--ring) 55%, transparent);
+    outline-offset: 1px;
+  }
+  /* 指针点击后驻留的 :focus（非 focus-visible）一律不出框：
+     鼠标用户的「点击残留框」是噪音不是信息；键盘导航仍走上面的 focus-visible。 */
+  :focus:not(:focus-visible) {
+    outline: none;
+  }
+}
