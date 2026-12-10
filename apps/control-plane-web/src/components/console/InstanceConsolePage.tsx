@@ -221,11 +221,11 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
     if (tab === 'overview') {
       /* 概览=纯监控观测面：KPI + 动态告警流 + 日志/曲线，不含任何设置操作面。
          配额与二进制版本两个操作面板已迁「设置」页签——该页签与 overview 同为
-         全画像通用能力（含未知回退），可见性不损。 */
+         全画像通用能力（含未知回退），可见性不损。
+         flex 链一节（不是 space-y 文本流）：垂直填充靠 flex-1 逐节传导——
+         百分比 min-h-full 对 auto 高度父层解析落空，space-y 包装曾把链路拦腰截断
+         （1080p 实测下半屏 54% 空白的根因）。 */
       return (
-        {/* flex 链一节（不是 space-y 文本流）：垂直填充靠 flex-1 逐节传导——
-            百分比 min-h-full 对 auto 高度父层解析落空，space-y 包装曾把链路拦腰截断
-            （1080p 实测下半屏 54% 空白的根因）。 */}
         <div className="flex min-h-0 flex-1 flex-col gap-3">
           <OverviewTpsData instanceUuid={instance.uuid} mcSemantics={profile.mcSemantics}>
             {(overviewSeries) => (

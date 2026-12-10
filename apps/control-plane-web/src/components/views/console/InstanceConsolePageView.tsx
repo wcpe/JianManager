@@ -604,6 +604,25 @@ function useIsNarrowViewport(): boolean {
   return narrow
 }
 
+/** lg（1024px）以下视口判定：概览网格在该断点以下堆叠，图表高度需要封顶。 */
+function useBelowLg(): boolean {
+  // matchMedia 缺失（jsdom/老 WebView）回退 false（视作宽屏，图表不封顶）——与 useIsNarrowViewport 同一守卫约定。
+  const [below, setBelow] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(max-width: 1023px)').matches
+      : false,
+  )
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+    const mql = window.matchMedia('(max-width: 1023px)')
+    const onChange = () => setBelow(mql.matches)
+    onChange()
+    mql.addEventListener('change', onChange)
+    return () => mql.removeEventListener('change', onChange)
+  }, [])
+  return below
+}
+
 /** ResizeObserver 实测元素高度的轻量 hook：初始 floor 值，实测后取 max(floor, 实测-余量)。 */
 function useMeasuredHeight(floor: number): [(el: HTMLElement | null) => void, number] {
   const [height, setHeight] = useState(floor)
@@ -675,7 +694,11 @@ export function InstanceConsoleOverviewPanel({
 
   // 图表高度跟随卡片拉伸：ResizeObserver 实测容器高（扣 padding 近似），下限 150。
   // 固定高在 1080p 下只画出 150px 迷你图、卡片其余全空——垂直填充的关键一环。
-  const [chartBoxRef, chartHeight] = useMeasuredHeight(150)
+  const [chartBoxRef, measuredChartHeight] = useMeasuredHeight(150)
+  // 堆叠模式（lg 以下网格竖排）封顶 360：堆叠时网格纵向撑得很高，不封会出现
+  // 一张 700px+ 巨图占满整个窄屏视口、下方内容全部推远的反效果。
+  const belowLg = useBelowLg()
+  const chartHeight = belowLg ? Math.min(measuredChartHeight, 360) : measuredChartHeight
 
   // KPI 卡行已上提为顶栏常显 vitals 带（迷你条等价物）——概览不再重复渲染，
   // 第一屏直接就是趋势/日志/动态等监控内容。
