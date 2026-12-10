@@ -680,9 +680,10 @@ export function InstanceConsoleOverviewPanel({
   // KPI 卡行已上提为顶栏常显 vitals 带（迷你条等价物）——概览不再重复渲染，
   // 第一屏直接就是趋势/日志/动态等监控内容。
   return (
-    // min-h-full：内容不足一屏时面板仍撑满页签可视高——垂直空间利用率是 1080p
+    // flex-1：内容不足一屏时面板仍撑满页签可视高——垂直空间利用率是 1080p
     // 下「页面显小」的首因（实测内容仅到视口 46%，下半屏全白）；超出则正常滚动。
-    <div className="flex min-h-full flex-col gap-3">
+    // 传导链：tabpanel(flex-1) → 容器包装(flex-1) → 本层(flex-1) → 网格(flex-1) → 图表卡(flex-1)。
+    <div className="flex min-h-0 flex-1 flex-col gap-3">
       {/* 探针缺失横幅是世界语义专属：非 MC 实例（proxy/generic/beacon）本不该有
           ServerProbe，横幅只会误导；与顶栏 showProbeChip 的 mcSemantics 门控保持一致。
 
