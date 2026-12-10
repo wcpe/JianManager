@@ -144,7 +144,7 @@ function QuotaRow({
   return (
     <li className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
       <span className="w-12 shrink-0 text-muted-foreground">{label}</span>
-      <span className="font-mono text-foreground">{usage}</span>
+      <span className="font-semibold tabular-nums text-foreground">{usage}</span>
       <span className="text-muted-foreground">/ {limit}</span>
       <span className="rounded-full bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
         {t(`serverConsole.quotaSource.${source}`, { defaultValue: source })}

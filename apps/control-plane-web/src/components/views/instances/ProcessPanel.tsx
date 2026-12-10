@@ -77,12 +77,12 @@ function ProcessStat({
 }) {
   return (
     /* 统计格：Card 只作外壳；格内是两段紧排文本（标签 + 数值，靠 mt-1 控距），故 gap-0。 */
-    <Card className="gap-0 p-2">
-      <div className="flex items-center gap-1.5 text-muted-foreground">
+    <Card className="gap-0 px-3 py-2">
+      <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
         <Icon className="size-3.5 shrink-0" />
         <span>{label}</span>
       </div>
-      <p className={cn('mt-1 font-mono text-sm font-semibold tabular-nums', tone === 'warn' && 'text-status-warning')}>{value}</p>
+      <p className={cn('mt-1 text-sm font-semibold tabular-nums', tone === 'warn' && 'text-status-warning')}>{value}</p>
     </Card>
   )
 }
