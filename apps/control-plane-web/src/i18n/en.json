@@ -831,7 +831,19 @@
     "thresholdCpuWarn": "CPU warn 75%",
     "thresholdCpuDanger": "CPU danger 90%",
     "gcCount": "GC count",
-    "gcTime": "GC pause time"
+    "gcTime": "GC pause time",
+    "desc": {
+      "inst_tps": "Game ticks per second, 20 is full speed; below 20 means lag",
+      "inst_mspt": "Average milliseconds per tick; sustained above 50ms drags TPS down",
+      "inst_heap_used": "JVM heap memory in use",
+      "inst_heap_max": "JVM heap memory cap (-Xmx)",
+      "inst_players_online": "Players currently online",
+      "inst_threads": "Total live JVM threads",
+      "inst_cpu_pct": "Process CPU usage (100% = one full core)",
+      "world_loaded_chunks": "Loaded chunks per world",
+      "world_entities": "Total entities per world",
+      "world_tile_entities": "Tile entities (chests, hoppers, etc.) per world"
+    }
   },
   "overview": {
     "freshness": {
@@ -972,7 +984,11 @@
     "processThreadCount": "Threads",
     "processUptime": "Uptime",
     "processWindow": "Window",
-    "processTopError": "Failed to load process data"
+    "processTopError": "Failed to load process data",
+    "pinned": "Pinned",
+    "unpin": "Unpin",
+    "missingData": "No data",
+    "pinHint": "Click to pin this moment, Esc to unpin"
   },
   "probe": {
     "title": "ServerProbe Update",
@@ -7373,5 +7389,10 @@
     "loadFailed": "Failed to load grants",
     "empty": "No external client has been authorized",
     "emptyHint": "When a third-party tool or AI assistant connects via OAuth, its grant appears here and you can revoke it at any time."
+  },
+  "chart": {
+    "pinned": "Pinned",
+    "unpin": "Unpin",
+    "missingData": "No data"
   }
 }

@@ -809,7 +809,19 @@
     "thresholdCpuWarn": "CPU 警戒 75%",
     "thresholdCpuDanger": "CPU 危险 90%",
     "gcCount": "GC 次数",
-    "gcTime": "GC 暂停占用"
+    "gcTime": "GC 暂停占用",
+    "desc": {
+      "inst_tps": "每秒游戏刻数，满值 20；低于 20 说明服务器开始卡顿",
+      "inst_mspt": "每游戏刻平均耗时毫秒数；持续高于 50ms 会拖累 TPS",
+      "inst_heap_used": "Java 堆内存已用量",
+      "inst_heap_max": "Java 堆内存上限（-Xmx）",
+      "inst_players_online": "当前在线玩家数",
+      "inst_threads": "JVM 活跃线程总数",
+      "inst_cpu_pct": "进程 CPU 占用率（单核 100% 为满）",
+      "world_loaded_chunks": "各世界已加载区块数",
+      "world_entities": "各世界实体总数",
+      "world_tile_entities": "各世界方块实体（箱子、漏斗等）数"
+    }
   },
   "overview": {
     "freshness": {
@@ -950,7 +962,11 @@
     "processThreadCount": "线程数",
     "processUptime": "运行时长",
     "processWindow": "窗口",
-    "processTopError": "进程数据加载失败"
+    "processTopError": "进程数据加载失败",
+    "pinned": "已钉住",
+    "unpin": "解除钉住",
+    "missingData": "缺测",
+    "pinHint": "点击钉住该时刻，Esc 解除"
   },
   "probe": {
     "title": "ServerProbe 探针更新",
@@ -7373,5 +7389,10 @@
     "loadFailed": "加载授权列表失败",
     "empty": "暂无外部客户端获得授权",
     "emptyHint": "当第三方工具或 AI 助手通过 OAuth 接入时，授权记录会出现在这里，你可以随时收回。"
+  },
+  "chart": {
+    "pinned": "已钉住",
+    "unpin": "解除钉住",
+    "missingData": "缺测"
   }
 }
