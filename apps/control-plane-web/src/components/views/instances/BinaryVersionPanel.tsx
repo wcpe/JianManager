@@ -152,6 +152,19 @@ export default function BinaryVersionPanel({
       ? t('serverConsole.binaryVersionStopHint')
       : undefined
 
+  /* 跳过原因与已校验/未校验文案互斥（FR-584 验收修正）：跳过即未比对，并列排布字面
+     自相矛盾；长原因 truncate 单行省略、title 悬停取全文，不再随文案长度撑高面板。 */
+  const diskLine = view.diskCheckSkippedReason
+    ? `${t('serverConsole.binaryVersionDiskSkipped')}：${view.diskCheckSkippedReason}`
+    : view.diskSha256Checked
+      ? t('serverConsole.binaryVersionDiskChecked')
+      : t('serverConsole.binaryVersionDiskUnchecked')
+  const diskTestId = view.diskCheckSkippedReason
+    ? 'binary-version-disk-skipped'
+    : view.diskSha256Checked
+      ? 'binary-version-disk-checked'
+      : 'binary-version-disk-unchecked'
+
   return (
     <Panel
       data-testid="binary-version-panel"
@@ -235,17 +248,8 @@ export default function BinaryVersionPanel({
                 N-4：「读过但没算成」写成独立的跳过原因，绝不并入 driftDetected。 */}
             {/* 磁盘校验状态合并为一行：校验态+跳过原因同属一行诊断信息，
                 原三行竖排占掉面板一半高度（FR-584 密度治理）。 */}
-            <p className="text-meta text-muted-foreground">
-              {view.diskSha256Checked ? (
-                <span data-testid="binary-version-disk-checked">{t('serverConsole.binaryVersionDiskChecked')}</span>
-              ) : (
-                <span data-testid="binary-version-disk-unchecked">{t('serverConsole.binaryVersionDiskUnchecked')}</span>
-              )}
-              {view.diskCheckSkippedReason && (
-                <span data-testid="binary-version-disk-skipped">
-                  {' '}· {t('serverConsole.binaryVersionDiskSkipped')}：{view.diskCheckSkippedReason}
-                </span>
-              )}
+            <p data-testid={diskTestId} className="truncate text-meta text-muted-foreground" title={diskLine}>
+              {diskLine}
             </p>
             {/* 停止要求提示只在实例运行中显示：已停止时该约束已满足，常驻一行是纯占垂直空间。
                 运行中按钮禁用态的 tooltip（changeBlockedTitle）同款文案外，此处给不悬停的用户一个可见说明。 */}
