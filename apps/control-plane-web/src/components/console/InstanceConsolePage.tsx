@@ -219,11 +219,9 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
   // 页签内容装配：每个页签对应一组自带取数的接线层组件，故由容器按页签注入，包内视图只提供 keep-alive 外壳。
   const renderTabPanel = (tab: TabKey): ReactNode => {
     if (tab === 'overview') {
-      /* 概览：动态与告警流 + 指标条。468 起把「该实例当前的可操作面」
-         两个面板并入概览——配额（限额来源 + 实时用量 + 强制状态）与二进制版本
-         （受控升级 / 一级回滚）。选概览而非「进程」页签：overview 是所有画像（含未知
-         回退）都存在的唯一 Tab，而 process 只在部分画像下出现——放 process 会让
-         backend 画像（唯一没有 process 的画像）看不到这两个能力。 */
+      /* 概览=纯监控观测面：KPI + 动态告警流 + 日志/曲线，不含任何设置操作面。
+         配额与二进制版本两个操作面板已迁「设置」页签——该页签与 overview 同为
+         全画像通用能力（含未知回退），可见性不损。 */
       return (
         <div className="space-y-3">
           <OverviewTpsData instanceUuid={instance.uuid} mcSemantics={profile.mcSemantics}>
@@ -240,12 +238,6 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
                 logsLoading={logsLoading}
                 logsIncomplete={!!logFederation && logFederation.response.coverage?.complete !== true}
                 logsError={logsError || !!logFederation?.degraded || !!logFederation?.failure || !!logFederation?.federatedNotReady}
-                configuration={(
-                  <div className="grid gap-2 lg:grid-cols-2">
-                    <QuotaPanel instanceId={instance.id} />
-                    <BinaryVersionPanel instanceId={instance.id} />
-                  </div>
-                )}
                 watchItems={watchItems}
                 probeConnected={serverState?.connected ?? false}
                 mcSemantics={profile.mcSemantics}
@@ -292,6 +284,17 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
     if (tab === 'health') return <HealthPanel instanceId={instance.id} />
     // 结构化配置编辑（衔接）：BC config.yml / 原生二进制配置。
     if (tab === 'config') return <GenericConfigSegment instanceId={instance.id} />
+    /* 设置页签：实例级操作面——受控二进制版本（升级/一级回滚）与配额
+       （限额来源 + 实时用量 + 强制状态）。原寄居概览，概览回归纯监控后独立成签；
+       settings 能力全画像声明（含回退），任何实例可见。 */
+    if (tab === 'settings') {
+      return (
+        <div className="grid gap-2 lg:grid-cols-2">
+          <QuotaPanel instanceId={instance.id} />
+          <BinaryVersionPanel instanceId={instance.id} />
+        </div>
+      )
+    }
     const cardType = TAB_CARD_TYPE[tab]
     if (!cardType) return null
     // 去掉原 min-h-[520px]：卡片吃满剩余高度，内部自行滚动。

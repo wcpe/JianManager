@@ -26,6 +26,7 @@ export type Capability =
   | 'process'
   | 'health'
   | 'config'
+  | 'settings'
   /** 动作级能力：可被克隆（复制后端子服工作目录/配置），仅后端子服类实例声明，不映射为 Tab。 */
   | 'clone'
 
@@ -51,7 +52,7 @@ export const UNIVERSAL_FALLBACK: InstanceCapabilityProfile = {
   type: '',
   role: '',
   mcSemantics: false,
-  capabilities: [...BASE, 'backup'],
+  capabilities: [...BASE, 'settings', 'backup'],
 }
 
 /** 降级兜底表（键 `${type}:${role}`），与后端注册表、devmock 真源一一对应。 */
@@ -60,28 +61,28 @@ export const CAPABILITY_REGISTRY: Record<string, InstanceCapabilityProfile> = {
     type: 'minecraft_java',
     role: 'backend',
     mcSemantics: true,
-    capabilities: ['overview', 'terminal', 'files', 'plugins', 'metrics', 'players', 'business', 'bot', 'backup', 'clone'],
+    capabilities: ['overview', 'terminal', 'files', 'plugins', 'metrics', 'players', 'business', 'bot', 'settings', 'backup', 'clone'],
     sources: { metrics: ['probe', 'direct'], players: ['probe', 'direct'], process: ['node'] },
   },
   'minecraft_java:proxy': {
     type: 'minecraft_java',
     role: 'proxy',
     mcSemantics: false,
-    capabilities: ['overview', 'terminal', 'files', 'bcTopology', 'players', 'plugins', 'process', 'health', 'config', 'backup'],
+    capabilities: ['overview', 'terminal', 'files', 'bcTopology', 'players', 'plugins', 'process', 'health', 'config', 'settings', 'backup'],
     sources: { bcTopology: ['node'], players: ['probe', 'direct'], process: ['node'], health: ['direct'], config: ['node'] },
   },
   'generic:beacon': {
     type: 'generic',
     role: 'beacon',
     mcSemantics: false,
-    capabilities: [...BASE, 'process', 'health', 'config', 'backup'],
+    capabilities: [...BASE, 'process', 'health', 'config', 'settings', 'backup'],
     sources: { process: ['node'], health: ['direct'], config: ['node'] },
   },
   'generic:universal': {
     type: 'generic',
     role: 'universal',
     mcSemantics: false,
-    capabilities: [...BASE, 'process', 'health', 'config', 'backup'],
+    capabilities: [...BASE, 'process', 'health', 'config', 'settings', 'backup'],
     sources: { process: ['node'], health: ['direct'], config: ['node'] },
   },
 }

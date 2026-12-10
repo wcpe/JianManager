@@ -646,8 +646,6 @@ export interface InstanceConsoleOverviewPanelProps {
   logsLoading?: boolean
   logsIncomplete?: boolean
   logsError?: boolean
-  /** 紧凑运行配置区（配额与版本，由容器注入）。 */
-  configuration?: ReactNode
   /** 关注事项（容器 `buildWatchItems` 产出，空数组=一切正常）。 */
   watchItems: string[]
   /** 探针连接态（探针横幅与动态流行共用）。 */
@@ -682,7 +680,6 @@ export function InstanceConsoleOverviewPanel({
   logsLoading,
   logsIncomplete,
   logsError,
-  configuration,
   watchItems,
   probeConnected,
   mcSemantics,
@@ -732,7 +729,6 @@ export function InstanceConsoleOverviewPanel({
         </Alert>
       )}
 
-      {configuration}
       {/* 双栏在 lg（1024px）即生效：xl 才分栏会让常见笔记本宽度下整页竖排长条，
           左栏 1.6fr 在 1024px 视口仍有 ~500px 图表宽度，可读性不受影响。 */}
       <div className="grid min-w-0 gap-3 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
