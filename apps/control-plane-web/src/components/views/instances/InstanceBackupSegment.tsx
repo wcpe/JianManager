@@ -226,9 +226,8 @@ function SchedulesPanel({
                   </TableCell>
                   <TableCell className="text-right">
                     <Button
-                      variant="ghost"
+                      variant="destructive"
                       size="xs"
-                      className="text-status-danger hover:text-status-danger"
                       onClick={() => setDeleteTarget(s)}
                     >
                       {t('common.delete')}
@@ -452,9 +451,8 @@ function BackupsPanel({
                         {t('backups.restore')}
                       </Button>
                       <Button
-                        variant="ghost"
+                        variant="destructive"
                         size="xs"
-                        className="text-status-danger hover:text-status-danger"
                         onClick={() => setDeleteTarget(b)}
                         title={countDependents(list, b.id) > 0 ? t('backups.dependentsWarn', { count: countDependents(list, b.id) }) : undefined}
                       >
