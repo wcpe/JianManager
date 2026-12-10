@@ -327,7 +327,7 @@ export function InstanceConsolePageView({
             换成 div 不丢 landmark 语义。`instanceStatusGlowClass` 是状态光晕业务特性，
             必须以 className 透传（Card 只当容器，光晕是装饰），backdrop-blur-sm 亦保留。 */}
         <Card className={cn('flex-none gap-0 px-3 py-2 backdrop-blur-sm', instanceStatusGlowClass(instance.status))}>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
             <div className="flex min-w-0 items-center gap-2">
               <StatusBadge
                 level={instanceStatusLevel(instance.status)}
@@ -339,50 +339,106 @@ export function InstanceConsolePageView({
                 <span className="truncate">{node?.name ?? t('console.unknownNode', { id: instance.nodeId })}</span>
                 <span aria-hidden>·</span>
                 <span className="font-mono">:{instance.serverPort || '—'}</span>
-                <span aria-hidden>·</span>
-                <span className="whitespace-nowrap">{t('serverConsole.uptime')} <em className="font-mono not-italic text-foreground">{formatUptime(metrics?.uptimeSeconds)}</em></span>
-                <span aria-hidden>·</span>
-                <span className="font-mono">{instance.uuid.slice(0, 8)}</span>
+                {/* 运行时长/uuid 是次级信息：单行页眉宽度预算紧张，宽屏以下逐级让位
+                    （xl 以下藏 uuid、lg 以下藏运行时长），tooltip 与概览仍可查。 */}
+                <span aria-hidden className="hidden lg:inline">·</span>
+                <span className="hidden whitespace-nowrap lg:inline">{t('serverConsole.uptime')} <em className="font-mono not-italic text-foreground">{formatUptime(metrics?.uptimeSeconds)}</em></span>
+                <span aria-hidden className="hidden xl:inline">·</span>
+                <span className="hidden font-mono xl:inline">{instance.uuid.slice(0, 8)}</span>
               </div>
             </div>
+            {/* vitals 带（页眉信息架构主体）：TPS/MSPT/在线/告警为数字段，CPU/内存/磁盘
+                带拇指宽迷你条——占比一眼可见，是原概览 KPI 卡行的顶栏等价物。
+                布局经五档宽度实测迭代定型：宽度数学证明单行（身份+vitals+芯片+按钮
+                约 1600px）只在 1800px 级超宽屏成立——默认 vitals 整行均摊（order-4 w-full），
+                芯片提入行1填充身份簇旁空白；1800+ 切换单行（vitals 内联中段居中）。
+                中间宽度（1024-1535）单行强行维持会导致簇内逐项烂换行的教训：
+                布局切换必须是整行级的 order/w 变换，不是 flex-wrap 的听天由命。 */}
+          <div className="order-4 flex w-full flex-wrap items-center gap-x-2.5 gap-y-1 lg:justify-between lg:gap-x-4 min-[1900px]:order-2 min-[1900px]:w-auto min-[1900px]:min-w-0 min-[1900px]:flex-1 min-[1900px]:justify-center">
+            {mcSemantics && (
+              <span className="inline-flex items-center gap-x-2.5">
+                {richMetricsAvailable ? (
+                  <>
+                    <MetricSegment label={t('serverConsole.tps')} value={formatNumber(metrics?.tps, 1)} tone={metrics?.tps != null && metrics.tps < 18 ? 'warn' : undefined} dot />
+                    <MetricDivider />
+                    <MetricSegment label={t('serverConsole.mspt')} value={`${formatNumber(metrics?.msptMillis, 0)}ms`} tone={metrics?.msptMillis != null && metrics.msptMillis > 50 ? 'danger' : undefined} dot />
+                  </>
+                ) : (
+                  <>
+                    <MetricSegment label={t('serverConsole.tps')} value={t('metrics.unavailable')} />
+                    <MetricDivider />
+                    <MetricSegment label={t('serverConsole.mspt')} value={t('metrics.unavailable')} />
+                  </>
+                )}
+              </span>
+            )}
+            <MetricSegment
+              label={t('serverConsole.online')}
+              value={players.onlineAvailable ? `${players.online}/${players.maxAvailable ? players.maxPlayers : '—'}` : t('metrics.unavailable')}
+            />
+            <span className="inline-flex items-center gap-x-2.5 lg:gap-x-4">
+              <VitalBarSegment label={t('serverConsole.cpu')} value={`${Math.round(metrics?.cpuPercent ?? 0)}%`} percent={metrics?.cpuPercent ?? 0} tone={(metrics?.cpuPercent ?? 0) > 85 ? 'warn' : undefined} />
+              <MetricDivider />
+              <VitalBarSegment
+                label={t('serverConsole.memory')}
+                value={(metrics?.heapMaxMb ?? 0) > 0 ? `${formatNumber(metrics?.memoryMb, 0)}/${formatNumber(metrics?.heapMaxMb, 0)}M` : `${formatNumber(metrics?.memoryMb, 0)}M`}
+                percent={(metrics?.heapMaxMb ?? 0) > 0 ? ((metrics?.memoryMb ?? 0) / metrics!.heapMaxMb) * 100 : -1}
+              />
+              <MetricDivider />
+              <VitalBarSegment label={t('serverConsole.diskNode')} value={`${Math.round(node?.diskUsage ?? 0)}%`} percent={node?.diskUsage ?? 0} tone={(node?.diskUsage ?? 0) > 85 ? 'warn' : undefined} />
+            </span>
+            {alertCount > 0 && (
+              <MetricSegment label={t('serverConsole.alerts')} value={String(alertCount)} tone="danger" />
+            )}
+            {/* 元信息在窄屏没进标题行，补一条 pill 兜住（md 以下） */}
+            <span className="rounded-full border bg-muted/70 px-2 py-0.5 text-[11px] text-muted-foreground md:hidden">
+              {node?.name ?? t('console.unknownNode', { id: instance.nodeId })} · <span className="font-mono">:{instance.serverPort || '—'}</span>
+            </span>
+          </div>
+          {/* 来源/探针芯片：响应式归属——宽屏以下挂在行1身份簇右侧（填充行1中段
+              空白，语义上也属可用性元信息）；超宽单行模式回到 vitals 之后。 */}
+          <span className="order-2 ml-auto flex items-center gap-1.5 min-[1900px]:order-3 min-[1900px]:ml-0">
+            <MetricSourceChips metrics={metrics ?? {}} />
+            {showProbeChip && <ProbeMissingChip />}
+          </span>
             {/* 桌面：五钮平铺（原样）。 */}
             {!isNarrow && (
-            <div className="ml-auto flex flex-wrap items-center gap-1.5">
+            <div className="order-3 flex flex-wrap items-center gap-1.5 min-[1900px]:order-4 min-[1900px]:ml-auto">
               {canStart && (
                 // 禁用按钮带 disabled:pointer-events-none，tooltip 由外层 span 承载。
                 <span title={!canOperate ? t('permissions.operateDenied') : provisioning ? t('instances.provisioningBlocked') : undefined}>
-                  <Button size="sm" disabled={provisioning || !canOperate} data-testid="instance-operate-start" onClick={actions.start}>
+                  <Button size="sm" disabled={provisioning || !canOperate} data-testid="instance-operate-start" title={t('instances.start')} onClick={actions.start}>
                     <Play className="size-3.5" />
-                    {t('instances.start')}
+                    <span className="hidden 2xl:inline">{t('instances.start')}</span>
                   </Button>
                 </span>
               )}
               {isDamaged && (
                 // 损毁实例：显「重建」复用参数重跑搭建；重建在途禁用（tooltip 提示）。
                 <span title={!canOperate ? t('permissions.operateDenied') : rebuilding ? t('serverConsole.rebuilding') : undefined}>
-                  <Button size="sm" disabled={rebuilding || !canOperate} data-testid="instance-operate-rebuild" onClick={actions.rebuild}>
+                  <Button size="sm" disabled={rebuilding || !canOperate} data-testid="instance-operate-rebuild" title={t('serverConsole.rebuild')} onClick={actions.rebuild}>
                     <Hammer className="size-3.5" />
-                    {t('serverConsole.rebuild')}
+                    <span className="hidden 2xl:inline">{t('serverConsole.rebuild')}</span>
                   </Button>
                 </span>
               )}
-              <Button size="sm" variant="outline" disabled={!canControl || !canOperate} data-testid="instance-operate-restart" title={!canOperate ? t('permissions.operateDenied') : undefined} onClick={actions.restart}>
+              <Button size="sm" variant="outline" disabled={!canControl || !canOperate} data-testid="instance-operate-restart" title={!canOperate ? t('permissions.operateDenied') : t('serverConsole.restart')} onClick={actions.restart}>
                 <RotateCw className="size-3.5" />
-                {t('serverConsole.restart')}
+                <span className="hidden 2xl:inline">{t('serverConsole.restart')}</span>
               </Button>
-              <Button size="sm" variant="outline" disabled={!canControl || !canOperate} data-testid="instance-operate-stop" title={!canOperate ? t('permissions.operateDenied') : undefined} onClick={actions.stop}>
+              <Button size="sm" variant="outline" disabled={!canControl || !canOperate} data-testid="instance-operate-stop" title={!canOperate ? t('permissions.operateDenied') : t('serverConsole.stop')} onClick={actions.stop}>
                 <Square className="size-3.5" />
-                {t('serverConsole.stop')}
+                <span className="hidden 2xl:inline">{t('serverConsole.stop')}</span>
               </Button>
-              <Button size="sm" variant="destructive" disabled={!canKill || !canOperate} data-testid="instance-operate-kill" title={!canOperate ? t('permissions.operateDenied') : undefined} onClick={actions.kill}>
+              <Button size="sm" variant="destructive" disabled={!canKill || !canOperate} data-testid="instance-operate-kill" title={!canOperate ? t('permissions.operateDenied') : t('serverConsole.kill')} onClick={actions.kill}>
                 <AlertTriangle className="size-3.5" />
-                {t('serverConsole.kill')}
+                <span className="hidden 2xl:inline">{t('serverConsole.kill')}</span>
               </Button>
             </div>
             )}
             {/* 窄屏：主操作 + 「更多」菜单，顶栏不再被四五个按钮挤成三行。 */}
             {isNarrow && (
-            <div className="ml-auto flex items-center gap-1.5">
+            <div className="order-3 ml-auto flex items-center gap-1.5 min-[1900px]:order-4">
               {primaryAction && (
                 <span title={primaryAction.title}>
                   <Button size="sm" disabled={primaryAction.disabled} onClick={primaryAction.onClick}>
@@ -420,60 +476,6 @@ export function InstanceConsolePageView({
             )}
           </div>
 
-          {/* 顶栏 vitals 常显带（页眉信息架构主体）：TPS/MSPT/在线/告警为数字段，
-              CPU/内存/磁盘带拇指宽迷你条——占比一眼可见，是原概览 KPI 卡行的顶栏等价物。
-              不再可收起：vitals 在任何页签都是运维第一关注点，原折叠态让页眉空荡。
-              概览页签不再重复渲染 KPI 卡行（双份合一到此处）。
-              TPS/MSPT 是世界语义专属字段（mcSemantics）；探针不可用显「不可用」而非 0；
-              在线数三源皆无亦显「不可用」，来源由右侧芯片标注。 */}
-          {/* lg 起簇间均摊：指标按语义簇（世界/在线/资源/芯片）分组，分布的是簇而不是
-              单个分段——直接 justify-between 会把 TPS/MSPT 这对拆到两行两端、divider 浮空，
-              毁分组换填充是本末倒置。窄屏保持左聚换行。 */}
-          <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 lg:justify-between lg:gap-x-4">
-            {mcSemantics && (
-              <span className="inline-flex items-center gap-x-2.5">
-                {richMetricsAvailable ? (
-                  <>
-                    <MetricSegment label={t('serverConsole.tps')} value={formatNumber(metrics?.tps, 1)} tone={metrics?.tps != null && metrics.tps < 18 ? 'warn' : undefined} dot />
-                    <MetricDivider />
-                    <MetricSegment label={t('serverConsole.mspt')} value={`${formatNumber(metrics?.msptMillis, 0)}ms`} tone={metrics?.msptMillis != null && metrics.msptMillis > 50 ? 'danger' : undefined} dot />
-                  </>
-                ) : (
-                  <>
-                    <MetricSegment label={t('serverConsole.tps')} value={t('metrics.unavailable')} />
-                    <MetricDivider />
-                    <MetricSegment label={t('serverConsole.mspt')} value={t('metrics.unavailable')} />
-                  </>
-                )}
-              </span>
-            )}
-            <MetricSegment
-              label={t('serverConsole.online')}
-              value={players.onlineAvailable ? `${players.online}/${players.maxAvailable ? players.maxPlayers : '—'}` : t('metrics.unavailable')}
-            />
-            <span className="inline-flex items-center gap-x-2.5 lg:gap-x-4">
-              <VitalBarSegment label={t('serverConsole.cpu')} value={`${Math.round(metrics?.cpuPercent ?? 0)}%`} percent={metrics?.cpuPercent ?? 0} tone={(metrics?.cpuPercent ?? 0) > 85 ? 'warn' : undefined} />
-              <MetricDivider />
-              <VitalBarSegment
-                label={t('serverConsole.memory')}
-                value={(metrics?.heapMaxMb ?? 0) > 0 ? `${formatNumber(metrics?.memoryMb, 0)}/${formatNumber(metrics?.heapMaxMb, 0)}M` : `${formatNumber(metrics?.memoryMb, 0)}M`}
-                percent={(metrics?.heapMaxMb ?? 0) > 0 ? ((metrics?.memoryMb ?? 0) / metrics!.heapMaxMb) * 100 : -1}
-              />
-              <MetricDivider />
-              <VitalBarSegment label={t('serverConsole.diskNode')} value={`${Math.round(node?.diskUsage ?? 0)}%`} percent={node?.diskUsage ?? 0} tone={(node?.diskUsage ?? 0) > 85 ? 'warn' : undefined} />
-            </span>
-            {alertCount > 0 && (
-              <MetricSegment label={t('serverConsole.alerts')} value={String(alertCount)} tone="danger" />
-            )}
-            <span className="flex items-center gap-1.5 lg:ml-0 ml-auto">
-              <MetricSourceChips metrics={metrics ?? {}} />
-              {showProbeChip && <ProbeMissingChip />}
-            </span>
-            {/* 元信息在窄屏没进标题行，补一条 pill 兜住（md 以下） */}
-            <span className="rounded-full border bg-muted/70 px-2 py-0.5 text-[11px] text-muted-foreground md:hidden">
-              {node?.name ?? t('console.unknownNode', { id: instance.nodeId })} · <span className="font-mono">:{instance.serverPort || '—'}</span>
-            </span>
-          </div>
         </Card>
 
         {/* WAI-ARIA tabs（可用性增强）：方向键循环 + roving tabindex + aria-selected；
