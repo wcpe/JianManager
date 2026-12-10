@@ -2,8 +2,12 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Save, Terminal } from 'lucide-react'
 
+import { cn } from '@jianmanager/ui'
 import { Button } from '@jianmanager/ui/components/button'
 import { Panel } from '@jianmanager/ui/components/panel'
+
+import { canLosslesslyEdit } from './jvm-command'
+import { JvmLaunchFields } from './JvmLaunchFields'
 
 /** 
  * 进程能力分段——不写死产品名，由画像 `process` 能力驱动
@@ -55,6 +59,8 @@ export interface LaunchParamsPanelProps {
 export function LaunchParamsPanel({ startCommand, loaded = true, saving = false, onSave }: LaunchParamsPanelProps) {
   const { t } = useTranslation()
   const [command, setCommand] = useState('')
+  // 结构化 ↔ 原始编辑的模式开关（用户手动切原始模式后不再随命令内容自动回弹）。
+  const [rawMode, setRawMode] = useState(false)
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- 实例加载/刷新后同步草稿
@@ -62,25 +68,47 @@ export function LaunchParamsPanel({ startCommand, loaded = true, saving = false,
   }, [startCommand])
 
   const dirty = loaded && command !== startCommand
+  // 结构化编辑承接条件：java -jar 形态且解析重建与原串逐字相等（无损往返）。
+  // 带引号/非标准形态一律回退原始编辑——宁可少结构化，不吞用户任何 token。
+  const structuredAvailable = canLosslesslyEdit(command)
+  const structured = structuredAvailable && !rawMode
 
   return (
     <Panel title={t('binary.launchTitle')} data-testid="launch-params-panel">
       <div className="space-y-2 p-2 text-xs">
-        <label htmlFor="launch-cmd" className="flex items-center gap-1.5 text-muted-foreground">
+        <div className="flex items-center gap-1.5 text-muted-foreground">
           <Terminal className="size-3.5" />
-          {t('binary.launchCommand')}
-        </label>
+          <span>{t('binary.launchCommand')}</span>
+          {structuredAvailable && (
+            <button
+              type="button"
+              data-testid="launch-mode-toggle"
+              className="ml-auto text-[11px] text-primary underline-offset-2 hover:underline"
+              onClick={() => setRawMode((v) => !v)}
+            >
+              {structured ? t('binary.launchEditRaw') : t('binary.launchEditStructured')}
+            </button>
+          )}
+        </div>
+        {structured && <JvmLaunchFields command={command} onChange={setCommand} />}
         <div className="flex items-center gap-2">
           <input
             id="launch-cmd"
-            className="min-w-0 flex-1 rounded-md border bg-background px-2 py-1.5 font-mono text-xs"
+            aria-label={t('binary.launchCommand')}
+            className={cn(
+              'min-w-0 flex-1 rounded-md border bg-background px-2 py-1.5 font-mono text-xs',
+              structured && 'text-muted-foreground',
+            )}
             value={command}
+            readOnly={structured}
+            title={structured ? t('binary.launchPreviewHint') : undefined}
             onChange={(e) => setCommand(e.target.value)}
             placeholder={t('binary.launchPlaceholder')}
           />
           <Button
             size="sm"
             className="gap-1"
+            data-testid="launch-save"
             disabled={!dirty || saving}
             onClick={() => void onSave(command)}
           >
@@ -88,7 +116,7 @@ export function LaunchParamsPanel({ startCommand, loaded = true, saving = false,
             {saving ? t('common.saving') : t('common.save')}
           </Button>
         </div>
-        <p className="text-muted-foreground">{t('binary.launchHint')}</p>
+        <p className="text-muted-foreground">{structured ? t('binary.launchStructuredHint') : t('binary.launchHint')}</p>
       </div>
     </Panel>
   )

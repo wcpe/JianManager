@@ -55,3 +55,75 @@ describe('BinarySegment / LaunchParamsPanel', () => {
     expect(screen.getByRole('button')).toBeDisabled()
   })
 })
+
+
+describe('LaunchParamsPanel JVM 结构化编辑（FR-584）', () => {
+  const javaLaunch = { startCommand: 'java -Xms512M -Xmx2G -XX:+UseG1GC -jar paper.jar nogui', loaded: true, saving: false, onSave: vi.fn() }
+
+  it('java -jar 形态命令进入结构化模式：分项字段渲染，命令行只读预览', () => {
+    renderWithI18n(<LaunchParamsPanel {...javaLaunch} />)
+    expect(screen.getByTestId('jvm-launch-fields')).toBeInTheDocument()
+    // 命令行 input 只读（结构化模式预览），分项字段可编辑。
+    const preview = screen.getByDisplayValue('java -Xms512M -Xmx2G -XX:+UseG1GC -jar paper.jar nogui') as HTMLInputElement
+    expect(preview.readOnly).toBe(true)
+    expect(screen.getByDisplayValue('paper.jar')).toBeInTheDocument()
+    expect(screen.getByDisplayValue('nogui')).toBeInTheDocument()
+    expect(screen.getByDisplayValue('512')).toBeInTheDocument()
+    expect(screen.getByDisplayValue('2')).toBeInTheDocument()
+  })
+
+  it('编辑最大内存数字即重建命令，保存上报新命令', async () => {
+    const user = userEvent.setup()
+    const onSave = vi.fn().mockResolvedValue(true)
+    renderWithI18n(<LaunchParamsPanel {...javaLaunch} onSave={onSave} />)
+
+    const xmx = screen.getByDisplayValue('2')
+    await user.clear(xmx)
+    await user.type(xmx, '4')
+    // 预览行实时合成新命令（单位 G 保留）。
+    expect(screen.getByDisplayValue('java -Xms512M -Xmx4G -XX:+UseG1GC -jar paper.jar nogui')).toBeInTheDocument()
+
+    await user.click(screen.getByTestId('launch-save'))
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith('java -Xms512M -Xmx4G -XX:+UseG1GC -jar paper.jar nogui'))
+  })
+
+  it('编辑程序参数字段，token 不丢失', async () => {
+    const user = userEvent.setup()
+    renderWithI18n(<LaunchParamsPanel {...javaLaunch} />)
+    const progArgs = screen.getByDisplayValue('nogui')
+    await user.clear(progArgs)
+    await user.type(progArgs, 'nogui --port 25565')
+    expect(screen.getByDisplayValue('java -Xms512M -Xmx2G -XX:+UseG1GC -jar paper.jar nogui --port 25565')).toBeInTheDocument()
+  })
+
+  it('切原始模式可直接编辑命令，切回结构化仍承接', async () => {
+    const user = userEvent.setup()
+    renderWithI18n(<LaunchParamsPanel {...javaLaunch} />)
+
+    await user.click(screen.getByTestId('launch-mode-toggle'))
+    expect(screen.queryByTestId('jvm-launch-fields')).not.toBeInTheDocument()
+    const raw = screen.getByDisplayValue(javaLaunch.startCommand) as HTMLInputElement
+    expect(raw.readOnly).toBe(false)
+
+    await user.click(screen.getByTestId('launch-mode-toggle'))
+    expect(screen.getByTestId('jvm-launch-fields')).toBeInTheDocument()
+  })
+
+  it('非 java 命令（原生二进制）不渲染结构化编辑器与切换钮', () => {
+    renderWithI18n(<LaunchParamsPanel startCommand="./beacon-1.1.0-linux-amd64 --port 8080" loaded onSave={vi.fn()} />)
+    expect(screen.queryByTestId('jvm-launch-fields')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('launch-mode-toggle')).not.toBeInTheDocument()
+    const raw = screen.getByDisplayValue('./beacon-1.1.0-linux-amd64 --port 8080') as HTMLInputElement
+    expect(raw.readOnly).toBe(false)
+  })
+
+  it('无 Xms 的命令字段留空（未指定），不产生幻觉值', () => {
+    renderWithI18n(<LaunchParamsPanel startCommand="java -Xmx2G -jar paper.jar nogui" loaded onSave={vi.fn()} />)
+    expect(screen.getByTestId('jvm-launch-fields')).toBeInTheDocument()
+    // Xms amount input 为空（placeholder —），Xmx 为 2。
+    const inputs = screen.getByTestId('jvm-launch-fields').querySelectorAll('input')
+    const amounts = Array.from(inputs).map((el) => (el as HTMLInputElement).value)
+    expect(amounts).toContain('2')
+    expect(amounts[0]).toBe('')
+  })
+})
