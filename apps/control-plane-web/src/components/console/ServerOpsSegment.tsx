@@ -261,7 +261,7 @@ export default function ServerOpsSegment({ instanceId }: { instanceId: number })
         <Stat
           label="TPS (1m)"
           value={data.tick.tps1 < 0 ? '不可用' : data.tick.tps1.toFixed(2)}
-          tone={data.tick.tps1 >= 19 ? 'text-emerald-600' : data.tick.tps1 >= 15 ? 'text-amber-600' : 'text-destructive'}
+          tone={data.tick.tps1 >= 19 ? 'text-status-success' : data.tick.tps1 >= 15 ? 'text-amber-600' : 'text-destructive'}
         />
         <Stat label="MSPT" value={data.tick.mspt < 0 ? '不可用' : data.tick.mspt.toFixed(2)} unit="ms" />
         <Stat label="堆内存" value={`${data.jvm.heapUsedMb}`} unit={`/ ${data.jvm.heapMaxMb} MB`} />
@@ -294,7 +294,7 @@ export default function ServerOpsSegment({ instanceId }: { instanceId: number })
               <div key={`${player.name}-${player.world}`} className="rounded-lg border p-2">
                 <div className="flex items-center justify-between">
                   <div className="truncate text-sm font-medium">{player.name}</div>
-                  <span className={player.ping < 120 ? 'text-xs text-emerald-600' : 'text-xs text-amber-600'}>
+                  <span className={player.ping < 120 ? 'text-xs text-status-success' : 'text-xs text-amber-600'}>
                     {player.ping} ms
                   </span>
                 </div>
@@ -355,7 +355,7 @@ export default function ServerOpsSegment({ instanceId }: { instanceId: number })
       <section className={CARD}>
         <div className="flex items-center justify-between">
           <h4 className="text-sm font-medium">白名单</h4>
-          <span className={whitelist.data?.enabled === true ? 'text-xs text-emerald-600' : 'text-xs text-muted-foreground'}>
+          <span className={whitelist.data?.enabled === true ? 'text-xs text-status-success' : 'text-xs text-muted-foreground'}>
             {whitelist.data?.enabled === true ? '已开启' : '已关闭'}
           </span>
         </div>
