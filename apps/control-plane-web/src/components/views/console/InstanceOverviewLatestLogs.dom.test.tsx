@@ -21,7 +21,7 @@ describe('InstanceOverviewLatestLogs', () => {
     expect(rows[0]).toHaveTextContent('startup line 39')
     expect(rows[29]).toHaveTextContent('startup line 10')
     expect(logs.map((log) => log.id)).toEqual(original)
-    expect(preview).toHaveClass('h-[200px]', 'overflow-auto')
+    expect(preview).toHaveClass('max-h-[200px]', 'overflow-auto')
     expect(within(rows[0]!).getByText('startup line 39')).toHaveClass('whitespace-pre-wrap', 'break-words')
   })
 
