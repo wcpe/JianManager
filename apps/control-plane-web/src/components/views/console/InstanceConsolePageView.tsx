@@ -520,7 +520,7 @@ export function InstanceConsolePageView({
                 {groupStarts && (
                   <span aria-hidden data-tab-group={group} className="flex shrink-0 items-center gap-1">
                     {tabIndex > 0 && <span className="my-1.5 w-px self-stretch bg-border" />}
-                    <span className="pl-1 pr-0.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground/60">
+                    <span className="pl-1 pr-0.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground/80">
                       {t(TAB_GROUP_LABEL_KEY[group])}
                     </span>
                   </span>
