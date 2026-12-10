@@ -68,6 +68,54 @@ if (typeof Range !== 'undefined') {
  * Uncaught Exception 并以非零码退出。这里给一个只满足契约的空实现（不回调）：
  * jsdom 下没有真实布局，尺寸观测对这些断言没有意义。
  */
+/**
+ * jsdom 缺 `matchMedia`：effects 动效件（FR-586）经 useReducedMotion 读
+ * `(prefers-reduced-motion: reduce)`，缺该 API 渲染即抛 TypeError。
+ * 垫为「无偏好」（matches 恒 false）——测试默认验证正常动效路径，
+ * 降级路径的契约由 packages/ui 内 effects 单测覆盖。
+ */
+if (typeof window !== 'undefined' && typeof window.matchMedia !== 'function') {
+  window.matchMedia = ((query: string) => ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => false,
+  })) as unknown as typeof window.matchMedia
+}
+
+/**
+ * jsdom 缺 `IntersectionObserver`：motion 库的 useInView 依赖它触发入视口回调，
+ * 空 stub（不回调）会让数字滚动/入场动效永远停在初始帧——测试 awaiting 终值将超时。
+ * 故垫片在 observe 时**立即异步回调 isIntersecting=true**：jsdom 无真实视口几何，
+ * 「立即在视口内」是对断言最诚实的环境语义。
+ */
+if (typeof globalThis.IntersectionObserver === 'undefined') {
+  class IntersectionObserverStub {
+    private callback: IntersectionObserverCallback
+    constructor(callback: IntersectionObserverCallback) {
+      this.callback = callback
+    }
+    observe(target: Element): void {
+      queueMicrotask(() => {
+        this.callback(
+          [{ isIntersecting: true, target } as unknown as IntersectionObserverEntry],
+          this as unknown as IntersectionObserver,
+        )
+      })
+    }
+    unobserve(): void {}
+    disconnect(): void {}
+    takeRecords(): IntersectionObserverEntry[] {
+      return []
+    }
+  }
+  globalThis.IntersectionObserver = IntersectionObserverStub as unknown as typeof IntersectionObserver
+}
+
 if (typeof globalThis.ResizeObserver === 'undefined') {
   class ResizeObserverStub implements ResizeObserver {
     observe(): void {}
