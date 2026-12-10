@@ -199,8 +199,13 @@ describe('OverviewPage（mock 假后端）', () => {
       const card = gauge.closest('[data-slot="panel"]') as HTMLElement
       expect(within(card).queryByText('正常')).toBeNull()
     }
-    // KPI 卡里的运行实例数不再写 0。
-    expect(screen.queryByText('0', { selector: '[data-slot="stat-card"] *' })).toBeNull()
+    // KPI 卡里的运行实例数不再写 0。断言按标签定位到该卡而非全量 stat-card：
+    // 崩溃/停止卡取数自 observability（本用例只注入 metrics 失败），真实 0 是合法读数——
+    // 原全量选择器靠「observability 尚未 resolve」的时序巧合通过，NumberTicker（FR-586）
+    // 首帧即渲染把这层偶然戳破。
+    const runningCard = screen.getByText('运行实例').closest('[data-slot="stat-card"]') as HTMLElement
+    expect(within(runningCard).queryByText('0')).toBeNull()
+    expect(within(runningCard).getByText('--')).toBeInTheDocument()
   })
 
   /*

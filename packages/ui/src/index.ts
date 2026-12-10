@@ -1,3 +1,6 @@
+export * from './effects/number-ticker'
+export * from './effects/blur-fade'
+export * from './effects/border-beam'
 export * from './components/accordion'
 export * from './components/alert'
 export * from './components/avatar'
