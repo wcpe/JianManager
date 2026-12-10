@@ -154,4 +154,23 @@ describe('TimeSeriesChart 双纵轴', () => {
     expect(container.querySelectorAll('.recharts-yAxis')).toHaveLength(2)
     expect(container.querySelectorAll('.recharts-line-curve')).toHaveLength(2)
   })
+  it('窄幅域纵轴刻度经 toFixed(1) 格式化后互不重复', () => {
+    const narrow: ChartSeries[] = [
+      {
+        key: 'tps',
+        name: 'TPS',
+        points: [
+          { ts: '2025-01-01T00:00:00Z', value: 19.5 },
+          { ts: '2025-01-01T00:30:00Z', value: 19.62 },
+          { ts: '2025-01-01T01:00:00Z', value: 19.8 },
+        ],
+      },
+    ]
+    const result = renderChart(<TimeSeriesChart series={narrow} width={600} valueFormatter={(v) => v.toFixed(1)} />)
+    const labels = [...result.container.querySelectorAll('.recharts-cartesian-axis-tick-value[text-anchor="end"]')].map(
+      (el) => el.textContent ?? '',
+    )
+    expect(labels.length).toBeGreaterThanOrEqual(2)
+    expect(new Set(labels).size).toBe(labels.length)
+  })
 })
