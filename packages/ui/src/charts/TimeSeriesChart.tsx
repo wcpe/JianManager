@@ -338,17 +338,21 @@ export function TimeSeriesChart({
                       const num = typeof entry.value === 'number' ? entry.value : Number(entry.value)
                       const desc = series.find((x) => x.name === entry.name)?.description
                       return (
-                        <div key={String(entry.name)} style={{ display: 'flex', gap: 8, justifyContent: 'space-between', alignItems: 'center' }}>
-                          <span>
-                            {String(entry.name)}
-                            {desc ? (
-                              <span title={desc} style={{ cursor: 'help', opacity: 0.6, marginLeft: 4 }}>ⓘ</span>
-                            ) : null}
-                          </span>
-                          <span style={{ fontVariantNumeric: 'tabular-nums' }}>
-                            {/* null/非数值是缺测（没采到）不是零，显式标注不冒充（FR-587） */}
-                            {Number.isFinite(num) ? fmt(num, String(entry.name)) : t('chart.missingData')}
-                          </span>
+                        <div key={String(entry.name)}>
+                          <div style={{ display: 'flex', gap: 8, justifyContent: 'space-between', alignItems: 'center' }}>
+                            <span>{String(entry.name)}</span>
+                            <span style={{ fontVariantNumeric: 'tabular-nums' }}>
+                              {/* null/非数值是缺测（没采到）不是零，显式标注不冒充（FR-587） */}
+                              {Number.isFinite(num) ? fmt(num, String(entry.name)) : t('chart.missingData')}
+                            </span>
+                          </div>
+                          {/* 含义内联直显而非悬停 title：recharts tooltip wrapper 是 pointer-events:none
+                              且跟随鼠标移动，原生 title 依赖命中测试永远不可达（真机验收实证 FAIL）。 */}
+                          {desc ? (
+                            <div style={{ opacity: 0.55, fontSize: 11, maxWidth: 260, marginBottom: 2 }}>
+                              ⓘ {desc}
+                            </div>
+                          ) : null}
                         </div>
                       )
                     })}
