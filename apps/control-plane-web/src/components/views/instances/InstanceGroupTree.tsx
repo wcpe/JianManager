@@ -359,7 +359,7 @@ function GroupRow({
       aria-selected={selected}
       aria-expanded={row.hasChildren ? !collapsed : undefined}
       className={cn(
-        'group flex items-center gap-1 rounded-md',
+        'group flex items-center gap-1 rounded-md transition-colors',
         selected ? 'bg-accent' : 'hover:bg-accent/50',
         isDropTarget && 'ring-2 ring-primary ring-inset',
       )}
