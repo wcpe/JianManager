@@ -99,6 +99,21 @@ describe('BinaryVersionPanel', () => {
     expect(screen.getByTestId('binary-version-disk-checked')).toBeInTheDocument()
   })
 
+  it('跳过原因与校验文案互斥且单行截断', () => {
+    renderPanel({
+      view: {
+        ...view,
+        diskCheckSkippedReason: '工作目录中的 beacon-1.1.0-linux-amd64 超过 32 MiB，本次未做磁盘内容比对',
+      },
+    })
+    // 跳过即未比对：已校验文案不得并列出现（字面自相矛盾），跳过行独占且带截断。
+    expect(screen.queryByTestId('binary-version-disk-checked')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('binary-version-disk-unchecked')).not.toBeInTheDocument()
+    const skipped = screen.getByTestId('binary-version-disk-skipped')
+    expect(skipped.className).toContain('truncate')
+    expect(skipped).toHaveAttribute('title', expect.stringContaining('超过 32 MiB'))
+  })
+
   it('未绑定版本时给出说明而非空壳', () => {
     renderPanel({ view: { ...view, bound: false, note: '该实例未登记版本绑定' } })
     expect(screen.getByTestId('binary-version-unbound')).toHaveTextContent('该实例未登记版本绑定')
