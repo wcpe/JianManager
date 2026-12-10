@@ -175,16 +175,6 @@ export function TimeSeriesChart({
   const effectiveWidth = fixedWidth && fixedWidth > 0 ? fixedWidth : width
 
   const hasData = data.some((row) => series.some((s) => row[s.key] != null))
-  if (!hasData) {
-    return (
-      <div
-        className="flex items-center justify-center text-xs text-muted-foreground"
-        style={{ height }}
-      >
-        {emptyHint ?? t('common.noData')}
-      </div>
-    )
-  }
 
   // 十字轴钻取（FR-587）：纵线吸附最近采样时刻、横线指示主序列值；
   // 点击钉住该时刻——tooltip 定格常驻可离开图表对照他处，Esc/再点同一时刻/解除按钮解锁。
@@ -224,6 +214,19 @@ export function TimeSeriesChart({
     const entries = series.map((s) => ({ key: s.key, name: s.name, value: (crosshairRow[s.key] as number | null) ?? null }))
     return crosshairPrimaryValue({ ts: String(crosshairRow.ts), entries })
   }, [crosshairRow, series])
+
+  // 空态 return 必须在全部 hooks 之后：否则数据从无到有时 hook 数量变化触发
+  // React hooks-order 崩溃（本票初版实证——DOM 分片测试大面积失败）。
+  if (!hasData) {
+    return (
+      <div
+        className="flex items-center justify-center text-xs text-muted-foreground"
+        style={{ height }}
+      >
+        {emptyHint ?? t('common.noData')}
+      </div>
+    )
+  }
 
   return (
     <div className="relative space-y-1">
