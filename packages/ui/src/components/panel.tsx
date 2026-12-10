@@ -77,7 +77,10 @@ export function Panel({
       {(title || actions || icon) && (
         <div
           data-slot="panel-header"
-          className="flex shrink-0 items-center justify-between gap-2 border-b bg-muted/30 px-3 py-2"
+          /* flex-wrap 兜底（FR-584 验收修正）：窄面板内 actions 组总宽超内宽时，
+             shrink-0 的 actions 会把标题挤到 0 宽整块消失（实测 1024px 两列布局死亡区间）；
+             允许换行后 actions 落到第二行右对齐，标题永远可见。操作少的面板永不触发，无回归。 */
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b bg-muted/30 px-3 py-2"
         >
           <div className="flex min-w-0 items-center gap-2">
             {icon && (
@@ -89,7 +92,7 @@ export function Panel({
             )}
             {title && <div className="truncate text-[13px] font-semibold tracking-wide text-foreground">{title}</div>}
           </div>
-          {actions && <div className="flex shrink-0 items-center gap-1">{actions}</div>}
+          {actions && <div className="ml-auto flex shrink-0 items-center gap-1">{actions}</div>}
         </div>
       )}
       <div data-slot="panel-body" className={cn('min-h-0 flex-1 p-3', bodyClassName)}>
