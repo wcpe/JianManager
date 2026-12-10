@@ -171,7 +171,9 @@ export default function BinaryVersionPanel({
       title={t('serverConsole.binaryVersionTitle')}
       icon={<Package className="size-3.5" />}
       bodyClassName="p-2.5"
-      actions={
+      // 未绑定实例（非二进制分发/未登记）：升级/回滚/选版本永远不可用，
+      // 整行禁用控件是纯占位——操作行整个省略，面板只留状态说明（FR-584 密度治理）。
+      actions={view.bound ? (
         <div className="flex items-center gap-2">
           {/* 候选是制品库版本。FR-584 验收修正：按用户要求从原生下拉换成 shadcn Select
               统一全站控件观感；宽度上限保留——版本文件名可达数十字符（beacon-x.y.z-linux-amd64），
@@ -226,7 +228,7 @@ export default function BinaryVersionPanel({
             {t('serverConsole.binaryVersionRollback')}
           </Button>
         </div>
-      }
+      ) : undefined}
     >
       <div className="space-y-1.5 text-xs">
         <p className="text-meta text-muted-foreground">{t('serverConsole.binaryVersionHint')}</p>

@@ -122,9 +122,20 @@ describe('BinaryVersionPanel', () => {
     expect(skipped).toHaveAttribute('title', expect.stringContaining('超过 32 MiB'))
   })
 
-  it('未绑定版本时给出说明而非空壳', () => {
+  it('未绑定版本时给出说明而非空壳，永久禁用的操作行整行省略', () => {
     renderPanel({ view: { ...view, bound: false, note: '该实例未登记版本绑定' } })
     expect(screen.getByTestId('binary-version-unbound')).toHaveTextContent('该实例未登记版本绑定')
+    // FR-584 密度治理：未绑定实例升级/回滚/选版本永远不可用，整行禁用控件不渲染。
+    expect(screen.queryByRole('button', { name: '升级' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '回滚上一版本' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('combobox', { name: '目标版本' })).not.toBeInTheDocument()
+  })
+
+  it('绑定版本时操作行渲染（阴性断言的阳性对照）', () => {
+    renderPanel()
+    expect(screen.getByRole('button', { name: '升级' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '回滚上一版本' })).toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: '目标版本' })).toBeInTheDocument()
   })
 
   it('读取失败时给出错误块与刷新入口', async () => {
