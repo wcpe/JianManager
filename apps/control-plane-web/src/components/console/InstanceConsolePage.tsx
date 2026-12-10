@@ -286,7 +286,7 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
        settings 能力全画像声明（含回退），任何实例可见。 */
     if (tab === 'settings') {
       return (
-        <div className="grid gap-2 lg:grid-cols-2">
+        <div className="grid flex-1 content-start gap-2 lg:grid-cols-2 [&>*]:h-full">
           <QuotaPanel instanceId={instance.id} />
           <BinaryVersionPanel instanceId={instance.id} />
         </div>
