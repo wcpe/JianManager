@@ -702,7 +702,7 @@ export function InstanceConsoleOverviewPanel({
   return (
     // KPI 在前，运行配置并排；下方最近日志与趋势、动态告警两栏，窄屏自然堆叠。
     <div className="flex min-h-0 flex-col gap-3">
-      <div className="grid flex-none gap-2 [grid-template-columns:repeat(auto-fit,minmax(122px,1fr))]">
+      <div className="flex flex-none flex-wrap gap-2 [&>*]:min-w-[122px] [&>*]:flex-1 [&>*]:basis-[122px]">
         <KpiCard icon={Gauge} label={t('serverConsole.cpu')} value={`${cpuPct}%`} progress={Math.min(100, cpuPct)} />
         <KpiCard icon={HardDrive} label={t('serverConsole.memory')} value={hasHeapMax ? `${memoryPct}%` : `${formatNumber(metrics?.memoryMb, 0)} MB`} sub={hasHeapMax ? `${formatNumber(metrics?.memoryMb, 0)} / ${formatNumber(metrics?.heapMaxMb, 0)} MB` : 'RSS'} progress={memoryPct} />
         {/* TPS 是世界语义专属字段：仅具备 MC 世界语义的实例展示，proxy/generic 不显示伪 TPS；
@@ -760,7 +760,7 @@ export function InstanceConsoleOverviewPanel({
                 <TimeSeriesChart
                   series={[
                     { key: 'tps', name: t('serverConsole.tps'), points: tpsPoints },
-                    { key: 'mspt', name: t('serverConsole.mspt'), points: msptPoints, color: 'var(--chart-2)' },
+                    { key: 'mspt', name: t('serverConsole.mspt'), points: msptPoints, color: 'var(--chart-2)', axis: 'right' },
                   ]}
                   height={150}
                   emptyHint={hasProbe ? t('serverConsole.noSeriesYet') : t('serverConsole.probeUnavailable')}

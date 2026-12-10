@@ -26,6 +26,12 @@ export interface ChartSeries {
    * 例如与主指标不同量级的共享进程占用。
    */
   hidden?: boolean
+  /** 
+   * 纵轴归属：默认 left；right 时该序列独立按右侧纵轴自适应。
+   * 用于两条量级/量纲不同的序列同图（如 TPS 0~20 与 MSPT 0~100+）——
+   * 共轴下小量级序列会被压成近直线、波动不可见。任一序列用 right 即渲染右轴。
+   */
+  axis?: 'left' | 'right'
   points: { ts: string; value: number | null }[]
 }
 
@@ -222,12 +228,24 @@ export function TimeSeriesChart({
               minTickGap={32}
             />
             <YAxis
+              yAxisId="left"
               domain={yDomain}
               tickFormatter={(v: number) => fmt(v)}
               tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }}
               stroke="var(--border)"
               width={48}
             />
+            {series.some((s) => s.axis === 'right') && (
+              <YAxis
+                yAxisId="right"
+                orientation="right"
+                domain={['auto', 'auto']}
+                tickFormatter={(v: number) => fmt(v)}
+                tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }}
+                stroke="var(--border)"
+                width={44}
+              />
+            )}
             <Tooltip
               contentStyle={{
                 background: 'var(--popover)',
@@ -306,6 +324,7 @@ export function TimeSeriesChart({
                 type="monotone"
                 dataKey={s.key}
                 name={s.name}
+                yAxisId={s.axis ?? 'left'}
                 stroke={s.color ?? CHART_COLORS[i % CHART_COLORS.length]}
                 strokeWidth={1.5}
                 dot={false}
