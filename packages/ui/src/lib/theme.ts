@@ -99,4 +99,30 @@ export function initThemeFromStorage(): void {
   const mode = resolveMode(localStorage.getItem(MODE_KEY))
   applyColorTheme(color)
   applyMode(resolveSystemMode(mode))
+  applyMotionLevel(resolveMotionLevel(localStorage.getItem(MOTION_LEVEL_KEY)))
+}
+
+/** 动效档位：完整 / 精简 / 关闭。与明暗、主题色正交，各自 localStorage 持久。 */
+export type MotionLevel = 'full' | 'reduced' | 'off'
+
+/** 动效档位持久键。 */
+export const MOTION_LEVEL_KEY = 'motionLevel'
+
+/** 将任意持久值/输入归一为合法动效档位，未知回退 full。 */
+export function resolveMotionLevel(value: string | null | undefined): MotionLevel {
+  return value === 'reduced' || value === 'off' ? value : 'full'
+}
+
+/**
+ * 把动效档位套到 `<html data-motion>`。
+ *
+ * CSS 侧按属性选择器分级削弱：[data-motion="reduced"] 装饰性动画静止、过渡时长压缩；
+ * [data-motion="off"] 动画与过渡全部禁用（状态瞬时切换）。
+ * full 时不设属性——零开销默认路径，CSS 只需处理两个非默认档。
+ */
+export function applyMotionLevel(level: MotionLevel): void {
+  if (typeof document === 'undefined') return
+  const root = document.documentElement
+  if (level === 'full') root.removeAttribute('data-motion')
+  else root.setAttribute('data-motion', level)
 }

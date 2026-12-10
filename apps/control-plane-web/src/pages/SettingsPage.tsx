@@ -35,6 +35,8 @@ export default function SettingsPage() {
   // 明暗偏好：只订阅本页要用的两个字段（主题色变化不牵动本页重渲染）。
   const theme = useThemeStore((s) => s.theme)
   const setTheme = useThemeStore((s) => s.setTheme)
+  const motionLevel = useThemeStore((s) => s.motionLevel)
+  const setMotionLevel = useThemeStore((s) => s.setMotionLevel)
   const { data, isLoading, isError, refetch } = useSettings()
   const update = useUpdateSettings()
 
@@ -64,6 +66,8 @@ export default function SettingsPage() {
       }}
       theme={theme}
       onThemeChange={setTheme}
+      motionLevel={motionLevel}
+      onMotionLevelChange={setMotionLevel}
       language={i18n.language as 'zh' | 'en'}
       onLanguageChange={changeLanguage}
       renderOutboundTest={({ category: testCategory }) =>
