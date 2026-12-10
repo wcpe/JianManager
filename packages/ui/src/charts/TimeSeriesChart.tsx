@@ -218,6 +218,7 @@ export function TimeSeriesChart({
   }, [crosshairRow, series])
 
   const hasData = data.some((row) => series.some((s) => row[s.key] != null))
+  // 空态 return 必须在全部 hooks 之后，否则数据由无到有时会触发 hooks 顺序崩溃。
   if (!hasData) {
     return (
       <div
