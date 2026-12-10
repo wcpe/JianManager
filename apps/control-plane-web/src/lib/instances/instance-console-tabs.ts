@@ -43,8 +43,37 @@ export const TAB_CARD_TYPE: Partial<Record<TabKey, CardType>> = {
 // Tab 重组：原「环境变量」并入「文件配置」的一个分段；分隔线按职能分组（运行/配置/观测/运营）。
 export const TAB_KEYS: TabKey[] = ['overview', 'terminal', 'resource', 'plugins', 'metrics', 'players', 'business', 'bot', 'backup', 'bcTopology', 'process', 'health', 'config', 'settings']
 
-/** 在该 key 之前插入分组分隔线。 */
-export const TAB_GROUP_BREAK: ReadonlySet<TabKey> = new Set<TabKey>(['resource', 'metrics', 'business', 'bcTopology', 'process'])
+/** 页签职能分组键。 */
+export type TabGroupKey = 'run' | 'config' | 'observe' | 'ops' | 'network' | 'system'
+
+/** 页签 → 职能分组：分组小标签按「可见集合中每组首个页签」渲染（见视图层），
+    能力收窄导致组首不可见时标签自动挪到组内下一个可见页签，不留孤儿成员。 */
+export const TAB_GROUP: Record<TabKey, TabGroupKey> = {
+  overview: 'run',
+  terminal: 'run',
+  resource: 'config',
+  plugins: 'config',
+  metrics: 'observe',
+  players: 'observe',
+  business: 'ops',
+  bot: 'ops',
+  backup: 'ops',
+  bcTopology: 'network',
+  process: 'system',
+  health: 'system',
+  config: 'system',
+  settings: 'system',
+}
+
+/** 分组键 → 文案 i18n key。 */
+export const TAB_GROUP_LABEL_KEY: Record<TabGroupKey, string> = {
+  run: 'serverConsole.tabGroupRun',
+  config: 'serverConsole.tabGroupConfig',
+  observe: 'serverConsole.tabGroupObserve',
+  ops: 'serverConsole.tabGroupOps',
+  network: 'serverConsole.tabGroupNetwork',
+  system: 'serverConsole.tabGroupSystem',
+}
 
 export const TAB_LABEL_KEY: Record<TabKey, string> = {
   overview: 'serverConsole.overview',
@@ -103,10 +132,14 @@ export const CAPABILITY_TAB: Partial<Record<Capability, TabKey>> = {
   settings: 'settings',
 }
 
-/** 按画像能力集合推导有序可见 Tab（画像为空回退全量，保证非白屏）。 */
+/** 按画像能力集合推导有序可见 Tab（画像为空回退全量，保证非白屏）。
+    顺序恒取 TAB_KEYS 规范序过滤——能力数组自身的声明顺序不影响页签序，
+    否则各画像数组排序不一致会把职能分组撕裂（教训：backup 在 backend 数组里
+    声明在 settings 之后，运营组被系统组拦腰截断、组标签重复出现）。 */
 export function visibleTabsFor(capabilities: Capability[]): TabKey[] {
-  const tabs = capabilities.map((c) => CAPABILITY_TAB[c]).filter((k): k is TabKey => !!k)
-  return tabs.length > 0 ? tabs : TAB_KEYS
+  const tabSet = new Set(capabilities.map((c) => CAPABILITY_TAB[c]).filter((k): k is TabKey => !!k))
+  const ordered = TAB_KEYS.filter((k) => tabSet.has(k))
+  return ordered.length > 0 ? ordered : TAB_KEYS
 }
 
 /** 解析深链 `?tab=` 为活跃页签（未知值回退 overview）。 */

@@ -229,16 +229,10 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
               <InstanceConsoleOverviewPanel
                 instanceId={instance.id}
                 metrics={metrics}
-                online={online}
-                maxPlayers={maxPlayers}
-                playersAvailable={playersAvailable}
-                maxPlayersAvailable={maxPlayersAvailable}
-                nodeDiskUsage={node?.diskUsage}
                 logs={overviewLogs}
                 logsLoading={logsLoading}
                 logsIncomplete={!!logFederation && logFederation.response.coverage?.complete !== true}
                 logsError={logsError || !!logFederation?.degraded || !!logFederation?.failure || !!logFederation?.federatedNotReady}
-                watchItems={watchItems}
                 probeConnected={serverState?.connected ?? false}
                 mcSemantics={profile.mcSemantics}
                 tpsPoints={overviewSeries.tps}
@@ -312,6 +306,7 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
       node={{ name: node?.name, diskUsage: node?.diskUsage }}
       metrics={metrics}
       players={{ online, maxPlayers, onlineAvailable: playersAvailable, maxAvailable: maxPlayersAvailable }}
+      alertCount={watchItems.length}
       mcSemantics={profile.mcSemantics}
       visibleTabs={visibleTabs}
       activeTab={activeTab}

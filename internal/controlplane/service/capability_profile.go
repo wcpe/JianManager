@@ -28,7 +28,10 @@ var capabilityRegistry = map[profileKey]model.InstanceCapabilityProfile{
 		MCSemantics: true,
 		Capabilities: []model.Capability{
 			model.CapOverview, model.CapTerminal, model.CapFiles, model.CapPlugins,
-			model.CapMetrics, model.CapPlayers, model.CapBusiness, model.CapBot, model.CapSettings, model.CapBackup,
+			model.CapMetrics, model.CapPlayers, model.CapBusiness, model.CapBot,
+			// 进程页签：JVM 启动参数（Xms/Xmx/GC/jar）编辑与进程指标——MC 后端同样是 java 进程，
+			// 用户需要直观调整启动参数；数据源本就声明 SourceNode，此前仅 Tab 未落。
+			model.CapProcess, model.CapSettings, model.CapBackup,
 			// 动作级能力（不落 Tab）：仅后端子服可克隆（复制工作目录/配置）。
 			model.CapClone,
 		},

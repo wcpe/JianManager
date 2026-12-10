@@ -3,7 +3,7 @@
  *       页签栏（WAI-ARIA tabs + 键盘循环 + 溢出渐隐）与概览面板（KPI / TPS 火花线 / 日志预览 / 动态与告警）
  *       接收容器注入的数据与回调；页签内容经 `renderTabPanel` 插槽按页签注入（各页签本体是应用侧取数接线层）。
  * @input lib/instance-types（InstanceInfo）、lib/instance-metrics（InstanceMetricsData）、lib/console-log-types（LogEntry）、
- *        lib/instance-console-tabs（TabKey 与 TAB_ICON/TAB_LABEL_KEY/TAB_GROUP_BREAK/TAB_CARD_TYPE）、
+ *        lib/instance-console-tabs（TabKey 与 TAB_ICON/TAB_LABEL_KEY/TAB_GROUP/TAB_CARD_TYPE）、
  *        lib/instance-glow（instanceStatusGlowClass）、lib/threshold（instanceStatusLevel）、lib/clipboard（copyToClipboard）、
  *        views/console/console-kpi-parts（KpiCard/formatNumber/formatUptime）、views/console/metric-segment（顶栏指标段原语）、
  *        views/instances/MetricSourceChips（来源标注）、Button/StatusBadge/Table/DropdownMenu 原语、layout（PageShell）、翻译上下文
@@ -19,22 +19,14 @@
 import { Activity, Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
-  Activity as ActivityIcon,
   AlertTriangle,
-  ChevronDown,
-  ChevronUp,
-  Clock,
   Copy,
-  Gauge,
   Hammer,
-  HardDrive,
-  Layers,
   Loader2,
   MoreHorizontal,
   Play,
   RotateCw,
   Square,
-  Users,
 } from 'lucide-react'
 
 import { cn } from '@jianmanager/ui'
@@ -51,14 +43,14 @@ import { PageShell } from '@jianmanager/ui/components/layout'
 import { StatusBadge } from '@jianmanager/ui/components/status-badge'
 import { TimeSeriesChart } from '@jianmanager/ui/charts/TimeSeriesChart'
 import { InstanceOverviewLatestLogs } from './InstanceOverviewLatestLogs'
-import { KpiCard, formatNumber, formatUptime } from '@/components/views/console/console-kpi-parts'
-import { MetricDivider, MetricSegment, ProbeMissingChip } from '@/components/views/console/metric-segment'
+import { formatNumber, formatUptime } from '@/components/views/console/console-kpi-parts'
+import { MetricDivider, MetricSegment, ProbeMissingChip, VitalBarSegment } from '@/components/views/console/metric-segment'
 import { MetricSourceChips } from '@/components/views/instances/MetricSourceChips'
 import { copyToClipboard } from '@/lib/shared/clipboard'
 import type { LogEntry } from '@/lib/console/console-log-types'
 import { instanceStatusGlowClass } from '@/lib/instances/instance-glow'
 import { instanceLifecyclePresentation } from '@/lib/instances/instance-lifecycle-status'
-import { TAB_CARD_TYPE, TAB_GROUP_BREAK, TAB_ICON, TAB_LABEL_KEY } from '@/lib/instances/instance-console-tabs'
+import { TAB_CARD_TYPE, TAB_GROUP, TAB_GROUP_LABEL_KEY, TAB_ICON, TAB_LABEL_KEY } from '@/lib/instances/instance-console-tabs'
 import type { TabKey } from '@/lib/instances/instance-console-tabs'
 import type { InstanceMetricsData } from '@/lib/instances/instance-metrics'
 import type { InstanceInfo } from '@/lib/instances/instance-types'
@@ -116,8 +108,10 @@ export interface InstanceConsolePageViewProps {
   node?: { name?: string; diskUsage?: number }
   /** 实例实时指标一拍（页头指标条与概览 KPI 共用）。 */
   metrics?: InstanceMetricsData
-  /** 在线人数四元组（页头指标条与概览 KPI 共用同一合并口径）。 */
+  /** 在线人数四元组（页头指标条 vitals 共用同一合并口径）。 */
   players: InstanceConsolePlayersSummary
+  /** 关注事项数（vitals 告警段；0 时不渲染该段）。 */
+  alertCount?: number
   /** 是否具备 MC 世界语义：只影响页内字段取舍与探针提示，不作页签级门控。 */
   mcSemantics: boolean
   /** 能力画像推导出的可见页签（有序，既是渲染集合也是方向键循环顺序）。 */
@@ -161,6 +155,7 @@ export function InstanceConsolePageView({
   node,
   metrics,
   players,
+  alertCount = 0,
   mcSemantics,
   visibleTabs,
   activeTab,
@@ -177,12 +172,6 @@ export function InstanceConsolePageView({
   renderTabPanel,
 }: InstanceConsolePageViewProps) {
   const { t } = useTranslation()
-
-  // 指标条折叠偏好：跨实例与刷新保留，收起后顶栏再省一行给内容区。
-  const [metricsBarOpen, setMetricsBarOpen] = useState(readMetricsBarPref)
-  useEffect(() => {
-    try { localStorage.setItem(METRICS_BAR_KEY, metricsBarOpen ? '1' : '0') } catch { /* 隐私模式忽略 */ }
-  }, [metricsBarOpen])
 
   // Tab 栏：激活项滚进视野 + 仅在真溢出时加边缘渐隐。
   const tabRefs = useRef(new Map<TabKey, HTMLButtonElement>())
@@ -431,76 +420,57 @@ export function InstanceConsolePageView({
             )}
           </div>
 
-          {/* 密度治理：概览页签内 KPI 卡（含 MSPT）已覆盖指标条全部数字字段——
-              概览下数字段省略（同屏双份纯冗余），但来源芯片/探针芯片/窄屏元信息 pill
-              是指标条独有的 provenance 信息，全页签保留；切到其他页签数字段照常。 */}
-          {metricsBarOpen && (
-            <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1">
-              {/* 方案 B 分段状态条（446/447/448）：TPS/MSPT 是世界语义专属字段（mcSemantics），
-                  仅在 MC 实例出现；探针可用显真实值，否则显「不可用」；在线数由探针 → SLP → Query
-                  任一来源提供，三源皆无亦显「不可用」——不再以 0 冒充「0 人在线」；
-                  来源由右侧来源芯片标注（探针/SLP/Query）。 */}
-              {activeTab !== 'overview' && (
-                <>
-              {mcSemantics && (richMetricsAvailable ? (
-                <>
-                  <MetricSegment label={t('serverConsole.tps')} value={formatNumber(metrics?.tps, 1)} tone={metrics?.tps != null && metrics.tps < 18 ? 'warn' : undefined} dot />
-                  <MetricDivider />
-                  <MetricSegment label={t('serverConsole.mspt')} value={`${formatNumber(metrics?.msptMillis, 0)}ms`} tone={metrics?.msptMillis != null && metrics.msptMillis > 50 ? 'danger' : undefined} dot />
-                  <MetricDivider />
-                </>
-              ) : (
-                <>
-                  <MetricSegment label={t('serverConsole.tps')} value={t('metrics.unavailable')} />
-                  <MetricDivider />
-                </>
-              ))}
-              <MetricSegment
-                label={t('serverConsole.online')}
-                value={players.onlineAvailable ? `${players.online}/${players.maxAvailable ? players.maxPlayers : '—'}` : t('metrics.unavailable')}
-              />
-              <MetricDivider />
-              <MetricSegment label={t('serverConsole.cpu')} value={`${Math.round(metrics?.cpuPercent ?? 0)}%`} tone={(metrics?.cpuPercent ?? 0) > 85 ? 'warn' : undefined} />
-              <MetricDivider />
-              <MetricSegment label={t('serverConsole.memory')} value={(metrics?.heapMaxMb ?? 0) > 0 ? `${formatNumber(metrics?.memoryMb, 0)}/${formatNumber(metrics?.heapMaxMb, 0)}M` : `${formatNumber(metrics?.memoryMb, 0)}M`} />
-              <MetricDivider />
-              <MetricSegment label={t('serverConsole.diskNode')} value={`${Math.round(node?.diskUsage ?? 0)}%`} tone={(node?.diskUsage ?? 0) > 85 ? 'warn' : undefined} />
-                </>
-              )}
-              <span className="ml-auto flex items-center gap-1.5">
-                <MetricSourceChips metrics={metrics ?? {}} />
-                {showProbeChip && <ProbeMissingChip />}
-              </span>
-              {/* 元信息在窄屏没进标题行，补一条 pill 兜住（md 以下） */}
-              <span className="rounded-full border bg-muted/70 px-2 py-0.5 text-[11px] text-muted-foreground md:hidden">
-                {node?.name ?? t('console.unknownNode', { id: instance.nodeId })} · <span className="font-mono">:{instance.serverPort || '—'}</span>
-              </span>
-              <Button
-                type="button"
-                variant="invisible"
-                size="auto"
-                onClick={() => setMetricsBarOpen(false)}
-                aria-expanded={metricsBarOpen}
-                className="flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[11px] font-normal text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-              >
-                <ChevronUp className="size-3" />
-                {t('serverConsole.collapseMetrics', '收起指标')}
-              </Button>
-            </div>
-          )}
-          {!metricsBarOpen && (
-            <Button
-              type="button"
-              variant="invisible"
-              size="auto"
-              onClick={() => setMetricsBarOpen(true)}
-              aria-expanded={metricsBarOpen}
-              className="mt-1 flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[11px] font-normal text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-            >
-              <ChevronDown className="size-3" />
-              {t('serverConsole.expandMetrics', '展开指标')}
-            </Button>
-          )}
+          {/* 顶栏 vitals 常显带（页眉信息架构主体）：TPS/MSPT/在线/告警为数字段，
+              CPU/内存/磁盘带拇指宽迷你条——占比一眼可见，是原概览 KPI 卡行的顶栏等价物。
+              不再可收起：vitals 在任何页签都是运维第一关注点，原折叠态让页眉空荡。
+              概览页签不再重复渲染 KPI 卡行（双份合一到此处）。
+              TPS/MSPT 是世界语义专属字段（mcSemantics）；探针不可用显「不可用」而非 0；
+              在线数三源皆无亦显「不可用」，来源由右侧芯片标注。 */}
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1">
+            {mcSemantics && (richMetricsAvailable ? (
+              <>
+                <MetricSegment label={t('serverConsole.tps')} value={formatNumber(metrics?.tps, 1)} tone={metrics?.tps != null && metrics.tps < 18 ? 'warn' : undefined} dot />
+                <MetricDivider />
+                <MetricSegment label={t('serverConsole.mspt')} value={`${formatNumber(metrics?.msptMillis, 0)}ms`} tone={metrics?.msptMillis != null && metrics.msptMillis > 50 ? 'danger' : undefined} dot />
+                <MetricDivider />
+              </>
+            ) : (
+              <>
+                <MetricSegment label={t('serverConsole.tps')} value={t('metrics.unavailable')} />
+                <MetricDivider />
+                <MetricSegment label={t('serverConsole.mspt')} value={t('metrics.unavailable')} />
+                <MetricDivider />
+              </>
+            ))}
+            <MetricSegment
+              label={t('serverConsole.online')}
+              value={players.onlineAvailable ? `${players.online}/${players.maxAvailable ? players.maxPlayers : '—'}` : t('metrics.unavailable')}
+            />
+            <MetricDivider />
+            <VitalBarSegment label={t('serverConsole.cpu')} value={`${Math.round(metrics?.cpuPercent ?? 0)}%`} percent={metrics?.cpuPercent ?? 0} tone={(metrics?.cpuPercent ?? 0) > 85 ? 'warn' : undefined} />
+            <MetricDivider />
+            <VitalBarSegment
+              label={t('serverConsole.memory')}
+              value={(metrics?.heapMaxMb ?? 0) > 0 ? `${formatNumber(metrics?.memoryMb, 0)}/${formatNumber(metrics?.heapMaxMb, 0)}M` : `${formatNumber(metrics?.memoryMb, 0)}M`}
+              percent={(metrics?.heapMaxMb ?? 0) > 0 ? ((metrics?.memoryMb ?? 0) / metrics!.heapMaxMb) * 100 : -1}
+            />
+            <MetricDivider />
+            <VitalBarSegment label={t('serverConsole.diskNode')} value={`${Math.round(node?.diskUsage ?? 0)}%`} percent={node?.diskUsage ?? 0} tone={(node?.diskUsage ?? 0) > 85 ? 'warn' : undefined} />
+            {alertCount > 0 && (
+              <>
+                <MetricDivider />
+                <MetricSegment label={t('serverConsole.alerts')} value={String(alertCount)} tone="danger" />
+              </>
+            )}
+            <span className="ml-auto flex items-center gap-1.5">
+              <MetricSourceChips metrics={metrics ?? {}} />
+              {showProbeChip && <ProbeMissingChip />}
+            </span>
+            {/* 元信息在窄屏没进标题行，补一条 pill 兜住（md 以下） */}
+            <span className="rounded-full border bg-muted/70 px-2 py-0.5 text-[11px] text-muted-foreground md:hidden">
+              {node?.name ?? t('console.unknownNode', { id: instance.nodeId })} · <span className="font-mono">:{instance.serverPort || '—'}</span>
+            </span>
+          </div>
         </Card>
 
         {/* WAI-ARIA tabs（可用性增强）：方向键循环 + roving tabindex + aria-selected；
@@ -533,11 +503,23 @@ export function InstanceConsolePageView({
             navOverflowing && '[mask-image:linear-gradient(to_right,transparent,black_16px,black_calc(100%-16px),transparent)]',
           )}
         >
-          {visibleTabs.map((key) => {
+          {visibleTabs.map((key, tabIndex) => {
             const Icon = TAB_ICON[key]
+            // 分组小标签：可见集合中职能分组切换处渲染——能力收窄时标签自动落在组内
+            // 第一个可见页签上；非首组带分隔线。aria-hidden：标签是纯视觉寻路辅助，
+            // 页签自身的 aria 语义（role=tab + aria-selected）不依赖它。
+            const group = TAB_GROUP[key]
+            const groupStarts = tabIndex === 0 || TAB_GROUP[visibleTabs[tabIndex - 1] as TabKey] !== group
             return (
               <Fragment key={key}>
-                {TAB_GROUP_BREAK.has(key) && <span aria-hidden className="my-1.5 w-px shrink-0 bg-border" />}
+                {groupStarts && (
+                  <span aria-hidden data-tab-group={group} className="flex shrink-0 items-center gap-1">
+                    {tabIndex > 0 && <span className="my-1.5 w-px self-stretch bg-border" />}
+                    <span className="pl-1 pr-0.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground/60">
+                      {t(TAB_GROUP_LABEL_KEY[group])}
+                    </span>
+                  </span>
+                )}
                 <button
                   ref={(el) => {
                     if (el) tabRefs.current.set(key, el)
@@ -595,12 +577,6 @@ export function InstanceConsolePageView({
   )
 }
 
-const METRICS_BAR_KEY = 'console.metricsBar'
-
-function readMetricsBarPref(): boolean {
-  try { return localStorage.getItem(METRICS_BAR_KEY) !== '0' } catch { return true }
-}
-
 /** 
  * 窄视口检测（顶栏按钮收敛用）。
  *
@@ -629,25 +605,13 @@ function useIsNarrowViewport(): boolean {
 export interface InstanceConsoleOverviewPanelProps {
   /** 实例 id（日志预览「查看全部」深链的 `?instanceId=` 参数）。 */
   instanceId: number
-  /** 实例实时指标一拍（KPI 与 TPS 可用性判定共用）。 */
+  /** 实例实时指标一拍（探针可用性判定与图表空态口径用）。 */
   metrics?: InstanceMetricsData
-  /** 在线人数（探针 → SLP → Query 任一命中；缺测给 0，由 `playersAvailable` 标注不可用）。 */
-  online: number
-  /** 最大人数（缺测给 0，由 `maxPlayersAvailable` 标注不可用——不以 0 冒充）。 */
-  maxPlayers: number
-  /** 在线数是否可用。 */
-  playersAvailable: boolean
-  /** 最大人数是否可用。 */
-  maxPlayersAvailable: boolean
-  /** 节点磁盘占用百分比（无节点数据时 undefined，按 0 呈现）。 */
-  nodeDiskUsage?: number
   /** 最近日志快照；视图按时间倒序且最多显示30条。 */
   logs: LogEntry[]
   logsLoading?: boolean
   logsIncomplete?: boolean
   logsError?: boolean
-  /** 关注事项（容器 `buildWatchItems` 产出，空数组=一切正常）。 */
-  watchItems: string[]
   /** 探针连接态（探针横幅与动态流行共用）。 */
   probeConnected: boolean
   /** 是否具备 MC 世界语义：只决定本面板内字段取舍，不作页签级门控。 */
@@ -671,16 +635,10 @@ export interface InstanceConsoleOverviewPanelProps {
 export function InstanceConsoleOverviewPanel({
   instanceId,
   metrics,
-  online,
-  maxPlayers,
-  playersAvailable,
-  maxPlayersAvailable,
-  nodeDiskUsage,
   logs,
   logsLoading,
   logsIncomplete,
   logsError,
-  watchItems,
   probeConnected,
   mcSemantics,
   tpsPoints,
@@ -689,33 +647,12 @@ export function InstanceConsoleOverviewPanel({
   renderLink,
 }: InstanceConsoleOverviewPanelProps) {
   const { t } = useTranslation()
-  const hasHeapMax = (metrics?.heapMaxMb ?? 0) > 0
-  const memoryPct = hasHeapMax ? Math.min(100, Math.round((metrics!.memoryMb / metrics!.heapMaxMb) * 100)) : 0
-  const cpuPct = Math.round(metrics?.cpuPercent ?? 0)
-  const diskPct = Math.round(nodeDiskUsage ?? 0)
-  const alertCount = watchItems.length
   const hasProbe = metrics?.probeAvailable ?? false
 
+  // KPI 卡行已上提为顶栏常显 vitals 带（迷你条等价物）——概览不再重复渲染，
+  // 第一屏直接就是趋势/日志/动态等监控内容。
   return (
-    // KPI 在前，运行配置并排；下方最近日志与趋势、动态告警两栏，窄屏自然堆叠。
     <div className="flex min-h-0 flex-col gap-3">
-      <div className="flex flex-none flex-wrap gap-2 [&>*]:min-w-[122px] [&>*]:flex-1 [&>*]:basis-[122px]">
-        <KpiCard icon={Gauge} label={t('serverConsole.cpu')} value={`${cpuPct}%`} progress={Math.min(100, cpuPct)} />
-        <KpiCard icon={HardDrive} label={t('serverConsole.memory')} value={hasHeapMax ? `${memoryPct}%` : `${formatNumber(metrics?.memoryMb, 0)} MB`} sub={hasHeapMax ? `${formatNumber(metrics?.memoryMb, 0)} / ${formatNumber(metrics?.heapMaxMb, 0)} MB` : 'RSS'} progress={memoryPct} />
-        {/* TPS 是世界语义专属字段：仅具备 MC 世界语义的实例展示，proxy/generic 不显示伪 TPS；
-            探针不可用时显「不可用」而非 0（447 诚实标记）。 */}
-        {mcSemantics && (
-          <KpiCard icon={ActivityIcon} label={t('serverConsole.tps')} value={hasProbe ? formatNumber(metrics?.tps, 1) : t('metrics.unavailable')} progress={hasProbe ? Math.min(100, ((metrics?.tps ?? 0) / 20) * 100) : 0} />
-        )}
-        {/* MSPT 入 KPI：概览页签省略顶栏指标条后不能产生数据缺口（mspt>50ms  danger 口径与指标条一致）。 */}
-        {mcSemantics && (
-          <KpiCard icon={Clock} label={t('serverConsole.mspt')} value={hasProbe ? `${formatNumber(metrics?.msptMillis, 0)}ms` : t('metrics.unavailable')} progress={hasProbe ? Math.min(100, ((metrics?.msptMillis ?? 0) / 100) * 100) : 0} danger={hasProbe && (metrics?.msptMillis ?? 0) > 50} />
-        )}
-        <KpiCard icon={Users} label={t('serverConsole.online')} value={mcSemantics ? (playersAvailable ? `${online}/${maxPlayersAvailable ? maxPlayers : '—'}` : t('metrics.unavailable')) : String(online)} progress={mcSemantics && playersAvailable && maxPlayers > 0 ? (online / maxPlayers) * 100 : 0} />
-        <KpiCard icon={Layers} label={t('serverConsole.diskNode')} value={`${diskPct}%`} progress={diskPct} />
-        <KpiCard icon={AlertTriangle} label={t('serverConsole.alerts')} value={String(alertCount)} danger={alertCount > 0} progress={alertCount > 0 ? 100 : 0} />
-      </div>
-
       {/* 探针缺失横幅是世界语义专属：非 MC 实例（proxy/generic/beacon）本不该有
           ServerProbe，横幅只会误导；与顶栏 showProbeChip 的 mcSemantics 门控保持一致。
 

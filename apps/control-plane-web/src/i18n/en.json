@@ -4903,7 +4903,13 @@
     "nonMcTitle": "World metrics",
     "nonMcHint": "TPS/world metrics do not apply to this instance (no MC world semantics). See the dedicated tabs for process and health.",
     "loadFailed": "Failed to load server information",
-    "settings": "Settings"
+    "settings": "Settings",
+    "tabGroupRun": "Run",
+    "tabGroupConfig": "Config",
+    "tabGroupObserve": "Observe",
+    "tabGroupOps": "Ops",
+    "tabGroupNetwork": "Network",
+    "tabGroupSystem": "System"
   },
   "palette": {
     "title": "Command palette",
@@ -6130,7 +6136,26 @@
     "launchTitle": "Launch Parameters",
     "launchCommand": "Launch command",
     "launchPlaceholder": "e.g. ./beacon-1.1.0-linux-amd64 --config config.yaml",
-    "launchHint": "Takes effect on next start; editing launch spec requires instance manage permission."
+    "launchHint": "Takes effect on next start; editing launch spec requires instance manage permission.",
+    "launchEditRaw": "Edit raw command",
+    "launchEditStructured": "Structured editor",
+    "launchPreviewHint": "Structured mode: command is generated from fields above; switch back to raw editing",
+    "launchStructuredHint": "Edit memory/GC/jar/args as fields, composing the launch command live; takes effect on next start.",
+    "jvmXms": "Initial heap",
+    "jvmXmsHint": "JVM initial heap (-Xms); empty means unspecified",
+    "jvmXmx": "Max heap",
+    "jvmXmxHint": "JVM maximum heap (-Xmx); empty means unspecified",
+    "jvmGc": "GC",
+    "jvmGcHint": "Garbage collector (-XX:+Use…); default = not explicitly specified",
+    "jvmGcDefault": "Default (unspecified)",
+    "jvmJar": "jar file",
+    "jvmJarHint": "-jar target: server core jar path",
+    "jvmProgArgs": "Program args",
+    "jvmProgArgsHint": "Arguments passed to the server after the jar (e.g. nogui --port 25565)",
+    "jvmExtra": "Extra JVM flags",
+    "jvmExtraHint": "Other JVM flags passed through in order (-D/-XX/-ea etc., space separated)",
+    "jvmBin": "java path",
+    "jvmBinHint": "java executable name or full path (e.g. java or /usr/lib/jvm/bin/java)"
   },
   "config2": {
     "title": "Config Files",
