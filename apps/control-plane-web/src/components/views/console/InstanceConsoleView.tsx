@@ -473,7 +473,9 @@ export function InstanceConsoleView({
   }
 
   return (
-    <div className="relative flex h-full min-h-[320px] w-full flex-col">
+    // 一体壳：圆角深色面板把过滤条/输出区/命令栏包成一台连续终端，
+    // overflow-hidden 让子层边缘服从圆角，不再各自为政拼缝。
+    <div className="relative flex h-full min-h-[320px] w-full flex-col overflow-hidden rounded-lg border border-white/10 bg-[#16161e] shadow-inner">
       <div className="relative flex min-h-0 flex-1 gap-0">
         {searchVisible && (
           <div

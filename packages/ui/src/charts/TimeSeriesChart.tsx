@@ -391,12 +391,8 @@ export function TimeSeriesChart({
                 stroke={line.color ?? 'var(--muted-foreground)'}
                 strokeDasharray="4 4"
                 ifOverflow="extendDomain"
-                label={{
-                  value: line.label,
-                  position: 'insideTopRight',
-                  fill: line.color ?? 'var(--muted-foreground)',
-                  fontSize: 11,
-                }}
+                // 图内不叠标签：多条阈值线数值接近时 insideTopRight 标签必然互相叠印成一团
+                // （实测 TPS 警告18/危险16 多行叠印缺陷），而图下已有完整图例行承担语义。
               />
             ))}
             {series.map((s, i) => (
