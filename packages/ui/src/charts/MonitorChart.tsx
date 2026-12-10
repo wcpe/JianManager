@@ -206,25 +206,21 @@ export function MonitorChart({
               const perFmt = series[i]?.format
               const description = series[i]?.description
               return (
-                <span key={e.key} className="inline-flex items-center gap-1">
+                <span key={e.key} className="inline-flex flex-wrap items-center gap-1">
                   <span
                     className="inline-block size-2 rounded-full"
                     style={{ background: series[i]?.color ?? CHART_COLORS[i % CHART_COLORS.length] }}
                   />
                   <span className="text-muted-foreground">{e.name}</span>
-                  {description && (
-                    <span
-                      className="inline-flex cursor-help items-center text-muted-foreground/70"
-                      title={description}
-                      aria-label={description}
-                    >
-                      ⓘ
-                    </span>
-                  )}
                   <span className="font-medium tabular-nums text-foreground">
                     {/* 缺测显式标注（FR-587）：null 是「没采到」不是零，禁止留白或冒充 0 */}
                     {e.value != null ? (perFmt ? formatterFor(perFmt) : fmt)(e.value) : t('monitor.missingData')}
                   </span>
+                  {/* 含义内联直显而非悬停 title：hover 面板随鼠标在图表上的位置实时更新，
+                      鼠标移向图标即离开图表、面板消失，title 永远不可达（与 TimeSeriesChart 同因）。 */}
+                  {description && (
+                    <span className="basis-full text-[10px] text-muted-foreground/60">ⓘ {description}</span>
+                  )}
                 </span>
               )
             })}
