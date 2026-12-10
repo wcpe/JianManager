@@ -45,8 +45,10 @@ test('监控页节点级负载图（node_load 单序列）', async ({ page }) =>
   // 下钻到节点 → 节点级 defs 含独立「负载」图（monitor.chart.load，node_load 单序列）。
   const drill = page.getByRole('combobox', { name: '下钻到实例' }).first()
   await expect(drill).toBeVisible()
-  const nodeOption = drill.locator('option').filter({ hasNotText: /平台|节点…|全部/ }).first()
-  await drill.selectOption((await nodeOption.getAttribute('value')) ?? { index: 1 })
+  // Radix 化后选项仅在下拉打开时挂载（portal），原生 selectOption 不再适用：点开 trigger 再点选项。
+  await drill.click()
+  const nodeOption = page.getByRole('option').filter({ hasNotText: /平台|节点…|全部/ }).first()
+  await nodeOption.click()
 
   // 节点视图仍有「负载」图（monitor.chart.load，node_load 单序列）+ 曲线真渲染。
   const nodeLoadTitle = page.getByText('负载', { exact: true }).first()

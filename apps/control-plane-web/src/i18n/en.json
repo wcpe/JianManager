@@ -1733,7 +1733,8 @@
       "memoryNoLimit": "No memory limit configured; showing actual usage",
       "playersUnavailable": "Player count requires ServerProbe, SLP or Query",
       "players": "Players",
-      "tpsUnavailable": "TPS requires ServerProbe"
+      "tpsUnavailable": "TPS requires ServerProbe",
+      "stoppedNoMetrics": "Stopped — no live resource usage"
     },
     "overview": {
       "title": "Server overview",
@@ -4651,7 +4652,12 @@
     "proxySafety": "The outbound proxy only applies to HTTP downloads (JDK / self-update / artifacts / server jars). The Worker↔Control Plane gRPC channel does not use it, so a wrong proxy cannot disconnect a node.",
     "dirtyHint": "Unsaved changes",
     "cleanHint": "No changes",
-    "dirtyInvalid": "Fix invalid values before saving"
+    "dirtyInvalid": "Fix invalid values before saving",
+    "motionLevel": "Motion intensity",
+    "motionLevelDesc": "Global animation and transition level: Reduced freezes decorative animation and makes transitions instant; Off disables everything (low-end devices, remote desktop)",
+    "motionLevelFull": "Full",
+    "motionLevelReduced": "Reduced",
+    "motionLevelOff": "Off"
   },
   "theme": {
     "toggle": "Toggle Theme",
@@ -4887,7 +4893,6 @@
     "instanceTabs": "Instance tabs",
     "viewAllLogs": "View all logs",
     "moreActions": "More actions",
-    "tpsSparklineAria": "TPS over the last hour: average {{avg}}, min {{min}}, max {{max}}",
     "watch": {
       "crashed": "Server is in a crashed state; check the startup logs",
       "transition": "Server is transitioning; actions are temporarily gated",
@@ -4903,7 +4908,14 @@
     "config": "Config",
     "nonMcTitle": "World metrics",
     "nonMcHint": "TPS/world metrics do not apply to this instance (no MC world semantics). See the dedicated tabs for process and health.",
-    "loadFailed": "Failed to load server information"
+    "loadFailed": "Failed to load server information",
+    "settings": "Settings",
+    "tabGroupRun": "Run",
+    "tabGroupConfig": "Config",
+    "tabGroupObserve": "Observe",
+    "tabGroupOps": "Ops",
+    "tabGroupNetwork": "Network",
+    "tabGroupSystem": "System"
   },
   "palette": {
     "title": "Command palette",
@@ -6130,7 +6142,26 @@
     "launchTitle": "Launch Parameters",
     "launchCommand": "Launch command",
     "launchPlaceholder": "e.g. ./beacon-1.1.0-linux-amd64 --config config.yaml",
-    "launchHint": "Takes effect on next start; editing launch spec requires instance manage permission."
+    "launchHint": "Takes effect on next start; editing launch spec requires instance manage permission.",
+    "launchEditRaw": "Edit raw command",
+    "launchEditStructured": "Structured editor",
+    "launchPreviewHint": "Structured mode: command is generated from fields above; switch back to raw editing",
+    "launchStructuredHint": "Edit memory/GC/jar/args as fields, composing the launch command live; takes effect on next start.",
+    "jvmXms": "Initial heap",
+    "jvmXmsHint": "JVM initial heap (-Xms); empty means unspecified",
+    "jvmXmx": "Max heap",
+    "jvmXmxHint": "JVM maximum heap (-Xmx); empty means unspecified",
+    "jvmGc": "GC",
+    "jvmGcHint": "Garbage collector (-XX:+Use…); default = not explicitly specified",
+    "jvmGcDefault": "Default (unspecified)",
+    "jvmJar": "jar file",
+    "jvmJarHint": "-jar target: server core jar path",
+    "jvmProgArgs": "Program args",
+    "jvmProgArgsHint": "Arguments passed to the server after the jar (e.g. nogui --port 25565)",
+    "jvmExtra": "Extra JVM flags",
+    "jvmExtraHint": "Other JVM flags passed through in order (-D/-XX/-ea etc., space separated)",
+    "jvmBin": "java path",
+    "jvmBinHint": "java executable name or full path (e.g. java or /usr/lib/jvm/bin/java)"
   },
   "config2": {
     "title": "Config Files",

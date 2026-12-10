@@ -26,6 +26,12 @@ export interface ChartSeries {
    * 例如与主指标不同量级的共享进程占用。
    */
   hidden?: boolean
+  /** 
+   * 纵轴归属：默认 left；right 时该序列独立按右侧纵轴自适应。
+   * 用于两条量级/量纲不同的序列同图（如 TPS 0~20 与 MSPT 0~100+）——
+   * 共轴下小量级序列会被压成近直线、波动不可见。任一序列用 right 即渲染右轴。
+   */
+  axis?: 'left' | 'right'
   points: { ts: string; value: number | null }[]
 }
 
@@ -53,6 +59,64 @@ function makeTickFormatter(spanMs: number): (ts: string) => string {
     }
     return `${d.getMonth() + 1}-${d.getDate()}`
   }
+}
+
+/**
+ * 为纵轴生成显式刻度：在 [min,max] 上从细到粗扫描 1/2/5 步长序列，
+ * 取首个「刻度数量 2~6 且经 fmt 格式化后相邻不撞名」的步长。
+ *
+ * 【为什么需要】窄幅域（如 TPS 19.5~19.8）下 recharts 自动刻度步长可小到 0.05，
+ * 而调用方的 fmt（如 toFixed(1)）会把 19.55/19.60 都舍入成 "19.6"——轴上出现
+ * 重复刻度标签。格式化器只管单值、不知道邻居长什么样，撞名只能在选刻度位置时防。
+ * 扫描方向从细到粗：步长越细刻度越密，撞名就往粗退，直到格式化结果互不相同。
+ * 数据为常量（min=max）或任何步长都不满足时返回 undefined，退回 recharts 默认行为。
+ */
+function niceTicksForRange(min: number, max: number, fmt: (v: number) => string): number[] | undefined {
+  if (!Number.isFinite(min) || !Number.isFinite(max) || max - min <= 0) return undefined
+  const span = max - min
+  const baseMag = Math.pow(10, Math.floor(Math.log10(span / 2)))
+  for (let mag = baseMag / 100; mag <= span * 2; mag *= 10) {
+    for (const mult of [1, 2, 5]) {
+      const step = mag * mult
+      if (step <= 0) continue
+      const first = Math.ceil((min - step * 1e-9) / step) * step
+      const ticks: number[] = []
+      for (let v = first; v <= max + step * 1e-9; v += step) {
+        // 浮点累积误差修正（0.1+0.2 类），保留 10 位足够覆盖常规量级
+        ticks.push(Number(v.toFixed(10)))
+      }
+      if (ticks.length < 2 || ticks.length > 6) continue
+      const labels = ticks.map((v) => fmt(v))
+      if (new Set(labels).size === labels.length) return ticks
+    }
+  }
+  return undefined
+}
+
+/** 序列集合的数据极值（忽略 null 缺测点；hidden 序列仍计入，与 recharts 域计算一致）。 */
+function seriesExtent(list: ChartSeries[]): { min: number; max: number } | undefined {
+  let min = Infinity
+  let max = -Infinity
+  for (const s of list) {
+    for (const p of s.points) {
+      if (p.value == null) continue
+      if (p.value < min) min = p.value
+      if (p.value > max) max = p.value
+    }
+  }
+  return min <= max ? { min, max } : undefined
+}
+
+type DomainBound = number | 'auto' | 'dataMin' | 'dataMax'
+
+/**
+ * 解析域端点为数值：固定数值直取；dataMin/dataMax/'auto' 落到数据极值。
+ * 'auto' 的实际域由 recharts 再向外加 padding，但落在数据极值范围内的刻度
+ * 必在加 padding 后的可视域内，故按数据极值生成刻度恒安全。
+ */
+function resolveDomainBound(bound: DomainBound, dataMin: number, dataMax: number, side: 'min' | 'max'): number {
+  if (typeof bound === 'number') return bound
+  return side === 'min' ? dataMin : dataMax
 }
 
 /** 
@@ -128,6 +192,27 @@ export function TimeSeriesChart({
         : 0
     return { data: rows, spanMs: span }
   }, [series])
+
+  // 纵轴显式刻度（防撞名，见 niceTicksForRange）：左轴按 yDomain 解析端点、右轴恒 auto。
+  // 钩子必须在 hasData 提前返回之前；无数据时结果为 undefined 不会被使用。
+  const defaultFmt = useCallback((v: number) => String(v), [])
+  const fmtFn = valueFormatter ?? defaultFmt
+  const { leftTicks, rightTicks } = useMemo(() => {
+    const axisTickFmt = (v: number) => fmtFn(v)
+    const leftExtent = seriesExtent(series.filter((s) => (s.axis ?? 'left') === 'left'))
+    const rightExtent = seriesExtent(series.filter((s) => s.axis === 'right'))
+    const left = leftExtent
+      ? niceTicksForRange(
+          resolveDomainBound(yDomain[0], leftExtent.min, leftExtent.max, 'min'),
+          resolveDomainBound(yDomain[1], leftExtent.min, leftExtent.max, 'max'),
+          axisTickFmt,
+        )
+      : undefined
+    const right = rightExtent
+      ? niceTicksForRange(rightExtent.min, rightExtent.max, axisTickFmt)
+      : undefined
+    return { leftTicks: left, rightTicks: right }
+  }, [series, yDomain, fmtFn])
 
   // 自测容器宽度并把实测宽度直接喂给 LineChart，不用 ResponsiveContainer：后者在隐藏/
   // 未激活分段或折叠面板（0 尺寸容器）内、以及自身首帧测量完成前都会以 width(-1)/
@@ -222,12 +307,26 @@ export function TimeSeriesChart({
               minTickGap={32}
             />
             <YAxis
+              yAxisId="left"
               domain={yDomain}
+              {...(leftTicks ? { ticks: leftTicks } : {})}
               tickFormatter={(v: number) => fmt(v)}
               tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }}
               stroke="var(--border)"
               width={48}
             />
+            {series.some((s) => s.axis === 'right') && (
+              <YAxis
+                yAxisId="right"
+                orientation="right"
+                domain={['auto', 'auto']}
+                {...(rightTicks ? { ticks: rightTicks } : {})}
+                tickFormatter={(v: number) => fmt(v)}
+                tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }}
+                stroke="var(--border)"
+                width={44}
+              />
+            )}
             <Tooltip
               contentStyle={{
                 background: 'var(--popover)',
@@ -292,12 +391,8 @@ export function TimeSeriesChart({
                 stroke={line.color ?? 'var(--muted-foreground)'}
                 strokeDasharray="4 4"
                 ifOverflow="extendDomain"
-                label={{
-                  value: line.label,
-                  position: 'insideTopRight',
-                  fill: line.color ?? 'var(--muted-foreground)',
-                  fontSize: 11,
-                }}
+                // 图内不叠标签：多条阈值线数值接近时 insideTopRight 标签必然互相叠印成一团
+                // （实测 TPS 警告18/危险16 多行叠印缺陷），而图下已有完整图例行承担语义。
               />
             ))}
             {series.map((s, i) => (
@@ -306,6 +401,7 @@ export function TimeSeriesChart({
                 type="monotone"
                 dataKey={s.key}
                 name={s.name}
+                yAxisId={s.axis ?? 'left'}
                 stroke={s.color ?? CHART_COLORS[i % CHART_COLORS.length]}
                 strokeWidth={1.5}
                 dot={false}

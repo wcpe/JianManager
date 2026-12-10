@@ -1,3 +1,4 @@
+import { selectValueLike } from '@/test/select-like'
 import { describe, it, expect, beforeEach } from 'vitest'
 import { screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -56,7 +57,7 @@ describe('HealthWall（mock 假后端）', () => {
     await screen.findAllByTestId('health-wall-cell')
     expect(lastSort).toBe('level')
 
-    await user.selectOptions(screen.getByTestId('health-wall-sort'), 'cpu')
+    await selectValueLike(user, screen.getByTestId('health-wall-sort'), 'cpu');
     await screen.findAllByTestId('health-wall-cell')
     expect(lastSort).toBe('cpu')
   })

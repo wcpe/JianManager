@@ -19,6 +19,7 @@ const (
 	CapProcess    Capability = "process"    // 通用进程指标（CPU/内存/线程/句柄）
 	CapHealth     Capability = "health"     // 端口 + 健康检查
 	CapConfig     Capability = "config"     // 结构化配置编辑
+	CapSettings   Capability = "settings"   // 实例级设置（二进制版本/配额等运维操作面）
 	// 动作级能力：可被克隆（复制后端子服工作目录/配置），不落 Tab，仅后端子服类实例声明。
 	CapClone Capability = "clone"
 )

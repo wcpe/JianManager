@@ -1,3 +1,4 @@
+import { selectValueLike } from '@/test/select-like'
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { http, HttpResponse } from 'msw'
 import { screen, waitFor } from '@testing-library/react'
@@ -123,10 +124,11 @@ describe('BackupsPage（mock）', () => {
     const storageSelect = screen.getByRole('combobox', { name: '存储位置' })
 
     expect(await screen.findByText('full-2026-06-03T02:00:00')).toBeInTheDocument()
-    expect(screen.getAllByText('s3-primary').length).toBeGreaterThanOrEqual(2)
+    // 存储名至少在备份表行可见；Radix 选项仅打开时挂载，不再常驻 DOM——
+    // 选项存在性由 selectValueLike 点击成功隐式证明（找不到会抛错）。
+    expect(screen.getAllByText('s3-primary').length).toBeGreaterThanOrEqual(1)
 
-    await screen.findByRole('option', { name: 's3-primary' })
-    await user.selectOptions(storageSelect, '1')
+    await selectValueLike(user, storageSelect, '1');
     await user.click(screen.getByRole('button', { name: '全量备份' }))
 
     await waitFor(() => expect(createBody?.storageId).toBe(1))

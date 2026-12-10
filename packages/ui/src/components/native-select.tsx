@@ -1,63 +1,115 @@
 "use client"
 /**
- * @file NativeSelect：原生 select 的样式化包装（自上游 shadcn 基线拉取后适配本项目 token）。
- *       与 Select 的分工：原生语义/移动端系统选择器场景用它；千级候选的**受控**下拉一律走
- *       InstancePicker/Combobox（服务端搜索），不得用原生或 Radix Select 全量列举。
- * @input  lib/utils 的 cn、lucide-react 的 ChevronDownIcon
+ * @file NativeSelect：原生 select API 的 Radix 实现适配层（2026-12 FR-584 迁移）。
+ *       历史：原是原生 `<select>` 的样式化包装；用户要求全站消灭原生控件观感后，
+ *       140+ 调用点逐一手改成本与风险都不可行——改为在本组件内部以 shadcn Select
+ *       （Radix）实现，对外 props/children 契约（value/onChange/option 子元素）不变：
+ *       - 子元素 `<option>` / `<NativeSelectOption>` 仅作数据声明被内省，不落原生 DOM；
+ *       - onChange 仍按原生语义回调（合成事件只保证 `target.value` 可读，调用点全部如此）；
+ *       - 空串 value 映射到内部 sentinel（Radix SelectItem 禁空串）。
+ *       新代码请直接用 `./select` 的 Select 组合式 API；本层为存量迁移的兼容桥。
+ * @input  ./select 的 Radix Select 原语
  * @output NativeSelect、NativeSelectOption、NativeSelectOptGroup
  * @sync   行为/样式变更时同步 native-select.test.tsx
- * @since  上游 shadcn 基线拉取适配（2026-10）
+ * @since  上游 shadcn 基线拉取适配（2026-10）；Radix 化改造（2026-12）
  */
 import * as React from "react"
-import { ChevronDownIcon } from "lucide-react"
 
-import { cn } from "../lib/utils"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./select"
 
-type NativeSelectProps = Omit<React.ComponentProps<"select">, "size"> & {
+/** Radix SelectItem 禁止空串 value；原生空串选项（占位/「全部」语义）映射到内部 sentinel。 */
+const EMPTY_SENTINEL = "__native_select_empty__"
+
+function toKey(v: unknown): string {
+  const s = v == null ? "" : String(v)
+  return s === "" ? EMPTY_SENTINEL : s
+}
+
+function fromKey(key: string): string {
+  return key === EMPTY_SENTINEL ? "" : key
+}
+
+interface OptionSpec {
+  key: string
+  label: React.ReactNode
+  disabled?: boolean
+}
+
+/** 内省 option/NativeSelectOption 子元素为数据声明；fragment 递归展开（`.map` 数组由 toArray 拍平）。 */
+function collectOptions(children: React.ReactNode): OptionSpec[] {
+  const out: OptionSpec[] = []
+  for (const child of React.Children.toArray(children)) {
+    if (!React.isValidElement(child)) continue
+    if (child.type === React.Fragment) {
+      out.push(...collectOptions((child.props as { children?: React.ReactNode }).children))
+      continue
+    }
+    if (child.type !== "option" && child.type !== NativeSelectOption) continue
+    const props = child.props as { value?: string | number; children?: React.ReactNode; disabled?: boolean }
+    // 原生语义：option 无 value 属性时以文本内容为值。
+    const raw = props.value ?? (typeof props.children === "string" ? props.children : "")
+    out.push({ key: toKey(raw), label: props.children, disabled: props.disabled })
+  }
+  return out
+}
+
+type NativeSelectProps = Omit<React.ComponentProps<"select">, "size" | "multiple"> & {
   size?: "sm" | "default"
 }
 
-function NativeSelect({ className, size = "default", ...props }: NativeSelectProps) {
+function NativeSelect({ className, size = "default", value, defaultValue, onChange, children, disabled, ...props }: NativeSelectProps) {
+  const options = React.useMemo(() => collectOptions(children), [children])
+
+  const controlled = value !== undefined
+  const controlledKey = controlled ? toKey(value) : undefined
+  const defaultKey = !controlled && defaultValue !== undefined ? toKey(defaultValue) : undefined
+
+  // 未受控时本地跟踪选中值（Radix 是受控组件模型；原生 defaultValue 语义靠它复刻）。
+  const [innerKey, setInnerKey] = React.useState<string | undefined>(defaultKey)
+  const currentKey = controlled ? controlledKey : innerKey
+
+  const handleChange = (key: string) => {
+    if (!controlled) setInnerKey(key)
+    if (!onChange) return
+    const v = fromKey(key)
+    // 合成事件只保证 target.value / currentTarget.value 可读——全站调用点都仅读这两个字段；
+    // 其余事件字段（bubbles/preventDefault 等）无人消费，不造全量假货。
+    const synthetic = {
+      target: { value: v },
+      currentTarget: { value: v },
+    } as React.ChangeEvent<HTMLSelectElement>
+    ;(onChange as React.ChangeEventHandler<HTMLSelectElement>)(synthetic)
+  }
+
   return (
-    <div
-      data-slot="native-select-wrapper"
-      data-size={size}
-      className={cn("group/native-select relative w-fit has-[select:disabled]:opacity-50", className)}
+    <Select
+      value={currentKey}
+      onValueChange={handleChange}
+      disabled={disabled}
     >
-      <select
-        data-slot="native-select"
-        data-size={size}
-        className={cn(
-          "h-9 w-full min-w-0 appearance-none rounded-md border border-input bg-transparent px-3 py-2 pr-9 text-sm shadow-xs transition-[color,box-shadow] outline-none",
-          "placeholder:text-muted-foreground selection:bg-primary selection:text-primary-foreground dark:bg-input/30 dark:hover:bg-input/50",
-          "focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50",
-          "aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40",
-          "disabled:pointer-events-none disabled:cursor-not-allowed",
-          size === "sm" && "h-8",
-        )}
-        {...props}
-      />
-      <ChevronDownIcon
-        aria-hidden="true"
-        data-slot="native-select-icon"
-        className="pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 text-muted-foreground select-none"
-      />
-    </div>
+      <SelectTrigger size={size} className={className} {...(props as Record<string, unknown>)}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {options.map((o, i) => (
+          <SelectItem key={`${o.key}-${i}`} value={o.key} disabled={o.disabled} data-value={fromKey(o.key)}>
+            {o.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   )
 }
 
+/** 兼容性数据声明组件：仅作 NativeSelect 子元素被内省，自身永不渲染为 DOM。 */
 function NativeSelectOption({ className, ...props }: React.ComponentProps<"option">) {
-  return <option data-slot="native-select-option" className={cn("bg-background text-foreground", className)} {...props} />
+  void className
+  return <option data-slot="native-select-option" {...props} />
 }
 
 function NativeSelectOptGroup({ className, ...props }: React.ComponentProps<"optgroup">) {
-  return (
-    <optgroup
-      data-slot="native-select-optgroup"
-      className={cn("bg-background text-foreground", className)}
-      {...props}
-    />
-  )
+  void className
+  return <optgroup data-slot="native-select-optgroup" {...props} />
 }
 
 export { NativeSelect, NativeSelectOptGroup, NativeSelectOption }

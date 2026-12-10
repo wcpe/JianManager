@@ -43,8 +43,10 @@ test('平台历史曲线网格 + 时间范围 + 下钻节点级序列', async ({
     (r) => r.url().includes('/metrics/series') && r.request().method() === 'GET',
   )
   // 选中第一个真实节点选项（跳过占位「平台/节点…」项）。
-  const nodeOption = drill.locator('option').filter({ hasNotText: /平台|节点…|全部/ }).first()
-  await drill.selectOption(await nodeOption.getAttribute('value') ?? { index: 1 })
+  // Radix 化后选项仅在下拉打开时挂载（portal），原生 selectOption 不再适用：点开 trigger 再点选项。
+  await drill.click()
+  const nodeOption = page.getByRole('option').filter({ hasNotText: /平台|节点…|全部/ }).first()
+  await nodeOption.click()
   await seriesResp
   // 节点视图独有的磁盘/网络图标题渲染进网格，证明切到节点级 defs（6 图，末图在折叠下方，
   // 断言已挂载而非首屏可见）。

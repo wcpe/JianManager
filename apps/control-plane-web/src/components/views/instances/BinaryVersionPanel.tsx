@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { ArrowDownUp, Package } from 'lucide-react'
 
 import { Button } from '@jianmanager/ui/components/button'
-import { NativeSelect } from '@jianmanager/ui/components/native-select'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@jianmanager/ui/components/select'
 import { Panel } from '@jianmanager/ui/components/panel'
 import DangerConfirm from '@/components/views/common/DangerConfirm'
 
@@ -152,30 +152,50 @@ export default function BinaryVersionPanel({
       ? t('serverConsole.binaryVersionStopHint')
       : undefined
 
+  /* 跳过原因与已校验/未校验文案互斥（FR-584 验收修正）：跳过即未比对，并列排布字面
+     自相矛盾；长原因 truncate 单行省略、title 悬停取全文，不再随文案长度撑高面板。 */
+  const diskLine = view.diskCheckSkippedReason
+    ? `${t('serverConsole.binaryVersionDiskSkipped')}：${view.diskCheckSkippedReason}`
+    : view.diskSha256Checked
+      ? t('serverConsole.binaryVersionDiskChecked')
+      : t('serverConsole.binaryVersionDiskUnchecked')
+  const diskTestId = view.diskCheckSkippedReason
+    ? 'binary-version-disk-skipped'
+    : view.diskSha256Checked
+      ? 'binary-version-disk-checked'
+      : 'binary-version-disk-unchecked'
+
   return (
     <Panel
       data-testid="binary-version-panel"
       title={t('serverConsole.binaryVersionTitle')}
       icon={<Package className="size-3.5" />}
       bodyClassName="p-2.5"
-      actions={
+      // 未绑定实例（非二进制分发/未登记）：升级/回滚/选版本永远不可用，
+      // 整行禁用控件是纯占位——操作行整个省略，面板只留状态说明（FR-584 密度治理）。
+      actions={view.bound ? (
         <div className="flex items-center gap-2">
-          {/* 候选是制品库版本（数量随发布累积，可达数百）→ 原生下拉 + 统一外观 */}
-          <NativeSelect
-            aria-label={t('serverConsole.binaryVersionTargetLabel')}
-            value={target}
-            onChange={(e) => setTarget(e.target.value === '' ? '' : Number(e.target.value))}
+          {/* 候选是制品库版本。FR-584 验收修正：按用户要求从原生下拉换成 shadcn Select
+              统一全站控件观感；宽度上限保留——版本文件名可达数十字符（beacon-x.y.z-linux-amd64），
+              w-fit 自适应会把面板标题栏撑溢出，超长截断，完整名在下拉选项与升级确认框仍可见。
+              空选 sentinel：Radix SelectItem 不允许空字符串 value。 */}
+          <Select
+            value={target === '' ? '__none__' : String(target)}
+            onValueChange={(v) => setTarget(v === '__none__' ? '' : Number(v))}
             disabled={!view.bound || view.noLibraryVersion || instanceLive || !canWrite}
-            size="sm"
-            className="w-auto text-xs"
           >
-            <option value="">{t('serverConsole.binaryVersionPickTarget')}</option>
-            {view.candidates.map((c) => (
-              <option key={c.assetId} value={c.assetId}>
-                {c.version || c.filename} (asset#{c.assetId})
-              </option>
-            ))}
-          </NativeSelect>
+            <SelectTrigger aria-label={t('serverConsole.binaryVersionTargetLabel')} size="sm" className="w-auto max-w-40 text-xs xl:max-w-56">
+              <SelectValue placeholder={t('serverConsole.binaryVersionPickTarget')} />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="__none__">{t('serverConsole.binaryVersionPickTarget')}</SelectItem>
+              {view.candidates.map((c) => (
+                <SelectItem key={c.assetId} value={String(c.assetId)}>
+                  {c.version || c.filename} (asset#{c.assetId})
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
           <Button
             size="sm"
             disabled={target === '' || upgrading || !view.bound || instanceLive || !canWrite}
@@ -208,7 +228,7 @@ export default function BinaryVersionPanel({
             {t('serverConsole.binaryVersionRollback')}
           </Button>
         </div>
-      }
+      ) : undefined}
     >
       <div className="space-y-1.5 text-xs">
         <p className="text-meta text-muted-foreground">{t('serverConsole.binaryVersionHint')}</p>
@@ -233,21 +253,16 @@ export default function BinaryVersionPanel({
             {/* M-3：磁盘内容比对是「是否真的读过盘」的显式标记——
                 未校验（节点离线/文件过大/运行中）与「已核对且一致」必须区分开。
                 N-4：「读过但没算成」写成独立的跳过原因，绝不并入 driftDetected。 */}
-            {view.diskSha256Checked ? (
-              <p data-testid="binary-version-disk-checked" className="text-meta text-muted-foreground">
-                {t('serverConsole.binaryVersionDiskChecked')}
-              </p>
-            ) : (
-              <p data-testid="binary-version-disk-unchecked" className="text-meta text-muted-foreground">
-                {t('serverConsole.binaryVersionDiskUnchecked')}
-              </p>
+            {/* 磁盘校验状态合并为一行：校验态+跳过原因同属一行诊断信息，
+                原三行竖排占掉面板一半高度（FR-584 密度治理）。 */}
+            <p data-testid={diskTestId} className="truncate text-meta text-muted-foreground" title={diskLine}>
+              {diskLine}
+            </p>
+            {/* 停止要求提示只在实例运行中显示：已停止时该约束已满足，常驻一行是纯占垂直空间。
+                运行中按钮禁用态的 tooltip（changeBlockedTitle）同款文案外，此处给不悬停的用户一个可见说明。 */}
+            {instanceLive && (
+              <p data-testid="binary-version-stop-hint" className="text-meta text-status-warning">{t('serverConsole.binaryVersionStopHint')}</p>
             )}
-            {view.diskCheckSkippedReason && (
-              <p data-testid="binary-version-disk-skipped" className="text-meta text-muted-foreground">
-                {t('serverConsole.binaryVersionDiskSkipped')}：{view.diskCheckSkippedReason}
-              </p>
-            )}
-            <p className="text-meta text-muted-foreground">{t('serverConsole.binaryVersionStopHint')}</p>
           </>
         )}
       </div>
@@ -298,18 +313,20 @@ function BinaryVersionSummary({ view }: { view: BinaryVersionView }) {
   const { t } = useTranslation()
   return (
     <>
+      {/* sha 摘要并进当前版本行（FR-584 密度治理）：独立一行只有 16 个字符的信息量，
+          竖排三行压缩为两行；完整 sha 仍在 title 悬停可取。 */}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <span className="text-muted-foreground">{t('serverConsole.binaryVersionCurrent')}</span>
         <span data-testid="binary-version-current" className="font-mono text-foreground">
           {view.currentVersion || view.currentFilename || '—'}
         </span>
         {view.currentAssetId > 0 && <span className="font-mono text-muted-foreground">asset#{view.currentAssetId}</span>}
+        {view.currentSha256 && (
+          <span className="font-mono text-meta text-muted-foreground" title={view.currentSha256}>
+            sha256 {view.currentSha256.slice(0, 12)}…
+          </span>
+        )}
       </div>
-      {view.currentSha256 && (
-        <div className="truncate font-mono text-meta text-muted-foreground" title={view.currentSha256}>
-          sha256 {view.currentSha256.slice(0, 16)}…
-        </div>
-      )}
       {view.hasRollback && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <span className="text-muted-foreground">{t('serverConsole.binaryVersionPrevious')}</span>

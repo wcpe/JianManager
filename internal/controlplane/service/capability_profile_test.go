@@ -15,9 +15,11 @@ func TestProfileFor_BuiltinProfiles(t *testing.T) {
 	assert.True(t, backend.MCSemantics)
 	assert.Equal(t, []model.Capability{
 		model.CapOverview, model.CapTerminal, model.CapFiles, model.CapPlugins,
-		model.CapMetrics, model.CapPlayers, model.CapBusiness, model.CapBot, model.CapBackup,
+		model.CapMetrics, model.CapPlayers, model.CapBusiness, model.CapBot,
+		model.CapProcess, // 进程页签（FR-584 补落）：后端同是 java 进程，JVM 启动参数编辑需要入口
+		model.CapSettings, model.CapBackup,
 		model.CapClone, // 动作级能力（不落 Tab）：仅后端子服可克隆
-	}, backend.Capabilities, "backend = 现有 9 Tab + 动作级 clone")
+	}, backend.Capabilities, "backend = 10 Tab（含 process）+ 动作级 clone")
 
 	proxy := ProfileFor(model.InstanceTypeMinecraftJava, model.InstanceRoleProxy)
 	assert.False(t, proxy.MCSemantics)
@@ -31,7 +33,7 @@ func TestProfileFor_BuiltinProfiles(t *testing.T) {
 		assert.False(t, p.MCSemantics)
 		assert.Equal(t, []model.Capability{
 			model.CapOverview, model.CapTerminal, model.CapFiles,
-			model.CapProcess, model.CapHealth, model.CapConfig, model.CapBackup,
+			model.CapProcess, model.CapHealth, model.CapConfig, model.CapSettings, model.CapBackup,
 		}, p.Capabilities, "generic/%s 无任何 MC 专有能力", role)
 		for _, mc := range []model.Capability{model.CapMetrics, model.CapPlugins, model.CapPlayers, model.CapBusiness, model.CapBot} {
 			assert.NotContains(t, p.Capabilities, mc)
@@ -55,7 +57,7 @@ func TestProfileFor_CloneCapabilityBackendOnly(t *testing.T) {
 func TestProfileFor_UnknownFallsBack(t *testing.T) {
 	p := ProfileFor(model.InstanceType("mythical_binary"), model.InstanceRole("wizard"))
 	assert.Equal(t, []model.Capability{
-		model.CapOverview, model.CapTerminal, model.CapFiles, model.CapBackup,
+		model.CapOverview, model.CapTerminal, model.CapFiles, model.CapSettings, model.CapBackup,
 	}, p.Capabilities)
 	assert.False(t, p.MCSemantics)
 	// 回退时仍如实反映实例两轴。

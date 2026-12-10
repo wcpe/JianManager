@@ -23,7 +23,7 @@ import InstanceConsolePage from './InstanceConsolePage'
  *
  * 面板落位（按能力画像；三种画像都命中，不产生幽灵页签）：
  * - 快照 → 「备份定时」页签（与备份同页签：归档 vs 时间点，单一归属）
- * - 配额 / 二进制版本 → 「概览」页签（overview 是所有画像都存在的唯一 Tab）
+ * - 配额 / 二进制版本 → 「设置」页签（settings 与 overview 同为全画像通用能力）
  */
 
 /** 
@@ -238,7 +238,7 @@ describe('实例控制台 快照 / 配额 / 二进制版本（467/468）', () =>
   it('配额面板：显示限额、来源与强制档位；docker 模式不标注降级', async () => {
     db<MockInstance>('instances').update(3, { status: 'RUNNING' })
     renderWithProviders(<InstanceConsolePage instanceId={3} />, { route: '/instances/3' })
-    await gotoTab('概览')
+    await gotoTab('设置')
 
     const panel = await screen.findByTestId('quota-panel')
     // 实例 3 种子 memLimitMb=2048 → 内存行显示实例级来源（限额与「/」同处一个元素）。
@@ -256,7 +256,7 @@ describe('实例控制台 快照 / 配额 / 二进制版本（467/468）', () =>
   it('配额面板：非 docker 模式如实标注无法内核级限流', async () => {
     // 实例 1（survival-1）种子 processType=daemon。
     renderWithProviders(<InstanceConsolePage instanceId={1} />, { route: '/instances/1' })
-    await gotoTab('概览')
+    await gotoTab('设置')
 
     const panel = await screen.findByTestId('quota-panel')
     expect(await within(panel).findByTestId('quota-throttle-unsupported')).toHaveTextContent('非 docker')
@@ -265,7 +265,7 @@ describe('实例控制台 快照 / 配额 / 二进制版本（467/468）', () =>
   it('配额面板：无组实例的磁盘来源为「不限」，不得谎报「组派生」', async () => {
     // W-17：mock 原先无条件回 diskSource='group'。实例 9（server-0009）不属于任何实例分组。
     renderWithProviders(<InstanceConsolePage instanceId={9} />, { route: '/instances/9' })
-    await gotoTab('概览')
+    await gotoTab('设置')
 
     const panel = await screen.findByTestId('quota-panel')
     const diskRow = (await within(panel).findByText('磁盘')).closest('li')
@@ -279,7 +279,7 @@ describe('实例控制台 快照 / 配额 / 二进制版本（467/468）', () =>
     // 使 spec §2.4 要求的「待收紧限额」（R7 恢复即清零）在 UI 上不可见。
     db<MockInstance>('instances').update(3, { throttleCpuLimit: 0.75, throttleMemLimitMb: 1024 })
     renderWithProviders(<InstanceConsolePage instanceId={3} />, { route: '/instances/3' })
-    await gotoTab('概览')
+    await gotoTab('设置')
 
     const panel = await screen.findByTestId('quota-panel')
     const pending = await within(panel).findByTestId('quota-throttle-pending')
@@ -293,7 +293,7 @@ describe('实例控制台 快照 / 配额 / 二进制版本（467/468）', () =>
     // W-01：原先 `isLoading || !quota` 在请求失败后恒真 → 永久「加载中…」。
     mockInject('get', '/instances/:id/quota', { kind: 'status', status: 500 })
     renderWithProviders(<InstanceConsolePage instanceId={3} />, { route: '/instances/3' })
-    await gotoTab('概览')
+    await gotoTab('设置')
 
     const panel = await screen.findByTestId('quota-panel')
     const err = await within(panel).findByTestId('quota-error')
@@ -307,13 +307,15 @@ describe('实例控制台 快照 / 配额 / 二进制版本（467/468）', () =>
     // 实例 30 种子 status=RUNNING → 先停服，否则按钮被运行态守卫禁用（W-06 的另一条用例覆盖）。
     db<MockInstance>('instances').update(30, { status: 'STOPPED' })
     renderWithProviders(<InstanceConsolePage instanceId={30} />, { route: '/instances/30' })
-    await gotoTab('概览')
+    const user = await gotoTab('设置')
 
     const panel = await screen.findByTestId('binary-version-panel')
     const current = await within(panel).findByTestId('binary-version-current')
     expect(current).toHaveTextContent('1.1.0')
-    // 候选下拉含可升级版本。
-    expect(within(panel).getByRole('option', { name: /1\.2\.0/ })).toBeInTheDocument()
+    // 候选下拉含可升级版本（Radix 选项仅打开时挂载：点开断言后 Esc 关闭）。
+    await user.click(within(panel).getByRole('combobox'))
+    expect(await screen.findByRole('option', { name: /1\.2\.0/ })).toBeInTheDocument()
+    await user.keyboard('{Escape}')
     // W-07：mock 现预置回滚点 → 回滚按钮**可用**（原先 hasRollback 恒 false、按钮永远禁用，
     // 回滚的二次确认路径在 mock 下完全不可达）。
     expect(within(panel).getByRole('button', { name: /回滚上一版本/ })).toBeEnabled()
@@ -323,7 +325,7 @@ describe('实例控制台 快照 / 配额 / 二进制版本（467/468）', () =>
     // W-06：原先只看绑定与 pending，运行态仍可点、靠后端 409 兜；同页签备份恢复已按状态禁用。
     // 实例 30 种子 RUNNING。
     renderWithProviders(<InstanceConsolePage instanceId={30} />, { route: '/instances/30' })
-    await gotoTab('概览')
+    await gotoTab('设置')
 
     const panel = await screen.findByTestId('binary-version-panel')
     await within(panel).findByTestId('binary-version-current')
@@ -340,13 +342,14 @@ describe('实例控制台 快照 / 配额 / 二进制版本（467/468）', () =>
     grantGroupAdmin()
     db<MockInstance>('instances').update(30, { status: 'STOPPED' })
     renderWithProviders(<InstanceConsolePage instanceId={30} />, { route: '/instances/30' })
-    const user = await gotoTab('概览')
+    const user = await gotoTab('设置')
 
     const panel = await screen.findByTestId('binary-version-panel')
     await within(panel).findByTestId('binary-version-current')
     // 升级按钮在未选目标版本时即禁用，故先等下拉可用。
     await waitFor(() => expect(within(panel).getByRole('combobox')).toBeEnabled())
-    await user.selectOptions(within(panel).getByRole('combobox'), within(panel).getByRole('option', { name: /1\.2\.0/ }))
+    await user.click(within(panel).getByRole('combobox'))
+    await user.click(await screen.findByRole('option', { name: /1\.2\.0/ }))
     await user.click(within(panel).getByRole('button', { name: '升级' }))
 
     const dialog = await screen.findByRole('dialog')
@@ -366,7 +369,7 @@ describe('实例控制台 快照 / 配额 / 二进制版本（467/468）', () =>
     grantGroupAdmin()
     db<MockInstance>('instances').update(30, { status: 'STOPPED' })
     renderWithProviders(<InstanceConsolePage instanceId={30} />, { route: '/instances/30' })
-    const user = await gotoTab('概览')
+    const user = await gotoTab('设置')
 
     const panel = await screen.findByTestId('binary-version-panel')
     expect(await within(panel).findByTestId('binary-version-current')).toHaveTextContent('1.1.0')
@@ -386,7 +389,7 @@ describe('实例控制台 快照 / 配额 / 二进制版本（467/468）', () =>
     // W-01：原先 `isLoading || !view` 在请求失败后恒真 → 永久「加载中…」。
     mockInject('get', '/instances/:id/binary-version', { kind: 'status', status: 500 })
     renderWithProviders(<InstanceConsolePage instanceId={30} />, { route: '/instances/30' })
-    await gotoTab('概览')
+    await gotoTab('设置')
 
     const panel = await screen.findByTestId('binary-version-panel')
     const err = await within(panel).findByTestId('binary-version-error')
@@ -397,7 +400,7 @@ describe('实例控制台 快照 / 配额 / 二进制版本（467/468）', () =>
 
   it('二进制版本面板：非二进制实例给出明确的「未登记绑定」提示', async () => {
     renderWithProviders(<InstanceConsolePage instanceId={1} />, { route: '/instances/1' })
-    await gotoTab('概览')
+    await gotoTab('设置')
 
     const panel = await screen.findByTestId('binary-version-panel')
     expect(await within(panel).findByTestId('binary-version-unbound')).toHaveTextContent('未登记二进制版本绑定')
@@ -441,7 +444,7 @@ describe('实例控制台新面板的前端权限门禁（W-10，只读角色）
   it('二进制版本面板：无 instance.write 时升级与回滚按钮禁用并给出原因', async () => {
     db<MockInstance>('instances').update(30, { status: 'STOPPED' })
     renderWithProviders(<InstanceConsolePage instanceId={30} />, { route: '/instances/30' })
-    await gotoTab('概览')
+    await gotoTab('设置')
 
     const panel = await screen.findByTestId('binary-version-panel')
     // 只读角色仍看得到版本信息（持 instance.read）。

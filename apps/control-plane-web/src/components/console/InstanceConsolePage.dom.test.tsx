@@ -33,7 +33,13 @@ describe('InstanceConsolePage', () => {
     // 瘦身顶栏：标题只留实例名，「服务器控制台 /」前缀与副标题已删；
     // 「打开终端」按钮亦删（控制台就是一个页签，无需重复入口）。
     expect(await screen.findByRole('heading', { name: 'survival-1' })).toBeInTheDocument()
-    expect(screen.getByText('运行')).toBeInTheDocument()
+    // 「运行」状态文本与运行组标签同形（分组标签化后同屏两处），按存在性断言。
+    expect(screen.getAllByText('运行').length).toBeGreaterThanOrEqual(1)
+    // 页签分组小标签：run/config/observe/ops 组标签各一处（mc backend 无 network/system 组首差异——
+    // process 属 system 组且 mc backend 已有 process 能力，system 标签亦应出现）。
+    for (const g of ['run', 'config', 'observe', 'ops', 'system']) {
+      expect(document.querySelector(`[data-tab-group="${g}"]`)).toBeInTheDocument()
+    }
     expect(screen.queryByRole('button', { name: /打开终端/ })).not.toBeInTheDocument()
 
     for (const tab of ['概览', '控制台', '文件配置', '监控', '玩家', '插件', '备份定时', '业务', 'Bot']) {
@@ -41,10 +47,12 @@ describe('InstanceConsolePage', () => {
       expect(screen.getByRole('tab', { name: tab })).toBeInTheDocument()
     }
 
-    // CPU/内存 现在顶栏指标条与概览 KPI 卡各出现一次。
-    expect(screen.getAllByText('CPU')).toHaveLength(2)
-    expect(screen.getAllByText('内存')).toHaveLength(2)
+    // 密度治理（FR-584）：概览页签内 KPI 卡已覆盖指标条数字字段，指标条数字段在概览省略——
+    // CPU/内存/TPS/MSPT 在概览各只出现一次（KPI 卡），不再同屏双份。
+    expect(screen.getAllByText('CPU')).toHaveLength(1)
+    expect(screen.getAllByText('内存')).toHaveLength(1)
     expect(screen.getAllByText('TPS').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('MSPT').length).toBeGreaterThan(0)
     // 三卡合流：「最近事件 / 关注事项 / 崩溃诊断」并为一条「动态与告警」流。
     expect(screen.getByText('动态与告警')).toBeInTheDocument()
     expect(screen.queryByText('最近事件')).toBeNull()

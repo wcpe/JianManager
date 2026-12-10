@@ -1665,7 +1665,8 @@
       "memoryNoLimit": "未设置内存上限，显示实际已用内存",
       "playersUnavailable": "在线人数需要 ServerProbe、SLP 或 Query 上报",
       "players": "在线",
-      "tpsUnavailable": "TPS 需要 ServerProbe 上报"
+      "tpsUnavailable": "TPS 需要 ServerProbe 上报",
+      "stoppedNoMetrics": "已停止，无实时资源占用"
     },
     "overview": {
       "title": "服务器运行概览",
@@ -4605,7 +4606,12 @@
     "proxySafety": "出站代理只作用于下载类 HTTP 请求（JDK / 自更新 / 制品 / 服务端 jar）。Worker 与主控之间的 gRPC 通道不经过它，代理配错不会导致节点失联。",
     "dirtyHint": "有未保存修改",
     "cleanHint": "无改动",
-    "dirtyInvalid": "存在非法值，修正后才能保存"
+    "dirtyInvalid": "存在非法值，修正后才能保存",
+    "motionLevel": "动效强度",
+    "motionLevelDesc": "全站动画与过渡的强度分级：精简档装饰动画静止、过渡瞬时完成；关闭档全部禁用，适合低配设备与远程桌面",
+    "motionLevelFull": "完整",
+    "motionLevelReduced": "精简",
+    "motionLevelOff": "关闭"
   },
   "nodeProxy": {
     "title": "出站代理",
@@ -4887,7 +4893,6 @@
     "instanceTabs": "实例页签",
     "viewAllLogs": "查看全部日志",
     "moreActions": "更多操作",
-    "tpsSparklineAria": "近 1 小时 TPS 走势：均值 {{avg}}，最低 {{min}}，最高 {{max}}",
     "watch": {
       "crashed": "服务器处于崩溃状态，请检查启动日志",
       "transition": "服务器处于过渡态，操作按钮已收敛",
@@ -4903,7 +4908,14 @@
     "config": "配置",
     "nonMcTitle": "世界语义指标",
     "nonMcHint": "该实例不适用 TPS/世界指标（非 MC 世界语义）；进程与端口健康见对应页签。",
-    "loadFailed": "服务器信息加载失败"
+    "loadFailed": "服务器信息加载失败",
+    "settings": "设置",
+    "tabGroupRun": "运行",
+    "tabGroupConfig": "配置",
+    "tabGroupObserve": "观测",
+    "tabGroupOps": "运营",
+    "tabGroupNetwork": "网络",
+    "tabGroupSystem": "系统"
   },
   "palette": {
     "title": "命令面板",
@@ -6130,7 +6142,26 @@
     "launchTitle": "启动参数",
     "launchCommand": "启动命令",
     "launchPlaceholder": "如 ./beacon-1.1.0-linux-amd64 --config config.yaml",
-    "launchHint": "变更对下次启动生效；编辑启动规格需实例管理权限。"
+    "launchHint": "变更对下次启动生效；编辑启动规格需实例管理权限。",
+    "launchEditRaw": "直接编辑命令",
+    "launchEditStructured": "结构化编辑",
+    "launchPreviewHint": "结构化编辑模式：命令由上方字段生成，点此切回直接编辑",
+    "launchStructuredHint": "内存/GC/jar/参数分项编辑，实时合成启动命令；变更对下次启动生效。",
+    "jvmXms": "初始内存",
+    "jvmXmsHint": "JVM 初始堆大小（-Xms）；留空则不指定，由 JVM 自适应",
+    "jvmXmx": "最大内存",
+    "jvmXmxHint": "JVM 最大堆大小（-Xmx）；留空则不指定",
+    "jvmGc": "GC 算法",
+    "jvmGcHint": "垃圾回收器（-XX:+Use…）；默认=不显式指定，JVM 自选",
+    "jvmGcDefault": "默认（不指定）",
+    "jvmJar": "jar 文件",
+    "jvmJarHint": "-jar 目标：服务端核心 jar 路径",
+    "jvmProgArgs": "程序参数",
+    "jvmProgArgsHint": "jar 之后传给服务端的参数（如 nogui --port 25565）",
+    "jvmExtra": "额外 JVM 参数",
+    "jvmExtraHint": "其他 JVM 标志，原样保序透传（-D/-XX/-ea 等，空格分隔）",
+    "jvmBin": "java 路径",
+    "jvmBinHint": "java 可执行文件名或全路径（如 java 或 /usr/lib/jvm/bin/java）"
   },
   "config2": {
     "title": "配置文件",

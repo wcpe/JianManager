@@ -353,16 +353,25 @@ export function InstanceWorktableCard({
         </div>
       </div>
 
-      <div className="mt-2 shrink-0 space-y-1.5">
-        <ResourceLine icon={<Cpu className="size-3" />} label={t('nodes.cpu')} pct={cpuPct} valueLabel={cpuLabel} />
-        <ResourceLine
-          icon={<MemoryStick className="size-3" />}
-          label={t('nodes.memory')}
-          pct={memPct}
-          valueLabel={memLabel}
-          hint={memMax == null ? t('instances.card.memoryNoLimit', '未设置内存上限，显示实际已用内存') : undefined}
-        />
-      </div>
+      {running ? (
+        <div className="mt-2 shrink-0 space-y-1.5">
+          <ResourceLine icon={<Cpu className="size-3" />} label={t('nodes.cpu')} pct={cpuPct} valueLabel={cpuLabel} />
+          <ResourceLine
+            icon={<MemoryStick className="size-3" />}
+            label={t('nodes.memory')}
+            pct={memPct}
+            valueLabel={memLabel}
+            hint={memMax == null ? t('instances.card.memoryNoLimit', '未设置内存上限，显示实际已用内存') : undefined}
+          />
+        </div>
+      ) : (
+        /* 停止态：资源行只剩 `--` 占位是 40% 面积无信息的根源（审计实测）——
+           折叠为一行状态摘要，省下的纵向空间还给卡片呼吸感。 */
+        <div className="mt-2 flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground">
+          <Cpu className="size-3 shrink-0" aria-hidden />
+          <span>{t('instances.card.stoppedNoMetrics', '已停止，无实时资源占用')}</span>
+        </div>
+      )}
 
       <div className="mt-auto flex min-w-0 shrink-0 items-end gap-2 border-t pt-2">
         <span
@@ -373,7 +382,14 @@ export function InstanceWorktableCard({
             <Users className="size-3 shrink-0" aria-hidden />
             {t('instances.card.players', '在线人数')}
           </span>
-          <span className={cn('truncate text-xs font-semibold tabular-nums', running && !playersAvailable ? 'font-normal text-muted-foreground' : 'text-primary')}>
+          <span className={cn(
+            'truncate text-xs font-semibold tabular-nums',
+            running && !playersAvailable
+              ? 'font-normal text-muted-foreground'
+              : playersAvailable && maxPlayersAvailable && onlinePlayers != null && maxPlayers != null && onlinePlayers >= maxPlayers
+                ? 'text-status-warning'
+                : 'text-primary',
+          )}>
             {playersLabel}
           </span>
         </span>
@@ -386,7 +402,12 @@ export function InstanceWorktableCard({
               <Zap className="size-3 shrink-0" aria-hidden />
               TPS
             </span>
-            <span className="truncate text-xs tabular-nums text-muted-foreground">{tpsLabel}</span>
+            <span className={cn(
+              'truncate text-xs font-semibold tabular-nums',
+              tpsAvailable && tps != null
+                ? tps < 16 ? 'text-status-danger' : tps < 18 ? 'text-status-warning' : 'text-status-success'
+                : 'font-normal text-muted-foreground',
+            )}>{tpsLabel}</span>
           </span>
         )}
         <div className="ml-auto flex items-center gap-1" onClick={(e) => e.stopPropagation()}>

@@ -14,10 +14,11 @@ import InstanceConsolePage from './InstanceConsolePage'
  * - 仅直探（SLP）：探针缺失 TPS「不可用」，在线数回落 SLP 真实值。
  * - 三源皆无：TPS/在线均「不可用」，无来源芯片（不显示 0）。
  */
-function kpiValue(label: string): HTMLElement {
-  const labelEl = screen.getAllByText(label).find((el) => el.tagName === 'P')
-  expect(labelEl, `未找到 KPI 标签「${label}」`).toBeTruthy()
-  return within(labelEl!.parentElement as HTMLElement).getAllByRole('paragraph')[1] as HTMLElement
+function vitalValue(label: string): HTMLElement {
+  // 页眉 vitals 分段（密度治理后 KPI 卡行已并入页眉）：label 在 muted <span>，值在同 wrapper 的 <b>。
+  const labelEl = screen.getAllByText(label).find((el) => el.tagName === 'SPAN' && el.parentElement?.querySelector('b'))
+  expect(labelEl, `未找到 vitals 标签「${label}」`).toBeTruthy()
+  return labelEl!.parentElement!.querySelector('b') as HTMLElement
 }
 
 function stubMetrics(body: Record<string, unknown>) {
@@ -67,9 +68,9 @@ describe('InstanceConsolePage 采集优先级链三态（447）', () => {
     })
     renderWithProviders(<InstanceConsolePage instanceId={1} />, { route: '/instances/1' })
 
-    // 顶栏 + 概览 KPI 各一处「12/20」；await 到数据就绪再断言（instance 未就绪时页面早退）。
+    // 概览 KPI 卡行已并入页眉 vitals，「12/20」仅顶栏一处；await 到数据就绪再断言。
     expect(await screen.findAllByText('12/20')).not.toHaveLength(0)
-    expect(kpiValue('TPS')).toHaveTextContent('19.8')
+    expect(vitalValue('TPS')).toHaveTextContent('19.8')
 
     const chip = document.querySelector('[data-metric-sources]') as HTMLElement
     expect(chip).not.toBeNull()
@@ -94,7 +95,7 @@ describe('InstanceConsolePage 采集优先级链三态（447）', () => {
     renderWithProviders(<InstanceConsolePage instanceId={1} />, { route: '/instances/1' })
 
     expect(await screen.findAllByText('7/30')).not.toHaveLength(0)
-    expect(kpiValue('TPS')).toHaveTextContent('不可用')
+    expect(vitalValue('TPS')).toHaveTextContent('不可用')
 
     const chip = document.querySelector('[data-metric-sources]') as HTMLElement
     expect(chip).toHaveAttribute('data-metric-sources', 'slp')
@@ -117,8 +118,8 @@ describe('InstanceConsolePage 采集优先级链三态（447）', () => {
     renderWithProviders(<InstanceConsolePage instanceId={1} />, { route: '/instances/1' })
 
     expect(await screen.findByText('ServerProbe 未连接')).toBeInTheDocument()
-    expect(kpiValue('TPS')).toHaveTextContent('不可用')
-    expect(kpiValue('在线')).toHaveTextContent('不可用')
+    expect(vitalValue('TPS')).toHaveTextContent('不可用')
+    expect(vitalValue('在线')).toHaveTextContent('不可用')
     expect(document.querySelector('[data-metric-sources]')).toBeNull()
   })
 })

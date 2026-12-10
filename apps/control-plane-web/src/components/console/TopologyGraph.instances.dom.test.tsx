@@ -1,3 +1,4 @@
+import { selectValueLike } from '@/test/select-like'
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -53,7 +54,7 @@ describe('TopologyGraph（完整网络视图）', () => {
     await screen.findByText('survival-proxy')
     await waitFor(() => expect(bandLabels().length).toBeGreaterThan(0))
 
-    await user.selectOptions(screen.getByTestId('topology-dimension'), 'role')
+    await selectValueLike(user, screen.getByTestId('topology-dimension'), 'role');
     await waitFor(() => {
       const labels = bandLabels()
       // 角色维度：带名取角色原值（backend/proxy/beacon/universal），不再按大区/小区。
@@ -62,7 +63,7 @@ describe('TopologyGraph（完整网络视图）', () => {
       expect(labels).not.toContain('未分组')
     })
 
-    await user.selectOptions(screen.getByTestId('topology-dimension'), 'network')
+    await selectValueLike(user, screen.getByTestId('topology-dimension'), 'network');
     await waitFor(() => {
       const labels = bandLabels()
       expect(labels).toContain('creative')
@@ -71,7 +72,7 @@ describe('TopologyGraph（完整网络视图）', () => {
       expect(labels[labels.length - 1]).toBe('未分组')
     })
 
-    await user.selectOptions(screen.getByTestId('topology-dimension'), 'groupTree')
+    await selectValueLike(user, screen.getByTestId('topology-dimension'), 'groupTree');
     await waitFor(() => {
       const labels = bandLabels()
       // 组织分组维度：按实例分组树分带（组名 + 祖先路径），**不是**群组名。
@@ -83,7 +84,7 @@ describe('TopologyGraph（完整网络视图）', () => {
       expect(labels[labels.length - 1]).toBe('未分组')
     })
 
-    await user.selectOptions(screen.getByTestId('topology-dimension'), 'none')
+    await selectValueLike(user, screen.getByTestId('topology-dimension'), 'none');
     await waitFor(() => expect(bandLabels()).toEqual(['未分组']))
   })
 
