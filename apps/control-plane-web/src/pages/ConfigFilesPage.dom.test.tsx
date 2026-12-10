@@ -1,3 +1,4 @@
+import { selectValueLike } from '@/test/select-like'
 import { describe, expect, it, vi } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -119,7 +120,7 @@ describe('ConfigFilesPage（配置文件列表）', () => {
     await user.click(screen.getByTestId('config-file-create'))
     const dialog = await screen.findByRole('dialog')
     await user.type(within(dialog).getByLabelText('名称'), 'server.properties')
-    await user.selectOptions(within(dialog).getByLabelText('格式'), 'properties')
+    await selectValueLike(user, within(dialog).getByLabelText('格式'), 'properties');
     await user.click(screen.getByTestId('config-file-submit'))
 
     expect(await screen.findByText('server.properties')).toBeInTheDocument()

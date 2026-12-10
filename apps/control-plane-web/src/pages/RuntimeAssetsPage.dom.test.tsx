@@ -1,3 +1,4 @@
+import { selectValueLike } from '@/test/select-like'
 import { describe, it, expect } from 'vitest'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -184,7 +185,7 @@ describe('RuntimeAssetsPage（mock 假后端）', () => {
     expect(within(dialog).getByText('导入制品到制品库')).toBeInTheDocument()
 
     // 选类型 plugin + 命名 + 选文件（命名保证断言不依赖 jsdom 对 File 名的处理）。
-    await user.selectOptions(within(dialog).getByLabelText('类型'), 'plugin')
+    await selectValueLike(user, within(dialog).getByLabelText('类型'), 'plugin');
     await user.type(within(dialog).getByLabelText('名称（可选）'), 'MyImportedPlugin')
     const fileInput = within(dialog).getByLabelText('文件') as HTMLInputElement
     await user.upload(fileInput, new File(['jarbytes'], 'MyImportedPlugin-1.0.jar', { type: 'application/java-archive' }))

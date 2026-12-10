@@ -1,3 +1,4 @@
+import { pickOptionAt, selectValueLike } from '@/test/select-like'
 import { describe, expect, it } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -112,11 +113,8 @@ function renderPage(overrides: { discover?: typeof DISCOVER_BODY } = {}) {
 /** 选中第一个实例（假后端实例列表由 devmock 播种）。 */
 async function pickFirstInstance(user: ReturnType<typeof userEvent.setup>) {
   const select = await screen.findByTestId('adopt-instance-select')
-  await waitFor(() => {
-    expect(within(select).getAllByRole('option').length).toBeGreaterThan(1)
-  })
-  const option = within(select).getAllByRole('option')[1]
-  await user.selectOptions(select, option)
+  // Radix 选项仅打开时挂载、不再常驻 DOM：[0] 是占位项，第一个实例在 [1]。
+  await pickOptionAt(user, select, 1)
 }
 
 describe('ConfigAdoptPage（配置纳管）', () => {

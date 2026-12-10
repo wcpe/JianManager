@@ -1,3 +1,4 @@
+import { selectValueLike } from '@/test/select-like'
 import { describe, it, expect } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -149,7 +150,7 @@ describe('TopologyGraph（335 拓扑图受控视图）', () => {
     // 挂载即通知一次（region → false）。
     expect(calls).toEqual([false])
 
-    await user.selectOptions(screen.getByLabelText('层级'), 'groupTree')
+    await selectValueLike(user, screen.getByLabelText('层级'), 'groupTree');
     expect(calls.at(-1)).toBe(true)
   })
 
@@ -168,7 +169,7 @@ describe('TopologyGraph（335 拓扑图受控视图）', () => {
         ],
       }),
     })
-    await user.selectOptions(screen.getByLabelText('层级'), 'groupTree')
+    await selectValueLike(user, screen.getByLabelText('层级'), 'groupTree');
     expect(screen.getByText(/生产大区/)).toBeInTheDocument()
   })
 

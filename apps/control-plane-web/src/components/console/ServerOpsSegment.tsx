@@ -5,6 +5,8 @@ import { dispatchBusiness } from '@/api/business'
 import { executeBusinessBatch, previewBusinessBatch } from '@/api/businessBatch'
 import { newUUID } from '@/lib/shared/uuid'
 import { Button } from '@jianmanager/ui/components/button'
+import { Checkbox } from '@jianmanager/ui/components/checkbox'
+import { NativeSelect } from '@jianmanager/ui/components/native-select'
 import { Input } from '@jianmanager/ui/components/input'
 import {
   Dialog,
@@ -559,11 +561,10 @@ function RuntimeSettingRow({
         <span className="text-xs text-muted-foreground" title={setting.hint}>
           {setting.label}
         </span>
-        <input
-          type="checkbox"
+        <Checkbox
           checked={setting.value === true}
           disabled={busy}
-          onChange={(event) => onSave(event.currentTarget.checked)}
+          onCheckedChange={(v) => onSave(v === true)}
           aria-label={setting.label}
         />
       </div>
@@ -576,11 +577,12 @@ function RuntimeSettingRow({
         <span className="text-xs text-muted-foreground" title={setting.hint}>
           {setting.label}
         </span>
-        <select
-          className="rounded border bg-transparent px-1 text-xs"
+        <NativeSelect
+          className="w-auto text-xs"
+          size="sm"
           value={String(setting.value ?? '')}
           disabled={busy}
-          onChange={(event) => onSave(event.currentTarget.value)}
+          onChange={(event) => onSave(event.target.value)}
           aria-label={setting.label}
         >
           {setting.options.map((option) => (
@@ -588,7 +590,7 @@ function RuntimeSettingRow({
               {option}
             </option>
           ))}
-        </select>
+        </NativeSelect>
       </div>
     )
   }
