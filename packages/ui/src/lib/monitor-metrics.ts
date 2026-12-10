@@ -21,6 +21,8 @@ export interface PlotSeries {
   color?: string
   /** 该序列的数值格式（对比图据此选 Y 轴/hover 格式器；缺省由调用方统一格式化）。 */
   format?: ValueFormat
+  /** 指标含义简述（FR-587）：hover/钉住面板里以信息图标+说明呈现，走 i18n 文案。 */
+  description?: string
   points: { ts: string; value: number | null }[]
 }
 
