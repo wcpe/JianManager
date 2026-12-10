@@ -339,7 +339,8 @@ export function TimeSeriesChart({
                     </div>
                     {payload.map((entry) => {
                       const num = typeof entry.value === 'number' ? entry.value : Number(entry.value)
-                      const desc = series.find((x) => x.name === entry.name)?.description
+                      // 按 dataKey 而非 name 匹配：同名序列不串描述（payload 自带 dataKey）
+                      const desc = series.find((x) => x.key === String(entry.dataKey))?.description
                       return (
                         <div key={String(entry.name)}>
                           <div style={{ display: 'flex', gap: 8, justifyContent: 'space-between', alignItems: 'center' }}>
