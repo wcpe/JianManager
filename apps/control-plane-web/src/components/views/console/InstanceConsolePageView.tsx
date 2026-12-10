@@ -340,11 +340,11 @@ export function InstanceConsolePageView({
                 <span aria-hidden>·</span>
                 <span className="font-mono">:{instance.serverPort || '—'}</span>
                 {/* 运行时长/uuid 是次级信息：单行页眉宽度预算紧张，宽屏以下逐级让位
-                    （xl 以下藏 uuid、lg 以下藏运行时长），tooltip 与概览仍可查。 */}
+                    （2100px 以下藏 uuid——单行模式零冗余的 70px 安全余量来源、lg 以下藏运行时长），tooltip 与概览仍可查。 */}
                 <span aria-hidden className="hidden lg:inline">·</span>
                 <span className="hidden whitespace-nowrap lg:inline">{t('serverConsole.uptime')} <em className="font-mono not-italic text-foreground">{formatUptime(metrics?.uptimeSeconds)}</em></span>
-                <span aria-hidden className="hidden xl:inline">·</span>
-                <span className="hidden font-mono xl:inline">{instance.uuid.slice(0, 8)}</span>
+                <span aria-hidden className="hidden min-[2100px]:inline">·</span>
+                <span className="hidden font-mono min-[2100px]:inline">{instance.uuid.slice(0, 8)}</span>
               </div>
             </div>
             {/* vitals 带（页眉信息架构主体）：TPS/MSPT/在线/告警为数字段，CPU/内存/磁盘
