@@ -1089,6 +1089,7 @@ QQGatewayConnection ──1:N──▶ QQDiscoveredGroup  # FR-495（逻辑归�
 | instance_config_versions (V2) | instance_id(FK), file_path, content, author, created_at |
 | file_versions (V2) | instance_id(FK), file_path, content_hash, content(base64,二进制安全), size, author_id, rollback_of_version_id, created_at；INDEX(instance_id,file_path)（FR-051 通用文件改前快照） |
 | assets | type(core/plugin/image/video/archive/blob/client-file/client-pack/client-core/client-updater-core), name, version, filename, sha256(寻址+去重键), md5, size, content_type, source_url, metadata(JSON), storage_state(hot/archived/external/**lost**；lost=索引存在但外置对象缺失，FR-349), storage_backend(local/s3), storage_channel_id(FK artifact_storage_channels，0=本地/无渠道；位置由记录自述，FR-347), ref_count, rel_path(相对数据根=跨后端存储键), created_at, last_used_at；UNIQUE(type,sha256) |
+| artifact_catalog_versions | id 主键，type(core/plugin)、package_key、source_key、version 联合唯一，sha256、asset_id（索引）、registration(manual)、created_by、created_at。版本使用 SQLite TEXT 或 MySQL VARBINARY(128) 保留大小写与前导零，见 [ADR-XXXX](adr/XXXX-artifact-catalog.md) |
 | artifact_storage_channels | name(UNIQUE), type(local/s3), endpoint, bucket, region, prefix, access_key_enc/secret_key_enc(AES-256-GCM 可逆加密，复用 FR-192 KeyEncryptor), use_ssl, presign_ttl_seconds(默认 600，[60,3600]), active(全表恰一条，写路径路由开关), builtin(内置「本机存储」不可删不可编辑), last_test_at/last_test_ok/last_test_message（FR-347，见 ADR-073；与备份域 backup_storages 独立） |
 | artifact_migrations (FR-348) | task_id(UNIQUE，1:1 关联 tasks), target_channel_id(INDEX), total, migrated, failed, skipped, created_at, updated_at（一次存量迁移任务的登记与实时四计数；计数不塞 Task.Result/Detail，保证失败与中断时仍可精确查询） |
 | artifact_migration_failures (FR-348) | task_id(INDEX), asset_id, sha256, filename, size, reason(TEXT), created_at（逐制品失败明细，按任务隔离保留；前端查询最多展示 500 条，总数看 artifact_migrations.failed） |
@@ -1160,6 +1161,8 @@ Control Plane 持有数据库唯一读写入口，浏览器与 Worker/Bot 均不
 | 国际化 | i18next |
 
 ### 8.2 全局布局（运维控制台 Shell）
+
+平台管理员可从「运行时与制品」页头进入 `/runtime-assets/versions` 服务端制品版本页（FR-589）。该页由 `RequirePlatformAdmin` 守卫，通过 TanStack Query 按页查询，复用原有资产导入框，登记和查看引用使用自适应对话框。页面支持中英文以及暗亮主题，后端对目录的读写分别核验平台管理员身份。
 
 > 当前方向（FR-267~272，见 ADR-055/056/057；顶栏贯通 FR-334/ADR-071）：控制台外壳从功能域导航进一步收敛为 **平台 → 节点 → 服务器** 资源主轴，外壳为 **T 型**——整宽顶栏在上（品牌区 + 面包屑 + 搜索、集群状态、任务、通知、账户），其下「侧栏 + 工作区」一行。`JianManager` 品牌固定在顶栏左端品牌区（宽度与侧栏同步、右缘对齐连线），主题入口固定在侧栏底部。左侧导航只放跨服务器或平台级入口（平台首页 / 服务器 / 群组网络 / 观测 / 平台管理）。原页眉节点作用域下拉已随顶栏贯通下线（ADR-071），其 `selectedNodeId` 数据面保留、改由全部服务器页自带节点筛选驱动，仍联动命令面板实例结果与创建实例默认节点。单服能力默认归入 `/instances/:id` 的服务器统一控制台；FR-166 可组合画布、FR-167 超级工作台、FR-168 导播台作为高级拼屏/监看能力保留，不作为单服默认入口。
 
@@ -2025,6 +2028,12 @@ ADR-108 追加修订 ADR-036 的版本来源、Bot Worker 内嵌资产与发布�
 - 入库即算 sha256+md5；调用方提供期望校验和则比对，不符拒收。
 - 同 `(type, sha256)` 命中 → 复用记录并刷新 `last_used_at`，不重复落盘。
 - 入口：multipart 上传 / 从本地路径登记 / 下载入库（`IngestFromURL`，供 FR-034 建服取核心复用）。
+
+### 14.2a 服务端版本目录（FR-589）
+
+- `ArtifactCatalogService` 复用 `AssetService` 的本地 CAS 和数据库。`core`、`plugin` 资产左连接版本表，未登记的资产以原 ID、名称和标签显示。升级只新增表与索引，无需补写来源或更新旧引用。探针包、客户端频道和分发路径各自独立。
+- 启动时按主键分批检查本地文件是否存在及大小是否一致。列表按已知状态过滤，按页聚合 `instance_binary_bindings` 的当前和回滚计数，不读取文件内容。登记时在事务外校验文件 SHA-256，在事务内复核资产身份。唯一冲突后重读原版本，同摘要幂等，异摘要拒绝。
+- 核心与插件的登记和删除先取得同一资产的写资格。SQLite 先做不改变主键的更新再读行，MySQL 使用 `FOR UPDATE`。确认旧引用以及目录引用均为空才允许删除，物理清理在事务提交后进行。存量未整理项不生成引用。控制面现有数据库启动入口仍为 SQLite。
 
 ### 14.3 生命周期与引用保护
 - `storage_state`(hot/archived/external) + `storage_backend`(local/s3) + `storage_channel_id` 驱动归档/外置；**位置由记录自述，不由全局状态推断**（FR-347）。归档只改状态与位置，DB 记录与引用（sha256）不变。

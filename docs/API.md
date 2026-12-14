@@ -2645,8 +2645,7 @@
 
 ## 制品库
 
-> 平台级共享资产，内容寻址（sha256）+ 类型分区存储，统一由平台管理员管理。物理文件位于数据根 `var/artifacts/<type>/<sha256[:2]>/<sha256><ext>`。参见 ADR-011。
-> 权限：以下接口均要求平台管理员。
+> 平台级共享资产，内容寻址（sha256）+ 类型分区存储。本地文件位于数据根 `var/artifacts/<type>/<sha256[:2]>/<sha256><ext>`。参见 ADR-011。资产接口按操作检查节点权限，服务端版本目录限平台管理员。
 
 ### GET /api/v1/assets
 - **描述**: 列出资产，可按类型筛选、分页
@@ -2681,7 +2680,7 @@
 ### POST /api/v1/assets
 - **描述**: 入库一个资产——multipart 上传 **或** 从本地路径登记。入库即算 sha256+md5；同 `(type, sha256)` 去重复用并刷新 `last_used_at`；提供期望校验和则比对，不符拒收。
 - **关联 FR**: FR-045
-- **权限**: `node.manage` 或 `node.read`
+- **权限**: `node.manage`
 - **方式 A（multipart 上传）** `Content-Type: multipart/form-data`：
   - `file`（必填，文件）、`type`（必填）
   - 可选：`name`、`version`、`contentType`、`sourceUrl`、`metadata`(JSON 字符串)、`expectedSha256`、`expectedMd5`
@@ -2699,10 +2698,23 @@
   - 500 `INGEST_FAILED`
 
 ### DELETE /api/v1/assets/:id
-- **描述**: 删除资产；被引用（`refCount>0`）时拒绝。`client-updater-core` 内置归档或被频道选定时同样拒绝删除，避免楔子首次/下次启动拉不到 updater-core
-- **关联 FR**: FR-045 / FR-259
-- **权限**: `node.manage` 或 `node.read`
-- **错误**: 404 `NOT_FOUND`；409 `ASSET_IN_USE`（附当前引用数；`client-updater-core` 内置或被频道选定时也返回该错误）
+
+- FR-045、FR-259、FR-589 沿用 `node.manage` 写权限，成功返回 200。资产不存在返回 404 `NOT_FOUND`。
+- 已有显式引用、客户端发布或选版、内置 updater-core、实例当前及回滚绑定的删除保护继续生效。核心或插件已有正式版本时也返回 409 `ASSET_IN_USE`，附 `reason: "CATALOG_VERSION"` 和引用版本数 `count`。待整理项本身不占用资产。
+
+### 服务端制品版本目录（FR-589）
+
+以下三个端点均要求 `IsPlatformAdmin`。未认证返回 401，非平台管理员返回 403 `FORBIDDEN`。错误响应为 `{error, message?}`，非法参数返回 400 `INVALID_REQUEST`，内部失败返回 500 `INTERNAL_ERROR`。完整类型见[接口契约](specs/artifact-catalog/api.md)。
+
+| 方法与路径 | 请求和结果 |
+|---|---|
+| GET `/api/v1/artifact-catalog` | 可选 `type=core` 或 `plugin`、`state=pending` 或 `registered` 或 `unavailable`。`keyword` 按类型、包键、来源键、版本或资产名作字面包含匹配。`page` 从 1 起，`pageSize` 默认 20，最多 100。返回 200 `{items, total, page, pageSize}`，按资产 ID、登记 ID 依次降序。 |
+| POST `/api/v1/artifact-catalog` | JSON 必填 `assetId`、`type`、`packageKey`、`sourceKey`、`version`、`sha256`。不接受路径、远程地址或额外字段。首次登记返回 201 和条目，原摘要重试返回 200 和原条目。记录 `artifact_catalog.register` 结果审计。 |
+| GET `/api/v1/artifact-catalog/assets/:id` | 返回 200 `{assetId, versions, references}`。未登记时 `versions` 为空数组。`references` 分列 `legacyRefCount`、`currentBindings`、`rollbackBindings` 和 `catalogVersions`，仅统计平台已知关系。 |
+
+包键和来源键各 1～64 个字符，以小写字母或数字开头，其余可含小写字母、数字、点、横线和下划线。版本为 1～128 个可打印 ASCII 字符，首尾不能有空格，区分大小写。SHA-256 接受 64 位十六进制，统一小写。使用 `POST /api/v1/assets` 上传本地资产后再登记。资产不存在返回 404 `ASSET_NOT_FOUND`，同源同版内容冲突返回 409 `VERSION_CONFLICT`，类型、文件或摘要异常分别返回 422 `ASSET_TYPE_MISMATCH`、`ASSET_UNAVAILABLE` 或 `CHECKSUM_MISMATCH`。
+
+条目包含上述六个登记字段和 `id`、`assetName`、`filename`、`size`、`state`、`referenceCount`、`createdAt`。未整理项 `id` 为 `null`，包键和来源键为空，保留原版本标签与资产创建时间。`referenceCount` 取旧计数与当前、回滚绑定总数的较大值，避免重复计入旧计数。各项不能相加推断实例数。时间为 RFC3339，目录不返回资产内部路径、来源 URL 或存储参数。
 
 > 备注：内部「下载入库」（download → store）能力已实现于服务层（`AssetService.IngestFromURL`），供 FR-034 建服取核心时复用，暂未单独暴露为公开 endpoint。
 

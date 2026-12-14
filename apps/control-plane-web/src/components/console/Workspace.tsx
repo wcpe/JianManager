@@ -59,6 +59,7 @@ const BotLoadSessionPage = lazy(ROUTE_CHUNKS['/bots/sessions/:id'])
 const AuditPage = lazy(ROUTE_CHUNKS['/audit'])
 const TemplatesPage = lazy(ROUTE_CHUNKS['/templates'])
 const RuntimeAssetsPage = lazy(ROUTE_CHUNKS['/runtime-assets'])
+const ArtifactCatalogPage = lazy(ROUTE_CHUNKS['/runtime-assets/versions'])
 const AlertsPage = lazy(ROUTE_CHUNKS['/alerts'])
 const SettingsPage = lazy(ROUTE_CHUNKS['/settings'])
 const AssistantSettingsPage = lazy(ROUTE_CHUNKS['/settings/ai'])
@@ -261,6 +262,7 @@ export default function Workspace() {
             <Route path="groups" element={<GroupsPage />} />
             <Route path="templates" element={<TemplatesPage />} />
             <Route path="runtime-assets" element={<RuntimeAssetsPage />} />
+            <Route path="runtime-assets/versions" element={<RequirePlatformAdmin><ArtifactCatalogPage /></RequirePlatformAdmin>} />
             <Route path="schedules" element={<SchedulesPage />} />
             <Route path="backups" element={<BackupsPage />} />
             <Route path="backup-storages" element={<BackupStoragesPage />} />

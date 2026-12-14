@@ -317,6 +317,8 @@ export function RuntimeAssetsInstancePickerView({
  * （插槽实现自带），本视图不持有。
  */
 export interface RuntimeAssetsPageViewProps {
+  /** 按权限注入服务端版本目录入口。 */
+  catalogLink?: ReactNode
   /** 聚合载荷（容器注入 `useRuntimeAssetsOverview().data`）；未拿到时为 undefined。 */
   overview?: RuntimeAssetsOverviewView
   /** 首次取数中：渲染加载文案（与原页一致，此时不渲染页壳）。 */
@@ -356,6 +358,7 @@ export interface RuntimeAssetsPageViewProps {
  * 删除受引用项由后端拒绝并指出占用方（045 引用保护），视图只负责把原因呈现为提示。
  */
 export function RuntimeAssetsPageView({
+  catalogLink,
   overview,
   isLoading,
   isError,
@@ -388,6 +391,7 @@ export function RuntimeAssetsPageView({
       <PageHeader
         title={t('runtimeAssets.title')}
         description={t('runtimeAssets.subtitle')}
+        actions={catalogLink}
       />
 
       <JDKSection
@@ -853,19 +857,24 @@ function AssetSection({
  * 进度由容器回调驱动（与插件上传同一机制）。成功后容器失效 overview，新制品即刻出现。
  * 遵循模态纪律（ui-modals）：内容自适应壳 + 内部滚动，头/脚固定。
  */
-function ImportAssetDialog({
+export function ImportAssetDialog({
   open,
   onOpenChange,
   onImportAsset,
   importing,
+  types = IMPORTABLE_ASSET_TYPES,
+  initialType = 'core',
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   onImportAsset: (args: RuntimeAssetImportArgs) => Promise<boolean>
   importing: boolean
+  /** 子页只允许选择其支持的制品类型，默认沿用完整的导入列表。 */
+  types?: readonly AssetType[]
+  initialType?: AssetType
 }) {
   const { t } = useTranslation()
-  const [type, setType] = useState<AssetType>('core')
+  const [type, setType] = useState<AssetType>(initialType)
   const [name, setName] = useState('')
   const [version, setVersion] = useState('')
   const [file, setFile] = useState<File | null>(null)
@@ -907,7 +916,7 @@ function ImportAssetDialog({
               disabled={importing}
               className="w-full"
             >
-              {IMPORTABLE_ASSET_TYPES.map((ty) => (
+              {types.map((ty) => (
                 <option key={ty} value={ty}>{ty}</option>
               ))}
             </NativeSelect>
