@@ -1,0 +1,217 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"sync"
+	"time"
+
+	"gorm.io/gorm"
+
+	cpgrpc "github.com/wcpe/JianManager/internal/controlplane/grpc"
+	"github.com/wcpe/JianManager/internal/controlplane/model"
+)
+
+// WorldBackupService 编排按实例隔离的世界备份。并发预算只覆盖执行体，不让请求或调度器等待节点。
+type WorldBackupService struct {
+	store     worldBackupStore
+	pool      *cpgrpc.ClientPool
+	tasks     *TaskService
+	onFailure func(*model.WorldBackupRun)
+	ctx       context.Context
+	stop      context.CancelFunc
+	slots     chan struct{}
+	mu        sync.Mutex
+	wg        sync.WaitGroup
+	started   bool
+	cancels   map[string]context.CancelFunc
+}
+
+func NewWorldBackupService(db *gorm.DB, pool *cpgrpc.ClientPool, tasks *TaskService) *WorldBackupService {
+	ctx, stop := context.WithCancel(context.Background())
+	s := &WorldBackupService{store: worldBackupStore{db: db}, pool: pool, tasks: tasks, ctx: ctx, stop: stop, slots: make(chan struct{}, 3), cancels: make(map[string]context.CancelFunc)}
+	tasks.cancelWorldBackup = s.cancelTask
+	return s
+}
+
+// SetFailureHook 在启动前连接备份失败规则。
+func (s *WorldBackupService) SetFailureHook(hook func(*model.WorldBackupRun)) { s.onFailure = hook }
+
+// Start 在接收首个请求前回收上次进程遗留记录。没有可信回执的操作不能自动重放。
+func (s *WorldBackupService) Start() error {
+	// 单锁，无嵌套，仅登记一次调度协程，常数时间，不跨数据库访问。
+	s.mu.Lock()
+	if s.started || s.ctx.Err() != nil {
+		s.mu.Unlock()
+		return nil
+	}
+	s.started = true
+	s.wg.Add(1)
+	s.mu.Unlock()
+	var unfinished []model.WorldBackupRun
+	if err := s.store.db.Where("state IN ?", []string{"pending", "running"}).Find(&unfinished).Error; err != nil {
+		s.wg.Done()
+		return err
+	}
+	for i := range unfinished {
+		run := &unfinished[i]
+		run.State, run.ErrorCode = "interrupted", "INTERRUPTED"
+		if err := s.complete(run, nil); err != nil {
+			s.wg.Done()
+			return err
+		}
+	}
+	go func() {
+		defer s.wg.Done()
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		for {
+			if err := s.runDue(time.Now().UTC()); err != nil && s.ctx.Err() == nil {
+				slog.Error("世界备份到期检查失败", "error", err)
+			}
+			select {
+			case <-s.ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	return nil
+}
+
+func (s *WorldBackupService) Stop() {
+	s.stop()
+	// 单锁，等已通过关闭检查的请求完成计数登记，不在锁内等待执行体。
+	s.mu.Lock()
+	s.mu.Unlock()
+	s.wg.Wait()
+}
+
+func (s *WorldBackupService) runDue(now time.Time) error {
+	var ids []uint
+	now = now.UTC()
+	if err := s.store.db.Model(&model.WorldBackupPolicy{}).Where("enabled = ? AND next_run_at <= ?", true, now).
+		Where("instance_id IN (?)", s.store.db.Model(&model.Instance{}).Select("id")).Order("next_run_at, instance_id").Pluck("instance_id", &ids).Error; err != nil {
+		return err
+	}
+	var failures []error
+	for _, id := range ids {
+		if s.ctx.Err() != nil {
+			break
+		}
+		_, err := s.submit(id, 0, &now)
+		if err != nil && !errors.Is(err, ErrBackupInFlight) && !errors.Is(err, ErrWorldPolicyChanged) && !errors.Is(err, ErrInstanceNotFound) {
+			failures = append(failures, err)
+		}
+	}
+	return errors.Join(failures...)
+}
+
+// WorldBackupTicket 只公开本次任务与执行记录的两个业务标识。
+type WorldBackupTicket struct {
+	RunID  string `json:"runId"`
+	TaskID string `json:"taskId"`
+}
+
+func (s *WorldBackupService) Run(instanceID, actor uint) (*WorldBackupTicket, error) {
+	return s.submit(instanceID, actor, nil)
+}
+
+func (s *WorldBackupService) submit(instanceID, actor uint, due *time.Time) (*WorldBackupTicket, error) {
+	// 单锁，最坏一次关闭检查和计数递增。事务、排队、节点调用均在锁外。
+	s.mu.Lock()
+	if err := s.ctx.Err(); err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
+	s.wg.Add(1)
+	s.mu.Unlock()
+	job, err := s.store.admit(instanceID, actor, due)
+	if err != nil {
+		s.wg.Done()
+		return nil, err
+	}
+	ticket := &WorldBackupTicket{TaskID: job.run.TaskID, RunID: job.run.RunID}
+	ctx, cancel := context.WithCancel(s.ctx)
+	// 单锁，最多登记一个取消函数。控制台可取消尚在等待名额的任务。
+	s.mu.Lock()
+	s.cancels[ticket.TaskID] = cancel
+	s.mu.Unlock()
+	go func() {
+		defer s.wg.Done()
+		defer cancel()
+		defer func() {
+			// 单锁，仅移除本次登记，不持锁执行回调。
+			s.mu.Lock()
+			delete(s.cancels, ticket.TaskID)
+			s.mu.Unlock()
+		}()
+		s.execute(ctx, job)
+	}()
+	return ticket, nil
+}
+
+func (s *WorldBackupService) cancelTask(taskID string) {
+	// 单锁，最多一次映射查询，取消操作在锁外。
+	s.mu.Lock()
+	cancel := s.cancels[taskID]
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (s *WorldBackupService) execute(ctx context.Context, job *worldJob) {
+	run := &job.run
+	var removed []string
+	code := "INTERNAL_ERROR"
+	defer func() {
+		if recover() != nil {
+			code = "INTERNAL_ERROR"
+		}
+		if code != "" {
+			run.State, run.ErrorCode = "failed", code
+			if code == "INTERRUPTED" {
+				run.State = "interrupted"
+			}
+		}
+		if err := s.complete(run, removed); err != nil {
+			slog.Error("世界备份结果写入失败，保留在途记录供启动复核", "runId", run.RunID, "error", err)
+		}
+	}()
+	if !job.stopped {
+		code = "INSTANCE_NOT_STOPPED"
+		return
+	}
+	select {
+	case s.slots <- struct{}{}:
+		defer func() { <-s.slots }()
+	case <-ctx.Done():
+		code = "INTERRUPTED"
+		return
+	}
+	if ctx.Err() != nil {
+		code = "INTERRUPTED"
+		return
+	}
+	if err := s.store.markRunning(job); err != nil {
+		return
+	}
+	s.tasks.SetStage(run.TaskID, 10, "复核停写状态与备份渠道")
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Hour)
+	defer cancel()
+	removed, code = s.dispatch(ctx, job)
+}
+
+func (s *WorldBackupService) complete(run *model.WorldBackupRun, removed []string) error {
+	task, err := s.store.finish(run, removed)
+	if err != nil {
+		return err
+	}
+	s.tasks.finalizeTerminal(task)
+	if run.ErrorCode != "" && s.onFailure != nil {
+		s.onFailure(run)
+	}
+	return nil
+}

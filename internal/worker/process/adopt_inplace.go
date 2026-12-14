@@ -52,6 +52,10 @@ func (m *Manager) AdoptInPlaceRuntime(uuid string) (int, error) {
 	defer inst.operationMu.Unlock()
 
 	m.mu.RLock()
+	if inst.worldBackup {
+		m.mu.RUnlock()
+		return 0, ErrWorldBackupInProgress
+	}
 	state := inst.State
 	workDir := inst.WorkDir
 	startCommand := inst.StartCommand

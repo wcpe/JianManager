@@ -66,6 +66,8 @@ type Instance struct {
 	StartedAt time.Time
 	// operationMu 串行同一实例的生命周期操作，不阻塞其他实例。
 	operationMu lifecycleGate
+	// worldBackup 只在管理器锁下读写，使长时间备份不必占用生命周期闸。
+	worldBackup bool
 	// launchSpecPending 只凭 PID 收养时为真，CP 补齐前不得先停后启。
 	launchSpecPending bool
 	// AdoptedPID 是「就地收养」持有的外部进程 PID（0 = 非就地收养）。
@@ -1036,6 +1038,10 @@ func (m *Manager) startLocked(ctx context.Context, uuid string, inst *Instance) 
 		m.mu.Unlock()
 		return fmt.Errorf("实例 %s 不存在或已被替换", uuid)
 	}
+	if inst.worldBackup {
+		m.mu.Unlock()
+		return ErrWorldBackupInProgress
+	}
 	if inst.State != StateStopped && inst.State != StateCrashed {
 		m.mu.Unlock()
 		return fmt.Errorf("实例 %s 当前状态 %s 无法启动", uuid, inst.State)
@@ -1412,6 +1418,12 @@ func (m *Manager) AdoptForeignRuntime(uuid string) (int, error) {
 	}
 	defer inst.operationMu.Unlock()
 
+	m.mu.RLock()
+	busy := inst.worldBackup
+	m.mu.RUnlock()
+	if busy {
+		return 0, ErrWorldBackupInProgress
+	}
 	fr := m.foreignRuntime(uuid)
 	if fr.PID <= 0 {
 		// 无漂移：直接走正常启动路径（幂等；已 RUNNING 时由 startLocked 的状态守卫拒绝并给出明确错误）。
@@ -1562,6 +1574,10 @@ func (m *Manager) removeLocked(uuid string, inst *Instance) error {
 	if current != inst {
 		m.mu.Unlock()
 		return fmt.Errorf("实例 %s 已被替换，拒绝移除新实例", uuid)
+	}
+	if inst.worldBackup {
+		m.mu.Unlock()
+		return ErrWorldBackupInProgress
 	}
 	strategy := inst.strategy
 	inst.strategy = nil

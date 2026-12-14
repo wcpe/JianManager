@@ -2316,9 +2316,49 @@
 - **响应**: `{ "ok": true, "message": "连接正常", "latencyMs": 0 }`
 
 ### DELETE /api/v1/backup-storages/:id
-- **描述**: 删除远程存储后端。被备份引用时拒绝（422）
+- **描述**: 删除远程存储后端。被实例备份或世界备份策略引用时拒绝（422）
 - **权限**: 平台管理员
-- **关联 FR**: FR-057, FR-152
+- **关联 FR**: FR-057, FR-152, FR-599
+
+### 世界与插件持久数据备份（FR-599）
+
+以下端点控制每实例的世界/插件持久数据独立备份。仓库由平台根据渠道与实例 UUID 派生（`<渠道前缀>/world-backups/<实例UUID>`），restic 仓库密码只能引用控制面环境变量 `JM_WORLD_BACKUP_*`（格式 `^JM_WORLD_BACKUP_[A-Z0-9_]+$`），绝不接收或返回明文；目录采用 UTF-8 正斜杠相对路径（拒绝 `.`/`..`/空段/首尾空白/控制字符/反斜杠/冒号/通配，大小写不敏感判重并拒绝父子重叠；世界目录首段不可为 `plugins` 且世界根含 `level.dat`，插件目录固定 `plugins/` 前缀且至少两段）。备份期间 Worker 通过同实例互斥阻止游戏进程对目标写入。
+
+### GET /api/v1/instances/:id/world-backups/policy
+- **描述**: 读取世界备份策略。未配置时返回 `null`；响应不返回仓库定位，且非平台管理员的 `passwordEnv` 字段被置为空字符串
+- **权限**: `backup.read`
+- **关联 FR**: FR-599
+- **响应** (200): `null` 或 `{ "revision": 1, "enabled": true, "storageId": 1, "worldDirs": ["world"], "pluginDirs": ["plugins/MyPlugin/data"], "passwordEnv": "JM_WORLD_BACKUP_PROD", "intervalMinutes": 30, "keepLast": 2, "nextRunAt": "datetime|null", "lastSuccessAt": "datetime|null" }`
+
+### PUT /api/v1/instances/:id/world-backups/policy
+- **描述**: 全量保存世界备份策略（仅平台管理员）。`revision` 作比较并交换乐观锁（未配置时传 0）；`intervalMinutes` ∈ [15,43200]，`keepLast` ∈ [0,1000]（0 表示不做自动清理）。渠道须为已登记 S3 后端且凭证为 `${ENV_VAR}` 引用；同桶前缀不得与任一制品存储渠道交叠，凭证引用不得与密码引用同名。开启保留、收紧 `keepLast` 或切换清理目标（换渠道）时须携带 `confirmRetention=true` 二次确认；保存即写审计 `world_backup.policy`
+- **权限**: 平台管理员 + `backup.write`
+- **关联 FR**: FR-599
+- **请求**: `{ "revision": 0, "enabled": true, "storageId": 1, "worldDirs": ["world"], "pluginDirs": [], "passwordEnv": "JM_WORLD_BACKUP_PROD", "intervalMinutes": 30, "keepLast": 2, "confirmRetention": true }`
+- **响应** (200): 同 GET 的策略对象
+- **错误**: 400 `INVALID_REQUEST`；403 `FORBIDDEN`；404 `NOT_FOUND`；409 `POLICY_CHANGED`（修订冲突）；422 `INVALID_POLICY`（策略或存储渠道无效）、`RETENTION_CONFIRM_REQUIRED`（保留确认缺失）
+
+### POST /api/v1/instances/:id/world-backups/runs
+- **描述**: 立即触发一次世界备份（与调度共用同实例互斥：仅允许一个在途运行）。成功后返回任务票据，任务中心 Kind 为 `world_backup`
+- **权限**: `backup.write`
+- **关联 FR**: FR-599
+- **响应** (202): `{ "taskId": "uuid", "runId": "uuid" }`
+- **错误**: 404 `NOT_FOUND`；409 `BACKUP_IN_PROGRESS`（已有在途备份）；422 `INVALID_POLICY`（策略未配置或无效）
+
+### GET /api/v1/instances/:id/world-backups/runs
+- **描述**: 世界备份运行历史（最新在前分页）。字段含触发方式（`manual`/`scheduled`）、状态（`pending`/`running`/`succeeded`/`failed`/`interrupted`）、restic 快照标识、文件数、逻辑字节、实际新增字节、保留执行结果（`skipped`/`succeeded`/`failed`）与标准化错误码（如 `AUTH_FAILED`、`NODE_OFFLINE`、`WORKER_UNSUPPORTED`）。快照成功但保留失败时 `state` 与 `retention` 同时可见；仓库定位/密码绝不返回
+- **权限**: `backup.read`
+- **关联 FR**: FR-599
+- **Query**: `?page=1&pageSize=20`（每页最多 100）
+- **响应** (200):
+  ```json
+  {
+    "items": [{ "runId": "uuid", "taskId": "uuid", "revision": 1, "trigger": "manual", "state": "succeeded", "snapshotId": "hex", "fileCount": 2, "totalBytes": 2097158, "addedBytes": 2375, "retention": "succeeded", "errorCode": "", "startedAt": "datetime", "finishedAt": "datetime" }],
+    "total": 5,
+    "page": 1,
+    "pageSize": 20
+  }
+  ```
 
 ---
 

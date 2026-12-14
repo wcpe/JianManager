@@ -133,6 +133,10 @@ func (m *Manager) PreflightStart(uuid string) ([]PreflightCheckResult, error) {
 		m.mu.RUnlock()
 		return nil, fmt.Errorf("实例未注册: %s", uuid)
 	}
+	if inst.worldBackup {
+		m.mu.RUnlock()
+		return nil, ErrWorldBackupInProgress
+	}
 	// 实例配置字段由 Manager 锁保护（Create/SetLaunchConfig 均在 m.mu 下写），读时持读锁。
 	startCmd := inst.StartCommand
 	workDir := inst.WorkDir

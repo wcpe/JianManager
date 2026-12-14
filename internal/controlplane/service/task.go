@@ -31,6 +31,8 @@ type TaskService struct {
 	db *gorm.DB
 	// notifications 终态时发站内信（jdk 成功/失败）。可为 nil（不发信，仅落库）。
 	notifications *NotificationService
+	// 世界备份由控制面持有调用上下文，取消时直接中断该调用，不等待节点任务心跳。
+	cancelWorldBackup func(string)
 }
 
 // NewTaskService 创建任务服务。
@@ -300,6 +302,17 @@ func (s *TaskService) Cancel(access *UserAccess, taskID string) error {
 	if t.State.IsTerminal() {
 		return ErrTaskAlreadyTerminal
 	}
+	if t.Kind == model.TaskKindWorldBackup && s.cancelWorldBackup != nil {
+		result := s.db.Model(&model.Task{}).Where("task_id = ? AND state IN ?", taskID, []model.TaskState{model.TaskStatePending, model.TaskStateRunning}).Update("cancel_requested", true)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return ErrTaskAlreadyTerminal
+		}
+		s.cancelWorldBackup(taskID)
+		return nil
+	}
 	if t.State == model.TaskStatePending || !s.nodeOnline(t.NodeID) {
 		// 无运行中 Worker 操作可中断：直接落 canceled 终态 + 触发副作用。
 		if err := s.db.Model(&model.Task{}).Where("task_id = ?", taskID).
@@ -330,6 +343,7 @@ func (s *TaskService) PendingCancelTaskIDsByNodeUUID(nodeUUID string) []string {
 	var ids []string
 	s.db.Model(&model.Task{}).
 		Joins("JOIN nodes ON nodes.id = tasks.node_id").
+		Where("tasks.kind <> ?", model.TaskKindWorldBackup).
 		Where("nodes.uuid = ? AND tasks.cancel_requested = ? AND tasks.state IN ?", nodeUUID, true,
 			[]model.TaskState{model.TaskStatePending, model.TaskStateRunning}).
 		Pluck("tasks.task_id", &ids)

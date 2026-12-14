@@ -905,6 +905,15 @@ func main() {
 	importServerSvc.SetTaskService(taskSvc)
 	cloneSvc.SetTaskService(taskSvc)
 	backupSvc.SetTaskService(taskSvc)
+	worldBackupSvc := service.NewWorldBackupService(db, pool, taskSvc)
+	worldBackupSvc.SetFailureHook(alertTriggers.OnWorldBackupFailed)
+	if err := worldBackupSvc.Start(); err != nil {
+		slog.Error("世界备份未能回收中断任务，停用该能力", "error", err)
+		worldBackupSvc.Stop()
+		worldBackupSvc = nil
+	} else {
+		defer worldBackupSvc.Stop()
+	}
 	// 二进制/Beacon 版本管理：实例当前版本查询 + 受控升级 + 一级回滚。
 	// 取件复用 ProvisionService 的 Worker FetchBinary 通道与制品签名分发，不另起链路。
 	binaryVersionSvc := service.NewBinaryVersionService(db, provisionSvc)
@@ -1256,6 +1265,7 @@ func main() {
 		QQBind:                  qqBindSvc,
 		Schedule:                scheduleSvc,
 		Backup:                  backupSvc,
+		WorldBackup:             worldBackupSvc,
 		BackupStorage:           backupStorageSvc,
 		ArtifactStorage:         artifactStorageSvc,
 		ArtifactMigration:       artifactMigrationSvc,

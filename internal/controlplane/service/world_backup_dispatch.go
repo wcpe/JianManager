@@ -1,0 +1,121 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"os"
+	"regexp"
+	"slices"
+	"strings"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/proto/workerpb"
+)
+
+var worldDigest = regexp.MustCompile(`^[a-f0-9]{64}$`)
+
+// dispatch 仅在将要调用受信通道时展开口令。请求、执行器输出与底层错误都不进入任务日志。
+func (s *WorldBackupService) dispatch(ctx context.Context, job *worldJob) ([]string, string) {
+	run, p := &job.run, &job.policy
+	inst, err := s.store.instance(run.InstanceID)
+	if err != nil || inst.Status != model.InstanceStatusStopped || inst.UUID != run.InstanceUUID || inst.NodeID != job.task.NodeID {
+		return nil, "INSTANCE_NOT_STOPPED"
+	}
+	var node model.Node
+	if err := s.store.db.Select("uuid").Where("id = ?", inst.NodeID).Take(&node).Error; err != nil {
+		return nil, "NODE_OFFLINE"
+	}
+	client, ok := s.pool.Get(node.UUID)
+	if !ok {
+		return nil, "NODE_OFFLINE"
+	}
+	if !validWorldPolicy(p) {
+		return nil, "INVALID_POLICY"
+	}
+	st, location, err := s.store.worldStorage(p, inst.UUID)
+	if err != nil {
+		return nil, "INVALID_POLICY"
+	}
+	if location != run.Location {
+		return nil, "REPOSITORY_MISMATCH"
+	}
+	repo, known, err := s.store.history(run, p.KeepLast > 0)
+	if err != nil {
+		return nil, "INTERNAL_ERROR"
+	}
+	storage, err := resolveBackupStorageSpec(st)
+	password := os.Getenv(p.PasswordEnv)
+	if err != nil || storage.AccessKey == "" || storage.SecretKey == "" || strings.TrimSpace(password) == "" || password == storage.AccessKey || password == storage.SecretKey {
+		return nil, "AUTH_FAILED"
+	}
+	req := &workerpb.CreateWorldBackupRequest{InstanceUuid: run.InstanceUUID, RunId: run.RunID, WorldDirs: p.WorldDirs, PluginDirs: p.PluginDirs, Storage: storage, Password: password, ExpectedRepositoryId: repo, KnownSnapshotIds: known, KeepLast: int32(p.KeepLast)}
+	s.tasks.SetStage(run.TaskID, 30, "节点正在核对目录并创建加密快照")
+	if ctx.Err() != nil {
+		return nil, "INTERRUPTED"
+	}
+	resp, err := client.Worker.CreateWorldBackup(ctx, req)
+	if err != nil {
+		switch {
+		case status.Code(err) == codes.Unimplemented:
+			return nil, "WORKER_UNSUPPORTED"
+		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded), status.Code(err) == codes.Canceled, status.Code(err) == codes.DeadlineExceeded:
+			return nil, "INTERRUPTED"
+		case status.Code(err) == codes.Unavailable:
+			return nil, "NODE_OFFLINE"
+		default:
+			return nil, "INTERNAL_ERROR"
+		}
+	}
+	return acceptWorldReceipt(run, req, resp)
+}
+
+// acceptWorldReceipt 校验成功证明和保留结果。任何错误均不能让未经确认的标识进入后续清理范围。
+func acceptWorldReceipt(run *model.WorldBackupRun, req *workerpb.CreateWorldBackupRequest, resp *workerpb.CreateWorldBackupResponse) ([]string, string) {
+	if resp == nil {
+		return nil, "INTERNAL_ERROR"
+	}
+	if !resp.Success {
+		switch resp.ErrorCode {
+		case "INSTANCE_NOT_STOPPED", "BACKUP_IN_PROGRESS", "INVALID_PATH", "TOOL_MISSING", "AUTH_FAILED", "REPOSITORY_UNAVAILABLE", "REPOSITORY_MISMATCH", "SOURCE_CHANGED", "INSUFFICIENT_SPACE", "UPLOAD_FAILED", "INTERRUPTED", "WORKER_UNSUPPORTED":
+			return nil, resp.ErrorCode
+		default:
+			return nil, "INTERNAL_ERROR"
+		}
+	}
+	if req.ExpectedRepositoryId != "" && req.ExpectedRepositoryId != resp.RepositoryId {
+		return nil, "REPOSITORY_MISMATCH"
+	}
+	if !worldDigest.MatchString(resp.RepositoryId) || !worldDigest.MatchString(resp.SnapshotId) || slices.Contains(req.KnownSnapshotIds, resp.SnapshotId) ||
+		resp.FileCount <= 0 || resp.TotalBytes < 0 || resp.AddedBytes < 0 || (resp.ErrorCode != "" && resp.ErrorCode != "RETENTION_FAILED") {
+		return nil, "INTERNAL_ERROR"
+	}
+	run.State, run.RepositoryID, run.SnapshotID = "succeeded", resp.RepositoryId, resp.SnapshotId
+	run.FileCount, run.TotalBytes, run.AddedBytes = resp.FileCount, resp.TotalBytes, resp.AddedBytes
+	run.Retention = resp.Retention
+	if resp.Retention == "failed" || resp.ErrorCode == "RETENTION_FAILED" || (resp.Retention != "skipped" && resp.Retention != "succeeded") || (req.KeepLast == 0 && resp.Retention != "skipped") {
+		run.Retention, run.ErrorCode = "failed", "RETENTION_FAILED"
+	}
+	if len(resp.RemovedSnapshotIds) == 0 {
+		return nil, ""
+	}
+	// 先保护本次恢复点和最近的 N-1 个已知快照，响应中未知、越界或重复的移除记录均拒绝入账。
+	allowed := make(map[string]bool)
+	if req.KeepLast > 0 && resp.Retention != "skipped" {
+		for i, id := range req.KnownSnapshotIds {
+			if i >= int(req.KeepLast)-1 {
+				allowed[id] = true
+			}
+		}
+	}
+	for _, id := range resp.RemovedSnapshotIds {
+		if !allowed[id] {
+			run.Retention, run.ErrorCode = "failed", "RETENTION_FAILED"
+			return nil, ""
+		}
+		delete(allowed, id)
+	}
+	return resp.RemovedSnapshotIds, ""
+}
