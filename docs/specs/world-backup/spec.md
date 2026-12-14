@@ -1,6 +1,6 @@
 # 功能规格 · 世界与插件持久数据备份
 
-> 规格已审，待开发与真机验收，关联 FR-599，优先级 P0，分支 `feature/fr-599-world-backup`。依据 ADR-010、ADR-073、ADR-081 及本批 ADR-XXXX（独立加密备份）。
+> 规格已审，待开发与真机验收，关联 FR-599，优先级 P0，分支 `feature/fr-599-world-backup`。依据 ADR-010、ADR-073、ADR-081 及本批 ADR-116（独立加密备份）。
 
 ## 1. 背景与目标
 
@@ -25,7 +25,7 @@
 ## 4. 任务拆分
 
 - [x] 先验证停写、路径、规则、并发、错误回执、历史兼容和界面失败用例（控制面/Worker/共享校验红转绿；路由错误码、修订冲突、保留确认、互斥均有用例）。
-- [x] 编写 ADR 和新 RPC，重生成协议绑定，完成 Worker 采集及 restic 适配（ADR-XXXX 登记，`CreateWorldBackup` 经 protoc 生成，restic 适配与保留白名单落地）。
+- [x] 编写 ADR 和新 RPC，重生成协议绑定，完成 Worker 采集及 restic 适配（ADR-116 登记，`CreateWorldBackup` 经 protoc 生成，restic 适配与保留白名单落地）。
 - [x] 接入策略、任务调度、失败告警、审计、管理台和开发模拟（任务中心 kind=world_backup、backup_failed 告警复用去抖、审计 world_backup.policy、管理台面板与 devmock）。
 - [x] 验证真实 RustFS 和 restic，补齐迁移与故障证据，同步 PRD、架构、API 与变更记录（真实端到端见下；SQLite 空库/旧库三轮迁移通过；文档已同步）。
 

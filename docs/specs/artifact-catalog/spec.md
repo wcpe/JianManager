@@ -1,6 +1,6 @@
 # 功能规格 · 核心与插件制品版本库
 
-> 规格已审，待开发与真机验收，关联 FR-589，优先级 P0，分支 `feature/fr-589-artifact-catalog`。沿用 ADR-011、ADR-073、ADR-083，新增本批 ADR-XXXX（服务端版本目录）。
+> 规格已审，待开发与真机验收，关联 FR-589，优先级 P0，分支 `feature/fr-589-artifact-catalog`。沿用 ADR-011、ADR-073、ADR-083，新增本批 ADR-115（服务端版本目录）。
 
 ## 1. 背景与目标
 

@@ -1,6 +1,6 @@
-# ADR-XXXX 控制面只读观测 GitHub 配置源
+# ADR-117 控制面只读观测 GitHub 配置源
 
-- 决策日期为 2026-12-14，状态为 proposed，编号待合并时统一分配。
+- 决策日期为 2026-12-14，状态为 proposed。
 - 关联 FR-582 及[配置源规格](../specs/github-config-source/spec.md)，沿用 ADR-010、ADR-037、ADR-081、ADR-089。
 
 ## 背景

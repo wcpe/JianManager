@@ -96,7 +96,7 @@ cmd/control-plane/main.go
 internal/controlplane/
   config/                        # control-plane.yml 与环境变量覆盖
   database/                      # GORM 初始化、迁移与数据根解析
-  gitops/                        # GitHub 配置源绑定、版本观测、轮询和通知验签（FR-582，ADR-XXXX）
+  gitops/                        # GitHub 配置源绑定、版本观测、轮询和通知验签（FR-582，ADR-117）
   middleware/                    # JWT、Agent Token、访问上下文、审计、限流、分发防护
   model/                         # 用户/组/节点/实例、agent_tokens、指标、任务、通知、客户端分发、业务事件等模型
   mcp/                           # 内嵌 MCP 网关（FR-389/489）：JSON-RPC、无状态 Streamable HTTP、SSE 传输连接登记、tools 映射
@@ -660,7 +660,7 @@ Protobuf 定义位于 `proto/worker.proto`，包含：
   - Worker 把工作目录打 tar.gz 落数据根 `var/backups/<instanceUUID>/`，据 base_manifest 做增量差异，始终回传完整文件清单供 CP 维护链/基准
   - 恢复按链顺序（全量基 + 各增量）回放；远程后端（S3/SFTP/WebDAV）由 Worker 持 CP 下发的 StorageBackendSpec 直传/拉回，凭证由 CP 从 `${ENV_VAR}` 解析后下发（Worker 不读环境/不碰 DB）
   - `TestStorageBackend` 仅做连通性与容量探测：CP 选择在线 Worker 下发已保存的后端规格，Worker 侧用同一 `internal/worker/storage` 抽象执行 `Ping`/`Stat`。S3/WebDAV/SFTP 通过小对象写入→读取→删除验证读写权限；失败以业务错误码回 CP，HTTP 层仍返回 `ok=false` 供前端行内展示。
-- 世界与插件持久数据备份（FR-599，见 [ADR-XXXX](adr/XXXX-world-backup.md)）：在 `WorkerService` 上加性新增 `CreateWorldBackup`——CP 调度器（`WorldBackupService`，60s tick 扫描 `enabled AND next_run_at<=now` 策略）或手动触发经反向隧道一次性下发实例 UUID、运行 ID、世界/插件目录清单、`StorageBackendSpec`、restic 仓库密码（CP 从 `JM_WORLD_BACKUP_*` 环境变量解析后仅在受保护通信内传递，不落库不落任务/日志）、预期仓库标识与保留数；未实现的旧 Worker 以 `UNIMPLEMENTED` 识别为 `WORKER_UNSUPPORTED` 业务失败而非传输错误
+- 世界与插件持久数据备份（FR-599，见 [ADR-116](adr/116-world-backup.md)）：在 `WorkerService` 上加性新增 `CreateWorldBackup`——CP 调度器（`WorldBackupService`，60s tick 扫描 `enabled AND next_run_at<=now` 策略）或手动触发经反向隧道一次性下发实例 UUID、运行 ID、世界/插件目录清单、`StorageBackendSpec`、restic 仓库密码（CP 从 `JM_WORLD_BACKUP_*` 环境变量解析后仅在受保护通信内传递，不落库不落任务/日志）、预期仓库标识与保留数；未实现的旧 Worker 以 `UNIMPLEMENTED` 识别为 `WORKER_UNSUPPORTED` 业务失败而非传输错误
   - 仓库与凭证模型：每实例独立 restic 仓库，落点由 CP 按 `<渠道前缀>/world-backups/<实例UUID>` 派生并在保存策略时冻结到 `world_backup_policies.location`（防渠道后被改向另一仓库）；策略要求专用 S3 备份渠道且其同桶前缀不得与任一制品存储渠道（`artifact_storage_channels`）交叠；`backup_storages` 的 AccessKey/Secret 引用不得与密码引用同名
   - 停写互斥：Worker 侧备份与实例进程对目标目录的写入经同实例互斥（`ErrWorldBackupInProgress`）串行——备份在途时进程启动/恢复写入被拒，备份执行只选此刻实例处于 STOPPED 的窗口（非停写现场以业务错误码回报）；同实例同一时刻仅一个在途运行，由 `world_backup_runs.active_instance_id`（可空唯一键，终态清空但历史行保留）在数据库层兜底互斥
   - 执行与计量：Worker 经 restic CLI（PATH 解析，缺失即受控错误）执行备份，不继承节点真实环境凭据（`RESTIC_PASSWORD_FILE`/AWS 会话令牌等），仅用隧道请求中的临时参数；S3 URL 强制 `s3.bucket-lookup=path`。采集先把受控目录复制到实例外单次任务暂存目录，上传前后复核内容摘要、元数据清单与实例停止事实——同尺寸改写、增删文件均判 `SOURCE_CHANGED`。计量按 `--json` 摘要回传文件数、`total_bytes_processed` 逻辑字节与新增字节（优先 `data_added_packed`，缺失退回 `data_added`）；内容去重自然收敛——同内容再次备份新增趋近零。仓库与快照标识均须完整 64 位小写 hex，响应不含口令/存储密钥/工具输出
@@ -1097,7 +1097,7 @@ QQGatewayConnection ──1:N──▶ QQDiscoveredGroup  # FR-495（逻辑归�
 | instance_config_versions (V2) | instance_id(FK), file_path, content, author, created_at |
 | file_versions (V2) | instance_id(FK), file_path, content_hash, content(base64,二进制安全), size, author_id, rollback_of_version_id, created_at；INDEX(instance_id,file_path)（FR-051 通用文件改前快照） |
 | assets | type(core/plugin/image/video/archive/blob/client-file/client-pack/client-core/client-updater-core), name, version, filename, sha256(寻址+去重键), md5, size, content_type, source_url, metadata(JSON), storage_state(hot/archived/external/**lost**；lost=索引存在但外置对象缺失，FR-349), storage_backend(local/s3), storage_channel_id(FK artifact_storage_channels，0=本地/无渠道；位置由记录自述，FR-347), ref_count, rel_path(相对数据根=跨后端存储键), created_at, last_used_at；UNIQUE(type,sha256) |
-| artifact_catalog_versions | id 主键，type(core/plugin)、package_key、source_key、version 联合唯一，sha256、asset_id（索引）、registration(manual)、created_by、created_at。版本使用 SQLite TEXT 或 MySQL VARBINARY(128) 保留大小写与前导零，见 [ADR-XXXX](adr/XXXX-artifact-catalog.md) |
+| artifact_catalog_versions | id 主键，type(core/plugin)、package_key、source_key、version 联合唯一，sha256、asset_id（索引）、registration(manual)、created_by、created_at。版本使用 SQLite TEXT 或 MySQL VARBINARY(128) 保留大小写与前导零，见 [ADR-115](adr/115-artifact-catalog.md) |
 | artifact_storage_channels | name(UNIQUE), type(local/s3), endpoint, bucket, region, prefix, access_key_enc/secret_key_enc(AES-256-GCM 可逆加密，复用 FR-192 KeyEncryptor), use_ssl, presign_ttl_seconds(默认 600，[60,3600]), active(全表恰一条，写路径路由开关), builtin(内置「本机存储」不可删不可编辑), last_test_at/last_test_ok/last_test_message（FR-347，见 ADR-073；与备份域 backup_storages 独立） |
 | artifact_migrations (FR-348) | task_id(UNIQUE，1:1 关联 tasks), target_channel_id(INDEX), total, migrated, failed, skipped, created_at, updated_at（一次存量迁移任务的登记与实时四计数；计数不塞 Task.Result/Detail，保证失败与中断时仍可精确查询） |
 | artifact_migration_failures (FR-348) | task_id(INDEX), asset_id, sha256, filename, size, reason(TEXT), created_at（逐制品失败明细，按任务隔离保留；前端查询最多展示 500 条，总数看 artifact_migrations.failed） |

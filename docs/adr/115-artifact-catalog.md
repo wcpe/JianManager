@@ -1,7 +1,7 @@
-# ADR-XXXX 服务端核心与插件的制品版本目录
+# ADR-115 服务端核心与插件的制品版本目录
 
 - 日期 2026-12-14
-- 状态 accepted，编号待并行开发汇总时分配
+- 状态 accepted
 - 关联 [FR-589](../specs/artifact-catalog/spec.md)、[ADR-011](011-artifact-repository.md)、[ADR-073](073-artifact-external-object-storage.md)、[ADR-083](083-artifact-version-library-serverprobe-distribution.md)、[ADR-085](085-local-serverprobe-upload-source.md)
 
 ## 上下文

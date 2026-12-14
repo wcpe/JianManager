@@ -1,6 +1,6 @@
 # 功能规格 · GitHub 配置源
 
-> 规格已审，待开发与真机验收，关联 FR-582，优先级 P0，分支 `feature/fr-582-github-source`。架构依据为 ADR-010、ADR-037、ADR-081、ADR-089 及本批 ADR-XXXX（配置源同步）。
+> 规格已审，待开发与真机验收，关联 FR-582，优先级 P0，分支 `feature/fr-582-github-source`。架构依据为 ADR-010、ADR-037、ADR-081、ADR-089 及本批 ADR-117（配置源同步）。
 
 ## 1. 背景与目标
 
