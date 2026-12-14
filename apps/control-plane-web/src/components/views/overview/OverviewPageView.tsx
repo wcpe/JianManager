@@ -35,8 +35,10 @@ import { RangePicker } from '@jianmanager/ui/charts/RangePicker'
 import type { ChartSeries } from '@jianmanager/ui/charts/TimeSeriesChart'
 import type { MetricRange } from '@jianmanager/ui/charts/RangePicker'
 import type { PlayerTrendResult } from '@/lib/players/player-trend'
+import { resolvePlayerPeak } from '@/lib/players/player-trend'
 import type { SLOResult as SLOResultView } from '@/lib/metrics/slo'
-import type { AttentionEntry } from '@/lib/console/attention'
+import { trendBucketDrilldownAt } from '@/lib/metrics/trend-bucket'
+import type { AttentionEntry, AttentionSourceKind } from '@/lib/console/attention'
 import { OverviewAttentionCard } from '@/components/views/overview/OverviewAttentionCard'
 import { OverviewSnapshotPanel } from '@/components/views/overview/OverviewSnapshotPanel'
 import { resourceLevel, statusColorVar, statusTextClass, type StatusLevel } from '@jianmanager/ui/lib/threshold'
@@ -195,6 +197,11 @@ export interface OverviewMetricSnapshot {
   totals: OverviewMetricTotals
   /** 聚合历史曲线。 */
   trends: OverviewMetricTrend[]
+  /**
+   * 响应给的分辨率（raw / 5m / 1h）。用于把趋势桶点（`ts` 是桶起点）换算成
+   * 「时刻拆解」快照的精确上界 `at`；缺省时无法换算，视图回退为原始 `ts`。
+   */
+  resolution?: string
 }
 
 /** 
@@ -1179,6 +1186,12 @@ export interface OverviewPageViewProps {
   attentionLoading?: boolean
   /** 「需处理」取数失败（本卡局部降级）。 */
   attentionError?: boolean
+  /**
+   * 「需处理」三路查询中**局部失败**的来源（崩溃实例 / 失败任务 / 告警）。
+   * 与 `attentionError`（三路全败）互斥使用：只有局部失败时保留已成功条目，
+   * 并在卡内明确提示「部分来源未加载」，不得显示「一切正常」。
+   */
+  attentionFailedSources?: AttentionSourceKind[]
   /** 打开「需处理」单条（跳去修）；缺省时行不响应点击。 */
   onOpenAttention?: (entry: AttentionEntry) => void
   /**
@@ -1245,6 +1258,7 @@ export function OverviewPageView({
   attentionTotal = 0,
   attentionLoading = false,
   attentionError = false,
+  attentionFailedSources = [],
   onOpenAttention,
   onOpenStat,
   isPlatformAdmin = false,
@@ -1286,21 +1300,13 @@ export function OverviewPageView({
     : 0
 
   /*
-    玩家峰值 KPI 副标签，与趋势卡同口径：max(后端 peakValue, 序列最大值, 当前在线数)。
-
-    后端峰值与趋势序列的采样粒度可能不同，直接使用后端值可能使峰值低于当前在线数。
-    当前在线人数也在窗口内（任何以「现在」为终点的窗口都包含此刻），故峰值数学上必然 ≥ 当前值；
-    把它纳入 max 只是覆盖两侧数据源未对齐的失真（devmock 种子即如此），数据健康时它不改变结果。
+    玩家峰值统一口径（KPI 副标签与下方「玩家在线」读数卡共用同一个纯函数）：
+    max(后端 peakValue, 趋势序列最大值, 当前在线数)。
+    此前两处各算各的（KPI 把当前在线纳入 max，读数卡只认 peakValue），同屏可能显示两个
+    不同的「峰值」。现在都走 `resolvePlayerPeak`，并在无法确定发生时刻时能说清来源。
     人数没有小数，显示取整。
   */
-  const playerPeak = playerTrend
-    ? Math.max(
-        0,
-        playerTrend.peakValue ?? 0,
-        totals?.onlinePlayers ?? 0,
-        ...(playerTrend.trend ?? []).map((p) => p.avg).filter((v) => typeof v === 'number'),
-      )
-    : 0
+  const playerPeak = resolvePlayerPeak(playerTrend, totals?.onlinePlayers)
 
   /**
    * 三张平台 KPI 卡（崩溃/停止/总数）的缺数说明。
@@ -1345,8 +1351,15 @@ export function OverviewPageView({
     【时刻拆解：点击趋势图某个时间点，弹出「那一刻发生了什么」】
 
     趋势图只是跨节点聚合曲线——它告诉你「14:20 有个突刺」，但答不出「是哪台/哪个实例」。
-    故给趋势图接 `onClickTs`：点击某个时刻即记下 `selectedTs`，在趋势图区域上方浮出
+    故给趋势图接 `onClickTs`：点击某个时刻即记下选中的桶，在趋势图区域上方浮出
     `OverviewSnapshotPanel`，把那一刻拆解成「节点水位 + Top 实例进程 + 当时告警」三层。
+
+    【点击的是「桶」不是精确时刻】玩家趋势与资源趋势的点 `ts` 都是桶起点（raw=1min、
+    5m=5min、1h=1h）；而 `/metrics/cluster-snapshot` 的 `at` 是精确上界（取 sampledAt ≤ at
+    的最近一拍）。直接把桶起点当 at 会拿到上一个桶甚至空快照，故点击时用
+    `trendBucketDrilldownAt` 换成「桶结束前 1ns（未结束的桶按当前时间截断）」。
+    这里把换算结果连同桶起点/分辨率一起存下来：`at` 依赖「当前时间」，渲染中现算会随
+    10s 轮询漂移、导致查询键变化而重复请求。
 
     【为什么用「浮层覆盖」而不是「就地展开」】整页是 fixed 不滚动布局，趋势图靠 flex-1 吃满
     剩余高度——若在文档流里再插一块面板，趋势图会被压扁甚至顶出视口。浮层绝对定位覆盖在
@@ -1356,10 +1369,24 @@ export function OverviewPageView({
     「拆解」是更重的操作（要发一次性快照请求、占一块浮层），用点击这个「明确的意图」触发，
     避免鼠标只是划过就频繁弹层打扰。
   */
-  const [selectedTs, setSelectedTs] = useState<string | null>(null)
+  const [selectedBucket, setSelectedBucket] = useState<{
+    /** 点击的趋势桶起点（趋势点 ts）。 */
+    ts: string
+    /** 该趋势响应的分辨率（raw/5m/1h），用于桶区间文案。 */
+    resolution: string
+    /** 换算后的快照查询上界（精确上界语义不变）。 */
+    at: string
+  } | null>(null)
 
+  /**
+   * 选中一个趋势桶：把桶起点换算成精确上界 at。
+   * 分辨率缺失/未知时回退为原始 ts（保持旧行为，不擅自猜桶长）。
+   */
+  const selectTrendBucket = (ts: string, resolution?: string | null) => {
+    const res = resolution ?? ''
+    setSelectedBucket({ ts, resolution: res, at: trendBucketDrilldownAt(ts, res) ?? ts })
+  }
 
-  // 「需要处理」的组装逻辑已随该区块一起移到页眉消息中心，首页不再计算。
 
   /** 
    * 四条趋势合成一张图（阶段 6 补丁）。
@@ -1616,11 +1643,17 @@ export function OverviewPageView({
           onClick={statClick('/nodes')}
           {...(metricsPendingHint ? { title: metricsPendingHint } : {})}
         />
+        {/* 
+          运行实例数、实例总数与两条实例比率条（运行/崩溃/停止）**全部取自同一来源**
+          `/observability/overview` 的 `health`（平台健康快照）。
+          此前运行数取 `/metrics/overview` 的 `totals.runningInstances`，比率条却用 health 的
+          running/total——同一格内可同时显示「运行 3、占比 50%、总数 2」这种自相矛盾的数字。
+          缺数据时显示 `--`，不再跨数据源回退（回退只会再次制造矛盾）。 */}
         <KpiTile
           icon={<Activity className="size-3.5" />}
           tone="success"
           label={t('dashboard.runningInstances')}
-          value={hasTotals ? String(totals.runningInstances) : '--'}
+          value={platformOverview ? String(platformOverview.health.runningInstanceCount) : '--'}
           sub={t('dashboard.instances')}
           bar={
             platformOverview && totalInstanceCount > 0
@@ -1628,7 +1661,7 @@ export function OverviewPageView({
               : undefined
           }
           onClick={statClick('/instances?status=RUNNING')}
-          {...(metricsPendingHint ? { title: metricsPendingHint } : {})}
+          {...(platformCardHint ? { title: platformCardHint } : {})}
         />
         <KpiTile
           icon={<Users className="size-3.5" />}
@@ -1636,8 +1669,8 @@ export function OverviewPageView({
           label={t('dashboard.onlinePlayers')}
           value={hasTotals ? String(totals.onlinePlayers) : '--'}
           sub={
-            playerPeak > 0
-              ? `${t('dashboard.trendPeak', '峰值')} ${Math.round(playerPeak)}`
+            playerPeak && playerPeak.value > 0
+              ? `${t('dashboard.trendPeak', '峰值')} ${Math.round(playerPeak.value)}`
               : t('nav.players')
           }
           onClick={statClick('/players')}
@@ -1680,10 +1713,12 @@ export function OverviewPageView({
           icon={<Layers className="size-3.5" />}
           tone="info"
           label={t('dashboard.totalInstances', '实例总数')}
-          value={platformOverview ? String(totalInstanceCount) : hasTotals ? String(totals.runningInstances) : '--'}
+          /* 与运行/崩溃/停止同源：health 三态之和；缺平台健康数据时显示 `--`，
+             不再拿 `/metrics/overview` 的运行数冒充总数（那是两个不同口径）。 */
+          value={platformOverview ? String(totalInstanceCount) : '--'}
           sub={t('dashboard.all', '全部')}
           onClick={statClick('/instances')}
-          {...(platformCardHint && !hasTotals ? { title: platformCardHint } : {})}
+          {...(platformCardHint ? { title: platformCardHint } : {})}
         />
       </div>
       </div>
@@ -1701,6 +1736,7 @@ export function OverviewPageView({
           total={attentionTotal}
           isLoading={attentionLoading}
           isError={attentionError}
+          failedSources={attentionFailedSources}
           onOpen={(entry) => onOpenAttention?.(entry)}
           renderLink={renderLink}
         />
@@ -1737,10 +1773,10 @@ export function OverviewPageView({
         isError={playerTrendError}
         currentPlayers={totals?.onlinePlayers}
         slo={slo}
-        /* 与资源趋势图同一钻取入口：点击玩家曲线某个时刻即钉住它，
+        /* 与资源趋势图同一钻取入口：点击玩家曲线某个桶即钉住它（桶起点 → 快照上界换算），
            时刻拆解面板（挂在资源趋势区）浮现并展示「当时玩家分布」。 */
         onClickTs={(ts) => {
-          if (ts != null) setSelectedTs(ts)
+          if (ts != null) selectTrendBucket(ts, playerTrend?.resolution)
         }}
       />
 
@@ -1764,23 +1800,34 @@ export function OverviewPageView({
             scales={trendChart.scales}
             onClickTs={(ts) => {
               // 点空白处（ts=null）不关已开的面板——那通常是误触；只有「再点一个有效时刻」或「点关闭」才改变面板。
-              if (ts != null) setSelectedTs(ts)
+              // 资源趋势的桶长以 `/metrics/overview` 响应的 resolution 为准。
+              if (ts != null) selectTrendBucket(ts, overview?.resolution)
             }}
           />
         </Suspense>
         </div>
 
         {/*
-          时刻拆解浮层：覆盖在趋势图区域上方。宽度过宽会遮住整张图，故限宽并靠右；
-          高度由 max-h 收口（panel body 是 flex-1，浮层用绝对定位撑在其中）。
+          时刻拆解浮层：覆盖在趋势图区域上方。宽度过宽会遮住整张图，故限宽并靠右。
+
+          【高度必须受容器约束】此前只有 `top-2` 没有底边约束，绝对定位父级高度是 auto，
+          子元素的 `max-h-full` 没有可参照的高度（百分比 max-height 对不定高父级解析为 none），
+          于是 36 个节点时浮层长到约 1626px，把整页撑长、实际变成整页滚动而不是面板内滚动。
+          现在同时给 `top-2` 与 `bottom-2`：绝对定位父级（panel body）高度确定，浮层被夹在
+          趋势图区域内，面板内容区 `min-h-0 flex-1 overflow-y-auto` 自己滚动，整页不扩高。
           非管理员点击也会浮出（面板内部给降级文案），保证「点了有反应」的反馈一致。
         */}
-        {selectedTs && (
-          <div className="absolute inset-x-2 top-2 z-10 flex justify-end sm:inset-x-auto sm:right-3 sm:w-[26rem]">
+        {selectedBucket && (
+          <div
+            data-testid="overview-snapshot-overlay"
+            className="absolute inset-x-2 bottom-2 top-2 z-10 flex justify-end sm:inset-x-auto sm:right-3 sm:w-[26rem]"
+          >
             <OverviewSnapshotPanel
-              at={selectedTs}
+              at={selectedBucket.at}
+              bucketStart={selectedBucket.ts}
+              resolution={selectedBucket.resolution}
               isPlatformAdmin={isPlatformAdmin}
-              onClose={() => setSelectedTs(null)}
+              onClose={() => setSelectedBucket(null)}
               renderLink={renderLink}
             />
           </div>
@@ -1892,16 +1939,28 @@ export function PlayerStatsTable({
   // 当前在线：totals 优先；缺失时取趋势最后一点（比均值为 0 更接近「现在」）。
   const lastValue = values.length > 0 ? values[values.length - 1] : undefined
   const now = currentPlayers ?? (lastValue == null ? null : Math.round(lastValue))
-  const peak = trend?.peakValue ?? (values.length > 0 ? Math.max(...values) : null)
+  /*
+    峰值口径与顶部 KPI 副标签统一（同一个 `resolvePlayerPeak`）：后端 peakValue、
+    曲线最大点与当前在线三方取最大。此前这里只认 peakValue，而 KPI 还纳入当前在线，
+    同一屏上可出现两个互相矛盾的峰值。
+  */
+  const peakInfo = resolvePlayerPeak(trend, currentPlayers)
+  const peak = peakInfo?.value ?? null
   const lowest = values.length > 0 ? Math.min(...values) : null
   const avg = trend?.dailyAvg ?? null
   // 波动幅度：峰谷差相对峰值的比例，用来判断「是不是长尾尖峰」。
   const swingPct = peak && peak > 0 && lowest != null ? ((peak - lowest) / peak) * 100 : null
 
   /** 峰值发生时刻：接口给的是 ISO 时间，按用户本地时区显示到分钟。 */
-  const peakAtText = trend?.peakAt
-    ? new Date(trend.peakAt).toLocaleString(undefined, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+  const peakAtText = peakInfo?.at
+    ? new Date(peakInfo.at).toLocaleString(undefined, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
     : null
+  /** 峰值提示：有历史时刻就显示；峰值等于「当前在线」时说明此刻即峰值（区分口径）。 */
+  const peakHint = peakAtText
+    ? `${t('dashboard.peakAt', '发生时刻')} ${peakAtText}`
+    : peakInfo?.source === 'current'
+      ? t('dashboard.peakAtCurrent', '当前在线即峰值')
+      : undefined
 
   /* 
     时段分布：`hourlyDist` 是 24 小时桶。取最大与最小桶的**下标**即高峰/低谷时段。
@@ -1975,7 +2034,7 @@ export function PlayerStatsTable({
               <Stat
                 label={t('dashboard.peakPlayers', '峰值在线')}
                 value={peak == null ? '--' : String(Math.round(peak))}
-                hint={peakAtText ? `${t('dashboard.peakAt', '发生时刻')} ${peakAtText}` : undefined}
+                hint={peakHint}
               />
               <Stat label={t('dashboard.avgPlayers', '日均在线')} value={avg == null ? '--' : String(Math.round(avg))} />
               <Stat label={t('dashboard.lowestPlayers', '窗口最低')} value={lowest == null ? '--' : String(Math.round(lowest))} />

@@ -11,7 +11,7 @@ import { useAlertEvents } from '@/api/alerts'
 import { HealthWall } from '@/components/nodes/HealthWall'
 import { useAuthStore } from '@/stores/auth'
 import { usePermissionsStore } from '@/stores/permissions'
-import { buildAttentionEntries } from '@/lib/console/attention'
+import { buildAttentionEntries, type AttentionSourceKind } from '@/lib/console/attention'
 import { STAT_POPOVER_MAX_ROWS } from '@/components/views/console/ClusterBadges'
 import { useTranslation } from 'react-i18next'
 import type { MetricRange } from '@jianmanager/ui'
@@ -115,7 +115,18 @@ export default function OverviewPage() {
   const attentionEntries = buildAttentionEntries({ crashedItems, failedTasks, alertEvents, crashEvents: crashEventPage?.items, nodeNames, t })
   const attentionTotal = (crashedPage?.total ?? crashedItems.length) + failedTasks.length + (alertPage?.total ?? alertEvents.length)
   const attentionLoading = crashedLoading || tasksLoading || alertsLoading
-  const attentionError = crashedError && tasksError && alertsError // 三路全败才算整卡失败，单路失败仍展示其余
+  /*
+    「需处理」的失败要区分「全败」与「部分失败」：
+    - 三路全败 → 整卡错误态（`attentionError`），因为没有可信数据可展示；
+    - 只有一路/两路失败 → 保留已成功的条目，同时把失败来源显式传给视图，让它显示
+      「局部未加载」提示，而不是在剩下两路为空时误报「一切正常」。
+      这条曾经是个真缺陷：任一路 500、其余两路空 → 首页宣布「一切正常」。
+  */
+  const attentionFailedSources: AttentionSourceKind[] = []
+  if (crashedError) attentionFailedSources.push('instance')
+  if (tasksError) attentionFailedSources.push('task')
+  if (alertsError) attentionFailedSources.push('alert')
+  const attentionError = attentionFailedSources.length === 3
 
   return (
     <OverviewPageView
@@ -145,6 +156,7 @@ export default function OverviewPage() {
       attentionTotal={attentionTotal}
       attentionLoading={attentionLoading}
       attentionError={attentionError}
+      attentionFailedSources={attentionFailedSources}
       onOpenAttention={(entry) => {
         if (entry.href) navigate(entry.href)
       }}

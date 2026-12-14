@@ -142,3 +142,83 @@ describe('OverviewAttentionCard 条件色', () => {
     expect(screen.getByText(/还有 7 项未显示/)).toBeInTheDocument()
   })
 })
+
+describe('OverviewAttentionCard 局部失败（X2）', () => {
+  /*
+    「需处理」三路查询（崩溃实例 / 失败任务 / 告警）只有部分失败时：
+    ① 不能把「没取到」当成「没有异常」宣布一切正常；
+    ② 已成功加载的条目仍要展示（保住可用信息）；
+    ③ 标题图标用警告橙（不是表示正常的 neutral 灰）。
+  */
+  it('部分来源失败且无条目：不显示「一切正常」，改为无法确认的提示', () => {
+    const { container } = renderWithProviders(
+      <OverviewAttentionCard
+        entries={[]}
+        total={0}
+        isLoading={false}
+        isError={false}
+        failedSources={['alert']}
+        onOpen={() => {}}
+      />,
+    )
+    const notice = screen.getByTestId('attention-partial-error')
+    // 点明是哪个来源失败
+    expect(notice.textContent).toContain('告警')
+    expect(notice.textContent).toContain('无法确认是否一切正常')
+    // 不得宣布「一切正常，没有需要处理的事」这条正向结论
+    expect(screen.queryByText('一切正常，没有需要处理的事')).toBeNull()
+    // 头部图标块回到警告橙，不落回「一切正常」的中性色
+    const chip = iconChip(container)
+    expect(chip?.className).toContain('bg-status-warning/12')
+    expect(chip?.className).not.toContain('bg-muted')
+  })
+
+  it('部分来源失败但有条目：列表照常展示，并附「可能不完整」提示', () => {
+    renderWithProviders(
+      <OverviewAttentionCard
+        entries={[crashEntry()]}
+        total={1}
+        isLoading={false}
+        isError={false}
+        failedSources={['task', 'alert']}
+        onOpen={() => {}}
+      />,
+    )
+    expect(screen.getByText(/proxy-0001/)).toBeInTheDocument()
+    const notice = screen.getByTestId('attention-partial-error')
+    expect(notice.textContent).toContain('失败任务')
+    expect(notice.textContent).toContain('告警')
+    expect(notice.textContent).toContain('可能不完整')
+    expect(screen.queryByText('一切正常，没有需要处理的事')).toBeNull()
+  })
+
+  it('三路全败走整卡错误态：不重复渲染局部提示，也不宣布一切正常', () => {
+    renderWithProviders(
+      <OverviewAttentionCard
+        entries={[]}
+        total={0}
+        isLoading={false}
+        isError
+        failedSources={['instance', 'task', 'alert']}
+        onOpen={() => {}}
+      />,
+    )
+    expect(screen.getByText(/异常信息加载失败/)).toBeInTheDocument()
+    expect(screen.queryByTestId('attention-partial-error')).toBeNull()
+    expect(screen.queryByText('一切正常，没有需要处理的事')).toBeNull()
+  })
+
+  it('三路都成功且为空（无 failedSources）仍显示「一切正常」', () => {
+    renderWithProviders(
+      <OverviewAttentionCard
+        entries={[]}
+        total={0}
+        isLoading={false}
+        isError={false}
+        onOpen={() => {}}
+      />,
+    )
+    expect(screen.getByText(/一切正常/)).toBeInTheDocument()
+    expect(screen.queryByTestId('attention-partial-error')).toBeNull()
+  })
+})

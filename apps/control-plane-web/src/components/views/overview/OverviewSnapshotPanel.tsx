@@ -24,7 +24,15 @@ import { resourceLevel, statusTextClass } from '@jianmanager/ui/lib/threshold'
 import { Skeleton } from '@jianmanager/ui/components/skeleton'
 import { useClusterSnapshot, type ClusterSnapshot, type ClusterSnapshotNode } from '@/api/metrics'
 import { fmtBytes } from '@/lib/metrics/metrics-format'
+import { trendBucketBounds } from '@/lib/metrics/trend-bucket'
 import { OverviewLink, type OverviewLinkArgs } from '@/components/views/overview/OverviewPageView'
+
+/** 分辨率档位 → 桶名称的 i18n 键与兜底文案。 */
+const BUCKET_LABEL: Record<string, { key: string; fallback: string }> = {
+  raw: { key: 'dashboard.snapshotBucketRaw', fallback: '1 分钟桶' },
+  '5m': { key: 'dashboard.snapshotBucket5m', fallback: '5 分钟桶' },
+  '1h': { key: 'dashboard.snapshotBucket1h', fallback: '1 小时桶' },
+}
 
 /** 单个节点水位条目的展示。mem 百分比：有 total 时按 used/total 算，没有 total 退化为只显字节。 */
 function memPctOf(n: ClusterSnapshotNode): number | null {
@@ -51,8 +59,19 @@ function pctText(v: number | null, decimals = 0): string {
 }
 
 export interface OverviewSnapshotPanelProps {
-  /** 选中的时刻（RFC3339 / ISO）；null 表示未选中（面板不应渲染）。 */
+  /**
+   * 快照查询上界（RFC3339，精确上界语义）：服务端取 `sampledAt ≤ at` 的最近一拍。
+   * 点击趋势桶时由 `trendBucketDrilldownAt` 换算为「桶结束前 1ns（未结束的桶按当前时间截断）」，
+   * 不再是桶起点本身。
+   */
   at: string
+  /**
+   * 点击的趋势桶起点（趋势点 ts）。提供时头部显示桶区间而不是把查询上界 `at`
+   * 当作「选中时刻」展示——`at` 是 14:24:59.999999999 这类精确上界，直接显示会误导。
+   */
+  bucketStart?: string | null
+  /** 趋势响应给出的分辨率（raw / 5m / 1h），与 `bucketStart` 一起决定桶区间文案。 */
+  resolution?: string | null
   /** 是否平台管理员（决定是否发请求 + 降级文案）。 */
   isPlatformAdmin: boolean
   /** 关闭面板。 */
@@ -61,7 +80,14 @@ export interface OverviewSnapshotPanelProps {
   renderLink?: (args: OverviewLinkArgs) => ReactNode
 }
 
-export function OverviewSnapshotPanel({ at, isPlatformAdmin, onClose, renderLink }: OverviewSnapshotPanelProps) {
+export function OverviewSnapshotPanel({
+  at,
+  bucketStart,
+  resolution,
+  isPlatformAdmin,
+  onClose,
+  renderLink,
+}: OverviewSnapshotPanelProps) {
   const { t } = useTranslation()
   // 仅平台管理员发请求（非管理员点必现 403，干脆不发、直接降级文案）。
   const { data, isLoading, isError } = useClusterSnapshot({ at, enabled: isPlatformAdmin })
@@ -72,10 +98,38 @@ export function OverviewSnapshotPanel({ at, isPlatformAdmin, onClose, renderLink
     return [...data.nodes].sort((a, b) => nodeSeverity(b) - nodeSeverity(a))
   }, [data])
 
+  /** 直接以 at 为显示时的兜底标签（没有传入桶信息时沿用旧行为）。 */
   const atLabel = useMemo(() => {
     const d = new Date(at)
     return Number.isNaN(d.getTime()) ? at : d.toLocaleString()
   }, [at])
+
+  /**
+   * 桶区间标签：把「用户点中的桶」讲清楚（桶起点 – 桶结束 + 粒度），
+   * 避免把查询上界（桶结束前 1ns）误显示成选中时刻。
+   */
+  const bucketLabel = useMemo(() => {
+    if (!bucketStart) return null
+    const bounds = trendBucketBounds(bucketStart, resolution)
+    if (!bounds) return null
+    const start = new Date(bounds.startMs)
+    const end = new Date(bounds.endMs)
+    const startText = start.toLocaleString()
+    // 同一天只显示结束时刻（时:分），跨天则两端都带日期，避免「23:55 – 00:00」看不出跨日。
+    const sameDay = start.toDateString() === end.toDateString()
+    const endText = sameDay
+      ? end.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      : end.toLocaleString()
+    const bucket = BUCKET_LABEL[resolution ?? '']
+    const bucketText = bucket ? t(bucket.key, bucket.fallback) : String(resolution ?? '')
+    return {
+      rangeText: t('dashboard.snapshotBucketRange', '{{start}} – {{end}}（{{bucket}}）', {
+        start: startText,
+        end: endText,
+        bucket: bucketText,
+      }),
+    }
+  }, [bucketStart, resolution, t])
 
   return (
     <div
@@ -89,7 +143,22 @@ export function OverviewSnapshotPanel({ at, isPlatformAdmin, onClose, renderLink
         <Clock className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
         <div className="min-w-0 flex-1">
           <div className="truncate text-xs font-medium">{t('dashboard.snapshotTitle', '时刻拆解')}</div>
-          <div className="truncate text-[11px] tabular-nums text-muted-foreground">{atLabel}</div>
+          {/*
+            有桶信息时显示桶区间（用户点中的那一桶），而不是 `at`（桶结束前 1ns 的查询上界）：
+            把 14:24:59.999999999 标成「选中时刻」会误导读者以为点的是这一刻。
+          */}
+          <div
+            data-testid="snapshot-at-label"
+            data-at={at}
+            className="truncate text-[11px] tabular-nums text-muted-foreground"
+          >
+            {bucketLabel ? bucketLabel.rangeText : atLabel}
+          </div>
+          {bucketLabel && (
+            <div data-testid="snapshot-bucket-hint" className="truncate text-[10px] text-muted-foreground">
+              {t('dashboard.snapshotBucketHint', '取该桶内最后一条样本')}
+            </div>
+          )}
         </div>
         <OverviewLink href="/monitor" className="hidden shrink-0 items-center gap-0.5 text-[11px] text-primary hover:underline sm:flex" renderLink={renderLink}>
           {t('dashboard.viewFullMonitor', '查看完整监控')}
@@ -106,7 +175,7 @@ export function OverviewSnapshotPanel({ at, isPlatformAdmin, onClose, renderLink
       </div>
 
       {/* 内容区：固定高度内滚动（面板盖在趋势图上，不能把整页顶穿）。 */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
+      <div data-testid="overview-snapshot-scroll" className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
         {!isPlatformAdmin ? (
           // 非管理员：拆解接口是管理员限定，直接给降级文案，不发必现 403 的请求。
           <p className="py-6 text-center text-sm text-muted-foreground">

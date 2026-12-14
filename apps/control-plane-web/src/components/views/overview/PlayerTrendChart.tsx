@@ -129,7 +129,7 @@ export function PlayerTrendChart({ points, onClickTs, ariaLabel }: PlayerTrendCh
                     </span>
                   </div>
                   <div style={{ marginTop: 4, opacity: 0.6, fontSize: 11 }}>
-                    {t('dashboard.playerTrendClickHint', '点击钉住该时刻查看钻取')}
+                    {t('dashboard.playerTrendClickHint', '点击查看该时段拆解（取桶内最后样本）')}
                   </div>
                 </div>
               )

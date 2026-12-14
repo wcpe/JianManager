@@ -350,4 +350,152 @@ describe('OverviewPage（mock 假后端）', () => {
     // 两条告警都入列（critical rank 1.5 在 warning rank 2 之前）。
     expect(within(card).getByText(/节点维度告警/)).toBeInTheDocument()
   })
+
+  /*
+    【X2 回归】「需处理」三路（崩溃实例 / 失败任务 / 告警）只有一路失败、其余空时，
+    曾经错误地显示「一切正常」。现在：
+    - 局部失败必须给「未完整加载」提示，不得宣布一切正常；
+    - 已成功的条目仍要展示出来（不是整卡降级）。
+  */
+  it('需处理局部查询失败（另一路为空）：提示未完整加载，不误报「一切正常」', async () => {
+    server.use(
+      // 崩溃实例这一路 500；任务/告警沿用 beforeEach 的空 200 桩。
+      http.get(API('/instances/search'), () => HttpResponse.json({ message: 'boom' }, { status: 500 })),
+    )
+    renderWithProviders(<OverviewPage />, { route: '/' })
+    const card = await screen.findByTestId('overview-attention')
+    await waitFor(() => expect(within(card).getByTestId('attention-partial-error')).toBeInTheDocument())
+    expect(within(card).getByText(/崩溃实例/)).toBeInTheDocument()
+    expect(within(card).getByText(/无法确认是否一切正常/)).toBeInTheDocument()
+    expect(within(card).queryByText(/^一切正常/)).toBeNull()
+  })
+
+  it('需处理局部查询失败：已成功来源的条目照常展示并附不完整提示', async () => {
+    server.use(
+      http.get(API('/instances/search'), () => HttpResponse.json({ message: 'boom' }, { status: 500 })),
+      http.get(API('/tasks'), () =>
+        HttpResponse.json({
+          items: [{ id: 1, taskId: 'task-f1', nodeId: 1, kind: 'jdk_install', state: 'failed', progress: 40, title: '安装 JDK 21', detail: '', error: '下载超时', result: '', cancelRequested: false, createdBy: 1, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:05:00Z' }],
+          total: 1, limit: 100, offset: 0,
+        }),
+      ),
+    )
+    renderWithProviders(<OverviewPage />, { route: '/' })
+    const card = await screen.findByTestId('overview-attention')
+    await waitFor(() => expect(within(card).getByTestId('attention-task')).toBeInTheDocument())
+    expect(within(card).getByText(/安装 JDK 21/)).toBeInTheDocument()
+    // 提示点名失败的那一路（崩溃实例），并说明展示可能不完整。
+    const notice = within(card).getByTestId('attention-partial-error')
+    expect(notice.textContent).toContain('崩溃实例')
+    expect(notice.textContent).toContain('可能不完整')
+  })
+
+  it('需处理三路查询全失败：显示整卡错误态，不是一切正常也不是局部提示', async () => {
+    server.use(
+      http.get(API('/instances/search'), () => HttpResponse.json({ message: 'boom' }, { status: 500 })),
+      http.get(API('/tasks'), () => HttpResponse.json({ message: 'boom' }, { status: 500 })),
+      http.get(API('/alerts/events'), () => HttpResponse.json({ message: 'boom' }, { status: 500 })),
+    )
+    renderWithProviders(<OverviewPage />, { route: '/' })
+    const card = await screen.findByTestId('overview-attention')
+    await waitFor(() => expect(within(card).getByText(/异常信息加载失败/)).toBeInTheDocument())
+    expect(within(card).queryByText(/一切正常/)).toBeNull()
+    expect(within(card).queryByTestId('attention-partial-error')).toBeNull()
+  })
+
+  /*
+    【X3 回归】运行实例数 / 实例总数 / 占比条必须同源（优先 platformOverview.health）。
+    此前运行数取 `/metrics/overview` 的 totals，占比条却用 platformOverview 的 health，
+    同屏可出现「运行 3、占比 50%、总数 2」。
+  */
+  it('运行实例数 / 实例总数 / 占比条同源于平台健康快照，不混用总览 totals', async () => {
+    loginPlatformAdmin()
+    server.use(
+      http.get(API('/observability/overview'), () =>
+        HttpResponse.json({
+          sampledAt: '2026-07-28T00:00:00Z',
+          // running=2 + crashed=1 + stopped=1 → 总数 4，运行占比 50%
+          health: { nodeCount: 2, onlineNodeCount: 1, staleNodeCount: 1, offlineNodeCount: 0, runningInstanceCount: 2, crashedInstanceCount: 1, stoppedInstanceCount: 1 },
+          resources: { cpuPct: 42.5, loadPct: 35, memoryUsedBytes: 1024, memoryTotalBytes: 2048, freshness: 'fresh' },
+          bots: { sharedRuntime: true, notice: 'Bot Worker 资源为共享进程观察值。', nodeCount: 1, botWorkerRssBytes: 120, botWorkerCpuPct: 3.5, workerProcessRssBytes: 240, workerProcessCpuPct: 1.5, activeCount: 20, connectingCount: 1, eventLoopP95Ms: 4.2, unavailable: [] },
+          alerts: [], tasks: [], exceptions: [],
+        }),
+      ),
+      // 故意与平台健康快照不一致：旧实现会把它当运行实例数显示出来。
+      http.get(API('/metrics/overview'), () =>
+        HttpResponse.json({
+          totals: { nodeCount: 1, onlineNodeCount: 1, runningInstances: 3, cpuPct: 12, loadAvg: 40, memUsedBytes: 1, memTotalBytes: 2, onlinePlayers: 5 },
+          resolution: 'raw',
+          trends: [],
+        }),
+      ),
+    )
+    renderWithProviders(<OverviewPage />, { route: '/' })
+
+    const runningCard = (await screen.findByText('运行实例')).closest('[data-slot="stat-card"]') as HTMLElement
+    await waitFor(() => expect(runningCard.textContent).toContain('2'))
+    expect(runningCard.textContent).not.toContain('3')
+    // 占比条与计数同源：2 / 4 = 50%（不是混用 totals 后的 3/4 = 75%）
+    const bar = runningCard.querySelector<HTMLElement>('[style*="width"]')
+    expect(bar?.style.width).toBe('50%')
+
+    const totalCard = screen.getByText('实例总数').closest('[data-slot="stat-card"]') as HTMLElement
+    expect(totalCard.textContent).toContain('4')
+  })
+
+  it('平台健康快照缺失时运行实例数 / 实例总数显示 --，不拿总览运行数顶替', async () => {
+    loginPlatformAdmin()
+    server.use(
+      http.get(API('/observability/overview'), () => HttpResponse.json({ message: 'boom' }, { status: 500 })),
+    )
+    renderWithProviders(<OverviewPage />, { route: '/' })
+
+    // 默认 /metrics/overview 桩的 totals.runningInstances = 1；不得显示成运行实例或实例总数。
+    const runningCard = (await screen.findByText('运行实例')).closest('[data-slot="stat-card"]') as HTMLElement
+    await waitFor(() => expect(runningCard.textContent).toContain('--'))
+    expect(runningCard.textContent).not.toContain('1')
+    const totalCard = screen.getByText('实例总数').closest('[data-slot="stat-card"]') as HTMLElement
+    expect(totalCard.textContent).toContain('--')
+  })
+
+  /*
+    【X3 回归】玩家峰值统一口径：KPI 副标签与「玩家在线」读数卡此前各算各的
+    （当前在线 26 时，KPI 显示 26、读数卡显示后端峰值 12）。
+  */
+  it('玩家峰值 KPI 与玩家在线读数卡同口径：当前在线更高时两处都显示 26', async () => {
+    server.use(
+      http.get(API('/metrics/overview'), () =>
+        HttpResponse.json({
+          totals: { nodeCount: 1, onlineNodeCount: 1, runningInstances: 1, cpuPct: 12, loadAvg: 40, memUsedBytes: 1, memTotalBytes: 2, onlinePlayers: 26 },
+          resolution: 'raw',
+          trends: [],
+        }),
+      ),
+      http.get(API('/metrics/players/trend'), () =>
+        HttpResponse.json({
+          resolution: '5m',
+          timezone: 'UTC',
+          trend: [
+            { ts: '2020-06-01T10:00:00Z', avg: 10, min: 10, max: 10 },
+            { ts: '2020-06-01T10:05:00Z', avg: 12, min: 12, max: 12 },
+          ],
+          hourlyDist: [],
+          peakValue: 12,
+          peakAt: '2020-06-01T10:05:00Z',
+          dailyAvg: 11,
+        }),
+      ),
+    )
+    renderWithProviders(<OverviewPage />, { route: '/' })
+
+    const table = await screen.findByTestId('overview-player-table')
+    await waitFor(() => {
+      expect(within(table).getByText('峰值在线').parentElement?.textContent).toContain('26')
+    })
+    // KPI 副标签与读数卡同值（此前 12 与 26 并存）
+    const playersCard = screen.getByText('在线玩家').closest('[data-slot="stat-card"]') as HTMLElement
+    expect(playersCard.textContent).toContain('峰值 26')
+    // 峰值来自「当前在线」时给出区分说明，不搬用后端 peakAt 当一个不存在的历史时刻。
+    expect(within(table).getByTitle('当前在线即峰值')).toBeInTheDocument()
+  })
 })

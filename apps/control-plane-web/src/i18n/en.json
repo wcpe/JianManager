@@ -777,7 +777,7 @@
     "snapshotPlayersTotal": "{{count}} total",
     "snapshotNoPlayers": "No player samples at this moment (no reports then, or beyond retention)",
     "playersOnlineCount": "{{count}}",
-    "playerTrendClickHint": "Click to pin this moment for drill-down",
+    "playerTrendClickHint": "Click to break down this bucket (last sample within it)",
     "stopped": "Stopped",
     "all": "All",
     "loadTier1": "1-minute load",
@@ -794,7 +794,20 @@
     "peakHourCount": "Peak in this hour",
     "lowHour": "Low hour",
     "playerSwing": "Swing",
-    "playerSwingHint": "(peak − low) / peak. High values indicate short spikes rather than steady load"
+    "playerSwingHint": "(peak − low) / peak. High values indicate short spikes rather than steady load",
+    "attentionPartialFailed": "Some sources failed to load ({{sources}}), so this list may be incomplete",
+    "attentionPartialUnknown": "Some sources failed to load ({{sources}}), so all-clear cannot be confirmed",
+    "attentionSource": {
+      "instance": "crashed instances",
+      "task": "failed tasks",
+      "alert": "alerts"
+    },
+    "snapshotBucketHint": "Uses the last sample within this bucket",
+    "snapshotBucketRange": "{{start}} – {{end}} ({{bucket}})",
+    "snapshotBucketRaw": "1m bucket",
+    "snapshotBucket5m": "5m bucket",
+    "snapshotBucket1h": "1h bucket",
+    "peakAtCurrent": "Current online is the peak"
   },
   "healthWall": {
     "title": "Cluster Health Wall",

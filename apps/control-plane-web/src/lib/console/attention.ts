@@ -18,6 +18,13 @@ import type { Task } from '@/lib/tasks/task-status'
 import type { AlertEventInfo } from '@/lib/alerts/alert-contracts'
 
 /**
+ * 「需处理」三路数据源标识。与 {@link AttentionEntry.kind} 同名：
+ * 取数层按来源记录失败，展示层据此在「部分失败」时点名是哪些来源，
+ * 而不是把「没取到」当成「没有异常」。
+ */
+export type AttentionSourceKind = 'instance' | 'task' | 'alert'
+
+/**
  * 「需要处理」条目。
  *
  * 与「已发生的通知」分开：那些是阅读的，这些是**此刻就要动手**的事（跳转去修）。
