@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { login, pinClassicHome } from './helpers'
+import { login } from './helpers'
 
 /** 
  *节点负载（load average）采集与仪表盘 · 单机（Playwright + mock 模式）验收。
@@ -10,8 +10,7 @@ import { login, pinClassicHome } from './helpers'
  */
 
 test('仪表盘总负载环 + 负载趋势曲线', async ({ page }) => {
-  // `/` 默认已改 AI 首页；经典首页的负载环只在经典模式下渲染，故先钉住模式。
-  await pinClassicHome(page)
+  // `/` 固定为平台总览面板，负载环就渲染在这里（AI 助手已移至独立路由 `/assistant`）。
   await login(page)
   await expect(page.locator('[data-page="overview"]')).toBeVisible()
 

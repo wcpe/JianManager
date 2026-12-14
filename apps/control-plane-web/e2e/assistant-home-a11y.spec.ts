@@ -18,15 +18,15 @@ const READY_TIMEOUT = 45_000
 
 test.describe('AI 助手页键盘可达性', () => {
   /** 
-   * Tab 序列应覆盖：问候区 → 输入器 → 建议问题 → 摘要区 → 切换入口。
+   * Tab 序列应覆盖：问候区 → 输入器 → 建议问题 → 摘要区 → 返回首页入口。
    *
    * 这里不逐项钉死 DOM 顺序（改版容易假失败），只锁两件真正影响可用性的事：
    * 1. **输入器能通过 Tab 到达**——若它在焦点链外，键盘用户根本没法提问；
-   * 2. **切换入口能通过 Tab 到达**——否则键盘用户被困在 AI 模式里出不去。
+   * 2. **返回首页入口能通过 Tab 到达**——否则键盘用户被困在 AI 助手页里出不去。
    *
    * 同时断言焦点环可见性所需的条件（元素确实获得了焦点，而非只是存在）。
    */
-  test('Tab 能到达输入器与首页切换入口', async ({ page }) => {
+  test('Tab 能到达输入器与返回首页入口', async ({ page }) => {
     // 60 次 Tab，每次一次 evaluate；默认 30s 不够
     test.setTimeout(120_000)
     await page.goto('/login', { waitUntil: 'commit' })
@@ -39,10 +39,10 @@ test.describe('AI 助手页键盘可达性', () => {
     /* 
       从**输入器本身**起算，而不是从页面顶部一路 Tab。
       原因（实测）：本站顶栏 + 侧边栏（含服务器列表）就吃掉上百个可聚焦元素，
-      从顶部遍历根本走不到内容区——那测的是「全站 DOM 顺序」，不是 AI 首页内容区的可用性。
+      从顶部遍历根本走不到内容区——那测的是「全站 DOM 顺序」，不是 AI 助手页内容区的可用性。
     */
     const input = page.locator('[data-page="assistant-home"] textarea').first()
-    await expect(input, 'AI 首页应有输入器').toBeVisible({ timeout: READY_TIMEOUT })
+    await expect(input, 'AI 助手页应有输入器').toBeVisible({ timeout: READY_TIMEOUT })
 
     // 输入器可聚焦 = 键盘用户能提问
     await input.focus()
@@ -68,11 +68,11 @@ test.describe('AI 助手页键盘可达性', () => {
     ).toBe(true)
 
     /* 
-      「首页切换入口」不在输入器之后，而在 **PageHeader 的 actions** 里（页面顶部）。
+      「返回首页入口」不在输入器之后，而在 **PageHeader 的 actions** 里（页面顶部）。
       这与 spec §8 原文「Tab 顺序为 问候 → 输入 → 建议 → 摘要 → 切换入口」不一致：
       实现把页面级操作放在了页头，Tab 顺序上它出现在内容区**之前**。
 
-      这里按**实际实现**断言「切换入口可键盘访问」，而不是按原文断言顺序——
+      这里按**实际实现**断言「返回首页入口可键盘访问」，而不是按原文断言顺序——
       顺序差异已记入 spec §8.1「已知偏差」，是否调整布局由产品决定，
       不该由一条测试反向锁定产品结构。
     */
@@ -209,14 +209,13 @@ test.describe('明暗主题走查', () => {
    * 【为什么不点「切换主题」按钮】该入口来自 `@jianmanager/ui` 包，不在本仓源码里，
    * 且它的可访问名与内部状态机不属于的范围。这里改用**直接给 `html` 加/去
    * `dark` class** 来切主题——那是主题系统对外暴露的唯一契约（所有 token 都挂在它下面），
-   * 足以验证「暗色下 AI 首页仍可读、不白屏、不丢内容」这个真正要守的东西。
+   * 足以验证「暗色下 AI 助手页仍可读、不白屏、不丢内容」这个真正要守的东西。
    */
-  test('AI 首页在明/暗主题下都可读且内容不丢', async ({ page }) => {
+  test('AI 助手页在明/暗主题下都可读且内容不丢', async ({ page }) => {
     test.setTimeout(120_000)
     await page.goto('/login', { waitUntil: 'commit' })
     await page.waitForTimeout(1500)
     await login(page)
-    await page.evaluate(() => localStorage.removeItem('console.homeMode'))
     await page.goto('/assistant', { waitUntil: 'commit' })
     await expect(page.locator('[data-page="assistant-home"]')).toBeVisible({ timeout: READY_TIMEOUT })
 
@@ -246,7 +245,7 @@ test.describe('明暗主题走查', () => {
     expect(dark.h1Color, '暗色下标题颜色应与亮色不同').not.toBe(light.h1Color)
 
     // 内容不丢、输入器仍在（不是白屏/黑屏一片）
-    expect(dark.textLen, '暗色下 AI 首页文字量应与亮色相当').toBeGreaterThan(light.textLen * 0.8)
+    expect(dark.textLen, '暗色下 AI 助手页文字量应与亮色相当').toBeGreaterThan(light.textLen * 0.8)
     expect(dark.hasInput, '暗色下输入器仍应在').toBe(true)
 
     // 还原，避免影响其它用例
@@ -305,7 +304,6 @@ test.describe('读屏播报语义（可访问性树）', () => {
     await page.goto('/login', { waitUntil: 'commit' })
     await page.waitForTimeout(1500)
     await login(page)
-    await page.evaluate(() => localStorage.removeItem('console.homeMode'))
     await page.goto('/assistant', { waitUntil: 'commit' })
     await expect(page.locator('[data-page="assistant-home"]')).toBeVisible({ timeout: READY_TIMEOUT })
 
