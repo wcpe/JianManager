@@ -109,3 +109,48 @@ describe('健康墙 health-wall', () => {
     expect(cpus).toEqual(sorted)
   })
 })
+
+/** cluster-snapshot 响应里单条玩家分布（对齐前端 ClusterSnapshotPlayerInstance）。 */
+interface PlayerInstanceRow {
+  instanceId: number
+  instanceUuid: string
+  name: string
+  players: number
+  sampledAt: string
+}
+
+describe('历史时刻集群拆解 cluster-snapshot', () => {
+  it('响应含 at/节点水位/Top 进程/当时告警/玩家分布五段，玩家分布降序且不超过 8 条', async () => {
+    const token = await login()
+    const r = await fetch(`${BASE}/metrics/cluster-snapshot?at=${encodeURIComponent('2026-07-28T14:20:00Z')}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+    expect(r.status).toBe(200)
+    const body = (await r.json()) as {
+      at: string
+      nodes: unknown[]
+      topProcesses: unknown[]
+      burningAlerts: unknown[]
+      playerInstances: PlayerInstanceRow[]
+    }
+    // 五段齐全：at 原样回显，各区为数组（无数据时是空数组而非缺键）。
+    expect(body.at).toBeTruthy()
+    expect(Array.isArray(body.nodes)).toBe(true)
+    expect(Array.isArray(body.topProcesses)).toBe(true)
+    expect(Array.isArray(body.burningAlerts)).toBe(true)
+    expect(Array.isArray(body.playerInstances)).toBe(true)
+
+    // 玩家分布契约：字段齐全、人数降序、最多 8 条（与真后端 limit 8 对齐）。
+    expect(body.playerInstances.length).toBeGreaterThan(0)
+    expect(body.playerInstances.length).toBeLessThanOrEqual(8)
+    for (const p of body.playerInstances) {
+      expect(typeof p.instanceId).toBe('number')
+      expect(p.instanceUuid).toBeTruthy()
+      expect(p.name).toBeTruthy()
+      expect(typeof p.players).toBe('number')
+      expect(p.sampledAt).toBeTruthy()
+    }
+    const counts = body.playerInstances.map((p) => p.players)
+    expect(counts).toEqual([...counts].sort((a, b) => b - a))
+  })
+})

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 
 	"gorm.io/gorm"
@@ -625,6 +626,80 @@ func (s *AlertService) ListEvents(f EventFilter) ([]AlertEventView, int64, error
 	}
 
 	return views, total, nil
+}
+
+// alertLevelRank 级别严重度排序权重：critical 在前，便于「那一刻仍在燃烧」的列表
+// 把最该先看的排前面（与告警中心的视觉约定一致）。
+func alertLevelRank(level string) int {
+	switch level {
+	case model.AlertLevelCritical:
+		return 0
+	case model.AlertLevelWarn:
+		return 1
+	default: // info 及未知级别排最后
+		return 2
+	}
+}
+
+// ListBurningAlertsAt 返回「at 时刻仍在燃烧」的告警事件：
+// `fired_at <= at AND (resolved = false OR resolved_at > at)`。
+//
+// 与 ListEvents 的语义差别：后者回答「现在哪些还没恢复」（运维当前视角），
+// 本函数回答「历史那一刻哪些正在烧」（趋势图点击回溯视角）。
+// 恢复是原地 update（resolved=true, resolved_at=now），所以「当时仍在烧」必须
+// 靠 resolved_at 与 at 的比较还原，不能只看 resolved 标志——那会把「当时烧着、
+// 后来才恢复」的事件漏掉，而它们恰恰是定位问题时最该看到的。
+//
+// 排序：严重度（critical 在前）优先，同级按 fired_at 倒序（最新触发的在前）。
+// 实例名回填沿用 ListEvents 的同一模式（rule.TargetType=instance 时按 TargetID 批量查名）。
+func (s *AlertService) ListBurningAlertsAt(at time.Time) ([]AlertEventView, error) {
+	at = at.UTC()
+	var events []model.AlertEvent
+	if err := s.db.Model(&model.AlertEvent{}).
+		Preload("Rule").
+		Where("fired_at <= ? AND (resolved = ? OR resolved_at > ?)", at, false, at).
+		Order("fired_at DESC").
+		Find(&events).Error; err != nil {
+		return nil, err
+	}
+
+	views := make([]AlertEventView, len(events))
+	for i := range events {
+		views[i] = AlertEventView{AlertEvent: events[i]}
+	}
+
+	// 按严重度重排（同级保持 fired_at 倒序，用稳定排序）。
+	sort.SliceStable(views, func(i, j int) bool {
+		return alertLevelRank(views[i].Level) < alertLevelRank(views[j].Level)
+	})
+
+	// 实例名回填：与 ListEvents 同构（一次 IN 查询消 N+1；已删实例留空由前端回退 #id）。
+	ids := make([]uint, 0, len(events))
+	seen := make(map[uint]struct{}, len(events))
+	for i := range events {
+		if events[i].Rule.TargetType != "instance" || events[i].TargetID == 0 {
+			continue
+		}
+		if _, ok := seen[events[i].TargetID]; ok {
+			continue
+		}
+		seen[events[i].TargetID] = struct{}{}
+		ids = append(ids, events[i].TargetID)
+	}
+	if len(ids) > 0 {
+		var insts []model.Instance
+		s.db.Select("id", "name").Where("id IN ?", ids).Find(&insts)
+		nameByID := make(map[uint]string, len(insts))
+		for _, in := range insts {
+			nameByID[in.ID] = in.Name
+		}
+		for i := range views {
+			if views[i].Rule.TargetType == "instance" {
+				views[i].InstanceName = nameByID[views[i].TargetID]
+			}
+		}
+	}
+	return views, nil
 }
 
 // Acknowledge 确认/认领一条告警事件。记录确认人与时间，并置为已读。

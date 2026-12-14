@@ -1909,6 +1909,84 @@ export const handlers = [
     return HttpResponse.json(out.slice(0, limit))
   }),
 
+  /*
+    历史时刻集群拆解（与真后端 `GET /metrics/cluster-snapshot` 同契约）：
+    首页趋势图点击某个时间点时取「那一刻」的节点水位 + Top 实例进程 + 当时燃烧告警。
+    假后端不真做「按 at 取最近一拍」的时序回放——它只演示**响应结构与前端三区渲染**，
+    数据取当前派生值，把 `at` 原样回显。这与真机「点最近时刻」的体验一致；
+    「点 48h 前时刻进程区为空」的退化由 service 层测试覆盖，不在这里模拟。
+  */
+  domainRoute('get', '/metrics/cluster-snapshot', (info) => {
+    const denied = requireAuth(info)
+    if (denied) return denied
+    const url = new URL(info.request.url)
+    const at = url.searchParams.get('at') ?? new Date().toISOString()
+    const now = new Date().toISOString()
+
+    // 节点水位：与 resource-attribution 同源派生（cpuUsage/memoryUsage 比例），保证两处口径一致。
+    const nodeRows = db<{ id: number; uuid: string; name: string; cpuUsage: number; memoryUsage: number; memoryMb: number }>('nodes').list()
+    const nodes = nodeRows.map((n) => {
+      const memTotal = (n.memoryMb ?? 32768) * 1024 * 1024
+      return {
+        nodeUuid: n.uuid,
+        nodeName: n.name,
+        cpuPct: Math.round((n.cpuUsage ?? 0.3) * 1000) / 10,
+        loadPct: Math.round((0.4 + (n.id % 5) * 0.3) * 100) / 100,
+        memUsedBytes: Math.round(memTotal * (n.memoryUsage ?? 0.5)),
+        memTotalBytes: memTotal,
+        sampledAt: now,
+      }
+    })
+
+    // Top 实例进程：取前几台实例，按 cpu 降序（真后端 sort=cpu、limit=5）。
+    const instances = db<{ id: number; uuid: string; name: string }>('instances').list().slice(0, 5)
+    const topProcesses = instances.map((inst, i) => ({
+      instanceId: inst.id,
+      instanceUuid: inst.uuid,
+      nodeUuid: 'node-alpha',
+      pid: 24012 + i * 100,
+      name: 'java',
+      cpuPercent: Number((38 - i * 6.5).toFixed(1)),
+      rssBytes: (1.6 - i * 0.2) * GIB,
+      readBytesPerSec: 256 * 1024,
+      writeBytesPerSec: 96 * 1024,
+      user: 'minecraft',
+      commandSummary: `java -Xmx4G -jar ${inst.name}.jar nogui`,
+      sampledAt: now,
+    }))
+
+    // 当时燃烧告警：取告警种子里等级较高的几条，instanceName 回填演示「实例维度直达」。
+    const burningAlerts = instances.slice(0, 2).map((inst, i) => ({
+      id: 900 + i,
+      level: i === 0 ? 'critical' : 'warning',
+      message: i === 0 ? 'CPU 使用率持续超过 90%' : '内存使用率偏高',
+      instanceName: inst.name,
+      targetId: inst.id,
+      firedAt: now,
+      rule: { targetType: 'instance', name: i === 0 ? '实例 CPU 过高' : '实例内存水位' },
+    }))
+
+    /*
+      当时玩家分布（与真后端 `playerInstances` 同契约）：实例名 + 人数，降序、最多 8 条。
+      假后端同样不真做时序回放——取当前实例表派生一组确定性的降序人数，
+      让「当时玩家分布」区块的占比条有层次感（42/28/15/7/3），点击行可跳实例监控。
+    */
+    const playerCounts = [42, 28, 15, 7, 3, 2, 1, 1]
+    const playerInstances = db<{ id: number; uuid: string; name: string }>('instances')
+      .list()
+      .slice(0, 8)
+      .map((inst, i) => ({
+        instanceId: inst.id,
+        instanceUuid: inst.uuid,
+        name: inst.name,
+        players: playerCounts[i] ?? 1,
+        sampledAt: now,
+      }))
+      .sort((a, b) => b.players - a.players)
+
+    return HttpResponse.json({ at, nodes, topProcesses, burningAlerts, playerInstances })
+  }),
+
   domainRoute('get', '/instances/:id/processes/:pid', (info) => {
     const denied = requireAuth(info)
     if (denied) return denied
