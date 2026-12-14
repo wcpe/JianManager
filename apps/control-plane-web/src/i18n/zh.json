@@ -755,6 +755,34 @@
     "playerSwing": "波动幅度",
     "playerSwingHint": "（峰值 − 最低）/ 峰值。偏高说明是短时尖峰而非稳定负载"
   },
+  "healthWall": {
+    "title": "集群健康墙",
+    "sortLabel": "排序",
+    "sortLevel": "严重度",
+    "sortCpu": "CPU",
+    "sortMem": "内存",
+    "sortDisk": "磁盘",
+    "sortInstances": "实例数",
+    "loadFailed": "健康墙加载失败",
+    "empty": "暂无节点",
+    "showMore": "显示更多（剩余 {{count}} 台）",
+    "truncated": "节点过多，仅展示最严重的 {{count}} 台",
+    "filterActive": "已过滤：只看{{level}}（点击图例取消）",
+    "level": {
+      "offline": "离线",
+      "stale": "陈旧",
+      "degraded": "降级",
+      "healthy": "健康"
+    },
+    "cell": {
+      "running": "运行",
+      "crashed": "崩溃",
+      "stopped": "停止",
+      "zone": "分组",
+      "freshness": "鲜度",
+      "activeAlerts": "活跃告警"
+    }
+  },
   "metrics": {
     "tab": "监控",
     "title": "历史指标",

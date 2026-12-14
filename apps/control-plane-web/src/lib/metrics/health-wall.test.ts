@@ -1,12 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import {
-  healthLevelRank,
-  healthLevelLabel,
-  healthLevelTone,
-  summarizeHealthWall,
-  healthWallSortLabel,
-  formatPct,
-} from './health-wall'
+import { healthLevelRank, healthLevelTone, summarizeHealthWall, formatPct } from './health-wall'
 import type { HealthLevel, HealthWallNode } from '@/api/metrics'
 
 /** 构造最小健康墙节点（只填分级相关字段）。 */
@@ -38,20 +31,13 @@ describe('health-wall 分级排序与配色', () => {
     expect(healthLevelRank('degraded')).toBeGreaterThan(healthLevelRank('healthy'))
   })
 
-  it('每级都有中文标签与语义色', () => {
+  it('每级都有语义色（标签文案走 i18n，不在 lib 硬编码）', () => {
     const levels: HealthLevel[] = ['offline', 'stale', 'degraded', 'healthy']
     for (const level of levels) {
-      expect(healthLevelLabel(level)).not.toBe('')
       expect(healthLevelTone(level)).toBeTruthy()
     }
     expect(healthLevelTone('offline')).toBe('danger')
     expect(healthLevelTone('healthy')).toBe('success')
-  })
-
-  it('排序键标签覆盖全部枚举', () => {
-    expect(healthWallSortLabel('cpu')).toBe('CPU')
-    expect(healthWallSortLabel('instances')).toBe('实例数')
-    expect(healthWallSortLabel('level')).toBe('严重度')
   })
 })
 

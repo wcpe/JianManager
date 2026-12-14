@@ -20,8 +20,8 @@ export function HealthWall({ enabled }: { enabled: boolean }) {
       isError={query.isError}
       sort={sort}
       onSortChange={setSort}
-      renderLink={({ href, title, ariaLabel, className, level, children }) => (
-        <Link to={href} title={title} aria-label={ariaLabel} className={className} data-testid="health-wall-cell" data-level={level}>
+      renderLink={({ href, title, ariaLabel, className, style, level, children }) => (
+        <Link to={href} title={title} aria-label={ariaLabel} className={className} style={style} data-testid="health-wall-cell" data-level={level}>
           {children}
         </Link>
       )}
