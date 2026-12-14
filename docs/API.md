@@ -742,7 +742,7 @@
 - **关联 FR**: FR-461（增强 FR-402）
 - **权限**: 平台管理员。
 - **Query**: `sort=level|cpu|mem|disk|instances`（默认 `level`，按严重度降序）。
-- **响应** (200): `{ nodes: [{ nodeId, nodeUuid, name, zone?, freshness, cpuPct, memPct, diskPct, running, crashed, stopped, activeAlerts, botActive, botConnecting, level, href }], truncated }`。资源水位仅对鲜活节点给出（陈旧/离线为 `null`）；`href` 为 `/monitoring?node=<uuid>`。节点全量（上限 500）；超出时先按 `sort` 排序再截断，`truncated=true` 表示响应已被截断（最严重节点优先保留）。
+- **响应** (200): `{ nodes: [{ nodeId, nodeUuid, name, zone?, freshness, cpuPct, memPct, diskPct, running, crashed, stopped, activeAlerts, botActive, botConnecting, level, href }], truncated }`。资源水位仅对鲜活节点给出（陈旧/离线为 `null`）；`href` 为 `/monitoring?node=<uuid>`。先按 `sort` 排序，最多返回 500 台。`truncated=true` 时，统计和状态筛选仅覆盖已返回的节点；只有按 `level` 排序时才优先保留最严重的节点。
 - **错误**: 403 `FORBIDDEN`；500 `INTERNAL_ERROR`。
 
 ### GET /api/v1/metrics/resource-attribution

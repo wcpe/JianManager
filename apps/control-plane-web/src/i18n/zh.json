@@ -766,7 +766,8 @@
     "loadFailed": "健康墙加载失败",
     "empty": "暂无节点",
     "showMore": "显示更多（剩余 {{count}} 台）",
-    "truncated": "节点过多，仅展示最严重的 {{count}} 台",
+    "truncated": "当前排序下仅返回前 {{count}} 台，统计和筛选仅限这些节点。",
+    "filteredEmpty": "已返回的节点中无匹配项",
     "filterActive": "已过滤：只看{{level}}（点击图例取消）",
     "level": {
       "offline": "离线",

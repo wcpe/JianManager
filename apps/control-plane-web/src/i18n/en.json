@@ -788,7 +788,8 @@
     "loadFailed": "Failed to load health wall",
     "empty": "No nodes",
     "showMore": "Show more ({{count}} remaining)",
-    "truncated": "Too many nodes; showing the {{count}} most severe",
+    "truncated": "Only the first {{count}} nodes in this sort order were returned. Counts and filters apply only to these nodes.",
+    "filteredEmpty": "None of the returned nodes match this filter.",
     "filterActive": "Filtered: {{level}} only (click legend to clear)",
     "level": {
       "offline": "Offline",

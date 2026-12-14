@@ -37,7 +37,7 @@ export interface HealthWallNode {
 /** 健康墙读模型。 */
 export interface HealthWallResponse {
   nodes: HealthWallNode[]
-  /** 节点数超过服务端上限、响应已按 severity 截断时为 true。 */
+  /** 节点数超过上限时，服务端按当前排序截取前一批；统计和筛选仅覆盖该批节点。 */
   truncated?: boolean
 }
 

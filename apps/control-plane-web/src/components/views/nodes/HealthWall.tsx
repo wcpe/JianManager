@@ -101,8 +101,8 @@ function HealthCell({
         <span className="text-sm font-semibold tabular-nums text-foreground">{formatPct(node.cpuPct)}</span>
         <span className="text-[10px] text-muted-foreground">CPU</span>
       </span>
-      {/* 行 3：实例计数带含义标注（此前裸的「3/0」无人读懂）；崩溃 >0 染红突出。 */}
-      <span className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
+      {/* 窄卡片按组换行，避免英文标签与数字分离或跨入邻卡。 */}
+      <span className="flex flex-wrap items-center gap-1.5 text-[10px] whitespace-nowrap text-muted-foreground">
         <span>
           {t('healthWall.cell.running', '运行')} {node.running}
         </span>
@@ -146,9 +146,8 @@ function HealthCell({
 /**
  * 分级图例：各级计数与配色，**可点击过滤**。
  *
- * 过滤是纯客户端行为（节点快照已全量在手）：点「降级」只看降级格，再点同一级取消。
- * 计数恒为全量口径（不随过滤变化）——图例回答的是「墙上有多少台各分级的节点」，
- * 过滤只是视角收敛，不应反过来改写事实。
+ * 服务端会按当前排序截断结果。图例按本次返回的全部节点计数，
+ * 不受客户端筛选和分批渲染影响。
  */
 function HealthLegend({
   nodes,
@@ -234,7 +233,7 @@ export interface HealthWallProps {
 
 /** 
  * 集群健康墙：逐节点热力矩阵 + 分级 + 排序 + 图例过滤 + 一键下钻。
- * 只读 CP 快照一次查询给全（零 Worker RPC）；行内排序由服务端 ?sort 完成。
+ * 只读 CP 快照（零 Worker RPC），服务端按 ?sort 排序后再截断。
  * 大集群下默认分批渲染（避免一次挂载数百 DOM 节点），可「显示更多」逐批展开。
  */
 export function HealthWall({
@@ -269,7 +268,7 @@ export function HealthWall({
         </div>
         {filtered.length === 0 && filter && (
           <p className="py-4 text-center text-xs text-muted-foreground">
-            {t('healthWall.empty', '暂无节点')}
+            {t('healthWall.filteredEmpty', '已返回的节点中无匹配项')}
           </p>
         )}
         {filtered.length > shown.length && (
