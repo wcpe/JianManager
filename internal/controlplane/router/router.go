@@ -15,6 +15,7 @@ import (
 	"github.com/wcpe/JianManager/internal/controlplane/middleware"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
 	"github.com/wcpe/JianManager/internal/platform/trafficlimit"
+	"github.com/wcpe/JianManager/internal/version"
 )
 
 // Services 聚合所有服务依赖。
@@ -23,6 +24,9 @@ type Services struct {
 	User  *service.UserService
 	Group *service.GroupService
 	Node  *service.NodeService
+	// DevMode 启动配置 server.dev_mode 的只读快照：true 时 MCP 审批豁免、
+	// 探针只读门禁放开。/auth/me 透传给页眉展示，运行时不可经 API 翻转。
+	DevMode bool
 	// NodeProxy 节点级出站代理管控；nil 时节点代理端点关闭。
 	NodeProxy     *service.NodeProxyService
 	Instance      *service.InstanceService
@@ -323,6 +327,10 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 	setupHandler := NewSetupHandler(svcs.Auth)
 	setupHandler.RegisterRoutes(api)
 
+	// 服务器公开信息（/system/info）：开发模式徽标的数据源，登录前也可读。
+	// 只放「藏不住」的事实，敏感信息永不进这个响应（见 system_info.go）。
+	NewSystemInfoHandler(svcs.DevMode, version.Version).RegisterRoutes(api)
+
 	// Agent 流式传输数据面：票据自身即完整凭据（HMAC 签名 + 一次性 + 实时重验），
 	// 故挂公开组而非 Agent 鉴权组；端点不接受任何路径/实例参数，无参数注入面。
 	if svcs.AgentTransfer != nil && svcs.File != nil && svcs.FileVersion != nil {
@@ -380,7 +388,7 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 		if err := permSvc.SeedSystemRoles(); err != nil {
 			slog.Error("seed system role templates failed", "err", err)
 		}
-		NewAuthMeHandler(svcs.Authz, permSvc).RegisterRoutes(protected)
+		NewAuthMeHandler(svcs.Authz, permSvc, svcs.DevMode).RegisterRoutes(protected)
 		NewRBACHandler(permSvc, svcs.User).RegisterRoutes(protected)
 	}
 

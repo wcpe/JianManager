@@ -399,6 +399,9 @@ func (s *SettingsService) Get() (*SettingsView, error) {
 	readOnly := []SettingItem{
 		readOnlyItem("server.host", s.cfg.Server.Host, false),
 		readOnlyItem("server.port", strconv.Itoa(s.cfg.Server.Port), false),
+		// 开发模式总开关：true 时 MCP 审批与探针只读门禁整体放开。只读展示——
+		// 它只能经启动配置开启，刻意不进可编辑白名单（运行时翻转等于绕过审批开侧门）。
+		readOnlyItem("server.dev_mode", strconv.FormatBool(s.cfg.Server.DevMode), false),
 		readOnlyItem("grpc.port", strconv.Itoa(s.cfg.GRPC.Port), false),
 		readOnlyItem("database.driver", s.cfg.Database.Driver, false),
 		readOnlyItem("database.dsn", maskDSN(s.cfg.Database.DSN), true),

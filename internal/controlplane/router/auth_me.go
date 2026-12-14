@@ -13,11 +13,15 @@ import (
 type AuthMeHandler struct {
 	authz *service.AuthzService
 	perm  *service.PermissionService
+	// devMode 是启动配置（server.dev_mode）的只读快照：
+	// 页眉要靠它给「审批豁免/探针放开」的开发态一个全程可见的提示。
+	// 经构造注入而不是读全局，保持 handler 可测试。
+	devMode bool
 }
 
-// NewAuthMeHandler 创建 me 处理器。
-func NewAuthMeHandler(authz *service.AuthzService, perm *service.PermissionService) *AuthMeHandler {
-	return &AuthMeHandler{authz: authz, perm: perm}
+// NewAuthMeHandler 创建 me 处理器。devMode 传启动配置 server.dev_mode 的值。
+func NewAuthMeHandler(authz *service.AuthzService, perm *service.PermissionService, devMode bool) *AuthMeHandler {
+	return &AuthMeHandler{authz: authz, perm: perm, devMode: devMode}
 }
 
 // RegisterRoutes 注册 /auth/me（需 JWT + LoadAccess）。
@@ -50,5 +54,6 @@ func (h *AuthMeHandler) Me(c *gin.Context) {
 		"roleKey":         access.RoleKey,
 		"isPlatformAdmin": access.IsPlatformAdmin,
 		"nodes":           nodes,
+		"devMode":         h.devMode,
 	})
 }

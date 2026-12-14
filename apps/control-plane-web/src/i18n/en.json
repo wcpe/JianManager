@@ -4697,7 +4697,9 @@
     "account": "Account",
     "attentionTitle": "Needs attention",
     "attentionMore": "{{count}} more not shown",
-    "recentNotifications": "Recent notifications"
+    "recentNotifications": "Recent notifications",
+    "devMode": "Dev Mode",
+    "devModeTooltip": "Dev mode is on: dangerous MCP operations run without approval and all probe diagnostics are unlocked. Do not treat behavior here as production behavior."
   },
   "env": {
     "customTitle": "Custom launch environment variables",

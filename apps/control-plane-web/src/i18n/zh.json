@@ -4697,7 +4697,9 @@
     "account": "账户",
     "attentionTitle": "需要处理",
     "attentionMore": "还有 {{count}} 项未显示",
-    "recentNotifications": "最近通知"
+    "recentNotifications": "最近通知",
+    "devMode": "开发模式",
+    "devModeTooltip": "开发模式已开启：MCP 高危操作免审批直接执行，探针诊断工具全部放开。请勿将此环境的行为当作生产行为。"
   },
   "env": {
     "customTitle": "自定义启动环境变量",

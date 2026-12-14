@@ -8,9 +8,11 @@ import { useConsoleStore } from '@/stores/console'
 import { useInstanceAggregate, useSearchInstances } from '@/api/instances'
 import { useNodes } from '@/api/nodes'
 import { useInstanceMetrics, useMetricOverview } from '@/api/metrics'
+import { useSystemInfo } from '@/api/systemInfo'
 import { useTasks } from '@/api/tasks'
 import { useNotificationFeed, useFeedUnreadCount } from '@/api/notification-feed'
 import { TopNav } from '@jianmanager/ui/components/nav'
+import { Badge } from '@jianmanager/ui/components/badge'
 import { TasksMenu } from '@/components/views/console/TasksMenu'
 import { NotificationBell, type AttentionEntry } from '@/components/views/console/NotificationBell'
 import { ClusterBadges, STAT_POPOVER_MAX_ROWS } from '@/components/views/console/ClusterBadges'
@@ -167,11 +169,30 @@ function HeaderTools() {
   const username = useAuthStore((s) => s.username)
   const role = useAuthStore((s) => s.role)
   const logout = useAuthStore((s) => s.logout)
+  // 开发模式徽标：/system/info 在启动期冻结，staleTime Infinity，全应用只拉一次。
+  const { data: systemInfo } = useSystemInfo()
 
   return (
     <>
       <SearchBox />
       <div className="flex items-center gap-0.5 sm:gap-1">
+        {/* 开发模式常显警示（server.dev_mode）：MCP 审批豁免、探针门禁放开的服务器上，
+            操作不经审批直接生效——必须让使用者一眼知道自己处在这种形态里，
+            否则「我在 dev 上试出来的流程」会被误当成生产行为。
+            琥珀色实底 + 脉冲圆点，刻意区别于状态 chip 的弱底样式：这是警告不是状态。 */}
+        {systemInfo?.devMode ? (
+          <Badge
+            data-slot="dev-mode-badge"
+            className="gap-1.5 border-[color:var(--warning-line)] bg-[color:var(--warning-weak)] px-2 py-[3px] text-[11px] font-semibold text-[color:var(--warning-ink)]"
+            title={t('header.devModeTooltip')}
+          >
+            <span className="relative flex size-1.5">
+              <span className="absolute inline-flex size-full animate-ping rounded-full bg-current opacity-60" />
+              <span className="relative inline-flex size-1.5 rounded-full bg-current" />
+            </span>
+            {t('header.devMode')}
+          </Badge>
+        ) : null}
         {/* 助手入口（§5.4「点击顶栏入口打开/聚焦浮窗」）：
             只切 store 里的开关，浮窗本体挂在壳层，故此处不持有开合状态。 */}
         <AssistantDockTrigger onOpen={() => setAssistantDockOpen(true)} />

@@ -365,6 +365,41 @@ func TestProbeTools_FiltersDiscoveryByExactReadOnlyNames(t *testing.T) {
 	assert.JSONEq(t, `{"tools":[]}`, string(data))
 }
 
+// 开发模式下清单不做只读过滤：与 probe_diagnose 的免门禁保持一致，
+// 否则「工具放行了但 Agent 在清单里看不见」的自相矛盾就出现了。
+func TestProbeTools_DevModeDisablesFiltering(t *testing.T) {
+	filtered, err := filterProbeTools(json.RawMessage(`{"tools":[
+		{"name":"server_status"}, {"name":"arthas_redefine"}, {"name":"server_command"}
+	]}`), true)
+	require.NoError(t, err)
+	data, err := json.Marshal(filtered)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"tools":[{"name":"server_status"},{"name":"arthas_redefine"},{"name":"server_command"}]}`, string(data))
+}
+
+// 开发模式下 probe_diagnose 跳过 ProbeInvocationDenial：arthas 全族与
+// server_command 均可直接下发，无需审批、无参数级限制。
+func TestProbeDiagnose_DevModeBypassesReadOnlyDenial(t *testing.T) {
+	for _, tool := range []string{"arthas_redefine", "arthas_ognl", "server_command", "arthas_execute"} {
+		t.Run(tool, func(t *testing.T) {
+			args := map[string]any{"id": float64(1), "tool": tool}
+			if tool == "arthas_execute" {
+				// 即便命令正文是白名单外甚至拼接近似形态，dev 模式也不拦。
+				args["params"] = map[string]any{"command": "redefine /tmp/x.class; ognl 1+1"}
+			}
+			calls := 0
+			res := execProbeDiagnoseWith(ToolDeps{DevMode: true}, probeTestPrincipal(), service.AgentActionProbeDiagnose,
+				args,
+				func(uint, string, map[string]any) (json.RawMessage, error) {
+					calls++
+					return json.RawMessage(`{"isError":false,"content":[{"type":"text","text":"ok"}]}`), nil
+				})
+			require.False(t, res.IsError, "dev 模式不应拒绝: %v", res.Content)
+			assert.Equal(t, 1, calls, "dev 模式下调用必须直达探针")
+		})
+	}
+}
+
 func TestProbeAuditErrorCode_OnlyDedicatedTools(t *testing.T) {
 	assert.Equal(t, "PROBE_TOOLS_FAILED", probeAuditErrorCode("probe_tools"))
 	assert.Equal(t, "PROBE_DIAGNOSE_FAILED", probeAuditErrorCode("probe_diagnose"))
