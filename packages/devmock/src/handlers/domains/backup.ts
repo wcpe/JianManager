@@ -318,7 +318,8 @@ export const handlers = [
     if (denied) return denied
     const taskId = String(info.params.taskId)
     const task = db<Task>('tasks').find((row) => row.taskId === taskId && row.kind === 'world_backup')
-    if (!task) return new Response(null, { status: 404 })
+    // 非世界备份任务不属于本域：返回 undefined 放行给后续同名处理器（如通用任务详情），不得 404 遮蔽。
+    if (!task) return undefined
     return HttpResponse.json({ task, logs: worldRunLogs.list((log) => log.taskId === taskId) })
   }),
   // ---- 备份（056/057）----
