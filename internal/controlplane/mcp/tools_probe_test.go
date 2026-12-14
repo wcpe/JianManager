@@ -257,6 +257,69 @@ func TestProbeDiagnose_DispatchesAuthorizedReadOnly(t *testing.T) {
 	assert.Equal(t, 1, calls)
 }
 
+// TestProbeDiagnose_DispatchesArthasTrace arthas 观测族应真正下发到探针。
+//
+// 这是本轮的核心诉求：此前 arthas_trace 不在名单里，CPU 热点排查只能退回不稳定的 CLI。
+func TestProbeDiagnose_DispatchesArthasTrace(t *testing.T) {
+	params := map[string]any{"className": "com.example.Foo", "methodName": "bar", "maxMatches": float64(1)}
+	calls := 0
+	res := execProbeDiagnoseWith(ToolDeps{}, probeTestPrincipal(), service.AgentActionProbeDiagnose,
+		map[string]any{"id": float64(1), "tool": "arthas_trace", "params": params},
+		func(_ uint, name string, args map[string]any) (json.RawMessage, error) {
+			calls++
+			assert.Equal(t, "arthas_trace", name)
+			assert.Equal(t, params, args)
+			return json.RawMessage(`{"content":[{"type":"text","text":"{\"taskId\":\"t-1\",\"state\":\"RUNNING\"}"}]}`), nil
+		})
+	require.False(t, res.IsError)
+	require.Len(t, res.Content, 1)
+	assert.JSONEq(t, `{"taskId":"t-1","state":"RUNNING"}`, res.Content[0].Text)
+	assert.Equal(t, 1, calls)
+}
+
+// TestProbeDiagnose_RejectsNonReadOnlyInvocationBeforeDispatch 参数级拦截必须发生在下发之前。
+//
+// 工具名放行不等于调用放行：arthas_execute 的命令正文、trace 族的 OGNL 表达式
+// 都能把「只读工具」变成代码执行。这里断言请求根本没走到探针——只有「没下发」
+// 才能证明拦截点在这侧，而不是指望探针自己拒。
+func TestProbeDiagnose_RejectsNonReadOnlyInvocationBeforeDispatch(t *testing.T) {
+	cases := []struct {
+		name   string
+		tool   string
+		params map[string]any
+		want   string
+	}{
+		{"命令正文改写字节码", "arthas_execute", map[string]any{"command": "redefine /tmp/x.class"}, "只读 Arthas 命令"},
+		{"命令正文执行表达式", "arthas_execute", map[string]any{"command": "ognl '@java.lang.Runtime@getRuntime()'"}, "只读 Arthas 命令"},
+		{"命令拼接", "arthas_execute", map[string]any{"command": "thread; stop"}, "只读 Arthas 命令"},
+		{"trace 带表达式", "arthas_trace", map[string]any{"className": "com.example.Foo", "methodName": "bar",
+			"expression": "@java.lang.Runtime@getRuntime().exec('id')"}, "expression"},
+		{"watch 带表达式", "arthas_watch", map[string]any{"className": "com.example.Foo", "methodName": "bar",
+			"expression": "#cost > 100"}, "expression"},
+		{"写入档工具", "arthas_redefine", map[string]any{"artifactName": "x.class"}, "只读探针工具"},
+		{"表达式执行工具", "arthas_ognl", map[string]any{"expression": "1+1"}, "只读探针工具"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			args := map[string]any{"id": float64(1), "tool": c.tool}
+			if c.params != nil {
+				args["params"] = c.params
+			}
+			calls := 0
+			res := execProbeDiagnoseWith(ToolDeps{}, probeTestPrincipal(), service.AgentActionProbeDiagnose,
+				args,
+				func(uint, string, map[string]any) (json.RawMessage, error) {
+					calls++
+					return nil, nil
+				})
+			require.True(t, res.IsError, "应被拒绝")
+			require.NotEmpty(t, res.Content)
+			assert.Contains(t, res.Content[0].Text, c.want)
+			assert.Zero(t, calls, "被拒的调用不得下发到探针")
+		})
+	}
+}
+
 func TestProbeTools_FiltersDiscoveryByExactReadOnlyNames(t *testing.T) {
 	filtered, err := filterProbeTools(json.RawMessage(`{"tools":[
 		{"name":"server_status","description":"实例快照","inputSchema":{"type":"object"}},

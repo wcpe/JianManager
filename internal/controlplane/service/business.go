@@ -387,8 +387,11 @@ func (s *BusinessService) ProbeTools(instanceID uint) (*BusinessResult, error) {
 }
 
 // ProbeDiagnose 仅用于经专用诊断入口授权后调用探针工具。
+//
+// 这里与 MCP 执行器同用 ProbeInvocationDenial 而不是只判工具名：这是 Service 层，
+// 除 probe_diagnose 外还有别的调用方（HTTP 业务代理），只判名字会让它们绕过参数级限制。
 func (s *BusinessService) ProbeDiagnose(instanceID uint, name string, arguments map[string]any) (*BusinessResult, error) {
-	if !IsReadOnlyProbeDiagnostic(name) {
+	if !IsReadOnlyProbeInvocation(name, arguments) {
 		return nil, ErrBusinessActionForbidden
 	}
 	return s.probeRPC(instanceID, "tools/call", map[string]any{"name": name, "arguments": arguments})

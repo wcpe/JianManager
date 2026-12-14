@@ -27,12 +27,14 @@ var probeToolSpecs = []toolSpec{
 		Def: ToolDef{
 			Name: "probe_diagnose",
 			Description: "调用实例 ServerProbe 已获准的只读诊断工具，例如 server_status、thread_top、thread_dump、" +
-				"plugin_list、plugin_cpu、log_tail 和 player_lookup。先用 probe_tools 查询当前可用名称。",
+				"plugin_list、plugin_cpu、log_tail、player_lookup，以及 arthas_trace / arthas_watch / arthas_monitor / " +
+				"arthas_stack / arthas_profiler（排查 CPU 热点与慢调用链）。arthas_execute 仅放行只读命令首词。" +
+				"先用 probe_tools 查询当前可用名称。",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"id":     numberProp("实例 ID"),
-					"tool":   stringProp("探针工具名，如 server_status / thread_top / gc_stats"),
+					"tool":   stringProp("探针工具名，如 server_status / thread_top / arthas_trace"),
 					"params": map[string]any{"type": "object", "description": "可选：传给该工具的参数对象"},
 				},
 				"required": []string{"id", "tool"},
@@ -243,8 +245,8 @@ func execProbeDiagnoseWith(deps ToolDeps, p *service.AgentPrincipal, action stri
 	if res, ok := authorizeProbeTarget(deps, p, action, id); !ok {
 		return res
 	}
-	if !service.IsReadOnlyProbeDiagnostic(tool) {
-		return toolErr("此入口仅支持允许名单中的只读探针工具，请先用 probe_tools 查询")
+	if denial := service.ProbeInvocationDenial(tool, toolArgs); denial != "" {
+		return toolErr(denial)
 	}
 	res, err := invoke(id, tool, toolArgs)
 	if err != nil {
