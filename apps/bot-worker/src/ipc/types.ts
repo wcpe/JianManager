@@ -91,6 +91,24 @@ export interface StopScriptCommand {
   scriptId: string
 }
 
+/**
+ * BungeeCord IP 转发的注入参数。
+ *
+ * 代理开启 ip_forward 后，后端服要求握手时携带转发数据；缺少它会被立即断开。
+ * 本结构描述「伪造哪一份转发数据」，由 bot-worker 在握手前写入 nmp 的 client.tagHost。
+ */
+export interface BungeeForwardConfig {
+  /**
+   * 在代理里要落地到的后端服名（BC config.yml 的 servers 键，如 example-hub）。
+   * BC 用它选路，写错会被代理直接踢。
+   */
+  server: string
+  /** 伪造的客户端真实地址（host 部分），通常 127.0.0.1；缺省 127.0.0.1。 */
+  address?: string
+  /** 伪造的客户端真实端口；缺省随机高端口。 */
+  port?: number
+}
+
 /** Bot assignment 配置；Fleet 字段均可选以保持旧调用兼容。 */
 export interface BotConfig {
   id: string
@@ -103,6 +121,18 @@ export interface BotConfig {
   behavior?: string
   behaviorConfig?: BehaviorConfig
   server?: string
+  /**
+   * BungeeCord 的 IP 转发（ip_forward）支持。
+   *
+   * 背景：代理侧开启 ip_forward 后，后端服只接受「登录名/host 里带转发数据」的连接，
+   * 否则立刻以 "If you wish to use IP forwarding, please enable it in your BungeeCord
+   * config as well!" 断开——而 mineflayer / node-minecraft-protocol 默认不做这一步，
+   * 于是 Bot 连上代理后会被静默踢掉（表现为 connected 后立即 disconnected）。
+   *
+   * 实现走 nmp 已预留的 `client.tagHost`：它会被拼在 set_protocol 的 serverHost 之后，
+   * 正好是 BC 期望的 `host\0realAddress\0uuid\0properties` 位置。
+   */
+  bungee?: BungeeForwardConfig
   sessionId?: string
   generation?: number
   configHash?: string

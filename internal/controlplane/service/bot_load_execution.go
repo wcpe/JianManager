@@ -101,6 +101,19 @@ type botLoadConnectionConfig struct {
 	Username string `json:"username"`
 	Version  string `json:"version"`
 	Auth     string `json:"auth"`
+	// Bungee 非空时表示「经 BungeeCord 代理接入」，由 worker 在握手前注入 ip_forward 数据。
+	// 不填则逐字沿用直连语义（旧的直连压测配置无需改动）。
+	Bungee *botLoadBungeeConfig `json:"bungee,omitempty"`
+	// DisablePhysics 关闭客户端物理；用于 Bot 需长时间停在出生点的场景
+	// （服务端 allow-flight=false 时，下坠会被反作弊判「floating too long」踢出）。
+	DisablePhysics *bool `json:"disablePhysics,omitempty"`
+}
+
+// botLoadBungeeConfig 代理转发参数；server 是 BC 配置里的后端服名（如 example-hub）。
+type botLoadBungeeConfig struct {
+	Server  string `json:"server"`
+	Address string `json:"address,omitempty"`
+	Port    int    `json:"port,omitempty"`
 }
 
 type botLoadStartPreparation struct {

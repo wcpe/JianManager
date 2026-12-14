@@ -723,9 +723,12 @@ export class FleetController {
         physicsEnabled: resolvePhysicsEnabled(config),
         // 视距越小，服务端下发的区块数据越少（压测 Bot 不看世界）。
         viewDistance: config.viewDistance ?? DEFAULT_VIEW_DISTANCE,
-        // 裁剪只服务于真实玩法的内建插件，降低每 Bot 收包监听与状态机开销。
-        plugins: resolvePluginOptions(),
-      })
+          // 裁剪只服务于真实玩法的内建插件，降低每 Bot 收包监听与状态机开销。
+          plugins: resolvePluginOptions(),
+          // 经 BungeeCord 代理接入时由 handler 的 createBotWithBungee 消费：
+          // 它据此在握手前写入 ip_forward 转发数据。直连场景为 undefined，行为不变。
+          bungee: config.bungee,
+        })
       if (this.bots.get(botId) !== instance || !instance.desiredRunning) {
         try { mcBot.quit() } catch { /* 已取消 */ }
         this.releaseConnectSlot(instance)

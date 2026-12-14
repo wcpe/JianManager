@@ -679,6 +679,9 @@ func (s *BotService) delegateBatchOne(req BotBatchRequest, bot *model.Bot) error
 			Version:      conn.Version,
 			Auth:         conn.Auth,
 			Behavior:     bot.Behavior,
+			BungeeConfig: bungeeConfigJSON(conn),
+			// 压测 Bot 常需停在出生点等跨服/等插库，物理下坠会被 allow-flight=false 的反作弊踢掉。
+			DisablePhysics: disablePhysicsOf(conn.DisablePhysics),
 		})
 		if err != nil {
 			markBotDelegateFailure(s.db, bot.ID, fmt.Sprintf("gRPC CreateBot 失败: %v", err))
