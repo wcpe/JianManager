@@ -654,37 +654,58 @@ func alertLevelRank(level string) int {
 // 实例名回填沿用 ListEvents 的同一模式（rule.TargetType=instance 时按 TargetID 批量查名）。
 func (s *AlertService) ListBurningAlertsAt(at time.Time) ([]AlertEventView, error) {
 	at = at.UTC()
+	query := s.db.Model(&model.AlertEvent{}).Preload("Rule")
+	sqlite := s.db.Dialector.Name() == "sqlite"
+	if sqlite {
+		// SQLite 存的是带偏移的本地时间文本，日期与 UTC 最多相差一天。先用日期前缀
+		// 保留 fired_at 索引范围，排除早已恢复的记录，再按绝对秒筛选，避免整批加载历史事件。
+		if upper := at.AddDate(0, 0, 2); upper.Year() <= 9999 {
+			query = query.Where("fired_at < ?", upper.Format(time.DateOnly))
+		}
+		// 日期函数对小数秒可能进位，且无法识别驱动可读的旧式 Go 时间文本。
+		// 粗筛两侧各留一秒，解析失败的候选也交给 Go 精确比较。
+		query = query.Where("resolved = ? OR resolved_at >= ?", false, at.AddDate(0, 0, -1).Format(time.DateOnly)).
+			Where("COALESCE(unixepoch(fired_at) <= ?, 1)", at.Unix()+1).
+			Where("resolved = ? OR COALESCE(unixepoch(resolved_at) >= ?, 1)", false, at.Unix()-1)
+	} else {
+		query = query.Where("fired_at <= ? AND (resolved = ? OR resolved_at > ?)", at, false, at).
+			Order("fired_at DESC")
+	}
 	var events []model.AlertEvent
-	if err := s.db.Model(&model.AlertEvent{}).
-		Preload("Rule").
-		Where("fired_at <= ? AND (resolved = ? OR resolved_at > ?)", at, false, at).
-		Order("fired_at DESC").
-		Find(&events).Error; err != nil {
+	if err := query.Find(&events).Error; err != nil {
 		return nil, err
 	}
 
-	views := make([]AlertEventView, len(events))
+	views := make([]AlertEventView, 0, len(events))
 	for i := range events {
-		views[i] = AlertEventView{AlertEvent: events[i]}
+		e := &events[i]
+		if sqlite && (e.FiredAt.After(at) || e.Resolved && (e.ResolvedAt == nil || !e.ResolvedAt.After(at))) {
+			continue
+		}
+		views = append(views, AlertEventView{AlertEvent: *e})
 	}
 
-	// 按严重度重排（同级保持 fired_at 倒序，用稳定排序）。
+	// SQLite 混合偏移下的文本顺序不代表触发先后，同级按真实时间倒序。其他库保留查询顺序。
 	sort.SliceStable(views, func(i, j int) bool {
-		return alertLevelRank(views[i].Level) < alertLevelRank(views[j].Level)
+		a, b := &views[i], &views[j]
+		if x, y := alertLevelRank(a.Level), alertLevelRank(b.Level); x != y {
+			return x < y
+		}
+		return sqlite && a.FiredAt.After(b.FiredAt)
 	})
 
 	// 实例名回填：与 ListEvents 同构（一次 IN 查询消 N+1；已删实例留空由前端回退 #id）。
-	ids := make([]uint, 0, len(events))
-	seen := make(map[uint]struct{}, len(events))
-	for i := range events {
-		if events[i].Rule.TargetType != "instance" || events[i].TargetID == 0 {
+	ids := make([]uint, 0, len(views))
+	seen := make(map[uint]struct{}, len(views))
+	for i := range views {
+		if views[i].Rule.TargetType != "instance" || views[i].TargetID == 0 {
 			continue
 		}
-		if _, ok := seen[events[i].TargetID]; ok {
+		if _, ok := seen[views[i].TargetID]; ok {
 			continue
 		}
-		seen[events[i].TargetID] = struct{}{}
-		ids = append(ids, events[i].TargetID)
+		seen[views[i].TargetID] = struct{}{}
+		ids = append(ids, views[i].TargetID)
 	}
 	if len(ids) > 0 {
 		var insts []model.Instance

@@ -193,7 +193,7 @@ const NOTIFICATION_LEVEL_POOL: Notification['level'][] = ['info', 'success', 'wa
   进程清单要按「该节点的真实实例」生成，故直接读同一份 instances 命名空间。
   种子由 instance.ts 首次访问时写入，这里用惰性默认值保持两侧同源。
 */
-const instanceDb = db<{ id: number; uuid: string; nodeId: number; name: string }>('instances', () => [])
+const instanceDb = db<{ id: number; uuid: string; nodeId: number; name: string; deletedAt?: string }>('instances', () => [])
 
 const alertRules = db<AlertRule>('alertRules', () => [
   {
@@ -807,6 +807,28 @@ function windowPlan(fromMs: number, toMs: number): { count: number; step: number
 function resolutionOf(stepMs: number): string {
   if (stepMs <= 60_000) return 'raw'
   return stepMs <= 5 * 60_000 ? '5m' : '1h'
+}
+
+/** 只让 Date 换算整秒的时区，单独保留 Go 时间序列化支持的纳秒位。 */
+function snapshotTimeUTC(raw: string): string | null {
+  const parts = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:[.,](\d+))?(Z|[+-]\d\d:\d\d)$/.exec(raw)
+  if (!parts) return null
+  const [, local, fraction = '', zone] = parts
+  const instant = new Date(`${local}${zone}`)
+  // Date 会把平年 2 月 29 日或 24:00 自动进位，按原时区的日历字段回读校验。
+  if (!Number.isFinite(instant.getTime()) || new Date(`${local}Z`).toISOString().slice(0, 19) !== local) return null
+  const nanos = fraction.slice(0, 9).replace(/0+$/, '')
+  return instant.toISOString().replace('.000Z', nanos ? `.${nanos}Z` : 'Z')
+}
+
+/** 仅模拟节点和玩家的时间精度。聚合样本标注已结束桶的右端点。 */
+function snapshotMetricTime(at: string) {
+  const timestamp = Date.parse(at)
+  const age = Date.now() - timestamp
+  if (age <= 48 * 3_600_000) return { resolution: 'raw', sampledAt: at }
+  const step = age <= 30 * 86_400_000 ? 300_000 : 3_600_000
+  const end = Math.floor(timestamp / step) * step
+  return { resolution: resolutionOf(step), sampledAt: new Date(end).toISOString().replace('.000Z', 'Z') }
 }
 
 /** 把 range 字符串映射为（点数, 步长 ms）。覆盖前端 RangePicker 常见档。 */
@@ -1909,24 +1931,22 @@ export const handlers = [
     return HttpResponse.json(out.slice(0, limit))
   }),
 
-  /*
-    历史时刻集群拆解（与真后端 `GET /metrics/cluster-snapshot` 同契约）：
-    首页趋势图点击某个时间点时取「那一刻」的节点水位 + Top 实例进程 + 当时燃烧告警。
-    假后端不真做「按 at 取最近一拍」的时序回放——它只演示**响应结构与前端三区渲染**，
-    数据取当前派生值，把 `at` 原样回显。这与真机「点最近时刻」的体验一致；
-    「点 48h 前时刻进程区为空」的退化由 service 层测试覆盖，不在这里模拟。
-  */
+  // 历史快照由当前种子派生，模拟查询截止时间与字段契约，不回放时序或模拟进程过期清理。
   domainRoute('get', '/metrics/cluster-snapshot', (info) => {
     const denied = requireAuth(info)
     if (denied) return denied
-    const url = new URL(info.request.url)
-    const at = url.searchParams.get('at') ?? new Date().toISOString()
-    const now = new Date().toISOString()
+    const raw = new URL(info.request.url).searchParams.get('at')
+    const at = raw && snapshotTimeUTC(raw)
+    if (!at || at === '0001-01-01T00:00:00Z') {
+      const message = raw ? 'at 必须为非零 RFC3339 时间' : 'at 缺失，必须为 RFC3339 时间'
+      return HttpResponse.json({ error: 'INVALID_AT', message }, { status: 400 })
+    }
+    const metricTime = snapshotMetricTime(at)
 
     // 节点水位：与 resource-attribution 同源派生（cpuUsage/memoryUsage 比例），保证两处口径一致。
     const nodeRows = db<{ id: number; uuid: string; name: string; cpuUsage: number; memoryUsage: number; memoryMb: number }>('nodes').list()
     const nodes = nodeRows.map((n) => {
-      const memTotal = (n.memoryMb ?? 32768) * 1024 * 1024
+      const memTotal = Math.round((n.memoryMb ?? 32768) * MIB)
       return {
         nodeUuid: n.uuid,
         nodeName: n.name,
@@ -1934,55 +1954,71 @@ export const handlers = [
         loadPct: Math.round((0.4 + (n.id % 5) * 0.3) * 100) / 100,
         memUsedBytes: Math.round(memTotal * (n.memoryUsage ?? 0.5)),
         memTotalBytes: memTotal,
-        sampledAt: now,
+        ...metricTime,
       }
     })
 
-    // Top 实例进程：取前几台实例，按 cpu 降序（真后端 sort=cpu、limit=5）。
-    const instances = db<{ id: number; uuid: string; name: string }>('instances').list().slice(0, 5)
-    const topProcesses = instances.map((inst, i) => ({
+    // 进程必须归属实例所在的节点。缺少对应节点的种子仍可演示玩家分布。
+    const nodeUuids = new Map(nodeRows.map((n) => [n.id, n.uuid]))
+    const instances = instanceDb.list().slice(0, 8)
+    const processInstances = instances.filter((inst) => nodeUuids.has(inst.nodeId)).slice(0, 5)
+    const topProcesses = processInstances.map((inst, i) => ({
       instanceId: inst.id,
       instanceUuid: inst.uuid,
-      nodeUuid: 'node-alpha',
+      instanceDeleted: inst.deletedAt ? true : undefined,
+      nodeUuid: nodeUuids.get(inst.nodeId),
       pid: 24012 + i * 100,
       name: 'java',
       cpuPercent: Number((38 - i * 6.5).toFixed(1)),
-      rssBytes: (1.6 - i * 0.2) * GIB,
+      cpuAvailable: true,
+      rssBytes: Math.round((1.6 - i * 0.2) * GIB),
+      rssAvailable: true,
       readBytesPerSec: 256 * 1024,
       writeBytesPerSec: 96 * 1024,
       user: 'minecraft',
       commandSummary: `java -Xmx4G -jar ${inst.name}.jar nogui`,
-      sampledAt: now,
+      sampledAt: at,
     }))
 
-    // 当时燃烧告警：取告警种子里等级较高的几条，instanceName 回填演示「实例维度直达」。
-    const burningAlerts = instances.slice(0, 2).map((inst, i) => ({
-      id: 900 + i,
-      level: i === 0 ? 'critical' : 'warning',
-      message: i === 0 ? 'CPU 使用率持续超过 90%' : '内存使用率偏高',
-      instanceName: inst.name,
-      targetId: inst.id,
-      firedAt: now,
-      rule: { targetType: 'instance', name: i === 0 ? '实例 CPU 过高' : '实例内存水位' },
-    }))
+    // 同一组实例派生未恢复告警，保持目标编号、名称和规则一致。
+    const burningAlerts = instances.slice(0, 2).map((inst, i) => {
+      const level = i === 0 ? 'critical' : 'warn'
+      const rule = {
+        id: 900 + i, name: i === 0 ? '实例 CPU 过高' : '实例内存水位',
+        targetType: 'instance', targetId: inst.id, triggerType: 'metric', level,
+      }
+      return {
+        id: 900 + i,
+        ruleId: rule.id,
+        rule,
+        level,
+        triggerType: rule.triggerType,
+        message: i === 0 ? 'CPU 使用率持续超过 90%' : '内存使用率偏高',
+        value: i === 0 ? 93 : 85,
+        count: 1,
+        instanceName: inst.deletedAt ? undefined : inst.name,
+        targetId: inst.id,
+        firedAt: at,
+        lastFiredAt: null,
+        resolved: false,
+        resolvedAt: null,
+        acknowledged: false,
+        acknowledgedBy: null,
+        acknowledgedAt: null,
+        read: false,
+      }
+    })
 
-    /*
-      当时玩家分布（与真后端 `playerInstances` 同契约）：实例名 + 人数，降序、最多 8 条。
-      假后端同样不真做时序回放——取当前实例表派生一组确定性的降序人数，
-      让「当时玩家分布」区块的占比条有层次感（42/28/15/7/3），点击行可跳实例监控。
-    */
+    // 用固定的降序人数演示玩家分布及占比。
     const playerCounts = [42, 28, 15, 7, 3, 2, 1, 1]
-    const playerInstances = db<{ id: number; uuid: string; name: string }>('instances')
-      .list()
-      .slice(0, 8)
-      .map((inst, i) => ({
-        instanceId: inst.id,
-        instanceUuid: inst.uuid,
-        name: inst.name,
-        players: playerCounts[i] ?? 1,
-        sampledAt: now,
-      }))
-      .sort((a, b) => b.players - a.players)
+    const playerInstances = instances.map((inst, i) => ({
+      instanceId: inst.id,
+      instanceUuid: inst.uuid,
+      instanceDeleted: inst.deletedAt ? true : undefined,
+      name: inst.name,
+      players: playerCounts[i] ?? 1,
+      ...metricTime,
+    }))
 
     return HttpResponse.json({ at, nodes, topProcesses, burningAlerts, playerInstances })
   }),

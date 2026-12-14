@@ -129,6 +129,95 @@ func TestAlert_ListBurning_LevelOrdering(t *testing.T) {
 	require.Equal(t, model.AlertLevelInfo, got[2].Level, "info 排最后")
 }
 
+// TestAlert_ListBurning_DispatchOffsets 回放分发器使用本地时钟写入的同一段告警。
+func TestAlert_ListBurning_DispatchOffsets(t *testing.T) {
+	at := time.Date(2026, 6, 1, 12, 5, 0, 0, time.UTC)
+	start := at.Add(-5*time.Minute + 500*time.Millisecond + 123*time.Nanosecond)
+	end := start.Add(10 * time.Minute)
+	for _, zone := range []*time.Location{time.UTC, time.FixedZone("UTC+8", 8*3600), time.FixedZone("UTC-5", -5*3600)} {
+		t.Run(zone.String(), func(t *testing.T) {
+			db := newAlertTestDB(t)
+			svc := NewAlertService(db)
+			rule := seedBurningRule(t, svc, "本地时钟", model.AlertLevelCritical, "node")
+			d := NewAlertDispatcher(db)
+			d.now = func() time.Time { return start.In(zone) }
+			d.Fire(AlertTrigger{Rule: rule, TargetID: 9, DedupKey: "cpu", Resolvable: true})
+			d.now = func() time.Time { return end.In(zone) }
+			d.Resolve(rule, "cpu", "恢复")
+
+			var event model.AlertEvent
+			require.NoError(t, db.First(&event).Error)
+			require.NotNil(t, event.ResolvedAt)
+			require.True(t, event.FiredAt.Equal(start) && event.ResolvedAt.Equal(end))
+			check := func(when time.Time, want int) int {
+				t.Helper()
+				rows, err := svc.ListBurningAlertsAt(when)
+				require.NoError(t, err)
+				if len(rows) != want {
+					t.Errorf("查询 %s，期望 %d 条，得到 %d 条", when.Format(time.RFC3339Nano), want, len(rows))
+				}
+				return len(rows)
+			}
+			t.Logf("分发器 %s 触发=%s 恢复=%s 12:05Z=%d 20:05Z=%d 07:05Z=%d", zone,
+				event.FiredAt.Format(time.RFC3339Nano), event.ResolvedAt.Format(time.RFC3339Nano),
+				check(at, 1), check(at.Add(8*time.Hour), 0), check(at.Add(-5*time.Hour), 0))
+			check(at.In(zone), 1)
+			check(start.Add(-time.Millisecond), 0)
+			check(start.Add(-time.Nanosecond), 0)
+			check(start, 1)
+			check(end.Add(-time.Nanosecond), 1)
+			check(end, 0)
+			check(end.Add(time.Millisecond), 0)
+		})
+	}
+}
+
+// TestAlert_ListBurning_MixedOffsetOrder 存量告警跨日且混有多种偏移，同级按真实触发时间倒序。
+func TestAlert_ListBurning_MixedOffsetOrder(t *testing.T) {
+	svc := NewAlertService(newAlertTestDB(t))
+	rule := seedBurningRule(t, svc, "混合时区", model.AlertLevelWarn, "node")
+	at := time.Date(2026, 6, 1, 23, 59, 59, 999999999, time.UTC)
+	east, west := time.FixedZone("东八区", 8*3600), time.FixedZone("西五区", -5*3600)
+	end := at.Add(time.Nanosecond).In(west)
+	seedAlertEvent(t, svc, rule.ID, model.AlertLevelWarn, at.Add(-2*time.Nanosecond).In(east), &end)
+	seedAlertEvent(t, svc, rule.ID, model.AlertLevelWarn, at.In(west), nil)
+	seedAlertEvent(t, svc, rule.ID, model.AlertLevelWarn, at.Add(-time.Nanosecond), nil)
+	seedAlertEvent(t, svc, rule.ID, model.AlertLevelCritical, at.Add(-24*time.Hour), nil)
+	seedAlertEvent(t, svc, rule.ID, model.AlertLevelCritical, at.Add(time.Nanosecond).In(west), nil)
+
+	rows, err := svc.ListBurningAlertsAt(at)
+	require.NoError(t, err)
+	want := []time.Time{at.Add(-24 * time.Hour), at, at.Add(-time.Nanosecond), at.Add(-2 * time.Nanosecond)}
+	require.Len(t, rows, len(want))
+	for i, when := range want {
+		require.True(t, rows[i].FiredAt.Equal(when), "第 %d 条期望 %s，得到 %s", i, when, rows[i].FiredAt)
+	}
+}
+
+// TestAlert_ListBurning_SQLiteLegacyText 驱动也能解码带时区缩写的旧式 Go 时间文本。
+func TestAlert_ListBurning_SQLiteLegacyText(t *testing.T) {
+	db := newAlertTestDB(t)
+	svc := NewAlertService(db)
+	rule := seedBurningRule(t, svc, "旧式时间", model.AlertLevelWarn, "node")
+	require.NoError(t, db.Model(&model.AlertEvent{}).Create(map[string]any{
+		"rule_id": rule.ID, "resolved": true,
+		"fired_at":    "2026-06-01 20:00:00.500000123 +0800 CST",
+		"resolved_at": "2026-06-01 07:10:00.500000123 -0500 EST",
+	}).Error)
+	var event model.AlertEvent
+	require.NoError(t, db.First(&event).Error)
+	at := time.Date(2026, 6, 1, 12, 0, 0, 500000123, time.UTC)
+	require.True(t, event.FiredAt.Equal(at))
+	require.NotNil(t, event.ResolvedAt)
+	require.True(t, event.ResolvedAt.Equal(at.Add(10*time.Minute)))
+	rows, err := svc.ListBurningAlertsAt(at)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	rows, err = svc.ListBurningAlertsAt(*event.ResolvedAt)
+	require.NoError(t, err)
+	require.Empty(t, rows)
+}
+
 // TestAlert_ListBurning_InstanceNameBackfill instance 维度事件回填实例名；
 // 已删除/不存在的实例留空（前端回退 #id）。
 func TestAlert_ListBurning_InstanceNameBackfill(t *testing.T) {

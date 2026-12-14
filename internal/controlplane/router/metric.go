@@ -587,9 +587,10 @@ func (h *MetricHandler) ClusterSnapshot(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_AT", "message": "at 缺失，必须为 RFC3339 时间"})
 		return
 	}
+	// 进程榜单用零时间表示当前值，历史快照不能让显式传入的零时间触发该分支。
 	at, err := time.Parse(time.RFC3339, atStr)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_AT", "message": "at 必须为 RFC3339 时间"})
+	if err != nil || at.IsZero() {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_AT", "message": "at 必须为非零 RFC3339 时间"})
 		return
 	}
 
