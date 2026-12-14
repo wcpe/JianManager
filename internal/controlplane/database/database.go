@@ -383,6 +383,12 @@ func AutoMigrate(db *gorm.DB) error {
 	if err := backfillBotStopError(db); err != nil {
 		return err
 	}
+	// 幂等回填 bots.kind：该列是后加的派生列，存量行会停留在列默认值 persistent，
+	// 而它们中绝大多数其实挂在压测 Fleet 名下——不回填的话「清理临时 Bot」对历史数据
+	// matched 恒为 0，功能形同虚设。
+	if err := backfillBotKind(db); err != nil {
+		slog.Warn("Bot kind 回填未完成（不阻断启动，清理接口对新数据仍生效）", "error", err)
+	}
 	// 幂等预置推荐告警规则（**默认不启用**）。
 	//
 	// 生产实测 alert_rules 表原本一条规则都没有——指标采了、时序库写了，
@@ -626,6 +632,35 @@ func backfillBotStopError(db *gorm.DB) error {
 		return fmt.Errorf("回填 Bot stop_error 失败: %w", err)
 	}
 	return nil
+}
+
+// backfillBotKind 按 Fleet 归属回填 bots.kind（幂等）。
+//
+// 该列是后加的派生列：AutoMigrate 只会给存量行填上列默认值 persistent，
+// 而历史行里绝大多数其实挂在 stress_session / load_batch 名下。
+// 不回填的后果是「清理临时 Bot」对历史数据 matched 恒为 0——接口正常返回却什么也不清，
+// 比报错更难发现。
+func backfillBotKind(db *gorm.DB) error {
+	if !db.Migrator().HasTable("bots") || !db.Migrator().HasColumn(&model.Bot{}, "Kind") {
+		return nil
+	}
+	// 有任一 Fleet 归属即临时；两个关联列任一非空都要覆盖到。
+	if err := db.Exec(`
+		UPDATE bots SET kind = ?
+		WHERE deleted_at IS NULL
+		  AND (stress_session_id IS NOT NULL OR load_batch_id IS NOT NULL)
+		  AND kind <> ?
+	`, model.BotKindTemporary, model.BotKindTemporary).Error; err != nil {
+		return err
+	}
+	// 反向：无 Fleet 归属却标成临时的（例如批次已解绑），归正为持久。
+	// 不回正会让「持久 Bot」在列表里被当成可清理对象。
+	return db.Exec(`
+		UPDATE bots SET kind = ?
+		WHERE deleted_at IS NULL
+		  AND stress_session_id IS NULL AND load_batch_id IS NULL
+		  AND kind <> ?
+	`, model.BotKindPersistent, model.BotKindPersistent).Error
 }
 
 // backfillBotDesiredState 将历史 Bot 的 desired_state 按活动会话与 runtime status 回填。
