@@ -93,7 +93,9 @@ const SUB_ROUTE_PARENT: Record<string, string> = {
  * 它们是本层自己的登记项，与子路由深链分开记账——子路由必须能追到旧入口页 inherit perm，
  * 而新增目的地自带 perm 语义（`/my-tokens` 无 perm，所有登录用户可见）。
  */
-const ADDED_NAV_PATHS = new Set<string>(['/my-tokens', '/oauth-grants'])
+// 顺序即扁平化展开顺序：/assistant 在 ops 工作区（靠前），/my-tokens 在 platform 工作区（靠后）。
+// 凡断言里写 `['/', ...ADDED_NAV_PATHS]` 都依赖这个迭代顺序与真实扁平化结果一致。
+const ADDED_NAV_PATHS = new Set<string>(['/assistant', '/my-tokens', '/oauth-grants'])
 
 /** 
  * 新层里「非旧快照、也非子路由」的合法新增项。
@@ -265,7 +267,7 @@ describe('workspace-navigation：四工作区 × 组 × 页面（阶段 5）', (
       {
         key: 'ops',
         groups: [
-          { key: 'opsResources', labelKey: 'nav.resources', pages: ['/', '/instances', '/nodes'] },
+          { key: 'opsResources', labelKey: 'nav.resources', pages: ['/', '/assistant', '/instances', '/nodes'] },
           {
             key: 'opsGroupsWorkbench',
             labelKey: 'nav.groupsWorkbench',
@@ -341,7 +343,7 @@ describe('workspace-navigation：四工作区 × 组 × 页面（阶段 5）', (
     ])
   })
 
-  it('登记条数对账 CSV：46 条进工作区 + 3 条认证页 = 49；三层结构无 sections', () => {
+  it('登记条数对账 CSV：50 条进工作区 + 3 条认证页 = 53；三层结构无 sections', () => {
     // 三层结构：工作区 → 组 → 页面；组是容器（无自身 to、无二级 sections）
     expect(WORKSPACE_GROUP_LIST.every((g) => g.to === undefined)).toBe(true)
     expect(WORKSPACE_GROUP_LIST.every((g) => g.sections === undefined)).toBe(true)
@@ -352,7 +354,7 @@ describe('workspace-navigation：四工作区 × 组 × 页面（阶段 5）', (
     expect(
       WORKSPACES.map((w) => [w.key, w.groups.length, w.groups.reduce((n, g) => n + (g.children?.length ?? 0), 0)]),
     ).toEqual([
-      ['ops', 3, 10],
+      ['ops', 3, 11],
       ['observability', 3, 13],
       ['operation', 2, 6],
       ['platform', 5, 20],
@@ -374,8 +376,8 @@ describe('workspace-navigation：四工作区 × 组 × 页面（阶段 5）', (
       '四类路径互不相交且覆盖全部登记项',
     ).toBe(allPaths.length)
 
-    // 52 = 44 导航（41 旧 + 2 自助入口 + 1 冻结后新增） + 5 子路由 + 3 认证页
-    expect(allPaths.length + AUTH_ROUTE_PATHS.length).toBe(52)
+    // 53 = 45 导航（41 旧 + 3 自助入口 + 1 冻结后新增） + 5 子路由 + 3 认证页
+    expect(allPaths.length + AUTH_ROUTE_PATHS.length).toBe(53)
 
     // 组 key 全局唯一（折叠态 / 图标映射按 key 记账）
     const groupKeys = WORKSPACE_GROUP_LIST.map((g) => g.key)
@@ -495,6 +497,8 @@ describe('workspace-navigation：四工作区 × 组 × 页面（阶段 5）', (
     ])
     expect(flatWorkspaceItems(nodes, false).map((i) => i.to)).toEqual([
       '/',
+      // 无 perm 自助入口，ops 工作区紧随首页之后。
+      '/assistant',
       '/instances',
       '/instances/new',
       '/instances/:id',

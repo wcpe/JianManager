@@ -23,8 +23,8 @@
 /** 路由表键 → chunk 加载器。值写成箭头函数（模块级只建一次），调用方才不会每次渲染新建 import。 */
 export const ROUTE_CHUNKS = {
   '/': () => import('@/pages/OverviewPage'),
-  // AI 首页：与经典首页互斥挂载，由路由层按 ?home 二选一。
-  '/assistant-home': () => import('@/pages/AssistantHomePage'),
+  // AI 助手独立页：对话 + 建议问题 + 运维摘要卡。
+  '/assistant': () => import('@/pages/AssistantHomePage'),
   // 对话历史（543）：检索 + 编辑 + 回退。
   '/assistant/history': () => import('@/pages/AssistantHistoryPage'),
   '/monitor': () => import('@/pages/MonitoringPage'),

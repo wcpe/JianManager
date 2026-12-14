@@ -1,164 +1,22 @@
-import { test, expect, type Page } from '@playwright/test'
+import { test, expect } from '@playwright/test'
 import { login } from './helpers'
 
-/** 
- *§8 剩余的真浏览器验收项 · 真浏览器判定。
+/**
+ *§8 AI 助手页可访问性 · 真浏览器判定。
  *
- * 这三条共同点：**判据本身就是浏览器行为**，jsdom 里做不出来——
- * - 「首屏不闪回」要看的是**渲染时序**：用户在记忆为 classic 时冷启动，
- *   屏幕上不该出现「先 AI 后经典」的跳变。jsdom 没有真实的首帧绘制。
- * - 「两模式互不嵌套」除 DOM 外还要看**Network**：经典模式下不该发出 AI 首页摘要区的请求。
- *   DOM 里没有节点 ≠ 没有发请求（组件可能挂载后立刻卸载，请求已经飞出去了）。
+ * 【架构变更说明】AI 助手已从「首页的一种模式」改为独立路由 `/assistant`。
+ * 原「首屏不闪回」「两模式互不嵌套」两条验收随模式记忆机制一起删除；本文件保留两条
+ * 与模式无关、仍有价值的真浏览器判定——
  * - 「键盘可达」依赖真实焦点顺序与 `:focus-visible`，jsdom 不做 tab 导航。
+ * - 「移动端浮窗为全屏 sheet」要看真实视口尺寸下的布局与横向溢出。
  *
  * 等待策略统一用 `waitUntil: 'commit'`：本站首屏按路由分块下载 chunk，
  * 用默认 'load' 会在 mock service worker 接管导航时偶发 `net::ERR_ABORTED`（已在既有用例中踩过）。
  */
 
-const HOME_MODE_KEY = 'console.homeMode'
 const READY_TIMEOUT = 45_000
 
-/** 断言当前渲染的是哪一种首页模式。 */
-async function expectHomeMode(page: Page, mode: 'classic' | 'assistant', ctx: string): Promise<void> {
-  const classic = page.locator('[data-page="overview"]')
-  const assistant = page.locator('[data-page="assistant-home"]')
-  if (mode === 'classic') {
-    await expect(classic, `${ctx}：应渲染经典首页`).toBeVisible({ timeout: READY_TIMEOUT })
-    await expect(assistant, `${ctx}：经典模式不应挂载 AI 首页树`).toHaveCount(0)
-  } else {
-    await expect(assistant, `${ctx}：应渲染 AI 首页`).toBeVisible({ timeout: READY_TIMEOUT })
-    await expect(classic, `${ctx}：AI 模式不应挂载经典首页树`).toHaveCount(0)
-  }
-}
-
-test.describe('首屏不闪回', () => {
-  /** 
-   * 记忆为 classic 时冷启动 `/?home=classic` 与直接 `/`，都不应出现「先 AI 后经典」的闪跳。
-   *
-   * 【怎么观测】在文档创建前注入轮询器，每帧检查 `[data-page="assistant-home"]` 是否出现过。
-   * 只要出现过一次就记下来——**哪怕它随后被正确替换掉**，对用户来说那仍是一次闪跳。
-   *
-   * 这条的价值在于：路由层如果用「先渲染默认模式、再用 effect 修正」的写法，
-   * 功能测试全都会通过（最终状态正确），只有这条会失败。
-   */
-  for (const route of ['/?home=classic', '/']) {
-    test(`记忆为 classic 时，冷启动 ${route} 不闪出 AI 首页`, async ({ page }) => {
-      // 三次整页导航 + 3.5s 观察窗，默认 30s 不够（导航本身在 devmock large 规模下就要十几秒）
-      test.setTimeout(180_000)
-      await page.goto('/login', { waitUntil: 'commit' })
-      await page.waitForTimeout(1500)
-      await login(page)
-
-      // 先写入记忆（必须在导航前，冷启动才有意义）
-      await page.evaluate((key) => localStorage.setItem(key, 'classic'), HOME_MODE_KEY)
-
-      // 注入观测器：在本次导航的文档创建阶段就开始记录
-      await page.addInitScript(() => {
-        const w = window as unknown as { __sawAssistantHome?: boolean }
-        w.__sawAssistantHome = false
-        const probe = () => {
-          if (document.querySelector('[data-page="assistant-home"]')) w.__sawAssistantHome = true
-        }
-        // document 在 init script 阶段可能尚不可用，等 DOM 就绪后开始逐帧观察
-        const start = () => {
-          probe()
-          const timer = window.setInterval(probe, 16)
-          // 3 秒后停止：首屏切换发生在这之前，之后是稳态
-          window.setTimeout(() => window.clearInterval(timer), 3000)
-        }
-        if (document.readyState === 'loading') {
-          document.addEventListener('DOMContentLoaded', start, { once: true })
-        } else {
-          start()
-        }
-      })
-
-      await page.goto(route, { waitUntil: 'commit' })
-      await expectHomeMode(page, 'classic', `冷启动 ${route}`)
-
-      // 给观察窗留足时间（导航本身可能比 3 秒窗口更长）
-      await page.waitForTimeout(3500)
-      const sawAssistant = await page.evaluate(
-        () => (window as unknown as { __sawAssistantHome?: boolean }).__sawAssistantHome === true,
-      )
-      expect(sawAssistant, `记忆为 classic 时冷启动 ${route}，AI 首页树一刻都不该出现（首屏闪回）`).toBe(false)
-
-      // 清理，避免影响后续用例
-      await page.evaluate((key) => localStorage.removeItem(key), HOME_MODE_KEY)
-    })
-  }
-})
-
-test.describe('两模式互不嵌套（网络层）', () => {
-  /** 
-   * 经典模式下不该发出 AI 首页的摘要请求。
-   *
-   * 与 DOM 断言互补：`[data-page="assistant-home"]` 不存在只说明**当前**没挂着，
-   * 但若路由层「先挂 AI 首页再切走」，摘要请求已经发出去了——后端白挨一次查询，
-   * 且若未来这些接口带副作用，问题会更大。
-   */
-  test('经典首页不发出 AI 摘要区请求', async ({ page }) => {
-    test.setTimeout(120_000)
-    await page.goto('/login', { waitUntil: 'commit' })
-    await page.waitForTimeout(1500)
-    await login(page)
-
-    // 【顺序很关键】login() 落地的是**默认首页 = AI 首页**（DEFAULT_HOME_MODE='assistant'），
-    // 它初始化时就会发 /tasks?limit=5。若先挂监听器再导航，这条请求会被记成
-    // 「经典模式下也发了 AI 请求」——其实是上一步 AI 首页的尾巴，与产品无关。
-    // 所以：先把记忆写成 classic 并整页导航到经典首页，等它落定，再开始监听。
-    await page.evaluate((key) => localStorage.setItem(key, 'classic'), HOME_MODE_KEY)
-    await page.goto('/?home=classic', { waitUntil: 'commit' })
-    await expectHomeMode(page, 'classic', '经典首页')
-    // 落定后观察一小窗，确认没有迟到的请求
-    await page.waitForTimeout(1500)
-
-    const assistantHomeOnlyPaths: string[] = []
-    page.on('request', (req) => {
-      const url = new URL(req.url())
-      // 判据：**AI 首页页面组件本身**发出的请求（不是外壳共享的）。
-      //
-      // 【不能用 /assistant/*】会话状态按设计是**外壳级单例**：DashboardPage 在 Shell 层
-      // 调一次 useAssistantChat(true)，供 AI 首页（路由树内）与助手浮窗 AssistantDock
-      // （跨路由常驻）共用（见该文件注释「会话状态的唯一持有者」）。
-      // 所以经典模式也会拉 /assistant/conversations —— 那是浮窗所需，**不是嵌套**。
-      //
-      // 【不能用 alerts/events 或 instances/search?status=CRASHED&pageSize=5】
-      // 经典首页（OverviewPage）自己也引 useAlertEvents、也按该参数取异常卡片，
-      // 用它当判据会让正常渲染必然报错（本用例前一版正是这么错的）。
-      //
-      // 真正只有 AI 首页页面组件会发的是 /tasks?limit=5：
-      // AssistantHomePage 自建 queryKey=['assistantHome','tasks'] 的查询；
-      // 经典首页整棵树没有调用 useTasks（已 grep 确认）。
-      const isTasksSummary =
-        url.pathname.endsWith('/tasks') && url.searchParams.get('limit') === '5'
-      if (isTasksSummary) {
-        assistantHomeOnlyPaths.push(`${url.pathname}${url.search}`)
-      }
-    })
-
-
-    expect(
-      assistantHomeOnlyPaths,
-      `经典模式下不得发出 AI 首页专属请求（/tasks?limit=5），实际发出：${assistantHomeOnlyPaths.join(', ')}`,
-    ).toEqual([])
-
-    // 【对照断言・防空转】上面那条「不得有」只有在判据真能抓到请求时才有意义。
-    // 再把 AI 首页按正常路径走一遍，确认该请求确实会被发出——否则将来有人
-    // 去掉它、或改了 limit 参数，这条用例会永远空跑成假绿。
-    await page.goto('/?home=assistant', { waitUntil: 'commit' })
-    await expectHomeMode(page, 'assistant', 'AI 首页')
-    await page.waitForTimeout(3000)
-    expect(
-      assistantHomeOnlyPaths.length,
-      '判据失效：AI 首页也未发出 /tasks?limit=5 —— 本用例已无法证明两模式互不嵌套',
-    ).toBeGreaterThan(0)
-
-    await page.evaluate((key) => localStorage.removeItem(key), HOME_MODE_KEY)
-  })
-})
-
-test.describe('首页键盘可达性', () => {
+test.describe('AI 助手页键盘可达性', () => {
   /** 
    * Tab 序列应覆盖：问候区 → 输入器 → 建议问题 → 摘要区 → 切换入口。
    *
@@ -174,11 +32,9 @@ test.describe('首页键盘可达性', () => {
     await page.goto('/login', { waitUntil: 'commit' })
     await page.waitForTimeout(1500)
     await login(page)
-    // 前序用例会把记忆写成 classic（它们各自收尾清理，但一旦中途失败就执行不到清理行）。
-    // 本用例必须从「无记忆 → 默认 AI 首页」起步，否则会落到经典首页而找不到输入器。
-    await page.evaluate((key) => localStorage.removeItem(key), HOME_MODE_KEY)
-    await page.goto('/', { waitUntil: 'commit' })
-    await expectHomeMode(page, 'assistant', 'AI 首页')
+    // AI 助手已是独立路由 /assistant：直接进入即可，不再有模式记忆需要清理。
+    await page.goto('/assistant', { waitUntil: 'commit' })
+    await expect(page.locator('[data-page="assistant-home"]'), 'AI 助手页应渲染').toBeVisible({ timeout: READY_TIMEOUT })
 
     /* 
       从**输入器本身**起算，而不是从页面顶部一路 Tab。
@@ -220,10 +76,11 @@ test.describe('首页键盘可达性', () => {
       顺序差异已记入 spec §8.1「已知偏差」，是否调整布局由产品决定，
       不该由一条测试反向锁定产品结构。
     */
-    // 用 href 定位而不是角色名：按钮内嵌了 ArrowRight 图标，可访问名可能被图标影响；
-    // `a[href*="home=classic"]` 是这条入口的稳定锚点，且它本身就是「可点击的链接」。
-    const switchEntry = page.locator('a[href*="home=classic"]').first()
-    await expect(switchEntry, 'AI 首页应有切到经典首页的入口').toBeVisible({ timeout: READY_TIMEOUT })
+    // 用 href 定位而不是角色名：按钮内嵌了 ArrowRight 图标，可访问名可能被图标影响。
+    // 限定在 [data-page="assistant-home"] 内——侧栏「平台首页」也是 a[href="/"]，
+    // 不限定会命中侧栏那条而非页头动作区的「返回首页」。
+    const switchEntry = page.locator('[data-page="assistant-home"] a[href="/"]').first()
+    await expect(switchEntry, 'AI 助手页应有返回首页的入口').toBeVisible({ timeout: READY_TIMEOUT })
     await switchEntry.focus()
     const switchFocused = await page.evaluate(() => {
       const el = document.activeElement as HTMLElement | null
@@ -231,7 +88,7 @@ test.describe('首页键盘可达性', () => {
       const r = el.getBoundingClientRect()
       return { tag: el.tagName.toLowerCase(), text: el.textContent?.trim() ?? '', w: r.width, h: r.height }
     })
-    expect(switchFocused?.text ?? '', '切换入口必须可获得焦点（键盘用户靠它离开 AI 模式）').toContain('经典首页')
+    expect(switchFocused?.text ?? '', '返回首页入口必须可获得焦点（键盘用户靠它回到总览）').toContain('返回首页')
     expect(
       (switchFocused?.w ?? 0) > 0 && (switchFocused?.h ?? 0) > 0,
       '切换入口应有可见尺寸（焦点环不可见的元素等于不可达）',
@@ -286,6 +143,14 @@ test.describe('移动端 390px', () => {
     const closeBtn = dock.getByRole('button', { name: '关闭' })
     if (await closeBtn.count()) await closeBtn.click()
     await expect(dock).toHaveCount(0)
+
+    // 后半段验的是 AI 助手**页面**的单栏顺序：登录落地是总览首页 `/`，
+    // 须先导航到独立路由 /assistant（AI 助手页已不在首页）。
+    await page.goto('/assistant', { waitUntil: 'commit' })
+    await expect(
+      page.locator('[data-page="assistant-home"]'),
+      'AI 助手页 /assistant 应渲染',
+    ).toBeVisible({ timeout: READY_TIMEOUT })
 
     // 窄屏单栏顺序（spec §8「窄屏单栏顺序正确」）：问候 → 输入 → 建议 → 摘要
     // 用各区块的 getBoundingClientRect().top 递进来断言，而不是数 DOM 顺序——
@@ -352,7 +217,7 @@ test.describe('明暗主题走查', () => {
     await page.waitForTimeout(1500)
     await login(page)
     await page.evaluate(() => localStorage.removeItem('console.homeMode'))
-    await page.goto('/', { waitUntil: 'commit' })
+    await page.goto('/assistant', { waitUntil: 'commit' })
     await expect(page.locator('[data-page="assistant-home"]')).toBeVisible({ timeout: READY_TIMEOUT })
 
     const readTheme = async () =>
@@ -441,7 +306,7 @@ test.describe('读屏播报语义（可访问性树）', () => {
     await page.waitForTimeout(1500)
     await login(page)
     await page.evaluate(() => localStorage.removeItem('console.homeMode'))
-    await page.goto('/', { waitUntil: 'commit' })
+    await page.goto('/assistant', { waitUntil: 'commit' })
     await expect(page.locator('[data-page="assistant-home"]')).toBeVisible({ timeout: READY_TIMEOUT })
 
     const log = page.locator('[role="log"]').first()

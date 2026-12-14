@@ -352,7 +352,8 @@ describe('页面 B 路由重定向与守卫（Workspace）', () => {
     renderWithProviders(<DashboardPage />, { route: '/client-dist-ops' })
 
     // 守卫的语义（被送回首页）没变，变的只是首页现在长什么样。
-    expect(await screen.findByRole('heading', { name: 'AI 助手' })).toBeInTheDocument()
+    // 首页 `/` 是平台总览面板（本文件把 OverviewPage mock 成 `<h1>平台首页</h1>`，见顶部）。
+    expect(await screen.findByRole('heading', { name: '平台首页' })).toBeInTheDocument()
     expect(window.location.pathname).toBe('/')
     expect(screen.queryByRole('heading', { name: '客户端分发运维' })).not.toBeInTheDocument()
   })
@@ -361,8 +362,8 @@ describe('页面 B 路由重定向与守卫（Workspace）', () => {
     loginAs(MEMBER_TOKEN)
     renderWithProviders(<DashboardPage />, { route: '/client-channels' })
 
-    // 同上：默认首页已是 AI 首页（`?home=classic` 才是经典仪表盘）。
-    expect(await screen.findByRole('heading', { name: 'AI 助手' })).toBeInTheDocument()
+    // 首页 `/` 是平台总览面板（mock 标题「平台首页」）；AI 助手已移至独立路由 /assistant。
+    expect(await screen.findByRole('heading', { name: '平台首页' })).toBeInTheDocument()
     expect(window.location.pathname).toBe('/')
   })
 
@@ -370,8 +371,8 @@ describe('页面 B 路由重定向与守卫（Workspace）', () => {
     loginAs(MEMBER_TOKEN)
     renderWithProviders(<DashboardPage />, { route: '/client-dist-security?tab=ip&channelId=skyblock-s1' })
 
-    // 同上：默认首页是 AI 首页。
-    expect(await screen.findByRole('heading', { name: 'AI 助手' })).toBeInTheDocument()
+    // 同上：首页 `/` 是平台总览面板（mock 标题「平台首页」）。
+    expect(await screen.findByRole('heading', { name: '平台首页' })).toBeInTheDocument()
     expect(window.location.pathname).toBe('/')
   })
 })

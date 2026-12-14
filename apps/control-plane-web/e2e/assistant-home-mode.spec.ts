@@ -2,20 +2,18 @@ import { test, expect, type Page } from '@playwright/test'
 import { login } from './helpers'
 
 /** 
- *§4.1 / §6 首页模式与千级数据摘要 · 真浏览器验收。
+ *§6 AI 助手页千级数据摘要 · 真浏览器验收。
  *
- * 为什么这两条必须落到 e2e：
- * - **深链刷新不丢**是「路由层 + 浏览器刷新」的合成事实。jsdom 里既没有真刷新，
- *   也复现不出「先按默认渲染再切走」的首帧闪回；只有真浏览器 reload 才能判定。
+ * 【架构变更说明】AI 助手已从「首页的一种模式」改为独立路由 `/assistant`：
+ * 首页 `/` 固定为平台总览面板，不再有 `?home=` 模式分支与记忆机制。
+ * 原「用例 A：深链/记忆」整套验收随机制一起删除；本文件只保留仍有价值的部分——
+ *
  * - **千级数据摘要有界**是**网络 + DOM 双重**事实：请求参数（pageSize / range / 是否重复下发）
  *   只有真发请求才看得见；「不随 1200 实例膨胀」只有真 DOM 才数得出来。
  *   两者都不能靠「理论上更快/有界」推断——那是断言不了的东西。
  *
  * 本文件的上界与阈值全部来自实测，出处写在各自断言旁，不取整、不臆测。
  */
-
-/** 首页模式记忆的存储键（与 src/lib/shared/home-mode.ts 的 HOME_MODE_KEY 同源）。 */
-const HOME_MODE_KEY = 'console.homeMode'
 
 /** 
  * AI 首页总 DOM 节点数上界。
@@ -165,120 +163,13 @@ function recordDatasetTotal(page: Page, sink: { total: number }): void {
   })
 }
 
-/** 断言首页渲染的是哪一种模式（用 `[data-page]` 钩子，不依赖 class 或文案）。 */
-async function expectHomeMode(page: Page, mode: 'classic' | 'assistant', ctx: string): Promise<void> {
-  const classic = page.locator('[data-page="overview"]')
-  const assistant = page.locator('[data-page="assistant-home"]')
-  if (mode === 'classic') {
-    await expect(classic, `${ctx}：应渲染经典首页（[data-page="overview"]）`).toBeVisible({ timeout: READY_TIMEOUT })
-    // 两棵树由路由层二选一、互不嵌套：经典模式下 AI 首页树必须一点都没挂载。
-    await expect(assistant, `${ctx}：经典模式不应同时挂载 AI 首页树`).toHaveCount(0)
-    await expect(
-      page.getByRole('heading', { level: 1, name: '首页' }),
-      `${ctx}：经典首页页头标题应为「首页」`,
-    ).toBeVisible({ timeout: READY_TIMEOUT })
-  } else {
-    await expect(assistant, `${ctx}：应渲染 AI 首页（[data-page="assistant-home"]）`).toBeVisible({
-      timeout: READY_TIMEOUT,
-    })
-    await expect(classic, `${ctx}：AI 模式不应同时挂载经典首页树`).toHaveCount(0)
-    await expect(
-      page.getByRole('heading', { level: 1, name: 'AI 助手' }),
-      `${ctx}：AI 首页页头标题应为「AI 助手」`,
-    ).toBeVisible({ timeout: READY_TIMEOUT })
-  }
-}
-
-test.describe('首页模式', () => {
-  /** 
-   * 用例 A：经典深链刷新不丢，且深链不污染记忆。
-   *
-   * 守的是 spec §4.1 冻结的优先级（显式 `?home=` > 记忆 > 默认 AI），
-   * 以及「深链只对本次渲染生效，不改变下次打开的模式」。
-   */
-  test('经典深链 ?home=classic 刷新后仍是经典首页，且不污染首页记忆', async ({ page }) => {
-    // 本用例要连做 6 次整页导航（深链 / 刷新 / 回首页 / 记忆反证 / 脏值 / 非法参数），
-    // 每次都要等懒加载 chunk 落定，实测总时长已超过默认 30s 的用例预算——
-    // 那是「步骤多」而不是「某一步卡住」，故放宽用例超时，而不是砍掉反证步骤。
-    test.setTimeout(180_000)
-
-    /* 
-      ── 为什么先预热一次整页导航 ──
-
-      `helpers.login()` 里等 console-shell 的 20s 是**全局共享**的，不宜为了一个文件的
-      并跑场景改它（那会削弱其它用例对「登录慢」的敏感度）。
-
-      但本文件跑在 devmock large（1200 实例）下，若与另两个助手 e2e 文件串行，
-      后跑的用例要先等 vite 首屏预构建 + 千级种子在浏览器里生成，登录页自己的
-      chunk 也要现下——实测这条路径会顶到 20s，表现为 `login()` 超时，
-      而**不是**任何断言失败（单独跑本用例 29.5s 就整轮通过）。
-
-      预热只是一次 `goto`，把首屏与依赖预构建提前做掉；它不改变任何被测属性，
-      也不放宽断言——之后 `login()` 仍用它自己的 20s 上限。
-    */
-    await page.goto('/login', { waitUntil: 'commit' })
-    await page.waitForTimeout(1500)
-
-    await login(page)
-
-    // ── 1. 深链进入经典首页 ──
-    await page.goto('/?home=classic')
-    await expectHomeMode(page, 'classic', '深链 /?home=classic')
-
-    // ── 2. 刷新仍是经典（不闪回 AI）──
-    // 用 waitUntil:'commit' 而非默认 'load'：本站首屏要按路由分块下载 chunk，
-    // 若在上一步尚未落定时 reload，Playwright 会等到 'load'，期间 mock 的 service worker
-    // 接管导航会 abort 那次文档请求，报成 `page.reload: net::ERR_ABORTED`（实测踩到过）——
-    // 那是等待策略的问题，不是「刷新丢模式」。commit 之后由 data-page 断言自己等到真正就绪。
-    await page.reload({ waitUntil: 'commit' })
-    await expectHomeMode(page, 'classic', '刷新 /?home=classic 后')
-
-    // ── 3. 深链不写记忆 ──
-    expect(
-      await page.evaluate((key) => localStorage.getItem(key), HOME_MODE_KEY),
-      '深链 ?home=classic 只对本次渲染生效，不得写入首页记忆（console.homeMode）',
-    ).toBeNull()
-
-    // ── 4. 记忆未被污染：回 / 应仍是默认 AI 首页 ──
-    await page.goto('/')
-    await expectHomeMode(page, 'assistant', '深链之后访问无参数的 /')
-
-    /* 
-      反证：避免上面几条 null 断言空转成「记忆机制根本没接线」。
-      真的往记忆里写 classic，再访问 / 就必须落经典首页——
-      否则「深链不写记忆」与「记忆从不生效」在上面是同一个观测结果。
-    */
-    await page.evaluate((key) => localStorage.setItem(key, 'classic'), HOME_MODE_KEY)
-    await page.goto('/')
-    await expectHomeMode(page, 'classic', '记忆为 classic 后访问 /')
-
-    // ── 5. 非法值回落：记忆里放脏值 → 按未设置处理 → AI 首页，且不白屏 ──
-    await page.evaluate((key) => localStorage.setItem(key, 'foo'), HOME_MODE_KEY)
-    await page.goto('/')
-    await expectHomeMode(page, 'assistant', '记忆为非法值 foo 后访问 /')
-    expect(
-      await page.evaluate(() => document.body.innerText.trim().length),
-      '记忆里存在非法值时，首页应回落默认 AI 模式并正常渲染，而不是白屏或报错页',
-    ).toBeGreaterThan(50)
-
-    // ── 6. 非法参数值与「未指定」等价（不报错页、不写记忆）──
-    await page.evaluate((key) => localStorage.removeItem(key), HOME_MODE_KEY)
-    await page.goto('/?home=unknown')
-    await expectHomeMode(page, 'assistant', '非法参数 ?home=unknown')
-    expect(
-      await page.evaluate((key) => localStorage.getItem(key), HOME_MODE_KEY),
-      '非法 ?home= 取值应按「未指定」处理，同样不得写入记忆',
-    ).toBeNull()
-
-    await page.screenshot({ path: '../.tmp/acceptancehome-mode-deeplink.png', fullPage: false })
-  })
-
-  /** 
-   * 用例 B：1200 实例规模下 AI 首页摘要区**有界且不轮询**（Network + DOM 双重实测）。
+test.describe('AI 助手页摘要', () => {
+  /**
+   * 1200 实例规模下 AI 助手页摘要区**有界且不轮询**（Network + DOM 双重实测）。
    *
    * 守的是 spec §6（摘要取数一律有界、不轮询）与 §5.1（右栏各区块最多 5 条）。
    */
-  test('千级实例下 AI 首页摘要区有界：DOM 不随实例数膨胀、摘要请求有界且不轮询', async ({ page }) => {
+  test('千级实例下 AI 助手页摘要区有界：DOM 不随实例数膨胀、摘要请求有界且不轮询', async ({ page }) => {
     // 落定 + 两个 30s 对照窗，远超默认 30s 的用例预算。
     test.setTimeout(240_000)
 
@@ -290,9 +181,9 @@ test.describe('首页模式', () => {
     recordDatasetTotal(page, dataset)
 
     await login(page)
-    await page.goto('/')
+    await page.goto('/assistant')
     const home = page.locator('[data-page="assistant-home"]')
-    await expect(home, '应进入默认的 AI 首页').toBeVisible({ timeout: READY_TIMEOUT })
+    await expect(home, '应进入 AI 助手独立页 /assistant').toBeVisible({ timeout: READY_TIMEOUT })
     // 「集群水位」只在 /metrics/overview 返回 totals 后才渲染：等它出现，
     // 说明网络侧首批已发完，下面的参数断言与对照测量才有意义。
     await expect(home.getByText('集群水位'), '集群水位区块应在概览返回后渲染').toBeVisible({ timeout: READY_TIMEOUT })
@@ -438,9 +329,9 @@ test.describe('首页模式', () => {
         `(controlStart=${controlStart})`,
     )
 
-    // 回到首页截图存档（对照页已无意义，截的是被测页面）。
-    await page.goto('/')
-    await expect(home, 'AI 首页应可再次进入（截图存档用）').toBeVisible({ timeout: READY_TIMEOUT })
+    // 回到 AI 助手页截图存档（对照页已无意义，截的是被测页面）。
+    await page.goto('/assistant')
+    await expect(home, 'AI 助手页应可再次进入（截图存档用）').toBeVisible({ timeout: READY_TIMEOUT })
     await page.screenshot({ path: '../.tmp/acceptanceassistant-home-large-1200.png', fullPage: false })
   })
 })
