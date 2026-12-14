@@ -4720,6 +4720,10 @@ Control Plane 内嵌 MCP 网关（最小 JSON-RPC over HTTP，无第三方 MCP S
   - 二进制/Beacon 版本（FR-468，`instance.read`/`instance.write`）：`instance_binary_version_get`、`instance_binary_upgrade`、`instance_binary_rollback`
   - 崩溃诊断增强（FR-470，`observability.read`）：`instance_crash_trend`（既有 `instance_list_crash_snapshots` 同面）
   - 审批票据自查（FR-490~493，`instance.read`）：`approval_list`、`approval_get`、`approval_withdraw`
+- **实例日志查询 `agent_get_instance_logs`** 仅查询当前 Token 有权访问的实例 `id`，V2 需 `observability.read`。CP 联邦查询 Worker 的 VictoriaLogs，按时间倒序返回 `items`、`coverage`、`nextCursor`、`exhausted` 和 `sourceTag="federated"`。`exhausted` 表示当前视图的枚举是否结束，日志覆盖情况另见 `coverage`。
+  - 首屏可选 `limit`（正整数，默认 50，超过 200 按 200 处理）、`from` 和 `to`（RFC3339，含起点、不含终点，可单独传入）、`filter`（LogsQL 过滤表达式，最多 8192 字节，不支持管道或注释）。例如 `{"id":1,"limit":2,"from":"2026-12-07T15:00:00Z","to":"2026-12-07T16:00:00Z","filter":"ERROR"}`。
+  - `nextCursor` 非空时，用同一 Token 传 `{"id":1,"cursor":"<上一页的 nextCursor 原值>"}` 即可续页。省略的 `limit`、`from`、`to`、`filter` 沿用原视图，显式指定的条件须一致。更换实例、主体、查询条件或使用无效游标会报错。视图失效后需重新查询首屏。
+  - `maxMessageChars` 仅对本次响应生效，每页都可独立指定。省略时保留完整 `message`，传入时须为正整数，非法值在日志查询前拒绝。按 Unicode 码点（Go rune）计数，截断时末尾的 `…` 计入上限，例如 `maxMessageChars=3` 将 `中英𠀀文日志1` 返回为 `中英…`。
 - **审批执行结果回读（`approval_get` 的 `result` 字段）**：部分高危动作的价值不在「执行成功」，而在它产出的**一份只能用一次的凭据**——目前唯一实例是 `file_issue_transfer_ticket` 签发的传输票据（HMAC 签名、5 分钟 TTL、消费即失效）。执行器把这类产出写入票据的 `result_json`，申请人可经 `approval_get` 取回在 `result` 字段中。**限域口径与票据一致**：按 `TokenID` 严格归属，他人的票连存在性都不暴露，因此 `result` 不会成为绕过限域的新入口。约束如下：
   - 仅**执行成功**时写入结果；失败意味着产出未真正成立（票据可能签发了一半或根本没走到签发），写入等于给出一份假凭据。
   - 结果中的传输票据**过期时按同一份冻结参数自动重签**（响应带 `reissued=true`）。原因：票据 TTL 仅 5 分钟，而人工审批通常远超 5 分钟，只在执行瞬间签发一次会让 Agent 拿到手即失效；重签不重复走审批，因为动作、目标、参数均未改变，再批一次不带来任何新约束。

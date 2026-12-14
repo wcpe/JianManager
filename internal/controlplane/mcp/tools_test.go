@@ -2,11 +2,13 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/wcpe/JianManager/internal/controlplane/logcoord"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
 )
@@ -18,6 +20,9 @@ func TestRegisteredTools_Set(t *testing.T) {
 		names[tl.Name] = true
 		assert.NotEmpty(t, tl.Description)
 		assert.NotNil(t, tl.InputSchema)
+		if tl.Name == "agent_get_instance_logs" {
+			assert.NotContains(t, tl.Description, "agent_aggregate_instance_logs")
+		}
 	}
 	want := []string{
 		"agent_whoami",
@@ -256,6 +261,105 @@ func newApprovalTestDeps(t *testing.T) ToolDeps {
 		t.Fatalf("迁移审批表失败: %v", err)
 	}
 	return ToolDeps{Approval: service.NewApprovalService(db)}
+}
+
+// instanceLogWorker 仅替换目标解析和 Worker，游标生成、固定视图和复用校验均由真实协调器执行。
+type instanceLogWorker struct {
+	logcoord.WorkerClient
+	reads int
+}
+
+// Resolve 令两个实例落在同一节点，验证切换实例仍会被拒绝。
+func (w *instanceLogWorker) Resolve(_ context.Context, ids []string) ([]logcoord.TargetInfo, error) {
+	return []logcoord.TargetInfo{{ID: ids[0], WorkerID: "worker", Readiness: logcoord.ReadyOnline}}, nil
+}
+
+// Dial 复用同一个替身，便于核对所有请求的读取总数。
+func (w *instanceLogWorker) Dial(context.Context, string) (logcoord.WorkerClient, error) {
+	return w, nil
+}
+
+// Search 用两条不同事件区分首屏和续页，防止错误地重新查询首页。
+func (w *instanceLogWorker) Search(_ context.Context, req logcoord.WorkerSearchRequest) (*logcoord.WorkerSearchResponse, error) {
+	w.reads++
+	row := logcoord.Event{EventID: "first", EventTimeUTC: "2026-12-01T10:02:00Z", Message: "中英𠀀文日志1"}
+	out := &logcoord.WorkerSearchResponse{
+		ViewID: "fixed", NextCursor: "next",
+		Targets: []logcoord.WorkerTargetResult{{TargetID: req.TargetIDs[0], State: logcoord.CoverageSuccess}},
+	}
+	if req.Cursor != "" {
+		row.EventID, row.EventTimeUTC = "second", "2026-12-01T10:01:00Z"
+		out.NextCursor, out.Exhausted = "", true
+	}
+	out.Items = []logcoord.Event{row}
+	return out, nil
+}
+
+// TestInstanceLogCursor 验证续页只继承未传的条件，显式空值、不同实例或主体都不能替换原条件。
+func TestInstanceLogCursor(t *testing.T) {
+	db := newTagsToolDB(t)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, sqlDB.Close()) })
+	seedTagsInstance(t, db, 1, `[]`)
+	seedTagsInstance(t, db, 2, `[]`)
+	p := tagsReadOnlyPrincipal()
+	p.TokenID = 7
+	p.Capabilities = append(p.Capabilities, service.AgentCapabilityObservabilityRead)
+	worker := &instanceLogWorker{}
+	deps := ToolDeps{Agent: service.NewAgentTokenService(db), LogCoord: logcoord.New(worker, worker)}
+	call := func(args map[string]any) ToolResult {
+		return CallTool(context.Background(), deps, p, "agent_get_instance_logs", args)
+	}
+	for _, invalid := range []any{-1, 0, 1.5, "无效", float64(1 << 63)} {
+		res := call(map[string]any{"id": 1, "maxMessageChars": invalid})
+		assert.True(t, res.IsError, "maxMessageChars=%v", invalid)
+		assert.Zero(t, worker.reads, "校验前不能读取 Worker")
+	}
+	first := call(map[string]any{
+		"id": 1, "limit": 1, "filter": "ERROR", "maxMessageChars": 3,
+		"from": "2026-12-01T10:00:00Z", "to": "2026-12-01T10:03:00Z",
+	})
+	require.False(t, first.IsError, first.Content[0].Text)
+	var page struct {
+		Items      []logcoord.Event
+		NextCursor string
+	}
+	require.NoError(t, json.Unmarshal([]byte(first.Content[0].Text), &page))
+	require.Len(t, page.Items, 1)
+	assert.Equal(t, "中英…", page.Items[0].Message)
+	cursor := page.NextCursor
+	require.NotEmpty(t, cursor)
+	for key, value := range map[string]any{"limit": 2, "from": "", "to": "2026-12-01T10:04:00Z", "filter": "", "id": 2, "cursor": "bad"} {
+		args := map[string]any{"id": 1, "cursor": cursor}
+		args[key] = value
+		assert.True(t, call(args).IsError, "不能覆盖 %s", key)
+	}
+	changed, err := logcoord.DecodePageCursor(cursor)
+	require.NoError(t, err)
+	changed.PageLimit++
+	assert.True(t, call(map[string]any{"id": 1, "cursor": logcoord.EncodePageCursor(changed), "limit": changed.PageLimit}).IsError)
+	p.TokenID++
+	assert.True(t, call(map[string]any{"id": 1, "cursor": cursor}).IsError)
+	p.TokenID--
+	assert.Equal(t, 1, worker.reads)
+	next := call(map[string]any{"id": 1, "cursor": cursor})
+	require.False(t, next.IsError, next.Content[0].Text)
+	require.NoError(t, json.Unmarshal([]byte(next.Content[0].Text), &page))
+	require.Len(t, page.Items, 1)
+	assert.Equal(t, "second", page.Items[0].EventID)
+	assert.Equal(t, "中英𠀀文日志1", page.Items[0].Message)
+	assert.Empty(t, page.NextCursor)
+	partial := call(map[string]any{"id": 1, "cursor": cursor, "filter": "ERROR", "from": "2026-12-01T10:00:00Z"})
+	require.False(t, partial.IsError, partial.Content[0].Text)
+	assert.JSONEq(t, next.Content[0].Text, partial.Content[0].Text)
+}
+
+// TestInstanceLogMessageLimit 保证最短提示和补充平面字符都计入消息上限。
+func TestInstanceLogMessageLimit(t *testing.T) {
+	for limit, want := range map[int]string{1: "…", 3: "中英…", 4: "中英𠀀…", 7: "中英𠀀文日志1"} {
+		assert.Equal(t, want, truncateRunes("中英𠀀文日志1", limit), "上限 %d", limit)
+	}
 }
 
 func TestCallTool_ContextCanceled(t *testing.T) {
