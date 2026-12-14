@@ -592,18 +592,21 @@ func bindingStartCommandAt(inst *model.Instance, plan *binaryFetchPlan) string {
 }
 
 // ensureNoInflightOperation 拒绝「同实例已有在途破坏性操作」的新版本变更（M-4）。
+//
+// 覆盖世界备份：备份按相对路径打包工作目录，版本变更在途中替换二进制并改写启动命令，
+// 交错会让备份命中源变化或把变更后的内容静默记入同一快照。
 func (s *BinaryVersionService) ensureNoInflightOperation(instanceID uint) error {
 	var count int64
 	if err := s.db.Model(&model.Task{}).
 		Where("instance_id = ? AND kind IN ? AND state IN ?", instanceID,
-			[]string{model.TaskKindSnapshotCreate, model.TaskKindSnapshotRollback, model.TaskKindBinaryUpgrade},
+			[]string{model.TaskKindSnapshotCreate, model.TaskKindSnapshotRollback, model.TaskKindBinaryUpgrade, model.TaskKindWorldBackup},
 			[]model.TaskState{model.TaskStatePending, model.TaskStateRunning}).
 		Count(&count).Error; err != nil {
 		slog.Warn("查询实例在途操作失败（继续执行）", "instanceId", instanceID, "error", err)
 		return nil
 	}
 	if count > 0 {
-		return fmt.Errorf("%w：同实例已有在途操作（快照创建/回滚或版本变更），请等待其完成", ErrBinaryVersionOperationInFlight)
+		return fmt.Errorf("%w：同实例已有在途操作（快照创建/回滚、版本变更或世界备份），请等待其完成", ErrBinaryVersionOperationInFlight)
 	}
 	return nil
 }

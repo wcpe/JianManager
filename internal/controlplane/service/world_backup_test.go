@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -260,7 +262,9 @@ func TestWorldBackupControlledFailures(t *testing.T) {
 	f.svc.Stop()
 	var alerts []model.AlertEvent
 	require.NoError(t, f.db.Find(&alerts).Error)
-	require.Len(t, alerts, 9)
+	// 中断不发告警：CP 重启回收与用户主动取消都以 INTERRUPTED 收尾，
+	// 值班语义是「需要人处置的失败」，把每次重启/取消都告警只会淹没真实失败。
+	require.Len(t, alerts, 8, "除 INTERRUPTED 外每种失败各一条告警")
 	for _, table := range []string{"tasks", "task_logs", "world_backup_runs", "world_backup_policies", "audit_logs", "alert_events"} {
 		var rows []map[string]any
 		require.NoError(t, f.db.Table(table).Find(&rows).Error)
@@ -270,6 +274,83 @@ func TestWorldBackupControlledFailures(t *testing.T) {
 		require.NotContains(t, string(data), "sample-repository-password")
 		require.NotContains(t, string(data), "sample-object-secret")
 	}
+}
+
+// countWorldAlerts 统计本夹具库中的备份失败告警事件数。
+func countWorldAlerts(t *testing.T, db *gorm.DB) int64 {
+	t.Helper()
+	var n int64
+	require.NoError(t, db.Model(&model.AlertEvent{}).Count(&n).Error)
+	return n
+}
+
+// TestWorldBackupStartupRecoveryDoesNotAlert 重启回收中断记录不触发告警：
+// 上次进程遗留的 pending/running 在启动复核时统一标为 interrupted，属正常回收路径，
+// 若每次都告警，每次重启都会产生与真实失败无法区分的噪音。
+func TestWorldBackupStartupRecoveryDoesNotAlert(t *testing.T) {
+	f := newWorldFixture(t)
+	f.save(t)
+	id := f.inst.ID
+	taskID := uuid.NewString()
+	require.NoError(t, f.db.Create(&model.WorldBackupRun{RunID: uuid.NewString(), TaskID: taskID, InstanceID: id, ActiveInstanceID: &id, State: "running"}).Error)
+	require.NoError(t, f.db.Create(&model.Task{Kind: model.TaskKindWorldBackup, InstanceID: id, TaskID: taskID, State: model.TaskStateRunning}).Error)
+
+	require.NoError(t, f.svc.Start())
+
+	var run model.WorldBackupRun
+	require.NoError(t, f.db.Where("task_id = ?", taskID).First(&run).Error)
+	require.Equal(t, "interrupted", run.State)
+	require.Equal(t, "INTERRUPTED", run.ErrorCode)
+	require.Zero(t, countWorldAlerts(t, f.db), "启动回收中断记录不得触发告警")
+}
+
+// TestWorldBackupUserCancelDoesNotAlert 用户在任务中心主动取消不触发告警：
+// 取消是用户的明确意图，任务已以 canceled 落终态并可见，再发失败告警属于噪音。
+func TestWorldBackupUserCancelDoesNotAlert(t *testing.T) {
+	f := newWorldFixture(t)
+	f.save(t)
+	release := make(chan struct{})
+	f.worker(func(ctx context.Context, req *workerpb.CreateWorldBackupRequest) (*workerpb.CreateWorldBackupResponse, error) {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-release:
+			return worldReceipt(1), nil
+		}
+	})
+	defer close(release)
+
+	created, err := f.svc.Run(f.inst.ID, 42)
+	require.NoError(t, err)
+	require.NoError(t, f.svc.tasks.Cancel(nil, created.TaskID))
+
+	run := f.wait(t, created.TaskID)
+	require.Equal(t, "interrupted", run.State)
+	require.Equal(t, "INTERRUPTED", run.ErrorCode)
+	var task model.Task
+	require.NoError(t, f.db.Where("task_id = ?", created.TaskID).First(&task).Error)
+	require.Equal(t, model.TaskStateCanceled, task.State)
+	require.Zero(t, countWorldAlerts(t, f.db), "用户主动取消不得触发告警")
+}
+
+// TestWorldBackupPasswordFallsBackToKeyFile 仓库密码与环境凭证同一解析路径：
+// 环境变量未命中时回落 <数据根>/etc/qq/<变量名小写>.key 密钥文件，与备份渠道凭证一致。
+func TestWorldBackupPasswordFallsBackToKeyFile(t *testing.T) {
+	dir := t.TempDir()
+	SetCredentialDataRoot(dir)
+	t.Cleanup(func() { SetCredentialDataRoot("") })
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "etc", QQSecretSubdir), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "etc", QQSecretSubdir, "jm_world_backup_test.key"), []byte("file-repository-password\n"), 0o600))
+
+	f := newWorldFixture(t)
+	// 密码在派发时才解析：夹具注入环境变量后再撤掉，回落才会发生。
+	require.NoError(t, os.Unsetenv("JM_WORLD_BACKUP_TEST"))
+	f.save(t)
+	f.worker(func(_ context.Context, req *workerpb.CreateWorldBackupRequest) (*workerpb.CreateWorldBackupResponse, error) {
+		require.Equal(t, "file-repository-password", req.Password, "密码应取自密钥文件回落")
+		return worldReceipt(1), nil
+	})
+	require.Equal(t, "succeeded", f.run(t).State)
 }
 
 func TestWorldBackupRecoverUnknown(t *testing.T) {

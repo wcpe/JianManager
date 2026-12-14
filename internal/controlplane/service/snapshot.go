@@ -727,7 +727,7 @@ func (s *SnapshotService) ensureNoInflightOperation(instanceID uint) error {
 	var count int64
 	if err := s.db.Model(&model.Task{}).
 		Where("instance_id = ? AND kind IN ? AND state IN ?", instanceID,
-			[]string{model.TaskKindSnapshotCreate, model.TaskKindSnapshotRollback, model.TaskKindBinaryUpgrade},
+			[]string{model.TaskKindSnapshotCreate, model.TaskKindSnapshotRollback, model.TaskKindBinaryUpgrade, model.TaskKindWorldBackup},
 			[]model.TaskState{model.TaskStatePending, model.TaskStateRunning}).
 		Count(&count).Error; err != nil {
 		// 查询失败不阻断（保守放行由任务体内的互斥锁兜底），但要留痕。
@@ -743,7 +743,7 @@ func (s *SnapshotService) ensureNoInflightOperation(instanceID uint) error {
 		return nil
 	}
 	if count > 0 {
-		return fmt.Errorf("%w：同实例已有在途操作（快照创建/回滚或版本变更），请等待其完成", ErrSnapshotOperationInFlight)
+		return fmt.Errorf("%w：同实例已有在途操作（快照创建/回滚、版本变更或世界备份），请等待其完成", ErrSnapshotOperationInFlight)
 	}
 	return nil
 }

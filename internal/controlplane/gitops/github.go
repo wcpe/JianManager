@@ -62,6 +62,29 @@ func transportError(err error) error {
 	return errUnavailable
 }
 
+// secondaryRateLimitedProbeMaxBytes 次级限流正文探针的读取上限。
+// GitHub 错误响应正文通常不足 1 KiB；超限截断后即使仍是合法 JSON 前缀，
+// Unmarshal 也会失败并按非限流处理——这是保守方向（不误判授权失败为限流）。
+const secondaryRateLimitedProbeMaxBytes = 64 << 10
+
+// secondaryRateLimited 判定 403 响应正文是否属于 GitHub 次级限流。
+// 次级限流的 message 形如 "You have exceeded a secondary rate limit"，
+// 且无任何限流响应头；只读取 message 字段做不区分大小写的子串匹配。
+// 正文不入库不写日志，读取失败或 JSON 无法解析一律按非限流处理。
+func secondaryRateLimited(body io.Reader) bool {
+	data, err := io.ReadAll(io.LimitReader(body, secondaryRateLimitedProbeMaxBytes+1))
+	if err != nil || len(data) > secondaryRateLimitedProbeMaxBytes {
+		return false
+	}
+	var payload struct {
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(data, &payload) != nil {
+		return false
+	}
+	return strings.Contains(strings.ToLower(payload.Message), "rate limit")
+}
+
 func (g githubClient) get(ctx context.Context, owner, repo, tokenEnv, suffix string, dest any) (http.Header, error) {
 	if !validRepo(owner, repo) {
 		return nil, ErrInvalidRequest
@@ -97,7 +120,12 @@ func (g githubClient) get(ctx context.Context, owner, repo, tokenEnv, suffix str
 		return nil, errAuth
 	case http.StatusForbidden, http.StatusTooManyRequests:
 		if res.StatusCode == http.StatusForbidden && res.Header.Get("X-RateLimit-Remaining") != "0" && res.Header.Get("Retry-After") == "" {
-			return nil, errAuth
+			// 次级限流没有任何限流响应头，只能靠正文 message 与真正的授权失败区分：
+			// 误归入授权类会让运维去排查凭据而不是等待退避，方向完全相反。
+			// 正文只在本分支读取、只用于分类，不落库不入日志（行级脱敏约束不变）。
+			if !secondaryRateLimited(res.Body) {
+				return nil, errAuth
+			}
 		}
 		return nil, rateLimited{rateLimitDeadline(res.Header, time.Now().UTC())}
 	case http.StatusNotFound:

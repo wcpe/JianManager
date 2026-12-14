@@ -59,17 +59,23 @@ func TestGitOpsClient(t *testing.T) {
 // TestGitOpsUpstreamErrors 验证错误分类与固定摘要，禁止透出上游错误正文。
 func TestGitOpsUpstreamErrors(t *testing.T) {
 	for _, tc := range []struct {
-		status                int
-		body, remaining, code string
+		status                         int
+		body, remaining, retryAfter, code string
 	}{
-		{401, "fixture-value", "", "GITHUB_AUTH"}, {403, "fixture-value", "", "GITHUB_AUTH"},
-		{403, "fixture-value", "0", "GITHUB_RATE_LIMITED"}, {429, "fixture-value", "", "GITHUB_RATE_LIMITED"},
-		{404, "fixture-value", "", "BRANCH_NOT_FOUND"}, {500, "fixture-value", "", "GITHUB_UNAVAILABLE"},
-		{200, "null", "", "GITHUB_INVALID_RESPONSE"}, {200, `{"name":"release/one","commit":{"sha":"fixture-value"}}`, "", "GITHUB_INVALID_RESPONSE"},
-		{200, "not-json", "", "GITHUB_INVALID_RESPONSE"}, {200, "different", "", "GITHUB_INVALID_RESPONSE"},
-		{0, "timeout", "", "GITHUB_TIMEOUT"},
+		{401, "fixture-value", "", "", "GITHUB_AUTH"}, {403, "fixture-value", "", "", "GITHUB_AUTH"},
+		{403, "fixture-value", "0", "", "GITHUB_RATE_LIMITED"}, {429, "fixture-value", "", "", "GITHUB_RATE_LIMITED"},
+		{403, `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`, "", "", "GITHUB_RATE_LIMITED"},
+		{403, `{"message":"API rate limit exceeded for installation ID 42."}`, "", "", "GITHUB_RATE_LIMITED"},
+		{403, `{"message":"RATE LIMIT hit"}`, "", "", "GITHUB_RATE_LIMITED"},
+		{403, `{"message":"Bad credentials"}`, "", "", "GITHUB_AUTH"},
+		{403, `{"message":"Resource not accessible by integration"}`, "", "", "GITHUB_AUTH"},
+		{403, "fixture-value", "", "60", "GITHUB_RATE_LIMITED"},
+		{404, "fixture-value", "", "", "BRANCH_NOT_FOUND"}, {500, "fixture-value", "", "", "GITHUB_UNAVAILABLE"},
+		{200, "null", "", "", "GITHUB_INVALID_RESPONSE"}, {200, `{"name":"release/one","commit":{"sha":"fixture-value"}}`, "", "", "GITHUB_INVALID_RESPONSE"},
+		{200, "not-json", "", "", "GITHUB_INVALID_RESPONSE"}, {200, "different", "", "", "GITHUB_INVALID_RESPONSE"},
+		{0, "timeout", "", "", "GITHUB_TIMEOUT"},
 	} {
-		t.Run(fmt.Sprint(tc.status, "-", tc.code), func(t *testing.T) {
+		t.Run(fmt.Sprint(tc.status, "-", tc.code, "-", tc.body[:min(len(tc.body), 24)]), func(t *testing.T) {
 			s := start(testDB(t), func(*http.Request) (*http.Response, error) {
 				if tc.status == 0 {
 					return nil, context.DeadlineExceeded
@@ -81,6 +87,9 @@ func TestGitOpsUpstreamErrors(t *testing.T) {
 				if tc.remaining != "" {
 					res.Header.Set("X-RateLimit-Remaining", tc.remaining)
 					res.Header.Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(3*time.Minute).Unix(), 10))
+				}
+				if tc.retryAfter != "" {
+					res.Header.Set("Retry-After", tc.retryAfter)
 				}
 				return res, nil
 			})

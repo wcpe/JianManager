@@ -89,6 +89,25 @@ func (s *BackupService) backupNodeID(instanceID uint) uint {
 	return inst.NodeID
 }
 
+// ensureNoWorldBackupInFlight 拒绝「同实例已有在途世界备份」的破坏性操作。
+//
+// 供备份恢复等不经过世界备份准入清单的入口复用；查询失败不阻断（保守放行由
+// 各执行体复核兜底），与其它在途闸同一取舍，但要留痕。
+func ensureNoWorldBackupInFlight(db *gorm.DB, instanceID uint) error {
+	var count int64
+	if err := db.Model(&model.Task{}).
+		Where("instance_id = ? AND kind = ? AND state IN ?", instanceID, model.TaskKindWorldBackup,
+			[]model.TaskState{model.TaskStatePending, model.TaskStateRunning}).
+		Count(&count).Error; err != nil {
+		slog.Warn("查询实例在途世界备份失败（继续执行）", "instanceId", instanceID, "error", err)
+		return nil
+	}
+	if count > 0 {
+		return fmt.Errorf("%w：该实例已有世界备份任务在途，请等待备份完成", ErrBackupInFlight)
+	}
+	return nil
+}
+
 // SetStorageService 注入远程存储服务。在 main 装配阶段调用，避免构造期循环依赖。
 func (s *BackupService) SetStorageService(ss *BackupStorageService) {
 	s.storages = ss
@@ -324,6 +343,13 @@ func (s *BackupService) Restore(backupID uint) error {
 	switch instance.Status {
 	case model.InstanceStatusStarting, model.InstanceStatusRunning, model.InstanceStatusStopping:
 		return fmt.Errorf("%w（当前状态 %s）", ErrInstanceNotStopped, instance.Status)
+	}
+
+	// 世界备份在途闸：进程内 restoreInFlight 只覆盖本服务的恢复/创建，世界备份由
+	// 独立编排器驱动、不走这张表。备份按相对路径打包工作目录，恢复在途中覆盖解包
+	// 会让备份命中源变化或以恢复后状态静默成功，故与世界备份准入清单同一口径拒。
+	if err := ensureNoWorldBackupInFlight(s.db, backup.InstanceID); err != nil {
+		return err
 	}
 
 	chain, err := s.resolveChain(&backup)

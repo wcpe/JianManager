@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"errors"
-	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -47,8 +46,10 @@ func (s *WorldBackupService) dispatch(ctx context.Context, job *worldJob) ([]str
 		return nil, "INTERNAL_ERROR"
 	}
 	storage, err := resolveBackupStorageSpec(st)
-	password := os.Getenv(p.PasswordEnv)
-	if err != nil || storage.AccessKey == "" || storage.SecretKey == "" || strings.TrimSpace(password) == "" || password == storage.AccessKey || password == storage.SecretKey {
+	// 密码与备份渠道凭证同一路径解析：环境变量优先、etc/<变量名>.key 密钥文件回落——
+	// 否则环境变量缺失时即使已落盘密钥文件也只会得到空串，被误判为授权失败。
+	password, pwErr := resolveEnvRef("${" + p.PasswordEnv + "}")
+	if err != nil || pwErr != nil || storage.AccessKey == "" || storage.SecretKey == "" || strings.TrimSpace(password) == "" || password == storage.AccessKey || password == storage.SecretKey {
 		return nil, "AUTH_FAILED"
 	}
 	req := &workerpb.CreateWorldBackupRequest{InstanceUuid: run.InstanceUUID, RunId: run.RunID, WorldDirs: p.WorldDirs, PluginDirs: p.PluginDirs, Storage: storage, Password: password, ExpectedRepositoryId: repo, KnownSnapshotIds: known, KeepLast: int32(p.KeepLast)}

@@ -100,3 +100,28 @@ func TestArtifactCatalogAdminAndContract(t *testing.T) {
 	require.Equal(t, 2, success)
 	require.GreaterOrEqual(t, failure, 5)
 }
+
+// TestArtifactCatalogRegisterAuditsExactlyOnce 登记审计去重回归：
+// 一次成功登记在审计表中必须恰好一行，且 detail 含 versionId/created——
+// 该行由 handler 以固定字段精确记录，中间件豁免后不会再有第二条无维度重复行。
+func TestArtifactCatalogRegisterAuditsExactlyOnce(t *testing.T) {
+	db := setupTestDB(t)
+	r := setupTestRouter(db)
+	admin := getAdminToken(t, r)
+	const path = "/api/v1/artifact-catalog"
+
+	w := uploadAsset(t, r, admin, "core", "paper.jar", []byte("once"), nil)
+	require.Equal(t, http.StatusCreated, w.Code)
+	asset := parseJSON(t, w)
+
+	body := map[string]any{"assetId": asset["id"], "sha256": asset["sha256"], "type": "core", "packageKey": "paper", "sourceKey": "local", "version": "A"}
+	w = makeRequest(r, "POST", path, body, admin)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+
+	var rows []model.AuditLog
+	require.NoError(t, db.Where("action = ?", "artifact_catalog.register").Find(&rows).Error)
+	require.Len(t, rows, 1, "一次登记必须恰好一条审计（豁免生效前若中间件双写则为两条）")
+	require.False(t, rows[0].Failed)
+	require.Contains(t, rows[0].Detail, `"versionId":`)
+	require.Contains(t, rows[0].Detail, `"created":true`)
+}

@@ -29,6 +29,12 @@ func Audit(cfg AuditConfig) gin.HandlerFunc {
 			c.Next()
 			return
 		}
+		// 制品目录登记的审计由 handler 以含版本 ID 与登记结果的固定字段精确记录，
+		// 中间件再记一条只会得到无业务维度的重复行（与配置源同一取舍）。
+		if strings.HasPrefix(c.FullPath(), "/api/v1/artifact-catalog") {
+			c.Next()
+			return
+		}
 		// 只记录写操作
 		method := c.Request.Method
 		if method != "GET" && method != "OPTIONS" && method != "HEAD" {

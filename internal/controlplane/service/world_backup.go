@@ -210,7 +210,10 @@ func (s *WorldBackupService) complete(run *model.WorldBackupRun, removed []strin
 		return err
 	}
 	s.tasks.finalizeTerminal(task)
-	if run.ErrorCode != "" && s.onFailure != nil {
+	// 中断不告警：重启回收与用户主动取消都以 INTERRUPTED 收尾，二者均属正常运维路径
+	// （重启回收的处置是「重新执行」而非故障、主动取消是用户明确意图），任务终态在
+	// 任务中心已可见。告警的值班语义是「需要人处置的失败」，对中断告警只会淹没真实失败。
+	if run.ErrorCode != "" && run.ErrorCode != "INTERRUPTED" && s.onFailure != nil {
 		s.onFailure(run)
 	}
 	return nil
