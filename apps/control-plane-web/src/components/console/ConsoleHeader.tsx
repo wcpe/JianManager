@@ -10,7 +10,9 @@ import { useNodes } from '@/api/nodes'
 import { useInstanceMetrics, useMetricOverview } from '@/api/metrics'
 import { useSystemInfo } from '@/api/systemInfo'
 import { useTasks } from '@/api/tasks'
+import { useAlertEvents } from '@/api/alerts'
 import { useNotificationFeed, useFeedUnreadCount } from '@/api/notification-feed'
+import { buildAttentionEntries } from '@/lib/console/attention'
 import { TopNav } from '@jianmanager/ui/components/nav'
 import { Badge } from '@jianmanager/ui/components/badge'
 import { TasksMenu } from '@/components/views/console/TasksMenu'
@@ -111,6 +113,14 @@ function HeaderTools() {
     若继续绑定 `clusterSlot`，铃铛里的「需要处理」会永远看不到崩溃实例——那正是最该报的一类。
   */
   const { data: crashedPage } = useSearchInstances({ status: 'CRASHED', pageSize: STAT_POPOVER_MAX_ROWS })
+  /*
+    「需要处理」的告警路改用独立的 `useAlertEvents`（与首页同款同键、TanStack Query 去重），
+    替代原先「从统一通知 feed 里过滤 alert」的做法——后者受 feed pageSize=8 窗口限制，
+    告警一多就漏（窗口被站内信占满时连一条告警都进不来），且只能跳 `/alerts` 无法直达实例。
+    独立查询带 instanceName/targetId，能做出实例维度告警直达详情的跳转。
+    「最近通知」区仍用 feed（那里要的是消息+告警混合流，语义不同、互不干扰）。
+  */
+  const { data: alertPage } = useAlertEvents({ resolved: false, pageSize: STAT_POPOVER_MAX_ROWS })
   const { data: overview } = useMetricOverview('24h')
   const { data: aggregate } = useInstanceAggregate()
 
@@ -119,52 +129,22 @@ function HeaderTools() {
   const runningItems = runningPage?.items ?? []
   const crashedItems = crashedPage?.items ?? []
   /* 
-    「需要处理」条目（原首页区块，按用户要求上移到页眉消息中心）。
+    「需要处理」条目：组装逻辑已提取为共享纯函数 `buildAttentionEntries`（`@/lib/console/attention`），
+    与首页「需处理」点名清单共用同一算法（rank 排序、href、文案），两处呈现不致产生不同的紧急度判断。
 
     三类来源各自都有明确的「要去修」指向，因此每条都带跳转：
     - 崩溃实例：最紧迫（已在损失可用性），跳实例详情；
     - 失败任务：跳任务中心并定位该任务；
-    - 严重/警告告警：只取 feed 里 source=alert 的项（不额外发告警查询），跳告警页。
-
-    排序按 rank（崩溃 0 < 失败任务 1 < 严重告警 1.5 < 警告 2），与首页原先的口径一致，
-    这样「上移」不改变用户对紧急度的判断。
+    - 严重/警告告警：实例维度直达实例详情，其余跳告警页。
   */
-  const attentionEntries: AttentionEntry[] = [
-    ...crashedItems.map((i) => ({
-      key: `inst:${i.id}`,
-      rank: 0,
-      kind: 'instance' as const,
-      title: i.name,
-      detail: [nodeNames.get(i.nodeId), i.statusReason ?? i.status].filter(Boolean).join(' · '),
-      statusLabel: i.status,
-      statusLevel: 'danger' as const,
-      href: `/instances/${i.id}`,
-    })),
-    ...(taskPage?.items ?? [])
-      .filter((tk) => tk.state === 'failed')
-      .map((tk) => ({
-        key: `task:${tk.taskId}`,
-        rank: 1,
-        kind: 'task' as const,
-        title: tk.title,
-        detail: tk.error ?? undefined,
-        statusLabel: t('tasks.state.failed', '失败'),
-        statusLevel: 'danger' as const,
-        href: `/tasks?task=${encodeURIComponent(tk.taskId)}`,
-      })),
-    ...(feed?.items ?? [])
-      .filter((f) => f.source === 'alert' && (f.level === 'error' || f.level === 'warning'))
-      .map((f) => ({
-        key: `alert:${f.id}`,
-        rank: f.level === 'error' ? 1.5 : 2,
-        kind: 'alert' as const,
-        title: f.title,
-        detail: f.body,
-        statusLabel: f.level === 'error' ? t('alerts.level_critical', '严重') : t('alerts.level_warn', '警告'),
-        statusLevel: (f.level === 'error' ? 'danger' : 'warning') as 'danger' | 'warning',
-        href: '/alerts',
-      })),
-  ]
+  const failedTasks = (taskPage?.items ?? []).filter((tk) => tk.state === 'failed')
+  const attentionEntries: AttentionEntry[] = buildAttentionEntries({
+    crashedItems,
+    failedTasks,
+    alertEvents: alertPage?.items ?? [],
+    nodeNames,
+    t,
+  })
 
   const username = useAuthStore((s) => s.username)
   const role = useAuthStore((s) => s.role)

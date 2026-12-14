@@ -588,6 +588,92 @@ export function useManagedProcessDetail(instanceId: number | undefined, pid: num
   })
 }
 
+// === 历史时刻集群拆解（：/metrics/cluster-snapshot，首页趋势图点击定位） ===
+
+/**
+ * 单个节点在「某一历史时刻」的资源水位快照。
+ *
+ * 与后端 `service.NodeSnapshot` 对齐。指针字段区分「缺测」（null）与「真实零值」：
+ * 节点在 at 之前从未上报该指标时为 null，前端渲染 `--` 而非 0——「不知道」与「是 0」是两条结论。
+ */
+export interface ClusterSnapshotNode {
+  nodeUuid: string
+  nodeName: string
+  cpuPct: number | null
+  /** 原始 load1，后端不按核数归一（历史时刻的核数无从还原）。 */
+  loadPct: number | null
+  memUsedBytes: number | null
+  memTotalBytes: number | null
+  /** 取到的最近一拍的样本时刻；该节点无任何数据时整条不出现。 */
+  sampledAt: string | null
+}
+
+/**
+ * 「那一刻仍在燃烧」的告警。后端复用 `AlertEventView`（含 rule 内嵌 + instanceName 回填）。
+ * 这里只声明面板要用到的子集，不展开完整告警契约。
+ */
+export interface ClusterSnapshotAlert {
+  id: number
+  level: string
+  message: string
+  instanceName?: string
+  targetId: number
+  firedAt?: string
+  rule?: { targetType?: string; name?: string }
+}
+
+/**
+ * 单个实例在「某一历史时刻」的在线人数快照。
+ *
+ * 与后端 `service.PlayerInstanceSnapshot` 对齐。无样本的实例不进榜（不伪造 0 在线）——
+ * 「当时 0 人」只由真实 0 值样本表达；实例换节点残留的双序列已按「样本时刻最新者」归并。
+ */
+export interface ClusterSnapshotPlayerInstance {
+  instanceId: number
+  instanceUuid: string
+  name: string
+  players: number
+  /** 取到的最近一拍样本时刻（players_online 分钟级 cadence，at 与样本时刻可差约一分钟）。 */
+  sampledAt: string
+}
+
+/** `GET /metrics/cluster-snapshot` 的响应。各区无数据时为空数组（非 null、非错误）。 */
+export interface ClusterSnapshot {
+  at: string
+  nodes: ClusterSnapshotNode[]
+  topProcesses: ProcessTopItem[]
+  burningAlerts: ClusterSnapshotAlert[]
+  /** 当时玩家分布（降序 Top 8）；玩家在线图与资源趋势图共用本接口钻取。 */
+  playerInstances: ClusterSnapshotPlayerInstance[]
+}
+
+/**
+ * 历史时刻集群拆解：点击趋势图某时刻时取「那一刻」的完整拆解——
+ * 各节点水位 + Top 实例进程 + 当时燃烧告警。
+ *
+ * 【权限边界】该端点是**平台管理员限定**（跨节点/跨实例聚合视图，与 ProcessTop 同一先例）；
+ * 非管理员调用会 403。调用方应仅在确认管理员身份后传 `enabled`（见 `useClusterSnapshot` 的 enabled），
+ * 避免每个点击都必现一次 403。
+ *
+ * 【取数时机】`at` 进 queryKey（不同时刻是不同缓存条目），`enabled` 一并要求 `at` 非空——
+ * 关闭面板/未选时刻时不发请求。历史时刻是静态的，不轮询。
+ */
+export function useClusterSnapshot(params: { at?: string | null; enabled?: boolean }) {
+  const { at, enabled = true } = params
+  return useQuery({
+    queryKey: ['clusterSnapshot', at ?? ''],
+    queryFn: async () => {
+      const q = new URLSearchParams({ at: at as string })
+      const { data } = await api.get<ClusterSnapshot>(`/metrics/cluster-snapshot?${q.toString()}`)
+      return data
+    },
+    enabled: enabled && !!at,
+    // 历史时刻拆解是静态数据，无需轮询；同一时刻反复点开命中缓存即可。
+    staleTime: 60_000,
+    refetchInterval: false,
+  })
+}
+
 export function useManagedProcessAction() {
   const qc = useQueryClient()
   return useMutation({

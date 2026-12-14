@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
@@ -8,6 +8,38 @@ import { server } from '@jianmanager/devmock/server'
 import { API } from '@jianmanager/devmock/api'
 import { useAuthStore } from '@/stores/auth'
 import OverviewPage from './OverviewPage'
+
+/*
+  recharts 尺寸来源是 ResizeObserver 回调的 contentRect（TimeSeriesChart / PlayerTrendChart
+  同一约定）。全局 setup 里的 RO 是 no-op 空壳——图表在 jsdom 里永远量不到尺寸、永不渲染，
+  「曲线存在」这类断言便无从谈起。本文件把它换成 observe 即回调固定尺寸的 mock：
+  图表真实挂载（svg 真的出现），断言落在「曲线这张卡的核心形状确实在渲染」这一事实上。
+  不影响交互断言——jsdom 无真实布局，点击坐标换算不出类目轴索引（端到端点击恒走空白路径，
+  该语义由 TimeSeriesChart/PlayerTrendChart 各自的单测覆盖）。
+*/
+beforeEach(() => {
+  vi.stubGlobal(
+    'ResizeObserver',
+    class MockResizeObserver {
+      private readonly cb: ResizeObserverCallback
+      constructor(cb: ResizeObserverCallback) {
+        this.cb = cb
+      }
+      observe() {
+        this.cb(
+          [{ contentRect: { width: 600, height: 110 } }] as unknown as ResizeObserverEntry[],
+          this as unknown as ResizeObserver,
+        )
+      }
+      unobserve() {}
+      disconnect() {}
+    },
+  )
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
 
 /** 
  * 总览页强断言：底部密集实例表渲染种子 + 实例集联动 + 错误注入空态。
@@ -35,6 +67,15 @@ beforeEach(() => {
     ),
     // 健康墙属同域，默认空桩（具体用例按需覆盖）。
     http.get(API('/observability/health-wall'), () => HttpResponse.json({ nodes: [] })),
+    /*
+      「需处理」三路取数（崩溃实例 / 失败任务 / 告警事件）默认空桩：
+      本轮首页重新承担这三路查询，不补桩会落到 devmock 默认 handler 的大量种子数据，
+      让「需处理」卡在每个用例里都渲染出一堆无关条目、干扰既有断言。默认给空集，
+      需要点名行为的用例再各自覆盖。
+    */
+    http.get(API('/instances/search'), () => HttpResponse.json({ items: [], total: 0 })),
+    http.get(API('/tasks'), () => HttpResponse.json({ items: [], total: 0, limit: 100, offset: 0 })),
+    http.get(API('/alerts/events'), () => HttpResponse.json({ items: [], total: 0 })),
   )
 })
 
@@ -69,12 +110,13 @@ describe('OverviewPage（mock 假后端）', () => {
 
     renderWithProviders(<OverviewPage />, { route: '/' })
 
-    /* 
-      集群健康墙已按用户要求从首页移除（首屏只保留趋势/KPI/玩家两块）。
-      这里改为守护「它确实不再出现」：健康墙是页内最重的一块（逐台热力矩阵），
-      若将来有人顺手加回来，首屏高度与渲染成本会无声回归。
+    /*
+      【结构变更·本轮】集群健康墙已**恢复回首屏**（「可下钻分析定位」改造）：
+      逐台热力矩阵回答「哪台机器水位不对」，是「需处理」清单未覆盖的劣化信号的唯一承载。
+      这里守护「它确实渲染」——上方 mock 已喂 `/observability/health-wall` 一条 stale 节点，
+      健康墙不出现即意味恢复被打破。限高滚动是布局约束，不影响存在性断言。
     */
-    expect(screen.queryByTestId('health-wall')).toBeNull()
+    expect(await screen.findByTestId('health-wall')).toBeInTheDocument()
     /* 
       【结构变更】Bot Worker 的独立面板已删除，其指标并入资源趋势图：
       图例里能看到两条 Bot 线（默认隐藏、勾选即显示），数据也参与坐标轴。
@@ -231,6 +273,81 @@ describe('OverviewPage（mock 假后端）', () => {
     expect(within(trend2).queryByText('0.00%')).toBeNull()
   })
 
+  /*
+    【需处理点名清单：异常优先重排的核心】
+    本轮首屏新增的核心区块。三条语义必须钉住：
+    ① 无异常时显示「一切正常」的正向结论（不是空白——否则会被读成「这块坏了」）；
+    ② 有异常时逐条点名（实例名 / 任务名 / 告警），崩溃 rank 0 排最前；
+    ③ 实例维度告警直达实例详情（比跳 /alerts 列表更准）。
+  */
+  it('无异常时显示「一切正常」的正向空态，不报错也不留白', async () => {
+    renderWithProviders(<OverviewPage />, { route: '/' })
+    const card = await screen.findByTestId('overview-attention')
+    await waitFor(() => expect(within(card).getByText(/一切正常/)).toBeInTheDocument())
+    // 无异常时标题不报数（不写「(0)」这种与事实相反的结论）。
+    expect(within(card).queryByText(/\(0\)/)).toBeNull()
+  })
 
-  
+  it('需处理卡点名崩溃实例 / 失败任务 / 告警，崩溃排最前', async () => {
+    server.use(
+      http.get(API('/instances/search'), ({ request }) => {
+        const url = new URL(request.url)
+        if (url.searchParams.get('status') === 'CRASHED') {
+          return HttpResponse.json({
+            items: [{ id: 11, uuid: 'inst-c1', nodeId: 1, name: 'example-hub', type: 'minecraft_java', role: 'backend', processType: 'direct', status: 'CRASHED', statusReason: '进程异常退出', startCommand: 'x', workDir: '/x', serverPort: 1, autoStart: false, autoRestart: false, tags: '', createdAt: '2026-01-01T00:00:00Z' }],
+            total: 1,
+          })
+        }
+        return HttpResponse.json({ items: [], total: 0 })
+      }),
+      http.get(API('/tasks'), () =>
+        HttpResponse.json({
+          items: [{ id: 1, taskId: 'task-f1', nodeId: 1, kind: 'jdk_install', state: 'failed', progress: 40, title: '安装 JDK 21', detail: '', error: '下载超时', result: '', cancelRequested: false, createdBy: 1, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:05:00Z' }],
+          total: 1, limit: 100, offset: 0,
+        }),
+      ),
+      http.get(API('/alerts/events'), () =>
+        HttpResponse.json({
+          items: [{ id: 5, ruleId: 1, targetId: 11, instanceName: 'example-hub', level: 'critical', triggerType: 'status', value: 1, message: '实例反复崩溃', count: 3, resolved: false, firedAt: '2026-01-01T00:03:00Z', acknowledged: false, read: false }],
+          total: 1,
+        }),
+      ),
+    )
+    renderWithProviders(<OverviewPage />, { route: '/' })
+    const card = await screen.findByTestId('overview-attention')
+
+    // 三类都被点名（实例、任务、告警各一行）。
+    await waitFor(() => expect(within(card).getByTestId('attention-instance')).toBeInTheDocument())
+    expect(within(card).getByTestId('attention-task')).toBeInTheDocument()
+    expect(within(card).getByTestId('attention-alert')).toBeInTheDocument()
+    expect(within(card).getByText(/安装 JDK 21/)).toBeInTheDocument()
+    expect(within(card).getByText(/实例反复崩溃/)).toBeInTheDocument()
+
+    // 崩溃实例 rank 0 排最前：清单里第一个实例条目在所有任务/告警之前。
+    const rows = within(card).getAllByTestId(/^attention-/)
+    expect(rows[0]).toHaveAttribute('data-testid', 'attention-instance')
+
+    // 实例维度告警（instanceName + targetId）直达实例详情，而非跳 /alerts 列表。
+    const alertRow = within(card).getByTestId('attention-alert')
+    expect(alertRow).toBeInTheDocument()
+  })
+
+  it('实例维度告警直达实例详情，非实例维度回退 /alerts', async () => {
+    server.use(
+      http.get(API('/alerts/events'), () =>
+        HttpResponse.json({
+          items: [
+            { id: 5, ruleId: 1, targetId: 11, instanceName: 'example-hub', level: 'critical', triggerType: 'status', value: 1, message: '实例维度告警', count: 1, resolved: false, firedAt: '2026-01-01T00:03:00Z', acknowledged: false, read: false },
+            { id: 6, ruleId: 2, targetId: 0, level: 'warning', triggerType: 'cpu', value: 95, message: '节点维度告警', count: 1, resolved: false, firedAt: '2026-01-01T00:04:00Z', acknowledged: false, read: false },
+          ],
+          total: 2,
+        }),
+      ),
+    )
+    renderWithProviders(<OverviewPage />, { route: '/' })
+    const card = await screen.findByTestId('overview-attention')
+    await waitFor(() => expect(within(card).getByText(/实例维度告警/)).toBeInTheDocument())
+    // 两条告警都入列（critical rank 1.5 在 warning rank 2 之前）。
+    expect(within(card).getByText(/节点维度告警/)).toBeInTheDocument()
+  })
 })

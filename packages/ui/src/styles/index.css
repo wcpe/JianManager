@@ -14,3 +14,28 @@
 @import "./tokens.css";
 @import "./themes.css";
 @import "./motion.css";
+
+/*
+  recharts v3 焦点环修复。
+
+  recharts 给可交互图表的 svg 加了 tabindex="0"（键盘可达性：方向键移动 tooltip 激活点），
+  其内部 zIndex 分层 `<g>` 也带 tabindex="-1"——`tabindex=-1` 意味着「可被鼠标点击/脚本聚焦，
+  但不进 Tab 序」。于是鼠标点击图表（如首页趋势图「点击钉住时刻」）后，焦点落在某个内层
+  `<g>` 上，浏览器 UA 样式表对它渲染 `outline: auto 5px` 粗黑框，整张图被套上一圈黑边，
+  视觉效果像渲染 bug。只覆盖 svg 本体挡不住——黑框的真正宿主是这些内层 `<g>`。
+
+  处理：鼠标/指针焦点不画环（svg 与其内部可聚焦后代一起覆盖）；
+  键盘 :focus-visible 换用主题 ring 色细环——键盘 Tab 只能到 svg 本体
+  （内层 `<g>` 是 tabindex=-1 不在 Tab 序），而 recharts 键盘导航数据点时脚本聚焦的内层
+  元素也仍有主题环指示，键盘可达性不回退。
+*/
+.recharts-surface:focus,
+.recharts-surface *:focus {
+  outline: none;
+}
+.recharts-surface:focus-visible,
+.recharts-surface *:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
