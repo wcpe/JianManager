@@ -24,6 +24,11 @@ const auditBodyCaptureMaxBytes = 8 << 20 // 8 MiB
 // Audit 审计日志中间件，自动记录关键操作（成功与失败都记）。
 func Audit(cfg AuditConfig) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		// 配置源路由单独记录固定字段。在输入校验前禁止捕获任何原始绑定数据。
+		if strings.HasPrefix(c.FullPath(), "/api/v1/gitops/") {
+			c.Next()
+			return
+		}
 		// 只记录写操作
 		method := c.Request.Method
 		if method != "GET" && method != "OPTIONS" && method != "HEAD" {
