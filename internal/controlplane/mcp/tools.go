@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/wcpe/JianManager/internal/controlplane/logcoord"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
@@ -161,8 +163,12 @@ var allToolSpecs = []toolSpec{
 	},
 	{
 		Def: ToolDef{
-			Name:        "agent_get_instance_logs",
-			Description: "获取指定实例最近日志（须在 scope 内）；可选 limit。日志来自 Worker 的 VictoriaLogs（经 CP 联邦查询），不读 CP 本地表",
+			Name: "agent_get_instance_logs",
+			Description: "查询指定实例日志（须在 scope 内）。日志来自 Worker 的 VictoriaLogs（经 CP 联邦查询），不读 CP 本地表。" +
+				"支持时间范围（from/to，RFC3339）、LogsQL 过滤表达式（filter）与游标分页（cursor）。" +
+				"filter 只做框架校验（引号/括号配对、禁管道与注释、≤8KB）后下推给 VictoriaLogs，只能收窄结果、不能越出该实例范围。" +
+				"常用示例：filter=\"ERROR\"；filter=\"ERROR NOT DEBUG NOT TRACE\"（排除噪音）；filter=\"zip file closed\"。" +
+				"返回按时间倒序；需要统计聚合时请用 agent_aggregate_instance_logs。",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -173,6 +179,26 @@ var allToolSpecs = []toolSpec{
 					"limit": map[string]any{
 						"type":        "number",
 						"description": "返回条数上限，默认 50，最大 200",
+					},
+					"from": map[string]any{
+						"type":        "string",
+						"description": "起始时间（RFC3339，含），如 2026-12-07T15:00:00Z；省略表示不限",
+					},
+					"to": map[string]any{
+						"type":        "string",
+						"description": "结束时间（RFC3339，不含），如 2026-12-07T16:00:00Z；省略表示到最新",
+					},
+					"filter": map[string]any{
+						"type":        "string",
+						"description": "LogsQL 过滤表达式，如 ERROR、level:WARN、\"zip file closed\"。不支持管道与注释",
+					},
+					"cursor": map[string]any{
+						"type":        "string",
+						"description": "分页游标；取上一页响应里的 nextCursor 原样传入",
+					},
+					"maxMessageChars": map[string]any{
+						"type":        "number",
+						"description": "可选：单条 message 截断到此字符数（按 rune，不会切坏中文）。用于避免超长诊断日志吃光上下文；省略则不截断",
 					},
 				},
 				"required": []string{"id"},
@@ -481,6 +507,44 @@ func CallTool(ctx context.Context, deps ToolDeps, p *service.AgentPrincipal, nam
 				limit = 200
 			}
 		}
+		// 可选参数：时间范围、LogsQL 过滤、分页游标。
+		// 在查询端按时间和表达式过滤，避免只取最新几条时遗漏较早的日志。
+		fromUTC, err := optionalString(args, "from")
+		if err != nil {
+			return toolErr("参数 from 无效，需 RFC3339 时间字符串")
+		}
+		toUTC, err := optionalString(args, "to")
+		if err != nil {
+			return toolErr("参数 to 无效，需 RFC3339 时间字符串")
+		}
+		cursor, err := optionalString(args, "cursor")
+		if err != nil {
+			return toolErr("参数 cursor 无效")
+		}
+		filterExpr, err := optionalString(args, "filter")
+		if err != nil {
+			return toolErr("参数 filter 无效")
+		}
+		// filter 必须独立校验后再下推：校验失败一律拒绝整个查询，不得退化为
+		// 「忽略 filter 继续查」——静默忽略会让调用方以为过滤生效，进而误判
+		// 「没有这类日志」。校验只保证框架安全（引号/括号配对、禁管道与注释、≤8KB），
+		// 语义由 VictoriaLogs 解析；授权目标另经 AuthorizedTargetIDs 结构性隔离，
+		// 不依赖 filter 内容，因此 filter 只能收窄、无法越出该实例。
+		if strings.TrimSpace(filterExpr) != "" {
+			if err := logcoord.ValidateFilterExpression(filterExpr); err != nil {
+				return toolErr(err.Error())
+			}
+		}
+		if fromUTC != "" {
+			if _, err := time.Parse(time.RFC3339, fromUTC); err != nil {
+				return toolErr("参数 from 需为 RFC3339 时间，如 2026-12-07T15:00:00Z")
+			}
+		}
+		if toUTC != "" {
+			if _, err := time.Parse(time.RFC3339, toUTC); err != nil {
+				return toolErr("参数 to 需为 RFC3339 时间，如 2026-12-07T16:00:00Z")
+			}
+		}
 		// 走联邦查询：实例日志的权威副本在 Worker 的 VL 里，CP 只做授权与归集。
 		// 目标集合仅含已通过 AuthorizeInstanceAction 校验的这一个实例（inst:<id>），
 		// 不扩到其他实例，也不读 CP 本地任何表。
@@ -489,15 +553,38 @@ func CallTool(ctx context.Context, deps ToolDeps, p *service.AgentPrincipal, nam
 			AuthorizedTargetIDs: []string{fmt.Sprintf("inst:%d", id)},
 			PrincipalKey:        fmt.Sprintf("agent:%d", p.TokenID),
 			Fast:                true,
+			FromUTC:             fromUTC,
+			ToUTC:               toUTC,
+			Filter:              filterExpr,
+			Cursor:              cursor,
 			Budget:              logcoord.QueryBudget{Limit: limit},
 		})
 		if err != nil {
 			return toolErr("查询日志失败: " + err.Error())
 		}
+		// 超长消息会挤占调用方的上下文。按需截断，默认保留完整消息。
+		maxChars := 0
+		if v, ok := args["maxMessageChars"]; ok {
+			n, e := toUint(v)
+			if e != nil {
+				return toolErr("参数 maxMessageChars 无效")
+			}
+			maxChars = int(n)
+		}
+		items := resp.Items
+		if maxChars > 0 {
+			items = make([]logcoord.Event, len(resp.Items))
+			copy(items, resp.Items)
+			for i := range items {
+				items[i].Message = truncateRunes(items[i].Message, maxChars)
+			}
+		}
 		return toolOK(map[string]any{
-			"sourceTag": "federated",
-			"items":     resp.Items,
-			"coverage":  resp.Coverage,
+			"sourceTag":  "federated",
+			"items":      items,
+			"coverage":   resp.Coverage,
+			"nextCursor": resp.NextCursor,
+			"exhausted":  resp.Exhausted,
 		})
 
 	case "instance_start", "instance_stop", "instance_restart":
@@ -785,6 +872,22 @@ func requireID(args map[string]any) (uint, error) {
 		return 0, fmt.Errorf("缺少必填参数 id")
 	}
 	return toUint(v)
+}
+
+// truncateRunes 按 rune 截断字符串，避免把多字节字符（中文、emoji）切坏。
+//
+// 用于日志消息截断：日志里中英文混排常见，按字节截断会产生非法 UTF-8，
+// 调用方解析 JSON 时看到乱码反而更难排查。
+// 截断时追加省略标记与实际长度，让调用方知道「这条被截过」，而不是误以为日志本来就这么短。
+func truncateRunes(s string, max int) string {
+	if max <= 0 {
+		return s
+	}
+	runes := []rune(s)
+	if len(runes) <= max {
+		return s
+	}
+	return string(runes[:max]) + fmt.Sprintf("…（已截断，原文 %d 字符）", len(runes))
 }
 
 func toUint(v any) (uint, error) {
