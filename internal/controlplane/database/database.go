@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -125,6 +126,12 @@ func AutoMigrate(db *gorm.DB) error {
 	// 迁移 process_metric_snapshots.p_id → pid（真机验收抓到：
 	// GORM 把 PID 蛇形化为 p_id，与 managedProcessHistory 的 WHERE pid 查询不一致）。
 	if err := migrateProcessMetricPIDColumn(db); err != nil {
+		return err
+	}
+
+	// 摘要列必须先于 AutoMigrate 落到存量表：AutoMigrate 只会按模型追加 NOT NULL 新列，
+	// 非空表上没有默认值会失败；先手工加可空列并完成回填，后续 AutoMigrate 只管对齐。
+	if err := prepareIdentityDigestColumns(db); err != nil {
 		return err
 	}
 
@@ -346,6 +353,10 @@ func AutoMigrate(db *gorm.DB) error {
 		return err
 	}
 	if err := migrateArtifactVersionSourceVersionIndex(db); err != nil {
+		return err
+	}
+	// 身份摘要索引归正：存量库旧索引按原文列组成，AutoMigrate 不会改写既有索引。
+	if err := migrateIdentityDigestIndexes(db); err != nil {
 		return err
 	}
 	// §5.2 / §6.1：助手 run 的两个部分唯一索引（单会话单活跃 run、提交幂等键）。
@@ -1257,6 +1268,196 @@ func artifactVersionSourceVersionIndexIsCorrect(db *gorm.DB) (bool, error) {
 		unique, known := index.Unique()
 		columns := index.Columns()
 		return known && unique && len(columns) == 2 && columns[0] == "source_id" && columns[1] == "version", nil
+	}
+	return false, nil
+}
+
+// 身份摘要迁移：分支名与制品版本号原本是唯一索引的原文成员，但 varbinary 在 SQLite 落
+// NUMERIC 亲和（数值形取值互相碰撞且被转 INTEGER 有损存储），varchar 在 MySQL 默认排序
+// 规则下大小写混同。跨库可移植的设计是原文列只作可读存储、联合唯一键改以应用层计算的
+// SHA256 摘要列为成员。迁移分两段：
+//   - prepareIdentityDigestColumns 在 AutoMigrate 前给存量表补可空摘要列并按原文回填，
+//     随后 AutoMigrate 负责把列型对齐到新模型（glebarez 重建 SQLite 表、MySQL 原地 ALTER）；
+//   - migrateIdentityDigestIndexes 在 AutoMigrate 后归正联合唯一索引的列组成。
+//
+// 回填在应用层逐行计算而非 SQL 内置函数：SQLite 没有 SHA2，两库共用一条路径避免方言分叉。
+// 摘要输入即校验层接受的原文（分支/版本均禁首尾空白），不做大小写折叠，与原设计语义一致。
+// 存量行的摘要碰撞只可能来自旧 NUMERIC 亲和下有损合并的残留——那些行在旧唯一键下本就
+// 无法共存，正常库里不会出现；防御性去重仍按完整联合键执行，保留最早观测的一行。
+// prepareIdentityDigestColumns 在 AutoMigrate 前完成三件事：补可空摘要列、回填并去重、
+// 提前丢弃按原文列组成的旧唯一索引。第三件事必须在列型转换之前：MySQL 把 varbinary 原文列
+// ALTER 为 varchar 后，旧索引立即改用默认的 ci 排序规则，Beta/beta 这类合法共存行会在
+// ALTER 当场碰撞报 1062，迁移直接失败。丢弃与 AutoMigrate/归正重建之间不存在生产写入窗口
+// ——迁移运行在 CP 启动早期，业务写路径尚未服务。
+func prepareIdentityDigestColumns(db *gorm.DB) error {
+	for _, migration := range []struct {
+		model      any
+		table      string
+		digest     string
+		text       string
+		index      string
+		expected   []string
+		keyColumns []string
+	}{
+		{&model.GitOpsObservation{}, "gitops_observations", "branch_digest", "branch", "uniq_gitops_observation",
+			[]string{"owner", "repo", "branch_digest", "commit_sha"}, []string{"owner", "repo", "branch", "commit_sha"}},
+		{&model.ArtifactCatalogVersion{}, "artifact_catalog_versions", "version_digest", "version", "idx_catalog_identity",
+			[]string{"type", "package_key", "source_key", "version_digest"}, []string{"type", "package_key", "source_key", "version"}},
+	} {
+		if err := prepareDigestColumn(db, migration.table, migration.digest, migration.text, migration.keyColumns); err != nil {
+			return err
+		}
+		if !db.Migrator().HasTable(migration.model) || !db.Migrator().HasIndex(migration.model, migration.index) {
+			continue
+		}
+		correct, err := identityDigestIndexIsCorrect(db, migration.model, migration.index, migration.expected)
+		if err != nil {
+			return err
+		}
+		if correct {
+			continue
+		}
+		if err := db.Migrator().DropIndex(migration.model, migration.index); err != nil {
+			return fmt.Errorf("迁移前丢弃旧身份唯一索引 %s 失败: %w", migration.index, err)
+		}
+	}
+	return nil
+}
+
+// prepareDigestColumn 为单表补摘要列并回填。keyColumns 是旧联合唯一键的原文列序，
+// 用于把完全重复的存量行收敛为一行后再交给唯一索引。可重入：进程在补列与回填之间
+// 崩溃时，下次启动只对摘要仍为空的行继续回填，避免列型对齐把 NULL 静默写成空串。
+func prepareDigestColumn(db *gorm.DB, table, digestColumn, textColumn string, keyColumns []string) error {
+	if !db.Migrator().HasTable(table) {
+		return nil
+	}
+	if !db.Migrator().HasColumn(table, digestColumn) {
+		if err := db.Exec(fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s char(64)", table, digestColumn)).Error; err != nil {
+			return fmt.Errorf("为 %s 补摘要列失败: %w", table, err)
+		}
+	}
+	var pending int64
+	if err := db.Table(table).Where(digestColumn + " IS NULL OR " + digestColumn + " = ''").Count(&pending).Error; err != nil {
+		return fmt.Errorf("统计 %s 待回填行失败: %w", table, err)
+	}
+	if pending == 0 {
+		return nil
+	}
+	var rows []map[string]any
+	if err := db.Table(table).Select(append(append([]string{"id"}, keyColumns...), digestColumn)).Scan(&rows).Error; err != nil {
+		return fmt.Errorf("读取 %s 存量行失败: %w", table, err)
+	}
+	// 逐行计算摘要并按完整联合键去重，完全重复只保留最小主键。
+	// 标量经文本化助手转换：MySQL 驱动对整数主键与二进制列的类型返回与 SQLite 不同。
+	textOf := func(row map[string]any) string {
+		return migrateScalarText(row[textColumn])
+	}
+	seen := map[string]uint64{}
+	var duplicates []uint64
+	for _, row := range rows {
+		id, err := strconv.ParseUint(migrateScalarText(row["id"]), 10, 64)
+		if err != nil {
+			return fmt.Errorf("解析 %s 主键失败: %w", table, err)
+		}
+		d := model.IdentityDigest(textOf(row))
+		var key strings.Builder
+		for _, column := range keyColumns {
+			if column == textColumn {
+				key.WriteString(d)
+			} else {
+				key.WriteString(migrateScalarText(row[column]))
+			}
+			key.WriteByte(0)
+		}
+		if keep, ok := seen[key.String()]; ok {
+			slog.Warn("摘要迁移合并重复行", "table", table, "keep", keep, "drop", id)
+			duplicates = append(duplicates, id)
+			continue
+		}
+		seen[key.String()] = id
+		if migrateScalarText(row[digestColumn]) == "" {
+			if err := db.Table(table).Where("id = ?", id).Update(digestColumn, d).Error; err != nil {
+				return fmt.Errorf("回填 %s 第 %d 行摘要失败: %w", table, id, err)
+			}
+		}
+	}
+	if len(duplicates) > 0 {
+		if err := db.Table(table).Where("id IN ?", duplicates).Delete(nil).Error; err != nil {
+			return fmt.Errorf("合并 %s 重复行失败: %w", table, err)
+		}
+	}
+	return nil
+}
+
+// migrateScalarText 把迁移期扫出的标量统一文本化。
+// 字节切片按字符串解释（MySQL 二进制列读回 []byte），nil 为空串，其余按默认格式。
+func migrateScalarText(v any) string {
+	switch value := v.(type) {
+	case nil:
+		return ""
+	case []byte:
+		return string(value)
+	case string:
+		return value
+	default:
+		return fmt.Sprintf("%v", value)
+	}
+}
+
+// migrateIdentityDigestIndexes 归正两张身份表的联合唯一索引列组成。
+// 新库由 AutoMigrate 直接建对；存量库的旧索引按原文列组成，必须换掉，否则 MySQL 默认
+// 排序规则下大小写混同的碰撞依旧存在（Beta/beta 误判同版本）。
+func migrateIdentityDigestIndexes(db *gorm.DB) error {
+	for _, migration := range []struct {
+		model    any
+		index    string
+		expected []string
+	}{
+		{&model.GitOpsObservation{}, "uniq_gitops_observation", []string{"owner", "repo", "branch_digest", "commit_sha"}},
+		{&model.ArtifactCatalogVersion{}, "idx_catalog_identity", []string{"type", "package_key", "source_key", "version_digest"}},
+	} {
+		if !db.Migrator().HasTable(migration.model) {
+			continue
+		}
+		correct, err := identityDigestIndexIsCorrect(db, migration.model, migration.index, migration.expected)
+		if err != nil {
+			return err
+		}
+		if correct {
+			continue
+		}
+		if db.Migrator().HasIndex(migration.model, migration.index) {
+			if err := db.Migrator().DropIndex(migration.model, migration.index); err != nil {
+				return fmt.Errorf("删除旧身份唯一索引 %s 失败: %w", migration.index, err)
+			}
+		}
+		if err := db.Migrator().CreateIndex(migration.model, migration.index); err != nil {
+			return fmt.Errorf("重建身份唯一索引 %s 失败: %w", migration.index, err)
+		}
+	}
+	return nil
+}
+
+func identityDigestIndexIsCorrect(db *gorm.DB, m any, name string, expected []string) (bool, error) {
+	indexes, err := db.Migrator().GetIndexes(m)
+	if err != nil {
+		return false, fmt.Errorf("读取身份索引失败: %w", err)
+	}
+	for _, index := range indexes {
+		if index.Name() != name {
+			continue
+		}
+		unique, known := index.Unique()
+		columns := index.Columns()
+		if !known || !unique || len(columns) != len(expected) {
+			return false, nil
+		}
+		for i := range expected {
+			if !strings.EqualFold(columns[i], expected[i]) {
+				return false, nil
+			}
+		}
+		return true, nil
 	}
 	return false, nil
 }

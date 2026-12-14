@@ -28,7 +28,7 @@ func TestGitOpsMigration(t *testing.T) {
 		require.True(t, m.HasIndex("gitops_observations", "uniq_gitops_observation"))
 		if boot == 1 {
 			require.NoError(t, db.Exec(`INSERT INTO gitops_sources (id,revision,owner,repo,branch,enabled,poll_seconds,state) VALUES (1,7,'team','config','Release',true,30,'syncing')`).Error)
-			require.NoError(t, db.Exec(`INSERT INTO gitops_observations (owner,repo,branch,commit_sha,tree_sha,observed_at) VALUES ('team','config','Release','c','t',CURRENT_TIMESTAMP)`).Error)
+			require.NoError(t, db.Exec(`INSERT INTO gitops_observations (owner,repo,branch,branch_digest,commit_sha,tree_sha,observed_at) VALUES ('team','config','Release',?,'c','t',CURRENT_TIMESTAMP)`, model.IdentityDigest("Release")).Error)
 		}
 		var source struct {
 			Revision      int

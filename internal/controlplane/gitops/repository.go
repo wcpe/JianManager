@@ -108,7 +108,8 @@ func (r repository) succeed(ctx context.Context, b model.GitOpsBinding, v revisi
 		}
 		return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&model.GitOpsObservation{
 			Owner: strings.ToLower(b.Owner), Repo: strings.ToLower(b.Repo), Branch: b.Branch,
-			Commit: v.commit, Tree: v.tree, ObservedAt: now,
+			BranchDigest: model.IdentityDigest(b.Branch),
+			Commit:       v.commit, Tree: v.tree, ObservedAt: now,
 		}).Error
 	})
 }

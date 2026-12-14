@@ -170,7 +170,8 @@ func (s *ArtifactCatalogService) Register(ctx context.Context, req CatalogRegist
 		}
 		return nil, false, err
 	}
-	version := model.ArtifactCatalogVersion{Type: req.Type, PackageKey: req.PackageKey, SourceKey: req.SourceKey, Version: model.CatalogVersionText(req.Version), AssetID: a.ID, SHA256: req.SHA256, Registration: "manual", CreatedBy: userID}
+	versionDigest := model.IdentityDigest(req.Version)
+	version := model.ArtifactCatalogVersion{Type: req.Type, PackageKey: req.PackageKey, SourceKey: req.SourceKey, Version: model.CatalogVersionText(req.Version), VersionDigest: versionDigest, AssetID: a.ID, SHA256: req.SHA256, Registration: "manual", CreatedBy: userID}
 	err := database.WithLockedAsset(db, a.ID, func(tx *gorm.DB, current *model.Asset) error {
 		if current.Type != a.Type || current.SHA256 != a.SHA256 || current.Size != a.Size || current.StorageState != a.StorageState || current.StorageBackend != a.StorageBackend || current.RelPath != a.RelPath || current.StorageChannelID != a.StorageChannelID {
 			return ErrCatalogAssetUnavailable
@@ -183,8 +184,9 @@ func (s *ArtifactCatalogService) Register(ctx context.Context, req CatalogRegist
 	}
 	if isUniqueViolation(err) {
 		// 冲突事务已释放，重新读取胜出的记录，避免复用旧快照或误更新登记人。
+		// 按摘要精确匹配与唯一键同口径：版本原文逐字节身份由应用层摘要保证，不依赖列排序规则。
 		var winner model.ArtifactCatalogVersion
-		err = db.Where("type = ? AND package_key = ? AND source_key = ? AND version = ?", req.Type, req.PackageKey, req.SourceKey, req.Version).Take(&winner).Error
+		err = db.Where("type = ? AND package_key = ? AND source_key = ? AND version_digest = ?", req.Type, req.PackageKey, req.SourceKey, versionDigest).Take(&winner).Error
 		if err == nil && winner.SHA256 != req.SHA256 {
 			return nil, false, ErrCatalogVersionConflict
 		}

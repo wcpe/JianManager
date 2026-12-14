@@ -70,10 +70,10 @@ func CatalogRows(db *gorm.DB, f CatalogFilter, assetID, versionID uint, missing 
 		query = query.Where("a.type = ?", f.Type)
 	}
 	if keyword := strings.ToLower(strings.TrimSpace(f.Keyword)); keyword != "" {
-		// INSTR 采用字面包含，包键中的下划线不被当作通配符。二进制版本先转字符再折叠大小写。
+		// INSTR 采用字面包含，包键中的下划线不被当作通配符。版本两列均为文本列，直接折叠大小写。
 		query = query.Where(`INSTR(LOWER(a.type), ?) > 0 OR INSTR(LOWER(a.name), ?) > 0 OR
 			INSTR(LOWER(v.package_key), ?) > 0 OR INSTR(LOWER(v.source_key), ?) > 0 OR
-			INSTR(LOWER(CAST(COALESCE(v.version, a.version) AS CHAR)), ?) > 0`, keyword, keyword, keyword, keyword, keyword)
+			INSTR(LOWER(COALESCE(v.version, a.version)), ?) > 0`, keyword, keyword, keyword, keyword, keyword)
 	}
 	state := `CASE WHEN a.storage_backend <> ? OR a.storage_state <> ? OR a.size <= 0 OR COALESCE(a.rel_path,'') = ''
 		OR LENGTH(a.sha256) <> 64 OR (v.id IS NOT NULL AND (v.sha256 <> a.sha256 OR v.type <> a.type))`
