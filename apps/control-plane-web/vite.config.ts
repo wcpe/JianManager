@@ -2,14 +2,28 @@
 import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
+import { execFileSync } from 'node:child_process'
 import path from 'path'
-import { readFileSync } from 'node:fs'
 
-// 版本唯一真源 = internal/version/version.go。
-// 构建期（dev 与 build 同路径）解析注入 __APP_VERSION__，package.json 不再承载
-// 版本语义（冻结 0.0.0）——bump 真源一处，前端展示 / Go /version / 产物路径三者一致。
-const versionGo = readFileSync(path.resolve(__dirname, '../../internal/version/version.go'), 'utf8')
-const appVersion = /^var Version = "(.+)"$/m.exec(versionGo)?.[1] ?? '0.0.0-unknown'
+// 版本与 Go 侧同源：由 Git tag 派生（scripts/release-metadata.mjs --print-version）。
+// 不再读 internal/version/version.go —— 那只是构建期注入的占位默认值，读它会让前端
+// 永远显示占位号，与 CP 自报版本对不上。
+// 优先用构建注入的 APP_VERSION（发布流水线与 make 都传），取不到再问 Git；
+// 浅克隆/无 tag 的 CI 门禁作业会走到回退分支，那时版本展示不影响门禁结论。
+function resolveAppVersion(): string {
+  const injected = process.env.APP_VERSION?.trim()
+  if (injected) return injected
+  try {
+    return execFileSync(
+      process.execPath,
+      [path.resolve(__dirname, '../../scripts/release-metadata.mjs'), '--print-version'],
+      { encoding: 'utf8' },
+    ).trim()
+  } catch {
+    return '0.0.0-dev'
+  }
+}
+const appVersion = resolveAppVersion()
 
 // https://vite.dev/config/
 export default defineConfig(({ mode }) => {

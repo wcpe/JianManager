@@ -279,10 +279,16 @@ func normalizeVersionCore(v string) string {
 // 比较语义：
 //  1. 先对双方做 normalizeVersionCore（去 v 前缀与 -dev 等后缀），再按「点分数字」逐段比较；
 //  2. 段数不足右侧补 0（1.2 与 1.2.0 等价）；
-//  3. 任一方无法解析为数字段时回退到「规范化后字符串不等」——避免把 0.18.0 提示成可升到 v0.16.0。
+//  3. 任一方无法解析为数字段时回退到「规范化后字符串不等」——避免把 0.18.0 提示成可升到 v0.16.0；
+//  4. current 是构建占位值（版本号未注入）时一律不报可升级——占位值在版本序上低于任何
+//     已发布版本，照常比较会让一个本地随手构建的二进制被告知「可升级到任意旧发布版」。
 //
 // 真机 F1：缓存里 current=0.17.0-dev、latest=v0.16.0 曾被 versionDiffers 误标「可升级」（实际是降级）。
 func versionIsUpgrade(current, latest string) bool {
+	// 未注入版本的构建不知道自己是谁，不能参与升降级比较（理由见规则 4）。
+	if strings.TrimSpace(current) == version.Placeholder {
+		return false
+	}
 	c := normalizeVersionCore(current)
 	l := normalizeVersionCore(latest)
 	if l == "" || c == l {

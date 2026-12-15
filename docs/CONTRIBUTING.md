@@ -86,14 +86,15 @@ CI 的 runner 不带 `DISPLAY`，因此**该问题只在本地出现，CI 恒为
 
 ## 6. 版本号
 
-唯一真源是 [`internal/version/version.go`](../internal/version/version.go)（ADR-065 / [ADR-108](adr/108-release-version-provenance-and-smoke.md)）。当前正式发布提交使用 **`0.18.0`**，对应 tag `v0.18.0`；后续开发态恒为下一目标版本 `X.Y.Z-dev`，普通贡献者不要自行改版本号。
+版本号由 **Git tag 派生**（ADR-114，取代 ADR-065；另见 [ADR-108](adr/108-release-version-provenance-and-smoke.md)），源码里**没有**手工维护的版本号——`internal/version/version.go` 的 `var Version` 默认值只是占位 `0.0.0-dev`，构建期经 `-ldflags` 注入。普通贡献者不需要、也不应该改版本号。
 
-发布 metadata 由 `scripts/release-metadata.mjs` 统一解析，规则如下：
+派生由 `scripts/release-metadata.mjs` 实现（本地构建走它的 `--print-version`，与发布流水线同一份实现），规则如下：
 
-- **开发构建**：源码 `X.Y.Z-dev`，二进制 / Bot 归档 / 内嵌 Worker manifest 注入 `X.Y.Z-dev+g<7位sha>`；SHA 只存在于构建元数据，不写回源码。
-- **正式发布**：先由发版流程把源码改为裸 `X.Y.Z`，在同一提交创建 tag `vX.Y.Z`；Git tag / GitHub Release 使用 `vX.Y.Z`，二进制内部使用裸 `X.Y.Z`。
-- **发版前置红线**：创建发版 commit 与 tag **必须在基线提交（当前主干 tip）的远程 CI 全绿之后**。CI 未绿（含 flake 导致的红）时禁止改动 `version.go`、禁止归档 CHANGELOG、禁止打 tag；本地测试全绿不能替代 CI 结论。详见 [`.claude/rules/gate-merge.md`](../.claude/rules/gate-merge.md) §发版红线。
-- **强校验**：正式 tag 与源码裸版本不一致直接失败；普通分支出现无同 SHA 正式 tag 的裸版本也直接失败。普通分支位于已经打 tag 的裸版本提交时不重复发布 `latest`。
+- **正式发布**：tag `vX.Y.Z` 指向的提交 ⇒ 二进制 / Bot 归档 / 内嵌 Worker manifest 注入裸 `X.Y.Z`；Git tag 与 GitHub Release 用 `vX.Y.Z`。
+- **开发构建**（tag 之后的提交）：`<上个 tag>-dev+g<7位sha>`，如 `0.26.0-dev+gb0f3196fc`。`-dev` 与 `+g<sha>` 都是 SemVer 合法标识，优先级正确且信息量比固定 `-dev` 更多（能看出离上个 tag 多远、对应哪个提交）。
+- **没有任何 tag 时**：派生失败并报错——不编造版本号（能编出来就等于把「不可溯源」伪装成「可溯源」）。
+- **发版前置红线**：创建 tag **必须在基线提交（当前主干 tip）的远程 CI 全绿之后**。CI 未绿（含 flake 导致的红）时禁止归档 CHANGELOG、禁止打 tag；本地测试全绿不能替代 CI 结论。详见 [`.claude/rules/gate-merge.md`](../.claude/rules/gate-merge.md) §发版红线。
+- **强校验**：`release-metadata.mjs` 要求 tag 名与 `git describe` 认到的 tag 一致、且该 tag 指向当前提交，否则拒绝发布；正式 tag 对应提交必须已在 `origin/master` 历史上。位于正式 tag 提交上的普通分支 ref 只验证、不重复发布 `latest`。
 - **单点消费**：发布 workflow 的 Bot Worker 内嵌、CP 内嵌 Worker、四个最终二进制、smoke 与 Release 全部使用 metadata job 的同一份输出，禁止各 job 自行拼版本。
 
 针对性本地检查：

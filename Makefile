@@ -85,10 +85,12 @@ embed-cfr:
 # ── 发布产物交叉编译（windows+linux，对齐 .github/workflows/release.yml build job）──
 # 纯 Go（SQLite 用 glebarez 纯 Go 驱动、无 CGO）+ CGO_ENABLED=0，任意宿主（含 Windows）可交叉编译全平台产物。
 # 命名与版本注入与 CI 同式：dist/<组件>-<os>-<arch>[.exe]，-X internal/version.Version（ADR-036）。
-# VERSION 默认读 internal/version/version.go 当前值，可覆盖：make dist VERSION=1.0.0。
+# 版本真值由 Git tag 派生，与发布流水线共用同一实现（scripts/release-metadata.mjs）：
+# 在 tag 上出裸 X.Y.Z，tag 之后的开发态出 X.Y.Z-dev+g<sha>。构建脚本自己再算一套版本
+# 就是漂移的入口，故这里只调那一个脚本，不另写规则。可覆盖：make dist VERSION=1.0.0。
 # ServerProbe 不再作为 CP 内嵌物；版本库运行时从来源同步并落既有 CAS，Worker 从 CP 本地拉取。
 # client-updater 内嵌物另见 embed-client-updater。
-VERSION ?= $(shell sed -n 's/^var Version = "\(.*\)"/\1/p' internal/version/version.go)
+VERSION ?= $(shell node scripts/release-metadata.mjs --print-version)
 DIST_LDFLAGS = -s -w -X github.com/wcpe/JianManager/internal/version.Version=$(VERSION)
 
 # 打包 bot-worker dist 注入 CP 内嵌目录（FR-308/ADR-070）：Worker 经 gRPC 自愈拉取，

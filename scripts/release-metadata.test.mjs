@@ -2,7 +2,11 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
-import { extractSourceVersion, resolveReleaseMetadata } from './release-metadata.mjs'
+import {
+  parseGitDescribe,
+  deriveVersionFromGit,
+  resolveReleaseMetadata,
+} from './release-metadata.mjs'
 
 test('master 推送与正式 tag 必须触发 CI', () => {
   const ciWorkflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8')
@@ -129,18 +133,44 @@ test('release.yml 只在正式 tag 触发，避免主干 push 上解析裸版本
   assert.doesNotMatch(releaseWorkflow, /^  pull_request:/m)
 })
 
-test('从 Go 源码读取版本真值', () => {
-  assert.equal(extractSourceVersion('package version\nvar Version = "0.18.0-dev"\n'), '0.18.0-dev')
-  assert.throws(() => extractSourceVersion('package version\n'), /读取 Version/)
+test('git describe 输出解析成应报告的版本', () => {
+  // 位于 tag 提交上：正式发布版，裸 X.Y.Z。
+  assert.deepEqual(parseGitDescribe('v0.26.0-0-g99089de95'), {
+    tag: 'v0.26.0',
+    isOnTag: true,
+    version: '0.26.0',
+  })
+  // tag 之后的开发态：带上「距离几个提交 + 精确 sha」，比固定 -dev 号信息更多。
+  assert.deepEqual(parseGitDescribe('v0.26.0-1-gb0f3196fc'), {
+    tag: 'v0.26.0',
+    isOnTag: false,
+    version: '0.26.0-dev+gb0f3196fc',
+  })
+  assert.deepEqual(parseGitDescribe('v0.26.0-42-gabcdef0123'), {
+    tag: 'v0.26.0',
+    isOnTag: false,
+    version: '0.26.0-dev+gabcdef0123',
+  })
 })
 
+test('git describe 无法解析时失败，不编造版本号', () => {
+  // 取不到版本时必须报错：能编一个出来，就把「不可溯源」伪装成「可溯源」。
+  assert.throws(() => parseGitDescribe(''), /无法从 git describe 派生版本/)
+  assert.throws(() => parseGitDescribe('fatal: No names found'), /无法从 git describe 派生版本/)
+  assert.throws(() => parseGitDescribe('v0.26-1-gabc'), /无法从 git describe 派生版本/)
+})
+
+test('版本 tag 不是裸 X.Y.Z 时被拒绝', () => {
+  // 四段版本号与少一段的写法都不是正式版本 tag：放行会让 releaseTag 校验形同虚设。
+  assert.throws(() => parseGitDescribe('v0.26.0.1-0-gabcdef0'), /无法从 git describe 派生版本/)
+  assert.throws(() => parseGitDescribe('v0.26-0-gabcdef0'), /无法从 git describe 派生版本/)
+})
 test('正式 tag 分离 release 名称与二进制裸版本', () => {
   assert.deepEqual(
     resolveReleaseMetadata({
       ref: 'refs/tags/v0.18.0',
       sha: 'abcdef0123456789',
-      sourceVersion: '0.18.0',
-      exactTags: ['v0.18.0'],
+      derive: { tag: 'v0.18.0', isOnTag: true, version: '0.18.0' },
       onMaster: true,
     }),
     {
@@ -152,16 +182,27 @@ test('正式 tag 分离 release 名称与二进制裸版本', () => {
   )
 })
 
-test('正式 tag 与源码裸版本不一致时拒绝发布', () => {
+test('tag 与 git describe 认到的 tag 不一致时拒绝发布', () => {
   assert.throws(
     () => resolveReleaseMetadata({
       ref: 'refs/tags/v0.18.0',
       sha: 'abcdef0123456789',
-      sourceVersion: '0.18.1',
-      exactTags: ['v0.18.0'],
+      derive: { tag: 'v0.17.0', isOnTag: true, version: '0.17.0' },
       onMaster: true,
     }),
-    /源码版本.*tag/,
+    /与 git describe 认到的 tag .* 不一致/,
+  )
+})
+
+test('tag 未指向当前提交时拒绝发布', () => {
+  assert.throws(
+    () => resolveReleaseMetadata({
+      ref: 'refs/tags/v0.18.0',
+      sha: 'abcdef0123456789',
+      derive: { tag: 'v0.18.0', isOnTag: false, version: '0.18.0-dev+gabcdef0' },
+      onMaster: true,
+    }),
+    /未指向当前提交/,
   )
 })
 
@@ -170,8 +211,7 @@ test('正式 tag 不在 master 历史上时拒绝发布', () => {
     () => resolveReleaseMetadata({
       ref: 'refs/tags/v0.19.0',
       sha: 'deadbeefcafebabe',
-      sourceVersion: '0.19.0',
-      exactTags: ['v0.19.0'],
+      derive: { tag: 'v0.19.0', isOnTag: true, version: '0.19.0' },
       onMaster: false,
     }),
     /不在 master 历史上/,
@@ -197,13 +237,12 @@ test('assertFormalTagCommitOnMaster 在 merge-base 失败时拒绝', async () =>
   )
 })
 
-test('开发分支沿用源码目标版本并追加构建元数据', () => {
+test('开发分支发布 latest，版本取自 git describe 派生值', () => {
   assert.deepEqual(
     resolveReleaseMetadata({
       ref: 'refs/heads/master',
       sha: 'abcdef0123456789',
-      sourceVersion: '0.18.0-dev',
-      exactTags: [],
+      derive: { tag: 'v0.18.0', isOnTag: false, version: '0.18.0-dev+gabcdef0' },
     }),
     {
       version: '0.18.0-dev+gabcdef0',
@@ -214,14 +253,12 @@ test('开发分支沿用源码目标版本并追加构建元数据', () => {
   )
 })
 
-test('普通分支无同 SHA tag 的裸版本：软跳过不阻塞（正式发布走 tag 流水线）', () => {
-  // 发版顺序常为「先推 master 再推 tag」；master release 若硬失败只制造噪音。
+test('普通分支位于正式 tag 提交时不重复发布 latest', () => {
   assert.deepEqual(
     resolveReleaseMetadata({
       ref: 'refs/heads/master',
       sha: 'abcdef0123456789',
-      sourceVersion: '0.18.0',
-      exactTags: [],
+      derive: { tag: 'v0.18.0', isOnTag: true, version: '0.18.0' },
     }),
     {
       version: '0.18.0',
@@ -232,19 +269,27 @@ test('普通分支无同 SHA tag 的裸版本：软跳过不阻塞（正式发�
   )
 })
 
-test('普通分支位于正式 tag 提交时不重复发布 latest', () => {
-  assert.deepEqual(
-    resolveReleaseMetadata({
-      ref: 'refs/heads/master',
-      sha: 'abcdef0123456789',
-      sourceVersion: '0.18.0',
-      exactTags: ['v0.18.0'],
-    }),
-    {
-      version: '0.18.0',
-      releaseTag: 'latest',
-      isRelease: false,
-      publishRelease: false,
+test('deriveVersionFromGit 只消费 git describe 的输出（注入 runGit 可测）', () => {
+  const derive = deriveVersionFromGit({
+    runGit: (args) => {
+      assert.deepEqual(args, ['describe', '--tags', '--long', '--match', 'v[0-9]*'])
+      return 'v0.26.0-3-gabc1234\n'
     },
+  })
+  assert.deepEqual(derive, {
+    tag: 'v0.26.0',
+    isOnTag: false,
+    version: '0.26.0-dev+gabc1234',
+  })
+})
+
+test('git describe 失败时 deriveVersionFromGit 抛出而非返回假版本', () => {
+  assert.throws(
+    () => deriveVersionFromGit({
+      runGit: () => {
+        throw new Error('fatal: No names found, cannot describe anything.')
+      },
+    }),
+    /No names found/,
   )
 })

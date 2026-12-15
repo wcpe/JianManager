@@ -1,6 +1,6 @@
 # 功能规格：CI/CD 发布管线（GitHub Actions）
 
-> 状态：工作区已实现，远端 Actions 待验　·　关联 PRD：FR-173　·　关联 ADR：[ADR-036](../../adr/036-release-pipeline-github.md)、[ADR-108](../../adr/108-release-version-provenance-and-smoke.md)
+> 状态：工作区已实现，远端 Actions 待验　·　关联 PRD：FR-173　·　关联 ADR：[ADR-036](../../adr/036-release-pipeline-github.md)、[ADR-108](../../adr/108-release-version-provenance-and-smoke.md)、[ADR-114](../../adr/114-version-derived-from-git-tag.md)
 
 ## 1. 目标与当前边界
 
@@ -23,7 +23,7 @@
 
 - push tag `vX.Y.Z`：**唯一发布动作**。先触发同一提交 SHA 的 CI；CI 通过后创建正式 Release，`prerelease=false`，发布说明由 `gh release create --generate-notes` 生成（只统计相邻两 tag 间合并的 PR，故必须「先合 PR 到主干、后打 tag」）。
 - `workflow_dispatch`：在正式 tag ref 上手工重跑发布构建。
-- **不监听主干 push，也不监听 `pull_request`**：`metadata` job 用 `scripts/release-metadata.mjs` 解析版本，该脚本要求「裸 `X.Y.Z` 版本必须存在同 SHA 的 `vX.Y.Z` tag」；主干/开发分支上的源码是裸版本或 `X.Y.Z-dev`，均不满足会直接失败，PR 的 `refs/pull/N/merge` 同样解析不出合法版本。主干与 PR 的构建校验统一由 `ci.yml` 承担。
+- **不监听主干 push，也不监听 `pull_request`**：`metadata` job 用 `scripts/release-metadata.mjs` 从 Git tag 派生版本；主干上的提交不是正式 tag 提交（发布只由 tag push 触发），PR 的 `refs/pull/N/merge` 同样不是正式 tag ref。主干与 PR 的构建校验统一由 `ci.yml` 承担。
 - `latest` 滚动预发布渠道已移除。
 
 ### 2.2 产物
@@ -49,17 +49,19 @@
 
 ### 3.1 单一真源
 
-`internal/version/version.go` 的 `Version` 是源码版本单一真源。当前正式发布提交为：
+**版本号由 Git tag 派生**（ADR-114 取代 ADR-065），源码不保存人工维护的版本号：`internal/version/version.go` 的 `Version` 只是构建期注入的占位（`0.0.0-dev`）。派生规则用 `git describe --tags --long --match 'v[0-9]*'` 的一条输出决定：
 
-```text
-0.18.0
-```
+| 输出 | 语义 | 版本 |
+|---|---|---|
+| `v0.27.0-0-gabc1234` | 当前提交正是该 tag 的提交 | 裸 `0.27.0` |
+| `v0.26.0-42-gabc1234` | tag 之后的开发态 | `0.26.0-dev+gabc1234` |
+| 无任何 tag | 派生失败 | **报错**，不编造版本号 |
 
-`metadata` job 使用 `actions/checkout` 的 `fetch-depth: 0`，执行 `node scripts/release-metadata.mjs`，读取源码版本并联合校验 Git ref、提交 SHA 与当前提交的精确 tag。后续 job 只消费它输出的 `version`、`release_tag`、`is_release`、`publish_release`。
+唯一实现是 `scripts/release-metadata.mjs`（`--print-version` 供本地 `make`、前端与 npm 包复用）；该脚本也用于校验 tag 名与 `git describe` 认到的 tag 一致且指向当前提交。`metadata` job 使用 `actions/checkout` 的 `fetch-depth: 0`，执行它并联合校验 Git ref 与提交 SHA。后续 job 只消费它输出的 `version`、`release_tag`、`is_release`、`publish_release`。
 
 ### 3.2 正式发布
 
-正式 ref 必须为 `refs/tags/vX.Y.Z`，源码必须在同一提交写裸 `X.Y.Z`：
+正式 ref 必须为 `refs/tags/vX.Y.Z`，且该 tag 指向当前提交：
 
 | 用途 | 值 |
 |---|---|
@@ -68,17 +70,17 @@
 | Bot Worker 归档版本 | `X.Y.Z` |
 | CP 内嵌 Worker manifest | `X.Y.Z` |
 
-正式 tag 的 `v` 与二进制裸版本明确分离。tag 格式非法或源码版本不一致时，metadata job 直接失败。
+正式 tag 的 `v` 与二进制裸版本明确分离。tag 格式非法、tag 名与 `git describe` 认到的 tag 不一致，或该 tag 未指向当前提交时，metadata job 直接失败。
 
 ### 3.3 开发构建
 
-开发分支源码保持 `X.Y.Z-dev`（候选期允许 `X.Y.Z-rc.N`），构建时追加 SemVer 构建元数据：
+开发构建由 Git tag 派生：`X.Y.Z` 取自上一个正式 tag，再追加 `-dev` 与提交溯源：
 
 ```text
-X.Y.Z-dev+g<7位提交SHA>
+X.Y.Z-dev+g<提交SHA>
 ```
 
-例如开发源码 `0.19.0-dev` 在提交 `abcdef0…` 上构建为 `0.19.0-dev+gabcdef0`。提交 SHA 不写回源码；源码仍保持下一目标版本。普通分支出现无同 SHA 正式 tag 的裸版本必须失败。
+例如最后一个 tag 为 `v0.26.0`、当前在其后 42 个提交 `abcdef0…` 上，构建为 `0.26.0-dev+gabcdef0`。位于正式 tag 提交上的普通分支 ref 只验证、不重复发布 `latest`。
 
 ## 4. Workflow 结构
 
@@ -91,7 +93,7 @@ metadata → prepare-embeds → test → build → smoke → release
 
 | Job | 职责 | 关键门禁 |
 |---|---|---|
-| `metadata` | 读取源码版本，校验 ref/tag/SHA，输出全链路唯一发布元数据 | 正式 tag 与源码裸版本不一致即失败；开发分支非法版本即失败 |
+| `metadata` | 由 Git tag 派生版本，校验 ref/tag/SHA，输出全链路唯一发布元数据 | 正式 tag 名与 `git describe` 认到的 tag 不一致即失败；该 tag 未指向当前提交即失败 |
 | `prepare-embeds` | 构建全部平台无关内嵌资产 | Bot Worker、前端、客户端更新器、CFR 任一步失败即停止；ServerProbe 在运行时按版本库拉取 |
 | `test` | 在发布前运行 Go 与前端质量门禁 | `go build`、`go vet`、`go test`；前端 lint、vitest、build、Playwright E2E |
 | `build` | 两目标 matrix 交叉编译，并为 CP 注入两平台 Worker | `linux/amd64`、`windows/amd64`；全部版本取 metadata output |
@@ -158,10 +160,9 @@ task dist
 
 | 验收项 | 当前状态 |
 |---|---|
-| `release-metadata.mjs` 从源码读取版本并校验正式 tag | 工作区已实现 |
+| `release-metadata.mjs` 由 Git tag 派生版本并校验正式 tag | 工作区已实现 |
 | 正式 `vX.Y.Z` 与二进制 `X.Y.Z` 分离 | 工作区已实现 |
 | 开发构建为 `X.Y.Z-dev+g<sha>` | 工作区已实现 |
-| 正式发布提交源码版本为 `0.18.0` | 已确认 |
 | Bot Worker build / audit / typecheck / lint 后内嵌 CP | 工作区已实现 |
 | Go 1.26.2 / Node.js 22 工具链 | 工作区已实现 |
 | 四个最终二进制在 Linux/Windows 原生 runner smoke | 工作区已实现 |
