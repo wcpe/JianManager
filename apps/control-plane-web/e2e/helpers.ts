@@ -41,7 +41,7 @@ export async function login(page: Page, username = 'admin', password = 'admin123
  * 标记由 main.tsx 在 `await startMockWorker()` 之后写入。非 mock 模式（真后端）
  * 不会有这个标记，但那条路径也不跑 e2e。
  */
-async function waitForMockReady(page: Page): Promise<void> {
+export async function waitForMockReady(page: Page): Promise<void> {
   await page.waitForFunction(
     () => (window as unknown as { __JM_MOCK_READY__?: boolean }).__JM_MOCK_READY__ === true,
     undefined,

@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { login } from './helpers'
+import { login, waitForMockReady } from './helpers'
 
 test.describe('登录（mock 模式）', () => {
   test('正确凭据 → 进入控制台仪表盘', async ({ page }) => {
@@ -14,6 +14,8 @@ test.describe('登录（mock 模式）', () => {
 
   test('错误凭据 → 显示错误提示且停留登录页（不整页刷新）', async ({ page }) => {
     await page.goto('/login')
+    // 先等 MSW 接管：否则点「登录」的 POST 可能落在接管前（502），断言到的不是凭据错误。
+    await waitForMockReady(page)
     await page.getByLabel('用户名', { exact: true }).fill('admin')
     await page.getByLabel('密码', { exact: true }).fill('wrong-password')
     await page.getByRole('button', { name: '登录', exact: true }).click()
