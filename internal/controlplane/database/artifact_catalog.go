@@ -1,6 +1,7 @@
 package database
 
 import (
+	"errors"
 	"strings"
 	"time"
 
@@ -9,6 +10,36 @@ import (
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 )
+
+// IsCatalogIdentityConflict 仅识别数据库明确报告的唯一键冲突，普通建表或列名错误不能吞掉。
+func IsCatalogIdentityConflict(err error) bool {
+	return uniqueConstraintError(err, "artifact_catalog_versions.version_digest", "idx_catalog_identity")
+}
+
+// IsAssetDigestConflict 只把类型和摘要的唯一冲突视为并发入库。
+func IsAssetDigestConflict(err error) bool {
+	return uniqueConstraintError(err, "assets.sha256", "idx_assets_type_sha256")
+}
+
+func uniqueConstraintError(err error, column, index string) bool {
+	if errors.Is(err, gorm.ErrDuplicatedKey) {
+		return true
+	}
+	// 当前 SQLite 驱动提供扩展错误码。主键冲突与逻辑版本冲突需要分开处理。
+	var sqliteErr sqliteErrorCoder
+	if errors.As(err, &sqliteErr) {
+		const sqliteConstraintUnique = 2067
+		return sqliteErr.Code() == sqliteConstraintUnique && strings.Contains(err.Error(), column)
+	}
+	// 主模块未引入 MySQL 驱动，兼容未开启 GORM 错误翻译的独立验证环境。
+	for ; err != nil; err = errors.Unwrap(err) {
+		msg := err.Error()
+		if strings.HasPrefix(msg, "Error 1062 ") && strings.Contains(msg, index) {
+			return true
+		}
+	}
+	return false
+}
 
 // WithLockedAsset 让版本登记与删除在相同的资产行上串行裁决。
 // 锁序为资产行、目录索引。临界区仅复核单个资产并写一行，文件校验和清理均在事务外。
@@ -71,9 +102,9 @@ func CatalogRows(db *gorm.DB, f CatalogFilter, assetID, versionID uint, missing 
 	}
 	if keyword := strings.ToLower(strings.TrimSpace(f.Keyword)); keyword != "" {
 		// INSTR 采用字面包含，包键中的下划线不被当作通配符。版本两列均为文本列，直接折叠大小写。
-		query = query.Where(`INSTR(LOWER(a.type), ?) > 0 OR INSTR(LOWER(a.name), ?) > 0 OR
+		query = query.Where(`INSTR(LOWER(a.name), ?) > 0 OR
 			INSTR(LOWER(v.package_key), ?) > 0 OR INSTR(LOWER(v.source_key), ?) > 0 OR
-			INSTR(LOWER(COALESCE(v.version, a.version)), ?) > 0`, keyword, keyword, keyword, keyword, keyword)
+			INSTR(LOWER(COALESCE(v.version, a.version)), ?) > 0`, keyword, keyword, keyword, keyword)
 	}
 	state := `CASE WHEN a.storage_backend <> ? OR a.storage_state <> ? OR a.size <= 0 OR COALESCE(a.rel_path,'') = ''
 		OR LENGTH(a.sha256) <> 64 OR (v.id IS NOT NULL AND (v.sha256 <> a.sha256 OR v.type <> a.type))`

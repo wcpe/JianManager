@@ -62,15 +62,27 @@ func (s *WorldBackupService) dispatch(ctx context.Context, job *worldJob) ([]str
 		switch {
 		case status.Code(err) == codes.Unimplemented:
 			return nil, "WORKER_UNSUPPORTED"
+		case status.Code(err) == codes.FailedPrecondition:
+			return nil, "TRANSPORT_UNTRUSTED"
 		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded), status.Code(err) == codes.Canceled, status.Code(err) == codes.DeadlineExceeded:
 			return nil, "INTERRUPTED"
-		case status.Code(err) == codes.Unavailable:
+		case status.Code(err) == codes.Unavailable, isClosedChannelError(err):
 			return nil, "NODE_OFFLINE"
 		default:
 			return nil, "INTERNAL_ERROR"
 		}
 	}
 	return acceptWorldReceipt(run, req, resp)
+}
+
+// isClosedChannelError 识别隧道库在通道关闭时返回的普通错误（非 gRPC status）。
+// grpctunnel 在通道关闭后以 errors.New("channel is closed") 拒绝新流；
+// 重连交叠窗口内旧通道可能刚关闭，对节点调用而言等价于节点离线。
+func isClosedChannelError(err error) bool {
+	if err == nil || status.Code(err) != codes.Unknown {
+		return false
+	}
+	return strings.Contains(err.Error(), "channel is closed")
 }
 
 // acceptWorldReceipt 校验成功证明和保留结果。任何错误均不能让未经确认的标识进入后续清理范围。
@@ -102,21 +114,24 @@ func acceptWorldReceipt(run *model.WorldBackupRun, req *workerpb.CreateWorldBack
 	if len(resp.RemovedSnapshotIds) == 0 {
 		return nil, ""
 	}
-	// 先保护本次恢复点和最近的 N-1 个已知快照，响应中未知、越界或重复的移除记录均拒绝入账。
-	allowed := make(map[string]bool)
-	if req.KeepLast > 0 && resp.Retention != "skipped" {
-		for i, id := range req.KnownSnapshotIds {
-			if i >= int(req.KeepLast)-1 {
-				allowed[id] = true
-			}
-		}
+	if req.KeepLast <= 0 || req.ExpectedRepositoryId == "" || (resp.Retention != "succeeded" && resp.Retention != "failed") {
+		run.Retention, run.ErrorCode = "failed", "RETENTION_FAILED"
+		return nil, ""
 	}
+	// 保留数量限制节点本轮实际删除的范围。完整清单还能确认前次中断时已缺失的快照，
+	// 包括历史列表前部的条目，不能按列表下标推断它们仍存在。只认同位置同仓库的请求白名单。
+	allowed := make(map[string]bool, len(req.KnownSnapshotIds))
+	for _, id := range req.KnownSnapshotIds {
+		allowed[id] = true
+	}
+	var removed []string
 	for _, id := range resp.RemovedSnapshotIds {
-		if !allowed[id] {
+		if !allowed[id] || id == run.SnapshotID || !worldDigest.MatchString(id) {
 			run.Retention, run.ErrorCode = "failed", "RETENTION_FAILED"
-			return nil, ""
+			continue
 		}
 		delete(allowed, id)
+		removed = append(removed, id)
 	}
-	return resp.RemovedSnapshotIds, ""
+	return removed, ""
 }

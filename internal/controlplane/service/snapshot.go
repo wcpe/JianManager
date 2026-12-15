@@ -165,13 +165,16 @@ type SnapshotCreateOptions struct {
 // 快照在实例运行中**允许创建但标注**（spec §5）：非停服状态下 MC 世界文件可能非一致，
 // 这种一致性风险必须让运维看见（Note），而不是静默产出一个不可信的快照。
 func (s *SnapshotService) Create(instanceID uint, name string, opts SnapshotCreateOptions) (*model.InstanceSnapshot, error) {
+	return s.createSnapshot(instanceID, name, opts, false)
+}
+
+// 仅回滚执行体可以复用已登记的任务，单独传入留底类型不能跳过互斥。
+func (s *SnapshotService) createSnapshot(instanceID uint, name string, opts SnapshotCreateOptions, insideRollback bool) (*model.InstanceSnapshot, error) {
 	inst, err := s.loadInstance(instanceID)
 	if err != nil {
 		return nil, err
 	}
-	// M-4：快照创建与回滚/版本变更共用工作目录，同样拒绝在途的破坏性操作并存。
-	// pre_rollback 是回滚流程内部发起的同步创建（此时不应有其它在途任务），故不受本检查阻断。
-	if kind0 := opts.Kind; kind0 != model.SnapshotKindPreRollback {
+	if !insideRollback {
 		if err := s.ensureNoInflightOperation(instanceID); err != nil {
 			return nil, err
 		}
@@ -199,7 +202,17 @@ func (s *SnapshotService) Create(instanceID uint, name string, opts SnapshotCrea
 		ConfigHash:            instanceConfigHash(inst),
 		ConfigSummary:         instanceConfigSummary(inst),
 	}
-	if err := s.db.Create(snap).Error; err != nil {
+	spec := RunSpec{
+		NodeID: inst.NodeID, InstanceID: instanceID, Kind: model.TaskKindSnapshotCreate,
+		Title: fmt.Sprintf("创建快照 %s", snap.Name), CreatedBy: opts.TriggeredBy,
+	}
+	var taskID string
+	if s.tasks != nil && !insideRollback {
+		taskID, err = s.tasks.reserveInstanceTask(spec, func(tx *gorm.DB) error { return tx.Create(snap).Error })
+	} else {
+		err = s.db.Create(snap).Error
+	}
+	if err != nil {
 		return nil, fmt.Errorf("登记快照失败: %w", err)
 	}
 	// 审计下沉到 service 层（edge m-3）：动作登记在 HTTP handler 时，经 MCP 工具
@@ -209,10 +222,12 @@ func (s *SnapshotService) Create(instanceID uint, name string, opts SnapshotCrea
 	// HTTP 侧独有的 ClientIP 由 handler 层不再重复记录（审计已有 instance 维度与操作人）。
 	s.recordSnapshotCreateAudit(opts.TriggeredBy, inst, snap)
 
-	// R3：任务中心路径同样登记在途，执行体返回即注销（终态已由 runCreate 落库）。
+	// 异步执行独立副本，避免回填底链时与响应序列化并发访问同一份快照。
+	async := *snap
 	work := func(ctx context.Context, stage func(int, string)) (string, error) {
-		defer s.clearSnapshotInFlight(snap.ID)
-		if err := s.runCreate(inst, snap, stage); err != nil {
+		defer s.clearSnapshotInFlight(async.ID)
+		if err := s.runCreate(inst, &async, stage); err != nil {
+			s.markSnapshotFailed(&async, err)
 			return "", err
 		}
 		return "", nil
@@ -223,7 +238,15 @@ func (s *SnapshotService) Create(instanceID uint, name string, opts SnapshotCrea
 		defer s.clearSnapshotInFlight(snap.ID)
 		if err := s.runCreate(inst, snap, opts.Stage); err != nil {
 			s.markSnapshotFailed(snap, err)
+			if taskID != "" {
+				err = errors.Join(err, s.tasks.MarkFailed(taskID, err.Error()))
+			}
 			return nil, err
+		}
+		if taskID != "" {
+			if err := s.tasks.MarkSucceeded(taskID, ""); err != nil {
+				return nil, err
+			}
 		}
 		// 回读落库后的终态：调用方（回滚编排/HTTP 响应）需要 completed 状态与回填的
 		// RootBackupID、二进制指纹，而不是登记时的内存快照。
@@ -246,15 +269,7 @@ func (s *SnapshotService) Create(instanceID uint, name string, opts SnapshotCrea
 	}
 	// 任务中心路径：执行体由任务运行时驱动，work 内部自行注销在途登记。
 	s.markSnapshotInFlight(snap.ID)
-	taskID := s.tasks.RunAsync(RunSpec{
-		NodeID: inst.NodeID, InstanceID: instanceID, Kind: model.TaskKindSnapshotCreate,
-		Title: fmt.Sprintf("创建快照 %s", snap.Name), CreatedBy: opts.TriggeredBy,
-	}, work)
-	if taskID == "" {
-		s.clearSnapshotInFlight(snap.ID)
-		s.markSnapshotFailed(snap, errors.New("登记快照任务失败"))
-		return nil, errors.New("登记快照任务失败")
-	}
+	s.tasks.runRegisteredAsync(taskID, spec, work)
 	return snap, nil
 }
 
@@ -514,17 +529,33 @@ func (s *SnapshotService) Rollback(ctx context.Context, snapshotID, operatorID u
 	if err != nil {
 		return nil, err
 	}
-	if err := s.ensureNoInflightOperation(inst.ID); err != nil {
-		return nil, err
+	// 先占位再留底，准备期间任务保持在途。留底沿用同一占位，不开第二份任务。
+	spec := RunSpec{
+		NodeID: inst.NodeID, InstanceID: inst.ID, Kind: model.TaskKindSnapshotRollback,
+		Title: fmt.Sprintf("回滚到快照 %s", target.Name), CreatedBy: operatorID,
+	}
+	var reserved string
+	if s.tasks != nil {
+		reserved, err = s.tasks.reserveInstanceTask(spec, nil)
+		if err != nil {
+			return nil, err
+		}
+		defer func() {
+			if reserved != "" {
+				if markErr := s.tasks.MarkFailed(reserved, "回滚准备失败，已中止"); markErr != nil {
+					slog.Error("回滚准备失败后无法收尾任务", "taskId", reserved, "error", markErr)
+				}
+			}
+		}()
 	}
 
 	// 【强制】回滚前留底：失败即中止（不进入会覆盖当前状态的后续步骤）。
-	pre, err := s.Create(inst.ID, fmt.Sprintf("回滚前自动快照 %s", time.Now().Format("2006-01-02 15:04:05")), SnapshotCreateOptions{
+	pre, err := s.createSnapshot(inst.ID, fmt.Sprintf("回滚前自动快照 %s", time.Now().Format("2006-01-02 15:04:05")), SnapshotCreateOptions{
 		Kind:                  model.SnapshotKindPreRollback,
 		TriggeredBy:           operatorID,
 		TriggeredByRollbackID: snapshotID,
 		Synchronous:           true,
-	})
+	}, true)
 	if err != nil {
 		return nil, fmt.Errorf("创建回滚前快照失败，已中止回滚（不留无退路的操作）: %w", err)
 	}
@@ -617,16 +648,9 @@ func (s *SnapshotService) Rollback(ctx context.Context, snapshotID, operatorID u
 		res.TaskID = ""
 		return res, nil
 	}
-	taskID := s.tasks.RunAsync(RunSpec{
-		NodeID: inst.NodeID, InstanceID: inst.ID, Kind: model.TaskKindSnapshotRollback,
-		Title: fmt.Sprintf("回滚到快照 %s", target.Name), CreatedBy: operatorID,
-	}, run)
-	if taskID == "" {
-		// 登记失败：本次已建的 pre_rollback 同样要清理（否则磁盘只增不减）。
-		s.cleanupAbortedRollback(inst.ID, pre, errors.New("登记回滚任务失败"))
-		return nil, errors.New("登记回滚任务失败")
-	}
-	res.TaskID = taskID
+	res.TaskID = reserved
+	s.tasks.runRegisteredAsync(reserved, spec, run)
+	reserved = ""
 	return res, nil
 }
 
@@ -715,37 +739,12 @@ func (s *SnapshotService) recordSnapshotCreateAudit(operatorID uint, inst *model
 		strconv.FormatUint(uint64(inst.ID), 10), detail, "", true, "")
 }
 
-// ensureNoInflightOperation 拒绝「同实例已有在途破坏性操作」的新请求（M-4）。
-//
-// 覆盖快照创建/回滚与二进制版本变更：它们都会大范围读写工作目录，
-// 交错执行会互相覆盖（例如两个回滚同时全量打包 + 覆盖式回放）。
-// 返回 nil 表示可继续（含未注入任务中心的情形）。
+// 配额检查前快速拒绝已知冲突，最终准入在登记任务的同一事务中裁决。
 func (s *SnapshotService) ensureNoInflightOperation(instanceID uint) error {
 	if s.tasks == nil {
 		return nil
 	}
-	var count int64
-	if err := s.db.Model(&model.Task{}).
-		Where("instance_id = ? AND kind IN ? AND state IN ?", instanceID,
-			[]string{model.TaskKindSnapshotCreate, model.TaskKindSnapshotRollback, model.TaskKindBinaryUpgrade, model.TaskKindWorldBackup},
-			[]model.TaskState{model.TaskStatePending, model.TaskStateRunning}).
-		Count(&count).Error; err != nil {
-		// 查询失败不阻断（保守放行由任务体内的互斥锁兜底），但要留痕。
-		//
-		// R13：这条「兜底」只在**单 Control Plane 进程**部署下成立——
-		// `InstanceService.acquireInstanceOperation` 是进程内 sync.Mutex，多 CP 实例
-		// （或滚动发布期新旧进程并存）时锁不跨进程，两道闸会同时失效，退化为无保护：
-		// 两个全量打包 + 覆盖式回放可并发作用于同一工作目录。
-		// 平台当前部署形态是单 CP（见 docs/ARCHITECTURE.md §12「Control Plane 一个」），
-		// 故此处可接受；若将来支持多 CP，必须把互斥下沉到 DB（如任务表唯一部分索引或
-		// advisory lock），而不是继续依赖本注释兜底。
-		slog.Warn("查询实例在途操作失败（继续执行）", "instanceId", instanceID, "error", err)
-		return nil
-	}
-	if count > 0 {
-		return fmt.Errorf("%w：同实例已有在途操作（快照创建/回滚、版本变更或世界备份），请等待其完成", ErrSnapshotOperationInFlight)
-	}
-	return nil
+	return ensureInstanceTaskAllowed(s.db, instanceID, model.TaskKindSnapshotCreate)
 }
 
 // lockInstanceOperation 取实例互斥锁（M-4）。未装配实例服务时返回 nil 表示无法加锁。

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -33,11 +34,32 @@ func (r worldBackupStore) policy(id uint) (*model.WorldBackupPolicy, error) {
 }
 
 // WorldBackupRunPage 仅返回实例范围内的执行记录。
+// 每行附带所属任务的发起者 createdBy，供前端判断任务详情链接是否对当前用户可见。
 type WorldBackupRunPage struct {
 	Items    []model.WorldBackupRun `json:"items"`
 	Total    int64                  `json:"total"`
 	Page     int                    `json:"page"`
 	PageSize int                    `json:"pageSize"`
+	owners   map[string]uint
+}
+
+// MarshalJSON 将任务发起者并入每个运行记录条目。保持 Items 的既有类型不变，
+// 避免影响 Go 调用方，同时让响应条目与 Task 的 createdBy 字段对齐。
+func (p WorldBackupRunPage) MarshalJSON() ([]byte, error) {
+	type item struct {
+		model.WorldBackupRun
+		CreatedBy uint `json:"createdBy"`
+	}
+	items := make([]item, 0, len(p.Items))
+	for _, run := range p.Items {
+		items = append(items, item{WorldBackupRun: run, CreatedBy: p.owners[run.TaskID]})
+	}
+	return json.Marshal(struct {
+		Items    []item `json:"items"`
+		Total    int64  `json:"total"`
+		Page     int    `json:"page"`
+		PageSize int    `json:"pageSize"`
+	}{items, p.Total, p.Page, p.PageSize})
 }
 
 func (s *WorldBackupService) ListRuns(instanceID uint, page, pageSize int) (*WorldBackupRunPage, error) {
@@ -52,6 +74,21 @@ func (s *WorldBackupService) ListRuns(instanceID uint, page, pageSize int) (*Wor
 	if err := q.Order("created_at DESC, id DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&out.Items).Error; err != nil {
 		return nil, err
 	}
+	// 按当前页的 task_id 关联 tasks 表补出发起者；分页与既有排序已在运行记录上固定。
+	taskIDs := make([]string, 0, len(out.Items))
+	for _, run := range out.Items {
+		taskIDs = append(taskIDs, run.TaskID)
+	}
+	if len(taskIDs) > 0 {
+		var tasks []model.Task
+		if err := s.store.db.Select("task_id", "created_by").Where("task_id IN ?", taskIDs).Find(&tasks).Error; err != nil {
+			return nil, err
+		}
+		out.owners = make(map[string]uint, len(tasks))
+		for _, task := range tasks {
+			out.owners[task.TaskID] = task.CreatedBy
+		}
+	}
 	return out, nil
 }
 
@@ -62,14 +99,10 @@ type worldJob struct {
 	stopped bool
 }
 
-func (r worldBackupStore) admit(id, actor uint, due *time.Time) (*worldJob, error) {
+func (r worldBackupStore) admit(id, actor uint, due *time.Time, taskID string) (*worldJob, error) {
 	job := &worldJob{}
-	err := r.db.Transaction(func(tx *gorm.DB) error {
+	err := withInstanceAdmission(r.db, id, func(tx *gorm.DB, inst *model.Instance) error {
 		store := worldBackupStore{db: tx}
-		inst, err := store.instance(id)
-		if err != nil {
-			return err
-		}
 		p, err := store.policy(id)
 		if err != nil {
 			return err
@@ -93,14 +126,10 @@ func (r worldBackupStore) admit(id, actor uint, due *time.Time) (*worldJob, erro
 		} else if !job.stopped {
 			return ErrInstanceNotStopped
 		}
-		var conflicts int64
-		if err := tx.Model(&model.Task{}).Where("instance_id = ? AND kind IN ? AND state IN ?", id, []string{model.TaskKindWorldBackup, model.TaskKindSnapshotRollback, model.TaskKindBackupRestore, model.TaskKindBinaryUpgrade, model.TaskKindProvision, model.TaskKindBinaryProvision, model.TaskKindImport, model.TaskKindClone}, []model.TaskState{model.TaskStateRunning, model.TaskStatePending}).Count(&conflicts).Error; err != nil {
+		if err := ensureInstanceTaskAllowed(tx, id, model.TaskKindWorldBackup); err != nil {
 			return err
 		}
-		if conflicts != 0 {
-			return ErrBackupInFlight
-		}
-		job.run = model.WorldBackupRun{RunID: uuid.NewString(), TaskID: uuid.NewString(), InstanceID: id, ActiveInstanceID: &id, InstanceUUID: inst.UUID, Revision: p.Revision, StorageID: p.StorageID, Location: p.Location, Trigger: trigger, State: "pending", Retention: "skipped", CreatedAt: time.Now().UTC()}
+		job.run = model.WorldBackupRun{RunID: uuid.NewString(), TaskID: taskID, InstanceID: id, ActiveInstanceID: &id, InstanceUUID: inst.UUID, Revision: p.Revision, StorageID: p.StorageID, Location: p.Location, Trigger: trigger, State: "pending", Retention: "skipped", CreatedAt: time.Now().UTC()}
 		if err := tx.Create(&job.run).Error; err != nil {
 			if isUniqueViolation(err) {
 				return ErrBackupInFlight
@@ -136,7 +165,12 @@ func (r worldBackupStore) markRunning(job *worldJob) error {
 
 // worldHistory 同一个定位必须始终指向同一个仓库。外部快照和已移除的引用不进入保留白名单。
 func worldHistory(db *gorm.DB, run *model.WorldBackupRun) *gorm.DB {
-	return db.Model(&model.WorldBackupRun{}).Where("instance_id = ? AND instance_uuid = ? AND storage_id = ? AND location = ? AND state = ? AND removed_at IS NULL", run.InstanceID, run.InstanceUUID, run.StorageID, run.Location, "succeeded")
+	q := db.Model(&model.WorldBackupRun{}).Where("instance_id = ? AND instance_uuid = ? AND storage_id = ? AND state = ? AND removed_at IS NULL", run.InstanceID, run.InstanceUUID, run.StorageID, "succeeded")
+	// 对象键区分大小写，MySQL 默认排序规则可能把不同前缀当成同一位置。
+	if db.Dialector.Name() == "mysql" {
+		return q.Where("BINARY location = ?", run.Location)
+	}
+	return q.Where("location = ?", run.Location)
 }
 
 func (r worldBackupStore) history(run *model.WorldBackupRun, retention bool) (string, []string, error) {
@@ -190,7 +224,7 @@ func (r worldBackupStore) finish(run *model.WorldBackupRun, removed []string) (*
 			}
 			for len(removed) > 0 {
 				n := min(len(removed), 500)
-				if err := worldHistory(tx, run).Where("repository_id = ? AND snapshot_id IN ? AND id <> ?", run.RepositoryID, removed[:n], run.ID).Update("removed_at", now).Error; err != nil {
+				if err := worldHistory(tx, run).Where("repository_id = ? AND snapshot_id IN ? AND snapshot_id <> ? AND id <> ?", run.RepositoryID, removed[:n], run.SnapshotID, run.ID).Update("removed_at", now).Error; err != nil {
 					return err
 				}
 				removed = removed[n:]

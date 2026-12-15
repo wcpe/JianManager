@@ -34,6 +34,8 @@ function SourceManager() {
   const actionCode = actionError ? sourceErrorCode(actionError) : null
   const denied = [code, actionCode].some(c => c === 'UNAUTHORIZED' || c === 'FORBIDDEN')
   const source = denied ? undefined : query.data
+  // 按本次回读时刻判断，避免同令牌重存后仅凭 pending 状态误判为可以立即同步。
+  const retryAt = source?.enabled && source.retryAt && Date.parse(source.retryAt) > query.dataUpdatedAt ? source.retryAt : null
 
   function clearErrors() {
     toggle.reset()
@@ -98,7 +100,7 @@ function SourceManager() {
                   {source.enabled ? <Pause aria-hidden /> : <Play aria-hidden />}
                   {t(source.enabled ? 'gitHubSource.disable' : 'gitHubSource.enable')}
                 </Button>
-                <Button size="sm" disabled={busy || !!code || !source.enabled || source.state === 'syncing'} onClick={() => {
+                <Button size="sm" disabled={busy || !!code || !!retryAt || !source.enabled || source.state === 'syncing'} onClick={() => {
                   toggle.reset()
                   sync.mutate(undefined, { onSuccess: () => toast.success(t('gitHubSource.accepted')) })
                 }}>
@@ -111,7 +113,10 @@ function SourceManager() {
                 {t(`gitHubSource.errors.${sourceErrorCode(source.lastErrorCode)}`)}
               </p>
             )}
-            <SourceDetails source={source} />
+            {!source.enabled && source.webhookEnv && (
+              <p className="rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">{t('gitHubSource.disabledWebhook')}</p>
+            )}
+            <SourceDetails source={source} retryAt={retryAt} />
           </Panel>
           <Panel icon={<GitCommitHorizontal className="size-4" aria-hidden />}
             title={t(source.commit ? 'gitHubSource.version' : 'gitHubSource.noVersion')}>
@@ -131,7 +136,7 @@ function SourceManager() {
   )
 }
 
-function SourceDetails({ source }: { source: GitHubSource }) {
+function SourceDetails({ source, retryAt }: { source: GitHubSource; retryAt: string | null }) {
   const { t, i18n } = useTranslation()
   function timestamp(value: string | null) {
     return value ? <time dateTime={value} className="tabular-nums">{new Date(value).toLocaleString(i18n.language)}</time> : '—'
@@ -141,6 +146,7 @@ function SourceDetails({ source }: { source: GitHubSource }) {
       <Field label={t('gitHubSource.lastAttempt')}>{timestamp(source.lastAttemptAt)}</Field>
       <Field label={t('gitHubSource.lastSuccess')}>{timestamp(source.lastSuccessAt)}</Field>
       <Field label={t('gitHubSource.triggerLabel')}>{source.trigger ? t(`gitHubSource.trigger.${source.trigger}`) : '—'}</Field>
+      {retryAt && <Field label={t('gitHubSource.retryAt')}><span className="text-warning-ink">{timestamp(retryAt)}</span></Field>}
       <Field label={t('gitHubSource.pollSeconds')}>{source.pollSeconds}</Field>
       <Field label={t('gitHubSource.tokenEnv')}>
         {source.tokenEnv ? <code>{source.tokenEnv}</code> : t('gitHubSource.noToken')}

@@ -18,6 +18,7 @@ export interface GitHubSource extends GitHubBinding {
   trigger: 'manual' | 'poll' | 'webhook' | 'binding' | ''
   lastAttemptAt: string | null
   lastSuccessAt: string | null
+  retryAt: string | null
   commit: string
   tree: string
   lastErrorCode: string
@@ -41,6 +42,7 @@ export function sourceErrorCode(error: unknown): string {
   if (isAxiosError(error)) {
     if (error.response?.status === 401) return 'UNAUTHORIZED'
     if (error.response?.status === 403) return 'FORBIDDEN'
+    if (error.response?.status === 404) return 'NOT_FOUND'
     if (!error.response) return 'NETWORK_ERROR'
     code = error.response.data?.error
   }
@@ -52,6 +54,36 @@ export function bindingOf({ revision, owner, repo, branch, enabled, pollSeconds,
   return { revision, owner, repo, branch, enabled, pollSeconds, tokenEnv, webhookEnv }
 }
 
+// 分支长度按 UTF-8 字节计算，控制字符和空格的范围与控制面的 Git 引用校验一致。
+function validBranch(branch: string) {
+  if (!branch || branch.length > 255 || new TextEncoder().encode(branch).length > 255 || branch === '@' ||
+    /\.\.|@\{|[:~^?*[\\]|^-|\.$/.test(branch)) return false
+  for (const char of branch) {
+    const code = char.charCodeAt(0)
+    if (code <= 32 || code === 127) return false
+  }
+  return branch.split('/').every(part => part && !part.startsWith('.') && !part.endsWith('.lock'))
+}
+
+/** 编辑表单和开发模拟共用相同边界，查询分支时只需校验仓库和令牌引用。 */
+export function repositoryValidity({ owner, repo, tokenEnv }: Pick<GitHubBinding, 'owner' | 'repo' | 'tokenEnv'>) {
+  return {
+    ownerOk: /^[A-Za-z0-9]([A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/.test(owner),
+    repoOk: /^[A-Za-z0-9_.-]{1,100}$/.test(repo) && repo !== '.' && repo !== '..',
+    tokenOk: !tokenEnv || (tokenEnv.length <= 255 && /^JM_GITOPS_TOKEN_[A-Z0-9_]+$/.test(tokenEnv)),
+  }
+}
+
+export function bindingValidity(binding: GitHubBinding) {
+  const { webhookEnv, pollSeconds, branch } = binding
+  return {
+    ...repositoryValidity(binding),
+    webhookOk: !webhookEnv || (webhookEnv.length <= 255 && /^JM_GITOPS_WEBHOOK_[A-Z0-9_]+$/.test(webhookEnv)),
+    pollOk: Number.isInteger(pollSeconds) && pollSeconds >= 30 && pollSeconds <= 3600,
+    branchOk: validBranch(branch),
+  }
+}
+
 export function useGitHubSource() {
   return useQuery({
     queryKey: SOURCE_KEY,
@@ -61,6 +93,8 @@ export function useGitHubSource() {
     // 仅查询控制面记录。同步中加快刷新，其余启用状态低频跟进轮询或推送的结果。
     refetchInterval: ({ state: { data, error } }) => {
       if (!data?.enabled || error) return false
+      const wait = data.retryAt ? Date.parse(data.retryAt) - Date.now() : 0
+      if (wait > 0) return Math.max(1_000, Math.min(wait, 15_000))
       return data.state === 'pending' || data.state === 'syncing' ? 2_000 : 15_000
     },
   })

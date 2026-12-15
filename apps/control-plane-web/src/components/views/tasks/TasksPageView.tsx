@@ -568,7 +568,7 @@ function CancelTaskButton({ task, canceling, onCancelTask }: {
       <DangerConfirm
         open={confirm}
         title={t('tasks.forceStopTitle', '强制停止任务?')}
-        description={t('tasks.forceStopDesc', '将中断该任务在节点上的执行（如下载会被取消、临时文件清理），不可恢复。')}
+        description={t('tasks.forceStopDesc', '将请求停止该任务，但正在执行的步骤不会被中断；实际结果以任务终态为准。')}
         confirmLabel={label}
         onCancel={() => setConfirm(false)}
         onConfirm={() => {

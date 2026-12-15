@@ -145,7 +145,7 @@ RTMP=$(rsh "mktemp -d /tmp/jm-deploy.XXXXXX")
 cleanup() { rsh "rm -rf '$RTMP'" 2>/dev/null || true; }
 trap cleanup EXIT
 rcp "$BIN_LOCAL" "$RTMP/$BIN_NAME"
-rcp "$REPO_ROOT/scripts/install-worker.sh" "$RTMP/install-worker.sh"
+rcp "$REPO_ROOT/scripts/embed/install-worker.sh" "$RTMP/install-worker.sh"
 if [ "$SCOPE" = "user" ]; then
     rcp "$VERSIONED_LIB" "$RTMP/versioned-user-layout.sh"
 fi

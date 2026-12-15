@@ -6,8 +6,8 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 
+	"github.com/wcpe/JianManager/internal/platform/grpctransport"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
 
@@ -24,9 +24,10 @@ import (
 // ## 为什么单独建连接而不复用注册用的连接
 //
 // 注册发生在加载**之后**，那时才建立主连接；而本上报要在注册前工作，
-// 只能自建一条。用 `insecure` 与注册侧一致（隧道/直拨由 CP 地址决定，Worker 不额外校验）。
+// 只能自建一条，使用与注册侧相同的传输凭据，避免降级为明文。
 type Reporter struct {
-	addr string
+	addr   string
+	dialer grpctransport.Dialer
 	// enrollToken 首装凭据；有本地身份时改用 uuid+secret（两者互斥）。
 	enrollToken string
 	nodeUUID    string
@@ -52,6 +53,8 @@ type ReporterConfig struct {
 	NodeSecret string
 	// NodeName 节点名，用于首装场景让 CP 知道「谁在启动」。
 	NodeName string
+	// Dialer 为与注册等其他出站连接共用的传输配置。
+	Dialer grpctransport.Dialer
 }
 
 // NewReporter 创建上报器。addr 为空时返回 nil（调用方据此跳过上报）。
@@ -61,6 +64,7 @@ func NewReporter(cfg ReporterConfig) *Reporter {
 	}
 	return &Reporter{
 		addr:        cfg.ControlPlaneAddr,
+		dialer:      cfg.Dialer,
 		enrollToken: cfg.EnrollToken,
 		nodeUUID:    cfg.NodeUUID,
 		nodeSecret:  cfg.NodeSecret,
@@ -126,7 +130,7 @@ func (r *Reporter) ensureClient() (workerpb.WorkerServiceClient, error) {
 	if r.client != nil {
 		return r.client, nil
 	}
-	conn, err := grpc.NewClient(r.addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	conn, err := r.dialer.NewClient(r.addr)
 	if err != nil {
 		return nil, err
 	}

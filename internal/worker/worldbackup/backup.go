@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"os"
 	"slices"
 
 	shared "github.com/wcpe/JianManager/internal/platform/worldbackup"
@@ -14,7 +13,7 @@ import (
 
 // Create 只接收进程管理器登记的工作目录。调用方在整个调用期间保留实例停写状态。
 func Create(ctx context.Context, req *workerpb.CreateWorldBackupRequest, workDir, scratch string, stopped func() error) *workerpb.CreateWorldBackupResponse {
-	return create(ctx, req, workDir, scratch, stopped, execute)
+	return create(ctx, req, workDir, scratch, stopped, nil)
 }
 
 func create(ctx context.Context, req *workerpb.CreateWorldBackupRequest, workDir, scratch string, stopped func() error, run runner) *workerpb.CreateWorldBackupResponse {
@@ -38,16 +37,23 @@ func create(ctx context.Context, req *workerpb.CreateWorldBackupRequest, workDir
 	if err != nil {
 		return fail(err, "INTERNAL_ERROR")
 	}
+	defer job.parent.Close()
+	defer job.close()
 	defer func() {
-		if err := os.RemoveAll(job); err != nil {
+		if err := job.remove(); err != nil {
 			slog.Warn("世界备份暂存目录清理失败", "runId", req.RunId)
 		}
 	}()
-	r := newRepository(ctx, req, job, env, run)
-	if err := os.Mkdir(r.dir, 0700); err != nil {
-		return fail(err, "INTERNAL_ERROR")
+	if run == nil {
+		run = job.execute
 	}
-	stage, err := os.OpenRoot(r.dir)
+	r := newRepository(ctx, req, job.root.Name(), env, run)
+	for _, name := range []string{"data", "tmp"} {
+		if err := job.root.Mkdir(name, 0700); err != nil {
+			return fail(err, "INTERNAL_ERROR")
+		}
+	}
+	stage, err := job.root.OpenRoot("data")
 	if err != nil {
 		return fail(err, "INTERNAL_ERROR")
 	}
@@ -56,17 +62,18 @@ func create(ctx context.Context, req *workerpb.CreateWorldBackupRequest, workDir
 	if err != nil {
 		return fail(err, "INTERNAL_ERROR")
 	}
-	staged, err := collect(ctx, req, r.dir, nil)
-	if err != nil || staged.content != before.content {
-		return fail(err, "SOURCE_CHANGED")
-	}
-
 	id, err := r.identity()
 	if err != nil {
 		return fail(err, "REPOSITORY_UNAVAILABLE")
 	}
 	if req.ExpectedRepositoryId != "" && req.ExpectedRepositoryId != id {
 		return fail(nil, "REPOSITORY_MISMATCH")
+	}
+	// 先确认仓库可用，再复读暂存内容。写入时的摘要只能证明传入了哪些字节，
+	// 不能检测实际副本在复制后被等长改写且恢复了修改时间。
+	staged, err := collect(ctx, req, r.dir, nil)
+	if err != nil || staged.content != before.content {
+		return fail(errChanged, "SOURCE_CHANGED")
 	}
 	// 上传前后都核对原始清单。发生写入时不宣布快照成功，更不能启动旧引用清理。
 	verify := func() *workerpb.CreateWorldBackupResponse {
@@ -86,8 +93,11 @@ func create(ctx context.Context, req *workerpb.CreateWorldBackupRequest, workDir
 	if err != nil {
 		return fail(err, "UPLOAD_FAILED")
 	}
-	owned, err := r.snapshots()
-	if err != nil || !slices.Contains(owned[result.ID].Tags, r.runTag) {
+	if slices.Contains(req.KnownSnapshotIds, result.ID) {
+		return fail(errOutput, "UPLOAD_FAILED")
+	}
+	inventory, err := r.snapshots(result.ID, req.KeepLast > 0 && len(req.KnownSnapshotIds) > 0)
+	if err != nil {
 		return fail(err, "UPLOAD_FAILED")
 	}
 	if failed := verify(); failed != nil {
@@ -97,7 +107,7 @@ func create(ctx context.Context, req *workerpb.CreateWorldBackupRequest, workDir
 		Success: true, RepositoryId: id, SnapshotId: result.ID, FileCount: before.files, TotalBytes: before.bytes, AddedBytes: *result.AddedPacked, Retention: "skipped",
 	}
 	if req.KeepLast != 0 {
-		if err := r.retain(req, res, owned); err != nil {
+		if err := r.retain(req, res, inventory); err != nil {
 			res.Retention, res.ErrorCode = "failed", "RETENTION_FAILED"
 		} else {
 			res.Retention = "succeeded"

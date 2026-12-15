@@ -203,6 +203,7 @@ func TestDockerStrategy_StartCreatesContainerWithBindAndPorts(t *testing.T) {
 	assert.Equal(t, []string{"itzg/minecraft-server:latest"}, fake.pulled)
 
 	// 工作目录应 bind-mount 到 /data。
+	assert.Equal(t, containertypes.RestartPolicyDisabled, fake.createHost.RestartPolicy.Name)
 	require.Len(t, fake.createHost.Mounts, 1)
 	assert.Equal(t, spec.WorkDir, fake.createHost.Mounts[0].Source)
 	assert.Equal(t, containerWorkDir, fake.createHost.Mounts[0].Target)

@@ -357,7 +357,7 @@ func (m *Manager) registerAdoptedDaemon(instanceUUID string, rec *daemon.PIDReco
 	restored := m.restorePersistedCircuit(instanceUUID)
 
 	m.mu.Lock()
-	if cur, ok := m.instances[instanceUUID]; ok && (cur.worldBackup || cur.strategy != nil || mayOwnLiveProcess(cur.State)) {
+	if cur, ok := m.instances[instanceUUID]; ok && (cur.backupOp != backupIdle || cur.strategy != nil || mayOwnLiveProcess(cur.State)) {
 		state := cur.State
 		m.mu.Unlock()
 		_ = strategy.Close()

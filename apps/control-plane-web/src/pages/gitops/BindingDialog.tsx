@@ -6,7 +6,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from '@jianmanager/ui/components/input'
 import { Label } from '@jianmanager/ui/components/label'
 import { scrollableDialogContentClass, ScrollableDialogBody } from '@jianmanager/ui/components/scrollable-dialog'
-import { bindingOf, sourceErrorCode, useGitHubBranches, useSaveGitHubSource, type GitHubBinding } from '@/api/gitHubSource'
+import { bindingOf, bindingValidity, sourceErrorCode, useGitHubBranches, useSaveGitHubSource, type GitHubBinding } from '@/api/gitHubSource'
 
 const INITIAL: GitHubBinding = {
   revision: 0, owner: '', repo: '', branch: '', enabled: true, pollSeconds: 300, tokenEnv: '', webhookEnv: '',
@@ -29,17 +29,11 @@ export default function BindingDialog({ initial, onClose, onReload }: BindingDia
   const conflict = errorCode === 'SOURCE_CHANGED'
   const busy = save.isPending || reloading
   const { owner, repo, tokenEnv, webhookEnv, branch, pollSeconds } = draft
-  const ownerOk = /^[A-Za-z0-9]([A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/.test(owner)
-  const repoOk = /^[A-Za-z0-9_.-]{1,100}$/.test(repo) && repo !== '.' && repo !== '..'
-  const tokenOk = !tokenEnv || (tokenEnv.length <= 255 && /^JM_GITOPS_TOKEN_[A-Z0-9_]+$/.test(tokenEnv))
-  const webhookOk = !webhookEnv || (webhookEnv.length <= 255 && /^JM_GITOPS_WEBHOOK_[A-Z0-9_]+$/.test(webhookEnv))
-  const pollOk = Number.isInteger(pollSeconds) && pollSeconds >= 30 && pollSeconds <= 3600
-  const branchOk = new TextEncoder().encode(branch).length <= 255 && branch !== '@' &&
-    !/\s|\.\.|@\{|[:~^?*[\\]|^-|\.$/.test(branch) &&
-    branch.split('/').every(part => part && !part.startsWith('.') && !part.endsWith('.lock'))
+  const { ownerOk, repoOk, tokenOk, webhookOk, pollOk, branchOk } = bindingValidity(draft)
   const canQuery = ownerOk && repoOk && tokenOk
   const canSave = canQuery && branchOk && pollOk && webhookOk && !busy && !conflict
   const branches = useGitHubBranches(page && canQuery ? { owner, repo, tokenEnv, page } : null)
+  const branchError = branches.isError ? sourceErrorCode(branches.error) : null
 
   function update(patch: Partial<GitHubBinding>) {
     if ('owner' in patch || 'repo' in patch || 'tokenEnv' in patch) setPage(null)
@@ -98,13 +92,14 @@ export default function BindingDialog({ initial, onClose, onReload }: BindingDia
                 <Label htmlFor="source-branch">{t('gitHubSource.branch')}</Label>
                 <div className="flex gap-2">
                   <Input id="source-branch" required placeholder="release/main" autoComplete="off" value={branch}
-                    aria-invalid={!!branch && !branchOk} onChange={e => update({ branch: e.target.value })} />
+                    aria-invalid={!!branch && !branchOk} aria-describedby="source-branch-hint"
+                    onChange={e => update({ branch: e.target.value })} />
                   <Button type="button" size="sm" variant="outline" disabled={!canQuery || branches.isFetching}
                     onClick={() => page === 1 ? void branches.refetch() : setPage(1)}>
                     <Search aria-hidden />{t('gitHubSource.lookup')}
                   </Button>
                 </div>
-                <p className={branch && !branchOk ? 'text-xs text-danger-ink' : 'text-xs text-muted-foreground'}>
+                <p id="source-branch-hint" className={branch && !branchOk ? 'text-xs text-danger-ink' : 'text-xs text-muted-foreground'}>
                   {t(branch && !branchOk ? 'gitHubSource.invalidBranch' : 'gitHubSource.branchHint')}
                 </p>
                 {page !== null && (
@@ -112,7 +107,10 @@ export default function BindingDialog({ initial, onClose, onReload }: BindingDia
                     {branches.isFetching ? (
                       <p className="p-2 text-xs text-muted-foreground">{t('common.loading')}</p>
                     ) : branches.isError ? (
-                      <p role="alert" className="p-2 text-xs text-danger-ink">{t(`gitHubSource.errors.${sourceErrorCode(branches.error)}`)}</p>
+                      <p role="alert" className="p-2 text-xs text-danger-ink">
+                        {t(branchError === 'BRANCH_NOT_FOUND' || branchError === 'NOT_FOUND'
+                          ? 'gitHubSource.repoUnavailable' : `gitHubSource.errors.${branchError}`)}
+                      </p>
                     ) : branches.data?.branches.length ? (
                       <div className="max-h-36 overflow-y-auto p-1">
                         {branches.data.branches.map(name => (
@@ -140,8 +138,10 @@ export default function BindingDialog({ initial, onClose, onReload }: BindingDia
                 <div className="space-y-1.5">
                   <Label htmlFor="source-poll">{t('gitHubSource.pollSeconds')}</Label>
                   <Input id="source-poll" type="number" required min={30} max={3600} step={1} value={pollSeconds || ''}
-                    onChange={e => update({ pollSeconds: Number(e.target.value) })} aria-invalid={!pollOk} />
-                  <p className={pollOk ? 'text-xs text-muted-foreground' : 'text-xs text-danger-ink'}>30 – 3600</p>
+                    onChange={e => update({ pollSeconds: Number(e.target.value) })} aria-invalid={!pollOk} aria-describedby="source-poll-hint" />
+                  <p id="source-poll-hint" className={pollOk ? 'text-xs text-muted-foreground' : 'text-xs text-danger-ink'}>
+                    {t('gitHubSource.pollHint')}
+                  </p>
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="source-webhook">{t('gitHubSource.webhookEnv')}</Label>

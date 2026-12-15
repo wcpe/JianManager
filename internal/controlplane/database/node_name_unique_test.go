@@ -164,17 +164,17 @@ func TestAutoMigrate_RepairsArtifactVersionSourceVersionIndex(t *testing.T) {
 
 	require.NoError(t, db.Migrator().DropIndex(&model.ArtifactVersion{}, artifactVersionSourceVersionIndexName))
 	require.NoError(t, db.Exec("CREATE UNIQUE INDEX idx_artifact_versions_source_version ON artifact_versions (package_id, source_id)").Error)
-	correct, err := artifactVersionSourceVersionIndexIsCorrect(db)
+	correct, err := identityDigestIndexIsCorrect(db, &model.ArtifactVersion{}, artifactVersionSourceVersionIndexName, []string{"source_id", "version_digest"})
 	require.NoError(t, err)
 	require.False(t, correct)
 
 	require.NoError(t, AutoMigrate(db))
-	correct, err = artifactVersionSourceVersionIndexIsCorrect(db)
+	correct, err = identityDigestIndexIsCorrect(db, &model.ArtifactVersion{}, artifactVersionSourceVersionIndexName, []string{"source_id", "version_digest"})
 	require.NoError(t, err)
 	require.True(t, correct)
 
 	var existing model.ArtifactVersion
-	require.NoError(t, db.Where("source_id = ? AND version = ?", source.ID, "0.1.0").First(&existing).Error)
+	require.NoError(t, db.Where("source_id = ? AND version_digest = ?", source.ID, digestOf("0.1.0")).First(&existing).Error)
 	require.NoError(t, db.Create(&model.ArtifactVersion{
 		PackageID: pkg.ID, SourceID: source.ID, Version: "0.1.1", ReleaseRef: "local-upload",
 		AssetName: "ServerProbe-0.1.1.jar", ExpectedSHA256: "sha-0.1.1", SourceURL: "local://upload/2",

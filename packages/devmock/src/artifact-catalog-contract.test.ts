@@ -29,7 +29,9 @@ afterAll(() => server.close())
 describe('服务端制品目录模拟契约', () => {
   it('登记沿用资产摘要并区分登记删除占用，未登记资产仍保留原引用保护', async () => {
     const duplicate = await (await upload('plugin', 'same-content')).json() as { id: number; name: string; filename: string; sha256: string }
-    await upload('plugin', 'same-content')
+    const retry = await upload('plugin', 'same-content')
+    expect(retry.status).toBe(201)
+    expect(await retry.json()).toMatchObject({ id: duplicate.id, filename: duplicate.filename, sha256: duplicate.sha256 })
     const uploadList = await (await adminFetch('/artifact-catalog')).json() as { items: Array<{ id: number | null; assetId: number; assetName: string; filename: string }> }
     expect(uploadList.items.filter((row) => row.assetId === duplicate.id)).toHaveLength(1)
     expect(uploadList.items.find((row) => row.assetId === duplicate.id)).toMatchObject({
@@ -94,11 +96,28 @@ describe('服务端制品目录模拟契约', () => {
     }
   })
 
+  it('类型独立筛选，关键词不命中类型列，超大页长按上限返回', async () => {
+    expect(await (await adminFetch('/artifact-catalog?type=plugin')).json()).toMatchObject({ total: 1 })
+    expect(await (await adminFetch('/artifact-catalog?type=plugin&keyword=plugin')).json()).toMatchObject({ total: 0 })
+    expect(await (await adminFetch('/artifact-catalog?keyword=CORE')).json()).toMatchObject({ total: 0 })
+    expect(await (await adminFetch('/artifact-catalog?type=plugin&keyword=Via&pageSize=999')).json()).toMatchObject({ total: 1, pageSize: 100 })
+  })
+
+  it('非目录资产与不存在的资产详情统一返回未找到，非法主键参数仍返回请求错误', async () => {
+    const other = await adminFetch('/artifact-catalog/assets/3')
+    expect(other.status).toBe(404)
+    expect(await other.json()).toEqual({ error: 'ASSET_NOT_FOUND' })
+    for (const id of ['0', 'no-id', '1.0']) {
+      expect((await adminFetch(`/artifact-catalog/assets/${id}`)).status).toBe(400)
+    }
+  })
+
   it('非登记字段非法或资产不存在时按状态与错误键区分', async () => {
     const missing = await adminFetch('/artifact-catalog/assets/999')
     expect(missing.status).toBe(404)
     expect(await missing.json()).toMatchObject({ error: 'ASSET_NOT_FOUND' })
     for (const [register, status, error] of [
+      [{ assetId: 2, type: 'plugin', packageKey: 'viaversion', sourceKey: 'team.local', version: '1.0', sha256: 'c'.repeat(64), path: 'ignored' }, 400, 'INVALID_REQUEST'],
       [{ assetId: 2, type: 'core', packageKey: 'viaversion', sourceKey: 'team.local', version: '1.0', sha256: 'c'.repeat(64) }, 422, 'ASSET_TYPE_MISMATCH'],
       [{ assetId: 2, type: 'plugin', packageKey: 'viaversion', sourceKey: 'team.local', version: '1.0', sha256: 'd'.repeat(64) }, 422, 'CHECKSUM_MISMATCH'],
       [{ assetId: 2, type: 'plugin', packageKey: 'viaversion', sourceKey: 'team.local', version: '1.0', sha256: 'z'.repeat(64) }, 400, 'INVALID_REQUEST'],

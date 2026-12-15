@@ -18,7 +18,7 @@ const policy = {
   nextRunAt: '2026-06-01T12:00:00Z', lastSuccessAt: '2026-06-01T11:00:00Z',
 }
 const run = {
-  runId: 'run-one', taskId: 'world-task', trigger: 'scheduled', revision: 4, state: 'succeeded',
+  runId: 'run-one', taskId: 'world-task', createdBy: 1, trigger: 'scheduled', revision: 4, state: 'succeeded',
   snapshotId: 'b'.repeat(64), fileCount: 87, totalBytes: 20480, addedBytes: 512,
   retention: 'failed', errorCode: 'RETENTION_FAILED',
   startedAt: '2026-06-01T10:59:00Z', finishedAt: '2026-06-01T11:00:00Z',
@@ -142,6 +142,33 @@ describe('世界与插件持久数据备份', () => {
     expect(screen.queryByRole('link', { name: /任务/ })).not.toBeInTheDocument()
   })
 
+  it.each([
+    [false, 2, false],
+    [true, 2, true],
+    [false, 1, true],
+  ] as const)('历史任务链接仅对发起人或管理员展示（管理员=%s，发起人=%s）', async (admin, createdBy, visible) => {
+    if (!admin) permissions('backup.read', 'task.read')
+    server.use(http.get(runsPath, () => HttpResponse.json({ items: [{ ...run, createdBy }], total: 1, page: 1, pageSize: 20 })))
+    await openWorld()
+    expect(await screen.findByText(run.snapshotId)).toBeVisible()
+    if (visible) {
+      expect(screen.getByRole('link', { name: /任务/ })).toHaveAttribute('href', '/tasks?task=world-task')
+    } else {
+      expect(screen.queryByRole('link', { name: /任务/ })).not.toBeInTheDocument()
+    }
+  })
+
+  it.each([
+    ['TRANSPORT_UNTRUSTED', 'failed', /启用 TLS/],
+    ['INTERRUPTED', 'interrupted', /确认节点上的任务已结束后再重试/],
+    ['BACKUP_IN_PROGRESS', 'failed', /等待当前操作结束后重试/],
+  ] as const)('历史记录为 %s 提供可执行的处理提示', async (errorCode, state, message) => {
+    const item = { ...run, state, errorCode, retention: 'skipped', snapshotId: '' }
+    server.use(http.get(runsPath, () => HttpResponse.json({ items: [item], total: 1, page: 1, pageSize: 20 })))
+    await openWorld()
+    expect(await screen.findByText(message)).toBeVisible()
+    expect(screen.queryByText(run.snapshotId)).not.toBeInTheDocument()
+  })
   it('没有备份权限时不发起世界备份请求', async () => {
     permissions()
     const read = vi.fn()

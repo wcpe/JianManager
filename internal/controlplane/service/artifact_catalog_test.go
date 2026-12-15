@@ -116,11 +116,17 @@ func TestArtifactCatalogIdentityAndBindings(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 6, page.Total)
 	require.Equal(t, detail.Versions[2:4], page.Items)
-	for _, keyword := range []string{"game.core", "same", "core", "Beta", "vendor-b", "plugin"} {
+	for _, keyword := range []string{"game.core", "same", "core", "Beta", "vendor-b"} {
 		page, err = catalog.List(ctx, CatalogFilter{Keyword: keyword})
 		require.NoError(t, err)
 		require.NotEmpty(t, page.Items, keyword)
 	}
+	page, err = catalog.List(ctx, CatalogFilter{Type: "plugin"})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, page.Total)
+	page, err = catalog.List(ctx, CatalogFilter{Type: "plugin", Keyword: "plugin"})
+	require.NoError(t, err)
+	require.Empty(t, page.Items, "关键词不能仅命中类型列")
 	page, err = catalog.List(ctx, CatalogFilter{Keyword: "%"})
 	require.NoError(t, err)
 	require.Empty(t, page.Items)

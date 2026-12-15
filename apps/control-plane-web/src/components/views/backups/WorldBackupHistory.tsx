@@ -3,6 +3,8 @@ import { useTranslation } from 'react-i18next'
 import { ArrowUpRight } from 'lucide-react'
 import { PaginationBar } from '@jianmanager/ui/components/pagination'
 import { StatusBadge } from '@jianmanager/ui/components/status-badge'
+import { usePermissionsStore } from '@/stores/permissions'
+import { useAuthStore } from '@/stores/auth'
 import { isWorldBackupActive, type WorldBackupRuns } from '@/lib/backups/world-backup'
 import { formatFileSize } from '@/lib/shared/format-file-size'
 
@@ -14,6 +16,9 @@ interface HistoryProps {
 
 export default function WorldBackupHistory({ data, onPageChange, canReadTasks }: HistoryProps) {
   const { t, i18n } = useTranslation()
+  // 任务详情按归属隔离：非管理员点进他人任务只能得到 404，链接必须与后端的收敛口径一致。
+  const admin = usePermissionsStore((s) => s.isPlatformAdmin)
+  const currentUserId = useAuthStore((s) => s.claimsUserId)
   const pages = Math.ceil(data.total / data.pageSize)
   if (!data.total) return <p className="p-3 text-sm text-muted-foreground">{t('worldBackup.noRuns')}</p>
   return (
@@ -30,7 +35,7 @@ export default function WorldBackupHistory({ data, onPageChange, canReadTasks }:
                 <span>{t(`worldBackup.trigger.${run.trigger}`)}</span>
                 <span className="text-muted-foreground">{t('worldBackup.revision', { revision: run.revision })}</span>
                 {!active && run.retention !== 'failed' && <span className="text-muted-foreground">{t(`worldBackup.cleanup.${run.retention}`)}</span>}
-                {canReadTasks && run.taskId && (
+                {canReadTasks && run.taskId && (admin || run.createdBy === currentUserId) && (
                   <Link to={`/tasks?task=${encodeURIComponent(run.taskId)}`} className="ms-auto inline-flex items-center gap-1 text-primary hover:underline">
                     {t('worldBackup.task')}<ArrowUpRight className="size-3.5" aria-hidden />
                   </Link>

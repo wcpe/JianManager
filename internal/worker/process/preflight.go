@@ -133,7 +133,7 @@ func (m *Manager) PreflightStart(uuid string) ([]PreflightCheckResult, error) {
 		m.mu.RUnlock()
 		return nil, fmt.Errorf("实例未注册: %s", uuid)
 	}
-	if inst.worldBackup {
+	if inst.backupOp != backupIdle {
 		m.mu.RUnlock()
 		return nil, ErrWorldBackupInProgress
 	}

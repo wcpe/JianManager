@@ -2,15 +2,11 @@ package service
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"io"
 	"math"
-	"os"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 
 	"gorm.io/gorm"
@@ -84,8 +80,6 @@ type CatalogDetail struct {
 // ArtifactCatalogService 把服务端版本绑定到既有本地资产，不改变物理存储或探针选版。
 type ArtifactCatalogService struct {
 	assets *AssetService
-	// 只缓存启动检查和实际校验发现的异常，避免列表逐行访问磁盘或改写原资产状态。
-	unavailable sync.Map
 }
 
 // NewArtifactCatalogService 共享既有资产服务的数据根与数据库连接。
@@ -94,20 +88,16 @@ func NewArtifactCatalogService(assets *AssetService) *ArtifactCatalogService {
 }
 
 // CheckLocalAssets 启动时按主键分批核对本地文件是否存在，重启后重新建立可用性视图。
-// 每批查询返回后才访问文件系统，大文件的摘要只在正式登记时计算。
+// 每批查询返回后才访问文件系统。仅已知异常需要重验摘要，避免冷启动全库读文件。
 func (s *ArtifactCatalogService) CheckLocalAssets(ctx context.Context) error {
 	var assets []model.Asset
-	return s.assets.db.WithContext(ctx).Select("id", "rel_path", "size").
+	return s.assets.db.WithContext(ctx).Select("id", "rel_path", "size", "sha256").
 		Where("type IN ? AND storage_backend = ? AND storage_state = ?", []model.AssetType{model.AssetTypeCore, model.AssetTypePlugin}, model.AssetBackendLocal, model.AssetStorageHot).
 		FindInBatches(&assets, 256, func(_ *gorm.DB, _ int) error {
 			for i := range assets {
-				if err := ctx.Err(); err != nil {
-					return err
-				}
-				a := &assets[i]
-				info, err := os.Stat(s.assets.AbsPath(a))
-				if err != nil || !info.Mode().IsRegular() || info.Size() != a.Size {
-					s.unavailable.Store(a.ID, struct{}{})
+				// 单个文件异常已经进入可用性视图，其余资产仍须继续检查。
+				if _, err := s.assets.checkCatalogFile(ctx, &assets[i], false); err != nil && ctx.Err() != nil {
+					return ctx.Err()
 				}
 			}
 			return nil
@@ -121,24 +111,8 @@ func (s *ArtifactCatalogService) verify(ctx context.Context, a *model.Asset) err
 	if a.StorageBackend != model.AssetBackendLocal || a.StorageState != model.AssetStorageHot || a.Size <= 0 || a.RelPath == "" {
 		return ErrCatalogAssetUnavailable
 	}
-	f, err := os.Open(s.assets.AbsPath(a))
-	if err != nil {
-		return ErrCatalogAssetUnavailable
-	}
-	defer f.Close()
-	stat, err := f.Stat()
-	if err != nil || !stat.Mode().IsRegular() {
-		return ErrCatalogAssetUnavailable
-	}
-	h := sha256.New()
-	written, err := io.Copy(h, f)
-	if err != nil {
-		return ErrCatalogAssetUnavailable
-	}
-	if written != a.Size || hex.EncodeToString(h.Sum(nil)) != a.SHA256 {
-		return ErrChecksumMismatch
-	}
-	return ctx.Err()
+	_, err := s.assets.checkCatalogFile(ctx, a, true)
+	return err
 }
 
 // Register 先校验本地字节，再复核资产身份并写入不可变版本。第二个返回值表示本次是否新增。
@@ -165,15 +139,12 @@ func (s *ArtifactCatalogService) Register(ctx context.Context, req CatalogRegist
 		return nil, false, ErrChecksumMismatch
 	}
 	if err := s.verify(ctx, &a); err != nil {
-		if a.StorageBackend == model.AssetBackendLocal && a.StorageState == model.AssetStorageHot && a.Size > 0 && a.RelPath != "" && ctx.Err() == nil {
-			s.unavailable.Store(a.ID, struct{}{})
-		}
 		return nil, false, err
 	}
 	versionDigest := model.IdentityDigest(req.Version)
 	version := model.ArtifactCatalogVersion{Type: req.Type, PackageKey: req.PackageKey, SourceKey: req.SourceKey, Version: model.CatalogVersionText(req.Version), VersionDigest: versionDigest, AssetID: a.ID, SHA256: req.SHA256, Registration: "manual", CreatedBy: userID}
 	err := database.WithLockedAsset(db, a.ID, func(tx *gorm.DB, current *model.Asset) error {
-		if current.Type != a.Type || current.SHA256 != a.SHA256 || current.Size != a.Size || current.StorageState != a.StorageState || current.StorageBackend != a.StorageBackend || current.RelPath != a.RelPath || current.StorageChannelID != a.StorageChannelID {
+		if !sameCatalogAsset(&a, current) {
 			return ErrCatalogAssetUnavailable
 		}
 		return tx.Create(&version).Error
@@ -182,7 +153,7 @@ func (s *ArtifactCatalogService) Register(ctx context.Context, req CatalogRegist
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, false, ErrAssetNotFound
 	}
-	if isUniqueViolation(err) {
+	if database.IsCatalogIdentityConflict(err) {
 		// 冲突事务已释放，重新读取胜出的记录，避免复用旧快照或误更新登记人。
 		// 按摘要精确匹配与唯一键同口径：版本原文逐字节身份由应用层摘要保证，不依赖列排序规则。
 		var winner model.ArtifactCatalogVersion
@@ -195,7 +166,6 @@ func (s *ArtifactCatalogService) Register(ctx context.Context, req CatalogRegist
 	if err != nil {
 		return nil, false, err
 	}
-	s.unavailable.Delete(a.ID)
 	entries, _, _, err := s.entries(ctx, CatalogFilter{}, version.AssetID, version.ID)
 	if err != nil {
 		return nil, false, err
@@ -249,12 +219,7 @@ func (s *ArtifactCatalogService) Detail(ctx context.Context, assetID uint) (*Cat
 func (s *ArtifactCatalogService) entries(ctx context.Context, filter CatalogFilter, assetID, versionID uint) ([]CatalogEntry, int64, CatalogReferences, error) {
 	var refs CatalogReferences
 	var missing []uint
-	s.unavailable.Range(func(key, _ any) bool {
-		if id := key.(uint); assetID == 0 || id == assetID {
-			missing = append(missing, id)
-		}
-		return true
-	})
+	missing = s.assets.unavailableCatalogAssets(assetID)
 	db := s.assets.db.WithContext(ctx)
 	rows, total, err := database.CatalogRows(db, filter, assetID, versionID, missing)
 	if err != nil {

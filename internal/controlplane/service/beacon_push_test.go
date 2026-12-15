@@ -119,6 +119,8 @@ func newBeaconPushTestDB(t *testing.T) *gorm.DB {
 		// 删除事务内会级联清理快照底链并降级被增量引用的底链（N-6/R9/R27），缺表会让删除报错。
 		&model.Backup{},
 		&model.InstanceSnapshot{},
+		// 删除事务内会级联清理实例的世界备份策略（R-02），缺表同样会让删除报错。
+		&model.WorldBackupPolicy{},
 	))
 	return db
 }

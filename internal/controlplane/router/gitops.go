@@ -1,11 +1,13 @@
 package router
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/url"
 	"strconv"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 
@@ -118,7 +120,16 @@ func decodeGitOpsBinding(c *gin.Context) (model.GitOpsBinding, error) {
 	var b model.GitOpsBinding
 	fields := map[string]any{"revision": &b.Revision, "owner": &b.Owner, "repo": &b.Repo, "branch": &b.Branch,
 		"enabled": &b.Enabled, "pollSeconds": &b.PollSeconds, "tokenEnv": &b.TokenEnv, "webhookEnv": &b.WebhookEnv}
-	d := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10))
+	// 先读到上限后一个字节，避免解码器提前返回，让尾随内容和分块请求也遵守同一上限。
+	const maxBindingBytes = 16 << 10
+	data, err := io.ReadAll(io.LimitReader(c.Request.Body, maxBindingBytes+1))
+	if len(data) > maxBindingBytes {
+		return b, gitops.ErrPayloadTooLarge
+	}
+	if err != nil || !utf8.Valid(data) {
+		return b, gitops.ErrInvalidRequest
+	}
+	d := json.NewDecoder(bytes.NewReader(data))
 	if token, err := d.Token(); err != nil || token != json.Delim('{') {
 		return b, gitops.ErrInvalidRequest
 	}

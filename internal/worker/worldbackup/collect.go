@@ -31,23 +31,8 @@ type collector struct {
 	dst               *os.Root
 	content, metadata hash.Hash
 	buf               []byte
+	copyOnly          bool
 	result            manifest
-}
-
-func stageOutside(workDir, scratch string) (string, error) {
-	if !filepath.IsAbs(workDir) || !filepath.IsAbs(scratch) || filepath.Dir(workDir) == workDir {
-		return "", errPath
-	}
-	for _, dir := range []string{workDir, scratch} {
-		abs, err := filepath.EvalSymlinks(dir)
-		if err != nil || abs != filepath.Clean(dir) {
-			return "", errPath
-		}
-	}
-	if rel, err := filepath.Rel(workDir, scratch); err == nil && filepath.IsLocal(rel) {
-		return "", errPath
-	}
-	return os.MkdirTemp(scratch, ".world-backup-")
 }
 
 func collect(ctx context.Context, req *workerpb.CreateWorldBackupRequest, source string, dst *os.Root) (manifest, error) {
@@ -175,9 +160,13 @@ func (c *collector) walk(dir *os.Root, rel string, info fs.FileInfo) error {
 	return nil
 }
 
+func sameEntry(before, after fs.FileInfo) bool {
+	return os.SameFile(before, after) && before.Mode() == after.Mode() && before.Size() == after.Size() && before.ModTime().Equal(after.ModTime())
+}
+
 func unchanged(dir *os.Root, name string, before fs.FileInfo) bool {
 	after, err := dir.Lstat(name)
-	return err == nil && os.SameFile(before, after) && before.Mode() == after.Mode() && before.Size() == after.Size() && before.ModTime().Equal(after.ModTime())
+	return err == nil && sameEntry(before, after)
 }
 
 func (c *collector) file(parent *os.Root, name, rel string, info fs.FileInfo) error {
@@ -187,7 +176,8 @@ func (c *collector) file(parent *os.Root, name, rel string, info fs.FileInfo) er
 	}
 	defer in.Close()
 	opened, err := in.Stat()
-	if err != nil || !os.SameFile(info, opened) || !unchanged(parent, name, info) {
+	// 直接比较已打开句柄的身份和元数据，读完后仍按原路径复核，避免重复查路径。
+	if err != nil || !sameEntry(info, opened) {
 		return errChanged
 	}
 	if !singleLink(in, opened) {
@@ -202,7 +192,18 @@ func (c *collector) file(parent *os.Root, name, rel string, info fs.FileInfo) er
 		if err != nil {
 			return err
 		}
-		target = io.MultiWriter(out, c.content)
+		// 小文件直接随哈希流式写入。大文件优先共享只读数据块，首次不支持即停止尝试。
+		cloned := false
+		if !c.copyOnly && info.Size() > int64(len(c.buf)) {
+			cloned, err = cloneStageFile(out, in, info.Size())
+			if err != nil {
+				return errors.Join(err, out.Close())
+			}
+			c.copyOnly = !cloned
+		}
+		if !cloned {
+			target = io.MultiWriter(out, c.content)
+		}
 	}
 	// 复制期间每个缓冲区都响应中断，按初始大小截断增长中的文件，避免追写无界。
 	n, err := io.CopyBuffer(target, &contextReader{c.ctx, io.LimitReader(in, info.Size())}, c.buf)

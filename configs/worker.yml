@@ -4,7 +4,7 @@ name: node-01
 control_plane: localhost:9100
 node_secret: ${JIANMANAGER_NODE_SECRET}
 
-# 注册上报给 CP 的本机地址（供 CP 反向连接）；留空自动探测出口 IP。
+# 注册上报给 CP 的本机展示地址，留空自动探测出口 IP。此值不参与连接信任判断。
 # host: ""
 
 # WS 终端 / 插件桥 token 校验密钥。新版 CP 在注册/心跳时自动下发专用密钥并持久化到
@@ -15,8 +15,12 @@ jwt_secret: dev-secret-change-me
 # enrollment token（一次性节点准入凭据）绝不写入本文件——经 JIANMANAGER_ENROLL_TOKEN
 # 或安装脚本命令行一次性传入；注册成功后 CP 换发的身份持久化到 <data_dir>/etc/node-identity.json。
 
+# 注册、心跳和反向隧道共用此出站配置。Worker 无需监听 gRPC 端口。
 grpc:
-  port: 9101
+  tls:
+    enabled: false
+    ca_file: ""      # 留空使用系统根，指定时仅信任此本地 PEM 文件
+    server_name: ""  # 留空按 control_plane 主机名或 IP 校验，覆盖值不含端口
 
 ws:
   port: 9102

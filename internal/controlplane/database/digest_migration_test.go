@@ -141,8 +141,8 @@ func TestDigestLegacyUpgrade(t *testing.T) {
 		('core','paper','local','001','cccc',3,'manual',1,CURRENT_TIMESTAMP)`).Error)
 	closeDB()
 
-	// 第二、三阶段：两次完整迁移验证幂等（含表重建、回填、索引归正）。
-	for boot := 1; boot <= 2; boot++ {
+	// 关闭并重开同一存量库，验证升级后的两轮启动不改变身份与引用。
+	for boot := 1; boot <= 3; boot++ {
 		db, closeDB = open()
 		require.NoError(t, AutoMigrate(db))
 		require.True(t, db.Migrator().HasColumn(&model.GitOpsObservation{}, "BranchDigest"))

@@ -660,12 +660,14 @@ Protobuf 定义位于 `proto/worker.proto`，包含：
   - Worker 把工作目录打 tar.gz 落数据根 `var/backups/<instanceUUID>/`，据 base_manifest 做增量差异，始终回传完整文件清单供 CP 维护链/基准
   - 恢复按链顺序（全量基 + 各增量）回放；远程后端（S3/SFTP/WebDAV）由 Worker 持 CP 下发的 StorageBackendSpec 直传/拉回，凭证由 CP 从 `${ENV_VAR}` 解析后下发（Worker 不读环境/不碰 DB）
   - `TestStorageBackend` 仅做连通性与容量探测：CP 选择在线 Worker 下发已保存的后端规格，Worker 侧用同一 `internal/worker/storage` 抽象执行 `Ping`/`Stat`。S3/WebDAV/SFTP 通过小对象写入→读取→删除验证读写权限；失败以业务错误码回 CP，HTTP 层仍返回 `ok=false` 供前端行内展示。
-- 世界与插件持久数据备份（FR-599，见 [ADR-116](adr/116-world-backup.md)）：在 `WorkerService` 上加性新增 `CreateWorldBackup`——CP 调度器（`WorldBackupService`，60s tick 扫描 `enabled AND next_run_at<=now` 策略）或手动触发经反向隧道一次性下发实例 UUID、运行 ID、世界/插件目录清单、`StorageBackendSpec`、restic 仓库密码（CP 从 `JM_WORLD_BACKUP_*` 环境变量解析后仅在受保护通信内传递，不落库不落任务/日志）、预期仓库标识与保留数；未实现的旧 Worker 以 `UNIMPLEMENTED` 识别为 `WORKER_UNSUPPORTED` 业务失败而非传输错误
+- 世界与插件持久数据备份（FR-599，见 [ADR-116](adr/116-world-backup.md)）由控制面按到期策略或手动操作触发。`WorkerService.CreateWorldBackup` 通过已认证的反向隧道传递实例 UUID、运行 ID、目录、`StorageBackendSpec`、仓库密码、预期仓库身份、已知快照和保留数量。密码按 `JM_WORLD_BACKUP_*` 引用先解析环境变量，再查控制面数据根下的 `etc/<变量名>.key`。任务、日志和数据库只保留必要的非敏感信息。旧节点缺少此 RPC 时记为 `WORKER_UNSUPPORTED`。
+  - 同一节点重连期间可以有多条通道。控制面按实际握手或 TCP 对端选定满足传输条件的连接，并在该连接上调用。无可信连接时拒绝派发，gRPC 返回 `FailedPrecondition`，运行记录为 `TRANSPORT_UNTRUSTED`。
   - 仓库与凭证模型：每实例独立 restic 仓库，落点由 CP 按 `<渠道前缀>/world-backups/<实例UUID>` 派生并在保存策略时冻结到 `world_backup_policies.location`（防渠道后被改向另一仓库）；策略要求专用 S3 备份渠道且其同桶前缀不得与任一制品存储渠道（`artifact_storage_channels`）交叠；`backup_storages` 的 AccessKey/Secret 引用不得与密码引用同名
-  - 停写互斥：Worker 侧备份与实例进程对目标目录的写入经同实例互斥（`ErrWorldBackupInProgress`）串行——备份在途时进程启动/恢复写入被拒，备份执行只选此刻实例处于 STOPPED 的窗口（非停写现场以业务错误码回报）；同实例同一时刻仅一个在途运行，由 `world_backup_runs.active_instance_id`（可空唯一键，终态清空但历史行保留）在数据库层兜底互斥
+  - 控制面在短事务内锁定实例、检查冲突并登记任务。世界备份与通用恢复、整机快照创建和回滚、二进制升级和回滚在同一实例上互斥。通用备份创建可与世界备份同时读取。`world_backup_runs.active_instance_id` 的可空唯一键另行限制每个实例最多一个在途世界备份。控制面重启时，已中断的本地实例操作标记失败，世界备份的运行记录与任务一起收尾。不会自动重放覆盖操作。
+  - Worker 只在实例停止时采集，备份在途时禁止启动和恢复写入。Docker 实例同时核对容器实际状态。启动清理暂存时只处理本服务有归属标记且可独占的目录。
   - 执行与计量：Worker 经 restic CLI（PATH 解析，缺失即受控错误）执行备份，不继承节点真实环境凭据（`RESTIC_PASSWORD_FILE`/AWS 会话令牌等），仅用隧道请求中的临时参数；S3 URL 强制 `s3.bucket-lookup=path`。采集先把受控目录复制到实例外单次任务暂存目录，上传前后复核内容摘要、元数据清单与实例停止事实——同尺寸改写、增删文件均判 `SOURCE_CHANGED`。计量按 `--json` 摘要回传文件数、`total_bytes_processed` 逻辑字节与新增字节（优先 `data_added_packed`，缺失退回 `data_added`）；内容去重自然收敛——同内容再次备份新增趋近零。仓库与快照标识均须完整 64 位小写 hex，响应不含口令/存储密钥/工具输出
-  - 保留与失败保护：`keepLast` 清理只在备份成功后执行，允许清理的快照集合由 CP 下发（`knownSnapshots` 白名单），清理失败单独以 `retention=failed` 记录并独立告警、不污染快照本身的 `succeeded`；CP 失败钩子 `OnWorldBackupFailed` 复用 `backup_failed` 告警规则、按运行标识去抖；任务取消由 CP 直接中断调用上下文（`cancelWorldBackup`），不走心跳 `cancel_task_ids`；`longOpInFlightGate` 把 `world_backup` 纳入阻止实例启动的在途任务
-  - 目录校验共享实现 `internal/platform/worldbackup/dirs.go`（CP 与 Worker 同源）：UTF-8 正斜杠相对路径，拒绝 `.`/`..`/空段/首尾空白/控制字符/反斜杠/冒号/通配，大小写不敏感判重并拒绝父子重叠；世界目录首段不可为 `plugins` 且世界根须含 `level.dat`，插件目录固定 `plugins/` 前缀且至少两段
+  - `keepLast` 只在备份成功后生效。Worker 复核仓库身份和完整快照清单，从已归属且仍存在的历史中计算保留数量。控制面核对本次请求内的历史快照 ID，对确认已消失的记录补写 `removed_at`。部分失败仍记录已验证的移除结果并报告 `retention=failed`，新快照保持 `succeeded`。运行失败或保留失败通过 `backup_failed` 规则按运行 ID 告警。取消经控制面中断调用，执行退出前仍占用实例。
+  - 目录校验共享实现 `internal/platform/worldbackup/dirs.go`（CP 与 Worker 同源）：UTF-8 正斜杠相对路径，拒绝 `.`/`..`/空段/首尾空白/控制字符/反斜杠/冒号/通配，大小写不敏感判重并拒绝父子重叠；世界目录首段不可为 `plugins` 且世界根须含 `level.dat`，插件目录固定 `plugins/` 前缀且至少三段
 
 ### 6.2 WebSocket（浏览器 ↔ Control Plane，Worker 仅本机回环）
 
@@ -1068,7 +1070,7 @@ QQGatewayConnection ──1:N──▶ QQDiscoveredGroup  # FR-495（逻辑归�
 | process_metric_snapshots | node_uuid, instance_uuid, pid, name, cpu_percent, rss_bytes, cpu_available, rss_available, read_bytes_per_sec, write_bytes_per_sec, user, command_summary(截断脱敏), sampled_at（受管实例进程 TOPN 短期快照，按 48h TTL 清理，FR-170；cpu_available/rss_available 区分真实零值与采集失败，存量行默认 false 并按缺测处理；FR-407 诊断仅读最近窗口样本，不新增长期明细表） |
 | backup_storages | name, active_name_key（仅活跃行保存名称并唯一，软删清空）, type(local/s3/sftp/webdav), endpoint, bucket, region, prefix, access_key_env(${ENV_VAR}), secret_key_env(${ENV_VAR}), use_ssl, last_test_at/last_test_ok/last_test_message（FR-057/FR-152；backupCount/usedBytes 从 backups 聚合；删除被世界备份策略引用同样拒绝，FR-599） |
 | world_backup_policies (FR-599) | instance_id(PK，每实例一条), revision(乐观锁代数), enabled, storage_id(FK backup_storages), world_dirs/plugin_dirs(JSON 文本), password_env(varchar255，`JM_WORLD_BACKUP_*` 引用名非明文), interval_minutes(15~43200), keep_last(0=不清理), next_run_at(与 enabled 复合索引 `idx_world_backup_due` 供调度扫描), last_success_at, location(保存时冻结的仓库定位，不序列化给客户端) |
-| world_backup_runs (FR-599) | id, instance_id(与 created_at 复合索引), active_instance_id(可空 UNIQUE，仅在途行持有=同实例互斥数据库兜底), instance_uuid, storage_id, location, repository_id(restic 仓库标识), removed_at, created_at, run_id(char36 UNIQUE), task_id(char36 UNIQUE，关联 tasks kind=world_backup), revision, trigger(manual/scheduled), state(pending/running/succeeded/failed), snapshot_id, file_count, total_bytes(逻辑字节), added_bytes(去重后实际新增), retention(skipped/succeeded/failed), error_code(标准化错误码), started_at, finished_at |
+| world_backup_runs (FR-599) | id, instance_id(与 created_at 复合索引), active_instance_id(可空 UNIQUE，仅在途行持有=同实例互斥数据库兜底), instance_uuid, storage_id, location, repository_id(restic 仓库标识), removed_at, created_at, run_id(char36 UNIQUE), task_id(char36 UNIQUE，关联 tasks kind=world_backup), revision, trigger(manual/scheduled), state(pending/running/succeeded/failed/interrupted), snapshot_id, file_count, total_bytes(逻辑字节), added_bytes(去重后实际新增), retention(skipped/succeeded/failed), error_code(标准化错误码), started_at, finished_at |
 | schedules | uuid, instance_id(FK), name, cron_expr, action, payload, enabled |
 | schedule_execution_logs | schedule_id(FK), action, status, error, started_at, finished_at |
 | alert_rules | uuid, name, trigger_type(V2: metric/instance_crash/node_offline/log_keyword/player_event/backup_failed), level(V2: info/warn/critical), target_type, target_id, metric, operator, threshold, duration_sec, keyword(V2 日志关键字), event_match(V2 玩家事件子类型), channel_ids(V2 JSON 路由通道), dedup_window_sec(V2 去抖), silence_start/silence_end(V2 静默窗口 HH:MM), notify_recover(V2), notify_type, notify_target（FR-011 兼容但仅 `${ENV_VAR}` 引用，API 不回显）, enabled |
@@ -1098,6 +1100,8 @@ QQGatewayConnection ──1:N──▶ QQDiscoveredGroup  # FR-495（逻辑归�
 | file_versions (V2) | instance_id(FK), file_path, content_hash, content(base64,二进制安全), size, author_id, rollback_of_version_id, created_at；INDEX(instance_id,file_path)（FR-051 通用文件改前快照） |
 | assets | type(core/plugin/image/video/archive/blob/client-file/client-pack/client-core/client-updater-core), name, version, filename, sha256(寻址+去重键), md5, size, content_type, source_url, metadata(JSON), storage_state(hot/archived/external/**lost**；lost=索引存在但外置对象缺失，FR-349), storage_backend(local/s3), storage_channel_id(FK artifact_storage_channels，0=本地/无渠道；位置由记录自述，FR-347), ref_count, rel_path(相对数据根=跨后端存储键), created_at, last_used_at；UNIQUE(type,sha256) |
 | artifact_catalog_versions | id 主键，type(core/plugin)、package_key、source_key、version_digest(char(64)，原文 SHA256) 联合唯一，version(纯可读存储)、sha256、asset_id（索引）、registration(manual)、created_by、created_at。版本原文逐字节身份由应用层计算的摘要列承担，跨库一致，见 [ADR-115](adr/115-artifact-catalog.md) 修订 |
+| artifact_versions | 通用制品版本按 `source_id` 与 `version_digest` 联合唯一，保留原始 `version` 以及 `package_id`、`asset_id`、发布和缓存信息。已有探针选版沿用版本 ID。 |
+| identity_digest_migrations | `table_name` 主键、`completed_at`。记录分支观测、服务端版本目录和通用制品版本完成摘要核对及索引迁移的时间。结构异常时重新验证，遇到身份歧义或原文已丢失时停止升级并保留记录。 |
 | artifact_storage_channels | name(UNIQUE), type(local/s3), endpoint, bucket, region, prefix, access_key_enc/secret_key_enc(AES-256-GCM 可逆加密，复用 FR-192 KeyEncryptor), use_ssl, presign_ttl_seconds(默认 600，[60,3600]), active(全表恰一条，写路径路由开关), builtin(内置「本机存储」不可删不可编辑), last_test_at/last_test_ok/last_test_message（FR-347，见 ADR-073；与备份域 backup_storages 独立） |
 | artifact_migrations (FR-348) | task_id(UNIQUE，1:1 关联 tasks), target_channel_id(INDEX), total, migrated, failed, skipped, created_at, updated_at（一次存量迁移任务的登记与实时四计数；计数不塞 Task.Result/Detail，保证失败与中断时仍可精确查询） |
 | artifact_migration_failures (FR-348) | task_id(INDEX), asset_id, sha256, filename, size, reason(TEXT), created_at（逐制品失败明细，按任务隔离保留；前端查询最多展示 500 条，总数看 artifact_migrations.failed） |
@@ -1487,7 +1491,7 @@ Workspace 将 `/logs` 纳入固定视口路由，`PageShell fixed`、内容区�
 #### 其他页面
 
 - **备份 `/backups`**: 按实例分组的备份列表，支持创建/恢复/删除；`?instanceId=<id>&tab=world` 直达 FR-599 世界备份面板（策略/运行历史/手动触发）
-- **GitHub 配置源 `/gitops/source`**（FR-582）位于观测与自动化域的配置管理入口，仅平台管理员可见。页面展示检查状态、触发方式和最近成功版本。更换仓库或分支后清空旧版本，失败时保留同一绑定的历史结果并提示异常。
+- **GitHub 配置源 `/gitops/source`**（FR-582）位于观测与自动化域的配置管理入口，仅平台管理员可见。页面展示检查状态、触发方式、最近成功版本和限流时的最早重试时间。更换仓库或分支后清空旧版本，失败时保留同一绑定的历史结果并提示异常。
 - **模板 `/templates`**: 服务端模板列表，平台管理员可管理
 - **审计日志 `/audit`**: 操作日志表格，按用户/操作/时间筛选
 - **设置 `/settings`**: 系统设置（仅平台管理员）；页面按外观、日志、运行时、网络、备份、邀请邮件、安全 / 系统共 7 类展示。DB 覆盖优先级为 DB > env > YAML；各键是否即时改变运行态以 `effectiveImmediately` 与对应消费链路为准（FR-063/405）
@@ -1926,7 +1930,7 @@ CP 与各 Worker 的**所有出站下载**统一收口到共享出站 HTTP 客�
 |---|---|---|
 | CP + Worker | `internal/platform/selfupdate.DownloadWith` | 自更新二进制下载（`Download` 保留为 DefaultClient 薄包装，生产走 `DownloadWith`） |
 | CP | `service.SelfUpdateService`（`resolveRelease`：GitHub Releases API / feed 回退 + CP 自升下载 + 升级前备份/回滚，FR-175/FR-182/ADR-036 §7/ADR-042；`EnsureWorkerAsset`：FR-190/FR-278 Worker 二进制解析顺序 本地缓存 > CP 内嵌物化 > 远程 feed，见 ADR-062） | 更新源解析（默认 GitHub Releases，feed 回退）+ CP 自身升级/回滚 + Worker 二进制分发（内嵌优先，安装/升级同版本 Worker 不出网） |
-| CP | `gitops.Service`（FR-582） | 通过当前代理只读访问 `api.github.com` 分支列表及完整分支详情，拒绝重定向。签名通知与手动同步复用轮询调度器。网络等待在数据库事务外，提交观测与状态更新按绑定修订号在同一事务内完成。控制面重启即恢复启用的绑定，保留限流等待时间。此路径无 Worker 调用或文件检出。 |
+| CP | `gitops.Service`（FR-582） | 只读查询 `api.github.com` 的分支和提交，使用共享出站代理且拒绝重定向。验签和匹配通过的通知按修订与投递 ID 去重，单进程在 24 小时内最多保存 4096 项。通知、轮询和手动检查复用同步器。网络等待在事务外，观测与状态在同一事务内按修订写入。历史目标为 4096 项，保护当前成功版本，每次成功最多清理 64 项。重启后轮询遵守原限流截止时间。全程无需 Worker 或文件检出。 |
 | CP | `service.CoreService` | PaperMC API 与 Sponge 官方 Maven metadata 解析服务端核心版本/构建 |
 | CP | `service.AssetService.IngestFromURL` | 远端制品（服务端核心等）下载入库 |
 | Worker | `grpc.Server.UpgradeWorker` | Worker 升级二进制下载；FR-190 起下载 URL 由 CP-local `/worker-assets/:version/:os/:arch/worker?token=...` 提供，Worker 无需访问公网 release 源 |
@@ -1964,6 +1968,8 @@ proxy:
 **开发**: `go run ./apps/control-plane --dev` + `pnpm --filter control-plane-web dev`（FR-283 pnpm workspace）
 **生产**: 多节点部署，Control Plane 一个 + Worker Node 多个
 **Docker**: `Dockerfile.control-plane` + `Dockerfile.worker` + `docker-compose.yml`
+
+节点 gRPC 可在原端口启用单向 TLS。Worker 注册、心跳、隧道和辅助上报共用控制面证书与服务名验证策略。旧配置保留明文连接，只有实际回环或 `grpc.trusted_cidrs` 显式列出的私网允许明文世界备份。配置和切换流程见[部署说明](DEPLOY.md)及[反向隧道决策](adr/081-reverse-tunnel-only-node-authentication.md)。
 
 ### 12.1 构建与发布管线（GitHub Actions，FR-173，见 ADR-036 / ADR-108）
 
@@ -2039,8 +2045,9 @@ ADR-108 追加修订 ADR-036 的版本来源、Bot Worker 内嵌资产与发布�
 
 ### 14.2a 服务端版本目录（FR-589）
 
-- `ArtifactCatalogService` 复用 `AssetService` 的本地 CAS 和数据库。`core`、`plugin` 资产左连接版本表，未登记的资产以原 ID、名称和标签显示。升级只新增表与索引，无需补写来源或更新旧引用。探针包、客户端频道和分发路径各自独立。
-- 启动时按主键分批检查本地文件是否存在及大小是否一致。列表按已知状态过滤，按页聚合 `instance_binary_bindings` 的当前和回滚计数，不读取文件内容。登记时在事务外校验文件 SHA-256，在事务内复核资产身份。唯一冲突后重读原版本，同摘要幂等，异摘要拒绝。
+- `ArtifactCatalogService` 复用 `AssetService` 的本地内容寻址存储和数据库。核心与插件资产左连接版本表，未登记项保留原 ID、名称和标签。目录和通用制品版本均保留版本原文，以 SHA-256 摘要参与唯一键，既有探针、客户端及回滚引用不改号。
+- 启动按批核对文件类型及大小，已知损坏的文件须核对摘要后才恢复。列表按页聚合 `instance_binary_bindings` 的当前和回滚计数。登记及幂等重试在事务外验证文件内容，在事务内复核资产身份。唯一冲突后重读原版本，同摘要幂等，异摘要拒绝。
+- 本地热存储的核心或插件丢失后，重新上传同类型同摘要的内容可原位补回，保留原扩展名、版本和引用。已有不同内容时拒绝覆盖。重传成功或删除后同步更新可用状态。
 - 核心与插件的登记和删除先取得同一资产的写资格。SQLite 先做不改变主键的更新再读行，MySQL 使用 `FOR UPDATE`。确认旧引用以及目录引用均为空才允许删除，物理清理在事务提交后进行。存量未整理项不生成引用。控制面现有数据库启动入口仍为 SQLite。
 
 ### 14.3 生命周期与引用保护

@@ -81,6 +81,76 @@ func TestResyncDeduper_Cooldown(t *testing.T) {
 }
 
 // TestResyncDeduper_PerNodeIsolation 不同节点互不影响。
+// TestResyncDeduper_TriggerNowBypassesCooldown 连接事件（隧道建立/注册成功）不受心跳冷却窗口节流：
+// Worker 重启后内存注册表为空，重连是唯一权威信号；若被冷却吞掉，停止实例的备份/文件操作会
+// 在最长一个冷却周期内全部失败（真机验收曾复现 INSTANCE_NOT_STOPPED）。红灯先行。
+func TestResyncDeduper_TriggerNowBypassesCooldown(t *testing.T) {
+	base := time.Now()
+	cur := base
+	d := NewResyncDeduper(time.Minute)
+	d.now = func() time.Time { return cur }
+	done := make(chan struct{}, 4)
+	var calls int32
+	fn := func(string) {
+		atomic.AddInt32(&calls, 1)
+		done <- struct{}{}
+	}
+
+	require.True(t, d.Trigger("n", fn))
+	<-done
+	waitNoInflight(t, d, "n")
+
+	// 冷却窗口内：节流入口被抑制，即时入口必须立即执行。
+	require.False(t, d.Trigger("n", fn), "冷却窗口内节流入口应被抑制")
+	require.True(t, d.TriggerNow("n", fn), "冷却窗口内连接事件不得被节流")
+	<-done
+	waitNoInflight(t, d, "n")
+	require.Equal(t, int32(2), atomic.LoadInt32(&calls))
+}
+
+// TestResyncDeduper_TriggerNowCoalescedInflight 连接事件在重推在飞时不得丢失：
+// 在飞重推可能落在已失效的旧连接上，完成后必须补一次最新重推（同事件合并为一次）。
+func TestResyncDeduper_TriggerNowCoalescedInflight(t *testing.T) {
+	d := NewResyncDeduper(time.Minute)
+	release := make(chan struct{})
+	started := make(chan struct{}, 4)
+	var calls int32
+	fn := func(string) {
+		atomic.AddInt32(&calls, 1)
+		started <- struct{}{}
+		<-release
+	}
+
+	require.True(t, d.Trigger("n", fn))
+	<-started
+	require.True(t, d.TriggerNow("n", fn), "在飞期间的连接事件应被合并登记而非丢弃")
+	close(release)
+
+	// 完成后应再补一次重推。
+	for i := 0; i < 200 && atomic.LoadInt32(&calls) < 2; i++ {
+		time.Sleep(2 * time.Millisecond)
+	}
+	waitNoInflight(t, d, "n")
+	require.Equal(t, int32(2), atomic.LoadInt32(&calls), "在飞重推完成后应补一次最新重推")
+}
+
+// TestResyncDeduper_HeartbeatStillThrottledAfterTriggerNow 连接事件执行后，
+// 心跳兜底仍处于节流期，防止每拍心跳都全量重推。
+func TestResyncDeduper_HeartbeatStillThrottledAfterTriggerNow(t *testing.T) {
+	d := NewResyncDeduper(time.Minute)
+	done := make(chan struct{}, 4)
+	var calls int32
+	fn := func(string) {
+		atomic.AddInt32(&calls, 1)
+		done <- struct{}{}
+	}
+
+	require.True(t, d.TriggerNow("n", fn))
+	<-done
+	waitNoInflight(t, d, "n")
+	require.False(t, d.Trigger("n", fn), "连接事件后心跳兜底应继续节流")
+	require.Equal(t, int32(1), atomic.LoadInt32(&calls))
+}
 func TestResyncDeduper_PerNodeIsolation(t *testing.T) {
 	d := NewResyncDeduper(time.Hour)
 	done := make(chan string, 4)
@@ -147,4 +217,29 @@ func TestTunnelRegistry_OnOpenNotifiesWithFirstConnectDedup(t *testing.T) {
 	case <-time.After(50 * time.Millisecond):
 	}
 	require.True(t, reg.Connected("n1"))
+}
+
+// TestResyncTriggerNowFallback 未装配即时入口时，连接事件退化复用节流入口；
+// 装配后两通道分流：即时通道收到连接事件，节流入口只收心跳兜底。
+func TestResyncTriggerNowFallback(t *testing.T) {
+	h := NewControlPlaneHandler(nil, nil)
+	var throttled, immediate []string
+	h.SetResyncTrigger(func(u string) { throttled = append(throttled, u) })
+
+	// 未装配即时入口：注册路径回落到节流入口。
+	h.triggerResyncNow("n1")
+	require.Equal(t, []string{"n1"}, throttled)
+
+	// 装配即时入口后：注册路径走即时，心跳仍走节流。
+	h.SetResyncTriggerNow(func(u string) { immediate = append(immediate, u) })
+	h.triggerResyncNow("n2")
+	h.triggerResync("n3")
+	require.Equal(t, []string{"n2"}, immediate)
+	require.Equal(t, []string{"n1", "n3"}, throttled)
+
+	// 空节点不触发任何入口。
+	h.triggerResyncNow("")
+	h.triggerResync("")
+	require.Len(t, immediate, 1)
+	require.Len(t, throttled, 2)
 }

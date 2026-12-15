@@ -683,14 +683,14 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-574 | 探针托管协议地基与控制面接入（补录上游存量）[规格][s200] | P1 | ✅ 已交付@v0.24.0 |
 | FR-580 | 业务链可视化：桥线路面板、审计通道维度（domain/verb/channel）与批量进度 [规格][s201] | P1 | ✅ 已交付@v0.26.0·① `audit_logs` 增三个可空索引列（Domain/Verb/Channel）＋ `RecordChannelSafe` ＋ 查询 `?domain=&verb=&channel=`，改变「按业务域回溯只能 LIKE 全表扫」；② 桥线路可视面：消费此前零消费者的 `GET /instances/:id/bridge/status` 与 `PUT /instances/:id/bridge/subscription`，降级不当错误页、`droppedFrames>0` 标红、空数组=订阅全部；③ `POST /business/batch` 流式进度（`fetch` 手写 SSE，不用 EventSource 以免 JWT 进 URL），>20 台走流式，断开≠取消。**未做**：业务链总览卡、manifest 原文抽屉、实例详情 `?tab=bridge` 深链。迁移与渲染用例已备（`audit_channel_migration_test.go`、`BridgeStatusPanel.dom.test.tsx`、`BridgeSubscriptionEditor.dom.test.tsx`、`BusinessBatchPanel.progress.dom.test.tsx`、`businessBatch.test.ts`） |
 | FR-581 | Agent 侧业务桥：V2 Token 按动作粒度访问业务能力 [规格][s201] | P1 | ✅ 已交付@v0.26.0·新增 `GET /api/v1/agent/instances/:id/business/manifest` 与 `POST /api/v1/agent/instances/:id/business`，让持 Token 的 CLI/MCP/AI 助手/CI 在 scope 与能力内访问业务能力，而不必持管理员账密。核心是 `BusinessCapabilityFor(domain, action)` 把 `serverops` 的 40+ 动作分到 read/configure/command/write/destructive 五档——否则「查一眼 TPS」与「踢掉一个玩家」在授权上无从区分，只能一律要 write；**补充鉴权验收**：实例/节点 scope、V2 和既有能力档不变；未登记动作即使持有最高能力也返回 `403 BUSINESS_ACTION_FORBIDDEN`。第三方策略不授予 Agent 能力，通用单发不代理破坏性动作确认。客户端 `write` 不选择读写通道，写信封以可信上下文为准。能力不足仍返回原有 403。回归：动作表/失败关闭/细粒度区分/V1 隔离/写标志不可绕过/人类 JWT 401/审计三列非空/能力目录一致性共 8 组；动作表完整性做过变异验证（删掉 `config.catalog`、`whitelist` 登记即转红——这两条曾漏登记，使只读面板被要求最高档能力） |
-| FR-582 | 在管理台接入 GitHub 配置仓库、选择发布分支并查看同步进度与异常 [规格](specs/github-config-source/spec.md) | P0 | 开发中 |
+| FR-582 | 在管理台接入 GitHub 配置仓库、选择发布分支并查看同步进度与异常 [规格](specs/github-config-source/spec.md) | P0 | 🔨 开发中·本机隔离控制面验收通过（公开仓分支与提交核对、合成签名通知、无通知轮询修正、浏览器中英文明暗主题）；可写隔离测试仓的签名通知真机投递待用户确认 |
 | FR-583 | 提供个人 Git 工作区，支持浏览历史、对比差异、编辑、暂存、取消暂存和确认后丢弃改动 | P0 | 📋 计划·首期 |
 | FR-584 | 支持创建和切换分支、提交、变基拉取、三方冲突处理与推送，保持配置仓库历史线性 | P0 | 📋 计划·首期 |
 | FR-585 | 单仓按环境管理类型基线与实例覆盖，预览每台服的有效配置、来源和受影响范围 | P0 | 📋 计划·首期 |
 | FR-586 | 受管配置通过引用使用环境密钥，发布前检查可用性，查看和追溯变更时隐藏敏感值 | P0 | 📋 计划·首期 |
 | FR-587 | 将既有平铺 Git 配置或旧平台配置映射为类型基线和实例差异，支持预览与选择性导入 | P0 | 📋 计划·首期 |
 | FR-588 | 从实例采集选定配置，与 Git 和旧平台来源共同审查、解决冲突后提交到 Git | P0 | 📋 计划·首期 |
-| FR-589 | 统一管理核心与插件的制品版本、来源、内容摘要和使用关系，保留存量资产与回滚引用 [规格](specs/artifact-catalog/spec.md) | P0 | 开发中·首期 |
+| FR-589 | 统一管理核心与插件的制品版本、来源、内容摘要和使用关系，保留存量资产与回滚引用 [规格](specs/artifact-catalog/spec.md) | P0 | 🔨 开发中·首期·SQLite 与 MySQL 迁移双验证、真实浏览器入库与引用阻删、权限与审计通过；待用户确认 |
 | FR-590 | 核心和插件制品支持本地与 RustFS 存储、按版本分发和节点完整性校验 | P0 | 📋 计划·首期 |
 | FR-591 | 可视化管理制品存储迁移、进度、失败续跑、缺失和孤立对象对账与处置 | P0 | 📋 计划·首期 |
 | FR-592 | 生成可复现的发布清单，锁定 Git 版本、有效配置、核心和插件版本与摘要及目标实例 | P0 | 📋 计划·首期 |
@@ -700,7 +700,7 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-596 | 单独确认并可恢复地移除已交付且未被改动的受管文件，保留其他文件与运行数据 | P0 | 📋 计划·首期 |
 | FR-597 | 通过发布看板跟踪灰度和分批进度、观察健康状态、异常暂停并按实例恢复执行 | P0 | 📋 计划·首期 |
 | FR-598 | 通过 Git 记录整版回退意图，协同恢复配置与制品并保留世界和玩家进度 | P0 | 📋 计划·首期 |
-| FR-599 | 世界与插件持久数据独立加密备份至 RustFS，支持增量、定时、保留策略及失败告警 [规格](specs/world-backup/spec.md) | P0 | 开发中 |
+| FR-599 | 世界与插件持久数据独立加密备份至 RustFS，支持增量、定时、保留策略及失败告警 [规格](specs/world-backup/spec.md) | P0 | 🔨 开发中·隔离双节点 TLS 全链路 34 项与真实浏览器 12 场景通过、逐字节恢复与故障恢复点核对一致；待用户确认 |
 | FR-600 | 按时间点恢复世界和插件持久数据到隔离位置，验证完整性及试启动结果 | P0 | 📋 计划·首期 |
 | FR-601 | 提升百实例配置预览、批量发布和离线恢复的处理能力，量化时延及资源开销 | P1 | 📋 计划·后续 |
 

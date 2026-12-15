@@ -170,6 +170,7 @@ interface StoredWorldBackupRun extends Entity {
   runId: string
   taskId: string
   instanceId: number
+  createdBy: number
   trigger: 'manual' | 'scheduled'
   revision: number
   state: 'pending' | 'running' | 'succeeded' | 'failed' | 'interrupted'
@@ -200,10 +201,10 @@ function worldAccess(info: { request: Request }, write = false) {
   const token = info.request.headers.get('Authorization')?.replace(/^Bearer /, '')
   const session = db<{ id: number; userId: number; accessToken: string }>('sessions').find((s) => s.accessToken === token)
   const user = session ? db<{ id: number; role: number; disabled?: boolean }>('users').get(session.userId) : undefined
-  if (!user || user.disabled) return { error: HttpResponse.json({ error: 'FORBIDDEN' }, { status: 403 }) }
+  if (!user || user.disabled || !session) return { error: HttpResponse.json({ error: 'FORBIDDEN' }, { status: 403 }) }
   const admin = user.role >= 10
   if (write && !admin) return { error: HttpResponse.json({ error: 'FORBIDDEN' }, { status: 403 }) }
-  return { admin, instanceId: Number(info.params.id) }
+  return { admin, userId: session.userId, instanceId: Number(info.params.id) }
 }
 
 function worldPolicyResponse(row: StoredWorldBackupPolicy, admin: boolean) {
@@ -270,9 +271,9 @@ export const handlers = [
     return HttpResponse.json(worldPolicyResponse(saved!, true))
   }),
   domainRoute('post', '/instances/:id/world-backups/runs', (info) => {
-    const denied = requireAuth(info)
-    if (denied) return denied
-    const instanceId = Number(info.params.id)
+    const ctx = worldAccess(info)
+    if ('error' in ctx) return ctx.error
+    const instanceId = ctx.instanceId
     const policy = worldPolicies.find((r) => r.id === instanceId)
     const instance = db<InstanceInfo>('instances').get(instanceId)
     if (!instance) return worldFailure(info, 'NOT_FOUND', 404)
@@ -289,7 +290,7 @@ export const handlers = [
     const addedBytes = previous.length ? 36 * 1024 : totalBytes
     const snapshotId = crypto.randomUUID().replaceAll('-', '').padEnd(64, '0')
     worldRuns.insert({
-      id: runId, runId, taskId, instanceId, revision: policy.revision, trigger: 'manual', state: 'succeeded',
+      id: runId, runId, taskId, instanceId, createdBy: ctx.userId, revision: policy.revision, trigger: 'manual', state: 'succeeded',
       snapshotId, fileCount: 142 + previous.length * 2, totalBytes, addedBytes,
       retention: policy.keepLast > 0 ? 'succeeded' : 'skipped', errorCode: '', startedAt: now, finishedAt: now,
     })
@@ -298,7 +299,7 @@ export const handlers = [
     db<Task>('tasks').insert({
       id: Date.now(), taskId, nodeId: instance.nodeId, kind: 'world_backup', state: 'succeeded', progress: 100,
       title: `世界备份 · ${instance.name}`, detail: '独立仓库', error: '', result: '', cancelRequested: false,
-      createdBy: 1, createdAt: now, updatedAt: now,
+      createdBy: ctx.userId, createdAt: now, updatedAt: now,
     })
     return HttpResponse.json({ taskId, runId }, { status: 202 })
   }),

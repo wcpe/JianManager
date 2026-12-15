@@ -1,7 +1,10 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import api from '@/api/client'
+import { gitHubSourceHandlers } from '@/components/devtools/gitHubSourceMock'
+import i18n from '@/i18n'
 import { API } from '@jianmanager/devmock/api'
 import { server } from '@jianmanager/devmock/server'
 import Workspace from '@/components/console/Workspace'
@@ -36,6 +39,101 @@ describe('GitHub 配置源管理', () => {
     loginMockUser()
     // 等待登录触发的权限拉取结束，避免覆盖用例刻意设置的权限状态。
     await flushAuthDynamicImports()
+  })
+
+  afterEach(async () => {
+    vi.restoreAllMocks()
+    await i18n.changeLanguage('zh')
+  })
+
+  it('分支拒绝控制字符和 DEL，按 UTF-8 字节计长，轮询间隔提示仅限整数', async () => {
+    setSource(source)
+    const user = renderSource()
+    await user.click(await screen.findByRole('button', { name: '修改绑定' }))
+    for (const invalid of ['x\u0001y', 'x\u007fy', '支'.repeat(85) + 'a']) {
+      change('发布分支', invalid)
+      expect(button('保存')).toBeDisabled()
+      expect(screen.getByLabelText('发布分支')).toHaveAccessibleDescription(/255.*字节/)
+    }
+    change('发布分支', '支'.repeat(85))
+    expect(button('保存')).toBeEnabled()
+    change('轮询间隔（秒）', '45.5')
+    expect(button('保存')).toBeDisabled()
+    expect(screen.getByLabelText('轮询间隔（秒）')).toHaveAccessibleDescription(/30.*3600.*整数/)
+  })
+
+  it.each(['error', 'pending'])('限流等待期间显示最早重试时间并保留版本，支持重存后的 %s 状态', async state => {
+    const retryAt = new Date(Date.now() + 3600_000).toISOString()
+    setSource({ ...source, state, retryAt, lastErrorCode: state === 'error' ? 'GITHUB_RATE_LIMITED' : '' })
+    const user = renderSource()
+    expect(await screen.findByText(source.commit)).toBeVisible()
+    expect(screen.getByText(/最早可重试/)).toBeVisible()
+    expect(document.querySelector(`time[datetime="${retryAt}"]`)).toBeVisible()
+    expect(button('立即同步')).toBeDisabled()
+    setSource({ ...source, state: 'pending', retryAt: '2020-01-01T00:00:00Z' })
+    await user.click(button('刷新'))
+    await waitFor(() => expect(button('立即同步')).toBeEnabled())
+    expect(screen.queryByText(/最早可重试/)).not.toBeInTheDocument()
+  })
+
+  it.each([502, 404])('停用后告知通知返回 404，列表未找到仓库时提示核查读取权限（%i）', async status => {
+    setSource({ ...source, enabled: false, state: 'disabled' })
+    server.use(http.get(API(`${route}/branches`), () => HttpResponse.json({ error: 'BRANCH_NOT_FOUND' }, { status })))
+    const user = renderSource()
+    expect(await screen.findByText(/通知.*404/)).toBeVisible()
+    await user.click(button('修改绑定'))
+    await user.click(button('查询分支'))
+    const alert = await within(screen.getByRole('dialog')).findByRole('alert')
+    expect(alert).toHaveTextContent(/仓库.*读取权限/)
+    expect(alert).not.toHaveTextContent('找不到发布分支')
+    expect(button('保存')).toBeEnabled()
+  })
+
+  it('英文界面明确限流截止及停用通知状态', async () => {
+    await i18n.changeLanguage('en')
+    setSource({ ...source, state: 'error', lastErrorCode: 'GITHUB_RATE_LIMITED', retryAt: new Date(Date.now() + 3600_000).toISOString() })
+    const user = renderSource()
+    expect(await screen.findByText(/Earliest retry/)).toBeVisible()
+    setSource({ ...source, enabled: false, state: 'disabled' })
+    await user.click(button('Refresh'))
+    expect(await screen.findByText(/webhook.*404/i)).toBeVisible()
+  })
+
+  it('开发模拟和绑定页共同拒绝非法分支、非整数和超限正文', async () => {
+    server.use(...gitHubSourceHandlers)
+    const draft = { ...binding, revision: 0 }
+    for (const patch of [{ branch: 'bad\u007fref' }, { branch: '支'.repeat(86) }, { pollSeconds: 31.25 }]) {
+      await expect(api.put(route, { ...draft, ...patch })).rejects.toMatchObject({ response: { status: 400 } })
+    }
+    await expect(api.put(route, { ...draft, branch: 'x'.repeat(16 * 1024) })).rejects.toMatchObject({ response: { status: 413 } })
+    await expect(api.get(`${route}/branches`, { params: { owner: 'team', repo: 'missing' } })).rejects.toMatchObject({
+      response: { status: 502, data: { error: 'BRANCH_NOT_FOUND' } },
+    })
+    expect((await api.get(route)).data).toBeNull()
+  })
+
+  it('开发模拟返回限流时间，手动触发和同令牌保存保留冷却，更换令牌才清空', async () => {
+    server.use(...gitHubSourceHandlers)
+    const draft = { ...binding, revision: 0, tokenEnv: 'JM_GITOPS_TOKEN_LIMITED' }
+    const first = await api.put(route, draft)
+    expect(first.data.retryAt).toBeNull()
+    const started = (await api.get(route)).data
+    expect(started.trigger).toBe('binding')
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(started.lastAttemptAt) + 1000)
+    const limited = (await api.get(route)).data
+    expect(limited.lastErrorCode).toBe('GITHUB_RATE_LIMITED')
+    expect(Date.parse(limited.retryAt)).toBeGreaterThan(now())
+    expect((await api.post(`${route}/sync`)).status).toBe(202)
+    expect((await api.get(route)).data).toEqual(limited)
+    now.mockReturnValue(Date.parse(limited.retryAt))
+    expect((await api.get(route)).data).toMatchObject({ state: 'syncing', trigger: 'manual', retryAt: null })
+    now.mockReturnValue(Date.parse(limited.retryAt) + 1000)
+    const limitedAgain = (await api.get(route)).data
+    expect(limitedAgain.lastErrorCode).toBe('GITHUB_RATE_LIMITED')
+    const saved = await api.put(route, { ...draft, revision: 1, pollSeconds: 30 })
+    expect(saved.data.retryAt).toEqual(limitedAgain.retryAt)
+    expect((await api.get(route)).data.state).toBe('pending')
+    expect((await api.put(route, { ...draft, revision: 2, tokenEnv: '' })).data.retryAt).toBeNull()
   })
 
   it('直达路由等待有效权限，非管理员不读配置或渲染操作入口', async () => {

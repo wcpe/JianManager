@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,7 +16,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/wcpe/JianManager/internal/controlplane/database"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/platform/dataroot"
 )
 
 type fakeArtifactVersionProvider struct {
@@ -113,6 +116,69 @@ func TestArtifactVersionService_UploadLocalServerProbeAllowsMultipleVersions(t *
 	require.NoError(t, err)
 	require.Equal(t, first.SourceID, second.SourceID)
 	require.NotEqual(t, first.ID, second.ID)
+}
+
+// TestArtifactVersionService_ExactVersionIdentity 验证本地和远程版本分别按原文匹配，隐藏摘要不替代文件校验。
+func TestArtifactVersionService_ExactVersionIdentity(t *testing.T) {
+	dir := t.TempDir()
+	root, err := dataroot.Init(dir)
+	require.NoError(t, err)
+	db, closeDB := openCatalogDB(t, dir)
+	require.NoError(t, database.AutoMigrate(db))
+	svc := NewArtifactVersionService(db, NewAssetService(db, root))
+	pkg, source, err := svc.EnsureDefaultServerProbe()
+	require.NoError(t, err)
+	versions := []string{"001", "1", "Beta", "beta"}
+	var releases []ArtifactRelease
+	for _, v := range versions {
+		entry, err := svc.UploadLocalServerProbe(" "+v+" ", "probe.jar", strings.NewReader("probe"))
+		require.NoError(t, err)
+		require.Equal(t, v, entry.Version)
+		encoded, err := json.Marshal(entry)
+		require.NoError(t, err)
+		require.NotContains(t, string(encoded), sha256Text(v))
+		require.NotEqual(t, source.ID, entry.SourceID)
+		_, err = svc.UploadLocalServerProbe(v, "probe.jar", strings.NewReader("other"))
+		require.ErrorIs(t, err, ErrArtifactVersionAlreadyExists)
+		releases = append(releases, ArtifactRelease{
+			Version: v, ReleaseRef: "v" + v, AssetName: "probe.jar", URL: "https://example.test/probe.jar", SHA256: sha256Text("release-" + v),
+		})
+	}
+	var originalIDs []uint
+	for round, want := range []int{len(versions), 0, 0} {
+		if round > 0 {
+			db, closeDB = openCatalogDB(t, dir)
+			require.NoError(t, database.AutoMigrate(db))
+			svc = NewArtifactVersionService(db, NewAssetService(db, root))
+		}
+		svc.SetProvider(source.Provider, fakeArtifactVersionProvider{releases: releases})
+		created, err := svc.SyncSource(context.Background(), source.ID)
+		require.NoError(t, err)
+		require.Equal(t, want, created)
+		entries, err := svc.ListVersions(pkg.ID)
+		require.NoError(t, err)
+		require.Len(t, entries, 2*len(versions))
+		var ids []uint
+		for _, entry := range entries {
+			ids = append(ids, entry.ID)
+			require.Equal(t, sha256Text(entry.Version), entry.VersionDigest)
+			if entry.SourceID == source.ID {
+				require.Equal(t, sha256Text("release-"+entry.Version), entry.ExpectedSHA256)
+			} else {
+				require.Equal(t, sha256Text("probe"), entry.ExpectedSHA256)
+			}
+		}
+		for _, v := range versions {
+			_, err := svc.UploadLocalServerProbe(v, "probe.jar", strings.NewReader("other"))
+			require.ErrorIs(t, err, ErrArtifactVersionAlreadyExists)
+		}
+		if round == 0 {
+			originalIDs = ids
+		}
+		require.Equal(t, originalIDs, ids)
+		t.Logf("启动 %d，本地与远程版本 ID %v，新增远程 %d", round+1, ids, created)
+		closeDB()
+	}
 }
 
 func TestArtifactVersionService_SyncRejectsLocalUploadSource(t *testing.T) {

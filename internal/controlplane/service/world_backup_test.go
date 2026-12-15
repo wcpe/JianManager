@@ -231,12 +231,14 @@ func TestWorldBackupHistoryAndRetention(t *testing.T) {
 func TestWorldBackupControlledFailures(t *testing.T) {
 	f := newWorldFixture(t)
 	f.save(t)
-	for _, code := range []string{"NODE_OFFLINE", "WORKER_UNSUPPORTED", "AUTH_FAILED", "TOOL_MISSING", "REPOSITORY_UNAVAILABLE", "SOURCE_CHANGED", "UPLOAD_FAILED", "INTERNAL_ERROR", "INTERRUPTED"} {
+	for _, code := range []string{"NODE_OFFLINE", "WORKER_UNSUPPORTED", "TRANSPORT_UNTRUSTED", "AUTH_FAILED", "TOOL_MISSING", "REPOSITORY_UNAVAILABLE", "SOURCE_CHANGED", "UPLOAD_FAILED", "INTERNAL_ERROR", "INTERRUPTED"} {
 		if code != "NODE_OFFLINE" {
 			f.worker(func(ctx context.Context, req *workerpb.CreateWorldBackupRequest) (*workerpb.CreateWorldBackupResponse, error) {
 				switch code {
 				case "WORKER_UNSUPPORTED":
 					return nil, status.Error(codes.Unimplemented, req.Password)
+				case "TRANSPORT_UNTRUSTED":
+					return nil, status.Error(codes.FailedPrecondition, req.Password)
 				case "INTERNAL_ERROR":
 					return &workerpb.CreateWorldBackupResponse{ErrorCode: req.Password}, nil
 				case "INTERRUPTED":
@@ -264,7 +266,7 @@ func TestWorldBackupControlledFailures(t *testing.T) {
 	require.NoError(t, f.db.Find(&alerts).Error)
 	// 中断不发告警：CP 重启回收与用户主动取消都以 INTERRUPTED 收尾，
 	// 值班语义是「需要人处置的失败」，把每次重启/取消都告警只会淹没真实失败。
-	require.Len(t, alerts, 8, "除 INTERRUPTED 外每种失败各一条告警")
+	require.Len(t, alerts, 9, "除 INTERRUPTED 外每种失败各一条告警")
 	for _, table := range []string{"tasks", "task_logs", "world_backup_runs", "world_backup_policies", "audit_logs", "alert_events"} {
 		var rows []map[string]any
 		require.NoError(t, f.db.Table(table).Find(&rows).Error)
@@ -351,6 +353,79 @@ func TestWorldBackupPasswordFallsBackToKeyFile(t *testing.T) {
 		return worldReceipt(1), nil
 	})
 	require.Equal(t, "succeeded", f.run(t).State)
+}
+
+// countWorldRuns 统计本夹具库中的备份执行记录数。
+func countWorldRuns(t *testing.T, db *gorm.DB) int64 {
+	t.Helper()
+	var n int64
+	require.NoError(t, db.Model(&model.WorldBackupRun{}).Count(&n).Error)
+	return n
+}
+
+// TestWorldBackupStartupScanWaitsForFirstTick 复现审查缺陷 R-01：
+// 装配顺序上 Start 先于隧道提供者注入与 gRPC 监听（main.go），若调度协程启动时立即扫描，
+// 恰在停机窗口到期的策略会被即刻认领——事务内先把 next_run_at 推进一整个周期，
+// 随后派发命中未装配的传输层落 NODE_OFFLINE 失败记录并触发 backup_failed 告警。
+// 正确语义是首次扫描发生在第一个节拍之后：节拍前不得产生任何执行记录与告警，
+// 节拍到来后到期策略正常派发成功。
+func TestWorldBackupStartupScanWaitsForFirstTick(t *testing.T) {
+	f := newWorldFixture(t)
+	f.save(t)
+	// 把策略改写成「启动时刻已到期」：复刻控制面停机窗口跨过 next_run_at 的现场。
+	past := time.Now().UTC().Add(-time.Minute)
+	require.NoError(t, f.db.Model(&model.WorldBackupPolicy{}).Where("instance_id = ?", f.inst.ID).Update("next_run_at", past).Error)
+	// 传输层就绪（对照组）：worker 假实现已注入连接池，节拍后的扫描必须能派发成功。
+	f.worker(func(context.Context, *workerpb.CreateWorldBackupRequest) (*workerpb.CreateWorldBackupResponse, error) {
+		return worldReceipt(1), nil
+	})
+	f.svc.scanInterval = 100 * time.Millisecond
+
+	require.NoError(t, f.svc.Start())
+
+	// 首个节拍（100ms）之前的窗口内：不得产生任何执行记录，更不得产生告警。
+	// 修复前启动即扫描，run 记录在数毫秒内落库，该断言立即破裂。
+	require.Never(t, func() bool {
+		return countWorldRuns(t, f.db) != 0 || countWorldAlerts(t, f.db) != 0
+	}, 50*time.Millisecond, 5*time.Millisecond, "首次节拍之前不得执行到期扫描")
+
+	// 首个节拍之后：扫描应正常认领并派发成功。
+	require.Eventually(t, func() bool {
+		return countWorldRuns(t, f.db) == 1
+	}, 5*time.Second, 10*time.Millisecond, "首个节拍之后到期策略应被扫描派发")
+	var run model.WorldBackupRun
+	require.NoError(t, f.db.First(&run).Error)
+	require.Equal(t, "succeeded", f.wait(t, run.TaskID).State)
+	require.Equal(t, "scheduled", run.Trigger)
+	require.Empty(t, run.ErrorCode)
+	require.Zero(t, countWorldAlerts(t, f.db), "传输层就绪时启动后的首个扫描不得产生失败告警")
+}
+
+// TestWorldBackupStartupScanNoTransportNoFalseFailure 复现 R-01 的生产现场：
+// worker 未注册、隧道提供者未注入（tunnels == nil），此时到期扫描的派发必然命中 NODE_OFFLINE。
+// 首个节拍前不得产生任何执行记录与告警——修复前启动即扫描会立刻落一条 NODE_OFFLINE 失败
+// 并触发 backup_failed 告警，且 next_run_at 已被推进一个完整周期。
+func TestWorldBackupStartupScanNoTransportNoFalseFailure(t *testing.T) {
+	f := newWorldFixture(t)
+	f.save(t)
+	past := time.Now().UTC().Add(-time.Minute)
+	require.NoError(t, f.db.Model(&model.WorldBackupPolicy{}).Where("instance_id = ?", f.inst.ID).Update("next_run_at", past).Error)
+	// 与生产启动窗口一致：不注册任何 worker，传输层未装配。
+	f.svc.scanInterval = 100 * time.Millisecond
+
+	require.NoError(t, f.svc.Start())
+
+	require.Never(t, func() bool {
+		return countWorldRuns(t, f.db) != 0 || countWorldAlerts(t, f.db) != 0
+	}, 50*time.Millisecond, 5*time.Millisecond, "传输层未装配时首次节拍前不得落 NODE_OFFLINE 失败记录或告警")
+
+	// 此时立即停服：进程从未执行过扫描，策略的 next_run_at 必须保持原样不被推进，
+	// 下次启动后该策略仍在到期位置等待执行，而不是被推迟一个周期。
+	f.svc.Stop()
+	var policy model.WorldBackupPolicy
+	require.NoError(t, f.db.Where("instance_id = ?", f.inst.ID).First(&policy).Error)
+	require.NotNil(t, policy.NextRunAt)
+	require.WithinDuration(t, past, *policy.NextRunAt, time.Second, "未扫描就不得推进 next_run_at")
 }
 
 func TestWorldBackupRecoverUnknown(t *testing.T) {

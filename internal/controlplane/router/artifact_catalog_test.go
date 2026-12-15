@@ -1,15 +1,61 @@
 package router
 
 import (
+	"bytes"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 
+	"github.com/wcpe/JianManager/internal/controlplane/middleware"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
+	"github.com/wcpe/JianManager/internal/platform/dataroot"
 )
+
+func TestArtifactCatalogMultipartReupload(t *testing.T) {
+	db := setupTestDB(t)
+	root, err := dataroot.Init(t.TempDir())
+	require.NoError(t, err)
+	assets := service.NewAssetService(db, root)
+	catalog := service.NewArtifactCatalogService(assets)
+	r := gin.New()
+	group := r.Group("/api/v1", func(c *gin.Context) {
+		c.Set(middleware.CtxAccess, &service.UserAccess{UserID: 1, IsPlatformAdmin: true})
+	})
+	NewAssetHandler(assets).RegisterRoutes(group)
+	artifactCatalogHandler{catalog: catalog}.registerRoutes(group)
+	const base = "/api/v1/artifact-catalog"
+	data := []byte("catalog bytes")
+	upload := func(name string, expected int) map[string]any {
+		w := uploadAsset(t, r, "", "core", name, data, map[string]string{"name": "paper"})
+		require.Equal(t, expected, w.Code, w.Body.String())
+		return parseJSON(t, w)
+	}
+	first := upload("paper.jar", 201)
+	id := uint(first["id"].(float64))
+	path := root.Abs(first["relPath"].(string))
+	body := map[string]any{"assetId": id, "sha256": first["sha256"], "type": "core", "packageKey": "paper", "sourceKey": "local", "version": "A"}
+	require.Equal(t, 201, makeRequest(r, "POST", base, body, "").Code)
+	require.NoError(t, os.Remove(path))
+	require.Equal(t, 422, makeRequest(r, "POST", base, body, "").Code)
+	unavailable := func() any {
+		return parseJSON(t, makeRequest(r, "GET", base+"?state=unavailable", nil, ""))["total"]
+	}
+	require.EqualValues(t, 1, unavailable())
+	again := upload("renamed.bin", 201)
+	require.Equal(t, first["id"], again["id"])
+	require.Equal(t, first["relPath"], again["relPath"])
+	require.EqualValues(t, 0, unavailable())
+	require.Equal(t, 200, makeRequest(r, "POST", base, body, "").Code)
+	require.NoError(t, os.WriteFile(path, bytes.Repeat([]byte{'x'}, len(data)), 0o600))
+	require.Equal(t, "CHECKSUM_MISMATCH", upload("retry.jar", 422)["error"])
+	require.EqualValues(t, 1, unavailable())
+	require.Equal(t, 409, makeRequest(r, "DELETE", "/api/v1/assets/"+itoa(id), nil, "").Code)
+}
 
 func TestArtifactCatalogAdminAndContract(t *testing.T) {
 	db := setupTestDB(t)
@@ -38,6 +84,10 @@ func TestArtifactCatalogAdminAndContract(t *testing.T) {
 		}
 		return parseJSON(t, w)
 	}
+	otherType := parseJSON(t, uploadAsset(t, r, admin, "blob", "other.bin", []byte("other"), nil))
+	w = makeRequest(r, "GET", path+"/assets/"+itoa(uint(otherType["id"].(float64))), nil, admin)
+	require.Equal(t, http.StatusNotFound, w.Code)
+	require.Equal(t, "ASSET_NOT_FOUND", parseJSON(t, w)["error"])
 	page := get("?type=core&state=pending&keyword=PAPER")
 	require.EqualValues(t, 1, page["total"])
 	require.EqualValues(t, 20, page["pageSize"])
@@ -89,9 +139,21 @@ func TestArtifactCatalogAdminAndContract(t *testing.T) {
 	var audits []model.AuditLog
 	require.NoError(t, db.Where("action = ?", "artifact_catalog.register").Find(&audits).Error)
 	var success, failure int
-	for _, audit := range audits {
-		require.NotContains(t, audit.Detail+audit.Error, "private")
-		if audit.Failed {
+	reasons := []string{`"reason":"INVALID_REQUEST"`, `"reason":"ASSET_TYPE_MISMATCH"`, `"reason":"VERSION_CONFLICT"`, `"reason":"CHECKSUM_MISMATCH"`, `"reason":"ASSET_NOT_FOUND"`}
+	readable := []string{"登记参数不符合约定", "请求格式不符合登记契约", "关联资产不存在", "该版本身份已绑定其他摘要", "关联资产类型不匹配", "资产记录或实际文件摘要不匹配"}
+	seenReasons := map[string]bool{}
+	for _, row := range audits {
+		require.NotContains(t, row.Detail+row.Error, "private")
+		if row.Failed {
+			require.Contains(t, readable, row.Error)
+			var matched string
+			for _, marker := range reasons {
+				if strings.Contains(row.Detail, marker) {
+					matched = marker
+				}
+			}
+			require.NotEmpty(t, matched, row.Detail)
+			seenReasons[matched] = true
 			failure++
 		} else {
 			success++
@@ -99,6 +161,7 @@ func TestArtifactCatalogAdminAndContract(t *testing.T) {
 	}
 	require.Equal(t, 2, success)
 	require.GreaterOrEqual(t, failure, 5)
+	require.Len(t, seenReasons, len(reasons), "每个业务拒绝都应写入固定中文原因和稳定机器码")
 }
 
 // TestArtifactCatalogRegisterAuditsExactlyOnce 登记审计去重回归：

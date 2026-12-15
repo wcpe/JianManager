@@ -106,10 +106,32 @@ func (r repository) succeed(ctx context.Context, b model.GitOpsBinding, v revisi
 		if result.Error != nil || result.RowsAffected == 0 {
 			return result.Error
 		}
-		return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&model.GitOpsObservation{
+		obs := model.GitOpsObservation{
 			Owner: strings.ToLower(b.Owner), Repo: strings.ToLower(b.Repo), Branch: b.Branch,
 			BranchDigest: model.IdentityDigest(b.Branch),
 			Commit:       v.commit, Tree: v.tree, ObservedAt: now,
-		}).Error
+		}
+		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&obs).Error; err != nil {
+			return err
+		}
+		return pruneObservations(tx, obs)
 	})
+}
+
+// 当前成功观测占一个席位。回到旧版本时仍保留首次时间，不能用插入结果推断已有行的主键。
+func pruneObservations(tx *gorm.DB, current model.GitOpsObservation) error {
+	const capacity, batch = 4096, 64
+	pinned := tx.Model(&model.GitOpsObservation{}).Select("id").
+		Where("owner = ? AND repo = ? AND branch_digest = ? AND commit_sha = ?",
+			current.Owner, current.Repo, current.BranchDigest, current.Commit)
+	// 按主键逆序跳过要保留的记录，旧库积压分多轮收敛，避免整表计数和大批量删除。
+	var ids []uint64
+	if err := tx.Model(&model.GitOpsObservation{}).Where("id <> (?)", pinned).
+		Order("id DESC").Offset(capacity-1).Limit(batch).Pluck("id", &ids).Error; err != nil {
+		return err
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	return tx.Delete(&model.GitOpsObservation{}, ids).Error
 }

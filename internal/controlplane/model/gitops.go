@@ -14,7 +14,7 @@ type GitOpsBinding struct {
 	WebhookEnv  string `gorm:"size:255" json:"webhookEnv"`
 }
 
-// GitOpsSource 的固定主键代表平台唯一配置源。限流时间跨重启保留，仅供调度使用。
+// GitOpsSource 的固定主键代表平台唯一配置源。限流截止时间跨重启保留，供调度和管理页共用。
 type GitOpsSource struct {
 	ID            uint `gorm:"primaryKey;autoIncrement:false" json:"-"`
 	GitOpsBinding `gorm:"embedded"`
@@ -25,7 +25,7 @@ type GitOpsSource struct {
 	Commit        string     `gorm:"column:commit_sha;size:40" json:"commit"`
 	Tree          string     `gorm:"column:tree_sha;size:40" json:"tree"`
 	LastErrorCode string     `gorm:"size:48" json:"lastErrorCode"`
-	RetryAt       *time.Time `json:"-"`
+	RetryAt       *time.Time `json:"retryAt"`
 }
 
 // TableName 固定表名，避免缩写在不同命名策略下被拆分。

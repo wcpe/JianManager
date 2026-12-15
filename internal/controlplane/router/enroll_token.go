@@ -21,6 +21,8 @@ type EnrollInstallConfig struct {
 	AdvertiseGRPC string
 	// GRPCPort CP gRPC 端口，用于在 AdvertiseGRPC 留空时与请求 Host 拼装。
 	GRPCPort int
+	// GRPCTLSEnabled 和控制面监听配置一致，确保安装命令首次拨号就使用正确的协议。
+	GRPCTLSEnabled bool
 	// ScriptBaseURL 安装脚本下载基址（scheme://host）。留空则用请求 scheme://Host。
 	ScriptBaseURL string
 	// BinaryURL Worker 二进制下载地址（可选）。非空则覆盖CP-local 默认下载 URL。
@@ -86,9 +88,10 @@ func (h *EnrollTokenHandler) Issue(c *gin.Context) {
 		"expiresAt":             tok.ExpiresAt,
 		"nodeName":              tok.NodeName,
 		"controlPlaneGrpc":      grpcAddr,
+		"grpcTlsEnabled":        h.install.GRPCTLSEnabled,
 		"scriptBaseUrl":         scriptBase, // CP 托管安装脚本的基址，供前端拼「手动安装步骤」兜底命令
-		"installCommandLinux":   buildLinuxInstallCommand(scriptBase, grpcAddr, plaintext, tok.NodeName, linuxDownloadURL),
-		"installCommandWindows": buildWindowsInstallCommand(scriptBase, grpcAddr, plaintext, tok.NodeName, windowsDownloadURL),
+		"installCommandLinux":   buildLinuxInstallCommand(scriptBase, grpcAddr, plaintext, tok.NodeName, linuxDownloadURL, h.install.GRPCTLSEnabled),
+		"installCommandWindows": buildWindowsInstallCommand(scriptBase, grpcAddr, plaintext, tok.NodeName, windowsDownloadURL, h.install.GRPCTLSEnabled),
 	})
 }
 
@@ -218,9 +221,12 @@ func requestHostname(c *gin.Context) string {
 }
 
 // buildLinuxInstallCommand 拼 Linux/macOS 一键安装命令（curl 拉脚本 | sh）。
-func buildLinuxInstallCommand(scriptBase, grpcAddr, token, nodeName, binaryURL string) string {
+func buildLinuxInstallCommand(scriptBase, grpcAddr, token, nodeName, binaryURL string, grpcTLS bool) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "curl -fsSL %s/install-worker.sh | sh -s -- --control-plane %s --token %s", scriptBase, grpcAddr, token)
+	if grpcTLS {
+		b.WriteString(" --grpc-tls")
+	}
 	if nodeName != "" {
 		fmt.Fprintf(&b, " --name %s", nodeName)
 	}
@@ -235,9 +241,12 @@ func buildLinuxInstallCommand(scriptBase, grpcAddr, token, nodeName, binaryURL s
 // 关键：必须 `iex (iwr ...).Content`（喂内容字符串），不得 `iwr ... | iex`（把响应对象管道给 iex）。
 // 后者经 BasicHtmlWebResponseObject 串化会损坏 UTF-8（CJK）正文，PowerShell 7.x 解析在含中文的
 // 字符串插值行报「Variable reference is not valid ':'」、函数从未定义（FIX-1，真机 PS 7.6 复现）。
-func buildWindowsInstallCommand(scriptBase, grpcAddr, token, nodeName, binaryURL string) string {
+func buildWindowsInstallCommand(scriptBase, grpcAddr, token, nodeName, binaryURL string, grpcTLS bool) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "iex (iwr %s/install-worker.ps1 -UseBasicParsing).Content; Install-JianManagerWorker -ControlPlane %s -Token %s", scriptBase, grpcAddr, token)
+	if grpcTLS {
+		b.WriteString(" -GrpcTls")
+	}
 	if nodeName != "" {
 		fmt.Fprintf(&b, " -Name %s", nodeName)
 	}

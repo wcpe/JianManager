@@ -21,6 +21,8 @@ export interface WorldBackupInput extends WorldBackupSettings {
 export interface WorldBackupRun {
   runId: string
   taskId: string
+  // 任务发起人 ID，与后端 tasks.createdBy 一致；用于按任务归属收敛任务详情链接可见性。
+  createdBy: number
   revision: number
   trigger: 'manual' | 'scheduled'
   state: 'pending' | 'running' | 'succeeded' | 'failed' | 'interrupted'

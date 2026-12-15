@@ -19,7 +19,6 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
-	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/wcpe/JianManager/internal/controlplane/config"
 	"github.com/wcpe/JianManager/internal/controlplane/database"
@@ -101,10 +100,12 @@ func TestE2E_WorldBackup(t *testing.T) {
 	pool.SetTunnelProvider(reg)
 	server := grpc.NewServer(grpc.ChainStreamInterceptor(reg.StreamAuthInterceptor()))
 	tunnelpb.RegisterTunnelServiceServer(server, reg.Service())
-	lis := bufconn.Listen(1 << 20)
+	// 使用实际回环地址，走与跨进程部署一致的隧道来源判定。
+	lis, err := net.Listen("tcp4", "127.0.0.1:0")
+	require.NoError(t, err)
 	go func() { _ = server.Serve(lis) }()
 	t.Cleanup(server.Stop)
-	conn, err := grpc.NewClient("passthrough:///world", grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) }), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	conn, err := grpc.NewClient(lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
 	reverse := grpctunnel.NewReverseTunnelServer(tunnelpb.NewTunnelServiceClient(conn))
@@ -175,11 +176,32 @@ func TestE2E_WorldBackup(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, page.Items[3].RemovedAt)
 	require.Nil(t, page.Items[2].RemovedAt)
+	// 模拟清理已落到远端但回执丢失。只操作本次创建的隔离仓库，随后必须保留仍可读的第二份。
+	require.Equal(t, "succeeded", third.State)
+	require.NotEmpty(t, third.SnapshotID)
+	restic("forget", third.SnapshotID)
+	_, err = svc.Run(inst.ID, 0)
+	require.NoError(t, err)
+	fourth := wait(5)
+	require.Equal(t, "succeeded", fourth.State)
+	require.Equal(t, "succeeded", fourth.Retention)
+	page, err = svc.ListRuns(inst.ID, 1, 10)
+	require.NoError(t, err)
+	require.Len(t, page.Items, 5)
+	require.Equal(t, third.RunID, page.Items[1].RunID)
+	require.NotNil(t, page.Items[1].RemovedAt, "远端缺失的历史快照应从下一次清理清单移除")
+	require.Equal(t, second.RunID, page.Items[3].RunID)
+	require.Nil(t, page.Items[3].RemovedAt)
+	restored := t.TempDir()
+	restic("restore", second.SnapshotID, "--target", restored)
+	items, err := os.ReadFile(filepath.Join(restored, pluginPath))
+	require.NoError(t, err)
+	require.Equal(t, "second", string(items))
 	cancel()
 	require.Eventually(t, func() bool { return !reg.Connected(node.UUID) }, 5*time.Second, 10*time.Millisecond)
 	_, err = svc.Run(inst.ID, 0)
 	require.NoError(t, err)
-	require.Equal(t, "NODE_OFFLINE", wait(5).ErrorCode)
+	require.Equal(t, "NODE_OFFLINE", wait(6).ErrorCode)
 	svc.Stop()
 	var n int64
 	require.NoError(t, db.Model(&model.AlertEvent{}).Where("target_id = ?", inst.ID).Count(&n).Error)

@@ -29,7 +29,7 @@ const (
 	ErrReferenceUnavailable Code = "REFERENCE_UNAVAILABLE"
 	// ErrSignature 表示通知签名无效。
 	ErrSignature Code = "UNAUTHORIZED"
-	// ErrPayloadTooLarge 表示通知正文超过上限。
+	// ErrPayloadTooLarge 表示绑定或通知正文超过对应上限。
 	ErrPayloadTooLarge Code = "PAYLOAD_TOO_LARGE"
 	// ErrInternal 表示持久化等内部操作失败。
 	ErrInternal Code = "INTERNAL_ERROR"

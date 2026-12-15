@@ -52,7 +52,7 @@ func (m *Manager) AdoptInPlaceRuntime(uuid string) (int, error) {
 	defer inst.operationMu.Unlock()
 
 	m.mu.RLock()
-	if inst.worldBackup {
+	if inst.backupOp != backupIdle {
 		m.mu.RUnlock()
 		return 0, ErrWorldBackupInProgress
 	}

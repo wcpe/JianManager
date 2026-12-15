@@ -42,6 +42,7 @@ SERVICE_NAME_OVERRIDE="" # 可选 systemd 服务名（多 Worker 部署与编排
 DOWNLOAD_ONLY="0"       # 仅下载、不上线
 SKIP_DOWNLOAD="0"       # 跳过下载、直接上线
 NO_JMCTL="0"            # 跳过 jmctl 注入（默认随 Worker 一并安装）
+TLS_OPTIONS_SET=0       # 命令行显式指定校验参数时，防止忘记开启 TLS
 
 usage() {
     cat <<'USAGE'
@@ -59,6 +60,9 @@ usage() {
   --install-dir <dir>      安装目录（默认 /opt/jianmanager）
   --data-dir <dir>         数据根目录（默认 <install-dir>/data）
   --ws-port <port>         Worker WS 端口（默认 9102）
+  --grpc-tls               启用单向 TLS，校验控制面证书（默认关闭）
+  --grpc-tls-ca-file <文件>  指定节点本地的 CA 证书文件（默认系统根）
+  --grpc-tls-server-name <名>  证书中的服务名或 IP（默认按拨号地址校验）
   --service                注册 systemd 服务（开机自启、常驻自连）
   --service-scope <s>      systemd 档位：system（默认，需 root）| user（普通用户
                            unit，需 linger 保断连常驻，脚本自动检查/尝试开启）
@@ -87,6 +91,18 @@ while [ $# -gt 0 ]; do
         --install-dir)   INSTALL_DIR="$2"; shift 2 ;;
         --data-dir)      DATA_DIR="$2"; shift 2 ;;
         --ws-port)       WS_PORT="$2"; shift 2 ;;
+        --grpc-tls)      export JIANMANAGER_GRPC_TLS_ENABLED=true; shift ;;
+        --grpc-tls-ca-file|--grpc-tls-server-name)
+            case "${2:-}" in
+                ''|--*) echo "错误: $1 必须提供非空值" >&2; exit 1 ;;
+            esac
+            if [ "$1" = "--grpc-tls-ca-file" ]; then
+                export JIANMANAGER_GRPC_TLS_CA_FILE="$2"
+            else
+                export JIANMANAGER_GRPC_TLS_SERVER_NAME="$2"
+            fi
+            TLS_OPTIONS_SET=1
+            shift 2 ;;
         --service)       INSTALL_SERVICE="1"; shift ;;
         --service-scope) SERVICE_SCOPE="$2"; shift 2 ;;
         --service-exec)  SERVICE_EXEC="$2"; shift 2 ;;
@@ -110,6 +126,12 @@ esac
 
 # 上线阶段才校验 CP/token（仅下载时无需）。
 if [ "$DOWNLOAD_ONLY" != "1" ]; then
+    if [ "$TLS_OPTIONS_SET" = 1 ]; then
+        case "${JIANMANAGER_GRPC_TLS_ENABLED:-}" in
+            1|t|T|true|TRUE|True) : ;;
+            *) echo "错误: 指定 CA 或服务名需要同时开启 --grpc-tls" >&2; exit 1 ;;
+        esac
+    fi
     if [ -z "$CONTROL_PLANE" ]; then
         echo "错误: 缺少 --control-plane（上线阶段必填）" >&2; usage; exit 1
     fi
@@ -376,12 +398,26 @@ if [ "$INSTALL_SERVICE" = "1" ]; then
     # 首次启动：worker 无配置 → 自启 setup，读环境里的 CP/token/节点名等完成写配置 + 注册 +
     # 持久化身份 + 转 run。注册成功后落本地身份文件，后续重启 worker 判「已配置」直接 run、不再用 token。
     # token 经服务进程环境注入（一次性），不写入任何配置文件。
-    SVC_ENV="Environment=JIANMANAGER_CONTROL_PLANE=$CONTROL_PLANE
+    SVC_ENV="Environment=JIANMANAGER_CONTROL_PLANE_GRPC=$CONTROL_PLANE
 Environment=JIANMANAGER_ENROLL_TOKEN=$TOKEN
 Environment=JIANMANAGER_WS_PORT=$WS_PORT
 Environment=JIANMANAGER_DATA_DIR=$DATA_DIR"
     [ -z "$NODE_NAME" ] || SVC_ENV="$SVC_ENV
 Environment=JIANMANAGER_NODE_NAME=$NODE_NAME"
+    # systemd 不继承安装 shell 的环境。仅转交显式值，避免重装时用默认值覆盖已有配置。
+    # 双引号保护路径里的空格，百分号需加倍以免触发 systemd 说明符展开。
+    append_tls_env() {
+        [ -n "$2" ] || return 0
+        case "$2" in
+            *[[:cntrl:]]*) echo "错误: $1 不接受控制字符" >&2; exit 1 ;;
+        esac
+        escaped=$(printf '%s' "$2" | sed -e 's/[\\"]/\\&/g' -e 's/%/%%/g')
+        SVC_ENV="$SVC_ENV
+Environment=\"$1=$escaped\""
+    }
+    append_tls_env JIANMANAGER_GRPC_TLS_ENABLED "${JIANMANAGER_GRPC_TLS_ENABLED:-}"
+    append_tls_env JIANMANAGER_GRPC_TLS_CA_FILE "${JIANMANAGER_GRPC_TLS_CA_FILE:-}"
+    append_tls_env JIANMANAGER_GRPC_TLS_SERVER_NAME "${JIANMANAGER_GRPC_TLS_SERVER_NAME:-}"
     cat > "$UNIT" <<UNIT_EOF
 [Unit]
 Description=JianManager Worker Node

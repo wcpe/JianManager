@@ -2,9 +2,13 @@ package process
 
 import (
 	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -87,4 +91,87 @@ func TestWorldBackupRejectsUncertainStateAndLiveProcesses(t *testing.T) {
 	defer release()
 	m.SetForeignRuntimes(map[string]ForeignRuntime{id: {PID: os.Getpid()}})
 	require.ErrorIs(t, m.CheckWorldBackupStopped(ctx, id), ErrWorldBackupNotStopped)
+}
+
+func TestWorldBackupRestoreReservationIsScopedAndReentrantSafe(t *testing.T) {
+	m := NewManager(t.TempDir())
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	for _, id := range []string{"target", "other"} {
+		require.NoError(t, m.Create(id, id, "test", "", t.TempDir(), nil, false, ProcessTypeDirect, "", "", 0, 0))
+	}
+	inst := m.instances["target"]
+	inst.State = StateCrashed
+	_, release, err := m.BeginBackupRestore(ctx, "target")
+	require.NoError(t, err)
+	defer release()
+	require.ErrorIs(t, m.CheckWorldBackupStopped(ctx, "target"), ErrWorldBackupNotStopped)
+	require.ErrorIs(t, m.StartContext(ctx, "target"), ErrWorldBackupInProgress)
+	require.ErrorIs(t, m.Remove("target"), ErrWorldBackupInProgress)
+	_, _, err = m.BeginBackupRestore(ctx, "target")
+	require.ErrorIs(t, err, ErrWorldBackupInProgress)
+	_, otherRelease, err := m.BeginWorldBackup(ctx, "other")
+	require.NoError(t, err)
+	defer otherRelease()
+	release()
+	inst.State = StateStopped
+	_, finish, err := m.BeginWorldBackup(ctx, "target")
+	require.NoError(t, err)
+	defer finish()
+	release()
+	_, _, err = m.BeginBackupRestore(ctx, "target")
+	require.ErrorIs(t, err, ErrWorldBackupInProgress)
+	finish()
+	inst.State = StateRunning
+	_, _, err = m.BeginBackupRestore(ctx, "target")
+	require.ErrorIs(t, err, ErrWorldBackupNotStopped)
+}
+
+func TestWorldBackupChecksDockerRestartPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name, response string
+		allowed        bool
+	}{
+		{"已退出且禁重启", `{"State":{"Status":"exited"},"HostConfig":{"RestartPolicy":{"Name":"no"}}}`, true},
+		{"刚创建且禁重启", `{"State":{"Status":"created"},"HostConfig":{"RestartPolicy":{"Name":"no"}}}`, true},
+		{"已退出但总是重启", `{"State":{"Status":"exited"},"HostConfig":{"RestartPolicy":{"Name":"always"}}}`, false},
+		{"手工停止例外", `{"State":{"Status":"exited"},"HostConfig":{"RestartPolicy":{"Name":"unless-stopped"}}}`, false},
+		{"失败自动重启", `{"State":{"Status":"exited"},"HostConfig":{"RestartPolicy":{"Name":"on-failure"}}}`, false},
+		{"缺少主机配置", `{"State":{"Status":"exited"}}`, false},
+		{"缺少策略", `{"State":{"Status":"created"},"HostConfig":{}}`, false},
+		{"运行中", `{"State":{"Status":"running"},"HostConfig":{"RestartPolicy":{"Name":"no"}}}`, false},
+		{"状态冲突", `{"State":{"Status":"exited","Restarting":true},"HostConfig":{"RestartPolicy":{"Name":"no"}}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// 仅在回环端口模拟本次检查，不依赖节点上的 Docker 守护进程。
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/_ping") {
+					w.Header().Set("API-Version", "1.47")
+					return
+				}
+				if !strings.HasSuffix(r.URL.Path, "/containers/"+containerNamePrefix+"docker/json") {
+					t.Errorf("意外检查路径 %s", r.URL.Path)
+					http.Error(w, "请求错误", http.StatusBadRequest)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprint(w, tc.response)
+			}))
+			defer srv.Close()
+			t.Setenv("DOCKER_HOST", "tcp://"+srv.Listener.Addr().String())
+			t.Setenv("DOCKER_TLS_VERIFY", "")
+			t.Setenv("DOCKER_CERT_PATH", "")
+			m := NewManager(t.TempDir())
+			require.NoError(t, m.Create("docker", "docker", "", "", t.TempDir(), nil, false, ProcessTypeDocker, "", "", 0, 0))
+			_, release, err := m.BeginWorldBackup(t.Context(), "docker")
+			if release != nil {
+				defer release()
+			}
+			if tc.allowed {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, ErrWorldBackupNotStopped)
+			}
+		})
+	}
 }

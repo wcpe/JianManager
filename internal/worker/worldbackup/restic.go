@@ -94,8 +94,13 @@ func (b *boundedOutput) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func execute(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
+func (job *stagingDir) execute(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "restic", args...)
+	release, err := job.holdForCommand(cmd)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	cmd.WaitDelay = 3 * time.Second
 	cmd.Dir, cmd.Env = dir, env
 	stdout := &boundedOutput{limit: 16 << 20}
@@ -121,7 +126,8 @@ func execute(ctx context.Context, dir string, env []string, args ...string) ([]b
 		}
 		return nil, errOutput
 	}
-	if stdout.truncated {
+	// 工具可能跳过无法解码的快照并只打印警告。这样的清单不能证明旧快照已不存在。
+	if stdout.truncated || args[0] == "snapshots" && (stderr.truncated || len(bytes.TrimSpace(stderr.buf.Bytes())) != 0) {
 		return nil, errOutput
 	}
 	return stdout.buf.Bytes(), nil
@@ -195,70 +201,117 @@ type snapshot struct {
 	Tags []string `json:"tags"`
 }
 
-func (r *repository) snapshots() (map[string]snapshot, error) {
-	data, err := r.command("snapshots", "--host", r.host, "--tag", r.tag)
+func (r *repository) owns(s snapshot) bool {
+	if s.Host != r.host || !slices.Contains(s.Tags, r.tag) {
+		return false
+	}
+	// 同时声称属于多个实例的快照归属不明，不能纳入自动清理。
+	for _, tag := range s.Tags {
+		if strings.HasPrefix(tag, "jm-instance=") && tag != r.tag {
+			return false
+		}
+	}
+	return true
+}
+
+// snapshots 对账时不传任何筛选条件，避免将异标签、异主机误判为缺失。
+// 没有历史需要对账时按新快照完整标识读取，避免拉取全仓清单。
+func (r *repository) snapshots(current string, all bool) (map[string]snapshot, error) {
+	var args []string
+	if !all {
+		args = []string{current}
+	}
+	data, err := r.command("snapshots", args...)
 	if err != nil {
 		return nil, err
 	}
 	var list []snapshot
-	if json.Unmarshal(data, &list) != nil || list == nil {
+	if json.Unmarshal(data, &list) != nil {
 		return nil, errOutput
 	}
-	owned := make(map[string]snapshot, len(list))
+	inventory := make(map[string]snapshot, len(list))
 	for _, s := range list {
-		if !fullID.MatchString(s.ID) {
+		if !fullID.MatchString(s.ID) || inventory[s.ID].ID != "" {
 			return nil, errOutput
 		}
-		if s.Host == r.host && slices.Contains(s.Tags, r.tag) {
-			owned[s.ID] = s
-		}
+		inventory[s.ID] = s
 	}
-	return owned, nil
+	if s := inventory[current]; !r.owns(s) || !slices.Contains(s.Tags, r.runTag) {
+		return nil, errOutput
+	}
+	return inventory, nil
 }
 
-func (r *repository) retain(req *workerpb.CreateWorldBackupRequest, res *workerpb.CreateWorldBackupResponse, owned map[string]snapshot) error {
-	if len(req.KnownSnapshotIds) > 0 && req.ExpectedRepositoryId != res.RepositoryId {
+func (r *repository) retain(req *workerpb.CreateWorldBackupRequest, res *workerpb.CreateWorldBackupResponse, inventory map[string]snapshot) error {
+	if len(req.KnownSnapshotIds) == 0 {
+		return nil
+	}
+	if req.ExpectedRepositoryId != res.RepositoryId {
 		return errRepo
 	}
 	remaining := req.KeepLast - 1
-	delete(owned, res.SnapshotId)
-	var remove []string
+	seen := make(map[string]bool, len(req.KnownSnapshotIds))
+	var missing, remove []string
 	for _, id := range req.KnownSnapshotIds {
-		if !fullID.MatchString(id) {
+		if !fullID.MatchString(id) || id == res.SnapshotId {
 			return errOutput
 		}
-		if _, ok := owned[id]; !ok {
+		if seen[id] {
 			continue
 		}
-		delete(owned, id)
-		if remaining > 0 {
+		seen[id] = true
+		s, exists := inventory[id]
+		switch {
+		case !exists:
+			missing = append(missing, id)
+		case !r.owns(s):
+			continue
+		case remaining > 0:
 			remaining--
-			continue
+		default:
+			remove = append(remove, id)
 		}
-		remove = append(remove, id)
 	}
-	// 一批只传已知且同属本实例的完整标识，禁止让工具按整仓策略推断范围。
+	if len(missing)+len(remove) == 0 {
+		return nil
+	}
+	// 每批操作前核实仓库身份。即使仅对账历史缺失项，也需要再次确认仓库身份。
+	if id, err := r.identity(); err != nil || id != res.RepositoryId {
+		return errRepo
+	}
+	if len(remove) == 0 {
+		res.RemovedSnapshotIds = missing
+		return nil
+	}
+	var forgetErr error
+	attempted := 0
 	for batch := range slices.Chunk(remove, 128) {
-		if id, err := r.identity(); err != nil || id != res.RepositoryId {
-			return errRepo
-		}
-		_, forgetErr := r.command("forget", batch...)
-		after, err := r.snapshots()
-		if err != nil || after[res.SnapshotId].ID == "" {
-			return errOutput
-		}
-		for _, id := range batch {
-			if _, exists := after[id]; exists {
-				forgetErr = errOutput
-			} else {
-				res.RemovedSnapshotIds = append(res.RemovedSnapshotIds, id)
+		if attempted > 0 {
+			if id, err := r.identity(); err != nil || id != res.RepositoryId {
+				return errRepo
 			}
 		}
-		if forgetErr != nil {
-			return forgetErr
+		attempted += len(batch)
+		if _, forgetErr = r.command("forget", batch...); forgetErr != nil {
+			break
 		}
 	}
-	return nil
+	// 多批共享一次终态清单。命令部分失败时仍只回传已证实缺失的已知项。
+	after, err := r.snapshots(res.SnapshotId, true)
+	if err != nil {
+		return err
+	}
+	if id, err := r.identity(); err != nil || id != res.RepositoryId {
+		return errRepo
+	}
+	for _, id := range append(missing, remove[:attempted]...) {
+		if _, exists := after[id]; exists {
+			forgetErr = errOutput
+		} else {
+			res.RemovedSnapshotIds = append(res.RemovedSnapshotIds, id)
+		}
+	}
+	return forgetErr
 }
 
 func failureCode(err error, fallback string) string {
@@ -284,6 +337,7 @@ func failureCode(err error, fallback string) string {
 
 func newRepository(ctx context.Context, req *workerpb.CreateWorldBackupRequest, job string, env []string, run runner) *repository {
 	// 工具的临时文件与待上传目录分离，避免把本次工具缓存纳入快照。
-	env = append(env, "HOME="+job, "TMPDIR="+job, "TEMP="+job, "TMP="+job, "RESTIC_CACHE_DIR="+job)
+	tmp := filepath.Join(job, "tmp")
+	env = append(env, "HOME="+tmp, "TMPDIR="+tmp, "TEMP="+tmp, "TMP="+tmp, "RESTIC_CACHE_DIR="+tmp)
 	return &repository{ctx: ctx, run: run, dir: filepath.Join(job, "data"), host: "jm-" + req.InstanceUuid, tag: "jm-instance=" + req.InstanceUuid, runTag: "jm-run=" + req.RunId, env: env}
 }

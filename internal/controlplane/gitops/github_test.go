@@ -59,7 +59,7 @@ func TestGitOpsClient(t *testing.T) {
 // TestGitOpsUpstreamErrors 验证错误分类与固定摘要，禁止透出上游错误正文。
 func TestGitOpsUpstreamErrors(t *testing.T) {
 	for _, tc := range []struct {
-		status                         int
+		status                            int
 		body, remaining, retryAfter, code string
 	}{
 		{401, "fixture-value", "", "", "GITHUB_AUTH"}, {403, "fixture-value", "", "", "GITHUB_AUTH"},
@@ -117,7 +117,8 @@ func TestGitOpsBindingValidation(t *testing.T) {
 		return nil, context.Canceled
 	})
 	defer s.Close()
-	for _, bad := range []string{"", "/main", "a//b", "refs/../b", "feature/.hidden", "feature/one.lock", "-x", "feature/test.", "bad ref", "@{index}", "branch?x", "branch:tag", "bad\\ref", "a#\n"} {
+	require.True(t, validBranch(strings.Repeat("支", 85)))
+	for _, bad := range []string{"", "/main", "a//b", "refs/../b", "feature/.hidden", "feature/one.lock", "-x", "feature/test.", "bad ref", "@{index}", "branch?x", "branch:tag", "bad\\ref", "a#\n", "a\x01b", "a\x7fb", strings.Repeat("支", 85) + "a"} {
 		b := binding()
 		b.Branch = bad
 		_, err := s.Save(t.Context(), b)

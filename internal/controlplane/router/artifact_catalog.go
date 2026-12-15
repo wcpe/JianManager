@@ -24,9 +24,7 @@ func (h artifactCatalogHandler) registerRoutes(rg *gin.RouterGroup) {
 		// 目录跨全部实例，节点运维权限不代表可查看所有资产的使用关系。
 		if !middleware.IsPlatformAdmin(c) {
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "FORBIDDEN"})
-			return
 		}
-		c.Next()
 	})
 	group.GET("", h.list)
 	group.GET("/assets/:id", h.detail)
@@ -67,26 +65,43 @@ func (h artifactCatalogHandler) register(c *gin.Context) {
 	uid := middleware.GetUserID(c)
 	var versionID uint
 	var created bool
-	var code string
-	// 仅审计资产、版本 ID 和登记结果，畸形请求中的路径或多余字段不得进入审计记录。
+	// 审计只记录固定说明和业务码，默认按内部失败记账，避免异常中断时误记成功。
+	code, reason := "INTERNAL_ERROR", "制品版本登记失败"
 	defer func() {
 		if h.audit != nil {
 			detail := fmt.Sprintf(`{"versionId":%d,"created":%t}`, versionID, created)
-			h.audit.RecordResultSafe(uid, "artifact_catalog.register", "asset", strconv.FormatUint(uint64(req.AssetID), 10), detail, c.ClientIP(), code == "", code)
+			if code != "" {
+				detail = fmt.Sprintf(`{"versionId":%d,"created":%t,"reason":%q}`, versionID, created, code)
+			}
+			h.audit.RecordResultSafe(uid, "artifact_catalog.register", "asset", strconv.FormatUint(uint64(req.AssetID), 10), detail, c.ClientIP(), code == "", reason)
 		}
 	}()
 	decoder := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&req) != nil || decoder.Decode(&struct{}{}) != io.EOF {
-		code = catalogError(c, service.ErrInvalidCatalogRequest)
+		code, reason = catalogError(c, service.ErrInvalidCatalogRequest), "请求格式不符合登记契约"
 		return
 	}
 	entry, fresh, err := h.catalog.Register(c.Request.Context(), req, uid)
 	if err != nil {
 		code = catalogError(c, err)
+		switch {
+		case errors.Is(err, service.ErrInvalidCatalogRequest):
+			reason = "登记参数不符合约定"
+		case errors.Is(err, service.ErrAssetNotFound):
+			reason = "关联资产不存在"
+		case errors.Is(err, service.ErrCatalogVersionConflict):
+			reason = "该版本身份已绑定其他摘要"
+		case errors.Is(err, service.ErrCatalogAssetType):
+			reason = "关联资产类型不匹配"
+		case errors.Is(err, service.ErrCatalogAssetUnavailable):
+			reason = "关联资产存储状态或文件不可用"
+		case errors.Is(err, service.ErrChecksumMismatch):
+			reason = "资产记录或实际文件摘要不匹配"
+		}
 		return
 	}
-	versionID, created = *entry.ID, fresh
+	versionID, created, code = *entry.ID, fresh, ""
 	status := http.StatusOK
 	if created {
 		status = http.StatusCreated

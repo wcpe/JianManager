@@ -44,6 +44,9 @@ func (g *sourceTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		if strings.Contains(r.URL.Path, "/broken/") {
 			status = 503
 			body = fakeReadToken
+		} else if strings.Contains(r.URL.Path, "/missing/") {
+			status = 404
+			body = fakeReadToken
 		}
 	}
 	return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
@@ -93,11 +96,16 @@ func TestGitOpsRoutes(t *testing.T) {
 	w = makeRequest(r, "GET", strings.Replace(branches, "repo=config", "repo=broken", 1), nil, admin)
 	require.Equal(t, 502, w.Code)
 	require.JSONEq(t, `{"error":"GITHUB_UNAVAILABLE"}`, w.Body.String())
+	w = makeRequest(r, "GET", strings.Replace(branches, "repo=config", "repo=missing", 1), nil, admin)
+	require.Equal(t, 502, w.Code)
+	require.JSONEq(t, `{"error":"BRANCH_NOT_FOUND"}`, w.Body.String())
 	b := sourceBinding()
 	w = makeRequest(r, "PUT", sourcePath, b, admin)
 	require.Equal(t, 200, w.Code, w.Body.String())
 	src := parseJSON(t, w)
-	require.Len(t, src, 15)
+	require.Len(t, src, 16)
+	require.Contains(t, src, "retryAt")
+	require.Nil(t, src["retryAt"])
 	require.EqualValues(t, 1, src["revision"])
 	require.Nil(t, src["lastAttemptAt"])
 	require.Nil(t, src["lastSuccessAt"])
@@ -178,6 +186,57 @@ func TestGitOpsInvalidInput(t *testing.T) {
 	}
 }
 
+// TestGitOpsBindingSize 正文总长度包含尾随数据，分块传输与显式长度遵循同一上限。
+func TestGitOpsBindingSize(t *testing.T) {
+	r, db, transport, admin, _ := sourceRouter(t)
+	b := sourceBinding()
+	b["enabled"] = false
+	encoded, err := json.Marshal(b)
+	require.NoError(t, err)
+	atLimit := string(encoded) + strings.Repeat(" ", (16<<10)-len(encoded))
+	put := func(body string, chunked bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPut, sourcePath, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+admin)
+		req.Header.Set("Content-Type", "application/json")
+		if chunked {
+			req.ContentLength = -1
+			req.TransferEncoding = []string{"chunked"}
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+	for _, body := range []string{atLimit + " ", string(encoded) + "{}" + strings.Repeat(" ", 16<<10), `{"owner":"` + strings.Repeat("x", 16<<10)} {
+		for _, chunked := range []bool{false, true} {
+			w := put(body, chunked)
+			require.Equal(t, 413, w.Code)
+			require.JSONEq(t, `{"error":"PAYLOAD_TOO_LARGE"}`, w.Body.String())
+		}
+	}
+	require.Equal(t, 400, put(string(encoded)+"{}", false).Code)
+	require.Equal(t, 400, put(strings.Replace(string(encoded), "main", "\xff", 1), true).Code)
+	var n int64
+	require.NoError(t, db.Model(&model.GitOpsSource{}).Count(&n).Error)
+	require.Zero(t, n)
+	require.Equal(t, 200, put(atLimit, true).Code)
+	require.Zero(t, transport.calls.Load())
+}
+
+// TestGitOpsRetryAt 最早重试时刻供管理页展示，同一令牌下修改绑定不能跳过等待。
+func TestGitOpsRetryAt(t *testing.T) {
+	r, db, transport, admin, _ := sourceRouter(t)
+	until := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
+	b := model.GitOpsBinding{Revision: 1, Owner: "team", Repo: "config", Branch: "main", Enabled: true, PollSeconds: 30, TokenEnv: "JM_GITOPS_TOKEN_TEST"}
+	require.NoError(t, db.Create(&model.GitOpsSource{ID: 1, GitOpsBinding: b, State: "error", RetryAt: &until, LastErrorCode: "GITHUB_RATE_LIMITED"}).Error)
+	w := makeRequest(r, "GET", sourcePath, nil, admin)
+	require.Equal(t, until.Format(time.RFC3339), parseJSON(t, w)["retryAt"])
+	b.PollSeconds = 60
+	w = makeRequest(r, "PUT", sourcePath, b, admin)
+	require.Equal(t, 200, w.Code)
+	require.Equal(t, until.Format(time.RFC3339), parseJSON(t, w)["retryAt"])
+	require.Zero(t, transport.calls.Load())
+}
+
 // TestGitOpsWebhook 验证原始字节签名、推送过滤、重复投递、停用及消息上限。
 func TestGitOpsWebhook(t *testing.T) {
 	r, db, transport, admin, logs := sourceRouter(t)
@@ -218,7 +277,12 @@ func TestGitOpsWebhook(t *testing.T) {
 		require.JSONEq(t, `{"accepted":true}`, w.Body.String())
 	}
 	require.Eventually(t, func() bool { return db.Take(&src).Error == nil && src.State == "ready" && src.Trigger == "webhook" }, time.Second*3, 5*time.Millisecond)
-	require.Greater(t, transport.calls.Load(), before)
+	// 已受理的投递标识也要先验签、匹配完整目标，不能用去重结果代替校验。
+	require.Equal(t, 401, post(push, "push", "invalid-key").Code)
+	w := post(strings.Replace(push, "main", "Main", 1), "push", fakeHookSecret)
+	require.Equal(t, 202, w.Code)
+	require.JSONEq(t, `{"accepted":false}`, w.Body.String())
+	require.Equal(t, before+1, transport.calls.Load())
 	require.Equal(t, strings.Repeat("a", 40), src.Commit)
 	var count int64
 	require.NoError(t, db.Model(&model.GitOpsObservation{}).Count(&count).Error)

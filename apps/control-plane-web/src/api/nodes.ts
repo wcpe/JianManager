@@ -33,6 +33,8 @@ export interface IssuedEnrollToken {
   nodeName: string
   /** CP 对外公布的 gRPC 地址（host:port），写入一键命令。 */
   controlPlaneGrpc: string
+  /** 旧控制面未返回此项时，沿用原有的安装命令。 */
+  grpcTlsEnabled?: boolean
   /** CP 托管安装脚本的基址（scheme://host），供前端拼「手动安装步骤」兜底命令。 */
   scriptBaseUrl: string
   installCommandLinux: string

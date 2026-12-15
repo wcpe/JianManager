@@ -219,6 +219,30 @@ describe('NodesPage（mock 假后端）', () => {
     expect(await screen.findByText(/不写入 worker\.yml/)).toBeInTheDocument()
   })
 
+  it('添加节点向导把控制面的 TLS 开关带入分步安装与手动连接命令', async () => {
+    loginMockUser()
+    stubInstances()
+    server.use(http.post(API('/nodes/enroll-token'), () => HttpResponse.json({
+      token: 'jmet_setup',
+      controlPlaneGrpc: 'cp.example:9100',
+      grpcTlsEnabled: true,
+      scriptBaseUrl: 'https://cp.example',
+      installCommandLinux: 'linux-install',
+      installCommandWindows: 'windows-install',
+      expiresAt: '2030-01-01T00:00:00Z',
+    })))
+    const user = userEvent.setup()
+    renderWithProviders(<NodesPage />)
+    await user.click(await screen.findByRole('button', { name: '添加节点' }))
+    await user.click(await screen.findByRole('button', { name: '生成一键命令' }))
+    await screen.findByText('linux-install')
+    expect(screen.getByText(/^sh install-worker\.sh /)).toHaveTextContent('--grpc-tls')
+    expect(screen.getByText(/^\. \.\\install-worker\.ps1; Install-JianManagerWorker /)).toHaveTextContent('-GrpcTls')
+    await user.click(await screen.findByRole('tab', { name: '手动连接' }))
+    expect(screen.getByText(/worker --control-plane /)).toHaveTextContent('JIANMANAGER_GRPC_TLS_ENABLED=true')
+    expect(screen.getByText(/worker\.exe --control-plane /)).toHaveTextContent('JIANMANAGER_GRPC_TLS_ENABLED')
+  })
+
   it('URL 带 ?node=2&tab=monitor 时深链选中 beta 并激活监控分段', async () => {
     loginMockUser()
     stubInstances()

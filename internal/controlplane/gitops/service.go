@@ -15,13 +15,14 @@ import (
 
 // Service 管理单个配置源，每个控制面进程仅装配一次。
 type Service struct {
-	store   repository
-	github  githubClient
-	ctx     context.Context
-	cancel  context.CancelFunc
-	done    chan struct{}
-	wake    chan struct{}
-	pending atomic.Pointer[signal]
+	store      repository
+	github     githubClient
+	ctx        context.Context
+	cancel     context.CancelFunc
+	done       chan struct{}
+	wake       chan struct{}
+	pending    atomic.Pointer[signal]
+	deliveries deliveryWindow
 }
 
 type signal struct {

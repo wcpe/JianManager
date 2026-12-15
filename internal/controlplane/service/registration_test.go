@@ -22,7 +22,9 @@ func newRegTestDB(t *testing.T) *gorm.DB {
 		t.Cleanup(func() { _ = sqlDB.Close() })
 	}
 	require.NoError(t, db.AutoMigrate(&model.Node{}, &model.Instance{}, &model.ServerRegistration{}, &model.Network{}, &model.NetworkMember{}, &model.GroupInstance{},
-		&model.Backup{}, &model.InstanceSnapshot{}))
+		&model.Backup{}, &model.InstanceSnapshot{},
+		// 删除事务内会级联清理实例的世界备份策略（R-02），缺表会让删除报错。
+		&model.WorldBackupPolicy{}))
 	return db
 }
 

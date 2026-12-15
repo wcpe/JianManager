@@ -19,6 +19,12 @@ type Binding = { id: number; currentAssetId: number; previousAssetId: number }
 const versions = db<MockVersion>('artifactCatalogVersions')
 const keyPattern = /^[a-z0-9][a-z0-9._-]{0,63}$/
 const shaPattern = /^[0-9a-f]{64}$/i
+const registrationFields = new Set(['assetId', 'type', 'packageKey', 'sourceKey', 'version', 'sha256'])
+
+function positiveInt(value: string) {
+  const parsed = Number(value)
+  return /^\d+$/.test(value) && Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 0
+}
 
 // 资产集合在节点模块播种，必须在处理请求时再取，否则会抢先注册为空集合。
 function getAssets() {
@@ -78,10 +84,10 @@ export const handlers = [
     const type = params.get('type')
     const state = params.get('state')
     const keyword = params.get('keyword')?.trim().toLowerCase()
-    const page = Number(params.get('page') ?? 1)
-    const pageSize = Number(params.get('pageSize') ?? 20)
+    const page = positiveInt(params.get('page') ?? '1')
+    const pageSize = Math.min(positiveInt(params.get('pageSize') ?? '20'), 100)
     if ((type && type !== 'core' && type !== 'plugin') || (state && !['pending', 'registered', 'unavailable'].includes(state))
-      || !Number.isInteger(page) || page < 1 || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100) {
+      || !page || !pageSize) {
       return failure(400, 'INVALID_REQUEST')
     }
     const rows = getAssets().list((a) => (a.type === 'core' || a.type === 'plugin') && (!type || type === a.type))
@@ -90,16 +96,17 @@ export const handlers = [
         const registered = versions.list((v) => v.assetId === asset.id).sort((a, b) => b.id - a.id)
         return registered.length ? registered.map((v) => entry(asset, v)) : [entry(asset)]
       })
-      .filter((row) => (!state || row.state === state) && (!keyword || [row.type, row.assetName, row.packageKey, row.sourceKey, row.version]
+      .filter((row) => (!state || row.state === state) && (!keyword || [row.assetName, row.packageKey, row.sourceKey, row.version]
         .some((field) => field.toLowerCase().includes(keyword))))
     return HttpResponse.json({ items: rows.slice((page - 1) * pageSize, page * pageSize), total: rows.length, page, pageSize })
   }),
   domainRoute('get', '/artifact-catalog/assets/:id', (info) => {
     const denied = requirePlatformAdmin(info)
     if (denied) return denied
-    const asset = getAssets().get(Number(info.params.id))
-    if (!asset) return failure(404, 'ASSET_NOT_FOUND')
-    if (asset.type !== 'core' && asset.type !== 'plugin') return failure(422, 'ASSET_TYPE_MISMATCH')
+    const assetId = positiveInt(String(info.params.id))
+    if (!assetId) return failure(400, 'INVALID_REQUEST')
+    const asset = getAssets().get(assetId)
+    if (!asset || (asset.type !== 'core' && asset.type !== 'plugin')) return failure(404, 'ASSET_NOT_FOUND')
     return HttpResponse.json({
       assetId: asset.id,
       versions: versions.list((v) => v.assetId === asset.id).sort((a, b) => b.id - a.id).map((v) => entry(asset, v)),
@@ -109,8 +116,16 @@ export const handlers = [
   domainRoute('post', '/artifact-catalog', async (info) => {
     const denied = requirePlatformAdmin(info)
     if (denied) return denied
-    const body = await info.request.json().catch(() => null) as Partial<MockVersion> | null
-    if (!body || !body.assetId || !Number.isSafeInteger(body.assetId) || body.assetId < 1
+    const raw = await info.request.arrayBuffer()
+    if (raw.byteLength > 16 * 1024) return failure(400, 'INVALID_REQUEST')
+    let body: Partial<MockVersion> | null
+    try {
+      body = JSON.parse(new TextDecoder().decode(raw)) as Partial<MockVersion> | null
+    } catch {
+      return failure(400, 'INVALID_REQUEST')
+    }
+    if (!body || Object.keys(body).some((key) => !registrationFields.has(key))
+      || !body.assetId || !Number.isSafeInteger(body.assetId) || body.assetId < 1
       || (body.type !== 'core' && body.type !== 'plugin')
       || typeof body.packageKey !== 'string' || !keyPattern.test(body.packageKey)
       || typeof body.sourceKey !== 'string' || !keyPattern.test(body.sourceKey)

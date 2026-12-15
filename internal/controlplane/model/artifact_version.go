@@ -1,6 +1,10 @@
 package model
 
-import "time"
+import (
+	"time"
+
+	"gorm.io/gorm"
+)
 
 const (
 	// ServerProbePackageKey 是 ServerProbe 制品包的稳定机器键。
@@ -42,7 +46,8 @@ type ArtifactVersion struct {
 	ID             uint       `gorm:"primaryKey" json:"id"`
 	PackageID      uint       `gorm:"not null;index" json:"packageId"`
 	SourceID       uint       `gorm:"not null;index;uniqueIndex:idx_artifact_versions_source_version" json:"sourceId"`
-	Version        string     `gorm:"type:varchar(128);not null;uniqueIndex:idx_artifact_versions_source_version" json:"version"`
+	Version        string     `gorm:"type:varchar(128);not null" json:"version"`
+	VersionDigest  string     `gorm:"type:char(64);not null;uniqueIndex:idx_artifact_versions_source_version" json:"-"`
 	ReleaseRef     string     `gorm:"type:varchar(255);not null" json:"releaseRef"`
 	AssetName      string     `gorm:"type:varchar(255);not null" json:"assetName"`
 	ExpectedSHA256 string     `gorm:"type:char(64);not null" json:"expectedSha256"`
@@ -54,4 +59,11 @@ type ArtifactVersion struct {
 	UpdatedAt      time.Time  `json:"updatedAt"`
 
 	Asset *Asset `gorm:"foreignKey:AssetID" json:"asset,omitempty"`
+}
+
+// BeforeCreate 从版本原文统一派生身份摘要，避免不同来源依赖数据库默认排序规则。
+// 登记后版本身份不变，后续缓存操作只更新资产和状态。
+func (v *ArtifactVersion) BeforeCreate(_ *gorm.DB) error {
+	v.VersionDigest = IdentityDigest(v.Version)
+	return nil
 }

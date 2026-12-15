@@ -454,13 +454,19 @@ func (s *BinaryVersionService) applyVersionChange(ctx context.Context, inst *mod
 	res := &BinaryVersionResult{
 		InstanceID: inst.ID, FromAssetID: fromAssetID, FromVersion: fromVersion,
 		ToAssetID: asset.ID, ToVersion: asset.Version, ToFilename: plan.Filename,
-		CommandChanged: newCommand != "",
+		StartCommand: newCommand, CommandChanged: newCommand != "",
 	}
 	auditDetail := fmt.Sprintf("asset#%d → asset#%d（%s）", fromAssetID, asset.ID, plan.Filename)
-	taskID := s.provision.tasks.RunAsync(RunSpec{
+	spec := RunSpec{
 		NodeID: inst.NodeID, InstanceID: inst.ID, Kind: model.TaskKindBinaryUpgrade,
 		Title: title, CreatedBy: operatorID, Timeout: binaryVersionChangeTimeout,
-	}, func(taskCtx context.Context, stage func(int, string)) (string, error) {
+	}
+	taskID, err := s.provision.tasks.reserveInstanceTask(spec, nil)
+	if err != nil {
+		return nil, err
+	}
+	res.TaskID = taskID
+	s.provision.tasks.runRegisteredAsync(taskID, spec, func(taskCtx context.Context, stage func(int, string)) (string, error) {
 		// M-4：任务体内取实例互斥锁，把「同实例串行」从入队前检查延伸到真正执行期。
 		releaseOp := s.lockInstanceOperation(inst.ID)
 		if releaseOp != nil {
@@ -485,17 +491,12 @@ func (s *BinaryVersionService) applyVersionChange(ctx context.Context, inst *mod
 			s.recordVersionAudit(operatorID, action, inst.ID, auditDetail, false, err.Error())
 			return "", err
 		}
-		res.StartCommand = newCommand
-		// M-6：审计写在终态（成功），失败路径在上方各分支补写。
+		// 审计写在终态，失败路径在上方各分支补写。
 		s.recordVersionAudit(operatorID, action, inst.ID, auditDetail, true, "")
 		slog.Info("二进制版本变更完成", "instance", inst.Name, "instanceId", inst.ID,
 			"direction", direction, "fromAsset", fromAssetID, "toAsset", asset.ID, "filename", plan.Filename)
 		return "", nil
 	})
-	if taskID == "" {
-		return nil, errors.New("登记版本变更任务失败")
-	}
-	res.TaskID = taskID
 	return res, nil
 }
 
@@ -591,24 +592,9 @@ func bindingStartCommandAt(inst *model.Instance, plan *binaryFetchPlan) string {
 	return deriveBinaryStartCommand(plan.Filename)
 }
 
-// ensureNoInflightOperation 拒绝「同实例已有在途破坏性操作」的新版本变更（M-4）。
-//
-// 覆盖世界备份：备份按相对路径打包工作目录，版本变更在途中替换二进制并改写启动命令，
-// 交错会让备份命中源变化或把变更后的内容静默记入同一快照。
+// 取件计划可能需要访问存储，先快速拒绝已知冲突，真正登记时在实例行锁内再次检查。
 func (s *BinaryVersionService) ensureNoInflightOperation(instanceID uint) error {
-	var count int64
-	if err := s.db.Model(&model.Task{}).
-		Where("instance_id = ? AND kind IN ? AND state IN ?", instanceID,
-			[]string{model.TaskKindSnapshotCreate, model.TaskKindSnapshotRollback, model.TaskKindBinaryUpgrade, model.TaskKindWorldBackup},
-			[]model.TaskState{model.TaskStatePending, model.TaskStateRunning}).
-		Count(&count).Error; err != nil {
-		slog.Warn("查询实例在途操作失败（继续执行）", "instanceId", instanceID, "error", err)
-		return nil
-	}
-	if count > 0 {
-		return fmt.Errorf("%w：同实例已有在途操作（快照创建/回滚、版本变更或世界备份），请等待其完成", ErrBinaryVersionOperationInFlight)
-	}
-	return nil
+	return ensureInstanceTaskAllowed(s.db, instanceID, model.TaskKindBinaryUpgrade)
 }
 
 // lockInstanceOperation 取实例互斥锁（M-4）；未装配实例服务时返回 nil。

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -153,6 +154,12 @@ func (s *TaskService) RunAsync(spec RunSpec, work func(ctx context.Context, stag
 		slog.Error("登记长操作任务失败", "kind", spec.Kind, "title", spec.Title, "error", err)
 		return ""
 	}
+	s.runRegisteredAsync(taskID, spec, work)
+	return taskID
+}
+
+// runRegisteredAsync 只推进已提交的任务，避免异步执行先于占位事务提交。
+func (s *TaskService) runRegisteredAsync(taskID string, spec RunSpec, work func(context.Context, func(int, string)) (string, error)) {
 	timeout := spec.Timeout
 	if timeout <= 0 {
 		timeout = 30 * time.Minute
@@ -187,7 +194,6 @@ func (s *TaskService) RunAsync(spec RunSpec, work func(ctx context.Context, stag
 			slog.Warn("标记长操作任务成功状态失败", "taskId", taskID, "error", err)
 		}
 	}()
-	return taskID
 }
 
 // TaskListFilter 任务列表筛选条件。零值字段表示不限制。
@@ -302,15 +308,34 @@ func (s *TaskService) Cancel(access *UserAccess, taskID string) error {
 	if t.State.IsTerminal() {
 		return ErrTaskAlreadyTerminal
 	}
-	if t.Kind == model.TaskKindWorldBackup && s.cancelWorldBackup != nil {
-		result := s.db.Model(&model.Task{}).Where("task_id = ? AND state IN ?", taskID, []model.TaskState{model.TaskStatePending, model.TaskStateRunning}).Update("cancel_requested", true)
+	// 这些任务由控制面编排，离线也不能证明覆盖操作已退出。只登记意图，等待执行体
+	// 按真实结果收尾后释放实例占位。世界备份额外中断节点调用，不走心跳取消。
+	if t.Kind == model.TaskKindWorldBackup || slices.Contains(localInstanceTaskKinds, t.Kind) {
+		result := s.db.Model(&model.Task{}).Where("task_id = ? AND state IN ? AND cancel_requested = ?", taskID,
+			[]model.TaskState{model.TaskStatePending, model.TaskStateRunning}, false).Update("cancel_requested", true)
 		if result.Error != nil {
 			return result.Error
 		}
 		if result.RowsAffected == 0 {
-			return ErrTaskAlreadyTerminal
+			// 重复请求可能没有改变任何字段。重新读取以区分幂等命中和并发终态。
+			var current model.Task
+			err := s.db.Select("state", "cancel_requested").Where("task_id = ?", taskID).Take(&current).Error
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrTaskNotFound
+			}
+			if err != nil {
+				return err
+			}
+			if current.State.IsTerminal() {
+				return ErrTaskAlreadyTerminal
+			}
+			if !current.CancelRequested {
+				return errors.New("未能登记任务停止请求")
+			}
 		}
-		s.cancelWorldBackup(taskID)
+		if t.Kind == model.TaskKindWorldBackup && s.cancelWorldBackup != nil {
+			s.cancelWorldBackup(taskID)
+		}
 		return nil
 	}
 	if t.State == model.TaskStatePending || !s.nodeOnline(t.NodeID) {
@@ -343,7 +368,7 @@ func (s *TaskService) PendingCancelTaskIDsByNodeUUID(nodeUUID string) []string {
 	var ids []string
 	s.db.Model(&model.Task{}).
 		Joins("JOIN nodes ON nodes.id = tasks.node_id").
-		Where("tasks.kind <> ?", model.TaskKindWorldBackup).
+		Where("tasks.kind <> ? AND tasks.kind NOT IN ?", model.TaskKindWorldBackup, localInstanceTaskKinds).
 		Where("nodes.uuid = ? AND tasks.cancel_requested = ? AND tasks.state IN ?", nodeUUID, true,
 			[]model.TaskState{model.TaskStatePending, model.TaskStateRunning}).
 		Pluck("tasks.task_id", &ids)
@@ -374,6 +399,10 @@ func (s *TaskService) IngestSnapshots(nodeUUID string, snaps []*workerpb.TaskSna
 			continue
 		}
 
+		// 控制面任务不接受节点心跳终态，避免迟到的回报提前释放工作目录。
+		if t.Kind == model.TaskKindWorldBackup || slices.Contains(localInstanceTaskKinds, t.Kind) {
+			continue
+		}
 		wasTerminal := t.State.IsTerminal()
 		newState := model.TaskState(snap.State)
 

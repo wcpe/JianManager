@@ -193,18 +193,18 @@ func TestWorldBackupFailureAndRetentionBoundaries(t *testing.T) {
 }
 
 func TestWorldBackupRejectsSourceChangesAndLinks(t *testing.T) {
-	for _, change := range []string{"same-size", "added", "removed", "upload"} {
+	for _, change := range []string{"same-size", "added", "removed", "upload", "upload-same-size"} {
 		t.Run(change, func(t *testing.T) {
 			f := setup(t)
 			f.change = func(op string) {
 				if change == "upload" && op == "backup" {
 					f.write("自定义/region/b.mca", "new")
 				}
-				if op != "cat" {
+				if change == "upload-same-size" && op != "backup" || change != "upload-same-size" && op != "cat" {
 					return
 				}
 				switch change {
-				case "same-size":
+				case "same-size", "upload-same-size":
 					p := filepath.Join(f.dir, "plugins/X/store/db")
 					info, err := os.Stat(p)
 					require.NoError(t, err)
@@ -218,7 +218,9 @@ func TestWorldBackupRejectsSourceChangesAndLinks(t *testing.T) {
 			}
 			require.Equal(t, "SOURCE_CHANGED", f.backup().ErrorCode)
 			require.NotContains(t, f.commands, "forget")
-			if change != "upload" {
+			if strings.HasPrefix(change, "upload") {
+				require.Contains(t, f.commands, "backup")
+			} else {
 				require.NotContains(t, f.commands, "backup")
 			}
 		})
@@ -238,6 +240,24 @@ func TestWorldBackupRejectsSourceChangesAndLinks(t *testing.T) {
 	require.NoError(t, os.Remove(filepath.Join(f.dir, "自定义/level.dat")))
 	require.Equal(t, "INVALID_PATH", f.backup().ErrorCode)
 	require.Empty(t, f.commands)
+}
+
+func TestWorldBackupDetectsStagedChangesBeforeUpload(t *testing.T) {
+	f := setup(t)
+	run := func(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
+		if args[0] == "cat" {
+			p := filepath.Join(dir, "plugins/X/store/db")
+			info, err := os.Stat(p)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(p, []byte("edit"), 0600))
+			require.NoError(t, os.Chtimes(p, info.ModTime(), info.ModTime()))
+		}
+		return f.run(ctx, dir, env, args...)
+	}
+	res := create(t.Context(), f.req, f.dir, f.scratch, func() error { return nil }, run)
+	require.Equal(t, "SOURCE_CHANGED", res.ErrorCode)
+	require.NotContains(t, f.commands, "backup")
+	require.NotContains(t, f.commands, "forget")
 }
 
 func TestWorldBackupRejectsBadStorageAndInterruptedCollection(t *testing.T) {

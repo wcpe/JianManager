@@ -1575,7 +1575,7 @@ export const handlers = [
     const existing = assets.find((asset) => asset.type === type && asset.sha256 === sha256)
     if (existing) {
       assets.update(existing.id, { lastUsedAt: new Date().toISOString() })
-      return HttpResponse.json(existing)
+      return HttpResponse.json(assets.get(existing.id) ?? existing, { status: 201 })
     }
     const created = assets.insert({
       type,

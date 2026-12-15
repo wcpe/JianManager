@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 
 	cpgrpc "github.com/wcpe/JianManager/internal/controlplane/grpc"
@@ -22,15 +23,17 @@ type WorldBackupService struct {
 	ctx       context.Context
 	stop      context.CancelFunc
 	slots     chan struct{}
-	mu        sync.Mutex
-	wg        sync.WaitGroup
-	started   bool
-	cancels   map[string]context.CancelFunc
+	// scanInterval 到期扫描节拍，仅测试注入覆盖（须在 Start 前写入，必须为正）；生产保持默认一分钟。
+	scanInterval time.Duration
+	mu           sync.Mutex
+	wg           sync.WaitGroup
+	started      bool
+	cancels      map[string]context.CancelFunc
 }
 
 func NewWorldBackupService(db *gorm.DB, pool *cpgrpc.ClientPool, tasks *TaskService) *WorldBackupService {
 	ctx, stop := context.WithCancel(context.Background())
-	s := &WorldBackupService{store: worldBackupStore{db: db}, pool: pool, tasks: tasks, ctx: ctx, stop: stop, slots: make(chan struct{}, 3), cancels: make(map[string]context.CancelFunc)}
+	s := &WorldBackupService{store: worldBackupStore{db: db}, pool: pool, tasks: tasks, ctx: ctx, stop: stop, slots: make(chan struct{}, 3), scanInterval: time.Minute, cancels: make(map[string]context.CancelFunc)}
 	tasks.cancelWorldBackup = s.cancelTask
 	return s
 }
@@ -64,16 +67,20 @@ func (s *WorldBackupService) Start() error {
 	}
 	go func() {
 		defer s.wg.Done()
-		ticker := time.NewTicker(time.Minute)
+		ticker := time.NewTicker(s.scanInterval)
 		defer ticker.Stop()
+		// 首次扫描必须等到第一个节拍：Start 先于隧道提供者注入与 gRPC 监听装配，
+		// 启动即扫会让恰在停机窗口到期的策略命中未就绪的传输层——事务内先把
+		// next_run_at 推进一个完整周期，再落 NODE_OFFLINE 失败并触发虚假告警。
+		// 遗留记录回收仍在 Start 里同步完成，不受节拍影响。
 		for {
-			if err := s.runDue(time.Now().UTC()); err != nil && s.ctx.Err() == nil {
-				slog.Error("世界备份到期检查失败", "error", err)
-			}
 			select {
 			case <-s.ctx.Done():
 				return
 			case <-ticker.C:
+			}
+			if err := s.runDue(time.Now().UTC()); err != nil && s.ctx.Err() == nil {
+				slog.Error("世界备份到期检查失败", "error", err)
 			}
 		}
 	}()
@@ -119,34 +126,35 @@ func (s *WorldBackupService) Run(instanceID, actor uint) (*WorldBackupTicket, er
 }
 
 func (s *WorldBackupService) submit(instanceID, actor uint, due *time.Time) (*WorldBackupTicket, error) {
-	// 单锁，最坏一次关闭检查和计数递增。事务、排队、节点调用均在锁外。
+	taskID := uuid.NewString()
+	ctx, cancel := context.WithCancel(s.ctx)
+	// 单锁，只做一次关闭检查、计数和映射插入。在任务提交可见前挂好取消函数，
+	// 防止任务中心发现新任务后立即取消却找不到执行体。事务、排队、节点调用均在锁外。
 	s.mu.Lock()
 	if err := s.ctx.Err(); err != nil {
 		s.mu.Unlock()
+		cancel()
 		return nil, err
 	}
 	s.wg.Add(1)
+	s.cancels[taskID] = cancel
 	s.mu.Unlock()
-	job, err := s.store.admit(instanceID, actor, due)
-	if err != nil {
+	cleanup := func() {
+		// 单锁，仅移除本次登记，不持锁执行回调。
+		s.mu.Lock()
+		delete(s.cancels, taskID)
+		s.mu.Unlock()
+		cancel()
 		s.wg.Done()
+	}
+	job, err := s.store.admit(instanceID, actor, due, taskID)
+	if err != nil {
+		cleanup()
 		return nil, err
 	}
-	ticket := &WorldBackupTicket{TaskID: job.run.TaskID, RunID: job.run.RunID}
-	ctx, cancel := context.WithCancel(s.ctx)
-	// 单锁，最多登记一个取消函数。控制台可取消尚在等待名额的任务。
-	s.mu.Lock()
-	s.cancels[ticket.TaskID] = cancel
-	s.mu.Unlock()
+	ticket := &WorldBackupTicket{TaskID: taskID, RunID: job.run.RunID}
 	go func() {
-		defer s.wg.Done()
-		defer cancel()
-		defer func() {
-			// 单锁，仅移除本次登记，不持锁执行回调。
-			s.mu.Lock()
-			delete(s.cancels, ticket.TaskID)
-			s.mu.Unlock()
-		}()
+		defer cleanup()
 		s.execute(ctx, job)
 	}()
 	return ticket, nil

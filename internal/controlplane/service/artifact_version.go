@@ -110,7 +110,7 @@ func (s *ArtifactVersionService) EnsureDefaultServerProbe() (*model.ArtifactPack
 		return nil, nil, errors.New("制品版本库未配置数据库")
 	}
 	var pkg model.ArtifactPackage
-	err := s.db.Where("key = ?", model.ServerProbePackageKey).First(&pkg).Error
+	err := s.db.Where(map[string]any{"key": model.ServerProbePackageKey}).First(&pkg).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		pkg = model.ArtifactPackage{
 			Key:       model.ServerProbePackageKey,
@@ -172,8 +172,7 @@ func (s *ArtifactVersionService) UploadLocalServerProbe(version, filename string
 	if err != nil {
 		return nil, err
 	}
-	var existing model.ArtifactVersion
-	err = s.db.Where("source_id = ? AND version = ?", source.ID, version).First(&existing).Error
+	_, err = s.exactVersion(source.ID, version)
 	if err == nil {
 		return nil, ErrArtifactVersionAlreadyExists
 	}
@@ -288,8 +287,7 @@ func (s *ArtifactVersionService) SyncSource(ctx context.Context, sourceID uint) 
 			s.recordSourceError(source.ID, err)
 			return 0, err
 		}
-		var existing model.ArtifactVersion
-		err := s.db.Where("source_id = ? AND version = ?", source.ID, release.Version).First(&existing).Error
+		existing, err := s.exactVersion(source.ID, release.Version)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			entry := model.ArtifactVersion{
 				PackageID:      source.PackageID,
@@ -567,6 +565,16 @@ func (s *ArtifactVersionService) packageByID(id uint) (*model.ArtifactPackage, e
 		return nil, fmt.Errorf("查询制品包失败: %w", err)
 	}
 	return &pkg, nil
+}
+
+// exactVersion 使用与联合唯一键相同的字节身份。发现摘要和原文不符时禁止覆盖已有版本的元数据。
+func (s *ArtifactVersionService) exactVersion(sourceID uint, version string) (model.ArtifactVersion, error) {
+	var entry model.ArtifactVersion
+	err := s.db.Where("source_id = ? AND version_digest = ?", sourceID, model.IdentityDigest(version)).First(&entry).Error
+	if err == nil && entry.Version != version {
+		return model.ArtifactVersion{}, fmt.Errorf("制品版本 %d 的身份摘要与原文不符", entry.ID)
+	}
+	return entry, err
 }
 
 func (s *ArtifactVersionService) versionByID(id uint) (*model.ArtifactVersion, error) {

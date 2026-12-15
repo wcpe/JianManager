@@ -3,7 +3,9 @@ package embed
 import (
 	"bytes"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
@@ -90,6 +92,80 @@ func TestInstallWorkerScript_JmctlShaExtract(t *testing.T) {
 		if got := strings.TrimSpace(string(out)); got != tc.want {
 			t.Fatalf("%s: want_sha = %q,期望 %q", tc.file, got, tc.want)
 		}
+	}
+}
+
+// 使用隔离的用户目录与服务命令替身，验证服务进程实际得到的配置。
+func TestInstallWorkerScript_TLS(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("需要 POSIX shell")
+	}
+	dir := t.TempDir()
+	writeCommand := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body+"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeCommand("loginctl", "printf 'yes\\n'")
+	writeCommand("systemctl", "exit 0")
+	writeCommand("jianmanager-worker", `printf 'TLS=%s;%s;%s\n' "$JIANMANAGER_GRPC_TLS_ENABLED" "$JIANMANAGER_GRPC_TLS_CA_FILE" "$JIANMANAGER_GRPC_TLS_SERVER_NAME"`)
+	run := func(extra ...string) string {
+		t.Helper()
+		args := []string{"-s", "--", "--install-dir", dir, "--control-plane", "cp:9100", "--skip-download", "--no-jmctl"}
+		cmd := exec.Command("sh", append(args, extra...)...)
+		cmd.Dir = dir
+		cmd.Stdin = bytes.NewReader(InstallWorkerScriptSh())
+		cmd.Env = []string{"HOME=" + dir, "PATH=" + dir + ":" + os.Getenv("PATH"), "JIANMANAGER_ENROLL_TOKEN=jmet_setup",
+			"JIANMANAGER_GRPC_TLS_ENABLED=true", "JIANMANAGER_GRPC_TLS_CA_FILE=/test/root 100%.pem", "JIANMANAGER_GRPC_TLS_SERVER_NAME=env.example"}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("模拟安装失败 %v，输出 %s", err, out)
+		}
+		return string(out)
+	}
+	run("--service", "--service-scope", "user", "--service-name", "test-worker")
+	unit, err := os.ReadFile(filepath.Join(dir, ".config/systemd/user/test-worker.service"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range []string{"ENABLED=true", "CA_FILE=/test/root 100%%.pem", "SERVER_NAME=env.example"} {
+		if !hasConfigLine(serviceSection(unit), `Environment="JIANMANAGER_GRPC_TLS_`+entry+`"`) {
+			t.Errorf("服务缺少 TLS 环境配置 %q", entry)
+		}
+	}
+	// 控制面地址必须写正式键 JIANMANAGER_CONTROL_PLANE_GRPC（运行期 BindEnv 正式键优先；
+	// 写旧别名会与 DEPLOY.md 相反，两键并存且值不同时造成首次安装与重启后地址漂移）。
+	if !hasConfigLine(serviceSection(unit), "Environment=JIANMANAGER_CONTROL_PLANE_GRPC=cp:9100") {
+		t.Error("服务缺少正式键环境配置 Environment=JIANMANAGER_CONTROL_PLANE_GRPC=cp:9100")
+	}
+	if hasConfigLine(serviceSection(unit), "Environment=JIANMANAGER_CONTROL_PLANE=") {
+		t.Error("服务不应再写旧别名 Environment=JIANMANAGER_CONTROL_PLANE=")
+	}
+	out := run("--grpc-tls", "--grpc-tls-ca-file", "/etc/ca bundle.pem", "--grpc-tls-server-name", "cp.example")
+	if !strings.Contains(out, "TLS=true;/etc/ca bundle.pem;cp.example") {
+		t.Fatalf("前台启动未使用显式 TLS 参数，输出 %s", out)
+	}
+}
+
+func TestInstallWorkerPowerShell_TLS(t *testing.T) {
+	body := string(InstallWorkerScriptPs1())
+	for _, arg := range []string{"$GrpcTls", "$GrpcTlsCAFile", "$GrpcTlsServerName"} {
+		if !strings.Contains(body, arg) {
+			t.Errorf("安装脚本缺少参数 %s", arg)
+		}
+	}
+	for _, suffix := range []string{"ENABLED", "CA_FILE", "SERVER_NAME"} {
+		if !strings.Contains(body, "JIANMANAGER_GRPC_TLS_"+suffix) {
+			t.Errorf("服务环境缺少 TLS 参数 %s", suffix)
+		}
+	}
+	// 控制面地址写正式键、不再写旧别名（与 install-worker.sh 同口径）。
+	if !strings.Contains(body, "JIANMANAGER_CONTROL_PLANE_GRPC=") {
+		t.Error("服务环境缺少正式键 JIANMANAGER_CONTROL_PLANE_GRPC")
+	}
+	if strings.Contains(body, `"JIANMANAGER_CONTROL_PLANE=$ControlPlane"`) {
+		t.Error("服务环境不应再写旧别名 JIANMANAGER_CONTROL_PLANE")
 	}
 }
 

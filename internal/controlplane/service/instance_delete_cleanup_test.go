@@ -105,9 +105,12 @@ func newDeleteCleanupEnv(t *testing.T) (*InstanceService, *cpgrpc.ClientPool, *m
 	db := newCloneTestDB(t)
 	// Backups/InstanceSnapshot 必须迁移：删除实例的事务内要级联清理快照专属底链
 	// 并把被增量引用的底链降级（N-6/R9/R27），缺表会让删除整体报错。
+	// WorldBackupPolicy 同理：删除事务内要级联清理实例的世界备份策略（R-02），
+	// 缺表会让删除整体报错。BackupStorage/WorldBackupRun 供断言渠道可删除性使用。
 	require.NoError(t, db.AutoMigrate(&model.Node{}, &model.NetworkMember{}, &model.Task{},
 		&model.InstanceCrashSnapshot{}, &model.Backup{}, &model.InstanceSnapshot{},
-		&model.InstanceBinaryBinding{}))
+		&model.InstanceBinaryBinding{}, &model.WorldBackupPolicy{}, &model.WorldBackupRun{},
+		&model.BackupStorage{}))
 	pool := cpgrpc.NewClientPool()
 	svc := NewInstanceService(db, nil, pool)
 	t.Cleanup(svc.Shutdown)
@@ -142,6 +145,101 @@ func TestDeleteInstanceRemovesBinaryBinding(t *testing.T) {
 	require.NoError(t, svc.db.Model(&model.InstanceBinaryBinding{}).
 		Where("instance_id = ?", inst.ID).Count(&n).Error)
 	require.Zero(t, n, "删除实例后不得残留二进制版本绑定")
+}
+
+// TestDeleteInstanceRemovesWorldBackupPolicy R-02：删除实例必须级联清理其世界备份策略行。
+//
+// 缺陷现场：deleteInternal 的级联清理覆盖了快照/绑定/崩溃快照等关联表，却漏掉
+// world_backup_policies——实例删掉后策略行残留为孤儿，而 BackupStorageService.Delete
+// 对任何引用该 storage_id 的策略行（含已停用、从未执行的）都返回 ErrStorageInUse；
+// 世界备份 API 又没有删除策略的入口，存储渠道只能手工改库才能删。
+// 运行历史 world_backup_runs 不属于本修复范围，删除后必须保留。
+func TestDeleteInstanceRemovesWorldBackupPolicy(t *testing.T) {
+	svc, pool, node, inst := newDeleteCleanupEnv(t)
+	pool.SetWorkerClientForTest(node.UUID, &fakeRemoveWorker{})
+
+	// 目标实例的世界备份策略引用一个存储渠道。
+	storage := &model.BackupStorage{
+		Name: "world-store", Type: model.BackupStorageS3,
+		Endpoint: "https://s3.example.org", Bucket: "worlds", Prefix: "archive",
+	}
+	require.NoError(t, svc.db.Create(storage).Error)
+	policy := &model.WorldBackupPolicy{
+		InstanceID: inst.ID, Revision: 1, Enabled: true, StorageID: storage.ID,
+		WorldDirs: []string{"world"}, PluginDirs: []string{},
+		PasswordEnv: "JM_WORLD_BACKUP_TEST", IntervalMinutes: 15, KeepLast: 2,
+		Location: "s3.example.org/worlds/archive/repos/" + inst.UUID,
+	}
+	require.NoError(t, svc.db.Create(policy).Error)
+	// 历史执行记录：删除实例不得清理它（属审计/历史事实）。
+	// 快照已被保留策略移除（removed_at 非空），渠道才不再被在途/保留快照占用。
+	finishedAt := time.Now().UTC()
+	run := &model.WorldBackupRun{
+		RunID:      "11111111-1111-1111-1111-111111111111",
+		TaskID:     "22222222-2222-2222-2222-222222222222",
+		InstanceID: inst.ID, InstanceUUID: inst.UUID, StorageID: storage.ID,
+		Location: policy.Location, Revision: 1, Trigger: "scheduled",
+		State: "succeeded", FinishedAt: &finishedAt, RemovedAt: &finishedAt,
+	}
+	require.NoError(t, svc.db.Create(run).Error)
+
+	require.NoError(t, svc.Delete(inst.ID))
+
+	// 策略行必须随实例删除（否则残留成孤儿并永久占用存储渠道）。
+	var policyCnt int64
+	require.NoError(t, svc.db.Model(&model.WorldBackupPolicy{}).
+		Where("instance_id = ?", inst.ID).Count(&policyCnt).Error)
+	require.Zero(t, policyCnt, "删除实例后不得残留世界备份策略行")
+
+	// 该渠道若已无其它引用，必须能被删除——这是缺陷的直接后果断言。
+	storageSvc := NewBackupStorageService(svc.db)
+	require.NoError(t, storageSvc.Delete(storage.ID),
+		"实例删除后其世界备份策略不得继续占用存储渠道")
+
+	// 历史执行记录必须保留。
+	var runCnt int64
+	require.NoError(t, svc.db.Model(&model.WorldBackupRun{}).
+		Where("task_id = ?", run.TaskID).Count(&runCnt).Error)
+	require.EqualValues(t, 1, runCnt, "世界备份执行历史不得被实例删除牵连")
+}
+
+// TestDeleteInstanceKeepsOtherWorldBackupPolicies R-02 边界：删除实例只清理自己的策略，
+// 其它实例的策略行与其引用的存储渠道不受影响。
+func TestDeleteInstanceKeepsOtherWorldBackupPolicies(t *testing.T) {
+	svc, pool, node, inst := newDeleteCleanupEnv(t)
+	pool.SetWorkerClientForTest(node.UUID, &fakeRemoveWorker{})
+
+	other := &model.Instance{
+		NodeID: node.ID, Name: "paper-b", Type: model.InstanceTypeMinecraftJava,
+		ProcessType: model.ProcessTypeDaemon, StartCommand: "java -jar other.jar",
+		Status: model.InstanceStatusStopped, WorkDir: "var/servers/paper-b-1a2b3c4d",
+	}
+	require.NoError(t, svc.db.Create(other).Error)
+
+	st1 := &model.BackupStorage{Name: "world-a", Type: model.BackupStorageS3, Endpoint: "https://s3.example.org", Bucket: "worlds", Prefix: "a"}
+	st2 := &model.BackupStorage{Name: "world-b", Type: model.BackupStorageS3, Endpoint: "https://s3.example.org", Bucket: "worlds", Prefix: "b"}
+	require.NoError(t, svc.db.Create(st1).Error)
+	require.NoError(t, svc.db.Create(st2).Error)
+	require.NoError(t, svc.db.Create(&model.WorldBackupPolicy{
+		InstanceID: inst.ID, Revision: 1, Enabled: false, StorageID: st1.ID,
+		WorldDirs: []string{"world"}, PasswordEnv: "JM_WORLD_BACKUP_TEST",
+		IntervalMinutes: 15, KeepLast: 0, Location: "loc-a",
+	}).Error)
+	require.NoError(t, svc.db.Create(&model.WorldBackupPolicy{
+		InstanceID: other.ID, Revision: 1, Enabled: false, StorageID: st2.ID,
+		WorldDirs: []string{"world"}, PasswordEnv: "JM_WORLD_BACKUP_TEST",
+		IntervalMinutes: 15, KeepLast: 0, Location: "loc-b",
+	}).Error)
+
+	require.NoError(t, svc.Delete(inst.ID))
+
+	var n int64
+	require.NoError(t, svc.db.Model(&model.WorldBackupPolicy{}).Where("instance_id = ?", other.ID).Count(&n).Error)
+	require.EqualValues(t, 1, n, "其它实例的世界备份策略不得被牵连")
+	// 对方策略仍引用 st2，删除 st2 必须仍被拒绝；st1 已无引用则可删除。
+	storageSvc := NewBackupStorageService(svc.db)
+	require.ErrorIs(t, storageSvc.Delete(st2.ID), ErrStorageInUse)
+	require.NoError(t, storageSvc.Delete(st1.ID))
 }
 
 // 删除实例必须委托 Worker 清理工作目录（复现真机走查缺陷：删除后 worker 目录残留）。
