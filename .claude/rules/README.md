@@ -32,4 +32,4 @@
 | [static-analysis.md](static-analysis.md) | 静态分析和 lint 规范 |
 | [testing-and-quality.md](testing-and-quality.md) | 测试和质量要求（含状态 / 迁移类变更必须验「迁移 → 首启 → 停 → 二启 → 三启」+ 脏环境） |
 | [ui-modals.md](ui-modals.md) | 模态框纪律：禁内联展开表单，强制内容自适应模态 |
-| [versioning.md](versioning.md) | 版本号规范：开发版 `X.Y.Z-dev` 指向下一目标版，禁漂移（见 ADR-065） |
+| [versioning.md](versioning.md) | 版本号规范：版本由 Git tag 派生（`X.Y.Z-dev+g<sha>`），源码不存版本号（见 ADR-114） |

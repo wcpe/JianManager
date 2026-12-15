@@ -14,7 +14,7 @@
 - [ ] `docs/ARCHITECTURE.md` 已更新（如有架构变更）
 - [ ] `docs/API.md` 已更新（如有 API 变更）
 - [ ] `docs/adr/` 已追加（如有架构决策变更）
-- [ ] `docs/PRD.md` 中对应 FR 状态已更新；已交付必须写成 `✅ 已交付@vX.Y.Z`，不得留下裸 `✅ 已交付`
+- [ ] `docs/PRD.md` 中对应 FR 状态已更新：交付写成 `✅ 已交付`（开发期间不带版本号，`@vX.Y.Z` 由发版流程在打 tag 时补）
 
 ### 代码质量
 - [ ] 无编译错误
@@ -51,7 +51,7 @@
   ```sh
   gh run list --workflow=ci.yml --limit 1 --json conclusion,headSha,displayTitle
   ```
-- **禁止「先打好 commit/tag，等 CI 绿了再推」。** commit 与 tag 一旦创建，本地就已形成「已发布」事实，极易随 `push --follow-tags` 意外外泄。CI 未绿时，`version.go`、CHANGELOG 归档段、tag 一律不得改动。
+- **禁止「先打好 commit/tag，等 CI 绿了再推」。** commit 与 tag 一旦创建，本地就已形成「已发布」事实，极易随 `push --follow-tags` 意外外泄。CI 未绿时，CHANGELOG 归档段与 tag 一律不得改动（版本号由 tag 派生，不再是源码里可提前改的东西）。
 - CI 红时的正确顺序：定位原因 → 修复（经 PR 合入主干）→ 等主干 CI 全绿 → 再执行发版流程。
 - 已在 CI 未绿状态下误建的发版提交与 tag，应**立即撤销**（删除本地 tag + 回退发版提交），待 CI 转绿后重新执行。
 

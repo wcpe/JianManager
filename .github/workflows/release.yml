@@ -7,17 +7,17 @@
 #   - workflow_dispatch           → 手工重跑（须在正式 tag ref 上）。
 #
 # 刻意**不**监听主干 push，也不监听 pull_request：
-#   metadata job 用 scripts/release-metadata.mjs 解析版本，该脚本要求「裸 X.Y.Z 版本必须存在
-#   同 SHA 的 vX.Y.Z tag」。主干/开发分支上的源码是裸版本或 X.Y.Z-dev，两者都不满足，会直接
-#   失败（实测：主干 push 时 metadata job 0s 报「普通分支源码使用裸版本 0.22.0，但当前提交没有
-#   同 SHA tag v0.22.0」）；PR 的 ref 是 refs/pull/N/merge，同样解析不出合法版本。
-#   故主干与 PR 的构建校验统一由 ci.yml 承担，本工作流只负责发版。
+#   metadata job 用 scripts/release-metadata.mjs 从 Git tag 派生版本；PR 的 ref 是
+#   refs/pull/N/merge，解析不出正式版本。主干与 PR 的构建校验统一由 ci.yml 承担，
+#   本工作流只负责发版（主干上的开发构建不在此发布）。
 # 硬门禁：正式 tag 对应提交必须已在 origin/master 历史上（release-metadata.mjs 校验）。
 #   禁止从 feature/* 等非主干 tip 直接打 tag 出正式版；顺序必须"先合 PR 到主干，后打 tag"，
 #   否则该提交掉出 --generate-notes 的统计区间（只统计两 tag 间合并的 PR）。
 #
-# 版本号单一真源：internal/version/version.go（ADR-065）。metadata job 解析并校验 Git ref/tag，
-#   正式 tag `vX.Y.Z` 注入裸 `X.Y.Z`，开发构建注入 `X.Y.Z-dev+g<7位sha>`；
+# 版本号由 Git tag 派生（ADR-114，取代 ADR-065）：源码里没有人工维护的版本号，
+#   internal/version/version.go 的默认值只是构建期注入的占位。metadata job 用
+#   `git describe --tags --long --match 'v[0-9]*'` 把 tag 反解成版本并校验 Git ref/tag：
+#   正式 tag `vX.Y.Z` 注入裸 `X.Y.Z`，tag 之后注入 `X.Y.Z-dev+g<7位sha>`；
 #   后续 job 只消费同一份 metadata output，禁止各自拼版本。
 #
 # 产物：
@@ -598,14 +598,19 @@ jobs:
       # 仅在配置了 NPM_TOKEN 时执行：未配置的仓库/分支不因缺密钥而失败。
       # 顺序上必须「先平台分包、再主包」——主包通过 optionalDependencies 引用平台包，
       # 主包先发布会让安装者在平台包就位前解析失败。
+      # 版本经 JM_VERSION 传入 metadata job 的版本，与二进制同源（本 job 的 checkout
+      # 没有完整 tag 历史，不该在本地再算一套版本）。
       - name: 校验 npm 平台清单与 optionalDependencies 一致
         shell: bash
+        env:
+          JM_VERSION: ${{ needs.metadata.outputs.version }}
         run: node packages/jm-npm/scripts/build-npm-packages.js
 
       - name: 发布 jm 到 npm（平台分包 + 主包）
         shell: bash
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          JM_VERSION: ${{ needs.metadata.outputs.version }}
         run: |
           set -euo pipefail
           # secrets 不能直接用于 if 条件，故在步骤内判断：未配置令牌时明确跳过，

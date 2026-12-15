@@ -18,6 +18,7 @@
 
 ## 索引（最近新增）
 
+- [ADR-114](114-version-derived-from-git-tag.md) 版本号由 Git tag 派生，源码不保存人工维护的版本号（**取代 ADR-065**：改为 `git describe` 派生，去掉「重开开发窗口」的人工 bump；沿用 ADR-108 的 metadata 单点消费）
 - [ADR-046](046-business-action-authorization.md) 业务动作权限由控制面策略判定（**历史空号回填，编号破例**：决策时间 2026-11-18，晚于 110；部分取代 ADR-029 中由客户端声明 `write` 决定权限与审计的约定；内置动作按能力目录推导风险，第三方动作须在启动 YAML 逐条登记，默认空；未登记一律不派发，与 ADR-106 的业务语义边界一致）
 - [ADR-113](113-file-read-capability-separation.md) 文件内容读取能力独立于实例元数据读取（新增 `file.read` 能力，收紧 MCP/OAuth/助手与面板一致的文件权限边界）
 - [ADR-112](112-user-token-separation.md) 用户令牌与 Agent Token 的凭证分离（`jmut_` 人类凭证 vs `jmat_` 机器凭证；权限取交集；device flow + keyring；FR-560～566）

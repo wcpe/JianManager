@@ -40,8 +40,26 @@ const doPublish = argv.has("--publish")
 const dryRun = argv.has("--dry-run")
 
 const mainPkg = JSON.parse(readFileSync(path.join(pkgRoot, "package.json"), "utf8"))
-const version = mainPkg.version
 
+// 版本与 Go 侧同源：由 Git tag 派生（release-metadata.mjs --print-version）。
+// 不在 package.json 里手写版本号——那份镜像每次发版都要人改 6 处（主包 + 5 个平台包），
+// 漏改就是漂移，而 npm 上的版本号一旦发出去就收不回。
+//
+// 发布流水线把 metadata job 的版本经 JM_VERSION 传进来：那一步已在完整历史上
+// 解析过版本，且与二进制/内嵌资产消费同一份输出（各算一套就是漂移入口）。
+// 本地构建没有 JM_VERSION 时回退到同一脚本现场派生。
+function resolveVersion() {
+  const injected = (process.env.JM_VERSION || "").trim()
+  if (injected) return injected
+  const out = execFileSync(
+    process.execPath,
+    [path.join(repoRoot, "scripts", "release-metadata.mjs"), "--print-version"],
+    { cwd: repoRoot, encoding: "utf8" },
+  ).trim()
+  if (!out) throw new Error("无法从 git describe 派生版本")
+  return out
+}
+const version = resolveVersion()
 function run(cmd, args, opts = {}) {
   console.log(`  $ ${cmd} ${args.join(" ")}`)
   execFileSync(cmd, args, { stdio: "inherit", cwd: repoRoot, ...opts })
@@ -123,9 +141,50 @@ function publish(dir) {
   if (r.status !== 0) throw new Error(`发布失败: ${dir}`)
 }
 
+/**
+ * 生成主包目录（版本与 optionalDependencies 按派生版本重写）。
+ *
+ * 主包不能直接从 pkgRoot 发布：源 package.json 里的版本号是占位值，直接发出去会
+ * 把占位号推上 npm。这里复制一份到构建目录、按派生版本重写版本字段，发布只针对
+ * 那份副本——源文件保持占位，不需要任何人手工改它。
+ */
+function buildMainPackage() {
+  const dir = path.join(buildDir, "jm-main")
+  rmSync(dir, { recursive: true, force: true })
+  mkdirSync(path.join(dir, "bin"), { recursive: true })
+  copyFileSync(path.join(pkgRoot, "bin", "jm.js"), path.join(dir, "bin", "jm.js"))
+  copyFileSync(path.join(pkgRoot, "README.md"), path.join(dir, "README.md"))
+
+  const optionalDependencies = {}
+  for (const p of platforms) {
+    optionalDependencies[`@jianmanager/jm-${p.npm}`] = version
+  }
+
+  writeFileSync(
+    path.join(dir, "package.json"),
+    JSON.stringify(
+      {
+        ...mainPkg,
+        version,
+        optionalDependencies,
+      },
+      null,
+      2,
+    ) + "\n",
+  )
+  console.log(`  已生成 @jianmanager/jm (${version})`)
+  return dir
+}
+
 function main() {
   console.log(`准备 jm npm 包（版本 ${version}）`)
   assertManifestConsistency()
+
+  // 发布前硬拒非正式版本：npm 的 latest 一旦被 -dev 版本占用，装它的人拿到的是
+  // 开发态二进制，而 npm 上已发布的版本号收不回来。发版只应在 vX.Y.Z tag 提交上跑。
+  if (doPublish && !/^\d+\.\d+\.\d+$/.test(version)) {
+    throw new Error(`拒绝发布非正式版本 ${version}：npm 发布只允许在正式 tag 提交上进行`)
+  }
 
   if (!existsSync(path.join(repoRoot, "dist"))) {
     throw new Error("dist/ 不存在；先运行 make dist-jm")
@@ -133,17 +192,20 @@ function main() {
 
   mkdirSync(buildDir, { recursive: true })
   const dirs = platforms.map(buildPlatformPackage)
+  const mainDir = buildMainPackage()
 
   if (!doPublish) {
     console.log(`\n已生成到 ${buildDir}；加 --publish 才会发布。`)
     return
   }
 
+  // 顺序必须是「先平台分包、再主包」：主包经 optionalDependencies 引用平台包，
+  // 主包先发布会让安装者在平台包就位前解析失败。
   console.log("\n发布平台分包…")
   for (const dir of dirs) publish(dir)
 
   console.log("\n发布主包…")
-  publish(pkgRoot)
+  publish(mainDir)
 
   console.log(dryRun ? "\n完成（dry-run，未真正发布）" : "\n全部发布完成")
 }

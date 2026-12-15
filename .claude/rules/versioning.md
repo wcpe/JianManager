@@ -1,41 +1,59 @@
 # 版本号规范
 
-> 适用于本仓库所有版本号出现的地方：`internal/version/version.go`、tag、CHANGELOG、PRD 状态、构建产物、自更新/内嵌资产。见 ADR-065。
+> 适用于本仓库所有版本号出现的地方：tag、CHANGELOG、PRD 状态、构建产物、自更新/内嵌资产。见 ADR-114（取代 ADR-065）。
 
-## 单一真值来源
+## 唯一真源是 Git tag，不是源码里的版本号
 
-`internal/version/version.go` 的 `var Version` 是「当前应报告的版本」的**唯一真值**。构建/发布管线（`make dist`、CI，见 ADR-036）在 `go build` 时经 `-ldflags -X …version.Version=` 注入覆盖，但**源码默认值必须始终等于当前应报告的版本**，不得停留在旧值造成漂移。
+版本号**由 Git tag 派生**，源码不保存人工维护的版本号。`internal/version/version.go` 的 `var Version` 只是**构建期注入的占位**（默认 `0.0.0-dev`），构建/发布管线在 `go build` 时经 `-ldflags -X …version.Version=` 覆盖它。
 
-## 三种版本形态
+派生实现只有一个：`scripts/release-metadata.mjs`（`--print-version` 供本地构建复用）。它把 `git describe --tags --long --match 'v[0-9]*'` 的一条输出直接翻译成版本：
 
-| 形态 | 格式 | 何时 | 谁写 |
-|---|---|---|---|
-| **正式发布版** | 裸 `X.Y.Z`（无后缀） | 仅存在于打了 tag `vX.Y.Z` 的那个提交上，与 tag 一一对应 | `sdd-release-version` |
-| **开发版（快照）** | `X.Y.Z-dev` | 两个正式 tag 之间的**所有开发态提交**（主干 master 常态） | `sdd-release-version` 在上个 tag 后立即置入 |
-| **候选版**（可选） | `X.Y.Z-rc.N` | 临近发布做发布候选时，`N` 从 1 单调递增 | 发版流程 |
+| `git describe` 输出 | 当前提交处于 | 版本 |
+|---|---|---|
+| `v0.27.0-0-gabc1234` | 正是该 tag 的提交 | 裸 `0.27.0`（正式发布版） |
+| `v0.26.0-42-gabc1234` | tag 之后的开发态 | `0.26.0-dev+gabc1234` |
+| 无任何 tag | 仓库还没有版本 tag | 失败（不编造版本号） |
 
-- `X.Y.Z-dev` 里的 `X.Y.Z` = **下一个计划发布的目标版本号**，按 SemVer 依据「自上个 tag 以来累积的提交类型」推断：有 `feat`→MINOR、仅 `fix`/`perf`/`refactor`→PATCH、有破坏性变更→MAJOR。
-- `-dev` / `-rc.N` 是 SemVer **预发布标识**，优先级天然正确：`0.14.0 < 0.15.0-rc.1 < 0.15.0-dev`（注：`dev` > `rc` 按字典序，故临近发布用 `rc` 时应显式切换而非并存）——实践中开发期只用 `X.Y.Z-dev`，`rc` 仅在冻结候选时短暂使用。关键不变式：**`上个正式版 < 开发版 < 目标正式版`**。
+**为什么不再手写版本号**：源码里的版本号要靠人在每次发版后手改，漏改就是漂移。本仓已发生过两次（两次都是靠补一个「重开开发窗口」提交才修回）。tag 是版本唯一真源，让 tag 直接决定报告版本，就不存在「人手维护的另一份镜像」。
 
-## 状态流转（谁在什么时候改 version.go）
+## 谁在什么时候做什么
 
-1. **上个版本 `vX.Y.Z` 打 tag 之后立刻**：`sdd-release-version` 把 `version.go` bump 到下一目标的 `-dev`（例：发完 `0.14.0` → 立即置 `0.15.0-dev`），**重新打开开发窗口**。
-2. **开发期间目标版本号需上调**（如中途合入破坏性变更，MINOR→MAJOR）：直接改 `-dev` 前面的 `X.Y.Z`，无需其他动作。降级目标（把已宣布的下一版号往回改）不允许。
-3. **正式发布时**：`sdd-release-version` 去掉 `-dev` 后缀 → 裸 `X.Y.Z`，打 tag `vX.Y.Z`，随后**再 bump 到下一个 `-dev`**。tag 提交本身是唯一携带裸 `X.Y.Z` 的提交。
-4. **发版前置条件（红线）**：第 3 步的改版本号与打 tag **必须在该提交的远程 CI 全绿之后**才执行；CI 未绿（含 flake 导致的红）时禁止创建任何发版 commit 与 tag。判定依据为远程 CI 结论，**本地测试全绿不能替代**。详见 `gate-merge.md` §发版红线。
+不再有「开窗口」这个动作。发版只剩：
 
-## 与既有规则的对齐（不新增矛盾）
+1. **合 PR 到 master**（常规开发，无需碰任何版本号）。
+2. **打 tag**：`git tag -a vX.Y.Z -m "发布 vX.Y.Z"`，然后推送。
+3. **等 `release.yml` 跑完**（构建 / 测试 / 四产物 smoke / Release）。
 
-- **PRD**（`doc-evolution.md`）：FR 在开发版交付即标 `✅ 已交付@vX.Y.Z`，其中 `X.Y.Z` = 当前 `-dev` 的目标版本号（与「正式 tag 前可标下一开发版号」一致）。**禁止裸 `✅ 已交付`**。
-- **CHANGELOG**（`doc-evolution.md`）：`[Unreleased]` 段即当前 `-dev` 的归档区，段首注明「本段为 `vX.Y.Z` 开发版归档区」，`X.Y.Z` 与 `version.go` 的 `-dev` 目标一致。
-- **快照发布**（`sdd-publish-snapshot`）：发布物报告 `X.Y.Z-dev`；如需区分多次快照，由构建管线附加 **SemVer 构建元数据** `+g<shortsha>`（不影响优先级、不改变可比性），`version.go` 源值恒为 `X.Y.Z-dev`，**不手工递增计数**。
-- **产物命名**（ADR-036）：不变——`<component>-<os>-<arch>[.exe]` 不含版本；版本经 ldflags 注入二进制内部，自更新/资产路径 `/worker-assets/<version>/…` 用注入值。
-- **内嵌 Worker 清单**（FR-278）：`make embed-worker --version $(VERSION)` 与 `version.Version` **同源同值**，`-dev` 后缀两侧一致，资产解析的「精确字符串相等」匹配不受影响。
-- **自更新版本比较**：`versionDiffers()` 只判等不做序比较，`-dev` 后缀安全；不得引入对 `version.Version` 的严格 `^\d+\.\d+\.\d+$` 正则校验（会误拒预发布号）。
+版本号由 `sdd-release-version` 在打 tag 前按 SemVer 定（有破坏性→MAJOR、有 `feat`→MINOR、其余→PATCH）；**决定版本级别的动作仍然存在，但它是「选一个 tag 号」这一次动作**，不再伴随任何源码改动或补提交。
+
+## 数值形态与比较
+
+- **正式发布版** 裸 `X.Y.Z`：仅存在于打了 tag `vX.Y.Z` 的那个提交上。
+- **开发版** `X.Y.Z-dev+g<sha>`：两个 tag 之间的所有开发态提交（主干 master 常态）。
+- `-dev` 与 `+g<sha>` 都是 SemVer 合法预发布/构建元数据，优先级自然正确：`0.26.0 < 0.27.0-dev < 0.27.0`。
+- **自更新版本比较**：`normalizeVersionCore()` 剥离首个 `-` 后的后缀再比数字段，因此 `X.Y.Z-dev+g<sha>` 与已发布的 `vX.Y.Z` 判为同核；`versionDiffers()` 只判等不做序比较。**不得**对 `version.Version` 引入严格 `^\d+\.\d+\.\d+$` 校验（会误拒预发布号）。
+- **占位值不参与升降级**：`version.Version == version.Placeholder`（`0.0.0-dev`，即构建期未注入版本）时 `versionIsUpgrade()` 一律返回 false。占位值在版本序上低于任何已发布版本，照常比较会让本地随手 `go build` 出来的二进制被告知「可升级到任意旧发布版」。
+
+## 与既有规则的对齐
+
+- **PRD**（`doc-evolution.md` / `prd-authoring.md`）：开发期间 FR 交付只标 `✅ 已交付`，**不带版本号**；`@vX.Y.Z` 由发版流程在打 tag 时统一补上（见下节）。
+- **CHANGELOG**（`doc-evolution.md`）：`[Unreleased]` 段累积当前开发期的变更，段首不再预告版本号（段首写「本段为下一个正式版的归档区」）；发版时由 `sdd-release-version` 定稿为 `## X.Y.Z（YYYY-MM-DD）`。
+- **快照发布**（`sdd-publish-snapshot`）：不加 tag 的构建直接消费派生版本（即 `X.Y.Z-dev+g<sha>`）；需要区分两次快照时由构建管线追加构建元数据，**不手工递增计数**。
+- **内嵌 Worker 清单**（FR-278）：`make embed-worker --version $(VERSION)` 与 `version.Version` **同源同值**（都来自 `release-metadata.mjs`），资产解析的「精确字符串相等」匹配不受影响。
+- **npm 包**（`packages/jm-npm`）：源 `package.json` 的版本号是占位值；发布时由 `build-npm-packages.js` 按派生版本写进暂存副本，并**拒绝发布非正式版本**（`-dev` 不得上 npm）。
+
+## PRD 的 `✅ 已交付@vX.Y.Z` 怎么来
+
+版本号在**打 tag 那一刻**才存在，所以开发期间无法预知它属于哪个版本。规则改为：
+
+1. **开发期间**（PR 合入 master）：FR 状态标 `✅ 已交付`，**不带版本号**。
+2. **发版时**（`sdd-release-version`）：把该次发布包含的 FR 统一补成 `✅ 已交付@vX.Y.Z`，`X.Y.Z` 即本次 tag 的版本号。
+
+历史记录（既有 542 条 `@vX.Y.Z` 标记）不动——它们写下的版本号都对应已发布的 tag，是对的。
 
 ## 检查
 
-- 任何时刻 `git describe` / `version.Version` 报的版本，要么是「已 tag 的裸 `X.Y.Z`」，要么是「带 `-dev` 的下一目标版」，**不存在第三种**。
-- Code Review / 发版门禁（`gate-merge.md`）核对：`version.go`、CHANGELOG `[Unreleased]` 目标、PRD `✅ 已交付@` 版本号三者对同一个 `X.Y.Z`。
-- 发现 `version.go` 停留在已发布的裸版本号（如已 tag `v0.14.0` 后仍写 `0.14.0`）即为漂移，必须补 `-dev`。
+- `node scripts/release-metadata.mjs --print-version` 必须能报出版本；报不出即为环境问题（浅克隆 / 无 tag），不是源码问题。
+- `version.go` 里不应出现形如 `0.27.0-dev` 的人工目标版本号——那说明有人用手工方式改版本了。
+- 发版门禁（`gate-merge.md`）核对：tag 名、CHANGELOG 版本段、PRD 的 `@vX.Y.Z` 三者对同一个 `X.Y.Z`。
 - 发版前确认基线提交的远程 CI 结论为 `success`；本地测试结果不作为发版依据（见 `gate-merge.md` §发版红线）。

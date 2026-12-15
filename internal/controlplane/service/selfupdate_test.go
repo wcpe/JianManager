@@ -84,6 +84,10 @@ func TestVersionIsUpgrade(t *testing.T) {
 		{"1.2", "1.2.1", true},
 		{"", "0.1.0", true}, // 空当前 + 有 latest：可升
 		{"0.1.0", "", false},
+		// 构建占位值（版本号未注入）不参与升降级比较：它低于任何已发布版本，
+		// 照常比较会让本地随手构建的二进制被告知「可升级到任意旧发布版」。
+		{version.Placeholder, "v0.16.0", false},
+		{version.Placeholder, "v9.9.9", false},
 	}
 	for _, c := range cases {
 		if got := versionIsUpgrade(c.cur, c.latest); got != c.want {

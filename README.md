@@ -56,7 +56,7 @@ JianManager 是面向中小型游戏服务器运营团队的自托管管理平�
 
 ### 1. 启动面板（Control Plane）
 
-**方式 A — 一键安装脚本（FR-355）**（自动识别 OS/arch，从 GitHub Releases 拉取）：
+**方式 A — 一键安装脚本**（自动识别 OS/arch，从 GitHub Releases 拉取）：
 
 ```bash
 # Linux / macOS
@@ -104,7 +104,7 @@ chmod +x control-plane && ./control-plane
 ### 其它部署方式
 
 <details>
-<summary><b>Docker Compose（FR-354）</b></summary>
+<summary><b>Docker Compose</b></summary>
 
 ```bash
 make docker && make docker-up   # 构建镜像并起 CP + Worker
@@ -144,7 +144,7 @@ go install github.com/go-task/task/v3/cmd/task@latest
 task dist    # 前端 + Bot Worker + 全部内嵌资产 + Windows/Linux amd64 四个二进制 → dist/
 ```
 
-`task dist` 会把 Bot Worker 的生产构建归档内嵌进 Control Plane，并为所有 Go 产物注入同一版本。源码版本真值来自 `internal/version/version.go`；上一个正式发布提交为 `0.23.0`（CHANGELOG 见 `## 0.23.0`；tag `v0.23.0` 已打），当前处于下一开发窗口，源码版本为 `0.24.0-dev`（序列：`v0.23.0` 以来含 `feat`，按 SemVer 升 MINOR）。
+`task dist` 会把 Bot Worker 的生产构建归档内嵌进 Control Plane，并为所有 Go 产物注入同一版本。版本号由 Git tag 派生（`scripts/release-metadata.mjs`，源码不存版本号）：在 tag 上得到裸 `X.Y.Z`，tag 之后的提交得到 `X.Y.Z-dev+g<sha>`。
 </details>
 
 ## 🏗 架构
@@ -207,12 +207,12 @@ apps/                  # 可运行外壳：control-plane / worker / jmctl（Go�
 packages/              # 共享 JS 库：ui / devmock / tsconfig / eslint-config（pnpm workspace）
 internal/              # Go 内部包（controlplane / worker / platform）
 proto/                 # gRPC Protobuf 定义
-docs/                  # 架构 / API / 部署 / ADR 全套文档
+docs/                  # 架构 / API / 部署 等全套文档
 ```
 
-CI 在 PR、master push 与正式 tag 上运行：前端 lint / vitest / 构建 / E2E，bot-worker 生产依赖审计 / typecheck / lint / build，Go 编译 / vet 与 Linux、Windows 双平台分片单测；`client-updater` 按 updater-core / wedge 矩阵并行执行 Gradle build（含单元测试与 jar）；独立 Qodana workflow 用 Community linter 扫描该 JVM 子项目（当前为信息性报告工件，不设阻断阈值，也不进入 release verify-ci）。发布 workflow 另以独立 metadata job 校验源码版本、Git ref 与 tag，同版本构建/内嵌 Bot Worker 和四个 Go 产物，再分别在 Linux / Windows 原生 runner 执行四项 `--version` smoke；全部通过后才创建 Release。
+CI 在 PR、master push 与正式 tag 上运行：前端 lint / vitest / 构建 / E2E，bot-worker 生产依赖审计 / typecheck / lint / build，Go 编译 / vet 与 Linux、Windows 双平台分片单测；`client-updater` 按 updater-core / wedge 矩阵并行执行 Gradle build（含单元测试与 jar）；独立 Qodana workflow 用 Community linter 扫描该 JVM 子项目（当前为信息性报告工件，不设阻断阈值，也不进入 release verify-ci）。发布 workflow 另以独立 metadata job 由 Git tag 派生版本并校验 Git ref 与 tag，同版本构建/内嵌 Bot Worker 和四个 Go 产物，再分别在 Linux / Windows 原生 runner 执行四项 `--version` smoke；全部通过后才创建 Release。
 
-版本规则见 [ADR-108](docs/adr/108-release-version-provenance-and-smoke.md)：正式 Git tag / Release 为 `vX.Y.Z`，二进制内部版本为裸 `X.Y.Z`；开发构建为 `X.Y.Z-dev+g<sha>`。当前工作区实现尚未 push，远端 GitHub Actions 运行结果待验。提交信息遵循 Conventional Commits（中文描述），详见 [docs/CONVENTIONS.md](docs/CONVENTIONS.md)。
+版本规则：正式 Git tag / Release 为 `vX.Y.Z`，二进制内部版本为裸 `X.Y.Z`；开发构建为 `X.Y.Z-dev+g<sha>`，均由 Git tag 派生，无人工维护的版本号。提交信息遵循 Conventional Commits（中文描述），详见 [docs/CONVENTIONS.md](docs/CONVENTIONS.md)。
 
 ## 📚 文档
 
@@ -224,7 +224,6 @@ CI 在 PR、master push 与正式 tag 上运行：前端 lint / vitest / 构建 
 | [LOGS.md](docs/LOGS.md) | 日志系统说明书（进程文本 / 实例检索分析 / 实时跟随 / 排障） |
 | [PRD.md](docs/PRD.md) | 产品需求与功能索引 |
 | [CONVENTIONS.md](docs/CONVENTIONS.md) | 编码与协作规范 |
-| [docs/adr/](docs/adr/) | 全部架构决策记录（ADR） |
 
 ## 📄 许可证
 
