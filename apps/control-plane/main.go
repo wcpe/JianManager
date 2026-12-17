@@ -974,6 +974,8 @@ func main() {
 		// 漏了这行不会编译失败，只会让 probe_tools / probe_diagnose 恒回
 		// 「业务下发服务不可用」——看起来像探针没连上，实际是装配漏了。
 		Business: businessSvc,
+		// 开发模式（server.dev_mode）：探针门禁整体放开（probe_tools 不过滤、probe_diagnose 免名单）。
+		DevMode: cfg.Server.DevMode,
 	}
 	mcpHandler := mcp.NewHandler(mcpConns, mcpToolDeps, agentCallLogSvc)
 	// 助手调用平台工具的执行入口：按用户权限派生身份后走 MCP 的 CallTool。

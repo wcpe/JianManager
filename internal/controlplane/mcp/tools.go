@@ -90,6 +90,10 @@ type ToolDeps struct {
 	// Business 经探针桥下发 ServerProbe 诊断命令（probe_* 工具代理）。
 	// nil 时 probe_* 返回中文「服务不可用」。
 	Business *service.BusinessService
+	// DevMode 为 true（server.dev_mode）时进入开发模式：探针门禁整体放开
+	// （probe_tools 不过滤、probe_diagnose 不做名单检查），server_command 等也可下发。
+	// 该标志只能经启动配置注入，运行时不可翻转。
+	DevMode bool
 }
 
 // toolExec 工具执行器：参数已校验过会话，action 已从 catalog 解析。
