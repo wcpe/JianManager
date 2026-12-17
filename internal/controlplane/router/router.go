@@ -1003,7 +1003,7 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 	// 两者都失败才 401。单 Token 并发上限按拿到的主体分别计（agent:<tokenId> / user:<id>）。
 	if svcs.BusinessStream != nil {
 		streamGroup := api.Group("")
-		streamGroup.Use(businessStreamAuth(svcs.AgentToken, svcs.Authz, jwtSecret))
+		streamGroup.Use(businessStreamAuth(svcs.AgentToken, svcs.UserToken, svcs.Authz, jwtSecret))
 		NewBusinessStreamHandler(svcs.BusinessStream).RegisterRoutes(streamGroup)
 	}
 
@@ -1013,7 +1013,7 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 	// 若两者鉴权不一致，会出现「能订阅事件却查不到位点」的分裂，业务台无法完成缺口恢复。
 	if svcs.BusinessCursor != nil {
 		cursorGroup := api.Group("")
-		cursorGroup.Use(businessStreamAuth(svcs.AgentToken, svcs.Authz, jwtSecret))
+		cursorGroup.Use(businessStreamAuth(svcs.AgentToken, svcs.UserToken, svcs.Authz, jwtSecret))
 		NewBusinessCursorHandler(svcs.BusinessCursor).RegisterRoutes(cursorGroup)
 	}
 
@@ -1026,7 +1026,7 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 	// 注意路由前缀：契约路径是 `/stats/*`，相对于 servers.url 的 `/api/v1`。
 	if svcs.Stats != nil {
 		statsGroup := api.Group("")
-		statsGroup.Use(statsAuth(svcs.AgentToken, jwtSecret, svcs.Authz))
+		statsGroup.Use(statsAuth(svcs.AgentToken, svcs.UserToken, jwtSecret, svcs.Authz))
 		statsGroup.Use(statsScreen(svcs.Stats))
 		NewStatsHandler(svcs.Stats, svcs.Authz).RegisterRoutes(statsGroup)
 	}

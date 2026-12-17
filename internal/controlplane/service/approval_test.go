@@ -291,3 +291,39 @@ func ptrUint(v uint) *uint { return &v }
 func jsonUnmarshalForTest(raw string, out any) error {
 	return json.Unmarshal([]byte(raw), out)
 }
+
+// TestApproval_SelfDecisionForbidden 申请人不可批准/驳回自己提交的审批。
+//
+// 判据是申请人归属（含助手委托链：委托用户就是申请人），不是权限节点——
+// 持 approval.decide 的人若能给自己的票签字，审批就退化成「自己给自己签字」。
+func TestApproval_SelfDecisionForbidden(t *testing.T) {
+	db := newApprovalTestDB(t)
+	svc := NewApprovalService(db)
+	tk := submitOne(t, svc, 7, "mcp.instance_stop", map[string]any{"instanceId": float64(7)})
+
+	// 申请人本人批准：拒。
+	_, err := svc.Decide(context.Background(), DecideApprovalParams{
+		TicketID: tk.ID, ActorUserID: 7, Approve: true,
+	})
+	require.Error(t, err)
+	require.True(t, errors.Is(err, ErrApprovalSelfDecision), "自批必须返回 ErrApprovalSelfDecision，得到 %v", err)
+
+	// 申请人本人驳回：同样拒（驳回也是决策，同样不该自己说了算）。
+	_, err = svc.Decide(context.Background(), DecideApprovalParams{
+		TicketID: tk.ID, ActorUserID: 7, Approve: false,
+	})
+	require.True(t, errors.Is(err, ErrApprovalSelfDecision))
+
+	// 票仍 pending、未落 decided_by（自批尝试不得留下任何决策痕迹）。
+	var pending model.ApprovalTicket
+	require.NoError(t, db.First(&pending, tk.ID).Error)
+	require.Equal(t, model.ApprovalStatusPending, pending.Status)
+	require.Nil(t, pending.DecidedByUserID)
+
+	// 他人（哪怕是 0=未知申请人也可）可以正常决策。
+	ok, err := svc.Decide(context.Background(), DecideApprovalParams{
+		TicketID: tk.ID, ActorUserID: 99, Approve: true,
+	})
+	require.NoError(t, err)
+	require.Equal(t, model.ApprovalStatusExecuting, ok.Status)
+}

@@ -261,6 +261,9 @@ func respondApprovalErr(c *gin.Context, err error) {
 	case errors.Is(err, service.ErrApprovalAgentCannotDecide):
 		// Agent 身份哪怕拿到权限节点也不可批准。
 		c.JSON(http.StatusForbidden, gin.H{"error": "AGENT_CANNOT_DECIDE", "message": err.Error()})
+	case errors.Is(err, service.ErrApprovalSelfDecision):
+		// 申请人不可批准/驳回自己的票（与 Agent 不可决策同为身份判据，不看权限节点）。
+		c.JSON(http.StatusForbidden, gin.H{"error": "SELF_DECISION_FORBIDDEN", "message": err.Error()})
 	case errors.Is(err, service.ErrApprovalExpired):
 		c.JSON(http.StatusGone, gin.H{"error": "APPROVAL_EXPIRED", "message": err.Error()})
 	case errors.Is(err, service.ErrApprovalNotPending):

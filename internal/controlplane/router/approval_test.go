@@ -38,6 +38,12 @@ func TestRespondApprovalErr_AgentCannotDecideIs403(t *testing.T) {
 	require.Equal(t, "AGENT_CANNOT_DECIDE", b["error"])
 }
 
+func TestRespondApprovalErr_SelfDecisionIs403(t *testing.T) {
+	w, b := callApprovalErr(t, service.ErrApprovalSelfDecision)
+	require.Equal(t, 403, w.Code, "申请人自批必须 403")
+	require.Equal(t, "SELF_DECISION_FORBIDDEN", b["error"])
+}
+
 func TestRespondApprovalErr_StatusConflicts(t *testing.T) {
 	cases := []struct {
 		name string

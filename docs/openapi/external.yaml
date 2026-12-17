@@ -72,8 +72,8 @@ paths:
   # ── 对外面（接受 Agent Token）────────────────────────────
   #
   # 【为何只有这几条】鉴权实现是判据，不是意图：
-  #   - `/business/stream`、`/business/cursor` → `businessStreamAuth`（Agent Token 优先、JWT 兑底）
-  #   - `/stats/*` → `statsAuth`（同上）+ 限流
+  #   - `/business/stream`、`/business/cursor` → `businessStreamAuth`（Agent Token 优先，用户令牌 / JWT 兜底）
+  #   - `/stats/*` → `statsAuth`（同上，共用 middleware.BearerAuth）+ 限流
   #   - `/mcp*` → Agent Token 专用（不在本文件范围，见 ADR-096）
   # 其余路径（`/instances/{id}/business`、`/business/batch`、`/business/reconcile`、
   # `/instances/{id}/bridge/*` 等）挂在 `protected` 组，而那里是 **JWTAuth**，

@@ -35,6 +35,10 @@ var (
 	ErrApprovalNotPending = errors.New("该审批已不是待审批状态")
 	// ErrApprovalAgentCannotDecide **Agent 身份永久不可批准/驳回**。
 	ErrApprovalAgentCannotDecide = errors.New("Agent 身份不可批准或驳回审批")
+	// ErrApprovalSelfDecision **申请人不可批准/驳回自己提交的审批**。
+	// 判据是申请人归属（含助手委托链的委托用户），不是权限节点：
+	// 持 approval.decide 的人若能批自己的票，审批就退化成「自己给自己签字」。
+	ErrApprovalSelfDecision = errors.New("申请人不可批准或驳回自己提交的审批")
 	// ErrApprovalExpired 已超过 24 小时。
 	ErrApprovalExpired = errors.New("该审批已过期")
 	// ErrApprovalTargetDrift 执行前目标漂移（资源版本与证据快照不符）。
@@ -356,6 +360,11 @@ func (s *ApprovalService) Decide(ctx context.Context, p DecideApprovalParams) (*
 	var t model.ApprovalTicket
 	if err := s.db.First(&t, p.TicketID).Error; err != nil {
 		return nil, ErrApprovalNotFound
+	}
+	// 申请人不可自批：判据是申请人归属（助理委托链同样记委托用户 id），
+	// 不是权限节点——即使同时持 approval.decide 也要拒。
+	if p.ActorUserID != 0 && t.ApplicantUserID != 0 && p.ActorUserID == t.ApplicantUserID {
+		return nil, ErrApprovalSelfDecision
 	}
 	if t.Status != model.ApprovalStatusPending {
 		if t.Status == model.ApprovalStatusExpired || s.isExpired(&t) {
