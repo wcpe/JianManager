@@ -67,6 +67,8 @@ tags:
 
 security:
   - AgentToken: []
+  - UserToken: []
+  - UserJWT: []
 
 paths:
   # ── 对外面（接受 Agent Token）────────────────────────────
@@ -74,6 +76,8 @@ paths:
   # 【为何只有这几条】鉴权实现是判据，不是意图：
   #   - `/business/stream`、`/business/cursor` → `businessStreamAuth`（Agent Token 优先，用户令牌 / JWT 兜底）
   #   - `/stats/*` → `statsAuth`（同上，共用 middleware.BearerAuth）+ 限流
+  #   - 两者都接受 `jmat_`（AgentToken）/ `jmut_`（UserToken）/ 人类 JWT（UserJWT）任一有效凭据；
+  #     对外契约面向机器调用方，securitySchemes 列出 AgentToken 为主、UserToken/UserJWT 为补充。
   #   - `/mcp*` → Agent Token 专用（不在本文件范围，见 ADR-096）
   # 其余路径（`/instances/{id}/business`、`/business/batch`、`/business/reconcile`、
   # `/instances/{id}/bridge/*` 等）挂在 `protected` 组，而那里是 **JWTAuth**，
@@ -109,6 +113,20 @@ components:
       scheme: bearer
       bearerFormat: jmat
       description: Agent Token，前缀 `jmat_`。受 scope 收敛约束。
+    UserToken:
+      type: http
+      scheme: bearer
+      bearerFormat: jmut
+      description: |
+        用户自助令牌，前缀 `jmut_`（能力与资源 scope 收窄）。
+        与 `AgentToken` 及人类 JWT 共用同一条混合鉴权实现（`middleware.BearerAuth`）：
+        `/stats/*`、`/business/stream`、`/business/cursor` 接受 `jmat_`、`jmut_` 或人类 JWT 任一有效凭据，
+        三者都失败才 401。
+    UserJWT:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: 人类登录会话 JWT（运维页面/浏览器用；`/stats/*` 等混合鉴权端点同样接受）。
 
   schemas:
     Error:

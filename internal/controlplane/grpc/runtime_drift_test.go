@@ -11,7 +11,6 @@ import (
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/metadata"
 	"gorm.io/gorm"
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
@@ -184,7 +183,7 @@ func TestHeartbeat_ConsumesRuntimeDrift(t *testing.T) {
 		UUID: "i-e2e", NodeID: node.ID, Name: "e2e", Status: model.InstanceStatusStopped,
 	}).Error)
 
-	ctx := metadata.NewIncomingContext(context.Background(), metadata.New(map[string]string{nodeSecretHeader: node.Secret}))
+	ctx := WithNodeIdentity(context.Background(), &NodeIdentity{NodeID: node.ID, UUID: node.UUID, Name: node.Name})
 	stream := &driftTestStream{ctx: ctx, reqs: []*workerpb.HeartbeatRequest{{
 		NodeUuid: node.UUID,
 		Instances: []*workerpb.InstanceState{{

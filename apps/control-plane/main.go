@@ -1332,6 +1332,9 @@ func main() {
 
 	// 启动 gRPC 服务器（用于 Worker Node 注册和心跳）
 	grpcHandler := cpgrpc.NewControlPlaneHandler(db, pool)
+	// 开发模式（server.dev_mode）：未注入 enrollment 校验器时仅 dev 允许新节点自助注册；
+	// 生产未注入即拒（fail-closed）。
+	grpcHandler.SetDevMode(cfg.Server.DevMode)
 	// WS 令牌密钥经注册/心跳下发 Worker。
 	grpcHandler.SetWSTokenSecret(wsTokenSecret)
 	// ③：进程侧证据拉取（心跳清单缺失时二次确认实例是否真已停机）。
@@ -1398,7 +1401,16 @@ func main() {
 	// 节点与 Bot 容量观测面共用实时隧道状态，不读取 gorm:- 运行态字段。
 	nodeSvc.SetTunnelStatus(tunnelReg)
 	botLoadSvcs.capacity.SetTunnelStatus(tunnelReg)
-	grpcServer := grpc.NewServer(grpc.ChainStreamInterceptor(tunnelReg.StreamAuthInterceptor()))
+	// 鉴权：两层拦截器——TunnelService 的隧道建立走 TunnelRegistry 专用校验；
+	// WorkerService 其余 RPC 走统一节点身份拦截器（metadata node-uuid/node-secret，
+	// 豁免表外的 WorkerService 方法一律要求有效身份，未注入校验的 RPC 默认被拒）。
+	grpcServer := grpc.NewServer(
+		grpc.ChainUnaryInterceptor(cpgrpc.UnaryNodeAuthInterceptor(db)),
+		grpc.ChainStreamInterceptor(
+			tunnelReg.StreamAuthInterceptor(),
+			cpgrpc.StreamNodeAuthInterceptor(db),
+		),
+	)
 	workerpb.RegisterWorkerServiceServer(grpcServer, grpcHandler)
 	tunnelpb.RegisterTunnelServiceServer(grpcServer, tunnelReg.Service())
 
