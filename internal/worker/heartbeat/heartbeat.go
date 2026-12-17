@@ -142,10 +142,13 @@ type probeAttempt struct {
 	query bool
 }
 
-// nodeSecretHeader gRPC metadata 中携带 node_secret 的 header 名。
+// nodeSecretHeader / nodeUUIDHeader gRPC metadata 中携带节点身份（node_secret / node_uuid）的 header 名。
 // 心跳鉴权不放进 proto 字段，改用 gRPC metadata（HTTP/2 header），
-// 避免改动 proto 与重新生成代码。
-const nodeSecretHeader = "node-secret"
+// 避免改动 proto 与重新生成代码。CP 侧统一节点鉴权拦截器要求两者同时携带。
+const (
+	nodeSecretHeader = "node-secret"
+	nodeUUIDHeader   = "node-uuid"
+)
 
 // InstanceStateProvider 提供所有实例的状态快照。
 type InstanceStateProvider interface {
@@ -427,8 +430,9 @@ func (h *Heartbeat) sendHeartbeat(req *workerpb.HeartbeatRequest) error {
 
 	client := workerpb.NewWorkerServiceClient(conn)
 
-	// 通过 gRPC metadata 携带 node_secret 供 Control Plane 鉴权
-	ctx := metadata.AppendToOutgoingContext(context.Background(), nodeSecretHeader, h.nodeSecret)
+	// 通过 gRPC metadata 携带节点身份（node-uuid + node-secret）供 Control Plane 鉴权
+	ctx := metadata.AppendToOutgoingContext(context.Background(),
+		nodeUUIDHeader, h.nodeUUID, nodeSecretHeader, h.nodeSecret)
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 

@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
 
@@ -344,4 +345,39 @@ func TestHeartbeat_CPUWindowPreservesUnknownAndAcceptsMeasuredZero(t *testing.T)
 	require.ErrorIs(t, h.Heartbeat(stream), io.EOF)
 	require.NoError(t, db.First(&node, node.ID).Error)
 	require.InDelta(t, 0.2, node.CPUUsage, 1e-6)
+}
+
+// TestHeartbeat_LegacyWorkerSecretOnlyMetadata 老 Worker 心跳兼容：metadata 只带 node-secret，
+// node-uuid 在首条消息体里——handler 仍按「首条消息 uuid + metadata secret」核验并绑定整条流。
+func TestHeartbeat_LegacyWorkerSecretOnlyMetadata(t *testing.T) {
+	h, db := newHeartbeatHandler(t)
+	node := seedHeartbeatNode(t, db, model.NodeStatusOffline, time.Now().Add(-time.Minute))
+
+	legacyCtx := metadata.NewIncomingContext(context.Background(), metadata.New(map[string]string{
+		nodeSecretHeader: "node-secret-ok",
+	}))
+	stream := newHeartbeatTestStream(legacyCtx, &workerpb.HeartbeatRequest{NodeUuid: node.UUID, CpuUsage: 0.33})
+	err := h.Heartbeat(stream)
+	require.True(t, errors.Is(err, io.EOF), "legacy 心跳应正常处理并以 EOF 退出")
+	require.Len(t, stream.sent, 1)
+
+	var fromDB model.Node
+	require.NoError(t, db.Where("uuid = ?", node.UUID).First(&fromDB).Error)
+	require.Equal(t, model.NodeStatusOnline, fromDB.Status)
+	require.InDelta(t, 0.33, fromDB.CPUUsage, 0.001)
+
+	// legacy 流内切换节点身份：仍受绑定约束。
+	second := &model.Node{UUID: "node-legacy-second", Name: "s2", Secret: "node-secret-ok", Status: model.NodeStatusOffline}
+	require.NoError(t, db.Create(second).Error)
+	stream2 := newHeartbeatTestStream(legacyCtx,
+		&workerpb.HeartbeatRequest{NodeUuid: node.UUID},
+		&workerpb.HeartbeatRequest{NodeUuid: second.UUID})
+	require.Equal(t, codes.PermissionDenied, status.Code(h.Heartbeat(stream2)))
+
+	// legacy secret 不匹配：拒。
+	badCtx := metadata.NewIncomingContext(context.Background(), metadata.New(map[string]string{
+		nodeSecretHeader: "wrong-secret",
+	}))
+	require.Equal(t, codes.PermissionDenied, status.Code(h.Heartbeat(newHeartbeatTestStream(badCtx,
+		&workerpb.HeartbeatRequest{NodeUuid: node.UUID}))))
 }

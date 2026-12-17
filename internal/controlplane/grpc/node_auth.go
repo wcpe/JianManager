@@ -56,16 +56,16 @@ var nodeAuthExemptMethods = map[string]bool{
 	workerpb.WorkerService_ReportStartupProgress_FullMethodName: true,
 }
 
-// authenticateNodeMetadata 从 gRPC metadata 取 node-uuid / node-secret 并核对节点。
-//
-// 缺任一 → Unauthenticated；节点不存在或 secret 不匹配 → PermissionDenied
-// （两者统一文案，避免成为节点 UUID 的探测接口）。
-func authenticateNodeMetadata(ctx context.Context, db *gorm.DB) (*NodeIdentity, error) {
-	uuid := nodeUUIDFromContext(ctx)
-	secret := nodeSecretFromContext(ctx)
-	if uuid == "" || secret == "" {
-		return nil, status.Error(codes.Unauthenticated, "缺少节点身份（node-uuid/node-secret）")
-	}
+// nodeCredsCarrier 把节点身份放在请求体字段里的上报请求（老 Worker 的形态）。
+// 用接口而不是具体类型：四个上报请求各自实现了 GetNodeUuid/GetNodeSecret。
+type nodeCredsCarrier interface {
+	GetNodeUuid() string
+	GetNodeSecret() string
+}
+
+// verifyNodeCreds 用 uuid + secret 核对节点身份。
+// 节点不存在或 secret 不匹配 → PermissionDenied（统一文案，避免成为节点 UUID 的探测接口）。
+func verifyNodeCreds(db *gorm.DB, uuid, secret string) (*NodeIdentity, error) {
 	var node model.Node
 	if err := db.Where("uuid = ?", uuid).First(&node).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -82,6 +82,34 @@ func authenticateNodeMetadata(ctx context.Context, db *gorm.DB) (*NodeIdentity, 
 	return &NodeIdentity{NodeID: node.ID, UUID: node.UUID, Name: node.Name}, nil
 }
 
+// authenticateNodeMetadata 从 gRPC metadata 取 node-uuid / node-secret 并核对节点。
+// 缺任一 → Unauthenticated。
+func authenticateNodeMetadata(ctx context.Context, db *gorm.DB) (*NodeIdentity, error) {
+	uuid := nodeUUIDFromContext(ctx)
+	secret := nodeSecretFromContext(ctx)
+	if uuid == "" || secret == "" {
+		return nil, status.Error(codes.Unauthenticated, "缺少节点身份（node-uuid/node-secret）")
+	}
+	return verifyNodeCreds(db, uuid, secret)
+}
+
+// authenticateNodeRequest 先按 metadata（新 Worker），缺失时回退到请求体字段（老 Worker：
+// 四个上报 RPC 在改造前把 node_uuid/node_secret 放在请求体里，metadata 不带身份）。
+// 两条路都拿不到身份 → Unauthenticated（默认拒绝）。
+func authenticateNodeRequest(ctx context.Context, db *gorm.DB, req any) (*NodeIdentity, error) {
+	if uuid, secret := nodeUUIDFromContext(ctx), nodeSecretFromContext(ctx); uuid != "" && secret != "" {
+		return verifyNodeCreds(db, uuid, secret)
+	}
+	if carrier, ok := req.(nodeCredsCarrier); ok {
+		uuid := strings.TrimSpace(carrier.GetNodeUuid())
+		secret := strings.TrimSpace(carrier.GetNodeSecret())
+		if uuid != "" && secret != "" {
+			return verifyNodeCreds(db, uuid, secret)
+		}
+	}
+	return nil, status.Error(codes.Unauthenticated, "缺少节点身份（node-uuid/node-secret）")
+}
+
 // UnaryNodeAuthInterceptor 对 WorkerService 一元 RPC 做统一节点鉴权。
 //
 // 非 WorkerService 方法（如 TunnelService）原样放行——那类方法各自有专用防线。
@@ -91,7 +119,7 @@ func UnaryNodeAuthInterceptor(db *gorm.DB) grpc.UnaryServerInterceptor {
 		if !strings.HasPrefix(info.FullMethod, workerServiceMethodPrefix) || nodeAuthExemptMethods[info.FullMethod] {
 			return handler(ctx, req)
 		}
-		id, err := authenticateNodeMetadata(ctx, db)
+		id, err := authenticateNodeRequest(ctx, db, req)
 		if err != nil {
 			return nil, err
 		}
@@ -102,6 +130,11 @@ func UnaryNodeAuthInterceptor(db *gorm.DB) grpc.UnaryServerInterceptor {
 // StreamNodeAuthInterceptor 对 WorkerService 流式 RPC 做统一节点鉴权。
 //
 // 通过后用 nodeIdentityServerStream 把带身份的 ctx 交给 handler（handler 用 stream.Context() 读取）。
+//
+// 兼容老 Worker 的心跳：改造前心跳 metadata 只带 node-secret（node-uuid 在首条消息体里）。
+// 这类流在拦截器阶段无法核对 UUID，放行给 handler 走 legacy 校验（见 Heartbeat 内的
+// NodeIdentityFromContext 缺失分支）——handler 仍会核验 secret 与流内 UUID 一致。
+// 该豁免只限 Heartbeat 一个方法：其余流式方法（含未来新增）仍要求 metadata 双头。
 func StreamNodeAuthInterceptor(db *gorm.DB) grpc.StreamServerInterceptor {
 	return func(srv interface{}, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
 		if !strings.HasPrefix(info.FullMethod, workerServiceMethodPrefix) || nodeAuthExemptMethods[info.FullMethod] {
@@ -109,6 +142,12 @@ func StreamNodeAuthInterceptor(db *gorm.DB) grpc.StreamServerInterceptor {
 		}
 		id, err := authenticateNodeMetadata(ss.Context(), db)
 		if err != nil {
+			// legacy 心跳：metadata 只有 node-secret（无 node-uuid）→ 放行给 handler 鉴权。
+			if info.FullMethod == workerpb.WorkerService_Heartbeat_FullMethodName &&
+				status.Code(err) == codes.Unauthenticated &&
+				nodeUUIDFromContext(ss.Context()) == "" && nodeSecretFromContext(ss.Context()) != "" {
+				return handler(srv, ss)
+			}
 			return err
 		}
 		return handler(srv, &nodeIdentityServerStream{ServerStream: ss, ctx: WithNodeIdentity(ss.Context(), id)})

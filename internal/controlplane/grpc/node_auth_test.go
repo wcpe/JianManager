@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
@@ -118,3 +119,70 @@ type identServerStream struct {
 }
 
 func (s *identServerStream) Context() context.Context { return s.ctx }
+
+// TestUnaryNodeAuthInterceptor_LegacyBodyIdentity 老 Worker 的三个上报 RPC 把身份放在
+// 请求体字段（metadata 不带）——拦截器必须兼容，否则升级 CP 后旧节点全部 Unauthenticated。
+func TestUnaryNodeAuthInterceptor_LegacyBodyIdentity(t *testing.T) {
+	db := newInterceptTestDB(t)
+	node := &model.Node{UUID: "legacy-node-1", Name: "legacy", Secret: "legacy-sec"}
+	require.NoError(t, db.Create(node).Error)
+
+	interceptor := cpgrpc.UnaryNodeAuthInterceptor(db)
+	info := &grpc.UnaryServerInfo{FullMethod: workerpb.WorkerService_ReportCrashSnapshot_FullMethodName}
+
+	// 请求体带正确身份、无 metadata 头 → 放行并写入上下文。
+	var got *cpgrpc.NodeIdentity
+	bodyReq := &workerpb.ReportCrashSnapshotRequest{NodeUuid: node.UUID, NodeSecret: node.Secret}
+	_, err := interceptor(context.Background(), bodyReq, info, func(ctx context.Context, req any) (any, error) {
+		got, _ = cpgrpc.NodeIdentityFromContext(ctx)
+		return nil, nil
+	})
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.Equal(t, node.UUID, got.UUID)
+
+	// 请求体身份错误 → 拒绝。
+	_, err = interceptor(context.Background(),
+		&workerpb.ReportCrashSnapshotRequest{NodeUuid: node.UUID, NodeSecret: "wrong"},
+		info, func(ctx context.Context, req any) (any, error) { return nil, nil })
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
+
+	// 两边都没有身份 → Unauthenticated。
+	_, err = interceptor(context.Background(), &workerpb.ReportCrashSnapshotRequest{},
+		info, func(ctx context.Context, req any) (any, error) { return nil, nil })
+	require.Equal(t, codes.Unauthenticated, status.Code(err))
+}
+
+// TestStreamNodeAuthInterceptor_LegacyHeartbeat legacy 心跳（metadata 只有 node-secret）
+// 放行到 handler 自行鉴权；其他流式方法仍要求 metadata 双头。
+func TestStreamNodeAuthInterceptor_LegacyHeartbeat(t *testing.T) {
+	db := newInterceptTestDB(t)
+	node := &model.Node{UUID: "legacy-hb-1", Name: "legacy-hb", Secret: "legacy-hb-sec"}
+	require.NoError(t, db.Create(node).Error)
+
+	interceptor := cpgrpc.StreamNodeAuthInterceptor(db)
+	hbInfo := &grpc.StreamServerInfo{FullMethod: workerpb.WorkerService_Heartbeat_FullMethodName}
+
+	// metadata 只有 node-secret：放行到 handler（上下文不带身份 → handler 走 legacy 分支）。
+	ss := &identServerStream{ctx: ctxWithHeartbeatSecretOnly("legacy-hb-sec")}
+	called := false
+	err := interceptor(nil, ss, hbInfo, func(srv interface{}, stream grpc.ServerStream) error {
+		called = true
+		_, has := cpgrpc.NodeIdentityFromContext(stream.Context())
+		require.False(t, has, "legacy 心跳上下文不应带已认证身份（由 handler 自证）")
+		return nil
+	})
+	require.NoError(t, err)
+	require.True(t, called, "legacy 心跳必须被放行到 handler")
+
+	// 同样只有 node-secret 的非心跳流式方法 → 拒绝。
+	otherInfo := &grpc.StreamServerInfo{FullMethod: "/worker.WorkerService/SomeFutureStream"}
+	err = interceptor(nil, &identServerStream{ctx: ctxWithHeartbeatSecretOnly("legacy-hb-sec")}, otherInfo,
+		func(srv interface{}, stream grpc.ServerStream) error { return nil })
+	require.Equal(t, codes.Unauthenticated, status.Code(err))
+}
+
+// ctxWithHeartbeatSecretOnly 只带 node-secret 的入站 metadata（老 Worker 的心跳形态）。
+func ctxWithHeartbeatSecretOnly(secret string) context.Context {
+	return metadata.NewIncomingContext(context.Background(), metadata.New(map[string]string{nodeSecretHeader: secret}))
+}

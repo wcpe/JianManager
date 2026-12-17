@@ -440,9 +440,17 @@ func metadataValue(ctx context.Context, header string) string {
 // Heartbeat 处理 Worker Node 心跳（双向流）。
 func (h *ControlPlaneHandler) Heartbeat(stream workerpb.WorkerService_HeartbeatServer) error {
 	// 节点身份由 StreamNodeAuthInterceptor 统一校验并写入上下文（本 RPC 不在豁免表内）。
-	ident, ok := NodeIdentityFromContext(stream.Context())
-	if !ok {
-		return status.Error(codes.Unauthenticated, "心跳缺少节点身份")
+	//
+	// legacy 心跳（改造前的 Worker：metadata 只带 node-secret、node-uuid 在首条消息体里）
+	// 在拦截器阶段无法核对 UUID，会被放行到本 handler，由下面的 legacy 分支按
+	// 「首条消息的 node-uuid + metadata 的 node-secret」校验（与改造前语义一致）。
+	ident, hasIdent := NodeIdentityFromContext(stream.Context())
+	legacySecret := ""
+	if !hasIdent {
+		legacySecret = nodeSecretFromContext(stream.Context())
+		if legacySecret == "" {
+			return status.Error(codes.Unauthenticated, "心跳缺少节点身份")
+		}
 	}
 
 	// 已认证流内的载荷必须始终属于同一节点：防止同一已认证流冒用其他节点。
@@ -462,7 +470,20 @@ func (h *ControlPlaneHandler) Heartbeat(stream workerpb.WorkerService_HeartbeatS
 		}
 		lastNodeUUID = req.NodeUuid
 
-		if req.NodeUuid != ident.UUID {
+		if !hasIdent {
+			// legacy 路径：首条消息的 node-uuid + metadata 的 node-secret 核对一次，
+			// 之后整条流绑定到该 UUID（与改造前一致）。
+			if ident == nil {
+				id, verr := verifyNodeCreds(h.db, req.NodeUuid, legacySecret)
+				if verr != nil {
+					slog.Warn("心跳鉴权失败（legacy）", "nodeUUID", req.NodeUuid, "error", verr)
+					return verr
+				}
+				ident = id
+			} else if req.NodeUuid != ident.UUID {
+				return status.Error(codes.PermissionDenied, "心跳流节点身份不一致")
+			}
+		} else if req.NodeUuid != ident.UUID {
 			slog.Warn("心跳鉴权失败：流内节点 UUID 与已认证身份不一致",
 				"expectedNodeUUID", ident.UUID, "nodeUUID", req.NodeUuid)
 			return status.Error(codes.PermissionDenied, "心跳流节点身份不一致")

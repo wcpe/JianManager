@@ -25,9 +25,16 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	"github.com/wcpe/JianManager/proto/workerpb"
+)
+
+// nodeUUIDHeader / nodeSecretHeader 节点身份 gRPC metadata header 名（与 CP 侧约定一致）。
+const (
+	nodeUUIDHeader   = "node-uuid"
+	nodeSecretHeader = "node-secret"
 )
 
 const (
@@ -186,8 +193,11 @@ func (r *Reporter) report(ev Event) {
 		return
 	}
 
+	// 节点身份经 metadata 出示（CP 侧统一节点鉴权拦截器要求 metadata；
+	// 请求体里的字段保留兼容老 CP）。
 	ctx, cancel := context.WithTimeout(context.Background(), reportTimeout)
 	defer cancel()
+	ctx = metadata.AppendToOutgoingContext(ctx, nodeUUIDHeader, nodeUUID, nodeSecretHeader, nodeSecret)
 
 	_, err = client.ReportOrphanAudit(ctx, &workerpb.ReportOrphanAuditRequest{
 		NodeUuid:   nodeUUID,
