@@ -342,6 +342,12 @@ type DecideApprovalParams struct {
 	ActorUserID uint
 	// ActorIsAgent 调用方是否 Agent 身份。**为 true 时一律拒绝**（spec §2 第 5 条）。
 	ActorIsAgent bool
+	// ActorCanSelfDecide 决策人是否被允许批准自己提交的票（平台管理员为 true）。
+	//
+	// 审批约束的是自动化/Agent 代办（MCP、Agent Token）；平台管理员在后台的
+	// 人工操作代表真人本人，因此**允许**批准自己的票。非管理员（哪怕持
+	// approval.decide 节点）仍不得自批——避免「自己给自己签字」绕过复核。
+	ActorCanSelfDecide bool
 	// Approve true=批准，false=驳回。
 	Approve bool
 	// Note 驳回理由（可选）。
@@ -362,8 +368,9 @@ func (s *ApprovalService) Decide(ctx context.Context, p DecideApprovalParams) (*
 		return nil, ErrApprovalNotFound
 	}
 	// 申请人不可自批：判据是申请人归属（助理委托链同样记委托用户 id），
-	// 不是权限节点——即使同时持 approval.decide 也要拒。
-	if p.ActorUserID != 0 && t.ApplicantUserID != 0 && p.ActorUserID == t.ApplicantUserID {
+	// 不是权限节点——但平台管理员例外（人工后台操作代表真人本人，不走审批语义；
+	// 审批用来约束自动化/Agent 代办）。非管理员即使持 approval.decide 也要拒。
+	if !p.ActorCanSelfDecide && p.ActorUserID != 0 && t.ApplicantUserID != 0 && p.ActorUserID == t.ApplicantUserID {
 		return nil, ErrApprovalSelfDecision
 	}
 	if t.Status != model.ApprovalStatusPending {

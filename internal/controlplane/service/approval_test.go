@@ -292,10 +292,11 @@ func jsonUnmarshalForTest(raw string, out any) error {
 	return json.Unmarshal([]byte(raw), out)
 }
 
-// TestApproval_SelfDecisionForbidden 申请人不可批准/驳回自己提交的审批。
+// TestApproval_SelfDecisionForbidden 非管理员不可批准/驳回自己提交的审批。
 //
 // 判据是申请人归属（含助手委托链：委托用户就是申请人），不是权限节点——
 // 持 approval.decide 的人若能给自己的票签字，审批就退化成「自己给自己签字」。
+// 平台管理员例外（ActorCanSelfDecide，见 TestApproval_PlatformAdminMaySelfDecide）。
 func TestApproval_SelfDecisionForbidden(t *testing.T) {
 	db := newApprovalTestDB(t)
 	svc := NewApprovalService(db)
@@ -326,4 +327,22 @@ func TestApproval_SelfDecisionForbidden(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, model.ApprovalStatusExecuting, ok.Status)
+}
+
+// TestApproval_PlatformAdminMaySelfDecide 平台管理员可以批准自己提交的票。
+//
+// 审批约束的是自动化/Agent 代办；平台管理员在后台的人工操作代表真人本人，
+// 不走审批语义。因此 ActorCanSelfDecide=true 时同一张票可以自批。
+func TestApproval_PlatformAdminMaySelfDecide(t *testing.T) {
+	db := newApprovalTestDB(t)
+	svc := NewApprovalService(db)
+	tk := submitOne(t, svc, 7, "mcp.instance_stop", map[string]any{"instanceId": float64(7)})
+
+	ok, err := svc.Decide(context.Background(), DecideApprovalParams{
+		TicketID: tk.ID, ActorUserID: 7, ActorCanSelfDecide: true, Approve: true,
+	})
+	require.NoError(t, err, "平台管理员自批必须放行")
+	require.Equal(t, model.ApprovalStatusExecuting, ok.Status)
+	require.NotNil(t, ok.DecidedByUserID)
+	require.Equal(t, uint(7), *ok.DecidedByUserID)
 }

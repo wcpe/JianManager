@@ -11,6 +11,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/wcpe/JianManager/internal/controlplane/middleware"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
 )
@@ -193,11 +194,17 @@ func (h *ApprovalHandler) decide(c *gin.Context, approve bool) {
 	}
 	// 这组端点只可能由人类 JWT 到达（挂登录组），因此 ActorIsAgent=false。
 	// 真正的防线在服务层：即使有人把 Agent 身份伪造到这里，服务层的身份判据仍会拒。
+	//
+	// 自批判据按「是否是平台管理员」分档：平台管理员（真人的全权身份）可以批准
+	// 自己提交的票——人工后台管理操作代表真人本人，不走审批语义；审批用来约束
+	// 自动化/Agent 代办。非管理员若同时持 approval.decide 但自己提了票，仍不可
+	// 批准自己的票（避免「自己给自己签字」绕过复核）。
 	t, err := h.svc.Decide(c.Request.Context(), service.DecideApprovalParams{
-		TicketID:     id,
-		ActorUserID:  uid,
-		ActorIsAgent: false,
-		Approve:      approve,
+		TicketID:           id,
+		ActorUserID:        uid,
+		ActorIsAgent:       false,
+		ActorCanSelfDecide: middleware.IsPlatformAdmin(c),
+		Approve:            approve,
 	})
 	if err != nil {
 		respondApprovalErr(c, err)
