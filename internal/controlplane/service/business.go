@@ -43,7 +43,14 @@ type BusinessService struct {
 	db           *gorm.DB
 	pool         *cpgrpc.ClientPool
 	actionPolicy *BusinessActionPolicy
+	// devMode 开发模式（server.dev_mode）：true 时探针门禁整体让路（与 MCP 侧一致）。
+	// 只能经启动配置注入，运行时不可翻转。
+	devMode bool
 }
+
+// SetDevMode 注入开发模式开关（装配层调用，取启动配置 server.dev_mode）。
+// 运行时不可经 API 翻转——开启即整体豁免探针门禁，生产配置不得为 true。
+func (s *BusinessService) SetDevMode(devMode bool) { s.devMode = devMode }
 
 // NewBusinessService 创建业务对接编排服务；未配置策略时只允许已登记的内置动作。
 func NewBusinessService(db *gorm.DB, pool *cpgrpc.ClientPool, policies ...*BusinessActionPolicy) *BusinessService {
@@ -391,7 +398,8 @@ func (s *BusinessService) ProbeTools(instanceID uint) (*BusinessResult, error) {
 // 这里与 MCP 执行器同用 ProbeInvocationDenial 而不是只判工具名：这是 Service 层，
 // 除 probe_diagnose 外还有别的调用方（HTTP 业务代理），只判名字会让它们绕过参数级限制。
 func (s *BusinessService) ProbeDiagnose(instanceID uint, name string, arguments map[string]any) (*BusinessResult, error) {
-	if !IsReadOnlyProbeInvocation(name, arguments) {
+	// 开发模式下门禁整体让路：与 MCP 侧 probe_diagnose 的放行口径一致。
+	if !s.devMode && !IsReadOnlyProbeInvocation(name, arguments) {
 		return nil, ErrBusinessActionForbidden
 	}
 	return s.probeRPC(instanceID, "tools/call", map[string]any{"name": name, "arguments": arguments})

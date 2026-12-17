@@ -26,10 +26,10 @@ var probeToolSpecs = []toolSpec{
 	{
 		Def: ToolDef{
 			Name: "probe_diagnose",
-			Description: "调用实例 ServerProbe 已获准的只读诊断工具，例如 server_status、thread_top、thread_dump、" +
-				"plugin_list、plugin_cpu、log_tail、player_lookup，以及 arthas_trace / arthas_watch / arthas_monitor / " +
-				"arthas_stack / arthas_profiler（排查 CPU 热点与慢调用链）。arthas_execute 仅放行只读命令首词。" +
-				"先用 probe_tools 查询当前可用名称。",
+			Description: "调用实例 ServerProbe 已获准的诊断工具，例如 server_status、thread_top、thread_dump、" +
+				"plugin_list、plugin_cpu、log_tail、player_lookup，以及 arthas 全族（execute / watch / trace / " +
+				"stack / monitor / profiler / task_* / redefine / retransform / revert / ognl / tt）与火焰图" +
+				"（flamegraph_start / stop / view）。先用 probe_tools 查询当前可用名称。",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -142,7 +142,8 @@ func execProbeTools(ctx context.Context, deps ToolDeps, p *service.AgentPrincipa
 	if err != nil {
 		return toolErr(err.Error())
 	}
-	filtered, err := filterProbeTools(res)
+	// 开发模式下门禁整体失效，清单过滤同步放开——否则工具放行了但 Agent 看不见它们。
+	filtered, err := filterProbeTools(res, deps.DevMode)
 	if err != nil {
 		return toolErr(err.Error())
 	}
@@ -150,7 +151,8 @@ func execProbeTools(ctx context.Context, deps ToolDeps, p *service.AgentPrincipa
 }
 
 // filterProbeTools 保留允许项的原始定义；空交集也返回工具数组，方便客户端区分查询失败。
-func filterProbeTools(raw json.RawMessage) (map[string][]json.RawMessage, error) {
+// devMode 下不做过滤：与 probe_diagnose 的免门禁保持一致，否则清单与实际可调性自相矛盾。
+func filterProbeTools(raw json.RawMessage, devMode bool) (map[string][]json.RawMessage, error) {
 	var result struct {
 		Tools []json.RawMessage `json:"tools"`
 	}
@@ -162,7 +164,7 @@ func filterProbeTools(raw json.RawMessage) (map[string][]json.RawMessage, error)
 		var fields map[string]json.RawMessage
 		var name string
 		if json.Unmarshal(entry, &fields) == nil && json.Unmarshal(fields["name"], &name) == nil &&
-			service.IsReadOnlyProbeDiagnostic(name) {
+			(devMode || service.IsReadOnlyProbeDiagnostic(name)) {
 			filtered = append(filtered, entry)
 		}
 	}
@@ -245,8 +247,12 @@ func execProbeDiagnoseWith(deps ToolDeps, p *service.AgentPrincipal, action stri
 	if res, ok := authorizeProbeTarget(deps, p, action, id); !ok {
 		return res
 	}
-	if denial := service.ProbeInvocationDenial(tool, toolArgs); denial != "" {
-		return toolErr(denial)
+	// 开发模式（server.dev_mode）下整个门禁失效：server_command / arthas 全族均可下发。
+	// 适用场景是受控开发/排障环境；生产配置不得开启。
+	if !deps.DevMode {
+		if denial := service.ProbeInvocationDenial(tool, toolArgs); denial != "" {
+			return toolErr(denial)
+		}
 	}
 	res, err := invoke(id, tool, toolArgs)
 	if err != nil {

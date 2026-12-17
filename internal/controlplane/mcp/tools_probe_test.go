@@ -277,29 +277,23 @@ func TestProbeDiagnose_DispatchesArthasTrace(t *testing.T) {
 	assert.Equal(t, 1, calls)
 }
 
-// TestProbeDiagnose_RejectsNonReadOnlyInvocationBeforeDispatch 参数级拦截必须发生在下发之前。
+// TestProbeDiagnose_RejectsNonReadOnlyInvocationBeforeDispatch 名单外的工具必须在
+// 下发之前就被拒（不依赖探针自己拒）。
 //
-// 工具名放行不等于调用放行：arthas_execute 的命令正文、trace 族的 OGNL 表达式
-// 都能把「只读工具」变成代码执行。这里断言请求根本没走到探针——只有「没下发」
-// 才能证明拦截点在这侧，而不是指望探针自己拒。
+// arthas 全族已放开：此前被参数级拒绝的 arthas_execute 写入档命令、
+// watch/trace 族 expression、arthas_redefine/ognl 等，现在都应直接下发到探针。
 func TestProbeDiagnose_RejectsNonReadOnlyInvocationBeforeDispatch(t *testing.T) {
-	cases := []struct {
+	rejected := []struct {
 		name   string
 		tool   string
 		params map[string]any
 		want   string
 	}{
-		{"命令正文改写字节码", "arthas_execute", map[string]any{"command": "redefine /tmp/x.class"}, "只读 Arthas 命令"},
-		{"命令正文执行表达式", "arthas_execute", map[string]any{"command": "ognl '@java.lang.Runtime@getRuntime()'"}, "只读 Arthas 命令"},
-		{"命令拼接", "arthas_execute", map[string]any{"command": "thread; stop"}, "只读 Arthas 命令"},
-		{"trace 带表达式", "arthas_trace", map[string]any{"className": "com.example.Foo", "methodName": "bar",
-			"expression": "@java.lang.Runtime@getRuntime().exec('id')"}, "expression"},
-		{"watch 带表达式", "arthas_watch", map[string]any{"className": "com.example.Foo", "methodName": "bar",
-			"expression": "#cost > 100"}, "expression"},
-		{"写入档工具", "arthas_redefine", map[string]any{"artifactName": "x.class"}, "只读探针工具"},
-		{"表达式执行工具", "arthas_ognl", map[string]any{"expression": "1+1"}, "只读探针工具"},
+		{"控制台命令工具", "server_command", map[string]any{"command": "list"}, "只读探针工具"},
+		{"GC 统计", "gc_stats", nil, "只读探针工具"},
+		{"未知工具", "future_diagnostic", nil, "只读探针工具"},
 	}
-	for _, c := range cases {
+	for _, c := range rejected {
 		t.Run(c.name, func(t *testing.T) {
 			args := map[string]any{"id": float64(1), "tool": c.tool}
 			if c.params != nil {
@@ -318,6 +312,39 @@ func TestProbeDiagnose_RejectsNonReadOnlyInvocationBeforeDispatch(t *testing.T) 
 			assert.Zero(t, calls, "被拒的调用不得下发到探针")
 		})
 	}
+
+	// arthas 全族（含写入档与 expression）直接下发，不再被参数级拒绝。
+	dispatched := []struct {
+		name   string
+		tool   string
+		params map[string]any
+	}{
+		{"命令正文改写字节码", "arthas_execute", map[string]any{"command": "redefine /tmp/x.class"}},
+		{"命令正文执行表达式", "arthas_execute", map[string]any{"command": "ognl '@java.lang.Runtime@getRuntime()'"}},
+		{"命令拼接", "arthas_execute", map[string]any{"command": "thread; stop"}},
+		{"trace 带表达式", "arthas_trace", map[string]any{"className": "com.example.Foo", "methodName": "bar",
+			"expression": "@java.lang.Runtime@getRuntime().exec('id')"}},
+		{"watch 带表达式", "arthas_watch", map[string]any{"className": "com.example.Foo", "methodName": "bar",
+			"expression": "#cost > 100"}},
+		{"写入档工具", "arthas_redefine", map[string]any{"artifactName": "x.class"}},
+		{"表达式执行工具", "arthas_ognl", map[string]any{"expression": "1+1"}},
+		{"有状态录制", "arthas_tt", map[string]any{"action": "start"}},
+	}
+	for _, c := range dispatched {
+		t.Run(c.name, func(t *testing.T) {
+			args := map[string]any{"id": float64(1), "tool": c.tool, "params": c.params}
+			calls := 0
+			res := execProbeDiagnoseWith(ToolDeps{}, probeTestPrincipal(), service.AgentActionProbeDiagnose,
+				args,
+				func(_ uint, name string, _ map[string]any) (json.RawMessage, error) {
+					calls++
+					assert.Equal(t, c.tool, name)
+					return json.RawMessage(`{"isError":false,"content":[{"type":"text","text":"ok"}]}`), nil
+				})
+			require.False(t, res.IsError, "arthas 全族应放行：%v", res.Content)
+			assert.Equal(t, 1, calls, "应下发到探针")
+		})
+	}
 }
 
 func TestProbeTools_FiltersDiscoveryByExactReadOnlyNames(t *testing.T) {
@@ -325,13 +352,13 @@ func TestProbeTools_FiltersDiscoveryByExactReadOnlyNames(t *testing.T) {
 		{"name":"server_status","description":"实例快照","inputSchema":{"type":"object"}},
 		{"name":"future_diagnostic"}, {"name":"gc_stats"}, {"name":"THREAD_TOP"},
 		{"Name":"thread_top"}, null, {"name":"thread_dump"}
-	]}`))
+	]}`), false)
 	require.NoError(t, err)
 	data, err := json.Marshal(filtered)
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"tools":[{"name":"server_status","description":"实例快照","inputSchema":{"type":"object"}},{"name":"thread_dump"}]}`, string(data))
 
-	filtered, err = filterProbeTools(json.RawMessage(`{"tools":[{"name":"future_diagnostic"}]}`))
+	filtered, err = filterProbeTools(json.RawMessage(`{"tools":[{"name":"future_diagnostic"}]}`), false)
 	require.NoError(t, err)
 	data, err = json.Marshal(filtered)
 	require.NoError(t, err)
@@ -342,4 +369,34 @@ func TestProbeAuditErrorCode_OnlyDedicatedTools(t *testing.T) {
 	assert.Equal(t, "PROBE_TOOLS_FAILED", probeAuditErrorCode("probe_tools"))
 	assert.Equal(t, "PROBE_DIAGNOSE_FAILED", probeAuditErrorCode("probe_diagnose"))
 	assert.Empty(t, probeAuditErrorCode("agent_get_instance"))
+}
+
+// TestProbeTools_DevModeDisablesFiltering 开发模式下清单不做过滤（门禁整体失效）。
+func TestProbeTools_DevModeDisablesFiltering(t *testing.T) {
+	filtered, err := filterProbeTools(json.RawMessage(`{"tools":[
+		{"name":"server_status"}, {"name":"server_command"}, {"name":"future_diagnostic"}
+	]}`), true)
+	require.NoError(t, err)
+	data, err := json.Marshal(filtered)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"tools":[{"name":"server_status"},{"name":"server_command"},{"name":"future_diagnostic"}]}`, string(data))
+}
+
+// TestProbeDiagnose_DevModeBypassesDenial 开发模式下 probe_diagnose 不做名单检查：
+// server_command / arthas_redefine 等也可直接下发。
+func TestProbeDiagnose_DevModeBypassesDenial(t *testing.T) {
+	for _, tool := range []string{"server_command", "arthas_redefine", "gc_stats"} {
+		t.Run(tool, func(t *testing.T) {
+			calls := 0
+			res := execProbeDiagnoseWith(ToolDeps{DevMode: true}, probeTestPrincipal(), service.AgentActionProbeDiagnose,
+				map[string]any{"id": float64(1), "tool": tool, "params": map[string]any{"command": "list"}},
+				func(_ uint, name string, _ map[string]any) (json.RawMessage, error) {
+					calls++
+					assert.Equal(t, tool, name)
+					return json.RawMessage(`{"isError":false,"content":[{"type":"text","text":"ok"}]}`), nil
+				})
+			require.False(t, res.IsError, "dev 模式不应拒绝: %v", res.Content)
+			assert.Equal(t, 1, calls, "dev 模式下调用必须直达探针")
+		})
+	}
 }
