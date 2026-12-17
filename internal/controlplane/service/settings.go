@@ -161,6 +161,11 @@ const (
 	SettingKeyOAuthAccessTTL    = "oauth.access_token_ttl"
 	SettingKeyOAuthRefreshTTL   = "oauth.refresh_token_ttl"
 	SettingKeyApprovalTicketTTL = "approval.ticket_ttl"
+
+	// 人类会话令牌有效期（默认取 yml/env 的 jwt.access_ttl / jwt.refresh_ttl 基线）。
+	// 读取点在新签发（登录/刷新/SetupAdmin），只影响新签发。
+	SettingKeyJWTAccessTTL  = "jwt.access_ttl"
+	SettingKeyJWTRefreshTTL = "jwt.refresh_ttl"
 )
 
 var (
@@ -408,6 +413,9 @@ func (s *SettingsService) Get() (*SettingsView, error) {
 		s.editableItem(SettingKeyOAuthAccessTTL, s.defaultValue(SettingKeyOAuthAccessTTL), overrides, true),
 		s.editableItem(SettingKeyOAuthRefreshTTL, s.defaultValue(SettingKeyOAuthRefreshTTL), overrides, true),
 		s.editableItem(SettingKeyApprovalTicketTTL, s.defaultValue(SettingKeyApprovalTicketTTL), overrides, true),
+		// 人类会话令牌有效期：默认取 yml/env 基线（jwt.access_ttl / refresh_ttl）。
+		s.editableItem(SettingKeyJWTAccessTTL, s.defaultValue(SettingKeyJWTAccessTTL), overrides, true),
+		s.editableItem(SettingKeyJWTRefreshTTL, s.defaultValue(SettingKeyJWTRefreshTTL), overrides, true),
 	}
 
 	readOnly := []SettingItem{
@@ -423,8 +431,6 @@ func (s *SettingsService) Get() (*SettingsView, error) {
 		// CP↔Worker WS 令牌密钥：显式配置时掩码显示；未配置时展示来源
 		// （生产 autogen / dev 回退），不回显解析后的密钥值（避免把生成密钥带进设置响应）。
 		readOnlyItem("jwt.ws_secret", s.wsTokenSecretDisplay(), s.cfg.JWT.WSSecret != ""),
-		readOnlyItem("jwt.access_ttl", s.cfg.JWT.AccessTTL.String(), false),
-		readOnlyItem("jwt.refresh_ttl", s.cfg.JWT.RefreshTTL.String(), false),
 	}
 
 	return &SettingsView{Editable: editable, ReadOnly: readOnly}, nil
@@ -834,6 +840,10 @@ func (s *SettingsService) defaultValue(key string) string {
 		return OAuthRefreshTokenTTL.String()
 	case SettingKeyApprovalTicketTTL:
 		return ApprovalTTL.String()
+	case SettingKeyJWTAccessTTL:
+		return s.cfg.JWT.AccessTTL.String()
+	case SettingKeyJWTRefreshTTL:
+		return s.cfg.JWT.RefreshTTL.String()
 	}
 	return ""
 }
@@ -974,7 +984,7 @@ func isWritableSettingKey(key string) bool {
 		SettingKeyRateLimitLogRate, SettingKeyRateLimitLogCapacity,
 		SettingKeyRateLimitGlobalRate, SettingKeyRateLimitGlobalCap,
 		SettingKeyOAuthAuthCodeTTL, SettingKeyOAuthAccessTTL, SettingKeyOAuthRefreshTTL,
-		SettingKeyApprovalTicketTTL:
+		SettingKeyApprovalTicketTTL, SettingKeyJWTAccessTTL, SettingKeyJWTRefreshTTL:
 		return true
 	}
 	return false
@@ -1414,7 +1424,8 @@ func validateSettingValue(key, val string) error {
 		if strings.TrimSpace(val) != val || strings.ContainsAny(val, " \t\r\n") {
 			return fmt.Errorf("%w: GitHub 令牌不能含空白字符", ErrSettingValueInvalid)
 		}
-	case SettingKeyOAuthAuthCodeTTL, SettingKeyOAuthAccessTTL, SettingKeyOAuthRefreshTTL, SettingKeyApprovalTicketTTL:
+	case SettingKeyOAuthAuthCodeTTL, SettingKeyOAuthAccessTTL, SettingKeyOAuthRefreshTTL, SettingKeyApprovalTicketTTL,
+		SettingKeyJWTAccessTTL, SettingKeyJWTRefreshTTL:
 		d, err := time.ParseDuration(strings.TrimSpace(val))
 		if err != nil || d <= 0 {
 			return fmt.Errorf("%w: 有效期须为正的 Go duration（如 60s / 1h / 24h）", ErrSettingValueInvalid)

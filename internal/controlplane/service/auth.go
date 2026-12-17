@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -37,6 +38,9 @@ type AuthService struct {
 	db           *gorm.DB
 	cfg          config.JWTConfig
 	passwordCost int
+	// settings 平台设置读取器（jwt.access_ttl / jwt.refresh_ttl 覆盖）；
+	// nil 时用 cfg 里的 yml/env 基线值。
+	settings SettingsReader
 }
 
 // NewAuthService 创建认证服务。
@@ -46,6 +50,32 @@ func NewAuthService(db *gorm.DB, cfg config.JWTConfig) *AuthService {
 
 // UserService 创建共享认证数据库的用户服务，供完整路由装配缺少显式用户服务时兜底。
 func (s *AuthService) UserService() *UserService { return NewUserService(s.db) }
+
+// SetSettingsReader 注入平台设置读取器（jwt.access_ttl / jwt.refresh_ttl）。
+// 读取点在新签发（登录/刷新/SetupAdmin）时，落库即时生效、只影响新签发；
+// 已签发令牌的 exp 不变。
+func (s *AuthService) SetSettingsReader(r SettingsReader) { s.settings = r }
+
+// accessTTL / refreshTTL 取当前生效的人类会话令牌有效期。
+// 设置覆盖（正 duration）优先，否则回落 yml/env 基线的 JWTConfig。
+func (s *AuthService) accessTTL() time.Duration {
+	return s.durationSetting(SettingKeyJWTAccessTTL, s.cfg.AccessTTL)
+}
+
+func (s *AuthService) refreshTTL() time.Duration {
+	return s.durationSetting(SettingKeyJWTRefreshTTL, s.cfg.RefreshTTL)
+}
+
+func (s *AuthService) durationSetting(key string, fallback time.Duration) time.Duration {
+	if s.settings == nil {
+		return fallback
+	}
+	d, err := time.ParseDuration(strings.TrimSpace(s.settings.EffectiveValue(key)))
+	if err != nil || d <= 0 {
+		return fallback
+	}
+	return d
+}
 
 // SetPasswordCostForTest 设置测试用 bcrypt 成本，生产装配不得调用。
 func (s *AuthService) SetPasswordCostForTest(cost int) {
@@ -127,7 +157,7 @@ func (s *AuthService) generateTokenPair(user *model.User) (*TokenPair, error) {
 		TokenType:   TokenTypeAccess,
 		AuthVersion: user.AuthVersion,
 		RegisteredClaims: jwt.RegisteredClaims{
-			ExpiresAt: jwt.NewNumericDate(now.Add(s.cfg.AccessTTL)),
+			ExpiresAt: jwt.NewNumericDate(now.Add(s.accessTTL())),
 			IssuedAt:  jwt.NewNumericDate(now),
 		},
 	}
@@ -143,7 +173,7 @@ func (s *AuthService) generateTokenPair(user *model.User) (*TokenPair, error) {
 		TokenType:   TokenTypeRefresh,
 		AuthVersion: user.AuthVersion,
 		RegisteredClaims: jwt.RegisteredClaims{
-			ExpiresAt: jwt.NewNumericDate(now.Add(s.cfg.RefreshTTL)),
+			ExpiresAt: jwt.NewNumericDate(now.Add(s.refreshTTL())),
 			IssuedAt:  jwt.NewNumericDate(now),
 		},
 	}
@@ -156,7 +186,7 @@ func (s *AuthService) generateTokenPair(user *model.User) (*TokenPair, error) {
 	return &TokenPair{
 		AccessToken:  accessStr,
 		RefreshToken: refreshStr,
-		ExpiresIn:    int(s.cfg.AccessTTL.Seconds()),
+		ExpiresIn:    int(s.accessTTL().Seconds()),
 	}, nil
 }
 
