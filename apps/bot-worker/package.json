@@ -16,16 +16,16 @@
     "node": ">=22.13.0"
   },
   "dependencies": {
-    "mineflayer": "^4.39.0",
+    "mineflayer": "^4.39.1",
     "mineflayer-pathfinder": "^2.4.5"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@types/node": "^26.6.11",
-    "eslint": "^10.16.0",
+    "@types/node": "^26.6.12",
+    "eslint": "^10.17.0",
     "globals": "^17.15.0",
     "typescript": "^6.0.3",
-    "typescript-eslint": "^8.74.0"
+    "typescript-eslint": "^8.76.0"
   },
   "overrides": {
     "@azure/msal-node": {
