@@ -1012,6 +1012,9 @@ func main() {
 	// 平台配置：在 YAML+env 基线上叠加 DB 覆盖层，白名单项可运行时调整。
 	// 构造时重放已落库的可即时生效覆盖（如日志级别），保证重启后覆盖仍生效。
 	settingsSvc := service.NewSettingsService(db, cfg)
+	// 凭证与审批有效期设置（oauth.* / approval.ticket_ttl）：读取点在新签发/出票时。
+	oauthSvc.SetSettingsReader(settingsSvc)
+	approvalSvc.SetSettingsReader(settingsSvc)
 	// AI 助手配置：供应商/模型与默认模型。
 	// 凭据复用既有主密钥（clientChannelSvc 已装配的同一把 KeyEncryptor），
 	// 不为 AI 新增第二套密钥——否则运维要同时备份两份，任一份丢失都不可解密。

@@ -152,6 +152,15 @@ const (
 	SettingKeyRateLimitLogCapacity   = "traffic.rate_limit.log_query.capacity"
 	SettingKeyRateLimitGlobalRate    = "traffic.rate_limit.global.rate_per_second"
 	SettingKeyRateLimitGlobalCap     = "traffic.rate_limit.global.capacity"
+
+	// === 凭证与审批有效期（落库即时生效，只影响新签发；已签发凭据的 exp 不变） ===
+	//
+	// 这几项是「签发时读取一次」的参数：改动后下一次签发/出票用新值，既有凭据按原 exp
+	// 自然到期——因此不需要（也不应该）热改已签发的对象。放平台设置的收益是免重启调整。
+	SettingKeyOAuthAuthCodeTTL  = "oauth.auth_code_ttl"
+	SettingKeyOAuthAccessTTL    = "oauth.access_token_ttl"
+	SettingKeyOAuthRefreshTTL   = "oauth.refresh_token_ttl"
+	SettingKeyApprovalTicketTTL = "approval.ticket_ttl"
 )
 
 var (
@@ -394,6 +403,11 @@ func (s *SettingsService) Get() (*SettingsView, error) {
 		s.editableItem(SettingKeyRateLimitLogCapacity, s.defaultValue(SettingKeyRateLimitLogCapacity), overrides, true),
 		s.editableItem(SettingKeyRateLimitGlobalRate, s.defaultValue(SettingKeyRateLimitGlobalRate), overrides, true),
 		s.editableItem(SettingKeyRateLimitGlobalCap, s.defaultValue(SettingKeyRateLimitGlobalCap), overrides, true),
+		// 凭证与审批有效期：读取点在新签发/出票时（下一次生效），落库即时读取生效。
+		s.editableItem(SettingKeyOAuthAuthCodeTTL, s.defaultValue(SettingKeyOAuthAuthCodeTTL), overrides, true),
+		s.editableItem(SettingKeyOAuthAccessTTL, s.defaultValue(SettingKeyOAuthAccessTTL), overrides, true),
+		s.editableItem(SettingKeyOAuthRefreshTTL, s.defaultValue(SettingKeyOAuthRefreshTTL), overrides, true),
+		s.editableItem(SettingKeyApprovalTicketTTL, s.defaultValue(SettingKeyApprovalTicketTTL), overrides, true),
 	}
 
 	readOnly := []SettingItem{
@@ -812,6 +826,14 @@ func (s *SettingsService) defaultValue(key string) string {
 		return strconv.Itoa(trafficlimit.Defaults().Global.RatePerSecond)
 	case SettingKeyRateLimitGlobalCap:
 		return strconv.Itoa(trafficlimit.Defaults().Global.Capacity)
+	case SettingKeyOAuthAuthCodeTTL:
+		return OAuthAuthorizationCodeTTL.String()
+	case SettingKeyOAuthAccessTTL:
+		return OAuthAccessTokenTTL.String()
+	case SettingKeyOAuthRefreshTTL:
+		return OAuthRefreshTokenTTL.String()
+	case SettingKeyApprovalTicketTTL:
+		return ApprovalTTL.String()
 	}
 	return ""
 }
@@ -950,7 +972,9 @@ func isWritableSettingKey(key string) bool {
 		SettingKeyRateLimitReadRate, SettingKeyRateLimitReadCapacity,
 		SettingKeyRateLimitWriteRate, SettingKeyRateLimitWriteCapacity,
 		SettingKeyRateLimitLogRate, SettingKeyRateLimitLogCapacity,
-		SettingKeyRateLimitGlobalRate, SettingKeyRateLimitGlobalCap:
+		SettingKeyRateLimitGlobalRate, SettingKeyRateLimitGlobalCap,
+		SettingKeyOAuthAuthCodeTTL, SettingKeyOAuthAccessTTL, SettingKeyOAuthRefreshTTL,
+		SettingKeyApprovalTicketTTL:
 		return true
 	}
 	return false
@@ -1389,6 +1413,14 @@ func validateSettingValue(key, val string) error {
 		//（令牌与环境变量名都不含空白）。实际能否通过 GitHub 鉴权由调用结果反馈，不做格式臆测。
 		if strings.TrimSpace(val) != val || strings.ContainsAny(val, " \t\r\n") {
 			return fmt.Errorf("%w: GitHub 令牌不能含空白字符", ErrSettingValueInvalid)
+		}
+	case SettingKeyOAuthAuthCodeTTL, SettingKeyOAuthAccessTTL, SettingKeyOAuthRefreshTTL, SettingKeyApprovalTicketTTL:
+		d, err := time.ParseDuration(strings.TrimSpace(val))
+		if err != nil || d <= 0 {
+			return fmt.Errorf("%w: 有效期须为正的 Go duration（如 60s / 1h / 24h）", ErrSettingValueInvalid)
+		}
+		if d > 365*24*time.Hour {
+			return fmt.Errorf("%w: 有效期不得超过 365 天", ErrSettingValueInvalid)
 		}
 	}
 	return nil

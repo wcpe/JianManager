@@ -55,8 +55,10 @@ const ApprovalTTL = 24 * time.Hour
 // ApprovalService 审批票据服务。
 type ApprovalService struct {
 	db *gorm.DB
-	// now 便于测试替换时钟（过期判定与 24h TTL 都依赖它）。
+	// now 便于测试替换时钟（过期判定与 TTL 都依赖它）。
 	now func() time.Time
+	// settings 平台设置读取器（approval.ticket_ttl 覆盖）；nil 时用 ApprovalTTL 常量默认。
+	settings SettingsReader
 
 	// 到期巡检的启停（与 artifact_reconcile 同构）。
 	loopMu  sync.Mutex
@@ -67,6 +69,22 @@ type ApprovalService struct {
 // NewApprovalService 创建审批服务。
 func NewApprovalService(db *gorm.DB) *ApprovalService {
 	return &ApprovalService{db: db, now: time.Now}
+}
+
+// SetSettingsReader 注入平台设置读取器（approval.ticket_ttl）。
+// 读取点在新出票时，落库即时生效、只影响新出票；已出票的 expires_at 不变。
+func (s *ApprovalService) SetSettingsReader(r SettingsReader) { s.settings = r }
+
+// ticketTTL 取当前生效的审批票据有效期；未注入/值非法回落 ApprovalTTL 常量。
+func (s *ApprovalService) ticketTTL() time.Duration {
+	if s.settings == nil {
+		return ApprovalTTL
+	}
+	d, err := time.ParseDuration(strings.TrimSpace(s.settings.EffectiveValue(SettingKeyApprovalTicketTTL)))
+	if err != nil || d <= 0 {
+		return ApprovalTTL
+	}
+	return d
 }
 
 // ── 申请 ────────────────────────────────────────────────────────────────
@@ -146,7 +164,7 @@ func (s *ApprovalService) SubmitApproval(p SubmitApprovalParams) (*model.Approva
 		Evidence:        string(evidence),
 		Reason:          truncateRunes(p.Reason, 512),
 		Status:          model.ApprovalStatusPending,
-		ExpiresAt:       now.Add(ApprovalTTL),
+		ExpiresAt:       now.Add(s.ticketTTL()),
 	}
 
 	// 幂等：靠部分唯一索引 `ux_approval_tickets_pending`。
