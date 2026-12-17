@@ -367,7 +367,7 @@ func TestHeartbeat_LegacyWorkerSecretOnlyMetadata(t *testing.T) {
 	require.InDelta(t, 0.33, fromDB.CPUUsage, 0.001)
 
 	// legacy 流内切换节点身份：仍受绑定约束。
-	second := &model.Node{UUID: "node-legacy-second", Name: "s2", Secret: "node-secret-ok", Status: model.NodeStatusOffline}
+	second := &model.Node{UUID: "node-legacy-second", Name: "s2", Secret: "s2", Status: model.NodeStatusOffline}
 	require.NoError(t, db.Create(second).Error)
 	stream2 := newHeartbeatTestStream(legacyCtx,
 		&workerpb.HeartbeatRequest{NodeUuid: node.UUID},

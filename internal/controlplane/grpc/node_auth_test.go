@@ -157,14 +157,14 @@ func TestUnaryNodeAuthInterceptor_LegacyBodyIdentity(t *testing.T) {
 // 放行到 handler 自行鉴权；其他流式方法仍要求 metadata 双头。
 func TestStreamNodeAuthInterceptor_LegacyHeartbeat(t *testing.T) {
 	db := newInterceptTestDB(t)
-	node := &model.Node{UUID: "legacy-hb-1", Name: "legacy-hb", Secret: "legacy-hb-sec"}
+	node := &model.Node{UUID: "legacy-hb-1", Name: "legacy-hb", Secret: "lhb-s"}
 	require.NoError(t, db.Create(node).Error)
 
 	interceptor := cpgrpc.StreamNodeAuthInterceptor(db)
 	hbInfo := &grpc.StreamServerInfo{FullMethod: workerpb.WorkerService_Heartbeat_FullMethodName}
 
 	// metadata 只有 node-secret：放行到 handler（上下文不带身份 → handler 走 legacy 分支）。
-	ss := &identServerStream{ctx: ctxWithHeartbeatSecretOnly("legacy-hb-sec")}
+	ss := &identServerStream{ctx: ctxWithHeartbeatSecretOnly("lhb-s")}
 	called := false
 	err := interceptor(nil, ss, hbInfo, func(srv interface{}, stream grpc.ServerStream) error {
 		called = true
@@ -177,7 +177,7 @@ func TestStreamNodeAuthInterceptor_LegacyHeartbeat(t *testing.T) {
 
 	// 同样只有 node-secret 的非心跳流式方法 → 拒绝。
 	otherInfo := &grpc.StreamServerInfo{FullMethod: "/worker.WorkerService/SomeFutureStream"}
-	err = interceptor(nil, &identServerStream{ctx: ctxWithHeartbeatSecretOnly("legacy-hb-sec")}, otherInfo,
+	err = interceptor(nil, &identServerStream{ctx: ctxWithHeartbeatSecretOnly("lhb-s")}, otherInfo,
 		func(srv interface{}, stream grpc.ServerStream) error { return nil })
 	require.Equal(t, codes.Unauthenticated, status.Code(err))
 }
