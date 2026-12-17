@@ -220,6 +220,57 @@ Agent 运维 API（/api/v1/agent/*）  +  内嵌 MCP（/api/v1/mcp）
 
 **与 jmctl 的边界**：jmctl 绕开 CP、直连本机 daemon（故障应急）；Agent 面**必须**经 CP，以便鉴权、scope、审计 `actor_kind=agent`。契约与可证门禁见 `docs/specs/agent-safety-gate/contract.md` 与 CI job `agent-gate`（FR-388 / FR-395）。本机冒烟证据见 `.tmp/acceptance-agent-smoke-2026-07-23.md`。
 
+### 4.1.2 鉴权全景（凭证 → 入口 → 判定）
+
+> 本节是「系统内到底有哪几套鉴权、各自管什么」的单一入口。所有入口的判定共用同一批 service（`Authorize` / `LoadUserAccess` / `ApprovalService`），只有「凭证怎么来、在哪一层被校验」不同。
+
+```
+                                   ┌─────────────────────────────┐
+   浏览器（运维）  ── JWT ──────────►│  protected 组               │
+   用户脚本/CLI ── jmut_ ──────────►│  UserTokenAuth → JWTAuth    │──► Audit → LoadAccess
+                                   │  → LoadAccess（jmut_ 收窄） │       └─ 路由 RequireAnyPerm（权限节点）
+                                   └──────────────┬──────────────┘       └─ handler requireNodes / access.Can
+                                                  │                      └─ 资源隔离 CanAccessInstance（组外 404）
+                                                  ▼
+                                   ┌─────────────────────────────┐
+   Agent/CI     ── jmat_ ──────────►│  /api/v1/agent/*            │  AgentAuth → Authorize（capability+scope）
+   MCP 客户端   ── jmat_ 或 OAuth ─►│  /api/v1/mcp                │  AgentAuth / OAuthAuth → 工具层 Authorize
+                                   └──────────────┬──────────────┘
+                                                  │
+     自动化入口（仅这两类）──► 审批闸（approval）：需审 action → 出票 → 人类 approval.decide → 执行器
+                              （dev_mode=true 整体让路；人类 protected 路由不走审批）
+
+   混合鉴权面（机器与页面都能调）：/stats/*、/business/stream、/business/cursor
+       middleware.BearerAuth：jmat_ → Agent 分支 │ jmut_ → 用户令牌分支 │ 其余 → JWT 分支
+       （用户分支统一 loadUserAccess 收窄 + 可选 RequireUserNode + AfterUserAuth）
+
+   终端浏览器 ── 一次性终端 token（30s，jti）──► /ws/terminal（CP TerminalProxy + Worker 二次校验，一次性消费）
+   玩家客户端 ── X-Client-Key: jmck_ ─────────► /client-channels/:id/{manifest,updater-core}、/client-artifacts/:sha256
+   一次性/签名票据（query token） ─────────────► /agent-transfer/*、/probe-artifacts|binary-assets|worker-assets|log-vl-assets 下载
+   匿名公开面：/auth/login|refresh、/setup/*、/system/info、/oauth/register|authorize|token|revoke、/oauth/device、/.well-known/*、安装脚本、jmctl 下载、skill 文档
+
+   gRPC（Worker → CP，WorkerService）：
+     Unary/StreamNodeAuthInterceptor（统一）──► 除豁免（Register、ReportStartupProgress）外
+       一律校验 metadata node-uuid + node-secret → 写 NodeIdentity 进 ctx → 各 RPC 从 ctx 读身份
+     新节点准入：Register 首次注册凭 enrollment token（jmet_，一次性）；重注册凭 node-uuid+node-secret
+     未注入 enrollment 校验器：仅 dev_mode=true 可自助注册；生产 fail-closed
+   gRPC 反向隧道（CP → Worker 指令）：TunnelService.OpenReverseTunnel 专用校验（node-uuid+node-secret）
+```
+
+| 凭证 | 前缀/形态 | 入口 | 校验点 | 有效期 / 吊销 |
+|---|---|---|---|---|
+| 人类 JWT | HS256（含 `auth_version`） | `protected` | `JWTAuth` → `LoadAccess` | 15m / 168h refresh；禁用或改密 bump `auth_version` |
+| 用户自助令牌 | `jmut_` | `protected`、混合鉴权面 | `UserTokenAuth` + `LoadAccess` 内 `NarrowAccessForUserToken` | 默认 90d、上限 365d；可吊销 |
+| Agent Token | `jmat_` | `/agent/*`、`/mcp`、混合鉴权面 | `AgentAuth` → `Authorize` | 默认 90d、上限 365d；可吊销；MCP 每请求重建 principal |
+| OAuth 2.1 access | 短时 Bearer（HS256 子密钥） | `/mcp` | `OAuthAuth`（映射为 `AgentPrincipal`） | **access 1h；refresh 30d，可轮换、可撤销** |
+| 终端一次性 token | HS256 + jti | `/ws/terminal` | `TerminalProxy` + Worker 二次校验 | 30s，一次性消费 |
+| 拉取密钥 | `jmck_` | 客户端分发消费端点 | `VerifyKey` / `VerifyAnyKey` | 可设过期（可清空为永不过期）；可吊销/轮换 |
+| 节点身份 | `node-uuid` + `node-secret` | gRPC metadata | 统一节点鉴权拦截器 | 长期；随节点删除 |
+| enrollment token | `jmet_` | gRPC metadata | `Register`（消费）/`ReportStartupProgress`（只校验） | 默认 30min、上限 1d；一次性、可吊销 |
+| 一次性/签名票据 | HMAC query token | 下载/传输数据面 | 各端点签名校验 | 5min / 一次性 / scope 绑定 |
+
+**OAuth 2.1 外部 MCP 客户端授权**：外部连接器不能复用长期用户令牌，只能走 Authorization Code + PKCE（S256，强制）。授权码 60s 一次性；access token 是无状态 HS256 签名（密钥自 `jwt.secret` 派生，不复用）；refresh token 存库（SHA-256 哈希）并**轮换**（用一次即废，复用旧 refresh 会触发授权族级撤销）。scope 只有 `mcp:read` / `mcp:write`：省略即 `mcp:read`（只保留节点/实例/文件/Bot/观测读能力），`mcp:write` 才继承用户 RBAC 派生的写能力且仍受实例/节点 scope 收敛。用户可在「已授权客户端」页撤销（授权族级闸门）。详见 [API.md](API.md) 的 OAuth 2.1 章节。
+
 ### 4.2 Bot 目标实例与执行节点（FR-351 / ADR-074）
 
 `Bot.InstanceID` 始终表示被测目标实例，也是权限、指标与可选 ServerProbe 观测的归属；`Bot.ExecutorNodeID` 表示实际运行 Mineflayer 的 Worker。所有 Bot 创建、删除、停止、行为、命令、状态刷新与事件订阅统一经 `BotExecutorResolver` 解析：`ExecutorNodeID` 非空时优先，否则回退 `Instance.NodeID`，既有普通 Bot 与 V1 压测会话保持兼容；`WorkerID` 仅用于兼容展示，不作路由真源。
