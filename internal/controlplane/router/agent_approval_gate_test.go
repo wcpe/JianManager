@@ -119,7 +119,7 @@ func TestAgentOps_StartDoesNotRequireApproval(t *testing.T) {
 	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/agent/instances/"+itoa(inst.ID)+"/start", nil)
 	c.Params = gin.Params{{Key: "id", Value: itoa(inst.ID)}}
 
-	blocked := ops.gateApproval(c, p, service.AgentActionInstanceStart, inst.ID)
+	blocked := ops.gateApproval(c, p, service.AgentActionInstanceStart, service.AgentResourceInstance, inst.ID)
 	assert.False(t, blocked, "start 不应被审批闸拦下")
 
 	var tickets int64
@@ -142,13 +142,56 @@ func TestAgentOps_DevModeSkipsApprovalGate(t *testing.T) {
 	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/agent/instances/"+itoa(inst.ID)+"/stop", nil)
 	c.Params = gin.Params{{Key: "id", Value: itoa(inst.ID)}}
 
-	blocked := ops.gateApproval(c, p, service.AgentActionInstanceStop, inst.ID)
+	blocked := ops.gateApproval(c, p, service.AgentActionInstanceStop, service.AgentResourceInstance, inst.ID)
 	assert.False(t, blocked, "开发模式下 stop 不应被审批闸拦下")
 
 	var tickets int64
 	require.NoError(t, db.Model(&model.ApprovalTicket{}).Count(&tickets).Error)
 	assert.Zero(t, tickets, "开发模式下不应产生审批票据")
 	_ = r
+}
+
+// TestAgentOps_MaintenanceEnterRequiresApprovalWithNodeTarget 节点维护入口也过审批闸。
+//
+// 此前 maintenance() 漏接 gateApproval：同一张 Token 走 HTTP 就能绕过 MCP 侧对
+// node_maintenance_enter 的审批。本用例同时锁住「目标类型是 node 而不是 instance」——
+// 票据的 target_type/target_id、证据快照都按节点落库，否则批准人看到的是错误的目标。
+func TestAgentOps_MaintenanceEnterRequiresApprovalWithNodeTarget(t *testing.T) {
+	db, r, ops, inst, p := newAgentApprovalTestEnv(t)
+	p.ScopedNodeIDs = []uint{inst.NodeID}
+	p.WriteAllowlist = append(p.WriteAllowlist, service.AgentWriteNodeMaintenance)
+
+	w := makeRequest(r, http.MethodPost, "/api/v1/agent/nodes/"+itoa(inst.NodeID)+"/maintenance/enter", nil, "")
+	require.Equal(t, http.StatusAccepted, w.Code, "环境进入维护需审批，应返回 202（body=%s）", w.Body.String())
+	body := parseJSON(t, w)
+	assert.Equal(t, "awaiting_approval", body["status"])
+	require.NotEmpty(t, body["requestId"])
+
+	// 零副作用：节点维护态未被改动。
+	var after model.Node
+	require.NoError(t, db.First(&after, inst.NodeID).Error)
+	assert.False(t, after.Maintenance, "出票阶段不得改动节点维护态")
+
+	var ticket model.ApprovalTicket
+	require.NoError(t, db.Where("uuid = ?", body["requestId"]).First(&ticket).Error)
+	assert.Equal(t, "node_maintenance_enter", ticket.Action)
+	assert.Equal(t, service.AgentResourceNode, ticket.TargetType, "节点动作的票据目标类型必须是 node")
+	assert.Equal(t, strconv.FormatUint(uint64(inst.NodeID), 10), ticket.TargetID)
+
+	// 离开维护是恢复操作，不在审批名单内——闸不得拦它。
+	blocked := ops.gateApproval(httptestRecorderContext(t, inst.NodeID),
+		p, service.AgentActionNodeMaintenanceLeave, service.AgentResourceNode, inst.NodeID)
+	assert.False(t, blocked, "maintenance/leave 不应被审批闸拦下")
+}
+
+// httptestRecorderContext 造一个带 :id 参数的最小 gin 上下文（给直接调闸的用例用）。
+func httptestRecorderContext(t *testing.T, id uint) *gin.Context {
+	t.Helper()
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/agent/nodes/"+itoa(id)+"/maintenance/enter", nil)
+	c.Params = gin.Params{{Key: "id", Value: itoa(id)}}
+	return c
 }
 
 // TestAgentOps_StopWithoutApprovalServiceFailsClosed 审批服务未装配时 stop 失败关闭。

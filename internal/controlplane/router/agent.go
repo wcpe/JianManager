@@ -605,7 +605,7 @@ func (h *AgentOpsHandler) lifecycle(c *gin.Context, action string, fn func(id, e
 	//
 	// 位置在授权之后、执行之前：越权请求不应变成一张等人批准的票
 	// （审批是「有权限的人决定要不要做」，不是给没有权限的人开后门）。
-	if h.gateApproval(c, p, action, uint(id)) {
+	if h.gateApproval(c, p, action, service.AgentResourceInstance, uint(id)) {
 		return
 	}
 	// 授权通过后携带可信归属执行；派发前锁内重验归属。
@@ -809,12 +809,17 @@ func (h *AgentOpsHandler) forbidCapability(c *gin.Context, msg, capability, inst
 // 返回 true 表示已被拦截，调用方**必须直接返回**、不得执行——
 // 这是「未审批零副作用」在这条入口上的落点。
 //
+// targetType 由调用方按动作所属资源给出（instance / node），与 action 目录里的
+// `ResourceType` 一致：审批票据的目标、证据快照、审计与调用流水都据此落库，
+// 不能一律写成 instance——节点维护动作的 id 是节点 ID，写错类型会让批准人
+// 看到错误的目标、也会让目标漂移校验取错资源。
+//
 // ## 与 MCP 侧的差异
 //
 // MCP 返回 `{status:"awaiting_approval", requestId}`；HTTP 用 **202 Accepted** 承载同一语义：
 // 请求已被接受处理，但业务动作尚未发生。不用 200，是因为 200 会被调用方当作「已完成」；
 // 不用 4xx，是因为这不是拒绝，而是等待人工决定。
-func (h *AgentOpsHandler) gateApproval(c *gin.Context, p *service.AgentPrincipal, action string, id uint) bool {
+func (h *AgentOpsHandler) gateApproval(c *gin.Context, p *service.AgentPrincipal, action, targetType string, id uint) bool {
 	// 开发模式（server.dev_mode）：审批体系整体让路——与 MCP 侧 interceptApproval 的
 	// dev 旁路同口径（高危操作直接执行、不落票据）。身份授权（能力/scope）与动作名称
 	// 校验不在此放行：它们决定「能不能操作目标」，不是审批语义。
@@ -825,10 +830,11 @@ func (h *AgentOpsHandler) gateApproval(c *gin.Context, p *service.AgentPrincipal
 	if !needs {
 		return false
 	}
+	targetID := strconv.FormatUint(uint64(id), 10)
 	// 需审但审批服务未装配 → 失败关闭（与 MCP 侧 Approval=nil 同一取向）。
 	if h.approval == nil {
-		h.auditAgent(c, p, action, "instance", c.Param("id"), false, "approval unavailable")
-		h.recordCall(c, p, action, "", "instance", c.Param("id"), false, "approval unavailable")
+		h.auditAgent(c, p, action, targetType, targetID, false, "approval unavailable")
+		h.recordCall(c, p, action, "", targetType, targetID, false, "approval unavailable")
 		c.JSON(http.StatusServiceUnavailable, gin.H{
 			"error":   "APPROVAL_UNAVAILABLE",
 			"message": "审批服务未装配，该高危操作已被拒绝（失败关闭）",
@@ -836,15 +842,14 @@ func (h *AgentOpsHandler) gateApproval(c *gin.Context, p *service.AgentPrincipal
 		return true
 	}
 
-	targetID := strconv.FormatUint(uint64(id), 10)
 	res := h.approval.InterceptForApproval(service.ApprovalInterceptParams{
 		ToolName:        toolName,
 		Action:          action,
 		Operation:       service.AgentOperationWrite,
-		TargetType:      "instance",
+		TargetType:      targetType,
 		TargetID:        targetID,
 		Payload:         map[string]any{"id": id},
-		Evidence:        service.CaptureTargetSnapshot(h.instanceSvc, h.nodeSvc, "instance", targetID),
+		Evidence:        service.CaptureTargetSnapshot(h.instanceSvc, h.nodeSvc, targetType, targetID),
 		ApplicantUserID: h.agentSvc.TokenOwnerUserID(p.TokenID),
 		ApplicantKind:   model.ApprovalApplicantAgent,
 		TokenID:         strconv.FormatUint(uint64(p.TokenID), 10),
@@ -853,14 +858,14 @@ func (h *AgentOpsHandler) gateApproval(c *gin.Context, p *service.AgentPrincipal
 		return false
 	}
 	if res.Err != nil {
-		h.auditAgent(c, p, action, "instance", c.Param("id"), false, res.Message)
-		h.recordCall(c, p, action, "", "instance", c.Param("id"), false, res.Message)
+		h.auditAgent(c, p, action, targetType, targetID, false, res.Message)
+		h.recordCall(c, p, action, "", targetType, targetID, false, res.Message)
 		c.JSON(http.StatusForbidden, gin.H{"error": "APPROVAL_REJECTED", "message": res.Message})
 		return true
 	}
 	// 已落票：零副作用，返回 requestId 供轮询。
-	h.auditAgent(c, p, action, "instance", c.Param("id"), false, "awaiting approval")
-	h.recordCall(c, p, action, "", "instance", c.Param("id"), false, "awaiting approval")
+	h.auditAgent(c, p, action, targetType, targetID, false, "awaiting approval")
+	h.recordCall(c, p, action, "", targetType, targetID, false, "awaiting approval")
 	c.JSON(http.StatusAccepted, gin.H{
 		"status":    "awaiting_approval",
 		"requestId": res.RequestID,
@@ -886,6 +891,12 @@ func (h *AgentOpsHandler) maintenance(c *gin.Context, action string, enabled boo
 		h.auditAgent(c, p, action, "node", c.Param("id"), false, "forbidden")
 		h.recordCall(c, p, action, "", "node", c.Param("id"), false, "forbidden")
 		h.forbid(c, "能力/scope 不足或操作被拒绝")
+		return
+	}
+	// 审批闸：与实例生命周期同口径（进入维护在需审名单里，离开维护免审）。
+	// 此前这里漏了调用，同一张 Token 走 HTTP 就能绕过 MCP 侧对
+	// node_maintenance_enter 的审批——三入口同策略只落实了两条。
+	if h.gateApproval(c, p, action, service.AgentResourceNode, uint(id)) {
 		return
 	}
 	if _, err := h.nodeSvc.SetMaintenance(uint(id), enabled); err != nil {
