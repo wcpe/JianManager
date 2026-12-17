@@ -339,6 +339,9 @@ type AgentOpsHandler struct {
 	// bizSvc 业务桥（JBIS）：Agent Token 在 scope 内读能力清单/下发业务命令。
 	// 可为 nil（未装配业务服务时对应路由不注册）。
 	bizSvc *service.BusinessService
+	// devMode 开发模式（server.dev_mode）：true 时审批闸整体让路（与 MCP 侧一致）。
+	// 只能经启动配置注入，运行时不可翻转。
+	devMode bool
 }
 
 // NewAgentOpsHandler 创建运维处理器（callLog 可为 nil，则不记流水）。
@@ -356,6 +359,10 @@ func (h *AgentOpsHandler) SetApproval(a *service.ApprovalService) { h.approval =
 // SetBusiness 注入业务桥服务（装配层调用）。nil 时 /agent/instances/:id/business* 不注册，
 // 而不是注册了再 503——路由表本身就是能力清单，不存在的能力不该出现在上面。
 func (h *AgentOpsHandler) SetBusiness(biz *service.BusinessService) { h.bizSvc = biz }
+
+// SetDevMode 注入开发模式开关（装配层调用，取启动配置 server.dev_mode）。
+// 运行时不可经 API 翻转——开启即免审批，生产配置不得为 true。
+func (h *AgentOpsHandler) SetDevMode(devMode bool) { h.devMode = devMode }
 
 // RegisterOpsRoutes 挂在已通过 AgentAuth 的组上。
 func (h *AgentOpsHandler) RegisterOpsRoutes(rg *gin.RouterGroup) {
@@ -808,6 +815,12 @@ func (h *AgentOpsHandler) forbidCapability(c *gin.Context, msg, capability, inst
 // 请求已被接受处理，但业务动作尚未发生。不用 200，是因为 200 会被调用方当作「已完成」；
 // 不用 4xx，是因为这不是拒绝，而是等待人工决定。
 func (h *AgentOpsHandler) gateApproval(c *gin.Context, p *service.AgentPrincipal, action string, id uint) bool {
+	// 开发模式（server.dev_mode）：审批体系整体让路——与 MCP 侧 interceptApproval 的
+	// dev 旁路同口径（高危操作直接执行、不落票据）。身份授权（能力/scope）与动作名称
+	// 校验不在此放行：它们决定「能不能操作目标」，不是审批语义。
+	if h.devMode {
+		return false
+	}
 	toolName, needs := service.AgentActionNeedsApproval(action)
 	if !needs {
 		return false

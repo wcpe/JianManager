@@ -640,6 +640,9 @@ func main() {
 	crashSnapshotSvc.SetCorrelation(crashCorrelationSvc)
 	// 控制面按启动策略授权精确动作，业务正文和结果仍经探针桥原样透传。
 	businessSvc := service.NewBusinessService(db, pool, businessActionPolicy)
+	// 开发模式（server.dev_mode）：探针只读门禁整体让路，与 MCP 侧 probe_diagnose
+	// 保持同一口径，否则 MCP 放开后仍会被 Service 层的只读检查拒掉。
+	businessSvc.SetDevMode(cfg.Server.DevMode)
 	// 业务批量命令：目标解析 + 跨区风险分级 + confirmToken + 流式进度。
 	// 令牌密钥从主密钥域分离派生（与 Agent 传输票据、压测计划令牌同一套手法），
 	// 明文 JWT 密钥绝不复用为签名密钥。

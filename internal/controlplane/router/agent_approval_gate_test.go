@@ -128,6 +128,29 @@ func TestAgentOps_StartDoesNotRequireApproval(t *testing.T) {
 	_ = r
 }
 
+// TestAgentOps_DevModeSkipsApprovalGate 开发模式（server.dev_mode）下审批闸整体让路。
+//
+// 与 MCP 侧 interceptApproval 的 dev 旁路同一口径：stop 不再被拦、不落票据，
+// 直接交给后续实例生命周期流程（真正能不能停由实例服务决定，不归审批闸）。
+func TestAgentOps_DevModeSkipsApprovalGate(t *testing.T) {
+	db, r, ops, inst, p := newAgentApprovalTestEnv(t)
+	ops.SetDevMode(true)
+
+	// 与 StartDoesNotRequireApproval 同手段：直接调闸，避开放行后进入原生领域执行。
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/agent/instances/"+itoa(inst.ID)+"/stop", nil)
+	c.Params = gin.Params{{Key: "id", Value: itoa(inst.ID)}}
+
+	blocked := ops.gateApproval(c, p, service.AgentActionInstanceStop, inst.ID)
+	assert.False(t, blocked, "开发模式下 stop 不应被审批闸拦下")
+
+	var tickets int64
+	require.NoError(t, db.Model(&model.ApprovalTicket{}).Count(&tickets).Error)
+	assert.Zero(t, tickets, "开发模式下不应产生审批票据")
+	_ = r
+}
+
 // TestAgentOps_StopWithoutApprovalServiceFailsClosed 审批服务未装配时 stop 失败关闭。
 //
 // 放行一个该审的操作是安全事故，拒绝只是功能不可用——这个取向必须与 MCP 侧一致。
