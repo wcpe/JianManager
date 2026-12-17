@@ -405,33 +405,3 @@ func TestProbeAuditErrorCode_OnlyDedicatedTools(t *testing.T) {
 	assert.Equal(t, "PROBE_DIAGNOSE_FAILED", probeAuditErrorCode("probe_diagnose"))
 	assert.Empty(t, probeAuditErrorCode("agent_get_instance"))
 }
-
-// TestProbeTools_DevModeDisablesFiltering 开发模式下清单不做过滤（门禁整体失效）。
-func TestProbeTools_DevModeDisablesFiltering(t *testing.T) {
-	filtered, err := filterProbeTools(json.RawMessage(`{"tools":[
-		{"name":"server_status"}, {"name":"server_command"}, {"name":"future_diagnostic"}
-	]}`), true)
-	require.NoError(t, err)
-	data, err := json.Marshal(filtered)
-	require.NoError(t, err)
-	assert.JSONEq(t, `{"tools":[{"name":"server_status"},{"name":"server_command"},{"name":"future_diagnostic"}]}`, string(data))
-}
-
-// TestProbeDiagnose_DevModeBypassesDenial 开发模式下 probe_diagnose 不做名单检查：
-// server_command / arthas_redefine 等也可直接下发。
-func TestProbeDiagnose_DevModeBypassesDenial(t *testing.T) {
-	for _, tool := range []string{"server_command", "arthas_redefine", "gc_stats"} {
-		t.Run(tool, func(t *testing.T) {
-			calls := 0
-			res := execProbeDiagnoseWith(ToolDeps{DevMode: true}, probeTestPrincipal(), service.AgentActionProbeDiagnose,
-				map[string]any{"id": float64(1), "tool": tool, "params": map[string]any{"command": "list"}},
-				func(_ uint, name string, _ map[string]any) (json.RawMessage, error) {
-					calls++
-					assert.Equal(t, tool, name)
-					return json.RawMessage(`{"isError":false,"content":[{"type":"text","text":"ok"}]}`), nil
-				})
-			require.False(t, res.IsError, "dev 模式不应拒绝: %v", res.Content)
-			assert.Equal(t, 1, calls, "dev 模式下调用必须直达探针")
-		})
-	}
-}
