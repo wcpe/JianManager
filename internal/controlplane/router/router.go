@@ -745,6 +745,8 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 
 		// 时序监控历史曲线：node 维度对认证用户开放，instance 维度按 CanAccessInstance 收敛。
 		metricHandler := NewMetricHandler(svcs.Metric, svcs.Authz, svcs.CapacityTrend)
+		// cluster-snapshot 的燃烧告警区需要告警服务（缺省时该区降级为空数组）。
+		metricHandler.SetAlertService(svcs.Alert)
 		metricHandler.RegisterRoutes(permRead("monitor.read", "stats.read"))
 		if svcs.PlatformObservability != nil {
 			observabilityHandler := NewObservabilityHandler(svcs.PlatformObservability)

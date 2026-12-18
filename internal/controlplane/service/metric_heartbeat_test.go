@@ -319,6 +319,11 @@ func TestMetric_IngestHeartbeat_ProcessTop(t *testing.T) {
 	require.Equal(t, int32(11), got[0].PID)
 	require.Equal(t, uint(1), got[0].InstanceID)
 	require.Equal(t, "node-1", got[0].NodeUUID)
+	// 当前榜单保留原有 JSON 结构，仅历史快照补充可用性和删除标志。
+	fields := snapshotFields(t, got[0])
+	for _, key := range []string{"cpuAvailable", "rssAvailable", "instanceDeleted"} {
+		require.NotContains(t, fields, key)
+	}
 }
 
 func TestMetric_QueryProcessTop_UsesLatestSamplePerInstance(t *testing.T) {

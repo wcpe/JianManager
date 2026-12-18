@@ -716,6 +716,19 @@
   `totals` 取 Node/Instance 表当前值 + 各实例最近 2min 在线人数合计。
 - **错误**: 400 `INVALID_RANGE`/`INVALID_RESOLUTION`；403 `FORBIDDEN`
 
+### GET /api/v1/metrics/cluster-snapshot
+- **描述**: 回看指定时刻的节点水位、进程排行、活跃告警与玩家分布。沿用总览时序和平台观测能力（FR-060、FR-402），读取已持久化数据，不查询在线 Worker。
+- **权限**: 平台管理员。
+- **Query**: `at` 必填，带时区的 RFC3339 时间，不能是零时刻。`at` 是精确的查询上界，不是趋势图的区间标识。若曲线点标注区间起点，直接传该时间只能查到区间开始时的状态，不代表整个区间。
+- **响应** (200): `{ at, nodes, topProcesses, burningAlerts, playerInstances }`。`at` 以 UTC 返回，无数据的列表返回 `[]`。
+  - `nodes[]`：`nodeUuid`、`nodeName`、`cpuPct`、`loadPct`、`memUsedBytes`、`memTotalBytes`、`resolution`、`sampledAt`。各指标独立取最近非空读数，缺测值为 `null`；时间取各指标中最早的时间。最近读数可能较旧，不表示节点当时在线。
+  - `playerInstances[]`：按 `players` 降序，最多 8 条，含 `instanceId`、`instanceUuid`、`name`、`sampledAt`、`resolution`。同一实例跨节点取最近的读数，不叠加；无样本或同一最新聚合桶内多个末值冲突、无法判断先后时省略。
+  - 节点和玩家按 `at` 距当前时间选档：48 小时以内用 `raw`，`sampledAt` 为不晚于 `at` 的实际采样时间；超过 48 小时且在 30 天内用 `5m`，更早用 `1h`。聚合档仅使用在 `at` 时已经结束的桶，`sampledAt` 是该桶右端点（不含），并非实际采样时间。
+  - 为避免清理线刚好移除上一拍，查询点落在 48 小时保留区间的最初 5 分钟、30 天保留区间的最初 1 小时（均含起点、不含终点）时，某节点或实例在首选档完全没有有效候选，才分别回退至 `5m`、`1h` 的已结束桶。每行以自身 `resolution` 为准；同一节点不跨档拼接，迁移冲突不回退。
+  - `topProcesses[]`：各实例最近一拍中的 CPU 前 5 名；同节点、实例、采样时间和进程号的重放先去重。`cpuAvailable`、`rssAvailable` 区分缺测与实测为零；进程样本独立保留约 48 小时。进程和玩家保留可查的历史实例编号，已软删除的实例带 `instanceDeleted: true`。
+  - `burningAlerts[]`：触发时间不晚于 `at`、当时尚未恢复的告警；恢复时刻不再计入。按严重度优先、同级触发时间倒序。
+- **错误**: 400 `INVALID_AT`；403 `FORBIDDEN`；500 `INTERNAL_ERROR`。
+
 ### GET /api/v1/observability/overview
 - **描述**: 平台管理员首页的有界全景观测读模型；只汇总 Control Plane 已持久化的节点、实例、告警、任务和共享 Bot Worker 快照，不调用 Worker RPC。
 - **关联 FR**: FR-402（复用 FR-400/FR-401）

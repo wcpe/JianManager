@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 
 	"gorm.io/gorm"
@@ -625,6 +626,101 @@ func (s *AlertService) ListEvents(f EventFilter) ([]AlertEventView, int64, error
 	}
 
 	return views, total, nil
+}
+
+// alertLevelRank 级别严重度排序权重：critical 在前，便于「那一刻仍在燃烧」的列表
+// 把最该先看的排前面（与告警中心的视觉约定一致）。
+func alertLevelRank(level string) int {
+	switch level {
+	case model.AlertLevelCritical:
+		return 0
+	case model.AlertLevelWarn:
+		return 1
+	default: // info 及未知级别排最后
+		return 2
+	}
+}
+
+// ListBurningAlertsAt 返回「at 时刻仍在燃烧」的告警事件：
+// `fired_at <= at AND (resolved = false OR resolved_at > at)`。
+//
+// 与 ListEvents 的语义差别：后者回答「现在哪些还没恢复」（运维当前视角），
+// 本函数回答「历史那一刻哪些正在烧」（趋势图点击回溯视角）。
+// 恢复是原地 update（resolved=true, resolved_at=now），所以「当时仍在烧」必须
+// 靠 resolved_at 与 at 的比较还原，不能只看 resolved 标志——那会把「当时烧着、
+// 后来才恢复」的事件漏掉，而它们恰恰是定位问题时最该看到的。
+//
+// 排序：严重度（critical 在前）优先，同级按 fired_at 倒序（最新触发的在前）。
+// 实例名回填沿用 ListEvents 的同一模式（rule.TargetType=instance 时按 TargetID 批量查名）。
+func (s *AlertService) ListBurningAlertsAt(at time.Time) ([]AlertEventView, error) {
+	at = at.UTC()
+	query := s.db.Model(&model.AlertEvent{}).Preload("Rule")
+	sqlite := s.db.Dialector.Name() == "sqlite"
+	if sqlite {
+		// SQLite 存的是带偏移的本地时间文本，日期与 UTC 最多相差一天。先用日期前缀
+		// 保留 fired_at 索引范围，排除早已恢复的记录，再按绝对秒筛选，避免整批加载历史事件。
+		if upper := at.AddDate(0, 0, 2); upper.Year() <= 9999 {
+			query = query.Where("fired_at < ?", upper.Format(time.DateOnly))
+		}
+		// 日期函数对小数秒可能进位，且无法识别驱动可读的旧式 Go 时间文本。
+		// 粗筛两侧各留一秒，解析失败的候选也交给 Go 精确比较。
+		query = query.Where("resolved = ? OR resolved_at >= ?", false, at.AddDate(0, 0, -1).Format(time.DateOnly)).
+			Where("COALESCE(unixepoch(fired_at) <= ?, 1)", at.Unix()+1).
+			Where("resolved = ? OR COALESCE(unixepoch(resolved_at) >= ?, 1)", false, at.Unix()-1)
+	} else {
+		query = query.Where("fired_at <= ? AND (resolved = ? OR resolved_at > ?)", at, false, at).
+			Order("fired_at DESC")
+	}
+	var events []model.AlertEvent
+	if err := query.Find(&events).Error; err != nil {
+		return nil, err
+	}
+
+	views := make([]AlertEventView, 0, len(events))
+	for i := range events {
+		e := &events[i]
+		if sqlite && (e.FiredAt.After(at) || e.Resolved && (e.ResolvedAt == nil || !e.ResolvedAt.After(at))) {
+			continue
+		}
+		views = append(views, AlertEventView{AlertEvent: *e})
+	}
+
+	// SQLite 混合偏移下的文本顺序不代表触发先后，同级按真实时间倒序。其他库保留查询顺序。
+	sort.SliceStable(views, func(i, j int) bool {
+		a, b := &views[i], &views[j]
+		if x, y := alertLevelRank(a.Level), alertLevelRank(b.Level); x != y {
+			return x < y
+		}
+		return sqlite && a.FiredAt.After(b.FiredAt)
+	})
+
+	// 实例名回填：与 ListEvents 同构（一次 IN 查询消 N+1；已删实例留空由前端回退 #id）。
+	ids := make([]uint, 0, len(views))
+	seen := make(map[uint]struct{}, len(views))
+	for i := range views {
+		if views[i].Rule.TargetType != "instance" || views[i].TargetID == 0 {
+			continue
+		}
+		if _, ok := seen[views[i].TargetID]; ok {
+			continue
+		}
+		seen[views[i].TargetID] = struct{}{}
+		ids = append(ids, views[i].TargetID)
+	}
+	if len(ids) > 0 {
+		var insts []model.Instance
+		s.db.Select("id", "name").Where("id IN ?", ids).Find(&insts)
+		nameByID := make(map[uint]string, len(insts))
+		for _, in := range insts {
+			nameByID[in.ID] = in.Name
+		}
+		for i := range views {
+			if views[i].Rule.TargetType == "instance" {
+				views[i].InstanceName = nameByID[views[i].TargetID]
+			}
+		}
+	}
+	return views, nil
 }
 
 // Acknowledge 确认/认领一条告警事件。记录确认人与时间，并置为已读。
