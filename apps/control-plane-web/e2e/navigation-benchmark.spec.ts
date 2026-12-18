@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test'
-import { login, pinClassicHome } from './helpers'
+import { login } from './helpers'
 
 /**
  * 页面就绪等待上限。
@@ -99,9 +99,6 @@ async function resetConsoleLayout(page: Page): Promise<void> {
     localStorage.setItem('sidebar.collapsed', '0')
     localStorage.removeItem('sidebar.collapsedGroups')
   })
-  // `/` 的默认首页已改为 AI 首页，而本文件的首页基准用 `[data-page="overview"]`（经典首页）
-  // 作就绪信号，故统一钉住首页模式。
-  await pinClassicHome(page)
 }
 
 /** 平台文件页签单独检查有界窗口；管理员四页签均可见，默认仍为实例日志。 */

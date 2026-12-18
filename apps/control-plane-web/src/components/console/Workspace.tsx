@@ -6,7 +6,6 @@ import { useAuthStore } from '@/stores/auth'
 import { usePermissionsStore } from '@/stores/permissions'
 import { isPlatformAdmin } from '@/lib/shared/roles'
 import { ROUTE_CHUNKS } from '@/lib/shared/route-chunks'
-import { parseHomeModeParam, resolveHomeMode } from '@/lib/shared/home-mode'
 import WorkspaceEmpty from '@/components/views/console/WorkspaceEmpty'
 
 /** 
@@ -30,7 +29,7 @@ function RedirectKeepQuery({ to }: { to: string }) {
  * 「hover 预取过的 chunk」与「点下去要等的 chunk」是同一个（否则预取会静默失效）。
  */
 const OverviewPage = lazy(ROUTE_CHUNKS['/'])
-const AssistantHomePage = lazy(ROUTE_CHUNKS['/assistant-home'])
+const AssistantHomePage = lazy(ROUTE_CHUNKS['/assistant'])
 const MonitoringPage = lazy(ROUTE_CHUNKS['/monitor'])
 const NodesPage = lazy(ROUTE_CHUNKS['/nodes'])
 const InstancesPage = lazy(ROUTE_CHUNKS['/instances'])
@@ -131,23 +130,6 @@ function RequirePermissions({ nodes, children }: { nodes: string[]; children: Re
  * 跨实例超级工作台走 `/super`，全幅渲染（自带左侧实例库 + 画布，无统一内边距）。
  * 工作区导播台走 `/director`，同为全幅（场景舞台 + 缩略图条，多预设预热瞬切）。
  */
-/** 
- * 首页模式选择器（§4.1）。
- *
- * 优先级：**显式 `?home=` 参数 > 记忆的模式 > 默认（AI 首页）**。
- *
- * - 显式参数只对本次渲染生效，**不写记忆**：用户从文档/告警点一条 `?home=classic` 深链进来，
- *   不该因此永久改变他下次打开首页的模式。
- * - 记忆在**render 期同步读取**（`resolveHomeMode` 内部直接读 localStorage），
- *   不能放进 effect：先按默认渲染再切成记忆值会让首帧闪回，而且两棵树的 chunk 都会被拉下来。
- * - 两棵树仍由路由层二选一，互不嵌套（查询随分支挂载的前提）。
- */
-function HomeRoute() {
-  const location = useLocation()
-  const param = parseHomeModeParam(new URLSearchParams(location.search).get('home'))
-  const mode = resolveHomeMode(param)
-  return mode === 'classic' ? <OverviewPage /> : <AssistantHomePage />
-}
 
 export default function Workspace() {
   const { t } = useTranslation()
@@ -233,11 +215,9 @@ export default function Workspace() {
           }
         >
           <Routes>
-            {/* 首页模式（§9.1）：`?home=classic` 走经典仪表盘，否则默认 AI 首页。
-                刻意在**路由层**二选一而不是页内条件渲染：后者会让两套查询同时存活，
-                与「只挂载当前模式的数据查询」直接冲突。
-                深链 `/?home=classic` 刷新仍落经典模式（查询参数由路由保证，不存内存态）。 */}
-            <Route index element={<HomeRoute />} />
+            {/* 首页：平台总览面板（仪表盘 + 聚合卡 + 趋势图 + 实例表）。
+                AI 助手已移至独立路由 /assistant，本路径不再有模式分支。 */}
+            <Route index element={<OverviewPage />} />
             <Route path="monitor" element={<MonitoringPage />} />
             <Route path="nodes" element={<NodesPage />} />
             <Route path="instances" element={<InstancesPage />} />
@@ -317,6 +297,9 @@ export default function Workspace() {
                 </RequirePlatformAdmin>
               }
             />
+            {/* AI 助手独立页：对话 + 建议问题 + 运维摘要卡。
+                不包守卫：与原首页一致，所有登录用户可见，页内按权限裁剪摘要。 */}
+            <Route path="assistant" element={<AssistantHomePage />} />
             {/* 对话历史（543）：检索 + 编辑 + 回退。
                 不包 RequirePlatformAdmin：历史是**每个用户自己的**会话内容，
                 判据是会话归属（后端已按 owner 过滤），不需要管理员权限。 */}

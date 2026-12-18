@@ -10,7 +10,6 @@ import { usePermissionsStore } from '@/stores/permissions'
 import type { MetricRange } from '@jianmanager/ui'
 import { OverviewPageView } from '@/components/views/overview/OverviewPageView'
 import type { AttributionGauge } from '@/components/views/overview/OverviewPageView'
-import { saveHomeMode, homeModeHref } from '@/lib/shared/home-mode'
 
 /** 
  * 概览页容器：六个查询、平台观测区权限判定、两处受控状态与三处接线都在这里决定，
@@ -106,14 +105,9 @@ export default function OverviewPage() {
           {children}
         </Link>
       )}
-      // 切回 AI 对话首页（§4.4）：**先写记忆再导航**。
-      // 顺序不能反——先导航会让新页面按旧记忆再判一次模式，出现一次闪回；
-      // 且必须显式去掉 `home` 参数，否则经典的 `?home=classic` 会压过新写入的记忆。
+      // AI 助手已是独立路由 /assistant：跳转就是普通导航，不再有模式偏好。
       onSwitchToAssistant={() => {
-        saveHomeMode('assistant')
-        // 保留现有查询参数（§8）：`home` 由 homeModeHref 删掉，
-        // 其余（range 等）原样带走，用户切回经典时筛选条件还在。
-        navigate(homeModeHref(null, window.location.search))
+        navigate('/assistant')
       }}
     />
   )

@@ -20,17 +20,16 @@ import { login } from './helpers'
 
 const SHOT_DIR = 'test-results/host-obs'
 
-/** 
- * 打开**经典**首页（三个资源球所在页），等外壳与页面就绪。
+/**
+ * 打开平台总览（三个资源球所在页），等外壳与页面就绪。
  *
- * 【为何必须带 `?home=classic`】自§9.1 起，`/` 默认渲染 **AI 首页**；
- * 经典仪表盘（就是带三个资源球与归因浮层的那个）需显式参数进入。
- * 不带参数等 `[data-page="overview"]` 会永远超时——这一步踩过一次。
+ * `/` 固定渲染总览面板（AI 助手已移至独立路由 `/assistant`），
+ * 不再需要 `?home=classic` 这类模式参数。
  */
 async function openOverview(page: Page): Promise<void> {
-  await page.goto('/?home=classic')
+  await page.goto('/')
   await expect(page.locator('[data-slot="console-shell"]'), '控制台外壳就绪').toBeVisible({ timeout: 30_000 })
-  await expect(page.locator('[data-page="overview"]'), '经典首页就绪').toBeVisible({ timeout: 30_000 })
+  await expect(page.locator('[data-page="overview"]'), '总览就绪').toBeVisible({ timeout: 30_000 })
 }
 
 /** 点开某个资源球的归因浮层（负载球最能看到全部四处）。 */
@@ -104,6 +103,6 @@ test.describe('主机级观测版式取证（真浏览器）', () => {
       保留这个 skip 而非删掉，是为了把「为什么不在这里做」写清楚，
       避免以后有人以为是漏写而不停重试。
     */
-    await page.goto('/?home=classic')
+    await page.goto('/')
   })
 })

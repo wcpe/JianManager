@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { login, pinClassicHome } from './helpers'
+import { login } from './helpers'
 
 /** 
  *面板信息密度与视觉改造 · 单机（Playwright + mock 模式）验收。
@@ -9,10 +9,9 @@ import { login, pinClassicHome } from './helpers'
  */
 
 test('高密度面板：环形仪表盘 + 分区面板 + 密集实例表', async ({ page }) => {
-  // `/` 默认已改 AI 首页；本用例验的是经典首页的面板密度，故先钉住首页模式。
-  await pinClassicHome(page)
+  // `/` 固定为平台总览面板（AI 助手已移至独立路由 `/assistant`），面板密度就在这一页验收。
   await login(page)
-  // 登录后即落仪表盘（data-page=overview）。
+  // 登录后即落总览（data-page=overview）。
   await expect(page.locator('[data-page="overview"]')).toBeVisible()
 
   // 环形仪表盘（ResourceGauge）：CPU/负载/内存三只，按阈值变色。

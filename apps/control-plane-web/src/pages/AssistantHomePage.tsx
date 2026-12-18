@@ -1,15 +1,8 @@
-import { useCallback, useMemo } from 'react'
+import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Link, useNavigate } from 'react-router'
-import { AlertTriangle, ArrowRight, ClipboardList, MessageSquare, MoreHorizontal, Server, Sparkles } from 'lucide-react'
-import { toast } from 'sonner'
+import { Link } from 'react-router'
+import { AlertTriangle, ArrowRight, ClipboardList, MessageSquare, Server, Sparkles } from 'lucide-react'
 import { Badge, Button, Panel } from '@jianmanager/ui'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@jianmanager/ui/components/dropdown-menu'
 import { EmptyState } from '@jianmanager/ui/components/empty-state'
 import { PageHeader, PageShell } from '@jianmanager/ui/components/layout'
 import { useAlertEvents } from '@/api/alerts'
@@ -23,13 +16,14 @@ import { AssistantChatPanel } from '@/components/views/assistant/AssistantChatPa
 import { useAssistantChatCtx } from '@/components/views/assistant/assistant-chat-context'
 import { usePermissionsStore } from '@/stores/permissions'
 import { useAuthStore } from '@/stores/auth'
-import { saveHomeMode, resetHomeMode, homeModeHref } from '@/lib/shared/home-mode'
 
-/** 
- * AI 首页。
+
+/**
+ * AI 助手页（独立路由 `/assistant`）。
  *
- * 与经典首页（`OverviewPage`）是**两棵互不嵌套的树**，由路由层按 `?home=classic` 二选一
- * （spec §9.1：页内条件渲染会让两套查询同时存活，违背「只挂载当前模式的数据查询」）。
+ * 与平台总览首页（`OverviewPage`，挂载于 `/`）是**两个独立路由的页面**，各自整树挂载。
+ * 历史上它俩曾是同一首页的两种模式（`?home=` 二选一），后改为「首页固定总览 + AI 助手独立页」，
+ * 模式记忆机制随之删除。
  *
  * 摘要区取数一律**有界且不轮询**（spec §6）：
  *  - 每个区块独立挂载、独立失败——首页核心功能是「能直接提问」，一个摘要 500 不该拖垮输入器；
@@ -61,25 +55,6 @@ export default function AssistantHomePage() {
     就会退回到「首页一份、浮窗一份」的分裂状态——流式途中最容易露馅。
   */
   const chat = useAssistantChatCtx()
-  const navigate = useNavigate()
-
-  /** 
-   * 重置首页偏好（§4.4）。
-   *
-   * 两件事必须一起做，否则会出现「点了重置但页面没变」的假成功：
-   * ① 清掉记忆；② 若当前 URL 带 `?home=`，把它去掉——因为显式参数的优先级高于记忆，
-   * 只清记忆的话 URL 里的 classic 仍会继续压过默认值。
-   */
-  const handleResetHomeMode = useCallback(() => {
-    resetHomeMode()
-    const params = new URLSearchParams(window.location.search)
-    if (params.has('home')) {
-      params.delete('home')
-      const qs = params.toString()
-      navigate({ pathname: '/', search: qs ? `?${qs}` : '' }, { replace: true })
-    }
-    toast.success(t('assistant.homeResetDone', '已重置为默认首页'))
-  }, [navigate, t])
 
   const isPlatformAdmin = usePermissionsStore((s) => s.isPlatformAdmin)
   const username = useAuthStore((s) => s.username)
@@ -163,29 +138,13 @@ export default function AssistantHomePage() {
         title={t('assistant.homeTitle', 'AI 助手')}
         description={t('assistant.homeSubtitle', '用自然语言查运维状态、排查问题。')}
         actions={
-          // §4.4：主操作是切到经典首页；「重置首页偏好」作为**次级操作**收在旁边的
-          // 小菜单里——它是低频纠错动作，不该与切换按钮同等视觉权重。
-          <div className="flex items-center gap-1">
-            <Button variant="outline" size="sm" asChild>
-              {/* 目标 URL 保留现有查询参数（§8）：切模式不该顺手清掉用户的筛选条件 */}
-              <Link to={homeModeHref('classic', window.location.search)} onClick={() => saveHomeMode('classic')}>
-                {t('assistant.homeSwitchClassic', '经典首页')}
-                <ArrowRight className="ml-1 size-3.5" />
-              </Link>
-            </Button>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="icon" aria-label={t('assistant.homePrefsAria', '首页偏好')}>
-                  <MoreHorizontal className="size-4" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuItem onSelect={handleResetHomeMode}>
-                  {t('assistant.homeResetPref', '重置首页偏好')}
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
+          // AI 助手已是独立路由 /assistant：返回首页就是普通导航，不再有模式偏好。
+          <Button variant="outline" size="sm" asChild>
+            <Link to="/">
+              {t('assistant.homeBackHome', '返回首页')}
+              <ArrowRight className="ml-1 size-3.5" />
+            </Link>
+          </Button>
         }
       />
 

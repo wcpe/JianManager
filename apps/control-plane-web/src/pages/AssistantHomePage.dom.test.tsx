@@ -1,6 +1,5 @@
 import { describe, expect, it, beforeEach } from 'vitest'
-import { render, screen, waitFor, within } from '@testing-library/react'
-import userEvent from '@testing-library/user-event'
+import { render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { BrowserRouter } from 'react-router'
 import { http, HttpResponse } from 'msw'
@@ -197,53 +196,19 @@ describe('AI 首页：权限与取数边界', () => {
   })
 })
 
-/** 
- * 首页模式记忆与双向切换（§4.1/§4.2/§4.4）。
+/**
+ * 「返回首页」入口（独立路由架构）。
  *
- * 这几个断言守的是「只做浏览器手测就会静默退化」的行为：
- * 切换入口在不在、点了写不写记忆、重置是否连同 URL 参数一起清掉。
+ * AI 助手已移至独立路由 `/assistant`，首页不再有模式分支——
+ * 这里只守一件事：页面提供一个指回 `/` 的普通导航链接。
  */
-describe('AI 首页：模式记忆与切换入口', () => {
-  beforeEach(() => {
-    localStorage.clear()
-  })
-
-  it('提供切到经典首页的入口，点击后写入记忆为 classic', async () => {
+describe('AI 助手：返回首页入口', () => {
+  it('提供指回 / 的返回首页链接', async () => {
     setAdmin(true)
     renderWithProviders(<HomeInProvider />)
 
-    const link = await screen.findByRole('link', { name: /经典首页/ })
-    expect(link).toHaveAttribute('href', '/?home=classic')
-
-    // 点击时**写记忆**：不写的话下次打开会回到默认，用户会以为「记忆坏了」。
-    await userEvent.setup().click(link)
-    expect(localStorage.getItem('console.homeMode')).toBe('classic')
-  })
-
-  it('重置入口：清记忆并移除 URL 上的 home 参数', async () => {
-    setAdmin(true)
-    // 从「带着显式参数」的状态进入——这正是重置最容易失效的场景：
-    // 只清记忆而不去参数，URL 会继续压过默认值，表现为「点了没反应」。
-    //
-    // 必须经 `route` 选项传入：`renderWithProviders` 内部会 `pushState({}, '', route)`，
-    // 在外面先 pushState 会被它的默认 route='/' 覆盖掉，用例就测不到目标场景了
-    // （本用例初版正是踩了这个坑：变异后仍通过，属假测试）。
-    localStorage.setItem('console.homeMode', 'classic')
-
-    renderWithProviders(<HomeInProvider />, { route: '/?home=assistant' })
-
-    // Radix 下拉在 jsdom 下必须走 userEvent（原生 click 不触发 pointer 展开）。
-    const user = userEvent.setup()
-    await user.click(await screen.findByRole('button', { name: '首页偏好' }))
-    const menu = await screen.findByRole('menu')
-    await user.click(await within(menu).findByRole('menuitem', { name: /重置首页偏好/ }))
-
-    await waitFor(() => {
-      expect(localStorage.getItem('console.homeMode')).toBeNull()
-    })
-    await waitFor(() => {
-      expect(window.location.search).not.toContain('home=')
-    })
+    const link = await screen.findByRole('link', { name: /返回首页/ })
+    expect(link).toHaveAttribute('href', '/')
   })
 })
 

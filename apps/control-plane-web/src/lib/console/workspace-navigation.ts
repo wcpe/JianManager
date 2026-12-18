@@ -46,6 +46,7 @@ import {
   Layers,
   LayoutTemplate,
   ListChecks,
+  MessageSquare,
   Network,
   RefreshCw,
   Scale,
@@ -113,6 +114,7 @@ export const WORKSPACES: WorkspaceDef[] = [
         icon: LayoutDashboard,
         children: [
           { to: '/', labelKey: 'nav.platformHome', icon: LayoutDashboard },
+          { to: '/assistant', labelKey: 'nav.aiAssistant', icon: MessageSquare },
           { to: '/instances', labelKey: 'nav.allInstances', icon: Box, perm: 'instance.read' },
           { to: '/nodes', labelKey: 'nav.nodes', icon: Server, perm: 'node.read' },
         ],

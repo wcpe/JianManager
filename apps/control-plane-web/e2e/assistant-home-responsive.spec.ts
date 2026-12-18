@@ -28,10 +28,10 @@ async function gridTracks(locator: import('@playwright/test').Locator): Promise<
   return raw.trim().split(/\s+/).filter(Boolean).length
 }
 
-test.describe('首页响应式布局', () => {
+test.describe('AI 助手页响应式布局', () => {
   test('宽屏两栏、窄屏单栏，且窄屏摘要区不横向滚动', async ({ page }) => {
     await login(page)
-    await page.goto('/')
+    await page.goto('/assistant')
     await expect(page.locator('[data-page="assistant-home"]')).toBeVisible({ timeout: 20_000 })
 
     // 首页两栏容器的网格：宽屏 [minmax(0,1fr) 20rem]、窄屏 grid-cols-1。
@@ -86,7 +86,7 @@ test.describe('首页响应式布局', () => {
   test('窄屏顺序：问候 → 对话 → 建议 → 需要关注 → 近期任务 → 集群水位 → 最近会话', async ({ page }) => {
     await login(page)
     await page.setViewportSize(NARROW)
-    await page.goto('/')
+    await page.goto('/assistant')
     const root = page.locator('[data-page="assistant-home"]')
     await expect(root).toBeVisible({ timeout: 20_000 })
 
