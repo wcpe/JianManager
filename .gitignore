@@ -85,8 +85,7 @@ blob-report/
 
 # 本地工具目录（原先只写在本机 .git/info/exclude，换机器克隆会漏成未跟踪噪声）
 /.narrafork/
-
-# 并行开发的 git worktree 检出（git worktree add 默认落点）。
+# 本仓库约定将并行开发的 Git 工作树放在根目录的 .worktrees/ 下。
 # 必须忽略：每个 worktree 内都是一份完整工作副本，不忽略会以未跟踪目录形式
 # 出现在主仓库里，且其中的构建产物（node_modules、bin 等）会拖垮 git status。
 # 只忽略根目录这一处；worktree 若被放到仓库外或改到别处则不受本规则影响。
