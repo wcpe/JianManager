@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -115,6 +116,72 @@ type batchRequest struct {
 	Filter   *service.BotFilterIn `json:"filter"`
 	Behavior string               `json:"behavior"`
 	Target   string               `json:"target"`
+}
+
+// purgeRequest 清理历史 Bot 的请求体。
+//
+// 与 /bots/batch 的分工见 service.BotPurgeInput 的注释：batch 受 Fleet 归属保护，
+// purge 是唯一能回收压测残留的入口，因此它要求 confirm=true 且只处理非 running 的 Bot。
+type purgeRequest struct {
+	Confirm       bool   `json:"confirm"`
+	Kind          string `json:"kind"`
+	Keyword       string `json:"q"`
+	InstanceID    *uint  `json:"instanceId"`
+	CreatedBefore string `json:"createdBefore"`
+}
+
+// Purge 批量回收历史 Bot（默认只清临时 Bot，且只清非运行中的）。
+func (h *BotHandler) Purge(c *gin.Context) {
+	access := getAccess(c)
+	if access == nil || !access.HasPermission(service.PermBotManage) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "FORBIDDEN", "message": "权限不足"})
+		return
+	}
+
+	var req purgeRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "请求参数错误"})
+		return
+	}
+
+	scopeIDs, scope, err := h.authz.AccessibleInstanceIDs(access)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "SCOPE_FAILED", "message": err.Error()})
+		return
+	}
+
+	in := service.BotPurgeInput{
+		Confirm:    req.Confirm,
+		Keyword:    req.Keyword,
+		InstanceID: req.InstanceID,
+	}
+	if req.Kind != "" {
+		kind := model.BotKind(req.Kind)
+		if kind != model.BotKindTemporary && kind != model.BotKindPersistent {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "kind 只能是 temporary 或 persistent"})
+			return
+		}
+		in.Kind = &kind
+	}
+	if req.CreatedBefore != "" {
+		parsed, err := time.Parse(time.RFC3339, req.CreatedBefore)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "createdBefore 需为 RFC3339 时间"})
+			return
+		}
+		in.CreatedBefore = parsed
+	}
+
+	result, err := h.botSvc.PurgeTemporary(in, scopeIDs, scope)
+	if err != nil {
+		if errors.Is(err, service.ErrBotPurgeNotConfirmed) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "CONFIRM_REQUIRED", "message": err.Error()})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "PURGE_FAILED", "message": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, result)
 }
 
 // Batch 批量执行 set-behavior/start/stop/delete，经 gRPC 委托对应 Worker。
@@ -465,6 +532,8 @@ func (h *BotHandler) RegisterRoutes(rg *gin.RouterGroup) {
 		bots.GET("/summary", h.Summary)
 		bots.POST("", h.Create)
 		bots.POST("/batch", h.Batch)
+		// 静态路由必须先于 /bots/:id 注册，否则 "purge" 会被当成 id 吃掉。
+		bots.POST("/purge", h.Purge)
 		bots.GET("/:id/events", h.Events)
 		bots.GET("/:id", h.Get)
 		bots.DELETE("/:id", h.Delete)

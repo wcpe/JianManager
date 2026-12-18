@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -38,6 +39,11 @@ type BotFilter struct {
 	Status          *model.BotStatus
 	Behavior        *string
 	Keyword         string // 匹配 name 或 uuid
+	// Kind 按 Bot 种类筛选（temporary / persistent）；空表示不限。
+	Kind *model.BotKind
+	// CreatedBefore 只匹配创建时间早于该时刻的 Bot；零值表示不限。
+	// 用于「清理 N 小时前的压测残留」这类时间窗清理。
+	CreatedBefore time.Time
 }
 
 // BotFilterIn 批量请求体中的筛选 DTO（JSON 可绑定），经 ToFilter 转为内部 BotFilter。
@@ -185,6 +191,12 @@ func applyFilter(q *gorm.DB, f BotFilter, scopeIDs []uint, scope bool) *gorm.DB 
 	if f.Keyword != "" {
 		like := "%" + f.Keyword + "%"
 		q = q.Where("bots.name LIKE ? OR bots.uuid LIKE ?", like, like)
+	}
+	if f.Kind != nil {
+		q = q.Where("bots.kind = ?", *f.Kind)
+	}
+	if !f.CreatedBefore.IsZero() {
+		q = q.Where("bots.created_at < ?", f.CreatedBefore)
 	}
 	return q
 }
@@ -717,3 +729,147 @@ func markBotDelegateFailure(db *gorm.DB, botID uint, reason string) {
 		slog.Warn("写入 Bot 委托失败账本失败", "botID", botID, "error", err)
 	}
 }
+
+// BotPurgeInput 清理历史 Bot 的请求。
+//
+// 与 Batch(delete) 的分工：Batch 是「按 ID 精确删几个」，受 Fleet 归属保护（Worker 会拒绝
+// 动压测会话名下的 Bot）；Purge 是「按种类/时间窗成批回收残留」，是唯一允许跨越 Fleet
+// 归属的入口——因为压测残留正是 Fleet 归属的，不跨过去就永远清不掉。
+//
+// 正因为跨越了那层保护，它必须自带闸门：
+//   - Confirm 必须显式 true（拒绝「手滑一个 POST 清空全表」）；
+//   - 只处理**非 running** 的 Bot（在跑的必须先 stop，否则 Worker 侧连接会变成幽灵）。
+type BotPurgeInput struct {
+	// Confirm 显式确认位，必须为 true。
+	Confirm bool
+	// Kind 限定种类；为空时默认只清临时 Bot（持久 Bot 必须显式指定才可能被清）。
+	Kind *model.BotKind
+	// CreatedBefore 只清早于该时刻创建的 Bot；零值表示不限（仍受其它条件约束）。
+	CreatedBefore time.Time
+	// Keyword 名称/UUID 模糊匹配，便于按前缀清某一轮压测。
+	Keyword string
+	// InstanceID 限定实例。
+	InstanceID *uint
+}
+
+// BotPurgeResult 清理结果。
+type BotPurgeResult struct {
+	// Matched 命中筛选条件的总数。
+	Matched int `json:"matched"`
+	// Purged 实际删除数。
+	Purged int `json:"purged"`
+	// Skipped 因仍在运行而跳过（调用方应先 stop）。
+	Skipped int `json:"skipped"`
+	// Errors 失败明细（有界）。
+	Errors []BotBatchError `json:"errors,omitempty"`
+}
+
+// ErrBotPurgeNotConfirmed 未带确认位时拒绝执行。
+var ErrBotPurgeNotConfirmed = errors.New("清理历史 Bot 需要显式确认（confirm=true）")
+
+// PurgeTemporary 批量回收历史 Bot。
+//
+// 实现要点：先把命中的运行中 Bot 剔除并计入 Skipped，再走与 Batch(delete) 相同的
+// 「DB 变更 + 有界并发委托 Worker」链路，避免另写一套删除语义（两套实现必然分叉）。
+func (s *BotService) PurgeTemporary(in BotPurgeInput, scopeIDs []uint, scope bool) (*BotPurgeResult, error) {
+	if !in.Confirm {
+		return nil, ErrBotPurgeNotConfirmed
+	}
+	kind := model.BotKindTemporary
+	if in.Kind != nil {
+		kind = *in.Kind
+	}
+	filter := BotFilter{
+		Kind:          &kind,
+		CreatedBefore: in.CreatedBefore,
+		Keyword:       strings.TrimSpace(in.Keyword),
+		InstanceID:    in.InstanceID,
+	}
+	result := &BotPurgeResult{}
+
+	// 先只统计，不取全部行：历史残留可能上千条，逐条加载只为判定状态不划算。
+	q := applyFilter(s.db.Model(&model.Bot{}), filter, scopeIDs, scope)
+	var total int64
+	if err := q.Count(&total).Error; err != nil {
+		return nil, err
+	}
+	result.Matched = int(total)
+
+	// 运行中的不能删：DB 删掉而 Worker 侧连接还在，会变成谁也管不到的幽灵连接。
+	// 这里把它们排除在删除集合之外并如实计数，让调用方知道「先 stop 再来」。
+	running := model.BotStatusConnected
+	qRunning := applyFilter(s.db.Model(&model.Bot{}), BotFilter{
+		Kind:          filter.Kind,
+		CreatedBefore: filter.CreatedBefore,
+		Keyword:       filter.Keyword,
+		InstanceID:    filter.InstanceID,
+		Status:        &running,
+	}, scopeIDs, scope)
+	var runningCount int64
+	if err := qRunning.Count(&runningCount).Error; err != nil {
+		return nil, err
+	}
+	result.Skipped = int(runningCount)
+
+	if result.Matched <= result.Skipped {
+		return result, nil
+	}
+
+	// 取待删 ID 时同样排除 running，然后按块交给 Batch。
+	//
+	// 为什么要分块而不是一次性丢给 Batch：Batch 自己有 maxBatchTargets 上限，且它是
+	// 「先改账本、再有界并发委托」，一次几千条时一旦中途失败，调用方拿到的只是
+	// succeeded/failed 的混合结果，无法增量重试；分块后每块独立成败，前面成功的就是
+	// 真的删掉了，后续重跑只会处理剩下的。
+	remaining := result.Matched - result.Skipped
+	for remaining > 0 {
+		var ids []uint
+		qIDs := applyFilter(s.db.Model(&model.Bot{}), filter, scopeIDs, scope).
+			Where("bots.status <> ?", running).
+			Limit(purgeChunkSize).
+			Pluck("bots.id", &ids)
+		if qIDs.Error != nil {
+			return result, qIDs.Error
+		}
+		if len(ids) == 0 {
+			break
+		}
+		// AllowFleetOwned=true：清理残留必须能越过 Fleet 归属保护，否则这个接口对
+		// 它唯一的服务对象（压测残留）无效。安全边界由 Confirm + 非 running 两道闸门提供。
+		batch, err := s.Batch(BotBatchRequest{
+			Action:          BotBatchDelete,
+			IDs:             ids,
+			AllowFleetOwned: true,
+		}, scopeIDs, scope)
+		if err != nil {
+			return result, err
+		}
+		result.Purged += batch.Succeeded
+		result.Errors = append(result.Errors, batch.Errors...)
+		if len(result.Errors) > maxPurgeErrors {
+			result.Errors = result.Errors[:maxPurgeErrors]
+		}
+		// 一块都没删掉就停：继续循环只会对着同一批 ID 空转。
+		if batch.Succeeded == 0 {
+			break
+		}
+		remaining -= batch.Succeeded
+		if result.Purged >= maxPurgeBots {
+			break
+		}
+	}
+	return result, nil
+}
+
+// purgeChunkSize 单块清理条数。
+//
+// 取 500 而非 Batch 的上限 5000：每块都要逐条向 Worker 委托 DeleteBot，
+// 块越小失败影响面越小、结果越可读，也让「删到一半」的状态更容易重试收敛。
+const purgeChunkSize = 500
+
+// maxPurgeErrors 回报的失败明细上限，避免一次清理把响应撑爆。
+const maxPurgeErrors = 50
+
+// maxPurgeBots 单次清理上限：避免一次请求把十万行拖进内存，
+// 也让「清了什么」的结果始终可读。超出部分由调用方再调一次。
+const maxPurgeBots = 5000
