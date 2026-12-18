@@ -777,6 +777,35 @@
     "playerSwing": "Swing",
     "playerSwingHint": "(peak − low) / peak. High values indicate short spikes rather than steady load"
   },
+  "healthWall": {
+    "title": "Cluster Health Wall",
+    "sortLabel": "Sort",
+    "sortLevel": "Severity",
+    "sortCpu": "CPU",
+    "sortMem": "Memory",
+    "sortDisk": "Disk",
+    "sortInstances": "Instances",
+    "loadFailed": "Failed to load health wall",
+    "empty": "No nodes",
+    "showMore": "Show more ({{count}} remaining)",
+    "truncated": "Only the first {{count}} nodes in this sort order were returned. Counts and filters apply only to these nodes.",
+    "filteredEmpty": "None of the returned nodes match this filter.",
+    "filterActive": "Filtered: {{level}} only (click legend to clear)",
+    "level": {
+      "offline": "Offline",
+      "stale": "Stale",
+      "degraded": "Degraded",
+      "healthy": "Healthy"
+    },
+    "cell": {
+      "running": "running",
+      "crashed": "crashed",
+      "stopped": "stopped",
+      "zone": "Zone",
+      "freshness": "Freshness",
+      "activeAlerts": "Active alerts"
+    }
+  },
   "metrics": {
     "tab": "Monitor",
     "title": "History Metrics",

@@ -57,7 +57,7 @@ type HealthWallNode struct {
 // HealthWall 是逐台健康矩阵读模型。
 type HealthWall struct {
 	Nodes []HealthWallNode `json:"nodes"`
-	// Truncated 为 true 表示节点数超过 healthWallNodeLimit，响应已被按 severity 截断。
+	// Truncated 为 true 表示响应只包含按当前排序选出的前 healthWallNodeLimit 台节点。
 	Truncated bool `json:"truncated"`
 }
 
@@ -75,7 +75,7 @@ func (s *PlatformObservabilityService) HealthWallAt(now time.Time, sortKey strin
 	for i := range nodes {
 		nodes[i].Level = healthLevelAt(nodes[i])
 	}
-	// 先全量排序再按 severity 截断：避免「按 id 截断」丢最严重节点，并如实回报截断标记。
+	// 先按请求的排序键排列全部节点再截断；只有默认排序优先保留最严重的节点。
 	sortHealthWall(nodes, sortKey)
 	truncated := false
 	if len(nodes) > healthWallNodeLimit {

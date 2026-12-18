@@ -6,7 +6,7 @@ import { useHealthWall, type HealthWallSort } from '@/api/metrics'
 
 /** 
  * 集群健康墙：逐节点热力矩阵 + 分级 + 排序 + 一键下钻。
- * 只读 CP 快照一次查询给全（零 Worker RPC）；行内排序由服务端 ?sort 完成。
+ * 只读 CP 快照（零 Worker RPC），服务端按 ?sort 排序后再截断。
  * 排序键留在本层——它决定取数。
  */
 export function HealthWall({ enabled }: { enabled: boolean }) {
@@ -20,8 +20,8 @@ export function HealthWall({ enabled }: { enabled: boolean }) {
       isError={query.isError}
       sort={sort}
       onSortChange={setSort}
-      renderLink={({ href, title, ariaLabel, className, level, children }) => (
-        <Link to={href} title={title} aria-label={ariaLabel} className={className} data-testid="health-wall-cell" data-level={level}>
+      renderLink={({ href, title, ariaLabel, className, style, level, children }) => (
+        <Link to={href} title={title} aria-label={ariaLabel} className={className} style={style} data-testid="health-wall-cell" data-level={level}>
           {children}
         </Link>
       )}
