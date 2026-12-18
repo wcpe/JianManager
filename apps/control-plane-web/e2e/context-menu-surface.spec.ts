@@ -48,22 +48,25 @@ test.describe('ContextMenuSurface 共享包迁移', () => {
   })
 
   test('文件菜单支持 portal、视口边缘、亮暗主题与重命名动作', async ({ page }) => {
+    /*
+      顺序刻意是「亮色菜单 → 切主题 → 深色菜单 → 重命名」，而不是先重命名再切主题。
+
+      原因：主题切换在冷缓存的开发服务器上会触发 vite 按需预构建并整页重载，
+      而草稿文件只活在内存里，重载后文件行消失，后续 openAt 永远等不到它
+      （CI 上实测 60s 超时；本机热缓存下不会发生，所以本地恒绿）。
+      把带内存状态的重命名挪到最后，并在主题切换后按需补回草稿，
+      断言验的才是菜单本身（portal / 钳制 / 亮暗背景），不依赖状态跨越重载。
+    */
     await addDraftFile(page)
-    const row = page.getByTestId('fe-file-row')
     const menu = page.getByTestId('fe-context-menu')
     const viewport = page.viewportSize()
     expect(viewport).not.toBeNull()
 
-    await openAt(row, viewport!.width - 1, viewport!.height - 1)
+    await openAt(page.getByTestId('fe-file-row'), viewport!.width - 1, viewport!.height - 1)
     await expectPortalAndViewportClamp(menu)
     await expect(page.locator('html')).not.toHaveClass(/dark/)
     const lightBackground = await menu.evaluate((element) => getComputedStyle(element).backgroundColor)
-
-    await menu.getByRole('button', { name: '重命名' }).click()
-    const renameInput = page.getByTestId('fe-rename-input')
-    await renameInput.fill('renamed.jar')
-    await renameInput.press('Enter')
-    await expect(row).toContainText('renamed.jar')
+    await page.keyboard.press('Escape')
 
     await page.getByRole('button', { name: '切换主题' }).click()
     const darkThemeItem = page.getByRole('menuitem', { name: '深色' })
@@ -73,10 +76,19 @@ test.describe('ContextMenuSurface 共享包迁移', () => {
     await darkThemeItem.dispatchEvent('click')
     await expect(page.locator('html')).toHaveClass(/dark/)
 
-    await openAt(row, viewport!.width - 1, viewport!.height - 1)
+    // 冷缓存下主题切换可能触发整页重载：草稿丢失时补回一行，保证后面测的是菜单而不是重载。
+    if ((await page.getByTestId('fe-file-row').count()) === 0) await addDraftFile(page)
+
+    await openAt(page.getByTestId('fe-file-row'), viewport!.width - 1, viewport!.height - 1)
     await expectPortalAndViewportClamp(menu)
     const darkBackground = await menu.evaluate((element) => getComputedStyle(element).backgroundColor)
     expect(darkBackground).not.toBe(lightBackground)
+
+    await menu.getByRole('button', { name: '重命名' }).click()
+    const renameInput = page.getByTestId('fe-rename-input')
+    await renameInput.fill('renamed.jar')
+    await renameInput.press('Enter')
+    await expect(page.getByTestId('fe-file-row')).toContainText('renamed.jar')
   })
 
   test('清理范围菜单通过 portal 完成真实目录标记动作', async ({ page }) => {
