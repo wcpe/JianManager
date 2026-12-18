@@ -68,12 +68,18 @@ test.describe('ContextMenuSurface 共享包迁移', () => {
     const lightBackground = await menu.evaluate((element) => getComputedStyle(element).backgroundColor)
     await page.keyboard.press('Escape')
 
-    await page.getByRole('button', { name: '切换主题' }).click()
-    const darkThemeItem = page.getByRole('menuitem', { name: '深色' })
-    await expect(darkThemeItem).toBeVisible()
-    // 主题切换会同步更新 html class 并卸载菜单；直接派发 click，避免 Playwright 在
-    // 鼠标动作的稳定性检查期间拿着已被 React 重挂载的旧节点反复重试导致超时。
-    await darkThemeItem.dispatchEvent('click')
+    /*
+      深色态直接按主题 store 的同款契约切换（localStorage + html class），而不是点菜单项。
+
+      菜单项在 CI 上会被周边轮询引起的重渲染反复替换节点：真实点击在稳定性检查期间
+      拿着旧节点重试到超时，派发 click 又因节点已被替换而落空（实测断言 html.dark 失败）。
+      本用例要验的是「上下文菜单在深色下的背景」，不是主题切换器本身——
+      后者的交互已有 ThemeSwitcher.dom.test 覆盖，这里不再重复，也不再受它拖累。
+    */
+    await page.evaluate(() => {
+      localStorage.setItem('theme', 'dark')
+      document.documentElement.classList.add('dark')
+    })
     await expect(page.locator('html')).toHaveClass(/dark/)
 
     // 冷缓存下主题切换可能触发整页重载：草稿丢失时补回一行，保证后面测的是菜单而不是重载。
