@@ -275,6 +275,29 @@ func TestUpgrade_InvalidTarget(t *testing.T) {
 	require.Contains(t, err.Error(), "相同")
 }
 
+// TestUpgrade_RejectedWhenWorldBackupInFlight 反向互斥缺口回归：
+// 世界备份在途时版本变更必须拒绝——升级会替换二进制并改写启动命令，
+// 备份按相对路径打包，途中换文件会使备份命中源变化或静默记入错误内容。
+func TestUpgrade_RejectedWhenWorldBackupInFlight(t *testing.T) {
+	svc, bv, taskSvc, node, assets := newBinaryVersionHarness(t, &binaryWorkerStub{})
+	inst := provisionAssetInstance(t, svc, taskSvc, node, assets[0], "")
+	require.NoError(t, svc.db.Model(&model.Instance{}).Where("id = ?", inst.ID).
+		Update("status", model.InstanceStatusStopped).Error)
+
+	require.NoError(t, svc.db.Create(&model.Task{
+		TaskID: "inflight-wb-upgrade", NodeID: node.ID, InstanceID: inst.ID,
+		Kind: model.TaskKindWorldBackup, State: model.TaskStatePending, Title: "在途世界备份",
+	}).Error)
+
+	_, err := bv.Upgrade(context.Background(), inst.ID, assets[1].ID, 7)
+	require.ErrorIs(t, err, ErrBinaryVersionOperationInFlight, "世界备份在途时版本变更必须拒绝")
+
+	// 在途任务落终态后应恢复放行。
+	require.NoError(t, svc.db.Model(&model.Task{}).Where("task_id = ?", "inflight-wb-upgrade").
+		Update("state", model.TaskStateSucceeded).Error)
+	require.NoError(t, bv.ensureNoInflightOperation(inst.ID))
+}
+
 // TestView_DriftAndCandidates 版本视图：候选列表 + 漂移检测（启动命令不再指向绑定文件）。
 func TestView_DriftAndCandidates(t *testing.T) {
 	svc, bv, taskSvc, node, assets := newBinaryVersionHarness(t, &binaryWorkerStub{})

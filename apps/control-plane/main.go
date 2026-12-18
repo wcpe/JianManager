@@ -30,6 +30,7 @@ import (
 	"github.com/wcpe/JianManager/internal/controlplane/config"
 	"github.com/wcpe/JianManager/internal/controlplane/database"
 	cpembed "github.com/wcpe/JianManager/internal/controlplane/embed"
+	"github.com/wcpe/JianManager/internal/controlplane/gitops"
 	cpgrpc "github.com/wcpe/JianManager/internal/controlplane/grpc"
 	"github.com/wcpe/JianManager/internal/controlplane/logcoord"
 	"github.com/wcpe/JianManager/internal/controlplane/mcp"
@@ -37,6 +38,7 @@ import (
 	"github.com/wcpe/JianManager/internal/controlplane/router"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
 	"github.com/wcpe/JianManager/internal/platform/dataroot"
+	"github.com/wcpe/JianManager/internal/platform/grpctransport"
 	"github.com/wcpe/JianManager/internal/platform/httpclient"
 	"github.com/wcpe/JianManager/internal/version"
 	"github.com/wcpe/JianManager/proto/workerpb"
@@ -204,6 +206,14 @@ func main() {
 	if err != nil {
 		log.Fatalf("business_action_policy 配置无效: %v", err)
 	}
+	trustedNetworks, err := grpctransport.ParseTrustedCIDRs(cfg.GRPC.TrustedCIDRs)
+	if err != nil {
+		log.Fatalf("gRPC 可信网段配置无效: %v", err)
+	}
+	grpcServerOptions, err := cfg.GRPC.TLS.ServerOptions()
+	if err != nil {
+		log.Fatalf("gRPC TLS 配置无效: %v", err)
+	}
 
 	// 日志装配：stdout 之外再写一份自轮转文件（见 process_log.go）。
 	// stdout 保留，journald/容器场景不受影响；文件供面板诊断与运维 grep。
@@ -230,6 +240,10 @@ func main() {
 		log.Fatalf("数据库迁移失败: %v", err)
 	}
 
+	// 此时尚未接受新请求，只有上一进程的本地实例操作可能留在非终态。
+	if err := service.RecoverInterruptedInstanceTasks(db); err != nil {
+		log.Fatalf("收尾已中断的实例任务失败: %v", err)
+	}
 	// 解析并初始化项目自包含数据根（CP 拥有制品库 var/artifacts）。
 	root, err := dataroot.Init(os.Getenv(dataroot.EnvVar))
 	if err != nil {
@@ -418,6 +432,10 @@ func main() {
 	// 平台自身日志也不再落库：它落 rollog 文件（见 process_log.go），
 	// 面板平台视图读文件尾部。
 	assetSvc := service.NewAssetService(db, root)
+	artifactCatalogSvc := service.NewArtifactCatalogService(assetSvc)
+	if err := artifactCatalogSvc.CheckLocalAssets(context.Background()); err != nil {
+		slog.Warn("服务端制品本地可用性检查未完成，登记时仍会校验文件", "error", err)
+	}
 	// 制品入库下载（如服务端核心 IngestFromURL）经进程级出站代理。
 	// 用持有者注入，使全局代理改动运行时即时生效。
 	assetSvc.SetHTTPClientProvider(outboundProvider.Client)
@@ -900,6 +918,15 @@ func main() {
 	importServerSvc.SetTaskService(taskSvc)
 	cloneSvc.SetTaskService(taskSvc)
 	backupSvc.SetTaskService(taskSvc)
+	worldBackupSvc := service.NewWorldBackupService(db, pool, taskSvc)
+	worldBackupSvc.SetFailureHook(alertTriggers.OnWorldBackupFailed)
+	if err := worldBackupSvc.Start(); err != nil {
+		slog.Error("世界备份未能回收中断任务，停用该能力", "error", err)
+		worldBackupSvc.Stop()
+		worldBackupSvc = nil
+	} else {
+		defer worldBackupSvc.Stop()
+	}
 	// 二进制/Beacon 版本管理：实例当前版本查询 + 受控升级 + 一级回滚。
 	// 取件复用 ProvisionService 的 Worker FetchBinary 通道与制品签名分发，不另起链路。
 	binaryVersionSvc := service.NewBinaryVersionService(db, provisionSvc)
@@ -1188,7 +1215,11 @@ func main() {
 	})
 	settingsSvc.ApplyDebugBaseline()
 
+	// 代理覆盖生效后再恢复轮询，避免首轮检查绕过管理员配置的出站代理。
+	gitOpsSvc := gitops.New(db, outboundProvider.Client)
+	defer gitOpsSvc.Close()
 	r := router.Setup(&router.Services{
+		GitOps:         gitOpsSvc,
 		Auth:           authSvc,
 		User:           userSvc,
 		Group:          groupSvc,
@@ -1247,6 +1278,7 @@ func main() {
 		QQBind:                  qqBindSvc,
 		Schedule:                scheduleSvc,
 		Backup:                  backupSvc,
+		WorldBackup:             worldBackupSvc,
 		BackupStorage:           backupStorageSvc,
 		ArtifactStorage:         artifactStorageSvc,
 		ArtifactMigration:       artifactMigrationSvc,
@@ -1258,6 +1290,7 @@ func main() {
 		Authz:                   authzSvc,
 		Event:                   eventSvc,
 		Asset:                   assetSvc,
+		ArtifactCatalog:         artifactCatalogSvc,
 		ArtifactVersion:         artifactVersionSvc,
 		Core:                    coreSvc,
 		Provision:               provisionSvc,
@@ -1306,10 +1339,11 @@ func main() {
 		AgentTransfer:           agentTransferSvc,
 		MCP:                     mcpHandler,
 		EnrollInstall: router.EnrollInstallConfig{
-			AdvertiseGRPC: cfg.Enroll.AdvertiseGRPC,
-			GRPCPort:      cfg.GRPC.Port,
-			ScriptBaseURL: cfg.Enroll.ScriptBaseURL,
-			BinaryURL:     cfg.Enroll.BinaryURL,
+			AdvertiseGRPC:  cfg.Enroll.AdvertiseGRPC,
+			GRPCPort:       cfg.GRPC.Port,
+			GRPCTLSEnabled: cfg.GRPC.TLS.Enabled,
+			ScriptBaseURL:  cfg.Enroll.ScriptBaseURL,
+			BinaryURL:      cfg.Enroll.BinaryURL,
 		},
 		Storage:          storageSvc,
 		DBBrowse:         dbBrowseSvc,
@@ -1348,12 +1382,18 @@ func main() {
 	grpcHandler.SetReconcileDispatcher(cpgrpc.NewEvidenceReconcileDispatcher().Dispatch)
 	// 456：Worker 孤儿处置/误杀拦截审计落 CP 审计库（不静默）。
 	grpcHandler.SetOrphanAuditRecorder(auditSvc)
-	// ②：重推去重器（按节点单飞 + 冷却），吸收隧道/注册/心跳多源触发的重复重推，
-	// 既保证「每次事件都尝试触发、不漏推」，又避免瞬时多源「猛推」。
+	// ②：重推去重器（按节点单飞 + 冷却）。心跳每拍都兜底触发重推，故冷却必需；
+	// 但冷却只能吞掉心跳这类「下一拍还会再来」的触发源，不能吞掉重连——Worker 重启后
+	// 内存注册表为空，重连是唯一权威信号，若被冷却吞掉，停止实例的备份/文件操作会在
+	// 最长一个冷却周期内以误导性错误全部失败（真机验收复现过）。连接事件走即时通道。
 	resyncDeduper := cpgrpc.NewResyncDeduper(60 * time.Second)
-	// Register 成功 / 心跳兜底经此同一幂等入口触发重推（多源化的后两源）。
+	// 心跳兜底经节流入口触发重推（被抑制无损失，下一拍会再来）。
 	grpcHandler.SetResyncTrigger(func(nodeUUID string) {
 		resyncDeduper.Trigger(nodeUUID, instanceSvc.ResyncNode)
+	})
+	// 注册成功与隧道建立经即时通道触发重推：不受冷却节流，在飞期间合并补推。
+	grpcHandler.SetResyncTriggerNow(func(nodeUUID string) {
+		resyncDeduper.TriggerNow(nodeUUID, instanceSvc.ResyncNode)
 	})
 	// F4：长驻订阅类副作用（事件流 / 插件事件流 / Bot Fleet 恢复）只在节点「从无到有」
 	//（active 0→1）时建立一次——瞬时 active=2（旧隧道 onClose 晚于新 onOpen）时重复触发会建立
@@ -1366,11 +1406,12 @@ func main() {
 			slog.Warn("恢复 Worker 的 Bot Fleet 订阅失败", "nodeUUID", nodeUUID, "error", err)
 		}
 	}
-	// ②：隧道每次建立都触发重推（不依赖 n==1，避免瞬时 active=2 漏推）；由去重器按节点
-	// 吸收瞬时重复触发。与上面的长驻订阅副作用分离，互不影响。
+	// ②：隧道每次建立都触发重推（不依赖 n==1，避免瞬时 active=2 漏推）；走即时通道，
+	// 不受心跳冷却节流——重连意味着 Worker 侧内存注册表可能已清空，必须立即补推。
+	// 与上面的长驻订阅副作用分离，互不影响。
 	// 异步执行：该回调可能在心跳处理路径内触发，重推不应阻塞心跳应答。
 	onWorkerTunnelConnected := func(nodeUUID string) {
-		resyncDeduper.Trigger(nodeUUID, instanceSvc.ResyncNode)
+		resyncDeduper.TriggerNow(nodeUUID, instanceSvc.ResyncNode)
 	}
 	// 心跳负载落库为时序样本（节点指标 + 每实例 ServerProbe 快照）。
 	grpcHandler.SetMetricIngester(metricSvc)
@@ -1400,6 +1441,7 @@ func main() {
 	// CP 指令仅经反向隧道下发，Worker 不开放任何 CP 直拨入口。
 	// 鉴权拦截器仅拦 OpenReverseTunnel，其余流式方法（心跳等）原样放行。
 	tunnelReg := cpgrpc.NewTunnelRegistry(db)
+	tunnelReg.SetTrustedNetworks(trustedNetworks)
 	tunnelReg.SetOnFirstConnected(onWorkerFirstConnected)
 	tunnelReg.SetOnConnected(onWorkerTunnelConnected)
 	pool.SetTunnelProvider(tunnelReg)
@@ -1409,13 +1451,14 @@ func main() {
 	// 鉴权：两层拦截器——TunnelService 的隧道建立走 TunnelRegistry 专用校验；
 	// WorkerService 其余 RPC 走统一节点身份拦截器（metadata node-uuid/node-secret，
 	// 豁免表外的 WorkerService 方法一律要求有效身份，未注入校验的 RPC 默认被拒）。
-	grpcServer := grpc.NewServer(
+	// grpcServerOptions 携带 TLS 等服务端传输选项（世界备份等敏感通道另行受信网段约束）。
+	grpcServer := grpc.NewServer(append(append([]grpc.ServerOption{}, grpcServerOptions...),
 		grpc.ChainUnaryInterceptor(cpgrpc.UnaryNodeAuthInterceptor(db)),
 		grpc.ChainStreamInterceptor(
 			tunnelReg.StreamAuthInterceptor(),
 			cpgrpc.StreamNodeAuthInterceptor(db),
 		),
-	)
+	)...)
 	workerpb.RegisterWorkerServiceServer(grpcServer, grpcHandler)
 	tunnelpb.RegisterTunnelServiceServer(grpcServer, tunnelReg.Service())
 

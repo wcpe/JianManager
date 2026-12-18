@@ -42,6 +42,9 @@ export JIANMANAGER_JWT_SECRET="$(openssl rand -hex 32)"   # 务必设置；只�
 
 # 2. Worker Node（另开终端；仅出站反向隧道，WS :9102 仅本机探针桥）
 export JIANMANAGER_CONTROL_PLANE_GRPC="127.0.0.1:9100"     # Control Plane 的 gRPC 地址
+# 首次启动前在面板「添加节点」签发一次性令牌，使用终端安全输入或部署工具注入。
+read -rs -p 'Enrollment token: ' JIANMANAGER_ENROLL_TOKEN
+export JIANMANAGER_ENROLL_TOKEN
 ./worker
 ```
 
@@ -85,6 +88,10 @@ business_action_policy: []  # 第三方业务动作授权；默认不开放，�
 |---|---|---|
 | `JIANMANAGER_SERVER_PORT` | server.port | 8080 |
 | `JIANMANAGER_GRPC_PORT` | grpc.port | 9100 |
+| `JIANMANAGER_GRPC_TLS_ENABLED` | grpc.tls.enabled | `false`，启用前按 §8 同步准备各节点 |
+| `JIANMANAGER_GRPC_TLS_CERT_FILE` | grpc.tls.cert_file | 空，启用时必填，PEM 格式的服务端证书链路径 |
+| `JIANMANAGER_GRPC_TLS_KEY_FILE` | grpc.tls.key_file | 空，启用时必填，与证书配对的 PEM 私钥路径 |
+| `JIANMANAGER_GRPC_TRUSTED_CIDRS` | grpc.trusted_cidrs | 空，逗号分隔的可信私有网段，仅用于明文世界备份 |
 | `JIANMANAGER_DATABASE_DRIVER` | database.driver | sqlite |
 | `JIANMANAGER_DATABASE_DSN` | database.dsn | data/jianmanager.db |
 | `JIANMANAGER_JWT_SECRET` | jwt.secret | dev-secret-change-me（**必改**；只签用户会话，不再下发 Worker） |
@@ -106,7 +113,11 @@ Worker 全部用环境变量配置（也可放 `worker.yml` 同名键）：
 
 | 环境变量 | 说明 | 默认 |
 |---|---|---|
-| `JIANMANAGER_CONTROL_PLANE_GRPC` | **必填**，Control Plane gRPC 地址 `host:9100` | 无 |
+| `JIANMANAGER_CONTROL_PLANE_GRPC` | `control_plane`，Control Plane gRPC 地址 `host:9100` | `localhost:9100` |
+| `JIANMANAGER_GRPC_TLS_ENABLED` | `grpc.tls.enabled`，注册、心跳、反向隧道及其他出站 gRPC 共用 | `false` |
+| `JIANMANAGER_GRPC_TLS_CA_FILE` | `grpc.tls.ca_file`，节点本地的 PEM 格式 CA 文件路径，指定后仅信任该文件 | 空，使用系统根证书 |
+| `JIANMANAGER_GRPC_TLS_SERVER_NAME` | `grpc.tls.server_name`，证书应覆盖的 DNS 名或 IP，不带端口 | 空，按拨号地址推导 |
+| `JIANMANAGER_ENROLL_TOKEN` | 无本地身份时提供一次性节点注册令牌，勿写入 `worker.yml` | 空 |
 | `JIANMANAGER_JWT_SECRET` | 历史兼容项，Worker 不再使用；新 CP 会在注册时自动下发 WS 令牌密钥并持久化到 `etc/node-identity.json` | — |
 | `JIANMANAGER_NODE_NAME` | 节点显示名 | node-01 |
 | `JIANMANAGER_NODE_UUID` | 固定节点 UUID（留空则首次生成；重装后想复用既有节点须显式指定） | 自动 |
@@ -161,6 +172,54 @@ export JIANMANAGER_BOT_WORKER_PATH="$(pwd)/dist/index.js"
 
 要点：浏览器只访问 Control Plane（8080）——终端一律经 CP `/ws/terminal` 中转，携带 CP 签发的一次性 token，**不再直连** Worker 的 9102。指令下发只经 Worker 主动建立的 **gRPC 反向隧道**（Worker 只出站连 9100、零入站端口要求，NAT/内网可接入）；无隧道时节点不可调用，CP 不拨号 Worker 地址。终端/探针桥 token 用专用 **WS 令牌密钥**签发校验（FR-275/ADR-061，经注册/心跳自动下发 Worker）；`JIANMANAGER_JWT_SECRET` 只签用户会话、无需 CP 与 Worker 一致，令牌 401 排查见 §6。反向代理（HTTPS）时请透传 `X-Forwarded-Proto`，终端会据此选 `wss://`。
 
+### 8.1 启用节点链路 TLS
+
+两端默认关闭 TLS，便于升级既有部署。跨不可信网络前应先启用 TLS。控制面在原 gRPC 端口使用单向 TLS 1.2 或更高版本，Worker 校验控制面证书，控制面继续校验节点身份。启用后同一端口只接受 TLS。面板 HTTPS、安装脚本及二进制下载的安全性需要单独保障，请使用可信 HTTPS 地址或离线分发。
+
+1. 先将两端升级到支持 TLS 的版本。为控制面准备一份 PEM 证书链（叶证书在前，随后为中间证书）与匹配的私钥。证书的 SAN 应覆盖 Worker 拨号使用的主机名或 IP。私钥仅放在控制面并限制读取权限。使用私有 CA 时，通过可信渠道将 CA 公共证书预先分发到各节点。
+2. 把以下配置合并到已有的 `grpc` 段。以下示例通过内网 IP 拨号，按证书中的 DNS 名验证身份。若拨号地址已在 SAN 中，可以留空 `server_name`。公共 CA 可留空 `ca_file`。
+
+```yaml
+# control-plane.yml
+grpc:
+  port: 9100
+  tls:
+    enabled: true
+    cert_file: /etc/jianmanager/tls/fullchain.pem
+    key_file: /etc/jianmanager/tls/server.key
+  trusted_cidrs: []
+```
+
+```yaml
+# worker.yml
+control_plane: 10.24.8.5:9100
+grpc:
+  tls:
+    enabled: true
+    ca_file: /etc/jianmanager/tls/ca.pem
+    server_name: cp.example.com
+```
+
+3. 在维护窗口暂停节点操作，停止待切换的 Worker，先重启控制面，再启动各 Worker。检查节点上线、心跳刷新并试用终端。更换证书、CA 或调整传输配置后重启相应进程。若证书校验失败，排查系统时间、完整证书链、SAN 和本机 CA 路径。程序不会降级为明文。若需回滚，应先恢复可信网络隔离，再同步恢复两端原配置并重启。
+
+**新节点安装**。启用 TLS 的控制面在「添加节点」生成的安装命令中附带 `--grpc-tls`（Windows 为 `-GrpcTls`）。手动连接命令会设置 `JIANMANAGER_GRPC_TLS_ENABLED=true`。安装脚本不会从控制面下载 CA。需要私有 CA 或指定证书名时，在目标节点预设上述环境变量，或向安装命令追加 `--grpc-tls-ca-file /etc/jianmanager/tls/ca.pem --grpc-tls-server-name cp.example.com`（Windows 为 `-GrpcTlsCAFile 'C:\JianManager\tls\ca.pem' -GrpcTlsServerName cp.example.com`）。证书路径建议使用绝对路径，并确保服务账号可读。
+
+没有配置及节点身份的 Worker 可直接用 `./worker --grpc-tls --grpc-tls-ca-file /etc/jianmanager/tls/ca.pem --grpc-tls-server-name cp.example.com` 启动向导，在终端输入控制面地址和一次性令牌。首次 setup 先校验本地 TLS 设置，再将开关、CA 路径和证书名写入 `worker.yml`，然后发起加密注册。注册握手失败时配置仍保留，修正后请通过环境变量提供有效令牌再启动。
+
+已有配置或本地身份的 Worker 会跳过 setup，直接读取 YAML 或服务环境，忽略向导的命令行参数。预置 `worker.yml` 但尚未注册的节点，请核对 `control_plane` 和 `grpc.tls`，并通过 `JIANMANAGER_ENROLL_TOKEN` 提供一次性令牌。systemd 和 Windows 服务安装会保存显式 TLS 环境变量，后续修改时也要核对服务环境对 YAML 的覆盖。
+
+### 8.2 明文连接上的世界备份限制
+
+世界备份派发会传输仓库口令及对象存储凭据。建议所有节点启用 TLS。仅当底层网络已隔离且全程可信时，才考虑为明文连接配置 `grpc.trusted_cidrs`。控制面按已认证反向隧道的实际 TCP 对端判断，回环免配置。其余私有地址即使位于同一机房也需要明确列出，节点自报的 `host` 不参与判断。若经过代理或 NAT，请核实控制面实际看到的地址及代理后方整段链路的信任边界。
+
+```yaml
+# 仅合并至控制面的 grpc 段，按现场需要缩小范围
+grpc:
+  trusted_cidrs: ["10.24.8.0/24", "fd12:3456:789a::/64"]
+```
+
+对应环境变量为 `JIANMANAGER_GRPC_TRUSTED_CIDRS=10.24.8.0/24,fd12:3456:789a::/64`。只接受网络地址对齐且完整位于 RFC 1918 或 IPv6 ULA（`fc00::/7`）内的网段。非法配置会阻止控制面启动。未获准的明文隧道在派发世界备份前返回 `FailedPrecondition`，其他 RPC 不受这份名单限制。放行网段本身不会加密流量。
+
 ## 9. 升级与备份
 
 - **升级**：停 Control Plane 与 Worker，替换二进制，重启。SQLite/MySQL 表结构由 GORM 自动迁移。daemon 方式启动的游戏服为脱离进程，Worker 重启会经 PID 文件重连恢复，不影响在运行的游戏服。
@@ -180,6 +239,8 @@ export JIANMANAGER_BOT_WORKER_PATH="$(pwd)/dist/index.js"
 ```
 
 每次部署先校验二进制 SHA-256，再创建不可变版本目录并原子切换 `current`；历史版本不会自动删除。首次运行会将旧安装根的裸二进制及 `.bak` 归档到 `versions/`，保留 CP 配置、数据、Worker `worker.yml` 与节点身份。已有 CP 的 JWT 不旋转；新 CP 在 `service.env` 生成随机 JWT，unit 以 `EnvironmentFile` 读取。
+
+使用 TLS 时，先按 §8.1 在目标机的安装根预置 `control-plane.yml` 或 `worker.yml` 及各自需要的证书文件，再通过 SSH 脚本部署。操作机上的 `JIANMANAGER_GRPC_TLS_*` 不会自动传到远端。
 
 ```bash
 # CP（普通用户目标）
@@ -209,10 +270,10 @@ JM_SSH_HOST=<worker-host> JM_SSH_USER=<user> JM_INSTALL_DIR=/home/<user>/jianman
 
 #### 正确做法
 
-**方式 A（推荐）：用安装脚本** —— `scripts/install-worker.sh` 生成的 unit 已含 `KillMode=process`：
+**方式 A（推荐）：用安装脚本** —— `scripts/embed/install-worker.sh` 生成的 unit 已含 `KillMode=process`：
 
 ```bash
-scripts/install-worker.sh --service --service-scope user \
+scripts/embed/install-worker.sh --service --service-scope user \
   --control-plane <cp-host>:9100 --token <jmet_...>
 ```
 
@@ -356,9 +417,40 @@ docker compose logs -f control-plane
 | `JIANMANAGER_JWT_SECRET` | control-plane | **生产必改**；compose 默认仅为开发占位 |
 | `JIANMANAGER_CONTROL_PLANE_GRPC` | worker | **正式键**，compose 内为 `control-plane:9100` |
 | `JIANMANAGER_NODE_NAME` | worker | 节点显示名 |
-| `JIANMANAGER_ENROLL_TOKEN` | worker | 可选；需要 enrollment 时经 host env 注入 |
+| `JIANMANAGER_ENROLL_TOKEN` | worker | 首次注册前从宿主机环境注入，注册成功后可移除 |
+| `JIANMANAGER_GRPC_TLS_ENABLED` | 两端 | 默认 `false`，设置为 `true` 时同时启用 |
+| `JIANMANAGER_GRPC_TLS_CERT_FILE`、`JIANMANAGER_GRPC_TLS_KEY_FILE` | control-plane | 分别指向控制面容器内的证书链与私钥 |
+| `JIANMANAGER_GRPC_TRUSTED_CIDRS` | control-plane | 默认空，明文跨容器连接不属于回环，参见 §8.2 |
+| `JIANMANAGER_GRPC_TLS_CA_FILE`、`JIANMANAGER_GRPC_TLS_SERVER_NAME` | worker | 可选的节点容器内 CA 路径及证书校验名，默认按 `control-plane` 校验 |
 
 > 历史误写 `JIANMANAGER_CONTROL_PLANE`（无 `_GRPC` 后缀）在 Worker 侧仍作别名兼容（FR-354），新文档与 compose **只写** `JIANMANAGER_CONTROL_PLANE_GRPC`。
+
+### TLS 证书挂载
+
+将证书放在构建上下文之外。以下 `docker-compose.override.yml` 示例只把 CA 挂载给 Worker。使用系统根时移除 Worker 的 CA 挂载及对应环境变量。
+
+```yaml
+services:
+  control-plane:
+    volumes:
+      - /etc/jianmanager/tls/fullchain.pem:/run/tls/fullchain.pem:ro
+      - /etc/jianmanager/tls/server.key:/run/tls/server.key:ro
+  worker-01:
+    volumes:
+      - /etc/jianmanager/tls/ca.pem:/run/tls/ca.pem:ro
+```
+
+在 Compose 的 `.env` 中配置容器内路径。若证书包含 `control-plane` 这个 DNS 名，可省略 `JIANMANAGER_GRPC_TLS_SERVER_NAME`。
+
+```dotenv
+JIANMANAGER_GRPC_TLS_ENABLED=true
+JIANMANAGER_GRPC_TLS_CERT_FILE=/run/tls/fullchain.pem
+JIANMANAGER_GRPC_TLS_KEY_FILE=/run/tls/server.key
+JIANMANAGER_GRPC_TLS_CA_FILE=/run/tls/ca.pem
+JIANMANAGER_GRPC_TLS_SERVER_NAME=cp.example.com
+```
+
+先执行 `docker compose config --quiet` 校验配置，再执行 `docker compose up -d` 应用环境变更。仅重启现有容器不会更新容器环境变量。
 
 ### 数据卷
 
@@ -409,7 +501,7 @@ irm https://raw.githubusercontent.com/wcpe/JianManager/dev/scripts/install-cp.ps
 
 ### Worker 安装取二进制优先级
 
-`scripts/install-worker.sh` / `install-worker.ps1`（面板「添加节点」一键命令同源）：
+`scripts/embed/install-worker.sh` / `scripts/embed/install-worker.ps1`（面板「添加节点」一键命令同源）：
 
 1. **安装目录已有**完整 `jianmanager-worker`（或当前目录的 `worker-<os>-<arch>` 等候选）→ **不下载**  
 2. 显式 `--binary` / `-Binary`  

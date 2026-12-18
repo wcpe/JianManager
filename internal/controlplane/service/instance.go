@@ -1106,6 +1106,12 @@ func (s *InstanceService) deleteInternal(id, expectedNodeID uint) error {
 		// 不显式清会残留成孤儿行——实例 UUID 重建（同名新建）时可能被误认作既有绑定，
 		// 使「当前版本」显示上一次实例的制品（真机发现：删实例后 instance_binary_bindings 仍留痕）。
 		tx.Where("instance_id = ?", id).Delete(&model.InstanceBinaryBinding{})
+		// 级联清理世界备份策略（R-02）：策略行以 instance_id 为主键、无 DB 级 FK，
+		// 不显式清会残留成孤儿——BackupStorageService.Delete 对任何引用该 storage_id
+		// 的策略行（含已停用、从未执行的）都返回 ErrStorageInUse，而世界备份 API
+		// 没有删除策略的入口，存储渠道只能手工改库才能删。world_backup_runs 历史
+		// 执行记录不在此列，属审计事实，必须保留。
+		tx.Where("instance_id = ?", id).Delete(&model.WorldBackupPolicy{})
 		// N-6：级联清理实例快照与其**快照专属**底链（origin=snapshot）。
 		//
 		// 缺陷现场：原先这里只清上面四张表，快照行与其底链全部滞留。而 B-1 让
@@ -1435,7 +1441,7 @@ func longOpInFlightGate(db *gorm.DB, instanceID uint) error {
 	err := db.Model(&model.Task{}).
 		Where("instance_id = ? AND kind IN ? AND state IN ?",
 			instanceID,
-			[]string{model.TaskKindProvision, model.TaskKindBinaryProvision, model.TaskKindImport, model.TaskKindClone},
+			[]string{model.TaskKindProvision, model.TaskKindBinaryProvision, model.TaskKindImport, model.TaskKindClone, model.TaskKindWorldBackup},
 			[]model.TaskState{model.TaskStatePending, model.TaskStateRunning}).
 		Order("id").
 		Pluck("kind", &kinds).Error
@@ -1443,6 +1449,8 @@ func longOpInFlightGate(db *gorm.DB, instanceID uint) error {
 		return nil // 查询异常不阻断正常启动
 	}
 	switch kinds[0] {
+	case model.TaskKindWorldBackup:
+		return fmt.Errorf("实例正在执行世界备份，请等待备份任务完成后再启动")
 	case model.TaskKindImport:
 		return fmt.Errorf("实例正在导入中（目录搬迁未完成），请等待任务中心的导入任务完成后再启动")
 	case model.TaskKindClone:

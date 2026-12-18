@@ -311,6 +311,7 @@ func setupTestRouterFull(db *gorm.DB, pool *cpgrpc.ClientPool, beaconSync *servi
 		QQBind:            qqBindSvc,
 		Schedule:          service.NewScheduleService(db),
 		Backup:            service.NewBackupService(db, pool),
+		WorldBackup:       service.NewWorldBackupService(db, pool, service.NewTaskService(db)),
 		BackupStorage:     backupStorageSvc,
 		ArtifactStorage:   artifactStorageSvc,
 		ArtifactReconcile: artifactReconcileSvc,
@@ -335,6 +336,7 @@ func setupTestRouterFull(db *gorm.DB, pool *cpgrpc.ClientPool, beaconSync *servi
 		// 位点账本查询：只读位点，与 BusinessStream 同组鉴权。
 		BusinessCursor:        service.NewBusinessCursorService(db, service.BusinessCursorRetentionDays),
 		Asset:                 assetSvc,
+		ArtifactCatalog:       service.NewArtifactCatalogService(assetSvc),
 		ArtifactVersion:       service.NewArtifactVersionService(db, assetSvc),
 		RuntimeAssets:         runtimeAssetsSvc,
 		Storage:               service.NewStorageService(db, root),

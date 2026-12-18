@@ -425,3 +425,37 @@ func TestBackup_RestoreAndCreateAreMutuallyExclusive(t *testing.T) {
 	require.True(t, ok)
 	release()
 }
+
+// TestRestore_RejectedWhenWorldBackupInFlight 反向互斥缺口回归：
+// 世界备份在途（pending/running）时恢复必须拒绝——进程内 restoreInFlight 集合
+// 只覆盖本进程的备份恢复，世界备份任务由另一编排器驱动，不查任务表就会
+// 「备份打包途中被恢复覆盖工作目录」，备份命中源变化或以恢复后状态静默成功。
+func TestRestore_RejectedWhenWorldBackupInFlight(t *testing.T) {
+	db := newBackupTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.Task{}))
+	node := &model.Node{UUID: "node-wb-restore-" + t.Name(), Name: "alpha", Host: "127.0.0.1", GRPCPort: 9001, WSPort: 9002, Secret: "s"}
+	require.NoError(t, db.Create(node).Error)
+	inst := &model.Instance{
+		UUID: "inst-wb-restore-" + t.Name(), NodeID: node.ID, Name: "survival", Type: model.InstanceTypeMinecraftJava,
+		Role: model.InstanceRoleBackend, ProcessType: model.ProcessTypeDirect, Status: model.InstanceStatusStopped,
+		StartCommand: "java -jar server.jar",
+	}
+	require.NoError(t, db.Create(inst).Error)
+	backup := makeBackup(t, db, inst.ID, model.BackupModeFull, nil, nil)
+
+	require.NoError(t, db.Create(&model.Task{
+		TaskID: "inflight-wb-restore", NodeID: node.ID, InstanceID: inst.ID,
+		Kind: model.TaskKindWorldBackup, State: model.TaskStateRunning, Title: "在途世界备份",
+	}).Error)
+
+	// 空 pool：放行路径的异步恢复仅记「节点未连接」，不影响同步返回值断言。
+	svc := NewBackupService(db, cpgrpc.NewClientPool())
+	err := svc.Restore(backup.ID)
+	require.ErrorIs(t, err, ErrBackupInFlight, "世界备份在途时恢复必须拒绝")
+
+	// 在途任务落终态后应恢复放行。
+	require.NoError(t, db.Model(&model.Task{}).Where("task_id = ?", "inflight-wb-restore").
+		Update("state", model.TaskStateSucceeded).Error)
+	svc = NewBackupService(db, cpgrpc.NewClientPool())
+	require.NoError(t, svc.Restore(backup.ID))
+}

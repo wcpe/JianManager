@@ -24,6 +24,17 @@ const auditBodyCaptureMaxBytes = 8 << 20 // 8 MiB
 // Audit 审计日志中间件，自动记录关键操作（成功与失败都记）。
 func Audit(cfg AuditConfig) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		// 配置源路由单独记录固定字段。在输入校验前禁止捕获任何原始绑定数据。
+		if strings.HasPrefix(c.FullPath(), "/api/v1/gitops/") {
+			c.Next()
+			return
+		}
+		// 制品目录登记的审计由 handler 以含版本 ID 与登记结果的固定字段精确记录，
+		// 中间件再记一条只会得到无业务维度的重复行（与配置源同一取舍）。
+		if strings.HasPrefix(c.FullPath(), "/api/v1/artifact-catalog") {
+			c.Next()
+			return
+		}
 		// 只记录写操作
 		method := c.Request.Method
 		if method != "GET" && method != "OPTIONS" && method != "HEAD" {

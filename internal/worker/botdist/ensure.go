@@ -21,10 +21,9 @@ import (
 	"time"
 
 	"context"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 
+	"github.com/wcpe/JianManager/internal/platform/grpctransport"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
 
@@ -38,6 +37,8 @@ const (
 type Options struct {
 	// CPAddr Control Plane gRPC 地址（与注册/心跳同源）。
 	CPAddr string
+	// Dialer 与注册和心跳使用相同的传输策略。
+	Dialer grpctransport.Dialer
 	// NodeUUID / NodeSecret 节点身份（CP 侧与重注册同源校验）。
 	NodeUUID   string
 	NodeSecret string
@@ -145,7 +146,7 @@ func Ensure(ctx context.Context, opts Options) (string, error) {
 func fetchArchive(ctx context.Context, opts Options, known string) (*workerpb.FetchBotWorkerArchiveResponse, error) {
 	client := opts.client
 	if client == nil {
-		conn, err := grpc.NewClient(opts.CPAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		conn, err := opts.Dialer.NewClient(opts.CPAddr)
 		if err != nil {
 			return nil, err
 		}

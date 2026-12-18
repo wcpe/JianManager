@@ -62,9 +62,8 @@ type BackupService struct {
 	// restoreInFlight 实例级恢复互斥：恢复会解包覆盖实例工作目录，
 	// 同一实例并发恢复会互相覆盖文件（结果不确定且可能损坏）。
 	//
-	// 为什么不用 DB 行锁：恢复是「HTTP 立即返回 + 后台任务执行」的异步流程，
-	// 事务一提交锁就释放，挡不住后续请求。这里用进程内集合覆盖整个异步窗口；
-	// 多副本部署时需换成 DB/分布式锁（当前为单 CP 部署）。
+	// 服务内集合仍提供删除保护和未装配任务中心时的互斥。跨服务并发靠实例行短事务
+	// 登记任务，提交后以任务在途状态保护整个异步窗口。
 	restoreInFlight map[uint]struct{}
 	// createInFlight 实例级创建互斥：同一实例不得并发跑两个备份任务。
 	// 并发创建会同时打包同一目录（抢 IO），并产出两份语义重复的归档；
@@ -79,15 +78,6 @@ func NewBackupService(db *gorm.DB, pool *grpc.ClientPool) *BackupService {
 
 // SetTaskService 注入任务中心（main 接线）：非 nil 后备份创建/恢复走后台任务 + 进度。
 func (s *BackupService) SetTaskService(t *TaskService) { s.tasks = t }
-
-// backupNodeID 解析备份所属实例的节点 id（任务归属展示用；失败回 0 不阻断）。
-func (s *BackupService) backupNodeID(instanceID uint) uint {
-	var inst model.Instance
-	if err := s.db.Select("node_id").First(&inst, instanceID).Error; err != nil {
-		return 0
-	}
-	return inst.NodeID
-}
 
 // SetStorageService 注入远程存储服务。在 main 装配阶段调用，避免构造期循环依赖。
 func (s *BackupService) SetStorageService(ss *BackupStorageService) {
@@ -160,7 +150,15 @@ func (s *BackupService) CreateWithOptions(instanceID uint, name string, opts Cre
 		backup.StorageID = parent.StorageID
 	}
 
-	if err := s.db.Create(backup).Error; err != nil {
+	spec := RunSpec{InstanceID: instanceID, Kind: model.TaskKindBackupCreate, Title: fmt.Sprintf("备份 %s", name)}
+	var taskID string
+	if s.tasks != nil {
+		var err error
+		taskID, err = s.tasks.reserveInstanceTask(spec, func(tx *gorm.DB) error { return tx.Create(backup).Error })
+		if err != nil {
+			return nil, fmt.Errorf("创建备份失败: %w", err)
+		}
+	} else if err := s.db.Create(backup).Error; err != nil {
 		return nil, fmt.Errorf("创建备份失败: %w", err)
 	}
 
@@ -181,10 +179,7 @@ func (s *BackupService) CreateWithOptions(instanceID uint, name string, opts Cre
 		committed = true
 		return backup, nil
 	}
-	s.tasks.RunAsync(RunSpec{
-		NodeID: s.backupNodeID(instanceID), InstanceID: instanceID, Kind: model.TaskKindBackupCreate,
-		Title: fmt.Sprintf("备份 %s", name),
-	}, func(_ context.Context, stage func(int, string)) (string, error) {
+	s.tasks.runRegisteredAsync(taskID, spec, func(_ context.Context, stage func(int, string)) (string, error) {
 		defer release()
 		return "", s.executeBackup(&async, stage)
 	})
@@ -338,8 +333,12 @@ func (s *BackupService) Restore(backupID uint) error {
 		return fmt.Errorf("%w：该实例已有恢复任务在途", ErrBackupInFlight)
 	}
 
-	// 纳入任务中心：恢复进度/终态可见。无任务中心（测试）回退旧后台 goroutine。
-	if s.tasks == nil {
+	// 精简装配也可能与世界备份共用数据库，存在任务表时统一走数据库占位。
+	tasks := s.tasks
+	if tasks == nil && s.db.Migrator().HasTable(&model.Task{}) {
+		tasks = NewTaskService(s.db)
+	}
+	if tasks == nil {
 		go func() {
 			defer release()
 			if err := s.executeRestore(&backup, chain, nil); err != nil {
@@ -348,10 +347,13 @@ func (s *BackupService) Restore(backupID uint) error {
 		}()
 		return nil
 	}
-	s.tasks.RunAsync(RunSpec{
-		NodeID: instance.NodeID, InstanceID: backup.InstanceID, Kind: model.TaskKindBackupRestore,
-		Title: fmt.Sprintf("恢复备份 %s", backup.Name),
-	}, func(_ context.Context, stage func(int, string)) (string, error) {
+	spec := RunSpec{NodeID: instance.NodeID, InstanceID: backup.InstanceID, Kind: model.TaskKindBackupRestore, Title: fmt.Sprintf("恢复备份 %s", backup.Name)}
+	taskID, err := tasks.reserveInstanceTask(spec, nil)
+	if err != nil {
+		release()
+		return err
+	}
+	tasks.runRegisteredAsync(taskID, spec, func(_ context.Context, stage func(int, string)) (string, error) {
 		// 无论成败都释放名额，否则一次失败就把该实例永久卡在「恢复中」。
 		defer release()
 		return "", s.executeRestore(&backup, chain, stage)

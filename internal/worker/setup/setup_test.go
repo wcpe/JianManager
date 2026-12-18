@@ -35,7 +35,7 @@ func TestCollectInputs_NonTTY_FlagsBeatEnv(t *testing.T) {
 
 // TestCollectInputs_NonTTY_EnvOnly 无 TTY 形态：仅环境变量提供必填项也可成功。
 func TestCollectInputs_NonTTY_EnvOnly(t *testing.T) {
-	t.Setenv("JIANMANAGER_CONTROL_PLANE_GRPC", "cp.example:9100") // 历史别名
+	t.Setenv("JIANMANAGER_CONTROL_PLANE_GRPC", "cp.example:9100") // 正式键
 	t.Setenv("JIANMANAGER_ENROLL_TOKEN", "jmet_abc")
 
 	in, err := CollectInputs(Options{IsTTY: false, Args: nil})
@@ -43,6 +43,52 @@ func TestCollectInputs_NonTTY_EnvOnly(t *testing.T) {
 	assert.Equal(t, "cp.example:9100", in.ControlPlane)
 	assert.Equal(t, "jmet_abc", in.EnrollToken)
 	assert.Equal(t, defaultWSPort, in.WSPort)
+}
+
+// TestCollectInputs_NonTTY_FormalKeyWinsOverAlias 两键并存且值不同时，无 TTY 形态必须选正式键。
+//
+// 运行期 config.go 的 BindEnv 以 JIANMANAGER_CONTROL_PLANE_GRPC 优先、旧别名
+// JIANMANAGER_CONTROL_PLANE 仅为兼容回退；首次安装若顺序相反，注册与写盘会落到旧地址，
+// 重启后运行期却连向新地址，造成配置漂移。
+func TestCollectInputs_NonTTY_FormalKeyWinsOverAlias(t *testing.T) {
+	t.Setenv("JIANMANAGER_CONTROL_PLANE", "legacy-cp:9100")
+	t.Setenv("JIANMANAGER_CONTROL_PLANE_GRPC", "formal-cp:9100")
+	t.Setenv("JIANMANAGER_ENROLL_TOKEN", "jmet_abc")
+
+	in, err := CollectInputs(Options{IsTTY: false, Args: nil})
+	require.NoError(t, err)
+	assert.Equal(t, "formal-cp:9100", in.ControlPlane, "正式键应优先于旧别名")
+}
+
+// TestCollectInputs_NonTTY_AliasFallback 仅旧别名存在时，无 TTY 形态仍兼容回退。
+func TestCollectInputs_NonTTY_AliasFallback(t *testing.T) {
+	t.Setenv("JIANMANAGER_CONTROL_PLANE", "legacy-cp:9100")
+	t.Setenv("JIANMANAGER_CONTROL_PLANE_GRPC", "")
+	t.Setenv("JIANMANAGER_ENROLL_TOKEN", "jmet_abc")
+
+	in, err := CollectInputs(Options{IsTTY: false, Args: nil})
+	require.NoError(t, err)
+	assert.Equal(t, "legacy-cp:9100", in.ControlPlane, "旧别名仅作回退")
+}
+
+// TestCollectInputs_TTY_FormalKeyWinsOverAlias 两键并存且值不同时，交互形态默认值也必须选正式键。
+func TestCollectInputs_TTY_FormalKeyWinsOverAlias(t *testing.T) {
+	t.Setenv("JIANMANAGER_CONTROL_PLANE", "legacy-cp:9100")
+	t.Setenv("JIANMANAGER_CONTROL_PLANE_GRPC", "formal-cp:9100")
+	t.Setenv("JIANMANAGER_ENROLL_TOKEN", "")
+
+	// 顺序：CP（空行接受默认）/ token / name / ws / data_dir。
+	input := strings.Join([]string{
+		"", // CP 默认
+		"jmet_interactive",
+		"",
+		"",
+		"",
+	}, "\n")
+	var out bytes.Buffer
+	in, err := CollectInputs(Options{IsTTY: true, In: strings.NewReader(input), Out: &out})
+	require.NoError(t, err)
+	assert.Equal(t, "formal-cp:9100", in.ControlPlane, "正式键应优先于旧别名")
 }
 
 // TestCollectInputs_NonTTY_MissingTokenFails 无 TTY 缺 token → 明确报错（不卡住等输入）。

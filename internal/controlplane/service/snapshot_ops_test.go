@@ -220,6 +220,35 @@ func TestSnapshotCreate_RejectedWhenOperationInFlight(t *testing.T) {
 	require.ErrorIs(t, err, ErrSnapshotOperationInFlight)
 }
 
+// TestSnapshotCreateAndRollback_RejectedWhenWorldBackupInFlight 反向互斥缺口回归：
+// 世界备份在途（pending/running）时，快照创建与回滚都必须拒绝——备份按相对路径
+// 打包工作目录，创建/回滚的写入会让备份命中源变化或以回滚后状态静默成功。
+func TestSnapshotCreateAndRollback_RejectedWhenWorldBackupInFlight(t *testing.T) {
+	svc, _, db, inst, _ := newSnapshotHarness(t)
+	svc.SetTaskService(NewTaskService(db))
+
+	target, err := svc.Create(inst.ID, "基线", SnapshotCreateOptions{Synchronous: true})
+	require.NoError(t, err)
+
+	require.NoError(t, db.Create(&model.Task{
+		TaskID: "inflight-wb", NodeID: inst.NodeID, InstanceID: inst.ID,
+		Kind: model.TaskKindWorldBackup, State: model.TaskStateRunning, Title: "在途世界备份",
+	}).Error)
+
+	_, err = svc.Create(inst.ID, "备份期间创建", SnapshotCreateOptions{Synchronous: true})
+	require.ErrorIs(t, err, ErrSnapshotOperationInFlight, "世界备份在途时快照创建必须拒绝")
+
+	_, err = svc.Rollback(context.Background(), target.ID, 5)
+	require.ErrorIs(t, err, ErrSnapshotOperationInFlight, "世界备份在途时快照回滚必须拒绝")
+
+	// 在途任务落终态后应恢复放行（拒绝不得是永久性的）。
+	require.NoError(t, db.Model(&model.Task{}).Where("task_id = ?", "inflight-wb").
+		Update("state", model.TaskStateSucceeded).Error)
+	require.NoError(t, svc.ensureNoInflightOperation(inst.ID))
+	_, err = svc.Create(inst.ID, "备份完成后创建", SnapshotCreateOptions{Synchronous: true})
+	require.NoError(t, err)
+}
+
 // TestSnapshotCreate_QuotaGuard m-2：创建前的数量上限保护。
 func TestSnapshotCreate_QuotaGuard(t *testing.T) {
 	svc, _, db, inst, _ := newSnapshotHarness(t)

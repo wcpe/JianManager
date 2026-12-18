@@ -410,6 +410,8 @@ service WorkerService {
   // CP 据此在「心跳清单缺失」时二次确认实例是否真已停机，避免通道抖动误判（消除
   // 「面板 STOPPED 而进程在跑」）。老 Worker 返回 Unimplemented，CP 退化为旧行为。
   rpc ProbeInstanceEvidence(ProbeInstanceEvidenceRequest) returns (ProbeInstanceEvidenceResponse);
+  // CreateWorldBackup 在停写期间将指定世界和插件持久数据备份到独立加密仓库。
+  rpc CreateWorldBackup(CreateWorldBackupRequest) returns (CreateWorldBackupResponse);
 }
 
 // === 注册 ===
@@ -3388,4 +3390,30 @@ message PluginCommandPrincipal {
   uint64 operator_id = 2;
   string node_id = 3;
   string reason = 4;
+}
+
+// CreateWorldBackupRequest 只经认证反向隧道传输，含本次调用的凭据，禁止记录请求正文。
+message CreateWorldBackupRequest {
+  string instance_uuid = 1;
+  string run_id = 2;
+  repeated string world_dirs = 3;
+  repeated string plugin_dirs = 4;
+  StorageBackendSpec storage = 5; // 原渠道前缀，实例专用后缀由节点追加。
+  string password = 6;
+  string expected_repository_id = 7; // 同一定位的首次成功备份前为空。
+  repeated string known_snapshot_ids = 8; // 同仓同实例已成功且未清理的快照，由新到旧。
+  int32 keep_last = 9; // 零表示关闭清理。
+}
+
+// CreateWorldBackupResponse 只回传受控错误码。快照成功后保留失败仍保留成功事实。
+message CreateWorldBackupResponse {
+  bool success = 1;
+  string error_code = 2;
+  string repository_id = 3;
+  string snapshot_id = 4;
+  int64 file_count = 5;
+  int64 total_bytes = 6;
+  int64 added_bytes = 7;
+  string retention = 8; // 跳过、成功或失败。
+  repeated string removed_snapshot_ids = 9;
 }

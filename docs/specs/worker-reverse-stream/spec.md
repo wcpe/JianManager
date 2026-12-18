@@ -91,6 +91,13 @@ message TerminalWSFrame { int32 msg_type = 1; bytes payload = 2; }  // 不透明
 | 前端 | 终端接线切 relay、节点隧道状态徽标 |
 | 文档 | architecture-invariants / ARCHITECTURE / API / OPERATIONS（防火墙指引）/ CHANGELOG |
 
+## 6. 单向 TLS 与世界备份传输限制
+
+- 控制面与 Worker 在启动时读取 `grpc.tls.enabled`，默认关闭以兼容旧部署。启用后同一端口仅接受 TLS 1.2 及以上版本。控制面配置 `grpc.tls.cert_file` 和 `grpc.tls.key_file`，Worker 的 `grpc.tls.ca_file` 留空时使用系统根，指定时只信任该文件。`grpc.tls.server_name` 留空时按拨号地址验证证书。环境变量使用 `JIANMANAGER_GRPC_TLS_` 前缀。配置、凭证或握手异常均不得回退到明文。
+- 安装与首次注册、重启、等待就绪、心跳、反向隧道及其重连、Bot 分发、崩溃快照、孤儿审计和启动进度均采用同一传输设置。节点 UUID 与专属密钥认证、隧道的消息上限和重连策略不变。
+- 控制面在隧道认证通过后，按实际连接的 TLS 会话或 TCP 对端地址判断能否发送 `CreateWorldBackup`。明文只允许回环或 `grpc.trusted_cidrs` 明列的私有网段。该列表默认为空，环境变量 `JIANMANAGER_GRPC_TRUSTED_CIDRS` 以逗号分隔。仅接受完整位于 RFC 1918 或 IPv6 ULA 的子网，配置错误阻止启动。进程内测试可注入假客户端，验证实际备份派发时使用回环 TCP 或 TLS 连接。
+- 验收覆盖旧配置、环境变量覆盖、正确与错误的证书链和服务名、节点鉴权、明文与加密连接、可信网段边界及重连交叠。没有受信隧道时，备份 RPC 在发送请求前返回 `FailedPrecondition`，不影响同节点的其他 RPC。节点自报 Host、请求元数据和同 UUID 的其他连接均不能授权当前连接。
+
 ## 附：PRD 表内原始记录（2026-10-26 迁入）
 
 以下内容原先写在 PRD 的 FR-281「需求」列里。按「**PRD 只保留一行 FR + 状态，详情归 spec**」的约定迁入本文件，PRD 表内只留简短介绍。

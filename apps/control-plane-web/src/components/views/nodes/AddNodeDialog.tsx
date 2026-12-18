@@ -26,6 +26,8 @@ export interface IssuedEnrollTokenView {
   nodeName?: string
   /** CP 的 gRPC 地址（手动连接路径用）。 */
   controlPlaneGrpc: string
+  /** 由控制面公布，不能依据安装脚本的 HTTP 地址推断 gRPC 是否加密。 */
+  grpcTlsEnabled?: boolean
   /** 安装脚本基址（手动分步下载用）。 */
   scriptBaseUrl: string
   installCommandLinux: string
@@ -87,9 +89,9 @@ function ManualInstallSection({ issued, onCopyResult }: { issued: IssuedEnrollTo
   const name = issued.nodeName
 
   const linuxDownload = `curl -fsSL ${base}/install-worker.sh -o install-worker.sh`
-  const linuxRun = `sh install-worker.sh --control-plane ${grpc} --token ${token}${name ? ` --name ${name}` : ''}`
+  const linuxRun = `sh install-worker.sh --control-plane ${grpc} --token ${token}${issued.grpcTlsEnabled ? ' --grpc-tls' : ''}${name ? ` --name ${name}` : ''}`
   const winDownload = `iwr ${base}/install-worker.ps1 -UseBasicParsing -OutFile install-worker.ps1`
-  const winRun = `.\\install-worker.ps1 -ControlPlane ${grpc} -Token ${token}${name ? ` -Name ${name}` : ''}`
+  const winRun = `. .\\install-worker.ps1; Install-JianManagerWorker -ControlPlane ${grpc} -Token ${token}${issued.grpcTlsEnabled ? ' -GrpcTls' : ''}${name ? ` -Name ${name}` : ''}`
 
   return (
     <details className="rounded-md border bg-muted/20 p-2">
@@ -148,8 +150,8 @@ function ManualConnectTab({ issued, onCopyResult }: { issued: IssuedEnrollTokenV
   const name = issued.nodeName
 
   // 与 install 脚本最终调起的 worker 参数一致：直接以 CP 地址 + token 启动即注册上线。
-  const linuxRun = `worker --control-plane ${grpc} --token ${token}${name ? ` --name ${name}` : ''}`
-  const winRun = `.\\worker.exe --control-plane ${grpc} --token ${token}${name ? ` --name ${name}` : ''}`
+  const linuxRun = `${issued.grpcTlsEnabled ? 'JIANMANAGER_GRPC_TLS_ENABLED=true ' : ''}worker --control-plane ${grpc} --token ${token}${name ? ` --name ${name}` : ''}`
+  const winRun = `${issued.grpcTlsEnabled ? "$env:JIANMANAGER_GRPC_TLS_ENABLED='true'; " : ''}.\\worker.exe --control-plane ${grpc} --token ${token}${name ? ` --name ${name}` : ''}`
 
   return (
     <div className="space-y-3">

@@ -47,9 +47,10 @@ export interface CreateBackupStorageBody {
   useSsl?: boolean
 }
 
-export function useBackupStorages() {
+export function useBackupStorages(enabled = true) {
   return useQuery({
     queryKey: ['backup-storages'],
+    enabled,
     queryFn: async () => {
       const { data } = await api.get<BackupStorage[]>('/backup-storages')
       return data

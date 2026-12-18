@@ -80,9 +80,10 @@ func newRunningDeleteEnv(t *testing.T, status model.InstanceStatus) (*InstanceSe
 	t.Helper()
 	db := newCloneTestDB(t)
 	// Backups/InstanceSnapshot 必须迁移：删除事务内会级联清理快照底链并降级被增量引用的底链
-	// （N-6/R9/R27），缺表会让删除整体报错。
+	// （N-6/R9/R27），缺表会让删除整体报错。WorldBackupPolicy 同理：删除事务内
+	// 会级联清理实例的世界备份策略（R-02）。
 	require.NoError(t, db.AutoMigrate(&model.Node{}, &model.NetworkMember{},
-		&model.Backup{}, &model.InstanceSnapshot{}))
+		&model.Backup{}, &model.InstanceSnapshot{}, &model.WorldBackupPolicy{}))
 	pool := cpgrpc.NewClientPool()
 	svc := NewInstanceService(db, nil, pool)
 	t.Cleanup(svc.Shutdown)

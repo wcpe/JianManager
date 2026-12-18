@@ -343,11 +343,13 @@
     "expiresAt": "2026-06-23T12:30:00Z",
     "nodeName": "",
     "controlPlaneGrpc": "cp-host:9100",
+    "grpcTlsEnabled": false,
     "scriptBaseUrl": "https://cp-host",
     "installCommandLinux": "curl -fsSL https://cp-host/install-worker.sh | sh -s -- --control-plane cp-host:9100 --token jmet_xxx --download-url 'https://cp-host/worker-assets/v0.13.0/{os}/{arch}/worker?token=...'",
     "installCommandWindows": "iex (iwr https://cp-host/install-worker.ps1 -UseBasicParsing).Content; Install-JianManagerWorker -ControlPlane cp-host:9100 -Token jmet_xxx -DownloadUrl 'https://cp-host/worker-assets/v0.13.0/{os}/{arch}/worker?token=...'"
   }
   ```
+- `grpcTlsEnabled` 表示控制面的节点 gRPC 端口是否启用了 TLS，独立于管理台的 HTTP 或 HTTPS。启用时，安装命令和手动步骤均要求节点使用 TLS。私有 CA 须先在节点上配置信任，证书名称应与 `controlPlaneGrpc` 的主机名一致。
 - token **落库只存 SHA-256 哈希**，明文一次性返回、不可二次读取；`controlPlaneGrpc`/`scriptBaseUrl` 由 CP 据请求 Host 推断，可经 `enroll.advertise_grpc`/`enroll.script_base_url` 配置覆盖。`scriptBaseUrl` 为 CP 托管脚本基址，前端据此拼「手动安装步骤」分步兜底命令
 - 一键命令的脚本由 CP 托管（见上 `GET /install-worker.{sh,ps1}`）；二进制下载默认签发 CP-local Worker 资产 URL 模板（FR-190，`/worker-assets/:version/{os}/{arch}/worker?token=...`，脚本按运行时平台替换），`enroll.binary_url` 非空时可显式覆盖为内网源，离线场景仍可用脚本 `--binary` 本地兜底
 - **审计**: `node.enroll_token.create`（detail 仅含 tokenId/tokenPrefix/nodeName/expiresAt，绝不含明文）
@@ -1607,6 +1609,26 @@
 
 ## 配置管理
 
+### GitHub 配置源（FR-582）
+
+前四个管理接口要求登录且有效权限为 `IsPlatformAdmin`。绑定、停用和手动同步写入审计。字段定义与错误码见[接口契约](specs/github-config-source/api.md)。通知入口独立验签。
+
+| 请求 | 输入与成功响应 |
+|---|---|
+| GET `/api/v1/gitops/source` | `200 Source`，未绑定时返回 JSON `null` |
+| PUT `/api/v1/gitops/source` | `Binding` 完整替换，初次传 `revision=0`，返回 `200 Source`。启用后异步检查 |
+| GET `/api/v1/gitops/source/branches` | `owner`、`repo`、可空的 `tokenEnv`、从 1 起的 `page`，每页 50 个，返回 `200 {branches: string[], hasMore: boolean}` |
+| POST `/api/v1/gitops/source/sync` | 无请求体，返回 `202 {accepted:true}`，同步中合并后续检查 |
+| POST `/api/v1/gitops/github/webhook` | `X-GitHub-Event`、`X-Hub-Signature-256`、`X-GitHub-Delivery` 和原始 JSON，最多 2 MiB。验签通过返回 `202 {accepted:boolean}`，只有匹配仓库和完整分支的 push 唤醒主动检查 |
+
+`Binding` 包含 `revision`、`owner`、`repo`、`branch`、`enabled`、`pollSeconds`（30～3600 的整数）、`tokenEnv`、`webhookEnv`。分支名限 1～255 个 UTF-8 字节。两个环境变量名可留空，非空时分别限定 `JM_GITOPS_TOKEN_` 与 `JM_GITOPS_WEBHOOK_` 前缀，后缀仅允许大写字母、数字和下划线。
+
+`Source` 额外返回 `state`（pending、syncing、ready、error、disabled）、`trigger`（binding、manual、webhook、poll 或空）、`lastAttemptAt`、`lastSuccessAt`、`retryAt`（三者均为 RFC3339 或 null）、`commit`、`tree` 和 `lastErrorCode`。`retryAt` 是上游限流允许重试的最早时刻。冷却期间手动请求仍可受理，检查延后执行。重启后新发起的检查记为 `poll`。失败时保留同一绑定上次成功观测的版本。
+
+通知只有在验签通过且目标匹配后才按修订号和投递标识去重。同一次投递重复送达仍返回 `202 {accepted:true}`，只唤醒一次。单进程最多保存 24 小时内的 4096 个投递标识，重启或淘汰后由数据库观测唯一键继续防重。停用期间通知返回 404，重新启用后由主动检查补齐当前版本。
+
+错误体为 `{error:string, message?:string}`。认证失败为 401，权限不足为 403。参数非法为 `400 INVALID_REQUEST`，未绑定或通知未启用为 `404 NOT_FOUND`，修订冲突或已停用为 `409 SOURCE_CHANGED` 或 `409 SOURCE_DISABLED`。绑定正文超过 16 KiB（含尾随内容）或通知超过 2 MiB 返回 `413 PAYLOAD_TOO_LARGE`，授权引用不可用返回 `422 REFERENCE_UNAVAILABLE`。分支列表查询失败为 502。同步异常通过 `lastErrorCode` 区分 `GITHUB_TIMEOUT`、`GITHUB_UNAVAILABLE`、`GITHUB_AUTH`、`GITHUB_RATE_LIMITED`、`BRANCH_NOT_FOUND`、`GITHUB_INVALID_RESPONSE` 及 `REFERENCE_UNAVAILABLE`。内部错误为 `500 INTERNAL_ERROR`。
+
 > 配置引擎（FR-031）在工作目录内读写配置文件并维护**配置版本**（`instance_config_versions`，与文件版本分离）：保留注释的多格式读写、schema 表单/文本双模式、跨文件一致性校验、版本 diff/回滚。配置读写经 gRPC 委托 Worker。前端「配置」段复用 FR-070 资源管理器组件（左树右内容/编辑器 + 交互全集），叠加 schema 双模式编辑、收藏与配置版本（FR-071）。
 
 ### GET /api/v1/instances/:id/configs/discover
@@ -2300,9 +2322,52 @@
 - **响应**: `{ "ok": true, "message": "连接正常", "latencyMs": 0 }`
 
 ### DELETE /api/v1/backup-storages/:id
-- **描述**: 删除远程存储后端。被备份引用时拒绝（422）
+- **描述**: 删除远程存储后端。被实例备份或世界备份策略引用时拒绝（422）
 - **权限**: 平台管理员
-- **关联 FR**: FR-057, FR-152
+- **关联 FR**: FR-057, FR-152, FR-599
+
+### 世界与插件持久数据备份（FR-599）
+
+世界备份使用 `<渠道前缀>/world-backups/<实例UUID>` 下预先初始化的独立 restic 仓库。`passwordEnv` 只接受 `^JM_WORLD_BACKUP_[A-Z0-9_]+$` 形式的引用名。派发时控制面先取环境变量，缺失时按现有密钥文件规则回落。接口不返回口令。非回环的明文连接仅在实际对端位于显式配置的可信私网时可派发世界备份。建议为控制面和 Worker 启用 TLS，详见[节点部署说明](DEPLOY.md)。
+
+目录用 UTF-8 正斜杠相对路径。拒绝 `.`、`..`、空段、首尾空白、控制字符、反斜杠、冒号、通配符、链接及不区分大小写的重复或父子重叠路径。世界目录首段不可为 `plugins`，世界根须含非空普通文件 `level.dat`。插件数据限 `plugins/<插件>/<持久目录>` 或更深层级。
+
+### GET /api/v1/instances/:id/world-backups/policy
+- **描述**: 读取世界备份策略。未配置时返回 `null`；响应不返回仓库定位，且非平台管理员的 `passwordEnv` 字段被置为空字符串
+- **权限**: `backup.read`
+- **关联 FR**: FR-599
+- **响应** (200): `null` 或 `{ "revision": 1, "enabled": true, "storageId": 1, "worldDirs": ["world"], "pluginDirs": ["plugins/MyPlugin/data"], "passwordEnv": "JM_WORLD_BACKUP_PROD", "intervalMinutes": 30, "keepLast": 2, "nextRunAt": "datetime|null", "lastSuccessAt": "datetime|null" }`
+
+### PUT /api/v1/instances/:id/world-backups/policy
+- **描述**: 全量保存世界备份策略（仅平台管理员）。`revision` 作比较并交换乐观锁（未配置时传 0）；`intervalMinutes` ∈ [15,43200]，`keepLast` ∈ [0,1000]（0 表示不做自动清理）。渠道须为已登记 S3 后端且凭证为 `${ENV_VAR}` 引用；同桶前缀不得与任一制品存储渠道交叠，凭证引用不得与密码引用同名。开启保留、收紧 `keepLast` 或切换清理目标（换渠道）时须携带 `confirmRetention=true` 二次确认；保存即写审计 `world_backup.policy`
+- **权限**: 平台管理员 + `backup.write`
+- **关联 FR**: FR-599
+- **请求**: `{ "revision": 0, "enabled": true, "storageId": 1, "worldDirs": ["world"], "pluginDirs": [], "passwordEnv": "JM_WORLD_BACKUP_PROD", "intervalMinutes": 30, "keepLast": 2, "confirmRetention": true }`
+- **响应** (200): 同 GET 的策略对象
+- **错误**: 400 `INVALID_REQUEST`；403 `FORBIDDEN`；404 `NOT_FOUND`；409 `POLICY_CHANGED`（修订冲突）；422 `INVALID_POLICY`（策略或存储渠道无效）、`RETENTION_CONFIRM_REQUIRED`（保留确认缺失）
+
+### POST /api/v1/instances/:id/world-backups/runs
+- **描述**: 立即触发一次世界备份（与调度共用同实例互斥：仅允许一个在途运行）。成功后返回任务票据，任务中心 Kind 为 `world_backup`
+- **权限**: `backup.write`
+- **关联 FR**: FR-599
+- **响应** (202): `{ "taskId": "uuid", "runId": "uuid" }`
+- 实例未找到返回 `404 NOT_FOUND`。实例未停止返回 `409 INSTANCE_NOT_STOPPED`，存在互斥操作返回 `409 BACKUP_IN_PROGRESS`。未配置有效策略返回 `422 INVALID_POLICY`。
+
+### GET /api/v1/instances/:id/world-backups/runs
+- 按时间倒序返回触发方式、状态、快照标识、文件数、逻辑字节、新增字节、保留结果与错误码。`createdBy` 为所属任务的发起者用户 ID，供前端判断任务详情链接是否对当前用户可见（任务详情仅创建者或平台管理员可见）。`TRANSPORT_UNTRUSTED` 表示当前隧道不满足备份传输条件，请配置 TLS。中断时结果未确认，等节点结束旧任务后再重试。保留只完成一部分时，新快照仍可为 `succeeded`，同时显示 `retention=failed` 及 `RETENTION_FAILED`。仓库位置、内部身份和口令不对外返回。
+- `state` 取 `pending`、`running`、`succeeded`、`failed` 或 `interrupted`。`errorCode` 成功且保留正常时为空。策略和节点类错误包括 `INVALID_POLICY`、`INSTANCE_NOT_STOPPED`、`BACKUP_IN_PROGRESS`、`WORKER_UNSUPPORTED`、`NODE_OFFLINE` 和 `TRANSPORT_UNTRUSTED`。采集和仓库错误包括 `INVALID_PATH`、`TOOL_MISSING`、`SOURCE_CHANGED`、`INSUFFICIENT_SPACE`、`AUTH_FAILED`、`REPOSITORY_UNAVAILABLE`、`REPOSITORY_MISMATCH`、`UPLOAD_FAILED` 和 `RETENTION_FAILED`。任务中断为 `INTERRUPTED`，其余异常为 `INTERNAL_ERROR`。
+- **权限**: `backup.read`
+- **关联 FR**: FR-599
+- **Query**: `?page=1&pageSize=20`（每页最多 100）
+- **响应** (200):
+  ```json
+  {
+    "items": [{ "runId": "uuid", "taskId": "uuid", "createdBy": 1, "revision": 1, "trigger": "manual", "state": "succeeded", "snapshotId": "hex", "fileCount": 2, "totalBytes": 2097158, "addedBytes": 2375, "retention": "succeeded", "errorCode": "", "startedAt": "datetime", "finishedAt": "datetime" }],
+    "total": 5,
+    "page": 1,
+    "pageSize": 20
+  }
+  ```
 
 ---
 
@@ -2629,8 +2694,7 @@
 
 ## 制品库
 
-> 平台级共享资产，内容寻址（sha256）+ 类型分区存储，统一由平台管理员管理。物理文件位于数据根 `var/artifacts/<type>/<sha256[:2]>/<sha256><ext>`。参见 ADR-011。
-> 权限：以下接口均要求平台管理员。
+> 平台级共享资产，内容寻址（sha256）+ 类型分区存储。本地文件位于数据根 `var/artifacts/<type>/<sha256[:2]>/<sha256><ext>`。参见 ADR-011。资产接口按操作检查节点权限，服务端版本目录限平台管理员。
 
 ### GET /api/v1/assets
 - **描述**: 列出资产，可按类型筛选、分页
@@ -2665,7 +2729,7 @@
 ### POST /api/v1/assets
 - **描述**: 入库一个资产——multipart 上传 **或** 从本地路径登记。入库即算 sha256+md5；同 `(type, sha256)` 去重复用并刷新 `last_used_at`；提供期望校验和则比对，不符拒收。
 - **关联 FR**: FR-045
-- **权限**: `node.manage` 或 `node.read`
+- **权限**: `node.manage`
 - **方式 A（multipart 上传）** `Content-Type: multipart/form-data`：
   - `file`（必填，文件）、`type`（必填）
   - 可选：`name`、`version`、`contentType`、`sourceUrl`、`metadata`(JSON 字符串)、`expectedSha256`、`expectedMd5`
@@ -2683,10 +2747,25 @@
   - 500 `INGEST_FAILED`
 
 ### DELETE /api/v1/assets/:id
-- **描述**: 删除资产；被引用（`refCount>0`）时拒绝。`client-updater-core` 内置归档或被频道选定时同样拒绝删除，避免楔子首次/下次启动拉不到 updater-core
-- **关联 FR**: FR-045 / FR-259
-- **权限**: `node.manage` 或 `node.read`
-- **错误**: 404 `NOT_FOUND`；409 `ASSET_IN_USE`（附当前引用数；`client-updater-core` 内置或被频道选定时也返回该错误）
+
+- FR-045、FR-259、FR-589 沿用 `node.manage` 写权限，成功返回 200。资产不存在返回 404 `NOT_FOUND`。
+- 已有显式引用、客户端发布或选版、内置 updater-core、实例当前及回滚绑定的删除保护继续生效。核心或插件已有正式版本时也返回 409 `ASSET_IN_USE`，附 `reason: "CATALOG_VERSION"` 和引用版本数 `count`。待整理项本身不占用资产。
+
+### 服务端制品版本目录（FR-589）
+
+以下三个端点均要求 `IsPlatformAdmin`。未认证返回 401，非平台管理员返回 403 `FORBIDDEN`。错误响应为 `{error, message?}`，非法参数返回 400 `INVALID_REQUEST`，内部失败返回 500 `INTERNAL_ERROR`。完整类型见[接口契约](specs/artifact-catalog/api.md)。
+
+| 方法与路径 | 请求和结果 |
+|---|---|
+| GET `/api/v1/artifact-catalog` | 可选 `type=core` 或 `plugin`、`state=pending` 或 `registered` 或 `unavailable`。`keyword` 按包键、来源键、版本或资产名作字面包含匹配。类型仅按 `type` 精确筛选。`page` 从 1 起，`pageSize` 默认 20，最多 100。返回 200 `{items, total, page, pageSize}`，按资产 ID、登记 ID 依次降序。 |
+| POST `/api/v1/artifact-catalog` | JSON 必填 `assetId`、`type`、`packageKey`、`sourceKey`、`version`、`sha256`。不接受路径、远程地址或额外字段。首次登记返回 201 和条目，原摘要重试返回 200 和原条目。记录 `artifact_catalog.register` 结果审计。 |
+| GET `/api/v1/artifact-catalog/assets/:id` | 返回 200 `{assetId, versions, references}`。未登记时 `versions` 为空数组。不存在或不属于核心、插件的资产返回 `404 ASSET_NOT_FOUND`。`references` 分列 `legacyRefCount`、`currentBindings`、`rollbackBindings` 和 `catalogVersions`，仅统计平台已知关系。 |
+
+包键和来源键各 1～64 个字符，以小写字母或数字开头，其余可含小写字母、数字、点、横线和下划线。版本为 1～128 个可打印 ASCII 字符，首尾不能有空格，区分大小写。SHA-256 接受 64 位十六进制，统一小写。使用 `POST /api/v1/assets` 上传本地资产后再登记。资产不存在返回 404 `ASSET_NOT_FOUND`，同源同版内容冲突返回 409 `VERSION_CONFLICT`，类型、文件或摘要异常分别返回 422 `ASSET_TYPE_MISMATCH`、`ASSET_UNAVAILABLE` 或 `CHECKSUM_MISMATCH`。
+
+本地热存储的核心或插件文件丢失时，重新上传同类型、同 SHA-256 的文件可补回原路径。资产 ID、版本及引用保持不变，文件名变化不会创建第二份资产。重传不覆盖原路径已有的不同内容。登记时复核本地字节，已存在的版本也须通过完整性检查。
+
+条目包含上述六个登记字段和 `id`、`assetName`、`filename`、`size`、`state`、`referenceCount`、`createdAt`。未整理项 `id` 为 `null`，包键和来源键为空，保留原版本标签与资产创建时间。`referenceCount` 取旧计数与当前、回滚绑定总数的较大值，避免重复计入旧计数。各项不能相加推断实例数。时间为 RFC3339，目录不返回资产内部路径、来源 URL 或存储参数。
 
 > 备注：内部「下载入库」（download → store）能力已实现于服务层（`AssetService.IngestFromURL`），供 FR-034 建服取核心时复用，暂未单独暴露为公开 endpoint。
 
@@ -3129,6 +3208,7 @@
 
 ### POST /api/v1/tasks/:taskId/cancel
 - **描述**: 强制停止任务（FR-227）。**Worker 任务真中断**：pending（Worker 未起）或节点离线 → 直接置 `canceled`；running 在线 → 置 `cancelRequested=true`，经心跳 `HeartbeatResponse.cancel_task_ids` 下发，Worker 取消执行 context（中断下载 + 清理临时文件）后回报 `canceled` 终态。**CP 本地制品迁移任务**（FR-348，`kind=artifact_migrate/nodeId=0`）直接置 `canceled`，迁移循环在处理下一条制品前读取任务状态并退出，不再触碰后续制品
+- 世界备份直接通知控制面中断调用。在途时重复请求幂等，任务结束后再释放实例。控制面负责执行的通用备份与恢复、整机快照与回滚、二进制版本变更会保留实例占用直到执行结束。对这些操作，请求已受理不保证正在执行的步骤可以中止，实际结果以任务终态为准。
 - **关联 FR**: FR-227, FR-348
 - **权限**: 所有认证用户（仅自己发起的；平台管理员不限）；越权/不存在 404
 - **错误**: 已终态 → 409 `ALREADY_TERMINAL`

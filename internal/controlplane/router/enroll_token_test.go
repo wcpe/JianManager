@@ -82,6 +82,29 @@ func TestEnrollToken_Issue_ReturnsPlaintextAndCommands(t *testing.T) {
 	}
 }
 
+func TestEnrollToken_TLSInstallation(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		db := setupTestDB(t)
+		r := setupEnrollRouterWithInstall(t, db, EnrollInstallConfig{
+			AdvertiseGRPC: "cp.example:9100", GRPCTLSEnabled: enabled,
+		})
+		w := makeRequest(r, "POST", "/api/v1/nodes/enroll-token", map[string]any{}, getAdminToken(t, r))
+		if w.Code != http.StatusCreated {
+			t.Fatalf("签发失败，状态 %d", w.Code)
+		}
+		resp := parseJSON(t, w)
+		if resp["grpcTlsEnabled"] != enabled {
+			t.Errorf("手动安装应与控制面 TLS 开关一致，期望 %t", enabled)
+		}
+		for key, flag := range map[string]string{"installCommandLinux": " --grpc-tls", "installCommandWindows": " -GrpcTls"} {
+			command, _ := resp[key].(string)
+			if strings.Contains(command, flag) != enabled || !strings.Contains(command, "cp.example:9100") {
+				t.Errorf("%s 未体现控制面的地址或 TLS 开关 %t", key, enabled)
+			}
+		}
+	}
+}
+
 // TestBuildWindowsInstallCommand_PipesContentNotObject 回归 FIX-1（节点上线真机打通）：
 // Windows 一键命令必须把脚本「内容字符串」喂给 iex（iex (iwr ...).Content），
 // 不得把 iwr 的「响应对象」直接管道给 iex（iwr ... | iex）。
@@ -90,7 +113,7 @@ func TestEnrollToken_Issue_ReturnsPlaintextAndCommands(t *testing.T) {
 // 「Variable reference is not valid ':'」，函数从未定义 → Install-JianManagerWorker 不识别。
 // 真机 PS 7.6 复现：对象管道 THREW，.Content 管道/求值正常定义函数。
 func TestBuildWindowsInstallCommand_PipesContentNotObject(t *testing.T) {
-	cmd := buildWindowsInstallCommand("https://cp.example.com", "cp.example.com:9100", "jmet_test", "edge-1", "")
+	cmd := buildWindowsInstallCommand("https://cp.example.com", "cp.example.com:9100", "jmet_test", "edge-1", "", false)
 	if strings.Contains(cmd, ".ps1 -UseBasicParsing | iex") || strings.Contains(cmd, ".ps1 | iex") {
 		t.Fatalf("FIX-1 回归：一键命令把 iwr 响应对象直接管道给 iex（串化损坏 UTF-8 正文致解析失败）: %q", cmd)
 	}

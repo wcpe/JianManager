@@ -24,6 +24,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/wcpe/JianManager/internal/platform/dataroot"
+	"github.com/wcpe/JianManager/internal/platform/grpctransport"
 	workercfg "github.com/wcpe/JianManager/internal/worker"
 	"github.com/wcpe/JianManager/internal/worker/register"
 )
@@ -38,6 +39,8 @@ const (
 type Inputs struct {
 	// ControlPlane CP gRPC 地址 host:port（必填）。
 	ControlPlane string
+	// TLS 是首次注册及后续重连使用的同一份传输配置。
+	TLS grpctransport.ClientTLS
 	// EnrollToken enrollment token 明文（必填，仅本次注册用，绝不写入 worker.yml）。
 	EnrollToken string
 	// NodeName 节点名（可空，留空由 CP/token 预设名生效）。
@@ -98,14 +101,35 @@ func Run(ctx context.Context, configWorkDir string, opts Options) (*Result, erro
 		// 自检理论上已排除（有 yml 即已配置）；并发/竞态防御：不覆盖既有配置。
 		return nil, fmt.Errorf("worker.yml 已存在，拒绝覆盖: %s", ymlPath)
 	}
+	// 尚无配置文件时复用日常启动的环境变量解析。先校验本地 CA，防止下次启动
+	// 因发现一份缺失 TLS 的残留配置而跳过向导，改用明文注册。
+	cfg, err := workercfg.Load(ymlPath)
+	if err != nil {
+		return nil, fmt.Errorf("读取节点启动配置失败: %w", err)
+	}
+	in.TLS = cfg.GRPC.TLS
+	if err := applyTLSFlags(&in.TLS, parseFlags(opts.Args)); err != nil {
+		return nil, err
+	}
+	dialer, err := in.TLS.Dialer()
+	if err != nil {
+		return nil, fmt.Errorf("校验 gRPC TLS 配置失败: %w", err)
+	}
 	if err := WriteWorkerYML(ymlPath, in); err != nil {
 		return nil, fmt.Errorf("写 worker.yml 失败: %w", err)
 	}
 	fmt.Fprintf(opts.Out, "已写配置: %s（enrollment token 未写入）\n", ymlPath)
+	cfg, err = workercfg.Load(ymlPath)
+	if err != nil {
+		return nil, fmt.Errorf("加载新写出的 worker.yml 失败: %w", err)
+	}
+	// 首次上线时显式参数优先于环境变量，保证转入运行后仍连接同一服务、使用同一信任锚。
+	cfg.ControlPlane, cfg.GRPC.TLS = in.ControlPlane, in.TLS
 
 	// 2. 携 enrollment token 首注册（走 gRPC，token 经 metadata，不改 proto）。
 	regCfg := register.Config{
-		ControlPlaneAddr: in.ControlPlane,
+		ControlPlaneAddr: cfg.ControlPlane,
+		Dialer:           dialer,
 		NodeName:         in.NodeName,
 		WsPort:           in.WSPort,
 		GrpcPort:         0,
@@ -134,12 +158,32 @@ func Run(ctx context.Context, configWorkDir string, opts Options) (*Result, erro
 	}
 	fmt.Fprintf(opts.Out, "注册成功，节点身份已持久化: %s\n", register.IdentityPath(root.EtcDir()))
 
-	// 4. 内存构造配置交回入口转 run（不重读文件、不重启进程）。
-	cfg, err := workercfg.Load(ymlPath)
-	if err != nil {
-		return nil, fmt.Errorf("加载新写出的 worker.yml 失败: %w", err)
-	}
 	return &Result{Config: cfg, Identity: identity}, nil
+}
+
+// 首次安装只提供开启开关，不能用错误参数悄悄撤掉已有的加密要求。
+func applyTLSFlags(cfg *grpctransport.ClientTLS, flags map[string]string) error {
+	if value, ok := flags["grpc-tls"]; ok {
+		if value != "" && value != "true" {
+			return errors.New("--grpc-tls 是启用开关，无需提供值")
+		}
+		cfg.Enabled = true
+	}
+	for _, item := range []struct {
+		key string
+		dst *string
+	}{
+		{key: "grpc-tls-ca-file", dst: &cfg.CAFile},
+		{key: "grpc-tls-server-name", dst: &cfg.ServerName},
+	} {
+		if value, ok := flags[item.key]; ok {
+			if !cfg.Enabled || strings.TrimSpace(value) == "" {
+				return fmt.Errorf("--%s 需要启用 gRPC TLS 并提供非空值", item.key)
+			}
+			*item.dst = value
+		}
+	}
+	return nil
 }
 
 // CollectInputs 按形态采集上线入参：有 TTY 交互逐项问、无 TTY 从命令行参数 + 环境变量读。
@@ -173,7 +217,7 @@ func collectNonInteractive(opts Options) (*Inputs, error) {
 	}
 
 	in := &Inputs{
-		ControlPlane: pick(flags["control-plane"], "JIANMANAGER_CONTROL_PLANE", "JIANMANAGER_CONTROL_PLANE_GRPC"),
+		ControlPlane: pick(flags["control-plane"], "JIANMANAGER_CONTROL_PLANE_GRPC", "JIANMANAGER_CONTROL_PLANE"),
 		EnrollToken:  pick(flags["token"], "JIANMANAGER_ENROLL_TOKEN"),
 		NodeName:     pick(flags["name"], "JIANMANAGER_NODE_NAME"),
 		DataDir:      pick(flags["data-dir"], "JIANMANAGER_DATA_DIR"),
@@ -212,7 +256,7 @@ func collectInteractive(opts Options) (*Inputs, error) {
 
 	flags := parseFlags(opts.Args) // 命令行已给的项作为交互默认值
 
-	cp, err := promptLine(r, w, "Control Plane gRPC 地址", firstNonEmpty(flags["control-plane"], os.Getenv("JIANMANAGER_CONTROL_PLANE"), defaultControlPlane), false)
+	cp, err := promptLine(r, w, "Control Plane gRPC 地址", firstNonEmpty(flags["control-plane"], os.Getenv("JIANMANAGER_CONTROL_PLANE_GRPC"), os.Getenv("JIANMANAGER_CONTROL_PLANE"), defaultControlPlane), false)
 	if err != nil {
 		return nil, err
 	}
@@ -248,6 +292,7 @@ func parseFlags(args []string) map[string]string {
 	known := map[string]bool{
 		"control-plane": true, "token": true, "name": true,
 		"ws-port": true, "data-dir": true,
+		"grpc-tls": true, "grpc-tls-ca-file": true, "grpc-tls-server-name": true,
 	}
 	for i := 0; i < len(args); i++ {
 		a := args[i]

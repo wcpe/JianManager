@@ -20,6 +20,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/wcpe/JianManager/internal/controlplane/blobstore"
+	"github.com/wcpe/JianManager/internal/controlplane/database"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/platform/dataroot"
 )
@@ -51,6 +52,8 @@ const (
 	// 绑定用 CurrentAssetID / PreviousAssetID 两个标量列记录（无外键、也不递增
 	// ref_count），所以只看 ref_count 会把「仍有回滚来源」的资产判成没人用。
 	AssetInUseBinaryBinding = "BINARY_BINDING"
+	// AssetInUseCatalogVersion 表示资产仍被已登记的核心或插件版本引用。
+	AssetInUseCatalogVersion = "CATALOG_VERSION"
 )
 
 // AssetInUseError 携带资产删除保护的结构化原因，供前端展示准确 i18n 文案。
@@ -196,10 +199,22 @@ func (s *AssetService) Ingest(r io.Reader, p IngestParams) (*model.Asset, error)
 		return nil, err
 	}
 
-	// 去重：同 (type, sha256) 直接复用。
+	// 同一数据根内，目录制品的落位与旧记录的物理清理按类型、摘要排队。
+	// 已在队列外写完上传流，若需校验旧文件，也先交还本次落位资格。
+	var release func()
+	if model.IsCatalogAssetType(p.Type) {
+		release = s.reserveCatalogWrite(p.Type, sum256)
+		defer func() { release() }()
+	}
 	var existing model.Asset
 	err = s.db.Where("type = ? AND sha256 = ?", p.Type, sum256).First(&existing).Error
 	if err == nil {
+		if release != nil {
+			if existing.StorageBackend == model.AssetBackendLocal && existing.StorageState == model.AssetStorageHot {
+				return s.reuseCatalogAsset(&existing, tmpPath, size, release)
+			}
+			release()
+		}
 		// 失效自愈（见 artifact-s3-reconcile spec §3.6）：命中记录已标 lost（对账「标记失效」）
 		// 时，把同内容临时文件补传回**记录自述的渠道**（非当前活跃渠道——位置由记录自述）
 		// 并复位 external。恢复闭环：报缺失 → 标失效 → 重传同文件 → 自愈复通。补传失败快失败（决策 5）。
@@ -258,7 +273,25 @@ func (s *AssetService) Ingest(r io.Reader, p IngestParams) (*model.Asset, error)
 	}
 
 	absPath := s.root.Abs(relPath)
-	if storageBackend == model.AssetBackendLocal {
+	if release != nil {
+		candidate := &model.Asset{Type: p.Type, RelPath: relPath, SHA256: sum256, Size: size}
+		published, err := s.linkCatalogFile(candidate, tmpPath)
+		if err != nil {
+			return nil, err
+		}
+		if !published {
+			// 文件先于索引存在时，完整验证后再次确认原路径仍指向同一文件。
+			release()
+			info, err := s.inspectCatalogFile(context.Background(), candidate, true)
+			if err != nil {
+				return nil, err
+			}
+			release = s.reserveCatalogWrite(p.Type, sum256)
+			if !sameCatalogFile(info, absPath) {
+				return nil, ErrCatalogAssetUnavailable
+			}
+		}
+	} else if storageBackend == model.AssetBackendLocal {
 		if err := os.MkdirAll(filepath.Dir(absPath), 0o755); err != nil {
 			return nil, fmt.Errorf("创建制品目录失败: %w", err)
 		}
@@ -297,7 +330,22 @@ func (s *AssetService) Ingest(r io.Reader, p IngestParams) (*model.Asset, error)
 		// 并发去重竞态（发布重试/并发上传同内容常见）：另一个请求已登记同 (type, sha256)——
 		// 唯一索引 idx_assets_type_sha256 冲突。内容相同幂等：复用既有记录即成功，不算失败。
 		var winner model.Asset
-		if qerr := s.db.Where("type = ? AND sha256 = ?", p.Type, sum256).First(&winner).Error; qerr == nil {
+		qerr := s.db.Where("type = ? AND sha256 = ?", p.Type, sum256).First(&winner).Error
+		if release != nil {
+			// 只清理本次链接、尚未被索引接管的文件，不能误删并发胜者或历史孤立文件。
+			if errors.Is(qerr, gorm.ErrRecordNotFound) || qerr == nil && winner.RelPath != relPath {
+				if source, statErr := os.Lstat(tmpPath); statErr == nil && sameCatalogFile(source, absPath) {
+					if removeErr := os.Remove(absPath); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+						slog.Warn("回滚本地制品失败", "path", absPath, "error", removeErr)
+					}
+				}
+			}
+			if qerr == nil && database.IsAssetDigestConflict(err) && winner.StorageBackend == model.AssetBackendLocal && winner.StorageState == model.AssetStorageHot {
+				return s.reuseCatalogAsset(&winner, tmpPath, size, release)
+			}
+			return nil, fmt.Errorf("登记资产失败: %w", err)
+		}
+		if qerr == nil {
 			now2 := time.Now()
 			_ = s.db.Model(&winner).Update("last_used_at", &now2)
 			winner.LastUsedAt = &now2
@@ -406,15 +454,29 @@ func (s *AssetService) Delete(id uint) error {
 	if err != nil {
 		return err
 	}
-	if asset.RefCount > 0 {
-		return &AssetInUseError{Reason: AssetInUseRefCount, Count: int64(asset.RefCount), Msg: fmt.Sprintf("当前引用数 %d", asset.RefCount)}
+	if model.IsCatalogAssetType(asset.Type) {
+		if s.root != nil && asset.StorageBackend == model.AssetBackendLocal {
+			// 旧资产提交删除后，清理完成前不允许同一摘要的新上传接管该路径。
+			release := s.reserveCatalogWrite(asset.Type, asset.SHA256)
+			defer release()
+		}
+		err = database.WithLockedAsset(s.db, id, func(tx *gorm.DB, current *model.Asset) error {
+			if !sameCatalogAsset(asset, current) {
+				return ErrCatalogAssetUnavailable
+			}
+			asset = current
+			return (&AssetService{db: tx}).deleteRecord(current)
+		})
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrAssetNotFound
+		}
+	} else {
+		err = s.deleteRecord(asset)
 	}
-	if err := s.ensureAssetDeletable(asset); err != nil {
+	if err != nil {
 		return err
 	}
-	if err := s.db.Delete(&model.Asset{}, id).Error; err != nil {
-		return fmt.Errorf("删除资产记录失败: %w", err)
-	}
+	s.forgetCatalogAsset(id)
 	// 物理清理按记录后端路由：s3 → 渠道 store 删对象；local → 删 CAS 文件
 	// （均尽力而为，与既有删除语义一致）。
 	if asset.StorageBackend == model.AssetBackendS3 && s.storageChannels != nil {
@@ -468,6 +530,28 @@ func (s *AssetService) OpenContent(a *model.Asset) (io.ReadCloser, error) {
 		return nil, fmt.Errorf("打开资产文件失败: %w", err)
 	}
 	return f, nil
+}
+
+func (s *AssetService) deleteRecord(asset *model.Asset) error {
+	if asset.RefCount > 0 {
+		return &AssetInUseError{Reason: AssetInUseRefCount, Count: int64(asset.RefCount), Msg: fmt.Sprintf("当前引用数 %d", asset.RefCount)}
+	}
+	if err := s.ensureAssetDeletable(asset); err != nil {
+		return err
+	}
+	if model.IsCatalogAssetType(asset.Type) {
+		var count int64
+		if err := s.db.Model(&model.ArtifactCatalogVersion{}).Where("asset_id = ?", asset.ID).Count(&count).Error; err != nil {
+			return fmt.Errorf("检查制品版本引用失败: %w", err)
+		}
+		if count > 0 {
+			return &AssetInUseError{Reason: AssetInUseCatalogVersion, Count: count, Msg: fmt.Sprintf("仍被 %d 个服务端制品版本引用", count)}
+		}
+	}
+	if err := s.db.Delete(&model.Asset{}, asset.ID).Error; err != nil {
+		return fmt.Errorf("删除资产记录失败: %w", err)
+	}
+	return nil
 }
 
 // ensureAssetDeletable 阻止删除平台运行或客户端发布版本仍依赖的资产。

@@ -175,6 +175,8 @@ func (d *dockerStrategy) Start(ctx context.Context) error {
 
 	hostCfg := &containertypes.HostConfig{
 		PortBindings: bindings,
+		// 重启交给实例管理器调度，停写备份时可从容器配置核实守护进程不会自行拉起。
+		RestartPolicy: containertypes.RestartPolicy{Name: containertypes.RestartPolicyDisabled},
 	}
 	// 资源限额注入 cgroup：CPU 核数→NanoCPUs、内存 MiB→字节。
 	// 0 值表示不限制，保持 Docker 默认（不写 Resources 字段）。磁盘限额 v1 不注入

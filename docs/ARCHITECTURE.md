@@ -96,6 +96,7 @@ cmd/control-plane/main.go
 internal/controlplane/
   config/                        # control-plane.yml 与环境变量覆盖
   database/                      # GORM 初始化、迁移与数据根解析
+  gitops/                        # GitHub 配置源绑定、版本观测、轮询和通知验签（FR-582，ADR-117）
   middleware/                    # JWT、Agent Token、访问上下文、审计、限流、分发防护
   model/                         # 用户/组/节点/实例、agent_tokens、指标、任务、通知、客户端分发、业务事件等模型
   mcp/                           # 内嵌 MCP 网关（FR-389/489）：JSON-RPC、无状态 Streamable HTTP、SSE 传输连接登记、tools 映射
@@ -659,6 +660,14 @@ Protobuf 定义位于 `proto/worker.proto`，包含：
   - Worker 把工作目录打 tar.gz 落数据根 `var/backups/<instanceUUID>/`，据 base_manifest 做增量差异，始终回传完整文件清单供 CP 维护链/基准
   - 恢复按链顺序（全量基 + 各增量）回放；远程后端（S3/SFTP/WebDAV）由 Worker 持 CP 下发的 StorageBackendSpec 直传/拉回，凭证由 CP 从 `${ENV_VAR}` 解析后下发（Worker 不读环境/不碰 DB）
   - `TestStorageBackend` 仅做连通性与容量探测：CP 选择在线 Worker 下发已保存的后端规格，Worker 侧用同一 `internal/worker/storage` 抽象执行 `Ping`/`Stat`。S3/WebDAV/SFTP 通过小对象写入→读取→删除验证读写权限；失败以业务错误码回 CP，HTTP 层仍返回 `ok=false` 供前端行内展示。
+- 世界与插件持久数据备份（FR-599，见 [ADR-116](adr/116-world-backup.md)）由控制面按到期策略或手动操作触发。`WorkerService.CreateWorldBackup` 通过已认证的反向隧道传递实例 UUID、运行 ID、目录、`StorageBackendSpec`、仓库密码、预期仓库身份、已知快照和保留数量。密码按 `JM_WORLD_BACKUP_*` 引用先解析环境变量，再查控制面数据根下的 `etc/<变量名>.key`。任务、日志和数据库只保留必要的非敏感信息。旧节点缺少此 RPC 时记为 `WORKER_UNSUPPORTED`。
+  - 同一节点重连期间可以有多条通道。控制面按实际握手或 TCP 对端选定满足传输条件的连接，并在该连接上调用。无可信连接时拒绝派发，gRPC 返回 `FailedPrecondition`，运行记录为 `TRANSPORT_UNTRUSTED`。
+  - 仓库与凭证模型：每实例独立 restic 仓库，落点由 CP 按 `<渠道前缀>/world-backups/<实例UUID>` 派生并在保存策略时冻结到 `world_backup_policies.location`（防渠道后被改向另一仓库）；策略要求专用 S3 备份渠道且其同桶前缀不得与任一制品存储渠道（`artifact_storage_channels`）交叠；`backup_storages` 的 AccessKey/Secret 引用不得与密码引用同名
+  - 控制面在短事务内锁定实例、检查冲突并登记任务。世界备份与通用恢复、整机快照创建和回滚、二进制升级和回滚在同一实例上互斥。通用备份创建可与世界备份同时读取。`world_backup_runs.active_instance_id` 的可空唯一键另行限制每个实例最多一个在途世界备份。控制面重启时，已中断的本地实例操作标记失败，世界备份的运行记录与任务一起收尾。不会自动重放覆盖操作。
+  - Worker 只在实例停止时采集，备份在途时禁止启动和恢复写入。Docker 实例同时核对容器实际状态。启动清理暂存时只处理本服务有归属标记且可独占的目录。
+  - 执行与计量：Worker 经 restic CLI（PATH 解析，缺失即受控错误）执行备份，不继承节点真实环境凭据（`RESTIC_PASSWORD_FILE`/AWS 会话令牌等），仅用隧道请求中的临时参数；S3 URL 强制 `s3.bucket-lookup=path`。采集先把受控目录复制到实例外单次任务暂存目录，上传前后复核内容摘要、元数据清单与实例停止事实——同尺寸改写、增删文件均判 `SOURCE_CHANGED`。计量按 `--json` 摘要回传文件数、`total_bytes_processed` 逻辑字节与新增字节（优先 `data_added_packed`，缺失退回 `data_added`）；内容去重自然收敛——同内容再次备份新增趋近零。仓库与快照标识均须完整 64 位小写 hex，响应不含口令/存储密钥/工具输出
+  - `keepLast` 只在备份成功后生效。Worker 复核仓库身份和完整快照清单，从已归属且仍存在的历史中计算保留数量。控制面核对本次请求内的历史快照 ID，对确认已消失的记录补写 `removed_at`。部分失败仍记录已验证的移除结果并报告 `retention=failed`，新快照保持 `succeeded`。运行失败或保留失败通过 `backup_failed` 规则按运行 ID 告警。取消经控制面中断调用，执行退出前仍占用实例。
+  - 目录校验共享实现 `internal/platform/worldbackup/dirs.go`（CP 与 Worker 同源）：UTF-8 正斜杠相对路径，拒绝 `.`/`..`/空段/首尾空白/控制字符/反斜杠/冒号/通配，大小写不敏感判重并拒绝父子重叠；世界目录首段不可为 `plugins` 且世界根须含 `level.dat`，插件目录固定 `plugins/` 前缀且至少三段
 
 ### 6.2 WebSocket（浏览器 ↔ Control Plane，Worker 仅本机回环）
 
@@ -1059,7 +1068,9 @@ QQGatewayConnection ──1:N──▶ QQDiscoveredGroup  # FR-495（逻辑归�
 | bots | uuid, instance_id(FK，目标实例/权限归属), stress_session_id(FK，可空), executor_node_id(FK，可空；为空回退目标实例节点), load_batch_id(FK，可空), name, status, desired_state(running/stopped，FR-365 CP 期望态), reconnect_count(累计自动重连，FR-365), worker_epoch/worker_epoch_generation, last_event_seq, last_seen_at/connected_at, desired_state_generation(协议 generation 唯一映射，不另建 generation 列), config_hash, cohort_key, last_error, config(JSON), behavior, worker_id(仅兼容展示) |
 | backups | uuid, instance_id(FK), name, file_path, file_size_mb, type(0/1), mode(0 全量/1 增量, V2), status(0/1/2/3), **origin(空=普通备份 / snapshot=快照底链)**, parent_id(FK self, 备份链, V2), manifest(JSON 文件清单, V2), storage_id(FK, V2), storage_key(远程对象键, V2), checksum/checksum_algo(归档完整性, FR-171)。`origin=snapshot` 的备份被 `backup.retention_days` **豁免**（其生命周期由 `snapshot.retention_days` 独占管理），否则默认 14 天会先于快照的 30 天裁掉底链，使快照全部变成指向软删行的死链 |
 | process_metric_snapshots | node_uuid, instance_uuid, pid, name, cpu_percent, rss_bytes, cpu_available, rss_available, read_bytes_per_sec, write_bytes_per_sec, user, command_summary(截断脱敏), sampled_at（受管实例进程 TOPN 短期快照，按 48h TTL 清理，FR-170；cpu_available/rss_available 区分真实零值与采集失败，存量行默认 false 并按缺测处理；FR-407 诊断仅读最近窗口样本，不新增长期明细表） |
-| backup_storages | name, active_name_key（仅活跃行保存名称并唯一，软删清空）, type(local/s3/sftp/webdav), endpoint, bucket, region, prefix, access_key_env(${ENV_VAR}), secret_key_env(${ENV_VAR}), use_ssl, last_test_at/last_test_ok/last_test_message（FR-057/FR-152；backupCount/usedBytes 从 backups 聚合） |
+| backup_storages | name, active_name_key（仅活跃行保存名称并唯一，软删清空）, type(local/s3/sftp/webdav), endpoint, bucket, region, prefix, access_key_env(${ENV_VAR}), secret_key_env(${ENV_VAR}), use_ssl, last_test_at/last_test_ok/last_test_message（FR-057/FR-152；backupCount/usedBytes 从 backups 聚合；删除被世界备份策略引用同样拒绝，FR-599） |
+| world_backup_policies (FR-599) | instance_id(PK，每实例一条), revision(乐观锁代数), enabled, storage_id(FK backup_storages), world_dirs/plugin_dirs(JSON 文本), password_env(varchar255，`JM_WORLD_BACKUP_*` 引用名非明文), interval_minutes(15~43200), keep_last(0=不清理), next_run_at(与 enabled 复合索引 `idx_world_backup_due` 供调度扫描), last_success_at, location(保存时冻结的仓库定位，不序列化给客户端) |
+| world_backup_runs (FR-599) | id, instance_id(与 created_at 复合索引), active_instance_id(可空 UNIQUE，仅在途行持有=同实例互斥数据库兜底), instance_uuid, storage_id, location, repository_id(restic 仓库标识), removed_at, created_at, run_id(char36 UNIQUE), task_id(char36 UNIQUE，关联 tasks kind=world_backup), revision, trigger(manual/scheduled), state(pending/running/succeeded/failed/interrupted), snapshot_id, file_count, total_bytes(逻辑字节), added_bytes(去重后实际新增), retention(skipped/succeeded/failed), error_code(标准化错误码), started_at, finished_at |
 | schedules | uuid, instance_id(FK), name, cron_expr, action, payload, enabled |
 | schedule_execution_logs | schedule_id(FK), action, status, error, started_at, finished_at |
 | alert_rules | uuid, name, trigger_type(V2: metric/instance_crash/node_offline/log_keyword/player_event/backup_failed), level(V2: info/warn/critical), target_type, target_id, metric, operator, threshold, duration_sec, keyword(V2 日志关键字), event_match(V2 玩家事件子类型), channel_ids(V2 JSON 路由通道), dedup_window_sec(V2 去抖), silence_start/silence_end(V2 静默窗口 HH:MM), notify_recover(V2), notify_type, notify_target（FR-011 兼容但仅 `${ENV_VAR}` 引用，API 不回显）, enabled |
@@ -1083,9 +1094,14 @@ QQGatewayConnection ──1:N──▶ QQDiscoveredGroup  # FR-495（逻辑归�
 | managed_push_sessions (FR-573) | kind(push/rollback), scope, scope_ref_id, scope_name, config_version(CP 侧代数，单调递增，**不是**探针版本), values_json/removals_json/traced_json(**冻结快照**，回滚重推它而非按现层重新合并), reason, operator, batch_size(0=单批全量), failure_rate_threshold(默认 20，0=关闭熔断), ack_timeout_sec(默认 30), status, pause_kind/pause_reason, break_reason/break_threshold/break_observed, planned/applied/failed/timeout/skipped/pending_count, current_batch/total_batches, source_session_id, confirm_token, created_by, started_at/finished_at |
 | managed_push_targets (FR-573) | session_id(FK), instance_id, instance_uuid, instance_name, node_id, batch_no, state(pending/pushing/applied/rejected/failed/timeout/skipped), desired_version(本次目标版本), base_version(下发时用的探针基线，取自上次回执), ack_version(探针回执确认的版本), planned_payload_json(创建会话时冻结的合并载荷，随批推进防中途改层渗入), pushed_payload_json(实际发出载荷，回滚回放源), effective_json(探针回报的生效值), error_kind/error(分类见 API 文档), attempts, pushed_at, finished_at；UNIQUE(session_id,instance_id) |
 | managed_instance_config_states (FR-573) | instance_id(UNIQUE), instance_uuid, config_version(探针观测版本), effective_json(探针生效值), cache_age_seconds(**NULL=从未成功应用**，0=刚刚生效过), mode(managed/standalone), reported_connection(**探针自报**，词表 online/degraded/unauthorized/disconnected，断连后为过期值), bridge_connected(桥事件判定), effective_connection(合成值，矩阵连接维度**以此为准**), capabilities_json, last_error, reported_at, bridge_updated_at（每实例"最新状态"覆盖式，不是历史） |
+| gitops_sources (FR-582) | id(单例主键 1), revision, owner, repo, branch, enabled, poll_seconds, token_env, webhook_env, state, sync_trigger, last_attempt_at, last_success_at, commit_sha, tree_sha, last_error_code, retry_at(上游限流截止时间) |
+| gitops_observations (FR-582) | id, owner, repo, branch(保留大小写，纯可读存储), branch_digest(char(64)，原文 SHA256), commit_sha, tree_sha, observed_at，UNIQUE(owner,repo,branch_digest,commit_sha)（跨库一致性由摘要列承担，见 ADR-114 修订） |
 | instance_config_versions (V2) | instance_id(FK), file_path, content, author, created_at |
 | file_versions (V2) | instance_id(FK), file_path, content_hash, content(base64,二进制安全), size, author_id, rollback_of_version_id, created_at；INDEX(instance_id,file_path)（FR-051 通用文件改前快照） |
 | assets | type(core/plugin/image/video/archive/blob/client-file/client-pack/client-core/client-updater-core), name, version, filename, sha256(寻址+去重键), md5, size, content_type, source_url, metadata(JSON), storage_state(hot/archived/external/**lost**；lost=索引存在但外置对象缺失，FR-349), storage_backend(local/s3), storage_channel_id(FK artifact_storage_channels，0=本地/无渠道；位置由记录自述，FR-347), ref_count, rel_path(相对数据根=跨后端存储键), created_at, last_used_at；UNIQUE(type,sha256) |
+| artifact_catalog_versions | id 主键，type(core/plugin)、package_key、source_key、version_digest(char(64)，原文 SHA256) 联合唯一，version(纯可读存储)、sha256、asset_id（索引）、registration(manual)、created_by、created_at。版本原文逐字节身份由应用层计算的摘要列承担，跨库一致，见 [ADR-115](adr/115-artifact-catalog.md) 修订 |
+| artifact_versions | 通用制品版本按 `source_id` 与 `version_digest` 联合唯一，保留原始 `version` 以及 `package_id`、`asset_id`、发布和缓存信息。已有探针选版沿用版本 ID。 |
+| identity_digest_migrations | `table_name` 主键、`completed_at`。记录分支观测、服务端版本目录和通用制品版本完成摘要核对及索引迁移的时间。结构异常时重新验证，遇到身份歧义或原文已丢失时停止升级并保留记录。 |
 | artifact_storage_channels | name(UNIQUE), type(local/s3), endpoint, bucket, region, prefix, access_key_enc/secret_key_enc(AES-256-GCM 可逆加密，复用 FR-192 KeyEncryptor), use_ssl, presign_ttl_seconds(默认 600，[60,3600]), active(全表恰一条，写路径路由开关), builtin(内置「本机存储」不可删不可编辑), last_test_at/last_test_ok/last_test_message（FR-347，见 ADR-073；与备份域 backup_storages 独立） |
 | artifact_migrations (FR-348) | task_id(UNIQUE，1:1 关联 tasks), target_channel_id(INDEX), total, migrated, failed, skipped, created_at, updated_at（一次存量迁移任务的登记与实时四计数；计数不塞 Task.Result/Detail，保证失败与中断时仍可精确查询） |
 | artifact_migration_failures (FR-348) | task_id(INDEX), asset_id, sha256, filename, size, reason(TEXT), created_at（逐制品失败明细，按任务隔离保留；前端查询最多展示 500 条，总数看 artifact_migrations.failed） |
@@ -1098,7 +1114,7 @@ QQGatewayConnection ──1:N──▶ QQDiscoveredGroup  # FR-495（逻辑归�
 | user_invitations (FR-405) | email, token_hash（SHA-256，UNIQUE，不存明文）, token_prefix（识别用、不对外）, role（固定 member）, expires_at, created_by_id, used_at, revoked_at, email_sent_at, email_delivery, created_at, deleted_at；管理员签发，公开接受端以条件更新原子消费，失效状态统一拒绝 |
 | orphan_runtimes (V2, FR-326) | uuid, node_uuid, instance_uuid, worker_state, worker_pid, status(pending/confirmed/disposed/cancelled), first_seen_at, last_seen_at, disposed_at, dispose_mode(auto/manual), last_error（无主运行时反向对账跟踪：Worker 有、CP 无记录；宽限+默认不自动杀；见 ADR-079） |
 | self_update_check_caches (FR-186) | id(固定=1, 单行覆盖), result_json(上次成功 CheckResult 的 JSON blob, 整段存不拆字段以免随 CheckResult 演进迁移、反序列化缺字段降级), source(更新源标识冗余, 诊断用), checked_at（系统更新页检查结果服务端缓存；GET /self-update/check 返此缓存不触发 live、refresh 成功后 upsert 覆盖、刷新失败不清，进页即显 + 后台静默刷新，增强 FR-182） |
-| tasks (V2, FR-183) | task_id(UNIQUE, UUID 业务键), node_id, instance_id(FR-319 provision 任务关联实例，启动闸据此拦在途搭建), kind(jdk_install/runtime_install/pkg_install/provision/import/clone/backup_create/backup_restore/artifact_migrate), state(pending/running/succeeded/failed/canceled), progress(0~100), title, detail, error, result(成功结果 JSON), created_by(发起人/归属), created_at, updated_at（全局任务中心：长任务进度经心跳 upsert 或 CP 侧直写，终态触发副作用，ADR-040）。**长操作任务化（FR-323）**：CP 侧长操作（一键搭建 / 导入 migrate 搬迁 / 克隆拷贝 / 备份创建恢复）经共享底座 `TaskService.RunAsync`（CreateTask→后台 goroutine→SetStage 阶段进度→MarkSucceeded/Failed→终态站内信，业务副作用如 statusReason/Backup record 状态由 work 自负）统一纳入任务中心——提交秒回 `{…, taskId}` 不阻塞（搬迁/拷贝/打包可数十分钟），进度/失败在任务中心可见；就地导入（O(1) 无拷贝）保持同步。**制品存量迁移（FR-348）**使用 `kind=artifact_migrate/node_id=0` 的 CP 本地任务；因发起时必须同步落 `artifact_migrations` 登记，采用手写 `CreateTask→建登记→goroutine→MarkRunning/终态` 生命周期而不走 `RunAsync` |
+| tasks (V2, FR-183) | task_id(UNIQUE, UUID 业务键), node_id, instance_id(FR-319 provision 任务关联实例，启动闸据此拦在途搭建), kind(jdk_install/runtime_install/pkg_install/provision/import/clone/backup_create/backup_restore/artifact_migrate/world_backup——FR-599，取消由 CP 直接中断调用上下文、不走心跳 cancel_task_ids), state(pending/running/succeeded/failed/canceled), progress(0~100), title, detail, error, result(成功结果 JSON), created_by(发起人/归属), created_at, updated_at（全局任务中心：长任务进度经心跳 upsert 或 CP 侧直写，终态触发副作用，ADR-040）。**长操作任务化（FR-323）**：CP 侧长操作（一键搭建 / 导入 migrate 搬迁 / 克隆拷贝 / 备份创建恢复）经共享底座 `TaskService.RunAsync`（CreateTask→后台 goroutine→SetStage 阶段进度→MarkSucceeded/Failed→终态站内信，业务副作用如 statusReason/Backup record 状态由 work 自负）统一纳入任务中心——提交秒回 `{…, taskId}` 不阻塞（搬迁/拷贝/打包可数十分钟），进度/失败在任务中心可见；就地导入（O(1) 无拷贝）保持同步。**制品存量迁移（FR-348）**使用 `kind=artifact_migrate/node_id=0` 的 CP 本地任务；因发起时必须同步落 `artifact_migrations` 登记，采用手写 `CreateTask→建登记→goroutine→MarkRunning/终态` 生命周期而不走 `RunAsync` |
 | task_logs (V2, FR-183) | task_id, seq, line, ts；UNIQUE(task_id, seq)（任务滚动日志；心跳带绝对序号，幂等追加去重） |
 | notifications (V2, FR-183) | user_id(收件人), level(info/success/warning/error), title, body, task_id(关联任务,可空), read_at(NULL=未读), created_at（站内信：任务完成/失败投递，归属隔离）。**统一通知中心（FR-216，ADR-048）只在读侧聚合**：`NotificationFeedService` 查询时把本表（按用户）+ `alert_events`（全局）合并为一条通知流（`source` 判别 message/alert、级别就近映射），**不新建表、不双写**；写入源不变，标记已读下推各源 |
 | client_channels (FR-086/193/259/264) | channel_id(slug, UNIQUE, 对外标识/URL 段), name, description, current_version(latest 内容版本指针，0=未发布，FR-088 编排), pinned_core_version(已废弃：FR-259 起改 selected_core_sha256 驱动 coreEndpoint，本列不再使用、json 不暴露，见 ADR-054 修订 ADR-045), selected_core_sha256(FR-259: 频道选定 updater-core 归档 sha256), selected_core_version(FR-259: 频道级 core 分发版本；楔子只按它递增判断是否下载，回滚旧 sha 时也递增), protection_mode/protection_policy_json/protection_updated_at(FR-264: 频道保护模式，只允许降速/降级), created_at, updated_at, deleted_at（客户端分发频道，每服一个，ADR-022/054） |
@@ -1157,6 +1173,8 @@ Control Plane 持有数据库唯一读写入口，浏览器与 Worker/Bot 均不
 | 国际化 | i18next |
 
 ### 8.2 全局布局（运维控制台 Shell）
+
+平台管理员可从「运行时与制品」页头进入 `/runtime-assets/versions` 服务端制品版本页（FR-589）。该页由 `RequirePlatformAdmin` 守卫，通过 TanStack Query 按页查询，复用原有资产导入框，登记和查看引用使用自适应对话框。页面支持中英文以及暗亮主题，后端对目录的读写分别核验平台管理员身份。
 
 > 当前方向（FR-267~272，见 ADR-055/056/057；顶栏贯通 FR-334/ADR-071）：控制台外壳从功能域导航进一步收敛为 **平台 → 节点 → 服务器** 资源主轴，外壳为 **T 型**——整宽顶栏在上（品牌区 + 面包屑 + 搜索、集群状态、任务、通知、账户），其下「侧栏 + 工作区」一行。`JianManager` 品牌固定在顶栏左端品牌区（宽度与侧栏同步、右缘对齐连线），主题入口固定在侧栏底部。左侧导航只放跨服务器或平台级入口（平台首页 / 服务器 / 群组网络 / 观测 / 平台管理）。原页眉节点作用域下拉已随顶栏贯通下线（ADR-071），其 `selectedNodeId` 数据面保留、改由全部服务器页自带节点筛选驱动，仍联动命令面板实例结果与创建实例默认节点。单服能力默认归入 `/instances/:id` 的服务器统一控制台；FR-166 可组合画布、FR-167 超级工作台、FR-168 导播台作为高级拼屏/监看能力保留，不作为单服默认入口。
 
@@ -1357,7 +1375,7 @@ tmux 前缀键或键盘复制模式**。它与 `/super` 的鼠标画布、`/dire
   - **业务 / 经济 / 背包（JBIS）** — `BusinessSegment` / `EconomySegment` / `InventorySegment`
   - **Bot** — 该实例关联的 Bot（`BotSegment`）
 - **快捷预设**（原 Tab 降级而来，个人级 localStorage）：内置「运维台」（默认 = 大终端 + 状态 + 资源）/ 纯终端 / 资源；可「另存为」自定义预设。
-- **备份** 仍可经实例列表/详情操作入口与既有 `useBackups` API 使用（不再占工作区固定 Tab）。
+- **备份** 仍可经实例列表/详情操作入口与既有 `useBackups` API 使用（不再占工作区固定 Tab）。FR-599 世界/插件持久数据备份面板 `WorldBackupPanel`（控制台备份分区入口，亦可直达 `/backups?instanceId=<id>&tab=world`）：策略表单按 `revision` 乐观锁编辑（世界/插件目录清单、渠道、密码引用名、周期与保留数——保留启用/收紧/换渠道时前端弹 DangerConfirm 样式的二次确认并携带 `confirmRetention`），运行历史表展示触发方式/状态/快照标识/文件数/逻辑与新增字节/保留结果/错误码，手动「立即备份」触发后经任务中心跟踪；非平台管理员只见置空的密码引用字段，国际化文案经 i18n 资源下发。
 
 #### 创建实例（对话框）
 
@@ -1472,7 +1490,8 @@ Workspace 将 `/logs` 纳入固定视口路由，`PageShell fixed`、内容区�
 
 #### 其他页面
 
-- **备份 `/backups`**: 按实例分组的备份列表，支持创建/恢复/删除
+- **备份 `/backups`**: 按实例分组的备份列表，支持创建/恢复/删除；`?instanceId=<id>&tab=world` 直达 FR-599 世界备份面板（策略/运行历史/手动触发）
+- **GitHub 配置源 `/gitops/source`**（FR-582）位于观测与自动化域的配置管理入口，仅平台管理员可见。页面展示检查状态、触发方式、最近成功版本和限流时的最早重试时间。更换仓库或分支后清空旧版本，失败时保留同一绑定的历史结果并提示异常。
 - **模板 `/templates`**: 服务端模板列表，平台管理员可管理
 - **审计日志 `/audit`**: 操作日志表格，按用户/操作/时间筛选
 - **设置 `/settings`**: 系统设置（仅平台管理员）；页面按外观、日志、运行时、网络、备份、邀请邮件、安全 / 系统共 7 类展示。DB 覆盖优先级为 DB > env > YAML；各键是否即时改变运行态以 `effectiveImmediately` 与对应消费链路为准（FR-063/405）
@@ -1911,6 +1930,7 @@ CP 与各 Worker 的**所有出站下载**统一收口到共享出站 HTTP 客�
 |---|---|---|
 | CP + Worker | `internal/platform/selfupdate.DownloadWith` | 自更新二进制下载（`Download` 保留为 DefaultClient 薄包装，生产走 `DownloadWith`） |
 | CP | `service.SelfUpdateService`（`resolveRelease`：GitHub Releases API / feed 回退 + CP 自升下载 + 升级前备份/回滚，FR-175/FR-182/ADR-036 §7/ADR-042；`EnsureWorkerAsset`：FR-190/FR-278 Worker 二进制解析顺序 本地缓存 > CP 内嵌物化 > 远程 feed，见 ADR-062） | 更新源解析（默认 GitHub Releases，feed 回退）+ CP 自身升级/回滚 + Worker 二进制分发（内嵌优先，安装/升级同版本 Worker 不出网） |
+| CP | `gitops.Service`（FR-582） | 只读查询 `api.github.com` 的分支和提交，使用共享出站代理且拒绝重定向。验签和匹配通过的通知按修订与投递 ID 去重，单进程在 24 小时内最多保存 4096 项。通知、轮询和手动检查复用同步器。网络等待在事务外，观测与状态在同一事务内按修订写入。历史目标为 4096 项，保护当前成功版本，每次成功最多清理 64 项。重启后轮询遵守原限流截止时间。全程无需 Worker 或文件检出。 |
 | CP | `service.CoreService` | PaperMC API 与 Sponge 官方 Maven metadata 解析服务端核心版本/构建 |
 | CP | `service.AssetService.IngestFromURL` | 远端制品（服务端核心等）下载入库 |
 | Worker | `grpc.Server.UpgradeWorker` | Worker 升级二进制下载；FR-190 起下载 URL 由 CP-local `/worker-assets/:version/:os/:arch/worker?token=...` 提供，Worker 无需访问公网 release 源 |
@@ -1948,6 +1968,8 @@ proxy:
 **开发**: `go run ./apps/control-plane --dev` + `pnpm --filter control-plane-web dev`（FR-283 pnpm workspace）
 **生产**: 多节点部署，Control Plane 一个 + Worker Node 多个
 **Docker**: `Dockerfile.control-plane` + `Dockerfile.worker` + `docker-compose.yml`
+
+节点 gRPC 可在原端口启用单向 TLS。Worker 注册、心跳、隧道和辅助上报共用控制面证书与服务名验证策略。旧配置保留明文连接，只有实际回环或 `grpc.trusted_cidrs` 显式列出的私网允许明文世界备份。配置和切换流程见[部署说明](DEPLOY.md)及[反向隧道决策](adr/081-reverse-tunnel-only-node-authentication.md)。
 
 ### 12.1 构建与发布管线（GitHub Actions，FR-173，见 ADR-036 / ADR-108）
 
@@ -2020,6 +2042,13 @@ ADR-108 追加修订 ADR-036 的版本来源、Bot Worker 内嵌资产与发布�
 - 入库即算 sha256+md5；调用方提供期望校验和则比对，不符拒收。
 - 同 `(type, sha256)` 命中 → 复用记录并刷新 `last_used_at`，不重复落盘。
 - 入口：multipart 上传 / 从本地路径登记 / 下载入库（`IngestFromURL`，供 FR-034 建服取核心复用）。
+
+### 14.2a 服务端版本目录（FR-589）
+
+- `ArtifactCatalogService` 复用 `AssetService` 的本地内容寻址存储和数据库。核心与插件资产左连接版本表，未登记项保留原 ID、名称和标签。目录和通用制品版本均保留版本原文，以 SHA-256 摘要参与唯一键，既有探针、客户端及回滚引用不改号。
+- 启动按批核对文件类型及大小，已知损坏的文件须核对摘要后才恢复。列表按页聚合 `instance_binary_bindings` 的当前和回滚计数。登记及幂等重试在事务外验证文件内容，在事务内复核资产身份。唯一冲突后重读原版本，同摘要幂等，异摘要拒绝。
+- 本地热存储的核心或插件丢失后，重新上传同类型同摘要的内容可原位补回，保留原扩展名、版本和引用。已有不同内容时拒绝覆盖。重传成功或删除后同步更新可用状态。
+- 核心与插件的登记和删除先取得同一资产的写资格。SQLite 先做不改变主键的更新再读行，MySQL 使用 `FOR UPDATE`。确认旧引用以及目录引用均为空才允许删除，物理清理在事务提交后进行。存量未整理项不生成引用。控制面现有数据库启动入口仍为 SQLite。
 
 ### 14.3 生命周期与引用保护
 - `storage_state`(hot/archived/external) + `storage_backend`(local/s3) + `storage_channel_id` 驱动归档/外置；**位置由记录自述，不由全局状态推断**（FR-347）。归档只改状态与位置，DB 记录与引用（sha256）不变。

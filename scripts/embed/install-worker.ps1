@@ -43,6 +43,10 @@ function Install-JianManagerWorker {
         [string]$DataDir = "",
         # Worker WS 终端端口（默认 9102）。
         [int]$WsPort = 9102,
+        # 仅信任本机预置的 CA 或系统根，不通过安装脚本下载信任锚。
+        [switch]$GrpcTls,
+        [ValidateNotNullOrEmpty()][string]$GrpcTlsCAFile,
+        [ValidateNotNullOrEmpty()][string]$GrpcTlsServerName,
         # 注册 Windows 服务（开机自启、常驻自连）。
         [switch]$Service,
         # 只下载/准备二进制，不上线。
@@ -55,6 +59,21 @@ function Install-JianManagerWorker {
 
     $ErrorActionPreference = "Stop"
     if (-not $DataDir) { $DataDir = Join-Path $InstallDir "data" }
+
+    # 前台与 Windows 服务共用一套入参。未显式设置时让已有的 worker.yml 继续生效。
+    $tlsEnv = @{
+        JIANMANAGER_GRPC_TLS_ENABLED = $env:JIANMANAGER_GRPC_TLS_ENABLED
+        JIANMANAGER_GRPC_TLS_CA_FILE = $env:JIANMANAGER_GRPC_TLS_CA_FILE
+        JIANMANAGER_GRPC_TLS_SERVER_NAME = $env:JIANMANAGER_GRPC_TLS_SERVER_NAME
+    }
+    if ($GrpcTls) { $tlsEnv.JIANMANAGER_GRPC_TLS_ENABLED = 'true' }
+    if ($GrpcTlsCAFile -or $GrpcTlsServerName) {
+        if ($tlsEnv.JIANMANAGER_GRPC_TLS_ENABLED -notin @('1', 't', 'true')) {
+            throw "指定 CA 或服务名需要同时开启 -GrpcTls"
+        }
+        if ($GrpcTlsCAFile) { $tlsEnv.JIANMANAGER_GRPC_TLS_CA_FILE = $GrpcTlsCAFile }
+        if ($GrpcTlsServerName) { $tlsEnv.JIANMANAGER_GRPC_TLS_SERVER_NAME = $GrpcTlsServerName }
+    }
 
     if ($DownloadOnly -and $SkipDownload) {
         throw "-DownloadOnly 与 -SkipDownload 互斥"
@@ -218,12 +237,15 @@ function Install-JianManagerWorker {
         New-Service -Name $svcName -BinaryPathName $binArgs -DisplayName "JianManager Worker Node" -StartupType Automatic | Out-Null
         # 服务进程环境注入上线入参（首次自配 setup 用；token 一次性）。
         $envEntries = @(
-            "JIANMANAGER_CONTROL_PLANE=$ControlPlane",
+            "JIANMANAGER_CONTROL_PLANE_GRPC=$ControlPlane",
             "JIANMANAGER_ENROLL_TOKEN=$Token",
             "JIANMANAGER_WS_PORT=$WsPort",
             "JIANMANAGER_DATA_DIR=$DataDir"
         )
         if ($Name) { $envEntries += "JIANMANAGER_NODE_NAME=$Name" }
+        foreach ($key in $tlsEnv.Keys) {
+            if ($tlsEnv[$key]) { $envEntries += "$key=$($tlsEnv[$key])" }
+        }
         $svcKey = "HKLM:\SYSTEM\CurrentControlSet\Services\$svcName"
         Set-ItemProperty -Path $svcKey -Name "Environment" -Value $envEntries -Type MultiString
         Start-Service -Name $svcName
@@ -234,11 +256,21 @@ function Install-JianManagerWorker {
         # 前台上线：CP/节点名/WS 端口经参数传，token 仅经 env（不出现在进程命令行参数里）。
         $wargs = @("--control-plane", $ControlPlane, "--ws-port", "$WsPort", "--data-dir", $DataDir)
         if ($Name) { $wargs += @("--name", $Name) }
-        $env:JIANMANAGER_ENROLL_TOKEN = $Token
+        $previousEnv = @{}
         Push-Location $InstallDir
         try {
+            foreach ($key in $tlsEnv.Keys) {
+                if ($tlsEnv[$key]) {
+                    $previousEnv[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
+                    [Environment]::SetEnvironmentVariable($key, $tlsEnv[$key], 'Process')
+                }
+            }
+            $env:JIANMANAGER_ENROLL_TOKEN = $Token
             & $binPath @wargs
         } finally {
+            foreach ($key in $previousEnv.Keys) {
+                [Environment]::SetEnvironmentVariable($key, $previousEnv[$key], 'Process')
+            }
             Pop-Location
             Remove-Item Env:JIANMANAGER_ENROLL_TOKEN -ErrorAction SilentlyContinue
         }

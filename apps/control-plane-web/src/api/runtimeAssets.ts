@@ -1,5 +1,5 @@
 import type { AxiosProgressEvent } from 'axios'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import api from '@/api/client'
 
 /** 
@@ -131,7 +131,7 @@ export function useDeleteAsset() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (assetId: number) => api.delete(`/assets/${assetId}`),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['runtime-assets-overview'] }),
+    onSuccess: () => invalidateAssetViews(qc),
   })
 }
 
@@ -168,6 +168,14 @@ export function useImportAsset() {
       })
       return data
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['runtime-assets-overview'] }),
+    onSuccess: () => invalidateAssetViews(qc),
   })
+}
+
+/** 导入和删除都可能改变待整理项，两个页面的缓存需要同时刷新。 */
+function invalidateAssetViews(qc: QueryClient) {
+  return Promise.all([
+    qc.invalidateQueries({ queryKey: ['runtime-assets-overview'] }),
+    qc.invalidateQueries({ queryKey: ['artifact-catalog'] }),
+  ])
 }

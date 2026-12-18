@@ -98,11 +98,13 @@ func (s *Server) CreateBackup(ctx context.Context, req *workerpb.CreateBackupReq
 // RestoreBackup 按 rel_paths 顺序回放归档到实例工作目录（全量基在前，增量依次覆盖）。
 // 远程归档（storage 非空且 type!=local）先据 storage_keys 拉回本地再回放。
 func (s *Server) RestoreBackup(ctx context.Context, req *workerpb.RestoreBackupRequest) (*workerpb.RestoreBackupResponse, error) {
-	inst, ok := s.manager.GetInstance(req.InstanceUuid)
-	if !ok {
-		return &workerpb.RestoreBackupResponse{Success: false, Error: fmt.Sprintf("实例 %s 未注册", req.InstanceUuid)}, nil
+	// 从下载前到最后一个增量回放完毕都持有同一份实例占用，避免世界备份采到恢复中间态。
+	workDir, release, err := s.manager.BeginBackupRestore(ctx, req.GetInstanceUuid())
+	if err != nil {
+		return &workerpb.RestoreBackupResponse{Error: err.Error()}, nil
 	}
-	workDir := strings.TrimSpace(inst.WorkDir)
+	defer release()
+	workDir = strings.TrimSpace(workDir)
 	if workDir == "" {
 		return &workerpb.RestoreBackupResponse{Success: false, Error: "实例工作目录为空"}, nil
 	}

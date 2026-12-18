@@ -29,7 +29,7 @@ func newAssetSvc(t *testing.T) (*AssetService, *dataroot.Root) {
 	if sqlDB, derr := db.DB(); derr == nil {
 		t.Cleanup(func() { _ = sqlDB.Close() })
 	}
-	require.NoError(t, db.AutoMigrate(&model.Asset{}, &model.ClientChannel{}, &model.ClientVersion{}))
+	require.NoError(t, db.AutoMigrate(&model.Asset{}, &model.ClientChannel{}, &model.ClientVersion{}, &model.InstanceBinaryBinding{}, &model.ArtifactCatalogVersion{}))
 	root, err := dataroot.Init(filepath.Join(t.TempDir(), "data"))
 	require.NoError(t, err)
 	return NewAssetService(db, root), root

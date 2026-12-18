@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -128,6 +129,12 @@ func AutoMigrate(db *gorm.DB) error {
 		return err
 	}
 
+	// 摘要列必须先于 AutoMigrate 落到存量表：AutoMigrate 只会按模型追加 NOT NULL 新列，
+	// 非空表上没有默认值会失败；先手工加可空列并完成回填，后续 AutoMigrate 只管对齐。
+	if err := prepareIdentityDigestColumns(db); err != nil {
+		return err
+	}
+
 	if err := db.AutoMigrate(
 		&model.User{},
 		&model.UserInvitation{},
@@ -221,9 +228,13 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.ScheduleExecutionLog{},
 		&model.Backup{},
 		&model.BackupStorage{},
+		&model.WorldBackupPolicy{},
+		&model.WorldBackupRun{},
 		&model.Template{},
 		&model.AuditLog{},
 		&model.InstanceConfigVersion{},
+		&model.GitOpsSource{},
+		&model.GitOpsObservation{},
 		// 受管配置项来源登记表：二态来源（内联/文件引用）。
 		&model.InstanceConfigSource{},
 		// 实例滚动/分批/灰度编排会话。
@@ -241,6 +252,7 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.ConfigDeliveryRollback{},
 		&model.FileVersion{},
 		&model.Asset{},
+		&model.ArtifactCatalogVersion{},
 		// 通用制品版本库：逻辑包/来源/版本映射到既有 Asset CAS，首个接入为 ServerProbe。
 		&model.ArtifactPackage{},
 		&model.ArtifactSource{},
@@ -340,7 +352,8 @@ func AutoMigrate(db *gorm.DB) error {
 	if err := migrateScopedUniqueIndexes(db); err != nil {
 		return err
 	}
-	if err := migrateArtifactVersionSourceVersionIndex(db); err != nil {
+	// 三张身份表共用同一套索引检查，也覆盖旧版探针误建的单来源唯一索引。
+	if err := migrateIdentityDigestIndexes(db); err != nil {
 		return err
 	}
 	// §5.2 / §6.1：助手 run 的两个部分唯一索引（单会话单活跃 run、提交幂等键）。
@@ -1216,42 +1229,277 @@ WHERE state IN ('%s','%s') AND %s <> ''
 	return nil
 }
 
-const artifactVersionSourceVersionIndexName = "idx_artifact_versions_source_version" // migrateArtifactVersionSourceVersionIndex 修复首版遗漏 Version 字段的唯一索引。
-// 来源已从属于制品包，故同一来源内只允许一个同名版本，允许同一来源有多个不同版本。
-func migrateArtifactVersionSourceVersionIndex(db *gorm.DB) error {
-	if !db.Migrator().HasTable(&model.ArtifactVersion{}) {
-		return nil
+const artifactVersionSourceVersionIndexName = "idx_artifact_versions_source_version"
+
+type identityDigestMigration struct {
+	model      any
+	table      string
+	digest     string
+	text       string
+	index      string
+	keyColumns []string
+}
+
+var identityDigestMigrations = []identityDigestMigration{
+	{&model.GitOpsObservation{}, "gitops_observations", "branch_digest", "branch", "uniq_gitops_observation",
+		[]string{"owner", "repo", "branch_digest", "commit_sha"}},
+	{&model.ArtifactCatalogVersion{}, "artifact_catalog_versions", "version_digest", "version", "idx_catalog_identity",
+		[]string{"type", "package_key", "source_key", "version_digest"}},
+	{&model.ArtifactVersion{}, "artifact_versions", "version_digest", "version", artifactVersionSourceVersionIndexName,
+		[]string{"source_id", "version_digest"}},
+}
+
+const identityDigestMigrationTable = "identity_digest_migrations"
+
+// 旧迁移可能在索引与列型都正确时遗留非空错摘要，必须额外记录每张表完成过原文校验。
+func identityDigestMigrationMarked(db *gorm.DB, table string) (bool, error) {
+	var count int64
+	if err := db.Table(identityDigestMigrationTable).Where("table_name = ?", table).Count(&count).Error; err != nil {
+		return false, fmt.Errorf("读取 %s 身份摘要迁移标记失败: %w", table, err)
 	}
-	correct, err := artifactVersionSourceVersionIndexIsCorrect(db)
+	return count != 0, nil
+}
+
+func (m identityDigestMigration) digestColumn(db *gorm.DB) (exists, required bool, err error) {
+	columns, err := db.Migrator().ColumnTypes(m.model)
+	if err != nil {
+		return false, false, fmt.Errorf("读取 %s 列定义失败: %w", m.table, err)
+	}
+	for _, column := range columns {
+		if strings.EqualFold(column.Name(), m.digest) {
+			nullable, known := column.Nullable()
+			return true, known && !nullable, nil
+		}
+	}
+	return false, false, nil
+}
+
+// prepareIdentityDigestColumns 为存量身份表补可空摘要列、核对摘要并保留歧义行。
+// 迁移完成标记在 AutoMigrate 对齐列并重建索引之后才写入；标记存在且结构正常时
+// 启动只检查元数据，不重新遍历整张业务表。
+func prepareIdentityDigestColumns(db *gorm.DB) error {
+	if err := db.Exec(`CREATE TABLE IF NOT EXISTS identity_digest_migrations (
+		table_name VARCHAR(64) NOT NULL PRIMARY KEY, completed_at DATETIME NOT NULL)`).Error; err != nil {
+		return fmt.Errorf("创建身份摘要迁移标记表失败: %w", err)
+	}
+	for _, m := range identityDigestMigrations {
+		if !db.Migrator().HasTable(m.model) {
+			continue
+		}
+		if err := m.prepare(db); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (m identityDigestMigration) prepare(db *gorm.DB) error {
+	exists, required, err := m.digestColumn(db)
+	if err != nil {
+		return err
+	}
+	correct, err := identityDigestIndexIsCorrect(db, m.model, m.index, m.keyColumns)
+	if err != nil {
+		return err
+	}
+	marked, err := identityDigestMigrationMarked(db, m.table)
+	if err != nil {
+		return err
+	}
+	if marked {
+		if required && correct {
+			return nil
+		}
+		// 先撤回失效的完成标记，中断后即使结构已恢复，也要重新核对存量。
+		if err := db.Exec("DELETE FROM identity_digest_migrations WHERE table_name = ?", m.table).Error; err != nil {
+			return fmt.Errorf("清除 %s 失效的迁移标记失败: %w", m.table, err)
+		}
+	}
+	if err := m.checkDuplicates(db); err != nil {
+		return err
+	}
+	if !exists {
+		if err := db.Exec(fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s char(64)", m.table, m.digest)).Error; err != nil {
+			return fmt.Errorf("为 %s 补摘要列失败: %w", m.table, err)
+		}
+	}
+	needsUpdate, err := m.scanDigests(db, false)
+	if err != nil {
+		return err
+	}
+	// 先移除旧索引，避免 MySQL 按默认排序规则转换二进制列时误合并大小写不同的版本。
+	// 两行错摘要互换时也须临时移除摘要索引，否则写回第一行就会违反旧约束。
+	if (!correct || needsUpdate) && db.Migrator().HasIndex(m.model, m.index) {
+		if err := db.Migrator().DropIndex(m.model, m.index); err != nil {
+			return fmt.Errorf("移除旧身份索引 %s 失败: %w", m.index, err)
+		}
+	}
+	if needsUpdate {
+		if _, err := m.scanDigests(db, true); err != nil {
+			return err
+		}
+	}
+	// 自动迁移不会把已有可空列收紧，必须在回填后显式对齐，防止空值绕过唯一键。
+	if !required {
+		if err := db.Migrator().AlterColumn(m.model, m.digest); err != nil {
+			return fmt.Errorf("设置 %s 摘要非空约束失败: %w", m.table, err)
+		}
+	}
+	return nil
+}
+
+// 在改表前按原文的字节分组，让数据库检查跨批重复而无需在进程中保留全部身份。
+// 只返回首组冲突的主键范围，不把原文和整组记录写入日志。
+func (m identityDigestMigration) checkDuplicates(db *gorm.DB) error {
+	columns := strings.Replace(strings.Join(m.keyColumns, ", "), m.digest, "HEX("+m.text+")", 1)
+	var conflict struct{ FirstID, LastID uint64 }
+	result := db.Table(m.table).Select("MIN(id) AS first_id, MAX(id) AS last_id").
+		Group(columns).Having("COUNT(*) > 1").Order("MIN(id)").Limit(1).Scan(&conflict)
+	if result.Error != nil {
+		return fmt.Errorf("检查 %s 重复身份失败: %w", m.table, result.Error)
+	}
+	if result.RowsAffected != 0 {
+		return fmt.Errorf("%s 第 %d 和 %d 行身份重复，已保留全部记录与引用，请核实原文后重试", m.table, conflict.FirstID, conflict.LastID)
+	}
+	return nil
+}
+
+const identityDigestBatchSize = 256
+
+// scanDigests 先只读核对原文，确认没有数值化等不可逆变化之后才允许修复摘要。
+// 每批单独提交，中断后按主键重新校验，只写尚未修复的行，保留业务更新时间。
+func (m identityDigestMigration) scanDigests(db *gorm.DB, repair bool) (bool, error) {
+	type digestRow struct {
+		ID       uint64
+		Original string
+		Digest   string
+		Lost     bool
+	}
+	columns := fmt.Sprintf("id, %s AS original, %s AS digest", m.text, m.digest)
+	if db.Dialector.Name() == "sqlite" {
+		// 旧二进制声明在 SQLite 具备数值亲和性，先检查存储类型，避免扫描到字符串后丢失证据。
+		columns += fmt.Sprintf(", typeof(%s) IN ('integer','real') AS lost", m.text)
+	}
+	var lastID uint64
+	var mismatch bool
+	for {
+		var rows []digestRow
+		query := db.Table(m.table).Select(columns).Order("id").Limit(identityDigestBatchSize)
+		if lastID != 0 {
+			query = query.Where("id > ?", lastID)
+		}
+		if err := query.Scan(&rows).Error; err != nil {
+			return false, fmt.Errorf("读取 %s 原文失败: %w", m.table, err)
+		}
+		if len(rows) == 0 {
+			return mismatch, nil
+		}
+		lastID = rows[len(rows)-1].ID
+		var changes []digestRow
+		for _, row := range rows {
+			if row.Lost || row.Original == "" || !utf8.ValidString(row.Original) {
+				return false, fmt.Errorf("%s 第 %d 行 %s 原文已数值化、缺失或无效，无法无损还原，请核实后重试", m.table, row.ID, m.text)
+			}
+			if expected := model.IdentityDigest(row.Original); expected != row.Digest {
+				mismatch = true
+				row.Digest = expected
+				changes = append(changes, row)
+			}
+		}
+		if repair && len(changes) != 0 {
+			if err := db.Transaction(func(tx *gorm.DB) error {
+				for _, row := range changes {
+					if err := tx.Table(m.table).Where("id = ?", row.ID).UpdateColumn(m.digest, row.Digest).Error; err != nil {
+						return fmt.Errorf("更正 %s 第 %d 行摘要失败: %w", m.table, row.ID, err)
+					}
+				}
+				return nil
+			}); err != nil {
+				return false, err
+			}
+		}
+		if len(rows) < identityDigestBatchSize {
+			return mismatch, nil
+		}
+	}
+}
+
+func ensureIdentityDigestIndex(db *gorm.DB, migration identityDigestMigration) error {
+	correct, err := identityDigestIndexIsCorrect(db, migration.model, migration.index, migration.keyColumns)
 	if err != nil {
 		return err
 	}
 	if correct {
 		return nil
 	}
-	if db.Migrator().HasIndex(&model.ArtifactVersion{}, artifactVersionSourceVersionIndexName) {
-		if err := db.Migrator().DropIndex(&model.ArtifactVersion{}, artifactVersionSourceVersionIndexName); err != nil {
-			return fmt.Errorf("删除错误的制品版本唯一索引失败: %w", err)
+	if db.Migrator().HasIndex(migration.model, migration.index) {
+		if err := db.Migrator().DropIndex(migration.model, migration.index); err != nil {
+			return fmt.Errorf("删除旧身份唯一索引 %s 失败: %w", migration.index, err)
 		}
 	}
-	if err := db.Migrator().CreateIndex(&model.ArtifactVersion{}, artifactVersionSourceVersionIndexName); err != nil {
-		return fmt.Errorf("创建制品来源版本唯一索引失败: %w", err)
+	if err := db.Migrator().CreateIndex(migration.model, migration.index); err != nil {
+		return fmt.Errorf("重建身份唯一索引 %s 失败: %w", migration.index, err)
 	}
 	return nil
 }
 
-func artifactVersionSourceVersionIndexIsCorrect(db *gorm.DB) (bool, error) {
-	indexes, err := db.Migrator().GetIndexes(&model.ArtifactVersion{})
+// migrateIdentityDigestIndexes 归正身份表的联合唯一索引列组成，并在结构核对通过后写入完成标记。
+func migrateIdentityDigestIndexes(db *gorm.DB) error {
+	for _, m := range identityDigestMigrations {
+		if !db.Migrator().HasTable(m.model) {
+			continue
+		}
+		if err := ensureIdentityDigestIndex(db, m); err != nil {
+			return err
+		}
+		marked, err := identityDigestMigrationMarked(db, m.table)
+		if err != nil {
+			return err
+		}
+		if marked {
+			continue
+		}
+		_, required, err := m.digestColumn(db)
+		if err != nil {
+			return err
+		}
+		if !required {
+			return fmt.Errorf("%s 摘要列缺少非空约束", m.table)
+		}
+		mismatch, err := m.scanDigests(db, false)
+		if err != nil {
+			return err
+		}
+		if mismatch {
+			return fmt.Errorf("%s 摘要与原文不符，未记录迁移完成", m.table)
+		}
+		if err := db.Exec("INSERT INTO identity_digest_migrations (table_name, completed_at) VALUES (?, ?)", m.table, time.Now().UTC()).Error; err != nil {
+			return fmt.Errorf("写入 %s 身份摘要迁移标记失败: %w", m.table, err)
+		}
+	}
+	return nil
+}
+
+func identityDigestIndexIsCorrect(db *gorm.DB, m any, name string, expected []string) (bool, error) {
+	indexes, err := db.Migrator().GetIndexes(m)
 	if err != nil {
-		return false, fmt.Errorf("读取制品版本索引失败: %w", err)
+		return false, fmt.Errorf("读取身份索引失败: %w", err)
 	}
 	for _, index := range indexes {
-		if index.Name() != artifactVersionSourceVersionIndexName {
+		if index.Name() != name {
 			continue
 		}
 		unique, known := index.Unique()
 		columns := index.Columns()
-		return known && unique && len(columns) == 2 && columns[0] == "source_id" && columns[1] == "version", nil
+		if !known || !unique || len(columns) != len(expected) {
+			return false, nil
+		}
+		for i := range expected {
+			if !strings.EqualFold(columns[i], expected[i]) {
+				return false, nil
+			}
+		}
+		return true, nil
 	}
 	return false, nil
 }
