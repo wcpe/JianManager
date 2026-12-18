@@ -9,6 +9,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	"github.com/wcpe/JianManager/proto/workerpb"
@@ -16,6 +17,12 @@ import (
 
 // reportTimeout 单次上报的超时上限（与心跳单次发送同量级）。
 const reportTimeout = 10 * time.Second
+
+// nodeUUIDHeader / nodeSecretHeader 节点身份 gRPC metadata header 名（与 CP 侧约定一致）。
+const (
+	nodeUUIDHeader   = "node-uuid"
+	nodeSecretHeader = "node-secret"
+)
 
 // Snapshot 一条待上报的崩溃快照。
 type Snapshot struct {
@@ -80,8 +87,11 @@ func (r *Reporter) report(snap Snapshot) {
 	}
 	defer conn.Close()
 
+	// 节点身份经 metadata 出示（CP 侧统一节点鉴权拦截器要求 metadata；
+	// 请求体里的字段保留兼容老 CP）。
 	ctx, cancel := context.WithTimeout(context.Background(), reportTimeout)
 	defer cancel()
+	ctx = metadata.AppendToOutgoingContext(ctx, nodeUUIDHeader, nodeUUID, nodeSecretHeader, nodeSecret)
 
 	_, err = workerpb.NewWorkerServiceClient(conn).ReportCrashSnapshot(ctx, &workerpb.ReportCrashSnapshotRequest{
 		NodeUuid:         nodeUUID,

@@ -13,6 +13,7 @@ import {
   keyCategory,
   validateSettingDraft,
   hasInvalidDraft,
+  MAX_CREDENTIAL_TTL_MS,
   MAX_DIRECT_PROBE_TIMEOUT_MS,
   type DraftDiffItem,
 } from './settings-form'
@@ -129,6 +130,31 @@ describe('MAX_DIRECT_PROBE_TIMEOUT_MS（与后端 directprobe.MaxTimeout 同值�
   })
 })
 
+describe('MAX_CREDENTIAL_TTL_MS（凭证与审批有效期上界 365 天，与后端 validateSettingValue 同界）', () => {
+  it('上界为 365 天，且边界恰好可接受、多 1ms 即拒绝', () => {
+    expect(MAX_CREDENTIAL_TTL_MS).toBe(365 * 24 * 3_600_000)
+    expect(validateSettingDraft('jwt.access_ttl', '15m')).toBeUndefined()
+    expect(validateSettingDraft('jwt.refresh_ttl', '168h')).toBeUndefined()
+    expect(validateSettingDraft('oauth.auth_code_ttl', '60s')).toBeUndefined()
+    expect(validateSettingDraft('oauth.access_token_ttl', '1h')).toBeUndefined()
+    expect(validateSettingDraft('oauth.refresh_token_ttl', '720h')).toBeUndefined()
+    expect(validateSettingDraft('approval.ticket_ttl', '24h')).toBeUndefined()
+    // 365 天恰好可接受；多 1ms 拒
+    expect(validateSettingDraft('jwt.refresh_ttl', '8760h')).toBeUndefined()
+    expect(validateSettingDraft('jwt.refresh_ttl', '31536000001ms')).toBe(
+      'settings.invalidCredentialTtl',
+    )
+    expect(validateSettingDraft('oauth.refresh_token_ttl', '8761h')).toBe(
+      'settings.invalidCredentialTtl',
+    )
+    // 非法值：非 duration / 非正 / 缺单位
+    expect(validateSettingDraft('jwt.access_ttl', 'abc')).toBe('settings.invalidDuration')
+    expect(validateSettingDraft('jwt.access_ttl', '0s')).toBe('settings.invalidDuration')
+    expect(validateSettingDraft('jwt.access_ttl', '30')).toBe('settings.invalidDuration')
+    expect(validateSettingDraft('approval.ticket_ttl', '-5m')).toBe('settings.invalidDuration')
+  })
+})
+
 describe('keyCategory（github.token 归网络类，与出站代理同面板）', () => {
   it('github.token 落 network，其余前缀规则不变', () => {
     expect(keyCategory('github.token')).toBe('network')
@@ -200,7 +226,15 @@ describe('keyCategory 与后端可编辑键的契约', () => {
     expect(keyCategory('bot_reclaim.auto_reclaim')).toBe('policy')
     expect(keyCategory('snapshot.retention_days')).toBe('backup')
     expect(keyCategory('runtime.mirror.nodejs')).toBe('runtime')
+    // 凭证与审批有效期（可编辑）归运行策略，不落进只读的 security
+    expect(keyCategory('oauth.auth_code_ttl')).toBe('policy')
+    expect(keyCategory('oauth.access_token_ttl')).toBe('policy')
+    expect(keyCategory('oauth.refresh_token_ttl')).toBe('policy')
+    expect(keyCategory('approval.ticket_ttl')).toBe('policy')
+    expect(keyCategory('jwt.access_ttl')).toBe('policy')
+    expect(keyCategory('jwt.refresh_ttl')).toBe('policy')
     // 只读键仍须归 security，否则会把不可编辑项渲染成输入框
     expect(keyCategory('server.host')).toBe('security')
+    expect(keyCategory('server.dev_mode')).toBe('security')
   })
 })

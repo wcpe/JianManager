@@ -350,6 +350,8 @@ func setupTestRouterFull(db *gorm.DB, pool *cpgrpc.ClientPool, beaconSync *servi
 		ImportServer:  service.NewImportServerService(db, pool, instanceSvc),
 		// Agent Token 策略真源（388）：测试路由需挂 agent 管理/运维面。
 		AgentToken: service.NewAgentTokenService(db),
+		// 用户自助令牌（jmut_）：与生产同构接线，混合鉴权端点（/stats、业务流）才可测。
+		UserToken: service.NewUserTokenService(db, authzSvc),
 		// Agent 调用流水：Ops 读+写记流水；Token 列表 callCount24h。
 		AgentCallLog: service.NewAgentCallLogService(db),
 		// 对外只读统计契约：六组 /stats/* 端点。

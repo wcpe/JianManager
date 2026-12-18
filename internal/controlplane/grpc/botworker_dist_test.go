@@ -30,22 +30,20 @@ func newBotDistHandler(t *testing.T) (*cpgrpc.ControlPlaneHandler, *model.Node) 
 	return cpgrpc.NewControlPlaneHandler(db, cpgrpc.NewClientPool()), node
 }
 
-// TestFetchBotWorkerArchive_AuthRejects 身份缺失/伪造一律拒（：与重注册同源校验）。
+// TestFetchBotWorkerArchive_AuthRejects 身份校验由 UnaryNodeAuthInterceptor 统一完成
+// （缺身份 Unauthenticated / 错 secret 或未知 uuid PermissionDenied，见 node_auth_test.go）；
+// 本用例守 handler 的「无身份上下文即拒绝」兜底与合法身份可服务。
 func TestFetchBotWorkerArchive_AuthRejects(t *testing.T) {
 	h, node := newBotDistHandler(t)
 
 	_, err := h.FetchBotWorkerArchive(context.Background(), &workerpb.FetchBotWorkerArchiveRequest{})
-	require.Equal(t, codes.Unauthenticated, status.Code(err), "空身份应 Unauthenticated")
+	require.Equal(t, codes.Unauthenticated, status.Code(err), "无身份上下文应 Unauthenticated（拦截器写入前）")
 
-	_, err = h.FetchBotWorkerArchive(context.Background(), &workerpb.FetchBotWorkerArchiveRequest{
-		NodeUuid: node.UUID, NodeSecret: "wrong",
-	})
-	require.Equal(t, codes.PermissionDenied, status.Code(err), "secret 不符应 PermissionDenied")
-
-	_, err = h.FetchBotWorkerArchive(context.Background(), &workerpb.FetchBotWorkerArchiveRequest{
-		NodeUuid: "ghost", NodeSecret: "s3cret",
-	})
-	require.Equal(t, codes.PermissionDenied, status.Code(err), "未知 uuid 应 PermissionDenied")
+	// 已认证身份下：正常服务（或降级分支由 ServeOrDegrade 覆盖）。
+	_, err = h.FetchBotWorkerArchive(
+		cpgrpc.WithNodeIdentity(context.Background(), &cpgrpc.NodeIdentity{NodeID: node.ID, UUID: node.UUID, Name: node.Name}),
+		&workerpb.FetchBotWorkerArchiveRequest{KnownSha256: "x"})
+	require.NoError(t, err)
 }
 
 // TestFetchBotWorkerArchive_ServeOrDegrade 合法身份按测试二进制的实际嵌入态分支断言：
@@ -53,9 +51,7 @@ func TestFetchBotWorkerArchive_AuthRejects(t *testing.T) {
 // 未注入（干净 checkout）→ Success=false + 可读原因（Worker 据此回退本地），而非 gRPC error。
 func TestFetchBotWorkerArchive_ServeOrDegrade(t *testing.T) {
 	h, node := newBotDistHandler(t)
-	resp, err := h.FetchBotWorkerArchive(context.Background(), &workerpb.FetchBotWorkerArchiveRequest{
-		NodeUuid: node.UUID, NodeSecret: node.Secret,
-	})
+	resp, err := h.FetchBotWorkerArchive(botDistCtx(node), &workerpb.FetchBotWorkerArchiveRequest{})
 	require.NoError(t, err)
 
 	m, embedded := cpembed.EmbeddedBotWorkerManifest()
@@ -70,10 +66,15 @@ func TestFetchBotWorkerArchive_ServeOrDegrade(t *testing.T) {
 	require.Equal(t, resp.Sha256, hex.EncodeToString(sum[:]), "下发字节与宣称指纹应自洽")
 
 	// known_sha256 命中：不回字节（省流语义）。
-	resp2, err := h.FetchBotWorkerArchive(context.Background(), &workerpb.FetchBotWorkerArchiveRequest{
-		NodeUuid: node.UUID, NodeSecret: node.Secret, KnownSha256: m.SHA256,
-	})
+	resp2, err := h.FetchBotWorkerArchive(botDistCtx(node), &workerpb.FetchBotWorkerArchiveRequest{KnownSha256: m.SHA256})
 	require.NoError(t, err)
 	require.True(t, resp2.Success)
 	require.Empty(t, resp2.Archive)
+}
+
+// botDistCtx 直调 handler 时模拟「拦截器已认证」。
+func botDistCtx(node *model.Node) context.Context {
+	return cpgrpc.WithNodeIdentity(context.Background(), &cpgrpc.NodeIdentity{
+		NodeID: node.ID, UUID: node.UUID, Name: node.Name,
+	})
 }

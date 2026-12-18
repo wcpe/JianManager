@@ -397,6 +397,10 @@ func (s *BusinessService) ProbeTools(instanceID uint) (*BusinessResult, error) {
 //
 // 这里与 MCP 执行器同用 ProbeInvocationDenial 而不是只判工具名：这是 Service 层，
 // 除 probe_diagnose 外还有别的调用方（HTTP 业务代理），只判名字会让它们绕过参数级限制。
+//
+// 开发模式（server.dev_mode）下这道只读门禁整体让路：与 MCP 侧 probe_diagnose 的
+// 放行口径一致——否则 MCP 层刚放行的 arthas 全族 / server_command 会在这里再被拒，
+// 页眉提示的「探针诊断工具全部放开」与实际可调性不符。
 func (s *BusinessService) ProbeDiagnose(instanceID uint, name string, arguments map[string]any) (*BusinessResult, error) {
 	// 开发模式下门禁整体让路：与 MCP 侧 probe_diagnose 的放行口径一致。
 	if !s.devMode && !IsReadOnlyProbeInvocation(name, arguments) {

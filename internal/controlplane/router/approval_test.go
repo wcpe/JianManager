@@ -38,6 +38,12 @@ func TestRespondApprovalErr_AgentCannotDecideIs403(t *testing.T) {
 	require.Equal(t, "AGENT_CANNOT_DECIDE", b["error"])
 }
 
+func TestRespondApprovalErr_SelfDecisionIs403(t *testing.T) {
+	w, b := callApprovalErr(t, service.ErrApprovalSelfDecision)
+	require.Equal(t, 403, w.Code, "申请人自批必须 403")
+	require.Equal(t, "SELF_DECISION_FORBIDDEN", b["error"])
+}
+
 func TestRespondApprovalErr_StatusConflicts(t *testing.T) {
 	cases := []struct {
 		name string
@@ -99,4 +105,52 @@ func TestNormalizeApprovalListStatus(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestApprovalDecide_PlatformAdminSelfApprove 平台管理员可批准自己提交的票（handler 集成）。
+//
+// 审批约束自动化/Agent 代办；平台管理员在后台的人工操作代表真人本人，
+// 所以 decide 把 middleware.IsPlatformAdmin(c) 传给服务层。非管理员仍被 403 拦下。
+func TestApprovalDecide_PlatformAdminSelfApprove(t *testing.T) {
+	db := setupTestDB(t)
+	svc := service.NewApprovalService(db)
+	h := NewApprovalHandler(svc, nil, nil)
+
+	tk, _, err := svc.SubmitApproval(service.SubmitApprovalParams{
+		ApplicantUserID: 1, ApplicantKind: model.ApprovalApplicantHuman,
+		Action: "instance_stop", TargetType: "instance", TargetID: "7",
+		Payload: map[string]any{"id": 7}, Reason: "自测",
+	})
+	require.NoError(t, err)
+
+	// 平台管理员（access.IsPlatformAdmin=true）：自批放行 → 200。
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/approvals/"+itoa(tk.ID)+"/approve", nil)
+	c.Params = gin.Params{{Key: "id", Value: itoa(tk.ID)}}
+	c.Set("access", &service.UserAccess{UserID: 1, IsPlatformAdmin: true})
+	h.Approve(c)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	var got model.ApprovalTicket
+	require.NoError(t, db.First(&got, tk.ID).Error)
+	require.Equal(t, model.ApprovalStatusExecuting, got.Status)
+
+	// 非管理员（同申请人、无 IsPlatformAdmin）：自批必须 403 SELF_DECISION_FORBIDDEN。
+	tk2, _, err := svc.SubmitApproval(service.SubmitApprovalParams{
+		ApplicantUserID: 2, ApplicantKind: model.ApprovalApplicantHuman,
+		Action: "instance_stop", TargetType: "instance", TargetID: "7",
+		Payload: map[string]any{"id": 7}, Reason: "自测2",
+	})
+	require.NoError(t, err)
+	w2 := httptest.NewRecorder()
+	c2, _ := gin.CreateTestContext(w2)
+	c2.Request = httptest.NewRequest(http.MethodPost, "/approvals/"+itoa(tk2.ID)+"/approve", nil)
+	c2.Params = gin.Params{{Key: "id", Value: itoa(tk2.ID)}}
+	c2.Set("access", &service.UserAccess{UserID: 2, IsPlatformAdmin: false, Nodes: map[string]struct{}{"approval.decide": {}}})
+	h.Approve(c2)
+	require.Equal(t, http.StatusForbidden, w2.Code, w2.Body.String())
+	body := parseJSON(t, w2)
+	require.Equal(t, "SELF_DECISION_FORBIDDEN", body["error"])
 }

@@ -137,11 +137,14 @@ type OrphanRuntimeIngester interface {
 
 type ControlPlaneHandler struct {
 	workerpb.WorkerServiceServer
-	db          *gorm.DB
-	pool        *ClientPool
-	metrics     MetricIngester             // 时序指标入库（nil 时心跳不落时序）
-	tasks       TaskIngester               // 任务进度入库（nil 时心跳不落任务）
-	enroll      EnrollmentValidator        // enrollment token 校验消费（nil 时退化为自助注册）
+	db      *gorm.DB
+	pool    *ClientPool
+	metrics MetricIngester      // 时序指标入库（nil 时心跳不落时序）
+	tasks   TaskIngester        // 任务进度入库（nil 时心跳不落任务）
+	enroll  EnrollmentValidator // enrollment token 校验消费
+	// devMode 开发模式（server.dev_mode）：仅此模式下未注入 enrollment 校验器时
+	// 新节点注册退化为自助注册；生产（dev_mode=false）未注入即拒绝新节点（fail-closed）。
+	devMode     bool
 	proxy       NodeProxyResolver          // 节点期望代理解析（nil 时心跳响应不携带代理）
 	directProbe DirectProbeTimeoutResolver // MC 直探超时解析（nil 时心跳响应不携带直探超时）
 	// healthPolicy 实例健康巡检策略解析（nil 时心跳响应不携带巡检策略）。
@@ -205,10 +208,17 @@ func (h *ControlPlaneHandler) SetTaskIngester(t TaskIngester) {
 }
 
 // SetEnrollmentValidator 注入 enrollment token 校验器。
-// 注入后：新节点（name 未命中）注册必须携带有效 enrollment token；
-// 不注入则退化为行为（任何 name 均可自助注册），保证开发环境与既有部署零配置可用。
+// 注入后：新节点（name 未命中）注册必须携带有效 enrollment token。
+// 未注入时仅 dev_mode=true 允许退化（任何 name 可自助注册）；生产未注入 → 新节点注册被拒
+// （fail-closed，避免装配漏注入静默变成开放注册）。
 func (h *ControlPlaneHandler) SetEnrollmentValidator(v EnrollmentValidator) {
 	h.enroll = v
+}
+
+// SetDevMode 注入开发模式开关（装配层取 server.dev_mode）。
+// 只在「未注入 enrollment 校验器」的退化分支上有区分：dev 允许自助注册，生产拒绝。
+func (h *ControlPlaneHandler) SetDevMode(devMode bool) {
+	h.devMode = devMode
 }
 
 // SetNodeProxyResolver 注入节点期望代理解析器。
@@ -339,10 +349,18 @@ func (h *ControlPlaneHandler) reregisterExisting(node *model.Node, req *workerpb
 }
 
 // createNewNode 创建全新节点：凭有效 enrollment token 准入，
-// 换发全新 UUID/secret。未注入校验器（开发/既有部署零配置）则退化为自助注册。
+// 换发全新 UUID/secret。
+//
+// 未注入 enrollment 校验器时：仅 dev_mode=true 允许退化为自助注册（本地开发零配置）；
+// 生产（dev_mode=false）一律拒绝——装配漏注入不得静默变成开放注册（fail-closed）。
 func (h *ControlPlaneHandler) createNewNode(ctx context.Context, req *workerpb.RegisterRequest) (*workerpb.RegisterResponse, error) {
 	newUUID := uuid.New().String()
 	name := req.Name
+	if h.enroll == nil && !h.devMode {
+		slog.Error("新节点注册被拒：未注入 enrollment 校验器且非开发模式（fail-closed）", "name", req.Name)
+		return nil, status.Error(codes.PermissionDenied,
+			"新节点注册需要有效的 enrollment token（服务端未启用节点准入校验，请在面板「添加节点」重新生成）")
+	}
 	if h.enroll != nil {
 		enrollToken := enrollTokenFromContext(ctx)
 		presetName, cerr := h.enroll.ConsumeForNewNode(enrollToken, newUUID)
@@ -421,14 +439,22 @@ func metadataValue(ctx context.Context, header string) string {
 
 // Heartbeat 处理 Worker Node 心跳（双向流）。
 func (h *ControlPlaneHandler) Heartbeat(stream workerpb.WorkerService_HeartbeatServer) error {
-	secret := nodeSecretFromContext(stream.Context())
-	if secret == "" {
-		return status.Error(codes.Unauthenticated, "心跳缺少 node_secret")
+	// 节点身份由 StreamNodeAuthInterceptor 统一校验并写入上下文（本 RPC 不在豁免表内）。
+	//
+	// legacy 心跳（改造前的 Worker：metadata 只带 node-secret、node-uuid 在首条消息体里）
+	// 在拦截器阶段无法核对 UUID，会被放行到本 handler，由下面的 legacy 分支按
+	// 「首条消息的 node-uuid + metadata 的 node-secret」校验（与改造前语义一致）。
+	ident, hasIdent := NodeIdentityFromContext(stream.Context())
+	legacySecret := ""
+	if !hasIdent {
+		legacySecret = nodeSecretFromContext(stream.Context())
+		if legacySecret == "" {
+			return status.Error(codes.Unauthenticated, "心跳缺少节点身份")
+		}
 	}
 
-	// 认证通过后 UUID 必须在整条流内保持不变，防止同一已认证流冒用其他节点。
+	// 已认证流内的载荷必须始终属于同一节点：防止同一已认证流冒用其他节点。
 	var lastNodeUUID string
-	var authenticatedUUID string
 	for {
 		req, err := stream.Recv()
 		if err != nil {
@@ -444,19 +470,22 @@ func (h *ControlPlaneHandler) Heartbeat(stream workerpb.WorkerService_HeartbeatS
 		}
 		lastNodeUUID = req.NodeUuid
 
-		if authenticatedUUID == "" {
-			var node model.Node
-			if err := h.db.Where("uuid = ?", req.NodeUuid).First(&node).Error; err != nil {
-				slog.Warn("心跳鉴权失败：节点不存在", "nodeUUID", req.NodeUuid)
-				return status.Errorf(codes.NotFound, "节点 %s 不存在", req.NodeUuid)
+		if !hasIdent {
+			// legacy 路径：首条消息的 node-uuid + metadata 的 node-secret 核对一次，
+			// 之后整条流绑定到该 UUID（与改造前一致）。
+			if ident == nil {
+				id, verr := verifyNodeCreds(h.db, req.NodeUuid, legacySecret)
+				if verr != nil {
+					slog.Warn("心跳鉴权失败（legacy）", "nodeUUID", req.NodeUuid, "error", verr)
+					return verr
+				}
+				ident = id
+			} else if req.NodeUuid != ident.UUID {
+				return status.Error(codes.PermissionDenied, "心跳流节点身份不一致")
 			}
-			if node.Secret != secret {
-				slog.Warn("心跳鉴权失败：secret 不匹配", "nodeUUID", req.NodeUuid)
-				return status.Errorf(codes.PermissionDenied, "心跳鉴权失败")
-			}
-			authenticatedUUID = req.NodeUuid
-		} else if req.NodeUuid != authenticatedUUID {
-			slog.Warn("心跳鉴权失败：流内节点 UUID 改变", "expectedNodeUUID", authenticatedUUID, "nodeUUID", req.NodeUuid)
+		} else if req.NodeUuid != ident.UUID {
+			slog.Warn("心跳鉴权失败：流内节点 UUID 与已认证身份不一致",
+				"expectedNodeUUID", ident.UUID, "nodeUUID", req.NodeUuid)
 			return status.Error(codes.PermissionDenied, "心跳流节点身份不一致")
 		}
 

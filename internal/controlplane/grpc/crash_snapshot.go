@@ -1,6 +1,7 @@
 package grpc
 
 import (
+	"errors"
 	"log/slog"
 	"time"
 
@@ -23,30 +24,21 @@ const maxCrashSnapshotsPerInstance = 5
 // 鉴权（与 FetchBotWorkerArchive 同源校验），且实例必须属于该节点（节点只能报自己的实例）。
 // 落库后按实例修剪只留最近 K 条（按 occurred_at 倒序），防连崩刷表。
 func (h *ControlPlaneHandler) ReportCrashSnapshot(ctx context.Context, req *workerpb.ReportCrashSnapshotRequest) (*workerpb.ReportCrashSnapshotResponse, error) {
-	if req.NodeUuid == "" || req.NodeSecret == "" {
-		return nil, status.Errorf(codes.Unauthenticated, "缺少节点身份（node_uuid/node_secret）")
-	}
-	var node model.Node
-	if err := h.db.Where("uuid = ?", req.NodeUuid).First(&node).Error; err != nil {
-		if err == gorm.ErrRecordNotFound {
-			return nil, status.Errorf(codes.PermissionDenied, "节点身份校验失败")
-		}
-		return nil, err
-	}
-	if node.Secret != req.NodeSecret {
-		slog.Warn("崩溃快照上报被拒：node_secret 不匹配", "uuid", req.NodeUuid)
-		return nil, status.Errorf(codes.PermissionDenied, "节点身份校验失败")
+	// 节点身份由 UnaryNodeAuthInterceptor 统一校验并写入上下文（本 RPC 不在豁免表内）。
+	ident, ok := NodeIdentityFromContext(ctx)
+	if !ok {
+		return nil, status.Error(codes.Unauthenticated, "缺少节点身份（node_uuid/node_secret）")
 	}
 
 	var inst model.Instance
 	if err := h.db.Where("uuid = ?", req.InstanceUuid).First(&inst).Error; err != nil {
-		if err == gorm.ErrRecordNotFound {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, status.Errorf(codes.NotFound, "实例不存在")
 		}
 		return nil, err
 	}
-	if inst.NodeID != node.ID {
-		slog.Warn("崩溃快照上报被拒：实例不属于该节点", "node", node.Name, "instance", req.InstanceUuid)
+	if inst.NodeID != ident.NodeID {
+		slog.Warn("崩溃快照上报被拒：实例不属于该节点", "node", ident.Name, "instance", req.InstanceUuid)
 		return nil, status.Errorf(codes.PermissionDenied, "实例不属于该节点")
 	}
 

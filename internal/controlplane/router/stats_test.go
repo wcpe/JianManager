@@ -295,3 +295,20 @@ func TestStats_InvalidArguments(t *testing.T) {
 		require.Equal(t, "INVALID_ARGUMENT", body["code"], "path=%s", path)
 	}
 }
+
+// TestStats_UserTokenAccess 用户自助令牌（jmut_）也能调 /stats/*（统一混合鉴权后补齐）。
+//
+// 此前 /stats 组只认 jmat_ 与人类 JWT：jmut_ 会落进 JWT 分支被当 JWT 解析 → 401，
+// 与「jmut_ 可用来访问常规业务路由」的既有约定相矛盾。
+func TestStats_UserTokenAccess(t *testing.T) {
+	_, r, jwt, _, _ := setupStatsTest(t)
+	w := makeRequest(r, "POST", "/api/v1/user/tokens", map[string]any{"name": "stats-jmut"}, jwt)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	body := parseJSON(t, w)
+	plain, _ := body["plaintext"].(string)
+	require.NotEmpty(t, plain)
+	require.Contains(t, plain, "jmut_")
+
+	w = makeRequest(r, "GET", "/api/v1/stats/overview", nil, plain)
+	require.Equal(t, http.StatusOK, w.Code, "jmut_ 应可访问 /stats/*（body=%s）", w.Body.String())
+}

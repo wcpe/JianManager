@@ -33,6 +33,15 @@ export type SettingCategory =
 export const MAX_DIRECT_PROBE_TIMEOUT_MS = 10_000
 
 /** 
+ * 凭证与审批有效期（`oauth.*` / `approval.ticket_ttl` / `jwt.*_ttl`）的上界：365 天。
+ *
+ * 与后端 `internal/controlplane/service/settings.go` validateSettingValue 的同名上界一致
+ * （超界值后端 422 拒绝）。前端先拦是为了当场给提示，不必先提交一次再被拒；
+ * 两侧同改，避免前端放行而后端报错。
+ */
+export const MAX_CREDENTIAL_TTL_MS = 365 * 24 * 3_600_000
+
+/** 
  * 把平台配置键映射到分类：**可编辑项**落 logging / runtime / policy / network / backup / email，
  * **只读项**落 security（该分区的渲染分支只画只读项，见 `SettingsPageView`）。
  *
@@ -55,12 +64,18 @@ export function keyCategory(key: string): SettingCategory {
   if (key.startsWith('backup.') || key.startsWith('snapshot.')) return 'backup'
   if (key === 'platform.public_base_url' || key.startsWith('invite.')) return 'email'
   // 运行期策略：健康巡检与自愈、配额强制、崩溃统计保留、无主运行时宽限、Bot 回收。
+  // 凭证与审批有效期（oauth.* / approval.* / jwt.access_ttl / jwt.refresh_ttl）同属运行期
+  // 策略参数：可在线调整、只影响新签发/新出票，故归 policy 而非只读的 security。
   if (
     key.startsWith('health.') ||
     key.startsWith('quota.') ||
     key.startsWith('crash.') ||
     key.startsWith('instance_reverse_reconcile.') ||
-    key.startsWith('bot_reclaim.')
+    key.startsWith('bot_reclaim.') ||
+    key.startsWith('oauth.') ||
+    key.startsWith('approval.') ||
+    key === 'jwt.access_ttl' ||
+    key === 'jwt.refresh_ttl'
   ) {
     return 'policy'
   }
@@ -157,6 +172,20 @@ export function validateSettingDraft(key: string, value: string): string | undef
     }
     case 'backup.retention_days':
       return /^\d+$/.test(v) ? undefined : 'settings.invalidNonNegativeInt'
+    case 'oauth.auth_code_ttl':
+    case 'oauth.access_token_ttl':
+    case 'oauth.refresh_token_ttl':
+    case 'approval.ticket_ttl':
+    case 'jwt.access_ttl':
+    case 'jwt.refresh_ttl': {
+      // 凭证与审批有效期：正的 Go duration（同 graceful_stop.timeout 规则），另限上界 365 天
+      // （后端 validateSettingValue 同界，见 MAX_CREDENTIAL_TTL_MS）。
+      if (!/^([0-9]+(\.[0-9]+)?(ns|us|µs|μs|ms|s|m|h))+$/.test(v)) return 'settings.invalidDuration'
+      const digits = v.replace(/ns|us|µs|μs|ms|s|m|h/g, ' ')
+      if (!/[1-9]/.test(digits)) return 'settings.invalidDuration'
+      const ms = durationToMillis(v)
+      return ms !== undefined && ms > MAX_CREDENTIAL_TTL_MS ? 'settings.invalidCredentialTtl' : undefined
+    }
     case 'jdk.mirror.temurin':
     case 'jdk.mirror.corretto':
     case 'jdk.mirror.zulu':

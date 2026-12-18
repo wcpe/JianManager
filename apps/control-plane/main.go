@@ -640,6 +640,9 @@ func main() {
 	crashSnapshotSvc.SetCorrelation(crashCorrelationSvc)
 	// 控制面按启动策略授权精确动作，业务正文和结果仍经探针桥原样透传。
 	businessSvc := service.NewBusinessService(db, pool, businessActionPolicy)
+	// 开发模式（server.dev_mode）：探针只读门禁整体让路，与 MCP 侧 probe_diagnose
+	// 保持同一口径，否则 MCP 放开后仍会被 Service 层的只读检查拒掉。
+	businessSvc.SetDevMode(cfg.Server.DevMode)
 	// 业务批量命令：目标解析 + 跨区风险分级 + confirmToken + 流式进度。
 	// 令牌密钥从主密钥域分离派生（与 Agent 传输票据、压测计划令牌同一套手法），
 	// 明文 JWT 密钥绝不复用为签名密钥。
@@ -1009,6 +1012,11 @@ func main() {
 	// 平台配置：在 YAML+env 基线上叠加 DB 覆盖层，白名单项可运行时调整。
 	// 构造时重放已落库的可即时生效覆盖（如日志级别），保证重启后覆盖仍生效。
 	settingsSvc := service.NewSettingsService(db, cfg)
+	// 凭证与审批有效期设置（oauth.* / approval.ticket_ttl / jwt.access_ttl / jwt.refresh_ttl）：
+	// 读取点在新签发/出票时。
+	oauthSvc.SetSettingsReader(settingsSvc)
+	approvalSvc.SetSettingsReader(settingsSvc)
+	authSvc.SetSettingsReader(settingsSvc)
 	// AI 助手配置：供应商/模型与默认模型。
 	// 凭据复用既有主密钥（clientChannelSvc 已装配的同一把 KeyEncryptor），
 	// 不为 AI 新增第二套密钥——否则运维要同时备份两份，任一份丢失都不可解密。
@@ -1329,6 +1337,9 @@ func main() {
 
 	// 启动 gRPC 服务器（用于 Worker Node 注册和心跳）
 	grpcHandler := cpgrpc.NewControlPlaneHandler(db, pool)
+	// 开发模式（server.dev_mode）：未注入 enrollment 校验器时仅 dev 允许新节点自助注册；
+	// 生产未注入即拒（fail-closed）。
+	grpcHandler.SetDevMode(cfg.Server.DevMode)
 	// WS 令牌密钥经注册/心跳下发 Worker。
 	grpcHandler.SetWSTokenSecret(wsTokenSecret)
 	// ③：进程侧证据拉取（心跳清单缺失时二次确认实例是否真已停机）。
@@ -1395,7 +1406,16 @@ func main() {
 	// 节点与 Bot 容量观测面共用实时隧道状态，不读取 gorm:- 运行态字段。
 	nodeSvc.SetTunnelStatus(tunnelReg)
 	botLoadSvcs.capacity.SetTunnelStatus(tunnelReg)
-	grpcServer := grpc.NewServer(grpc.ChainStreamInterceptor(tunnelReg.StreamAuthInterceptor()))
+	// 鉴权：两层拦截器——TunnelService 的隧道建立走 TunnelRegistry 专用校验；
+	// WorkerService 其余 RPC 走统一节点身份拦截器（metadata node-uuid/node-secret，
+	// 豁免表外的 WorkerService 方法一律要求有效身份，未注入校验的 RPC 默认被拒）。
+	grpcServer := grpc.NewServer(
+		grpc.ChainUnaryInterceptor(cpgrpc.UnaryNodeAuthInterceptor(db)),
+		grpc.ChainStreamInterceptor(
+			tunnelReg.StreamAuthInterceptor(),
+			cpgrpc.StreamNodeAuthInterceptor(db),
+		),
+	)
 	workerpb.RegisterWorkerServiceServer(grpcServer, grpcHandler)
 	tunnelpb.RegisterTunnelServiceServer(grpcServer, tunnelReg.Service())
 

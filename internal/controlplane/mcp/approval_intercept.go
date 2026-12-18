@@ -51,6 +51,15 @@ func interceptApproval(
 		return false, ToolResult{}
 	}
 
+	// 开发模式（server.dev_mode）：审批体系整体让路——高危操作直接执行、不落票据。
+	// 调用流水（AgentCallRecord）由 handler 层照常记录，「只记录不拦截」的记录义务在那里。
+	// 身份授权（capability/scope）与工具内精确确认（confirmXxx）不在此放行：
+	// 前者决定「能不能看到目标」，后者防的是打错名字，都不是审批语义。
+	// 该标志只能经启动配置注入，运行时不可翻转（见 ToolDeps.DevMode）。
+	if deps.DevMode {
+		return false, ToolResult{}
+	}
+
 	req, classifyErr := service.ClassifyApprovalRequirement(name, isWriteOperation(operation))
 	if classifyErr != nil {
 		return true, toolErr(classifyErr.Error())

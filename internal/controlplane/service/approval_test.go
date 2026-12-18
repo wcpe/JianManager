@@ -291,3 +291,58 @@ func ptrUint(v uint) *uint { return &v }
 func jsonUnmarshalForTest(raw string, out any) error {
 	return json.Unmarshal([]byte(raw), out)
 }
+
+// TestApproval_SelfDecisionForbidden 非管理员不可批准/驳回自己提交的审批。
+//
+// 判据是申请人归属（含助手委托链：委托用户就是申请人），不是权限节点——
+// 持 approval.decide 的人若能给自己的票签字，审批就退化成「自己给自己签字」。
+// 平台管理员例外（ActorCanSelfDecide，见 TestApproval_PlatformAdminMaySelfDecide）。
+func TestApproval_SelfDecisionForbidden(t *testing.T) {
+	db := newApprovalTestDB(t)
+	svc := NewApprovalService(db)
+	tk := submitOne(t, svc, 7, "mcp.instance_stop", map[string]any{"instanceId": float64(7)})
+
+	// 申请人本人批准：拒。
+	_, err := svc.Decide(context.Background(), DecideApprovalParams{
+		TicketID: tk.ID, ActorUserID: 7, Approve: true,
+	})
+	require.Error(t, err)
+	require.True(t, errors.Is(err, ErrApprovalSelfDecision), "自批必须返回 ErrApprovalSelfDecision，得到 %v", err)
+
+	// 申请人本人驳回：同样拒（驳回也是决策，同样不该自己说了算）。
+	_, err = svc.Decide(context.Background(), DecideApprovalParams{
+		TicketID: tk.ID, ActorUserID: 7, Approve: false,
+	})
+	require.True(t, errors.Is(err, ErrApprovalSelfDecision))
+
+	// 票仍 pending、未落 decided_by（自批尝试不得留下任何决策痕迹）。
+	var pending model.ApprovalTicket
+	require.NoError(t, db.First(&pending, tk.ID).Error)
+	require.Equal(t, model.ApprovalStatusPending, pending.Status)
+	require.Nil(t, pending.DecidedByUserID)
+
+	// 他人（哪怕是 0=未知申请人也可）可以正常决策。
+	ok, err := svc.Decide(context.Background(), DecideApprovalParams{
+		TicketID: tk.ID, ActorUserID: 99, Approve: true,
+	})
+	require.NoError(t, err)
+	require.Equal(t, model.ApprovalStatusExecuting, ok.Status)
+}
+
+// TestApproval_PlatformAdminMaySelfDecide 平台管理员可以批准自己提交的票。
+//
+// 审批约束的是自动化/Agent 代办；平台管理员在后台的人工操作代表真人本人，
+// 不走审批语义。因此 ActorCanSelfDecide=true 时同一张票可以自批。
+func TestApproval_PlatformAdminMaySelfDecide(t *testing.T) {
+	db := newApprovalTestDB(t)
+	svc := NewApprovalService(db)
+	tk := submitOne(t, svc, 7, "mcp.instance_stop", map[string]any{"instanceId": float64(7)})
+
+	ok, err := svc.Decide(context.Background(), DecideApprovalParams{
+		TicketID: tk.ID, ActorUserID: 7, ActorCanSelfDecide: true, Approve: true,
+	})
+	require.NoError(t, err, "平台管理员自批必须放行")
+	require.Equal(t, model.ApprovalStatusExecuting, ok.Status)
+	require.NotNil(t, ok.DecidedByUserID)
+	require.Equal(t, uint(7), *ok.DecidedByUserID)
+}

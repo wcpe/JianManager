@@ -116,13 +116,13 @@ func TestReportOrphanAudit_AllowsCgroupIsolateFailed(t *testing.T) {
 
 	h := NewControlPlaneHandler(db, NewClientPool())
 	// 未装配审计落库器时确认收到即返回成功——此时 action 已过白名单校验。
-	_, err = h.ReportOrphanAudit(context.Background(), &workerpb.ReportOrphanAuditRequest{
-		NodeUuid:   "n-cgroup",
-		NodeSecret: "s",
-		Action:     "cgroup.isolate_failed",
-		TargetId:   "/var/lib/jianmanager-daemons/u1",
-		Detail:     `{"reason":"非特权用户无从迁移 cgroup"}`,
-		Success:    false,
+	// 身份由拦截器写入上下文（直调时显式注入）。
+	ctx := WithNodeIdentity(context.Background(), &NodeIdentity{NodeID: node.ID, UUID: node.UUID, Name: node.Name})
+	_, err = h.ReportOrphanAudit(ctx, &workerpb.ReportOrphanAuditRequest{
+		Action:   "cgroup.isolate_failed",
+		TargetId: "/var/lib/jianmanager-daemons/u1",
+		Detail:   `{"reason":"非特权用户无从迁移 cgroup"}`,
+		Success:  false,
 	})
 	if err != nil {
 		t.Fatalf("cgroup.isolate_failed 应被接受，得到错误: %v", err)

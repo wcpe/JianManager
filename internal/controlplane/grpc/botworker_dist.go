@@ -6,10 +6,8 @@ import (
 	"context"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"gorm.io/gorm"
 
 	cpembed "github.com/wcpe/JianManager/internal/controlplane/embed"
-	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
 
@@ -19,19 +17,10 @@ import (
 // 鉴权（与重注册同源校验）；known_sha256 与内嵌指纹一致时回空归档省流。归档 ~几百 KB，
 // 远低于 64MiB 单消息上限，单 unary 足够、不需流式。
 func (h *ControlPlaneHandler) FetchBotWorkerArchive(ctx context.Context, req *workerpb.FetchBotWorkerArchiveRequest) (*workerpb.FetchBotWorkerArchiveResponse, error) {
-	if req.NodeUuid == "" || req.NodeSecret == "" {
-		return nil, status.Errorf(codes.Unauthenticated, "缺少节点身份（node_uuid/node_secret）")
-	}
-	var node model.Node
-	if err := h.db.Where("uuid = ?", req.NodeUuid).First(&node).Error; err != nil {
-		if err == gorm.ErrRecordNotFound {
-			return nil, status.Errorf(codes.PermissionDenied, "节点身份校验失败")
-		}
-		return nil, err
-	}
-	if node.Secret != req.NodeSecret {
-		slog.Warn("bot-worker 归档拉取被拒：node_secret 不匹配", "uuid", req.NodeUuid)
-		return nil, status.Errorf(codes.PermissionDenied, "节点身份校验失败")
+	// 节点身份由 UnaryNodeAuthInterceptor 统一校验并写入上下文（本 RPC 不在豁免表内）。
+	ident, ok := NodeIdentityFromContext(ctx)
+	if !ok {
+		return nil, status.Error(codes.Unauthenticated, "缺少节点身份（node_uuid/node_secret）")
 	}
 
 	m, ok := cpembed.EmbeddedBotWorkerManifest()
@@ -50,6 +39,6 @@ func (h *ControlPlaneHandler) FetchBotWorkerArchive(ctx context.Context, req *wo
 		return &workerpb.FetchBotWorkerArchiveResponse{Success: false, Error: "内嵌 bot-worker 归档缺失（manifest 存在但归档不可读）"}, nil
 	}
 	resp.Archive = archive
-	slog.Info("下发 bot-worker 归档", "node", node.Name, "version", m.Version, "size", len(archive))
+	slog.Info("下发 bot-worker 归档", "node", ident.Name, "version", m.Version, "size", len(archive))
 	return resp, nil
 }

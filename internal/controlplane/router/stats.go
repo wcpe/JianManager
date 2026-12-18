@@ -8,10 +8,8 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/wcpe/JianManager/internal/controlplane/middleware"
-	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
 )
 
@@ -54,96 +52,31 @@ func (h *StatsHandler) RegisterRoutes(rg *gin.RouterGroup) {
 	rg.GET("/stats/changes", h.Changes)
 }
 
-// statsAuth 是本组端点的鉴权组合：Agent Token 优先，人类 JWT 兜底。
+// statsAuth 是本组端点的鉴权组合：Agent Token 优先，用户令牌 / 人类 JWT 兜底。
 //
 // 契约（external.yaml 的 security 是 AgentToken）用于业务台等机器调用方；
-// 但运维页面看统计卡片时手里只有浏览器 JWT，故两类合法主体并列，二者都失败才 401。
+// 但运维页面看统计卡片时手里只有浏览器 JWT（或用户令牌），故两类合法主体并列，
+// 二者都失败才 401。与业务事件流/位点查询共用同一条鉴权实现（middleware.BearerAuth），
+// 不再各自手抄一份校验逻辑——两处曾各写一遍，改一边容易漏另一边。
 //
-// 【为什么不像 businessStreamAuth 那样直接调用 middleware.AgentAuth / JWTAuth】
-// 那三个中间件（AgentAuth / JWTAuth / LoadAccess）都以 `c.Next()` 收尾，是「链上最后一环」
-// 的写法。在同一个 handler 里手动调用两个这样的中间件，第一个的 `c.Next()` 会**立刻把后续
-// 中间件与最终 handler 全部推进一遍**——于是 handler 在第二个中间件注入上下文**之前**
-// 就已执行（实测：JWT 路径下 CtxAccess 尚未写入，`resolveScope` 拿不到授权上下文 → 403）。
-// 这里改为直接复用它们底层的**纯校验函数**（AgentTokenService.Authenticate /
-// AuthzService.LoadUserAccess / jwt 解析），各自注入同一批上下文键，
-// 只在外层调用**一次** c.Next()，语义与「单独挂某一条中间件」完全一致。
-func statsAuth(agentSvc *service.AgentTokenService, jwtSecret string, authz *service.AuthzService) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		auth := c.GetHeader("Authorization")
-		tokenStr := strings.TrimPrefix(auth, "Bearer ")
-		if strings.HasPrefix(tokenStr, "jmat_") {
-			authenticateAgent(c, agentSvc, tokenStr)
-		} else {
-			authenticateUser(c, jwtSecret, authz)
-		}
-		if c.IsAborted() {
-			return
-		}
-		c.Next()
-	}
-}
-
-// authenticateAgent 校验 Agent Token 并注入与 middleware.AgentAuth 相同的上下文键。
-func authenticateAgent(c *gin.Context, agentSvc *service.AgentTokenService, tokenStr string) {
-	if agentSvc == nil {
-		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
-			"code": service.StatsCodeUnauthorized, "message": "Agent Token 鉴权未启用",
-		})
-		return
-	}
-	p, err := agentSvc.Authenticate(tokenStr)
-	if err != nil {
-		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
-			"code": service.StatsCodeUnauthorized, "message": "Agent Token 无效或已过期",
-		})
-		return
-	}
-	c.Set(middleware.CtxAgentPrincipal, p)
-	c.Set(middleware.CtxActorKind, "agent")
-	// 兼容审计中间件：用 token id 占位 userId（与 middleware.AgentAuth 同口径）。
-	c.Set(middleware.CtxUserID, p.TokenID)
-	c.Set(middleware.CtxUsername, "agent:"+p.Name)
-	c.Set(middleware.CtxRole, model.UserRole(0))
-	c.Set(middleware.CtxAgentClient, service.NormalizeAgentClient(c.GetHeader(middleware.HeaderAgentClient)))
-}
-
-// authenticateUser 校验用户 JWT 并装载授权上下文（等价 JWTAuth + LoadAccess）。
-//
-// 两步都在此完成、且都不推进 handler：这正是上段注释说的「只让外层 Next 一次」。
-func authenticateUser(c *gin.Context, jwtSecret string, authz *service.AuthzService) {
-	auth := c.GetHeader("Authorization")
-	if auth == "" || !strings.HasPrefix(auth, "Bearer ") {
-		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
-			"code": service.StatsCodeUnauthorized, "message": "缺少认证信息",
-		})
-		return
-	}
-	claims := &service.Claims{}
-	token, err := jwt.ParseWithClaims(strings.TrimPrefix(auth, "Bearer "), claims, func(t *jwt.Token) (interface{}, error) {
-		return []byte(jwtSecret), nil
-	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}))
-	if err != nil || !token.Valid || claims.TokenType != service.TokenTypeAccess {
-		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
-			"code": service.StatsCodeUnauthorized, "message": "Token 无效或已过期",
-		})
-		return
-	}
-	c.Set(middleware.CtxUserID, claims.UserID)
-	c.Set(middleware.CtxUsername, claims.Username)
-	c.Set(middleware.CtxRole, claims.Role)
-	c.Set(middleware.CtxAuthVersion, claims.AuthVersion)
-
-	if authz == nil {
-		return
-	}
-	access, err := authz.LoadUserAccess(claims.UserID)
-	if err != nil || access.AuthVersion != claims.AuthVersion {
-		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
-			"code": service.StatsCodeUnauthorized, "message": "Token 已失效",
-		})
-		return
-	}
-	c.Set(middleware.CtxAccess, access)
+// 对外契约要求错误体用 `code` 字段（{code:"UNAUTHORIZED",message}），由 Unauthorized 回调给出。
+func statsAuth(agentSvc *service.AgentTokenService, userTokenSvc *service.UserTokenService, jwtSecret string, authz *service.AuthzService) gin.HandlerFunc {
+	return middleware.BearerAuth(middleware.BearerAuthConfig{
+		Agent:     agentSvc,
+		UserToken: userTokenSvc,
+		Authz:     authz,
+		JWTSecret: jwtSecret,
+		Unauthorized: func(c *gin.Context, message string) {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
+				"code": service.StatsCodeUnauthorized, "message": message,
+			})
+		},
+		Forbidden: func(c *gin.Context, message string) {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
+				"code": "FORBIDDEN", "message": message,
+			})
+		},
+	})
 }
 
 // statsScreen 按 token 计费的限流中间件（spec §4.4：每 token 每分钟 120 次）。

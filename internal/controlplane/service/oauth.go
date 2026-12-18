@@ -56,12 +56,41 @@ type OAuthService struct {
 	db        *gorm.DB
 	signKey   []byte
 	issuerURL string
+	// settings 平台设置读取器（oauth.* TTL 覆盖）；nil 时用代码常量默认。
+	settings SettingsReader
 }
 
 // NewOAuthService 创建服务。
 //
 // issuerURL 必须与客户端实际访问的地址一致（客户端会校验 issuer 与发现
 // 端点返回的地址相符），因此由调用方按请求 Host 或配置给出。
+// SetSettingsReader 注入平台设置读取器（oauth.auth_code_ttl / access_token_ttl / refresh_token_ttl）。
+// 读取点在新签发时，落库即时生效、只影响新签发；已签发凭据的 exp 不变。
+func (s *OAuthService) SetSettingsReader(r SettingsReader) { s.settings = r }
+
+// oauthDurationSetting 取某个 TTL 设置的生效值；未注入/值非法时回落常量默认。
+func (s *OAuthService) oauthDurationSetting(key string, fallback time.Duration) time.Duration {
+	if s.settings == nil {
+		return fallback
+	}
+	d, err := time.ParseDuration(strings.TrimSpace(s.settings.EffectiveValue(key)))
+	if err != nil || d <= 0 {
+		return fallback
+	}
+	return d
+}
+
+// authCodeTTL / accessTokenTTL / refreshTokenTTL 取当前生效的 OAuth 有效期。
+func (s *OAuthService) authCodeTTL() time.Duration {
+	return s.oauthDurationSetting(SettingKeyOAuthAuthCodeTTL, OAuthAuthorizationCodeTTL)
+}
+func (s *OAuthService) accessTokenTTL() time.Duration {
+	return s.oauthDurationSetting(SettingKeyOAuthAccessTTL, OAuthAccessTokenTTL)
+}
+func (s *OAuthService) refreshTokenTTL() time.Duration {
+	return s.oauthDurationSetting(SettingKeyOAuthRefreshTTL, OAuthRefreshTokenTTL)
+}
+
 func NewOAuthService(db *gorm.DB, jwtSecret, issuerURL string) *OAuthService {
 	return &OAuthService{
 		db:        db,
@@ -361,7 +390,7 @@ func (s *OAuthService) IssueAuthorizationCode(clientID string, userID uint, redi
 		Scope:               scope,
 		SessionID:           sessionID,
 		Resource:            resource,
-		ExpiresAt:           time.Now().Add(OAuthAuthorizationCodeTTL),
+		ExpiresAt:           time.Now().Add(s.authCodeTTL()),
 	}
 	if err := s.db.Create(rec).Error; err != nil {
 		return "", fmt.Errorf("保存授权码失败: %w", err)
@@ -500,7 +529,7 @@ func issueTokensWithDB(db *gorm.DB, s *OAuthService, userID uint, clientID, scop
 		Iss:      s.issuerURL,
 		Sub:      fmt.Sprintf("%d", userID),
 		Aud:      resource,
-		Exp:      now.Add(OAuthAccessTokenTTL).Unix(),
+		Exp:      now.Add(s.accessTokenTTL()).Unix(),
 		Iat:      now.Unix(),
 		Jti:      jti,
 		Scope:    scope,
@@ -526,7 +555,7 @@ func issueTokensWithDB(db *gorm.DB, s *OAuthService, userID uint, clientID, scop
 		Scope:     scope,
 		Resource:  resource,
 		SessionID: sessionID,
-		ExpiresAt: now.Add(OAuthRefreshTokenTTL),
+		ExpiresAt: now.Add(s.refreshTokenTTL()),
 	}
 	if err := db.Create(rec).Error; err != nil {
 		return nil, fmt.Errorf("保存刷新令牌失败: %w", err)
@@ -535,7 +564,7 @@ func issueTokensWithDB(db *gorm.DB, s *OAuthService, userID uint, clientID, scop
 	return &OAuthTokenResponse{
 		AccessToken:  access,
 		TokenType:    "Bearer",
-		ExpiresIn:    int(OAuthAccessTokenTTL.Seconds()),
+		ExpiresIn:    int(s.accessTokenTTL().Seconds()),
 		RefreshToken: refresh,
 		Scope:        scope,
 	}, nil

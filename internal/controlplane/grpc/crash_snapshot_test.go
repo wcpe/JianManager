@@ -33,6 +33,13 @@ func newCrashSnapshotHandler(t *testing.T) (*cpgrpc.ControlPlaneHandler, *gorm.D
 	return h, db, node, inst
 }
 
+// crashCtx 直调 handler 时模拟「拦截器已认证」：把节点身份写入上下文。
+func crashCtx(node *model.Node) context.Context {
+	return cpgrpc.WithNodeIdentity(context.Background(), &cpgrpc.NodeIdentity{
+		NodeID: node.ID, UUID: node.UUID, Name: node.Name,
+	})
+}
+
 // crashReq 构造一条合法上报请求。
 func crashReq(node *model.Node, inst *model.Instance, occurredAt time.Time, exitCode int32) *workerpb.ReportCrashSnapshotRequest {
 	return &workerpb.ReportCrashSnapshotRequest{
@@ -52,7 +59,7 @@ func TestReportCrashSnapshot_Persists(t *testing.T) {
 	h, db, node, inst := newCrashSnapshotHandler(t)
 	occurred := time.Now().Truncate(time.Millisecond)
 
-	_, err := h.ReportCrashSnapshot(context.Background(), crashReq(node, inst, occurred, 1))
+	_, err := h.ReportCrashSnapshot(crashCtx(node), crashReq(node, inst, occurred, 1))
 	require.NoError(t, err)
 
 	var snaps []model.InstanceCrashSnapshot
@@ -71,7 +78,7 @@ func TestReportCrashSnapshot_PrunesToFive(t *testing.T) {
 	base := time.Now().Add(-time.Hour).Truncate(time.Millisecond)
 
 	for i := 0; i < 6; i++ {
-		_, err := h.ReportCrashSnapshot(context.Background(), crashReq(node, inst, base.Add(time.Duration(i)*time.Minute), int32(i)))
+		_, err := h.ReportCrashSnapshot(crashCtx(node), crashReq(node, inst, base.Add(time.Duration(i)*time.Minute), int32(i)))
 		require.NoError(t, err)
 	}
 
@@ -83,32 +90,27 @@ func TestReportCrashSnapshot_PrunesToFive(t *testing.T) {
 	assert.Equal(t, 5, snaps[4].ExitCode)
 }
 
-// TestReportCrashSnapshot_AuthRejects 节点身份校验：缺身份 Unauthenticated、
-// 错 secret PermissionDenied、他人实例 PermissionDenied、实例不存在 NotFound。
+// TestReportCrashSnapshot_AuthRejects 认证与归属校验：
+// 无身份上下文 Unauthenticated（节点/secret 校验见 node_auth_test.go 的拦截器用例）、
+// 他人实例 PermissionDenied、实例不存在 NotFound。
 func TestReportCrashSnapshot_AuthRejects(t *testing.T) {
 	h, db, node, inst := newCrashSnapshotHandler(t)
 
-	// 缺身份。
+	// 无身份上下文（未经拦截器认证）。
 	_, err := h.ReportCrashSnapshot(context.Background(), &workerpb.ReportCrashSnapshotRequest{InstanceUuid: inst.UUID})
 	assert.Equal(t, codes.Unauthenticated, status.Code(err))
 
-	// secret 不匹配。
-	req := crashReq(node, inst, time.Now(), 1)
-	req.NodeSecret = "wrong"
-	_, err = h.ReportCrashSnapshot(context.Background(), req)
-	assert.Equal(t, codes.PermissionDenied, status.Code(err))
-
 	// 实例不存在。
-	req = crashReq(node, inst, time.Now(), 1)
+	req := crashReq(node, inst, time.Now(), 1)
 	req.InstanceUuid = "no-such-instance"
-	_, err = h.ReportCrashSnapshot(context.Background(), req)
+	_, err = h.ReportCrashSnapshot(crashCtx(node), req)
 	assert.Equal(t, codes.NotFound, status.Code(err))
 
 	// 实例属于另一节点：节点只能上报自己的实例。
 	other := &model.Node{Name: "n2", Host: "10.0.0.2", Secret: "sec-2"}
 	require.NoError(t, db.Create(other).Error)
 	req = crashReq(other, inst, time.Now(), 1)
-	_, err = h.ReportCrashSnapshot(context.Background(), req)
+	_, err = h.ReportCrashSnapshot(crashCtx(other), req)
 	assert.Equal(t, codes.PermissionDenied, status.Code(err))
 
 	// 全部被拒后不应有任何落库。
@@ -124,7 +126,7 @@ func TestReportCrashSnapshot_ClassifiesAndStats(t *testing.T) {
 	req.Signal = ""
 	req.TailOutput = "java.lang.OutOfMemoryError: Java heap space\n\tat a.B.c(B.java:1)"
 
-	_, err := h.ReportCrashSnapshot(context.Background(), req)
+	_, err := h.ReportCrashSnapshot(crashCtx(node), req)
 	require.NoError(t, err)
 
 	var snap model.InstanceCrashSnapshot
@@ -150,7 +152,7 @@ func TestReportCrashSnapshot_TrendSurvivesPrune(t *testing.T) {
 		req := crashReq(node, inst, base.Add(time.Duration(i)*time.Minute), 1)
 		req.Signal = ""
 		req.TailOutput = "java.net.BindException: Address already in use"
-		_, err := h.ReportCrashSnapshot(context.Background(), req)
+		_, err := h.ReportCrashSnapshot(crashCtx(node), req)
 		require.NoError(t, err)
 	}
 
@@ -180,7 +182,7 @@ func TestReportCrashSnapshot_ClassifyFailureStillPersists(t *testing.T) {
 
 	req := crashReq(node, inst, time.Now().Truncate(time.Millisecond), 1)
 	req.TailOutput = "java.lang.OutOfMemoryError: Java heap space"
-	_, err := h.ReportCrashSnapshot(context.Background(), req)
+	_, err := h.ReportCrashSnapshot(crashCtx(node), req)
 	require.NoError(t, err, "统计失败不得让上报整体失败（现场必须留下）")
 
 	var snap model.InstanceCrashSnapshot

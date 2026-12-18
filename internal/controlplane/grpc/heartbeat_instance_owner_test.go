@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"google.golang.org/grpc/metadata"
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/proto/workerpb"
@@ -31,7 +30,7 @@ func TestHeartbeat_RejectsForeignInstancePayload(t *testing.T) {
 	owned := &model.Instance{UUID: "inst-a", NodeID: nodeA.ID, Name: "instance A", Status: model.InstanceStatusStopped}
 	require.NoError(t, db.Create(owned).Error)
 
-	ctx := metadata.NewIncomingContext(context.Background(), metadata.New(map[string]string{nodeSecretHeader: nodeA.Secret}))
+	ctx := WithNodeIdentity(context.Background(), &NodeIdentity{NodeID: nodeA.ID, UUID: nodeA.UUID, Name: nodeA.Name})
 	stream := &driftTestStream{ctx: ctx, reqs: []*workerpb.HeartbeatRequest{{
 		NodeUuid: nodeA.UUID,
 		Instances: []*workerpb.InstanceState{
