@@ -1611,6 +1611,17 @@ message CreateBotRequest {
   string auth = 8;           // offline, microsoft
   string behavior = 9;       // idle, follow, patrol, guard, custom
   string behavior_config = 10; // JSON: custom 行为配置
+  // bungee_config 非空表示「经 BungeeCord 代理接入」：内容为 JSON
+  // {"server":"example-hub","address":"127.0.0.1","port":0}，worker 据此在握手前注入
+  // ip_forward 转发数据。空串 = 直连语义（与改动前逐字一致）。
+  // 用 JSON 字符串而非嵌套消息：字段会随代理形态演进，且本消息已在多处构造，
+  // 新增嵌套消息要连带改所有构造点与生成代码。
+  string bungee_config = 11;
+  // disable_physics 为 true 时关闭客户端物理模拟。
+  // 用于 Bot 需长时间停在出生点的场景：服务端 allow-flight=false 时，
+  // 物理下坠会让反作弊判「floating too long」把 Bot 踢出。
+  // 不设（默认 false）时沿用 worker 按 behavior 推导的旧口径。
+  bool disable_physics = 12;
 }
 
 message CreateBotResponse {

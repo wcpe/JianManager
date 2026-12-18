@@ -5,7 +5,10 @@
 
 import { randomUUID } from 'node:crypto'
 import { createBot } from 'mineflayer'
+import { createClient } from 'minecraft-protocol'
 import { sendEvent } from '../index.js'
+import { applyBungeeForward, offlineUuidOf } from './bungee-forward.js'
+import type { BungeeForwardConfig } from './types.js'
 import { createBehavior } from '../behavior/index.js'
 import { ScriptRunner } from '../script/index.js'
 import { CommandScheduler } from '../scheduler/command-schedule.js'
@@ -34,9 +37,53 @@ const scriptRunner = new ScriptRunner()
  * 数百 Bot 时 3s 一次会与收包处理争抢事件循环。默认放宽到 10s——状态面板对实时性的
  * 要求远低于 keepalive，可用环境变量在需要更细粒度观测时调回。
  */
-const stateReportIntervalMs = Number.parseInt(process.env.JM_BOT_WORKER_STATE_INTERVAL_MS || '10000', 10) || 10000
-const stateReporter = new StateReporter({ intervalMs: stateReportIntervalMs })
-const workerEpochGeneration = parseWorkerEpochGeneration()
+  const stateReportIntervalMs = Number.parseInt(process.env.JM_BOT_WORKER_STATE_INTERVAL_MS || '10000', 10) || 10000
+  const stateReporter = new StateReporter({ intervalMs: stateReportIntervalMs })
+  const workerEpochGeneration = parseWorkerEpochGeneration()
+
+  /**
+   * 按需注入 BungeeCord IP 转发后再建 Bot。
+   *
+   * 未配置 `bungee` 时逐字走原来的 createBot，行为零变化（旧的直连压测不受影响）。
+   * 配置了就先把 client 以 `wait_connect` 建出来、写好 tagHost，再交给 mineflayer 复用
+   * ——这样转发数据一定早于 set_protocol 发包，且不需要 fork 依赖。
+   */
+  function createBotWithBungee(options: Record<string, unknown>) {
+    const bungee = options.bungee as BungeeForwardConfig | undefined
+    if (!bungee || !bungee.server) {
+      return createBot(options as unknown as Parameters<typeof createBot>[0])
+    }
+    const username = (options.username as string) || ''
+    const client = createClient({
+      host: options.host as string,
+      port: options.port as number,
+      username,
+      version: options.version as string | undefined,
+      auth: options.auth as 'offline' | 'microsoft' | undefined,
+      // 握手延后到我们设好 tagHost 并显式放行，见 bungee-forward.ts 的时序说明。
+      // wait_connect 是 nmp 的运行时开关（setProtocol 直接读 client.wait_connect），
+      // 但未写进 ClientOptions 类型，故用断言补上——升级 nmp 时若它进了类型可删掉这层断言。
+      wait_connect: true,
+    } as unknown as Parameters<typeof createClient>[0])
+    const allowConnect = applyBungeeForward(
+      client as unknown as {
+        tagHost?: string
+        wait_connect?: boolean
+        emit: (event: string) => void
+      },
+      bungee,
+      username,
+      // 离线模式的 UUID 由服务端按名称派生；BC 只把它透传给后端服做身份，
+      // 这里给名称派生值即可与 mineflayer 的登录名保持一致。
+      offlineUuidOf(username),
+      '[]'
+    )
+    const bot = createBot({ ...options, client } as unknown as Parameters<typeof createBot>[0])
+    // mineflayer 已挂好监听，此刻放行握手。
+    allowConnect()
+    return bot
+  }
+
 
 const fleet = new FleetController({
   maxBots: MAX_BOTS,
@@ -44,7 +91,7 @@ const fleet = new FleetController({
   workerEpoch: randomUUID(),
   workerEpochGeneration,
   sendEvent,
-  createBot: (options) => createBot(options as unknown as Parameters<typeof createBot>[0]),
+    createBot: (options) => createBotWithBungee(options),
   createBehavior: (botId, behavior, config) => createBehavior(
     botId,
     behavior,
