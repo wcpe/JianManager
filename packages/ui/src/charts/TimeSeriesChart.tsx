@@ -69,6 +69,7 @@ export function TimeSeriesChart({
   ariaLabel,
   width: fixedWidth,
   onHoverTs,
+  onClickTs,
   tooltipExtra,
 }: {
   series: ChartSeries[]
@@ -89,7 +90,15 @@ export function TimeSeriesChart({
    * 调用方据此去查该时刻的归属明细，再通过 `tooltipExtra` 塞回悬浮框。
    */
   onHoverTs?: (ts: string | null) => void
-  /** 
+  /**
+   * 点击时刻回调：点击图中某个 x 轴时刻时给该点的时间戳，点击空白处给 null。
+   *
+   * 【为什么需要】与 `onHoverTs` 对称：悬停是「看一眼」，点击是「钉住这一刻」——
+   * 调用方据此把选中时刻持久化（如联动明细面板、跳转到该时刻的日志/归属视图），
+   * 而不必担心指针移走后上下文丢失。省略时不接任何点击处理器，既有行为逐字不变。
+   */
+  onClickTs?: (ts: string | null) => void
+  /**
    * 悬浮框的附加内容（渲染在指标值下方）。参数是当前悬浮点的时间戳。
    * 省略时悬浮框与改造前完全一致。
    */
@@ -195,7 +204,9 @@ export function TimeSeriesChart({
         ref={containerRef}
         role="img"
         aria-label={chartAccessibleName(series, ariaLabel, emptyHint)}
-        style={{ height, width: '100%' }}
+        /* 传了 onClickTs 时用 pointer 光标暗示「可点击钉住时刻」；不改 recharts 内部的
+           hover 十字线（Tooltip cursor），避免影响既有的悬停视觉反馈。 */
+        style={{ height, width: '100%', cursor: onClickTs ? 'pointer' : undefined }}
       >
         {effectiveWidth > 0 && (
           <LineChart
@@ -210,6 +221,15 @@ export function TimeSeriesChart({
                     onHoverTs(state.activeLabel != null ? String(state.activeLabel) : null)
                   },
                   onMouseLeave: () => onHoverTs(null),
+                }
+              : {})}
+            {...(onClickTs
+              ? {
+                  // 与 onHoverTs 对称：recharts 的 onClick 回调同样经 state.activeLabel
+                  // 给出被点中的 x 值；点在空白处（无激活类目）时给 null。
+                  onClick: (state: { activeLabel?: string | number }) => {
+                    onClickTs(state.activeLabel != null ? String(state.activeLabel) : null)
+                  },
                 }
               : {})}
           >

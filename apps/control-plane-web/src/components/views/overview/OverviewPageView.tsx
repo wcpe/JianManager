@@ -31,13 +31,20 @@ import { Panel } from '@jianmanager/ui/components/panel'
 import { Popover, PopoverContent, PopoverTrigger } from '@jianmanager/ui/components/popover'
 import { ResourceGauge } from '@jianmanager/ui/components/gauge'
 import { Skeleton } from '@jianmanager/ui/components/skeleton'
-import { StatCard } from '@jianmanager/ui/components/stat-card'
 import { RangePicker } from '@jianmanager/ui/charts/RangePicker'
 import type { ChartSeries } from '@jianmanager/ui/charts/TimeSeriesChart'
 import type { MetricRange } from '@jianmanager/ui/charts/RangePicker'
 import type { PlayerTrendResult } from '@/lib/players/player-trend'
+import { resolvePlayerPeak } from '@/lib/players/player-trend'
 import type { SLOResult as SLOResultView } from '@/lib/metrics/slo'
-import { resourceLevel, statusColorVar, type StatusLevel } from '@jianmanager/ui/lib/threshold'
+import { trendBucketDrilldownAt } from '@/lib/metrics/trend-bucket'
+import type { AttentionEntry, AttentionSourceKind } from '@/lib/console/attention'
+import { OverviewAttentionCard } from '@/components/views/overview/OverviewAttentionCard'
+import { OverviewSnapshotPanel } from '@/components/views/overview/OverviewSnapshotPanel'
+import { resourceLevel, statusColorVar, statusTextClass, type StatusLevel } from '@jianmanager/ui/lib/threshold'
+import { toneChipClass, type Tone } from '@jianmanager/ui/lib/tone'
+import { MiniBar } from '@jianmanager/ui/components/mini-bar'
+import { cn } from '@jianmanager/ui/lib/utils'
 
 /** 
  * 首页趋势图**懒加载**：recharts 不能留在落地页的同步依赖里。
@@ -57,6 +64,15 @@ import { resourceLevel, statusColorVar, type StatusLevel } from '@jianmanager/ui
  * 具名导出 → 用 `.then` 适配成 `default`（lazy 只认默认导出）。
  */
 const TimeSeriesChart = lazy(() => import('@jianmanager/ui/charts/TimeSeriesChart').then((m) => ({ default: m.TimeSeriesChart })))
+
+/*
+  玩家在线图同样懒加载：它静态 import recharts，若同步进本 chunk 会让上面的
+  TimeSeriesChart 懒加载形同虚设（recharts 仍进落地页同步依赖链）。
+  两个 lazy 指向同一库，Vite 会去重到同一个异步 chunk——recharts 全生命周期只下载一次。
+*/
+const PlayerTrendChart = lazy(() =>
+  import('@/components/views/overview/PlayerTrendChart').then((m) => ({ default: m.PlayerTrendChart })),
+)
 
 /** 
  * 趋势图高度（px）：**声明值 = 真实值**——同一个常量既传给 `TimeSeriesChart` 的 `height`，
@@ -181,6 +197,11 @@ export interface OverviewMetricSnapshot {
   totals: OverviewMetricTotals
   /** 聚合历史曲线。 */
   trends: OverviewMetricTrend[]
+  /**
+   * 响应给的分辨率（raw / 5m / 1h）。用于把趋势桶点（`ts` 是桶起点）换算成
+   * 「时刻拆解」快照的精确上界 `at`；缺省时无法换算，视图回退为原始 `ts`。
+   */
+  resolution?: string
 }
 
 /** 
@@ -310,8 +331,8 @@ export interface OverviewAttributionSnapshot {
   }[]
 }
 
-/** 链接插槽的统一落点：有插槽走插槽，缺省渲染原生 `<a href>`。 */
-function OverviewLink({ href, className, testId, children, renderLink }: OverviewLinkArgs & { renderLink?: (args: OverviewLinkArgs) => ReactNode }) {
+/** 链接插槽的统一落点：有插槽走插槽，缺省渲染原生 `<a href>`。导出供 OverviewAttentionCard 等卡片复用。 */
+export function OverviewLink({ href, className, testId, children, renderLink }: OverviewLinkArgs & { renderLink?: (args: OverviewLinkArgs) => ReactNode }) {
   if (renderLink) return <>{renderLink({ href, className, testId, children })}</>
   return (
     <a href={href} className={className} data-testid={testId}>
@@ -348,6 +369,12 @@ export interface GaugeAttributionTooltipProps {
   isError: boolean
   /** 链接渲染插槽（下钻监控页）。 */
   renderLink?: (args: OverviewLinkArgs) => ReactNode
+  /**
+   * 裸渲染：去掉外层 Panel 卡片壳（描边/阴影/留白），只保留「环 + 结论句 + 归因浮层」内容。
+   * 首页顶部区已合并为一张统计面板（球与 KPI tile 同处一卡），此时每个球再各带一层
+   * 卡片壳就是双重描边。其他调用方（超级工作台等独立卡片场景）不传，外观不变。
+   */
+  bare?: boolean
 }
 
 /** 
@@ -402,6 +429,7 @@ export function GaugeAttributionTooltip({
   isLoading,
   isError,
   renderLink,
+  bare,
 }: GaugeAttributionTooltipProps) {
   const { t } = useTranslation()
   const formatValue = (cpuPct: number | null, rssBytes: number | null): string => (
@@ -520,15 +548,14 @@ export function GaugeAttributionTooltip({
   // 卸载时清掉未执行的计时器，否则组件已卸载仍会调 onToggle。
   useEffect(() => () => cancelHoverClose(), [])
 
-  return (
-    <Panel bodyClassName="relative flex items-center justify-center py-3">
-      {/*
-        球体 + 结论句合成一个纵向流：环在上（精确读数），结论在下（判断），
-        与宝塔首页三个球的信息层级一致。
+  /*
+    球体 + 结论句合成一个纵向流：环在上（精确读数），结论在下（判断），
+    与宝塔首页三个球的信息层级一致。
 
-        结论句是**包内可选**的：不传 caption 时外观与旧版完全一致（只有环），
-        因此其他调用方（超级工作台等）不受影响。
-      */}
+    结论句是**包内可选**的：不传 caption 时外观与旧版完全一致（只有环），
+    因此其他调用方（超级工作台等）不受影响。
+  */
+  const body = (
       <div className="flex flex-col items-center gap-0.5">
       {/*
         归因浮层此前是「button + active 时渲染一个 absolute 定位的 div」：位置靠
@@ -760,14 +787,106 @@ export function GaugeAttributionTooltip({
                 </div>
               ) : null}
 
-              <p className="text-[11px] text-muted-foreground">{t('dashboard.resourceObservation')}</p>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] text-muted-foreground">{t('dashboard.resourceObservation')}</p>
+                {/*
+                  浮层里的逐台/逐实例链接都带过滤参数（`?node=` / `?instance=`），是「看这个」；
+                  补一个不带参数的「查看完整监控」是「看全部」——读完归因想去完整监控页时
+                  不必先关浮层再找侧栏。无参数即监控页的平台全景视图。
+                */}
+                <OverviewLink
+                  href="/monitor"
+                  className="shrink-0 text-[11px] text-primary hover:underline"
+                  renderLink={renderLink}
+                >
+                  {t('dashboard.viewFullMonitor', '查看完整监控')}
+                </OverviewLink>
+              </div>
             </div>
           )}
         </PopoverContent>
       </Popover>
         {caption}
       </div>
-    </Panel>
+  )
+
+  // bare 变体：首页顶部合并面板内不再重复卡片壳，只保留环与结论句（归因浮层照样可用）。
+  if (bare) {
+    return <div className="relative flex items-center justify-center py-1">{body}</div>
+  }
+  return <Panel bodyClassName="relative flex items-center justify-center py-3">{body}</Panel>
+}
+
+/**
+ * 首页 KPI 紧凑格：图标 + 数值 + 标签一行、比率条 + 副信息一行。
+ *
+ * 【为什么不是 StatCard】StatCard 是独立卡片（自带描边/阴影/大留白），六张并排时
+ * 每张右半区都是空白——用户实测「KPI 卡片空白太多」。KpiTile 是**合并统计面板里的一格**：
+ * 没有自己的卡片壳，信息密度靠拢监控面板惯例（数值与标签同行扫读）。
+ * 比率型指标（在线/总数、运行/总数）底部附 MiniBar——同一空间多一层「占了多少」的形状信息，
+ * 这是填满空白最有内容价值的方式，而不是把字放大。
+ *
+ * 点击语义与 StatCard 一致：传 onClick 渲染成真 button（下钻筛选），否则纯展示 div。
+ * `data-slot="stat-card"` 沿用旧钩子：既有测试以它定位 KPI 区（如「-- 不冒充 0」用例）。
+ */
+function KpiTile({
+  icon,
+  tone = 'primary',
+  label,
+  value,
+  valueTone = 'default',
+  sub,
+  bar,
+  onClick,
+  title,
+}: {
+  icon: ReactNode
+  tone?: Tone
+  label: ReactNode
+  value: ReactNode
+  valueTone?: StatusLevel | 'default'
+  sub?: ReactNode
+  bar?: { value: number; max?: number; level?: StatusLevel }
+  onClick?: () => void
+  title?: string
+}) {
+  const Root = (onClick ? 'button' : 'div') as 'button'
+  return (
+    <Root
+      data-slot="stat-card"
+      type={onClick ? 'button' : undefined}
+      onClick={onClick}
+      title={title}
+      className={cn(
+        'flex min-w-0 flex-col justify-center rounded-md px-2.5 py-2 text-left',
+        onClick &&
+          'transition-colors hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40',
+      )}
+    >
+      <div className="flex min-w-0 items-center gap-2">
+        {/* chip 里 `[&_svg]:size-4` 覆盖图标自带的 size-3.5：图标由调用方统一给 size-3.5，
+            这里提一档只为填充放大后的 chip，不必逐个改六处调用点。 */}
+        <span className={cn('flex size-7 shrink-0 items-center justify-center rounded-md [&_svg]:size-4', toneChipClass(tone))}>
+          {icon}
+        </span>
+        <span
+          className={cn(
+            'shrink-0 text-xl font-bold leading-none tabular-nums',
+            valueTone !== 'default' && statusTextClass(valueTone),
+          )}
+        >
+          {value}
+        </span>
+        <span className="truncate text-xs text-muted-foreground">{label}</span>
+      </div>
+      {(bar || sub) && (
+        // pl-9 = 图标宽(size-7) + 间距(gap-2)：第二行与数值左对齐，扫读列整齐。
+        <div className="mt-1 flex min-w-0 items-center gap-1.5 pl-9">
+          {bar && <MiniBar value={bar.value} max={bar.max} level={bar.level} className="w-16 shrink-0" />}
+          {sub && <span className="truncate text-xs text-muted-foreground">{sub}</span>}
+        </div>
+      )}
+    </Root>
   )
 }
 
@@ -1059,6 +1178,39 @@ export interface OverviewPageViewProps {
   playerTrendLoading?: boolean
   /** 趋势取数失败（本卡局部降级）。 */
   playerTrendError?: boolean
+  /** 「需处理」点名清单（容器经 buildAttentionEntries 组装、已排序）；异常优先重排的核心区块。 */
+  attentionEntries?: AttentionEntry[]
+  /** 「需处理」未处理总数（服务端 total 之和，用于标题计数与「还有 N 项」）。 */
+  attentionTotal?: number
+  /** 「需处理」取数中。 */
+  attentionLoading?: boolean
+  /** 「需处理」取数失败（本卡局部降级）。 */
+  attentionError?: boolean
+  /**
+   * 「需处理」三路查询中**局部失败**的来源（崩溃实例 / 失败任务 / 告警）。
+   * 与 `attentionError`（三路全败）互斥使用：只有局部失败时保留已成功条目，
+   * 并在卡内明确提示「部分来源未加载」，不得显示「一切正常」。
+   */
+  attentionFailedSources?: AttentionSourceKind[]
+  /** 打开「需处理」单条（跳去修）；缺省时行不响应点击。 */
+  onOpenAttention?: (entry: AttentionEntry) => void
+  /**
+   * 统计卡下钻：六张 StatCard 的点击回调（参数为目标路径，如 `/instances?status=CRASHED`）。
+   *
+   * 【为什么是「路径 + 单回调」而不是每卡一个回调】六张卡的下钻只有目标不同，
+   * 容器要做的动作是同一个（navigate）。沿用 `onOpenAttention` 的「实体回调」形态：
+   * 视图只负责「用户点了哪张卡、它该去哪」，路由怎么走由容器决定——包内不认识 react-router。
+   * 缺省时卡片不渲染 onClick，退回到纯展示形态（组件博物馆 / 嵌入场景不强加导航）。
+   */
+  onOpenStat?: (target: string) => void
+  /**
+   * 是否平台管理员：决定趋势图「时刻拆解」是否可用。
+   *
+   * 拆解接口 `/metrics/cluster-snapshot` 是跨节点/跨实例聚合，管理员限定（与 ProcessTop 同一先例）。
+   * 容器按角色判定后传入——视图据此决定「点击时刻是否弹拆解面板」，避免非管理员每次点击必现一次 403。
+   * 缺省按非管理员处理（降级，不弹面板）。
+   */
+  isPlatformAdmin?: boolean
   /** 玩家排行 Top-N。 */
   /** 排行取数中。 */
   /** 排行取数失败。 */
@@ -1098,9 +1250,18 @@ export function OverviewPageView({
   platformOverview,
   platformOverviewLoading,
   platformOverviewError,
+  renderHealthWall,
   playerTrend,
   playerTrendLoading = false,
   playerTrendError = false,
+  attentionEntries,
+  attentionTotal = 0,
+  attentionLoading = false,
+  attentionError = false,
+  attentionFailedSources = [],
+  onOpenAttention,
+  onOpenStat,
+  isPlatformAdmin = false,
   slo,
   renderLink,
   onSwitchToAssistant,
@@ -1126,6 +1287,27 @@ export function OverviewPageView({
   /** 首帧/切窗口：解释「为什么现在是 --」，不让用户误以为集群真的空。 */
   const metricsPendingHint = overviewLoading && !hasTotals ? t('common.loading') : undefined
 
+  /** 节点总数（与 `nodeCountDisplay` 同口径），供节点在线率比率条作分母。 */
+  const totalNodeCount = totals ? totals.nodeCount || nodeTotal || 0 : 0
+  /**
+   * 实例总数 = 运行 + 崩溃 + 停止（platformOverview 三个分项之和）。
+   * KPI 格数值与两条实例比率条共用同一分母，保证「运行 x/y」「崩溃 z/y」里的 y 是同一个数。
+   */
+  const totalInstanceCount = platformOverview
+    ? platformOverview.health.runningInstanceCount +
+      (platformOverview.health.crashedInstanceCount ?? 0) +
+      (platformOverview.health.stoppedInstanceCount ?? 0)
+    : 0
+
+  /*
+    玩家峰值统一口径（KPI 副标签与下方「玩家在线」读数卡共用同一个纯函数）：
+    max(后端 peakValue, 趋势序列最大值, 当前在线数)。
+    此前两处各算各的（KPI 把当前在线纳入 max，读数卡只认 peakValue），同屏可能显示两个
+    不同的「峰值」。现在都走 `resolvePlayerPeak`，并在无法确定发生时刻时能说清来源。
+    人数没有小数，显示取整。
+  */
+  const playerPeak = resolvePlayerPeak(playerTrend, totals?.onlinePlayers)
+
   /**
    * 三张平台 KPI 卡（崩溃/停止/总数）的缺数说明。
    *
@@ -1150,8 +1332,61 @@ export function OverviewPageView({
     return () => window.removeEventListener('keydown', closeOnEscape)
   }, [activeGauge, onActiveGaugeChange])
 
+  /*
+    【KPI 格下钻：六格全部可点】
 
-  // 「需要处理」的组装逻辑已随该区块一起移到页眉消息中心，首页不再计算。
+    首页的 KPI 不是「看一眼就完」的读数——「崩溃 2 台」的下一步必然是「哪两台、去修」，
+    若不许点，用户得自己记住数字再去侧栏找入口。故每格都带下钻目标：
+    计数类跳对应列表页的过滤视图（如崩溃 → /instances?status=CRASHED），
+    总量类跳未过滤的列表页。
+
+    `KpiTile.onClick` 是无参回调（组件语义是「这一格被点了」），目标路径由闭包绑定；
+    真正的导航经 `onOpenStat` 单回调上报容器（包内不认识 react-router）。
+    恒可点：缺数据（--）时目标列表页本身能正常渲染空态，不属于「无效跳转」。
+  */
+  const statClick = (target: string): (() => void) | undefined =>
+    onOpenStat ? () => onOpenStat(target) : undefined
+
+  /*
+    【时刻拆解：点击趋势图某个时间点，弹出「那一刻发生了什么」】
+
+    趋势图只是跨节点聚合曲线——它告诉你「14:20 有个突刺」，但答不出「是哪台/哪个实例」。
+    故给趋势图接 `onClickTs`：点击某个时刻即记下选中的桶，在趋势图区域上方浮出
+    `OverviewSnapshotPanel`，把那一刻拆解成「节点水位 + Top 实例进程 + 当时告警」三层。
+
+    【点击的是「桶」不是精确时刻】玩家趋势与资源趋势的点 `ts` 都是桶起点（raw=1min、
+    5m=5min、1h=1h）；而 `/metrics/cluster-snapshot` 的 `at` 是精确上界（取 sampledAt ≤ at
+    的最近一拍）。直接把桶起点当 at 会拿到上一个桶甚至空快照，故点击时用
+    `trendBucketDrilldownAt` 换成「桶结束前 1ns（未结束的桶按当前时间截断）」。
+    这里把换算结果连同桶起点/分辨率一起存下来：`at` 依赖「当前时间」，渲染中现算会随
+    10s 轮询漂移、导致查询键变化而重复请求。
+
+    【为什么用「浮层覆盖」而不是「就地展开」】整页是 fixed 不滚动布局，趋势图靠 flex-1 吃满
+    剩余高度——若在文档流里再插一块面板，趋势图会被压扁甚至顶出视口。浮层绝对定位覆盖在
+    趋势图上方，不侵占布局空间，看完即关（关后才回到纯趋势图）。
+
+    【为什么只接点击不接悬浮】悬浮看一眼是 tooltip 的职责（默认值明细已在那里）；
+    「拆解」是更重的操作（要发一次性快照请求、占一块浮层），用点击这个「明确的意图」触发，
+    避免鼠标只是划过就频繁弹层打扰。
+  */
+  const [selectedBucket, setSelectedBucket] = useState<{
+    /** 点击的趋势桶起点（趋势点 ts）。 */
+    ts: string
+    /** 该趋势响应的分辨率（raw/5m/1h），用于桶区间文案。 */
+    resolution: string
+    /** 换算后的快照查询上界（精确上界语义不变）。 */
+    at: string
+  } | null>(null)
+
+  /**
+   * 选中一个趋势桶：把桶起点换算成精确上界 at。
+   * 分辨率缺失/未知时回退为原始 ts（保持旧行为，不擅自猜桶长）。
+   */
+  const selectTrendBucket = (ts: string, resolution?: string | null) => {
+    const res = resolution ?? ''
+    setSelectedBucket({ ts, resolution: res, at: trendBucketDrilldownAt(ts, res) ?? ts })
+  }
+
 
   /** 
    * 四条趋势合成一张图（阶段 6 补丁）。
@@ -1241,9 +1476,10 @@ export function OverviewPageView({
   return (
     // 阶段 6 页面迁移：外壳与页头改用布局层原语（PageShell / PageHeader）。
     // data-page 由 PageShell spread 透传，e2e 的就绪信号依赖它。
-    // variant="fixed"：整页不滚动（用户要求「第一屏铺满、不往下滚」）；
-    // 趋势图用 flex-1 吃满剩余高度，其余区块保持自然高度。
-    <PageShell data-page="overview" variant="fixed" className="gap-2">
+    // variant 走默认（整页滚动）：内容天然超过一屏（健康墙随节点数长高、
+    // 需处理清单最多 5 条），固定视口只能靠压缩或内部滚动硬塞——
+    // 用户明确要求「放开」，故整页滚动、各组件按固定/自然高度排布。
+    <PageShell data-page="overview" className="gap-2">
       <PageHeader
         title={t('dashboard.title')}
         description={t('dashboard.subtitle')}
@@ -1285,16 +1521,24 @@ export function OverviewPageView({
         </div>
       )}
 
-      {/* 顶部：环形仪表盘 + 统计块 */}
+      {/* 顶部：环形仪表盘 + KPI 统计（合并面板） */}
       {/*
         【三个球补「结论句」】环上只有百分比，是精确读数；而首页第一眼要的是判断——
         「47% 算不算高」「内存还够吗」。故照宝塔首页的做法，环下方补一句人话结论，
         颜色承载分级（success/warning/danger），数值仍留在环上。
         内存那句改显「已用 / 总量」绝对值：环上已经是百分比，下面再写一遍同一个数没有信息量。
+
+        【为什么是合并面板而不是 3+6 张独立卡】旧布局每个球、每张 KPI 各带一层卡片壳
+        （描边 + 阴影 + 大留白），六张 KPI 卡右半区全是大片空白——用户实测「KPI 卡片空白太多」。
+        合并为一张面板后：球与 KPI 格共享同一表面，格内空间被内容填满而不是被卡片边框切碎；
+        比率型指标（在线/总数、运行/总数）底部附 MiniBar，同一空间多一层「占了多少」的形状信息，
+        这是填满空白最有内容价值的方式，而不是把字放大或留白铺开。
       */}
-      <div className="flex shrink-0 flex-col gap-2 xl:flex-row">
-      {/* 左：三个环形仪表（还原原尺寸 92px）。指标是「占用率」，环形比数字更直观。 */}
-      <div className="grid shrink-0 grid-cols-3 gap-2 xl:w-[27rem]">
+      <Panel className="shrink-0" bodyClassName="p-3">
+      <div className="flex flex-col gap-3 xl:flex-row xl:items-center">
+      {/* 左：三个环形仪表（还原原尺寸 92px，bare 变体——合并面板内不再重复卡片壳）。
+          指标是「占用率」，环形比数字更直观。 */}
+      <div className="grid shrink-0 grid-cols-3 gap-2 xl:w-[25rem]">
         <GaugeAttributionTooltip
           gauge="cpu"
           label={t('dashboard.totalCpu')}
@@ -1304,6 +1548,7 @@ export function OverviewPageView({
           isLoading={attributionLoading}
           isError={attributionError}
           renderLink={renderLink}
+          bare
           caption={
             <span
               className="text-sm font-semibold"
@@ -1326,6 +1571,7 @@ export function OverviewPageView({
           isLoading={attributionLoading}
           isError={attributionError}
           renderLink={renderLink}
+          bare
           caption={
             <span
               className="text-sm font-semibold"
@@ -1358,6 +1604,7 @@ export function OverviewPageView({
           isLoading={attributionLoading}
           isError={attributionError}
           renderLink={renderLink}
+          bare
           caption={
             /* whitespace-nowrap：内存那句是「已用 / 总量」两个数，窄屏（三卡并排时每卡约 150px）
                会被折成两行，导致三张卡高度不齐。结论句恒单行，超出由父级截断。 */
@@ -1372,74 +1619,141 @@ export function OverviewPageView({
         </GaugeAttributionTooltip>
       </div>
 
-      {/* 右：六张统计卡（图标 + 数字），3 列 × 2 行。
+      {/* 右：六个 KPI 紧凑格（图标 + 数值 + 标签一行，比率条 + 副信息一行），3 列 × 2 行。
           补充的三项来自已取的 `/observability/overview` 快照（首页本就为平台观测区取它），
           不额外发请求：崩溃与停止是排查时最常看的两项，实例总数用来对照运行数。
 
           图标语义与配色对应「这一项好不好」，与数字本身的含义一致：
-          在线类用成功绿、需处理用危险红、已停止用中性、总数用主色。 */}
-      <div className="grid min-w-0 flex-1 grid-cols-2 gap-2 sm:grid-cols-3">
-        <StatCard
+          在线类用成功绿、已停止用中性、总数用主色；
+          崩溃格的红色是**条件化**的——有崩溃才红，归零回到中性（规则见格处注释）。
+          比率条只挂有真实分母的项（在线节点/总节点、运行实例/实例总数、崩溃占比）：
+          缺数据时不画条——空条会被读成「0%」，与「不知道」是两回事。 */}
+      <div className="grid min-w-0 flex-1 grid-cols-2 gap-x-3 gap-y-1 sm:grid-cols-3">
+        <KpiTile
           icon={<Server className="size-3.5" />}
           tone="success"
           label={t('dashboard.nodes')}
           value={`${onlineNodeDisplay}/${nodeCountDisplay}`}
           sub={t('dashboard.online')}
+          bar={
+            totals && totalNodeCount > 0
+              ? { value: totals.onlineNodeCount, max: totalNodeCount, level: 'success' }
+              : undefined
+          }
+          onClick={statClick('/nodes')}
           {...(metricsPendingHint ? { title: metricsPendingHint } : {})}
         />
-        <StatCard
+        {/* 
+          运行实例数、实例总数与两条实例比率条（运行/崩溃/停止）**全部取自同一来源**
+          `/observability/overview` 的 `health`（平台健康快照）。
+          此前运行数取 `/metrics/overview` 的 `totals.runningInstances`，比率条却用 health 的
+          running/total——同一格内可同时显示「运行 3、占比 50%、总数 2」这种自相矛盾的数字。
+          缺数据时显示 `--`，不再跨数据源回退（回退只会再次制造矛盾）。 */}
+        <KpiTile
           icon={<Activity className="size-3.5" />}
           tone="success"
           label={t('dashboard.runningInstances')}
-          value={hasTotals ? String(totals.runningInstances) : '--'}
+          value={platformOverview ? String(platformOverview.health.runningInstanceCount) : '--'}
           sub={t('dashboard.instances')}
-          {...(metricsPendingHint ? { title: metricsPendingHint } : {})}
+          bar={
+            platformOverview && totalInstanceCount > 0
+              ? { value: platformOverview.health.runningInstanceCount, max: totalInstanceCount, level: 'success' }
+              : undefined
+          }
+          onClick={statClick('/instances?status=RUNNING')}
+          {...(platformCardHint ? { title: platformCardHint } : {})}
         />
-        <StatCard
+        <KpiTile
           icon={<Users className="size-3.5" />}
           tone="primary"
           label={t('dashboard.onlinePlayers')}
           value={hasTotals ? String(totals.onlinePlayers) : '--'}
-          sub={t('nav.players')}
+          sub={
+            playerPeak && playerPeak.value > 0
+              ? `${t('dashboard.trendPeak', '峰值')} ${Math.round(playerPeak.value)}`
+              : t('nav.players')
+          }
+          onClick={statClick('/players')}
           {...(metricsPendingHint ? { title: metricsPendingHint } : {})}
         />
-        <StatCard
+        <KpiTile
           icon={<AlertTriangle className="size-3.5" />}
-          tone="danger"
+          /* 图标块随数值语义走：有崩溃才是危险红，归零时回到中性灰（与「停止实例」同族）——
+             恒红会让「0 崩溃」这个正常状态也带警报色，红色在页面上失去信号价值。 */
+          tone={platformOverview?.health.crashedInstanceCount ? 'danger' : 'neutral'}
           valueTone={platformOverview?.health.crashedInstanceCount ? 'danger' : 'default'}
           label={t('dashboard.crashedInstances', '崩溃实例')}
           value={platformOverview ? String(platformOverview.health.crashedInstanceCount ?? 0) : '--'}
           sub={t('dashboard.needAttention', '需处理')}
+          bar={
+            platformOverview && totalInstanceCount > 0 && (platformOverview.health.crashedInstanceCount ?? 0) > 0
+              ? { value: platformOverview.health.crashedInstanceCount ?? 0, max: totalInstanceCount, level: 'danger' }
+              : undefined
+          }
+          onClick={statClick('/instances?status=CRASHED')}
           {...(platformCardHint ? { title: platformCardHint } : {})}
         />
-        <StatCard
+        <KpiTile
           icon={<Ban className="size-3.5" />}
           tone="neutral"
           label={t('dashboard.stoppedInstances', '停止实例')}
           value={platformOverview ? String(platformOverview.health.stoppedInstanceCount ?? 0) : '--'}
           sub={t('dashboard.stopped', '已停止')}
+          /* 三条实例格（运行/崩溃/停止）各带一条比率条，分母同为实例总数——
+             三条加起来恰好分完整个分母，形状上能直接读出「舰队此刻怎么分布」。 */
+          bar={
+            platformOverview && totalInstanceCount > 0 && (platformOverview.health.stoppedInstanceCount ?? 0) > 0
+              ? { value: platformOverview.health.stoppedInstanceCount ?? 0, max: totalInstanceCount, level: 'neutral' }
+              : undefined
+          }
+          onClick={statClick('/instances?status=STOPPED')}
           {...(platformCardHint ? { title: platformCardHint } : {})}
         />
-        <StatCard
+        <KpiTile
           icon={<Layers className="size-3.5" />}
           tone="info"
           label={t('dashboard.totalInstances', '实例总数')}
-          value={
-            platformOverview
-              ? String(
-                  platformOverview.health.runningInstanceCount +
-                    (platformOverview.health.crashedInstanceCount ?? 0) +
-                    (platformOverview.health.stoppedInstanceCount ?? 0),
-                )
-              : hasTotals
-                ? String(totals.runningInstances)
-                : '--'
-          }
+          /* 与运行/崩溃/停止同源：health 三态之和；缺平台健康数据时显示 `--`，
+             不再拿 `/metrics/overview` 的运行数冒充总数（那是两个不同口径）。 */
+          value={platformOverview ? String(totalInstanceCount) : '--'}
           sub={t('dashboard.all', '全部')}
-          {...(platformCardHint && !hasTotals ? { title: platformCardHint } : {})}
+          onClick={statClick('/instances')}
+          {...(platformCardHint ? { title: platformCardHint } : {})}
         />
       </div>
       </div>
+      </Panel>
+
+      {/*
+        【需处理点名清单：异常优先重排的核心】
+        进首页第一眼要回答「有没有事、什么事」——哪台崩了/哪台告警/哪个任务失败，
+        每条点名带原因 + 相对时间 + 点击去修。放在统计卡之下、玩家在线之上的首屏显著位置。
+        与页眉铃铛共用同一份数据与行组件，只是这里不点开就可见。
+      */}
+      {attentionEntries !== undefined && (
+        <OverviewAttentionCard
+          entries={attentionEntries}
+          total={attentionTotal}
+          isLoading={attentionLoading}
+          isError={attentionError}
+          failedSources={attentionFailedSources}
+          onOpen={(entry) => onOpenAttention?.(entry)}
+          renderLink={renderLink}
+        />
+      )}
+
+      {/*
+        【集群健康墙：恢复回首屏】
+        逐台热力矩阵回答的是「哪台机器水位不对」——「需处理」清单只列崩溃/告警/失败任务，
+        而 CPU 打满、磁盘将满、心跳陈旧这类**尚未变成事故**的信号只有健康墙覆盖。
+        位置在点名清单之后、玩家在线之前：先看「有没有事」，再看「事在哪台机器上」。
+
+        高度策略：不设上限、不做卡内滚动——整页已改回滚动态，墙随节点数自然长高。
+        大集群的降噪由既有机制承担：排序默认按严重度（最严重的恒在最上）、
+        图例可过滤、超过 200 格分批渲染。固定高度会让多行节点只能在卡内滚动查看。
+        插槽缺省或无权（canSeePlatformObs=false 时容器不注入内容）时不渲染该区块。
+      */}
+      {renderHealthWall && renderHealthWall()}
 
 
       {/*
@@ -1459,6 +1773,11 @@ export function OverviewPageView({
         isError={playerTrendError}
         currentPlayers={totals?.onlinePlayers}
         slo={slo}
+        /* 与资源趋势图同一钻取入口：点击玩家曲线某个桶即钉住它（桶起点 → 快照上界换算），
+           时刻拆解面板（挂在资源趋势区）浮现并展示「当时玩家分布」。 */
+        onClickTs={(ts) => {
+          if (ts != null) selectTrendBucket(ts, playerTrend?.resolution)
+        }}
       />
 
       {/*
@@ -1466,19 +1785,55 @@ export function OverviewPageView({
         Bot Worker 的两条共享进程指标**并入图内**（图例可见、默认隐藏、勾选显示），
         不再单独占底部参数条：同一组数据在两处出现既重复又占高度。
       */}
-      <Panel title={t('dashboard.trends')} className="flex min-h-[200px] flex-1 flex-col" bodyClassName="flex min-h-0 flex-1 flex-col">
+      {/* 趋势图高度固定化（视口自适应）：整页已是滚动态，不再有 flex-1 挤压——
+          反过来 flex-1 在滚动页里测不到剩余空间，图表会一直停在保底高度。
+          clamp 下/上限保证小视口可读、大视口不浪费。 */}
+      {/* 容器加 relative：时刻拆解面板以 absolute 覆盖在趋势图区域上方浮出，不进文档流、不挤压趋势图高度。 */}
+      <Panel title={t('dashboard.trends')} className="relative" bodyClassName="relative">
+        {/* flex 容器 + 固定高度：TrendFillChart 根节点的 flex-1 才有确定高度可测。 */}
+        <div className="flex h-[clamp(220px,32vh,340px)] flex-col">
         <Suspense fallback={<Skeleton className="w-full flex-1" />}>
           {/* 高度由容器实测后传入：TimeSeriesChart 只接受数字 height（内部用固定像素画图），
-              要「铺满剩余空间」就只能量一次容器高度。ResizeObserver 让窗口缩放/侧栏折叠后跟手。 */}
+              容器高度固定后测量只是跟随窗口尺寸变化（clamp 中的 vh 部分）。 */}
           <TrendFillChart
             series={trendChart.series}
             scales={trendChart.scales}
+            onClickTs={(ts) => {
+              // 点空白处（ts=null）不关已开的面板——那通常是误触；只有「再点一个有效时刻」或「点关闭」才改变面板。
+              // 资源趋势的桶长以 `/metrics/overview` 响应的 resolution 为准。
+              if (ts != null) selectTrendBucket(ts, overview?.resolution)
+            }}
           />
         </Suspense>
+        </div>
+
+        {/*
+          时刻拆解浮层：覆盖在趋势图区域上方。宽度过宽会遮住整张图，故限宽并靠右。
+
+          【高度必须受容器约束】此前只有 `top-2` 没有底边约束，绝对定位父级高度是 auto，
+          子元素的 `max-h-full` 没有可参照的高度（百分比 max-height 对不定高父级解析为 none），
+          于是 36 个节点时浮层长到约 1626px，把整页撑长、实际变成整页滚动而不是面板内滚动。
+          现在同时给 `top-2` 与 `bottom-2`：绝对定位父级（panel body）高度确定，浮层被夹在
+          趋势图区域内，面板内容区 `min-h-0 flex-1 overflow-y-auto` 自己滚动，整页不扩高。
+          非管理员点击也会浮出（面板内部给降级文案），保证「点了有反应」的反馈一致。
+        */}
+        {selectedBucket && (
+          <div
+            data-testid="overview-snapshot-overlay"
+            className="absolute inset-x-2 bottom-2 top-2 z-10 flex justify-end sm:inset-x-auto sm:right-3 sm:w-[26rem]"
+          >
+            <OverviewSnapshotPanel
+              at={selectedBucket.at}
+              bucketStart={selectedBucket.ts}
+              resolution={selectedBucket.resolution}
+              isPlatformAdmin={isPlatformAdmin}
+              onClose={() => setSelectedBucket(null)}
+              renderLink={renderLink}
+            />
+          </div>
+        )}
       </Panel>
 
-      {/* 集群健康墙已按用户要求移除：单机水位与异常改由页眉「需要处理」承载，
-          逐台热力矩阵不再占用首屏。renderHealthWall 插槽保留但不再调用（应用侧仍可复用）。 */}
     </PageShell>
   )
 }
@@ -1497,9 +1852,12 @@ export function OverviewPageView({
 function TrendFillChart({
   series,
   scales,
+  onClickTs,
 }: {
   series: ChartSeries[]
   scales: Map<string, { full: number; fmt: (v: number) => string }>
+  /** 点击某个 x 时刻回调（时刻拆解用）；缺省图表不响应点击。 */
+  onClickTs?: (ts: string | null) => void
 }) {
   /* 
     默认隐藏的实现：recharts 的图例点击是**它内部状态**，外部拿不到「当前勾了哪几条」。
@@ -1529,6 +1887,7 @@ function TrendFillChart({
         series={series}
         height={height}
         yDomain={[0, 100]}
+        onClickTs={onClickTs}
         valueFormatter={(v, name) => {
           const scale = name ? scales.get(name) : undefined
           if (!scale) return `${v.toFixed(0)}%`
@@ -1560,6 +1919,7 @@ export function PlayerStatsTable({
   currentPlayers,
   slo,
   className,
+  onClickTs,
 }: {
   testId: string
   trend?: PlayerTrendResult
@@ -1569,6 +1929,8 @@ export function PlayerStatsTable({
   currentPlayers?: number
   slo?: SLOResultView
   className?: string
+  /** 点击趋势图某个时刻回调（时刻拆解钻取）；缺省图表不响应点击。 */
+  onClickTs?: (ts: string | null) => void
 }) {
   const { t } = useTranslation()
   const points = trend?.trend ?? []
@@ -1577,16 +1939,28 @@ export function PlayerStatsTable({
   // 当前在线：totals 优先；缺失时取趋势最后一点（比均值为 0 更接近「现在」）。
   const lastValue = values.length > 0 ? values[values.length - 1] : undefined
   const now = currentPlayers ?? (lastValue == null ? null : Math.round(lastValue))
-  const peak = trend?.peakValue ?? (values.length > 0 ? Math.max(...values) : null)
+  /*
+    峰值口径与顶部 KPI 副标签统一（同一个 `resolvePlayerPeak`）：后端 peakValue、
+    曲线最大点与当前在线三方取最大。此前这里只认 peakValue，而 KPI 还纳入当前在线，
+    同一屏上可出现两个互相矛盾的峰值。
+  */
+  const peakInfo = resolvePlayerPeak(trend, currentPlayers)
+  const peak = peakInfo?.value ?? null
   const lowest = values.length > 0 ? Math.min(...values) : null
   const avg = trend?.dailyAvg ?? null
   // 波动幅度：峰谷差相对峰值的比例，用来判断「是不是长尾尖峰」。
   const swingPct = peak && peak > 0 && lowest != null ? ((peak - lowest) / peak) * 100 : null
 
   /** 峰值发生时刻：接口给的是 ISO 时间，按用户本地时区显示到分钟。 */
-  const peakAtText = trend?.peakAt
-    ? new Date(trend.peakAt).toLocaleString(undefined, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+  const peakAtText = peakInfo?.at
+    ? new Date(peakInfo.at).toLocaleString(undefined, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
     : null
+  /** 峰值提示：有历史时刻就显示；峰值等于「当前在线」时说明此刻即峰值（区分口径）。 */
+  const peakHint = peakAtText
+    ? `${t('dashboard.peakAt', '发生时刻')} ${peakAtText}`
+    : peakInfo?.source === 'current'
+      ? t('dashboard.peakAtCurrent', '当前在线即峰值')
+      : undefined
 
   /* 
     时段分布：`hourlyDist` 是 24 小时桶。取最大与最小桶的**下标**即高峰/低谷时段。
@@ -1602,6 +1976,9 @@ export function PlayerStatsTable({
     两栏：左图表、右读数。
     图表给「形状」（昼夜起伏、尖峰），读数给「数值」（现在多少、峰值何时）。
     两者并排而非上下堆叠——上下堆会把这一行撑到 300px+，挤掉下方资源趋势的高度。
+
+    图表已换成 recharts 交互面积图（PlayerTrendChart）：hover 出时刻+人数 tooltip，
+    点击钉住时刻钻取（与资源趋势图同一契约）。原来的手绘 SVG 是纯形状、无交互。
   */
   const chartBlock = isError ? (
     <p className="flex h-full items-center justify-center text-xs text-destructive">
@@ -1610,27 +1987,10 @@ export function PlayerStatsTable({
   ) : isLoading ? (
     <p className="flex h-full items-center justify-center text-xs text-muted-foreground">{t('common.loading')}</p>
   ) : values.length >= 2 ? (
-    (() => {
-      const w = 640
-      const h = 120
-      // 纵轴从 0 起算：用 min..max 会把 65~370 的正常波动撑成满幅锯齿，看起来像故障。
-      const span = Math.max(...values, 1)
-      const line = values
-        .map((v, i) => `${(i / (values.length - 1)) * w},${h - (v / span) * (h - 12) - 6}`)
-        .join(' L ')
-      return (
-        <svg
-          viewBox={`0 0 ${w} ${h}`}
-          preserveAspectRatio="none"
-          className="block h-full w-full"
-          role="img"
-          aria-label={t('dashboard.playerTrend', '玩家在线趋势')}
-        >
-          <path d={`M 0,${h} L ${line} L ${w},${h} Z`} fill="var(--primary)" opacity=".12" />
-          <path d={`M ${line}`} fill="none" stroke="var(--primary)" strokeWidth="2" vectorEffect="non-scaling-stroke" />
-        </svg>
-      )
-    })()
+    /* 懒加载边界：recharts 未就位时给同尺寸骨架，布局不跳动（与资源趋势图同一手法）。 */
+    <Suspense fallback={<Skeleton className="h-full w-full" />}>
+      <PlayerTrendChart points={points} onClickTs={onClickTs} />
+    </Suspense>
   ) : (
     <p className="flex h-full items-center justify-center text-xs text-muted-foreground">{t('dashboard.noData')}</p>
   )
@@ -1674,7 +2034,7 @@ export function PlayerStatsTable({
               <Stat
                 label={t('dashboard.peakPlayers', '峰值在线')}
                 value={peak == null ? '--' : String(Math.round(peak))}
-                hint={peakAtText ? `${t('dashboard.peakAt', '发生时刻')} ${peakAtText}` : undefined}
+                hint={peakHint}
               />
               <Stat label={t('dashboard.avgPlayers', '日均在线')} value={avg == null ? '--' : String(Math.round(avg))} />
               <Stat label={t('dashboard.lowestPlayers', '窗口最低')} value={lowest == null ? '--' : String(Math.round(lowest))} />

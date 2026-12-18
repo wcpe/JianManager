@@ -1,12 +1,19 @@
 // 视图已回迁应用侧（迁包已撤销）；本层只做取数、两处受控状态（时间窗 / 归因 Tooltip）与两处接线（健康墙、链接）。
-// 「需要处理」三路取数已上移至页眉消息中心，本层不再取异常实例 / 任务 / 告警。
+// 「异常优先」重排（2026-12）：首屏新增「需处理」点名清单卡，本层重新承担崩溃实例 / 失败任务 / 告警三路取数。
+// 与页眉消息中心共享 `buildAttentionEntries` 组装逻辑与同键查询缓存（TanStack Query 按查询键去重，不产生双份请求）。
 import { useDeferredValue, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { useNodes } from '@/api/nodes'
 import { useMetricOverview, usePlatformObservabilityOverview, useResourceAttribution, usePlayerTrend, useSLO } from '@/api/metrics'
+import { useSearchInstances } from '@/api/instances'
+import { useTasks } from '@/api/tasks'
+import { useAlertEvents } from '@/api/alerts'
 import { HealthWall } from '@/components/nodes/HealthWall'
 import { useAuthStore } from '@/stores/auth'
 import { usePermissionsStore } from '@/stores/permissions'
+import { buildAttentionEntries, type AttentionSourceKind } from '@/lib/console/attention'
+import { STAT_POPOVER_MAX_ROWS } from '@/components/views/console/ClusterBadges'
+import { useTranslation } from 'react-i18next'
 import type { MetricRange } from '@jianmanager/ui'
 import { OverviewPageView } from '@/components/views/overview/OverviewPageView'
 import type { AttributionGauge } from '@/components/views/overview/OverviewPageView'
@@ -75,6 +82,52 @@ export default function OverviewPage() {
   const slo = useSLO({ scope: 'platform', range })
   // 玩家 Top 服务器（第二行右侧）：与「服务器」页的实例列表不同，这里只回答「哪几台服在承载玩家」。
 
+  /*
+    【「需处理」三路取数】「异常优先」重排的核心数据。
+
+    与页眉消息中心的关系：同一信息、两处呈现。为避免双份请求，这里刻意用**与页眉完全相同**的
+    查询参数——TanStack Query 按查询键去重，首页与页眉同时挂载时只有一份网络请求、一份缓存：
+    - 崩溃实例：`useSearchInstances({status:'CRASHED', pageSize: 8})`（页眉同款常驻查询）；
+    - 失败任务：`useTasks()` 无参 + 前端过滤 `state==='failed'`（页眉同款；若用 `{state:'failed'}`
+      服务端过滤，查询键就不同、失去去重）；
+    - 告警：唯一净增查询 `useAlertEvents({resolved:false, pageSize: 8})`——它比页眉惯用的
+      「feed 过滤法」更全（不受 feed 8 条窗口限制、带 instanceName/targetId，能直达实例详情）。
+  */
+  const { data: crashedPage, isLoading: crashedLoading, isError: crashedError } = useSearchInstances({ status: 'CRASHED', pageSize: STAT_POPOVER_MAX_ROWS })
+  const { data: taskPage, isLoading: tasksLoading, isError: tasksError } = useTasks()
+  const { data: alertPage, isLoading: alertsLoading, isError: alertsError } = useAlertEvents({ resolved: false, pageSize: STAT_POPOVER_MAX_ROWS })
+  /*
+    【崩溃时刻匹配的专项查询】展示窗口（上方 8 条混合事件）几乎永远装不下某个崩溃实例
+    对应的 instance_crash 事件——它们散布在完整事件流里。若只用展示窗口做匹配，「持续 X」
+    在生产上恒不显示。故额外发一条 triggerType 过滤的专项查询：崩溃告警与崩溃实例一一对应，
+    200 条足以覆盖；代价是每次首页加载多一个轻量查询，换来「持续 X」真的工作。
+  */
+  const { data: crashEventPage } = useAlertEvents({ resolved: false, triggerType: 'instance_crash', pageSize: 200 })
+  const { t } = useTranslation()
+
+  const crashedItems = crashedPage?.items ?? []
+  const failedTasks = (taskPage?.items ?? []).filter((tk) => tk.state === 'failed')
+  const alertEvents = alertPage?.items ?? []
+  const nodeNames = new Map((nodes ?? []).map((n) => [n.id, n.name]))
+
+  // 「需处理」未处理总数：用服务端 total 而非已加载条数（加载窗口只有 8，真实未处理可能更多）。
+  // 任务用前端过滤后的长度近似（tasks 信封的 total 是全状态总数，无法直接当失败数）。
+  const attentionEntries = buildAttentionEntries({ crashedItems, failedTasks, alertEvents, crashEvents: crashEventPage?.items, nodeNames, t })
+  const attentionTotal = (crashedPage?.total ?? crashedItems.length) + failedTasks.length + (alertPage?.total ?? alertEvents.length)
+  const attentionLoading = crashedLoading || tasksLoading || alertsLoading
+  /*
+    「需处理」的失败要区分「全败」与「部分失败」：
+    - 三路全败 → 整卡错误态（`attentionError`），因为没有可信数据可展示；
+    - 只有一路/两路失败 → 保留已成功的条目，同时把失败来源显式传给视图，让它显示
+      「局部未加载」提示，而不是在剩下两路为空时误报「一切正常」。
+      这条曾经是个真缺陷：任一路 500、其余两路空 → 首页宣布「一切正常」。
+  */
+  const attentionFailedSources: AttentionSourceKind[] = []
+  if (crashedError) attentionFailedSources.push('instance')
+  if (tasksError) attentionFailedSources.push('task')
+  if (alertsError) attentionFailedSources.push('alert')
+  const attentionError = attentionFailedSources.length === 3
+
   return (
     <OverviewPageView
       range={range}
@@ -98,6 +151,21 @@ export default function OverviewPage() {
       playerTrend={playerTrend.data}
       playerTrendLoading={playerTrend.isLoading}
       playerTrendError={playerTrend.isError}
+      // 「需处理」点名清单：异常优先重排的核心区块；点击经 navigate 跳去修。
+      attentionEntries={attentionEntries}
+      attentionTotal={attentionTotal}
+      attentionLoading={attentionLoading}
+      attentionError={attentionError}
+      attentionFailedSources={attentionFailedSources}
+      onOpenAttention={(entry) => {
+        if (entry.href) navigate(entry.href)
+      }}
+      // 统计卡下钻：视图只报目标路径（如 `/instances?status=CRASHED`），导航在这里统一执行。
+      onOpenStat={(target) => {
+        navigate(target)
+      }}
+      // 趋势图「时刻拆解」是否可用：拆解接口跨节点/跨实例聚合，平台管理员限定（与 ProcessTop 同口径）。
+      isPlatformAdmin={isPlatformAdmin}
       slo={slo.data}
       // 包内不认识 react-router：下钻链接（异常项 / 任务项 / 归因 Tooltip / 「查看全部」）统一经插槽渲染。
       renderLink={({ href, className, testId, children }) => (
