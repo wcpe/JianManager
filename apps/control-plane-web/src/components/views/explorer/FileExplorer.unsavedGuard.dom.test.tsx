@@ -30,13 +30,25 @@ function dirRow(path: string): HTMLElement {
 }
 
 describe('FileExplorer 多级目录一次建', () => {
+  /*
+    重命名输入用 userEvent 逐字输入，而不是 fireEvent.change + fireEvent.keyDown 一次性赋值。
+
+    原因：DirRow 在进入重命名模式后有一个被动 effect 把 editName 同步回目录名。
+    被动 effect 在提交后异步排空，一次性的 change 可能先于它落地，随后 effect 再执行
+    就把刚输入的值冲回原名，回车提交的是原名（newPath === oldPath，什么也不建）。
+    这条竞态在 CI 负载下实测偶发（同一用例多次红），本机热缓存下几乎不复现。
+    userEvent 的每次交互都包在 act 里并 await，后续按键一定发生在旧 effect 排空之后，
+    最后一次按键写入的值不会再被更早的 effect 覆盖。
+  */
   it('就地重命名输入 a/b/c 拆层级逐级建目录', async () => {
+    const user = userEvent.setup()
     renderWithProviders(<FileExplorer files={manifestFiles('readme.txt')} />)
 
-    fireEvent.click(screen.getByTestId('fe-new-folder'))
+    await user.click(screen.getByTestId('fe-new-folder'))
     const input = await screen.findByTestId('fe-rename-input')
-    fireEvent.change(input, { target: { value: 'a/b/c' } })
-    fireEvent.keyDown(input, { key: 'Enter' })
+    await user.clear(input)
+    await user.type(input, 'a/b/c')
+    await user.keyboard('{Enter}')
 
     await waitFor(() => {
       expect(dirPaths()).toEqual(expect.arrayContaining(['a', 'a/b', 'a/b/c']))
@@ -44,12 +56,14 @@ describe('FileExplorer 多级目录一次建', () => {
   })
 
   it('就地重命名含 .. 越界拒绝（占位目录保持原名）', async () => {
+    const user = userEvent.setup()
     renderWithProviders(<FileExplorer files={manifestFiles('readme.txt')} />)
 
-    fireEvent.click(screen.getByTestId('fe-new-folder'))
+    await user.click(screen.getByTestId('fe-new-folder'))
     const input = await screen.findByTestId('fe-rename-input')
-    fireEvent.change(input, { target: { value: '../escape' } })
-    fireEvent.keyDown(input, { key: 'Enter' })
+    await user.clear(input)
+    await user.type(input, '../escape')
+    await user.keyboard('{Enter}')
 
     await waitFor(() => {
       expect(dirPaths()).toContain('新建文件夹')
