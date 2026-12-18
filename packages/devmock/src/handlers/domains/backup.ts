@@ -191,7 +191,23 @@ interface StoredTaskLog extends Entity {
   seq?: number
 }
 
-const worldPolicies = db<StoredWorldBackupPolicy>('worldBackupPolicies', () => [])
+// 实例 1（survival-1）预置一份已配置策略：内存假后端每次页面加载都重播种子，
+// 任何「写入后刷新页面仍要展示策略」的演示与 e2e 场景都只能依赖种子数据；
+// 实例 2（lobby-proxy）保持空库，供「首次配置」的空态场景使用。
+const worldPolicies = db<StoredWorldBackupPolicy>('worldBackupPolicies', () => [
+  {
+    id: 1,
+    revision: 2,
+    enabled: true,
+    storageId: 1,
+    worldDirs: ['moon', 'mine'],
+    pluginDirs: ['plugins/Map/tiles'],
+    passwordEnv: 'JM_WORLD_BACKUP_SURVIVAL',
+    intervalMinutes: 1440,
+    keepLast: 12,
+    lastSuccessAt: '2026-06-01T02:30:00Z',
+  },
+])
 const worldRuns = db<StoredWorldBackupRun>('worldBackupRuns', () => [])
 const worldRunLogs = db<StoredTaskLog>('worldBackupLogs', () => [])
 

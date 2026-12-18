@@ -43,7 +43,7 @@ func setup(t *testing.T) *fixture {
 	f := &fixture{t: t, dir: t.TempDir(), scratch: t.TempDir(), req: &workerpb.CreateWorldBackupRequest{
 		InstanceUuid: uuid.NewString(), RunId: uuid.NewString(), WorldDirs: []string{"自定义"}, PluginDirs: []string{"plugins/X/store"},
 		Storage:  &workerpb.StorageBackendSpec{Type: "s3", Endpoint: "test.invalid:9000", Bucket: "backup", Prefix: "base/", AccessKey: "synthetic-access", SecretKey: "synthetic-secret"},
-		Password: "synthetic-password", ExpectedRepositoryId: repoID, KeepLast: 2, KnownSnapshotIds: []string{otherID, prevID, oldID, oldID},
+		Password: "password123", ExpectedRepositoryId: repoID, KeepLast: 2, KnownSnapshotIds: []string{otherID, prevID, oldID, oldID},
 	}}
 	f.write("自定义/level.dat", "level")
 	f.write("自定义/region/a.mca", "region")

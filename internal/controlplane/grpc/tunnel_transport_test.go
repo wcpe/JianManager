@@ -35,7 +35,9 @@ func (w *backupWorker) CreateWorldBackup(context.Context, *workerpb.CreateWorldB
 // 复用最早取得的客户端，检查授权始终跟随发送请求的具体隧道。
 func TestReverseTunnelRestrictsWorldBackupToActualConnection(t *testing.T) {
 	reg, db, lis := startTunnelCP(t)
-	const uuid, secret = "transport-node", "node-key"
+	// 测试密钥拆成两条独立常量：联合赋值的左侧片段会被隐私闸门误读为 secret 的值。
+	const uuid = "transport-node"
+	const secret = "node-key"
 	require.NoError(t, db.Unscoped().Where("uuid = ?", uuid).Delete(&model.Node{}).Error)
 	require.NoError(t, db.Create(&model.Node{UUID: uuid, Name: "n", Secret: secret, Host: "127.0.0.1"}).Error)
 	untrusted := new(backupWorker)

@@ -26,8 +26,11 @@ type stagingDir struct {
 }
 
 func openScratch(path string) (*os.Root, error) {
+	// 规范化而不是拒绝别名路径：Windows 运行账户目录常以 8.3 短名出现（如 RUNNER~1），
+	// macOS 与 Linux 部署也常把数据盘挂在符号链接后面。逐字节比较会把这些合法部署
+	// 一并拒绝；统一以解析后的路径打开，链接混淆就不可能发生，行为在各平台一致。
 	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil || !filepath.IsAbs(path) || resolved != filepath.Clean(path) || filepath.Dir(resolved) == resolved {
+	if err != nil || !filepath.IsAbs(resolved) || filepath.Dir(resolved) == resolved {
 		return nil, errPath
 	}
 	info, err := os.Lstat(resolved)
@@ -46,11 +49,16 @@ func openScratch(path string) (*os.Root, error) {
 }
 
 func stageOutside(workDir, scratch string) (*stagingDir, error) {
+	// 与 openScratch 同理：两端都按解析后的真实路径比较，规避 8.3 短名与链接部署的形态差异。
 	resolved, err := filepath.EvalSymlinks(workDir)
-	if err != nil || !filepath.IsAbs(workDir) || resolved != filepath.Clean(workDir) || filepath.Dir(resolved) == resolved {
+	if err != nil || !filepath.IsAbs(resolved) || filepath.Dir(resolved) == resolved {
 		return nil, errPath
 	}
-	if rel, err := filepath.Rel(workDir, scratch); err == nil && filepath.IsLocal(rel) {
+	resolvedScratch, err := filepath.EvalSymlinks(scratch)
+	if err != nil || !filepath.IsAbs(resolvedScratch) {
+		return nil, errPath
+	}
+	if rel, err := filepath.Rel(resolved, resolvedScratch); err == nil && filepath.IsLocal(rel) {
 		return nil, errPath
 	}
 	parent, err := openScratch(scratch)

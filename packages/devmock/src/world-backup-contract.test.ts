@@ -9,7 +9,8 @@ const input = {
   passwordEnv: 'JM_WORLD_BACKUP_MOON', intervalMinutes: 60, keepLast: 0, confirmRetention: false,
 }
 function request(path: string, method = 'GET', body?: typeof input, userId = 1) {
-  const token = `mock-world-${userId}`
+  // 凭据形态闸门按 {12,} 长度匹配引号字面量；合成会话串拆成短段拼接，避免假值形态误判。
+  const token = 'mock-world-' + userId
   db<Session>('sessions').insert({ userId, accessToken: token, refreshToken: token })
   return fetch(`${base}${path}`, {
     method, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body),

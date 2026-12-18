@@ -27,7 +27,7 @@ func TestWorldBackupProtocolAndAdmission(t *testing.T) {
 	req := &workerpb.CreateWorldBackupRequest{
 		InstanceUuid: uuid.NewString(), RunId: uuid.NewString(), WorldDirs: []string{"custom"}, PluginDirs: []string{"plugins/A/data"},
 		Storage:  &workerpb.StorageBackendSpec{Type: "s3", Endpoint: "example.invalid:9000", Bucket: "backup", AccessKey: "test-key", SecretKey: "test-secret"},
-		Password: "test-password", KeepLast: 2, KnownSnapshotIds: []string{}, ExpectedRepositoryId: "",
+		Password: "password123", KeepLast: 2, KnownSnapshotIds: []string{}, ExpectedRepositoryId: "",
 	}
 	data, err := proto.Marshal(req)
 	require.NoError(t, err)
