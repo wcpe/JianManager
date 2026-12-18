@@ -66,7 +66,11 @@ test.describe('ContextMenuSurface 共享包迁移', () => {
     await expect(row).toContainText('renamed.jar')
 
     await page.getByRole('button', { name: '切换主题' }).click()
-    await page.getByRole('menuitem', { name: '深色' }).click()
+    const darkThemeItem = page.getByRole('menuitem', { name: '深色' })
+    await expect(darkThemeItem).toBeVisible()
+    // 主题切换会同步更新 html class 并卸载菜单；直接派发 click，避免 Playwright 在
+    // 鼠标动作的稳定性检查期间拿着已被 React 重挂载的旧节点反复重试导致超时。
+    await darkThemeItem.dispatchEvent('click')
     await expect(page.locator('html')).toHaveClass(/dark/)
 
     await openAt(row, viewport!.width - 1, viewport!.height - 1)
