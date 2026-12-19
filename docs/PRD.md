@@ -688,7 +688,7 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-584 | 实例控制台全面重做（feat，需 spec，依赖 FR-585）：布局/信息密度/样式重构，控制台交互与显示信息全面优化。**验收**：真机实例控制台操作验收（命令收发/滚动/搜索/状态展示） | P1 | 计划 |
 | FR-585 | shadcn 升级与控件 primitives 统一层重写（ref，需 spec）：shadcn 依赖升级至最新，控件底层抽成统一 primitives 层到 packages/ui 并全站替换。**红线（ADR-103）**：只抽无业务语义原语（逐条过进包判据：被至少两处复用或纯展示、不 import 应用层、不依赖路由/查询库），业务视图与页面级视图一律留在应用侧不得入包。**验收**：全站控件替换完成；边界测试守门通过；lint/test 全绿；博物馆原语分区覆盖新控件 → `docs/specs/ui-primitives-unification.md` | P1 | ✅ 已交付
 | FR-586 | Magic UI 引入与动效体系（feat）：引入 Magic UI 组件库，建立动效 token 体系并落地主要页面。**验收**：博物馆演示分区覆盖；主要页面动效真机浏览验收 → `docs/specs/magicui-motion-system.md` | P2 | ✅ 已交付
-| FR-587 | 图表体系升级：全量 tooltip 与十字轴时间点钻取（feat，需 spec）：所有实例图表带 tooltip 图标说明，支持横纵轴十字线查看任意时间点数据。**验收**：实例页全部图表可十字钻取某时间点数值 | P1 | 计划 |
+| FR-587 | 图表体系升级：全量 tooltip 与十字轴时间点钻取（feat，需 spec）：所有实例图表带 tooltip 图标说明，支持横纵轴十字线查看任意时间点数据。**验收**：实例页全部图表可十字钻取某时间点数值 → `docs/specs/chart-drilldown-system.md` | P1 | ✅ 已交付
 | FR-588 | 交互质感体系：全局焦点兜底消灭浏览器黑框、手写控件 hover/过渡统一、操作质感抛光 | P1 | ✅ 已交付
 ### 范围外（后续版本，暂不纳入 V1）
 
