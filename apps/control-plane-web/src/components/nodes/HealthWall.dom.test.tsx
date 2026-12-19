@@ -1,3 +1,4 @@
+import { selectValueLike } from '@/test/select-like'
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -81,7 +82,7 @@ describe('HealthWall（mock 假后端）', () => {
     await screen.findAllByTestId('health-wall-cell')
     expect(lastSort).toBe('level')
 
-    await user.selectOptions(screen.getByTestId('health-wall-sort'), 'cpu')
+    await selectValueLike(user, screen.getByTestId('health-wall-sort'), 'cpu');
     await screen.findAllByTestId('health-wall-cell')
     expect(lastSort).toBe('cpu')
   })
@@ -136,7 +137,7 @@ describe('HealthWall（mock 假后端）', () => {
     renderWithProviders(<HealthWall enabled />)
     await user.click(await screen.findByTestId('health-wall-filter-offline'))
     expect(screen.getAllByTestId('health-wall-cell')).toHaveLength(1)
-    await user.selectOptions(screen.getByTestId('health-wall-sort'), 'cpu')
+    await selectValueLike(user, screen.getByTestId('health-wall-sort'), 'cpu')
 
     const filter = await screen.findByText(lang === 'zh' ? '离线 0' : 'Offline 0')
     expect(filter).toHaveAttribute('aria-pressed', 'true')

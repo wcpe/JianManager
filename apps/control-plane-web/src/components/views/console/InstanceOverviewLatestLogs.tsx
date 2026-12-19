@@ -36,7 +36,7 @@ export function InstanceOverviewLatestLogs({ logs, isLoading, isError, isIncompl
         <h2 className="flex items-center gap-1.5 text-xs font-semibold"><FileText className="size-3.5" />{title}</h2>
         {openLogs}
       </div>
-      <div role="region" aria-label={title} tabIndex={0} className="h-[200px] min-w-0 overflow-auto px-3 py-2 text-[11px]">
+      <div role="region" aria-label={title} tabIndex={0} className="max-h-[200px] min-w-0 overflow-auto px-3 py-2 text-[11px]">
         {isIncomplete && !isError && <p role="note" className="mb-2 text-muted-foreground">{t('serverConsole.overviewLogsIncomplete', { defaultValue: '最近一小时快照，覆盖尚未确认；更多信息请查看日志页。' })}</p>}
         {isError && <p role="alert" className="mb-2 text-status-warning">{t('serverConsole.overviewLogsFailed', { defaultValue: '暂时无法读取最近日志，可前往日志页查看。' })}</p>}
         {isLoading && <p role="status" className="mb-2 text-muted-foreground">{t('common.loading')}</p>}

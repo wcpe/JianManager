@@ -28,7 +28,8 @@ describe('MetricsSegment（mock 假后端）', () => {
     expect(await screen.findByText('ServerProbe 探针更新')).toBeInTheDocument()
     expect(screen.getByText('探针已连接')).toBeInTheDocument()
     expect(screen.getByText(/当前版本: 0\.2\.0 · 全局默认/)).toBeInTheDocument()
-    expect(screen.getByRole('combobox', { name: '实例版本' })).toHaveValue('0')
+    // Radix trigger 无 value 属性：断言选中项文本（继承全局版本）。
+    expect(screen.getByRole('combobox', { name: '实例版本' })).toHaveTextContent('继承')
   })
 
   it('探针未连接时显示可操作安装指引', async () => {

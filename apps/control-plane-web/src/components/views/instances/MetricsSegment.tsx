@@ -230,8 +230,10 @@ function DirectProbeCard({ metrics, isRunning }: { metrics?: InstanceMetricsData
   const unavailable = t('metrics.unavailable')
   const names = metrics.playerNames ?? []
   const plugins = metrics.plugins ?? []
+  // 只读数据不用输入框式边框容器——灰底描边圆角盒是全站「可编辑字段」的视觉词汇，
+  // 直探数据是只读事实，用无框定义行表达（标签 muted + 值右对齐），一眼不会误认成可编辑。
   const field = (label: string, available: boolean | undefined, value: string) => (
-    <div className="flex items-baseline justify-between gap-2 rounded-md border px-2 py-1.5">
+    <div className="flex items-baseline justify-between gap-2 border-b border-border/40 px-1 py-1.5 last:border-b-0">
       <span className="shrink-0 text-muted-foreground">{label}</span>
       <span
         className={cn('min-w-0 truncate text-right font-medium', (available ?? false) || 'text-muted-foreground')}
@@ -294,8 +296,8 @@ function HealthPill({ label, value, level, unavailable }: { label: string; value
       }[level]
   return (
     <div className={cn('rounded-md border px-3 py-2', tone)} data-health-level={unavailable ? 'unavailable' : level}>
-      <p className="text-muted-foreground">{label}</p>
-      <p className="mt-1 text-base font-semibold tabular-nums">{value}</p>
+      <p className="text-xs text-muted-foreground">{label}</p>
+      <p className="mt-1 text-sm font-semibold tabular-nums">{value}</p>
     </div>
   )
 }

@@ -703,3 +703,39 @@ body:has([data-slot="dropdown-menu-content"][data-state="open"]) [data-radix-pop
   z-index: 300 !important;
 }
 
+
+/* ===== 动效分档（用户可选，与系统 prefers-reduced-motion 正交） =====
+   档位语义：
+   - full（默认，无 data-motion 属性）：全部动效。
+   - reduced（[data-motion="reduced"]）：装饰性动画静止、过渡时长压缩到 1ms——
+     状态反馈不消失但瞬时完成。
+   - off（[data-motion="off"]）：动画与过渡全部禁用——纯静态界面，给极端低配
+     设备/远程桌面/晕动敏感用户。
+   与系统级 prefers-reduced-motion 的关系：系统级是底线（装饰性始终关），
+   用户档在其上再分级——off 档比系统级更彻底（连过渡也关）。 */
+[data-motion="reduced"] .jm-page-stack,
+[data-motion="reduced"] .jm-route-transition {
+  animation: none;
+}
+[data-motion="reduced"] .jm-status-glow-transitioning::after,
+[data-motion="reduced"] .jm-status-glow--soft.jm-status-glow-transitioning::after {
+  animation: none;
+}
+[data-motion="reduced"] [class*="animate-breathing"],
+[data-motion="reduced"] [class*="animate-pulse"],
+[data-motion="reduced"] [class*="animate-bounce"] {
+  animation: none !important;
+}
+[data-motion="reduced"] *,
+[data-motion="reduced"] *::before,
+[data-motion="reduced"] *::after {
+  transition-duration: 1ms !important;
+  animation-duration: 1ms !important;
+}
+[data-motion="off"] *,
+[data-motion="off"] *::before,
+[data-motion="off"] *::after {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}

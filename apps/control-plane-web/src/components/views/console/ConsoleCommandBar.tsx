@@ -435,9 +435,9 @@ export function ConsoleCommandBar({
       : ''
 
   return (
-    <div className={cn('relative shrink-0 border-t px-2 py-1.5', immersive ? 'border-white/10 bg-[#171b22] px-3 py-2' : 'bg-card/40')}>
+    <div className={cn('relative shrink-0 border-t border-white/10 px-2 py-1.5', immersive ? 'bg-[#171b22] px-3 py-2' : 'bg-[#16161e]')}>
       {disabled && disabledReason && (
-        <div className={cn('mb-1.5 flex items-center gap-2 text-xs', immersive ? 'text-amber-300' : 'text-amber-600 dark:text-amber-400')}>
+        <div className="mb-1.5 flex items-center gap-2 text-xs text-amber-300">
           <span>{disabledReason}</span>
           {action}
         </div>
@@ -448,7 +448,7 @@ export function ConsoleCommandBar({
         <div
           role="dialog"
           aria-label={t('instanceDetail.consoleHistorySearchTitle')}
-          className={cn('absolute bottom-full left-2 right-2 z-30 mb-1 rounded-md border shadow-lg', immersive ? 'border-white/10 bg-[#1b2029] text-slate-100' : 'bg-popover')}
+          className="absolute bottom-full left-2 right-2 z-30 mb-1 rounded-md border border-white/10 bg-[#1b2029] text-slate-100 shadow-lg"
         >
           <div className="flex items-center gap-2 border-b px-2 py-1.5">
             <History className="size-3.5 shrink-0 text-muted-foreground" />
@@ -499,7 +499,7 @@ export function ConsoleCommandBar({
       {/* 补全候选浮层：同样浮在上方，且不盲补——列表只是高亮，未按 Enter/Tab 前输入不变。 */}
       {completion && !reverseSearch && (
         <div
-          className={cn('absolute bottom-full left-6 z-20 mb-1 min-w-40 max-w-[min(28rem,calc(100%-3rem))] rounded-md border shadow-lg', immersive ? 'border-white/10 bg-[#1b2029] text-slate-100' : 'bg-popover')}
+          className="absolute bottom-full left-6 z-20 mb-1 min-w-40 max-w-[min(28rem,calc(100%-3rem))] rounded-md border border-white/10 bg-[#1b2029] text-slate-100 shadow-lg"
         >
           <ul
             role="listbox"
@@ -537,8 +537,8 @@ export function ConsoleCommandBar({
       )}
 
       <div className="flex items-center gap-2">
-        {/* 沉浸态的 `>` prompt：给输入框一个终端式的锚点；普通控制台无此装饰。 */}
-        {immersive && <span aria-hidden className="shrink-0 font-mono text-sm text-primary/80">{'>'}</span>}
+        {/* `>` prompt：终端式锚点全量展示——输入行在视觉上就是终端的提示符行。 */}
+        <span aria-hidden className="shrink-0 font-mono text-sm text-primary/80">{'>'}</span>
         <div className="relative flex min-w-0 flex-1 items-center">
           <input
             ref={inputRef}
@@ -568,10 +568,8 @@ export function ConsoleCommandBar({
             spellCheck={false}
             style={{ fontSize }}
             className={cn(
-              'h-8 w-full min-w-0 rounded-md border px-2 font-mono outline-none',
-              immersive
-                ? 'border-white/10 bg-[#101419] text-slate-100 placeholder:text-slate-500 focus:border-primary focus:ring-1 focus:ring-primary/40'
-                : 'bg-background focus:border-primary',
+              // 终端一体壳：非沉浸态同样深色——命令栏恒在深色终端面板内，浅色输入框是接缝噪点。
+              'h-8 w-full min-w-0 rounded-md border border-white/10 bg-[#101419] px-2 font-mono text-slate-100 outline-none placeholder:text-slate-500 focus:border-primary focus:ring-1 focus:ring-primary/40',
               'disabled:cursor-not-allowed disabled:opacity-60',
             )}
           />

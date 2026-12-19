@@ -187,9 +187,11 @@ export function TerminalPane({
       )}
 
       {/* 顶栏（REF 方案 A）：三层 chrome 收敛为单条扁平工具栏——去浮卡/去阴影/去外边距，
-          状态提示并入行首（不再独占整行），控件右对齐、扁平 ghost，把纵向空间还给日志区。 */}
+          状态提示并入行首（不再独占整行），控件右对齐、扁平 ghost，把纵向空间还给日志区。
+          深色化（REF 终端一体壳）：终端输出恒为深色，浅色工具行与深色过滤行接缝割裂，
+          故工具栏并入终端深色壳——整台终端自上而下是连续的一块深色面板。 */}
       {canAttach && !embeddedImmersive && (
-        <div className="flex flex-wrap items-center gap-1 border-b bg-card/40 px-3 py-1.5 text-xs">
+        <div className="flex flex-wrap items-center gap-1 border-b border-white/10 bg-[#16161e] px-3 py-1.5 text-xs text-gray-300">
           <span
             className={cn(
               'inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium',

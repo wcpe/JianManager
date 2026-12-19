@@ -19,6 +19,7 @@ import {
   TableHeader,
   TableRow,
 } from '@jianmanager/ui'
+import { Checkbox } from '@jianmanager/ui/components/checkbox'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@jianmanager/ui/components/dialog'
 import { EmptyState } from '@jianmanager/ui/components/empty-state'
 import { ScrollableDialogBody, scrollableDialogContentClass } from '@jianmanager/ui/components/scrollable-dialog'
@@ -1378,26 +1379,23 @@ export function AssistantSettingsView({
                 </div>
                 <div className="flex gap-4 text-sm">
                   <label className="flex items-center gap-2">
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       checked={modelDraft.streaming}
-                      onChange={(e) => setModelDraft({ ...modelDraft, streaming: e.target.checked })}
+                      onCheckedChange={(v) => setModelDraft({ ...modelDraft, streaming: v === true })}
                     />
                     {t('assistant.streaming', '流式')}
                   </label>
                   <label className="flex items-center gap-2">
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       checked={modelDraft.tools}
-                      onChange={(e) => setModelDraft({ ...modelDraft, tools: e.target.checked })}
+                      onCheckedChange={(v) => setModelDraft({ ...modelDraft, tools: v === true })}
                     />
                     {t('assistant.tools', '工具调用')}
                   </label>
                   <label className="flex items-center gap-2">
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       checked={modelDraft.enabled}
-                      onChange={(e) => setModelDraft({ ...modelDraft, enabled: e.target.checked })}
+                      onCheckedChange={(v) => setModelDraft({ ...modelDraft, enabled: v === true })}
                     />
                     {t('assistant.enabled', '启用')}
                   </label>
@@ -1459,11 +1457,10 @@ export function AssistantSettingsView({
               <div className="space-y-2">
                 {discovered?.discovered.map((d) => (
                   <label key={d.modelId} className="flex items-center gap-2 text-sm">
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       checked={discoverSelected[d.modelId] ?? false}
-                      onChange={(e) =>
-                        setDiscoverSelected({ ...discoverSelected, [d.modelId]: e.target.checked })
+                      onCheckedChange={(v) =>
+                        setDiscoverSelected({ ...discoverSelected, [d.modelId]: v === true })
                       }
                     />
                     <span className="font-mono">{d.modelId}</span>
