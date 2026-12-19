@@ -68,6 +68,7 @@ func setupCluster(t *testing.T, base int) (*e2eClient, uint, string) {
 	cpCmd.Stdout = os.Stdout
 	cpCmd.Stderr = os.Stderr
 	cpCmd.WaitDelay = 10 * time.Second
+	prepareProcessTree(cpCmd)
 	require.NoError(t, cpCmd.Start(), "启动 Control Plane 失败")
 	t.Cleanup(func() { stopProcessTree(cpCmd) })
 	require.NoError(t, waitForReady(addr, 40*time.Second), "Control Plane 未就绪")
@@ -103,6 +104,7 @@ func setupCluster(t *testing.T, base int) (*e2eClient, uint, string) {
 	workerCmd.Stdout = os.Stdout
 	workerCmd.Stderr = os.Stderr
 	workerCmd.WaitDelay = 10 * time.Second
+	prepareProcessTree(workerCmd)
 	require.NoError(t, workerCmd.Start(), "启动 Worker 失败")
 	t.Cleanup(func() { stopProcessTree(workerCmd) })
 
