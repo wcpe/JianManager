@@ -19,13 +19,13 @@ describe('InstanceConsolePage 能力画像门控', () => {
     loginMockUser()
   })
 
-  it('backend（id=1）：10 Tab 含监控/业务/Bot/进程（FR-584 进程能力补落），无子服拓扑', async () => {
+  it('backend（id=1）：10 Tab 含监控/业务/Bot/进程（进程能力补落），无子服拓扑', async () => {
     renderWithProviders(<InstanceConsolePage instanceId={1} />)
     const bar = await tabBar()
     for (const label of ['概览', '控制台', '文件配置', '监控', '玩家', '插件', '备份定时', '业务', 'Bot', '设置', '进程']) {
       expect(within(bar).getByRole('tab', { name: label })).toBeInTheDocument()
     }
-    // 子服拓扑是 BC 代理专有，不出现；进程页签自 FR-584 起补落 backend
+    // 子服拓扑是 BC 代理专有，不出现；后端实例也有进程页签
     // （后端同是 java 进程，JVM 启动参数编辑与进程指标需要入口）。
     expect(within(bar).queryByRole('tab', { name: '子服拓扑' })).toBeNull()
   })

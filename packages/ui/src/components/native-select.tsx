@@ -1,6 +1,6 @@
 "use client"
 /**
- * @file NativeSelect：原生 select API 的 Radix 实现适配层（2026-12 FR-584 迁移）。
+ * @file NativeSelect：原生 select API 的 Radix 实现适配层。
  *       历史：原是原生 `<select>` 的样式化包装；用户要求全站消灭原生控件观感后，
  *       140+ 调用点逐一手改成本与风险都不可行——改为在本组件内部以 shadcn Select
  *       （Radix）实现，对外 props/children 契约（value/onChange/option 子元素）不变：

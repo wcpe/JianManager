@@ -723,7 +723,7 @@ export function InstanceConsoleOverviewPanel({
       )}
 
       {/* 双栏在 lg（1024px）即生效：xl 才分栏会让常见笔记本宽度下整页竖排长条，
-          左栏 1.6fr 在 1024px 视口仍有 ~500px 图表宽度，可读性不受影响。 */}
+          左栏约占五分之三宽度，在 1024px 视口仍有约 500px 图表宽度，可读性不受影响。 */}
       <div className="grid min-w-0 flex-1 gap-3 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
         <div className="flex min-w-0 flex-col gap-3">
           <InstanceOverviewLatestLogs
@@ -746,7 +746,7 @@ export function InstanceConsoleOverviewPanel({
               // 手写折条换成包层 TimeSeriesChart：tooltip 全精度时刻+各序列精确值、十字纵线
               // 吸附真实采样时刻。历史序列是真实留存数据——即使探针当前断开也照画（时间轴
               // 本身标明了数据止点）；只有「探针从未接入」才落空态，故不按 hasProbe 提前分支。
-              // 注：点击钉住时间点能力随 FR-587 合并自动生效（同一共享组件），本分支不含。
+              // 注：点击钉住时间点能力由共享图表组件提供。
               <div ref={chartBoxRef} className="min-h-[150px] flex-1 px-2 py-2">
                 <TimeSeriesChart
                   series={[

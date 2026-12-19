@@ -57,7 +57,7 @@ describe('BinarySegment / LaunchParamsPanel', () => {
 })
 
 
-describe('LaunchParamsPanel JVM 结构化编辑（FR-584）', () => {
+describe('LaunchParamsPanel JVM 结构化编辑', () => {
   const javaLaunch = { startCommand: 'java -Xms512M -Xmx2G -XX:+UseG1GC -jar paper.jar nogui', loaded: true, saving: false, onSave: vi.fn() }
 
   it('java -jar 形态命令进入结构化模式：分项字段渲染，命令行只读预览', () => {

@@ -81,7 +81,7 @@ describe('InstanceConsolePage 无探针可用性契约（447）', () => {
     expect(vitalValue('在线')).toHaveTextContent('不可用')
     expect(screen.queryByText('需探针')).not.toBeInTheDocument()
     expect(screen.queryByText('-1/—')).not.toBeInTheDocument()
-    // 「不可用」全页仅 vitals 三处（TPS/MSPT/在线，FR-584 去重后无双份）。
+    // 「不可用」全页仅 vitals 三处（TPS/MSPT/在线，去重后无双份）。
     expect(screen.getAllByText('不可用')).toHaveLength(3)
 
     // 该卡片容器已由手写 `<section>` 换成共享 Card（渲染为 div + data-slot="card"），

@@ -2,7 +2,7 @@ import { screen } from '@testing-library/react'
 import type userEvent from '@testing-library/user-event'
 
 /**
- * Radix 化控件的原生 selectOptions 等价物（FR-584 迁移）：
+ * Radix 化控件的原生 selectOptions 等价物：
  * 原生 `user.selectOptions(trigger, value)` 按 option value 选；Radix SelectItem 的
  * value 不落 DOM 属性，故 NativeSelect 适配层在 item 上带 `data-value`（原始字面值），
  * 本 helper 按它定位并点击。trigger 传 getByLabelText 等拿到的 combobox 元素。

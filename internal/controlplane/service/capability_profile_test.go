@@ -16,7 +16,7 @@ func TestProfileFor_BuiltinProfiles(t *testing.T) {
 	assert.Equal(t, []model.Capability{
 		model.CapOverview, model.CapTerminal, model.CapFiles, model.CapPlugins,
 		model.CapMetrics, model.CapPlayers, model.CapBusiness, model.CapBot,
-		model.CapProcess, // 进程页签（FR-584 补落）：后端同是 java 进程，JVM 启动参数编辑需要入口
+		model.CapProcess, // 进程页签补落：后端同是 java 进程，JVM 启动参数编辑需要入口
 		model.CapSettings, model.CapBackup,
 		model.CapClone, // 动作级能力（不落 Tab）：仅后端子服可克隆
 	}, backend.Capabilities, "backend = 10 Tab（含 process）+ 动作级 clone")

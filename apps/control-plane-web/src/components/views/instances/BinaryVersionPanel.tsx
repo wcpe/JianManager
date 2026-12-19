@@ -152,7 +152,7 @@ export default function BinaryVersionPanel({
       ? t('serverConsole.binaryVersionStopHint')
       : undefined
 
-  /* 跳过原因与已校验/未校验文案互斥（FR-584 验收修正）：跳过即未比对，并列排布字面
+  /* 跳过原因与已校验/未校验文案互斥：跳过即未比对，并列排布字面
      自相矛盾；长原因 truncate 单行省略、title 悬停取全文，不再随文案长度撑高面板。 */
   const diskLine = view.diskCheckSkippedReason
     ? `${t('serverConsole.binaryVersionDiskSkipped')}：${view.diskCheckSkippedReason}`
@@ -172,10 +172,10 @@ export default function BinaryVersionPanel({
       icon={<Package className="size-3.5" />}
       bodyClassName="p-2.5"
       // 未绑定实例（非二进制分发/未登记）：升级/回滚/选版本永远不可用，
-      // 整行禁用控件是纯占位——操作行整个省略，面板只留状态说明（FR-584 密度治理）。
+      // 整行禁用控件是纯占位——操作行整个省略，面板只留状态说明。
       actions={view.bound ? (
         <div className="flex items-center gap-2">
-          {/* 候选是制品库版本。FR-584 验收修正：按用户要求从原生下拉换成 shadcn Select
+          {/* 候选是制品库版本。验收修正：按用户要求从原生下拉换成 shadcn Select
               统一全站控件观感；宽度上限保留——版本文件名可达数十字符（beacon-x.y.z-linux-amd64），
               w-fit 自适应会把面板标题栏撑溢出，超长截断，完整名在下拉选项与升级确认框仍可见。
               空选 sentinel：Radix SelectItem 不允许空字符串 value。 */}
@@ -254,7 +254,7 @@ export default function BinaryVersionPanel({
                 未校验（节点离线/文件过大/运行中）与「已核对且一致」必须区分开。
                 N-4：「读过但没算成」写成独立的跳过原因，绝不并入 driftDetected。 */}
             {/* 磁盘校验状态合并为一行：校验态+跳过原因同属一行诊断信息，
-                原三行竖排占掉面板一半高度（FR-584 密度治理）。 */}
+                原三行竖排占掉面板一半高度。 */}
             <p data-testid={diskTestId} className="truncate text-meta text-muted-foreground" title={diskLine}>
               {diskLine}
             </p>
@@ -313,7 +313,7 @@ function BinaryVersionSummary({ view }: { view: BinaryVersionView }) {
   const { t } = useTranslation()
   return (
     <>
-      {/* sha 摘要并进当前版本行（FR-584 密度治理）：独立一行只有 16 个字符的信息量，
+      {/* sha 摘要并进当前版本行：独立一行只有 16 个字符的信息量，
           竖排三行压缩为两行；完整 sha 仍在 title 悬停可取。 */}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <span className="text-muted-foreground">{t('serverConsole.binaryVersionCurrent')}</span>

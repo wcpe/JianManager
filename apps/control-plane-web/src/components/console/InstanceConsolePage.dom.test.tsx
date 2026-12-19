@@ -47,7 +47,7 @@ describe('InstanceConsolePage', () => {
       expect(screen.getByRole('tab', { name: tab })).toBeInTheDocument()
     }
 
-    // 密度治理（FR-584）：概览页签内 KPI 卡已覆盖指标条数字字段，指标条数字段在概览省略——
+    // 密度治理：概览页签内 KPI 卡已覆盖指标条数字字段，指标条数字段在概览省略——
     // CPU/内存/TPS/MSPT 在概览各只出现一次（KPI 卡），不再同屏双份。
     expect(screen.getAllByText('CPU')).toHaveLength(1)
     expect(screen.getAllByText('内存')).toHaveLength(1)
