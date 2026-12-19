@@ -164,7 +164,7 @@ export default defineConfig(({ mode }) => {
         test: {
           name: 'dom',
           environment: 'jsdom',
-          // pretendToBeVisual 补上 jsdom 默认缺失的 rAF——motion 动效库（FR-586）的
+          // pretendToBeVisual 补上 jsdom 默认缺失的 rAF——动效库的
           // 帧循环靠 rAF 驱动，缺它 spring 永不着陆，动效件断言全部超时假死。
           environmentOptions: { jsdom: { pretendToBeVisual: true } },
           include: ['src/**/*.dom.test.tsx'],

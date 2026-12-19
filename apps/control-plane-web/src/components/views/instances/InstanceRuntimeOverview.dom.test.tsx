@@ -35,7 +35,7 @@ describe('服务器运行概览', () => {
     expect(within(screen.getByTestId('instances-overview-cpu')).getByText('15.0%')).toBeInTheDocument()
     expect(within(screen.getByTestId('instances-overview-cpu')).getByText('已采样 2/3 台')).toBeInTheDocument()
     expect(within(screen.getByTestId('instances-overview-memory')).getByText('3K')).toBeInTheDocument()
-    // NumberTicker 滚动入终值是异步的（FR-586），findByText 等终值到位
+    // NumberTicker 滚动入终值是异步的，findByText 等终值到位
     expect(await within(screen.getByTestId('instances-overview-players')).findByText('7', undefined, { timeout: 3000 })).toBeInTheDocument()
     expect(within(screen.getByTestId('instances-overview-players')).getByText('已采样 1/2 台')).toBeInTheDocument()
     expect(await within(screen.getByTestId('instances-overview-tps')).findByText('19.0', undefined, { timeout: 3000 })).toBeInTheDocument()

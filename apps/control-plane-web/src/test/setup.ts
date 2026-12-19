@@ -69,7 +69,7 @@ if (typeof Range !== 'undefined') {
  * jsdom 下没有真实布局，尺寸观测对这些断言没有意义。
  */
 /**
- * jsdom 缺 `matchMedia`：effects 动效件（FR-586）经 useReducedMotion 读
+ * jsdom 缺 `matchMedia`：effects 动效件经 useReducedMotion 读
  * `(prefers-reduced-motion: reduce)`，缺该 API 渲染即抛 TypeError。
  * 垫为「无偏好」（matches 恒 false）——测试默认验证正常动效路径，
  * 降级路径的契约由 packages/ui 内 effects 单测覆盖。
