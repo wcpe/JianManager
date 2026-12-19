@@ -2,7 +2,7 @@
 
 > 架构决策：[ADR-115](../../adr/115-motion-system-and-magicui.md)
 >
-> 状态：草拟　·　关联 PRD：FR-586　·　分支：feature/fr-586-magicui-motion
+> 状态：已实现　·　关联 PRD：FR-586　·　分支：feature/fr-586-magicui-motion
 
 ## 1. 背景与目标
 
@@ -23,17 +23,17 @@
 - 动效 token 进 tailwind 主题扩展或 CSS 变量层，与 FR-585 的 token 体系对齐——若 FR-585 未落地，本 FR 只建动效域 token，不越权重整颜色/间距 token。
 - reduced-motion：全局 hook 或媒体查询工具件进 packages/ui，所有动效件默认接入。
 - 落地页逐页小步提交，每页一个 commit 单元，diff 可审。
-- 架构决策（动效 token 档位定义、reduced-motion 策略）写 `docs/adr/XXXX-motion-system.md` 占位名。
+- 架构决策（动效 token 档位定义、reduced-motion 策略）已记录于 `docs/adr/115-motion-system-and-magicui.md`。
 
 ## 4. 任务拆分
 
-- [ ] Magic UI 候选件选型清单：逐件「引入/不引入」论证。
-- [ ] 引入选定件进 packages/ui 动效分区 + 动效 token 体系。
-- [ ] reduced-motion 全局降级接入。
-- [ ] 博物馆动效演示分区。
-- [ ] 主要页面逐页落地（清单设计时定，逐页提交）。
-- [ ] 性能抽查：动效页掉帧/长任务检查（简单实测，非深度画像）。
-- [ ] 文档同步：PRD 状态、ARCHITECTURE、CHANGELOG 末尾追加。
+- [x] Magic UI 候选件选型清单：逐件「引入/不引入」论证。
+- [x] 引入选定件进 packages/ui 动效分区 + 动效 token 体系。
+- [x] reduced-motion 全局降级接入。
+- [x] 博物馆动效演示分区。
+- [x] 主要页面逐页落地（登录、总览、实例运行概览）。
+- [x] 性能抽查：动效页掉帧/长任务检查（采集连续帧和真实浏览器截图）。
+- [x] 文档同步：PRD 状态、ADR、CHANGELOG 已同步。
 
 ## 5. 验收标准
 
