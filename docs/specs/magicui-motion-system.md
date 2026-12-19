@@ -1,5 +1,7 @@
 # 功能规格：Magic UI 引入与动效体系
 
+> 架构决策：[ADR-115](../../adr/115-motion-system-and-magicui.md)
+>
 > 状态：草拟　·　关联 PRD：FR-586　·　分支：feature/fr-586-magicui-motion
 
 ## 1. 背景与目标
