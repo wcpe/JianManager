@@ -71,4 +71,19 @@ describe('InstanceConsolePage 失败原因横幅', () => {
     // 确认弹窗自身（以及其它提示）也带 role=alert，会把结果误判成未消失。
     await waitFor(() => expect(screen.queryByText('上次启动失败')).not.toBeInTheDocument())
   })
+
+  it.each(['STOPPED', 'CRASHED'] as const)('停机态 %s 只保留可恢复入口，不渲染无意义的运行操作', async (status) => {
+    db<MockInstance>('instances').update(3, {
+      status,
+      statusReason: status === 'CRASHED' ? '实例已崩溃且未开启自动重启' : '',
+    })
+    renderWithProviders(<InstanceConsolePage instanceId={3} />, { route: '/instances/3' })
+
+    const startButton = await screen.findByRole('button', { name: '启动' })
+    expect(startButton).toBeEnabled()
+    expect(screen.queryByTestId('instance-operate-restart')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('instance-operate-stop')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('instance-operate-kill')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '更多操作' })).not.toBeInTheDocument()
+  })
 })

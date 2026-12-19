@@ -222,6 +222,7 @@ export function InstanceConsolePageView({
   const canControl = instance.status === 'RUNNING' || instance.status === 'STARTING'
   // 强杀对 STOPPING 仍然可用：它走的是“直接终止进程”而非状态转移。
   const canKill = canControl || instance.status === 'STOPPING'
+  const hasRuntimeActions = canControl || canKill
   const isDamaged = instance.status === 'DAMAGED'
   // 失败原因横幅：只看 statusReason 非空、不看 status——Worker 心跳会把 CRASHED
   // 冲回 STOPPED，若以状态为前置条件横幅会随之消失；再次启动时 CP transition 清空 reason，
@@ -422,18 +423,24 @@ export function InstanceConsolePageView({
                   </Button>
                 </span>
               )}
-              <Button size="sm" variant="outline" disabled={!canControl || !canOperate} data-testid="instance-operate-restart" title={!canOperate ? t('permissions.operateDenied') : t('serverConsole.restart')} onClick={actions.restart}>
-                <RotateCw className="size-3.5" />
-                <span className="hidden 2xl:inline">{t('serverConsole.restart')}</span>
-              </Button>
-              <Button size="sm" variant="outline" disabled={!canControl || !canOperate} data-testid="instance-operate-stop" title={!canOperate ? t('permissions.operateDenied') : t('serverConsole.stop')} onClick={actions.stop}>
-                <Square className="size-3.5" />
-                <span className="hidden 2xl:inline">{t('serverConsole.stop')}</span>
-              </Button>
-              <Button size="sm" variant="destructive" disabled={!canKill || !canOperate} data-testid="instance-operate-kill" title={!canOperate ? t('permissions.operateDenied') : t('serverConsole.kill')} onClick={actions.kill}>
-                <AlertTriangle className="size-3.5" />
-                <span className="hidden 2xl:inline">{t('serverConsole.kill')}</span>
-              </Button>
+              {canControl && (
+                <Button size="sm" variant="outline" disabled={!canOperate} data-testid="instance-operate-restart" title={!canOperate ? t('permissions.operateDenied') : t('serverConsole.restart')} onClick={actions.restart}>
+                  <RotateCw className="size-3.5" />
+                  <span className="hidden 2xl:inline">{t('serverConsole.restart')}</span>
+                </Button>
+              )}
+              {canControl && (
+                <Button size="sm" variant="outline" disabled={!canOperate} data-testid="instance-operate-stop" title={!canOperate ? t('permissions.operateDenied') : t('serverConsole.stop')} onClick={actions.stop}>
+                  <Square className="size-3.5" />
+                  <span className="hidden 2xl:inline">{t('serverConsole.stop')}</span>
+                </Button>
+              )}
+              {canKill && (
+                <Button size="sm" variant="destructive" disabled={!canOperate} data-testid="instance-operate-kill" title={!canOperate ? t('permissions.operateDenied') : t('serverConsole.kill')} onClick={actions.kill}>
+                  <AlertTriangle className="size-3.5" />
+                  <span className="hidden 2xl:inline">{t('serverConsole.kill')}</span>
+                </Button>
+              )}
             </div>
             )}
             {/* 窄屏：主操作 + 「更多」菜单，顶栏不再被四五个按钮挤成三行。 */}
@@ -441,12 +448,18 @@ export function InstanceConsolePageView({
             <div className="order-3 ml-auto flex items-center gap-1.5 min-[1900px]:order-4">
               {primaryAction && (
                 <span title={primaryAction.title}>
-                  <Button size="sm" disabled={primaryAction.disabled} onClick={primaryAction.onClick}>
+                  <Button
+                    size="sm"
+                    disabled={primaryAction.disabled}
+                    data-testid={canStart ? 'instance-operate-start' : isDamaged ? 'instance-operate-rebuild' : undefined}
+                    onClick={primaryAction.onClick}
+                  >
                     <primaryAction.icon className="size-3.5" />
                     {primaryAction.label}
                   </Button>
                 </span>
               )}
+              {hasRuntimeActions && (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button size="sm" variant="outline" aria-label={t('serverConsole.moreActions')} title={t('serverConsole.moreActions')}>
@@ -454,24 +467,31 @@ export function InstanceConsolePageView({
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
-                  <DropdownMenuItem disabled={!canControl || !canOperate} onClick={actions.restart}>
-                    <RotateCw className="size-3.5" />
-                    {t('serverConsole.restart')}
-                  </DropdownMenuItem>
-                  <DropdownMenuItem disabled={!canControl || !canOperate} onClick={actions.stop}>
-                    <Square className="size-3.5" />
-                    {t('serverConsole.stop')}
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    disabled={!canKill || !canOperate}
-                    className="text-status-danger focus:text-status-danger"
-                    onClick={actions.kill}
-                  >
-                    <AlertTriangle className="size-3.5" />
-                    {t('serverConsole.kill')}
-                  </DropdownMenuItem>
+                  {canControl && (
+                    <DropdownMenuItem disabled={!canOperate} onClick={actions.restart}>
+                      <RotateCw className="size-3.5" />
+                      {t('serverConsole.restart')}
+                    </DropdownMenuItem>
+                  )}
+                  {canControl && (
+                    <DropdownMenuItem disabled={!canOperate} onClick={actions.stop}>
+                      <Square className="size-3.5" />
+                      {t('serverConsole.stop')}
+                    </DropdownMenuItem>
+                  )}
+                  {canKill && (
+                    <DropdownMenuItem
+                      disabled={!canOperate}
+                      className="text-status-danger focus:text-status-danger"
+                      onClick={actions.kill}
+                    >
+                      <AlertTriangle className="size-3.5" />
+                      {t('serverConsole.kill')}
+                    </DropdownMenuItem>
+                  )}
                 </DropdownMenuContent>
               </DropdownMenu>
+              )}
             </div>
             )}
           </div>
