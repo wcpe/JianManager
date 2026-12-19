@@ -227,6 +227,16 @@ describe('OverviewPage（mock 假后端）', () => {
   it('总览指标取数失败：读数显示 -- 并给出错误态，不冒充 0', async () => {
     server.use(
       http.get(API('/metrics/overview'), () => HttpResponse.json({ message: 'boom' }, { status: 500 })),
+      // 运行实例数来自独立的 observability 查询，显式固定成功值，避免依赖种子数据。
+      http.get(API('/observability/overview'), () =>
+        HttpResponse.json({
+          sampledAt: '2026-07-28T00:00:00Z',
+          health: { nodeCount: 1, onlineNodeCount: 1, staleNodeCount: 0, offlineNodeCount: 0, runningInstanceCount: 7, crashedInstanceCount: 0, stoppedInstanceCount: 0 },
+          resources: { cpuPct: 12, loadPct: 40, memoryUsedBytes: 1, memoryTotalBytes: 2, freshness: 'fresh' },
+          bots: { sharedRuntime: true, notice: 'x', nodeCount: 0, botWorkerRssBytes: null, botWorkerCpuPct: null, workerProcessRssBytes: null, workerProcessCpuPct: null, activeCount: null, connectingCount: null, eventLoopP95Ms: null, unavailable: [] },
+          alerts: [], tasks: [], exceptions: [],
+        }),
+      ),
     )
     renderWithProviders(<OverviewPage />, { route: '/' })
 
@@ -235,14 +245,57 @@ describe('OverviewPage（mock 假后端）', () => {
     // 重试入口在错误条里（查询自带 10s 轮询，但用户看到红条时不应该只能干等）。
     expect(within(banner).getByRole('button', { name: /重试/ })).toBeInTheDocument()
 
-    // 三个仪表的结论句与读数都是未知态，不是 0%。
+    // 三个仪表的中心读数与结论句都是未知态，不是 0%。ResourceGauge 的未知中心用「—」表示，
+    // 外围文案仍用「--」；两层都断言，防止缺测被渲染成可误读的 0。
     for (const name of ['总 CPU 资源归因', '总负载 资源归因', '总内存 资源归因']) {
       const gauge = screen.getByRole('button', { name })
       const card = gauge.closest('[data-slot="panel"]') as HTMLElement
       expect(within(card).queryByText('正常')).toBeNull()
+      expect(within(gauge).getByText('—')).toBeInTheDocument()
+      expect(within(gauge).queryByText('0')).toBeNull()
     }
-    // KPI 卡里的运行实例数不再写 0。
-    expect(screen.queryByText('0', { selector: '[data-slot="stat-card"] *' })).toBeNull()
+
+    // KPI 卡里的运行实例数来自独立的 observability 快照，指标失败不应把它误置为 --。
+    // NumberTicker 正常动效首帧从 0 开始，因此必须等待它到达确定终值后再断言，不能检查中间帧。
+    const runningCard = screen.getByText('运行实例').closest('[data-slot="stat-card"]') as HTMLElement
+    await within(runningCard).findByText('7', {}, { timeout: 5000 })
+    expect(within(runningCard).queryByText('--')).toBeNull()
+
+    // 同一条 metrics 数据源下的在线玩家仍是缺测态，按分类定位该 KPI，不能把 observability 的值挪过来。
+    const playersCard = screen.getByText('在线玩家').closest('[data-slot="stat-card"]') as HTMLElement
+    expect(within(playersCard).getByText('--')).toBeInTheDocument()
+    expect(within(playersCard).queryByText('0')).toBeNull()
+  })
+
+  it('平台健康快照取数失败：只影响实例分类，指标成功仍展示真实读数', async () => {
+    server.use(
+      http.get(API('/observability/overview'), () => HttpResponse.json({ message: 'boom' }, { status: 500 })),
+      http.get(API('/metrics/overview'), () =>
+        HttpResponse.json({
+          totals: { nodeCount: 1, onlineNodeCount: 1, runningInstances: 99, cpuPct: 12, loadAvg: 40, memUsedBytes: 1, memTotalBytes: 2, onlinePlayers: 26 },
+          resolution: 'raw',
+          trends: [],
+        }),
+      ),
+    )
+    renderWithProviders(<OverviewPage />, { route: '/' })
+
+    // 这一路失败不应冒充 metrics 失败：错误横幅按数据源分类，metrics 成功时不出现。
+    expect(screen.queryByTestId('overview-metrics-error')).toBeNull()
+    const cpuGauge = screen.getByRole('button', { name: '总 CPU 资源归因' })
+    await waitFor(() => expect(within(cpuGauge).getByText('12')).toBeInTheDocument())
+
+    // 运行/总数只认平台健康快照，不能拿 metrics 的 runningInstances=99 顶替；两张卡都应是未知态。
+    const runningCard = screen.getByText('运行实例').closest('[data-slot="stat-card"]') as HTMLElement
+    const totalCard = screen.getByText('实例总数').closest('[data-slot="stat-card"]') as HTMLElement
+    await waitFor(() => expect(within(runningCard).getByText('--')).toBeInTheDocument())
+    expect(within(totalCard).getByText('--')).toBeInTheDocument()
+    expect(within(runningCard).queryByText('99')).toBeNull()
+    expect(runningCard).toHaveAttribute('title', expect.stringContaining('平台全景观测暂不可用'))
+
+    // metrics 的玩家读数仍走 NumberTicker 动效，等待真实终值而非绕过动画检查初始帧。
+    const playersCard = screen.getByText('在线玩家').closest('[data-slot="stat-card"]') as HTMLElement
+    await within(playersCard).findByText('26', {}, { timeout: 5000 })
   })
 
   /*

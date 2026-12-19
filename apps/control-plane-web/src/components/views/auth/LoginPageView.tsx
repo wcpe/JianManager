@@ -12,6 +12,8 @@ import { Input } from '@jianmanager/ui/components/input'
 import { PasswordInput } from '@jianmanager/ui/components/password-input'
 import { Label } from '@jianmanager/ui/components/label'
 import { Button } from '@jianmanager/ui/components/button'
+import { BlurFade } from '@jianmanager/ui/effects/blur-fade'
+import { BorderBeam } from '@jianmanager/ui/effects/border-beam'
 
 /** 登录提交载荷（原样转给 `POST /auth/login`）。 */
 export interface LoginValues {
@@ -65,6 +67,10 @@ export function LoginPageView({ onSubmit, submitting = false, loading = false }:
 
   return (
     <div className="flex items-center justify-center h-screen">
+      <BlurFade direction="up" className="w-full max-w-sm">
+      {/* relative 是 BorderBeam 定位锚；rounded/overflow 由 Panel 自带，光束沿其圆角走 */}
+      <div className="relative">
+      <BorderBeam size={90} duration={8} borderWidth={1.5} />
       <Panel className="w-full max-w-sm" bodyClassName="p-6">
         <div className="mb-5 text-center">
           <h1 className="text-2xl font-semibold">{t('login.title')}</h1>
@@ -100,6 +106,8 @@ export function LoginPageView({ onSubmit, submitting = false, loading = false }:
           </Button>
         </form>
       </Panel>
+      </div>
+      </BlurFade>
     </div>
   )
 }

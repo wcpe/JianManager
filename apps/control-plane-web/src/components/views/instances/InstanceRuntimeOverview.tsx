@@ -1,7 +1,8 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Activity, ChevronDown, ChevronRight, Cpu, MemoryStick, Users, Zap } from 'lucide-react'
 import { Button } from '@jianmanager/ui/components/button'
+import { NumberTicker } from '@jianmanager/ui/effects/number-ticker'
 import type { InstanceInfo } from '@/lib/instances/instance-types'
 import type { InstanceStatusCounts } from '@/lib/instances/instance-summary'
 import { resolveCapabilities } from '@/lib/instances/capabilities'
@@ -56,11 +57,11 @@ export function InstanceRuntimeOverview({ counts, instances, metrics }: Instance
     offset += length
     return arc
   })
-  const readings = [
+  const readings: { key: string; label: string; icon: typeof Cpu; value: ReactNode }[] = [
     { key: 'cpu', label: t('instances.overview.cpu', '平均 CPU'), icon: Cpu, value: current.cpu == null ? '--' : `${current.cpu.toFixed(1)}%` },
     { key: 'memory', label: t('instances.overview.memory', '堆内存合计'), icon: MemoryStick, value: current.memory == null ? '--' : fmtBytes(current.memory) },
-    { key: 'players', label: t('instances.overview.players', '后端在线人数'), icon: Users, value: current.players == null ? '--' : String(Math.round(current.players)) },
-    { key: 'tps', label: t('instances.overview.tps', '平均 TPS'), icon: Zap, value: current.tps == null ? '--' : current.tps.toFixed(1) },
+    { key: 'players', label: t('instances.overview.players', '后端在线人数'), icon: Users, value: current.players == null ? '--' : <NumberTicker value={Math.round(current.players)} /> },
+    { key: 'tps', label: t('instances.overview.tps', '平均 TPS'), icon: Zap, value: current.tps == null ? '--' : <NumberTicker value={current.tps} decimalPlaces={1} /> },
   ]
   const distributionLabel = t('instances.overview.distributionLabel', {
     total: counts.total, active: counts.running, stopped: counts.stopped, crashed: counts.crashed,
