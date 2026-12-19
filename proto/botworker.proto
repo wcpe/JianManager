@@ -1,0 +1,505 @@
+syntax = "proto3";
+
+package botworker;
+
+option go_package = "github.com/wcpe/JianManager/proto/botworkerpb";
+
+// BotWorkerService 定义 Worker Node 与 Bot Worker 子进程之间的 gRPC 一等契约
+// （ADR-077，取代 ADR-006 的 stdin/stdout JSON 行协议传输层）。
+//
+// 传输形态：Worker spawn bot-worker 二进制（--grpc-socket=<unix path>），
+// bot-worker 为 gRPC 服务端、Worker 为客户端，unix domain socket 同机通信。
+//
+// 关键语义（对齐 specs/botworker-grpc/spec.md）：
+//   - Worker 必须先建立 StreamEvents 并收到 worker_ready，才允许下发任何 unary 命令；
+//   - unary 响应只代表 admission 准入裁决，不代表连接/执行结果——异步状态只经事件流；
+//   - StreamEvents 断开即视为 child 不健康，Worker 按现有退出清理路径隔离重启 child；
+//   - 幂等键随请求消息携带，unary 超时后的重试是显式决策；
+//   - 原 JSON 契约的 requestId 机制废弃——unary 调用本身即关联，无需人工关联 id；
+//   - 内嵌 JSON 负载（scenario 信封/result 等）保持 string 透传，Worker 与 Bot Worker 不解析。
+service BotWorkerService {
+  // StreamEvents 事件单流（server-streaming）：bot 实现侧连接后即推送，
+  // 首消息必须是 worker_ready。event_seq 单调递增（进程级）。
+  rpc StreamEvents(StreamEventsRequest) returns (stream BotWorkerEvent);
+  // CreateBots 批量创建（原 create-bots）：响应即准入回执（原 batch-result）。
+  rpc CreateBots(CreateBotsRequest) returns (CreateBotsResponse);
+  // StopBots 批量停止（原 stop-bots）：响应即逐项回执。
+  rpc StopBots(StopBotsRequest) returns (StopBotsResponse);
+  // SignalActions 通用动作信号批量投递（原 signal-actions）。
+  rpc SignalActions(SignalActionsRequest) returns (SignalActionsResponse);
+  // GetFleetSnapshot 完整快照基线（原 get-fleet-snapshot + fleet-snapshot-result）。
+  rpc GetFleetSnapshot(GetFleetSnapshotRequest) returns (GetFleetSnapshotResponse);
+  // SetBehavior 切换行为（原 set-behavior）。
+  rpc SetBehavior(SetBehaviorRequest) returns (SetBehaviorResponse);
+  // SendCommand 发送聊天/命令（原 send-command）。响应仅表示调用未同步失败，
+  // 不代表服务器接受或产生业务效果（ADR-075 语义不变）。
+  rpc SendCommand(SendCommandRequest) returns (SendCommandResponse);
+  // ApplyCommandSchedules 下发冻结命令计划（原 command-schedule + command-schedule-accepted）。
+  rpc ApplyCommandSchedules(ApplyCommandSchedulesRequest) returns (ApplyCommandSchedulesResponse);
+  // ReleaseCommandSchedules barrier 释放（原 command-schedule-release(+result)）。
+  rpc ReleaseCommandSchedules(ReleaseCommandSchedulesRequest) returns (ReleaseCommandSchedulesResponse);
+  // CancelCommandSchedules 取消计划（原 command-schedule-cancel(+result)）。
+  rpc CancelCommandSchedules(CancelCommandSchedulesRequest) returns (CancelCommandSchedulesResponse);
+  // RunScript / StopScript 脚本面（legacy 兼容保留）。
+  rpc RunScript(RunScriptRequest) returns (RunScriptResponse);
+  rpc StopScript(StopScriptRequest) returns (StopScriptResponse);
+}
+
+// ---------- 枚举 ----------
+
+// BotStatus Bot 运行态（对齐现契约字符串值域）。
+enum BotStatus {
+  BOT_STATUS_UNSPECIFIED = 0;
+  BOT_STATUS_CONNECTING = 1;
+  BOT_STATUS_CONNECTED = 2;
+  BOT_STATUS_DISCONNECTED = 3;
+  BOT_STATUS_STOPPING = 4;
+  BOT_STATUS_STOPPED = 5;
+  BOT_STATUS_NOT_FOUND = 6;
+}
+
+// ActionStatus 动作执行状态。
+enum ActionStatus {
+  ACTION_STATUS_UNSPECIFIED = 0;
+  ACTION_STATUS_RUNNING = 1;
+  ACTION_STATUS_SUCCEEDED = 2;
+  ACTION_STATUS_FAILED = 3;
+  ACTION_STATUS_TIMED_OUT = 4;
+  ACTION_STATUS_CANCELLED = 5;
+}
+
+// ActionErrorCode 终态错误码冻结清单（specs/bot-scenario-engine §动作结果口径）。
+enum ActionErrorCode {
+  ACTION_ERROR_CODE_UNSPECIFIED = 0;
+  ACTION_ERROR_CODE_CONNECT_TIMEOUT = 1;
+  ACTION_ERROR_CODE_CONNECT_ENDED = 2;
+  ACTION_ERROR_CODE_PATHFINDER_UNAVAILABLE = 3;
+  ACTION_ERROR_CODE_PATH_NOT_FOUND = 4;
+  ACTION_ERROR_CODE_MOVE_TIMEOUT = 5;
+  ACTION_ERROR_CODE_TARGET_NOT_FOUND = 6;
+  ACTION_ERROR_CODE_ATTACK_ASSERTION_UNMET = 7;
+  ACTION_ERROR_CODE_ATTACK_ACTIVITY_UNMET = 8;
+  ACTION_ERROR_CODE_RESPAWN_LIMIT_EXCEEDED = 9;
+  ACTION_ERROR_CODE_PROBE_EVENT_TIMEOUT = 10;
+  ACTION_ERROR_CODE_BARRIER_TIMEOUT = 11;
+  ACTION_ERROR_CODE_ACTION_CANCELLED = 12;
+  ACTION_ERROR_CODE_ACTION_INTERNAL_ERROR = 13;
+}
+
+// CommandScheduleResultStatus 单 occurrence 终态。
+enum CommandScheduleResultStatus {
+  COMMAND_SCHEDULE_RESULT_STATUS_UNSPECIFIED = 0;
+  COMMAND_SCHEDULE_RESULT_STATUS_SENT = 1;
+  COMMAND_SCHEDULE_RESULT_STATUS_FAILED = 2;
+  COMMAND_SCHEDULE_RESULT_STATUS_TIMED_OUT = 3;
+  COMMAND_SCHEDULE_RESULT_STATUS_CANCELLED = 4;
+}
+
+// ---------- 共享消息 ----------
+
+// Vec3 三维坐标。
+message Vec3 {
+  double x = 1;
+  double y = 2;
+  double z = 3;
+}
+
+// BotConfig 单 Bot 创建配置（对齐原 create-bots bots[] 全字段）。
+message BotConfig {
+  string id = 1;
+  string name = 2;
+  string host = 3;
+  int32 port = 4;
+  string username = 5;
+  string version = 6;
+  string auth = 7; // offline|microsoft
+  string behavior = 8;
+  string behavior_config_json = 9; // BehaviorConfig JSON 透传
+  string session_id = 10;
+  int64 generation = 11;
+  string config_hash = 12;
+  string cohort_key = 13;
+  string scenario_json = 14; // 冻结 scenario 信封透传，bot 实现侧解析
+  string resume_step_id = 15;
+  int64 connect_not_before_unix_ms = 16;
+  string correlation_seed = 17;
+  bool disable_physics = 18;
+  int32 view_distance = 19; // 0=未指定
+}
+
+// BotItemResult 逐 Bot 准入回执。
+message BotItemResult {
+  string bot_id = 1;
+  bool accepted = 2;
+  bool skipped = 3;
+  string status = 4;
+  string error_code = 5;
+  string error = 6;
+}
+
+// BotStateSnapshot Bot runtime 快照冻结字段全集。
+message BotStateSnapshot {
+  string id = 1;
+  BotStatus status = 2;
+  string name = 3;
+  double health = 4;
+  double food = 5;
+  Vec3 position = 6;
+  string dimension = 7;
+  string behavior = 8;
+  string session_id = 9;
+  int64 generation = 10;
+  string config_hash = 11;
+  string worker_epoch = 12;
+  int64 worker_epoch_generation = 13;
+  fixed64 event_seq = 14;
+  string current_step_id = 15;
+  int64 reconnect_count = 16;
+  string error_code = 17;
+  string last_error = 18;
+  int64 observed_at_unix_ms = 19;
+}
+
+// ActionSignal 外部动作信号冻结信封。
+message ActionSignal {
+  string signal_id = 1;
+  string bot_id = 2;
+  string session_id = 3;
+  int64 generation = 4;
+  string action_run_id = 5;
+  string step_id = 6;
+  string type = 7;
+  string correlation_token = 8;
+  string payload_json = 9;
+  int64 observed_at_unix_ms = 10;
+}
+
+// SignalItemResult 逐信号回执。
+message SignalItemResult {
+  string signal_id = 1;
+  bool accepted = 2;
+  bool skipped = 3;
+  string status = 4;
+  string error_code = 5;
+  string error = 6;
+}
+
+// ---------- 命令请求/响应 ----------
+
+message CreateBotsRequest {
+  string batch_id = 1;
+  string idempotency_key = 2;
+  repeated BotConfig bots = 3;
+}
+
+message CreateBotsResponse {
+  repeated BotItemResult results = 1;
+}
+
+message StopBotsRequest {
+  repeated string bot_ids = 1;
+  int64 generation = 2;
+  string reason = 3;
+}
+
+message StopBotsResponse {
+  repeated BotItemResult results = 1;
+}
+
+message SignalActionsRequest {
+  repeated ActionSignal signals = 1;
+}
+
+message SignalActionsResponse {
+  repeated SignalItemResult results = 1;
+}
+
+message GetFleetSnapshotRequest {}
+
+message GetFleetSnapshotResponse {
+  repeated BotStateSnapshot bots = 1;
+}
+
+message SetBehaviorRequest {
+  string bot_id = 1;
+  string behavior = 2;
+  string target = 3;
+  string config_json = 4;
+}
+
+message SetBehaviorResponse {
+  bool accepted = 1;
+  string error = 2;
+}
+
+message SendCommandRequest {
+  string bot_id = 1;
+  string command = 2;
+}
+
+message SendCommandResponse {
+  bool accepted = 1;
+  string error = 2;
+}
+
+// ScriptStep 脚本步骤（legacy）。
+message ScriptStep {
+  string action = 1; // chat|move|wait|command|log
+  string message = 2;
+  Vec3 pos = 3;
+  int64 duration_ms = 4;
+  string command = 5;
+  string text = 6;
+}
+
+message RunScriptRequest {
+  string script_id = 1;
+  repeated ScriptStep steps = 2;
+  repeated string bot_ids = 3;
+}
+
+message RunScriptResponse {
+  bool accepted = 1;
+  string error = 2;
+}
+
+message StopScriptRequest {
+  string script_id = 1;
+}
+
+message StopScriptResponse {
+  bool accepted = 1;
+  string error = 2;
+}
+
+// ---------- 命令调度 ----------
+
+// CommandScheduleOccurrence 单 occurrence 计划（冻结）。
+message CommandScheduleOccurrence {
+  string command_id = 1;
+  int64 occurrence = 2;
+  int64 command_declaration_index = 3;
+  int64 base_at_ms = 4;
+  int64 jitter_offset_ms = 5;
+  string action_run_id = 6;
+  string command = 7;
+}
+
+// CommandOccurrenceKey occurrence 引用键。
+message CommandOccurrenceKey {
+  string command_id = 1;
+  int64 occurrence = 2;
+}
+
+// CommandSchedulePlan 冻结命令计划。
+message CommandSchedulePlan {
+  int64 duration_ms = 1;
+  int64 jitter_ms = 2;
+  repeated CommandScheduleOccurrence occurrences = 3;
+}
+
+// CommandScheduleItem 单 Bot 计划下发项。
+message CommandScheduleItem {
+  string run_id = 1;
+  string run_uuid = 2;
+  string bot_uuid = 3;
+  int64 generation = 4;
+  string step_id = 5;
+  string schedule_run_id = 6;
+  string correlation_token = 7;
+  string start_mode = 8; // absolute|barrier
+  int64 schedule_start_at_unix_ms = 9;
+  string barrier_key = 10;
+  int64 run_deadline_unix_ms = 11;
+  string jitter_seed = 12;
+  CommandSchedulePlan plan = 13;
+  repeated CommandOccurrenceKey skip_occurrences = 14;
+}
+
+message ApplyCommandSchedulesRequest {
+  repeated CommandScheduleItem items = 1;
+}
+
+// CommandScheduleItemResult 逐项计划下发回执。
+message CommandScheduleItemResult {
+  string schedule_run_id = 1;
+  bool accepted = 2;
+  string error_code = 3;
+  string error = 4;
+}
+
+message ApplyCommandSchedulesResponse {
+  repeated CommandScheduleItemResult results = 1;
+}
+
+// CommandScheduleReleaseItem 单 barrier 释放项。
+message CommandScheduleReleaseItem {
+  string run_uuid = 1;
+  string bot_uuid = 2;
+  int64 generation = 3;
+  string step_id = 4;
+  string schedule_run_id = 5;
+  string barrier_key = 6;
+  int64 release_at_unix_ms = 7;
+}
+
+message ReleaseCommandSchedulesRequest {
+  repeated CommandScheduleReleaseItem items = 1;
+}
+
+// CommandScheduleReleaseResult 逐项释放回执。
+message CommandScheduleReleaseResult {
+  string schedule_run_id = 1;
+  bool accepted = 2;
+  bool already_released = 3;
+  string error_code = 4;
+  string error = 5;
+}
+
+message ReleaseCommandSchedulesResponse {
+  repeated CommandScheduleReleaseResult results = 1;
+}
+
+// CommandScheduleCancelItem 单取消项。
+message CommandScheduleCancelItem {
+  string run_uuid = 1;
+  string bot_uuid = 2;
+  int64 generation = 3;
+  string step_id = 4;
+  string schedule_run_id = 5;
+  string reason = 6;
+  string correlation_token = 7;
+}
+
+message CancelCommandSchedulesRequest {
+  repeated CommandScheduleCancelItem items = 1;
+}
+
+// CommandScheduleCancelResult 逐项取消回执。
+message CommandScheduleCancelResult {
+  string schedule_run_id = 1;
+  bool accepted = 2;
+  bool already_cancelled = 3;
+  string error_code = 4;
+  string error = 5;
+}
+
+message CancelCommandSchedulesResponse {
+  repeated CommandScheduleCancelResult results = 1;
+}
+
+// ---------- 事件流 ----------
+
+message StreamEventsRequest {}
+
+// BotWorkerEvent 事件流统一信封（oneof 负载）。
+message BotWorkerEvent {
+  // event_seq 进程级单调递增（全部事件共享序号空间）。
+  fixed64 event_seq = 1;
+  int64 worker_epoch_generation = 2;
+  oneof payload {
+    WorkerReadyPayload worker_ready = 10;
+    HeartbeatPayload heartbeat = 11;
+    BotStatePayload bot_state = 12;
+    ActionEventPayload action_event = 13;
+    BotEventPayload bot_event = 14;
+    BotErrorPayload bot_error = 15;
+    ScriptProgressPayload script_progress = 16;
+    CommandScheduleResultPayload command_schedule_result = 17;
+  }
+}
+
+// WorkerReadyPayload 就绪握手（必须是事件流首消息）。
+message WorkerReadyPayload {
+  string worker_epoch = 1;
+  int64 worker_epoch_generation = 2;
+  string bot_worker_version = 3;
+  int64 max_bots = 4;
+  repeated string features = 5;
+  int64 capacity_generation = 6;
+}
+
+// HeartbeatPayload 容量与资源心跳。
+message HeartbeatPayload {
+  int64 active_bots = 1;
+  int64 connecting_bots = 2;
+  int64 rss_bytes = 3;
+  double event_loop_p95_ms = 4;
+  int64 dropped_events = 5;
+  int64 capacity_generation = 6;
+}
+
+// BotStatePayload bot-state 批量快照/迁移。
+message BotStatePayload {
+  repeated BotStateSnapshot bots = 1;
+}
+
+// ActionEventPayload 动作开始/终态。
+message ActionEventPayload {
+  string bot_id = 1;
+  string session_id = 2;
+  int64 generation = 3;
+  string action_run_id = 4;
+  string step_id = 5;
+  int64 attempt = 6;
+  ActionStatus status = 7;
+  ActionErrorCode error_code = 8;
+  string message = 9;
+  string correlation_token = 10;
+  string result_json = 11; // ≤16KiB，超限截断语义见 ADR-075
+  int64 duration_ms = 12;
+  int64 observed_at_unix_ms = 13;
+}
+
+// BotEventPayload 单 Bot 事件（spawn/kicked/chat 等）。
+message BotEventPayload {
+  string bot_id = 1;
+  string type = 2;
+  string data_json = 3;
+}
+
+// BotErrorPayload Bot 错误。
+message BotErrorPayload {
+  string bot_id = 1;
+  string error = 2;
+  string error_code = 3;
+}
+
+// ScriptProgressPayload 脚本进度（legacy）。
+message ScriptProgressPayload {
+  string script_id = 1;
+  string status = 2;
+  int64 progress = 3;
+  int64 total = 4;
+}
+
+// CommandAttemptError 单次尝试错误。
+message CommandAttemptError {
+  int64 attempt = 1;
+  string error_code = 2;
+  string message = 3;
+  int64 observed_at_unix_ms = 4;
+}
+
+// CommandScheduleResultPayload 单 occurrence 终态（异步，唯一留在事件流的调度结果）。
+message CommandScheduleResultPayload {
+  string run_id = 1;
+  string run_uuid = 2;
+  string bot_uuid = 3;
+  int64 generation = 4;
+  string step_id = 5;
+  string schedule_run_id = 6;
+  string action_run_id = 7;
+  string correlation_token = 8;
+  string command_id = 9;
+  int64 occurrence = 10;
+  int64 attempt = 11;
+  int64 duration_ms = 12;
+  int64 observed_at_unix_ms = 13;
+  CommandScheduleResultStatus status = 14;
+  int64 planned_at_unix_ms = 15; // 0=null
+  int64 sent_at_unix_ms = 16;    // 0=null
+  string error_code = 17;
+  string message = 18;
+  repeated CommandAttemptError attempt_errors = 19;
+}
