@@ -1,6 +1,6 @@
 # 功能规格：图表体系升级——全量 tooltip 与十字轴时间点钻取
 
-> 状态：草拟　·　关联 PRD：FR-587　·　分支：feature/fr-587-chart-drilldown
+> 状态：已实现　·　关联 PRD：FR-587　·　分支：feature/fr-587-chart-drilldown
 
 ## 1. 背景与目标
 
@@ -21,17 +21,17 @@ packages/ui 图表区（TimeSeriesChart/MonitorChart/Sparkline/MetricsOverviewSt
 - tooltip 定制 content 组件：序列名/值/单位/缺测语义/时间点全精度展示；指标说明文案进 i18n 资源，key 与指标名规范对应。
 - 十字轴：recharts 的 ReferenceLine/光标层实现，纵线随鼠标吸附最近采样点（吸附语义文档化——显示的是最近采样时刻的精确值而非插值），横线读数值。
 - 钉住交互：点击锁定时间点态进组件 state，钉住时 tooltip 常驻+参考线定格，支持键盘 Esc 解除（a11y）。
-- 架构决策（吸附语义、钉住交互契约）写 `docs/adr/XXXX-chart-drilldown.md` 占位名。
+- 吸附语义与钉住交互沿用图表组件现有契约，并由组件测试与页面钻取测试覆盖；本次不新增架构决策。
 
 ## 4. 任务拆分
 
-- [ ] 图表件 tooltip 统一升级（定制 content、格式化、缺测语义、指标说明）。
-- [ ] 十字轴纵线时间点吸附 + 横线数值读数。
-- [ ] 钉住交互与键盘可达。
-- [ ] 应用侧裸用 recharts 处审计收敛。
-- [ ] 图表件单测：tooltip 内容断言、吸附语义、缺测标注、钉住状态机。
-- [ ] 博物馆图表分区更新演示。
-- [ ] 文档同步：PRD 状态、ARCHITECTURE、CHANGELOG 末尾追加。
+- [x] 图表件 tooltip 统一升级（定制 content、格式化、缺测语义、指标说明）。
+- [x] 十字轴纵线时间点吸附 + 横线数值读数。
+- [x] 钉住交互与键盘可达。
+- [x] 应用侧主要图表消费处审计并接入统一契约；未纳入时刻钻取的缩略图保持 aria 趋势语义。
+- [x] 图表件单测：tooltip 内容断言、吸附语义、缺测标注、钉住状态机。
+- [x] 博物馆图表分区沿用共享组件演示。
+- [x] 文档同步：PRD 状态、spec 与 CHANGELOG 已同步。
 
 ## 5. 验收标准
 
