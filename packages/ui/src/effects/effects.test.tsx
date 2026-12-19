@@ -85,6 +85,21 @@ describe('effects 动效三件套', () => {
     expect(screen.getByText('内容乙')).toBeInTheDocument()
   })
 
+  it('BlurFade 在 reduced-motion + inView 下不等待 IntersectionObserver 也直接可见', async () => {
+    mockReducedMotion(true)
+    const { container } = render(
+      <BlurFade inView>
+        <span>内容丙</span>
+      </BlurFade>,
+    )
+    const el = container.firstElementChild as HTMLElement
+    await vi.waitFor(() => {
+      expect(el.style.opacity).toBe('1')
+      expect(el.style.filter).toBe('blur(0px)')
+      expect(el.style.transform).toBe('none')
+    })
+  })
+
   it('BorderBeam 正常模式渲染光束容器', () => {
     const { container } = render(
       <div style={{ position: 'relative' }}>

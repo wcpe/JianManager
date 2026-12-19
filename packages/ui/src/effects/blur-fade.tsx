@@ -83,7 +83,7 @@ export function BlurFade({
       <motion.div
         ref={ref}
         initial={reducedMotion ? 'visible' : 'hidden'}
-        animate={isInView ? 'visible' : 'hidden'}
+        animate={reducedMotion || isInView ? 'visible' : 'hidden'}
         exit="hidden"
         variants={combinedVariants}
         transition={{
