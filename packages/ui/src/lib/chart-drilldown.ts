@@ -1,5 +1,5 @@
 /**
- * 图表十字轴钻取的纯逻辑（FR-587）：吸附、主值选取、钉住状态机。无 React 依赖，便于 vitest 单测。
+ * 图表十字轴钻取的纯逻辑：吸附、主值选取、钉住状态机。无 React 依赖，便于 vitest 单测。
  */
 
 import { hoverSnapshotAt, type HoverSnapshot, type SampleRow } from './chart-hover'

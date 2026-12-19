@@ -120,7 +120,7 @@ export function MonitorChart({
 
   // hover：记录激活时间戳，经纯函数取最近行的各序列值（在全量 rows 上 lookup）。
   const [hoverTs, setHoverTs] = useState<string | null>(null)
-  // 钉住（FR-587 十字轴钻取）：点击锁定某采样时刻，参考线定格+面板常驻，
+  // 钉住：点击锁定某采样时刻，参考线定格+面板常驻，
   // 便于离开图表去对照其他处的同一时刻；Esc/解除按钮/再点同一时刻解除。
   const [pinnedTs, setPinnedTs] = useState<string | null>(null)
   const activeTs = pinnedTs ?? hoverTs
@@ -213,7 +213,7 @@ export function MonitorChart({
                   />
                   <span className="text-muted-foreground">{e.name}</span>
                   <span className="font-medium tabular-nums text-foreground">
-                    {/* 缺测显式标注（FR-587）：null 是「没采到」不是零，禁止留白或冒充 0 */}
+                    {/* 缺测显式标注：null 是「没采到」不是零，禁止留白或冒充 0 */}
                     {e.value != null ? (perFmt ? formatterFor(perFmt) : fmt)(e.value) : t('monitor.missingData')}
                   </span>
                   {/* 含义内联直显而非悬停 title：hover 面板随鼠标在图表上的位置实时更新，
@@ -249,7 +249,7 @@ export function MonitorChart({
             }}
             onMouseLeave={() => setHoverTs(null)}
             onClick={(s) => {
-              // 钉住钻取（FR-587）：点击锁定当前激活的采样时刻；已钉时点另一时刻移动钉子，
+              // 钉住钻取：点击锁定当前激活的采样时刻；已钉时点另一时刻移动钉子，
               // 点同一时刻解除（toggle，见 lib/chart-drilldown 状态机）。
               const label = (s as { activeLabel?: string | number } | null)?.activeLabel
               if (label != null) setPinnedTs((current) => nextPinnedTs(current, String(label)))

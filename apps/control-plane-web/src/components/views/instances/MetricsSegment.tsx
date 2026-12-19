@@ -436,7 +436,7 @@ export default function MetricsSegment({
 }: MetricsSegmentProps) {
   const { t } = useTranslation()
 
-  // 指标含义说明（FR-587）：按 metricKey 查 i18n 文案挂到序列，tooltip 信息图标展示；
+  // 指标含义说明：按 metricKey 查 i18n 文案挂到序列，tooltip 信息图标展示；
   // 键缺失时回落空串不挂（未写说明的指标不硬凑）。
   const descOf = (metricKey: string): string | undefined => {
     const text = t(`metrics.desc.${metricKey}`, { defaultValue: '' })

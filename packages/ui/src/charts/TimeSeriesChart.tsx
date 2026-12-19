@@ -20,7 +20,7 @@ export interface ChartSeries {
   name: string
   /** 线色，默认按序取 --chart-1..5。 */
   color?: string
-  /** 指标含义简述（FR-587）：tooltip 里以信息图标+说明呈现，走 i18n 文案。 */
+  /** 指标含义简述：tooltip 里以信息图标+说明呈现，走 i18n 文案。 */
   description?: string
   /** 
    * 初始是否隐藏该线。
@@ -330,7 +330,7 @@ export function TimeSeriesChart({
             />
             <Tooltip
               /* 
-                统一钻取 tooltip（FR-587）：不再区分「默认/定制」两条路径——所有图恒定渲染
+                统一钻取 tooltip：不再区分「默认/定制」两条路径——所有图恒定渲染
                 全精度时间点 + 各序列精确值 + 缺测显式标注 + 指标含义说明图标；
                 tooltipExtra（归属明细）作为附加层叠在下方。
               */
@@ -360,7 +360,7 @@ export function TimeSeriesChart({
                           <div style={{ display: 'flex', gap: 8, justifyContent: 'space-between', alignItems: 'center' }}>
                             <span>{String(entry.name)}</span>
                             <span style={{ fontVariantNumeric: 'tabular-nums' }}>
-                              {/* null/非数值是缺测（没采到）不是零，显式标注不冒充（FR-587） */}
+                              {/* null/非数值是缺测（没采到）不是零，显式标注不冒充 */}
                               {Number.isFinite(num) ? fmt(num, String(entry.name)) : t('chart.missingData')}
                             </span>
                           </div>
@@ -379,7 +379,7 @@ export function TimeSeriesChart({
                 )
               }}
             />
-            {/* 十字轴钻取参考线：纵线吸附最近采样时刻，横线指示主序列数值（FR-587） */}
+            {/* 十字轴钻取参考线：纵线吸附最近采样时刻，横线指示主序列数值 */}
             {crosshairRow != null && (
               <ReferenceLine x={String(crosshairRow.ts)} stroke="var(--muted-foreground)" strokeDasharray="3 3" strokeOpacity={0.6} />
             )}
