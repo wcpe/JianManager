@@ -1,7 +1,7 @@
 /**
- * @file packages/ui 进包边界守门测试（FR-585 / ADR-103）。
+ * @file packages/ui 进包边界守门测试。
  *
- * ADR-103 红线：packages/ui 只装无业务语义的展示原语，禁止 import 应用层
+ * 共享 UI 包只装无业务语义的展示原语，禁止 import 应用层
  * （@/api、@/lib、@/components）与业务耦合运行时（react-router、@tanstack/react-query、sonner）。
  * 历史教训：曾把 299 个业务视图+231 个业务 lib 迁进包又全部退回——边界必须测试实证，不靠人审。
  *
@@ -46,7 +46,7 @@ function collectSources(dir: string): string[] {
   return files
 }
 
-describe('packages/ui 进包边界守门（ADR-103）', () => {
+describe('packages/ui 进包边界守门', () => {
   const sources = collectSources(SRC_ROOT)
 
   it('扫描面非空（防守卫本身失效）', () => {
