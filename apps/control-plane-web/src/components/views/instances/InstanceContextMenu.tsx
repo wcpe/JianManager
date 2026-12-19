@@ -109,7 +109,7 @@ export function InstanceContextMenu({
       }}
       className={cn(
         'flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs outline-none',
-        'hover:bg-accent focus-visible:bg-accent',
+        'transition-colors hover:bg-accent focus-visible:bg-accent',
         action.danger ? 'text-status-danger' : 'text-popover-foreground',
         action.disabled && 'cursor-not-allowed opacity-50 hover:bg-transparent',
       )}
