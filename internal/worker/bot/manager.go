@@ -449,6 +449,7 @@ type Manager struct {
 	// ADR-077 双轨：mode=grpc 时启用 gRPC 一等契约传输（binaryPath 为 bot-worker 二进制）。
 	mode       string
 	binaryPath string
+	shardIndex int
 	transport  *grpcTransport
 	// startFn 可注入，便于测试崩溃重放而不真实 spawn。
 	startFn func(ctx context.Context) error
@@ -508,6 +509,10 @@ type ManagerConfig struct {
 	DepsPrecheck func(distDir string) error
 	// RequestTimeout 同步 IPC 请求等待逐项回执的超时；零值使用 10 秒。
 	RequestTimeout time.Duration
+	// ShardIndex 分片下标（非分片场景为 0）：grpc 轨 unix socket 路径的区分维度——
+	// 同 worker 进程内各分片 generation 序列相同，仅靠 pid+generation 会路径碰撞，
+	// 两片 bind 同一 socket 后 worker 双连接落进同一子进程，分片退化成单点。
+	ShardIndex int
 	// Mode 传输轨：空/node-ipc=stdin/stdout JSON 行协议（默认）；grpc=ADR-077 一等契约。
 	Mode string
 	// BinaryPath grpc 轨 bot-worker 二进制路径（node-ipc 轨忽略）。
@@ -548,6 +553,7 @@ func NewManager(config ManagerConfig) *Manager {
 		depsPrecheck: config.DepsPrecheck,
 		mode:         config.Mode,
 		binaryPath:   config.BinaryPath,
+		shardIndex:   config.ShardIndex,
 		rootCtx:      rootCtx,
 		rootCancel:   rootCancel,
 	}
@@ -689,6 +695,12 @@ func (m *Manager) Start(ctx context.Context) error {
 	return nil
 }
 
+// grpcSocketPath unix socket 路径：pid+分片下标+世代三元组保证唯一——
+// 分片维度缺失曾致两片同路径 bind 碰撞（worker 双连接落入同一子进程）。
+func grpcSocketPath(pid, shardIndex int, generation int64) string {
+	return filepath.Join(os.TempDir(), fmt.Sprintf("jm-bw-%d-%d-%d.sock", pid, shardIndex, generation))
+}
+
 // startGRPCLocked grpc 轨启动：直接 spawn 二进制+unix socket 拨号（须持有 m.mu）。
 // 与 node-ipc 轨的差异：无 node 解析/依赖预检（无 node 依赖）；无 readLoop——
 // 事件经 transport 流消费注入同一收敛路径；stdout/stderr 全进取证尾巴（日志解放红利）。
@@ -697,7 +709,7 @@ func (m *Manager) startGRPCLocked(ctx context.Context) error {
 		return fmt.Errorf("grpc 轨未配置 bot_worker.binary")
 	}
 	generation := m.capacity.WorkerEpochGeneration
-	socketPath := filepath.Join(os.TempDir(), fmt.Sprintf("jm-bw-%d-%d.sock", os.Getpid(), generation))
+	socketPath := grpcSocketPath(os.Getpid(), m.shardIndex, generation)
 	args := []string{
 		fmt.Sprintf("--grpc-socket=%s", socketPath),
 		fmt.Sprintf("--worker-epoch-generation=%d", generation),

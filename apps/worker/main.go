@@ -1068,9 +1068,10 @@ func runWorker() {
 	// RSS 9.2GB，事件循环排不上 10s 心跳，stdout 停更致控制面判定容量快照过期。
 	// 故按 shards 起多个 bot-worker 进程，每片承载 ceil(max_bots/shards)。
 	// shards<=1 时行为与旧版单进程完全一致（可随时回退）。
-	newBotWorkerMgr := func(perShardMax int) *bot.Manager {
+	newBotWorkerMgr := func(shardIndex, perShardMax int) *bot.Manager {
 		return bot.NewManager(bot.ManagerConfig{
 			BotWorkerPath: botWorkerPath,
+			ShardIndex:    shardIndex,
 			NodeResolver: bot.NewNodeResolver("", func() []runtimescan.Candidate {
 				return runtimeScanner.Scan([]string{runtimescan.TypeNodeJS})
 			}),
@@ -1091,7 +1092,7 @@ func runWorker() {
 	botMgr := bot.NewShardedManager(bot.ShardedManagerConfig{
 		Shards:   shardCfg.Shards,
 		MaxBots:  shardCfg.MaxBots,
-		NewShard: func(_ int, perShardMax int) *bot.Manager { return newBotWorkerMgr(perShardMax) },
+		NewShard: func(index int, perShardMax int) *bot.Manager { return newBotWorkerMgr(index, perShardMax) },
 	})
 	defer botMgr.Stop()
 	if n := botMgr.ShardCount(); n > 1 {
