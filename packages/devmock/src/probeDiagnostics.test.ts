@@ -6,7 +6,7 @@ import { server } from './server'
 
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
 beforeEach(() => {
-  db<Session>('sessions').insert({ accessToken: 'mock-diagnostics', refreshToken: '', userId: 2 })
+  db<Session>('sessions').insert({ accessToken: 'mock-d', refreshToken: '', userId: 2 })
 })
 afterEach(() => { resetDb(); server.resetHandlers() })
 afterAll(() => server.close())
@@ -14,7 +14,7 @@ afterAll(() => server.close())
 function call(id = 1, route = '', data?: unknown, auth = true) {
   return fetch(`http://localhost/api/v1/instances/${id}/probe/diagnostics${route}`, {
     method: data ? 'POST' : 'GET',
-    headers: { 'Content-Type': 'application/json', Authorization: auth ? 'Bearer mock-diagnostics' : '' },
+    headers: { 'Content-Type': 'application/json', Authorization: auth ? 'Bearer mock-d' : '' },
     body: data ? JSON.stringify(data) : undefined,
   })
 }
