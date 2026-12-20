@@ -43,6 +43,7 @@ vi.mock('@/components/views/overview/PlayerTrendChart', () => ({
       {
         type: 'button',
         'data-testid': 'mock-player-chart',
+        'data-points': points.length,
         onClick: () => onClickTs?.(points[points.length - 1]?.ts ?? null),
       },
       'mock-player-chart',
@@ -158,7 +159,9 @@ beforeEach(() => {
 
 /** 等图表 mock 就位并点击它。 */
 async function clickPlayerChart() {
-  const chart = await screen.findByTestId('mock-player-chart')
+  // 首屏异步加载图表模块，且趋势数据可能晚于容器就绪。只点击已有采样点的图表。
+  const chart = await screen.findByTestId('mock-player-chart', {}, { timeout: 5000 })
+  await waitFor(() => expect(Number(chart.getAttribute('data-points'))).toBeGreaterThan(0))
   fireEvent.click(chart)
 }
 
