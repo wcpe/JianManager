@@ -30,7 +30,9 @@ function CaptureQueryClient({ onClient }: { onClient: (qc: QueryClient) => void 
 }
 
 async function findSocket() {
-  await waitFor(() => expect(wsSockets.length).toBeGreaterThan(0))
+  // 实例详情与终端模块先后就绪，连接还要等待首次凭据请求。不把这些时间叠进默认的一秒。
+  await screen.findByTestId('console-output', {}, { timeout: 5000 })
+  await waitFor(() => expect(wsSockets.length).toBeGreaterThan(0), { timeout: 5000 })
   return wsSockets.at(-1)!
 }
 
@@ -57,7 +59,6 @@ describe('InstanceConsolePage 页签 keep-alive', () => {
 
     // 终端首连：一条 WS + 一个常驻会话（起输出区是 DOM 虚拟列表，非 xterm）。
     const socket = await findSocket()
-    await screen.findByTestId('console-output')
     await waitFor(() => expect(terminalSessionManager.hasSession(1)).toBe(true))
     act(() => socket.emitMessage({ type: 'stdout', data: 'keepalive-buffer-line\n' }))
     expect(screen.getByText('keepalive-buffer-line')).toBeInTheDocument()
