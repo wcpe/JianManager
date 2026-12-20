@@ -86,7 +86,6 @@ describe('世界与插件持久数据备份', () => {
     expect(screen.getByRole('button', { name: '立即备份' })).toBeDisabled()
     await user.click(screen.getByRole('button', { name: '配置策略' }))
     const dialog = within(screen.getByRole('dialog'))
-    const storage = dialog.getByRole('combobox', { name: '专用 S3 备份渠道' })
     expect(dialog.queryByRole('option', { name: 'sftp-offsite' })).not.toBeInTheDocument()
     await chooseCombobox(user, '专用 S3 备份渠道', 's3-primary')
     expect(dialog.getByText('prod/world-backups/unique-uuid')).toBeVisible()
