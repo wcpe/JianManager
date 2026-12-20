@@ -3444,6 +3444,18 @@
       "created": "Instance \"{{name}}\" created"
     }
   },
+  "artifactCatalog": {
+    "title": "Server Artifact Versions",
+    "intro": "Import a local core or plugin, then register its package, source, and version identity. One file may represent multiple versions.",
+    "back": "Back to runtime assets", "type": "Artifact type", "types": { "core": "Core", "plugin": "Plugin" }, "allTypes": "All types",
+    "state": "Registration state", "states": { "pending": "Pending review", "registered": "Registered", "unavailable": "Unavailable" }, "allStates": "All states",
+    "pageSize": "Rows per page", "search": "Search package, source, version, or asset", "noMatch": "No matching artifacts", "empty": "No server artifacts", "emptyHint": "Import a core or plugin to register a version.", "total": "{{count}} total",
+    "asset": "Asset", "identity": "Package / source", "packageKey": "Package key", "sourceKey": "Source key", "originalVersion": "Original label {{version}}", "unknown": "Not provided", "copy": "Copy SHA-256", "references": "Usage", "referencesHint": "Only platform-recorded references are counted. Legacy counts may overlap current and rollback bindings; catalog versions are not usage references.",
+    "referenceLabels": { "legacyRefCount": "Legacy references", "currentBindings": "Current bindings", "rollbackBindings": "Rollback bindings", "catalogVersions": "Registered versions" },
+    "unavailable": "The local file is missing, storage is invalid, or its digest differs; registration is unavailable.", "detail": "Artifact details", "versions": "Registered versions", "noVersions": "No registered versions", "method": "Manual local registration", "registeredAt": "Registered", "register": "Register version", "confirm": "Confirm registration",
+    "registerHint": "The local file SHA-256 is verified before registration. A version under the same package and source cannot be rebound to different content.", "keyHint": "1–64 characters; start with a lowercase letter or digit, followed by lowercase letters, digits, dots, hyphens, or underscores.", "versionHint": "1–128 printable ASCII characters, case-sensitive, with no leading or trailing spaces.", "registered": "Version registered",
+    "errors": { "list": "Unable to load server artifacts", "detail": "Unable to load artifact details", "register": "Registration failed. Try again.", "UNAUTHORIZED": "Your session expired. Sign in again.", "FORBIDDEN": "Only platform administrators can manage server artifact versions.", "INVALID_REQUEST": "Registration details are invalid. Check the package, source, and version.", "ASSET_NOT_FOUND": "The asset does not exist. Refresh and try again.", "VERSION_CONFLICT": "This version is already bound to different content under the same source.", "ASSET_TYPE_MISMATCH": "The artifact type does not match the selected asset.", "ASSET_UNAVAILABLE": "The local file or storage is unavailable.", "CHECKSUM_MISMATCH": "The local file digest differs from the recorded digest." }
+  },
   "runtimeAssets": {
     "title": "Runtime & Assets",
     "subtitle": "Global view of JDK runtimes and the artifact library — references broken down by node/instance, with usage and hot/cold visualized",

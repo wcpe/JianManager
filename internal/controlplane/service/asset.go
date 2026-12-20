@@ -20,6 +20,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/wcpe/JianManager/internal/controlplane/blobstore"
+	"github.com/wcpe/JianManager/internal/controlplane/database"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/platform/dataroot"
 )
@@ -51,6 +52,8 @@ const (
 	// 绑定用 CurrentAssetID / PreviousAssetID 两个标量列记录（无外键、也不递增
 	// ref_count），所以只看 ref_count 会把「仍有回滚来源」的资产判成没人用。
 	AssetInUseBinaryBinding = "BINARY_BINDING"
+	// AssetInUseCatalogVersion 表示资产仍被已登记的核心或插件版本引用。
+	AssetInUseCatalogVersion = "CATALOG_VERSION"
 )
 
 // AssetInUseError 携带资产删除保护的结构化原因，供前端展示准确 i18n 文案。
@@ -406,14 +409,19 @@ func (s *AssetService) Delete(id uint) error {
 	if err != nil {
 		return err
 	}
-	if asset.RefCount > 0 {
-		return &AssetInUseError{Reason: AssetInUseRefCount, Count: int64(asset.RefCount), Msg: fmt.Sprintf("当前引用数 %d", asset.RefCount)}
+	if model.IsCatalogAssetType(asset.Type) {
+		err = database.WithLockedAsset(s.db, id, func(tx *gorm.DB, current *model.Asset) error {
+			asset = current
+			return (&AssetService{db: tx}).deleteRecord(current)
+		})
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrAssetNotFound
+		}
+	} else {
+		err = s.deleteRecord(asset)
 	}
-	if err := s.ensureAssetDeletable(asset); err != nil {
+	if err != nil {
 		return err
-	}
-	if err := s.db.Delete(&model.Asset{}, id).Error; err != nil {
-		return fmt.Errorf("删除资产记录失败: %w", err)
 	}
 	// 物理清理按记录后端路由：s3 → 渠道 store 删对象；local → 删 CAS 文件
 	// （均尽力而为，与既有删除语义一致）。
@@ -427,6 +435,28 @@ func (s *AssetService) Delete(id uint) error {
 		if removeErr := os.Remove(s.root.Abs(asset.RelPath)); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
 			slog.Warn("删除本地制品失败", "assetId", asset.ID, "path", asset.RelPath, "error", removeErr)
 		}
+	}
+	return nil
+}
+
+func (s *AssetService) deleteRecord(asset *model.Asset) error {
+	if asset.RefCount > 0 {
+		return &AssetInUseError{Reason: AssetInUseRefCount, Count: int64(asset.RefCount), Msg: fmt.Sprintf("当前引用数 %d", asset.RefCount)}
+	}
+	if err := s.ensureAssetDeletable(asset); err != nil {
+		return err
+	}
+	if model.IsCatalogAssetType(asset.Type) {
+		var count int64
+		if err := s.db.Model(&model.ArtifactCatalogVersion{}).Where("asset_id = ?", asset.ID).Count(&count).Error; err != nil {
+			return fmt.Errorf("检查制品版本引用失败: %w", err)
+		}
+		if count > 0 {
+			return &AssetInUseError{Reason: AssetInUseCatalogVersion, Count: count, Msg: fmt.Sprintf("仍被 %d 个服务端制品版本引用", count)}
+		}
+	}
+	if err := s.db.Delete(&model.Asset{}, asset.ID).Error; err != nil {
+		return fmt.Errorf("删除资产记录失败: %w", err)
 	}
 	return nil
 }

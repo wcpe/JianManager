@@ -131,5 +131,6 @@ export function breadcrumbTrail(pathname: string): Crumb[] {
   // /client-dist-security 无独立列表页，crumb 仅保留页面节点（与旧行为一致）。
   if (first === 'client-dist-security') return [{ labelKey: pageKey }]
   trail.push(hasDeeper ? { labelKey: pageKey, to: pageTo } : { labelKey: pageKey })
+  if (first === 'runtime-assets' && segs[1] === 'versions') trail.push({ labelKey: 'artifactCatalog.title' })
   return trail
 }

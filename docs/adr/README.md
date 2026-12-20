@@ -18,6 +18,7 @@
 
 ## 索引（最近新增）
 
+- [ADR-118](118-server-artifact-catalog.md) 服务端核心与插件制品版本目录（内容寻址、逻辑版本身份、摘要冲突与引用保护）
 - [ADR-117](117-github-config-source.md) 控制面只读观测 GitHub 配置源（仓库/分支提交观测、轮询与签名通知、失败保留与修订 CAS）
 - [ADR-116](116-trusted-grpc-transport.md) Worker 反向隧道的可信 gRPC 传输（TLS、可信私网、敏感 RPC fail-closed）
 - [ADR-115](115-motion-system-and-magicui.md) 动效体系与 Magic UI 源码集成（源码集成 effects、统一 motion token、reduced-motion 降级）
