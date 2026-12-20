@@ -252,7 +252,10 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 		panic("配置 Gin 受信任代理失败: " + err.Error())
 	}
 	r.Use(gin.LoggerWithConfig(gin.LoggerConfig{
-		Skip: skipSignedAssetAccessLog,
+		// 即使诊断请求误把查询词放入查询串并被拒绝，也不将完整地址写入访问日志。
+		Skip: func(c *gin.Context) bool {
+			return skipSignedAssetAccessLog(c) || middleware.ProbeDiagnosticsCategory(c) != ""
+		},
 	}))
 	r.Use(gin.Recovery())
 
@@ -365,6 +368,10 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 
 	// 需要认证的路由
 	protected := api.Group("")
+	if svcs.Business != nil {
+		// 先于会话校验，认证失败同样禁止缓存并留下脱敏结果。
+		protected.Use(probeDiagnosticsAudit(svcs.Audit))
+	}
 	// 用户令牌分流置于 JWT 之前：jmut_ 走 UserTokenAuth，其余前缀交给 JWTAuth。
 	// 顺序不可调换，否则 jmut_ 会先被 JWTAuth 判为「Token 无效」。
 	if svcs.UserToken != nil {
@@ -647,6 +654,13 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 		// JBIS 业务对接：经探针桥下发业务命令（domain.action+payload）并透传结果，instance:operate 且实例可访问。
 		// 仅保留纯透传通道；业务事件读接口（events / economy.*）已退役。
 		if svcs.Business != nil {
+			// 诊断要求多个读权限同时成立，不能复用业务透传的任一权限放行规则。
+			diagnostics := protected.Group(middleware.ProbeDiagnosticsPath)
+			query := probeDiagnosticsHandler(svcs.Business, svcs.Authz)
+			diagnostics.GET("", query)
+			for _, category := range middleware.ProbeDiagnosticsQueries() {
+				diagnostics.POST("/"+category, query)
+			}
 			businessHandler := NewBusinessHandler(svcs.Business, svcs.Authz, svcs.Audit)
 			businessHandler.RegisterRoutes(permRead("instance.read", "instance.business.write", "instance.operate"))
 		}

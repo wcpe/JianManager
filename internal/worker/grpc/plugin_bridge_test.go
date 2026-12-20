@@ -43,6 +43,12 @@ func dialStateBridge(t *testing.T, srvURL, instance string) *websocket.Conn {
 func newStateBridgeServer(t *testing.T, instance string) (*ws.PluginBridgeServer, *httptest.Server, *websocket.Conn) {
 	t.Helper()
 	bridge := ws.NewPluginBridgeServer(bridgeTestSecret)
+	srv, conn := connectStateBridge(t, bridge, instance)
+	return bridge, srv, conn
+}
+
+func connectStateBridge(t *testing.T, bridge *ws.PluginBridgeServer, instance string) (*httptest.Server, *websocket.Conn) {
+	t.Helper()
 	srv := httptest.NewServer(bridge.Handler())
 	t.Cleanup(srv.Close)
 
@@ -52,7 +58,172 @@ func newStateBridgeServer(t *testing.T, instance string) (*ws.PluginBridgeServer
 	var welcome map[string]any
 	require.NoError(t, conn.ReadJSON(&welcome))
 	require.Eventually(t, func() bool { return bridge.IsConnected(instance) }, time.Second, 10*time.Millisecond)
-	return bridge, srv, conn
+	return srv, conn
+}
+
+// 在连入前挂好真实事件回调，订阅与控制面相同的扇出通道。
+func newReceiptBridge(t *testing.T, instance string) (*Server, *websocket.Conn, func(string)) {
+	t.Helper()
+	events := make(chan *workerpb.PluginEvent, 8)
+	s := &Server{pluginEventSubs: []chan *workerpb.PluginEvent{events}}
+	s.SetPluginBridge(ws.NewPluginBridgeServer(bridgeTestSecret))
+	_, conn := connectStateBridge(t, s.bridge, instance)
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(3*time.Second)))
+	nextEvent := func(want string) {
+		t.Helper()
+		select {
+		case event := <-events:
+			require.Equal(t, want, event.Type)
+		case <-time.After(2 * time.Second):
+			t.Fatalf("未收到预期事件 %s", want)
+		}
+	}
+	nextEvent(ws.PluginEventConnected)
+	return s, conn, nextEvent
+}
+
+// TestSendPluginCommand_ReceiptScope 只有同步核心诊断回执不进入事件流。
+func TestSendPluginCommand_ReceiptScope(t *testing.T) {
+	const payload = `{"jsonrpc":"2.0", "id":1, "method":"tools/list"}`
+	for _, tt := range []struct {
+		name, domain, action string
+		wait, private        bool
+	}{
+		{"同步诊断", "core", "mcp", true, true},
+		{"异步诊断", "core", "mcp", false, false},
+		{"其他核心命令", "core", "bridge_status", true, false},
+		{"业务同名动作", "economy", "mcp", true, false},
+		{"普通业务", "economy", "balance", true, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s, conn, nextEvent := newReceiptBridge(t, "inst-command")
+			cmd := &workerpb.PluginCommand{Domain: tt.domain, Action: tt.action, RequestId: "caller-id", PayloadJson: payload}
+			var frame map[string]any
+			done := replyProbe(t, conn, func(_ string, command map[string]any) (string, bool) {
+				frame = command
+				return "ok", true
+			})
+			resp, err := s.SendPluginCommand(t.Context(), &workerpb.SendPluginCommandRequest{
+				InstanceUuid: "inst-command", Command: cmd, Wait: tt.wait,
+			})
+			require.NoError(t, err)
+			require.Equal(t, tt.action, <-done)
+			require.Equal(t, tt.domain, frame["domain"])
+			require.True(t, frame["payloadJson"] == payload && cmd.PayloadJson == payload)
+			require.Equal(t, "caller-id", cmd.RequestId)
+			require.Equal(t, cmd.RequestId, resp.RequestId)
+			require.True(t, resp.Success)
+			if tt.wait {
+				require.Equal(t, "receipt", resp.Outcome)
+				require.True(t, resp.Output == "ok")
+			}
+			// 同一连接按序处理：断开事件到达时，此前的回执必已完成分发。
+			require.NoError(t, conn.Close())
+			wireID, _ := frame["requestId"].(string)
+			if tt.private {
+				assert.True(t, strings.HasPrefix(wireID, ws.ProbeReadRequestPrefix))
+				assert.NotContains(t, wireID, cmd.RequestId)
+			} else {
+				require.Equal(t, cmd.RequestId, wireID)
+				nextEvent("command_result")
+			}
+			nextEvent(ws.PluginEventDisconnected)
+		})
+	}
+}
+
+// TestSendPluginCommand_MCPLateReceipt 复用外部编号重试时，迟到的失败回执不能串给新等待者或订阅者。
+func TestSendPluginCommand_MCPLateReceipt(t *testing.T) {
+	s, conn, nextEvent := newReceiptBridge(t, "inst-retry")
+	req := &workerpb.SendPluginCommandRequest{
+		InstanceUuid: "inst-retry", Wait: true,
+		Command: &workerpb.PluginCommand{Domain: "core", Action: "mcp", RequestId: "retry"},
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	resp, err := s.SendPluginCommand(ctx, req)
+	require.NoError(t, err)
+	require.Less(t, time.Since(start), 2*time.Second)
+	require.False(t, resp.Success)
+	require.Equal(t, "transport", resp.Outcome)
+	require.Equal(t, "retry", resp.RequestId)
+	require.True(t, resp.Error == ws.ErrBridgeCommandTimeout.Error())
+	var first map[string]any
+	require.NoError(t, conn.ReadJSON(&first))
+	oldID, _ := first["requestId"].(string)
+	require.True(t, strings.HasPrefix(oldID, ws.ProbeReadRequestPrefix))
+
+	var newID string
+	var lateErr error
+	done := replyProbe(t, conn, func(_ string, frame map[string]any) (string, bool) {
+		newID, _ = frame["requestId"].(string)
+		lateErr = conn.WriteJSON(map[string]any{"type": "event", "event": "command_result", "data": map[string]any{
+			"requestId": oldID, "success": false, "error": "late",
+		}})
+		return "ok", true
+	})
+	resp, err = s.SendPluginCommand(t.Context(), req)
+	require.NoError(t, err)
+	require.Equal(t, "mcp", <-done)
+	require.NoError(t, lateErr)
+	require.NotEqual(t, oldID, newID)
+	require.True(t, resp.Success && resp.Output == "ok")
+	require.Equal(t, "retry", resp.RequestId)
+	require.NoError(t, conn.Close())
+	nextEvent(ws.PluginEventDisconnected)
+}
+
+// TestSendPluginCommand_MCPDisconnect 已取消的读取不写入桥，探针中途断开或已离线都保留调用方编号。
+func TestSendPluginCommand_MCPDisconnect(t *testing.T) {
+	s, conn, nextEvent := newReceiptBridge(t, "inst-disconnect")
+	req := &workerpb.SendPluginCommandRequest{
+		InstanceUuid: "inst-disconnect", Wait: true,
+		Command: &workerpb.PluginCommand{Domain: "core", Action: "mcp", RequestId: "caller"},
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	resp, err := s.SendPluginCommand(ctx, req)
+	require.NoError(t, err)
+	require.False(t, resp.Success)
+	require.Equal(t, "transport", resp.Outcome)
+	require.Equal(t, "caller", resp.RequestId)
+	require.True(t, resp.Error == context.Canceled.Error())
+
+	// 心跳应是取消后第一帧，不能在它之前收到已取消的命令。
+	require.NoError(t, conn.WriteJSON(map[string]string{"type": "ping"}))
+	var pong map[string]any
+	require.NoError(t, conn.ReadJSON(&pong))
+	require.Equal(t, "pong", pong["type"])
+	nextEvent(ws.PluginEventHeartbeat)
+
+	closed := make(chan error, 1)
+	go func() {
+		var frame map[string]any
+		if err := conn.ReadJSON(&frame); err != nil {
+			closed <- err
+			return
+		}
+		closed <- conn.Close()
+	}()
+	ctx, cancel = context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	resp, err = s.SendPluginCommand(ctx, req)
+	require.NoError(t, err)
+	require.NoError(t, <-closed)
+	require.Less(t, time.Since(start), 2*time.Second)
+	require.False(t, resp.Success)
+	require.Equal(t, "transport", resp.Outcome)
+	require.Equal(t, "caller", resp.RequestId)
+	nextEvent(ws.PluginEventDisconnected)
+
+	resp, err = s.SendPluginCommand(t.Context(), req)
+	require.NoError(t, err)
+	require.False(t, resp.Success)
+	require.Equal(t, "transport", resp.Outcome)
+	require.Equal(t, "caller", resp.RequestId)
+	require.True(t, resp.Error == ws.ErrBridgeNotConnected.Error())
 }
 
 // TestQueryServerState_NoBridge 本节点未启用插件桥时返回 success=false + error（不 panic）。

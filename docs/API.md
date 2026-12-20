@@ -899,6 +899,20 @@
   - 增量 `event: player`，`data` 为单条事件 `{ "instanceUuid":"...","instanceId":3,"instanceName":"lobby","type":"player_join","timestamp":1719000000,"playerName":"alice","playerUuid":"...","server":"lobby" }`（`type` ∈ connected/disconnected/heartbeat/player_join/player_quit/chat/cross_server；cross_server 附 `fromServer`/`toServer`；chat 附 `message`）
 - **关联 FR**: FR-066
 
+### 实例探针只读诊断（FR-582）
+
+仅供浏览器 JWT 登录会话，复用目标实例可见性和 `instance.read`、`monitor.read`。不开放任意工具或探针地址，新增调用不会扩大外部 Agent 接口。请求按需发起，不在查询串传入玩家名或搜索词。目录只列当前用户获准且探针支持的类别。
+
+| 方法 | 路径 | 参数与附加权限 |
+|---|---|---|
+| GET | `/api/v1/instances/:id/probe/diagnostics` | 无参数；可用类别 |
+| POST | `/api/v1/instances/:id/probe/diagnostics/threads` | `mode` 为 `top`、`dump` 或 `deadlocks`；`dump` 可选 `threadId` |
+| POST | `/api/v1/instances/:id/probe/diagnostics/player` | `name`；另需 `player.read`，仅返回在线状态和诊断数值等摘要 |
+| POST | `/api/v1/instances/:id/probe/diagnostics/logs` | `mode` 为 `tail` 或 `search`，后者需 `query`、可选字节 `offset`；另需 `log.read` |
+| POST | `/api/v1/instances/:id/probe/diagnostics/evidence` | `sinceMs`、`untilMs`（不超过一小时），可选 `direction`；另需 `log.read`，只查已存在的记录 |
+
+响应 `{available,reasonCode,data,collectedAt,truncated}`，列表可传 `limit`（默认 50，1–200）。离线、超时和旧版不支持以 HTTP 200、`available=false` 与固定原因区分，空结果则为可用的空集合。400 参数非法，401 未认证，403 无权，404 实例不可见，429 请求过于频繁，500 控制面内部错误。具体字段、预算和错误枚举见[浏览器诊断契约](specs/serverprobe-diagnostics/api.md)。
+
 ### GET /api/v1/instances/:id/probe/update
 - **描述**: 探针在线更新状态（FR-068/FR-409）：探针连接状态、按实例 → Worker → 全局解析后的已缓存版本、继承来源与上次下发时间
 - **权限**: `instance.read`

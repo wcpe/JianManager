@@ -13,6 +13,47 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// 诊断查询使用独立摘要审计，通用审计不能先读入请求再决定不保存。
+func TestAuditProbeDiagnosticsSkipsOnlyExactPostsBeforeReading(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const root = "/api/v1/instances/:id/probe/diagnostics"
+	for _, tc := range []struct {
+		method, path string
+		skip         bool
+	}{
+		{"POST", root + "/threads", true},
+		{"POST", root + "/player", true},
+		{"POST", root + "/logs", true},
+		{"POST", root + "/evidence", true},
+		{"PUT", root + "/logs", false},
+		{"POST", root + "/logs/other", false},
+		{"POST", root + "/other", false},
+		{"POST", "/api/v1/instances/:id/probe/update", false},
+	} {
+		t.Run(tc.method+tc.path, func(t *testing.T) {
+			reader := strings.NewReader(`{"query":"fixture"}`)
+			calls := 0
+			r := gin.New()
+			r.Use(ErrorLog())
+			r.Use(Audit(AuditConfig{RecordFunc: func(_ uint, _, _, _, _, _ string, _ bool, _ string) { calls++ }}))
+			r.Handle(tc.method, tc.path, func(c *gin.Context) {
+				_, capturesResponse := c.Writer.(*respCaptureWriter)
+				require.Equal(t, !tc.skip, capturesResponse, "诊断回执也不能被通用错误日志捕获")
+				require.Equal(t, tc.skip, int64(reader.Len()) == reader.Size(), "必须在读取请求体之前判定")
+				c.Status(200)
+			})
+			req := httptest.NewRequest(tc.method, strings.Replace(tc.path, ":id", "7", 1), reader)
+			req.ContentLength = -1
+			req.TransferEncoding = []string{"chunked"}
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			require.Equal(t, 200, w.Code)
+			require.Equal(t, tc.skip, calls == 0)
+		})
+	}
+}
+
 // 回归（客户端分发「上传过大文件报错」）：审计中间件不得缓冲大/流式请求体——
 // multipart 上传与 octet-stream 分片此前会被 io.ReadAll 整体读进内存再回填（大文件 → OOM）；
 // 超大 JSON 同样跳过缓冲（handler 不受影响，仅审计 detail 记占位）。

@@ -697,6 +697,8 @@ CP 不再预置 TabooLib/Kotlin 运行库。游戏服第一次启动时由 Serve
 
 Folia 区域负载独立于全局 tick 与世界统计。Worker 将探针已有区域读数投影为有界的 `ObservedRegionSnapshot`，通过 `GetInstanceMetrics` 返回；心跳只携带已有的有界快照，不主动探测或建立区域历史表。托管模式不开放 HTTP 监听，推送中缺少区域字段时，仅响应监控页显式请求，经当前实例的反向桥补读固定的 `server_status`。此类同步回执不扇出到普通事件流。控制面仅输出[区域聚合字段](specs/folia-observed-region/api.md)，不转发原始回执或中心区块坐标。
 
+实例监控页的探针深诊是独立的用户会话读取路径。浏览器请求固定分类，控制面验证实例可见性和各类别权限，通过已有 `SendPluginCommand` → 本机 Worker → `core.mcp` 处理目录和只读查询。浏览器不接触探针地址或 Agent 凭据；开发模式不改变这条路径的分类限制。回执按同步请求关联，超时迟到的诊断回执也不写入普通事件流。控制面仅返回[按类型裁剪的结果](specs/serverprobe-diagnostics/api.md)，专用审计只记目标和分类结果，跳过通用请求体捕获；不增加持久表或新的监听端口。
+
 每实例系统分配一个 probe 端口（默认 29940 段，同节点唯一）；config.yml 仅开启 `/metrics`、绑定 `127.0.0.1`、监听分配端口。
 Worker 抓取链路完全在本机回环、无对外网络面、无 token：
 

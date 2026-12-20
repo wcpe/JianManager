@@ -30,6 +30,11 @@ func (w *respCaptureWriter) Write(b []byte) (int, error) {
 // 401（token 过期常态）/404（探路噪音）/429（限流自身会刷）跳过，避免淹没真问题。
 func ErrorLog() gin.HandlerFunc {
 	return func(c *gin.Context) {
+		// 诊断拒绝由专用审计记录，不再捕获响应、来源地址或未经校验的路径。
+		if ProbeDiagnosticsCategory(c) != "" {
+			c.Next()
+			return
+		}
 		w := &respCaptureWriter{ResponseWriter: c.Writer, cap: 1024}
 		c.Writer = w
 		c.Next()
