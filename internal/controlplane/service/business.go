@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
 
 	cpgrpc "github.com/wcpe/JianManager/internal/controlplane/grpc"
@@ -23,6 +25,8 @@ var ErrInvalidBusinessCommand = errors.New("业务命令缺少 domain 或 action
 // businessDispatchTimeout 是 CP→Worker 的业务命令 gRPC 调用超时。
 // 须大于 Worker 侧等探针回执的 5s（pluginCommandTimeout），留网络与排队余量（与 serverStateQueryTimeout 同量级）。
 const businessDispatchTimeout = 8 * time.Second
+
+const businessTimeoutMessage = "INSTANCE_TIMEOUT: 下发后未在预算内收到回执"
 
 // JBIS 元查询保留域/动作（与探针侧 BridgeClient 约定一致）：
 // 取业务能力清单而非派发到具体业务 Provider，供前端动态发现各域能力。
@@ -199,7 +203,8 @@ func (s *BusinessService) dispatchAuthorizedWrite(instanceID uint, domain, actio
 
 // dispatchTransport 只接收已经过本服务校验的动作或本服务写死的专用调用。
 func (s *BusinessService) dispatchTransport(instanceID uint, domain, action, payloadJSON string, timeout time.Duration, wc *WriteContext, principal *workerpb.PluginCommandPrincipal) (*BusinessResult, error) {
-	inst, node, result, err := s.resolveTarget(instanceID, domain, action)
+	ctx := context.Background()
+	inst, node, result, err := s.resolveTarget(ctx, instanceID, domain, action)
 	if err != nil {
 		return nil, err
 	}
@@ -227,7 +232,7 @@ func (s *BusinessService) dispatchTransport(instanceID uint, domain, action, pay
 			principal.Reason = wc.Reason
 		}
 	}
-	return s.sendToProbe(inst, node, result, payloadJSON, timeout, principal), nil
+	return s.sendToProbe(ctx, inst, node, result, payloadJSON, timeout, principal), nil
 }
 
 // resolveTarget 解析实例与节点，构造初始结果。
@@ -249,9 +254,10 @@ func (s *BusinessService) dispatchTransport(instanceID uint, domain, action, pay
 //
 // 对账路径（business_reconcile.go）一直有这道检查，写穿与只读路径漏了，
 // 导致同一个离线实例在两条路上得到不同结论。此处在源头统一。
-func (s *BusinessService) resolveTarget(instanceID uint, domain, action string) (model.Instance, model.Node, *BusinessResult, error) {
+func (s *BusinessService) resolveTarget(ctx context.Context, instanceID uint, domain, action string, strictNodeLookup ...bool) (model.Instance, model.Node, *BusinessResult, error) {
+	db := s.db.WithContext(ctx)
 	var inst model.Instance
-	if err := s.db.First(&inst, instanceID).Error; err != nil {
+	if err := db.First(&inst, instanceID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return inst, model.Node{}, nil, ErrInstanceNotFound
 		}
@@ -268,7 +274,10 @@ func (s *BusinessService) resolveTarget(instanceID uint, domain, action string) 
 	}
 
 	var node model.Node
-	if err := s.db.First(&node, inst.NodeID).Error; err != nil {
+	if err := db.First(&node, inst.NodeID).Error; err != nil {
+		if len(strictNodeLookup) > 0 && strictNodeLookup[0] && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return inst, node, nil, fmt.Errorf("查询节点失败: %w", err)
+		}
 		result.auditStatus = BusinessOutcomeUnavailable
 		result.Error = "节点不存在"
 		return inst, node, result, nil
@@ -281,7 +290,7 @@ func (s *BusinessService) resolveTarget(instanceID uint, domain, action string) 
 // timeout 是本次往返的 gRPC 超时：单条命令用 businessDispatchTimeout（8s），
 // 慢的只读通道（对账）由调用方传入更大的值。<=0 时回落到默认值。
 func (s *BusinessService) sendToProbe(
-	inst model.Instance, node model.Node, result *BusinessResult, payloadJSON string, timeout time.Duration,
+	parent context.Context, inst model.Instance, node model.Node, result *BusinessResult, payloadJSON string, timeout time.Duration,
 	principal *workerpb.PluginCommandPrincipal,
 ) *BusinessResult {
 	client, ok := s.pool.Get(node.UUID)
@@ -294,7 +303,7 @@ func (s *BusinessService) sendToProbe(
 		timeout = businessDispatchTimeout
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 
 	resp, err := client.Worker.SendPluginCommand(ctx, &workerpb.SendPluginCommandRequest{
@@ -314,8 +323,8 @@ func (s *BusinessService) sendToProbe(
 		// 「调用链路坏了」的假象，而实际只是这一台没在预算内回执。
 		// 保留原始 error 语义以便上层（business_reconcile.runOne）归为超时。
 		result.auditStatus = BusinessOutcomeUnknown
-		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-			result.Error = "INSTANCE_TIMEOUT: 下发后未在预算内收到回执"
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || status.Code(err) == codes.DeadlineExceeded {
+			result.Error = businessTimeoutMessage
 			return result
 		}
 		result.Error = "业务命令调用失败"
@@ -409,7 +418,20 @@ func (s *BusinessService) ProbeDiagnose(instanceID uint, name string, arguments 
 	return s.probeRPC(instanceID, "tools/call", map[string]any{"name": name, "arguments": arguments})
 }
 
+const (
+	probeRPCDomain = "core"
+	probeRPCAction = "mcp"
+)
+
 func (s *BusinessService) probeRPC(instanceID uint, method string, params map[string]any) (*BusinessResult, error) {
+	payload, err := marshalProbeRPC(method, params)
+	if err != nil {
+		return nil, ErrInvalidBusinessCommand
+	}
+	return s.dispatchTransport(instanceID, probeRPCDomain, probeRPCAction, payload, businessDispatchTimeout, nil, nil)
+}
+
+func marshalProbeRPC(method string, params map[string]any) (string, error) {
 	req := struct {
 		JSONRPC string         `json:"jsonrpc"`
 		ID      int            `json:"id"`
@@ -417,10 +439,7 @@ func (s *BusinessService) probeRPC(instanceID uint, method string, params map[st
 		Params  map[string]any `json:"params,omitempty"`
 	}{JSONRPC: "2.0", ID: 1, Method: method, Params: params}
 	payload, err := json.Marshal(req)
-	if err != nil {
-		return nil, ErrInvalidBusinessCommand
-	}
-	return s.dispatchTransport(instanceID, "core", "mcp", string(payload), businessDispatchTimeout, nil, nil)
+	return string(payload), err
 }
 
 // mapBusinessResponse 把 Worker 的 SendPluginCommandResponse 映射为透传结果（抽出便于单测）。

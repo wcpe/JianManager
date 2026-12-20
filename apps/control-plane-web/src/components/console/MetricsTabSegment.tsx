@@ -2,12 +2,13 @@ import { useState } from 'react'
 import { useInstance } from '@/api/instances'
 import { useInstanceMetrics } from '@/api/metrics'
 import { useServerState } from '@/api/serverState'
-import { useInstanceCapabilities } from '@/lib/instances/capabilities'
-import { canRequestObservedRegions, resolveMetricsTabStyle } from '@/lib/metrics/metrics-source'
+import { hasCapability, useInstanceCapabilities } from '@/lib/instances/capabilities'
+import { canRequestObservedRegions, capabilityUsesSource, resolveMetricsTabStyle } from '@/lib/metrics/metrics-source'
 import MetricsTabSegmentView from '@/components/views/instances/MetricsTabSegment'
 import { ObservedRegionPanel } from '@/components/views/instances/ObservedRegionPanel'
 import MetricsSegment from './MetricsSegment'
 import MetricsFallbackSegment from './MetricsFallbackSegment'
+import ProbeDiagnostics from './ProbeDiagnostics'
 
 function positive(value?: number) {
   return value != null && Number.isFinite(value) && value > 0 ? value : undefined
@@ -50,11 +51,18 @@ export default function MetricsTabSegment({ instanceId }: { instanceId: number }
     <ObservedRegionPanel key={next.generation} instanceId={instanceId} knownFolia data={metrics} isError={isError || isPaused} />
   )
 
+  // 目录自行解释停机和探针离线；不能因为实时指标缺测就撤掉诊断入口。
+  const probeCapable = hasCapability(profile, 'metrics') && capabilityUsesSource(profile, 'metrics', 'probe')
   return (
-    <MetricsTabSegmentView
-      style={style}
-      probeSlot={<MetricsSegment instanceUuid={instance?.uuid ?? ''} instanceId={instanceId} metrics={metrics} observedRegionSlot={observedRegionSlot} />}
-      fallbackSlot={<MetricsFallbackSegment metrics={metrics} observedRegionSlot={observedRegionSlot} />}
-    />
+    <>
+      {instance && probeCapable && (
+        <ProbeDiagnostics key={`${next.generation}:${instance.status}`} instanceId={instanceId} />
+      )}
+      <MetricsTabSegmentView
+        style={style}
+        probeSlot={<MetricsSegment instanceUuid={instance?.uuid ?? ''} instanceId={instanceId} metrics={metrics} observedRegionSlot={observedRegionSlot} />}
+        fallbackSlot={<MetricsFallbackSegment metrics={metrics} observedRegionSlot={observedRegionSlot} />}
+      />
+    </>
   )
 }

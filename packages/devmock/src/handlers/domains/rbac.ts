@@ -212,27 +212,26 @@ function effectiveNodes(roleKey: string, roleNodes: string[], userOverrides: { n
   return [...set]
 }
 
+/** 让模拟接口的权限裁剪与前端读到的会话权限一致，包括角色绑定和用户拒绝项。 */
+export function sessionPermissions(info: { request: Request }) {
+  const user = currentSessionUser(info)
+  if (!user) return null
+  const binding = bindings.find((b) => b.userId === user.id)
+  const role = binding ? roles.get(binding.roleId) : undefined
+  const roleKey = role?.key ?? LEGACY_ROLE_KEY[user.role] ?? 'member'
+  const isPlatformAdmin = user.role === 10 || roleKey === 'platform_admin'
+  const userOverrides = overrides.list((o) => o.userId === user.id)
+  const nodes = effectiveNodes(roleKey, role?.nodes ?? SEED_BY_ROLE_KEY[roleKey] ?? [], userOverrides, isPlatformAdmin)
+  return { userId: user.id, username: user.username, role: user.role, roleKey, isPlatformAdmin, nodes }
+}
+
 export const handlers = [
   domainRoute('get', '/auth/me', (info) => {
     const denied = requireAuth(info)
     if (denied) return denied
-    const user = currentSessionUser(info)
-    if (!user) return HttpResponse.json({ error: 'UNAUTHORIZED', message: '未授权' }, { status: 401 })
-    const roleKey = LEGACY_ROLE_KEY[user.role] ?? 'member'
-    const binding = bindings.find((b) => b.userId === user.id)
-    const role = binding ? roles.get(binding.roleId) : undefined
-    const key = role?.key ?? roleKey
-    const isPlatformAdmin = user.role === 10 || key === 'platform_admin'
-    const userOverrides = overrides.list((o) => o.userId === user.id)
-    const nodes = effectiveNodes(key, role?.nodes ?? SEED_BY_ROLE_KEY[key] ?? [], userOverrides, isPlatformAdmin)
-    return HttpResponse.json({
-      userId: user.id,
-      username: user.username,
-      role: user.role,
-      roleKey: key,
-      isPlatformAdmin,
-      nodes,
-    })
+    const permissions = sessionPermissions(info)
+    if (!permissions) return HttpResponse.json({ error: 'UNAUTHORIZED', message: '未授权' }, { status: 401 })
+    return HttpResponse.json(permissions)
   }),
 
   domainRoute('get', '/rbac/catalog', (info) => {

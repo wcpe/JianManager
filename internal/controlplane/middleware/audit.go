@@ -27,6 +27,11 @@ func Audit(cfg AuditConfig) gin.HandlerFunc {
 		// 只记录写操作
 		method := c.Request.Method
 		if method != "GET" && method != "OPTIONS" && method != "HEAD" {
+			// 诊断请求含玩家名或检索词，仅由专用审计记录固定摘要；分块请求也不能预读。
+			if ProbeDiagnosticsCategory(c) != "" {
+				c.Next()
+				return
+			}
 			// 读取请求体用于审计。
 			//
 			// 修复（客户端分发「上传过大文件报错」）：文件上传（multipart）与分片流（octet-stream）
