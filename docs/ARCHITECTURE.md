@@ -264,6 +264,7 @@ Agent 运维 API（/api/v1/agent/*）  +  内嵌 MCP（/api/v1/mcp）
      新节点准入：Register 首次注册凭 enrollment token（jmet_，一次性）；重注册凭 node-uuid+node-secret
      未注入 enrollment 校验器：仅 dev_mode=true 可自助注册；生产 fail-closed
    gRPC 反向隧道（CP → Worker 指令）：TunnelService.OpenReverseTunnel 专用校验（node-uuid+node-secret）
+   传输安全：可配置 TLS 1.2+（CA/server_name 由 Worker 配置，CP 可配置可信私网 CIDR）；高风险备份/恢复/存储 RPC 仅允许 TLS、回环或显式可信网段，禁止明文降级。
 ```
 
 | 凭证 | 前缀/形态 | 入口 | 校验点 | 有效期 / 吊销 |

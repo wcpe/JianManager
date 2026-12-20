@@ -38,6 +38,7 @@ import (
 	"github.com/wcpe/JianManager/internal/controlplane/router"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
 	"github.com/wcpe/JianManager/internal/platform/dataroot"
+	"github.com/wcpe/JianManager/internal/platform/grpctransport"
 	"github.com/wcpe/JianManager/internal/platform/httpclient"
 	"github.com/wcpe/JianManager/internal/version"
 	"github.com/wcpe/JianManager/proto/workerpb"
@@ -195,6 +196,14 @@ func main() {
 	}
 	if err := config.ValidateLogExportConfig(cfg.LogExport); err != nil {
 		log.Fatalf("日志导出配置无效: %v", err)
+	}
+	trustedNetworks, err := grpctransport.ParseTrustedCIDRs(cfg.GRPC.TrustedCIDRs)
+	if err != nil {
+		log.Fatalf("gRPC 可信网段配置无效: %v", err)
+	}
+	grpcServerOptions, err := cfg.GRPC.TLS.ServerOptions()
+	if err != nil {
+		log.Fatalf("gRPC TLS 配置无效: %v", err)
 	}
 	// 在数据和网络服务初始化前验证整份动作策略，不带着部分规则启动。
 	actionRules := make([]service.BusinessActionPolicyRule, 0, len(cfg.BusinessActionPolicy))
@@ -1417,6 +1426,7 @@ func main() {
 	// CP 指令仅经反向隧道下发，Worker 不开放任何 CP 直拨入口。
 	// 鉴权拦截器仅拦 OpenReverseTunnel，其余流式方法（心跳等）原样放行。
 	tunnelReg := cpgrpc.NewTunnelRegistry(db)
+	tunnelReg.SetTrustedNetworks(trustedNetworks)
 	tunnelReg.SetOnFirstConnected(onWorkerFirstConnected)
 	tunnelReg.SetOnConnected(onWorkerTunnelConnected)
 	pool.SetTunnelProvider(tunnelReg)
@@ -1426,13 +1436,14 @@ func main() {
 	// 鉴权：两层拦截器——TunnelService 的隧道建立走 TunnelRegistry 专用校验；
 	// WorkerService 其余 RPC 走统一节点身份拦截器（metadata node-uuid/node-secret，
 	// 豁免表外的 WorkerService 方法一律要求有效身份，未注入校验的 RPC 默认被拒）。
-	grpcServer := grpc.NewServer(
+	grpcServerOptions = append(grpcServerOptions,
 		grpc.ChainUnaryInterceptor(cpgrpc.UnaryNodeAuthInterceptor(db)),
 		grpc.ChainStreamInterceptor(
 			tunnelReg.StreamAuthInterceptor(),
 			cpgrpc.StreamNodeAuthInterceptor(db),
 		),
 	)
+	grpcServer := grpc.NewServer(grpcServerOptions...)
 	workerpb.RegisterWorkerServiceServer(grpcServer, grpcHandler)
 	tunnelpb.RegisterTunnelServiceServer(grpcServer, tunnelReg.Service())
 

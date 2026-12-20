@@ -8,12 +8,11 @@ import (
 	"sync"
 	"time"
 
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/wcpe/JianManager/internal/platform/directprobe"
+	"github.com/wcpe/JianManager/internal/platform/grpctransport"
 	"github.com/wcpe/JianManager/internal/platform/httpclient"
 	"github.com/wcpe/JianManager/internal/worker/hostobs"
 	"github.com/wcpe/JianManager/internal/worker/metrics"
@@ -204,6 +203,7 @@ type VLDiskReading struct {
 // Heartbeat 心跳上报器。
 type Heartbeat struct {
 	controlPlaneAddr string
+	dialer           grpctransport.Dialer
 	nodeUUID         string
 	nodeSecret       string
 	interval         time.Duration
@@ -242,6 +242,13 @@ func New(controlPlaneAddr, nodeUUID, nodeSecret string, interval time.Duration, 
 		stopCh:           make(chan struct{}),
 		instanceProvider: provider,
 	}
+}
+
+// NewWithDialer 创建每次心跳都使用显式传输策略的上报器。
+func NewWithDialer(controlPlaneAddr, nodeUUID, nodeSecret string, interval time.Duration, provider InstanceStateProvider, dialer grpctransport.Dialer) *Heartbeat {
+	h := New(controlPlaneAddr, nodeUUID, nodeSecret, interval, provider)
+	h.dialer = dialer
+	return h
 }
 
 // SetHostObserver 在 Start 前注入主机级观测采集器。
@@ -420,9 +427,7 @@ func (h *Heartbeat) buildHeartbeatRequest() (*workerpb.HeartbeatRequest, []strin
 
 // sendHeartbeat 把已组装好的负载发往 Control Plane 并应用响应里的下发项。
 func (h *Heartbeat) sendHeartbeat(req *workerpb.HeartbeatRequest) error {
-	conn, err := grpc.NewClient(h.controlPlaneAddr,
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
-	)
+	conn, err := h.dialer.NewClient(h.controlPlaneAddr)
 	if err != nil {
 		slog.Warn("心跳连接 Control Plane 失败", "error", err)
 		return err

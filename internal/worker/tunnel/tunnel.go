@@ -13,10 +13,10 @@ import (
 	"github.com/jhump/grpctunnel"
 	"github.com/jhump/grpctunnel/tunnelpb"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 
 	"github.com/wcpe/JianManager/internal/platform/grpcmsg"
+	"github.com/wcpe/JianManager/internal/platform/grpctransport"
 )
 
 // nodeUUIDHeader / nodeSecretHeader 隧道建立请求携带节点身份的 gRPC metadata header 名。
@@ -38,6 +38,7 @@ type Runner struct {
 	maxBackoff     time.Duration
 	// 额外拨号选项（测试注入 bufconn dialer；生产为空）
 	dialOpts []grpc.DialOption
+	dialer   grpctransport.Dialer
 
 	stopOnce sync.Once
 	stopCh   chan struct{}
@@ -54,6 +55,13 @@ func New(cpAddr, nodeUUID, nodeSecret string, register func(grpc.ServiceRegistra
 		maxBackoff:     60 * time.Second,
 		stopCh:         make(chan struct{}),
 	}
+}
+
+// NewWithDialer 创建固定使用该传输策略的隧道运行器，每次重连复用同一配置。
+func NewWithDialer(cpAddr, nodeUUID, nodeSecret string, register func(grpc.ServiceRegistrar), dialer grpctransport.Dialer) *Runner {
+	r := New(cpAddr, nodeUUID, nodeSecret, register)
+	r.dialer = dialer
+	return r
 }
 
 // Start 启动后台隧道维护 goroutine。
@@ -97,10 +105,7 @@ func (r *Runner) loop() {
 
 // serveOnce 建一次隧道并阻塞服务到断开；返回断开原因。
 func (r *Runner) serveOnce() error {
-	opts := append([]grpc.DialOption{
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
-	}, r.dialOpts...)
-	conn, err := grpc.NewClient(r.cpAddr, opts...)
+	conn, err := r.dialer.NewClient(r.cpAddr, r.dialOpts...)
 	if err != nil {
 		return err
 	}

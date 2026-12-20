@@ -162,8 +162,10 @@ type ControlPlaneHandler struct {
 	evidence EvidenceProbeClient
 	// orphanAudit 孤儿处置审计落库器（nil 时丢弃上报456）。
 	orphanAudit OrphanAuditRecorder
-	// resyncTrigger 注册成功后/心跳兜底触发的幂等重推入口（②）；nil 时不触发。
+	// resyncTrigger 心跳兜底触发的幂等重推节流入口（②）；nil 时不触发。
 	resyncTrigger func(nodeUUID string)
+	// resyncTriggerNow 注册成功等权威连接事件触发的即时重推入口；nil 时退化复用 resyncTrigger。
+	resyncTriggerNow func(nodeUUID string)
 	// reconcileGrace 记录「DB 运行态但清单缺失、进程侧证据未确认停机」的连续心跳拍数（③）。
 	reconcileMu    sync.Mutex
 	reconcileGrace map[string]int
@@ -181,6 +183,11 @@ func NewControlPlaneHandler(db *gorm.DB, pool *ClientPool) *ControlPlaneHandler 
 // 注入后：Register 成功与心跳均触发该入口（由实现方按节点去重），使重推触发多源化、消除单点漏推。
 func (h *ControlPlaneHandler) SetResyncTrigger(fn func(nodeUUID string)) {
 	h.resyncTrigger = fn
+}
+
+// SetResyncTriggerNow 注入连接事件的即时重推入口，避免重连被冷却窗口吞掉。
+func (h *ControlPlaneHandler) SetResyncTriggerNow(fn func(nodeUUID string)) {
+	h.resyncTriggerNow = fn
 }
 
 // SetReconcileDispatcher 注入证据对账任务的派发器（F10）。
