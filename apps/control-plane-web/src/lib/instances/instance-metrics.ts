@@ -13,8 +13,46 @@ export interface WorldMetric {
   tileEntities: number
 }
 
+/** 区域与按世界汇总的共同读数；缺测不等同于真实的零。 */
+export interface ObservedRegionStats {
+  worldName: string
+  playerCount: number | null
+  entityCount: number | null
+  chunkCount: number | null
+  sampleCount: number | null
+  tpsAvg: number | null
+  tpsP95: number | null
+  tpsP99: number | null
+  msptAvg: number | null
+  msptP95: number | null
+  msptP99: number | null
+}
+
+/** 区域与代次是十进制长整数，必须保留字符串，不能转成 JS 数值。 */
+export interface ObservedRegionMetric extends ObservedRegionStats {
+  foliaRegionId: string
+  regionSequence: string
+  observed: true
+  lastSeenMs: number | null
+}
+
+/** 只汇总该世界内被实际观测到的区域。 */
+export interface ObservedRegionWorldMetric extends ObservedRegionStats {
+  activeRegions: number | null
+}
+
+/** 仅指标面板按需获取；普通响应和旧版控制面可能没有这些字段。 */
+export interface ObservedRegionSnapshot {
+  observedRegions?: ObservedRegionMetric[]
+  observedRegionWorlds?: ObservedRegionWorldMetric[]
+  observedRegionsAvailable?: boolean
+  observedRegionsFreshness?: 'fresh' | 'stale' | 'unavailable' | 'not_folia'
+  observedRegionsTruncated?: boolean
+  observedRegionsCollectedAtMs?: number | null
+}
+
 /** 实例实时指标一拍。 */
-export interface InstanceMetricsData {
+export interface InstanceMetricsData extends ObservedRegionSnapshot {
   tps: number
   onlinePlayers: number
   memoryMb: number

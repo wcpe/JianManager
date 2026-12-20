@@ -2623,6 +2623,8 @@ func (s *InstanceService) UpdateStatus(id uint, status model.InstanceStatus) err
 
 // MetricsData 实例指标数据。
 type MetricsData struct {
+	// 仅监控页显式请求时投影额外字段，普通指标和自动化调用保持原响应。
+	*ObservedRegionsData
 	TPS           float32 `json:"tps"`
 	OnlinePlayers int32   `json:"onlinePlayers"`
 	MemoryMB      int64   `json:"memoryMb"`
@@ -2695,6 +2697,11 @@ func (s *InstanceService) metricsFetchTimeout(inst *model.Instance) time.Duratio
 
 // GetMetrics 通过 gRPC 从 Worker 获取实例指标。
 func (s *InstanceService) GetMetrics(id uint) (*MetricsData, error) {
+	return s.GetMetricsWithObservedRegions(context.Background(), id, false)
+}
+
+// GetMetricsWithObservedRegions 复用实时指标调用；按需补查只开放布尔开关，不接受工具或探针参数。
+func (s *InstanceService) GetMetricsWithObservedRegions(parent context.Context, id uint, includeObservedRegions bool) (*MetricsData, error) {
 	instance, err := s.GetByID(id)
 	if err != nil {
 		return nil, err
@@ -2712,7 +2719,7 @@ func (s *InstanceService) GetMetrics(id uint) (*MetricsData, error) {
 
 	// 实时链路预算随生效直探超时与来源端口动态给出（复审 N2）：固定 10s 会被
 	// Worker 侧的串行 `探针→SLP→Query` 最坏时延追上而 DROP，详情页误报「获取指标失败」。
-	ctx, cancel := context.WithTimeout(context.Background(), s.metricsFetchTimeout(instance))
+	ctx, cancel := context.WithTimeout(parent, s.metricsFetchTimeout(instance))
 	defer cancel()
 
 	// 下发探针端口（适用性收敛）+ MC 直探端口（server_port / query_port）：
@@ -2720,14 +2727,16 @@ func (s *InstanceService) GetMetrics(id uint) (*MetricsData, error) {
 	// 不适用探针的实例（代理/Beacon/通用二进制）探针端口一律下发 0——与 CreateInstance/Resync
 	// 同口径收敛，兜底历史脏数据，避免 Worker 对 localhost:probe_port 空抓。
 	probePort := 0
-	if model.IsProbeApplicable(instance.Type, instance.Role) {
+	applicable := model.IsProbeApplicable(instance.Type, instance.Role)
+	if applicable {
 		probePort = instance.ProbePort
 	}
 	resp, err := client.Worker.GetInstanceMetrics(ctx, &workerpb.GetInstanceMetricsRequest{
-		InstanceUuid: instance.UUID,
-		ProbePort:    int32(probePort),
-		ServerPort:   int32(instance.ServerPort),
-		QueryPort:    int32(instance.QueryPort),
+		InstanceUuid:           instance.UUID,
+		ProbePort:              int32(probePort),
+		ServerPort:             int32(instance.ServerPort),
+		QueryPort:              int32(instance.QueryPort),
+		IncludeObservedRegions: includeObservedRegions && applicable,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("获取指标失败: %w", err)
@@ -2762,6 +2771,14 @@ func (s *InstanceService) GetMetrics(id uint) (*MetricsData, error) {
 		SlpAvailable:         resp.SlpAvailable,
 		QueryAvailable:       resp.QueryAvailable,
 		SourceMask:           sourceMaskFromBytes(resp.SourceMask),
+	}
+	if includeObservedRegions {
+		snapshot := resp.GetObservedRegionSnapshot()
+		if !applicable {
+			snapshot = &workerpb.ObservedRegionSnapshot{Freshness: "not_folia"}
+		}
+		regions := projectObservedRegions(snapshot)
+		data.ObservedRegionsData = &regions
 	}
 	for _, w := range resp.Worlds {
 		data.Worlds = append(data.Worlds, WorldMetric{

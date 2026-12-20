@@ -23,6 +23,9 @@ export interface InstanceInfo {
   kind?: string
   processType: string
   status: string
+  /** 受管进程的启动标识，未上报时可能为零或空。 */
+  pid?: number
+  startedAt?: string | null
   /** 当前状态原因，主要用于 CRASHED：异步委托失败的具体错误（如「实例未绑定 JDK…」），供前端显示。 */
   statusReason?: string
   startCommand: string

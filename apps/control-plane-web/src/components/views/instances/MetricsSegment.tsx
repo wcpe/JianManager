@@ -412,6 +412,8 @@ export interface MetricsSegmentProps {
   onProbeVersionChange: (versionId: number) => Promise<void>
   /** 资源限额卡数据；null 或缺省表示不渲染。 */
   resourceLimit?: ResourceLimitData | null
+  /** 与当前健康同一拍，只在已确认的 Folia 实例上展示。 */
+  observedRegionSlot?: ReactNode
   /** 性能归因卡插槽（外壳用其接线层渲染，它要自己按需取数）。 */
   attributionSlot: ReactNode
   /** 容量预测卡插槽（同上）。 */
@@ -432,6 +434,7 @@ export default function MetricsSegment({
   onProbeUpdate,
   onProbeVersionChange,
   resourceLimit,
+  observedRegionSlot,
   attributionSlot,
   forecastSlot,
   notify,
@@ -493,6 +496,7 @@ export default function MetricsSegment({
         )}
         <DirectProbeCard metrics={metrics} isRunning={running} />
         <HealthStrip metrics={metrics} isRunning={running} />
+        {observedRegionSlot}
         {resourceLimit && <ResourceLimitCard data={resourceLimit} />}
         {/* 实例指标：xl 四列 × 8 张 = 上下两行（spec §3.1 监控行）。
             列数取 4 而非 3：本 grid 内实为 8 张卡（含新增的 2 张 GC 曲线），

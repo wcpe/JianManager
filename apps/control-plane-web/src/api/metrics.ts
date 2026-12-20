@@ -41,18 +41,22 @@ export function useNodeMetrics(nodeId: number) {
   })
 }
 
-export function useInstanceMetrics(instanceId: number, enabled = true) {
+/** 区域明细按需投影，独立缓存且不沿用上一个实例或另一种投影的占位数据。 */
+export function useInstanceMetrics(instanceId: number, enabled = true, observedRegions = false) {
   return useQuery({
-    queryKey: ['instanceMetrics', instanceId],
-    queryFn: async () => {
-      const { data } = await api.get<InstanceMetricsData>(`/instances/${instanceId}/metrics`)
+    queryKey: observedRegions ? ['instanceMetrics', instanceId, 'observedRegions'] : ['instanceMetrics', instanceId],
+    queryFn: async ({ signal }) => {
+      const { data } = await api.get<InstanceMetricsData>(`/instances/${instanceId}/metrics`, {
+        signal,
+        params: observedRegions ? { observedRegions: true } : undefined,
+      })
       return data
     },
     enabled: !!instanceId && enabled,
     refetchInterval: enabled ? 10_000 : false,
-    // 跨服回切先呈现缓存指标后台刷新，避免 KPI 区闪空。
-    gcTime: INSTANCE_QUERY_GC_TIME_MS,
-    placeholderData: keepPreviousData,
+    // 区域是瞬时快照，离开监控页即释放；普通指标仍可回切命中本服缓存。
+    gcTime: observedRegions ? 0 : INSTANCE_QUERY_GC_TIME_MS,
+    placeholderData: undefined,
   })
 }
 

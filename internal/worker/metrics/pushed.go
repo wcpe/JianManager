@@ -3,6 +3,7 @@ package metrics
 import (
 	"encoding/json"
 	"sync"
+	"time"
 )
 
 // 托管模式（ServerProbe PR#64）经反向 WS 推送的指标接入。
@@ -93,6 +94,9 @@ type PushedMetrics struct {
 	GCCountTotal  *float64                   `json:"gcCountTotal"`
 	GCTimeMillis  *float64                   `json:"gcTimeMillis"`
 	Worlds        map[string]PushedWorldStat `json:"worlds"`
+	TimestampMs   *int64                     `json:"timestampMs"`
+	Platform      string                     `json:"platform"`
+	observedRegionPayload
 
 	// ── 桥自身的中转指标（本通道）─────────────────────────────────
 	//
@@ -126,6 +130,12 @@ type PushedWorldStat struct {
 // @param raw metric_snapshot.payload.metrics 的原始 JSON。
 // @return 快照与是否解析成功（解析失败时调用方不应污染存储）。
 func ProbeSnapshotFromPushed(raw json.RawMessage) (ProbeSnapshot, bool) {
+	return ProbeSnapshotFromPushedFrame(raw, 0)
+}
+
+// ProbeSnapshotFromPushedFrame 解析托管帧的指标对象，保留外层 payload.ts 的秒时间。
+// 内层有毫秒采样时刻时优先使用它，不能拿 Worker 接收时刻替代延迟到达的帧时间。
+func ProbeSnapshotFromPushedFrame(raw json.RawMessage, tsSeconds int64) (ProbeSnapshot, bool) {
 	snap := ProbeSnapshot{Worlds: map[string]WorldStat{}, TPS: -1, MSPTAvgMillis: -1}
 	if len(raw) == 0 {
 		return snap, false
@@ -213,5 +223,15 @@ func ProbeSnapshotFromPushed(raw json.RawMessage) (ProbeSnapshot, bool) {
 		}
 		snap.Worlds[name] = stat
 	}
+	// 探针与 Worker 同机。先校验秒时间再做换算，拒收未来值和误填的毫秒值；
+	// 两处时间均缺失时保留缺测，不能把排队的旧帧当作刚采集的样本。
+	var collectedAt int64
+	now := time.Now()
+	if m.TimestampMs != nil && *m.TimestampMs > 0 && *m.TimestampMs <= now.UnixMilli() {
+		collectedAt = *m.TimestampMs
+	} else if tsSeconds > 0 && tsSeconds <= now.Unix() {
+		collectedAt = tsSeconds * 1000
+	}
+	snap.observedRegionData = m.observedRegionPayload.data(m.Platform, collectedAt)
 	return snap, true
 }

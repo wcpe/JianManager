@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
+import type { InstanceMetricsData } from '@/lib/instances/instance-metrics'
 import { toast } from 'sonner'
 import { useMetricSeries, useInstanceMetrics } from '@/api/metrics'
 import { useInstance } from '@/api/instances'
@@ -13,19 +14,21 @@ import MetricsSegmentView, {
   type ResourceLimitData,
 } from '@/components/views/instances/MetricsSegment'
 
-/** 
- * 实例监控段的应用接线层。
- *
- * 视图本体是受控视图（见 components/views）；本层取历史序列与实时指标、判定探针卡是否适用、
- * 接探针更新/版本切换，并把两张各需取数的卡（归因 / 容量预测）以插槽交回。
- * 保留同路径的默认导出与同一套 props，调用点无需改动。
- */
-export default function MetricsSegment({ instanceUuid, instanceId }: { instanceUuid: string; instanceId: number }) {
+/** 监控页签传入共享实时数据，独立挂载时才自行取数。 */
+interface MetricsSegmentProps {
+  instanceUuid: string
+  instanceId: number
+  metrics?: InstanceMetricsData
+  observedRegionSlot?: ReactNode
+}
+
+export default function MetricsSegment({ instanceUuid, instanceId, metrics, observedRegionSlot }: MetricsSegmentProps) {
   const [range, setRange] = useState<MetricRange>('24h')
   const { data, isLoading } = useMetricSeries({ scope: 'instance', targetId: instanceUuid, range })
   const { data: inst } = useInstance(instanceId)
   const running = inst?.status === 'RUNNING'
-  const { data: directMetrics } = useInstanceMetrics(instanceId, running)
+  const { data: standaloneMetrics } = useInstanceMetrics(instanceId, running && !metrics)
+  const directMetrics = metrics ?? standaloneMetrics
 
   // 能力画像：探针卡只在画像声明「metrics 能力以 probe 为来源」时渲染。
   // ServerProbe 是 Bukkit 插件，代理/二进制/beacon 等非 MC 实例无法加载——改由画像 `sources`
@@ -81,6 +84,7 @@ export default function MetricsSegment({ instanceUuid, instanceId }: { instanceU
       series={data?.series ?? []}
       loading={isLoading}
       metrics={directMetrics}
+      observedRegionSlot={observedRegionSlot}
       running={!!running}
       probeCard={probeCard}
       onProbeUpdate={(restart) => update.mutateAsync(restart)}

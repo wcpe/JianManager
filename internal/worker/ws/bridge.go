@@ -6,7 +6,9 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -17,6 +19,9 @@ import (
 // CP 签发插件桥 token 时写入 scope=plugin-bridge，Worker 握手时据此与终端 token 区分，
 // 拒绝拿终端 token（无此 scope）冒连插件桥。
 const PluginBridgeScope = "plugin-bridge"
+
+// ProbeReadRequestPrefix 标识仅允许同步返回的探针读取，迟到的回执也不得公开广播。
+const ProbeReadRequestPrefix = "probe-read:"
 
 // 插件桥心跳与超时参数。探针周期性发 ping，Worker 回 pong；
 // 读超时（pongWait）内未再收到任何帧即判定断线、关闭会话并冒泡 disconnected。
@@ -154,8 +159,10 @@ type PluginSession struct {
 	// Managed 托管模式标记（来自 hello）：true 表示探针按身份文件运行。
 	// 供观测与排障区分“独立探针”与“托管探针”，不影响帧转发路径。
 	Managed bool
-	Conn    *websocket.Conn
-	writeMu sync.Mutex // 串行化写，避免 ping/pong 与下发指令并发写同一连接
+	// 只保留本次连接明确的非 Folia 判定；重连会新建会话，不存诊断回执。
+	notFolia atomic.Bool
+	Conn     *websocket.Conn
+	writeMu  sync.Mutex // 串行化写，避免 ping/pong 与下发指令并发写同一连接
 
 	// pending 是本会话上「已下发、待 command_result」的同步等待者，键为 request_id。
 	// 读循环收到匹配的 command_result 时投递到对应 channel；调用方超时/会话断开则清理。
@@ -465,9 +472,12 @@ func (s *PluginBridgeServer) dispatchFrame(session *PluginSession, msg bridgeMes
 		if msg.Event == "command_result" {
 			var cr commandResultData
 			if err := json.Unmarshal(msg.Data, &cr); err != nil {
-				slog.Debug("解析插件桥指令回执失败", "instanceId", session.InstanceID, "error", err)
-			} else {
-				session.deliverResult(CommandResult(cr))
+				slog.Debug("解析插件桥指令回执失败", "instanceId", session.InstanceID)
+				return
+			}
+			session.deliverResult(CommandResult(cr))
+			if strings.HasPrefix(cr.RequestID, ProbeReadRequestPrefix) {
+				return
 			}
 		}
 		// 业务事件冒泡：解析 data 里的结构化玩家字段填充事件，原始载荷一并透传（raw）。
@@ -564,15 +574,45 @@ func (s *PluginBridgeServer) SendCommand(instanceID string, payload interface{})
 	return true, nil
 }
 
+// ProbeCommandSession 将同步请求绑定到具体连接，可作并发合并键，不暴露底层连接。
+type ProbeCommandSession struct {
+	session *PluginSession
+}
+
+// CommandSession 取得当前会话的命令句柄；重连后同一实例的句柄不再相等。
+func (s *PluginBridgeServer) CommandSession(instanceID string) (ProbeCommandSession, bool) {
+	// 只持有会话表锁，临界区为一次查表，不跨越写出或等待回执。
+	s.mu.Lock()
+	session := s.sessions[instanceID]
+	s.mu.Unlock()
+	return ProbeCommandSession{session}, session != nil
+}
+
+// NotFolia 仅表示本次连接已确认不支持区域指标，未知时仍允许探测。
+func (c ProbeCommandSession) NotFolia() bool {
+	return c.session != nil && c.session.notFolia.Load()
+}
+
+// MarkNotFolia 只更新请求发出的连接，迟到的回执不会改变新连接的判定。
+func (c ProbeCommandSession) MarkNotFolia() {
+	if c.session != nil {
+		c.session.notFolia.Store(true)
+	}
+}
+
 // SendCommandAndWait 向实例的活动探针会话下发指令并同步等待 command_result（治理）。
 //
 // 以 request_id 关联回执：注册等待 channel → 写出 command 帧 → 等 command_result 或超时。
 // 替代 RCON 的同步请求/响应语义（踢/封/解封/白名单/在线列表）。实例无活动会话立即返回
 // ErrBridgeNotConnected；探针未在 timeout 内回执返回 ErrBridgeCommandTimeout（均不永久阻塞）。
 func (s *PluginBridgeServer) SendCommandAndWait(instanceID, requestID string, payload interface{}, timeout time.Duration) (CommandResult, error) {
-	s.mu.Lock()
-	session := s.sessions[instanceID]
-	s.mu.Unlock()
+	current, _ := s.CommandSession(instanceID)
+	return current.SendCommandAndWait(requestID, payload, timeout)
+}
+
+// SendCommandAndWait 只向取得句柄时的连接写出，不能在重连时把旧请求转给新连接。
+func (c ProbeCommandSession) SendCommandAndWait(requestID string, payload interface{}, timeout time.Duration) (CommandResult, error) {
+	session := c.session
 	if session == nil {
 		return CommandResult{}, ErrBridgeNotConnected
 	}

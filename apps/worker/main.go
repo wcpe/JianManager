@@ -1167,7 +1167,7 @@ func runWorker() {
 	// 不接的后果是真机实测过的：桥连上了、config_push 也生效，但面板上
 	// TPS / MSPT / 玩家数 / 堆内存永远是 0——托管了个“看不到”的服。
 	pluginBridge.SetMetricSnapshotHandler(func(f ws.MetricSnapshotFrame) {
-		snap, ok := metrics.ProbeSnapshotFromPushed(f.Metrics)
+		snap, ok := metrics.ProbeSnapshotFromPushedFrame(f.Metrics, f.TS)
 		if !ok {
 			slog.Debug("托管指标帧解析失败，丢弃本帧", "instanceId", f.InstanceUUID, "ts", f.TS)
 			return

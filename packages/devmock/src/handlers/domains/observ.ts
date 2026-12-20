@@ -1,6 +1,6 @@
 import { HttpResponse } from 'msw'
 import { domainRoute } from '@jianmanager/devmock/inject'
-import { requireAuth, requirePlatformAdmin } from '@jianmanager/devmock/auth-middleware'
+import { requireAuth } from '@jianmanager/devmock/auth-middleware'
 import { db } from '@jianmanager/devmock/db'
 import type {
   AttributionInfo,
@@ -1141,6 +1141,37 @@ function instanceSeries(plan: { count: number; step: number }, seed = 0) {
 }
 
 // ── 工具：从 channelIds(number[]) 转字符串化 JSON，与后端一致 ──
+/** 仅示例服 11 模拟 Folia；每个世界只含一个观测区域，不生成玩家身份或位置。 */
+function mockObservedRegions(instanceId: number) {
+  if (instanceId !== 11 || instanceDb.get(instanceId)?.status !== 'RUNNING') {
+    return {
+      observedRegionsAvailable: false, observedRegionsFreshness: instanceId === 11 ? 'unavailable' : 'not_folia',
+      observedRegions: [], observedRegionWorlds: [], observedRegionsCollectedAtMs: null, observedRegionsTruncated: false,
+    }
+  }
+  const now = Date.now()
+  const main = {
+    worldName: 'world', playerCount: 8, entityCount: 106, chunkCount: 234, sampleCount: 1185,
+    tpsAvg: 19.8, tpsP95: 18.6, tpsP99: 17.4, msptAvg: 22.6, msptP95: 36.5, msptP99: 47.1,
+  }
+  const nether = {
+    worldName: 'world_nether', playerCount: 4, entityCount: 57, chunkCount: 118, sampleCount: 1,
+    tpsAvg: null, tpsP95: null, tpsP99: null, msptAvg: 15.2, msptP95: 15.2, msptP99: 15.2,
+  }
+  return {
+    observedRegionsAvailable: true, observedRegionsFreshness: 'fresh',
+    observedRegionsCollectedAtMs: now, observedRegionsTruncated: false,
+    observedRegions: [
+      { ...main, observed: true, foliaRegionId: '9007199254740993', regionSequence: '8', lastSeenMs: now - 50 },
+      { ...nether, observed: true, foliaRegionId: '42', regionSequence: '9', lastSeenMs: now - 25 },
+    ],
+    observedRegionWorlds: [main, nether].map((world) => ({
+      ...world, activeRegions: 1, tpsP95: world.tpsAvg, tpsP99: world.tpsAvg,
+      msptP95: world.msptAvg, msptP99: world.msptAvg,
+    })),
+  }
+}
+
 function stringifyChannelIds(ids?: number[]): string {
   return ids && ids.length ? JSON.stringify(ids) : ''
 }
@@ -2138,7 +2169,9 @@ export const handlers = [
   domainRoute('get', '/instances/:id/metrics', (info) => {
     const denied = requireAuth(info)
     if (denied) return denied
+    const includeRegions = new URL(info.request.url).searchParams.get('observedRegions') === 'true'
     return HttpResponse.json({
+      ...(includeRegions ? mockObservedRegions(Number(info.params.id)) : {}),
       tps: 19.8,
       onlinePlayers: 12,
       memoryMb: 2048,
