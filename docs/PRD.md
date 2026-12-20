@@ -685,7 +685,7 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-581 | Agent 侧业务桥：V2 Token 按动作粒度访问业务能力 [规格][s201] | P1 | ✅ 已交付@v0.26.0·新增 `GET /api/v1/agent/instances/:id/business/manifest` 与 `POST /api/v1/agent/instances/:id/business`，让持 Token 的 CLI/MCP/AI 助手/CI 在 scope 与能力内访问业务能力，而不必持管理员账密。核心是 `BusinessCapabilityFor(domain, action)` 把 `serverops` 的 40+ 动作分到 read/configure/command/write/destructive 五档——否则「查一眼 TPS」与「踢掉一个玩家」在授权上无从区分，只能一律要 write；**补充鉴权验收**：实例/节点 scope、V2 和既有能力档不变；未登记动作即使持有最高能力也返回 `403 BUSINESS_ACTION_FORBIDDEN`。第三方策略不授予 Agent 能力，通用单发不代理破坏性动作确认。客户端 `write` 不选择读写通道，写信封以可信上下文为准。能力不足仍返回原有 403。回归：动作表/失败关闭/细粒度区分/V1 隔离/写标志不可绕过/人类 JWT 401/审计三列非空/能力目录一致性共 8 组；动作表完整性做过变异验证（删掉 `config.catalog`、`whitelist` 登记即转红——这两条曾漏登记，使只读面板被要求最高档能力） |
 | FR-582 | ServerProbe MCP 深诊接入与实例详情钻取（依赖 ServerProbe FR-50）：按权限查看线程、玩家、取证和日志检索，探针离线时局部降级 [规格][s203] | P1 | ✅ 已交付 |
 | FR-583 | Folia 区域数据实例页展示（依赖 ServerProbe FR-49）：显示各已观测区域的 TPS、MSPT、实体和区块，非 Folia 实例隐藏区域面板 [规格][s202] | — | ✅ 已交付 |
-| FR-584 | 实例控制台全面重做（feat，需 spec，依赖 FR-585）：布局/信息密度/样式重构，控制台交互与显示信息全面优化。**验收**：真机实例控制台操作验收（命令收发/滚动/搜索/状态展示） → `docs/specs/instance-console-redesign/spec.md` | P1 | 🔨 开发中
+| FR-584 | 实例控制台与实例页重做（依赖 FR-585）：统一页眉、按能力分组的页签和状态操作，支持终端命令、滚动、搜索、重连及启动参数编辑 [规格][s204] | — | ✅ 已交付 |
 | FR-585 | shadcn 升级与控件 primitives 统一层重写（ref，需 spec）：shadcn 依赖升级至最新，控件底层抽成统一 primitives 层到 packages/ui 并全站替换。**红线（ADR-103）**：只抽无业务语义原语（逐条过进包判据：被至少两处复用或纯展示、不 import 应用层、不依赖路由/查询库），业务视图与页面级视图一律留在应用侧不得入包。**验收**：全站控件替换完成；边界测试守门通过；lint/test 全绿；博物馆原语分区覆盖新控件 → `docs/specs/ui-primitives-unification.md` | P1 | ✅ 已交付
 | FR-586 | Magic UI 引入与动效体系（feat）：引入 Magic UI 组件库，建立动效 token 体系并落地主要页面。**验收**：博物馆演示分区覆盖；主要页面动效真机浏览验收 → `docs/specs/magicui-motion-system.md` | P2 | ✅ 已交付
 | FR-587 | 图表体系升级：全量 tooltip 与十字轴时间点钻取（feat，需 spec）：所有实例图表带 tooltip 图标说明，支持横纵轴十字线查看任意时间点数据。**验收**：实例页全部图表可十字钻取某时间点数值 → `docs/specs/chart-drilldown-system.md` | P1 | ✅ 已交付
@@ -751,14 +751,11 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
   intent 权限）；③测试号把机器人拉进群后 1 分钟内已发现群列表出现该 `group_openid`，重复进群不产生重复条目；④通道表单走单聊（群聊已下线）：点「扫码绑定」出二维码，扫码完成后 `appId` / `appSecret`（引用名 `${QQ-<appId>}`）/ 目标 openid
   自动填充且可直接保存；手工填写路径保留；⑤网关断开时 `qq` 通道测试发送仍成功；⑥三个新端点的响应均不含 `appSecret`，前端任何位置不出现密钥明文；⑦~~真机全链路：扫码 → 进群 → 后端出现该群 → 选群建通道 → 测试发送到达~~ **末两步不可达**（选群建通道已无 UI 入口、群主动发送被平台 `40034105` 拒绝），可验部分改以单聊路径真机覆盖；⑧**只读接入状态观测**：`qq` 通道对话框中可看到网关状态徽标与 `last_error`（4014 额外指向 `1<<25` 权限），已发现群区只读展示计数/前8位 openid/发现时间且常驻免责文案，无任何群选择控件，无 `alert.manage` 时整块不渲染且不请求。
 
-### 未完成与受限范围
+### 验收边界与历史记录
 
-- **FR-490～493 审批规划**：票据pending/withdrawn/rejected/expired/executing/succeeded/failed状态穷举，冻结目标载荷/证据。
-  申请人只查自己申请，pending可撤；批准仅人类JWT。执行前重验资源版本/目标漂移，领域adapter、回执与审计同事务。
-  action目录逐项标记；instance_stop进审批，start/restart/热重载保持直执与精确确认；快照回滚instance_snapshot_rollback亦入审批。
-  approval_required与Operation的关系由spec定：正交标记或第四种Operation二选一，不得兼有；CLI/MCP/curl三入口同策略。
-  审批中心列操作/目标/申请人/风险/原因/证据，提供批准执行/驳回/历史；遵守deny永胜与唯一超管约束。
-  依赖：FR-491→490、FR-492→490/491、FR-493→490；四项仍为计划。
+当前状态以 §4 各条首项结论为准。保留的早期阶段记录（如 FR-496 的索引迁移）不代表仍在开发，也不能作为现行架构的性能承诺。
+
+- **FR-490～493 审批已交付**：票据状态与撤回、执行前复核、按动作审批和审批中心的验收结论见[审批规格](specs/approval-center/fr-490-493-approval.md) §7。
 - **FR-362/370 既有验收边界**：362按用户确认缩比验≥2真Worker、>50跨节点预检及真实connected，500真连仍是扩容档。
   370的500×60min harness未跑满；不替代以上正式500规模/十Worker门限。
 - **FR-485 已交付（2026-11-01）**：指标链路已补齐并上线。
@@ -766,7 +763,7 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
   - 磁盘缓冲 6 条：enabled/used_bytes/capacity_bytes/records/dropped_total/recovered_records
   - 节点利用率 2 条：`node_mem_pct` / `node_disk_pct`（真机实测 89.95% / 15.63%）
   - 预置 5 条告警规则（默认不启用）：内存/磁盘/IO等待/采集健康/VL磁盘
-  - **仍缺**：SQL 慢查询计数（需 SQL 层埋点，独立小工程）。
+  - **2026-11-04 补验**：当时的索引热路径已补齐 SQL 慢查询计数，原模型和证据见 §4 FR-485。
   - 设计约束：指标不把 `log_source_id` 做标签——投递计数是全局聚合，按源拆会让序列数从 13 涨到 247，而有源数随实例增减变化。有测试钉死这条。
 - **FR-486 已交付（2026-11-01）**：4 阶段启动分段计时（config/bootstrap/logIngest/wsReady）+ 30s 超阈 Warn + slowestPhase 点名。
   **真机实测**：`totalMs=6846`，其中 `logIngest=6700ms`（占 **97.9%**）——启动慢的真凶就是日志采集运行时，
@@ -794,10 +791,10 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
   由既有自愈闭环排空，均在既有120秒窗口内收敛。
   仍缺：9×30min长稳窗口（需独占宿主）、250ms首屏、60源容量基线成文与heap建议、错峰策略未认证。
   164源既有稳态不能替代缺失的60源口径；保留原性能/长稳阈值与既有测量，不放宽门限、不记通过。
-- **FR-499/500 开发中**：均已生产部署但不升级状态。499的CP侧零配套改动、无生产侧复验产物，CP残余超时不能归因于已修登记锁。
-  **500 形式化验收记录已于 2026-10-27 补上**（spec §4.2 三臂重做 + §4.5 生产实机取证）：三臂重做时发现并修正了「进程未启动被判为 red PASS」的平凡通过缺陷（新增 `require_alive` 前置守卫），三臂均真绿；生产读数 19/19 实例在 `jianmanager-daemons/<uuid>` 隔离、单元 cgroup 内零游戏服 java。
-  **仍不升级为已交付的理由**：未做本机生产单元的主动重启实测（需停机窗口人工执行），因此只能说「隔离归属已正确」而不能说「已观测过真实重启存活」。且新发现一处部署形态漂移：CP/Worker 被 systemd 收养进 `vantaloom-runtime.service`（`KillMode=control-group`），带 `KillMode=process` 的 `jm-prod-worker.service` 在册但 inactive——此时运行期隔离是唯一防线。
-- **FR-501 开发中**：采样四类策略默认关；抑制汇总事件必须保持区间守恒R，不能绕过缺口default-deny与VerifiedRuns。
+- **FR-499 采集登记**：旧链路的生产复验与端到端计时已补齐，见 §4 与[登记规格][s171]。现行采集器按文件身份登记偏移，原账本模型的计时不适用于新实现。
+- **FR-500 进程隔离已交付**：三组对照实验、运行归属和主动重启后的存活验证均已完成，见[隔离规格][s170] §4.2、§4.5、§4.6。
+- **FR-501 已废弃**：采样、搬运与归档执行器已随旧链路移除，现由日志存储按保留期处置。以下为[旧方案][s172]的历史记录，不是当前可用的配置或验收任务。
+  旧方案中采样四类策略默认关；抑制汇总事件必须保持区间守恒 R，不能绕过缺口 default-deny 与 VerifiedRuns。
   保留debug/info/warn/error的3/7/30/90天档，热90天/冷730天可配；源级覆盖、白名单过滤器不从配置读表达式。
   默认先搬COLD；失败保原物+告警、零删除。删除须discard、sweep.vl_sweep、受管VL -delete.enable三闸，默认全关。
   次选路径archive_copy（默认关）已实现：冻结快照→逐文件gzip→manifest(sha256/字节数/coverage)→三重校验
@@ -844,9 +841,8 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
   FR-495扫码/网关/入群落库已真机过，**群通道前端与「QQ接入」视图已主动拆除（不存在，非待验）**，仅保留只读接入状态观测；建群通道属平台开放后的新工作。
   密钥落`<dataRoot>/etc/qq/`并用`${QQ-<appId>}`引用，不入库；单机器人共享、手选群，不按进群自动创建通道。
   分享官方定位加好友、能否直达进群待验；intent 1<<25需权限，离线入群事件永久丢失，个人进群上限500。
-- **FR-503/504 边界**：节点覆盖仅五个log.acq键，不支持health/direct_probe节点覆盖；503只保证配置/下发/持久化。
-  504保证开关被消费、纯文本轮转与gzip导入、停采后续采位置不丢，长期定时扫描归501未验。
-  “814个gz零导入/根因无界锁饿死”旧判据已实测否定；以既有spec修正记录为准，不将旧猜测当当前事实。
+- **FR-503 配置边界**：节点只覆盖五个 `log.acq` 键，不覆盖 `health` 和 `direct_probe`；仅保证配置、下发与持久化。
+- **FR-504 建档即退役**：停续采与 gzip 导入属于旧链路的历史验收，不是当前能力或待验任务，编号仍由 §4 退役索引保留。
 
 | 期 | 主题 | 完成判定 | 主要证据 |
 |---|---|---|---|
@@ -1100,3 +1096,4 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 [s201]: specs/jbis-business-chain/spec.md
 [s202]: specs/folia-observed-region/spec.md
 [s203]: specs/serverprobe-diagnostics/spec.md
+[s204]: specs/instance-console-redesign/spec.md

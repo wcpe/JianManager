@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
@@ -70,5 +70,48 @@ describe('InstanceConsolePage 失败原因横幅', () => {
     // 只断言「上次启动失败」横幅消失。不能用 queryByRole('alert')——
     // 确认弹窗自身（以及其它提示）也带 role=alert，会把结果误判成未消失。
     await waitFor(() => expect(screen.queryByText('上次启动失败')).not.toBeInTheDocument())
+  })
+
+  describe.each([{ layout: '宽屏', narrow: false }, { layout: '窄屏', narrow: true }])('$layout 操作栏', ({ narrow }) => {
+    beforeEach(() => {
+      const original = window.matchMedia.bind(window)
+      vi.spyOn(window, 'matchMedia').mockImplementation((query) => {
+        const media = original(query)
+        return query === '(max-width: 767px)' ? { ...media, matches: narrow } : media
+      })
+    })
+    afterEach(() => { vi.restoreAllMocks() })
+
+    it.each(['STOPPED', 'CRASHED'] as const)('%s 只保留可恢复入口，不渲染无意义的运行操作', async (status) => {
+      db<MockInstance>('instances').update(3, {
+        status,
+        statusReason: status === 'CRASHED' ? '实例已崩溃且未开启自动重启' : '',
+      })
+      renderWithProviders(<InstanceConsolePage instanceId={3} />, { route: '/instances/3' })
+
+      expect(await screen.findByRole('button', { name: '启动' })).toBeEnabled()
+      expect(screen.queryByTestId('instance-operate-restart')).not.toBeInTheDocument()
+      expect(screen.queryByTestId('instance-operate-stop')).not.toBeInTheDocument()
+      expect(screen.queryByTestId('instance-operate-kill')).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: '更多操作' })).not.toBeInTheDocument()
+    })
+
+    it('停止中只保留强制终止，不再允许重复停止或重启', async () => {
+      db<MockInstance>('instances').update(3, { status: 'STOPPING', statusReason: '' })
+      const user = userEvent.setup()
+      renderWithProviders(<InstanceConsolePage instanceId={3} />, { route: '/instances/3' })
+
+      if (narrow) {
+        await user.click(await screen.findByRole('button', { name: '更多操作' }))
+        const menu = within(await screen.findByRole('menu'))
+        expect(menu.getAllByRole('menuitem')).toHaveLength(1)
+        expect(menu.getByRole('menuitem', { name: '强杀' })).not.toHaveAttribute('aria-disabled', 'true')
+      } else {
+        expect(await screen.findByTestId('instance-operate-kill')).toBeEnabled()
+      }
+      expect(screen.queryByTestId('instance-operate-restart')).not.toBeInTheDocument()
+      expect(screen.queryByTestId('instance-operate-stop')).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: '重启' })).not.toBeInTheDocument()
+    })
   })
 })
