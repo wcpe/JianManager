@@ -446,7 +446,7 @@ func (s *AssetService) deleteRecord(asset *model.Asset) error {
 	if err := s.ensureAssetDeletable(asset); err != nil {
 		return err
 	}
-	if model.IsCatalogAssetType(asset.Type) {
+	if model.IsCatalogAssetType(asset.Type) && s.db.Migrator().HasTable(&model.ArtifactCatalogVersion{}) {
 		var count int64
 		if err := s.db.Model(&model.ArtifactCatalogVersion{}).Where("asset_id = ?", asset.ID).Count(&count).Error; err != nil {
 			return fmt.Errorf("检查制品版本引用失败: %w", err)
