@@ -28,7 +28,7 @@ ADR-006 原文已预见此路径：「gRPC 调度独立 Bot 微服务——过�
 
 ## 3. 设计（怎么做）
 
-架构决策另写 ADR-077（取代 ADR-006 的传输层部分，ADR-006 标记已被取代；Mineflayer 生态价值判断不变，变的是传输与进程形态约束）。要点：
+架构决策另写 ADR-115（取代 ADR-006 的传输层部分，ADR-006 标记已被取代；Mineflayer 生态价值判断不变，变的是传输与进程形态约束）。要点：
 
 ### 3.1 进程与通道形态
 
@@ -87,7 +87,7 @@ service BotWorkerService {
 
 ## 4. 任务拆分
 
-- [ ] ADR-077 撰写 + ADR-006 标记取代 + PRD FR-410 登记
+- [ ] ADR-115 撰写 + ADR-006 标记取代 + PRD FR-410 登记
 - [ ] proto/botworker.proto 契约全量定义（命令/事件/消息逐字段对齐现有契约）
 - [ ] worker grpc transport：spawner/dialer/event 转换/双轨配置
 - [ ] worker 侧单元测试：事件转换、unary 回执映射、epoch/generation 绑定、退出清理

@@ -119,6 +119,7 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 - FR-600/601：MCP 运维总览与 action catalog 规格见 [MCP 运维总览规格](specs/mcp-ops-governance/spec.md) 与 [接口契约](specs/mcp-ops-governance/api.md)。
 - FR-611：[FR-611 MCP 排查只读诊断](specs/mcp-ops-governance/fr-611-diagnostics.md)。
 - FR-612：[FR-612 MCP 配置、文件、插件与密钥安全面](specs/mcp-ops-governance/fr-612-security.md)（开发中）。
+- FR-613：[FR-613 原生 Bot Worker 与测试编排](specs/botworker-grpc/spec.md)（开发中）。
 - 其余已交付细节以表内既有规格与 [CHANGELOG](../CHANGELOG.md) 为准；本次不新增需求、验收或发布。
 
 > 验收后缀：全真栈＝真 UI/CP/Worker/外部进程端到端；四档＝单测/集测/单机与浏览器截图（后端 mock）。
@@ -717,6 +718,7 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-610 | 开发环境自动发布，生产环境按完整变更单审批，支持重复事件去重、审批失效和审计追溯 [规格](specs/delivery-dashboard/spec.md) | P0 | 📋 计划·首期 |
 | FR-611 | MCP 排查只读诊断：节点/实例健康列表与实例问题摘要，复用 `observability.read`，联合任务/告警按需校验 `task.read` / `alert.read` [规格][s206] | P1 | ✅ 已交付 |
 | FR-612 | MCP 配置、文件、插件与密钥安全面：统一请求、能力/范围、审批、CAS、脱敏与一次性密钥揭示边界 [规格](specs/mcp-ops-governance/fr-612-security.md) | P1 | 🔨 开发中 |
+| FR-613 | 支持本机原生 Bot Worker，统一单体操作、批量行为、脚本、场景与命令调度的执行回执和失败诊断 [规格](specs/botworker-grpc/spec.md) | P1 | 🔨 开发中 |
 ### 范围外（后续版本，暂不纳入 V1）
 
 | 编号 | 需求 | 预计版本 |

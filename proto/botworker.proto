@@ -5,7 +5,7 @@ package botworker;
 option go_package = "github.com/wcpe/JianManager/proto/botworkerpb";
 
 // BotWorkerService 定义 Worker Node 与 Bot Worker 子进程之间的 gRPC 一等契约
-// （ADR-077，取代 ADR-006 的 stdin/stdout JSON 行协议传输层）。
+// （ADR-115，取代 ADR-006 的 stdin/stdout JSON 行协议传输层）。
 //
 // 传输形态：Worker spawn bot-worker 二进制（--grpc-socket=<unix path>），
 // bot-worker 为 gRPC 服务端、Worker 为客户端，unix domain socket 同机通信。

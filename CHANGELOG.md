@@ -18,6 +18,7 @@
 - **FR-612 安全面规格登记**：补充 config/file/plugin/secret 的 action、能力与 scope、请求字段、受控相对路径、CAS 零副作用、开发/生产审批与精确确认、脱敏输出和一次性 secret reveal/consume 边界；secret 明文不进入普通响应、审批结果、任务、告警、审计或日志。该规格不改写 FR-602～FR-610，也不把未实现的 action 视为已上线能力。
 ### 变更
 - **MCP 审批**：危险操作分别标明生产审批与目标确认要求。强制结束实例在生产模式下需审批，已确认的动作在出票和执行时复核目标。审批自查不再返回冻结参数原文，助手会区分待审批和已执行。
+- **Bot Worker gRPC 传输轨（FR-613，ADR-115）**：新增 `bot_worker.mode: grpc` 配置——Worker 直接 spawn bot 二进制经 unix socket 跑 gRPC 类型化契约（proto/botworker.proto），与默认 node-ipc 轨并存，两轨汇入同一 fleet 收敛机制；unary admission 回执取代 requestId pending 关联，未实现能力显式 UNIMPLEMENTED，stdout/stderr 解放为纯日志。
 - **版本号改为由 Git tag 派生，不再人工维护**：源码里那份要靠人在发版后手改的 `-dev` 版本号（本仓已两次漏改造成漂移）取消，改为构建/发布期用 `git describe` 从 tag 直接派生——tag 指向的提交报裸 `X.Y.Z`，tag 之后的提交报 `X.Y.Z-dev+g<sha>`。本地 `make`、前端注入与 npm 包发布共用同一份实现；发布流水线不再有「重开开发窗口」这一步，发版只剩打 tag。`internal/version/version.go` 的默认值成为构建期注入的占位（`0.0.0-dev`），未注入版本的本地构建不参与自更新的升降级判定；PRD 的 `✅ 已交付@vX.Y.Z` 改在打 tag 时统一补版本号。版本级决定仍在，但只落成「打哪个 tag」这一次动作。
 - **GitOps 需求登记**：主线 FR-600、FR-601 已分配给 MCP。未合入的 GitOps 草案中，受管配置唯一来源从 FR-600 调整为 FR-609，环境发布与审批从 FR-601 调整为 FR-610。其余编号和验收范围不变。
 - **MCP FR 状态对齐**：PRD 将已合并的 FR-600、FR-601、FR-611 标记为「已交付」（尚未打正式 tag，不预告版本号），新增唯一的 FR-612 作为配置、文件、插件与密钥安全面开发规格。

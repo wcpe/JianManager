@@ -446,6 +446,10 @@ type Manager struct {
 	crashTimes       []time.Time
 	circuitOpenUntil time.Time
 	autoRestarting   bool
+	// ADR-077 双轨：mode=grpc 时启用 gRPC 一等契约传输（binaryPath 为 bot-worker 二进制）。
+	mode       string
+	binaryPath string
+	transport  *grpcTransport
 	// startFn 可注入，便于测试崩溃重放而不真实 spawn。
 	startFn func(ctx context.Context) error
 	// rootCtx 供后台自动重拉使用；Stop 时取消。
@@ -504,6 +508,10 @@ type ManagerConfig struct {
 	DepsPrecheck func(distDir string) error
 	// RequestTimeout 同步 IPC 请求等待逐项回执的超时；零值使用 10 秒。
 	RequestTimeout time.Duration
+	// Mode 传输轨：空/node-ipc=stdin/stdout JSON 行协议（默认）；grpc=ADR-077 一等契约。
+	Mode string
+	// BinaryPath grpc 轨 bot-worker 二进制路径（node-ipc 轨忽略）。
+	BinaryPath string
 }
 
 // NewManager 创建 Bot 管理器。
@@ -538,6 +546,8 @@ func NewManager(config ManagerConfig) *Manager {
 		extraEnv:     config.ExtraEnv,
 		prepareSpawn: config.PrepareSpawn,
 		depsPrecheck: config.DepsPrecheck,
+		mode:         config.Mode,
+		binaryPath:   config.BinaryPath,
 		rootCtx:      rootCtx,
 		rootCancel:   rootCancel,
 	}
@@ -603,17 +613,20 @@ func (m *Manager) Start(ctx context.Context) error {
 		return fmt.Errorf("Bot 管理器已在运行")
 	}
 
-	distDir := filepath.Dir(m.botWorker)
-	if m.prepareSpawn != nil {
-		if err := m.prepareSpawn(distDir); err != nil {
-			return fmt.Errorf("准备 Bot Worker 运行时失败: %w", err)
+	if m.mode != "grpc" {
+		// node-ipc 轨专属：受控 dist 准备与 mineflayer 依赖预检（grpc 轨无 node 依赖）。
+		distDir := filepath.Dir(m.botWorker)
+		if m.prepareSpawn != nil {
+			if err := m.prepareSpawn(distDir); err != nil {
+				return fmt.Errorf("准备 Bot Worker 运行时失败: %w", err)
+			}
 		}
-	}
-	// mineflayer 不随 dist 分发；链接刷新后再按 ESM 实际可见路径预检，
-	// 避免裸受控根完整但入口仍指向旧根时误放行。
-	if m.depsPrecheck != nil {
-		if err := m.depsPrecheck(distDir); err != nil {
-			return err
+		// mineflayer 不随 dist 分发；链接刷新后再按 ESM 实际可见路径预检，
+		// 避免裸受控根完整但入口仍指向旧根时误放行。
+		if m.depsPrecheck != nil {
+			if err := m.depsPrecheck(distDir); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -625,6 +638,11 @@ func (m *Manager) Start(ctx context.Context) error {
 	m.capacity.ObservedAt = time.Now()
 	m.bumpCapacityGenerationLocked(0)
 	m.readyCh = make(chan struct{})
+
+	if m.mode == "grpc" {
+		return m.startGRPCLocked(ctx)
+	}
+
 	args := []string{m.botWorker, fmt.Sprintf("--worker-epoch-generation=%d", m.capacity.WorkerEpochGeneration)}
 	if m.prewarm > 0 {
 		args = append(args, fmt.Sprintf("--prewarm=%d", m.prewarm))
@@ -669,6 +687,73 @@ func (m *Manager) Start(ctx context.Context) error {
 	go m.waitChild(m.cmd, m.waitDone, stderrTail)
 
 	return nil
+}
+
+// startGRPCLocked grpc 轨启动：直接 spawn 二进制+unix socket 拨号（须持有 m.mu）。
+// 与 node-ipc 轨的差异：无 node 解析/依赖预检（无 node 依赖）；无 readLoop——
+// 事件经 transport 流消费注入同一收敛路径；stdout/stderr 全进取证尾巴（日志解放红利）。
+func (m *Manager) startGRPCLocked(ctx context.Context) error {
+	if m.binaryPath == "" {
+		return fmt.Errorf("grpc 轨未配置 bot_worker.binary")
+	}
+	generation := m.capacity.WorkerEpochGeneration
+	socketPath := filepath.Join(os.TempDir(), fmt.Sprintf("jm-bw-%d-%d.sock", os.Getpid(), generation))
+	args := []string{
+		fmt.Sprintf("--grpc-socket=%s", socketPath),
+		fmt.Sprintf("--worker-epoch-generation=%d", generation),
+	}
+	childCtx, cancel := context.WithCancel(ctx)
+	stderrTail, spawnErr := m.spawnGRPCLocked(childCtx, m.binaryPath, args)
+	if spawnErr != nil {
+		cancel()
+		return spawnErr
+	}
+
+	m.cancel = cancel
+	m.running = true
+	m.activeReaderGeneration = generation
+	m.waitDone = make(chan struct{})
+	slog.Info("Bot Worker 已启动（grpc 轨）", "pid", m.cmd.Process.Pid, "binary", m.binaryPath, "socket", socketPath)
+
+	// 拨号+事件流建立：注入回调绑定本代（旧代流断开不得冲掉新代状态）。
+	expectedGeneration := generation
+	inject := func(evt *BotWorkerEvent) {
+		m.handleReaderEvent(evt, nil, expectedGeneration)
+	}
+	unhealthy := func(reason string) {
+		slog.Warn("gRPC bot-worker 传输不健康，隔离并终止 child", "reason", reason, "generation", expectedGeneration)
+		m.mu.Lock()
+		if m.activeReaderGeneration == expectedGeneration && m.cmd != nil && m.cmd.Process != nil {
+			_ = m.cmd.Process.Kill()
+		}
+		m.mu.Unlock()
+	}
+	transport, err := dialGRPCBotWorker(socketPath, generation, inject, unhealthy)
+	if err != nil {
+		cancel()
+		return err
+	}
+	m.transport = transport
+	// 单一 waiter 与 node-ipc 轨一致：退出归位+崩溃重放全复用。
+	go m.waitChild(m.cmd, m.waitDone, stderrTail)
+	return nil
+}
+
+// spawnGRPCLocked spawn grpc 轨子进程：无 stdin/stdout 协议管道——
+// stdout 与 stderr 合并进取证尾巴（ADR-077 日志解放红利，stdout 不再是协议通道）。
+func (m *Manager) spawnGRPCLocked(ctx context.Context, binaryPath string, args []string) (*tailBuffer, error) {
+	cmd := exec.CommandContext(ctx, binaryPath, args...)
+	if len(m.extraEnv) > 0 {
+		cmd.Env = append(os.Environ(), m.extraEnv...)
+	}
+	stderrTail := &tailBuffer{limit: stderrTailLimit}
+	cmd.Stderr = stderrTail
+	cmd.Stdout = stderrTail
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("启动 Bot Worker（grpc 轨）失败: %w", err)
+	}
+	m.cmd = cmd
+	return stderrTail, nil
 }
 
 // spawnLocked 用指定 node 可执行拉起 bot-worker 子进程并接好 stdio（须持有 m.mu）。
@@ -730,6 +815,10 @@ func (m *Manager) waitChild(cmd *exec.Cmd, done chan struct{}, stderrTail *tailB
 		shouldAutoRestart = wasRunning && !wasStopping && m.hasDesiredRunningLocked()
 		if shouldAutoRestart {
 			m.recordCrashLocked()
+		}
+		if m.transport != nil {
+			m.transport.close()
+			m.transport = nil
 		}
 	}
 	m.mu.Unlock()
@@ -997,10 +1086,18 @@ func (m *Manager) IsRunning() bool {
 
 var errBotWriterReplaced = errors.New("Bot Worker stdin 已失效")
 
+// hasWriterLocked 传输无关写者就绪判据（须持有 m.mu）。
+func (m *Manager) hasWriterLocked() bool {
+	if m.mode == "grpc" {
+		return m.transport != nil
+	}
+	return m.stdin != nil
+}
+
 // sendCommand 向 Bot Worker 发送命令。
 func (m *Manager) sendCommand(cmd interface{}) error {
 	m.mu.Lock()
-	if !m.running || m.stdin == nil {
+	if !m.running || !m.hasWriterLocked() {
 		m.mu.Unlock()
 		return fmt.Errorf("Bot Worker 未运行")
 	}
@@ -1031,7 +1128,7 @@ func (m *Manager) sendRequest(ctx context.Context, requestID string, cmd interfa
 		return nil, fmt.Errorf("requestId 不能为空")
 	}
 	m.mu.Lock()
-	if !m.running || m.stdin == nil {
+	if !m.running || !m.hasWriterLocked() {
 		m.mu.Unlock()
 		return nil, fmt.Errorf("Bot Worker 未运行")
 	}
@@ -1114,10 +1211,22 @@ func (m *Manager) startWrite(generation int64, encoder *json.Encoder, cmd interf
 		m.writeMu.Lock()
 		defer m.writeMu.Unlock()
 		m.mu.Lock()
-		current := m.running && m.activeReaderGeneration == generation && m.stdin == encoder
+		// grpc 轨：encoder 恒 nil 不参与判等，写者为 transport（非阻塞入队 unary）。
+		var transport *grpcTransport
+		var current bool
+		if m.mode == "grpc" {
+			transport = m.transport
+			current = m.running && m.activeReaderGeneration == generation && transport != nil
+		} else {
+			current = m.running && m.activeReaderGeneration == generation && m.stdin == encoder
+		}
 		m.mu.Unlock()
 		if !current {
 			done <- errBotWriterReplaced
+			return
+		}
+		if m.mode == "grpc" {
+			done <- transport.write(cmd)
 			return
 		}
 		done <- encoder.Encode(cmd)
@@ -1153,6 +1262,10 @@ func (m *Manager) isolateBlockedWriter(generation int64, encoder *json.Encoder, 
 	pendingErr := fmt.Errorf("Bot Worker stdin 不可用: %w", cause)
 	exitEvent, cb := m.invalidateRuntimeLocked("bot-worker stdin 不可用", pendingErr)
 	m.cmd, m.stdin, m.stdinPipe, m.stdout, m.cancel = nil, nil, nil, nil, nil
+	if m.transport != nil {
+		m.transport.close()
+		m.transport = nil
+	}
 	m.mu.Unlock()
 
 	if pipe != nil {

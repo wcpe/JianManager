@@ -913,10 +913,15 @@ Flags:   bit0=compressed(zlib)
 - **状态机/重启**：容器退出由 `ContainerWait` 异步监听，非正常退出回写 CRASHED 并触发指数退避重启（与 direct 策略一致，统一在 Manager 层记账）。`Stop` 先经 stdin 下发停止命令再 `ContainerStop`（宽限期后 SIGKILL）；`Kill` 用 `ContainerKill`+`ContainerRemove` 确保端口/卷彻底释放。
 - **JDK**：docker 模式不注入宿主 JDK（JAVA_HOME/PATH），JDK 随镜像提供（ADR-008 的 JDK 注入对 docker 不适用）。
 
-### 6.4 Bot Worker IPC
+### 6.4 Bot Worker IPC（双轨）
+
+2026-12-20 起 Bot Worker 传输层双轨并存（ADR-115，规格 docs/specs/botworker-grpc/spec.md），`bot_worker.mode` 配置选择：
+
+- **node-ipc（默认，现状）**：Node.js 子进程 + stdin/stdout JSON 行协议，即本节下文描述的遗产形态。
+- **grpc**：Worker 直接 spawn bot 二进制（无 node 依赖），unix domain socket 上跑 gRPC——bot-worker 为服务端、worker 为客户端。契约为 proto/botworker.proto 的 BotWorkerService：11 个命令 unary RPC + 单 server-stream 事件；unary 响应即 admission 回执（不代表连接结果），requestId 关联机制废弃；configHash/epoch/generation/eventSeq 为类型化必填语义；StreamEvents 先建收 worker-ready 再发命令；流断开即 child 不健康按既有退出路径重启；未实现能力显式 UNIMPLEMENTED；stdout/stderr 解放为纯日志通道。两轨汇入同一 fleet 收敛机制（merge/normalize/dedup/ownership 零改动）。mcbot（Go bot 引擎）为参考实现。
 
 ```
-Go → Node.js (stdin, JSON 行):
+node-ipc 轨——Go → Node.js (stdin, JSON 行):
   {"cmd":"create-bots","requestId":"...","batchId":"...","idempotencyKey":"...","bots":[...]}
   {"cmd":"stop-bots","requestId":"...","botIds":[...],"generation":2,"reason":"..."}
   {"cmd":"signal-actions","requestId":"...","signals":[...]}

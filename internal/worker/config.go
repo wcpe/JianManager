@@ -407,6 +407,11 @@ type BotWorkerConfig struct {
 	// 控制面据此判定容量快照过期（CAPACITY_SNAPSHOT_STALE）并使可用容量归零，
 	// 新 bot 再也起不来。按 ~150 bot/片拆分可让每片的心跳保持可调度。
 	Shards int `mapstructure:"shards"`
+	// Mode 传输轨：空/node-ipc=Node.js 子进程 stdin/stdout JSON 行协议（默认）；
+	// grpc=ADR-077 一等契约：直接 spawn Binary 二进制经 unix socket gRPC 通信，无 node 依赖。
+	Mode string `mapstructure:"mode"`
+	// Binary grpc 轨 bot-worker 二进制路径（mode=grpc 必填；node-ipc 轨忽略）。
+	Binary string `mapstructure:"binary"`
 }
 
 // Normalize 归一化分片配置：Shards<=0 视为 1（单进程），MaxBots<=0 用默认 50。
