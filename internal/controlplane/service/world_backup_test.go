@@ -385,9 +385,12 @@ func TestWorldBackupStartupScanWaitsForFirstTick(t *testing.T) {
 
 	// 首个节拍（100ms）之前的窗口内：不得产生任何执行记录，更不得产生告警。
 	// 修复前启动即扫描，run 记录在数毫秒内落库，该断言立即破裂。
-	require.Never(t, func() bool {
-		return countWorldRuns(t, f.db) != 0 || countWorldAlerts(t, f.db) != 0
-	}, 50*time.Millisecond, 5*time.Millisecond, "首次节拍之前不得执行到期扫描")
+	deadline := time.Now().Add(50 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		require.Zero(t, countWorldRuns(t, f.db), "首次节拍之前不得执行到期扫描")
+		require.Zero(t, countWorldAlerts(t, f.db), "首次节拍之前不得产生告警")
+		time.Sleep(5 * time.Millisecond)
+	}
 
 	// 首个节拍之后：扫描应正常认领并派发成功。
 	require.Eventually(t, func() bool {
@@ -415,9 +418,12 @@ func TestWorldBackupStartupScanNoTransportNoFalseFailure(t *testing.T) {
 
 	require.NoError(t, f.svc.Start())
 
-	require.Never(t, func() bool {
-		return countWorldRuns(t, f.db) != 0 || countWorldAlerts(t, f.db) != 0
-	}, 50*time.Millisecond, 5*time.Millisecond, "传输层未装配时首次节拍前不得落 NODE_OFFLINE 失败记录或告警")
+	deadline := time.Now().Add(50 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		require.Zero(t, countWorldRuns(t, f.db), "传输层未装配时首次节拍前不得落 NODE_OFFLINE 失败记录")
+		require.Zero(t, countWorldAlerts(t, f.db), "传输层未装配时首次节拍前不得产生告警")
+		time.Sleep(5 * time.Millisecond)
+	}
 
 	// 此时立即停服：进程从未执行过扫描，策略的 next_run_at 必须保持原样不被推进，
 	// 下次启动后该策略仍在到期位置等待执行，而不是被推迟一个周期。
