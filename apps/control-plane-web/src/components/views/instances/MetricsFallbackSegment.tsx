@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Panel } from '@jianmanager/ui/components/panel'
@@ -31,15 +32,18 @@ export interface MetricsFallbackSegmentProps {
   metrics?: ProcessMetricsView
   /** 直探摘要；缺省即「直探不可用」，显式呈现而非落回探针的伪值。 */
   summary?: DirectProbeSummaryData | null
+  /** 区域可用性独立于全服探针，降级后仍可显示明确的状态。 */
+  observedRegionSlot?: ReactNode
 }
 
-export default function MetricsFallbackSegment({ metrics, summary }: MetricsFallbackSegmentProps) {
+export default function MetricsFallbackSegment({ metrics, summary, observedRegionSlot }: MetricsFallbackSegmentProps) {
   const { t } = useTranslation()
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 p-4" data-testid="metrics-fallback">
       <Panel title={t('metrics.fallbackTitle')} className="flex-none">
         <p className="text-xs text-muted-foreground">{t('metrics.fallbackHint')}</p>
       </Panel>
+      {observedRegionSlot}
       <ProcessPanel metrics={metrics} />
       {/*447 接入点：直探摘要落地后由外壳传入真实 SLP 数据。 */}
       <DirectProbeSummary summary={summary} />

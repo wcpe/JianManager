@@ -108,6 +108,8 @@ type Server struct {
 	// 插件桥（ServerProbe 反向 WS）。
 	// bridge 提供「实例 UUID→探针会话」表与下发能力；为 nil 表示本节点未启用插件桥。由 SetPluginBridge 注入。
 	bridge *ws.PluginBridgeServer
+	// 同一连接的监控请求共享一次只读回退，避免慢探针阻塞写出时产生无界积压。
+	observedRegionReads sync.Map // ws.ProbeCommandSession → *observedRegionRead
 
 	// terminalWSAddr 本机终端 WS 服务回环地址（M2）：
 	// TerminalSession 据此回环拨自身 WS 终端服务桥接会话。由 SetTerminalWSAddr 注入。
@@ -728,6 +730,13 @@ func (s *Server) GetInstanceMetrics(ctx context.Context, req *workerpb.GetInstan
 	resp.SlpAvailable = tel.SLPAvailable
 	resp.QueryAvailable = tel.QueryAvailable
 	resp.SourceMask = []byte{byte(tel.Sources)}
+	if req.IncludeObservedRegions {
+		resp.ObservedRegionSnapshot = tel.ObservedRegionSnapshot()
+		// 只有旧托管推送缺少区域字段才补查。显式空快照、过期及非 Folia 均以原来源为准。
+		if collectCfg.ProbeSnapshot != nil && resp.ObservedRegionSnapshot == nil {
+			resp.ObservedRegionSnapshot = s.readObservedRegions(ctx, req.InstanceUuid)
+		}
+	}
 	return resp, nil
 }
 

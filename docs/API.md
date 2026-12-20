@@ -649,6 +649,7 @@
   - 各 `*Available=false` 表示该指标本拍缺测，调用方须渲染「不可用」而非 0 / `--`。
   - `playerNamesPartial=true`：名单取自 SLP `players.sample`（弱信息、可能不完整、非实名）；实名名单只认 Query（此时为 false）。
   - `sourceMask` 本拍命中来源位：`1`=探针、`2`=SLP、`4`=Query（可位或，如 `3`=探针+SLP）；供前端标注数据来源。
+  - **可选区域快照（FR-583）**：仅监控页传 `?observedRegions=true`。原响应增加 `observedRegionsAvailable`、`observedRegionsFreshness`（`fresh` / `stale` / `unavailable` / `not_folia`）、`observedRegionsTruncated`、`observedRegionsCollectedAtMs`、`observedRegions[]`、`observedRegionWorlds[]`。区域标识为十进制字符串，缺测为 null；不返回坐标或玩家标识。仅区域失败时局部降级，不影响其余指标。详见[区域字段与错误契约](specs/folia-observed-region/api.md)。
 
 ### GET /api/v1/instances/:id/env
 - **描述**: 实例环境（FR-344 环境变量页签）：`configured`=自定义启动环境变量（可编辑源，解自 `instance.EnvVars`，恒返回）；`runtime`=运行中 JVM 进程实际环境（含继承 PATH/JAVA_HOME，Worker 经 gopsutil 读 Linux `/proc/pid/environ`，只读），实例未运行 / 平台受限（Windows 等）时 `runtimeAvailable=false` + `note`。上区编辑复用 `PUT /instances/:id`（`envVars`），启动时 Worker 物化为 `<workDir>/.env`（单向生成物）

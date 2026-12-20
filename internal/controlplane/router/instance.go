@@ -774,7 +774,7 @@ func (h *InstanceHandler) Metrics(c *gin.Context) {
 		return
 	}
 
-	metrics, err := h.instanceSvc.GetMetrics(id)
+	metrics, err := h.instanceSvc.GetMetricsWithObservedRegions(c.Request.Context(), id, c.Query("observedRegions") == "true")
 	if err != nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "METRICS_UNAVAILABLE", "message": "无法获取指标"})
 		return

@@ -65,6 +65,7 @@ type InstanceTelemetry struct {
 	CPULoad       float64
 	UptimeSeconds float64
 	Worlds        map[string]WorldStat
+	observed      observedRegionData
 	// GC：cumulative counter（跨收集器求和），仅探针提供。
 	GCCountTotal int64
 	GCTimeMillis float64
@@ -124,6 +125,7 @@ func Orchestrate(probe *ProbeSnapshot, slp *SLPSnapshot, query *QuerySnapshot) *
 		t.CPULoad = probe.SystemCPULoad
 		t.UptimeSeconds = probe.UptimeSeconds
 		t.Worlds = probe.Worlds
+		t.observed = probe.observedRegionData
 		t.GCCountTotal = probe.GCCountTotal
 		t.GCTimeMillis = probe.GCTimeMillis
 		t.Bridge = probe.Bridge

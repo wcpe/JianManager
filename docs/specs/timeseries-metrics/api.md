@@ -8,7 +8,7 @@
 
 指标来源：
 - **节点级**（心跳既有 collector）：CPU% / 内存(used,total) / 磁盘(used,total) / 网络收发速率
-- **实例级**（`ScrapeServerProbe` 抓本机探针 `/metrics`）：TPS / MSPT / 在线人数 / 堆(used,max) / 线程 / 系统 CPU / uptime；探针不可用回退 RCON（仅 TPS/在线）
+- **实例级**（托管探针推送或 Worker 抓本机 `/metrics`）：TPS / MSPT / 在线人数 / 堆(used,max) / 线程 / 系统 CPU / uptime。RCON 回退已退役；SLP 和 Query 仅补基础信息。Folia 已观测区域为实时快照，不生成持久化时序。
 - **分世界**（ServerProbe `serverprobe_world_*`，**现成可用、无需插件桥**）：已加载区块 / 实体 / 方块实体
 
 ## 数据模型

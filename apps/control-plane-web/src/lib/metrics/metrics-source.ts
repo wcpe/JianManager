@@ -38,6 +38,12 @@ export function capabilityUsesSource(
   return profile.sources?.[cap]?.includes(source) ?? false
 }
 
+/** 画像只证明可以询问探针，不能据此断言正在运行的核心一定是 Folia。 */
+export function canRequestObservedRegions(profile: InstanceCapabilityProfile, status?: string): boolean {
+  return status === 'RUNNING' && profile.mcSemantics && profile.capabilities.includes('metrics') &&
+    capabilityUsesSource(profile, 'metrics', 'probe')
+}
+
 /** 
  * 判定 metrics Tab 走哪套样式（§2.1）。
  *

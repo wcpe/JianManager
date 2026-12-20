@@ -47,6 +47,34 @@ afterEach(() => {
 })
 afterAll(() => server.close())
 
+describe('实例实时指标的区域投影', () => {
+  it('只在显式请求时返回已观测区域；示例为脱敏的两世界数据，普通后端没有伪区域', async () => {
+    const token = await login()
+    const get = async (id: number, query = '') => {
+      const response = await fetch(`${BASE}/instances/${id}/metrics${query}`, { headers: { Authorization: `Bearer ${token}` } })
+      expect(response.status).toBe(200)
+      return response.json()
+    }
+    expect(await get(11)).not.toHaveProperty('observedRegions')
+    expect(await get(11, '?observedRegions=false')).not.toHaveProperty('observedRegionWorlds')
+    const snapshot = await get(11, '?observedRegions=true')
+    expect(snapshot).toMatchObject({
+      observedRegionsFreshness: 'fresh', observedRegionsAvailable: true,
+      observedRegionsCollectedAtMs: expect.any(Number), observedRegionsTruncated: false,
+      observedRegions: [
+        expect.objectContaining({ observed: true, foliaRegionId: expect.any(String), regionSequence: expect.any(String) }),
+        expect.objectContaining({ observed: true, tpsP99: null }),
+      ],
+      observedRegionWorlds: [expect.objectContaining({ activeRegions: 1 }), expect.objectContaining({ activeRegions: 1 })],
+    })
+    expect(JSON.stringify(snapshot.observedRegionWorlds)).not.toMatch(/regionSequence|foliaRegionId|lastSeenMs/)
+    expect(JSON.stringify([snapshot.observedRegionWorlds, snapshot.observedRegions])).not.toMatch(/uuid|playerNames|chunk[XYZ]|password|token/i)
+    expect(await get(1, '?observedRegions=true')).toMatchObject({
+      observedRegionsFreshness: 'not_folia', observedRegionsAvailable: false, observedRegions: [], observedRegionWorlds: [],
+    })
+  })
+})
+
 describe('平台全景观测 overview', () => {
   it('返回健康/资源/Bot/告警/任务/异常六大段且数值来自种子集合', async () => {
     const token = await login()

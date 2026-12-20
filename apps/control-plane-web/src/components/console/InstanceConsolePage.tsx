@@ -22,6 +22,7 @@ import type { InstanceConsoleLinkArgs } from '@/components/views/console/Instanc
 import { TAB_CARD_TYPE, TAB_KEYS, readActiveTab, readResourceSegment, visibleTabsFor } from '@/lib/instances/instance-console-tabs'
 import type { TabKey } from '@/lib/instances/instance-console-tabs'
 import { useInstanceCapabilities, hasCapability } from '@/lib/instances/capabilities'
+import { canRequestObservedRegions } from '@/lib/metrics/metrics-source'
 import InstanceActivityFeed from './InstanceActivityFeed'
 import InstanceBackupSegment from './InstanceBackupSegment'
 import InstancePlayersSegment from './InstancePlayersSegment'
@@ -59,7 +60,9 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
   const { t } = useTranslation()
   const [searchParams, setSearchParams] = useSearchParams()
   const resourceSegment = readResourceSegment(searchParams)
-  const { data: instance, isLoading: instanceLoading, isError: instanceError, refetch: refetchInstance } = useInstance(instanceId)
+  const { data: detail, isLoading: instanceLoading, isError: instanceError, refetch: refetchInstance } = useInstance(instanceId)
+  // 切服期间详情查询可能沿用上一服占位，不能用旧画像或旧实例号装配新页签。
+  const instance = detail?.id === instanceId ? detail : undefined
   // 能力画像：Tab 显隐与顺序的唯一门控来源——后端下发的 capabilities 优先，
   // 缺失时按 (type, role) 本地兜底（离线/mock 兼容）。不再有零散 role === '...' 分支。
   const profile = useInstanceCapabilities(instance)
@@ -76,7 +79,11 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
     setMountedTabs((prev) => (prev.includes(activeTab) ? prev : [...prev, activeTab]))
   }
   const { data: nodes = [] } = useNodes({ refetchInterval: 30_000 })
-  const { data: metrics } = useInstanceMetrics(instanceId, true)
+  // 监控页签可见时由面板独占轮询；页头仅订阅同一查询，离开后恢复普通指标。
+  const monitoring = activeTab === 'metrics'
+  const { data: metrics } = useInstanceMetrics(
+    instanceId, !monitoring, monitoring && canRequestObservedRegions(profile, instance?.status),
+  )
   const { data: serverState } = useServerState(instanceId, true, 15_000)
   // 概览最近日志快照：复用 VL 联邦查询；只在概览可见时刷新，不建立尾随通道。
   // 原因：CP `logs` 表正在废弃（正文与业务数据混库、关键词检索全表扫），

@@ -695,6 +695,8 @@ CP 管理 GitHub Releases（线上拉取）和本地上传两种来源的版本�
 建服 provision 时按全局默认 → Worker 默认 → 实例显式版本解析目标，经 gRPC `DeployServerProbe(download_url, sha256, version, config_yaml)` 通知 Worker。Worker 只从 CP-local 下载端点拉取 jar，校验摘要后原子写入实例 `plugins/`。
 CP 不再预置 TabooLib/Kotlin 运行库。游戏服第一次启动时由 ServerProbe 自行联网解析依赖；无外网或依赖源不可达时探针可能无法启动，这不阻断核心游戏服创建。
 
+Folia 区域负载独立于全局 tick 与世界统计。Worker 将探针已有区域读数投影为有界的 `ObservedRegionSnapshot`，通过 `GetInstanceMetrics` 返回；心跳只携带已有的有界快照，不主动探测或建立区域历史表。托管模式不开放 HTTP 监听，推送中缺少区域字段时，仅响应监控页显式请求，经当前实例的反向桥补读固定的 `server_status`。此类同步回执不扇出到普通事件流。控制面仅输出[区域聚合字段](specs/folia-observed-region/api.md)，不转发原始回执或中心区块坐标。
+
 每实例系统分配一个 probe 端口（默认 29940 段，同节点唯一）；config.yml 仅开启 `/metrics`、绑定 `127.0.0.1`、监听分配端口。
 Worker 抓取链路完全在本机回环、无对外网络面、无 token：
 

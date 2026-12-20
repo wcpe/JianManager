@@ -839,6 +839,7 @@ message InstanceMetricSample {
   // bridge_metrics_present 区分「上报了 0」与「没上报」——老探针为 false。
   // 没有它，CP 会把“不知道”画成“健康”，而那正是本项监控要防的事。
   bool bridge_metrics_present = 35;
+  ObservedRegionSnapshot observed_region_snapshot = 36;
 }
 
 // ProcessMetricSample 受管实例进程 TOPN 快照。
@@ -1516,6 +1517,7 @@ message GetInstanceMetricsRequest {
   // 探针缺失时用于回填 MOTD/版本/在线人数/玩家名单等基础信息。0=未知/未开启。
   int32 server_port = 3;
   int32 query_port = 4;
+  bool include_observed_regions = 5;
 }
 
 message GetInstanceMetricsResponse {
@@ -1553,6 +1555,7 @@ message GetInstanceMetricsResponse {
   bool plugins_available = 27;
   bool map_available = 28;
   bool player_names_partial = 29;      // true=名单取自 SLP sample（可能不完整，非实名）
+  ObservedRegionSnapshot observed_region_snapshot = 30;
 }
 
 // GetInstanceResourceSnapshotRequest 查询实例根进程及其完整子进程树的资源快照。
@@ -3388,4 +3391,49 @@ message PluginCommandPrincipal {
   uint64 operator_id = 2;
   string node_id = 3;
   string reason = 4;
+}
+
+// ObservedRegionSnapshot 是 Folia observed-region 实时快照，不持久化区域历史。
+message ObservedRegionSnapshot {
+  string freshness = 1;
+  bool truncated = 2;
+  repeated ObservedRegionMetric regions = 3;
+  int64 collected_at_ms = 4;
+  repeated ObservedRegionWorldMetric worlds = 5;
+}
+
+// ObservedRegionMetric 是单个已观测 Folia region 的指标；缺测字段保持未设置。
+// 不通过协议发送中心区块坐标，避免把位置维度扩散到 Control Plane。
+message ObservedRegionMetric {
+  string world_name = 1;
+  int64 folia_region_id = 2;
+  int64 region_sequence = 3;
+  bool observed = 4;
+  optional int32 player_count = 5;
+  optional int32 entity_count = 6;
+  optional int32 chunk_count = 7;
+  optional int64 sample_count = 8;
+  optional int64 last_seen_ms = 9;
+  optional double tps_avg = 10;
+  optional double tps_p95 = 11;
+  optional double tps_p99 = 12;
+  optional double mspt_avg = 13;
+  optional double mspt_p95 = 14;
+  optional double mspt_p99 = 15;
+}
+
+// ObservedRegionWorldMetric 是按世界汇总的 observed-region 指标；缺测字段保持未设置。
+message ObservedRegionWorldMetric {
+  string world_name = 1;
+  optional int32 player_count = 2;
+  optional int32 entity_count = 3;
+  optional int32 chunk_count = 4;
+  optional int64 sample_count = 5;
+  optional double tps_avg = 6;
+  optional double tps_p95 = 7;
+  optional double tps_p99 = 8;
+  optional double mspt_avg = 9;
+  optional double mspt_p95 = 10;
+  optional double mspt_p99 = 11;
+  optional int32 active_regions = 12;
 }

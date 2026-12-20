@@ -80,6 +80,25 @@ func TestSendCommandAndWait_Timeout(t *testing.T) {
 	assert.Less(t, time.Since(start), 2*time.Second) // 确实在超时附近返回，未永久阻塞
 }
 
+func TestProbeReadReceiptIsPrivate(t *testing.T) {
+	s := NewPluginBridgeServer(testSecret)
+	var events []PluginEvent
+	s.SetEventHandler(func(e PluginEvent) { events = append(events, e) })
+	sess := &PluginSession{InstanceID: "sample", pending: make(map[string]chan CommandResult)}
+	const id = "probe-read:sample"
+	pending := sess.registerPending(id)
+	frame := bridgeMessage{Type: "event", Event: "command_result", Data: json.RawMessage(`{"requestId":"probe-read:sample","success":true,"output":"sample"}`)}
+	wire, err := json.Marshal(frame)
+	require.NoError(t, err)
+	s.dispatchFrame(sess, frame, wire, true)
+	require.Len(t, pending, 1)
+	require.Equal(t, "sample", (<-pending).Output)
+	sess.unregisterPending(id)
+	// 超时或重发到达时已无等待者，仍不允许把回执扇出到普通事件通道。
+	s.dispatchFrame(sess, frame, wire, false)
+	require.Empty(t, events)
+}
+
 // 确保 command_result 也作为 PluginEvent 冒泡（观测用），不被 pending 路由吞掉。
 func TestCommandResult_AlsoBubbles(t *testing.T) {
 	s := NewPluginBridgeServer(testSecret)
