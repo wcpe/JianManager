@@ -296,9 +296,15 @@ func withAnnotations(s toolSpec) ToolDef {
 		return def
 	}
 	ann := map[string]any{
-		"readOnlyHint":    d.IsReadOnly(),
-		"destructiveHint": d.IsDestructive(),
-		"openWorldHint":   false,
+		"readOnlyHint":        d.IsReadOnly(),
+		"destructiveHint":     d.IsDestructive(),
+		"openWorldHint":       false,
+		"riskLevel":           d.RiskLevel,
+		"approvalMode":        d.ApprovalMode,
+		"outputClass":         d.OutputClass,
+		"resourceType":        d.ResourceType,
+		"capability":          d.V2Capability,
+		"requiredPermissions": d.RequiredPermissions,
 	}
 	// 破坏性操作需要服务端精确确认参数时，把确认字段一并告知客户端。
 	if d.RequiresConfirm && s.ConfirmField != "" {
@@ -444,7 +450,7 @@ func CallTool(ctx context.Context, deps ToolDeps, p *service.AgentPrincipal, nam
 		if err != nil {
 			return toolForbidden(err)
 		}
-		return toolOK(list)
+		return toolOK(projectMCPInstances(list))
 
 	case "agent_get_instance":
 		id, e := requireID(args)
@@ -462,7 +468,7 @@ func CallTool(ctx context.Context, deps ToolDeps, p *service.AgentPrincipal, nam
 		// 仅在真正会把它序列化出去的 get_instance 路径附加，不塞回 ResolveInstanceTarget，
 		// 以免启停/命令等所有实例级动作都携带无用字段。
 		service.AttachCapabilities(inst)
-		return toolOK(inst)
+		return toolOK(projectMCPInstance(inst))
 
 	case "agent_get_instance_metrics":
 		id, e := requireID(args)

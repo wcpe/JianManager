@@ -52,10 +52,13 @@ var agentCapabilitiesForPermissions = map[string][]string{
 	"node.read":   {AgentCapabilityNodeRead, AgentCapabilityObservabilityRead},
 	"node.manage": {AgentCapabilityNodeRead, AgentCapabilityNodeOperate},
 
-	// 观测
+	// 观测与平台摘要
 	"log.read":     {AgentCapabilityObservabilityRead},
 	"monitor.read": {AgentCapabilityObservabilityRead},
 	"stats.read":   {AgentCapabilityObservabilityRead},
+	"task.read":    {AgentCapabilityTaskRead},
+	"alert.read":   {AgentCapabilityAlertRead},
+	"system.read":  {AgentCapabilitySystemRead},
 
 	// 文件/配置读有独立能力：instance.read 只看实例元数据，不能绕过面板 file.read 读内容。
 	"file.read":  {AgentCapabilityFileRead},
@@ -99,6 +102,9 @@ var capabilityRequiredPermissions = map[string][]string{
 	AgentCapabilityBotManage:           {"bot.manage"},
 	AgentCapabilityBotLoad:             {"bot.manage"},
 	AgentCapabilityObservabilityRead:   {"monitor.read", "log.read", "stats.read"},
+	AgentCapabilitySystemRead:          {"system.read", "instance.read"},
+	AgentCapabilityTaskRead:            {"task.read"},
+	AgentCapabilityAlertRead:           {"alert.read"},
 }
 
 // RequiredPermissionsForCapability 返回能力对应的 RBAC 权限节点候选。

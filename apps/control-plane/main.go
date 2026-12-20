@@ -1189,6 +1189,7 @@ func main() {
 	settingsSvc.ApplyDebugBaseline()
 
 	r := router.Setup(&router.Services{
+		DevMode:        cfg.Server.DevMode,
 		Auth:           authSvc,
 		User:           userSvc,
 		Group:          groupSvc,

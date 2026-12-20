@@ -49,6 +49,11 @@ type AssistantToolDescriptor struct {
 	// Category 从工具名前缀派生（instance / node / file / config / bot / ...），
 	// 用于 search_tools 的粗筛，省掉模型瞎猜关键词。
 	Category string `json:"category"`
+	// RiskLevel、ApprovalMode、OutputClass 从 MCP action catalog 投影，供助手计划时展示风险。
+	RiskLevel           string   `json:"riskLevel"`
+	ApprovalMode        string   `json:"approvalMode"`
+	OutputClass         string   `json:"outputClass"`
+	RequiredPermissions []string `json:"requiredPermissions,omitempty"`
 }
 
 // AssistantToolDetail 工具的完整定义（按需取）。

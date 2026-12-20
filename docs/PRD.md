@@ -690,6 +690,10 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-586 | Magic UI 引入与动效体系（feat）：引入 Magic UI 组件库，建立动效 token 体系并落地主要页面。**验收**：博物馆演示分区覆盖；主要页面动效真机浏览验收 → `docs/specs/magicui-motion-system.md` | P2 | ✅ 已交付
 | FR-587 | 图表体系升级：全量 tooltip 与十字轴时间点钻取（feat，需 spec）：所有实例图表带 tooltip 图标说明，支持横纵轴十字线查看任意时间点数据。**验收**：实例页全部图表可十字钻取某时间点数值 → `docs/specs/chart-drilldown-system.md` | P1 | ✅ 已交付
 | FR-588 | 交互质感体系：全局焦点兜底消灭浏览器黑框、手写控件 hover/过渡统一、操作质感抛光 | P1 | ✅ 已交付
+| FR-600 | MCP 运维总览与统一调用者 subject：按用户 RBAC 与 Agent Token scope 交集查询节点、实例状态、任务和告警，新增有界系统总览 [规格][s205] | P1 | 🔨 开发中 |
+| FR-601 | MCP action/capability/resource/风险 catalog：统一工具 annotations、助手投影和 task/alert/system 权限元数据，保持 V1/V2 兼容 [规格][s205] | P1 | 🔨 开发中 |
+| FR-600 | MCP 运维总览与统一调用者 subject：按用户 RBAC 与 Agent Token scope 交集查询节点、实例状态、任务和告警，新增有界系统总览 [规格][s205] | P1 | 🔨 开发中 |
+| FR-601 | MCP action/capability/resource/风险 catalog：统一工具 annotations、助手投影和 task/alert/system 权限元数据，保持 V1/V2 兼容 [规格][s205] | P1 | 🔨 开发中 |
 ### 范围外（后续版本，暂不纳入 V1）
 
 | 编号 | 需求 | 预计版本 |
@@ -1097,3 +1101,5 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 [s202]: specs/folia-observed-region/spec.md
 [s203]: specs/serverprobe-diagnostics/spec.md
 [s204]: specs/instance-console-redesign/spec.md
+[s205]: specs/mcp-ops-governance/spec.md
+[s205]: specs/mcp-ops-governance/spec.md

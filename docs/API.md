@@ -5065,3 +5065,10 @@ Control Plane 内嵌 MCP 网关（最小 JSON-RPC over HTTP，无第三方 MCP S
   "details": { "maxInstances": 10, "currentInstances": 10 }
 }
 ```
+
+
+### MCP 运维总览与 action catalog（FR-600 / FR-601）
+
+新增只读工具：`cluster_overview`、`list_tasks`、`list_alerts`、`system_overview`。Agent Token、OAuth 和助手委托统一按调用者 subject 计算：用户 RBAC 决定可见资源，持久化 Agent Token 的 instance/node scope 进一步取交集。任务与告警摘要分别需要 `task.read` / `alert.read` RBAC 节点；输出只包含有界聚合和固定摘要。
+
+MCP `tools/list` 的 annotations 和助手工具目录由 `AgentActionDescriptor` 派生风险级别、审批模式、输出分类、资源类型、能力和所需 RBAC 权限。开发模式只绕过审批出票，仍要求有效身份、scope、能力和危险操作精确确认；配置、文件、插件和 secret 的实际敏感投影属于后续治理批次。

@@ -32,13 +32,17 @@ func init() {
 func assistantToolCatalogForService() []service.AssistantToolDescriptor {
 	out := make([]service.AssistantToolDescriptor, 0, len(allToolSpecs))
 	for _, spec := range allToolSpecs {
+		d, _ := service.DescribeAgentAction(spec.Action)
 		out = append(out, service.AssistantToolDescriptor{
-			Name:      spec.Def.Name,
-			Summary:   spec.Def.Description,
-			Operation: operationOfAction(spec.Action),
-			// 写类必须确认（与的不变量一致）；只读自动执行。
-			RequiresConfirm: operationOfAction(spec.Action) != service.AgentOperationRead,
-			Category:        service.AssistantToolCategoryOf(spec.Def.Name),
+			Name:                spec.Def.Name,
+			Summary:             spec.Def.Description,
+			Operation:           operationOfAction(spec.Action),
+			RequiresConfirm:     operationOfAction(spec.Action) != service.AgentOperationRead,
+			Category:            service.AssistantToolCategoryOf(spec.Def.Name),
+			RiskLevel:           d.RiskLevel,
+			ApprovalMode:        d.ApprovalMode,
+			OutputClass:         d.OutputClass,
+			RequiredPermissions: d.RequiredPermissions,
 		})
 	}
 	return out
@@ -51,13 +55,18 @@ func assistantToolDetailForService(name string) (service.AssistantToolDetail, bo
 			continue
 		}
 		op := operationOfAction(spec.Action)
+		d, _ := service.DescribeAgentAction(spec.Action)
 		return service.AssistantToolDetail{
 			AssistantToolDescriptor: service.AssistantToolDescriptor{
-				Name:            spec.Def.Name,
-				Summary:         spec.Def.Description,
-				Operation:       op,
-				RequiresConfirm: op != service.AgentOperationRead,
-				Category:        service.AssistantToolCategoryOf(spec.Def.Name),
+				Name:                spec.Def.Name,
+				Summary:             spec.Def.Description,
+				Operation:           op,
+				RequiresConfirm:     op != service.AgentOperationRead,
+				Category:            service.AssistantToolCategoryOf(spec.Def.Name),
+				RiskLevel:           d.RiskLevel,
+				ApprovalMode:        d.ApprovalMode,
+				OutputClass:         d.OutputClass,
+				RequiredPermissions: d.RequiredPermissions,
 			},
 			Parameters: spec.Def.InputSchema,
 		}, true
@@ -167,14 +176,19 @@ func assistantToolMetaForService(name string) (*service.AssistantToolAction, boo
 			return nil, false
 		}
 		op := operationOfAction(spec.Action)
+		d = d.WithDerivedMetadata()
 		return &service.AssistantToolAction{
-			Name:            spec.Def.Name,
-			Action:          spec.Action,
-			Capability:      d.V2Capability,
-			ResourceType:    d.ResourceType,
-			Operation:       op,
-			RequiresConfirm: op != service.AgentOperationRead,
-			Description:     spec.Def.Description,
+			Name:                spec.Def.Name,
+			Action:              spec.Action,
+			Capability:          d.V2Capability,
+			ResourceType:        d.ResourceType,
+			Operation:           op,
+			RequiresConfirm:     op != service.AgentOperationRead,
+			Description:         spec.Def.Description,
+			RiskLevel:           d.RiskLevel,
+			ApprovalMode:        d.ApprovalMode,
+			OutputClass:         d.OutputClass,
+			RequiredPermissions: d.RequiredPermissions,
 		}, true
 	}
 	return nil, false
