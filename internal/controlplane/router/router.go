@@ -469,6 +469,9 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 
 		instanceHandler := NewInstanceHandler(svcs.Instance, svcs.Authz)
 		instanceHandler.RegisterRoutes(permRead("instance.read"))
+		if svcs.Business != nil {
+			NewProbeRegionHandler(svcs.Business, svcs.Authz).RegisterRoutes(protected)
+		}
 
 		// 平台审批中心（493）。
 		//

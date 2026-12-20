@@ -650,6 +650,29 @@
   - `playerNamesPartial=true`：名单取自 SLP `players.sample`（弱信息、可能不完整、非实名）；实名名单只认 Query（此时为 false）。
   - `sourceMask` 本拍命中来源位：`1`=探针、`2`=SLP、`4`=Query（可位或，如 `3`=探针+SLP）；供前端标注数据来源。
 
+### GET /api/v1/instances/:id/metrics/observed-regions
+- **描述**: 读取实例最新的 Folia observed-region 快照。数据经现有 `core.mcp` ServerProbe 桥获取，CP 只返回有界的区域聚合字段，不透传原始探针 JSON。
+- **关联 FR**: FR-583
+- **权限**: `instance.read`（且须可访问该实例）
+- **响应**:
+  ```json
+  {
+    "observedRegionsAvailable": true,
+    "observedRegionsFreshness": "fresh",
+    "observedRegions": [{
+      "worldName": "world", "foliaRegionId": 12, "regionSequence": 4,
+      "observed": true, "centerChunkX": 10, "centerChunkZ": -4,
+      "playerCount": 1, "entityCount": 23, "chunkCount": 49, "sampleCount": 120,
+      "tpsAvg": 19.8, "tpsP95": 18.4, "tpsP99": 17.9,
+      "msptAvg": 12.5, "msptP95": 18.0, "msptP99": 22.0, "lastSeenMs": 1766188800000
+    }],
+    "observedRegionsTruncated": false,
+    "collectedAt": "2026-12-20T00:00:00Z"
+  }
+  ```
+- **降级**: 非 Folia=`freshness:not_folia`；探针未部署/未连接/超时分别返回 `available=false` 与 `reasonCode`，不使用伪 0；空区域集合且 `available=true` 表示当前没有已观测区域。
+- **错误**: 403 `FORBIDDEN`；404 `NOT_FOUND`；400 `INVALID_REQUEST`
+
 ### GET /api/v1/instances/:id/env
 - **描述**: 实例环境（FR-344 环境变量页签）：`configured`=自定义启动环境变量（可编辑源，解自 `instance.EnvVars`，恒返回）；`runtime`=运行中 JVM 进程实际环境（含继承 PATH/JAVA_HOME，Worker 经 gopsutil 读 Linux `/proc/pid/environ`，只读），实例未运行 / 平台受限（Windows 等）时 `runtimeAvailable=false` + `note`。上区编辑复用 `PUT /instances/:id`（`envVars`），启动时 Worker 物化为 `<workDir>/.env`（单向生成物）
 - **关联 FR**: FR-344

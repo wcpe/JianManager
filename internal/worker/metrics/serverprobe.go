@@ -15,15 +15,16 @@ import (
 // `/metrics` 暴露 TPS/MSPT/JVM/线程/世界等指标；Worker 周期抓取本机端点并解析为本快照，
 // 取代此前基于 RCON `list`/`tps` 文本解析的粗指标。
 type ProbeSnapshot struct {
-	TPS           float64              // serverprobe_tps{window="1m"}
-	MSPTAvgMillis float64              // serverprobe_mspt_seconds{quantile="avg"} 转毫秒
-	PlayersOnline int32                // serverprobe_players_online（代理端回退 proxy_players_online）
-	HeapUsedBytes int64                // serverprobe_heap_used_bytes
-	HeapMaxBytes  int64                // serverprobe_heap_max_bytes
-	Threads       int32                // serverprobe_threads
-	SystemCPULoad float64              // serverprobe_system_cpu_load（0~1，<0 表示不可用）
-	UptimeSeconds float64              // serverprobe_uptime_seconds
-	Worlds        map[string]WorldStat // 按世界名聚合的世界负载
+	TPS             float64              // serverprobe_tps{window="1m"}
+	MSPTAvgMillis   float64              // serverprobe_mspt_seconds{quantile="avg"} 转毫秒
+	PlayersOnline   int32                // serverprobe_players_online（代理端回退 proxy_players_online）
+	HeapUsedBytes   int64                // serverprobe_heap_used_bytes
+	HeapMaxBytes    int64                // serverprobe_heap_max_bytes
+	Threads         int32                // serverprobe_threads
+	SystemCPULoad   float64              // serverprobe_system_cpu_load（0~1，<0 表示不可用）
+	UptimeSeconds   float64              // serverprobe_uptime_seconds
+	Worlds          map[string]WorldStat // 按世界名聚合的世界负载
+	ObservedRegions []ObservedRegionStat // Folia 已观测 region；非 Folia/缺测时为空
 
 	// GC：cumulative counter，跨收集器（gc 标签）求和。不直接当曲线用，CP 侧据相邻差推导速率。
 	GCCountTotal int64   // Σ serverprobe_gc_count_total{gc=...}
@@ -104,6 +105,7 @@ func parseServerProbeMetrics(text string) *ProbeSnapshot {
 	snap := &ProbeSnapshot{Worlds: map[string]WorldStat{}}
 	// gcTimeVariant 记录 GC 耗时首个命中的指标命名变体（见下方 S2 说明）。
 	gcTimeVariant := ""
+	observedRegionSamples := make([]promSample, 0)
 	sc := bufio.NewScanner(strings.NewReader(text))
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for sc.Scan() {
@@ -113,6 +115,10 @@ func parseServerProbeMetrics(text string) *ProbeSnapshot {
 		}
 		s, ok := parsePromLine(line)
 		if !ok || !strings.HasPrefix(s.name, "serverprobe_") {
+			continue
+		}
+		if strings.HasPrefix(s.name, "serverprobe_folia_observed_region_") {
+			observedRegionSamples = append(observedRegionSamples, s)
 			continue
 		}
 		switch s.name {
@@ -174,6 +180,7 @@ func parseServerProbeMetrics(text string) *ProbeSnapshot {
 			snap.Worlds[s.labels["world"]] = w
 		}
 	}
+	snap.ObservedRegions = parseObservedRegionMetrics(observedRegionSamples)
 	return snap
 }
 

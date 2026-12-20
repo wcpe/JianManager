@@ -81,18 +81,19 @@ func (s *PushedSnapshotStore) Forget(instanceUUID string) {
 //
 // 全部用指针：探针对不可用字段**直接不输出该键**，零值无法区分“真的是 0”与“没给”。
 type PushedMetrics struct {
-	TPS           *float64                   `json:"tps"`
-	MSPTAvgSec    *float64                   `json:"msptAvg"` // 秒，需 *1000 转毫秒
-	MSPTP95Sec    *float64                   `json:"msptP95"` // 秒
-	PlayersOnline *int32                     `json:"playersOnline"`
-	HeapUsed      *int64                     `json:"heapUsed"`
-	HeapMax       *int64                     `json:"heapMax"`
-	Threads       *int32                     `json:"threads"`
-	CPULoad       *float64                   `json:"cpuLoad"`
-	UptimeSeconds *float64                   `json:"uptimeSeconds"`
-	GCCountTotal  *float64                   `json:"gcCountTotal"`
-	GCTimeMillis  *float64                   `json:"gcTimeMillis"`
-	Worlds        map[string]PushedWorldStat `json:"worlds"`
+	TPS             *float64                   `json:"tps"`
+	MSPTAvgSec      *float64                   `json:"msptAvg"` // 秒，需 *1000 转毫秒
+	MSPTP95Sec      *float64                   `json:"msptP95"` // 秒
+	PlayersOnline   *int32                     `json:"playersOnline"`
+	HeapUsed        *int64                     `json:"heapUsed"`
+	HeapMax         *int64                     `json:"heapMax"`
+	Threads         *int32                     `json:"threads"`
+	CPULoad         *float64                   `json:"cpuLoad"`
+	UptimeSeconds   *float64                   `json:"uptimeSeconds"`
+	GCCountTotal    *float64                   `json:"gcCountTotal"`
+	GCTimeMillis    *float64                   `json:"gcTimeMillis"`
+	Worlds          map[string]PushedWorldStat `json:"worlds"`
+	ObservedRegions []PushedObservedRegionStat `json:"observedRegions"`
 
 	// ── 桥自身的中转指标（本通道）─────────────────────────────────
 	//
@@ -114,6 +115,28 @@ type PushedWorldStat struct {
 	LoadedChunks *int64 `json:"loadedChunks"`
 	Entities     *int64 `json:"entities"`
 	TileEntities *int64 `json:"tileEntities"`
+}
+
+// PushedObservedRegionStat 是托管 metric_snapshot 中的 observed-region 快照。
+// 字段使用指针，缺失字段保持为缺测而不是 0。
+type PushedObservedRegionStat struct {
+	WorldName      string   `json:"worldName"`
+	FoliaRegionID  int64    `json:"foliaRegionId"`
+	RegionSequence int64    `json:"regionSequence"`
+	Observed       bool     `json:"observed"`
+	CenterChunkX   int32    `json:"centerChunkX"`
+	CenterChunkZ   int32    `json:"centerChunkZ"`
+	PlayerCount    int32    `json:"playerCount"`
+	EntityCount    int32    `json:"entityCount"`
+	ChunkCount     int32    `json:"chunkCount"`
+	SampleCount    int64    `json:"sampleCount"`
+	TPSAvg         *float64 `json:"tpsAvg"`
+	TPSP95         *float64 `json:"tpsP95"`
+	TPSP99         *float64 `json:"tpsP99"`
+	MSPTAvgSec     *float64 `json:"msptAvg"`
+	MSPTP95Sec     *float64 `json:"msptP95"`
+	MSPTP99Sec     *float64 `json:"msptP99"`
+	LastSeenMs     int64    `json:"lastSeenMs"`
 }
 
 // ProbeSnapshotFromPushed 把推送的 metrics 对象转换为 [ProbeSnapshot]。
@@ -212,6 +235,37 @@ func ProbeSnapshotFromPushed(raw json.RawMessage) (ProbeSnapshot, bool) {
 			stat.TileEntities = *w.TileEntities
 		}
 		snap.Worlds[name] = stat
+	}
+	for _, region := range m.ObservedRegions {
+		stat := ObservedRegionStat{
+			WorldName:      region.WorldName,
+			FoliaRegionID:  region.FoliaRegionID,
+			RegionSequence: region.RegionSequence,
+			Observed:       region.Observed,
+			CenterChunkX:   region.CenterChunkX,
+			CenterChunkZ:   region.CenterChunkZ,
+			PlayerCount:    region.PlayerCount,
+			EntityCount:    region.EntityCount,
+			ChunkCount:     region.ChunkCount,
+			SampleCount:    region.SampleCount,
+			TPSAvg:         region.TPSAvg,
+			TPSP95:         region.TPSP95,
+			TPSP99:         region.TPSP99,
+			LastSeenMs:     region.LastSeenMs,
+		}
+		if region.MSPTAvgSec != nil {
+			value := *region.MSPTAvgSec * 1000
+			stat.MSPTAvgMillis = &value
+		}
+		if region.MSPTP95Sec != nil {
+			value := *region.MSPTP95Sec * 1000
+			stat.MSPTP95Millis = &value
+		}
+		if region.MSPTP99Sec != nil {
+			value := *region.MSPTP99Sec * 1000
+			stat.MSPTP99Millis = &value
+		}
+		snap.ObservedRegions = append(snap.ObservedRegions, stat)
 	}
 	return snap, true
 }
