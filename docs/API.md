@@ -2758,6 +2758,31 @@
 
 ---
 
+## 世界与插件持久数据备份（FR-606）
+
+> 备份要求实例已停止、路径通过 Worker 安全校验，并使用专用 S3/RustFS 渠道。恢复接口属于后续独立功能。
+
+### GET /api/v1/instances/:id/world-backups/policy
+- **权限**：`backup.read` 或 `backup.write`
+- **响应**：策略、修订、下次执行、最近成功摘要；不返回密码值。
+
+### PUT /api/v1/instances/:id/world-backups/policy
+- **权限**：`backup.write`
+- **请求**：`revision`、`enabled`、`storageId`、`worldDirs`、`pluginDirs`、`passwordEnv`、`intervalMinutes`、`keepLast`、`confirmRetention`
+- **语义**：乐观修订校验；路径/渠道/密码引用非法或保留策略未确认时拒绝。
+
+### POST /api/v1/instances/:id/world-backups/runs
+- **权限**：`backup.write`
+- **响应**：202 `{ runId, taskId }`
+- **语义**：手动提交异步备份；实例运行、状态未知、节点不支持或已有在途操作时不产生副作用并返回结构化错误。
+
+### GET /api/v1/instances/:id/world-backups/runs
+- **权限**：`backup.read` 或 `backup.write`
+- **查询**：`page`、`pageSize`
+- **响应**：运行记录、快照摘要、文件/逻辑/新增字节、保留结果和错误码；密码和仓库凭据不返回。
+
+---
+
 ## 运行时与制品全局页（FR-082 / FR-301）
 
 > 聚合端点，给「运行时与制品」全局页一次性提供 JDK 矩阵 + 引用关系 + 制品占用/去重/冷热统计；

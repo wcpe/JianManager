@@ -88,6 +88,8 @@ export interface InstanceBackupSegmentProps {
   onToggleSchedule: (payload: { id: number; enabled: boolean }) => Promise<void>
   /** 删除定时任务。 */
   onDeleteSchedule: (scheduleId: number) => Promise<void>
+  /** 直达本实例的世界备份策略与记录。 */
+  worldBackupLink?: ReactNode
   /** 「去创建定时任务」链接（路由由外壳给）。 */
   createScheduleLink: ReactNode
   /** 提示通道。 */
@@ -98,8 +100,9 @@ export default function InstanceBackupSegment(props: InstanceBackupSegmentProps)
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2 xl:flex-row">
       {/* 左栏 62%：备份记录横向要 7 列、纵向要行数，是本页的主列表。 */}
-      <div className="flex flex-none flex-col xl:min-h-0 xl:flex-[1.6]">
+      <div className="flex flex-none flex-col gap-2 xl:min-h-0 xl:flex-[1.6]">
         <BackupsPanel {...props} />
+        {props.worldBackupLink && <div>{props.worldBackupLink}</div>}
       </div>
 
       {/* 右栏 38%：定时任务。xl 以下退成整页纵向堆叠，权重只在 xl 生效——

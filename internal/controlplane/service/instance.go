@@ -1435,7 +1435,7 @@ func longOpInFlightGate(db *gorm.DB, instanceID uint) error {
 	err := db.Model(&model.Task{}).
 		Where("instance_id = ? AND kind IN ? AND state IN ?",
 			instanceID,
-			[]string{model.TaskKindProvision, model.TaskKindBinaryProvision, model.TaskKindImport, model.TaskKindClone},
+			[]string{model.TaskKindProvision, model.TaskKindBinaryProvision, model.TaskKindImport, model.TaskKindClone, model.TaskKindWorldBackup},
 			[]model.TaskState{model.TaskStatePending, model.TaskStateRunning}).
 		Order("id").
 		Pluck("kind", &kinds).Error
@@ -1443,6 +1443,8 @@ func longOpInFlightGate(db *gorm.DB, instanceID uint) error {
 		return nil // 查询异常不阻断正常启动
 	}
 	switch kinds[0] {
+	case model.TaskKindWorldBackup:
+		return fmt.Errorf("实例正在执行世界备份，请等待备份任务完成后再启动")
 	case model.TaskKindImport:
 		return fmt.Errorf("实例正在导入中（目录搬迁未完成），请等待任务中心的导入任务完成后再启动")
 	case model.TaskKindClone:
