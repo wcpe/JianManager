@@ -1622,6 +1622,22 @@
 
 ## 配置管理
 
+### GitHub 配置源（FR-589）
+
+前四个管理接口要求登录且有效权限为 `IsPlatformAdmin`。绑定、停用和手动同步写入审计。字段定义与错误码见[接口契约](specs/github-config-source/api.md)。通知入口独立验签。
+
+| 请求 | 输入与成功响应 |
+|---|---|
+| GET `/api/v1/gitops/source` | `200 Source`，未绑定时返回 JSON `null` |
+| PUT `/api/v1/gitops/source` | `Binding` 完整替换，初次传 `revision=0`，返回 `200 Source`。启用后异步检查 |
+| GET `/api/v1/gitops/source/branches` | `owner`、`repo`、可空的 `tokenEnv`、从 1 起的 `page`，每页 50 个，返回 `200 {branches: string[], hasMore: boolean}` |
+| POST `/api/v1/gitops/source/sync` | 无请求体，返回 `202 {accepted:true}`，同步中合并后续检查 |
+| POST `/api/v1/gitops/github/webhook` | `X-GitHub-Event`、`X-Hub-Signature-256`、`X-GitHub-Delivery` 和原始 JSON，最多 2 MiB。验签通过返回 `202 {accepted:boolean}`，只有匹配仓库和完整分支的 push 唤醒主动检查 |
+
+`Binding` 包含 `revision`、`owner`、`repo`、`branch`、`enabled`、`pollSeconds`（30～3600 的整数）、`tokenEnv`、`webhookEnv`。两个引用可传空字符串，非空时限定 `JM_GITOPS_TOKEN_` 与 `JM_GITOPS_WEBHOOK_` 前缀，后缀仅允许大写字母、数字和下划线。`Source` 额外返回 `state`（pending、syncing、ready、error、disabled）、`trigger`（binding、manual、webhook、poll 或空）、`lastAttemptAt`、`lastSuccessAt`（RFC3339 或 null）、`commit`、`tree` 和 `lastErrorCode`。失败时的版本仅代表上次成功观测。
+
+错误体为 `{error:string, message?:string}`。管理及通知认证失败为 401，权限不足为 403。参数非法为 `400 INVALID_REQUEST`，未绑定或通知未启用为 `404 NOT_FOUND`，版本冲突或已停用为 `409 SOURCE_CHANGED` 或 `409 SOURCE_DISABLED`，通知超限为 `413 PAYLOAD_TOO_LARGE`，引用不可用为 `422 REFERENCE_UNAVAILABLE`。查询分支失败为 502，检查异常通过 `lastErrorCode` 呈现，区分 `GITHUB_TIMEOUT`、`GITHUB_UNAVAILABLE`、`GITHUB_AUTH`、`GITHUB_RATE_LIMITED`、`BRANCH_NOT_FOUND`、`GITHUB_INVALID_RESPONSE` 及 `REFERENCE_UNAVAILABLE`。内部错误为 `500 INTERNAL_ERROR`。
+
 > 配置引擎（FR-031）在工作目录内读写配置文件并维护**配置版本**（`instance_config_versions`，与文件版本分离）：保留注释的多格式读写、schema 表单/文本双模式、跨文件一致性校验、版本 diff/回滚。配置读写经 gRPC 委托 Worker。前端「配置」段复用 FR-070 资源管理器组件（左树右内容/编辑器 + 交互全集），叠加 schema 双模式编辑、收藏与配置版本（FR-071）。
 
 ### GET /api/v1/instances/:id/configs/discover

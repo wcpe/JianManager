@@ -67,6 +67,7 @@ const POST_FREEZE_NAV_ENTRIES: CollectedEntry[] = [
   // 一级路由此膨胀；现已收敛为单页 3 Tab 的两级路由 /probe/managed
   //（配置与下发 / 对账矩阵 / 下发历史）。旧路径保留为路由重定向，不再进导航。
   { to: '/probe/managed', labelKey: 'nav.probeManaged', perm: 'instance.read' },
+  { to: '/gitops/source', labelKey: 'nav.gitHubSource', perm: [] },
 ]
 /** 冻结后新增的导航目的地路径集合。 */
 const POST_FREEZE_NAV_PATHS = new Set(POST_FREEZE_NAV_ENTRIES.map((e) => e.to))
@@ -287,12 +288,12 @@ describe('workspace-navigation：四工作区 × 组 × 页面（阶段 5）', (
           {
             key: 'obsAutomation',
             labelKey: 'nav.automationGovernance',
-            // 末尾两项是冻结后新增（见 POST_FREEZE_NAV_ENTRIES）：探针托管配置与对账矩阵
-            // 与既有配置页同组——运维找「配置」时不必跨工作区。
+            // 配置源和探针托管与既有配置页同组。
             pages: [
               '/tasks',
               '/schedules',
               '/backups',
+              '/gitops/source',
               '/config-baselines',
               '/config-files',
               '/config-adopt',
@@ -343,19 +344,26 @@ describe('workspace-navigation：四工作区 × 组 × 页面（阶段 5）', (
     ])
   })
 
-  it('登记条数对账 CSV：50 条进工作区 + 3 条认证页 = 53；三层结构无 sections', () => {
+  it('仅平台管理员能看到配置源，授予全部可委派节点也不能显示', () => {
+    const source = { to: '/gitops/source', labelKey: 'nav.gitHubSource' }
+    expect(flatWorkspaceItems(new Set(), true)).toContainEqual(source)
+    expect(flatWorkspaceItems(ROLE_PLATFORM_ADMIN)).toContainEqual(source)
+    expect(flatWorkspaceItems(adminNodes, false)).not.toContainEqual(source)
+    expect(flatWorkspaceItems(ROLE_MEMBER)).not.toContainEqual(source)
+  })
+
+  it('登记条数对账 CSV：51 条进工作区 + 3 条认证页 = 54；三层结构无 sections', () => {
     // 三层结构：工作区 → 组 → 页面；组是容器（无自身 to、无二级 sections）
     expect(WORKSPACE_GROUP_LIST.every((g) => g.to === undefined)).toBe(true)
     expect(WORKSPACE_GROUP_LIST.every((g) => g.sections === undefined)).toBe(true)
     expect(WORKSPACE_GROUP_LIST.every((g) => (g.children?.length ?? 0) > 0)).toBe(true)
 
-    // 工作区 → 组 → 页面数（对齐 CSV 的 3/3/3、3/3/1、2/1、5 分类；
-    // observability 的 13 里含冻结后新增的 1 条（探针托管总控），见 POST_FREEZE_NAV_ENTRIES）
+    // 观测与自动化含冻结后新增的探针托管和配置源。
     expect(
       WORKSPACES.map((w) => [w.key, w.groups.length, w.groups.reduce((n, g) => n + (g.children?.length ?? 0), 0)]),
     ).toEqual([
       ['ops', 3, 11],
-      ['observability', 3, 13],
+      ['observability', 3, 14],
       ['operation', 2, 6],
       ['platform', 5, 20],
     ])
@@ -376,8 +384,8 @@ describe('workspace-navigation：四工作区 × 组 × 页面（阶段 5）', (
       '四类路径互不相交且覆盖全部登记项',
     ).toBe(allPaths.length)
 
-    // 53 = 45 导航（41 旧 + 3 自助入口 + 1 冻结后新增） + 5 子路由 + 3 认证页
-    expect(allPaths.length + AUTH_ROUTE_PATHS.length).toBe(53)
+    // 54 = 46 导航（41 旧 + 3 自助入口 + 2 冻结后新增） + 5 子路由 + 3 认证页
+    expect(allPaths.length + AUTH_ROUTE_PATHS.length).toBe(54)
 
     // 组 key 全局唯一（折叠态 / 图标映射按 key 记账）
     const groupKeys = WORKSPACE_GROUP_LIST.map((g) => g.key)
@@ -437,9 +445,7 @@ describe('workspace-navigation：四工作区 × 组 × 页面（阶段 5）', (
     }
   })
 
-  it('路由零遗漏：新层包含旧导航全部 41 条，其余恰为 5 条子路由 + 2 条新增导航', () => {
-    // 管理员全开：旧层 41 条导航目的地；新层 = 41 + 5 子路由 + 2 新增导航
-    //（/my-tokens 无 perm 自助入口 + /probe/managed 冻结后新增）
+  it('管理员可访问全部旧导航、子路由和已登记的新增导航', () => {
     const oldAdminPaths = oldFlatPaths(adminNodes, true)
     expect(oldAdminPaths, '旧层管理员口径应为 41 条').toEqual(OLD_ALL_PATHS)
     expect(flatWorkspaceItems(adminNodes, true).map((i) => i.to)).toEqual(NEW_ALL_PATHS)
