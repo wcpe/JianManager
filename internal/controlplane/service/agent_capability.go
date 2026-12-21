@@ -249,6 +249,21 @@ var agentActionCatalog = map[string]AgentActionDescriptor{
 		RequiredPermissions: []string{"task.read", "alert.read"},
 		Summary:             "汇总系统状态（仅 MCP）",
 	},
+	AgentActionNodeHealthList: {
+		Action: AgentActionNodeHealthList, V2Capability: AgentCapabilityObservabilityRead,
+		ResourceType: AgentResourceNode, Operation: AgentOperationRead,
+		V1Allowed: false, Summary: "列出节点健康摘要（仅 MCP）",
+	},
+	AgentActionInstanceHealthList: {
+		Action: AgentActionInstanceHealthList, V2Capability: AgentCapabilityObservabilityRead,
+		ResourceType: AgentResourceInstance, Operation: AgentOperationRead,
+		V1Allowed: false, Summary: "列出实例健康摘要（仅 MCP）",
+	},
+	AgentActionInstanceProblemSummary: {
+		Action: AgentActionInstanceProblemSummary, V2Capability: AgentCapabilityObservabilityRead,
+		ResourceType: AgentResourceInstance, Operation: AgentOperationRead,
+		V1Allowed: false, Summary: "查看实例问题摘要（仅 MCP）",
+	},
 	AgentActionInstanceStart: {
 		Action: AgentActionInstanceStart, V2Capability: AgentCapabilityInstanceLife,
 		ResourceType: AgentResourceInstance, Operation: AgentOperationWrite,

@@ -151,6 +151,11 @@ const (
 	AgentActionPluginToggle          = "agent.plugin_toggle"
 	AgentActionPluginDelete          = "agent.plugin_delete"
 
+	// FR-611 MCP 排查只读摘要 action；只返回固定字段投影，不透传底层回执。
+	AgentActionNodeHealthList         = "agent.node_health_list"
+	AgentActionInstanceHealthList     = "agent.instance_health_list"
+	AgentActionInstanceProblemSummary = "agent.instance_problem_summary"
+
 	// ServerProbe 诊断代理 action（经探针桥下发）。
 	//
 	// 为什么要走 MCP 代理而不是让调用方直连探针：托管模式下探针**零监听**，

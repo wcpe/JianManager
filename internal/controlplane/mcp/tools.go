@@ -67,6 +67,8 @@ type ToolDeps struct {
 	// AssistantOverview 助手概览类只读：集群概览 / 任务 / 告警的聚合摘要。
 	// 按调用者 RBAC 收敛；nil 时三个概览工具返回「服务不可用」。
 	AssistantOverview *service.AssistantOverviewService
+	// Diagnostics MCP 排查只读摘要；nil 时诊断工具返回「排查服务不可用」。
+	Diagnostics *service.AgentDiagnosticsService
 	// 内容运维依赖；nil 时对应工具返回中文「服务不可用」。
 	File        *service.FileService
 	FileVersion *service.FileVersionService
