@@ -44,12 +44,15 @@ const ALL_NODES = [
   'monitor.read', 'log.read', 'stats.read', 'alert.read', 'alert.manage', 'notification.read',
   'template.read', 'template.manage', 'channel.read', 'channel.write', 'dist.publish', 'dist.ops.read', 'dist.ops.write',
   'agent.token.read', 'agent.token.manage', 'agent.mcp.read', 'agent.calllog.read',
+  'workspace.read', 'workspace.write', 'workspace.push',
   'network.read', 'network.manage', 'player.read', 'player.manage', 'super.read', 'director.read',
 ]
 
-const SEED_BY_ROLE_KEY: Record<string, string[]> = {
+type SystemRole = 'platform_admin' | 'group_admin' | 'group_operator' | 'group_viewer' | 'member'
+const SEED_BY_ROLE_KEY: Record<SystemRole, string[]> & Record<string, string[]> = {
   platform_admin: [...ALL_NODES],
   group_admin: [
+    'workspace.read', 'workspace.write', 'workspace.push',
     'instance.read', 'instance.create', 'instance.write', 'instance.operate', 'instance.delete',
     'instance.launchspec.write', 'instance.business.write', 'file.read', 'file.write', 'terminal.access',
     'bot.read', 'bot.manage', 'backup.read', 'backup.write', 'schedule.read', 'schedule.write',
@@ -58,6 +61,7 @@ const SEED_BY_ROLE_KEY: Record<string, string[]> = {
     'group.read', 'group.member.write', 'super.read', 'director.read',
   ],
   group_operator: [
+    'workspace.read', 'workspace.write',
     'instance.read', 'instance.write', 'instance.operate', 'instance.create', 'instance.delete',
     'file.read', 'file.write', 'terminal.access', 'bot.read', 'bot.manage',
     'backup.read', 'backup.write', 'schedule.read', 'schedule.write', 'task.read', 'task.manage',
@@ -65,6 +69,7 @@ const SEED_BY_ROLE_KEY: Record<string, string[]> = {
     'player.read', 'network.read', 'super.read', 'director.read', 'group.read',
   ],
   group_viewer: [
+    'workspace.read',
     'instance.read', 'file.read', 'bot.read', 'backup.read', 'schedule.read', 'task.read',
     'monitor.read', 'log.read', 'stats.read', 'alert.read', 'notification.read',
     'player.read', 'network.read', 'group.read',
@@ -170,6 +175,9 @@ const CATALOG = [
     domain: 'workspace',
     label: '工作区',
     nodes: [
+      { id: 'workspace.read', label: 'GitOps 工作区读取' },
+      { id: 'workspace.write', label: 'GitOps 工作区编辑' },
+      { id: 'workspace.push', label: 'GitOps 工作区推送', risk: true },
       { id: 'network.read', label: '网络读取' },
       { id: 'network.manage', label: '网络管理' },
       { id: 'player.read', label: '玩家读取' },
