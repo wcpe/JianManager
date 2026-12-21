@@ -50,7 +50,15 @@ func approvalResultDeps(t *testing.T, resultJSON string) (ToolDeps, *model.Appro
 func TestApprovalGet_ReturnsTransferTicketResult(t *testing.T) {
 	future := time.Now().Add(3 * time.Minute).UTC().Format(time.RFC3339Nano)
 	deps, ticket := approvalResultDeps(t,
-		`{"ticket":"tk-abc","direction":"upload","path":"plugins/folia.jar","expiresAt":"`+future+`"}`)
+		`{"ticket":"tk-abc","direction":"upload","path":"plugins/folia.jar","expiresAt":"`+future+`",`+
+			`"uploadEndpoint":"private-endpoint","extra":{"diagnostic":"private-data"}}`)
+
+	list := CallTool(t.Context(), deps, tokenPrincipal(9), "approval_list", nil)
+	require.False(t, list.IsError, firstText(list))
+	require.NotContains(t, firstText(list), "tk-abc")
+	stored, err := deps.Approval.GetApproval(ticket.ID, nil)
+	require.NoError(t, err)
+	require.Nil(t, stored.ResultConsumedAt, "列表不应标记取件")
 
 	res := CallTool(t.Context(), deps, tokenPrincipal(9), "approval_get",
 		map[string]any{"id": float64(ticket.ID)})
@@ -59,6 +67,46 @@ func TestApprovalGet_ReturnsTransferTicketResult(t *testing.T) {
 	// 核心断言：票据明文能取回。这正是修复前丢失的那一项。
 	require.Contains(t, txt, "tk-abc", "执行产出的票据必须能被申请人事后取回")
 	require.Contains(t, txt, "folia.jar")
+	require.NotContains(t, txt, "private-")
+	var response struct {
+		Result map[string]any `json:"result"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(txt), &response))
+	require.Equal(t, map[string]any{
+		"ticket": "tk-abc", "direction": "upload", "path": "plugins/folia.jar", "expiresAt": future,
+		"uploadEndpoint":   "PUT /api/v1/agent-transfer/upload?ticket=<ticket>",
+		"downloadEndpoint": "GET /api/v1/agent-transfer/download?ticket=<ticket>",
+	}, response.Result)
+	stored, err = deps.Approval.GetApproval(ticket.ID, nil)
+	require.NoError(t, err)
+	require.NotNil(t, stored.ResultConsumedAt)
+}
+
+// TestApprovalGet_IgnoresUnrelatedResults 非传输动作和未成功的传输动作都不得取件或重签。
+func TestApprovalGet_IgnoresUnrelatedResults(t *testing.T) {
+	const expired = `{"ticket":"private-old","direction":"upload","path":"plugins/folia.jar","expiresAt":"2000-01-01T00:00:00Z"}`
+	const live = `{"ticket":"private-live","direction":"upload","path":"plugins/folia.jar","expiresAt":"2099-01-01T00:00:00Z"}`
+	for _, tc := range []struct{ name, action, status, result string }{
+		{"非传输结果", "instance_stop", model.ApprovalStatusSucceeded, `{"diagnostic":"private-data"}`},
+		{"非传输动作附过期票", "instance_stop", model.ApprovalStatusSucceeded, expired},
+		{"失败附过期票", "file_issue_transfer_ticket", model.ApprovalStatusFailed, expired},
+		{"待审附有效票", "mcp.file_issue_transfer_ticket", model.ApprovalStatusPending, live},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, svc, tickets, principal, _, ticket := seedEmptyResultTransferCase(t, tc.action)
+			require.NoError(t, db.Model(ticket).Updates(map[string]any{"status": tc.status, "result_json": tc.result}).Error)
+			deps := ToolDeps{Approval: svc, Transfer: tickets}
+			res := CallTool(t.Context(), deps, principal, "approval_get", map[string]any{"id": float64(ticket.ID)})
+			require.False(t, res.IsError, firstText(res))
+			require.Contains(t, firstText(res), `"status":"`+tc.status+`"`)
+			require.NotContains(t, firstText(res), `"result`)
+			require.NotContains(t, firstText(res), "private-")
+			require.Zero(t, transferTicketRowCount(t, db))
+			stored, err := svc.GetApproval(ticket.ID, nil)
+			require.NoError(t, err)
+			require.Nil(t, stored.ResultConsumedAt)
+		})
+	}
 }
 
 func TestApprovalGet_ReissuesExpiredTransferTicket(t *testing.T) {
@@ -73,6 +121,7 @@ func TestApprovalGet_ReissuesExpiredTransferTicket(t *testing.T) {
 	require.False(t, res.IsError, "取票本身不应失败"+firstText(res))
 	require.NotContains(t, firstText(res), "tk-stale", "过期票据不得原样返回")
 	require.Contains(t, firstText(res), "重新签发失败", "应明确告知重签失败的原因")
+	require.NotContains(t, firstText(res), "传输票据服务不可用", "不透传底层签发错误")
 }
 
 func TestApprovalGet_ResultNotVisibleToOtherToken(t *testing.T) {
@@ -89,14 +138,27 @@ func TestApprovalGet_ResultNotVisibleToOtherToken(t *testing.T) {
 }
 
 func TestApprovalGet_CorruptResultDoesNotHideTicket(t *testing.T) {
-	deps, ticket := approvalResultDeps(t, `{not-json`)
-
-	res := CallTool(t.Context(), deps, tokenPrincipal(9), "approval_get",
-		map[string]any{"id": float64(ticket.ID)})
-	// 结果损坏只是结果不可用，票据状态本身仍必须可见——
-	// 否则申请人会误以为「票没批」而重复提交。
-	require.False(t, res.IsError, firstText(res))
-	require.Contains(t, firstText(res), "已损坏")
+	for name, raw := range map[string]string{
+		"无效格式": `{not-json`,
+		"空值":   `null`,
+		"未知结果": `{"detail":"private-data"}`,
+		"错误类型": `{"ticket":{"extra":"private-data"},"expiresAt":"2099-01-01T00:00:00Z"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			deps, ticket := approvalResultDeps(t, raw)
+			res := CallTool(t.Context(), deps, tokenPrincipal(9), "approval_get",
+				map[string]any{"id": float64(ticket.ID)})
+			// 结果损坏不应隐藏审批状态，否则申请人可能误以为未审批而重复提交。
+			require.False(t, res.IsError, firstText(res))
+			require.Contains(t, firstText(res), "已损坏")
+			require.Contains(t, firstText(res), `"status":"succeeded"`)
+			require.NotContains(t, firstText(res), `"result"`)
+			require.NotContains(t, firstText(res), "private-")
+			stored, err := deps.Approval.GetApproval(ticket.ID, nil)
+			require.NoError(t, err)
+			require.Nil(t, stored.ResultConsumedAt)
+		})
+	}
 }
 
 // TestApprovalGet_ReissuedTicketIsUsable 重签成功的完整路径：过期票换成新票且能真用。
@@ -324,6 +386,22 @@ func TestApprovalGet_RecoveredResultIsPersisted(t *testing.T) {
 		"重复读取应拿到同一张票（未过期时不重签）")
 }
 
+// TestApprovalGet_ConcurrentRecoveryProjectsStoredResult 条件写未命中时同样不能透传库里的结果。
+func TestApprovalGet_ConcurrentRecoveryProjectsStoredResult(t *testing.T) {
+	db, svc, tickets, principal, _, ticket := seedEmptyResultTransferCase(t, "file_issue_transfer_ticket")
+	observed, err := svc.GetApproval(ticket.ID, nil)
+	require.NoError(t, err)
+	// 模拟读到结果为空之后，另一请求率先完成补写。
+	stored := `{"ticket":"tk-first","direction":"upload","path":"plugins/folia.jar","expiresAt":"2099-01-01T00:00:00Z","extra":"private-data"}`
+	require.NoError(t, db.Model(ticket).Update("result_json", stored).Error)
+	out := map[string]any{}
+	appendApprovalResult(ToolDeps{Approval: svc, Transfer: tickets}, principal, observed, out)
+	data, err := json.Marshal(out)
+	require.NoError(t, err)
+	require.Contains(t, string(data), "tk-first")
+	require.NotContains(t, string(data), "private-data")
+}
+
 // TestApprovalGet_RecoveredResultNotVisibleToOtherToken 恢复路径不得成为越权读取的新入口。
 func TestApprovalGet_RecoveredResultNotVisibleToOtherToken(t *testing.T) {
 	_, svc, tickets, principal, _, ticket := seedEmptyResultTransferCase(t, "file_issue_transfer_ticket")
@@ -348,6 +426,7 @@ func TestApprovalGet_EmptyResultWithoutTransferServiceReportsError(t *testing.T)
 	res := CallTool(t.Context(), deps, principal, "approval_get", map[string]any{"id": float64(ticket.ID)})
 	require.False(t, res.IsError, "取票本身不应失败："+firstText(res))
 	require.Contains(t, firstText(res), "重新签发失败", "应明确告知重建失败的原因")
+	require.NotContains(t, firstText(res), "传输票据服务不可用", "不透传底层签发错误")
 }
 
 // TestApprovalGet_EmptyResultForOtherActionStaysEmpty 只有传输票据可重建，其余动作不得凭空造结果。

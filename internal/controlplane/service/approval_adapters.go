@@ -14,7 +14,7 @@ import (
 //
 // ## 为什么集中在这里而不是散在 main.go
 //
-// 19 个高危 action 的参数映射各自不同，逐个散装会出现「某个 action 忘了注册」——
+// 高危动作的参数映射各自不同，逐个散装会出现「某个动作忘了注册」——
 // 而那种遗漏的表现是「批准后失败关闭」，看起来像执行器坏了，实际是装配漏了。
 // 集中一处 + 一个覆盖度测试（`TestAdaptersCoverAllRequiredActions`）能把这类遗漏
 // 变成编译期可见。
@@ -137,13 +137,8 @@ func RegisterApprovalAdapters(ex *ApprovalExecutor, d ApprovalAdapterDeps) []str
 			}
 			return nil
 		})
-		reg(ex, "instance_delete", func(ctx context.Context, t *model.ApprovalTicket, p map[string]any) error {
-			id, err := payloadUint(p, "id")
-			if err != nil {
-				return err
-			}
-			return d.Instance.Delete(id)
-		})
+		reg(ex, "instance_kill", d.confirmedAdapter(AgentActionInstanceKill))
+		reg(ex, "instance_delete", d.confirmedAdapter(AgentActionInstanceDelete))
 		reg(ex, "instance_send_command", func(ctx context.Context, t *model.ApprovalTicket, p map[string]any) error {
 			id, err := payloadUint(p, "id")
 			if err != nil {
@@ -171,16 +166,7 @@ func RegisterApprovalAdapters(ex *ApprovalExecutor, d ApprovalAdapterDeps) []str
 
 	// ── 节点 ──
 	if d.Node != nil {
-		reg(ex, "node_purge_archived", func(ctx context.Context, t *model.ApprovalTicket, p map[string]any) error {
-			// 归档域的永久删除以归档行的 uuid 标识；这里用 target 里的 ID
-			//（票据目标是审批时冻结的，执行时以它为准）。
-			id, err := strconv.ParseUint(t.TargetID, 10, 64)
-			if err != nil || id == 0 {
-				return fmt.Errorf("目标 ID 不合法: %q", t.TargetID)
-			}
-			_, err = d.Node.Purge(uint(id), true)
-			return err
-		})
+		reg(ex, "node_purge_archived", d.confirmedAdapter(AgentActionNodePurgeArchived))
 	}
 
 	// ── 文件 ──
@@ -209,17 +195,7 @@ func RegisterApprovalAdapters(ex *ApprovalExecutor, d ApprovalAdapterDeps) []str
 			}
 			return d.File.WriteFile(id, path, []byte(content))
 		})
-		reg(ex, "file_delete", func(ctx context.Context, t *model.ApprovalTicket, p map[string]any) error {
-			id, err := payloadUint(p, "id")
-			if err != nil {
-				return err
-			}
-			path, err := payloadString(p, "path")
-			if err != nil {
-				return err
-			}
-			return d.File.DeleteFile(id, path)
-		})
+		reg(ex, "file_delete", d.confirmedAdapter(AgentActionFileDelete))
 	}
 
 	if d.FileVersion != nil {
@@ -420,14 +396,7 @@ func RegisterApprovalAdapters(ex *ApprovalExecutor, d ApprovalAdapterDeps) []str
 
 	// ── 快照 / 二进制 ──
 	if d.Snapshot != nil {
-		reg(ex, "instance_snapshot_rollback", func(ctx context.Context, t *model.ApprovalTicket, p map[string]any) error {
-			snapID, err := payloadUint(p, "snapshotId")
-			if err != nil {
-				return err
-			}
-			_, err = d.Snapshot.Rollback(ctx, snapID, t.ApplicantUserID)
-			return err
-		})
+		reg(ex, "instance_snapshot_rollback", d.confirmedAdapter(AgentActionInstanceSnapshotRollback))
 	}
 	if d.BinaryVersion != nil {
 		reg(ex, "instance_binary_upgrade", func(ctx context.Context, t *model.ApprovalTicket, p map[string]any) error {

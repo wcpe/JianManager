@@ -170,7 +170,8 @@ func OAuthReadCapabilities(capabilities []string) []string {
 	out := make([]string, 0, len(capabilities))
 	for _, capability := range capabilities {
 		switch capability {
-		case AgentCapabilityNodeRead, AgentCapabilityInstanceRead, AgentCapabilityFileRead, AgentCapabilityBotRead, AgentCapabilityObservabilityRead:
+		case AgentCapabilityNodeRead, AgentCapabilityInstanceRead, AgentCapabilityFileRead, AgentCapabilityBotRead,
+			AgentCapabilityObservabilityRead, AgentCapabilitySystemRead, AgentCapabilityTaskRead, AgentCapabilityAlertRead:
 			out = append(out, capability)
 		}
 	}

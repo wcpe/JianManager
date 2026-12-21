@@ -30,6 +30,7 @@ import (
 	"github.com/wcpe/JianManager/internal/controlplane/config"
 	"github.com/wcpe/JianManager/internal/controlplane/database"
 	cpembed "github.com/wcpe/JianManager/internal/controlplane/embed"
+	"github.com/wcpe/JianManager/internal/controlplane/gitops"
 	cpgrpc "github.com/wcpe/JianManager/internal/controlplane/grpc"
 	"github.com/wcpe/JianManager/internal/controlplane/logcoord"
 	"github.com/wcpe/JianManager/internal/controlplane/mcp"
@@ -1188,11 +1189,16 @@ func main() {
 	})
 	settingsSvc.ApplyDebugBaseline()
 
+	// 代理覆盖生效后再恢复轮询，避免首轮检查绕过管理员配置的出站代理。
+	gitOpsSvc := gitops.New(db, outboundProvider.Client)
+	defer gitOpsSvc.Close()
+	workspaceSvc := gitops.NewWorkspaceService(db).WithRemote(gitOpsSvc)
 	r := router.Setup(&router.Services{
 		DevMode:        cfg.Server.DevMode,
 		Auth:           authSvc,
 		User:           userSvc,
 		Group:          groupSvc,
+		GitOps:         gitOpsSvc,
 		Permission:     authzSvc.Permissions(),
 		Node:           nodeSvc,
 		NodeProxy:      nodeProxySvc,
@@ -1205,6 +1211,8 @@ func main() {
 		RuntimeLibrary: runtimeLibrarySvc,
 		PMConfig:       pmConfigSvc,
 		Diagnostics:    diagnosticsSvc,
+		// 工作区保留独立的远端授权与操作员边界。
+		GitOpsWorkspace: workspaceSvc,
 		// 进程自身日志诊断的路径提供者（见 /diagnostics/log）。
 		ProcessLogPath: platformLogPath,
 		DockerImage:    dockerImageSvc,

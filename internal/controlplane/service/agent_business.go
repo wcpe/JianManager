@@ -22,7 +22,7 @@ type AgentCapabilityInfo struct {
 }
 
 // AgentCapabilityGroup 能力分类。分类是给「人做选择」用的：
-// 丢一个 15 项平铺清单给人勾，结果往往是全选；分三档之后大多数 key 只需要第一档。
+// 丢一个平铺清单给人勾，结果往往是全选；分三档之后大多数 key 只需要第一档。
 type AgentCapabilityGroup struct {
 	Key          string                `json:"key"`
 	Label        string                `json:"label"`
@@ -48,6 +48,9 @@ func AgentCapabilityCatalog() []AgentCapabilityGroup {
 				{Key: AgentCapabilityObservabilityRead, Label: "观测读取", Description: "指标、日志、崩溃诊断", Operation: AgentOperationRead, Resource: AgentResourceInstance},
 				{Key: AgentCapabilityNodeRead, Label: "节点读取", Description: "节点列表与节点指标", Operation: AgentOperationRead, Resource: AgentResourceNode},
 				{Key: AgentCapabilityBotRead, Label: "Bot 读取", Description: "Bot 列表与运行状态", Operation: AgentOperationRead, Resource: AgentResourceBot},
+				{Key: AgentCapabilitySystemRead, Label: "系统总览", Description: "查看授权范围内的集群和系统聚合状态", Operation: AgentOperationRead, Resource: AgentResourceNone},
+				{Key: AgentCapabilityTaskRead, Label: "任务简报", Description: "查看授权范围内的任务摘要与状态", Operation: AgentOperationRead, Resource: AgentResourceNone},
+				{Key: AgentCapabilityAlertRead, Label: "告警简报", Description: "查看授权范围内的未解决告警摘要", Operation: AgentOperationRead, Resource: AgentResourceNone},
 			},
 		},
 		{
