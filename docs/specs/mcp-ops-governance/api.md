@@ -18,19 +18,36 @@
 - 传统 `assistant:<userId>` principal 名称保留兼容解析。
 - 目标越权与不存在使用同一拒绝语义，不提供资源存在性侧信道。
 
+## 既有危险动作与审批回执（FR-490 至 FR-493、FR-601）
+
+`POST /api/v1/mcp` 的 `tools/call` 保持原有请求信封。授权与目标范围不因开发模式放宽。下列确认由调用者显式提供：
+
+| 工具 | 确认条件 | 生产策略 |
+|---|---|---|
+| `instance_kill`、`instance_delete` | `confirmInstanceName` 精确匹配目标实例名 | `instance.destructive`、实例范围、审批 |
+| `node_purge_archived` | `confirmNodeName` 匹配归档节点名 | `node.destructive`、节点范围、审批 |
+| `file_delete` | `confirmPath` 匹配本次文件路径 | 内容写入能力、实例范围、审批 |
+| `instance_snapshot_rollback` | `confirmSnapshotId` 或 `confirmName` 精确匹配已授权目标快照 | 快照回滚能力、所属实例范围、审批 |
+
+授权、确认或必要依赖不满足时以工具错误拒绝，不产生申请或执行副作用。生产受理返回 `{status:"awaiting_approval",requestId:string,ticketId:number,message:string}`，不是执行成功。Agent HTTP 既有需审动作沿用 HTTP 202，服务缺失 503。助手本人确认不代替平台审批。
+
+历史待审申请缺少精确确认或目标证据时，执行器拒绝执行，需重新申请。归档节点清理保留原 `force` 布尔值，省略按 `false`；同时给出两个快照确认值时，两者均需匹配。内置助手的本人确认可已消费，此时 `pending_approval` 回执仍表示等待平台审批。
+
+`approval_list`、`approval_get`、`approval_withdraw` 按当前 Agent Token 限域；详情和撤回的 `id` 是正整数票号。只回票号、申请标识、动作、目标、状态、时间及固定摘要，不回原始参数或自由文本。只有原 Token 获取成功的文件传输票据时可使用专用 `result`；其余结果不作任意 JSON 透传。
+
 ## Catalog 投影
 
-每个 MCP action 由 `AgentActionDescriptor` 派生：
+工具风险和确认字段均由 `AgentActionDescriptor` 派生。`productionApprovalRequired` 始终为布尔值，表示生产模式是否需审。`operation` 区分 `read`、`write` 和 `destructive`。原有 `approvalMode` 保留兼容语义：有确认要求时优先为 `confirm`，不能据此推断免审批。无确认要求时省略 `confirmField`；支持等价输入时，`confirmFields` 列出任选其一的字段。例如快照回滚的部分标注：
 
 ```json
 {
-  "operation": "read|write|destructive",
-  "riskLevel": "low|medium|critical",
-  "approvalMode": "none|direct|confirm|approval",
-  "outputClass": "none|summary|sensitive|credential",
-  "resourceType": "none|node|instance|bot|botrun",
-  "capability": "instance.read"
+  "operation": "write",
+  "productionApprovalRequired": true,
+  "confirmField": "confirmSnapshotId",
+  "confirmFields": ["confirmSnapshotId", "confirmName"]
 }
 ```
+
+`riskLevel`、`outputClass`、`resourceType` 和 `capability` 仍按动作投影，不根据调用者是否确认而变化。助手本人的操作确认独立于平台需审标志。
 
 这些字段是客户端计划和审计提示，不替代服务端最终授权、审批、确认和敏感输出投影。V1 继续使用既有 `V1Allowed`/`V1WriteAllow`；新增 capability 不扩大旧 Token 权限。
