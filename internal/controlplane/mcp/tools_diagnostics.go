@@ -11,7 +11,7 @@ import (
 	"github.com/wcpe/JianManager/internal/controlplane/service"
 )
 
-// FR-611 排查只读工具：只接收有界筛选参数，输出由 AgentDiagnosticsService 固定投影。
+// 排查只读工具：只接收有界筛选参数，输出由 AgentDiagnosticsService 固定投影。
 func init() {
 	registerToolSpecs(
 		toolSpec{
