@@ -1193,6 +1193,7 @@ func main() {
 	gitOpsSvc := gitops.New(db, outboundProvider.Client)
 	defer gitOpsSvc.Close()
 	r := router.Setup(&router.Services{
+		DevMode:        cfg.Server.DevMode,
 		Auth:           authSvc,
 		User:           userSvc,
 		Group:          groupSvc,
