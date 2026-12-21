@@ -1765,6 +1765,9 @@ func (s *ConfigDeliveryService) rollbackOne(order *model.ConfigDeliveryOrder, ta
 
 // writeConfig 落盘并记录版本（生产走 Worker gRPC，含的读回校验）。
 func (s *ConfigDeliveryService) writeConfig(inst *model.Instance, filePath, content, message string) deliveryWriteOutcome {
+	if err := CheckManagedFileWrite(s.db, inst.ID, filePath); err != nil {
+		return deliveryWriteOutcome{ErrorCode: "GITOPS_MANAGED_FILE", ErrorMessage: err.Error()}
+	}
 	if s.writeFn != nil {
 		return s.writeFn(inst, filePath, content, message)
 	}

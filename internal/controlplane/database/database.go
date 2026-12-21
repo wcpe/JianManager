@@ -234,6 +234,16 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.GitOpsBaseline{},
 		&model.GitOpsInstanceOverride{},
 		&model.GitOpsSecretReference{},
+		// 导入只保留来源映射和摘要，实例快照和目标分表以便复查授权。
+		&model.GitOpsImportBatch{},
+		&model.GitOpsImportEntry{},
+		&model.GitOpsSourceMapping{},
+		&model.GitOpsCollection{},
+		&model.GitOpsCollectionTarget{},
+		&model.GitOpsCollectionSnapshot{},
+		&model.GitOpsImportConflict{},
+		&model.GitOpsDrift{},
+		&model.GitOpsManagedFile{},
 		// 受管配置项来源登记表：二态来源（内联/文件引用）。
 		&model.InstanceConfigSource{},
 		// 实例滚动/分批/灰度编排会话。

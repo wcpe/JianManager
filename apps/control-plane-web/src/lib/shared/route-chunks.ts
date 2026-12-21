@@ -35,6 +35,7 @@ export const ROUTE_CHUNKS = {
   '/instances/:id/files': () => import('@/pages/InstanceFilesPage'),
   '/gitops/source': () => import('@/pages/GitHubSourcePage'),
   '/gitops/workspaces': () => import('@/pages/GitOpsWorkspacePage'),
+  '/gitops/imports': () => import('@/pages/GitOpsImportPage'),
   '/config-baselines': () => import('@/pages/ConfigBaselinesPage'),
   // 分层配置：配置文件列表与层版本编辑/有效值预览。
   '/config-files': () => import('@/pages/ConfigFilesPage'),
