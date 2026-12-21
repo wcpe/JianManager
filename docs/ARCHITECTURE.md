@@ -96,7 +96,7 @@ cmd/control-plane/main.go
 internal/controlplane/
   config/                        # control-plane.yml 与环境变量覆盖
   database/                      # GORM 初始化、迁移与数据根解析
-  gitops/                        # GitHub 配置源绑定、版本观测、轮询和通知验签（FR-589，ADR-XXXX）
+  gitops/                        # GitHub 配置源绑定、版本观测、轮询和通知验签（FR-589，ADR-117）
   middleware/                    # JWT、Agent Token、访问上下文、审计、限流、分发防护
   model/                         # 用户/组/节点/实例、agent_tokens、指标、任务、通知、客户端分发、业务事件等模型
   mcp/                           # 内嵌 MCP 网关（FR-389/489）：JSON-RPC、无状态 Streamable HTTP、SSE 传输连接登记、tools 映射
