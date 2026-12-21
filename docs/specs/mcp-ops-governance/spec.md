@@ -10,6 +10,7 @@ MCP 需要成为 JianManager 的机器运维入口：既能在权限范围内查
 
 - FR-600：统一 Agent Token、OAuth 和助手委托的调用者 subject；按人类 RBAC 与持久化 Agent Token scope 的交集查询 `cluster_overview`、`list_tasks`、`list_alerts`，新增有界 `system_overview` 聚合。
 - FR-601：冻结 MCP action/capability/resource/operation 的风险元数据投影，向 MCP 和助手工具目录提供风险级别、审批模式、输出分类、资源类型和所需 capability；补充 task/alert/system 能力映射与目录契约测试。
+- 签发目录与表单完整展示可选的只读能力，保留现有默认选项与旧 Token 原有授权。OAuth 只读集合仅保留从用户权限合法派生的读取能力。验证从管理端签发到 MCP 发现与调用的全链路，每种能力独立验证允许、拒绝及两节点的数据范围。
 - 开发模式本批只验证既有审批旁路接线：只跳过审批出票，不绕过认证、scope、capability、参数校验和危险操作精确确认。配置/文件/插件/密钥写面另立后续 FR。
 
 ## 3. 设计

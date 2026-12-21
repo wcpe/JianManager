@@ -1,9 +1,14 @@
 import { describe, it, expect } from 'vitest'
+import zh from '@/i18n/zh.json'
+import en from '@/i18n/en.json'
 import {
   parseUintList,
   parseStringList,
   normalizeAgentToken,
   agentTokenStatus,
+  AGENT_CAPABILITY_OPTIONS,
+  CAPABILITY_OPTIONS,
+  DEFAULT_CAPABILITIES,
   type AgentTokenRaw,
 } from './agentTokens'
 
@@ -103,5 +108,18 @@ describe('agentTokens 解析与状态', () => {
     expect(
       agentTokenStatus({ revoked: true, expiresAt: '2099-01-01T00:00:00Z' }, now),
     ).toBe('revoked')
+  })
+
+  it('总览三项只读能力可签发但不默认勾选', () => {
+    const overviewCapabilities = ['system.read', 'task.read', 'alert.read']
+    const options = AGENT_CAPABILITY_OPTIONS.filter((option) => overviewCapabilities.includes(option.value))
+    expect(options.map((option) => option.value).sort()).toEqual(overviewCapabilities.sort())
+    expect(CAPABILITY_OPTIONS.some((option) => overviewCapabilities.includes(option.value))).toBe(false)
+    for (const option of options) {
+      expect(option.group).toBe('read')
+      expect(zh).toHaveProperty(option.labelKey, expect.stringMatching(/\S/))
+      expect(en).toHaveProperty(option.labelKey, expect.stringMatching(/\S/))
+    }
+    expect(DEFAULT_CAPABILITIES).toEqual(['node.read', 'instance.read', 'observability.read'])
   })
 })

@@ -96,6 +96,7 @@ cmd/control-plane/main.go
 internal/controlplane/
   config/                        # control-plane.yml 与环境变量覆盖
   database/                      # GORM 初始化、迁移与数据根解析
+  gitops/                        # GitHub 配置源绑定、版本观测、轮询和通知验签（FR-589，ADR-117）
   middleware/                    # JWT、Agent Token、访问上下文、审计、限流、分发防护
   model/                         # 用户/组/节点/实例、agent_tokens、指标、任务、通知、客户端分发、业务事件等模型
   mcp/                           # 内嵌 MCP 网关（FR-389/489）：JSON-RPC、无状态 Streamable HTTP、SSE 传输连接登记、tools 映射
@@ -1091,6 +1092,8 @@ QQGatewayConnection ──1:N──▶ QQDiscoveredGroup  # FR-495（逻辑归�
 | managed_push_sessions (FR-573) | kind(push/rollback), scope, scope_ref_id, scope_name, config_version(CP 侧代数，单调递增，**不是**探针版本), values_json/removals_json/traced_json(**冻结快照**，回滚重推它而非按现层重新合并), reason, operator, batch_size(0=单批全量), failure_rate_threshold(默认 20，0=关闭熔断), ack_timeout_sec(默认 30), status, pause_kind/pause_reason, break_reason/break_threshold/break_observed, planned/applied/failed/timeout/skipped/pending_count, current_batch/total_batches, source_session_id, confirm_token, created_by, started_at/finished_at |
 | managed_push_targets (FR-573) | session_id(FK), instance_id, instance_uuid, instance_name, node_id, batch_no, state(pending/pushing/applied/rejected/failed/timeout/skipped), desired_version(本次目标版本), base_version(下发时用的探针基线，取自上次回执), ack_version(探针回执确认的版本), planned_payload_json(创建会话时冻结的合并载荷，随批推进防中途改层渗入), pushed_payload_json(实际发出载荷，回滚回放源), effective_json(探针回报的生效值), error_kind/error(分类见 API 文档), attempts, pushed_at, finished_at；UNIQUE(session_id,instance_id) |
 | managed_instance_config_states (FR-573) | instance_id(UNIQUE), instance_uuid, config_version(探针观测版本), effective_json(探针生效值), cache_age_seconds(**NULL=从未成功应用**，0=刚刚生效过), mode(managed/standalone), reported_connection(**探针自报**，词表 online/degraded/unauthorized/disconnected，断连后为过期值), bridge_connected(桥事件判定), effective_connection(合成值，矩阵连接维度**以此为准**), capabilities_json, last_error, reported_at, bridge_updated_at（每实例"最新状态"覆盖式，不是历史） |
+| gitops_sources (FR-589) | id(单例主键 1), revision, owner, repo, branch, enabled, poll_seconds, token_env, webhook_env, state, sync_trigger, last_attempt_at, last_success_at, commit_sha, tree_sha, last_error_code, retry_at(上游限流截止时间) |
+| gitops_observations (FR-589) | id, owner, repo, branch(保留大小写), commit_sha, tree_sha, observed_at，UNIQUE(owner,repo,branch,commit_sha) |
 | instance_config_versions (V2) | instance_id(FK), file_path, content, author, created_at |
 | file_versions (V2) | instance_id(FK), file_path, content_hash, content(base64,二进制安全), size, author_id, rollback_of_version_id, created_at；INDEX(instance_id,file_path)（FR-051 通用文件改前快照） |
 | assets | type(core/plugin/image/video/archive/blob/client-file/client-pack/client-core/client-updater-core), name, version, filename, sha256(寻址+去重键), md5, size, content_type, source_url, metadata(JSON), storage_state(hot/archived/external/**lost**；lost=索引存在但外置对象缺失，FR-349), storage_backend(local/s3), storage_channel_id(FK artifact_storage_channels，0=本地/无渠道；位置由记录自述，FR-347), ref_count, rel_path(相对数据根=跨后端存储键), created_at, last_used_at；UNIQUE(type,sha256) |
@@ -1481,6 +1484,8 @@ Workspace 将 `/logs` 纳入固定视口路由，`PageShell fixed`、内容区�
 #### 其他页面
 
 - **备份 `/backups`**: 按实例分组的备份列表，支持创建/恢复/删除
+- **GitHub 配置源 `/gitops/source`**（FR-589）位于观测与自动化域的配置管理入口，仅平台管理员可见。页面展示检查状态、触发方式和最近成功版本。更换仓库或分支后清空旧版本，失败时保留同一绑定的历史结果并提示异常。
+- **GitOps 工作区 `/gitops/workspaces`**（FR-590～593）由 Control Plane 持有操作员隔离的工作区元数据、文件草稿、提交链、冲突草稿、环境基线和实例覆盖。工作区根路径独立于实例运行目录；文件写入以 revision 乐观锁保护，主分支推送受保护。密钥只保存环境变量引用，预检仅返回可用性。
 - **模板 `/templates`**: 服务端模板列表，平台管理员可管理
 - **审计日志 `/audit`**: 操作日志表格，按用户/操作/时间筛选
 - **设置 `/settings`**: 系统设置（仅平台管理员）；页面按外观、日志、运行时、网络、备份、邀请邮件、安全 / 系统共 7 类展示。DB 覆盖优先级为 DB > env > YAML；各键是否即时改变运行态以 `effectiveImmediately` 与对应消费链路为准（FR-063/405）

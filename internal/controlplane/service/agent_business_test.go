@@ -213,39 +213,27 @@ func TestAuthorizeBusinessCall_NilPrincipal(t *testing.T) {
 	assert.Equal(t, AgentCapabilityInstanceRead, auth.Capability)
 }
 
-// TestAgentCapabilityCatalog_CoversEveryCapability 能力目录与能力常量一一对应。
-//
-// 漏一项的后果是「能力能授予但 UI 里勾不到」（或反之），
-// 这两种都会让人以为权限系统坏了。用常量清单反向核对，新增常量必须同步进目录。
+// TestAgentCapabilityCatalog_CoversEveryCapability 直接比对签发校验集合，避免手写清单跟着目录一起漏项。
 func TestAgentCapabilityCatalog_CoversEveryCapability(t *testing.T) {
-	all := []string{
-		AgentCapabilityNodeRead, AgentCapabilityNodeOperate, AgentCapabilityNodeDestructive,
-		AgentCapabilityInstanceRead, AgentCapabilityFileRead, AgentCapabilityInstanceWrite, AgentCapabilityInstanceLife,
-		AgentCapabilityInstanceCommand, AgentCapabilityInstanceProvision,
-		AgentCapabilityInstanceConfigure, AgentCapabilityInstanceContent,
-		AgentCapabilityInstanceDestructive,
-		AgentCapabilityBotRead, AgentCapabilityBotManage, AgentCapabilityBotLoad,
-		AgentCapabilityObservabilityRead,
-	}
-
-	seen := map[string]int{}
+	var listed []string
 	for _, g := range AgentCapabilityCatalog() {
 		assert.NotEmpty(t, g.Key)
 		assert.NotEmpty(t, g.Label)
 		assert.NotEmpty(t, g.Description)
 		require.NotEmpty(t, g.Capabilities, "分组不得为空: "+g.Key)
 		for _, c := range g.Capabilities {
-			seen[c.Key]++
+			listed = append(listed, c.Key)
 			assert.NotEmpty(t, c.Label, "能力缺展示名: "+c.Key)
 			assert.NotEmpty(t, c.Description, "能力缺说明: "+c.Key)
 			assert.NotEmpty(t, c.Resource, "能力缺资源类型: "+c.Key)
+			switch c.Key {
+			case AgentCapabilitySystemRead, AgentCapabilityTaskRead, AgentCapabilityAlertRead:
+				assert.Equal(t, "read", g.Key, "总览能力必须位于只读组：%s", c.Key)
+				assert.Equal(t, AgentResourceNone, c.Resource, "总览不绑定单一目标：%s", c.Key)
+			}
 		}
 	}
-
-	for _, cap := range all {
-		assert.Equal(t, 1, seen[cap], "能力必须在目录里且只出现一次: "+cap)
-	}
-	assert.Len(t, seen, len(all), "目录里出现了未登记的凭空能力")
+	assert.ElementsMatch(t, AgentKnownCapabilities(), listed, "签发目录不得有遗漏、重复或未知能力")
 }
 
 // TestAgentCapabilityCatalog_GroupsAreThreeTiers 目录固定三档，且档位键与前端一致。
