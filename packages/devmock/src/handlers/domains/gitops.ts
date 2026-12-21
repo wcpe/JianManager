@@ -14,7 +14,7 @@ interface Draft extends TextFile { workspaceId: number; baseExists: boolean; bas
 interface Conflict extends TextFile { workspaceId: number; baseContent: string; ours: string; theirs: string; resolved: boolean }
 interface Baseline extends TextFile { ownerId: number; sourceId: number; environment: string; type: string }
 interface Override extends TextFile { baselineId: number; instanceId: number }
-interface Snapshot { id: string; tree: string; parent: string; committedAt: string; files: Record<string, string> }
+export interface Snapshot { id: string; tree: string; parent: string; committedAt: string; files: Record<string, string> }
 interface Branch { id: string; head: string }
 
 const workspaces = db<Workspace>('gitOpsWorkspaces')
@@ -23,7 +23,7 @@ const conflicts = db<Conflict>('gitOpsConflicts')
 const baselines = db<Baseline>('gitOpsBaselines')
 const overrides = db<Override>('gitOpsOverrides')
 const initial = 'a'.repeat(40)
-const snapshots = db<Snapshot>('gitOpsSnapshots', () => [{
+export const snapshots = db<Snapshot>('gitOpsSnapshots', () => [{
   id: initial, tree: 'b'.repeat(40), parent: '', committedAt: '2026-03-05T05:06:07Z',
   files: { 'environments/test/base/server.properties': 'motd=Welcome' },
 }])

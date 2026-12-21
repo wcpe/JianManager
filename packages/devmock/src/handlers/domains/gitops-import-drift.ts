@@ -2,6 +2,7 @@ import { HttpResponse, type HttpResponseResolver } from 'msw'
 import { db } from '../../db'
 import { domainRoute } from '../../inject'
 import { sessionPermissions } from './rbac'
+import { snapshots as workspaceSnapshots } from './gitops'
 
 type Info = Parameters<HttpResponseResolver>[0]
 type Session = NonNullable<ReturnType<typeof sessionPermissions>>
@@ -55,7 +56,6 @@ const manual = db<{ id: number; content: string }>('gitOpsImportManual')
 const collections = db<Snapshot>('gitOpsCollections')
 const drift = db<Drift>('gitOpsDrift')
 const managedFiles = db<ManagedFile>('gitOpsManagedFiles')
-const snapshots = db<{ id: string; tree: string; parent: string; committedAt: string; files: Record<string, string> }>('gitOpsSnapshots')
 const safety = { readOnly: true, noWriteRPC: true, contentOmitted: true }
 const now = () => new Date().toISOString()
 const fail = (status: number, error: string) => HttpResponse.json({ error }, { status })
@@ -185,8 +185,8 @@ async function confirm({ request, params }: Info, session: Session) {
   // 复用个人工作区域的集合和自增编号，跳转后可直接看到刚写入的文件。
   const ownerId = session.userId
   const { sourceCommit, sourceTree } = batch
-  if (!snapshots.get(sourceCommit)) {
-    snapshots.insert({ id: sourceCommit, tree: sourceTree, parent: '', committedAt: batch.createdAt,
+  if (!workspaceSnapshots.get(sourceCommit)) {
+    workspaceSnapshots.insert({ id: sourceCommit, tree: sourceTree, parent: '', committedAt: batch.createdAt,
       files: Object.fromEntries(drafts.map(({ entry }) => [entry.repoPath, contents.target])) })
   }
   const ws = { ownerId, sourceId: 1, sourceRevision: batch.bindingRevision, branch: `import/${batch.id}`, branchPending: true,
