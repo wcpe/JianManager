@@ -30,6 +30,8 @@ type Services struct {
 	DevMode bool
 	// GitOps 只在控制面装配，管理请求和签名通知共用同一同步器。
 	GitOps *gitops.Service
+	// GitOpsWorkspace 提供操作员隔离的编辑空间、基线与密钥引用预检。
+	GitOpsWorkspace *gitops.WorkspaceService
 	// NodeProxy 节点级出站代理管控；nil 时节点代理端点关闭。
 	NodeProxy     *service.NodeProxyService
 	Instance      *service.InstanceService
@@ -390,6 +392,9 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 	protected.Use(middleware.LoadAccess(svcs.Authz))
 	if svcs.GitOps != nil {
 		registerGitOps(api, protected, svcs.GitOps, svcs.Audit)
+	}
+	if svcs.GitOpsWorkspace != nil {
+		registerGitOpsWorkspace(protected, svcs.GitOpsWorkspace)
 	}
 
 	// 权限树：seed 系统角色模板 + /auth/me 扩展 + /rbac 管理面

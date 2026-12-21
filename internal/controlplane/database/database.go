@@ -226,6 +226,14 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.InstanceConfigVersion{},
 		&model.GitOpsSource{},
 		&model.GitOpsObservation{},
+		// GitOps P3 工作区、提交链、冲突草稿、环境基线和实例覆盖。
+		&model.GitOpsWorkspace{},
+		&model.GitOpsWorkspaceFile{},
+		&model.GitOpsWorkspaceCommit{},
+		&model.GitOpsWorkspaceConflict{},
+		&model.GitOpsBaseline{},
+		&model.GitOpsInstanceOverride{},
+		&model.GitOpsSecretReference{},
 		// 受管配置项来源登记表：二态来源（内联/文件引用）。
 		&model.InstanceConfigSource{},
 		// 实例滚动/分批/灰度编排会话。
