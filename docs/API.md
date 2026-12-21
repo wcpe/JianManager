@@ -1638,6 +1638,10 @@
 
 错误体为 `{error:string, message?:string}`。管理及通知认证失败为 401，权限不足为 403。参数非法为 `400 INVALID_REQUEST`，未绑定或通知未启用为 `404 NOT_FOUND`，版本冲突或已停用为 `409 SOURCE_CHANGED` 或 `409 SOURCE_DISABLED`，通知超限为 `413 PAYLOAD_TOO_LARGE`，引用不可用为 `422 REFERENCE_UNAVAILABLE`。查询分支失败为 502，检查异常通过 `lastErrorCode` 呈现，区分 `GITHUB_TIMEOUT`、`GITHUB_UNAVAILABLE`、`GITHUB_AUTH`、`GITHUB_RATE_LIMITED`、`BRANCH_NOT_FOUND`、`GITHUB_INVALID_RESPONSE` 及 `REFERENCE_UNAVAILABLE`。内部错误为 `500 INTERNAL_ERROR`。
 
+### GitOps 工作区与配置基线（FR-590～593）
+
+工作区管理、分支编辑、基线预览和密钥引用接口见 [GitOps 工作区契约](specs/gitops-workspace/api.md)。每个工作区绑定操作员 ID，文件写入携带 revision，`main/master` 分支拒绝推送；工作区根路径与实例运行目录、世界、备份和凭据目录隔离。密钥接口仅接受环境变量名并返回可用性，不返回环境变量值。
+
 > 配置引擎（FR-031）在工作目录内读写配置文件并维护**配置版本**（`instance_config_versions`，与文件版本分离）：保留注释的多格式读写、schema 表单/文本双模式、跨文件一致性校验、版本 diff/回滚。配置读写经 gRPC 委托 Worker。前端「配置」段复用 FR-070 资源管理器组件（左树右内容/编辑器 + 交互全集），叠加 schema 双模式编辑、收藏与配置版本（FR-071）。
 
 ### GET /api/v1/instances/:id/configs/discover

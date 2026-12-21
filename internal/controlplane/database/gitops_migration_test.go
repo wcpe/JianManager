@@ -25,6 +25,13 @@ func TestGitOpsMigration(t *testing.T) {
 		m := db.Migrator()
 		require.True(t, m.HasTable("gitops_sources"))
 		require.True(t, m.HasTable("gitops_observations"))
+		require.True(t, m.HasTable("gitops_workspaces"))
+		require.True(t, m.HasTable("gitops_workspace_files"))
+		require.True(t, m.HasTable("gitops_workspace_commits"))
+		require.True(t, m.HasTable("gitops_workspace_conflicts"))
+		require.True(t, m.HasTable("gitops_baselines"))
+		require.True(t, m.HasTable("gitops_instance_overrides"))
+		require.True(t, m.HasTable("gitops_secret_references"))
 		require.True(t, m.HasIndex("gitops_observations", "uniq_gitops_observation"))
 		if boot == 1 {
 			require.NoError(t, db.Exec(`INSERT INTO gitops_sources (id,revision,owner,repo,branch,enabled,poll_seconds,state) VALUES (1,7,'team','config','Release',true,30,'syncing')`).Error)

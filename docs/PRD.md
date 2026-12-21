@@ -691,6 +691,10 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-587 | 图表体系升级：全量 tooltip 与十字轴时间点钻取（feat，需 spec）：所有实例图表带 tooltip 图标说明，支持横纵轴十字线查看任意时间点数据。**验收**：实例页全部图表可十字钻取某时间点数值 → `docs/specs/chart-drilldown-system.md` | P1 | ✅ 已交付
 | FR-588 | 交互质感体系：全局焦点兜底消灭浏览器黑框、手写控件 hover/过渡统一、操作质感抛光 | P1 | ✅ 已交付
 | FR-589 | GitHub 配置源只读观测：仓库/分支绑定、提交与树标识观测、手动/轮询/Webhook 同步、签名与凭据引用、去重退避限流、失败保留、审计与管理页 [规格](specs/github-config-source/spec.md) | P1 | 开发中 |
+| FR-590 | GitOps 操作员隔离工作区：source snapshot、文件树、编辑草稿、暂存与差异预览 [规格](specs/gitops-workspace/spec.md) | P3 | 开发中 |
+| FR-591 | GitOps 分支与提交：创建/切换、提交父链、变基冲突和线性推送保护 [规格](specs/gitops-workspace/spec.md) | P3 | 开发中 |
+| FR-592 | GitOps 类型基线与实例覆盖：有效配置预览与影响范围 [规格](specs/gitops-workspace/spec.md) | P3 | 开发中 |
+| FR-593 | GitOps 密钥引用：仅保存环境变量名与发布前可用性预检 [规格](specs/gitops-workspace/spec.md) | P3 | 开发中 |
 ### 范围外（后续版本，暂不纳入 V1）
 
 | 编号 | 需求 | 预计版本 |
