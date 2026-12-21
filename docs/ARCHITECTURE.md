@@ -207,6 +207,8 @@ Agent 运维 API（/api/v1/agent/*）  +  内嵌 MCP（/api/v1/mcp）
 
 **MCP 运维总览与 action catalog（FR-600/601）**：`AgentPrincipal.SubjectUserID()` 统一 Agent Token、OAuth 与助手委托的用户主体；聚合查询按用户 RBAC 与持久化 Agent Token 的实例/节点 scope 取交集。`cluster_overview`、`list_tasks`、`list_alerts` 与 `system_overview` 只返回有界脱敏摘要。`AgentActionDescriptor` 继续作为 action/capability/resource 真源，并向 MCP annotations 与助手工具目录投影风险级别、审批模式和输出分类；V1 旧字段保持兼容。开发模式只绕过审批出票，不绕过认证、scope、能力或危险确认。
 
+**审批与危险确认**：平台需审和目标确认相互独立。`productionApprovalRequired` 来自服务端审批登记，确认字段描述由同一动作目录提供。实例删除与强制结束、归档节点清理、文件删除、快照回滚在授权后核对确认，生产模式出票时冻结，执行器按当前目标复验。助手的本人确认不代表平台已批准，受理回执不代表执行成功。MCP 审批自查以原申请 Token 为边界，展示摘要不参与执行，冻结参数留给执行器。
+
 **Agent 流式传输票据（FR-397）**：MCP 不承载大文件字节。Agent 经 `file_issue_transfer_ticket` 换取票据，再走 `PUT/GET /api/v1/agent-transfer/{upload,download}` 数据面（复用 FR-304 流式链路，CP 内存 O(chunk)，Worker 原子落盘）。票据为 HMAC-SHA256 签名（密钥自服务端主密钥域分离派生，与 Bot 计划令牌互不通用）、5 分钟 TTL、一次性消费，正文绑定 tokenId/instanceId/direction/path；消费时实时重验 Token 未吊销与实例归属。端点挂公开组（票据即凭据）且**不接受任何路径/实例参数**——授权上下文全部取自票据 claims，故无参数注入面；失效的所有形态归一为同一句 403 中文，不泄露内部状态。
 
 **MCP Bot 舰队与压测编排（FR-398）**：`tools_bot.go` / `tools_loadtest.go` / `tools_loadtest_query.go` 开放普通 Bot 管理、压测模板 CRUD、运行编排与观测报告共 24 个工具，全部 `V1Allowed=false`、不进 HTTP 契约投影，复用管理面同一批 service 实例（不复制策略、不新增执行路径）。关键约束：

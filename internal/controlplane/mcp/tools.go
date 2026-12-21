@@ -296,19 +296,24 @@ func withAnnotations(s toolSpec) ToolDef {
 		return def
 	}
 	ann := map[string]any{
-		"readOnlyHint":        d.IsReadOnly(),
-		"destructiveHint":     d.IsDestructive(),
-		"openWorldHint":       false,
-		"riskLevel":           d.RiskLevel,
-		"approvalMode":        d.ApprovalMode,
-		"outputClass":         d.OutputClass,
-		"resourceType":        d.ResourceType,
-		"capability":          d.V2Capability,
-		"requiredPermissions": d.RequiredPermissions,
+		"readOnlyHint":               d.IsReadOnly(),
+		"destructiveHint":            d.IsDestructive(),
+		"openWorldHint":              false,
+		"operation":                  d.Operation,
+		"riskLevel":                  d.RiskLevel,
+		"approvalMode":               d.ApprovalMode,
+		"productionApprovalRequired": d.ProductionApprovalRequired,
+		"outputClass":                d.OutputClass,
+		"resourceType":               d.ResourceType,
+		"capability":                 d.V2Capability,
+		"requiredPermissions":        d.RequiredPermissions,
 	}
-	// 破坏性操作需要服务端精确确认参数时，把确认字段一并告知客户端。
-	if d.RequiresConfirm && s.ConfirmField != "" {
-		ann["confirmField"] = s.ConfirmField
+	// 部分确认由领域工具自行校验，不能只看统一执行入口的 spec.ConfirmField。
+	if d.ConfirmField != "" {
+		ann["confirmField"] = d.ConfirmField
+	}
+	if len(d.ConfirmFields) > 1 {
+		ann["confirmFields"] = d.ConfirmFields
 	}
 	def.Annotations = ann
 	return def
@@ -352,12 +357,13 @@ func toolTargetByName(name string, args map[string]any) (targetType, targetID st
 	if !ok || d.ResourceType == service.AgentResourceNone {
 		return "", ""
 	}
-	// 与拦截层的授权目标用同一套解析（见 approvalTargetID 的说明）：
-	// 只认 `id` 会让「实例不是 id 参数」的工具（如快照回滚）票据目标恒为空，
-	// 批准人因此看不到这次操作落在哪个实例上。
 	id, ok := approvalTargetID(name, args)
 	if !ok {
 		return "", ""
+	}
+	// 流水只记录请求指定的快照。审批目标则是授权时查出的所属实例。
+	if action == service.AgentActionInstanceSnapshotRollback {
+		return "snapshot", strconv.FormatUint(uint64(id), 10)
 	}
 	return d.ResourceType, strconv.FormatUint(uint64(id), 10)
 }
@@ -626,7 +632,7 @@ func callRegisteredTool(ctx context.Context, deps ToolDeps, p *service.AgentPrin
 	}
 	// 精确确认会读取真实目标名称；必须先按 scope 授权，避免确认接口成为跨 scope 名称探针。
 	if spec.ConfirmField != "" {
-		if err := authorizeDestructiveTarget(p, action, args); err != nil {
+		if err := authorizeDestructiveTarget(deps, p, action, args); err != nil {
 			return toolForbidden(err)
 		}
 	}
@@ -639,7 +645,7 @@ func callRegisteredTool(ctx context.Context, deps ToolDeps, p *service.AgentPrin
 	return spec.Exec(ctx, deps, p, action, args)
 }
 
-func authorizeDestructiveTarget(p *service.AgentPrincipal, action string, args map[string]any) error {
+func authorizeDestructiveTarget(deps ToolDeps, p *service.AgentPrincipal, action string, args map[string]any) error {
 	id, err := requireID(args)
 	if err != nil {
 		return err
@@ -661,7 +667,12 @@ func authorizeDestructiveTarget(p *service.AgentPrincipal, action string, args m
 	target := service.AgentTrustedTarget{ResourceType: d.ResourceType}
 	switch d.ResourceType {
 	case service.AgentResourceInstance:
-		target.InstanceID = id
+		// 按当前归属校验节点范围继承，不能只比较实例编号。
+		if deps.Agent == nil {
+			return service.ErrAgentForbidden
+		}
+		_, _, err = deps.Agent.AuthorizeInstanceAction(p, action, id)
+		return err
 	case service.AgentResourceNode:
 		target.NodeID = id
 	default:

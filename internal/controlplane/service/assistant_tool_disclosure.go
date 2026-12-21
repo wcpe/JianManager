@@ -46,6 +46,10 @@ type AssistantToolDescriptor struct {
 	Operation string `json:"operation"`
 	// RequiresConfirm 是否必须经用户逐次确认。
 	RequiresConfirm bool `json:"requiresConfirm"`
+	// 用户逐次确认既不能代替平台审批，也不能代填工具的精确确认参数。
+	ProductionApprovalRequired bool     `json:"productionApprovalRequired"`
+	ConfirmField               string   `json:"confirmField,omitempty"`
+	ConfirmFields              []string `json:"confirmFields,omitempty"`
 	// Category 从工具名前缀派生（instance / node / file / config / bot / ...），
 	// 用于 search_tools 的粗筛，省掉模型瞎猜关键词。
 	Category string `json:"category"`
@@ -54,6 +58,24 @@ type AssistantToolDescriptor struct {
 	ApprovalMode        string   `json:"approvalMode"`
 	OutputClass         string   `json:"outputClass"`
 	RequiredPermissions []string `json:"requiredPermissions,omitempty"`
+}
+
+// 搜索和详情都返回文本，必须把助手确认、平台审批和精确确认分别告诉模型。
+func (d AssistantToolDescriptor) approvalMark() string {
+	mark := confirmMark(d.RequiresConfirm)
+	if d.ProductionApprovalRequired {
+		mark += "（生产模式需平台审批）"
+	} else if d.Operation == AgentOperationWrite || d.Operation == AgentOperationDestructive {
+		mark += "（生产模式无需平台审批）"
+	}
+	field := d.ConfirmField
+	if len(d.ConfirmFields) > 1 {
+		field = strings.Join(d.ConfirmFields, " 或 ")
+	}
+	if field != "" {
+		mark += "（精确确认：" + field + "）"
+	}
+	return mark
 }
 
 // AssistantToolDetail 工具的完整定义（按需取）。
