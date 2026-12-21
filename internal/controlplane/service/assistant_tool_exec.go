@@ -972,7 +972,7 @@ func (e *assistantDelegatedExecutor) metaSearchTools(rawArgs string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "共 %d 个匹配（先 describe_tool 取参数定义，再 call_tool 调用）：\n", len(matched))
 	for _, d := range matched {
-		fmt.Fprintf(&b, "- %s [%s]%s：%s\n", d.Name, d.Operation, confirmMark(d.RequiresConfirm), d.Summary)
+		fmt.Fprintf(&b, "- %s [%s]%s：%s\n", d.Name, d.Operation, d.approvalMark(), d.Summary)
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
@@ -1009,7 +1009,7 @@ func (e *assistantDelegatedExecutor) metaDescribeTool(rawArgs string) string {
 		return metaToolError("无法序列化参数定义")
 	}
 	return fmt.Sprintf("工具：%s\n操作类型：%s%s\n用途：%s\n参数定义（JSON Schema）：\n%s",
-		d.Name, d.Operation, confirmMark(d.RequiresConfirm), d.Summary, string(blob))
+		d.Name, d.Operation, d.approvalMark(), d.Summary, string(blob))
 }
 
 // metaCallTool 执行一次真实工具调用；**写操作先出助手侧确认票，不直接下发**。

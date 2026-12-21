@@ -296,19 +296,24 @@ func withAnnotations(s toolSpec) ToolDef {
 		return def
 	}
 	ann := map[string]any{
-		"readOnlyHint":        d.IsReadOnly(),
-		"destructiveHint":     d.IsDestructive(),
-		"openWorldHint":       false,
-		"riskLevel":           d.RiskLevel,
-		"approvalMode":        d.ApprovalMode,
-		"outputClass":         d.OutputClass,
-		"resourceType":        d.ResourceType,
-		"capability":          d.V2Capability,
-		"requiredPermissions": d.RequiredPermissions,
+		"readOnlyHint":               d.IsReadOnly(),
+		"destructiveHint":            d.IsDestructive(),
+		"openWorldHint":              false,
+		"operation":                  d.Operation,
+		"riskLevel":                  d.RiskLevel,
+		"approvalMode":               d.ApprovalMode,
+		"productionApprovalRequired": d.ProductionApprovalRequired,
+		"outputClass":                d.OutputClass,
+		"resourceType":               d.ResourceType,
+		"capability":                 d.V2Capability,
+		"requiredPermissions":        d.RequiredPermissions,
 	}
-	// 破坏性操作需要服务端精确确认参数时，把确认字段一并告知客户端。
-	if d.RequiresConfirm && s.ConfirmField != "" {
-		ann["confirmField"] = s.ConfirmField
+	// 部分确认由领域工具自行校验，不能只看统一执行入口的 spec.ConfirmField。
+	if d.ConfirmField != "" {
+		ann["confirmField"] = d.ConfirmField
+	}
+	if len(d.ConfirmFields) > 1 {
+		ann["confirmFields"] = d.ConfirmFields
 	}
 	def.Annotations = ann
 	return def
