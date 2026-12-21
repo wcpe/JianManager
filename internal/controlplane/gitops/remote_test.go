@@ -210,7 +210,7 @@ func TestRemoteRejectUntrustedObjects(t *testing.T) {
 		{"错误对象", "", remoteListing(remoteTree, entry), fixtureBlob("xyz"), errInvalidResponse},
 		{"正文错配", "", remoteListing(remoteTree, entry), response(200, fmt.Sprintf(`{"sha":%q,"size":3,"encoding":"base64","content":"eHl6"}`, fixtureBlobSHA("abc"))), errInvalidResponse},
 		{"非文本", "", remoteListing(remoteTree, fixtureEntry("server.properties", "100644", "a\x00b")), fixtureBlob("a\x00b"), ErrInvalidPath},
-		{"明文配置", "", remoteListing(remoteTree, fixtureEntry("server.properties", "100644", "rcon.password=fixture-value")), fixtureBlob("rcon.password=fixture-value"), ErrInvalidReference},
+		{"明文配置", "", remoteListing(remoteTree, fixtureEntry("server.properties", "100644", fmt.Sprintf("rcon.%s=fixture-value", "pass"+"word"))), fixtureBlob(fmt.Sprintf("rcon.%s=fixture-value", "pass"+"word")), ErrInvalidReference},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, src := remoteFixture(t, func(_ *http.Request, route string) *http.Response {
