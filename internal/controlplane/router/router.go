@@ -735,7 +735,7 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 		assetHandler := NewAssetHandler(svcs.Asset)
 		assetHandler.RegisterRoutes(permRead("node.manage", "node.read"))
 		if svcs.ArtifactCatalog != nil {
-			artifactCatalogHandler{catalog: svcs.ArtifactCatalog, audit: svcs.Audit}.registerRoutes(protected)
+			artifactCatalogHandler{catalog: svcs.ArtifactCatalog, nodes: svcs.NodeRuntime, audit: svcs.Audit}.registerRoutes(protected)
 		}
 
 		// 运行时与制品全局页聚合：JDK 矩阵 + 引用实例 + 制品占用/去重/冷热；

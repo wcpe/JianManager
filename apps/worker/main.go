@@ -1450,6 +1450,7 @@ func runWorker() {
 	// 常驻反向隧道：把同一 workerServer 实现挂到隧道上，Worker 不监听 CP 直拨 gRPC 端口。
 	tunnelRunner := tunnel.NewWithDialer(cpAddr, nodeUUID, regResult.NodeSecret, func(reg grpc.ServiceRegistrar) {
 		workerpb.RegisterWorkerServiceServer(reg, workerServer)
+		workerpb.RegisterArtifactCacheServiceServer(reg, wgrpc.NewArtifactCacheReceiver(artifactCache))
 	}, dialer)
 	tunnelRunner.Start()
 	defer tunnelRunner.Stop()

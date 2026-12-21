@@ -18,7 +18,7 @@ func TestArtifactCatalogAdminAndContract(t *testing.T) {
 	member := getMemberToken(t, r, "viewer", "password123")
 	operator := gateUserToken(t, r, db, service.NewAuthzService(db), service.NewUserService(db), "catalogops", []string{"node.manage", "node.read"}, 0)
 	const path = "/api/v1/artifact-catalog"
-	for _, route := range []struct{ method, path string }{{"GET", path}, {"POST", path}, {"GET", path + "/assets/1"}} {
+	for _, route := range []struct{ method, path string }{{"GET", path}, {"POST", path}, {"GET", path + "/assets/1"}, {"POST", path + "/versions/1/distribute"}} {
 		require.Equal(t, http.StatusUnauthorized, makeRequest(r, route.method, route.path, nil, "").Code)
 		for _, token := range []string{member, operator} {
 			w := makeRequest(r, route.method, route.path, nil, token)

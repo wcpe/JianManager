@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -10,7 +9,6 @@ import (
 	"os"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 
 	"gorm.io/gorm"
@@ -50,6 +48,7 @@ type CatalogEntry struct {
 	AssetName      string    `json:"assetName"`
 	Filename       string    `json:"filename"`
 	Size           int64     `json:"size"`
+	StorageBackend string    `json:"storageBackend"`
 	State          string    `json:"state"`
 	ReferenceCount int64     `json:"referenceCount"`
 	CreatedAt      time.Time `json:"createdAt"`
@@ -81,11 +80,9 @@ type CatalogDetail struct {
 	References CatalogReferences `json:"references"`
 }
 
-// ArtifactCatalogService 把服务端版本绑定到既有本地资产，不改变物理存储或探针选版。
+// ArtifactCatalogService 把服务端版本绑定到既有资产，不改变物理存储或探针选版。
 type ArtifactCatalogService struct {
 	assets *AssetService
-	// 只缓存启动检查和实际校验发现的异常，避免列表逐行访问磁盘或改写原资产状态。
-	unavailable sync.Map
 }
 
 // NewArtifactCatalogService 共享既有资产服务的数据根与数据库连接。
@@ -107,41 +104,14 @@ func (s *ArtifactCatalogService) CheckLocalAssets(ctx context.Context) error {
 				a := &assets[i]
 				info, err := os.Stat(s.assets.AbsPath(a))
 				if err != nil || !info.Mode().IsRegular() || info.Size() != a.Size {
-					s.unavailable.Store(a.ID, struct{}{})
+					s.assets.unavailable.Store(a.ID, struct{}{})
 				}
 			}
 			return nil
 		}).Error
 }
 
-func (s *ArtifactCatalogService) verify(ctx context.Context, a *model.Asset) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if a.StorageBackend != model.AssetBackendLocal || a.StorageState != model.AssetStorageHot || a.Size <= 0 || a.RelPath == "" {
-		return ErrCatalogAssetUnavailable
-	}
-	f, err := os.Open(s.assets.AbsPath(a))
-	if err != nil {
-		return ErrCatalogAssetUnavailable
-	}
-	defer f.Close()
-	stat, err := f.Stat()
-	if err != nil || !stat.Mode().IsRegular() {
-		return ErrCatalogAssetUnavailable
-	}
-	h := sha256.New()
-	written, err := io.Copy(h, f)
-	if err != nil {
-		return ErrCatalogAssetUnavailable
-	}
-	if written != a.Size || hex.EncodeToString(h.Sum(nil)) != a.SHA256 {
-		return ErrChecksumMismatch
-	}
-	return ctx.Err()
-}
-
-// Register 先校验本地字节，再复核资产身份并写入不可变版本。第二个返回值表示本次是否新增。
+// Register 先从资产所在渠道校验字节，再复核资产身份并写入不可变版本。第二个返回值表示本次是否新增。
 func (s *ArtifactCatalogService) Register(ctx context.Context, req CatalogRegister, userID uint) (*CatalogEntry, bool, error) {
 	if req.AssetID == 0 || !model.IsCatalogAssetType(req.Type) || !catalogKey.MatchString(req.PackageKey) || !catalogKey.MatchString(req.SourceKey) || !catalogVersion.MatchString(req.Version) || len(req.SHA256) != 64 {
 		return nil, false, ErrInvalidCatalogRequest
@@ -164,10 +134,7 @@ func (s *ArtifactCatalogService) Register(ctx context.Context, req CatalogRegist
 	if a.SHA256 != req.SHA256 {
 		return nil, false, ErrChecksumMismatch
 	}
-	if err := s.verify(ctx, &a); err != nil {
-		if a.StorageBackend == model.AssetBackendLocal && a.StorageState == model.AssetStorageHot && a.Size > 0 && a.RelPath != "" && ctx.Err() == nil {
-			s.unavailable.Store(a.ID, struct{}{})
-		}
+	if err := s.assets.readCatalogBlob(ctx, &a, io.Discard); err != nil {
 		return nil, false, err
 	}
 	versionDigest := model.IdentityDigest(req.Version)
@@ -195,7 +162,7 @@ func (s *ArtifactCatalogService) Register(ctx context.Context, req CatalogRegist
 	if err != nil {
 		return nil, false, err
 	}
-	s.unavailable.Delete(a.ID)
+	s.assets.unavailable.Delete(a.ID)
 	entries, _, _, err := s.entries(ctx, CatalogFilter{}, version.AssetID, version.ID)
 	if err != nil {
 		return nil, false, err
@@ -249,7 +216,7 @@ func (s *ArtifactCatalogService) Detail(ctx context.Context, assetID uint) (*Cat
 func (s *ArtifactCatalogService) entries(ctx context.Context, filter CatalogFilter, assetID, versionID uint) ([]CatalogEntry, int64, CatalogReferences, error) {
 	var refs CatalogReferences
 	var missing []uint
-	s.unavailable.Range(func(key, _ any) bool {
+	s.assets.unavailable.Range(func(key, _ any) bool {
 		if id := key.(uint); assetID == 0 || id == assetID {
 			missing = append(missing, id)
 		}
@@ -284,7 +251,7 @@ func (s *ArtifactCatalogService) entries(ctx context.Context, filter CatalogFilt
 		}
 		// 旧计数可能包含二进制绑定，列表只给出可证实的下界，详情按原始来源分列。
 		count := max(int64(row.RefCount), current[row.AssetID]+rollback[row.AssetID])
-		items = append(items, CatalogEntry{CatalogRegister: CatalogRegister{AssetID: row.AssetID, Type: row.Type, PackageKey: row.PackageKey, SourceKey: row.SourceKey, Version: row.Version, SHA256: row.SHA256}, ID: row.ID, AssetName: row.AssetName, Filename: row.Filename, Size: row.Size, State: row.State, ReferenceCount: count, CreatedAt: createdAt})
+		items = append(items, CatalogEntry{CatalogRegister: CatalogRegister{AssetID: row.AssetID, Type: row.Type, PackageKey: row.PackageKey, SourceKey: row.SourceKey, Version: row.Version, SHA256: row.SHA256}, ID: row.ID, AssetName: row.AssetName, Filename: row.Filename, Size: row.Size, StorageBackend: row.StorageBackend, State: row.State, ReferenceCount: count, CreatedAt: createdAt})
 	}
 	return items, total, refs, nil
 }

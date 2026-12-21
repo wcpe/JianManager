@@ -43,6 +43,7 @@ type CatalogRow struct {
 	AssetID          uint
 	Type             model.AssetType
 	AssetName        string
+	StorageBackend   string
 	Filename         string
 	Size             int64
 	SHA256           string
@@ -75,9 +76,10 @@ func CatalogRows(db *gorm.DB, f CatalogFilter, assetID, versionID uint, missing 
 			INSTR(LOWER(v.package_key), ?) > 0 OR INSTR(LOWER(v.source_key), ?) > 0 OR
 			INSTR(LOWER(COALESCE(v.version, a.version)), ?) > 0`, keyword, keyword, keyword, keyword, keyword)
 	}
-	state := `CASE WHEN a.storage_backend <> ? OR a.storage_state <> ? OR a.size <= 0 OR COALESCE(a.rel_path,'') = ''
+	state := `CASE WHEN NOT ((a.storage_backend = ? AND a.storage_state = ?) OR
+		(a.storage_backend = ? AND a.storage_state = ? AND a.storage_channel_id > 0)) OR a.size <= 0 OR COALESCE(a.rel_path,'') = ''
 		OR LENGTH(a.sha256) <> 64 OR (v.id IS NOT NULL AND (v.sha256 <> a.sha256 OR v.type <> a.type))`
-	args := []any{model.AssetBackendLocal, model.AssetStorageHot}
+	args := []any{model.AssetBackendLocal, model.AssetStorageHot, model.AssetBackendS3, model.AssetStorageExternal}
 	if len(missing) > 0 {
 		state += " OR a.id IN ?"
 		args = append(args, missing)
@@ -94,7 +96,7 @@ func CatalogRows(db *gorm.DB, f CatalogFilter, assetID, versionID uint, missing 
 		query = query.Offset((f.Page - 1) * f.PageSize).Limit(f.PageSize)
 	}
 	var rows []CatalogRow
-	err := query.Select(`v.id, a.id AS asset_id, a.type, a.name AS asset_name, a.filename, a.size, a.ref_count,
+	err := query.Select(`v.id, a.id AS asset_id, a.type, a.name AS asset_name, a.filename, a.size, a.ref_count, a.storage_backend,
 		COALESCE(v.sha256, a.sha256) AS sha256, COALESCE(v.version, a.version) AS version,
 		v.package_key, v.source_key, a.created_at AS asset_created_at, v.created_at AS version_created_at, `+state+" AS state", args...).
 		Order("a.id DESC, v.id DESC").Scan(&rows).Error

@@ -250,7 +250,7 @@ lint-bot:
 proto:
 	protoc --go_out=. --go_opt=module=github.com/wcpe/JianManager \
 		--go-grpc_out=. --go-grpc_opt=module=github.com/wcpe/JianManager \
-		proto/worker.proto
+		proto/worker.proto proto/artifact_cache.proto
 
 # Docker 构建
 docker:

@@ -21,6 +21,7 @@ export interface CatalogEntry extends CatalogRegistration {
   size: number
   state: typeof CATALOG_STATES[number]
   referenceCount: number
+  storageBackend: 'local' | 's3'
   createdAt: string
 }
 

@@ -43,6 +43,18 @@ func (l *localStore) PutFile(_ context.Context, key, srcPath string, _ int64) er
 	return nil
 }
 
+// 临时文件与本地制品共用数据根。硬链接只发布完整文件，目标已存在时不替换它。
+func (l *localStore) createFile(key, srcPath string) error {
+	path := l.root.Abs(key)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	if err := os.Link(srcPath, path); err != nil && !os.IsExist(err) {
+		return err
+	}
+	return nil
+}
+
 func (l *localStore) Open(_ context.Context, key string) (io.ReadCloser, error) {
 	f, err := os.Open(l.root.Abs(key))
 	if err != nil {

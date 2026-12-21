@@ -20,6 +20,8 @@ var (
 	ErrReconcileInProgress = errors.New("该渠道对账正在进行中")
 	// ErrReconcileChannelUnsupported local 渠道不参与对账（本地文件系统由 CAS 自管）。
 	ErrReconcileChannelUnsupported = errors.New("本机存储渠道不参与对账")
+	// ErrReconcileReadOnly 服务端目录报告只用于核查，不接受客户端处置动作。
+	ErrReconcileReadOnly = errors.New("服务端制品对账报告只读")
 	// ErrReconcileNoChannel 全局触发时无任何 s3 渠道。
 	ErrReconcileNoChannel = errors.New("暂无 s3 存储渠道，无需对账")
 	// ErrReconcileRunNotFound 对账运行记录不存在。
@@ -33,9 +35,6 @@ var (
 )
 
 const (
-	// artifactReconcileScope 对象侧遍历的键前缀：渠道 prefix 下的 CAS client-file 命名空间。
-	// 命名空间外对象（probe/ 探测残留、共 bucket 他方对象）不参与比对、不算孤儿（spec §3.1）。
-	artifactReconcileScope = "var/artifacts/client-file/"
 	// artifactReconcileIntervalMin / Max / Default 定期周期钳制区间与默认（每日）。
 	artifactReconcileIntervalMin     = 1
 	artifactReconcileIntervalMax     = 720
@@ -239,7 +238,12 @@ type ReconcileSkipped struct {
 // Trigger 异步触发单渠道对账：建 running 运行行 + goroutine 执行，即刻返回（前端轮询）。
 // 在途重复触发 ErrReconcileInProgress；local 渠道 ErrReconcileChannelUnsupported。
 func (s *ArtifactReconcileService) Trigger(channelID uint, triggeredBy string) (*model.ArtifactReconcileRun, error) {
-	run, ch, store, err := s.beginRun(channelID, triggeredBy)
+	return s.TriggerScoped(channelID, triggeredBy, model.ArtifactScopeClient)
+}
+
+// TriggerScoped 服务端范围只检查指定渠道的核心和插件，不触发其他渠道或处置操作。
+func (s *ArtifactReconcileService) TriggerScoped(channelID uint, triggeredBy, scope string) (*model.ArtifactReconcileRun, error) {
+	run, ch, store, err := s.beginRun(channelID, triggeredBy, scope)
 	if err != nil {
 		return nil, err
 	}
@@ -249,7 +253,7 @@ func (s *ArtifactReconcileService) Trigger(channelID uint, triggeredBy string) (
 
 // ReconcileSync 同步对账一个渠道（测试与需要终态的调用方用），返回终态运行记录。
 func (s *ArtifactReconcileService) ReconcileSync(channelID uint, triggeredBy string) (*model.ArtifactReconcileRun, error) {
-	run, ch, store, err := s.beginRun(channelID, triggeredBy)
+	run, ch, store, err := s.beginRun(channelID, triggeredBy, model.ArtifactScopeClient)
 	if err != nil {
 		return nil, err
 	}
@@ -288,12 +292,15 @@ func (s *ArtifactReconcileService) TriggerAll(triggeredBy string) ([]model.Artif
 }
 
 // beginRun 触发前置：渠道校验 + 在途互斥登记 + 建 running 运行行。
-func (s *ArtifactReconcileService) beginRun(channelID uint, triggeredBy string) (*model.ArtifactReconcileRun, *model.ArtifactStorageChannel, blobstore.Store, error) {
+func (s *ArtifactReconcileService) beginRun(channelID uint, triggeredBy, scope string) (*model.ArtifactReconcileRun, *model.ArtifactStorageChannel, blobstore.Store, error) {
+	if scope != model.ArtifactScopeClient && scope != model.ArtifactScopeCatalog {
+		return nil, nil, nil, ErrInvalidCatalogRequest
+	}
 	ch, err := s.channels.GetByID(channelID)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	if ch.Type != model.ArtifactStorageS3 {
+	if ch.Type != model.ArtifactStorageS3 && scope != model.ArtifactScopeCatalog {
 		return nil, nil, nil, ErrReconcileChannelUnsupported
 	}
 	s.mu.Lock()
@@ -311,6 +318,7 @@ func (s *ArtifactReconcileService) beginRun(channelID uint, triggeredBy string) 
 	}
 
 	run := &model.ArtifactReconcileRun{
+		Scope:       scope,
 		ChannelID:   ch.ID,
 		ChannelName: ch.Name,
 		Status:      model.ArtifactReconcileRunning,
@@ -335,10 +343,18 @@ func (s *ArtifactReconcileService) release(channelID uint) {
 func (s *ArtifactReconcileService) executeRun(run *model.ArtifactReconcileRun, ch *model.ArtifactStorageChannel, store blobstore.Store) {
 	defer s.release(ch.ID)
 
-	// 索引侧：该渠道全部 s3 client-file 资产（含 lost——lost 键仍参与孤儿排除，防误删）。
+	// 只比较指定范围和渠道；本机资产沿用渠道引用为零的历史约定。
+	types := []model.AssetType{model.AssetTypeClientFile}
+	if run.Scope == model.ArtifactScopeCatalog {
+		types = []model.AssetType{model.AssetTypeCore, model.AssetTypePlugin}
+	}
+	backend, channelID := model.AssetBackendS3, ch.ID
+	if ch.Type == model.ArtifactStorageLocal {
+		backend, channelID = model.AssetBackendLocal, 0
+	}
 	var assets []model.Asset
-	if err := s.db.Where("type = ? AND storage_backend = ? AND storage_channel_id = ?",
-		model.AssetTypeClientFile, model.AssetBackendS3, ch.ID).Find(&assets).Error; err != nil {
+	if err := s.db.Where("type IN ? AND storage_backend = ? AND storage_channel_id = ?",
+		types, backend, channelID).Find(&assets).Error; err != nil {
 		s.finishFailed(run, fmt.Errorf("查询渠道制品索引失败: %w", err))
 		return
 	}
@@ -347,44 +363,51 @@ func (s *ArtifactReconcileService) executeRun(run *model.ArtifactReconcileRun, c
 		indexByKey[assets[i].RelPath] = &assets[i]
 	}
 
-	// 对象侧：分页全量遍历 CAS client-file 命名空间（命名空间外不参与，spec §3.1）。
+	// 每个分区从独立游标开始，不能扫描整个桶再按名字猜测归属。
 	ctx := context.Background()
 	objectKeys := make(map[string]bool)
 	var orphans []model.ArtifactReconcileDiff
 	objectCount := 0
-	token := ""
-	for {
-		items, next, lerr := store.ListPage(ctx, artifactReconcileScope, s.pageSize, token)
-		if lerr != nil {
-			s.finishFailed(run, fmt.Errorf("遍历渠道对象清单失败: %w", lerr))
-			return
-		}
-		for _, it := range items {
-			// 防御：适配器按 prefix 过滤，此处再校验命名空间（共 bucket 前缀畸形键兜底）。
-			if !strings.HasPrefix(it.Key, artifactReconcileScope) {
-				continue
+	for _, kind := range types {
+		prefix := "var/artifacts/" + string(kind) + "/"
+		token := ""
+		for {
+			items, next, lerr := store.ListPage(ctx, prefix, s.pageSize, token)
+			if lerr != nil {
+				s.finishFailed(run, fmt.Errorf("遍历渠道对象清单失败: %w", lerr))
+				return
 			}
-			objectCount++
-			objectKeys[it.Key] = true
-			if _, ok := indexByKey[it.Key]; ok {
-				continue
+			for _, it := range items {
+				// 防御：适配器按 prefix 过滤，此处再校验命名空间（共 bucket 前缀畸形键兜底）。
+				if !strings.HasPrefix(it.Key, prefix) {
+					continue
+				}
+				objectCount++
+				objectKeys[it.Key] = true
+				if _, ok := indexByKey[it.Key]; ok {
+					continue
+				}
+				mod := it.ModTime
+				var modPtr *time.Time
+				if !mod.IsZero() {
+					m := mod.UTC()
+					modPtr = &m
+				}
+				orphans = append(orphans, model.ArtifactReconcileDiff{
+					RunID: run.ID, ChannelID: ch.ID, Kind: model.ArtifactDiffOrphan,
+					ObjectKey: it.Key, Size: it.Size, LastModified: modPtr,
+					Status: model.ArtifactDiffOpen,
+				})
 			}
-			mod := it.ModTime
-			var modPtr *time.Time
-			if !mod.IsZero() {
-				m := mod.UTC()
-				modPtr = &m
+			if next == "" {
+				break
 			}
-			orphans = append(orphans, model.ArtifactReconcileDiff{
-				RunID: run.ID, ChannelID: ch.ID, Kind: model.ArtifactDiffOrphan,
-				ObjectKey: it.Key, Size: it.Size, LastModified: modPtr,
-				Status: model.ArtifactDiffOpen,
-			})
+			if token == next {
+				s.finishFailed(run, errors.New("对象清单游标未推进"))
+				return
+			}
+			token = next
 		}
-		if next == "" {
-			break
-		}
-		token = next
 	}
 
 	// 缺失：索引中非 lost 资产的键未在对象集合出现（已 lost 的不重复报，列表红标持续可见）。
@@ -531,6 +554,9 @@ func (s *ArtifactReconcileService) ResolveMissing(runID uint) (*ResolveMissingRe
 	if err != nil {
 		return nil, err
 	}
+	if run.Scope == model.ArtifactScopeCatalog {
+		return nil, ErrReconcileReadOnly
+	}
 	if run.Status == model.ArtifactReconcileRunning {
 		return nil, ErrReconcileRunRunning
 	}
@@ -591,6 +617,9 @@ func (s *ArtifactReconcileService) CleanupOrphans(runID uint) (*CleanupOrphansRe
 	run, err := s.GetRun(runID)
 	if err != nil {
 		return nil, err
+	}
+	if run.Scope == model.ArtifactScopeCatalog {
+		return nil, ErrReconcileReadOnly
 	}
 	if run.Status == model.ArtifactReconcileRunning {
 		return nil, ErrReconcileRunRunning

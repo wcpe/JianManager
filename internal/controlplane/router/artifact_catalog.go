@@ -16,6 +16,7 @@ import (
 
 type artifactCatalogHandler struct {
 	catalog *service.ArtifactCatalogService
+	nodes   *service.NodeRuntimeService
 	audit   *service.AuditService
 }
 
@@ -31,6 +32,33 @@ func (h artifactCatalogHandler) registerRoutes(rg *gin.RouterGroup) {
 	group.GET("", h.list)
 	group.GET("/assets/:id", h.detail)
 	group.POST("", h.register)
+	group.POST("/versions/:id/distribute", h.distribute)
+}
+
+func (h artifactCatalogHandler) distribute(c *gin.Context) {
+	var req struct {
+		NodeID uint `json:"nodeId"`
+	}
+	var code string
+	id, err := strconv.ParseUint(c.Param("id"), 10, strconv.IntSize)
+	defer func() {
+		if h.audit != nil {
+			detail := fmt.Sprintf(`{"nodeId":%d}`, req.NodeID)
+			h.audit.RecordResultSafe(middleware.GetUserID(c), "artifact_catalog.distribute", "artifact_catalog_version", strconv.FormatUint(id, 10), detail, c.ClientIP(), code == "", code)
+		}
+	}()
+	decoder := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 1024))
+	decoder.DisallowUnknownFields()
+	if err != nil || id == 0 || decoder.Decode(&req) != nil || decoder.Decode(&struct{}{}) != io.EOF || req.NodeID == 0 {
+		code = catalogError(c, service.ErrInvalidCatalogRequest)
+		return
+	}
+	result, err := h.catalog.Distribute(c.Request.Context(), h.nodes, uint(id), req.NodeID)
+	if err != nil {
+		code = catalogError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, result)
 }
 
 func (h artifactCatalogHandler) list(c *gin.Context) {
@@ -101,6 +129,14 @@ func catalogError(c *gin.Context, err error) string {
 		status, code = http.StatusBadRequest, "INVALID_REQUEST"
 	case errors.Is(err, service.ErrAssetNotFound):
 		status, code = http.StatusNotFound, "ASSET_NOT_FOUND"
+	case errors.Is(err, service.ErrNodeOffline):
+		status, code = http.StatusServiceUnavailable, "NODE_OFFLINE"
+	case errors.Is(err, service.ErrNodeNotFound):
+		status, code = http.StatusNotFound, "NODE_NOT_FOUND"
+	case errors.Is(err, service.ErrCatalogNodeUnsupported):
+		status, code = http.StatusUnprocessableEntity, "NODE_UNSUPPORTED"
+	case errors.Is(err, service.ErrCatalogDistribution):
+		status, code = http.StatusBadGateway, "DISTRIBUTION_FAILED"
 	case errors.Is(err, service.ErrCatalogVersionConflict):
 		status, code = http.StatusConflict, "VERSION_CONFLICT"
 	case errors.Is(err, service.ErrCatalogAssetType):
