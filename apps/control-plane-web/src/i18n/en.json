@@ -3882,6 +3882,9 @@
       "botManage": "Bot manage",
       "botLoad": "Bot load orchestration",
       "observabilityRead": "Observability read (metrics/logs)",
+      "systemRead": "Cluster and system overviews",
+      "taskRead": "Task summaries",
+      "alertRead": "Unresolved alert summaries",
       "none": "No capabilities (whoami only)"
     },
     "status": {

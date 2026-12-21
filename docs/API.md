@@ -4751,6 +4751,8 @@ Control Plane 内嵌 MCP 网关（最小 JSON-RPC over HTTP，无第三方 MCP S
 
 - **鉴权**：仅 Agent Token（`Authorization: Bearer jmat_...`）。人类 JWT **不能**充当 MCP 凭据（401）。
 - **授权**：一律取**每请求重建的 principal**（`middleware.AgentAuth` → `Authenticate`），不再有会话内的 principal 快照——Token 吊销、scope 或能力调整在**下一个请求**即生效。
+- **总览能力签发（FR-600 / FR-601）**：管理端 `GET /api/v1/agent/tokens/catalog` 和 Agent `GET /api/v1/agent/capabilities` 的 `groups` 提供 `system.read`（系统与集群总览）、`task.read`（任务简报）、`alert.read`（告警简报）三个独立只读选项。目录列出的是候选项，不表示已获授权。V2 旧 Token 不会自动增权；如需新增能力，应按最小范围重新签发，确认可用后再吊销旧 Token。受委托身份另受用户权限限制。
+- **简报字段**：`list_tasks` 和 `list_alerts` 最多返回 50 条。任务 `title` 使用类型说明，标准 UUID 另返回 `taskId` 供独立授权的 `task_get` 使用，数字 `id` 保持不变。告警 `rule` 只提供规则编号，`message` 使用固定摘要。查询错误不返回数据库异常正文。
 - **SSE 连接态**：仅**传输连接登记**（`/message` 必须把工具结果回推到 `/sse` 已建立的响应流），连接 id 沿用 `mcps_<hex>` 形态，连接断开即注销；它不是协议会话，不承载超时、并发上限或能力快照（ADR-096）。`/message` 对该 id 的校验只保证「连接存在且属于当前 Token」——不存在回 404 `CONN_GONE`（须重新连 `/sse`），不属于当前 Token 回 403。
 - **工具目录**（全量注册，永久禁区不注册）：
   - 基础（FR-389/395）：`agent_whoami`、`agent_list_nodes`、`agent_list_instances`、`agent_get_instance`、`agent_get_instance_metrics`、`agent_get_instance_logs`、`instance_start`、`instance_stop`、`instance_restart`、`node_maintenance_enter`、`node_maintenance_leave`

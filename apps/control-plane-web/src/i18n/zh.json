@@ -3836,6 +3836,9 @@
       "botManage": "Bot 管理",
       "botLoad": "Bot 压测编排",
       "observabilityRead": "观测只读（指标/日志）",
+      "systemRead": "集群与系统总览",
+      "taskRead": "任务简报",
+      "alertRead": "未解决告警简报",
       "none": "无能力（仅 whoami）"
     },
     "status": {
