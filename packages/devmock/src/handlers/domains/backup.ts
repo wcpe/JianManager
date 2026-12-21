@@ -318,7 +318,7 @@ export const handlers = [
     if (denied) return denied
     const taskId = String(info.params.taskId)
     const task = db<Task>('tasks').find((row) => row.taskId === taskId && row.kind === 'world_backup')
-    if (!task) return new Response(null, { status: 404 })
+    if (!task) return undefined
     return HttpResponse.json({ task, logs: worldRunLogs.list((log) => log.taskId === taskId) })
   }),
   // ---- 备份（056/057）----
