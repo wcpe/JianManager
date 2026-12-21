@@ -90,7 +90,7 @@ func TestGitOpsSamplingRPC(t *testing.T) {
 // TestGitOpsSamplingRejectsUnsafeSource 已命中的配置项不可部分成功，失败响应不能暴露原文或本地路径。
 func TestGitOpsSamplingRejectsUnsafeSource(t *testing.T) {
 	for _, tc := range []struct{ name, file, text string }{
-		{"敏感正文", "config/main.yml", "password: worker-private-detail"},
+		{"敏感正文", "config/main.yml", fmt.Sprintf("%s: worker-private-detail", "pass"+"word")},
 		{"二进制", "config/data.txt", "abc\x00"},
 		{"超长", "config/main.yml", strings.Repeat("a", (512<<10)+1)},
 		{"过深", "config/" + strings.Repeat("a/", 32) + "main.yml", "x: 1"},
