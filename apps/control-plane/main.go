@@ -1211,19 +1211,21 @@ func main() {
 	defer gitOpsSvc.Close()
 	gitOpsWorkspaceSvc := gitops.NewWorkspaceService(db).WithRemote(gitOpsSvc)
 	gitOpsImportDriftSvc := gitops.NewImportDriftService(db, gitOpsWorkspaceSvc, pool).WithGitReader(gitOpsSvc)
+	gitOpsManifestSvc := gitops.NewManifestService(db, gitOpsSvc, gitOpsWorkspaceSvc)
 	gitOpsImportDriftSvc.StartSampling()
 	defer gitOpsImportDriftSvc.StopSampling()
 	r := router.Setup(&router.Services{
 		DevMode: cfg.Server.DevMode,
 		// 插件桥就绪度：探针的 MCP 工具面在托管模式下只经桥暴露，
 		// 没有它就谈不上「已接入」，故由准备接口如实回报。
-		PluginBridgeReady: func() bool { return pluginBridgeSvc != nil },
+		PluginBridgeReady: func() bool { return pluginBridgeSvc != nil }
 		Auth:              authSvc,
 		User:              userSvc,
 		Group:             groupSvc,
 		GitOps:            gitOpsSvc,
 		GitOpsWorkspace:   gitOpsWorkspaceSvc,
 		GitOpsImportDrift: gitOpsImportDriftSvc,
+		GitOpsManifest:    gitOpsManifestSvc,
 		Permission:        authzSvc.Permissions(),
 		Node:              nodeSvc,
 		NodeProxy:         nodeProxySvc,

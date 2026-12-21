@@ -36,6 +36,8 @@ type Services struct {
 	GitOpsWorkspace *gitops.WorkspaceService
 	// GitOpsImportDrift 提供 P4 导入、采集、冲突裁决与漂移采样。
 	GitOpsImportDrift *gitops.ImportDriftService
+	// GitOpsManifest 提供 P5 不可变发布清单及验证。
+	GitOpsManifest *gitops.ManifestService
 	// NodeProxy 节点级出站代理管控；nil 时节点代理端点关闭。
 	NodeProxy     *service.NodeProxyService
 	Instance      *service.InstanceService
@@ -404,6 +406,9 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 	}
 	if svcs.GitOpsImportDrift != nil {
 		registerGitOpsImportDrift(protected, svcs.GitOpsImportDrift, svcs.Authz, svcs.InstanceGroup, svcs.Audit)
+	}
+	if svcs.GitOpsManifest != nil {
+		registerGitOpsManifest(protected, svcs.GitOpsManifest, svcs.Authz, svcs.Audit)
 	}
 
 	// 权限树：seed 系统角色模板 + /auth/me 扩展 + /rbac 管理面
