@@ -2,6 +2,7 @@ package gitops
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -14,11 +15,27 @@ import (
 
 func workspaceDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "workspace.db")), &gorm.Config{})
+	return workspaceDBAt(t, t.TempDir())
+}
+
+func workspaceDBAt(t *testing.T, dir string) *gorm.DB {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open(filepath.Join(dir, "workspace.db")), &gorm.Config{})
 	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, pool.Close()) })
 	require.NoError(t, db.AutoMigrate(&model.GitOpsSource{}, &model.GitOpsWorkspace{}, &model.GitOpsWorkspaceFile{}, &model.GitOpsWorkspaceCommit{}, &model.GitOpsBaseline{}, &model.GitOpsInstanceOverride{}, &model.GitOpsSecretReference{}))
 	require.NoError(t, db.Create(&model.GitOpsSource{ID: 1, GitOpsBinding: model.GitOpsBinding{Owner: "team", Repo: "config", Branch: "main", Enabled: true}, Commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Tree: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}).Error)
 	return db
+}
+
+func TestWorkspaceDBReleasesSQLiteHandle(t *testing.T) {
+	dir := t.TempDir()
+	t.Run("数据库关闭后可移除工作区目录", func(t *testing.T) {
+		workspaceDBAt(t, dir)
+	})
+	require.NoError(t, os.RemoveAll(dir))
 }
 
 func TestWorkspaceIsolationAndOptimisticFileRevision(t *testing.T) {
