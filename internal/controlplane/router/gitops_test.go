@@ -29,8 +29,8 @@ import (
 const (
 	sourcePath     = "/api/v1/gitops/source"
 	hookPath       = "/api/v1/gitops/github/webhook"
-	fakeReadToken  = "synthetic-read-value"
-	fakeHookSecret = "synthetic-hook-value"
+	fakeReadToken  = "test-token"
+	fakeHookSecret = "test-secret"
 )
 
 type sourceTransport struct{ calls atomic.Int32 }
@@ -63,7 +63,7 @@ func sourceRouter(t *testing.T) (*gin.Engine, *gorm.DB, *sourceTransport, string
 	transport := &sourceTransport{}
 	s := gitops.New(db, func() *http.Client { return &http.Client{Transport: transport} })
 	t.Cleanup(s.Close)
-	jwtCfg := config.JWTConfig{Secret: "source-test-signing-key", AccessTTL: 15 * time.Minute, RefreshTTL: 24 * time.Hour}
+	jwtCfg := config.JWTConfig{Secret: "test-secret", AccessTTL: 15 * time.Minute, RefreshTTL: 24 * time.Hour}
 	r := Setup(&Services{Auth: service.NewAuthService(db, jwtCfg), User: service.NewUserService(db), Authz: service.NewAuthzService(db), Audit: service.NewAuditService(db), GitOps: s}, jwtCfg.Secret)
 	return r, db, transport, getAdminToken(t, r), &logs
 }
