@@ -1,9 +1,11 @@
 package service
 
 import (
+	"errors"
 	"fmt"
-	"sort"
+	"time"
 
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
@@ -37,6 +39,8 @@ type assistantClusterOverview struct {
 	// Scoped 是否按权限或凭证 scope 收敛过。
 	// 必须回给模型，否则它会把「只看得到一部分」误当成「集群只有这么大」。
 	Scoped bool `json:"scoped"`
+	// 仅系统总览对外返回这份分布，与上方计数共用同一批查询结果。
+	instanceStates map[string]int
 }
 
 // AssistantSystemOverview 系统总览，只返回有界聚合值，不含逐台明细、日志或秘密。
@@ -54,11 +58,46 @@ type AssistantSystemOverview struct {
 	Scoped               bool           `json:"scoped"`
 }
 
+var errOverviewQuery = errors.New("概览查询失败")
+
 type overviewAccess struct {
-	access        *UserAccess
-	nodeIDs       []uint
-	nodeScope     bool
-	instanceScope bool
+	access      *UserAccess
+	instanceIDs []uint          // 普通用户有实例读取权且所属组可见的实例
+	token       *AgentPrincipal // 仅持久化令牌额外收窄范围
+}
+
+func (oa *overviewAccess) scoped() bool {
+	return oa.token != nil || !oa.access.IsPlatformAdmin
+}
+
+// 用户令牌的两个范围取交集，不能复用它们表达自动化令牌的并集语义。
+// 在读取目标时按实例当前归属计算并集，随后仍受用户自身的可见实例限制。
+func (s *AssistantOverviewService) visibleInstances(oa *overviewAccess) *gorm.DB {
+	q := s.db.Model(&model.Instance{})
+	if !oa.access.IsPlatformAdmin {
+		q = q.Where("id IN ?", oa.instanceIDs)
+	}
+	if p := oa.token; p != nil {
+		ids := compactNonZero(p.ScopedInstanceIDs)
+		if PrincipalHasNodeScope(p) {
+			q = q.Where("(id IN ? OR node_id IN ?)", ids, compactNonZero(p.ScopedNodeIDs))
+		} else {
+			q = q.Where("id IN ?", ids)
+		}
+	}
+	return q
+}
+
+// 实例权限不反向授予节点级任务或告警。
+func (s *AssistantOverviewService) visibleNodes(oa *overviewAccess) *gorm.DB {
+	q := s.db.Model(&model.Node{})
+	if !oa.access.HasNode("node.read") && !oa.access.HasNode("node.manage") {
+		return q.Where("1 = 0")
+	}
+	if oa.token != nil {
+		q = q.Where("id IN ?", compactNonZero(oa.token.ScopedNodeIDs))
+	}
+	return q
 }
 
 // ClusterOverview 保留旧的用户 ID 调用方式，供已有助手服务调用者兼容。
@@ -80,103 +119,89 @@ func (s *AssistantOverviewService) ClusterOverviewForPrincipal(p *AgentPrincipal
 }
 
 func (s *AssistantOverviewService) clusterOverview(oa *overviewAccess) (*assistantClusterOverview, error) {
-	if oa == nil || oa.access == nil {
-		return nil, fmt.Errorf("%w: 无有效权限上下文", ErrAssistantForbidden)
-	}
-	ids, scoped, err := s.authz.AccessibleInstanceIDs(oa.access)
-	if err != nil {
+	if err := requireOverviewPermission(oa, "instance.read"); err != nil {
 		return nil, err
 	}
-	scoped = scoped || oa.instanceScope || oa.nodeScope || !oa.access.IsPlatformAdmin
-	out := &assistantClusterOverview{Scoped: scoped}
-
-	if !scoped {
-		var nodeCount, onlineNodeCount int64
-		if err := s.db.Model(&model.Node{}).Count(&nodeCount).Error; err != nil {
-			return nil, err
-		}
-		if err := s.db.Model(&model.Node{}).Where("status = ?", model.NodeStatusOnline).Count(&onlineNodeCount).Error; err != nil {
-			return nil, err
-		}
-		out.NodeCount = int(nodeCount)
-		out.OnlineNodeCount = int(onlineNodeCount)
-		states, total, err := s.countInstanceStates(nil, false)
-		if err != nil {
-			return nil, err
-		}
-		applyClusterInstanceCounts(out, states, total)
-		return out, nil
-	}
-
-	states, total, err := s.countInstanceStates(ids, true)
-	if err != nil {
-		return nil, err
-	}
-	applyClusterInstanceCounts(out, states, total)
-
-	// 节点数按「可访问实例所在的节点」去重统计；节点只读 scope 即使没有实例，
-	// 也只统计该 scope 中真实存在的节点，不借节点 scope 反向放大实例权限。
-	nodeIDs := make([]uint, 0)
-	if len(ids) > 0 {
-		if err := s.db.Model(&model.Instance{}).Where("id IN ?", ids).Distinct().Pluck("node_id", &nodeIDs).Error; err != nil {
-			return nil, err
-		}
-	} else if oa.nodeScope {
-		nodeIDs = append(nodeIDs, oa.nodeIDs...)
-	}
-	if len(nodeIDs) > 0 {
-		var count, online int64
-		q := s.db.Model(&model.Node{}).Where("id IN ?", nodeIDs)
-		if err := q.Count(&count).Error; err != nil {
-			return nil, err
-		}
-		if err := q.Where("status = ?", model.NodeStatusOnline).Count(&online).Error; err != nil {
-			return nil, err
-		}
-		out.NodeCount = int(count)
-		out.OnlineNodeCount = int(online)
-	}
-	return out, nil
-}
-
-func (s *AssistantOverviewService) countInstanceStates(ids []uint, scoped bool) (map[string]int, int, error) {
-	states := make(map[string]int)
-	if scoped && len(ids) == 0 {
-		return states, 0, nil
-	}
-	q := s.db.Model(&model.Instance{}).Select("status, COUNT(*) AS count")
-	if scoped {
-		q = q.Where("id IN ?", ids)
-	}
+	out := &assistantClusterOverview{Scoped: oa.scoped(), instanceStates: make(map[string]int)}
 	var rows []struct {
-		Status string
-		Count  int64
+		Status model.InstanceStatus
+		Count  int
 	}
-	if err := q.Group("status").Scan(&rows).Error; err != nil {
-		return nil, 0, err
+	if err := s.visibleInstances(oa).Select("status, COUNT(*) AS count").Group("status").Scan(&rows).Error; err != nil {
+		return nil, errOverviewQuery
 	}
-	total := 0
 	for _, row := range rows {
-		states[row.Status] = int(row.Count)
-		total += int(row.Count)
+		// 历史或未识别的状态合到同一桶，不把存储中的自由文本变成返回键。
+		switch row.Status {
+		case model.InstanceStatusStopped, model.InstanceStatusStarting, model.InstanceStatusRunning,
+			model.InstanceStatusStopping, model.InstanceStatusCrashed, model.InstanceStatusDamaged:
+		default:
+			row.Status = "UNKNOWN"
+		}
+		out.instanceStates[string(row.Status)] += row.Count
+		out.InstanceCount += row.Count
 	}
-	return states, total, nil
-}
+	out.RunningInstanceCount = out.instanceStates[string(model.InstanceStatusRunning)]
+	out.CrashedInstanceCount = out.instanceStates[string(model.InstanceStatusCrashed)]
+	out.StoppedInstanceCount = out.instanceStates[string(model.InstanceStatusStopped)]
 
-func applyClusterInstanceCounts(out *assistantClusterOverview, states map[string]int, total int) {
-	out.InstanceCount = total
-	out.RunningInstanceCount = states[string(model.InstanceStatusRunning)]
-	out.CrashedInstanceCount = states[string(model.InstanceStatusCrashed)]
-	out.StoppedInstanceCount = states[string(model.InstanceStatusStopped)]
+	// 可见实例所在节点只参与聚合；另计令牌显式获准的节点，包括空节点。
+	nodes := s.db.Model(&model.Node{})
+	if out.Scoped {
+		hosts := s.visibleInstances(oa).Select("node_id")
+		if oa.token == nil {
+			nodes = nodes.Where("id IN (?)", hosts)
+		} else {
+			nodes = nodes.Where("(id IN (?) OR id IN (?))", hosts, s.visibleNodes(oa).Select("id"))
+		}
+	}
+	var count, online int64
+	if err := nodes.Session(&gorm.Session{}).Count(&count).Error; err != nil {
+		return nil, errOverviewQuery
+	}
+	if err := nodes.Where("status = ?", model.NodeStatusOnline).Count(&online).Error; err != nil {
+		return nil, errOverviewQuery
+	}
+	out.NodeCount, out.OnlineNodeCount = int(count), int(online)
+	return out, nil
 }
 
 // AssistantTaskBrief 任务摘要（不回详情正文）。
 type AssistantTaskBrief struct {
-	ID       uint   `json:"id"`
-	Kind     string `json:"kind"`
-	State    string `json:"state"`
-	Title    string `json:"title"`
-	Progress int    `json:"progress"`
+	ID        uint   `json:"id"`
+	TaskID    string `json:"taskId,omitempty"`
+	Kind      string `json:"kind"`
+	State     string `json:"state"`
+	Title     string `json:"title"`
+	Progress  int    `json:"progress"`
+	CreatedAt string `json:"createdAt"`
+}
+
+// 任务原始标题可能含用户参数；只有明确登记的类型才能生成对应的固定摘要。
+var overviewTaskTitles = map[string]string{
+	model.TaskKindJDKInstall:       "安装 JDK",
+	model.TaskKindPkgInstall:       "安装全局包",
+	model.TaskKindRuntimeInstall:   "安装运行时",
+	model.TaskKindProvision:        "搭建实例",
+	model.TaskKindBinaryProvision:  "搭建二进制实例",
+	model.TaskKindImport:           "导入实例",
+	model.TaskKindClone:            "克隆实例",
+	model.TaskKindBackupCreate:     "创建备份",
+	model.TaskKindApprovalExecute:  "执行已批准操作",
+	model.TaskKindBackupRestore:    "恢复备份",
+	model.TaskKindArtifactMigrate:  "迁移制品",
+	model.TaskKindBinaryUpgrade:    "变更二进制版本",
+	model.TaskKindSnapshotCreate:   "创建实例快照",
+	model.TaskKindSnapshotRollback: "回滚实例快照",
+}
+
+func overviewTaskState(state model.TaskState) string {
+	switch state {
+	case model.TaskStatePending, model.TaskStateRunning, model.TaskStateSucceeded, model.TaskStateFailed, model.TaskStateCanceled:
+		return string(state)
+	default:
+		return "unknown"
+	}
 }
 
 // ListTasks 保留旧的用户 ID 调用方式，供已有助手服务调用者兼容。
@@ -201,55 +226,48 @@ func (s *AssistantOverviewService) listTasks(oa *overviewAccess, limit int, stat
 	if err := requireOverviewPermission(oa, "task.read"); err != nil {
 		return nil, err
 	}
-	q, err := s.taskQuery(oa)
-	if err != nil {
-		return nil, err
-	}
+	q := s.taskQuery(oa).Select("id, task_id, kind, state, progress, created_at")
 	if state != "" {
 		q = q.Where("state = ?", state)
 	}
 	var tasks []model.Task
 	if err := q.Order("created_at DESC, id DESC").Limit(clampBriefLimit(limit)).Find(&tasks).Error; err != nil {
-		return nil, fmt.Errorf("查询任务列表失败: %w", err)
+		return nil, errOverviewQuery
 	}
 	out := make([]AssistantTaskBrief, 0, len(tasks))
-	for _, t := range tasks {
-		out = append(out, AssistantTaskBrief{
-			ID: t.ID, Kind: t.Kind, State: string(t.State), Title: t.Title, Progress: t.Progress,
-		})
+	for _, task := range tasks {
+		brief := AssistantTaskBrief{
+			ID: task.ID, State: overviewTaskState(task.State), Progress: max(0, min(task.Progress, 100)),
+			Kind: "unknown", Title: "运维任务", CreatedAt: task.CreatedAt.Format(time.RFC3339),
+		}
+		if title, ok := overviewTaskTitles[task.Kind]; ok {
+			brief.Kind, brief.Title = task.Kind, title
+		}
+		// 仅使用平台生成的标准任务标识；历史异常值仍可按数字主键定位。
+		if id, err := uuid.Parse(task.TaskID); err == nil && id.String() == task.TaskID {
+			brief.TaskID = task.TaskID
+		}
+		out = append(out, brief)
 	}
 	return out, nil
 }
 
-func (s *AssistantOverviewService) taskQuery(oa *overviewAccess) (*gorm.DB, error) {
-	if oa == nil || oa.access == nil {
-		return nil, fmt.Errorf("%w: 无有效权限上下文", ErrAssistantForbidden)
-	}
+func (s *AssistantOverviewService) taskQuery(oa *overviewAccess) *gorm.DB {
 	q := s.db.Model(&model.Task{})
+	if !oa.scoped() {
+		return q
+	}
 	if !oa.access.IsPlatformAdmin {
 		q = q.Where("created_by = ?", oa.access.UserID)
 	}
-	if !oa.instanceScope && !oa.nodeScope {
-		return q, nil
+	// 实例任务即使同时记录了节点，也只能按实例授权；节点范围仅匹配纯节点任务。
+	targets := s.db.Where("instance_id IN (?)", s.visibleInstances(oa).Select("id")).
+		Or("instance_id = 0 AND node_id IN (?)", s.visibleNodes(oa).Select("id"))
+	if oa.token == nil {
+		// 仅用户本人可查看自己发起且没有资源归属的任务，持久化令牌没有全局范围。
+		targets = targets.Or("instance_id = 0 AND node_id = 0")
 	}
-	ids, _, err := s.authz.AccessibleInstanceIDs(oa.access)
-	if err != nil {
-		return nil, err
-	}
-	conditions := make([]string, 0, 2)
-	args := make([]any, 0, 4)
-	if len(ids) > 0 {
-		conditions = append(conditions, "instance_id IN ?")
-		args = append(args, ids)
-	}
-	if oa.nodeScope && len(oa.nodeIDs) > 0 {
-		conditions = append(conditions, "node_id IN ?")
-		args = append(args, oa.nodeIDs)
-	}
-	if len(conditions) == 0 {
-		return q.Where("1 = 0"), nil
-	}
-	return q.Where("("+joinOr(conditions)+")", args...), nil
+	return q.Where(targets)
 }
 
 // AssistantAlertBrief 告警摘要（不回通知通道凭证）。
@@ -257,7 +275,7 @@ type AssistantAlertBrief struct {
 	ID    uint   `json:"id"`
 	Level string `json:"level"`
 	Rule  string `json:"rule"`
-	// TargetType 目标类型：node / instance。
+	// TargetType 仅返回 node / instance，无法确认目标类型时返回 unknown。
 	TargetType string `json:"targetType"`
 	TargetID   string `json:"targetId"`
 	Message    string `json:"message"`
@@ -286,123 +304,51 @@ func (s *AssistantOverviewService) listAlerts(oa *overviewAccess, limit int, lev
 	if err := requireOverviewPermission(oa, "alert.read"); err != nil {
 		return nil, err
 	}
-	q, err := s.alertQuery(oa, level)
-	if err != nil {
-		return nil, err
+	q := s.alertQuery(oa).Select("alert_events.id, alert_events.rule_id, alert_events.target_id, alert_events.level, alert_events.fired_at, rules.target_type")
+	if level != "" {
+		q = q.Where("alert_events.level = ?", level)
 	}
-	var events []model.AlertEvent
-	if err := q.Order("alert_events.fired_at DESC").Limit(clampBriefLimit(limit)).Find(&events).Error; err != nil {
-		return nil, err
+	var events []struct {
+		ID, RuleID, TargetID uint
+		Level, TargetType    string
+		FiredAt              time.Time
+	}
+	if err := q.Order("alert_events.fired_at DESC, alert_events.id DESC").Limit(clampBriefLimit(limit)).Find(&events).Error; err != nil {
+		return nil, errOverviewQuery
 	}
 	out := make([]AssistantAlertBrief, 0, len(events))
 	for _, e := range events {
-		targetType := ""
-		ruleName := ""
-		if e.Rule.ID != 0 {
-			targetType = e.Rule.TargetType
-			ruleName = e.Rule.Name
+		switch e.Level {
+		case model.AlertLevelInfo, model.AlertLevelWarn, model.AlertLevelCritical:
+		default:
+			e.Level = "unknown"
+		}
+		if e.TargetType != "instance" && e.TargetType != "node" {
+			e.TargetType = "unknown"
 		}
 		out = append(out, AssistantAlertBrief{
 			ID:         e.ID,
 			Level:      e.Level,
-			Rule:       ruleName,
-			TargetType: targetType,
+			Rule:       fmt.Sprintf("rule:%d", e.RuleID),
+			TargetType: e.TargetType,
 			TargetID:   fmt.Sprintf("%d", e.TargetID),
-			Message:    truncateRunes(e.Message, 200),
-			CreatedAt:  e.FiredAt.Format("2006-01-02T15:04:05Z07:00"),
+			Message:    "未解决告警",
+			CreatedAt:  e.FiredAt.Format(time.RFC3339),
 		})
 	}
 	return out, nil
 }
 
-func (s *AssistantOverviewService) alertQuery(oa *overviewAccess, level string) (*gorm.DB, error) {
-	if oa == nil || oa.access == nil {
-		return nil, fmt.Errorf("%w: 无有效权限上下文", ErrAssistantForbidden)
+func (s *AssistantOverviewService) alertQuery(oa *overviewAccess) *gorm.DB {
+	q := s.db.Model(&model.AlertEvent{}).
+		Joins("LEFT JOIN alert_rules AS rules ON rules.id = alert_events.rule_id AND rules.deleted_at IS NULL").
+		Where("alert_events.resolved = ?", false)
+	if !oa.scoped() {
+		return q
 	}
-	q := s.db.Model(&model.AlertEvent{}).Preload("Rule").Where("resolved = ?", false)
-	if level != "" {
-		q = q.Where("level = ?", level)
-	}
-
-	// 只有完全未收敛的平台管理员才读取全局告警；其它主体都必须在 SQL
-	// 谓词中同时满足用户 RBAC 与 principal 资源 scope。
-	if oa.access.IsPlatformAdmin && !oa.instanceScope && !oa.nodeScope {
-		return q, nil
-	}
-	ids, _, err := s.authz.AccessibleInstanceIDs(oa.access)
-	if err != nil {
-		return nil, err
-	}
-	nodeKeys, err := s.visibleNodeKeys(oa)
-	if err != nil {
-		return nil, err
-	}
-	if len(ids) == 0 && len(nodeKeys) == 0 {
-		return q.Joins("JOIN alert_rules AS rules ON rules.id = alert_events.rule_id").Where("1 = 0"), nil
-	}
-	condition := ""
-	args := make([]any, 0, 4)
-	if len(ids) > 0 {
-		condition = "(rules.target_type = ? AND alert_events.target_id IN ?)"
-		args = append(args, "instance", ids)
-	}
-	if len(nodeKeys) > 0 {
-		if condition != "" {
-			condition += " OR "
-		}
-		condition += "(rules.target_type = ? AND CAST(alert_events.target_id AS TEXT) IN ?)"
-		args = append(args, "node", nodeKeys)
-	}
-	return q.Joins("JOIN alert_rules AS rules ON rules.id = alert_events.rule_id").Where(condition, args...), nil
-}
-
-func (s *AssistantOverviewService) visibleNodeKeys(oa *overviewAccess) ([]string, error) {
-	if !oa.nodeScope {
-		if oa.access.IsPlatformAdmin {
-			return nil, nil
-		}
-		if !oa.access.HasNode("node.read") && !oa.access.HasNode("node.manage") {
-			return nil, nil
-		}
-		var ids []uint
-		if err := s.db.Model(&model.Node{}).Pluck("id", &ids).Error; err != nil {
-			return nil, err
-		}
-		return s.nodeKeysByIDs(ids)
-	}
-	if len(oa.nodeIDs) == 0 {
-		return []string{}, nil
-	}
-	if !oa.access.IsPlatformAdmin && !oa.access.HasNode("node.read") && !oa.access.HasNode("node.manage") {
-		return []string{}, nil
-	}
-	return s.nodeKeysByIDs(oa.nodeIDs)
-}
-
-func (s *AssistantOverviewService) nodeKeysByIDs(ids []uint) ([]string, error) {
-	if len(ids) == 0 {
-		return []string{}, nil
-	}
-	var nodes []model.Node
-	if err := s.db.Model(&model.Node{}).Where("id IN ?", ids).Find(&nodes).Error; err != nil {
-		return nil, err
-	}
-	seen := make(map[string]struct{}, len(nodes)*3)
-	keys := make([]string, 0, len(nodes)*3)
-	for _, n := range nodes {
-		for _, key := range []string{fmt.Sprintf("%d", n.ID), n.UUID, n.Name} {
-			if key == "" {
-				continue
-			}
-			if _, ok := seen[key]; ok {
-				continue
-			}
-			seen[key] = struct{}{}
-			keys = append(keys, key)
-		}
-	}
-	sort.Strings(keys)
-	return keys, nil
+	// 目标是数字主键，不能用节点名称或其他文本标识匹配；规则缺失时也不能猜测目标类型。
+	return q.Where("((rules.target_type = ? AND alert_events.target_id IN (?)) OR (rules.target_type = ? AND alert_events.target_id IN (?)))",
+		"instance", s.visibleInstances(oa).Select("id"), "node", s.visibleNodes(oa).Select("id"))
 }
 
 // SystemOverview 保留旧的用户 ID 调用方式，供已有助手服务调用者兼容。
@@ -434,42 +380,23 @@ func (s *AssistantOverviewService) systemOverview(oa *overviewAccess) (*Assistan
 	if err != nil {
 		return nil, err
 	}
-	ids, scoped, err := s.authz.AccessibleInstanceIDs(oa.access)
-	if err != nil {
-		return nil, err
-	}
-	states, _, err := s.countInstanceStates(ids, scoped || oa.instanceScope || oa.nodeScope || !oa.access.IsPlatformAdmin)
-	if err != nil {
-		return nil, err
-	}
-
-	alertQ, err := s.alertQuery(oa, "")
-	if err != nil {
-		return nil, err
-	}
 	var alertCount int64
-	if err := alertQ.Session(&gorm.Session{}).Count(&alertCount).Error; err != nil {
-		return nil, fmt.Errorf("统计告警失败: %w", err)
+	if err := s.alertQuery(oa).Count(&alertCount).Error; err != nil {
+		return nil, errOverviewQuery
 	}
 
-	taskQ, err := s.taskQuery(oa)
-	if err != nil {
-		return nil, err
-	}
-	var taskCount int64
-	if err := taskQ.Session(&gorm.Session{}).Count(&taskCount).Error; err != nil {
-		return nil, fmt.Errorf("统计任务失败: %w", err)
-	}
 	var taskRows []struct {
-		State string
-		Count int64
+		State model.TaskState
+		Count int
 	}
-	if err := taskQ.Select("state, COUNT(*) AS count").Group("state").Scan(&taskRows).Error; err != nil {
-		return nil, fmt.Errorf("统计任务状态失败: %w", err)
+	if err := s.taskQuery(oa).Select("state, COUNT(*) AS count").Group("state").Scan(&taskRows).Error; err != nil {
+		return nil, errOverviewQuery
 	}
-	taskStates := make(map[string]int, len(taskRows))
+	taskCount := 0
+	taskStates := make(map[string]int)
 	for _, row := range taskRows {
-		taskStates[row.State] = int(row.Count)
+		taskStates[overviewTaskState(row.State)] += row.Count
+		taskCount += row.Count
 	}
 
 	return &AssistantSystemOverview{
@@ -479,9 +406,9 @@ func (s *AssistantOverviewService) systemOverview(oa *overviewAccess) (*Assistan
 		RunningInstanceCount: cluster.RunningInstanceCount,
 		CrashedInstanceCount: cluster.CrashedInstanceCount,
 		StoppedInstanceCount: cluster.StoppedInstanceCount,
-		InstanceStates:       states,
+		InstanceStates:       cluster.instanceStates,
 		AlertCount:           int(alertCount),
-		TaskCount:            int(taskCount),
+		TaskCount:            taskCount,
 		TaskStateCounts:      taskStates,
 		Scoped:               cluster.Scoped,
 	}, nil
@@ -499,99 +426,41 @@ func requireOverviewPermission(oa *overviewAccess, node string) error {
 	return fmt.Errorf("%w: 缺少 %s", ErrAssistantForbidden, node)
 }
 
-// loadAccess 装载用户权限；装不出来就拒绝（绝不凭猜测放行）。
-func (s *AssistantOverviewService) loadAccess(owner uint) (*UserAccess, error) {
+func (s *AssistantOverviewService) loadOverviewAccessForUser(owner uint) (*overviewAccess, error) {
 	if owner == 0 || s.authz == nil {
-		return nil, fmt.Errorf("%w: 无有效权限上下文", ErrAssistantForbidden)
+		return nil, ErrAssistantForbidden
 	}
 	access, err := s.authz.LoadUserAccess(owner)
+	if errors.Is(err, ErrUserNotFound) || errors.Is(err, ErrUserDisabled) {
+		return nil, ErrAssistantForbidden
+	}
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrAssistantForbidden, err)
+		return nil, errOverviewQuery
 	}
 	if access == nil {
-		return nil, fmt.Errorf("%w: 无有效权限上下文", ErrAssistantForbidden)
-	}
-	return access, nil
-}
-
-func (s *AssistantOverviewService) loadOverviewAccessForUser(owner uint) (*overviewAccess, error) {
-	access, err := s.loadAccess(owner)
-	if err != nil {
-		return nil, err
-	}
-	return &overviewAccess{access: access}, nil
-}
-
-func (s *AssistantOverviewService) loadOverviewAccessForPrincipal(p *AgentPrincipal) (*overviewAccess, error) {
-	if p == nil {
-		return nil, fmt.Errorf("%w: 无有效权限上下文", ErrAssistantForbidden)
-	}
-	owner := p.SubjectUserID()
-	access, err := s.loadAccess(owner)
-	if err != nil {
-		return nil, err
+		return nil, ErrAssistantForbidden
 	}
 	oa := &overviewAccess{access: access}
-	// 只有持久化 Agent Token 的 scope 才是额外收窄条件；OAuth/助手的
-	// Scoped*IDs 是由用户 RBAC 派生的执行 scope，不能再次把任务或告警错误收窄。
-	// Agent Token 的 scope 即使为空也必须被视为「无资源」，不能回退成管理员全量。
-	oa.instanceScope = p.TokenID != 0
-	oa.nodeScope = p.TokenID != 0
-	if oa.instanceScope {
-		// V2 Token 只声明节点 scope 时，沿用既有节点→实例继承语义；
-		// V1 或完全没有资源 scope 必须显式置空实例集合，避免管理员全量回退。
-		nodeInheritsInstances := p.PolicyVersion == AgentPolicyVersionV2 && len(p.ScopedNodeIDs) > 0
-		if len(p.ScopedInstanceIDs) > 0 || !nodeInheritsInstances {
-			access.TokenScopedInstanceIDs = idSet(p.ScopedInstanceIDs)
-		}
-	}
-	if oa.nodeScope {
-		if access.IsPlatformAdmin || access.HasNode("node.read") || access.HasNode("node.manage") {
-			oa.nodeIDs = compactOverviewIDs(p.ScopedNodeIDs)
-		}
-		// 委托身份的节点 scope 只用于节点资源；Agent Token 保持原有节点继承实例语义。
-		if !p.NodeScopeNoInstanceInheritance && len(p.ScopedNodeIDs) > 0 {
-			access.TokenScopedNodeIDs = idSet(p.ScopedNodeIDs)
+	// 组归属本身不授予实例读取权；缺少该权限时仍可独立读取已获准的节点级数据。
+	if !access.IsPlatformAdmin && access.HasNode("instance.read") {
+		oa.instanceIDs, _, err = s.authz.AccessibleInstanceIDs(access)
+		if err != nil {
+			return nil, errOverviewQuery
 		}
 	}
 	return oa, nil
 }
 
-func idSet(ids []uint) map[uint]struct{} {
-	set := make(map[uint]struct{}, len(ids))
-	for _, id := range ids {
-		if id != 0 {
-			set[id] = struct{}{}
-		}
+func (s *AssistantOverviewService) loadOverviewAccessForPrincipal(p *AgentPrincipal) (*overviewAccess, error) {
+	oa, err := s.loadOverviewAccessForUser(p.SubjectUserID())
+	if err != nil {
+		return nil, err
 	}
-	return set
-}
-
-func compactOverviewIDs(ids []uint) []uint {
-	seen := make(map[uint]struct{}, len(ids))
-	out := make([]uint, 0, len(ids))
-	for _, id := range ids {
-		if id == 0 {
-			continue
-		}
-		if _, ok := seen[id]; ok {
-			continue
-		}
-		seen[id] = struct{}{}
-		out = append(out, id)
+	// 委托凭证按当前用户权限查询；持久化令牌即使范围为空也不得回退为全量。
+	if p.TokenID != 0 {
+		oa.token = p
 	}
-	return out
-}
-
-func joinOr(parts []string) string {
-	if len(parts) == 0 {
-		return "1 = 0"
-	}
-	out := parts[0]
-	for _, part := range parts[1:] {
-		out += " OR " + part
-	}
-	return out
+	return oa, nil
 }
 
 // clampBriefLimit 夹住摘要条数上限。
