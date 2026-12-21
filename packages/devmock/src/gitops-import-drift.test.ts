@@ -6,7 +6,7 @@ import type { UserPermissionOverrideRow, UserRoleBinding } from './handlers/doma
 
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
 beforeEach(() => {
-  for (const userId of [1, 2]) db<Session>('sessions').insert({ userId, accessToken: `mock-${userId}`, refreshToken: '' })
+  for (const userId of [1, 2]) db<Session>('sessions').insert({ userId, accessHeaderValue: `mock-${userId}`, refreshToken: '' })
   db<UserPermissionOverrideRow>('rbac_overrides').insert({ userId: 2, node: 'workspace.read', effect: 'allow' })
 })
 afterEach(() => { server.resetHandlers(); resetDb() })
