@@ -224,6 +224,8 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.Template{},
 		&model.AuditLog{},
 		&model.InstanceConfigVersion{},
+		&model.GitOpsSource{},
+		&model.GitOpsObservation{},
 		// 受管配置项来源登记表：二态来源（内联/文件引用）。
 		&model.InstanceConfigSource{},
 		// 实例滚动/分批/灰度编排会话。

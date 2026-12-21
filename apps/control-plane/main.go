@@ -30,6 +30,7 @@ import (
 	"github.com/wcpe/JianManager/internal/controlplane/config"
 	"github.com/wcpe/JianManager/internal/controlplane/database"
 	cpembed "github.com/wcpe/JianManager/internal/controlplane/embed"
+	"github.com/wcpe/JianManager/internal/controlplane/gitops"
 	cpgrpc "github.com/wcpe/JianManager/internal/controlplane/grpc"
 	"github.com/wcpe/JianManager/internal/controlplane/logcoord"
 	"github.com/wcpe/JianManager/internal/controlplane/mcp"
@@ -1188,11 +1189,15 @@ func main() {
 	})
 	settingsSvc.ApplyDebugBaseline()
 
+	// 代理覆盖生效后再恢复轮询，避免首轮检查绕过管理员配置的出站代理。
+	gitOpsSvc := gitops.New(db, outboundProvider.Client)
+	defer gitOpsSvc.Close()
 	r := router.Setup(&router.Services{
 		DevMode:        cfg.Server.DevMode,
 		Auth:           authSvc,
 		User:           userSvc,
 		Group:          groupSvc,
+		GitOps:         gitOpsSvc,
 		Permission:     authzSvc.Permissions(),
 		Node:           nodeSvc,
 		NodeProxy:      nodeProxySvc,
