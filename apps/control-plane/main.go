@@ -1374,10 +1374,8 @@ func main() {
 	grpcHandler.SetReconcileDispatcher(cpgrpc.NewEvidenceReconcileDispatcher().Dispatch)
 	// 456：Worker 孤儿处置/误杀拦截审计落 CP 审计库（不静默）。
 	grpcHandler.SetOrphanAuditRecorder(auditSvc)
-	// ②：重推去重器（按节点单飞 + 冷却），吸收隧道/注册/心跳多源触发的重复重推，
-	// 既保证「每次事件都尝试触发、不漏推」，又避免瞬时多源「猛推」。
-	resyncDeduper := cpgrpc.NewResyncDeduper(60 * time.Second)
-	// Register 成功 / 心跳兜底经此同一幂等入口触发重推（多源化的后两源）。
+	// 心跳在一分钟内只兜底一次；注册或隧道建立必须让新进程及时收到实例清单。
+	resyncDeduper := cpgrpc.NewResyncDeduper(time.Minute)
 	grpcHandler.SetResyncTrigger(func(nodeUUID string) {
 		resyncDeduper.Trigger(nodeUUID, instanceSvc.ResyncNode)
 	})
@@ -1392,12 +1390,12 @@ func main() {
 			slog.Warn("恢复 Worker 的 Bot Fleet 订阅失败", "nodeUUID", nodeUUID, "error", err)
 		}
 	}
-	// ②：隧道每次建立都触发重推（不依赖 n==1，避免瞬时 active=2 漏推）；由去重器按节点
-	// 吸收瞬时重复触发。与上面的长驻订阅副作用分离，互不影响。
-	// 异步执行：该回调可能在心跳处理路径内触发，重推不应阻塞心跳应答。
+	// 注册可能早于隧道就绪。此时若重推仍在进行，新隧道会登记一次补推，
+	// 既不漏掉重连，也不会重复建立只应在首次连接时启动的订阅。
 	onWorkerTunnelConnected := func(nodeUUID string) {
-		resyncDeduper.Trigger(nodeUUID, instanceSvc.ResyncNode)
+		resyncDeduper.TriggerNow(nodeUUID, instanceSvc.ResyncNode)
 	}
+	grpcHandler.SetResyncTriggerNow(onWorkerTunnelConnected)
 	// 心跳负载落库为时序样本（节点指标 + 每实例 ServerProbe 快照）。
 	grpcHandler.SetMetricIngester(metricSvc)
 	// 心跳负载里的运行中任务快照汇聚落库 + 终态副作用（落 NodeJDK / 发站内信）。
