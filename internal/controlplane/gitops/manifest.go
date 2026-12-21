@@ -291,9 +291,14 @@ func (s *ManifestService) collectItems(ctx context.Context, actor uint, src mode
 	if err != nil {
 		return nil, "", ErrSourceUnavailable
 	}
+	filePaths := make([]string, 0, len(files))
+	for p := range files {
+		filePaths = append(filePaths, p)
+	}
+	sort.Strings(filePaths)
 	for _, target := range in.TargetIDs {
-		for p, content := range files {
-			sum := sha256.Sum256([]byte(content))
+		for _, p := range filePaths {
+			sum := sha256.Sum256([]byte(files[p]))
 			items = append(items, model.ReleaseManifestItem{TargetID: target, Kind: "config", Path: p, Digest: hex.EncodeToString(sum[:]), Source: "git"})
 		}
 		if s.workspace != nil {
@@ -335,14 +340,39 @@ func (s *ManifestService) collectItems(ctx context.Context, actor uint, src mode
 			return nil, "", ErrMissingArtifactDigest
 		}
 	}
+	configItems := sortedManifestConfigItems(items)
+	configDigest, err := digestJSON(configItems)
+	return items, configDigest, err
+}
+
+// sortedManifestConfigItems 统一按稳定顺序投影配置项，避免远端文件或覆写遍历顺序影响摘要。
+func sortedManifestConfigItems(items []model.ReleaseManifestItem) []ManifestItemView {
 	configItems := make([]ManifestItemView, 0)
 	for _, item := range items {
 		if item.Kind == "config" || item.Kind == "effective_config" {
 			configItems = append(configItems, ManifestItemView{TargetID: item.TargetID, Kind: item.Kind, Path: item.Path, Digest: item.Digest, SecretReference: item.SecretReference, Source: item.Source})
 		}
 	}
-	configDigest, err := digestJSON(configItems)
-	return items, configDigest, err
+	sort.Slice(configItems, func(i, j int) bool {
+		a, b := configItems[i], configItems[j]
+		if a.TargetID != b.TargetID {
+			return a.TargetID < b.TargetID
+		}
+		if a.Kind != b.Kind {
+			return a.Kind < b.Kind
+		}
+		if a.Path != b.Path {
+			return a.Path < b.Path
+		}
+		if a.Digest != b.Digest {
+			return a.Digest < b.Digest
+		}
+		if a.SecretReference != b.SecretReference {
+			return a.SecretReference < b.SecretReference
+		}
+		return a.Source < b.Source
+	})
+	return configItems
 }
 
 func collectSecretReferences(db *gorm.DB, environment string, targets []uint) ([]string, error) {

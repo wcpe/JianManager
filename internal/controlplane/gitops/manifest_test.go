@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/wcpe/JianManager/internal/controlplane/model"
 )
 
 func TestCanonicalManifestJSONStableOrderingAndDigest(t *testing.T) {
@@ -33,4 +35,18 @@ func TestManifestDigestChangesWhenInputChanges(t *testing.T) {
 	changed, err := CanonicalManifestJSON("ffffffffffffffffffffffffffffffffffffffff", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "prod", "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", nil)
 	require.NoError(t, err)
 	require.NotEqual(t, ManifestDigest(base), ManifestDigest(changed))
+}
+
+func TestSortedManifestConfigItemsStableAcrossInputOrder(t *testing.T) {
+	a := []model.ReleaseManifestItem{
+		{TargetID: 1, Kind: "config", Path: "z.properties", Digest: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", Source: "git"},
+		{TargetID: 1, Kind: "effective_config", Path: "z.properties", Digest: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Source: "baseline"},
+	}
+	b := []model.ReleaseManifestItem{a[1], a[0]}
+	first, err := digestJSON(sortedManifestConfigItems(a))
+	require.NoError(t, err)
+	second, err := digestJSON(sortedManifestConfigItems(b))
+	require.NoError(t, err)
+	require.Equal(t, first, second)
+	require.Equal(t, "config", sortedManifestConfigItems(a)[0].Kind)
 }
