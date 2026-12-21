@@ -33,33 +33,12 @@ func interceptApproval(
 	ctx context.Context, deps ToolDeps, p *service.AgentPrincipal,
 	name, action string, args map[string]any,
 ) (bool, ToolResult) {
-	operation := service.ActionOperationOf(name)
-	targetType, targetID := toolTargetByName(name, args)
-
-	// 先判定「是否需审」，再检查审批服务是否装配。
-	//
-	// 顺序关键：若反过来（先判 nil 就拒绝），所有写操作在未装配时都会被挡，
-	// 包括那些压根不需要审批的工具（bot_delete、配置写入等沿用精确确认语义）。
-	// 那会让「审批服务没接」变成一个全域故障，而不是仅影响需审操作。
-	// 测试旁路：让「精确确认 / scope / 参数校验」类用例能绕过审批，直接测工具自身逻辑。
-	//
-	// 为什么需要它：审批与精确确认是两个层次的闸——
-	// **审批**决定「这件事要不要做」，**精确确认**保证「执行时目标没搞错」。
-	// 正确顺序是「审批 → 精确确认」，因此那些验证后者的用例必须先让前者通过。
-	// 生产路径上这个开关恒为 false（没有任何导出接口能打开它）。
+	// 仅工具单测旁路拦截，验证工具自身的最终授权与确认。
 	if approvalInterceptBypass {
 		return false, ToolResult{}
 	}
 
-	// 开发模式（server.dev_mode）：审批体系整体让路——高危操作直接执行、不落票据。
-	// 调用流水（AgentCallRecord）由 handler 层照常记录，「只记录不拦截」的记录义务在那里。
-	// 身份授权（capability/scope）与工具内精确确认（confirmXxx）不在此放行：
-	// 前者决定「能不能看到目标」，后者防的是打错名字，都不是审批语义。
-	// 该标志只能经启动配置注入，运行时不可翻转（见 ToolDeps.DevMode）。
-	if deps.DevMode {
-		return false, ToolResult{}
-	}
-
+	operation := service.ActionOperationOf(name)
 	req, classifyErr := service.ClassifyApprovalRequirement(name, isWriteOperation(operation))
 	if classifyErr != nil {
 		return true, toolErr(classifyErr.Error())
@@ -69,22 +48,33 @@ func interceptApproval(
 		return false, ToolResult{}
 	}
 
-	// 需审但审批服务未装配 → **失败关闭**。
-	//
-	// 这个选择必须明确：放行一个需要审批的高危操作是安全事故，拒绝只是功能不可用。
-	if deps.Approval == nil {
+	if !deps.DevMode && deps.Approval == nil {
 		return true, toolErr("审批服务未装配，该高危操作已被拒绝（失败关闭）")
 	}
 
-	// **先授权、再出票**：越权请求不应变成一张等人批准的票。
-	//
-	// 理由：审批是「有权限的人决定要不要做」，不是「给没有权限的人开后门」。
-	// 若先出票，一个越权的 Agent 就能通过提交申请，让某位管理员在批准的瞬间
-	// 替它完成了越权——批准人不该被安排成提权的最后一步。
-	//
-	// 注：这里只做**能力与 scope** 判定；工具自己的参数级精确确认（confirmXxx）
-	// 仍留在工具内部（它在放行后执行），两者是不同层次的闸。
-	if needsTarget(name) {
+	// 开发模式只跳过出票。危险操作与批准回放共用授权、目标解析及确认校验，
+	// 通过后仍走原工具的最终守卫；尤其不能把快照或确认字段当作实例编号。
+	validator := service.ApprovalAdapterDeps{
+		Agent: deps.Agent, Instance: deps.Instance, Node: deps.Node, File: deps.File, Snapshot: deps.Snapshot,
+	}
+	confirmed, err := validator.CheckApprovalConfirmation(p, action, args)
+	if err != nil {
+		return true, toolForbidden(err)
+	}
+	if deps.DevMode {
+		return false, ToolResult{}
+	}
+
+	var targetType, targetID string
+	var evidence map[string]any
+	if confirmed != nil {
+		// 批准回放必须能重建令牌或委托身份，不得以批准人替代申请人。
+		if p.TokenID == 0 && p.ActAsUserID == 0 {
+			return true, toolForbidden(service.ErrAgentForbidden)
+		}
+		targetType, targetID, evidence = confirmed.TargetType, confirmed.TargetID, confirmed.Evidence
+	} else if needsTarget(name) {
+		targetType, targetID = toolTargetByName(name, args)
 		id, ok := approvalTargetID(name, args)
 		if !ok {
 			return true, toolErr("缺少有效的目标 id 参数（未提交审批）")
@@ -108,6 +98,7 @@ func interceptApproval(
 				return true, toolForbidden(authErr)
 			}
 		}
+		evidence = service.CaptureTargetSnapshot(deps.Instance, deps.Node, targetType, targetID)
 	}
 
 	// 申请人：优先取 principal 自带的“代表哪个用户”（助手委托身份），
@@ -136,7 +127,7 @@ func interceptApproval(
 		TargetType:      targetType,
 		TargetID:        targetID,
 		Payload:         args,
-		Evidence:        service.CaptureTargetSnapshot(deps.Instance, deps.Node, targetType, targetID),
+		Evidence:        evidence,
 		ApplicantUserID: applicantUserID,
 		ApplicantKind:   model.ApprovalApplicantAgent,
 		TokenID:         tokenID,
@@ -262,7 +253,7 @@ func tokenOwnerUserID(deps ToolDeps, tokenID uint) uint {
 // 而这正是要防的事。词根覆盖不到的（如 `send_command` 的语义）由显式白名单补。
 func DangerousToolNames() []string {
 	roots := []string{
-		"delete", "remove", "destroy", "purge", "rollback", "restore",
+		"delete", "remove", "destroy", "purge", "rollback", "restore", "kill",
 		"upgrade", "downgrade", "provision", "send_command", "transfer",
 		"write", "issue", "update_config", "archive", "permanent_delete",
 		// 聚合型写操作（新增）：这些名字不含传统危险词根，但效果等价于批量停服。
@@ -296,29 +287,7 @@ func WithApprovalBypassForTest(t interface{ Cleanup(func()) }) func() {
 	return restore
 }
 
-// approvalTargetID 取**用于审批授权判定**的目标实例/节点 id。
-//
-// 不能只认 `args["id"]`：多数工具的实例参数是 `id`，但少数工具的实例是被操作对象的
-// 容器而非本身——例如 instance_snapshot_rollback 的实例由快照归属决定，它只收 snapshotId。
-// 这些工具在拦截层直接取 `id` 会恒判「缺少 id」，表现为**该工具永远无法提交审批**，
-// 而工具自身的授权路径是能通过的（它自己解析快照→实例）。
-//
-// 同理，批量工具（instance_batch）的目标是**数组** `ids`，不是标量 id。
-// 它必须单独分支处理：下面的「首个 *id 后缀参数」兜底分支拿不到它——
-// 判据里 `strings.HasSuffix("ids", "id")` 为 false（"ids" 以 "ds" 结尾），
-// 数组会被整条跳过，结果与「工具没有 id 参数」完全一样。
-// 历史教训：该分支是后补的，当时只想着「id 的变体」，漏了「id 的复数」；
-// 表现是 instance_batch 在 MCP 审批路径上 100% 不可用，而执行侧
-// （approval_adapters.go）早写好了它的 adapter——两边从未接通过。
-//
-// 取舍：这里只做「拿到一个可用于 scope 判定的 id」。对 snapshotId 这类**非实例 id**，
-// 用它去判实例 scope 会偏严（可能误拒）——因此宁可显式承认这一点：
-// 若工具 schema 里没有 `id`，就退回按它的首个 `*Id` 数字参数判定，
-// 真正的归属解析仍由工具内部（它持有 deps）完成。
-// 批量同理：只取数组首个 id 做判定，**逐台授权仍由工具内部**对每个 id 单独过 scope
-// （instance_batch 的执行器逐台调 Instance.Start/Stop，授权越界会当场被拒），
-// 因此这里取首个只是「让票据能出、让越权意图先被拦」，不是把 N 台当成 1 台放行。
-// 复查条件：新增「实例不是 id 参数」或「目标为数组」的工具时，检查这里是否取到了合适的 id。
+// approvalTargetID 只从请求取代表编号。快照编号可用于流水，不能直接作为实例授权目标。
 func approvalTargetID(name string, args map[string]any) (uint, bool) {
 	ids := approvalTargetIDs(name, args)
 	if len(ids) == 0 {
@@ -338,6 +307,14 @@ func approvalTargetID(name string, args map[string]any) (uint, bool) {
 func approvalTargetIDs(name string, args map[string]any) []uint {
 	if args == nil {
 		return nil
+	}
+	// 流水不查库，只能采信快照参数本身；其它编号及确认要素都不是目标。
+	if name == "instance_snapshot_rollback" {
+		id, err := requireUintArg(args, "snapshotId")
+		if err != nil {
+			return nil
+		}
+		return []uint{id}
 	}
 	// instance_batch 的资源目标语义是整个 ids 数组。必须在通用标量 id 解析之前处理：
 	// MCP 调用方可以附加 schema 未声明的 id 字段，若先取它就能用 scope 内 id 掩盖 ids 中的越权目标。

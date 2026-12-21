@@ -45,8 +45,9 @@ var approvalRequiredActions = map[string]string{
 	// ── 覆盖既有数据 ──
 	"instance_snapshot_rollback": "回滚实例快照（覆盖当前工作目录）",
 
-	// ── PRD 明确要求：停服需审，启停的另外两个不要求 ──
+	// 停止和强制结束都影响线上服务，启动和重启保留原策略。
 	"instance_stop": "停止实例（会赶走在线玩家）",
+	"instance_kill": "强制终止实例（未保存的数据可能丢失）",
 
 	// ── 聚合型写操作：等价「批量停服」，必须与单实例停服同等对待 ──
 	//
