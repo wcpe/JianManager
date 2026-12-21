@@ -10,6 +10,68 @@ import (
 	"github.com/wcpe/JianManager/internal/controlplane/service"
 )
 
+// mcpInstanceView 是实例只读 MCP 输出的最小运维投影。
+// 启动命令、环境变量、工作目录和搭建原始请求都可能携带凭据或内部路径，
+// 不应因为 model.Instance 的 JSON 标签存在就自动进入 Agent 响应。
+type mcpInstanceView struct {
+	ID              uint                             `json:"id"`
+	NodeID          uint                             `json:"nodeId"`
+	Name            string                           `json:"name"`
+	Type            model.InstanceType               `json:"type"`
+	Kind            model.InstanceKind               `json:"kind"`
+	Role            model.InstanceRole               `json:"role"`
+	ProcessType     model.ProcessType                `json:"processType"`
+	Status          model.InstanceStatus             `json:"status"`
+	StatusReason    string                           `json:"statusReason"`
+	AutoStart       bool                             `json:"autoStart"`
+	AutoRestart     bool                             `json:"autoRestart"`
+	ServerPort      int                              `json:"serverPort"`
+	QueryPort       int                              `json:"queryPort"`
+	ProbePort       int                              `json:"probePort"`
+	PID             int                              `json:"pid"`
+	RuntimeDriftPID int64                            `json:"runtimeDriftPid"`
+	CrashCount      int                              `json:"crashCount"`
+	Tags            string                           `json:"tags"`
+	Capabilities    *model.InstanceCapabilityProfile `json:"capabilities,omitempty"`
+}
+
+// projectMCPInstance 把可信实例记录裁剪为 Agent 只读所需字段。
+func projectMCPInstance(inst *model.Instance) mcpInstanceView {
+	if inst == nil {
+		return mcpInstanceView{}
+	}
+	return mcpInstanceView{
+		ID:              inst.ID,
+		NodeID:          inst.NodeID,
+		Name:            inst.Name,
+		Type:            inst.Type,
+		Kind:            inst.Kind,
+		Role:            inst.Role,
+		ProcessType:     inst.ProcessType,
+		Status:          inst.Status,
+		StatusReason:    redactMCPText(inst.StatusReason),
+		AutoStart:       inst.AutoStart,
+		AutoRestart:     inst.AutoRestart,
+		ServerPort:      inst.ServerPort,
+		QueryPort:       inst.QueryPort,
+		ProbePort:       inst.ProbePort,
+		PID:             inst.PID,
+		RuntimeDriftPID: inst.RuntimeDriftPID,
+		CrashCount:      inst.CrashCount,
+		Tags:            redactMCPText(inst.Tags),
+		Capabilities:    inst.Capabilities,
+	}
+}
+
+// projectMCPInstances 批量投影实例列表，保持原有排序与分页结果不变。
+func projectMCPInstances(instances []model.Instance) []mcpInstanceView {
+	out := make([]mcpInstanceView, 0, len(instances))
+	for i := range instances {
+		out = append(out, projectMCPInstance(&instances[i]))
+	}
+	return out
+}
+
 // 实例生命周期扩展：搜索/环境/崩溃快照/命令/批量/强杀/删除。
 func init() {
 	registerToolSpecs(
@@ -187,7 +249,7 @@ func execInstanceSearch(_ context.Context, deps ToolDeps, p *service.AgentPrinci
 		end = total
 	}
 	return toolOK(map[string]any{
-		"items": filtered[start:end], "total": total, "page": page, "pageSize": pageSize,
+		"items": projectMCPInstances(filtered[start:end]), "total": total, "page": page, "pageSize": pageSize,
 	})
 }
 
@@ -209,7 +271,14 @@ func execInstanceGetEnv(_ context.Context, deps ToolDeps, p *service.AgentPrinci
 	if err != nil {
 		return toolErr("查询环境变量失败: " + err.Error())
 	}
-	return toolOK(env)
+	if env == nil {
+		return toolErr("查询环境变量失败：服务返回空结果")
+	}
+	projected := *env
+	projected.Configured = redactMCPEnvMap(env.Configured)
+	projected.Runtime = redactMCPEnvMap(env.Runtime)
+	projected.Note = redactMCPText(env.Note)
+	return toolOK(&projected)
 }
 
 func execInstanceListCrashSnapshots(_ context.Context, deps ToolDeps, p *service.AgentPrincipal, action string, args map[string]any) ToolResult {

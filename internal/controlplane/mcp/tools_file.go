@@ -350,7 +350,7 @@ func callFileDiff(deps ToolDeps, p *service.AgentPrincipal, action string, args 
 	if derr != nil {
 		return toolErr(derr.Error())
 	}
-	return toolOK(diff)
+	return toolOK(redactMCPFileVersionDiff(diff))
 }
 
 func callFileRollback(deps ToolDeps, p *service.AgentPrincipal, action string, args map[string]any) ToolResult {
