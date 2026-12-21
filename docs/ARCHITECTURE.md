@@ -207,6 +207,8 @@ Agent 运维 API（/api/v1/agent/*）  +  内嵌 MCP（/api/v1/mcp）
 
 **MCP 运维总览与 action catalog（FR-600/601）**：`AgentPrincipal.SubjectUserID()` 统一 Agent Token、OAuth 与助手委托的用户主体；聚合查询按用户 RBAC 与持久化 Agent Token 的实例/节点 scope 取交集。`cluster_overview`、`list_tasks`、`list_alerts` 与 `system_overview` 只返回有界脱敏摘要。`AgentActionDescriptor` 继续作为 action/capability/resource 真源，并向 MCP annotations 与助手工具目录投影风险级别、审批模式和输出分类；V1 旧字段保持兼容。开发模式只绕过审批出票，不绕过认证、scope、能力或危险确认。
 
+**MCP 排查只读诊断（FR-611，开发中）**：在上述统一 subject 与 scope 链路之上增加 `node_health_list`、`instance_health_list`、`instance_problem_summary` 三个只读 action。三者复用 `observability.read`，问题摘要仅在调用方按需请求任务/告警时追加 `task.read` / `alert.read`；任何显式目标越权或不存在均使用相同 `FORBIDDEN` 语义。输出只保留稳定标识、状态、健康级别、可用性、固定问题码、计数和短摘要，严格限制目标数、条数与响应字节，不透传原始日志、堆栈、命令行、环境变量、凭据、玩家标识、路径、任务载荷、告警正文或原始探针 JSON。局部观测缺失以 `available=false`/`null` 表示，只有完全无法形成快照时才返回固定 `OBSERVABILITY_UNAVAILABLE`。
+
 **Agent 流式传输票据（FR-397）**：MCP 不承载大文件字节。Agent 经 `file_issue_transfer_ticket` 换取票据，再走 `PUT/GET /api/v1/agent-transfer/{upload,download}` 数据面（复用 FR-304 流式链路，CP 内存 O(chunk)，Worker 原子落盘）。票据为 HMAC-SHA256 签名（密钥自服务端主密钥域分离派生，与 Bot 计划令牌互不通用）、5 分钟 TTL、一次性消费，正文绑定 tokenId/instanceId/direction/path；消费时实时重验 Token 未吊销与实例归属。端点挂公开组（票据即凭据）且**不接受任何路径/实例参数**——授权上下文全部取自票据 claims，故无参数注入面；失效的所有形态归一为同一句 403 中文，不泄露内部状态。
 
 **MCP Bot 舰队与压测编排（FR-398）**：`tools_bot.go` / `tools_loadtest.go` / `tools_loadtest_query.go` 开放普通 Bot 管理、压测模板 CRUD、运行编排与观测报告共 24 个工具，全部 `V1Allowed=false`、不进 HTTP 契约投影，复用管理面同一批 service 实例（不复制策略、不新增执行路径）。关键约束：

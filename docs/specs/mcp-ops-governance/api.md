@@ -34,3 +34,9 @@
 ```
 
 这些字段是客户端计划和审计提示，不替代服务端最终授权、审批、确认和敏感输出投影。V1 继续使用既有 `V1Allowed`/`V1WriteAllow`；新增 capability 不扩大旧 Token 权限。
+
+## FR-611 排查只读诊断
+
+FR-611（排查批，开发中）新增 `node_health_list`、`instance_health_list`、`instance_problem_summary` 三个只读 action。三者统一要求 `observability.read`，按用户 RBAC 与 Agent Token 的节点/实例 scope 取交集；空 scope 不回退全量，显式越权与不存在目标统一返回 `FORBIDDEN`。`instance_problem_summary` 只有在请求 `includeTasks` / `includeAlerts` 时，才分别追加 `task.read` / `alert.read` 检查，缺权拒绝整个联合摘要。
+
+输入、固定错误、响应字段白名单、脱敏规则与 100 个目标 / 20 条摘要 / 256 KiB 响应预算见 [FR-E 排查规格](fr-e-diagnostics.md)。工具只返回状态、健康级别、可用性、固定问题码、计数和短摘要；不返回原始日志、完整堆栈、命令行、环境变量、凭据、玩家标识、路径或原始探针 JSON。策略拒绝仍按 MCP 约定返回 HTTP 200 + `isError=true`，错误正文使用固定中文摘要。
