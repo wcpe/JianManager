@@ -692,8 +692,6 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-588 | 交互质感体系：全局焦点兜底消灭浏览器黑框、手写控件 hover/过渡统一、操作质感抛光 | P1 | ✅ 已交付
 | FR-600 | MCP 运维总览与统一调用者 subject：按用户 RBAC 与 Agent Token scope 交集查询节点、实例状态、任务和告警，新增有界系统总览 [规格][s205] | P1 | 🔨 开发中 |
 | FR-601 | MCP action/capability/resource/风险 catalog：统一工具 annotations、助手投影和 task/alert/system 权限元数据，保持 V1/V2 兼容 [规格][s205] | P1 | 🔨 开发中 |
-| FR-600 | MCP 运维总览与统一调用者 subject：按用户 RBAC 与 Agent Token scope 交集查询节点、实例状态、任务和告警，新增有界系统总览 [规格][s205] | P1 | 🔨 开发中 |
-| FR-601 | MCP action/capability/resource/风险 catalog：统一工具 annotations、助手投影和 task/alert/system 权限元数据，保持 V1/V2 兼容 [规格][s205] | P1 | 🔨 开发中 |
 ### 范围外（后续版本，暂不纳入 V1）
 
 | 编号 | 需求 | 预计版本 |
@@ -1101,5 +1099,4 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 [s202]: specs/folia-observed-region/spec.md
 [s203]: specs/serverprobe-diagnostics/spec.md
 [s204]: specs/instance-console-redesign/spec.md
-[s205]: specs/mcp-ops-governance/spec.md
 [s205]: specs/mcp-ops-governance/spec.md

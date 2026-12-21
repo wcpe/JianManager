@@ -5071,4 +5071,6 @@ Control Plane 内嵌 MCP 网关（最小 JSON-RPC over HTTP，无第三方 MCP S
 
 新增只读工具：`cluster_overview`、`list_tasks`、`list_alerts`、`system_overview`。Agent Token、OAuth 和助手委托统一按调用者 subject 计算：用户 RBAC 决定可见资源，持久化 Agent Token 的 instance/node scope 进一步取交集。任务与告警摘要分别需要 `task.read` / `alert.read` RBAC 节点；输出只包含有界聚合和固定摘要。
 
-MCP `tools/list` 的 annotations 和助手工具目录由 `AgentActionDescriptor` 派生风险级别、审批模式、输出分类、资源类型、能力和所需 RBAC 权限。开发模式只绕过审批出票，仍要求有效身份、scope、能力和危险操作精确确认；配置、文件、插件和 secret 的实际敏感投影属于后续治理批次。
+MCP `tools/list` 的 annotations 和助手工具目录由 `AgentActionDescriptor` 派生风险级别、审批模式、输出分类、资源类型、能力和所需 RBAC 权限。开发模式只跳过平台审批出票，身份、scope、能力、参数与危险操作确认仍生效。V2 的两项总览需要 `system.read`，任务与告警简报分别需要 `task.read` 和 `alert.read`，不是仅凭 `instance.read` 即可查询。`system_overview` 还需要用户同时具有任务和告警读取权限。
+
+**MCP 只读输出**：`agent_list_instances`、`agent_get_instance`、`instance_search` 只提供实例标识、类型、状态、进程、端口、标签与能力等运维字段，不再返回工作目录、启动命令、搭建参数和原始环境。`instance_get_env` 遮盖敏感键和超过 64 KiB 的单值。`config_read`、`config_versions`、`config_diff`、`file_read_text`、`file_diff` 对正文、字段、校验信息、版本说明或差异中的常见凭据使用 `[REDACTED]`。文本识别不保证覆盖任意格式；遮盖结果仅供查看，不应作为原文回写。授权规则和接口路径不变。
