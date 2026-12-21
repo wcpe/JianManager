@@ -321,6 +321,9 @@ func (s *BackupService) Restore(backupID uint) error {
 	if err := s.db.First(&instance, backup.InstanceID).Error; err != nil {
 		return fmt.Errorf("实例不存在: %w", err)
 	}
+	if err := CheckManagedFileTreeWrite(s.db, backup.InstanceID); err != nil {
+		return err
+	}
 	switch instance.Status {
 	case model.InstanceStatusStarting, model.InstanceStatusRunning, model.InstanceStatusStopping:
 		return fmt.Errorf("%w（当前状态 %s）", ErrInstanceNotStopped, instance.Status)

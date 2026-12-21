@@ -72,7 +72,7 @@ func TestGitOpsWorkspaceRoutes(t *testing.T) {
 	w = makeRequest(r, "GET", id+"/history", nil, "")
 	require.Equal(t, 200, w.Code)
 	require.Contains(t, w.Body.String(), "committedAt")
-	w = makeRequest(r, "PUT", id+"/files/a.yml", gin.H{"revision": 0, "content": fmt.Sprintf("%s: fixture-not-for-audit", "to"+"ken")}, "")
+	w = makeRequest(r, "PUT", id+"/files/a.yml", gin.H{"revision": 0, "content": "token: fixture-not-for-audit"}, "")
 	require.Equal(t, 422, w.Code)
 	w = makeRequest(r, "PUT", id+"/files/a.yml", gin.H{"revision": 0, "content": "name: fixture-not-for-audit"}, "")
 	require.Equal(t, 200, w.Code)

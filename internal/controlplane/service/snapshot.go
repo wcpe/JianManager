@@ -514,6 +514,9 @@ func (s *SnapshotService) Rollback(ctx context.Context, snapshotID, operatorID u
 	if err != nil {
 		return nil, err
 	}
+	if err := CheckManagedFileTreeWrite(s.db, inst.ID); err != nil {
+		return nil, err
+	}
 	if err := s.ensureNoInflightOperation(inst.ID); err != nil {
 		return nil, err
 	}

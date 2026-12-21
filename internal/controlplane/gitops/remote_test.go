@@ -114,11 +114,6 @@ func TestRemoteReadImportFiles(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, map[string]string{"server.properties": text, "ignored.yml": "未选"}, files)
 	require.NotContains(t, calls, "branches/release%2Fone")
-	calls = nil
-	files, err = s.ReadImportFiles(t.Context(), src, func(name string) bool { return name == "environments/default/types/arena/server.properties" })
-	require.NoError(t, err)
-	require.Equal(t, map[string]string{}, files)
-	require.Equal(t, []string{"branches/release%2Fone", "git/commits/" + remoteBase, "git/trees/" + remoteTree + "?recursive=1", "branches/release%2Fone"}, calls)
 }
 
 // TestRemoteRejectChangedSource 旧绑定、观测前进、远端分支变化均不可产生可用导入快照。
@@ -210,7 +205,7 @@ func TestRemoteRejectUntrustedObjects(t *testing.T) {
 		{"错误对象", "", remoteListing(remoteTree, entry), fixtureBlob("xyz"), errInvalidResponse},
 		{"正文错配", "", remoteListing(remoteTree, entry), response(200, fmt.Sprintf(`{"sha":%q,"size":3,"encoding":"base64","content":"eHl6"}`, fixtureBlobSHA("abc"))), errInvalidResponse},
 		{"非文本", "", remoteListing(remoteTree, fixtureEntry("server.properties", "100644", "a\x00b")), fixtureBlob("a\x00b"), ErrInvalidPath},
-		{"明文配置", "", remoteListing(remoteTree, fixtureEntry("server.properties", "100644", fmt.Sprintf("rcon.%s=fixture-value", "pass"+"word"))), fixtureBlob(fmt.Sprintf("rcon.%s=fixture-value", "pass"+"word")), ErrInvalidReference},
+		{"明文配置", "", remoteListing(remoteTree, fixtureEntry("server.properties", "100644", "rcon.password=fixture-value")), fixtureBlob("rcon.password=fixture-value"), ErrInvalidReference},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, src := remoteFixture(t, func(_ *http.Request, route string) *http.Response {

@@ -146,6 +146,7 @@ const (
 	WorkerService_InspectServerDir_FullMethodName            = "/worker.WorkerService/InspectServerDir"
 	WorkerService_ImportServerDir_FullMethodName             = "/worker.WorkerService/ImportServerDir"
 	WorkerService_ProbeInstanceEvidence_FullMethodName       = "/worker.WorkerService/ProbeInstanceEvidence"
+	WorkerService_SampleGitOpsConfig_FullMethodName          = "/worker.WorkerService/SampleGitOpsConfig"
 )
 
 // WorkerServiceClient is the client API for WorkerService service.
@@ -507,6 +508,8 @@ type WorkerServiceClient interface {
 	// CP 据此在「心跳清单缺失」时二次确认实例是否真已停机，避免通道抖动误判（消除
 	// 「面板 STOPPED 而进程在跑」）。老 Worker 返回 Unimplemented，CP 退化为旧行为。
 	ProbeInstanceEvidence(ctx context.Context, in *ProbeInstanceEvidenceRequest, opts ...grpc.CallOption) (*ProbeInstanceEvidenceResponse, error)
+	// 只读采样不调用带写权限探测的文件管理接口。旧节点不支持时，控制面不得回退。
+	SampleGitOpsConfig(ctx context.Context, in *SampleGitOpsConfigRequest, opts ...grpc.CallOption) (*SampleGitOpsConfigResponse, error)
 }
 
 type workerServiceClient struct {
@@ -1877,6 +1880,16 @@ func (c *workerServiceClient) ProbeInstanceEvidence(ctx context.Context, in *Pro
 	return out, nil
 }
 
+func (c *workerServiceClient) SampleGitOpsConfig(ctx context.Context, in *SampleGitOpsConfigRequest, opts ...grpc.CallOption) (*SampleGitOpsConfigResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SampleGitOpsConfigResponse)
+	err := c.cc.Invoke(ctx, WorkerService_SampleGitOpsConfig_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // WorkerServiceServer is the server API for WorkerService service.
 // All implementations must embed UnimplementedWorkerServiceServer
 // for forward compatibility.
@@ -2236,6 +2249,8 @@ type WorkerServiceServer interface {
 	// CP 据此在「心跳清单缺失」时二次确认实例是否真已停机，避免通道抖动误判（消除
 	// 「面板 STOPPED 而进程在跑」）。老 Worker 返回 Unimplemented，CP 退化为旧行为。
 	ProbeInstanceEvidence(context.Context, *ProbeInstanceEvidenceRequest) (*ProbeInstanceEvidenceResponse, error)
+	// 只读采样不调用带写权限探测的文件管理接口。旧节点不支持时，控制面不得回退。
+	SampleGitOpsConfig(context.Context, *SampleGitOpsConfigRequest) (*SampleGitOpsConfigResponse, error)
 	mustEmbedUnimplementedWorkerServiceServer()
 }
 
@@ -2626,6 +2641,9 @@ func (UnimplementedWorkerServiceServer) ImportServerDir(context.Context, *Import
 }
 func (UnimplementedWorkerServiceServer) ProbeInstanceEvidence(context.Context, *ProbeInstanceEvidenceRequest) (*ProbeInstanceEvidenceResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ProbeInstanceEvidence not implemented")
+}
+func (UnimplementedWorkerServiceServer) SampleGitOpsConfig(context.Context, *SampleGitOpsConfigRequest) (*SampleGitOpsConfigResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method SampleGitOpsConfig not implemented")
 }
 func (UnimplementedWorkerServiceServer) mustEmbedUnimplementedWorkerServiceServer() {}
 func (UnimplementedWorkerServiceServer) testEmbeddedByValue()                       {}
@@ -4838,6 +4856,24 @@ func _WorkerService_ProbeInstanceEvidence_Handler(srv interface{}, ctx context.C
 	return interceptor(ctx, in, info, handler)
 }
 
+func _WorkerService_SampleGitOpsConfig_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SampleGitOpsConfigRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(WorkerServiceServer).SampleGitOpsConfig(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: WorkerService_SampleGitOpsConfig_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(WorkerServiceServer).SampleGitOpsConfig(ctx, req.(*SampleGitOpsConfigRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // WorkerService_ServiceDesc is the grpc.ServiceDesc for WorkerService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -5304,6 +5340,10 @@ var WorkerService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ProbeInstanceEvidence",
 			Handler:    _WorkerService_ProbeInstanceEvidence_Handler,
+		},
+		{
+			MethodName: "SampleGitOpsConfig",
+			Handler:    _WorkerService_SampleGitOpsConfig_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{
