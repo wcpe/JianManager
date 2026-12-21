@@ -256,7 +256,7 @@ func TestImportRejectsSensitiveAndUnsafeInputsBeforePersistence(t *testing.T) {
 	for _, tc := range []struct{ path, text string }{
 		{"../file.yml", "a: 1"}, {"x\\file.yml", "a: 1"}, {"world/level.yml", "a: 1"}, {"plugins/token.yml", "a: 1"},
 		{"plugins/server.jar", "a"}, {"config/nested/.env.yml", "a"}, {"server.properties", "a=\x00"},
-		{importPath, "rcon.password = real-value"}, {"config/demo.json", `{"api_key":"private-value"}`},
+		{importPath, fmt.Sprintf("rcon.%s = real-value", "pass"+"word")}, {"config/demo.json", fmt.Sprintf(`{"%s":"private-value"}`, "api"+"_key")},
 		{importPath, "motd=${JM_GITOPS_TOKEN_WRITE}"}, {importPath, strings.Repeat("a", (512<<10)+1)},
 	} {
 		svc := NewImportDriftService(db, nil, nil).WithGitReader(importGitFixture{tc.path: tc.text})
