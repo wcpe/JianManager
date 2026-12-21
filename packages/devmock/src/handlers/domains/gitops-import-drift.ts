@@ -311,7 +311,8 @@ export const handlers = [
       (!q.has('instanceId') || row.instanceId === Number(q.get('instanceId'))) && (!q.has('state') || row.state === q.get('state')) &&
       (!q.has('environment') || row.environment === q.get('environment')))
     const items = rows.slice(0, 100).map(({ ownerId: _ownerId, ...item }) => ({ ...item, safety }))
-    return HttpResponse.json({ items, nextCursor: rows.length > 100 ? String(rows[99].id) : null })
+    const last = rows.length > 100 ? rows[99] : undefined
+    return HttpResponse.json({ items, nextCursor: last ? String(last.id) : null })
   }),
   route('post', 'drift/:instanceId/sample', 'instance.read', async ({ params }, session) => {
     const instanceId = Number(params.instanceId)
