@@ -226,6 +226,14 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.InstanceConfigVersion{},
 		&model.GitOpsSource{},
 		&model.GitOpsObservation{},
+		// GitOps P3 工作区、提交链、冲突草稿、环境基线和实例覆盖。
+		&model.GitOpsWorkspace{},
+		&model.GitOpsWorkspaceFile{},
+		&model.GitOpsWorkspaceCommit{},
+		&model.GitOpsWorkspaceConflict{},
+		&model.GitOpsBaseline{},
+		&model.GitOpsInstanceOverride{},
+		&model.GitOpsSecretReference{},
 		// 受管配置项来源登记表：二态来源（内联/文件引用）。
 		&model.InstanceConfigSource{},
 		// 实例滚动/分批/灰度编排会话。
@@ -916,7 +924,7 @@ func migrateBackupStorageActiveNameKey(db *gorm.DB) error {
 	return nil
 }
 
-// migrateScopedUniqueIndexes 移除不含软删或 node→zone scope 的旧唯一索引。
+// migrateScopedUniqueIndexes 移除未区分软删、工作区及基线归属的旧唯一索引。
 // 新索引由 AutoMigrate 先创建，随后才释放旧索引，迁移期间不会出现无约束窗口。
 func migrateScopedUniqueIndexes(db *gorm.DB) error {
 	for _, migration := range []struct {
@@ -925,6 +933,10 @@ func migrateScopedUniqueIndexes(db *gorm.DB) error {
 	}{
 		{&model.BackupStorage{}, "idx_backup_storages_name"},
 		{&model.BackupStorage{}, "uniq_backup_storage_name_active"},
+		{&model.GitOpsWorkspaceCommit{}, "idx_gitops_workspace_commits_commit"},
+		{&model.GitOpsWorkspaceConflict{}, "uniq_gitops_workspace_conflict"},
+		{&model.GitOpsBaseline{}, "uniq_gitops_baseline"},
+		{&model.GitOpsInstanceOverride{}, "uniq_gitops_instance_override"},
 	} {
 		if db.Migrator().HasIndex(migration.model, migration.index) {
 			if err := db.Migrator().DropIndex(migration.model, migration.index); err != nil {
