@@ -34,13 +34,12 @@ initThemeFromStorage()
  */
 async function enableMocking() {
   if (!import.meta.env.VITE_MOCK) return
-  const [{ startMockWorker, worker }, runtime, { gitHubSourceHandlers }, { gitOpsWorkspaceHandlers }] = await Promise.all([
+  const [{ startMockWorker, worker }, runtime, { gitHubSourceHandlers }] = await Promise.all([
     import('@jianmanager/devmock/browser'),
     import('@jianmanager/devmock/runtime-control'),
     import('./components/devtools/gitHubSourceMock'),
-    import('./components/devtools/gitOpsWorkspaceMock'),
   ])
-  worker.use(...gitHubSourceHandlers, ...gitOpsWorkspaceHandlers)
+  worker.use(...gitHubSourceHandlers)
   // 内存假后端刷新即重置，但 localStorage 仍存 token / 各档位——还原档位时顺带补一个会话，
   // 使 mock 模式刷新后保持登录（否则刷新→会话丢→首个 API 401→跳登录，整站不可持续点）。
   runtime.applyPersistedMockRuntime()

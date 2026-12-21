@@ -52,3 +52,38 @@ func TestGitOpsMigration(t *testing.T) {
 		require.NoError(t, sqlDB.Close())
 	}
 }
+
+// 两个操作员可在相同路径处理同一上游提交；同一实例的不同环境也不能互相覆盖。
+func TestGitOpsWorkspaceScopedKeys(t *testing.T) {
+	cfg := config.DatabaseConfig{Driver: "sqlite", DSN: filepath.Join(t.TempDir(), "scope.db")}
+	db, err := New(cfg)
+	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, pool.Close()) })
+	require.NoError(t, AutoMigrate(db))
+	for _, ddl := range []string{
+		"CREATE UNIQUE INDEX IF NOT EXISTS uniq_gitops_workspace_conflict ON gitops_workspace_conflicts (path)",
+		"CREATE UNIQUE INDEX IF NOT EXISTS idx_gitops_workspace_commits_commit ON gitops_workspace_commits (commit_sha)",
+		"CREATE UNIQUE INDEX IF NOT EXISTS uniq_gitops_baseline ON gitops_baselines (environment, type)",
+		"CREATE UNIQUE INDEX IF NOT EXISTS uniq_gitops_instance_override ON gitops_instance_overrides (instance_id, path)",
+	} {
+		require.NoError(t, db.Exec(ddl).Error)
+	}
+	const name = "config/server.yml"
+	for _, id := range []uint{1, 2} {
+		require.NoError(t, db.Create(&model.GitOpsWorkspaceConflict{WorkspaceID: id, Path: name, Ours: "本地", Theirs: "远端"}).Error)
+		require.NoError(t, db.Create(&model.GitOpsWorkspaceCommit{WorkspaceID: id, Commit: "same", AuthorID: id}).Error)
+		require.NoError(t, db.Create(&model.GitOpsBaseline{SourceID: 1, OwnerID: id, Environment: "dev", Type: name}).Error)
+		require.NoError(t, db.Create(&model.GitOpsInstanceOverride{BaselineID: id, InstanceID: 9, Path: name}).Error)
+		require.NoError(t, AutoMigrate(db))
+	}
+	require.Error(t, db.Create(&model.GitOpsWorkspaceConflict{WorkspaceID: 2, Path: name}).Error)
+	require.Error(t, db.Create(&model.GitOpsWorkspaceCommit{WorkspaceID: 2, Commit: "same"}).Error)
+	require.Error(t, db.Create(&model.GitOpsBaseline{SourceID: 1, OwnerID: 2, Environment: "dev", Type: name}).Error)
+	require.Error(t, db.Create(&model.GitOpsInstanceOverride{BaselineID: 2, InstanceID: 9, Path: name}).Error)
+	var rows []model.GitOpsWorkspaceConflict
+	require.NoError(t, db.Order("workspace_id").Find(&rows).Error)
+	require.Len(t, rows, 2)
+	require.Equal(t, "本地", rows[0].Ours)
+}

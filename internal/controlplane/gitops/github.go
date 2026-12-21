@@ -1,6 +1,7 @@
 package gitops
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -63,19 +64,43 @@ func transportError(err error) error {
 }
 
 func (g githubClient) get(ctx context.Context, owner, repo, tokenEnv, suffix string, dest any) (http.Header, error) {
+	return g.request(ctx, owner, repo, tokenEnv, http.MethodGet, "/branches"+suffix, nil, dest)
+}
+
+// 请求路径只由本包构造。按方法隔离授权用途，观测接口不能使用专用写授权，反向也不能复用。
+func (g githubClient) request(ctx context.Context, owner, repo, tokenEnv, method, suffix string, payload, dest any) (http.Header, error) {
 	if !validRepo(owner, repo) {
 		return nil, ErrInvalidRequest
 	}
-	token, err := resolve(tokenEnv, tokenPattern)
+	pattern, success := tokenPattern, http.StatusOK
+	var body io.Reader
+	if method != http.MethodGet {
+		if (method != http.MethodPost && method != http.MethodPatch) || !strings.HasPrefix(suffix, "/git/") || tokenEnv == "" || payload == nil {
+			return nil, ErrInvalidRequest
+		}
+		pattern = writeTokenPattern
+		if method == http.MethodPost {
+			success = http.StatusCreated
+		}
+		data, err := json.Marshal(payload)
+		if err != nil {
+			return nil, ErrInvalidRequest
+		}
+		body = bytes.NewReader(data)
+	}
+	token, err := resolve(tokenEnv, pattern)
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, githubTimeout)
 	defer cancel()
-	endpoint := "https://api.github.com/repos/" + owner + "/" + repo + "/branches" + suffix
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	endpoint := "https://api.github.com/repos/" + owner + "/" + repo + suffix
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
 	if err != nil {
 		return nil, ErrInvalidRequest
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "JianManager-Config-Source")
@@ -92,7 +117,7 @@ func (g githubClient) get(ctx context.Context, owner, repo, tokenEnv, suffix str
 	}
 	defer res.Body.Close()
 	switch res.StatusCode {
-	case http.StatusOK:
+	case success:
 	case http.StatusUnauthorized:
 		return nil, errAuth
 	case http.StatusForbidden, http.StatusTooManyRequests:
@@ -101,7 +126,15 @@ func (g githubClient) get(ctx context.Context, owner, repo, tokenEnv, suffix str
 		}
 		return nil, rateLimited{rateLimitDeadline(res.Header, time.Now().UTC())}
 	case http.StatusNotFound:
+		if strings.HasPrefix(suffix, "/git/") {
+			return nil, ErrNotFound
+		}
 		return nil, errNotFound
+	case http.StatusConflict, http.StatusUnprocessableEntity:
+		if method != http.MethodGet {
+			return nil, ErrRevisionConflict
+		}
+		return nil, errUnavailable
 	case http.StatusRequestTimeout, http.StatusGatewayTimeout:
 		return nil, errTimeout
 	default:
@@ -112,6 +145,9 @@ func (g githubClient) get(ctx context.Context, owner, repo, tokenEnv, suffix str
 	if err != nil {
 		return nil, transportError(err)
 	}
+	if len(data) > maxResponse && strings.HasPrefix(suffix, "/git/") {
+		return nil, ErrPayloadTooLarge
+	}
 	if len(data) > maxResponse || json.Unmarshal(data, dest) != nil {
 		return nil, errInvalidResponse
 	}
@@ -119,12 +155,19 @@ func (g githubClient) get(ctx context.Context, owner, repo, tokenEnv, suffix str
 }
 
 func (g githubClient) head(ctx context.Context, b model.GitOpsBinding) (revision, error) {
+	v, _, err := g.branch(ctx, b)
+	return v, err
+}
+
+// 观测只需版本，推送还必须能区分未受保护与缺少保护状态。
+func (g githubClient) branch(ctx context.Context, b model.GitOpsBinding) (revision, *bool, error) {
 	if !validBranch(b.Branch) {
-		return revision{}, ErrInvalidRequest
+		return revision{}, nil, ErrInvalidRequest
 	}
 	var branch struct {
-		Name   string `json:"name"`
-		Commit struct {
+		Name      string `json:"name"`
+		Protected *bool  `json:"protected"`
+		Commit    struct {
 			SHA    string `json:"sha"`
 			Commit struct {
 				Tree struct {
@@ -135,13 +178,13 @@ func (g githubClient) head(ctx context.Context, b model.GitOpsBinding) (revision
 	}
 	_, err := g.get(ctx, b.Owner, b.Repo, b.TokenEnv, "/"+url.PathEscape(b.Branch), &branch)
 	if err != nil {
-		return revision{}, err
+		return revision{}, nil, err
 	}
 	v := revision{branch.Commit.SHA, branch.Commit.Commit.Tree.SHA}
 	if branch.Name != b.Branch || !objectID.MatchString(v.commit) || !objectID.MatchString(v.tree) {
-		return revision{}, errInvalidResponse
+		return revision{}, nil, errInvalidResponse
 	}
-	return v, nil
+	return v, branch.Protected, nil
 }
 
 // Branches 每次只读指定的一页，下一页重新构造同域请求。

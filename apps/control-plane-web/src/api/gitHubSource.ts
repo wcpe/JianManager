@@ -47,6 +47,13 @@ export function sourceErrorCode(error: unknown): string {
   return typeof code === 'string' && ERROR_CODES.has(code) ? code : 'UNKNOWN'
 }
 
+/** 绑定与工作区共用分支名规则，允许包含斜线的完整引用名。 */
+export function validBranchName(branch: string) {
+  return new TextEncoder().encode(branch).length <= 255 && branch !== '@' &&
+    !/\s|\.\.|@\{|[:~^?*[\\]|^-|\.$/.test(branch) &&
+    branch.split('/').every(part => part && !part.startsWith('.') && !part.endsWith('.lock'))
+}
+
 /** 只回传绑定字段，保留打开对话框时的修订号，避免覆盖其间其他管理员的修改。 */
 export function bindingOf({ revision, owner, repo, branch, enabled, pollSeconds, tokenEnv, webhookEnv }: GitHubBinding): GitHubBinding {
   return { revision, owner, repo, branch, enabled, pollSeconds, tokenEnv, webhookEnv }

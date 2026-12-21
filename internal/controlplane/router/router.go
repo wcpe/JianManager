@@ -394,7 +394,7 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 		registerGitOps(api, protected, svcs.GitOps, svcs.Audit)
 	}
 	if svcs.GitOpsWorkspace != nil {
-		registerGitOpsWorkspace(protected, svcs.GitOpsWorkspace)
+		registerGitOpsWorkspace(protected, svcs.GitOpsWorkspace, svcs.Audit, svcs.Authz)
 	}
 
 	// 权限树：seed 系统角色模板 + /auth/me 扩展 + /rbac 管理面
@@ -1118,7 +1118,9 @@ func skipSignedAssetAccessLog(c *gin.Context) bool {
 	return strings.HasPrefix(path, "/worker-assets/") || strings.HasPrefix(path, "/probe-artifacts/") ||
 		strings.HasPrefix(path, "/log-vl-assets/") ||
 		// 无效的环境变量名也可能含有误粘贴的凭据，访问日志不能保留原始查询串。
-		(strings.HasPrefix(path, "/api/v1/gitops/") && c.Request.URL.RawQuery != "")
+		(strings.HasPrefix(path, "/api/v1/gitops/") && c.Request.URL.RawQuery != "") ||
+		// 未经验证的工作区文件名也不能进入访问日志，操作由专用审计记录。
+		strings.HasPrefix(path, "/api/v1/gitops/workspaces/")
 }
 
 func marshalAuditDetail(detail any) string {

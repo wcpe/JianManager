@@ -6,7 +6,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from '@jianmanager/ui/components/input'
 import { Label } from '@jianmanager/ui/components/label'
 import { scrollableDialogContentClass, ScrollableDialogBody } from '@jianmanager/ui/components/scrollable-dialog'
-import { bindingOf, sourceErrorCode, useGitHubBranches, useSaveGitHubSource, type GitHubBinding } from '@/api/gitHubSource'
+import { bindingOf, sourceErrorCode, useGitHubBranches, useSaveGitHubSource, validBranchName, type GitHubBinding } from '@/api/gitHubSource'
 
 const INITIAL: GitHubBinding = {
   revision: 0, owner: '', repo: '', branch: '', enabled: true, pollSeconds: 300, tokenEnv: '', webhookEnv: '',
@@ -34,9 +34,7 @@ export default function BindingDialog({ initial, onClose, onReload }: BindingDia
   const tokenOk = !tokenEnv || (tokenEnv.length <= 255 && /^JM_GITOPS_TOKEN_[A-Z0-9_]+$/.test(tokenEnv))
   const webhookOk = !webhookEnv || (webhookEnv.length <= 255 && /^JM_GITOPS_WEBHOOK_[A-Z0-9_]+$/.test(webhookEnv))
   const pollOk = Number.isInteger(pollSeconds) && pollSeconds >= 30 && pollSeconds <= 3600
-  const branchOk = new TextEncoder().encode(branch).length <= 255 && branch !== '@' &&
-    !/\s|\.\.|@\{|[:~^?*[\\]|^-|\.$/.test(branch) &&
-    branch.split('/').every(part => part && !part.startsWith('.') && !part.endsWith('.lock'))
+  const branchOk = validBranchName(branch)
   const canQuery = ownerOk && repoOk && tokenOk
   const canSave = canQuery && branchOk && pollOk && webhookOk && !busy && !conflict
   const branches = useGitHubBranches(page && canQuery ? { owner, repo, tokenEnv, page } : null)
