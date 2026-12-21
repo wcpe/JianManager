@@ -104,10 +104,15 @@ func TestRV015AdoptedCompleteSpecRebuilt(t *testing.T) {
 	require.NoError(t, f.m.StartContext(ctx2, adoptUUID))
 	cancel2()
 	pid := d.GetPID()
+	pidPath := daemon.PIDFileName(f.m.pidDir, adoptUUID)
 	t.Cleanup(func() {
 		_ = f.m.Kill(adoptUUID)
 		require.Eventually(t, func() bool { return !daemon.IsPIDAlive(pid) }, time.Second, 5*time.Millisecond)
 		_ = d.Close()
+		require.Eventually(t, func() bool {
+			_, err := os.Stat(pidPath)
+			return os.IsNotExist(err)
+		}, time.Second, 10*time.Millisecond, "强制结束 wrapper 后不得残留 PID 文件")
 	})
 	configPath := filepath.Join(workDir, "wrapper-config.json")
 	var cfg daemon.WrapperConfig

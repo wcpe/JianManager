@@ -78,6 +78,17 @@ func TestToolSpecsAnnotations(t *testing.T) {
 			"工具 %s 的 readOnlyHint 与 catalog 不一致", def.Name)
 		assert.Equal(t, d.IsDestructive(), def.Annotations["destructiveHint"],
 			"工具 %s 的 destructiveHint 与 catalog 不一致", def.Name)
+		assert.Equal(t, d.RequiredPermissions, def.Annotations["requiredPermissions"],
+			"工具 %s 的 RBAC 权限投影与 catalog 不一致", def.Name)
+	}
+}
+
+func TestToolSpecsRiskAndOutputMetadata(t *testing.T) {
+	for _, def := range RegisteredTools() {
+		assert.NotNil(t, def.Annotations, "工具 %s 缺 annotations", def.Name)
+		assert.Contains(t, []string{"low", "medium", "high", "critical"}, def.Annotations["riskLevel"], "工具 %s 风险级别缺失", def.Name)
+		assert.Contains(t, []string{"none", "direct", "confirm", "approval"}, def.Annotations["approvalMode"], "工具 %s 审批模式缺失", def.Name)
+		assert.Contains(t, []string{"none", "summary", "sensitive", "credential"}, def.Annotations["outputClass"], "工具 %s 输出分类缺失", def.Name)
 	}
 }
 
@@ -369,4 +380,16 @@ func TestCallTool_ContextCanceled(t *testing.T) {
 	res := CallTool(ctx, ToolDeps{}, p, "agent_whoami", nil)
 	assert.True(t, res.IsError)
 	assert.Contains(t, res.Content[0].Text, "已取消")
+}
+
+func TestToolSpecsHaveUniqueNamesAndActions(t *testing.T) {
+	seenNames := make(map[string]struct{}, len(allToolSpecs))
+	for _, spec := range allToolSpecs {
+		require.NotEmpty(t, spec.Def.Name)
+		require.NotEmpty(t, spec.Action)
+		if _, ok := seenNames[spec.Def.Name]; ok {
+			t.Fatalf("重复 MCP 工具名: %s", spec.Def.Name)
+		}
+		seenNames[spec.Def.Name] = struct{}{}
+	}
 }

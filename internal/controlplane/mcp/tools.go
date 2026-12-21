@@ -296,9 +296,15 @@ func withAnnotations(s toolSpec) ToolDef {
 		return def
 	}
 	ann := map[string]any{
-		"readOnlyHint":    d.IsReadOnly(),
-		"destructiveHint": d.IsDestructive(),
-		"openWorldHint":   false,
+		"readOnlyHint":        d.IsReadOnly(),
+		"destructiveHint":     d.IsDestructive(),
+		"openWorldHint":       false,
+		"riskLevel":           d.RiskLevel,
+		"approvalMode":        d.ApprovalMode,
+		"outputClass":         d.OutputClass,
+		"resourceType":        d.ResourceType,
+		"capability":          d.V2Capability,
+		"requiredPermissions": d.RequiredPermissions,
 	}
 	// 破坏性操作需要服务端精确确认参数时，把确认字段一并告知客户端。
 	if d.RequiresConfirm && s.ConfirmField != "" {

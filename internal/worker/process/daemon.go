@@ -444,6 +444,7 @@ func (d *daemonStrategy) EnableAutoRestart() error {
 func (d *daemonStrategy) Kill() error {
 	d.mu.Lock()
 	conn := d.conn
+	cmd := d.wrapperCmd
 	d.mu.Unlock()
 	if conn != nil {
 		if err := d.sendControl(daemon.ControlKill); err != nil {
@@ -453,15 +454,32 @@ func (d *daemonStrategy) Kill() error {
 	// 兜底：直接终止 wrapper。必须杀整棵进程树（wrapper→cmd.exe→Java），不能只杀 wrapper PID——
 	// 否则 Windows 上 wrapper 被单独杀掉后 Java 孤儿化、继续占监听端口，重启时新进程端口冲突
 	// 崩溃（java.net.BindException: Address already in use）。复用 killProcessTree（taskkill /T）。
-	d.mu.Lock()
-	cmd := d.wrapperCmd
-	d.mu.Unlock()
 	if cmd != nil && cmd.Process != nil {
 		if err := killProcessTree(cmd); err != nil {
 			return fmt.Errorf("终止 wrapper 进程树失败: %w", err)
 		}
+		// 强杀不会执行 wrapper 的 defer 清理；仅当 PID 文件仍指向本次 wrapper 时清理，
+		// 避免误删快速重启后已经写入的新一代 PID 记录。
+		d.cleanupKilledWrapper(cmd.Process.Pid)
 	}
 	return nil
+}
+
+// cleanupKilledWrapper 清理被强杀 wrapper 遗留的 PID/Unix socket 文件。
+// 只删除仍归属于 wrapperPID 的记录；若记录已被新 wrapper 接管则保持不动。
+func (d *daemonStrategy) cleanupKilledWrapper(wrapperPID int) {
+	if wrapperPID <= 0 {
+		return
+	}
+	pidFile := daemon.NewPIDFile(daemon.PIDFileName(d.pidDir, d.spec.UUID))
+	record, err := pidFile.ReadRecord()
+	if err != nil || record.WrapperPID != wrapperPID {
+		return
+	}
+	if err := pidFile.Remove(); err != nil {
+		slog.Warn("强杀 wrapper 后删除 PID 文件失败", "instanceId", d.spec.UUID, "error", err)
+	}
+	daemon.RemoveSocket(daemon.SocketAddr(d.pidDir, d.spec.UUID))
 }
 
 func (d *daemonStrategy) SendCommand(command string) error {

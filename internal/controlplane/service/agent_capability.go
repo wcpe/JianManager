@@ -27,6 +27,9 @@ const (
 	AgentCapabilityBotManage           = "bot.manage"
 	AgentCapabilityBotLoad             = "bot.load"
 	AgentCapabilityObservabilityRead   = "observability.read"
+	AgentCapabilitySystemRead          = "system.read"
+	AgentCapabilityTaskRead            = "task.read"
+	AgentCapabilityAlertRead           = "alert.read"
 
 	// V1 流水兼容标签（非授权来源）。
 	AgentLegacyCapabilityRead            = "legacy.read"
@@ -60,6 +63,14 @@ type AgentActionDescriptor struct {
 
 	// Summary 是一句话摘要，供 MCP tool Description 使用。
 	Summary string
+	// RiskLevel 是客户端展示用的风险分级；不替代服务端授权和审批。
+	RiskLevel string
+	// ApprovalMode 是当前 action 的执行策略摘要：none/direct/confirm/approval。
+	ApprovalMode string
+	// OutputClass 是输出敏感度摘要：none/summary/sensitive/credential。
+	OutputClass string
+	// RequiredPermissions 是用户 RBAC 读取该 action 所需的权限节点；空表示仅使用 capability/scope。
+	RequiredPermissions []string
 
 	// AgentSubjectOnly 该 action **只能由 Agent 主体发起**，人类不可申请、不可代签。
 	//
@@ -85,6 +96,55 @@ func (d AgentActionDescriptor) IsDestructive() bool {
 }
 
 // IsReadOnly 报告该 action 是否只读。
+
+// WithDerivedMetadata 用统一目录为旧条目补齐风险、审批和输出分类元数据。
+// 这些字段用于 MCP/助手披露和审计提示，不会替代最终授权、审批或服务层脱敏。
+func (d AgentActionDescriptor) WithDerivedMetadata() AgentActionDescriptor {
+	if d.RiskLevel == "" {
+		switch d.Operation {
+		case AgentOperationRead:
+			d.RiskLevel = "low"
+		case AgentOperationDestructive:
+			d.RiskLevel = "critical"
+		default:
+			d.RiskLevel = "medium"
+		}
+	}
+	if d.ApprovalMode == "" {
+		switch {
+		case d.Operation == AgentOperationRead:
+			d.ApprovalMode = "none"
+		case d.RequiresConfirm:
+			d.ApprovalMode = "confirm"
+		default:
+			// action catalog 使用 agent.xxx 命名，审批登记表使用 MCP 工具名；
+			// 统一去掉入口前缀后再判定，避免需审 action 被错误投影成 direct。
+			approvalName := strings.TrimPrefix(d.Action, "agent.")
+			need, err := ClassifyApprovalRequirement(approvalName, true)
+			if err == nil && need.Required {
+				d.ApprovalMode = "approval"
+			} else {
+				d.ApprovalMode = "direct"
+			}
+		}
+	}
+	if d.OutputClass == "" {
+		d.OutputClass = "none"
+		if d.Operation == AgentOperationRead {
+			d.OutputClass = "summary"
+		}
+		if strings.Contains(d.Action, "env") || strings.Contains(d.Action, "config_read") ||
+			strings.Contains(d.Action, "config_diff") || strings.Contains(d.Action, "file_read") ||
+			strings.Contains(d.Action, "instance_logs") || strings.Contains(d.Action, "probe_") ||
+			strings.Contains(d.Action, "crash") {
+			d.OutputClass = "sensitive"
+		}
+		if strings.Contains(d.Action, "transfer_ticket") || strings.Contains(d.Action, "secret") {
+			d.OutputClass = "credential"
+		}
+	}
+	return d
+}
 func (d AgentActionDescriptor) IsReadOnly() bool {
 	return d.Operation == AgentOperationRead
 }
@@ -118,6 +178,9 @@ var agentKnownCapabilities = map[string]struct{}{
 	AgentCapabilityBotManage:           {},
 	AgentCapabilityBotLoad:             {},
 	AgentCapabilityObservabilityRead:   {},
+	AgentCapabilitySystemRead:          {},
+	AgentCapabilityTaskRead:            {},
+	AgentCapabilityAlertRead:           {},
 }
 
 // agentActionCatalog 是 action→capability→scope 的唯一真源。
@@ -159,22 +222,32 @@ var agentActionCatalog = map[string]AgentActionDescriptor{
 	},
 	// 助手概览类只读：ResourceType=none，只按能力把关。
 	AgentActionClusterOverview: {
-		Action: AgentActionClusterOverview, V2Capability: AgentCapabilityInstanceRead,
+		Action: AgentActionClusterOverview, V2Capability: AgentCapabilitySystemRead,
 		ResourceType: AgentResourceNone, Operation: AgentOperationRead,
-		V1Allowed: true, // 只读聚合，MCP 专属，不进 HTTP 契约投影
-		Summary:   "汇总集群概览（仅 MCP）",
+		V1Allowed:           true, // 只读聚合，MCP 专属，不进 HTTP 契约投影
+		RequiredPermissions: []string{"instance.read"},
+		Summary:             "汇总集群概览（仅 MCP）",
 	},
 	AgentActionListTasksBrief: {
-		Action: AgentActionListTasksBrief, V2Capability: AgentCapabilityInstanceRead,
+		Action: AgentActionListTasksBrief, V2Capability: AgentCapabilityTaskRead,
 		ResourceType: AgentResourceNone, Operation: AgentOperationRead,
-		V1Allowed: true, // 只读聚合，MCP 专属，不进 HTTP 契约投影
-		Summary:   "列出任务简报（仅 MCP）",
+		V1Allowed:           true, // 只读聚合，MCP 专属，不进 HTTP 契约投影
+		RequiredPermissions: []string{"task.read"},
+		Summary:             "列出任务简报（仅 MCP）",
 	},
 	AgentActionListAlertsBrief: {
-		Action: AgentActionListAlertsBrief, V2Capability: AgentCapabilityInstanceRead,
+		Action: AgentActionListAlertsBrief, V2Capability: AgentCapabilityAlertRead,
 		ResourceType: AgentResourceNone, Operation: AgentOperationRead,
-		V1Allowed: true, // 只读聚合，MCP 专属，不进 HTTP 契约投影
-		Summary:   "列出告警简报（仅 MCP）",
+		V1Allowed:           true, // 只读聚合，MCP 专属，不进 HTTP 契约投影
+		RequiredPermissions: []string{"alert.read"},
+		Summary:             "列出告警简报（仅 MCP）",
+	},
+	AgentActionSystemOverview: {
+		Action: AgentActionSystemOverview, V2Capability: AgentCapabilitySystemRead,
+		ResourceType: AgentResourceNone, Operation: AgentOperationRead,
+		V1Allowed:           true, // 只读聚合，MCP 专属，不进 HTTP 契约投影
+		RequiredPermissions: []string{"task.read", "alert.read"},
+		Summary:             "汇总系统状态（仅 MCP）",
 	},
 	AgentActionInstanceStart: {
 		Action: AgentActionInstanceStart, V2Capability: AgentCapabilityInstanceLife,
@@ -607,10 +680,13 @@ func IsAgentKnownCapability(cap string) bool {
 // 但下游 MCP 工具描述与 Catalog 契约要求每项都有摘要，故在出口补全而不改登记点。
 func DescribeAgentAction(action string) (AgentActionDescriptor, bool) {
 	d, ok := agentActionCatalog[action]
-	if ok && d.Summary == "" {
+	if !ok {
+		return AgentActionDescriptor{}, false
+	}
+	if d.Summary == "" {
 		d.Summary = agentActionFallbackSummary(d.Action, d.Operation)
 	}
-	return d, ok
+	return d.WithDerivedMetadata(), true
 }
 
 // AgentActionCatalog 返回全部已登记 action 描述（无序）。
@@ -620,7 +696,7 @@ func AgentActionCatalog() []AgentActionDescriptor {
 		if d.Summary == "" {
 			d.Summary = agentActionFallbackSummary(d.Action, d.Operation)
 		}
-		out = append(out, d)
+		out = append(out, d.WithDerivedMetadata())
 	}
 	return out
 }

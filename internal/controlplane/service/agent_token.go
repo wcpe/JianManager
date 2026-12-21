@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -30,6 +32,7 @@ const (
 	AgentActionClusterOverview      = "agent.cluster_overview"
 	AgentActionListTasksBrief       = "agent.list_tasks_brief"
 	AgentActionListAlertsBrief      = "agent.list_alerts_brief"
+	AgentActionSystemOverview       = "agent.system_overview"
 	AgentActionInstanceStart        = "agent.instance_start"
 	AgentActionInstanceStop         = "agent.instance_stop"
 	AgentActionInstanceRestart      = "agent.instance_restart"
@@ -303,15 +306,10 @@ func IsAgentHardDeny(action string) bool {
 type AgentPrincipal struct {
 	TokenID uint
 	Name    string
-	// ActAsUserID 该 principal 代表哪个**人类用户**行事（仅有非 Token 场景会填）。
+	// ActAsUserID 该 principal 代表哪个**人类用户**行事。
 	//
-	// 【为何需要】审批票要记“申请人是谁”。 Agent Token 场景下能从 TokenID 反查
-	// created_by；但助手派生出的用户委托身份**没有 Token**（明确不为人类
-	// 用户签发 jmat_），TokenID 恒为 0 —— 只靠 TokenID 反查会让所有助手触发的
-	// 审批票 applicant_user_id=0，进而：① 幂等唯一索引把不同用户的同参数请求当成
-	// 同一张票；② own.* 接口按 applicant 过滤，真申请人看不到自己的申请也撤回不了。
-	//
-	// 因此这里显式带上用户 id，由审批拦截层优先采用。
+	// Agent Token 使用 token.CreatedBy；OAuth/助手使用授权用户 id。统一保留在
+	// principal 上，概览、审批和审计都不得再从 Name 猜测调用者。
 	ActAsUserID uint
 	// TokenPrefix 明文前缀（如 jmat_ab12），供 MCP 会话列表展示；不泄露全文。
 	TokenPrefix string
@@ -327,6 +325,27 @@ type AgentPrincipal struct {
 	NodeScopeNoInstanceInheritance bool
 	WriteAllowlist                 []string
 	Capabilities                   []string
+}
+
+// SubjectUserID 返回 principal 代表的人类用户 ID。
+//
+// 新身份统一使用 ActAsUserID；为兼容历史助手 principal，仍接受 assistant:<userId>
+// 作为只读回退。普通 Agent Token 不应再依赖 Name 解析，Authenticate 会直接填充该字段。
+func (p *AgentPrincipal) SubjectUserID() uint {
+	if p == nil {
+		return 0
+	}
+	if p.ActAsUserID != 0 {
+		return p.ActAsUserID
+	}
+	if !strings.HasPrefix(p.Name, "assistant:") {
+		return 0
+	}
+	id, err := strconv.ParseUint(strings.TrimSpace(strings.TrimPrefix(p.Name, "assistant:")), 10, 64)
+	if err != nil {
+		return 0
+	}
+	return uint(id)
 }
 
 // AgentTokenService Agent Token 管理与策略引擎。
@@ -614,6 +633,7 @@ func principalFromToken(tok *model.AgentToken) (*AgentPrincipal, error) {
 	return &AgentPrincipal{
 		TokenID:           tok.ID,
 		Name:              tok.Name,
+		ActAsUserID:       tok.CreatedBy,
 		TokenPrefix:       tok.TokenPrefix,
 		PolicyVersion:     policyVersion,
 		ScopedInstanceIDs: instIDs,
