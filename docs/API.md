@@ -5121,6 +5121,8 @@ MCP `tools/list` 的 annotations 和助手工具目录由 `AgentActionDescriptor
 | `instance_health_list` | `instanceIds?`、`nodeIds?`、`status?`、`limit?`；每个目标数组最多 100 个，`limit` 默认 50、最大 100 | 无 | 最多 100 个实例摘要 |
 | `instance_problem_summary` | 必填 `instanceId`；`window?`（默认 `24h`，允许 `1h/6h/24h/7d`）、`includeTasks?`、`includeAlerts?`、各自 `*Limit?`（默认 10、最大 20） | `includeTasks=true` 需 `task.read`；`includeAlerts=true` 需 `alert.read` | 问题/任务/告警各最多 20 条；总响应最多 256 KiB |
 
+`status=maintenance` 按节点的 `maintenance` 标记筛选，维护状态不替代心跳鲜度。联合查询时，令牌能力和用户当前权限必须同时满足所请求的每一项，缺权则拒绝整次请求。`problems` 超过 20 条时按原顺序保留前 20 条并置 `truncated=true`，任务和告警明细分别按各自上限返回。
+
 响应只允许稳定 ID、名称、角色/状态枚举、健康级别、可用性、数值摘要、观测时间、固定问题码、计数和脱敏短摘要。缺测用 `available=false` 或 `null` 表示，不伪造零值。永不返回原始日志、完整堆栈、命令行、环境变量、凭据、玩家标识、宿主路径、任务载荷、告警正文或原始探针 JSON；短摘要白名单脱敏后最多 512 字节，超出预算以稳定顺序截断并置 `truncated=true`。
 
 固定错误：`400 INVALID_REQUEST`（参数非法或超限）、`403 FORBIDDEN`（能力不足或目标越权/不存在）、`429 RATE_LIMITED`（只读诊断预算耗尽）、`503 OBSERVABILITY_UNAVAILABLE`（无法形成任何有效快照）、`500 INTERNAL_ERROR`（固定中文摘要，不回底层异常）。局部指标缺测不升级为整请求错误。MCP 策略拒绝仍返回 HTTP 200 + `result.isError=true`。

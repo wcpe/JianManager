@@ -387,10 +387,11 @@ func (s *AgentDiagnosticsService) loadDiagnosticsAccess(p *AgentPrincipal, tasks
 	if err != nil || access == nil || !access.CanWithCapability(AgentCapabilityObservabilityRead) {
 		return nil, ErrAgentDiagnosticsForbidden
 	}
-	if tasks && !(access.IsPlatformAdmin || access.HasNode(AgentCapabilityTaskRead)) {
-		return nil, ErrAgentDiagnosticsForbidden
+	// 联查取本次调用的能力与用户当前权限的交集，管理员身份也不能扩大令牌授权。
+	canInclude := func(capability string) bool {
+		return containsStr(p.Capabilities, capability) && access.CanWithCapability(capability)
 	}
-	if alerts && !(access.IsPlatformAdmin || access.HasNode(AgentCapabilityAlertRead)) {
+	if (tasks && !canInclude(AgentCapabilityTaskRead)) || (alerts && !canInclude(AgentCapabilityAlertRead)) {
 		return nil, ErrAgentDiagnosticsForbidden
 	}
 	if p.TokenID == 0 && p.ScopedInstanceIDs == nil && p.ScopedNodeIDs == nil {
@@ -503,7 +504,10 @@ func nodeHealthFromWall(node HealthWallNode) NodeHealth {
 	} else if node.Level == HealthLevelDegraded {
 		reason = "NODE_DEGRADED"
 	}
-	return NodeHealth{ID: node.NodeID, Name: node.Name, Status: node.Freshness, HealthLevel: node.Level, ReasonCode: reason, Available: available, LastHeartbeat: nil, RunningInstances: node.Running}
+	return NodeHealth{
+		ID: node.NodeID, Name: node.Name, Status: node.Freshness, HealthLevel: node.Level,
+		ReasonCode: reason, Available: available, Maintenance: node.Maintenance, RunningInstances: node.Running,
+	}
 }
 
 func instanceHealthFromModel(inst model.Instance, node model.Node, now time.Time) InstanceHealth {
@@ -550,7 +554,7 @@ func matchNodeStatus(node HealthWallNode, status string) bool {
 	case "offline":
 		return node.Freshness == "offline" || node.Freshness == "stale"
 	case "maintenance":
-		return false
+		return node.Maintenance
 	case "unknown":
 		return node.Freshness == "unavailable"
 	default:
@@ -722,6 +726,11 @@ func sanitizeSummary(value string) string {
 }
 
 func trimDiagnosticsSummary(out *InstanceProblemSummary) {
+	// 多类问题汇总后可能超出条数上限，先按原顺序截断，再检查整个响应的字节预算。
+	if len(out.Problems) > agentDiagnosticsMaxItems {
+		out.Problems = out.Problems[:agentDiagnosticsMaxItems]
+		out.Truncated = true
+	}
 	for {
 		b, err := json.Marshal(out)
 		if err != nil || len(b) <= agentDiagnosticsMaxBytes {

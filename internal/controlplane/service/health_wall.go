@@ -31,6 +31,8 @@ type HealthWallNode struct {
 	Zone string `json:"zone,omitempty"`
 	// Freshness 快照鲜度：fresh|stale|offline（复用 resourceFreshnessAt 口径）。
 	Freshness string `json:"freshness"`
+	// 维护与心跳鲜度相互独立，仅供排查工具筛选，不改变健康墙接口。
+	Maintenance bool `json:"-"`
 	// CPUPct/MemPct/DiskPct 仅鲜活节点给出，陈旧/离线为 nil（不把 DB 陈旧值当当前水位）。
 	CPUPct  *float64 `json:"cpuPct"`
 	MemPct  *float64 `json:"memPct"`
@@ -110,10 +112,11 @@ func (s *PlatformObservabilityService) loadHealthWallNodes(now time.Time) ([]Hea
 	for i := range rawNodes {
 		node := rawNodes[i]
 		item := HealthWallNode{
-			NodeID: node.ID,
-			UUID:   node.UUID,
-			Name:   node.Name,
-			Href:   "/monitoring?node=" + node.UUID,
+			NodeID:      node.ID,
+			UUID:        node.UUID,
+			Name:        node.Name,
+			Maintenance: node.Maintenance,
+			Href:        "/monitoring?node=" + node.UUID,
 		}
 		freshness := resourceFreshnessAt(node, now)
 		item.Freshness = healthWallFreshness(freshness)
