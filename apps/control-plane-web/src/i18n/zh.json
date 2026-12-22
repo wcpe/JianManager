@@ -24,6 +24,8 @@
     "jvmArgsHint": "空格分隔，例如 -XX:+UseG1GC -XX:MaxGCPauseMillis=200",
     "onlineMode": "正版校验 online-mode",
     "onlineModeHint": "默认关闭（代理就绪/离线）；独立正版服可勾选",
+    "installProbe": "自动安装并接入 ServerProbe",
+    "installProbeHint": "默认勾选：建服时自动准备探针版本、下发 jar 与托管配置并接入插件桥。取消则创建不含探针的纯服（无法在控制台诊断/监控）。",
     "submit": "搭建",
     "provisioning": "搭建中…",
     "success": "子服「{{name}}」已搭建，可一键启动",
@@ -1826,7 +1828,17 @@
     "empty": "暂无版本。请先同步来源。",
     "rolloutHint": "当前已缓存 {{count}} 个版本。Worker 默认仅影响之后新建的实例；已有实例需在实例详情中手动切换。",
     "loadFailed": "加载制品版本库失败",
-    "actionFailed": "制品版本操作失败"
+    "actionFailed": "制品版本操作失败",
+    "bootstrapTitle": "一键准备 ServerProbe",
+    "bootstrapHint": "自动同步来源、选最新正式版本、校验并缓存 jar；全局默认为空时补上默认（不会覆盖已有默认）。",
+    "bootstrapAction": "一键准备",
+    "bootstrapSucceeded": "ServerProbe {{version}} 已准备就绪",
+    "bootstrapVersion": "已准备版本 {{version}}",
+    "bootstrapReused": "复用已缓存文件",
+    "bootstrapDownloaded": "本次已下载并校验",
+    "bootstrapDefaultSet": "已设为全局默认",
+    "bootstrapMissingPublicBase": "尚未配置平台公共基址（platform.public_base_url），Worker 无法回拉探针 jar，建服时探针会失败。",
+    "bootstrapBridgeUnavailable": "插件桥不可用，探针将无法接入控制面。"
   },
   "instances": {
     "title": "服务器",

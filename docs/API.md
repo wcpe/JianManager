@@ -957,6 +957,16 @@
 - **权限**: 平台管理员
 - **边界**: 同步、缓存和上传绝不自动改变全局默认；未缓存版本不可被选择。内置来源为 GitHub Releases（线上拉取，默认 `wcpe/ServerProbe`）与本地上传；同名版本按来源区分。
 
+### POST /api/v1/artifact-packages/serverprobe/bootstrap
+
+- **描述**: 一键把 ServerProbe 准备到可部署：确保包与来源存在 → 同步正式 Release 元数据 → 选版本（指定 `version` 或最新正式非预发布版）→ 下载、校验 SHA-256 并写入 CAS → **全局默认为空时**补默认。幂等，可重复调用。
+- **权限**: 平台管理员
+- **请求**: `{ "version": "0.9.0" }`（可选；省略即最新正式版，可带或不带 `v` 前缀）。空请求体等价于省略。
+- **响应** (200): `{ "ready": true, "version": "0.9.0", "versionId": 12, "assetName": "ServerProbe-0.9.0.jar", "sha256": "...", "source": "github-release", "reused": false, "defaultVersion": 12, "defaultSet": true, "publicBaseReady": true, "publicBase": "https://cp.example", "bridgeReady": true }`
+- **语义**: 绝不覆盖管理员已有的全局默认（此时 `defaultSet=false`）；`reused=true` 表示字节已在 CAS、本次未重下载。`publicBaseReady`/`bridgeReady` 是部署前置条件的实况（缺基址时 Worker 无法回拉 jar，探针接入也无从谈起），前端据此提示补救动作。
+- **错误**: `403 FORBIDDEN`｜`404 NOT_FOUND`（指定版本不存在）｜`422 BOOTSTRAP_UNPROCESSABLE`（没有可用正式版本、或版本缺 SHA-256）｜`429 GITHUB_RATE_LIMITED`（来源限流，附配额重置时间）｜`502 ARTIFACT_OPERATION_FAILED`（下载/校验/缓存失败）
+- **关联 FR**: FR-409
+
 ### POST /api/v1/artifact-packages/serverprobe/versions/upload
 
 - **描述**: 上传本地 ServerProbe JAR，立即作为“本地上传”来源的已缓存版本登记到既有 CAS。服务端对 `file` part 直接流式计算 SHA-256 和 MD5 并写入 CAS，不采信客户端摘要；相同字节可复用既有 CAS asset。
@@ -1256,6 +1266,8 @@
 - **描述**: 一键搭建后端子服（FR-319 异步化）：同步段解析核心 → 分配端口 → 系统分配目录 + 结构化启动 → 建实例 + 登记任务后**立即返回**；下载核心 + 写 eula/server.properties + 部署探针在 CP 后台任务推进（独立 context，前端断开不影响），进度/失败原因见任务中心（kind=`provision`）。失败时任务含错误链、实例 `statusReason` 标注「搭建未完成：…」
 - **权限**: 平台管理员
 - **请求**: `{ "nodeId":1,"name":"lobby","coreType":"spongevanilla","mcVersion":"1.21.1","build":0,"jdkId":1,"memoryMb":4096,"jvmArgs":["-XX:+UseG1GC"],"groupId":0,"onlineMode":false }`（`onlineMode` 缺省 false=代理就绪/离线；独立正版服可传 true）
+  - `installProbe`（可选，缺省 true）：建服时自动安装并接入 ServerProbe。true 时任务先调用一键准备（有全局默认只复用缓存，无默认才同步/缓存最新正式版），并在缺公共基址、无可用版本或下发失败时**明确失败**（不再「建服成功但探针静默缺失」）。显式 false 建纯服，结果不宣称已接入。
+  - `probeVersionId`（可选）：指定探针版本，钉在实例上（实例级覆盖，不改全局默认）。
 - **响应**: `201 { "instance": {...}, "taskId": "..." }`；`422 PROVISION_FAILED`（核心解析/建实例失败，含代理核心误入）；`502 PROVISION_FAILED`（实例已建但任务登记失败，含实例供重试/删除）
 - **关联 FR**: FR-034, FR-046, FR-319
 

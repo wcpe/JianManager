@@ -97,6 +97,8 @@ export interface ProvisionServerFormDraft {
   groupId: string
   /** 是否向 Mojang 校验正版（缺省 false = 代理就绪/离线）。 */
   onlineMode: boolean
+  /** 是否自动安装并接入 ServerProbe（默认 true；关掉即建一台不含探针的纯服）。 */
+  installProbe: boolean
 }
 
 /** 外链插槽入参：`to` 为路由路径，样式由视图给定，节点由容器注入（react-router 不进包）。 */
@@ -183,6 +185,8 @@ export default function ProvisionServerDialogView({
   const [jvmArgs, setJvmArgs] = useState('')
   const [groupId, setGroupId] = useState('')
   const [onlineMode, setOnlineMode] = useState(false) // 默认代理就绪（离线）
+  // 默认自动装探针并接入：建服本来就会配托管身份与插件桥，关掉才需要明确说明。
+  const [installProbe, setInstallProbe] = useState(true)
   const gate = useFieldGate()
 
   const versionOptions: ComboboxOption[] = versions.map((v) => ({ value: v }))
@@ -255,6 +259,7 @@ export default function ProvisionServerDialogView({
     setJvmArgs('')
     setGroupId('')
     setOnlineMode(false)
+    setInstallProbe(true)
     jdkDefaultNodeRef.current = ''
     gate.reset()
     onQueryChange(PROVISION_SERVER_QUERY_INIT)
@@ -284,6 +289,7 @@ export default function ProvisionServerDialogView({
     jvmArgs,
     groupId,
     onlineMode,
+    installProbe,
   })
 
   const handleSubmit = async (e: FormEvent) => {
@@ -488,6 +494,18 @@ export default function ProvisionServerDialogView({
               {t('provision.onlineMode')}
             </label>
             <p className="mt-1 text-xs text-muted-foreground">{t('provision.onlineModeHint')}</p>
+          </div>
+
+          <div>
+            <label className="flex items-center gap-2 text-sm">
+              <Checkbox
+                checked={installProbe}
+                onCheckedChange={(v) => setInstallProbe(v === true)}
+                aria-label={t('provision.installProbe')}
+              />
+              {t('provision.installProbe')}
+            </label>
+            <p className="mt-1 text-xs text-muted-foreground">{t('provision.installProbeHint')}</p>
           </div>
           </ScrollableDialogBody>
 

@@ -1,12 +1,16 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {screen, waitFor, within} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
+import { toast } from 'sonner'
 import { renderWithProviders } from '@/test/render'
 import { loginMockUser } from '@/test/auth'
 import { server } from '@jianmanager/devmock/server'
 import { API } from '@jianmanager/devmock/api'
 import ArtifactVersionsPage from './ArtifactVersionsPage'
+
+// toast 用 spy 替身：真实 Toaster 不在本页渲染树里，直接断言调用参数更稳。
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() } }))
 
 const githubSource = {
   id: 1,
@@ -139,5 +143,63 @@ describe('ArtifactVersionsPage 本地上传', () => {
 
     release()
     await waitFor(() => expect(screen.queryByRole('button', { name: '保存中...' })).not.toBeInTheDocument())
+  })
+
+  it('一键准备成功后展示版本与「缺公共基址/插件桥」提示', async () => {
+    loginMockUser()
+    const user = userEvent.setup()
+    server.use(
+      http.get(API('/artifact-packages/serverprobe'), () =>
+        HttpResponse.json({
+          package: { id: 1, key: 'serverprobe', name: 'ServerProbe', assetType: 'server-probe', defaultVersionId: 1 },
+          sources: [githubSource],
+          versions: [githubVersion],
+        }),
+      ),
+      http.post(API('/artifact-packages/serverprobe/bootstrap'), () =>
+        HttpResponse.json({
+          ready: true, version: '0.9.0', versionId: 1, assetName: 'ServerProbe-0.9.0.jar',
+          sha256: githubVersion.expectedSha256, source: 'github-release', reused: false,
+          defaultVersion: 1, defaultSet: true,
+          // 没配公共基址、桥也不可用：界面必须直说还缺什么，而不是「准备成功」就完了。
+          publicBaseReady: false, publicBase: '', bridgeReady: false,
+        }),
+      ),
+    )
+    renderWithProviders(<ArtifactVersionsPage />)
+    // 版本行可能带「· 全局默认」后缀，故按正则等目录先加载完成。
+    await screen.findByText(/0\.2\.0/)
+
+    await user.click(screen.getByTestId('artifact-bootstrap'))
+
+    const panel = await screen.findByTestId('artifact-bootstrap-result')
+    expect(within(panel).getByText(/已准备版本 0\.9\.0/)).toBeInTheDocument()
+    expect(within(panel).getByText(/platform\.public_base_url/)).toBeInTheDocument()
+    expect(within(panel).getByText(/插件桥不可用/)).toBeInTheDocument()
+  })
+
+  it('一键准备失败时提示后端原因', async () => {
+    loginMockUser()
+    const user = userEvent.setup()
+    server.use(
+      http.get(API('/artifact-packages/serverprobe'), () =>
+        HttpResponse.json({
+          package: { id: 1, key: 'serverprobe', name: 'ServerProbe', assetType: 'server-probe', defaultVersionId: 0 },
+          sources: [githubSource],
+          versions: [],
+        }),
+      ),
+      http.post(API('/artifact-packages/serverprobe/bootstrap'), () =>
+        HttpResponse.json({ error: 'GITHUB_RATE_LIMITED', message: 'GitHub 请求受限，请稍后重试' }, { status: 429 }),
+      ),
+    )
+    renderWithProviders(<ArtifactVersionsPage />)
+    await screen.findByText('同步新版本')
+
+    await user.click(screen.getByTestId('artifact-bootstrap'))
+
+    // 失败原因经 toast 反馈（页内不显示结果面板）。
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('GitHub 请求受限，请稍后重试'))
+    expect(screen.queryByTestId('artifact-bootstrap-result')).not.toBeInTheDocument()
   })
 })

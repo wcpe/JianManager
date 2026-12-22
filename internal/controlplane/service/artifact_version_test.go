@@ -307,3 +307,116 @@ func sha256Text(value string) string {
 	sum := sha256.Sum256([]byte(value))
 	return hex.EncodeToString(sum[:])
 }
+
+// newBootstrapService 准备一个可从假源下载的 ServerProbe 版本库：
+// 版本 0.8.0（正式）与 0.9.0-rc1（预发布），用来验证「只挑正式版」。
+func newBootstrapService(t *testing.T) (*ArtifactVersionService, *httptest.Server) {
+	t.Helper()
+	svc, _ := newArtifactVersionService(t)
+	jar := []byte("serverprobe-bootstrap")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(jar)
+	}))
+	t.Cleanup(server.Close)
+	svc.SetProvider(model.ArtifactProviderGitHubRelease, fakeArtifactVersionProvider{releases: []ArtifactRelease{
+		{
+			Version: "0.8.0", ReleaseRef: "v0.8.0", AssetName: "ServerProbe-0.8.0.jar",
+			URL: server.URL + "/ServerProbe-0.8.0.jar", SHA256: sha256Text(string(jar)),
+		},
+		{
+			Version: "0.9.0-rc1", ReleaseRef: "v0.9.0-rc1", AssetName: "ServerProbe-0.9.0-rc1.jar",
+			URL: server.URL + "/ServerProbe-0.9.0-rc1.jar", SHA256: sha256Text(string(jar)),
+		},
+	}})
+	return svc, server
+}
+
+// TestArtifactVersionService_BootstrapPrefersStableAndKeepsAdminDefault 覆盖一键准备的三个承诺：
+// 首次调用自动同步/缓存并补默认；第二次幂等且不重下载；管理员已有默认绝不改写。
+func TestArtifactVersionService_BootstrapPrefersStableAndKeepsAdminDefault(t *testing.T) {
+	svc, _ := newBootstrapService(t)
+
+	first, err := svc.EnsureServerProbeReady(context.Background(), "")
+	require.NoError(t, err)
+	require.Equal(t, "0.8.0", first.Version, "必须跳过预发布版 0.9.0-rc1")
+	require.True(t, first.DefaultVersionSet, "首次没有默认时应补上")
+	require.Equal(t, first.VersionID, first.DefaultVersionID)
+	require.False(t, first.Reused, "首次必然要下载")
+	require.NotEmpty(t, first.SHA256)
+
+	second, err := svc.EnsureServerProbeReady(context.Background(), "")
+	require.NoError(t, err)
+	require.Equal(t, first.VersionID, second.VersionID)
+	require.True(t, second.Reused, "已缓存版本不应重下载")
+	require.False(t, second.DefaultVersionSet, "已有默认时不得再设")
+
+	// 管理员把默认改成预发布版（显式决定）：准备接口不得静默改回。
+	rc, err := svc.selectServerProbeVersion(first.PackageID, "0.9.0-rc1")
+	require.NoError(t, err)
+	cachedRC, err := svc.CacheVersion(context.Background(), rc.ID)
+	require.NoError(t, err)
+	require.NoError(t, svc.SetPackageDefaultVersion(first.PackageID, cachedRC.ID))
+
+	third, err := svc.EnsureServerProbeReady(context.Background(), "")
+	require.NoError(t, err)
+	require.Equal(t, first.VersionID, third.VersionID)
+	require.Equal(t, cachedRC.ID, third.DefaultVersionID, "管理员已有默认不得被改写")
+	require.False(t, third.DefaultVersionSet)
+}
+
+// TestArtifactVersionService_BootstrapExplicitVersionAndDigestGuard 覆盖按版本号精确指定
+// （含 v 前缀）与缺摘要时拒绝。
+func TestArtifactVersionService_BootstrapExplicitVersionAndDigestGuard(t *testing.T) {
+	svc, _ := newBootstrapService(t)
+
+	ready, err := svc.EnsureServerProbeReady(context.Background(), "v0.9.0-rc1")
+	require.NoError(t, err)
+	require.Equal(t, "0.9.0-rc1", ready.Version, "显式指定时允许预发布")
+
+	_, err = svc.EnsureServerProbeReady(context.Background(), "9.9.9")
+	require.ErrorIs(t, err, ErrArtifactVersionNotFound)
+
+	// 缺摘要：来源给了版本但没有 SHA-256，必须在登记阶段就拒绝，而不是「先下了再说」。
+	// （校验发生在 SyncSource，错误归一到 ErrArtifactReleaseInvalid。）
+	svc.SetProvider(model.ArtifactProviderGitHubRelease, fakeArtifactVersionProvider{releases: []ArtifactRelease{{
+		Version: "0.7.0", ReleaseRef: "v0.7.0", AssetName: "ServerProbe-0.7.0.jar",
+		URL: "https://example.test/ServerProbe-0.7.0.jar",
+	}}})
+	_, err = svc.EnsureServerProbeReady(context.Background(), "0.7.0")
+	require.ErrorIs(t, err, ErrArtifactReleaseInvalid)
+}
+
+// TestArtifactVersionService_BootstrapRejectsPrereleaseOnlySource 覆盖「只有预发布版」：
+// 不带版本时必须明确报「没有可用正式版本」，而不是随便挑一个。
+func TestArtifactVersionService_BootstrapRejectsPrereleaseOnlySource(t *testing.T) {
+	svc, _ := newArtifactVersionService(t)
+	pkg, source, err := svc.EnsureDefaultServerProbe()
+	require.NoError(t, err)
+	require.NoError(t, svc.db.Create(&model.ArtifactVersion{
+		PackageID: pkg.ID, SourceID: source.ID, Version: "0.9.0-rc1", ReleaseRef: "v0.9.0-rc1",
+		AssetName: "ServerProbe-0.9.0-rc1.jar", ExpectedSHA256: sha256Text("rc"),
+		SourceURL: "https://example.test/ServerProbe-0.9.0-rc1.jar",
+	}).Error)
+	// 同步用空来源以免覆盖上面的记录。
+	svc.SetProvider(model.ArtifactProviderGitHubRelease, fakeArtifactVersionProvider{})
+	_, err = svc.EnsureServerProbeReady(context.Background(), "")
+	require.ErrorIs(t, err, ErrArtifactBootstrapNoVersion)
+}
+
+// TestIsPrereleaseVersion 穷举版本号分类：只有纯数字点段算正式版。
+func TestIsPrereleaseVersion(t *testing.T) {
+	cases := map[string]bool{
+		"0.9.0":          false,
+		"v1.2.3":         false,
+		"0.9.0-rc1":      true,
+		"0.0.0-dev.abc":  true,
+		"":               true,
+		"v":              true,
+		"1.2.3-SNAPSHOT": true,
+		"1.2.x":          true,
+		"1..2":           true,
+	}
+	for version, want := range cases {
+		require.Equal(t, want, isPrereleaseVersion(version), "isPrereleaseVersion(%q)", version)
+	}
+}
