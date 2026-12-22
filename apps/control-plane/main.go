@@ -854,6 +854,7 @@ func main() {
 	// 把时序数据源注入崩溃关联服务，为崩溃提供堆指标证据链。
 	crashCorrelationSvc.SetMetrics(metricSvc)
 	platformObservabilitySvc := service.NewPlatformObservabilityService(db)
+	agentDiagnosticsSvc := service.NewAgentDiagnosticsService(db, authzSvc, platformObservabilitySvc, crashSnapshotSvc)
 	// 仅将已认证 Heartbeat 的当前快照按固定周期沉淀为节点级历史指标。
 	botRuntimeMetricSampler := service.NewBotRuntimeMetricSampler(db, metricSvc)
 	botRuntimeMetricSampler.Start()
@@ -965,6 +966,7 @@ func main() {
 		// Bot 舰队与压测编排复用管理面同一批 service 实例，不另建策略副本。
 		// 助手概览类只读（补回）：按调用者 RBAC 收敛的聚合摘要。
 		AssistantOverview: service.NewAssistantOverviewService(db, authzSvc),
+		Diagnostics:       agentDiagnosticsSvc,
 		Bot:               botSvc,
 		LoadTemplate:      botLoadTemplateSvc,
 		StressSession:     botStressSessionSvc,

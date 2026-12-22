@@ -712,6 +712,7 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-608 | 提升百实例配置预览、批量发布和离线恢复的处理能力，量化时延及资源开销 [规格](specs/gitops-scale/spec.md) | P1 | 📋 计划·后续 |
 | FR-609 | 以 Git 作为受管配置唯一来源，统一各入口的写入边界，持续对比期望版本与实例实际状态 [规格](specs/gitops-import-drift/spec.md) | P0 | 🔨 开发中 |
 | FR-610 | 开发环境自动发布，生产环境按完整变更单审批，支持重复事件去重、审批失效和审计追溯 [规格](specs/delivery-dashboard/spec.md) | P0 | 📋 计划·首期 |
+| FR-611 | MCP 排查只读诊断：节点/实例健康列表与实例问题摘要，复用 `observability.read`，联合任务/告警按需校验 `task.read` / `alert.read` [规格][s206] | P1 | 🔨 开发中（排查批；FR-602～610 已占用） |
 ### 范围外（后续版本，暂不纳入 V1）
 
 | 编号 | 需求 | 预计版本 |
@@ -1144,3 +1145,4 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 [s203]: specs/serverprobe-diagnostics/spec.md
 [s204]: specs/instance-console-redesign/spec.md
 [s205]: specs/mcp-ops-governance/spec.md
+[s206]: specs/mcp-ops-governance/fr-e-diagnostics.md
