@@ -34,8 +34,6 @@ func TestRegistryCoversAllDangerousTools(t *testing.T) {
 		"network_delete":           "已有 confirmName 精确确认",
 		"plugin_delete":            "已有 confirmName 精确确认",
 		"files_delete":             "已有 confirm 语义（文件级显式路径确认）",
-		// 文件写入本身已被硬拒（不在工具目录），其绕过路径已在审批名单里。
-		"config_write_fields": "配置写入为常规运维操作，非不可逆",
 		// 只读/查询类名字里恰好含 update/restore/archived 等词根的，不是写操作。
 		"node_list_archived":      "只读查询（名字含 archived 但无副作用）",
 		"instance_quota_status":   "只读查询",

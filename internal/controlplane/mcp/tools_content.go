@@ -217,7 +217,10 @@ func callContentTool(deps ToolDeps, p *service.AgentPrincipal, name, action stri
 	if res, ok := callConfigTool(deps, p, name, action, args); ok {
 		return res, true
 	}
-	return callPluginTool(deps, p, name, action, args)
+	if res, ok := callPluginTool(deps, p, name, action, args); ok {
+		return res, true
+	}
+	return callSecretTool(deps, p, name, action, args)
 }
 
 // requireTextWithinLimit 校验入参文本不超过 MCP 正文上限。

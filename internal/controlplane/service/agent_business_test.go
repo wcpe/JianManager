@@ -260,6 +260,8 @@ func TestAgentCapabilityCatalog_GroupsAreThreeTiers(t *testing.T) {
 func TestAgentCapabilityCatalog_OperationMatchesSuffix(t *testing.T) {
 	wantOperation := func(key string) string {
 		switch {
+		case key == AgentCapabilitySecretMetadata:
+			return AgentOperationRead
 		case strings.HasSuffix(key, ".destructive"):
 			return AgentOperationDestructive
 		case strings.HasSuffix(key, ".read"):

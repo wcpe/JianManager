@@ -35,7 +35,7 @@ var fileToolSpecs = []toolSpec{
 			Name:        "file_write_text",
 			Description: "写入实例内文本文件（上限 512KiB；覆盖已存在文件前自动改前快照）",
 			InputSchema: instancePathSchema("相对工作目录的文件路径", true,
-				map[string]any{"content": stringProp("文件文本内容，上限 512KiB")}, "content"),
+				casSchemaProps(map[string]any{"content": stringProp("文件文本内容，上限 512KiB")}), "content"),
 		},
 		Action: service.AgentActionFileWriteText,
 	},
@@ -45,11 +45,11 @@ var fileToolSpecs = []toolSpec{
 			Description: "重命名或移动实例内文件/目录",
 			InputSchema: map[string]any{
 				"type": "object",
-				"properties": map[string]any{
+				"properties": casSchemaProps(map[string]any{
 					"id":      numberProp("实例 ID"),
 					"oldPath": stringProp("原路径（相对工作目录）"),
 					"newPath": stringProp("新路径（相对工作目录）"),
-				},
+				}),
 				"required": []string{"id", "oldPath", "newPath"},
 			},
 		},
@@ -60,7 +60,7 @@ var fileToolSpecs = []toolSpec{
 			Name:        "file_chmod",
 			Description: "修改实例内单个路径的权限（非递归）",
 			InputSchema: instancePathSchema("相对工作目录的路径", true,
-				map[string]any{"mode": stringProp("八进制权限如 644；留空表示保证属主可读写")}),
+				casSchemaProps(map[string]any{"mode": stringProp("八进制权限如 644；留空表示保证属主可读写")})),
 		},
 		Action: service.AgentActionFileChmod,
 	},
@@ -69,7 +69,7 @@ var fileToolSpecs = []toolSpec{
 			Name:        "file_delete",
 			Description: "删除实例内文件（破坏性；必须提供与 path 完全一致的 confirmPath）",
 			InputSchema: instancePathSchema("要删除的路径（相对工作目录）", true,
-				map[string]any{"confirmPath": stringProp("再次输入与 path 完全一致的路径以确认删除")}, "confirmPath"),
+				casSchemaProps(map[string]any{"confirmPath": stringProp("再次输入与 path 完全一致的路径以确认删除")}), "confirmPath"),
 		},
 		Action: service.AgentActionFileDelete,
 	},
@@ -97,7 +97,7 @@ var fileToolSpecs = []toolSpec{
 			Name:        "file_rollback",
 			Description: "把实例内文件回滚到指定历史版本（回滚前自动快照当前内容）",
 			InputSchema: instancePathSchema("相对工作目录的文件路径", true,
-				map[string]any{"versionId": numberProp("要回滚到的版本 ID")}, "versionId"),
+				casSchemaProps(map[string]any{"versionId": numberProp("要回滚到的版本 ID")}), "versionId"),
 		},
 		Action: service.AgentActionFileRollback,
 	},
@@ -230,16 +230,22 @@ func callFileWriteText(deps ToolDeps, p *service.AgentPrincipal, action string, 
 	if lerr := requireTextWithinLimit("content", content); lerr != nil {
 		return toolErr(lerr.Error())
 	}
+	baseline, berr := parseCASBaseline(args)
+	if berr != nil {
+		return toolErr(berr.Error())
+	}
 	if deps.File == nil {
 		return toolErr("文件服务不可用")
 	}
-	// 语义：覆盖已存在文件前落改前快照（文件不存在自动跳过）。
-	if deps.FileVersion != nil {
-		if serr := deps.FileVersion.SnapshotBeforeWrite(id, path, 0); serr != nil {
-			return toolErr(serr.Error())
+	// 语义：基线校验通过后才落改前快照并写文件；冲突路径零副作用。
+	if werr := deps.File.WithCAS(id, path, baseline, func() error {
+		if deps.FileVersion != nil {
+			if serr := deps.FileVersion.SnapshotBeforeWrite(id, path, p.TokenID); serr != nil {
+				return serr
+			}
 		}
-	}
-	if werr := deps.File.WriteFile(id, path, []byte(content)); werr != nil {
+		return deps.File.WriteFile(id, path, []byte(content))
+	}); werr != nil {
 		return toolErr(werr.Error())
 	}
 	return toolOK(map[string]any{"ok": true, "path": path, "size": len(content)})
@@ -263,10 +269,16 @@ func callFileRename(deps ToolDeps, p *service.AgentPrincipal, action string, arg
 			return toolErr(verr.Error())
 		}
 	}
+	baseline, berr := parseCASBaseline(args)
+	if berr != nil {
+		return toolErr(berr.Error())
+	}
 	if deps.File == nil {
 		return toolErr("文件服务不可用")
 	}
-	if rerr := deps.File.RenameFile(id, oldPath, newPath); rerr != nil {
+	if rerr := deps.File.WithCAS(id, oldPath, baseline, func() error {
+		return deps.File.RenameFile(id, oldPath, newPath)
+	}); rerr != nil {
 		return toolErr(rerr.Error())
 	}
 	return toolOK(map[string]any{"ok": true, "oldPath": oldPath, "newPath": newPath})
@@ -281,11 +293,19 @@ func callFileChmod(deps ToolDeps, p *service.AgentPrincipal, action string, args
 	if err != nil {
 		return toolErr(err.Error())
 	}
+	baseline, berr := parseCASBaseline(args)
+	if berr != nil {
+		return toolErr(berr.Error())
+	}
 	if deps.File == nil {
 		return toolErr("文件服务不可用")
 	}
-	modeOctal, cerr := deps.File.ChmodPath(id, path, mode)
-	if cerr != nil {
+	var modeOctal string
+	if cerr := deps.File.WithCAS(id, path, baseline, func() error {
+		var e error
+		modeOctal, e = deps.File.ChmodPath(id, path, mode)
+		return e
+	}); cerr != nil {
 		return toolErr(cerr.Error())
 	}
 	return toolOK(map[string]any{"ok": true, "path": path, "modeOctal": modeOctal})
@@ -303,10 +323,16 @@ func callFileDelete(deps ToolDeps, p *service.AgentPrincipal, action string, arg
 	if cerr := requireExactConfirm("confirmPath", path, confirmPath); cerr != nil {
 		return toolErr(cerr.Error())
 	}
+	baseline, berr := parseCASBaseline(args)
+	if berr != nil {
+		return toolErr(berr.Error())
+	}
 	if deps.File == nil {
 		return toolErr("文件服务不可用")
 	}
-	if derr := deps.File.DeleteFile(id, path); derr != nil {
+	if derr := deps.File.WithCAS(id, path, baseline, func() error {
+		return deps.File.DeleteFile(id, path)
+	}); derr != nil {
 		return toolErr(derr.Error())
 	}
 	return toolOK(map[string]any{"ok": true, "path": path})
@@ -365,11 +391,22 @@ func callFileRollback(deps ToolDeps, p *service.AgentPrincipal, action string, a
 	if versionID == 0 {
 		return toolErr("缺少必填参数 versionId")
 	}
+	baseline, berr := parseCASBaseline(args)
+	if berr != nil {
+		return toolErr(berr.Error())
+	}
+	if deps.File == nil {
+		return toolErr("文件服务不可用")
+	}
 	if deps.FileVersion == nil {
 		return toolErr("文件版本服务不可用")
 	}
-	newVersionID, rerr := deps.FileVersion.Rollback(id, path, versionID, 0)
-	if rerr != nil {
+	var newVersionID uint
+	if rerr := deps.File.WithCAS(id, path, baseline, func() error {
+		var e error
+		newVersionID, e = deps.FileVersion.Rollback(id, path, versionID, p.TokenID)
+		return e
+	}); rerr != nil {
 		return toolErr(rerr.Error())
 	}
 	return toolOK(map[string]any{"ok": true, "path": path, "versionId": newVersionID})
@@ -399,4 +436,32 @@ func callFileIssueTransferTicket(deps ToolDeps, p *service.AgentPrincipal, actio
 		"uploadEndpoint":   "PUT /api/v1/agent-transfer/upload?ticket=<ticket>",
 		"downloadEndpoint": "GET /api/v1/agent-transfer/download?ticket=<ticket>",
 	})
+}
+
+// casSchemaProps 为写类工具补充 CAS 基线字段；至少一个字段必须随请求提交。
+func casSchemaProps(props map[string]any) map[string]any {
+	props["expectedRevision"] = numberProp("读取到的版本 ID；新建文件可传 0")
+	props["expectedSha256"] = stringProp("读取到的内容 SHA-256（小写十六进制）")
+	return props
+}
+
+// parseCASBaseline 解析写请求的版本/摘要基线；缺失或非法时在执行前拒绝。
+func parseCASBaseline(args map[string]any) (service.CASBaseline, error) {
+	var b service.CASBaseline
+	if raw, ok := args["expectedRevision"]; ok && raw != nil {
+		rev, err := optionalUintArg(args, "expectedRevision")
+		if err != nil {
+			return b, err
+		}
+		b.ExpectedRevision = &rev
+	}
+	hash, err := optionalStringArg(args, "expectedSha256")
+	if err != nil {
+		return b, err
+	}
+	b.ExpectedSHA256 = hash
+	if b.ExpectedRevision == nil && hash == "" {
+		return b, service.ErrCASConflict
+	}
+	return b, nil
 }

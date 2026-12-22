@@ -170,6 +170,7 @@ func AutoMigrate(db *gorm.DB) error {
 		// Agent 调用流水：读+写 Ops 与日后 MCP tool。
 		&model.AgentCallLog{},
 		&model.AgentTransferTicket{},
+		&model.AgentSecretRevealGrant{},
 		&model.Instance{},
 		&model.LogTargetHolder{},
 		&model.LogCutoverState{},

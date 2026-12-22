@@ -5128,3 +5128,30 @@ MCP `tools/list` 的 annotations 和助手工具目录由 `AgentActionDescriptor
 固定错误：`400 INVALID_REQUEST`（参数非法或超限）、`403 FORBIDDEN`（能力不足或目标越权/不存在）、`429 RATE_LIMITED`（只读诊断预算耗尽）、`503 OBSERVABILITY_UNAVAILABLE`（无法形成任何有效快照）、`500 INTERNAL_ERROR`（固定中文摘要，不回底层异常）。局部指标缺测不升级为整请求错误。MCP 策略拒绝仍返回 HTTP 200 + `result.isError=true`。
 
 完整输入字段、脱敏清单与验收边界见 [FR-E 排查规格](specs/mcp-ops-governance/fr-e-diagnostics.md)。
+
+### MCP 配置、文件、插件与密钥安全面（FR-612，开发中）
+
+本 FR 继续使用 `POST /api/v1/mcp` 的 `tools/list` / `tools/call`，不新增任意路径 HTTP 入口。四类资源统一经过 `AgentActionDescriptor`、调用者 subject、用户 RBAC、Agent Token scope、输出投影和审计链路；V1 Token 不因新增能力自动增权。
+
+| 资源域 | 只读能力 | 写/危险能力 | 现有或计划 action |
+|---|---|---|---|
+| config | `config.read` | `config.write`、`config.rollback` | `config_discover`、`config_read`、`config_write_text`、`config_write_fields`、`config_cross_check`、`config_versions`、`config_diff`、`config_rollback` |
+| file | `file.read` | `file.write`、`file.destructive`、`instance.content` | `file_list`、`file_read_text`、`file_write_text`、`file_rename`、`file_chmod`、`file_delete`、`file_versions`、`file_diff`、`file_rollback`、`file_issue_transfer_ticket` |
+| plugin | `plugin.read` | `plugin.write`、`plugin.destructive` | `plugin_list`、`plugin_deploy_from_asset`、`plugin_toggle`、`plugin_delete` |
+| secret | `secret.metadata` | `secret.reveal` | `secret_metadata_list`、`secret_reveal`、`secret_reveal_consume`（FR-612 待登记） |
+
+#### 请求与 CAS
+
+写类 action 必须携带可信 `instanceId`、受控相对 `path`（如适用）、`reason`、`idempotencyKey` 以及适用的 `expectedRevision` 或 `expectedSha256`。客户端提交的 `nodeId`、绝对工作目录或任意 secret 路径不参与授权。服务端在同一锁/事务边界重读目标归属、版本、摘要和路径类型后才执行；基线不符统一返回 `409 CAS_CONFLICT`，不创建新版本、不落临时目标、不消费票据、不产生 Worker 副作用。路径拒绝 `422 PATH_NOT_ALLOWED`；格式/跨文件校验拒绝不得部分写入。
+
+`config_read` / `config_diff` 返回脱敏正文或差异；`file_read_text` / `file_diff` 仍受文本与字节预算约束。`plugin_deploy_from_asset` 只能从已授权制品部署到受控插件目录，替换前同时校验制品摘要与目标 CAS。`file_issue_transfer_ticket` 继续遵守 FR-397：票据绑定 Token、实例、方向和路径，五分钟 TTL、一次性消费，数据端点只信票据 claims，不接受路径/实例参数。
+
+#### 审批、确认与 secret reveal
+
+只读 config/file/plugin action 与 `secret_metadata_list` 不因 FR-612 自动要求生产审批，但仍必须通过认证、scope、能力、路径和脱敏。配置/文件写入、回滚、传输票据、插件部署/禁用/删除和 `secret_reveal` 的审批模式必须在 catalog 登记；生产模式待审、驳回、撤回或过期均零副作用，审批服务不可用时失败关闭。开发模式只跳过出票，不跳过 scope、能力、参数、CAS、精确确认和审计。
+
+`secret_metadata_list` 只返回引用、类型、版本、可用性和更新时间，不返回明文。`secret_reveal` 仅允许原 Agent Token 主体申请，并在生产模式完成平台审批和精确引用/版本确认；成功只签发短 TTL、单 Token 绑定的 `revealId`。明文仅由 `secret_reveal_consume` 成功消费一次后返回，随后立即失效；重复、过期、吊销、scope 变化或主体不符统一 `403`。明文不得进入普通 MCP 响应、审批结果、任务/告警、审计正文、日志、缓存或错误信息。
+
+四类资源的输出均为固定字段摘要。config/file 正文、结构化字段、diff、版本说明和校验信息中的常见凭据使用 `[REDACTED]` 并标注 `redacted=true`；插件只回制品/插件标识、版本、摘要、状态和相对目录名；secret 普通响应永不回明文。遮盖副本不得直接作为整份回写输入。
+
+FR-612 的验收必须覆盖能力目录与 RBAC 反向映射、所有写类 CAS 冲突零副作用、开发/生产审批差异、文件票据消费边界、插件目录/摘要校验、一次性 secret reveal 的单次消费与无持久化明文，以及隔离环境中的配置读写/回滚、文件票据、插件操作和 secret metadata/reveal 正负例。该规格不改变 GitOps FR-602～FR-610 的工作区、发布、漂移、回退或审批契约。

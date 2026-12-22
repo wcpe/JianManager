@@ -116,6 +116,9 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 
   **这六个编号不得复用**：
   它们在规格与 ADR 里被当作功能标签引用（如 `stateindex` 包注释、`log-index-sqlite/spec.md` 标题）。
+- FR-600/601：MCP 运维总览与 action catalog 规格见 [MCP 运维总览规格](specs/mcp-ops-governance/spec.md) 与 [接口契约](specs/mcp-ops-governance/api.md)。
+- FR-611：[MCP 排查只读诊断](specs/mcp-ops-governance/fr-e-diagnostics.md)。
+- FR-612：[MCP 配置、文件、插件与密钥安全面](specs/mcp-ops-governance/fr-d-security.md)（开发中）。
 - 其余已交付细节以表内既有规格与 [CHANGELOG](../CHANGELOG.md) 为准；本次不新增需求、验收或发布。
 
 > 验收后缀：全真栈＝真 UI/CP/Worker/外部进程端到端；四档＝单测/集测/单机与浏览器截图（后端 mock）。
@@ -701,8 +704,8 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-597 | 核心和插件制品支持本地与 RustFS 存储、按版本分发和节点完整性校验 | P0 | 📋 计划·首期 |
 | FR-598 | 可视化管理制品存储迁移、进度、失败续跑、缺失和孤立对象对账与处置 | P0 | 📋 计划·首期 |
 | FR-599 | 生成可复现的发布清单，锁定 Git 版本、有效配置、核心和插件版本与摘要及目标实例 [规格](specs/release-manifest/spec.md) | P0 | 📋 计划·首期 |
-| FR-600 | MCP 运维总览与统一调用者 subject：按用户 RBAC 与 Agent Token scope 交集查询节点、实例状态、任务和告警，新增有界系统总览 [规格][s205] | P1 | 🔨 开发中 |
-| FR-601 | MCP action/capability/resource/风险 catalog：统一工具 annotations、助手投影和 task/alert/system 权限元数据，保持 V1/V2 兼容 [规格][s205] | P1 | 🔨 开发中 |
+| FR-600 | MCP 运维总览与统一调用者 subject：按用户 RBAC 与 Agent Token scope 交集查询节点、实例状态、任务和告警，新增有界系统总览 [规格][s205] | P1 | ✅ 已交付 |
+| FR-601 | MCP action/capability/resource/风险 catalog：统一工具 annotations、助手投影和 task/alert/system 权限元数据，保持 V1/V2 兼容 [规格][s205] | P1 | ✅ 已交付 |
 | FR-602 | 按实例预备并应用整版配置与制品，分别报告落盘、读回和生效结果，中断后可恢复 [规格](specs/delivery-dashboard/spec.md) | P0 | 📋 计划·首期 |
 | FR-603 | 单独确认并可恢复地移除已交付且未被改动的受管文件，保留其他文件与运行数据 [规格](specs/delivery-dashboard/spec.md) | P0 | 📋 计划·首期 |
 | FR-604 | 通过发布看板跟踪灰度和分批进度、观察健康状态、异常暂停并按实例恢复执行 [规格](specs/delivery-dashboard/spec.md) | P0 | 📋 计划·首期 |
@@ -712,7 +715,8 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-608 | 提升百实例配置预览、批量发布和离线恢复的处理能力，量化时延及资源开销 [规格](specs/gitops-scale/spec.md) | P1 | 📋 计划·后续 |
 | FR-609 | 以 Git 作为受管配置唯一来源，统一各入口的写入边界，持续对比期望版本与实例实际状态 [规格](specs/gitops-import-drift/spec.md) | P0 | 🔨 开发中 |
 | FR-610 | 开发环境自动发布，生产环境按完整变更单审批，支持重复事件去重、审批失效和审计追溯 [规格](specs/delivery-dashboard/spec.md) | P0 | 📋 计划·首期 |
-| FR-611 | MCP 排查只读诊断：节点/实例健康列表与实例问题摘要，复用 `observability.read`，联合任务/告警按需校验 `task.read` / `alert.read` [规格][s206] | P1 | 🔨 开发中（排查批；FR-602～610 已占用） |
+| FR-611 | MCP 排查只读诊断：节点/实例健康列表与实例问题摘要，复用 `observability.read`，联合任务/告警按需校验 `task.read` / `alert.read` [规格][s206] | P1 | ✅ 已交付 |
+| FR-612 | MCP 配置、文件、插件与密钥安全面：统一请求、能力/范围、审批、CAS、脱敏与一次性密钥揭示边界 [规格](specs/mcp-ops-governance/fr-d-security.md) | P1 | 🔨 开发中 |
 ### 范围外（后续版本，暂不纳入 V1）
 
 | 编号 | 需求 | 预计版本 |

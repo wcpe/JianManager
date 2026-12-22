@@ -531,6 +531,7 @@ func main() {
 		// 降级日志已在 ResolveKeyEncryptor 返回错误时带真实原因输出。
 	}
 	clientChannelSvc.SetKeyEncryptor(keyEncryptor)
+	secretRevealSvc := service.NewSecretRevealService(db, clientChannelSvc)
 	// 制品存储渠道：client-file 制品外置对象存储的落点路由配置。
 	// 凭证复用拉取密钥加密器（同一份主密钥，运维口径一致）；
 	// EnsureBuiltin 幂等 seed 内置「本机存储」渠道并兜底活跃（local 恒可用）。
@@ -950,6 +951,7 @@ func main() {
 		Config:      configSvc,
 		Plugin:      pluginSvc,
 		Transfer:    agentTransferSvc,
+		Secret:      secretRevealSvc,
 		// 实例分组：按结构树批量运维。
 		InstanceGroup: instanceGroupSvc,
 		// Beacon 拓扑拉取：手动触发映射集群→大区→小区分组树。
@@ -1318,6 +1320,7 @@ func main() {
 		OAuth:                   oauthSvc,
 		AgentCallLog:            agentCallLogSvc,
 		AgentTransfer:           agentTransferSvc,
+		SecretReveal:            secretRevealSvc,
 		MCP:                     mcpHandler,
 		EnrollInstall: router.EnrollInstallConfig{
 			AdvertiseGRPC: cfg.Enroll.AdvertiseGRPC,

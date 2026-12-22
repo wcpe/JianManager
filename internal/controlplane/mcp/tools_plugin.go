@@ -1,6 +1,9 @@
 package mcp
 
 import (
+	"fmt"
+
+	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
 )
 
@@ -115,12 +118,24 @@ func callPluginDeployFromAsset(deps ToolDeps, p *service.AgentPrincipal, action 
 	if err != nil {
 		return toolErr(err.Error())
 	}
+	if verr := validatePluginDirArg(dir); verr != nil {
+		return toolErr(verr.Error())
+	}
 	overwrite, err := optionalBoolArg(args, "overwrite")
 	if err != nil {
 		return toolErr(err.Error())
 	}
 	if deps.Plugin == nil {
 		return toolErr("插件服务不可用")
+	}
+	if deps.Instance != nil {
+		inst, ierr := deps.Instance.GetByID(id)
+		if ierr != nil {
+			return toolErr(ierr.Error())
+		}
+		if inst.Status != model.InstanceStatusStopped {
+			return toolErr("插件部署前实例必须处于 STOPPED 状态")
+		}
 	}
 	// 单实例单制品形态：scope 收敛到已授权的该实例，杜绝扇出到 scope 外目标。
 	result, derr := deps.Plugin.BatchDeploy(service.PluginBatchDeployRequest{
@@ -203,5 +218,19 @@ func resolvePluginTarget(deps ToolDeps, p *service.AgentPrincipal, action string
 		res := toolErr(err.Error())
 		return 0, "", "", &res
 	}
+	if verr := validatePluginDirArg(dir); verr != nil {
+		res := toolErr(verr.Error())
+		return 0, "", "", &res
+	}
 	return id, name, dir, nil
+}
+
+// validatePluginDirArg 拒绝未登记的目录参数，避免 normalizeDir 静默回落掩盖越界意图。
+func validatePluginDirArg(dir string) error {
+	switch dir {
+	case "", "plugins", "mods", "resourcepacks", "datapacks":
+		return nil
+	default:
+		return fmt.Errorf("非法插件目录 %q：仅允许 plugins/mods/resourcepacks/datapacks", dir)
+	}
 }

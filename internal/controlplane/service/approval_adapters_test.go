@@ -49,12 +49,13 @@ func TestAdaptersCoverAllRequiredActions(t *testing.T) {
 		BinaryVersion: &BinaryVersionService{},
 		Provision:     &ProvisionService{},
 		Transfer:      &AgentTransferTicketService{},
+		Plugin:        &PluginService{},
+		Secret:        &SecretRevealService{},
+		Agent:         &AgentTokenService{},
 	})
-	require.Empty(t, missing2,
-		"依赖齐备时不得有未注册的 action（漏注册会导致批准后失败关闭）：%v", missing2)
-
-	// 反向校验：注册数量与登记表规模一致（防「注册了个空函数占位」）。
-	require.Equal(t, len(ApprovalRequiredActionNames()), len(ex2.adapters))
+	require.Empty(t, missing2, "依赖齐备时所有审批动作都必须有适配器")
+	require.Equal(t, len(ApprovalRequiredActionNames()), len(ex2.adapters),
+		"审批适配器数量应与登记表规模一致")
 }
 
 // TestAdaptersRejectMissingPayloadParams 参数缺失必须报错，不得猜默认值。

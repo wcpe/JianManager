@@ -26,10 +26,10 @@ var configToolSpecs = []toolSpec{
 		Def: ToolDef{
 			Name:        "config_write_text",
 			Description: "以整份文本写入实例配置文件并生成新版本（上限 512KiB）",
-			InputSchema: instancePathSchema("配置文件路径（相对工作目录）", true, map[string]any{
+			InputSchema: instancePathSchema("配置文件路径（相对工作目录）", true, casSchemaProps(map[string]any{
 				"content": stringProp("配置文件完整文本，上限 512KiB"),
 				"message": stringProp("可选：本次修改说明"),
-			}, "content"),
+			}), "content"),
 		},
 		Action: service.AgentActionConfigWriteText,
 	},
@@ -37,14 +37,14 @@ var configToolSpecs = []toolSpec{
 		Def: ToolDef{
 			Name:        "config_write_fields",
 			Description: "按字段补丁修改实例配置（保留注释与顺序）并生成新版本",
-			InputSchema: instancePathSchema("配置文件路径（相对工作目录）", true, map[string]any{
+			InputSchema: instancePathSchema("配置文件路径（相对工作目录）", true, casSchemaProps(map[string]any{
 				"updates": map[string]any{
 					"type":                 "object",
 					"description":          "键→新值映射；键为 properties 平铺键 / yaml 点路径 / toml 顶层键",
 					"additionalProperties": map[string]any{"type": "string"},
 				},
 				"message": stringProp("可选：本次修改说明"),
-			}, "updates"),
+			}), "updates"),
 		},
 		Action: service.AgentActionConfigWriteFields,
 	},
@@ -80,10 +80,10 @@ var configToolSpecs = []toolSpec{
 		Def: ToolDef{
 			Name:        "config_rollback",
 			Description: "把实例配置文件回滚到指定历史版本（回滚写入同样生成新版本）",
-			InputSchema: instancePathSchema("配置文件路径（相对工作目录）", true, map[string]any{
+			InputSchema: instancePathSchema("配置文件路径（相对工作目录）", true, casSchemaProps(map[string]any{
 				"versionId": numberProp("要回滚到的版本 ID"),
 				"message":   stringProp("可选：回滚说明"),
-			}, "versionId"),
+			}), "versionId"),
 		},
 		Action: service.AgentActionConfigRollback,
 	},
@@ -168,10 +168,14 @@ func callConfigWriteText(deps ToolDeps, p *service.AgentPrincipal, action string
 	if err != nil {
 		return toolErr(err.Error())
 	}
+	baseline, berr := parseCASBaseline(args)
+	if berr != nil {
+		return toolErr(berr.Error())
+	}
 	if deps.Config == nil {
 		return toolErr("配置服务不可用")
 	}
-	versionID, validation, werr := deps.Config.Write(id, path, content, message, p.TokenID, nil)
+	versionID, validation, werr := deps.Config.WriteWithCAS(id, path, content, message, p.TokenID, baseline)
 	if werr != nil {
 		return toolErr(werr.Error())
 	}
@@ -194,10 +198,14 @@ func callConfigWriteFields(deps ToolDeps, p *service.AgentPrincipal, action stri
 	if err != nil {
 		return toolErr(err.Error())
 	}
+	baseline, berr := parseCASBaseline(args)
+	if berr != nil {
+		return toolErr(berr.Error())
+	}
 	if deps.Config == nil {
 		return toolErr("配置服务不可用")
 	}
-	versionID, validation, werr := deps.Config.WriteFields(id, path, updates, message, p.TokenID)
+	versionID, validation, werr := deps.Config.WriteFieldsWithCAS(id, path, updates, message, p.TokenID, baseline)
 	if werr != nil {
 		return toolErr(werr.Error())
 	}
@@ -295,10 +303,14 @@ func callConfigRollback(deps ToolDeps, p *service.AgentPrincipal, action string,
 	if err != nil {
 		return toolErr(err.Error())
 	}
+	baseline, berr := parseCASBaseline(args)
+	if berr != nil {
+		return toolErr(berr.Error())
+	}
 	if deps.Config == nil {
 		return toolErr("配置服务不可用")
 	}
-	newVersionID, rerr := deps.Config.Rollback(id, path, versionID, message, p.TokenID)
+	newVersionID, rerr := deps.Config.RollbackWithCAS(id, path, versionID, message, p.TokenID, baseline)
 	if rerr != nil {
 		return toolErr(rerr.Error())
 	}

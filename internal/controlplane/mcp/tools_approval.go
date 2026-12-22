@@ -162,7 +162,23 @@ func execApprovalGet(_ context.Context, deps ToolDeps, p *service.AgentPrincipal
 func appendApprovalResult(
 	deps ToolDeps, p *service.AgentPrincipal, t *model.ApprovalTicket, out map[string]any,
 ) {
-	if t.Status != model.ApprovalStatusSucceeded || !isTransferTicketAction(t.Action) {
+	if t.Status != model.ApprovalStatusSucceeded {
+		return
+	}
+	if t.Action == service.AgentActionSecretReveal {
+		if t.ResultJSON == "" {
+			out["resultError"] = "审批结果缺失，无法取回揭示凭据"
+			return
+		}
+		result := service.ProjectSecretRevealResult(t.ResultJSON)
+		if result == nil {
+			out["resultError"] = "审批执行结果已损坏，无法解析"
+			return
+		}
+		out["result"] = result
+		return
+	}
+	if !isTransferTicketAction(t.Action) {
 		return
 	}
 	if t.ResultJSON == "" {
