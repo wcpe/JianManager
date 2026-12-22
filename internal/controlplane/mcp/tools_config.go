@@ -146,7 +146,7 @@ func callConfigRead(deps ToolDeps, p *service.AgentPrincipal, action string, arg
 	if lerr := requireTextWithinLimit("配置正文", res.Content); lerr != nil {
 		return toolErr(lerr.Error())
 	}
-	return toolOK(res)
+	return toolOK(redactMCPConfigReadResult(res))
 }
 
 func callConfigWriteText(deps ToolDeps, p *service.AgentPrincipal, action string, args map[string]any) ToolResult {
@@ -244,7 +244,7 @@ func callConfigVersions(deps ToolDeps, p *service.AgentPrincipal, action string,
 	if err != nil {
 		return toolErr(err.Error())
 	}
-	return toolOK(versions)
+	return toolOK(redactMCPConfigVersions(versions))
 }
 
 func callConfigDiff(deps ToolDeps, p *service.AgentPrincipal, action string, args map[string]any) ToolResult {
@@ -273,7 +273,7 @@ func callConfigDiff(deps ToolDeps, p *service.AgentPrincipal, action string, arg
 	if derr != nil {
 		return toolErr(derr.Error())
 	}
-	return toolOK(diff)
+	return toolOK(redactMCPConfigDiff(diff))
 }
 
 func callConfigRollback(deps ToolDeps, p *service.AgentPrincipal, action string, args map[string]any) ToolResult {
