@@ -96,6 +96,7 @@ cmd/control-plane/main.go
 internal/controlplane/
   config/                        # control-plane.yml 与环境变量覆盖
   database/                      # GORM 初始化、迁移与数据根解析
+  gitops/                        # GitHub 配置源绑定、版本观测、轮询和通知验签（FR-589，ADR-117）
   middleware/                    # JWT、Agent Token、访问上下文、审计、限流、分发防护
   model/                         # 用户/组/节点/实例、agent_tokens、指标、任务、通知、客户端分发、业务事件等模型
   mcp/                           # 内嵌 MCP 网关（FR-389/489）：JSON-RPC、无状态 Streamable HTTP、SSE 传输连接登记、tools 映射
@@ -203,6 +204,10 @@ Agent 运维 API（/api/v1/agent/*）  +  内嵌 MCP（/api/v1/mcp）
 **MCP 节点与实例全生命周期（FR-396）**：在 FR-395 能力策略闸内，把节点详情/指标/Docker/排空/归档清理与实例搜索/创建搭建/导入克隆/重建/配置/命令/批量/强杀/删除开放为强类型 MCP 工具；直接复用 CP service，不经本机 HTTP 回环。破坏性操作（kill/delete/purge）要求独立 destructive 能力 + 服务端精确确认参数（confirmInstanceName/confirmNodeName 与当前名称精确比对）。写操作派发前锁内重验实例归属（expected-node）。工具按域拆分 `tools_node.go` / `tools_instance.go` / `tools_provision.go`，`toolSpec.Exec` 注册表分发，骨架预留 `RequiresConfirm` 供后续 FR 复用。
 
 **内嵌 MCP（FR-389 / FR-395 / FR-489 / ADR-077/080/096）**：模块 `internal/controlplane/mcp/`。Streamable HTTP 路径（`POST /api/v1/mcp`）**无状态**——不下发也不要求 `Mcp-Session-Id`，携带旧 session id 被忽略而非拒绝；每请求独立鉴权并取**每请求重建的 principal** 授权（Token 吊销/降权在下一个请求即生效，不存在快照窗口）。`GET /api/v1/mcp` 返回 **405**（无会话可保活），`DELETE /api/v1/mcp` 同样返回 **405** + `Allow: POST`（无会话可终止，按规范建议显式 405 而非通用 404）。**SSE 兼容路径保留**（`GET /api/v1/mcp/sse` + `POST /api/v1/mcp/message`），其连接态仅为**传输连接登记**——不是协议会话，不承载超时/并发上限/能力快照。原会话空闲与绝对超时、全局与每 Token 并发上限、会话列表/踢线、`SESSION_GONE` 与超限 429、`mcp.session.open/close/kick` 流水**已随无状态化移除**，配置项 `mcp.idle_timeout`/`absolute_timeout`/`max_global_sessions`/`max_sessions_per_token` 一并移除（配置结构、示例配置 `configs/control-plane.yml` 同步移除，全仓已无这四项残留；`docker-compose.yml` 本就未配置这些键）。运维视图随之从「会话维度」改为「Token 维度」：`GET /api/v1/agent/mcp/activity`，数据源为 `agent_call_logs`（跨 CP 重启连续）。人类 JWT 不能充当 MCP 凭据。`tools/list` 按 Token 能力与可用 scope 动态裁剪；`tools/call` 仍最终授权。
+
+**MCP 运维总览与 action catalog（FR-600/601）**：`AgentPrincipal.SubjectUserID()` 统一 Agent Token、OAuth 与助手委托的用户主体；聚合查询按用户 RBAC 与持久化 Agent Token 的实例/节点 scope 取交集。`cluster_overview`、`list_tasks`、`list_alerts` 与 `system_overview` 只返回有界脱敏摘要。`AgentActionDescriptor` 继续作为 action/capability/resource 真源，并向 MCP annotations 与助手工具目录投影风险级别、审批模式和输出分类；V1 旧字段保持兼容。开发模式只绕过审批出票，不绕过认证、scope、能力或危险确认。
+
+**审批与危险确认**：平台需审和目标确认相互独立。`productionApprovalRequired` 来自服务端审批登记，确认字段描述由同一动作目录提供。实例删除与强制结束、归档节点清理、文件删除、快照回滚在授权后核对确认，生产模式出票时冻结，执行器按当前目标复验。助手的本人确认不代表平台已批准，受理回执不代表执行成功。MCP 审批自查以原申请 Token 为边界，展示摘要不参与执行，冻结参数留给执行器。
 
 **Agent 流式传输票据（FR-397）**：MCP 不承载大文件字节。Agent 经 `file_issue_transfer_ticket` 换取票据，再走 `PUT/GET /api/v1/agent-transfer/{upload,download}` 数据面（复用 FR-304 流式链路，CP 内存 O(chunk)，Worker 原子落盘）。票据为 HMAC-SHA256 签名（密钥自服务端主密钥域分离派生，与 Bot 计划令牌互不通用）、5 分钟 TTL、一次性消费，正文绑定 tokenId/instanceId/direction/path；消费时实时重验 Token 未吊销与实例归属。端点挂公开组（票据即凭据）且**不接受任何路径/实例参数**——授权上下文全部取自票据 claims，故无参数注入面；失效的所有形态归一为同一句 403 中文，不泄露内部状态。
 
@@ -1087,6 +1092,8 @@ QQGatewayConnection ──1:N──▶ QQDiscoveredGroup  # FR-495（逻辑归�
 | managed_push_sessions (FR-573) | kind(push/rollback), scope, scope_ref_id, scope_name, config_version(CP 侧代数，单调递增，**不是**探针版本), values_json/removals_json/traced_json(**冻结快照**，回滚重推它而非按现层重新合并), reason, operator, batch_size(0=单批全量), failure_rate_threshold(默认 20，0=关闭熔断), ack_timeout_sec(默认 30), status, pause_kind/pause_reason, break_reason/break_threshold/break_observed, planned/applied/failed/timeout/skipped/pending_count, current_batch/total_batches, source_session_id, confirm_token, created_by, started_at/finished_at |
 | managed_push_targets (FR-573) | session_id(FK), instance_id, instance_uuid, instance_name, node_id, batch_no, state(pending/pushing/applied/rejected/failed/timeout/skipped), desired_version(本次目标版本), base_version(下发时用的探针基线，取自上次回执), ack_version(探针回执确认的版本), planned_payload_json(创建会话时冻结的合并载荷，随批推进防中途改层渗入), pushed_payload_json(实际发出载荷，回滚回放源), effective_json(探针回报的生效值), error_kind/error(分类见 API 文档), attempts, pushed_at, finished_at；UNIQUE(session_id,instance_id) |
 | managed_instance_config_states (FR-573) | instance_id(UNIQUE), instance_uuid, config_version(探针观测版本), effective_json(探针生效值), cache_age_seconds(**NULL=从未成功应用**，0=刚刚生效过), mode(managed/standalone), reported_connection(**探针自报**，词表 online/degraded/unauthorized/disconnected，断连后为过期值), bridge_connected(桥事件判定), effective_connection(合成值，矩阵连接维度**以此为准**), capabilities_json, last_error, reported_at, bridge_updated_at（每实例"最新状态"覆盖式，不是历史） |
+| gitops_sources (FR-589) | id(单例主键 1), revision, owner, repo, branch, enabled, poll_seconds, token_env, webhook_env, state, sync_trigger, last_attempt_at, last_success_at, commit_sha, tree_sha, last_error_code, retry_at(上游限流截止时间) |
+| gitops_observations (FR-589) | id, owner, repo, branch(保留大小写), commit_sha, tree_sha, observed_at，UNIQUE(owner,repo,branch,commit_sha) |
 | instance_config_versions (V2) | instance_id(FK), file_path, content, author, created_at |
 | file_versions (V2) | instance_id(FK), file_path, content_hash, content(base64,二进制安全), size, author_id, rollback_of_version_id, created_at；INDEX(instance_id,file_path)（FR-051 通用文件改前快照） |
 | assets | type(core/plugin/image/video/archive/blob/client-file/client-pack/client-core/client-updater-core), name, version, filename, sha256(寻址+去重键), md5, size, content_type, source_url, metadata(JSON), storage_state(hot/archived/external/**lost**；lost=索引存在但外置对象缺失，FR-349), storage_backend(local/s3), storage_channel_id(FK artifact_storage_channels，0=本地/无渠道；位置由记录自述，FR-347), ref_count, rel_path(相对数据根=跨后端存储键), created_at, last_used_at；UNIQUE(type,sha256) |
@@ -1477,6 +1484,8 @@ Workspace 将 `/logs` 纳入固定视口路由，`PageShell fixed`、内容区�
 #### 其他页面
 
 - **备份 `/backups`**: 按实例分组的备份列表，支持创建/恢复/删除
+- **GitHub 配置源 `/gitops/source`**（FR-589）位于观测与自动化域的配置管理入口，仅平台管理员可见。页面展示检查状态、触发方式和最近成功版本。更换仓库或分支后清空旧版本，失败时保留同一绑定的历史结果并提示异常。
+- **GitOps 工作区 `/gitops/workspaces`**（FR-590～593）由 Control Plane 持有操作员隔离的工作区元数据、文件草稿、提交链、冲突草稿、环境基线和实例覆盖。工作区根路径独立于实例运行目录；文件写入以 revision 乐观锁保护，主分支推送受保护。密钥只保存环境变量引用，预检仅返回可用性。
 - **模板 `/templates`**: 服务端模板列表，平台管理员可管理
 - **审计日志 `/audit`**: 操作日志表格，按用户/操作/时间筛选
 - **设置 `/settings`**: 系统设置（仅平台管理员）；页面按外观、日志、运行时、网络、备份、邀请邮件、安全 / 系统共 7 类展示。DB 覆盖优先级为 DB > env > YAML；各键是否即时改变运行态以 `effectiveImmediately` 与对应消费链路为准（FR-063/405）

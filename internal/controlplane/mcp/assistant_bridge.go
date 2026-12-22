@@ -32,16 +32,29 @@ func init() {
 func assistantToolCatalogForService() []service.AssistantToolDescriptor {
 	out := make([]service.AssistantToolDescriptor, 0, len(allToolSpecs))
 	for _, spec := range allToolSpecs {
-		out = append(out, service.AssistantToolDescriptor{
-			Name:      spec.Def.Name,
-			Summary:   spec.Def.Description,
-			Operation: operationOfAction(spec.Action),
-			// 写类必须确认（与的不变量一致）；只读自动执行。
-			RequiresConfirm: operationOfAction(spec.Action) != service.AgentOperationRead,
-			Category:        service.AssistantToolCategoryOf(spec.Def.Name),
-		})
+		out = append(out, assistantToolDescriptor(spec))
 	}
 	return out
+}
+
+// 搜索和详情共用同一份风险提示，避免模型在两次查询中看到不同要求。
+func assistantToolDescriptor(spec toolSpec) service.AssistantToolDescriptor {
+	d, _ := service.DescribeAgentAction(spec.Action)
+	op := operationOfAction(d)
+	return service.AssistantToolDescriptor{
+		Name:                       spec.Def.Name,
+		Summary:                    spec.Def.Description,
+		Operation:                  op,
+		RequiresConfirm:            op != service.AgentOperationRead,
+		Category:                   service.AssistantToolCategoryOf(spec.Def.Name),
+		RiskLevel:                  d.RiskLevel,
+		ApprovalMode:               d.ApprovalMode,
+		ProductionApprovalRequired: d.ProductionApprovalRequired,
+		ConfirmField:               d.ConfirmField,
+		ConfirmFields:              d.ConfirmFields,
+		OutputClass:                d.OutputClass,
+		RequiredPermissions:        d.RequiredPermissions,
+	}
 }
 
 // assistantToolDetailForService 取单个工具的完整定义（含原始 schema）。
@@ -50,16 +63,9 @@ func assistantToolDetailForService(name string) (service.AssistantToolDetail, bo
 		if spec.Def.Name != name {
 			continue
 		}
-		op := operationOfAction(spec.Action)
 		return service.AssistantToolDetail{
-			AssistantToolDescriptor: service.AssistantToolDescriptor{
-				Name:            spec.Def.Name,
-				Summary:         spec.Def.Description,
-				Operation:       op,
-				RequiresConfirm: op != service.AgentOperationRead,
-				Category:        service.AssistantToolCategoryOf(spec.Def.Name),
-			},
-			Parameters: spec.Def.InputSchema,
+			AssistantToolDescriptor: assistantToolDescriptor(spec),
+			Parameters:              spec.Def.InputSchema,
 		}, true
 	}
 	return service.AssistantToolDetail{}, false
@@ -135,18 +141,13 @@ func (e *assistantToolCallError) Error() string { return e.Text }
 //
 // 为什么未知按 write：`unknown` 会走逐次确认，代价是多点一次；
 // 而误判为 read 会让一条写操作自动执行——后果不可逆。
-func operationOfAction(action string) string {
-	if d, ok := service.DescribeAgentAction(action); ok {
-		switch d.Operation {
-		case service.AgentOperationRead:
-			return service.AgentOperationRead
-		case service.AgentOperationWrite:
-			return service.AgentOperationWrite
-		case service.AgentOperationDestructive:
-			return service.AgentOperationDestructive
-		}
+func operationOfAction(d service.AgentActionDescriptor) string {
+	switch d.Operation {
+	case service.AgentOperationRead, service.AgentOperationWrite, service.AgentOperationDestructive:
+		return d.Operation
+	default:
+		return service.AgentOperationWrite
 	}
-	return service.AgentOperationWrite
 }
 
 // assistantToolMetaForService 由 MCP 目录派生工具的执行元数据。
@@ -166,15 +167,22 @@ func assistantToolMetaForService(name string) (*service.AssistantToolAction, boo
 		if !ok {
 			return nil, false
 		}
-		op := operationOfAction(spec.Action)
+		op := operationOfAction(d)
 		return &service.AssistantToolAction{
-			Name:            spec.Def.Name,
-			Action:          spec.Action,
-			Capability:      d.V2Capability,
-			ResourceType:    d.ResourceType,
-			Operation:       op,
-			RequiresConfirm: op != service.AgentOperationRead,
-			Description:     spec.Def.Description,
+			Name:                       spec.Def.Name,
+			Action:                     spec.Action,
+			Capability:                 d.V2Capability,
+			ResourceType:               d.ResourceType,
+			Operation:                  op,
+			RequiresConfirm:            op != service.AgentOperationRead,
+			Description:                spec.Def.Description,
+			RiskLevel:                  d.RiskLevel,
+			ApprovalMode:               d.ApprovalMode,
+			ProductionApprovalRequired: d.ProductionApprovalRequired,
+			ConfirmField:               d.ConfirmField,
+			ConfirmFields:              d.ConfirmFields,
+			OutputClass:                d.OutputClass,
+			RequiredPermissions:        d.RequiredPermissions,
 		}, true
 	}
 	return nil, false

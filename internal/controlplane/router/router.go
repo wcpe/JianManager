@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/wcpe/JianManager/internal/controlplane/embed"
+	"github.com/wcpe/JianManager/internal/controlplane/gitops"
 	cpgrpc "github.com/wcpe/JianManager/internal/controlplane/grpc"
 	"github.com/wcpe/JianManager/internal/controlplane/logcoord"
 	"github.com/wcpe/JianManager/internal/controlplane/mcp"
@@ -29,6 +30,10 @@ type Services struct {
 	DevMode bool
 	// PluginBridgeReady 报告插件桥是否可用（探针接入的能力前提）；nil 视为不可用。
 	PluginBridgeReady func() bool
+	// GitOps 只在控制面装配，管理请求和签名通知共用同一同步器。
+	GitOps *gitops.Service
+	// GitOpsWorkspace 提供操作员隔离的编辑空间、基线与密钥引用预检。
+	GitOpsWorkspace *gitops.WorkspaceService
 	// NodeProxy 节点级出站代理管控；nil 时节点代理端点关闭。
 	NodeProxy     *service.NodeProxyService
 	Instance      *service.InstanceService
@@ -387,6 +392,12 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 	}))
 	// 加载授权上下文（用户角色 + 组成员关系 + 权限树节点），供后续权限判断使用
 	protected.Use(middleware.LoadAccess(svcs.Authz))
+	if svcs.GitOps != nil {
+		registerGitOps(api, protected, svcs.GitOps, svcs.Audit)
+	}
+	if svcs.GitOpsWorkspace != nil {
+		registerGitOpsWorkspace(protected, svcs.GitOpsWorkspace, svcs.Audit, svcs.Authz)
+	}
 
 	// 权限树：seed 系统角色模板 + /auth/me 扩展 + /rbac 管理面
 	permSvc := svcs.Permission
@@ -1112,7 +1123,11 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 func skipSignedAssetAccessLog(c *gin.Context) bool {
 	path := c.Request.URL.Path
 	return strings.HasPrefix(path, "/worker-assets/") || strings.HasPrefix(path, "/probe-artifacts/") ||
-		strings.HasPrefix(path, "/log-vl-assets/")
+		strings.HasPrefix(path, "/log-vl-assets/") ||
+		// 无效的环境变量名也可能含有误粘贴的凭据，访问日志不能保留原始查询串。
+		(strings.HasPrefix(path, "/api/v1/gitops/") && c.Request.URL.RawQuery != "") ||
+		// 未经验证的工作区文件名也不能进入访问日志，操作由专用审计记录。
+		strings.HasPrefix(path, "/api/v1/gitops/workspaces/")
 }
 
 func marshalAuditDetail(detail any) string {

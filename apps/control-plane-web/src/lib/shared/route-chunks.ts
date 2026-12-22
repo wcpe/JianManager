@@ -33,6 +33,8 @@ export const ROUTE_CHUNKS = {
   '/instances/new': () => import('@/pages/InstanceWizardPage'),
   '/instances/:id': () => import('@/pages/InstanceDetailPage'),
   '/instances/:id/files': () => import('@/pages/InstanceFilesPage'),
+  '/gitops/source': () => import('@/pages/GitHubSourcePage'),
+  '/gitops/workspaces': () => import('@/pages/GitOpsWorkspacePage'),
   '/config-baselines': () => import('@/pages/ConfigBaselinesPage'),
   // 分层配置：配置文件列表与层版本编辑/有效值预览。
   '/config-files': () => import('@/pages/ConfigFilesPage'),

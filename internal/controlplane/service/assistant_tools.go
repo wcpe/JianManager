@@ -75,8 +75,16 @@ type AssistantToolAction struct {
 	Operation string
 	// RequiresConfirm 是否必须确认。write/destructive 恒为 true。
 	RequiresConfirm bool
+	// 平台审批和工具确认参数仅供披露，不改变助手的逐次确认策略。
+	ProductionApprovalRequired bool
+	ConfirmField               string
+	ConfirmFields              []string
 	// Description 给模型看的描述（中文，动作语义 + 风险提示）。
-	Description string
+	Description         string
+	RiskLevel           string
+	ApprovalMode        string
+	OutputClass         string
+	RequiredPermissions []string
 	// InputSchema JSON Schema（对象）。
 	InputSchema map[string]any
 }

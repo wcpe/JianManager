@@ -452,6 +452,10 @@ func (h *Handler) recordToolCall(c *gin.Context, p *service.AgentPrincipal, tran
 		action = "mcp.tool." + toolName
 	}
 	targetType, targetID := toolTargetByName(toolName, args)
+	if action == service.AgentActionInstanceSnapshotRollback && result.IsError {
+		// 未受理时不能把请求里声称的快照记录为已核实的目标。
+		targetType, targetID = "", ""
+	}
 	capability := service.CapabilityForCallLog(p, action)
 	errMsg := ""
 	if result.IsError {

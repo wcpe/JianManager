@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -33,7 +34,7 @@ var approvalToolSpecs = []toolSpec{
 				"properties": map[string]any{
 					"status": map[string]any{
 						"type":        "string",
-						"description": "按状态过滤：pending / approved / rejected / executing / succeeded / failed / expired / withdrawn",
+						"description": "按状态过滤：pending / rejected / executing / succeeded / failed / expired / withdrawn",
 					},
 					"limit": map[string]any{
 						"type":        "number",
@@ -49,8 +50,8 @@ var approvalToolSpecs = []toolSpec{
 	{
 		Def: ToolDef{
 			Name:        "approval_get",
-			Description: "查询本 Token 提交的某张审批票据详情（含状态、失败原因、冻结参数摘要）",
-			InputSchema: idSchema("票据 ID（拦截应答里的 ticketId）"),
+			Description: "查询本 Token 提交的审批状态和目标摘要；仅成功的文件传输申请可取回传输票据",
+			InputSchema: approvalIDSchema(),
 		},
 		Action: service.AgentActionApprovalGet,
 		Exec:   execApprovalGet,
@@ -59,11 +60,21 @@ var approvalToolSpecs = []toolSpec{
 		Def: ToolDef{
 			Name:        "approval_withdraw",
 			Description: "撤回本 Token 提交的待审票据（仅 pending 可撤；已决策/已执行/已过期不可撤）",
-			InputSchema: idSchema("票据 ID"),
+			InputSchema: approvalIDSchema(),
 		},
 		Action: service.AgentActionApprovalWithdraw,
 		Exec:   execApprovalWithdraw,
 	},
+}
+
+func approvalIDSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"id": map[string]any{"type": "integer", "minimum": 1, "description": "受理回执中的票据 ID（ticketId）"},
+		},
+		"required": []string{"id"},
+	}
 }
 
 // approvalTokenScope 取当前 principal 的 Token 限域键。
@@ -89,16 +100,16 @@ func execApprovalList(_ context.Context, deps ToolDeps, p *service.AgentPrincipa
 
 	status, err := optionalString(args, "status")
 	if err != nil {
-		return toolErr(err.Error())
+		return toolErr("参数 status 须为字符串")
 	}
 	limit := 20
 	if v, ok := args["limit"]; ok {
-		n, e := toUint(v)
-		if e != nil {
-			return toolErr("参数 limit 无效: " + e.Error())
+		n, err := toUint(v)
+		if err != nil {
+			return toolErr("参数 limit 须为非负整数")
 		}
 		if n > 0 {
-			limit = int(n)
+			limit = int(min(n, 100))
 		}
 	}
 
@@ -108,82 +119,67 @@ func execApprovalList(_ context.Context, deps ToolDeps, p *service.AgentPrincipa
 		Limit:   limit,
 	})
 	if err != nil {
-		return toolErr("查询审批票据失败: " + err.Error())
+		return toolErr("查询审批票据失败")
 	}
-	// 只回必要字段：冻结参数里可能有凭据类值，列表场景不需要它。
 	out := make([]map[string]any, 0, len(tickets))
 	for i := range tickets {
-		out = append(out, summarizeApproval(&tickets[i], false))
+		out = append(out, summarizeApproval(&tickets[i]))
 	}
 	return toolOK(map[string]any{"items": out, "count": len(out)})
 }
 
-// execApprovalGet 查询单张审批票据；若该票执行产出了可回传结果（如传输票据），一并发回。
-//
-// 【为什么结果要在这里回读，而不是在批准时直接返回】批准由人触发，Agent 不在场。
-// 执行产出只有落到票据上、再由申请人自己轮询取走，才能跨过「批准」与「使用」之间的
-// 时间与人际间隔。
-func execApprovalGet(_ context.Context, deps ToolDeps, p *service.AgentPrincipal, _ string, args map[string]any) ToolResult {
+// ownApproval 让取件和撤回共享归属判断，对越权和不存在返回相同的固定错误。
+func ownApproval(deps ToolDeps, p *service.AgentPrincipal, args map[string]any) (*model.ApprovalTicket, error) {
 	if deps.Approval == nil {
-		return toolErr("审批服务不可用")
+		return nil, errors.New("审批服务不可用")
 	}
 	tokenID, ok := approvalTokenScope(p)
 	if !ok {
-		return toolErr("审批自查仅支持 Agent Token 调用：当前调用身份没有 Token，无法确定票据归属")
+		return nil, errors.New("审批自查仅支持 Agent Token 调用：当前调用身份没有 Token，无法确定票据归属")
 	}
 	id, err := requireID(args)
-	if err != nil {
-		return toolErr(err.Error())
+	if _, isString := args["id"].(string); isString || err != nil || id == 0 {
+		return nil, errors.New("参数 id 须为正整数")
 	}
 	t, err := deps.Approval.GetApproval(id, nil)
+	if err != nil || t.TokenID != tokenID {
+		return nil, service.ErrApprovalNotFound
+	}
+	return t, nil
+}
+
+func execApprovalGet(_ context.Context, deps ToolDeps, p *service.AgentPrincipal, _ string, args map[string]any) ToolResult {
+	t, err := ownApproval(deps, p, args)
 	if err != nil {
 		return toolErr(err.Error())
 	}
-	// 限域判定放在取出之后：不区分「不存在」与「不是你的」，不给探测接口。
-	if t.TokenID != tokenID {
-		return toolErr("审批票据不存在")
-	}
-	out := summarizeApproval(t, true)
+	out := summarizeApproval(t)
 	appendApprovalResult(deps, p, t, out)
 	return toolOK(out)
 }
 
-// appendApprovalResult 把票据上已落库的执行结果并入响应；结果里的短命凭据过期时重签。
-//
-// 【重签为什么在读取时做】传输票据 TTL 只有 5 分钟，而人工审批往往远超 5 分钟。
-// 若只在执行瞬间签发一次，等 Agent 轮询到时大概率已过期——「批准了却用不了」
-// 与「批准了却拿不到」是同一类故障。因此这里在**取用时**按同一份冻结参数重签，
-// 让凭据始终新鲜，同时保持「票据短命」这个安全属性不被削弱。
-//
-// 【重签为什么不重新走审批】重签只是把同一份**已获批准**的冻结参数重新签一张票，
-// 动作、目标、参数都没变。再走一次审批等于让批准人对同一件事重复点头，
-// 而没有带来任何新的约束。
+// 只有原令牌可以取回成功的传输票据，不能仅凭结果里有 ticket 字段就重签。
 func appendApprovalResult(
 	deps ToolDeps, p *service.AgentPrincipal, t *model.ApprovalTicket, out map[string]any,
 ) {
+	if t.Status != model.ApprovalStatusSucceeded || !isTransferTicketAction(t.Action) {
+		return
+	}
 	if t.ResultJSON == "" {
-		// 历史遗留：执行已 succeeded 但库里没有结果（结果写入能力上线前落库的票）。
-		// 这类票的表现为「批准了却拿不到」，只能按同一份冻结参数重建一次凭据。
 		recoverMissingResult(deps, p, t, out)
 		return
 	}
-	var result map[string]any
-	if err := json.Unmarshal([]byte(t.ResultJSON), &result); err != nil {
-		// 库里的结果损坏：不因它让整个查询失败（票据状态仍应可见），
-		// 但要显式告知调用方结果不可用，而不是静默返回空。
+	result := projectTransferResult(t.ResultJSON)
+	if result == nil {
+		// 结果损坏不能隐藏审批状态，否则申请人可能误以为未审批而重复提交。
 		out["resultError"] = "审批执行结果已损坏，无法解析"
 		return
 	}
-	// 仅传输票据需要过期重签；其余结果（未来可能出现）原样返回。
-	if _, hasTicket := result["ticket"]; hasTicket && ticketExpired(result["expiresAt"]) {
+	if ticketExpired(result["expiresAt"]) {
+		// 取件时凭据可能已经过期，只按已批准的冻结参数重签，失败时也不返回旧票。
 		refreshed, rerr := reissueTransferTicket(deps, p, t)
 		if rerr != nil {
-			// 重签失败不回退成旧票（旧票已过期，给出去只会浪费一次上传），
-			// 但要把原因说清楚，否则调用方会以为「批准了但没有结果」。
-			//
-			// 刻意**不**把过期票据一起返回：它已经无效，交出去只会诱导调用方
-			// 拿它去撞一次 401，而且让一段本该死掉的凭据继续在响应里流转。
-			out["resultError"] = "传输票据已过期且重新签发失败：" + rerr.Error()
+			out["resultError"] = "传输票据已过期且重新签发失败"
 			return
 		}
 		result = refreshed
@@ -211,31 +207,31 @@ func appendApprovalResult(
 func recoverMissingResult(
 	deps ToolDeps, p *service.AgentPrincipal, t *model.ApprovalTicket, out map[string]any,
 ) {
-	if !isTransferTicketAction(t.Action) || t.Status != model.ApprovalStatusSucceeded {
-		return
-	}
 	refreshed, rerr := reissueTransferTicket(deps, p, t)
 	if rerr != nil {
-		// 失败原因要说清楚：调用方看到 succeeded 却拿不到结果时，
-		// 唯一能解释的就是这句话（与过期重签失败同一套话术）。
-		out["resultError"] = "审批结果缺失且重新签发失败：" + rerr.Error()
+		out["resultError"] = "审批结果缺失且重新签发失败"
 		return
 	}
-	if raw, merr := json.Marshal(refreshed); merr == nil {
-		// 条件写：并发轮询时只有第一个写入者生效。若已有其它副本先写入，
-		// 读回库内结果，确保所有响应都返回同一张一次性票据。
-		saved, serr := deps.Approval.SaveResultIfAbsent(t.ID, string(raw))
-		if serr != nil {
-			// 回写失败不改变本次返回（凭据可用是当务之急），
-			// 代价是下次查询会再签一张——这比让申请人拿不到结果更可取。
-			out["resultPersistError"] = "审批结果回写失败，下次查询会重新签发"
-		} else if !saved {
-			if latest, gerr := deps.Approval.GetApproval(t.ID, nil); gerr == nil && latest.ResultJSON != "" {
-				var persisted map[string]any
-				if json.Unmarshal([]byte(latest.ResultJSON), &persisted) == nil {
-					refreshed = persisted
-				}
-			}
+	raw, err := json.Marshal(refreshed)
+	if err != nil {
+		out["resultError"] = "审批结果不可用"
+		return
+	}
+	saved, err := deps.Approval.SaveResultIfAbsent(t.ID, string(raw))
+	if err != nil {
+		// 回写失败时仍交付本次已成功签发的票据。
+		out["resultPersistError"] = "审批结果回写失败，下次查询会重新签发"
+	} else if !saved {
+		// 并发补写只认先写入的那张票，回读时重新核对归属、状态和结果结构。
+		latest, err := deps.Approval.GetApproval(t.ID, nil)
+		if err != nil || latest.TokenID != t.TokenID || latest.Action != t.Action || latest.Status != model.ApprovalStatusSucceeded {
+			out["resultError"] = "审批结果不可用"
+			return
+		}
+		refreshed = projectTransferResult(latest.ResultJSON)
+		if refreshed == nil || ticketExpired(refreshed["expiresAt"]) {
+			out["resultError"] = "审批结果不可用"
+			return
 		}
 	}
 	out["result"] = refreshed
@@ -250,7 +246,7 @@ func recoverMissingResult(
 // 而历史票据里也出现过带 mcp. 前缀的写法（测试与早期路径造的票），
 // 两者指的是同一件事，不该因为前缀让恢复失效。
 func isTransferTicketAction(action string) bool {
-	return strings.TrimPrefix(strings.TrimSpace(action), "mcp.") == "file_issue_transfer_ticket"
+	return action == "file_issue_transfer_ticket" || action == "mcp.file_issue_transfer_ticket"
 }
 
 // ticketExpired 判断结果里的 expiresAt 是否已过期。
@@ -305,71 +301,89 @@ func reissueTransferTicket(
 	if ierr != nil {
 		return nil, ierr
 	}
-	return map[string]any{
+	return transferResultFields(ticket, direction, path, expiresAt.Format(time.RFC3339Nano), true), nil
+}
+
+// 正常取件与并发补写后的回读共用字段白名单；未识别的结果既不透传也不标记取件。
+func projectTransferResult(raw string) map[string]any {
+	var fields map[string]any
+	if err := json.Unmarshal([]byte(raw), &fields); err != nil {
+		return nil
+	}
+	ticket, _ := fields["ticket"].(string)
+	direction, _ := fields["direction"].(string)
+	path, _ := fields["path"].(string)
+	if strings.TrimSpace(ticket) == "" || strings.TrimSpace(path) == "" ||
+		(direction != service.AgentTransferDirectionUpload && direction != service.AgentTransferDirectionDownload) {
+		return nil
+	}
+	expiresAt, _ := fields["expiresAt"].(string)
+	reissued, _ := fields["reissued"].(bool)
+	return transferResultFields(ticket, direction, path, expiresAt, reissued)
+}
+
+// 传输入口是服务端固定契约，不采用存储结果中任意指定的地址。
+func transferResultFields(ticket, direction, path, expiresAt string, reissued bool) map[string]any {
+	result := map[string]any{
 		"ticket":           ticket,
 		"direction":        direction,
 		"path":             path,
 		"expiresAt":        expiresAt,
 		"uploadEndpoint":   "PUT /api/v1/agent-transfer/upload?ticket=<ticket>",
 		"downloadEndpoint": "GET /api/v1/agent-transfer/download?ticket=<ticket>",
-		"reissued":         true,
-	}, nil
+	}
+	if reissued {
+		result["reissued"] = true
+	}
+	return result
 }
 
 func execApprovalWithdraw(_ context.Context, deps ToolDeps, p *service.AgentPrincipal, _ string, args map[string]any) ToolResult {
-	if deps.Approval == nil {
-		return toolErr("审批服务不可用")
-	}
-	tokenID, ok := approvalTokenScope(p)
-	if !ok {
-		return toolErr("审批自查仅支持 Agent Token 调用：当前调用身份没有 Token，无法确定票据归属")
-	}
-	id, err := requireID(args)
+	t, err := ownApproval(deps, p, args)
 	if err != nil {
 		return toolErr(err.Error())
 	}
-	// 先验归属再撒：Withdraw 按 applicantID 判归属，而这里手里只有 TokenID。
-	// 先把票取出来确认 token_id 对得上，再用票里的 applicant 去撒——
-	// 两步之间票据状态可能变，但 Withdraw 自身是 CAS（仅 pending），不会误撒。
-	t, err := deps.Approval.GetApproval(id, nil)
+	// 先按令牌验归属，再由服务按申请人和待审状态做条件更新。
+	withdrawn, err := deps.Approval.Withdraw(t.ID, t.ApplicantUserID)
+	if errors.Is(err, service.ErrApprovalNotPending) {
+		return toolErr(service.ErrApprovalNotPending.Error())
+	}
 	if err != nil {
-		return toolErr(err.Error())
+		return toolErr("撤回审批票据失败")
 	}
-	if t.TokenID != tokenID {
-		return toolErr("审批票据不存在")
-	}
-	withdrawn, err := deps.Approval.Withdraw(id, t.ApplicantUserID)
-	if err != nil {
-		return toolErr("撤回失败: " + err.Error())
-	}
-	return toolOK(summarizeApproval(withdrawn, true))
+	return toolOK(summarizeApproval(withdrawn))
 }
 
-// summarizeApproval 把票据压成对 Agent 可读的形状。
-//
-// includePayload：详情才回冻结参数（Agent 需要核对自己当时提交了什么）；
-// 列表不回，避免一次拉一堆参数体。
-func summarizeApproval(t *model.ApprovalTicket, includePayload bool) map[string]any {
-	out := map[string]any{
-		"id":            t.ID,
-		"requestId":     t.UUID,
-		"action":        t.Action,
-		"targetType":    t.TargetType,
-		"targetId":      t.TargetID,
-		"status":        t.Status,
-		"reason":        t.Reason,
-		"createdAt":     t.CreatedAt,
-		"expiresAt":     t.ExpiresAt,
-		"applicantKind": t.ApplicantKind,
+var approvalSummaries = map[string]string{
+	model.ApprovalStatusPending:   "等待人工审批",
+	model.ApprovalStatusWithdrawn: "申请已撤回",
+	model.ApprovalStatusRejected:  "申请已驳回",
+	model.ApprovalStatusExpired:   "申请已过期",
+	model.ApprovalStatusExecuting: "已批准，正在执行",
+	model.ApprovalStatusSucceeded: "执行成功",
+	model.ApprovalStatusFailed:    "执行失败",
+}
+
+// 自查只允许对账字段，不能让冻结参数、审批意见或领域错误进入工具输出。
+func summarizeApproval(t *model.ApprovalTicket) map[string]any {
+	status := t.Status
+	summary, ok := approvalSummaries[status]
+	if !ok {
+		status, summary = "unknown", "审批状态未知"
 	}
-	if t.FailureReason != "" {
-		out["failureReason"] = t.FailureReason
+	out := map[string]any{
+		"id":         t.ID,
+		"requestId":  t.UUID,
+		"action":     t.Action,
+		"targetType": t.TargetType,
+		"targetId":   t.TargetID,
+		"status":     status,
+		"summary":    summary,
+		"createdAt":  t.CreatedAt,
+		"expiresAt":  t.ExpiresAt,
 	}
 	if t.DecidedAt != nil {
 		out["decidedAt"] = *t.DecidedAt
-	}
-	if includePayload && t.PayloadFrozen != "" {
-		out["payload"] = json.RawMessage(t.PayloadFrozen)
 	}
 	return out
 }

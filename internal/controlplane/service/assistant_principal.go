@@ -40,7 +40,7 @@ var agentCapabilitiesForPermissions = map[string][]string{
 	// 而 `instance.write` 是**组员就有**的普通写权限（改名/标签/资源限额等）。
 	// 把两者接在一起，就等于让普通组员经助手改启动命令，绕过 launchspec 门禁。
 	// 因此配置类能力只由 `instance.launchspec.write` 授予（见下方）。
-	"instance.read":             {AgentCapabilityInstanceRead, AgentCapabilityObservabilityRead},
+	"instance.read":             {AgentCapabilityInstanceRead, AgentCapabilityObservabilityRead, AgentCapabilitySystemRead},
 	"instance.write":            {AgentCapabilityInstanceRead, AgentCapabilityInstanceWrite},
 	"instance.operate":          {AgentCapabilityInstanceRead, AgentCapabilityInstanceLife, AgentCapabilityInstanceCommand},
 	"instance.create":           {AgentCapabilityInstanceProvision},
@@ -52,10 +52,12 @@ var agentCapabilitiesForPermissions = map[string][]string{
 	"node.read":   {AgentCapabilityNodeRead, AgentCapabilityObservabilityRead},
 	"node.manage": {AgentCapabilityNodeRead, AgentCapabilityNodeOperate},
 
-	// 观测
+	// 系统概览沿用实例读取权限，任务和告警仍各自要求独立的用户权限。
 	"log.read":     {AgentCapabilityObservabilityRead},
 	"monitor.read": {AgentCapabilityObservabilityRead},
 	"stats.read":   {AgentCapabilityObservabilityRead},
+	"task.read":    {AgentCapabilityTaskRead},
+	"alert.read":   {AgentCapabilityAlertRead},
 
 	// 文件/配置读有独立能力：instance.read 只看实例元数据，不能绕过面板 file.read 读内容。
 	"file.read":  {AgentCapabilityFileRead},
@@ -99,6 +101,9 @@ var capabilityRequiredPermissions = map[string][]string{
 	AgentCapabilityBotManage:           {"bot.manage"},
 	AgentCapabilityBotLoad:             {"bot.manage"},
 	AgentCapabilityObservabilityRead:   {"monitor.read", "log.read", "stats.read"},
+	AgentCapabilitySystemRead:          {"instance.read"},
+	AgentCapabilityTaskRead:            {"task.read"},
+	AgentCapabilityAlertRead:           {"alert.read"},
 }
 
 // RequiredPermissionsForCapability 返回能力对应的 RBAC 权限节点候选。
