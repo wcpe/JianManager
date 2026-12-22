@@ -28,6 +28,8 @@ type Services struct {
 	// DevMode 启动配置 server.dev_mode 的只读快照：true 时 MCP 审批豁免、
 	// 探针只读门禁放开。/auth/me 透传给页眉展示，运行时不可经 API 翻转。
 	DevMode bool
+	// PluginBridgeReady 报告插件桥是否可用（探针接入的能力前提）；nil 视为不可用。
+	PluginBridgeReady func() bool
 	// GitOps 只在控制面装配，管理请求和签名通知共用同一同步器。
 	GitOps *gitops.Service
 	// GitOpsWorkspace 提供操作员隔离的编辑空间、基线与密钥引用预检。
@@ -990,7 +992,12 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 		}
 		// 版本化制品包。
 		if svcs.ArtifactVersion != nil {
-			NewArtifactVersionHandler(svcs.ArtifactVersion).RegisterRoutes(permRead("system.update", "node.manage"))
+			artifactHandler := NewArtifactVersionHandler(svcs.ArtifactVersion)
+			// 插件桥是否可用（探针接入的能力前提）：未接线时如实报 false。
+			if svcs.PluginBridgeReady != nil {
+				artifactHandler.SetBridgeReady(svcs.PluginBridgeReady)
+			}
+			artifactHandler.RegisterRoutes(permRead("system.update", "node.manage"))
 		}
 	}
 

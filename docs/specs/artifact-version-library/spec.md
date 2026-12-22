@@ -21,6 +21,7 @@ FR-409 在既有 CAS 之上增加通用制品版本层，先接入 ServerProbe�
   - **制品版本**：语义版本、来源发布标识、来源资产名、预期 SHA-256、关联 CAS asset 与缓存状态。
 - 首个 provider 为 GitHub Releases，默认来源为 `wcpe/ServerProbe`；后续来源类型可增，不在本 FR 实现。
 - 管理员手动同步来源。同步只把新版本加入版本库，不自动修改全局默认版本。
+- **建服自动安装**：`ProvisionServerRequest.installProbe` 缺省为 true。建服任务在探针阶段调用一键准备（有默认只复用缓存，无默认才自动同步/缓存最新正式版），并校验存在 Worker 可回拉的公共基址；缺基址、无可用版本或下发失败都会让任务明确失败并写明下一步，不再「建服成功但探针静默缺失」。显式 `installProbe=false` 时建纯服，结果标注未安装。`probeVersionId` 可指定版本（实例级覆盖，不改全局默认）。
 - 版本首次被设为默认或部署使用前，CP 必须下载 jar、用来源提供的 SHA-256 校验并写入 CAS；未成功缓存的版本不可作为部署目标。
 - 被全局默认、Worker 或实例绑定的版本不可删除；来源、包同样受下游引用保护。
 
@@ -31,6 +32,7 @@ FR-409 在既有 CAS 之上增加通用制品版本层，先接入 ServerProbe�
 - Worker 默认版本变化**只影响之后新建的实例**，不得向既有实例下发 jar。
 - 单实例可以显式选择任意已缓存的 ServerProbe 版本；这项手动操作用于升级与回滚，并立即触发该实例部署。
 - 实例可切回继承版本；切回也是一次显式部署操作。运行中的 JVM 不做热替换、不自动重启，提示「已就位，下次重启生效」。
+- **一键准备（`POST /artifact-packages/serverprobe/bootstrap`）**：把「同步来源 → 选版本 → 缓存 → 设默认」收拢成一个幂等入口。指定 `version` 时按版本号精确匹配；缺省取最新正式（非预发布）版本。全局默认为空时补默认，**绝不覆盖管理员已有默认**。响应同时给出 `ready/version/sha256/reused/defaultSet` 与部署前置条件实况 `publicBaseReady/publicBase/bridgeReady`，失败原因区分来源限流（429）、无可用正式版本、缺摘要与缓存失败。
 
 ### 2.3 CP 缓存与 Worker 拉取
 

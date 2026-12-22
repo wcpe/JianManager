@@ -46,6 +46,22 @@ export interface ArtifactCatalogView {
   versions: ArtifactVersionView[]
 }
 
+/**
+ * 一键准备的结果（本视图只消费展示所需字段）。
+ *
+ * 与 API 层的 `ServerProbeBootstrapResult` 结构兼容；视图只用这些字段解释
+ * 「准备到了哪个版本」以及「还缺什么才能接入」。
+ */
+export interface ArtifactBootstrapOutcomeView {
+  version: string
+  sha256: string
+  reused: boolean
+  defaultSet: boolean
+  defaultVersion: number
+  publicBaseReady: boolean
+  bridgeReady: boolean
+}
+
 /** 
  * 受控边界：目录数据与加载/错误态经 props 注入；四个写动作以回调上报，由外壳执行 mutation
  * 并决定成功/失败文案——包内不取数、不发请求、不弹 toast。
@@ -67,8 +83,14 @@ export interface ArtifactVersionsPageViewProps {
   cachePending?: boolean
   /** 设为全局默认在途。 */
   defaultPending?: boolean
+  /** 一键准备在途。 */
+  bootstrapPending?: boolean
+  /** 最近一次一键准备的结果；null 表示本次会话还没准备过。 */
+  bootstrapResult?: ArtifactBootstrapOutcomeView | null
   /** 同步某个线上来源新版本。 */
   onSync: (sourceId: number) => void
+  /** 一键准备 ServerProbe（同步 → 选最新正式版 → 缓存校验 → 缺默认时补默认）。 */
+  onBootstrap: () => void
   /** 上传本地 jar；返回是否成功（成功才清空版本号与文件选择）。 */
   onUpload: (payload: { version: string; file: File }) => Promise<boolean>
   /** 缓存某个版本（CP 下载入制品库）。 */
@@ -86,7 +108,10 @@ export function ArtifactVersionsPageView({
   uploadPending = false,
   cachePending = false,
   defaultPending = false,
+  bootstrapPending = false,
+  bootstrapResult = null,
   onSync,
+  onBootstrap,
   onUpload,
   onCache,
   onSetGlobalDefault,
@@ -144,6 +169,34 @@ export function ArtifactVersionsPageView({
         title={t('artifactVersions.title')}
         description={t('artifactVersions.description')}
       />
+
+      <Panel title={t('artifactVersions.bootstrapTitle')}>
+        <div className="flex flex-wrap items-center gap-3 p-3 text-sm">
+          <div className="min-w-44 flex-1">
+            <p className="text-muted-foreground">{t('artifactVersions.bootstrapHint')}</p>
+            {bootstrapResult && (
+              <div className="mt-2 space-y-1 text-xs" data-testid="artifact-bootstrap-result">
+                <p>
+                  {t('artifactVersions.bootstrapVersion', { version: bootstrapResult.version })}
+                  {' · '}
+                  {bootstrapResult.reused ? t('artifactVersions.bootstrapReused') : t('artifactVersions.bootstrapDownloaded')}
+                  {bootstrapResult.defaultSet ? ` · ${t('artifactVersions.bootstrapDefaultSet')}` : ''}
+                </p>
+                {!bootstrapResult.publicBaseReady && (
+                  <p className="text-destructive">{t('artifactVersions.bootstrapMissingPublicBase')}</p>
+                )}
+                {!bootstrapResult.bridgeReady && (
+                  <p className="text-destructive">{t('artifactVersions.bootstrapBridgeUnavailable')}</p>
+                )}
+              </div>
+            )}
+          </div>
+          <Button size="sm" disabled={bootstrapPending} onClick={onBootstrap} data-testid="artifact-bootstrap">
+            {bootstrapPending && <Loader2 className="mr-1 size-3.5 animate-spin" />}
+            {t('artifactVersions.bootstrapAction')}
+          </Button>
+        </div>
+      </Panel>
 
       <Panel title={t('artifactVersions.sources')}>
         <div className="divide-y">

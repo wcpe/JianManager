@@ -24,6 +24,8 @@
     "jvmArgsHint": "Space-separated, e.g. -XX:+UseG1GC -XX:MaxGCPauseMillis=200",
     "onlineMode": "Online mode (Mojang auth)",
     "onlineModeHint": "Off by default (proxy-ready/offline); check for a standalone licensed server",
+    "installProbe": "Install and connect ServerProbe automatically",
+    "installProbeHint": "Checked by default: prepares the probe version, deploys the jar with managed config and joins the plugin bridge. Uncheck to create a plain server without the probe (no console diagnostics or monitoring).",
     "submit": "Provision",
     "provisioning": "Provisioning…",
     "success": "Server \"{{name}}\" provisioned, ready to start",
@@ -1896,7 +1898,17 @@
     "empty": "No versions yet. Sync a source first.",
     "rolloutHint": "{{count}} version(s) are cached. A Worker default only affects new instances; existing instances must be switched manually from their details.",
     "loadFailed": "Failed to load artifact versions",
-    "actionFailed": "Artifact version action failed"
+    "actionFailed": "Artifact version action failed",
+    "bootstrapTitle": "Prepare ServerProbe in one click",
+    "bootstrapHint": "Syncs the source, picks the latest stable release, verifies and caches the jar, and only fills the global default when it is empty (never overwrites yours).",
+    "bootstrapAction": "Prepare",
+    "bootstrapSucceeded": "ServerProbe {{version}} is ready",
+    "bootstrapVersion": "Prepared version {{version}}",
+    "bootstrapReused": "reused cached file",
+    "bootstrapDownloaded": "downloaded and verified now",
+    "bootstrapDefaultSet": "set as global default",
+    "bootstrapMissingPublicBase": "platform.public_base_url is not configured, so the Worker cannot fetch the probe jar and provisioning will fail at the probe stage.",
+    "bootstrapBridgeUnavailable": "The plugin bridge is unavailable, so the probe cannot join the control plane."
   },
   "instances": {
     "title": "Servers",

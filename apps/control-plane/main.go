@@ -1194,23 +1194,26 @@ func main() {
 	defer gitOpsSvc.Close()
 	workspaceSvc := gitops.NewWorkspaceService(db).WithRemote(gitOpsSvc)
 	r := router.Setup(&router.Services{
-		DevMode:        cfg.Server.DevMode,
-		Auth:           authSvc,
-		User:           userSvc,
-		Group:          groupSvc,
-		GitOps:         gitOpsSvc,
-		Permission:     authzSvc.Permissions(),
-		Node:           nodeSvc,
-		NodeProxy:      nodeProxySvc,
-		Instance:       instanceSvc,
-		InstanceBatch:  instanceBatchSvc,
-		InstanceGroup:  instanceGroupSvc,
-		BeaconSync:     beaconSyncSvc,
-		JDK:            jdkSvc,
-		NodeRuntime:    nodeRuntimeSvc,
-		RuntimeLibrary: runtimeLibrarySvc,
-		PMConfig:       pmConfigSvc,
-		Diagnostics:    diagnosticsSvc,
+		DevMode: cfg.Server.DevMode,
+		// 插件桥就绪度：探针的 MCP 工具面在托管模式下只经桥暴露，
+		// 没有它就谈不上「已接入」，故由准备接口如实回报。
+		PluginBridgeReady: func() bool { return pluginBridgeSvc != nil },
+		Auth:              authSvc,
+		User:              userSvc,
+		Group:             groupSvc,
+		GitOps:            gitOpsSvc,
+		Permission:        authzSvc.Permissions(),
+		Node:              nodeSvc,
+		NodeProxy:         nodeProxySvc,
+		Instance:          instanceSvc,
+		InstanceBatch:     instanceBatchSvc,
+		InstanceGroup:     instanceGroupSvc,
+		BeaconSync:        beaconSyncSvc,
+		JDK:               jdkSvc,
+		NodeRuntime:       nodeRuntimeSvc,
+		RuntimeLibrary:    runtimeLibrarySvc,
+		PMConfig:          pmConfigSvc,
+		Diagnostics:       diagnosticsSvc,
 		// 工作区保留独立的远端授权与操作员边界。
 		GitOpsWorkspace: workspaceSvc,
 		// 进程自身日志诊断的路径提供者（见 /diagnostics/log）。

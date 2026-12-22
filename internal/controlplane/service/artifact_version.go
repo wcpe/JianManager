@@ -39,6 +39,10 @@ var (
 	ErrArtifactLocalUploadTooLarge = errors.New("本地上传制品超过大小限制")
 	// ErrArtifactVersionAlreadyExists 表示同一来源中已存在同名版本。
 	ErrArtifactVersionAlreadyExists = errors.New("制品版本已存在")
+	// ErrArtifactBootstrapNoVersion 表示来源里没有任何可用于部署的正式版本。
+	ErrArtifactBootstrapNoVersion = errors.New("没有可用的 ServerProbe 正式版本")
+	// ErrArtifactBootstrapMissingDigest 表示来源版本缺少 SHA-256，无法校验下载内容。
+	ErrArtifactBootstrapMissingDigest = errors.New("ServerProbe 版本缺少 SHA-256 摘要")
 )
 
 // ServerProbeUploadMaxSize 限制单个本地上传的 ServerProbe jar 为 64 MiB。
@@ -329,6 +333,166 @@ func (s *ArtifactVersionService) SyncSource(ctx context.Context, sourceID uint) 
 		return created, fmt.Errorf("更新来源同步状态失败: %w", err)
 	}
 	return created, nil
+}
+
+// ServerProbeBootstrapResult 是一次「一键准备 ServerProbe」的结果，供 API 与任务中心直接展示。
+//
+// 只描述可核验的事实：选了哪个版本、摘要、字节是否已在 CAS、默认版本是否被本次改动。
+// 「公共基址/插件桥是否就绪」属于部署条件，由调用方（API 层）另行补充，不在这里猜测。
+type ServerProbeBootstrapResult struct {
+	PackageID uint `json:"packageId"`
+	VersionID uint `json:"versionId"`
+	// Version 是版本号（如 0.9.0），AssetName 是 jar 文件名。
+	Version   string `json:"version"`
+	AssetName string `json:"assetName"`
+	SHA256    string `json:"sha256"`
+	// SourceProvider 记录版本来自哪类来源（github-release / local-upload）。
+	SourceProvider string `json:"sourceProvider"`
+	// Reused 为 true 表示字节早已在 CAS，本次只做了校验与解析，没有重新下载。
+	Reused bool `json:"reused"`
+	// DefaultVersionSet 为 true 表示本次顺带设置了全局默认；已有默认时恒为 false。
+	DefaultVersionSet bool `json:"defaultVersionSet"`
+	// DefaultVersionID 是执行后的全局默认版本（可能来自本次设置，也可能是管理员原有选择）。
+	DefaultVersionID uint `json:"defaultVersionId"`
+}
+
+// EnsureServerProbeReady 幂等地把 ServerProbe 准备到「可立即部署」：包与来源存在、
+// 版本元数据已同步、目标版本已校验并写入 CAS、全局默认为空时补一个默认。
+//
+// ## 为什么不直接复用现有操作序列
+// 首次使用需要手工点四次（同步来源 → 选版本 → 缓存 → 设默认），任何一步漏掉，
+// 建服时要么没有版本可下发、要么下载地址拼不出来。本方法把这条链收拢成一个幂等入口，
+// 内部仍只调用既有方法（SyncSource / CacheVersion / SetPackageDefaultVersion），
+// 不引入第二套制品存储或下载通道。
+//
+// ## 版本选择
+// - requestedVersion 非空：按版本号精确匹配（可带或不带 v 前缀）。
+// - 为空：取最新合法的正式非预发布版本；预发布/快照只在不指定版本时才被跳过。
+//
+// ## 默认版本
+// 只在全局默认为空时设置——管理员已有的默认是显式决定，绝不静默改写。
+func (s *ArtifactVersionService) EnsureServerProbeReady(ctx context.Context, requestedVersion string) (*ServerProbeBootstrapResult, error) {
+	pkg, source, err := s.EnsureDefaultServerProbe()
+	if err != nil {
+		return nil, err
+	}
+	// 同步失败不直接终止：已有版本记录（此前同步过）时仍可继续准备；
+	// 但没有任何版本时，同步错误就是唯一可解释的原因，原样返回。
+	//
+	// 例外是元数据本身无效（缺摘要/缺字段/已缓存版本摘要变化）：这代表来源当前发布的内容
+	// 不可部署，继续只会拿着旧记录装作准备好了，必须如实失败。
+	if _, err := s.SyncSource(ctx, source.ID); err != nil {
+		if errors.Is(err, ErrArtifactReleaseInvalid) {
+			return nil, err
+		}
+		var count int64
+		if countErr := s.db.Model(&model.ArtifactVersion{}).Where("package_id = ?", pkg.ID).Count(&count).Error; countErr != nil {
+			return nil, countErr
+		}
+		if count == 0 {
+			// 包装一层说明是哪一步失败：调用方（建服任务/前端）据此直接给出下一步动作。
+			return nil, fmt.Errorf("同步 ServerProbe 版本失败: %w", err)
+		}
+	}
+	version, err := s.selectServerProbeVersion(pkg.ID, requestedVersion)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(version.ExpectedSHA256) == "" {
+		return nil, fmt.Errorf("%w: %s", ErrArtifactBootstrapMissingDigest, version.Version)
+	}
+	reused := version.AssetID != 0
+	cached, err := s.CacheVersion(ctx, version.ID)
+	if err != nil {
+		return nil, err
+	}
+	defaultSet := false
+	var current model.ArtifactPackage
+	if err := s.db.First(&current, pkg.ID).Error; err != nil {
+		return nil, fmt.Errorf("查询 ServerProbe 制品包失败: %w", err)
+	}
+	if current.DefaultVersionID == 0 {
+		if err := s.SetPackageDefaultVersion(pkg.ID, cached.ID); err != nil {
+			return nil, err
+		}
+		defaultSet = true
+		current.DefaultVersionID = cached.ID
+	}
+	return &ServerProbeBootstrapResult{
+		PackageID:         pkg.ID,
+		VersionID:         cached.ID,
+		Version:           cached.Version,
+		AssetName:         cached.AssetName,
+		SHA256:            normalizeSHA256(cached.ExpectedSHA256),
+		SourceProvider:    source.Provider,
+		Reused:            reused,
+		DefaultVersionSet: defaultSet,
+		DefaultVersionID:  current.DefaultVersionID,
+	}, nil
+}
+
+// PlatformPublicBaseURL 返回平台公共基址设置（未配置或非法时为空串）。
+//
+// 供准备探针的 API 预检「Worker 能否回拉下载地址」：没有基址时部署必然失败，
+// 与其让建服任务到探针阶段才报错，不如在准备阶段就说清楚。
+func (s *ArtifactVersionService) PlatformPublicBaseURL() string {
+	if s.db == nil {
+		return ""
+	}
+	var setting model.PlatformSetting
+	if err := s.db.First(&setting, "key = ?", SettingKeyPlatformPublicBaseURL).Error; err != nil {
+		return ""
+	}
+	value := strings.TrimSpace(setting.Value)
+	if validatePublicBaseURL(value) != nil {
+		return ""
+	}
+	return value
+}
+
+// selectServerProbeVersion 在指定版本号时精确匹配，否则取最新正式（非预发布）版本。
+func (s *ArtifactVersionService) selectServerProbeVersion(packageID uint, requestedVersion string) (*model.ArtifactVersion, error) {
+	var versions []model.ArtifactVersion
+	if err := s.db.Where("package_id = ?", packageID).Order("id DESC").Find(&versions).Error; err != nil {
+		return nil, fmt.Errorf("查询制品版本失败: %w", err)
+	}
+	wanted := strings.TrimPrefix(strings.TrimSpace(requestedVersion), "v")
+	if wanted != "" {
+		for index := range versions {
+			if strings.TrimPrefix(versions[index].Version, "v") == wanted {
+				return &versions[index], nil
+			}
+		}
+		return nil, fmt.Errorf("%w: %s", ErrArtifactVersionNotFound, requestedVersion)
+	}
+	for index := range versions {
+		if !isPrereleaseVersion(versions[index].Version) {
+			return &versions[index], nil
+		}
+	}
+	return nil, ErrArtifactBootstrapNoVersion
+}
+
+// isPrereleaseVersion 判定预发布/快照版本（如 0.9.0-rc1、0.0.0-dev.59234a3f）。
+//
+// 依据：正式版本号是纯数字与点（可带 v 前缀）。建服自动安装只应挑这种版本，
+// 预发布可能不可运行或已被后续正式版取代。
+func isPrereleaseVersion(version string) bool {
+	trimmed := strings.TrimPrefix(strings.TrimSpace(version), "v")
+	if trimmed == "" {
+		return true
+	}
+	for _, segment := range strings.Split(trimmed, ".") {
+		if segment == "" {
+			return true
+		}
+		for _, r := range segment {
+			if r < '0' || r > '9' {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ListVersions 按版本入库时间倒序返回某包的版本，并携带已缓存的 CAS asset。

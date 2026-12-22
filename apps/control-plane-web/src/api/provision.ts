@@ -72,6 +72,10 @@ export interface ProvisionServerBody {
   groupId?: number
   /** 是否向 Mojang 校验正版（缺省 false=代理就绪/离线）。 */
   onlineMode?: boolean
+  /** 建服时是否安装并接入 ServerProbe 探针；缺省 true，显式 false 建纯服。 */
+  installProbe?: boolean
+  /** 指定探针版本；缺省跟随全局默认（没有默认时按最新正式版准备）。 */
+  probeVersionId?: number
 }
 
 /** 一键搭建异步响应：实例立即落库，下载/写配置在任务中心异步推进。 */
