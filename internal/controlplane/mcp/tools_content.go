@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -20,6 +21,193 @@ const binarySniffBytes = 8000
 
 // invalidUTF8PercentThreshold 非法 UTF-8 字节占比阈值（百分比），超过即判二进制。
 const invalidUTF8PercentThreshold = 30
+
+const (
+	// mcpRedactedValue 是 MCP 敏感输出的固定占位符，不能回传部分密钥。
+	mcpRedactedValue = "[REDACTED]"
+	// 环境变量单值超过此上限时不再尝试保留，避免超大值中遗漏凭据或拖垮响应。
+	maxMCPRedactionValueBytes = 64 * 1024
+	// 配置/文件正文已经有 MCP 正文上限，此处复用同一上限作为脱敏扫描边界。
+	maxMCPRedactionTextBytes = mcpTextContentMaxBytes
+)
+
+var (
+	// mcpSensitiveKVPattern 覆盖常见的 key=value、key:value、JSON/YAML 内联写法。
+	mcpSensitiveKVPattern = regexp.MustCompile(`(?i)(["']?(?:password|passwd|passphrase|secret|token|api[_-]?key|private[_-]?key|jwt|cookie|dsn|credential|authorization|access[_-]?key)["']?\s*[:=]\s*)(["'][^"'\r\n]*["']|[^,\s;}&\]\r\n]+)`)
+	// mcpURLCredentialPattern 隐去 URL authority 中的密码段（如 postgres://u:p@host）。
+	mcpURLCredentialPattern = regexp.MustCompile(`(?i)(://[^/\s:@]+:)[^@/\s]+(@)`)
+	// mcpBearerPattern 隐去常见 HTTP Authorization 凭据。
+	mcpBearerPattern = regexp.MustCompile(`(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+`)
+	// mcpJWTPattern 隐去未带键名的 JWT 三段式令牌。
+	mcpJWTPattern = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b`)
+	// mcpKnownTokenPattern 覆盖常见提供商令牌，防止它们嵌在普通键值中直接回显。
+	mcpKnownTokenPattern = regexp.MustCompile(`(?i)(?:\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}|\bgh[pousr]_[A-Za-z0-9]{16,}|\bgithub_pat_[A-Za-z0-9_]{20,}|\bAKIA[0-9A-Z]{16}\b|\bxox[baprs]-[A-Za-z0-9-]{10,})`)
+	// mcpPrivateKeyPattern 隐去 PEM 私钥正文，避免仅按键名扫描时漏掉多行内容。
+	mcpPrivateKeyPattern = regexp.MustCompile(`(?is)-----BEGIN [^\r\n-]*PRIVATE KEY-----.*?-----END [^\r\n-]*PRIVATE KEY-----`)
+)
+
+// isMCPSensitiveKey 判断环境变量或配置字段名是否属于凭据类字段。
+func isMCPSensitiveKey(key string) bool {
+	normalized := strings.ToLower(strings.Map(func(r rune) rune {
+		switch r {
+		case '_', '-', '.', '/', ' ', ':':
+			return -1
+		default:
+			return r
+		}
+	}, strings.TrimSpace(key)))
+	for _, marker := range []string{
+		"password", "passwd", "passphrase", "secret", "token", "apikey", "privatekey",
+		"jwt", "cookie", "dsn", "credential", "authorization", "accesskey", "signingkey",
+	} {
+		if strings.Contains(normalized, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// redactMCPText 只替换有明确凭据语义的片段，不对普通配置值做模糊截断。
+// 调用方已经执行正文大小校验；这里再次设边界，防止未来新增调用绕过大小闸门。
+func redactMCPText(text string) string {
+	if text == "" {
+		return text
+	}
+	if len(text) > maxMCPRedactionTextBytes {
+		return mcpRedactedValue
+	}
+	text = mcpPrivateKeyPattern.ReplaceAllString(text, mcpRedactedValue)
+	text = mcpURLCredentialPattern.ReplaceAllString(text, `${1}`+mcpRedactedValue+`${2}`)
+	text = mcpSensitiveKVPattern.ReplaceAllString(text, `${1}`+mcpRedactedValue)
+	text = mcpBearerPattern.ReplaceAllString(text, `${1} `+mcpRedactedValue)
+	text = mcpKnownTokenPattern.ReplaceAllString(text, mcpRedactedValue)
+	text = mcpJWTPattern.ReplaceAllString(text, mcpRedactedValue)
+	return text
+}
+
+// redactMCPValue 为环境变量单值设独立上限；超限值整体隐藏而非返回前缀。
+func redactMCPValue(value string) string {
+	if len(value) > maxMCPRedactionValueBytes {
+		return mcpRedactedValue
+	}
+	return redactMCPText(value)
+}
+
+// redactMCPEnvMap 复制并脱敏环境变量，不修改 service 返回的原始对象。
+func redactMCPEnvMap(env map[string]string) map[string]string {
+	if env == nil {
+		return nil
+	}
+	out := make(map[string]string, len(env))
+	for key, value := range env {
+		if isMCPSensitiveKey(key) {
+			out[key] = mcpRedactedValue
+			continue
+		}
+		out[key] = redactMCPValue(value)
+	}
+	return out
+}
+
+// redactMCPConfigFields 依据字段名和字段值同步脱敏表单字段投影。
+func redactMCPConfigFields(fields []map[string]any) []map[string]any {
+	if fields == nil {
+		return nil
+	}
+	out := make([]map[string]any, 0, len(fields))
+	for _, field := range fields {
+		copyField := make(map[string]any, len(field))
+		for key, value := range field {
+			copyField[key] = value
+		}
+		fieldKey, _ := field["key"].(string)
+		if isMCPSensitiveKey(fieldKey) {
+			copyField["value"] = mcpRedactedValue
+		} else if value, ok := field["value"].(string); ok {
+			copyField["value"] = redactMCPValue(value)
+		}
+		out = append(out, copyField)
+	}
+	return out
+}
+
+// redactMCPAny 递归处理配置校验结果中的自由形态文本，避免错误详情回显凭据。
+func redactMCPAny(value any, depth int) any {
+	if depth > 8 {
+		return mcpRedactedValue
+	}
+	switch v := value.(type) {
+	case string:
+		return redactMCPValue(v)
+	case []any:
+		out := make([]any, len(v))
+		for i := range v {
+			out[i] = redactMCPAny(v[i], depth+1)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for key, item := range v {
+			if isMCPSensitiveKey(key) {
+				out[key] = mcpRedactedValue
+				continue
+			}
+			out[key] = redactMCPAny(item, depth+1)
+		}
+		return out
+	default:
+		return value
+	}
+}
+
+// redactMCPConfigReadResult 复制配置读取结果，避免把原文和字段值直接透传给 MCP。
+func redactMCPConfigReadResult(result *service.ConfigReadResult) *service.ConfigReadResult {
+	if result == nil {
+		return nil
+	}
+	out := *result
+	out.Content = redactMCPText(result.Content)
+	out.Fields = redactMCPConfigFields(result.Fields)
+	if result.Validation != nil {
+		out.Validation, _ = redactMCPAny(result.Validation, 0).(map[string]any)
+	}
+	return &out
+}
+
+// redactMCPConfigDiff 复制配置 diff，并覆盖统一 diff 及两侧正文。
+func redactMCPConfigDiff(diff *service.ConfigDiff) *service.ConfigDiff {
+	if diff == nil {
+		return nil
+	}
+	out := *diff
+	out.UnifiedDiff = redactMCPText(diff.UnifiedDiff)
+	out.FromContent = redactMCPText(diff.FromContent)
+	out.ToContent = redactMCPText(diff.ToContent)
+	return &out
+}
+
+// redactMCPConfigVersions 仅处理版本元数据中可能由调用者填写的说明字段。
+func redactMCPConfigVersions(versions []service.ConfigVersion) []service.ConfigVersion {
+	if versions == nil {
+		return nil
+	}
+	out := make([]service.ConfigVersion, len(versions))
+	copy(out, versions)
+	for i := range out {
+		out[i].Message = redactMCPText(out[i].Message)
+	}
+	return out
+}
+
+// redactMCPFileVersionDiff 复制文件 diff，文件版本服务只返回统一 diff 文本。
+func redactMCPFileVersionDiff(diff *service.FileVersionDiff) *service.FileVersionDiff {
+	if diff == nil {
+		return nil
+	}
+	out := *diff
+	out.UnifiedDiff = redactMCPText(diff.UnifiedDiff)
+	return &out
+}
 
 // callContentTool 内容运维域统一入口：按域依次尝试，未命中返回 handled=false。
 func callContentTool(deps ToolDeps, p *service.AgentPrincipal, name, action string, args map[string]any) (ToolResult, bool) {
@@ -49,7 +237,7 @@ func buildReadTextResult(path string, content []byte) ToolResult {
 	if len(content) > mcpTextContentMaxBytes {
 		return toolErr(fmt.Sprintf("文件 %s 内容超过 512KiB 上限（当前 %d 字节），%s", path, len(content), ticketGuidance))
 	}
-	return toolOK(map[string]any{"path": path, "size": len(content), "content": string(content)})
+	return toolOK(map[string]any{"path": path, "size": len(content), "content": redactMCPText(string(content))})
 }
 
 // looksBinaryContent 判定内容是否为二进制：含 NUL 或非法 UTF-8 占比超阈值。

@@ -456,7 +456,7 @@ func CallTool(ctx context.Context, deps ToolDeps, p *service.AgentPrincipal, nam
 		if err != nil {
 			return toolForbidden(err)
 		}
-		return toolOK(list)
+		return toolOK(projectMCPInstances(list))
 
 	case "agent_get_instance":
 		id, e := requireID(args)
@@ -474,7 +474,7 @@ func CallTool(ctx context.Context, deps ToolDeps, p *service.AgentPrincipal, nam
 		// 仅在真正会把它序列化出去的 get_instance 路径附加，不塞回 ResolveInstanceTarget，
 		// 以免启停/命令等所有实例级动作都携带无用字段。
 		service.AttachCapabilities(inst)
-		return toolOK(inst)
+		return toolOK(projectMCPInstance(inst))
 
 	case "agent_get_instance_metrics":
 		id, e := requireID(args)
