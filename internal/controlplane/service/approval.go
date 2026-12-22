@@ -114,7 +114,7 @@ type SubmitApprovalParams struct {
 	Reason string
 }
 
-// SubmitApproval 提交一张审批票据；pending 期间重复提交返回**原票据**。
+// SubmitApproval 提交一张审批票据；待审期间仅同一主体重复提交可取回原票据。
 func (s *ApprovalService) SubmitApproval(p SubmitApprovalParams) (*model.ApprovalTicket, bool, error) {
 	if strings.TrimSpace(p.Reason) == "" {
 		// 没有理由的审批请求等于让批准人凭空判断，直接拒收。
@@ -170,22 +170,27 @@ func (s *ApprovalService) SubmitApproval(p SubmitApprovalParams) (*model.Approva
 	// 幂等：靠部分唯一索引 `ux_approval_tickets_pending`。
 	// 先查再插在并发下会双双插入，幂等当场破功——与 assistant_runs 幂等键同一个坑。
 	err = s.db.Create(ticket).Error
-	if err != nil {
-		if isUniqueViolation(err) {
-			// 已有同条件的 pending 票据：回读它，语义是「你之前提过，这就是那张」。
-			var existing model.ApprovalTicket
-			e2 := s.db.Where(
-				"applicant_user_id = ? AND action = ? AND target_type = ? AND target_id = ? AND payload_hash = ? AND status = ?",
-				p.ApplicantUserID, p.Action, p.TargetType, p.TargetID, hash, model.ApprovalStatusPending).
-				First(&existing).Error
-			if e2 == nil {
-				return &existing, false, nil
-			}
-			return nil, false, fmt.Errorf("提交审批失败: %w", err)
-		}
+	if err == nil {
+		return ticket, true, nil
+	}
+	if !isUniqueViolation(err) {
 		return nil, false, fmt.Errorf("提交审批失败: %w", err)
 	}
-	return ticket, true, nil
+
+	// 唯一索引只区分申请用户，不能据此认定是同一把令牌或同一申请渠道。
+	// 仅能确认主体的重试才复用原票；冲突时不披露已有票号或数据库约束。
+	if p.ApplicantUserID != 0 || strings.TrimSpace(p.TokenID) != "" {
+		var existing model.ApprovalTicket
+		lookupErr := s.db.Where("applicant_user_id = ? AND applicant_kind = ? AND token_id = ?",
+			p.ApplicantUserID, p.ApplicantKind, p.TokenID).
+			Where("action = ? AND target_type = ? AND target_id = ? AND payload_hash = ? AND status = ?",
+				p.Action, p.TargetType, p.TargetID, hash, model.ApprovalStatusPending).
+			First(&existing).Error
+		if lookupErr == nil && existing.TokenID == p.TokenID && existing.ApplicantKind == p.ApplicantKind {
+			return &existing, false, nil
+		}
+	}
+	return nil, false, errors.New("提交审批失败，请稍后重试")
 }
 
 // hashApprovalPayload 参数规范化后的 SHA-256（键排序，保证同内容同哈希）。

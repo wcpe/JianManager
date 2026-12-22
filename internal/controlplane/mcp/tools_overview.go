@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"strings"
 
@@ -26,7 +27,7 @@ func init() {
 		toolSpec{
 			Def: ToolDef{
 				Name:        "list_tasks",
-				Description: "列出当前用户可见的最近任务（部署、备份、批量操作等）。按创建者和资源 scope 收敛，看不到未授权任务。",
+				Description: "列出按创建者和资源范围收敛的最近任务摘要。可用返回的 taskId 查询详情，task_get 需另行授权。",
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -41,12 +42,12 @@ func init() {
 		toolSpec{
 			Def: ToolDef{
 				Name:        "list_alerts",
-				Description: "列出当前用户可见的未解决告警（按时间倒序），可按级别过滤；不会返回未授权目标。",
+				Description: "按时间倒序列出当前用户可见的未解决告警，可按级别过滤。仅返回规则编号与固定摘要，不含告警原文。",
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
 						"limit": map[string]any{"type": "number", "description": "返回条数上限，默认 10，最大 50"},
-						"level": map[string]any{"type": "string", "description": "按级别过滤：info / warning / critical；留空表示不限"},
+						"level": map[string]any{"type": "string", "description": "按级别过滤：info / warn / critical；留空表示不限"},
 					},
 				},
 			},
@@ -73,6 +74,17 @@ func assistantOwnerOf(p *service.AgentPrincipal) uint {
 	return p.SubjectUserID()
 }
 
+// 所有概览只投影固定错误，避免把底层查询或鉴权异常交给模型。
+func overviewResult(out any, err error) ToolResult {
+	if errors.Is(err, service.ErrAssistantForbidden) {
+		return toolForbidden(service.ErrAgentForbidden)
+	}
+	if err != nil {
+		return toolErr("概览查询失败")
+	}
+	return toolOK(out)
+}
+
 // execClusterOverview 集群概览（聚合值，不含逐台明细）。
 func execClusterOverview(_ context.Context, deps ToolDeps, p *service.AgentPrincipal, action string, _ map[string]any) ToolResult {
 	if _, err := service.CanDiscover(p, action); err != nil {
@@ -81,11 +93,7 @@ func execClusterOverview(_ context.Context, deps ToolDeps, p *service.AgentPrinc
 	if deps.AssistantOverview == nil {
 		return toolErr("概览查询服务不可用")
 	}
-	out, err := deps.AssistantOverview.ClusterOverviewForPrincipal(p)
-	if err != nil {
-		return toolErr(err.Error())
-	}
-	return toolOK(out)
+	return overviewResult(deps.AssistantOverview.ClusterOverviewForPrincipal(p))
 }
 
 // execListTasksBrief 任务摘要列表（按创建者、RBAC 和资源 scope 收敛）。
@@ -97,11 +105,7 @@ func execListTasksBrief(_ context.Context, deps ToolDeps, p *service.AgentPrinci
 		return toolErr("概览查询服务不可用")
 	}
 	limit := intArgClamped(args, "limit", 10, 50)
-	out, err := deps.AssistantOverview.ListTasksForPrincipal(p, limit, strings.TrimSpace(stringArg(args, "state")))
-	if err != nil {
-		return toolErr(err.Error())
-	}
-	return toolOK(out)
+	return overviewResult(deps.AssistantOverview.ListTasksForPrincipal(p, limit, strings.TrimSpace(stringArg(args, "state"))))
 }
 
 // execListAlertsBrief 未解决告警摘要列表。
@@ -113,11 +117,7 @@ func execListAlertsBrief(_ context.Context, deps ToolDeps, p *service.AgentPrinc
 		return toolErr("概览查询服务不可用")
 	}
 	limit := intArgClamped(args, "limit", 10, 50)
-	out, err := deps.AssistantOverview.ListAlertsForPrincipal(p, limit, strings.TrimSpace(stringArg(args, "level")))
-	if err != nil {
-		return toolErr(err.Error())
-	}
-	return toolOK(out)
+	return overviewResult(deps.AssistantOverview.ListAlertsForPrincipal(p, limit, strings.TrimSpace(stringArg(args, "level"))))
 }
 
 // execSystemOverview 系统总览（仅聚合，不返回目标明细）。
@@ -128,11 +128,7 @@ func execSystemOverview(_ context.Context, deps ToolDeps, p *service.AgentPrinci
 	if deps.AssistantOverview == nil {
 		return toolErr("概览查询服务不可用")
 	}
-	out, err := deps.AssistantOverview.SystemOverviewForPrincipal(p)
-	if err != nil {
-		return toolErr(err.Error())
-	}
-	return toolOK(out)
+	return overviewResult(deps.AssistantOverview.SystemOverviewForPrincipal(p))
 }
 
 // intArgClamped 读整数参数并夹到 [1, max]；缺省用 dflt。

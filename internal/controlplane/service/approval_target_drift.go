@@ -119,11 +119,7 @@ func CaptureTargetSnapshot(instances *InstanceService, nodes *NodeService, targe
 		if err != nil || inst == nil {
 			return nil
 		}
-		return snapshotToMap(TargetSnapshot{
-			Kind: "instance", ID: inst.ID, Name: inst.Name, NodeID: inst.NodeID,
-			Status: string(inst.Status), Version: instanceApprovalFingerprint(instances.db, inst),
-			VersionKind: fingerprintVersionKind, CapturedAt: now,
-		})
+		return captureInstanceTargetSnapshot(instances.db, inst, now)
 	case "node":
 		if nodes == nil {
 			return nil
@@ -140,6 +136,15 @@ func CaptureTargetSnapshot(instances *InstanceService, nodes *NodeService, targe
 	default:
 		return nil
 	}
+}
+
+// 复用刚刚完成授权和名称确认的实例，避免二次查询把变更后的归属误记为申请时证据。
+func captureInstanceTargetSnapshot(db *gorm.DB, inst *model.Instance, now string) map[string]any {
+	return snapshotToMap(TargetSnapshot{
+		Kind: "instance", ID: inst.ID, Name: inst.Name, NodeID: inst.NodeID,
+		Status: string(inst.Status), Version: instanceApprovalFingerprint(db, inst),
+		VersionKind: fingerprintVersionKind, CapturedAt: now,
+	})
 }
 
 // instanceApprovalFingerprint 计算实例「审批相关配置」的稳定指纹。

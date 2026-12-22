@@ -44,6 +44,14 @@ export const CAPABILITY_OPTIONS = [
   { value: 'instance.destructive', labelKey: 'agentTokens.capability.instanceDestructive', group: 'danger' },
 ] as const
 
+/** 个人令牌也复用上面的候选项；MCP 总览能力只在 Agent Token 签发时提供。 */
+export const AGENT_CAPABILITY_OPTIONS = [
+  ...CAPABILITY_OPTIONS,
+  { value: 'system.read', labelKey: 'agentTokens.capability.systemRead', group: 'read' },
+  { value: 'task.read', labelKey: 'agentTokens.capability.taskRead', group: 'read' },
+  { value: 'alert.read', labelKey: 'agentTokens.capability.alertRead', group: 'read' },
+] as const
+
 /** 新建 V2 Token 的默认能力：仅只读，服务端不隐式补能力。 */
 export const DEFAULT_CAPABILITIES = ['node.read', 'instance.read', 'observability.read'] as const
 

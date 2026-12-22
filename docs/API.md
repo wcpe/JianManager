@@ -4751,6 +4751,8 @@ Control Plane 内嵌 MCP 网关（最小 JSON-RPC over HTTP，无第三方 MCP S
 
 - **鉴权**：仅 Agent Token（`Authorization: Bearer jmat_...`）。人类 JWT **不能**充当 MCP 凭据（401）。
 - **授权**：一律取**每请求重建的 principal**（`middleware.AgentAuth` → `Authenticate`），不再有会话内的 principal 快照——Token 吊销、scope 或能力调整在**下一个请求**即生效。
+- **总览能力签发（FR-600 / FR-601）**：管理端 `GET /api/v1/agent/tokens/catalog` 和 Agent `GET /api/v1/agent/capabilities` 的 `groups` 提供 `system.read`（系统与集群总览）、`task.read`（任务简报）、`alert.read`（告警简报）三个独立只读选项。目录列出的是候选项，不表示已获授权。V2 旧 Token 不会自动增权；如需新增能力，应按最小范围重新签发，确认可用后再吊销旧 Token。受委托身份另受用户权限限制。
+- **简报字段**：`list_tasks` 和 `list_alerts` 最多返回 50 条。任务 `title` 使用类型说明，标准 UUID 另返回 `taskId` 供独立授权的 `task_get` 使用，数字 `id` 保持不变。告警 `rule` 只提供规则编号，`message` 使用固定摘要。查询错误不返回数据库异常正文。
 - **SSE 连接态**：仅**传输连接登记**（`/message` 必须把工具结果回推到 `/sse` 已建立的响应流），连接 id 沿用 `mcps_<hex>` 形态，连接断开即注销；它不是协议会话，不承载超时、并发上限或能力快照（ADR-096）。`/message` 对该 id 的校验只保证「连接存在且属于当前 Token」——不存在回 404 `CONN_GONE`（须重新连 `/sse`），不属于当前 Token 回 403。
 - **工具目录**（全量注册，永久禁区不注册）：
   - 基础（FR-389/395）：`agent_whoami`、`agent_list_nodes`、`agent_list_instances`、`agent_get_instance`、`agent_get_instance_metrics`、`agent_get_instance_logs`、`instance_start`、`instance_stop`、`instance_restart`、`node_maintenance_enter`、`node_maintenance_leave`
@@ -4768,6 +4770,8 @@ Control Plane 内嵌 MCP 网关（最小 JSON-RPC over HTTP，无第三方 MCP S
   - 二进制/Beacon 版本（FR-468，`instance.read`/`instance.write`）：`instance_binary_version_get`、`instance_binary_upgrade`、`instance_binary_rollback`
   - 崩溃诊断增强（FR-470，`observability.read`）：`instance_crash_trend`（既有 `instance_list_crash_snapshots` 同面）
   - 审批票据自查（FR-490~493，`instance.read`）：`approval_list`、`approval_get`、`approval_withdraw`
+  - 审批与确认（FR-492、FR-601）：`productionApprovalRequired` 标明生产是否需审，`operation` 标明读写类型；`confirmField` 与可选的 `confirmFields` 描述精确确认。两者可能同时要求，不可仅凭 `approvalMode=confirm` 判断免审。实例强制结束与删除、清理归档节点、文件删除、快照回滚均要求授权和精确确认；开发模式可免平台出票，生产模式还须人工审批。`awaiting_approval` 只代表申请已受理，内置助手本人确认后也可能待审。
+  - 自查限当前申请 Token；`approval_get`、`approval_withdraw` 以数字 `id` 查询。列表、详情和撤回返回票号、动作、目标、状态与时间等摘要，不展示冻结正文、任意执行结果或原始失败原因。下述文件传输凭据是成功详情的专用结果。
 - **实例日志查询 `agent_get_instance_logs`** 仅查询当前 Token 有权访问的实例 `id`，V2 需 `observability.read`。CP 联邦查询 Worker 的 VictoriaLogs，按时间倒序返回 `items`、`coverage`、`nextCursor`、`exhausted` 和 `sourceTag="federated"`。`exhausted` 表示当前视图的枚举是否结束，日志覆盖情况另见 `coverage`。
   - 首屏可选 `limit`（正整数，默认 50，超过 200 按 200 处理）、`from` 和 `to`（RFC3339，含起点、不含终点，可单独传入）、`filter`（LogsQL 过滤表达式，最多 8192 字节，不支持管道或注释）。例如 `{"id":1,"limit":2,"from":"2026-12-07T15:00:00Z","to":"2026-12-07T16:00:00Z","filter":"ERROR"}`。
   - `nextCursor` 非空时，用同一 Token 传 `{"id":1,"cursor":"<上一页的 nextCursor 原值>"}` 即可续页。省略的 `limit`、`from`、`to`、`filter` 沿用原视图，显式指定的条件须一致。更换实例、主体、查询条件或使用无效游标会报错。视图失效后需重新查询首屏。
@@ -5091,7 +5095,9 @@ Control Plane 内嵌 MCP 网关（最小 JSON-RPC over HTTP，无第三方 MCP S
 
 新增只读工具：`cluster_overview`、`list_tasks`、`list_alerts`、`system_overview`。Agent Token、OAuth 和助手委托统一按调用者 subject 计算：用户 RBAC 决定可见资源，持久化 Agent Token 的 instance/node scope 进一步取交集。任务与告警摘要分别需要 `task.read` / `alert.read` RBAC 节点；输出只包含有界聚合和固定摘要。
 
-MCP `tools/list` 的 annotations 和助手工具目录由 `AgentActionDescriptor` 派生风险级别、审批模式、输出分类、资源类型、能力和所需 RBAC 权限。开发模式只绕过审批出票，仍要求有效身份、scope、能力和危险操作精确确认；配置、文件、插件和 secret 的实际敏感投影属于后续治理批次。
+MCP `tools/list` 的 annotations 和助手工具目录由 `AgentActionDescriptor` 派生风险级别、审批模式、输出分类、资源类型、能力和所需 RBAC 权限。开发模式只跳过平台审批出票，身份、scope、能力、参数与危险操作确认仍生效。V2 的两项总览需要 `system.read`，任务与告警简报分别需要 `task.read` 和 `alert.read`，不是仅凭 `instance.read` 即可查询。`system_overview` 还需要用户同时具有任务和告警读取权限。
+
+**MCP 只读输出**：`agent_list_instances`、`agent_get_instance`、`instance_search` 只提供实例标识、类型、状态、进程、端口、标签与能力等运维字段，不再返回工作目录、启动命令、搭建参数和原始环境。`instance_get_env` 遮盖敏感键和超过 64 KiB 的单值。`config_read`、`config_versions`、`config_diff`、`file_read_text`、`file_diff` 对正文、字段、校验信息、版本说明或差异中的常见凭据使用 `[REDACTED]`。文本识别不保证覆盖任意格式；遮盖结果仅供查看，不应作为原文回写。授权规则和接口路径不变。
 
 ### MCP 排查只读诊断（FR-611，开发中）
 

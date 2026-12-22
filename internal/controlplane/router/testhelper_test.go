@@ -369,8 +369,9 @@ func setupTestRouterFull(db *gorm.DB, pool *cpgrpc.ClientPool, beaconSync *servi
 		Node:     svcs.Node,
 		// 实例日志走联邦查询（真源在 Worker 的 VL）。测试未注入协调器时
 		// agent_get_instance_logs 返回「日志服务不可用」——与未配置时的行为一致。
-		LogCoord: svcs.LogCoord,
-		Agent:    agentTok,
+		LogCoord:          svcs.LogCoord,
+		Agent:             agentTok,
+		AssistantOverview: service.NewAssistantOverviewService(db, authzSvc),
 	}, svcs.AgentCallLog)
 	return Setup(svcs, jwtCfg.Secret)
 }

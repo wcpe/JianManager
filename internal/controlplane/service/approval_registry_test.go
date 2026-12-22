@@ -41,6 +41,14 @@ func TestApprovalRegistry_CoversPrdNamedBypassHoles(t *testing.T) {
 	require.Contains(t, approvalRequiredActions, "instance_snapshot_rollback")
 }
 
+// TestApprovalRegistryKillRequiresApproval 强制结束不能因名称不同而沿用免审动作的策略。
+func TestApprovalRegistryKillRequiresApproval(t *testing.T) {
+	name, required := AgentActionNeedsApproval(AgentActionInstanceKill)
+	require.True(t, required)
+	require.Equal(t, "instance_kill", name)
+	require.NotEmpty(t, ApprovalDecisionFor(name))
+}
+
 // TestApprovalRegistry_StopRequiresButStartDoesNot **按 action 粒度**的核心断言。
 //
 // 三者同属 write，但只有 stop 需审。若实现退化成「按 Operation 分类」，这条会红。

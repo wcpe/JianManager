@@ -59,7 +59,12 @@ type AgentActionDescriptor struct {
 	HTTPMethod      string
 	HTTPPath        string
 	HTTPInContract  bool
-	RequiresConfirm bool // destructive 操作须服务端精确确认参数
+	RequiresConfirm bool // 工具要求精确确认目标，与平台审批相互独立
+	ConfirmField    string
+	// ConfirmFields 仅在有多种等价确认方式时提供，首项作为兼容的 ConfirmField。
+	ConfirmFields []string
+	// ProductionApprovalRequired 描述生产策略，不随开发模式或助手本人确认而变化。
+	ProductionApprovalRequired bool
 
 	// Summary 是一句话摘要，供 MCP tool Description 使用。
 	Summary string
@@ -110,22 +115,23 @@ func (d AgentActionDescriptor) WithDerivedMetadata() AgentActionDescriptor {
 			d.RiskLevel = "medium"
 		}
 	}
+	// 确认只决定兼容字段的展示优先级，不替代生产审批。登记表使用去掉入口前缀的工具名。
+	need, err := ClassifyApprovalRequirement(strings.TrimPrefix(d.Action, "agent."), d.Operation == AgentOperationWrite || d.IsDestructive())
+	d.ProductionApprovalRequired = err == nil && need.Required
+	if len(d.ConfirmFields) > 0 {
+		d.ConfirmFields = append([]string(nil), d.ConfirmFields...)
+		d.ConfirmField = d.ConfirmFields[0]
+	}
 	if d.ApprovalMode == "" {
 		switch {
-		case d.Operation == AgentOperationRead:
-			d.ApprovalMode = "none"
 		case d.RequiresConfirm:
 			d.ApprovalMode = "confirm"
+		case d.IsReadOnly():
+			d.ApprovalMode = "none"
+		case d.ProductionApprovalRequired:
+			d.ApprovalMode = "approval"
 		default:
-			// action catalog 使用 agent.xxx 命名，审批登记表使用 MCP 工具名；
-			// 统一去掉入口前缀后再判定，避免需审 action 被错误投影成 direct。
-			approvalName := strings.TrimPrefix(d.Action, "agent.")
-			need, err := ClassifyApprovalRequirement(approvalName, true)
-			if err == nil && need.Required {
-				d.ApprovalMode = "approval"
-			} else {
-				d.ApprovalMode = "direct"
-			}
+			d.ApprovalMode = "direct"
 		}
 	}
 	if d.OutputClass == "" {
@@ -315,7 +321,7 @@ var capabilityDomainActions = []AgentActionDescriptor{
 	{Action: AgentActionNodeListArchived, V2Capability: AgentCapabilityNodeRead, ResourceType: AgentResourceNode, Operation: AgentOperationRead,
 		Summary: "列出已归档节点"},
 	{Action: AgentActionNodePurgeArchived, V2Capability: AgentCapabilityNodeDestructive, ResourceType: AgentResourceNode, Operation: AgentOperationDestructive, RequiresConfirm: true,
-		Summary: "永久清除已归档节点（不可恢复）"},
+		ConfirmField: "confirmNodeName", Summary: "永久清除已归档节点（不可恢复）"},
 	{Action: AgentActionInstanceSearch, V2Capability: AgentCapabilityInstanceRead, ResourceType: AgentResourceInstance, Operation: AgentOperationRead,
 		Summary: "在 Token scope 内搜索实例"},
 	{Action: AgentActionInstanceGetEnv, V2Capability: AgentCapabilityInstanceRead, ResourceType: AgentResourceInstance, Operation: AgentOperationRead,
@@ -363,7 +369,7 @@ var capabilityDomainActions = []AgentActionDescriptor{
 	{Action: AgentActionInstanceGroupUpdate, V2Capability: AgentCapabilityInstanceWrite, ResourceType: AgentResourceInstance, Operation: AgentOperationWrite,
 		Summary: "更新实例分组"},
 	{Action: AgentActionInstanceGroupDelete, V2Capability: AgentCapabilityInstanceWrite, ResourceType: AgentResourceInstance, Operation: AgentOperationDestructive, RequiresConfirm: true,
-		Summary: "删除实例分组（不可恢复）"},
+		ConfirmField: "confirmGroupName", Summary: "删除实例分组（不可恢复）"},
 	{Action: AgentActionInstanceGroupAddMembers, V2Capability: AgentCapabilityInstanceWrite, ResourceType: AgentResourceInstance, Operation: AgentOperationWrite,
 		Summary: "向实例分组添加成员"},
 	{Action: AgentActionInstanceGroupRemoveMembers, V2Capability: AgentCapabilityInstanceWrite, ResourceType: AgentResourceInstance, Operation: AgentOperationWrite,
@@ -392,9 +398,9 @@ var capabilityDomainActions = []AgentActionDescriptor{
 	{Action: AgentActionInstanceBatch, V2Capability: AgentCapabilityInstanceLife, ResourceType: AgentResourceInstance, Operation: AgentOperationWrite,
 		Summary: "批量下发实例生命周期操作"},
 	{Action: AgentActionInstanceKill, V2Capability: AgentCapabilityInstanceDestructive, ResourceType: AgentResourceInstance, Operation: AgentOperationDestructive, RequiresConfirm: true,
-		Summary: "强制终止实例（不保证优雅退出）"},
+		ConfirmField: "confirmInstanceName", Summary: "强制终止实例（不保证优雅退出）"},
 	{Action: AgentActionInstanceDelete, V2Capability: AgentCapabilityInstanceDestructive, ResourceType: AgentResourceInstance, Operation: AgentOperationDestructive, RequiresConfirm: true,
-		Summary: "删除实例（不可恢复）"},
+		ConfirmField: "confirmInstanceName", Summary: "删除实例（不可恢复）"},
 }
 
 func init() {
@@ -412,7 +418,8 @@ var networkDomainActions = []AgentActionDescriptor{
 	{Action: AgentActionNetworkRead, V2Capability: AgentCapabilityInstanceRead, ResourceType: AgentResourceInstance, Operation: AgentOperationRead},
 	{Action: AgentActionNetworkCreate, V2Capability: AgentCapabilityInstanceWrite, ResourceType: AgentResourceInstance, Operation: AgentOperationWrite},
 	{Action: AgentActionNetworkUpdate, V2Capability: AgentCapabilityInstanceWrite, ResourceType: AgentResourceInstance, Operation: AgentOperationWrite},
-	{Action: AgentActionNetworkDelete, V2Capability: AgentCapabilityInstanceWrite, ResourceType: AgentResourceInstance, Operation: AgentOperationDestructive, RequiresConfirm: true},
+	{Action: AgentActionNetworkDelete, V2Capability: AgentCapabilityInstanceWrite, ResourceType: AgentResourceInstance, Operation: AgentOperationDestructive, RequiresConfirm: true,
+		ConfirmField: "confirmName"},
 	{Action: AgentActionNetworkAddMembers, V2Capability: AgentCapabilityInstanceWrite, ResourceType: AgentResourceInstance, Operation: AgentOperationWrite},
 	{Action: AgentActionNetworkRemoveMember, V2Capability: AgentCapabilityInstanceWrite, ResourceType: AgentResourceInstance, Operation: AgentOperationWrite},
 	{Action: AgentActionTopologyGet, V2Capability: AgentCapabilityInstanceRead, ResourceType: AgentResourceInstance, Operation: AgentOperationRead},
@@ -493,7 +500,8 @@ func init() {
 var snapshotDomainActions = []AgentActionDescriptor{
 	{Action: AgentActionInstanceSnapshotList, V2Capability: AgentCapabilityInstanceRead, ResourceType: AgentResourceInstance, Operation: AgentOperationRead},
 	{Action: AgentActionInstanceSnapshotCreate, V2Capability: AgentCapabilityInstanceWrite, ResourceType: AgentResourceInstance, Operation: AgentOperationWrite},
-	{Action: AgentActionInstanceSnapshotRollback, V2Capability: AgentCapabilityInstanceWrite, ResourceType: AgentResourceInstance, Operation: AgentOperationWrite},
+	{Action: AgentActionInstanceSnapshotRollback, V2Capability: AgentCapabilityInstanceWrite, ResourceType: AgentResourceInstance, Operation: AgentOperationWrite, RequiresConfirm: true,
+		ConfirmFields: []string{"confirmSnapshotId", "confirmName"}},
 }
 
 func init() {
@@ -516,7 +524,7 @@ var botDomainActions = []AgentActionDescriptor{
 	{Action: AgentActionBotSendCommand, V2Capability: AgentCapabilityBotManage, ResourceType: AgentResourceBot, Operation: AgentOperationWrite,
 		Summary: "向 Bot 下发指令"},
 	{Action: AgentActionBotDelete, V2Capability: AgentCapabilityBotManage, ResourceType: AgentResourceBot, Operation: AgentOperationDestructive,
-		Summary: "删除 Bot（不可恢复）"},
+		RequiresConfirm: true, ConfirmField: "confirmBotName", Summary: "删除 Bot（不可恢复）"},
 
 	// 模板不绑定实例：ResourceType=none，仅由 capability 把关（持 bot.load 即可管理全部模板）。
 	{Action: AgentActionLoadTestTemplateList, V2Capability: AgentCapabilityBotRead, ResourceType: AgentResourceNone, Operation: AgentOperationRead,
@@ -528,7 +536,7 @@ var botDomainActions = []AgentActionDescriptor{
 	{Action: AgentActionLoadTestTemplateUpdate, V2Capability: AgentCapabilityBotLoad, ResourceType: AgentResourceNone, Operation: AgentOperationWrite,
 		Summary: "更新压测模板"},
 	{Action: AgentActionLoadTestTemplateDelete, V2Capability: AgentCapabilityBotLoad, ResourceType: AgentResourceNone, Operation: AgentOperationDestructive,
-		Summary: "删除压测模板（不可恢复）"},
+		RequiresConfirm: true, ConfirmField: "confirmTemplateName", Summary: "删除压测模板（不可恢复）"},
 
 	{Action: AgentActionLoadTestRunCreate, V2Capability: AgentCapabilityBotLoad, ResourceType: AgentResourceInstance, Operation: AgentOperationWrite,
 		Summary: "创建压测运行"},
@@ -581,9 +589,16 @@ func init() {
 		AgentActionFileRollback, AgentActionFileIssueTransferTicket,
 		AgentActionPluginDeployFromAsset, AgentActionPluginToggle,
 	)
-	registerAgentInstanceActions(AgentCapabilityInstanceContent, AgentOperationDestructive,
-		AgentActionFileDelete, AgentActionPluginDelete,
-	)
+	for action, field := range map[string]string{
+		AgentActionFileDelete:   "confirmPath",
+		AgentActionPluginDelete: "confirmName",
+	} {
+		agentActionCatalog[action] = AgentActionDescriptor{
+			Action: action, V2Capability: AgentCapabilityInstanceContent, ResourceType: AgentResourceInstance,
+			Operation: AgentOperationDestructive, RequiresConfirm: true, ConfirmField: field,
+			Summary: agentActionFallbackSummary(action, AgentOperationDestructive),
+		}
+	}
 	registerAgentInstanceActions(AgentCapabilityInstanceConfigure, AgentOperationWrite,
 		AgentActionConfigWriteText, AgentActionConfigWriteFields, AgentActionConfigRollback,
 	)
