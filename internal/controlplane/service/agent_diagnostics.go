@@ -744,3 +744,14 @@ func trimDiagnosticsSummary(out *InstanceProblemSummary) {
 }
 
 func _agentDiagnosticsKeepSanitizer(value string) string { return sanitizeSummary(value) }
+
+// idSet 将 ID 列表收敛为成员集合；空列表返回空集合而非 nil 语义的全量。
+func idSet(ids []uint) map[uint]struct{} {
+	set := make(map[uint]struct{}, len(ids))
+	for _, id := range ids {
+		if id != 0 {
+			set[id] = struct{}{}
+		}
+	}
+	return set
+}
