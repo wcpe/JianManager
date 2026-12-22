@@ -39,21 +39,25 @@ beforeAll(() => {
   }
 })
 
-/** 
+/**
  * 部署流程测试壳：渲染对话框 + 一个由 useInstances() 驱动的实例名列表 + Toaster。
  * 部署成功后 useProvisionServer 失效 ['instances']，列表重取应出现新实例（集合联动），
  * 且对话框 onClose 后卸载——两者共同构成「部署成功」的强信号。
+ *
+ * onReopenReady 把「重新打开」入口交给测试：入口由本组件的状态闭包产生（不能在组件里给
+ * 模块级变量赋值，react-hooks/globals 会把它判成对全局变量的越界改写）。
  */
-function DeployHarness() {
+function DeployHarness({ onReopenReady }: { onReopenReady?: (reopen: () => void) => void }) {
   const [open, setOpen] = useState(true)
   // 打开计数器：仅用于测试「关闭后重新打开」时给对话框一个新 key，
   // 让它真正重新挂载（否则关闭只是卸载，重新打开无法复现用户的第二次操作）。
   const [session, setSession] = useState(0)
   const { data: instances } = useInstances()
-  reopenRef = () => {
+  // 入口在每次渲染时重新生成并交给测试；没有 onReopenReady 的场景（其余用例）不受影响。
+  onReopenReady?.(() => {
     setSession((value) => value + 1)
     setOpen(true)
-  }
+  })
   return (
     <div>
       <ul aria-label="instances-list">
@@ -66,9 +70,6 @@ function DeployHarness() {
     </div>
   )
 }
-
-/** 最近一次渲染的 DeployHarness 的重新打开入口（测试内单实例渲染，故用模块级引用即可）。 */
-let reopenRef: () => void = () => {}
 
 /** 通过 Combobox 选项选择一个已知值：点触发器（按当前显示文案）→ 点选项。 */
 async function pickCombo(
@@ -253,13 +254,15 @@ describe('ProvisionServerDialog（mock 假后端，部署流程）', () => {
     const user = userEvent.setup()
     loginMockUser()
     const payloads: Record<string, unknown>[] = []
+    // 由测试壳提供「重新打开」入口（组件内不能写模块级变量，见 DeployHarness 注释）。
+    let reopenDialog: () => void = () => {}
     server.use(
       http.post(API('/instances/provision/server'), async ({ request }) => {
         payloads.push(await request.json() as Record<string, unknown>)
         return HttpResponse.json({ instance: { id: 910, name: 'probe-flag' }, taskId: 'task-probe-flag' }, { status: 201 })
       }),
     )
-    renderWithProviders(<DeployHarness />)
+    renderWithProviders(<DeployHarness onReopenReady={(reopen) => { reopenDialog = reopen }} />)
 
     await screen.findByText('一键搭建后端子服')
     const toggle = screen.getByRole('checkbox', { name: '自动安装并接入 ServerProbe' })
@@ -276,7 +279,7 @@ describe('ProvisionServerDialog（mock 假后端，部署流程）', () => {
     // 提交成功后对话框关闭：重新打开一次再验「显式取消勾选」。
     // 必须传 false（不是省略字段，免得后端把缺省当 true）。
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
-    reopenRef()
+    reopenDialog()
     await screen.findByRole('dialog')
     const toggleAgain = await screen.findByRole('checkbox', { name: '自动安装并接入 ServerProbe' })
     // 关闭即复位：重新打开时回到默认勾选。
