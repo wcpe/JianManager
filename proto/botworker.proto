@@ -5,7 +5,7 @@ package botworker;
 option go_package = "github.com/wcpe/JianManager/proto/botworkerpb";
 
 // BotWorkerService 定义 Worker Node 与 Bot Worker 子进程之间的 gRPC 一等契约
-// （ADR-115，取代 ADR-006 的 stdin/stdout JSON 行协议传输层）。
+// （原生 gRPC 轨，取代 stdin/stdout JSON 行协议传输层）。
 //
 // 传输形态：Worker spawn bot-worker 二进制（--grpc-socket=<unix path>），
 // bot-worker 为 gRPC 服务端、Worker 为客户端，unix domain socket 同机通信。
@@ -32,7 +32,7 @@ service BotWorkerService {
   // SetBehavior 切换行为（原 set-behavior）。
   rpc SetBehavior(SetBehaviorRequest) returns (SetBehaviorResponse);
   // SendCommand 发送聊天/命令（原 send-command）。响应仅表示调用未同步失败，
-  // 不代表服务器接受或产生业务效果（ADR-075 语义不变）。
+  // 不代表服务器接受或产生业务效果（命令成功仅表示发送未同步失败）。
   rpc SendCommand(SendCommandRequest) returns (SendCommandResponse);
   // ApplyCommandSchedules 下发冻结命令计划（原 command-schedule + command-schedule-accepted）。
   rpc ApplyCommandSchedules(ApplyCommandSchedulesRequest) returns (ApplyCommandSchedulesResponse);
@@ -452,7 +452,7 @@ message ActionEventPayload {
   ActionErrorCode error_code = 8;
   string message = 9;
   string correlation_token = 10;
-  string result_json = 11; // ≤16KiB，超限截断语义见 ADR-075
+  string result_json = 11; // ≤16KiB，超限截断摘要并标记 truncated
   int64 duration_ms = 12;
   int64 observed_at_unix_ms = 13;
 }

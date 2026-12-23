@@ -1083,7 +1083,7 @@ func runWorker() {
 				return botdist.RefreshNodeModulesLink(distDir, runtimeMgr.RootDir())
 			},
 			DepsPrecheck: botdist.CheckDeps,
-			// ADR-077 双轨：grpc 模式直接 spawn 二进制，node 解析/依赖预检在 manager 内自动跳过。
+			// 双轨：grpc 模式直接 spawn 二进制，node 解析/依赖预检在 manager 内自动跳过。
 			Mode:       cfg.BotWorker.Mode,
 			BinaryPath: cfg.BotWorker.Binary,
 		})

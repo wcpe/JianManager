@@ -765,7 +765,7 @@ func (m *Manager) startGRPCLocked(ctx context.Context) error {
 }
 
 // spawnGRPCLocked spawn grpc 轨子进程：无 stdin/stdout 协议管道——
-// stdout 与 stderr 合并进取证尾巴（ADR-077 日志解放红利，stdout 不再是协议通道）。
+// stdout 与 stderr 合并进取证尾巴（grpc 轨 stdout 不再是协议通道，可自由输出日志）。
 func (m *Manager) spawnGRPCLocked(ctx context.Context, binaryPath string, args []string) (*tailBuffer, error) {
 	cmd := exec.CommandContext(ctx, binaryPath, args...)
 	if len(m.extraEnv) > 0 {
