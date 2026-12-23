@@ -53,6 +53,7 @@ import (
 	"github.com/wcpe/JianManager/internal/worker/setup"
 	"github.com/wcpe/JianManager/internal/worker/tunnel"
 	"github.com/wcpe/JianManager/internal/worker/ws"
+	"github.com/wcpe/JianManager/internal/worker/worldbackup"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
 
@@ -1047,6 +1048,11 @@ func runWorker() {
 	artifactCache.SetCap(cfg.ArtifactCache.MaxBytes)
 	workerServer.SetArtifactCache(artifactCache)
 	slog.Info("节点制品缓存已启用", "dir", root.ArtifactCacheDir(), "maxBytes", cfg.ArtifactCache.MaxBytes)
+	if cleaned, cleanupErr := worldbackup.CleanupOrphans(root.Abs("var")); cleanupErr != nil {
+		slog.Warn("世界备份暂存孤儿清理未完成", "cleaned", cleaned, "error", cleanupErr)
+	} else if cleaned > 0 {
+		slog.Info("世界备份暂存孤儿已清理", "cleaned", cleaned)
+	}
 
 	// Bot 管理器：按需 spawn bot-worker(Node) 子进程，经 stdin/stdout IPC 管理 Mineflayer Bot。
 	// 入口脚本解析顺序（迁移后口径）：

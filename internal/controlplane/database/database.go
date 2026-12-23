@@ -404,6 +404,9 @@ func AutoMigrate(db *gorm.DB) error {
 	if err := migrateArtifactCatalogDigestIndex(db); err != nil {
 		return err
 	}
+	if err := migrateReleaseManifestOwnerDigestIndex(db); err != nil {
+		return err
+	}
 	// §5.2 / §6.1：助手 run 的两个部分唯一索引（单会话单活跃 run、提交幂等键）。
 	// 必须在 AutoMigrate 建出 assistant_runs 之后执行。
 	if err := migrateAssistantRunUniqueIndexes(db); err != nil {
@@ -1453,6 +1456,29 @@ func migrateScalarText(v any) string {
 	default:
 		return fmt.Sprintf("%v", value)
 	}
+}
+
+const releaseManifestOwnerDigestIndexName = "uniq_release_manifest_owner_digest"
+
+func migrateReleaseManifestOwnerDigestIndex(db *gorm.DB) error {
+	if !db.Migrator().HasTable(&model.ReleaseManifest{}) {
+		return nil
+	}
+	m := db.Migrator()
+	for _, legacy := range []string{"uni_release_manifests_digest", "idx_release_manifests_digest", "uix_release_manifests_digest"} {
+		if m.HasIndex(&model.ReleaseManifest{}, legacy) {
+			if err := m.DropIndex(&model.ReleaseManifest{}, legacy); err != nil {
+				return fmt.Errorf("删除清单全局摘要唯一索引失败: %w", err)
+			}
+		}
+	}
+	if m.HasIndex(&model.ReleaseManifest{}, releaseManifestOwnerDigestIndexName) {
+		return nil
+	}
+	if err := m.CreateIndex(&model.ReleaseManifest{}, releaseManifestOwnerDigestIndexName); err != nil {
+		return fmt.Errorf("创建清单归属摘要唯一索引失败: %w", err)
+	}
+	return nil
 }
 
 // dynamicGormLogger 让 GORM 的 SQL 日志跟随调试开关（FIX-7）。

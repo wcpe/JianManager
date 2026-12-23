@@ -105,6 +105,9 @@ func (s *ArtifactCatalogService) CheckLocalAssets(ctx context.Context) error {
 				info, err := os.Stat(s.assets.AbsPath(a))
 				if err != nil || !info.Mode().IsRegular() || info.Size() != a.Size {
 					s.assets.unavailable.Store(a.ID, struct{}{})
+				} else {
+					// 同一进程重复启动检查时，文件恢复后必须清除旧的派生缺失标记。
+					s.assets.unavailable.Delete(a.ID)
 				}
 			}
 			return nil

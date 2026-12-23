@@ -9,6 +9,7 @@ import (
 	"strconv"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 
 	"github.com/wcpe/JianManager/internal/controlplane/service"
@@ -23,6 +24,7 @@ func (h worldBackupHandler) register(rg *gin.RouterGroup) {
 	group := rg.Group("/instances/:id/world-backups")
 	group.GET("/policy", h.scoped("backup.read", h.policy))
 	group.GET("/runs", h.scoped("backup.read", h.runs))
+	group.GET("/runs/:runId", h.scoped("backup.read", h.run))
 	group.PUT("/policy", h.scoped("backup.write", h.putPolicy))
 	group.POST("/runs", h.scoped("backup.write", h.start))
 }
@@ -89,16 +91,40 @@ func (h worldBackupHandler) start(c *gin.Context, id uint) {
 func (h worldBackupHandler) runs(c *gin.Context, id uint) {
 	page, e1 := strconv.Atoi(c.DefaultQuery("page", "1"))
 	size, e2 := strconv.Atoi(c.DefaultQuery("pageSize", "20"))
-	if e1 != nil || e2 != nil || page < 1 || size < 1 || size > 100 || page-1 > math.MaxInt/size {
+	state := c.Query("state")
+	if e1 != nil || e2 != nil || page < 1 || size < 1 || size > 100 || page-1 > math.MaxInt/size || (state != "" && !validWorldBackupState(state)) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST"})
 		return
 	}
-	result, err := h.svc.ListRuns(id, page, size)
+	result, err := h.svc.ListRuns(id, page, size, state)
 	if err != nil {
 		worldBackupError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, result)
+}
+
+func (h worldBackupHandler) run(c *gin.Context, id uint) {
+	runID := c.Param("runId")
+	if _, err := uuid.Parse(runID); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST"})
+		return
+	}
+	run, err := h.svc.GetRun(id, runID)
+	if err != nil {
+		worldBackupError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, run)
+}
+
+func validWorldBackupState(state string) bool {
+	switch state {
+	case "pending", "running", "succeeded", "failed", "interrupted":
+		return true
+	default:
+		return false
+	}
 }
 
 func worldBackupError(c *gin.Context, err error) {

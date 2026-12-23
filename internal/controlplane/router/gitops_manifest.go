@@ -14,8 +14,8 @@ import (
 )
 
 func registerGitOpsManifest(protected *gin.RouterGroup, svc *gitops.ManifestService, authz *service.AuthzService, audit *service.AuditService) {
-	read := protected.Group("/gitops", middleware.RequirePerm("workspace.read"), middleware.RequirePerm("release.read"))
-	write := read.Group("", middleware.RequirePerm("release.write"), middleware.RequirePerm("workspace.write"))
+	read := protected.Group("/gitops", manifestAudit(audit), middleware.RequirePerm("release.read"))
+	write := read.Group("", middleware.RequirePerm("release.write"))
 	read.GET("/manifests", func(c *gin.Context) {
 		if !manifestQueryClean(c, "environment", "state", "page", "pageSize") {
 			manifestError(c, gitops.ErrInvalidRequest)
@@ -88,7 +88,7 @@ func registerGitOpsManifest(protected *gin.RouterGroup, svc *gitops.ManifestServ
 			manifestError(c, err)
 			return
 		}
-		c.Set("manifestCreatedID", result.Manifest.ID)
+		c.Set(manifestAuditTarget, strconv.FormatUint(uint64(result.Manifest.ID), 10))
 		status := http.StatusCreated
 		if result.Reused {
 			status = http.StatusOK
@@ -131,7 +131,42 @@ func registerGitOpsManifest(protected *gin.RouterGroup, svc *gitops.ManifestServ
 		}
 		c.JSON(http.StatusOK, out)
 	})
-	_ = audit
+}
+
+const (
+	manifestAuditTarget = "gitopsManifestTarget"
+	manifestAuditError  = "gitopsManifestError"
+)
+
+func manifestAudit(audit *service.AuditService) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		c.Next()
+		if audit == nil || c.Request.Method != http.MethodPost {
+			return
+		}
+		action, targetType := "", "release_manifest"
+		switch c.FullPath() {
+		case "/api/v1/gitops/manifests":
+			action = "gitops.manifest.create"
+		case "/api/v1/gitops/manifests/:id/verify":
+			action = "gitops.manifest.verify"
+		case "/api/v1/gitops/manifests/:id/supersede":
+			action = "gitops.manifest.supersede"
+		default:
+			return
+		}
+		target := c.GetString(manifestAuditTarget)
+		if target == "" {
+			target = c.Param("id")
+		}
+		status := c.Writer.Status()
+		code := c.GetString(manifestAuditError)
+		if status == http.StatusForbidden {
+			code = "FORBIDDEN"
+		}
+		audit.RecordResultSafe(currentUserID(c), action, targetType, target, marshalAuditDetail(gin.H{"status": status}), c.ClientIP(), status < 400, code)
+	}
 }
 
 func manifestTargetCheck(c *gin.Context, authz *service.AuthzService) func(uint) bool {
@@ -175,6 +210,7 @@ func manifestQueryClean(c *gin.Context, allowed ...string) bool {
 
 func manifestError(c *gin.Context, err error) {
 	code := gitops.ErrorCode(err)
+	c.Set(manifestAuditError, string(code))
 	status := http.StatusBadGateway
 	switch code {
 	case gitops.ErrInvalidRequest:

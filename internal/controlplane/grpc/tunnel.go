@@ -117,6 +117,7 @@ type nodeChannel struct {
 func (c nodeChannel) route(method string) (grpc.ClientConnInterface, error) {
 	// 备份与恢复会读取或覆盖大量持久数据，只允许经 TLS、回环或显式受信内网连接。
 	sensitive := method == workerpb.WorkerService_CreateBackup_FullMethodName ||
+		method == workerpb.WorkerService_CreateWorldBackup_FullMethodName ||
 		method == workerpb.WorkerService_RestoreBackup_FullMethodName ||
 		method == workerpb.WorkerService_TestStorageBackend_FullMethodName
 	if !sensitive {
