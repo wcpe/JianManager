@@ -64,6 +64,28 @@ func seedNode(t *testing.T, db *gorm.DB, name, host, secret string) string {
 	return n.UUID
 }
 
+// 重新注册不能沿用上一进程的重推冷却，旧装配仍回退到普通入口。
+func TestRegister_ResyncAfterWorkerRestart(t *testing.T) {
+	h, db, _ := newIdentityRegisterHandler(t)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, pool.Close()) })
+	require.NoError(t, db.AutoMigrate(&model.NodeStartupProgress{}))
+	id := seedNode(t, db, "edge", "127.0.0.1", "test-secret")
+	var ordinary, immediate []string
+	h.SetResyncTrigger(func(node string) { ordinary = append(ordinary, node) })
+	register := func() {
+		t.Helper()
+		_, err := h.Register(ctxWithIdentity(id, "test-secret"), regReqHost("edge", "127.0.0.1"))
+		require.NoError(t, err)
+	}
+	register()
+	h.SetResyncTriggerNow(func(node string) { immediate = append(immediate, node) })
+	register()
+	require.Equal(t, []string{id}, immediate)
+	require.Equal(t, []string{id}, ordinary)
+}
+
 // TestRegister_UUIDProof_Reregisters 升级后 Worker 持 uuid+secret 重注册：按 UUID 命中、更新 host/port、放行。
 func TestRegister_UUIDProof_Reregisters(t *testing.T) {
 	h, db, _ := newIdentityRegisterHandler(t)

@@ -19,6 +19,7 @@
 ## 索引（最近新增）
 
 - [ADR-117](117-github-config-source.md) 控制面只读观测 GitHub 配置源（仓库/分支提交观测、轮询与签名通知、失败保留与修订 CAS）
+- [ADR-116](116-trusted-grpc-transport.md) Worker 反向隧道的可信 gRPC 传输（TLS、可信私网、敏感 RPC fail-closed）
 - [ADR-115](115-motion-system-and-magicui.md) 动效体系与 Magic UI 源码集成（源码集成 effects、统一 motion token、reduced-motion 降级）
 - [ADR-114](114-version-derived-from-git-tag.md) 版本号由 Git tag 派生，源码不保存人工维护的版本号（**取代 ADR-065**：改为 `git describe` 派生，去掉「重开开发窗口」的人工 bump；沿用 ADR-108 的 metadata 单点消费）
 - [ADR-046](046-business-action-authorization.md) 业务动作权限由控制面策略判定（**历史空号回填，编号破例**：决策时间 2026-11-18，晚于 110；部分取代 ADR-029 中由客户端声明 `write` 决定权限与审计的约定；内置动作按能力目录推导风险，第三方动作须在启动 YAML 逐条登记，默认空；未登记一律不派发，与 ADR-106 的业务语义边界一致）

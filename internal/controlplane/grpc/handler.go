@@ -162,8 +162,10 @@ type ControlPlaneHandler struct {
 	evidence EvidenceProbeClient
 	// orphanAudit 孤儿处置审计落库器（nil 时丢弃上报456）。
 	orphanAudit OrphanAuditRecorder
-	// resyncTrigger 注册成功后/心跳兜底触发的幂等重推入口（②）；nil 时不触发。
+	// resyncTrigger 心跳兜底触发的幂等重推节流入口（②）；nil 时不触发。
 	resyncTrigger func(nodeUUID string)
+	// resyncTriggerNow 注册成功等权威连接事件触发的即时重推入口；nil 时退化复用 resyncTrigger。
+	resyncTriggerNow func(nodeUUID string)
 	// reconcileGrace 记录「DB 运行态但清单缺失、进程侧证据未确认停机」的连续心跳拍数（③）。
 	reconcileMu    sync.Mutex
 	reconcileGrace map[string]int
@@ -178,9 +180,14 @@ func NewControlPlaneHandler(db *gorm.DB, pool *ClientPool) *ControlPlaneHandler 
 }
 
 // SetResyncTrigger 注入实例规格重推的幂等入口（②）。
-// 注入后：Register 成功与心跳均触发该入口（由实现方按节点去重），使重推触发多源化、消除单点漏推。
+// 心跳兜底走该节流入口；未注入独立的重连处理器时，注册也沿用该入口。
 func (h *ControlPlaneHandler) SetResyncTrigger(fn func(nodeUUID string)) {
 	h.resyncTrigger = fn
+}
+
+// SetResyncTriggerNow 注入连接事件的即时重推入口，避免重连被冷却窗口吞掉。
+func (h *ControlPlaneHandler) SetResyncTriggerNow(fn func(nodeUUID string)) {
+	h.resyncTriggerNow = fn
 }
 
 // SetReconcileDispatcher 注入证据对账任务的派发器（F10）。
@@ -195,6 +202,18 @@ func (h *ControlPlaneHandler) triggerResync(nodeUUID string) {
 	if h.resyncTrigger != nil && nodeUUID != "" {
 		h.resyncTrigger(nodeUUID)
 	}
+}
+
+// 新进程注册时旧进程的心跳冷却仍可能生效，不能据此推断新进程已经收到实例清单。
+func (h *ControlPlaneHandler) triggerRegisteredResync(nodeUUID string) {
+	if nodeUUID == "" {
+		return
+	}
+	if h.resyncTriggerNow != nil {
+		h.resyncTriggerNow(nodeUUID)
+		return
+	}
+	h.triggerResync(nodeUUID)
 }
 
 // SetMetricIngester 注入时序指标入库器；不注入则心跳仅更新节点当前值不落时序。
@@ -337,8 +356,8 @@ func (h *ControlPlaneHandler) reregisterExisting(node *model.Node, req *workerpb
 	}
 	slog.Info("节点已重新注册", "name", req.Name, "uuid", node.UUID, "matchBy", matchBy)
 
-	// ②：注册成功即触发一次幂等重推（去重器吸收与隧道 onOpen 的重复触发）。
-	h.triggerResync(node.UUID)
+	// 重新注册对应一个可能清空了本地实例清单的新进程。
+	h.triggerRegisteredResync(node.UUID)
 
 	// 把首装期「按名字」记录的启动进度行归并到真实 UUID。
 	// 必须做，否则面板会同时看到「按名字的启动中」与「该 UUID 已在线」两条，比没有进度更误导。
@@ -403,8 +422,8 @@ func (h *ControlPlaneHandler) createNewNode(ctx context.Context, req *workerpb.R
 	RekeyStartupProgress(h.db, node.Name, node.UUID)
 	MarkStartupProgressDone(h.db, node.UUID)
 
-	// ②：首注册成功即触发一次幂等重推（新节点此刻可能尚无实例，重推为空亦无副作用）。
-	h.triggerResync(node.UUID)
+	// 首次注册与重连采用同一入口，空实例清单不会产生写入。
+	h.triggerRegisteredResync(node.UUID)
 
 	// WS 令牌密钥随首注册下发：一键安装的新节点开箱终端/插件桥可用。
 	return &workerpb.RegisterResponse{NodeUuid: node.UUID, NodeSecret: node.Secret, WsTokenSecret: h.wsTokenSecret}, nil
