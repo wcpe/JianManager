@@ -47,7 +47,7 @@ type ApprovalAdapterDeps struct {
 	Transfer *AgentTransferTicketService
 	// Agent 用于按票据里的 tokenId 重建原始 Agent 主体。
 	Agent *AgentTokenService
-	// Plugin / Secret 用于 FR-D 插件与密钥审批动作。
+	// Plugin / Secret 用于插件与密钥审批动作。
 	Plugin *PluginService
 	Secret *SecretRevealService
 }

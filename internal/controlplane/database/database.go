@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/glebarez/sqlite"
+	mysqlDriver "github.com/go-sql-driver/mysql"
+	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
@@ -26,6 +28,14 @@ func New(cfg config.DatabaseConfig) (*gorm.DB, error) {
 	var dialector gorm.Dialector
 
 	switch cfg.Driver {
+	case "mysql":
+		// 所有时间列都按 time.Time 读取；先解析再设置，避免重复拼接参数或回显含密码的连接串。
+		dsn, err := mysqlDriver.ParseDSN(cfg.DSN)
+		if err != nil || dsn.DBName == "" {
+			return nil, fmt.Errorf("MySQL DSN 无效或未指定数据库名")
+		}
+		dsn.ParseTime = true
+		dialector = mysql.New(mysql.Config{DSNConfig: dsn})
 	case "sqlite":
 		// 首次部署自动创建数据库文件的父目录（含多级）：否则 modernc/glebarez 打开
 		// 不存在目录下的文件报 SQLITE_CANTOPEN（表象 "out of memory (14)"），逼运维手动 mkdir。
@@ -422,14 +432,32 @@ func migrateOAuthGrantRevocationFamilies(db *gorm.DB) error {
 	if !db.Migrator().HasTable("oauth_grant_revocations") {
 		return nil
 	}
-	return db.Transaction(func(tx *gorm.DB) error {
-		// 初版撤销表的唯一索引只有 (user_id, client_id)。族级撤销会为同一对键写多行，
-		// 必须先退役旧索引；AutoMigrate 不会自动改写既有索引定义。
-		if err := tx.Exec("DROP INDEX IF EXISTS idx_oauth_grant_revocation_user_client").Error; err != nil {
-			return fmt.Errorf("删除旧 OAuth 撤销唯一索引失败: %w", err)
+	// 旧索引只含用户和客户端，必须在同一客户端写入多条授权族前退役。
+	// MySQL 的索引 DDL 会隐式提交，放到回填事务之外；先确认新约束再移除旧约束。
+	isMySQL := db.Dialector.Name() == "mysql"
+	if isMySQL {
+		m := db.Migrator()
+		revocations := &model.OAuthGrantRevocation{}
+		const current, legacy = "idx_oauth_grant_revocation_chain", "idx_oauth_grant_revocation_user_client"
+		if !m.HasIndex(revocations, current) {
+			if err := m.CreateIndex(revocations, current); err != nil {
+				return fmt.Errorf("重建 OAuth 撤销授权族唯一索引失败: %w", err)
+			}
 		}
-		if err := tx.Exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_oauth_grant_revocation_chain ON oauth_grant_revocations (user_id, client_id, session_id)").Error; err != nil {
-			return fmt.Errorf("重建 OAuth 撤销授权族唯一索引失败: %w", err)
+		if m.HasIndex(revocations, legacy) {
+			if err := m.DropIndex(revocations, legacy); err != nil {
+				return fmt.Errorf("删除旧 OAuth 撤销唯一索引失败: %w", err)
+			}
+		}
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		if !isMySQL {
+			if err := tx.Exec("DROP INDEX IF EXISTS idx_oauth_grant_revocation_user_client").Error; err != nil {
+				return fmt.Errorf("删除旧 OAuth 撤销唯一索引失败: %w", err)
+			}
+			if err := tx.Exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_oauth_grant_revocation_chain ON oauth_grant_revocations (user_id, client_id, session_id)").Error; err != nil {
+				return fmt.Errorf("重建 OAuth 撤销授权族唯一索引失败: %w", err)
+			}
 		}
 		if err := backfillOAuthCodeSessions(tx); err != nil {
 			return err
@@ -736,6 +764,19 @@ func backfillBotDesiredStateGORM(db *gorm.DB, activeStatuses []model.BotStatus) 
 		Update("desired_state", model.BotDesiredRunning).Error
 }
 
+// conditionalUniqueIndexSQL 只接受迁移代码中的固定表名、列名和谓词，不接收外部输入。
+// MySQL 不支持部分索引：在原键后附加一个函数键，命中谓词时取 1，否则取 NULL。
+// 唯一索引允许多个 NULL，因此历史行可共存，状态切换或软删时由数据库原子释放占位。
+// MySQL 也不支持索引的 IF NOT EXISTS，调用者均先用 HasIndex 检查。
+func conditionalUniqueIndexSQL(db *gorm.DB, name, table, columns, predicate string) string {
+	if db.Dialector.Name() == "mysql" {
+		return fmt.Sprintf("CREATE UNIQUE INDEX %s ON %s (%s, (CASE WHEN %s THEN 1 ELSE NULL END))",
+			name, table, columns, predicate)
+	}
+	return fmt.Sprintf("CREATE UNIQUE INDEX IF NOT EXISTS %s ON %s (%s) WHERE %s",
+		name, table, columns, predicate)
+}
+
 // nodeNameUniqueIndexName 节点名活跃唯一索引名（仅约束 deleted_at IS NULL 的活跃行）。
 const nodeNameUniqueIndexName = "uniq_nodes_name_active"
 
@@ -755,9 +796,7 @@ func migrateNodeNameUnique(db *gorm.DB) error {
 	if db.Migrator().HasIndex(&model.Node{}, nodeNameUniqueIndexName) {
 		return nil
 	}
-	stmt := fmt.Sprintf(
-		"CREATE UNIQUE INDEX IF NOT EXISTS %s ON nodes (name) WHERE deleted_at IS NULL",
-		nodeNameUniqueIndexName)
+	stmt := conditionalUniqueIndexSQL(db, nodeNameUniqueIndexName, "nodes", "name", "deleted_at IS NULL")
 	if err := db.Exec(stmt).Error; err != nil {
 		return fmt.Errorf("创建节点名唯一索引失败: %w", err)
 	}
@@ -807,12 +846,21 @@ func dedupeActiveNodeNames(db *gorm.DB) error {
 
 // nextDedupeNodeName 生成未被其它活跃节点占用的迁移去重名称。
 func nextDedupeNodeName(db *gorm.DB, name string, id uint) (string, error) {
-	base := fmt.Sprintf("%s-dup-%d", name, id)
+	base := fmt.Sprintf("-dup-%d", id)
 	for suffix := 0; ; suffix++ {
-		candidate := base
+		ending := base
 		if suffix > 0 {
-			candidate = fmt.Sprintf("%s-%d", base, suffix)
+			ending = fmt.Sprintf("%s-%d", base, suffix)
 		}
+		prefix := name
+		if db.Dialector.Name() == "mysql" {
+			// MySQL 严格执行 nodes.name 的 128 字符上限。按字符截前缀，给完整的 ASCII 后缀留位。
+			chars := []rune(name)
+			if room := 128 - len(ending); len(chars) > room {
+				prefix = string(chars[:room])
+			}
+		}
+		candidate := prefix + ending
 		var count int64
 		if err := db.Model(&model.Node{}).Where("name = ? AND deleted_at IS NULL", candidate).Count(&count).Error; err != nil {
 			return "", fmt.Errorf("检查节点去重名称 %q 失败: %w", candidate, err)
@@ -976,7 +1024,7 @@ const assistantConfirmPendingIndexName = "ux_assistant_confirmations_pending"
 //   - 幂等索引排除空值（NULL 与空串都排除）——不带 Idempotency-Key 的请求不应互相顶掉，
 //     这是 §6.1 的硬要求。
 //
-// 幂等：HasIndex 先行跳过 + DDL 自带 IF NOT EXISTS，重复执行（每次 CP 启动）不报错。
+// 每次启动先用 HasIndex 跳过已存在的索引。
 func migrateAssistantRunUniqueIndexes(db *gorm.DB) error {
 	if !db.Migrator().HasTable("assistant_runs") {
 		return nil
@@ -993,16 +1041,13 @@ func migrateAssistantRunUniqueIndexes(db *gorm.DB) error {
 	}{
 		{
 			name: assistantRunActiveIndexName,
-			stmt: fmt.Sprintf(
-				"CREATE UNIQUE INDEX IF NOT EXISTS %s ON assistant_runs (conversation_id) WHERE status IN (%s)",
-				assistantRunActiveIndexName, strings.Join(quoted, ", ")),
+			stmt: conditionalUniqueIndexSQL(db, assistantRunActiveIndexName, "assistant_runs", "conversation_id",
+				"status IN ("+strings.Join(quoted, ", ")+")"),
 		},
 		{
 			name: assistantRunIdemIndexName,
-			stmt: fmt.Sprintf(
-				"CREATE UNIQUE INDEX IF NOT EXISTS %s ON assistant_runs (owner_user_id, conversation_id, idempotency_key) "+
-					"WHERE idempotency_key IS NOT NULL AND idempotency_key <> ''",
-				assistantRunIdemIndexName),
+			stmt: conditionalUniqueIndexSQL(db, assistantRunIdemIndexName, "assistant_runs",
+				"owner_user_id, conversation_id, idempotency_key", "idempotency_key IS NOT NULL AND idempotency_key <> ''"),
 		},
 	}
 	for _, ddl := range ddls {
@@ -1062,9 +1107,8 @@ func migrateAssistantConfirmPendingIndex(db *gorm.DB) error {
 		}
 	}
 
-	stmt := fmt.Sprintf(
-		"CREATE UNIQUE INDEX IF NOT EXISTS %s ON assistant_confirmations (run_id) WHERE status = '%s'",
-		assistantConfirmPendingIndexName, model.AssistantConfirmStatusPending)
+	stmt := conditionalUniqueIndexSQL(db, assistantConfirmPendingIndexName, "assistant_confirmations", "run_id",
+		fmt.Sprintf("status = '%s'", model.AssistantConfirmStatusPending))
 	if err := db.Exec(stmt).Error; err != nil {
 		return fmt.Errorf("创建助手确认票据 pending 唯一索引失败: %w", err)
 	}
@@ -1092,10 +1136,9 @@ func migrateApprovalPendingUniqueIndex(db *gorm.DB) error {
 	if db.Migrator().HasIndex(&model.ApprovalTicket{}, approvalPendingIndexName) {
 		return nil
 	}
-	stmt := fmt.Sprintf(
-		"CREATE UNIQUE INDEX IF NOT EXISTS %s ON approval_tickets "+
-			"(applicant_user_id, action, target_type, target_id, payload_hash) WHERE status = '%s'",
-		approvalPendingIndexName, model.ApprovalStatusPending)
+	stmt := conditionalUniqueIndexSQL(db, approvalPendingIndexName, "approval_tickets",
+		"applicant_user_id, action, target_type, target_id, payload_hash",
+		fmt.Sprintf("status = '%s'", model.ApprovalStatusPending))
 	if err := db.Exec(stmt).Error; err != nil {
 		return fmt.Errorf("创建审批票据幂等唯一索引失败: %w", err)
 	}
@@ -1158,14 +1201,12 @@ func migrateTaskExclusiveIndexes(db *gorm.DB) error {
 
 	// 幂等键先建：它的冲突处理是「复用」，比互斥组的「拒绝」更优先。
 	if needIdem {
-		if err := createTaskPartialUniqueIndex(db, taskIdemIndexName,
-			"(node_id, idem_key)", "idem_key <> ''"); err != nil {
+		if err := createTaskPartialUniqueIndex(db, taskIdemIndexName, "idem_key"); err != nil {
 			return err
 		}
 	}
 	if needExclusive {
-		return createTaskPartialUniqueIndex(db, taskExclusiveIndexName,
-			"(node_id, exclusive_group)", "exclusive_group <> ''")
+		return createTaskPartialUniqueIndex(db, taskExclusiveIndexName, "exclusive_group")
 	}
 	return nil
 }
@@ -1186,13 +1227,12 @@ func backfillLegacyActiveExclusiveGroups(db *gorm.DB) error {
 }
 
 // createTaskPartialUniqueIndex 建一个「仅约束非终态行」的部分唯一索引（幂等）。
-func createTaskPartialUniqueIndex(db *gorm.DB, name, columns, predicate string) error {
+func createTaskPartialUniqueIndex(db *gorm.DB, name, key string) error {
 	if db.Migrator().HasIndex(&model.Task{}, name) {
 		return nil
 	}
-	stmt := fmt.Sprintf(
-		"CREATE UNIQUE INDEX IF NOT EXISTS %s ON tasks %s WHERE state IN ('%s','%s') AND %s",
-		name, columns, model.TaskStatePending, model.TaskStateRunning, predicate)
+	predicate := fmt.Sprintf("state IN ('%s','%s') AND %s <> ''", model.TaskStatePending, model.TaskStateRunning, key)
+	stmt := conditionalUniqueIndexSQL(db, name, "tasks", "node_id, "+key, predicate)
 	if err := db.Exec(stmt).Error; err != nil {
 		return fmt.Errorf("创建任务唯一索引 %s 失败: %w", name, err)
 	}
@@ -1212,18 +1252,16 @@ var taskCollapseKeys = []string{"exclusive_group", "idem_key"}
 func collapseDuplicateActiveTasks(db *gorm.DB) error {
 	// 按两个键各自收敛；用原生 SQL 一次扫描，避免把全表拉进内存。
 	for _, key := range taskCollapseKeys {
+		active := fmt.Sprintf("state IN ('%s','%s') AND %s <> ''", model.TaskStatePending, model.TaskStateRunning, key)
+		keep := fmt.Sprintf("SELECT MAX(id) AS keep_id FROM tasks WHERE %s GROUP BY node_id, %s", active, key)
+		if db.Dialector.Name() == "mysql" {
+			// MySQL 禁止在子查询中直接读取更新目标；带聚合的派生表会先物化保留名单。
+			keep = "SELECT keep_id FROM (" + keep + ") AS task_winners"
+		}
 		stmt := fmt.Sprintf(`
 UPDATE tasks SET state = '%s',
   error = '历史遗留的重复在途任务，创建唯一约束时自动收尾'
-WHERE state IN ('%s','%s') AND %s <> ''
-  AND id NOT IN (
-    SELECT MAX(id) FROM tasks
-    WHERE state IN ('%s','%s') AND %s <> ''
-    GROUP BY node_id, %s
-  )`,
-			model.TaskStateFailed,
-			model.TaskStatePending, model.TaskStateRunning, key,
-			model.TaskStatePending, model.TaskStateRunning, key, key)
+WHERE %s AND id NOT IN (%s)`, model.TaskStateFailed, active, keep)
 		if err := db.Exec(stmt).Error; err != nil {
 			return err
 		}

@@ -198,7 +198,7 @@ jobs:
           # 白名单：仓库自身就**实现**这些能力（令牌密钥管理、密钥展示对话框、密码强度校验），
           # 文件名含 secret/password/credential 是功能本身，不是泄露。按**整路径**排除，
           # 不用子串——否则以后任何一个新文件只要名字里带 secret 就自动豁免。
-          SENSITIVE_WHITELIST='^apps/control-plane-web/\.env\.mock$|^apps/control-plane-web/src/components/ui/password-input\.tsx$|^packages/ui/src/components/password-input\.tsx$|^internal/worker/ws/secret_rotation_test\.go$|^apps/control-plane-web/src/components/views/client-dist/KeySecretDialogs\.tsx$|^apps/control-plane-web/src/lib/auth/password-strength(\.test)?\.ts$|^docs/specs/worker-ws-token-secret/spec\.md$|^internal/controlplane/grpc/ws_secret_delivery_test\.go$|^internal/controlplane/service/ws_token_secret(_test)?\.go$|^internal/worker/heartbeat/ws_secret(_test)?\.go$|^internal/controlplane/mcp/tools_secret\.go$|^internal/controlplane/model/agent_secret_reveal\.go$|^internal/controlplane/service/secret_reveal(_test)?\.go$'
+          SENSITIVE_WHITELIST='^apps/control-plane-web/\.env\.mock$|^apps/control-plane-web/src/components/ui/password-input\.tsx$|^packages/ui/src/components/password-input\.tsx$|^internal/worker/ws/secret_rotation_test\.go$|^apps/control-plane-web/src/components/views/client-dist/KeySecretDialogs\.tsx$|^apps/control-plane-web/src/lib/auth/password-strength(\.test)?\.ts$|^docs/specs/worker-ws-token-secret/spec\.md$|^internal/controlplane/grpc/ws_secret_delivery_test\.go$|^internal/controlplane/service/ws_token_secret(_test)?\.go$|^internal/worker/heartbeat/ws_secret(_test)?\.go$'
           if git diff --name-only --diff-filter=d "$BASE"...HEAD \
             | grep -iE '\.env$|\.env\.|secret|credential|\.pem$|\.key$|password|id_rsa' \
             | grep -vE "$SENSITIVE_WHITELIST"; then
