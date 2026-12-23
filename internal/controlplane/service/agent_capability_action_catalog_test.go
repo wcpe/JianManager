@@ -21,7 +21,7 @@ var catalogReadGroups = map[string][]string{
 	AgentCapabilitySecretMetadata: {AgentActionSecretMetadataList},
 }
 
-// 写与破坏动作按 FR-D 细分能力登记，旧能力仅通过显式动作别名兼容。
+// 写与破坏动作按 FR-612 细分能力登记，旧能力仅通过显式动作别名兼容。
 var catalogWriteGroups = map[string][]string{
 	AgentCapabilityInstanceContent:   {AgentActionFileIssueTransferTicket},
 	AgentCapabilityFileWrite:         {AgentActionFileWriteText, AgentActionFileRename, AgentActionFileChmod},
@@ -214,7 +214,7 @@ func TestSecretActionsRequireAgentTokenAndRevokeCapabilities(t *testing.T) {
 
 func TestSecretCapabilitiesAreIssuable(t *testing.T) {
 	for _, capability := range []string{AgentCapabilitySecretMetadata, AgentCapabilitySecretReveal} {
-		assert.True(t, IsAgentKnownCapability(capability), "FR-D 新能力必须可签发: %s", capability)
+		assert.True(t, IsAgentKnownCapability(capability), "FR-612 新能力必须可签发: %s", capability)
 	}
 	assert.NoError(t, ValidateAgentCapabilities([]string{AgentCapabilitySecretMetadata, AgentCapabilitySecretReveal}))
 }
