@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"fmt"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -287,10 +288,9 @@ func validateRestoreDirs(dirs []string, plugin bool) error {
 	seen := make(map[string]struct{}, len(dirs))
 	for _, raw := range dirs {
 		v := strings.TrimSpace(raw)
-		if v == "" || strings.ContainsAny(v, "\\\x00\r\n") || filepath.IsAbs(v) || filepath.Clean(v) != v || v == "." || v == ".." || strings.HasPrefix(v, "../") {
+		if v == "" || strings.ContainsAny(v, "\\\x00\r\n") || path.IsAbs(v) || path.Clean(v) != v || v == "." || v == ".." || strings.HasPrefix(v, "../") || strings.Contains(v, "/../") || strings.Contains(v, ":") {
 			return ErrRestoreInvalidPath
 		}
-		v = filepath.ToSlash(v)
 		if plugin && !strings.HasPrefix(v, "plugins/") || !plugin && strings.HasPrefix(v, "plugins/") {
 			return ErrRestoreInvalidPath
 		}
