@@ -23,7 +23,7 @@ const (
 	AgentCapabilityInstanceConfigure   = "instance.configure"
 	AgentCapabilityInstanceContent     = "instance.content"
 	AgentCapabilityInstanceDestructive = "instance.destructive"
-	// FR-612 配置、文件、插件与密钥细粒度能力。
+	// 配置、文件、插件与密钥细粒度能力。
 	AgentCapabilityConfigRead        = "config.read"
 	AgentCapabilityConfigWrite       = "config.write"
 	AgentCapabilityConfigRollback    = "config.rollback"
