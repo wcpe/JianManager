@@ -84,18 +84,18 @@ type BarrierResult struct {
 
 // BarrierSnapshot 是协调器当前作用域的只读投影，供运行事件持久化使用。
 type BarrierSnapshot struct {
-	Expected          int
-	Arrived           int
-	ExpectedBotUUIDs  []string
-	ArrivedBotUUIDs   []string
-	Pending           int
-	Deadline          time.Time
-	ReleaseAtUnixMS   int64
-	FailureAtUnixMS   int64
-	SignalType        string
-	TimedOut          bool
-	TimeoutPrepared   bool
-	TimeoutPolicy     string
+	Expected         int
+	Arrived          int
+	ExpectedBotUUIDs []string
+	ArrivedBotUUIDs  []string
+	Pending          int
+	Deadline         time.Time
+	ReleaseAtUnixMS  int64
+	FailureAtUnixMS  int64
+	SignalType       string
+	TimedOut         bool
+	TimeoutPrepared  bool
+	TimeoutPolicy    string
 }
 
 type barrierState struct {
