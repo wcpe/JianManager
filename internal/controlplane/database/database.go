@@ -225,6 +225,9 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.BotLoadTemplate{},
 		&model.BotLoadMetricSample{},
 		&model.BotLoadRunEvent{},
+		// GitOps P10 逻辑容量基线运行与聚合指标。
+		&model.CapacityRun{},
+		&model.CapacityMetricSample{},
 		&model.Bot{},
 		&model.BanRecord{},
 		&model.AlertRule{},

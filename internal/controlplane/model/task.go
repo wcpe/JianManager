@@ -72,6 +72,8 @@ const (
 	TaskKindSnapshotRollback = "snapshot_rollback"
 	// TaskKindWorldRestore 隔离目录世界/插件恢复任务。
 	TaskKindWorldRestore = "world_restore"
+	// TaskKindCapacityRun GitOps 逻辑容量基线任务（不代表真实 Worker 验收）。
+	TaskKindCapacityRun = "capacity_run"
 )
 
 // Task 一条长耗时跨进程任务（如 JDK 安装）。
