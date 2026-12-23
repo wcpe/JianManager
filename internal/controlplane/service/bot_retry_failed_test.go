@@ -63,6 +63,10 @@ func (d *retryFakeDispatcher) CancelBotCommandSchedules(context.Context, string,
 	return &workerpb.CancelBotCommandSchedulesResponse{}, nil
 }
 
+func (d *retryFakeDispatcher) ReleaseBotCommandSchedules(context.Context, string, *workerpb.ReleaseBotCommandSchedulesRequest) (*workerpb.ReleaseBotCommandSchedulesResponse, error) {
+	return &workerpb.ReleaseBotCommandSchedulesResponse{}, nil
+}
+
 func (d *retryFakeDispatcher) ApplyBotBatch(_ context.Context, _ string, request *workerpb.ApplyBotBatchRequest) (*workerpb.ApplyBotBatchResponse, error) {
 	d.calls++
 	d.last = request

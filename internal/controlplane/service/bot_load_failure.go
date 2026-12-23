@@ -29,27 +29,41 @@ func ClassifyBotLoadError(errorCode string) (category BotLoadFailureCategory, le
 	if code == "" {
 		return BotLoadFailureInternal, ""
 	}
-	// 历史 probe 分类归一。
-	if code == "PROBE" || strings.HasPrefix(code, "PROBE_") || code == "BOT_LOAD_PROBE_REQUIRED" {
-		return BotLoadFailureScenario, "probe"
+	// 历史 probe 分类归一（PROBE_EVENT_TIMEOUT 是显式 Probe 步骤超时，仍归 scenario，
+	// 但不带 legacyCategory=probe）。
+	if code == "PROBE" || code == "BOT_LOAD_PROBE_REQUIRED" ||
+		(strings.HasPrefix(code, "PROBE_") && !strings.HasPrefix(code, "PROBE_EVENT_")) {
+		legacyCategory = "probe"
 	}
 	switch {
-	case strings.Contains(code, "TARGET") || strings.Contains(code, "INSTANCE_CRASH") || strings.Contains(code, "SERVER_CRASH"):
+	// scenario 优先：动作与场景错误码里也含 TARGET/ATTACK/PATH 等词，
+	// 不能因为 TARGET_NOT_FOUND、ATTACK_* 被误判成目标服崩溃。
+	case code == "TARGET_NOT_FOUND" || legacyCategory == "probe" ||
+		strings.HasPrefix(code, "ACTION_") || strings.HasPrefix(code, "ATTACK_") ||
+		strings.HasPrefix(code, "PATHFINDER_") || strings.HasPrefix(code, "PATH_") ||
+		strings.HasPrefix(code, "MOVE_") || strings.HasPrefix(code, "RESPAWN_") ||
+		strings.HasPrefix(code, "PROBE_EVENT_") || strings.HasPrefix(code, "CHAT_") ||
+		strings.HasPrefix(code, "BARRIER_") || strings.HasPrefix(code, "SCENARIO_") ||
+		strings.HasPrefix(code, "COMMAND_") || strings.HasPrefix(code, "STEP_") ||
+		strings.HasPrefix(code, "COMMAND_SCHEDULE_") || strings.Contains(code, "SCHEDULE") ||
+		strings.Contains(code, "BARRIER") || strings.Contains(code, "SCENARIO"):
+		return BotLoadFailureScenario, legacyCategory
+	case code == "INSTANCE_CRASH" || code == "SERVER_CRASH" || code == "TARGET_CRASH" ||
+		strings.HasPrefix(code, "TARGET_CRASH") || strings.HasPrefix(code, "TARGET_SERVER") ||
+		strings.HasPrefix(code, "TARGET_INSTANCE") || strings.Contains(code, "TARGET_PROCESS_CRASH"):
 		return BotLoadFailureTarget, ""
 	case strings.Contains(code, "WORKER") || strings.Contains(code, "EXECUTOR") ||
-		strings.Contains(code, "BOT_WORKER") || strings.Contains(code, "EVENT_LOOP") ||
-		strings.Contains(code, "RSS") || strings.Contains(code, "ADMISSION") ||
-		code == "NODE_OFFLINE" || code == "CAPACITY_RPC_FAILED" || code == "CAPACITY_RPC_TIMEOUT" ||
-		code == "FLEET_FEATURE_MISSING" || code == "LEGACY_WORKER" || code == "BOT_WORKER_NOT_READY":
+		strings.Contains(code, "EVENT_LOOP") || strings.Contains(code, "RSS") ||
+		strings.Contains(code, "ADMISSION") || code == "NODE_OFFLINE" ||
+		code == "CAPACITY_RPC_FAILED" || code == "CAPACITY_RPC_TIMEOUT" ||
+		code == "FLEET_FEATURE_MISSING" || code == "LEGACY_WORKER" ||
+		code == "BOT_WORKER_NOT_READY" || strings.Contains(code, "SUBPROCESS"):
 		return BotLoadFailureExecutor, ""
-	case strings.Contains(code, "ECONN") || strings.Contains(code, "TIMEOUT") && strings.Contains(code, "CONNECT") ||
-		strings.Contains(code, "KICKED") || strings.Contains(code, "NETWORK") ||
-		strings.Contains(code, "CONNECTION") || code == "CONNECT_TIMEOUT" || code == "ECONNREFUSED":
+	case strings.Contains(code, "ECONN") || strings.Contains(code, "KICKED") ||
+		strings.Contains(code, "NETWORK") || strings.Contains(code, "CONNECTION") ||
+		strings.HasPrefix(code, "CONNECT_") || strings.HasPrefix(code, "LOGIN_") ||
+		strings.HasPrefix(code, "JOIN_"):
 		return BotLoadFailureNetwork, ""
-	case strings.Contains(code, "COMMAND") || strings.Contains(code, "SCHEDULE") ||
-		strings.Contains(code, "BARRIER") || strings.Contains(code, "SCENARIO") ||
-		strings.Contains(code, "ACTION") || strings.Contains(code, "STEP"):
-		return BotLoadFailureScenario, ""
 	default:
 		return BotLoadFailureInternal, ""
 	}

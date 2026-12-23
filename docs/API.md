@@ -522,6 +522,14 @@
 - **Query**: `page`/`pageSize`(1..100)、`q`(name/uuid)、`status`、`executorNodeId`、`stepId`
 - **响应**: `{ items:[{id,uuid,name,status,executorNodeId?,stepId?,commandId?,reconnectCount,lastSeenAt?,lastError?}], total, page, pageSize }`
 
+### GET /api/v1/bots/stress-sessions/:id/actions
+- **描述**: 投影会话动作账本（FR-370）。读 `bot_load_action_results`，逐 Bot 逐步返回尝试次数、状态、错误码与 Worker 回执原文 `result`（仅透传合法 JSON，便于外部断言探针事件与负载）；未知会话返回 404 而非空列表
+- **关联 FR**: FR-370 / FR-372
+- **权限**: 同 report
+- **Query**: `page`/`pageSize`(1..100)、`botUuid`、`stepId`、`status`
+- **响应**: `{ items:[{id,botUuid,botName,cohortKey,stepId,actionRunId,attempt,status,errorCode?,message?,durationMs,correlationToken?,startedAt,endedAt?,result?,updatedAt}], total, page, pageSize }`
+- **错误**: 404 会话不存在或功能未启用
+
 ### GET /api/v1/bots/stress-sessions/:id/failures
 - **描述**: 投影会话失败项（FR-370）。数据源：`bot_load_action_results` 失败终态 + `bot_load_command_checkpoints` 失败/超时/取消；分类走 `ClassifyBotLoadError` 五类固定枚举
 - **关联 FR**: FR-370 / FR-372
@@ -1818,6 +1826,8 @@
 
 ## Bot
 
+发压节点默认使用 Node.js 引擎。原生 mcbot 的启用方式、行为配置与各级回执见 [本机 Bot Worker 契约](specs/botworker-grpc/api.md)。两种引擎均通过原有 Worker 访问，管理台不直接连接子进程。
+
 ### GET /api/v1/bots/load-nodes
 - **描述**: 查询目标实例可使用的 Bot 发压节点容量摘要（FR-351 / ADR-074）。目标实例只决定权限与被测对象，返回节点是实际运行 Mineflayer 的候选 Worker
 - **关联 FR**: FR-351
@@ -1952,9 +1962,11 @@
       "port": 25565,
       "auth": "offline"
     },
-    "behavior": "guard"
+    "behavior": "guard",
+    "target": "0,64,0"
   }
   ```
+  - `target` 可选：行为目标（follow 为玩家名，patrol/guard 为分号分隔坐标点），随 Bot 落账并在重连/reconcile 时继续下发。
 
 ### DELETE /api/v1/bots/:id
 - **描述**: 删除 Bot
@@ -1985,10 +1997,11 @@
 - **错误**: 403 `FORBIDDEN`；404 `NOT_FOUND`；503 `STREAM_UNAVAILABLE`
 
 ### POST /api/v1/bots/:id/behavior
-- **描述**: 切换 legacy Bot 行为模式；Worker 委托成功后才更新 DB 行为账本
+- **描述**: 切换 legacy Bot 行为模式与行为目标；Worker 委托成功后才更新 DB 行为账本
 - **关联 FR**: FR-009, FR-352
 - **权限**: `bot:manage`（且须可访问该 Bot 所属实例所在组）
 - **请求**: `{ "behavior": "follow", "target": "PlayerName" }`
+- **语义**: `target` 随 `behavior` 一并落账（缺省为空会清空旧目标）并透传到 Worker 的 `SetBotBehavior`；Worker 委托失败时行为与目标均保持原值
 - **错误**: 409 `BOT_FLEET_MANAGED`（Bot 的 `loadBatchId` 或 `stressSessionId` 非空，由 Fleet 场景账本管理，禁止旧行为接口修改）；500 `INTERNAL_ERROR`（Worker 委托或 DB 更新失败，DB 行为保持原值）
 
 ### POST /api/v1/bots/:id/command
@@ -2039,8 +2052,9 @@
   - `count`: 范围保持 `1..5000`，FR-274 真实验收固定使用 50。
   - `namePrefix`: 必填，启动时生成 Bot 名称前缀，形如 `load-001`。
   - `config`: 保持现有 Bot 连接配置 JSON。
-  - `scenario`: 可选；可直接提交 Scenario V2 JSON 对象，也可提交包含 JSON 或 YAML 的字符串。Control Plane 将两种输入规范为同一节点树，严格拒绝顶层、cohort、动作及嵌套结构中的未知字段，再解码到同一 DTO 并执行同一 validator；JSON/YAML 的同类字段错误返回相同叶子 `path`。每个 cohort 必须恰有一个 `roam_in_area` 或 `attack_until` 持续动作标记 `observationStep:true`。`attack_until` 可加性使用 `selector.priority:"random"`、`searchArea`、`respawn:{maxAttempts,retryBackoffMs,timeoutMs}` 与 `stop.minClientAttackAttempts`；后者只核验 Mineflayer 客户端攻击调用次数，不证明服务端伤害或击杀。`legacy_behavior` 仅供 V1 内部转换，HTTP 新建 V2 不接受。`scenario` 与 `orchestrationYaml` 不可同时提交。
+  - `scenario`: 可选；可直接提交 Scenario V2 JSON 对象，也可提交包含 JSON 或 YAML 的字符串。Control Plane 将两种输入规范为同一节点树，严格拒绝顶层、cohort、动作及嵌套结构中的未知字段，再解码到同一 DTO 并执行同一 validator；JSON/YAML 的同类字段错误返回相同叶子 `path`。每个 cohort 必须恰有一个 `roam_in_area` 或 `attack_until` 持续动作标记 `observationStep:true`。`attack_until` 可加性使用 `selector.priority:"random"`、`searchArea`、`respawn:{maxAttempts,retryBackoffMs,timeoutMs}` 与 `stop.minClientAttackAttempts`；后者只核验 Mineflayer 客户端攻击调用次数，不证明服务端伤害或击杀。`bot_op` 仅由原生 mcbot 运行时执行：`op` 匹配 `[a-z][a-z0-9_-]{0,63}`，`args` 为不超过 64 KiB 的 JSON 对象，具体字段由运行时严格校验；Node bot-worker 会以未实现动作失败。`legacy_behavior` 仅供 V1 内部转换，HTTP 新建 V2 不接受。`scenario` 与 `orchestrationYaml` 不可同时提交。
   - `behavior`: `scenario` 与 `orchestrationYaml` 都为空时必填；提交 Scenario V2 时响应中的 `behavior` 为 `scenario_v2`。
+  - `target`: 可选；仅旧单 `behavior` 模式（未提供 `scenario` / `orchestrationYaml` / `commandSchedule`）生效，随会话落账并写入兼容快照：`follow` 为玩家名，`patrol` / `guard` 为分号分隔坐标点。`orchestrationYaml` 各阶段自带 `target` 时以阶段配置为准。
   - `orchestrationYaml`: FR-274/V1 兼容字段；非空时必须通过旧 YAML 编排校验，CP 会尽力转换为兼容 Scenario V2 snapshot，转换失败仍保留原编排行为。
 - **当前边界**：本端点当前没有 `commandSchedule` 请求字段，也没有通用命令计划解析、校验或执行能力；调用方不得提交或依赖该字段。未来设计仅见 `docs/specs/bot-load-probe-events/api.md`，实际落地后才回写本正式 API。
 - **响应**: `201`
@@ -2226,6 +2240,14 @@
 - **响应**: `202 Accepted` `{ "requested": number, "accepted": number, "skipped": number, "errors": [{ "botUuid"?: string, "errorCode": string, "message": string }] }`
 - **不泄露**: 审计 detail 不含凭据/节点密钥
 - **错误**: 400 `INVALID_REQUEST`（requestId 非法等）| 403 `FORBIDDEN` | 404 `NOT_FOUND` | 409 `BOT_LOAD_INVALID_STATE` | 500 `INTERNAL_ERROR`
+
+### POST /api/v1/bots/stress-sessions/:id/signals
+- **描述**: 向指定 Bot 正在等待的场景动作注入外部探针信号（`wait_probe_event` 的完成来源）。按 `botUuid` + `stepId` 从动作账本定位 `running` 动作，补齐 `actionRunId`/`correlationToken` 后经该 Bot 当前执行节点投递到 Worker；找不到等待动作时返回 404，不伪造成功
+- **关联 FR**: FR-363（wait_probe_event）；FR-369（事件注入增强）
+- **权限**: `bot:manage`（按会话目标实例隔离）
+- **请求**: `{ "botUuid": "<UUID>", "stepId": "wait-probe", "type": "probe.ready", "payload": { ... } }`；三个字符串字段必填，`payload` 省略时按 `{}`，非空时必须是合法 JSON
+- **响应**: `202 Accepted` `{ "Items":[{ "Input":{ "RunID":"...", "BotUUID":"...", "ActionRunID":"...", "CorrelationToken":"...", "Type":"probe.ready", "Payload":{...} }, "SignalID":"<稳定摘要>", "Status":"accepted|skipped|rejected|failed", "Accepted":true, "Skipped":false, "Retriable":false, "ErrorCode":"", "Error":"" }] }`；逐项回执保持原输入顺序，部分失败不被掩盖，`Retriable=true` 的项可用同一 `SignalID` 幂等重试
+- **错误**: 400 `INVALID_REQUEST`（字段为空或 payload 非 JSON）| 403 `FORBIDDEN` | 404 `NOT_FOUND`（未找到等待中的动作）| 500 `INTERNAL_ERROR`
 
 ### FR-352 内部场景契约（非 HTTP endpoint）
 

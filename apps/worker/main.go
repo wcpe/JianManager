@@ -1335,7 +1335,7 @@ func runWorker() {
 	// bot-worker dist 自愈下发：注册成功即持身份从 CP 拉取内嵌归档，
 	// 物化到数据根后切换 bot 入口路径。显式 JIANMANAGER_BOT_WORKER_PATH 时尊重覆盖不自愈；
 	// CP 未内嵌/拉取失败回退本地已有（物化副本或旧相对路径），只告警不阻断启动。
-	if !botWorkerPathPinned {
+	if cfg.BotWorker.Mode != "grpc" && !botWorkerPathPinned {
 		ensureCtx, cancelEnsure := context.WithTimeout(context.Background(), 60*time.Second)
 		entry, err := botdist.Ensure(ensureCtx, botdist.Options{
 			CPAddr:            cpAddr,

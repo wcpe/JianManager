@@ -84,6 +84,8 @@ enum ActionErrorCode {
   ACTION_ERROR_CODE_BARRIER_TIMEOUT = 11;
   ACTION_ERROR_CODE_ACTION_CANCELLED = 12;
   ACTION_ERROR_CODE_ACTION_INTERNAL_ERROR = 13;
+  ACTION_ERROR_CODE_RESPAWN_TIMEOUT = 14;
+  ACTION_ERROR_CODE_CHAT_NOT_READY = 15;
 }
 
 // CommandScheduleResultStatus 单 occurrence 终态。
@@ -123,8 +125,11 @@ message BotConfig {
   string resume_step_id = 15;
   int64 connect_not_before_unix_ms = 16;
   string correlation_seed = 17;
-  bool disable_physics = 18;
+  optional bool disable_physics = 18;
   int32 view_distance = 19; // 0=未指定
+  string bungee_json = 20; // BungeeCord ip_forward 配置 JSON 透传
+  string server = 21; // 代理后端服名（兼容字段）
+  string target = 22; // 行为目标（玩家名/坐标点等）
 }
 
 // BotItemResult 逐 Bot 准入回执。
@@ -326,6 +331,7 @@ message CommandScheduleItemResult {
   bool accepted = 2;
   string error_code = 3;
   string error = 4;
+  bool already_cancelled = 5;
 }
 
 message ApplyCommandSchedulesResponse {
@@ -471,6 +477,9 @@ message ScriptProgressPayload {
   string status = 2;
   int64 progress = 3;
   int64 total = 4;
+  string bot_id = 5;
+  string step = 6;
+  string error = 7;
 }
 
 // CommandAttemptError 单次尝试错误。

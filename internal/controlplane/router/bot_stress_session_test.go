@@ -101,7 +101,7 @@ func TestBotStressSession_ReportAndStream(t *testing.T) {
 		Config: `{"server":"127.0.0.1","port":25565}`,
 	}
 	require.NoError(t, db.Create(pending).Error)
-	w := makeRequest(r, "GET", "/api/v1/bots/stress-sessions/"+itoa(pending.ID)+"/report", nil, token)
+	w := makeRequest(r, "GET", "/api/v1/bots/stress-sessions/"+itoa(pending.ID)+"/report?format=json", nil, token)
 	assert.Equal(t, http.StatusConflict, w.Code)
 	assert.Equal(t, "BOT_LOAD_REPORT_NOT_READY", parseJSON(t, w)["error"])
 
@@ -109,16 +109,17 @@ func TestBotStressSession_ReportAndStream(t *testing.T) {
 	w = makeRequest(r, "GET", "/api/v1/bots/stress-sessions/"+itoa(sess.ID)+"/report?format=json", nil, token)
 	require.Equal(t, http.StatusOK, w.Code)
 	rep := parseJSON(t, w)
-	assert.Equal(t, float64(sess.ID), rep["runId"])
-	assert.Equal(t, "completed", rep["runState"])
-	assert.Equal(t, "passed", rep["verdict"])
+	run := rep["run"].(map[string]any)
+	assert.Equal(t, float64(sess.ID), run["id"])
+	assert.Equal(t, "completed", run["runState"])
+	assert.Equal(t, "passed", run["verdict"])
 	assert.Contains(t, rep["disclaimer"].(string), "bot.chat")
 
 	// CSV 报告
 	w = makeRequest(r, "GET", "/api/v1/bots/stress-sessions/"+itoa(sess.ID)+"/report?format=csv", nil, token)
 	require.Equal(t, http.StatusOK, w.Code)
 	assert.Contains(t, w.Header().Get("Content-Type"), "text/csv")
-	assert.Contains(t, w.Body.String(), "runId")
+	assert.Contains(t, w.Body.String(), "section,run_uuid,stage_index")
 	assert.Contains(t, w.Body.String(), sess.UUID)
 
 	// SSE：读取到完整 complete 帧后关闭请求，服务退出后再由 fixture 清理数据库。
@@ -129,6 +130,69 @@ func TestBotStressSession_ReportAndStream(t *testing.T) {
 	assert.Contains(t, body, "event: counts")
 	assert.Contains(t, body, "event: complete")
 	assert.Contains(t, body, `"runState":"completed"`)
+}
+
+func TestBotStressSession_ReportFormatHeadersAndAudit(t *testing.T) {
+	db := setupTestDB(t)
+	r := setupTestRouter(db)
+	token := getAdminToken(t, r)
+	createTestNode(t, db)
+	inst := createInstanceViaAPI(t, r, token, 1, createGroupViaAPI(t, r, token, "g-report-http"))
+	runState := model.BotLoadRunCompleted
+	verdict := model.BotLoadVerdictPassed
+	maxStable := 1
+	sess := &model.BotStressSession{
+		InstanceID: inst, Name: "report-http", NamePrefix: "r", BotCount: 1,
+		Status: model.BotStressSessionStopped, SchemaVersion: 2,
+		RunState: &runState, Verdict: &verdict, MaxStableBots: &maxStable,
+		Config: `{"server":"127.0.0.1","port":25565}`, FailureSummary: `{}`,
+	}
+	require.NoError(t, db.Create(sess).Error)
+
+	for _, path := range []string{
+		"/api/v1/bots/stress-sessions/" + itoa(sess.ID) + "/report",
+		"/api/v1/bots/stress-sessions/" + itoa(sess.ID) + "/report?format=xml",
+	} {
+		w := makeRequest(r, http.MethodGet, path, nil, token)
+		assert.Equal(t, http.StatusBadRequest, w.Code)
+		assert.Equal(t, "INVALID_REQUEST", parseJSON(t, w)["error"])
+	}
+
+	jsonResp := makeRequest(r, http.MethodGet, "/api/v1/bots/stress-sessions/"+itoa(sess.ID)+"/report?format=json", nil, token)
+	require.Equal(t, http.StatusOK, jsonResp.Code)
+	assert.Contains(t, jsonResp.Header().Get("Content-Type"), "application/json")
+	assert.Equal(t, `attachment; filename="bot-load-`+sess.UUID+`.json"`, jsonResp.Header().Get("Content-Disposition"))
+
+	csvResp := makeRequest(r, http.MethodGet, "/api/v1/bots/stress-sessions/"+itoa(sess.ID)+"/report?format=csv", nil, token)
+	require.Equal(t, http.StatusOK, csvResp.Code)
+	assert.Contains(t, csvResp.Header().Get("Content-Type"), "text/csv")
+	assert.Equal(t, `attachment; filename="bot-load-`+sess.UUID+`.csv"`, csvResp.Header().Get("Content-Disposition"))
+	assert.Equal(t, []byte{0xEF, 0xBB, 0xBF}, csvResp.Body.Bytes()[:3])
+
+	var audits []model.AuditLog
+	require.NoError(t, db.Where("action = ? AND target_id = ?", "bot_load.report.export", itoa(sess.ID)).
+		Order("id ASC").Find(&audits).Error)
+	require.Len(t, audits, 2)
+	assert.Contains(t, audits[0].Detail, `"format":"json"`)
+	assert.Contains(t, audits[1].Detail, `"format":"csv"`)
+	assert.False(t, audits[0].Failed)
+	assert.False(t, audits[1].Failed)
+
+	// 非终态导出失败需写审计并返回 409。
+	runningState := model.BotLoadRunRunning
+	running := &model.BotStressSession{
+		InstanceID: inst, Name: "report-http-running", NamePrefix: "p", BotCount: 1,
+		Status: model.BotStressSessionRunning, SchemaVersion: 2, RunState: &runningState,
+		Config: `{"server":"127.0.0.1","port":25565}`, FailureSummary: `{}`,
+	}
+	require.NoError(t, db.Create(running).Error)
+	notReady := makeRequest(r, http.MethodGet, "/api/v1/bots/stress-sessions/"+itoa(running.ID)+"/report?format=json", nil, token)
+	assert.Equal(t, http.StatusConflict, notReady.Code)
+	assert.Equal(t, "BOT_LOAD_REPORT_NOT_READY", parseJSON(t, notReady)["error"])
+	var failedAudit model.AuditLog
+	require.NoError(t, db.Where("action = ? AND target_id = ?", "bot_load.report.export", itoa(running.ID)).
+		Last(&failedAudit).Error)
+	assert.True(t, failedAudit.Failed)
 }
 
 // TestBotStressSession_Metrics：5s 样本可读。
@@ -202,7 +266,7 @@ func TestBotStressSession_FailuresAndEvents(t *testing.T) {
 	assert.Equal(t, float64(1), fb["total"])
 	items := fb["items"].([]interface{})
 	require.Len(t, items, 1)
-	assert.Equal(t, "target", items[0].(map[string]interface{})["category"])
+	assert.Equal(t, "scenario", items[0].(map[string]interface{})["category"])
 
 	w = makeRequest(r, "GET", "/api/v1/bots/stress-sessions/"+itoa(sess.ID)+"/events", nil, token)
 	require.Equal(t, http.StatusOK, w.Code)

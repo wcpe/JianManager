@@ -27,6 +27,7 @@ type BotStressSessionHandler struct {
 	report     *service.BotLoadReportService
 	metrics    *service.BotLoadMetricSampler
 	projection *service.BotLoadProjectionService
+	actions    *service.ActionResultService
 	audit      *service.AuditService
 }
 
@@ -34,8 +35,9 @@ type BotStressSessionHandler struct {
 // report 可为 nil：此时 report/stream 端点返回 404 功能未启用。
 // metrics 可为 nil：此时 metrics 端点返回 404。
 // projection 可为 nil：此时 failures/events 端点返回 404。
-func NewBotStressSessionHandler(svc *service.BotStressSessionService, authz *service.AuthzService, preflight *service.BotLoadPreflightService, execution *service.BotLoadExecutionService, report *service.BotLoadReportService, metrics *service.BotLoadMetricSampler, projection *service.BotLoadProjectionService, audit *service.AuditService) *BotStressSessionHandler {
-	return &BotStressSessionHandler{svc: svc, authz: authz, preflight: preflight, execution: execution, report: report, metrics: metrics, projection: projection, audit: audit}
+// actions 可为 nil：此时 actions 端点返回 404。
+func NewBotStressSessionHandler(svc *service.BotStressSessionService, authz *service.AuthzService, preflight *service.BotLoadPreflightService, execution *service.BotLoadExecutionService, report *service.BotLoadReportService, metrics *service.BotLoadMetricSampler, projection *service.BotLoadProjectionService, actions *service.ActionResultService, audit *service.AuditService) *BotStressSessionHandler {
+	return &BotStressSessionHandler{svc: svc, authz: authz, preflight: preflight, execution: execution, report: report, metrics: metrics, projection: projection, actions: actions, audit: audit}
 }
 
 // Create 创建压测会话。
@@ -508,9 +510,16 @@ func writeBotLoadError(c *gin.Context, err error) {
 
 func writeBotStressSessionError(c *gin.Context, err error) {
 	var scenarioErr *service.ScenarioValidationError
+	var commandErr *service.CommandScheduleValidationError
 	switch {
 	case errors.As(err, &scenarioErr):
 		writeBotScenarioValidationError(c, scenarioErr)
+	case errors.As(err, &commandErr):
+		writeBotCommandScheduleValidationError(c, commandErr)
+	case errors.Is(err, service.ErrBotLoadProfileInvalid):
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": service.BotLoadProfileInvalidCode, "message": err.Error()})
+	case errors.Is(err, service.ErrBotLoadThresholdsInvalid):
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": service.BotLoadThresholdsInvalidCode, "message": err.Error()})
 	case errors.Is(err, service.ErrBotStressSessionNotFound):
 		c.JSON(http.StatusNotFound, gin.H{"error": "NOT_FOUND", "message": "压测会话不存在"})
 	case errors.Is(err, service.ErrBotStressSessionInvalid):
@@ -524,6 +533,14 @@ func writeBotScenarioValidationError(c *gin.Context, err *service.ScenarioValida
 	c.JSON(http.StatusUnprocessableEntity, gin.H{
 		"error":   service.BotLoadScenarioInvalidCode,
 		"message": "场景校验失败",
+		"details": gin.H{"path": err.Path, "message": err.Message},
+	})
+}
+
+func writeBotCommandScheduleValidationError(c *gin.Context, err *service.CommandScheduleValidationError) {
+	c.JSON(http.StatusUnprocessableEntity, gin.H{
+		"error":   service.BotLoadScenarioInvalidCode,
+		"message": "命令计划校验失败",
 		"details": gin.H{"path": err.Path, "message": err.Message},
 	})
 }
@@ -549,6 +566,7 @@ func (h *BotStressSessionHandler) RegisterRoutes(rg *gin.RouterGroup) {
 		sessions.GET("/:id/stream", h.Stream)
 		sessions.GET("/:id/metrics", h.Metrics)
 		sessions.GET("/:id/bots", h.Bots)
+		sessions.GET("/:id/actions", h.Actions)
 		sessions.GET("/:id/failures", h.Failures)
 		sessions.GET("/:id/events", h.Events)
 	}
@@ -580,6 +598,31 @@ func (h *BotStressSessionHandler) Bots(c *gin.Context) {
 	res, perr := h.projection.ListBots(c.Request.Context(), id, q)
 	if perr != nil {
 		writeBotLoadProjectionError(c, perr)
+		return
+	}
+	c.JSON(http.StatusOK, res)
+}
+
+// Actions 投影会话动作账本：每个 Bot 每步的尝试、状态与 Worker 回执原文。
+func (h *BotStressSessionHandler) Actions(c *gin.Context) {
+	if h.actions == nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "NOT_FOUND", "message": "动作账本未启用"})
+		return
+	}
+	id, err := parseID(c)
+	if err != nil {
+		return
+	}
+	if !h.canReadSession(c, id) {
+		return
+	}
+	q := service.BotLoadActionFilter{
+		Page: parseQueryInt(c, "page", 1), PageSize: parseQueryInt(c, "pageSize", 20),
+		BotUUID: c.Query("botUuid"), StepID: c.Query("stepId"), Status: c.Query("status"),
+	}
+	res, listErr := h.actions.ListActions(c.Request.Context(), id, q)
+	if listErr != nil {
+		writeBotStressSessionError(c, listErr)
 		return
 	}
 	c.JSON(http.StatusOK, res)
@@ -744,7 +787,7 @@ func (h *BotStressSessionHandler) Metrics(c *gin.Context) {
 	c.JSON(http.StatusOK, res)
 }
 
-// Report 导出终态运行报告：?format=json|csv，默认 json。
+// Report 导出终态运行报告：?format=json|csv 必填。
 func (h *BotStressSessionHandler) Report(c *gin.Context) {
 	if h.report == nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "NOT_FOUND", "message": "报告功能未启用"})
@@ -754,29 +797,40 @@ func (h *BotStressSessionHandler) Report(c *gin.Context) {
 	if err != nil {
 		return
 	}
+	format := strings.ToLower(strings.TrimSpace(c.Query("format")))
+	if format != "json" && format != "csv" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "format 必填且仅支持 json 或 csv"})
+		return
+	}
 	if !h.canReadSession(c, id) {
 		return
 	}
-	format := strings.ToLower(strings.TrimSpace(c.DefaultQuery("format", "json")))
+	rep, err := h.report.BuildJSON(id)
+	if err != nil {
+		h.recordRunAudit(c, "bot_load.report.export", id, gin.H{"format": format}, err)
+		writeBotLoadReportError(c, err)
+		return
+	}
 	switch format {
-	case "json", "":
-		rep, err := h.report.BuildJSON(id)
-		if err != nil {
-			writeBotLoadReportError(c, err)
-			return
-		}
+	case "json":
+		h.recordRunAudit(c, "bot_load.report.export", id, gin.H{
+			"format": format, "runState": rep.Run.RunState, "verdict": rep.Run.Verdict,
+		}, nil)
+		c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="bot-load-%s.json"`, rep.Run.UUID))
 		c.JSON(http.StatusOK, rep)
 	case "csv":
-		raw, err := h.report.BuildCSV(id)
+		raw, err := service.BuildBotLoadReportCSV(rep)
 		if err != nil {
+			h.recordRunAudit(c, "bot_load.report.export", id, gin.H{"format": format}, err)
 			writeBotLoadReportError(c, err)
 			return
 		}
+		h.recordRunAudit(c, "bot_load.report.export", id, gin.H{
+			"format": format, "runState": rep.Run.RunState, "verdict": rep.Run.Verdict,
+		}, nil)
 		c.Header("Content-Type", "text/csv; charset=utf-8")
-		c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="bot-load-report-%d.csv"`, id))
+		c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="bot-load-%s.csv"`, rep.Run.UUID))
 		c.Data(http.StatusOK, "text/csv; charset=utf-8", raw)
-	default:
-		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "format 仅支持 json 或 csv"})
 	}
 }
 
@@ -910,7 +964,7 @@ func (h *BotStressSessionHandler) writeSessionStreamAligned(c *gin.Context, id u
 		if !writeSSE("run-state", gin.H{
 			"runState":       snap.RunState,
 			"verdict":        snap.Verdict,
-			"verdictReasons": []any{},
+			"verdictReasons": snap.VerdictReasons,
 			"currentStage":   snap.CurrentStage,
 			"timestamp":      ts,
 		}) {
@@ -943,7 +997,7 @@ func (h *BotStressSessionHandler) writeSessionStreamAligned(c *gin.Context, id u
 		payload := gin.H{
 			"runState":       snap.RunState,
 			"verdict":        snap.Verdict,
-			"verdictReasons": []any{},
+			"verdictReasons": snap.VerdictReasons,
 			"reportReady":    snap.ReportReady,
 			"disclaimer":     "命令发送成功仅表示 bot.chat 未同步抛错，不证明服务器接受或业务效果。",
 			"timestamp":      ts,

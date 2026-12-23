@@ -182,7 +182,7 @@ export class ScenarioRunner {
 
   private async tickInternal(now: number): Promise<void> {
     if (!this.started || this.terminal || this.disposed) return
-    if (this.current && this.runDeadlineReached(now) && !canSettleAttackDuration(this.current, now)) {
+    if (this.current && this.runDeadlineReached(now) && !canSettleIntrinsicDuration(this.current, now)) {
       await this.timeoutAttempt(now)
       return
     }
@@ -196,7 +196,7 @@ export class ScenarioRunner {
     }
     const attempt = this.current
     const stepDeadlineReached = now >= attempt.context.deadline
-    if (stepDeadlineReached && !canResolveAtDeadline(attempt, now) && !canSettleAttackDuration(attempt, now)) {
+    if (stepDeadlineReached && !canResolveAtDeadline(attempt, now) && !canSettleIntrinsicDuration(attempt, now)) {
       await this.timeoutAttempt(now)
       return
     }
@@ -483,8 +483,9 @@ export class ScenarioRunner {
   }
 
   private newCorrelationToken(): string {
-    this.correlationToken = randomUUID()
-    return this.correlationToken
+    const token = randomUUID()
+    this.correlationToken = token
+    return token
   }
 
   private templateVariables(step: ScenarioStep): Readonly<Record<string, string | undefined>> {
@@ -521,8 +522,7 @@ function canResolveAtDeadline(attempt: CurrentAttempt, now: number): boolean {
     && attempt.context.startedAt + durationMs <= now
 }
 
-function canSettleAttackDuration(attempt: CurrentAttempt, now: number): boolean {
-  if (attempt.step.type !== 'attack_until') return false
+function canSettleIntrinsicDuration(attempt: CurrentAttempt, now: number): boolean {
   const durationMs = intrinsicDurationMs(attempt.step)
   return durationMs !== undefined && durationMs > 0 && attempt.context.startedAt + durationMs <= now
 }

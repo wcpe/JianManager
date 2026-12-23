@@ -55,8 +55,10 @@ type botLoadExecutionDispatcher struct {
 	scheduleCalls []botLoadScheduleDispatchCall
 	// cancelCalls 记录CancelBotCommandSchedules 调用。
 	cancelCalls     []botLoadCancelDispatchCall
+	releaseCalls    []botLoadReleaseDispatchCall
 	handler         func(string, *workerpb.ApplyBotBatchRequest) (*workerpb.ApplyBotBatchResponse, error)
 	scheduleHandler func(string, *workerpb.ApplyBotCommandSchedulesRequest) (*workerpb.ApplyBotCommandSchedulesResponse, error)
+	releaseHandler  func(string, *workerpb.ReleaseBotCommandSchedulesRequest) (*workerpb.ReleaseBotCommandSchedulesResponse, error)
 }
 
 type botLoadScheduleDispatchCall struct {
@@ -67,6 +69,11 @@ type botLoadScheduleDispatchCall struct {
 type botLoadCancelDispatchCall struct {
 	nodeUUID string
 	request  *workerpb.CancelBotCommandSchedulesRequest
+}
+
+type botLoadReleaseDispatchCall struct {
+	nodeUUID string
+	request  *workerpb.ReleaseBotCommandSchedulesRequest
 }
 
 func (d *botLoadExecutionDispatcher) ApplyBotBatch(_ context.Context, nodeUUID string, request *workerpb.ApplyBotBatchRequest) (*workerpb.ApplyBotBatchResponse, error) {
@@ -116,6 +123,26 @@ func (d *botLoadExecutionDispatcher) CancelBotCommandSchedules(_ context.Context
 	return &workerpb.CancelBotCommandSchedulesResponse{RequestId: request.RequestId, Results: results}, nil
 }
 
+func (d *botLoadExecutionDispatcher) ReleaseBotCommandSchedules(_ context.Context, nodeUUID string, request *workerpb.ReleaseBotCommandSchedulesRequest) (*workerpb.ReleaseBotCommandSchedulesResponse, error) {
+	d.mu.Lock()
+	d.releaseCalls = append(d.releaseCalls, botLoadReleaseDispatchCall{
+		nodeUUID: nodeUUID,
+		request:  proto.Clone(request).(*workerpb.ReleaseBotCommandSchedulesRequest),
+	})
+	handler := d.releaseHandler
+	d.mu.Unlock()
+	if handler != nil {
+		return handler(nodeUUID, request)
+	}
+	results := make([]*workerpb.ReleaseBotCommandScheduleItemResult, 0, len(request.Items))
+	for _, item := range request.Items {
+		results = append(results, &workerpb.ReleaseBotCommandScheduleItemResult{
+			BotUuid: item.BotUuid, ScheduleRunId: item.ScheduleRunId, Disposition: "accepted",
+		})
+	}
+	return &workerpb.ReleaseBotCommandSchedulesResponse{RequestId: request.RequestId, Results: results}, nil
+}
+
 func (d *botLoadExecutionDispatcher) Calls() []botLoadExecutionDispatchCall {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -132,6 +159,12 @@ func (d *botLoadExecutionDispatcher) CancelCalls() []botLoadCancelDispatchCall {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return append([]botLoadCancelDispatchCall(nil), d.cancelCalls...)
+}
+
+func (d *botLoadExecutionDispatcher) ReleaseCalls() []botLoadReleaseDispatchCall {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]botLoadReleaseDispatchCall(nil), d.releaseCalls...)
 }
 
 func acceptedBotLoadBatchResponse(request *workerpb.ApplyBotBatchRequest) *workerpb.ApplyBotBatchResponse {
@@ -472,6 +505,49 @@ func TestBotLoadExecutionStart_Creates500BotsAcrossTenBatches(t *testing.T) {
 	var ckCount int64
 	require.NoError(t, h.db.Model(&model.BotLoadCommandCheckpoint{}).Count(&ckCount).Error)
 	require.Equal(t, int64(500), ckCount) // 每 bot 1 occurrence
+
+	// 绝对计划必须在 Apply 前冻结 plannedAt，且与 Worker 的调度算法一致。
+	expectedPlanned := make(map[string]int64, 500)
+	for _, sc := range schedCalls {
+		for _, item := range sc.request.Items {
+			for _, occ := range item.Plan.Occurrences {
+				expected := item.ScheduleStartAtUnixMs + occ.BaseAtMs + occ.JitterOffsetMs
+				expected = min(expected, item.RunDeadlineUnixMs-1)
+				expectedPlanned[occ.ActionRunId] = expected
+			}
+		}
+	}
+	require.Len(t, expectedPlanned, 500)
+	var checkpoints []model.BotLoadCommandCheckpoint
+	require.NoError(t, h.db.Find(&checkpoints).Error)
+	require.Len(t, checkpoints, 500)
+	for _, checkpoint := range checkpoints {
+		require.NotNil(t, checkpoint.PlannedAtUnixMs, checkpoint.ActionRunID)
+		expected, ok := expectedPlanned[checkpoint.ActionRunID]
+		require.True(t, ok, checkpoint.ActionRunID)
+		require.Equal(t, expected, *checkpoint.PlannedAtUnixMs, checkpoint.ActionRunID)
+	}
+}
+
+func TestCommandSchedulePlannedTimesMatchesWorkerOrdering(t *testing.T) {
+	start := int64(1_000_000)
+	deadline := start + 61_000
+	plan := &CommandSchedulePlan{
+		DurationMS: 1000,
+		Occurrences: []CommandScheduleOccurrence{
+			{CommandID: "late", Occurrence: 0, BaseAtMS: 500, JitterOffsetMS: 100},
+			{CommandID: "first-b", Occurrence: 0},
+			{CommandID: "first-a", Occurrence: 0},
+			{CommandID: "edge", Occurrence: 0, BaseAtMS: 1000, JitterOffsetMS: 60_000},
+		},
+	}
+	planned := commandSchedulePlannedTimes(plan, start, deadline)
+	require.Equal(t, start, planned[commandOccurrenceKey("first-a", 0)])
+	require.Equal(t, start, planned[commandOccurrenceKey("first-b", 0)])
+	require.Equal(t, start+600, planned[commandOccurrenceKey("late", 0)])
+	// deadline 边界必须与 Worker 一样夹到 deadline-1。
+	require.Equal(t, deadline-1, planned[commandOccurrenceKey("edge", 0)])
+	require.Nil(t, commandSchedulePlannedTimes(nil, start, deadline))
 }
 
 func TestBotLoadExecutionStart_V2ReadyTransitionsToRunning(t *testing.T) {
@@ -1330,6 +1406,33 @@ func TestBotLoadExecutionStop_EmptyBaselineFinalizesMissingRuntime(t *testing.T)
 	require.Equal(t, model.BotStressSessionStopped, finished.Status)
 	require.NotNil(t, finished.EndedAt)
 	require.Equal(t, []string{h.session.UUID}, subscriptions.Stopped())
+}
+
+func TestBotLoadExecutionStop_PendingV2SessionCancelsToTerminal(t *testing.T) {
+	h := newBotLoadExecutionHarness(t, []int{1}, 1, nil)
+	pending := model.BotLoadRunPending
+	verdict := model.BotLoadVerdictPending
+	stage := 0
+	maxStable := 0
+	h.session.SchemaVersion = 2
+	h.session.RunState = &pending
+	h.session.Verdict = &verdict
+	h.session.CurrentStage = &stage
+	h.session.MaxStableBots = &maxStable
+	require.NoError(t, h.db.Save(h.session).Error)
+	h.service.SetRunIntentService(NewBotLoadRunIntentService(h.db))
+
+	finished, err := h.service.Stop(context.Background(), h.session.ID, "取消未启动运行")
+	require.NoError(t, err)
+	require.Equal(t, model.BotStressSessionStopped, finished.Status)
+	require.NotNil(t, finished.RunState)
+	require.Equal(t, model.BotLoadRunCancelled, *finished.RunState)
+	require.NotNil(t, finished.EndedAt)
+
+	var event model.BotLoadRunEvent
+	require.NoError(t, h.db.Where("stress_session_id = ? AND type = ?", h.session.ID, model.BotLoadRunEventRunState).
+		Order("id DESC").First(&event).Error)
+	require.Contains(t, event.PayloadJSON, `"runState":"cancelled"`)
 }
 
 // TestBotLoadExecutionStop_DispatchAutoRefreshesEmptyBaseline 覆盖真机缺陷：

@@ -1,14 +1,6 @@
 package bot
 
-// gRPC bot-worker transport（ADR-077 一等契约轨）：
-// unix socket 拨号 bot-worker gRPC 服务端，事件流转换注入 Manager 既有收敛路径，
-// 类型化命令转 unary 调用并合成回执事件——pending 关联机制零改动平滑承载。
-//
-// 契约语义（docs/specs/botworker-grpc/spec.md）：
-//   - StreamEvents 断开即 child 不健康——回调 kill child 走既有崩溃重启链
-//   - unary 传输级错误（连接断开）同按 child 不健康处理；
-//     应用级错误（UNIMPLEMENTED/业务失败）合成错误回执，不误杀健康 child
-
+// 每个子进程使用独立事件流。回执和节点上报复用 Manager 的事件处理。
 import (
 	"context"
 	"encoding/json"
@@ -73,7 +65,11 @@ func dialGRPCBotWorker(socketPath string, generation int64, inject func(*BotWork
 // manager 层 ready 等待超时判失败（既有机制兜底）。
 func (t *grpcTransport) startStream() error {
 	ctx, cancel := context.WithCancel(context.Background())
+	dialTimer := time.AfterFunc(grpcDialTimeout, cancel)
 	stream, err := t.client.StreamEvents(ctx, &botworkerpb.StreamEventsRequest{}, grpc.WaitForReady(true))
+	if !dialTimer.Stop() && err == nil {
+		err = context.DeadlineExceeded
+	}
 	if err != nil {
 		cancel()
 		return fmt.Errorf("StreamEvents 建立失败: %w", err)
@@ -114,8 +110,30 @@ func (t *grpcTransport) write(cmd interface{}) error {
 	t.mu.Unlock()
 	switch c := cmd.(type) {
 	case CreateBotsCommand:
+		for _, cfg := range c.Bots {
+			if len(cfg.Bungee) > 0 && string(cfg.Bungee) != "null" {
+				return fmt.Errorf("原生 Bot 当前仅支持离线直连")
+			}
+			if cfg.BehaviorConfig != nil {
+				if _, err := json.Marshal(cfg.BehaviorConfig); err != nil {
+					return fmt.Errorf("行为配置解析失败: %w", err)
+				}
+			}
+		}
+		if c.RequestID == "" {
+			ctx, cancel := unaryCtx()
+			defer cancel()
+			resp, err := t.client.CreateBots(ctx, &botworkerpb.CreateBotsRequest{Bots: botConfigsToProto(c.Bots)})
+			return checkAdmission(c.Bots, nil, resp.GetResults(), err)
+		}
 		go t.unaryCreateBots(c)
 	case StopBotsCommand:
+		if c.RequestID == "" {
+			ctx, cancel := unaryCtx()
+			defer cancel()
+			resp, err := t.client.StopBots(ctx, &botworkerpb.StopBotsRequest{BotIds: c.BotIds, Generation: c.Generation, Reason: c.Reason})
+			return checkAdmission(nil, c.BotIds, resp.GetResults(), err)
+		}
 		go t.unaryStopBots(c)
 	case SignalActionsCommand:
 		go t.unarySignalActions(c)
@@ -128,49 +146,84 @@ func (t *grpcTransport) write(cmd interface{}) error {
 	case CommandScheduleCancelCommand:
 		go t.unaryScheduleCancel(c)
 	case SetBehaviorCommand:
-		go t.fireAndForget("set-behavior", func(ctx context.Context) error {
-			_, err := t.client.SetBehavior(ctx, &botworkerpb.SetBehaviorRequest{
-				BotId: c.BotID, Behavior: c.Behavior, Target: c.Target,
-			})
-			return err
-		})
-	case SendBotCommand:
-		go t.fireAndForget("send-command", func(ctx context.Context) error {
-			_, err := t.client.SendCommand(ctx, &botworkerpb.SendCommandRequest{BotId: c.BotID, Command: c.Command})
-			return err
-		})
-	case RunScriptCommand:
-		go t.fireAndForget("run-script", func(ctx context.Context) error {
-			steps := make([]*botworkerpb.ScriptStep, 0, len(c.Steps))
-			for _, s := range c.Steps {
-				steps = append(steps, &botworkerpb.ScriptStep{
-					Action: s.Action, Message: s.Message, DurationMs: int64(s.Duration), Command: s.Command, Text: s.Text,
-				})
+		config := ""
+		if c.Config != nil {
+			raw, err := json.Marshal(c.Config)
+			if err != nil {
+				return err
 			}
-			_, err := t.client.RunScript(ctx, &botworkerpb.RunScriptRequest{ScriptId: c.ScriptID, Steps: steps, BotIds: c.BotIds})
-			return err
-		})
+			config = string(raw)
+		}
+		ctx, cancel := unaryCtx()
+		defer cancel()
+		resp, err := t.client.SetBehavior(ctx, &botworkerpb.SetBehaviorRequest{BotId: c.BotID, Behavior: c.Behavior, Target: c.Target, ConfigJson: config})
+		return commandResult("切换行为", resp, err)
+	case SendBotCommand:
+		ctx, cancel := unaryCtx()
+		defer cancel()
+		resp, err := t.client.SendCommand(ctx, &botworkerpb.SendCommandRequest{BotId: c.BotID, Command: c.Command})
+		return commandResult("发送命令", resp, err)
+	case RunScriptCommand:
+		steps := make([]*botworkerpb.ScriptStep, len(c.Steps))
+		for n, step := range c.Steps {
+			item := &botworkerpb.ScriptStep{Action: step.Action, Message: step.Message, DurationMs: int64(step.Duration), Command: step.Command, Text: step.Text}
+			if pos := step.Pos; pos != nil {
+				item.Pos = &botworkerpb.Vec3{X: pos.X, Y: pos.Y, Z: pos.Z}
+			}
+			steps[n] = item
+		}
+		ctx, cancel := unaryCtx()
+		defer cancel()
+		resp, err := t.client.RunScript(ctx, &botworkerpb.RunScriptRequest{ScriptId: c.ScriptID, Steps: steps, BotIds: c.BotIds})
+		return commandResult("执行脚本", resp, err)
 	case StopScriptCommand:
-		go t.fireAndForget("stop-script", func(ctx context.Context) error {
-			_, err := t.client.StopScript(ctx, &botworkerpb.StopScriptRequest{ScriptId: c.ScriptID})
-			return err
-		})
+		ctx, cancel := unaryCtx()
+		defer cancel()
+		resp, err := t.client.StopScript(ctx, &botworkerpb.StopScriptRequest{ScriptId: c.ScriptID})
+		return commandResult("停止脚本", resp, err)
 	default:
-		return fmt.Errorf("gRPC 轨未知命令类型: %T", cmd)
+		return fmt.Errorf("未知的原生 Bot 命令类型: %T", cmd)
 	}
 	return nil
 }
 
-// fireAndForget 无回执命令：错误只记日志不误杀 child（对齐 JSON 轨静默语义）。
-func (t *grpcTransport) fireAndForget(name string, fn func(context.Context) error) {
-	ctx, cancel := context.WithTimeout(context.Background(), grpcUnaryTimeout)
-	defer cancel()
-	if err := fn(ctx); err != nil {
-		slog.Warn("gRPC 命令下发失败", "cmd", name, "error", err)
+func commandResult(name string, r interface {
+	GetAccepted() bool
+	GetError() string
+}, err error) error {
+	if err != nil {
+		return fmt.Errorf("%s失败: %w", name, err)
 	}
+	if !r.GetAccepted() {
+		return fmt.Errorf("%s被拒绝: %s", name, r.GetError())
+	}
+	return nil
 }
 
-// unaryCtx 单次调用超时上下文。
+func checkAdmission(bots []BotConfig, stops []string, results []*botworkerpb.BotItemResult, err error) error {
+	if err != nil {
+		return err
+	}
+	if len(results) != len(bots)+len(stops) {
+		return fmt.Errorf("Bot 回执数量不符")
+	}
+	for n, r := range results {
+		var expected string
+		if len(stops) > 0 {
+			expected = stops[n]
+		} else {
+			expected = bots[n].ID
+		}
+		if r.GetBotId() != expected {
+			return fmt.Errorf("Bot 回执标识不符")
+		}
+		if !r.GetAccepted() && !(len(stops) > 0 && r.GetStatus() == "already-stopped") {
+			return fmt.Errorf("Bot %s 被拒绝: %s %s", expected, r.GetErrorCode(), r.GetError())
+		}
+	}
+	return nil
+}
+
 func unaryCtx() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), grpcUnaryTimeout)
 }
@@ -192,6 +245,7 @@ func botConfigsToProto(configs []BotConfig) []*botworkerpb.BotConfig {
 			Version:                c.Version,
 			Auth:                   c.Auth,
 			Behavior:               c.Behavior,
+			Target:                 c.Target,
 			SessionId:              c.SessionID,
 			Generation:             c.Generation,
 			ConfigHash:             c.ConfigHash,
@@ -199,6 +253,8 @@ func botConfigsToProto(configs []BotConfig) []*botworkerpb.BotConfig {
 			ResumeStepId:           c.ResumeStepID,
 			ConnectNotBeforeUnixMs: c.ConnectNotBefore,
 			CorrelationSeed:        c.CorrelationSeed,
+			DisablePhysics:         c.DisablePhysics, ViewDistance: int32(c.ViewDistance),
+			Server: c.Server,
 		}
 		if len(c.Scenario) > 0 {
 			pbc.ScenarioJson = string(c.Scenario)
@@ -207,6 +263,9 @@ func botConfigsToProto(configs []BotConfig) []*botworkerpb.BotConfig {
 			if raw, err := json.Marshal(c.BehaviorConfig); err == nil {
 				pbc.BehaviorConfigJson = string(raw)
 			}
+		}
+		if len(c.Bungee) > 0 {
+			pbc.BungeeJson = string(c.Bungee)
 		}
 		out = append(out, pbc)
 	}
@@ -334,7 +393,7 @@ func scheduleItemToProto(c CommandScheduleCommand) *botworkerpb.CommandScheduleI
 		item.Plan.Occurrences = append(item.Plan.Occurrences, &botworkerpb.CommandScheduleOccurrence{
 			CommandId: occ.CommandID, Occurrence: int64(occ.Occurrence),
 			CommandDeclarationIndex: int64(occ.CommandDeclarationIdx),
-			BaseAtMs: occ.BaseAtMS, JitterOffsetMs: occ.JitterOffsetMS,
+			BaseAtMs:                occ.BaseAtMS, JitterOffsetMs: occ.JitterOffsetMS,
 			ActionRunId: occ.ActionRunID, Command: occ.Command,
 		})
 	}
@@ -358,6 +417,7 @@ func (t *grpcTransport) unaryScheduleApply(c CommandScheduleCommand) {
 	} else if len(resp.Results) > 0 {
 		r := resp.Results[0]
 		evt.Accepted = r.Accepted
+		evt.AlreadyCancelled = r.AlreadyCancelled
 		evt.ErrorCode = r.ErrorCode
 		evt.Error = r.Error
 	}
@@ -451,11 +511,11 @@ func botStatusFromProto(s botworkerpb.BotStatus) string {
 
 func botStateFromProto(b *botworkerpb.BotStateSnapshot) BotState {
 	st := BotState{
-		ID:                    b.Id,
-		Status:                botStatusFromProto(b.Status),
-		Name:                  b.Name,
-		Health:                b.Health,
-		Food:                  int(b.Food),
+		ID:     b.Id,
+		Status: botStatusFromProto(b.Status),
+		Name:   b.Name,
+		Health: b.Health,
+		Food:   int(b.Food), Dimension: b.Dimension,
 		Behavior:              b.Behavior,
 		SessionID:             b.SessionId,
 		Generation:            b.Generation,
@@ -532,24 +592,29 @@ func convertGRPCEvent(evt *botworkerpb.BotWorkerEvent) *BotWorkerEvent {
 	case *botworkerpb.BotWorkerEvent_ScriptProgress:
 		out.Evt = "script-progress"
 		out.ScriptID = p.ScriptProgress.ScriptId
+		out.BotID = p.ScriptProgress.BotId
+		out.Step = p.ScriptProgress.Step
 		out.Status = p.ScriptProgress.Status
 		out.Progress = int(p.ScriptProgress.Progress)
 		out.Total = int(p.ScriptProgress.Total)
+		out.Error = p.ScriptProgress.Error
 	case *botworkerpb.BotWorkerEvent_CommandScheduleResult:
 		r := p.CommandScheduleResult
 		out.Evt = "command-schedule-result"
 		out.ScheduleRunID = r.ScheduleRunId
-		if payload, err := json.Marshal(map[string]interface{}{
-			"runId": r.RunId, "runUuid": r.RunUuid, "botUuid": r.BotUuid,
-			"generation": r.Generation, "stepId": r.StepId, "scheduleRunId": r.ScheduleRunId,
-			"actionRunId": r.ActionRunId, "correlationToken": r.CorrelationToken,
-			"commandId": r.CommandId, "occurrence": r.Occurrence, "attempt": r.Attempt,
-			"durationMs": r.DurationMs, "observedAtUnixMs": r.ObservedAtUnixMs,
-			"status": scheduleResultStatusFromProto(r.Status),
-			"plannedAtUnixMs": r.PlannedAtUnixMs, "sentAtUnixMs": r.SentAtUnixMs,
-			"errorCode": r.ErrorCode, "message": r.Message,
-		}); err == nil {
-			out.Data = payload
+		out.RunID, out.RunUUID, out.BotUUID = r.RunId, r.RunUuid, r.BotUuid
+		out.Generation, out.StepID, out.ActionRunID = r.Generation, r.StepId, r.ActionRunId
+		out.CommandID, out.CorrelationToken = r.CommandId, r.CorrelationToken
+		out.Occurrence, out.Attempt = int(r.Occurrence), int(r.Attempt)
+		out.DurationMs, out.ObservedAtUnixMs = r.DurationMs, r.ObservedAtUnixMs
+		out.Status, out.PlannedAtUnixMs = scheduleResultStatusFromProto(r.Status), r.PlannedAtUnixMs
+		if r.SentAtUnixMs > 0 {
+			sent := r.SentAtUnixMs
+			out.SentAtUnixMs = &sent
+		}
+		out.ErrorCode, out.Message = r.ErrorCode, r.Message
+		for _, x := range r.AttemptErrors {
+			out.AttemptErrors = append(out.AttemptErrors, CommandAttemptError{Attempt: int(x.Attempt), ErrorCode: x.ErrorCode, Message: x.Message, ObservedAtUnixMs: x.ObservedAtUnixMs})
 		}
 	default:
 		return nil
@@ -576,19 +641,21 @@ func actionStatusFromProto(s botworkerpb.ActionStatus) string {
 // actionErrorCodeString proto 枚举→冻结字符串（账本口径不变）。
 func actionErrorCodeString(c botworkerpb.ActionErrorCode) string {
 	names := map[botworkerpb.ActionErrorCode]string{
-		botworkerpb.ActionErrorCode_ACTION_ERROR_CODE_CONNECT_TIMEOUT:          "CONNECT_TIMEOUT",
-		botworkerpb.ActionErrorCode_ACTION_ERROR_CODE_CONNECT_ENDED:            "CONNECT_ENDED",
-		botworkerpb.ActionErrorCode_ACTION_ERROR_CODE_PATHFINDER_UNAVAILABLE:   "PATHFINDER_UNAVAILABLE",
-		botworkerpb.ActionErrorCode_ACTION_ERROR_CODE_PATH_NOT_FOUND:           "PATH_NOT_FOUND",
-		botworkerpb.ActionErrorCode_ACTION_ERROR_CODE_MOVE_TIMEOUT:             "MOVE_TIMEOUT",
-		botworkerpb.ActionErrorCode_ACTION_ERROR_CODE_TARGET_NOT_FOUND:         "TARGET_NOT_FOUND",
-		botworkerpb.ActionErrorCode_ACTION_ERROR_CODE_ATTACK_ASSERTION_UNMET:   "ATTACK_ASSERTION_UNMET",
-		botworkerpb.ActionErrorCode_ACTION_ERROR_CODE_ATTACK_ACTIVITY_UNMET:    "ATTACK_ACTIVITY_UNMET",
-		botworkerpb.ActionErrorCode_ACTION_ERROR_CODE_RESPAWN_LIMIT_EXCEEDED:   "RESPAWN_LIMIT_EXCEEDED",
-		botworkerpb.ActionErrorCode_ACTION_ERROR_CODE_PROBE_EVENT_TIMEOUT:      "PROBE_EVENT_TIMEOUT",
-		botworkerpb.ActionErrorCode_ACTION_ERROR_CODE_BARRIER_TIMEOUT:          "BARRIER_TIMEOUT",
-		botworkerpb.ActionErrorCode_ACTION_ERROR_CODE_ACTION_CANCELLED:         "ACTION_CANCELLED",
-		botworkerpb.ActionErrorCode_ACTION_ERROR_CODE_ACTION_INTERNAL_ERROR:    "ACTION_INTERNAL_ERROR",
+		botworkerpb.ActionErrorCode_ACTION_ERROR_CODE_CONNECT_TIMEOUT:        "CONNECT_TIMEOUT",
+		botworkerpb.ActionErrorCode_ACTION_ERROR_CODE_CONNECT_ENDED:          "CONNECT_ENDED",
+		botworkerpb.ActionErrorCode_ACTION_ERROR_CODE_PATHFINDER_UNAVAILABLE: "PATHFINDER_UNAVAILABLE",
+		botworkerpb.ActionErrorCode_ACTION_ERROR_CODE_PATH_NOT_FOUND:         "PATH_NOT_FOUND",
+		botworkerpb.ActionErrorCode_ACTION_ERROR_CODE_MOVE_TIMEOUT:           "MOVE_TIMEOUT",
+		botworkerpb.ActionErrorCode_ACTION_ERROR_CODE_TARGET_NOT_FOUND:       "TARGET_NOT_FOUND",
+		botworkerpb.ActionErrorCode_ACTION_ERROR_CODE_ATTACK_ASSERTION_UNMET: "ATTACK_ASSERTION_UNMET",
+		botworkerpb.ActionErrorCode_ACTION_ERROR_CODE_ATTACK_ACTIVITY_UNMET:  "ATTACK_ACTIVITY_UNMET",
+		botworkerpb.ActionErrorCode_ACTION_ERROR_CODE_RESPAWN_LIMIT_EXCEEDED: "RESPAWN_LIMIT_EXCEEDED",
+		botworkerpb.ActionErrorCode_ACTION_ERROR_CODE_PROBE_EVENT_TIMEOUT:    "PROBE_EVENT_TIMEOUT",
+		botworkerpb.ActionErrorCode_ACTION_ERROR_CODE_BARRIER_TIMEOUT:        "BARRIER_TIMEOUT",
+		botworkerpb.ActionErrorCode_ACTION_ERROR_CODE_ACTION_CANCELLED:       "ACTION_CANCELLED",
+		botworkerpb.ActionErrorCode_ACTION_ERROR_CODE_ACTION_INTERNAL_ERROR:  "ACTION_INTERNAL_ERROR",
+		botworkerpb.ActionErrorCode_ACTION_ERROR_CODE_RESPAWN_TIMEOUT:        "RESPAWN_TIMEOUT",
+		botworkerpb.ActionErrorCode_ACTION_ERROR_CODE_CHAT_NOT_READY:         "CHAT_NOT_READY",
 	}
 	return names[c]
 }

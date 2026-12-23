@@ -172,6 +172,8 @@ func scenarioActionFields(actionType ScenarioActionType, path string, allowLegac
 		extras = []string{"durationMs"}
 	case ScenarioActionRespawnAndRejoin:
 		extras = []string{"entryStepId"}
+	case ScenarioActionBotOp:
+		extras = []string{"op", "args"}
 	case ScenarioActionLegacyBehavior:
 		if !allowLegacy {
 			return nil, scenarioValidationError(path+".type", "新建 V2 场景不允许 legacy_behavior")
@@ -226,6 +228,19 @@ func validateScenarioActionSpecificNodes(fields map[string]*yaml.Node, actionTyp
 		return validateScenarioIntegerNode(fields["durationMs"], path+".durationMs")
 	case ScenarioActionRespawnAndRejoin:
 		return validateScenarioStringNode(fields["entryStepId"], path+".entryStepId")
+	case ScenarioActionBotOp:
+		if err := validateScenarioStringNode(fields["op"], path+".op"); err != nil {
+			return err
+		}
+		if node := fields["args"]; node != nil && node.Kind != 0 {
+			if node.Kind == yaml.ScalarNode && node.Tag == "!!null" {
+				return nil
+			}
+			if node.Kind != yaml.MappingNode {
+				return scenarioValidationError(path+".args", "必须是对象")
+			}
+		}
+		return nil
 	case ScenarioActionLegacyBehavior:
 		return validateScenarioLegacyNodes(fields, path)
 	default:
@@ -298,6 +313,9 @@ func validateScenarioPositionNode(node *yaml.Node, path string) error {
 		return err
 	}
 	for _, name := range []string{"x", "y", "z"} {
+		if fields[name] == nil {
+			return scenarioValidationError(path+"."+name, "不能为空")
+		}
 		if err := validateScenarioNumberNode(fields[name], path+"."+name); err != nil {
 			return err
 		}
@@ -348,6 +366,9 @@ func validateScenarioReleaseNode(node *yaml.Node, path string) error {
 }
 
 func validateScenarioMoveNodes(fields map[string]*yaml.Node, path string) error {
+	if fields["pos"] == nil {
+		return scenarioValidationError(path+".pos", "不能为空")
+	}
 	if err := validateScenarioPositionNode(fields["pos"], path+".pos"); err != nil {
 		return err
 	}

@@ -147,6 +147,7 @@ type CreateBotRequest struct {
 	Name            string          `json:"name" binding:"required"`
 	Config          string          `json:"config"` // JSON
 	Behavior        string          `json:"behavior"`
+	Target          string          `json:"target"`
 	BehaviorConfig  json.RawMessage `json:"behaviorConfig,omitempty"`
 	StressSessionID *uint           `json:"-"`
 }
@@ -158,6 +159,7 @@ func (s *BotService) Create(req CreateBotRequest) (*model.Bot, error) {
 		Name:            req.Name,
 		Config:          req.Config,
 		Behavior:        req.Behavior,
+		Target:          req.Target,
 		Status:          model.BotStatusPending,
 		StressSessionID: req.StressSessionID,
 		/*
@@ -219,7 +221,7 @@ func (s *BotService) Delete(id uint) error {
 }
 
 // UpdateBehavior 更新 Bot 行为并委托 Worker 切换。
-func (s *BotService) UpdateBehavior(id uint, behavior string) error {
+func (s *BotService) UpdateBehavior(id uint, behavior, target string) error {
 	var bot model.Bot
 	if err := s.db.First(&bot, id).Error; err != nil {
 		return ErrBotNotFound
@@ -227,10 +229,10 @@ func (s *BotService) UpdateBehavior(id uint, behavior string) error {
 	if isFleetOwnedBot(&bot) {
 		return ErrBotFleetManaged
 	}
-	if err := s.delegateSetBehavior(&bot, behavior); err != nil {
+	if err := s.delegateSetBehavior(&bot, behavior, target); err != nil {
 		return err
 	}
-	return s.db.Model(&bot).Update("behavior", behavior).Error
+	return s.db.Model(&bot).Updates(map[string]any{"behavior": behavior, "target": target}).Error
 }
 
 func isFleetOwnedBot(bot *model.Bot) bool {
@@ -260,6 +262,7 @@ func (s *BotService) delegateCreateBot(bot *model.Bot, behaviorConfig json.RawMe
 		Version:        conn.Version,
 		Auth:           conn.Auth,
 		Behavior:       bot.Behavior,
+		Target:         bot.Target,
 		BehaviorConfig: string(behaviorConfig),
 		BungeeConfig:   bungeeConfigJSON(conn),
 		DisablePhysics: disablePhysicsOf(conn.DisablePhysics),
@@ -383,7 +386,7 @@ func (s *BotService) delegateDeleteBot(bot *model.Bot) error {
 }
 
 // delegateSetBehavior 委托 Worker 切换 Bot 行为。
-func (s *BotService) delegateSetBehavior(bot *model.Bot, behavior string) error {
+func (s *BotService) delegateSetBehavior(bot *model.Bot, behavior, target string) error {
 	client, _, _, err := s.getWorkerClient(bot)
 	if err != nil {
 		return err
@@ -395,6 +398,7 @@ func (s *BotService) delegateSetBehavior(bot *model.Bot, behavior string) error 
 	resp, err := client.Worker.SetBotBehavior(ctx, &workerpb.SetBotBehaviorRequest{
 		BotUuid:  bot.UUID,
 		Behavior: behavior,
+		Target:   target,
 	})
 	if err != nil {
 		return fmt.Errorf("gRPC SetBotBehavior 失败: %w", err)

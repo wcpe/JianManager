@@ -40,7 +40,7 @@ Worker Node (Go) × 20~100
 |---|---|---|---|
 | Control Plane | Go | 1 个实例 | API、人类 JWT + Agent Token 鉴权、跨 Worker 调度与 desired-state 真源、仅反向隧道的 gRPC 客户端池、终端 WS 中转、前端静态文件 |
 | Worker Node | Go | 20-100 个实例 | 反向隧道客户端、进程管理、Docker 管理、Bot 容量/runtime 真源、WS 终端本机桥 |
-| Bot Worker | Node.js | 由 Worker 按需 spawn | Mineflayer 连接、行为引擎、寻路、脚本执行；仅经 stdin/stdout JSON IPC 受管 |
+| Bot Worker | Node.js 或 Go | 由 Worker 按需 spawn | 默认 Mineflayer 使用 JSON 行协议，可选 mcbot 通过本机 gRPC 执行行为、脚本与场景。 |
 
 旁路客户端（非常驻服务进程，不改三进程模型）：
 
@@ -915,7 +915,7 @@ Flags:   bit0=compressed(zlib)
 
 ### 6.4 Bot Worker IPC（双轨）
 
-2026-12-20 起 Bot Worker 传输层双轨并存（ADR-115，规格 docs/specs/botworker-grpc/spec.md），`bot_worker.mode` 配置选择：
+2026-12-20 起 Bot Worker 传输层双轨并存（ADR-115 / ADR-118，规格 docs/specs/botworker-grpc/spec.md），`bot_worker.mode` 配置选择：
 
 - **node-ipc（默认，现状）**：Node.js 子进程 + stdin/stdout JSON 行协议，即本节下文描述的遗产形态。
 - **grpc**：Worker 直接 spawn bot 二进制（无 node 依赖），unix domain socket 上跑 gRPC——bot-worker 为服务端、worker 为客户端。契约为 proto/botworker.proto 的 BotWorkerService：11 个命令 unary RPC + 单 server-stream 事件；unary 响应即 admission 回执（不代表连接结果），requestId 关联机制废弃；configHash/epoch/generation/eventSeq 为类型化必填语义；StreamEvents 先建收 worker-ready 再发命令；流断开即 child 不健康按既有退出路径重启；未实现能力显式 UNIMPLEMENTED；stdout/stderr 解放为纯日志通道。两轨汇入同一 fleet 收敛机制（merge/normalize/dedup/ownership 零改动）。mcbot（Go bot 引擎）为参考实现。
@@ -962,10 +962,10 @@ Bot 场景保持 **Control Plane 单点解析**（FR-274/352/404）：新会话�
 #### 6.4.2 场景执行、屏障与动作信号（FR-352）
 
 - **Bot Worker 执行器**：每个 Bot 至多一个 `ScenarioRunner`，由 FleetController 的单一集中 scheduler 与旧行为共同驱动，不为每 Bot 创建无界 interval。Runner 统一持有当前 step/attempt/deadline/cancel token/锁定实体，切步前 dispose 旧动作并清理 pathfinder goal 与 timer；终态只上报一次 `action-event`。
-- **动作能力**：Runner 已实现 `wait_spawn`、`roam_in_area`、`send_command`、`wait_probe_event`、`barrier`、`move_to_and_wait`、`find_entity`、`attack_until`、`wait`、`respawn_and_rejoin`。漫游目标由 seed+botOrdinal+stepId 确定性生成；移动需在半径内稳定后才推进；`attack_until` 支持锁敌、追击、节奏、确定性随机重选、`searchArea` 搜敌，以及死亡后的单次 `respawn()`→新 spawn 恢复。`minClientAttackAttempts` 只记录本地攻击调用活跃度，不替代可信 damage/kill/窗口断言，也不作为服务端伤害证据。真实 Mineflayer/pathfinder/服务端伤害证据仍须真机验证。
-- **动作结果口径**：复用 §6.1 已定义的 `ActionResultService` 账本，不另建平行事件流；终态错误码冻结为 `CONNECT_TIMEOUT`、`CONNECT_ENDED`、`PATHFINDER_UNAVAILABLE`、`PATH_NOT_FOUND`、`MOVE_TIMEOUT`、`TARGET_NOT_FOUND`、`ATTACK_ASSERTION_UNMET`、`ATTACK_ACTIVITY_UNMET`、`RESPAWN_LIMIT_EXCEEDED`、`PROBE_EVENT_TIMEOUT`、`BARRIER_TIMEOUT`、`ACTION_CANCELLED`、`ACTION_INTERNAL_ERROR`。
+- **动作能力**：Runner 已实现 `wait_spawn`、`roam_in_area`、`send_command`、`wait_probe_event`、`barrier`、`move_to_and_wait`、`find_entity`、`attack_until`、`wait`、`respawn_and_rejoin`；原生 mcbot 运行时额外支持 `bot_op`（原版操作统一入口）与可选背包/窗口状态摘要。漫游目标由 seed+botOrdinal+stepId 确定性生成；移动需在半径内稳定后才推进；`attack_until` 支持锁敌、追击、节奏、确定性随机重选、`searchArea` 搜敌，以及死亡后的单次 `respawn()`→新 spawn 恢复。`minClientAttackAttempts` 只记录本地攻击调用活跃度，不替代可信 damage/kill/窗口断言，也不作为服务端伤害证据。真实 Mineflayer/pathfinder/服务端伤害证据仍须真机验证。
+- **动作结果口径**：复用 §6.1 已定义的 `ActionResultService` 账本，不另建平行事件流；终态错误码冻结为 `CONNECT_TIMEOUT`、`CONNECT_ENDED`、`PATHFINDER_UNAVAILABLE`、`PATH_NOT_FOUND`、`MOVE_TIMEOUT`、`TARGET_NOT_FOUND`、`ATTACK_ASSERTION_UNMET`、`ATTACK_ACTIVITY_UNMET`、`RESPAWN_LIMIT_EXCEEDED`、`PROBE_EVENT_TIMEOUT`、`BARRIER_TIMEOUT`、`ACTION_CANCELLED`、`ACTION_INTERNAL_ERROR`。`GET /api/v1/bots/stress-sessions/:id/actions` 只读投影该账本，支持 `botUuid`/`stepId`/`status` 分页过滤，`result` 仅透传合法回执原文。
 - **屏障协调**：`BarrierCoordinator` 以 `runUuid+stageIndex+cohortKey+barrierKey+round` 为内存作用域，跨进程映射 proto `session_uuid`；数字 runId 仅用于数据库/API 引用。首次进入同时冻结 Bot UUID/current desired generation 与唯一 absolute deadline；后续 Bot 即使因不同到达时刻上报不同本地 deadline，也不能改变该 scope 的截止时间。到达按 Bot+generation 幂等，支持 all/count/percent（百分比向上取整）。正常达阈值时 `releaseAtUnixMs` 始终不晚于冻结 deadline；动态 lead 为 `min(1s, timeoutBudget/4, remaining)`，剩余时间小于冻结 lead 时立即释放，且预调度旧回执不能确认新的立即 releaseAt。
-- **信号路由**：`ActionSignalRouter` 只路由仍为 running 且 run/Bot/actionRunId/correlationToken/generation 完整匹配的动作；等待动作与 Bot executor/generation 通过每 500 项一次的批量 JOIN 查询解析，禁止逐 Bot preload。按当前 `ExecutorNodeID`（为空回退目标实例节点）分组后，节点间最多 16 路并发、节点内每 100 项串行分块；一个节点 3 秒超时不会阻止其他节点立即收到，receipt 始终按原输入 index 返回。Worker 的 accepted/skipped/error 逐项保留；节点调用失败、缺失回执和单项错误均标为可重试，重试复用稳定 signalId。
+- **信号路由**：`ActionSignalRouter` 只路由仍为 running 且 run/Bot/actionRunId/correlationToken/generation 完整匹配的动作；等待动作与 Bot executor/generation 通过每 500 项一次的批量 JOIN 查询解析，禁止逐 Bot preload。按当前 `ExecutorNodeID`（为空回退目标实例节点）分组后，节点间最多 16 路并发、节点内每 100 项串行分块；一个节点 3 秒超时不会阻止其他节点立即收到，receipt 始终按原输入 index 返回。Worker 的 accepted/skipped/error 逐项保留；节点调用失败、缺失回执和单项错误均标为可重试，重试复用稳定 signalId。HTTP `POST .../signals` 以 `botUuid`+`stepId` 定位 running 动作后复用同一路由器，等待动作不存在返回 404。
 - `barrier-arrived` 使用既有 `BotActionEvent.result_json` 承载 stage/cohort/barrier/round/release/deadline，不修改 proto。达到阈值后发 `barrier-release`（`round+releaseAtUnixMs`）；`release-arrived` 在冻结 deadline 前按动态 lead 预投递、统一以 deadline 释放，Runner 在同毫秒先执行已接收的屏障动作再裁决 timeout。`fail` 同样提前投递内部字符串信号 `barrier-fail`（`round+failAtUnixMs`，不改 proto），Bot Worker 到冻结 deadline 产出 `timed_out/BARRIER_TIMEOUT`；deadline 后慢到达同一已超时 scope 的 Bot 会立即收到同一关联失败信号，不再等待自己的本地 timeout。仅 accepted 或无错误 skipped 才从 pending delivery 移除；重复、迟到、重连和终态后重放均幂等。
 - 内置纯数据预设 `tower-defense-core-v1` 生成 20% lobby（wait_spawn→roam observation）与 80% combat（wait_spawn→send_command→room_joined→barrier→game_started→move+area probe→attack observation）Scenario V2。固定随机种子、`RoomKey`、带 `{{roomKey}}` 与 `{{correlationToken}}` 的进房命令、主城/战斗坐标与半径、区域标识、怪物类型和锁敌半径均须由调用方参数提供；构建期校验 RoomKey 后只烘焙 `{{roomKey}}`，运行期关联占位符继续保留。通用 Scenario V2 没有 roomKey 值来源，提交未绑定 `{{roomKey}}` 会在 CP 创建期按叶子 path 拒绝，而不是拖到 Node 执行时报内部错误。
 

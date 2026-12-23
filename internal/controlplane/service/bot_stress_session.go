@@ -41,6 +41,7 @@ type CreateBotStressSessionRequest struct {
 	InstanceID        uint            `json:"instanceId"`
 	Count             int             `json:"count"`
 	Behavior          string          `json:"behavior"`
+	Target            string          `json:"target"`
 	NamePrefix        string          `json:"namePrefix"`
 	Config            json.RawMessage `json:"config"`
 	Scenario          json.RawMessage `json:"scenario"`
@@ -82,8 +83,11 @@ type BotStressSessionView struct {
 	ID                   uint                           `json:"id"`
 	UUID                 string                         `json:"uuid"`
 	InstanceID           uint                           `json:"instanceId"`
+	Name                 string                         `json:"name"`
 	Count                int                            `json:"count"`
+	TargetBots           int                            `json:"targetBots,omitempty"`
 	Behavior             string                         `json:"behavior"`
+	Target               string                         `json:"target,omitempty"`
 	NamePrefix           string                         `json:"namePrefix"`
 	Config               json.RawMessage                `json:"config,omitempty"`
 	Scenario             *ScenarioV2                    `json:"scenario,omitempty"`
@@ -99,17 +103,21 @@ type BotStressSessionView struct {
 	Batches              []BotLoadBatchSummary          `json:"batches,omitempty"`
 
 	// ── V2 运行面（schemaVersion=1 的历史行保持零值） ──
-	SchemaVersion  int                    `json:"schemaVersion"`
-	TemplateID     *uint                  `json:"templateId,omitempty"`
-	RunState       *model.BotLoadRunState `json:"runState,omitempty"`
-	CurrentStage   *int                   `json:"currentStage,omitempty"`
-	Verdict        *model.BotLoadVerdict  `json:"verdict,omitempty"`
-	MaxStableBots  *int                   `json:"maxStableBots,omitempty"`
-	FailureSummary string                 `json:"failureSummary,omitempty"`
-	ReportSummary  string                 `json:"reportSummary,omitempty"`
-	LastError      string                 `json:"lastError,omitempty"`
-	Succeeded      int                    `json:"succeeded"`
-	Failed         int                    `json:"failed"`
+	SchemaVersion  int                         `json:"schemaVersion"`
+	TemplateID     *uint                       `json:"templateId,omitempty"`
+	RunState       *model.BotLoadRunState      `json:"runState,omitempty"`
+	CurrentStage   *int                        `json:"currentStage,omitempty"`
+	Verdict        *model.BotLoadVerdict       `json:"verdict,omitempty"`
+	VerdictReasons []BotLoadVerdictReason      `json:"verdictReasons"`
+	MaxStableBots  *int                        `json:"maxStableBots,omitempty"`
+	FailureSummary map[string]int              `json:"failureSummary,omitempty"`
+	LoadCounts     map[string]int64            `json:"loadCounts,omitempty"`
+	CommandCounts  map[string]map[string]int64 `json:"commandCounts,omitempty"`
+	Barrier        map[string]int64            `json:"barrier,omitempty"`
+	ReportSummary  string                      `json:"reportSummary,omitempty"`
+	LastError      string                      `json:"lastError,omitempty"`
+	Succeeded      int                         `json:"succeeded"`
+	Failed         int                         `json:"failed"`
 	// LoadProfile/Thresholds/CommandSchedule 以原始 JSON 下发：前端按自己的契约解，
 	// 服务端不在这里替它还原对象（也避免两处字段名漂移）。
 	LoadProfile     json.RawMessage `json:"loadProfile,omitempty"`
@@ -146,11 +154,13 @@ func (s *BotStressSessionService) Create(req CreateBotStressSessionRequest) (*Bo
 		return nil, err
 	}
 	commandLoad := hasScenarioSource(req.CommandSchedule)
+	isV2 := commandLoad || hasScenarioSource(req.Scenario) || hasScenarioSource(req.LoadProfile) || hasScenarioSource(req.Thresholds)
+	target := strings.TrimSpace(req.Target)
 	behavior, summaryJSON, err := normalizeStressSessionOrchestration(req.Behavior, req.OrchestrationYAML)
 	if err != nil {
 		return nil, err
 	}
-	behavior, scenarioSnapshot, err := normalizeStressSessionScenario(req, behavior)
+	behavior, scenarioSnapshot, err := normalizeStressSessionScenario(req, behavior, target)
 	if err != nil {
 		return nil, err
 	}
@@ -158,12 +168,25 @@ func (s *BotStressSessionService) Create(req CreateBotStressSessionRequest) (*Bo
 		// 命令压测不以 behavior 驱动；固定标记，避免下游把它当 legacy behavior 会话。
 		behavior = "scenario_v2"
 	}
+	var (
+		profileJSON    string
+		thresholdsJSON string
+		failureSummary string
+		scheduleSnap   string
+	)
+	if isV2 {
+		config, profileJSON, thresholdsJSON, failureSummary, scheduleSnap, err = normalizeStressSessionV2Payload(req, config, scenarioSnapshot, commandLoad)
+		if err != nil {
+			return nil, err
+		}
+	}
 
 	sess := &model.BotStressSession{
 		InstanceID:           req.InstanceID,
 		Name:                 strings.TrimSpace(req.NamePrefix),
 		BotCount:             req.Count,
 		Behavior:             behavior,
+		Target:               target,
 		NamePrefix:           strings.TrimSpace(req.NamePrefix),
 		Config:               config,
 		OrchestrationYAML:    orchestrationYAMLForStore(req.OrchestrationYAML),
@@ -172,23 +195,114 @@ func (s *BotStressSessionService) Create(req CreateBotStressSessionRequest) (*Bo
 		Status:               model.BotStressSessionPending,
 		SchemaVersion:        1,
 	}
-	if commandLoad {
-		// 命令计划是执行真源；负载曲线/阈值缺省时留空，由预检阶段用模板默认值补齐。
+	if isV2 {
 		sess.SchemaVersion = 2
-		sess.CommandScheduleSnap = string(req.CommandSchedule)
-		if hasScenarioSource(req.LoadProfile) {
-			sess.LoadProfile = string(req.LoadProfile)
-		}
-		if hasScenarioSource(req.Thresholds) {
-			sess.Thresholds = string(req.Thresholds)
-		}
+		sess.Config = config
+		sess.CommandScheduleSnap = scheduleSnap
+		sess.LoadProfile = profileJSON
+		sess.Thresholds = thresholdsJSON
+		sess.FailureSummary = failureSummary
 		pending := model.BotLoadRunPending
+		verdict := model.BotLoadVerdictPending
+		stage := 0
+		maxStable := 0
 		sess.RunState = &pending
+		sess.CurrentStage = &stage
+		sess.Verdict = &verdict
+		sess.MaxStableBots = &maxStable
 	}
 	if err := s.db.Create(sess).Error; err != nil {
 		return nil, fmt.Errorf("创建压测会话失败: %w", err)
 	}
 	return s.viewFromSession(*sess)
+}
+
+func normalizeStressSessionV2Payload(req CreateBotStressSessionRequest, config, scenarioSnapshot string, commandLoad bool) (string, string, string, string, string, error) {
+	var err error
+	if strings.TrimSpace(config) != "" {
+		config, err = normalizeV2OfflineConfig(json.RawMessage(config))
+		if err != nil {
+			return "", "", "", "", "", err
+		}
+	}
+	var scheduleSnap string
+	if commandLoad {
+		scheduleSnap, err = normalizeCommandScheduleJSON(req.CommandSchedule)
+		if err != nil {
+			return "", "", "", "", "", err
+		}
+	}
+	var profile *BotLoadProfile
+	if hasScenarioSource(req.LoadProfile) {
+		profile, err = NormalizeAndValidateLoadProfile(req.LoadProfile)
+	} else {
+		profile, err = defaultStressSessionLoadProfile(req.Count, scenarioSnapshot)
+	}
+	if err != nil {
+		return "", "", "", "", "", err
+	}
+	if ProfileMaxTargetBots(profile) != req.Count {
+		return "", "", "", "", "", fmt.Errorf("%w: loadProfile 最大目标 Bot 数必须与 count=%d 一致", ErrBotLoadProfileInvalid, req.Count)
+	}
+	if _, err := ValidateCommandScheduleBarrierProfile(profile, scheduleSnap); err != nil {
+		return "", "", "", "", "", err
+	}
+	profileJSON, err := EncodeJSON(profile)
+	if err != nil {
+		return "", "", "", "", "", fmt.Errorf("序列化 loadProfile 失败: %w", err)
+	}
+	var thresholdsRaw json.RawMessage
+	if hasScenarioSource(req.Thresholds) {
+		thresholdsRaw = req.Thresholds
+	}
+	thresholds, err := NormalizeAndValidateThresholds(thresholdsRaw)
+	if err != nil {
+		return "", "", "", "", "", err
+	}
+	thresholdsJSON, err := EncodeJSON(thresholds)
+	if err != nil {
+		return "", "", "", "", "", fmt.Errorf("序列化 thresholds 失败: %w", err)
+	}
+	failureSummary, err := EncodeJSON(EmptyFailureSummary())
+	if err != nil {
+		return "", "", "", "", "", fmt.Errorf("序列化失败摘要失败: %w", err)
+	}
+	return config, profileJSON, thresholdsJSON, failureSummary, scheduleSnap, nil
+}
+
+func defaultStressSessionLoadProfile(count int, scenarioSnapshot string) (*BotLoadProfile, error) {
+	durationSeconds := 60
+	if strings.TrimSpace(scenarioSnapshot) != "" {
+		scenario, err := ParseScenarioSnapshot(scenarioSnapshot)
+		if err != nil {
+			return nil, err
+		}
+		budgets, err := scenarioCohortBudgetMSMap(scenario)
+		if err != nil {
+			return nil, err
+		}
+		var maxBudget int64
+		for _, budget := range budgets {
+			if budget > maxBudget {
+				maxBudget = budget
+			}
+		}
+		if maxBudget > 0 {
+			durationSeconds = int((maxBudget + 999) / 1000)
+			if durationSeconds < 10 {
+				durationSeconds = 10
+			}
+			if durationSeconds > 86400 {
+				durationSeconds = 86400
+			}
+		}
+	}
+	return &BotLoadProfile{
+		Type: "stable",
+		Stable: &BotLoadProfileStable{
+			Type: "stable", TargetBots: count, RampUpSeconds: 0, DurationSeconds: durationSeconds,
+		},
+	}, nil
 }
 
 func (s *BotStressSessionService) validateCreateRequest(req CreateBotStressSessionRequest) error {
@@ -246,7 +360,7 @@ func normalizeStressSessionOrchestration(behavior, orchestrationYAML string) (st
 	return orchestration.Phases[0].Behavior, string(rawSummary), nil
 }
 
-func normalizeStressSessionScenario(req CreateBotStressSessionRequest, behavior string) (string, string, error) {
+func normalizeStressSessionScenario(req CreateBotStressSessionRequest, behavior, target string) (string, string, error) {
 	seed := legacyStressScenarioSeed(req)
 	if hasScenarioSource(req.Scenario) {
 		scenario, err := parseScenarioRequestSource(req.Scenario)
@@ -267,7 +381,7 @@ func normalizeStressSessionScenario(req CreateBotStressSessionRequest, behavior 
 		}
 		return behavior, snapshot, nil
 	}
-	scenario, err := ConvertLegacyBehaviorToScenarioV2(behavior, seed)
+	scenario, err := ConvertLegacyBehaviorToScenarioV2(behavior, target, seed)
 	if err != nil {
 		return behavior, "", nil
 	}
@@ -497,11 +611,16 @@ func (s *BotStressSessionService) Start(id uint) (*BotStressSessionView, error) 
 				return nil, err
 			}
 		}
+		botTarget := ""
+		if orchestration == nil {
+			botTarget = sess.Target
+		}
 		bot, err := s.botSvc.Create(CreateBotRequest{
 			InstanceID:      sess.InstanceID,
 			Name:            name,
 			Config:          sess.Config,
 			Behavior:        behavior,
+			Target:          botTarget,
 			BehaviorConfig:  behaviorConfig,
 			StressSessionID: &sess.ID,
 		})
@@ -599,8 +718,10 @@ func (s *BotStressSessionService) viewFromSession(sess model.BotStressSession) (
 		ID:                sess.ID,
 		UUID:              sess.UUID,
 		InstanceID:        sess.InstanceID,
+		Name:              sess.Name,
 		Count:             sess.BotCount,
 		Behavior:          sess.Behavior,
+		Target:            sess.Target,
 		NamePrefix:        sess.NamePrefix,
 		OrchestrationYAML: sess.OrchestrationYAML,
 		Status:            sess.Status,
@@ -615,8 +736,8 @@ func (s *BotStressSessionService) viewFromSession(sess model.BotStressSession) (
 		RunState:       sess.RunState,
 		CurrentStage:   sess.CurrentStage,
 		Verdict:        sess.Verdict,
+		VerdictReasons: decodeVerdictReasons(sess.VerdictReasons),
 		MaxStableBots:  sess.MaxStableBots,
-		FailureSummary: sess.FailureSummary,
 		ReportSummary:  sess.ReportSummary,
 		LastError:      sess.LastError,
 		Succeeded:      sess.Succeeded,
@@ -649,7 +770,73 @@ func (s *BotStressSessionService) viewFromSession(sess model.BotStressSession) (
 		}
 		view.Scenario = scenario
 	}
+	if sess.SchemaVersion == 2 {
+		view.TargetBots = sess.BotCount
+		view.FailureSummary = decodeBotLoadFailureSummary(sess.FailureSummary)
+		view.LoadCounts = map[string]int64{
+			"planned":      int64(sess.BotCount),
+			"accepted":     counts.Total,
+			"connecting":   counts.ByStatus[string(model.BotStatusConnecting)],
+			"connected":    counts.ByStatus[string(model.BotStatusConnected)],
+			"disconnected": counts.ByStatus[string(model.BotStatusDisconnected)],
+			"failed":       counts.ByStatus[string(model.BotStatusError)] + counts.ByStatus["not_found"],
+			"stopped":      counts.ByStatus[string(model.BotStatusStopped)],
+		}
+		cmd := s.sessionCommandCounts(sess.ID)
+		view.CommandCounts = map[string]map[string]int64{
+			"command-schedule": {
+				"planned":   cmd["planned"],
+				"sent":      cmd["sent"],
+				"failed":    cmd["failed"],
+				"timedOut":  cmd["timed_out"],
+				"cancelled": cmd["cancelled"],
+			},
+		}
+		barrier, err := loadBotLoadBarrierCounts(context.Background(), s.db, sess.ID)
+		if err != nil {
+			return nil, err
+		}
+		view.Barrier = barrier
+	}
 	return view, nil
+}
+
+func decodeBotLoadFailureSummary(raw string) map[string]int {
+	out := EmptyFailureSummary()
+	if strings.TrimSpace(raw) == "" {
+		return out
+	}
+	var parsed map[string]int
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+		return out
+	}
+	for key, value := range parsed {
+		out[key] = value
+	}
+	return out
+}
+
+func (s *BotStressSessionService) sessionCommandCounts(sessionID uint) map[string]int64 {
+	out := map[string]int64{
+		"planned": 0, "prepared": 0, "scheduled": 0,
+		"sent": 0, "failed": 0, "timed_out": 0, "cancelled": 0,
+	}
+	type row struct {
+		Status string
+		Cnt    int64
+	}
+	var rows []row
+	if err := s.db.Model(&model.BotLoadCommandCheckpoint{}).
+		Select("status, COUNT(*) AS cnt").
+		Where("stress_session_id = ?", sessionID).
+		Group("status").Scan(&rows).Error; err != nil {
+		return out
+	}
+	for _, item := range rows {
+		out["planned"] += item.Cnt
+		out[item.Status] = item.Cnt
+	}
+	return out
 }
 
 func projectPublicScenario(snapshot string) (*ScenarioV2, error) {

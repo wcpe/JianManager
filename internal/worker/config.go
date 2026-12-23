@@ -408,7 +408,7 @@ type BotWorkerConfig struct {
 	// 新 bot 再也起不来。按 ~150 bot/片拆分可让每片的心跳保持可调度。
 	Shards int `mapstructure:"shards"`
 	// Mode 传输轨：空/node-ipc=Node.js 子进程 stdin/stdout JSON 行协议（默认）；
-	// grpc=ADR-077 一等契约：直接 spawn Binary 二进制经 unix socket gRPC 通信，无 node 依赖。
+	// grpc 为原生客户端模式：直接 spawn Binary 二进制经 unix socket gRPC 通信，无 node 依赖。
 	Mode string `mapstructure:"mode"`
 	// Binary grpc 轨 bot-worker 二进制路径（mode=grpc 必填；node-ipc 轨忽略）。
 	Binary string `mapstructure:"binary"`
@@ -1987,6 +1987,11 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("绑定注册令牌环境变量失败: %w", err)
 	}
 
+	for _, key := range []string{"bot_worker.mode", "bot_worker.binary", "bot_worker.shards", "bot_worker.max_bots"} {
+		if err := v.BindEnv(key); err != nil {
+			return nil, fmt.Errorf("绑定 Bot Worker 配置 %s 失败: %w", key, err)
+		}
+	}
 	readErr := v.ReadInConfig()
 	if readErr != nil {
 		var notFound viper.ConfigFileNotFoundError

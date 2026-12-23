@@ -112,8 +112,8 @@ func (s *BotLoadRunIntentService) AcceptCancel(ctx context.Context, sessionID ui
 	return s.ApplyIntent(ctx, sessionID, BotLoadIntentCancel, reason)
 }
 
-// PersistVerdict 在终态前写入 verdict / maxStableBots / reportSummary。
-func (s *BotLoadRunIntentService) PersistVerdict(ctx context.Context, sessionID uint, verdict model.BotLoadVerdict, maxStable *int, reportSummary string, failureSummary map[string]int) error {
+// PersistVerdict 在终态前写入 verdict / maxStableBots / reportSummary 与稳定判定理由。
+func (s *BotLoadRunIntentService) PersistVerdict(ctx context.Context, sessionID uint, verdict model.BotLoadVerdict, maxStable *int, reportSummary string, failureSummary map[string]int, reasons ...BotLoadVerdictReason) error {
 	failJSON, err := EncodeJSON(failureSummary)
 	if err != nil {
 		return err
@@ -128,6 +128,13 @@ func (s *BotLoadRunIntentService) PersistVerdict(ctx context.Context, sessionID 
 	}
 	if reportSummary != "" {
 		updates["report_summary"] = reportSummary
+	}
+	if len(reasons) > 0 {
+		reasonsJSON, err := EncodeJSON(reasons)
+		if err != nil {
+			return err
+		}
+		updates["verdict_reasons"] = reasonsJSON
 	}
 	return s.db.WithContext(ctx).Model(&model.BotStressSession{}).Where("id = ?", sessionID).Updates(updates).Error
 }

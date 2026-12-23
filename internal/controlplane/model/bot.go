@@ -98,6 +98,8 @@ type Bot struct {
 	CurrentStepID string `gorm:"type:varchar(128);not null;default:''" json:"currentStepId,omitempty"`
 	Config        string `gorm:"type:text" json:"config"` // JSON: server, port, auth
 	Behavior      string `gorm:"type:varchar(64)" json:"behavior"`
+	// Target 是行为目标（follow 的玩家名、patrol/guard 的坐标点等），随行为一起落账并下发。
+	Target string `gorm:"type:varchar(256);not null;default:''" json:"target,omitempty"`
 	// Kind 区分「临时 Bot」与「持久 Bot」，决定它是否属于可批量回收的对象。
 	// 该值是**派生字段**（见 DeriveKind）：不手工维护，随 Fleet 归属变化在落库时同步，
 	// 避免出现「同一行有两处真源、清理时按一处判定、列表按另一处展示」的分歧。
@@ -181,6 +183,7 @@ type BotStressSession struct {
 	Status               BotStressSessionStatus `gorm:"type:varchar(32);default:pending;index" json:"status"`
 	BotCount             int                    `gorm:"not null" json:"botCount"`
 	Behavior             string                 `gorm:"type:varchar(64)" json:"behavior"`
+	Target               string                 `gorm:"type:varchar(128)" json:"target,omitempty"`
 	Config               string                 `gorm:"type:text" json:"config"`
 	OrchestrationYAML    string                 `gorm:"type:text" json:"orchestrationYaml,omitempty"`
 	OrchestrationSummary string                 `gorm:"type:text" json:"orchestrationSummary,omitempty"`
@@ -189,23 +192,25 @@ type BotStressSession struct {
 	AllocationPlan       string                 `gorm:"type:text" json:"allocationPlan,omitempty"`
 	SchemaVersion        int                    `gorm:"type:smallint;not null;default:1;index" json:"schemaVersion"`
 	// V2 专属列：schemaVersion=1 历史行允许 null，schemaVersion=2 由 service 强制完整。
-	TemplateID     *uint            `gorm:"index" json:"templateId,omitempty"`
-	LoadProfile    string           `gorm:"type:longtext" json:"loadProfile,omitempty"`
-	Thresholds     string           `gorm:"type:longtext" json:"thresholds,omitempty"`
-	RunState       *BotLoadRunState `gorm:"type:varchar(32);index" json:"runState,omitempty"`
-	CurrentStage   *int             `json:"currentStage,omitempty"`
-	Verdict        *BotLoadVerdict  `gorm:"type:varchar(16);index" json:"verdict,omitempty"`
-	MaxStableBots  *int             `json:"maxStableBots,omitempty"`
-	FailureSummary string           `gorm:"type:longtext" json:"failureSummary,omitempty"`
-	ReportSummary  string           `gorm:"type:longtext" json:"reportSummary,omitempty"`
-	Succeeded      int              `gorm:"default:0" json:"succeeded"`
-	Failed         int              `gorm:"default:0" json:"failed"`
-	LastError      string           `gorm:"type:text" json:"lastError,omitempty"`
-	StartedAt      *time.Time       `json:"startedAt,omitempty"`
-	EndedAt        *time.Time       `json:"endedAt,omitempty"`
-	CreatedAt      time.Time        `json:"createdAt"`
-	UpdatedAt      time.Time        `json:"updatedAt"`
-	DeletedAt      gorm.DeletedAt   `gorm:"index" json:"-"`
+	TemplateID   *uint            `gorm:"index" json:"templateId,omitempty"`
+	LoadProfile  string           `gorm:"type:longtext" json:"loadProfile,omitempty"`
+	Thresholds   string           `gorm:"type:longtext" json:"thresholds,omitempty"`
+	RunState     *BotLoadRunState `gorm:"type:varchar(32);index" json:"runState,omitempty"`
+	CurrentStage *int             `json:"currentStage,omitempty"`
+	Verdict      *BotLoadVerdict  `gorm:"type:varchar(16);index" json:"verdict,omitempty"`
+	// VerdictReasons 保存最近一次判定的稳定理由列表（JSON 数组），与 verdict 同事务写入。
+	VerdictReasons string         `gorm:"type:longtext" json:"verdictReasons,omitempty"`
+	MaxStableBots  *int           `json:"maxStableBots,omitempty"`
+	FailureSummary string         `gorm:"type:longtext" json:"failureSummary,omitempty"`
+	ReportSummary  string         `gorm:"type:longtext" json:"reportSummary,omitempty"`
+	Succeeded      int            `gorm:"default:0" json:"succeeded"`
+	Failed         int            `gorm:"default:0" json:"failed"`
+	LastError      string         `gorm:"type:text" json:"lastError,omitempty"`
+	StartedAt      *time.Time     `json:"startedAt,omitempty"`
+	EndedAt        *time.Time     `json:"endedAt,omitempty"`
+	CreatedAt      time.Time      `json:"createdAt"`
+	UpdatedAt      time.Time      `json:"updatedAt"`
+	DeletedAt      gorm.DeletedAt `gorm:"index" json:"-"`
 
 	Instance Instance         `gorm:"foreignKey:InstanceID" json:"instance,omitempty"`
 	Template *BotLoadTemplate `gorm:"foreignKey:TemplateID;constraint:OnUpdate:CASCADE,OnDelete:SET NULL" json:"-"`

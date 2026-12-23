@@ -32,6 +32,7 @@ type BotState struct {
 	ID                    string  `json:"id"`
 	Status                string  `json:"status"`
 	Name                  string  `json:"name,omitempty"`
+	Dimension             string  `json:"dimension,omitempty"`
 	Health                float64 `json:"health,omitempty"`
 	Food                  int     `json:"food,omitempty"`
 	Position              *Vec3   `json:"position,omitempty"`
@@ -446,7 +447,7 @@ type Manager struct {
 	crashTimes       []time.Time
 	circuitOpenUntil time.Time
 	autoRestarting   bool
-	// ADR-077 双轨：mode=grpc 时启用 gRPC 一等契约传输（binaryPath 为 bot-worker 二进制）。
+	// 原生客户端模式：mode=grpc 时启用 gRPC 一等契约传输（binaryPath 为 bot-worker 二进制）。
 	mode       string
 	binaryPath string
 	shardIndex int
@@ -513,7 +514,7 @@ type ManagerConfig struct {
 	// 同 worker 进程内各分片 generation 序列相同，仅靠 pid+generation 会路径碰撞，
 	// 两片 bind 同一 socket 后 worker 双连接落进同一子进程，分片退化成单点。
 	ShardIndex int
-	// Mode 传输轨：空/node-ipc=stdin/stdout JSON 行协议（默认）；grpc=ADR-077 一等契约。
+	// Mode 传输轨：空/node-ipc=stdin/stdout JSON 行协议（默认）；grpc 为原生客户端模式。
 	Mode string
 	// BinaryPath grpc 轨 bot-worker 二进制路径（node-ipc 轨忽略）。
 	BinaryPath string
@@ -709,7 +710,17 @@ func (m *Manager) startGRPCLocked(ctx context.Context) error {
 		return fmt.Errorf("grpc 轨未配置 bot_worker.binary")
 	}
 	generation := m.capacity.WorkerEpochGeneration
-	socketPath := grpcSocketPath(os.Getpid(), m.shardIndex, generation)
+	dir, err := os.MkdirTemp("", "jm-bw-")
+	if err != nil {
+		return fmt.Errorf("创建 Bot 通信目录失败: %w", err)
+	}
+	socketPath := filepath.Join(dir, filepath.Base(grpcSocketPath(os.Getpid(), m.shardIndex, generation)))
+	cleanup := func() { _ = os.Remove(socketPath); _ = os.Remove(dir) }
+	if len(socketPath) >= 104 {
+		cleanup()
+		return fmt.Errorf("Bot 通信套接字路径过长，请设置较短的临时目录")
+	}
+
 	args := []string{
 		fmt.Sprintf("--grpc-socket=%s", socketPath),
 		fmt.Sprintf("--worker-epoch-generation=%d", generation),
@@ -717,6 +728,7 @@ func (m *Manager) startGRPCLocked(ctx context.Context) error {
 	childCtx, cancel := context.WithCancel(ctx)
 	stderrTail, spawnErr := m.spawnGRPCLocked(childCtx, m.binaryPath, args)
 	if spawnErr != nil {
+		cleanup()
 		cancel()
 		return spawnErr
 	}
@@ -740,14 +752,15 @@ func (m *Manager) startGRPCLocked(ctx context.Context) error {
 		}
 		m.mu.Unlock()
 	}
+	child, done := m.cmd, m.waitDone
+	go func() { defer cleanup(); m.waitChild(child, done, stderrTail) }()
 	transport, err := dialGRPCBotWorker(socketPath, generation, inject, unhealthy)
 	if err != nil {
+		m.running = false
 		cancel()
 		return err
 	}
 	m.transport = transport
-	// 单一 waiter 与 node-ipc 轨一致：退出归位+崩溃重放全复用。
-	go m.waitChild(m.cmd, m.waitDone, stderrTail)
 	return nil
 }
 
@@ -1451,7 +1464,12 @@ func (m *Manager) StopBots(botIds []string) error {
 
 // SetBehavior 切换 Bot 行为模式。
 func (m *Manager) SetBehavior(botID, behavior, target string) error {
-	return m.sendCommand(SetBehaviorCommand{
+	return m.SetBehaviorConfig(botID, behavior, target, nil)
+}
+
+// SetBehaviorConfig 将目标和配置原样交给所属客户端。
+func (m *Manager) SetBehaviorConfig(botID, behavior, target string, config any) error {
+	return m.sendCommand(SetBehaviorCommand{Config: config,
 		Cmd:      "set-behavior",
 		BotID:    botID,
 		Behavior: behavior,
@@ -1756,6 +1774,10 @@ func mergeBotStateFields(existing *BotState, state BotState) {
 	}
 	if state.Name != "" {
 		existing.Name = state.Name
+	}
+	if state.Position != nil {
+		existing.Health, existing.Food, existing.Dimension = state.Health, state.Food, state.Dimension
+		existing.CurrentStepID, existing.ErrorCode, existing.LastError = state.CurrentStepID, state.ErrorCode, state.LastError
 	}
 	if state.Health != 0 {
 		existing.Health = state.Health

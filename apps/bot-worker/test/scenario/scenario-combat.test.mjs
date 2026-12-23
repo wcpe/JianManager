@@ -298,6 +298,203 @@ test('attack_until 支持稳定随机目标与 searchArea 搜敌', async () => {
   assert.equal(search.capabilities.attackCalls.at(-1).entityId, 9)
 })
 
+test('attack_until searchArea 到达搜敌点后清除旧目标并重规划', async () => {
+  const radius = runnerOptions({
+    scenario: scenario([attackStep({
+      chase: true,
+      selector: { types: ['zombie'], radius: 20, priority: 'nearest' },
+      searchArea: { type: 'radius', center: { x: 0, y: 64, z: 0 }, radius: 24 },
+      targetNotFoundTimeoutMs: 10_000,
+      stop: { durationMs: 5_000, minClientAttackAttempts: 1, successPolicy: 'any' },
+    })]),
+  })
+  const radiusRunner = new ScenarioRunner(radius.options)
+  await radiusRunner.start()
+  assert.ok(radius.capabilities.pathfinderGoalCalls.length >= 1)
+  const first = radius.capabilities.pathfinderGoalCalls.at(-1).position
+  const firstGoalCount = radius.capabilities.pathfinderGoalCalls.length
+  radius.capabilities.position = { ...first }
+  radius.capabilities.reachGoal()
+  radius.capabilities.advance(20)
+  await radiusRunner.tick(radius.capabilities.now())
+  assert.equal(radius.events.at(-1).status, 'running')
+  assert.equal(radius.capabilities.pathfinderGoalCalls.length, firstGoalCount + 1)
+  const second = radius.capabilities.pathfinderGoalCalls.at(-1).position
+  assert.ok(Math.hypot(first.x - second.x, first.y - second.y, first.z - second.z) > 1.5)
+
+  const waypoints = runnerOptions({
+    scenario: scenario([attackStep({
+      chase: true,
+      selector: { types: ['zombie'], radius: 20, priority: 'nearest' },
+      searchArea: {
+        type: 'waypoints',
+        waypoints: [
+          { x: 6, y: 64, z: 0 },
+          { x: 12, y: 64, z: 0 },
+          { x: 18, y: 64, z: 0 },
+        ],
+      },
+      targetNotFoundTimeoutMs: 10_000,
+      stop: { durationMs: 5_000, minClientAttackAttempts: 1, successPolicy: 'any' },
+    })]),
+  })
+  const waypointRunner = new ScenarioRunner(waypoints.options)
+  await waypointRunner.start()
+  const seen = new Set()
+  for (let index = 0; index < 3; index++) {
+    const goal = waypoints.capabilities.pathfinderGoalCalls.at(-1).position
+    seen.add(`${goal.x},${goal.y},${goal.z}`)
+    waypoints.capabilities.position = { ...goal }
+    waypoints.capabilities.reachGoal()
+    waypoints.capabilities.advance(20)
+    await waypointRunner.tick(waypoints.capabilities.now())
+  }
+  assert.equal(seen.size, 3)
+  assert.equal(waypoints.events.at(-1).status, 'running')
+})
+
+test('attack_until 同时配置可信断言和本地活跃度下限时两者都满足才成功', async () => {
+  const run = runnerOptions({
+    scenario: scenario([attackStep({
+      chase: false,
+      attackIntervalMs: 100,
+      stop: {
+        durationMs: 5_000,
+        damageAtLeast: 5,
+        minClientAttackAttempts: 2,
+        successPolicy: 'all',
+      },
+    })]),
+  })
+  run.capabilities.entityValues = [zombie(1, 2)]
+  const runner = new ScenarioRunner(run.options)
+  await runner.start()
+  assert.equal(run.capabilities.attackCalls.length, 1)
+
+  await runner.signal(signalFor(run.events[0], 'damage_dealt', { damage: 5 }))
+  assert.equal(run.events.at(-1).status, 'running')
+
+  run.capabilities.advance(100)
+  await runner.tick(run.capabilities.now())
+  assert.equal(run.events.at(-1).status, 'succeeded')
+  assert.equal(run.events.at(-1).result.clientAttackAttempts, 2)
+})
+
+test('attack_until 截止时可信与活跃度各自不得相互掩盖', async () => {
+  const hiddenAssertion = runnerOptions({
+    scenario: scenario([attackStep({
+      chase: false,
+      attackIntervalMs: 1_000,
+      stop: {
+        durationMs: 1_000,
+        damageAtLeast: 100,
+        minClientAttackAttempts: 1,
+        successPolicy: 'all',
+      },
+    })]),
+  })
+  hiddenAssertion.capabilities.entityValues = [zombie(1, 2)]
+  const assertionRunner = new ScenarioRunner(hiddenAssertion.options)
+  await assertionRunner.start()
+  assert.equal(hiddenAssertion.capabilities.attackCalls.length, 1)
+  hiddenAssertion.capabilities.advance(1_000)
+  await assertionRunner.tick(hiddenAssertion.capabilities.now())
+  assert.equal(hiddenAssertion.events.at(-1).status, 'failed')
+  assert.equal(hiddenAssertion.events.at(-1).errorCode, 'ATTACK_ASSERTION_UNMET')
+
+  const hiddenActivity = runnerOptions({
+    scenario: scenario([attackStep({
+      chase: false,
+      attackIntervalMs: 1_000,
+      stop: {
+        durationMs: 1_000,
+        damageAtLeast: 5,
+        minClientAttackAttempts: 3,
+        successPolicy: 'all',
+      },
+    })]),
+  })
+  hiddenActivity.capabilities.entityValues = [zombie(1, 2)]
+  const activityRunner = new ScenarioRunner(hiddenActivity.options)
+  await activityRunner.start()
+  assert.equal(hiddenActivity.capabilities.attackCalls.length, 1)
+  await activityRunner.signal(signalFor(hiddenActivity.events[0], 'damage_dealt', { damage: 5 }))
+  assert.equal(hiddenActivity.events.at(-1).status, 'running')
+  hiddenActivity.capabilities.advance(1_000)
+  await activityRunner.tick(hiddenActivity.capabilities.now())
+  assert.equal(hiddenActivity.events.at(-1).status, 'failed')
+  assert.equal(hiddenActivity.events.at(-1).errorCode, 'ATTACK_ACTIVITY_UNMET')
+})
+
+test('attack_until 仅配置本地活跃度下限时跑满时长后才结算', async () => {
+  const run = runnerOptions({
+    scenario: scenario([attackStep({
+      chase: false,
+      attackIntervalMs: 1_000,
+      stop: { durationMs: 5_000, minClientAttackAttempts: 1 },
+    })]),
+  })
+  run.capabilities.entityValues = [zombie(1, 2)]
+  const runner = new ScenarioRunner(run.options)
+  await runner.start()
+  assert.equal(run.capabilities.attackCalls.length, 1)
+
+  run.capabilities.advance(1_000)
+  await runner.tick(run.capabilities.now())
+  assert.equal(run.events.at(-1).status, 'running')
+
+  run.capabilities.advance(4_000)
+  await runner.tick(run.capabilities.now())
+  assert.equal(run.events.at(-1).status, 'succeeded')
+})
+
+test('attack_until observation-complete 同时检查窗口可信证据与活跃度', async () => {
+  const run = runnerOptions({
+    scenario: scenario([attackStep({
+      chase: false,
+      attackIntervalMs: 5_000,
+      stop: {
+        durationMs: 10_000,
+        evidenceWindowMs: 1_000,
+        minDamageEventsPerWindow: 1,
+        minClientAttackAttempts: 2,
+        successPolicy: 'all',
+      },
+    })]),
+  })
+  run.capabilities.entityValues = [zombie(1, 2)]
+  const runner = new ScenarioRunner(run.options)
+  await runner.start()
+  const running = run.events[0]
+  await runner.signal(signalFor(running, 'observation-start', { observationStartUnixMs: 1_000 }, 1_000))
+  await runner.signal(signalFor(running, 'damage_dealt', { damage: 1, occurredAtUnixMs: 1_100 }, 1_100))
+  await runner.signal(signalFor(running, 'observation-complete', { observationCompleteUnixMs: 2_000 }, 2_000))
+  assert.equal(run.events.at(-1).status, 'failed')
+  assert.equal(run.events.at(-1).errorCode, 'ATTACK_ACTIVITY_UNMET')
+
+  const met = runnerOptions({
+    scenario: scenario([attackStep({
+      chase: false,
+      attackIntervalMs: 5_000,
+      stop: {
+        durationMs: 10_000,
+        evidenceWindowMs: 1_000,
+        minDamageEventsPerWindow: 1,
+        minClientAttackAttempts: 1,
+        successPolicy: 'all',
+      },
+    })]),
+  })
+  met.capabilities.entityValues = [zombie(1, 2)]
+  const metRunner = new ScenarioRunner(met.options)
+  await metRunner.start()
+  const metRunning = met.events[0]
+  await metRunner.signal(signalFor(metRunning, 'observation-start', { observationStartUnixMs: 1_000 }, 1_000))
+  await metRunner.signal(signalFor(metRunning, 'damage_dealt', { damage: 1, occurredAtUnixMs: 1_100 }, 1_100))
+  await metRunner.signal(signalFor(metRunning, 'observation-complete', { observationCompleteUnixMs: 2_000 }, 2_000))
+  assert.equal(met.events.at(-1).status, 'succeeded')
+})
+
 test('cancel 后攻击、追击与动作资源全部停止', async () => {
   const run = runnerOptions({ scenario: scenario([attackStep({ attackIntervalMs: 100 })]) })
   run.capabilities.entityValues = [zombie(1, 6)]

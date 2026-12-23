@@ -49,6 +49,7 @@ type botLoadServiceBundle struct {
 	signer         *service.BotLoadPlanTokenSigner
 	preflight      *service.BotLoadPreflightService
 	execution      *service.BotLoadExecutionService
+	runCoordinator *service.BotLoadRunCoordinator
 	actionResults  *service.ActionResultService
 	barriers       *service.BarrierCoordinator
 	signalRouter   *service.ActionSignalRouter
@@ -86,6 +87,8 @@ func assembleBotLoadServices(db *gorm.DB, pool *cpgrpc.ClientPool, stableSecret 
 	// V2 运行状态机：stop/complete 写 bot_load_run_events。
 	preflight.SetRunIntentService(intents)
 	execution.SetRunIntentService(intents)
+	runCoordinator := service.NewBotLoadRunCoordinator(intents)
+	runCoordinator.SetExecution(execution)
 	// 状态新鲜度巡检，将幽灵 connected 收敛为 disconnected/error。
 	freshnessSvc := service.NewBotFreshnessService(db, nil)
 	freshness := service.NewBotFreshnessSweeper(freshnessSvc)
@@ -93,7 +96,8 @@ func assembleBotLoadServices(db *gorm.DB, pool *cpgrpc.ClientPool, stableSecret 
 	return &botLoadServiceBundle{
 		capacity: capacity, reservations: reservations, signer: signer,
 		preflight: preflight, execution: execution, actionResults: actionResults,
-		barriers: barriers, signalRouter: signalRouter, scenarioEvents: scenarioEvents,
+		runCoordinator: runCoordinator,
+		barriers:       barriers, signalRouter: signalRouter, scenarioEvents: scenarioEvents,
 		coordinator: coordinator, subscriptions: subscriptions, freshness: freshness,
 	}, nil
 }
@@ -329,6 +333,10 @@ func main() {
 	botLoadMetricSampler.SetTargetResourceProvider(service.NewGRPCBotLoadTargetResourceProvider(pool))
 	botLoadMetricSampler.Start()
 	defer botLoadMetricSampler.Stop()
+	if botLoadSvcs.runCoordinator != nil {
+		botLoadSvcs.runCoordinator.Start()
+		defer botLoadSvcs.runCoordinator.Stop()
+	}
 	// failures/events 投影（读路径，无后台循环）。
 	botLoadProjectionSvc := service.NewBotLoadProjectionService(db)
 	// 终态报告导出起同时供 MCP 工具复用。
@@ -1257,6 +1265,8 @@ func main() {
 		BotLoadReport:           botLoadReportSvc,
 		BotLoadMetrics:          botLoadMetricSampler,
 		BotLoadProjection:       botLoadProjectionSvc,
+		BotLoadActions:          botLoadSvcs.actionResults,
+		BotScenarioEvents:       botLoadSvcs.scenarioEvents,
 		Alert:                   alertSvc,
 		AlertChannel:            alertChannelSvc,
 		QQDiscovery:             qqDiscoverySvc,

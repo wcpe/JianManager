@@ -384,7 +384,9 @@ test('Runner 在 run deadline 同毫秒先于 action tick 裁决且不重试', a
   let ticks = 0
   const run = runnerOptions({
     runDeadline: 1_100,
-    scenario: scenario([step('wait', 'wait', { durationMs: 100, timeoutMs: 100, maxAttempts: 3, retryBackoffMs: 0 })]),
+    scenario: scenario([step('probe', 'wait_probe_event', {
+      event: 'ready', timeoutMs: 100, maxAttempts: 3, retryBackoffMs: 0,
+    })]),
     actionFactory: () => ({
       async start() { starts++; return { state: 'running' } },
       async tick() { ticks++; return { state: 'succeeded' } },
@@ -424,6 +426,51 @@ test('Runner 在 run deadline 同毫秒先结算 attack_until 自身 duration', 
 
   assert.equal(run.events.at(-1).status, 'succeeded')
   assert.equal(run.events.at(-1).errorCode, undefined)
+})
+
+test('Runner 在 run deadline 到达时仍结算 wait、roam_in_area 与 legacy_behavior 自身 duration', async () => {
+  const cases = [
+    {
+      name: 'wait',
+      step: step('wait', 'wait', { durationMs: 100, timeoutMs: 1_000 }),
+    },
+    {
+      name: 'roam_in_area',
+      step: step('roam', 'roam_in_area', {
+        durationMs: 100,
+        timeoutMs: 1_000,
+        area: { type: 'radius', center: { x: 0, y: 64, z: 0 }, radius: 2 },
+        pauseMs: { min: 0, max: 0 },
+      }),
+    },
+    {
+      name: 'legacy_behavior',
+      step: step('legacy', 'legacy_behavior', { durationMs: 100, timeoutMs: 1_000 }),
+      actionFactory: () => ({
+        async start() { return { state: 'running' } },
+        async tick(ctx, now) {
+          return now - ctx.startedAt >= 100 ? { state: 'succeeded' } : { state: 'running' }
+        },
+        async cancel() {},
+        async dispose() {},
+      }),
+    },
+  ]
+  for (const testCase of cases) {
+    const run = runnerOptions({
+      runDeadline: 1_100,
+      scenario: scenario([testCase.step]),
+      ...(testCase.actionFactory ? { actionFactory: testCase.actionFactory } : {}),
+    })
+    const runner = new ScenarioRunner(run.options)
+    await runner.start()
+    run.capabilities.nowMs = 1_100
+    await runner.tick(run.capabilities.now())
+
+    assert.equal(run.events.at(-1).status, 'succeeded', testCase.name)
+    assert.equal(run.events.at(-1).errorCode, undefined, testCase.name)
+    assert.equal(runner.isTerminal, true, testCase.name)
+  }
 })
 
 test('Runner 在截止后首个 tick 仍先结算 attack_until 的自身 duration', async () => {

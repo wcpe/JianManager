@@ -89,6 +89,9 @@ func EvaluateThresholds(th *BotLoadThresholds, win BotLoadMetricWindow, stageInd
 	coverage := 1.0
 	if win.ExpectedSampleCount > 0 {
 		coverage = float64(win.SampleCount) / float64(win.ExpectedSampleCount)
+		if coverage > 1 {
+			coverage = 1
+		}
 	}
 	covState := VerdictReasonPass
 	if win.SampleCount == 0 {

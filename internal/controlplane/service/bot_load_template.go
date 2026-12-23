@@ -211,6 +211,9 @@ func (s *BotLoadTemplateService) CreateRunFromTemplate(
 	if err != nil {
 		return nil, err
 	}
+	if _, err := ValidateCommandScheduleBarrierProfile(profile, scheduleJSON); err != nil {
+		return nil, err
+	}
 	thresholds, err := NormalizeAndValidateThresholds(thresholdsRaw)
 	if err != nil {
 		return nil, err
@@ -280,6 +283,9 @@ func (s *BotLoadTemplateService) normalizeInput(input BotLoadTemplateInput) (nam
 	}
 	profile, err := NormalizeAndValidateLoadProfile(input.LoadProfile)
 	if err != nil {
+		return "", "", "", "", "", "", err
+	}
+	if _, err := ValidateCommandScheduleBarrierProfile(profile, scheduleJSON); err != nil {
 		return "", "", "", "", "", "", err
 	}
 	thresholds, err := NormalizeAndValidateThresholds(input.Thresholds)

@@ -934,9 +934,11 @@ func botConfigFromAssignment(assignment *workerpb.BotAssignment) bot.BotConfig {
 	return bot.BotConfig{
 		ID: assignment.BotUuid, Name: assignment.Name, Host: assignment.Host, Port: int(assignment.Port),
 		Username: assignment.Username, Version: assignment.Version, Auth: assignment.Auth,
+		Target:    assignment.Target,
 		SessionID: assignment.SessionUuid, Generation: assignment.Generation, ConfigHash: assignment.ConfigHash,
 		CohortKey: assignment.CohortKey, Scenario: json.RawMessage(assignment.ScenarioJson), ResumeStepID: assignment.ResumeStepId,
 		ConnectNotBefore: assignment.ConnectNotBeforeUnixMs, CorrelationSeed: assignment.CorrelationSeed,
+		DisablePhysics: assignment.DisablePhysics,
 	}
 }
 

@@ -572,7 +572,10 @@ func (s *BotService) Batch(req BotBatchRequest, scopeIDs []uint, scope bool) (*B
 	wg.Wait()
 
 	if req.Action == BotBatchSetBehavior && len(successfulBehaviorIDs) > 0 {
-		if err := s.db.Model(&model.Bot{}).Where("id IN ?", successfulBehaviorIDs).Update("behavior", req.Behavior).Error; err != nil {
+		if err := s.db.Model(&model.Bot{}).Where("id IN ?", successfulBehaviorIDs).Updates(map[string]any{
+			"behavior": req.Behavior,
+			"target":   req.Target,
+		}).Error; err != nil {
 			result.Succeeded -= len(successfulBehaviorIDs)
 			result.Failed += len(successfulBehaviorIDs)
 			for _, botID := range successfulBehaviorIDs {
@@ -679,6 +682,7 @@ func (s *BotService) delegateBatchOne(req BotBatchRequest, bot *model.Bot) error
 			Version:      conn.Version,
 			Auth:         conn.Auth,
 			Behavior:     bot.Behavior,
+			Target:       bot.Target,
 			BungeeConfig: bungeeConfigJSON(conn),
 			// 压测 Bot 常需停在出生点等跨服/等插库，物理下坠会被 allow-flight=false 的反作弊踢掉。
 			DisablePhysics: disablePhysicsOf(conn.DisablePhysics),

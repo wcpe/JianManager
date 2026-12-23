@@ -84,6 +84,10 @@ type BotConfig struct {
 	Version          string          `json:"version,omitempty"`
 	Auth             string          `json:"auth,omitempty"`
 	Behavior         string          `json:"behavior,omitempty"`
+	Target           string          `json:"target,omitempty"`
+	DisablePhysics   *bool           `json:"disablePhysics,omitempty"`
+	ViewDistance     int             `json:"viewDistance,omitempty"`
+	Bungee           json.RawMessage `json:"bungee,omitempty"`
 	BehaviorConfig   interface{}     `json:"behaviorConfig,omitempty"`
 	Server           string          `json:"server,omitempty"`
 	SessionID        string          `json:"sessionId,omitempty"`

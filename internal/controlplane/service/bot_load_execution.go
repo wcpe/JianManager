@@ -42,6 +42,7 @@ type BotLoadCapacityRefresher interface {
 type BotLoadBatchDispatcher interface {
 	ApplyBotBatch(ctx context.Context, nodeUUID string, request *workerpb.ApplyBotBatchRequest) (*workerpb.ApplyBotBatchResponse, error)
 	ApplyBotCommandSchedules(ctx context.Context, nodeUUID string, request *workerpb.ApplyBotCommandSchedulesRequest) (*workerpb.ApplyBotCommandSchedulesResponse, error)
+	ReleaseBotCommandSchedules(ctx context.Context, nodeUUID string, request *workerpb.ReleaseBotCommandSchedulesRequest) (*workerpb.ReleaseBotCommandSchedulesResponse, error)
 	CancelBotCommandSchedules(ctx context.Context, nodeUUID string, request *workerpb.CancelBotCommandSchedulesRequest) (*workerpb.CancelBotCommandSchedulesResponse, error)
 }
 
@@ -81,6 +82,17 @@ func (d poolBotLoadBatchDispatcher) ApplyBotCommandSchedules(ctx context.Context
 		return nil, errBotLoadWorkerMissing
 	}
 	return client.Worker.ApplyBotCommandSchedules(ctx, request)
+}
+
+func (d poolBotLoadBatchDispatcher) ReleaseBotCommandSchedules(ctx context.Context, nodeUUID string, request *workerpb.ReleaseBotCommandSchedulesRequest) (*workerpb.ReleaseBotCommandSchedulesResponse, error) {
+	if d.pool == nil {
+		return nil, errBotLoadWorkerMissing
+	}
+	client, ok := d.pool.Get(nodeUUID)
+	if !ok || client.Worker == nil {
+		return nil, errBotLoadWorkerMissing
+	}
+	return client.Worker.ReleaseBotCommandSchedules(ctx, request)
 }
 
 func (d poolBotLoadBatchDispatcher) CancelBotCommandSchedules(ctx context.Context, nodeUUID string, request *workerpb.CancelBotCommandSchedulesRequest) (*workerpb.CancelBotCommandSchedulesResponse, error) {
@@ -195,6 +207,7 @@ type BotLoadExecutionService struct {
 
 	startMu      sync.Mutex
 	taskMu       sync.Mutex
+	barrierMu    sync.Mutex
 	tasks        map[string]struct{}
 	serialTasks  map[string]*botLoadSerialQueue
 	sessionLocks map[string]*botLoadSessionLock
@@ -766,7 +779,7 @@ func samePlannedBotLoadBot(existing, expected model.Bot) bool {
 	return existing.InstanceID == expected.InstanceID && equalUintPointers(existing.StressSessionID, expected.StressSessionID) &&
 		equalUintPointers(existing.ExecutorNodeID, expected.ExecutorNodeID) && equalUintPointers(existing.LoadBatchID, expected.LoadBatchID) &&
 		existing.Name == expected.Name && existing.Config == expected.Config && existing.ConfigHash == expected.ConfigHash &&
-		existing.CohortKey == expected.CohortKey
+		existing.CohortKey == expected.CohortKey && existing.Target == expected.Target
 }
 
 func equalUintPointers(left, right *uint) bool {
@@ -792,8 +805,10 @@ func buildRunningBotLoadAssignment(bot *model.Bot, session *model.BotStressSessi
 		Generation: bot.DesiredStateGeneration, DesiredState: "running", ConfigHash: bot.ConfigHash,
 		Name: bot.Name, Host: config.Server, Port: int32(config.Port), Username: username,
 		Version: config.Version, Auth: config.Auth, CohortKey: bot.CohortKey, ScenarioJson: scenarioJSON,
+		Target:                 bot.Target,
 		ConnectNotBeforeUnixMs: connectNotBefore,
 		CorrelationSeed:        stableBotLoadDigest(session.UUID + "|" + bot.UUID + "|correlation"),
+		DisablePhysics:         config.DisablePhysics,
 	}, nil
 }
 
@@ -951,13 +966,15 @@ func botLoadAssignmentConfigHash(assignment *workerpb.BotAssignment) string {
 	canonical := struct {
 		BotUUID, InstanceUUID, SessionUUID, Name, Host, Username, Version, Auth, CohortKey string
 		Port, ConnectNotBefore                                                             int64
-		ScenarioJSON, ResumeStepID, CorrelationSeed                                        string
+		ScenarioJSON, ResumeStepID, CorrelationSeed, Target                                string
+		DisablePhysics                                                                     *bool
 	}{
 		BotUUID: assignment.BotUuid, InstanceUUID: assignment.InstanceUuid, SessionUUID: assignment.SessionUuid,
 		Name: assignment.Name, Host: assignment.Host, Port: int64(assignment.Port), Username: assignment.Username,
 		Version: assignment.Version, Auth: assignment.Auth, CohortKey: assignment.CohortKey,
 		ConnectNotBefore: assignment.ConnectNotBeforeUnixMs, ScenarioJSON: assignment.ScenarioJson,
-		ResumeStepID: assignment.ResumeStepId, CorrelationSeed: assignment.CorrelationSeed,
+		ResumeStepID: assignment.ResumeStepId, CorrelationSeed: assignment.CorrelationSeed, Target: assignment.Target,
+		DisablePhysics: assignment.DisablePhysics,
 	}
 	raw, err := json.Marshal(canonical)
 	if err != nil {
@@ -1153,6 +1170,10 @@ func (s *BotLoadExecutionService) applyCommandSchedulesAfterBatch(ctx context.Co
 	if session == nil || strings.TrimSpace(session.CommandScheduleSnap) == "" {
 		return nil
 	}
+	if profile, err := DecodeSessionProfile(session); err == nil && ProfileHasBarrier(profile) {
+		// spike barrier 由协调器在 Bot 首次 connected 后按 barrier 模式下发。
+		return nil
+	}
 	basePlan, err := parseSessionCommandSchedulePlan(session.CommandScheduleSnap)
 	if err != nil {
 		return fmt.Errorf("解析会话命令计划失败: %w", err)
@@ -1201,6 +1222,11 @@ func (s *BotLoadExecutionService) applyCommandSchedulesAfterBatch(ctx context.Co
 		}
 		if err := checkpoints.EnsureOccurrences(ctx, session.ID, session.UUID, bot.UUID, stepID, scheduleRunID, corr, bot.DesiredStateGeneration, planCopy.Occurrences, nil); err != nil {
 			slog.Error("物化命令 checkpoint 失败", "botUuid", bot.UUID, "error", err)
+			continue
+		}
+		planned := commandSchedulePlannedTimes(planCopy, startAt, deadline)
+		if err := checkpoints.SetPlannedTimes(ctx, session.UUID, bot.UUID, stepID, scheduleRunID, planned); err != nil {
+			slog.Error("写入命令计划 plannedAt 失败", "botUuid", bot.UUID, "error", err)
 			continue
 		}
 		reqItems = append(reqItems, &workerpb.ApplyBotCommandScheduleItem{
@@ -1296,6 +1322,45 @@ func commandSchedulePlanToProto(plan *CommandSchedulePlan) *workerpb.AppliedComm
 		JitterMs:    plan.JitterMS,
 		Occurrences: occs,
 	}
+}
+
+// commandSchedulePlannedTimes 冻结每个 occurrence 的绝对计划时间。
+// 顺序与夹取规则必须与 mcbot 的 activateScheduleLocked 一致：
+// 按 start+baseAt+jitter 稳定排序（同刻按 occurrence、commandId），保持单调不减，并夹到 deadline-1。
+func commandSchedulePlannedTimes(plan *CommandSchedulePlan, startUnixMS, runDeadlineUnixMS int64) map[string]int64 {
+	if plan == nil || len(plan.Occurrences) == 0 {
+		return nil
+	}
+	type orderedOccurrence struct {
+		occ CommandScheduleOccurrence
+		at  int64
+	}
+	items := make([]orderedOccurrence, 0, len(plan.Occurrences))
+	for _, occ := range plan.Occurrences {
+		items = append(items, orderedOccurrence{
+			occ: occ,
+			at:  startUnixMS + occ.BaseAtMS + occ.JitterOffsetMS,
+		})
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		if items[i].at != items[j].at {
+			return items[i].at < items[j].at
+		}
+		if items[i].occ.Occurrence != items[j].occ.Occurrence {
+			return items[i].occ.Occurrence < items[j].occ.Occurrence
+		}
+		return items[i].occ.CommandID < items[j].occ.CommandID
+	})
+	planned := make(map[string]int64, len(items))
+	previous := startUnixMS
+	limit := runDeadlineUnixMS - 1
+	for _, item := range items {
+		at := max(item.at, previous)
+		at = min(at, limit)
+		planned[commandOccurrenceKey(item.occ.CommandID, item.occ.Occurrence)] = at
+		previous = at
+	}
+	return planned
 }
 
 func normalizeBotLoadDispatchItems(bots []model.Bot, request *workerpb.ApplyBotBatchRequest, response *workerpb.ApplyBotBatchResponse, rpcErr error) []botLoadDispatchItem {
@@ -1463,9 +1528,23 @@ func (s *BotLoadExecutionService) Stop(ctx context.Context, sessionID uint, reas
 		return nil, err
 	}
 	if claimedStopIntent {
+		if err := s.cancelCommandBarrier(ctx, session, reason); err != nil {
+			slog.Warn("写入命令屏障取消事件失败", "runId", session.ID, "error", err)
+		}
 		// 为 schemaVersion=2 会话走 V2 状态机并写 run-state 事件（stop intent 落库）。
 		if s.intents != nil && session.SchemaVersion == 2 {
-			if _, intentErr := s.intents.AcceptStop(ctx, sessionID, reason); intentErr != nil {
+			runState := model.BotLoadRunPending
+			if session.RunState != nil {
+				runState = *session.RunState
+			}
+			var intentErr error
+			switch runState {
+			case model.BotLoadRunPending, model.BotLoadRunPreflighting, model.BotLoadRunReady, model.BotLoadRunCancelling:
+				_, intentErr = s.intents.AcceptCancel(ctx, sessionID, reason)
+			default:
+				_, intentErr = s.intents.AcceptStop(ctx, sessionID, reason)
+			}
+			if intentErr != nil {
 				slog.Debug("V2 stop intent 写事件失败（非致命）", "runId", sessionID, "error", intentErr)
 			}
 		}
@@ -1558,6 +1637,18 @@ func botLoadStopIntentState(lastError string) string {
 		return ""
 	}
 	return value.State
+}
+
+// botLoadStopIntentReason 读取停止意图的原始原因，供中间态写回时保留 auto: 前缀。
+func botLoadStopIntentReason(lastError string) string {
+	var value struct {
+		Operation string `json:"operation"`
+		Reason    string `json:"reason"`
+	}
+	if json.Unmarshal([]byte(lastError), &value) != nil || value.Operation != "stop" {
+		return ""
+	}
+	return value.Reason
 }
 
 func botLoadStopSessionError(state, message string, reasons ...string) string {
@@ -1888,8 +1979,15 @@ func (s *BotLoadExecutionService) reconcileStoppedBatch(ctx context.Context, bat
 
 func (s *BotLoadExecutionService) finishStopSession(ctx context.Context, sessionID uint) error {
 	var session model.BotStressSession
-	if err := s.db.WithContext(ctx).Select("id", "uuid", "schema_version", "run_state", "verdict").First(&session, sessionID).Error; err != nil {
+	if err := s.db.WithContext(ctx).Select("id", "uuid", "schema_version", "run_state", "verdict", "last_error").First(&session, sessionID).Error; err != nil {
 		return fmt.Errorf("查询停止会话失败: %w", err)
+	}
+	// 已进入 V2 终态时只补幂等的 report-ready，不重复计算判定。
+	if session.SchemaVersion == 2 && session.RunState != nil && IsTerminalRunState(*session.RunState) {
+		if err := persistReportReadyRunEvent(ctx, s.db, sessionID); err != nil {
+			slog.Debug("V2 终态补写 report-ready 失败（非致命）", "runId", sessionID, "error", err)
+		}
+		return nil
 	}
 	var bots []model.Bot
 	if err := s.db.WithContext(ctx).Where("stress_session_id = ?", sessionID).Find(&bots).Error; err != nil {
@@ -1906,32 +2004,68 @@ func (s *BotLoadExecutionService) finishStopSession(ctx context.Context, session
 		}
 	}
 	updates := map[string]any{"status": model.BotStressSessionStopped, "last_error": "", "ended_at": s.clock.Now().UTC()}
+	stopReason := botLoadStopIntentReason(session.LastError)
 	if remaining > 0 && lastErr == "" {
 		updates = map[string]any{
-			"status": model.BotStressSessionRunning, "last_error": botLoadStopSessionError("waiting_runtime", ""), "ended_at": nil,
+			"status": model.BotStressSessionRunning, "last_error": botLoadStopSessionError("waiting_runtime", "", stopReason), "ended_at": nil,
 		}
 	}
 	if remaining > 0 && lastErr != "" {
 		updates = map[string]any{
-			"status": model.BotStressSessionError, "last_error": botLoadStopSessionError("failed", lastErr), "ended_at": nil,
+			"status": model.BotStressSessionError, "last_error": botLoadStopSessionError("failed", lastErr, stopReason), "ended_at": nil,
 		}
 	}
 	if err := s.db.WithContext(ctx).Model(&model.BotStressSession{}).Where("id = ?", sessionID).Updates(updates).Error; err != nil {
 		return fmt.Errorf("更新 Bot 停止会话状态失败: %w", err)
 	}
-	// 终态收敛时补写 V2 run-state 事件（completed/failed）。
-	//
-	// 关键：只有**真正停完**（无 remaining）才能发 Complete。此前不分 remaining 一律发
-	// BotLoadIntentComplete，于是「停止 RPC 失败」或「还有 Bot 没停」也会被写成
-	// completed/stopped（同时写 ended_at）——对外宣告了一个没发生的终态，
-	// 而再次 Stop 又会因 status==stopped 提前返回，无法重下发失败停止。
-	// 仍有剩余时保持非终态，交给 ReconcileBotFleetRuntimeState 在可信 runtime 真停完后推进。
-	if session.SchemaVersion == 2 && s.intents != nil && remaining == 0 {
-		if _, intentErr := s.intents.ApplyIntent(ctx, sessionID, BotLoadIntentComplete, "bots_stopped"); intentErr != nil {
+	// V2 真正停完（无剩余 Bot）时，在终态 intent 之前计算并写入 verdict / 理由 / 报告摘要。
+	// 顺序必须是「判定 → 终态 intent → report-ready」：intent 事件负载会带 verdict，
+	// 且终态完成后报告才允许导出。
+	if session.SchemaVersion == 2 && remaining == 0 && s.intents != nil {
+		intent := BotLoadIntentComplete
+		reason := "bots_stopped"
+		aborted := botLoadStopIsManual(session.LastError)
+		forceFailed := false
+		if session.RunState != nil && *session.RunState == model.BotLoadRunCancelling {
+			intent = BotLoadIntentCancelled
+			reason = "bots_cancelled"
+			aborted = true
+		}
+		if botLoadStopIntentState(session.LastError) == "failed" {
+			intent = BotLoadIntentFail
+			reason = "stop_failed"
+			forceFailed = true
+		}
+		if _, err := FinalizeBotLoadRun(ctx, s.db, s.intents, sessionID, botLoadFinalizeOptions{Aborted: aborted, ForceFailed: forceFailed}); err != nil {
+			slog.Warn("V2 终态判定持久化失败", "runId", sessionID, "error", err)
+		}
+		if _, intentErr := s.intents.ApplyIntent(ctx, sessionID, intent, reason); intentErr != nil {
 			slog.Debug("V2 终态 intent 写事件失败（非致命）", "runId", sessionID, "error", intentErr)
+		} else if err := persistReportReadyRunEvent(ctx, s.db, sessionID); err != nil {
+			slog.Debug("V2 report-ready 写事件失败（非致命）", "runId", sessionID, "error", err)
 		}
 	}
+	// 说明：只有真正停完（无 remaining）才发终态 intent。仍有剩余时保持非终态，
+	// 交给 ReconcileBotFleetRuntimeState / 协调器在可信 runtime 真停完后推进，
+	// 避免在 Bot 实际未停时对外宣告 completed。
 	return nil
+}
+
+// FinishStopped 是协调器在 Bot 已全部停止后推进 V2 终态的入口。
+func (s *BotLoadExecutionService) FinishStopped(ctx context.Context, sessionID uint) error {
+	return s.finishStopSession(ctx, sessionID)
+}
+
+// botLoadStopIsManual 判断停止意图是否来自人工操作（自动收束统一使用 auto: 前缀）。
+func botLoadStopIsManual(lastError string) bool {
+	var value struct {
+		Operation string `json:"operation"`
+		Reason    string `json:"reason"`
+	}
+	if json.Unmarshal([]byte(lastError), &value) != nil || value.Operation != "stop" {
+		return false
+	}
+	return !strings.HasPrefix(strings.TrimSpace(value.Reason), "auto:")
 }
 
 // ReconcileBotFleetRuntimeState 在可信 Fleet 更新后检查停止意图是否已经实际完成。
@@ -2083,8 +2217,10 @@ func (s *BotLoadExecutionService) rebuildRunningAssignment(ctx context.Context, 
 		Generation: bot.DesiredStateGeneration, DesiredState: "running", ConfigHash: bot.ConfigHash,
 		Name: bot.Name, Host: config.Server, Port: int32(config.Port), Username: username,
 		Version: config.Version, Auth: config.Auth, CohortKey: bot.CohortKey, ScenarioJson: scenarioJSON,
+		Target:                 bot.Target,
 		ConnectNotBeforeUnixMs: connectNotBefore,
 		CorrelationSeed:        stableBotLoadDigest(session.UUID + "|" + bot.UUID + "|correlation"),
+		DisablePhysics:         config.DisablePhysics,
 	}, nil
 }
 

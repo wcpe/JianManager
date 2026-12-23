@@ -328,11 +328,16 @@ func (s *ShardedManager) StopBots(botIDs []string) error {
 
 // SetBehavior 路由到 bot 所在片。
 func (s *ShardedManager) SetBehavior(botID, behavior, target string) error {
+	return s.SetBehaviorConfig(botID, behavior, target, nil)
+}
+
+// SetBehaviorConfig 按机器人归属下发完整行为配置。
+func (s *ShardedManager) SetBehaviorConfig(botID, behavior, target string, config any) error {
 	_, sh := s.routeShard(botID)
 	if sh == nil {
 		return fmt.Errorf("Bot 不存在: %s", botID)
 	}
-	return sh.SetBehavior(botID, behavior, target)
+	return sh.SetBehaviorConfig(botID, behavior, target, config)
 }
 
 // SendBotCommand 路由到 bot 所在片。

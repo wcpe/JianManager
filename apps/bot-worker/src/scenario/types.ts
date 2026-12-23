@@ -156,6 +156,10 @@ export interface ScenarioSignalReceipt {
   error?: string
 }
 
+const SCENARIO_ID_PATTERN = /^[a-z][a-z0-9-]{0,63}$/
+const MIN_TIMEOUT_MS = 100
+const MAX_TIMEOUT_MS = 3_600_000
+
 /** 只解析 Control Plane 下发的规范 JSON，不承担 YAML 或复杂业务校验。 */
 export function parseScenarioRuntime(input: unknown): ScenarioRuntime {
   const decoded = typeof input === 'string' ? JSON.parse(input) as unknown : input
@@ -164,16 +168,31 @@ export function parseScenarioRuntime(input: unknown): ScenarioRuntime {
   if (!isRecord(value) || typeof value.key !== 'string' || !Array.isArray(value.steps)) {
     throw new Error('Scenario JSON 缺少 key 或 steps')
   }
-  if (value.key.trim() === '' || value.steps.length === 0) {
-    throw new Error('Scenario JSON 的 key 和 steps 不能为空')
+  if (!SCENARIO_ID_PATTERN.test(value.key)) {
+    throw new Error('Scenario JSON 的 key 格式无效')
   }
+  if (value.steps.length === 0 || value.steps.length > 100) {
+    throw new Error('Scenario JSON 的 steps 数量必须在 1..100 之间')
+  }
+  const percent = parseOptionalNumber(value.percent, 'Scenario JSON 的 percent') ?? 100
+  if (percent < 1 || percent > 100) {
+    throw new Error('Scenario JSON 的 percent 必须在 1..100 之间')
+  }
+  const steps = value.steps.map((step, index) => parseStep(step, index))
+  const ids = new Set<string>()
+  for (const step of steps) {
+    if (ids.has(step.id)) throw new Error(`Scenario step id 重复: ${step.id}`)
+    ids.add(step.id)
+  }
+  validateRespawnReferences(steps, ids)
   return {
     key: value.key,
-    percent: finiteNumber(value.percent, 100),
-    seed: optionalFiniteNumber(envelope?.seed) ?? optionalFiniteNumber(value.seed),
-    botOrdinal: optionalFiniteNumber(envelope?.botOrdinal) ?? optionalFiniteNumber(value.botOrdinal),
-    runDeadlineUnixMs: optionalFiniteNumber(envelope?.runDeadlineUnixMs) ?? optionalFiniteNumber(value.runDeadlineUnixMs),
-    steps: value.steps.map((step, index) => parseStep(step, index)),
+    percent,
+    seed: parseOptionalNumber(envelope?.seed, 'seed') ?? parseOptionalNumber(value.seed, 'seed'),
+    botOrdinal: parseOptionalNumber(envelope?.botOrdinal, 'botOrdinal') ?? parseOptionalNumber(value.botOrdinal, 'botOrdinal'),
+    runDeadlineUnixMs: parseOptionalNumber(envelope?.runDeadlineUnixMs, 'runDeadlineUnixMs') ??
+      parseOptionalNumber(value.runDeadlineUnixMs, 'runDeadlineUnixMs'),
+    steps,
   }
 }
 
@@ -181,35 +200,78 @@ function parseStep(input: unknown, index: number): ScenarioStep {
   if (!isRecord(input) || typeof input.id !== 'string' || typeof input.type !== 'string') {
     throw new Error(`Scenario step ${index} 缺少 id 或 type`)
   }
+  if (!SCENARIO_ID_PATTERN.test(input.id)) {
+    throw new Error(`Scenario step ${index} 的 id 格式无效`)
+  }
+  if (input.type.trim() === '') {
+    throw new Error(`Scenario step ${index} 的 type 不能为空`)
+  }
+  const timeoutMs = parseOptionalNumber(input.timeoutMs, `Scenario step ${input.id} 的 timeoutMs`) ?? defaultTimeout(input.type)
+  if (!Number.isInteger(timeoutMs) || timeoutMs < MIN_TIMEOUT_MS || timeoutMs > MAX_TIMEOUT_MS) {
+    throw new Error(`Scenario step ${input.id} 的 timeoutMs 必须在 ${MIN_TIMEOUT_MS}..${MAX_TIMEOUT_MS} 之间`)
+  }
+  const maxAttempts = parseOptionalNumber(input.maxAttempts, `Scenario step ${input.id} 的 maxAttempts`) ?? 1
+  if (!Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 10) {
+    throw new Error(`Scenario step ${input.id} 的 maxAttempts 必须在 1..10 之间`)
+  }
+  const retryBackoffMs = parseOptionalNumber(input.retryBackoffMs, `Scenario step ${input.id} 的 retryBackoffMs`) ?? 0
+  if (!Number.isInteger(retryBackoffMs) || retryBackoffMs < 0 || retryBackoffMs > 60_000) {
+    throw new Error(`Scenario step ${input.id} 的 retryBackoffMs 必须在 0..60000 之间`)
+  }
   return {
     ...input,
     id: input.id,
     type: input.type,
-    timeoutMs: finiteNumber(input.timeoutMs, defaultTimeout(input.type)),
-    maxAttempts: finiteNumber(input.maxAttempts, 1),
-    retryBackoffMs: finiteNumber(input.retryBackoffMs, 0),
-    resumePolicy: parseResumePolicy(input.resumePolicy),
+    timeoutMs,
+    maxAttempts,
+    retryBackoffMs,
+    resumePolicy: parseResumePolicy(input.resumePolicy, input.id),
   } as ScenarioStep
 }
 
-function parseResumePolicy(value: unknown): ScenarioResumePolicy {
-  if (value === 'restart_scenario' || value === 'fail') return value
-  return 'restart_step'
+function parseResumePolicy(value: unknown, stepId: string): ScenarioResumePolicy {
+  if (value === undefined || value === null || value === '') return 'restart_step'
+  if (value === 'restart_step' || value === 'restart_scenario' || value === 'fail') return value
+  throw new Error(`Scenario step ${stepId} 的 resumePolicy 无效`)
+}
+
+function validateRespawnReferences(steps: ScenarioStep[], ids: Set<string>): void {
+  for (const step of steps) {
+    if (step.type !== 'respawn_and_rejoin') continue
+    if (typeof step.entryStepId !== 'string' || !SCENARIO_ID_PATTERN.test(step.entryStepId)) {
+      throw new Error(`Scenario step ${step.id} 的 entryStepId 格式无效`)
+    }
+    if (!ids.has(step.entryStepId)) {
+      throw new Error(`Scenario step ${step.id} 引用的入口步骤不存在`)
+    }
+  }
+  const byId = new Map(steps.map((step) => [step.id, step]))
+  const state = new Map<string, 1 | 2>()
+  const visit = (id: string): void => {
+    if (state.get(id) === 2) return
+    if (state.get(id) === 1) throw new Error('respawn 引用形成无界递归')
+    state.set(id, 1)
+    const step = byId.get(id)
+    if (step?.type === 'respawn_and_rejoin') visit(step.entryStepId as string)
+    state.set(id, 2)
+  }
+  for (const step of steps) visit(step.id)
 }
 
 function defaultTimeout(type: string): number {
   if (type === 'send_command') return 10_000
-  if (type === 'barrier') return 60_000
-  if (type === 'wait') return 3_600_000
+  if (type === 'barrier' || type === 'respawn_and_rejoin') return 60_000
+  if (type === 'move_to_and_wait') return 45_000
+  if (type === 'attack_until' || type === 'roam_in_area' || type === 'wait' || type === 'legacy_behavior') return 3_600_000
   return 30_000
 }
 
-function finiteNumber(value: unknown, fallback: number): number {
-  return optionalFiniteNumber(value) ?? fallback
-}
-
-function optionalFiniteNumber(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+function parseOptionalNumber(value: unknown, label: string): number | undefined {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new Error(`${label} 必须为有限数值`)
+  }
+  return value
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

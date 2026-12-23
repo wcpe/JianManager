@@ -1625,6 +1625,7 @@ message CreateBotRequest {
   // 物理下坠会让反作弊判「floating too long」把 Bot 踢出。
   // 不设（默认 false）时沿用 worker 按 behavior 推导的旧口径。
   bool disable_physics = 12;
+  string target = 13;
 }
 
 message CreateBotResponse {
@@ -2629,6 +2630,8 @@ message BotAssignment {
   string resume_step_id = 15;
   int64 connect_not_before_unix_ms = 16;
   string correlation_seed = 17;
+  string target = 18;
+  optional bool disable_physics = 19; // 未设置时由 Bot 按行为/场景决定物理模拟
 }
 
 message ApplyBotBatchRequest {

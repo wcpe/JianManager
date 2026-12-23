@@ -305,6 +305,7 @@ func setupTestRouterFull(db *gorm.DB, pool *cpgrpc.ClientPool, beaconSync *servi
 		BotLoadReport:     service.NewBotLoadReportService(db),
 		BotLoadMetrics:    service.NewBotLoadMetricSampler(db, nil),
 		BotLoadProjection: service.NewBotLoadProjectionService(db),
+		BotLoadActions:    service.NewActionResultService(db, nil),
 		Alert:             service.NewAlertService(db),
 		AlertChannel:      service.NewAlertChannelService(db),
 		QQDiscovery:       service.NewQQDiscoveryService(db, nil),

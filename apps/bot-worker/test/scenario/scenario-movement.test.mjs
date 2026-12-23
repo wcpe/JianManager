@@ -130,6 +130,21 @@ test('move_to_and_wait 核实真实位置稳定 500ms，离开重置且目标不
   assert.equal(run.events.at(-1).status, 'succeeded')
 })
 
+test('move_to_and_wait 吸收 0.05 的到达边界误差', async () => {
+  const run = runnerOptions({
+    scenario: scenario([step('move', 'move_to_and_wait', {
+      pos: { x: 5, y: 64, z: 0 }, radius: 1, timeoutMs: 5_000,
+    })]),
+  })
+  const runner = new ScenarioRunner(run.options)
+  await runner.start()
+  run.capabilities.position = { x: 6.04, y: 64, z: 0 }
+  await runner.tick(run.capabilities.now())
+  run.capabilities.advance(500)
+  await runner.tick(run.capabilities.now())
+  assert.equal(run.events.at(-1).status, 'succeeded')
+})
+
 test('move_to_and_wait 的 probe 双门先后顺序均可，areaId 不可信时不推进', async () => {
   for (const probeFirst of [true, false]) {
     const run = runnerOptions({
@@ -215,6 +230,22 @@ test('find_entity 支持优先级和锁定，锁定存活时不会切换更近�
   run.capabilities.advance(500)
   await runner.tick(run.capabilities.now())
   assert.equal(run.capabilities.attackCalls.at(-1).entityId, 2)
+})
+
+test('find_entity 支持 kind 别名与 minecraft 命名空间归一化', async () => {
+  const run = runnerOptions({
+    scenario: scenario([step('find', 'find_entity', {
+      selector: { kind: 'monster', types: ['minecraft:zombie'], radius: 20, priority: 'nearest' },
+    })]),
+  })
+  run.capabilities.entityValues = [
+    { id: 1, kind: 'player', type: 'player', name: 'Alex', health: 20, dead: false, position: { x: 1, y: 64, z: 0 } },
+    { id: 2, kind: 'hostile', type: 'zombie', name: 'zombie', health: 20, dead: false, position: { x: 2, y: 64, z: 0 } },
+  ]
+  const runner = new ScenarioRunner(run.options)
+  await runner.start()
+  assert.equal(run.events.at(-1).status, 'succeeded')
+  assert.equal(run.events.at(-1).result.entityId, 2)
 })
 
 test('respawn_and_rejoin 等新 spawn 后跳转且受重进次数和 run deadline 限制', async () => {

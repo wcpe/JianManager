@@ -1202,6 +1202,12 @@ func (s *Server) CreateBot(ctx context.Context, req *workerpb.CreateBotRequest) 
 		Version:  req.Version,
 		Auth:     req.Auth,
 		Behavior: req.Behavior,
+		Target:   req.Target,
+	}
+	if req.DisablePhysics {
+		// 旧版 CreateBot 只有 bool：true 显式关闭物理；false 保持按 behavior 推导的旧口径。
+		disabled := true
+		cfg.DisablePhysics = &disabled
 	}
 	if req.BehaviorConfig != "" {
 		cfg.BehaviorConfig = json.RawMessage(req.BehaviorConfig)

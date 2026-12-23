@@ -188,12 +188,12 @@ func TestBotServiceUpdateBehaviorSeparatesFleetLedger(t *testing.T) {
 	pool.SetWorkerClientForTest(node.UUID, worker)
 
 	for _, botID := range []uint{fleetBatch.ID, fleetSession.ID} {
-		err := svc.UpdateBehavior(botID, "guard")
+		err := svc.UpdateBehavior(botID, "guard", "")
 		require.ErrorIs(t, err, ErrBotFleetManaged)
 	}
 	require.Empty(t, worker.setBehaviorCalls)
 
-	require.NoError(t, svc.UpdateBehavior(legacy.ID, "follow"))
+	require.NoError(t, svc.UpdateBehavior(legacy.ID, "follow", "Steve"))
 	require.Len(t, worker.setBehaviorCalls, 1)
 	for _, bot := range []model.Bot{fleetBatch, fleetSession} {
 		var loaded model.Bot
@@ -219,7 +219,7 @@ func TestBotServiceUpdateBehaviorWorkerFailureKeepsLedger(t *testing.T) {
 	worker := &fakeBotScaleWorker{setBehaviorSuccess: false}
 	pool.SetWorkerClientForTest(node.UUID, worker)
 
-	require.Error(t, svc.UpdateBehavior(bot.ID, "follow"))
+	require.Error(t, svc.UpdateBehavior(bot.ID, "follow", "Steve"))
 	var loaded model.Bot
 	require.NoError(t, db.First(&loaded, bot.ID).Error)
 	require.Equal(t, "idle", loaded.Behavior)

@@ -117,6 +117,10 @@ type Services struct {
 	BotLoadMetrics *service.BotLoadMetricSampler
 	// BotLoadProjection failures/events 投影；nil 时对应端点关闭。
 	BotLoadProjection *service.BotLoadProjectionService
+	// BotLoadActions 动作账本（每 Bot 每步尝试与回执）；nil 时 /stress-sessions/:id/actions 关闭。
+	BotLoadActions *service.ActionResultService
+	// BotScenarioEvents 场景动作事件处理链；nil 时探针信号注入端点关闭。
+	BotScenarioEvents *service.ScenarioActionEventService
 	Alert             *service.AlertService
 	AlertChannel      *service.AlertChannelService
 	// QQDiscovery QQ 群发现服务；nil 时三端点返回 503（等价「未部署该能力」）。
@@ -628,9 +632,12 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 		}
 		if svcs.BotStressSession != nil {
 			botStressSessionHandler := NewBotStressSessionHandler(
-				svcs.BotStressSession, svcs.Authz, svcs.BotLoadPreflight, svcs.BotLoadExecution, svcs.BotLoadReport, svcs.BotLoadMetrics, svcs.BotLoadProjection, svcs.Audit,
+				svcs.BotStressSession, svcs.Authz, svcs.BotLoadPreflight, svcs.BotLoadExecution, svcs.BotLoadReport, svcs.BotLoadMetrics, svcs.BotLoadProjection, svcs.BotLoadActions, svcs.Audit,
 			)
 			botStressSessionHandler.RegisterRoutes(permRead("bot.read", "bot.manage"))
+		}
+		if svcs.BotScenarioEvents != nil {
+			NewBotActionSignalHandler(svcs.BotScenarioEvents).RegisterRoutes(permRead("bot.read", "bot.manage"))
 		}
 
 		botHandler := NewBotHandler(svcs.Bot, svcs.Authz)

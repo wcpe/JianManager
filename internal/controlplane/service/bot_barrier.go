@@ -82,6 +82,22 @@ type BarrierResult struct {
 	Release  *BarrierRelease
 }
 
+// BarrierSnapshot 是协调器当前作用域的只读投影，供运行事件持久化使用。
+type BarrierSnapshot struct {
+	Expected          int
+	Arrived           int
+	ExpectedBotUUIDs  []string
+	ArrivedBotUUIDs   []string
+	Pending           int
+	Deadline          time.Time
+	ReleaseAtUnixMS   int64
+	FailureAtUnixMS   int64
+	SignalType        string
+	TimedOut          bool
+	TimeoutPrepared   bool
+	TimeoutPolicy     string
+}
+
 type barrierState struct {
 	definition      BarrierDefinition
 	arrivals        map[string]BarrierParticipant
@@ -536,6 +552,40 @@ func (c *BarrierCoordinator) result(state *barrierState, decision BarrierDecisio
 		result.Release = releaseSnapshot(state.definition.Scope, state)
 	}
 	return result
+}
+
+// Snapshot 返回当前屏障作用域的期望/到达/释放状态快照。
+func (c *BarrierCoordinator) Snapshot(scope BarrierScope) (BarrierSnapshot, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	state := c.states[scope]
+	if state == nil {
+		return BarrierSnapshot{}, false
+	}
+	expectedBotUUIDs := make([]string, 0, len(state.definition.ExpectedBots))
+	for botUUID := range state.definition.ExpectedBots {
+		expectedBotUUIDs = append(expectedBotUUIDs, botUUID)
+	}
+	sort.Strings(expectedBotUUIDs)
+	arrivedBotUUIDs := make([]string, 0, len(state.arrivals))
+	for botUUID := range state.arrivals {
+		arrivedBotUUIDs = append(arrivedBotUUIDs, botUUID)
+	}
+	sort.Strings(arrivedBotUUIDs)
+	return BarrierSnapshot{
+		Expected:         len(state.definition.ExpectedBots),
+		Arrived:          len(state.arrivals),
+		ExpectedBotUUIDs: expectedBotUUIDs,
+		ArrivedBotUUIDs:  arrivedBotUUIDs,
+		Pending:          len(state.pending),
+		Deadline:         state.definition.Deadline.UTC(),
+		ReleaseAtUnixMS:  state.releasedAt,
+		FailureAtUnixMS:  state.failureAt,
+		SignalType:       state.signalType(),
+		TimedOut:         state.timedOut,
+		TimeoutPrepared:  state.timeoutPrepared,
+		TimeoutPolicy:    state.definition.TimeoutPolicy,
+	}, true
 }
 
 // StopRun 清理指定运行的全部屏障状态并使在途懒加载失效。

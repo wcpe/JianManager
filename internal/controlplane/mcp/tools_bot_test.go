@@ -45,6 +45,7 @@ func newBotToolDB(t *testing.T) *gorm.DB {
 	require.NoError(t, db.AutoMigrate(
 		&model.Node{}, &model.Instance{}, &model.Bot{},
 		&model.BotStressSession{}, &model.BotLoadBatch{}, &model.BotLoadTemplate{},
+		&model.BotLoadRunEvent{}, &model.BotLoadCommandCheckpoint{},
 	))
 	return db
 }
