@@ -267,6 +267,9 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.ReleaseManifestVerification{},
 		&model.ReleaseManifestSupersession{},
 		&model.ReleaseArtifactLock{},
+		// P7 GitOps 回退意图与目标级状态，仅允许配置和制品范围。
+		&model.RollbackOrder{},
+		&model.RollbackTarget{},
 		// 受管配置项来源登记表：二态来源（内联/文件引用）。
 		&model.InstanceConfigSource{},
 		// 实例滚动/分批/灰度编排会话。
