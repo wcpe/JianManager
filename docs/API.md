@@ -5127,7 +5127,7 @@ MCP `tools/list` 的 annotations 和助手工具目录由 `AgentActionDescriptor
 
 固定错误：`400 INVALID_REQUEST`（参数非法或超限）、`403 FORBIDDEN`（能力不足或目标越权/不存在）、`429 RATE_LIMITED`（只读诊断预算耗尽）、`503 OBSERVABILITY_UNAVAILABLE`（无法形成任何有效快照）、`500 INTERNAL_ERROR`（固定中文摘要，不回底层异常）。局部指标缺测不升级为整请求错误。MCP 策略拒绝仍返回 HTTP 200 + `result.isError=true`。
 
-完整输入字段、脱敏清单与验收边界见 [FR-E 排查规格](specs/mcp-ops-governance/fr-e-diagnostics.md)。
+完整输入字段、脱敏清单与验收边界见 [FR-611 排查规格](specs/mcp-ops-governance/fr-611-diagnostics.md)。
 
 ### MCP 配置、文件、插件与密钥安全面（FR-612，开发中）
 

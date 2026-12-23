@@ -117,7 +117,7 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
   **这六个编号不得复用**：
   它们在规格与 ADR 里被当作功能标签引用（如 `stateindex` 包注释、`log-index-sqlite/spec.md` 标题）。
 - FR-600/601：MCP 运维总览与 action catalog 规格见 [MCP 运维总览规格](specs/mcp-ops-governance/spec.md) 与 [接口契约](specs/mcp-ops-governance/api.md)。
-- FR-611：[MCP 排查只读诊断](specs/mcp-ops-governance/fr-e-diagnostics.md)。
+- FR-611：[FR-611 MCP 排查只读诊断](specs/mcp-ops-governance/fr-611-diagnostics.md)。
 - FR-612：[FR-612 MCP 配置、文件、插件与密钥安全面](specs/mcp-ops-governance/fr-612-security.md)（开发中）。
 - 其余已交付细节以表内既有规格与 [CHANGELOG](../CHANGELOG.md) 为准；本次不新增需求、验收或发布。
 
@@ -1149,4 +1149,4 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 [s203]: specs/serverprobe-diagnostics/spec.md
 [s204]: specs/instance-console-redesign/spec.md
 [s205]: specs/mcp-ops-governance/spec.md
-[s206]: specs/mcp-ops-governance/fr-e-diagnostics.md
+[s206]: specs/mcp-ops-governance/fr-611-diagnostics.md
