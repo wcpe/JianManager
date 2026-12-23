@@ -59,6 +59,7 @@ var PermissionCatalog = []PermissionDomain{
 			{ID: "bot.manage", Label: "Bot 管理"},
 			{ID: "backup.read", Label: "备份读取"},
 			{ID: "backup.write", Label: "备份写入"},
+			{ID: "backup.restore", Label: "隔离恢复"},
 			{ID: "schedule.read", Label: "定时读取"},
 			{ID: "schedule.write", Label: "定时写入"},
 			{ID: "task.read", Label: "任务中心"},
@@ -151,7 +152,7 @@ var systemRoleNodes = map[string][]string{
 	"group_operator": []string{
 		"instance.read", "instance.write", "instance.operate", "instance.create", "instance.delete",
 		"file.read", "file.write", "terminal.access", "bot.read", "bot.manage",
-		"backup.read", "backup.write", "schedule.read", "schedule.write", "task.read", "task.manage",
+		"backup.read", "backup.write", "backup.restore", "schedule.read", "schedule.write", "task.read", "task.manage",
 		"monitor.read", "log.read", "stats.read", "alert.read", "notification.read",
 		"workspace.read", "workspace.write", "release.read", "release.write", "super.read", "director.read", "group.read",
 	},

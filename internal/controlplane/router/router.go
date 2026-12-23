@@ -134,6 +134,7 @@ type Services struct {
 	Schedule      *service.ScheduleService
 	Backup        *service.BackupService
 	WorldBackup   *service.WorldBackupService
+	WorldRestore  *service.WorldRestoreService
 	BackupStorage *service.BackupStorageService
 	// ArtifactStorage 制品存储渠道：client-file 外置对象存储配置；
 	// nil 时渠道端点关闭（上传恒本地）。
@@ -756,6 +757,9 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 		backupHandler.RegisterRoutes(permRead("backup.read", "backup.write"))
 		if svcs.WorldBackup != nil {
 			worldBackupHandler{svc: svcs.WorldBackup, authz: svcs.Authz}.register(permRead("backup.read", "backup.write"))
+		}
+		if svcs.WorldRestore != nil {
+			worldRestoreHandler{svc: svcs.WorldRestore, authz: svcs.Authz}.register(permRead("backup.read", "backup.write", "backup.restore"))
 		}
 
 		templateHandler := NewTemplateHandler(svcs.Template)
