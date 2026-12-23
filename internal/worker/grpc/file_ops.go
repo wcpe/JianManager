@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -69,8 +70,8 @@ func (s *Server) ReadFile(ctx context.Context, req *workerpb.ReadFileRequest) (*
 		return nil, fmt.Errorf("实例 %s 不存在", req.InstanceUuid)
 	}
 
-	path := filepath.Join(inst.WorkDir, req.Path)
-	if err := validateNonRootPath(inst.WorkDir, path); err != nil {
+	path, err := resolveFileOperationPath(inst.WorkDir, req.Path)
+	if err != nil {
 		return nil, err
 	}
 
@@ -184,9 +185,12 @@ func (s *Server) HashFile(ctx context.Context, req *workerpb.HashFileRequest) (*
 		return nil, fmt.Errorf("实例 %s 不存在", req.InstanceUuid)
 	}
 
-	path := filepath.Join(inst.WorkDir, req.Path)
-	if err := validateNonRootPath(inst.WorkDir, path); err != nil {
-		return nil, err
+	path, err := resolveFileOperationPath(inst.WorkDir, req.Path)
+	if err != nil {
+		if errors.Is(err, ErrPathEscape) {
+			return nil, err
+		}
+		return &workerpb.HashFileResponse{Error: err.Error()}, nil
 	}
 
 	// Lstat 而非 Stat（M-3）：不跟随符号链接，避免实例工作目录内的 `link -> /etc/shadow`
@@ -244,8 +248,8 @@ func (s *Server) WriteFile(ctx context.Context, req *workerpb.WriteFileRequest) 
 		return nil, fmt.Errorf("实例 %s 不存在", req.InstanceUuid)
 	}
 
-	path := filepath.Join(inst.WorkDir, req.Path)
-	if err := validateNonRootPath(inst.WorkDir, path); err != nil {
+	path, err := resolveFileOperationPath(inst.WorkDir, req.Path)
+	if err != nil {
 		return nil, err
 	}
 
@@ -268,12 +272,19 @@ func (s *Server) DeleteFile(ctx context.Context, req *workerpb.DeleteFileRequest
 		return nil, fmt.Errorf("实例 %s 不存在", req.InstanceUuid)
 	}
 
-	path := filepath.Join(inst.WorkDir, req.Path)
-	if err := validateNonRootPath(inst.WorkDir, path); err != nil {
+	path, err := resolveFileOperationPath(inst.WorkDir, req.Path)
+	if err != nil {
 		return nil, err
 	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return &workerpb.DeleteFileResponse{Success: false, Error: formatPermError("删除", err)}, nil
+	}
+	if info.IsDir() || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return &workerpb.DeleteFileResponse{Success: false, Error: "删除目标必须是工作目录内的普通文件"}, nil
+	}
 
-	if err := os.RemoveAll(path); err != nil {
+	if err := os.Remove(path); err != nil {
 		return &workerpb.DeleteFileResponse{Success: false, Error: fmt.Sprintf("删除失败: %v", err)}, nil
 	}
 
@@ -287,13 +298,20 @@ func (s *Server) RenameFile(ctx context.Context, req *workerpb.RenameFileRequest
 		return nil, fmt.Errorf("实例 %s 不存在", req.InstanceUuid)
 	}
 
-	oldPath := filepath.Join(inst.WorkDir, req.OldPath)
-	newPath := filepath.Join(inst.WorkDir, req.NewPath)
-	if err := validateNonRootPath(inst.WorkDir, oldPath); err != nil {
+	oldPath, err := resolveFileOperationPath(inst.WorkDir, req.OldPath)
+	if err != nil {
 		return nil, err
 	}
-	if err := validateNonRootPath(inst.WorkDir, newPath); err != nil {
+	newPath, err := resolveFileOperationPath(inst.WorkDir, req.NewPath)
+	if err != nil {
 		return nil, err
+	}
+	oldInfo, err := os.Lstat(oldPath)
+	if err != nil {
+		return &workerpb.RenameFileResponse{Success: false, Error: formatPermError("重命名", err)}, nil
+	}
+	if oldInfo.Mode()&os.ModeSymlink != 0 {
+		return &workerpb.RenameFileResponse{Success: false, Error: "重命名目标不得是符号链接"}, nil
 	}
 
 	if err := os.Rename(oldPath, newPath); err != nil {
@@ -301,6 +319,11 @@ func (s *Server) RenameFile(ctx context.Context, req *workerpb.RenameFileRequest
 	}
 
 	return &workerpb.RenameFileResponse{Success: true}, nil
+}
+
+// resolveFileOperationPath 解析通用文件操作路径，并拒绝工作目录祖先中的符号链接逃逸。
+func resolveFileOperationPath(workDir, relPath string) (string, error) {
+	return resolveSafePath(workDir, relPath)
 }
 
 // validatePath 校验路径安全（防止路径遍历攻击）。

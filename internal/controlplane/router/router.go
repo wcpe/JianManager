@@ -221,6 +221,7 @@ type Services struct {
 	// AgentTransfer 流式传输票据：MCP 不承载大文件字节，改由票据换取一次性数据面。
 	// nil 时 /api/v1/agent-transfer 关闭（未配置服务端主密钥）。
 	AgentTransfer *service.AgentTransferTicketService
+	SecretReveal  *service.SecretRevealService
 	// MCP 内嵌 MCP 网关（无状态化）；
 	// nil 时 /api/v1/mcp 与 Token 活动视图关闭。
 	MCP *mcp.Handler
@@ -519,6 +520,8 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 					Provision:     svcs.Provision,
 					Transfer:      svcs.AgentTransfer,
 					Agent:         svcs.AgentToken,
+					Plugin:        svcs.Plugin,
+					Secret:        svcs.SecretReveal,
 				})
 				if len(unwired) > 0 {
 					slog.Warn("部分高危 action 尚无 adapter，批准后将失败关闭", "actions", unwired)

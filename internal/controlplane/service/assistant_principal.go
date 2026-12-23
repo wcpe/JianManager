@@ -45,7 +45,7 @@ var agentCapabilitiesForPermissions = map[string][]string{
 	"instance.operate":          {AgentCapabilityInstanceRead, AgentCapabilityInstanceLife, AgentCapabilityInstanceCommand},
 	"instance.create":           {AgentCapabilityInstanceProvision},
 	"instance.delete":           {AgentCapabilityInstanceDestructive},
-	"instance.launchspec.write": {AgentCapabilityInstanceConfigure},
+	"instance.launchspec.write": {AgentCapabilityInstanceConfigure, AgentCapabilityConfigWrite, AgentCapabilityConfigRollback},
 	"instance.business.write":   {AgentCapabilityInstanceContent},
 
 	// 节点
@@ -60,8 +60,8 @@ var agentCapabilitiesForPermissions = map[string][]string{
 	"alert.read":   {AgentCapabilityAlertRead},
 
 	// 文件/配置读有独立能力：instance.read 只看实例元数据，不能绕过面板 file.read 读内容。
-	"file.read":  {AgentCapabilityFileRead},
-	"file.write": {AgentCapabilityInstanceContent},
+	"file.read":  {AgentCapabilityFileRead, AgentCapabilityConfigRead, AgentCapabilityPluginRead, AgentCapabilitySecretMetadata},
+	"file.write": {AgentCapabilityInstanceContent, AgentCapabilityFileWrite, AgentCapabilityFileDestructive, AgentCapabilityPluginWrite, AgentCapabilityPluginDestructive, AgentCapabilitySecretReveal},
 
 	// Bot 与压测
 	"bot.read":   {AgentCapabilityBotRead},
@@ -90,6 +90,16 @@ var capabilityRequiredPermissions = map[string][]string{
 	AgentCapabilityNodeDestructive:     {"node.manage"},
 	AgentCapabilityInstanceRead:        {"instance.read"},
 	AgentCapabilityFileRead:            {"file.read"},
+	AgentCapabilityConfigRead:          {"file.read"},
+	AgentCapabilityConfigWrite:         {"instance.launchspec.write"},
+	AgentCapabilityConfigRollback:      {"instance.launchspec.write"},
+	AgentCapabilityFileWrite:           {"file.write"},
+	AgentCapabilityFileDestructive:     {"file.write"},
+	AgentCapabilityPluginRead:          {"file.read"},
+	AgentCapabilityPluginWrite:         {"file.write"},
+	AgentCapabilityPluginDestructive:   {"file.write"},
+	AgentCapabilitySecretMetadata:      {"file.read"},
+	AgentCapabilitySecretReveal:        {"file.write"},
 	AgentCapabilityInstanceWrite:       {"instance.write"},
 	AgentCapabilityInstanceLife:        {"instance.operate"},
 	AgentCapabilityInstanceCommand:     {"instance.operate"},

@@ -33,6 +33,10 @@ var (
 	ErrPluginNotFound = errors.New("插件不存在")
 	// ErrInvalidPluginAsset 制品不是可部署的插件 jar。
 	ErrInvalidPluginAsset = errors.New("制品不是可部署的插件 jar")
+	// ErrPluginCASRequired 插件写操作缺少当前摘要基线。
+	ErrPluginCASRequired = errors.New("插件操作必须提供 expectedSha256")
+	// ErrPluginCASConflict 插件当前摘要与批准/请求基线不一致。
+	ErrPluginCASConflict = errors.New("插件 CAS 冲突")
 )
 
 // disabledSuffix 禁用插件的文件名后缀：约定原文件名启用 / 加 `.disabled` 禁用。

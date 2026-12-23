@@ -75,6 +75,7 @@ type ToolDeps struct {
 	Config      *service.ConfigService
 	Plugin      *service.PluginService
 	Transfer    *service.AgentTransferTicketService
+	Secret      *service.SecretRevealService
 	// 实例分组；nil 时分组工具返回中文「服务不可用」。
 	InstanceGroup *service.InstanceGroupService
 	// BeaconSync Beacon 拓扑拉取映射；nil 时 beacon_topology_* 返回未启用提示。
@@ -257,6 +258,7 @@ func init() {
 	allToolSpecs = append(allToolSpecs, fileToolSpecs...)
 	allToolSpecs = append(allToolSpecs, configToolSpecs...)
 	allToolSpecs = append(allToolSpecs, pluginToolSpecs...)
+	allToolSpecs = append(allToolSpecs, secretToolSpecs...)
 	// 审批票据自查（spec §8.4）：Agent 提交高危操作后能回读结果，不必盲等。
 	allToolSpecs = append(allToolSpecs, approvalToolSpecs...)
 }

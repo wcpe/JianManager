@@ -16,6 +16,8 @@ type ClientChannel struct {
 	Name string `gorm:"type:varchar(128);not null" json:"name"`
 	// Description 描述，可空。
 	Description string `gorm:"type:varchar(512)" json:"description"`
+	// InstanceID MCP 密钥安全面使用的受控实例绑定；0 表示未绑定，metadata/reveal 将失败关闭。
+	InstanceID uint `gorm:"column:instance_id;index" json:"instanceId,omitempty"`
 	// CurrentVersion 当前 latest 版本指针占位；0=未发布。此处仅建字段，编排另见。
 	CurrentVersion int `gorm:"default:0;not null" json:"currentVersion"`
 	// Deprecated: PinnedCoreVersion 原为频道 pin 的 updater-core 版本号（初版，已随反转废弃，改写）。

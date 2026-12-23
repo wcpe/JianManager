@@ -151,6 +151,11 @@ const (
 	AgentActionPluginToggle          = "agent.plugin_toggle"
 	AgentActionPluginDelete          = "agent.plugin_delete"
 
+	// 密钥域 action。明文揭示只允许 Agent Token 主体通过一次性消费链路完成。
+	AgentActionSecretMetadataList  = "agent.secret_metadata_list"
+	AgentActionSecretReveal        = "agent.secret_reveal"
+	AgentActionSecretRevealConsume = "agent.secret_reveal_consume"
+
 	// MCP 排查只读摘要 action；只返回固定字段投影，不透传底层回执。
 	AgentActionNodeHealthList         = "agent.node_health_list"
 	AgentActionInstanceHealthList     = "agent.instance_health_list"

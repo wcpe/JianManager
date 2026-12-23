@@ -80,7 +80,7 @@ func (h *ApprovalHandler) ListOwn(c *gin.Context) {
 		respondApprovalErr(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"items": items})
+	c.JSON(http.StatusOK, gin.H{"items": approvalPublicList(items)})
 }
 
 // GetOwn GET /approvals/own/:id
@@ -99,7 +99,7 @@ func (h *ApprovalHandler) GetOwn(c *gin.Context) {
 		respondApprovalErr(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, t)
+	c.JSON(http.StatusOK, approvalPublicView(t))
 }
 
 // Withdraw POST /approvals/own/:id/withdraw
@@ -118,7 +118,7 @@ func (h *ApprovalHandler) Withdraw(c *gin.Context) {
 		respondApprovalErr(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, t)
+	c.JSON(http.StatusOK, approvalPublicView(t))
 }
 
 // ListPending GET /approvals（待审列表，可按 status 过滤看历史）
@@ -139,7 +139,7 @@ func (h *ApprovalHandler) ListPending(c *gin.Context) {
 		respondApprovalErr(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"items": items})
+	c.JSON(http.StatusOK, gin.H{"items": approvalPublicList(items)})
 }
 
 // normalizeApprovalListStatus 把查询参数归一成服务层的 status 过滤值。
@@ -172,7 +172,7 @@ func (h *ApprovalHandler) GetTicket(c *gin.Context) {
 		respondApprovalErr(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, t)
+	c.JSON(http.StatusOK, approvalPublicView(t))
 }
 
 // Approve POST /approvals/:id/approve
@@ -254,7 +254,7 @@ func (h *ApprovalHandler) decide(c *gin.Context, approve bool) {
 			}
 		}(t.ID)
 	}
-	c.JSON(http.StatusOK, t)
+	c.JSON(http.StatusOK, approvalPublicView(t))
 }
 
 // respondApprovalErr 审批错误映射。

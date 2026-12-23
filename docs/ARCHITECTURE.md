@@ -209,7 +209,9 @@ Agent 运维 API（/api/v1/agent/*）  +  内嵌 MCP（/api/v1/mcp）
 
 **审批与危险确认**：平台需审和目标确认相互独立。`productionApprovalRequired` 来自服务端审批登记，确认字段描述由同一动作目录提供。实例删除与强制结束、归档节点清理、文件删除、快照回滚在授权后核对确认，生产模式出票时冻结，执行器按当前目标复验。助手的本人确认不代表平台已批准，受理回执不代表执行成功。MCP 审批自查以原申请 Token 为边界，展示摘要不参与执行，冻结参数留给执行器。
 
-**MCP 排查只读诊断（FR-611，开发中）**：在上述统一 subject 与 scope 链路之上增加 `node_health_list`、`instance_health_list`、`instance_problem_summary` 三个只读 action。三者复用 `observability.read`，问题摘要仅在调用方按需请求任务/告警时追加 `task.read` / `alert.read`；任何显式目标越权或不存在均使用相同 `FORBIDDEN` 语义。输出只保留稳定标识、状态、健康级别、可用性、固定问题码、计数和短摘要，严格限制目标数、条数与响应字节，不透传原始日志、堆栈、命令行、环境变量、凭据、玩家标识、路径、任务载荷、告警正文或原始探针 JSON。局部观测缺失以 `available=false`/`null` 表示，只有完全无法形成快照时才返回固定 `OBSERVABILITY_UNAVAILABLE`。
+**MCP 排查只读诊断（FR-611）**：在上述统一 subject 与 scope 链路之上增加 `node_health_list`、`instance_health_list`、`instance_problem_summary` 三个只读 action。三者复用 `observability.read`，问题摘要仅在调用方按需请求任务/告警时追加 `task.read` / `alert.read`；任何显式目标越权或不存在均使用相同 `FORBIDDEN` 语义。输出只保留稳定标识、状态、健康级别、可用性、固定问题码、计数和短摘要，严格限制目标数、条数与响应字节，不透传原始日志、堆栈、命令行、环境变量、凭据、玩家标识、路径、任务载荷、告警正文或原始探针 JSON。局部观测缺失以 `available=false`/`null` 表示，只有完全无法形成快照时才返回固定 `OBSERVABILITY_UNAVAILABLE`。
+
+**MCP 配置、文件、插件与密钥安全面（FR-612，开发中）**：四类资源继续共用 CP 的 subject、RBAC、Agent Token scope、`AgentActionDescriptor`、审批和审计，不新增 HTTP 回环或任意节点路径入口。配置写入/回滚、文件写入/重命名/权限/删除、插件部署/切换/删除及大文件票据均按 `config.*`、`file.*`、`plugin.*` 与 `instance.content` 能力登记；secret 只登记 metadata 读取和 Agent Token 专属的一次性 reveal。写类 action 必须带 `expectedRevision` 或 `expectedSha256`，CP 在同一锁/事务边界重验目标归属、受控相对路径、版本摘要和精确确认，CAS 冲突统一零副作用失败；遮盖副本不得直接回写。生产模式的高危写操作与 reveal 先审批，开发模式只跳过出票，不跳过 scope、能力、CAS、确认和审计。secret 明文不进入普通响应、审批结果、任务/告警、审计、日志或缓存，只能由原 Token 在短 TTL 内消费一次；FR-612 的 action 名称、capability 和接口在实现与回归完成前不代表当前已上线能力。
 
 **Agent 流式传输票据（FR-397）**：MCP 不承载大文件字节。Agent 经 `file_issue_transfer_ticket` 换取票据，再走 `PUT/GET /api/v1/agent-transfer/{upload,download}` 数据面（复用 FR-304 流式链路，CP 内存 O(chunk)，Worker 原子落盘）。票据为 HMAC-SHA256 签名（密钥自服务端主密钥域分离派生，与 Bot 计划令牌互不通用）、5 分钟 TTL、一次性消费，正文绑定 tokenId/instanceId/direction/path；消费时实时重验 Token 未吊销与实例归属。端点挂公开组（票据即凭据）且**不接受任何路径/实例参数**——授权上下文全部取自票据 claims，故无参数注入面；失效的所有形态归一为同一句 403 中文，不泄露内部状态。
 

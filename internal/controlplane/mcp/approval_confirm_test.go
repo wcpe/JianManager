@@ -33,6 +33,10 @@ func (w *confirmationWorker) RemoveInstance(_ context.Context, r *workerpb.Remov
 	return &workerpb.RemoveInstanceResponse{Success: true}, nil
 }
 
+func (w *confirmationWorker) CheckPathAccess(_ context.Context, _ *workerpb.CheckPathAccessRequest, _ ...grpc.CallOption) (*workerpb.CheckPathAccessResponse, error) {
+	return &workerpb.CheckPathAccessResponse{Success: true, Exists: false}, nil
+}
+
 func (w *confirmationWorker) DeleteFile(_ context.Context, r *workerpb.DeleteFileRequest, _ ...grpc.CallOption) (*workerpb.DeleteFileResponse, error) {
 	w.calls <- "delete:" + r.InstanceUuid + ":" + r.Path
 	return &workerpb.DeleteFileResponse{Success: true}, nil
@@ -230,7 +234,7 @@ func TestApprovalConfirmDispatchesOnlyAfterDecision(t *testing.T) {
 	}{
 		{"instance_kill", map[string]any{"id": 11, "confirmInstanceName": "Room"}, []string{"kill:room"}},
 		{"instance_delete", map[string]any{"id": 11, "confirmInstanceName": "Room"}, []string{"remove:room"}},
-		{"file_delete", map[string]any{"id": 11, "path": "data/test", "confirmPath": "data/test"}, []string{"delete:room:data/test"}},
+		{"file_delete", map[string]any{"id": 11, "path": "data/test", "confirmPath": "data/test", "expectedRevision": 0}, []string{"delete:room:data/test"}},
 		{"instance_snapshot_rollback", map[string]any{"snapshotId": 21, "confirmName": "目标快照"}, []string{"backup:room", "restore:room:[backups/target.tar.gz]"}},
 		{"instance_snapshot_rollback", map[string]any{"snapshotId": 21, "confirmSnapshotId": 21}, []string{"backup:room", "restore:room:[backups/target.tar.gz]"}},
 	} {

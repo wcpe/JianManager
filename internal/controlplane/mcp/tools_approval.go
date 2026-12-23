@@ -90,6 +90,9 @@ func approvalTokenScope(p *service.AgentPrincipal) (string, bool) {
 }
 
 func execApprovalList(_ context.Context, deps ToolDeps, p *service.AgentPrincipal, _ string, args map[string]any) ToolResult {
+	if _, err := service.Authorize(p, service.AgentActionApprovalList, service.AgentTrustedTarget{}); err != nil {
+		return toolForbidden(err)
+	}
 	if deps.Approval == nil {
 		return toolErr("审批服务不可用")
 	}
@@ -149,6 +152,9 @@ func ownApproval(deps ToolDeps, p *service.AgentPrincipal, args map[string]any) 
 }
 
 func execApprovalGet(_ context.Context, deps ToolDeps, p *service.AgentPrincipal, _ string, args map[string]any) ToolResult {
+	if _, err := service.Authorize(p, service.AgentActionApprovalGet, service.AgentTrustedTarget{}); err != nil {
+		return toolForbidden(err)
+	}
 	t, err := ownApproval(deps, p, args)
 	if err != nil {
 		return toolErr(err.Error())
@@ -162,7 +168,23 @@ func execApprovalGet(_ context.Context, deps ToolDeps, p *service.AgentPrincipal
 func appendApprovalResult(
 	deps ToolDeps, p *service.AgentPrincipal, t *model.ApprovalTicket, out map[string]any,
 ) {
-	if t.Status != model.ApprovalStatusSucceeded || !isTransferTicketAction(t.Action) {
+	if t.Status != model.ApprovalStatusSucceeded {
+		return
+	}
+	if t.Action == "secret_reveal" || t.Action == service.AgentActionSecretReveal {
+		if t.ResultJSON == "" {
+			out["resultError"] = "审批结果缺失，无法取回揭示凭据"
+			return
+		}
+		result := service.ProjectSecretRevealResult(t.ResultJSON)
+		if result == nil {
+			out["resultError"] = "审批执行结果已损坏，无法解析"
+			return
+		}
+		out["result"] = result
+		return
+	}
+	if !isTransferTicketAction(t.Action) {
 		return
 	}
 	if t.ResultJSON == "" {
@@ -339,6 +361,9 @@ func transferResultFields(ticket, direction, path, expiresAt string, reissued bo
 }
 
 func execApprovalWithdraw(_ context.Context, deps ToolDeps, p *service.AgentPrincipal, _ string, args map[string]any) ToolResult {
+	if _, err := service.Authorize(p, service.AgentActionApprovalWithdraw, service.AgentTrustedTarget{}); err != nil {
+		return toolForbidden(err)
+	}
 	t, err := ownApproval(deps, p, args)
 	if err != nil {
 		return toolErr(err.Error())
