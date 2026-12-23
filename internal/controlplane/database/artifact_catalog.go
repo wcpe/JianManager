@@ -56,9 +56,39 @@ type CatalogRow struct {
 	RefCount         int
 }
 
+// CatalogUnavailableAssetIDs 读取最近一次成功服务端目录对账确认的缺失资产。
+// 对账报告是只读事实，不直接改写 Asset；以每个渠道最近一次成功运行作为水位，
+// 因此对象恢复并完成下一轮成功对账后，旧运行的缺失不会继续污染目录状态。
+// 旧库尚未迁移对账表时返回空集合，保持目录查询兼容升级中间态。
+func CatalogUnavailableAssetIDs(db *gorm.DB, assetID uint) ([]uint, error) {
+	if !db.Migrator().HasTable(&model.ArtifactReconcileRun{}) || !db.Migrator().HasTable(&model.ArtifactReconcileDiff{}) {
+		return nil, nil
+	}
+	query := db.Table("artifact_reconcile_diffs AS d").
+		Select("DISTINCT d.asset_id").
+		Joins("JOIN artifact_reconcile_runs AS r ON r.id = d.run_id").
+		Joins("JOIN assets AS a ON a.id = d.asset_id").
+		Where("r.scope = ? AND r.status = ? AND d.kind = ? AND d.status = ?", model.ArtifactScopeCatalog, model.ArtifactReconcileSucceeded, model.ArtifactDiffMissing, model.ArtifactDiffOpen).
+		Where("a.storage_backend = ? AND a.storage_channel_id = r.channel_id", model.AssetBackendS3).
+		Where("r.id = (SELECT MAX(r2.id) FROM artifact_reconcile_runs AS r2 WHERE r2.scope = ? AND r2.status = ? AND r2.channel_id = r.channel_id)", model.ArtifactScopeCatalog, model.ArtifactReconcileSucceeded)
+	if assetID != 0 {
+		query = query.Where("d.asset_id = ?", assetID)
+	}
+	var ids []uint
+	if err := query.Pluck("d.asset_id", &ids).Error; err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
 // CatalogRows 以资产为起点，无版本关联时自然保留一条待整理记录。
 // 传资产 ID 时取该资产的全部版本，传版本 ID 时只取登记结果。
 func CatalogRows(db *gorm.DB, f CatalogFilter, assetID, versionID uint, missing []uint) ([]CatalogRow, int64, error) {
+	persistedMissing, err := CatalogUnavailableAssetIDs(db, assetID)
+	if err != nil {
+		return nil, 0, err
+	}
+	missing = append(missing, persistedMissing...)
 	query := db.Table("assets AS a").Joins("LEFT JOIN artifact_catalog_versions AS v ON v.asset_id = a.id").
 		Where("a.type IN ?", []model.AssetType{model.AssetTypeCore, model.AssetTypePlugin})
 	if assetID != 0 {
@@ -96,7 +126,7 @@ func CatalogRows(db *gorm.DB, f CatalogFilter, assetID, versionID uint, missing 
 		query = query.Offset((f.Page - 1) * f.PageSize).Limit(f.PageSize)
 	}
 	var rows []CatalogRow
-	err := query.Select(`v.id, a.id AS asset_id, a.type, a.name AS asset_name, a.filename, a.size, a.ref_count, a.storage_backend,
+	err = query.Select(`v.id, a.id AS asset_id, a.type, a.name AS asset_name, a.filename, a.size, a.ref_count, a.storage_backend,
 		COALESCE(v.sha256, a.sha256) AS sha256, COALESCE(v.version, a.version) AS version,
 		v.package_key, v.source_key, a.created_at AS asset_created_at, v.created_at AS version_created_at, `+state+" AS state", args...).
 		Order("a.id DESC, v.id DESC").Scan(&rows).Error

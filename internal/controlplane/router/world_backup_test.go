@@ -75,4 +75,10 @@ func TestWorldBackupRoutes(t *testing.T) {
 		require.NotContains(t, row, "location")
 		return row["state"] == "failed" && row["errorCode"] == "NODE_OFFLINE"
 	}, 3*time.Second, 10*time.Millisecond)
+	filtered := request(get, "/runs?state=failed", reader, nil, 200)
+	require.Equal(t, float64(1), filtered["total"])
+	detail := request(get, "/runs/"+created["runId"].(string), reader, nil, 200)
+	require.Equal(t, created["runId"], detail["runId"])
+	request(get, "/runs?state=bogus", reader, nil, 400)
+	request(get, "/runs/not-a-uuid", reader, nil, 400)
 }
