@@ -269,13 +269,19 @@ func (s *Server) resolvePermPath(instanceUUID, path string) (abs string, errMsg 
 		if !exists {
 			return "", fmt.Sprintf("实例 %s 不存在", instanceUUID)
 		}
-		target := filepath.Join(inst.WorkDir, path)
-		if err := validatePath(inst.WorkDir, target); err != nil {
+		abs, err := resolveSafePath(inst.WorkDir, path)
+		if err != nil {
 			return "", err.Error()
 		}
-		abs, err := filepath.Abs(target)
-		if err != nil {
-			return "", fmt.Sprintf("解析路径失败: %v", err)
+		info, lerr := os.Lstat(abs)
+		if lerr != nil {
+			if os.IsNotExist(lerr) {
+				return abs, ""
+			}
+			return "", fmt.Sprintf("检查路径失败: %v", lerr)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return "", "权限操作不得作用于符号链接"
 		}
 		return abs, ""
 	}

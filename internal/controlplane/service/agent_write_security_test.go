@@ -3,6 +3,7 @@ package service
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -100,7 +101,7 @@ func TestFileService_CASRenameChmodDeleteZeroSideEffect(t *testing.T) {
 	}))
 	info, err = os.Stat(filepath.Join(workDir, "renamed.txt"))
 	require.NoError(t, err)
-	if beforeMode != 0600 {
+	if runtime.GOOS != "windows" && beforeMode != 0600 {
 		require.Equal(t, os.FileMode(0600), info.Mode().Perm())
 	}
 

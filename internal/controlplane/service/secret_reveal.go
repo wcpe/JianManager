@@ -85,9 +85,9 @@ func secretRefOf(channelID string, keyID uint) string {
 	return secretRefPrefix + channelID + "/" + strconv.FormatUint(uint64(keyID), 10)
 }
 
-// MetadataList 列出受控频道的密钥元数据；channelID 非空时只列该频道。永不返回明文、哈希或密文。
-func (s *SecretRevealService) MetadataList(channelID string) ([]SecretMetadata, error) {
-	if s == nil || s.db == nil || s.channel == nil {
+// MetadataList 列出指定实例绑定频道的密钥元数据；未绑定频道不会进入安全面。永不返回明文、哈希或密文。
+func (s *SecretRevealService) MetadataList(instanceID uint, channelID string) ([]SecretMetadata, error) {
+	if s == nil || s.db == nil || s.channel == nil || instanceID == 0 {
 		return nil, ErrSecretRevealUnavailable
 	}
 	channels, err := s.channel.ListChannels()
@@ -96,7 +96,7 @@ func (s *SecretRevealService) MetadataList(channelID string) ([]SecretMetadata, 
 	}
 	out := make([]SecretMetadata, 0)
 	for _, ch := range channels {
-		if channelID != "" && ch.ChannelID != channelID {
+		if ch.InstanceID != instanceID || (channelID != "" && ch.ChannelID != channelID) {
 			continue
 		}
 		keys, kerr := s.channel.ListKeys(ch.ChannelID)
@@ -115,12 +115,16 @@ func (s *SecretRevealService) MetadataList(channelID string) ([]SecretMetadata, 
 }
 
 // RequestReveal 为当前 Agent Token 创建短 TTL、Token 绑定的一次性揭示凭据；不读取或返回明文。
-func (s *SecretRevealService) RequestReveal(p *AgentPrincipal, instanceID uint, secretRef, reason string) (*SecretRevealGrantResult, error) {
+func (s *SecretRevealService) RequestReveal(p *AgentPrincipal, instanceID uint, secretRef, reason, idempotencyKey string) (*SecretRevealGrantResult, error) {
 	if s == nil || s.db == nil || s.channel == nil || p == nil || p.TokenID == 0 || instanceID == 0 {
 		return nil, ErrSecretRevealUnavailable
 	}
 	channelID, keyID, ok := ParseSecretRef(secretRef)
 	if !ok {
+		return nil, ErrSecretRefInvalid
+	}
+	channel, err := s.channel.GetChannel(channelID)
+	if err != nil || channel.InstanceID != instanceID {
 		return nil, ErrSecretRefInvalid
 	}
 	keys, err := s.channel.ListKeys(channelID)
@@ -140,6 +144,7 @@ func (s *SecretRevealService) RequestReveal(p *AgentPrincipal, instanceID uint, 
 	if found.ExpiresAt != nil && !s.now().Before(*found.ExpiresAt) {
 		return nil, ErrSecretNotRevealable
 	}
+	idempotencyKey = strings.TrimSpace(idempotencyKey)
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		return nil, ErrSecretRevealUnavailable
@@ -150,7 +155,7 @@ func (s *SecretRevealService) RequestReveal(p *AgentPrincipal, instanceID uint, 
 	expiresAt := now.Add(secretRevealTTLSeconds * time.Second)
 	row := model.AgentSecretRevealGrant{
 		GrantHash: hex.EncodeToString(hash[:]), TokenID: p.TokenID, InstanceID: instanceID,
-		ChannelID: channelID, KeyID: keyID, SecretRef: secretRefOf(channelID, keyID),
+		ChannelID: channelID, KeyID: keyID, KeyHash: found.KeyHash, IdempotencyKey: idempotencyKey, SecretRef: secretRefOf(channelID, keyID),
 		ExpiresAt: expiresAt, CreatedAt: now,
 	}
 	if err := s.db.Create(&row).Error; err != nil {
@@ -176,6 +181,24 @@ func (s *SecretRevealService) Consume(p *AgentPrincipal, instanceID uint, reveal
 		return nil, ErrSecretRevealInvalid
 	}
 	if !now.Before(row.ExpiresAt) || row.ConsumedAt != nil {
+		return nil, ErrSecretRevealInvalid
+	}
+	channel, err := s.channel.GetChannel(row.ChannelID)
+	if err != nil || channel.InstanceID != instanceID {
+		return nil, ErrSecretRevealInvalid
+	}
+	keys, err := s.channel.ListKeys(row.ChannelID)
+	if err != nil {
+		return nil, ErrSecretRevealInvalid
+	}
+	var current *model.ClientPullKey
+	for i := range keys {
+		if keys[i].ID == row.KeyID {
+			current = &keys[i]
+			break
+		}
+	}
+	if current == nil || current.Revoked || (current.ExpiresAt != nil && !now.Before(*current.ExpiresAt)) || current.KeyHash != row.KeyHash || !current.Revealable {
 		return nil, ErrSecretRevealInvalid
 	}
 	plaintext, err := s.channel.RevealKey(row.ChannelID, row.KeyID)

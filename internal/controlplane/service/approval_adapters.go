@@ -381,6 +381,15 @@ func RegisterApprovalAdapters(ex *ApprovalExecutor, d ApprovalAdapterDeps) []str
 				}
 			}
 			overwrite, _ := p["overwrite"].(bool)
+			expectedSHA, _ := payloadString(p, "expectedSha256")
+			if overwrite {
+				if expectedSHA == "" {
+					return ErrPluginCASRequired
+				}
+				if err := d.Plugin.VerifyDeployAssetCAS(id, dir, assetID, expectedSHA); err != nil {
+					return err
+				}
+			}
 			result, derr := d.Plugin.BatchDeploy(PluginBatchDeployRequest{
 				AssetIDs: []uint{assetID}, Target: PluginBatchTarget{IDs: []uint{id}}, Destination: dir, Overwrite: overwrite,
 			}, []uint{id}, true)
@@ -397,6 +406,13 @@ func RegisterApprovalAdapters(ex *ApprovalExecutor, d ApprovalAdapterDeps) []str
 			if err != nil {
 				return err
 			}
+			expectedSHA, err := payloadString(p, "expectedSha256")
+			if err != nil {
+				return err
+			}
+			if err := d.Plugin.VerifyCAS(id, dir, name, expectedSHA); err != nil {
+				return err
+			}
 			_, err = d.Plugin.Toggle(id, dir, name)
 			return err
 		})
@@ -406,6 +422,13 @@ func RegisterApprovalAdapters(ex *ApprovalExecutor, d ApprovalAdapterDeps) []str
 				return err
 			}
 			if _, _, err := d.verifyConfirmedTicket(AgentActionPluginDelete, t, p); err != nil {
+				return err
+			}
+			expectedSHA, err := payloadString(p, "expectedSha256")
+			if err != nil {
+				return err
+			}
+			if err := d.Plugin.VerifyCAS(id, dir, name, expectedSHA); err != nil {
 				return err
 			}
 			return d.Plugin.Delete(id, dir, name)
@@ -422,6 +445,7 @@ func RegisterApprovalAdapters(ex *ApprovalExecutor, d ApprovalAdapterDeps) []str
 				return nil, err
 			}
 			reason, _ := payloadString(p, "reason")
+			idempotencyKey, _ := payloadString(p, "idempotencyKey")
 			principal, _, verr := d.verifyConfirmedTicket(AgentActionSecretReveal, t, p)
 			if verr != nil {
 				return nil, verr
@@ -429,7 +453,7 @@ func RegisterApprovalAdapters(ex *ApprovalExecutor, d ApprovalAdapterDeps) []str
 			if _, _, aerr := d.Agent.AuthorizeInstanceAction(principal, AgentActionSecretReveal, id); aerr != nil {
 				return nil, aerr
 			}
-			return d.Secret.RequestReveal(principal, id, ref, reason)
+			return d.Secret.RequestReveal(principal, id, ref, reason, idempotencyKey)
 		})
 	}
 

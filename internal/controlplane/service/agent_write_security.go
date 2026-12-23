@@ -45,8 +45,13 @@ func compareCASBaseline(b CASBaseline, revision uint, currentHash string, hasCur
 	if !b.valid() {
 		return fmt.Errorf("%w: 写入必须提供 expectedRevision 或 expectedSha256", ErrCASConflict)
 	}
-	if b.ExpectedRevision != nil && *b.ExpectedRevision != revision {
-		return ErrCASConflict
+	if b.ExpectedRevision != nil {
+		if *b.ExpectedRevision == 0 && hasCurrent && strings.TrimSpace(b.ExpectedSHA256) == "" {
+			return ErrCASConflict
+		}
+		if *b.ExpectedRevision != revision {
+			return ErrCASConflict
+		}
 	}
 	if want := strings.TrimSpace(b.ExpectedSHA256); want != "" {
 		if !hasCurrent || !strings.EqualFold(want, currentHash) {
@@ -136,11 +141,19 @@ func (s *FileService) CheckFileCAS(instanceID uint, path string, b CASBaseline) 
 	}
 	hasCurrent := true
 	currentHash := ""
-	if strings.TrimSpace(b.ExpectedSHA256) != "" {
-		content, err := s.ReadFile(instanceID, path)
-		hasCurrent = err == nil
-		if hasCurrent {
-			currentHash = sha256HexText(string(content))
+	if access, err := s.CheckPathAccess(instanceID, path); err == nil {
+		hasCurrent = access.Exists
+		if access.IsDir {
+			return ErrCASConflict
+		}
+	} else {
+		return ErrCASConflict
+	}
+	if strings.TrimSpace(b.ExpectedSHA256) != "" && hasCurrent {
+		var err error
+		currentHash, err = s.HashFile(instanceID, path)
+		if err != nil {
+			return ErrCASConflict
 		}
 	}
 	return compareCASBaseline(b, revision, currentHash, hasCurrent)

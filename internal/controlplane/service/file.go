@@ -176,6 +176,34 @@ func (s *FileService) ChmodPath(instanceID uint, path, mode string) (string, err
 	return resp.ModeOctal, nil
 }
 
+// HashFile 计算实例内文件的完整 SHA-256，避免 ReadFile 的正文截断影响 CAS。
+func (s *FileService) HashFile(instanceID uint, path string) (string, error) {
+	if err := validatePath(path); err != nil {
+		return "", err
+	}
+	instance, node, err := s.getInstanceAndNode(instanceID)
+	if err != nil {
+		return "", err
+	}
+	client, ok := s.pool.Get(node.UUID)
+	if !ok {
+		return "", ErrNodeNotConnected
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	resp, err := client.Worker.HashFile(ctx, &workerpb.HashFileRequest{InstanceUuid: instance.UUID, Path: path, MaxBytes: 0})
+	if err != nil {
+		return "", fmt.Errorf("计算文件摘要失败: %w", err)
+	}
+	if resp.Error != "" || resp.TooLarge {
+		if resp.Error != "" {
+			return "", fmt.Errorf("计算文件摘要失败: %s", resp.Error)
+		}
+		return "", fmt.Errorf("计算文件摘要失败: 文件超过服务端上限")
+	}
+	return resp.Sha256, nil
+}
+
 // ReadFile 读取文件内容。
 func (s *FileService) ReadFile(instanceID uint, path string) ([]byte, error) {
 	res, err := s.ReadFileWindow(instanceID, path, 0)

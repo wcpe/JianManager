@@ -382,6 +382,12 @@ func (s *ConfigService) Rollback(instanceID uint, filePath string, versionID uin
 
 // CheckCrossFile 对当前文件做跨实例一致性校验（聚合当前实例 + 同节点其它实例）。
 func (s *ConfigService) CheckCrossFile(instanceID uint, filePath, content string) ([]map[string]any, error) {
+	return s.CheckCrossFileScoped(instanceID, filePath, content, nil)
+}
+
+// CheckCrossFileScoped 只把允许范围内的同节点实例纳入结果，避免 MCP 跨 scope 泄露 sibling 标识。
+// allowedInstanceIDs=nil 表示调用方已拥有该节点的完整实例继承范围。
+func (s *ConfigService) CheckCrossFileScoped(instanceID uint, filePath, content string, allowedInstanceIDs []uint) ([]map[string]any, error) {
 	inst, _, err := s.client(instanceID)
 	if err != nil {
 		return nil, err
@@ -394,7 +400,16 @@ func (s *ConfigService) CheckCrossFile(instanceID uint, filePath, content string
 		return nil, err
 	}
 	cfgs := []schema.ParsedConfig{current}
+	allowed := make(map[uint]struct{}, len(allowedInstanceIDs))
+	for _, id := range allowedInstanceIDs {
+		allowed[id] = struct{}{}
+	}
 	for _, sib := range siblings {
+		if allowedInstanceIDs != nil {
+			if _, ok := allowed[sib.ID]; !ok {
+				continue
+			}
+		}
 		var latest model.InstanceConfigVersion
 		err := s.db.Where("instance_id = ? AND file_path = ?", sib.ID, filePath).Order("id DESC").First(&latest).Error
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {

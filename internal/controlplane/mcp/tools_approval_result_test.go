@@ -259,7 +259,7 @@ func TestApprovalGet_ReissueFailsAfterScopeRevoked(t *testing.T) {
 	revoked := &service.AgentPrincipal{
 		TokenID:           principal.TokenID,
 		PolicyVersion:     service.AgentPolicyVersionV2,
-		Capabilities:      []string{service.AgentCapabilityInstanceContent},
+		Capabilities:      []string{service.AgentCapabilityInstanceContent, service.AgentCapabilityInstanceRead},
 		ScopedInstanceIDs: []uint{inst.ID + 999},
 	}
 	deps := ToolDeps{Approval: svc, Transfer: tickets, Agent: agentSvc}
@@ -410,7 +410,7 @@ func TestApprovalGet_RecoveredResultNotVisibleToOtherToken(t *testing.T) {
 	foreign := &service.AgentPrincipal{
 		TokenID:       principal.TokenID + 1,
 		PolicyVersion: service.AgentPolicyVersionV2,
-		Capabilities:  []string{service.AgentCapabilityInstanceContent},
+		Capabilities:  []string{service.AgentCapabilityInstanceContent, service.AgentCapabilityInstanceRead},
 	}
 	res := CallTool(t.Context(), deps, foreign, "approval_get", map[string]any{"id": float64(ticket.ID)})
 	require.True(t, res.IsError)
@@ -476,7 +476,7 @@ func seedContentPrincipal(t *testing.T, db *gorm.DB) (*service.AgentTokenService
 		ScopedInstanceIDs:    []uint{inst.ID},
 		PolicyVersion:        service.AgentPolicyVersionV2,
 		CapabilitiesProvided: true,
-		Capabilities:         []string{service.AgentCapabilityInstanceContent},
+		Capabilities:         []string{service.AgentCapabilityInstanceContent, service.AgentCapabilityInstanceRead},
 		CreatedBy:            1,
 	})
 	require.NoError(t, err)

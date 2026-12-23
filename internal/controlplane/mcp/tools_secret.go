@@ -32,8 +32,9 @@ var secretToolSpecs = []toolSpec{
 					"secretRef":        stringProp("受控密钥引用，形如 pull-key/<channelId>/<keyId>"),
 					"confirmSecretRef": stringProp("再次输入与 secretRef 完全一致的引用以确认揭示"),
 					"reason":           stringProp("揭示原因"),
+					"idempotencyKey":   stringProp("同一 Token/实例/密钥请求的幂等键"),
 				},
-				"required": []string{"id", "secretRef", "confirmSecretRef", "reason"},
+				"required": []string{"id", "secretRef", "confirmSecretRef", "reason", "idempotencyKey"},
 			},
 		},
 		Action: service.AgentActionSecretReveal,
@@ -70,7 +71,8 @@ func callSecretTool(deps ToolDeps, p *service.AgentPrincipal, name, action strin
 }
 
 func callSecretMetadataList(deps ToolDeps, p *service.AgentPrincipal, action string, args map[string]any) ToolResult {
-	if _, denied := authorizeInstanceTool(deps, p, action, args); denied != nil {
+	id, denied := authorizeInstanceTool(deps, p, action, args)
+	if denied != nil {
 		return *denied
 	}
 	if deps.Secret == nil {
@@ -83,7 +85,7 @@ func callSecretMetadataList(deps ToolDeps, p *service.AgentPrincipal, action str
 	if channelID != "" && !validChannelSlug(channelID) {
 		return toolErr("非法频道标识")
 	}
-	items, lerr := deps.Secret.MetadataList(channelID)
+	items, lerr := deps.Secret.MetadataList(id, channelID)
 	if lerr != nil {
 		return toolErr(lerr.Error())
 	}
@@ -113,10 +115,14 @@ func callSecretReveal(deps ToolDeps, p *service.AgentPrincipal, action string, a
 	if err != nil {
 		return toolErr(err.Error())
 	}
+	idempotencyKey, err := requireStringArg(args, "idempotencyKey")
+	if err != nil {
+		return toolErr(err.Error())
+	}
 	if deps.Secret == nil {
 		return toolErr("密钥服务不可用")
 	}
-	result, rerr := deps.Secret.RequestReveal(p, id, ref, reason)
+	result, rerr := deps.Secret.RequestReveal(p, id, ref, reason, idempotencyKey)
 	if rerr != nil {
 		return toolErr(rerr.Error())
 	}

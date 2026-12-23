@@ -90,6 +90,9 @@ func approvalTokenScope(p *service.AgentPrincipal) (string, bool) {
 }
 
 func execApprovalList(_ context.Context, deps ToolDeps, p *service.AgentPrincipal, _ string, args map[string]any) ToolResult {
+	if _, err := service.Authorize(p, service.AgentActionApprovalList, service.AgentTrustedTarget{}); err != nil {
+		return toolForbidden(err)
+	}
 	if deps.Approval == nil {
 		return toolErr("审批服务不可用")
 	}
@@ -149,6 +152,9 @@ func ownApproval(deps ToolDeps, p *service.AgentPrincipal, args map[string]any) 
 }
 
 func execApprovalGet(_ context.Context, deps ToolDeps, p *service.AgentPrincipal, _ string, args map[string]any) ToolResult {
+	if _, err := service.Authorize(p, service.AgentActionApprovalGet, service.AgentTrustedTarget{}); err != nil {
+		return toolForbidden(err)
+	}
 	t, err := ownApproval(deps, p, args)
 	if err != nil {
 		return toolErr(err.Error())
@@ -355,6 +361,9 @@ func transferResultFields(ticket, direction, path, expiresAt string, reissued bo
 }
 
 func execApprovalWithdraw(_ context.Context, deps ToolDeps, p *service.AgentPrincipal, _ string, args map[string]any) ToolResult {
+	if _, err := service.Authorize(p, service.AgentActionApprovalWithdraw, service.AgentTrustedTarget{}); err != nil {
+		return toolForbidden(err)
+	}
 	t, err := ownApproval(deps, p, args)
 	if err != nil {
 		return toolErr(err.Error())

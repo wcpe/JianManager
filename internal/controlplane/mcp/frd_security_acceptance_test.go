@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -119,7 +120,7 @@ func newFRDSecurityRig(t *testing.T, devMode bool) *frdSecurityRig {
 	require.NoError(t, err)
 	channelSvc := service.NewClientChannelService(db)
 	channelSvc.SetKeyEncryptor(enc)
-	_, err = channelSvc.CreateChannel("skyblock-s1", "空岛一服", "")
+	_, err = channelSvc.CreateChannel("skyblock-s1", "空岛一服", "", inst.ID)
 	require.NoError(t, err)
 	_, plaintext, err := channelSvc.CreateKey("skyblock-s1", "正式包", "", nil)
 	require.NoError(t, err)
@@ -339,13 +340,13 @@ func TestFRDSecurity_IsolatedDevModeAcceptance(t *testing.T) {
 	require.Equal(t, originalPlugin, afterConflict, "覆盖冲突不得修改既有文件")
 	r.callErr("plugin_toggle", map[string]any{"id": float64(r.instanceID), "name": "NewPlugin.jar", "dir": "../escape"}, "非法插件目录")
 	require.NoError(t, r.db.Model(&model.Instance{}).Where("id = ?", r.instanceID).Update("status", model.InstanceStatusRunning).Error)
-	r.callErr("plugin_deploy_from_asset", map[string]any{"id": float64(r.instanceID), "assetId": float64(r.assetID), "dir": "plugins", "overwrite": true}, "STOPPED")
+	r.callErr("plugin_deploy_from_asset", map[string]any{"id": float64(r.instanceID), "assetId": float64(r.assetID), "dir": "plugins", "overwrite": true, "expectedSha256": hashText("plugin-jar-bytes")}, "STOPPED")
 	require.NoError(t, r.db.Model(&model.Instance{}).Where("id = ?", r.instanceID).Update("status", model.InstanceStatusStopped).Error)
-	r.callOK("plugin_toggle", map[string]any{"id": float64(r.instanceID), "name": "NewPlugin.jar", "dir": "plugins"})
+	r.callOK("plugin_toggle", map[string]any{"id": float64(r.instanceID), "name": "NewPlugin.jar", "dir": "plugins", "expectedSha256": hashText("plugin-jar-bytes")})
 	require.FileExists(t, filepath.Join(r.workDir, "plugins", "NewPlugin.jar.disabled"))
-	r.callErr("plugin_delete", map[string]any{"id": float64(r.instanceID), "name": "NewPlugin.jar", "dir": "plugins", "confirmName": "Other.jar"}, "confirmName")
+	r.callErr("plugin_delete", map[string]any{"id": float64(r.instanceID), "name": "NewPlugin.jar", "dir": "plugins", "confirmName": "Other.jar", "expectedSha256": hashText("plugin-jar-bytes")}, "confirmName")
 	require.FileExists(t, filepath.Join(r.workDir, "plugins", "NewPlugin.jar.disabled"), "确认不符不得删除")
-	r.callOK("plugin_delete", map[string]any{"id": float64(r.instanceID), "name": "NewPlugin.jar", "dir": "plugins", "confirmName": "NewPlugin.jar"})
+	r.callOK("plugin_delete", map[string]any{"id": float64(r.instanceID), "name": "NewPlugin.jar", "dir": "plugins", "confirmName": "NewPlugin.jar", "expectedSha256": hashText("plugin-jar-bytes")})
 	require.NoFileExists(t, filepath.Join(r.workDir, "plugins", "NewPlugin.jar"))
 	require.NoFileExists(t, filepath.Join(r.workDir, "plugins", "NewPlugin.jar.disabled"))
 	r.callErr("plugin_delete", map[string]any{"id": float64(r.instanceID), "name": "Missing.jar", "dir": "plugins", "confirmName": "Missing.jar"}, "")
@@ -354,17 +355,17 @@ func TestFRDSecurity_IsolatedDevModeAcceptance(t *testing.T) {
 	meta := r.callOK("secret_metadata_list", map[string]any{"id": float64(r.instanceID)})
 	require.NotContains(t, firstText(r.call("secret_metadata_list", map[string]any{"id": float64(r.instanceID)})), r.plaintext)
 	require.NotEmpty(t, meta["items"])
-	r.callErr("secret_reveal", map[string]any{"id": float64(r.instanceID), "secretRef": r.secretRef, "confirmSecretRef": "pull-key/other/1", "reason": "验收"}, "confirmSecretRef")
-	grant := r.callOK("secret_reveal", map[string]any{"id": float64(r.instanceID), "secretRef": r.secretRef, "confirmSecretRef": r.secretRef, "reason": "验收"})
+	r.callErr("secret_reveal", map[string]any{"id": float64(r.instanceID), "secretRef": r.secretRef, "confirmSecretRef": "pull-key/other/1", "reason": "验收", "idempotencyKey": "acceptance-reveal"}, "confirmSecretRef")
+	grant := r.callOK("secret_reveal", map[string]any{"id": float64(r.instanceID), "secretRef": r.secretRef, "confirmSecretRef": r.secretRef, "reason": "验收", "idempotencyKey": "acceptance-reveal"})
 	revealID, _ := grant["revealId"].(string)
 	require.NotEmpty(t, revealID)
-	require.NotContains(t, firstText(r.call("secret_reveal", map[string]any{"id": float64(r.instanceID), "secretRef": r.secretRef, "confirmSecretRef": r.secretRef, "reason": "验收"})), r.plaintext)
+	require.NotContains(t, firstText(r.call("secret_reveal", map[string]any{"id": float64(r.instanceID), "secretRef": r.secretRef, "confirmSecretRef": r.secretRef, "reason": "验收", "idempotencyKey": "acceptance-reveal"})), r.plaintext)
 }
 
 func TestFRDSecurity_DevModeSecretConsumeOriginalTokenOnly(t *testing.T) {
 	r := newFRDSecurityRig(t, true)
-	r.callErr("secret_reveal", map[string]any{"id": float64(r.instanceID), "secretRef": r.secretRef, "confirmSecretRef": "pull-key/other/1", "reason": "验收"}, "confirmSecretRef")
-	grant := r.callOK("secret_reveal", map[string]any{"id": float64(r.instanceID), "secretRef": r.secretRef, "confirmSecretRef": r.secretRef, "reason": "验收"})
+	r.callErr("secret_reveal", map[string]any{"id": float64(r.instanceID), "secretRef": r.secretRef, "confirmSecretRef": "pull-key/other/1", "reason": "验收", "idempotencyKey": "acceptance-reveal"}, "confirmSecretRef")
+	grant := r.callOK("secret_reveal", map[string]any{"id": float64(r.instanceID), "secretRef": r.secretRef, "confirmSecretRef": r.secretRef, "reason": "验收", "idempotencyKey": "acceptance-reveal"})
 	revealID := grant["revealId"].(string)
 	// 其他 Token 不能消费。
 	res := CallTool(context.Background(), r.deps, r.other, "secret_reveal_consume", map[string]any{"id": float64(r.instanceID), "revealId": revealID})
@@ -451,7 +452,9 @@ func frdActionCases() []frdActionCase {
 			verify: func(t *testing.T, r *frdSecurityRig) {
 				info, err := os.Stat(filepath.Join(r.workDir, "notes.txt"))
 				require.NoError(t, err)
-				require.Equal(t, os.FileMode(0600), info.Mode().Perm())
+				if runtime.GOOS != "windows" {
+					require.Equal(t, os.FileMode(0600), info.Mode().Perm())
+				}
 			},
 		},
 		{
@@ -499,7 +502,7 @@ func frdActionCases() []frdActionCase {
 		{
 			name: "plugin_toggle",
 			args: func(_ *testing.T, r *frdSecurityRig) map[string]any {
-				return map[string]any{"id": float64(r.instanceID), "name": "Existing.jar", "dir": "plugins"}
+				return map[string]any{"id": float64(r.instanceID), "name": "Existing.jar", "dir": "plugins", "expectedSha256": hashText("existing-jar")}
 			},
 			verify: func(t *testing.T, r *frdSecurityRig) {
 				require.FileExists(t, filepath.Join(r.workDir, "plugins", "Existing.jar.disabled"))
@@ -508,7 +511,7 @@ func frdActionCases() []frdActionCase {
 		{
 			name: "plugin_delete",
 			args: func(_ *testing.T, r *frdSecurityRig) map[string]any {
-				return map[string]any{"id": float64(r.instanceID), "name": "Existing.jar", "dir": "plugins", "confirmName": "Existing.jar"}
+				return map[string]any{"id": float64(r.instanceID), "name": "Existing.jar", "dir": "plugins", "confirmName": "Existing.jar", "expectedSha256": hashText("existing-jar")}
 			},
 			verify: func(t *testing.T, r *frdSecurityRig) {
 				require.NoFileExists(t, filepath.Join(r.workDir, "plugins", "Existing.jar"))
@@ -517,7 +520,7 @@ func frdActionCases() []frdActionCase {
 		{
 			name: "secret_reveal",
 			args: func(_ *testing.T, r *frdSecurityRig) map[string]any {
-				return map[string]any{"id": float64(r.instanceID), "secretRef": r.secretRef, "confirmSecretRef": r.secretRef, "reason": "审批验收"}
+				return map[string]any{"id": float64(r.instanceID), "secretRef": r.secretRef, "confirmSecretRef": r.secretRef, "reason": "审批验收", "idempotencyKey": "production-reveal"}
 			},
 			verify: func(t *testing.T, r *frdSecurityRig) {
 				var n int64
@@ -591,13 +594,13 @@ func TestFRDSecurity_ProductionApprovalMatrix(t *testing.T) {
 func TestFRDSecurity_ProductionSecretApprovalResultAndConsume(t *testing.T) {
 	r := newFRDSecurityRig(t, false)
 	// 精确确认不符必须在出票前拒绝，且不留票据。
-	bad := map[string]any{"id": float64(r.instanceID), "secretRef": r.secretRef, "confirmSecretRef": "pull-key/other/1", "reason": "错误确认"}
+	bad := map[string]any{"id": float64(r.instanceID), "secretRef": r.secretRef, "confirmSecretRef": "pull-key/other/1", "reason": "错误确认", "idempotencyKey": "bad-reveal"}
 	r.callErr("secret_reveal", bad, "confirmSecretRef")
 	var tickets int64
 	require.NoError(t, r.db.Model(&model.ApprovalTicket{}).Count(&tickets).Error)
 	require.Zero(t, tickets)
 
-	args := map[string]any{"id": float64(r.instanceID), "secretRef": r.secretRef, "confirmSecretRef": r.secretRef, "reason": "审批验收"}
+	args := map[string]any{"id": float64(r.instanceID), "secretRef": r.secretRef, "confirmSecretRef": r.secretRef, "reason": "审批验收", "idempotencyKey": "production-reveal"}
 	ticketID, before := r.submit("secret_reveal", args)
 	r.approveAndExecute(ticketID)
 	require.NotEqual(t, before, r.state(), "批准后应生成一次性凭据记录")

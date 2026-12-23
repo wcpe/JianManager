@@ -231,7 +231,22 @@ func callConfigCrossCheck(deps ToolDeps, p *service.AgentPrincipal, action strin
 	if deps.Config == nil {
 		return toolErr("配置服务不可用")
 	}
-	issues, cerr := deps.Config.CheckCrossFile(id, path, content)
+	var allowed []uint
+	if deps.Instance != nil && p != nil {
+		if inst, ierr := deps.Instance.GetByID(id); ierr == nil {
+			inheritsNode := false
+			for _, nodeID := range p.ScopedNodeIDs {
+				if nodeID == inst.NodeID && !p.NodeScopeNoInstanceInheritance {
+					inheritsNode = true
+					break
+				}
+			}
+			if !inheritsNode {
+				allowed = append([]uint(nil), p.ScopedInstanceIDs...)
+			}
+		}
+	}
+	issues, cerr := deps.Config.CheckCrossFileScoped(id, path, content, allowed)
 	if cerr != nil {
 		return toolErr(cerr.Error())
 	}

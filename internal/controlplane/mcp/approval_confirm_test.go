@@ -33,6 +33,10 @@ func (w *confirmationWorker) RemoveInstance(_ context.Context, r *workerpb.Remov
 	return &workerpb.RemoveInstanceResponse{Success: true}, nil
 }
 
+func (w *confirmationWorker) CheckPathAccess(_ context.Context, _ *workerpb.CheckPathAccessRequest, _ ...grpc.CallOption) (*workerpb.CheckPathAccessResponse, error) {
+	return &workerpb.CheckPathAccessResponse{Success: true, Exists: false}, nil
+}
+
 func (w *confirmationWorker) DeleteFile(_ context.Context, r *workerpb.DeleteFileRequest, _ ...grpc.CallOption) (*workerpb.DeleteFileResponse, error) {
 	w.calls <- "delete:" + r.InstanceUuid + ":" + r.Path
 	return &workerpb.DeleteFileResponse{Success: true}, nil
