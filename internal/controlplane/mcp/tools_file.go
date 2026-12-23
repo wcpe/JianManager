@@ -97,7 +97,10 @@ var fileToolSpecs = []toolSpec{
 			Name:        "file_rollback",
 			Description: "把实例内文件回滚到指定历史版本（回滚前自动快照当前内容）",
 			InputSchema: instancePathSchema("相对工作目录的文件路径", true,
-				casSchemaProps(map[string]any{"versionId": numberProp("要回滚到的版本 ID")}), "versionId"),
+				casSchemaProps(map[string]any{
+					"versionId":   numberProp("要回滚到的版本 ID"),
+					"confirmPath": stringProp("再次输入与 path 完全一致的路径以确认回滚"),
+				}), "versionId"),
 		},
 		Action: service.AgentActionFileRollback,
 	},

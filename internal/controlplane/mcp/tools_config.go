@@ -81,8 +81,9 @@ var configToolSpecs = []toolSpec{
 			Name:        "config_rollback",
 			Description: "把实例配置文件回滚到指定历史版本（回滚写入同样生成新版本）",
 			InputSchema: instancePathSchema("配置文件路径（相对工作目录）", true, casSchemaProps(map[string]any{
-				"versionId": numberProp("要回滚到的版本 ID"),
-				"message":   stringProp("可选：回滚说明"),
+				"versionId":   numberProp("要回滚到的版本 ID"),
+				"message":     stringProp("可选：回滚说明"),
+				"confirmPath": stringProp("再次输入与 path 完全一致的路径以确认回滚"),
 			}), "versionId"),
 		},
 		Action: service.AgentActionConfigRollback,

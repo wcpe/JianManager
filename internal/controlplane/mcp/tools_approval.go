@@ -165,7 +165,7 @@ func appendApprovalResult(
 	if t.Status != model.ApprovalStatusSucceeded {
 		return
 	}
-	if t.Action == service.AgentActionSecretReveal {
+	if t.Action == "secret_reveal" || t.Action == service.AgentActionSecretReveal {
 		if t.ResultJSON == "" {
 			out["resultError"] = "审批结果缺失，无法取回揭示凭据"
 			return

@@ -33,6 +33,10 @@ type confirmationTarget struct {
 	SnapshotUUID string `json:"snapshotUuid,omitempty"`
 	SnapshotName string `json:"snapshotName,omitempty"`
 	BackupID     uint   `json:"backupId,omitempty"`
+	// 路径/制品名/密钥引用进入确认证据，批准执行时若目标字段漂移必须失败关闭。
+	Path      string `json:"path,omitempty"`
+	Name      string `json:"name,omitempty"`
+	SecretRef string `json:"secretRef,omitempty"`
 }
 
 // CheckApprovalConfirmation 供出票和批准执行共用。其它动作返回空目标，沿用各自的授权路径。
@@ -41,7 +45,8 @@ func (d ApprovalAdapterDeps) CheckApprovalConfirmation(p *AgentPrincipal, action
 	switch action {
 	case AgentActionInstanceSnapshotRollback:
 		key = "snapshotId"
-	case AgentActionInstanceKill, AgentActionInstanceDelete, AgentActionFileDelete, AgentActionNodePurgeArchived:
+	case AgentActionInstanceKill, AgentActionInstanceDelete, AgentActionFileDelete, AgentActionNodePurgeArchived,
+		AgentActionFileRollback, AgentActionConfigRollback, AgentActionPluginDelete, AgentActionSecretReveal:
 	default:
 		return nil, nil
 	}
@@ -91,6 +96,54 @@ func (d ApprovalAdapterDeps) CheckApprovalConfirmation(p *AgentPrincipal, action
 		}
 		if err == nil {
 			err = exactApprovalConfirmation(args, "confirmPath", c.path)
+		}
+		c.target.Path = c.path
+	case AgentActionFileRollback:
+		c.path, err = payloadString(args, "path")
+		if err == nil {
+			err = ValidateNonRootInstancePath(c.path)
+		}
+		if err == nil {
+			err = exactApprovalConfirmation(args, "confirmPath", c.path)
+		}
+		c.target.Path = c.path
+	case AgentActionConfigRollback:
+		c.path, err = payloadString(args, "path")
+		if err == nil {
+			err = ValidateConfigInstancePath(c.path)
+		}
+		if err == nil {
+			err = exactApprovalConfirmation(args, "confirmPath", c.path)
+		}
+		c.target.Path = c.path
+	case AgentActionPluginDelete:
+		name, nerr := payloadString(args, "name")
+		if nerr != nil {
+			err = nerr
+		} else {
+			dir, _ := payloadString(args, "dir")
+			switch dir {
+			case "", "plugins", "mods", "resourcepacks", "datapacks":
+			default:
+				err = fmt.Errorf("非法插件目录 %q", dir)
+			}
+			if err == nil {
+				err = validatePluginFileName(normalizeDir(dir), name)
+			}
+			if err == nil {
+				err = exactApprovalConfirmation(args, "confirmName", name)
+			}
+			c.target.Name = name
+		}
+	case AgentActionSecretReveal:
+		ref, rerr := payloadString(args, "secretRef")
+		if rerr != nil {
+			err = rerr
+		} else if _, _, ok := ParseSecretRef(ref); !ok {
+			err = ErrSecretRefInvalid
+		} else {
+			err = exactApprovalConfirmation(args, "confirmSecretRef", ref)
+			c.target.SecretRef = ref
 		}
 	case AgentActionInstanceSnapshotRollback:
 		err = ConfirmSnapshotRollback(args, snap)
@@ -225,27 +278,36 @@ func (d ApprovalAdapterDeps) confirmationPrincipal(t *model.ApprovalTicket) (*Ag
 	return p, nil
 }
 
+// verifyConfirmedTicket 在批准回放时重建原主体、重算精确确认并比对冻结目标证据。
+func (d ApprovalAdapterDeps) verifyConfirmedTicket(action string, t *model.ApprovalTicket, args map[string]any) (*AgentPrincipal, *ApprovalConfirmation, error) {
+	p, err := d.confirmationPrincipal(t)
+	if err != nil {
+		return nil, nil, err
+	}
+	c, err := d.CheckApprovalConfirmation(p, action, args)
+	if err != nil {
+		return nil, nil, err
+	}
+	// 执行器的通用校验发生在异步任务入队前，派发时必须再核对当前指纹与归属。
+	var frozen struct {
+		Target  confirmationTarget `json:"confirmation"`
+		Version string             `json:"version"`
+	}
+	if c == nil || c.TargetType != t.TargetType || c.TargetID != t.TargetID ||
+		json.Unmarshal([]byte(t.Evidence), &frozen) != nil || frozen.Target != c.target {
+		return nil, nil, ErrApprovalTargetDrift
+	}
+	if c.TargetType == AgentResourceInstance && c.Evidence["version"] != frozen.Version {
+		return nil, nil, ErrApprovalTargetDrift
+	}
+	return p, c, nil
+}
+
 func (d ApprovalAdapterDeps) confirmedAdapter(action string) ApprovalAdapter {
 	return func(ctx context.Context, t *model.ApprovalTicket, args map[string]any) error {
-		p, err := d.confirmationPrincipal(t)
+		_, c, err := d.verifyConfirmedTicket(action, t, args)
 		if err != nil {
 			return err
-		}
-		c, err := d.CheckApprovalConfirmation(p, action, args)
-		if err != nil {
-			return err
-		}
-		// 执行器的通用校验发生在异步任务入队前，派发时必须再核对当前指纹与归属。
-		var frozen struct {
-			Target  confirmationTarget `json:"confirmation"`
-			Version string             `json:"version"`
-		}
-		if c == nil || c.TargetType != t.TargetType || c.TargetID != t.TargetID ||
-			json.Unmarshal([]byte(t.Evidence), &frozen) != nil || frozen.Target != c.target {
-			return ErrApprovalTargetDrift
-		}
-		if c.TargetType == AgentResourceInstance && c.Evidence["version"] != frozen.Version {
-			return ErrApprovalTargetDrift
 		}
 		switch action {
 		case AgentActionInstanceKill:

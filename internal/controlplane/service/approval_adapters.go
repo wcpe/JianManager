@@ -245,23 +245,16 @@ func RegisterApprovalAdapters(ex *ApprovalExecutor, d ApprovalAdapterDeps) []str
 			if err != nil {
 				return err
 			}
-			path, err := payloadString(p, "path")
+			_, confirmed, err := d.verifyConfirmedTicket(AgentActionFileDelete, t, p)
 			if err != nil {
 				return err
-			}
-			confirmPath, err := payloadString(p, "confirmPath")
-			if err != nil {
-				return err
-			}
-			if confirmPath != path {
-				return fmt.Errorf("confirmPath 与 path 不一致")
 			}
 			baseline, err := payloadCASBaseline(p)
 			if err != nil {
 				return err
 			}
-			return d.File.WithCAS(id, path, baseline, func() error {
-				return d.File.DeleteFile(id, path)
+			return d.File.WithCAS(id, confirmed.path, baseline, func() error {
+				return d.File.DeleteFile(id, confirmed.path)
 			})
 		})
 	}
@@ -272,11 +265,11 @@ func RegisterApprovalAdapters(ex *ApprovalExecutor, d ApprovalAdapterDeps) []str
 			if err != nil {
 				return err
 			}
-			path, err := payloadString(p, "path")
+			ver, err := payloadUint(p, "versionId")
 			if err != nil {
 				return err
 			}
-			ver, err := payloadUint(p, "versionId")
+			_, confirmed, err := d.verifyConfirmedTicket(AgentActionFileRollback, t, p)
 			if err != nil {
 				return err
 			}
@@ -284,8 +277,8 @@ func RegisterApprovalAdapters(ex *ApprovalExecutor, d ApprovalAdapterDeps) []str
 			if err != nil {
 				return err
 			}
-			return d.File.WithCAS(id, path, baseline, func() error {
-				_, e := d.FileVersion.Rollback(id, path, ver, t.ApplicantUserID)
+			return d.File.WithCAS(id, confirmed.path, baseline, func() error {
+				_, e := d.FileVersion.Rollback(id, confirmed.path, ver, t.ApplicantUserID)
 				return e
 			})
 		})
@@ -340,10 +333,6 @@ func RegisterApprovalAdapters(ex *ApprovalExecutor, d ApprovalAdapterDeps) []str
 			if err != nil {
 				return err
 			}
-			path, err := payloadString(p, "path")
-			if err != nil {
-				return err
-			}
 			ver, err := payloadUint(p, "versionId")
 			if err != nil {
 				return err
@@ -352,11 +341,15 @@ func RegisterApprovalAdapters(ex *ApprovalExecutor, d ApprovalAdapterDeps) []str
 			if msg == "" {
 				msg = "审批回滚"
 			}
+			_, confirmed, err := d.verifyConfirmedTicket(AgentActionConfigRollback, t, p)
+			if err != nil {
+				return err
+			}
 			baseline, err := payloadCASBaseline(p)
 			if err != nil {
 				return err
 			}
-			_, err = d.Config.RollbackWithCAS(id, path, ver, msg, t.ApplicantUserID, baseline)
+			_, err = d.Config.RollbackWithCAS(id, confirmed.path, ver, msg, t.ApplicantUserID, baseline)
 			return err
 		})
 	}
@@ -412,12 +405,8 @@ func RegisterApprovalAdapters(ex *ApprovalExecutor, d ApprovalAdapterDeps) []str
 			if err != nil {
 				return err
 			}
-			confirm, err := payloadString(p, "confirmName")
-			if err != nil {
+			if _, _, err := d.verifyConfirmedTicket(AgentActionPluginDelete, t, p); err != nil {
 				return err
-			}
-			if confirm != name {
-				return fmt.Errorf("confirmName 与 name 不一致")
 			}
 			return d.Plugin.Delete(id, dir, name)
 		})
@@ -433,9 +422,9 @@ func RegisterApprovalAdapters(ex *ApprovalExecutor, d ApprovalAdapterDeps) []str
 				return nil, err
 			}
 			reason, _ := payloadString(p, "reason")
-			principal, perr := d.loadTicketPrincipal(t)
-			if perr != nil {
-				return nil, perr
+			principal, _, verr := d.verifyConfirmedTicket(AgentActionSecretReveal, t, p)
+			if verr != nil {
+				return nil, verr
 			}
 			if _, _, aerr := d.Agent.AuthorizeInstanceAction(principal, AgentActionSecretReveal, id); aerr != nil {
 				return nil, aerr
