@@ -217,6 +217,21 @@ func (s *AssetService) Ingest(r io.Reader, p IngestParams) (*model.Asset, error)
 			if err := s.ensureCatalogBlob(&existing, tmpPath); err != nil {
 				return nil, err
 			}
+		} else if existing.StorageState == model.AssetStorageLost && existing.StorageBackend == model.AssetBackendS3 {
+			if s.storageChannels == nil {
+				return nil, fmt.Errorf("失效制品无法自愈: 制品存储渠道服务未配置")
+			}
+			store, serr := s.storageChannels.StoreForAsset(&existing)
+			if serr != nil {
+				return nil, fmt.Errorf("解析失效制品渠道失败: %w", serr)
+			}
+			if perr := store.PutFile(context.Background(), existing.RelPath, tmpPath, size); perr != nil {
+				return nil, fmt.Errorf("补传失效制品到对象存储失败: %w", perr)
+			}
+			if uerr := s.db.Model(&existing).Update("storage_state", model.AssetStorageExternal).Error; uerr != nil {
+				return nil, fmt.Errorf("复位制品失效状态失败: %w", uerr)
+			}
+			existing.StorageState = model.AssetStorageExternal
 		}
 		// 失效自愈（见 artifact-s3-reconcile spec §3.6）：命中记录已标 lost（对账「标记失效」）
 		// 时，把同内容临时文件补传回**记录自述的渠道**（非当前活跃渠道——位置由记录自述）
