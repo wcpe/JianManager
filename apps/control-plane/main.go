@@ -1218,7 +1218,7 @@ func main() {
 		DevMode: cfg.Server.DevMode,
 		// 插件桥就绪度：探针的 MCP 工具面在托管模式下只经桥暴露，
 		// 没有它就谈不上「已接入」，故由准备接口如实回报。
-		PluginBridgeReady: func() bool { return pluginBridgeSvc != nil }
+		PluginBridgeReady: func() bool { return pluginBridgeSvc != nil },
 		Auth:              authSvc,
 		User:              userSvc,
 		Group:             groupSvc,
