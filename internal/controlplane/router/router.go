@@ -125,8 +125,10 @@ type Services struct {
 	BotLoadMetrics *service.BotLoadMetricSampler
 	// BotLoadProjection failures/events 投影；nil 时对应端点关闭。
 	BotLoadProjection *service.BotLoadProjectionService
-	Alert             *service.AlertService
-	AlertChannel      *service.AlertChannelService
+	// Capacity GitOps 逻辑容量基线运行；nil 时端点不注册。
+	Capacity     *service.CapacityService
+	Alert        *service.AlertService
+	AlertChannel *service.AlertChannelService
 	// QQDiscovery QQ 群发现服务；nil 时三端点返回 503（等价「未部署该能力」）。
 	QQDiscovery *service.QQDiscoveryService
 	// QQBind QQ 机器人扫码绑定服务；nil 时两个绑定端点返回 503。
@@ -660,6 +662,9 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 				svcs.BotStressSession, svcs.Authz, svcs.BotLoadPreflight, svcs.BotLoadExecution, svcs.BotLoadReport, svcs.BotLoadMetrics, svcs.BotLoadProjection, svcs.Audit,
 			)
 			botStressSessionHandler.RegisterRoutes(permRead("bot.read", "bot.manage"))
+		}
+		if svcs.Capacity != nil {
+			NewCapacityHandler(svcs.Capacity).RegisterRoutes(permRead("observability.read"), permRead("observability.write"))
 		}
 
 		botHandler := NewBotHandler(svcs.Bot, svcs.Authz)
