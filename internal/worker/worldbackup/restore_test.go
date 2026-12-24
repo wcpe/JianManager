@@ -15,7 +15,9 @@ func TestIsolatedTargetStaysBesideInstanceAndRejectsTraversal(t *testing.T) {
 	instanceID, targetID := uuid.NewString(), uuid.NewString()
 	got, err := isolatedTarget(work, instanceID, targetID)
 	require.NoError(t, err)
-	require.Equal(t, filepath.Join(filepath.Dir(work), ".world-restore", instanceID, targetID), got)
+	resolved, err := filepath.EvalSymlinks(work)
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(filepath.Dir(resolved), ".world-restore", instanceID, targetID), got)
 	for _, bad := range []string{"../escape", "", "not-a-uuid"} {
 		_, err = isolatedTarget(work, instanceID, bad)
 		require.ErrorIs(t, err, errPath)
