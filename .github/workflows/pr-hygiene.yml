@@ -45,6 +45,19 @@ jobs:
       # 注：本文注释里的示例故意不写出具体地址——写成 ``A.B.C.D`` 形式。
       # 因为这三段检查扫描的是 `git diff` 的新增行，**包括注释**：
       # 示例写成真实地址会让门禁拦住它自己的说明文档。
+      - name: 禁止验收脚本入库
+        shell: bash
+        env:
+          BASE: ${{ steps.range.outputs.base }}
+        run: |
+          set -eu
+          forbidden=$(git diff --name-only "$BASE"...HEAD | grep -E '(^|/)(scripts/acceptance/|.*acceptance.*\.(sh|py|mjs|js|ts))$' || true)
+          if [ -n "$forbidden" ]; then
+            echo "::error::验收脚本不得进入仓库；请将夹具和证据放在被忽略的 .tmp/ 或外部临时目录："
+            printf '%s\n' "$forbidden"
+            exit 1
+          fi
+
       - name: 扫描变更内容（真实 IP / 凭据 / 敏感文件）
         shell: bash
         env:
