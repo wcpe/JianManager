@@ -106,7 +106,9 @@ type Services struct {
 	ConfigAdopt *service.ConfigAdoptService
 	// ConfigDelivery 配置分批灰度与生效编排（532）；
 	// nil 时 /config-deliveries 端点关闭。
-	ConfigDelivery   *service.ConfigDeliveryService
+	ConfigDelivery *service.ConfigDeliveryService
+	// Delivery P6 GitOps 交付看板最小垂直切片；仅登记批次/目标/步骤，不写实例文件。
+	Delivery         *service.DeliveryService
 	Bot              *service.BotService
 	BotStressSession *service.BotStressSessionService
 	// BotLoadCapacity/Preflight/Execution 是进程级共享单例；nil 时仅保留旧会话入口。
@@ -627,6 +629,15 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 			NewConfigDeliveryHandler(svcs.ConfigDelivery, svcs.Authz, svcs.Audit).
 				WithInstanceGroups(svcs.InstanceGroup).
 				RegisterRoutes(permRead("file.read", "instance.read", "file.write", "instance.write"))
+		}
+		// P6 GitOps 交付看板：先完成批次/目标/步骤登记与状态控制，执行体后续接入。
+		if svcs.Delivery != nil {
+			NewDeliveryHandler(svcs.Delivery).RegisterRoutes(
+				protected,
+				middleware.RequireAnyPerm("release.read", "instance.read"),
+				middleware.RequireAnyPerm("release.write", "instance.write"),
+				middleware.RequireAnyPerm("release.reclaim", "instance.write"),
+			)
 		}
 
 		// Bot 分布式容量静态路由必须先于 /bots/:id 注册，且复用进程级 CapacityDirectory。

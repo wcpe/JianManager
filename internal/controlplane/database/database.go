@@ -369,6 +369,10 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.ManagedPushSession{},
 		&model.ManagedPushTarget{},
 		&model.ManagedInstanceConfigState{},
+		// P6 GitOps 交付看板：批次、逐实例目标与步骤回执。
+		&model.DeliveryBatch{},
+		&model.DeliveryTarget{},
+		&model.DeliveryStep{},
 	); err != nil {
 		return err
 	}

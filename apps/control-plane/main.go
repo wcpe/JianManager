@@ -885,6 +885,8 @@ func main() {
 	// 执行器：批准后由路由层触发。注入 taskSvc 使长操作经 RunAsync 承载，
 	// 避免出现两条互不相识的异步链路。
 	approvalExec := service.NewApprovalExecutor(db, approvalSvc, taskSvc)
+	// P6 GitOps 交付看板：登记批次/目标/步骤并复用统一审批与任务中心。
+	deliverySvc := service.NewDeliveryService(db, taskSvc, approvalSvc)
 	// 执行前目标漂移校验：批准的是「那一刻的那件事」，
 	// 从批准到执行之间目标被改过（改名 / 换节点 / 换二进制等都会推进 updated_at），
 	// 就不能把批准人的授权挪用去执行另一件事。此前 SetTargetVerifier 只有定义、
@@ -1267,6 +1269,7 @@ func main() {
 		ConfigFile:              configFileSvc,
 		ConfigAdopt:             configAdoptSvc,
 		ConfigDelivery:          configDeliverySvc,
+		Delivery:                deliverySvc,
 		Bot:                     botSvc,
 		BotStressSession:        botStressSessionSvc,
 		BotLoadCapacity:         botLoadSvcs.capacity,
