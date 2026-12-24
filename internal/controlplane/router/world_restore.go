@@ -203,6 +203,8 @@ func restoreError(c *gin.Context, err error) {
 		status, code = http.StatusUnprocessableEntity, "PATH_NOT_ALLOWED"
 	case errors.Is(err, service.ErrRestorePreflightExpired):
 		status, code = http.StatusConflict, "PREFLIGHT_EXPIRED"
+	case errors.Is(err, service.ErrRestoreInProgress):
+		status, code = http.StatusConflict, "RESTORE_IN_PROGRESS"
 	case errors.Is(err, service.ErrRestoreRunNotCancelable), errors.Is(err, service.ErrRestoreRunNotRetryable):
 		status, code = http.StatusConflict, "INVALID_STATE"
 	}

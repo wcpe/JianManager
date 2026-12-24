@@ -3,6 +3,7 @@ package grpc
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -23,7 +24,14 @@ func (s *Server) CreateWorldBackup(ctx context.Context, req *workerpb.CreateWorl
 		failure.ErrorCode = "INTERNAL_ERROR"
 		return failure, nil
 	}
-	dir, release, err := s.manager.BeginWorldBackup(ctx, id)
+	var dir string
+	var release func()
+	var err error
+	if strings.HasPrefix(req.GetRunId(), "restore-") {
+		dir, release, err = s.manager.BeginBackupRestore(ctx, id)
+	} else {
+		dir, release, err = s.manager.BeginWorldBackup(ctx, id)
+	}
 	if err != nil {
 		switch {
 		case ctx.Err() != nil:
@@ -36,6 +44,9 @@ func (s *Server) CreateWorldBackup(ctx context.Context, req *workerpb.CreateWorl
 		return failure, nil
 	}
 	defer release()
+	if strings.HasPrefix(req.GetRunId(), "restore-") {
+		return worldbackup.Restore(ctx, req, dir, s.root.Abs("var")), nil
+	}
 	return worldbackup.Create(ctx, req, dir, s.root.Abs("var"), func() error {
 		return s.manager.CheckWorldBackupStopped(ctx, id)
 	}), nil
