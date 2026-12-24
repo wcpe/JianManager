@@ -52,8 +52,8 @@ import (
 	"github.com/wcpe/JianManager/internal/worker/runtimescan"
 	"github.com/wcpe/JianManager/internal/worker/setup"
 	"github.com/wcpe/JianManager/internal/worker/tunnel"
-	"github.com/wcpe/JianManager/internal/worker/ws"
 	"github.com/wcpe/JianManager/internal/worker/worldbackup"
+	"github.com/wcpe/JianManager/internal/worker/ws"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
 
