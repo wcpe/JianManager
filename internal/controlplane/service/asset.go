@@ -214,14 +214,16 @@ func (s *AssetService) Ingest(r io.Reader, p IngestParams) (*model.Asset, error)
 	err = s.db.Where("type = ? AND sha256 = ?", p.Type, sum256).First(&existing).Error
 	if err == nil {
 		if catalog {
-			if err := s.ensureCatalogBlob(&existing, tmpPath); err != nil {
+			if existing.StorageState == model.AssetStorageLost && existing.StorageBackend == model.AssetBackendS3 {
+				// lost 资产必须先走记录自述渠道的补传与状态复位，不能被普通读路径的
+				// external 校验提前拦截；对象已恢复时也会先做摘要复核再复通。
+				if err := s.repairLostCatalogBlob(&existing, tmpPath); err != nil {
+					return nil, err
+				}
+			} else if err := s.ensureCatalogBlob(&existing, tmpPath); err != nil {
 				return nil, err
 			}
-		}
-		// 失效自愈（见 artifact-s3-reconcile spec §3.6）：命中记录已标 lost（对账「标记失效」）
-		// 时，把同内容临时文件补传回**记录自述的渠道**（非当前活跃渠道——位置由记录自述）
-		// 并复位 external。恢复闭环：报缺失 → 标失效 → 重传同文件 → 自愈复通。补传失败快失败（决策 5）。
-		if existing.StorageState == model.AssetStorageLost && existing.StorageBackend == model.AssetBackendS3 {
+		} else if existing.StorageState == model.AssetStorageLost && existing.StorageBackend == model.AssetBackendS3 {
 			if s.storageChannels == nil {
 				return nil, fmt.Errorf("失效制品无法自愈: 制品存储渠道服务未配置")
 			}
@@ -238,7 +240,9 @@ func (s *AssetService) Ingest(r io.Reader, p IngestParams) (*model.Asset, error)
 			existing.StorageState = model.AssetStorageExternal
 		}
 		now := time.Now()
-		s.db.Model(&existing).Update("last_used_at", &now)
+		if uerr := s.db.Model(&existing).Update("last_used_at", &now).Error; uerr != nil {
+			return nil, fmt.Errorf("更新资产使用时间失败: %w", uerr)
+		}
 		existing.LastUsedAt = &now
 		return &existing, nil
 	}
@@ -253,6 +257,8 @@ func (s *AssetService) Ingest(r io.Reader, p IngestParams) (*model.Asset, error)
 	storageChannelID := uint(0)
 	storageState := model.AssetStorageHot
 	var s3Store blobstore.Store
+	var catalogStore blobstore.Store
+	var catalogUploaded bool
 	if p.Type == model.AssetTypeClientFile && s.storageChannels != nil {
 		ch, cerr := s.storageChannels.Active()
 		if cerr != nil {
@@ -327,7 +333,14 @@ func (s *AssetService) Ingest(r io.Reader, p IngestParams) (*model.Asset, error)
 		LastUsedAt:       &now,
 	}
 	if catalog {
-		if err := s.ensureCatalogBlob(asset, tmpPath); err != nil {
+		var err error
+		catalogStore, catalogUploaded, err = s.ensureCatalogBlobTracked(asset, tmpPath)
+		if err != nil {
+			if catalogUploaded && catalogStore != nil {
+				if derr := catalogStore.Delete(context.Background(), asset.RelPath); derr != nil {
+					slog.Warn("清理目录制品失败", "path", asset.RelPath, "error", derr)
+				}
+			}
 			return nil, err
 		}
 	}
@@ -342,7 +355,13 @@ func (s *AssetService) Ingest(r io.Reader, p IngestParams) (*model.Asset, error)
 			return &winner, nil
 		}
 		if catalog {
-			// 目标可能是本次复用的旧副本，索引失败不得删除；保留给续传或对账。
+			// 只有本次 ensure 实际新建的目标才允许回滚；已有正确孤儿或并发胜者
+			// 不属于本请求，不能因数据库失败误删。
+			if catalogUploaded && catalogStore != nil {
+				if deleteErr := catalogStore.Delete(context.Background(), relPath); deleteErr != nil {
+					slog.Warn("回滚目录制品失败", "path", relPath, "error", deleteErr)
+				}
+			}
 			return nil, fmt.Errorf("登记资产失败: %w", err)
 		}
 		// DB 失败时回滚物理 blob，避免孤儿：local 删 CAS 文件，s3 尽力删已传对象（对称语义）。

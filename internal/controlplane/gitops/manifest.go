@@ -40,6 +40,8 @@ type ManifestCreateRequest struct {
 	ArtifactLockID   string `json:"artifactLockId"`
 	TargetIDs        []uint `json:"targetIds"`
 	ExpectedRevision uint64 `json:"expectedRevision"`
+	// SupersedesID 可选，表示本清单准备替代的旧清单；实际状态切换由 supersede 接口完成。
+	SupersedesID uint `json:"supersedesId,omitempty"`
 }
 
 // ManifestItemView 是清单条目的安全响应视图。
@@ -184,15 +186,27 @@ func (s *ManifestService) Create(ctx context.Context, actor uint, in ManifestCre
 	if err != nil {
 		return ManifestCreateResult{}, err
 	}
+	lockDigest, err := digestJSON(lockItems)
+	if err != nil || !strings.EqualFold(strings.TrimSpace(lock.Digest), lockDigest) {
+		return ManifestCreateResult{}, ErrMissingArtifactDigest
+	}
+	if err := s.validateArtifactLockAvailability(ctx, lockItems); err != nil {
+		return ManifestCreateResult{}, err
+	}
+	if in.SupersedesID != 0 {
+		previous, getErr := s.GetVisible(ctx, actor, in.SupersedesID)
+		if getErr != nil || previous.ID == 0 || previous.State == ManifestStateSuperseded {
+			return ManifestCreateResult{}, ErrManifestImmutable
+		}
+	}
 	items, configDigest, err := s.collectItems(ctx, actor, src, in, lockItems)
 	if err != nil {
 		return ManifestCreateResult{}, err
 	}
-	targetDigest, snapshots, err := s.collectTargets(ctx, in.TargetIDs)
+	targetDigest, snapshots, err := s.collectTargets(ctx, actor, in.Environment, in.TargetIDs)
 	if err != nil {
 		return ManifestCreateResult{}, err
 	}
-	lockDigest := strings.ToLower(lock.Digest)
 	views := make([]ManifestItemView, len(items))
 	for i, item := range items {
 		views[i] = ManifestItemView{TargetID: item.TargetID, Kind: item.Kind, Path: item.Path, Version: item.Version, Digest: item.Digest, SecretReference: item.SecretReference, Source: item.Source}
@@ -203,13 +217,13 @@ func (s *ManifestService) Create(ctx context.Context, actor uint, in ManifestCre
 	}
 	digest := ManifestDigest(canonical)
 	var existing model.ReleaseManifest
-	if err := s.db.WithContext(ctx).Where("digest = ?", digest).First(&existing).Error; err == nil {
+	if err := s.db.WithContext(ctx).Where("created_by = ? AND digest = ?", actor, digest).First(&existing).Error; err == nil {
 		return ManifestCreateResult{Manifest: &existing, Reused: true}, nil
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return ManifestCreateResult{}, err
 	}
 
-	manifest := &model.ReleaseManifest{Revision: in.ExpectedRevision, SourceCommit: src.Commit, SourceTree: src.Tree, Environment: in.Environment, ArtifactLockID: in.ArtifactLockID, ConfigDigest: configDigest, ArtifactLockDigest: lockDigest, TargetSnapshotDigest: targetDigest, Digest: digest, State: ManifestStateCandidate, CreatedBy: actor}
+	manifest := &model.ReleaseManifest{Revision: in.ExpectedRevision, SourceCommit: src.Commit, SourceTree: src.Tree, Environment: in.Environment, ArtifactLockID: in.ArtifactLockID, ConfigDigest: configDigest, ArtifactLockDigest: lockDigest, TargetSnapshotDigest: targetDigest, Digest: digest, State: ManifestStateCandidate, CreatedBy: actor, SupersedesID: in.SupersedesID}
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(manifest).Error; err != nil {
 			return err
@@ -223,6 +237,11 @@ func (s *ManifestService) Create(ctx context.Context, actor uint, in ManifestCre
 		for i := range snapshots {
 			snapshots[i].ManifestID = manifest.ID
 			if err := tx.Create(&snapshots[i]).Error; err != nil {
+				return err
+			}
+		}
+		if in.SupersedesID != 0 {
+			if err := tx.Create(&model.ReleaseManifestSupersession{ManifestID: manifest.ID, SupersedesID: in.SupersedesID, Reason: "created as replacement", CreatedBy: actor, CreatedAt: time.Now().UTC()}).Error; err != nil {
 				return err
 			}
 		}
@@ -242,7 +261,7 @@ func (s *ManifestService) artifactLock(ctx context.Context, id string) (model.Re
 		}
 		return lock, err
 	}
-	if !lock.Available || !manifestDigestPattern.MatchString(strings.ToLower(lock.Digest)) {
+	if !lock.Available || !manifestDigestPattern.MatchString(strings.ToLower(strings.TrimSpace(lock.Digest))) {
 		return lock, ErrMissingArtifactDigest
 	}
 	return lock, nil
@@ -253,21 +272,100 @@ func parseArtifactLock(lock model.ReleaseArtifactLock) ([]artifactLockEntry, err
 	if err := json.Unmarshal([]byte(lock.Entries), &entries); err != nil || len(entries) == 0 {
 		return nil, ErrMissingArtifactDigest
 	}
-	sort.Slice(entries, func(i, j int) bool {
-		if entries[i].TargetID != entries[j].TargetID {
-			return entries[i].TargetID < entries[j].TargetID
-		}
-		if entries[i].Kind != entries[j].Kind {
-			return entries[i].Kind < entries[j].Kind
-		}
-		return entries[i].Path < entries[j].Path
-	})
-	for _, e := range entries {
-		if e.Kind == "" || e.Path == "" || !manifestDigestPattern.MatchString(strings.ToLower(e.Digest)) {
+	seen := make(map[string]struct{}, len(entries))
+	for i := range entries {
+		entries[i].Kind = strings.ToLower(strings.TrimSpace(entries[i].Kind))
+		entries[i].Path = strings.TrimSpace(entries[i].Path)
+		entries[i].Version = strings.TrimSpace(entries[i].Version)
+		entries[i].Digest = strings.ToLower(strings.TrimSpace(entries[i].Digest))
+		entries[i].SecretReference = strings.TrimSpace(entries[i].SecretReference)
+		entries[i].Source = strings.ToLower(strings.TrimSpace(entries[i].Source))
+		if entries[i].Kind == "" || entries[i].Path == "" || !manifestDigestPattern.MatchString(entries[i].Digest) {
 			return nil, ErrMissingArtifactDigest
 		}
+		key, err := digestJSON(entries[i])
+		if err != nil {
+			return nil, ErrMissingArtifactDigest
+		}
+		if _, ok := seen[key]; ok {
+			return nil, ErrMissingArtifactDigest
+		}
+		seen[key] = struct{}{}
 	}
+	sort.Slice(entries, func(i, j int) bool {
+		a, b := entries[i], entries[j]
+		if a.TargetID != b.TargetID {
+			return a.TargetID < b.TargetID
+		}
+		if a.Kind != b.Kind {
+			return a.Kind < b.Kind
+		}
+		if a.Path != b.Path {
+			return a.Path < b.Path
+		}
+		if a.Version != b.Version {
+			return a.Version < b.Version
+		}
+		if a.Digest != b.Digest {
+			return a.Digest < b.Digest
+		}
+		if a.SecretReference != b.SecretReference {
+			return a.SecretReference < b.SecretReference
+		}
+		return a.Source < b.Source
+	})
 	return entries, nil
+}
+
+func artifactLockEntryRequiresCatalog(entry artifactLockEntry) bool {
+	switch entry.Kind {
+	case "artifact", "core", "plugin":
+		return true
+	}
+	switch entry.Source {
+	case "artifact", "catalog", "asset":
+		return true
+	default:
+		return false
+	}
+}
+
+func artifactAssetAvailable(asset model.Asset) bool {
+	if asset.ID == 0 || asset.Size <= 0 || asset.RelPath == "" || !manifestDigestPattern.MatchString(strings.ToLower(asset.SHA256)) || asset.StorageState == model.AssetStorageLost {
+		return false
+	}
+	switch asset.StorageBackend {
+	case model.AssetBackendLocal:
+		return asset.StorageState == model.AssetStorageHot || asset.StorageState == model.AssetStorageArchived
+	case model.AssetBackendS3:
+		return asset.StorageState == model.AssetStorageExternal && asset.StorageChannelID != 0
+	default:
+		return false
+	}
+}
+
+func (s *ManifestService) validateArtifactLockAvailability(ctx context.Context, entries []artifactLockEntry) error {
+	for _, entry := range entries {
+		if !artifactLockEntryRequiresCatalog(entry) {
+			continue
+		}
+		var asset model.Asset
+		if err := s.db.WithContext(ctx).Where("sha256 = ? AND type IN ?", entry.Digest, []model.AssetType{model.AssetTypeCore, model.AssetTypePlugin}).First(&asset).Error; err != nil {
+			return ErrMissingArtifactDigest
+		}
+		if !artifactAssetAvailable(asset) {
+			return ErrMissingArtifactDigest
+		}
+		var catalog model.ArtifactCatalogVersion
+		query := s.db.WithContext(ctx).Where("asset_id = ? AND sha256 = ?", asset.ID, entry.Digest)
+		if entry.Version != "" {
+			query = query.Where("version = ?", entry.Version)
+		}
+		if err := query.First(&catalog).Error; err != nil {
+			return ErrMissingArtifactDigest
+		}
+	}
+	return nil
 }
 
 func (s *ManifestService) collectItems(ctx context.Context, actor uint, src model.GitOpsSource, in ManifestCreateRequest, locks []artifactLockEntry) ([]model.ReleaseManifestItem, string, error) {
@@ -290,6 +388,10 @@ func (s *ManifestService) collectItems(ctx context.Context, actor uint, src mode
 	files, err := s.remote.ReadRemoteFiles(ctx, src, src.Commit, src.Tree, nil)
 	if err != nil {
 		return nil, "", ErrSourceUnavailable
+	}
+	files = filterEnvironmentFiles(files, in.Environment)
+	if err := s.validateP4State(ctx, actor, in.Environment, in.TargetIDs, files); err != nil {
+		return nil, "", err
 	}
 	filePaths := make([]string, 0, len(files))
 	for p := range files {
@@ -324,8 +426,12 @@ func (s *ManifestService) collectItems(ctx context.Context, actor uint, src mode
 		if e != nil {
 			return nil, "", e
 		}
+		available := make(map[string]bool, len(result.References))
 		for _, status := range result.References {
-			if !status.Available {
+			available[status.Name] = status.Available
+		}
+		for _, ref := range refs {
+			if !available[ref] {
 				return nil, "", ErrSecretUnavailable
 			}
 		}
@@ -343,6 +449,79 @@ func (s *ManifestService) collectItems(ctx context.Context, actor uint, src mode
 	configItems := sortedManifestConfigItems(items)
 	configDigest, err := digestJSON(configItems)
 	return items, configDigest, err
+}
+
+func filterEnvironmentFiles(files map[string]string, environment string) map[string]string {
+	prefix := "environments/" + strings.TrimSpace(environment) + "/"
+	filtered := make(map[string]string)
+	for name, content := range files {
+		if strings.HasPrefix(name, prefix) {
+			filtered[name] = content
+		}
+	}
+	return filtered
+}
+
+func remoteFileForPath(files map[string]string, targetPath string) (string, bool) {
+	if content, ok := files[targetPath]; ok {
+		return content, true
+	}
+	var matched string
+	for name, content := range files {
+		if strings.HasSuffix(name, "/"+targetPath) {
+			if matched != "" {
+				return "", false
+			}
+			matched = content
+		}
+	}
+	return matched, matched != ""
+}
+
+func (s *ManifestService) validateP4State(ctx context.Context, actor uint, environment string, targets []uint, files map[string]string) error {
+	var managed []model.GitOpsManagedFile
+	if s.db.Migrator().HasTable(&model.GitOpsManagedFile{}) {
+		if err := s.db.WithContext(ctx).Where("instance_id IN ? AND environment = ?", targets, environment).Find(&managed).Error; err != nil {
+			return err
+		}
+	}
+	for _, row := range managed {
+		if !manifestDigestPattern.MatchString(strings.ToLower(row.ExpectedHash)) {
+			return ErrInputChanged
+		}
+		content, ok := remoteFileForPath(files, row.RepoPath)
+		if !ok {
+			content, ok = remoteFileForPath(files, row.Path)
+		}
+		if !ok {
+			return ErrInputChanged
+		}
+		sum := sha256.Sum256([]byte(content))
+		if !strings.EqualFold(hex.EncodeToString(sum[:]), row.ExpectedHash) {
+			return ErrInputChanged
+		}
+	}
+
+	var drift []model.GitOpsDrift
+	if s.db.Migrator().HasTable(&model.GitOpsDrift{}) {
+		if err := s.db.WithContext(ctx).
+			Where("(owner_id = ? OR owner_id = 0) AND instance_id IN ? AND environment = ?", actor, targets, environment).
+			Find(&drift).Error; err != nil {
+			return err
+		}
+	}
+	for _, row := range drift {
+		if row.State != DriftStateChecked || !manifestDigestPattern.MatchString(strings.ToLower(row.ExpectedHash)) || !strings.EqualFold(row.ExpectedHash, row.ActualHash) {
+			return ErrInputChanged
+		}
+		if content, ok := remoteFileForPath(files, row.Path); ok {
+			sum := sha256.Sum256([]byte(content))
+			if !strings.EqualFold(hex.EncodeToString(sum[:]), row.ActualHash) {
+				return ErrInputChanged
+			}
+		}
+	}
+	return nil
 }
 
 // sortedManifestConfigItems 统一按稳定顺序投影配置项，避免远端文件或覆写遍历顺序影响摘要。
@@ -381,8 +560,18 @@ func collectSecretReferences(db *gorm.DB, environment string, targets []uint) ([
 		return nil, err
 	}
 	var overrides []model.GitOpsInstanceOverride
-	if err := db.Where("instance_id IN ?", targets).Find(&overrides).Error; err != nil {
+	if err := db.Table("gitops_instance_overrides AS o").
+		Select("o.*").
+		Joins("JOIN gitops_baselines AS b ON b.id = o.baseline_id").
+		Where("o.instance_id IN ? AND b.environment = ?", targets, environment).
+		Scan(&overrides).Error; err != nil {
 		return nil, err
+	}
+	var declared []model.GitOpsSecretReference
+	if db.Migrator().HasTable(&model.GitOpsSecretReference{}) {
+		if err := db.Where("environment = ?", environment).Find(&declared).Error; err != nil {
+			return nil, err
+		}
 	}
 	seen := map[string]bool{}
 	for _, b := range bases {
@@ -393,6 +582,11 @@ func collectSecretReferences(db *gorm.DB, environment string, targets []uint) ([
 	for _, o := range overrides {
 		for _, ref := range manifestSecretPattern.FindAllString(o.Content, -1) {
 			seen[ref] = true
+		}
+	}
+	for _, ref := range declared {
+		if manifestSecretPattern.MatchString(ref.Name) {
+			seen[ref.Name] = true
 		}
 	}
 	refs := make([]string, 0, len(seen))
@@ -412,7 +606,7 @@ func containsTarget(ids []uint, id uint) bool {
 	return false
 }
 
-func (s *ManifestService) collectTargets(ctx context.Context, ids []uint) (string, []model.ReleaseManifestTargetSnapshot, error) {
+func (s *ManifestService) collectTargets(ctx context.Context, actor uint, environment string, ids []uint) (string, []model.ReleaseManifestTargetSnapshot, error) {
 	var instances []model.Instance
 	if err := s.db.WithContext(ctx).Where("id IN ?", ids).Find(&instances).Error; err != nil {
 		return "", nil, err
@@ -423,6 +617,14 @@ func (s *ManifestService) collectTargets(ctx context.Context, ids []uint) (strin
 	byID := map[uint]model.Instance{}
 	for _, i := range instances {
 		byID[i.ID] = i
+	}
+	var driftRows []model.GitOpsDrift
+	if err := s.db.WithContext(ctx).Where("owner_id = ? AND instance_id IN ? AND environment = ?", actor, ids, environment).Find(&driftRows).Error; err != nil {
+		return "", nil, err
+	}
+	driftByTarget := make(map[uint]string, len(ids))
+	for _, row := range driftRows {
+		driftByTarget[row.InstanceID] = row.State
 	}
 	views := make([]map[string]any, 0, len(ids))
 	out := make([]model.ReleaseManifestTargetSnapshot, 0, len(ids))
@@ -435,8 +637,12 @@ func (s *ManifestService) collectTargets(ctx context.Context, ids []uint) (strin
 		}
 		capDigest, _ := digestJSON(map[string]any{"type": i.Type, "role": i.Role, "processType": i.ProcessType, "kind": i.KindOrInfer()})
 		snapDigest, _ := digestJSON(map[string]any{"id": i.ID, "uuid": i.UUID, "nodeId": i.NodeID, "status": i.Status, "revision": i.UpdatedAt.UnixNano()})
-		views = append(views, map[string]any{"targetId": id, "status": status, "online": online, "capabilitiesDigest": capDigest, "snapshotDigest": snapDigest})
-		out = append(out, model.ReleaseManifestTargetSnapshot{TargetID: id, InstanceRevision: uint64(i.UpdatedAt.UnixNano()), Status: status, Online: online, Authorized: true, CapabilitiesDigest: capDigest, SnapshotDigest: snapDigest, DriftState: "unknown"})
+		driftState := driftByTarget[id]
+		if driftState == "" {
+			driftState = "unknown"
+		}
+		views = append(views, map[string]any{"targetId": id, "status": status, "online": online, "capabilitiesDigest": capDigest, "snapshotDigest": snapDigest, "driftState": driftState})
+		out = append(out, model.ReleaseManifestTargetSnapshot{TargetID: id, InstanceRevision: uint64(i.UpdatedAt.UnixNano()), Status: status, Online: online, Authorized: true, CapabilitiesDigest: capDigest, SnapshotDigest: snapDigest, DriftState: driftState})
 	}
 	sort.Slice(views, func(i, j int) bool { return views[i]["targetId"].(uint) < views[j]["targetId"].(uint) })
 	digest, err := digestJSON(views)
@@ -558,14 +764,45 @@ func (s *ManifestService) Verify(ctx context.Context, actor, id uint) (ManifestV
 	if err != nil {
 		return ManifestVerification{}, err
 	}
+	if manifest.State == ManifestStateSuperseded {
+		return ManifestVerification{}, ErrManifestImmutable
+	}
 	var snaps []model.ReleaseManifestTargetSnapshot
 	if err := s.db.WithContext(ctx).Where("manifest_id = ?", id).Find(&snaps).Error; err != nil {
 		return ManifestVerification{}, err
 	}
 	reasons := make([]ManifestReason, 0)
 	var src model.GitOpsSource
-	if err := s.db.WithContext(ctx).First(&src, singletonID).Error; err != nil || src.Commit != manifest.SourceCommit || src.Tree != manifest.SourceTree || src.Revision != manifest.Revision {
-		reasons = append(reasons, ManifestReason{Code: string(ErrInputChanged), Message: "来源提交或修订已变化"})
+	sourceCurrent := s.db.WithContext(ctx).First(&src, singletonID).Error == nil && src.Commit == manifest.SourceCommit && src.Tree == manifest.SourceTree && src.Revision == manifest.Revision && src.Enabled
+	if !sourceCurrent {
+		reasons = append(reasons, ManifestReason{Code: string(ErrInputChanged), Message: "来源提交、树、修订或启用状态已变化"})
+	}
+	if sourceCurrent {
+		targetIDs := make([]uint, 0, len(snaps))
+		for _, snap := range snaps {
+			targetIDs = append(targetIDs, snap.TargetID)
+		}
+		lock, lockErr := s.artifactLock(ctx, manifest.ArtifactLockID)
+		if lockErr != nil {
+			reasons = append(reasons, ManifestReason{Code: string(ErrMissingArtifactDigest), Message: "制品锁不可用"})
+		} else if lockItems, parseErr := parseArtifactLock(lock); parseErr != nil || !strings.EqualFold(strings.TrimSpace(lock.Digest), func() string { d, _ := digestJSON(lockItems); return d }()) {
+			reasons = append(reasons, ManifestReason{Code: string(ErrMissingArtifactDigest), Message: "制品锁摘要已变化"})
+		} else if err := s.validateArtifactLockAvailability(ctx, lockItems); err != nil {
+			reasons = append(reasons, ManifestReason{Code: string(ErrMissingArtifactDigest), Message: "制品目录内容已变化或不可用"})
+		} else {
+			input := ManifestCreateRequest{SourceCommit: manifest.SourceCommit, Environment: manifest.Environment, ArtifactLockID: manifest.ArtifactLockID, TargetIDs: targetIDs, ExpectedRevision: manifest.Revision}
+			_, configDigest, itemErr := s.collectItems(ctx, actor, src, input, lockItems)
+			if itemErr != nil {
+				reasons = append(reasons, ManifestReason{Code: string(ErrInputChanged), Message: "有效配置、漂移或密钥状态已变化"})
+			} else if configDigest != manifest.ConfigDigest {
+				reasons = append(reasons, ManifestReason{Code: string(ErrInputChanged), Message: "配置摘要已变化"})
+			}
+			if targetDigest, _, targetErr := s.collectTargets(ctx, actor, manifest.Environment, targetIDs); targetErr != nil {
+				reasons = append(reasons, ManifestReason{Code: string(ErrTargetUnsupported), Message: "目标能力、在线状态或漂移状态不满足"})
+			} else if targetDigest != manifest.TargetSnapshotDigest {
+				reasons = append(reasons, ManifestReason{Code: string(ErrInputChanged), Message: "目标快照摘要已变化"})
+			}
+		}
 	}
 	for _, snap := range snaps {
 		if !manifestTargetAllowed(ctx, snap.TargetID) {
@@ -601,24 +838,63 @@ func (s *ManifestService) Supersede(ctx context.Context, actor, id uint, reason 
 	if actor == 0 || strings.TrimSpace(reason) == "" || len(reason) > 512 {
 		return nil, ErrInvalidRequest
 	}
-	manifest, err := s.GetVisible(ctx, actor, id)
+	requested, err := s.GetVisible(ctx, actor, id)
 	if err != nil {
 		return nil, err
 	}
-	if manifest.State == ManifestStateSuperseded {
-		return manifest, nil
+	if requested.State == ManifestStateSuperseded {
+		return requested, nil
 	}
+
+	old := requested
+	replacement := requested
+	var candidate model.ReleaseManifest
+	query := s.db.WithContext(ctx).Where("created_by = ? AND supersedes_id = ? AND id <> ?", actor, id, id).Order("id DESC")
+	if err := query.First(&candidate).Error; err == nil {
+		if _, visibleErr := s.GetVisible(ctx, actor, candidate.ID); visibleErr != nil {
+			return nil, visibleErr
+		}
+		replacement = &candidate
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	} else if requested.SupersedesID != 0 {
+		previous, previousErr := s.GetVisible(ctx, actor, requested.SupersedesID)
+		if previousErr != nil {
+			return nil, previousErr
+		}
+		old = previous
+	} else {
+		return nil, ErrInvalidRequest
+	}
+	if old.State == ManifestStateSuperseded {
+		return old, nil
+	}
+	if replacement.ID == 0 || replacement.ID == old.ID {
+		return nil, ErrManifestImmutable
+	}
+
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&model.ReleaseManifest{}).Where("id = ? AND state <> ?", id, ManifestStateSuperseded).Update("state", ManifestStateSuperseded).Error; err != nil {
+		if err := tx.Model(&model.ReleaseManifest{}).Where("id = ? AND created_by = ? AND state <> ?", old.ID, actor, ManifestStateSuperseded).Update("state", ManifestStateSuperseded).Error; err != nil {
 			return err
 		}
-		return tx.Create(&model.ReleaseManifestSupersession{ManifestID: id, SupersedesID: manifest.SupersedesID, Reason: reason, CreatedBy: actor, CreatedAt: time.Now().UTC()}).Error
+		var relation model.ReleaseManifestSupersession
+		relationErr := tx.Where("manifest_id = ?", replacement.ID).First(&relation).Error
+		if relationErr == nil {
+			if relation.SupersedesID != old.ID {
+				return ErrManifestImmutable
+			}
+			return nil
+		}
+		if !errors.Is(relationErr, gorm.ErrRecordNotFound) {
+			return relationErr
+		}
+		return tx.Create(&model.ReleaseManifestSupersession{ManifestID: replacement.ID, SupersedesID: old.ID, Reason: reason, CreatedBy: actor, CreatedAt: time.Now().UTC()}).Error
 	})
 	if err != nil {
 		return nil, err
 	}
-	manifest.State = ManifestStateSuperseded
-	return manifest, nil
+	old.State = ManifestStateSuperseded
+	return old, nil
 }
 
 func manifestErrorMessage(err error) string {

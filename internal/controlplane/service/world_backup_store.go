@@ -62,12 +62,15 @@ func (p WorldBackupRunPage) MarshalJSON() ([]byte, error) {
 	}{items, p.Total, p.Page, p.PageSize})
 }
 
-func (s *WorldBackupService) ListRuns(instanceID uint, page, pageSize int) (*WorldBackupRunPage, error) {
+func (s *WorldBackupService) ListRuns(instanceID uint, page, pageSize int, state string) (*WorldBackupRunPage, error) {
 	if _, err := s.store.instance(instanceID); err != nil {
 		return nil, err
 	}
 	out := &WorldBackupRunPage{Items: []model.WorldBackupRun{}, Page: page, PageSize: pageSize}
 	q := s.store.db.Model(&model.WorldBackupRun{}).Where("instance_id = ?", instanceID)
+	if state != "" {
+		q = q.Where("state = ?", state)
+	}
 	if err := q.Count(&out.Total).Error; err != nil {
 		return nil, err
 	}
@@ -90,6 +93,20 @@ func (s *WorldBackupService) ListRuns(instanceID uint, page, pageSize int) (*Wor
 		}
 	}
 	return out, nil
+}
+
+func (s *WorldBackupService) GetRun(instanceID uint, runID string) (*model.WorldBackupRun, error) {
+	if _, err := s.store.instance(instanceID); err != nil {
+		return nil, err
+	}
+	var run model.WorldBackupRun
+	if err := s.store.db.Where("instance_id = ? AND run_id = ?", instanceID, runID).First(&run).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, gorm.ErrRecordNotFound
+		}
+		return nil, err
+	}
+	return &run, nil
 }
 
 type worldJob struct {

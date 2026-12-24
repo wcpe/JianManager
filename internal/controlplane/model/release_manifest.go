@@ -14,9 +14,9 @@ type ReleaseManifest struct {
 	ConfigDigest         string    `gorm:"type:char(64);not null" json:"configDigest"`
 	ArtifactLockDigest   string    `gorm:"type:char(64);not null" json:"artifactLockDigest"`
 	TargetSnapshotDigest string    `gorm:"type:char(64);not null" json:"targetSnapshotDigest"`
-	Digest               string    `gorm:"type:char(64);not null;uniqueIndex" json:"digest"`
+	Digest               string    `gorm:"type:char(64);not null;uniqueIndex:uniq_release_manifest_owner_digest" json:"digest"`
 	State                string    `gorm:"size:16;not null;index" json:"state"`
-	CreatedBy            uint      `gorm:"not null;index" json:"createdBy"`
+	CreatedBy            uint      `gorm:"not null;index;uniqueIndex:uniq_release_manifest_owner_digest" json:"createdBy"`
 	CreatedAt            time.Time `json:"createdAt"`
 	SupersedesID         uint      `gorm:"index" json:"supersedesId,omitempty"`
 }

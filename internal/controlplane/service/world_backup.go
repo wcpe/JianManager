@@ -56,6 +56,9 @@ func (s *WorldBackupService) Start() error {
 	s.mu.Unlock()
 	var unfinished []model.WorldBackupRun
 	if err := s.store.db.Where("state IN ?", []string{"pending", "running"}).Find(&unfinished).Error; err != nil {
+		s.mu.Lock()
+		s.started = false
+		s.mu.Unlock()
 		s.wg.Done()
 		return err
 	}
@@ -63,6 +66,9 @@ func (s *WorldBackupService) Start() error {
 		run := &unfinished[i]
 		run.State, run.ErrorCode = "interrupted", "INTERRUPTED"
 		if err := s.complete(run, nil); err != nil {
+			s.mu.Lock()
+			s.started = false
+			s.mu.Unlock()
 			s.wg.Done()
 			return err
 		}
