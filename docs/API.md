@@ -2737,6 +2737,25 @@
 
 > 备注：内部「下载入库」（download → store）能力已实现于服务层（`AssetService.IngestFromURL`），供 FR-034 建服取核心时复用，暂未单独暴露为公开 endpoint。
 
+## 服务端制品版本目录（FR-596～598）
+
+> 以下端点要求平台管理员权限，只接受已有本地 core/plugin 资产，不接受远程地址或实例路径。逻辑版本以类型、包键、来源键、版本和 SHA-256 摘要锁定。
+
+### GET /api/v1/artifact-catalog
+- **查询**：`type=core|plugin`、`keyword`、`state=pending|registered|unavailable`、`page`、`pageSize`
+- **响应**：`{ items: Entry[], total, page, pageSize }`
+
+### POST /api/v1/artifact-catalog
+- **请求**：`{ assetId, type, packageKey, sourceKey, version, sha256 }`
+- **语义**：同身份同摘要幂等；同身份不同摘要返回 `409 VERSION_CONFLICT`；资产类型、可用性或摘要不符返回相应 `4xx`。
+- **审计**：记录登记结果、幂等命中或冲突，不记录文件内容和凭据。
+
+### GET /api/v1/artifact-catalog/assets/:id
+- **响应**：资产的已登记版本和使用关系；资产不存在返回 `404`。
+
+### DELETE /api/v1/assets/:id
+- **补充语义**：存在服务端制品目录引用时返回 `409 ASSET_IN_USE`，错误原因标识为 `CATALOG_VERSION`。
+
 ---
 
 ## 运行时与制品全局页（FR-082 / FR-301）

@@ -142,9 +142,10 @@ type Services struct {
 	ApprovalExec *service.ApprovalExecutor
 	Authz        *service.AuthzService
 	// Permission 可选显式权限服务；nil 时从 Authz.Permissions() 取。
-	Permission *service.PermissionService
-	Event      *service.EventService
-	Asset      *service.AssetService
+	Permission      *service.PermissionService
+	Event           *service.EventService
+	Asset           *service.AssetService
+	ArtifactCatalog *service.ArtifactCatalogService
 	// ArtifactVersion 通用制品版本库；首期为 ServerProbe 提供来源、缓存和版本选择。
 	ArtifactVersion *service.ArtifactVersionService
 	Core            *service.CoreService
@@ -733,6 +734,9 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 		// 制品库：平台级共享资源，Handler 内部按平台管理员收敛。
 		assetHandler := NewAssetHandler(svcs.Asset)
 		assetHandler.RegisterRoutes(permRead("node.manage", "node.read"))
+		if svcs.ArtifactCatalog != nil {
+			artifactCatalogHandler{catalog: svcs.ArtifactCatalog, nodes: svcs.NodeRuntime, audit: svcs.Audit}.registerRoutes(protected)
+		}
 
 		// 运行时与制品全局页聚合：JDK 矩阵 + 引用实例 + 制品占用/去重/冷热；
 		// 另含多运行时矩阵与强制刷新（写审计）。平台级共享资源，Handler 内部按平台管理员收敛。

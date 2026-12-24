@@ -31,6 +31,21 @@ const (
 	KindS3 = "s3"
 )
 
+// CreateFile 只在目标不存在时创建；并发已存在时交由调用方读回校验，绝不无条件覆盖。
+func CreateFile(ctx context.Context, store Store, key, srcPath string, size int64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	switch s := store.(type) {
+	case *localStore:
+		return s.createFile(key, srcPath)
+	case *s3Store:
+		return s.putFile(ctx, key, srcPath, size, true)
+	default:
+		return errors.New("存储后端不支持原子创建")
+	}
+}
+
 // ObjectInfo 一个已存储 blob 的元数据。
 type ObjectInfo struct {
 	// Key 存储键（CAS 相对路径，不含渠道 Prefix）。

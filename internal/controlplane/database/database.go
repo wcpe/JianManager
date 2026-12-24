@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -137,6 +138,10 @@ func AutoMigrate(db *gorm.DB) error {
 	if err := migrateProcessMetricPIDColumn(db); err != nil {
 		return err
 	}
+	// 摘要列先于 AutoMigrate 补齐并回填，避免存量表直接追加非空列失败。
+	if err := prepareArtifactCatalogDigestColumns(db); err != nil {
+		return err
+	}
 
 	if err := db.AutoMigrate(
 		&model.User{},
@@ -262,6 +267,7 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.ConfigDeliveryRollback{},
 		&model.FileVersion{},
 		&model.Asset{},
+		&model.ArtifactCatalogVersion{},
 		// 通用制品版本库：逻辑包/来源/版本映射到既有 Asset CAS，首个接入为 ServerProbe。
 		&model.ArtifactPackage{},
 		&model.ArtifactSource{},
@@ -362,6 +368,9 @@ func AutoMigrate(db *gorm.DB) error {
 		return err
 	}
 	if err := migrateArtifactVersionSourceVersionIndex(db); err != nil {
+		return err
+	}
+	if err := migrateArtifactCatalogDigestIndex(db); err != nil {
 		return err
 	}
 	// §5.2 / §6.1：助手 run 的两个部分唯一索引（单会话单活跃 run、提交幂等键）。
@@ -1307,6 +1316,112 @@ func artifactVersionSourceVersionIndexIsCorrect(db *gorm.DB) (bool, error) {
 		return known && unique && len(columns) == 2 && columns[0] == "source_id" && columns[1] == "version", nil
 	}
 	return false, nil
+}
+
+// prepareArtifactCatalogDigestColumns 为存量制品目录补齐版本摘要，并移除旧的原文唯一索引。
+// 版本原文保留可读性，唯一性由 IdentityDigest 承担，避免 SQLite 数值亲和与 MySQL 大小写排序差异。
+func prepareArtifactCatalogDigestColumns(db *gorm.DB) error {
+	table := "artifact_catalog_versions"
+	if !db.Migrator().HasTable(table) {
+		return nil
+	}
+	if !db.Migrator().HasColumn(table, "version_digest") {
+		if err := db.Exec("ALTER TABLE artifact_catalog_versions ADD COLUMN version_digest char(64)").Error; err != nil {
+			return fmt.Errorf("为制品目录补摘要列失败: %w", err)
+		}
+	}
+	var rows []map[string]any
+	if err := db.Table(table).Select("id, type, package_key, source_key, version, version_digest").Scan(&rows).Error; err != nil {
+		return fmt.Errorf("读取制品目录存量行失败: %w", err)
+	}
+	seen := make(map[string]uint64, len(rows))
+	var duplicates []uint64
+	for _, row := range rows {
+		id, err := strconv.ParseUint(migrateScalarText(row["id"]), 10, 64)
+		if err != nil {
+			return fmt.Errorf("解析制品目录主键失败: %w", err)
+		}
+		version := migrateScalarText(row["version"])
+		digest := model.IdentityDigest(version)
+		key := migrateScalarText(row["type"]) + "\x00" + migrateScalarText(row["package_key"]) + "\x00" + migrateScalarText(row["source_key"]) + "\x00" + digest
+		if keep, ok := seen[key]; ok {
+			slog.Warn("摘要迁移合并重复制品版本", "keep", keep, "drop", id)
+			duplicates = append(duplicates, id)
+			continue
+		}
+		seen[key] = id
+		if migrateScalarText(row["version_digest"]) == "" {
+			if err := db.Table(table).Where("id = ?", id).Update("version_digest", digest).Error; err != nil {
+				return fmt.Errorf("回填制品版本摘要失败: %w", err)
+			}
+		}
+	}
+	if len(duplicates) > 0 {
+		if err := db.Table(table).Where("id IN ?", duplicates).Delete(nil).Error; err != nil {
+			return fmt.Errorf("合并制品目录重复行失败: %w", err)
+		}
+	}
+	if db.Migrator().HasIndex(&model.ArtifactCatalogVersion{}, "idx_catalog_identity") {
+		if correct, err := artifactCatalogDigestIndexIsCorrect(db); err != nil {
+			return err
+		} else if !correct {
+			if err := db.Migrator().DropIndex(&model.ArtifactCatalogVersion{}, "idx_catalog_identity"); err != nil {
+				return fmt.Errorf("删除旧制品目录唯一索引失败: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
+func migrateArtifactCatalogDigestIndex(db *gorm.DB) error {
+	if !db.Migrator().HasTable(&model.ArtifactCatalogVersion{}) {
+		return nil
+	}
+	correct, err := artifactCatalogDigestIndexIsCorrect(db)
+	if err != nil {
+		return err
+	}
+	if correct {
+		return nil
+	}
+	if db.Migrator().HasIndex(&model.ArtifactCatalogVersion{}, "idx_catalog_identity") {
+		if err := db.Migrator().DropIndex(&model.ArtifactCatalogVersion{}, "idx_catalog_identity"); err != nil {
+			return fmt.Errorf("删除制品目录旧唯一索引失败: %w", err)
+		}
+	}
+	if err := db.Migrator().CreateIndex(&model.ArtifactCatalogVersion{}, "idx_catalog_identity"); err != nil {
+		return fmt.Errorf("创建制品目录摘要唯一索引失败: %w", err)
+	}
+	return nil
+}
+
+func artifactCatalogDigestIndexIsCorrect(db *gorm.DB) (bool, error) {
+	indexes, err := db.Migrator().GetIndexes(&model.ArtifactCatalogVersion{})
+	if err != nil {
+		return false, fmt.Errorf("读取制品目录索引失败: %w", err)
+	}
+	for _, index := range indexes {
+		if index.Name() != "idx_catalog_identity" {
+			continue
+		}
+		unique, known := index.Unique()
+		columns := index.Columns()
+		return known && unique && len(columns) == 4 && columns[0] == "type" && columns[1] == "package_key" && columns[2] == "source_key" && columns[3] == "version_digest", nil
+	}
+	return false, nil
+}
+
+func migrateScalarText(v any) string {
+	switch value := v.(type) {
+	case nil:
+		return ""
+	case []byte:
+		return string(value)
+	case string:
+		return value
+	default:
+		return fmt.Sprintf("%v", value)
+	}
 }
 
 // dynamicGormLogger 让 GORM 的 SQL 日志跟随调试开关（FIX-7）。

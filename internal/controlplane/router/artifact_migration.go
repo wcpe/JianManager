@@ -6,6 +6,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/wcpe/JianManager/internal/controlplane/middleware"
+	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
 )
 
@@ -31,7 +33,16 @@ func (h *ArtifactMigrationHandler) Start(c *gin.Context) {
 	if access := getAccess(c); access != nil {
 		createdBy = access.UserID
 	}
-	taskID, err := h.svc.Start(id, createdBy)
+	scope := c.DefaultQuery("scope", model.ArtifactScopeClient)
+	if scope != model.ArtifactScopeClient && scope != model.ArtifactScopeCatalog {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST"})
+		return
+	}
+	if scope == model.ArtifactScopeCatalog && !middleware.IsPlatformAdmin(c) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "FORBIDDEN"})
+		return
+	}
+	taskID, err := h.svc.StartScoped(id, createdBy, scope)
 	if err != nil {
 		switch {
 		case errors.Is(err, service.ErrArtifactStorageNotFound):

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 
 	"github.com/gin-gonic/gin"
 
@@ -104,6 +105,15 @@ func (h *AssetHandler) Create(c *gin.Context) {
 		ExpectedMD5:    c.PostForm("expectedMd5"),
 	}
 
+	if raw := c.PostForm("storageChannelId"); raw != "" {
+		id, parseErr := strconv.ParseUint(raw, 10, strconv.IntSize)
+		if parseErr != nil || !model.IsCatalogAssetType(assetType) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST"})
+			return
+		}
+		params.StorageChannelID = uint(id)
+	}
+
 	// 优先 multipart 文件上传。
 	file, header, ferr := c.Request.FormFile("file")
 	if ferr == nil {
@@ -163,6 +173,8 @@ func (h *AssetHandler) respondIngest(c *gin.Context, asset *model.Asset, err err
 		switch {
 		case errors.Is(err, service.ErrInvalidAssetType):
 			c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_TYPE", "message": "非法的资产类型"})
+		case errors.Is(err, service.ErrCatalogAssetUnavailable):
+			c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "ASSET_UNAVAILABLE", "message": service.ErrCatalogAssetUnavailable.Error()})
 		case errors.Is(err, service.ErrChecksumMismatch):
 			c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "CHECKSUM_MISMATCH", "message": err.Error()})
 		default:

@@ -1,0 +1,102 @@
+package router
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/controlplane/service"
+)
+
+func TestArtifactCatalogAdminAndContract(t *testing.T) {
+	db := setupTestDB(t)
+	r := setupTestRouter(db)
+	admin := getAdminToken(t, r)
+	member := getMemberToken(t, r, "viewer", "password123")
+	operator := gateUserToken(t, r, db, service.NewAuthzService(db), service.NewUserService(db), "catalogops", []string{"node.manage", "node.read"}, 0)
+	const path = "/api/v1/artifact-catalog"
+	for _, route := range []struct{ method, path string }{{"GET", path}, {"POST", path}, {"GET", path + "/assets/1"}, {"POST", path + "/versions/1/distribute"}} {
+		require.Equal(t, http.StatusUnauthorized, makeRequest(r, route.method, route.path, nil, "").Code)
+		for _, token := range []string{member, operator} {
+			w := makeRequest(r, route.method, route.path, nil, token)
+			require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+			require.Equal(t, "FORBIDDEN", parseJSON(t, w)["error"])
+		}
+	}
+	w := uploadAsset(t, r, admin, "core", "paper.jar", []byte("first"), map[string]string{"name": "paper", "version": "old", "sourceUrl": "https://example.invalid/private", "metadata": "private-data"})
+	require.Equal(t, http.StatusCreated, w.Code)
+	asset := parseJSON(t, w)
+	id := itoa(uint(asset["id"].(float64)))
+	get := func(query string) map[string]any {
+		w := makeRequest(r, "GET", path+query, nil, admin)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		for _, key := range []string{"private", "sourceUrl", "metadata", "relPath", "storageChannelId", "var/artifacts"} {
+			require.NotContains(t, w.Body.String(), key)
+		}
+		return parseJSON(t, w)
+	}
+	page := get("?type=core&state=pending&keyword=PAPER")
+	require.EqualValues(t, 1, page["total"])
+	require.EqualValues(t, 20, page["pageSize"])
+	entry := page["items"].([]any)[0].(map[string]any)
+	require.Contains(t, entry, "id")
+	require.Nil(t, entry["id"])
+	require.Equal(t, "old", entry["version"])
+	require.Empty(t, get("/assets/" + id)["versions"])
+	body := map[string]any{"assetId": asset["id"], "sha256": strings.ToUpper(asset["sha256"].(string)), "type": "core", "packageKey": "paper", "sourceKey": "local", "version": "A"}
+	post := func(code int, reason string) map[string]any {
+		w := makeRequest(r, "POST", path, body, admin)
+		require.Equal(t, code, w.Code, w.Body.String())
+		require.NotContains(t, w.Body.String(), "private")
+		got := parseJSON(t, w)
+		if reason != "" {
+			require.Equal(t, reason, got["error"])
+		}
+		return got
+	}
+	body["path"] = "private"
+	post(400, "INVALID_REQUEST")
+	delete(body, "path")
+	body["type"] = "plugin"
+	post(422, "ASSET_TYPE_MISMATCH")
+	body["type"] = "core"
+	created := post(201, "")
+	require.Equal(t, "registered", created["state"])
+	require.Equal(t, asset["sha256"], created["sha256"])
+	require.Equal(t, created, post(200, ""))
+	detail := get("/assets/" + id)
+	require.Equal(t, created, detail["versions"].([]any)[0])
+	require.EqualValues(t, 1, detail["references"].(map[string]any)["catalogVersions"])
+	w = makeRequest(r, "DELETE", "/api/v1/assets/"+id, nil, admin)
+	require.Equal(t, http.StatusConflict, w.Code)
+	require.Equal(t, "CATALOG_VERSION", parseJSON(t, w)["reason"])
+	other := parseJSON(t, uploadAsset(t, r, admin, "core", "paper.jar", []byte("second"), nil))
+	body["assetId"], body["sha256"] = other["id"], other["sha256"]
+	post(409, "VERSION_CONFLICT")
+	body["sha256"] = asset["sha256"]
+	post(422, "CHECKSUM_MISMATCH")
+	body["assetId"] = 999999
+	post(404, "ASSET_NOT_FOUND")
+	for _, query := range []string{"?page=0", "?pageSize=invalid", "?page=-1", "?state=absent", "?type=blob", "/assets/0", "/assets/no-id"} {
+		w = makeRequest(r, "GET", path+query, nil, admin)
+		require.Equal(t, http.StatusBadRequest, w.Code, query)
+		require.Equal(t, "INVALID_REQUEST", parseJSON(t, w)["error"])
+	}
+	require.EqualValues(t, 100, get("?pageSize=999")["pageSize"])
+	var audits []model.AuditLog
+	require.NoError(t, db.Where("action = ?", "artifact_catalog.register").Find(&audits).Error)
+	var success, failure int
+	for _, audit := range audits {
+		require.NotContains(t, audit.Detail+audit.Error, "private")
+		if audit.Failed {
+			failure++
+		} else {
+			success++
+		}
+	}
+	require.Equal(t, 2, success)
+	require.GreaterOrEqual(t, failure, 5)
+}

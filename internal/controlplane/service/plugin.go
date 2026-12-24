@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -460,11 +459,11 @@ func (s *PluginService) loadBatchAssets(assetIDs []uint) ([]pluginBatchAsset, er
 		if err != nil {
 			return nil, err
 		}
-		content, err := os.ReadFile(s.asset.AbsPath(asset))
-		if err != nil {
+		var content bytes.Buffer
+		if err := s.asset.readCatalogBlob(context.Background(), asset, &content); err != nil {
 			return nil, fmt.Errorf("读取插件制品失败: %w", err)
 		}
-		assets = append(assets, pluginBatchAsset{id: id, filename: filename, content: content})
+		assets = append(assets, pluginBatchAsset{id: id, filename: filename, content: content.Bytes()})
 	}
 	return assets, nil
 }

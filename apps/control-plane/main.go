@@ -428,6 +428,10 @@ func main() {
 	// 平台自身日志也不再落库：它落 rollog 文件（见 process_log.go），
 	// 面板平台视图读文件尾部。
 	assetSvc := service.NewAssetService(db, root)
+	artifactCatalogSvc := service.NewArtifactCatalogService(assetSvc)
+	if err := artifactCatalogSvc.CheckLocalAssets(context.Background()); err != nil {
+		slog.Warn("服务端制品本地可用性检查未完成，登记时仍会校验文件", "error", err)
+	}
 	// 制品入库下载（如服务端核心 IngestFromURL）经进程级出站代理。
 	// 用持有者注入，使全局代理改动运行时即时生效。
 	assetSvc.SetHTTPClientProvider(outboundProvider.Client)
@@ -1283,6 +1287,7 @@ func main() {
 		Authz:                   authzSvc,
 		Event:                   eventSvc,
 		Asset:                   assetSvc,
+		ArtifactCatalog:         artifactCatalogSvc,
 		ArtifactVersion:         artifactVersionSvc,
 		Core:                    coreSvc,
 		Provision:               provisionSvc,
