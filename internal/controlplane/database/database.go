@@ -274,6 +274,13 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.ReleaseManifestVerification{},
 		&model.ReleaseManifestSupersession{},
 		&model.ReleaseArtifactLock{},
+		// P6 GitOps 交付批次、目标步骤、事件和可逆撤管。
+		&model.DeliveryBatch{},
+		&model.DeliveryTarget{},
+		&model.DeliveryStep{},
+		&model.DeliveryEvent{},
+		&model.DeliveryReclaimPreview{},
+		&model.DeliveryReclaimRun{},
 		// P7 GitOps 回退意图与目标级状态，仅允许配置和制品范围。
 		&model.RollbackOrder{},
 		&model.RollbackTarget{},

@@ -46,6 +46,8 @@ type DeliveryBatch struct {
 	ID             uint               `gorm:"primaryKey" json:"id"`
 	UUID           string             `gorm:"type:char(36);uniqueIndex;not null" json:"uuid"`
 	ManifestID     string             `gorm:"type:varchar(128);not null;index" json:"manifestId"`
+	ManifestDigest string             `gorm:"type:char(64)" json:"manifestDigest,omitempty"`
+	PolicyDigest   string             `gorm:"type:char(64)" json:"policyDigest,omitempty"`
 	Mode           string             `gorm:"type:varchar(16);not null" json:"mode"`
 	State          DeliveryBatchState `gorm:"type:varchar(24);not null;index" json:"state"`
 	IdempotencyKey string             `gorm:"type:varchar(128);uniqueIndex;not null" json:"idempotencyKey"`
@@ -62,15 +64,17 @@ func (DeliveryBatch) TableName() string { return "delivery_batches" }
 
 // DeliveryTarget 记录一次交付批次中的实例目标。
 type DeliveryTarget struct {
-	ID          uint                `gorm:"primaryKey" json:"id"`
-	BatchID     uint                `gorm:"not null;uniqueIndex:ux_delivery_target_batch_target,priority:1;index:idx_delivery_target_batch" json:"batchId"`
-	TargetID    uint                `gorm:"not null;uniqueIndex:ux_delivery_target_batch_target,priority:2;index:idx_delivery_target_batch" json:"targetId"`
-	State       DeliveryTargetState `gorm:"type:varchar(24);not null;index" json:"state"`
-	CurrentStep string              `gorm:"type:varchar(32)" json:"currentStep,omitempty"`
-	RetryCount  int                 `gorm:"not null;default:0" json:"retryCount"`
-	LastError   string              `gorm:"type:varchar(512)" json:"lastError,omitempty"`
-	CreatedAt   time.Time           `json:"createdAt"`
-	UpdatedAt   time.Time           `json:"updatedAt"`
+	ID             uint                `gorm:"primaryKey" json:"id"`
+	BatchID        uint                `gorm:"not null;uniqueIndex:ux_delivery_target_batch_target,priority:1;index:idx_delivery_target_batch" json:"batchId"`
+	TargetID       uint                `gorm:"not null;uniqueIndex:ux_delivery_target_batch_target,priority:2;index:idx_delivery_target_batch" json:"targetId"`
+	State          DeliveryTargetState `gorm:"type:varchar(24);not null;index" json:"state"`
+	CurrentStep    string              `gorm:"type:varchar(32)" json:"currentStep,omitempty"`
+	RetryCount     int                 `gorm:"not null;default:0" json:"retryCount"`
+	LastError      string              `gorm:"type:varchar(512)" json:"lastError,omitempty"`
+	ExpectedDigest string              `gorm:"type:char(64)" json:"expectedDigest,omitempty"`
+	AppliedDigest  string              `gorm:"type:char(64)" json:"appliedDigest,omitempty"`
+	CreatedAt      time.Time           `json:"createdAt"`
+	UpdatedAt      time.Time           `json:"updatedAt"`
 }
 
 func (DeliveryTarget) TableName() string { return "delivery_targets" }
@@ -92,3 +96,48 @@ type DeliveryStep struct {
 }
 
 func (DeliveryStep) TableName() string { return "delivery_steps" }
+
+// DeliveryEvent 是交付过程的追加式事件审计。
+type DeliveryEvent struct {
+	ID        uint      `gorm:"primaryKey" json:"id"`
+	BatchID   uint      `gorm:"not null;index" json:"batchId"`
+	TargetID  *uint     `gorm:"index" json:"targetId,omitempty"`
+	Kind      string    `gorm:"type:varchar(48);not null;index" json:"kind"`
+	Payload   string    `gorm:"type:text" json:"payload,omitempty"`
+	CreatedBy uint      `gorm:"index" json:"createdBy"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+func (DeliveryEvent) TableName() string { return "delivery_events" }
+
+// DeliveryReclaimPreview 冻结撤管预览，确认时必须匹配摘要和短期有效期。
+type DeliveryReclaimPreview struct {
+	ID             uint      `gorm:"primaryKey" json:"id"`
+	PreviewID      string    `gorm:"type:char(36);uniqueIndex;not null" json:"previewId"`
+	BatchID        uint      `gorm:"not null;index" json:"batchId"`
+	ManifestID     string    `gorm:"type:varchar(128);not null" json:"manifestId"`
+	TargetID       uint      `gorm:"not null;index" json:"targetId"`
+	Path           string    `gorm:"type:varchar(1024);not null" json:"path"`
+	ExpectedDigest string    `gorm:"type:char(64);not null" json:"expectedDigest"`
+	State          string    `gorm:"type:varchar(16);not null;index" json:"state"`
+	ExpiresAt      time.Time `gorm:"not null;index" json:"expiresAt"`
+	CreatedBy      uint      `gorm:"index" json:"createdBy"`
+	CreatedAt      time.Time `json:"createdAt"`
+}
+
+func (DeliveryReclaimPreview) TableName() string { return "delivery_reclaim_previews" }
+
+// DeliveryReclaimRun 记录一次撤管执行及其可逆结果。
+type DeliveryReclaimRun struct {
+	ID             uint      `gorm:"primaryKey" json:"id"`
+	UUID           string    `gorm:"type:char(36);uniqueIndex;not null" json:"uuid"`
+	PreviewID      string    `gorm:"type:char(36);index;not null" json:"previewId"`
+	IdempotencyKey string    `gorm:"type:varchar(128);uniqueIndex;not null" json:"idempotencyKey"`
+	State          string    `gorm:"type:varchar(24);not null;index" json:"state"`
+	Error          string    `gorm:"type:varchar(512)" json:"error,omitempty"`
+	CreatedBy      uint      `gorm:"index" json:"createdBy"`
+	CreatedAt      time.Time `json:"createdAt"`
+	UpdatedAt      time.Time `json:"updatedAt"`
+}
+
+func (DeliveryReclaimRun) TableName() string { return "delivery_reclaim_runs" }
