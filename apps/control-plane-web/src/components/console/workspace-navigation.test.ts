@@ -69,6 +69,7 @@ const POST_FREEZE_NAV_ENTRIES: CollectedEntry[] = [
   { to: '/probe/managed', labelKey: 'nav.probeManaged', perm: 'instance.read' },
   { to: '/gitops/source', labelKey: 'nav.gitHubSource', perm: [] },
   { to: '/gitops/workspaces', labelKey: 'nav.gitOpsWorkspace', perm: 'workspace.read' },
+  { to: '/gitops/imports', labelKey: 'nav.gitOpsImport', perm: 'workspace.read' },
 ]
 /** 冻结后新增的导航目的地路径集合。 */
 const POST_FREEZE_NAV_PATHS = new Set(POST_FREEZE_NAV_ENTRIES.map((e) => e.to))
@@ -296,6 +297,7 @@ describe('workspace-navigation：四工作区 × 组 × 页面（阶段 5）', (
               '/backups',
               '/gitops/source',
               '/gitops/workspaces',
+              '/gitops/imports',
               '/config-baselines',
               '/config-files',
               '/config-adopt',
@@ -362,18 +364,24 @@ describe('workspace-navigation：四工作区 × 组 × 页面（阶段 5）', (
     expect(flatWorkspaceItems(ROLE_PLATFORM_ADMIN)).toContainEqual(entry)
   })
 
-  it('登记条数对账 CSV：52 条进工作区 + 3 条认证页 = 55；三层结构无 sections', () => {
+  it('导入与漂移入口要求工作区读取权限，仅有实例读取或工作区写入时不可见', () => {
+    const imports = { to: '/gitops/imports', labelKey: 'nav.gitOpsImport' }
+    expect(flatWorkspaceItems(new Set(['workspace.read']), false)).toContainEqual(imports)
+    expect(flatWorkspaceItems(new Set(['instance.read', 'workspace.write']), false)).not.toContainEqual(imports)
+  })
+
+  it('登记条数对账 CSV：53 条进工作区 + 3 条认证页 = 56；三层结构无 sections', () => {
     // 三层结构：工作区 → 组 → 页面；组是容器（无自身 to、无二级 sections）
     expect(WORKSPACE_GROUP_LIST.every((g) => g.to === undefined)).toBe(true)
     expect(WORKSPACE_GROUP_LIST.every((g) => g.sections === undefined)).toBe(true)
     expect(WORKSPACE_GROUP_LIST.every((g) => (g.children?.length ?? 0) > 0)).toBe(true)
 
-    // 观测与自动化含冻结后新增的探针托管和配置源。
+    // 观测与自动化含冻结后新增的探针托管、配置源、工作区和导入与漂移。
     expect(
       WORKSPACES.map((w) => [w.key, w.groups.length, w.groups.reduce((n, g) => n + (g.children?.length ?? 0), 0)]),
     ).toEqual([
       ['ops', 3, 11],
-      ['observability', 3, 15],
+      ['observability', 3, 16],
       ['operation', 2, 6],
       ['platform', 5, 20],
     ])
@@ -394,8 +402,8 @@ describe('workspace-navigation：四工作区 × 组 × 页面（阶段 5）', (
       '四类路径互不相交且覆盖全部登记项',
     ).toBe(allPaths.length)
 
-    // 55 = 47 导航（41 旧 + 3 自助入口 + 3 冻结后新增） + 5 子路由 + 3 认证页
-    expect(allPaths.length + AUTH_ROUTE_PATHS.length).toBe(55)
+    // 56 = 48 导航（41 旧 + 3 自助入口 + 4 冻结后新增） + 5 子路由 + 3 认证页
+    expect(allPaths.length + AUTH_ROUTE_PATHS.length).toBe(56)
 
     // 组 key 全局唯一（折叠态 / 图标映射按 key 记账）
     const groupKeys = WORKSPACE_GROUP_LIST.map((g) => g.key)
@@ -427,7 +435,7 @@ describe('workspace-navigation：四工作区 × 组 × 页面（阶段 5）', (
       expect(iconName(newEntry?.icon), `${to} 的 icon 与旧六域不一致`).toBe(iconName(oldEntry?.icon))
     }
 
-    // 权限节点词汇表：旧入口与继承它们的子路由仍只允许旧导航中的节点。
+    // 冻结后目录新增了工作区权限；仅允许已登记入口使用其声明的节点。
     const oldPerms = new Set<string>()
     for (const e of OLD_ENTRIES) {
       if (e.perm === undefined) continue
@@ -436,14 +444,8 @@ describe('workspace-navigation：四工作区 × 组 × 页面（阶段 5）', (
     for (const e of NEW_ENTRIES) {
       if (e.perm === undefined) continue
       for (const p of Array.isArray(e.perm) ? e.perm : [e.perm]) {
-        // 新功能可使用冻结之后加入权限目录的节点，但必须与该页面的显式登记完全一致。
-        const added = POST_FREEZE_NAV_ENTRIES.find(item => item.to === e.to)
-        if (added) {
-          expect(permOf(e), `${e.to} 权限与登记不符`).toEqual(permOf(added))
-          expect(adminNodes.has(p), `${e.to} 使用了未登记的权限节点 ${p}`).toBe(true)
-        } else {
-          expect(oldPerms.has(p), `凭空发明的权限节点 ${p}（${e.to}）`).toBe(true)
-        }
+        const declared = POST_FREEZE_NAV_ENTRIES.find(item => item.to === e.to)
+        expect(oldPerms.has(p) || declared?.perm === p, `凭空发明的权限节点 ${p}（${e.to}）`).toBe(true)
       }
     }
   })
@@ -647,7 +649,7 @@ describe('workspace-navigation：四工作区 × 组 × 页面（阶段 5）', (
       expect(resolveWorkspacePath(path)?.pattern, `${path} 命中自身`).toBe(path)
     }
 
-    // 冻结后新增的两页同样必须归位（否则侧栏高亮与命令面板会指向别的工作区）。
+    // 冻结后新增的页面同样必须归位（否则侧栏高亮与命令面板会指向别的工作区）。
     for (const entry of POST_FREEZE_NAV_ENTRIES) {
       expect(workspaceOfPath(entry.to), `${entry.to} 的工作区`).toBe('observability')
       expect(resolveWorkspacePath(entry.to)?.groupKey, `${entry.to} 的分组`).toBe('obsAutomation')

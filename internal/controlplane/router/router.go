@@ -34,6 +34,8 @@ type Services struct {
 	GitOps *gitops.Service
 	// GitOpsWorkspace 提供操作员隔离的编辑空间、基线与密钥引用预检。
 	GitOpsWorkspace *gitops.WorkspaceService
+	// GitOpsImportDrift 提供 P4 导入、采集、冲突裁决与漂移采样。
+	GitOpsImportDrift *gitops.ImportDriftService
 	// NodeProxy 节点级出站代理管控；nil 时节点代理端点关闭。
 	NodeProxy     *service.NodeProxyService
 	Instance      *service.InstanceService
@@ -399,6 +401,9 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 	}
 	if svcs.GitOpsWorkspace != nil {
 		registerGitOpsWorkspace(protected, svcs.GitOpsWorkspace, svcs.Audit, svcs.Authz)
+	}
+	if svcs.GitOpsImportDrift != nil {
+		registerGitOpsImportDrift(protected, svcs.GitOpsImportDrift, svcs.Authz, svcs.InstanceGroup, svcs.Audit)
 	}
 
 	// 权限树：seed 系统角色模板 + /auth/me 扩展 + /rbac 管理面

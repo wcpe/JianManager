@@ -237,6 +237,9 @@ func (s *ConfigService) Read(instanceID uint, filePath string) (*ConfigReadResul
 // WriteFields 表单模式保存：把字段修改字段级补丁回原始文件（保留注释/顺序），再写入并生成版本。
 // updates 为「键→新值」，键为 properties 平铺键 / yaml 点路径 / toml 顶层键。
 func (s *ConfigService) WriteFields(instanceID uint, filePath string, updates map[string]string, message string, authorID uint) (uint, map[string]any, error) {
+	if err := CheckManagedFileWrite(s.db, instanceID, filePath); err != nil {
+		return 0, nil, err
+	}
 	inst, client, err := s.client(instanceID)
 	if err != nil {
 		return 0, nil, err
@@ -270,6 +273,9 @@ func (s *ConfigService) WriteFields(instanceID uint, filePath string, updates ma
 // 起向 Worker 传 expectedHash，由 Worker 落盘后读回比对：
 // 只有磁盘上真的写入了这份内容才算成功，否则返回 WRITE_VERIFY_FAILED。
 func (s *ConfigService) Write(instanceID uint, filePath, content, message string, authorID uint, rollbackOfVersionID *uint) (uint, map[string]any, error) {
+	if err := CheckManagedFileWrite(s.db, instanceID, filePath); err != nil {
+		return 0, nil, err
+	}
 	inst, client, err := s.client(instanceID)
 	if err != nil {
 		return 0, nil, err

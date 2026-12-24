@@ -94,6 +94,9 @@ func (s *FileVersionService) SnapshotBeforeWrite(instanceID uint, filePath strin
 // Rollback 回滚到指定版本：先对当前文件做改前快照，再经 gRPC 把旧内容写回（验收 3）。
 // 返回写回后新生成的版本 ID。
 func (s *FileVersionService) Rollback(instanceID uint, filePath string, versionID uint, authorID uint) (uint, error) {
+	if err := CheckManagedFileWrite(s.db, instanceID, filePath); err != nil {
+		return 0, err
+	}
 	var ver model.FileVersion
 	if err := s.db.Where("id = ? AND instance_id = ? AND file_path = ?", versionID, instanceID, filePath).First(&ver).Error; err != nil {
 		return 0, fmt.Errorf("版本 #%d 不存在: %w", versionID, err)

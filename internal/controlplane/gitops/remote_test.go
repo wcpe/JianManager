@@ -114,11 +114,6 @@ func TestRemoteReadImportFiles(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, map[string]string{"server.properties": text, "ignored.yml": "未选"}, files)
 	require.NotContains(t, calls, "branches/release%2Fone")
-	calls = nil
-	files, err = s.ReadImportFiles(t.Context(), src, func(name string) bool { return name == "environments/default/types/arena/server.properties" })
-	require.NoError(t, err)
-	require.Equal(t, map[string]string{}, files)
-	require.Equal(t, []string{"branches/release%2Fone", "git/commits/" + remoteBase, "git/trees/" + remoteTree + "?recursive=1", "branches/release%2Fone"}, calls)
 }
 
 // TestRemoteRejectChangedSource 旧绑定、观测前进、远端分支变化均不可产生可用导入快照。

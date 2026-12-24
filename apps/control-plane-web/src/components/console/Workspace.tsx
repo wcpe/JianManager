@@ -38,6 +38,7 @@ const InstanceFilesPage = lazy(ROUTE_CHUNKS['/instances/:id/files'])
 const InstanceWizardPage = lazy(ROUTE_CHUNKS['/instances/new'])
 const GitHubSourcePage = lazy(ROUTE_CHUNKS['/gitops/source'])
 const GitOpsWorkspacePage = lazy(ROUTE_CHUNKS['/gitops/workspaces'])
+const GitOpsImportPage = lazy(ROUTE_CHUNKS['/gitops/imports'])
 const ConfigBaselinesPage = lazy(ROUTE_CHUNKS['/config-baselines'])
 const ConfigFilesPage = lazy(ROUTE_CHUNKS['/config-files'])
 const ConfigFileDetailPage = lazy(ROUTE_CHUNKS['/config-files/:id'])
@@ -227,6 +228,7 @@ export default function Workspace() {
             {/* 配置源页等待有效管理员身份后才挂载查询，直达时可显示权限不足原因。 */}
             <Route path="gitops/source" element={<GitHubSourcePage />} />
             <Route path="gitops/workspaces" element={<GitOpsWorkspacePage />} />
+            <Route path="gitops/imports" element={<GitOpsImportPage />} />
             {/* 配置基线：集群级配置模板下发/漂移检测/一键收敛。 */}
             <Route path="config-baselines" element={<ConfigBaselinesPage />} />
             {/* 分层配置：配置文件列表 → 层版本编辑 + 有效值预览。
