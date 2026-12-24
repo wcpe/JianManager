@@ -1211,6 +1211,7 @@ func main() {
 	defer gitOpsSvc.Close()
 	gitOpsWorkspaceSvc := gitops.NewWorkspaceService(db).WithRemote(gitOpsSvc)
 	gitOpsImportDriftSvc := gitops.NewImportDriftService(db, gitOpsWorkspaceSvc, pool).WithGitReader(gitOpsSvc)
+	gitOpsManifestSvc := gitops.NewManifestService(db, gitOpsSvc, gitOpsWorkspaceSvc)
 	gitOpsImportDriftSvc.StartSampling()
 	defer gitOpsImportDriftSvc.StopSampling()
 	r := router.Setup(&router.Services{
@@ -1224,6 +1225,7 @@ func main() {
 		GitOps:            gitOpsSvc,
 		GitOpsWorkspace:   gitOpsWorkspaceSvc,
 		GitOpsImportDrift: gitOpsImportDriftSvc,
+		GitOpsManifest:    gitOpsManifestSvc,
 		Permission:        authzSvc.Permissions(),
 		Node:              nodeSvc,
 		NodeProxy:         nodeProxySvc,

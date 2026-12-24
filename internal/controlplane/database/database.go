@@ -260,6 +260,13 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.GitOpsImportConflict{},
 		&model.GitOpsDrift{},
 		&model.GitOpsManagedFile{},
+		// P5 可复现发布清单：元数据、条目、目标快照、验证和替代关系均不可变追加。
+		&model.ReleaseManifest{},
+		&model.ReleaseManifestItem{},
+		&model.ReleaseManifestTargetSnapshot{},
+		&model.ReleaseManifestVerification{},
+		&model.ReleaseManifestSupersession{},
+		&model.ReleaseArtifactLock{},
 		// 受管配置项来源登记表：二态来源（内联/文件引用）。
 		&model.InstanceConfigSource{},
 		// 实例滚动/分批/灰度编排会话。
