@@ -176,6 +176,7 @@ func (s *CapacityService) execute(id uint) {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	var current model.CapacityRun
 	if s.db.First(&current, id).Error == nil {
 		run = current
