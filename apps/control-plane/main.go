@@ -1214,7 +1214,7 @@ func main() {
 	gitOpsImportDriftSvc.StartSampling()
 	defer gitOpsImportDriftSvc.StopSampling()
 	r := router.Setup(&router.Services{
-		DevMode:           cfg.Server.DevMode,
+		DevMode: cfg.Server.DevMode,
 		// 插件桥就绪度：探针的 MCP 工具面在托管模式下只经桥暴露，
 		// 没有它就谈不上「已接入」，故由准备接口如实回报。
 		PluginBridgeReady: func() bool { return pluginBridgeSvc != nil },
@@ -1223,7 +1223,7 @@ func main() {
 		Group:             groupSvc,
 		GitOps:            gitOpsSvc,
 		GitOpsWorkspace:   gitOpsWorkspaceSvc,
-		GitOpsImportDrift: gitOpsImportDriftSvc
+		GitOpsImportDrift: gitOpsImportDriftSvc,
 		Permission:        authzSvc.Permissions(),
 		Node:              nodeSvc,
 		NodeProxy:         nodeProxySvc,
