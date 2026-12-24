@@ -7192,6 +7192,7 @@
     "targetTotal": "{{count}} targets",
     "targetsEmpty": "No targets match this filter.",
     "targetsFailed": "Could not load targets.",
+    "loadFailed": "Could not load the delivery board.",
     "currentStep": "Current step",
     "retryCount": "Retries",
     "failureReason": "Failure / pause reason",

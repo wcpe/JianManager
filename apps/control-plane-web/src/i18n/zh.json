@@ -7227,6 +7227,7 @@
     "targetTotal": "共 {{count}} 个目标",
     "targetsEmpty": "没有符合筛选条件的目标。",
     "targetsFailed": "目标列表加载失败。",
+    "loadFailed": "发布看板加载失败。",
     "currentStep": "当前步骤",
     "retryCount": "重试次数",
     "failureReason": "失败/暂停原因",
