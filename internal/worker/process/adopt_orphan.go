@@ -250,7 +250,7 @@ func (m *Manager) adoptUnmanagedRecord(instanceUUID string, rec *daemon.PIDRecor
 
 	m.mu.Lock()
 	if cur, ok := m.instances[instanceUUID]; ok {
-		if cur.strategy != nil || mayOwnLiveProcess(cur.State) {
+		if cur.backupOp != backupIdle || cur.strategy != nil || mayOwnLiveProcess(cur.State) {
 			// 拨号期间已有并发路径抢先纳管（启动接管 / CP 重推后的人工 Start）：丢弃本次连接，
 			// 避免两个策略对象争抢 wrapper 只保留最新一条的控制连接。只断连接，不下发停止帧。
 			m.mu.Unlock()

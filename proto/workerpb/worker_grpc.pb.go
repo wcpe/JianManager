@@ -147,6 +147,7 @@ const (
 	WorkerService_ImportServerDir_FullMethodName             = "/worker.WorkerService/ImportServerDir"
 	WorkerService_ProbeInstanceEvidence_FullMethodName       = "/worker.WorkerService/ProbeInstanceEvidence"
 	WorkerService_SampleGitOpsConfig_FullMethodName          = "/worker.WorkerService/SampleGitOpsConfig"
+	WorkerService_CreateWorldBackup_FullMethodName           = "/worker.WorkerService/CreateWorldBackup"
 )
 
 // WorkerServiceClient is the client API for WorkerService service.
@@ -510,6 +511,8 @@ type WorkerServiceClient interface {
 	ProbeInstanceEvidence(ctx context.Context, in *ProbeInstanceEvidenceRequest, opts ...grpc.CallOption) (*ProbeInstanceEvidenceResponse, error)
 	// 只读采样不调用带写权限探测的文件管理接口。旧节点不支持时，控制面不得回退。
 	SampleGitOpsConfig(ctx context.Context, in *SampleGitOpsConfigRequest, opts ...grpc.CallOption) (*SampleGitOpsConfigResponse, error)
+	// CreateWorldBackup 在停写期间将指定世界和插件持久数据备份到独立加密仓库。
+	CreateWorldBackup(ctx context.Context, in *CreateWorldBackupRequest, opts ...grpc.CallOption) (*CreateWorldBackupResponse, error)
 }
 
 type workerServiceClient struct {
@@ -1890,6 +1893,16 @@ func (c *workerServiceClient) SampleGitOpsConfig(ctx context.Context, in *Sample
 	return out, nil
 }
 
+func (c *workerServiceClient) CreateWorldBackup(ctx context.Context, in *CreateWorldBackupRequest, opts ...grpc.CallOption) (*CreateWorldBackupResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CreateWorldBackupResponse)
+	err := c.cc.Invoke(ctx, WorkerService_CreateWorldBackup_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // WorkerServiceServer is the server API for WorkerService service.
 // All implementations must embed UnimplementedWorkerServiceServer
 // for forward compatibility.
@@ -2251,6 +2264,8 @@ type WorkerServiceServer interface {
 	ProbeInstanceEvidence(context.Context, *ProbeInstanceEvidenceRequest) (*ProbeInstanceEvidenceResponse, error)
 	// 只读采样不调用带写权限探测的文件管理接口。旧节点不支持时，控制面不得回退。
 	SampleGitOpsConfig(context.Context, *SampleGitOpsConfigRequest) (*SampleGitOpsConfigResponse, error)
+	// CreateWorldBackup 在停写期间将指定世界和插件持久数据备份到独立加密仓库。
+	CreateWorldBackup(context.Context, *CreateWorldBackupRequest) (*CreateWorldBackupResponse, error)
 	mustEmbedUnimplementedWorkerServiceServer()
 }
 
@@ -2644,6 +2659,9 @@ func (UnimplementedWorkerServiceServer) ProbeInstanceEvidence(context.Context, *
 }
 func (UnimplementedWorkerServiceServer) SampleGitOpsConfig(context.Context, *SampleGitOpsConfigRequest) (*SampleGitOpsConfigResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method SampleGitOpsConfig not implemented")
+}
+func (UnimplementedWorkerServiceServer) CreateWorldBackup(context.Context, *CreateWorldBackupRequest) (*CreateWorldBackupResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method CreateWorldBackup not implemented")
 }
 func (UnimplementedWorkerServiceServer) mustEmbedUnimplementedWorkerServiceServer() {}
 func (UnimplementedWorkerServiceServer) testEmbeddedByValue()                       {}
@@ -4874,6 +4892,24 @@ func _WorkerService_SampleGitOpsConfig_Handler(srv interface{}, ctx context.Cont
 	return interceptor(ctx, in, info, handler)
 }
 
+func _WorkerService_CreateWorldBackup_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CreateWorldBackupRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(WorkerServiceServer).CreateWorldBackup(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: WorkerService_CreateWorldBackup_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(WorkerServiceServer).CreateWorldBackup(ctx, req.(*CreateWorldBackupRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // WorkerService_ServiceDesc is the grpc.ServiceDesc for WorkerService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -5344,6 +5380,10 @@ var WorkerService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SampleGitOpsConfig",
 			Handler:    _WorkerService_SampleGitOpsConfig_Handler,
+		},
+		{
+			MethodName: "CreateWorldBackup",
+			Handler:    _WorkerService_CreateWorldBackup_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

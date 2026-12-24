@@ -63,6 +63,7 @@ export const TASK_KIND_LABEL_KEYS: Record<string, string> = {
   clone: 'tasks.kind.clone',
   backup_create: 'tasks.kind.backupCreate',
   backup_restore: 'tasks.kind.backupRestore',
+  world_backup: 'tasks.kind.worldBackup',
   artifact_migrate: 'tasks.kind.artifactMigrate',
 }
 

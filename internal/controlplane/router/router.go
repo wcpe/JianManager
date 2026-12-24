@@ -133,6 +133,7 @@ type Services struct {
 	QQBind        *service.QQBindService
 	Schedule      *service.ScheduleService
 	Backup        *service.BackupService
+	WorldBackup   *service.WorldBackupService
 	BackupStorage *service.BackupStorageService
 	// ArtifactStorage 制品存储渠道：client-file 外置对象存储配置；
 	// nil 时渠道端点关闭（上传恒本地）。
@@ -753,6 +754,9 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 
 		backupHandler := NewBackupHandler(svcs.Backup, svcs.Authz)
 		backupHandler.RegisterRoutes(permRead("backup.read", "backup.write"))
+		if svcs.WorldBackup != nil {
+			worldBackupHandler{svc: svcs.WorldBackup, authz: svcs.Authz}.register(permRead("backup.read", "backup.write"))
+		}
 
 		templateHandler := NewTemplateHandler(svcs.Template)
 		templateHandler.RegisterRoutes(permRead("template.read", "template.manage"))

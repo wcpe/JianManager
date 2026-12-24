@@ -47,6 +47,8 @@ const (
 	TaskKindClone = "clone"
 	// TaskKindBackupCreate 备份创建（打包工作目录）任务（CP 后台 goroutine）。
 	TaskKindBackupCreate = "backup_create"
+	// TaskKindWorldBackup 独立世界备份，由控制面编排、节点停写采集。
+	TaskKindWorldBackup = "world_backup"
 	// TaskKindApprovalExecute 审批通过后的高危动作执行（CP 后台 goroutine）。
 	// 单列 kind 的理由：任务中心必须能一眼看出「这是审批驱动的执行」，
 	// 而不是混进普通搭建/备份里；且它的失败语义与票据终态绑定（failed 要能对应回票据）。
