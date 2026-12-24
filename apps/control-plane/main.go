@@ -919,6 +919,7 @@ func main() {
 	cloneSvc.SetTaskService(taskSvc)
 	backupSvc.SetTaskService(taskSvc)
 	worldBackupSvc := service.NewWorldBackupService(db, pool, taskSvc)
+	worldRestoreSvc := service.NewWorldRestoreService(db, taskSvc)
 	worldBackupSvc.SetFailureHook(alertTriggers.OnWorldBackupFailed)
 	if err := worldBackupSvc.Start(); err != nil {
 		slog.Error("世界备份未能回收中断任务，停用该能力", "error", err)
@@ -1297,6 +1298,7 @@ func main() {
 		Schedule:                scheduleSvc,
 		Backup:                  backupSvc,
 		WorldBackup:             worldBackupSvc,
+		WorldRestore:            worldRestoreSvc,
 		BackupStorage:           backupStorageSvc,
 		ArtifactStorage:         artifactStorageSvc,
 		ArtifactMigration:       artifactMigrationSvc,

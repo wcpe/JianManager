@@ -24,16 +24,18 @@ type WorldBackupService struct {
 	stop      context.CancelFunc
 	slots     chan struct{}
 	// scanInterval 到期扫描节拍，仅测试注入覆盖（须在 Start 前写入，必须为正）；生产保持默认一分钟。
-	scanInterval time.Duration
-	mu           sync.Mutex
-	wg           sync.WaitGroup
-	started      bool
-	cancels      map[string]context.CancelFunc
+	scanInterval   time.Duration
+	mu             sync.Mutex
+	wg             sync.WaitGroup
+	started        bool
+	cancels        map[string]context.CancelFunc
+	restoreMu      sync.Mutex
+	restoreCancels map[string]context.CancelFunc
 }
 
 func NewWorldBackupService(db *gorm.DB, pool *cpgrpc.ClientPool, tasks *TaskService) *WorldBackupService {
 	ctx, stop := context.WithCancel(context.Background())
-	s := &WorldBackupService{store: worldBackupStore{db: db}, pool: pool, tasks: tasks, ctx: ctx, stop: stop, slots: make(chan struct{}, 3), scanInterval: time.Minute, cancels: make(map[string]context.CancelFunc)}
+	s := &WorldBackupService{store: worldBackupStore{db: db}, pool: pool, tasks: tasks, ctx: ctx, stop: stop, slots: make(chan struct{}, 3), scanInterval: time.Minute, cancels: make(map[string]context.CancelFunc), restoreCancels: make(map[string]context.CancelFunc)}
 	tasks.cancelWorldBackup = s.cancelTask
 	return s
 }

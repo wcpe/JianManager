@@ -239,6 +239,8 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.BackupStorage{},
 		&model.WorldBackupPolicy{},
 		&model.WorldBackupRun{},
+		&model.WorldRestorePreflight{},
+		&model.WorldRestoreRun{},
 		&model.Template{},
 		&model.AuditLog{},
 		&model.InstanceConfigVersion{},

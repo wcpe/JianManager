@@ -313,6 +313,7 @@ func setupTestRouterFull(db *gorm.DB, pool *cpgrpc.ClientPool, beaconSync *servi
 		Schedule:          service.NewScheduleService(db),
 		Backup:            service.NewBackupService(db, pool),
 		WorldBackup:       service.NewWorldBackupService(db, pool, service.NewTaskService(db)),
+		WorldRestore:      service.NewWorldRestoreService(db, service.NewTaskService(db)),
 		BackupStorage:     backupStorageSvc,
 		ArtifactStorage:   artifactStorageSvc,
 		ArtifactMigration: service.NewArtifactMigrationService(db, root, artifactStorageSvc, service.NewTaskService(db)),
