@@ -38,6 +38,8 @@ type Services struct {
 	GitOpsImportDrift *gitops.ImportDriftService
 	// GitOpsManifest 提供 P5 不可变发布清单及验证。
 	GitOpsManifest *gitops.ManifestService
+	// GitOpsRollback 提供 P7 回退候选、回退意图和目标级状态。
+	GitOpsRollback *gitops.RollbackService
 	// NodeProxy 节点级出站代理管控；nil 时节点代理端点关闭。
 	NodeProxy     *service.NodeProxyService
 	Instance      *service.InstanceService
@@ -411,6 +413,9 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 	}
 	if svcs.GitOpsManifest != nil {
 		registerGitOpsManifest(protected, svcs.GitOpsManifest, svcs.Authz, svcs.Audit)
+	}
+	if svcs.GitOpsRollback != nil {
+		registerGitOpsRollback(protected, svcs.GitOpsRollback, svcs.Authz, svcs.Audit)
 	}
 
 	// 权限树：seed 系统角色模板 + /auth/me 扩展 + /rbac 管理面
