@@ -8,7 +8,7 @@
 // sidecar 元数据 JSON（name/type/version/sourceUrl/size/cachedAt/lastUsedAt）。
 // 这是 Worker 本地派生资产，绝不进 CP 数据库，可随时整体删除重建。
 //
-// 范围（首版写死）：仅服务于 DownloadCore 的服务端核心 jar，不缓存插件/其它下载路径。
+// 用于核心下载复用及管理员明确下发的服务端核心、插件版本。
 // 并发安全：写用临时文件 + 原子 rename；同 sha256 并发写「最后 rename 胜」，内容一致无害。
 //
 // 增强：meta 增加组合缓存键 CoreKey（core|mcVersion|build），无 sha256 的下载源
@@ -34,7 +34,7 @@ import (
 type Meta struct {
 	// Name 人类可读名称（如 "paper-1.20.4"），缺省可空。
 	Name string `json:"name"`
-	// Type 制品类型（首版固定 "core"）。
+	// Type 制品类型（服务端核心或插件）。
 	Type string `json:"type"`
 	// Version 版本标记（如 "1.20.4-435"），可空。
 	Version string `json:"version"`

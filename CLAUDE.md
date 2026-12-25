@@ -35,7 +35,7 @@ Bug 修复:    /sdd-fix-bug
 
 ## 关键约束
 
-- **三进程模型**: Control Plane / Worker Node / Bot Worker，进程边界不可逾越
+- **三进程模型**: Control Plane / Worker Node / Go mcbot，进程边界不可逾越
 - **通信协议**: gRPC（节点间）、WS（终端直连）、Unix socket 上的 gRPC（Bot IPC）
 - **文档演进**: PRD 增量+状态、ARCHITECTURE/API 原地更新、ADR 只追加不删
 - **提交规范**: 中文描述，Conventional Commits，禁止 AI 签名

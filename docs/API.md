@@ -508,7 +508,7 @@
 - **响应**: `text/event-stream`
 
 ### GET /api/v1/bots/stress-sessions/:id/metrics
-- **描述**: 读取压测会话 5s 聚合指标样本（FR-370/399）。样本由 CP 后台 `BotLoadMetricSampler` 写入 `bot_load_metric_samples`；`executor` 加性包含本 run Bot 数、bot-worker RSS、Go Worker RSS 与节点资源，`targetLegacy.targetResource` 包含目标进程树 RSS/CPU/运行时长、JVM 堆及目标主机内存。所有已定义的资源数值未知时均为 `null`，并在同层 `unavailable` 中说明原因。
+- **描述**: 读取压测会话 5s 聚合指标样本（FR-370/399）。样本由 CP 后台 `BotLoadMetricSampler` 写入 `bot_load_metric_samples`；`executor` 加性包含本 run Bot 数、Go mcbot RSS、Go Worker RSS 与节点资源，`targetLegacy.targetResource` 包含目标进程树 RSS/CPU/运行时长、JVM 堆及目标主机内存。所有已定义的资源数值未知时均为 `null`，并在同层 `unavailable` 中说明原因。
 - **关联 FR**: FR-370 / FR-372 / FR-399
 - **权限**: 同 report
 - **Query**: `from?`/`to?`（RFC3339）；`resolution=raw|15s|1m|5m`（默认 raw）；响应最多约 1200 点
@@ -2219,7 +2219,7 @@
   - 409 `BOT_LOAD_INVALID_STATE`：当前状态不允许启动
   - 409 `BOT_LOAD_CAPACITY_CHANGED`（CAPACITY_CHANGED）：planToken 过期、签名/计划不匹配或使用节点的 `capacityGeneration` 已变化，须重新预检
   - 422 `BOT_LOAD_CAPACITY_INSUFFICIENT`（CAPACITY_INSUFFICIENT）：即时可用容量不足且尚未物化既有批次
-  - 503 `BOT_LOAD_NODE_UNAVAILABLE`（NODE_UNAVAILABLE）：计划中的 Worker/bot-worker 当前离线、legacy、未就绪或不可达
+  - 503 `BOT_LOAD_NODE_UNAVAILABLE`（NODE_UNAVAILABLE）：计划中的 Worker/Go mcbot 当前离线、未就绪或不可达
 
 ### POST /api/v1/bots/stress-sessions/:id/stop
 - **描述**: 记录 stopped desired intent，并按 Bot 的实际执行节点分组、每批最多 50 条异步停止；可重复调用
@@ -2759,12 +2759,56 @@
 
 > 备注：内部「下载入库」（download → store）能力已实现于服务层（`AssetService.IngestFromURL`），供 FR-034 建服取核心时复用，暂未单独暴露为公开 endpoint。
 
+## 服务端制品版本目录（FR-596～598）
+
+> 以下端点要求平台管理员权限，只接受已有本地 core/plugin 资产，不接受远程地址或实例路径。逻辑版本以类型、包键、来源键、版本和 SHA-256 摘要锁定。
+
+### GET /api/v1/artifact-catalog
+- **查询**：`type=core|plugin`、`keyword`、`state=pending|registered|unavailable`、`page`、`pageSize`
+- **响应**：`{ items: Entry[], total, page, pageSize }`
+
+### POST /api/v1/artifact-catalog
+- **请求**：`{ assetId, type, packageKey, sourceKey, version, sha256 }`
+- **语义**：同身份同摘要幂等；同身份不同摘要返回 `409 VERSION_CONFLICT`；资产类型、可用性或摘要不符返回相应 `4xx`。
+- **审计**：记录登记结果、幂等命中或冲突，不记录文件内容和凭据。
+
+### GET /api/v1/artifact-catalog/assets/:id
+- **响应**：资产的已登记版本和使用关系；资产不存在返回 `404`。
+
+### DELETE /api/v1/assets/:id
+- **补充语义**：存在服务端制品目录引用时返回 `409 ASSET_IN_USE`，错误原因标识为 `CATALOG_VERSION`。
+
+---
+
+## 世界与插件持久数据备份（FR-606）
+
+> 备份要求实例已停止、路径通过 Worker 安全校验，并使用专用 S3/RustFS 渠道。恢复接口属于后续独立功能。
+
+### GET /api/v1/instances/:id/world-backups/policy
+- **权限**：`backup.read` 或 `backup.write`
+- **响应**：策略、修订、下次执行、最近成功摘要；不返回密码值。
+
+### PUT /api/v1/instances/:id/world-backups/policy
+- **权限**：`backup.write`
+- **请求**：`revision`、`enabled`、`storageId`、`worldDirs`、`pluginDirs`、`passwordEnv`、`intervalMinutes`、`keepLast`、`confirmRetention`
+- **语义**：乐观修订校验；路径/渠道/密码引用非法或保留策略未确认时拒绝。
+
+### POST /api/v1/instances/:id/world-backups/runs
+- **权限**：`backup.write`
+- **响应**：202 `{ runId, taskId }`
+- **语义**：手动提交异步备份；实例运行、状态未知、节点不支持或已有在途操作时不产生副作用并返回结构化错误。
+
+### GET /api/v1/instances/:id/world-backups/runs
+- **权限**：`backup.read` 或 `backup.write`
+- **查询**：`page`、`pageSize`
+- **响应**：运行记录、快照摘要、文件/逻辑/新增字节、保留结果和错误码；密码和仓库凭据不返回。
+
 ---
 
 ## 运行时与制品全局页（FR-082 / FR-301）
 
 > 聚合端点，给「运行时与制品」全局页一次性提供 JDK 矩阵 + 引用关系 + 制品占用/去重/冷热统计；
-> FR-301 起 overview 加性携带**多运行时矩阵**（`node_jdks` + `node_runtimes` 读侧拼装）与每节点/整体上次同步时间，
+> FR-301 起 overview 加性携带**JDK 与历史扩展登记矩阵**（`node_jdks` + `node_runtimes` 读侧拼装）与每节点/整体上次同步时间；`node_runtimes` 只保留历史资产展示，不参与当前 Worker 运行时或 Bot 执行。
 > 另有 `refresh` 强制全节点库存同步。跨现有表（`nodes`/`node_jdks`/`node_runtimes`/`instances`/`assets`）聚合。
 > 权限：平台管理员。删除受引用项仍走各自端点（JDK：`DELETE /nodes/:id/jdks/:jid`；制品：`DELETE /assets/:id`），本组端点只展示引用。
 
@@ -2775,7 +2819,7 @@
   - JDK 引用由实例绑定真实推导：`instances.jdk_id`（直接绑定，`binding=direct`）或 `instances.java_major_version`（按 Java 大版本绑定，解析到同节点同大版本中 id 最大者，`binding=major`）；跨节点不串台
   - 制品当前不持久化「实例↔制品」连接（FR-045 消费侧 `ref_count` 为占位，见 ADR-011），故制品区给「按类型」占用/去重/冷热 + 既有 `refCount`，不臆造实例连接
   - `client-file` 制品沿用 `metadata` JSON 暴露客户端相对路径/codec（如 `path`、`targetPath`、`codec`），前端据此展示 OTA 文件来源
-  - `runtimes` 多运行时矩阵（FR-301）：`type=jdk` 行来自 `node_jdks`（`name`=厂商，含引用实例）；历史扩展类型来自 `node_runtimes`——当前无「实例↔非 JDK 运行时」引用消费者，`instances` 恒空 / `refCount` 恒 0（不臆造）
+  - `runtimes` 运行时矩阵（FR-301）：`type=jdk` 行来自 `node_jdks`（`name`=厂商，含引用实例）；历史扩展类型来自 `node_runtimes`——当前无「实例↔非 JDK 运行时」引用消费者，`instances` 恒空 / `refCount` 恒 0（不臆造），且这些历史行不参与当前 Worker/Bot 运行
   - `runtimeSyncs` 每节点上次库存同步状态（源自 `nodes.runtime_synced_at`，JDK `syncFromWorker` 成功即刷新；`syncedAt=null`=从未同步）；顶层 `syncedAt` = 各节点最大值
 - **权限**: 平台管理员；未登录返回 401，普通成员返回 403，均不返回聚合数据
 - **响应 200**:
@@ -2809,9 +2853,9 @@
       "path": "/opt/jdks/temurin-21", "managed": true,
       "instances": [ { "id": 100, "uuid": "<uuid>", "name": "paper-1", "status": "RUNNING", "binding": "direct" } ],
       "refCount": 1 },
-    { "id": 3, "nodeId": 1, "nodeName": "node-a", "nodeOnline": true, "type": "nodejs",
-      "name": "Node.js 22", "majorVersion": 22, "version": "22.17.0", "arch": "x64",
-      "path": "/usr/local/bin/node", "managed": false, "instances": [], "refCount": 0 }
+    { "id": 3, "nodeId": 1, "nodeName": "node-a", "nodeOnline": true, "type": "<历史扩展类型>",
+      "name": "<历史登记>", "majorVersion": 0, "version": "<历史值>", "arch": "x64",
+      "path": "<历史路径>", "managed": false, "instances": [], "refCount": 0 }
   ],
   "runtimeSyncs": [ { "nodeId": 1, "nodeName": "node-a", "online": true, "syncedAt": "2026-07-12T10:00:00Z" } ],
   "syncedAt": "2026-07-12T10:00:00Z"
@@ -2820,7 +2864,7 @@
 - **错误**: 401（未登录）；403（已登录但非平台管理员）；500 `INTERNAL_ERROR`
 
 ### POST /api/v1/runtime-assets/refresh
-- **描述**: 强制全节点库存 `syncFromWorker`（FR-301 手动刷新）。逐节点执行 JDK 库存同步（成功即前移该节点 `runtime_synced_at`）；**失败容忍**——单节点同步失败（离线/RPC 失败）不阻断整体，结果逐节点回报 `ok`/`error`，DB 旧数据保留（前端显旧数据 + 提示失败节点）。`node_runtimes` 无 Worker 侧清单可同步（外部登记真相源即 CP 库，托管 Node 随 FR-299 再议）
+- **描述**: 强制全节点库存 `syncFromWorker`（FR-301 手动刷新）。逐节点执行 JDK 库存同步（成功即前移该节点 `runtime_synced_at`）；**失败容忍**——单节点同步失败（离线/RPC 失败）不阻断整体，结果逐节点回报 `ok`/`error`，DB 旧数据保留（前端显旧数据 + 提示失败节点）。`node_runtimes` 无 Worker 侧清单可同步，仅作为历史登记只读来源，不代表当前 Bot 或 Worker 运行时。
 - **关联 FR**: FR-301
 - **权限**: 平台管理员；写审计 `runtime_assets.refresh`（detail 含 total/ok/failed）
 - **请求体**: 无

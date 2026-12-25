@@ -2,6 +2,7 @@ import { Link } from 'react-router'
 import { toast } from 'sonner'
 import { Button } from '@jianmanager/ui/components/button'
 import { useInstance } from '@/api/instances'
+import { usePermissionsStore } from '@/stores/permissions'
 import { useBackups, useCreateBackup, useDeleteBackup, useRestoreBackup } from '@/api/backups'
 import { useBackupStorages } from '@/api/backupStorages'
 import { useDeleteSchedule, useSchedules, useUpdateSchedule } from '@/api/schedules'
@@ -22,7 +23,9 @@ const ACTIVE_POLL_MS = 3000
 export default function InstanceBackupSegment({ instanceId }: { instanceId: number }) {
   const { t } = useTranslation()
   const { data: instance } = useInstance(instanceId)
-  const { data: storages } = useBackupStorages()
+  const canRead = usePermissionsStore((s) => s.hasPerm('backup.read'))
+  const canWrite = usePermissionsStore((s) => s.hasPerm('backup.write'))
+  const { data: storages } = useBackupStorages(canRead)
   const { data: schedules, isLoading: schedulesLoading, isError: schedulesError, refetch: refetchSchedules } = useSchedules(instanceId)
 
   // 先无轮询取一次判定是否有进行中备份，再据此决定轮询间隔（复用 BackupsPage 模式）。
@@ -79,6 +82,11 @@ export default function InstanceBackupSegment({ instanceId }: { instanceId: numb
       onDeleteSchedule={async (scheduleId) => {
         await deleteSchedule.mutateAsync(scheduleId)
       }}
+      worldBackupLink={(canRead || canWrite) && (
+        <Button asChild size="sm" variant="outline">
+          <Link to={`/backups?instanceId=${instanceId}&tab=world`}>{t('worldBackup.title')}</Link>
+        </Button>
+      )}
       createScheduleLink={
         // 创建/编辑表单较重（cron 预设/校验/预览），v1 引导去独立页（spec §2.2）。
         <Button asChild size="sm" variant="outline">

@@ -3,6 +3,7 @@ import api from '@/api/client'
 
 export interface ArtifactReconcileRun {
   id: number
+  scope: 'client' | 'catalog'
   channelId: number
   channelName: string
   status: 'running' | 'succeeded' | 'failed'
@@ -70,8 +71,10 @@ export function useUpdateReconcileSettings() {
 export function useTriggerReconcile() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: async (channelId?: number) =>
-      (await api.post<TriggerReconcileResult>('/artifact-reconcile/runs', channelId ? { channelId } : {})).data,
+    mutationFn: async (input?: number | { channelId?: number; scope?: 'client' | 'catalog' }) => {
+      const body = typeof input === 'number' ? { channelId: input } : (input ?? {})
+      return (await api.post<TriggerReconcileResult>('/artifact-reconcile/runs', body)).data
+    },
     onSuccess: () => qc.invalidateQueries({ queryKey: ['artifact-reconcile', 'runs'] }),
   })
 }

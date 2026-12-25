@@ -38,6 +38,8 @@ const InstanceFilesPage = lazy(ROUTE_CHUNKS['/instances/:id/files'])
 const InstanceWizardPage = lazy(ROUTE_CHUNKS['/instances/new'])
 const GitHubSourcePage = lazy(ROUTE_CHUNKS['/gitops/source'])
 const GitOpsWorkspacePage = lazy(ROUTE_CHUNKS['/gitops/workspaces'])
+const GitOpsImportPage = lazy(ROUTE_CHUNKS['/gitops/imports'])
+const GitOpsDeliveriesPage = lazy(ROUTE_CHUNKS['/gitops/deliveries'])
 const ConfigBaselinesPage = lazy(ROUTE_CHUNKS['/config-baselines'])
 const ConfigFilesPage = lazy(ROUTE_CHUNKS['/config-files'])
 const ConfigFileDetailPage = lazy(ROUTE_CHUNKS['/config-files/:id'])
@@ -60,6 +62,7 @@ const BotLoadSessionPage = lazy(ROUTE_CHUNKS['/bots/sessions/:id'])
 const AuditPage = lazy(ROUTE_CHUNKS['/audit'])
 const TemplatesPage = lazy(ROUTE_CHUNKS['/templates'])
 const RuntimeAssetsPage = lazy(ROUTE_CHUNKS['/runtime-assets'])
+const ArtifactCatalogPage = lazy(ROUTE_CHUNKS['/runtime-assets/versions'])
 const AlertsPage = lazy(ROUTE_CHUNKS['/alerts'])
 const SettingsPage = lazy(ROUTE_CHUNKS['/settings'])
 const AssistantSettingsPage = lazy(ROUTE_CHUNKS['/settings/ai'])
@@ -226,6 +229,9 @@ export default function Workspace() {
             {/* 配置源页等待有效管理员身份后才挂载查询，直达时可显示权限不足原因。 */}
             <Route path="gitops/source" element={<GitHubSourcePage />} />
             <Route path="gitops/workspaces" element={<GitOpsWorkspacePage />} />
+            <Route path="gitops/imports" element={<GitOpsImportPage />} />
+            <Route path="gitops/deliveries" element={<GitOpsDeliveriesPage />} />
+            <Route path="gitops/deliveries/:id" element={<GitOpsDeliveriesPage />} />
             {/* 配置基线：集群级配置模板下发/漂移检测/一键收敛。 */}
             <Route path="config-baselines" element={<ConfigBaselinesPage />} />
             {/* 分层配置：配置文件列表 → 层版本编辑 + 有效值预览。
@@ -263,6 +269,7 @@ export default function Workspace() {
             <Route path="groups" element={<GroupsPage />} />
             <Route path="templates" element={<TemplatesPage />} />
             <Route path="runtime-assets" element={<RuntimeAssetsPage />} />
+            <Route path="runtime-assets/versions" element={<RequirePlatformAdmin><ArtifactCatalogPage /></RequirePlatformAdmin>} />
             <Route path="schedules" element={<SchedulesPage />} />
             <Route path="backups" element={<BackupsPage />} />
             <Route path="backup-storages" element={<BackupStoragesPage />} />

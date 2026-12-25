@@ -42,6 +42,8 @@ const (
 	TaskKindClone = "clone"
 	// TaskKindBackupCreate 备份创建（打包工作目录）任务（CP 后台 goroutine）。
 	TaskKindBackupCreate = "backup_create"
+	// TaskKindWorldBackup 独立世界备份，由控制面编排、节点停写采集。
+	TaskKindWorldBackup = "world_backup"
 	// TaskKindApprovalExecute 审批通过后的高危动作执行（CP 后台 goroutine）。
 	// 单列 kind 的理由：任务中心必须能一眼看出「这是审批驱动的执行」，
 	// 而不是混进普通搭建/备份里；且它的失败语义与票据终态绑定（failed 要能对应回票据）。
@@ -60,9 +62,13 @@ const (
 	// 全量备份工作目录 + 采集二进制指纹。阶段：登记 → 打包工作目录 → 采集指纹 → 完成。
 	TaskKindSnapshotCreate = "snapshot_create"
 	// TaskKindSnapshotRollback 实例整机快照一键回滚任务（CP 后台 goroutine）。
-	// 阶段：停服 → 建回滚前快照 → 回放数据 → 校验 → 完成。
+	// 回滚前强制建回滚前快照，回滚后停在 STOPPED 不自动拉起。
 	// 单列 kind：回滚是可造成数据覆盖的高风险长操作，任务中心须能一眼分辨。
 	TaskKindSnapshotRollback = "snapshot_rollback"
+	// TaskKindWorldRestore 隔离目录世界/插件恢复任务。
+	TaskKindWorldRestore = "world_restore"
+	// TaskKindCapacityRun GitOps 逻辑容量基线任务（不代表真实 Worker 验收）。
+	TaskKindCapacityRun = "capacity_run"
 )
 
 // Task 一条长耗时跨进程任务（如 JDK 安装）。

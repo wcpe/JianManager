@@ -259,6 +259,9 @@ func (s *FileService) WriteFile(instanceID uint, path string, content []byte) er
 	if err := validatePath(path); err != nil {
 		return err
 	}
+	if err := CheckManagedFileWrite(s.db, instanceID, path); err != nil {
+		return err
+	}
 
 	instance, node, err := s.getInstanceAndNode(instanceID)
 	if err != nil {
@@ -300,6 +303,9 @@ const legacyUploadMaxBytes = 64*1024*1024 - 64*1024
 // 流式需贯穿整个 HTTP 请求，故由调用方传入请求级 ctx（不设固定超时——正是要移除的 10s 硬超时）。
 func (s *FileService) UploadFile(ctx context.Context, instanceID uint, filePath string, r io.Reader) error {
 	if err := validatePath(filePath); err != nil {
+		return err
+	}
+	if err := CheckManagedFileWrite(s.db, instanceID, filePath); err != nil {
 		return err
 	}
 
@@ -444,6 +450,15 @@ func (s *FileService) DeleteFile(instanceID uint, path string) error {
 	if err := validatePath(path); err != nil {
 		return err
 	}
+	paths, err := managedFilePaths(s.db, instanceID)
+	if err != nil {
+		return err
+	}
+	for _, managedPath := range paths {
+		if managedPathCovers(path, managedPath) {
+			return ErrGitOpsManagedFile
+		}
+	}
 
 	instance, node, err := s.getInstanceAndNode(instanceID)
 	if err != nil {
@@ -478,6 +493,9 @@ func (s *FileService) RenameFile(instanceID uint, oldPath, newPath string) error
 		return err
 	}
 	if err := validatePath(newPath); err != nil {
+		return err
+	}
+	if err := CheckManagedFileRename(s.db, instanceID, oldPath, newPath); err != nil {
 		return err
 	}
 

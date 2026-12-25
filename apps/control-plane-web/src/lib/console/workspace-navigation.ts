@@ -40,6 +40,7 @@ import {
   FolderGit2,
   GitBranch,
   GitCompareArrows,
+  GitPullRequest,
   HardDrive,
   KeyRound,
   LayoutDashboard,
@@ -175,6 +176,8 @@ export const WORKSPACES: WorkspaceDef[] = [
           // 空数组表示没有可委派的权限节点，仅平台管理员能通过权限判定。
           { to: '/gitops/source', labelKey: 'nav.gitHubSource', icon: FolderGit2, perm: [] },
           { to: '/gitops/workspaces', labelKey: 'nav.gitOpsWorkspace', icon: GitBranch, perm: 'workspace.read' },
+          { to: '/gitops/imports', labelKey: 'nav.gitOpsImport', icon: GitPullRequest, perm: 'workspace.read' },
+          { to: '/gitops/deliveries', labelKey: 'nav.gitOpsDeliveries', icon: CloudUpload, perm: 'release.read' },
           { to: '/config-baselines', labelKey: 'nav.configBaselines', icon: GitCompareArrows, perm: ['file.read', 'instance.read'] },
           // 分层配置：与配置基线同属「配置」语境，但语义是「一条配置跨作用域分层 + 有效值预览」，
           // 基线那边是「集群级模板 + 漂移收敛」。放在同组，运维找配置时不用跨工作区。

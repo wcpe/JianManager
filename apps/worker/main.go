@@ -49,6 +49,7 @@ import (
 	"github.com/wcpe/JianManager/internal/worker/runtimescan"
 	"github.com/wcpe/JianManager/internal/worker/setup"
 	"github.com/wcpe/JianManager/internal/worker/tunnel"
+	"github.com/wcpe/JianManager/internal/worker/worldbackup"
 	"github.com/wcpe/JianManager/internal/worker/ws"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
@@ -336,6 +337,13 @@ func runWorker() {
 		cfg = loaded
 	}
 
+	// 所有 Worker 出站 gRPC 连接共享同一传输策略；TLS 配置错误时拒绝启动，绝不降级明文。
+	dialer, err := cfg.GRPC.TLS.Dialer()
+	if err != nil {
+		slog.Error("gRPC TLS 配置无效，拒绝启动", "error", err)
+		os.Exit(1)
+	}
+
 	// 2026-10-04（候选 2 测量）：按需开启互斥锁争用采样 —— m.mu 是全局热锁（代码侧 61 个调用点、
 	// pprof 点名 14 个等待者），"谁持锁最久/谁被等最多"必须先有数据再谈收窄。
 	// 0 = 关闭（Go 默认 fraction=0，也是本项默认）。
@@ -524,7 +532,7 @@ func runWorker() {
 	if cpAddr == "" {
 		cpAddr = "localhost:9100"
 	}
-	orphanAuditReporter := orphanaudit.New(cpAddr)
+	orphanAuditReporter := orphanaudit.NewWithDialer(cpAddr, dialer)
 	// 进程退出前释放复用的上报连接与派发 goroutine（N4）。
 	defer orphanAuditReporter.Close()
 	// 身份注入同样提前：本地身份文件已在启动早期加载（重注册路径），此处先注入，使**启动期**恢复
@@ -1019,6 +1027,11 @@ func runWorker() {
 	artifactCache.SetCap(cfg.ArtifactCache.MaxBytes)
 	workerServer.SetArtifactCache(artifactCache)
 	slog.Info("节点制品缓存已启用", "dir", root.ArtifactCacheDir(), "maxBytes", cfg.ArtifactCache.MaxBytes)
+	if cleaned, cleanupErr := worldbackup.CleanupOrphans(root.Abs("var")); cleanupErr != nil {
+		slog.Warn("世界备份暂存孤儿清理未完成", "cleaned", cleaned, "error", cleanupErr)
+	} else if cleaned > 0 {
+		slog.Info("世界备份暂存孤儿已清理", "cleaned", cleaned)
+	}
 
 	// 每个分片独立启动 mcbot，子进程使用分片容量而非节点总容量。
 	shardCfg := cfg.BotWorker.Normalize()
@@ -1165,7 +1178,7 @@ func runWorker() {
 	// 崩溃快照上报：进程非正常退出时，把策略捕获的退出码/信号/时长 +
 	// 终端环形缓冲的尾部输出（最后 200 行 / 64KB）组装为快照，异步经 gRPC 上报 CP
 	// 持久化。上报失败（网络 / 老 CP Unimplemented）记日志丢弃，不阻塞状态机。
-	crashReporter := crashreport.New(cpAddr)
+	crashReporter := crashreport.NewWithDialer(cpAddr, dialer)
 	manager.SetCrashHandler(func(instanceID string, info process.CrashInfo) {
 		crashReporter.Report(crashreport.Snapshot{
 			InstanceUUID: instanceID,
@@ -1202,6 +1215,7 @@ func runWorker() {
 
 		regCfg := register.Config{
 			ControlPlaneAddr: cpAddr,
+			Dialer:           dialer,
 			NodeName:         nodeName,
 			WsPort:           wsPort,
 			GrpcPort:         0,
@@ -1309,7 +1323,7 @@ func runWorker() {
 	// 启动心跳上报（携带注册获得的 node_secret 供 Control Plane 鉴权）。
 	// 节拍取共享契约值 directprobe.HeartbeatInterval：单拍采集预算的上界正是
 	// 由它反推（见 internal/platform/directprobe），两处必须同源，否则「预算 < 节拍」的护栏失效。
-	hb := heartbeat.New(cpAddr, nodeUUID, regResult.NodeSecret, directprobe.HeartbeatInterval, manager)
+	hb := heartbeat.NewWithDialer(cpAddr, nodeUUID, regResult.NodeSecret, directprobe.HeartbeatInterval, manager, dialer)
 	// 心跳消费同一窗口，不重新读取累计 CPU 计数或推进采样基线。
 	hb.SetCPUReader(cpuSampler)
 	// 受管运行时快照随反向隧道 Heartbeat 上报；只读取既有 Worker/Bot Worker，不会拉起 Bot 子进程。
@@ -1361,9 +1375,10 @@ func runWorker() {
 	defer hb.Stop()
 
 	// 常驻反向隧道：把同一 workerServer 实现挂到隧道上，Worker 不监听 CP 直拨 gRPC 端口。
-	tunnelRunner := tunnel.New(cpAddr, nodeUUID, regResult.NodeSecret, func(reg grpc.ServiceRegistrar) {
+	tunnelRunner := tunnel.NewWithDialer(cpAddr, nodeUUID, regResult.NodeSecret, func(reg grpc.ServiceRegistrar) {
 		workerpb.RegisterWorkerServiceServer(reg, workerServer)
-	})
+		workerpb.RegisterArtifactCacheServiceServer(reg, wgrpc.NewArtifactCacheReceiver(artifactCache))
+	}, dialer)
 	tunnelRunner.Start()
 	defer tunnelRunner.Stop()
 

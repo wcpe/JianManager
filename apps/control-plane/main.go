@@ -38,6 +38,7 @@ import (
 	"github.com/wcpe/JianManager/internal/controlplane/router"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
 	"github.com/wcpe/JianManager/internal/platform/dataroot"
+	"github.com/wcpe/JianManager/internal/platform/grpctransport"
 	"github.com/wcpe/JianManager/internal/platform/httpclient"
 	"github.com/wcpe/JianManager/internal/version"
 	"github.com/wcpe/JianManager/proto/workerpb"
@@ -199,6 +200,14 @@ func main() {
 	}
 	if err := config.ValidateLogExportConfig(cfg.LogExport); err != nil {
 		log.Fatalf("日志导出配置无效: %v", err)
+	}
+	trustedNetworks, err := grpctransport.ParseTrustedCIDRs(cfg.GRPC.TrustedCIDRs)
+	if err != nil {
+		log.Fatalf("gRPC 可信网段配置无效: %v", err)
+	}
+	grpcServerOptions, err := cfg.GRPC.TLS.ServerOptions()
+	if err != nil {
+		log.Fatalf("gRPC TLS 配置无效: %v", err)
 	}
 	// 在数据和网络服务初始化前验证整份动作策略，不带着部分规则启动。
 	actionRules := make([]service.BusinessActionPolicyRule, 0, len(cfg.BusinessActionPolicy))
@@ -426,6 +435,10 @@ func main() {
 	// 平台自身日志也不再落库：它落 rollog 文件（见 process_log.go），
 	// 面板平台视图读文件尾部。
 	assetSvc := service.NewAssetService(db, root)
+	artifactCatalogSvc := service.NewArtifactCatalogService(assetSvc)
+	if err := artifactCatalogSvc.CheckLocalAssets(context.Background()); err != nil {
+		slog.Warn("服务端制品本地可用性检查未完成，登记时仍会校验文件", "error", err)
+	}
 	// 制品入库下载（如服务端核心 IngestFromURL）经进程级出站代理。
 	// 用持有者注入，使全局代理改动运行时即时生效。
 	assetSvc.SetHTTPClientProvider(outboundProvider.Client)
@@ -879,6 +892,12 @@ func main() {
 	// 执行器：批准后由路由层触发。注入 taskSvc 使长操作经 RunAsync 承载，
 	// 避免出现两条互不相识的异步链路。
 	approvalExec := service.NewApprovalExecutor(db, approvalSvc, taskSvc)
+	// P6 GitOps 交付看板：登记批次/目标/步骤并复用统一审批与任务中心。
+	deliverySvc := service.NewDeliveryService(db, taskSvc, approvalSvc)
+	deliverySvc.SetDevMode(cfg.Server.DevMode)
+	deliverySvc.SetAudit(auditSvc)
+	deliverySvc.SetFileAdapter(service.NewFileServiceDeliveryAdapter(fileSvc))
+	// 清单只保存摘要，正文必须由来源服务显式提供；未接入来源时执行会诚实失败，不伪造落盘。
 	// 执行前目标漂移校验：批准的是「那一刻的那件事」，
 	// 从批准到执行之间目标被改过（改名 / 换节点 / 换二进制等都会推进 updated_at），
 	// 就不能把批准人的授权挪用去执行另一件事。此前 SetTargetVerifier 只有定义、
@@ -907,6 +926,20 @@ func main() {
 	importServerSvc.SetTaskService(taskSvc)
 	cloneSvc.SetTaskService(taskSvc)
 	backupSvc.SetTaskService(taskSvc)
+	worldBackupSvc := service.NewWorldBackupService(db, pool, taskSvc)
+	worldRestoreSvc := service.NewWorldRestoreService(db, taskSvc, pool)
+	if err := worldRestoreSvc.Recover(); err != nil {
+		slog.Warn("世界恢复未能回收中断任务", "error", err)
+	}
+	defer worldRestoreSvc.Stop()
+	worldBackupSvc.SetFailureHook(alertTriggers.OnWorldBackupFailed)
+	if err := worldBackupSvc.Start(); err != nil {
+		slog.Error("世界备份未能回收中断任务，停用该能力", "error", err)
+		worldBackupSvc.Stop()
+		worldBackupSvc = nil
+	} else {
+		defer worldBackupSvc.Stop()
+	}
 	// 二进制/Beacon 版本管理：实例当前版本查询 + 受控升级 + 一级回滚。
 	// 取件复用 ProvisionService 的 Worker FetchBinary 通道与制品签名分发，不另起链路。
 	binaryVersionSvc := service.NewBinaryVersionService(db, provisionSvc)
@@ -1198,7 +1231,13 @@ func main() {
 	// 代理覆盖生效后再恢复轮询，避免首轮检查绕过管理员配置的出站代理。
 	gitOpsSvc := gitops.New(db, outboundProvider.Client)
 	defer gitOpsSvc.Close()
-	workspaceSvc := gitops.NewWorkspaceService(db).WithRemote(gitOpsSvc)
+	gitOpsWorkspaceSvc := gitops.NewWorkspaceService(db).WithRemote(gitOpsSvc)
+	gitOpsImportDriftSvc := gitops.NewImportDriftService(db, gitOpsWorkspaceSvc, pool).WithGitReader(gitOpsSvc)
+	gitOpsManifestSvc := gitops.NewManifestService(db, gitOpsSvc, gitOpsWorkspaceSvc)
+	gitOpsRollbackSvc := gitops.NewRollbackService(db)
+	capacitySvc := service.NewCapacityService(db, taskSvc)
+	gitOpsImportDriftSvc.StartSampling()
+	defer gitOpsImportDriftSvc.StopSampling()
 	r := router.Setup(&router.Services{
 		DevMode: cfg.Server.DevMode,
 		// 插件桥就绪度：探针的 MCP 工具面在托管模式下只经桥暴露，
@@ -1208,6 +1247,11 @@ func main() {
 		User:              userSvc,
 		Group:             groupSvc,
 		GitOps:            gitOpsSvc,
+		GitOpsWorkspace:   gitOpsWorkspaceSvc,
+		GitOpsImportDrift: gitOpsImportDriftSvc,
+		GitOpsManifest:    gitOpsManifestSvc,
+		GitOpsRollback:    gitOpsRollbackSvc,
+		Capacity:          capacitySvc,
 		Permission:        authzSvc.Permissions(),
 		Node:              nodeSvc,
 		NodeProxy:         nodeProxySvc,
@@ -1220,7 +1264,6 @@ func main() {
 		RuntimeLibrary:    runtimeLibrarySvc,
 		Diagnostics:       diagnosticsSvc,
 		// 工作区保留独立的远端授权与操作员边界。
-		GitOpsWorkspace: workspaceSvc,
 		// 进程自身日志诊断的路径提供者（见 /diagnostics/log）。
 		ProcessLogPath: platformLogPath,
 		DockerImage:    dockerImageSvc,
@@ -1249,6 +1292,7 @@ func main() {
 		ConfigFile:              configFileSvc,
 		ConfigAdopt:             configAdoptSvc,
 		ConfigDelivery:          configDeliverySvc,
+		Delivery:                deliverySvc,
 		Bot:                     botSvc,
 		BotStressSession:        botStressSessionSvc,
 		BotLoadCapacity:         botLoadSvcs.capacity,
@@ -1266,6 +1310,8 @@ func main() {
 		QQBind:                  qqBindSvc,
 		Schedule:                scheduleSvc,
 		Backup:                  backupSvc,
+		WorldBackup:             worldBackupSvc,
+		WorldRestore:            worldRestoreSvc,
 		BackupStorage:           backupStorageSvc,
 		ArtifactStorage:         artifactStorageSvc,
 		ArtifactMigration:       artifactMigrationSvc,
@@ -1277,6 +1323,7 @@ func main() {
 		Authz:                   authzSvc,
 		Event:                   eventSvc,
 		Asset:                   assetSvc,
+		ArtifactCatalog:         artifactCatalogSvc,
 		ArtifactVersion:         artifactVersionSvc,
 		Core:                    coreSvc,
 		Provision:               provisionSvc,
@@ -1368,10 +1415,8 @@ func main() {
 	grpcHandler.SetReconcileDispatcher(cpgrpc.NewEvidenceReconcileDispatcher().Dispatch)
 	// 456：Worker 孤儿处置/误杀拦截审计落 CP 审计库（不静默）。
 	grpcHandler.SetOrphanAuditRecorder(auditSvc)
-	// ②：重推去重器（按节点单飞 + 冷却），吸收隧道/注册/心跳多源触发的重复重推，
-	// 既保证「每次事件都尝试触发、不漏推」，又避免瞬时多源「猛推」。
-	resyncDeduper := cpgrpc.NewResyncDeduper(60 * time.Second)
-	// Register 成功 / 心跳兜底经此同一幂等入口触发重推（多源化的后两源）。
+	// 心跳在一分钟内只兜底一次；注册或隧道建立必须让新进程及时收到实例清单。
+	resyncDeduper := cpgrpc.NewResyncDeduper(time.Minute)
 	grpcHandler.SetResyncTrigger(func(nodeUUID string) {
 		resyncDeduper.Trigger(nodeUUID, instanceSvc.ResyncNode)
 	})
@@ -1386,12 +1431,12 @@ func main() {
 			slog.Warn("恢复 Worker 的 Bot Fleet 订阅失败", "nodeUUID", nodeUUID, "error", err)
 		}
 	}
-	// ②：隧道每次建立都触发重推（不依赖 n==1，避免瞬时 active=2 漏推）；由去重器按节点
-	// 吸收瞬时重复触发。与上面的长驻订阅副作用分离，互不影响。
-	// 异步执行：该回调可能在心跳处理路径内触发，重推不应阻塞心跳应答。
+	// 注册可能早于隧道就绪。此时若重推仍在进行，新隧道会登记一次补推，
+	// 既不漏掉重连，也不会重复建立只应在首次连接时启动的订阅。
 	onWorkerTunnelConnected := func(nodeUUID string) {
-		resyncDeduper.Trigger(nodeUUID, instanceSvc.ResyncNode)
+		resyncDeduper.TriggerNow(nodeUUID, instanceSvc.ResyncNode)
 	}
+	grpcHandler.SetResyncTriggerNow(onWorkerTunnelConnected)
 	// 心跳负载落库为时序样本（节点指标 + 每实例 ServerProbe 快照）。
 	grpcHandler.SetMetricIngester(metricSvc)
 	// 心跳负载里的运行中任务快照汇聚落库 + 终态副作用（落 NodeJDK / 发站内信）。
@@ -1420,6 +1465,7 @@ func main() {
 	// CP 指令仅经反向隧道下发，Worker 不开放任何 CP 直拨入口。
 	// 鉴权拦截器仅拦 OpenReverseTunnel，其余流式方法（心跳等）原样放行。
 	tunnelReg := cpgrpc.NewTunnelRegistry(db)
+	tunnelReg.SetTrustedNetworks(trustedNetworks)
 	tunnelReg.SetOnFirstConnected(onWorkerFirstConnected)
 	tunnelReg.SetOnConnected(onWorkerTunnelConnected)
 	pool.SetTunnelProvider(tunnelReg)
@@ -1429,13 +1475,14 @@ func main() {
 	// 鉴权：两层拦截器——TunnelService 的隧道建立走 TunnelRegistry 专用校验；
 	// WorkerService 其余 RPC 走统一节点身份拦截器（metadata node-uuid/node-secret，
 	// 豁免表外的 WorkerService 方法一律要求有效身份，未注入校验的 RPC 默认被拒）。
-	grpcServer := grpc.NewServer(
+	grpcServerOptions = append(grpcServerOptions,
 		grpc.ChainUnaryInterceptor(cpgrpc.UnaryNodeAuthInterceptor(db)),
 		grpc.ChainStreamInterceptor(
 			tunnelReg.StreamAuthInterceptor(),
 			cpgrpc.StreamNodeAuthInterceptor(db),
 		),
 	)
+	grpcServer := grpc.NewServer(grpcServerOptions...)
 	workerpb.RegisterWorkerServiceServer(grpcServer, grpcHandler)
 	tunnelpb.RegisterTunnelServiceServer(grpcServer, tunnelReg.Service())
 

@@ -390,6 +390,11 @@ service WorkerService {
   // CP 据此在「心跳清单缺失」时二次确认实例是否真已停机，避免通道抖动误判（消除
   // 「面板 STOPPED 而进程在跑」）。老 Worker 返回 Unimplemented，CP 退化为旧行为。
   rpc ProbeInstanceEvidence(ProbeInstanceEvidenceRequest) returns (ProbeInstanceEvidenceResponse);
+
+  // 只读采样不调用带写权限探测的文件管理接口。旧节点不支持时，控制面不得回退。
+  rpc SampleGitOpsConfig(SampleGitOpsConfigRequest) returns (SampleGitOpsConfigResponse);
+  // CreateWorldBackup 在停写期间将指定世界和插件持久数据备份到独立加密仓库。
+  rpc CreateWorldBackup(CreateWorldBackupRequest) returns (CreateWorldBackupResponse);
 }
 
 // === 注册 ===
@@ -3298,4 +3303,55 @@ message ObservedRegionWorldMetric {
   optional double mspt_p95 = 10;
   optional double mspt_p99 = 11;
   optional int32 active_regions = 12;
+}
+
+// 空路径清单表示采集所有准入文件的摘要；正文仅允许单路径回读。
+message SampleGitOpsConfigRequest {
+  string instance_uuid = 1;
+  uint64 allowlist_revision = 2;
+  repeated string paths = 3;
+  bool include_content = 4;
+  bool generation_only = 5; // 列表复核代次时不读目录和文件
+}
+
+// 摘要对应完整且通过准入校验的文本，修改时间单位为秒。
+message GitOpsConfigFile {
+  string path = 1;
+  string sha256 = 2;
+  int64 size_bytes = 3;
+  int64 mod_time = 4;
+  bytes content = 5;
+}
+
+// 代次随节点或实例重启变化。失败只返回固定错误码，不返回部分扫描结果。
+message SampleGitOpsConfigResponse {
+  repeated GitOpsConfigFile files = 1;
+  string generation = 2;
+  string error_code = 3;
+}
+
+// CreateWorldBackupRequest 只经认证反向隧道传输，含本次调用的凭据，禁止记录请求正文。
+message CreateWorldBackupRequest {
+  string instance_uuid = 1;
+  string run_id = 2;
+  repeated string world_dirs = 3;
+  repeated string plugin_dirs = 4;
+  StorageBackendSpec storage = 5; // 原渠道前缀，实例专用后缀由节点追加。
+  string password = 6;
+  string expected_repository_id = 7; // 同一定位的首次成功备份前为空。
+  repeated string known_snapshot_ids = 8; // 同仓同实例已成功且未清理的快照，由新到旧。
+  int32 keep_last = 9; // 零表示关闭清理。
+}
+
+// CreateWorldBackupResponse 只回传受控错误码。快照成功后保留成功事实。
+message CreateWorldBackupResponse {
+  bool success = 1;
+  string error_code = 2;
+  string repository_id = 3;
+  string snapshot_id = 4;
+  int64 file_count = 5;
+  int64 total_bytes = 6;
+  int64 added_bytes = 7;
+  string retention = 8; // 跳过、成功或失败。
+  repeated string removed_snapshot_ids = 9;
 }

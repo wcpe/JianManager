@@ -19,6 +19,7 @@ import (
 
 	"github.com/spf13/viper"
 
+	"github.com/wcpe/JianManager/internal/platform/grpctransport"
 	"github.com/wcpe/JianManager/internal/platform/httpclient"
 	"github.com/wcpe/JianManager/internal/platform/rollog"
 	"github.com/wcpe/JianManager/internal/platform/vlruntime"
@@ -31,6 +32,11 @@ import (
 	"github.com/wcpe/JianManager/internal/worker/process"
 )
 
+// GRPCConfig 只保留 Worker 的出站传输配置；监听端口已不属于节点配置。
+type GRPCConfig struct {
+	TLS grpctransport.ClientTLS `mapstructure:"tls" yaml:"tls"`
+}
+
 // Config Worker Node 配置。
 type Config struct {
 	Name string `mapstructure:"name"`
@@ -41,9 +47,10 @@ type Config struct {
 	// 永远是「进程读的不是你改的那个文件」（cwd / exe 旁 / configs 三处都在搜索路径里，服务形态下
 	// cwd 还可能是 System32）。启动日志里打出实际读到的路径与生效的采集口径，一眼可判。
 	configPath   string
-	ControlPlane string   `mapstructure:"control_plane"`
-	NodeSecret   string   `mapstructure:"node_secret"`
-	WS           WSConfig `mapstructure:"ws"`
+	ControlPlane string     `mapstructure:"control_plane"`
+	GRPC         GRPCConfig `mapstructure:"grpc"`
+	NodeSecret   string     `mapstructure:"node_secret"`
+	WS           WSConfig   `mapstructure:"ws"`
 	// DataDir 是项目自包含数据根（默认 ./data，可经 JIANMANAGER_DATA_DIR 覆盖）。
 	// JDK、服务器工作目录等运行态数据统一收口到此根。
 	DataDir string `mapstructure:"data_dir"`
@@ -1778,6 +1785,9 @@ func Load(path string) (*Config, error) {
 	// 默认值（零配置即可启动开发环境）。
 	v.SetDefault("name", "node-01")
 	v.SetDefault("control_plane", "localhost:9100")
+	v.SetDefault("grpc.tls.enabled", false)
+	v.SetDefault("grpc.tls.ca_file", "")
+	v.SetDefault("grpc.tls.server_name", "")
 	v.SetDefault("node_secret", "")
 	v.SetDefault("ws.port", 9102)
 	v.SetDefault("data_dir", "")
@@ -1976,6 +1986,15 @@ func Load(path string) (*Config, error) {
 	if err := v.BindEnv("enroll_token", "JIANMANAGER_ENROLL_TOKEN"); err != nil {
 		return nil, fmt.Errorf("绑定注册令牌环境变量失败: %w", err)
 	}
+	for key, env := range map[string]string{
+		"grpc.tls.enabled":     "JIANMANAGER_GRPC_TLS_ENABLED",
+		"grpc.tls.ca_file":     "JIANMANAGER_GRPC_TLS_CA_FILE",
+		"grpc.tls.server_name": "JIANMANAGER_GRPC_TLS_SERVER_NAME",
+	} {
+		if err := v.BindEnv(key, env); err != nil {
+			return nil, fmt.Errorf("绑定 %s 失败: %w", env, err)
+		}
+	}
 
 	for _, key := range []string{"bot_worker.binary", "bot_worker.shards", "bot_worker.max_bots"} {
 		if err := v.BindEnv(key); err != nil {
@@ -2012,6 +2031,9 @@ func Load(path string) (*Config, error) {
 	// 见 validateLogSources 的文档注释（含 2026-10-17 dev 实测现场）。
 	if err := validateLogSources(cfg.LogSources); err != nil {
 		return nil, fmt.Errorf("log_sources: %w", err)
+	}
+	if _, err := cfg.GRPC.TLS.Dialer(); err != nil {
+		return nil, err
 	}
 	// **无条件校验保留期一致性**（2026-10-21 架构复审）：旧实现在 `Enabled` 为假时
 	// 整段跳过，于是最危险的组合「搬运关闭 + VL retention 有限」**完全不报错**

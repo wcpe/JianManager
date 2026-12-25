@@ -35,6 +35,9 @@ export const ROUTE_CHUNKS = {
   '/instances/:id/files': () => import('@/pages/InstanceFilesPage'),
   '/gitops/source': () => import('@/pages/GitHubSourcePage'),
   '/gitops/workspaces': () => import('@/pages/GitOpsWorkspacePage'),
+  '/gitops/imports': () => import('@/pages/GitOpsImportPage'),
+  '/gitops/deliveries': () => import('@/pages/GitOpsDeliveriesPage'),
+  '/gitops/deliveries/:id': () => import('@/pages/GitOpsDeliveriesPage'),
   '/config-baselines': () => import('@/pages/ConfigBaselinesPage'),
   // 分层配置：配置文件列表与层版本编辑/有效值预览。
   '/config-files': () => import('@/pages/ConfigFilesPage'),
@@ -65,6 +68,7 @@ export const ROUTE_CHUNKS = {
   '/groups': () => import('@/pages/GroupsPage'),
   '/templates': () => import('@/pages/TemplatesPage'),
   '/runtime-assets': () => import('@/pages/RuntimeAssetsPage'),
+  '/runtime-assets/versions': () => import('@/pages/ArtifactCatalogPage'),
   '/schedules': () => import('@/pages/SchedulesPage'),
   '/backups': () => import('@/pages/BackupsPage'),
   '/backup-storages': () => import('@/pages/BackupStoragesPage'),

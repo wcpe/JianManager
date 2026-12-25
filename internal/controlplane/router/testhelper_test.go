@@ -236,6 +236,7 @@ func setupTestRouterFull(db *gorm.DB, pool *cpgrpc.ClientPool, beaconSync *servi
 	_ = artifactStorageSvc.EnsureBuiltin()
 	// 制品对账：不 Start（测试不跑定期调度循环）；执行走假 store——
 	// 测试经包级 testArtifactReconcile.SetStoreFactory 注入（串行测试安全）。
+	assetSvc.SetStorageChannels(artifactStorageSvc)
 	artifactReconcileSvc := service.NewArtifactReconcileService(db, artifactStorageSvc)
 	testArtifactReconcile = artifactReconcileSvc
 	botSvc := service.NewBotService(db, pool)
@@ -312,8 +313,11 @@ func setupTestRouterFull(db *gorm.DB, pool *cpgrpc.ClientPool, beaconSync *servi
 		QQBind:            qqBindSvc,
 		Schedule:          service.NewScheduleService(db),
 		Backup:            service.NewBackupService(db, pool),
+		WorldBackup:       service.NewWorldBackupService(db, pool, service.NewTaskService(db)),
+		WorldRestore:      service.NewWorldRestoreService(db, service.NewTaskService(db)),
 		BackupStorage:     backupStorageSvc,
 		ArtifactStorage:   artifactStorageSvc,
+		ArtifactMigration: service.NewArtifactMigrationService(db, root, artifactStorageSvc, service.NewTaskService(db)),
 		ArtifactReconcile: artifactReconcileSvc,
 		Template:          service.NewTemplateService(db),
 		Audit:             service.NewAuditService(db),
@@ -336,6 +340,7 @@ func setupTestRouterFull(db *gorm.DB, pool *cpgrpc.ClientPool, beaconSync *servi
 		// 位点账本查询：只读位点，与 BusinessStream 同组鉴权。
 		BusinessCursor:        service.NewBusinessCursorService(db, service.BusinessCursorRetentionDays),
 		Asset:                 assetSvc,
+		ArtifactCatalog:       service.NewArtifactCatalogService(assetSvc),
 		ArtifactVersion:       service.NewArtifactVersionService(db, assetSvc),
 		RuntimeAssets:         runtimeAssetsSvc,
 		Storage:               service.NewStorageService(db, root),

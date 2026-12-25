@@ -122,6 +122,7 @@ export function useTestArtifactStorageDraft() {
 
 /** 迁移登记与实时计数（GET /artifact-storages/migration 的 migration 段）。 */
 export interface ArtifactMigrationInfo {
+  scope: 'client' | 'catalog'
   taskId: string
   targetChannelId: number
   /** 目标渠道当前名称（迁移后渠道被删时为空串）。 */
@@ -173,8 +174,11 @@ export function useArtifactMigrationStatus() {
 export function useStartArtifactMigration() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (targetChannelId: number) =>
-      api.post<{ taskId: string }>(`/artifact-storages/${targetChannelId}/migrate`).then((r) => r.data),
+    mutationFn: (input: number | { targetChannelId: number; scope?: 'client' | 'catalog' }) => {
+      const targetChannelId = typeof input === 'number' ? input : input.targetChannelId
+      const scope = typeof input === 'number' ? 'client' : (input.scope ?? 'client')
+      return api.post<{ taskId: string }>(`/artifact-storages/${targetChannelId}/migrate`, undefined, { params: { scope } }).then((r) => r.data)
+    },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['artifact-migration'] })
       void qc.invalidateQueries({ queryKey: ['tasks'] })

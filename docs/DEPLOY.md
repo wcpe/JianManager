@@ -58,6 +58,11 @@ server:
   dev_mode: false
 grpc:
   port: 9100          # Worker 连接的 gRPC 端口
+  tls:
+    enabled: false    # 开启后 Worker 使用 CA/server_name 建立 TLS，禁止明文降级
+    ca_file: ""      # CP 证书链；留空时使用系统/开发证书策略
+    server_name: ""  # 可选 TLS SNI/校验名
+  trusted_cidrs: []  # 仅用于明确授权私有网段上的可信传输；只接受 RFC1918/ULA 网段
 database:
   driver: sqlite      # sqlite | mysql
   dsn: data/jianmanager.db   # MySQL 示例: user:pass@tcp(host:3306)/jianmanager?charset=utf8mb4&parseTime=True
@@ -85,6 +90,10 @@ business_action_policy: []  # 第三方业务动作授权；默认不开放，�
 |---|---|---|
 | `JIANMANAGER_SERVER_PORT` | server.port | 8080 |
 | `JIANMANAGER_GRPC_PORT` | grpc.port | 9100 |
+| `JIANMANAGER_GRPC_TLS_ENABLED` | grpc.tls.enabled | false |
+| `JIANMANAGER_GRPC_TLS_CA_FILE` | grpc.tls.ca_file | 空 |
+| `JIANMANAGER_GRPC_TLS_SERVER_NAME` | grpc.tls.server_name | 空 |
+| `JIANMANAGER_GRPC_TRUSTED_CIDRS` | grpc.trusted_cidrs | 空 |
 | `JIANMANAGER_DATABASE_DRIVER` | database.driver | sqlite |
 | `JIANMANAGER_DATABASE_DSN` | database.dsn | data/jianmanager.db |
 | `JIANMANAGER_JWT_SECRET` | jwt.secret | dev-secret-change-me（**必改**；只签用户会话，不再下发 Worker） |

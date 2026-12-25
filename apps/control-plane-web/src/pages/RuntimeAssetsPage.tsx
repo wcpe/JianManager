@@ -3,8 +3,13 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
+import { Link } from 'react-router'
+import { PackageOpen } from 'lucide-react'
+import { Button } from '@jianmanager/ui/components/button'
+import { usePermissionsStore } from '@/stores/permissions'
 
-import { useRuntimeAssetsOverview, useRefreshRuntimeAssets, useDeleteRuntimeJDK, useDeleteAsset, useImportAsset } from '@/api/runtimeAssets'
+import { useRuntimeAssetsOverview, useRefreshRuntimeAssets, useDeleteRuntimeJDK, useDeleteAsset } from '@/api/runtimeAssets'
+import { useAssetImport } from '@/lib/hooks/use-asset-import'
 import { useSearchInstances } from '@/api/instances'
 import { useBatchDeployPlugins } from '@/api/plugins'
 import { useDebounced } from '@/lib/hooks/use-debounced'
@@ -71,15 +76,21 @@ function RuntimeInstanceCandidates({ selected, onToggle }: RuntimeAssetsInstance
  */
 export default function RuntimeAssetsPage() {
   const { t } = useTranslation()
+  const isAdmin = usePermissionsStore((s) => s.isPlatformAdmin)
   const { data, isLoading, isError } = useRuntimeAssetsOverview()
   const refresh = useRefreshRuntimeAssets()
   const delJdk = useDeleteRuntimeJDK()
   const delAsset = useDeleteAsset()
-  const importAsset = useImportAsset()
+  const { importing, onImportAsset } = useAssetImport()
   const deploy = useBatchDeployPlugins()
 
   return (
     <RuntimeAssetsPageView
+      catalogLink={isAdmin && (
+        <Button asChild size="sm" variant="outline">
+          <Link to="/runtime-assets/versions"><PackageOpen />{t('artifactCatalog.title')}</Link>
+        </Button>
+      )}
       overview={data}
       isLoading={isLoading}
       isError={isError}
@@ -135,32 +146,8 @@ export default function RuntimeAssetsPage() {
         })
       }}
       deletingAssetId={delAsset.isPending ? (delAsset.variables ?? null) : null}
-      importing={importAsset.isPending}
-      onImportAsset={(args) =>
-        new Promise<boolean>((resolve) => {
-          importAsset.mutate(
-            {
-              type: args.type,
-              file: args.file,
-              name: args.name,
-              version: args.version,
-              onProgress: args.onProgress,
-            },
-            {
-              onSuccess: () => {
-                toast.success(t('runtimeAssets.importDone'))
-                resolve(true)
-              },
-              onError: (err: ApiError) => {
-                toast.error(err.response?.data?.message || t('runtimeAssets.importFailed'))
-                resolve(false)
-              },
-              // 成败都要收起视图里的进度条，否则失败时它会一直挂着。
-              onSettled: () => args.onSettled(),
-            },
-          )
-        })
-      }
+      importing={importing}
+      onImportAsset={onImportAsset}
       deploying={deploy.isPending}
       deployResult={deploy.data ?? null}
       onBatchDeploy={(args) => deploy.mutate(args)}

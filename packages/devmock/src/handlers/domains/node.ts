@@ -3,6 +3,7 @@ import { domainRoute } from '@jianmanager/devmock/inject'
 import { requireAuth, requirePlatformAdmin } from '@jianmanager/devmock/auth-middleware'
 import { db } from '@jianmanager/devmock/db'
 import { mockDataScaleProfile } from '@jianmanager/devmock/runtime-control'
+import { catalogReferenceCount } from './artifact-catalog'
 
 /** 
  * 节点与运行时域 mock handler（照 spec §7 范式）。
@@ -72,7 +73,7 @@ interface MockEnrollToken {
 }
 
 /** 假后端制品（字段同 web/src/api/runtimeAssets.ts AssetInfo）。 */
-interface MockAsset {
+export interface MockAsset {
   id: number
   type: 'core' | 'plugin' | 'image' | 'video' | 'archive' | 'blob' | 'client-file'
   name: string
@@ -130,6 +131,7 @@ const FEED_LATEST = '0.10.0'
 
 /** 从 multipart 请求提取制品导入所需字段。 */
 interface MultipartAssetFields {
+  bytes?: ArrayBuffer
   type?: string
   name?: string
   version?: string
@@ -149,6 +151,7 @@ async function readMultipartFields(request: Request): Promise<MultipartAssetFiel
     const file = form.get('file')
     const fileLike = file as { name?: unknown; size?: unknown; type?: unknown } | null
     return {
+      bytes: file && typeof file !== 'string' ? await file.arrayBuffer() : undefined,
       type: strOrUndef(form.get('type')),
       name: strOrUndef(form.get('name')),
       version: strOrUndef(form.get('version')),
@@ -165,6 +168,7 @@ async function readMultipartFields(request: Request): Promise<MultipartAssetFiel
     }
     const fileMatch = raw.match(/name="file"; filename="([^"]*)"[\s\S]*?\r?\n\r?\n([\s\S]*?)\r?\n--/i)
     return {
+      bytes: fileMatch ? new TextEncoder().encode(fileMatch[2]).buffer : undefined,
       type: field('type'),
       name: field('name'),
       version: field('version'),
@@ -445,7 +449,7 @@ const assets = db<MockAsset>('assets', () => [
     contentType: 'application/java-archive',
     sourceUrl: '',
     metadata: '{}',
-    storageState: 'archived',
+    storageState: 'hot',
     storageBackend: 'local',
     storageChannelId: 0,
     refCount: 0,
@@ -1415,12 +1419,20 @@ export const handlers = [
     // 轻微延迟：模拟上传耗时，让前端进度反馈有可观测窗口（导入进度是本 endpoint 的核心体验）。
     await delay(30)
     const filename = fields.filename
+    // 目录按摘要裁决同版冲突。不同文件必须得到各自的摘要，同内容重复上传则复用原资产。
+    const digest = await crypto.subtle.digest('SHA-256', fields.bytes ?? new ArrayBuffer(0))
+    const sha256 = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('')
+    const existing = assets.find((asset) => asset.type === type && asset.sha256 === sha256)
+    if (existing) {
+      assets.update(existing.id, { lastUsedAt: new Date().toISOString() })
+      return HttpResponse.json(existing)
+    }
     const created = assets.insert({
       type,
       name: fields.name || filename.replace(/\.[^.]+$/, ''),
       version: fields.version || '',
       filename,
-      sha256: 'imported'.padEnd(64, '0'),
+      sha256,
       md5: 'imported'.padEnd(32, '0'),
       size: fields.size || 1024,
       contentType: fields.contentType || 'application/octet-stream',
@@ -1444,8 +1456,11 @@ export const handlers = [
     const a = assets.get(id)
     if (!a) return HttpResponse.json({ error: 'NOT_FOUND', message: '制品不存在' }, { status: 404 })
     if (a.refCount > 0) {
-      return HttpResponse.json({ error: 'BUSINESS_ERROR', message: '制品被引用，无法删除', count: a.refCount }, { status: 409 })
+      // 与真实后端同形状：占用统一报 ASSET_IN_USE 并用英文 reason 键区分保护来源。
+      return HttpResponse.json({ error: 'ASSET_IN_USE', message: '制品被引用，无法删除', reason: 'REF_COUNT', count: a.refCount }, { status: 409 })
     }
+    const count = catalogReferenceCount(id)
+    if (count) return HttpResponse.json({ error: 'ASSET_IN_USE', reason: 'CATALOG_VERSION', count }, { status: 409 })
     assets.remove(id)
     return new HttpResponse(null, { status: 204 })
   }),

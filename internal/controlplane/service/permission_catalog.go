@@ -59,6 +59,7 @@ var PermissionCatalog = []PermissionDomain{
 			{ID: "bot.manage", Label: "Bot 管理"},
 			{ID: "backup.read", Label: "备份读取"},
 			{ID: "backup.write", Label: "备份写入"},
+			{ID: "backup.restore", Label: "隔离恢复"},
 			{ID: "schedule.read", Label: "定时读取"},
 			{ID: "schedule.write", Label: "定时写入"},
 			{ID: "task.read", Label: "任务中心"},
@@ -103,6 +104,8 @@ var PermissionCatalog = []PermissionDomain{
 			{ID: "workspace.read", Label: "GitOps 工作区读取"},
 			{ID: "workspace.write", Label: "GitOps 工作区编辑"},
 			{ID: "workspace.push", Label: "GitOps 工作区推送", Risk: true},
+			{ID: "release.read", Label: "发布清单读取"},
+			{ID: "release.write", Label: "发布清单生成", Risk: true},
 			{ID: "network.read", Label: "网络读取"},
 			{ID: "network.manage", Label: "网络管理"},
 			{ID: "player.read", Label: "玩家读取"},
@@ -142,21 +145,21 @@ var systemRoleNodes = map[string][]string{
 	"group_admin": filterNodes(func(id string) bool {
 		return hasPrefixAny(id,
 			"instance.", "file.", "terminal.", "bot.", "backup.", "schedule.", "task.",
-			"monitor.", "log.", "stats.", "alert.", "notification.", "player.", "network.", "workspace.",
+			"monitor.", "log.", "stats.", "alert.", "notification.", "player.", "network.", "workspace.", "release.",
 		) || id == "super.read" || id == "director.read" || id == "group.read" ||
 			id == "group.member.write" || id == "instance.launchspec.write"
 	}),
 	"group_operator": []string{
 		"instance.read", "instance.write", "instance.operate", "instance.create", "instance.delete",
 		"file.read", "file.write", "terminal.access", "bot.read", "bot.manage",
-		"backup.read", "backup.write", "schedule.read", "schedule.write", "task.read", "task.manage",
+		"backup.read", "backup.write", "backup.restore", "schedule.read", "schedule.write", "task.read", "task.manage",
 		"monitor.read", "log.read", "stats.read", "alert.read", "notification.read",
-		"workspace.read", "workspace.write", "super.read", "director.read", "group.read",
+		"workspace.read", "workspace.write", "release.read", "release.write", "super.read", "director.read", "group.read",
 	},
 	"group_viewer": []string{
 		"instance.read", "file.read", "bot.read", "backup.read", "schedule.read", "task.read",
 		"monitor.read", "log.read", "stats.read", "alert.read", "notification.read",
-		"workspace.read", "player.read", "network.read", "group.read",
+		"workspace.read", "release.read", "player.read", "network.read", "group.read",
 	},
 	"member": []string{
 		"instance.read", "instance.write", "instance.operate",
