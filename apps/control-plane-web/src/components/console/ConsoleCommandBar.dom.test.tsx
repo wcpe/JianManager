@@ -385,3 +385,23 @@ describe('历史按实例持久化（刷新后仍在）', () => {
     expect(loadCommandHistory(INSTANCE)).toEqual(['only-for-4242'])
   })
 })
+
+
+describe('多行命令输入', () => {
+  it('多行内容按非空行逐行提交，保留每行内容并清空输入', () => {
+    const { onSubmit, input } = setup()
+    fireEvent.change(input, { target: { value: 'say one\n\nsay two' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(onSubmit.mock.calls.map((call) => call[0])).toEqual(['say one', 'say two'])
+    expect(input).toHaveValue('')
+  })
+
+  it('Shift+Enter 不发送（保留换行），Ctrl/Cmd+Enter 可发送', () => {
+    const { onSubmit, input } = setup()
+    fireEvent.change(input, { target: { value: 'say one\nsay two' } })
+    fireEvent.keyDown(input, { key: 'Enter', shiftKey: true })
+    expect(onSubmit).not.toHaveBeenCalled()
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true })
+    expect(onSubmit.mock.calls.map((call) => call[0])).toEqual(['say one', 'say two'])
+  })
+})

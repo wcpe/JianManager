@@ -29,14 +29,20 @@ export default function StoppedLogsView({ instanceId, status }: { instanceId: nu
    * 和「服务挂了」谎报成「这台实例从来没输出过」。
    */
   const degraded = data?.degraded === true
-  const failed = isError || degraded
+  const federatedNotReady = data?.federatedNotReady === true
+  // queryFn 可能返回 ok=false 的失败信封而不是抛异常；这些结果同样不能渲染成成功空日志。
+  const responseFailed = data?.response?.ok === false
+  const failed = isError || degraded || federatedNotReady || responseFailed
   const failure = isError ? (error as unknown) : data?.failure
   const statusCode = (failure as { response?: { status?: number } } | null)?.response?.status
   const errorCode = (failure as { code?: string } | null)?.code
   const errorKey = !failed ? null
-    : statusCode === 403 ? 'instanceDetail.historyForbidden'
-      : errorCode === 'ECONNABORTED' || errorCode === 'ETIMEDOUT' ? 'instanceDetail.historyTimeout'
-        : 'instanceDetail.historyLoadError'
+    : federatedNotReady ? 'logsFederation.viewState.engine_not_ready'
+      : statusCode === 403 ? 'instanceDetail.historyForbidden'
+        : errorCode === 'ECONNABORTED' || errorCode === 'ETIMEDOUT' ? 'instanceDetail.historyTimeout'
+          : 'instanceDetail.historyLoadError'
+  const coverageIncomplete = data?.response?.coverage?.complete === false
+  const noticeKey = !failed && coverageIncomplete ? 'logsFederation.viewState.partial' : null
   /**
    * 刷新失败时保留上一次成功的行。
    *
@@ -63,6 +69,7 @@ export default function StoppedLogsView({ instanceId, status }: { instanceId: nu
       entries={entries}
       isLoading={isLoading}
       errorKey={errorKey}
+      noticeKey={noticeKey}
       onRetry={() => void refetch()}
       onNotify={(kind, message) => (kind === 'success' ? toast.success(message) : toast.error(message))}
       renderLink={({ to, className, children }) => (

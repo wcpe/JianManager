@@ -44,6 +44,15 @@ describe('parseAnsi', () => {
     ])
   })
 
+  it('支持注入主题 ANSI 调色板，颜色按主题表解析', () => {
+    const palette = Array.from({ length: 16 }, (_, i) => `#00000${i.toString(16)}`)
+    const segments = parseAnsi(`${ESC}[32mgreen${ESC}[91mbright`, palette)
+    expect(segments).toEqual([
+      { text: 'green', color: palette[2] },
+      { text: 'bright', color: palette[9] },
+    ])
+  })
+
   it('256 色 / 真彩的参数被整段吞掉，不被误读成其它 SGR 码', () => {
     // 若不跳过 38;5;<n> 的参数，5 会被当成「慢闪」、196 被忽略，且后续 1 会错位。
     expect(parseAnsi(`${ESC}[38;5;196mx`)).toEqual([{ text: 'x' }])

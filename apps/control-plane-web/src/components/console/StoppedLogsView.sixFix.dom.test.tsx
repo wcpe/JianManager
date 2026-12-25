@@ -55,6 +55,18 @@ describe('停机历史错误与空集合', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
+  it('覆盖不完整时展示部分结果提示，不误报为空成功', async () => {
+    loginMockUser()
+    server.use(http.get(API('/logs/federation'), () => HttpResponse.json({
+      sourceTag: 'federated',
+      items: [{ event_id: 'e1', message: '部分日志', event_time_utc: '2026-07-18T12:00:01Z', level: 'INFO' }],
+      coverage: { complete: false, partial_reasons: ['OFFLINE'] },
+    })))
+    renderWithProviders(<StoppedLogsView instanceId={1} status="STOPPED" />)
+    expect(await screen.findByText('部分日志')).toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('部分日志暂时无法查询')
+  })
+
   it('刷新失败保留同实例旧行并明确未刷新，不把失败覆盖为成功空', async () => {
     loginMockUser()
     let fail = false

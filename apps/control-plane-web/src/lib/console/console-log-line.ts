@@ -1,4 +1,6 @@
 import { ansiPlainText, ansiSliceFromPlain } from './console-ansi'
+import { abbreviateConsoleBody } from './console-class-abbrev'
+import type { ClassAbbreviation } from './console-class-abbrev'
 
 /** 
  * 控制台日志行模型与解析器（spec §1.1/§1.2）。
@@ -35,6 +37,13 @@ export interface LogLine {
   source?: string
   /** 去掉已解析前缀后的正文，**保留 ANSI 段**（渲染用）。 */
   body: string
+  /** 
+   * 长 Java 类名缩写后的显示正文（保留 ANSI）；仅当正文含可缩写 FQCN 时存在。
+   * `body` 保持原文语义，搜索/换行/渲染统一优先消费本字段，复制导出仍取 `raw`。
+   */
+  displayBody?: string
+  /** 缩写类名在 `displayBody` 纯文本中的区间，渲染时用于包裹完整类名悬停提示。 */
+  abbreviations?: readonly ClassAbbreviation[]
   /** 原始整行。复制与导出一律用它——用户要的是原始日志，不是我们重排过的（spec §1.1）。 */
   raw: string
   kind: LogKind
@@ -248,6 +257,7 @@ export class LogLineParser {
     // 无前缀续行继承上一行的 ts（lastTs），使同一组多行输出共享同一时刻。
     // tsParsed 只在本行自身命中时间前缀时置位（继承不算），供区分记录头与续行。
     const ts = prefix.ts ?? state.lastTs
+    const abbreviated = abbreviateConsoleBody(prefix.body)
 
     const line: LogLine = {
       seq,
@@ -256,6 +266,9 @@ export class LogLineParser {
       level,
       source: prefix.source,
       body: prefix.body,
+      ...(abbreviated
+        ? { displayBody: abbreviated.text, abbreviations: abbreviated.abbreviations }
+        : {}),
       raw,
       kind,
     }

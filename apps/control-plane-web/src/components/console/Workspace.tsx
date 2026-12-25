@@ -163,7 +163,7 @@ export default function Workspace() {
   const isNodesRoute = /^\/nodes\/?$/.test(location.pathname)
   const isLogsRoute = location.pathname === '/logs'
   const isFixedViewportRoute =
-    isInstanceRoute || isInstanceListRoute || isPermissionsRoute || isNodesRoute || isLogsRoute
+    isInstanceListRoute || isPermissionsRoute || isNodesRoute || isLogsRoute
   // 路由过渡容器 key 仅按 pathname——同页仅 query 变化（如发布向导 ?step= 步骤切换、列表筛选、
   // tab 切换）不得 remount 路由子树，否则会清空页内本地状态（如发布向导本地暂存的 drafts）。
   // 页面级切换（pathname 变）仍会换 key 重放进场动画。
@@ -191,9 +191,8 @@ export default function Workspace() {
   }
 
   return (
-    // 实例路由走视口自适应骨架：外层不滚动，滚动收口到页内卡片；
-    // 顶栏与 Tab 栏因此常驻可见，底部不再随屏幕变大而留白。其他路由保持整页滚动不变。
-    // 两条骨架分支的外边距必须同值（曾为 p-3 / p-3 sm:p-5 lg:p-6，固定视口页因此紧一档）。
+    // 列表、权限、节点与日志路由走固定视口骨架；实例详情恢复自然高度整页滚动，
+    // 卡片型页签内部自行收口滚动，长横幅不会被视口骨架压缩。两条骨架分支的外边距必须同值。
     <div
       className={
         isFixedViewportRoute
