@@ -36,7 +36,8 @@ async function openOverview(page: Page): Promise<void> {
 async function openAttributionPopover(page: Page, label: string): Promise<void> {
   const trigger = page.getByRole('button', { name: new RegExp(`资源归因|${label}`) }).first()
   await expect(trigger, `${label} 归因触发器可见`).toBeVisible({ timeout: 20_000 })
-  await trigger.click()
+  // 资源球支持悬停展开；不要再点击已由 hover 打开的 Popover，否则点击会把它关闭。
+  await trigger.hover()
   await expect(page.getByText('负载三档'), '归因浮层已展开').toBeVisible({ timeout: 20_000 })
 }
 

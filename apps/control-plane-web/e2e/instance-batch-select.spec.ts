@@ -40,6 +40,9 @@ test('列表多选 → 批量操作栏 → 批量重启结果反馈 + 强制关�
     )
   })
   await page.getByRole('button', { name: '批量重启' }).click()
+  const restartDialog = page.getByRole('dialog', { name: '确认批量重启？' })
+  await expect(restartDialog).toBeVisible()
+  await restartDialog.getByRole('button', { name: '执行' }).click()
   const restartResponse = await restartResponsePromise
   expect(restartResponse.ok()).toBe(true)
 
