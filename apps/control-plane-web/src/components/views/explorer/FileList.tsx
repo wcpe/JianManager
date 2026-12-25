@@ -140,7 +140,7 @@ export default function FileList({
   return (
     <div
       className={cn(
-        'min-h-0 flex-1 overflow-auto overscroll-contain',
+        'min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain',
         dragOverZone && 'bg-primary/5 ring-1 ring-inset ring-primary/40',
       )}
       onDragOver={(e) => {
@@ -208,7 +208,7 @@ export default function FileList({
         <div>
           {/*列头（详情视图） */}
           {viewMode === 'details' && onSortChange && (
-            <div className="sticky top-0 z-10 flex items-center gap-2 border-b bg-muted/40 px-3 py-1">
+            <div className="sticky top-0 z-10 flex min-w-0 items-center gap-2 border-b bg-muted/40 px-3 py-1">
               <span className="w-4 shrink-0" />
               <span className="w-4 shrink-0" />
               <span className="min-w-0 flex-1">{headerBtn('name', t('files.colName'))}</span>
@@ -235,7 +235,7 @@ export default function FileList({
                       draggable
                       onDragStart={(e) => onDragStartItem(f.name, e.dataTransfer)}
                       className={cn(
-                        'group flex items-center gap-2 border-b border-border/40 px-3 py-1.5 text-sm cursor-pointer hover:bg-accent/40',
+                        'group flex min-w-0 items-center gap-2 border-b border-border/40 px-3 py-1.5 text-sm cursor-pointer hover:bg-accent/40',
                         checked && 'bg-accent/60',
                       )}
                       onClick={(e) => handleRowClick(f.name, e)}

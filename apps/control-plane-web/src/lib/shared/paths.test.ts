@@ -7,6 +7,7 @@ import {
   breadcrumbs,
   isWithin,
   isValidName,
+  resolveInstanceFileDeepLink,
 } from './paths'
 
 describe('joinPath', () => {
@@ -74,5 +75,34 @@ describe('isValidName', () => {
     expect(isValidName('..')).toBe(false)
     expect(isValidName('a/b')).toBe(false)
     expect(isValidName('a\\b')).toBe(false)
+  })
+})
+
+describe('resolveInstanceFileDeepLink', () => {
+  it('把根级文件 path 拆成根目录和待打开文件', () => {
+    expect(resolveInstanceFileDeepLink('server.properties', null)).toEqual({
+      initialDir: '',
+      initialFile: 'server.properties',
+    })
+  })
+
+  it('把嵌套文件 path 拆成父目录和完整文件路径', () => {
+    expect(resolveInstanceFileDeepLink('plugins/Essentials/config.yml', null)).toEqual({
+      initialDir: 'plugins/Essentials',
+      initialFile: 'plugins/Essentials/config.yml',
+    })
+  })
+
+  it('保留目录 path，并组合显式 file 参数', () => {
+    expect(resolveInstanceFileDeepLink('plugins/Essentials', 'config.yml')).toEqual({
+      initialDir: 'plugins/Essentials',
+      initialFile: 'plugins/Essentials/config.yml',
+    })
+    expect(resolveInstanceFileDeepLink('plugins', null)).toEqual({ initialDir: 'plugins' })
+  })
+
+  it('空 path/file 回到根目录且不打开文件', () => {
+    expect(resolveInstanceFileDeepLink('', '')).toEqual({ initialDir: '' })
+    expect(resolveInstanceFileDeepLink(null, undefined)).toEqual({ initialDir: '' })
   })
 })

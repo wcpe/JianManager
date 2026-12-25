@@ -5,6 +5,7 @@ import { useInstance } from '@/api/instances'
 import ResourceExplorer from '@/components/explorer/ResourceExplorer'
 import { Button } from '@jianmanager/ui/components/button'
 import { PageShell } from '@jianmanager/ui/components/layout'
+import { resolveInstanceFileDeepLink } from '@/lib/shared/paths'
 
 /** 
  * 实例文件深链页：`/instances/:id/files?path=&file=&mode=`。
@@ -15,8 +16,10 @@ export default function InstanceFilesPage() {
   const [searchParams] = useSearchParams()
   const { t } = useTranslation()
   const instanceId = Number(id)
-  const path = searchParams.get('path') ?? ''
-  const file = searchParams.get('file') ?? undefined
+  const { initialDir, initialFile } = resolveInstanceFileDeepLink(
+    searchParams.get('path'),
+    searchParams.get('file'),
+  )
   // mode=manage 预留给 Config；MVP 仅 files（spec）
   //
   // `isError` 必须消费：实例 404 / 已被删除时若只把标题回退成 `#id` 照常渲染整页，
@@ -48,8 +51,8 @@ export default function InstanceFilesPage() {
       <div className="min-h-0 flex-1">
         <ResourceExplorer
           instanceId={instanceId}
-          initialDir={path}
-          initialFile={file || undefined}
+          initialDir={initialDir}
+          initialFile={initialFile}
           draftKey="resource-deeplink"
         />
       </div>
