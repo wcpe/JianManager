@@ -159,8 +159,31 @@ export function PluginManager({
   const [dragActive, setDragActive] = useState(false)
   const [uploadProgress, setUploadProgress] = useState<UploadProgress | null>(null)
   const [batchDeployOpen, setBatchDeployOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const [statusFilter, setStatusFilter] = useState<'all' | 'enabled' | 'disabled'>('all')
+  const allPlugins = plugins || []
+  const normalizedQuery = query.trim().toLocaleLowerCase()
+  const filteredPlugins = allPlugins.filter((plugin) => {
+    const metadata = pluginMetadata(plugin)
+    const searchable = [plugin.name, plugin.dir, dirLabel(t, plugin.dir), metadata].join(' ').toLocaleLowerCase()
+    const matchesQuery = !normalizedQuery || searchable.includes(normalizedQuery)
+    const matchesStatus = statusFilter === 'all' || (statusFilter === 'enabled' ? plugin.enabled : !plugin.enabled)
+    return matchesQuery && matchesStatus
+  })
   // 按受管目录分组展示（plugins / mods / resourcepacks / datapacks）。
-  const grouped = MANAGED_DIRS.map((dir) => ({ dir, items: (plugins || []).filter((p) => p.dir === dir) }))
+  const grouped = MANAGED_DIRS.map((dir) => ({
+    dir,
+    items: filteredPlugins.filter((p) => p.dir === dir),
+    total: allPlugins.filter((p) => p.dir === dir).length,
+  }))
+  const enabledCount = filteredPlugins.filter((plugin) => plugin.enabled).length
+  const disabledCount = filteredPlugins.length - enabledCount
+  const totalSize = filteredPlugins.reduce((sum, plugin) => sum + plugin.size, 0)
+  const hasFilters = query.trim().length > 0 || statusFilter !== 'all'
+  const clearFilters = () => {
+    setQuery('')
+    setStatusFilter('all')
+  }
 
   const onPickFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
@@ -226,80 +249,161 @@ export function PluginManager({
             <p className="p-3 text-sm text-muted-foreground">{t('plugins.loading')}</p>
           ) : errorText ? (
             <p className="p-3 text-sm text-destructive">{errorText || t('plugins.loadFailed')}</p>
-          ) : !plugins || plugins.length === 0 ? (
+          ) : allPlugins.length === 0 ? (
             /* 空态高度按内容走（spec §3.2）：去掉原 p-8 虚线大方块，不再为一句话占固定高度。 */
             <EmptyState icon={<Puzzle />} title={t('plugins.empty')} />
           ) : (
             <div className="min-h-0 space-y-3 overflow-auto p-3">
-              {grouped.map(({ dir, items }) => (
-                <section key={dir} aria-label={dirLabel(t, dir)} className="rounded-lg border">
-                  <div className="flex items-center gap-2 border-b bg-muted/50 px-3 py-2">
-                    <h3 className="text-sm font-semibold">{dirLabel(t, dir)}</h3>
-                    <Badge variant="outline">{items.length}</Badge>
-                  </div>
-                  {items.length === 0 ? (
-                    <p className="px-3 py-3 text-center text-sm text-muted-foreground">{t('plugins.sectionEmpty')}</p>
-                  ) : (
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead>{t('plugins.name')}</TableHead>
-                          <TableHead>{t('plugins.metadata')}</TableHead>
-                          <TableHead className="w-24">{t('plugins.status')}</TableHead>
-                          <TableHead className="w-24 text-right">{t('plugins.size')}</TableHead>
-                          <TableHead className="w-44 text-right">{t('plugins.actions')}</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {items.map((p) => (
-                          <TableRow key={`${p.dir}/${p.name}`}>
-                            <TableCell>
-                              <div className="font-mono text-xs">{p.name}</div>
-                              <div className="mt-1 text-xs text-muted-foreground">{p.dir}</div>
-                            </TableCell>
-                            <TableCell className="text-xs text-muted-foreground">
-                              {pluginMetadata(p)}
-                            </TableCell>
-                            <TableCell>
-                              {p.enabled ? (
-                                <Badge className="bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
-                                  {t('plugins.statusEnabled')}
-                                </Badge>
-                              ) : (
-                                <Badge variant="secondary">{t('plugins.statusDisabled')}</Badge>
-                              )}
-                            </TableCell>
-                            <TableCell className="text-right tabular-nums text-xs text-muted-foreground">
-                              {formatFileSize(p.size)}
-                            </TableCell>
-                            <TableCell className="text-right">
-                              <div className="flex justify-end gap-1.5">
-                                <Button
-                                  size="xs"
-                                  variant="outline"
-                                  disabled={isToggling}
-                                  onClick={() => onToggle?.({ name: p.name, dir: p.dir })}
-                                >
-                                  {p.enabled ? t('plugins.disable') : t('plugins.enable')}
-                                </Button>
-                                <Button
-                                  size="xs"
-                                  variant="ghost"
-                                  className="text-destructive hover:text-destructive"
-                                  disabled={isDeleting}
-                                  onClick={() => setDeleteTarget(p)}
-                                >
-                                  {t('plugins.delete')}
-                                </Button>
-                              </div>
-                            </TableCell>
+              <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4" aria-label={t('plugins.summaryTitle', { defaultValue: '汇总' })}>
+                {MANAGED_DIRS.map((dir) => {
+                  const items = allPlugins.filter((plugin) => plugin.dir === dir)
+                  const enabled = items.filter((plugin) => plugin.enabled).length
+                  return (
+                    <div key={dir} className="rounded-lg border bg-muted/20 p-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold">{dirLabel(t, dir)}</span>
+                        <Badge variant="outline">{items.length}</Badge>
+                      </div>
+                      <div className="mt-1 text-[11px] text-muted-foreground">
+                        {t('plugins.summaryStatus', { defaultValue: '启用 {{enabled}} · 禁用 {{disabled}}', enabled, disabled: items.length - enabled })}
+                      </div>
+                      <div className="mt-1 text-xs tabular-nums text-muted-foreground">
+                        {t('plugins.summarySize', { defaultValue: '总大小 {{size}}', size: formatFileSize(items.reduce((sum, plugin) => sum + plugin.size, 0)) })}
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+
+              <div className="flex flex-col gap-2 rounded-lg border bg-card p-2.5 md:flex-row md:items-center">
+                <Input
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                  placeholder={t('plugins.searchPlaceholder', { defaultValue: '搜索名称 / 目录 / 元数据' })}
+                  aria-label={t('plugins.searchPlaceholder', { defaultValue: '搜索名称 / 目录 / 元数据' })}
+                  className="h-8 min-w-0 text-xs md:flex-1"
+                />
+                <Select value={statusFilter} onValueChange={(value) => setStatusFilter(value as 'all' | 'enabled' | 'disabled')}>
+                  <SelectTrigger size="sm" className="w-full text-xs md:w-32" aria-label={t('plugins.statusFilter', { defaultValue: '状态筛选' })}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">{t('plugins.filterAll', { defaultValue: '全部' })}</SelectItem>
+                    <SelectItem value="enabled">{t('plugins.filterEnabled', { defaultValue: '已启用' })}</SelectItem>
+                    <SelectItem value="disabled">{t('plugins.filterDisabled', { defaultValue: '已禁用' })}</SelectItem>
+                  </SelectContent>
+                </Select>
+                {hasFilters && (
+                  <Button size="sm" variant="ghost" onClick={clearFilters}>
+                    {t('plugins.clearFilters', { defaultValue: '清除筛选' })}
+                  </Button>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                <span>{t('plugins.summaryTotal', { defaultValue: '当前 {{current}} / 总数 {{total}}', current: filteredPlugins.length, total: allPlugins.length })}</span>
+                <span>{t('plugins.summaryEnabled', { defaultValue: '已启用 {{count}}', count: enabledCount })}</span>
+                <span>{t('plugins.summaryDisabled', { defaultValue: '已禁用 {{count}}', count: disabledCount })}</span>
+                <span>{t('plugins.summaryTotalSize', { defaultValue: '总大小 {{size}}', size: formatFileSize(totalSize) })}</span>
+              </div>
+
+              {filteredPlugins.length === 0 ? (
+                <EmptyState
+                  icon={<Puzzle />}
+                  title={t('plugins.filterEmpty', { defaultValue: '没有匹配的文件' })}
+                  description={t('plugins.filterEmptyHint', { defaultValue: '请调整名称、目录、元数据或状态筛选条件。' })}
+                  action={
+                    <Button size="sm" variant="outline" onClick={clearFilters}>
+                      {t('plugins.clearFilters', { defaultValue: '清除筛选' })}
+                    </Button>
+                  }
+                />
+              ) : (
+                grouped.map(({ dir, items, total }) => (
+                  <section key={dir} aria-label={dirLabel(t, dir)} className="rounded-lg border">
+                    <div className="flex items-center gap-2 border-b bg-muted/50 px-3 py-2">
+                      <h3 className="text-sm font-semibold">{dirLabel(t, dir)}</h3>
+                      <Badge variant="outline">{items.length} / {total}</Badge>
+                    </div>
+                    {items.length === 0 ? (
+                      <p className="px-3 py-3 text-center text-sm text-muted-foreground">{t('plugins.sectionEmpty')}</p>
+                    ) : (
+                      <Table className="block md:table" containerClassName="overflow-visible md:overflow-x-auto">
+                        <TableHeader className="hidden md:table-header-group">
+                          <TableRow>
+                            <TableHead>{t('plugins.name')}</TableHead>
+                            <TableHead>{t('plugins.metadata')}</TableHead>
+                            <TableHead className="w-24">{t('plugins.status')}</TableHead>
+                            <TableHead className="w-24 text-right">{t('plugins.size')}</TableHead>
+                            <TableHead className="w-44 text-right">{t('plugins.actions')}</TableHead>
                           </TableRow>
-                        ))}
-                      </TableBody>
-                    </Table>
-                  )}
-                </section>
-              ))}
+                        </TableHeader>
+                        <TableBody className="block md:table-row-group">
+                          {items.map((p) => (
+                            <TableRow
+                              key={`${p.dir}/${p.name}`}
+                              className="block rounded-md border-b bg-card px-2 py-2 last:border-b-0 md:table-row md:rounded-none md:px-0 md:py-0"
+                            >
+                              <TableCell className="block px-1 py-1.5 md:table-cell md:px-2 md:py-1.5">
+                                <div className="font-mono text-xs break-all">{p.name}</div>
+                                <div className="mt-1 text-xs text-muted-foreground">{p.dir}</div>
+                              </TableCell>
+                              <TableCell className="block px-1 py-1.5 text-xs text-muted-foreground md:table-cell md:px-2 md:py-1.5">
+                                <span className="mr-2 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground md:hidden">
+                                  {t('plugins.metadata')}
+                                </span>
+                                {pluginMetadata(p)}
+                              </TableCell>
+                              <TableCell className="block px-1 py-1.5 md:table-cell md:px-2 md:py-1.5">
+                                <span className="mr-2 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground md:hidden">
+                                  {t('plugins.status')}
+                                </span>
+                                {p.enabled ? (
+                                  <Badge className="bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                                    {t('plugins.statusEnabled')}
+                                  </Badge>
+                                ) : (
+                                  <Badge variant="secondary">{t('plugins.statusDisabled')}</Badge>
+                                )}
+                              </TableCell>
+                              <TableCell className="block px-1 py-1.5 tabular-nums text-xs text-muted-foreground md:table-cell md:px-2 md:py-1.5 md:text-right">
+                                <span className="mr-2 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground md:hidden">
+                                  {t('plugins.size')}
+                                </span>
+                                {formatFileSize(p.size)}
+                              </TableCell>
+                              <TableCell className="block px-1 py-1.5 md:table-cell md:px-2 md:py-1.5 md:text-right">
+                                <span className="mr-2 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground md:hidden">
+                                  {t('plugins.actions')}
+                                </span>
+                                <div className="flex flex-wrap gap-1.5 md:justify-end">
+                                  <Button
+                                    size="xs"
+                                    variant="outline"
+                                    disabled={isToggling}
+                                    onClick={() => onToggle?.({ name: p.name, dir: p.dir })}
+                                  >
+                                    {p.enabled ? t('plugins.disable') : t('plugins.enable')}
+                                  </Button>
+                                  <Button
+                                    size="xs"
+                                    variant="ghost"
+                                    className="text-destructive hover:text-destructive"
+                                    disabled={isDeleting}
+                                    onClick={() => setDeleteTarget(p)}
+                                  >
+                                    {t('plugins.delete')}
+                                  </Button>
+                                </div>
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    )}
+                  </section>
+                ))
+              )}
             </div>
           )}
         </Panel>
@@ -350,6 +454,15 @@ export function PluginManager({
               onChange={onPickFile}
             />
           </div>
+          <div className="grid gap-1 rounded-md bg-muted/30 px-2.5 py-2 text-xs text-muted-foreground sm:grid-cols-3">
+            <span>
+              {t('plugins.uploadTarget', { defaultValue: '目标目录：{{dir}}', dir: dirLabel(t, uploadDir) })}
+            </span>
+            <span>
+              {t('plugins.uploadFormats', { defaultValue: '允许格式：{{extensions}}', extensions: UPLOAD_ACCEPT[uploadDir] })}
+            </span>
+            <span>{t('plugins.uploadOverwriteHint', { defaultValue: '同名文件需确认覆盖，通常重启后生效。' })}</span>
+          </div>
           <div
             data-testid="plugin-dropzone"
             className={cn(
@@ -393,11 +506,18 @@ export function PluginManager({
 
         {/* 市场：入口尚未接通（按钮 disabled），单独一张窄卡说明缘由，不再占页头一格。 */}
         <Panel className="flex-none" bodyClassName="flex flex-col items-start gap-2 p-3" icon={<Store className="size-3.5" />} title={t('plugins.market')}>
-          <p className="text-xs text-muted-foreground">{t('plugins.marketSoon')}</p>
-          <Button size="sm" variant="outline" disabled title={t('plugins.marketSoon')}>
-            <Store className="mr-1 size-3.5" aria-hidden="true" />
-            {t('plugins.market')}
-          </Button>
+          <EmptyState
+            className="w-full px-2 py-3"
+            icon={<Store />}
+            title={t('plugins.marketEmpty', { defaultValue: '插件市场暂不可用' })}
+            description={t('plugins.marketSoon')}
+            action={
+              <Button size="sm" variant="outline" disabled title={t('plugins.marketSoon')}>
+                <Store className="mr-1 size-3.5" aria-hidden="true" />
+                {t('plugins.market')}
+              </Button>
+            }
+          />
         </Panel>
       </div>
 

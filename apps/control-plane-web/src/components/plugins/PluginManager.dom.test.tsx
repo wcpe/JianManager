@@ -44,6 +44,21 @@ describe('PluginManager（mock 假后端）', () => {
     })
   })
 
+  it('窄屏将分组表格收敛为卡片行并保留关键信息与操作', async () => {
+    loginMockUser()
+    renderWithProviders(<PluginManager instanceId={1} />)
+
+    const row = (await screen.findByText('EssentialsX.jar')).closest('tr') as HTMLElement
+    const table = row.closest('table') as HTMLElement
+
+    expect(table).toHaveClass('block', 'md:table')
+    expect(row).toHaveClass('block', 'md:table-row')
+    expect(within(row).getByText('已启用')).toBeInTheDocument()
+    expect(within(row).getByText('1.0 MB')).toBeInTheDocument()
+    expect(within(row).getByRole('button', { name: '禁用' })).toBeInTheDocument()
+    expect(within(row).getByRole('button', { name: '删除' })).toBeInTheDocument()
+  })
+
   it('从制品库批量部署插件到当前实例并显示汇总', async () => {
     const user = userEvent.setup()
     loginMockUser()
