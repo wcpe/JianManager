@@ -4,7 +4,7 @@
 
 ## 接入
 
-Worker 的 `bot_worker.mode` 默认为 `node-ipc`。设置为 `grpc` 时需提供可执行文件 `bot_worker.binary`，重启后生效。每个分片以自己的 `--worker-epoch-generation` 和 `--grpc-socket` 启动。传输只在本机有效。控制面的权限检查、Worker 的所有权和额定容量检查不变。
+Worker 使用 `bot_worker.binary` 指定的 Go mcbot。每个分片以自己的 `--worker-epoch-generation` 和 `--grpc-socket` 启动。传输只在本机有效。控制面的权限检查、Worker 的所有权和额定容量检查不变。
 
 ## 操作与结果
 

@@ -25,7 +25,7 @@ JianManager 是面向中小型游戏服务器（以 Minecraft 为主）运营商
 | 平台管理员 | 管理所有用户 / 节点 / 实例 / 平台设置 / 数据库浏览 / 系统更新 |
 | 组管理员 | 管理组内成员与分配给本组的实例 |
 | 组成员 | 仅操作分配给自己的实例 |
-| 系统角色 | Control Plane（唯一浏览器入口 + 调度）· Worker Node（进程 / 终端 / 指标）· Bot Worker（Mineflayer 子进程）· ServerProbe 探针（监控 + 业务对接 agent）· 玩家客户端 updater（OTA） |
+| 系统角色 | Control Plane（唯一浏览器入口 + 调度）· Worker Node（进程 / 终端 / 指标）· Bot Worker（Go mcbot 子进程）· ServerProbe 探针（监控 + 业务对接 agent）· 玩家客户端 updater（OTA） |
 
 ## 3. 用户故事
 
@@ -147,7 +147,7 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-018 | 实例 gRPC 生命周期操作 | — | ✅ 已交付@v0.2.0·全真栈验收 |
 | FR-019 | 终端 WebSocket 全链路 | — | ✅ 已交付@v0.1.0·全真栈验收 |
 | FR-020 | 文件管理 gRPC 全链路 | — | ✅ 已交付@v0.1.0·全真栈验收 |
-| FR-021 | Bot Mineflayer 集成 | — | ✅ 已交付@v0.1.0·全真栈验收 |
+| FR-021 | Bot Mineflayer 集成 | — | ❌ 已废弃（ADR-120） |
 | FR-022 | RCON 指标采集 | — | ❌ 已废弃（ADR-016 退役 RCON） |
 | FR-023 | gRPC 客户端真实实现 | — | ✅ 已交付@v0.1.0·验收经 FR-025 覆盖 |
 | FR-024 | 前端对接运行时 API | — | ✅ 已交付@v0.1.0·验收经 FR-043 覆盖 |
@@ -414,17 +414,17 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-295 | 实例九页签保活、终端连接管理与文件/配置草稿保留 [规格][s058] | P2 | ✅ 已交付@v0.15.0·真机验收 |
 | FR-296 | 跨服至多三服 LRU 热缓存、闲置10分钟断 WS 后自动重连 [规格][s058] | P2 | ✅ 已交付@v0.15.0·热切真机；闲置断连/四台LRU仅单测未真机 |
 | FR-297 | 实例域缓存、后台刷新与悬停防抖预取 | P2 | ✅ 已交付@v0.15.0·真机验收（跨服回切瞬时呈现无白屏，热缓存命中） |
-| FR-298 | 多类型节点运行时库、常用安装路径扫描与手动登记 [规格][s059] | P1 | ✅ 已交付@v0.15.0·真机验收 |
-| FR-299 | Node.js 一键安装，代理/停滞/残骸自愈/删除与 JDK 同语义 [规格][s059] | P1 | ✅ 已交付@v0.15.0·真机验收 |
-| FR-300 | Bot spawn 优先节点托管 Node，可指定、缺省回退 PATH [规格][s059] | P1 | ✅ 已交付@v0.15.0·真机验收 |
+| FR-298 | 节点 JDK 运行时库、常用安装路径扫描与手动登记 [规格][s059] | P1 | ✅ 已交付@v0.15.0·真机验收 |
+| FR-299 | Node.js 一键安装，代理/停滞/残骸自愈/删除与 JDK 同语义 [规格][s059] | P1 | ❌ 已废弃（ADR-120） |
+| FR-300 | Bot spawn 优先节点托管 Node，可指定、缺省回退 PATH [规格][s059] | P1 | ❌ 已废弃（ADR-120） |
 | FR-301 | CP 多运行时库存聚合缓存、手动刷新与失败保留旧值 [规格][s059] | P1 | ✅ 已交付@v0.15.0·真机验收 |
 | FR-302 | 现有服务器就地导入或搬迁（就地删除不删原目录） [规格][s060] | P1 | ✅ 已交付@v0.15.0·真机验收 |
 | FR-303 | 审计 action 中英文映射、可见原键、未知键安全回退 | P2 | ✅ 已交付@v0.15.0·真机验收 |
 | FR-304 | 文件/插件部署流式上传、校验后原子落盘；旧 Worker 有界回退 [规格][s061] | P1 | ✅ 已交付@v0.15.0·真机验收 |
 | FR-305 | 隧道/直拨双向 unary 消息统一64MiB边界，不限制流式传输 [规格][s062] | P1 | ✅ 已交付@v0.15.0·真机验收 |
-| FR-306 | 节点 npm/pnpm/yarn 偏好、多 registry 与凭据脱敏配置 [规格][s063] | P1 | ✅ 已交付@v0.15.0·真机验收 |
-| FR-307 | 托管全局运行时包增删改查、异步进度与失败引导 [规格][s063] | P1 | ✅ 已交付@v0.16.0 |
-| FR-308 | CP 下发 Bot Worker，依赖装全局包并通过 NODE_PATH 运行 [规格][s064] | P1 | ✅ 已交付@v0.16.0 |
+| FR-306 | 节点 npm/pnpm/yarn 偏好、多 registry 与凭据脱敏配置 [规格][s063] | P1 | ❌ 已废弃（ADR-120） |
+| FR-307 | 托管全局运行时包增删改查、异步进度与失败引导 [规格][s063] | P1 | ❌ 已废弃（ADR-120） |
+| FR-308 | CP 下发 Bot Worker，依赖装全局包并通过 NODE_PATH 运行 [规格][s064] | P1 | ❌ 已废弃（ADR-120） |
 | FR-309 | 节点有实例拒删；离线 force 可级联删记录，不清远端文件 | P1 | ✅ 已交付@v0.17.0 |
 | FR-310 | 删运行中实例先停/杀完整进程树，死透校验后清目录与记录 | P1 | ✅ 已交付@v0.17.0 |
 | FR-311 | 节点页 JDK 登记编辑与统计布局紧凑化 | P2 | ✅ 已交付@v0.16.0 |
@@ -682,7 +682,7 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-569 | 日志平台单实例化：节点日志运行时收敛为单 hot 实例形态，冷热双层（cold/rehydrate 命名空间、冷层迁移、归档再水化）整体退役 | P1 | ✅ 已交付@v0.25.0 |
 | FR-570 | 重型任务数据库级单在途队列：同节点同类重型操作在数据库层保证单在途——同参数请求幂等复用在途任务、异参冲突返回占用者信息、失联任务自愈回收、支持就地强停 | P1 | ✅ 已交付@v0.25.0 |
 | FR-571 | 通用设置组件：声明式字段类型、草稿模型与行级校验的通用设置编辑组件，落地为设置类页面唯一实现，含成对路径覆盖表的可视化编辑 | P1 | ✅ 已交付@v0.25.0 |
-| FR-572 | 运行时路径探测与本机登记：按用户给定路径探测运行时类型与版本（jdk/nodejs），支持把本机自定义路径下已有的运行时登记入库 | P1 | ✅ 已交付@v0.25.0 |
+| FR-572 | 运行时路径探测与本机登记：按用户给定路径探测JDK 类型与版本，支持把本机自定义路径下已有的运行时登记入库 | P1 | ✅ 已交付@v0.25.0 |
 | FR-573 | 探针托管配置运营面：三层配置、灰度下发编排、对账矩阵与可视化/YAML 编辑 [规格][s199] | P1 | ✅ 已交付@v0.25.0 |
 | FR-574 | 探针托管协议地基与控制面接入（补录上游存量）[规格][s200] | P1 | ✅ 已交付@v0.24.0 |
 | FR-580 | 业务链可视化：桥线路面板、审计通道维度（domain/verb/channel）与批量进度 [规格][s201] | P1 | ✅ 已交付@v0.26.0·① `audit_logs` 增三个可空索引列（Domain/Verb/Channel）＋ `RecordChannelSafe` ＋ 查询 `?domain=&verb=&channel=`，改变「按业务域回溯只能 LIKE 全表扫」；② 桥线路可视面：消费此前零消费者的 `GET /instances/:id/bridge/status` 与 `PUT /instances/:id/bridge/subscription`，降级不当错误页、`droppedFrames>0` 标红、空数组=订阅全部；③ `POST /business/batch` 流式进度（`fetch` 手写 SSE，不用 EventSource 以免 JWT 进 URL），>20 台走流式，断开≠取消。**未做**：业务链总览卡、manifest 原文抽屉、实例详情 `?tab=bridge` 深链。迁移与渲染用例已备（`audit_channel_migration_test.go`、`BridgeStatusPanel.dom.test.tsx`、`BridgeSubscriptionEditor.dom.test.tsx`、`BusinessBatchPanel.progress.dom.test.tsx`、`businessBatch.test.ts`） |
@@ -718,7 +718,7 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-610 | 开发环境自动发布，生产环境按完整变更单审批，支持重复事件去重、审批失效和审计追溯 [规格](specs/delivery-dashboard/spec.md) | P0 | 📋 计划·首期 |
 | FR-611 | MCP 排查只读诊断：节点/实例健康列表与实例问题摘要，复用 `observability.read`，联合任务/告警按需校验 `task.read` / `alert.read` [规格][s206] | P1 | ✅ 已交付 |
 | FR-612 | MCP 配置、文件、插件与密钥安全面：统一请求、能力/范围、审批、CAS、脱敏与一次性密钥揭示边界 [规格](specs/mcp-ops-governance/fr-612-security.md) | P1 | 🔨 开发中 |
-| FR-613 | 支持本机原生 Bot Worker，统一单体操作、批量行为、脚本、场景与命令调度的执行回执和失败诊断 [规格](specs/botworker-grpc/spec.md) | P1 | 🔨 开发中 |
+| FR-613 | 仅支持本机 Go mcbot，统一单体操作、批量行为、脚本、场景与命令调度的执行回执和失败诊断 [规格](specs/botworker-grpc/spec.md) | P1 | 🔨 开发中 |
 ### 范围外（后续版本，暂不纳入 V1）
 
 | 编号 | 需求 | 预计版本 |
@@ -733,7 +733,7 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 ## 5. 非功能需求（NFR）
 
 - **部署**：单二进制（go:embed 前端，ADR-005）；SQLite 零配置起步、MySQL 生产；运行态数据收口单一数据根（FHS，便携可迁移，ADR-010）。
-- **架构不变量**：三进程模型（Control Plane / Worker Node / Bot Worker）+ 固定通信协议（gRPC 节点间 / WS 终端 / stdin-stdout Bot IPC / 反向 WS 探针），见
+- **架构不变量**：三进程模型（Control Plane / Worker Node / Bot Worker）+ 固定通信协议（gRPC 节点间 / WS 终端 / 本机 gRPC Bot IPC / 反向 WS 探针），见
   `.claude/rules/architecture-invariants.md`，任何变更不得逾越。
 - **安全**：JWT 双 Token（15m access + 7d refresh）；WS 终端一次性 token；探针实例级 token（scope=plugin-bridge）；客户端分发使用 HTTPS + 拉取密钥鉴权 + sha256 完整性校验（ADR-054）+ L7 防护（ADR-023）；
   敏感信息经 `${ENV}` 注入不入库；破坏性操作二次确认 + 全程审计。
@@ -943,7 +943,7 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 |---|---|
 | Control Plane（控制面） | 唯一面向浏览器的 HTTP 入口 + 认证 / 调度 + gRPC 客户端池 + 内嵌前端静态文件 |
 | Worker Node | 节点侧 Go 进程：gRPC 服务端 + 进程管理 + WS 终端 + 指标采集 |
-| Bot Worker | Node.js 子进程：Mineflayer Bot + 行为引擎，stdin/stdout JSON IPC |
+| Bot Worker | Worker 按需启动的 Go mcbot，经本机 Unix socket 上的 gRPC 通信 |
 | ServerProbe | 游戏服内插件探针，反向 WS 连入本机 Worker；监控指标 + 业务对接 agent（ADR-016） |
 | 数据根 | 单一项目内 FHS 式运行态数据目录（bin/etc/opt/var/cache），便携可迁移（ADR-010） |
 | enrollment token | 新节点一次性、限时的准入凭据（一键安装，ADR-020） |

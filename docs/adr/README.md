@@ -14,11 +14,11 @@
 
 理解系统现状看 [`../ARCHITECTURE.md`](../ARCHITECTURE.md)（永远是当前真貌的综合），ADR 只在追问「当初为什么」时按需翻；**当前架构 = 未被取代的活跃集**，被取代的归档不打扰。当前生效的关键决策速查表见 [`.claude/rules/decision-alignment.md`](../../.claude/rules/decision-alignment.md)。
 
-当前 Bot Worker 分发与节点依赖根决策见 [ADR-072](072-managed-node-package-root.md)；它完整取代 ADR-070，同时保留 CP 内嵌、自愈物化与 ESM 链接模型。
+当前 Bot Worker 由节点按需启动 Go mcbot，见 [ADR-120](120-native-bot-worker.md)。
 
 ## 索引（最近新增）
 
-- [ADR-118](118-native-bot-worker.md) Bot Worker 本机双传输与编排回执
+- [ADR-120](120-native-bot-worker.md) 原生 Bot Worker、本机 gRPC 与编排回执
 - [ADR-117](117-github-config-source.md) 控制面只读观测 GitHub 配置源（仓库/分支提交观测、轮询与签名通知、失败保留与修订 CAS）
 - [ADR-115](115-motion-system-and-magicui.md) 动效体系与 Magic UI 源码集成（源码集成 effects、统一 motion token、reduced-motion 降级）
 - [ADR-114](114-version-derived-from-git-tag.md) 版本号由 Git tag 派生，源码不保存人工维护的版本号（**取代 ADR-065**：改为 `git describe` 派生，去掉「重开开发窗口」的人工 bump；沿用 ADR-108 的 metadata 单点消费）

@@ -8,7 +8,7 @@ JianManager 是一个面向中小型游戏服务器运营商的多节点管理�
 
 - **后端**: Go 1.22+, Gin, GORM, gRPC
 - **前端**: React 19, Vite 6, shadcn/ui, TailwindCSS, TanStack Query, Zustand
-- **Bot**: Node.js 20+, Mineflayer, stdin/stdout JSON IPC
+- **Bot**: Go mcbot，由 Worker 在本机按需启动
 - **数据库**: SQLite(dev) / MySQL(prod)
 - **通信**: gRPC (Control Plane ↔ Worker), WebSocket (浏览器 ↔ Worker), Unix Socket (Worker ↔ Daemon)
 
@@ -36,7 +36,7 @@ Bug 修复:    /sdd-fix-bug
 ## 关键约束
 
 - **三进程模型**: Control Plane / Worker Node / Bot Worker，进程边界不可逾越
-- **通信协议**: gRPC（节点间）、WS（终端直连）、stdin/stdout JSON（Bot IPC）
+- **通信协议**: gRPC（节点间）、WS（终端直连）、Unix socket 上的 gRPC（Bot IPC）
 - **文档演进**: PRD 增量+状态、ARCHITECTURE/API 原地更新、ADR 只追加不删
 - **提交规范**: 中文描述，Conventional Commits，禁止 AI 签名
 
@@ -53,7 +53,7 @@ internal/               # Go 内部包（第一方 Go 库，Go 原生形态留�
 proto/                  # Protobuf 定义
 packages/               # 第一方 JS 库（pnpm workspace）
   ui/                   #   @jianmanager/ui 共享组件/token/charts
-bot-worker/             # Node.js Bot Worker（npm 自管，不入 workspace）
+  jm-npm/              # Go jm 客户端的 npm 分发包（不入 workspace）
 third_party/            # vendored 子模块（ServerProbe）
 docs/                   # 文档
 .claude/rules/          # SDD 规则

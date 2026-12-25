@@ -1826,10 +1826,10 @@
 
 ## Bot
 
-发压节点默认使用 Node.js 引擎。原生 mcbot 的启用方式、行为配置与各级回执见 [本机 Bot Worker 契约](specs/botworker-grpc/api.md)。两种引擎均通过原有 Worker 访问，管理台不直接连接子进程。
+发压节点使用 Go mcbot 引擎。行为配置与各级回执见 [本机 Bot Worker 契约](specs/botworker-grpc/api.md)，管理台不直接连接子进程。
 
 ### GET /api/v1/bots/load-nodes
-- **描述**: 查询目标实例可使用的 Bot 发压节点容量摘要（FR-351 / ADR-074）。目标实例只决定权限与被测对象，返回节点是实际运行 Mineflayer 的候选 Worker
+- **描述**: 查询目标实例可使用的 Bot 发压节点容量摘要（FR-351 / ADR-074）。目标实例只决定权限与被测对象，返回节点是实际运行 mcbot 的候选 Worker
 - **关联 FR**: FR-351
 - **权限**: `bot:read`，并须具备目标实例读取权限；无权实例按 404 隐藏存在性
 - **Query**: `instanceId`（必填，正整数）
@@ -2005,12 +2005,12 @@
 - **错误**: 409 `BOT_FLEET_MANAGED`（Bot 的 `loadBatchId` 或 `stressSessionId` 非空，由 Fleet 场景账本管理，禁止旧行为接口修改）；500 `INTERNAL_ERROR`（Worker 委托或 DB 更新失败，DB 行为保持原值）
 
 ### POST /api/v1/bots/:id/command
-- **描述**: 向 Bot 下发聊天/控制命令（链路：CP → Worker SendBotCommand → bot-worker send-command IPC → Mineflayer chat）
+- **描述**: 向 Bot 下发聊天/控制命令（链路：CP → Worker SendBotCommand → mcbot SendCommand）
 - **关联 FR**: FR-009
 - **权限**: `bot:manage`（且须可访问该 Bot 所属实例所在组）
 - **请求**: `{ "command": "/tp 0 64 0" }`
-- **响应**: `200 { "message": "已发送" }`；表示 Worker 已接受并写入 `send-command` IPC，不代表 Bot Worker 已调用 `bot.chat`，也不证明服务器接受、权限通过或产生业务效果
-- **错误**: 400 `INVALID_REQUEST`（缺 command）；404 `NOT_FOUND`（Bot 不存在/无权访问）；503 `COMMAND_FAILED`（Worker 未连接或 IPC 委托失败）。当前端点不等待 Bot Worker 执行回执，`bot.chat` 同步抛错不会回传到本次 HTTP 请求
+- **响应**: `200 { "message": "已发送" }`；mcbot 已确认发送，不证明游戏服接受、权限通过或业务生效。
+- **错误**: 400 `INVALID_REQUEST`（缺 command）；404 `NOT_FOUND`（Bot 不存在或无权访问）；503 `COMMAND_FAILED`（Worker 未连接、gRPC 调用失败或 mcbot 拒绝）。
 
 ### POST /api/v1/bots/stress-sessions
 - **描述**: 创建持久化 Bot 压测会话；FR-352 在原端点加性支持 Scenario V2，**不新增独立场景 HTTP endpoint**。
@@ -2052,7 +2052,7 @@
   - `count`: 范围保持 `1..5000`，FR-274 真实验收固定使用 50。
   - `namePrefix`: 必填，启动时生成 Bot 名称前缀，形如 `load-001`。
   - `config`: 保持现有 Bot 连接配置 JSON。
-  - `scenario`: 可选；可直接提交 Scenario V2 JSON 对象，也可提交包含 JSON 或 YAML 的字符串。Control Plane 将两种输入规范为同一节点树，严格拒绝顶层、cohort、动作及嵌套结构中的未知字段，再解码到同一 DTO 并执行同一 validator；JSON/YAML 的同类字段错误返回相同叶子 `path`。每个 cohort 必须恰有一个 `roam_in_area` 或 `attack_until` 持续动作标记 `observationStep:true`。`attack_until` 可加性使用 `selector.priority:"random"`、`searchArea`、`respawn:{maxAttempts,retryBackoffMs,timeoutMs}` 与 `stop.minClientAttackAttempts`；后者只核验 Mineflayer 客户端攻击调用次数，不证明服务端伤害或击杀。`bot_op` 仅由原生 mcbot 运行时执行：`op` 匹配 `[a-z][a-z0-9_-]{0,63}`，`args` 为不超过 64 KiB 的 JSON 对象，具体字段由运行时严格校验；Node bot-worker 会以未实现动作失败。`legacy_behavior` 仅供 V1 内部转换，HTTP 新建 V2 不接受。`scenario` 与 `orchestrationYaml` 不可同时提交。
+  - `scenario`: 可选；可直接提交 Scenario V2 JSON 对象，也可提交包含 JSON 或 YAML 的字符串。Control Plane 将两种输入规范为同一节点树，严格拒绝顶层、cohort、动作及嵌套结构中的未知字段，再解码到同一 DTO 并执行同一 validator；JSON/YAML 的同类字段错误返回相同叶子 `path`。每个 cohort 必须恰有一个 `roam_in_area` 或 `attack_until` 持续动作标记 `observationStep:true`。`attack_until` 可加性使用 `selector.priority:"random"`、`searchArea`、`respawn:{maxAttempts,retryBackoffMs,timeoutMs}` 与 `stop.minClientAttackAttempts`；后者只核验 mcbot 客户端攻击调用次数，不证明服务端伤害或击杀。`bot_op` 由 mcbot 执行：`op` 匹配 `[a-z][a-z0-9_-]{0,63}`，`args` 为不超过 64 KiB 的 JSON 对象，具体字段由运行时严格校验。`legacy_behavior` 仅供 V1 内部转换，HTTP 新建 V2 不接受。`scenario` 与 `orchestrationYaml` 不可同时提交。
   - `behavior`: `scenario` 与 `orchestrationYaml` 都为空时必填；提交 Scenario V2 时响应中的 `behavior` 为 `scenario_v2`。
   - `target`: 可选；仅旧单 `behavior` 模式（未提供 `scenario` / `orchestrationYaml` / `commandSchedule`）生效，随会话落账并写入兼容快照：`follow` 为玩家名，`patrol` / `guard` 为分号分隔坐标点。`orchestrationYaml` 各阶段自带 `target` 时以阶段配置为准。
   - `orchestrationYaml`: FR-274/V1 兼容字段；非空时必须通过旧 YAML 编排校验，CP 会尽力转换为兼容 Scenario V2 snapshot，转换失败仍保留原编排行为。
@@ -2254,10 +2254,10 @@
 - **CP → Worker `BotAssignment`**：`cohort_key` 固定该 Bot 的分组；`scenario_json` 为规范信封 `{ "seed": int64, "botOrdinal": int, "runDeadlineUnixMs": int64, "scenario": { "key": string, "steps": [...] } }`。`botOrdinal` 按会话与 Bot UUID 稳定恢复，重试/重放不重新抽 cohort；`runDeadlineUnixMs` 以该 Bot 冻结的 `max(session.startedAt, connectNotBefore)` 加所属 cohort 完整有界场景预算计算，覆盖所有前置 step、重试/退避和完整 observation。该信封参与 `config_hash`，Worker/Bot Worker 不解析 YAML。
 - **Bot Worker → Worker → CP**：Node IPC `action-event` 映射到 `StreamBotFleetEvents.action_event`，携 `botUuid/sessionUuid/generation/actionRunId/stepId/attempt/status/errorCode/message/correlationToken/resultJson/durationMs/observedAtUnixMs`。V2 `correlationToken` 必须非空且为 UUID；非法 start、finish、barrier 不落账。CP `ActionResultService` 按执行节点、会话、Bot 与 desired generation 强校验，以 `actionRunId` 幂等写 running 和首个终态。Worker 在当前进程内维护 60,000 条上限的有界压缩 action journal：按 action identity 只保留最新 running/waiting 或首个 terminal，terminal 替代非终态，覆盖 50 Bot × 100 step × 10 attempt 的 50,000 合法 identities 并保留 20% 余量；新 Fleet 订阅按接收序号 replay 后再接 live。该 journal 不落盘；Worker 进程重启后 Bot 集合由 CP desired-state reconcile 恢复（FR-365）。
 - **CP → Worker → Bot Worker**：`SignalBotActions` / IPC `signal-actions` 每批最多 100 条，信号携 `signalId/botUuid/sessionUuid/generation/actionRunId/stepId/type/correlationToken/payloadJson/observedAtUnixMs`，逐项返回 accepted/skipped/error。`ActionSignalRouter` 每 500 项批量查询等待动作，按节点最多 16 路并发、节点内每 100 项分块，只投递与当前 running 动作完整关联的信号；receipt 保持原输入顺序，重试复用稳定 `signalId`。屏障内部信号类型为 `barrier-release`（payload=`{round,releaseAtUnixMs}`）与 `barrier-fail`（payload=`{round,failAtUnixMs}`）；二者均复用既有字符串 `type`/JSON payload，不新增 proto 枚举或字段。CP 首次 scope 冻结唯一 deadline，并按 `min(1s, timeoutBudget/4, remaining)` 动态 lead 在 deadline 前投递；Bot Worker 对 deadline 同毫秒的已接收屏障动作优先于通用 timeout，`barrier-fail` 最终上报 `timed_out/BARRIER_TIMEOUT`。
-- **CP → Worker → Bot Worker（FR-369）**：`ApplyBotCommandSchedules` 每批最多 100 项，下发 CP 已展开 occurrence plan（含 `durationMs/jitterMs/occurrences[commandId,occurrence,declarationIndex,baseAtMs,jitterOffsetMs,actionRunId,command]`）与 `start.mode=absolute|barrier`、`runDeadlineUnixMs`、`jitterSeed`、`skipOccurrences`；`ReleaseBotCommandSchedules` 以共同 `releaseAtUnixMs` 启动 prepared 命令计划；`CancelBotCommandSchedules` 下发 `unresolvedOccurrences` 用于无活动计划/tombstone 时的合成 cancelled。Worker 派生稳定 IPC requestId = `UUIDv5(requestId, "apply|release|cancel" + NUL + botUuid + NUL + generation + NUL + scheduleRunId)`，Bot Worker 集中 scheduler 每个 `scheduleRunId` 维护唯一 plan：occurrence 已发立即写入 sent，未开始 occurrence 在取消时立即写 cancelled，正在执行的同步 `bot.chat` 不强制中断。`command-schedule-result` 经 Worker 映射为既有 `BotActionEvent`（`sent→succeeded`、`failed/timed_out/cancelled` 原样透传错误码），最终仍只经 `StreamBotFleetEvents.action_event` 回传并经 ActionResultService 首终态胜出。
+- **CP → Worker → Bot Worker（FR-369）**：`ApplyBotCommandSchedules` 每批最多 100 项，下发 CP 已展开 occurrence plan（含 `durationMs/jitterMs/occurrences[commandId,occurrence,declarationIndex,baseAtMs,jitterOffsetMs,actionRunId,command]`）与 `start.mode=absolute|barrier`、`runDeadlineUnixMs`、`jitterSeed`、`skipOccurrences`；`ReleaseBotCommandSchedules` 以共同 `releaseAtUnixMs` 启动 prepared 命令计划；`CancelBotCommandSchedules` 下发 `unresolvedOccurrences` 用于无活动计划/tombstone 时的合成 cancelled。Worker 派生稳定 IPC requestId = `UUIDv5(requestId, "apply|release|cancel" + NUL + botUuid + NUL + generation + NUL + scheduleRunId)`，Bot Worker 集中 scheduler 每个 `scheduleRunId` 维护唯一 plan：occurrence 已发立即写入 sent，未开始 occurrence 在取消时立即写 cancelled，正在执行的同步发送不强制中断。`command-schedule-result` 经 Worker 映射为既有 `BotActionEvent`（`sent→succeeded`、`failed/timed_out/cancelled` 原样透传错误码），最终仍只经 `StreamBotFleetEvents.action_event` 回传并经 ActionResultService 首终态胜出。
 - **动作终态错误码**：`CONNECT_TIMEOUT`、`CONNECT_ENDED`、`PATHFINDER_UNAVAILABLE`、`PATH_NOT_FOUND`、`MOVE_TIMEOUT`、`TARGET_NOT_FOUND`、`ATTACK_ASSERTION_UNMET`、`ATTACK_ACTIVITY_UNMET`、`RESPAWN_LIMIT_EXCEEDED`、`PROBE_EVENT_TIMEOUT`、`BARRIER_TIMEOUT`、`ACTION_CANCELLED`、`ACTION_INTERNAL_ERROR`。其中 `ATTACK_ASSERTION_UNMET` 表示 `attack_until` 截止时可信伤害/击杀/事件或证据窗口断言未满足；`ATTACK_ACTIVITY_UNMET` 只表示本地攻击调用次数未达配置下限；二者均不得记为成功。
 - **模板绑定边界**：`tower-defense-core-v1` 是内部纯数据预设，不构成新 HTTP 模板端点；调用方必须提供安全 `RoomKey`，构建期把 `{{roomKey}}` 烘焙进进房命令并保留运行期 `{{correlationToken}}`。通用 Scenario V2 当前没有 roomKey 值来源，因此提交未绑定 `{{roomKey}}` 返回 422 `BOT_LOAD_SCENARIO_INVALID`，而不是下发后才失败。
-- **成功边界**：`send_command` 调用 `bot.chat` 且未同步抛错即为命令动作成功；调用前路由、IPC、参数处理失败或调用同步抛错仍为动作失败。ServerProbe/业务事件只可作为独立观测，不改变该结果。
+- **成功边界**：`send_command` 由客户端确认发送即为命令动作成功；路由、gRPC、参数处理或客户端发送失败仍为动作失败。ServerProbe/业务事件只可作为独立观测，不改变该结果。
 - **真机边界**：FR-352 自动化完成不代表真 MC/pathfinder 或 500 Bot 真机通过；通用 `command_schedule` 与集中调度扩展由 FR-369 实施（已交付自动校验与 Bot Worker 集中 scheduler；500 Bot 真机由后续版本验证）。
 
 ---
@@ -2775,7 +2775,7 @@
   - JDK 引用由实例绑定真实推导：`instances.jdk_id`（直接绑定，`binding=direct`）或 `instances.java_major_version`（按 Java 大版本绑定，解析到同节点同大版本中 id 最大者，`binding=major`）；跨节点不串台
   - 制品当前不持久化「实例↔制品」连接（FR-045 消费侧 `ref_count` 为占位，见 ADR-011），故制品区给「按类型」占用/去重/冷热 + 既有 `refCount`，不臆造实例连接
   - `client-file` 制品沿用 `metadata` JSON 暴露客户端相对路径/codec（如 `path`、`targetPath`、`codec`），前端据此展示 OTA 文件来源
-  - `runtimes` 多运行时矩阵（FR-301）：`type=jdk` 行来自 `node_jdks`（`name`=厂商，含引用实例）；其它类型（nodejs / python 预留）来自 `node_runtimes`——当前无「实例↔非 JDK 运行时」引用消费者，`instances` 恒空 / `refCount` 恒 0（不臆造）
+  - `runtimes` 多运行时矩阵（FR-301）：`type=jdk` 行来自 `node_jdks`（`name`=厂商，含引用实例）；历史扩展类型来自 `node_runtimes`——当前无「实例↔非 JDK 运行时」引用消费者，`instances` 恒空 / `refCount` 恒 0（不臆造）
   - `runtimeSyncs` 每节点上次库存同步状态（源自 `nodes.runtime_synced_at`，JDK `syncFromWorker` 成功即刷新；`syncedAt=null`=从未同步）；顶层 `syncedAt` = 各节点最大值
 - **权限**: 平台管理员；未登录返回 401，普通成员返回 403，均不返回聚合数据
 - **响应 200**:
@@ -3070,92 +3070,49 @@
 
 ### 节点运行时库（FR-298）
 
-> 运行时泛化管理：JDK 沿用 `node_jdks` 与既有 `/nodes/:id/jdks` 全链路**不动**；本组端点提供
-> **统一 Runtime 视图**（node_jdks(type=jdk) + node_runtimes 读侧拼装）、**扫描发现**（Worker
-> `ScanRuntimes` 扫常见安装路径）、**一键安装**（FR-299，首批 Node.js）与**泛化登记/删除**。
-> 仅平台管理员；扫描/登记/安装/删除写审计（`node.runtime.scan` / `node.runtime.register` /
-> `node.runtime.install` / `node.runtime.delete`，中英翻译在 `audit.actions.*`）。
+> 仅提供 JDK 查询、扫描、探测、登记与删除。旧版 Node.js 安装、包管理器和全局包端点已退役，节点不会执行 npm。跨节点资产页的历史登记只读。
 
 #### GET /api/v1/nodes/:id/runtimes
 - **描述**: 统一 Runtime 视图。JDK 部分复用 JDK List 的 `syncFromWorker` 容忍语义（同步失败仍回 DB 数据）；排序 type 升序（jdk 在前）→ major 降序。
 - **关联 FR**: FR-298
 - **权限**: 平台管理员
-- **响应**: `[{ "id", "nodeId", "type": "jdk|nodejs|python", "name": "Temurin|Node.js 22", "majorVersion", "version", "arch", "path", "managed", "createdAt" }]`（`id` 按 `type` 归属各承载表，增删须带 type）
+- **响应**: `[{ "id", "nodeId", "type": "jdk", "name": "Temurin", "majorVersion", "version", "arch", "path", "managed", "createdAt" }]`（`id` 按 `type` 归属各承载表，增删须带 type）
 - **错误码**: `404 NOT_FOUND`（节点不存在）
 
 #### POST /api/v1/nodes/:id/runtimes/scan
 - **描述**: 代理 Worker `ScanRuntimes` 扫描常见安装路径回候选列表。Worker 侧托管根下候选标 `alreadyRegistered`，CP 再按 DB 已登记 (type,path) 补标（重复扫描已入库项即标出）。路径不存在/探测失败静默跳过。
 - **关联 FR**: FR-298
 - **权限**: 平台管理员
-- **请求体**: `{ "types": ["jdk", "nodejs"] }`（可空/省略 = 全部可扫描类型）
+- **请求体**: `{ "types": ["jdk"] }`（可空/省略 = 全部可扫描类型）
 - **响应**: `{ "candidates": [{ "type", "vendor", "version", "majorVersion", "arch", "path", "alreadyRegistered" }] }`
 - **审计**: `node.runtime.scan`（detail 含 types 与候选数）
 - **错误码**: `422 BUSINESS_ERROR`（未知扫描类型）；`503 NODE_OFFLINE`；`404 NOT_FOUND`；`502 WORKER_ERROR`
 
 #### POST /api/v1/nodes/:id/runtimes/probe
-- **描述**: 代理 Worker `ProbeRuntime` 探测**指定路径**上的运行时（jdk/nodejs）并读出版本候选。扫描（scan）只在常见安装路径里找，装到自定义路径的运行时扫不到；登记接口又要求手填版本号——本端点让用户只给路径、由节点现场执行 `java -version` / `node --version` 读出真实版本。**探测失败不是 RPC 错误**：路径不存在、不是该类型运行时、执行失败都返回 `200 { valid: false, error }`，界面直接展示原因；只有节点失联/传输失败才是错误码路径。`path` 可传 home 目录或可执行文件（jdk=`bin/java` 所在 home 或 java 本身，nodejs=node 可执行文件），传目录时 Worker 按类型拼可执行文件。
+- **描述**: 由 Worker 读取 JDK 目录或 Java 可执行文件的版本信息。探测失败返回 `200 { valid: false, error }`，不等于节点失联。
 - **关联 FR**: FR-572
 - **权限**: 平台管理员
-- **请求体**: `{ "type": "jdk|nodejs", "path": "/opt/my-runtime" }`（`type`/`path` 去空白后必填）
+- **请求体**: `{ "type": "jdk", "path": "/opt/my-runtime" }`（`type`/`path` 去空白后必填）
 - **响应**: `200 { "valid": true, "candidate": { "type", "vendor", "version", "majorVersion", "arch", "path", "alreadyRegistered" } }` 或 `200 { "valid": false, "error": "<失败原因>" }`
 - **审计**: `node.runtime.probe`（detail 含 nodeId/type/path/valid）
 - **错误码**: `400 INVALID_REQUEST`（缺 type/path）；`404 NOT_FOUND`；`503 NODE_OFFLINE`；`502 WORKER_ERROR`
 
 #### POST /api/v1/nodes/:id/runtimes
-- **描述**: 泛化登记运行时。`type=jdk` **转发现有 JDK 登记链路**（落 `node_jdks`，需 `vendor`+`majorVersion`）；其它已知类型（nodejs / python 预留）落 `node_runtimes`（`name` 缺省自动生成如 "Node.js 22"）。未知类型拒绝。
+- **描述**: 登记 JDK，沿用 `node_jdks` 写入链路。
 - **关联 FR**: FR-298
 - **权限**: 平台管理员
-- **请求体**: `{ "type": "nodejs", "name": "Node.js 22", "vendor": "", "majorVersion": 22, "version": "22.17.0", "arch": "x64", "path": "/usr/local/bin/node", "managed": false }`（`type`/`version`/`path` 必填）
+- **请求体**: `{ "type": "jdk", "vendor": "Temurin", "majorVersion": 21, "version": "21.0.4", "arch": "x64", "path": "/opt/jdks/temurin-21", "managed": false }`
 - **响应**: `201 Created` 统一视图行（同 GET 元素结构）
 - **审计**: `node.runtime.register`
 - **错误码**: `422 BUSINESS_ERROR`（未知类型 / 同 node+type+path 重复登记 / JDK 缺 vendor 或 majorVersion）；`404 NOT_FOUND`；`400 INVALID_REQUEST`
 
-#### POST /api/v1/nodes/:id/runtimes/install
-- **描述**: 异步一键安装运行时（首批仅 `type=nodejs`）。CP 建任务（任务中心 kind=`runtime_install`，复用 jdk_install 异步模式）→ 下发 Worker `InstallRuntime`（携带 `task_id` 与平台设置 `runtime.mirror.nodejs` 生效值）→ Worker 启动即返回 → **202 + taskId**。Worker 经 `<mirror>/index.json` 解析该 major 最新版下载便携归档到托管目录 `opt/runtimes/nodejs-<major>/`（停滞看门狗/残骸自愈语义齐平 FR-290/291）；终态经心跳落 `node_runtimes`（managed=true）+ 站内信。`arch` 可空（节点按本机推导），别名归一为 nodejs 命名（`amd64→x64`、`aarch64→arm64`，与 adoptium 归一表分派不共用），未知 arch 明确 422（FR-289 语义齐平）。
-- **关联 FR**: FR-299
-- **权限**: 平台管理员
-- **请求体**: `{ "type": "nodejs", "major": 22, "arch": "x64" }`（`type`/`major` 必填，`arch` 可空）
-- **响应**: `202 Accepted` `{ "taskId": "<uuid>", "task": { … } }`（新受理）；同节点同参数任务在途时幂等复用，返回 `200 OK` 并带 `"reused": true`（FR-570，语义同 JDK 安装）
-- **审计**: `node.runtime.install`（detail 含 type/major/arch/taskId）
-- **错误码**: `422 BUSINESS_ERROR`（不可安装类型 / 未知 arch / 非正 major）；`503 NODE_OFFLINE`；`404 NOT_FOUND`；`409 TASK_EXCLUSIVE_BUSY`（异参同类任务在途，带 `existingTask` 占用者，FR-570）；`502 WORKER_ERROR`（下发失败/Worker 拒绝）
-
 #### DELETE /api/v1/nodes/:id/runtimes/:rid?type=
-- **描述**: 删除运行时。`type` **必带**（定位承载表）：`type=jdk` 走现有 JDK 删除链路（占用守卫 + 托管连文件语义不变）；其它类型语义对齐 JDK（FR-299）——**托管的（managed=true）先经 Worker `RemoveRuntime` 删除托管目录**（归一顶层清理，FR-292；Worker 拒绝时记录保留、返回 502），再删 `node_runtimes` 记录；外部登记的只删记录、不动磁盘文件。
-- **关联 FR**: FR-298 / FR-299
+- **描述**: 仅接受 `type=jdk`，沿用 JDK 占用守卫与托管目录删除语义。
+- **关联 FR**: FR-298
 - **权限**: 平台管理员
 - **响应**: `{ "message": "已删除" }`
 - **审计**: `node.runtime.delete`
 - **错误码**: `400 INVALID_REQUEST`（缺 type）；`409 JDK_IN_USE`（jdk 被实例占用，附 `instances`）；`404 NOT_FOUND`；`422 BUSINESS_ERROR`（未知类型）；`502 WORKER_ERROR`（托管删除下发失败/被拒）
-
-#### GET /api/v1/nodes/:id/pm-config
-- **描述**: 读取节点包管理器与 registry 配置（FR-306）：DB 偏好（pm）+ registry 列表（**token 脱敏**，`tokenMasked` 标识有无凭据）+ Worker 报告的 corepack 可用性/已激活 PM 版本/托管 node 路径（节点离线时 Worker 侧字段留空，配置本身仍可看）。
-- **关联 FR**: FR-306　·　**权限**: 平台管理员
-- **响应**: `200 { pm, corepackAvailable, pmVersion, nodeBin, registries: [{name,url,scope,token,tokenMasked}] }`
-
-### GET /api/v1/nodes/:id/packages
-- **描述**: 列出节点托管全局目录（`<数据根>/opt/runtimes/global`）已装包，含 outdated 可更新标记（best-effort）；PM 取节点 FR-306 配置偏好
-- **权限**: 平台管理员
-- **响应**: `200 { pm, packages:[{name,version,latest?}] }`；`503 NODE_OFFLINE`
-- **关联 FR**: FR-307 | **Spec**: `docs/specs/node-package-management/`
-
-### POST /api/v1/nodes/:id/packages
-- **描述**: 异步安装/升级全局包（任务中心 202 语义；version 空=latest，升级=对已装包再装 latest）。审计 `node.pkg.install`
-- **权限**: 平台管理员
-- **请求**: `{ "name":"mineflayer", "version":"" }`
-- **响应**: `202 { taskId, task }`（新受理）；同参数任务在途时幂等复用返回 `200` 带 `"reused": true`（FR-570）；异参同类任务在途 `409 TASK_EXCLUSIVE_BUSY` 带 `existingTask`；`503 NODE_OFFLINE`；`422`
-- **关联 FR**: FR-307
-
-### DELETE /api/v1/nodes/:id/packages?name=<pkg>
-- **描述**: 卸载全局包（同步；包名经 query——`@scope/name` 含斜杠不入路径）。审计 `node.pkg.remove`
-- **权限**: 平台管理员
-- **响应**: `200`；`503 NODE_OFFLINE`；`422`
-- **关联 FR**: FR-307
-
-#### PUT /api/v1/nodes/:id/pm-config
-- **描述**: 设置节点 PM 偏好与 registry（FR-306）。pm ∈ npm/pnpm/yarn（pnpm/yarn 经托管 Node 的 **corepack enable** 激活，失败明确报错）；registry 写节点**托管 .npmrc**（`<数据根>/opt/runtimes/.npmrc`，原子写；默认源 `registry=`、`@scope:registry=`、凭据 `_authToken` 行）。**掩码 token 保存语义**（同 proxy.url）：回传掩码/空 = 沿用旧 token，明文 = 更新。Worker 成功才落库。
-- **权限**: 平台管理员　·　**审计**: `node.pm.config`
-- **请求**: `{ "pm":"pnpm", "registries":[{"url":"https://registry.npmmirror.com"},{"scope":"myco","url":"https://npm.myco.com","token":"..."}] }`
-- **响应**: `200`（同 GET 视图）；`503 NODE_OFFLINE`；`422 BUSINESS_ERROR`（pm/registry 校验失败、corepack 不可用等）
 
 ### 节点出站代理（FR-185，见 ADR-043）
 
@@ -3777,7 +3734,6 @@ CP 侧路由与前端「手动导入归档」对话框均已删除。
     "editable": [
       { "key": "log.level", "value": "info", "editable": true, "sensitive": false, "overridden": false, "effectiveImmediately": true },
       { "key": "jdk.mirror.temurin", "value": "https://api.adoptium.net", "editable": true, "sensitive": false, "overridden": false, "effectiveImmediately": false },
-      { "key": "runtime.mirror.nodejs", "value": "https://nodejs.org/dist", "editable": true, "sensitive": false, "overridden": false, "effectiveImmediately": false },
       { "key": "graceful_stop.timeout", "value": "30s", "editable": true, "sensitive": false, "overridden": false, "effectiveImmediately": false },
       { "key": "backup.retention_days", "value": "14", "editable": true, "sensitive": false, "overridden": false, "effectiveImmediately": false },
       { "key": "proxy.url", "value": "http://127.0.0.1:7890", "editable": true, "sensitive": true, "overridden": true, "effectiveImmediately": true },
@@ -3796,12 +3752,11 @@ CP 侧路由与前端「手动导入归档」对话框均已删除。
 - **描述**: 写入一批白名单配置覆盖。非白名单键或值不合法时整体拒绝（422）且不落库；成功后返回更新后的最新视图。设置页按外观、日志、运行时、网络、备份、邀请邮件、安全 / 系统共 **7 类**展示；是否立即改变 CP 行为以每项 `effectiveImmediately` 与下列生效链路为准，不能泛化为所有白名单项无条件热生效
 - **权限**: 平台管理员
 - **关联 FR**: FR-063
-- **可写白名单键**: `log.level`（debug|info|warn|error）、`debug.mode`（true|false）、`jdk.mirror.temurin` / `jdk.mirror.corretto` / `jdk.mirror.zulu`、`runtime.mirror.nodejs`（FR-299）、`graceful_stop.timeout`（Go duration 文本）、`backup.retention_days`（非负整数）、`proxy.url`（network 类，敏感，FR-185）、`proxy.no_proxy`（network 类，FR-185）、`instance_reverse_reconcile.grace_period` / `instance_reverse_reconcile.auto_dispose`（FR-326）、`platform.public_base_url`、`invite.smtp.host` / `invite.smtp.port` / `invite.smtp.username` / `invite.smtp.password` / `invite.smtp.from`（FR-405）、`github.token`（network 类，敏感，FR-409）、`oauth.auth_code_ttl` / `oauth.access_token_ttl` / `oauth.refresh_token_ttl` / `approval.ticket_ttl` / `jwt.access_ttl` / `jwt.refresh_ttl`（凭证与审批有效期，正 Go duration ≤365 天，默认 `60s` / `1h` / `720h` / `24h` / `15m` / `168h`）
+- **可写白名单键**: `log.level`（debug|info|warn|error）、`debug.mode`（true|false）、`jdk.mirror.temurin` / `jdk.mirror.corretto` / `jdk.mirror.zulu`、`graceful_stop.timeout`（Go duration 文本）、`backup.retention_days`（非负整数）、`proxy.url`（network 类，敏感，FR-185）、`proxy.no_proxy`（network 类，FR-185）、`instance_reverse_reconcile.grace_period` / `instance_reverse_reconcile.auto_dispose`（FR-326）、`platform.public_base_url`、`invite.smtp.host` / `invite.smtp.port` / `invite.smtp.username` / `invite.smtp.password` / `invite.smtp.from`（FR-405）、`github.token`（network 类，敏感，FR-409）、`oauth.auth_code_ttl` / `oauth.access_token_ttl` / `oauth.refresh_token_ttl` / `approval.ticket_ttl` / `jwt.access_ttl` / `jwt.refresh_ttl`（凭证与审批有效期，正 Go duration ≤365 天，默认 `60s` / `1h` / `720h` / `24h` / `15m` / `168h`）
 - **各项生效方式**（FR-063 / FR-185 / FR-225 / FR-326）：
   - `log.level`：`effectiveImmediately=true`，落库即在 CP 内切换（slog LevelVar）
   - `debug.mode`：`effectiveImmediately=true`，开启时切换 CP 日志与 Gin debug 模式；关闭时恢复 `log.level` 基线与 Gin release 模式
   - `jdk.mirror.*`：安装 JDK 时 CP 取生效值经 `InstallJDK.mirror_base` 下发 Worker，影响下载源
-  - `runtime.mirror.nodejs`（FR-299）：安装 Node.js 时 CP 取生效值经 `InstallRuntime.mirror_base` 下发 Worker（默认官方 `https://nodejs.org/dist`，可换 npmmirror 等）
   - `graceful_stop.timeout`：启动实例时 CP 取生效值经 `CreateInstance.graceful_stop_timeout_seconds` 下发 Worker→wrapper；对设置变更后**新启动**的实例生效，已运行实例保留启动时的值
   - `backup.retention_days`：CP 后台巡检（约每小时一轮）裁剪 `createdAt` 早于 N 天的备份；`≤0` 不裁剪；被未超期增量子链引用的全量基跳过以保链可恢复
   - `proxy.url` / `proxy.no_proxy`（FR-185/ADR-043）：`effectiveImmediately=true`，落库即重建 CP 出站持有者（CP 自身下载立即走新代理）；`proxy.url` 敏感，回显脱敏（含凭据时仅 `scheme://host:port`），非法地址（非 http/https/socks5 / 不可解析）整体拒绝（422）。此全局值同时作为各节点默认代理（节点页可覆盖），优先级 settings DB > control-plane.yml > env

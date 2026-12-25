@@ -4,7 +4,7 @@
 
 ## 1. 开发环境
 
-- Go **1.26.2** · Node.js **22**（Bot Worker 与受管节点运行时最低 `22.13.0`）· pnpm（经 `corepack enable` 激活）· [go-task](https://taskfile.dev)
+- Go **1.26.2** · Node.js **22**（前端构建和 jm 分发工具）· pnpm（经 `corepack enable` 激活）· [go-task](https://taskfile.dev)
 - 发布 workflow 固定使用 Go 1.26.2 / Node.js 22 / JDK21；本地发版构建除上述工具外还需满足探针与客户端更新器的 Java 构建条件。
 
 ```bash
@@ -16,7 +16,7 @@ task dev:mock   # 前端 mock 模式（MSW 假后端，无需真后端）
 task test       # Go + 前端全部测试
 task lint       # go vet + tsc + eslint
 task web:e2e    # Playwright 真浏览器整站 E2E
-task dist       # 前端 + Bot Worker + 全部内嵌资产 + 四个发布二进制
+task dist       # 前端 + 全部内嵌资产 + 四个发布二进制
 ```
 
 ### E2E 前置：清掉 `DISPLAY`（SSH / X11 转发环境）
@@ -58,8 +58,8 @@ CI 的 runner 不带 `DISPLAY`，因此**该问题只在本地出现，CI 恒为
 - **短分支命名**：`feature/*`（新功能）、`fix/*`（修 bug）、`refactor/*`（重构）、`hotfix/*`（线上紧急修复，从发布 tag 切出）、`docs/*`、`chore/*`；分支从最新 `master` 切出，生命周期尽量短，合入后立即删除。
 - **合并方式**：一律 **squash merge**（仓库设置已锁定：`allow_squash_merge=true`、`allow_merge_commit=false`、`allow_rebase_merge=false`，详见 [`.claude/rules/git-privacy-and-merge.md`](../.claude/rules/git-privacy-and-merge.md) §2）；PR 提交前清理 WIP / `fixup!` 提交；一个 commit 只做一件事，不混合 `feat` / `fix` / `refactor`；禁止 squash 多意图 PR；禁止「整版本一个大提交」；合并后删除源分支。
 - **回滚**：用 `git revert` 反向提交，不做历史改写；**严禁 force push 主干**；严禁 `--no-verify`；严禁 amend 已 push 的提交。
-- PR 必须通过 CI 质量门禁：`web-quality` 跑 lint + vitest + 构建 + E2E；`bot-quality` 跑 Bot Worker 生产依赖审计 + 类型检查 + lint + 构建；`go-quality` 跑 Go 编译、静态检查与日志联邦回归测试。
-- 发布 workflow 另有完整门禁：metadata 版本/ref/tag 校验 → 全部内嵌资产（含 Bot Worker）→ Go 与前端测试 → 四产物构建 → Linux/Windows 原生 `--version` smoke → Release。任一步失败都不得发布。
+- PR 必须通过 CI 质量门禁：`web-quality` 跑 lint + vitest + 构建 + E2E；`go-quality` 跑 Go 编译、静态检查与日志联邦回归测试。
+- 发布 workflow 另有完整门禁：metadata 版本/ref/tag 校验 → 前端、更新器及 CFR 内嵌资产→ Go 与前端测试 → 四产物构建 → Linux/Windows 原生 `--version` smoke → Release。任一步失败都不得发布。
 - 发版：先按 §6 把源码切为裸 `X.Y.Z`，在同一提交打 `vX.Y.Z` tag；Git tag / Release 保留 `v`，二进制版本不带 `v`。紧急修复从发布 tag 切 `hotfix/*` 后回流。
 - GitHub-hosted runner 与实际 Release 创建只有 push 后才能验证；当前工作区按用户选择暂不 push，因此远端 Actions 仍待验。
 
@@ -90,12 +90,12 @@ CI 的 runner 不带 `DISPLAY`，因此**该问题只在本地出现，CI 恒为
 
 派生由 `scripts/release-metadata.mjs` 实现（本地构建走它的 `--print-version`，与发布流水线同一份实现），规则如下：
 
-- **正式发布**：tag `vX.Y.Z` 指向的提交 ⇒ 二进制 / Bot 归档 / 内嵌 Worker manifest 注入裸 `X.Y.Z`；Git tag 与 GitHub Release 用 `vX.Y.Z`。
+- **正式发布**：tag `vX.Y.Z` 指向的提交 ⇒ 二进制 / 内嵌 Worker manifest 注入裸 `X.Y.Z`；Git tag 与 GitHub Release 用 `vX.Y.Z`。
 - **开发构建**（tag 之后的提交）：`<上个 tag>-dev+g<7位sha>`，如 `0.26.0-dev+gb0f3196fc`。`-dev` 与 `+g<sha>` 都是 SemVer 合法标识，优先级正确且信息量比固定 `-dev` 更多（能看出离上个 tag 多远、对应哪个提交）。
 - **没有任何 tag 时**：派生失败并报错——不编造版本号（能编出来就等于把「不可溯源」伪装成「可溯源」）。
 - **发版前置红线**：创建 tag **必须在基线提交（当前主干 tip）的远程 CI 全绿之后**。CI 未绿（含 flake 导致的红）时禁止归档 CHANGELOG、禁止打 tag；本地测试全绿不能替代 CI 结论。详见 [`.claude/rules/gate-merge.md`](../.claude/rules/gate-merge.md) §发版红线。
 - **强校验**：`release-metadata.mjs` 要求 tag 名与 `git describe` 认到的 tag 一致、且该 tag 指向当前提交，否则拒绝发布；正式 tag 对应提交必须已在 `origin/master` 历史上。位于正式 tag 提交上的普通分支 ref 只验证、不重复发布 `latest`。
-- **单点消费**：发布 workflow 的 Bot Worker 内嵌、CP 内嵌 Worker、四个最终二进制、smoke 与 Release 全部使用 metadata job 的同一份输出，禁止各 job 自行拼版本。
+- **单点消费**：发布 workflow 的 CP 内嵌 Worker、各平台二进制、smoke 与 Release 全部使用 metadata job 的同一份输出，禁止各 job 自行拼版本。
 
 针对性本地检查：
 
@@ -120,7 +120,7 @@ node --test scripts/release-metadata.test.mjs
 
 - 主干 `master` 受保护，**新建仓库时即开启**，不依赖事后补配。
 - **默认必须经 PR 合并**，不允许直推主干（普通文档 / 发版提交 / 无行为变更的杂项例外见 [`git-commit.md`](../.claude/rules/git-commit.md) §7）。
-- **必须 CI 检查通过才可合并**：至少通过 `web-quality`、`bot-quality`、`go-quality`、`agent-gate`；发布另受 release 门禁约束。
+- **必须 CI 检查通过才可合并**：至少通过 `web-quality`、`go-quality`、`agent-gate`；发布另受 release 门禁约束。
 - **管理员同样受约束**，任何角色都不得绕过上述要求直接推主干。
 - **禁止 force push、禁止删除主干**。
 - **合并一律 squash merge**（仓库设置已锁定 merge/rebase 方式，见 [`.claude/rules/git-privacy-and-merge.md`](../.claude/rules/git-privacy-and-merge.md) §2）；源分支仅在特性分支上允许 rebase 后 force-with-lease 推送。

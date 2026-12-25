@@ -122,7 +122,7 @@ proto/                  # Protobuf 定义
 
 ---
 
-## TypeScript (前端 + Bot Worker)
+## TypeScript (前端)
 
 ### 命名
 - 组件：PascalCase（`InstanceListPage.tsx`）
@@ -138,10 +138,10 @@ proto/                  # Protobuf 定义
 - 样式用 TailwindCSS，不用自定义 CSS，不用内联 style
 - 组件从 shadcn/ui 按需拷贝，不安装整个包
 
-### Bot Worker 约定
-- IPC 消息类型定义在 `ipc/types.ts`
-- 行为继承 `Behavior` 基类
-- 所有异步操作用 `async/await`，不用裸 Promise
+## Bot Worker 约定
+
+- 通过 `bot_worker.binary` 指定本机 Go mcbot，Worker 按需启动并管理各个分片。
+- 命令和事件定义在 `proto/botworker.proto`，通过本机 gRPC 传输。标准输出与错误输出仅用于日志。
 
 ---
 
