@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Coffee, Copy, FolderOpen, Hexagon, MoreHorizontal, Pencil, Boxes, Radar, Download, Trash2, FileText } from 'lucide-react'
+import { Coffee, Copy, FolderOpen, MoreHorizontal, Pencil, Boxes, Radar, Download, Trash2, FileText } from 'lucide-react'
 import { Badge } from '@jianmanager/ui/components/badge'
 import { Button } from '@jianmanager/ui/components/button'
 import { Input } from '@jianmanager/ui/components/input'
@@ -41,7 +41,7 @@ import {
 } from '@/lib/nodes/runtime-inventory'
 
 /**
- * 运行时清单表（JDK + Node.js + 其它，一张表）。
+ * 节点 JDK 清单表。
  *
  * 【为什么是一张表】见 lib/nodes/runtime-inventory 的头注：原先 JDK 面板与运行时面板
  * 是同一批数据的两半，靠 `filter(type !== 'jdk')` 互斥。合并后「类型」只是一个列值。
@@ -57,7 +57,6 @@ import {
 /** 运行时类型图标。 */
 function TypeIcon({ type, className }: { type: string; className?: string }) {
   if (type === 'jdk') return <Coffee className={className} />
-  if (type === 'nodejs') return <Hexagon className={className} />
   return <Boxes className={className} />
 }
 

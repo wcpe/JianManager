@@ -23,17 +23,18 @@ test('节点运行时页：清单 + 扫描/新增入口 + 抽屉分段齐全 + �
   await expect(page.getByTestId('runtime-open-scan')).toBeVisible()
   await expect(page.getByTestId('runtime-open-install')).toBeVisible()
 
-  // ---- 抽屉分段齐全：安装 JDK / 安装 Node.js / 登记已有 JDK / 登记已有 Node.js / 扫描发现 ----
+  // ---- 抽屉分段齐全：安装 JDK / 登记已有 JDK / 扫描发现 ----
   await page.getByTestId('runtime-open-install').click()
   for (const id of [
     'runtime-add-jdk',
-    'runtime-add-node',
     'runtime-add-register',
-    'runtime-add-register-node',
     'runtime-add-scan',
   ]) {
     await expect(page.getByTestId(id)).toBeVisible({ timeout: 30_000 })
   }
+
+  await expect(page.getByTestId('runtime-add-node')).toHaveCount(0)
+  await expect(page.getByTestId('runtime-add-register-node')).toHaveCount(0)
 
   // ---- 安装分段：版本下拉 + 提交按钮 + 连通性动作 ----
   await page.getByTestId('runtime-add-jdk').click()

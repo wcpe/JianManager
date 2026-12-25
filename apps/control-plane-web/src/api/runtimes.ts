@@ -1,13 +1,13 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import api from '@/api/client'
 
-/** 统一 Runtime 视图行：node_jdks(type=jdk) + node_runtimes 读侧拼装。 */
+/** JDK 运行时视图行。 */
 export interface NodeRuntimeItem {
   id: number
   nodeId: number
-  /** 运行时类型：jdk / nodejs / python（预留）。 */
+  /** 运行时类型。 */
   type: string
-  /** 展示名：jdk=厂商（Temurin/...）；其它=登记名（如 "Node.js 22"）。 */
+  /** JDK 厂商展示名。 */
   name: string
   majorVersion: number
   version: string
@@ -29,7 +29,7 @@ export interface RuntimeCandidate {
   alreadyRegistered: boolean
 }
 
-/** 登记请求体（POST /nodes/:id/runtimes）：type=jdk 转发现有 JDK 链路，其它落 node_runtimes。 */
+/** JDK 登记请求体。 */
 export interface RegisterRuntimeBody {
   type: string
   name?: string
@@ -84,7 +84,7 @@ export interface RuntimeProbeResult {
  * 【为什么需要它】扫描（`useScanRuntimes`）只在节点上硬编码的常见目录里找。
  * 用户把运行时装在 /opt/my-runtime 这类位置时扫不到，但他自己知道路径。
  * 登记接口又要求提供 version/majorVersion——让用户手填既容易错也没必要，
- * 节点上跑一次 `node --version` 就是准确值。
+ * 节点上跑一次 `java -version` 就是准确值。
  */
 export function useProbeRuntime(nodeId: number) {
   return useMutation({
@@ -108,35 +108,7 @@ export function useRegisterRuntime(nodeId: number) {
   })
 }
 
-/** 安装请求体（POST /nodes/:id/runtimes/install）：首批仅 type=nodejs。 */
-export interface InstallRuntimeBody {
-  type: string
-  major: number
-  /** 可空：Worker 按节点本机推导（nodejs 命名 x64/arm64）。 */
-  arch?: string
-}
-
-/** 安装回执：202 + 任务中心任务（kind=runtime_install）。 */
-export interface InstallRuntimeResult {
-  taskId: string
-  /** true = 同参数的安装已在跑，本次是复用（200 而非 202）。 */
-  reused?: boolean
-}
-
-/** POST /nodes/:id/runtimes/install — 异步一键安装 Node.js（202+taskId，进度在任务中心）。 */
-export function useInstallRuntime(nodeId: number) {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: (body: InstallRuntimeBody) =>
-      api.post<InstallRuntimeResult>(`/nodes/${nodeId}/runtimes/install`, body).then((r) => r.data),
-    onSuccess: () => {
-      // 终态落库由心跳完成，安装期间列表不变；失效使任务完成后的回看拿到新行。
-      qc.invalidateQueries({ queryKey: ['node-runtimes', nodeId] })
-    },
-  })
-}
-
-/** DELETE /nodes/:id/runtimes/:rid?type= — 删除（type 定位承载表；jdk/托管 nodejs 连文件、外部只删记录）。 */
+/** DELETE /nodes/:id/runtimes/:rid?type=jdk — 删除 JDK。 */
 export function useDeleteRuntime(nodeId: number) {
   const qc = useQueryClient()
   return useMutation({

@@ -1959,17 +1959,6 @@ export const handlers = [
           licenseText: '',
         },
         {
-          name: 'mineflayer',
-          version: '4.37.1',
-          license: 'MIT',
-          author: 'PrismarineJS',
-          url: 'https://github.com/PrismarineJS/mineflayer',
-          scope: 'bot-worker',
-          ecosystem: 'npm',
-          type: 'runtime',
-          licenseText: 'MIT License — mineflayer',
-        },
-        {
           name: 'github.com/gin-gonic/gin',
           version: 'v1.10.0',
           license: 'MIT',

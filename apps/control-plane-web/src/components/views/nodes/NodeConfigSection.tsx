@@ -18,9 +18,9 @@ import type { DetailTab } from '@/components/views/nodes/NodeDetailPane'
  * 节点配置总览（「配置」分区）。
  *
  * 【为什么是「总览 + 跳转」而不是又一套编辑表单】节点的可写配置分散在已有分区：
- * 代理模式在「代理」、制品缓存上限在「制品缓存」、包管理器在「运行时」、探针版本在「探针版本」，
+ * 代理模式在「代理」、制品缓存上限在「制品缓存」、探针版本在「探针版本」，
  * 后端也没有通用的 `PATCH /nodes/:id` —— 每项都是专用端点（PATCH /proxy、PUT /artifact-cache/cap、
- * PUT /pm-config、PUT /probe-version）。在这里再实现一遍编辑表单，等于把同一份写入逻辑复制四份，
+ * PUT /probe-version）。在这里再实现一遍编辑表单，等于把同一份写入逻辑复制多份，
  * 且各自的权限/审计/破坏性确认都要重做一遍。
  *
  * 所以这一屏承担的是**「我有哪些配置、现在是什么值、去哪儿改」**：
@@ -42,8 +42,6 @@ export interface NodeConfigCurrentValues {
   proxy?: { mode: 'inherit' | 'custom'; effectiveUrl: string; globalDefaultUrl: string; pending?: boolean }
   /** 制品缓存上限（字节）；0 表示不限。 */
   cacheCapBytes?: number
-  /** 包管理器：npm/pnpm/yarn + 版本 + registry 数量。 */
-  pm?: { pm: string; pmVersion: string; registryCount: number }
   /** 探针版本：继承全局时 version 为空，显示「继承全局（x.y.z）」。 */
   probe?: { inherited: boolean; version: string }
 }
@@ -165,20 +163,6 @@ export function NodeConfigSection({
       editable: true,
     },
     {
-      key: 'pm',
-      label: t('nodes.config.pm', '包管理器'),
-      value: currentValues?.pm
-        ? t('nodes.config.pmValue', {
-            pm: currentValues.pm.pm,
-            version: currentValues.pm.pmVersion || '--',
-            count: currentValues.pm.registryCount,
-          })
-        : t('nodes.config.seeRuntimeTab', '见「运行时」分区'),
-      hint: t('nodes.config.pmHint', 'corepack 激活与 registry 配置'),
-      target: 'runtime',
-      editable: true,
-    },
-    {
       key: 'probe',
       label: t('nodes.config.probe', '探针版本'),
       value: currentValues?.probe
@@ -222,7 +206,7 @@ export function NodeConfigSection({
     },
   ]
 
-  /** 哪几项支持内联快改（包管理器字段最多，仍走分区页）。 */
+  /** 哪几项支持内联快改。 */
   const inlineEditable = (key: string): boolean =>
     (key === 'cacheCap' && !!onSaveCacheCap) ||
     (key === 'probe' && !!onSaveProbeVersion && !!probeOptions?.length) ||
@@ -233,8 +217,6 @@ export function NodeConfigSection({
    *
    * 【为什么只做「快改」】缓存上限与探针版本是单字段，就地改完即走；
    * 代理是三字段但语义简单（模式 + 地址 + 免代理），折叠展开也放得下。
-   * 包管理器涉及 PM 选择与多条 registry，字段太多，仍保留「去配置」跳转——
-   * 把它也塞进这一页，总览就退化成了四张表单。
    */
   const renderEditor = (key: string) => {
     const cancel = (

@@ -14,11 +14,12 @@ const make = (over: Partial<DepLike>): DepLike => ({
 describe('生成许可证清单', () => {
   const dependencies = licensesManifest.dependencies
 
-  it.each(['web', 'bot-worker', 'go', 'client-updater'])('%s 来源非空', (scope) => {
+  it.each(['web', 'go', 'client-updater'])('%s 来源非空', (scope) => {
     expect(dependencies.some((dependency) => dependency.scope === scope)).toBe(true)
   })
 
   it('保留完整依赖计数与运行时/开发分类', () => {
+    expect(dependencies.some((d) => d.scope === 'bot-worker')).toBe(false)
     const runtime = dependencies.filter((dependency) => dependency.type === 'runtime')
     const dev = dependencies.filter((dependency) => dependency.type === 'dev')
 
@@ -47,8 +48,8 @@ describe('生成许可证清单', () => {
 describe('depKey', () => {
   it('由 scope|name|version 组合唯一键（区分跨源同名包）', () => {
     expect(depKey(make({ scope: 'web', name: 'react', version: '19.0.0' }))).toBe('web|react|19.0.0')
-    expect(depKey(make({ scope: 'bot-worker', name: 'react', version: '19.0.0' }))).toBe(
-      'bot-worker|react|19.0.0',
+    expect(depKey(make({ scope: 'go', name: 'react', version: '19.0.0' }))).toBe(
+      'go|react|19.0.0',
     )
   })
 })

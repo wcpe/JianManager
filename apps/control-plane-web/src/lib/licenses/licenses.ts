@@ -7,14 +7,14 @@
 export interface DepLike {
   name: string
   version: string
-  /** 来源：web/bot-worker 为 npm，go 为 go.mod。 */
+  /** 来源：web 为 npm，go 为 go.mod。 */
   scope: string
   /** 运行时依赖 vs 开发依赖。 */
   type: 'runtime' | 'dev'
   license: string
 }
 
-/** 依赖唯一键：同名包可能跨 web/bot-worker/go 多源出现，故以 scope|name|version 区分。 */
+/** 依赖唯一键：同名包可能跨 web/go 多源出现，故以 scope|name|version 区分。 */
 export function depKey(d: DepLike): string {
   return `${d.scope}|${d.name}|${d.version}`
 }
