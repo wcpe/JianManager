@@ -1,4 +1,12 @@
-import { type ReactNode } from 'react'
+import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react'
 import { useTranslation } from 'react-i18next'
 import { Check, Languages, PanelLeftClose, PanelLeftOpen, Scale } from 'lucide-react'
 
@@ -27,6 +35,13 @@ import type { NavEntry } from '@/lib/shared/navigation-types'
 import { logoToggleLabelKey } from '@/lib/shared/sidebar-logo'
 import { resolveWorkspacePath } from '@/lib/console/workspace-navigation'
 import type { WorkspaceDef } from '@/lib/console/workspace-navigation'
+import {
+  clampSidebarWidth,
+  SIDEBAR_WIDTH_DEFAULT,
+  SIDEBAR_WIDTH_MAX,
+  SIDEBAR_WIDTH_MIN,
+  widthFromPointer,
+} from '@/lib/console/sidebar-layout'
 import { isDeepLink } from '@/lib/hooks/use-workspace-navigation'
 
 /** 
@@ -111,6 +126,14 @@ export interface WorkspaceSidebarProps {
   onToggleSidebar: () => void
   /** 底部主题切换注入面（透传给受控的 {@link ThemeSwitcher}）。 */
   themeSwitcher: Pick<ThemeSwitcherProps, 'colorTheme' | 'theme' | 'onColorThemeChange' | 'onThemeChange'>
+  /** 
+   * 展开态侧栏宽度（px，受控）。
+   * 缺省用 {@link SIDEBAR_WIDTH_DEFAULT}；折叠态宽度仍由 CSS 变量
+   * `--sidebar-collapsed-width` 与 `data-state='collapsed'` 控制，与本值无关。
+   */
+  sidebarWidth?: number
+  /** 拖动结束 / 键盘调整后的宽度提交回调（拖动过程只改 DOM，不逐帧触发它）。 */
+  onSidebarWidthChange?: (width: number) => void
 }
 
 /** 
@@ -123,6 +146,32 @@ export interface WorkspaceSidebarProps {
  * 自己过渡宽度（`index.css`），内层抽屉 `width:100%` 跟随，内容区是同一 flex 行的兄弟节点，
  * 宽度变化时自然回流。因此这里只需保留抽屉容器（它带来明暗两套表面样式）。
  */
+interface SidebarDragSession {
+  shell: HTMLElement | null
+  sidebar: HTMLElement | null
+  handle: HTMLElement
+  startWidth: number
+  currentWidth: number
+  cleanup: () => void
+}
+
+/** 
+ * 把宽度实时写到外壳/侧栏的 CSS 变量与把手的 aria-valuenow。
+ * 拖动过程中不触发 React 重渲染（store 只在 pointerup 提交一次）：
+ * - 外壳变量驱动顶栏品牌列宽度；
+ * - 侧栏自身变量覆盖 `SidebarShell` 的内联默认值，让侧栏宽度跟手。
+ */
+function applySidebarDomWidth(
+  shell: HTMLElement | null,
+  sidebar: HTMLElement | null,
+  handle: HTMLElement | null,
+  width: number,
+): void {
+  shell?.style.setProperty('--sidebar-expanded-width', `${width}px`)
+  sidebar?.style.setProperty('--sidebar-expanded-width', `${width}px`)
+  handle?.setAttribute('aria-valuenow', String(width))
+}
+
 export function WorkspaceSidebar({
   collapsed,
   activeWorkspace,
@@ -134,8 +183,141 @@ export function WorkspaceSidebar({
   themeSwitcher,
   language,
   onToggleSidebar,
+  sidebarWidth = SIDEBAR_WIDTH_DEFAULT,
+  onSidebarWidthChange,
 }: WorkspaceSidebarProps) {
   const { t } = useTranslation()
+  const effectiveWidth = clampSidebarWidth(sidebarWidth)
+  /** 是否正在拖动调整宽度（置位时禁用宽度过渡，避免跟手迟滞）。 */
+  const [resizing, setResizing] = useState(false)
+  /** 当前拖动会话；非空表示 window 上挂着 pointermove/up/cancel 监听。 */
+  const dragSessionRef = useRef<SidebarDragSession | null>(null)
+  /** 回调引用：拖动监听只绑定一次，收尾时必须调到最新一次的 onSidebarWidthChange。 */
+  const onWidthChangeRef = useRef(onSidebarWidthChange)
+  useEffect(() => {
+    onWidthChangeRef.current = onSidebarWidthChange
+  }, [onSidebarWidthChange])
+
+  /** 
+   * 结束当前拖动：移除 window 监听与临时样式；commit 为真时提交当前宽度，
+   * 为假（pointercancel / 新拖动抢占）时把 DOM 宽度恢复为拖动起点。
+   */
+  const endDrag = useCallback((commit: boolean) => {
+    const session = dragSessionRef.current
+    if (!session) return
+    dragSessionRef.current = null
+    session.cleanup()
+    if (commit) {
+      applySidebarDomWidth(session.shell, session.sidebar, session.handle, session.currentWidth)
+      onWidthChangeRef.current?.(session.currentWidth)
+    } else {
+      applySidebarDomWidth(session.shell, session.sidebar, session.handle, session.startWidth)
+    }
+    setResizing(false)
+  }, [])
+
+  // 卸载时若拖动仍在进行，必须摘掉全局监听与 body 临时样式，避免泄漏。
+  useEffect(
+    () => () => {
+      const session = dragSessionRef.current
+      if (!session) return
+      dragSessionRef.current = null
+      session.cleanup()
+      applySidebarDomWidth(session.shell, session.sidebar, session.handle, session.startWidth)
+    },
+    [],
+  )
+
+  /** 拖动把手按下：仅展开态响应；记录起点后挂全局监听，期间只改 DOM 不写 store。 */
+  const handleResizePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (collapsed) return
+    // 鼠标只响应主键（左键）；触摸/笔的主动触点可正常开始拖动。
+    if (event.pointerType === 'mouse' && event.button !== 0) return
+    event.preventDefault()
+    event.stopPropagation()
+    // 新拖动开始前先收尾残留会话，避免重复绑定全局监听。
+    if (dragSessionRef.current) endDrag(false)
+
+    const handle = event.currentTarget
+    const shell = handle.closest('[data-slot="console-shell"]') as HTMLElement | null
+    const sidebar = handle.closest('[data-slot="console-sidebar"]') as HTMLElement | null
+    const startWidth = effectiveWidth
+    const startX = event.clientX
+    const prevUserSelect = document.body.style.userSelect
+    const prevCursor = document.body.style.cursor
+
+    setResizing(true)
+    shell?.setAttribute('data-sidebar-resizing', 'true')
+    document.body.style.userSelect = 'none'
+    document.body.style.cursor = 'col-resize'
+    applySidebarDomWidth(shell, sidebar, handle, startWidth)
+
+    const onMove = (ev: PointerEvent) => {
+      const next = widthFromPointer(startWidth, startX, ev.clientX)
+      const session = dragSessionRef.current
+      if (session) session.currentWidth = next
+      applySidebarDomWidth(shell, sidebar, handle, next)
+    }
+    const onUp = (ev: PointerEvent) => {
+      const next = widthFromPointer(startWidth, startX, ev.clientX)
+      const session = dragSessionRef.current
+      if (session) session.currentWidth = next
+      applySidebarDomWidth(shell, sidebar, handle, next)
+      endDrag(true)
+    }
+    const onCancel = () => {
+      endDrag(false)
+    }
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onCancel)
+      document.body.style.userSelect = prevUserSelect
+      document.body.style.cursor = prevCursor
+      shell?.removeAttribute('data-sidebar-resizing')
+    }
+
+    dragSessionRef.current = {
+      shell,
+      sidebar,
+      handle,
+      startWidth,
+      currentWidth: startWidth,
+      cleanup,
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onCancel)
+  }
+
+  /** 键盘调整：方向键步进 16px，Home/End 直达最小/最大。 */
+  const handleResizeKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (collapsed) return
+    let next: number
+    switch (event.key) {
+      case 'ArrowLeft':
+        next = effectiveWidth - 16
+        break
+      case 'ArrowRight':
+        next = effectiveWidth + 16
+        break
+      case 'Home':
+        next = SIDEBAR_WIDTH_MIN
+        break
+      case 'End':
+        next = SIDEBAR_WIDTH_MAX
+        break
+      default:
+        return
+    }
+    event.preventDefault()
+    const clamped = clampSidebarWidth(next)
+    const handle = event.currentTarget
+    const shell = handle.closest('[data-slot="console-shell"]') as HTMLElement | null
+    const sidebar = handle.closest('[data-slot="console-sidebar"]') as HTMLElement | null
+    applySidebarDomWidth(shell, sidebar, handle, clamped)
+    onSidebarWidthChange?.(clamped)
+  }
 
   // `permissions` 与 `onNavigate` 仍在契约里：前者由接线层用于解析 `activeWorkspace`
   // 与资源面板的权限收敛（裁剪发生在导航登记侧，不在本视图逐条判断），后者由注入的
@@ -153,11 +335,14 @@ export function WorkspaceSidebar({
   return (
     <SidebarShell
       collapsed={collapsed}
+      expandedWidth={effectiveWidth}
       // 外壳（ui 包）默认写 `data-slot="sidebar-shell"`；主控台的 CSS 与测试都按
       // `console-sidebar` 这套既有钩子定位，故在此覆盖，迁到包里是纯结构迁移。
       data-slot="console-sidebar"
+      // 拖动中禁用宽度过渡（`index.css` 按此属性关过渡），松手后再恢复动画。
+      data-resizing={resizing ? 'true' : undefined}
       aria-label={activeWorkspace ? `${t(activeWorkspace.labelKey)}导航` : undefined}
-      className="jm-console-sidebar hidden h-full min-h-0 shrink-0 sm:flex"
+      className="jm-console-sidebar hidden h-full min-h-0 w-[var(--sidebar-expanded-width,246px)] shrink-0 sm:flex"
     >
       <div
         data-slot="sidebar-drawer"
@@ -227,6 +412,37 @@ export function WorkspaceSidebar({
           )}
         </div>
       </div>
+      {/* 
+        右侧边缘拖动把手：绝对定位贴在侧栏右缘，不影响 aside 内 flex 列布局。
+        `role="separator"` 是可聚焦、可键盘调节的语义；折叠态不渲染（窄轨无宽度可调）。
+      */}
+      {!collapsed && (
+        <div
+          data-slot="sidebar-resize-handle"
+          data-testid="sidebar-resize-handle"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label={t('sidebarResource.resizeSidebar')}
+          aria-valuenow={effectiveWidth}
+          aria-valuemin={SIDEBAR_WIDTH_MIN}
+          aria-valuemax={SIDEBAR_WIDTH_MAX}
+          title={t('sidebarResource.resizeHint')}
+          tabIndex={0}
+          onPointerDown={handleResizePointerDown}
+          onKeyDown={handleResizeKeyDown}
+          className="group/resize absolute inset-y-0 -right-[3px] z-30 w-[6px] cursor-col-resize touch-none focus-visible:outline-none"
+        >
+          <span
+            aria-hidden="true"
+            className={cn(
+              'pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 transition-colors duration-[var(--motion-duration-fast)]',
+              resizing
+                ? 'bg-primary/70'
+                : 'bg-transparent group-hover/resize:bg-primary/50 group-active/resize:bg-primary/70',
+            )}
+          />
+        </div>
+      )}
     </SidebarShell>
   )
 }

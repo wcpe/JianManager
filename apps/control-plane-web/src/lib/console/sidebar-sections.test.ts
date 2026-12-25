@@ -9,13 +9,23 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  FOLDER_PIN_HEAD_HEIGHT,
+  FREE_FOLDER_HEIGHT,
   GROUP_HEAD_HEIGHT,
   SERVER_ROW_HEIGHT,
+  buildFreeLayoutLines,
   buildGroupTreeLines,
   buildSections,
+  canMergeGroupInto,
+  canReparentGroup,
   flattenSidebarLines,
+  freeFolderBranchKey,
+  isGroupInSubtree,
+  mergeTargetGroups,
+  rowId,
   type PanelRow,
 } from './sidebar-sections'
+import { emptySidebarFreeLayout, type SidebarFreeLayout } from './free-layout'
 import type { InstanceInfo } from '@/lib/instances/instance-types'
 import type { InstanceGroupNode } from '@/lib/instances/instance-group'
 
@@ -54,12 +64,14 @@ function makeGroup(id: number, name: string, parentId: number | null, members: n
 }
 
 describe('侧栏虚拟化行高常量', () => {
-  it('服务器行 32px、组头 26px（与两行紧凑内容 / 单行小字的实际高度一致）', () => {
-    // 这两个数字直接决定 `useVirtualRows` 的窗口计算：改动 CSS 行高时必须同步改这里，
+  it('服务器行 56px、组头 26px、文件夹置顶分隔线 10px、自由模式文件夹头 28px', () => {
+    // 这些数字直接决定 `useVirtualRows` 的窗口计算：改动 CSS 行高时必须同步改这里，
     // 否则千行列表滚到底部会看到空白带（漂移累积）。
-    // 32 = 名称 14px + 备注 12px + 上下内边距 6px（用户要求比 44 / 36 更紧凑）。
-    expect(SERVER_ROW_HEIGHT).toBe(32)
+    // 56 = 名称行 14px + 信息行 12px + 指标行 12px + 上下内边距（实例卡片加高显示更多信息）。
+    expect(SERVER_ROW_HEIGHT).toBe(56)
     expect(GROUP_HEAD_HEIGHT).toBe(26)
+    expect(FOLDER_PIN_HEAD_HEIGHT).toBe(10)
+    expect(FREE_FOLDER_HEIGHT).toBe(28)
   })
 })
 
@@ -77,8 +89,6 @@ describe('flattenSidebarLines', () => {
       nodeLabelOf: nodes,
       nodeOrder,
       networkKeyOf: new Map(),
-      favoriteOrder: new Map(),
-      groupTree: [],
       labels,
     })
     const lines = flattenSidebarLines({ mode: 'node', sections, treeLines: [] })
@@ -176,11 +186,222 @@ describe('flattenSidebarLines', () => {
       }
     })
 
-    // 空组整枝不渲染（没有成员的组头只是噪音）。
-    expect(lines.some((line) => line.kind === 'group-branch' && line.label === '空组')).toBe(false)
+    // 空组也可见（新组的组织骨架不能消失），计数为 0。
+    const empty = lines.find((line) => line.kind === 'group-branch' && line.label === '空组')
+    expect(empty).toBeDefined()
+    expect(empty?.kind === 'group-branch' && empty.count).toBe(0)
+    expect(empty?.kind === 'group-branch' && empty.hasChildren).toBe(false)
+  })
+
+  it('文件树：置顶成员在分隔线上方、普通成员在下方；顺序保留置顶偏好', () => {
+    const groupTree = [
+      makeGroup(1, '华东', null, [1, 2]),
+      makeGroup(2, '小区A', 1, [3]),
+    ]
+    const treeLines = buildGroupTreeLines({ rows, groupTree, folderPins: { '1': [2, 1] } })
+    expect(treeLines.map((line) => line.key)).toEqual(['g:1', 'gpi:1:2', 'gpi:1:1', 'gph:1', 'g:2', 'gi:2:3'])
+    const head = treeLines.find((line) => line.kind === 'folder-pin-head')
+    expect(head?.kind === 'folder-pin-head' && head.count).toBe(2)
+    expect(head?.kind === 'folder-pin-head' && head.empty).toBe(false)
+    const pinned = treeLines.filter((line) => line.kind === 'instance' && line.pinScope === 'folder')
+    expect(pinned.map((line) => (line.kind === 'instance' ? rowId(line.row) : 0))).toEqual([2, 1])
+    const normal = treeLines.find((line) => line.key === 'gi:2:3')
+    expect(normal?.kind === 'instance' && normal.pinScope).toBeUndefined()
+
+    const flat = flattenSidebarLines({ mode: 'groupTree', sections: [], treeLines })
+    expect(flat.map((line) => line.kind)).toEqual([
+      'group-branch',
+      'server',
+      'server',
+      'folder-pin-head',
+      'group-branch',
+      'server',
+    ])
+    const flatHead = flat[3]
+    expect(flatHead?.kind === 'folder-pin-head' && flatHead.count).toBe(2)
+    const flatPinned = flat[1]
+    expect(flatPinned?.kind === 'server' && flatPinned.pinScope).toBe('folder')
+    expect(flatPinned?.kind === 'server' && flatPinned.groupId).toBe(1)
+    expect(flatPinned?.kind === 'server' && flatPinned.indent).toBe(1)
+  })
+
+  it('文件树：空置顶文件夹在拖动实例时出现紧凑落点行，不拖动时不占行', () => {
+    const groupTree = [makeGroup(1, '空组', null, [])]
+    const idle = buildGroupTreeLines({ rows, groupTree })
+    expect(idle.map((line) => line.key)).toEqual(['g:1'])
+
+    const dragging = buildGroupTreeLines({ rows, groupTree, draggingInstanceId: 1 })
+    expect(dragging.map((line) => line.key)).toEqual(['g:1', 'gph:1'])
+    const head = dragging.find((line) => line.kind === 'folder-pin-head')
+    expect(head?.kind === 'folder-pin-head' && head.empty).toBe(true)
+    expect(head?.kind === 'folder-pin-head' && head.count).toBe(0)
+
+    const collapsed = buildGroupTreeLines({
+      rows,
+      groupTree,
+      draggingInstanceId: 1,
+      collapsedGroups: { 'igroup:1': true },
+    })
+    expect(collapsed.map((line) => line.key)).toEqual(['g:1'])
   })
 
   it('文件树为空时铺平结果为空（不产生占位行）', () => {
     expect(flattenSidebarLines({ mode: 'groupTree', sections: [], treeLines: [] })).toEqual([])
+  })
+
+  it('分组树折叠：折叠的组只保留组头，其成员与子组不输出', () => {
+    const groupTree = [
+      makeGroup(1, '华东', null, [1]),
+      makeGroup(2, '小区A', 1, [2]),
+      makeGroup(3, '空组', null, []),
+    ]
+    const expanded = buildGroupTreeLines({ rows, groupTree })
+    expect(expanded.map((line) => line.key)).toEqual(['g:1', 'gi:1:1', 'g:2', 'gi:2:2', 'g:3'])
+    const root = expanded.find((line) => line.key === 'g:1')
+    expect(root?.kind === 'group' && root.hasChildren).toBe(true)
+    expect(root?.kind === 'group' && root.collapsed).toBe(false)
+
+    const collapsed = buildGroupTreeLines({ rows, groupTree, collapsedGroups: { 'igroup:1': true } })
+    expect(collapsed.map((line) => line.key)).toEqual(['g:1', 'g:3'])
+    const rootCollapsed = collapsed.find((line) => line.key === 'g:1')
+    expect(rootCollapsed?.kind === 'group' && rootCollapsed.collapsed).toBe(true)
+    expect(rootCollapsed?.kind === 'group' && rootCollapsed.count).toBe(2)
+  })
+})
+
+describe('自由模式行构建', () => {
+  const instances = [makeInstance(1, 'alpha'), makeInstance(2, 'beta'), makeInstance(3, 'gamma')]
+  const rows = instances.map(row)
+
+  it('按布局顺序输出根实例/文件夹头/文件夹成员，并保留未加载条目', () => {
+    const layout: SidebarFreeLayout = {
+      version: 1,
+      root: [
+        { type: 'instance', instanceId: 1 },
+        { type: 'folder', id: 'f1', name: '我的文件夹', items: [2, 99], pinned: [] },
+      ],
+    }
+    const lines = buildFreeLayoutLines({ rows, layout })
+    // 3 尚未纳入布局 → 动态追加到根末尾；99 未加载 → 保留在布局但不输出行。
+    expect(lines.map((line) => line.kind)).toEqual(['server', 'free-folder', 'server', 'server'])
+    expect(lines[0]?.kind === 'server' && rowId(lines[0].row)).toBe(1)
+    const head = lines[1]
+    expect(head?.kind === 'free-folder' && head.folder.id).toBe('f1')
+    expect(head?.kind === 'free-folder' && head.count).toBe(1)
+    const member = lines[2]
+    expect(member?.kind === 'server' && rowId(member.row)).toBe(2)
+    expect(member?.kind === 'server' && member.folderId).toBe('f1')
+    expect(member?.kind === 'server' && member.indent).toBe(1)
+    expect(lines[3]?.kind === 'server' && rowId(lines[3].row)).toBe(3)
+
+    // 铺平入口在 free 模式下直接返回 freeLines。
+    expect(flattenSidebarLines({ mode: 'free', sections: [], treeLines: [], freeLines: lines })).toBe(lines)
+  })
+
+  it('自由模式文件夹内置顶：置顶成员在分隔线上方、普通成员在下方', () => {
+    const layout: SidebarFreeLayout = {
+      version: 1,
+      root: [
+        { type: 'folder', id: 'f1', name: '甲', items: [1, 2], pinned: [2] },
+        { type: 'folder', id: 'f2', name: '乙', items: [3], pinned: [] },
+      ],
+    }
+    const lines = buildFreeLayoutLines({ rows, layout })
+    expect(lines.map((line) => line.key)).toEqual([
+      'free:folder:f1',
+      'free:fpi:f1:2',
+      'free:fph:f1',
+      'free:fi:f1:1',
+      'free:folder:f2',
+      'free:fi:f2:3',
+    ])
+    const pinRow = lines[1]
+    expect(pinRow?.kind === 'server' && pinRow.pinScope).toBe('folder')
+    expect(pinRow?.kind === 'server' && pinRow.folderId).toBe('f1')
+    const head = lines[2]
+    expect(head?.kind === 'free-folder-pin-head' && head.count).toBe(1)
+    expect(head?.kind === 'free-folder-pin-head' && head.empty).toBe(false)
+
+    // 无置顶成员但正在拖动实例：空文件夹也输出紧凑落点头；不拖动不占行。
+    const dragging = buildFreeLayoutLines({ rows, layout, draggingInstanceId: 1 })
+    expect(dragging.map((line) => line.key)).toContain('free:fph:f2')
+    expect(
+      dragging.find((line) => line.kind === 'free-folder-pin-head' && line.folder.id === 'f2'),
+    ).toMatchObject({ count: 0, empty: true })
+  })
+
+  it('折叠文件夹只保留文件夹头；可见未纳入布局的实例追加到根末尾', () => {
+    const layout: SidebarFreeLayout = {
+      version: 1,
+      root: [{ type: 'folder', id: 'f1', name: '甲', items: [1], pinned: [] }],
+    }
+    const collapsed = buildFreeLayoutLines({
+      rows,
+      layout,
+      collapsedGroups: { [freeFolderBranchKey('f1')]: true },
+    })
+    expect(collapsed.map((line) => line.key)).toEqual([
+      'free:folder:f1',
+      'free:u:2',
+      'free:u:3',
+    ])
+  })
+
+  it('文件夹级置顶（folderPinned=true）优先显示在最前，保持其余顺序', () => {
+    const layout: SidebarFreeLayout = {
+      version: 1,
+      root: [
+        { type: 'folder', id: 'f1', name: '甲', items: [1], pinned: [] },
+        { type: 'folder', id: 'f2', name: '乙', items: [2], pinned: [], folderPinned: true },
+      ],
+    }
+    const lines = buildFreeLayoutLines({ rows, layout })
+    expect(lines.map((line) => line.key)).toEqual([
+      'free:folder:f2',
+      'free:fi:f2:2',
+      'free:folder:f1',
+      'free:fi:f1:1',
+      'free:u:3',
+    ])
+  })
+
+  it('空布局下全部可见实例按当前顺序展示', () => {
+    const lines = buildFreeLayoutLines({ rows, layout: emptySidebarFreeLayout() })
+    expect(lines.map((line) => line.kind)).toEqual(['server', 'server', 'server'])
+    expect(lines.map((line) => (line.kind === 'server' ? rowId(line.row) : 0))).toEqual([1, 2, 3])
+  })
+})
+
+describe('分组拖拽防环与合并候选', () => {
+  const groupTree = [
+    makeGroup(1, '华东', null, []),
+    makeGroup(2, '小区A', 1, []),
+    makeGroup(3, '子区A1', 2, []),
+    makeGroup(4, '华南', null, []),
+  ]
+
+  it('isGroupInSubtree：自身与后代命中，兄弟与祖先不命中', () => {
+    expect(isGroupInSubtree(groupTree, 1, 1)).toBe(true)
+    expect(isGroupInSubtree(groupTree, 1, 3)).toBe(true)
+    expect(isGroupInSubtree(groupTree, 1, 4)).toBe(false)
+    expect(isGroupInSubtree(groupTree, 3, 1)).toBe(false)
+  })
+
+  it('canReparentGroup：禁止移入自身/后代，允许移入其它组或移到根', () => {
+    expect(canReparentGroup(groupTree, 1, 1)).toBe(false)
+    expect(canReparentGroup(groupTree, 1, 2)).toBe(false)
+    expect(canReparentGroup(groupTree, 1, 3)).toBe(false)
+    expect(canReparentGroup(groupTree, 1, 4)).toBe(true)
+    expect(canReparentGroup(groupTree, 1, null)).toBe(true)
+    expect(canReparentGroup(groupTree, 999, 4)).toBe(false)
+  })
+
+  it('canMergeGroupInto / mergeTargetGroups：排除源自身及其子树', () => {
+    expect(canMergeGroupInto(groupTree, 1, 1)).toBe(false)
+    expect(canMergeGroupInto(groupTree, 1, 2)).toBe(false)
+    expect(canMergeGroupInto(groupTree, 1, 4)).toBe(true)
+    expect(canMergeGroupInto(groupTree, 2, 4)).toBe(true)
+    expect(mergeTargetGroups(groupTree, 1).map((g) => g.id)).toEqual([4])
+    expect(mergeTargetGroups(groupTree, 4).map((g) => g.id).sort((a, b) => a - b)).toEqual([1, 2, 3])
   })
 })

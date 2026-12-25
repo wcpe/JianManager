@@ -4,6 +4,11 @@ import userEvent from '@testing-library/user-event'
 import { renderWithProviders } from '@/test/render'
 import Workspace from './Workspace'
 
+vi.mock('@/api/sidebarFreeLayout', () => ({
+  useSidebarFreeLayout: () => ({ data: { version: 1, root: [] } }),
+  useSaveSidebarFreeLayout: () => ({ mutateAsync: vi.fn(async (layout: unknown) => layout) }),
+}))
+
 // 用带本地状态 + 同页 query 切换能力的桩替换发布页，专测「路由过渡容器 key」是否会因同页
 // query 变化误 remount 路由子树。桩故意最小化：一个本地计数器（模拟 drafts 等页内状态）+
 // 一个把 ?step 切到 configure 的按钮（模拟发布向导 setStep 的 setSearchParams(replace)）。
