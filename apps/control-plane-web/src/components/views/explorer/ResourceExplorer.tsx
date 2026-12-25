@@ -1291,8 +1291,8 @@ export default function ResourceExplorer({
                     <ArrowLeft className="size-3.5" /> {t('files.navBack')}
                   </Button>
                 </div>
-                {/* eslint-disable-next-line react-hooks/refs -- runOrAskDiscard/setConfigDirty 仅在回调内访问 ref，renderEditor 渲染期不读 ref 值 */}
                 <div className="min-h-0 flex-1">
+                  {/* eslint-disable-next-line react-hooks/refs -- runOrAskDiscard/setConfigDirty 仅在回调内访问 ref，renderEditor 渲染期不读 ref 值 */}
                   {config.renderEditor({
                   instanceId,
                   path: openFile.path,

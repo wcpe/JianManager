@@ -158,7 +158,6 @@ export function abbreviateConsoleBody(raw: string): AbbreviatedBody | null {
     const before = raw.slice(rawCursor, rawStart)
     out += before
     displayPlainLength += edit.start - plainCursor
-    plainCursor = edit.start
 
     out += edit.replacement
     abbreviations.push({

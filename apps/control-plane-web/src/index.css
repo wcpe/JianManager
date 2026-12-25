@@ -188,14 +188,6 @@ body {
   display: none;
 }
 
-/* 拖动调宽时禁用宽度过渡：宽度逐帧写 DOM，若仍带 320ms 过渡会明显跟手迟滞；
-   顶栏品牌列同样跟手（同一组变量驱动），一并关掉过渡。 */
-.jm-console-sidebar[data-resizing='true'],
-.jm-console-shell[data-sidebar-resizing='true'] .jm-console-sidebar,
-.jm-console-shell[data-sidebar-resizing='true'] .jm-console-header [data-slot='top-nav-brand'] {
-  transition: none;
-}
-
 /*
   侧栏抽屉：只保留**布局与动画**相关的声明（grid 分区、宽度跟随、合成层）。
   底色与分隔线已交给组件库的 `bg-sidebar` / `border-sidebar-border`
@@ -433,6 +425,14 @@ body {
     保持与展开态同值 → 这两个属性在两种状态下完全相同 → 它们不可能是动画的一部分。
   */
   padding-inline: 12px;
+}
+
+/* 拖动调宽时禁用宽度过渡：宽度逐帧写 DOM，若仍带 320ms 过渡会明显跟手迟滞；
+   顶栏品牌列同样跟手（同一组变量驱动），一并关掉过渡。 */
+.jm-console-sidebar[data-resizing='true'],
+.jm-console-shell[data-sidebar-resizing='true'] .jm-console-sidebar,
+.jm-console-shell[data-sidebar-resizing='true'] .jm-console-header [data-slot='top-nav-brand'] {
+  transition: none;
 }
 
 /* 顶栏内容在窄视口放不下时按优先级让位，而不是把工具区挤出屏幕（实测：不处理会在

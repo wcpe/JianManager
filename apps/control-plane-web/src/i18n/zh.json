@@ -327,7 +327,8 @@
     "evt_cross_server": "跨服",
     "evt_connected": "探针连入",
     "evt_disconnected": "探针断开",
-    "liveCrossServerDesc": "{{from}} → {{to}}"
+    "liveCrossServerDesc": "{{from}} → {{to}}",
+    "banShowing": "显示 {{shown}} / {{total}} 条"
   },
   "ports": {
     "title": "端口占用",
@@ -467,7 +468,8 @@
     "nextPage": "下一页",
     "retry": "重试",
     "details": "详情",
-    "ready": "已就绪"
+    "ready": "已就绪",
+    "expand": "展开"
   },
   "nav": {
     "platformHome": "首页",
@@ -2425,7 +2427,9 @@
     "consoleToolbarSwitchToIconText": "切换为图标+文字",
     "consoleToolbarItemStyleIcon": "图标",
     "consoleToolbarItemStyleIconText": "图文",
-    "consoleToolModeHint": "可统一设置，也可在下方布局列表逐个工具切换图标或图文。"
+    "consoleToolModeHint": "可统一设置，也可在下方布局列表逐个工具切换图标或图文。",
+    "consolePasteEdit": "编辑粘贴内容",
+    "consolePastePutInInput": "放入输入框"
   },
   "configExplorer": {
     "favorites": "收藏",
@@ -2458,7 +2462,8 @@
     "diffTitle": "差异",
     "rollback": "回滚",
     "rollbackTitle": "回滚配置版本",
-    "rollbackConfirm": "确定将 {{name}} 回滚到版本 #{{version}}？将生成一条新版本记录。"
+    "rollbackConfirm": "确定将 {{name}} 回滚到版本 #{{version}}？将生成一条新版本记录。",
+    "showMore": "显示更多（剩余 {{count}}）"
   },
   "files": {
     "loading": "加载中...",
@@ -2735,7 +2740,26 @@
     "deleteFailed": "删除失败",
     "loading": "加载中...",
     "loadFailed": "加载失败",
-    "empty": "暂无插件、模组、资源包或数据包，点击右上角上传"
+    "empty": "暂无插件、模组、资源包或数据包，点击右上角上传",
+    "summaryTitle": "汇总",
+    "summaryStatus": "启用 {{enabled}} · 禁用 {{disabled}}",
+    "summarySize": "总大小 {{size}}",
+    "searchPlaceholder": "搜索名称 / 目录 / 元数据",
+    "statusFilter": "状态筛选",
+    "filterAll": "全部",
+    "filterEnabled": "已启用",
+    "filterDisabled": "已禁用",
+    "clearFilters": "清除筛选",
+    "summaryTotal": "当前 {{current}} / 总数 {{total}}",
+    "summaryEnabled": "已启用 {{count}}",
+    "summaryDisabled": "已禁用 {{count}}",
+    "summaryTotalSize": "总大小 {{size}}",
+    "filterEmpty": "没有匹配的文件",
+    "filterEmptyHint": "请调整名称、目录、元数据或状态筛选条件。",
+    "uploadTarget": "目标目录：{{dir}}",
+    "uploadFormats": "允许格式：{{extensions}}",
+    "uploadOverwriteHint": "同名文件需确认覆盖，通常重启后生效。",
+    "marketEmpty": "插件市场暂不可用"
   },
   "bots": {
     "title": "Bot 管理",
@@ -5063,7 +5087,9 @@
     "motionLevelDesc": "全站动画与过渡的强度分级：精简档装饰动画静止、过渡瞬时完成；关闭档全部禁用，适合低配设备与远程桌面",
     "motionLevelFull": "完整",
     "motionLevelReduced": "精简",
-    "motionLevelOff": "关闭"
+    "motionLevelOff": "关闭",
+    "instanceMetricStyle": "实例指标样式",
+    "instanceMetricStyleDesc": "配置实例页顶部实时状态卡的样式和读数；也可以通过实例页顶部右键快速调整。"
   },
   "nodeProxy": {
     "title": "出站代理",
@@ -5514,7 +5540,47 @@
     "monitorBadgeLive": "实时",
     "monitorBadgeSnapshot": "快照",
     "monitorBadgeOnDemand": "按需",
-    "monitorBadgeUnavailable": "不可用"
+    "monitorBadgeUnavailable": "不可用",
+    "settingsOverviewAlertCount": "{{count}} 项需关注",
+    "settingsOverviewNoAlerts": "暂无待处理告警",
+    "settingsOverviewUptimeValue": "运行时长：{{value}}",
+    "settingsOverviewConfigSummary": "{{count}} 项 · {{files}} 个文件引用",
+    "activityAttentionCount": "当前关注 {{count}} 项",
+    "activityErrorCount": "错误 {{count}}",
+    "activityWarnCount": "警告 {{count}}",
+    "activityEventCount": "事件 {{count}}",
+    "activityAttention": "当前关注",
+    "activityRecentEvents": "近期事件",
+    "activityEventsLatest": "最近 {{count}} 条",
+    "activityNoEvents": "暂无异常事件",
+    "instanceOperations": "实例操作",
+    "metricStyleSettings": "指标样式设置",
+    "metricRightClickHint": "右键设置样式",
+    "network": "网络",
+    "alertsCount": "关注事项：{{count}}",
+    "onlinePlayersChart": "在线玩家",
+    "cpuChart": "CPU 占用",
+    "memoryChart": "内存占用",
+    "logFilterAll": "全部",
+    "logFilterError": "错误",
+    "logFilterWarn": "警告",
+    "logFilterInfo": "信息",
+    "logSearchPlaceholder": "搜索最近日志…",
+    "logSearchLabel": "搜索最近日志",
+    "logLevelFilter": "日志级别",
+    "logColumnTime": "时间",
+    "logColumnLevel": "级别",
+    "logColumnMessage": "内容",
+    "logFilterEmpty": "没有匹配的日志",
+    "logCopyLine": "复制此条日志",
+    "settingsContextNode": "节点",
+    "moreTabs": "更多页签",
+    "more": "更多",
+    "tabSettings": "页签设置",
+    "tabSettingsDesc": "拖动页签调整顺序；空间不足时靠后的页签会自动收纳到「更多」。",
+    "tabCurrent": "当前",
+    "tabDefaultEntry": "默认入口",
+    "tabDefaultEntryDesc": "决定打开实例时落在哪个页签"
   },
   "palette": {
     "title": "命令面板",
@@ -8567,5 +8633,30 @@
     "pinned": "已钉住",
     "unpin": "解除钉住",
     "missingData": "缺测"
+  },
+  "instanceMetricSettings": {
+    "dialogTitle": "实例指标样式",
+    "popoverDescription": "调整即时生效，可直接观察上方状态栏；点击空白处关闭。",
+    "style": "样式",
+    "styleLabels": "标签",
+    "styleCurve": "曲线",
+    "styleCapsule": "胶囊",
+    "styleLarge": "大数字",
+    "readings": "状态栏显示的读数",
+    "onlyAvailable": "仅列出当前可采集的指标",
+    "unavailableNote": "当前没有温度、频率、功耗、GPU、磁盘 SMART 等数据源，因此未提供这些开关。",
+    "localOnly": "偏好仅保存在当前浏览器，并按用户隔离",
+    "reset": "恢复默认",
+    "groupGame": "游戏",
+    "groupCpu": "CPU",
+    "groupMemory": "内存",
+    "groupNetwork": "网络",
+    "readingTps": "TPS",
+    "readingMspt": "MSPT",
+    "readingOnline": "在线玩家",
+    "readingCpu": "利用率",
+    "readingMemory": "占比",
+    "readingNetRx": "下行",
+    "readingNetTx": "上行"
   }
 }

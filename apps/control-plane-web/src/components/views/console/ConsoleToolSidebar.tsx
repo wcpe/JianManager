@@ -1,3 +1,4 @@
+/* eslint-disable react-refresh/only-export-components -- 视图与随其导出的工具页签常量/类型同文件（沿用原组织方式），非组件导出按仓库约定在此豁免 */
 /**
  * ConsoleToolSidebar：终端右侧工具侧栏。
  *

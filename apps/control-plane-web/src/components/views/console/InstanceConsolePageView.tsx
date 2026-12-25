@@ -252,10 +252,13 @@ export function InstanceConsolePageView({
   // 避免每次切页都把已访问过的重型页签树重新协调一遍导致卡顿。
   const tabPanelCacheRef = useRef(new Map<TabKey, ReactNode>())
   const tabPanelInstanceRef = useRef(instance.id)
+  // 实例切换时在渲染期重置缓存：缓存容器本身不参与渲染输出决策，属于保活缓存的基础设施。
+  /* eslint-disable react-hooks/refs -- 页签保活缓存需跨渲染持有已访问页签节点，渲染期读写该 ref 不改变本次渲染分支 */
   if (tabPanelInstanceRef.current !== instance.id) {
     tabPanelInstanceRef.current = instance.id
     tabPanelCacheRef.current = new Map()
   }
+  /* eslint-enable react-hooks/refs */
 
   const canStart = instance.status === 'STOPPED' || instance.status === 'CRASHED'
   // STOPPING 不纳入 canControl：状态表只允许 STOPPING→STOPPED/CRASHED，
@@ -591,6 +594,7 @@ export function InstanceConsolePageView({
             DOM/本地状态（终端缓冲、文件树展开态、未保存草稿）保留，轮询自动暂停。
             保活集合由容器持有（它会改变子组件取数）；本视图只渲染外壳，内容经 renderTabPanel 注入。
 ：仅渲染画像可见 Tab（实例加载后画像可能收窄，须过滤掉残留的旧 mounted 项）。 */}
+        {/* eslint-disable react-hooks/refs -- 页签保活缓存按需在渲染期写入并复用上次节点引用，属 keep-alive 的刻意实现 */}
         {mountedTabs.filter((tab) => visibleTabs.includes(tab)).map((tab) => {
           const active = tab === activeTab
           const cache = tabPanelCacheRef.current
@@ -624,6 +628,7 @@ export function InstanceConsolePageView({
             </Activity>
           )
         })}
+        {/* eslint-enable react-hooks/refs */}
       </div>
 
 

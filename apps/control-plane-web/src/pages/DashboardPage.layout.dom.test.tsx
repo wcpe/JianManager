@@ -28,6 +28,8 @@ vi.mock('@/api/instances', () => ({
   isProvisioningInstance: () => false,
   // 同上，损毁重建在途判定也已收敛为 api/instances 的具名导出（恒 false=非重建中）。
   isRebuildingInstance: () => false,
+  // 实例控制台在设置页签读取运行环境；布局测试路由为概览页，禁用态空数据即可。
+  useInstanceEnv: () => ({ data: undefined, isLoading: false, isError: false }),
   // 崩溃诊断卡经 crashSnapshots.ts 引用该常量（真模块），工厂 mock 缺它会在
   // 懒加载片段落地时抛「No export is defined」偶发炸布局用例。
   INSTANCE_QUERY_GC_TIME_MS: 15 * 60_000,

@@ -327,7 +327,8 @@
     "evt_cross_server": "switched",
     "evt_connected": "probe connected",
     "evt_disconnected": "probe disconnected",
-    "liveCrossServerDesc": "{{from}} → {{to}}"
+    "liveCrossServerDesc": "{{from}} → {{to}}",
+    "banShowing": "Showing {{shown}} / {{total}}"
   },
   "ports": {
     "title": "Port Usage",
@@ -467,7 +468,8 @@
     "nextPage": "Next page",
     "retry": "Retry",
     "details": "Details",
-    "ready": "Ready"
+    "ready": "Ready",
+    "expand": "Expand"
   },
   "nav": {
     "platformHome": "Home",
@@ -2471,7 +2473,9 @@
     "consoleToolbarSwitchToIconText": "Switch to icon + text",
     "consoleToolbarItemStyleIcon": "Icon",
     "consoleToolbarItemStyleIconText": "Text",
-    "consoleToolModeHint": "Set a global style or toggle each tool individually in the layout list below."
+    "consoleToolModeHint": "Set a global style or toggle each tool individually in the layout list below.",
+    "consolePasteEdit": "Edit pasted content",
+    "consolePastePutInInput": "Put into input"
   },
   "configExplorer": {
     "favorites": "Favorites",
@@ -2504,7 +2508,8 @@
     "diffTitle": "Diff",
     "rollback": "Rollback",
     "rollbackTitle": "Rollback config version",
-    "rollbackConfirm": "Roll {{name}} back to version #{{version}}? A new version record will be created."
+    "rollbackConfirm": "Roll {{name}} back to version #{{version}}? A new version record will be created.",
+    "showMore": "Show more ({{count}} remaining)"
   },
   "files": {
     "loading": "Loading...",
@@ -2781,7 +2786,26 @@
     "deleteFailed": "Delete failed",
     "loading": "Loading...",
     "loadFailed": "Load failed",
-    "empty": "No plugins, mods, resource packs or data packs yet. Use upload in the toolbar."
+    "empty": "No plugins, mods, resource packs or data packs yet. Use upload in the toolbar.",
+    "summaryTitle": "Summary",
+    "summaryStatus": "Enabled {{enabled}} · Disabled {{disabled}}",
+    "summarySize": "Total size {{size}}",
+    "searchPlaceholder": "Search name / folder / metadata",
+    "statusFilter": "Status filter",
+    "filterAll": "All",
+    "filterEnabled": "Enabled",
+    "filterDisabled": "Disabled",
+    "clearFilters": "Clear filters",
+    "summaryTotal": "Showing {{current}} / Total {{total}}",
+    "summaryEnabled": "Enabled {{count}}",
+    "summaryDisabled": "Disabled {{count}}",
+    "summaryTotalSize": "Total size {{size}}",
+    "filterEmpty": "No matching files",
+    "filterEmptyHint": "Adjust the name, folder, metadata, or status filters.",
+    "uploadTarget": "Target directory: {{dir}}",
+    "uploadFormats": "Allowed formats: {{extensions}}",
+    "uploadOverwriteHint": "Files with the same name require overwrite confirmation; usually takes effect after restart.",
+    "marketEmpty": "Plugin market is unavailable"
   },
   "bots": {
     "title": "Bot Management",
@@ -5074,7 +5098,9 @@
     "motionLevelDesc": "Global animation and transition level: Reduced freezes decorative animation and makes transitions instant; Off disables everything (low-end devices, remote desktop)",
     "motionLevelFull": "Full",
     "motionLevelReduced": "Reduced",
-    "motionLevelOff": "Off"
+    "motionLevelOff": "Off",
+    "instanceMetricStyle": "Instance metric style",
+    "instanceMetricStyleDesc": "Configure the style and readings of the realtime status card at the top of the instance page; you can also adjust quickly by right-clicking the card."
   },
   "theme": {
     "toggle": "Toggle Theme",
@@ -5479,7 +5505,47 @@
     "monitorBadgeLive": "Live",
     "monitorBadgeSnapshot": "Snapshot",
     "monitorBadgeOnDemand": "On demand",
-    "monitorBadgeUnavailable": "Unavailable"
+    "monitorBadgeUnavailable": "Unavailable",
+    "settingsOverviewAlertCount": "{{count}} need attention",
+    "settingsOverviewNoAlerts": "No pending alerts",
+    "settingsOverviewUptimeValue": "Uptime: {{value}}",
+    "settingsOverviewConfigSummary": "{{count}} items · {{files}} file references",
+    "activityAttentionCount": "Watching {{count}} items",
+    "activityErrorCount": "Errors {{count}}",
+    "activityWarnCount": "Warnings {{count}}",
+    "activityEventCount": "Events {{count}}",
+    "activityAttention": "Watching now",
+    "activityRecentEvents": "Recent events",
+    "activityEventsLatest": "Latest {{count}}",
+    "activityNoEvents": "No abnormal events",
+    "instanceOperations": "Instance actions",
+    "metricStyleSettings": "Metric style settings",
+    "metricRightClickHint": "Right-click to change style",
+    "network": "Network",
+    "alertsCount": "Items to watch: {{count}}",
+    "onlinePlayersChart": "Online players",
+    "cpuChart": "CPU usage",
+    "memoryChart": "Memory usage",
+    "logFilterAll": "All",
+    "logFilterError": "Errors",
+    "logFilterWarn": "Warnings",
+    "logFilterInfo": "Info",
+    "logSearchPlaceholder": "Search recent logs…",
+    "logSearchLabel": "Search recent logs",
+    "logLevelFilter": "Log level",
+    "logColumnTime": "Time",
+    "logColumnLevel": "Level",
+    "logColumnMessage": "Message",
+    "logFilterEmpty": "No matching logs",
+    "logCopyLine": "Copy this log line",
+    "settingsContextNode": "Node",
+    "moreTabs": "More tabs",
+    "more": "More",
+    "tabSettings": "Tab settings",
+    "tabSettingsDesc": "Drag tabs to reorder; tabs that no longer fit move into \"More\".",
+    "tabCurrent": "Current",
+    "tabDefaultEntry": "Default entry",
+    "tabDefaultEntryDesc": "Which tab opens by default for an instance"
   },
   "palette": {
     "title": "Command palette",
@@ -8532,5 +8598,30 @@
     "pinned": "Pinned",
     "unpin": "Unpin",
     "missingData": "No data"
+  },
+  "instanceMetricSettings": {
+    "dialogTitle": "Instance metric style",
+    "popoverDescription": "Changes apply immediately; watch the status bar above. Click outside to close.",
+    "style": "Style",
+    "styleLabels": "Labels",
+    "styleCurve": "Curve",
+    "styleCapsule": "Capsule",
+    "styleLarge": "Large numbers",
+    "readings": "Readings shown in status bar",
+    "onlyAvailable": "Only currently collectable metrics are listed",
+    "unavailableNote": "Temperature, frequency, power, GPU, disk SMART and other data sources are unavailable, so those toggles are not provided.",
+    "localOnly": "Preferences are stored only in this browser, separated per user",
+    "reset": "Reset to defaults",
+    "groupGame": "Game",
+    "groupCpu": "CPU",
+    "groupMemory": "Memory",
+    "groupNetwork": "Network",
+    "readingTps": "TPS",
+    "readingMspt": "MSPT",
+    "readingOnline": "Online players",
+    "readingCpu": "Usage",
+    "readingMemory": "Share",
+    "readingNetRx": "Down",
+    "readingNetTx": "Up"
   }
 }
