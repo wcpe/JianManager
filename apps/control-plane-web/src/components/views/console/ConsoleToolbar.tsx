@@ -1,3 +1,4 @@
+/* eslint-disable react-refresh/only-export-components -- 视图与随其导出的工具栏元数据/纯助手同文件（沿用原组织方式），非组件导出按仓库约定在此豁免 */
 /**
  * ConsoleToolbar：终端工具栏按钮、Tooltip、拖拽预览与“更多”动作菜单。
  *

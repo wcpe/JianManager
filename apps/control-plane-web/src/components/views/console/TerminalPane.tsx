@@ -24,12 +24,13 @@ import { readTerminalTheme, terminalThemeVars, writeTerminalTheme, type Terminal
 function TerminalFullscreenPortal({ children }: { children: ReactNode }) {
   const [host] = useState<HTMLDivElement | null>(() => {
     if (typeof document === 'undefined') return null
-    return document.createElement('div')
+    const element = document.createElement('div')
+    element.dataset.terminalFullscreenPortal = 'true'
+    return element
   })
 
   useEffect(() => {
     if (!host) return
-    host.dataset.terminalFullscreenPortal = 'true'
     document.body.appendChild(host)
     const bodyOverflow = document.body.style.overflow
     const documentOverflow = document.documentElement.style.overflow

@@ -139,6 +139,7 @@ export function ConsoleCommandBar({
 
   useEffect(() => {
     if (!draftRequest) return
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- 外部草稿指令（历史命令点选等）到来时同步命令栏输入，属合法同步
     setValue(draftRequest.value)
     setHistoryIndex(-1)
     draftRef.current = draftRequest.value

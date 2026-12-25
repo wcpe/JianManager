@@ -160,14 +160,13 @@ describe('InstanceEnvSegment', () => {
     const { onSave } = renderSegment({ configured: { KEEP: '1' }, runtimeAvailable: false })
 
     await user.click(screen.getByRole('button', { name: '添加' }))
-    let keys = screen.getAllByRole('textbox', { name: '环境变量名' })
+    const keys = screen.getAllByRole('textbox', { name: '环境变量名' })
     let values = screen.getAllByRole('textbox', { name: '环境变量值' })
     await user.type(keys[1], 'KEEP')
     await user.type(values[1], '2')
     expect(screen.getByText('变量名重复，保存时以后出现的值为准')).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: '添加' }))
-    keys = screen.getAllByRole('textbox', { name: '环境变量名' })
     values = screen.getAllByRole('textbox', { name: '环境变量值' })
     await user.type(values[2], 'orphan')
     expect(screen.getByText('变量名为空，保存时将忽略该行')).toBeInTheDocument()
