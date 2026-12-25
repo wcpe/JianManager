@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 /** 
  * `metrics` Tab 分流器（§2.1）：同一 Tab 内按探针有无呈现**两套样式**——
  * - 有探针 → ServerProbe 全量指标（TPS/MSPT/世界/区块）；
- * - 无探针 → 轻量进程/直探视图（ProcessPanel + 直探摘要）。
+ * - 无探针 → 轻量降级提示与直探摘要（进程指标已由顶部 KPI 承载）。
  *
  * 受控视图：**分流判定上移外壳**——它要读能力画像与探针可用性两处，
  * 都是应用侧知识（判定函数 `resolveMetricsTabStyle` 也留在应用侧）。视图只按结果渲染，

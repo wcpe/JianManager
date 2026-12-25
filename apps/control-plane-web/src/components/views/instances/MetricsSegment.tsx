@@ -10,7 +10,6 @@ import type { ChartReferenceLine, ChartSeries } from '@jianmanager/ui/charts/Tim
 import { RangePicker } from '@jianmanager/ui/charts/RangePicker'
 import type { MetricRange } from '@jianmanager/ui/charts/RangePicker'
 import { cn } from '@jianmanager/ui'
-import { activeMetricSources } from '@/lib/metrics/metrics-availability'
 import { MetricSourceChips } from '@/components/views/instances/MetricSourceChips'
 import type { MetricSeries } from '@/lib/metrics/metric-series'
 import type { InstanceMetricsData } from '@/lib/instances/instance-metrics'
@@ -65,7 +64,7 @@ export interface ResourceLimitData {
  * 二者任一为真 → 展示「运行中」；仅桥连成功 → 「已连接」；否则「未连接」。
  * 未选择可用版本不影响「探针已在实例内运行」的事实。
  */
-function ProbeUpdateCard({
+export function ProbeUpdateCard({
   instanceId,
   data,
   onUpdate,
@@ -112,7 +111,7 @@ function ProbeUpdateCard({
         <span className={probeRunning ? 'font-medium text-green-600 dark:text-green-400' : 'text-muted-foreground'}>
           {statusLabel}
         </span>
-        <span className="text-muted-foreground">
+        <span className="min-w-0 max-w-full truncate text-muted-foreground">
           {t('probe.selectedVersion')}: {data.version || '—'}
           {data.versionOrigin ? ` · ${t(`probe.origin.${data.versionOrigin}`)}` : ''}
         </span>
@@ -121,7 +120,7 @@ function ProbeUpdateCard({
             {t('probe.lastPushed')}: {new Date(data.lastPushedAt).toLocaleString()}
           </span>
         )}
-        <div className="ml-auto flex gap-2">
+        <div className="flex w-full flex-wrap justify-end gap-2 sm:ml-auto sm:w-auto">
           <Button size="sm" variant="outline" className="gap-1" disabled={!data.versionId || data.updating} onClick={() => void doUpdate(false)}>
             {data.updating && <Loader2 className="size-3.5 animate-spin" />}
             {t('probe.update')}
@@ -137,7 +136,7 @@ function ProbeUpdateCard({
         {/* 可选探针版本来自后端目录（数量不受控）→ 原生下拉 + 统一外观 */}
         <NativeSelect
           id={`probe-version-${instanceId}`}
-          className="min-w-52 w-auto text-xs"
+          className="min-w-0 w-full text-xs sm:min-w-52 sm:w-auto"
           size="sm"
           value={String(data.selectionVersionId)}
           disabled={data.changing || data.selectableVersions.length === 0}
@@ -183,143 +182,53 @@ function ResourceLimitCard({ data }: { data: ResourceLimitData }) {
   const memUsed = data.memUsedMb
   const memOver = memUsed != null && data.memLimitMb > 0 && memUsed > data.memLimitMb
 
+  const memPct = memUsed != null && data.memLimitMb > 0 ? Math.round((memUsed / data.memLimitMb) * 100) : null
+
   return (
     <Panel title={t('metrics.resourceLimit')}>
-      <div className="grid grid-cols-1 gap-2 p-2 text-xs sm:grid-cols-3">
-        <div className="rounded-md border p-2">
-          <p className="text-muted-foreground">{t('metrics.cpuLimit')}</p>
-          <p className="mt-1 font-semibold">
-            {data.cpuLimit > 0 ? t('metrics.cpuCores', { n: data.cpuLimit }) : t('metrics.unlimited')}
-          </p>
+      <div className="space-y-2.5 p-2 text-xs">
+        <div>
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="text-muted-foreground">{t('metrics.cpuLimit')}</span>
+            <span className="font-medium tabular-nums">
+              {data.cpuLimit > 0 ? t('metrics.cpuCores', { n: data.cpuLimit }) : t('metrics.unlimited')}
+            </span>
+          </div>
         </div>
-        <div className={`rounded-md border p-2 ${memOver ? 'border-destructive bg-destructive/10' : ''}`}>
-          <p className="text-muted-foreground">{t('metrics.memLimit')}</p>
-          <p className={`mt-1 font-semibold ${memOver ? 'text-destructive' : ''}`}>
-            {data.memLimitMb > 0 ? (
-              <>
-                {memUsed != null ? `${memUsed} / ${data.memLimitMb} MiB` : `— / ${data.memLimitMb} MiB`}
-                {memOver && <span className="ml-1">⚠ {t('metrics.overLimit')}</span>}
-              </>
-            ) : (
-              t('metrics.unlimited')
-            )}
-          </p>
+        <div>
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="text-muted-foreground">{t('metrics.memLimit')}</span>
+            <span className={`font-medium tabular-nums ${memOver ? 'text-destructive' : ''}`}>
+              {data.memLimitMb > 0 ? (
+                <>
+                  {memUsed != null ? `${memUsed} / ${data.memLimitMb} MiB` : `— / ${data.memLimitMb} MiB`}
+                  {memOver && <span className="ml-1">⚠ {t('metrics.overLimit')}</span>}
+                </>
+              ) : (
+                t('metrics.unlimited')
+              )}
+            </span>
+          </div>
+          {memPct != null && (
+            <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-muted">
+              <div
+                className={`h-full rounded-full ${memOver ? 'bg-destructive' : 'bg-status-info'}`}
+                style={{ width: `${Math.min(100, Math.max(0, memPct))}%` }}
+              />
+            </div>
+          )}
         </div>
-        <div className="rounded-md border p-2">
-          <p className="text-muted-foreground">{t('metrics.diskLimit')}</p>
-          <p className="mt-1 font-semibold">
-            {data.diskLimitMb > 0 ? `${data.diskLimitMb} MiB` : t('metrics.unlimited')}
-          </p>
+        <div>
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="text-muted-foreground">{t('metrics.diskLimit')}</span>
+            <span className="font-medium tabular-nums">
+              {data.diskLimitMb > 0 ? `${data.diskLimitMb} MiB` : t('metrics.unlimited')}
+            </span>
+          </div>
         </div>
       </div>
     </Panel>
   )
-}
-
-/** 
- * 直探信息卡：展示 SLP / Query 直探回填的基础信息——
- * MOTD / 版本 / 在线人数 / 最大人数 / 玩家名单 / 插件列表 / 地图名。
- *
- * 每项按**可用性位**渲染：有值显示值，缺测显示「不可用」，不以 0 / 空串冒充。
- * 三源皆无（探针未装、SLP/Query 均不可达）时整卡不渲染——诚实标记由探针卡与健康条承载。
- */
-function DirectProbeCard({ metrics, isRunning }: { metrics?: InstanceMetricsData; isRunning: boolean }) {
-  const { t } = useTranslation()
-  if (!isRunning || !metrics) return null
-  if (activeMetricSources(metrics).length === 0) return null
-  const unavailable = t('metrics.unavailable')
-  const names = metrics.playerNames ?? []
-  const plugins = metrics.plugins ?? []
-  // 只读数据不用输入框式边框容器——灰底描边圆角盒是全站「可编辑字段」的视觉词汇，
-  // 直探数据是只读事实，用无框定义行表达（标签 muted + 值右对齐），一眼不会误认成可编辑。
-  const field = (label: string, available: boolean | undefined, value: string) => (
-    <div className="flex items-baseline justify-between gap-2 border-b border-border/40 px-1 py-1.5 last:border-b-0">
-      <span className="shrink-0 text-muted-foreground">{label}</span>
-      <span
-        className={cn('min-w-0 truncate text-right font-medium', (available ?? false) || 'text-muted-foreground')}
-        title={available ? value : unavailable}
-      >
-        {available ? value : unavailable}
-      </span>
-    </div>
-  )
-  const playerNamesValue = names.length
-    ? `${names.join('、')}${metrics.playerNamesPartial ? ` ${t('metrics.playerNamesPartial')}` : ''}`
-    : t('metrics.emptyList')
-  const pluginsValue = plugins.length ? plugins.join('、') : t('metrics.emptyList')
-  return (
-    <Panel title={t('metrics.directProbe')}>
-      <div className="grid grid-cols-1 gap-2 p-2 text-xs sm:grid-cols-2">
-        {field(t('metrics.motd'), metrics.motdAvailable, metrics.motd)}
-        {field(t('metrics.version'), metrics.versionAvailable, metrics.version)}
-        {field(t('metrics.players'), metrics.playersAvailable, `${metrics.onlinePlayers}/${metrics.maxPlayersAvailable ? metrics.maxPlayers : '—'}`)}
-        {field(t('metrics.map'), metrics.mapAvailable, metrics.map)}
-        {field(t('metrics.playerNames'), metrics.playerNamesAvailable, playerNamesValue)}
-        {field(t('metrics.plugins'), metrics.pluginsAvailable, pluginsValue)}
-      </div>
-    </Panel>
-  )
-}
-
-/** 当前健康条：仅运行中渲染；TPS/MSPT 探针不可用时显「不可用」，不以 0 冒充。 */
-function HealthStrip({ metrics, isRunning }: { metrics?: InstanceMetricsData; isRunning: boolean }) {
-  const { t } = useTranslation()
-  if (!isRunning) {
-    return (
-      <Panel title={t('metrics.currentHealth')}>
-        <div className="p-3 text-xs text-muted-foreground">{t('metrics.stoppedFolded')}</div>
-      </Panel>
-    )
-  }
-  if (!metrics) return null
-  // TPS/MSPT 仅探针可得：探针不可用显「不可用」，不以 0/0.0 冒充真实值。
-  const probeOk = metrics.probeAvailable
-  const unavailable = t('metrics.unavailable')
-  return (
-    <Panel title={t('metrics.currentHealth')}>
-      <div className="grid grid-cols-1 gap-2 p-2 text-xs sm:grid-cols-3">
-        <HealthPill label={t('metrics.tps')} value={probeOk ? metrics.tps.toFixed(1) : unavailable} level={tpsLevel(metrics.tps)} unavailable={!probeOk} />
-        <HealthPill label={t('metrics.mspt')} value={probeOk ? `${metrics.msptMillis.toFixed(0)}ms` : unavailable} level={msptLevel(metrics.msptMillis)} unavailable={!probeOk} />
-        <HealthPill label={t('metrics.cpu')} value={`${metrics.cpuPercent.toFixed(0)}%`} level={cpuLevel(metrics.cpuPercent)} />
-      </div>
-    </Panel>
-  )
-}
-
-function HealthPill({ label, value, level, unavailable }: { label: string; value: string; level: HealthLevel; unavailable?: boolean }) {
-  const tone = unavailable
-    ? 'border-border bg-muted/60 text-muted-foreground'
-    : {
-        ok: 'border-status-success/40 bg-status-success/10 text-status-success',
-        warn: 'border-amber-400 bg-amber-50 text-amber-700 dark:bg-amber-950 dark:text-amber-200',
-        danger: 'border-status-danger/40 bg-status-danger/10 text-status-danger',
-      }[level]
-  return (
-    <div className={cn('rounded-md border px-3 py-2', tone)} data-health-level={unavailable ? 'unavailable' : level}>
-      <p className="text-xs text-muted-foreground">{label}</p>
-      <p className="mt-1 text-sm font-semibold tabular-nums">{value}</p>
-    </div>
-  )
-}
-
-type HealthLevel = 'ok' | 'warn' | 'danger'
-
-function tpsLevel(value: number): HealthLevel {
-  if (value < 16) return 'danger'
-  if (value < 18) return 'warn'
-  return 'ok'
-}
-
-function msptLevel(value: number): HealthLevel {
-  if (value > 75) return 'danger'
-  if (value > 50) return 'warn'
-  return 'ok'
-}
-
-function cpuLevel(value: number): HealthLevel {
-  if (value >= 90) return 'danger'
-  if (value >= 75) return 'warn'
-  return 'ok'
 }
 
 const tpsThresholds = (t: ReturnType<typeof useTranslation>['t']): ChartReferenceLine[] => [
@@ -368,10 +277,34 @@ function ChartPanel({
   referenceLines?: ChartReferenceLine[]
 }) {
   const { t } = useTranslation()
+  // 摘要素：只统计首条有值的序列点位（多序列叠加如堆 used/max 以首个已用序列为准）。
+  const values = series.find((item) => item.points.some((p) => p.value != null))?.points
+    .map((p) => p.value)
+    .filter((v): v is number => v != null && Number.isFinite(v)) ?? []
+  const fmt = valueFormatter ?? ((v: number) => (Number.isInteger(v) ? String(v) : v.toFixed(1)))
+  const latest = values.length > 0 ? values[values.length - 1]! : null
+  const average = values.length > 0 ? values.reduce((a, b) => a + b, 0) / values.length : null
+  const peak = values.length > 0 ? Math.max(...values) : null
   return (
-    <Panel className="flex-none" title={title}>
+    <Panel
+      className="flex-none"
+      title={
+        <span className="flex min-w-0 flex-1 items-baseline justify-between gap-2">
+          <span className="truncate">{title}</span>
+          {latest != null && <span className="shrink-0 font-mono text-xs font-semibold text-foreground">{fmt(latest)}</span>}
+        </span>
+      }
+    >
       {hasSeriesData(series) ? (
-        <TimeSeriesChart series={series} height={160} valueFormatter={valueFormatter} referenceLines={referenceLines} />
+        <div className="space-y-1.5">
+          <TimeSeriesChart series={series} height={160} valueFormatter={valueFormatter} referenceLines={referenceLines} />
+          {average != null && peak != null && (
+            <div className="flex items-center justify-between gap-2 px-1 text-[10px] text-muted-foreground">
+              <span>{t('metrics.chartAverage', { value: fmt(average), defaultValue: '均值 {{value}}' })}</span>
+              <span>{t('metrics.chartPeak', { value: fmt(peak), defaultValue: '峰值 {{value}}' })}</span>
+            </div>
+          )}
+        </div>
       ) : (
         <p className="text-xs text-muted-foreground">{t('common.noData')}</p>
       )}
@@ -382,13 +315,14 @@ function ChartPanel({
 /** 
  * 实例监控段：消费历史曲线渲染 TPS/MSPT/堆/在线/线程/CPU + GC 次数/GC 暂停
  * + 分世界区块。探针不可用时段渲染为断点。
+ * 实时健康 KPI 由页头承载，服务端摘要归「服务端状态」页签，本视图不再重复渲染。
  *
  * 布局：本页不左右分栏——图表是等宽同构的，按 spec §3.1 的 62:38 切开只会把
  * 同一族曲线拆成两种宽度。改为「实例指标上下两行（xl 四列 × 8 张）+ 世界统计独立一段」，
  * 头部（标题 + 区间选择）`flex-none` 常驻，其余内容在下方单一滚动容器内滚（骨架）。
  *
  * 受控视图：不取数——历史序列、实时指标、探针卡与限额卡数据都由外壳注入，
- * 区间与三个动作经回调上报。曲线装配、阈值线、空图收口留在视图内。
+ * 区间与回调经外壳注入。曲线装配、阈值线、空图收口留在视图内。
  */
 export interface MetricsSegmentProps {
   /** 实例 DB id（探针卡与限额卡的表单 id 用）。 */
@@ -400,10 +334,8 @@ export interface MetricsSegmentProps {
   series: MetricSeries[]
   /** 序列加载中。 */
   loading?: boolean
-  /** 实时指标（直探卡 / 健康条 / 来源标注同源）。 */
+  /** 实时指标（数据来源标注同源）。 */
   metrics?: InstanceMetricsData
-  /** 实例是否运行中。 */
-  running: boolean
   /** 探针更新卡数据；null 或缺省表示不渲染。 */
   probeCard?: ProbeUpdateCardData | null
   /** 更新探针（是否顺带重启）。 */
@@ -420,6 +352,8 @@ export interface MetricsSegmentProps {
   forecastSlot: ReactNode
   /** 提示通道。 */
   notify: MetricsNotice
+  /** 内嵌于监控工作区分区时去掉外层占位/内层滚动与重复主标题。 */
+  embedded?: boolean
 }
 
 export default function MetricsSegment({
@@ -429,7 +363,6 @@ export default function MetricsSegment({
   series,
   loading = false,
   metrics,
-  running,
   probeCard,
   onProbeUpdate,
   onProbeVersionChange,
@@ -438,6 +371,7 @@ export default function MetricsSegment({
   attributionSlot,
   forecastSlot,
   notify,
+  embedded = false,
 }: MetricsSegmentProps) {
   const { t } = useTranslation()
 
@@ -462,7 +396,7 @@ export default function MetricsSegment({
       .map((s) => ({ key: s.world, name: s.world, description: descOf(metricKey), points: s.points.map((p) => ({ ts: p.ts, value: p.avg })) }))
 
   if (loading) {
-    return <div className="p-4 text-sm text-muted-foreground">{t('common.loading')}</div>
+    return <div className={cn('text-sm text-muted-foreground', embedded ? 'p-2' : 'p-4')}>{t('common.loading')}</div>
   }
 
   const worldChunks = byWorld('world_loaded_chunks')
@@ -473,18 +407,20 @@ export default function MetricsSegment({
   const hasWorldData = [worldChunks, worldEntities, worldTiles].some(hasSeriesData)
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3 p-4">
+    <div className={cn('flex flex-col gap-3', embedded ? 'min-w-0' : 'min-h-0 flex-1 p-4')}>
       {/* 区间选择常驻：改区间是本页主操作，不该被曲线滚出视野。 */}
-      <div className="flex flex-none items-center justify-between">
-        <div className="flex items-center gap-2">
-          <h3 className="text-sm font-semibold">{t('metrics.title')}</h3>
+      <div className="flex flex-none flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+          <h3 className="text-xs font-semibold">{t('metrics.title')}</h3>
           {/* 数据来源标注：探针 / SLP 直探 / Query 直探。 */}
           <MetricSourceChips metrics={metrics ?? {}} />
         </div>
-        <RangePicker value={range} onChange={onRangeChange} />
+        <div className="shrink-0">
+          <RangePicker value={range} onChange={onRangeChange} />
+        </div>
       </div>
-      {/* 本页唯一滚动容器（：滚动收口在卡内，顶栏与 Tab 栏不滚）。 */}
-      <div className="min-h-0 flex-1 space-y-3 overflow-auto">
+      {/* 本页唯一滚动容器（：滚动收口在卡内，顶栏与 Tab 栏不滚）。内嵌时改自然流，滚动交给工作区。 */}
+      <div className={cn('space-y-3', !embedded && 'min-h-0 flex-1 overflow-auto')}>
         {probeCard && (
           <ProbeUpdateCard
             instanceId={instanceId}
@@ -494,10 +430,12 @@ export default function MetricsSegment({
             notify={notify}
           />
         )}
-        <DirectProbeCard metrics={metrics} isRunning={running} />
-        <HealthStrip metrics={metrics} isRunning={running} />
-        {observedRegionSlot}
-        {resourceLimit && <ResourceLimitCard data={resourceLimit} />}
+        {(observedRegionSlot || resourceLimit) && (
+          <div className="grid grid-cols-1 items-start gap-3 lg:grid-cols-2">
+            {resourceLimit && <ResourceLimitCard data={resourceLimit} />}
+            {observedRegionSlot}
+          </div>
+        )}
         {/* 实例指标：xl 四列 × 8 张 = 上下两行（spec §3.1 监控行）。
             列数取 4 而非 3：本 grid 内实为 8 张卡（含新增的 2 张 GC 曲线），
             三列会排成 3+3+2、末行留一个空位，与「上下两行」的布局意图不符（自审 M10）。

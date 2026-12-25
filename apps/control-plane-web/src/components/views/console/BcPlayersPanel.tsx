@@ -82,8 +82,8 @@ export default function BcPlayersPanel({ registrations: input, online }: BcPlaye
               const names = playersByBackend.get(r.backendId) ?? []
               const unknown = unavailableBackends.has(r.backendId)
               return (
-                <div key={r.id} className="flex flex-wrap items-center gap-2">
-                  <span className="inline-flex min-w-32 items-center gap-1.5 text-muted-foreground">
+                <div key={r.id} className="flex flex-wrap items-start gap-2">
+                  <span className="inline-flex min-w-0 max-w-full flex-[1_1_100%] items-center gap-1.5 text-muted-foreground sm:min-w-32 sm:flex-none">
                     <Users className="size-3.5" />
                     {r.backend?.name ?? `#${r.backendId}`}
                   </span>

@@ -22,17 +22,36 @@ describe('MetricsSegment（mock 假后端）', () => {
     loginMockUser()
   })
 
-  it('展示 ServerProbe 当前版本与实例继承选择', async () => {
-    renderWithProviders(<MetricsSegment instanceUuid="inst-1" instanceId={1} />)
+  it('监控页只展示指标，不再放置 ServerProbe 安装与版本操作', async () => {
+    const { container } = renderWithProviders(<MetricsSegment instanceUuid="inst-1" instanceId={1} />)
 
-    expect(await screen.findByText('ServerProbe 探针更新')).toBeInTheDocument()
-    expect(screen.getByText('探针已连接')).toBeInTheDocument()
-    expect(screen.getByText(/当前版本: 0\.2\.0 · 全局默认/)).toBeInTheDocument()
-    // Radix trigger 无 value 属性：断言选中项文本（继承全局版本）。
-    expect(screen.getByRole('combobox', { name: '实例版本' })).toHaveTextContent('继承')
+    expect(await screen.findByText('历史指标')).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: '24h' })).toHaveAttribute('aria-selected', 'true')
+    expect(await screen.findByText('TPS 警戒 18')).toBeInTheDocument()
+    expect(screen.queryByText('当前健康')).not.toBeInTheDocument()
+    expect(screen.queryByText('直探信息（SLP / Query）')).not.toBeInTheDocument()
+    expect(container.querySelector('[data-health-level]')).toBeNull()
+    expect(screen.queryByText('ServerProbe 探针更新')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '更新探针' })).not.toBeInTheDocument()
   })
 
-  it('探针未连接时显示可操作安装指引', async () => {
+  it('保留数据来源、区间选择与注入的已观测区域，不再重复健康与直探卡', async () => {
+    renderWithProviders(
+      <MetricsSegment instanceUuid="inst-1" instanceId={1} observedRegionSlot={<div data-testid="observed-slot" />} />,
+    )
+
+    expect(await screen.findByText('历史指标')).toBeInTheDocument()
+    expect(screen.getByTestId('observed-slot')).toBeInTheDocument()
+    expect(await screen.findByText('TPS 警戒 18')).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: '7d' })).toHaveAttribute('aria-selected', 'false')
+    const chip = document.querySelector('[data-metric-sources]')
+    expect(chip).toHaveAttribute('data-metric-sources', 'probe,slp,query')
+    expect(chip).toHaveTextContent('探针')
+    expect(screen.queryByText('当前健康')).not.toBeInTheDocument()
+    expect(screen.queryByText('直探信息（SLP / Query）')).not.toBeInTheDocument()
+  })
+
+  it('探针未连接时监控页仍不显示安装操作', async () => {
     mockInject('get', '/instances/:id/probe/update', {
       kind: 'status',
       status: 200,
@@ -63,11 +82,14 @@ describe('MetricsSegment（mock 假后端）', () => {
         probeAvailable: false,
       },
     })
-    renderWithProviders(<MetricsSegment instanceUuid="inst-1" instanceId={1} />)
+    const { container } = renderWithProviders(<MetricsSegment instanceUuid="inst-1" instanceId={1} />)
 
-    expect(await screen.findByText('探针未连接')).toBeInTheDocument()
-    expect(screen.getByText(/可先下发当前版本/)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '更新并重启' })).toBeEnabled()
+    expect(await screen.findByText('历史指标')).toBeInTheDocument()
+    expect(await screen.findByText('TPS 警戒 18')).toBeInTheDocument()
+    expect(screen.queryByText('探针未连接')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '更新并重启' })).not.toBeInTheDocument()
+    expect(screen.queryByText('当前健康')).not.toBeInTheDocument()
+    expect(container.querySelector('[data-health-level]')).toBeNull()
   })
 
   it('F2：桥未连但 metrics.probeAvailable 时显示运行中，未选版本不掩盖运行态', async () => {
@@ -102,13 +124,14 @@ describe('MetricsSegment（mock 假后端）', () => {
     })
     renderWithProviders(<MetricsSegment instanceUuid="inst-1" instanceId={1} />)
 
-    expect(await screen.findByText('探针运行中（指标通道）')).toBeInTheDocument()
-    expect(screen.getByText(/制品版本库未配置/)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '更新探针' })).toBeDisabled()
-    expect(screen.queryByText('探针未连接')).not.toBeInTheDocument()
+    expect(await screen.findByText('历史指标')).toBeInTheDocument()
+    expect(await screen.findByText('TPS 警戒 18')).toBeInTheDocument()
+    expect(screen.queryByText('探针运行中（指标通道）')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '更新探针' })).not.toBeInTheDocument()
+    expect(screen.queryByText('当前健康')).not.toBeInTheDocument()
   })
 
-  it('当前 TPS/MSPT/CPU 按阈值标记危险态', async () => {
+  it('实时指标按阈值渲染趋势图，不再重复当前健康卡', async () => {
     mockInject('get', '/instances/:id/metrics', {
       kind: 'status',
       status: 200,
@@ -123,19 +146,27 @@ describe('MetricsSegment（mock 假后端）', () => {
         uptimeSeconds: 86400,
         worlds: [],
         probeAvailable: true,
+        sourceMask: 1,
       },
     })
     const { container } = renderWithProviders(<MetricsSegment instanceUuid="inst-1" instanceId={1} />)
 
-    expect(await screen.findByText('当前健康')).toBeInTheDocument()
-    await waitFor(() => expect(container.querySelectorAll('[data-health-level="danger"]')).toHaveLength(3))
+    expect(await screen.findByText('TPS 警戒 18')).toBeInTheDocument()
+    expect(screen.getByText('MSPT 危险 75ms')).toBeInTheDocument()
+    expect(screen.getByText('CPU 危险 90%')).toBeInTheDocument()
+    expect(screen.queryByText('当前健康')).not.toBeInTheDocument()
+    expect(container.querySelectorAll('[data-health-level]')).toHaveLength(0)
   })
 
-  it('实例停机时折叠当前健康指标，避免误展示实时数值', async () => {
-    renderWithProviders(<MetricsSegment instanceUuid="inst-2" instanceId={2} />)
+  it('实例停机时仍加载历史趋势与区间选择，不渲染健康折叠条', async () => {
+    const { container } = renderWithProviders(<MetricsSegment instanceUuid="inst-1" instanceId={2} />)
 
-    expect(await screen.findByText('当前健康')).toBeInTheDocument()
-    expect(screen.getByText('实例未运行，当前指标已折叠；可继续查看下方历史曲线。')).toBeInTheDocument()
+    expect(await screen.findByText('历史指标')).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: '24h' })).toBeInTheDocument()
+    expect(await screen.findByText('TPS 警戒 18')).toBeInTheDocument()
+    expect(screen.queryByText('当前健康')).not.toBeInTheDocument()
+    expect(screen.queryByText('实例未运行，当前指标已折叠；可继续查看下方历史曲线。')).not.toBeInTheDocument()
+    expect(container.querySelector('[data-health-level]')).toBeNull()
   })
 
   it('历史 TPS/MSPT/CPU 曲线显示阈值标记', async () => {
@@ -149,7 +180,7 @@ describe('MetricsSegment（mock 假后端）', () => {
     expect(screen.getByText('CPU 危险 90%')).toBeInTheDocument()
   })
 
-  it('探针不可用：当前健康 TPS/MSPT 显「不可用」，CPU 仍显值', async () => {
+  it('探针不可用：不再渲染健康条与直探卡，仍保留历史趋势', async () => {
     mockInject('get', '/instances/:id/metrics', {
       kind: 'status',
       status: 200,
@@ -172,13 +203,15 @@ describe('MetricsSegment（mock 假后端）', () => {
     })
     const { container } = renderWithProviders(<MetricsSegment instanceUuid="inst-1" instanceId={1} />)
 
-    expect(await screen.findByText('当前健康')).toBeInTheDocument()
-    // TPS + MSPT 两枚「不可用」；CPU 与探针无关，仍按阈值渲染（不进入 unavailable 态）。
-    expect(container.querySelectorAll('[data-health-level="unavailable"]')).toHaveLength(2)
-    expect(container.querySelectorAll('[data-health-level="unavailable"]')[0]).toHaveTextContent('不可用')
+    expect(await screen.findByText('历史指标')).toBeInTheDocument()
+    expect(await screen.findByText('TPS 警戒 18')).toBeInTheDocument()
+    expect(screen.queryByText('当前健康')).not.toBeInTheDocument()
+    expect(screen.queryByText('直探信息（SLP / Query）')).not.toBeInTheDocument()
+    expect(container.querySelector('[data-health-level]')).toBeNull()
+    expect(container.querySelector('[data-metric-sources]')).toBeNull()
   })
 
-  it('直探（SLP/Query）有数据：展示直探信息卡与来源芯片（447）', async () => {
+  it('直探（SLP/Query）有数据：仅保留数据来源芯片，不再重复直探信息卡', async () => {
     mockInject('get', '/instances/:id/metrics', {
       kind: 'status',
       status: 200,
@@ -214,14 +247,17 @@ describe('MetricsSegment（mock 假后端）', () => {
     })
     renderWithProviders(<MetricsSegment instanceUuid="inst-1" instanceId={1} />)
 
-    expect(await screen.findByText('直探信息（SLP / Query）')).toBeInTheDocument()
-    expect(screen.getByText('Hello MC')).toBeInTheDocument()
-    expect(screen.getByText('1.20.4')).toBeInTheDocument()
-    expect(screen.getByText('Steve')).toBeInTheDocument()
-    expect(screen.getByText('Paper')).toBeInTheDocument()
-    const chip = document.querySelector('[data-metric-sources]')
-    expect(chip).toHaveAttribute('data-metric-sources', 'probe,slp,query')
-    expect(chip).toHaveTextContent('探针')
+    expect(await screen.findByText('历史指标')).toBeInTheDocument()
+    await waitFor(() => {
+      const chip = document.querySelector('[data-metric-sources]')
+      expect(chip).toHaveAttribute('data-metric-sources', 'probe,slp,query')
+      expect(chip).toHaveTextContent('探针')
+    })
+    expect(screen.queryByText('直探信息（SLP / Query）')).not.toBeInTheDocument()
+    expect(screen.queryByText('Hello MC')).not.toBeInTheDocument()
+    expect(screen.queryByText('Steve')).not.toBeInTheDocument()
+    expect(screen.queryByText('Paper')).not.toBeInTheDocument()
+    expect(await screen.findByText('TPS 警戒 18')).toBeInTheDocument()
   })
 
   // ServerProbe 是 Bukkit 插件，代理/Beacon/通用二进制都加载不了——
@@ -242,8 +278,10 @@ describe('MetricsSegment（mock 假后端）', () => {
         name: 'na',
         type,
         role,
-        processType: 'daemon',
-        // 停机态：与探针卡无关的 HealthStrip 会渲染固定的折叠文案，可作稳定锚点。
+        processType: 'docker',
+        cpuLimit: 1,
+        memLimitMb: 1024,
+        // 停机态：通过资源限额卡（依赖实例详情响应）作为稳定锚点。
         status: 'STOPPED',
         startCommand: 'x',
         workDir: '/servers/na',
@@ -256,10 +294,11 @@ describe('MetricsSegment（mock 假后端）', () => {
     })
     renderWithProviders(<MetricsSegment instanceUuid="inst-1" instanceId={1} />)
 
-    // 先等与本卡无关的稳定锚点（停机折叠文案），证明实例详情已加载，再断言探针卡缺失，
+    // 先等依赖实例详情的稳定锚点，证明实例已加载，再断言探针卡缺失，
     // 避免「实例详情尚未请求到」造成的假通过。
-    await screen.findByText('实例未运行，当前指标已折叠；可继续查看下方历史曲线。')
+    expect(await screen.findByText('资源限额对比')).toBeInTheDocument()
     expect(screen.queryByText('ServerProbe 探针更新')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '更新并重启' })).not.toBeInTheDocument()
+    expect(screen.queryByText('当前健康')).not.toBeInTheDocument()
   })
 })
