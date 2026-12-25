@@ -101,6 +101,10 @@ func TestInstanceGroup_WriteGate_CrossGroupRejected(t *testing.T) {
 			map[string]any{"instanceIds": []uint{otherInstanceID}}},
 		{"从别人组里抽实例", http.MethodDelete, "/api/v1/instance-groups/" + itoa(otherGroupID) + "/members",
 			map[string]any{"instanceIds": []uint{otherInstanceID}}},
+		{"把别人的组合并进自己的组", http.MethodPost, "/api/v1/instance-groups/" + itoa(otherGroupID) + "/merge",
+			map[string]any{"targetGroupId": ownGroupID}},
+		{"把自己的组合并进别人的组", http.MethodPost, "/api/v1/instance-groups/" + itoa(ownGroupID) + "/merge",
+			map[string]any{"targetGroupId": otherGroupID}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -149,4 +153,37 @@ func TestInstanceGroup_WriteGate_RootCreateAllowed(t *testing.T) {
 	w := makeRequest(r, http.MethodPost, "/api/v1/instance-groups",
 		map[string]any{"name": "新的根组"}, tok)
 	require.Equal(t, http.StatusCreated, w.Code, "建根组应放行（父=根不归任何人）: %s", w.Body.String())
+}
+
+// TestInstanceGroup_WriteGate_MergeMemberInstanceNotWritable
+// 源子树含调用者不可管理的实例时，即使源/目标分组本身可写，合并也必须 404（成员实例可写校验）。
+func TestInstanceGroup_WriteGate_MergeMemberInstanceNotWritable(t *testing.T) {
+	r, tok, ownGroupID, _, otherInstanceID := newGroupScopeFixture(t)
+	adminTok := loginTestAdmin(t, r)
+
+	// 取调用者自有实例 ID（ownGroupID 的成员，调用者可见可管）。
+	w := makeRequest(r, http.MethodGet, "/api/v1/instance-groups/"+itoa(ownGroupID)+"/instances", nil, tok)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	idsRaw, _ := parseJSON(t, w)["instanceIds"].([]interface{})
+	require.Len(t, idsRaw, 1)
+	ownInstID := uint(idsRaw[0].(float64))
+
+	// 在自有组下建空组作为源，再由管理员把「自有实例 + 他人实例」都塞进去。
+	w = makeRequest(r, http.MethodPost, "/api/v1/instance-groups",
+		map[string]any{"name": "混合源", "parentId": ownGroupID}, tok)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	mixedID := uint(parseJSON(t, w)["id"].(float64))
+	w = makeRequest(r, http.MethodPost, "/api/v1/instance-groups/"+itoa(mixedID)+"/members",
+		map[string]any{"instanceIds": []uint{ownInstID, otherInstanceID}}, adminTok)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	// 目标组：自有组下的另一个空组（可写）。
+	w = makeRequest(r, http.MethodPost, "/api/v1/instance-groups",
+		map[string]any{"name": "合并目标", "parentId": ownGroupID}, tok)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	targetID := uint(parseJSON(t, w)["id"].(float64))
+
+	w = makeRequest(r, http.MethodPost, "/api/v1/instance-groups/"+itoa(mixedID)+"/merge",
+		map[string]any{"targetGroupId": targetID}, tok)
+	require.Equal(t, http.StatusNotFound, w.Code, "源含不可管理实例应被 404 拒绝: %s", w.Body.String())
 }
