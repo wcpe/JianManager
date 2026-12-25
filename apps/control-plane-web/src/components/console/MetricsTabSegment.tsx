@@ -2,20 +2,19 @@ import { useState } from 'react'
 import { useInstance } from '@/api/instances'
 import { useInstanceMetrics } from '@/api/metrics'
 import { useServerState } from '@/api/serverState'
-import { hasCapability, useInstanceCapabilities } from '@/lib/instances/capabilities'
-import { canRequestObservedRegions, capabilityUsesSource, resolveMetricsTabStyle } from '@/lib/metrics/metrics-source'
+import { useInstanceCapabilities } from '@/lib/instances/capabilities'
+import { canRequestObservedRegions, resolveMetricsTabStyle } from '@/lib/metrics/metrics-source'
 import MetricsTabSegmentView from '@/components/views/instances/MetricsTabSegment'
 import { ObservedRegionPanel } from '@/components/views/instances/ObservedRegionPanel'
 import MetricsSegment from './MetricsSegment'
 import MetricsFallbackSegment from './MetricsFallbackSegment'
-import ProbeDiagnostics from './ProbeDiagnostics'
 
 function positive(value?: number) {
   return value != null && Number.isFinite(value) && value > 0 ? value : undefined
 }
 
 /** 全量与轻量视图共用一拍指标，探针断开切换视图时仍可解释已确认的区域为何缺测。 */
-export default function MetricsTabSegment({ instanceId }: { instanceId: number }) {
+export default function MetricsTabSegment({ instanceId, embedded = false }: { instanceId: number; embedded?: boolean }) {
   const { data: detail } = useInstance(instanceId)
   const instance = detail?.id === instanceId ? detail : undefined
   const profile = useInstanceCapabilities(instance)
@@ -51,18 +50,11 @@ export default function MetricsTabSegment({ instanceId }: { instanceId: number }
     <ObservedRegionPanel key={next.generation} instanceId={instanceId} knownFolia data={metrics} isError={isError || isPaused} />
   )
 
-  // 目录自行解释停机和探针离线；不能因为实时指标缺测就撤掉诊断入口。
-  const probeCapable = hasCapability(profile, 'metrics') && capabilityUsesSource(profile, 'metrics', 'probe')
   return (
-    <>
-      {instance && probeCapable && (
-        <ProbeDiagnostics key={`${next.generation}:${instance.status}`} instanceId={instanceId} />
-      )}
-      <MetricsTabSegmentView
-        style={style}
-        probeSlot={<MetricsSegment instanceUuid={instance?.uuid ?? ''} instanceId={instanceId} metrics={metrics} observedRegionSlot={observedRegionSlot} />}
-        fallbackSlot={<MetricsFallbackSegment metrics={metrics} observedRegionSlot={observedRegionSlot} />}
-      />
-    </>
+    <MetricsTabSegmentView
+      style={style}
+      probeSlot={<MetricsSegment instanceUuid={instance?.uuid ?? ''} instanceId={instanceId} metrics={metrics} observedRegionSlot={observedRegionSlot} embedded={embedded} />}
+      fallbackSlot={<MetricsFallbackSegment observedRegionSlot={observedRegionSlot} embedded={embedded} />}
+    />
   )
 }

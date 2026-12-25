@@ -50,7 +50,7 @@ function refresh() {
 }
 
 describe('实例指标页区域接线', () => {
-  it('概览不拉取区域；打开监控仅拉一次扩展响应，切走后只轮询普通指标且不污染默认缓存', async () => {
+  it('概览不拉取区域；打开监控后 KPI 订阅普通指标、指标趋势按需拉取扩展，切走只保留普通且不污染默认缓存', async () => {
     window.history.pushState({}, '', '/instances/11')
     mount(<InstanceConsolePage instanceId={11} />)
     const tab = await screen.findByRole('tab', { name: '监控' })
@@ -58,14 +58,18 @@ describe('实例指标页区域接线', () => {
     expect(screen.queryByTestId('observed-region-panel')).toBeNull()
     fireEvent.click(tab)
     expect(await screen.findByTestId('observed-region-panel')).toBeVisible()
-    expect(await screen.findByText('当前健康')).toBeInTheDocument()
-    expect(requests.map((url) => url.search)).toEqual(['', '?observedRegions=true'])
+    expect(screen.getByTestId('monitor-kpi-strip')).toBeInTheDocument()
+    expect(screen.getByTestId('monitor-section-metrics')).toBeInTheDocument()
+    await waitFor(() => expect(document.querySelector('[data-metric-sources]')).not.toBeNull())
+    // KPI 顶栏订阅普通指标，激活的指标趋势分区订阅区域扩展指标；扩展查询只发一次。
+    expect(requests.filter((url) => url.search === '?observedRegions=true')).toHaveLength(1)
+    expect(requests.some((url) => url.search === '')).toBe(true)
     expect(client.getQueryData(['instanceMetrics', 11])).not.toHaveProperty('observedRegions')
     requests = []
     await refresh()
-    expect(requests.map((url) => url.search)).toEqual(['?observedRegions=true'])
+    expect(requests.map((url) => url.search).sort()).toEqual(['', '?observedRegions=true'])
     fireEvent.click(screen.getByRole('tab', { name: '概览' }))
-    await waitFor(() => expect(requests.at(-1)?.search).toBe(''))
+    await waitFor(() => expect(requests.some((url) => url.search === '')).toBe(true))
     requests = []
     await refresh()
     expect(requests.map((url) => url.search)).toEqual([''])
@@ -159,7 +163,7 @@ describe('实例指标页区域接线', () => {
     expect(await screen.findByTestId('observed-region-panel')).toBeVisible()
     rerender(<MetricsTabSegment instanceId={1} />)
     expect(screen.queryByTestId('observed-region-panel')).toBeNull()
-    expect(await screen.findByText('当前健康')).toBeInTheDocument()
+    await waitFor(() => expect(document.querySelector('[data-metric-sources]')).not.toBeNull())
     expect(screen.queryByText(/Folia/)).toBeNull()
     for (const id of [3, 10, 30]) {
       rerender(<MetricsTabSegment instanceId={id} />)
