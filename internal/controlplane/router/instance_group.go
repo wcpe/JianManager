@@ -163,6 +163,17 @@ func (h *InstanceGroupHandler) Update(c *gin.Context) {
 		parentArg = &pid
 	}
 
+	// marker 三态：字段缺省=不改；空字符串=清除标记；非空=设置标记。
+	var markerPtr *string
+	if rawMarker, ok := raw["marker"]; ok {
+		var marker string
+		if err := json.Unmarshal(rawMarker, &marker); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "标记格式错误"})
+			return
+		}
+		markerPtr = &marker
+	}
+
 	// 目标组与目标父组都必须可写：否则可以把别人组改名/搬走/删掉。
 	if !h.requireGroupWritable(c, id) {
 		return
@@ -170,12 +181,55 @@ func (h *InstanceGroupHandler) Update(c *gin.Context) {
 	if parentArg != nil && *parentArg != nil && !h.requireGroupWritable(c, **parentArg) {
 		return
 	}
-	node, err := h.svc.Update(id, namePtr, parentArg)
+	node, err := h.svc.UpdateGroup(id, namePtr, parentArg, markerPtr)
 	if err != nil {
 		writeInstanceGroupError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, node)
+}
+
+type mergeInstanceGroupRequest struct {
+	TargetGroupID uint `json:"targetGroupId" binding:"required"`
+}
+
+// Merge POST /instance-groups/:id/merge
+// 把路径上的源分组整体归并进 body 指定的目标分组：成员并入、子分组挂到目标末尾、源组软删。
+func (h *InstanceGroupHandler) Merge(c *gin.Context) {
+	if !h.requireWrite(c) {
+		return
+	}
+	id, err := parseID(c)
+	if err != nil {
+		return
+	}
+	var req mergeInstanceGroupRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "请求参数错误"})
+		return
+	}
+	// 源组与目标组都必须可写：防把别人的组合并走、也防往别人的组里合并。
+	if !h.requireGroupWritable(c, id) {
+		return
+	}
+	if !h.requireGroupWritable(c, req.TargetGroupID) {
+		return
+	}
+	// 成员实例可写校验：合并会改变源子树实例的归属，须与分组成员写路径同口径。
+	ids, err := h.svc.SubtreeInstanceIDs(id)
+	if err != nil {
+		writeInstanceGroupError(c, err)
+		return
+	}
+	if !h.requireInstancesWritable(c, ids) {
+		return
+	}
+	res, err := h.svc.Merge(id, req.TargetGroupID)
+	if err != nil {
+		writeInstanceGroupError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, res)
 }
 
 // Delete DELETE /instance-groups/:id
@@ -293,6 +347,7 @@ func (h *InstanceGroupHandler) RegisterRoutes(rg *gin.RouterGroup) {
 		g.GET("", h.Tree)
 		g.POST("", h.Create)
 		g.PUT("/:id", h.Update)
+		g.POST("/:id/merge", h.Merge)
 		g.DELETE("/:id", h.Delete)
 		g.GET("/:id/instances", h.MembersSubtree)
 		g.POST("/:id/members", h.AddMembers)
@@ -310,6 +365,10 @@ func writeInstanceGroupError(c *gin.Context, err error) {
 		c.JSON(http.StatusConflict, gin.H{"error": "INSTANCE_GROUP_CYCLE", "message": err.Error()})
 	case errors.Is(err, service.ErrInstanceGroupNotEmpty):
 		c.JSON(http.StatusConflict, gin.H{"error": "INSTANCE_GROUP_NOT_EMPTY", "message": err.Error()})
+	case errors.Is(err, service.ErrInstanceGroupMarkerTooLong):
+		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": err.Error()})
+	case errors.Is(err, service.ErrInstanceGroupMergeSame):
+		c.JSON(http.StatusBadRequest, gin.H{"error": "INSTANCE_GROUP_MERGE_SAME", "message": err.Error()})
 	default:
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "INTERNAL_ERROR", "message": err.Error()})
 	}

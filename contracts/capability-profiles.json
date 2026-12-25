@@ -70,11 +70,19 @@
         "business",
         "bot",
         "process",
+        "health",
+        "config",
         "settings",
         "backup",
         "clone"
       ],
       "sources": {
+        "config": [
+          "node"
+        ],
+        "health": [
+          "direct"
+        ],
         "metrics": [
           "probe",
           "direct"

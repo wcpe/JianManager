@@ -2,7 +2,10 @@ package router
 
 import (
 	"net/http"
+	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 )
@@ -106,4 +109,140 @@ func TestInstanceGroup_HTTPLifecycle(t *testing.T) {
 	if w.Code != http.StatusNoContent {
 		t.Fatalf("删空根组失败: status=%d body=%s", w.Code, w.Body.String())
 	}
+}
+
+// TestInstanceGroup_HTTPMarker 覆盖 PUT 的 marker 三态（设置/清除/缺省不改）与超长校验。
+func TestInstanceGroup_HTTPMarker(t *testing.T) {
+	db := setupTestDB(t)
+	r := setupTestRouter(db)
+	token := getAdminToken(t, r)
+
+	w := makeRequest(r, "POST", "/api/v1/instance-groups", map[string]interface{}{"name": "带标记组"}, token)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	id := uint(parseJSON(t, w)["id"].(float64))
+
+	// 设置 marker
+	w = makeRequest(r, "PUT", "/api/v1/instance-groups/"+itoa(id), map[string]interface{}{"marker": "star"}, token)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Equal(t, "star", parseJSON(t, w)["marker"])
+
+	// 树视图透出 marker
+	w = makeRequest(r, "GET", "/api/v1/instance-groups", nil, token)
+	require.Equal(t, http.StatusOK, w.Code)
+	var gotMarker string
+	for _, n := range parseJSONArray(t, w) {
+		nm := n.(map[string]interface{})
+		if uint(nm["id"].(float64)) == id {
+			gotMarker, _ = nm["marker"].(string)
+		}
+	}
+	require.Equal(t, "star", gotMarker)
+
+	// 缺省 marker 字段：只改名，不清空标记
+	w = makeRequest(r, "PUT", "/api/v1/instance-groups/"+itoa(id), map[string]interface{}{"name": "带标记组-改名"}, token)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Equal(t, "star", parseJSON(t, w)["marker"])
+
+	// 超长 marker → 400
+	w = makeRequest(r, "PUT", "/api/v1/instance-groups/"+itoa(id),
+		map[string]interface{}{"marker": strings.Repeat("a", 17)}, token)
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+
+	// 空字符串清除 marker
+	w = makeRequest(r, "PUT", "/api/v1/instance-groups/"+itoa(id), map[string]interface{}{"marker": ""}, token)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Equal(t, "", parseJSON(t, w)["marker"])
+}
+
+// TestInstanceGroup_HTTPMerge 覆盖合并端点：计数、成员去重、子分组迁移、树视图与错误码。
+func TestInstanceGroup_HTTPMerge(t *testing.T) {
+	db := setupTestDB(t)
+	r := setupTestRouter(db)
+	token := getAdminToken(t, r)
+	node := createTestNode(t, db)
+	mkInst := func(name string) *model.Instance {
+		inst := &model.Instance{
+			Name: name, NodeID: node.ID, Type: model.InstanceTypeMinecraftJava,
+			Role: model.InstanceRoleBackend, ProcessType: model.ProcessTypeDaemon,
+			StartCommand: "x", Status: model.InstanceStatusStopped,
+		}
+		require.NoError(t, db.Create(inst).Error)
+		return inst
+	}
+	i1, i2, i3 := mkInst("merge-1"), mkInst("merge-2"), mkInst("merge-3")
+
+	createGroup := func(name string, parentID *uint) uint {
+		body := map[string]interface{}{"name": name}
+		if parentID != nil {
+			body["parentId"] = *parentID
+		}
+		w := makeRequest(r, "POST", "/api/v1/instance-groups", body, token)
+		require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+		return uint(parseJSON(t, w)["id"].(float64))
+	}
+	targetID := createGroup("目标", nil)
+	sourceID := createGroup("源", nil)
+
+	w := makeRequest(r, "POST", "/api/v1/instance-groups/"+itoa(targetID)+"/members",
+		map[string]interface{}{"instanceIds": []uint{i2.ID, i3.ID}}, token)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	w = makeRequest(r, "POST", "/api/v1/instance-groups/"+itoa(sourceID)+"/members",
+		map[string]interface{}{"instanceIds": []uint{i1.ID, i2.ID}}, token)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	sourceChildID := createGroup("源子", &sourceID)
+
+	// 合并：i1 新增、i2 去重、1 个子分组迁移
+	w = makeRequest(r, "POST", "/api/v1/instance-groups/"+itoa(sourceID)+"/merge",
+		map[string]interface{}{"targetGroupId": targetID}, token)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	res := parseJSON(t, w)
+	require.Equal(t, float64(1), res["movedMembers"])
+	require.Equal(t, float64(1), res["duplicateMembers"])
+	require.Equal(t, float64(1), res["movedChildren"])
+
+	// 树视图：源消失，子分组挂到目标末尾，目标子树聚合计数 = 3
+	w = makeRequest(r, "GET", "/api/v1/instance-groups", nil, token)
+	require.Equal(t, http.StatusOK, w.Code)
+	found := false
+	childParent := uint(0)
+	var targetCount int
+	for _, n := range parseJSONArray(t, w) {
+		nm := n.(map[string]interface{})
+		id := uint(nm["id"].(float64))
+		if id == sourceID {
+			found = true
+		}
+		if id == sourceChildID {
+			childParent = uint(nm["parentId"].(float64))
+		}
+		if id == targetID {
+			targetCount = int(nm["instanceCount"].(float64))
+		}
+	}
+	require.False(t, found, "源分组应已从树中消失")
+	require.Equal(t, targetID, childParent, "源子分组应迁移到目标下")
+	require.Equal(t, 3, targetCount, "目标子树计数应含去重后的 3 个实例")
+
+	// 目标为源自身 → 400
+	w = makeRequest(r, "POST", "/api/v1/instance-groups/"+itoa(targetID)+"/merge",
+		map[string]interface{}{"targetGroupId": targetID}, token)
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	require.Equal(t, "INSTANCE_GROUP_MERGE_SAME", parseJSON(t, w)["error"])
+
+	// 目标在源子树内 → 409
+	s2 := createGroup("源2", nil)
+	c2 := createGroup("源2子", &s2)
+	w = makeRequest(r, "POST", "/api/v1/instance-groups/"+itoa(s2)+"/merge",
+		map[string]interface{}{"targetGroupId": c2}, token)
+	require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+	require.Equal(t, "INSTANCE_GROUP_CYCLE", parseJSON(t, w)["error"])
+
+	// 缺少 targetGroupId → 400
+	w = makeRequest(r, "POST", "/api/v1/instance-groups/"+itoa(s2)+"/merge", map[string]interface{}{}, token)
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+
+	// 目标不存在 → 404
+	w = makeRequest(r, "POST", "/api/v1/instance-groups/"+itoa(s2)+"/merge",
+		map[string]interface{}{"targetGroupId": 999999}, token)
+	require.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
 }
