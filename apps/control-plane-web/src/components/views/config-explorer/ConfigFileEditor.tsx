@@ -236,12 +236,15 @@ export function ConfigFileEditor({
   return (
     <div className="flex h-full min-w-0 flex-col">
       {/* 头部：文件名 + 模式切换 + 校验/历史/关闭 */}
-      <div className="flex items-center justify-between gap-2 border-b bg-muted/30 px-2 py-1 text-sm">
-        <span className="truncate font-medium">
+      <div
+        data-testid="config-editor-header"
+        className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/30 px-2 py-1 text-sm"
+      >
+        <span className="min-w-0 flex-1 basis-full truncate font-medium sm:basis-auto">
           {name}
           {dirty && <span className="ml-1 text-amber-500">•</span>}
         </span>
-        <div className="flex items-center gap-1.5">
+        <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1.5">
           <div className="flex overflow-hidden rounded-md border text-xs">
             {/*
               模式切换是「已分段」的连体按钮组：外层容器出边框与圆角，段内只负责底色。
@@ -326,11 +329,15 @@ export function ConfigFileEditor({
                   const errorId = `${inputId}-error`
                   const onChange = (v: string) => setFormDraft((d) => ({ ...d, [key]: v }))
                   return (
-                    <div key={key} className="grid grid-cols-3 items-start gap-2">
-                      <label htmlFor={inputId} className="break-all pt-1.5 font-mono text-xs" title={fs.description}>
+                    <div
+                      key={key}
+                      data-testid={`config-field-row-${key}`}
+                      className="grid min-w-0 gap-2 sm:grid-cols-3 sm:items-start"
+                    >
+                      <label htmlFor={inputId} className="break-all font-mono text-xs sm:pt-1.5" title={fs.description}>
                         {key}
                       </label>
-                      <div className="col-span-2 space-y-1">
+                      <div className="min-w-0 space-y-1 sm:col-span-2">
                         {fs.type === 'bool' ? (
                           <NativeSelect
                             id={inputId}
@@ -415,20 +422,20 @@ export function ConfigFileEditor({
         )}
 
         {/* 底部：提交说明 + 校验/保存/撤销 */}
-        <div className="flex items-center gap-2 border-t p-2">
+        <div data-testid="config-editor-footer" className="flex shrink-0 flex-wrap items-center gap-2 border-t p-2">
           <input
-            className="flex-1 rounded bg-muted px-2 py-1 text-xs"
+            className="min-w-0 flex-1 basis-full rounded bg-muted px-2 py-1 text-xs sm:basis-0"
             placeholder={t('configExplorer.commitMsg')}
             value={message}
             onChange={(e) => setMessage(e.target.value)}
           />
-          <Button size="sm" variant="outline" disabled={isChecking} onClick={handleCrossCheck}>
+          <Button size="sm" variant="outline" className="shrink-0" disabled={isChecking} onClick={handleCrossCheck}>
             {isChecking ? t('common.loading') : t('configExplorer.crossCheck')}
           </Button>
-          <Button size="sm" variant="outline" disabled={!dirty || saving} onClick={handleRevert}>
+          <Button size="sm" variant="outline" className="shrink-0" disabled={!dirty || saving} onClick={handleRevert}>
             {t('configExplorer.revert')}
           </Button>
-          <Button size="sm" className="gap-1" disabled={!dirty || saving || formInvalid} onClick={handleSave}>
+          <Button size="sm" className="shrink-0 gap-1" disabled={!dirty || saving || formInvalid} onClick={handleSave}>
             <Save className="size-3.5" /> {saving ? t('configExplorer.saving') : t('common.save')}
           </Button>
         </div>

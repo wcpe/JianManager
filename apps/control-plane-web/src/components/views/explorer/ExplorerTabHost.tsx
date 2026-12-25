@@ -61,6 +61,20 @@ function defaultGeom(index: number): FloatGeom {
   }
 }
 
+function boundedGeom(geom: FloatGeom): FloatGeom {
+  if (typeof window === 'undefined') return geom
+  const maxW = Math.max(280, window.innerWidth - 16)
+  const maxH = Math.max(240, window.innerHeight - 16)
+  const w = Math.min(geom.w, maxW)
+  const h = Math.min(geom.h, maxH)
+  return {
+    x: Math.max(8, Math.min(geom.x, window.innerWidth - w - 8)),
+    y: Math.max(8, Math.min(geom.y, window.innerHeight - h - 8)),
+    w,
+    h,
+  }
+}
+
 /** 
  * 资源管理器多标签 + 浮动宿主。
  * 每个标签独立 ResourceExplorer（key=tabId）；浮动时同一实例改 fixed 定位，不 remount 以保状态。
@@ -225,7 +239,7 @@ export default function ExplorerTabHost({
 
   return (
     // min-h：停靠 pane 为 absolute，不撑开父级；控制台资源卡等祖先未给满高时避免高度塌成 0（真机）
-    <div className="flex h-full min-h-[480px] flex-col" data-testid="explorer-tab-host">
+    <div className="flex h-full min-h-0 flex-col" data-testid="explorer-tab-host">
       {/* 标签条：仅非浮动签。左端先放宿主插槽（横栏合并）。 */}
       <div className="flex shrink-0 items-center gap-1 border-b bg-muted/20 px-1 py-1">
         {leading}
@@ -305,10 +319,10 @@ export default function ExplorerTabHost({
       </div>
 
       {/* 停靠内容区 + 各标签 Explorer（浮动的用 fixed）；min-h 与 absolute 子级配套，避免 flex 链塌缩 */}
-      <div className="relative min-h-[440px] flex-1">
+      <div className="relative min-h-0 flex-1">
         {state.tabs.map((tab, index) => {
           const floated = tab.floated
-          const geom = geoms[tab.id] ?? defaultGeom(index)
+          const geom = boundedGeom(geoms[tab.id] ?? defaultGeom(index))
           const visibleDocked = !floated && tab.id === activeDocked
           return (
             <div
@@ -317,7 +331,7 @@ export default function ExplorerTabHost({
               data-floated={floated ? '1' : '0'}
               className={cn(
                 floated
-                  ? 'fixed flex flex-col overflow-hidden rounded-lg border bg-background shadow-xl'
+                  ? 'fixed flex max-w-[calc(100vw-1rem)] max-h-[calc(100dvh-1rem)] flex-col overflow-hidden rounded-lg border bg-background shadow-xl'
                   : visibleDocked
                     ? 'absolute inset-0 flex flex-col'
                     : 'hidden',

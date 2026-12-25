@@ -77,4 +77,25 @@ describe('FavoritesBar 已发现配置面板（mock 假后端）', () => {
     renderBar()
     expect(await screen.findByText('发现配置失败')).toBeInTheDocument()
   })
+
+  it('大量已发现配置只渲染首屏窗口，点击显示更多后继续追加', async () => {
+    const files = Array.from({ length: 500 }, (_, i) => ({
+      path: `plugins/p${String(i).padStart(3, '0')}/config.yml`,
+      format: 'yaml',
+      supported: true,
+    }))
+    mockInject('get', '/instances/:id/configs/discover', {
+      kind: 'status',
+      status: 200,
+      body: { files, truncated: false },
+    })
+    renderBar()
+    await screen.findByText(/\(500\)/)
+    // 首屏最多渲染一个分页窗口（含目录标题行），不会把 500 条全部挂载。
+    expect(screen.getAllByRole('button', { name: '收藏' }).length).toBeLessThanOrEqual(80)
+    const more = screen.getByTestId('config-discover-show-more')
+    const before = screen.getAllByRole('button', { name: '收藏' }).length
+    await userEvent.setup().click(more)
+    expect(screen.getAllByRole('button', { name: '收藏' }).length).toBeGreaterThan(before)
+  })
 })

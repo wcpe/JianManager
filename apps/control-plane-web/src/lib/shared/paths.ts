@@ -10,6 +10,54 @@ export function joinPath(dir: string, name: string): string {
   return `${dir}/${name}`
 }
 
+/** 实例文件深链解析结果：列表请求目录，以及可选的待打开文件。 */
+export interface InstanceFileDeepLink {
+  initialDir: string
+  initialFile?: string
+}
+
+/** 归一化查询参数中的相对路径，避免重复分隔符影响目录/文件判断。 */
+function normalizeRelativePath(path: string | null | undefined): string {
+  return (path ?? '')
+    .trim()
+    .replace(/\\/g, '/')
+    .split('/')
+    .filter((part) => part !== '' && part !== '.')
+    .join('/')
+}
+
+/**
+ * 解析实例文件页的 `path`/`file` 深链参数。
+ *
+ * `file` 存在时，`path` 是其所在目录；兼容旧链接时，只有 `path` 的请求若末段像文件名
+ * （带扩展名或以点开头）也会拆成父目录 + 文件，避免把 `server.properties` 当作目录请求。
+ */
+export function resolveInstanceFileDeepLink(
+  path: string | null | undefined,
+  file: string | null | undefined,
+): InstanceFileDeepLink {
+  const normalizedPath = normalizeRelativePath(path)
+  const normalizedFile = normalizeRelativePath(file)
+
+  if (normalizedFile) {
+    const initialFile = normalizedFile.includes('/')
+      ? normalizedFile
+      : joinPath(normalizedPath, normalizedFile)
+    return {
+      initialDir: normalizedPath || parentDir(initialFile),
+      initialFile,
+    }
+  }
+
+  if (!normalizedPath) return { initialDir: '' }
+
+  const name = baseName(normalizedPath)
+  if (name.includes('.') || name.startsWith('.')) {
+    return { initialDir: parentDir(normalizedPath), initialFile: normalizedPath }
+  }
+  return { initialDir: normalizedPath }
+}
+
 /** 取相对路径的父目录（根下的项返回空串）。 */
 export function parentDir(path: string): string {
   const idx = path.lastIndexOf('/')

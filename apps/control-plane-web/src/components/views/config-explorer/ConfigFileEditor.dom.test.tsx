@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import i18n from 'i18next'
 import { initReactI18next, I18nextProvider } from 'react-i18next'
 import type { ComponentProps, ReactNode } from 'react'
@@ -25,7 +25,10 @@ void testI18n.use(initReactI18next).init({
           crossCheck: '跨文件校验',
           textMode: '原文',
           formMode: '表单',
+          modeText: '原文',
+          modeForm: '表单',
           versions: '版本',
+          commitMsg: '提交说明',
         },
       },
     },
@@ -60,12 +63,12 @@ function renderEditor(props: Partial<ComponentProps<typeof ConfigFileEditor>> = 
     renderCodeEditor,
     ...props,
   }
-  render(
+  const view = render(
     <I18nextProvider i18n={testI18n}>
       <ConfigFileEditor {...(merged as ComponentProps<typeof ConfigFileEditor>)} />
     </I18nextProvider> as ReactNode,
   )
-  return { ...merged, onDirtyChange, onWrite, renderCodeEditor }
+  return { ...merged, ...view, onDirtyChange, onWrite, renderCodeEditor }
 }
 
 describe('ConfigFileEditor（单文件配置编辑器受控视图）', () => {
@@ -103,5 +106,34 @@ describe('ConfigFileEditor（单文件配置编辑器受控视图）', () => {
       },
     })
     expect(screen.getByText('invalid')).toBeInTheDocument()
+  })
+
+  it('响应式布局保留桌面三列，并让手机端头尾与表单字段可换行。', async () => {
+    const { container } = renderEditor({
+      readData: {
+        path: 'server.yml',
+        content: 'motd: hello',
+        format: 'yaml',
+        fields: [{ key: 'motd', value: 'hello', type: 'string' }],
+        schemaJson: JSON.stringify({
+          name: 'server',
+          description: '',
+          format: 'yaml',
+          fields: {
+            motd: { key: 'motd', type: 'string', default: '', description: '' },
+          },
+        }),
+        validation: { valid: true, issues: [] },
+      },
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: '表单' }))
+    await waitFor(() => expect(screen.getByTestId('config-field-row-motd')).toBeInTheDocument())
+
+    expect(screen.getByTestId('config-editor-header')).toHaveClass('flex-wrap')
+    expect(screen.getByTestId('config-editor-footer')).toHaveClass('flex-wrap')
+    expect(screen.getByTestId('config-field-row-motd')).toHaveClass('sm:grid-cols-3')
+    expect(screen.getByPlaceholderText('提交说明')).toHaveClass('basis-full', 'sm:basis-0')
+    expect(container.querySelector('#config-field-motd')).toHaveClass('w-full')
   })
 })
