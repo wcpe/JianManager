@@ -13,6 +13,11 @@ import ClientDistRedirect from './ClientDistRedirect'
 import Workspace from '@/components/console/Workspace'
 import DashboardPage from './DashboardPage'
 
+vi.mock('@/api/sidebarFreeLayout', () => ({
+  useSidebarFreeLayout: () => ({ data: { version: 1, root: [] } }),
+  useSaveSidebarFreeLayout: () => ({ mutateAsync: vi.fn(async (layout: unknown) => layout) }),
+}))
+
 /** 
  * 页面 B「客户端分发运维」（`/client-dist-ops`）。
  *

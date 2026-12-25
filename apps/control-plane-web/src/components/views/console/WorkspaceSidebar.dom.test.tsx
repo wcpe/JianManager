@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, within } from '@testing-library/react'
+import { render, fireEvent, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import i18n from 'i18next'
 import { initReactI18next, I18nextProvider } from 'react-i18next'
@@ -51,6 +51,7 @@ void testI18n.use(initReactI18next).init({
         licenses: { entry: '开源协议' },
         theme: { toggle: '明暗', light: '浅色', dark: '深色', system: '跟随系统' },
         colorTheme: { label: '主题色', indigo: '墨绿' },
+        sidebarResource: { resizeSidebar: '调整侧栏宽度', resizeHint: '拖动调整侧栏宽度' },
       },
     },
   },
@@ -145,7 +146,10 @@ function renderSidebar(props: Partial<ComponentProps<typeof WorkspaceSidebar>> =
   }
   const { container } = render(
     <I18nextProvider i18n={testI18n}>
-      <WorkspaceSidebar {...merged} />
+      {/* 拖动把手经最近的外壳 `[data-slot="console-shell"]` 写 CSS 变量，测试按真实外壳结构包一层。 */}
+      <div data-slot="console-shell">
+        <WorkspaceSidebar {...merged} />
+      </div>
     </I18nextProvider> as ReactNode,
   )
   return { container, merged, onNavigate }
@@ -324,5 +328,102 @@ describe('WorkspaceSidebar（工作区侧栏受控视图·重构件）', () => {
     expect(screen.getByText('v1.2.3')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /开源协议/ })).toHaveAttribute('href', '/licenses')
     expect(screen.getByRole('button', { name: '主题色' })).toBeInTheDocument()
+  })
+})
+
+describe('WorkspaceSidebar 拖动调整宽度', () => {
+  beforeEach(() => {
+    localStorage.clear()
+  })
+
+  it('展开态渲染右侧拖动把手及其无障碍语义，折叠态不渲染', () => {
+    const { container } = renderSidebar()
+    const handle = container.querySelector('[data-testid="sidebar-resize-handle"]') as HTMLElement
+    expect(handle).not.toBeNull()
+    expect(handle).toHaveAttribute('role', 'separator')
+    expect(handle).toHaveAttribute('aria-orientation', 'vertical')
+    expect(handle).toHaveAttribute('aria-label', '调整侧栏宽度')
+    expect(handle).toHaveAttribute('title', '拖动调整侧栏宽度')
+    expect(handle).toHaveAttribute('aria-valuemin', '200')
+    expect(handle).toHaveAttribute('aria-valuemax', '420')
+    expect(handle).toHaveAttribute('aria-valuenow', '246')
+    expect(handle).toHaveAttribute('tabindex', '0')
+    expect(handle.className).toContain('cursor-col-resize')
+    expect(handle.className).toContain('absolute')
+
+    // 侧栏宽度类读展开宽度变量；折叠规则由 CSS 高优先级规则控制。
+    const aside = container.querySelector('[data-slot="console-sidebar"]') as HTMLElement
+    expect(aside).toHaveClass('w-[var(--sidebar-expanded-width,246px)]')
+
+    const { container: collapsedBox } = renderSidebar({ collapsed: true })
+    expect(collapsedBox.querySelector('[data-testid="sidebar-resize-handle"]')).toBeNull()
+  })
+
+  it('pointer 拖动实时更新 CSS 变量与 aria-valuenow，松手只提交一次 clamp 后宽度', () => {
+    const onSidebarWidthChange = vi.fn()
+    const { container } = renderSidebar({ sidebarWidth: 246, onSidebarWidthChange })
+    const handle = container.querySelector('[data-testid="sidebar-resize-handle"]') as HTMLElement
+    const shell = container.querySelector('[data-slot="console-shell"]') as HTMLElement
+    const aside = container.querySelector('[data-slot="console-sidebar"]') as HTMLElement
+
+    fireEvent.pointerDown(handle, { clientX: 300, button: 0, pointerType: 'mouse' })
+    expect(aside).toHaveAttribute('data-resizing', 'true')
+    expect(shell).toHaveAttribute('data-sidebar-resizing', 'true')
+    expect(document.body.style.cursor).toBe('col-resize')
+
+    fireEvent.pointerMove(window, { clientX: 350 })
+    expect(shell.style.getPropertyValue('--sidebar-expanded-width')).toBe('296px')
+    expect(aside.style.getPropertyValue('--sidebar-expanded-width')).toBe('296px')
+    expect(handle).toHaveAttribute('aria-valuenow', '296')
+    // 拖动过程中不调用回调（只在松手时提交一次）。
+    expect(onSidebarWidthChange).not.toHaveBeenCalled()
+
+    // 超出最大边界 → clamp 到 420。
+    fireEvent.pointerMove(window, { clientX: 2000 })
+    expect(handle).toHaveAttribute('aria-valuenow', '420')
+
+    fireEvent.pointerUp(window, { clientX: 5000 })
+    expect(onSidebarWidthChange).toHaveBeenCalledTimes(1)
+    expect(onSidebarWidthChange).toHaveBeenCalledWith(420)
+    expect(aside).not.toHaveAttribute('data-resizing')
+    expect(shell).not.toHaveAttribute('data-sidebar-resizing')
+    expect(document.body.style.cursor).toBe('')
+  })
+
+  it('pointercancel 恢复原宽度并清理临时状态，不提交回调', () => {
+    const onSidebarWidthChange = vi.fn()
+    const { container } = renderSidebar({ sidebarWidth: 280, onSidebarWidthChange })
+    const handle = container.querySelector('[data-testid="sidebar-resize-handle"]') as HTMLElement
+    const shell = container.querySelector('[data-slot="console-shell"]') as HTMLElement
+
+    fireEvent.pointerDown(handle, { clientX: 300, button: 0 })
+    fireEvent.pointerMove(window, { clientX: 360 })
+    expect(shell.style.getPropertyValue('--sidebar-expanded-width')).toBe('340px')
+
+    fireEvent.pointerCancel(window)
+    expect(shell.style.getPropertyValue('--sidebar-expanded-width')).toBe('280px')
+    expect(onSidebarWidthChange).not.toHaveBeenCalled()
+    expect(shell).not.toHaveAttribute('data-sidebar-resizing')
+  })
+
+  it('键盘方向键每次 ±16px，Home/End 直达最小/最大宽度', () => {
+    const onSidebarWidthChange = vi.fn()
+    const { container } = renderSidebar({ sidebarWidth: 246, onSidebarWidthChange })
+    const handle = container.querySelector('[data-testid="sidebar-resize-handle"]') as HTMLElement
+    const shell = container.querySelector('[data-slot="console-shell"]') as HTMLElement
+
+    fireEvent.keyDown(handle, { key: 'ArrowRight' })
+    expect(onSidebarWidthChange).toHaveBeenLastCalledWith(262)
+    expect(shell.style.getPropertyValue('--sidebar-expanded-width')).toBe('262px')
+    expect(handle).toHaveAttribute('aria-valuenow', '262')
+
+    fireEvent.keyDown(handle, { key: 'ArrowLeft' })
+    expect(onSidebarWidthChange).toHaveBeenLastCalledWith(230)
+
+    fireEvent.keyDown(handle, { key: 'Home' })
+    expect(onSidebarWidthChange).toHaveBeenLastCalledWith(200)
+
+    fireEvent.keyDown(handle, { key: 'End' })
+    expect(onSidebarWidthChange).toHaveBeenLastCalledWith(420)
   })
 })

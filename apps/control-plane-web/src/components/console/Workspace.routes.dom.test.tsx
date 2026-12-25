@@ -3,6 +3,11 @@ import { screen } from '@testing-library/react'
 import { renderWithProviders } from '@/test/render'
 import Workspace from './Workspace'
 
+vi.mock('@/api/sidebarFreeLayout', () => ({
+  useSidebarFreeLayout: () => ({ data: { version: 1, root: [] } }),
+  useSaveSidebarFreeLayout: () => ({ mutateAsync: vi.fn(async (layout: unknown) => layout) }),
+}))
+
 vi.mock('@/pages/StatisticsPage', () => ({
   default: () => <h1>统计</h1>,
 }))
@@ -38,6 +43,17 @@ describe('Workspace 观测路由与重定向', () => {
 
     expect(await screen.findByText(/服务器控制台 \/ survival-1/)).toBeInTheDocument()
     expect(window.location.pathname).toBe('/instances/1')
+  })
+
+  it('实例详情使用自然高度整页滚动，固定视口只保留给列表等页面', async () => {
+    const { container } = renderWithProviders(<Workspace />, { route: '/instances/1' })
+    expect(await screen.findByText(/服务器控制台 \/ survival-1/)).toBeInTheDocument()
+    const shell = container.querySelector('.jm-workspace-bg')
+    const route = container.querySelector('[data-slot="workspace-route-transition"]')
+    expect(shell?.className).toContain('overflow-auto')
+    expect(shell?.className).not.toContain('overflow-hidden')
+    expect(route?.className).toContain('min-h-full')
+    expect(route?.className).not.toContain('flex-1')
   })
 
   it('/logs 走固定视口骨架，外层不滚动', async () => {

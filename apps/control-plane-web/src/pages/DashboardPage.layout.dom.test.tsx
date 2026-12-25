@@ -20,6 +20,8 @@ vi.mock('@/api/instances', () => ({
   useStopInstance: () => ({ mutate: () => undefined }),
   useRestartInstance: () => ({ mutate: () => undefined }),
   useKillInstance: () => ({ mutate: () => undefined }),
+  // 侧栏资源面板的标签编辑走实例更新 mutation，整模块 mock 需同步提供。
+  useUpdateInstance: () => ({ mutateAsync: async () => undefined }),
   // 实例控制台始终初始化重建 mutation，布局测试的整模块 mock 必须同步提供。
   useRebuildInstance: () => ({ mutate: () => undefined }),
   // 路由挂 InstanceConsolePage 时会调用，工厂 mock 需带上（恒 false=非搭建中）。
@@ -32,6 +34,10 @@ vi.mock('@/api/instances', () => ({
 }))
 vi.mock('@/api/nodes', () => ({
   useNodes: () => ({ data: [{ id: 1, name: 'alpha', status: 1, diskUsage: 12 }] }),
+}))
+vi.mock('@/api/sidebarFreeLayout', () => ({
+  useSidebarFreeLayout: () => ({ data: { version: 1, root: [] } }),
+  useSaveSidebarFreeLayout: () => ({ mutateAsync: vi.fn(async (layout: unknown) => layout) }),
 }))
 vi.mock('@/api/metrics', () => ({
   useMetricOverview: () => ({ data: { totals: { onlineNodeCount: 1, runningInstances: 2 } } }),

@@ -1,0 +1,1548 @@
+/** @file SidebarResourcePanel 交互测：分组树编辑、菜单、标签保留、拖拽与权限。 */
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { renderWithProviders } from '@/test/render'
+import { http, HttpResponse } from 'msw'
+import { server } from '@jianmanager/devmock/server'
+import { API } from '@jianmanager/devmock/api'
+import { SERVER_DRAG_MIME } from '@/lib/assistant/server-drag'
+import { GROUP_DRAG_MIME, PIN_SCOPE_DRAG_MIME } from '@/lib/console/sidebar-sections'
+import { FREE_LAYOUT_MIME, type SidebarFreeLayout } from '@/lib/console/free-layout'
+import { FOLDER_PINS_KEY } from '@/lib/console/folder-pins'
+import { FAVORITES_KEY } from '@/lib/console/server-selection'
+import type { InstanceGroupNode } from '@/lib/instances/instance-group'
+import type { InstanceInfo } from '@/lib/instances/instance-types'
+import type { NodeInfo } from '@/lib/nodes/node-types'
+import {
+  SidebarResourcePanel,
+  type SidebarResourceActions,
+  type SidebarResourcePanelProps,
+} from './SidebarResourcePanel'
+
+function makeInstance(id: number, name: string, patch: Partial<InstanceInfo> = {}): InstanceInfo {
+  return {
+    id,
+    uuid: `u-${id}`,
+    nodeId: 1,
+    name,
+    type: 'minecraft_java',
+    role: 'backend',
+    processType: 'direct',
+    status: 'RUNNING',
+    startCommand: 'java -jar server.jar',
+    workDir: `/srv/${name}`,
+    serverPort: 25565 + id,
+    autoStart: false,
+    autoRestart: true,
+    tags: null,
+    createdAt: '2026-01-01T00:00:00Z',
+    ...patch,
+  } as InstanceInfo
+}
+
+function makeGroup(
+  id: number,
+  name: string,
+  parentId: number | null,
+  members: number[] = [],
+  patch: Partial<InstanceGroupNode> = {},
+): InstanceGroupNode {
+  return {
+    id,
+    uuid: `g-${id}`,
+    name,
+    parentId,
+    sort: id,
+    instanceCount: members.length,
+    memberInstanceIds: members,
+    ...patch,
+  }
+}
+
+const nodes = [{ id: 1, name: 'node-main', host: '10.0.0.8' } as NodeInfo]
+
+function makeActions(overrides: Partial<SidebarResourceActions> = {}): SidebarResourceActions {
+  return {
+    collapsedGroups: {},
+    onToggleGroupCollapsed: vi.fn(),
+    onCreateGroup: vi.fn(async () => undefined),
+    onUpdateGroup: vi.fn(async () => undefined),
+    onDeleteGroup: vi.fn(async () => undefined),
+    onMergeGroups: vi.fn(async () => ({ movedMembers: 1, duplicateMembers: 0, movedChildren: 0 })),
+    onAddGroupMembers: vi.fn(async () => ({ added: 1 })),
+    onRemoveGroupMembers: vi.fn(async () => undefined),
+    onUpdateTags: vi.fn(async () => undefined),
+    onStartInstance: vi.fn(),
+    onStopInstance: vi.fn(),
+    onRestartInstance: vi.fn(),
+    canWrite: true,
+    canOperate: true,
+    notify: vi.fn(),
+    ...overrides,
+  }
+}
+
+function renderPanel(overrides: Partial<SidebarResourcePanelProps> = {}) {
+  const actions = overrides.actions ?? makeActions()
+  const onOpen = vi.fn()
+  const props: SidebarResourcePanelProps = {
+    instances: [makeInstance(7, 'lobby-01', { tags: '["env:prod","region:r1","zone:z1","自由"]' })],
+    nodes,
+    query: '',
+    onQueryChange: vi.fn(),
+    loadedCount: 1,
+    totalCount: 1,
+    networkKeyOf: new Map(),
+    groupTree: [],
+    onOpen,
+    actions,
+    ...overrides,
+  }
+  renderWithProviders(<SidebarResourcePanel {...props} />)
+  return { actions, onOpen, props }
+}
+
+const waitForMenu = () => screen.findByRole('menu')
+
+beforeEach(() => {
+  localStorage.clear()
+  vi.restoreAllMocks()
+})
+
+describe('SidebarResourcePanel 分组树', () => {
+  beforeEach(() => {
+    localStorage.setItem('jm.sidebar.groupMode', 'groupTree')
+  })
+
+  it('空组可见、折叠态来自注入，点击折叠箭头调用持久化回调', async () => {
+    const user = userEvent.setup()
+    const groupTree = [
+      makeGroup(100, '集群', null, []),
+      makeGroup(101, '大区', 100, [7]),
+      makeGroup(102, '空组', null, []),
+    ]
+    const { actions } = renderPanel({ groupTree })
+    expect(screen.getByText('集群')).toBeInTheDocument()
+    expect(screen.getByText('大区')).toBeInTheDocument()
+    expect(screen.getByText('空组')).toBeInTheDocument()
+    // 空组计数为 0，无子组时不渲染折叠箭头。
+    expect(within(screen.getByTestId('sidebar-group-row-102')).getByText('0')).toBeInTheDocument()
+
+    const row = screen.getByTestId('sidebar-group-row-100')
+    const toggle = within(row).getByRole('button', { name: '展开/折叠' })
+    await user.click(toggle)
+    expect(actions.onToggleGroupCollapsed).toHaveBeenCalledWith('igroup:100')
+  })
+
+  it('折叠的组只显示组头，不渲染其子组与成员', () => {
+    const groupTree = [
+      makeGroup(100, '集群', null, [7]),
+      makeGroup(101, '大区', 100, []),
+    ]
+    renderPanel({
+      groupTree,
+      actions: makeActions({ collapsedGroups: { 'igroup:100': true } }),
+    })
+    expect(screen.getByTestId('sidebar-group-row-100')).toBeInTheDocument()
+    expect(screen.queryByTestId('sidebar-group-row-101')).toBeNull()
+    expect(screen.queryByTestId('sidebar-resource-row')).toBeNull()
+  })
+
+  it('工具栏新建分组：打开对话框并提交到 mutation', async () => {
+    const user = userEvent.setup()
+    const { actions } = renderPanel()
+    await user.click(screen.getByTestId('sidebar-resource-new-group'))
+    const input = await screen.findByTestId('sidebar-group-name-input')
+    await user.type(input, '新区')
+    await user.click(screen.getByTestId('sidebar-group-name-submit'))
+    await waitFor(() => expect(actions.onCreateGroup).toHaveBeenCalledWith({ name: '新区' }))
+    expect(actions.notify).toHaveBeenCalledWith('success', '分组已创建')
+  })
+
+  it('分组更多菜单：重命名、标记颜色、删除', async () => {
+    const user = userEvent.setup()
+    const groupTree = [makeGroup(100, '集群', null, []), makeGroup(101, '大区', 100, [])]
+    const { actions } = renderPanel({ groupTree })
+    await user.click(screen.getByTestId('sidebar-group-more-101'))
+    await waitForMenu()
+    await user.click(screen.getByTestId('sidebar-group-menu-rename'))
+    const input = await screen.findByTestId('sidebar-group-name-input')
+    await user.clear(input)
+    await user.type(input, '新大区')
+    await user.click(screen.getByTestId('sidebar-group-name-submit'))
+    await waitFor(() => expect(actions.onUpdateGroup).toHaveBeenCalledWith({ id: 101, name: '新大区' }))
+
+    await user.click(screen.getByTestId('sidebar-group-more-101'))
+    await waitForMenu()
+    await user.click(screen.getByTestId('sidebar-group-menu-delete'))
+    await waitFor(() => expect(actions.onDeleteGroup).toHaveBeenCalledWith(101))
+  })
+
+  it('标记颜色子菜单：选择颜色调用 update marker', async () => {
+    const user = userEvent.setup()
+    const groupTree = [makeGroup(100, '集群', null, [])]
+    const { actions } = renderPanel({ groupTree })
+    await user.click(screen.getByTestId('sidebar-group-more-100'))
+    await waitForMenu()
+    const trigger = screen.getByTestId('sidebar-group-menu-marker')
+    trigger.focus()
+    await user.keyboard('{ArrowRight}')
+    const red = await screen.findByTestId('sidebar-group-menu-marker-red')
+    fireEvent.click(red)
+    await waitFor(() =>
+      expect(actions.onUpdateGroup).toHaveBeenCalledWith({ id: 100, marker: 'red' }),
+    )
+  })
+
+  it('分组合并：打开确认对话框、选择目标组并调用 merge', async () => {
+    const user = userEvent.setup()
+    const groupTree = [makeGroup(100, '集群', null, []), makeGroup(101, '大区', 100, []), makeGroup(102, '其它', null, [])]
+    const { actions } = renderPanel({ groupTree })
+    await user.click(screen.getByTestId('sidebar-group-more-101'))
+    await waitForMenu()
+    await user.click(screen.getByTestId('sidebar-group-menu-merge'))
+    const dialog = await screen.findByRole('dialog', { name: '将「大区」合并到…' })
+    await user.click(within(dialog).getByRole('combobox', { name: '目标分组' }))
+    await user.click(await screen.findByRole('option', { name: /其它/ }))
+    await user.click(screen.getByTestId('sidebar-group-merge-submit'))
+    await waitFor(() =>
+      expect(actions.onMergeGroups).toHaveBeenCalledWith({ id: 101, targetGroupId: 102 }),
+    )
+  })
+
+  it('拖实例到分组行：调用 add members', async () => {
+    const groupTree = [makeGroup(102, '生存', null, [])]
+    const { actions } = renderPanel({ groupTree })
+    const target = screen.getByTestId('sidebar-group-row-102')
+    const dataTransfer = {
+      types: [SERVER_DRAG_MIME],
+      getData: (type: string) => (type === SERVER_DRAG_MIME ? '7' : ''),
+      dropEffect: '',
+    }
+    fireEvent.dragOver(target, { dataTransfer })
+    fireEvent.drop(target, { dataTransfer })
+    await waitFor(() =>
+      expect(actions.onAddGroupMembers).toHaveBeenCalledWith({ id: 102, instanceIds: [7] }),
+    )
+  })
+
+  it('拖分组：合法嵌套调用 update parentId；拖到自身后代被前端防环拒绝', async () => {
+    const groupTree = [
+      makeGroup(100, '集群', null, []),
+      makeGroup(101, '大区', 100, []),
+      makeGroup(102, '其它', null, []),
+    ]
+    const { actions } = renderPanel({ groupTree })
+
+    const target = screen.getByTestId('sidebar-group-row-101')
+    const cycleTransfer = {
+      types: [GROUP_DRAG_MIME],
+      getData: (type: string) => (type === GROUP_DRAG_MIME ? '100' : ''),
+      dropEffect: '',
+    }
+    fireEvent.dragOver(target, { dataTransfer: cycleTransfer })
+    fireEvent.drop(target, { dataTransfer: cycleTransfer })
+    await waitFor(() =>
+      expect(actions.notify).toHaveBeenCalledWith('error', '不能移到自身或自己的子分组下'),
+    )
+    expect(actions.onUpdateGroup).not.toHaveBeenCalled()
+
+    const okTransfer = {
+      types: [GROUP_DRAG_MIME],
+      getData: (type: string) => (type === GROUP_DRAG_MIME ? '102' : ''),
+      dropEffect: '',
+    }
+    fireEvent.dragOver(target, { dataTransfer: okTransfer })
+    fireEvent.drop(target, { dataTransfer: okTransfer })
+    await waitFor(() =>
+      expect(actions.onUpdateGroup).toHaveBeenCalledWith({ id: 102, parentId: 101 }),
+    )
+  })
+
+  it('无写权限：新建按钮与分组菜单禁用', async () => {
+    const user = userEvent.setup()
+    const groupTree = [makeGroup(100, '集群', null, [])]
+    renderPanel({ groupTree, actions: makeActions({ canWrite: false }) })
+    expect(screen.getByTestId('sidebar-resource-new-group')).toBeDisabled()
+    await user.click(screen.getByTestId('sidebar-group-more-100'))
+    await waitForMenu()
+    expect(screen.getByTestId('sidebar-group-menu-rename')).toHaveAttribute('data-disabled')
+    expect(screen.getByTestId('sidebar-group-menu-delete')).toHaveAttribute('data-disabled')
+  })
+})
+
+describe('SidebarResourcePanel 实例右键菜单', () => {
+  it('右键菜单打开：启停按状态/权限禁用，复制 ID 走剪贴板回执', async () => {
+    const writeText = vi.fn(async () => undefined)
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    const { actions, onOpen } = renderPanel({
+      instances: [makeInstance(7, 'lobby-01', { status: 'RUNNING' })],
+    })
+    const row = screen.getByTestId('sidebar-resource-row')
+    fireEvent.contextMenu(row)
+    const menu = await waitForMenu()
+    // 运行中：启动禁用，停止/重启可用。
+    expect(within(menu).getByTestId('sidebar-row-menu-start')).toHaveAttribute('data-disabled')
+    expect(within(menu).getByTestId('sidebar-row-menu-stop')).not.toHaveAttribute('data-disabled')
+    expect(within(menu).getByTestId('sidebar-row-menu-restart')).not.toHaveAttribute('data-disabled')
+
+    await userEvent.click(within(menu).getByTestId('sidebar-row-menu-stop'))
+    // 生命周期操作需二次确认：点击菜单先弹出确认框，不直接调用 action。
+    expect(actions.onStopInstance).not.toHaveBeenCalled()
+    const stopDialog = await screen.findByRole('dialog')
+    expect(within(stopDialog).getByText('停止实例「lobby-01」？')).toBeInTheDocument()
+    expect(
+      within(stopDialog).getByText('停止会立即断开全部在线玩家，未保存的世界数据可能丢失。'),
+    ).toBeInTheDocument()
+    await userEvent.click(within(stopDialog).getByRole('button', { name: '停止' }))
+    expect(actions.onStopInstance).toHaveBeenCalledWith(7)
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+    fireEvent.contextMenu(row)
+    const menu2 = await waitForMenu()
+    await userEvent.click(within(menu2).getByTestId('sidebar-row-menu-copy-id'))
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('7'))
+    expect(actions.notify).toHaveBeenCalledWith('success', '已复制 ID')
+
+    fireEvent.contextMenu(row)
+    const menu3 = await waitForMenu()
+    await userEvent.click(within(menu3).getByTestId('sidebar-row-menu-open'))
+    expect(onOpen).toHaveBeenCalled()
+  })
+
+  it('启动需二次确认：取消不调用 action，确认后调用 onStartInstance', async () => {
+    const user = userEvent.setup()
+    const { actions } = renderPanel({
+      instances: [makeInstance(7, 'lobby-01', { status: 'STOPPED' })],
+    })
+    fireEvent.contextMenu(screen.getByTestId('sidebar-resource-row'))
+    const menu = await waitForMenu()
+    expect(within(menu).getByTestId('sidebar-row-menu-start')).not.toHaveAttribute('data-disabled')
+    await user.click(within(menu).getByTestId('sidebar-row-menu-start'))
+    expect(actions.onStartInstance).not.toHaveBeenCalled()
+
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('启动实例「lobby-01」？')).toBeInTheDocument()
+    expect(
+      within(dialog).getByText('启动会占用该实例配置的 CPU/内存，并立即对玩家开放连接。'),
+    ).toBeInTheDocument()
+    await user.click(within(dialog).getByRole('button', { name: '取消' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(actions.onStartInstance).not.toHaveBeenCalled()
+
+    fireEvent.contextMenu(screen.getByTestId('sidebar-resource-row'))
+    const menu2 = await waitForMenu()
+    await user.click(within(menu2).getByTestId('sidebar-row-menu-start'))
+    const dialog2 = await screen.findByRole('dialog')
+    await user.click(within(dialog2).getByRole('button', { name: '启动' }))
+    expect(actions.onStartInstance).toHaveBeenCalledWith(7)
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+
+  it('重启需二次确认：下拉菜单同样弹出确认框，确认后调用 onRestartInstance', async () => {
+    const user = userEvent.setup()
+    const { actions } = renderPanel({
+      instances: [makeInstance(7, 'lobby-01', { status: 'RUNNING' })],
+    })
+    const row = screen.getByTestId('sidebar-resource-row')
+    await user.click(within(row).getByTestId('sidebar-resource-more'))
+    const menu = await waitForMenu()
+    await user.click(within(menu).getByTestId('sidebar-row-menu-restart'))
+    expect(actions.onRestartInstance).not.toHaveBeenCalled()
+
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('重启实例「lobby-01」？')).toBeInTheDocument()
+    expect(
+      within(dialog).getByText('重启会断开全部在线玩家，服务器随后自动恢复运行。'),
+    ).toBeInTheDocument()
+    await user.click(within(dialog).getByRole('button', { name: '取消' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(actions.onRestartInstance).not.toHaveBeenCalled()
+
+    await user.click(within(screen.getByTestId('sidebar-resource-row')).getByTestId('sidebar-resource-more'))
+    const menu2 = await waitForMenu()
+    await user.click(within(menu2).getByTestId('sidebar-row-menu-restart'))
+    const dialog2 = await screen.findByRole('dialog')
+    await user.click(within(dialog2).getByRole('button', { name: '重启' }))
+    expect(actions.onRestartInstance).toHaveBeenCalledWith(7)
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+
+  it('全局置顶行复用同一菜单：重启同样先弹确认框', async () => {
+    localStorage.setItem(
+      'server-selector.favorites',
+      JSON.stringify([{ id: 7, uuid: 'u-7', nodeId: 1, name: 'lobby-01', status: 'RUNNING' }]),
+    )
+    const { actions } = renderPanel({ instances: [makeInstance(7, 'lobby-01')] })
+    const pinned = await screen.findByTestId('sidebar-pinned-row')
+    fireEvent.contextMenu(pinned)
+    const menu = await waitForMenu()
+    await userEvent.click(within(menu).getByTestId('sidebar-row-menu-restart'))
+    expect(actions.onRestartInstance).not.toHaveBeenCalled()
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('重启实例「lobby-01」？')).toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole('button', { name: '重启' }))
+    expect(actions.onRestartInstance).toHaveBeenCalledWith(7)
+  })
+
+  it('无 instance.operate 时启停重启均禁用；无 instance.write 时编辑标签禁用', async () => {
+    renderPanel({
+      instances: [makeInstance(7, 'lobby-01', { status: 'STOPPED' })],
+      actions: makeActions({ canOperate: false, canWrite: false }),
+    })
+    fireEvent.contextMenu(screen.getByTestId('sidebar-resource-row'))
+    const menu = await waitForMenu()
+    for (const id of ['sidebar-row-menu-start', 'sidebar-row-menu-stop', 'sidebar-row-menu-restart', 'sidebar-row-menu-tags']) {
+      expect(within(menu).getByTestId(id)).toHaveAttribute('data-disabled')
+    }
+  })
+
+  it('编辑标签对话框保留 env:/region:/zone:，只更新 tags', async () => {
+    const user = userEvent.setup()
+    const { actions } = renderPanel({
+      instances: [makeInstance(7, 'lobby-01', { tags: '["env:prod","region:r1","zone:z1","自由"]' })],
+    })
+    fireEvent.contextMenu(screen.getByTestId('sidebar-resource-row'))
+    const menu = await waitForMenu()
+    await user.click(within(menu).getByTestId('sidebar-row-menu-tags'))
+    const dialog = await screen.findByRole('dialog')
+    // 保留标签只读展示；自由标签仍在编辑区。
+    expect(within(screen.getByTestId('tags-dialog-locked')).getByText('region:r1')).toBeInTheDocument()
+    expect(within(screen.getByTestId('tags-dialog-locked')).getByText('zone:z1')).toBeInTheDocument()
+    expect(within(dialog).getByText('自由')).toBeInTheDocument()
+
+    await user.type(within(dialog).getByPlaceholderText('输入标签后回车'), '新增')
+    await user.click(within(dialog).getByRole('button', { name: '添加' }))
+    await user.click(within(dialog).getByRole('button', { name: '保存' }))
+    await waitFor(() =>
+      expect(actions.onUpdateTags).toHaveBeenCalledWith({
+        id: 7,
+        tags: ['env:prod', 'region:r1', 'zone:z1', '自由', '新增'],
+      }),
+    )
+  })
+
+  it('分组内实例行提供「从当前分组移除」并调用成员 API', async () => {
+    localStorage.setItem('jm.sidebar.groupMode', 'groupTree')
+    const groupTree = [makeGroup(102, '生存', null, [7])]
+    const { actions } = renderPanel({
+      groupTree,
+      instances: [makeInstance(7, 'lobby-01')],
+    })
+    fireEvent.contextMenu(screen.getByTestId('sidebar-resource-row'))
+    const menu = await waitForMenu()
+    await userEvent.click(within(menu).getByTestId('sidebar-row-menu-remove-current-group'))
+    await waitFor(() =>
+      expect(actions.onRemoveGroupMembers).toHaveBeenCalledWith({ id: 102, instanceIds: [7] }),
+    )
+  })
+
+  it('置顶实例行同样有右键菜单与「更多」按钮入口', async () => {
+    localStorage.setItem(
+      'server-selector.favorites',
+      JSON.stringify([{ id: 7, uuid: 'u-7', nodeId: 1, name: 'lobby-01', status: 'RUNNING' }]),
+    )
+    renderPanel({ instances: [makeInstance(7, 'lobby-01')] })
+    const pinned = await screen.findByTestId('sidebar-pinned-row')
+    fireEvent.contextMenu(pinned)
+    const menu = await waitForMenu()
+    expect(within(menu).getByTestId('sidebar-row-menu-copy-id')).toBeInTheDocument()
+    // 窄屏/触屏入口：常驻「更多」按钮。
+    expect(within(pinned).getByTestId('sidebar-pinned-more')).toBeInTheDocument()
+  })
+})
+
+
+/** 构造可控的拖拽 dataTransfer 桩：支持 types/getData/setData/dropEffect。 */
+function makeDataTransfer(data: Record<string, string> = {}) {
+  const store = new Map(Object.entries(data))
+  return {
+    get types() {
+      return [...store.keys()]
+    },
+    getData: (type: string) => store.get(type) ?? '',
+    setData: (type: string, value: string) => {
+      store.set(type, value)
+    },
+    dropEffect: '',
+    effectAllowed: '',
+  }
+}
+
+/** 实例行拖拽载荷（可选置顶来源标记）。 */
+function serverTransfer(id: number, scope?: 'global' | `folder:${number}` | `folder:${string}`) {
+  const data: Record<string, string> = { [SERVER_DRAG_MIME]: String(id) }
+  if (scope) data[PIN_SCOPE_DRAG_MIME] = scope
+  return makeDataTransfer(data)
+}
+
+/** 自由模式实例拖拽载荷（同时携带旧 SERVER_DRAG_MIME 兼容全局置顶）。 */
+function freeInstanceTransfer(id: number, extra: Record<string, string> = {}) {
+  return makeDataTransfer({
+    [FREE_LAYOUT_MIME]: JSON.stringify({ kind: 'instance', instanceId: id }),
+    [SERVER_DRAG_MIME]: String(id),
+    ...extra,
+  })
+}
+
+/** 自由模式文件夹拖拽载荷。 */
+function freeFolderTransfer(folderId: string) {
+  return makeDataTransfer({
+    [FREE_LAYOUT_MIME]: JSON.stringify({ kind: 'folder', folderId }),
+  })
+}
+
+/** jsdom 没有 DragEvent 构造器（退化成 Event 会丢掉 clientY）：用 MouseEvent 补 clientY。 */
+function firePointerDragEvent(
+  type: 'dragover' | 'drop',
+  el: Element,
+  opts: { dataTransfer: unknown; clientY?: number },
+) {
+  const event = new MouseEvent(type, {
+    bubbles: true,
+    cancelable: true,
+    clientX: 0,
+    clientY: opts.clientY ?? 0,
+  })
+  Object.defineProperty(event, 'dataTransfer', { value: opts.dataTransfer })
+  fireEvent(el, event)
+}
+
+/** 给行元素伪造 getBoundingClientRect 高度（jsdom 默认全 0）。 */
+function mockRect(el: Element, top: number, height: number) {
+  Object.defineProperty(el, 'getBoundingClientRect', {
+    configurable: true,
+    value: () => ({
+      top,
+      height,
+      bottom: top + height,
+      left: 0,
+      right: 0,
+      width: 0,
+      x: 0,
+      y: top,
+      toJSON: () => ({}),
+    }),
+  })
+}
+
+const favoriteSeed = (id: number, name: string) => ({
+  id,
+  uuid: `u-${id}`,
+  nodeId: 1,
+  name,
+  status: 'RUNNING',
+})
+
+describe('SidebarResourcePanel 实例卡片与置顶增强', () => {
+  it('实例卡片行高 56px：名称/在线人数、徽标/备注/标签、紧凑指标三行信息可见', () => {
+    renderPanel({
+      instances: [
+        makeInstance(7, 'lobby-01', {
+          tags: '["env:prod","region:r1","zone:z1","自由"]',
+          statusReason: '启动参数缺失',
+        }),
+      ],
+    })
+    const row = screen.getByTestId('sidebar-resource-row')
+    expect(row.className).toContain('h-[56px]')
+    expect(within(row).getByText('插件服')).toBeInTheDocument()
+    expect(within(row).getByText('启动参数缺失')).toBeInTheDocument()
+    expect(within(row).getByTestId('sidebar-row-tags')).toHaveTextContent('prod')
+    expect(within(row).getByTestId('sidebar-row-tags')).toHaveTextContent('自由')
+    const metrics = within(row).getByTestId('sidebar-row-metrics')
+    expect(metrics).toHaveTextContent('CPU')
+    expect(metrics).toHaveTextContent('TPS')
+    expect(metrics).toHaveTextContent('--')
+  })
+
+  it('全局置顶实例卡片与普通卡片一致：展示名称/在线、徽标/备注/标签与指标', () => {
+    localStorage.setItem(FAVORITES_KEY, JSON.stringify([favoriteSeed(8, 'survival-01')]))
+    renderPanel({
+      instances: [
+        makeInstance(8, 'survival-01', {
+          tags: '["env:prod","region:r1","zone:z1","自由"]',
+          statusReason: '启动参数缺失',
+        }),
+      ],
+    })
+    const pinned = screen.getByTestId('sidebar-pinned-row')
+    expect(pinned.className).toContain('h-[56px]')
+    expect(within(pinned).getByText('插件服')).toBeInTheDocument()
+    expect(within(pinned).getByText('启动参数缺失')).toBeInTheDocument()
+    const tags = within(pinned).getByTestId('sidebar-row-tags')
+    expect(tags).toHaveTextContent('prod')
+    expect(tags).toHaveTextContent('自由')
+    const metrics = within(pinned).getByTestId('sidebar-row-metrics')
+    expect(metrics).toHaveTextContent('CPU')
+    expect(metrics).toHaveTextContent('TPS')
+    expect(metrics).toHaveTextContent('--')
+  })
+
+  it('全局置顶实例会进入指标取数集合并展示与普通卡片一致的实时指标', async () => {
+    const uuid = 'u-pinned-metrics-8'
+    localStorage.setItem(FAVORITES_KEY, JSON.stringify([favoriteSeed(8, 'survival-01')]))
+    server.use(
+      http.post(API('/metrics/series/batch'), async ({ request }) => {
+        const body = (await request.json()) as { targetIds?: string[] }
+        if (!body.targetIds?.includes(uuid)) {
+          return HttpResponse.json({ resolution: '5m', from: '', to: '', series: {}, skipped: [] })
+        }
+        const point = (avg: number) => [{ ts: '2026-12-24T07:00:00Z', avg }]
+        return HttpResponse.json({
+          resolution: '5m',
+          from: '',
+          to: '',
+          series: {
+            [uuid]: [
+              { metricKey: 'inst_tps', unit: '', world: '', points: point(20.5) },
+              { metricKey: 'inst_cpu_pct', unit: '%', world: '', points: point(42) },
+              { metricKey: 'inst_heap_used', unit: 'bytes', world: '', points: point(2 * 1024 ** 3) },
+              { metricKey: 'inst_players_online', unit: '', world: '', points: point(1) },
+              { metricKey: 'inst_players_max', unit: '', world: '', points: point(100) },
+            ],
+          },
+          skipped: [],
+        })
+      }),
+    )
+    renderPanel({
+      instances: [makeInstance(8, 'survival-01', { uuid })],
+    })
+    const pinned = screen.getByTestId('sidebar-pinned-row')
+    const metrics = within(pinned).getByTestId('sidebar-row-metrics')
+    await waitFor(() => expect(metrics).toHaveTextContent('CPU 42%'))
+    expect(metrics).toHaveTextContent('内存 2.00G')
+    expect(metrics).toHaveTextContent('TPS 20.5')
+  })
+
+  it('全局置顶：拖入置顶区幂等收藏，行高 56px；拖回自身置顶区不取消', async () => {
+    const { actions } = renderPanel()
+    const row = screen.getByTestId('sidebar-resource-row')
+    const startDt = makeDataTransfer()
+    fireEvent.dragStart(row, { dataTransfer: startDt })
+    expect(startDt.getData(SERVER_DRAG_MIME)).toBe('7')
+    // 普通实例行拖拽不带置顶来源 scope。
+    expect(startDt.getData(PIN_SCOPE_DRAG_MIME)).toBe('')
+    const zone = screen.getByTestId('sidebar-pinned-zone')
+    const dropDt = serverTransfer(7)
+    fireEvent.dragOver(zone, { dataTransfer: dropDt })
+    expect(zone).toHaveAttribute('data-active', 'true')
+    fireEvent.drop(zone, { dataTransfer: dropDt })
+    await waitFor(() =>
+      expect(JSON.parse(localStorage.getItem(FAVORITES_KEY) ?? '[]')).toHaveLength(1),
+    )
+    const pinned = await screen.findByTestId('sidebar-pinned-row')
+    expect(pinned.className).toContain('h-[56px]')
+    // 置顶区不再有可见标题：置顶行在上，下方是独立分隔线，再下方是列表。
+    expect(screen.queryByText('全局置顶')).toBeNull()
+    const divider = screen.getByTestId('sidebar-pinned-divider')
+    expect(divider.textContent).toBe('')
+    expect(
+      pinned.compareDocumentPosition(divider) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+    const resourceList = screen
+      .getByTestId('sidebar-resource-panel')
+      .querySelector('[data-slot="sidebar-resource-list"]') as HTMLElement
+    expect(
+      divider.compareDocumentPosition(resourceList) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+    expect(actions.notify).toHaveBeenCalledWith('success', '已全局置顶')
+
+    // 从全局置顶拖回全局置顶区：幂等，不得把已置顶行 toggle 掉。
+    const pinnedDt = makeDataTransfer()
+    fireEvent.dragStart(pinned, { dataTransfer: pinnedDt })
+    expect(pinnedDt.getData(PIN_SCOPE_DRAG_MIME)).toBe('global')
+    fireEvent.drop(screen.getByTestId('sidebar-pinned-zone'), {
+      dataTransfer: serverTransfer(7, 'global'),
+    })
+    await waitFor(() =>
+      expect(JSON.parse(localStorage.getItem(FAVORITES_KEY) ?? '[]')).toHaveLength(1),
+    )
+    // 拖到自身置顶行：仅停止冒泡，不取消置顶、不合并。
+    fireEvent.dragStart(screen.getByTestId('sidebar-pinned-row'), { dataTransfer: makeDataTransfer() })
+    fireEvent.drop(screen.getByTestId('sidebar-pinned-row'), {
+      dataTransfer: serverTransfer(7, 'global'),
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(JSON.parse(localStorage.getItem(FAVORITES_KEY) ?? '[]')).toHaveLength(1)
+  })
+
+  it('置顶区无收藏拖动实例：仅显示无文字虚线占位与分隔线', () => {
+    renderPanel()
+    const row = screen.getByTestId('sidebar-resource-row')
+    fireEvent.dragStart(row, { dataTransfer: makeDataTransfer() })
+    const zone = screen.getByTestId('sidebar-pinned-zone')
+    expect(zone.textContent).toBe('')
+    const divider = screen.getByTestId('sidebar-pinned-divider')
+    expect(divider.textContent).toBe('')
+  })
+
+  it('从全局置顶拖到列表空白：取消全局收藏并 toast 回执', async () => {
+    localStorage.setItem(FAVORITES_KEY, JSON.stringify([favoriteSeed(7, 'lobby-01')]))
+    const { actions } = renderPanel()
+    const pinned = await screen.findByTestId('sidebar-pinned-row')
+    fireEvent.dragStart(pinned, { dataTransfer: makeDataTransfer() })
+    const list = screen
+      .getByTestId('sidebar-resource-panel')
+      .querySelector('[data-slot="sidebar-resource-list"]') as HTMLElement
+    const dt = serverTransfer(7, 'global')
+    fireEvent.dragOver(list, { dataTransfer: dt })
+    fireEvent.drop(list, { dataTransfer: dt })
+    await waitFor(() =>
+      expect(JSON.parse(localStorage.getItem(FAVORITES_KEY) ?? '[]')).toHaveLength(0),
+    )
+    expect(actions.notify).toHaveBeenCalledWith('success', '已取消全局置顶')
+  })
+
+  it('从全局置顶拖到分组行：加入分组并同时取消全局置顶', async () => {
+    localStorage.setItem('jm.sidebar.groupMode', 'groupTree')
+    localStorage.setItem(FAVORITES_KEY, JSON.stringify([favoriteSeed(7, 'lobby-01')]))
+    const groupTree = [makeGroup(102, '生存', null, [7])]
+    const { actions } = renderPanel({ groupTree })
+    const pinned = await screen.findByTestId('sidebar-pinned-row')
+    fireEvent.dragStart(pinned, { dataTransfer: makeDataTransfer() })
+    const target = screen.getByTestId('sidebar-group-row-102')
+    const dt = serverTransfer(7, 'global')
+    fireEvent.dragOver(target, { dataTransfer: dt })
+    fireEvent.drop(target, { dataTransfer: dt })
+    await waitFor(() =>
+      expect(actions.onAddGroupMembers).toHaveBeenCalledWith({ id: 102, instanceIds: [7] }),
+    )
+    await waitFor(() =>
+      expect(JSON.parse(localStorage.getItem(FAVORITES_KEY) ?? '[]')).toHaveLength(0),
+    )
+    expect(actions.notify).toHaveBeenCalledWith('success', '已取消全局置顶')
+  })
+
+  it('从全局置顶拖入 folder-pin zone：非成员先入组、置顶到文件夹并取消全局收藏', async () => {
+    localStorage.setItem('jm.sidebar.groupMode', 'groupTree')
+    localStorage.setItem(FAVORITES_KEY, JSON.stringify([favoriteSeed(7, 'lobby-01')]))
+    const groupTree = [makeGroup(102, '生存', null, [])]
+    const { actions } = renderPanel({ groupTree })
+    const pinned = await screen.findByTestId('sidebar-pinned-row')
+    fireEvent.dragStart(pinned, { dataTransfer: makeDataTransfer() })
+    const head = screen.getByTestId('sidebar-folder-pin-head-102')
+    const dt = serverTransfer(7, 'global')
+    fireEvent.dragOver(head, { dataTransfer: dt })
+    expect(head).toHaveAttribute('data-drop-target', 'true')
+    expect(head.textContent).toBe('')
+    expect(head.querySelector('[data-slot="folder-pin-divider"]')).not.toBeNull()
+    fireEvent.drop(head, { dataTransfer: dt })
+    await waitFor(() =>
+      expect(actions.onAddGroupMembers).toHaveBeenCalledWith({ id: 102, instanceIds: [7] }),
+    )
+    await waitFor(() =>
+      expect(JSON.parse(localStorage.getItem(FOLDER_PINS_KEY) ?? '{}')).toEqual({ '102': [7] }),
+    )
+    await waitFor(() =>
+      expect(JSON.parse(localStorage.getItem(FAVORITES_KEY) ?? '[]')).toHaveLength(0),
+    )
+    expect(actions.notify).toHaveBeenCalledWith('success', '已置顶到文件夹「生存」')
+    expect(actions.notify).toHaveBeenCalledWith('success', '已取消全局置顶')
+  })
+
+  it('文件夹树实例行菜单：右键与下拉均可置顶/取消文件夹置顶', async () => {
+    const user = userEvent.setup()
+    localStorage.setItem('jm.sidebar.groupMode', 'groupTree')
+    const groupTree = [makeGroup(102, '生存', null, [7])]
+    const { actions } = renderPanel({ groupTree })
+    const row = screen.getByTestId('sidebar-resource-row')
+    fireEvent.contextMenu(row)
+    const menu = await waitForMenu()
+    const pinItem = within(menu).getByTestId('sidebar-row-menu-folder-pin')
+    expect(pinItem).toHaveTextContent('置顶到文件夹')
+    await user.click(pinItem)
+    await waitFor(() =>
+      expect(JSON.parse(localStorage.getItem(FOLDER_PINS_KEY) ?? '{}')).toEqual({ '102': [7] }),
+    )
+    expect(actions.notify).toHaveBeenCalledWith('success', '已置顶到文件夹「生存」')
+
+    const pinRow = await screen.findByTestId('sidebar-folder-pin-row')
+    expect(pinRow).toHaveAttribute('data-pin-scope', 'folder')
+    const pinHead = screen.getByTestId('sidebar-folder-pin-head-102')
+    expect(pinHead.textContent).toBe('')
+    // 置顶成员行在分隔线上方。
+    expect(
+      pinRow.compareDocumentPosition(pinHead) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+    expect(within(pinRow).getByTestId('sidebar-folder-pin-mark')).toBeInTheDocument()
+
+    await user.click(within(pinRow).getByTestId('sidebar-resource-more'))
+    const menu2 = await waitForMenu()
+    const unpinItem = within(menu2).getByTestId('sidebar-row-menu-folder-pin')
+    expect(unpinItem).toHaveTextContent('取消文件夹置顶')
+    await user.click(unpinItem)
+    await waitFor(() =>
+      expect(JSON.parse(localStorage.getItem(FOLDER_PINS_KEY) ?? '{}')).toEqual({}),
+    )
+    expect(actions.notify).toHaveBeenCalledWith('success', '已取消文件夹置顶')
+    await waitFor(() => expect(screen.queryByTestId('sidebar-folder-pin-row')).toBeNull())
+  })
+
+  it('拖普通实例到 folder-pin zone：非成员先入组再置顶；已入组仅置顶不重复入组', async () => {
+    localStorage.setItem('jm.sidebar.groupMode', 'groupTree')
+    const groupTree = [makeGroup(102, '生存', null, [7]), makeGroup(103, '其他', null, [])]
+    const { actions } = renderPanel({ groupTree })
+    const row = screen.getByTestId('sidebar-resource-row')
+    fireEvent.dragStart(row, { dataTransfer: makeDataTransfer() })
+    const head = screen.getByTestId('sidebar-folder-pin-head-103')
+    fireEvent.drop(head, { dataTransfer: serverTransfer(7) })
+    await waitFor(() =>
+      expect(actions.onAddGroupMembers).toHaveBeenCalledWith({ id: 103, instanceIds: [7] }),
+    )
+    await waitFor(() =>
+      expect(JSON.parse(localStorage.getItem(FOLDER_PINS_KEY) ?? '{}')).toEqual({ '103': [7] }),
+    )
+    expect(actions.notify).toHaveBeenCalledWith('success', '已置顶到文件夹「其他」')
+  })
+
+  it('拖实例到已所在分组的 folder-pin zone：不再调 add members，仅置顶', async () => {
+    localStorage.setItem('jm.sidebar.groupMode', 'groupTree')
+    const groupTree = [makeGroup(102, '生存', null, [7])]
+    const { actions } = renderPanel({ groupTree })
+    const row = screen.getByTestId('sidebar-resource-row')
+    fireEvent.dragStart(row, { dataTransfer: makeDataTransfer() })
+    const head = screen.getByTestId('sidebar-folder-pin-head-102')
+    fireEvent.drop(head, { dataTransfer: serverTransfer(7) })
+    await waitFor(() =>
+      expect(JSON.parse(localStorage.getItem(FOLDER_PINS_KEY) ?? '{}')).toEqual({ '102': [7] }),
+    )
+    expect(actions.onAddGroupMembers).not.toHaveBeenCalled()
+    expect(actions.notify).toHaveBeenCalledWith('success', '已置顶到文件夹「生存」')
+  })
+
+  it('从文件夹内置顶拖出：载荷带 folder scope，拖到列表空白取消文件夹置顶', async () => {
+    localStorage.setItem('jm.sidebar.groupMode', 'groupTree')
+    localStorage.setItem(FOLDER_PINS_KEY, JSON.stringify({ '102': [7] }))
+    const groupTree = [makeGroup(102, '生存', null, [7])]
+    const { actions } = renderPanel({ groupTree })
+    const pinRow = await screen.findByTestId('sidebar-folder-pin-row')
+    const startDt = makeDataTransfer()
+    fireEvent.dragStart(pinRow, { dataTransfer: startDt })
+    expect(startDt.getData(SERVER_DRAG_MIME)).toBe('7')
+    expect(startDt.getData(PIN_SCOPE_DRAG_MIME)).toBe('folder:102')
+    const list = screen
+      .getByTestId('sidebar-resource-panel')
+      .querySelector('[data-slot="sidebar-resource-list"]') as HTMLElement
+    const dt = serverTransfer(7, 'folder:102')
+    fireEvent.dragOver(list, { dataTransfer: dt })
+    fireEvent.drop(list, { dataTransfer: dt })
+    await waitFor(() =>
+      expect(JSON.parse(localStorage.getItem(FOLDER_PINS_KEY) ?? '{}')).toEqual({}),
+    )
+    expect(actions.notify).toHaveBeenCalledWith('success', '已取消文件夹置顶')
+    await waitFor(() => expect(screen.queryByTestId('sidebar-folder-pin-row')).toBeNull())
+    expect(screen.getByTestId('sidebar-resource-row')).toBeInTheDocument()
+  })
+
+  it('从文件夹内置顶拖到分组行：加入分组并移除该文件夹置顶', async () => {
+    localStorage.setItem('jm.sidebar.groupMode', 'groupTree')
+    localStorage.setItem(FOLDER_PINS_KEY, JSON.stringify({ '102': [7] }))
+    const groupTree = [makeGroup(102, '生存', null, [7])]
+    const { actions } = renderPanel({ groupTree })
+    await screen.findByTestId('sidebar-folder-pin-row')
+    const target = screen.getByTestId('sidebar-group-row-102')
+    fireEvent.drop(target, { dataTransfer: serverTransfer(7, 'folder:102') })
+    await waitFor(() =>
+      expect(actions.onAddGroupMembers).toHaveBeenCalledWith({ id: 102, instanceIds: [7] }),
+    )
+    await waitFor(() =>
+      expect(JSON.parse(localStorage.getItem(FOLDER_PINS_KEY) ?? '{}')).toEqual({}),
+    )
+    expect(actions.notify).toHaveBeenCalledWith('success', '已取消文件夹置顶')
+  })
+
+  it('从文件夹 A 置顶拖到文件夹 B 的 folder-pin zone：B 置顶并移除 A 置顶', async () => {
+    localStorage.setItem('jm.sidebar.groupMode', 'groupTree')
+    localStorage.setItem(FOLDER_PINS_KEY, JSON.stringify({ '102': [7] }))
+    const groupTree = [makeGroup(102, '甲区', null, [7]), makeGroup(103, '乙区', null, [])]
+    const { actions } = renderPanel({ groupTree })
+    const pinRow = await screen.findByTestId('sidebar-folder-pin-row')
+    fireEvent.dragStart(pinRow, { dataTransfer: makeDataTransfer() })
+    const head = screen.getByTestId('sidebar-folder-pin-head-103')
+    fireEvent.drop(head, { dataTransfer: serverTransfer(7, 'folder:102') })
+    await waitFor(() =>
+      expect(actions.onAddGroupMembers).toHaveBeenCalledWith({ id: 103, instanceIds: [7] }),
+    )
+    await waitFor(() =>
+      expect(JSON.parse(localStorage.getItem(FOLDER_PINS_KEY) ?? '{}')).toEqual({ '103': [7] }),
+    )
+    expect(actions.notify).toHaveBeenCalledWith('success', '已取消文件夹置顶')
+    expect(actions.notify).toHaveBeenCalledWith('success', '已置顶到文件夹「乙区」')
+  })
+
+  it('拖分组到列表空白根区域：仍按 GROUP_DRAG_MIME 移回根分组', async () => {
+    localStorage.setItem('jm.sidebar.groupMode', 'groupTree')
+    const groupTree = [makeGroup(100, '集群', null, []), makeGroup(101, '大区', 100, [])]
+    const { actions } = renderPanel({ groupTree })
+    const list = screen
+      .getByTestId('sidebar-resource-panel')
+      .querySelector('[data-slot="sidebar-resource-list"]') as HTMLElement
+    const dt = makeDataTransfer({ [GROUP_DRAG_MIME]: '101' })
+    fireEvent.dragOver(list, { dataTransfer: dt })
+    fireEvent.drop(list, { dataTransfer: dt })
+    await waitFor(() =>
+      expect(actions.onUpdateGroup).toHaveBeenCalledWith({ id: 101, parentId: null }),
+    )
+  })
+
+  it('从文件夹置顶拖到全局置顶区：全局收藏并移除文件夹置顶', async () => {
+    localStorage.setItem('jm.sidebar.groupMode', 'groupTree')
+    localStorage.setItem(FOLDER_PINS_KEY, JSON.stringify({ '102': [7] }))
+    const groupTree = [makeGroup(102, '生存', null, [7])]
+    const { actions } = renderPanel({ groupTree })
+    const pinRow = await screen.findByTestId('sidebar-folder-pin-row')
+    fireEvent.dragStart(pinRow, { dataTransfer: makeDataTransfer() })
+    const zone = screen.getByTestId('sidebar-pinned-zone')
+    const dt = serverTransfer(7, 'folder:102')
+    fireEvent.dragOver(zone, { dataTransfer: dt })
+    fireEvent.drop(zone, { dataTransfer: dt })
+    await waitFor(() =>
+      expect(JSON.parse(localStorage.getItem(FAVORITES_KEY) ?? '[]')).toHaveLength(1),
+    )
+    await waitFor(() =>
+      expect(JSON.parse(localStorage.getItem(FOLDER_PINS_KEY) ?? '{}')).toEqual({}),
+    )
+    expect(actions.notify).toHaveBeenCalledWith('success', '已取消文件夹置顶')
+    expect(actions.notify).toHaveBeenCalledWith('success', '已全局置顶')
+  })
+
+  it('默认模式下拖实例 A 到实例 B：自动切到自由模式并创建自由文件夹保存，不调用后端分组接口', async () => {
+    const actions = makeActions({ onCreateGroup: vi.fn(async () => ({ id: 555 })) })
+    const onSaveFreeLayout = vi.fn(async (layout: SidebarFreeLayout) => {
+      if (layout.version !== 1) throw new Error('unexpected layout version')
+    })
+    renderPanel({
+      instances: [makeInstance(7, 'lobby-01'), makeInstance(8, 'survival-01')],
+      actions,
+      freeLayout: { version: 1, root: [] },
+      onSaveFreeLayout,
+    })
+    const rows = screen.getAllByTestId('sidebar-resource-row')
+    const source = rows.find((row) => row.textContent?.includes('survival-01')) as HTMLElement
+    const target = rows.find((row) => row.textContent?.includes('lobby-01')) as HTMLElement
+    fireEvent.dragStart(source, { dataTransfer: makeDataTransfer() })
+    fireEvent.dragOver(target, { dataTransfer: serverTransfer(8) })
+    expect(target).toHaveAttribute('data-drop-target', 'true')
+    fireEvent.drop(target, { dataTransfer: serverTransfer(8) })
+    await waitFor(() => expect(onSaveFreeLayout).toHaveBeenCalled())
+    const saved = onSaveFreeLayout.mock.calls[0]?.[0] as SidebarFreeLayout
+    expect(saved.root).toHaveLength(1)
+    expect(saved.root[0]).toMatchObject({
+      type: 'folder',
+      name: 'survival-01 + lobby-01',
+      items: [8, 7],
+      pinned: [],
+    })
+    expect(localStorage.getItem('jm.sidebar.groupMode')).toBe('free')
+    expect(actions.onCreateGroup).not.toHaveBeenCalled()
+    expect(actions.onAddGroupMembers).not.toHaveBeenCalled()
+    expect(actions.notify).toHaveBeenCalledWith('success', '已创建文件夹「survival-01 + lobby-01」')
+    // UI 自动切到自由模式并展示新文件夹。
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /筛选与分组/ })).toHaveTextContent('自由模式'),
+    )
+    expect(await screen.findByText('survival-01 + lobby-01')).toBeInTheDocument()
+  })
+
+  it('全局置顶行作为拖放目标：创建自由文件夹并取消双方全局收藏', async () => {
+    localStorage.setItem(FAVORITES_KEY, JSON.stringify([favoriteSeed(8, 'survival-01')]))
+    const actions = makeActions({ onCreateGroup: vi.fn(async () => ({ id: 555 })) })
+    const onSaveFreeLayout = vi.fn(async (layout: SidebarFreeLayout) => {
+      if (layout.version !== 1) throw new Error('unexpected layout version')
+    })
+    renderPanel({
+      instances: [makeInstance(7, 'lobby-01'), makeInstance(8, 'survival-01')],
+      actions,
+      freeLayout: { version: 1, root: [] },
+      onSaveFreeLayout,
+    })
+    const source = screen.getByTestId('sidebar-resource-row')
+    const pinnedRow = screen.getByTestId('sidebar-pinned-row')
+    fireEvent.dragStart(source, { dataTransfer: makeDataTransfer() })
+    fireEvent.dragOver(pinnedRow, { dataTransfer: serverTransfer(7) })
+    expect(pinnedRow).toHaveAttribute('data-drop-target', 'true')
+    fireEvent.drop(pinnedRow, { dataTransfer: serverTransfer(7) })
+    await waitFor(() => expect(onSaveFreeLayout).toHaveBeenCalled())
+    const saved = onSaveFreeLayout.mock.calls[0]?.[0] as SidebarFreeLayout
+    expect(saved.root).toHaveLength(1)
+    expect(saved.root[0]).toMatchObject({
+      type: 'folder',
+      name: 'lobby-01 + survival-01',
+      items: [7, 8],
+      pinned: [],
+    })
+    await waitFor(() =>
+      expect(JSON.parse(localStorage.getItem(FAVORITES_KEY) ?? '[]')).toEqual([]),
+    )
+    expect(localStorage.getItem('jm.sidebar.groupMode')).toBe('free')
+    expect(actions.onCreateGroup).not.toHaveBeenCalled()
+    expect(actions.onAddGroupMembers).not.toHaveBeenCalled()
+    expect(actions.notify).toHaveBeenCalledWith('success', '已创建文件夹「lobby-01 + survival-01」')
+  })
+
+  it('无写权限：文件夹置顶菜单禁用，拖放不触发加入/取消置顶', async () => {
+    localStorage.setItem('jm.sidebar.groupMode', 'groupTree')
+    localStorage.setItem(FAVORITES_KEY, JSON.stringify([favoriteSeed(8, 'survival-01')]))
+    localStorage.setItem(FOLDER_PINS_KEY, JSON.stringify({ '102': [7] }))
+    const actions = makeActions({ canWrite: false })
+    renderPanel({
+      instances: [makeInstance(7, 'lobby-01'), makeInstance(8, 'survival-01')],
+      groupTree: [makeGroup(102, '生存', null, [7])],
+      actions,
+    })
+    const pinRow = await screen.findByTestId('sidebar-folder-pin-row')
+    fireEvent.contextMenu(pinRow)
+    const menu = await waitForMenu()
+    expect(within(menu).getByTestId('sidebar-row-menu-folder-pin')).toHaveAttribute('data-disabled')
+
+    const pinned = screen.getByTestId('sidebar-pinned-row')
+    fireEvent.dragStart(pinned, { dataTransfer: makeDataTransfer() })
+    const groupRow = screen.getByTestId('sidebar-group-row-102')
+    fireEvent.dragOver(groupRow, { dataTransfer: serverTransfer(8, 'global') })
+    fireEvent.drop(groupRow, { dataTransfer: serverTransfer(8, 'global') })
+    const head = screen.getByTestId('sidebar-folder-pin-head-102')
+    fireEvent.drop(head, { dataTransfer: serverTransfer(8, 'global') })
+    const list = screen
+      .getByTestId('sidebar-resource-panel')
+      .querySelector('[data-slot="sidebar-resource-list"]') as HTMLElement
+    fireEvent.drop(list, { dataTransfer: serverTransfer(8, 'global') })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(actions.onAddGroupMembers).not.toHaveBeenCalled()
+    expect(JSON.parse(localStorage.getItem(FAVORITES_KEY) ?? '[]')).toHaveLength(1)
+    expect(JSON.parse(localStorage.getItem(FOLDER_PINS_KEY) ?? '{}')).toEqual({ '102': [7] })
+  })
+})
+
+/** 渲染自由模式面板：统一注入空布局与保存回调。 */
+function renderFreePanel(args: {
+  instances?: InstanceInfo[]
+  layout?: SidebarFreeLayout
+  actions?: SidebarResourceActions
+  activeInstanceId?: number | null
+}) {
+  const onSaveFreeLayout = vi.fn(async (layout: SidebarFreeLayout) => {
+    if (layout.version !== 1) throw new Error('unexpected layout version')
+  })
+  const result = renderPanel({
+    instances: args.instances ?? [
+      makeInstance(7, 'lobby-01'),
+      makeInstance(8, 'survival-01'),
+      makeInstance(9, 'mini-01'),
+    ],
+    freeLayout: args.layout ?? { version: 1, root: [] },
+    onSaveFreeLayout,
+    activeInstanceId: args.activeInstanceId,
+    actions: args.actions ?? makeActions(),
+  })
+  return { ...result, onSaveFreeLayout }
+}
+
+describe('SidebarResourcePanel 自由模式', () => {
+  beforeEach(() => {
+    localStorage.setItem('jm.sidebar.groupMode', 'free')
+  })
+
+  it('空布局时显示全部可见实例', () => {
+    renderFreePanel({})
+    const rows = screen.getAllByTestId('sidebar-resource-row')
+    expect(rows).toHaveLength(3)
+    expect(rows.map((row) => row.textContent ?? '')).toEqual([
+      expect.stringContaining('lobby-01'),
+      expect.stringContaining('survival-01'),
+      expect.stringContaining('mini-01'),
+    ])
+  })
+
+  it('按持久化布局显示自定义顺序：根实例 / 文件夹成员 / 未纳入实例追加末尾', () => {
+    const layout: SidebarFreeLayout = {
+      version: 1,
+      root: [
+        { type: 'instance', instanceId: 9 },
+        { type: 'folder', id: 'f1', name: '常用', items: [7], pinned: [] },
+      ],
+    }
+    renderFreePanel({ layout })
+    const rows = screen.getAllByTestId('sidebar-resource-row')
+    expect(rows.map((row) => row.textContent ?? '')).toEqual([
+      expect.stringContaining('mini-01'),
+      expect.stringContaining('lobby-01'),
+      expect.stringContaining('survival-01'),
+    ])
+    const folder = screen.getByTestId('sidebar-free-folder-row-f1')
+    expect(folder.className).toContain('h-[28px]')
+    expect(folder).toHaveTextContent('常用')
+    expect(screen.getByTestId('sidebar-free-folder-count-f1')).toHaveTextContent('1')
+  })
+
+  it('实例拖到另一实例中间：聚合创建自由文件夹并保存，不调用旧分组接口', async () => {
+    const actions = makeActions({ onCreateGroup: vi.fn(async () => ({ id: 555 })) })
+    const { onSaveFreeLayout } = renderFreePanel({
+      actions,
+      instances: [makeInstance(7, 'lobby-01'), makeInstance(8, 'survival-01')],
+    })
+    const rows = screen.getAllByTestId('sidebar-resource-row')
+    const source = rows.find((row) => row.textContent?.includes('lobby-01')) as HTMLElement
+    const target = rows.find((row) => row.textContent?.includes('survival-01')) as HTMLElement
+    const startDt = makeDataTransfer()
+    fireEvent.dragStart(source, { dataTransfer: startDt })
+    expect(JSON.parse(startDt.getData(FREE_LAYOUT_MIME))).toEqual({ kind: 'instance', instanceId: 7 })
+    expect(startDt.getData(SERVER_DRAG_MIME)).toBe('7')
+    fireEvent.drop(target, { dataTransfer: freeInstanceTransfer(7) })
+    await waitFor(() => expect(onSaveFreeLayout).toHaveBeenCalled())
+    const saved = onSaveFreeLayout.mock.calls[0]?.[0] as SidebarFreeLayout
+    expect(saved.version).toBe(1)
+    expect(saved.root).toHaveLength(1)
+    expect(saved.root[0]).toMatchObject({
+      type: 'folder',
+      name: 'lobby-01 + survival-01',
+      items: [7, 8],
+      pinned: [],
+    })
+    expect(actions.onCreateGroup).not.toHaveBeenCalled()
+    expect(actions.onAddGroupMembers).not.toHaveBeenCalled()
+    expect(await screen.findByText('lobby-01 + survival-01')).toBeInTheDocument()
+    // 两个实例都成为该文件夹的成员行（不再作为根行）。
+    const folderRows = screen.getAllByTestId('sidebar-resource-row')
+    expect(folderRows).toHaveLength(2)
+    expect(folderRows.every((row) => row.closest('[data-slot="sidebar-free-folder-row"]') === null)).toBe(true)
+  })
+
+  it('两实例聚合建文件夹名称按字符截断到 64', async () => {
+    const longA = '甲'.repeat(40)
+    const longB = '乙'.repeat(40)
+    const expectedName = Array.from(`${longA} + ${longB}`).slice(0, 64).join('')
+    const { onSaveFreeLayout } = renderFreePanel({
+      instances: [makeInstance(1, longA), makeInstance(2, longB)],
+    })
+    const rows = screen.getAllByTestId('sidebar-resource-row')
+    const source = rows.find((row) => row.textContent?.includes(longA)) as HTMLElement
+    const target = rows.find((row) => row.textContent?.includes(longB)) as HTMLElement
+    fireEvent.dragStart(source, { dataTransfer: makeDataTransfer() })
+    fireEvent.drop(target, { dataTransfer: freeInstanceTransfer(1) })
+    await waitFor(() => expect(onSaveFreeLayout).toHaveBeenCalled())
+    const saved = onSaveFreeLayout.mock.calls[0]?.[0] as SidebarFreeLayout
+    expect(saved.root[0]).toMatchObject({ type: 'folder', name: expectedName })
+    expect(Array.from(expectedName)).toHaveLength(64)
+  })
+
+  it('实例拖到另一实例上/下半区：显示插入线并在根列表 before/after 重排', async () => {
+    const layout: SidebarFreeLayout = {
+      version: 1,
+      root: [
+        { type: 'instance', instanceId: 7 },
+        { type: 'instance', instanceId: 8 },
+        { type: 'instance', instanceId: 9 },
+      ],
+    }
+    const { onSaveFreeLayout } = renderFreePanel({ layout })
+    const rows = screen.getAllByTestId('sidebar-resource-row')
+    const source = rows.find((row) => row.textContent?.includes('mini-01')) as HTMLElement
+    const target = rows.find((row) => row.textContent?.includes('lobby-01')) as HTMLElement
+    mockRect(target, 0, 56)
+    fireEvent.dragStart(source, { dataTransfer: makeDataTransfer() })
+    firePointerDragEvent('dragover', target, { dataTransfer: freeInstanceTransfer(9), clientY: 5 })
+    expect(target).toHaveAttribute('data-drop-pos', 'before')
+    expect(within(target).getByTestId('free-drop-indicator-before')).toBeInTheDocument()
+    firePointerDragEvent('drop', target, { dataTransfer: freeInstanceTransfer(9), clientY: 5 })
+    await waitFor(() => expect(onSaveFreeLayout).toHaveBeenCalled())
+    const saved = onSaveFreeLayout.mock.calls[0]?.[0] as SidebarFreeLayout
+    expect(saved.root).toEqual([
+      { type: 'instance', instanceId: 9 },
+      { type: 'instance', instanceId: 7 },
+      { type: 'instance', instanceId: 8 },
+    ])
+  })
+
+  it('实例拖到文件夹行主体：高亮并追加进入该文件夹', async () => {
+    const layout: SidebarFreeLayout = {
+      version: 1,
+      root: [{ type: 'folder', id: 'f1', name: '常用', items: [8], pinned: [] }],
+    }
+    const { onSaveFreeLayout } = renderFreePanel({
+      layout,
+      instances: [makeInstance(7, 'lobby-01'), makeInstance(8, 'survival-01')],
+    })
+    const source = screen
+      .getAllByTestId('sidebar-resource-row')
+      .find((row) => row.textContent?.includes('lobby-01')) as HTMLElement
+    const folderRow = screen.getByTestId('sidebar-free-folder-row-f1')
+    fireEvent.dragStart(source, { dataTransfer: makeDataTransfer() })
+    fireEvent.dragOver(folderRow, { dataTransfer: freeInstanceTransfer(7) })
+    expect(folderRow).toHaveAttribute('data-drop-pos', 'inside')
+    expect(folderRow).toHaveAttribute('data-drop-target', 'true')
+    fireEvent.drop(folderRow, { dataTransfer: freeInstanceTransfer(7) })
+    await waitFor(() => expect(onSaveFreeLayout).toHaveBeenCalled())
+    const saved = onSaveFreeLayout.mock.calls[0]?.[0] as SidebarFreeLayout
+    expect(saved.root).toHaveLength(1)
+    expect(saved.root[0]).toMatchObject({ type: 'folder', id: 'f1', items: [8, 7] })
+    // 保存后本地布局更新：两行都在文件夹内，文件夹计数 2。
+    expect(screen.getByTestId('sidebar-free-folder-count-f1')).toHaveTextContent('2')
+  })
+
+  it('文件夹拖到另一文件夹上半区：按落点 before 重排', async () => {
+    const layout: SidebarFreeLayout = {
+      version: 1,
+      root: [
+        { type: 'folder', id: 'f1', name: '甲', items: [], pinned: [] },
+        { type: 'folder', id: 'f2', name: '乙', items: [], pinned: [] },
+      ],
+    }
+    const { onSaveFreeLayout } = renderFreePanel({ layout, instances: [] })
+    const source = screen.getByTestId('sidebar-free-folder-row-f2')
+    const target = screen.getByTestId('sidebar-free-folder-row-f1')
+    mockRect(target, 0, 28)
+    fireEvent.dragStart(source, { dataTransfer: makeDataTransfer() })
+    const dt = freeFolderTransfer('f2')
+    firePointerDragEvent('dragover', target, { dataTransfer: dt, clientY: 4 })
+    expect(target).toHaveAttribute('data-drop-pos', 'before')
+    firePointerDragEvent('drop', target, { dataTransfer: dt, clientY: 4 })
+    await waitFor(() => expect(onSaveFreeLayout).toHaveBeenCalled())
+    const saved = onSaveFreeLayout.mock.calls[0]?.[0] as SidebarFreeLayout
+    expect(saved.root.map((node) => (node.type === 'folder' ? node.id : node.instanceId))).toEqual([
+      'f2',
+      'f1',
+    ])
+  })
+
+  it('文件夹拖到列表空白：不再移到根末尾（无操作）', async () => {
+    const layout: SidebarFreeLayout = {
+      version: 1,
+      root: [
+        { type: 'folder', id: 'f1', name: '甲', items: [], pinned: [] },
+        { type: 'folder', id: 'f2', name: '乙', items: [], pinned: [] },
+      ],
+    }
+    const { onSaveFreeLayout } = renderFreePanel({ layout, instances: [] })
+    const list = screen
+      .getByTestId('sidebar-resource-panel')
+      .querySelector('[data-slot="sidebar-resource-list"]') as HTMLElement
+    const f1Row = screen.getByTestId('sidebar-free-folder-row-f1')
+    fireEvent.dragStart(f1Row, { dataTransfer: makeDataTransfer() })
+    expect(screen.queryByTestId('sidebar-free-root-drop-hint')).toBeNull()
+    const dt = freeFolderTransfer('f1')
+    fireEvent.dragOver(list, { dataTransfer: dt })
+    fireEvent.drop(list, { dataTransfer: dt })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(onSaveFreeLayout).not.toHaveBeenCalled()
+    // 顺序保持不变：f1 仍在 f2 前。
+    expect(
+      screen
+        .getAllByTestId(/^sidebar-free-folder-row-/)
+        .map((row) => row.getAttribute('data-testid')),
+    ).toEqual(['sidebar-free-folder-row-f1', 'sidebar-free-folder-row-f2'])
+  })
+
+  it('自由模式普通实例拖到列表空白：移到根末尾并保存', async () => {
+    const layout: SidebarFreeLayout = {
+      version: 1,
+      root: [
+        { type: 'instance', instanceId: 7 },
+        { type: 'instance', instanceId: 8 },
+      ],
+    }
+    const { onSaveFreeLayout } = renderFreePanel({
+      layout,
+      instances: [makeInstance(7, 'lobby-01'), makeInstance(8, 'survival-01')],
+    })
+    const list = screen
+      .getByTestId('sidebar-resource-panel')
+      .querySelector('[data-slot="sidebar-resource-list"]') as HTMLElement
+    const row = screen
+      .getAllByTestId('sidebar-resource-row')
+      .find((item) => item.textContent?.includes('lobby-01')) as HTMLElement
+    fireEvent.dragStart(row, { dataTransfer: makeDataTransfer() })
+    expect(screen.queryByTestId('sidebar-free-root-drop-hint')).toBeNull()
+    const dt = freeInstanceTransfer(7)
+    fireEvent.dragOver(list, { dataTransfer: dt })
+    fireEvent.drop(list, { dataTransfer: dt })
+    await waitFor(() => expect(onSaveFreeLayout).toHaveBeenCalled())
+    const saved = onSaveFreeLayout.mock.calls[0]?.[0] as SidebarFreeLayout
+    expect(saved.root).toEqual([
+      { type: 'instance', instanceId: 8 },
+      { type: 'instance', instanceId: 7 },
+    ])
+  })
+
+  it('新建/重命名/解散文件夹：通过对话框与菜单操作并保存完整布局', async () => {
+    const user = userEvent.setup()
+    const { onSaveFreeLayout } = renderFreePanel({
+      instances: [makeInstance(7, 'lobby-01')],
+    })
+    await user.click(screen.getByTestId('sidebar-resource-new-folder'))
+    const input = await screen.findByTestId('sidebar-free-folder-name-input')
+    await user.type(input, '我的文件夹')
+    await user.click(screen.getByTestId('sidebar-free-folder-name-submit'))
+    await waitFor(() => expect(onSaveFreeLayout).toHaveBeenCalledTimes(1))
+    const first = onSaveFreeLayout.mock.calls[0]?.[0] as SidebarFreeLayout
+    const created = first.root.find((node) => node.type === 'folder')
+    expect(created).toMatchObject({ type: 'folder', name: '我的文件夹', items: [], pinned: [] })
+    // 当前可见但未纳入布局的实例被纳入保存，不丢已有条目。
+    expect(first.root).toContainEqual({ type: 'instance', instanceId: 7 })
+    const folderId = created && created.type === 'folder' ? created.id : ''
+
+    await user.click(await screen.findByTestId(`sidebar-free-folder-more-${folderId}`))
+    await waitForMenu()
+    await user.click(screen.getByTestId('sidebar-free-folder-menu-rename'))
+    const renameInput = await screen.findByTestId('sidebar-free-folder-name-input')
+    await user.clear(renameInput)
+    await user.type(renameInput, '改名了')
+    await user.click(screen.getByTestId('sidebar-free-folder-name-submit'))
+    await waitFor(() => expect(onSaveFreeLayout).toHaveBeenCalledTimes(2))
+    const second = onSaveFreeLayout.mock.calls[1]?.[0] as SidebarFreeLayout
+    expect(second.root.find((node) => node.type === 'folder')).toMatchObject({
+      id: folderId,
+      name: '改名了',
+    })
+    expect(await screen.findByText('改名了')).toBeInTheDocument()
+
+    await user.click(screen.getByTestId(`sidebar-free-folder-more-${folderId}`))
+    await waitForMenu()
+    await user.click(screen.getByTestId('sidebar-free-folder-menu-dissolve'))
+    await waitFor(() => expect(onSaveFreeLayout).toHaveBeenCalledTimes(3))
+    const third = onSaveFreeLayout.mock.calls[2]?.[0] as SidebarFreeLayout
+    expect(third.root.some((node) => node.type === 'folder')).toBe(false)
+    expect(third.root).toContainEqual({ type: 'instance', instanceId: 7 })
+    await waitFor(() => expect(screen.queryByTestId(`sidebar-free-folder-row-${folderId}`)).toBeNull())
+  })
+
+  it('解散文件夹：成员按顺序回落到根原位置', async () => {
+    const user = userEvent.setup()
+    const layout: SidebarFreeLayout = {
+      version: 1,
+      root: [
+        { type: 'instance', instanceId: 9 },
+        { type: 'folder', id: 'f1', name: '甲', items: [7, 8], pinned: [8] },
+      ],
+    }
+    const { onSaveFreeLayout } = renderFreePanel({ layout })
+    await user.click(screen.getByTestId('sidebar-free-folder-more-f1'))
+    await waitForMenu()
+    await user.click(screen.getByTestId('sidebar-free-folder-menu-dissolve'))
+    await waitFor(() => expect(onSaveFreeLayout).toHaveBeenCalled())
+    const saved = onSaveFreeLayout.mock.calls[0]?.[0] as SidebarFreeLayout
+    expect(saved.root).toEqual([
+      { type: 'instance', instanceId: 9 },
+      { type: 'instance', instanceId: 7 },
+      { type: 'instance', instanceId: 8 },
+    ])
+  })
+
+  it('拖实例到文件夹内置顶头：移入文件夹并置顶，随后可从菜单取消置顶', async () => {
+    const user = userEvent.setup()
+    const layout: SidebarFreeLayout = {
+      version: 1,
+      root: [{ type: 'folder', id: 'f1', name: '常用', items: [8], pinned: [] }],
+    }
+    const { onSaveFreeLayout } = renderFreePanel({ layout })
+    const source = screen
+      .getAllByTestId('sidebar-resource-row')
+      .find((row) => row.textContent?.includes('lobby-01')) as HTMLElement
+    fireEvent.dragStart(source, { dataTransfer: makeDataTransfer() })
+    const head = await screen.findByTestId('free-folder-pin-head-f1')
+    fireEvent.dragOver(head, { dataTransfer: freeInstanceTransfer(7) })
+    expect(head).toHaveAttribute('data-drop-target', 'true')
+    fireEvent.drop(head, { dataTransfer: freeInstanceTransfer(7) })
+    await waitFor(() => expect(onSaveFreeLayout).toHaveBeenCalled())
+    const saved = onSaveFreeLayout.mock.calls[0]?.[0] as SidebarFreeLayout
+    expect(saved.root[0]).toMatchObject({ type: 'folder', id: 'f1', items: [8, 7], pinned: [7] })
+    const pinRow = await screen.findByTestId('sidebar-free-folder-pin-row')
+    expect(within(pinRow).getByTestId('sidebar-folder-pin-mark')).toBeInTheDocument()
+    const pinHead = screen.getByTestId('free-folder-pin-head-f1')
+    expect(pinHead.textContent).toBe('')
+    expect(pinHead.querySelector('[data-slot="folder-pin-divider"]')).not.toBeNull()
+    // 置顶成员行在分隔线上方、普通成员行在下方。
+    const normalRow8 = screen
+      .getAllByTestId('sidebar-resource-row')
+      .find((row) => row.textContent?.includes('survival-01')) as HTMLElement
+    expect(
+      pinRow.compareDocumentPosition(pinHead) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+    expect(
+      pinHead.compareDocumentPosition(normalRow8) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+
+    await user.click(within(pinRow).getByTestId('sidebar-resource-more'))
+    const menu = await waitForMenu()
+    expect(within(menu).getByTestId('sidebar-row-menu-folder-pin')).toHaveTextContent('取消文件夹置顶')
+    await user.click(within(menu).getByTestId('sidebar-row-menu-folder-pin'))
+    await waitFor(() => expect(onSaveFreeLayout).toHaveBeenCalledTimes(2))
+    const saved2 = onSaveFreeLayout.mock.calls[1]?.[0] as SidebarFreeLayout
+    expect(saved2.root[0]).toMatchObject({ type: 'folder', id: 'f1', items: [8, 7], pinned: [] })
+  })
+
+  it('文件夹内置顶行拖出到根列表空白：移到根末尾并取消置顶', async () => {
+    const layout: SidebarFreeLayout = {
+      version: 1,
+      root: [{ type: 'folder', id: 'f1', name: '常用', items: [7, 8], pinned: [7] }],
+    }
+    const { onSaveFreeLayout } = renderFreePanel({
+      layout,
+      instances: [makeInstance(7, 'lobby-01'), makeInstance(8, 'survival-01')],
+    })
+    const pinRow = await screen.findByTestId('sidebar-free-folder-pin-row')
+    const startDt = makeDataTransfer()
+    fireEvent.dragStart(pinRow, { dataTransfer: startDt })
+    expect(JSON.parse(startDt.getData(FREE_LAYOUT_MIME))).toEqual({ kind: 'instance', instanceId: 7 })
+    expect(startDt.getData(SERVER_DRAG_MIME)).toBe('7')
+    expect(startDt.getData(PIN_SCOPE_DRAG_MIME)).toBe('folder:f1')
+    const list = screen
+      .getByTestId('sidebar-resource-panel')
+      .querySelector('[data-slot="sidebar-resource-list"]') as HTMLElement
+    expect(screen.queryByTestId('sidebar-free-root-drop-hint')).toBeNull()
+    fireEvent.drop(list, {
+      dataTransfer: freeInstanceTransfer(7, { [PIN_SCOPE_DRAG_MIME]: 'folder:f1' }),
+    })
+    await waitFor(() => expect(onSaveFreeLayout).toHaveBeenCalled())
+    const saved = onSaveFreeLayout.mock.calls[0]?.[0] as SidebarFreeLayout
+    expect(saved.root).toEqual([
+      { type: 'folder', id: 'f1', name: '常用', items: [8], pinned: [] },
+      { type: 'instance', instanceId: 7 },
+    ])
+    await waitFor(() => expect(screen.queryByTestId('sidebar-free-folder-pin-row')).toBeNull())
+  })
+
+  it('自由模式文件夹内选中项高亮，非选中行无 data-selected', () => {
+    const layout: SidebarFreeLayout = {
+      version: 1,
+      root: [{ type: 'folder', id: 'f1', name: '常用', items: [7, 8], pinned: [] }],
+    }
+    renderFreePanel({
+      layout,
+      instances: [makeInstance(7, 'lobby-01'), makeInstance(8, 'survival-01')],
+      activeInstanceId: 7,
+    })
+    const rows = screen.getAllByTestId('sidebar-resource-row')
+    const selected = rows.find((row) => row.textContent?.includes('lobby-01')) as HTMLElement
+    const other = rows.find((row) => row.textContent?.includes('survival-01')) as HTMLElement
+    expect(selected).toHaveAttribute('data-selected', 'true')
+    expect(selected.className).toContain('bg-primary/10')
+    expect(selected.querySelector('[data-slot="sidebar-row-selected-bar"]')).not.toBeNull()
+    expect(other).not.toHaveAttribute('data-selected')
+  })
+
+  it('全局置顶行选中高亮，普通行不选中', () => {
+    localStorage.setItem(FAVORITES_KEY, JSON.stringify([favoriteSeed(8, 'survival-01')]))
+    renderPanel({
+      activeInstanceId: 8,
+      instances: [makeInstance(7, 'lobby-01'), makeInstance(8, 'survival-01')],
+    })
+    const pinnedRow = screen.getByTestId('sidebar-pinned-row')
+    expect(pinnedRow).toHaveAttribute('data-selected', 'true')
+    expect(pinnedRow.className).toContain('bg-primary/10')
+    expect(pinnedRow.querySelector('[data-slot="sidebar-row-selected-bar"]')).not.toBeNull()
+    const normal = screen.getByTestId('sidebar-resource-row')
+    expect(normal).not.toHaveAttribute('data-selected')
+  })
+
+  it('全局置顶区在自由模式仍可拖入置顶；拖回列表空白取消全局置顶', async () => {
+    const actions = makeActions()
+    renderFreePanel({ actions })
+    const row = screen.getAllByTestId('sidebar-resource-row')[0] as HTMLElement
+    fireEvent.dragStart(row, { dataTransfer: makeDataTransfer() })
+    const zone = screen.getByTestId('sidebar-pinned-zone')
+    const dt = serverTransfer(7)
+    fireEvent.dragOver(zone, { dataTransfer: dt })
+    expect(zone).toHaveAttribute('data-active', 'true')
+    fireEvent.drop(zone, { dataTransfer: dt })
+    await waitFor(() =>
+      expect(JSON.parse(localStorage.getItem(FAVORITES_KEY) ?? '[]')).toHaveLength(1),
+    )
+    expect(actions.notify).toHaveBeenCalledWith('success', '已全局置顶')
+    const pinned = await screen.findByTestId('sidebar-pinned-row')
+    fireEvent.dragStart(pinned, { dataTransfer: makeDataTransfer() })
+    const list = screen
+      .getByTestId('sidebar-resource-panel')
+      .querySelector('[data-slot="sidebar-resource-list"]') as HTMLElement
+    fireEvent.drop(list, { dataTransfer: serverTransfer(7, 'global') })
+    await waitFor(() =>
+      expect(JSON.parse(localStorage.getItem(FAVORITES_KEY) ?? '[]')).toHaveLength(0),
+    )
+    expect(actions.notify).toHaveBeenCalledWith('success', '已取消全局置顶')
+  })
+})
+
+describe('SidebarResourcePanel 当前选中高亮', () => {
+  it('按节点模式选中实例高亮，非选中行无 data-selected', () => {
+    renderPanel({
+      activeInstanceId: 7,
+      instances: [makeInstance(7, 'lobby-01'), makeInstance(8, 'survival-01')],
+    })
+    const rows = screen.getAllByTestId('sidebar-resource-row')
+    const selected = rows.find((row) => row.textContent?.includes('lobby-01')) as HTMLElement
+    const other = rows.find((row) => row.textContent?.includes('survival-01')) as HTMLElement
+    expect(selected).toHaveAttribute('data-selected', 'true')
+    expect(selected.className).toContain('bg-primary/10')
+    expect(selected.className).toContain('h-[56px]')
+    expect(selected.querySelector('[data-slot="sidebar-row-selected-bar"]')).not.toBeNull()
+    expect(other).not.toHaveAttribute('data-selected')
+  })
+})
+
+describe('SidebarResourcePanel 自由模式文件夹菜单', () => {
+  beforeEach(() => {
+    localStorage.setItem('jm.sidebar.groupMode', 'free')
+  })
+
+  it('右键与更多菜单同源：置顶/取消置顶文件夹、重命名、解散文件夹', async () => {
+    const user = userEvent.setup()
+    const layout: SidebarFreeLayout = {
+      version: 1,
+      root: [
+        { type: 'folder', id: 'f2', name: '乙', items: [], pinned: [] },
+        { type: 'folder', id: 'f1', name: '甲', items: [], pinned: [] },
+      ],
+    }
+    const { onSaveFreeLayout, actions } = renderFreePanel({ layout, instances: [] })
+    const row = () => screen.getByTestId('sidebar-free-folder-row-f1')
+
+    fireEvent.contextMenu(row())
+    const menu = await waitForMenu()
+    expect(within(menu).getByTestId('sidebar-free-folder-menu-rename')).toHaveTextContent('重命名文件夹')
+    expect(within(menu).getByTestId('sidebar-free-folder-menu-pin')).toHaveTextContent('置顶文件夹')
+    expect(within(menu).getByTestId('sidebar-free-folder-menu-dissolve')).toHaveTextContent('解散文件夹')
+    await user.click(within(menu).getByTestId('sidebar-free-folder-menu-pin'))
+    await waitFor(() => expect(onSaveFreeLayout).toHaveBeenCalledTimes(1))
+    const pinned = onSaveFreeLayout.mock.calls[0]?.[0] as SidebarFreeLayout
+    expect(pinned.root.map((node) => (node.type === 'folder' ? node.id : node.instanceId))).toEqual([
+      'f1',
+      'f2',
+    ])
+    expect(pinned.root[0]).toMatchObject({ type: 'folder', id: 'f1', folderPinned: true })
+    expect(actions.notify).toHaveBeenCalledWith('success', '已置顶文件夹')
+
+    await user.click(screen.getByTestId('sidebar-free-folder-more-f1'))
+    const menu2 = await waitForMenu()
+    expect(within(menu2).getByTestId('sidebar-free-folder-menu-rename')).toBeInTheDocument()
+    expect(within(menu2).getByTestId('sidebar-free-folder-menu-pin')).toHaveTextContent('取消置顶文件夹')
+    expect(within(menu2).getByTestId('sidebar-free-folder-menu-dissolve')).toBeInTheDocument()
+    await user.click(within(menu2).getByTestId('sidebar-free-folder-menu-pin'))
+    await waitFor(() => expect(onSaveFreeLayout).toHaveBeenCalledTimes(2))
+    const unpinned = onSaveFreeLayout.mock.calls[1]?.[0] as SidebarFreeLayout
+    expect(unpinned.root[0]).toMatchObject({ type: 'folder', id: 'f1', folderPinned: false })
+    expect(actions.notify).toHaveBeenCalledWith('success', '已取消置顶文件夹')
+
+    fireEvent.contextMenu(row())
+    const menu3 = await waitForMenu()
+    await user.click(within(menu3).getByTestId('sidebar-free-folder-menu-rename'))
+    const input = await screen.findByTestId('sidebar-free-folder-name-input')
+    await user.clear(input)
+    await user.type(input, '甲改')
+    await user.click(screen.getByTestId('sidebar-free-folder-name-submit'))
+    await waitFor(() => expect(onSaveFreeLayout).toHaveBeenCalledTimes(3))
+    const renamed = onSaveFreeLayout.mock.calls[2]?.[0] as SidebarFreeLayout
+    expect(renamed.root[0]).toMatchObject({ type: 'folder', id: 'f1', name: '甲改' })
+
+    fireEvent.contextMenu(row())
+    const menu4 = await waitForMenu()
+    await user.click(within(menu4).getByTestId('sidebar-free-folder-menu-dissolve'))
+    await waitFor(() => expect(onSaveFreeLayout).toHaveBeenCalledTimes(4))
+    const dissolved = onSaveFreeLayout.mock.calls[3]?.[0] as SidebarFreeLayout
+    expect(dissolved.root.map((node) => (node.type === 'folder' ? node.id : node.instanceId))).toEqual([
+      'f2',
+    ])
+    expect(actions.notify).toHaveBeenCalledWith('success', '文件夹已解散')
+  })
+})

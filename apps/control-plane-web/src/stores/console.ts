@@ -1,9 +1,12 @@
 import { create } from 'zustand'
+import { clampSidebarWidth, SIDEBAR_WIDTH_DEFAULT } from '@/lib/console/sidebar-layout'
 
 /** 侧栏布局持久键。 */
 const SIDEBAR_COLLAPSED_KEY = 'sidebar.collapsed'
 const COLLAPSED_GROUPS_KEY = 'sidebar.collapsedGroups'
 const SELECTED_NODE_KEY = 'sidebar.selectedNodeId'
+/** 侧栏展开态宽度持久键（px）。 */
+const SIDEBAR_WIDTH_KEY = 'sidebar.width'
 /** 上次选择的工作区键（阶段 6）。 */
 const LAST_WORKSPACE_KEY = 'console.lastWorkspace'
 
@@ -35,6 +38,19 @@ function loadSelectedNode(): number | null {
   return Number.isFinite(n) ? n : null
 }
 
+/**
+ * 安全读取侧栏展开态宽度（持久值）。
+ * 缺失或解析失败回退默认宽度；读到合法数字后仍要经 clamp——持久值可能来自旧版本
+ * 或手工篡改，超出 [MIN, MAX] 的宽度会让侧栏挤爆内容区。
+ */
+function loadSidebarWidth(): number {
+  if (typeof localStorage === 'undefined') return SIDEBAR_WIDTH_DEFAULT
+  const raw = localStorage.getItem(SIDEBAR_WIDTH_KEY)
+  if (raw === null || raw.trim() === '') return SIDEBAR_WIDTH_DEFAULT
+  const n = Number(raw)
+  return Number.isFinite(n) ? clampSidebarWidth(n) : SIDEBAR_WIDTH_DEFAULT
+}
+
 /** 安全读取字符串持久值（空串按「未设置」处理，避免写入空值后永久覆盖默认）。 */
 function loadString(key: string, fallback: string | null): string | null {
   if (typeof localStorage === 'undefined') return fallback
@@ -63,6 +79,8 @@ interface ConsoleState {
   collapsedGroups: Record<string, boolean>
   /** 侧栏是否折叠为仅图标轨（持久）。 */
   sidebarCollapsed: boolean
+  /** 侧栏展开态宽度（px，持久；非法值经 clamp 归一）。 */
+  sidebarWidth: number
   /** 全局命令面板是否打开（Ctrl+K，不持久）。 */
   commandPaletteOpen: boolean
   /** 
@@ -83,6 +101,8 @@ interface ConsoleState {
   toggleGroup: (key: string) => void
   /** 切换侧栏折叠态（仅图标轨 ⇄ 展开）。 */
   toggleSidebar: () => void
+  /** 设置侧栏展开态宽度（clamp 后持久化；拖动结束/键盘调整时调用）。 */
+  setSidebarWidth: (width: number) => void
   /** 打开/关闭全局命令面板。 */
   setCommandPaletteOpen: (open: boolean) => void
   setAssistantDockOpen: (open: boolean) => void
@@ -94,6 +114,7 @@ export const useConsoleStore = create<ConsoleState>((set) => ({
   selectedNodeId: loadSelectedNode(),
   collapsedGroups: loadJSON<Record<string, boolean>>(COLLAPSED_GROUPS_KEY, {}),
   sidebarCollapsed: loadBool(SIDEBAR_COLLAPSED_KEY, false),
+  sidebarWidth: loadSidebarWidth(),
   commandPaletteOpen: false,
   assistantDockOpen: false,
   lastWorkspaceKey: loadString(LAST_WORKSPACE_KEY, null),
@@ -113,6 +134,11 @@ export const useConsoleStore = create<ConsoleState>((set) => ({
       persist(SIDEBAR_COLLAPSED_KEY, next ? '1' : '0')
       return { sidebarCollapsed: next }
     }),
+  setSidebarWidth: (width) => {
+    const next = clampSidebarWidth(width)
+    persist(SIDEBAR_WIDTH_KEY, String(next))
+    set({ sidebarWidth: next })
+  },
   setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
   setAssistantDockOpen: (open) => set({ assistantDockOpen: open }),
   setLastWorkspaceKey: (key) => {

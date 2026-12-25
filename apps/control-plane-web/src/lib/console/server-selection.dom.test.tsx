@@ -1,8 +1,12 @@
-import { describe, expect, it, beforeEach } from 'vitest'
+import { describe, expect, it, beforeEach, vi } from 'vitest'
 import {
+  FAVORITES_KEY,
   FAVORITES_LIMIT,
   RECENT_LIMIT,
+  pinFavoriteServer,
+  subscribeServerSelection,
   toggleFavoriteServer,
+  unpinFavoriteServer,
   getFavoriteServers,
   getRecentServers,
   recordRecentServer,
@@ -53,5 +57,46 @@ describe('侧栏服务器列表容量边界', () => {
     // 即使实例总数远超上限，侧栏也只可能渲染这么多行
     const maxRows = FAVORITES_LIMIT + RECENT_LIMIT
     expect(maxRows).toBeLessThanOrEqual(40)
+  })
+})
+
+describe('全局置顶（收藏）幂等接口', () => {
+  const mk = (i: number) => ({
+    id: i,
+    uuid: `uuid-${i}`,
+    nodeId: 1,
+    name: `server-${i}`,
+    status: 'RUNNING',
+  })
+
+  beforeEach(() => {
+    localStorage.clear()
+  })
+
+  it('pinFavoriteServer 幂等：已收藏不重复写入、不改顺序、不重复广播', () => {
+    pinFavoriteServer(mk(2))
+    pinFavoriteServer(mk(1))
+    expect(getFavoriteServers().map((item) => item.id)).toEqual([1, 2])
+    const listener = vi.fn()
+    const unsubscribe = subscribeServerSelection(listener)
+    pinFavoriteServer(mk(1))
+    expect(getFavoriteServers().map((item) => item.id)).toEqual([1, 2])
+    expect(listener).not.toHaveBeenCalled()
+    unsubscribe()
+  })
+
+  it('unpinFavoriteServer 幂等：不存在为空操作，存在则移除并广播', () => {
+    pinFavoriteServer(mk(1))
+    pinFavoriteServer(mk(2))
+    const listener = vi.fn()
+    const unsubscribe = subscribeServerSelection(listener)
+    unpinFavoriteServer(999)
+    expect(listener).not.toHaveBeenCalled()
+    unpinFavoriteServer(1)
+    unpinFavoriteServer(1)
+    expect(listener).toHaveBeenCalledTimes(1)
+    expect(getFavoriteServers().map((item) => item.id)).toEqual([2])
+    expect(JSON.parse(localStorage.getItem(FAVORITES_KEY) ?? '[]')).toHaveLength(1)
+    unsubscribe()
   })
 })
