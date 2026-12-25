@@ -48,8 +48,6 @@ const (
 // managedExclusiveTaskKinds 兜底识别老库升级前 exclusive_group 为空的重型任务类型。
 var managedExclusiveTaskKinds = []string{
 	model.TaskKindJDKInstall,
-	model.TaskKindRuntimeInstall,
-	model.TaskKindPkgInstall,
 }
 
 // TaskReaper 周期回收失联的在途任务，释放被它们占住的互斥组。

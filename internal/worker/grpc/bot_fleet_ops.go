@@ -389,7 +389,7 @@ func (s *Server) GetBotCapacity(ctx context.Context, _ *workerpb.GetBotCapacityR
 	return populateWorkerProcessRSS(ctx, capacityToProto(s.botFleet.CapacitySnapshot())), nil
 }
 
-// ApplyBotBatch 幂等应用最多 50 个 assignment，并仅把 Node 明确回执计为 accepted。
+// ApplyBotBatch 幂等应用最多 50 个 assignment，并仅把 mcbot 明确回执计为 accepted。
 func (s *Server) ApplyBotBatch(ctx context.Context, req *workerpb.ApplyBotBatchRequest) (*workerpb.ApplyBotBatchResponse, error) {
 	if err := validateBotBatchRequest(req); err != nil {
 		return nil, err
@@ -450,7 +450,7 @@ func (s *Server) applyBotBatchOnce(ctx context.Context, req *workerpb.ApplyBotBa
 	}, nil
 }
 
-// GetBotFleetSnapshot 返回 Node 当前完整快照，供 CP 建立流基线。
+// GetBotFleetSnapshot 返回节点当前完整快照，供 CP 建立流基线。
 func (s *Server) GetBotFleetSnapshot(ctx context.Context, req *workerpb.GetBotFleetSnapshotRequest) (*workerpb.GetBotFleetSnapshotResponse, error) {
 	if err := s.prepareBotFleet(ctx); err != nil {
 		return nil, status.Error(codes.Unavailable, err.Error())
@@ -1074,7 +1074,7 @@ func botWorkerEventToFleetProto(event *bot.BotWorkerEvent, sessionID string) []*
 		return []*workerpb.BotFleetEvent{{Event: &workerpb.BotFleetEvent_ActionEvent{ActionEvent: actionEventToProto(event.Action)}}}
 	}
 	// 终态事件的实际来源有两条（必须都认）：
-	//   1. Bot Worker（TS）把字段**扁平**写在顶层：runUuid/botUuid/status/actionRunId…；
+	//   1. gRPC 适配器把字段**扁平**写在顶层：runUuid/botUuid/status/actionRunId…；
 	//   2. 旧路径/手工构造把同一批字段塞在 data 里。
 	// 此前只认 `len(event.Data) > 0`，扁平形态直接返回 0 个事件——命令终态在 Fleet 侧彻底丢失，
 	// 而单元测试用「手工 Data fixture」把这条路径盖住了（review 实证）。
@@ -1103,9 +1103,7 @@ func botWorkerEventToFleetProto(event *bot.BotWorkerEvent, sessionID string) []*
 
 // isCommandScheduleResultEvent 判定 command-schedule-result 是否携带可用的终态载荷。
 //
-// TS 侧（apps/bot-worker/src/scheduler/command-schedule.ts emitResult）把字段直接平铺在
-// 事件对象顶层，Go 的 BotWorkerEvent 没有这些同名字段，解码后 Data 为空——
-// 只按 Data 判定就等于把整类事件丢掉。
+// 不能只判断 Data：gRPC 适配器把字段直接放在事件顶层。
 func isCommandScheduleResultEvent(event *bot.BotWorkerEvent) bool {
 	if len(event.Data) > 0 {
 		return true
@@ -1116,7 +1114,7 @@ func isCommandScheduleResultEvent(event *bot.BotWorkerEvent) bool {
 // commandScheduleResultFromEvent 把 Bot Worker command-schedule-result 映射为既有 BotActionEvent。
 //
 // 载荷两种形态都要支持：
-//   - 扁平顶层（TS Bot Worker 实际输出）：见 bot.CommandScheduleResultPayload 的 flat 字段；
+//   - 扁平顶层（gRPC 适配器输出）：见 bot.CommandScheduleResultPayload 的 flat 字段；
 //   - data 内嵌（历史/手工构造）：优先扁平，扁平不完整时回退 data。
 func commandScheduleResultFromEvent(event *bot.BotWorkerEvent) (*workerpb.BotActionEvent, error) {
 	payload := commandSchedulePayloadOf(event)

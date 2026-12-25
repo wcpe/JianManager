@@ -9,7 +9,7 @@ import (
 )
 
 func TestManager_DesiredMapTracksRunningAndStopped(t *testing.T) {
-	mgr := NewManager(ManagerConfig{BotWorkerPath: "unused"})
+	mgr := NewManager(ManagerConfig{BinaryPath: "unused"})
 	mgr.rememberDesiredRunning([]BotConfig{
 		{ID: "bot-a", Generation: 1, ConfigHash: "hash-a", SessionID: "run-1", Name: "a"},
 		{ID: "bot-b", Generation: 2, ConfigHash: "hash-b", SessionID: "run-1", Name: "b"},
@@ -36,7 +36,7 @@ func TestManager_DesiredMapTracksRunningAndStopped(t *testing.T) {
 }
 
 func TestManager_CrashMarksDesiredDisconnectedAndCircuit(t *testing.T) {
-	mgr := NewManager(ManagerConfig{BotWorkerPath: "unused"})
+	mgr := NewManager(ManagerConfig{BinaryPath: "unused"})
 	mgr.rememberDesiredRunning([]BotConfig{
 		{ID: "bot-1", Generation: 1, ConfigHash: "h", SessionID: "run", Name: "b1"},
 	})
@@ -56,7 +56,7 @@ func TestManager_CrashMarksDesiredDisconnectedAndCircuit(t *testing.T) {
 }
 
 func TestManager_ReplayDesiredUsesBatchAndIdempotency(t *testing.T) {
-	mgr := NewManager(ManagerConfig{BotWorkerPath: "unused", RequestTimeout: 50 * time.Millisecond})
+	mgr := NewManager(ManagerConfig{BinaryPath: "unused", RequestTimeout: 50 * time.Millisecond})
 	// 注入假 start：不真实 spawn，仅标记 ready。
 	mgr.startFn = func(ctx context.Context) error {
 		mgr.mu.Lock()

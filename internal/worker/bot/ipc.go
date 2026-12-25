@@ -1,6 +1,6 @@
 /**
  * Go 侧 Bot 管理层 IPC 类型定义。
- * 与 apps/bot-worker/src/ipc/types.ts 保持同步。
+ * 保持与 Bot Worker gRPC 契约中的命令和事件结构同步。
  */
 
 package bot

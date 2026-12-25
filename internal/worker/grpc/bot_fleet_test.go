@@ -5,10 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -280,7 +277,7 @@ func TestApplyBotBatchDoesNotCacheTransientPrepareFailure(t *testing.T) {
 		apply:    &bot.BotWorkerEvent{Evt: "batch-result", Results: []bot.BotItemResult{{BotID: "bot-1", Accepted: true}}},
 	}
 	srv := newBotFleetTestServer(fake)
-	srv.botMgr = bot.NewManager(bot.ManagerConfig{BotWorkerPath: "unused.js", NodePath: "__missing_node_for_fleet_test__"})
+	srv.botMgr = bot.NewManager(bot.ManagerConfig{BinaryPath: ""})
 	req := &workerpb.ApplyBotBatchRequest{
 		BatchId: "batch-transient", IdempotencyKey: "key-transient",
 		Assignments: []*workerpb.BotAssignment{validRunningAssignment("bot-1", 1)},
@@ -1094,32 +1091,19 @@ func TestFleetApplySerializesConcurrentLegacyMutation(t *testing.T) {
 }
 
 func TestFleetOwnershipClearsOnChildExitAndRequiresNewApply(t *testing.T) {
-	requireNodeForGRPCTest(t)
-	script := writeGRPCTestBotWorker(t, `
-const readline = require("node:readline");
-const generation = Number(process.argv.find((arg) => arg.startsWith("--worker-epoch-generation="))?.split("=")[1] || 0);
-console.log(JSON.stringify({evt:"worker-ready",workerEpoch:"epoch-" + generation,workerEpochGeneration:generation,maxBots:50,features:["fleet-v1"],capacityGeneration:generation}));
-const rl = readline.createInterface({input: process.stdin});
-rl.on("line", (line) => {
-  const command = JSON.parse(line);
-  if (command.cmd === "create-bots") {
-    if (command.requestId) {
-      console.log(JSON.stringify({evt:"batch-result",requestId:command.requestId,results:command.bots.map((item) => ({botId:item.id,accepted:true,status:"connecting"}))}));
-    }
-    console.log(JSON.stringify({evt:"bot-state",bots:command.bots.map((item, index) => ({id:item.id,status:"connected",workerEpochGeneration:generation,eventSeq:index + 1}))}));
-  }
-  if (command.cmd === "stop-bots" && command.requestId) {
-    console.log(JSON.stringify({evt:"batch-result",requestId:command.requestId,results:command.botIds.map((id) => ({botId:id,accepted:true,status:"stopped"}))}));
-  }
-});
-`)
-	mgr := bot.NewManager(bot.ManagerConfig{BotWorkerPath: script})
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("JM_BOT_WORKER_MAX_BOTS", "77")
+	mgr := bot.NewManager(bot.ManagerConfig{BinaryPath: exe, ExtraEnv: []string{"JM_TEST_BOT_CHILD=1", "JM_BOT_WORKER_MAX_BOTS=7"}})
 	require.NoError(t, mgr.Start(context.Background()))
 	defer mgr.Stop()
 	waitBotManagerReady(t, mgr)
+	require.Equal(t, 7, mgr.CapacitySnapshot().MaxBots, "子进程应采用分片容量而非父进程默认值")
 
 	srv := &Server{}
 	srv.SetBotManager(mgr)
+	defer srv.SetBotManager(nil)
 	response, err := srv.ApplyBotBatch(context.Background(), fleetRunningRequest("fleet-bot", "epoch-1"))
 	require.NoError(t, err)
 	require.True(t, response.Results[0].Accepted)
@@ -1152,7 +1136,7 @@ rl.on("line", (line) => {
 
 func waitBotManagerReady(t *testing.T, mgr *bot.Manager) {
 	t.Helper()
-	// Windows CI 上 node 进程冷启动加就绪握手常超过 1s（尤其 child 重启路径），
+	// Windows CI 上子进程冷启动加就绪握手常超过 1s（尤其 child 重启路径），
 	// 1s 超时把慢机器误判成未就绪；就绪语义本身由 WaitReady 保证，放宽的只是等待上限。
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -1171,74 +1155,6 @@ func fleetStoppedRequest(botID, suffix string) *workerpb.ApplyBotBatchRequest {
 		BatchId: "batch-" + suffix, IdempotencyKey: "key-" + suffix,
 		Assignments: []*workerpb.BotAssignment{validStoppedAssignment(botID, 2)},
 	}
-}
-
-// requireNodeForGRPCTest 确认环境里有**满足最低版本**的 node，否则 skip。
-//
-// 与 bot 包的 requireNode 同一判据：只查 LookPath 不够——机器上装了 20.x 时
-// 守卫不会 skip，整个包会变红，而报错点与开发者改动无关。
-// 最低版本取自 bot.MinimumNodeVersion（与 noderesolver 内部用的是同一个常量），
-// 不在测试里另写一份“22.13.0”。
-func requireNodeForGRPCTest(t *testing.T) {
-	t.Helper()
-	path, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("测试环境无 node，跳过 Bot RPC 子进程测试")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, path, "--version").Output()
-	if err != nil {
-		t.Skipf("无法探测 node 版本（%v），跳过 Bot RPC 子进程测试", err)
-	}
-	if !nodeVersionAtLeast(strings.TrimSpace(string(out)), bot.MinimumNodeVersion) {
-		t.Skipf("node 版本 %q 低于要求的 %s，跳过 Bot RPC 子进程测试",
-			strings.TrimSpace(string(out)), bot.MinimumNodeVersion)
-	}
-}
-
-// nodeVersionAtLeast 按 “vX.Y.Z” 形态比版本（忽略 -pre/+build 后缀）。
-func nodeVersionAtLeast(raw, minimum string) bool {
-	parse := func(s string) ([3]int, bool) {
-		s = strings.TrimPrefix(strings.TrimSpace(s), "v")
-		if cut := strings.IndexAny(s, "-+"); cut >= 0 {
-			s = s[:cut]
-		}
-		parts := strings.Split(s, ".")
-		if len(parts) != 3 {
-			return [3]int{}, false
-		}
-		var out [3]int
-		for i, p := range parts {
-			n, err := strconv.Atoi(p)
-			if err != nil || n < 0 {
-				return [3]int{}, false
-			}
-			out[i] = n
-		}
-		return out, true
-	}
-	got, ok := parse(raw)
-	if !ok {
-		return false
-	}
-	want, ok := parse(minimum)
-	if !ok {
-		return false
-	}
-	for i := 0; i < 3; i++ {
-		if got[i] != want[i] {
-			return got[i] > want[i]
-		}
-	}
-	return true
-}
-
-func writeGRPCTestBotWorker(t *testing.T, content string) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "fake-bot-worker.js")
-	require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
-	return path
 }
 
 func validRunningAssignment(botID string, generation int64) *workerpb.BotAssignment {

@@ -42,7 +42,7 @@ func TestNodeAuthInterceptor_RequiresIdentity(t *testing.T) {
 	interceptor := cpgrpc.UnaryNodeAuthInterceptor(db)
 	called := false
 	handler := func(ctx context.Context, req any) (any, error) { called = true; return "ok", nil }
-	info := &grpc.UnaryServerInfo{FullMethod: workerpb.WorkerService_FetchBotWorkerArchive_FullMethodName}
+	info := &grpc.UnaryServerInfo{FullMethod: workerpb.WorkerService_ReportCrashSnapshot_FullMethodName}
 
 	// 缺身份 → Unauthenticated
 	_, err := interceptor(context.Background(), nil, info, handler)

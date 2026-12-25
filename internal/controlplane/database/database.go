@@ -152,11 +152,8 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.GroupQuota{},
 		&model.Node{},
 		&model.NodeJDK{},
-		// 节点运行时库：非 JDK 运行时（nodejs/python 预留）承载表，
-		// 读侧与 node_jdks 拼统一视图，写侧各走各表；JDK 不迁移。
+		// 历史运行时登记仍供跨节点资产矩阵读取；节点管理仅操作 JDK。
 		&model.NodeRuntime{},
-		// 节点包管理器与 registry 配置（节点单例）。
-		&model.NodePMConfig{},
 		&model.NodeEnrollToken{},
 		// Worker 启动阶段进度：注册前的临时进度，注册成功后删除。
 		// 单独成表而非给 Node 加列——首装时 CP 还没有该节点的正式记录（连 UUID 都没有）。
@@ -1214,16 +1211,9 @@ func migrateTaskExclusiveIndexes(db *gorm.DB) error {
 // backfillLegacyActiveExclusiveGroups 为升级前残留的非终态重型任务补齐 exclusive_group。
 func backfillLegacyActiveExclusiveGroups(db *gorm.DB) error {
 	active := []model.TaskState{model.TaskStatePending, model.TaskStateRunning}
-	if err := db.Model(&model.Task{}).
-		Where("state IN ? AND exclusive_group = '' AND kind IN ?",
-			active, []string{model.TaskKindJDKInstall, model.TaskKindRuntimeInstall}).
-		UpdateColumn("exclusive_group", "runtime_install").Error; err != nil {
-		return err
-	}
 	return db.Model(&model.Task{}).
-		Where("state IN ? AND exclusive_group = '' AND kind = ?",
-			active, model.TaskKindPkgInstall).
-		UpdateColumn("exclusive_group", "pkg_install").Error
+		Where("state IN ? AND exclusive_group = '' AND kind = ?", active, model.TaskKindJDKInstall).
+		UpdateColumn("exclusive_group", "runtime_install").Error
 }
 
 // createTaskPartialUniqueIndex 建一个「仅约束非终态行」的部分唯一索引（幂等）。

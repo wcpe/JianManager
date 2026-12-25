@@ -12,8 +12,7 @@ import (
 	"github.com/wcpe/JianManager/internal/controlplane/service"
 )
 
-// RuntimeLibraryHandler 节点运行时库路由：统一 Runtime 视图（node_jdks +
-// node_runtimes 读侧拼装）+ 扫描发现 + 泛化登记 + 删除。全部仅平台管理员可达；
+// RuntimeLibraryHandler 节点 JDK 运行时库路由。全部仅平台管理员可达；
 // 扫描/登记/删除写审计（action 见 node.runtime.*，i18n 翻译进 audit.actions.*）。
 type RuntimeLibraryHandler struct {
 	svc   *service.RuntimeLibraryService
@@ -26,7 +25,7 @@ func NewRuntimeLibraryHandler(svc *service.RuntimeLibraryService, audit *service
 }
 
 // writeRuntimeLibErr 把服务错误映射为 HTTP：节点不存在/记录不存在→404、节点离线→503、
-// 未知类型/重复登记/未知 arch→422、JDK 占用→409、其它→502。
+// 未知运行时类型→422、JDK 占用→409、其它→502。
 func (h *RuntimeLibraryHandler) writeRuntimeLibErr(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, service.ErrNodeNotFound):
@@ -47,9 +46,7 @@ func (h *RuntimeLibraryHandler) writeRuntimeLibErr(c *gin.Context, err error) {
 			return
 		}
 		c.JSON(http.StatusConflict, gin.H{"error": "TASK_EXCLUSIVE_BUSY", "message": service.DescribeExclusiveBusy(err)})
-	case errors.Is(err, service.ErrInvalidRuntimeType), errors.Is(err, service.ErrRuntimeDuplicated),
-		errors.Is(err, service.ErrInvalidRuntimeArch):
-		// 未知 arch 明确 422 拒绝（齐平），不直透下载源产出误导性 404。
+	case errors.Is(err, service.ErrInvalidRuntimeType):
 		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "BUSINESS_ERROR", "message": err.Error()})
 	default:
 		c.JSON(http.StatusBadGateway, gin.H{"error": "WORKER_ERROR", "message": err.Error()})
@@ -90,7 +87,7 @@ type probeRuntimeRequest struct {
 }
 
 type scanRuntimesRequest struct {
-	// Types 过滤要扫描的类型（jdk/nodejs）；空 = 全部可扫描类型。
+	// Types 过滤要扫描的类型（jdk）；空 = 全部可扫描类型。
 	Types []string `json:"types"`
 }
 
@@ -157,7 +154,7 @@ func (h *RuntimeLibraryHandler) Probe(c *gin.Context) {
 	c.JSON(http.StatusOK, res)
 }
 
-// Register POST /nodes/:id/runtimes — 泛化登记（type=jdk 转发现有 JDK 链路，其它落 node_runtimes）。
+// Register POST /nodes/:id/runtimes — 登记 JDK。
 func (h *RuntimeLibraryHandler) Register(c *gin.Context) {
 	if !requirePlatformAdmin(c) {
 		return
@@ -182,46 +179,7 @@ func (h *RuntimeLibraryHandler) Register(c *gin.Context) {
 	c.JSON(http.StatusCreated, view)
 }
 
-// Install POST /nodes/:id/runtimes/install — 异步一键安装运行时（首批 nodejs）：
-// 建任务、令 Worker 启动即返回，立即回 202 + {taskId}（任务中心 kind=runtime_install）。
-// 终态落 node_runtimes（managed=true）；进度/完成经任务中心与站内信查看。
-func (h *RuntimeLibraryHandler) Install(c *gin.Context) {
-	if !requirePlatformAdmin(c) {
-		return
-	}
-	nodeID, err := parseUintParam(c, "id")
-	if err != nil {
-		return
-	}
-	var req service.InstallRuntimeRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "请求参数错误"})
-		return
-	}
-	access := getAccess(c)
-	var createdBy uint
-	if access != nil {
-		createdBy = access.UserID
-	}
-	task, reused, err := h.svc.InstallAsync(nodeID, req, createdBy)
-	if err != nil {
-		h.writeRuntimeLibErr(c, err)
-		return
-	}
-	// reused=true：同参数的安装已在跑，返回的是已存在的任务（200，不是 202），不重复记审计。
-	if reused {
-		c.JSON(http.StatusOK, gin.H{"taskId": task.TaskID, "task": task, "reused": true})
-		return
-	}
-	h.recordAudit(c, "node.runtime.install", c.Param("id"), map[string]any{
-		"nodeId": nodeID, "type": req.Type, "major": req.Major, "arch": req.Arch, "taskId": task.TaskID,
-	})
-	c.JSON(http.StatusAccepted, gin.H{"taskId": task.TaskID, "task": task})
-}
-
-// Delete DELETE /nodes/:id/runtimes/:rid?type= — 删除（type=jdk 走现链路含占用守卫与
-// 托管连文件语义；其它类型托管的经 Worker 删托管目录、外部登记只删记录）。
-// type 必带以定位承载表。
+// Delete 只接受 JDK，沿用占用守卫和托管目录删除语义。
 func (h *RuntimeLibraryHandler) Delete(c *gin.Context) {
 	if !requirePlatformAdmin(c) {
 		return
@@ -261,6 +219,5 @@ func (h *RuntimeLibraryHandler) RegisterRoutes(rg *gin.RouterGroup) {
 	rt.POST("", h.Register)
 	rt.POST("/scan", h.Scan)
 	rt.POST("/probe", h.Probe)
-	rt.POST("/install", h.Install)
 	rt.DELETE("/:rid", h.Delete)
 }

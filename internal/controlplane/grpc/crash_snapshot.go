@@ -21,7 +21,7 @@ const maxCrashSnapshotsPerInstance = 5
 // ReportCrashSnapshot Worker 上报实例崩溃快照。
 //
 // 走注册/心跳同信道（Worker→CP 出站 gRPC，NAT 节点天然可达），凭 node_uuid+node_secret
-// 鉴权（与 FetchBotWorkerArchive 同源校验），且实例必须属于该节点（节点只能报自己的实例）。
+// 鉴权使用节点身份，且实例必须属于该节点（节点只能报自己的实例）。
 // 落库后按实例修剪只留最近 K 条（按 occurred_at 倒序），防连崩刷表。
 func (h *ControlPlaneHandler) ReportCrashSnapshot(ctx context.Context, req *workerpb.ReportCrashSnapshotRequest) (*workerpb.ReportCrashSnapshotResponse, error) {
 	// 节点身份由 UnaryNodeAuthInterceptor 统一校验并写入上下文（本 RPC 不在豁免表内）。

@@ -20,7 +20,7 @@
 go.work
 go.work.sum
 
-# 前端 (apps/* + packages/* pnpm workspace + bot-worker)
+# 前端 (apps/* + packages/* pnpm workspace + jm npm 发布壳)
 node_modules/
 dist/
 .vite/

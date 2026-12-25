@@ -9,15 +9,12 @@ import (
 	"time"
 )
 
-// ShardedManager 把 N 个独立的 bot-worker 子进程聚合为一个逻辑「Bot 管理器」。
+// ShardedManager 把 N 个独立的 Go mcbot 子进程聚合为一个逻辑 Bot 管理器。
 //
-// 动机：单 Node 进程承载 mineflayer bot 的数量有硬上限。实测 272 bot 时主线程持续
-// 99.9% CPU、RSS 9.2GB，事件循环排不上 10s 心跳定时器 → stdout 停止输出 →
-// 控制面判定容量快照过期（CAPACITY_SNAPSHOT_STALE）、availableBots 归零，新 bot 再也起不来。
-// 分片后每片只承载 ~150 bot，心跳与事件循环保持可调度。
+// 分片用于控制单进程的事件循环和资源上限，保持每片的心跳与 gRPC 事件流可调度。
 //
-// 设计：组合而非改造 Manager —— 每片就是一个完整的 Manager（各自 spawn 一个 bot-worker
-// 子进程、各自持有 IPC 与容量）。ShardedManager 只负责：
+// 设计：组合而非改造 Manager——每片就是一个完整的 Manager（各自 spawn 一个 mcbot
+// 子进程、各自持有 gRPC transport 与容量）。ShardedManager 只负责：
 //   - 按片容量切分批次（ApplyBotBatch）
 //   - 按 bot 归属路由单 bot 操作（StopBotBatch / SignalActions / SetBehavior / ...）
 //   - 汇总容量与 fleet 快照
@@ -46,7 +43,7 @@ type ShardedManager struct {
 	shardStates []shardHealth
 
 	// stopped 由 Stop 置位：阻止自愈重试把已收束的分片重新拉起（否则会留下孤儿
-	// goroutine 与孤儿 bot-worker 子进程）。
+	// goroutine 与孤儿 mcbot 子进程）。
 	stopped bool
 
 	// startShard 可选的分片启动动作（仅测试注入，nil 时调用 Manager.Start），
@@ -72,7 +69,7 @@ const (
 	shardRetryBaseDelay = 500 * time.Millisecond
 	shardRetryMaxDelay  = 30 * time.Second
 	// shardRecoveryWait 单次自愈里等待分片打出 worker-ready 的上限。
-	// bot-worker 冷启动要先起 Node 再 import mineflayer（真机数百毫秒到数秒），
+	// mcbot 冷启动需要建立本机 gRPC socket 和事件流，
 	// 取 10 秒既覆盖冷启动，又保证 CreateBot 这类同步调用不会被无限挂住。
 	shardRecoveryWait = 10 * time.Second
 )
@@ -159,13 +156,6 @@ func NewShardedManager(cfg ShardedManagerConfig) *ShardedManager {
 // ShardCount 返回分片数（供日志与测试断言）。
 func (s *ShardedManager) ShardCount() int { return len(s.shards) }
 
-// SetBotWorkerPath 转发到所有分片。
-func (s *ShardedManager) SetBotWorkerPath(p string) {
-	for _, sh := range s.shards {
-		sh.SetBotWorkerPath(p)
-	}
-}
-
 // SetEventCallback 记录回调并转发到所有分片。
 //
 // 事件里补充 shardIndex，便于排障时区分事件来自哪一片。
@@ -191,10 +181,7 @@ func (s *ShardedManager) SetEventCallback(cb EventCallback) {
 
 // Start 启动所有分片。返回错误若任一片启动失败（已成功的片保持运行，便于部分可用）。
 //
-// 关键：每片用各自的 context（派生自 ShardedManager 的 rootCtx），而非共用调用方传入的 ctx。
-// 原因：Manager.Start 内部会 context.WithCancel(ctx) 并在隔离不健康子进程时 cancel 它；
-// 若各片共用同一父 ctx，任何一片的隔离操作都会波及所有片（真机表现：启动后仅剩 1 个
-// bot-worker 进程，日志出现「stdin 阻塞，已隔离不健康子进程 error=context canceled」）。
+// 分片不共用调用方的请求上下文，避免 RPC 返回时连带取消子进程。
 // 分片生命周期归属 ShardedManager，Stop 时经 rootCancel 统一收束。
 //
 // 重复调用是幂等的「补齐失败片」：已运行的分片直接跳过。
@@ -245,7 +232,7 @@ func (s *ShardedManager) launchShardIfDue(i int) error {
 //
 // ctx 必须派生自 rootCtx：既不能沿用调用方 ctx（会重演「任一片取消波及全部片 /
 // gRPC 请求结束即杀子进程」事故），也不能用自愈等待的超时 ctx——后者会成为子进程
-// ctx 的祖先，超时一到 exec.CommandContext 会直接把刚拉起来的 bot-worker kill 掉。
+// ctx 的祖先，超时一到 exec.CommandContext 会直接把刚拉起来的 mcbot kill 掉。
 func (s *ShardedManager) launchShard(i int) error {
 	sh := s.shards[i]
 	shardCtx, cancel := context.WithCancel(s.rootCtx)
@@ -298,7 +285,7 @@ func (s *ShardedManager) recordShardFailure(i int, err error) {
 	h.nextRetryAt = time.Now().Add(s.backoffLocked(h.consecutiveFailures))
 	attempts, failures, nextRetryAt := h.launchAttempts, h.consecutiveFailures, h.nextRetryAt
 	s.mu.Unlock()
-	slog.Warn("bot-worker 分片启动失败，已进入退避窗口",
+	slog.Warn("mcbot 分片启动失败，已进入退避窗口",
 		"shard", i, "attempts", attempts, "consecutiveFailures", failures,
 		"nextRetryAt", nextRetryAt, "error", err)
 }
@@ -347,7 +334,7 @@ func (s *ShardedManager) backoffLocked(failures int) time.Duration {
 // 同时用 retrying 标记做单飞，多个 CreateBot 并发到达也只会触发一次启动尝试。
 // 为什么不会卡死调用方：整次自愈的等待上限是 recoveryWait（默认 10s），且调用方 ctx
 // 结束时立刻放弃等待；这段等待也不等同于子进程 ctx——超时只放弃等待，不会 kill 已拉起的
-// bot-worker（若让等待 ctx 当子进程的祖先，超时一到 exec.CommandContext 会直接杀进程）。
+// mcbot（若让等待 ctx 当子进程的祖先，超时一到 exec.CommandContext 会直接杀进程）。
 func (s *ShardedManager) recoverUnreadyShards(parent context.Context, trigger string) {
 	if len(s.shards) == 0 {
 		return
@@ -421,13 +408,13 @@ func (s *ShardedManager) retryShard(ctx context.Context, idx int, trigger string
 	if !sh.IsRunning() {
 		if err := s.launchShard(idx); err != nil {
 			// launchShard 已记账并写好退避窗口，这里只留一条带触发来源的日志。
-			slog.Warn("bot-worker 分片自愈重试失败，等待退避后再次尝试",
+			slog.Warn("mcbot 分片自愈重试失败，等待退避后再次尝试",
 				"shard", idx, "trigger", trigger, "error", err)
 			return
 		}
-		slog.Info("bot-worker 分片自愈已重新拉起，等待就绪", "shard", idx, "trigger", trigger)
+		slog.Info("mcbot 分片自愈已重新拉起，等待就绪", "shard", idx, "trigger", trigger)
 	}
-	// 已运行但未就绪（例如刚 spawn、正在 import mineflayer，或上层刚拉起来）：
+	// 已运行但未就绪（例如刚 spawn、正在建立 mcbot gRPC 事件流，或上层刚拉起来）：
 	// 这里只等就绪、不重复启动，避免把正在启动的进程打成一团。
 	if err := sh.WaitReady(ctx); err != nil {
 		if s.rootCtx.Err() != nil {
@@ -436,11 +423,11 @@ func (s *ShardedManager) retryShard(ctx context.Context, idx int, trigger string
 			return
 		}
 		s.recordShardFailure(idx, fmt.Errorf("等待分片就绪失败: %w", err))
-		slog.Warn("bot-worker 分片自愈后仍未就绪", "shard", idx, "trigger", trigger, "error", err)
+		slog.Warn("mcbot 分片自愈后仍未就绪", "shard", idx, "trigger", trigger, "error", err)
 		return
 	}
 	s.recordShardReady(idx)
-	slog.Info("bot-worker 分片已恢复就绪，容量重新可用", "shard", idx, "trigger", trigger)
+	slog.Info("mcbot 分片已恢复就绪，容量重新可用", "shard", idx, "trigger", trigger)
 }
 
 // ShardHealth 返回各片健康与启动重试状态（只读，不触发任何重试）。
@@ -566,7 +553,7 @@ func (s *ShardedManager) SubscribeEvents(buffer int) (<-chan *BotWorkerEvent, fu
 					evt.ShardIndex = idx
 				}
 				// 上层通道满时丢弃而非阻塞：阻塞会卡住该片的事件泵，
-				// 进而拖慢 bot-worker 的 stdout 消费。
+				// 进而拖慢 mcbot 的事件流消费。
 				select {
 				case out <- evt:
 				default:
@@ -587,7 +574,7 @@ func (s *ShardedManager) WaitReady(ctx context.Context) error {
 	for i, sh := range s.shards {
 		if err := sh.WaitReady(ctx); err != nil {
 			// 带上该片的启动失败根因：否则上层只能看到「分片 N 未就绪」，
-			// 无法判断是依赖未装齐、node 缺失还是仍在启动。
+			// 无法区分二进制缺失和握手尚未完成。
 			return fmt.Errorf("分片 %d 未就绪: %w%s", i, err, s.shardFailureSuffix(i))
 		}
 	}
@@ -659,8 +646,7 @@ func (s *ShardedManager) CapacitySnapshot() BotCapacitySnapshot {
 		}
 		if !c.Ready {
 			allReady = false
-			// 逐片列出未就绪原因：只报「分片 N 未就绪」会让运维分不清是依赖未装齐、
-			// node 缺失，还是仅仅仍在启动。
+			// 逐片列出未就绪原因：只报「分片 N 未就绪」会让运维分不清是二进制缺失还是仍在启动。
 			reason := c.UnavailableReason
 			s.mu.RLock()
 			if i < len(s.shardStates) && s.shardStates[i].lastError != "" {
@@ -677,7 +663,7 @@ func (s *ShardedManager) CapacitySnapshot() BotCapacitySnapshot {
 	out.Ready = allReady
 	if !allReady {
 		// 部分片未就绪：整体标不可用，原因指出是分片级问题，避免误判为整机故障。
-		out.UnavailableReason = fmt.Sprintf("部分 bot-worker 分片未就绪: %s", strings.Join(unreadyDetails, "；"))
+		out.UnavailableReason = fmt.Sprintf("部分 mcbot 分片未就绪: %s", strings.Join(unreadyDetails, "；"))
 	}
 	if len(s.shards) > 1 {
 		// 复合标识：CP 侧只做字符串比对与展示，加后缀可区分多片部署。

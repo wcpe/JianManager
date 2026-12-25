@@ -34,9 +34,6 @@ const (
 	SettingKeyJDKMirrorTemurin  = "jdk.mirror.temurin"
 	SettingKeyJDKMirrorCorretto = "jdk.mirror.corretto"
 	SettingKeyJDKMirrorZulu     = "jdk.mirror.zulu"
-	// SettingKeyRuntimeMirrorNodeJS Node.js dist 下载镜像源基址（语义同 jdk.mirror.*）。
-	// 安装 Node.js 时 CP 取生效值经 InstallRuntimeRequest.mirror_base 下发 Worker。
-	SettingKeyRuntimeMirrorNodeJS = "runtime.mirror.nodejs"
 	// SettingKeyGracefulStopTimeout 优雅停止超时（Go duration 文本）。
 	// 启动实例时 CP 取生效值经 CreateInstanceRequest 下发 Worker→wrapper，对其后新启动的实例生效。
 	SettingKeyGracefulStopTimeout = "graceful_stop.timeout"
@@ -344,8 +341,6 @@ func (s *SettingsService) Get() (*SettingsView, error) {
 		s.editableItem(SettingKeyJDKMirrorTemurin, s.defaultValue(SettingKeyJDKMirrorTemurin), overrides, false),
 		s.editableItem(SettingKeyJDKMirrorCorretto, s.defaultValue(SettingKeyJDKMirrorCorretto), overrides, false),
 		s.editableItem(SettingKeyJDKMirrorZulu, s.defaultValue(SettingKeyJDKMirrorZulu), overrides, false),
-		// Node.js dist 镜像源：随安装下发 Worker（同 jdk.mirror.*，非 CP 内即时生效）。
-		s.editableItem(SettingKeyRuntimeMirrorNodeJS, s.defaultValue(SettingKeyRuntimeMirrorNodeJS), overrides, false),
 		s.editableItem(SettingKeyGracefulStopTimeout, s.defaultValue(SettingKeyGracefulStopTimeout), overrides, false),
 		// MC 直探超时：经心跳下发 Worker，Worker 侧生效（非 CP 内即时生效）。
 		s.editableItem(SettingKeyDirectProbeSLPTimeout, s.defaultValue(SettingKeyDirectProbeSLPTimeout), overrides, false),
@@ -726,8 +721,6 @@ func (s *SettingsService) defaultValue(key string) string {
 		return "https://corretto.aws"
 	case SettingKeyJDKMirrorZulu:
 		return "https://api.azul.com"
-	case SettingKeyRuntimeMirrorNodeJS:
-		return "https://nodejs.org/dist"
 	case SettingKeyGracefulStopTimeout:
 		return "30s"
 	case SettingKeyDirectProbeSLPTimeout, SettingKeyDirectProbeQueryTimeout:
@@ -960,7 +953,6 @@ func isWritableSettingKey(key string) bool {
 	switch baseKey {
 	case SettingKeyLogLevel, SettingKeyDebugMode,
 		SettingKeyJDKMirrorTemurin, SettingKeyJDKMirrorCorretto, SettingKeyJDKMirrorZulu,
-		SettingKeyRuntimeMirrorNodeJS,
 		SettingKeyGracefulStopTimeout, SettingKeyBackupRetentionDays,
 		SettingKeyQuotaEnforceInterval, SettingKeyQuotaEnforceMode, SettingKeyQuotaEnforceStreak,
 		SettingKeySnapshotRetentionCount, SettingKeySnapshotRetentionDays, SettingKeySnapshotPreRollbackKeep,
@@ -1365,8 +1357,7 @@ func validateSettingValue(key, val string) error {
 		if err != nil || n < 0 {
 			return fmt.Errorf("%w: 备份保留天数须为非负整数", ErrSettingValueInvalid)
 		}
-	case SettingKeyJDKMirrorTemurin, SettingKeyJDKMirrorCorretto, SettingKeyJDKMirrorZulu,
-		SettingKeyRuntimeMirrorNodeJS:
+	case SettingKeyJDKMirrorTemurin, SettingKeyJDKMirrorCorretto, SettingKeyJDKMirrorZulu:
 		if val == "" {
 			return fmt.Errorf("%w: 镜像源不能为空", ErrSettingValueInvalid)
 		}

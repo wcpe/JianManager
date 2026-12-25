@@ -63,7 +63,7 @@ func (b *Bot) SyncKind() {
 	}
 }
 
-// Bot Mineflayer Bot。
+// Bot 保存机器人配置、期望状态与最近一次运行结果。
 type Bot struct {
 	ID              uint      `gorm:"primaryKey" json:"id"`
 	UUID            string    `gorm:"type:char(36);uniqueIndex;not null" json:"uuid"`
@@ -85,7 +85,7 @@ type Bot struct {
 	// ReconnectCount 累计成功触发的自动重连次数，服务端恢复后不清零。
 	ReconnectCount int    `gorm:"not null;default:0" json:"reconnectCount"`
 	CohortKey      string `gorm:"type:varchar(64);not null;default:''" json:"cohortKey"`
-	// LastError 最近一次委托 Worker 失败的原因（如 bot-worker 依赖未装、节点未连）。
+	// LastError 最近一次委托 Worker 失败的原因（如 mcbot 未部署、节点未连）。
 	// 委托成功即清空；status=error 时前端据此显示可操作指引，杜绝「创建 201 但永远 pending 零反馈」。
 	LastError string `gorm:"type:text" json:"lastError,omitempty"`
 	// StopError 最近一次停止派发失败原因。它必须与 LastError 分列：原连接/join 失败是排障事实，

@@ -23,7 +23,7 @@ var (
 	ErrBotFleetManaged = errors.New("Bot 由 Fleet 场景管理，禁止通过旧行为接口修改")
 )
 
-// botConnConfig 解析 Bot.Config(JSON)中的连接参数，用于向 Worker 下发 Mineflayer 连接目标。
+// botConnConfig 解析 Bot.Config(JSON)中的连接参数，用于向 Worker 下发 Bot 连接目标。
 type botConnConfig struct {
 	Server   string `json:"server"`
 	Host     string `json:"host"`
@@ -36,7 +36,7 @@ type botConnConfig struct {
 	Bungee *botLoadBungeeConfig `json:"bungee,omitempty"`
 	// DisablePhysics 关闭客户端物理模拟。
 	//
-	// 压测 Bot 长时间停在大厅等待（如等跨服、等插库）时，mineflayer 的物理会让它
+	// 压测 Bot 长时间停在大厅等待（如等跨服、等插库）时，客户端物理模拟可能使它
 	// 持续下坠；服务端 allow-flight=false 的反作弊在落地前就判「floating too long」踢人。
 	// 关掉物理即可让 Bot 稳稳停在出生点。不填时由 worker 按 behavior 自行决定（保持旧行为）。
 	DisablePhysics *bool `json:"disablePhysics,omitempty"`
@@ -71,7 +71,7 @@ func parseBotConn(cfg string) botConnConfig {
 	return c
 }
 
-// botConnTarget 据 Bot.Config 与所属实例解析 Mineflayer 连接目标（host/port + 其余连接配置）。
+// botConnTarget 据 Bot.Config 与所属实例解析 Bot 连接目标（host/port + 其余连接配置）。
 // 缺省回环 + 实例 server_port，避免 Bot 连到错误端口；创建与重连复用同一逻辑。
 func botConnTarget(bot *model.Bot, instance *model.Instance) (host string, port int, conn botConnConfig) {
 	conn = parseBotConn(bot.Config)
@@ -89,7 +89,7 @@ func botConnTarget(bot *model.Bot, instance *model.Instance) (host string, port 
 	if port == 0 {
 		port = 25565
 	}
-	// 默认用 Bot 名作为游戏内用户名（否则 bot-worker 用 Bot_xxxx 默认名）。
+	// 默认用 Bot 名作为游戏内用户名（否则 mcbot 用 Bot_xxxx 默认名）。
 	if conn.Username == "" {
 		conn.Username = sanitizeMCUsername(bot.Name)
 	}
@@ -97,7 +97,7 @@ func botConnTarget(bot *model.Bot, instance *model.Instance) (host string, port 
 }
 
 // sanitizeMCUsername 规整为合法 MC 用户名（[A-Za-z0-9_]，≤16 位）；无合法字符返回空，
-// 交由 bot-worker 兜底默认名。
+// 交由 mcbot 兜底默认名。
 func sanitizeMCUsername(name string) string {
 	var b strings.Builder
 	for _, r := range name {
@@ -111,7 +111,7 @@ func sanitizeMCUsername(name string) string {
 	return b.String()
 }
 
-// mapWorkerBotStatus 把 Worker/bot-worker 上报的状态字符串映射为模型状态枚举。
+// mapWorkerBotStatus 把 Worker/mcbot 上报的状态字符串映射为模型状态枚举。
 func mapWorkerBotStatus(s string) model.BotStatus {
 	switch s {
 	case "connecting":
@@ -152,7 +152,7 @@ type CreateBotRequest struct {
 	StressSessionID *uint           `json:"-"`
 }
 
-// Create 创建 Bot 并委托 Worker 启动 Mineflayer 连接。
+// Create 创建 Bot 并委托 Worker 启动 Bot 连接。
 func (s *BotService) Create(req CreateBotRequest) (*model.Bot, error) {
 	bot := &model.Bot{
 		InstanceID:      req.InstanceID,
@@ -316,7 +316,7 @@ func (s *BotService) refreshStatus(bot *model.Bot) {
 }
 
 // SendCommand 向 Bot 下发聊天/控制命令（同步委托 Worker，复用 SendBotCommand RPC）。
-// 链路：CP → Worker(SendBotCommand) → bot-worker(send-command IPC) → Mineflayer chat。
+// 链路：CP → Worker(SendBotCommand) → mcbot（SendCommand）。
 func (s *BotService) SendCommand(id uint, command string) error {
 	var bot model.Bot
 	if err := s.db.First(&bot, id).Error; err != nil {

@@ -1,4 +1,4 @@
-.PHONY: build build-cp build-worker build-jmctl build-jmagent build-web build-bot dev-cp dev-web lint vet test test-plain e2e clean proto embed-web embed-install-scripts embed-cfr embed-client-updater embed-worker clear-worker-embed embed-botworker gen-licenses docker dist dist-bin dist-full dist-slim dist-all dist-bin-full dist-bin-slim dist-jm dist-jm-npm dist-jmctl dist-prep
+.PHONY: build build-cp build-worker build-jmctl build-jmagent build-web dev-cp dev-web lint vet test test-plain e2e clean proto embed-web embed-install-scripts embed-cfr embed-client-updater embed-worker clear-worker-embed gen-licenses docker dist dist-bin dist-full dist-slim dist-all dist-bin-full dist-bin-slim dist-jm dist-jm-npm dist-jmctl dist-prep
 
 # Windows 原生终端（PowerShell/cmd）下 GNU make 默认用 cmd.exe 执行 recipe，而本文件 recipe
 # 全为 POSIX 命令（mkdir -p / cp -r / sed …），cmd 下会报「命令语法不正确」。检测到
@@ -44,7 +44,7 @@ build-web:
 	pnpm --filter control-plane-web build
 
 # 扫描三源依赖与许可证，生成 apps/control-plane-web/public/licenses.json（FR-135，开源许可页 /licenses 数据源）。
-# 需 pnpm install / bot-worker npm install 已完成；Go 侧需 go-licenses（go install github.com/google/go-licenses@latest），
+# 需 pnpm install 已完成；Go 侧需 go-licenses（go install github.com/google/go-licenses@latest），
 # 缺失时回退 go list 启发式（见脚本）。输出确定性（按来源+包名排序、不含时间戳），构建期再生、无依赖变更不产生 diff。
 gen-licenses:
 	node scripts/gen-licenses.mjs
@@ -93,12 +93,6 @@ embed-cfr:
 VERSION ?= $(shell node scripts/release-metadata.mjs --print-version)
 DIST_LDFLAGS = -s -w -X github.com/wcpe/JianManager/internal/version.Version=$(VERSION)
 
-# 打包 bot-worker dist 注入 CP 内嵌目录（FR-308/ADR-070）：Worker 经 gRPC 自愈拉取，
-# bot 能力不再依赖手工拷贝 dist。产物不入库（目录 .gitignore 占位）；
-# 不跑此目标时 CP 不内嵌 bot-worker，Worker 回退本地已有 dist，不影响其它构建。
-embed-botworker: build-bot
-	go run ./scripts/embed-botworker.go --src apps/bot-worker/dist --out internal/controlplane/embed/botworker --version $(VERSION)
-
 # 交叉编译两平台 Worker 并注入 CP 内嵌目录（FR-278/ADR-062）：CP 随身自带与自身版本一致的
 # Worker，一键安装/节点升级不出网。产物与 manifest 不入库（目录 .gitignore 占位）；
 # 不跑此目标时 CP 不内嵌 Worker，worker-assets 回退 缓存/远程 链路，不影响其它构建。
@@ -123,8 +117,8 @@ embed-jmctl:
 	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$(DIST_LDFLAGS)" -o internal/controlplane/embed/jmctl/jmctl-windows-amd64.exe ./apps/jmctl
 	go run ./scripts/embed-worker-manifest.go --dir internal/controlplane/embed/jmctl --version $(VERSION) --prefix jmctl
 
-# 两档共用的前端/botworker 等内嵌（不含 Worker 内嵌）。
-dist-prep: gen-licenses build-web embed-web embed-install-scripts embed-botworker embed-jmctl
+# 两档共用的前端等内嵌（不含 Worker 内嵌）。
+dist-prep: gen-licenses build-web embed-web embed-install-scripts embed-jmctl
 
 # dist 默认 = 完整版（兼容旧习惯）：CP 内嵌双平台 Worker。
 dist: dist-full
@@ -189,10 +183,6 @@ dist-jmctl:
 	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$(DIST_LDFLAGS)" -o dist/jmctl-windows-amd64.exe ./apps/jmctl
 	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$(DIST_LDFLAGS)" -o dist/jmctl-linux-amd64 ./apps/jmctl
 
-# 构建 Bot Worker
-build-bot:
-	cd apps/bot-worker && npm run build
-
 # 开发模式启动 Control Plane
 dev-cp:
 	go run ./apps/control-plane --dev
@@ -229,9 +219,7 @@ test-plain:
 	scripts/go-test.sh all
 
 # E2E 端到端测试（需启动真实 CP + Worker 进程）
-# 全链路用例（FR-043）会 spawn 真实 bot-worker(Node) 并让真实 Bot 进服，
-# 故依赖已构建的 bot-worker dist；需预先 `make install`（含 apps/bot-worker npm i）。
-e2e: build-bot
+e2e:
 	go test -tags=e2e -run TestE2E ./internal/e2e/ -v -timeout 240s
 
 # Go 测试覆盖率（router 包同样需放宽时限，见 test 目标说明）
@@ -241,10 +229,6 @@ test-cover:
 # 前端类型检查 + lint
 lint-web:
 	cd apps/control-plane-web && npx tsc --noEmit && pnpm lint
-
-# Bot Worker 类型检查 + lint
-lint-bot:
-	cd apps/bot-worker && npx tsc --noEmit && npm run lint
 
 # 生成 protobuf 代码（module 选项确保按 go_package 写入 proto/workerpb，而非嵌套 github.com 目录）
 proto:
@@ -264,10 +248,9 @@ docker-down:
 
 # 清理
 clean:
-	rm -rf bin/ dist/ apps/control-plane-web/dist/ apps/ui-museum/dist/ apps/bot-worker/dist/ data/ internal/controlplane/embed/dist/
+	rm -rf bin/ dist/ apps/control-plane-web/dist/ apps/ui-museum/dist/ data/ internal/controlplane/embed/dist/
 
-# 安装所有依赖（前端经 pnpm workspace 一次装齐；bot-worker 保持 npm 自管，FR-283/ADR-064）
+# 安装前端依赖
 install:
 	go mod tidy
 	pnpm install
-	cd apps/bot-worker && npm install

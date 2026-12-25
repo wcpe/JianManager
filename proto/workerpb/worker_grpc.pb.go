@@ -22,7 +22,6 @@ const (
 	WorkerService_Register_FullMethodName                    = "/worker.WorkerService/Register"
 	WorkerService_ReportStartupProgress_FullMethodName       = "/worker.WorkerService/ReportStartupProgress"
 	WorkerService_Heartbeat_FullMethodName                   = "/worker.WorkerService/Heartbeat"
-	WorkerService_FetchBotWorkerArchive_FullMethodName       = "/worker.WorkerService/FetchBotWorkerArchive"
 	WorkerService_ReportCrashSnapshot_FullMethodName         = "/worker.WorkerService/ReportCrashSnapshot"
 	WorkerService_ReportOrphanAudit_FullMethodName           = "/worker.WorkerService/ReportOrphanAudit"
 	WorkerService_CreateInstance_FullMethodName              = "/worker.WorkerService/CreateInstance"
@@ -92,13 +91,6 @@ const (
 	WorkerService_ProbeJDK_FullMethodName                    = "/worker.WorkerService/ProbeJDK"
 	WorkerService_ScanRuntimes_FullMethodName                = "/worker.WorkerService/ScanRuntimes"
 	WorkerService_ProbeRuntime_FullMethodName                = "/worker.WorkerService/ProbeRuntime"
-	WorkerService_InstallRuntime_FullMethodName              = "/worker.WorkerService/InstallRuntime"
-	WorkerService_RemoveRuntime_FullMethodName               = "/worker.WorkerService/RemoveRuntime"
-	WorkerService_GetPMConfig_FullMethodName                 = "/worker.WorkerService/GetPMConfig"
-	WorkerService_SetPMConfig_FullMethodName                 = "/worker.WorkerService/SetPMConfig"
-	WorkerService_ListGlobalPackages_FullMethodName          = "/worker.WorkerService/ListGlobalPackages"
-	WorkerService_InstallGlobalPackage_FullMethodName        = "/worker.WorkerService/InstallGlobalPackage"
-	WorkerService_RemoveGlobalPackage_FullMethodName         = "/worker.WorkerService/RemoveGlobalPackage"
 	WorkerService_DownloadCore_FullMethodName                = "/worker.WorkerService/DownloadCore"
 	WorkerService_InstallForgeServer_FullMethodName          = "/worker.WorkerService/InstallForgeServer"
 	WorkerService_FetchBinary_FullMethodName                 = "/worker.WorkerService/FetchBinary"
@@ -169,11 +161,8 @@ type WorkerServiceClient interface {
 	ReportStartupProgress(ctx context.Context, in *ReportStartupProgressRequest, opts ...grpc.CallOption) (*ReportStartupProgressResponse, error)
 	// Heartbeat 双向心跳流，Worker 上报资源指标。
 	Heartbeat(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[HeartbeatRequest, HeartbeatResponse], error)
-	// FetchBotWorkerArchive Worker 自愈拉取 CP 内嵌的 bot-worker dist 归档（CP 侧实现）：
-	// 携带节点身份鉴权 + 本地已知 sha256，指纹一致回空归档（省流），否则回 tar.gz 字节。
-	FetchBotWorkerArchive(ctx context.Context, in *FetchBotWorkerArchiveRequest, opts ...grpc.CallOption) (*FetchBotWorkerArchiveResponse, error)
 	// ReportCrashSnapshot Worker 上报实例崩溃快照（CP 侧实现）：进程非正常退出
-	//（退出码 ≠ 0 或 RUNNING/STARTING 态意外退出）时携带节点身份上报现场（退出码/信号/
+	// （退出码 ≠ 0 或 RUNNING/STARTING 态意外退出）时携带节点身份上报现场（退出码/信号/
 	// 时长/尾部输出），CP 持久化并按实例滚动保留最近 5 条。与注册/心跳同信道（隧道/直拨
 	// 双模式天然可用）；老 CP 返回 Unimplemented，Worker 记日志丢弃、不阻塞状态机。
 	ReportCrashSnapshot(ctx context.Context, in *ReportCrashSnapshotRequest, opts ...grpc.CallOption) (*ReportCrashSnapshotResponse, error)
@@ -355,33 +344,16 @@ type WorkerServiceClient interface {
 	JDKCatalog(ctx context.Context, in *JDKCatalogRequest, opts ...grpc.CallOption) (*JDKCatalogResponse, error)
 	// ProbeJDK 探测节点上某路径（JDK home 或 java 可执行文件）的 JDK 厂商/版本/架构，供登记自动填。
 	ProbeJDK(ctx context.Context, in *ProbeJDKRequest, opts ...grpc.CallOption) (*ProbeJDKResponse, error)
-	// ScanRuntimes 扫描节点常见安装路径发现运行时候选（jdk/nodejs，节点运行时库）。
+	// ScanRuntimes 扫描节点常见安装路径发现 JDK 候选（节点运行时库）。
 	// 路径不存在/探测失败静默跳过，不阻断整体扫描；托管根下的候选标 already_registered。
 	ScanRuntimes(ctx context.Context, in *ScanRuntimesRequest, opts ...grpc.CallOption) (*ScanRuntimesResponse, error)
-	// ProbeRuntime 探测**指定路径**上的运行时（jdk/nodejs，节点运行时库）。
+	// ProbeRuntime 探测**指定路径**上的 JDK（节点运行时库）。
 	//
 	// 为什么需要它：ScanRuntimes 只在硬编码的常见目录里找，用户把运行时装在
 	// /opt/my-runtime 这类位置时扫不到。而登记接口要求提供 version 等字段，
-	// 让用户手填版本号既容易错、也没必要——节点上跑一下 `node --version` 就知道。
+	// 让用户手填版本号既容易错、也没必要——节点上跑一下 `java -version` 就知道。
 	// 本 RPC 就是"给一个路径，读出它是什么版本"。
 	ProbeRuntime(ctx context.Context, in *ProbeRuntimeRequest, opts ...grpc.CallOption) (*ProbeRuntimeResponse, error)
-	// InstallRuntime 下载并安装指定运行时到 Worker 托管目录（首批 nodejs）。
-	// 携带 task_id 异步执行（语义同 InstallJDK）：启动即返回，进度/日志/终态经心跳上报。
-	InstallRuntime(ctx context.Context, in *InstallRuntimeRequest, opts ...grpc.CallOption) (*InstallRuntimeResponse, error)
-	// RemoveRuntime 删除 Worker 托管的运行时目录（删除顶层清理语义同 RemoveJDK）。
-	RemoveRuntime(ctx context.Context, in *RemoveRuntimeRequest, opts ...grpc.CallOption) (*RemoveRuntimeResponse, error)
-	// GetPMConfig 读取节点包管理器与 registry 配置：当前 PM 偏好、corepack 可用性、
-	// 已激活 PM 版本、托管 .npmrc 现有 registry。
-	GetPMConfig(ctx context.Context, in *GetPMConfigRequest, opts ...grpc.CallOption) (*GetPMConfigResponse, error)
-	// SetPMConfig 设置 PM 偏好（pnpm/yarn 经 corepack enable 激活）并写托管 .npmrc。
-	SetPMConfig(ctx context.Context, in *SetPMConfigRequest, opts ...grpc.CallOption) (*SetPMConfigResponse, error)
-	// ListGlobalPackages 列出托管全局目录下已装包（含 outdated 可更新标记，best-effort）。
-	ListGlobalPackages(ctx context.Context, in *ListGlobalPackagesRequest, opts ...grpc.CallOption) (*ListGlobalPackagesResponse, error)
-	// InstallGlobalPackage 安装/升级全局包（task_id 必填走任务中心异步，版本空=latest，
-	// 升级=对已装包再装 @latest）。
-	InstallGlobalPackage(ctx context.Context, in *InstallGlobalPackageRequest, opts ...grpc.CallOption) (*InstallGlobalPackageResponse, error)
-	// RemoveGlobalPackage 卸载全局包（同步）。
-	RemoveGlobalPackage(ctx context.Context, in *RemoveGlobalPackageRequest, opts ...grpc.CallOption) (*RemoveGlobalPackageResponse, error)
 	// DownloadCore 下载服务端核心 jar 到实例工作目录（一键开服）。
 	// 先查节点核心缓存（sha256 键 / 组合键），命中免远程下载。
 	DownloadCore(ctx context.Context, in *DownloadCoreRequest, opts ...grpc.CallOption) (*DownloadCoreResponse, error)
@@ -549,16 +521,6 @@ func (c *workerServiceClient) Heartbeat(ctx context.Context, opts ...grpc.CallOp
 
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type WorkerService_HeartbeatClient = grpc.BidiStreamingClient[HeartbeatRequest, HeartbeatResponse]
-
-func (c *workerServiceClient) FetchBotWorkerArchive(ctx context.Context, in *FetchBotWorkerArchiveRequest, opts ...grpc.CallOption) (*FetchBotWorkerArchiveResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(FetchBotWorkerArchiveResponse)
-	err := c.cc.Invoke(ctx, WorkerService_FetchBotWorkerArchive_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
 
 func (c *workerServiceClient) ReportCrashSnapshot(ctx context.Context, in *ReportCrashSnapshotRequest, opts ...grpc.CallOption) (*ReportCrashSnapshotResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
@@ -1298,76 +1260,6 @@ func (c *workerServiceClient) ProbeRuntime(ctx context.Context, in *ProbeRuntime
 	return out, nil
 }
 
-func (c *workerServiceClient) InstallRuntime(ctx context.Context, in *InstallRuntimeRequest, opts ...grpc.CallOption) (*InstallRuntimeResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(InstallRuntimeResponse)
-	err := c.cc.Invoke(ctx, WorkerService_InstallRuntime_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *workerServiceClient) RemoveRuntime(ctx context.Context, in *RemoveRuntimeRequest, opts ...grpc.CallOption) (*RemoveRuntimeResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(RemoveRuntimeResponse)
-	err := c.cc.Invoke(ctx, WorkerService_RemoveRuntime_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *workerServiceClient) GetPMConfig(ctx context.Context, in *GetPMConfigRequest, opts ...grpc.CallOption) (*GetPMConfigResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(GetPMConfigResponse)
-	err := c.cc.Invoke(ctx, WorkerService_GetPMConfig_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *workerServiceClient) SetPMConfig(ctx context.Context, in *SetPMConfigRequest, opts ...grpc.CallOption) (*SetPMConfigResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(SetPMConfigResponse)
-	err := c.cc.Invoke(ctx, WorkerService_SetPMConfig_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *workerServiceClient) ListGlobalPackages(ctx context.Context, in *ListGlobalPackagesRequest, opts ...grpc.CallOption) (*ListGlobalPackagesResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(ListGlobalPackagesResponse)
-	err := c.cc.Invoke(ctx, WorkerService_ListGlobalPackages_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *workerServiceClient) InstallGlobalPackage(ctx context.Context, in *InstallGlobalPackageRequest, opts ...grpc.CallOption) (*InstallGlobalPackageResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(InstallGlobalPackageResponse)
-	err := c.cc.Invoke(ctx, WorkerService_InstallGlobalPackage_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *workerServiceClient) RemoveGlobalPackage(ctx context.Context, in *RemoveGlobalPackageRequest, opts ...grpc.CallOption) (*RemoveGlobalPackageResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(RemoveGlobalPackageResponse)
-	err := c.cc.Invoke(ctx, WorkerService_RemoveGlobalPackage_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
 func (c *workerServiceClient) DownloadCore(ctx context.Context, in *DownloadCoreRequest, opts ...grpc.CallOption) (*DownloadCoreResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(DownloadCoreResponse)
@@ -1898,11 +1790,8 @@ type WorkerServiceServer interface {
 	ReportStartupProgress(context.Context, *ReportStartupProgressRequest) (*ReportStartupProgressResponse, error)
 	// Heartbeat 双向心跳流，Worker 上报资源指标。
 	Heartbeat(grpc.BidiStreamingServer[HeartbeatRequest, HeartbeatResponse]) error
-	// FetchBotWorkerArchive Worker 自愈拉取 CP 内嵌的 bot-worker dist 归档（CP 侧实现）：
-	// 携带节点身份鉴权 + 本地已知 sha256，指纹一致回空归档（省流），否则回 tar.gz 字节。
-	FetchBotWorkerArchive(context.Context, *FetchBotWorkerArchiveRequest) (*FetchBotWorkerArchiveResponse, error)
 	// ReportCrashSnapshot Worker 上报实例崩溃快照（CP 侧实现）：进程非正常退出
-	//（退出码 ≠ 0 或 RUNNING/STARTING 态意外退出）时携带节点身份上报现场（退出码/信号/
+	// （退出码 ≠ 0 或 RUNNING/STARTING 态意外退出）时携带节点身份上报现场（退出码/信号/
 	// 时长/尾部输出），CP 持久化并按实例滚动保留最近 5 条。与注册/心跳同信道（隧道/直拨
 	// 双模式天然可用）；老 CP 返回 Unimplemented，Worker 记日志丢弃、不阻塞状态机。
 	ReportCrashSnapshot(context.Context, *ReportCrashSnapshotRequest) (*ReportCrashSnapshotResponse, error)
@@ -2084,33 +1973,16 @@ type WorkerServiceServer interface {
 	JDKCatalog(context.Context, *JDKCatalogRequest) (*JDKCatalogResponse, error)
 	// ProbeJDK 探测节点上某路径（JDK home 或 java 可执行文件）的 JDK 厂商/版本/架构，供登记自动填。
 	ProbeJDK(context.Context, *ProbeJDKRequest) (*ProbeJDKResponse, error)
-	// ScanRuntimes 扫描节点常见安装路径发现运行时候选（jdk/nodejs，节点运行时库）。
+	// ScanRuntimes 扫描节点常见安装路径发现 JDK 候选（节点运行时库）。
 	// 路径不存在/探测失败静默跳过，不阻断整体扫描；托管根下的候选标 already_registered。
 	ScanRuntimes(context.Context, *ScanRuntimesRequest) (*ScanRuntimesResponse, error)
-	// ProbeRuntime 探测**指定路径**上的运行时（jdk/nodejs，节点运行时库）。
+	// ProbeRuntime 探测**指定路径**上的 JDK（节点运行时库）。
 	//
 	// 为什么需要它：ScanRuntimes 只在硬编码的常见目录里找，用户把运行时装在
 	// /opt/my-runtime 这类位置时扫不到。而登记接口要求提供 version 等字段，
-	// 让用户手填版本号既容易错、也没必要——节点上跑一下 `node --version` 就知道。
+	// 让用户手填版本号既容易错、也没必要——节点上跑一下 `java -version` 就知道。
 	// 本 RPC 就是"给一个路径，读出它是什么版本"。
 	ProbeRuntime(context.Context, *ProbeRuntimeRequest) (*ProbeRuntimeResponse, error)
-	// InstallRuntime 下载并安装指定运行时到 Worker 托管目录（首批 nodejs）。
-	// 携带 task_id 异步执行（语义同 InstallJDK）：启动即返回，进度/日志/终态经心跳上报。
-	InstallRuntime(context.Context, *InstallRuntimeRequest) (*InstallRuntimeResponse, error)
-	// RemoveRuntime 删除 Worker 托管的运行时目录（删除顶层清理语义同 RemoveJDK）。
-	RemoveRuntime(context.Context, *RemoveRuntimeRequest) (*RemoveRuntimeResponse, error)
-	// GetPMConfig 读取节点包管理器与 registry 配置：当前 PM 偏好、corepack 可用性、
-	// 已激活 PM 版本、托管 .npmrc 现有 registry。
-	GetPMConfig(context.Context, *GetPMConfigRequest) (*GetPMConfigResponse, error)
-	// SetPMConfig 设置 PM 偏好（pnpm/yarn 经 corepack enable 激活）并写托管 .npmrc。
-	SetPMConfig(context.Context, *SetPMConfigRequest) (*SetPMConfigResponse, error)
-	// ListGlobalPackages 列出托管全局目录下已装包（含 outdated 可更新标记，best-effort）。
-	ListGlobalPackages(context.Context, *ListGlobalPackagesRequest) (*ListGlobalPackagesResponse, error)
-	// InstallGlobalPackage 安装/升级全局包（task_id 必填走任务中心异步，版本空=latest，
-	// 升级=对已装包再装 @latest）。
-	InstallGlobalPackage(context.Context, *InstallGlobalPackageRequest) (*InstallGlobalPackageResponse, error)
-	// RemoveGlobalPackage 卸载全局包（同步）。
-	RemoveGlobalPackage(context.Context, *RemoveGlobalPackageRequest) (*RemoveGlobalPackageResponse, error)
 	// DownloadCore 下载服务端核心 jar 到实例工作目录（一键开服）。
 	// 先查节点核心缓存（sha256 键 / 组合键），命中免远程下载。
 	DownloadCore(context.Context, *DownloadCoreRequest) (*DownloadCoreResponse, error)
@@ -2254,9 +2126,6 @@ func (UnimplementedWorkerServiceServer) ReportStartupProgress(context.Context, *
 }
 func (UnimplementedWorkerServiceServer) Heartbeat(grpc.BidiStreamingServer[HeartbeatRequest, HeartbeatResponse]) error {
 	return status.Errorf(codes.Unimplemented, "method Heartbeat not implemented")
-}
-func (UnimplementedWorkerServiceServer) FetchBotWorkerArchive(context.Context, *FetchBotWorkerArchiveRequest) (*FetchBotWorkerArchiveResponse, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method FetchBotWorkerArchive not implemented")
 }
 func (UnimplementedWorkerServiceServer) ReportCrashSnapshot(context.Context, *ReportCrashSnapshotRequest) (*ReportCrashSnapshotResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ReportCrashSnapshot not implemented")
@@ -2465,27 +2334,6 @@ func (UnimplementedWorkerServiceServer) ScanRuntimes(context.Context, *ScanRunti
 func (UnimplementedWorkerServiceServer) ProbeRuntime(context.Context, *ProbeRuntimeRequest) (*ProbeRuntimeResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ProbeRuntime not implemented")
 }
-func (UnimplementedWorkerServiceServer) InstallRuntime(context.Context, *InstallRuntimeRequest) (*InstallRuntimeResponse, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method InstallRuntime not implemented")
-}
-func (UnimplementedWorkerServiceServer) RemoveRuntime(context.Context, *RemoveRuntimeRequest) (*RemoveRuntimeResponse, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method RemoveRuntime not implemented")
-}
-func (UnimplementedWorkerServiceServer) GetPMConfig(context.Context, *GetPMConfigRequest) (*GetPMConfigResponse, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method GetPMConfig not implemented")
-}
-func (UnimplementedWorkerServiceServer) SetPMConfig(context.Context, *SetPMConfigRequest) (*SetPMConfigResponse, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method SetPMConfig not implemented")
-}
-func (UnimplementedWorkerServiceServer) ListGlobalPackages(context.Context, *ListGlobalPackagesRequest) (*ListGlobalPackagesResponse, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method ListGlobalPackages not implemented")
-}
-func (UnimplementedWorkerServiceServer) InstallGlobalPackage(context.Context, *InstallGlobalPackageRequest) (*InstallGlobalPackageResponse, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method InstallGlobalPackage not implemented")
-}
-func (UnimplementedWorkerServiceServer) RemoveGlobalPackage(context.Context, *RemoveGlobalPackageRequest) (*RemoveGlobalPackageResponse, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method RemoveGlobalPackage not implemented")
-}
 func (UnimplementedWorkerServiceServer) DownloadCore(context.Context, *DownloadCoreRequest) (*DownloadCoreResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method DownloadCore not implemented")
 }
@@ -2690,24 +2538,6 @@ func _WorkerService_Heartbeat_Handler(srv interface{}, stream grpc.ServerStream)
 
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type WorkerService_HeartbeatServer = grpc.BidiStreamingServer[HeartbeatRequest, HeartbeatResponse]
-
-func _WorkerService_FetchBotWorkerArchive_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(FetchBotWorkerArchiveRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(WorkerServiceServer).FetchBotWorkerArchive(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: WorkerService_FetchBotWorkerArchive_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(WorkerServiceServer).FetchBotWorkerArchive(ctx, req.(*FetchBotWorkerArchiveRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
 
 func _WorkerService_ReportCrashSnapshot_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ReportCrashSnapshotRequest)
@@ -3905,132 +3735,6 @@ func _WorkerService_ProbeRuntime_Handler(srv interface{}, ctx context.Context, d
 	return interceptor(ctx, in, info, handler)
 }
 
-func _WorkerService_InstallRuntime_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(InstallRuntimeRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(WorkerServiceServer).InstallRuntime(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: WorkerService_InstallRuntime_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(WorkerServiceServer).InstallRuntime(ctx, req.(*InstallRuntimeRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _WorkerService_RemoveRuntime_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(RemoveRuntimeRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(WorkerServiceServer).RemoveRuntime(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: WorkerService_RemoveRuntime_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(WorkerServiceServer).RemoveRuntime(ctx, req.(*RemoveRuntimeRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _WorkerService_GetPMConfig_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(GetPMConfigRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(WorkerServiceServer).GetPMConfig(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: WorkerService_GetPMConfig_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(WorkerServiceServer).GetPMConfig(ctx, req.(*GetPMConfigRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _WorkerService_SetPMConfig_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(SetPMConfigRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(WorkerServiceServer).SetPMConfig(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: WorkerService_SetPMConfig_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(WorkerServiceServer).SetPMConfig(ctx, req.(*SetPMConfigRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _WorkerService_ListGlobalPackages_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(ListGlobalPackagesRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(WorkerServiceServer).ListGlobalPackages(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: WorkerService_ListGlobalPackages_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(WorkerServiceServer).ListGlobalPackages(ctx, req.(*ListGlobalPackagesRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _WorkerService_InstallGlobalPackage_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(InstallGlobalPackageRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(WorkerServiceServer).InstallGlobalPackage(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: WorkerService_InstallGlobalPackage_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(WorkerServiceServer).InstallGlobalPackage(ctx, req.(*InstallGlobalPackageRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _WorkerService_RemoveGlobalPackage_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(RemoveGlobalPackageRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(WorkerServiceServer).RemoveGlobalPackage(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: WorkerService_RemoveGlobalPackage_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(WorkerServiceServer).RemoveGlobalPackage(ctx, req.(*RemoveGlobalPackageRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
 func _WorkerService_DownloadCore_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(DownloadCoreRequest)
 	if err := dec(in); err != nil {
@@ -4854,10 +4558,6 @@ var WorkerService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _WorkerService_ReportStartupProgress_Handler,
 		},
 		{
-			MethodName: "FetchBotWorkerArchive",
-			Handler:    _WorkerService_FetchBotWorkerArchive_Handler,
-		},
-		{
 			MethodName: "ReportCrashSnapshot",
 			Handler:    _WorkerService_ReportCrashSnapshot_Handler,
 		},
@@ -5108,34 +4808,6 @@ var WorkerService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ProbeRuntime",
 			Handler:    _WorkerService_ProbeRuntime_Handler,
-		},
-		{
-			MethodName: "InstallRuntime",
-			Handler:    _WorkerService_InstallRuntime_Handler,
-		},
-		{
-			MethodName: "RemoveRuntime",
-			Handler:    _WorkerService_RemoveRuntime_Handler,
-		},
-		{
-			MethodName: "GetPMConfig",
-			Handler:    _WorkerService_GetPMConfig_Handler,
-		},
-		{
-			MethodName: "SetPMConfig",
-			Handler:    _WorkerService_SetPMConfig_Handler,
-		},
-		{
-			MethodName: "ListGlobalPackages",
-			Handler:    _WorkerService_ListGlobalPackages_Handler,
-		},
-		{
-			MethodName: "InstallGlobalPackage",
-			Handler:    _WorkerService_InstallGlobalPackage_Handler,
-		},
-		{
-			MethodName: "RemoveGlobalPackage",
-			Handler:    _WorkerService_RemoveGlobalPackage_Handler,
 		},
 		{
 			MethodName: "DownloadCore",

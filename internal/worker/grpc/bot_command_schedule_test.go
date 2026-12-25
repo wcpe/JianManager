@@ -122,19 +122,12 @@ func TestCommandScheduleResultMapping_SentToSucceeded(t *testing.T) {
 	require.Contains(t, action.ResultJson, `"status":"sent"`)
 }
 
-// TestCommandScheduleResult_FlatWireFormatFromTS TS Bot Worker 实际输出的是**扁平** JSON
-// （apps/bot-worker/src/scheduler/command-schedule.ts emitResult → process.stdout.write）：
-// runUuid/botUuid/status/actionRunId 全在顶层，既没有 data 也没有 commandScheduleResult 包裹。
-//
-// 这条从「真实线上 JSON 文本」出发做解码，而不是像此前那样手工把字段塞进 Data——
-// 正是手工 fixture 掩盖了协议不兼容：旧实现在 len(Data)==0 时直接返回 0 件事件，
-// 命令终态在 Fleet 侧全部丢失，而单元测试却全绿。
-func TestCommandScheduleResult_FlatWireFormatFromTS(t *testing.T) {
-	// 直接从 TS 端 emitResult 会写出的形状取样本（字段名与顺序照抄 interface）。
+// gRPC 结果映射在事件顶层，不能只在 Data 有值时转发。
+func TestCommandScheduleResult_FlatEvent(t *testing.T) {
 	raw := `{"evt":"command-schedule-result","runId":"run-1","runUuid":"00000000-0000-0000-0000-000000000099","botUuid":"00000000-0000-0000-0000-000000000001","generation":3,"stepId":"command-schedule","scheduleRunId":"00000000-0000-0000-0000-0000000000aa","actionRunId":"00000000-0000-0000-0000-0000000000bb","correlationToken":"00000000-0000-0000-0000-0000000000cc","commandId":"cmd-a","occurrence":2,"attempt":1,"durationMs":42,"observedAtUnixMs":1700000000000,"status":"sent","plannedAtUnixMs":1699999999000,"sentAtUnixMs":1700000000000,"attemptErrors":[]}`
 
 	var event bot.BotWorkerEvent
-	require.NoError(t, json.Unmarshal([]byte(raw), &event), "TS 扁平 JSON 必须能被 BotWorkerEvent 解码")
+	require.NoError(t, json.Unmarshal([]byte(raw), &event), "扁平事件 JSON 必须能被 BotWorkerEvent 解码")
 	require.Empty(t, event.Data, "扁平形态没有 data 字段——这正是旧实现丢掉事件的原因")
 
 	fleet := botWorkerEventToFleetProto(&event, "")

@@ -46,9 +46,7 @@ type Services struct {
 	// RuntimeLibrary 节点运行时库：统一 Runtime 视图 + 扫描发现 + 泛化登记；
 	// nil 时 /nodes/:id/runtimes 端点关闭。
 	RuntimeLibrary *service.RuntimeLibraryService
-	// PMConfig 节点包管理器与 registry 配置；nil 时 /nodes/:id/pm-config 端点关闭。
-	PMConfig    *service.PMConfigService
-	Diagnostics *service.DiagnosticsService
+	Diagnostics    *service.DiagnosticsService
 	// ProcessLogPath 返回 CP 进程自身日志文件的绝对路径（空串 = 未启用文件日志）。
 	//
 	// 仅供 /diagnostics/log 读取尾部用：它是“进程自身诊断”，与日志中心（实例/平台
@@ -472,11 +470,6 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 		if svcs.RuntimeLibrary != nil {
 			runtimeLibraryHandler := NewRuntimeLibraryHandler(svcs.RuntimeLibrary, svcs.Audit)
 			runtimeLibraryHandler.RegisterRoutes(permRead("node.read", "node.manage"))
-		}
-
-		// 节点包管理器与 registry 配置：PM 偏好（corepack 激活）+ 多 registry。仅平台管理员 + 审计。
-		if svcs.PMConfig != nil {
-			NewPMConfigHandler(svcs.PMConfig, svcs.Audit).RegisterRoutes(permRead("node.read", "node.manage"))
 		}
 
 		// 节点级出站代理：查看/设置某节点继承全局或自定义代理。

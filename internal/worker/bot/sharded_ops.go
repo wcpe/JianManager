@@ -12,10 +12,6 @@ import (
 
 // shardCallCtx 为分片内部的下发派生一个短超时 ctx，脱离调用方 ctx 的生命周期。
 //
-// 为什么不能直接用调用方的 ctx：分片后一次上层调用会串行/并发派发到多个片，
-// 而调用方 ctx 常是 gRPC 请求级（响应返回后即取消）。若直接透传，第二个片会拿到
-// 已取消的 ctx → Manager 判「stdin 阻塞」并主动 kill 子进程（真机表现：启动后
-// 只剩 1 个 bot-worker，日志 requestId=...:s1 ctxErr="context canceled"）。
 // 分片下游的 RPC 是「已接受的工作」，其完成不应随上游连接断开而中断。
 //
 // 超时取各片 Manager 自身的 requestTimeout（默认 10s）+ 余量，保证单片内的真实
@@ -37,8 +33,8 @@ const shardCallTimeout = 30 * time.Second
 // 每片的回执按其收到的 configs 顺序拼接，最终按原下标回填。
 func (s *ShardedManager) ApplyBotBatch(ctx context.Context, requestID, batchID, idempotencyKey string, configs []BotConfig) (*BotWorkerEvent, error) {
 	// 要容量之前先给未就绪分片一次惰性自愈机会（带退避）。
-	// 动机（issue #102）：分片曾因 mineflayer 未装齐而启动失败，此后没有 Ready 片，
-	// 一切创建都报「分片容量不足」，运维装齐依赖后也只能重启整个 worker 才恢复。
+	// 动机（issue #102）：分片曾因运行时未部署而启动失败，此后没有 Ready 片，
+	// 一切创建都报「分片容量不足」，运维补齐 mcbot 后也只能重启整个 worker 才恢复。
 	// 这里把「真的要 Bot」的入口当成重试触发点：健康路径上零副作用（就绪片直接跳过）。
 	s.recoverUnreadyShards(ctx, "apply-batch")
 	if len(s.shards) == 1 {
@@ -121,7 +117,7 @@ func (s *ShardedManager) ApplyBotBatch(ctx context.Context, requestID, batchID, 
 	for _, sl := range slices {
 		// 每片用独立 requestID，避免跨片幂等缓存串味。
 		// ctx 也须脱离调用方生命周期：gRPC 请求 ctx 在响应后即取消，
-		// 透传会让后续片被误判为 stdin 阻塞并遭 kill（见 shardCallCtx 注释）。
+		// 不要让后续分片丢失已接收的请求。
 		callCtx, cancel := s.shardCallCtx(ctx)
 		shardReqID := fmt.Sprintf("%s:s%d", requestID, sl.shardIdx)
 		evt, err := s.shards[sl.shardIdx].ApplyBotBatch(callCtx, shardReqID, batchID, fmt.Sprintf("%s:s%d", idempotencyKey, sl.shardIdx), sl.configs)
@@ -408,7 +404,7 @@ func (s *ShardedManager) CancelCommandSchedule(ctx context.Context, requestID st
 // broadcastCommandSchedule 向所有片下发同一命令计划语义的操作并合并回执。
 //
 // 每片用脱离调用方生命周期的 ctx（见 shardCallCtx）：gRPC 请求 ctx 在响应后即取消，
-// 透传到后续片会让其被误判为 stdin 阻塞并遭 kill。
+// 已接受的计划需要等待每片返回准入结果。
 //
 // merged 必须带正确的 Evt：上游（grpc 层）按 `event.Evt == "command-schedule-accepted"`
 // 判定回执类型，空 Evt 会被当成「回执类型非法」→ IPC_FAILED，即使各片都已接受。
@@ -475,7 +471,7 @@ func (s *ShardedManager) broadcastCommandSchedule(ctx context.Context, requestID
 		而且没有任何信号让运维去查。
 
 		正确语义：**全部片接受才算接受**。任一片拒绝、报错或无回执都算整体失败，
-		并在 Error 里说清是哪几片（否则运维无法定位是哪一个 bot-worker 有问题）。
+		并在 Error 里说清是哪几片（否则运维无法定位是哪一个 mcbot 有问题）。
 	*/
 	if rejected > 0 || failed > 0 {
 		merged.Accepted = false

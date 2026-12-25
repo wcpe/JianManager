@@ -395,22 +395,15 @@ func (c RecoverConfig) RetryBackoffSequence() []time.Duration {
 	return seq
 }
 
-// BotWorkerConfig bot-worker 子进程调参；零值即用内置默认（总容量 50、单进程）。
+// BotWorkerConfig Go mcbot 子进程调参；零值即用内置默认（总容量 50、单进程）。
 type BotWorkerConfig struct {
 	// MaxBots 本节点可创建的 Bot 总上限（多分片时为各片之和）；0 = 默认 50。
 	// 大压测（数百 Bot）需调高，同时关注各片 eventLoopP95Ms 与 RSS。
 	MaxBots int `mapstructure:"max_bots"`
-	// Shards bot-worker 子进程分片数；0/1 = 单进程（与旧版行为一致）。
-	//
-	// 为什么需要分片：单 Node 进程承载 mineflayer bot 有硬上限——实测 272 bot 时
-	// 主线程持续 99.9% CPU、RSS 9.2GB，事件循环排不上 10s 心跳定时器，stdout 停止输出，
-	// 控制面据此判定容量快照过期（CAPACITY_SNAPSHOT_STALE）并使可用容量归零，
-	// 新 bot 再也起不来。按 ~150 bot/片拆分可让每片的心跳保持可调度。
+	// Shards mcbot 子进程分片数；0/1 = 单进程。
+	// 单进程容量受事件循环与资源上限约束，按片拆分可保持心跳和事件流可调度。
 	Shards int `mapstructure:"shards"`
-	// Mode 传输轨：空/node-ipc=Node.js 子进程 stdin/stdout JSON 行协议（默认）；
-	// grpc 为原生客户端模式：直接 spawn Binary 二进制经 unix socket gRPC 通信，无 node 依赖。
-	Mode string `mapstructure:"mode"`
-	// Binary grpc 轨 bot-worker 二进制路径（mode=grpc 必填；node-ipc 轨忽略）。
+	// Binary Go mcbot 二进制路径，经本机 gRPC Unix socket 与 Worker 通信。
 	Binary string `mapstructure:"binary"`
 }
 
@@ -432,7 +425,7 @@ func (c BotWorkerConfig) PerShardMaxBots() int {
 	return (n.MaxBots + n.Shards - 1) / n.Shards
 }
 
-// ApplyEnv 把总容量落到子进程环境变量（单进程场景；多分片请用 ApplyEnvForShard）。
+// ApplyEnv 把总容量落到 Go mcbot 的准入环境变量（单进程场景）。
 func (c BotWorkerConfig) ApplyEnv() []string {
 	if c.MaxBots <= 0 {
 		return nil
@@ -440,10 +433,7 @@ func (c BotWorkerConfig) ApplyEnv() []string {
 	return []string{fmt.Sprintf("JM_BOT_WORKER_MAX_BOTS=%d", c.MaxBots)}
 }
 
-// ApplyEnvForShard 把「单片容量」落到子进程环境变量（供 bot-worker 读取）。
-//
-// 多分片时每个子进程只应知道自己那一片的上限，否则各片都按总容量准入，
-// 合起来会超出节点可承载量。perShardMax<=0 时回退到总容量（保持旧行为）。
+// ApplyEnvForShard 把单片容量落到 Go mcbot 的准入环境变量。
 func (c BotWorkerConfig) ApplyEnvForShard(perShardMax int) []string {
 	if perShardMax > 0 {
 		return []string{fmt.Sprintf("JM_BOT_WORKER_MAX_BOTS=%d", perShardMax)}
@@ -1987,7 +1977,7 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("绑定注册令牌环境变量失败: %w", err)
 	}
 
-	for _, key := range []string{"bot_worker.mode", "bot_worker.binary", "bot_worker.shards", "bot_worker.max_bots"} {
+	for _, key := range []string{"bot_worker.binary", "bot_worker.shards", "bot_worker.max_bots"} {
 		if err := v.BindEnv(key); err != nil {
 			return nil, fmt.Errorf("绑定 Bot Worker 配置 %s 失败: %w", key, err)
 		}

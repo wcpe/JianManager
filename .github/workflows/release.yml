@@ -24,8 +24,9 @@
 #   - control-plane（full，内嵌双平台 Worker）/ control-plane-slim（不内嵌 Worker）
 #   - worker × linux/amd64 + windows/amd64
 #   共 6 个二进制 + checksums.txt；命名 `<component>[-slim]-<os>-<arch>[.exe]`（ADR-036 §1）。
+#   jm Go CLI 另经 dist-jm 构建，并可通过 npm 平台分包分发。
 #
-# 内嵌：发布二进制内嵌全部可选资产——CP 内嵌前端 + Bot Worker + 客户端更新器两件套，
+# 内嵌：发布二进制内嵌全部可选资产——CP 内嵌前端 + 客户端更新器两件套，
 #   Worker 内嵌 CFR 反编译器（ADR-036 §5）。go:embed 缺目录即编译失败，故 prepare-embeds 必须
 #   产出所有 embed 目录内容、任一步失败即 fail-fast。
 
@@ -168,30 +169,14 @@ jobs:
           restore-keys: |
             gradle-${{ runner.os }}-
 
-      - name: 缓存包管理器（pnpm store / bot-worker npm）
+      - name: 缓存 pnpm
         uses: actions/cache@v6
         with:
           path: |
             ~/.local/share/pnpm/store
-            ~/.npm
-          key: js-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'apps/bot-worker/package-lock.json') }}
+          key: js-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
           restore-keys: |
             js-${{ runner.os }}-
-
-      - name: Bot Worker 依赖与发布门禁 + 内嵌资产
-        shell: bash
-        run: |
-          set -euo pipefail
-          npm --prefix apps/bot-worker ci
-          npm --prefix apps/bot-worker run audit:prod
-          npm --prefix apps/bot-worker run typecheck
-          npm --prefix apps/bot-worker run lint
-          npm --prefix apps/bot-worker run build
-          go run ./scripts/embed-botworker.go \
-            --src apps/bot-worker/dist \
-            --pkgjson apps/bot-worker/package.json \
-            --out internal/controlplane/embed/botworker \
-            --version "${{ needs.metadata.outputs.version }}"
 
       - name: 前端依赖与构建 + 许可清单（pnpm workspace）
         shell: bash
@@ -230,14 +215,13 @@ jobs:
           curl -fsSL -o internal/worker/embed/cfr/cfr.jar https://repo1.maven.org/maven2/org/benf/cfr/0.152/cfr-0.152.jar
           echo "f686e8f3ded377d7bc87d216a90e9e9512df4156e75b06c655a16648ae8765b2  internal/worker/embed/cfr/cfr.jar" | sha256sum -c -
 
-      - name: 上传 CP embed 产物（dist + client-updater + botworker）
+      - name: 上传 CP embed 产物（dist + client-updater）
         uses: actions/upload-artifact@v7
         with:
           name: embed-controlplane
           path: |
             internal/controlplane/embed/dist/
             internal/controlplane/embed/client-updater/
-            internal/controlplane/embed/botworker/
           retention-days: 1
           include-hidden-files: true # 保留各目录 .gitignore 占位，避免空目录被丢弃
 
@@ -250,7 +234,7 @@ jobs:
           include-hidden-files: true
 
   # ───────────────────────── go-test：Go 编译/静态检查/单测（发布前门禁） ─────────────────────────
-  # 前端与 Bot 门禁复用同提交 CI；此处只验证依赖完整 embed 的 Go 代码。
+  # 前端门禁复用同提交 CI；此处只验证依赖完整 embed 的 Go 代码。
   go-test:
     needs: prepare-embeds
     runs-on: ubuntu-24.04
@@ -439,7 +423,7 @@ jobs:
           VERSION: ${{ needs.metadata.outputs.version }}
         run: |
           set -euo pipefail
-          # 仅删内嵌 Worker 字节，保留 .gitignore；前端/botworker/客户端更新器仍在
+          # 仅删内嵌 Worker 字节，保留 .gitignore；前端与客户端更新器仍在
           find internal/controlplane/embed/worker -type f ! -name '.gitignore' -delete
           LDFLAGS="-s -w -X github.com/wcpe/JianManager/internal/version.Version=${VERSION}"
           go build -trimpath -ldflags "${LDFLAGS}" \
@@ -600,6 +584,11 @@ jobs:
       # 主包先发布会让安装者在平台包就位前解析失败。
       # 版本经 JM_VERSION 传入 metadata job 的版本，与二进制同源（本 job 的 checkout
       # 没有完整 tag 历史，不该在本地再算一套版本）。
+      - name: 准备 jm 分包工具
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
       - name: 校验 npm 平台清单与 optionalDependencies 一致
         shell: bash
         env:

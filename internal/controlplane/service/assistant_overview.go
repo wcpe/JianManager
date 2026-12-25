@@ -180,8 +180,6 @@ type AssistantTaskBrief struct {
 // 任务原始标题可能含用户参数；只有明确登记的类型才能生成对应的固定摘要。
 var overviewTaskTitles = map[string]string{
 	model.TaskKindJDKInstall:       "安装 JDK",
-	model.TaskKindPkgInstall:       "安装全局包",
-	model.TaskKindRuntimeInstall:   "安装运行时",
 	model.TaskKindProvision:        "搭建实例",
 	model.TaskKindBinaryProvision:  "搭建二进制实例",
 	model.TaskKindImport:           "导入实例",

@@ -1,60 +1,21 @@
 package bot
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
-	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	pb "github.com/wcpe/JianManager/proto/botworkerpb"
+	"google.golang.org/grpc"
 )
-
-func TestManagerApplyBotBatchWaitsForMatchingResult(t *testing.T) {
-	reader, writer := io.Pipe()
-	defer reader.Close()
-	defer writer.Close()
-	mgr := NewManager(ManagerConfig{RequestTimeout: time.Second})
-	mgr.running = true
-	mgr.stdin = json.NewEncoder(writer)
-
-	resultCh := make(chan *BotWorkerEvent, 1)
-	errCh := make(chan error, 1)
-	go func() {
-		result, err := mgr.ApplyBotBatch(context.Background(), "request-1", "batch-1", "key-1", []BotConfig{{ID: "bot-1"}})
-		resultCh <- result
-		errCh <- err
-	}()
-
-	var command CreateBotsCommand
-	require.NoError(t, json.NewDecoder(reader).Decode(&command))
-	require.Equal(t, "request-1", command.RequestID)
-	require.Equal(t, "batch-1", command.BatchID)
-	require.Equal(t, "key-1", command.IdempotencyKey)
-
-	mgr.handleEvent(&BotWorkerEvent{
-		Evt:            "batch-result",
-		RequestID:      "request-1",
-		BatchID:        "batch-1",
-		IdempotencyKey: "key-1",
-		Results:        []BotItemResult{{BotID: "bot-1", Accepted: true, Status: "connecting"}},
-	})
-
-	require.NoError(t, <-errCh)
-	result := <-resultCh
-	require.Len(t, result.Results, 1)
-	require.True(t, result.Results[0].Accepted)
-	require.Zero(t, mgr.PendingRequestCount())
-}
 
 func TestManagerPendingRequestTimeoutRemovesWaiter(t *testing.T) {
 	mgr := NewManager(ManagerConfig{RequestTimeout: 20 * time.Millisecond})
 	mgr.running = true
-	mgr.stdin = json.NewEncoder(io.Discard)
+	mgr.transport = &grpcTransport{client: &testFleetClient{gate: t.Context().Done()}, inject: mgr.handleEvent}
 
 	_, err := mgr.ApplyBotBatch(context.Background(), "request-timeout", "batch-1", "key-1", []BotConfig{{ID: "bot-1"}})
 	require.ErrorContains(t, err, "等待 Bot Worker 回执超时")
@@ -67,7 +28,7 @@ func TestManagerPendingRequestTimeoutRemovesWaiter(t *testing.T) {
 func TestManagerProcessExitReleasesPendingRequest(t *testing.T) {
 	mgr := NewManager(ManagerConfig{RequestTimeout: time.Second})
 	mgr.running = true
-	mgr.stdin = json.NewEncoder(io.Discard)
+	mgr.transport = &grpcTransport{client: &testFleetClient{gate: t.Context().Done()}, inject: mgr.handleEvent}
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -124,40 +85,6 @@ func TestFleetIPCRoundTripPreservesFrozenFields(t *testing.T) {
 	var decodedResult SignalItemResult
 	require.NoError(t, json.Unmarshal(resultPayload, &decodedResult))
 	require.Equal(t, "accepted", decodedResult.Status)
-}
-
-func TestManagerSignalAndSnapshotUseFrozenIPCNames(t *testing.T) {
-	reader, writer := io.Pipe()
-	defer reader.Close()
-	defer writer.Close()
-	mgr := NewManager(ManagerConfig{RequestTimeout: time.Second})
-	mgr.running = true
-	mgr.stdin = json.NewEncoder(writer)
-	decoder := json.NewDecoder(reader)
-
-	signalDone := make(chan error, 1)
-	go func() {
-		_, err := mgr.SignalActions(context.Background(), "request-signal", []ActionSignal{{SignalID: "signal-1", BotID: "bot-1"}})
-		signalDone <- err
-	}()
-	var signalCommand SignalActionsCommand
-	require.NoError(t, decoder.Decode(&signalCommand))
-	require.Equal(t, "signal-actions", signalCommand.Cmd)
-	require.Equal(t, "request-signal", signalCommand.RequestID)
-	mgr.handleEvent(&BotWorkerEvent{Evt: "signal-result", RequestID: "request-signal"})
-	require.NoError(t, <-signalDone)
-
-	snapshotDone := make(chan error, 1)
-	go func() {
-		_, err := mgr.RequestFleetSnapshot(context.Background(), "request-snapshot")
-		snapshotDone <- err
-	}()
-	var snapshotCommand GetFleetSnapshotCommand
-	require.NoError(t, decoder.Decode(&snapshotCommand))
-	require.Equal(t, "get-fleet-snapshot", snapshotCommand.Cmd)
-	require.Equal(t, "request-snapshot", snapshotCommand.RequestID)
-	mgr.handleEvent(&BotWorkerEvent{Evt: "fleet-snapshot-result", RequestID: "request-snapshot"})
-	require.NoError(t, <-snapshotDone)
 }
 
 func TestManagerWorkerExitIsNotDroppedForBufferedSubscriber(t *testing.T) {
@@ -275,7 +202,7 @@ func TestManagerMergeBotStateFencesEpochAndEventSequence(t *testing.T) {
 	require.EqualValues(t, 1, state.EventSeq, "更高 epoch 应允许 eventSeq 重置")
 }
 
-func TestManagerReadLoopRejectsStaleReaderEvents(t *testing.T) {
+func TestManagerRejectsStaleGRPCEvents(t *testing.T) {
 	mgr := NewManager(ManagerConfig{})
 	mgr.capacity = BotCapacitySnapshot{
 		Ready: true, ActiveBots: 7, ConnectingBots: 2,
@@ -287,18 +214,16 @@ func TestManagerReadLoopRejectsStaleReaderEvents(t *testing.T) {
 	}
 	waiter := make(chan pendingRequestResult, 1)
 	mgr.pending["late-request"] = waiter
-
-	oldEvents := strings.Join([]string{
-		`{"evt":"worker-ready","workerEpoch":"epoch-old","workerEpochGeneration":4,"maxBots":1,"features":["fleet-v1"]}`,
-		`{"evt":"heartbeat","activeBots":99,"connectingBots":99,"capacityGeneration":99}`,
-		`{"evt":"bot-state","bots":[{"id":"bot-1","status":"disconnected","workerEpochGeneration":4,"eventSeq":99}]}`,
-		`{"evt":"batch-result","requestId":"late-request"}`,
-	}, "\n")
-	oldScanner := bufio.NewScanner(strings.NewReader(oldEvents))
-	mgr.stdout = oldScanner
+	mgr.running = true
 	mgr.activeReaderGeneration = 5
-
-	mgr.readLoop(oldScanner, 4)
+	for _, evt := range []*BotWorkerEvent{
+		{Evt: "worker-ready", WorkerEpoch: "epoch-old", WorkerEpochGeneration: 4, MaxBots: 1},
+		{Evt: "heartbeat", ActiveBots: 99, ConnectingBots: 99, CapacityGeneration: 99},
+		{Evt: "bot-state", Bots: []BotState{{ID: "bot-1", Status: "disconnected", WorkerEpochGeneration: 4, EventSeq: 99}}},
+		{Evt: "batch-result", RequestID: "late-request"},
+	} {
+		mgr.handleReaderEvent(evt, 4)
+	}
 
 	capacity := mgr.CapacitySnapshot()
 	require.Equal(t, "epoch-current", capacity.WorkerEpoch)
@@ -321,84 +246,56 @@ func TestManagerReadLoopRejectsStaleReaderEvents(t *testing.T) {
 	}
 }
 
-type blockingWriteCloser struct {
-	started   chan struct{}
-	release   chan struct{}
-	startOnce sync.Once
-	closeOnce sync.Once
+// 同步准入与异步回执都走真实的 gRPC 适配层；用门闩模拟迟到回执。
+type testFleetClient struct {
+	pb.BotWorkerServiceClient
+	gate <-chan struct{}
 }
 
-func newBlockingWriteCloser() *blockingWriteCloser {
-	return &blockingWriteCloser{started: make(chan struct{}), release: make(chan struct{})}
-}
-
-func (w *blockingWriteCloser) Write(p []byte) (int, error) {
-	w.startOnce.Do(func() { close(w.started) })
-	<-w.release
-	return len(p), nil
-}
-
-func (w *blockingWriteCloser) Close() error {
-	w.closeOnce.Do(func() { close(w.release) })
-	return nil
-}
-
-func TestManagerBlockedWriteTimeoutStartsBeforeEncode(t *testing.T) {
-	writer := newBlockingWriteCloser()
-	defer writer.Close()
-	mgr := NewManager(ManagerConfig{RequestTimeout: 20 * time.Millisecond})
-	mgr.running = true
-	mgr.stdin = json.NewEncoder(writer)
-	mgr.stdinPipe = writer
-
-	startedAt := time.Now()
-	_, err := mgr.ApplyBotBatch(context.Background(), "request-timeout-write", "batch-1", "key-1", []BotConfig{{ID: "bot-1"}})
-
-	require.ErrorContains(t, err, "stdin 写入超时")
-	require.Less(t, time.Since(startedAt), 500*time.Millisecond)
-	require.Zero(t, mgr.PendingRequestCount())
-	require.False(t, mgr.IsRunning(), "阻塞写超时后不健康 child 必须被隔离")
-}
-
-func TestManagerBlockedWriteHonorsContextWithoutHoldingStateLock(t *testing.T) {
-	writer := newBlockingWriteCloser()
-	defer writer.Close()
-	mgr := NewManager(ManagerConfig{RequestTimeout: time.Second})
-	mgr.running = true
-	mgr.stdin = json.NewEncoder(writer)
-	mgr.stdinPipe = writer
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	requestDone := make(chan error, 1)
-	go func() {
-		_, err := mgr.ApplyBotBatch(ctx, "request-blocked", "batch-1", "key-1", []BotConfig{{ID: "bot-1"}})
-		requestDone <- err
-	}()
-	<-writer.started
-
-	lockAcquired := make(chan struct{})
-	go func() {
-		mgr.mu.Lock()
-		close(lockAcquired)
-		mgr.mu.Unlock()
-	}()
-	select {
-	case <-lockAcquired:
-	case <-time.After(200 * time.Millisecond):
-		writer.Close()
-		<-lockAcquired
-		t.Fatal("阻塞 stdin 写入时 Manager 主锁仍被占用，child exit 无法归位")
+func (c *testFleetClient) CreateBots(ctx context.Context, req *pb.CreateBotsRequest, _ ...grpc.CallOption) (*pb.CreateBotsResponse, error) {
+	if c.gate != nil {
+		select {
+		case <-c.gate:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
-
-	cancel()
-	select {
-	case err := <-requestDone:
-		require.ErrorIs(t, err, context.Canceled)
-	case <-time.After(200 * time.Millisecond):
-		writer.Close()
-		<-requestDone
-		t.Fatal("stdin 写入阻塞后 context 取消未及时返回")
+	resp := &pb.CreateBotsResponse{}
+	for _, cfg := range req.Bots {
+		resp.Results = append(resp.Results, &pb.BotItemResult{BotId: cfg.Id, Accepted: true, Status: "connecting"})
 	}
+	return resp, nil
+}
+
+func (c *testFleetClient) GetFleetSnapshot(ctx context.Context, _ *pb.GetFleetSnapshotRequest, _ ...grpc.CallOption) (*pb.GetFleetSnapshotResponse, error) {
+	select {
+	case <-c.gate:
+		return &pb.GetFleetSnapshotResponse{}, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func TestManagerApplyBotBatchWaitsForMatchingResult(t *testing.T) {
+	mgr := NewManager(ManagerConfig{})
+	mgr.running = true
+	mgr.transport = &grpcTransport{client: &testFleetClient{}, inject: mgr.handleEvent}
+	evt, err := mgr.ApplyBotBatch(t.Context(), "request-1", "batch-1", "key-1", []BotConfig{{ID: "bot-1"}})
+	require.NoError(t, err)
+	require.Equal(t, "request-1", evt.RequestID)
+	require.Equal(t, "batch-1", evt.BatchID)
+	require.Equal(t, "key-1", evt.IdempotencyKey)
+	require.Len(t, evt.Results, 1)
+	require.Equal(t, "bot-1", evt.Results[0].BotID)
+	require.True(t, evt.Results[0].Accepted)
 	require.Zero(t, mgr.PendingRequestCount())
+}
+
+func TestManagerMissingBinaryDoesNotFallback(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	mgr := NewManager(ManagerConfig{})
+	defer mgr.Stop()
+	require.ErrorContains(t, mgr.Start(t.Context()), "bot_worker.binary")
+	require.False(t, mgr.IsRunning())
+	require.False(t, mgr.CapacitySnapshot().Ready)
 }
