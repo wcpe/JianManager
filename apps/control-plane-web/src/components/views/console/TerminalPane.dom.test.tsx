@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import i18n from 'i18next'
 import { initReactI18next, I18nextProvider } from 'react-i18next'
 import type { ComponentProps, ReactNode } from 'react'
@@ -29,6 +29,8 @@ void testI18n.use(initReactI18next).init({
           terminalReadOnlyBadge: '只读',
           consoleInputDisabled: '实例未运行（{{status}}），命令输入已禁用',
           consoleStartInstance: '启动实例',
+          terminalFullscreen: '全屏',
+          terminalExitFullscreen: '退出全屏',
           consoleCommandLabel: '控制台命令输入',
           consoleCommandPlaceholder: '输入命令…',
           consoleCommandSend: '发送',
@@ -114,6 +116,35 @@ describe('TerminalPane（工作区终端面板受控视图）', () => {
     renderPane({ status: 'RUNNING', instanceName: 'survival-01' })
     expect(screen.getAllByText('控制台').length).toBeGreaterThan(0)
     expect(screen.getByText('survival-01')).toBeInTheDocument()
+  })
+
+  it('普通全屏通过 body portal 占满动态视口，并由 Escape 退出且恢复滚动。', () => {
+    renderPane({ status: 'RUNNING' })
+
+    fireEvent.click(screen.getByRole('button', { name: '全屏' }))
+
+    const portal = screen.getByTestId('terminal-fullscreen-portal')
+    expect(portal).toHaveClass('h-[100dvh]')
+    expect(portal.parentElement?.parentElement).toBe(document.body)
+    expect(document.body.style.overflow).toBe('hidden')
+    expect(document.documentElement.style.overflow).toBe('hidden')
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+
+    expect(screen.queryByTestId('terminal-fullscreen-portal')).toBeNull()
+    expect(document.body.style.overflow).toBe('')
+    expect(document.documentElement.style.overflow).toBe('')
+  })
+
+  it('普通全屏由 F11 退出，不影响终端会话输入面。', () => {
+    renderPane({ status: 'RUNNING' })
+    fireEvent.click(screen.getByRole('button', { name: '全屏' }))
+    expect(screen.getByTestId('terminal-fullscreen-portal')).toBeInTheDocument()
+
+    fireEvent.keyDown(window, { key: 'F11' })
+
+    expect(screen.queryByTestId('terminal-fullscreen-portal')).toBeNull()
+    expect(screen.getByRole('textbox', { name: '控制台命令输入' })).toBeInTheDocument()
   })
 
   it('卸载后不残留会话订阅（管理器侧可见）。', () => {

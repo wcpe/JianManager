@@ -16,6 +16,7 @@ import {
 import { clampRatio, findPane, instanceIdsInTrees, paneCount, paneLeaves, removePane, replacePaneInstance, reidTree, setSplitRatio, splitPane } from '@/lib/console/console-immersive-layout'
 import type { ImmersivePaneLeaf, ImmersivePaneSplit, ImmersivePaneTree, PaneSplitDirection } from '@/lib/console/console-immersive-layout'
 import { terminalSessionManager } from '@/lib/console/terminal-session-manager'
+import { terminalThemeVars, type TerminalThemeId } from '@/lib/console/terminal-themes'
 
 type PickerRequest =
   | { kind: 'split'; paneId: string; direction: PaneSplitDirection }
@@ -62,6 +63,8 @@ export interface ImmersiveInstanceOption {
 
 export interface ConsoleImmersiveModeProps {
   initialInstanceId: number
+  /** 当前终端主题，沉浸层与普通终端保持同一套 CSS 变量。 */
+  terminalTheme: TerminalThemeId
   onExit: () => void
   renderPane: (props: ImmersivePaneRenderProps) => ReactNode
   /** 实例搜索结果（应用侧 `useInstanceSearch`，仅在选择器打开时取数）。 */
@@ -122,6 +125,28 @@ function readStoredLayout(): StoredImmersiveLayout | null {
   }
 }
 
+/** 恢复旧布局时校正比例，避免脏快照让 pane 溢出或出现不可读的极端分屏。 */
+function normalizePaneTree(tree: ImmersivePaneTree): ImmersivePaneTree {
+  if (tree.type === 'leaf') return tree
+  return {
+    ...tree,
+    ratio: clampRatio(tree.ratio ?? 0.5),
+    first: normalizePaneTree(tree.first),
+    second: normalizePaneTree(tree.second),
+  }
+}
+
+/** 只投影当前视口能承载的前几个 pane；完整布局仍保留在 sessionStorage 里。 */
+function limitPaneTree(tree: ImmersivePaneTree, maxPanes: number): ImmersivePaneTree {
+  if (maxPanes >= paneCount(tree)) return tree
+  let limited = tree
+  for (const pane of paneLeaves(tree).slice(maxPanes)) {
+    const next = removePane(limited, pane.id)
+    if (next) limited = next
+  }
+  return limited
+}
+
 /** 按窗口长宽比挑默认分割方向：竖屏上下分（横切两半各自太窄没法看）。 */
 function pickSplitDirection(): PaneSplitDirection {
   if (typeof window !== 'undefined' && window.innerWidth < window.innerHeight) return 'vertical'
@@ -136,6 +161,7 @@ function pickSplitDirection(): PaneSplitDirection {
  */
 export function ConsoleImmersiveMode({
   initialInstanceId,
+  terminalTheme,
   onExit,
   renderPane,
   instances = [],
@@ -157,7 +183,7 @@ export function ConsoleImmersiveMode({
     if (!snapshot) return null
     let seq = 0
     const idMap = new Map<string, string>()
-    const tree = reidTree(snapshot.tree, (oldId) => {
+    const tree = reidTree(normalizePaneTree(snapshot.tree), (oldId) => {
       const next = `pane-restored-${seq++}`
       idMap.set(oldId, next)
       return next
@@ -183,6 +209,13 @@ export function ConsoleImmersiveMode({
     return () => window.removeEventListener('resize', sync)
   }, [])
 
+  // 完整布局用于持久化；窄屏只投影可读的 pane，回到宽屏后原布局仍可恢复。
+  const visibleLayout = useMemo(() => limitPaneTree(layout, maxPanes), [layout, maxPanes])
+  const effectiveMaximizedPaneId = useMemo(
+    () => (maximizedPaneId && findPane(visibleLayout, maximizedPaneId) ? maximizedPaneId : null),
+    [maximizedPaneId, visibleLayout],
+  )
+
   // 布局持久化：写入幂等且量级极小（几 KB），随布局/焦点变化直接落。
   useEffect(() => {
     try {
@@ -191,12 +224,12 @@ export function ConsoleImmersiveMode({
   }, [layout, focusedPaneId])
 
   // 布局恒有至少一个叶子（split 只在叶子上分叉、removePane 不允许移除最后一个），
-  // 故首叶必存在；`?? initialPane` 兜的是「布局树被外部改坏」这种不可达情形。
-  const focusedPane = findPane(layout, focusedPaneId) ?? paneLeaves(layout)[0] ?? initialPane
-  const sessionIds = useMemo(() => instanceIdsInTrees([layout]), [layout])
+  // 故首叶必存在；窄屏若隐藏了原焦点，临时把动作焦点落到首个可见 pane。
+  const focusedPane = findPane(visibleLayout, focusedPaneId) ?? paneLeaves(visibleLayout)[0] ?? initialPane
+  const sessionIds = useMemo(() => instanceIdsInTrees([visibleLayout]), [visibleLayout])
   const visiblePaneIds = useMemo(
-    () => (maximizedPaneId ? [maximizedPaneId] : paneLeaves(layout).map((pane) => pane.id)),
-    [layout, maximizedPaneId],
+    () => (effectiveMaximizedPaneId ? [effectiveMaximizedPaneId] : paneLeaves(visibleLayout).map((pane) => pane.id)),
+    [effectiveMaximizedPaneId, visibleLayout],
   )
   // 实例搜索：取数在应用侧（仅选择器打开时查询），这里只把选择器状态通知出去。
   useEffect(() => {
@@ -212,7 +245,7 @@ export function ConsoleImmersiveMode({
 
   const requestSplit = useCallback(
     (direction: PaneSplitDirection) => {
-      if (paneCount(layout) >= maxPanes) {
+      if (paneCount(visibleLayout) >= maxPanes) {
         notify('error', t('instanceDetail.consoleImmersivePaneLimit', { count: maxPanes }))
         return
       }
@@ -220,7 +253,7 @@ export function ConsoleImmersiveMode({
       setPickerQuery('')
       setPickerIndex(0)
     },
-    [focusedPane.id, layout, maxPanes, t],
+    [focusedPane.id, maxPanes, t, visibleLayout],
   )
 
   /** 拖拽分隔条：按引用定位树节点更新占比（见 setSplitRatio）。 */
@@ -312,11 +345,18 @@ export function ConsoleImmersiveMode({
     }
   }, [layout, sessionIds, sessionIdsKey, visiblePaneIds])
 
+  const immersiveRootRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    const previousOverflow = document.body.style.overflow
+    const previousActiveElement = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const previousBodyOverflow = document.body.style.overflow
+    const previousDocumentOverflow = document.documentElement.style.overflow
     document.body.style.overflow = 'hidden'
+    document.documentElement.style.overflow = 'hidden'
+    immersiveRootRef.current?.focus({ preventScroll: true })
     return () => {
-      document.body.style.overflow = previousOverflow
+      document.body.style.overflow = previousBodyOverflow
+      document.documentElement.style.overflow = previousDocumentOverflow
+      if (previousActiveElement?.isConnected) previousActiveElement.focus({ preventScroll: true })
     }
   }, [])
 
@@ -368,7 +408,7 @@ export function ConsoleImmersiveMode({
           pane={tree}
           focused={focused}
           maximized={maximizedPaneId === tree.id}
-          canClose={paneCount(layout) > 1}
+          canClose={paneCount(visibleLayout) > 1}
           basis={basis}
           usePaneData={usePaneData}
           onFocus={() => focusPane(tree.id)}
@@ -384,18 +424,20 @@ export function ConsoleImmersiveMode({
         </ImmersivePane>
       )
     }
+    const ratio = tree.ratio ?? 0.5
     return (
       <div
         key={`${tree.direction}-${paneLeaves(tree).map((pane) => pane.id).join('-')}`}
-        style={basis ? { flex: `0 0 ${basis}` } : undefined}
-        className={cn('flex min-h-0 min-w-0 flex-1', tree.direction === 'horizontal' ? 'flex-row' : 'flex-col')}
+        style={{
+          ...(basis ? { flex: `0 0 ${basis}` } : {}),
+          display: 'grid',
+          gridTemplateColumns: tree.direction === 'horizontal' ? `minmax(0, ${ratio}fr) 0.5rem minmax(0, ${1 - ratio}fr)` : undefined,
+          gridTemplateRows: tree.direction === 'vertical' ? `minmax(0, ${ratio}fr) 0.5rem minmax(0, ${1 - ratio}fr)` : undefined,
+        }}
+        className="min-h-0 min-w-0 flex-1"
       >
-        {renderTree(tree.first, tree.ratio != null ? `${tree.ratio * 100}%` : undefined)}
-        <PaneResizer
-          direction={tree.direction}
-          ratio={tree.ratio ?? 0.5}
-          onResize={(next) => changeRatio(tree, next)}
-        />
+        {renderTree(tree.first)}
+        <PaneResizer direction={tree.direction} ratio={ratio} onResize={(next) => changeRatio(tree, next)} />
         {renderTree(tree.second)}
       </div>
     )
@@ -416,14 +458,18 @@ export function ConsoleImmersiveMode({
   return createPortal(
     <div
       data-testid="console-immersive-mode"
+      data-terminal-theme={terminalTheme}
+      ref={immersiveRootRef}
+      tabIndex={-1}
       aria-label={t('instanceDetail.consoleImmersiveLabel')}
-      className="fixed inset-0 z-[100] flex min-h-0 flex-col overflow-hidden bg-[#0f1115] text-slate-100"
+      style={terminalThemeVars(terminalTheme)}
+      className="fixed inset-x-0 top-0 z-[100] flex h-[100dvh] max-h-[100dvh] min-h-[100dvh] flex-col overflow-hidden overscroll-none bg-[var(--terminal-bg)] text-[var(--terminal-fg)]"
     >
       <ImmersiveHeader
         instanceId={focusedPane.instanceId}
-        paneCount={paneCount(layout)}
+        paneCount={paneCount(visibleLayout)}
         maxPanes={maxPanes}
-        maximized={maximizedPaneId !== null}
+        maximized={effectiveMaximizedPaneId !== null}
         onAdd={() => requestSplit(pickSplitDirection())}
         onSplitHorizontal={() => requestSplit('horizontal')}
         onSplitVertical={() => requestSplit('vertical')}
@@ -431,11 +477,23 @@ export function ConsoleImmersiveMode({
         usePaneData={usePaneData}
       />
 
-      <main className="relative flex min-h-0 flex-1 overflow-hidden bg-[radial-gradient(circle_at_top,#20252e_0%,#151920_44%,#0f1115_100%)] p-3 sm:p-5">
+      <main className="relative flex min-h-0 flex-1 overflow-hidden bg-[var(--terminal-bg)] p-2 sm:p-3">
         <div className="flex min-h-0 min-w-0 flex-1">
-          {maximizedPaneId ? renderTree(findPane(layout, maximizedPaneId) ?? focusedPane) : renderTree(layout)}
+          {effectiveMaximizedPaneId ? renderTree(findPane(visibleLayout, effectiveMaximizedPaneId) ?? focusedPane) : renderTree(visibleLayout)}
         </div>
       </main>
+
+      <footer
+        data-testid="console-immersive-status-bar"
+        className="flex h-7 shrink-0 items-center gap-3 bg-[var(--terminal-status)] px-3 text-[11px] font-medium text-[var(--terminal-status-fg)]"
+      >
+        <span className="inline-flex items-center gap-1.5">
+          <span aria-hidden className="size-1.5 rounded-full bg-current" />
+          {t('instanceDetail.terminalStatusConnected')}
+        </span>
+        <span className="opacity-80">{t('instanceDetail.terminalStatusPaneCount', { count: paneCount(visibleLayout), max: maxPanes })}</span>
+        <span className="ml-auto hidden opacity-80 sm:inline">{t('instanceDetail.terminalChromeLabel')}</span>
+      </footer>
 
       <Dialog
         open={picker !== null}
@@ -551,26 +609,26 @@ function ImmersiveHeader({
   return (
     // 方案 A 命令枢纽条：单行 h-11——身份（状态点+实例名+状态徽章）| 指标段 | 动作组。
     // 去掉 JM logo、两行标题块与「沉浸工作台」装饰小字：沉浸态的屏幕是留给内容的。
-    <header className="flex h-11 shrink-0 items-center gap-3 border-b border-white/10 bg-[#171a21]/95 px-3 shadow-2xl backdrop-blur-xl sm:px-4">
+    <header className="flex h-11 shrink-0 items-center gap-3 border-b border-[var(--terminal-border)] bg-[var(--terminal-chrome)] px-3 text-[var(--terminal-chrome-fg)] shadow-sm sm:px-4">
       <span className="flex min-w-0 items-center gap-2">
         <span
           aria-hidden
-          className={cn('size-2 shrink-0 rounded-full', instance?.status === 'RUNNING' ? 'bg-emerald-400' : 'bg-slate-500')}
+          className={cn('size-2 shrink-0 rounded-full', instance?.status === 'RUNNING' ? 'bg-[var(--terminal-status)]' : 'bg-[var(--terminal-chrome-muted)]')}
         />
-        <b className="truncate font-mono text-[13px] text-slate-100">{instance?.name ?? `#${instanceId}`}</b>
+        <b className="truncate font-mono text-[13px] text-[var(--terminal-chrome-fg)]">{instance?.name ?? `#${instanceId}`}</b>
         <span
           className={cn(
             'hidden shrink-0 rounded px-1.5 py-px text-[10px] font-medium sm:inline',
-            instance?.status === 'RUNNING' ? 'bg-cyan-400/10 text-cyan-300' : 'bg-slate-500/15 text-slate-300',
+            instance?.status === 'RUNNING' ? 'bg-black/10 text-[var(--terminal-chrome-fg)]' : 'bg-black/10 text-[var(--terminal-chrome-muted)]',
           )}
         >
           {instance?.status ?? t('common.loading')}
         </span>
       </span>
 
-      <span aria-hidden className="h-3.5 w-px shrink-0 bg-white/10" />
+      <span aria-hidden className="h-3.5 w-px shrink-0 bg-black/15" />
 
-      <span className="flex min-w-0 items-center gap-3 overflow-x-auto">
+      <span className="flex min-w-0 items-center gap-3 overflow-x-auto text-[var(--terminal-chrome-muted)]">
         {/* TPS 仅探针可得；在线数由探针 → SLP → Query 任一来源提供。缺测显「不可用」，
             不以 0 冒充「0 人在线」（447）。 */}
         {probeAvailable ? (
@@ -594,7 +652,7 @@ function ImmersiveHeader({
           // 沉浸态顶栏的「退出」：深底上的描边控件，配色与边框由 className 决定（不走主题 token）
           aria-label={t('instanceDetail.consoleImmersiveExit')}
           onClick={onExit}
-          className="ml-1 inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 text-xs font-medium text-slate-200 transition-colors hover:border-red-400/40 hover:bg-red-500/10 hover:text-red-200"
+          className="ml-1 inline-flex h-8 items-center gap-1.5 rounded-md border border-black/15 bg-black/5 px-2.5 text-xs font-medium text-[var(--terminal-chrome-fg)] transition-colors hover:border-red-500/40 hover:bg-red-500/10 hover:text-red-700"
         >
           <X className="size-3.5" />
           <span className="hidden sm:inline">{t('instanceDetail.consoleImmersiveExit')}</span>
@@ -632,10 +690,10 @@ function HeaderAction({
       disabled={disabled}
       onClick={onClick}
       className={cn(
-        'inline-flex h-8 items-center justify-center gap-1.5 rounded-lg px-2.5 text-slate-300 transition-colors disabled:pointer-events-none disabled:opacity-35',
-        variant === 'primary' && 'border border-transparent bg-slate-100 font-medium text-slate-900 hover:bg-white hover:text-slate-900',
-        variant === 'ghost' && 'border border-white/10 bg-white/5 hover:bg-white/10 hover:text-white',
-        variant === 'danger' && 'border border-white/10 bg-white/5 hover:border-red-400/40 hover:bg-red-500/10 hover:text-red-200',
+        'inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-2.5 text-[var(--terminal-chrome-fg)] transition-colors disabled:pointer-events-none disabled:opacity-35',
+        variant === 'primary' && 'border border-transparent bg-[var(--terminal-chrome-fg)] font-medium text-[var(--terminal-chrome)] hover:opacity-85',
+        variant === 'ghost' && 'border border-black/15 bg-black/5 hover:bg-black/10',
+        variant === 'danger' && 'border border-black/15 bg-black/5 hover:border-red-500/40 hover:bg-red-500/10 hover:text-red-700',
       )}
     >
       <Icon className="size-4" />
@@ -648,9 +706,8 @@ function HeaderAction({
 function MetricSegment({ label, value }: { label: string; value: string }) {
   return (
     <span className="inline-flex shrink-0 items-baseline gap-1.5">
-      {/* slate-500 在石墨底上只有 ~3.4:1，10px 字号过不了 WCAG AA，提到 slate-400。 */}
-      <span className="whitespace-nowrap text-[11px] text-slate-400">{label}</span>
-      <b className="whitespace-nowrap font-mono text-xs font-semibold tabular-nums text-slate-200">{value}</b>
+      <span className="whitespace-nowrap text-[11px] text-[var(--terminal-chrome-muted)]">{label}</span>
+      <b className="whitespace-nowrap font-mono text-xs font-semibold tabular-nums text-[var(--terminal-chrome-fg)]">{value}</b>
     </span>
   )
 }
@@ -692,19 +749,19 @@ function ImmersivePane({
       data-console-immersive-focused={focused ? 'true' : undefined}
       style={basis ? { flex: `0 0 ${basis}` } : undefined}
       className={cn(
-        'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border bg-[#161a22] shadow-[0_20px_60px_rgba(0,0,0,0.28)] transition-shadow',
-        focused ? 'border-primary/70 ring-1 ring-primary/30' : 'border-white/10 hover:border-white/20',
+        'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-md border border-[var(--terminal-border)] bg-[var(--terminal-panel)] shadow-sm transition-shadow',
+        focused ? 'border-[var(--terminal-accent)] ring-1 ring-[var(--terminal-accent)]/30' : 'hover:border-[var(--terminal-fg)]/30',
       )}
       // Pointer Events 统一鼠标/触屏/触控笔：原先只听 mousedown，部分触屏浏览器
       // 点按 pane 根本不聚焦，分屏操作无从谈起。
       onPointerDownCapture={onFocus}
       onFocusCapture={onFocus}
     >
-      <header className="flex h-10 shrink-0 items-center gap-3 border-b border-white/8 bg-white/[0.025] px-3">
-        <span className={cn('size-2 shrink-0 rounded-full', status === 'RUNNING' ? 'bg-emerald-400 shadow-[0_0_12px_rgba(52,211,153,0.75)]' : 'bg-slate-500')} />
+      <header className="flex h-10 shrink-0 items-center gap-3 border-b border-[var(--terminal-border)] bg-[var(--terminal-panel-2)] px-3">
+        <span className={cn('size-2 shrink-0 rounded-full', status === 'RUNNING' ? 'bg-[var(--terminal-status)]' : 'bg-[var(--terminal-subtle)]')} />
         <div className="min-w-0 flex-1">
-          <p className="truncate font-mono text-xs font-semibold text-slate-100">{instance?.name ?? `#${pane.instanceId}`}</p>
-          <p className="truncate text-[10px] text-slate-500">{status}</p>
+          <p className="truncate font-mono text-xs font-semibold text-[var(--terminal-fg-strong)]">{instance?.name ?? `#${pane.instanceId}`}</p>
+          <p className="truncate text-[10px] text-[var(--terminal-muted)]">{status}</p>
         </div>
         <div className="flex shrink-0 items-center gap-1">
           <PaneAction label={t('instanceDetail.consoleImmersiveChangeInstance')} onClick={onReplace}>
@@ -717,7 +774,7 @@ function ImmersivePane({
           {canClose && <PaneAction label={t('instanceDetail.consoleImmersiveClosePane')} onClick={onClose}><X className="size-3.5" /></PaneAction>}
         </div>
       </header>
-      <div className="min-h-0 min-w-0 flex-1 bg-[#12151c]">{children}</div>
+      <div className="min-h-0 min-w-0 flex-1 bg-[var(--terminal-bg)]">{children}</div>
     </section>
   )
 }
@@ -733,7 +790,7 @@ function PaneAction({ label, onClick, children }: { label: string; onClick: () =
       title={label}
       onClick={onClick}
       // inline-flex 而非 grid：图标 + 文字两子元素要横排（grid 会叠成两行）。
-      className="inline-flex min-h-7 items-center justify-center rounded-md px-1 text-slate-400 transition-colors hover:bg-white/10 hover:text-white"
+      className="inline-flex min-h-7 items-center justify-center rounded-md px-1 text-[var(--terminal-muted)] transition-colors hover:bg-[var(--terminal-hover)] hover:text-[var(--terminal-fg-strong)]"
     >
       {children}
     </Button>
@@ -762,7 +819,8 @@ function PaneResizer({
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     const parent = event.currentTarget.parentElement
     if (!parent) return
-    const span = direction === 'horizontal' ? parent.clientWidth : parent.clientHeight
+    const gutter = direction === 'horizontal' ? event.currentTarget.offsetWidth : event.currentTarget.offsetHeight
+    const span = (direction === 'horizontal' ? parent.clientWidth : parent.clientHeight) - gutter
     if (span <= 0) return
     drag.current = {
       startPos: direction === 'horizontal' ? event.clientX : event.clientY,
@@ -800,14 +858,14 @@ function PaneResizer({
       onDoubleClick={() => onResize(0.5)}
       className={cn(
         'group relative z-10 shrink-0 touch-none transition-colors',
-        direction === 'horizontal' ? 'w-2 cursor-col-resize hover:bg-white/[0.04]' : 'h-2 cursor-row-resize hover:bg-white/[0.04]',
+        direction === 'horizontal' ? 'w-2 cursor-col-resize hover:bg-[var(--terminal-hover)]' : 'h-2 cursor-row-resize hover:bg-[var(--terminal-hover)]',
       )}
     >
       <span
         aria-hidden
         className={cn(
           // 默认就可见（bg-white/15），hover 涨宽并上品牌色——「这里能拖」不靠猜。
-          'absolute rounded-full bg-white/15 transition-all group-hover:bg-primary/90',
+          'absolute rounded-full bg-[var(--terminal-border)] transition-all group-hover:bg-[var(--terminal-accent)]',
           direction === 'horizontal'
             ? 'inset-y-2 left-1/2 w-[3px] -translate-x-1/2 group-hover:w-1'
             : 'inset-x-2 top-1/2 h-[3px] -translate-y-1/2 group-hover:h-1',

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, createEvent, fireEvent, render, screen } from '@testing-library/react'
 import type { ComponentProps, ReactNode } from 'react'
 import i18n from 'i18next'
 import { initReactI18next, I18nextProvider } from 'react-i18next'
@@ -287,6 +287,43 @@ describe('锚点选区：跨行区间（spec §3.1）', () => {
     fireEvent.click(screen.getByRole('button', { name: '退出区间' }))
     expect(screen.queryByTestId('console-range-filter')).not.toBeInTheDocument()
     expect(renderedSeqs()).toContain(0)
+  })
+})
+
+describe('Alt/Option 矩形选区与复制优先级', () => {
+  it('Alt+拖拽按列逐行复制，并阻止 Ctrl+C 默认行为', async () => {
+    const buffer = new ConsoleLineBuffer()
+    buffer.appendChunk('abcdef\n', 'stdout')
+    buffer.appendChunk('ghijkl\n', 'stdout')
+    buffer.appendChunk('mnopqr\n', 'stdout')
+    renderConsole(buffer.snapshot())
+    const el = output()
+
+    // 字号 14 的估算列宽为 8.4px：从第 1 列拖到第 3 列，覆盖 bcd/hij/nop。
+    fireEvent.mouseDown(el, { clientX: 9, clientY: yOfRow(0), button: 0, altKey: true })
+    fireEvent.mouseMove(window, { clientX: 26, clientY: yOfRow(2) })
+    fireEvent.mouseUp(window)
+
+    expect(el).toHaveAttribute('data-console-rectangle-selection', '0-2:1-3')
+    const copyEvent = createEvent.keyDown(el, { key: 'c', ctrlKey: true })
+    fireEvent(el, copyEvent)
+    expect(copyEvent.defaultPrevented).toBe(true)
+    await vi.waitFor(() => expect(navigator.clipboard.writeText).toHaveBeenCalledWith('bcd\nhij\nnop'))
+  })
+
+  it('输入框内 Ctrl+C 保持浏览器原生复制，不抢走输出区选区复制', () => {
+    const buffer = new ConsoleLineBuffer()
+    buffer.appendChunk('abcdef\n', 'stdout')
+    renderConsole(buffer.snapshot())
+    const el = output()
+    const input = document.createElement('input')
+    el.appendChild(input)
+
+    const copyEvent = createEvent.keyDown(input, { key: 'c', ctrlKey: true })
+    fireEvent(input, copyEvent)
+
+    expect(copyEvent.defaultPrevented).toBe(false)
+    expect(navigator.clipboard.writeText).not.toHaveBeenCalled()
   })
 })
 

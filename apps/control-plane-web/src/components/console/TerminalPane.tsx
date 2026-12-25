@@ -1,7 +1,9 @@
-import { useCallback, useMemo } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { toast } from 'sonner'
+import { useTranslation } from 'react-i18next'
 import { TerminalPane as TerminalPaneImpl } from '@/components/views/console/TerminalPane'
 import type { TerminalPaneProps as TerminalPanePropsFull } from '@/components/views/console/TerminalPane'
+import DangerConfirm from '@/components/views/common/DangerConfirm'
 import { useInstance, useStartInstance } from '@/api/instances'
 import { useOnlinePlayers } from '@/api/players'
 import { useTerminalToken } from '@/api/terminal'
@@ -39,9 +41,12 @@ export type TerminalPaneProps = Omit<
  * （内部走 DB 分页取数）。其余 props 原样透传。
  */
 export default function TerminalPane({ instanceId, ...rest }: TerminalPaneProps) {
+  const { t } = useTranslation()
   const { data: instance } = useInstance(instanceId)
   const status = instance?.status ?? ''
   const isStopped = status === 'STOPPED'
+  // 启动实例前二次确认，确认后才下发启动请求。
+  const [startConfirmOpen, setStartConfirmOpen] = useState(false)
   // 仅在状态已知且非完全停机时请求 token：STOPPED 与状态未知都不发起 WS。
   const canAttach = !!status && !isStopped
   const { isLoading, error, refetch } = useTerminalToken(instanceId, 'write', canAttach)
@@ -74,27 +79,39 @@ export default function TerminalPane({ instanceId, ...rest }: TerminalPaneProps)
   const historyBacktrack = useConsoleHistory({ instanceId, anchorTime: historyAnchorAt })
 
   return (
-    <TerminalPaneImpl
-      instanceId={instanceId}
-      {...rest}
-      status={status}
-      instanceName={instance?.name}
-      fetchToken={fetchToken}
-      isTokenLoading={isLoading}
-      tokenError={error ? (error as Error).message : undefined}
-      onStartInstance={() =>
-        startInstance.mutate(instanceId, {
-          onError: (err) => toast.error(err instanceof Error ? err.message : '操作失败'),
-        })
-      }
-      isStarting={startInstance.isPending}
-      canAccessTerminal={canAccessTerminal}
-      onlinePlayers={onlinePlayers}
-      onNotify={notify}
-      historyBacktrack={historyBacktrack}
-      renderStoppedLogs={({ instanceId: stoppedId, status: stoppedStatus }) => (
-        <StoppedLogsView instanceId={stoppedId} status={stoppedStatus} />
-      )}
-    />
+    <>
+      <TerminalPaneImpl
+        instanceId={instanceId}
+        {...rest}
+        status={status}
+        instanceName={instance?.name}
+        fetchToken={fetchToken}
+        isTokenLoading={isLoading}
+        tokenError={error ? (error as Error).message : undefined}
+        onStartInstance={() => setStartConfirmOpen(true)}
+        isStarting={startInstance.isPending}
+        canAccessTerminal={canAccessTerminal}
+        onlinePlayers={onlinePlayers}
+        onNotify={notify}
+        historyBacktrack={historyBacktrack}
+        renderStoppedLogs={({ instanceId: stoppedId, status: stoppedStatus }) => (
+          <StoppedLogsView instanceId={stoppedId} status={stoppedStatus} />
+        )}
+      />
+      <DangerConfirm
+        open={startConfirmOpen}
+        title={t('danger.startInstanceTitle', { name: instance?.name ?? `#${instanceId}` })}
+        description={t('danger.startInstanceDesc')}
+        confirmLabel={t('instances.start')}
+        pending={startInstance.isPending}
+        onCancel={() => setStartConfirmOpen(false)}
+        onConfirm={() => {
+          setStartConfirmOpen(false)
+          startInstance.mutate(instanceId, {
+            onError: (err) => toast.error(err instanceof Error ? err.message : '操作失败'),
+          })
+        }}
+      />
+    </>
   )
 }

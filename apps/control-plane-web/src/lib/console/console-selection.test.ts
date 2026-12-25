@@ -5,11 +5,13 @@ import type { LogLine } from './console-log-line'
 import {
   AUTO_SCROLL_EDGE,
   AUTO_SCROLL_MAX_STEP,
+  columnRangeBounds,
   edgeScrollStep,
   extendSeqRange,
   fullSeqRange,
   isLineSelected,
   linesInRange,
+  rectangularSelectionText,
   selectionText,
   seqRangeBounds,
   seqRangeContains,
@@ -140,6 +142,27 @@ describe('区间取文本（不依赖 DOM，spec §3.1 核心）', () => {
     expect(isLineSelected({ anchor: 0, head: 0 }, frame)).toBe(true)
     // 头不在区间内时，帧也不该被选中。
     expect(isLineSelected({ anchor: 5, head: 9 }, frame)).toBe(false)
+  })
+})
+
+describe('Alt/Option 矩形选区', () => {
+  it('规范化反向列区间', () => {
+    expect(columnRangeBounds({ anchor: 9, head: 3 })).toEqual({ start: 3, end: 9 })
+  })
+
+  it('按列逐行切片，并剥离不可见 ANSI 控制序列', () => {
+    const buffer = new ConsoleLineBuffer()
+    buffer.appendChunk('abcdef\n', 'stdout')
+    buffer.appendChunk('\u001b[31mghijkl\u001b[0m\n', 'stdout')
+    const lines = buffer.snapshot()
+    expect(
+      rectangularSelectionText(lines, {
+        anchorSeq: 0,
+        headSeq: 1,
+        anchorColumn: 1,
+        headColumn: 3,
+      }),
+    ).toBe('bcd\nhij')
   })
 })
 

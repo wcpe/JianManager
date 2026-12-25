@@ -112,7 +112,7 @@ export function MobileConsoleNav({ workspaces, pathname, renderLink }: MobileCon
         <Card
           data-slot="mobile-nav-panel"
           data-state={panelState}
-          className="jm-mobile-nav-panel absolute inset-x-2 bottom-[calc(100%+0.5rem)] max-h-[60vh] overflow-y-auto p-2 shadow-lift"
+          className="jm-mobile-nav-panel absolute inset-x-2 bottom-[calc(100%+0.5rem)] max-h-[min(60vh,32rem)] overflow-y-auto p-2 shadow-lift"
         >
           <div className="mb-1 flex items-center justify-between px-2 py-1 text-xs font-medium text-muted-foreground">
             <span>{t(panelWorkspace.labelKey)}</span>
@@ -151,7 +151,7 @@ export function MobileConsoleNav({ workspaces, pathname, renderLink }: MobileCon
               aria-expanded={openKey === workspace.key}
               onClick={() => togglePanel(workspace)}
               className={cn(
-                'relative flex min-w-0 flex-col items-center gap-1 rounded-md px-1.5 py-1.5 text-[11px] font-normal transition-[background-color,color,transform] duration-150 ease-ios active:scale-[0.97]',
+                'relative flex min-w-0 flex-col items-center gap-1 rounded-md px-1 py-1.5 text-[11px] font-normal transition-[background-color,color,transform] duration-150 ease-ios active:scale-[0.97] sm:px-1.5',
                 active || openKey === workspace.key
                   ? 'bg-accent text-primary'
                   : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground',

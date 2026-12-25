@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { LucideIcon } from 'lucide-react'
 
-import { AUTH_ROUTE_PATHS, SUB_ROUTE_PATTERNS, WORKSPACES, WORKSPACE_I18N_KEYS_TO_ADD, flatWorkspaceItems, resolveWorkspacePath, workspaceOfPath, workspacesForPermissions, workspacesForRole } from '@/lib/console/workspace-navigation'
+import { AUTH_ROUTE_PATHS, SUB_ROUTE_PATTERNS, WORKSPACES, WORKSPACE_I18N_KEYS_TO_ADD, activeInstanceIdFromPath, flatWorkspaceItems, resolveWorkspacePath, workspaceOfPath, workspacesForPermissions, workspacesForRole } from '@/lib/console/workspace-navigation'
 import type { WorkspaceKey } from '@/lib/console/workspace-navigation'
 import type { NavGroup } from '@/lib/shared/navigation-types'
 import { ALL_PERMISSION_NODE_IDS, DEFAULT_ROLE_NODES, ROLE_MEMBER, ROLE_PLATFORM_ADMIN } from '@/lib/shared/roles'
@@ -821,3 +821,17 @@ describe('workspace-navigation：四工作区 × 组 × 页面（阶段 5）', (
  * `icon` 存的是组件 `displayName`（快照是 JSON，不能存组件引用），因此下面 icon 对比时
  * 两边都归一到字符串。快照只能由「删旧真源前的 HEAD」重生成，**不得手改**。
  */
+
+describe('activeInstanceIdFromPath', () => {
+  it('仅解析 /instances/<数字 id> 及其子路径', () => {
+    expect(activeInstanceIdFromPath('/instances/7')).toBe(7)
+    expect(activeInstanceIdFromPath('/instances/42/files')).toBe(42)
+    expect(activeInstanceIdFromPath('/instances/100/')).toBe(100)
+    expect(activeInstanceIdFromPath('/instances/new')).toBeNull()
+    expect(activeInstanceIdFromPath('/instances/abc')).toBeNull()
+    expect(activeInstanceIdFromPath('/instances/0')).toBeNull()
+    expect(activeInstanceIdFromPath('/instances/7abc')).toBeNull()
+    expect(activeInstanceIdFromPath('/instances')).toBeNull()
+    expect(activeInstanceIdFromPath('/nodes/7')).toBeNull()
+  })
+})

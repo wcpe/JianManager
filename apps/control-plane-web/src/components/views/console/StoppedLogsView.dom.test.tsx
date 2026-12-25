@@ -27,6 +27,15 @@ void testI18n.use(initReactI18next).init({
           viewFullHistory: '查看完整历史',
           noHistoryLogs: '暂无历史日志',
           consoleCopyNothing: '没有可复制的内容',
+          historyStale: '仍显示上次成功加载的旧行，本次未刷新',
+          historyNotLoaded: '尚未获取历史日志；查询失败不代表没有日志',
+        },
+        logsFederation: {
+          viewState: {
+            partial: '结果不完整，以下为已取到的日志',
+            engine_not_ready: '日志查询服务未启用，暂无可用日志',
+          },
+          action: { retry: '重试' },
         },
       },
     },
@@ -88,12 +97,24 @@ describe('StoppedLogsView（停机日志回放受控视图）', () => {
     expect(screen.getByText('暂无历史日志')).toBeInTheDocument()
   })
 
+  it('覆盖不完整时明确展示提示，不把已有行当成完整结果。', () => {
+    renderView({ noticeKey: 'logsFederation.viewState.partial' })
+    expect(screen.getByRole('status')).toHaveTextContent('结果不完整')
+    expect(screen.getByText('hello')).toBeInTheDocument()
+  })
+
+  it('联邦未就绪时显示明确状态，而不是空日志文案。', () => {
+    renderView({ entries: [], errorKey: 'logsFederation.viewState.engine_not_ready' })
+    expect(screen.getByRole('alert')).toHaveTextContent('日志查询服务未启用')
+    expect(screen.queryByText('暂无历史日志')).not.toBeInTheDocument()
+  })
+
   it('级别着色：error 红、warn 琥珀，info 不着色。', () => {
     renderView({
       entries: [entry({ id: 1, level: 'error', message: 'boom' }), entry({ id: 2, level: 'warn', message: 'careful' })],
     })
-    expect(screen.getByText('boom').className).toContain('text-red-400')
-    expect(screen.getByText('careful').className).toContain('text-amber-400')
+    expect(screen.getByText('boom').className).toContain('text-[var(--terminal-error)]')
+    expect(screen.getByText('careful').className).toContain('text-[var(--terminal-warning)]')
   })
 
   it('「查看完整历史」经注入的 renderLink 渲染（包内不依赖路由）。', () => {

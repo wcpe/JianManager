@@ -132,17 +132,18 @@ describe('ConsoleCommandBar 输入法组合期（spec §2.3：中文输入无乱
 })
 
 describe('ConsoleCommandBar readline 惯用键', () => {
-  it('Ctrl+A 移到行首、Ctrl+E 移到行尾（非浏览器默认的全选/无动作）', async () => {
+  it('Ctrl/Cmd+A 全选输入内容，Ctrl+E 移到行尾', async () => {
     const user = userEvent.setup()
     const { input } = setup()
     await user.type(input, 'gamemode creative')
 
     fireEvent.keyDown(input, { key: 'a', ctrlKey: true })
     expect(input.selectionStart).toBe(0)
-    expect(input.selectionEnd).toBe(0)
+    expect(input.selectionEnd).toBe('gamemode creative'.length)
 
     fireEvent.keyDown(input, { key: 'e', ctrlKey: true })
     expect(input.selectionStart).toBe('gamemode creative'.length)
+    expect(input.selectionEnd).toBe('gamemode creative'.length)
   })
 
   it('Ctrl+U 删到行首（只删光标之前）', async () => {

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
+import { ansiPlainText } from './console-ansi'
 import type { LogLine } from './console-log-line'
 
 /** 
@@ -71,6 +72,47 @@ export function linesInRange(lines: readonly LogLine[], range: SeqRange | null |
 export function selectionText(lines: readonly LogLine[], range: SeqRange | null | undefined): string {
   return linesInRange(lines, range)
     .map((line) => line.raw)
+    .join('\n')
+}
+
+/** 矩形选区的列区间（闭区间，端点可逆序）。 */
+export interface ColumnRange {
+  anchor: number
+  head: number
+}
+
+/** Alt/Option 矩形选区：行端点用 seq，列端点用等宽字符列。 */
+export interface RectangularSelection {
+  anchorSeq: number
+  headSeq: number
+  anchorColumn: number
+  headColumn: number
+}
+
+/** 规范化矩形选区的列边界。 */
+export function columnRangeBounds(range: ColumnRange): { start: number; end: number } {
+  return range.anchor <= range.head
+    ? { start: range.anchor, end: range.head }
+    : { start: range.head, end: range.anchor }
+}
+
+/** 矩形选区的文本：按行输出列范围，短行按空串补齐，不读取 DOM。 */
+export function rectangularSelectionText(
+  lines: readonly LogLine[],
+  selection: RectangularSelection | null | undefined,
+): string {
+  if (!selection) return ''
+  const { start: startSeq, end: endSeq } = seqRangeBounds({
+    anchor: selection.anchorSeq,
+    head: selection.headSeq,
+  })
+  const { start: startColumn, end: endColumn } = columnRangeBounds({
+    anchor: selection.anchorColumn,
+    head: selection.headColumn,
+  })
+  return lines
+    .filter((line) => line.seq >= startSeq && line.seq <= endSeq)
+    .map((line) => ansiPlainText(line.raw).plain.slice(startColumn, endColumn + 1))
     .join('\n')
 }
 

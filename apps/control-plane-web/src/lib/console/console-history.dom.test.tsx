@@ -107,14 +107,13 @@ describe('控制台游标回溯', () => {
     ])
   })
 
-  it('串行请求游标页、把倒序 DB 结果 prepend 为正序，且固定会话接缝', async () => {
+  it('首次挂载自动加载最新一页，倒序结果转换为正序且固定会话接缝', async () => {
     mockedGet.mockResolvedValueOnce(fedPage([
       row(3, '2026-08-27T00:00:03Z', 'newer'),
       row(2, '2026-08-27T00:00:02Z', 'older'),
     ], 'cursor-2'))
     const { result } = renderHook(() => useConsoleHistory({ instanceId: 7, anchorTime: '2026-08-27T00:00:04Z' }))
 
-    act(() => result.current.loadEarlier())
     await waitFor(() => expect(result.current.rowCount).toBe(2))
 
     expect(pageParams()).toMatchObject({
@@ -127,6 +126,71 @@ describe('控制台游标回溯', () => {
     expect(result.current.lines.map((line) => line.raw)).toEqual(['older', 'newer'])
     expect(result.current.oldestTime).toBe('2026-08-27T00:00:02Z')
     expect(result.current.exhausted).toBe(false)
+  })
+
+  it('挂载时锚点未就绪：后续带 cursor 翻页复用首次 to，避免服务端视图校验 409', async () => {
+    mockedGet
+      .mockResolvedValueOnce(fedPage([
+        row(3, '2026-08-27T00:00:03Z', 'newer'),
+        row(2, '2026-08-27T00:00:02Z', 'older'),
+      ], 'cursor-2'))
+      .mockResolvedValueOnce(fedPage([row(1, '2026-08-27T00:00:01Z', 'oldest')], null))
+    const { result, rerender } = renderHook(
+      (props: { instanceId: number; anchorTime?: string }) => useConsoleHistory(props),
+      { initialProps: { instanceId: 7 } },
+    )
+    await waitFor(() => expect(result.current.rowCount).toBe(2))
+    const firstTo = pageParams(0).to as string
+    expect(typeof firstTo).toBe('string')
+
+    // 会话建立后锚点才出现：首屏视图已用 firstTo 创建，继续翻页不得改写 to。
+    rerender({ instanceId: 7, anchorTime: '2026-08-27T00:00:04Z' })
+    act(() => result.current.loadEarlier())
+    await waitFor(() => expect(result.current.rowCount).toBe(3))
+
+    expect(pageParams(1)).toMatchObject({ cursor: 'cursor-2', to: firstTo })
+  })
+
+  it('空游标回退时间窗后拿到的 cursor：承接请求复用该时间窗的 to，而非最初 to', async () => {
+    const partial = (rows: LogEntry[], cursor: string | null) => ({
+      data: {
+        items: rows.map((r) => ({ message: r.message, event_time_utc: r.time, level: r.level })),
+        next_cursor: cursor ?? '',
+        exhausted: false,
+        coverage: { complete: false, partial_reasons: ['PAGE_RETRY_REQUIRED'] },
+        notes: ['PAGE_RETRY_REQUIRED'],
+      },
+    })
+    mockedGet
+      // 首次无 cursor 查询：有行但游标为空且未到最早，时间窗上界随最早行推进
+      .mockResolvedValueOnce(partial([row(2, '2026-08-27T00:00:02Z', 'newest')], null) as never)
+      // 第二次无 cursor、用更早时间窗回退，返回一个新视图的 cursor
+      .mockResolvedValueOnce(partial([row(1, '2026-08-27T00:00:01Z', 'older')], 'cursor-from-fallback') as never)
+      .mockResolvedValueOnce(fedPage([row(0, '2026-08-27T00:00:00Z', 'oldest')], null))
+    const { result } = renderHook(() => useConsoleHistory({ instanceId: 7 }))
+    await waitFor(() => expect(result.current.rowCount).toBe(1))
+
+    act(() => result.current.loadEarlier())
+    await waitFor(() => expect(result.current.rowCount).toBe(2))
+    const fallbackTo = pageParams(1).to
+    expect(pageParams(1).cursor).toBeUndefined()
+    expect(typeof fallbackTo).toBe('string')
+    expect(fallbackTo).not.toBe(pageParams(0).to)
+
+    act(() => result.current.loadEarlier())
+    await waitFor(() => expect(result.current.rowCount).toBe(3))
+    expect(pageParams(2)).toMatchObject({ cursor: 'cursor-from-fallback', to: fallbackTo })
+  })
+
+  it('取页失败时保留服务端原因与状态码，供横幅展示排查', async () => {
+    mockedGet.mockRejectedValueOnce({
+      message: 'Request failed with status code 409',
+      response: { status: 409, data: { message: 'cursor view mismatch' } },
+    })
+    const { result } = renderHook(() => useConsoleHistory({ instanceId: 7, anchorTime: '2026-08-27T00:00:04Z' }))
+    await waitFor(() => expect(result.current.error).toBeTruthy())
+    expect(result.current.error).toContain('HTTP 409')
+    expect(result.current.error).toContain('cursor view mismatch')
   })
 
   it('滚动抖动同时触发时只发一个请求，末页明确结束', async () => {
@@ -156,6 +220,7 @@ describe('控制台游标回溯', () => {
       ], 'cursor-2'))
       .mockResolvedValueOnce(fedPage([row(1, '2026-08-27T00:00:01Z', 'first')], null))
     const { result } = renderHook(() => useConsoleHistory({ instanceId: 7, anchorTime: '2026-08-27T00:00:04Z' }))
+    await waitFor(() => expect(result.current.rowCount).toBe(2))
 
     let outcome: string | undefined
     await act(async () => {
@@ -198,6 +263,55 @@ describe('控制台游标回溯', () => {
       cursor: 'cursor-2',
     })
     expect(result.current.lines.map((line) => line.raw)).toEqual(['oldest', 'older', 'newer'])
+  })
+
+  it('空游标且服务端未到最早时用时间窗继续向前回溯，不误报失败或已最早', async () => {
+    const partialPage = (rows: LogEntry[]) => ({
+      data: {
+        items: rows.map((r) => ({ message: r.message, event_time_utc: r.time, level: r.level })),
+        next_cursor: '',
+        exhausted: false,
+        coverage: { complete: false, partial_reasons: ['PAGE_RETRY_REQUIRED', 'RANGE_UNAVAILABLE'] },
+        notes: ['PAGE_RETRY_REQUIRED'],
+      },
+    })
+    mockedGet
+      .mockResolvedValueOnce(partialPage([
+        row(3, '2026-08-27T00:00:03Z', 'newer'),
+        row(2, '2026-08-27T00:00:02Z', 'older'),
+      ]) as never)
+      .mockResolvedValueOnce(partialPage([row(1, '2026-08-27T00:00:01Z', 'oldest')]) as never)
+    const { result } = renderHook(() => useConsoleHistory({ instanceId: 7, anchorTime: '2026-08-27T00:00:04Z' }))
+    await waitFor(() => expect(result.current.rowCount).toBe(2))
+    expect(result.current.exhausted).toBe(false)
+    expect(result.current.error).toBeNull()
+
+    await act(async () => result.current.loadEarlier())
+    await waitFor(() => expect(result.current.rowCount).toBe(3))
+    expect(pageParams(1).cursor).toBeUndefined()
+    expect(pageParams(1).to).toBe('2026-08-27T00:00:01.999Z')
+    expect(result.current.lines.map((line) => line.raw)).toEqual(['oldest', 'older', 'newer'])
+  })
+
+  it('回溯请求失败后保留已加载行，重试用原游标继续并清除错误', async () => {
+    mockedGet
+      .mockResolvedValueOnce(fedPage([
+        row(3, '2026-08-27T00:00:03Z', 'newer'),
+        row(2, '2026-08-27T00:00:02Z', 'older'),
+      ], 'cursor-2') as never)
+      .mockRejectedValueOnce(new Error('network down'))
+      .mockResolvedValueOnce(fedPage([row(1, '2026-08-27T00:00:01Z', 'oldest')], null) as never)
+    const { result } = renderHook(() => useConsoleHistory({ instanceId: 7, anchorTime: '2026-08-27T00:00:04Z' }))
+    await waitFor(() => expect(result.current.rowCount).toBe(2))
+
+    await act(async () => result.current.loadEarlier())
+    await waitFor(() => expect(result.current.error).toBe('network down'))
+    expect(result.current.rowCount).toBe(2)
+
+    await act(async () => result.current.loadEarlier())
+    await waitFor(() => expect(result.current.rowCount).toBe(3))
+    expect(result.current.error).toBeNull()
+    expect(pageParams(2).cursor).toBe('cursor-2')
   })
 
   it('实例切换仍重置：已加载行清空，下一次取页用新实例与全新游标', async () => {
