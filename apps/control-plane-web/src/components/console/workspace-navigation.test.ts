@@ -70,6 +70,7 @@ const POST_FREEZE_NAV_ENTRIES: CollectedEntry[] = [
   { to: '/gitops/source', labelKey: 'nav.gitHubSource', perm: [] },
   { to: '/gitops/workspaces', labelKey: 'nav.gitOpsWorkspace', perm: 'workspace.read' },
   { to: '/gitops/imports', labelKey: 'nav.gitOpsImport', perm: 'workspace.read' },
+  { to: '/gitops/deliveries', labelKey: 'nav.gitOpsDeliveries', perm: 'release.read' },
 ]
 /** 冻结后新增的导航目的地路径集合。 */
 const POST_FREEZE_NAV_PATHS = new Set(POST_FREEZE_NAV_ENTRIES.map((e) => e.to))
@@ -298,6 +299,7 @@ describe('workspace-navigation：四工作区 × 组 × 页面（阶段 5）', (
               '/gitops/source',
               '/gitops/workspaces',
               '/gitops/imports',
+              '/gitops/deliveries',
               '/config-baselines',
               '/config-files',
               '/config-adopt',
@@ -370,7 +372,7 @@ describe('workspace-navigation：四工作区 × 组 × 页面（阶段 5）', (
     expect(flatWorkspaceItems(new Set(['instance.read', 'workspace.write']), false)).not.toContainEqual(imports)
   })
 
-  it('登记条数对账 CSV：53 条进工作区 + 3 条认证页 = 56；三层结构无 sections', () => {
+  it('登记条数对账 CSV：54 条进工作区 + 3 条认证页 = 57；三层结构无 sections', () => {
     // 三层结构：工作区 → 组 → 页面；组是容器（无自身 to、无二级 sections）
     expect(WORKSPACE_GROUP_LIST.every((g) => g.to === undefined)).toBe(true)
     expect(WORKSPACE_GROUP_LIST.every((g) => g.sections === undefined)).toBe(true)
@@ -381,7 +383,7 @@ describe('workspace-navigation：四工作区 × 组 × 页面（阶段 5）', (
       WORKSPACES.map((w) => [w.key, w.groups.length, w.groups.reduce((n, g) => n + (g.children?.length ?? 0), 0)]),
     ).toEqual([
       ['ops', 3, 11],
-      ['observability', 3, 16],
+      ['observability', 3, 17],
       ['operation', 2, 6],
       ['platform', 5, 20],
     ])
@@ -402,8 +404,8 @@ describe('workspace-navigation：四工作区 × 组 × 页面（阶段 5）', (
       '四类路径互不相交且覆盖全部登记项',
     ).toBe(allPaths.length)
 
-    // 56 = 48 导航（41 旧 + 3 自助入口 + 4 冻结后新增） + 5 子路由 + 3 认证页
-    expect(allPaths.length + AUTH_ROUTE_PATHS.length).toBe(56)
+    // 57 = 49 导航（41 旧 + 3 自助入口 + 5 冻结后新增） + 5 子路由 + 3 认证页
+    expect(allPaths.length + AUTH_ROUTE_PATHS.length).toBe(57)
 
     // 组 key 全局唯一（折叠态 / 图标映射按 key 记账）
     const groupKeys = WORKSPACE_GROUP_LIST.map((g) => g.key)

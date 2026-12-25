@@ -8,6 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
 )
 
@@ -27,8 +28,11 @@ func (h *DeliveryHandler) RegisterRoutes(rg *gin.RouterGroup, read, write, recla
 	g.GET("/deliveries/:id", h.Get)
 	g.GET("/deliveries/:id/targets", h.Targets)
 	g.GET("/deliveries/:id/steps", h.Steps)
+	g.GET("/deliveries/:id/events", h.Events)
+	g.GET("/reclaims/:id", h.Reclaim)
 	if write != nil {
 		g.POST("/deliveries", write, h.Create)
+		g.POST("/deliveries/:id/approve", write, h.Approve)
 		g.POST("/deliveries/:id/pause", write, h.Pause)
 		g.POST("/deliveries/:id/resume", write, h.Resume)
 	}
@@ -67,7 +71,66 @@ func (h *DeliveryHandler) Create(c *gin.Context) {
 	if reused {
 		status = http.StatusOK
 	}
+	if !reused && row.State == model.DeliveryBatchPending {
+		go func(id uint) {
+			if err := h.svc.Execute(id); err != nil {
+				// 失败已写入目标和事件状态，HTTP 请求不能伪造成功。
+			}
+		}(row.ID)
+	}
 	c.JSON(status, row)
+}
+
+func (h *DeliveryHandler) Approve(c *gin.Context) {
+	id, ok := parseDeliveryID(c)
+	if !ok {
+		return
+	}
+	var body struct {
+		Revision uint64 `json:"revision"`
+		Comment  string `json:"comment"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST"})
+		return
+	}
+	row, err := h.svc.Approve(id, body.Revision, body.Comment, currentUserID(c))
+	if err != nil {
+		h.err(c, err)
+		return
+	}
+	go func() { _ = h.svc.Execute(id) }()
+	c.JSON(http.StatusOK, row)
+}
+
+func (h *DeliveryHandler) Events(c *gin.Context) {
+	id, ok := parseDeliveryID(c)
+	if !ok {
+		return
+	}
+	rows, next, err := h.svc.Events(id, c.Query("cursor"), deliveryQueryInt(c, "limit", 50))
+	if err != nil {
+		h.err(c, err)
+		return
+	}
+	var cursor any
+	if next != "" {
+		cursor = next
+	}
+	c.JSON(http.StatusOK, gin.H{"items": rows, "nextCursor": cursor})
+}
+
+func (h *DeliveryHandler) Reclaim(c *gin.Context) {
+	id, ok := parseDeliveryID(c)
+	if !ok {
+		return
+	}
+	row, err := h.svc.Reclaim(id)
+	if err != nil {
+		h.err(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, row)
 }
 
 func (h *DeliveryHandler) Get(c *gin.Context) {
@@ -239,6 +302,21 @@ func (h *DeliveryHandler) err(c *gin.Context, err error) {
 	case errors.Is(err, service.ErrDeliveryReclaimNotEligible):
 		status = http.StatusUnprocessableEntity
 		code = "RECLAIM_NOT_ELIGIBLE"
+	case errors.Is(err, service.ErrDeliveryManifestNotFound):
+		status = http.StatusNotFound
+		code = "NOT_FOUND"
+	case errors.Is(err, service.ErrDeliveryManifestChanged):
+		status = http.StatusConflict
+		code = "MANIFEST_CHANGED"
+	case errors.Is(err, service.ErrDeliveryApprovalRequired):
+		status = http.StatusConflict
+		code = "APPROVAL_REQUIRED"
+	case errors.Is(err, service.ErrDeliveryApprovalStale):
+		status = http.StatusConflict
+		code = "APPROVAL_STALE"
+	case errors.Is(err, service.ErrDeliveryExecutionMissing):
+		status = http.StatusBadGateway
+		code = "WORKER_UNAVAILABLE"
 	}
 	c.JSON(status, gin.H{"error": code, "message": strings.TrimSpace(err.Error())})
 }

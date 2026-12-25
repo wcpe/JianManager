@@ -39,6 +39,7 @@ const InstanceWizardPage = lazy(ROUTE_CHUNKS['/instances/new'])
 const GitHubSourcePage = lazy(ROUTE_CHUNKS['/gitops/source'])
 const GitOpsWorkspacePage = lazy(ROUTE_CHUNKS['/gitops/workspaces'])
 const GitOpsImportPage = lazy(ROUTE_CHUNKS['/gitops/imports'])
+const GitOpsDeliveriesPage = lazy(ROUTE_CHUNKS['/gitops/deliveries'])
 const ConfigBaselinesPage = lazy(ROUTE_CHUNKS['/config-baselines'])
 const ConfigFilesPage = lazy(ROUTE_CHUNKS['/config-files'])
 const ConfigFileDetailPage = lazy(ROUTE_CHUNKS['/config-files/:id'])
@@ -229,6 +230,8 @@ export default function Workspace() {
             <Route path="gitops/source" element={<GitHubSourcePage />} />
             <Route path="gitops/workspaces" element={<GitOpsWorkspacePage />} />
             <Route path="gitops/imports" element={<GitOpsImportPage />} />
+            <Route path="gitops/deliveries" element={<GitOpsDeliveriesPage />} />
+            <Route path="gitops/deliveries/:id" element={<GitOpsDeliveriesPage />} />
             {/* 配置基线：集群级配置模板下发/漂移检测/一键收敛。 */}
             <Route path="config-baselines" element={<ConfigBaselinesPage />} />
             {/* 分层配置：配置文件列表 → 层版本编辑 + 有效值预览。

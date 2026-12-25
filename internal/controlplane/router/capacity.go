@@ -36,6 +36,43 @@ func (h *CapacityHandler) Create(c *gin.Context) {
 	c.JSON(http.StatusAccepted, gin.H{"runId": run.RunID, "taskId": run.TaskID})
 }
 
+// Preview 返回逻辑实例配置预览和 P6 分批清单，不创建真实 Worker 或游戏进程。
+func (h *CapacityHandler) Preview(c *gin.Context) {
+	var req service.CreateCapacityRunRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		capacityError(c, service.ErrCapacityRunInvalid)
+		return
+	}
+	manifest, err := h.svc.Preview(req)
+	if err != nil {
+		capacityError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, manifest)
+}
+
+// InvalidateCache 使逻辑配置预览缓存失效。
+func (h *CapacityHandler) InvalidateCache(c *gin.Context) {
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	if err := bindOptionalJSON(c, &req); err != nil {
+		capacityError(c, service.ErrCapacityRunInvalid)
+		return
+	}
+	c.JSON(http.StatusOK, h.svc.InvalidateCache(strings.TrimSpace(req.Reason)))
+}
+
+// Resume 从终态运行中续跑未成功的逻辑实例。
+func (h *CapacityHandler) Resume(c *gin.Context) {
+	run, _, err := h.svc.Resume(c.Param("id"), currentUserID(c))
+	if err != nil {
+		capacityError(c, err)
+		return
+	}
+	c.JSON(http.StatusAccepted, gin.H{"runId": run.RunID, "taskId": run.TaskID})
+}
+
 // List 列出容量运行。
 func (h *CapacityHandler) List(c *gin.Context) {
 	res, err := h.svc.List(service.CapacityRunListQuery{State: c.Query("state"), Page: parseQueryInt(c, "page", 1), PageSize: parseQueryInt(c, "pageSize", 20)})
@@ -110,12 +147,15 @@ func (h *CapacityHandler) Report(c *gin.Context) {
 
 // RegisterRoutes 注册容量基线路由。
 func (h *CapacityHandler) RegisterRoutes(read, write *gin.RouterGroup) {
+	read.POST("/gitops/capacity/preview", h.Preview)
 	read.GET("/gitops/capacity/runs", h.List)
 	read.GET("/gitops/capacity/runs/:id", h.Get)
 	read.GET("/gitops/capacity/runs/:id/metrics", h.Metrics)
 	read.GET("/gitops/capacity/runs/:id/report", h.Report)
 	write.POST("/gitops/capacity/runs", h.Create)
 	write.POST("/gitops/capacity/runs/:id/cancel", h.Cancel)
+	write.POST("/gitops/capacity/runs/:id/resume", h.Resume)
+	write.POST("/gitops/capacity/cache/invalidate", h.InvalidateCache)
 }
 
 func capacityError(c *gin.Context, err error) {

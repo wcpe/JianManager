@@ -1,17 +1,22 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
+	cpgrpc "github.com/wcpe/JianManager/internal/controlplane/grpc"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/proto/workerpb"
 )
 
 var (
@@ -21,15 +26,57 @@ var (
 	ErrRestorePreflightExpired = errors.New("恢复预检已过期")
 	ErrRestoreRunNotCancelable = errors.New("恢复任务不可取消")
 	ErrRestoreRunNotRetryable  = errors.New("恢复任务不可重试")
+	ErrRestoreInProgress       = errors.New("恢复任务正在执行")
 )
 
 type WorldRestoreService struct {
-	db    *gorm.DB
-	tasks *TaskService
+	db      *gorm.DB
+	tasks   *TaskService
+	pool    *cpgrpc.ClientPool
+	ctx     context.Context
+	stop    context.CancelFunc
+	mu      sync.Mutex
+	wg      sync.WaitGroup
+	cancels map[string]context.CancelFunc
 }
 
-func NewWorldRestoreService(db *gorm.DB, tasks *TaskService) *WorldRestoreService {
-	return &WorldRestoreService{db: db, tasks: tasks}
+func NewWorldRestoreService(db *gorm.DB, tasks *TaskService, pools ...*cpgrpc.ClientPool) *WorldRestoreService {
+	ctx, stop := context.WithCancel(context.Background())
+	var pool *cpgrpc.ClientPool
+	if len(pools) > 0 {
+		pool = pools[0]
+	}
+	return &WorldRestoreService{db: db, tasks: tasks, pool: pool, ctx: ctx, stop: stop, cancels: make(map[string]context.CancelFunc)}
+}
+
+// Recover 回收上次控制面进程遗留的恢复任务；恢复不会自动重放，避免重复写入隔离目录。
+func (s *WorldRestoreService) Recover() error {
+	var runs []model.WorldRestoreRun
+	if err := s.db.Where("state IN ?", []string{"pending", "validating", "restoring", "trial_starting"}).Find(&runs).Error; err != nil {
+		return err
+	}
+	for i := range runs {
+		now := time.Now().UTC()
+		if err := s.db.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Model(&model.WorldRestoreRun{}).Where("run_id = ?", runs[i].RunID).Updates(map[string]any{"state": "failed", "error_code": "INTERRUPTED", "finished_at": &now}).Error; err != nil {
+				return err
+			}
+			return tx.Model(&model.Task{}).Where("task_id = ?", runs[i].TaskID).Updates(map[string]any{"state": model.TaskStateFailed, "error": "INTERRUPTED"}).Error
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *WorldRestoreService) Stop() {
+	s.stop()
+	s.mu.Lock()
+	for _, cancel := range s.cancels {
+		cancel()
+	}
+	s.mu.Unlock()
+	s.wg.Wait()
 }
 
 type WorldRestoreSnapshot struct {
@@ -178,7 +225,7 @@ func (s *WorldRestoreService) Start(instanceID, actor uint, in WorldRestoreReque
 		return nil, err
 	}
 	if active > 0 {
-		return nil, ErrRestoreRunNotRetryable
+		return nil, ErrRestoreInProgress
 	}
 	taskID := uuid.NewString()
 	runID := uuid.NewString()
@@ -197,7 +244,129 @@ func (s *WorldRestoreService) Start(instanceID, actor uint, in WorldRestoreReque
 	if err != nil {
 		return nil, err
 	}
+	s.runAsync(run.RunID)
 	return restoreTicket(run), nil
+}
+
+func (s *WorldRestoreService) runAsync(runID string) {
+	ctx, cancel := context.WithCancel(s.ctx)
+	s.mu.Lock()
+	s.cancels[runID] = cancel
+	s.wg.Add(1)
+	s.mu.Unlock()
+	go func() {
+		defer s.wg.Done()
+		defer func() { s.mu.Lock(); delete(s.cancels, runID); s.mu.Unlock(); cancel() }()
+		s.execute(ctx, runID)
+	}()
+}
+
+func (s *WorldRestoreService) execute(ctx context.Context, runID string) {
+	var run model.WorldRestoreRun
+	if err := s.db.Where("run_id = ?", runID).First(&run).Error; err != nil {
+		return
+	}
+	if err := s.db.Model(&model.WorldRestoreRun{}).Where("run_id = ? AND state = ?", runID, "pending").Update("state", "validating").Error; err != nil {
+		return
+	}
+	_ = s.tasks.MarkRunning(run.TaskID)
+	s.tasks.SetStage(run.TaskID, 10, "校验快照、路径与恢复渠道")
+	count, bytes, code := s.dispatch(ctx, &run)
+	if ctx.Err() != nil {
+		var current model.WorldRestoreRun
+		if s.db.Where("run_id = ?", runID).First(&current).Error == nil && current.State == "cancelled" {
+			return
+		}
+		code = "INTERRUPTED"
+	}
+	now := time.Now().UTC()
+	state := "succeeded"
+	if code != "" {
+		state = "failed"
+	}
+	updates := map[string]any{"state": state, "integrity_state": map[bool]string{true: "verified", false: "failed"}[code == ""], "finished_at": &now}
+	if code != "" {
+		updates["error_code"] = code
+	}
+	updates["started_at"] = &now
+	if count > 0 {
+		updates["file_count"] = count
+	}
+	if bytes > 0 {
+		updates["total_bytes"] = bytes
+	}
+	if err := s.db.Transaction(func(tx *gorm.DB) error {
+		return tx.Model(&model.WorldRestoreRun{}).Where("run_id = ? AND state <> ?", runID, "cancelled").Updates(updates).Error
+	}); err != nil {
+		slog.Warn("世界恢复结果写入失败", "runId", runID, "error", err)
+		return
+	}
+	if state == "succeeded" {
+		_ = s.tasks.MarkSucceeded(run.TaskID, fmt.Sprintf(`{"runId":%q}`, run.RunID))
+	} else {
+		_ = s.tasks.MarkFailed(run.TaskID, code)
+	}
+}
+
+func (s *WorldRestoreService) dispatch(ctx context.Context, run *model.WorldRestoreRun) (int64, int64, string) {
+	if s.pool == nil {
+		return 0, 0, "WORKER_UNAVAILABLE"
+	}
+	var inst model.Instance
+	if err := s.db.Where("id = ?", run.InstanceID).First(&inst).Error; err != nil {
+		return 0, 0, "NOT_FOUND"
+	}
+	var node model.Node
+	if err := s.db.Select("uuid").Where("id = ?", inst.NodeID).First(&node).Error; err != nil {
+		return 0, 0, "WORKER_UNAVAILABLE"
+	}
+	client, ok := s.pool.Get(node.UUID)
+	if !ok || client == nil || client.Worker == nil {
+		return 0, 0, "WORKER_UNAVAILABLE"
+	}
+	var policy model.WorldBackupPolicy
+	if err := s.db.Where("instance_id = ?", run.InstanceID).First(&policy).Error; err != nil {
+		return 0, 0, "INVALID_POLICY"
+	}
+	var backup model.WorldBackupRun
+	if err := s.db.Where("instance_id = ? AND snapshot_id = ? AND state = ? AND removed_at IS NULL", run.InstanceID, run.SnapshotID, "succeeded").Order("created_at DESC").First(&backup).Error; err != nil {
+		return 0, 0, "SNAPSHOT_NOT_FOUND"
+	}
+	storage, location, err := (worldBackupStore{db: s.db}).worldStorage(&policy, inst.UUID)
+	if err != nil || location != backup.Location {
+		return 0, 0, "REPOSITORY_MISMATCH"
+	}
+	spec, err := resolveBackupStorageSpec(storage)
+	if err != nil {
+		return 0, 0, "AUTH_FAILED"
+	}
+	password, err := resolveEnvRef("${" + policy.PasswordEnv + "}")
+	if err != nil || strings.TrimSpace(password) == "" {
+		return 0, 0, "AUTH_FAILED"
+	}
+	var pf model.WorldRestorePreflight
+	if err := s.db.Where("preflight_id = ?", run.PreflightID).First(&pf).Error; err != nil {
+		return 0, 0, "INVALID_REQUEST"
+	}
+	_ = s.db.Model(&model.WorldRestoreRun{}).Where("run_id = ? AND state = ?", run.RunID, "validating").Update("state", "restoring").Error
+	s.tasks.SetStage(run.TaskID, 40, "Worker 正在恢复到隔离目录并校验完整性")
+	resp, err := client.Worker.CreateWorldBackup(ctx, &workerpb.CreateWorldBackupRequest{InstanceUuid: inst.UUID, RunId: "restore-" + run.TargetID, WorldDirs: pf.WorldDirs, PluginDirs: pf.PluginDirs, Storage: spec, Password: password, ExpectedRepositoryId: backup.RepositoryID, KnownSnapshotIds: []string{run.SnapshotID}, KeepLast: 0})
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return 0, 0, "INTERRUPTED"
+		}
+		return 0, 0, "WORKER_UNAVAILABLE"
+	}
+	if resp == nil || !resp.Success {
+		if resp == nil {
+			return 0, 0, "INTEGRITY_FAILED"
+		}
+		return 0, 0, resp.ErrorCode
+	}
+	if resp.RepositoryId != backup.RepositoryID || resp.SnapshotId != run.SnapshotID || resp.FileCount <= 0 || resp.TotalBytes < 0 {
+		return 0, 0, "INTEGRITY_FAILED"
+	}
+	return resp.FileCount, resp.TotalBytes, ""
 }
 
 func restoreTicket(run *model.WorldRestoreRun) *WorldRestoreTicket {
@@ -240,15 +409,21 @@ func (s *WorldRestoreService) Cancel(instanceID uint, runID string) error {
 	if err := s.db.Where("instance_id = ? AND run_id = ?", instanceID, runID).First(&run).Error; err != nil {
 		return err
 	}
-	if run.State != "pending" && run.State != "running" {
+	if run.State != "pending" && run.State != "validating" && run.State != "restoring" && run.State != "trial_starting" {
 		return ErrRestoreRunNotCancelable
 	}
 	now := time.Now().UTC()
+	s.mu.Lock()
+	cancel := s.cancels[runID]
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 	return s.db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&run).Updates(map[string]any{"state": "cancelled", "error_code": "CANCELLED", "finished_at": &now}).Error; err != nil {
+		if err := tx.Model(&run).Where("state IN ?", []string{"pending", "validating", "restoring", "trial_starting"}).Updates(map[string]any{"state": "cancelled", "error_code": "CANCELLED", "finished_at": &now}).Error; err != nil {
 			return err
 		}
-		return tx.Model(&model.Task{}).Where("task_id = ?", run.TaskID).Updates(map[string]any{"state": model.TaskStateCanceled}).Error
+		return tx.Model(&model.Task{}).Where("task_id = ?", run.TaskID).Updates(map[string]any{"state": model.TaskStateCanceled, "error": "CANCELLED"}).Error
 	})
 }
 

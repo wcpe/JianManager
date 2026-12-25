@@ -887,6 +887,10 @@ func main() {
 	approvalExec := service.NewApprovalExecutor(db, approvalSvc, taskSvc)
 	// P6 GitOps 交付看板：登记批次/目标/步骤并复用统一审批与任务中心。
 	deliverySvc := service.NewDeliveryService(db, taskSvc, approvalSvc)
+	deliverySvc.SetDevMode(cfg.Server.DevMode)
+	deliverySvc.SetAudit(auditSvc)
+	deliverySvc.SetFileAdapter(service.NewFileServiceDeliveryAdapter(fileSvc))
+	// 清单只保存摘要，正文必须由来源服务显式提供；未接入来源时执行会诚实失败，不伪造落盘。
 	// 执行前目标漂移校验：批准的是「那一刻的那件事」，
 	// 从批准到执行之间目标被改过（改名 / 换节点 / 换二进制等都会推进 updated_at），
 	// 就不能把批准人的授权挪用去执行另一件事。此前 SetTargetVerifier 只有定义、
@@ -919,7 +923,11 @@ func main() {
 	cloneSvc.SetTaskService(taskSvc)
 	backupSvc.SetTaskService(taskSvc)
 	worldBackupSvc := service.NewWorldBackupService(db, pool, taskSvc)
-	worldRestoreSvc := service.NewWorldRestoreService(db, taskSvc)
+	worldRestoreSvc := service.NewWorldRestoreService(db, taskSvc, pool)
+	if err := worldRestoreSvc.Recover(); err != nil {
+		slog.Warn("世界恢复未能回收中断任务", "error", err)
+	}
+	defer worldRestoreSvc.Stop()
 	worldBackupSvc.SetFailureHook(alertTriggers.OnWorldBackupFailed)
 	if err := worldBackupSvc.Start(); err != nil {
 		slog.Error("世界备份未能回收中断任务，停用该能力", "error", err)

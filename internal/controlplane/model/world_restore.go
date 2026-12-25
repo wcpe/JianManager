@@ -37,6 +37,8 @@ type WorldRestoreRun struct {
 	State          string     `gorm:"type:varchar(24);not null;index" json:"state"`
 	IntegrityState string     `gorm:"type:varchar(24);not null" json:"integrityState"`
 	TrialState     string     `gorm:"type:varchar(24);not null" json:"trialState"`
+	FileCount      int64      `gorm:"not null;default:0" json:"fileCount"`
+	TotalBytes     int64      `gorm:"not null;default:0" json:"totalBytes"`
 	ErrorCode      string     `gorm:"type:varchar(64)" json:"errorCode,omitempty"`
 	StartedAt      *time.Time `json:"startedAt,omitempty"`
 	FinishedAt     *time.Time `json:"finishedAt,omitempty"`

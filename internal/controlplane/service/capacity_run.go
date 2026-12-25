@@ -30,11 +30,83 @@ var ErrCapacityRunTerminal = errors.New("容量运行已结束")
 // ErrCapacityRunInvalid 表示容量运行请求无效。
 var ErrCapacityRunInvalid = errors.New("容量运行请求无效")
 
+// ErrCapacityBudgetExceeded 表示容量运行超过显式资源预算。
+var ErrCapacityBudgetExceeded = errors.New("容量预算超限")
+
+// CapacityDimension 明确报告数据来源维度。
+type CapacityDimension string
+
+const (
+	CapacityDimensionLogical CapacityDimension = "logical"
+	CapacityDimensionReal    CapacityDimension = "real"
+)
+
 // CreateCapacityRunRequest 是逻辑容量运行创建请求。
 type CreateCapacityRunRequest struct {
 	LogicalInstances int            `json:"logicalInstances" binding:"required"`
 	Scenario         string         `json:"scenario" binding:"required"`
 	Parameters       map[string]any `json:"parameters"`
+}
+
+// CapacityBudget 是逻辑容量运行的显式资源上限。0 表示不限制。
+type CapacityBudget struct {
+	MaxMemoryBytes       uint64 `json:"maxMemoryBytes,omitempty"`
+	MaxQueries           int64  `json:"maxQueries,omitempty"`
+	MaxTransferBytes     int64  `json:"maxTransferBytes,omitempty"`
+	MaxQueueLength       int    `json:"maxQueueLength,omitempty"`
+	MaxWorkerConcurrency int    `json:"maxWorkerConcurrency,omitempty"`
+}
+
+// CapacityFixtureItem 是可重复的逻辑实例夹具条目，不表示真实游戏进程。
+type CapacityFixtureItem struct {
+	Index        int    `json:"index"`
+	InstanceKey  string `json:"instanceKey"`
+	BaselineID   string `json:"baselineId,omitempty"`
+	OverlayCount int    `json:"overlayCount"`
+	Drift        bool   `json:"drift"`
+	ConfigBytes  int64  `json:"configBytes"`
+}
+
+// CapacityBatch 是 P6 分批交付的逻辑批次清单。
+type CapacityBatch struct {
+	BatchNo   int                   `json:"batchNo"`
+	Items     []CapacityFixtureItem `json:"items"`
+	State     string                `json:"state"`
+	Succeeded int                   `json:"succeeded"`
+	Failed    int                   `json:"failed"`
+	Errors    []CapacityBatchError  `json:"errors,omitempty"`
+}
+
+// CapacityBatchError 保留单实例失败边界，失败不会污染同批其他实例。
+type CapacityBatchError struct {
+	Index  int    `json:"index"`
+	Reason string `json:"reason"`
+}
+
+// CapacityManifest 是配置预览和 P6 分批交付共用的不可变逻辑清单。
+type CapacityManifest struct {
+	Revision         string                `json:"revision"`
+	Dimension        string                `json:"dimension"`
+	LogicalInstances int                   `json:"logicalInstances"`
+	Items            []CapacityFixtureItem `json:"items"`
+	Batches          []CapacityBatch       `json:"batches"`
+	QueryCount       int64                 `json:"queryCount"`
+	TransferBytes    int64                 `json:"transferBytes"`
+	PeakMemoryBytes  uint64                `json:"peakMemoryBytes"`
+	CacheHit         bool                  `json:"cacheHit"`
+	CacheReason      string                `json:"cacheReason,omitempty"`
+	Budget           CapacityBudget        `json:"budget"`
+}
+
+// CapacityRealObservation 只读记录真实 Worker 观测，不创建或伪造游戏进程。
+type CapacityRealObservation struct {
+	Available   bool      `json:"available"`
+	Reason      string    `json:"reason,omitempty"`
+	WorkerIDs   []string  `json:"workerIds,omitempty"`
+	WorkerCount int       `json:"workerCount"`
+	Connected   int       `json:"connected"`
+	ObservedAt  time.Time `json:"observedAt"`
+	Source      string    `json:"source"`
 }
 
 // CapacityRunListQuery 是容量运行列表筛选参数。
@@ -59,23 +131,32 @@ type CapacityPercentiles struct {
 
 // CapacityMetrics 是逻辑容量指标响应。
 type CapacityMetrics struct {
-	RunID         string                       `json:"runId"`
-	Dimension     string                       `json:"dimension"`
-	Preview       CapacityPercentiles          `json:"preview"`
-	Throughput    CapacityPercentiles          `json:"throughput"`
-	Recovery      CapacityPercentiles          `json:"recovery"`
-	PeakMemory    uint64                       `json:"peakMemoryBytes"`
-	QueryCount    int64                        `json:"queryCount"`
-	TransferBytes int64                        `json:"transferBytes"`
-	ErrorCount    int                          `json:"errorCount"`
-	Samples       []model.CapacityMetricSample `json:"samples,omitempty"`
+	RunID              string                       `json:"runId"`
+	Dimension          string                       `json:"dimension"`
+	Preview            CapacityPercentiles          `json:"preview"`
+	Batch              CapacityPercentiles          `json:"batch"`
+	Throughput         CapacityPercentiles          `json:"throughput"`
+	Recovery           CapacityPercentiles          `json:"recovery"`
+	PeakMemory         uint64                       `json:"peakMemoryBytes"`
+	QueryCount         int64                        `json:"queryCount"`
+	TransferBytes      int64                        `json:"transferBytes"`
+	WorkerConcurrency  int                          `json:"workerConcurrency"`
+	QueueLength        int                          `json:"queueLength"`
+	RecoveryDurationMS float64                      `json:"recoveryDurationMs"`
+	ErrorCount         int                          `json:"errorCount"`
+	BudgetExceeded     bool                         `json:"budgetExceeded"`
+	RealObservation    *CapacityRealObservation     `json:"realObservation,omitempty"`
+	Samples            []model.CapacityMetricSample `json:"samples,omitempty"`
 }
 
 // CapacityReport 是容量运行报告，明确标注逻辑维度，避免冒充真实 Worker 验收。
 type CapacityReport struct {
-	Run     model.CapacityRun `json:"run"`
-	Metrics CapacityMetrics   `json:"metrics"`
-	Notice  string            `json:"notice"`
+	Run        model.CapacityRun        `json:"run"`
+	Metrics    CapacityMetrics          `json:"metrics"`
+	Manifest   *CapacityManifest        `json:"manifest,omitempty"`
+	Real       *CapacityRealObservation `json:"realObservation,omitempty"`
+	Notice     string                   `json:"notice"`
+	Boundaries []string                 `json:"boundaries"`
 }
 
 // CapacityService 实现逻辑实例夹具、并发边界、背压和容量报告。
@@ -86,11 +167,21 @@ type CapacityService struct {
 	mu     sync.Mutex
 	active map[string]context.CancelFunc
 	idemMu sync.Mutex
+
+	cacheMu       sync.Mutex
+	previewCache  map[string]capacityPreviewCacheEntry
+	cacheRevision uint64
+}
+
+type capacityPreviewCacheEntry struct {
+	manifest  CapacityManifest
+	expiresAt time.Time
+	revision  uint64
 }
 
 // NewCapacityService 创建逻辑容量服务。
 func NewCapacityService(db *gorm.DB, tasks *TaskService) *CapacityService {
-	return &CapacityService{db: db, tasks: tasks, active: make(map[string]context.CancelFunc)}
+	return &CapacityService{db: db, tasks: tasks, active: make(map[string]context.CancelFunc), previewCache: make(map[string]capacityPreviewCacheEntry)}
 }
 
 // Create 创建容量运行；相同参数幂等复用现有运行。
@@ -117,7 +208,7 @@ func (s *CapacityService) Create(req CreateCapacityRunRequest, createdBy uint) (
 	run := &model.CapacityRun{
 		RunID: uuid.New().String(), TaskID: uuid.New().String(), IdemKey: idem,
 		Scenario: strings.TrimSpace(req.Scenario), LogicalInstances: req.LogicalInstances,
-		Parameters: string(parameters), BaselineID: stringParameter(req.Parameters, "baselineId"),
+		Dimension: string(CapacityDimensionLogical), Parameters: string(parameters), BaselineID: stringParameter(req.Parameters, "baselineId"),
 		State: model.CapacityRunPending, Total: req.LogicalInstances,
 	}
 	if err := s.db.Create(run).Error; err != nil {
@@ -220,6 +311,7 @@ func (s *CapacityService) execute(id uint) {
 		concurrency = 64
 	}
 	delay := time.Duration(intParameter(params, "delayMs", 0)) * time.Millisecond
+	recoveryDelay := time.Duration(intParameter(params, "recoveryDelayMs", 0)) * time.Millisecond
 	failEvery := intParameter(params, "failEvery", 0)
 	memoryPer := uint64(intParameter(params, "memoryBytesPerInstance", 1024*1024))
 	if memoryPer == 0 {
@@ -227,13 +319,30 @@ func (s *CapacityService) execute(id uint) {
 	}
 	queryPer := int64(intParameter(params, "queryBytesPerInstance", 128))
 	transferPer := int64(intParameter(params, "transferBytesPerInstance", 256))
+	budget := capacityBudgetFromParams(params)
+	if budget.MaxWorkerConcurrency > 0 && concurrency > budget.MaxWorkerConcurrency {
+		s.recordCapacityBudgetExceeded(&run, concurrency)
+		s.finishFailed(&run, fmt.Sprintf("%v: Worker 并发 %d 超过预算 %d", ErrCapacityBudgetExceeded, concurrency, budget.MaxWorkerConcurrency), 0, 0, 1)
+		return
+	}
+	estimatedMemory := uint64(minInt(concurrency, run.LogicalInstances)) * memoryPer
+	if (budget.MaxMemoryBytes > 0 && estimatedMemory > budget.MaxMemoryBytes) ||
+		(budget.MaxQueries > 0 && int64(run.LogicalInstances) > budget.MaxQueries) ||
+		(budget.MaxTransferBytes > 0 && int64(run.LogicalInstances)*transferPer > budget.MaxTransferBytes) {
+		s.recordCapacityBudgetExceeded(&run, concurrency)
+		s.finishFailed(&run, fmt.Sprintf("%v: 资源预算不足", ErrCapacityBudgetExceeded), 0, 0, 1)
+		return
+	}
 
-	jobs := make(chan int, concurrency*2)
+	jobs := make(chan int, capacityMaxInt(concurrency*2, 1))
 	var wg sync.WaitGroup
 	var succeeded, failed, errorsCount int32
 	var queryBytes, transferBytes int64
 	var peakMemory, activeMemory atomic.Uint64
+	var peakQueue atomic.Int64
 	latencies := make([]float64, 0, run.LogicalInstances)
+	batchLatencies := make([]float64, 0, run.LogicalInstances)
+	recoveryLatencies := make([]float64, 0, run.LogicalInstances)
 	completedIndexes := make([]int, 0, run.LogicalInstances)
 	var latencyMu sync.Mutex
 	var resultMu sync.Mutex
@@ -264,8 +373,13 @@ func (s *CapacityService) execute(id uint) {
 					}
 				}
 				activeMemory.Add(^uint64(memoryPer - 1))
+				elapsedMS := float64(time.Since(started).Microseconds()) / 1000
 				latencyMu.Lock()
-				latencies = append(latencies, float64(time.Since(started).Microseconds())/1000)
+				latencies = append(latencies, elapsedMS)
+				batchLatencies = append(batchLatencies, elapsedMS)
+				if recoveryDelay > 0 {
+					recoveryLatencies = append(recoveryLatencies, float64(recoveryDelay.Microseconds())/1000)
+				}
 				latencyMu.Unlock()
 				atomic.AddInt64(&queryBytes, queryPer)
 				atomic.AddInt64(&transferBytes, transferPer)
@@ -297,6 +411,13 @@ func (s *CapacityService) execute(id uint) {
 			s.finishCancelled(&run, int(succeeded), int(failed), int(errorsCount), run.CancelReason)
 			return
 		case jobs <- i:
+			queued := int64(len(jobs))
+			for {
+				old := peakQueue.Load()
+				if queued <= old || peakQueue.CompareAndSwap(old, queued) {
+					break
+				}
+			}
 		}
 	}
 	close(jobs)
@@ -309,8 +430,15 @@ func (s *CapacityService) execute(id uint) {
 	default:
 	}
 	sort.Float64s(latencies)
-	metric := model.CapacityMetricSample{CapacityRunID: run.ID, SampledAt: time.Now().UTC(), Dimension: "logical", PeakMemoryBytes: peakMemory.Load(), QueryCount: queryBytes / maxInt64(queryPer, 1), TransferBytes: transferBytes, ErrorCount: int(errorsCount)}
+	sort.Float64s(batchLatencies)
+	sort.Float64s(recoveryLatencies)
+	metric := model.CapacityMetricSample{CapacityRunID: run.ID, SampledAt: time.Now().UTC(), Dimension: string(CapacityDimensionLogical), PeakMemoryBytes: peakMemory.Load(), QueryCount: queryBytes / maxInt64(queryPer, 1), TransferBytes: transferBytes, ErrorCount: int(errorsCount), WorkerConcurrency: concurrency, QueueLength: int(peakQueue.Load()), BudgetExceeded: false}
 	metric.PreviewP50MS, metric.PreviewP95MS, metric.PreviewP99MS = percentileTriple(latencies)
+	metric.BatchP50MS, metric.BatchP95MS, metric.BatchP99MS = percentileTriple(batchLatencies)
+	metric.RecoveryP50MS, metric.RecoveryP95MS, metric.RecoveryP99MS = percentileTriple(recoveryLatencies)
+	if len(recoveryLatencies) > 0 {
+		metric.RecoveryDurationMS = recoveryLatencies[len(recoveryLatencies)-1]
+	}
 	if run.LogicalInstances > 0 {
 		throughput := float64(run.LogicalInstances) / math.Max(time.Since(now).Seconds(), 0.001)
 		metric.ThroughputP50, metric.ThroughputP95, metric.ThroughputP99 = throughput, throughput, throughput
@@ -363,6 +491,20 @@ func (s *CapacityService) finishCancelled(run *model.CapacityRun, succeeded, fai
 	if s.tasks != nil {
 		_ = s.tasks.MarkFailed(run.TaskID, reason)
 	}
+}
+
+func (s *CapacityService) recordCapacityBudgetExceeded(run *model.CapacityRun, concurrency int) {
+	if run == nil || s.db == nil {
+		return
+	}
+	_ = s.db.Create(&model.CapacityMetricSample{
+		CapacityRunID:     run.ID,
+		SampledAt:         time.Now().UTC(),
+		Dimension:         string(CapacityDimensionLogical),
+		ErrorCount:        1,
+		WorkerConcurrency: concurrency,
+		BudgetExceeded:    true,
+	}).Error
 }
 
 func (s *CapacityService) finishFailed(run *model.CapacityRun, reason string, succeeded, failed, errorsCount int) {
@@ -448,16 +590,28 @@ func (s *CapacityService) Metrics(runID string) (CapacityMetrics, error) {
 	if err := s.db.Where("capacity_run_id = ?", run.ID).Order("sampled_at ASC").Find(&samples).Error; err != nil {
 		return CapacityMetrics{}, err
 	}
+	dimension := CapacityDimension(run.Dimension)
+	if dimension == "" {
+		dimension = CapacityDimensionLogical
+	}
 	var out CapacityMetrics
-	out.RunID, out.Dimension, out.Samples = run.RunID, "logical", samples
+	out.RunID, out.Dimension, out.Samples = run.RunID, string(dimension), samples
+	if run.RealObservationJSON != "" {
+		var observation CapacityRealObservation
+		if json.Unmarshal([]byte(run.RealObservationJSON), &observation) == nil {
+			out.RealObservation = &observation
+		}
+	}
 	if len(samples) == 0 {
 		return out, nil
 	}
 	last := samples[len(samples)-1]
 	out.Preview = CapacityPercentiles{last.PreviewP50MS, last.PreviewP95MS, last.PreviewP99MS}
+	out.Batch = CapacityPercentiles{last.BatchP50MS, last.BatchP95MS, last.BatchP99MS}
 	out.Throughput = CapacityPercentiles{last.ThroughputP50, last.ThroughputP95, last.ThroughputP99}
 	out.Recovery = CapacityPercentiles{last.RecoveryP50MS, last.RecoveryP95MS, last.RecoveryP99MS}
 	out.PeakMemory, out.QueryCount, out.TransferBytes, out.ErrorCount = last.PeakMemoryBytes, last.QueryCount, last.TransferBytes, last.ErrorCount
+	out.WorkerConcurrency, out.QueueLength, out.RecoveryDurationMS, out.BudgetExceeded = last.WorkerConcurrency, last.QueueLength, last.RecoveryDurationMS, last.BudgetExceeded
 	return out, nil
 }
 
@@ -471,7 +625,24 @@ func (s *CapacityService) Report(runID string) (*CapacityReport, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &CapacityReport{Run: *run, Metrics: metrics, Notice: "本报告仅为逻辑实例容量基线，不代表真实 Worker 或游戏进程验收。"}, nil
+	var manifest *CapacityManifest
+	if m, manifestErr := s.ManifestFromRun(run); manifestErr == nil {
+		manifest = m
+	}
+	var real *CapacityRealObservation
+	if run.RealObservationJSON != "" {
+		var observation CapacityRealObservation
+		if json.Unmarshal([]byte(run.RealObservationJSON), &observation) == nil {
+			real = &observation
+		}
+	}
+	boundaries := []string{"logical 维度仅表示控制面夹具，不代表真实 Worker 或游戏进程"}
+	if real == nil {
+		boundaries = append(boundaries, "real 维度未提供只读观测，不能推导真实容量")
+	} else {
+		boundaries = append(boundaries, "real 维度仅来自外部只读观测，容量服务不会创建或模拟游戏进程")
+	}
+	return &CapacityReport{Run: *run, Metrics: metrics, Manifest: manifest, Real: real, Notice: "本报告明确区分 logical 与 real；逻辑实例容量基线不代表真实 Worker 或游戏进程验收。", Boundaries: boundaries}, nil
 }
 
 // ReportCSV 导出有界摘要 CSV。
@@ -483,10 +654,168 @@ func (s *CapacityService) ReportCSV(runID string) ([]byte, error) {
 	var b strings.Builder
 	b.WriteString("\ufeff")
 	w := csv.NewWriter(&b)
-	_ = w.Write([]string{"runId", "state", "dimension", "logicalInstances", "previewP50Ms", "previewP95Ms", "previewP99Ms", "peakMemoryBytes", "queryCount", "transferBytes", "errorCount"})
-	_ = w.Write([]string{rep.Run.RunID, string(rep.Run.State), rep.Metrics.Dimension, strconv.Itoa(rep.Run.LogicalInstances), fmt.Sprintf("%.3f", rep.Metrics.Preview.P50), fmt.Sprintf("%.3f", rep.Metrics.Preview.P95), fmt.Sprintf("%.3f", rep.Metrics.Preview.P99), strconv.FormatUint(rep.Metrics.PeakMemory, 10), strconv.FormatInt(rep.Metrics.QueryCount, 10), strconv.FormatInt(rep.Metrics.TransferBytes, 10), strconv.Itoa(rep.Metrics.ErrorCount)})
+	_ = w.Write([]string{"runId", "state", "dimension", "logicalInstances", "previewP50Ms", "previewP95Ms", "previewP99Ms", "batchP50Ms", "batchP95Ms", "batchP99Ms", "throughputP50", "throughputP95", "throughputP99", "recoveryP50Ms", "recoveryP95Ms", "recoveryP99Ms", "peakMemoryBytes", "queryCount", "workerConcurrency", "queueLength", "transferBytes", "recoveryDurationMs", "errorCount", "budgetExceeded"})
+	_ = w.Write([]string{rep.Run.RunID, string(rep.Run.State), string(rep.Metrics.Dimension), strconv.Itoa(rep.Run.LogicalInstances), fmt.Sprintf("%.3f", rep.Metrics.Preview.P50), fmt.Sprintf("%.3f", rep.Metrics.Preview.P95), fmt.Sprintf("%.3f", rep.Metrics.Preview.P99), fmt.Sprintf("%.3f", rep.Metrics.Batch.P50), fmt.Sprintf("%.3f", rep.Metrics.Batch.P95), fmt.Sprintf("%.3f", rep.Metrics.Batch.P99), fmt.Sprintf("%.3f", rep.Metrics.Throughput.P50), fmt.Sprintf("%.3f", rep.Metrics.Throughput.P95), fmt.Sprintf("%.3f", rep.Metrics.Throughput.P99), fmt.Sprintf("%.3f", rep.Metrics.Recovery.P50), fmt.Sprintf("%.3f", rep.Metrics.Recovery.P95), fmt.Sprintf("%.3f", rep.Metrics.Recovery.P99), strconv.FormatUint(rep.Metrics.PeakMemory, 10), strconv.FormatInt(rep.Metrics.QueryCount, 10), strconv.Itoa(rep.Metrics.WorkerConcurrency), strconv.Itoa(rep.Metrics.QueueLength), strconv.FormatInt(rep.Metrics.TransferBytes, 10), fmt.Sprintf("%.3f", rep.Metrics.RecoveryDurationMS), strconv.Itoa(rep.Metrics.ErrorCount), strconv.FormatBool(rep.Metrics.BudgetExceeded)})
 	w.Flush()
 	return []byte(b.String()), w.Error()
+}
+
+// Preview 生成可重复的 120 实例以内逻辑配置预览，并使用带修订的有界缓存。
+func (s *CapacityService) Preview(req CreateCapacityRunRequest) (*CapacityManifest, error) {
+	if s == nil || req.LogicalInstances < 1 || req.LogicalInstances > 10000 || strings.TrimSpace(req.Scenario) == "" {
+		return nil, ErrCapacityRunInvalid
+	}
+	if req.Parameters == nil {
+		req.Parameters = map[string]any{}
+	}
+	keyBytes, _ := json.Marshal(req.Parameters)
+	key := fmt.Sprintf("%d|%s|%s", req.LogicalInstances, strings.TrimSpace(req.Scenario), keyBytes)
+	now := time.Now().UTC()
+	s.cacheMu.Lock()
+	if entry, ok := s.previewCache[key]; ok && entry.revision == s.cacheRevision && now.Before(entry.expiresAt) && !boolParameter(req.Parameters, "forceCacheMiss", false) {
+		copy := entry.manifest
+		copy.CacheHit = true
+		copy.CacheReason = "revision_match"
+		s.cacheMu.Unlock()
+		return &copy, nil
+	}
+	revision := s.cacheRevision
+	s.cacheMu.Unlock()
+
+	manifest := buildCapacityManifest(req, revision)
+	manifest.CacheHit = false
+	manifest.CacheReason = "miss"
+	ttl := time.Duration(intParameter(req.Parameters, "cacheTTLSeconds", 60)) * time.Second
+	if ttl <= 0 {
+		ttl = time.Minute
+	}
+	s.cacheMu.Lock()
+	s.previewCache[key] = capacityPreviewCacheEntry{manifest: manifest, expiresAt: now.Add(ttl), revision: revision}
+	s.cacheMu.Unlock()
+	return &manifest, nil
+}
+
+// GenerateManifest 是 Preview 的语义别名，供批量清单调用方复用。
+func (s *CapacityService) GenerateManifest(req CreateCapacityRunRequest) (*CapacityManifest, error) {
+	return s.Preview(req)
+}
+
+// ManifestFromRun 返回运行参数对应的冻结逻辑清单。
+func (s *CapacityService) ManifestFromRun(run *model.CapacityRun) (*CapacityManifest, error) {
+	if run == nil {
+		return nil, ErrCapacityRunNotFound
+	}
+	var params map[string]any
+	if err := json.Unmarshal([]byte(run.Parameters), &params); err != nil {
+		params = map[string]any{}
+	}
+	manifest, err := s.Preview(CreateCapacityRunRequest{LogicalInstances: run.LogicalInstances, Scenario: run.Scenario, Parameters: params})
+	if err != nil {
+		return nil, err
+	}
+	manifest.Dimension = run.Dimension
+	if manifest.Dimension == "" {
+		manifest.Dimension = string(CapacityDimensionLogical)
+	}
+	return manifest, nil
+}
+
+// InvalidateCache 使所有预览缓存失效，revision 递增并返回可审计原因。
+func (s *CapacityService) InvalidateCache(reason string) map[string]any {
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	s.cacheRevision++
+	s.previewCache = make(map[string]capacityPreviewCacheEntry)
+	if strings.TrimSpace(reason) == "" {
+		reason = "manual"
+	}
+	return map[string]any{"revision": s.cacheRevision, "invalidated": true, "reason": reason, "dimension": string(CapacityDimensionLogical)}
+}
+
+// RecordRealObservation 仅记录外部真实 Worker 的只读观测，不创建进程、不写入游戏状态。
+func (s *CapacityService) RecordRealObservation(runID string, observation CapacityRealObservation) (*model.CapacityRun, error) {
+	run, err := s.Get(runID)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(observation.Source) == "" {
+		return nil, ErrCapacityRunInvalid
+	}
+	if observation.ObservedAt.IsZero() {
+		observation.ObservedAt = time.Now().UTC()
+	}
+	payload, err := json.Marshal(observation)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.db.Model(run).Updates(map[string]any{"real_observation_json": string(payload), "dimension": string(CapacityDimensionReal)}).Error; err != nil {
+		return nil, err
+	}
+	return s.Get(runID)
+}
+
+func capacityBudgetFromParams(params map[string]any) CapacityBudget {
+	return CapacityBudget{MaxMemoryBytes: uint64(capacityMaxInt(intParameter(params, "maxMemoryBytes", 0), 0)), MaxQueries: int64(capacityMaxInt(intParameter(params, "maxQueries", 0), 0)), MaxTransferBytes: int64(capacityMaxInt(intParameter(params, "maxTransferBytes", 0), 0)), MaxQueueLength: capacityMaxInt(intParameter(params, "maxQueueLength", 0), 0), MaxWorkerConcurrency: capacityMaxInt(intParameter(params, "maxWorkerConcurrency", 0), 0)}
+}
+
+func buildCapacityManifest(req CreateCapacityRunRequest, revision uint64) CapacityManifest {
+	params := req.Parameters
+	batchSize := intParameter(params, "batchSize", 20)
+	if batchSize < 1 {
+		batchSize = 1
+	}
+	if batchSize > req.LogicalInstances {
+		batchSize = req.LogicalInstances
+	}
+	configBytes := intParameter(params, "configBytesPerInstance", 1024)
+	if configBytes < 1 {
+		configBytes = 1
+	}
+	queryPer := intParameter(params, "queryBytesPerInstance", 128)
+	transferPer := intParameter(params, "transferBytesPerInstance", 256)
+	items := make([]CapacityFixtureItem, 0, req.LogicalInstances)
+	batches := make([]CapacityBatch, 0, (req.LogicalInstances+batchSize-1)/batchSize)
+	for i := 0; i < req.LogicalInstances; i++ {
+		item := CapacityFixtureItem{Index: i, InstanceKey: fmt.Sprintf("logical-%03d", i+1), BaselineID: stringParameter(params, "baselineId"), OverlayCount: i % 3, Drift: i%11 == 0, ConfigBytes: int64(configBytes + (i%5)*64)}
+		items = append(items, item)
+	}
+	for start, no := 0, 1; start < len(items); start, no = start+batchSize, no+1 {
+		end := start + batchSize
+		if end > len(items) {
+			end = len(items)
+		}
+		batches = append(batches, CapacityBatch{BatchNo: no, Items: append([]CapacityFixtureItem(nil), items[start:end]...), State: "planned"})
+	}
+	var sum int64
+	for _, item := range items {
+		sum += item.ConfigBytes
+	}
+	return CapacityManifest{Revision: fmt.Sprintf("logical-%d", revision), Dimension: string(CapacityDimensionLogical), LogicalInstances: req.LogicalInstances, Items: items, Batches: batches, QueryCount: int64(req.LogicalInstances * queryPer), TransferBytes: int64(req.LogicalInstances * transferPer), PeakMemoryBytes: uint64(req.LogicalInstances * capacityMaxInt(configBytes, 1)), Budget: capacityBudgetFromParams(params), CacheReason: "generated"}
+}
+
+func boolParameter(params map[string]any, key string, fallback bool) bool {
+	v, ok := params[key]
+	if !ok {
+		return fallback
+	}
+	b, ok := v.(bool)
+	if !ok {
+		return fallback
+	}
+	return b
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+func capacityMaxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
 }
 
 func intParameter(params map[string]any, key string, fallback int) int {
