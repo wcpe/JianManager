@@ -114,7 +114,7 @@ func (s *ArtifactVersionService) EnsureDefaultServerProbe() (*model.ArtifactPack
 		return nil, nil, errors.New("制品版本库未配置数据库")
 	}
 	var pkg model.ArtifactPackage
-	err := s.db.Where("key = ?", model.ServerProbePackageKey).First(&pkg).Error
+	err := s.db.Where("artifact_packages.key = ?", model.ServerProbePackageKey).First(&pkg).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		pkg = model.ArtifactPackage{
 			Key:       model.ServerProbePackageKey,
