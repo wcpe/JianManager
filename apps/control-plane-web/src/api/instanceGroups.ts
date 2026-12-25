@@ -61,7 +61,8 @@ export function useCreateInstanceGroup() {
 }
 
 /** 
- * 改名 / 移动父（防环）。
+ * 改名 / 移动父（防环）/ 设置或清除标记。
+ * name/marker 省略=不改；marker 空串=清除标记。
  * parentId 省略=不改父；null=移到根；数字=移到该父下。
  */
 export function useUpdateInstanceGroup() {
@@ -74,7 +75,33 @@ export function useUpdateInstanceGroup() {
       id: number
       name?: string
       parentId?: number | null
+      /** 分组标记（短标识/颜色键）；空串表示清除。 */
+      marker?: string
     }) => api.put<InstanceGroupNode>(`/instance-groups/${id}`, body).then((r) => r.data),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['instanceGroups'] }),
+  })
+}
+
+/** 分组归并结果摘要（源组成员/子组并入目标组后源组删除）。 */
+export interface InstanceGroupMergeResult {
+  sourceGroupId: number
+  targetGroupId: number
+  movedMembers: number
+  duplicateMembers: number
+  movedChildren: number
+}
+
+/** 
+ * 把源分组整体合并进目标分组（源直接成员并入、子组改挂、源组删除）。
+ * 源与目标都不能位于对方子树内（前端先防环，后端再校验）。
+ */
+export function useMergeInstanceGroups() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, targetGroupId }: { id: number; targetGroupId: number }) =>
+      api
+        .post<InstanceGroupMergeResult>(`/instance-groups/${id}/merge`, { targetGroupId })
+        .then((r) => r.data),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['instanceGroups'] }),
   })
 }

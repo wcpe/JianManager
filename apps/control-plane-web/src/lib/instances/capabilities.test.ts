@@ -16,12 +16,13 @@ import {
  * 后端下发的 `capabilities` 优先，缺失时按 (type, role) 本地兜底。
  */
 describe('capabilityProfileFor（本地兜底表）', () => {
-  it('backend 画像 = 10 Tab（含 process 进程页签）+ 动作级 clone，具备 MC 世界语义', () => {
+  it('backend 画像 = 12 Tab（含 process/health/config）+ 动作级 clone，具备 MC 世界语义', () => {
     const p = capabilityProfileFor('minecraft_java', 'backend')
     expect(p.mcSemantics).toBe(true)
     expect(p.capabilities).toEqual([
-      'overview', 'terminal', 'files', 'plugins', 'metrics', 'players', 'business', 'bot', 'process', 'settings', 'backup', 'clone',
+      'overview', 'terminal', 'files', 'plugins', 'metrics', 'players', 'business', 'bot', 'process', 'health', 'config', 'settings', 'backup', 'clone',
     ])
+    expect(p.sources).toEqual({ metrics: ['probe', 'direct'], players: ['probe', 'direct'], process: ['node'], health: ['direct'], config: ['node'] })
   })
 
   it('动作级 clone 能力仅后端子服声明（零硬编码判据）', () => {
