@@ -82,7 +82,7 @@ export function JvmLaunchFields({ command, onChange }: { command: string; onChan
   }
 
   return (
-    <div className="space-y-1.5 rounded-md border bg-muted/30 p-2" data-testid="jvm-launch-fields">
+    <div className="space-y-2 rounded-lg border border-border/60 bg-muted/20 p-2.5" data-testid="jvm-launch-fields">
       {/* 内存 + GC 一行：占比语义最强的三个字段聚首。 */}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
         <MemInput

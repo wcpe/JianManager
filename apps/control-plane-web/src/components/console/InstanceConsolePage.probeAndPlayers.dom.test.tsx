@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { screen } from '@testing-library/react'
+import { http, HttpResponse } from 'msw'
 
+import { API } from '@jianmanager/devmock/api'
+import { server } from '@jianmanager/devmock/server'
 import { loginMockUser } from '@/test/auth'
 import { renderWithProviders } from '@/test/render'
 import InstanceConsolePage from './InstanceConsolePage'
@@ -29,6 +32,21 @@ describe('概览探针横幅按 mcSemantics 门控', () => {
   })
 
   it('backend（MC 世界语义）+ 探针未连 → 显示探针横幅', async () => {
+    // 概览探针连接态取自实时指标探针可用性位：devmock 默认返回可用，这里显式桩为不可用。
+    server.use(http.get(API('/instances/:id/metrics'), () => HttpResponse.json({
+      tps: -1,
+      onlinePlayers: -1,
+      memoryMb: 1536,
+      msptMillis: 0,
+      threads: 0,
+      cpuPercent: 35.6,
+      heapMaxMb: 0,
+      uptimeSeconds: 3661,
+      worlds: [],
+      probeAvailable: false,
+      available: false,
+      sourceMask: 0,
+    })))
     overviewOf(3)
     expect(await screen.findByText(probeText)).toBeInTheDocument()
   })

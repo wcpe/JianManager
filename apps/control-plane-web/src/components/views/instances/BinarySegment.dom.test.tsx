@@ -27,9 +27,9 @@ describe('BinarySegment / LaunchParamsPanel', () => {
 
   it('草稿从注入的已持久化命令初始化，未改动时保存禁用', () => {
     renderWithI18n(<LaunchParamsPanel {...launch} />)
-    const input = screen.getByRole('textbox') as HTMLInputElement
+    const input = screen.getByRole('textbox', { name: 'binary.launchCommand' }) as HTMLInputElement
     expect(input.value).toBe('./paper.jar --nogui')
-    expect(screen.getByRole('button')).toBeDisabled()
+    expect(screen.getByTestId('launch-save')).toBeDisabled()
   })
 
   it('改动后保存可用，点击上报新命令', async () => {
@@ -37,22 +37,22 @@ describe('BinarySegment / LaunchParamsPanel', () => {
     const onSave = vi.fn().mockResolvedValue(true)
     renderWithI18n(<LaunchParamsPanel {...launch} onSave={onSave} />)
 
-    const input = screen.getByRole('textbox')
+    const input = screen.getByRole('textbox', { name: 'binary.launchCommand' })
     await user.clear(input)
     await user.type(input, './server.jar')
-    await user.click(screen.getByRole('button'))
+    await user.click(screen.getByTestId('launch-save'))
 
     await waitFor(() => expect(onSave).toHaveBeenCalledWith('./server.jar'))
   })
 
   it('实例未加载（loaded=false）时即使草稿不同也不可保存', () => {
     renderWithI18n(<LaunchParamsPanel {...launch} startCommand="" loaded={false} />)
-    expect(screen.getByRole('button')).toBeDisabled()
+    expect(screen.getByTestId('launch-save')).toBeDisabled()
   })
 
   it('保存在途时按钮禁用', () => {
     renderWithI18n(<LaunchParamsPanel {...launch} saving />)
-    expect(screen.getByRole('button')).toBeDisabled()
+    expect(screen.getByTestId('launch-save')).toBeDisabled()
   })
 })
 

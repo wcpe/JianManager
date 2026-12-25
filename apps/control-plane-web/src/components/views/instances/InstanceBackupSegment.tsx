@@ -179,7 +179,7 @@ function SchedulesPanel({
   return (
     // 内容驱动高度（spec §3.2）：定时任务通常个位数条，撑高只会在卡内留死区。
     // 6 列在 38% 栏内偏挤，用横向滚动兜住而不压缩列（列宽治理归本批不动）。
-    <Panel className="flex-none" icon={<CalendarClock className="size-3.5" />} title={t('schedules.title')} actions={createScheduleLink}>
+    <Panel className="flex-none" icon={<CalendarClock className="size-3.5" />} title={t('schedules.title')} actions={<div className="flex flex-wrap items-center justify-end gap-2">{createScheduleLink}</div>}>
       {schedulesError ? (
         <div role="alert" data-testid="instance-schedules-error" className="flex items-center gap-2 p-3 text-xs text-destructive">
           <span className="min-w-0 flex-1">{t('schedules.loadFailed', '定时任务加载失败')}</span>
@@ -195,7 +195,7 @@ function SchedulesPanel({
         <EmptyState icon={<CalendarClock />} title={t('schedules.empty')} />
       ) : (
         <div className="overflow-x-auto">
-          <Table>
+          <Table className="min-w-[720px]">
             <TableHeader>
               <TableRow>
                 <TableHead>{t('schedules.name')}</TableHead>
@@ -351,11 +351,11 @@ function BackupsPanel({
   )
 
   const createActions = (
-    <>
+    <div className="flex w-full flex-wrap items-center justify-end gap-2 sm:w-auto">
       {/* 存储选择保留只读下拉（列表消费，缺省本地）；仓库增删改属独立页。
           候选来自后端、数量不受控 → 只用统一样式的 NativeSelect，不换 Radix Select。 */}
       <NativeSelect
-        className="w-auto text-xs"
+        className="min-w-0 max-w-full flex-1 text-xs sm:w-auto sm:flex-none"
         size="sm"
         value={storageId ?? ''}
         onChange={(e) => setStorageId(e.target.value ? Number(e.target.value) : undefined)}
@@ -374,7 +374,7 @@ function BackupsPanel({
       <Button size="sm" variant="outline" onClick={() => void handleCreate(true)} disabled={creating}>
         {t('backups.createIncremental')}
       </Button>
-    </>
+    </div>
   )
 
   return (
@@ -412,7 +412,7 @@ function BackupsPanel({
         <EmptyState icon={<Archive />} title={t('backups.empty')} />
       ) : (
         <div className="min-h-0 overflow-auto">
-          <Table>
+          <Table className="min-w-[760px]">
             <TableHeader>
               <TableRow>
                 <TableHead>{t('backups.name')}</TableHead>

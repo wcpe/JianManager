@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 
-import { loginMockUser } from '@/test/auth'
+import { loginMockUserAs } from '@/test/auth'
 import { renderWithProviders } from '@/test/render'
 import InstanceConsolePage from './InstanceConsolePage'
 
@@ -10,46 +11,116 @@ import InstanceConsolePage from './InstanceConsolePage'
  * devmock 详情响应下发 capabilities；实例 1=backend、2=proxy、30=generic/beacon（见 instance.ts 种子）。
  */
 async function tabBar() {
-  const bar = await screen.findByRole('tablist')
+  const bar = await screen.findByRole('tablist', { name: '实例页签' })
   return bar
 }
 
 describe('InstanceConsolePage 能力画像门控', () => {
   beforeEach(() => {
-    loginMockUser()
+    localStorage.clear()
+    loginMockUserAs(10)
   })
 
-  it('backend（id=1）：10 Tab 含监控/业务/Bot/进程（进程能力补落），无子服拓扑', async () => {
+  it('裸实例 URL 按当前用户的 follow-last 偏好激活上次页签', async () => {
+    localStorage.setItem(
+      'jm.instances.consoleTabPreferences.v1.user.1',
+      JSON.stringify({ mode: 'follow-last', fixedTab: 'overview', lastTab: 'metrics' }),
+    )
+
+    renderWithProviders(<InstanceConsolePage instanceId={1} />, { route: '/instances/1' })
+
+    const bar = await tabBar()
+    expect(within(bar).getByRole('tab', { name: '监控' })).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('显式 ?tab= 优先于 fixed 偏好，且不丢失其它 query 参数', async () => {
+    localStorage.setItem(
+      'jm.instances.consoleTabPreferences.v1.user.1',
+      JSON.stringify({ mode: 'fixed', fixedTab: 'metrics', lastTab: 'overview' }),
+    )
+
+    renderWithProviders(<InstanceConsolePage instanceId={1} />, { route: '/instances/1?tab=players&keep=1' })
+
+    const bar = await tabBar()
+    expect(within(bar).getByRole('tab', { name: '玩家' })).toHaveAttribute('aria-selected', 'true')
+    expect(window.location.search).toBe('?tab=players&keep=1')
+  })
+
+  it('backend（id=1）：能力可见页签默认直接铺开，无子服拓扑，无独立进程/健康页签', async () => {
+    const user = userEvent.setup()
     renderWithProviders(<InstanceConsolePage instanceId={1} />)
     const bar = await tabBar()
-    for (const label of ['概览', '控制台', '文件配置', '监控', '玩家', '插件', '备份定时', '业务', 'Bot', '设置', '进程']) {
+    for (const label of ['概览', '控制台', '文件配置', '插件', '监控', '玩家', '业务', 'Bot', '备份定时', '设置']) {
       expect(within(bar).getByRole('tab', { name: label })).toBeInTheDocument()
     }
-    // 子服拓扑是 BC 代理专有，不出现；后端实例也有进程页签
-    // （后端同是 java 进程，JVM 启动参数编辑与进程指标需要入口）。
-    expect(within(bar).queryByRole('tab', { name: '子服拓扑' })).toBeNull()
+    for (const label of ['子服拓扑', '进程', '健康检查']) {
+      expect(within(bar).queryByRole('tab', { name: label })).toBeNull()
+    }
+    // jsdom 无真实布局宽度，保守展示全部；空间不足时的动态「更多」由浏览器验收覆盖。
+    expect(within(bar).queryByTestId('instance-tab-more')).toBeNull()
+
+    await user.click(within(bar).getByRole('tab', { name: '监控' }))
+    const segment = await screen.findByTestId('monitor-tab-segment')
+    for (const label of ['指标趋势', '服务端状态', '探针诊断']) {
+      expect(within(segment).getByRole('tab', { name: label })).toBeInTheDocument()
+    }
   })
 
-  it('proxy（id=2）：有子服拓扑/进程/健康/配置，无监控(TPS)/业务/Bot', async () => {
+  it('proxy（id=2）：合并监控并保留子服拓扑/玩家/插件/配置，无业务/Bot', async () => {
+    const user = userEvent.setup()
     renderWithProviders(<InstanceConsolePage instanceId={2} />)
     const bar = await tabBar()
-    for (const label of ['子服拓扑', '玩家', '插件', '进程', '健康检查', '配置', '设置']) {
+    for (const label of ['概览', '控制台', '文件配置', '子服拓扑', '监控', '玩家', '插件', '配置', '设置']) {
       expect(within(bar).getByRole('tab', { name: label })).toBeInTheDocument()
     }
-    for (const label of ['监控', '业务', 'Bot']) {
+    for (const label of ['进程', '健康检查', '业务', 'Bot']) {
       expect(within(bar).queryByRole('tab', { name: label })).toBeNull()
+    }
+    await user.click(within(bar).getByRole('tab', { name: '监控' }))
+    const segment = await screen.findByTestId('monitor-tab-segment')
+    expect(screen.getByTestId('monitor-kpi-strip')).toBeInTheDocument()
+    expect(within(segment).queryByRole('tablist')).toBeNull()
+    for (const label of ['指标趋势', '服务端状态', '探针诊断']) {
+      expect(within(segment).queryByRole('tab', { name: label })).toBeNull()
+    }
+    for (const section of ['metrics', 'server', 'diagnostics'] as const) {
+      expect(screen.queryByTestId(`monitor-section-${section}`)).toBeNull()
     }
   })
 
-  it('generic/beacon（id=30）：仅有通用 Tab，无任何 MC 专有 Tab', async () => {
+  it('generic/beacon（id=30）：仅有通用 Tab，无 MC 专有业务入口，监控页仅有 KPI', async () => {
+    const user = userEvent.setup()
     renderWithProviders(<InstanceConsolePage instanceId={30} />)
     const bar = await tabBar()
-    for (const label of ['概览', '控制台', '文件配置', '进程', '健康检查', '配置', '备份定时', '设置']) {
+    for (const label of ['概览', '控制台', '文件配置', '监控', '配置', '备份定时', '设置']) {
       expect(within(bar).getByRole('tab', { name: label })).toBeInTheDocument()
     }
-    for (const label of ['监控', '玩家', '插件', '业务', 'Bot']) {
+    for (const label of ['进程', '健康检查', '玩家', '插件', '业务', 'Bot']) {
       expect(within(bar).queryByRole('tab', { name: label })).toBeNull()
     }
+    await user.click(within(bar).getByRole('tab', { name: '监控' }))
+    const segment = await screen.findByTestId('monitor-tab-segment')
+    expect(screen.getByTestId('monitor-kpi-strip')).toBeInTheDocument()
+    expect(within(segment).queryByRole('tablist')).toBeNull()
+    for (const label of ['指标趋势', '服务端状态', '探针诊断']) {
+      expect(within(segment).queryByRole('tab', { name: label })).toBeNull()
+    }
+    for (const section of ['metrics', 'server', 'diagnostics'] as const) {
+      expect(screen.queryByTestId(`monitor-section-${section}`)).toBeNull()
+    }
+  })
+
+  it('页签设置悬浮面板展示当前顺序与默认入口', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<InstanceConsolePage instanceId={1} />)
+    const bar = await tabBar()
+
+    await user.click(within(bar).getByTestId('instance-tab-settings'))
+    expect(screen.getByTestId('instance-tab-setting-row-overview')).toBeInTheDocument()
+    expect(screen.getByTestId('instance-tab-setting-row-players')).toBeInTheDocument()
+    expect(screen.getByTestId('instance-tab-default-follow')).toBeInTheDocument()
+    await user.click(screen.getByTestId('instance-tab-default-fixed'))
+    expect(screen.getByTestId('instance-tab-default-fixed')).toHaveAttribute('aria-pressed', 'true')
   })
 
   it('深链落到隐藏 Tab 时回退概览，不白屏', async () => {

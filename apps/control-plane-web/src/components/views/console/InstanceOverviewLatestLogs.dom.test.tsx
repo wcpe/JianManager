@@ -10,7 +10,7 @@ function entry(index: number): LogEntry {
 }
 
 describe('InstanceOverviewLatestLogs', () => {
-  it('按最新优先显示最多30行，正文可换行且滚动区域有界。', () => {
+  it('按最新优先显示最多30行，日志列表固定高度并在内部滚动。', () => {
     const logs = Array.from({ length: 40 }, (_, index) => entry(index))
     const original = logs.map((log) => log.id)
     renderWithProviders(<InstanceOverviewLatestLogs logs={logs} onOpenLogs={vi.fn()} />)
@@ -21,8 +21,25 @@ describe('InstanceOverviewLatestLogs', () => {
     expect(rows[0]).toHaveTextContent('startup line 39')
     expect(rows[29]).toHaveTextContent('startup line 10')
     expect(logs.map((log) => log.id)).toEqual(original)
-    expect(preview).toHaveClass('max-h-[200px]', 'overflow-auto')
-    expect(within(rows[0]!).getByText('startup line 39')).toHaveClass('whitespace-pre-wrap', 'break-words')
+    expect(preview).toHaveClass('h-[300px]', 'overflow-y-auto', 'sm:h-[360px]')
+    expect(within(rows[0]!).getByText('startup line 39')).toBeInTheDocument()
+  })
+
+  it('支持按级别筛选与关键字搜索，并保留空结果提示。', async () => {
+    const user = userEvent.setup()
+    const logs = [
+      { ...entry(1), level: 'error', message: 'oom crash' },
+      { ...entry(2), level: 'warn', message: 'slow tick' },
+      { ...entry(3), level: 'info', message: 'startup ready' },
+    ]
+    renderWithProviders(<InstanceOverviewLatestLogs logs={logs} onOpenLogs={vi.fn()} />)
+
+    await user.click(screen.getByTestId('overview-log-filter-error'))
+    expect(screen.getAllByTestId('overview-log-line')).toHaveLength(1)
+    expect(screen.getByText('oom crash')).toBeInTheDocument()
+    await user.click(screen.getByTestId('overview-log-filter-all'))
+    await user.type(screen.getByRole('searchbox', { name: '搜索最近日志' }), 'missing')
+    expect(screen.getByText('没有匹配的日志')).toBeInTheDocument()
   })
 
   it('日志入口可点击，加载、空、失败互不冒充。', async () => {
