@@ -6,6 +6,7 @@ import { useInstances, useStartInstance, useStopInstance, useRestartInstance } f
 import { useNodes } from '@/api/nodes'
 import { useInstanceGroups, useInstanceGroupSubtree, useAddInstanceGroupMembers, useRemoveInstanceGroupMembers } from '@/api/instanceGroups'
 import { InstanceGroupTree } from './InstanceGroupTree'
+import DangerConfirm from '@/components/views/common/DangerConfirm'
 import { InstanceGroupManager as InstanceGroupManagerView } from '@/components/views/instances/InstanceGroupManager'
 
 /**
@@ -30,35 +31,72 @@ export function InstanceGroupManager() {
   const start = useStartInstance()
   const stop = useStopInstance()
   const restart = useRestartInstance()
+  /** 卡片生命周期动作的二次确认目标（确认后才调用 mutation）。 */
+  const [lifecycleConfirm, setLifecycleConfirm] = useState<{
+    id: number
+    name: string
+    op: 'start' | 'stop' | 'restart'
+  } | null>(null)
+  const lifecycleMutation =
+    lifecycleConfirm?.op === 'start' ? start : lifecycleConfirm?.op === 'stop' ? stop : restart
 
   const nodeNameOf = (id: number) => nodes?.find((n) => n.id === id)?.name ?? t('console.unknownNode', { id })
+  const instanceNameOf = (id: number) =>
+    allInstances?.find((inst) => inst.id === id)?.name ?? `#${id}`
 
   return (
-    <InstanceGroupManagerView
-      selectedGroupId={selectedGroupId}
-      onSelectGroup={setSelectedGroupId}
-      instances={allInstances ?? []}
-      groups={groups ?? []}
-      subtreeIds={subtreeIds ?? null}
-      nodeNameOf={nodeNameOf}
-      onOpenInstance={(id) => navigate(`/instances/${id}`)}
-      onLifecycle={(action, instanceId) => {
-        const m = action === 'start' ? start : action === 'stop' ? stop : restart
-        m.mutate(instanceId)
-      }}
-      tree={({ selectedGroupId: gid, onSelect }) => (
-        <InstanceGroupTree selectedGroupId={gid} onSelect={onSelect} />
-      )}
-      onAddMembers={(payload) =>
-        addMembers.mutateAsync({ id: payload.groupId, instanceIds: payload.instanceIds })
-      }
-      onRemoveMembers={async (payload) => {
-        await removeMembers.mutateAsync({ id: payload.groupId, instanceIds: payload.instanceIds })
-      }}
-      notify={(kind, message) => {
-        if (kind === 'success') toast.success(message)
-        else toast.error(message)
-      }}
-    />
+    <>
+      <InstanceGroupManagerView
+        selectedGroupId={selectedGroupId}
+        onSelectGroup={setSelectedGroupId}
+        instances={allInstances ?? []}
+        groups={groups ?? []}
+        subtreeIds={subtreeIds ?? null}
+        nodeNameOf={nodeNameOf}
+        onOpenInstance={(id) => navigate(`/instances/${id}`)}
+        onLifecycle={(action, instanceId) =>
+          setLifecycleConfirm({ id: instanceId, name: instanceNameOf(instanceId), op: action })
+        }
+        tree={({ selectedGroupId: gid, onSelect }) => (
+          <InstanceGroupTree selectedGroupId={gid} onSelect={onSelect} />
+        )}
+        onAddMembers={(payload) =>
+          addMembers.mutateAsync({ id: payload.groupId, instanceIds: payload.instanceIds })
+        }
+        onRemoveMembers={async (payload) => {
+          await removeMembers.mutateAsync({ id: payload.groupId, instanceIds: payload.instanceIds })
+        }}
+        notify={(kind, message) => {
+          if (kind === 'success') toast.success(message)
+          else toast.error(message)
+        }}
+      />
+      <DangerConfirm
+        open={lifecycleConfirm !== null}
+        title={t(
+          lifecycleConfirm
+            ? `danger.${lifecycleConfirm.op}InstanceTitle`
+            : 'danger.startInstanceTitle',
+          { name: lifecycleConfirm?.name ?? '' },
+        )}
+        description={t(
+          lifecycleConfirm
+            ? `danger.${lifecycleConfirm.op}InstanceDesc`
+            : 'danger.startInstanceDesc',
+        )}
+        confirmLabel={t(
+          lifecycleConfirm ? `instances.${lifecycleConfirm.op}` : 'instances.start',
+        )}
+        pending={lifecycleConfirm !== null && lifecycleMutation.isPending}
+        onCancel={() => setLifecycleConfirm(null)}
+        onConfirm={() => {
+          const target = lifecycleConfirm
+          setLifecycleConfirm(null)
+          if (!target) return
+          const mutation = target.op === 'start' ? start : target.op === 'stop' ? stop : restart
+          mutation.mutate(target.id)
+        }}
+      />
+    </>
   )
 }

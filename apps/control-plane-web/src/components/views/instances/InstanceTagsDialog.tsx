@@ -39,6 +39,8 @@ export interface InstanceTagsDialogProps {
   instanceName: string
   /** 当前标签集合（含 env: 环境标签 + 自由标签）。 */
   tags: string[]
+  /** 只读保留标签（如 region:/zone:）：展示但不可在自由标签区删除，保存时由外层原样保留。 */
+  lockedTags?: string[]
   /** 保存在途。 */
   saving?: boolean
   /** 关闭。 */
@@ -50,6 +52,7 @@ export interface InstanceTagsDialogProps {
 export default function InstanceTagsDialog({
   instanceName,
   tags,
+  lockedTags = [],
   saving = false,
   onClose,
   onSave,
@@ -115,6 +118,19 @@ export default function InstanceTagsDialog({
                 </SelectContent>
               </Select>
             </div>
+
+            {lockedTags.length > 0 && (
+              <div>
+                <label className="text-sm font-medium">{t('grouping.preservedTags')}</label>
+                <div className="mt-1 flex flex-wrap gap-1" data-testid="tags-dialog-locked">
+                  {lockedTags.map((tg) => (
+                    <Badge key={tg} variant="outline" className="font-normal text-muted-foreground">
+                      {tg}
+                    </Badge>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <div>
               <label className="text-sm font-medium">{t('grouping.freeTags')}</label>
