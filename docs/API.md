@@ -1426,6 +1426,34 @@
 
 ---
 
+## 侧边栏自由布局
+
+> 登录用户的个人侧边栏布局偏好，按当前用户隔离（`user_id` 唯一）。`root` 为有序数组，元素为 `instance` 或扁平的 `folder`；同一实例在整个布局中最多出现一次；写入口不要求 `instance.write`。
+
+### GET /api/v1/sidebar/free-layout
+- **描述**: 读取当前用户的侧边栏自由布局；无记录时返回默认空布局
+- **权限**: `instance:read`
+- **响应**:
+  ```json
+  {
+    "version": 1,
+    "root": [
+      { "type": "instance", "instanceId": 3 },
+      { "type": "folder", "id": "f_xxx", "name": "常用服", "items": [1, 3], "pinned": [1] }
+    ]
+  }
+  ```
+  - 无记录时 `root` 为 `[]`（不是 `null`）
+
+### PUT /api/v1/sidebar/free-layout
+- **描述**: 校验、规范化并覆盖保存当前用户的完整布局（请求体上限约 512KiB）
+- **权限**: `instance:read`
+- **请求**: 与响应同结构（`version` 固定为 `1`；`folder.id` 去空白后 1..64 字符且全局唯一、不含控制字符；`folder.name` 去空白后 1..128 字符；`items`/`pinned` 内不得重复且 `pinned` 必须为 `items` 子集；文件夹节点支持可选 `folderPinned: true` 持久化置顶标记（仅 true 时输出，instance 节点不携带）；endpoint 会 trim 文件夹 id/name 并把空切片输出为 `[]`）
+- **响应**: `200` 保存后的完整布局对象
+- **错误**: `400 INVALID_REQUEST`（版本非法、类型非法、重复实例/文件夹 id、超限等校验失败）；`401 UNAUTHORIZED`（未登录）
+
+---
+
 ## 群组服关系模型（FR-032）
 
 > 全部位于平台管理员路由组。详见 `docs/specs/network-resource-model/`。

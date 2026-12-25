@@ -284,6 +284,8 @@ func main() {
 	instanceBatchSvc.SetInstanceService(instanceSvc)
 	// 实例组织分组树：文件夹式多级嵌套归类 + 实例 M:N，仅 CP 读写。
 	instanceGroupSvc := service.NewInstanceGroupService(db)
+	// 侧边栏自由布局：用户个人偏好持久化（按 user_id 隔离）。
+	sidebarFreeLayoutSvc := service.NewSidebarFreeLayoutService(db)
 	// 回填实例服务与 Worker 连接池，供节点排空（drain）和实时指标拉取复用。
 	nodeSvc.SetInstanceService(instanceSvc)
 	nodeSvc.SetClientPool(pool)
@@ -1256,6 +1258,7 @@ func main() {
 		Instance:          instanceSvc,
 		InstanceBatch:     instanceBatchSvc,
 		InstanceGroup:     instanceGroupSvc,
+		SidebarFreeLayout: sidebarFreeLayoutSvc,
 		BeaconSync:        beaconSyncSvc,
 		JDK:               jdkSvc,
 		NodeRuntime:       nodeRuntimeSvc,

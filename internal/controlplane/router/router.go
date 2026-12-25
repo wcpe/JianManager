@@ -45,6 +45,8 @@ type Services struct {
 	Instance      *service.InstanceService
 	InstanceBatch *service.InstanceBatchService
 	InstanceGroup *service.InstanceGroupService
+	// SidebarFreeLayout 侧边栏自由布局（用户个人偏好）；nil 时对应端点关闭。
+	SidebarFreeLayout *service.SidebarFreeLayoutService
 	// BeaconSync Beacon 拓扑拉取映射；nil 时 /beacon/topology 端点关闭。
 	BeaconSync  *service.BeaconSyncService
 	JDK         *service.JDKService
@@ -572,6 +574,11 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 		if svcs.InstanceGroup != nil {
 			instanceGroupHandler := NewInstanceGroupHandler(svcs.InstanceGroup, svcs.Authz)
 			instanceGroupHandler.RegisterRoutes(permRead("instance.read"))
+		}
+
+		// 侧边栏自由布局：登录用户个人偏好，按 currentUserID 隔离；挂 instance.read 权限组。
+		if svcs.SidebarFreeLayout != nil {
+			NewSidebarFreeLayoutHandler(svcs.SidebarFreeLayout).RegisterRoutes(permRead("instance.read"))
 		}
 
 		// Beacon 拓扑拉取：手动触发从 Beacon 拉取区服结构树并映射为
