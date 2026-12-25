@@ -29,7 +29,9 @@ function loginMockAdmin(): void {
 
 /** 按 Panel 标题定位其面板容器（在线/白名单都含 Alice，需分区隔离断言）。 */
 function panelByTitle(title: string): HTMLElement {
-  return screen.getByText(title).closest('[data-slot="panel"]') as HTMLElement
+  const headings = screen.getAllByText(title)
+  const heading = headings.find((node) => node.closest('[data-slot="panel"]'))
+  return heading!.closest('[data-slot="panel"]') as HTMLElement
 }
 
 /** 
@@ -47,6 +49,18 @@ describe('InstancePlayersSegment（mock 假后端）', () => {
     Object.defineProperty(HTMLElement.prototype, 'setPointerCapture', { configurable: true, value: () => undefined })
     Object.defineProperty(HTMLElement.prototype, 'releasePointerCapture', { configurable: true, value: () => undefined })
     Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: () => undefined })
+  })
+
+  it('顶部治理摘要显示在线、白名单、有效封禁与数据状态', async () => {
+    loginMockAdmin()
+    renderWithProviders(<InstancePlayersSegment instanceId={1} />)
+
+    const summary = await screen.findByRole('region', { name: '玩家治理摘要' })
+    expect(within(summary).getByText('在线')).toBeInTheDocument()
+    expect(within(summary).getByText('白名单')).toBeInTheDocument()
+    expect(within(summary).getByText('有效封禁')).toBeInTheDocument()
+    expect(within(summary).getByText('数据状态')).toBeInTheDocument()
+    expect(await within(summary).findByText('数据正常')).toBeInTheDocument()
   })
 
   it('在线列表按本实例过滤：仅渲染实例 1 的玩家（Alice），实例 2 的 Bob 不入列', async () => {
@@ -113,8 +127,13 @@ describe('InstancePlayersSegment（mock 假后端）', () => {
     renderWithProviders(<InstancePlayersSegment instanceId={1} />)
 
     const bansPanel = panelByTitle('封禁记录')
+    // 移动端使用同一张表的紧凑卡片行，桌面端恢复完整宽表，不重复挂载记录数据。
+    const bansTable = await within(bansPanel).findByRole('table')
+    expect(bansTable).toHaveClass('block', 'min-w-0', 'lg:table')
     // 全量展示：生效中的 Griefer 与已解除的 Spammer 均在列（network/global 封禁同样影响本实例）。
     const grieferRow = (await within(bansPanel).findByText('Griefer')).closest('tr') as HTMLElement
+    expect(grieferRow).toHaveClass('block', 'rounded-lg', 'lg:table-row')
+    expect(within(grieferRow).getByText('玩家')).toBeInTheDocument()
     expect(within(grieferRow).getByText('生效中')).toBeInTheDocument()
     // 生效封禁带 scope 徽章（global → 全局）。
     expect(within(grieferRow).getByText('全局')).toBeInTheDocument()
@@ -203,7 +222,7 @@ describe('InstancePlayersSegment（mock 假后端）', () => {
 
     // 降级横幅文案带子服名（players.degraded 插值）。
     expect(await screen.findByText(/survival-1/)).toBeInTheDocument()
-    // 无在线玩家 → 空态。
-    expect(await screen.findByText('暂无在线玩家')).toBeInTheDocument()
+    // 探针不可达时真实空态应为“无法确认在线状态”，不再伪装成普通的暂无在线玩家。
+    expect(await screen.findByText('探针不可达，无法确认在线状态')).toBeInTheDocument()
   })
 })

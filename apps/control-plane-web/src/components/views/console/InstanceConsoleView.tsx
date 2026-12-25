@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useDeferredValue,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -12,7 +13,7 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
-import { CornerDownLeft, Copy, History, WrapText } from 'lucide-react'
+import { Check, CircleAlert, CircleCheck, CircleX, Clock, Copy, History, Languages, ListFilter, Maximize2, Minimize2, Monitor, Palette, PanelRight, RotateCcw, Search, TriangleAlert, WrapText, ZoomIn, ZoomOut } from 'lucide-react'
 
 import { cn } from '@jianmanager/ui'
 
@@ -37,10 +38,31 @@ import {
   DialogTitle,
 } from '@jianmanager/ui/components/dialog'
 import { Button } from '@jianmanager/ui/components/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@jianmanager/ui/components/dropdown-menu'
 import { Separator } from '@jianmanager/ui/components/separator'
+import { TooltipProvider } from '@jianmanager/ui/components/tooltip'
 import { ConsoleCommandBar } from '@/components/views/console/ConsoleCommandBar'
+import {
+  ConsoleToolbarButton,
+  ConsoleToolbarMoreMenu,
+  ConsoleTooltip,
+  consoleToolbarButtonClass,
+  type ConsoleToolbarMoreActions,
+} from '@/components/views/console/ConsoleToolbar'
+import {
+  ConsoleToolSidebar,
+  DEFAULT_CONSOLE_TOOL_TABS,
+  type ConsoleToolTabId,
+} from '@/components/views/console/ConsoleToolSidebar'
 import { ConsoleOutputView } from '@/components/views/console/ConsoleOutputView'
 import type { ConsoleOutputHandle } from '@/components/views/console/ConsoleOutputView'
+import { getTerminalTheme, terminalThemeVars, TERMINAL_THEMES, type TerminalThemeId } from '@/lib/console/terminal-themes'
+import { useConsoleToolbarLayout, type ConsoleToolbarItemId } from '@/lib/console/console-toolbar'
 
 /** 
  * 实例控制台：输出区（只读 DOM 虚拟列表）+ 命令栏（原生 input）。
@@ -71,17 +93,32 @@ const JUMP_FAILURE_KEY: Record<Exclude<HistoryJumpOutcome, 'reached'>, string> =
 }
 
 /** 级别过滤档位与其 i18n 标签。 */
-const LEVEL_FILTERS: readonly { value: ConsoleLevelFilter; labelKey: string }[] = [
-  { value: 'all', labelKey: 'instanceDetail.consoleFilterAll' },
-  { value: 'warn', labelKey: 'instanceDetail.consoleFilterWarn' },
-  { value: 'error', labelKey: 'instanceDetail.consoleFilterError' },
+const LEVEL_FILTERS: readonly {
+  value: ConsoleLevelFilter
+  labelKey: string
+  tooltipKey: string
+  icon: typeof ListFilter
+}[] = [
+  { value: 'all', labelKey: 'instanceDetail.consoleFilterAll', tooltipKey: 'instanceDetail.consoleToolbarFilterTipAll', icon: ListFilter },
+  { value: 'warn', labelKey: 'instanceDetail.consoleFilterWarn', tooltipKey: 'instanceDetail.consoleToolbarFilterTipWarn', icon: TriangleAlert },
+  { value: 'error', labelKey: 'instanceDetail.consoleFilterError', tooltipKey: 'instanceDetail.consoleToolbarFilterTipError', icon: CircleAlert },
 ]
-
 /** 自动换行偏好键（可用性增强）：默认关，等高路径保持原行为。 */
 const WRAP_PREF_KEY = 'console.wrapText'
 
 function readWrapPref(): boolean {
   try { return localStorage.getItem(WRAP_PREF_KEY) === '1' } catch { return false }
+}
+
+/** TerminalPane 注入的终端操作回调（按钮渲染与菜单可点击执行共用同一组处理函数）。 */
+export interface ConsoleToolbarHandlers {
+  reconnect?: () => void
+  redecode?: (encoding: 'gbk' | 'utf8') => void
+  themeId?: TerminalThemeId
+  onThemeChange?: (theme: TerminalThemeId) => void
+  fullscreen?: boolean
+  onFullscreenChange?: (next: boolean) => void
+  onEnterImmersive?: () => void
 }
 
 export interface InstanceConsoleViewProps {
@@ -123,6 +160,12 @@ export interface InstanceConsoleViewProps {
   historyBacktrack: ConsoleHistoryState
   /** 提示通道：视图算好文案交外壳展示（本包不弹 toast）。 */
   onNotify?: (kind: 'success' | 'error', message: string) => void
+  /** 由 TerminalPane 注入的终端操作回调（重连/重解/主题/全屏/专注）。 */
+  toolbarActions?: ConsoleToolbarHandlers
+  /** 调整输出字号（工具栏与排版卡片共用）。 */
+  onFontSizeChange?: (size: number) => void
+  /** 当前终端主题；缺省使用经典午夜。 */
+  terminalTheme?: TerminalThemeId
 }
 
 export function InstanceConsoleView({
@@ -140,10 +183,15 @@ export function InstanceConsoleView({
   onlinePlayers = [],
   historyBacktrack,
   onNotify,
+  toolbarActions,
+  onFontSizeChange,
+  terminalTheme = 'midnight',
 }: InstanceConsoleViewProps) {
   const { t } = useTranslation()
+  const theme = getTerminalTheme(terminalTheme)
+  const toolbarLayout = useConsoleToolbarLayout()
   /** 提示通道的局部别名，避免逐处重复 optional 链。 */
-  const notify = (kind: 'success' | 'error', message: string) => onNotify?.(kind, message)
+  const notify = useCallback((kind: 'success' | 'error', message: string) => onNotify?.(kind, message), [onNotify])
 
   // 行缓冲经 useSyncExternalStore 消费：快照引用稳定（缓冲内部缓存），
   // 订阅登记挂在管理器而非会话上，故「先订阅、后 acquire」与「会话被 LRU 淘汰」都不漏通知。
@@ -162,7 +210,11 @@ export function InstanceConsoleView({
   // 命令历史按实例持久化：初值从 localStorage 取，故刷新/重挂载后仍在。
   // 用 useState 惰性初值而非 effect 回填——effect 回填会先渲染一帧空历史，↑ 在那一帧按下即无效。
   const [history, setHistory] = useState<string[]>(() => loadCommandHistory(instanceId))
-  const [drawerOpen, setDrawerOpen] = useState(false)
+  const [toolSidebarOpen, setToolSidebarOpen] = useState(false)
+  const [toolTabs, setToolTabs] = useState<ConsoleToolTabId[]>([...DEFAULT_CONSOLE_TOOL_TABS])
+  const [activeToolTab, setActiveToolTab] = useState<ConsoleToolTabId>('history')
+  const [draftRequest, setDraftRequest] = useState<{ value: string; token: number } | undefined>()
+  const draftTokenRef = useRef(0)
   const [levelFilter, setLevelFilter] = useState<ConsoleLevelFilter>('all')
   // 自动换行偏好（可用性增强）：跨实例与刷新保留，默认关（等高路径零行为变化）。
   const [wrapText, setWrapText] = useState(readWrapPref)
@@ -230,6 +282,11 @@ export function InstanceConsoleView({
     },
     [instanceId],
   )
+
+  const fillCommandDraft = useCallback((command: string) => {
+    draftTokenRef.current += 1
+    setDraftRequest({ value: command, token: draftTokenRef.current })
+  }, [])
 
   // ---- 历史回溯（spec §4）----
   // 接缝取自行缓冲的最早保留时刻：未溢出时等于会话创建时刻；溢出后推进到首行，
@@ -302,7 +359,7 @@ export function InstanceConsoleView({
     } finally {
       setJumping(false)
     }
-  }, [allLines, historyBacktrack, locateSeq, locateTime, t])
+  }, [allLines, historyBacktrack, locateSeq, locateTime, notify, t])
 
   /** 「跳到时间…」：一路回溯到覆盖该时刻，再定位到第一条不早于它的行。 */
   const jumpToTime = useCallback(
@@ -320,19 +377,21 @@ export function InstanceConsoleView({
         setJumping(false)
       }
     },
-    [historyBacktrack, locateTime, t],
+    [historyBacktrack, locateTime, notify, t],
   )
 
   // ---- 搜索（把既有 xterm 搜索平移到行模型）----
   const [internalSearchOpen, setInternalSearchOpen] = useState(false)
   const searchVisible = searchOpen ?? internalSearchOpen
+  // 输入框保持即时响应；实际搜索使用延迟值，避免每个字符都同步扫描整段日志并触发高亮重排。
   const [searchQuery, setSearchQuery] = useState('')
+  const deferredSearchQuery = useDeferredValue(searchQuery)
   const [searchCurrentIndex, setSearchCurrentIndex] = useState(0)
   const searchInputRef = useRef<HTMLInputElement>(null)
 
   const matches = useMemo(
-    () => findConsoleMatches(visibleLines, searchVisible ? searchQuery : ''),
-    [visibleLines, searchQuery, searchVisible],
+    () => findConsoleMatches(visibleLines, searchVisible ? deferredSearchQuery : ''),
+    [deferredSearchQuery, searchVisible, visibleLines],
   )
   // 命中集随新日志涌入而变长，游标可能越界；钳制而不重置，使当前项尽量原地不动。
   const currentIndex = matches.length > 0 ? Math.min(searchCurrentIndex, matches.length - 1) : 0
@@ -461,10 +520,420 @@ export function InstanceConsoleView({
     setMenu({ x: event.clientX, y: event.clientY })
   }
 
+  const hiddenCount = allLines.length - visibleLines.length
+  const currentThemeId = toolbarActions?.themeId ?? terminalTheme
+
+  // ---- 工具侧栏页签动作 ----
+  const openToolSidebar = (tab: ConsoleToolTabId = 'toolbar') => {
+    setToolTabs((prev) => {
+      const base = prev.length > 0 ? prev : [...DEFAULT_CONSOLE_TOOL_TABS]
+      return base.includes(tab) ? base : [...base, tab]
+    })
+    setActiveToolTab(tab)
+    setToolSidebarOpen(true)
+  }
+  const closeToolTab = (tab: ConsoleToolTabId) => {
+    const index = toolTabs.indexOf(tab)
+    const nextTabs = toolTabs.filter((item) => item !== tab)
+    if (nextTabs.length === 0) {
+      setToolTabs([])
+      setToolSidebarOpen(false)
+      return
+    }
+    setToolTabs(nextTabs)
+    if (activeToolTab === tab) {
+      setActiveToolTab(nextTabs[Math.min(Math.max(index, 0), nextTabs.length - 1)] ?? nextTabs[0]!)
+    }
+  }
+  const closeToolTabsLeft = (tab: ConsoleToolTabId) => {
+    const index = toolTabs.indexOf(tab)
+    if (index <= 0) return
+    const remaining = toolTabs.slice(index)
+    setToolTabs(remaining)
+    if (!remaining.includes(activeToolTab)) setActiveToolTab(tab)
+  }
+  const closeToolTabsRight = (tab: ConsoleToolTabId) => {
+    const index = toolTabs.indexOf(tab)
+    if (index < 0 || index >= toolTabs.length - 1) return
+    const remaining = toolTabs.slice(0, index + 1)
+    setToolTabs(remaining)
+    if (!remaining.includes(activeToolTab)) setActiveToolTab(tab)
+  }
+  const closeAllToolTabs = () => {
+    setToolTabs([])
+    setToolSidebarOpen(false)
+  }
+
+  /** 工具栏项真源：全部基于同一组回调声明，工具栏渲染与「更多」菜单点击共享行为。 */
+  const toolbarItemNodes: Partial<Record<ConsoleToolbarItemId, (showText: boolean) => ReactNode>> = {
+    filters: (showText) => (
+      <div className="flex shrink-0 items-center gap-1">
+        <div
+          role="group"
+          aria-label={t('instanceDetail.consoleFilterLabel')}
+          className="flex shrink-0 items-center gap-0.5 rounded-md bg-[var(--terminal-hover)] p-0.5"
+        >
+          {LEVEL_FILTERS.map((option) => {
+            const LevelIcon = option.icon
+            const active = levelFilter === option.value
+            return (
+              <ConsoleTooltip key={option.value} label={t(option.tooltipKey)}>
+                <Button
+                  type="button"
+                  variant="invisible"
+                  size="auto"
+                  onClick={() => setLevelFilter(option.value)}
+                  aria-label={t(option.tooltipKey)}
+                  aria-pressed={active}
+                  className={cn(
+                    'inline-flex items-center justify-center rounded transition-colors',
+                    showText
+                      ? 'h-8 gap-1 px-1.5 text-[11px] sm:h-6'
+                      : 'size-7 p-0 sm:size-6',
+                    active
+                      ? 'bg-[var(--terminal-active)] text-[var(--terminal-fg-strong)]'
+                      : 'text-[var(--terminal-muted)] hover:text-[var(--terminal-fg)]',
+                  )}
+                >
+                  <LevelIcon className="size-3.5" />
+                  {showText && <span className="whitespace-nowrap">{t(option.labelKey)}</span>}
+                </Button>
+              </ConsoleTooltip>
+            )
+          })}
+        </div>
+        {levelFilter !== 'all' && (
+          <span
+            data-testid="console-filter-hidden-count"
+            title={t('instanceDetail.consoleFilterHidden', { count: hiddenCount })}
+            className="shrink-0 font-mono text-[10px] tabular-nums text-[var(--terminal-subtle)]"
+          >
+            <span className="hidden sm:inline">{t('instanceDetail.consoleFilterHidden', { count: hiddenCount })}</span>
+            <span className="sm:hidden">-{hiddenCount}</span>
+          </span>
+        )}
+      </div>
+    ),
+    wrap: () => (
+      <ConsoleToolbarButton
+        label={`${t('instanceDetail.consoleWrapToggle')}：${wrapText ? t('instanceDetail.consoleWrapOn') : t('instanceDetail.consoleWrapOff')}`}
+        text={`${t('instanceDetail.consoleWrapToggle')}：${wrapText ? t('instanceDetail.consoleWrapOn') : t('instanceDetail.consoleWrapOff')}`}
+        showText
+        active={wrapText}
+        aria-pressed={wrapText}
+        data-state={wrapText ? 'on' : 'off'}
+        onClick={() => setWrapText((value) => !value)}
+        icon={
+          <span className="relative inline-flex size-4 items-center justify-center">
+            <WrapText className={wrapText ? 'size-3.5 text-emerald-500' : 'size-3.5 text-muted-foreground'} />
+            {wrapText ? (
+              <CircleCheck className="absolute -right-1 -top-1 size-2.5 fill-background text-emerald-500" />
+            ) : (
+              <CircleX className="absolute -right-1 -top-1 size-2.5 fill-background text-muted-foreground" />
+            )}
+          </span>
+        }
+      />
+    ),
+    history: (showText) => (
+      <ConsoleToolbarButton
+        label={t('instanceDetail.terminalHistory')}
+        showText={showText}
+        active={toolSidebarOpen && activeToolTab === 'history'}
+        onClick={() => openToolSidebar('history')}
+        icon={<History className="size-3.5" />}
+      />
+    ),
+    tools: (showText) => (
+      <ConsoleToolbarButton
+        label={t('instanceDetail.consoleToolbarSidebar')}
+        showText={showText}
+        active={toolSidebarOpen}
+        onClick={() => (toolSidebarOpen ? setToolSidebarOpen(false) : openToolSidebar('toolbar'))}
+        icon={<PanelRight className="size-3.5" />}
+      />
+    ),
+    backtrack: (showText) => (
+      <DropdownMenu>
+        <ConsoleTooltip label={t('instanceDetail.consoleBacktrackMenu')}>
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              size="auto"
+              variant="ghost"
+              aria-label={t('instanceDetail.consoleBacktrackMenu')}
+              className={consoleToolbarButtonClass(showText)}
+            >
+              <Clock className="size-3.5" />
+              {showText && <span className="whitespace-nowrap">{t('instanceDetail.consoleBacktrackShort')}</span>}
+            </Button>
+          </DropdownMenuTrigger>
+        </ConsoleTooltip>
+        <DropdownMenuContent align="start" className="min-w-48">
+          <div className="px-2 py-1 text-[11px] leading-relaxed text-muted-foreground">
+            <div>
+              {t('instanceDetail.consoleBacktrackLayers', {
+                memory: lines.length,
+                database: historyBacktrack.rowCount,
+              })}
+            </div>
+            {historyBacktrack.oldestTime && (
+              <div>
+                {t('instanceDetail.consoleBacktrackOldest', {
+                  time: new Date(historyBacktrack.oldestTime).toLocaleString(),
+                })}
+              </div>
+            )}
+            <div className="text-[10px] text-muted-foreground/70">
+              {t('instanceDetail.consoleBacktrackHint')}
+            </div>
+          </div>
+          <DropdownMenuItem disabled={jumping} onClick={() => void jumpToStartup()}>
+            {t('instanceDetail.consoleJumpToStartup')}
+          </DropdownMenuItem>
+          <DropdownMenuItem disabled={jumping} onClick={() => setTimeJumpOpen(true)}>
+            {t('instanceDetail.consoleJumpToTime')}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    ),
+    search: (showText) => (
+      <ConsoleToolbarButton
+        label={t('instanceDetail.terminalSearchOpen', { defaultValue: '搜索终端' })}
+        showText={showText}
+        active={searchVisible}
+        aria-pressed={searchVisible}
+        onClick={() => setSearchVisible(!searchVisible)}
+        icon={<Search className="size-3.5" />}
+      />
+    ),
+    copy: (showText) => (
+      <ConsoleToolbarButton
+        label={t('instanceDetail.consoleToolbarCopyTip')}
+        text={t('instanceDetail.consoleCopyMenu')}
+        showText={showText}
+        onClick={(event) => {
+          const rect = event.currentTarget.getBoundingClientRect()
+          setMenu({ x: rect.left, y: rect.bottom })
+        }}
+        icon={<Copy className="size-3.5" />}
+      />
+    ),
+    ...(onFontSizeChange
+      ? {
+          fontSize: (showText) => (
+            <div
+              role="group"
+              aria-label={t('instanceDetail.consoleToolbarFontSize')}
+              className={cn(
+                'flex shrink-0 items-center rounded-md border border-[var(--terminal-border)] bg-[var(--terminal-input)]',
+                showText ? 'h-8 gap-0.5 px-1 sm:h-7' : 'h-8 sm:h-7',
+              )}
+            >
+              {showText && (
+                <span className="px-0.5 text-[11px] text-[var(--terminal-muted)]">
+                  {t('instanceDetail.consoleToolbarFontSize')}
+                </span>
+              )}
+              <ConsoleTooltip label={t('instanceDetail.terminalFontDown')}>
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  aria-label={t('instanceDetail.terminalFontDown')}
+                  onClick={() => onFontSizeChange(Math.max(11, fontSize - 1))}
+                  className="size-7 rounded p-0 text-[var(--terminal-muted)] hover:bg-[var(--terminal-active)] hover:text-[var(--terminal-fg-strong)] sm:size-6"
+                >
+                  <ZoomOut className="size-3.5" />
+                </Button>
+              </ConsoleTooltip>
+              <span className="min-w-7 text-center font-mono text-[10px] tabular-nums text-[var(--terminal-muted)]">
+                {fontSize}px
+              </span>
+              <ConsoleTooltip label={t('instanceDetail.terminalFontUp')}>
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  aria-label={t('instanceDetail.terminalFontUp')}
+                  onClick={() => onFontSizeChange(Math.min(20, fontSize + 1))}
+                  className="size-7 rounded p-0 text-[var(--terminal-muted)] hover:bg-[var(--terminal-active)] hover:text-[var(--terminal-fg-strong)] sm:size-6"
+                >
+                  <ZoomIn className="size-3.5" />
+                </Button>
+              </ConsoleTooltip>
+            </div>
+          ),
+        }
+      : {}),
+    ...(toolbarActions?.reconnect
+      ? {
+          reconnect: (showText) => (
+            <ConsoleToolbarButton
+              label={t('instanceDetail.terminalReconnect')}
+              showText={showText}
+              onClick={toolbarActions.reconnect}
+              icon={<RotateCcw className="size-3.5" />}
+            />
+          ),
+        }
+      : {}),
+    ...(toolbarActions?.redecode
+      ? {
+          redecode: (showText) => (
+            <DropdownMenu>
+              <ConsoleTooltip label={t('instanceDetail.terminalRedecode')}>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    type="button"
+                    size="auto"
+                    variant="ghost"
+                    aria-label={t('instanceDetail.terminalRedecode')}
+                    data-testid="terminal-redecode-trigger"
+                    className={consoleToolbarButtonClass(showText)}
+                  >
+                    <Languages className="size-3.5" />
+                    {showText && <span className="whitespace-nowrap">{t('instanceDetail.terminalRedecode')}</span>}
+                  </Button>
+                </DropdownMenuTrigger>
+              </ConsoleTooltip>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem
+                  data-testid="terminal-redecode-gbk"
+                  onClick={() => toolbarActions.redecode?.('gbk')}
+                >
+                  {t('instanceDetail.terminalRedecodeGbk')}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  data-testid="terminal-redecode-utf8"
+                  onClick={() => toolbarActions.redecode?.('utf8')}
+                >
+                  {t('instanceDetail.terminalRedecodeUtf8')}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ),
+        }
+      : {}),
+    ...(toolbarActions?.onThemeChange
+      ? {
+          theme: (showText) => (
+            <DropdownMenu>
+              <ConsoleTooltip label={t('instanceDetail.terminalTheme')}>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    type="button"
+                    size="auto"
+                    variant="ghost"
+                    aria-label={t('instanceDetail.terminalTheme')}
+                    data-testid="terminal-theme-trigger"
+                    className={consoleToolbarButtonClass(showText)}
+                  >
+                    <Palette className="size-3.5" />
+                    {showText && <span className="whitespace-nowrap">{t('instanceDetail.terminalTheme')}</span>}
+                  </Button>
+                </DropdownMenuTrigger>
+              </ConsoleTooltip>
+              <DropdownMenuContent align="end" className="min-w-44">
+                {TERMINAL_THEMES.map((item) => (
+                  <DropdownMenuItem
+                    key={item.id}
+                    data-testid={`terminal-theme-${item.id}`}
+                    onClick={() => toolbarActions.onThemeChange?.(item.id)}
+                    className="gap-2"
+                  >
+                    <span className="inline-flex shrink-0 overflow-hidden rounded border border-border">
+                      {item.swatches.map((color) => (
+                        <span key={color} className="size-2.5" style={{ backgroundColor: color }} />
+                      ))}
+                    </span>
+                    <span className="truncate">{t(item.labelKey)}</span>
+                    {currentThemeId === item.id && <Check className="ml-auto size-3.5 shrink-0" />}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ),
+        }
+      : {}),
+    ...(toolbarActions?.onFullscreenChange
+      ? {
+          fullscreen: (showText) => (
+            <ConsoleToolbarButton
+              label={
+                toolbarActions.fullscreen
+                  ? t('instanceDetail.terminalExitFullscreen')
+                  : t('instanceDetail.terminalFullscreen')
+              }
+              showText={showText}
+              active={toolbarActions.fullscreen}
+              aria-pressed={toolbarActions.fullscreen}
+              onClick={() => toolbarActions.onFullscreenChange?.(!toolbarActions.fullscreen)}
+              icon={
+                toolbarActions.fullscreen
+                  ? <Minimize2 className="size-3.5" />
+                  : <Maximize2 className="size-3.5" />
+              }
+            />
+          ),
+        }
+      : {}),
+    ...(toolbarActions?.onEnterImmersive
+      ? {
+          immersive: (showText) => (
+            <ConsoleToolbarButton
+              label={t('instanceDetail.consoleImmersiveEnter')}
+              showText={showText}
+              onClick={toolbarActions.onEnterImmersive}
+              icon={<Monitor className="size-3.5" />}
+            />
+          ),
+        }
+      : {}),
+  }
+  const shownToolbarItems = toolbarLayout.shown.filter((id) => toolbarItemNodes[id] !== undefined)
+
+  const moreActions: ConsoleToolbarMoreActions = {
+    levelFilter,
+    onLevelFilterChange: setLevelFilter,
+    wrapText,
+    onWrapToggle: () => setWrapText((value) => !value),
+    searchVisible,
+    onSearchToggle: () => setSearchVisible(!searchVisible),
+    onReconnect: toolbarActions?.reconnect,
+    onRedecode: toolbarActions?.redecode,
+    themeId: currentThemeId,
+    onThemeChange: toolbarActions?.onThemeChange,
+    fontSize,
+    onFontSizeChange,
+    fullscreen: toolbarActions?.fullscreen,
+    onFullscreenChange: toolbarActions?.onFullscreenChange,
+    onEnterImmersive: toolbarActions?.onEnterImmersive,
+    onOpenHistory: () => openToolSidebar('history'),
+    onOpenTools: () => openToolSidebar('toolbar'),
+    onOpenToolbarSettings: () => openToolSidebar('toolbar'),
+    onCopyViewport: copyViewport,
+    onCopyBuffer: () => { void notifyCopy(allText()) },
+    onCopyErrors: copyErrors,
+    onSaveLog: saveLog,
+    onJumpStartup: () => { void jumpToStartup() },
+    onJumpTime: () => setTimeJumpOpen(true),
+    jumpDisabled: jumping,
+    memoryCount: lines.length,
+    databaseCount: historyBacktrack.rowCount,
+    oldestTime: historyBacktrack.oldestTime,
+  }
+
   if (isLoading) {
     return (
-      <div className="flex h-full min-h-[400px] w-full items-center justify-center rounded-md bg-[#1a1b26]">
-        <div className="flex items-center gap-2 text-sm text-gray-400">
+      <div
+        data-testid="terminal-workspace"
+        data-terminal-layout="fixed-height"
+        data-terminal-theme={theme.id}
+        style={terminalThemeVars(theme.id)}
+        className="relative flex h-full min-h-0 w-full min-w-0 items-center justify-center overflow-hidden rounded-lg border border-[var(--terminal-border)] bg-[var(--terminal-bg)] shadow-inner"
+      >
+        <div className="flex items-center gap-2 text-sm text-[var(--terminal-muted)]">
           <div className="h-4 w-4 animate-spin rounded-full border-2 border-gray-400 border-t-transparent" />
           {t('instanceDetail.connecting')}
         </div>
@@ -473,15 +942,25 @@ export function InstanceConsoleView({
   }
 
   return (
-    // 一体壳：圆角深色面板把过滤条/输出区/命令栏包成一台连续终端，
-    // overflow-hidden 让子层边缘服从圆角，不再各自为政拼缝。
-    <div className="relative flex h-full min-h-[320px] w-full flex-col overflow-hidden rounded-lg border border-white/10 bg-[#16161e] shadow-inner">
-      <div className="relative flex min-h-0 flex-1 gap-0">
+    <div
+      data-testid="console-workspace-shell"
+      className="relative flex h-full min-h-0 w-full min-w-0 flex-1 flex-col gap-3 sm:flex-row sm:items-start"
+    >
+      {/* 一体壳：圆角深色面板把过滤条/输出区/命令栏包成一台连续终端，
+          overflow-hidden 让子层边缘服从圆角，不再各自为政拼缝。 */}
+      <div
+        data-testid="terminal-workspace"
+        data-terminal-layout="full-height"
+        data-terminal-theme={theme.id}
+        style={terminalThemeVars(theme.id)}
+        className="relative flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-[var(--terminal-border)] bg-[var(--terminal-panel)] shadow-inner"
+      >
+      <div data-testid="terminal-output-shell" className="relative flex h-full min-h-0 flex-1 gap-0">
         {searchVisible && (
           <div
             role="search"
             aria-label={t('instanceDetail.terminalSearchOpen')}
-            className="absolute left-2 top-2 z-20 flex max-w-[calc(100%-4rem)] items-center gap-2 rounded-md border border-white/10 bg-[#1f2030] px-2 py-1 text-xs text-gray-200 shadow-lg"
+            className="absolute left-2 top-2 z-20 flex max-w-[calc(100%-4rem)] items-center gap-2 rounded-md border border-[var(--terminal-border)] bg-[var(--terminal-panel-2)] px-2 py-1 text-xs text-[var(--terminal-fg)] shadow-lg"
           >
             <input
               ref={searchInputRef}
@@ -494,9 +973,9 @@ export function InstanceConsoleView({
               onKeyDown={handleSearchKeyDown}
               aria-label={t('instanceDetail.terminalSearchInput')}
               placeholder={t('instanceDetail.terminalSearchPlaceholder')}
-              className="h-7 w-52 max-w-[50vw] rounded border border-white/10 bg-[#16161e] px-2 text-xs text-gray-100 outline-none focus:border-primary"
+              className="h-7 w-52 max-w-[50vw] rounded border border-[var(--terminal-border)] bg-[var(--terminal-input)] px-2 text-xs text-[var(--terminal-fg-strong)] outline-none placeholder:text-[var(--terminal-subtle)] focus:border-[var(--terminal-accent)]"
             />
-            <span role="status" aria-live="polite" className="whitespace-nowrap text-gray-400">
+            <span role="status" aria-live="polite" className="whitespace-nowrap text-[var(--terminal-muted)]">
               {searchQuery.trim()
                 ? t('instanceDetail.terminalSearchPosition', {
                     current: matches.length > 0 ? currentIndex + 1 : 0,
@@ -513,7 +992,7 @@ export function InstanceConsoleView({
               onClick={() => moveSearchMatch(-1)}
               disabled={matches.length === 0}
               aria-label={t('instanceDetail.terminalSearchPrevious')}
-              className="rounded px-1.5 py-0.5 text-xs font-normal text-gray-300 hover:bg-white/10 hover:text-gray-100 disabled:pointer-events-none disabled:opacity-40"
+              className="rounded px-1.5 py-0.5 text-xs font-normal text-[var(--terminal-fg)] hover:bg-[var(--terminal-active)] hover:text-[var(--terminal-fg-strong)] disabled:pointer-events-none disabled:opacity-40"
             >
               ↑
             </Button>
@@ -524,7 +1003,7 @@ export function InstanceConsoleView({
               onClick={() => moveSearchMatch(1)}
               disabled={matches.length === 0}
               aria-label={t('instanceDetail.terminalSearchNext')}
-              className="rounded px-1.5 py-0.5 text-xs font-normal text-gray-300 hover:bg-white/10 hover:text-gray-100 disabled:pointer-events-none disabled:opacity-40"
+              className="rounded px-1.5 py-0.5 text-xs font-normal text-[var(--terminal-fg)] hover:bg-[var(--terminal-active)] hover:text-[var(--terminal-fg-strong)] disabled:pointer-events-none disabled:opacity-40"
             >
               ↓
             </Button>
@@ -534,7 +1013,7 @@ export function InstanceConsoleView({
               size="auto"
               onClick={() => setSearchVisible(false)}
               aria-label={t('instanceDetail.terminalSearchClose')}
-              className="rounded px-1.5 py-0.5 text-xs font-normal text-gray-400 hover:bg-white/10 hover:text-gray-100"
+              className="rounded px-1.5 py-0.5 text-xs font-normal text-[var(--terminal-muted)] hover:bg-[var(--terminal-active)] hover:text-[var(--terminal-fg-strong)]"
             >
               x
             </Button>
@@ -542,88 +1021,42 @@ export function InstanceConsoleView({
         )}
 
         <div className="flex min-w-0 flex-1 flex-col">
-          {/* 观察工具条：级别过滤 + 复制范围。压到 py-0.5 / 11px——
-422 刚把纵向空间省出来，新增一行必须细到几乎不占地方。 */}
-          <div className="flex flex-none items-center gap-1 border-b border-white/10 bg-[#16161e] px-2 py-0.5 text-[11px] text-gray-400">
-            <span className="shrink-0">{t('instanceDetail.consoleFilterLabel')}</span>
-            {/* 分段控件容器：三段过滤收进一个凹槽，选中段浮起——替代原先散装文字钮。 */}
-            <div role="group" aria-label={t('instanceDetail.consoleFilterLabel')} className="flex shrink-0 items-center gap-0.5 rounded-md bg-white/[0.06] p-0.5">
-              {LEVEL_FILTERS.map((option) => (
-                <Button
-                  key={option.value}
-                  type="button"
-                  variant="invisible"
-                  size="auto"
-                  onClick={() => setLevelFilter(option.value)}
-                  aria-pressed={levelFilter === option.value}
-                  className={cn(
-                    'rounded px-2 py-0.5 text-[11px] font-medium transition-colors',
-                    levelFilter === option.value ? 'bg-white/15 text-gray-100' : 'text-gray-400 hover:text-gray-200',
-                  )}
-                >
-                  {t(option.labelKey)}
-                </Button>
-              ))}
-            </div>
-            {levelFilter !== 'all' && (
-              // 过滤生效时明示「隐藏了多少」：否则用户以为服务端安静了下来。
-              <span className="shrink-0 text-gray-500">
-                {t('instanceDetail.consoleFilterHidden', { count: allLines.length - visibleLines.length })}
-              </span>
-            )}
-            {/* 自动换行开关（可用性增强）：长行折行显示，宽表格式的堆栈在窄 pane 里不再横向滚。 */}
-            <Button
-              type="button"
-              variant="invisible"
-              size="auto"
-              onClick={() => setWrapText((v) => !v)}
-              aria-pressed={wrapText}
-              title={t('instanceDetail.consoleWrapToggle')}
-              className={cn(
-                'flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-normal transition-colors',
-                wrapText ? 'bg-white/15 text-gray-100' : 'hover:bg-white/10 hover:text-gray-200',
-              )}
-            >
-              <WrapText className="size-3" />
-              {t('instanceDetail.consoleWrapToggle')}
-            </Button>
-            {/* 命令历史开关（可用性修复）：原先是 absolute right-1 top-1 的悬浮钮，
-                和工具条右侧的复制菜单重叠（窄 pane 必撞）——收编进工具条成为正常 flex 项。 */}
-            <Button
-              type="button"
-              variant="invisible"
-              size="auto"
-              onClick={() => setDrawerOpen((v) => !v)}
-              aria-expanded={drawerOpen}
-              title={t('instanceDetail.terminalHistory')}
-              className={cn(
-                'flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-normal transition-colors',
-                drawerOpen ? 'bg-white/15 text-gray-100' : 'hover:bg-white/10 hover:text-gray-200',
-              )}
-            >
-              <History className="size-3" />
-              {t('instanceDetail.terminalHistory')}
-            </Button>
-            <Button
-              type="button"
-              variant="invisible"
-              size="auto"
-              onClick={(event) => {
-                const rect = event.currentTarget.getBoundingClientRect()
-                setMenu({ x: rect.left, y: rect.bottom })
-              }}
-              aria-label={t('instanceDetail.consoleCopyMenu')}
-              className="ml-auto flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-normal hover:bg-white/10 hover:text-gray-200"
-            >
-              <Copy className="size-3" />
-              {t('instanceDetail.consoleCopyMenu')}
-            </Button>
+          {/* 单条终端工具栏：默认只放高频图标（过滤/搜索/回溯/重连/复制/全屏），
+              其余收纳在「更多」菜单；用户可拖拽调整顺序与显隐，偏好持久化。 */}
+          <div
+            data-testid="terminal-output-toolbar"
+            className="flex h-9 flex-none items-center gap-1 border-b border-[var(--terminal-border)] bg-[var(--terminal-panel)] px-1 text-[11px] text-[var(--terminal-muted)] sm:h-8 sm:px-1.5"
+          >
+            <TooltipProvider delayDuration={100} skipDelayDuration={0}>
+              <div
+                data-toolbar-align={toolbarLayout.align}
+                data-toolbar-mode={toolbarLayout.displayMode}
+                className={cn(
+                  'scrollbar-none flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto sm:gap-1',
+                  toolbarLayout.align === 'right' && 'justify-end',
+                )}
+              >
+                {shownToolbarItems.map((id) => {
+                  const mode = toolbarLayout.itemDisplayModes[id] ?? toolbarLayout.displayMode
+                  const item = toolbarItemNodes[id]?.(mode === 'icon-text')
+                  return (
+                    <div key={id} data-console-toolbar-item={id} className="flex shrink-0 items-center">
+                      {item}
+                    </div>
+                  )
+                })}
+              </div>
+              <div className="flex shrink-0 items-center">
+                <ConsoleToolbarMoreMenu {...moreActions} />
+              </div>
+            </TooltipProvider>
           </div>
           <ConsoleOutputView
             ref={outputRef}
             lines={visibleLines}
             droppedCount={droppedCount}
             fontSize={fontSize}
+            ansiPalette={theme.ansi}
             matches={matches}
             currentMatch={currentMatch}
             filterActive={levelFilter !== 'all'}
@@ -634,81 +1067,25 @@ export function InstanceConsoleView({
             }}
             logNamePrefix={`terminal-${instanceId}`}
             onLoadEarlier={historyBacktrack.loadEarlier}
-            history={{
-              loading: historyBacktrack.loading,
-              exhausted: historyBacktrack.exhausted,
-              rowCount: historyBacktrack.rowCount,
-              memoryCount: lines.length,
-              oldestTime: historyBacktrack.oldestTime,
-              error: historyBacktrack.error,
-            }}
-            jumpTarget={jumpTarget}
-            historyActions={
-              <>
-                {/* 同上：跳转按钮禁用时也要屏蔽指针，避免 hover 背景仍亮起。 */}
-                <Button
-                  type="button"
-                  variant="invisible"
-                  size="auto"
-                  onClick={jumpToStartup}
-                  disabled={jumping}
-                  className="rounded px-1.5 py-0.5 text-xs font-normal hover:bg-white/10 hover:text-gray-200 disabled:pointer-events-none disabled:opacity-50"
-                >
-                  {t('instanceDetail.consoleJumpToStartup')}
-                </Button>
-                <Button
-                  type="button"
-                  variant="invisible"
-                  size="auto"
-                  onClick={() => setTimeJumpOpen(true)}
-                  disabled={jumping}
-                  className="rounded px-1.5 py-0.5 text-xs font-normal hover:bg-white/10 hover:text-gray-200 disabled:pointer-events-none disabled:opacity-50"
-                >
-                  {t('instanceDetail.consoleJumpToTime')}
-                </Button>
-              </>
+            history={
+              historyBacktrack.loading || historyBacktrack.error || historyBacktrack.exhausted || historyBacktrack.retryRequired
+                ? {
+                    loading: historyBacktrack.loading,
+                    exhausted: historyBacktrack.exhausted,
+                    retryRequired: historyBacktrack.retryRequired,
+                    rowCount: historyBacktrack.rowCount,
+                    memoryCount: lines.length,
+                    oldestTime: historyBacktrack.oldestTime,
+                    error: historyBacktrack.error,
+                  }
+                : undefined
             }
+            jumpTarget={jumpTarget}
             immersive={immersive}
             wrap={wrapText}
           />
         </div>
 
-        {drawerOpen && (
-          <div className="flex w-60 flex-col border-l border-white/10 bg-[#141420]">
-            <div className="flex flex-none items-center justify-between border-b border-white/10 px-3 py-2">
-              <span className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-gray-400">
-                <History className="size-3" />
-                {t('instanceDetail.terminalHistoryTitle')}
-              </span>
-              <span className="rounded-full bg-white/10 px-1.5 font-mono text-[10px] text-gray-400">{history.length}</span>
-            </div>
-            <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
-              {history.length === 0 ? (
-                <div className="p-2 text-xs text-gray-500">{t('instanceDetail.terminalHistoryEmpty')}</div>
-              ) : (
-                [...history].reverse().map((cmd, i) => (
-                  <Button
-                    key={`${i}-${cmd}`}
-                    type="button"
-                    variant="invisible"
-                    size="auto"
-                    onClick={() => submitCommand(cmd)}
-                    aria-label={cmd}
-                    className="group flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[13px] font-normal transition-colors hover:bg-white/10"
-                    title={cmd}
-                  >
-                    {/* 序号 = 最近使用排序（1=最近），等宽数字列让长短命令对齐 */}
-                    <span className="w-4 shrink-0 text-right font-mono text-[10px] text-gray-600 group-hover:text-gray-400">
-                      {i + 1}
-                    </span>
-                    <span className="min-w-0 flex-1 truncate font-mono text-xs text-gray-200">{cmd}</span>
-                    <CornerDownLeft className="size-3 shrink-0 text-gray-600 opacity-0 transition-opacity group-hover:opacity-100" />
-                  </Button>
-                ))
-              )}
-            </div>
-          </div>
-        )}
       </div>
 
       <ConsoleCommandBar
@@ -717,6 +1094,7 @@ export function InstanceConsoleView({
         action={disabledAction}
         onSubmit={submitCommand}
         history={history}
+        draftRequest={draftRequest}
         players={players}
         fontSize={fontSize}
         immersive={immersive}
@@ -741,13 +1119,17 @@ export function InstanceConsoleView({
               aria-label={t('instanceDetail.terminalMenu')}
               tabIndex={-1}
               onKeyDown={handleMenuKeyDown}
-              className="fixed z-30 min-w-36 rounded-md border border-white/10 bg-[#1f2030] py-1 text-sm text-gray-200 shadow-lg"
-              style={{ left: menuPos?.left ?? menu.x, top: menuPos?.top ?? menu.y }}
+              className="fixed z-30 min-w-36 rounded-md border border-[var(--terminal-border)] bg-[var(--terminal-panel-2)] py-1 text-sm text-[var(--terminal-fg)] shadow-lg"
+              style={{
+                ...terminalThemeVars(theme.id),
+                left: menuPos?.left ?? menu.x,
+                top: menuPos?.top ?? menu.y,
+              }}
             >
               <button
                 type="button"
                 role="menuitem"
-                className="block w-full px-3 py-1 text-left hover:bg-white/10"
+                className="block w-full px-3 py-1 text-left hover:bg-[var(--terminal-active)]"
                 onClick={() => {
                   copySelection()
                   setMenu(null)
@@ -760,7 +1142,7 @@ export function InstanceConsoleView({
               <button
                 type="button"
                 role="menuitem"
-                className="block w-full px-3 py-1 text-left hover:bg-white/10"
+                className="block w-full px-3 py-1 text-left hover:bg-[var(--terminal-active)]"
                 onClick={() => {
                   copyViewport()
                   setMenu(null)
@@ -771,7 +1153,7 @@ export function InstanceConsoleView({
               <button
                 type="button"
                 role="menuitem"
-                className="block w-full px-3 py-1 text-left hover:bg-white/10"
+                className="block w-full px-3 py-1 text-left hover:bg-[var(--terminal-active)]"
                 onClick={() => {
                   void notifyCopy(allText())
                   setMenu(null)
@@ -782,7 +1164,7 @@ export function InstanceConsoleView({
               <button
                 type="button"
                 role="menuitem"
-                className="block w-full px-3 py-1 text-left hover:bg-white/10"
+                className="block w-full px-3 py-1 text-left hover:bg-[var(--terminal-active)]"
                 onClick={() => {
                   copyErrors()
                   setMenu(null)
@@ -793,7 +1175,7 @@ export function InstanceConsoleView({
               <button
                 type="button"
                 role="menuitem"
-                className="block w-full px-3 py-1 text-left hover:bg-white/10"
+                className="block w-full px-3 py-1 text-left hover:bg-[var(--terminal-active)]"
                 onClick={() => {
                   saveLog()
                   setMenu(null)
@@ -802,11 +1184,11 @@ export function InstanceConsoleView({
                 {t('instanceDetail.consoleSaveLog')}
               </button>
               {/* 菜单项之间的纯装饰分隔线。控制台是深色自定义表面，只保留原来的半透明白描边色 */}
-              <Separator decorative className="my-1 bg-white/10" />
+              <Separator decorative className="my-1 bg-[var(--terminal-border)]" />
               <button
                 type="button"
                 role="menuitem"
-                className="block w-full px-3 py-1 text-left hover:bg-white/10"
+                className="block w-full px-3 py-1 text-left hover:bg-[var(--terminal-active)]"
                 onClick={() => {
                   terminalSessionManager.clearLines(instanceId)
                   setMenu(null)
@@ -862,6 +1244,27 @@ export function InstanceConsoleView({
           </form>
         </DialogContent>
       </Dialog>
+      </div>
+
+        {toolSidebarOpen && (
+          <ConsoleToolSidebar
+            openTabs={toolTabs}
+            activeTab={activeToolTab}
+            onActiveTabChange={setActiveToolTab}
+            onCloseTab={closeToolTab}
+            onCloseTabsLeft={closeToolTabsLeft}
+            onCloseTabsRight={closeToolTabsRight}
+            onCloseAllTabs={closeAllToolTabs}
+            onClose={() => setToolSidebarOpen(false)}
+            history={history}
+            onFillCommand={fillCommandDraft}
+            onExecuteCommand={submitCommand}
+            fontSize={fontSize}
+            onFontSizeChange={(size) => onFontSizeChange?.(Math.min(20, Math.max(11, size)))}
+            wrapText={wrapText}
+            onWrapTextChange={setWrapText}
+          />
+        )}
     </div>
   )
 }

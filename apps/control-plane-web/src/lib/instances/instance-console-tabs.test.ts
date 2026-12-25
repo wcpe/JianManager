@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { CAPABILITY_REGISTRY } from './capabilities'
-import { TAB_GROUP, TAB_KEYS, visibleTabsFor } from './instance-console-tabs'
+import { TAB_GROUP, TAB_KEYS, TAB_LABEL_KEY, normalizeTabKey, readActiveTab, visibleTabsFor } from './instance-console-tabs'
 
 /**
  * 页签序与分组连续性契约：visibleTabsFor 的输出恒为 TAB_KEYS 规范序的过滤子序列，
@@ -26,14 +26,6 @@ describe('visibleTabsFor 规范序与分组连续性', () => {
       const profile = CAPABILITY_REGISTRY[key]
       const tabs = visibleTabsFor(profile.capabilities)
       const groups = tabs.map((tk) => TAB_GROUP[tk])
-      const seen = new Set<string>()
-      for (const g of groups) {
-        // 每组只允许首次出现后连续延伸；再次出现即撕裂。
-        if (seen.has(g) && groups[groups.indexOf(g) - 1] !== g) {
-          // 用集合差判定：组序列去重后的长度应等于组种数（连续即每种只出现一段）。
-        }
-        seen.add(g)
-      }
       const compacted = groups.filter((g, i) => i === 0 || g !== groups[i - 1])
       expect(new Set(compacted).size, `${key} 组序列 ${compacted.join(',')} 存在撕裂`).toBe(compacted.length)
     }
@@ -41,5 +33,26 @@ describe('visibleTabsFor 规范序与分组连续性', () => {
 
   it('空能力回退全量 TAB_KEYS', () => {
     expect(visibleTabsFor([])).toEqual(TAB_KEYS)
+  })
+
+  it('监控、进程和健康能力统一映射到观测组监控页签', () => {
+    expect(TAB_KEYS).toEqual(['overview', 'terminal', 'resource', 'plugins', 'config', 'monitor', 'players', 'business', 'bot', 'backup', 'bcTopology', 'settings'])
+    expect(visibleTabsFor(['metrics', 'process', 'health'])).toEqual(['monitor'])
+    expect(TAB_GROUP.monitor).toBe('observe')
+    expect(TAB_LABEL_KEY.monitor).toBe('serverConsole.monitor')
+  })
+
+  it('旧顶级页签与旧深链归一化为监控或设置', () => {
+    expect(normalizeTabKey('env')).toBe('settings')
+    for (const tab of ['metrics', 'process', 'health'] as const) {
+      expect(normalizeTabKey(tab)).toBe('monitor')
+      expect(readActiveTab(new URLSearchParams(`tab=${tab}`))).toBe('monitor')
+    }
+    expect(normalizeTabKey('monitor')).toBe('monitor')
+    expect(readActiveTab(new URLSearchParams('tab=config'))).toBe('config')
+    expect(readActiveTab(new URLSearchParams('tab=overview'))).toBe('overview')
+    expect(normalizeTabKey('unknown')).toBeNull()
+    expect(normalizeTabKey(null)).toBeNull()
+    expect(readActiveTab(new URLSearchParams('tab=unknown'))).toBe('overview')
   })
 })

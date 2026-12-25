@@ -39,12 +39,12 @@ export interface ProbeUpdateResult {
 }
 
 /** 查询某实例探针在线更新状态（连接/内嵌版本/上次推送）。 */
-export function useProbeUpdateStatus(instanceId: number) {
+export function useProbeUpdateStatus(instanceId: number, enabled = true) {
   return useQuery({
     queryKey: ['probe-update', instanceId],
     queryFn: () => api.get<ProbeUpdateStatus>(`/instances/${instanceId}/probe/update`).then((r) => r.data),
-    enabled: instanceId > 0,
-    refetchInterval: 15000,
+    enabled: enabled && instanceId > 0,
+    refetchInterval: enabled ? 15000 : false,
   })
 }
 

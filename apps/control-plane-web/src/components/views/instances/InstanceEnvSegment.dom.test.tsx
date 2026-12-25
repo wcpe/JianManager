@@ -26,10 +26,21 @@ void testI18n.use(initReactI18next).init({
           empty: '暂无自定义环境变量，点「添加」新增。',
           add: '添加',
           save: '保存',
+          configuredCount: '已配置 {{count}} 项',
+          unsaved: '有未保存修改',
+          reset: '还原',
+          duplicateKey: '变量名重复，保存时以后出现的值为准',
+          emptyKeyIgnored: '变量名为空，保存时将忽略该行',
           keyLabel: '环境变量名',
           valueLabel: '环境变量值',
           runtimeTitle: '运行时实际环境（只读）',
           runtimeUnavailable: '实例未运行或该平台不支持读取运行时进程环境。',
+          runtimeSearch: '筛选运行时变量',
+          runtimeSearchPlaceholder: '筛选变量名或值…',
+          runtimeCount: '共 {{count}} 项',
+          runtimeNoMatch: '没有匹配的运行时变量',
+          keyColumn: '变量名',
+          valueColumn: '值',
         },
       },
     },
@@ -125,5 +136,62 @@ describe('InstanceEnvSegment', () => {
     // 关键：原来的第 3 行仍是同一个 DOM 节点（下标 key 会让它变成新的第 2 行节点）。
     expect(after[1]).toBe(third)
     expect((screen.getAllByRole('textbox', { name: '环境变量值' }) as HTMLInputElement[])[1]).toBe(thirdValue)
+  })
+
+  it('编辑后显示未保存状态，还原后回到初始值', async () => {
+    const user = userEvent.setup()
+    renderSegment({ configured: { KEEP: '1' }, runtimeAvailable: false })
+    const valueInput = screen.getByRole('textbox', { name: '环境变量值' })
+    expect(screen.getByRole('button', { name: '保存' })).toBeDisabled()
+
+    await user.clear(valueInput)
+    await user.type(valueInput, '2')
+    expect(screen.getByTestId('env-unsaved-badge')).toHaveTextContent('有未保存修改')
+    expect(screen.getByRole('button', { name: '保存' })).toBeEnabled()
+
+    await user.click(screen.getByRole('button', { name: '还原' }))
+    expect(valueInput).toHaveValue('1')
+    expect(screen.queryByTestId('env-unsaved-badge')).toBeNull()
+    expect(screen.getByRole('button', { name: '保存' })).toBeDisabled()
+  })
+
+  it('重复变量名与空变量名给出可视化提示，保存仍按后者覆盖并忽略空键', async () => {
+    const user = userEvent.setup()
+    const { onSave } = renderSegment({ configured: { KEEP: '1' }, runtimeAvailable: false })
+
+    await user.click(screen.getByRole('button', { name: '添加' }))
+    let keys = screen.getAllByRole('textbox', { name: '环境变量名' })
+    let values = screen.getAllByRole('textbox', { name: '环境变量值' })
+    await user.type(keys[1], 'KEEP')
+    await user.type(values[1], '2')
+    expect(screen.getByText('变量名重复，保存时以后出现的值为准')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: '添加' }))
+    keys = screen.getAllByRole('textbox', { name: '环境变量名' })
+    values = screen.getAllByRole('textbox', { name: '环境变量值' })
+    await user.type(values[2], 'orphan')
+    expect(screen.getByText('变量名为空，保存时将忽略该行')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith({ KEEP: '2' }))
+  })
+
+  it('运行时环境支持按名称或值筛选', async () => {
+    const user = userEvent.setup()
+    renderSegment({
+      configured: {},
+      runtime: { PATH: '/usr/bin', JAVA_HOME: '/opt/jdk-21' },
+      runtimeAvailable: true,
+    })
+
+    const search = screen.getByRole('textbox', { name: '筛选运行时变量' })
+    await user.type(search, 'jdk')
+    expect(screen.getByText('共 1 项')).toBeInTheDocument()
+    expect(screen.getByText('JAVA_HOME')).toBeInTheDocument()
+    expect(screen.queryByText('PATH')).toBeNull()
+
+    await user.clear(search)
+    await user.type(search, 'not-found')
+    expect(screen.getByText('没有匹配的运行时变量')).toBeInTheDocument()
   })
 })

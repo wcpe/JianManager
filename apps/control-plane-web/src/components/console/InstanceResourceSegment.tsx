@@ -1,36 +1,20 @@
-// 外壳已回迁应用侧（迁包已撤销）；本层只把三段内容接线层注入插槽。
+// 外壳已回迁应用侧（迁包已撤销）；本层只把文件管理器接线层注入插槽。
 import InstanceResourceSegmentView from '@/components/views/console/InstanceResourceSegmentView'
-import type { ResourceSegment } from '@/lib/instances/instance-console-tabs'
 
-import InstanceConfigSurfacePanel from './InstanceConfigSurfacePanel'
-import InstanceEnvSegment from './InstanceEnvSegment'
 import WorkspaceCardBody from './WorkspaceCardBody'
-
-/** 文件配置页签内的分段（增「关键配置」段）。类型定义已回迁应用侧（与控制台页签解析同源）。 */
-export type { ResourceSegment } from '@/lib/instances/instance-console-tabs'
 
 interface InstanceResourceSegmentProps {
   instanceId: number
-  segment: ResourceSegment
-  onSegmentChange: (segment: ResourceSegment) => void
 }
 
 /** 
- * 文件配置页签接线层：分段外壳（分段控件 + 三段 `<Activity>` 保活）见 components/views，
- * 这里是三段内容的取数接线层注入点——「关键配置」面板、文件管理器、环境变量编辑器本体
- * 都是自取数的视图接线层，故由本层注入而不是在包内取。
- *
- * 分段值与切换仍由调用方（控制台页）持有：它与深链解析结果同源，故容器不接管该状态。
- * 保留同路径默认导出与同名 props（含 `ResourceSegment` 再导出），调用点无需改动。
+ * 文件配置页签接线层：只承载文件管理器。
+ * 关键配置与环境变量已迁入设置页签，文件管理器本体自取数，故由本层注入而不是在视图内取。
  */
-export default function InstanceResourceSegment({ instanceId, segment, onSegmentChange }: InstanceResourceSegmentProps) {
+export default function InstanceResourceSegment({ instanceId }: InstanceResourceSegmentProps) {
   return (
     <InstanceResourceSegmentView
-      segment={segment}
-      onSegmentChange={onSegmentChange}
-      configContent={<InstanceConfigSurfacePanel instanceId={instanceId} />}
       filesContent={<WorkspaceCardBody instanceId={instanceId} type="resource" persistTerminal />}
-      envContent={<InstanceEnvSegment instanceId={instanceId} />}
     />
   )
 }

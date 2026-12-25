@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { screen, waitFor } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 
@@ -16,7 +16,7 @@ describe('InstanceConsolePage 损毁与重建契约', () => {
     loginMockUser()
   })
 
-  it('DAMAGED 显示损毁徽章与失败原因，只提供重建入口并调用重建端点', async () => {
+  it('DAMAGED 显示损毁徽章与失败原因，只提供重建入口；点击重建先确认，确认后才调用重建端点', async () => {
     const rebuildRequests: string[] = []
     db<MockInstance>('instances').update(3, {
       status: 'DAMAGED',
@@ -37,6 +37,14 @@ describe('InstanceConsolePage 损毁与重建契约', () => {
     expect(screen.queryByRole('button', { name: '启动' })).not.toBeInTheDocument()
 
     await userEvent.click(screen.getByRole('button', { name: '重建' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('重建实例「creative-1」？')).toBeInTheDocument()
+    expect(
+      within(dialog).getByText('重建会重新执行搭建流程并覆盖/重建实例运行文件，请确认该实例可以重建。'),
+    ).toBeInTheDocument()
+    expect(rebuildRequests).toEqual([])
+
+    await userEvent.click(within(dialog).getByRole('button', { name: '重建' }))
     await waitFor(() => expect(rebuildRequests).toEqual(['/api/v1/instances/3/rebuild']))
   })
 
@@ -50,7 +58,7 @@ describe('InstanceConsolePage 损毁与重建契约', () => {
 
     const rebuild = await screen.findByRole('button', { name: '重建' })
     expect(rebuild).toBeDisabled()
-    expect(rebuild.closest('span')).toHaveAttribute('title', '重建中…')
+    expect(rebuild).toHaveAttribute('title', '重建中…')
     expect(screen.queryByRole('button', { name: '启动' })).not.toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
