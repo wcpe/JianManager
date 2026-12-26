@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { render, screen, within } from '@testing-library/react'
+import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import i18n from 'i18next'
 import { initReactI18next, I18nextProvider } from 'react-i18next'
@@ -34,6 +34,20 @@ void testI18n.use(initReactI18next).init({
           previewPending: '待读取',
           previewError: '读取失败：{{message}}',
           openFile: '打开文件',
+          searchLabel: '筛选配置项',
+          searchPlaceholder: '筛选名称、键或生效值…',
+          noMatch: '没有匹配的配置项',
+          changedCount: '{{count}} 项待保存',
+          reset: '还原',
+          resetItem: '还原 {{name}}',
+          modified: '已修改',
+          groupCount: '{{count}} 项',
+          boolOn: '开启',
+          boolOff: '关闭',
+          typeBool: '开关',
+          typeInt: '整数',
+          typeEnum: '枚举',
+          typeJson: 'JSON',
         },
       },
     },
@@ -92,12 +106,21 @@ describe('InstanceConfigSurfacePanel（关键配置面板受控视图）', () =>
     expect(screen.getByText('暂无可配置项')).toBeInTheDocument()
   })
 
-  it('按分组分节渲染行，展示项名与 itemKey。', () => {
-    renderPanel({ items: [item(), item({ itemKey: 'startup.java', description: '启动命令', group: '启动参数' })] })
+  it('按分组分节渲染行，展示项名与 itemKey；启动项归启动参数分区不再重复显示。', () => {
+    renderPanel({
+      items: [
+        item(),
+        item({ itemKey: 'startup.java', description: '启动命令', group: '启动参数' }),
+        item({ itemKey: 'props.motd', description: '每日消息', group: '展示与容量' }),
+      ],
+    })
     expect(screen.getByText('网络与身份')).toBeInTheDocument()
-    expect(screen.getByText('启动参数')).toBeInTheDocument()
+    expect(screen.getByText('展示与容量')).toBeInTheDocument()
     expect(screen.getByTestId('config-surface-row-props.max-players')).toBeInTheDocument()
     expect(screen.getByText('props.max-players')).toBeInTheDocument()
+    // startup.* 属于「启动参数」分区，不在关键配置重复展示。
+    expect(screen.queryByText('启动参数')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('config-surface-row-startup.java')).not.toBeInTheDocument()
   })
 
   it('内联项：改值后保存按钮计数 +1，载荷带新值。', async () => {
@@ -139,6 +162,19 @@ describe('InstanceConfigSurfacePanel（关键配置面板受控视图）', () =>
     expect(link).toHaveAttribute('href', '/instances/7/files?path=server.properties')
   })
 
+  it('注入 onOpenFile 时文件引用改为按钮并回传路径。', async () => {
+    const user = userEvent.setup()
+    const onOpenFile = vi.fn()
+    renderPanel({
+      onOpenFile,
+      items: [item({ source: 'file', inlineValue: undefined, filePath: 'server.properties', effectiveSource: 'file', effectiveValue: '42' })],
+    })
+
+    await user.click(screen.getByRole('button', { name: '打开文件' }))
+    expect(onOpenFile).toHaveBeenCalledWith('server.properties')
+    expect(screen.queryByRole('link', { name: /打开文件/ })).toBeNull()
+  })
+
   it('文件读取失败时如实提示，不假装有生效值。', () => {
     renderPanel({
       items: [
@@ -172,10 +208,96 @@ describe('InstanceConfigSurfacePanel（关键配置面板受控视图）', () =>
     expect(screen.getByTestId('config-surface-save')).toHaveTextContent('保存中…')
   })
 
-  it('启动项不提供「文件引用」来源（后端同样拒绝）。', () => {
+  it('关键配置过滤 startup.* 后若无剩余项，显示空态而非启动项。', () => {
     renderPanel({ items: [item({ itemKey: 'startup.java', source: 'inline', description: '启动命令' })] })
-    const row = screen.getByTestId('config-surface-row-startup.java')
-    expect(within(row).queryByRole('button', { name: '文件引用' })).toBeNull()
-    expect(within(row).getByLabelText('启动命令')).toBeInTheDocument()
+    expect(screen.getByText('暂无可配置项')).toBeInTheDocument()
+    expect(screen.queryByTestId('config-surface-row-startup.java')).not.toBeInTheDocument()
+  })
+
+  it('bool 项渲染开关，切换后计入改动并提交 false', async () => {
+    const user = userEvent.setup()
+    const { onSave } = renderPanel({
+      items: [item({
+        itemKey: 'props.online-mode',
+        description: '正版验证',
+        type: 'bool',
+        choices: ['true', 'false'],
+        inlineValue: 'true',
+        effectiveValue: 'true',
+      })],
+    })
+    const toggle = screen.getByRole('switch', { name: '正版验证' })
+    expect(toggle).toBeChecked()
+
+    await user.click(toggle)
+    expect(toggle).not.toBeChecked()
+    expect(screen.getByTestId('config-surface-change-summary')).toHaveTextContent('1 项待保存')
+    expect(screen.getByText('已修改')).toBeInTheDocument()
+
+    await user.click(screen.getByTestId('config-surface-save'))
+    expect(onSave).toHaveBeenCalledWith([
+      { itemKey: 'props.online-mode', source: 'inline', inlineValue: 'false' },
+    ])
+  })
+
+  it('int 项使用数字输入，并可逐项还原草稿', async () => {
+    const user = userEvent.setup()
+    renderPanel({
+      items: [item({ type: 'int' })],
+    })
+    const input = screen.getByLabelText('最大玩家数')
+    expect(input).toHaveAttribute('type', 'number')
+    expect(input).toHaveAttribute('inputmode', 'numeric')
+
+    await user.clear(input)
+    await user.type(input, '30')
+    expect(screen.getByTestId('config-surface-change-summary')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: '还原 最大玩家数' }))
+    expect(input).toHaveValue(20)
+    expect(screen.queryByTestId('config-surface-change-summary')).toBeNull()
+    expect(screen.getByTestId('config-surface-save')).toBeDisabled()
+  })
+
+  it('支持筛选配置项并展示无匹配空态', async () => {
+    const user = userEvent.setup()
+    renderPanel({
+      items: [
+        item(),
+        item({ itemKey: 'props.motd', description: '服务器描述', inlineValue: 'Hello', effectiveValue: 'Hello' }),
+      ],
+    })
+
+    const search = screen.getByLabelText('筛选配置项')
+    await user.type(search, 'motd')
+    expect(screen.getByTestId('config-surface-row-props.motd')).toBeInTheDocument()
+    expect(screen.queryByTestId('config-surface-row-props.max-players')).toBeNull()
+
+    await user.clear(search)
+    await user.type(search, '不存在的项')
+    expect(screen.getByText('没有匹配的配置项')).toBeInTheDocument()
+  })
+
+  it('文件引用项修改路径后计入改动并保存新路径', async () => {
+    const user = userEvent.setup()
+    const { onSave } = renderPanel({
+      items: [item({
+        source: 'file',
+        inlineValue: undefined,
+        filePath: 'server.properties',
+        fileKey: 'max-players',
+        effectiveSource: 'file',
+        effectiveValue: '20',
+      })],
+    })
+    const pathInput = screen.getByLabelText('文件路径')
+    await user.clear(pathInput)
+    await user.type(pathInput, 'config/paper.properties')
+    expect(screen.getByTestId('config-surface-change-summary')).toHaveTextContent('1 项待保存')
+
+    await user.click(screen.getByTestId('config-surface-save'))
+    expect(onSave).toHaveBeenCalledWith([
+      { itemKey: 'props.max-players', source: 'file', filePath: 'config/paper.properties', fileKey: 'max-players' },
+    ])
   })
 })

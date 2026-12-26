@@ -48,6 +48,19 @@
   background: transparent;
 }
 
+/* 终端内被智能缩写的高亮类名：点状下划线提示可查看完整名称，悬停显示原始 title。 */
+.console-class-abbrev {
+  cursor: help;
+  text-decoration: underline dotted;
+  text-decoration-color: color-mix(in srgb, var(--terminal-source, currentColor) 65%, transparent);
+  text-underline-offset: 2px;
+}
+
+/* 终端内部滚动条跟随终端主题，不沿用外层应用主题的灰色拇指。 */
+[data-terminal-theme] * {
+  scrollbar-color: color-mix(in srgb, var(--terminal-muted, currentColor) 35%, transparent) transparent;
+}
+
 /* 隐藏滚动条但保留滚动能力（侧栏导航区）。 */
 .scrollbar-none {
   scrollbar-width: none;
@@ -151,6 +164,8 @@ body {
 
 .jm-console-sidebar {
   contain: layout style;
+  /* 右侧拖动把手是绝对定位子元素（aside 内 flex 列之外），需要定位上下文。 */
+  position: relative;
   overflow: visible;
   /* 去掉 `transform: translateZ(0)` 与 `will-change: width`：width 不是可合成属性，
      浏览器无法为它预先建层，写 will-change 只会让侧栏常驻一个合成层却不产生任何加速；
@@ -166,6 +181,11 @@ body {
 
 .jm-console-sidebar[data-state='collapsed'] {
   width: var(--sidebar-collapsed-width);
+}
+
+/* 折叠态隐藏拖动把手（窄轨没有可调宽度；组件侧也不渲染，双保险）。 */
+.jm-console-sidebar[data-state='collapsed'] [data-slot='sidebar-resize-handle'] {
+  display: none;
 }
 
 /*
@@ -405,6 +425,14 @@ body {
     保持与展开态同值 → 这两个属性在两种状态下完全相同 → 它们不可能是动画的一部分。
   */
   padding-inline: 12px;
+}
+
+/* 拖动调宽时禁用宽度过渡：宽度逐帧写 DOM，若仍带 320ms 过渡会明显跟手迟滞；
+   顶栏品牌列同样跟手（同一组变量驱动），一并关掉过渡。 */
+.jm-console-sidebar[data-resizing='true'],
+.jm-console-shell[data-sidebar-resizing='true'] .jm-console-sidebar,
+.jm-console-shell[data-sidebar-resizing='true'] .jm-console-header [data-slot='top-nav-brand'] {
+  transition: none;
 }
 
 /* 顶栏内容在窄视口放不下时按优先级让位，而不是把工具区挤出屏幕（实测：不处理会在

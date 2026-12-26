@@ -107,7 +107,7 @@ describe('InstanceConsolePage 页签 keep-alive', () => {
         <CaptureQueryClient onClient={(qc) => { capturedQueryClient = qc }} />
         <InstanceConsolePage instanceId={1} />
       </>,
-      { route: '/instances/1?tab=metrics' },
+      { route: '/instances/1?tab=monitor' },
     )
 
     // 监控页签激活：metricSeries 查询有活跃观察者（30s 轮询由观察者驱动）。
@@ -118,13 +118,12 @@ describe('InstanceConsolePage 页签 keep-alive', () => {
     })
 
     // 切到概览：监控页签 Activity 隐藏 → effects 卸载 → 其查询订阅暂停（轮询停止）。
-    // 概览自身也用 metricSeries 画 TPS/MSPT 曲线（去 mock-api），概览可见时其查询活跃；
-    // 它与监控页签的宽查询 queryKey 不同——queryKey 第 5 位是逗号合并的指标过滤串，
-    // 概览为 'inst_tps,inst_mspt'，精确排除它来只校验监控页签查询归零。
-    await user.click(screen.getByRole('tab', { name: '概览' }))
+    // 顶栏与概览还会持有带指标过滤串的常驻 metricSeries 查询，监控页自己的宽查询
+    // 指标过滤串为空（queryKey 第 5 位 === ''），这里精确断言该查询观察者归零。
+    await user.click(await screen.findByRole('tab', { name: '概览' }))
     await waitFor(() => {
       const queries = capturedQueryClient!.getQueryCache().findAll({ queryKey: ['metricSeries'] })
-        .filter((q) => q.queryKey[4] !== 'inst_tps,inst_mspt')
+        .filter((q) => q.queryKey[4] === '')
       expect(queries.length).toBeGreaterThan(0)
       expect(queries.every((q) => q.getObserversCount() === 0)).toBe(true)
     })

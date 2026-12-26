@@ -48,6 +48,9 @@ void testI18n.use(initReactI18next).init({
           binaryVersionRollbackConfirmBody: '将回滚到 {{target}}。',
           binaryVersionLoadFailed: '读取二进制版本失败',
           binaryVersionUnbound: '该实例未登记版本绑定',
+          binaryVersionNotApplicableTitle: '当前实例不使用制品库版本管理',
+          binaryVersionNotApplicableBody: '这是 Minecraft Java 实例，版本由启动参数管理。',
+          binaryVersionOpenLaunch: '打开启动参数',
           binaryVersionNoLibrary: '该来源没有制品库版本',
           binaryVersionDrift: '检测到版本漂移',
           binaryVersionDiskChecked: '已核对磁盘文件摘要',
@@ -129,6 +132,15 @@ describe('BinaryVersionPanel', () => {
     expect(screen.queryByRole('button', { name: '升级' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '回滚上一版本' })).not.toBeInTheDocument()
     expect(screen.queryByRole('combobox', { name: '目标版本' })).not.toBeInTheDocument()
+  })
+
+  it('Minecraft Java 实例明确提示版本由启动参数管理，并提供跳转入口', async () => {
+    const onOpenLaunch = vi.fn()
+    const user = userEvent.setup()
+    renderPanel({ notApplicable: true, onOpenLaunch })
+    expect(screen.getByTestId('binary-version-not-applicable')).toHaveTextContent('版本由启动参数管理')
+    await user.click(screen.getByRole('button', { name: '打开启动参数' }))
+    expect(onOpenLaunch).toHaveBeenCalledTimes(1)
   })
 
   it('绑定版本时操作行渲染（阴性断言的阳性对照）', () => {

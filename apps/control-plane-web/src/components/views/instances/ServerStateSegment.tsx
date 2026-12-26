@@ -14,19 +14,6 @@ const COLLAPSE_THRESHOLD = 20
 /** JVM 内存字段的占位：沿用本卡片原有口径，0/缺失显 `0`（而非 `0 B`）。 */
 const JVM_BYTES_FALLBACK = { fallback: '0' } as const
 
-/** 毫秒时长 → d/h/m/s 紧凑展示。 */
-function fmtDuration(ms: number | undefined): string {
-  if (ms == null || !Number.isFinite(ms) || ms < 0) return '—'
-  const s = Math.floor(ms / 1000)
-  const d = Math.floor(s / 86400)
-  const h = Math.floor((s % 86400) / 3600)
-  const m = Math.floor((s % 3600) / 60)
-  if (d > 0) return `${d}d ${h}h ${m}m`
-  if (h > 0) return `${h}h ${m}m`
-  if (m > 0) return `${m}m ${s % 60}s`
-  return `${s}s`
-}
-
 /** 紧凑键值行（风格）：标签 + 值，缺省值降级为破折号。 */
 function KV({ label, value }: { label: string; value: ReactNode }) {
   return (
@@ -139,7 +126,6 @@ function ServerPanel({ data }: { data: ServerSection | undefined }) {
       <div className="grid grid-cols-1 gap-x-6 text-xs sm:grid-cols-2">
         <KV label={t('serverState.server.version')} value={data.version} />
         <KV label={t('serverState.server.bukkitVersion')} value={data.bukkitVersion} />
-        <KV label={t('serverState.server.players')} value={`${data.onlinePlayers ?? '—'} / ${data.maxPlayers ?? '—'}`} />
         <KV label={t('serverState.server.viewDistance')} value={data.viewDistance} />
         <KV label={t('serverState.server.onlineMode')} value={<Bool v={data.onlineMode} />} />
         <KV label={t('serverState.server.whitelist')} value={<Bool v={data.whitelistEnabled} />} />
@@ -194,7 +180,7 @@ function WorldsPanel({ data }: { data: Bounded<WorldEntry> | undefined }) {
   )
 }
 
-/** jvm 分区：堆/非堆/线程/运行时长等标量键值。 */
+/** jvm 分区：仅保留不与顶部 KPI 重复的 JVM 细节。 */
 function JvmPanel({ data }: { data: JvmSection | undefined }) {
   const { t } = useTranslation()
   if (!data) return null
@@ -208,12 +194,8 @@ function JvmPanel({ data }: { data: JvmSection | undefined }) {
         <KV label={t('serverState.jvm.vendor')} value={data.jvmVendor} />
         <KV label={t('serverState.jvm.version')} value={data.jvmVersion} />
         <KV label={t('serverState.jvm.processors')} value={data.availableProcessors} />
-        <KV label={t('serverState.jvm.uptime')} value={fmtDuration(data.uptimeMs)} />
-        <KV label={t('serverState.jvm.heapUsed')} value={formatFileSize(data.heapUsedBytes, JVM_BYTES_FALLBACK)} />
         <KV label={t('serverState.jvm.heapCommitted')} value={formatFileSize(data.heapCommittedBytes, JVM_BYTES_FALLBACK)} />
-        <KV label={t('serverState.jvm.heapMax')} value={data.heapMaxBytes != null && data.heapMaxBytes > 0 ? formatFileSize(data.heapMaxBytes, JVM_BYTES_FALLBACK) : '—'} />
         <KV label={t('serverState.jvm.nonHeapUsed')} value={formatFileSize(data.nonHeapUsedBytes, JVM_BYTES_FALLBACK)} />
-        <KV label={t('serverState.jvm.threads')} value={data.threadCount} />
         <KV label={t('serverState.jvm.daemonThreads')} value={data.daemonThreadCount} />
         <KV label={t('serverState.jvm.peakThreads')} value={data.peakThreadCount} />
       </div>
@@ -334,7 +316,7 @@ function DegradedCard({ title, hint, detail }: { title: string; hint: string; de
 /** 全状态分区网格（仅在 available 时渲染）。 */
 function StateSections({ state }: { state: ProbeServerState }) {
   return (
-    <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+    <div className="grid grid-cols-1 items-start gap-3 lg:grid-cols-2 2xl:grid-cols-3">
       <ServerPanel data={state.server} />
       <JvmPanel data={state.jvm} />
       <ClassloaderPanel data={state.classloader} />
@@ -389,18 +371,18 @@ export default function ServerStateSegment({
   const { t } = useTranslation()
 
   return (
-    <div className="space-y-3 p-4">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-baseline gap-3">
-          <h3 className="text-sm font-semibold">{t('serverState.title')}</h3>
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-baseline gap-2">
+          <h3 className="text-xs font-semibold">{t('serverState.title')}</h3>
           {data?.available && data.state?.collectedAt && (
-            <span className="text-meta text-muted-foreground">
+            <span className="text-[10px] text-muted-foreground">
               {t('serverState.collectedAt')} {new Date(data.state.collectedAt).toLocaleTimeString()}
             </span>
           )}
         </div>
-        <div className="flex items-center gap-2">
-          <span className="text-meta text-muted-foreground">{t('serverState.autoRefresh', '自动刷新')}</span>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[10px] text-muted-foreground">{t('serverState.autoRefresh', '自动刷新')}</span>
           <Segments aria-label={t('serverState.autoRefresh', '自动刷新')}>
             {AUTO_REFRESH_OPTIONS.map((o) => (
               <Segment

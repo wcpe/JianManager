@@ -33,8 +33,24 @@ export interface ConsoleSearchMatch {
  * 正文用 {@link stripAnsi}：它与 `parseAnsi` 剥离的字符完全相同，故命中下标可以直接
  * 落到渲染出的片段上，不需要第二套偏移换算。
  */
-export function consoleLineCells(line: LogLine): string[] {
-  return [line.ts ?? '', line.level ?? '', line.source ?? '', stripAnsi(line.body)]
+const cellCache = new WeakMap<LogLine, readonly string[]>()
+const normalizedCellCache = new WeakMap<LogLine, readonly string[]>()
+
+/**
+ * 取一行的可见列，并按行对象缓存。
+ *
+ * 搜索框输入每个字符都会重新匹配整段缓冲；行对象在缓冲快照之间保持稳定，
+ * 因而把 ANSI 清理和列构建从「每次查询」移到「每个行对象首次参与搜索」。
+ */
+export function consoleLineCells(line: LogLine): readonly string[] {
+  const cached = cellCache.get(line)
+  if (cached) return cached
+
+  // 搜索按**显示文本**进行：缩写后替代原类名，命中下标才能与屏上高亮一一对应
+  // （完整原文仍在 raw 中，复制/导出不受缩写影响）。
+  const cells = [line.ts ?? '', line.level ?? '', line.source ?? '', stripAnsi(line.displayBody ?? line.body)]
+  cellCache.set(line, cells)
+  return cells
 }
 
 /** 在行数组中找出全部命中，按（行 → 列 → 列内位置）排序。 */
@@ -45,9 +61,12 @@ export function findConsoleMatches(lines: readonly LogLine[], query: string): Co
   const matches: ConsoleSearchMatch[] = []
   // 用 entries() 成对拿（下标，行/列），省掉两处按下标取值与随之而来的判空。
   for (const [lineIndex, line] of lines.entries()) {
-    const cells = consoleLineCells(line)
-    for (const [cell, cellText] of cells.entries()) {
-      const haystack = cellText.toLocaleLowerCase()
+    let normalizedCells = normalizedCellCache.get(line)
+    if (!normalizedCells) {
+      normalizedCells = consoleLineCells(line).map((cell) => cell.toLocaleLowerCase())
+      normalizedCellCache.set(line, normalizedCells)
+    }
+    for (const [cell, haystack] of normalizedCells.entries()) {
       if (!haystack) continue
       let at = haystack.indexOf(needle)
       while (at >= 0) {

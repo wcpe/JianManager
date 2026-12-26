@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Download, FileQuestion, History, Loader2, Save, X } from 'lucide-react'
+import { ArrowLeft, Download, FileQuestion, History, Loader2, Save, X } from 'lucide-react'
 import { Button } from '@jianmanager/ui/components/button'
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@jianmanager/ui/components/sheet'
 import {
   Dialog,
   DialogContent,
@@ -405,7 +406,7 @@ export default function ResourceExplorer({
   const [fileSort, setFileSort] = useState<FileSortState>(() => loadSortState())
   const [viewMode, setViewMode] = useState<FileViewMode>(() => loadViewMode())
   const explorerRootRef = useRef<HTMLDivElement>(null)
-
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false)
 
   // 树刷新信号（增删改后递增以重置树缓存）。
   const [treeRefresh, setTreeRefresh] = useState(0)
@@ -1154,26 +1155,50 @@ export default function ResourceExplorer({
     reportDraft(instanceId, draftKey, dirty)
   }, [dirty, instanceId, draftKey, reportDraft])
 
+  const renderSidebar = (closeAfterNavigate: boolean) => (
+    <>
+      {config?.sidebarExtra}
+      <div className="min-h-0 flex-1 overflow-auto overscroll-contain p-1">
+        <FileTree
+          instanceId={instanceId}
+          currentDir={currentDir}
+          onSelectDir={(dir) => {
+            navigate(dir)
+            if (closeAfterNavigate) setMobileSidebarOpen(false)
+          }}
+          onDropMove={onDropMove}
+          refreshKey={treeRefresh}
+          fetchEntries={fetchFileList}
+        />
+      </div>
+    </>
+  )
+
   return (
     <div
       ref={explorerRootRef}
-      className="flex h-full min-h-[480px] max-h-full overflow-hidden rounded-lg border"
+      className="flex h-full min-h-0 w-full min-w-0 overflow-hidden rounded-lg border"
       data-testid="resource-explorer"
     >
-      {/* 左：收藏/发现（配置模式）+ 目录树（滚动隔离） */}
-      <div className="flex w-56 shrink-0 flex-col overflow-hidden border-r bg-muted/20">
-        {config?.sidebarExtra}
-        <div className="min-h-0 flex-1 overflow-auto overscroll-contain p-1">
-          <FileTree
-            instanceId={instanceId}
-            currentDir={currentDir}
-            onSelectDir={navigate}
-            onDropMove={onDropMove}
-            refreshKey={treeRefresh}
-            fetchEntries={fetchFileList}
-          />
-        </div>
+      {/* 桌面端保留双栏；手机端目录树与收藏/发现收进左侧抽屉。 */}
+      <div className="hidden h-full min-h-0 w-56 shrink-0 flex-col overflow-hidden border-r bg-muted/20 lg:flex">
+        {renderSidebar(false)}
       </div>
+      <Sheet open={mobileSidebarOpen} onOpenChange={setMobileSidebarOpen}>
+        <SheetContent
+          side="left"
+          className="flex w-[min(90vw,20rem)] flex-col gap-0 p-0 sm:max-w-sm lg:hidden"
+          data-testid="resource-mobile-sidebar"
+        >
+          <SheetHeader className="border-b px-4 py-3 text-left">
+            <SheetTitle className="text-base">{t('files.treeLabel')}</SheetTitle>
+            <SheetDescription className="sr-only">{t('files.treeLabel')}</SheetDescription>
+          </SheetHeader>
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-muted/20">
+            {renderSidebar(true)}
+          </div>
+        </SheetContent>
+      </Sheet>
 
       {/* 右：工具栏 + 内容/编辑器 */}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
@@ -1199,6 +1224,7 @@ export default function ResourceExplorer({
           viewMode={viewMode}
           onViewModeChange={changeViewMode}
           leading={toolbarLeading}
+          onOpenSidebar={() => setMobileSidebarOpen(true)}
           itemCount={dirSummary?.itemCount}
           totalSize={dirSummary?.totalSize}
         />
@@ -1210,7 +1236,13 @@ export default function ResourceExplorer({
               查看器（ArchiveViewer flex-1 / DecompileViewer flex-1）占满右栏，避免树｜列表｜查看器三栏挤。
               打开文本编辑器时与编辑器并排 w-1/2（编辑场景需对照文件列表，保留）。 */}
           {!archiveFor && !decompileFor && (
-            <div className={openFile || blockedPreview ? 'flex w-1/2 min-h-0 flex-col overflow-hidden border-r' : 'flex min-h-0 flex-1 flex-col overflow-hidden'}>
+            <div
+              className={
+                openFile || blockedPreview
+                  ? 'hidden min-h-0 w-full flex-col overflow-hidden border-r lg:flex lg:w-1/2'
+                  : 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden'
+              }
+            >
               {searchOpen ? (
                 <SearchPanel
                   instanceId={instanceId}
@@ -1247,9 +1279,21 @@ export default function ResourceExplorer({
           {/* 编辑器：可走配置面的文件用注入的配置编辑器，其余（日志/jar 等）用默认 CodeEditor */}
           {openFile &&
             (config != null && usesConfigSemantics(openFile.path) ? (
-              <div className="flex w-1/2 min-w-0 flex-col">
-                {/* eslint-disable-next-line react-hooks/refs -- runOrAskDiscard/setConfigDirty 仅在回调内访问 ref，renderEditor 渲染期不读 ref 值 */}
-                {config.renderEditor({
+              <div className="flex min-h-0 min-w-0 flex-1 flex-col lg:w-1/2 lg:flex-none">
+                <div className="flex shrink-0 items-center border-b bg-muted/30 px-2 py-1 lg:hidden">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 gap-1 px-1.5 text-xs"
+                    aria-label={t('files.navBack')}
+                    onClick={() => runOrAskDiscard(() => setOpenFile(null))}
+                  >
+                    <ArrowLeft className="size-3.5" /> {t('files.navBack')}
+                  </Button>
+                </div>
+                <div className="min-h-0 flex-1">
+                  {/* eslint-disable-next-line react-hooks/refs -- runOrAskDiscard/setConfigDirty 仅在回调内访问 ref，renderEditor 渲染期不读 ref 值 */}
+                  {config.renderEditor({
                   instanceId,
                   path: openFile.path,
                   name: openFile.name,
@@ -1258,11 +1302,12 @@ export default function ResourceExplorer({
                   onOpenVersions: () => setVersionFor(openFile.path),
                   onDirtyChange: setConfigDirty,
                   gotoLine: openFile.gotoLine,
-                  gotoNonce: openFile.gotoNonce,
-                })}
+                    gotoNonce: openFile.gotoNonce,
+                  })}
+                </div>
               </div>
             ) : (
-              <div className="flex w-1/2 min-w-0 min-h-0 flex-col overflow-hidden">
+              <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden lg:w-1/2 lg:flex-none">
                 <div className="flex shrink-0 items-center justify-between border-b bg-muted/30 px-2 py-1 text-sm">
                   <span className="truncate font-medium">
                     {openFile.name}
@@ -1285,7 +1330,16 @@ export default function ResourceExplorer({
                       </span>
                     )}
                   </span>
-                  <div className="flex items-center gap-1">
+                  <div className="flex min-w-0 items-center gap-1">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 gap-1 px-1.5 text-xs lg:hidden"
+                      aria-label={t('files.navBack')}
+                      onClick={() => runOrAskDiscard(() => setOpenFile(null))}
+                    >
+                      <ArrowLeft className="size-3.5" /> {t('files.navBack')}
+                    </Button>
                     <EditorShortcutsHelp />
                     {openFileWritable === false && (
                       <Button
@@ -1343,18 +1397,29 @@ export default function ResourceExplorer({
             ))}
 
           {blockedPreview && (
-            <div className="flex w-1/2 min-w-0 flex-col">
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col lg:w-1/2 lg:flex-none">
               <div className="flex items-center justify-between border-b bg-muted/30 px-2 py-1 text-sm">
-                <span className="truncate font-medium">{blockedPreview.name}</span>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="h-7 px-1.5"
-                  title={t('common.close')}
-                  onClick={() => setBlockedPreview(null)}
-                >
-                  <X className="size-3.5" />
-                </Button>
+                <span className="min-w-0 truncate font-medium">{blockedPreview.name}</span>
+                <div className="flex shrink-0 items-center gap-1">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 gap-1 px-1.5 text-xs lg:hidden"
+                    aria-label={t('files.navBack')}
+                    onClick={() => setBlockedPreview(null)}
+                  >
+                    <ArrowLeft className="size-3.5" /> {t('files.navBack')}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 px-1.5"
+                    title={t('common.close')}
+                    onClick={() => setBlockedPreview(null)}
+                  >
+                    <X className="size-3.5" />
+                  </Button>
+                </div>
               </div>
               <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
                 <FileQuestion className="size-8 text-muted-foreground" />

@@ -101,14 +101,11 @@ describe('InstanceConsolePage 失败原因横幅', () => {
       const user = userEvent.setup()
       renderWithProviders(<InstanceConsolePage instanceId={3} />, { route: '/instances/3' })
 
-      if (narrow) {
-        await user.click(await screen.findByRole('button', { name: '更多操作' }))
-        const menu = within(await screen.findByRole('menu'))
-        expect(menu.getAllByRole('menuitem')).toHaveLength(1)
-        expect(menu.getByRole('menuitem', { name: '强杀' })).not.toHaveAttribute('aria-disabled', 'true')
-      } else {
-        expect(await screen.findByTestId('instance-operate-kill')).toBeEnabled()
-      }
+      await user.click(await screen.findByTestId('instance-operate-menu'))
+      const menu = within(await screen.findByRole('menu'))
+      expect(menu.getByRole('menuitem', { name: '强杀' })).not.toHaveAttribute('aria-disabled', 'true')
+      expect(menu.queryByRole('menuitem', { name: '重启' })).not.toBeInTheDocument()
+      expect(menu.queryByRole('menuitem', { name: '停止' })).not.toBeInTheDocument()
       expect(screen.queryByTestId('instance-operate-restart')).not.toBeInTheDocument()
       expect(screen.queryByTestId('instance-operate-stop')).not.toBeInTheDocument()
       expect(screen.queryByRole('button', { name: '重启' })).not.toBeInTheDocument()

@@ -518,3 +518,14 @@ export function resolveWorkspacePath(
 export function workspaceOfPath(pathname: string): WorkspaceKey | null {
   return resolveWorkspacePath(pathname)?.key ?? null
 }
+
+/**
+ * 从控制台路径解析当前选中的实例 id：仅命中 `/instances/<数字 id>` 及其子路径；
+ * `/instances/new`、非数字段等不命中返回 null。
+ */
+export function activeInstanceIdFromPath(pathname: string): number | null {
+  const matched = /^\/instances\/(\d+)(?:\/|$)/.exec(pathname)
+  if (!matched) return null
+  const id = Number.parseInt(matched[1] ?? '', 10)
+  return Number.isFinite(id) && id > 0 ? id : null
+}

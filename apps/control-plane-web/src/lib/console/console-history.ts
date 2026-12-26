@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import api from '@/api/client'
 import { LOGS_FEDERATION_PATH } from '@/api/logFederation'
@@ -40,7 +40,13 @@ async function fetchHistoryCursorPage(params: {
   keyword?: string
   cursor?: string
   limit: number
-}, signal?: AbortSignal): Promise<{ items: LogEntry[]; nextCursor: string | null }> {
+}, signal?: AbortSignal): Promise<{
+  items: LogEntry[]
+  nextCursor: string | null
+  /** 服务端明确未到最早，却因覆盖/范围边界未下发游标：需要调用方用时间窗口或重试继续。 */
+  retryRequired: boolean
+  exhausted: boolean
+}> {
   const query: Record<string, unknown> = {
     instanceId: params.instanceId,
     limit: params.limit,
@@ -49,7 +55,14 @@ async function fetchHistoryCursorPage(params: {
   if (params.keyword) query.keyword = params.keyword
   if (params.cursor) query.cursor = params.cursor
 
-  const { data } = await api.get<{ items?: unknown[]; next_cursor?: string | null; nextCursor?: string | null }>(LOGS_FEDERATION_PATH, {
+  const { data } = await api.get<{
+    items?: unknown[]
+    next_cursor?: string | null
+    nextCursor?: string | null
+    exhausted?: boolean
+    notes?: string[]
+    coverage?: { complete?: boolean; partial_reasons?: string[]; pending?: boolean }
+  }>(LOGS_FEDERATION_PATH, {
     params: query,
     signal,
     // 联邦查询是重活（多目标逐目标覆盖解析，实测 6–13s），给与 LogsPage 同口径的 60s 预算。
@@ -63,6 +76,16 @@ async function fetchHistoryCursorPage(params: {
   // 控制台「向上滚动加载更早日志」只能翻到第一页就停，且不报错——静默断头。
   // 两种写法都接受，但以真实 wire 的 snake_case 为准。
   const rawCursor = data?.next_cursor ?? data?.nextCursor
+  const nextCursor = typeof rawCursor === 'string' && rawCursor.length > 0 ? rawCursor : null
+  const partialReasons = [
+    ...(Array.isArray(data?.coverage?.partial_reasons) ? data.coverage.partial_reasons : []),
+    ...(Array.isArray(data?.notes) ? data.notes : []),
+  ] as unknown[]
+  const retryRequired =
+    nextCursor === null &&
+    data?.exhausted !== true &&
+    (data?.coverage?.complete === false || partialReasons.some((reason) => reason === 'PAGE_RETRY_REQUIRED' || reason === 'RANGE_UNAVAILABLE'))
+  const exhausted = data?.exhausted === true || (nextCursor === null && !retryRequired)
   return {
     items: items.map((raw, index) => {
       const o = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
@@ -82,8 +105,35 @@ async function fetchHistoryCursorPage(params: {
             : '',
       } satisfies LogEntry
     }),
-    nextCursor: typeof rawCursor === 'string' ? rawCursor : null,
+    // 空字符串不是有效游标：部分联邦响应会把它当作“暂无下一页”，但后续查询若携带
+    // 空 cursor 会被网关拒绝/视为重复页。统一归一为 null，避免把空游标原样传回。
+    nextCursor,
+    retryRequired,
+    exhausted,
   }
+}
+
+/** 把请求异常整理为可展示的诊断文本（优先取服务端 message，保留 HTTP 状态）。 */
+function historyErrorMessage(err: unknown): string {
+  if (err && typeof err === 'object') {
+    const candidate = err as {
+      message?: unknown
+      response?: { status?: unknown; data?: { message?: unknown; error?: unknown } }
+    }
+    const status = typeof candidate.response?.status === 'number' ? candidate.response.status : undefined
+    const serverMsg =
+      typeof candidate.response?.data?.message === 'string'
+        ? candidate.response.data.message
+        : typeof candidate.response?.data?.error === 'string'
+          ? candidate.response.data.error
+          : undefined
+    if (serverMsg && status) return `HTTP ${status}: ${serverMsg}`
+    if (serverMsg) return serverMsg
+    if (status && typeof candidate.message === 'string') return `HTTP ${status}: ${candidate.message}`
+    if (status) return `HTTP ${status}`
+    if (typeof candidate.message === 'string') return candidate.message
+  }
+  return String(err)
 }
 
 /**
@@ -196,8 +246,10 @@ export interface ConsoleHistoryState {
   /** 已加载历史中最早一行的时间（ISO），供横幅标明「回溯到哪儿了」。 */
   oldestTime?: string
   loading: boolean
-  /** 已到数据库最早一条（后端 nextCursor 为 null）。 */
+  /** 已到数据库最早一条（后端 nextCursor 为 null 且覆盖完整）。 */
   exhausted: boolean
+  /** 服务端未到最早但暂不下发游标（PAGE_RETRY_REQUIRED / 范围边界）：可重试继续回溯。 */
+  retryRequired?: boolean
   error: string | null
   /** 取更早一页；正在加载 / 已到最早时空转。 */
   loadEarlier: () => void
@@ -223,6 +275,7 @@ interface FetchPageResult {
   added: number
   exhausted: boolean
   ok: boolean
+  retryRequired?: boolean
 }
 
 /**
@@ -235,10 +288,11 @@ interface HistoryData {
   key: string
   rows: readonly LogEntry[]
   exhausted: boolean
+  retryRequired: boolean
   error: string | null
 }
 
-const EMPTY_DATA = { rows: [] as readonly LogEntry[], exhausted: false, error: null as string | null }
+const EMPTY_DATA = { rows: [] as readonly LogEntry[], exhausted: false, retryRequired: false, error: null as string | null }
 
 function dataKey(instanceId: number, anchorTime: string | undefined): string {
   return `${instanceId}|${anchorTime ?? ''}`
@@ -288,15 +342,26 @@ export function useConsoleHistory({ instanceId, anchorTime }: UseConsoleHistoryO
   // 而 loadUntil 的多页循环也会因读到旧 rows 而永远判定「还没覆盖目标」。
   // 这些 ref 只在回调里读写，绝不在渲染期碰。
   const cursorRef = useRef<string | undefined>(undefined)
+  /** 首次无游标查询实际使用的 `to` 上界（挂载时锚点未就绪的稳定基线）。 */
+  const initialToRef = useRef<string | undefined>(undefined)
+  /** 当前 cursor 所属联邦视图创建时的 `to`；带 cursor 翻页必须原样复用，否则后端视图校验 409。 */
+  const cursorToRef = useRef<string | undefined>(undefined)
+  /** 无游标时的第二个时间上界：部分联邦响应只给空游标，退回按时间窗继续取更早日志。 */
+  const timeToRef = useRef<string | undefined>(undefined)
   const inFlightRef = useRef(false)
   const dataRef = useRef<HistoryData>(state)
 
   const fetchPage = useCallback(async (): Promise<FetchPageResult> => {
     // 实例或接缝变了：游标与已加载行一并作废，从最新一页重新开始。
     const base = dataRef.current.key === key ? dataRef.current : { key, ...EMPTY_DATA }
-    if (base !== dataRef.current) cursorRef.current = undefined
+    if (base !== dataRef.current) {
+      cursorRef.current = undefined
+      cursorToRef.current = undefined
+      initialToRef.current = undefined
+      timeToRef.current = undefined
+    }
     if (inFlightRef.current || base.exhausted) {
-      return { added: 0, exhausted: base.exhausted, ok: true }
+      return { added: 0, exhausted: base.exhausted, ok: true, retryRequired: base.retryRequired }
     }
     inFlightRef.current = true
     setLoading(true)
@@ -306,23 +371,61 @@ export function useConsoleHistory({ instanceId, anchorTime }: UseConsoleHistoryO
     }
     commit({ ...base, error: null })
     try {
+      const nowIso = new Date().toISOString()
+      // 无 cursor 的查询可以按时间窗回退；一旦拿回 cursor，后续翻页必须复用**产生该 cursor
+      // 那次请求**的 to，后端才会命中同一 Query View。挂载时锚点未就绪则用首次 to 作基线。
+      const baseTo = timeToRef.current ?? frozen.anchorTime ?? initialToRef.current ?? nowIso
+      if (!initialToRef.current) initialToRef.current = baseTo
+      const to = cursorRef.current
+        ? (cursorToRef.current ?? frozen.anchorTime ?? baseTo)
+        : baseTo
       const page = await fetchHistoryCursorPage({
         instanceId: frozen.instanceId,
         // to 是数据层接缝：只取内存缓冲最早保留行之前的日志（spec §4.1）。
         // 冻结接缝：多次取页共用同一上界，同实例内缓冲溢出前移不改变它。
-        to: frozen.anchorTime ?? new Date().toISOString(),
+        // 服务端没给游标但明确未截止时，改用更早的时间上界继续取（兼容空游标响应）。
+        to,
         cursor: cursorRef.current,
         limit: HISTORY_PAGE_SIZE,
       })
-      cursorRef.current = page.nextCursor ?? undefined
-      const done = page.nextCursor === null
+      const nextCursor = page.nextCursor ?? undefined
+      cursorRef.current = nextCursor
+      cursorToRef.current = nextCursor ? to : undefined
       // 后端按 time DESC 返回（最新在前）；本地统一按时间正序存放，与输出区渲染顺序一致。
       const older = [...page.items].reverse()
-      commit({ key, rows: older.length > 0 ? [...older, ...base.rows] : base.rows, exhausted: done, error: null })
-      return { added: older.length, exhausted: done, ok: true }
+      const existingKeys = new Set(base.rows.map((row) => `${row.time}|${row.message}`))
+      const fresh = older.filter((row) => !existingKeys.has(`${row.time}|${row.message}`))
+      const rows = fresh.length > 0 ? [...fresh, ...base.rows] : base.rows
+      let retryRequired = page.retryRequired
+      let timeTo = timeToRef.current
+      if (page.retryRequired && fresh.length > 0) {
+        // 游标缺失但拿到了更早行：把时间上界推进到当前最早一行之前，下一次继续拼接。
+        const oldest = rows[0]
+        const parsed = oldest ? Date.parse(oldest.time) : NaN
+        timeTo = Number.isFinite(parsed) ? new Date(parsed - 1).toISOString() : undefined
+        retryRequired = timeTo === undefined
+      } else if (page.retryRequired && fresh.length === 0) {
+        // 空游标且这一次没有新行：不把状态误报成「已最早」，保留重试入口避免静默卡死；
+        // 已有行时把时间上界推进到更早一格，避免重试反复查询同一窗口。
+        const oldest = base.rows[0]
+        const parsed = oldest ? Date.parse(oldest.time) : NaN
+        if (Number.isFinite(parsed)) timeTo = new Date(parsed - 1).toISOString()
+        retryRequired = true
+      } else if (page.exhausted) {
+        timeTo = undefined
+      }
+      timeToRef.current = timeTo
+      commit({
+        key,
+        rows,
+        exhausted: page.exhausted,
+        retryRequired,
+        error: null,
+      })
+      return { added: fresh.length, exhausted: page.exhausted, ok: true, retryRequired }
     } catch (err) {
-      commit({ ...dataRef.current, error: err instanceof Error ? err.message : String(err) })
-      return { added: 0, exhausted: false, ok: false }
+      commit({ ...dataRef.current, error: historyErrorMessage(err) })
+      return { added: 0, exhausted: false, ok: false, retryRequired: dataRef.current.retryRequired }
     } finally {
       inFlightRef.current = false
       setLoading(false)
@@ -330,6 +433,12 @@ export function useConsoleHistory({ instanceId, anchorTime }: UseConsoleHistoryO
   }, [frozen, key])
 
   const loadEarlier = useCallback(() => {
+    void fetchPage()
+  }, [fetchPage])
+
+  // 首次挂载（以及实例切换后的新 key）自动加载最新一页，避免用户必须先滚动
+  // 才能看到停机前输出。fetchPage 自带在途锁，StrictMode 的重复 effect 也只会发一个请求。
+  useEffect(() => {
     void fetchPage()
   }, [fetchPage])
 
@@ -363,7 +472,7 @@ export function useConsoleHistory({ instanceId, anchorTime }: UseConsoleHistoryO
       })
       return page.items[0]?.time ?? null
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err)
+      const message = historyErrorMessage(err)
       const next = { ...dataRef.current, error: message }
       dataRef.current = next
       setState(next)
@@ -389,6 +498,7 @@ export function useConsoleHistory({ instanceId, anchorTime }: UseConsoleHistoryO
     oldestTime: data.rows[0]?.time,
     loading,
     exhausted: data.exhausted,
+    retryRequired: data.retryRequired,
     error: data.error,
     loadEarlier,
     loadUntil,

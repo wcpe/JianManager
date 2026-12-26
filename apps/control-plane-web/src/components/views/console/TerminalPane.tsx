@@ -1,22 +1,17 @@
-import { useState, type KeyboardEvent, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
+import { useEffect, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Eye, Languages, Maximize2, Minimize2, Pencil, Play, RotateCcw, Search, ZoomIn, ZoomOut } from 'lucide-react'
+import { Play } from 'lucide-react'
 
 import { Button } from '@jianmanager/ui/components/button'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@jianmanager/ui/components/dropdown-menu'
-import { Toggle } from '@jianmanager/ui/components/toggle'
 import { cn } from '@jianmanager/ui'
 import { ConsoleCommandBar } from '@/components/views/console/ConsoleCommandBar'
-import { InstanceConsoleView } from '@/components/views/console/InstanceConsoleView'
+import { InstanceConsoleView, type ConsoleToolbarHandlers } from '@/components/views/console/InstanceConsoleView'
 import { ConsoleImmersiveMode } from '@/components/views/console/ConsoleImmersiveMode'
 import { terminalSessionManager } from '@/lib/console/terminal-session-manager'
 import type { FetchTerminalCreds } from '@/lib/console/terminal-session-manager'
 import type { ConsoleHistoryState } from '@/lib/console/console-history'
+import { readTerminalTheme, terminalThemeVars, writeTerminalTheme, type TerminalThemeId } from '@/lib/console/terminal-themes'
 
 /** 
  * 工作区终端面板：为单个实例打开控制台。
@@ -25,6 +20,55 @@ import type { ConsoleHistoryState } from '@/lib/console/console-history'
  *起承载的是输出/输入分离的新控制台（{@link InstanceConsoleView}），
  * 不再是 xterm 渲染壳。工具栏语义（重连 / 字号 / 搜索 / 全屏）保持不变。
  */
+/** 普通终端全屏承载层：脱离路由壳的 transform/overflow，固定到真实视口。 */
+function TerminalFullscreenPortal({ children }: { children: ReactNode }) {
+  const [host] = useState<HTMLDivElement | null>(() => {
+    if (typeof document === 'undefined') return null
+    const element = document.createElement('div')
+    element.dataset.terminalFullscreenPortal = 'true'
+    return element
+  })
+
+  useEffect(() => {
+    if (!host) return
+    document.body.appendChild(host)
+    const bodyOverflow = document.body.style.overflow
+    const documentOverflow = document.documentElement.style.overflow
+    document.body.style.overflow = 'hidden'
+    document.documentElement.style.overflow = 'hidden'
+    return () => {
+      document.body.style.overflow = bodyOverflow
+      document.documentElement.style.overflow = documentOverflow
+      host.remove()
+    }
+  }, [host])
+
+  if (!host) return null
+
+  return createPortal(
+    <div
+      data-testid="terminal-fullscreen-portal"
+      className="fixed inset-0 z-[1000] flex h-[100dvh] min-h-0 w-screen min-w-0 overflow-hidden bg-[var(--terminal-panel)] p-[env(safe-area-inset-top)_env(safe-area-inset-right)_env(safe-area-inset-bottom)_env(safe-area-inset-left)]"
+    >
+      <style>{`
+        [data-testid="terminal-fullscreen-portal"] [data-testid="console-workspace-shell"] {
+          height: 100% !important;
+          min-height: 0 !important;
+          width: 100% !important;
+        }
+        [data-testid="terminal-fullscreen-portal"] [data-testid="terminal-workspace"] {
+          height: 100% !important;
+          min-height: 0 !important;
+          max-height: none !important;
+          border-radius: 0 !important;
+        }
+      `}</style>
+      {children}
+    </div>,
+    host,
+  )
+}
+
 export interface TerminalPaneProps {
   /** 当前打开终端的实例 id */
   instanceId: number
@@ -107,6 +151,31 @@ export function TerminalPane({
   const [immersive, setImmersive] = useState(false)
   const [fontSize, setFontSize] = useState(14)
   const [terminalSearchOpen, setTerminalSearchOpen] = useState(false)
+  const [themeId, setThemeId] = useState<TerminalThemeId>(readTerminalTheme)
+
+  // 普通全屏需要接住窗口级快捷键：焦点可能在 portal 内的输入框、菜单或工具侧栏。
+  useEffect(() => {
+    if (embeddedImmersive) return
+    const handleWindowKeyDown = (event: WindowEventMap['keydown']) => {
+      if (event.key === 'F11') {
+        event.preventDefault()
+        if (fullscreen) setFullscreen(false)
+        else setImmersive((value) => !value)
+        return
+      }
+      if (event.key !== 'Escape') return
+      if (terminalSearchOpen) {
+        event.preventDefault()
+        setTerminalSearchOpen(false)
+      } else if (fullscreen) {
+        event.preventDefault()
+        setFullscreen(false)
+      }
+    }
+    window.addEventListener('keydown', handleWindowKeyDown)
+    return () => window.removeEventListener('keydown', handleWindowKeyDown)
+  }, [embeddedImmersive, fullscreen, terminalSearchOpen])
+
   // 实例状态由 props 注入（应用侧 useInstance）；缺省即「未知」，不连 WS。
   const isRunning = status === 'RUNNING'
   // 完全停机（STOPPED）的实例无进程可 attach：CP→Worker 拨号失败时终端会陷入
@@ -117,7 +186,6 @@ export function TerminalPane({
   // （enabled=false 连 token 都不取），避免对停机/加载中实例无谓拨号或闪现终端。
   // token 的取数（含每次连接前现取）在应用侧接线层，此处只消费注入的 fetchToken。
   const canAttach = !!status && !isStopped
-  const adjustFont = (delta: number) => setFontSize((value) => Math.min(20, Math.max(11, value + delta)))
 
   // 命令栏禁用时的一行原因 + 直达动作（spec §2.2）。
   // 停机/崩溃给「启动实例」；STARTING/STOPPING 是过渡态，给按钮只会诱导用户重复触发。
@@ -144,10 +212,7 @@ export function TerminalPane({
   ) : undefined
 
   const handlePaneKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (!embeddedImmersive && event.key === 'F11') {
-      event.preventDefault()
-      setImmersive((value) => !value)
-    } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
       event.preventDefault()
       setTerminalSearchOpen(true)
     } else if (event.key === 'Escape' && terminalSearchOpen) {
@@ -156,136 +221,62 @@ export function TerminalPane({
     }
   }
 
-  return (
+  const changeTheme = (next: TerminalThemeId) => {
+    setThemeId(next)
+    writeTerminalTheme(next)
+  }
+
+  // 注入终端操作回调：按钮渲染与「更多」菜单点击复用同一组处理函数。
+  const toolbarActions: ConsoleToolbarHandlers | undefined =
+    canAttach && !embeddedImmersive
+      ? {
+          reconnect: () => terminalSessionManager.reconnect(instanceId),
+          redecode: (encoding) => terminalSessionManager.redecode(instanceId, encoding),
+          themeId,
+          onThemeChange: changeTheme,
+          fullscreen,
+          onFullscreenChange: setFullscreen,
+          onEnterImmersive: () => setImmersive(true),
+        }
+      : undefined
+
+  const pane = (
     <div
       className={cn(
-        'flex h-full min-w-0 w-full flex-col bg-background',
-        fullscreen && 'fixed inset-4 z-50 rounded-xl border shadow-2xl',
-        embeddedImmersive && 'bg-[#161a22]',
+        'flex h-full min-h-0 min-w-0 w-full flex-col overflow-hidden bg-[var(--terminal-panel)] text-[var(--terminal-fg)]',
+        fullscreen && 'h-full min-h-0 w-full rounded-none border-0 shadow-none',
       )}
+      style={terminalThemeVars(themeId)}
+      data-terminal-theme={themeId}
       onKeyDown={handlePaneKeyDown}
       onFocusCapture={onPaneFocus}
       onMouseDownCapture={onPaneFocus}
     >
       {/* 工具栏：面包屑 + 禁用占位按钮（分段模式下由父组件承载，隐藏） */}
       {!hideHeader && (
-        <div className="flex items-center justify-between border-b px-4 py-2">
+        <div className="flex items-center justify-between border-b border-[var(--terminal-border)] px-4 py-2">
           <div className="flex items-center gap-1.5 text-sm">
-            <span className="text-muted-foreground">{t('console.title')}</span>
-            <span className="text-muted-foreground">/</span>
+            <span className="text-[var(--terminal-muted)]">{t('console.title')}</span>
+            <span className="text-[var(--terminal-muted)]">/</span>
             <span className="font-medium">{instanceName ?? `#${instanceId}`}</span>
           </div>
           <div className="flex gap-2">
-            <Button variant="outline" size="sm" disabled title={t('console.splitSoon')}>
+            <Button variant="outline" size="sm" disabled title={t('console.splitSoon')} className="border-[var(--terminal-border)] text-[var(--terminal-muted)]">
               {t('console.split')}
             </Button>
-            <Button variant="outline" size="sm" disabled title={t('console.directorSoon')}>
+            <Button variant="outline" size="sm" disabled title={t('console.directorSoon')} className="border-[var(--terminal-border)] text-[var(--terminal-muted)]">
               {t('console.director')}
             </Button>
           </div>
         </div>
       )}
 
-      {/* 顶栏（REF 方案 A）：三层 chrome 收敛为单条扁平工具栏——去浮卡/去阴影/去外边距，
-          状态提示并入行首（不再独占整行），控件右对齐、扁平 ghost，把纵向空间还给日志区。
-          深色化（REF 终端一体壳）：终端输出恒为深色，浅色工具行与深色过滤行接缝割裂，
-          故工具栏并入终端深色壳——整台终端自上而下是连续的一块深色面板。 */}
-      {canAttach && !embeddedImmersive && (
-        <div className="flex flex-wrap items-center gap-1 border-b border-white/10 bg-[#16161e] px-3 py-1.5 text-xs text-gray-300">
-          <span
-            className={cn(
-              'inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium',
-              isRunning ? 'bg-status-success/10 text-status-success' : 'bg-muted text-muted-foreground',
-            )}
-          >
-            {isRunning ? <Pencil className="size-3" /> : <Eye className="size-3" />}
-            {isRunning ? t('instanceDetail.terminalWritable') : t('instanceDetail.terminalReadOnlyBadge')}
-          </span>
-          {/* 非运行（STARTING/STOPPING/CRASHED）：状态提示并入工具栏行首，替代此前独占一行的琥珀横幅。 */}
-          {status && !isRunning && !isStopped && (
-            <span className="text-amber-600 dark:text-amber-400">{t('instanceDetail.terminalReadOnly', { status })}</span>
-          )}
-          {/* 手动重连改经连接管理器：不再 remount 组件，断旧连、现取新 token 重建。 */}
-          <Button size="sm" variant="ghost" className="ml-auto h-7 rounded-md px-2 text-xs" onClick={() => terminalSessionManager.reconnect(instanceId)}>
-            <RotateCcw className="mr-1 size-3.5" />
-            {t('instanceDetail.terminalReconnect')}
-          </Button>
-          {/* 编码重解：人在回路裁决乱码——机器猜编码存在理论不可判定区，
-              用户一眼看懂乱码时点一下即整屏重绘；Worker 侧同步钉死存活解码器
-              （作用域限于本实例本纪元）。持久化仍走实例配置的编码下拉。 */}
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                size="sm"
-                variant="ghost"
-                className="h-7 rounded-md px-2 text-xs"
-                title={t('instanceDetail.terminalRedecodeHint')}
-                data-testid="terminal-redecode-trigger"
-              >
-                <Languages className="mr-1 size-3.5" />
-                {t('instanceDetail.terminalRedecode')}
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem data-testid="terminal-redecode-gbk" onClick={() => terminalSessionManager.redecode(instanceId, 'gbk')}>
-                {t('instanceDetail.terminalRedecodeGbk')}
-              </DropdownMenuItem>
-              <DropdownMenuItem data-testid="terminal-redecode-utf8" onClick={() => terminalSessionManager.redecode(instanceId, 'utf8')}>
-                {t('instanceDetail.terminalRedecodeUtf8')}
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-          {/*
-            搜索是**单个开关态**（点开即开、面板关闭即关），不是动作按钮 —— 正是 Toggle 的语义
-            （data-state=on/off + aria-pressed）。此前用 Button + 手写 aria-pressed，二者靠人肉
-            保持一致：Button 的 variant 不会随 pressed 变化，data-state 也不存在，于是
-            「它是开关还是动作」在 DOM 上读不出来。Toggle 把状态与样式绑定（on 时自动底色）。
-            这里只改用 Toggle 承载状态语义，尺寸沿用工具栏的 28px 紧凑盒。
-          */}
-          <Toggle
-            size="sm"
-            pressed={terminalSearchOpen}
-            onPressedChange={setTerminalSearchOpen}
-            className="size-7 min-w-0 rounded-md px-0 data-[state=on]:bg-accent"
-            aria-label={t('instanceDetail.terminalSearchOpen', { defaultValue: '搜索终端' })}
-          >
-            <Search className="size-3.5" />
-          </Toggle>
-          <Button size="icon" variant="ghost" className="size-7 rounded-md" onClick={() => adjustFont(-1)} aria-label={t('instanceDetail.terminalFontDown')}>
-            <ZoomOut className="size-3.5" />
-          </Button>
-          <span className="min-w-9 text-center font-mono tabular-nums text-muted-foreground">{fontSize}px</span>
-          <Button size="icon" variant="ghost" className="size-7 rounded-md" onClick={() => adjustFont(1)} aria-label={t('instanceDetail.terminalFontUp')}>
-            <ZoomIn className="size-3.5" />
-          </Button>
-          {/* 全屏同样是**单个开关态**（再次点击退出全屏），不是一次性动作 → 同 Toggle。 */}
-          <Toggle
-            size="sm"
-            pressed={fullscreen}
-            onPressedChange={setFullscreen}
-            className="h-7 min-w-0 rounded-md px-2 text-xs data-[state=on]:bg-accent"
-          >
-            {fullscreen ? <Minimize2 className="mr-1 size-3.5" /> : <Maximize2 className="mr-1 size-3.5" />}
-            {fullscreen ? t('instanceDetail.terminalExitFullscreen') : t('instanceDetail.terminalFullscreen')}
-          </Toggle>
-          <Button
-            size="sm"
-            variant="ghost"
-            className="h-7 rounded-md px-2 text-xs"
-            onClick={() => setImmersive(true)}
-          >
-            <Maximize2 className="mr-1 size-3.5" />
-            {t('instanceDetail.consoleImmersiveEnter')}
-          </Button>
-        </div>
-      )}
-
       {/* 控制台区 */}
-      <div className={cn('flex min-h-0 flex-1 flex-col', embeddedImmersive ? 'p-0' : 'p-2')}>
+      <div data-testid="terminal-pane-body" className="flex min-h-0 flex-1 flex-col overflow-hidden">
         {!status ? (
           // 实例状态未知（加载中）：先不挂载控制台，避免拿不到状态就拨号/闪现。
-          <div className="flex min-h-[400px] items-center justify-center rounded-lg bg-[#1a1b26] p-4">
-            <p className="text-sm text-gray-500">{t('instanceDetail.connecting')}</p>
+          <div className="flex min-h-[400px] items-center justify-center rounded-lg bg-[var(--terminal-bg)] p-4">
+            <p className="text-sm text-[var(--terminal-subtle)]">{t('instanceDetail.connecting')}</p>
           </div>
         ) : isStopped || !canAccessTerminal ? (
           // 完全停机：不连 WS（避免死循环刷断连 FIX-B），改从 DB 回放历史日志——
@@ -306,8 +297,8 @@ export function TerminalPane({
             />
           </div>
         ) : tokenError ? (
-          <div className="flex min-h-[400px] items-center justify-center rounded-lg bg-[#1a1b26] p-4">
-            <p className="text-sm text-muted-foreground">
+          <div className="flex min-h-[400px] items-center justify-center rounded-lg bg-[var(--terminal-bg)] p-4">
+            <p className="text-sm text-[var(--terminal-muted)]">
               {t('instanceDetail.terminalConnectFailed')}: {tokenError || t('common.error')}
             </p>
           </div>
@@ -321,13 +312,17 @@ export function TerminalPane({
             fontSize={fontSize}
             searchOpen={terminalSearchOpen}
             onSearchOpenChange={setTerminalSearchOpen}
-            persistSession={persistSession}
+            // 全屏切换会移动 portal 内容；期间保活，避免独立表面释放并重建会话。
+            persistSession={persistSession || fullscreen}
             disabledReason={disabledReason}
             disabledAction={startAction}
             immersive={embeddedImmersive}
             onlinePlayers={onlinePlayers}
             onNotify={onNotify}
             historyBacktrack={historyBacktrack}
+            toolbarActions={toolbarActions}
+            onFontSizeChange={(size) => setFontSize(Math.min(20, Math.max(11, size)))}
+            terminalTheme={themeId}
           />
         )}
       </div>
@@ -335,6 +330,7 @@ export function TerminalPane({
       {immersive && !embeddedImmersive && (
         <ConsoleImmersiveMode
           initialInstanceId={instanceId}
+          terminalTheme={themeId}
           onExit={() => setImmersive(false)}
           onNotify={onNotify}
           renderPane={({ instanceId: paneInstanceId, onFocus }) => (
@@ -366,4 +362,7 @@ export function TerminalPane({
       )}
     </div>
   )
+
+  if (fullscreen && !embeddedImmersive) return <TerminalFullscreenPortal>{pane}</TerminalFullscreenPortal>
+  return pane
 }

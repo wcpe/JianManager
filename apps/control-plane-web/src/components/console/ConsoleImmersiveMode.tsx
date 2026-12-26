@@ -4,6 +4,7 @@ import { ConsoleImmersiveMode as ConsoleImmersiveModeImpl } from '@/components/v
 import type { ConsoleImmersiveModeProps as ConsoleImmersiveModePropsFull } from '@/components/views/console/ConsoleImmersiveMode'
 import { useInstance, useInstanceSearch } from '@/api/instances'
 import { useInstanceMetrics } from '@/api/metrics'
+import { readTerminalTheme, type TerminalThemeId } from '@/lib/console/terminal-themes'
 
 /**
  * 对外 props（沿用原导出名）：接线层自己注入的字段从调用点口径里排除，
@@ -11,8 +12,11 @@ import { useInstanceMetrics } from '@/api/metrics'
  */
 export type ConsoleImmersiveModeProps = Omit<
   ConsoleImmersiveModePropsFull,
-  'instances' | 'isSearchingInstances' | 'onSearchInstances' | 'usePaneData' | 'onNotify'
->
+  'terminalTheme' | 'instances' | 'isSearchingInstances' | 'onSearchInstances' | 'usePaneData' | 'onNotify'
+> & {
+  /** 未显式传入时复用用户保存的终端主题。 */
+  terminalTheme?: TerminalThemeId
+}
 
 /**
  * 按实例取详情与指标（模块级定义，引用稳定）。
@@ -32,7 +36,7 @@ function usePaneData(instanceId: number) {
  * 视图本体是受控视图（见 components/views）；本层注入实例选择器的取数（仅选择器打开时查询）、
  * 按 pane 的实例/指标查表器，并把提示回执接回 toast。其余 props 原样透传。
  */
-export default function ConsoleImmersiveMode({ initialInstanceId, onExit, renderPane }: ConsoleImmersiveModeProps) {
+export default function ConsoleImmersiveMode({ initialInstanceId, terminalTheme = readTerminalTheme(), onExit, renderPane }: ConsoleImmersiveModeProps) {
   const [search, setSearch] = useState({ open: false, query: '' })
   const { data: instanceSearch, isFetching } = useInstanceSearch(
     { q: search.query || undefined, page: 1, pageSize: 20 },
@@ -43,6 +47,7 @@ export default function ConsoleImmersiveMode({ initialInstanceId, onExit, render
   return (
     <ConsoleImmersiveModeImpl
       initialInstanceId={initialInstanceId}
+      terminalTheme={terminalTheme}
       onExit={onExit}
       renderPane={renderPane}
       instances={instanceSearch?.items}

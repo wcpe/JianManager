@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { screen, within } from '@testing-library/react'
+import { fireEvent, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import { renderWithProviders } from '@/test/render'
@@ -10,6 +10,7 @@ import { useConsoleStore } from '@/stores/console'
 import { ALL_PERMISSION_NODE_IDS, DEFAULT_ROLE_NODES } from '@/lib/shared/roles'
 import { FAVORITES_KEY } from '@/lib/console/server-selection'
 import { PINNED_TOOLS_KEY } from '@/lib/console/sidebar-tools'
+import { SIDEBAR_WIDTH_DEFAULT } from '@/lib/console/sidebar-layout'
 import WorkspaceSidebar from './WorkspaceSidebar'
 
 /** 
@@ -45,11 +46,19 @@ vi.mock('@/api/instances', () => ({
     }
   },
   useSearchInstances: () => ({ data: { items: [], total: 0, page: 1, pageSize: 200 } }),
+  useUpdateInstance: () => ({ mutateAsync: vi.fn(async () => undefined), isPending: false }),
+  useStartInstance: () => ({ mutate: vi.fn() }),
+  useStopInstance: () => ({ mutate: vi.fn() }),
+  useRestartInstance: () => ({ mutate: vi.fn() }),
 }))
 vi.mock('@/api/topology', () => ({
   useTopology: () => ({
     data: { networks: [{ id: 5, name: '生存群组', memberInstanceIds: [7] }] },
   }),
+}))
+vi.mock('@/api/sidebarFreeLayout', () => ({
+  useSidebarFreeLayout: () => ({ data: { version: 1, root: [] } }),
+  useSaveSidebarFreeLayout: () => ({ mutateAsync: vi.fn(async (layout: unknown) => layout) }),
 }))
 vi.mock('@/api/instanceGroups', () => ({
   // 侧栏「分组」段读后端组织分组树。这里给一棵三层小树，断言层级能渲染出来。
@@ -61,6 +70,12 @@ vi.mock('@/api/instanceGroups', () => ({
     ],
   }),
   useInstanceGroupSubtree: () => ({ data: [] }),
+  useCreateInstanceGroup: () => ({ mutateAsync: vi.fn(async () => ({ id: 999, name: '新建分组' })) }),
+  useUpdateInstanceGroup: () => ({ mutateAsync: vi.fn(async () => undefined) }),
+  useDeleteInstanceGroup: () => ({ mutateAsync: vi.fn(async () => undefined) }),
+  useMergeInstanceGroups: () => ({ mutateAsync: vi.fn(async () => undefined) }),
+  useAddInstanceGroupMembers: () => ({ mutateAsync: vi.fn(async () => ({ added: 1 })) }),
+  useRemoveInstanceGroupMembers: () => ({ mutateAsync: vi.fn(async () => undefined) }),
 }))
 
 /** 平台管理员登录（JWT + 权限 store 全开）。 */
@@ -98,7 +113,11 @@ describe('WorkspaceSidebar 工作区侧栏（重构件）', () => {
     localStorage.clear()
     searchCalls.length = 0
     loginAsAdmin()
-    useConsoleStore.setState({ sidebarCollapsed: false, lastWorkspaceKey: null })
+    useConsoleStore.setState({
+      sidebarCollapsed: false,
+      lastWorkspaceKey: null,
+      sidebarWidth: SIDEBAR_WIDTH_DEFAULT,
+    })
   })
 
   it('结构：壳类与段顺序（固定入口 / 资源区 / 底部常驻），标题行已移除', () => {
@@ -107,7 +126,7 @@ describe('WorkspaceSidebar 工作区侧栏（重构件）', () => {
 
     // 沿用旧壳的槽位名与类：宽度动画（jm-*）与折叠态 CSS 仍按这套钩子工作。
     expect(aside).toHaveClass('jm-console-sidebar')
-    expect(aside).toHaveClass('w-[246px]')
+    expect(aside).toHaveClass('w-[var(--sidebar-expanded-width,246px)]')
     expect(aside).toHaveAttribute('data-state', 'expanded')
     expect(aside.querySelector('[data-slot="sidebar-drawer"]')).toHaveClass('jm-sidebar-drawer')
 
@@ -219,9 +238,9 @@ describe('WorkspaceSidebar 工作区侧栏（重构件）', () => {
     expect(rows.length).toBeGreaterThan(0)
 
     // 【行高契约】`SERVER_ROW_HEIGHT` 与行盒高度必须严格一致，否则虚拟窗口逐行漂移。
-    // 这里断言的是**渲染出来的类名**（jsdom 不套样式表，量不出 32px）：
-    // 高度是 `h-[32px]` 这一个来源，改动 CSS 时这条会立刻失败，提醒同步常量。
-    for (const row of rows) expect(row.className).toContain('h-[32px]')
+    // 这里断言的是**渲染出来的类名**（jsdom 不套样式表，量不出 56px）：
+    // 高度是 `h-[56px]` 这一个来源，改动 CSS 时这条会立刻失败，提醒同步常量。
+    for (const row of rows) expect(row.className).toContain('h-[56px]')
 
     // 第一行实例有；备注取 `statusReason`（崩溃原因等自由文本即备注语义），空则留空。
     const first = rows[0]
@@ -276,6 +295,27 @@ describe('WorkspaceSidebar 工作区侧栏（重构件）', () => {
     expect(JSON.parse(localStorage.getItem(FAVORITES_KEY) ?? '[]')).toEqual([])
   })
 
+  it('普通服务器行进入实例时保留当前控制台 query 参数', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<WorkspaceSidebar />, { route: '/instances/1?tab=players&keep=1' })
+
+    await user.click(screen.getAllByRole('button', { name: /lobby-01/ })[0])
+
+    expect(window.location.pathname).toBe('/instances/7')
+    expect(window.location.search).toBe('?tab=players&keep=1')
+  })
+
+  it('置顶服务器行与普通行使用同一套实例入口 query 规则', async () => {
+    const user = userEvent.setup()
+    localStorage.setItem(FAVORITES_KEY, JSON.stringify([{ id: 7, uuid: 'i-lobby', nodeId: 1, name: 'lobby-01', status: 'RUNNING' }]))
+    renderWithProviders(<WorkspaceSidebar />, { route: '/instances/1?tab=resource&seg=env&keep=1' })
+
+    await user.click(screen.getAllByRole('button', { name: /lobby-01/ })[0])
+
+    expect(window.location.pathname).toBe('/instances/7')
+    expect(window.location.search).toBe('?tab=resource&seg=env&keep=1')
+  })
+
   it('折叠态：资源区 grid 收起（不是瞬跳卸载），固定入口与工具轨仍在', () => {
     useConsoleStore.setState({ sidebarCollapsed: true })
     const { container } = renderWithProviders(<WorkspaceSidebar />, { route: '/instances' })
@@ -283,7 +323,9 @@ describe('WorkspaceSidebar 工作区侧栏（重构件）', () => {
 
     expect(aside).toHaveAttribute('data-state', 'collapsed')
     expect(aside).toHaveAttribute('data-collapsed', 'true')
-    expect(aside).toHaveClass('w-[54px]')
+    // 折叠态宽度由 data-state + CSS 高优先级变量规则控制（不再依赖固定宽度类），
+    // 拖动把手在折叠态不渲染。
+    expect(aside.querySelector('[data-testid="sidebar-resize-handle"]')).toBeNull()
     const resource = aside.querySelector('[data-slot="side-nav-resource"]') as HTMLElement
     // 资源区收起方式同头段：grid-rows 0fr + 淡出（`hidden` 不可过渡，会触发二次布局）。
     expect(resource).toHaveClass('grid-rows-[0fr]')
@@ -344,5 +386,72 @@ describe('WorkspaceSidebar 工作区侧栏（重构件）', () => {
     expect(within(rail).getByRole('link', { name: '用户' })).toBeInTheDocument()
     // 「开源许可」有两处：图标轨一条，底部偏好块一条（后者折叠后仍在 DOM、靠 inert 不可交互）。
     expect(within(rail).getByRole('link', { name: '开源协议' })).toBeInTheDocument()
+  })
+
+  it('侧栏宽度：挂载时把持久化宽度写入外壳 CSS 变量，拖动松手后提交并持久化', () => {
+    useConsoleStore.setState({ sidebarWidth: 320 })
+    const { container } = renderWithProviders(
+      <div data-slot="console-shell">
+        <WorkspaceSidebar />
+      </div>,
+      { route: '/instances' },
+    )
+    const shell = container.querySelector('[data-slot="console-shell"]') as HTMLElement
+    expect(shell.style.getPropertyValue('--sidebar-expanded-width')).toBe('320px')
+
+    const handle = container.querySelector('[data-testid="sidebar-resize-handle"]') as HTMLElement
+    expect(handle).not.toBeNull()
+    expect(handle).toHaveAttribute('aria-valuenow', '320')
+
+    // 拖动：起点 100px → 松手 160px（+60）→ 提交 380 并持久化。
+    fireEvent.pointerDown(handle, { clientX: 100, button: 0, pointerType: 'mouse' })
+    expect(shell).toHaveAttribute('data-sidebar-resizing', 'true')
+    fireEvent.pointerMove(window, { clientX: 160 })
+    expect(shell.style.getPropertyValue('--sidebar-expanded-width')).toBe('380px')
+    // 拖动过程中不写 store（只在松手时提交一次）。
+    expect(useConsoleStore.getState().sidebarWidth).toBe(320)
+
+    fireEvent.pointerUp(window, { clientX: 160 })
+    expect(useConsoleStore.getState().sidebarWidth).toBe(380)
+    expect(localStorage.getItem('sidebar.width')).toBe('380')
+    expect(shell.style.getPropertyValue('--sidebar-expanded-width')).toBe('380px')
+    expect(shell).not.toHaveAttribute('data-sidebar-resizing')
+  })
+
+  it('当前实例路由传入 activeInstanceId：对应行高亮，其他行不选中', () => {
+    const { container } = renderWithProviders(<WorkspaceSidebar />, { route: '/instances/7' })
+    const resource = container.querySelector('[data-slot="side-nav-resource"]') as HTMLElement
+    const rows = [...resource.querySelectorAll('[data-testid="sidebar-resource-row"]')]
+    const selected = rows.find((row) => row.textContent?.includes('lobby-01')) as HTMLElement
+    const other = rows.find((row) => row.textContent?.includes('survival-01')) as HTMLElement
+    expect(selected).toHaveAttribute('data-selected', 'true')
+    expect(other).not.toHaveAttribute('data-selected')
+  })
+
+  it('非数字实例路由不传 activeInstanceId（无选中行）', () => {
+    const { container } = renderWithProviders(<WorkspaceSidebar />, { route: '/instances/new' })
+    const resource = container.querySelector('[data-slot="side-nav-resource"]') as HTMLElement
+    expect(resource.querySelector('[data-selected="true"]')).toBeNull()
+  })
+
+  it('侧栏宽度：键盘方向键步进后经 store 持久化并同步到外壳', () => {
+    useConsoleStore.setState({ sidebarWidth: 246 })
+    const { container } = renderWithProviders(
+      <div data-slot="console-shell">
+        <WorkspaceSidebar />
+      </div>,
+      { route: '/instances' },
+    )
+    const shell = container.querySelector('[data-slot="console-shell"]') as HTMLElement
+    const handle = container.querySelector('[data-testid="sidebar-resize-handle"]') as HTMLElement
+
+    fireEvent.keyDown(handle, { key: 'ArrowRight' })
+    expect(useConsoleStore.getState().sidebarWidth).toBe(262)
+    expect(localStorage.getItem('sidebar.width')).toBe('262')
+    expect(shell.style.getPropertyValue('--sidebar-expanded-width')).toBe('262px')
+
+    fireEvent.keyDown(handle, { key: 'ArrowLeft' })
+    expect(useConsoleStore.getState().sidebarWidth).toBe(246)
+    expect(localStorage.getItem('sidebar.width')).toBe('246')
   })
 })

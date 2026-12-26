@@ -29,12 +29,12 @@ import { applyCommonPrefix, applyCompletion, computeCompletion } from '@/lib/con
 import type { CompletionState } from '@/lib/console/console-completion'
 
 /** 
- * 控制台命令栏（spec §2.2智能输入）：原生 `<input>`。
+ * 控制台命令栏（spec §2.2智能输入）：原生 `<textarea>`。
  *
  * 之所以必须是原生控件：Worker 给的是 stdin 管道而不是 pty，旧实现只能在 xterm 的
  * `onData` 里手工重建行编辑器——逐字符回显、手工退格、手工 ↑↓——结果长着终端的样子
  * 却没有终端的能力（← 只会往 stdin 发 `ESC[D`、readline 键全失效、输入法组合过程被打乱）。
- * 换成原生 input，**行编辑 / 输入法 / 粘贴 / 撤销全部免费获得**。
+ * 换成原生 textarea，**行编辑 / 输入法 / 粘贴 / 撤销全部免费获得**。
  *
  * 本组件补浏览器不给、而排障确实需要的几样：
  * - readline 惯用键（`Ctrl+A/E/W/U`）与 ↑↓ 历史
@@ -64,6 +64,8 @@ export interface ConsoleCommandBarProps {
   fontSize?: number
   /** 沉浸工作台使用固定深色表面，避免亮色主题把命令栏渲成白底白字。 */
   immersive?: boolean
+  /** 外部请求把命令放入草稿并聚焦输入框，不自动执行。 */
+  draftRequest?: { value: string; token: number }
 }
 
 /** 从光标向前删一个词（先吃空白、再吃非空白），返回新值与新光标位。 */
@@ -88,6 +90,11 @@ function splitPastedLines(text: string): string[] {
     .filter((line) => line.length > 0)
 }
 
+/** 把编辑区内容拆成待发送命令，保留非空行的原始空白。 */
+function splitCommandLines(text: string): string[] {
+  return text.split(/\r\n|\r|\n/).filter((line) => line.trim().length > 0)
+}
+
 const COMPLETION_ICON: Record<CompletionState['kind'], typeof TerminalIcon> = {
   command: TerminalIcon,
   player: User,
@@ -103,9 +110,10 @@ export function ConsoleCommandBar({
   players = [],
   fontSize = 14,
   immersive = false,
+  draftRequest,
 }: ConsoleCommandBarProps) {
   const { t } = useTranslation()
-  const inputRef = useRef<HTMLInputElement>(null)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
   const [value, setValue] = useState('')
   /** 历史游标：-1 = 正在编辑草稿，≥0 = 指向 history 的下标。 */
   const [historyIndex, setHistoryIndex] = useState(-1)
@@ -119,7 +127,8 @@ export function ConsoleCommandBar({
   const [reverseSearch, setReverseSearch] = useState<{ query: string; index: number } | null>(null)
   const reverseInputRef = useRef<HTMLInputElement>(null)
   // ----：多行粘贴确认 ----
-  const [pastedLines, setPastedLines] = useState<string[] | null>(null)
+  /** 保留粘贴文本原貌，允许用户在确认前编辑换行与空白。 */
+  const [pastedText, setPastedText] = useState<string | null>(null)
 
   useEffect(() => {
     const caret = pendingCaretRef.current
@@ -127,6 +136,17 @@ export function ConsoleCommandBar({
     pendingCaretRef.current = null
     inputRef.current?.setSelectionRange(caret, caret)
   }, [value])
+
+  useEffect(() => {
+    if (!draftRequest) return
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- 外部草稿指令（历史命令点选等）到来时同步命令栏输入，属合法同步
+    setValue(draftRequest.value)
+    setHistoryIndex(-1)
+    draftRef.current = draftRequest.value
+    setCompletion(null)
+    pendingCaretRef.current = draftRequest.value.length
+    inputRef.current?.focus()
+  }, [draftRequest])
 
   const reverseSearchOpen = reverseSearch !== null
   useLayoutEffect(() => {
@@ -148,8 +168,9 @@ export function ConsoleCommandBar({
   )
 
   const submit = useCallback(() => {
-    if (!value.trim()) return
-    submitLine(value)
+    const lines = splitCommandLines(value)
+    if (lines.length === 0) return
+    for (const line of lines) submitLine(line)
     setValue('')
     setHistoryIndex(-1)
     setCompletion(null)
@@ -193,7 +214,7 @@ export function ConsoleCommandBar({
     inputRef.current?.focus()
   }
 
-  const handleTab = (event: KeyboardEvent<HTMLInputElement>) => {
+  const handleTab = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     const input = event.currentTarget
     // 已开候选：Tab 在候选间下移（显式动作，不是盲补）。
     if (completion) {
@@ -227,7 +248,7 @@ export function ConsoleCommandBar({
     setCompletion({ state, index: 0 })
   }
 
-  const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     // 输入法组合期间一律不拦截：组合中的 Enter 是「确认候选词」，抢走就会把拼音
     // 当命令提交、并让候选框里的字重复回显——正是行缓冲方案要消灭的那类病。
     if (event.nativeEvent.isComposing) return
@@ -237,6 +258,14 @@ export function ConsoleCommandBar({
 
     if (event.key === 'Tab' && !event.ctrlKey && !event.altKey && !event.metaKey) {
       handleTab(event)
+      return
+    }
+
+    // Shift+Enter 保留 textarea 默认行为插入换行；Ctrl/Cmd+Enter 无论是否有补全候选都直接发送。
+    if (event.key === 'Enter' && event.shiftKey) return
+    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault()
+      submit()
       return
     }
 
@@ -299,8 +328,9 @@ export function ConsoleCommandBar({
     if (event.ctrlKey && !event.altKey && !event.metaKey) {
       const key = event.key.toLowerCase()
       if (key === 'a') {
+        // 命令栏遵循浏览器/编辑器的全选语义；行首使用 Home 或 Ctrl+Home。
         event.preventDefault()
-        input.setSelectionRange(0, 0)
+        input.setSelectionRange(0, input.value.length)
         return
       }
       if (key === 'e') {
@@ -337,18 +367,18 @@ export function ConsoleCommandBar({
    * 原生 paste 事件则始终可用，不能为了「统一处理」把它接管掉。
    * 只有 ≥2 行才拦下问用户：粘一段 10 行的脚本进控制台，一股脑连发过去往往不是本意。
    */
-  const handlePaste = (event: ClipboardEvent<HTMLInputElement>) => {
+  const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     const text = event.clipboardData?.getData('text') ?? ''
     const lines = splitPastedLines(text)
     if (lines.length < 2) return
     event.preventDefault()
     setCompletion(null)
-    setPastedLines(lines)
+    setPastedText(text)
   }
 
   const sendPastedLines = () => {
-    const lines = pastedLines ?? []
-    setPastedLines(null)
+    const lines = splitCommandLines(pastedText ?? '')
+    setPastedText(null)
     for (const line of lines) submitLine(line)
     setValue('')
     setHistoryIndex(-1)
@@ -356,13 +386,22 @@ export function ConsoleCommandBar({
   }
 
   const takeFirstPastedLine = () => {
-    const first = pastedLines?.[0] ?? ''
-    setPastedLines(null)
+    const first = splitCommandLines(pastedText ?? '')[0] ?? ''
+    setPastedText(null)
     const input = inputRef.current
     const caret = input?.selectionStart ?? value.length
     const next = `${value.slice(0, caret)}${first}${value.slice(caret)}`
     applyEdit(next, caret + first.length)
     input?.focus()
+  }
+
+  const editPastedText = () => {
+    const text = pastedText ?? ''
+    const caret = inputRef.current?.selectionStart ?? value.length
+    setPastedText(null)
+    const next = `${value.slice(0, caret)}${text}${value.slice(caret)}`
+    applyEdit(next, caret + text.length)
+    inputRef.current?.focus()
   }
 
   // ---- ^R 浮层 ----
@@ -435,10 +474,17 @@ export function ConsoleCommandBar({
       : ''
 
   return (
-    <div className={cn('relative shrink-0 border-t border-white/10 px-2 py-1.5', immersive ? 'bg-[#171b22] px-3 py-2' : 'bg-[#16161e]')}>
+    <div
+      data-testid="terminal-command-bar"
+      className={cn(
+        'sticky bottom-0 z-10 shrink-0 border-t border-[var(--terminal-border)] px-1.5 py-1.5 shadow-[var(--terminal-shadow)] sm:px-2',
+        'bg-[var(--terminal-panel)]',
+        immersive && 'px-2.5 py-2 sm:px-3',
+      )}
+    >
       {disabled && disabledReason && (
-        <div className="mb-1.5 flex items-center gap-2 text-xs text-amber-300">
-          <span>{disabledReason}</span>
+        <div className="mb-1.5 flex min-w-0 flex-wrap items-center gap-2 text-xs text-[var(--terminal-warning)]">
+          <span className="min-w-0 break-words">{disabledReason}</span>
           {action}
         </div>
       )}
@@ -448,10 +494,10 @@ export function ConsoleCommandBar({
         <div
           role="dialog"
           aria-label={t('instanceDetail.consoleHistorySearchTitle')}
-          className="absolute bottom-full left-2 right-2 z-30 mb-1 rounded-md border border-white/10 bg-[#1b2029] text-slate-100 shadow-lg"
+          className="absolute bottom-full left-2 right-2 z-30 mb-1 rounded-md border border-[var(--terminal-border)] bg-[var(--terminal-panel-2)] text-[var(--terminal-fg-strong)] shadow-lg"
         >
-          <div className="flex items-center gap-2 border-b px-2 py-1.5">
-            <History className="size-3.5 shrink-0 text-muted-foreground" />
+          <div className="flex items-center gap-2 border-b border-[var(--terminal-border)] px-2 py-1.5">
+            <History className="size-3.5 shrink-0 text-[var(--terminal-muted)]" />
             <input
               ref={reverseInputRef}
               type="text"
@@ -464,13 +510,13 @@ export function ConsoleCommandBar({
               spellCheck={false}
               className="h-7 min-w-0 flex-1 bg-transparent font-mono text-xs outline-none"
             />
-            <span className="shrink-0 text-[11px] text-muted-foreground">
+            <span className="shrink-0 text-[11px] text-[var(--terminal-muted)]">
               {t('instanceDetail.consoleHistorySearchCount', { count: reverseMatches.length })}
             </span>
           </div>
           <ul role="listbox" aria-label={t('instanceDetail.consoleHistorySearchResults')} className="max-h-56 overflow-y-auto py-1">
             {reverseMatches.length === 0 ? (
-              <li className="px-3 py-1.5 text-xs text-muted-foreground">{t('instanceDetail.consoleHistorySearchEmpty')}</li>
+              <li className="px-3 py-1.5 text-xs text-[var(--terminal-muted)]">{t('instanceDetail.consoleHistorySearchEmpty')}</li>
             ) : (
               reverseMatches.map((match, index) => (
                 <li key={match.value}>
@@ -481,7 +527,7 @@ export function ConsoleCommandBar({
                     onClick={() => fillFromReverseSearch(match.value)}
                     className={cn(
                       'block w-full truncate px-3 py-1 text-left font-mono text-xs transition-colors',
-                      index === reverseIndex ? 'bg-accent text-accent-foreground' : 'hover:bg-accent/50',
+                      index === reverseIndex ? 'bg-[var(--terminal-active)] text-[var(--terminal-fg-strong)]' : 'hover:bg-[var(--terminal-hover)]',
                     )}
                   >
                     {match.value}
@@ -490,7 +536,7 @@ export function ConsoleCommandBar({
               ))
             )}
           </ul>
-          <div className="border-t px-3 py-1 text-[11px] text-muted-foreground">
+          <div className="border-t border-[var(--terminal-border)] px-3 py-1 text-[11px] text-[var(--terminal-subtle)]">
             {t('instanceDetail.consoleHistorySearchHint')}
           </div>
         </div>
@@ -499,7 +545,7 @@ export function ConsoleCommandBar({
       {/* 补全候选浮层：同样浮在上方，且不盲补——列表只是高亮，未按 Enter/Tab 前输入不变。 */}
       {completion && !reverseSearch && (
         <div
-          className="absolute bottom-full left-6 z-20 mb-1 min-w-40 max-w-[min(28rem,calc(100%-3rem))] rounded-md border border-white/10 bg-[#1b2029] text-slate-100 shadow-lg"
+          className="absolute bottom-full left-6 z-20 mb-1 min-w-40 max-w-[min(28rem,calc(100%-3rem))] rounded-md border border-[var(--terminal-border)] bg-[var(--terminal-panel-2)] text-[var(--terminal-fg-strong)] shadow-lg"
         >
           <ul
             role="listbox"
@@ -520,7 +566,7 @@ export function ConsoleCommandBar({
                     onClick={() => acceptCompletion(candidate)}
                     className={cn(
                       'flex w-full items-center gap-1.5 px-2.5 py-1 text-left font-mono text-xs transition-colors',
-                      index === completion.index ? 'bg-accent text-accent-foreground' : 'hover:bg-accent/50',
+                      index === completion.index ? 'bg-[var(--terminal-active)] text-[var(--terminal-fg-strong)]' : 'hover:bg-[var(--terminal-hover)]',
                     )}
                   >
                     <Icon className="size-3 shrink-0 opacity-60" />
@@ -530,19 +576,19 @@ export function ConsoleCommandBar({
               )
             })}
           </ul>
-          <div className="border-t px-2.5 py-1 text-[11px] text-muted-foreground">
+          <div className="border-t border-[var(--terminal-border)] px-2.5 py-1 text-[11px] text-[var(--terminal-subtle)]">
             {t('instanceDetail.consoleCompletionHint')}
           </div>
         </div>
       )}
 
-      <div className="flex items-center gap-2">
+      <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
         {/* `>` prompt：终端式锚点全量展示——输入行在视觉上就是终端的提示符行。 */}
-        <span aria-hidden className="shrink-0 font-mono text-sm text-primary/80">{'>'}</span>
+        <span aria-hidden className="shrink-0 font-mono text-sm text-[var(--terminal-command)]">{'>'}</span>
         <div className="relative flex min-w-0 flex-1 items-center">
-          <input
+          <textarea
             ref={inputRef}
-            type="text"
+            rows={Math.min(4, Math.max(1, value.split('\n').length))}
             value={value}
             disabled={disabled}
             data-testid="console-command-input"
@@ -568,11 +614,11 @@ export function ConsoleCommandBar({
             spellCheck={false}
             style={{ fontSize }}
             className={cn(
-              // 终端一体壳：非沉浸态同样深色——命令栏恒在深色终端面板内，浅色输入框是接缝噪点。
-              'h-8 w-full min-w-0 rounded-md border border-white/10 bg-[#101419] px-2 font-mono text-slate-100 outline-none placeholder:text-slate-500 focus:border-primary focus:ring-1 focus:ring-primary/40',
+              // 终端主题变量驱动：背景/文字/占位/聚焦边框随内置主题切换，不再写死深色。
+              'min-h-8 max-h-32 w-full resize-none overflow-y-auto rounded-md border border-[var(--terminal-border)] bg-[var(--terminal-input)] px-2 py-1.5 font-mono text-[var(--terminal-fg-strong)] outline-none placeholder:text-[var(--terminal-subtle)] focus:border-[var(--terminal-accent)] focus:ring-1 focus:ring-[var(--terminal-accent)]',
               'disabled:cursor-not-allowed disabled:opacity-60',
-            )}
-          />
+            )}>
+          </textarea>
           {/* Ghost 预览：等宽字体下用不可见的已输入文本占位，把候选剩余部分排在光标后。 */}
           {ghost && (
             <span
@@ -582,44 +628,54 @@ export function ConsoleCommandBar({
               className="pointer-events-none absolute inset-y-0 left-0 flex items-center border border-transparent px-2 font-mono"
             >
               <span className="invisible whitespace-pre">{value}</span>
-              <span className="whitespace-pre text-muted-foreground/50">{ghost}</span>
+              <span className="whitespace-pre text-[var(--terminal-muted)]/50">{ghost}</span>
             </span>
           )}
         </div>
-        <Button size="sm" variant={immersive ? 'default' : 'secondary'} className={cn('h-8 shrink-0 px-2', immersive && 'bg-primary/90 text-primary-foreground hover:bg-primary')} disabled={disabled || !value.trim()} onClick={submit}>
-          <CornerDownLeft className="mr-1 size-3.5" />
-          {t('instanceDetail.consoleCommandSend')}
+        <Button
+          size="sm"
+          variant="default"
+          className="h-8 shrink-0 bg-[var(--terminal-accent)] px-1.5 text-[var(--terminal-bg)] hover:brightness-110 sm:px-2"
+          disabled={disabled || !value.trim()}
+          onClick={submit}
+        >
+          <CornerDownLeft className="size-3.5 sm:mr-1" />
+          <span className="hidden sm:inline">{t('instanceDetail.consoleCommandSend')}</span>
         </Button>
       </div>
 
       {/* 多行粘贴确认：走模态而非内联展开（.claude/rules/ui-modals.md）。 */}
-      <Dialog open={pastedLines !== null} onOpenChange={(open) => !open && setPastedLines(null)}>
+      <Dialog open={pastedText !== null} onOpenChange={(open) => !open && setPastedText(null)}>
         <DialogContent className={cn(scrollableDialogContentClass, 'sm:max-w-lg')}>
           <DialogHeader>
             <DialogTitle>{t('instanceDetail.consolePasteMultilineTitle')}</DialogTitle>
             <DialogDescription>
-              {t('instanceDetail.consolePasteMultilineDesc', { count: pastedLines?.length ?? 0 })}
+              {t('instanceDetail.consolePasteMultilineDesc', {
+                count: splitCommandLines(pastedText ?? '').length,
+              })}
             </DialogDescription>
           </DialogHeader>
           <ScrollableDialogBody>
-            <ol className="space-y-0.5 rounded-md border bg-muted/40 p-2 font-mono text-xs">
-              {(pastedLines ?? []).map((line, index) => (
-                <li key={`${index}-${line}`} className="flex gap-2">
-                  <span className="w-6 shrink-0 text-right text-muted-foreground tabular-nums">{index + 1}</span>
-                  <span className="min-w-0 break-all">{line}</span>
-                </li>
-              ))}
-            </ol>
+            <textarea
+              value={pastedText ?? ''}
+              onChange={(event) => setPastedText(event.target.value)}
+              aria-label={t('instanceDetail.consolePasteEdit', { defaultValue: '编辑粘贴内容' })}
+              rows={Math.min(12, Math.max(3, (pastedText ?? '').split(/\r\n|\r|\n/).length))}
+              className="w-full resize-y rounded-md border bg-muted/40 p-2 font-mono text-xs leading-relaxed outline-none focus:border-primary"
+            />
           </ScrollableDialogBody>
           <DialogFooter>
-            <Button variant="ghost" onClick={() => setPastedLines(null)}>
+            <Button variant="ghost" onClick={() => setPastedText(null)}>
               {t('common.cancel')}
             </Button>
-            <Button variant="outline" onClick={takeFirstPastedLine}>
+            <Button variant="outline" onClick={takeFirstPastedLine} disabled={splitCommandLines(pastedText ?? '').length === 0}>
               {t('instanceDetail.consolePasteFirstOnly')}
             </Button>
-            <Button onClick={sendPastedLines}>
-              {t('instanceDetail.consolePasteSendAll', { count: pastedLines?.length ?? 0 })}
+            <Button variant="outline" onClick={editPastedText} disabled={!pastedText}>
+              {t('instanceDetail.consolePastePutInInput', { defaultValue: '放入输入框' })}
+            </Button>
+            <Button onClick={sendPastedLines} disabled={splitCommandLines(pastedText ?? '').length === 0}>
+              {t('instanceDetail.consolePasteSendAll', { count: splitCommandLines(pastedText ?? '').length })}
             </Button>
           </DialogFooter>
         </DialogContent>

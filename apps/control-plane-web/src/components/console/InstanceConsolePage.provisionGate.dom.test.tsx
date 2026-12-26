@@ -27,7 +27,7 @@ describe('InstanceConsolePage 长操作在途禁启', () => {
 
     const startBtn = await screen.findByRole('button', { name: '启动' })
     expect(startBtn).toBeDisabled()
-    expect(startBtn.closest('span')).toHaveAttribute('title', expect.stringContaining('任务中心'))
+    expect(startBtn).toHaveAttribute('title', expect.stringContaining('任务中心'))
 
     // 琥珀状态横幅：标题 + reason 全文 + 去任务中心链接；不再显示红色「上次启动失败」。
     const banner = await screen.findByRole('status')

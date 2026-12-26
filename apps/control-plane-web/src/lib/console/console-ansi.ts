@@ -15,7 +15,7 @@
  * 抄这一份而不是另挑配色，是为了满足「ANSI 着色与旧 xterm 渲染肉眼一致」这条验证项：
  * 旧实现只覆写了 background/foreground/cursor，ANSI 索引色用的就是 xterm 默认值。
  */
-const ANSI_PALETTE = [
+export const DEFAULT_ANSI_PALETTE = [
   '#2e3436', '#cc0000', '#4e9a06', '#c4a000', '#3465a4', '#75507b', '#06989a', '#d3d7cf',
   '#555753', '#ef2929', '#8ae234', '#fce94f', '#729fcf', '#ad7fa8', '#34e2e2', '#eeeeec',
 ] as const
@@ -111,7 +111,7 @@ function readEscape(text: string, index: number): EscapeToken {
 }
 
 /** 按 SGR 参数串推进样式。未识别的属性（下划线/反显/扩展色）忽略但不破坏后续解析。 */
-function applySgr(style: AnsiStyle, params: string): AnsiStyle {
+function applySgr(style: AnsiStyle, params: string, palette: readonly string[] = DEFAULT_ANSI_PALETTE): AnsiStyle {
   // `ESC[m` 与 `ESC[;31m` 里的空参数按 ANSI 规范等价于 0。
   const codes = (params === '' ? '0' : params).split(';').map((part) => (part === '' ? 0 : Number(part)))
   let next: AnsiStyle = { ...style }
@@ -127,15 +127,15 @@ function applySgr(style: AnsiStyle, params: string): AnsiStyle {
     } else if (code === 22) {
       delete next.bold
     } else if (code >= 30 && code <= 37) {
-      next.color = ANSI_PALETTE[code - 30]
+      next.color = palette[code - 30]
     } else if (code >= 90 && code <= 97) {
-      next.color = ANSI_PALETTE[code - 90 + 8]
+      next.color = palette[code - 90 + 8]
     } else if (code === 39) {
       delete next.color
     } else if (code >= 40 && code <= 47) {
-      next.background = ANSI_PALETTE[code - 40]
+      next.background = palette[code - 40]
     } else if (code >= 100 && code <= 107) {
-      next.background = ANSI_PALETTE[code - 100 + 8]
+      next.background = palette[code - 100 + 8]
     } else if (code === 49) {
       delete next.background
     } else if (code === 38 || code === 48) {
@@ -154,7 +154,7 @@ function applySgr(style: AnsiStyle, params: string): AnsiStyle {
  *
  * 无 ANSI（MC 日志的绝大多数行）走快路径，避免逐字符扫描。
  */
-export function parseAnsi(text: string): AnsiSegment[] {
+export function parseAnsi(text: string, palette: readonly string[] = DEFAULT_ANSI_PALETTE): AnsiSegment[] {
   if (!text) return []
   if (!text.includes(ESC)) {
     const plain = stripControls(text)
@@ -177,7 +177,7 @@ export function parseAnsi(text: string): AnsiSegment[] {
       if (token.sgr !== undefined) {
         // 样式切换前先落定已积攒的文本，使其保留切换前的样式。
         flush()
-        style = applySgr(style, token.sgr)
+        style = applySgr(style, token.sgr, palette)
       }
       i += token.length
       continue

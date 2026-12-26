@@ -4,11 +4,15 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"gorm.io/gorm"
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 )
+
+// maxMarkerRunes 分组标记最大字符数（与 varchar(16) 对齐，按字符而非字节计）。
+const maxMarkerRunes = 16
 
 // 实例组织分组树相关错误。
 var (
@@ -16,6 +20,8 @@ var (
 	ErrInstanceGroupParentNotFound = errors.New("父分组不存在")
 	ErrInstanceGroupCycle          = errors.New("移动会形成环（不能移到自身或子孙下）")
 	ErrInstanceGroupNotEmpty       = errors.New("分组非空，请先清空子分组与成员")
+	ErrInstanceGroupMarkerTooLong  = errors.New("分组标记过长（最多 16 个字符）")
+	ErrInstanceGroupMergeSame      = errors.New("源分组与目标分组不能相同")
 )
 
 // InstanceGroupService 管理「实例组织分组树」：
@@ -38,6 +44,7 @@ type InstanceGroupNodeView struct {
 	Name          string `json:"name"`
 	ParentID      *uint  `json:"parentId"`
 	Sort          int    `json:"sort"`
+	Marker        string `json:"marker"`
 	InstanceCount int    `json:"instanceCount"`
 	// MemberInstanceIDs 该组**直接**挂载（不含后代）的实例 ID；空组为 []。
 	MemberInstanceIDs []uint `json:"memberInstanceIds"`
@@ -182,6 +189,7 @@ func (s *InstanceGroupService) Tree() ([]InstanceGroupNodeView, error) {
 			Name:              n.Name,
 			ParentID:          n.ParentID,
 			Sort:              n.Sort,
+			Marker:            n.Marker,
 			InstanceCount:     counts[n.ID],
 			MemberInstanceIDs: direct,
 		})
@@ -211,11 +219,21 @@ func (s *InstanceGroupService) Create(name string, parentID *uint) (*model.Insta
 	return node, nil
 }
 
-// Update 改名和/或移动父节点（防环）。
-//   - name != nil：改名。
+// normalizeMarker 规范化分组标记：去首尾空白后校验长度；空串表示清除标记。
+func normalizeMarker(marker string) (string, error) {
+	m := strings.TrimSpace(marker)
+	if utf8.RuneCountInString(m) > maxMarkerRunes {
+		return "", ErrInstanceGroupMarkerTooLong
+	}
+	return m, nil
+}
+
+// UpdateGroup 统一更新分组：改名、移动父节点（防环）与设置/清除标记。
+//   - name != nil：改名（去空白后不能为空）。
 //   - parentID != nil：本次要改父；*parentID == nil 表示移到根，*parentID != nil 表示移到该父下。
-//     parentID == nil（外层）表示「不改父」。
-func (s *InstanceGroupService) Update(id uint, name *string, parentID **uint) (*model.InstanceGroupNode, error) {
+//     parentID == nil（外层）表示「不改父」；移动后按新同级末尾规则重排 sort。
+//   - marker != nil：设置标记；去空白后为空串表示清除标记；超过 16 个字符拒绝。
+func (s *InstanceGroupService) UpdateGroup(id uint, name *string, parentID **uint, marker *string) (*model.InstanceGroupNode, error) {
 	if _, err := s.get(id); err != nil {
 		return nil, err
 	}
@@ -227,6 +245,13 @@ func (s *InstanceGroupService) Update(id uint, name *string, parentID **uint) (*
 			return nil, fmt.Errorf("分组名不能为空")
 		}
 		updates["name"] = nm
+	}
+	if marker != nil {
+		m, err := normalizeMarker(*marker)
+		if err != nil {
+			return nil, err
+		}
+		updates["marker"] = m
 	}
 	if parentID != nil {
 		newParent := *parentID // 可能为 nil（移到根）
@@ -257,6 +282,123 @@ func (s *InstanceGroupService) Update(id uint, name *string, parentID **uint) (*
 		}
 	}
 	return s.get(id)
+}
+
+// Update 改名和/或移动父节点（保留旧签名，供 MCP 与既有调用方使用；标记改动走 UpdateGroup）。
+func (s *InstanceGroupService) Update(id uint, name *string, parentID **uint) (*model.InstanceGroupNode, error) {
+	return s.UpdateGroup(id, name, parentID, nil)
+}
+
+// InstanceGroupMergeResult 分组归并结果摘要。
+type InstanceGroupMergeResult struct {
+	SourceGroupID    uint `json:"sourceGroupId"`
+	TargetGroupID    uint `json:"targetGroupId"`
+	MovedMembers     int  `json:"movedMembers"`     // 源直接成员中真正新增到目标的实例数（目标已有则去重跳过）
+	DuplicateMembers int  `json:"duplicateMembers"` // 源与目标重复、合并时去重的成员数
+	MovedChildren    int  `json:"movedChildren"`    // 迁移到目标末尾的源子分组数
+}
+
+// Merge 把源分组整体归并进目标分组：源直接成员加入目标（幂等去重）、
+// 源子分组挂到目标末尾并按 sort,id 重排 sort、最后软删源组；实例本身不受影响。
+// 校验：源与目标都必须存在且不同；目标不能位于源子树内（否则形成环）。
+// 整个过程在单个事务内完成，任一步失败全部回滚。
+func (s *InstanceGroupService) Merge(sourceID, targetID uint) (*InstanceGroupMergeResult, error) {
+	if sourceID == targetID {
+		return nil, ErrInstanceGroupMergeSame
+	}
+	res := &InstanceGroupMergeResult{SourceGroupID: sourceID, TargetGroupID: targetID}
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		// 源与目标都必须存在（未软删）。
+		var source model.InstanceGroupNode
+		if err := tx.First(&source, sourceID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrInstanceGroupNotFound
+			}
+			return fmt.Errorf("查询源分组失败: %w", err)
+		}
+		var target model.InstanceGroupNode
+		if err := tx.First(&target, targetID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrInstanceGroupNotFound
+			}
+			return fmt.Errorf("查询目标分组失败: %w", err)
+		}
+
+		// 防环：目标不能在源子树内（目标为源自身已在上方拦截）。
+		var nodes []model.InstanceGroupNode
+		if err := tx.Order("sort asc, id asc").Find(&nodes).Error; err != nil {
+			return fmt.Errorf("查询实例分组失败: %w", err)
+		}
+		targetIDCopy := targetID
+		if wouldCreateCycle(nodes, sourceID, &targetIDCopy) {
+			return fmt.Errorf("%w: 目标分组不能位于源分组的子树内", ErrInstanceGroupCycle)
+		}
+
+		// 1) 源直接成员迁移到目标：目标已有同实例则去重（删除源侧关系），否则改挂目标。
+		var sourceMembers []model.InstanceGroupMember
+		if err := tx.Where("group_id = ?", sourceID).Order("id asc").Find(&sourceMembers).Error; err != nil {
+			return fmt.Errorf("查询源分组成员失败: %w", err)
+		}
+		var targetInstanceIDs []uint
+		if err := tx.Model(&model.InstanceGroupMember{}).Where("group_id = ?", targetID).
+			Pluck("instance_id", &targetInstanceIDs).Error; err != nil {
+			return fmt.Errorf("查询目标分组成员失败: %w", err)
+		}
+		existing := make(map[uint]struct{}, len(targetInstanceIDs))
+		for _, iid := range targetInstanceIDs {
+			existing[iid] = struct{}{}
+		}
+		for _, m := range sourceMembers {
+			if _, dup := existing[m.InstanceID]; dup {
+				if err := tx.Delete(&model.InstanceGroupMember{}, m.ID).Error; err != nil {
+					return fmt.Errorf("清理重复分组成员失败: %w", err)
+				}
+				res.DuplicateMembers++
+				continue
+			}
+			if err := tx.Model(&model.InstanceGroupMember{}).Where("id = ?", m.ID).
+				Update("group_id", targetID).Error; err != nil {
+				return fmt.Errorf("迁移分组成员失败: %w", err)
+			}
+			existing[m.InstanceID] = struct{}{}
+			res.MovedMembers++
+		}
+
+		// 2) 源子分组挂到目标末尾：按源内 sort,id 顺序排列，紧接目标现有子分组之后重排 sort。
+		var sourceChildren []model.InstanceGroupNode
+		if err := tx.Where("parent_id = ?", sourceID).Order("sort asc, id asc").Find(&sourceChildren).Error; err != nil {
+			return fmt.Errorf("查询源子分组失败: %w", err)
+		}
+		if len(sourceChildren) > 0 {
+			var maxSort *int
+			// 若源本身是目标的直接子分组，计算目标末尾时排除即将软删的源节点。
+			if err := tx.Model(&model.InstanceGroupNode{}).Select("MAX(sort)").
+				Where("parent_id = ? AND id <> ?", targetID, sourceID).Scan(&maxSort).Error; err != nil {
+				return fmt.Errorf("计算目标子分组排序失败: %w", err)
+			}
+			baseSort := 0
+			if maxSort != nil {
+				baseSort = *maxSort + 1
+			}
+			for i := range sourceChildren {
+				if err := tx.Model(&model.InstanceGroupNode{}).Where("id = ?", sourceChildren[i].ID).
+					Updates(map[string]interface{}{"parent_id": targetID, "sort": baseSort + i}).Error; err != nil {
+					return fmt.Errorf("迁移子分组失败: %w", err)
+				}
+			}
+			res.MovedChildren = len(sourceChildren)
+		}
+
+		// 3) 软删源组（成员与子分组已迁走，实例本身不受影响）。
+		if err := tx.Delete(&model.InstanceGroupNode{}, sourceID).Error; err != nil {
+			return fmt.Errorf("删除源分组失败: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return res, nil
 }
 
 // Delete 删除分组节点。非空（有子节点或成员）时拒删（ErrInstanceGroupNotEmpty），不级联。

@@ -13,6 +13,11 @@ import { renderWithProviders } from '@/test/render'
 import { ROLE_PLATFORM_ADMIN } from '@/lib/shared/roles'
 import api from '@/api/client'
 
+vi.mock('@/api/sidebarFreeLayout', () => ({
+  useSidebarFreeLayout: () => ({ data: { version: 1, root: [] } }),
+  useSaveSidebarFreeLayout: () => ({ mutateAsync: vi.fn(async (layout: unknown) => layout) }),
+}))
+
 const route = '/gitops/workspaces'
 const single = `${route}/1`
 const path = 'environments/test/types/lobby/空 格#1.properties'

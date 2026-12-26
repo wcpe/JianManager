@@ -36,8 +36,8 @@ export const UNIVERSAL_CAPABILITIES: readonly string[] = ['overview', 'terminal'
 export const CAPABILITY_PROFILES: Record<string, Omit<MockCapabilityProfile, 'type' | 'role'>> = {
   'minecraft_java:backend': {
     mcSemantics: true,
-    capabilities: ['overview', 'terminal', 'files', 'plugins', 'metrics', 'players', 'business', 'bot', 'process', 'settings', 'backup', 'clone'],
-    sources: { metrics: ['probe', 'direct'], players: ['probe', 'direct'], process: ['node'] },
+    capabilities: ['overview', 'terminal', 'files', 'plugins', 'metrics', 'players', 'business', 'bot', 'process', 'health', 'config', 'settings', 'backup', 'clone'],
+    sources: { metrics: ['probe', 'direct'], players: ['probe', 'direct'], process: ['node'], health: ['direct'], config: ['node'] },
   },
   'minecraft_java:proxy': {
     mcSemantics: false,

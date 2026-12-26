@@ -62,10 +62,17 @@ describe('MetricsTabSegment 分流', () => {
 })
 
 describe('MetricsFallbackSegment 降级视图', () => {
-  it('进程指标缺失时各项显「—」，且不渲染任何探针指标', () => {
-    render(<MetricsFallbackSegment metrics={undefined} summary={undefined} />, { wrapper: Wrapper })
+  it('只保留降级说明、已观测区域与直探摘要，不再渲染 ProcessPanel 或探针指标', () => {
+    render(
+      <MetricsFallbackSegment summary={undefined} observedRegionSlot={<div data-testid="observed-slot" />} />,
+      { wrapper: Wrapper },
+    )
     expect(screen.getByTestId('metrics-fallback')).toBeInTheDocument()
-    expect(screen.getByTestId('process-panel')).toBeInTheDocument()
+    expect(screen.getByText('轻量监控')).toBeInTheDocument()
+    expect(screen.getByText('探针未连入，以下为节点侧进程指标与直探摘要')).toBeInTheDocument()
+    expect(screen.getByTestId('observed-slot')).toBeInTheDocument()
+    expect(screen.getByTestId('direct-probe-summary')).toHaveTextContent('直探不可用')
+    expect(screen.queryByTestId('process-panel')).toBeNull()
     // 探针不在时 TPS/MSPT 之类根本不该出现。
     expect(screen.queryByText(/TPS/)).not.toBeInTheDocument()
   })

@@ -9,9 +9,25 @@
  */
 import { envOf, freeTagsOf } from '@/lib/instances/instance-grouping'
 import { statusDotKind } from '@/lib/instances/instance-status'
+import { groupBranchKey } from '@/lib/instances/instance-group-tree'
 import type { InstanceGroupNode } from '@/lib/instances/instance-group'
 import type { InstanceInfo } from '@/lib/instances/instance-types'
 import type { StorableInstance, StoredInstance } from '@/lib/console/server-selection'
+import {
+  instancesInFreeLayout,
+  type SidebarFreeFolderNode,
+  type SidebarFreeLayout,
+} from '@/lib/console/free-layout'
+
+/** 分组行拖拽载荷的 MIME 类型（值只放分组 id）。 */
+export const GROUP_DRAG_MIME = 'application/x-jm-instance-group-id'
+
+/** 置顶来源标记的 MIME 类型（值 `global` 或 `folder:<groupId>`）；普通实例行拖拽不带该类型。 */
+export const PIN_SCOPE_DRAG_MIME = 'application/x-jm-pin-scope'
+
+/** 分组标记可选颜色键（短标识，与后端 marker 字段 16 字符上限兼容；空串=清除）。 */
+export const GROUP_MARKERS = ['gray', 'red', 'orange', 'yellow', 'green', 'blue', 'purple'] as const
+export type GroupMarker = (typeof GROUP_MARKERS)[number]
 
 /** 行模型：已加载实例（全量信息）或收藏快照（未加载时的兜底）。 */
 export type PanelRow = { kind: 'instance'; inst: InstanceInfo } | { kind: 'snapshot'; snap: StoredInstance }
@@ -24,9 +40,9 @@ export type PanelRow = { kind: 'instance'; inst: InstanceInfo } | { kind: 'snaps
  * - `name` / `created` 是把全部行排个序，分组结果都只有一段——挪进 {@link SortMode}。
  * 剩下三项才是真正「把服务器切成几段」的维度。
  */
-export type GroupMode = 'node' | 'groupTree' | 'network' | 'tag'
+export type GroupMode = 'free' | 'node' | 'groupTree' | 'network' | 'tag'
 
-export const GROUP_MODES: GroupMode[] = ['node', 'groupTree', 'network', 'tag']
+export const GROUP_MODES: GroupMode[] = ['free', 'node', 'groupTree', 'network', 'tag']
 
 /** 默认分组方式：按节点（运维看机器归属最常用）。 */
 export const DEFAULT_GROUP_MODE: GroupMode = 'node'
@@ -143,16 +159,62 @@ export function buildSections(args: {
   return entries.map(([key, list]) => ({ key: `${mode}:${key}`, label: key, rows: list.sort(compare) }))
 }
 
-/** 分组树的一行：组头（含层级与计数）或组内实例。 */
+/** 分组树的一行：组头（含层级、折叠态与计数）、文件夹内置顶区头或组内实例。 */
 export type GroupTreeLine =
-  | { kind: 'group'; key: string; node: InstanceGroupNode; depth: number; count: number }
-  | { kind: 'instance'; key: string; node: InstanceGroupNode; row: PanelRow }
+  | {
+      kind: 'group'
+      key: string
+      node: InstanceGroupNode
+      depth: number
+      count: number
+      /** 是否存在子分组（决定是否显示展开/折叠箭头）。 */
+      hasChildren: boolean
+      /** 当前是否折叠（折叠时其成员与子组不输出）。 */
+      collapsed: boolean
+    }
+  | {
+      kind: 'folder-pin-head'
+      key: string
+      node: InstanceGroupNode
+      depth: number
+      /** 文件夹内置顶成员数量。 */
+      count: number
+      /** 无置顶成员（仅拖动期间出现，显示落点提示）。 */
+      empty: boolean
+    }
+  | {
+      kind: 'instance'
+      key: string
+      node: InstanceGroupNode
+      depth: number
+      row: PanelRow
+      /** 该实例行属于文件夹内置顶区（由 `folderPins` 指定）。 */
+      pinScope?: 'folder'
+    }
+
+/** 分组的父子邻接表（孤儿节点按根处理，防脏数据成环不可达）。 */
+function groupChildrenOf(groupTree: InstanceGroupNode[]): Map<number | null, InstanceGroupNode[]> {
+  const ids = new Set(groupTree.map((node) => node.id))
+  const childrenOf = new Map<number | null, InstanceGroupNode[]>()
+  for (const node of groupTree) {
+    const parentId = node.parentId != null && ids.has(node.parentId) ? node.parentId : null
+    const list = childrenOf.get(parentId)
+    if (list) list.push(node)
+    else childrenOf.set(parentId, [node])
+  }
+  for (const list of childrenOf.values()) list.sort((a, b) => a.sort - b.sort || a.id - b.id)
+  return childrenOf
+}
 
 /** 
- * 「按分组」维度：把窗口实例按后端分组树组织成**文件树**（修订）。
+ * 「按分组」维度：把窗口实例按后端分组树组织成**文件树**（可交互修订）。
  *
- * 【为什么是树而不是段】分组是树形归类（集群 → 大区 → 服组），平铺成同级段会把层级压平、
- * 读起来像一堆并列标签。这里输出带 `depth` 的行序列，由视图渲染缩进与展开箭头。
+ * 【空组可见】分组是人工维护的组织骨架：空组也要显示出来，否则刚建完的新组
+ * 立刻消失、用户既拖不进去也无从管理。计数仍只算当前窗口内命中的实例，
+ * 避免出现「计数 30 但一行都没有」。
+ *
+ * 【折叠优先】`collapsedGroups` 按 `igroup:<id>`（与分组管理树共用 console store 持久记忆）
+ * 判定：折叠的组只输出组头，其成员与子树整枝不输出。
  *
  * 【M:N】同一实例可属多个组，因此会在每个所属组下**各出现一次**——这是分组语义不是重复。
  * 子组只展示自己的直接成员（成员归属不向上重复展示），避免同一实例在整条祖先链上刷屏；
@@ -161,17 +223,17 @@ export type GroupTreeLine =
 export function buildGroupTreeLines(args: {
   rows: PanelRow[]
   groupTree: InstanceGroupNode[]
+  /** 折叠态映射（键 `igroup:<id>`）；缺省全部展开。 */
+  collapsedGroups?: Record<string, boolean>
+  /** 文件夹内置顶偏好（groupId → 实例 id 列表，顺序即置顶顺序）。 */
+  folderPins?: Record<string, number[]>
+  /** 当前拖拽中的实例 id：用于空置顶文件夹显示紧凑落点行。 */
+  draggingInstanceId?: number | null
 }): GroupTreeLine[] {
-  const { rows, groupTree } = args
+  const { rows, groupTree, collapsedGroups = {}, folderPins = {}, draggingInstanceId = null } = args
   if (groupTree.length === 0) return []
 
-  const childrenOf = new Map<number | null, InstanceGroupNode[]>()
-  for (const node of groupTree) {
-    const list = childrenOf.get(node.parentId)
-    if (list) list.push(node)
-    else childrenOf.set(node.parentId, [node])
-  }
-  for (const list of childrenOf.values()) list.sort((a, b) => a.sort - b.sort || a.id - b.id)
+  const childrenOf = groupChildrenOf(groupTree)
 
   const rowByInstanceId = new Map<number, PanelRow>()
   for (const row of rows) rowByInstanceId.set(rowId(row), row)
@@ -192,23 +254,110 @@ export function buildGroupTreeLines(args: {
   }
 
   const out: GroupTreeLine[] = []
+  const visited = new Set<number>()
   const walk = (parentId: number | null, depth: number) => {
     for (const node of childrenOf.get(parentId) ?? []) {
+      if (visited.has(node.id)) continue
+      visited.add(node.id)
       const count = subtreeCount(node)
-      // 空组整枝不渲染：没有成员的组头只是噪音（用户可去分组管理里看全量结构）。
-      const hasChildWithRows = (childrenOf.get(node.id) ?? []).some((child) => subtreeCount(child) > 0)
-      if (count === 0 && !hasChildWithRows) continue
-      out.push({ kind: 'group', key: `g:${node.id}`, node, depth, count })
-      // 直接成员按名称序；子组只渲染自己的直接成员，不重复祖先的。
-      for (const id of (node.memberInstanceIds ?? []).slice().sort((a, b) => a - b)) {
+      const hasChildren = (childrenOf.get(node.id) ?? []).length > 0
+      const collapsed = Boolean(collapsedGroups[groupBranchKey(node.id)])
+      out.push({ kind: 'group', key: `g:${node.id}`, node, depth, count, hasChildren, collapsed })
+      if (collapsed) continue
+      // 直接成员按 id 序；子组只渲染自己的直接成员，不重复祖先的。
+      const memberIds = (node.memberInstanceIds ?? []).slice().sort((a, b) => a - b)
+      const memberSet = new Set(memberIds)
+      // 文件夹内置顶：只展示仍在本组且落在当前窗口内的直接成员，顺序沿用置顶列表顺序。
+      const rawPins = folderPins[String(node.id)] ?? []
+      const pinnedIds: number[] = []
+      const seenPinned = new Set<number>()
+      for (const id of rawPins) {
+        if (seenPinned.has(id)) continue
+        seenPinned.add(id)
+        if (memberSet.has(id) && rowByInstanceId.has(id)) pinnedIds.push(id)
+      }
+      // 置顶成员在上、分隔线在中、普通成员在下。
+      for (const id of pinnedIds) {
         const row = rowByInstanceId.get(id)
-        if (row) out.push({ kind: 'instance', key: `gi:${node.id}:${id}`, node, row })
+        if (row) out.push({ kind: 'instance', key: `gpi:${node.id}:${id}`, node, depth, row, pinScope: 'folder' })
+      }
+      // 分隔线：有置顶成员或正在拖动实例时出现（空态作为落点行）。
+      if (pinnedIds.length > 0 || draggingInstanceId != null) {
+        out.push({
+          kind: 'folder-pin-head',
+          key: `gph:${node.id}`,
+          node,
+          depth,
+          count: pinnedIds.length,
+          empty: pinnedIds.length === 0,
+        })
+      }
+      const pinnedSet = new Set(pinnedIds)
+      for (const id of memberIds) {
+        if (pinnedSet.has(id)) continue
+        const row = rowByInstanceId.get(id)
+        if (row) out.push({ kind: 'instance', key: `gi:${node.id}:${id}`, node, depth, row })
       }
       walk(node.id, depth + 1)
     }
   }
   walk(null, 0)
   return out
+}
+
+/** 判断 candidateId 是否位于 rootId 的子树内（含 rootId 自身）；对脏数据成环健壮。 */
+export function isGroupInSubtree(
+  groupTree: InstanceGroupNode[],
+  rootId: number,
+  candidateId: number,
+): boolean {
+  if (candidateId === rootId) return true
+  const childrenOf = groupChildrenOf(groupTree)
+  const stack: number[] = [rootId]
+  const seen = new Set<number>()
+  while (stack.length > 0) {
+    const id = stack.pop() as number
+    if (seen.has(id)) continue
+    seen.add(id)
+    for (const child of childrenOf.get(id) ?? []) {
+      if (child.id === candidateId) return true
+      stack.push(child.id)
+    }
+  }
+  return false
+}
+
+/** 前端防环：能否把 groupId 挂到 newParentId（null=移到根）下。 */
+export function canReparentGroup(
+  groupTree: InstanceGroupNode[],
+  groupId: number,
+  newParentId: number | null,
+): boolean {
+  if (newParentId === null) return true
+  if (!groupTree.some((node) => node.id === groupId)) return false
+  if (!groupTree.some((node) => node.id === newParentId)) return false
+  // 不能挂到自身或自己的子孙下（会形成环）。
+  return !isGroupInSubtree(groupTree, groupId, newParentId)
+}
+
+/** 前端防环：能否把 sourceId 合并进 targetId（目标不能位于源子树内）。 */
+export function canMergeGroupInto(
+  groupTree: InstanceGroupNode[],
+  sourceId: number,
+  targetId: number,
+): boolean {
+  if (sourceId === targetId) return false
+  if (!groupTree.some((node) => node.id === sourceId)) return false
+  if (!groupTree.some((node) => node.id === targetId)) return false
+  return !isGroupInSubtree(groupTree, sourceId, targetId)
+}
+
+/** 合并目标候选：排除源组自身及其子树（避免把源并进自己的子孙）。 */
+export function mergeTargetGroups(groupTree: InstanceGroupNode[], sourceId: number): InstanceGroupNode[] {
+  return groupTree
+    .filter((node) => canMergeGroupInto(groupTree, sourceId, node.id))
+    .slice()
+    .sort((a, b) => a.name.localeCompare(b.name) || a.id - b.id)
 }
 
 /** 
@@ -221,8 +370,17 @@ export function buildGroupTreeLines(args: {
  * 渲染高度严格一致」，因此把常量与消费它的 CSS 值放在同一个可测真源里，
  * `sidebar-sections` 的单测会断言 `ROW_HEIGHT` 与 `sidebarRowHeight()` 一一对应。
  */
-export const SERVER_ROW_HEIGHT = 32
+export const SERVER_ROW_HEIGHT = 56
 export const GROUP_HEAD_HEIGHT = 26
+/** 文件夹内置顶分隔线（纯分隔线 / 空态落点行）高度。 */
+export const FOLDER_PIN_HEAD_HEIGHT = 10
+/** 自由模式文件夹头（可折叠标题行）高度。 */
+export const FREE_FOLDER_HEIGHT = 28
+
+/** 自由模式文件夹折叠记忆键（写入 console store collapsedGroups）。 */
+export function freeFolderBranchKey(folderId: string): string {
+  return `freefolder:${folderId}`
+}
 
 /** 
  * 把「分段（sections）」或「文件树（tree）」两种渲染形态铺平成**一条可虚拟化的行序列**。
@@ -234,23 +392,201 @@ export const GROUP_HEAD_HEIGHT = 26
  */
 export type SidebarFlatLine =
   | { kind: 'section-head'; key: string; label: string; count: number }
-  | { kind: 'group-branch'; key: string; label: string; depth: number; count: number }
-  | { kind: 'server'; key: string; row: PanelRow; indent: number }
+  | {
+      kind: 'group-branch'
+      key: string
+      node: InstanceGroupNode
+      label: string
+      depth: number
+      count: number
+      hasChildren: boolean
+      collapsed: boolean
+    }
+  | {
+      kind: 'folder-pin-head'
+      key: string
+      node: InstanceGroupNode
+      depth: number
+      count: number
+      empty: boolean
+    }
+  | {
+      kind: 'free-folder'
+      key: string
+      folder: SidebarFreeFolderNode
+      label: string
+      count: number
+      collapsed: boolean
+    }
+  | {
+      kind: 'free-folder-pin-head'
+      key: string
+      folder: SidebarFreeFolderNode
+      count: number
+      empty: boolean
+    }
+  | {
+      kind: 'server'
+      key: string
+      row: PanelRow
+      indent: number
+      groupId?: number
+      /** 自由模式下所在文件夹 id（不在文件夹内为缺省）。 */
+      folderId?: string
+      pinScope?: 'folder'
+    }
+
+/**
+ * 自由模式行构建：按个人布局输出文件夹头、文件夹内置顶头、实例行；
+ * 布局中未加载 / 被筛选隐藏的条目保留在布局里但不输出行。
+ *
+ * 当前窗口内可见（`rows` 已剔除全局置顶与状态筛选掉的行）但尚未纳入布局的实例，
+ * 动态追加到根列表末尾参与展示；编辑保存时由面板用 `appendUnplacedInstances` 纳入布局。
+ */
+export function buildFreeLayoutLines(args: {
+  rows: PanelRow[]
+  layout: SidebarFreeLayout
+  /** 折叠态映射（键 `freefolder:<id>`）；缺省全部展开。 */
+  collapsedGroups?: Record<string, boolean>
+  /** 正在拖拽的实例 id：用于展开空文件夹置顶头的落点行。 */
+  draggingInstanceId?: number | null
+}): SidebarFlatLine[] {
+  const { rows, layout, collapsedGroups = {}, draggingInstanceId = null } = args
+  const rowByInstanceId = new Map<number, PanelRow>()
+  for (const row of rows) rowByInstanceId.set(rowId(row), row)
+
+  const out: SidebarFlatLine[] = []
+  // 文件夹级置顶（folderPinned=true）优先显示在最前，保持各自相对顺序；其余按原顺序。
+  const orderedRoot = [
+    ...layout.root.filter((node) => node.type === 'folder' && node.folderPinned === true),
+    ...layout.root.filter((node) => !(node.type === 'folder' && node.folderPinned === true)),
+  ]
+  for (const node of orderedRoot) {
+    if (node.type === 'instance') {
+      const row = rowByInstanceId.get(node.instanceId)
+      if (row) {
+        out.push({
+          kind: 'server',
+          key: `free:i:${node.instanceId}`,
+          row,
+          indent: 0,
+        })
+      }
+      continue
+    }
+
+    // 文件夹头：计数只算当前窗口内可见成员（与分组树口径一致），空文件夹也显示。
+    const visibleMemberIds = node.items.filter((id) => rowByInstanceId.has(id))
+    const collapsed = Boolean(collapsedGroups[freeFolderBranchKey(node.id)])
+    out.push({
+      kind: 'free-folder',
+      key: `free:folder:${node.id}`,
+      folder: node,
+      label: node.name,
+      count: visibleMemberIds.length,
+      collapsed,
+    })
+    if (collapsed) continue
+
+    const pinnedVisible: number[] = []
+    const seenPinned = new Set<number>()
+    for (const id of node.pinned ?? []) {
+      if (seenPinned.has(id) || !node.items.includes(id)) continue
+      seenPinned.add(id)
+      if (rowByInstanceId.has(id)) pinnedVisible.push(id)
+    }
+    const pinnedSet = new Set(pinnedVisible)
+    for (const id of pinnedVisible) {
+      const row = rowByInstanceId.get(id)
+      if (row) {
+        out.push({
+          kind: 'server',
+          key: `free:fpi:${node.id}:${id}`,
+          row,
+          indent: 1,
+          folderId: node.id,
+          pinScope: 'folder',
+        })
+      }
+    }
+    // 分隔线位于置顶成员与普通成员之间；无置顶但拖动实例时作为顶部空落点行。
+    if (pinnedVisible.length > 0 || draggingInstanceId != null) {
+      out.push({
+        kind: 'free-folder-pin-head',
+        key: `free:fph:${node.id}`,
+        folder: node,
+        count: pinnedVisible.length,
+        empty: pinnedVisible.length === 0,
+      })
+    }
+    for (const id of node.items) {
+      if (pinnedSet.has(id)) continue
+      const row = rowByInstanceId.get(id)
+      if (row) {
+        out.push({
+          kind: 'server',
+          key: `free:fi:${node.id}:${id}`,
+          row,
+          indent: 1,
+          folderId: node.id,
+        })
+      }
+    }
+  }
+
+  // 可见但未纳入布局的实例动态追加到根末尾。
+  const placed = instancesInFreeLayout(layout)
+  for (const row of rows) {
+    const id = rowId(row)
+    if (placed.has(id)) continue
+    out.push({ kind: 'server', key: `free:u:${id}`, row, indent: 0 })
+  }
+  return out
+}
 
 export function flattenSidebarLines(args: {
   mode: GroupMode
   sections: PanelSection[]
   treeLines: GroupTreeLine[]
+  /** 自由模式行（由 `buildFreeLayoutLines` 生成）。 */
+  freeLines?: SidebarFlatLine[]
 }): SidebarFlatLine[] {
-  const { mode, sections, treeLines } = args
+  const { mode, sections, treeLines, freeLines = [] } = args
+  if (mode === 'free') return freeLines
   if (mode === 'groupTree') {
-    return treeLines.map((line): SidebarFlatLine =>
-      line.kind === 'group'
-        ? { kind: 'group-branch', key: line.key, label: line.node.name, depth: line.depth, count: line.count }
-        // 树里的实例缩进两层：层号 ∝ 节点深度。根组下的实例缩进 1，子组下缩进 2，
-        // 与组头缩进（depth 直接取）形成稳定阶梯。
-        : { kind: 'server', key: line.key, row: line.row, indent: line.node.parentId === null ? 1 : 2 },
-    )
+    return treeLines.map((line): SidebarFlatLine => {
+      if (line.kind === 'group') {
+        return {
+          kind: 'group-branch',
+          key: line.key,
+          node: line.node,
+          label: line.node.name,
+          depth: line.depth,
+          count: line.count,
+          hasChildren: line.hasChildren,
+          collapsed: line.collapsed,
+        }
+      }
+      if (line.kind === 'folder-pin-head') {
+        return {
+          kind: 'folder-pin-head',
+          key: line.key,
+          node: line.node,
+          depth: line.depth,
+          count: line.count,
+          empty: line.empty,
+        }
+      }
+      // 树里的实例缩进随组深度递进：根组下的实例缩进 1，子组下缩进 2，与组头缩进形成阶梯。
+      return {
+        kind: 'server',
+        key: line.key,
+        row: line.row,
+        indent: line.depth + 1,
+        groupId: line.node.id,
+        ...(line.pinScope === 'folder' ? { pinScope: 'folder' as const } : {}),
+      }
+    })
   }
   const out: SidebarFlatLine[] = []
   for (const section of sections) {

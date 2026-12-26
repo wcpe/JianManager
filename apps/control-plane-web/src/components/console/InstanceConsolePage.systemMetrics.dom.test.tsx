@@ -86,7 +86,7 @@ describe('InstanceConsolePage 无探针可用性契约（447）', () => {
 
     // 该卡片容器已由手写 `<section>` 换成共享 Card（渲染为 div + data-slot="card"），
     // 故定位方式随之改为按 data-slot 取整块卡片，断言内容不变。
-    const chart = screen.getByRole('heading', { name: 'TPS / MSPT' }).closest('[data-slot="card"]') as HTMLElement
+    const chart = screen.getByRole('heading', { name: 'TPS / MSPT' }).closest('[data-slot="instance-panel-frame"]') as HTMLElement
     expect(within(chart).getByText('探针未连入，部分在线玩家与世界数据为预览值')).toBeInTheDocument()
     // 折条时代遗留类名已随手写 sparkline 一并移除；探针缺失时连图表曲线也不应渲染。
     expect(chart.querySelector('.grid-cols-24')).not.toBeInTheDocument()

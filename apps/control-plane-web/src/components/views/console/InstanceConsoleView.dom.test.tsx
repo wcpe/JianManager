@@ -1,5 +1,6 @@
-import { describe, it, expect, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { afterEach, describe, it, expect, vi } from 'vitest'
+import { fireEvent, render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import i18n from 'i18next'
 import { initReactI18next, I18nextProvider } from 'react-i18next'
 import type { ComponentProps, ReactNode } from 'react'
@@ -23,7 +24,7 @@ void testI18n.use(initReactI18next).init({
         common: { copied: '已复制', copyFailed: '复制失败' },
         instanceDetail: {
           connecting: '正在连接…',
-          terminalSearchOpen: '终端搜索',
+          terminalSearchOpen: '搜索终端',
           terminalSearchInput: '搜索输出',
           terminalSearchPlaceholder: '输入关键字…',
           terminalSearchPosition: '第 {{current}}/{{count}} 项',
@@ -43,9 +44,83 @@ void testI18n.use(initReactI18next).init({
           consoleLevelFilterLabel: '级别过滤',
           consoleLevelFilterEmpty: '没有符合过滤条件的输出',
           consoleWrapToggle: '自动换行',
+          consoleWrapOn: '开启',
+          consoleWrapOff: '关闭',
+          consoleBacktrackLoading: '正在加载更早日志…',
+          consoleBacktrackNotReady: '更早日志暂未就绪',
           consoleJumpToBottom: '跳到底部',
           consoleCopyNothing: '没有可复制的内容',
           consoleSavedLog: '已存为 .log',
+          consoleFilterLabel: '级别',
+          consoleBacktrackLayers: '内存 {{memory}} 行 · 数据库 {{database}} 行',
+          consoleBacktrackHint: '向上滚动加载更早日志',
+          consoleFilterHidden: '已隐藏 {{count}} 行',
+          consoleBacktrackMenu: '历史回溯与跳转',
+          terminalHistory: '历史',
+          terminalReconnect: '重新连接',
+          terminalRedecode: '编码重解',
+          terminalTheme: '终端主题',
+          terminalFontDown: '缩小字号',
+          terminalFontUp: '放大字号',
+          terminalExitFullscreen: '退出全屏',
+          terminalFullscreen: '全屏',
+          consoleImmersiveEnter: '专注终端',
+          consoleCopyMenu: '复制',
+          consoleToolbarFontSize: '字号',
+          consoleToolbarFilterTipAll: '显示全部级别',
+          consoleToolbarFilterTipWarn: '仅显示 WARN 及以上',
+          consoleToolbarFilterTipError: '仅显示 ERROR',
+          consoleToolbarMore: '更多',
+          consoleToolbarMoreTip: '更多与工具栏设置',
+          consoleToolbarMoreHint: '点击直接执行；拖动左侧把手调整顺序',
+          consoleToolbarSettings: '工具栏设置',
+          consoleToolbarSidebar: '终端工具',
+          consoleToolHistory: '历史命令',
+          consoleToolHistoryDesc: '点选命令直接重发',
+          consoleToolHistoryList: '最近命令',
+          consoleToolTypography: '排版',
+          consoleToolTypographyDesc: '调整终端日志字号与换行',
+          consoleToolFontSize: '字体大小',
+          consoleToolFontSizeDesc: '同时缩放日志',
+          consoleToolWrap: '自动换行',
+          consoleToolWrapDesc: '长行自动折行',
+          consoleToolToolbar: '工具栏',
+          consoleToolToolbarDesc: '配置对齐与显示模式',
+          consoleToolAlign: '对齐方式',
+          consoleToolAlignLeft: '左对齐',
+          consoleToolAlignRight: '右对齐',
+          consoleToolMode: '按钮样式',
+          consoleToolModeIcon: '仅图标',
+          consoleToolModeIconText: '图标+文字',
+          consoleToolLayout: '布局与收纳',
+          consoleToolsTabsLabel: '终端工具页签',
+          consoleToolTabClose: '关闭 {{name}} 页签',
+          consoleToolSidebarClose: '关闭工具侧栏',
+          consoleToolTabMenu: '页签操作',
+          consoleToolTabCloseOne: '关闭当前页签',
+          consoleToolTabCloseLeft: '关闭左侧页签',
+          consoleToolTabCloseRight: '关闭右侧页签',
+          consoleToolTabCloseAll: '关闭全部页签',
+          consoleToolbarSwitchToIcon: '切换为仅图标',
+          consoleToolbarSwitchToIconText: '切换为图标+文字',
+          consoleToolbarItemStyleIcon: '图标',
+          consoleToolbarItemStyleIconText: '图文',
+          consoleToolModeHint: '可统一设置，也可在下方布局列表逐个工具切换图标或图文。',
+          consoleJumpToStartup: '跳到本次启动',
+          consoleJumpToTime: '跳到时间点',
+          consoleCopyViewport: '复制当前可见屏',
+          consoleCopyBuffer: '复制全部缓冲',
+          consoleCopyErrors: '仅复制错误行',
+          consoleSaveLog: '保存日志',
+          consoleToolbarShown: '显示在工具栏',
+          consoleToolbarStowed: '收纳在更多菜单',
+          consoleToolbarShow: '显示到工具栏',
+          consoleToolbarHide: '收纳到更多菜单',
+          consoleToolbarDragHint: '拖动左侧把手排序',
+          consoleToolbarReset: '恢复默认布局',
+          consoleToolbarEmptyShown: '没有显示项',
+          consoleToolbarEmptyStowed: '没有收纳项',
+          consoleToolbarCopyTip: '复制与保存日志',
         },
       },
     },
@@ -85,6 +160,13 @@ function renderView(props: Partial<ComponentProps<typeof InstanceConsoleView>> =
   return { ...merged, onNotify, container }
 }
 
+afterEach(() => {
+  try {
+    localStorage.removeItem('jm.console.toolbarLayout')
+    localStorage.removeItem('console.wrapText')
+  } catch { /* ignore */ }
+})
+
 describe('InstanceConsoleView（实例控制台受控视图）', () => {
   it('token 加载中显示连接占位，不渲染命令栏。', () => {
     renderView({ isLoading: true })
@@ -92,11 +174,28 @@ describe('InstanceConsoleView（实例控制台受控视图）', () => {
     expect(screen.queryByRole('textbox', { name: '控制台命令输入' })).toBeNull()
   })
 
-  it('就绪态同时渲染输出区与命令栏。', () => {
+  it('就绪态同时渲染满高输出区、紧凑工具栏与底部命令栏。', () => {
     const { container } = renderView()
     expect(screen.getByRole('textbox', { name: '控制台命令输入' })).toBeInTheDocument()
     // 输出区容器（虚拟列表根）在 DOM 里。
     expect(container.querySelector('[data-testid="console-output"]')).not.toBeNull()
+
+    const workspace = container.querySelector('[data-testid="terminal-workspace"]')
+    expect(workspace).toHaveClass(
+      'h-full',
+      'flex-1',
+      'min-h-0',
+      'flex-col',
+    )
+
+    const outputShell = container.querySelector('[data-testid="terminal-output-shell"]')
+    expect(outputShell).toHaveClass('min-h-0', 'flex-1')
+
+    const toolbar = container.querySelector('[data-testid="terminal-output-toolbar"]')
+    expect(toolbar).toHaveClass('h-9', 'sm:h-8', 'flex-none')
+
+    const commandBar = container.querySelector('[data-testid="terminal-command-bar"]')
+    expect(commandBar).toHaveClass('sticky', 'bottom-0', 'shrink-0')
   })
 
   it('searchOpen 为假时不渲染搜索面板。', () => {
@@ -117,6 +216,188 @@ describe('InstanceConsoleView（实例控制台受控视图）', () => {
     expect(screen.getByRole('textbox', { name: '控制台命令输入' })).toBeDisabled()
     expect(screen.getByRole('button', { name: '发送' })).toBeDisabled()
     expect(screen.getByText('实例未运行')).toBeInTheDocument()
+  })
+
+  it('终端主题：根节点按主题写入 CSS 变量与 data 属性，输出区使用主题变量类', () => {
+    const { container } = renderView({ terminalTheme: 'nord' })
+    const workspace = container.querySelector('[data-testid="terminal-workspace"]') as HTMLElement
+    expect(workspace).toHaveAttribute('data-terminal-theme', 'nord')
+    expect(workspace.style.getPropertyValue('--terminal-bg')).toBe('#2e3440')
+    const output = container.querySelector('[data-testid="console-output"]')
+    expect(output).toHaveClass('bg-[var(--terminal-bg)]', 'text-[var(--terminal-fg)]')
+  })
+
+  it('工具栏单条纯图标：默认按布局顺序展示高频项，注入回调渲染为图标按钮；空闲时不常驻回溯横幅', () => {
+    const { container } = renderView({
+      toolbarActions: { reconnect: vi.fn() },
+    })
+    const toolbar = container.querySelector('[data-testid="terminal-output-toolbar"]') as HTMLElement
+    expect(toolbar).not.toBeNull()
+    expect(screen.queryByText('可写')).toBeNull()
+    const reconnect = within(toolbar).getByRole('button', { name: '重新连接' })
+    expect(reconnect).toBeInTheDocument()
+    expect(reconnect).toHaveTextContent('')
+    expect(reconnect.querySelector('svg')).not.toBeNull()
+    const items = [...toolbar.querySelectorAll('[data-console-toolbar-item]')].map((el) =>
+      el.getAttribute('data-console-toolbar-item'),
+    )
+    expect(items).toEqual(['filters', 'search', 'backtrack', 'tools', 'reconnect', 'copy'])
+    expect(container.querySelector('[data-testid="terminal-toolbar"]')).toBeNull()
+    expect(container.querySelector('[data-testid="console-backtrack-banner"]')).toBeNull()
+  })
+
+  it('自动换行在排版卡片中明确展示当前开关状态', async () => {
+    const user = userEvent.setup()
+    renderView()
+    await user.click(screen.getByRole('button', { name: '终端工具' }))
+    await user.click(screen.getByRole('tab', { name: /排版/ }))
+    const wrap = screen.getByTestId('console-tool-wrap-switch')
+    expect(screen.getByTestId('console-tool-wrap-status')).toHaveTextContent('关闭')
+    expect(wrap).toHaveAttribute('aria-checked', 'false')
+    await user.click(wrap)
+    expect(screen.getByTestId('console-tool-wrap-status')).toHaveTextContent('开启')
+    expect(wrap).toHaveAttribute('aria-checked', 'true')
+  })
+
+  it('「更多」菜单列出收纳项并可直接点击执行，不影响工具栏显示项', async () => {
+    const user = userEvent.setup()
+    renderView({ onFontSizeChange: vi.fn() })
+    await user.click(screen.getByTestId('console-toolbar-more'))
+    const wrapRow = await screen.findByTestId('console-toolbar-more-row-wrap')
+    await user.click(within(wrapRow).getByRole('menuitem', { name: /自动换行/ }))
+
+    await user.click(screen.getByRole('button', { name: '终端工具' }))
+    await user.click(screen.getByRole('tab', { name: /排版/ }))
+    expect(screen.getByTestId('console-tool-wrap-switch')).toHaveAttribute('aria-checked', 'true')
+  })
+
+  it('工具侧栏「工具栏」卡片可收纳/显示项、切换对齐与图标+文字模式，并持久化', async () => {
+    const user = userEvent.setup()
+    const { container } = renderView({ onFontSizeChange: vi.fn() })
+    const toolbar = container.querySelector('[data-testid="terminal-output-toolbar"]') as HTMLElement
+    const bar = toolbar.querySelector('[data-toolbar-align]') as HTMLElement
+    expect(toolbar.querySelector('[data-console-toolbar-item="fontSize"]')).toBeNull()
+
+    await user.click(screen.getByRole('button', { name: '终端工具' }))
+    const sidebar = screen.getByTestId('console-tool-sidebar')
+    expect(sidebar).toBeInTheDocument()
+    const workspace = container.querySelector('[data-testid="terminal-workspace"]') as HTMLElement
+    expect(workspace.contains(sidebar)).toBe(false)
+    expect(sidebar).toHaveClass('bg-card', 'text-card-foreground')
+    await user.click(screen.getByRole('tab', { name: /工具栏/ }))
+
+    const wrapRow = screen.getByTestId('console-toolbar-row-stowed-wrap')
+    await user.click(within(wrapRow).getByRole('button', { name: '显示到工具栏' }))
+    expect(toolbar.querySelector('[data-console-toolbar-item="wrap"]')).not.toBeNull()
+    expect(JSON.parse(localStorage.getItem('jm.console.toolbarLayout') ?? '{}').shown).toContain('wrap')
+
+    const wrapShownRow = screen.getByTestId('console-toolbar-row-shown-wrap')
+    await user.click(within(wrapShownRow).getByRole('button', { name: '收纳到更多菜单' }))
+    expect(toolbar.querySelector('[data-console-toolbar-item="wrap"]')).toBeNull()
+
+    await user.click(screen.getByTestId('console-tool-align-right'))
+    expect(bar).toHaveAttribute('data-toolbar-align', 'right')
+    await user.click(screen.getByTestId('console-tool-mode-icon-text'))
+    expect(bar).toHaveAttribute('data-toolbar-mode', 'icon-text')
+    expect(within(toolbar).getByRole('button', { name: '搜索终端' })).toHaveTextContent('搜索终端')
+    expect(JSON.parse(localStorage.getItem('jm.console.toolbarLayout') ?? '{}')).toMatchObject({
+      align: 'right',
+      displayMode: 'icon-text',
+    })
+  })
+
+  it('按钮样式支持单个工具覆盖：只变对应按钮，全局切换会清空覆盖', async () => {
+    const user = userEvent.setup()
+    const { container } = renderView({
+      toolbarActions: { reconnect: vi.fn() },
+      onFontSizeChange: vi.fn(),
+    })
+    const toolbar = container.querySelector('[data-testid="terminal-output-toolbar"]') as HTMLElement
+    const search = within(toolbar).getByRole('button', { name: '搜索终端' })
+    const reconnect = within(toolbar).getByRole('button', { name: '重新连接' })
+    expect(search).toHaveTextContent('')
+    expect(reconnect).toHaveTextContent('')
+
+    await user.click(screen.getByRole('button', { name: '终端工具' }))
+    await user.click(screen.getByRole('tab', { name: /工具栏/ }))
+    await user.click(screen.getByTestId('console-toolbar-style-shown-search'))
+    expect(search).toHaveTextContent('搜索终端')
+    expect(reconnect).toHaveTextContent('')
+    expect(JSON.parse(localStorage.getItem('jm.console.toolbarLayout') ?? '{}').itemDisplayModes).toEqual({
+      search: 'icon-text',
+    })
+
+    await user.click(screen.getByTestId('console-tool-mode-icon-text'))
+    expect(search).toHaveTextContent('搜索终端')
+    expect(reconnect).toHaveTextContent('重新连接')
+    expect(JSON.parse(localStorage.getItem('jm.console.toolbarLayout') ?? '{}').itemDisplayModes).toEqual({})
+
+    await user.click(screen.getByTestId('console-toolbar-style-shown-search'))
+    expect(search).toHaveTextContent('')
+    expect(reconnect).toHaveTextContent('重新连接')
+    expect(JSON.parse(localStorage.getItem('jm.console.toolbarLayout') ?? '{}').itemDisplayModes).toEqual({
+      search: 'icon',
+    })
+  })
+
+  it('拖拽布局项时显示跟随指针的浮起预览', () => {
+    try { localStorage.removeItem('jm.console.toolbarLayout') } catch { /* ignore */ }
+    renderView({ onFontSizeChange: vi.fn() })
+    fireEvent.click(screen.getByRole('button', { name: '终端工具' }))
+    fireEvent.click(screen.getByRole('tab', { name: /工具栏/ }))
+    const grip = screen.getByTestId('console-toolbar-grip-stowed-fontSize')
+    fireEvent.pointerDown(grip, { button: 0, clientX: 20, clientY: 30, pointerId: 1 })
+    expect(screen.getByTestId('console-toolbar-drag-preview')).toHaveTextContent('字号')
+    const editor = screen.getByTestId('console-toolbar-layout-editor')
+    fireEvent.pointerUp(editor, { clientX: 20, clientY: 40, pointerId: 1 })
+    expect(screen.queryByTestId('console-toolbar-drag-preview')).toBeNull()
+  })
+
+  it('工具侧栏页签支持关闭与右键菜单（关闭左侧/右侧/全部）', async () => {
+    const user = userEvent.setup()
+    renderView({ onFontSizeChange: vi.fn() })
+    await user.click(screen.getByRole('button', { name: '终端工具' }))
+    expect(screen.getByTestId('console-tool-sidebar')).toBeInTheDocument()
+
+    fireEvent.contextMenu(screen.getByTestId('console-tool-tab-wrap-typography'))
+    expect(await screen.findByTestId('console-tool-tab-context-menu')).toBeInTheDocument()
+    expect(screen.getByTestId('console-tool-tab-menu-close-left')).toBeEnabled()
+    await user.click(screen.getByTestId('console-tool-tab-menu-close-right'))
+    expect(screen.queryByRole('tab', { name: /工具栏/ })).toBeNull()
+
+    fireEvent.contextMenu(screen.getByTestId('console-tool-tab-wrap-history'))
+    expect(await screen.findByTestId('console-tool-tab-menu-close-left')).toBeDisabled()
+    await user.click(screen.getByTestId('console-tool-tab-menu-close-all'))
+    expect(screen.queryByTestId('console-tool-sidebar')).toBeNull()
+  })
+
+  it('默认高频图标按钮均带快速 Tooltip（悬停后展示说明）', async () => {
+    const user = userEvent.setup()
+    renderView()
+    const search = screen.getByRole('button', { name: '搜索终端' })
+    await user.hover(search)
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('搜索终端')
+    await user.unhover(search)
+  })
+
+  it('回溯服务端暂未就绪时显示继续加载入口，点击重试', () => {
+    const loadEarlier = vi.fn()
+    const { container } = renderView({
+      historyBacktrack: historyBacktrack({ retryRequired: true, loadEarlier }),
+    })
+    const banner = container.querySelector('[data-testid="console-backtrack-banner"]') as HTMLElement
+    expect(banner).toHaveTextContent('更早日志暂未就绪')
+    fireEvent.click(banner.querySelector('button')!)
+    expect(loadEarlier).toHaveBeenCalledTimes(1)
+  })
+
+  it('回溯加载中时顶部浮现紧凑状态条，不隐藏状态反馈', () => {
+    const { container } = renderView({
+      historyBacktrack: historyBacktrack({ loading: true }),
+    })
+    expect(container.querySelector('[data-testid="console-backtrack-banner"]')).toHaveTextContent(
+      '正在加载更早日志…',
+    )
   })
 
   it('禁用态可带直达动作（停机/崩溃态的「启动实例」按钮）。', () => {

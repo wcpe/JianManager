@@ -24,6 +24,8 @@ export interface InstanceActivityFeedProps {
   watchItems: string[]
   /** 运行时长（秒），用于「运行状态正常」行的持续时间。 */
   uptimeSeconds?: number
+  /** 时间线中最多展示的事件条数，避免概览右栏被日志无限拉长。 */
+  maxLogs?: number
   /** 
    * 崩溃现场区块（外壳渲染——它自带快照/趋势取数，只有接线层持有）。
    * 包内不自行实例化。
@@ -34,26 +36,26 @@ export interface InstanceActivityFeedProps {
 }
 
 /** 
- * 动态与告警：把原概览区三张低信息量卡——「最近事件」「关注事项」「崩溃诊断」
- * ——合流成一条时间线。
+ * 动态与告警：把「当前关注 / 崩溃诊断 / 近期事件」合成一条紧凑时间线。
  *
- * 合流动因是量测出来的：三栏 grid 等高，高度由旁边的图表卡（229px）决定，
- * 而「关注事项」通常只有一行字 → 死区 159px（69%）、「最近事件」两行 → 死区 97px（42%）。
- * 三者本就是同一类信息（这台服务器刚发生了什么 / 现在要不要管），合成一条流后
- * 内容足以填满整栏，且阅读顺序符合排障动线：先看当前状态，再往下翻历史。
- *
- * 排序：当前态（告警或「正常」）恒在最前，其后是崩溃现场，再往下是日志倒序。
- *
- * 受控视图：日志、关注事项与崩溃区块由外壳注入，本视图不取数。
+ * 高度随内容自然撑开，由页签外层统一滚动；本组件内部不再制造第二层滚动裁切。
+ * 信息密度：顶部汇总运行态与计数，关注/崩溃/事件各占紧凑段，事件最多展示 maxLogs 条。
  */
 export default function InstanceActivityFeed({
   logs,
   watchItems,
   uptimeSeconds,
+  maxLogs = 12,
   crashDiagnostics,
   notify,
 }: InstanceActivityFeedProps) {
   const { t } = useTranslation()
+
+  const sortedLogs = [...logs]
+    .sort((a, b) => timestamp(b.time) - timestamp(a.time))
+    .slice(0, maxLogs)
+  const errorCount = sortedLogs.filter((log) => log.level === 'error').length
+  const warnCount = sortedLogs.filter((log) => log.level === 'warn').length
 
   const copyLine = async (text: string) => {
     const ok = await copyToClipboard(text)
@@ -63,36 +65,85 @@ export default function InstanceActivityFeed({
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-auto">
-      {/* 当前态：有告警逐条列出，无告警一行绿字带持续时长。 */}
-      {watchItems.length > 0 ? (
-        watchItems.map((item) => (
-          <FeedRow key={item} tone="warning" text={item} icon={<AlertTriangle className="size-3.5 shrink-0 text-status-warning" />} />
-        ))
-      ) : (
-        <FeedRow
-          tone="success"
-          text={t('serverConsole.healthyNow')}
-          meta={uptimeSeconds ? t('serverConsole.healthyFor', { duration: formatDuration(uptimeSeconds) }) : undefined}
-        />
+    <div data-testid="instance-activity-feed" className="flex min-w-0 flex-col">
+      {/* 顶部汇总：状态 + 运行时长 + 关注/事件计数，一眼掌握当前是否需要处理。 */}
+      <div className={cn(
+        'flex flex-wrap items-center gap-x-2 gap-y-1 border-b px-3 py-2 text-[11px]',
+        watchItems.length > 0 ? 'bg-status-warning/8' : 'bg-status-success/6',
+      )}>
+        <span className={cn(
+          'inline-flex items-center gap-1.5 font-medium',
+          watchItems.length > 0 ? 'text-status-warning' : 'text-status-success',
+        )}>
+          <span aria-hidden className={cn('size-1.5 rounded-full', watchItems.length > 0 ? 'bg-status-warning' : 'bg-status-success')} />
+          {watchItems.length > 0
+            ? t('serverConsole.activityAttentionCount', '当前关注 {{count}} 项', { count: watchItems.length })
+            : t('serverConsole.healthyNow')}
+        </span>
+        {uptimeSeconds ? (
+          <span className="rounded-full bg-background/60 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+            {t('serverConsole.healthyFor', { duration: formatDuration(uptimeSeconds) })}
+          </span>
+        ) : null}
+        <span className="ml-auto flex items-center gap-1.5 text-[10px] text-muted-foreground">
+          {errorCount > 0 && <span className="text-status-danger">{t('serverConsole.activityErrorCount', '错误 {{count}}', { count: errorCount })}</span>}
+          {warnCount > 0 && <span className="text-status-warning">{t('serverConsole.activityWarnCount', '警告 {{count}}', { count: warnCount })}</span>}
+          <span>{t('serverConsole.activityEventCount', '事件 {{count}}', { count: sortedLogs.length })}</span>
+        </span>
+      </div>
+
+      {/* 当前关注：逐条可复制，便于贴到排障群。 */}
+      {watchItems.length > 0 && (
+        <section aria-label={t('serverConsole.activityAttention', '当前关注')} className="border-b">
+          <SectionHeading title={t('serverConsole.activityAttention', '当前关注')} count={watchItems.length} tone="warning" />
+          {watchItems.map((item) => (
+            <FeedRow
+              key={item}
+              tone="warning"
+              text={item}
+              icon={<AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-status-warning" />}
+              onCopy={() => copyLine(item)}
+            />
+          ))}
+        </section>
       )}
 
-      {/* 崩溃现场：有快照则成段可展开，无则一行灰字。 */}
-      {crashDiagnostics}
+      {/* 崩溃现场：有快照则成段可展开，无则一行灰字（组件自带空态与标题）。 */}
+      {crashDiagnostics && <div className="border-b last:border-b-0">{crashDiagnostics}</div>}
 
-      {/* 日志倒序。 */}
-      {logs.map((log) => (
-        <FeedRow
-          key={log.id}
-          tone={log.level === 'error' ? 'danger' : log.level === 'warn' ? 'warning' : 'info'}
-          text={log.message}
-          meta={new Date(log.time).toLocaleTimeString()}
-          onCopy={() => copyLine(`${new Date(log.time).toLocaleString()} [${log.level.toUpperCase()}] ${log.message}`)}
+      {/* 近期事件：紧凑时间线，按时间倒序，展示 warn/error 计数。 */}
+      <section aria-label={t('serverConsole.activityRecentEvents', '近期事件')}>
+        <SectionHeading
+          title={t('serverConsole.activityRecentEvents', '近期事件')}
+          count={sortedLogs.length}
+          hint={sortedLogs.length >= maxLogs
+            ? t('serverConsole.activityEventsLatest', '最近 {{count}} 条', { count: sortedLogs.length })
+            : undefined}
         />
-      ))}
-      {logs.length === 0 && (
-        <p className="px-2.5 py-2 text-[11px] text-muted-foreground">{t('serverConsole.noLogs')}</p>
+        {sortedLogs.length === 0 ? (
+          <p className="px-3 py-2 text-[11px] text-muted-foreground">{t('serverConsole.activityNoEvents', '暂无异常事件')}</p>
+        ) : sortedLogs.map((log) => (
+          <FeedRow
+            key={log.id}
+            tone={log.level === 'error' ? 'danger' : log.level === 'warn' ? 'warning' : 'info'}
+            text={log.message}
+            meta={formatTime(log.time)}
+            onCopy={() => copyLine(`${new Date(log.time).toLocaleString()} [${log.level.toUpperCase()}] ${log.message}`)}
+          />
+        ))}
+      </section>
+    </div>
+  )
+}
+
+function SectionHeading({ title, count, hint, tone }: { title: string; count?: number; hint?: string; tone?: 'warning' }) {
+  return (
+    <div className="flex items-center gap-1.5 px-3 pb-1 pt-2 text-[10px] font-medium uppercase tracking-wider text-muted-foreground/80">
+      <span className={cn(tone === 'warning' && 'text-status-warning')}>{title}</span>
+      {typeof count === 'number' && (
+        <span className="rounded bg-muted px-1 font-mono text-[9px] normal-case tracking-normal text-muted-foreground">{count}</span>
       )}
+      {hint && <span className="ml-auto normal-case tracking-normal text-[10px] font-normal text-muted-foreground/70">{hint}</span>}
     </div>
   )
 }
@@ -112,7 +163,7 @@ function FeedRow({
 }) {
   const { t } = useTranslation()
   return (
-    <div className="group flex items-start gap-2 border-b px-2.5 py-1.5 last:border-b-0 hover:bg-muted/60">
+    <div className="group flex items-start gap-2 border-t border-border/40 px-3 py-1 first:border-t-0 hover:bg-muted/50">
       {icon ?? (
         <span
           aria-hidden
@@ -125,10 +176,8 @@ function FeedRow({
           )}
         />
       )}
-      <div className="min-w-0 flex-1">
-        <p className="break-words text-xs leading-relaxed">{text}</p>
-        {meta && <p className="mt-0.5 font-mono text-[10px] text-muted-foreground">{meta}</p>}
-      </div>
+      <p className="min-w-0 flex-1 whitespace-pre-wrap break-words text-[11px] leading-4 text-foreground/90">{text}</p>
+      {meta && <span className="mt-0.5 shrink-0 whitespace-nowrap font-mono text-[10px] text-muted-foreground/80">{meta}</span>}
       {onCopy && (
         <Button
           type="button"
@@ -137,13 +186,23 @@ function FeedRow({
           onClick={onCopy}
           title={t('common.copy')}
           aria-label={t('common.copy')}
-          className="shrink-0 rounded-sm p-1 text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
+          className="mt-0.5 shrink-0 rounded-sm p-0.5 text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
         >
           <Copy className="size-3" />
         </Button>
       )}
     </div>
   )
+}
+
+function timestamp(time: string): number {
+  const parsed = Date.parse(time)
+  return Number.isFinite(parsed) ? parsed : 0
+}
+
+function formatTime(time: string): string {
+  const ts = timestamp(time)
+  return ts === 0 ? '—' : new Date(ts).toLocaleTimeString()
 }
 
 /** 持续时长人性化：Xd Yh / Xh Ym / Xm。 */

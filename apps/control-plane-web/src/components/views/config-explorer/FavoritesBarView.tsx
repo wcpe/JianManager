@@ -4,8 +4,15 @@ import { Star, ChevronDown, FileText, Search } from 'lucide-react'
 import { cn } from '@jianmanager/ui'
 import { Button } from '@jianmanager/ui/components/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@jianmanager/ui/components/collapsible'
-import type { ConfigDiscoverResult } from '@/lib/config-explorer/config-contracts'
+import type { ConfigDiscoverResult, DiscoveredConfig } from '@/lib/config-explorer/config-contracts'
 import { groupDiscovered, baseNameOf } from '@/lib/config-explorer/config-discover'
+
+/** 已发现配置每次渲染的最大行数：目录树可能递归出数千个配置文件，一次性铺开会让浏览器卡死。 */
+const DISCOVER_PAGE_SIZE = 80
+
+type DiscoverRow =
+  | { kind: 'dir'; key: string; dir: string }
+  | { kind: 'file'; key: string; file: DiscoveredConfig }
 
 /** 
  * 配置左栏：收藏（书签）+ 已发现配置面板。
@@ -46,8 +53,31 @@ export function FavoritesBarView({
     return groupDiscovered(filtered)
   }, [discover, filter])
 
+  // 将分组拍平成渲染行，配合分页窗口避免数千个文件同时挂载 DOM。
+  const rows = useMemo<DiscoverRow[]>(() => {
+    const out: DiscoverRow[] = []
+    for (const g of groups) {
+      if (g.dir) out.push({ kind: 'dir', key: `dir:${g.dir}`, dir: g.dir })
+      for (const file of g.files) out.push({ kind: 'file', key: `file:${file.path}`, file })
+    }
+    return out
+  }, [groups])
+
+  // 用当前筛选/发现结果作为分页键：筛选或数据变化时自动回到首屏窗口，无需额外 effect 同步。
+  const pagingKey = `${filter}\u0000${discover?.files.length ?? 0}`
+  const [paging, setPaging] = useState<{ key: string; count: number }>({ key: pagingKey, count: DISCOVER_PAGE_SIZE })
+  const visibleCount = paging.key === pagingKey ? paging.count : DISCOVER_PAGE_SIZE
+  const visibleRows = rows.slice(0, visibleCount)
+  const remainingFiles = useMemo(
+    () => rows.slice(visibleCount).filter((r) => r.kind === 'file').length,
+    [rows, visibleCount],
+  )
+  const showMore = () => {
+    setPaging({ key: pagingKey, count: Math.min(rows.length, visibleCount + DISCOVER_PAGE_SIZE) })
+  }
+
   return (
-    <div className="flex max-h-[55%] shrink-0 flex-col border-b text-xs">
+    <div className="flex max-h-[55%] min-h-0 shrink-0 flex-col border-b text-xs">
       {/*
         两段各自独立开合（收藏 / 已发现配置），互不影响 → Collapsible 而非 Accordion：
         Accordion 表达的是「同一组里只开一个（或受控多开）」，这里的两个折叠段语义无关，
@@ -120,7 +150,14 @@ export function FavoritesBarView({
                 onChange={(e) => setFilter(e.target.value)}
               />
             </div>
-            <div className="min-h-0 flex-1 overflow-auto pb-1">
+            <div
+              className="min-h-0 flex-1 overflow-auto pb-1"
+              onScroll={(e) => {
+                if (rows.length <= visibleCount) return
+                const el = e.currentTarget
+                if (el.scrollTop + el.clientHeight >= el.scrollHeight - 120) showMore()
+              }}
+            >
               {discoverLoading ? (
                 <p className="px-3 py-1 text-muted-foreground">{t('common.loading')}</p>
               ) : discoverError ? (
@@ -128,52 +165,76 @@ export function FavoritesBarView({
               ) : groups.length === 0 ? (
                 <p className="px-3 py-1 text-muted-foreground">{t('configExplorer.noDiscovered')}</p>
               ) : (
-                groups.map((g) => (
-                  <div key={g.dir || '__root__'}>
-                    {g.dir && <div className="px-2 pt-1 text-[10px] font-medium text-muted-foreground">{g.dir}/</div>}
-                    {g.files.map((file) => {
-                      const fav = favSet.has(file.path)
-                      return (
-                        <div
-                          key={file.path}
-                          className="group flex items-center gap-1 px-2 py-0.5 hover:bg-accent/40"
-                          title={file.path}
-                        >
-                          <Button
-                            type="button"
-                            variant="invisible"
-                            size="auto"
-                            // 文件名整行可点：无按钮外壳
-                            className="flex min-w-0 flex-1 items-center justify-start gap-1 text-left"
-                            onClick={() => onOpen(file.path)}
+                <>
+                  {visibleRows.map((row) =>
+                    row.kind === 'dir' ? (
+                      <div
+                        key={row.key}
+                        className="px-2 pt-1 text-[10px] font-medium text-muted-foreground"
+                      >
+                        {row.dir}/
+                      </div>
+                    ) : (
+                      (() => {
+                        const file = row.file
+                        const fav = favSet.has(file.path)
+                        return (
+                          <div
+                            key={row.key}
+                            className="group flex items-center gap-1 px-2 py-0.5 hover:bg-accent/40"
+                            title={file.path}
                           >
-                            <FileText
+                            <Button
+                              type="button"
+                              variant="invisible"
+                              size="auto"
+                              // 文件名整行可点：无按钮外壳
+                              className="flex min-w-0 flex-1 items-center justify-start gap-1 text-left"
+                              onClick={() => onOpen(file.path)}
+                            >
+                              <FileText
+                                className={cn(
+                                  'size-3.5 shrink-0',
+                                  file.supported ? 'text-emerald-500' : 'text-muted-foreground',
+                                )}
+                              />
+                              <span className="truncate">{baseNameOf(file.path)}</span>
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="invisible"
+                              size="auto"
+                              // 收藏星标：纯图标控件；未收藏态默认透明、行悬停才浮现
                               className={cn(
-                                'size-3.5 shrink-0',
-                                file.supported ? 'text-emerald-500' : 'text-muted-foreground',
+                                'shrink-0 hover:text-amber-600',
+                                fav
+                                  ? 'text-amber-500'
+                                  : 'text-muted-foreground/40 opacity-0 group-hover:opacity-100',
                               )}
-                            />
-                            <span className="truncate">{baseNameOf(file.path)}</span>
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="invisible"
-                            size="auto"
-                            // 收藏星标：纯图标控件；未收藏态默认透明、行悬停才浮现
-                            className={cn(
-                              'shrink-0 hover:text-amber-600',
-                              fav ? 'text-amber-500' : 'text-muted-foreground/40 opacity-0 group-hover:opacity-100',
-                            )}
-                            title={fav ? t('configExplorer.unfavorite') : t('configExplorer.favorite')}
-                            onClick={() => onToggleFavorite(file.path)}
-                          >
-                            <Star className={cn('size-3.5', fav && 'fill-current')} />
-                          </Button>
-                        </div>
-                      )
-                    })}
-                  </div>
-                ))
+                              title={fav ? t('configExplorer.unfavorite') : t('configExplorer.favorite')}
+                              onClick={() => onToggleFavorite(file.path)}
+                            >
+                              <Star className={cn('size-3.5', fav && 'fill-current')} />
+                            </Button>
+                          </div>
+                        )
+                      })()
+                    ),
+                  )}
+                  {rows.length > visibleCount && (
+                    <div className="flex justify-center px-2 py-1.5">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        data-testid="config-discover-show-more"
+                        onClick={showMore}
+                      >
+                        {t('configExplorer.showMore', '显示更多（剩余 {{count}}）', { count: remainingFiles })}
+                      </Button>
+                    </div>
+                  )}
+                </>
               )}
               {discover?.truncated && (
                 <p className="px-3 py-1 text-[10px] text-amber-600">{t('configExplorer.truncated')}</p>

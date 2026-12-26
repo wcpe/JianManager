@@ -53,6 +53,24 @@ describe('LogLineParser 前缀解析', () => {
     expect(line.body).toBe('boom')
   })
 
+  it('超长 FQCN 来源标签保留原文到 raw/body，并生成缩写 displayBody', () => {
+    const raw =
+      '[09:12:13] [Server thread/INFO]: [top.wcpe.allincore.platform.bukkit.plugin.waypoint.BukkitWaypointTransport] [Waypoint] 已下发传送点'
+    const line = parseOne(raw)
+    expect(line.raw).toBe(raw)
+    expect(line.body).toContain(
+      '[top.wcpe.allincore.platform.bukkit.plugin.waypoint.BukkitWaypointTransport]',
+    )
+    expect(line.displayBody).toBe('[BukkitWaypointTransport] [Waypoint] 已下发传送点')
+    expect(line.abbreviations).toEqual([
+      {
+        start: 0,
+        end: '[BukkitWaypointTransport]'.length,
+        full: 'top.wcpe.allincore.platform.bukkit.plugin.waypoint.BukkitWaypointTransport',
+      },
+    ])
+  })
+
   it('正文开头的 [Xxx] 取作来源', () => {
     const line = parseOne('[09:12:13] [Server thread/INFO]: [WorldEdit] Loaded 5 regions')
     expect(line.source).toBe('WorldEdit')

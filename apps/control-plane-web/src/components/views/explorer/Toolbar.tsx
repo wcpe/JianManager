@@ -16,6 +16,7 @@ import {
   LayoutList,
   List,
   LayoutGrid,
+  Menu,
   MoreHorizontal,
 } from 'lucide-react'
 import { Button } from '@jianmanager/ui/components/button'
@@ -51,6 +52,8 @@ interface ToolbarProps {
   searchActive: boolean
   viewMode?: FileViewMode
   onViewModeChange?: (mode: FileViewMode) => void
+  /** 手机端打开目录树/收藏抽屉。桌面端不渲染。 */
+  onOpenSidebar?: () => void
   /** 
    *：横栏左端插槽。宿主（如资源卡的「管理/文件/浏览」分段）把自己的切换控件塞进本行，
    * 而不是在工具栏之上再叠一条只放几个 pill 的横栏。
@@ -105,6 +108,7 @@ export default function Toolbar({
   searchActive,
   viewMode = 'details',
   onViewModeChange,
+  onOpenSidebar,
   leading,
   itemCount,
   totalSize,
@@ -138,10 +142,23 @@ export default function Toolbar({
   return (
     <div
       data-testid="explorer-toolbar"
-      className="flex shrink-0 flex-wrap items-center gap-1 border-b bg-muted/30 px-2 py-1"
+      className="flex min-w-0 shrink-0 flex-wrap items-center gap-1 border-b bg-muted/30 px-2 py-1"
     >
       {/* 分段等宿主控件。 */}
       {leading}
+      {onOpenSidebar && (
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          className="h-7 w-7 shrink-0 p-0 lg:hidden"
+          title={t('files.treeLabel')}
+          aria-label={t('files.treeLabel')}
+          onClick={onOpenSidebar}
+        >
+          <Menu className="size-3.5" />
+        </Button>
+      )}
 
       {/* 后退 / 前进 */}
       <Button
@@ -170,7 +187,7 @@ export default function Toolbar({
       </Button>
 
       {/* 路径：面包屑（含目录汇总）⇄ 地址栏输入，占中间弹性空间 */}
-      <div className="flex min-w-[10rem] flex-1 items-center gap-0.5">
+      <div className="flex min-w-0 flex-1 items-center gap-0.5">
         {editingPath ? (
           <form onSubmit={submitAddr} className="min-w-0 flex-1">
             <input

@@ -23,6 +23,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  try { localStorage.removeItem('jm.console.toolbarLayout') } catch { /* ignore */ }
   vi.unstubAllGlobals()
 })
 
@@ -60,10 +61,11 @@ describe('TerminalPane（mock 假后端）', () => {
     fireEvent.keyDown(container.firstElementChild!, { key: 'F11', bubbles: true })
 
     const immersive = await screen.findByLabelText('专注终端工作台')
-    expect(immersive).toHaveClass('bg-[#0f1115]')
+    expect(immersive).toHaveAttribute('data-terminal-theme', 'midnight')
+    expect(immersive).toHaveStyle({ '--terminal-bg': '#000000' })
     expect(within(immersive).getByRole('textbox', { name: '控制台命令输入' })).toHaveClass(
-      'bg-[#101419]',
-      'text-slate-100',
+      'bg-[var(--terminal-input)]',
+      'text-[var(--terminal-fg-strong)]',
     )
   })
 
@@ -121,6 +123,32 @@ describe('TerminalPane（mock 假后端）', () => {
     expect(screen.getByRole('button', { name: '启动实例' })).toBeEnabled()
   })
 
+  it('停机实例点击「启动实例」先弹二次确认，确认后才 POST 启动请求', async () => {
+    const user = userEvent.setup()
+    loginMockUser()
+    const startRequests: string[] = []
+    server.use(
+      http.get('*/api/v1/logs/federation', () => HttpResponse.json({ sourceTag: 'federated', items: [], coverage: { complete: true, targets: [] } })),
+      http.post('*/api/v1/instances/2/start', ({ request }) => {
+        startRequests.push(new URL(request.url).pathname)
+        return HttpResponse.json({ taskId: 'task-start-2' }, { status: 202 })
+      }),
+    )
+    renderWithProviders(<TerminalPane instanceId={2} hideHeader />)
+
+    const startButton = await screen.findByRole('button', { name: '启动实例' })
+    expect(startButton).toBeEnabled()
+    await user.click(startButton)
+
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('启动实例「lobby-proxy」？')).toBeInTheDocument()
+    expect(within(dialog).getByText('启动会占用该实例配置的 CPU/内存，并立即对玩家开放连接。')).toBeInTheDocument()
+    expect(startRequests).toEqual([])
+
+    await user.click(within(dialog).getByRole('button', { name: '启动' }))
+    await waitFor(() => expect(startRequests).toEqual(['/api/v1/instances/2/start']))
+  })
+
   it('运行中实例：挂载控制台（不显示停机占位）', async () => {
     loginMockUser()
     renderWithProviders(<TerminalPane instanceId={1} hideHeader />)
@@ -135,18 +163,24 @@ describe('TerminalPane（mock 假后端）', () => {
     // 挂载成功的证据即上面的 findOutput()（DOM 输出区已就位）。
   })
 
-  it('运行中实例：显示读写徽标、重连和字号工具', async () => {
+  it('运行中实例：不显示读写徽标，重连为纯图标按钮；字号可在工具侧栏「排版」调整', async () => {
     const user = userEvent.setup()
     loginMockUser()
     renderWithProviders(<TerminalPane instanceId={1} hideHeader />)
 
     // 字号落在输出区的行内 style 上（DOM 输出区的字号是纯 CSS，不再是 xterm option）。
     expect(await findOutput()).toHaveStyle({ fontSize: '14px' })
-    expect(screen.getByText('可写')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '重新连接' })).toBeInTheDocument()
+    expect(screen.queryByText('可写')).not.toBeInTheDocument()
+    const reconnect = screen.getByRole('button', { name: '重新连接' })
+    expect(reconnect).toBeInTheDocument()
+    expect(reconnect).not.toHaveTextContent('重新连接')
+    expect(reconnect.querySelector('svg')).not.toBeNull()
 
-    await user.click(await screen.findByRole('button', { name: '放大字号' }))
-    expect(await screen.findByText('15px')).toBeInTheDocument()
+    // 打开工具侧栏，切到「排版」页签，用滑块调整字号。
+    await user.click(screen.getByRole('button', { name: '终端工具' }))
+    await user.click(await screen.findByRole('tab', { name: /排版/ }))
+    fireEvent.change(screen.getByTestId('console-tool-font-size'), { target: { value: '15' } })
+    expect((await screen.findAllByText('15px')).length).toBeGreaterThan(0)
     expect(await findOutput()).toHaveStyle({ fontSize: '15px' })
   })
 

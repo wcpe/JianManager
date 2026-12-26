@@ -690,6 +690,7 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-582 | ServerProbe MCP 深诊接入与实例详情钻取（依赖 ServerProbe FR-50）：按权限查看线程、玩家、取证和日志检索，探针离线时局部降级 [规格][s203] | P1 | ✅ 已交付 |
 | FR-583 | Folia 区域数据实例页展示（依赖 ServerProbe FR-49）：显示各已观测区域的 TPS、MSPT、实体和区块，非 Folia 实例隐藏区域面板 [规格][s202] | — | ✅ 已交付 |
 | FR-584 | 实例控制台与实例页重做（依赖 FR-585）：统一页眉、按能力分组的页签和状态操作，支持终端命令、滚动、搜索、重连及启动参数编辑 [规格][s204] | — | ✅ 已交付 |
+| FR-612 | 实例工作区紧凑重构与页签偏好：重做实例页概览、终端和统一面板壳，按用户记忆默认页签并让侧栏跨实例入口继承；保留能力画像、权限、深链和终端会话契约 [规格][s204] | — | 🔨 开发中 |
 | FR-585 | shadcn 升级与控件 primitives 统一层重写（ref，需 spec）：shadcn 依赖升级至最新，控件底层抽成统一 primitives 层到 packages/ui 并全站替换。**红线（ADR-103）**：只抽无业务语义原语（逐条过进包判据：被至少两处复用或纯展示、不 import 应用层、不依赖路由/查询库），业务视图与页面级视图一律留在应用侧不得入包。**验收**：全站控件替换完成；边界测试守门通过；lint/test 全绿；博物馆原语分区覆盖新控件 → `docs/specs/ui-primitives-unification.md` | P1 | ✅ 已交付
 | FR-586 | Magic UI 引入与动效体系（feat）：引入 Magic UI 组件库，建立动效 token 体系并落地主要页面。**验收**：博物馆演示分区覆盖；主要页面动效真机浏览验收 → `docs/specs/magicui-motion-system.md` | P2 | ✅ 已交付
 | FR-587 | 图表体系升级：全量 tooltip 与十字轴时间点钻取（feat，需 spec）：所有实例图表带 tooltip 图标说明，支持横纵轴十字线查看任意时间点数据。**验收**：实例页全部图表可十字钻取某时间点数值 → `docs/specs/chart-drilldown-system.md` | P1 | ✅ 已交付

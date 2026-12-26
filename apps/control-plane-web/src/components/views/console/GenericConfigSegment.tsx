@@ -49,9 +49,9 @@ export function GenericConfigSegment({ files, isLoading = false, renderEditor }:
   const active = selected ?? files[0]?.path ?? null
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3 p-4" data-testid="config-segment">
-      <div className="flex min-h-0 flex-1 flex-col gap-3 lg:flex-row">
-        <Panel className="lg:w-72 lg:flex-none" title={t('config2.title')}>
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 p-4" data-testid="config-segment">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 lg:flex-row">
+        <Panel className="min-w-0 lg:w-72 lg:flex-none" title={t('config2.title')}>
           <div className="max-h-72 overflow-auto p-1 lg:max-h-none">
             {isLoading ? (
               <p className="p-2 text-xs text-muted-foreground">{t('common.loading')}</p>
