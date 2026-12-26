@@ -51,7 +51,7 @@ func (h *DiagnosticsHandler) PingNode(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "BAD_REQUEST", "message": "节点 id 非法"})
 		return
 	}
-	res, perr := h.svc.PingNode(c.Request.Context(), uint(id))
+	res, perr := h.svc.PingNode(c.Request.Context(), uint(id), c.Query("includeManagement") == "true")
 	if perr != nil {
 		if errors.Is(perr, service.ErrNodeNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "NOT_FOUND", "message": "节点不存在"})
