@@ -10,6 +10,30 @@ import { login } from './helpers'
  * 证据落 .tmp/acceptance。
  */
 
+test('实例控制台重新核对只查询运行状态，不派发启停', async ({ page }) => {
+  await login(page)
+  await page.goto('/instances/1')
+  const facts = page.getByTestId('instance-process-facts')
+  await expect(facts).toBeVisible()
+  await expect(facts).toContainText('业务进程')
+  await expect(facts).toContainText('托管连接')
+  await expect(facts).toContainText('最近确认')
+  const calls: string[] = []
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname
+    if (request.method() === 'POST' && /\/instances\/1\/(start|stop|restart|kill|recheck)$/.test(path)) {
+      calls.push(path.split('/').at(-1)!)
+    }
+  })
+  const response = page.waitForResponse((res) => res.url().endsWith('/instances/1/recheck') && res.request().method() === 'POST')
+  await facts.getByRole('button', { name: '重新核对' }).click()
+  const checked = await response
+  expect(checked.ok()).toBe(true)
+  expect(await checked.json()).toMatchObject({ id: 1, status: 'RUNNING' })
+  await expect(facts.getByRole('button', { name: '重新核对' })).toBeEnabled()
+  expect(calls).toEqual(['recheck'])
+})
+
 test('行内主操作可发现 + 次要操作收「⋯」菜单', async ({ page }) => {
   await login(page)
 

@@ -28,6 +28,19 @@ export interface MockInstance {
   status: string
   /** 当前状态原因（对齐 InstanceInfo.statusReason）：CRASHED 时给出具体崩溃原因，供浮窗显示。 */
   statusReason?: string
+  crashCount?: number
+  lifecycle?: {
+    business: string
+    wrapper: string
+    connected: boolean
+    autoRestart: boolean
+    checkedAtMs: number
+    confirmedAtMs: number
+    pendingReason?: string
+    circuitReason?: string
+    inFlight?: boolean
+    workerOffline?: boolean
+  }
   startCommand: string
   /** 直接绑定的 JDK id；0/缺省表示未直接绑定。 */
   jdkId?: number
@@ -1173,6 +1186,17 @@ export const handlers = [
     return new HttpResponse(null, { status: 204 })
   }),
 
+  // 人工复核只更新核对时间，不模拟启停或伪造确认。
+  domainRoute('post', '/instances/:id/recheck', (info) => {
+    const denied = requireAuth(info)
+    if (denied) return denied
+    const inst = instances.get(Number(info.params.id))
+    if (!inst) return HttpResponse.json({ error: 'NOT_FOUND', message: '实例不存在' }, { status: 404 })
+    const lifecycle = inst.lifecycle ? { ...inst.lifecycle, checkedAtMs: Date.now() } : undefined
+    instances.update(inst.id, { lifecycle })
+    return HttpResponse.json({ ...withDriftDefaults(inst), lifecycle, capabilities: capabilitiesFor(inst) })
+  }),
+
   // ---- 状态机：start/stop/restart/kill 改 status，列表/详情联动 ----
   domainRoute('post', '/instances/:id/start', (info) => {
     const denied = requireAuth(info)
@@ -1188,7 +1212,7 @@ export const handlers = [
       )
     }
     // 对齐真 CP：启动 transition 清空 statusReason（失败原因横幅随查询刷新消失）。
-    instances.update(Number(info.params.id), { status: 'RUNNING', statusReason: undefined })
+    instances.update(Number(info.params.id), { status: 'RUNNING', statusReason: undefined, lifecycle: undefined })
     return HttpResponse.json({ message: '已启动' })
   }),
 

@@ -284,6 +284,20 @@ function refreshInstanceQueries(qc: ReturnType<typeof useQueryClient>, instanceI
   void qc.invalidateQueries({ queryKey: ['instance-quota', instanceId] })
 }
 
+/** 重新取证，不经过启停请求通道。 */
+export function useRecheckInstance() {
+  const qc = useQueryClient()
+  const { t } = useTranslation()
+  return useMutation({
+    mutationFn: async (id: number) => (await api.post<InstanceInfo>(`/instances/${id}/recheck`)).data,
+    onSuccess: (instance) => {
+      qc.setQueryData(['instances', instance.id], instance)
+      refreshInstanceQueries(qc, instance.id)
+    },
+    onError: (err: Error) => toast.error(apiErrorMessage(err, t('instances.lifecycle.recheckFailed'))),
+  })
+}
+
 /** 启动实例。 */
 export function useStartInstance() {
   const qc = useQueryClient()

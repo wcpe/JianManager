@@ -50,6 +50,7 @@ import { copyToClipboard } from '@/lib/shared/clipboard'
 import type { LogEntry } from '@/lib/console/console-log-types'
 import { instanceStatusGlowClass } from '@/lib/instances/instance-glow'
 import { instanceLifecyclePresentation } from '@/lib/instances/instance-lifecycle-status'
+import { InstanceLifecyclePanel } from './InstanceLifecyclePanel'
 import { TAB_CARD_TYPE, TAB_GROUP, TAB_GROUP_LABEL_KEY, TAB_ICON, TAB_LABEL_KEY } from '@/lib/instances/instance-console-tabs'
 import type { TabKey } from '@/lib/instances/instance-console-tabs'
 import type { InstanceMetricsData } from '@/lib/instances/instance-metrics'
@@ -93,6 +94,7 @@ export interface InstanceConsoleInstanceActions {
   stop: () => void
   /** 强杀入口：只上报意图，危险操作确认框由容器经 `killConfirmDialog` 注入。 */
   kill: () => void
+  recheck?: () => void
 }
 
 /** 
@@ -105,7 +107,8 @@ export interface InstanceConsolePageViewProps {
   /** 实例详情（页头标题/状态/端口/节点归属，以及操作按钮可用态的派生源）。 */
   instance: InstanceInfo
   /** 节点归属展示信息（缺 `name` 时回落「未知节点」文案）。 */
-  node?: { name?: string; diskUsage?: number }
+  node?: { name?: string; diskUsage?: number; offline?: boolean }
+  rechecking?: boolean
   /** 实例实时指标一拍（页头指标条与概览 KPI 共用）。 */
   metrics?: InstanceMetricsData
   /** 在线人数四元组（页头指标条 vitals 共用同一合并口径）。 */
@@ -153,6 +156,7 @@ export interface InstanceConsolePageViewProps {
 export function InstanceConsolePageView({
   instance,
   node,
+  rechecking,
   metrics,
   players,
   alertCount = 0,
@@ -216,7 +220,9 @@ export function InstanceConsolePageView({
     onActiveTabChange(key)
   }
 
-  const canStart = instance.status === 'STOPPED' || instance.status === 'CRASHED'
+  const pending = Boolean(instance.lifecycle?.pendingReason || instance.lifecycle?.inFlight
+    || instance.lifecycle?.workerOffline || (instance.lifecycle && node?.offline))
+  const canStart = !pending && (instance.status === 'STOPPED' || instance.status === 'CRASHED')
   // STOPPING 不纳入 canControl：状态表只允许 STOPPING→STOPPED/CRASHED，
   // 此时点重启/停止会被后端判 INVALID_TRANSITION 并报错。停止中只能等待（或强杀）。
   const canControl = instance.status === 'RUNNING' || instance.status === 'STARTING'
@@ -232,13 +238,16 @@ export function InstanceConsolePageView({
   const showLifecycleBanner = !provisioning && !rebuilding && lifecycle.transitioning
   const lifecycleLabel = t(lifecycle.labelKey, { defaultValue: lifecycle.labelFallback })
   const lifecycleDetail = lifecycle.detailKey ? t(lifecycle.detailKey, { defaultValue: lifecycle.detail }) : lifecycle.detail
-  const startFailReason = provisioning || rebuilding || showLifecycleBanner ? undefined : instance.statusReason?.trim()
+  const startFailReason = provisioning || rebuilding || showLifecycleBanner || instance.lifecycle?.circuitReason === instance.statusReason
+    ? undefined : lifecycle.detail.trim()
+  const failureLabel = startFailReason && /^(?:停止|重启|强制停止|操作)失败/.test(startFailReason)
+    ? t('instances.lifecycle.lastOperationFailed') : t('serverConsole.lastStartFailed')
   // <md 主操作（可用性增强）：按状态给唯一带文字的主按钮，其余收进「更多」菜单。
   const primaryAction = canStart
     ? { label: t('instances.start'), icon: Play, disabled: provisioning || !canOperate, title: !canOperate ? t('permissions.operateDenied') : provisioning ? t('instances.provisioningBlocked') : undefined, onClick: actions.start }
     : isDamaged
       ? { label: t('serverConsole.rebuild'), icon: Hammer, disabled: rebuilding || !canOperate, title: !canOperate ? t('permissions.operateDenied') : rebuilding ? t('serverConsole.rebuilding') : undefined, onClick: actions.rebuild }
-      : canControl
+      : canControl && !pending
         ? { label: t('serverConsole.restart'), icon: RotateCw, disabled: !canOperate, title: !canOperate ? t('permissions.operateDenied') : undefined, onClick: actions.restart }
         : null
 
@@ -259,6 +268,9 @@ export function InstanceConsolePageView({
     // data-page 由 PageShell spread 透传，e2e 的就绪信号依赖它。
     <PageShell variant="tool" data-page="instance-console" className="text-[13px] text-foreground">
       <div className="flex min-h-0 flex-1 flex-col gap-2">
+        {!isDamaged && !provisioning && !rebuilding && (instance.processType === 'daemon' || instance.lifecycle || lifecycle.transitioning) && (
+          <InstanceLifecyclePanel instance={instance} offline={node?.offline} onRecheck={actions.recheck} disabled={!canOperate || rechecking} />
+        )}
         {showLifecycleBanner && (
           <div data-testid="instance-lifecycle-banner" data-lifecycle-kind={lifecycle.kind} role="status" className="flex shrink-0 items-start gap-2 rounded-md border border-status-warning/40 bg-status-warning/10 px-3 py-2 text-xs text-status-warning">
             <Loader2 className="mt-0.5 size-3.5 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden />
@@ -275,7 +287,7 @@ export function InstanceConsolePageView({
           >
             <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
             <div className="min-w-0 flex-1">
-              <p className="font-semibold">{t('serverConsole.lastStartFailed')}</p>
+              <p className="font-semibold">{failureLabel}</p>
               {/* 原因全文可读：不 truncate / line-clamp，长错误换行展示。 */}
               <p className="mt-0.5 whitespace-pre-wrap break-words">{startFailReason}</p>
             </div>
@@ -286,7 +298,7 @@ export function InstanceConsolePageView({
               variant="invisible"
               size="auto"
               onClick={() => {
-                void copyToClipboard(`${t('serverConsole.lastStartFailed')}: ${startFailReason}`).then((ok) => {
+                void copyToClipboard(`${failureLabel}: ${startFailReason}`).then((ok) => {
                   if (ok) onNotify?.('success', t('common.copied'))
                   else onNotify?.('error', t('common.copyFailed'))
                 })
@@ -331,8 +343,8 @@ export function InstanceConsolePageView({
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
             <div className="flex min-w-0 items-center gap-2">
               <StatusBadge
-                level={instanceStatusLevel(instance.status)}
-                label={t(`instances.${instance.status.toLowerCase()}`, instance.status)}
+                level={pending ? 'warning' : instanceStatusLevel(instance.status)}
+                label={pending ? t('instances.lifecycle.unconfirmed') : t(`instances.${instance.status.toLowerCase()}`, instance.status)}
                 pulse={instance.status === 'STARTING' || instance.status === 'STOPPING'}
               />
               <h1 className="truncate text-base font-semibold tracking-tight lg:text-lg">{instance.name}</h1>
@@ -423,7 +435,7 @@ export function InstanceConsolePageView({
                   </Button>
                 </span>
               )}
-              {canControl && (
+              {canControl && !pending && (
                 <Button size="sm" variant="outline" disabled={!canOperate} data-testid="instance-operate-restart" title={!canOperate ? t('permissions.operateDenied') : t('serverConsole.restart')} onClick={actions.restart}>
                   <RotateCw className="size-3.5" />
                   <span className="hidden 2xl:inline">{t('serverConsole.restart')}</span>
@@ -467,7 +479,7 @@ export function InstanceConsolePageView({
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
-                  {canControl && (
+                  {canControl && !pending && (
                     <DropdownMenuItem disabled={!canOperate} onClick={actions.restart}>
                       <RotateCw className="size-3.5" />
                       {t('serverConsole.restart')}

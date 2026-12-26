@@ -2,7 +2,7 @@ import type { StatusLevel } from '@jianmanager/ui'
 
 export type InstanceLifecycleAction = 'start' | 'stop' | 'restart'
 export type InstanceLifecycleKind = 'running' | 'starting' | 'stopping' | 'stopped' | 'awaiting_confirmation' | 'failed' | 'provisioning' | 'notice' | 'submitting'
-export interface LifecycleInstanceLike { status: string; statusReason?: string }
+export interface LifecycleInstanceLike { status: string; statusReason?: string; lifecycle?: { pendingReason?: string; business?: string; inFlight?: boolean; workerOffline?: boolean } }
 export interface InstanceLifecyclePresentation {
   kind: InstanceLifecycleKind
   tone: StatusLevel
@@ -23,7 +23,7 @@ export function instanceLifecyclePresentation(
   inst: LifecycleInstanceLike,
   options: { provisioning?: boolean; pendingAction?: InstanceLifecycleAction } = {},
 ): InstanceLifecyclePresentation {
-  const detail = inst.statusReason?.trim() ?? ''
+  let detail = inst.statusReason?.trim() ?? ''
   const base = { labelKey: `instances.${inst.status.toLowerCase()}`, labelFallback: inst.status }
   if (options.pendingAction) {
     const action = options.pendingAction
@@ -34,6 +34,18 @@ export function instanceLifecyclePresentation(
       detail: '正在提交请求，等待控制面受理', detailKey: 'instances.lifecycle.submittingDetail',
     }
   }
+  if (inst.lifecycle?.pendingReason) {
+    return {
+      kind: 'awaiting_confirmation', tone: 'warning', transitioning: true,
+      detail: [detail, inst.lifecycle.pendingReason].filter(Boolean).join(' · '),
+      labelKey: 'instances.lifecycle.awaitingConfirmation', labelFallback: '操作结果待确认',
+    }
+  }
+  const observedTerminal = !inst.lifecycle?.workerOffline && !inst.lifecycle?.inFlight && (
+    (inst.status === 'RUNNING' && inst.lifecycle?.business === 'running')
+    || ((inst.status === 'STOPPED' || inst.status === 'CRASHED') && inst.lifecycle?.business === 'exited')
+  )
+  if (observedTerminal && AWAITING_CONFIRMATION_PREFIX.test(detail)) detail = ''
   if (AWAITING_CONFIRMATION_PREFIX.test(detail)) {
     return {
       kind: 'awaiting_confirmation', tone: 'warning', detail, transitioning: true,
