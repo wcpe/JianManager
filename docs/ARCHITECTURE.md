@@ -209,6 +209,8 @@ Agent 运维 API（/api/v1/agent/*）  +  内嵌 MCP（/api/v1/mcp）
 
 **审批与危险确认**：平台需审和目标确认相互独立。`productionApprovalRequired` 来自服务端审批登记，确认字段描述由同一动作目录提供。实例删除与强制结束、归档节点清理、文件删除、快照回滚在授权后核对确认，生产模式出票时冻结，执行器按当前目标复验。助手的本人确认不代表平台已批准，受理回执不代表执行成功。MCP 审批自查以原申请 Token 为边界，展示摘要不参与执行，冻结参数留给执行器。
 
+MCP 申请回执只列出本调用方能使用的票据工具。待审、已批准执行中和最终执行结果独立展示。原令牌限域的自查与浏览器登录用户的本人申请分开取数。控制台「我的令牌 → 我的申请」使用 `/approvals/own`，审批中心按读取和决策权限显示队列与操作。撤回与批准竞争待审状态，冲突后重新读取所属票据。
+
 **MCP 排查只读诊断（FR-611）**：在上述统一 subject 与 scope 链路之上增加 `node_health_list`、`instance_health_list`、`instance_problem_summary` 三个只读 action。三者复用 `observability.read`，问题摘要仅在调用方按需请求任务/告警时追加 `task.read` / `alert.read`；任何显式目标越权或不存在均使用相同 `FORBIDDEN` 语义。输出只保留稳定标识、状态、健康级别、可用性、固定问题码、计数和短摘要，严格限制目标数、条数与响应字节，不透传原始日志、堆栈、命令行、环境变量、凭据、玩家标识、路径、任务载荷、告警正文或原始探针 JSON。局部观测缺失以 `available=false`/`null` 表示，只有完全无法形成快照时才返回固定 `OBSERVABILITY_UNAVAILABLE`。
 
 **MCP 配置、文件、插件与密钥安全面（FR-612，开发中）**：四类资源继续共用 CP 的 subject、RBAC、Agent Token scope、`AgentActionDescriptor`、审批和审计，不新增 HTTP 回环或任意节点路径入口。配置写入/回滚、文件写入/重命名/权限/删除、插件部署/切换/删除及大文件票据均按 `config.*`、`file.*`、`plugin.*` 与 `instance.content` 能力登记；secret 只登记 metadata 读取和 Agent Token 专属的一次性 reveal。写类 action 必须带 `expectedRevision` 或 `expectedSha256`，CP 在同一锁/事务边界重验目标归属、受控相对路径、版本摘要和精确确认，CAS 冲突统一零副作用失败；遮盖副本不得直接回写。生产模式的高危写操作与 reveal 先审批，开发模式只跳过出票，不跳过 scope、能力、CAS、确认和审计。secret 明文不进入普通响应、审批结果、任务/告警、审计、日志或缓存，只能由原 Token 在短 TTL 内消费一次；FR-612 的 action 名称、capability 和接口在实现与回归完成前不代表当前已上线能力。
@@ -266,6 +268,7 @@ Agent 运维 API（/api/v1/agent/*）  +  内嵌 MCP（/api/v1/mcp）
    gRPC 反向隧道（CP → Worker 指令）：TunnelService.OpenReverseTunnel 专用校验（node-uuid+node-secret）
    传输安全：可配置 TLS 1.2+（CA/server_name 由 Worker 配置，CP 可配置可信私网 CIDR）；高风险备份/恢复/存储 RPC 仅允许 TLS、回环或显式可信网段，禁止明文降级。
    实例清单重推：注册成功与每次反向隧道建立都立即触发；同一节点已有重推运行时合并为一次后续补推。只对心跳兜底使用一分钟冷却，长期事件订阅仍只在首次连接时建立。
+   节点诊断：CP → GetVersion(include_management=true) → Worker 本机只读归属检查 → 可选 WorkerManagement
 ```
 
 | 凭证 | 前缀/形态 | 入口 | 校验点 | 有效期 / 吊销 |
