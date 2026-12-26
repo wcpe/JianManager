@@ -2,6 +2,7 @@ import { HttpResponse } from 'msw'
 import { domainRoute } from '@jianmanager/devmock/inject'
 import { requireAuth, requirePlatformAdmin } from '@jianmanager/devmock/auth-middleware'
 import { db } from '@jianmanager/devmock/db'
+import type { Session } from './auth'
 
 /**
  * 配置交付（`/config-deliveries`）与审批（`/approvals`）两个域的 mock handler。
@@ -425,13 +426,13 @@ const approvals = db<MockApproval>('approvals', () => [
     id: 2,
     uuid: 'apv-0002',
     applicantUserId: 1,
-    applicantKind: 'user',
-    action: 'instance.restart',
+    applicantKind: 'agent',
+    action: 'instance_stop',
     targetType: 'instance',
     targetId: '322',
     payloadHash: 'sha256:bbbb2222',
     payloadFrozen: JSON.stringify({ instanceId: 322 }),
-    reason: '实例内存泄漏，需重启回收',
+    reason: '实例内存异常，申请维护停机',
     status: 'pending',
     expiresAt: rfc3339(-720),
     createdAt: rfc3339(120),
@@ -475,6 +476,26 @@ const approvals = db<MockApproval>('approvals', () => [
 function nextOrderId(): number {
   return deliveryOrders.list().reduce((mx, o) => Math.max(mx, o.id), 0) + 1
 }
+
+function applicantId(request: Request) {
+  const token = request.headers.get('Authorization')?.replace(/^Bearer /, '')
+  return db<Session>('sessions').find((s) => s.accessToken === token)?.userId
+}
+
+function ownTicket(request: Request, id: number) {
+  const uid = applicantId(request)
+  return approvals.find((a) => a.id === id && a.applicantUserId === uid)
+}
+
+// 与控制面的本人申请投影一致，回执不携带冻结参数。
+function ownSummary({ payloadFrozen: _body, payloadHash: _hash, ...summary }: MockApproval) {
+  return summary
+}
+
+function notPending() {
+  return HttpResponse.json({ error: 'APPROVAL_NOT_PENDING', message: '审批状态已变更' }, { status: 409 })
+}
+
 
 export const handlers = [
   // ── 交付单列表（分页 + 状态筛选）───────────────────────────────────────────
@@ -712,6 +733,38 @@ export const handlers = [
     return HttpResponse.json({ items: all })
   }),
 
+  domainRoute('get', '/approvals/own', (info) => {
+    const denied = requireAuth(info)
+    if (denied) return denied
+    const uid = applicantId(info.request)
+    const params = new URL(info.request.url).searchParams
+    const status = params.get('status')
+    const limit = Math.max(1, Number(params.get('limit') ?? 50))
+    const items = approvals.list((a) => a.applicantUserId === uid && (!status || a.status === status))
+    return HttpResponse.json({ items: items.sort((a, b) => b.id - a.id).slice(0, limit).map(ownSummary) })
+  }),
+
+  domainRoute('get', '/approvals/own/:id', (info) => {
+    const denied = requireAuth(info)
+    if (denied) return denied
+    const found = ownTicket(info.request, Number(info.params.id))
+    if (!found) return HttpResponse.json({ error: 'NOT_FOUND' }, { status: 404 })
+    return HttpResponse.json(ownSummary(found))
+  }),
+
+  domainRoute('post', '/approvals/own/:id/withdraw', (info) => {
+    const denied = requireAuth(info)
+    if (denied) return denied
+    const found = ownTicket(info.request, Number(info.params.id))
+    if (!found) return HttpResponse.json({ error: 'NOT_FOUND' }, { status: 404 })
+    if (found.status !== 'pending') return notPending()
+    if (Date.parse(found.expiresAt) <= Date.now()) {
+      approvals.update(found.id, { status: 'expired', updatedAt: rfc3339() })
+      return HttpResponse.json({ error: 'APPROVAL_EXPIRED' }, { status: 410 })
+    }
+    return HttpResponse.json(ownSummary(approvals.update(found.id, { status: 'withdrawn', updatedAt: rfc3339() }) ?? found))
+  }),
+
   domainRoute('get', '/approvals/:id', (info) => {
     const denied = requireAuth(info)
     if (denied) return denied
@@ -727,6 +780,7 @@ export const handlers = [
     const id = Number((info.params as { id: string }).id)
     const found = approvals.list((a) => a.id === id)[0]
     if (!found) return HttpResponse.json({ code: 'NOT_FOUND', message: '审批单不存在' }, { status: 404 })
+    if (found.status !== 'pending') return notPending()
     // 放行后进入 executing（执行结果由下游任务回填），与后端状态机一致
     return HttpResponse.json(approvals.update(id, { status: 'executing', updatedAt: rfc3339() }) ?? found)
   }),
@@ -738,6 +792,7 @@ export const handlers = [
     const body = (await info.request.json().catch(() => ({}))) as { note?: string }
     const found = approvals.list((a) => a.id === id)[0]
     if (!found) return HttpResponse.json({ code: 'NOT_FOUND', message: '审批单不存在' }, { status: 404 })
+    if (found.status !== 'pending') return notPending()
     return HttpResponse.json(
       approvals.update(id, { status: 'rejected', failureReason: body.note ?? '已驳回', updatedAt: rfc3339() }) ?? found,
     )

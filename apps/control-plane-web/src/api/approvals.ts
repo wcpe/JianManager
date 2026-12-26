@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import api from '@/api/client'
+import { useAuthStore } from '@/stores/auth'
 
 /** 
  * 平台审批中心。
@@ -17,17 +18,23 @@ export type ApprovalStatus =
   | 'succeeded'
   | 'failed'
 
+export function approvalStatusLabel(t: (k: string) => string, status: string): string {
+  const known = ['pending', 'withdrawn', 'rejected', 'expired', 'executing', 'succeeded', 'failed']
+  if (!known.includes(status)) return status
+  const key = `approvals.status${status.charAt(0).toUpperCase()}${status.slice(1)}`
+  return t(key)
+}
+
 export interface ApprovalTicketInfo {
   id: number
   uuid: string
   applicantUserId: number
   applicantKind: string
-  tokenId?: string
   action: string
   targetType: string
   targetId: string
-  payloadHash: string
-  payloadFrozen: string
+  payloadHash?: string
+  payloadFrozen?: string
   evidence?: string
   reason: string
   status: ApprovalStatus
@@ -51,11 +58,15 @@ export interface ApprovalTicketInfo {
  * 前端无论传什么都表达不出「全部」，只会拿到一张空列表。
  */
 export function useApprovals(status = 'pending', limit = 50) {
+  const own = status === 'mine'
+  const userId = useAuthStore((s) => s.claimsUserId)
   return useQuery({
-    queryKey: ['approvals', status, limit],
+    queryKey: ['approvals', userId, status, limit],
+    refetchInterval: ({ state }) => state.data?.some((t) => t.status === 'pending' || t.status === 'executing') ? 15_000 : false,
     queryFn: async () => {
-      const { data } = await api.get<{ items: ApprovalTicketInfo[] }>('/approvals', {
-        params: { status, limit },
+      // 申请人接口按登录身份过滤，省略 status 才能看到包括执行结果在内的全部状态。
+      const { data } = await api.get<{ items: ApprovalTicketInfo[] }>(own ? '/approvals/own' : '/approvals', {
+        params: own ? { limit } : { status, limit },
       })
       return data.items ?? []
     },
@@ -99,6 +110,30 @@ export function useRejectApproval() {
     mutationFn: async ({ id, note }: { id: number; note?: string }) => {
       const { data } = await api.post(`/approvals/${id}/reject`, { note })
       return data
+    },
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: ['approvals'] })
+      void qc.invalidateQueries({ queryKey: ['approval'] })
+    },
+  })
+}
+
+/** 撤回与决策并发时只读回本人票据，不重试写操作。 */
+export function useWithdrawApproval() {
+  const qc = useQueryClient()
+  return useMutation({
+    retry: false,
+    mutationFn: async (id: number) => {
+      const path = `/approvals/own/${id}`
+      try {
+        const { data } = await api.post<ApprovalTicketInfo>(`${path}/withdraw`)
+        return { ticket: data, withdrawn: true }
+      } catch (e) {
+        const status = (e as { response?: { status?: number } })?.response?.status
+        if (status !== 409 && status !== 410) throw e
+        const { data } = await api.get<ApprovalTicketInfo>(path)
+        return { ticket: data, withdrawn: false }
+      }
     },
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: ['approvals'] })
