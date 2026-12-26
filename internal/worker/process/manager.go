@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/wcpe/JianManager/internal/worker/daemon"
+	"github.com/wcpe/JianManager/proto/workerpb"
 )
 
 // InstanceState 实例运行状态。
@@ -55,17 +56,20 @@ type Instance struct {
 	PortMappings []PortMapping
 	// CPULimit / MemLimitMB / DiskLimitMB 是 docker 模式的资源限额；
 	// 仅 docker 实例使用，值在 Start 时随 spec 定型。0=不限制；DiskLimitMB v1 仅记账不注入。
-	CPULimit    float64
-	MemLimitMB  int64
-	DiskLimitMB int64
-	State       InstanceState
-	AutoRestart bool
-	CrashCount  int
+	CPULimit            float64
+	MemLimitMB          int64
+	DiskLimitMB         int64
+	State               InstanceState
+	AutoRestart         bool
+	autoRestartDisabled bool // 最近一次控制面配置明确关闭，人工解除熔断不得覆盖。
+	CrashCount          int
 	// StartedAt 是最近一次跨入 RUNNING 的时刻（启动宽限期的纪元起点）。
 	// 零值=未知（PID 恢复等路径），此时巡检不做宽限、保持既有判定。
 	StartedAt time.Time
 	// operationMu 串行同一实例的生命周期操作，不阻塞其他实例。
-	operationMu lifecycleGate
+	operationMu   lifecycleGate
+	confirmedAtMs int64  // 最近一次确证业务进程的时间，不随未知读数推进。
+	stopFailure   string // 最近一次尚未完成的停止，供断线重连后继续核对。
 	// backupOp 记录当前实例是否被世界备份占用；仅在管理器锁下读写。
 	backupOp backupOperation
 	// launchSpecPending 只凭 PID 收养时为真，CP 补齐前不得先停后启。
@@ -684,6 +688,7 @@ type InstanceSnapshot struct {
 	Health string
 	// StatusReason 是健康巡检给出的原因说明（假死/熔断等）；空=正常。
 	StatusReason string
+	Lifecycle    *workerpb.InstanceLifecycle
 	// ForeignPID 是「已注册实例工作目录下存在活进程、但本实例未认作运行」时该进程 PID（0=无漂移）。
 	// 由孤儿扫描第 4 相观测、经 SetForeignRuntimes 缓存供本快照读取；仅观测，不表示平台已处置。
 	ForeignPID int
@@ -693,15 +698,30 @@ type InstanceSnapshot struct {
 
 // GetAllInstanceStates 返回所有实例的状态快照（用于心跳上报）。
 func (m *Manager) GetAllInstanceStates() []InstanceSnapshot {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-
-	states := make([]InstanceSnapshot, 0, len(m.instances))
-	for uuid, inst := range m.instances {
+	uuids := m.ListInstances()
+	states := make([]InstanceSnapshot, 0, len(uuids))
+	for _, uuid := range uuids {
+		checked, obs, err := m.InspectLifecycle(uuid)
+		m.mu.RLock()
+		inst := m.instances[uuid]
+		if inst == nil {
+			m.mu.RUnlock()
+			continue
+		}
+		if err != nil || checked != inst.State {
+			obs = nil
+			if inst.processType == ProcessTypeDaemon {
+				obs = &workerpb.InstanceLifecycle{
+					Business: processUnknown, Wrapper: processUnknown, CheckedAtMs: time.Now().UnixMilli(),
+					ConfirmedAtMs: inst.confirmedAtMs, PendingReason: "进程状态已变化，等待再次复核",
+				}
+				obs.CircuitReason, _ = m.isCircuitBroken(uuid)
+			}
+		}
 		// 以管理器记账状态为准；仅当「记账为 RUNNING 但策略已崩溃」时用策略实时状态纠正为 CRASHED。
 		// （否则会把停止时 inst.State 已置的 STOPPED 被策略的瞬态 STOPPING 覆盖，导致无法再次启动。）
 		state := inst.State
-		if inst.State == StateRunning && inst.strategy != nil && inst.strategy.State() == StateCrashed {
+		if _, daemonOwned := inst.strategy.(daemonObserver); !daemonOwned && inst.State == StateRunning && obs == nil && inst.strategy != nil && inst.strategy.State() == StateCrashed {
 			state = StateCrashed
 		}
 		pid := 0
@@ -709,6 +729,9 @@ func (m *Manager) GetAllInstanceStates() []InstanceSnapshot {
 			pid = inst.strategy.GetPID()
 		}
 		fault, reason := m.healthFault(uuid)
+		if obs != nil && obs.CircuitReason != "" {
+			fault, reason = HealthFaultCircuitBroken, obs.CircuitReason
+		}
 		// 漂移观测：识别由扫描每轮写入本缓存，此处只做搬运（缓存无该 UUID 即零值 0/空）。
 		foreign := m.foreignRuntimes[uuid]
 		states = append(states, InstanceSnapshot{
@@ -720,9 +743,11 @@ func (m *Manager) GetAllInstanceStates() []InstanceSnapshot {
 			PID:            pid,
 			Health:         fault,
 			StatusReason:   reason,
+			Lifecycle:      obs,
 			ForeignPID:     foreign.PID,
 			ForeignCmdline: foreign.Cmdline,
 		})
+		m.mu.RUnlock()
 	}
 	return states
 }
@@ -738,9 +763,11 @@ func (m *Manager) Create(uuid, name, startCommand, stopCommand, workDir string, 
 	if _, exists := m.instances[uuid]; exists {
 		return fmt.Errorf("实例 %s 已存在", uuid)
 	}
-	// 同 UUID 重新登记时回收上一代健康记账（健康故障/崩溃窗口/熔断态/自愈计数），
-	// 避免历史崩溃污染新实例的熔断判定（复审项 10）。
-	m.dropHealthAccounting(uuid)
+	// 注销会清理本实例的记账。Worker 重启后 CP 重登同一 daemon 时必须保留持久化的熔断。
+	restored := processType == ProcessTypeDaemon && m.restorePersistedCircuit(uuid)
+	if !restored {
+		m.dropHealthAccounting(uuid)
+	}
 
 	m.instances[uuid] = &Instance{
 		UUID:                       uuid,
@@ -754,7 +781,8 @@ func (m *Manager) Create(uuid, name, startCommand, stopCommand, workDir string, 
 		ProbePort:                  probePort,
 		GracefulStopTimeoutSeconds: gracefulStopTimeoutSeconds,
 		State:                      StateStopped,
-		AutoRestart:                autoRestart,
+		AutoRestart:                autoRestart && !restored,
+		autoRestartDisabled:        !autoRestart,
 		processType:                processType,
 	}
 
@@ -857,13 +885,8 @@ func (m *Manager) SetResourceLimits(uuid string, cpuLimit float64, memLimitMB in
 // 的**保护态**，两者语义不同。熔断期间 CP 重推（隧道重连的 onOpen/Register/心跳兜底都会触发
 // ResyncNode → 本方法）若无条件写回 `inst.AutoRestart = autoRestart`，就会把 breakCircuit
 // 刚设的禁用重新打开 ⇒ 崩溃循环实例在熔断后继续自愈重启（的「熔断粘性」被打破）。
-// 故熔断期间强制保持禁用，配置意图记在下方注释的语义里，等显式解除熔断（ReleaseCircuitBreaker）
-// 后再由 CP 的后续重推（或解除路径自身的 rearm）恢复。
+// 解除时按最后一份配置恢复，不将“配置关闭”误当成熔断禁用。
 func (m *Manager) SetLaunchConfig(uuid, startCommand, jdkPath, jdkBinPath string, envVars map[string]string, autoRestart bool, stopCommand ...string) {
-	// 先取熔断态（h.mu 独立于 m.mu，且此处不嵌套持有，无锁序风险）。
-	if _, broken := m.isCircuitBroken(uuid); broken {
-		autoRestart = false
-	}
 	var stale IProcessCommand
 	var resetting *Instance
 	m.mu.Lock()
@@ -872,7 +895,9 @@ func (m *Manager) SetLaunchConfig(uuid, startCommand, jdkPath, jdkBinPath string
 		inst.JDKPath = jdkPath
 		inst.JDKBinPath = jdkBinPath
 		inst.EnvVars = envVars
-		inst.AutoRestart = autoRestart
+		_, broken := m.isCircuitBroken(uuid)
+		inst.autoRestartDisabled = !autoRestart
+		inst.AutoRestart = autoRestart && !broken
 		if len(stopCommand) > 0 {
 			inst.StopCommand = stopCommand[0]
 		}
@@ -880,8 +905,9 @@ func (m *Manager) SetLaunchConfig(uuid, startCommand, jdkPath, jdkBinPath string
 			inst.launchSpecPending = false
 		}
 		if inst.strategy != nil {
-			switch inst.State {
-			case StateRunning, StateStarting, StateStopping:
+			_, observesDaemon := inst.strategy.(daemonObserver)
+			switch {
+			case inst.State == StateRunning || inst.State == StateStarting || inst.State == StateStopping || (broken && observesDaemon):
 				inst.strategyStale = true
 			default:
 				stale = inst.strategy
@@ -1013,6 +1039,15 @@ func (m *Manager) Start(uuid string) error {
 //
 // 生产 RPC 传入请求 ctx；进程成功启动后不再受该请求生命周期影响。
 func (m *Manager) StartContext(ctx context.Context, uuid string) error {
+	return m.startContext(ctx, uuid, false)
+}
+
+// ManualStartContext 仅供操作员入口使用。排队取消、状态不符或启动失败都不能解除熔断。
+func (m *Manager) ManualStartContext(ctx context.Context, uuid string) error {
+	return m.startContext(ctx, uuid, true)
+}
+
+func (m *Manager) startContext(ctx context.Context, uuid string, manual bool) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -1021,11 +1056,15 @@ func (m *Manager) StartContext(ctx context.Context, uuid string) error {
 		return err
 	}
 	defer inst.operationMu.Unlock()
-	return m.startLocked(ctx, uuid, inst)
+	return m.startWithPolicy(ctx, uuid, inst, manual)
 }
 
 // startLocked 在已持有实例生命周期锁时启动实例。
 func (m *Manager) startLocked(ctx context.Context, uuid string, inst *Instance) error {
+	return m.startWithPolicy(ctx, uuid, inst, false)
+}
+
+func (m *Manager) startWithPolicy(ctx context.Context, uuid string, inst *Instance, manual bool) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -1053,6 +1092,31 @@ func (m *Manager) startLocked(ctx context.Context, uuid string, inst *Instance) 
 	if inst.launchSpecPending {
 		m.mu.Unlock()
 		return fmt.Errorf("实例 %s 尚未收到完整启动规格，保留现有控制通道", uuid)
+	}
+
+	_, broken := m.isCircuitBroken(uuid)
+	if broken && inst.processType == ProcessTypeDaemon {
+		observer, ok := inst.strategy.(daemonObserver)
+		workDir := inst.WorkDir
+		m.mu.Unlock()
+		if !ok {
+			observer = m.restoredDaemon(uuid, workDir)
+		}
+		o := observer.observeProcesses()
+		if o.Business != processExited {
+			return fmt.Errorf("实例 %s 原业务进程尚未确认退出，保留熔断", uuid)
+		}
+		if o.Wrapper == processRunning {
+			// 复核与下一拍禁用帧之间可能只剩空 wrapper。先等它收摊，不能给它重新启用自动重启。
+			if err := m.stopLocked(ctx, uuid, inst); err != nil {
+				return err
+			}
+		}
+		m.mu.Lock()
+		if m.instances[uuid] != inst || (inst.State != StateStopped && inst.State != StateCrashed) {
+			m.mu.Unlock()
+			return fmt.Errorf("实例 %s 在启动复核期间已变化", uuid)
+		}
 	}
 
 	// Stop 收尾与配置更新可能交错：Stop 已检查 stale 后，SetLaunchConfig 才在 STOPPING 窗口
@@ -1111,7 +1175,7 @@ func (m *Manager) startLocked(ctx context.Context, uuid string, inst *Instance) 
 			EnvVars:                    inst.EnvVars,
 			JavaHome:                   inst.JDKPath,
 			JDKBinPath:                 inst.JDKBinPath,
-			AutoRestart:                inst.AutoRestart,
+			AutoRestart:                inst.AutoRestart || (manual && broken && !inst.autoRestartDisabled),
 			ProcessType:                inst.processType,
 			ProbePort:                  inst.ProbePort,
 			GracefulStopTimeoutSeconds: inst.GracefulStopTimeoutSeconds,
@@ -1132,6 +1196,8 @@ func (m *Manager) startLocked(ctx context.Context, uuid string, inst *Instance) 
 	strategy := inst.strategy
 	oldState := inst.State
 	inst.State = StateStarting
+	inst.stopFailure = ""
+	inst.confirmedAtMs = 0
 	m.mu.Unlock()
 
 	// 启动即开启新的健康纪元——上一代的假死/崩溃故障标识不再适用，先清空，
@@ -1195,6 +1261,10 @@ func (m *Manager) startLocked(ctx context.Context, uuid string, inst *Instance) 
 		slog.Warn("实例启动后在启动窗口内即崩溃，保留崩溃记账", "instanceId", uuid)
 		return nil
 	}
+	if manual {
+		// 新一代已按当前配置启动，无须再向它拨号或向旧 wrapper 补发启用帧。
+		m.releaseCircuitBreaker(uuid, false)
+	}
 	m.emitStateChange(uuid, StateStarting, StateRunning)
 	slog.Info("实例已启动", "instanceId", uuid)
 	return nil
@@ -1215,11 +1285,11 @@ func (m *Manager) StopContext(ctx context.Context, uuid string) error {
 	if ctx != nil && ctx.Err() != nil {
 		return ctx.Err()
 	}
-	return m.stopLocked(uuid, inst)
+	return m.stopLocked(ctx, uuid, inst)
 }
 
 // stopLocked 在已持有实例生命周期锁时停止实例。
-func (m *Manager) stopLocked(uuid string, inst *Instance) error {
+func (m *Manager) stopLocked(ctx context.Context, uuid string, inst *Instance) error {
 	m.mu.Lock()
 	current, exists := m.instances[uuid]
 	if !exists || current != inst || inst.strategy == nil {
@@ -1232,8 +1302,35 @@ func (m *Manager) stopLocked(uuid string, inst *Instance) error {
 	m.mu.Unlock()
 	m.emitStateChange(uuid, oldState, StateStopping)
 
-	if err := strategy.Stop(); err != nil {
-		return fmt.Errorf("停止实例 %s 失败: %w", uuid, err)
+	err := strategy.Stop()
+	if waiter, ok := strategy.(interface{ waitForDaemonExit(context.Context) error }); ok && err == nil {
+		err = waiter.waitForDaemonExit(ctx)
+	}
+	if err != nil {
+		// 只有“进程已结束”且同代 wrapper 和业务进程均已退出才算幂等成功。
+		// 其他错误不能吞掉，也不能让本次 Restart 继续启动。
+		var facts *workerpb.InstanceLifecycle
+		if observer, ok := strategy.(daemonObserver); ok {
+			facts = observer.observeProcesses()
+		}
+		if !errors.Is(err, os.ErrProcessDone) || facts == nil || facts.Wrapper != processExited || facts.Business != processExited {
+			m.mu.Lock()
+			if m.instances[uuid] == inst && inst.strategy == strategy {
+				inst.stopFailure = "停止失败：" + err.Error()
+				if facts != nil {
+					inst.State = StateStopping
+					if facts.Business == processRunning {
+						inst.State = StateRunning
+					}
+				}
+			}
+			state := inst.State
+			m.mu.Unlock()
+			if state != StateStopping {
+				m.emitStateChange(uuid, StateStopping, state)
+			}
+			return fmt.Errorf("停止实例 %s 失败: %w", uuid, err)
+		}
 	}
 
 	// 运行期间保存过新规格时，保持 STOPPING 直到旧策略资源释放，再允许下一次 Start 重建。
@@ -1252,6 +1349,7 @@ func (m *Manager) stopLocked(uuid string, inst *Instance) error {
 	oldState = inst.State
 	inst.State = StateStopped
 	inst.CrashCount = 0
+	inst.stopFailure = ""
 	m.mu.Unlock()
 	// 人工/正常停止清空崩溃重启窗口（给予一次干净的重启配额，避免历史崩溃影响后续熔断判定）。
 	m.clearRestartWindow(uuid)
@@ -1307,7 +1405,7 @@ func (m *Manager) restartLockedContext(ctx context.Context, uuid string, inst *I
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := m.stopLocked(uuid, inst); err != nil {
+		if err := m.stopLocked(ctx, uuid, inst); err != nil {
 			return err
 		}
 	}
@@ -1595,10 +1693,14 @@ func (m *Manager) removeLocked(uuid string, inst *Instance) error {
 
 	m.mu.Lock()
 	if current, ok := m.instances[uuid]; ok && current == inst {
+		if m.pidDir != "" {
+			if err := daemon.NewPIDFile(daemon.PIDFileName(m.pidDir, uuid)).ExitReceipt().Remove(); err != nil {
+				slog.Warn("移除实例时清理退出凭据失败", "instanceId", uuid, "error", err)
+			}
+		}
 		delete(m.instances, uuid)
+		m.dropHealthAccounting(uuid)
 	}
-	// 复审项 10：实例移除时回收健康记账，避免残留记录随 UUID 复用污染后续熔断判定。
-	m.dropHealthAccounting(uuid)
 	m.mu.Unlock()
 
 	// 控制台编码状态回收前先等输出流自然排空。强杀后管道闭合有毫秒级延迟，若抢先删除

@@ -14,6 +14,7 @@ import (
 // 否则清理文件。java pid 用于诊断/展示。
 type PIDRecord struct {
 	WrapperPID   int    `json:"wrapper_pid"`
+	Generation   string `json:"generation,omitempty"` // 每次启动 wrapper 分配，区分 PID 复用。
 	JavaPID      int    `json:"java_pid"`
 	SocketAddr   string `json:"socket_addr"` // Unix Socket 路径或 Named Pipe 名称
 	InstanceUUID string `json:"instance_uuid"`
@@ -34,6 +35,10 @@ func NewPIDFile(path string) *PIDFile {
 
 // Path 返回 PID 文件路径。
 func (p *PIDFile) Path() string { return p.path }
+
+// ExitReceipt 与活动 PID 文件分离，不参与接管、等待旧进程或枚举。
+// 每实例只保留最后一代已回收子进程的记录，读取方必须核对世代。
+func (p *PIDFile) ExitReceipt() *PIDFile { return NewPIDFile(p.path + ".exited") }
 
 // WriteRecord 写入完整恢复记录（JSON）。
 //
