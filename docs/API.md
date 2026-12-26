@@ -3782,11 +3782,33 @@ CP 侧路由与前端「手动导入归档」对话框均已删除。
 - **超时**: 10s
 
 ### POST /api/v1/nodes/:id/ping
-- **描述**: 主动探测节点 Worker 是否存活（JDK 一键下载前先测，避免对离线/卡顿节点发起会卡死的下载）
+用于 JDK 下载前的轻量探活，也供节点诊断显式检查 Worker 托管。
 - **关联 FR**: FR-229
-- **权限**: 平台管理员
+需要 `node.read` 或 `node.manage`。可选查询参数 `includeManagement=true` 只开启本次诊断，不接受远端传入的单元名。
 - **响应**: `{ "alive": true, "latencyMs": 0, "version": "0.12.0", "os": "windows", "arch": "amd64" }`；未连接/调用失败返 `{ "alive": false, "latencyMs": <ms>, "error": "<原因>" }`（非 5xx）；节点不存在 404 `NOT_FOUND`
 - **超时**: 5s
+
+开启诊断时，`lastHeartbeat` 是控制面上次收到心跳的时间，未收到时省略。本次 gRPC 成功时 `alive=true`，即使单元失败或查询不可用也不改变。旧 Worker 可省略 `management`。常规探活和升级检查不查询 systemd。
+
+```json
+{
+  "alive": true,
+  "latencyMs": 12,
+  "lastHeartbeat": "2026-01-01T12:00:00Z",
+  "management": {
+    "expected": "systemd",
+    "unit": "example-worker.service",
+    "source": "session",
+    "check": "mismatch",
+    "active": "failed",
+    "sub": "failed",
+    "autostart": "enabled",
+    "restart": "on-failure"
+  }
+}
+```
+
+`expected` 取 `unconfigured`、`manual`、`systemd`、`systemd-user` 或 `invalid`。`source` 取 `service`、`session` 或 `unknown`，表示当前进程归属。`check` 取 `unconfigured`、`manual`、`invalid`、`unavailable`、`unverified`、`matched` 或 `mismatch`。仅最后一项提示不一致。单元名和各项 systemd 读数不可用时省略，接管前请看[部署清单](DEPLOY.md#worker-在线但预期单元失败)。
 
 ---
 
@@ -4831,6 +4853,10 @@ Control Plane 内嵌 MCP 网关（最小 JSON-RPC over HTTP，无第三方 MCP S
   - 审批票据自查（FR-490~493，`instance.read`）：`approval_list`、`approval_get`、`approval_withdraw`
   - 审批与确认（FR-492、FR-601）：`productionApprovalRequired` 标明生产是否需审，`operation` 标明读写类型；`confirmField` 与可选的 `confirmFields` 描述精确确认。两者可能同时要求，不可仅凭 `approvalMode=confirm` 判断免审。实例强制结束与删除、清理归档节点、文件删除、快照回滚均要求授权和精确确认；开发模式可免平台出票，生产模式还须人工审批。`awaiting_approval` 只代表申请已受理，内置助手本人确认后也可能待审。
   - 自查限当前申请 Token；`approval_get`、`approval_withdraw` 以数字 `id` 查询。列表、详情和撤回返回票号、动作、目标、状态与时间等摘要，不展示冻结正文、任意执行结果或原始失败原因。下述文件传输凭据是成功详情的专用结果。
+  - 需审工具的首段 JSON 保留 `status=awaiting_approval`、`requestId`、`ticketId` 和 `message`，增加 `executed=false`、`expiresAt`、`policy`、`canWithdraw` 与 `nextSteps`。申请已提交，操作尚未执行，请勿重复提交。`policy` 给出当前工具 `tool`、范围 `scope=jianmanager.mcp`、`mode=manual`、`devMode=false` 和来自审批目录的 `reason`。
+  - `nextSteps` 是当前身份可用工具到调用参数的映射，例如 `{"approval_get":{"id":7},"approval_list":{},"approval_withdraw":{"id":7}}`。使用票据数字 ID 查询。原令牌无自查权限或由助手委托调用时映射为空。只有待审且未过期时可以撤回。撤回与审批冲突时返回 `isError=true`，在原归属和查询权限内读回最新状态并说明原因，不提取执行结果。
+  - 直接分发的写工具保留原正文，`_meta["jianmanager/approval"]` 给出同一范围和工具的 `mode=direct`、`devMode` 与 `reason`（`not_required` 或 `server.dev_mode`）。授权、参数和精确确认仍生效。开发模式不审批外部服务请求，也不改变旧票据。直接调用查看 `isError` 和工具业务结果。审批票据的 `executing` 表示已批准，最终结果见 `succeeded` 或 `failed`。
+  - 浏览器登录后通过 `GET /api/v1/approvals/own` 和 `GET /api/v1/approvals/own/:id` 查询本人申请，通过 `POST /api/v1/approvals/own/:id/withdraw` 撤回。非本人或无此票返回 404。非待审返回 409，过期返回 410，客户端重新读取本人票据。审批队列和决策接口继续按原权限校验。
 - **实例日志查询 `agent_get_instance_logs`** 仅查询当前 Token 有权访问的实例 `id`，V2 需 `observability.read`。CP 联邦查询 Worker 的 VictoriaLogs，按时间倒序返回 `items`、`coverage`、`nextCursor`、`exhausted` 和 `sourceTag="federated"`。`exhausted` 表示当前视图的枚举是否结束，日志覆盖情况另见 `coverage`。
   - 首屏可选 `limit`（正整数，默认 50，超过 200 按 200 处理）、`from` 和 `to`（RFC3339，含起点、不含终点，可单独传入）、`filter`（LogsQL 过滤表达式，最多 8192 字节，不支持管道或注释）。例如 `{"id":1,"limit":2,"from":"2026-12-07T15:00:00Z","to":"2026-12-07T16:00:00Z","filter":"ERROR"}`。
   - `nextCursor` 非空时，用同一 Token 传 `{"id":1,"cursor":"<上一页的 nextCursor 原值>"}` 即可续页。省略的 `limit`、`from`、`to`、`filter` 沿用原视图，显式指定的条件须一致。更换实例、主体、查询条件或使用无效游标会报错。视图失效后需重新查询首屏。

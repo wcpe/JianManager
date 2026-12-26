@@ -693,6 +693,14 @@ export const handlers = [
     return HttpResponse.json({ ok: true, status: 200, latencyMs: 42 })
   }),
 
+  domainRoute('get', '/nodes/:id/diagnostics/log', (info) => {
+    const denied = requireAuth(info)
+    if (denied) return denied
+    if (!nodes.get(Number(info.params.id))) return HttpResponse.json({ error: 'NOT_FOUND' }, { status: 404 })
+    // 日志不可用时，独立的 Worker 托管检查仍应可用。
+    return HttpResponse.json({ content: '', truncated: false, fileBytes: 0, path: '', note: '演示节点未启用文件日志' })
+  }),
+
   domainRoute('post', '/nodes/:id/ping', (info) => {
     const denied = requireAuth(info)
     if (denied) return denied
@@ -700,9 +708,14 @@ export const handlers = [
     const n = nodes.get(id)
     if (!n) return HttpResponse.json({ error: 'NOT_FOUND', message: '节点不存在' }, { status: 404 })
     // mock：按 db 节点 status（1=在线）返存活/离线，联动节点状态。
-    return n.status === 1
-      ? HttpResponse.json({ alive: true, latencyMs: 12, version: '0.12.0', os: 'linux', arch: 'amd64' })
-      : HttpResponse.json({ alive: false, latencyMs: 0, error: '节点未连接' })
+    const details = new URL(info.request.url).searchParams.get('includeManagement') === 'true'
+    const heartbeat = details ? { lastHeartbeat: n.lastHeartbeat ?? undefined } : {}
+    if (n.status !== 1) return HttpResponse.json({ alive: false, latencyMs: 0, error: '节点未连接', ...heartbeat })
+    const management = details ? {
+      expected: 'systemd', unit: 'example-worker.service', source: 'session', check: 'mismatch',
+      active: 'failed', sub: 'failed', autostart: 'enabled', restart: 'on-failure',
+    } : undefined
+    return HttpResponse.json({ alive: true, latencyMs: 12, version: '0.12.0', os: 'linux', arch: 'amd64', ...heartbeat, management })
   }),
 
   domainRoute('post', '/nodes/:id/docker/check', (info) => {

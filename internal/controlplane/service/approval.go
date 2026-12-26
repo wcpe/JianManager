@@ -187,6 +187,13 @@ func (s *ApprovalService) SubmitApproval(p SubmitApprovalParams) (*model.Approva
 				p.Action, p.TargetType, p.TargetID, hash, model.ApprovalStatusPending).
 			First(&existing).Error
 		if lookupErr == nil && existing.TokenID == p.TokenID && existing.ApplicantKind == p.ApplicantKind {
+			// 巡检前的过期票仍占用待审唯一索引，不能提示申请人继续等待或撤回。
+			if s.isExpired(&existing) {
+				if err := s.expireTicket(existing.ID); err != nil {
+					return nil, false, errors.New("更新审批状态失败")
+				}
+				return nil, false, ErrApprovalExpired
+			}
 			return &existing, false, nil
 		}
 	}
@@ -336,13 +343,23 @@ func (s *ApprovalService) Withdraw(id uint, applicantID uint) (*model.ApprovalTi
 	if t.ApplicantUserID != applicantID {
 		return nil, ErrApprovalNotFound
 	}
+	if t.Status == model.ApprovalStatusExpired {
+		return nil, ErrApprovalExpired
+	}
 	if t.Status != model.ApprovalStatusPending {
 		return nil, fmt.Errorf("%w: 当前状态 %s", ErrApprovalNotPending, t.Status)
 	}
 	now := s.now()
-	// CAS：WHERE status='pending'，靠 RowsAffected 判断是否抢到。
+	if !t.ExpiresAt.IsZero() && now.After(t.ExpiresAt) {
+		if err := s.expireTicket(id); err != nil {
+			return nil, err
+		}
+		return nil, ErrApprovalExpired
+	}
+	// 决策、过期与撤回只允许一方推进待审票。归属和有效期在更新时一并核对。
 	res := s.db.Model(&model.ApprovalTicket{}).
-		Where("id = ? AND status = ?", id, model.ApprovalStatusPending).
+		Where("id = ? AND applicant_user_id = ? AND status = ?", id, applicantID, model.ApprovalStatusPending).
+		Where("expires_at >= ? OR expires_at = ?", now, time.Time{}).
 		Updates(map[string]any{
 			"status":     model.ApprovalStatusWithdrawn,
 			"decided_at": now,

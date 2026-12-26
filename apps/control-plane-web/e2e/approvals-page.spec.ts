@@ -46,10 +46,16 @@ for (const vp of VIEWPORTS) {
     await page.setViewportSize({ width: vp.width, height: vp.height })
     const signedIn = await signIn(page)
     test.skip(!signedIn, '后端不可达或无种子管理员：本用例需真实后端（不是 mock）')
-    await page.goto('/approvals')
-
-    // 页头必须在
+    // 页头先于异步列表出现。以真实响应区分空态和待审数据，渲染就绪后再测量布局。
+    const [list] = await Promise.all([
+      page.waitForResponse((res) => res.request().method() === 'GET' && new URL(res.url()).pathname === '/api/v1/approvals'),
+      page.goto('/approvals'),
+    ])
+    expect(list.ok()).toBe(true)
+    const { items } = (await list.json()) as { items: unknown[] }
+    const empty = items.length === 0
     await expect(page.getByRole('heading', { name: '审批中心' })).toBeVisible()
+    await expect(empty ? page.getByText('暂无审批申请') : page.locator('table tbody tr').first()).toBeVisible()
 
     // 无横向溢出：文档宽度不得超过视口宽度（允许 1px 亚像素误差）
     const overflow = await page.evaluate(() => ({
@@ -61,18 +67,9 @@ for (const vp of VIEWPORTS) {
       `视口 ${vp.width}px 下出现横向溢出：scrollWidth=${overflow.scrollWidth} > clientWidth=${overflow.clientWidth}`,
     ).toBeLessThanOrEqual(overflow.clientWidth + 1)
 
-    // 待审批表格若有行，决策按钮必须完整落在视口内（不能只「存在于 DOM」）
-    const rows = page.locator('table tbody tr')
-    const rowCount = await rows.count()
-    if (rowCount === 0) {
-      // 空态是合法状态：断言空态文案在，避免用例在无数据时假通过
-      await expect(page.getByText('暂无审批申请')).toBeVisible()
-      return
-    }
+    if (empty) return
 
-    // 宽表在窄屏**按设计**横向滚动（Table 自带 overflow-x-auto），所以「按钮初始在视口外」
-    // 不是缺陷 —— 缺陷是「滚不到」或「滚动没被收在容器内、把整页撑宽」。
-    // 因此这里断言的是可操作性：滚进视野后能点到。
+    // 宽表允许在表格容器内横向滚动，滚动后决策按钮必须完整可见。
     const approveBtn = page.getByRole('button', { name: '批准', exact: true }).first()
     await approveBtn.scrollIntoViewIfNeeded()
     await expect(approveBtn).toBeInViewport()

@@ -16,6 +16,7 @@ import (
 	"github.com/wcpe/JianManager/internal/platform/dataroot"
 	"github.com/wcpe/JianManager/internal/worker/artifactcache"
 	"github.com/wcpe/JianManager/internal/worker/bot"
+	"github.com/wcpe/JianManager/internal/worker/daemon"
 	"github.com/wcpe/JianManager/internal/worker/decompiler"
 	"github.com/wcpe/JianManager/internal/worker/jdk"
 	"github.com/wcpe/JianManager/internal/worker/metrics"
@@ -59,6 +60,7 @@ type Server struct {
 	nodeUUID            string
 	collector           *metrics.Collector
 	probeSnapshotReader ProbeSnapshotReader
+	managementProbe     func(context.Context) daemon.ManagementStatus
 	jdkMgr              *jdk.Manager
 	// logQuery日志 RPC 装配点（T11）；nil 时 Log* 走 Unimplemented。
 	logQuery     interface{}
@@ -193,6 +195,11 @@ func NewServer(manager *process.Manager, nodeUUID string, collector *metrics.Col
 // 读取器返回 false 时，实时指标继续走既有 HTTP → SLP → Query 回退链。
 func (s *Server) SetProbeSnapshotReader(r ProbeSnapshotReader) {
 	s.probeSnapshotReader = r
+}
+
+// SetManagementProbe 注入 Worker 本机只读托管检查，仅节点诊断按需调用。
+func (s *Server) SetManagementProbe(probe func(context.Context) daemon.ManagementStatus) {
+	s.managementProbe = probe
 }
 
 // SetHTTPClient 注入出站 client（经进程级代理）：Worker 升级二进制下载经此 client。

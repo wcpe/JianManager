@@ -15,6 +15,7 @@ import (
 
 	"github.com/wcpe/JianManager/internal/platform/dataroot"
 	"github.com/wcpe/JianManager/internal/version"
+	"github.com/wcpe/JianManager/internal/worker/daemon"
 	"github.com/wcpe/JianManager/internal/worker/process"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
@@ -45,6 +46,24 @@ func TestGetVersion(t *testing.T) {
 	}
 	if resp.Os != runtime.GOOS || resp.Arch != runtime.GOARCH {
 		t.Fatalf("平台不符: 期望 %s/%s 实得 %s/%s", runtime.GOOS, runtime.GOARCH, resp.Os, resp.Arch)
+	}
+}
+
+func TestGetVersionOnlyProbesManagementOnRequest(t *testing.T) {
+	srv := newSelfUpdateTestServer(t)
+	calls := 0
+	srv.SetManagementProbe(func(context.Context) daemon.ManagementStatus {
+		calls++
+		return daemon.ManagementStatus{Expected: "systemd-user", Unit: "example.service", Source: "session", Check: "mismatch", Active: "failed", Sub: "failed", Autostart: "enabled", Restart: "on-failure"}
+	})
+	basic, err := srv.GetVersion(t.Context(), &workerpb.GetVersionRequest{})
+	if err != nil || basic.GetManagement() != nil || calls != 0 {
+		t.Fatal("日常探活或升级检查不应查询服务")
+	}
+	full, err := srv.GetVersion(t.Context(), &workerpb.GetVersionRequest{IncludeManagement: true})
+	m := full.GetManagement()
+	if err != nil || calls != 1 || m.GetCheck() != "mismatch" || m.GetAutostart() != "enabled" || m.GetSource() != "session" || m.GetActive() != "failed" || m.GetRestart() != "on-failure" || full.GetVersion() != basic.GetVersion() {
+		t.Fatalf("诊断结果不完整 %v %v", m, err)
 	}
 }
 
