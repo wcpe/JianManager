@@ -28,7 +28,7 @@ func TestPlanBotBatchCarriesDisablePhysicsIntoCreateConfig(t *testing.T) {
 				Generation: 1, DesiredState: "running", ConfigHash: strings.Repeat("a", 64),
 				Name: "bot-physics", Host: "127.0.0.1", Port: 25565, DisablePhysics: tt.flag,
 			}
-			plan := planBotBatch([]*workerpb.BotAssignment{assignment}, bot.BotCapacitySnapshot{Ready: true, MaxBots: 1}, nil)
+			plan := planBotBatch([]*workerpb.BotAssignment{assignment}, bot.BotCapacitySnapshot{Ready: true, MaxBots: 1}, nil, nil)
 			require.Len(t, plan.createConfigs, 1)
 			assertWorkerOptionalBool(t, tt.flag, plan.createConfigs[0].DisablePhysics)
 		})

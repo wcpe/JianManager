@@ -1039,7 +1039,7 @@ func (s *Server) SetBotManager(m botManager) {
 	s.clearBotActionJournalLocked()
 	s.botEventMu.Unlock()
 	s.clearBotBatchCache()
-	s.clearBotOwnership("", 0)
+	s.clearBotOwnership(nil)
 
 	if m == nil {
 		return
@@ -1059,20 +1059,40 @@ func (s *Server) SetBotManager(m botManager) {
 
 // dispatchBotEvent 把 mcbot 事件非阻塞地扇出给所有 Bot 事件订阅者。
 func (s *Server) dispatchBotEvent(event *bot.BotWorkerEvent) {
-	if event != nil && event.Evt == "worker-exit" {
-		s.clearBotBatchCache()
-		s.clearBotOwnership(event.WorkerEpoch, event.WorkerEpochGeneration)
-		s.dispatchBotWorkerExit(event)
+	if event == nil {
 		return
 	}
-	currentGeneration := s.currentBotWorkerGeneration()
+	var capacity bot.BotCapacitySnapshot
+	if s.botFleet != nil {
+		capacity = s.botFleet.CapacitySnapshot()
+	}
+	source, ok := botShardEpoch(capacity, event.ShardIndex)
+	if !ok {
+		return
+	}
+	currentGeneration := botFleetGeneration(capacity)
+	stale := event.WorkerEpochGeneration != 0 && source.Generation != 0 && event.WorkerEpochGeneration != source.Generation
+	if event.Evt == "worker-exit" {
+		if stale || (event.WorkerEpoch != "" && source.Epoch != "" && event.WorkerEpoch != source.Epoch) {
+			// 迟到的退出只终止旧订阅，不清空当前代缓存和所有权。
+			s.dispatchBotWorkerExit(event, currentGeneration, true)
+			return
+		}
+		s.clearBotBatchCache()
+		s.clearBotOwnership(event)
+		s.dispatchBotWorkerExit(event, currentGeneration, false)
+		return
+	}
+	if stale {
+		return
+	}
 	s.botEventMu.Lock()
 	s.appendBotActionJournalLocked(event, currentGeneration)
 	overflowed := make([]*botFleetEventSubscriber, 0)
 	remaining := s.botEventSubs[:0]
 	for _, ch := range s.botEventSubs {
 		subscriber, fleet := s.botFleetEventSubs[ch]
-		if fleet && !matchesBotWorkerGeneration(event, subscriber.generation, currentGeneration) {
+		if fleet && subscriber.generation != currentGeneration {
 			remaining = append(remaining, ch)
 			continue
 		}
@@ -1093,22 +1113,24 @@ func (s *Server) dispatchBotEvent(event *bot.BotWorkerEvent) {
 	}
 }
 
-func (s *Server) dispatchBotWorkerExit(event *bot.BotWorkerEvent) {
-	sourceGeneration := event.WorkerEpochGeneration
+func (s *Server) dispatchBotWorkerExit(event *bot.BotWorkerEvent, generation int64, stale bool) {
+	expired := func(subscribed int64) bool {
+		return subscribed < generation || (!stale && subscribed == generation)
+	}
 	s.botEventMu.Lock()
-	if sourceGeneration == 0 || s.botActionJournalGeneration == 0 || s.botActionJournalGeneration == sourceGeneration {
+	if expired(s.botActionJournalGeneration) {
 		s.clearBotActionJournalLocked()
 	}
 	fleetSubscribers := make([]*botFleetEventSubscriber, 0, len(s.botFleetEventSubs))
 	remaining := s.botEventSubs[:0]
 	for _, ch := range s.botEventSubs {
 		subscriber, fleet := s.botFleetEventSubs[ch]
-		if fleet && (sourceGeneration == 0 || subscriber.generation == sourceGeneration) {
+		if fleet && expired(subscriber.generation) {
 			fleetSubscribers = append(fleetSubscribers, subscriber)
 			delete(s.botFleetEventSubs, ch)
 			continue
 		}
-		if !fleet {
+		if !fleet && !stale {
 			dispatchBotEventNonBlocking(ch, event)
 		}
 		remaining = append(remaining, ch)
@@ -1125,17 +1147,7 @@ func (s *Server) currentBotWorkerGeneration() int64 {
 	if s.botFleet == nil {
 		return 0
 	}
-	return s.botFleet.CapacitySnapshot().WorkerEpochGeneration
-}
-
-func matchesBotWorkerGeneration(event *bot.BotWorkerEvent, subscriberGeneration, currentGeneration int64) bool {
-	if event == nil || event.WorkerEpochGeneration == 0 {
-		return true
-	}
-	if event.WorkerEpochGeneration != subscriberGeneration {
-		return false
-	}
-	return subscriberGeneration == currentGeneration
+	return botFleetGeneration(s.botFleet.CapacitySnapshot())
 }
 
 func dispatchBotEventNonBlocking(ch chan *bot.BotWorkerEvent, event *bot.BotWorkerEvent) {
@@ -1176,6 +1188,9 @@ func (s *Server) CreateBot(ctx context.Context, req *workerpb.CreateBotRequest) 
 	defer s.botOwnershipMu.Unlock()
 	if s.rejectLegacyFleetMutationLocked(req.BotUuid) {
 		return &workerpb.CreateBotResponse{Success: false, Error: legacyFleetMutationError(req.BotUuid)}, nil
+	}
+	if bungee := strings.TrimSpace(req.BungeeConfig); bungee != "" && bungee != "null" {
+		return &workerpb.CreateBotResponse{Error: "原生 Bot 当前仅支持离线直连"}, nil
 	}
 	if err := s.ensureBotManager(); err != nil {
 		// 失败必须留 Worker 侧日志：此前只装进响应，Worker 日志零痕迹，

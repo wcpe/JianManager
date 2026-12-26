@@ -17,7 +17,7 @@ func TestPlanBotBatchCarriesTargetIntoCreateConfig(t *testing.T) {
 		Generation: 1, DesiredState: "running", ConfigHash: strings.Repeat("a", 64),
 		Name: "bot-target", Host: "127.0.0.1", Port: 25565, Target: "Steve",
 	}
-	plan := planBotBatch([]*workerpb.BotAssignment{assignment}, bot.BotCapacitySnapshot{Ready: true, MaxBots: 1}, nil)
+	plan := planBotBatch([]*workerpb.BotAssignment{assignment}, bot.BotCapacitySnapshot{Ready: true, MaxBots: 1}, nil, nil)
 	require.Len(t, plan.results, 1)
 	require.Nil(t, plan.results[0], "准入成功的回执由后续派发回填")
 	require.Len(t, plan.createConfigs, 1)
@@ -52,4 +52,17 @@ func TestLegacyCreateBotMapsTarget(t *testing.T) {
 	require.Len(t, mgr.configs, 1)
 	require.Equal(t, "follow", mgr.configs[0].Behavior)
 	require.Equal(t, "Steve", mgr.configs[0].Target)
+}
+
+func TestLegacyCreateBotRejectsBungeeBeforeDial(t *testing.T) {
+	mgr := &createCaptureManager{}
+	srv := &Server{botMgr: mgr}
+	resp, err := srv.CreateBot(t.Context(), &workerpb.CreateBotRequest{
+		BotUuid: "bot-1", Name: "bot-1", Host: "localhost", Port: 25565,
+		BungeeConfig: `{"server":"example-hub"}`,
+	})
+	require.NoError(t, err)
+	require.False(t, resp.Success)
+	require.Contains(t, resp.Error, "直连")
+	require.Empty(t, mgr.configs)
 }

@@ -318,6 +318,32 @@ func TestApplyBotBatchDoesNotCacheTransientDispatchResult(t *testing.T) {
 	require.Equal(t, 2, fake.applyCalls, "瞬时 IPC 失败不得进入一小时结果缓存")
 }
 
+func TestApplyBotBatchRetriesNativeTransientReceipts(t *testing.T) {
+	for _, tc := range []struct{ code, status, want string }{
+		{"GRPC_TRANSPORT", "error", botBatchStatusUnavailable},
+		{"shard_error", "", botBatchStatusUnavailable},
+		{"CAPACITY_FULL", "rejected", botBatchStatusCapacity},
+		{"capacity_insufficient", "", botBatchStatusCapacity},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			fake := &fakeBotFleetManager{
+				capacity: bot.BotCapacitySnapshot{Ready: true, MaxBots: 2},
+				apply:    &bot.BotWorkerEvent{Evt: "batch-result", Results: []bot.BotItemResult{{BotID: "retry", Status: tc.status, ErrorCode: tc.code}}},
+			}
+			srv := newBotFleetTestServer(fake)
+			req := fleetRunningRequest("retry", "retry")
+			first, err := srv.ApplyBotBatch(t.Context(), req)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, first.Results[0].Status)
+			fake.apply.Results[0] = bot.BotItemResult{BotID: "retry", Accepted: true}
+			next, err := srv.ApplyBotBatch(t.Context(), req)
+			require.NoError(t, err)
+			require.True(t, next.Results[0].Accepted)
+			require.Equal(t, 2, fake.applyCalls)
+		})
+	}
+}
+
 func TestApplyBotBatchCacheIsInvalidatedByWorkerExitAndEpochChange(t *testing.T) {
 	fake := &fakeBotFleetManager{
 		capacity: bot.BotCapacitySnapshot{Ready: true, MaxBots: 50, CapacityGeneration: 4, WorkerEpoch: "epoch-1", WorkerEpochGeneration: 1},
@@ -379,6 +405,16 @@ func TestBotItemResultMapsAlreadyStoppedAsAccepted(t *testing.T) {
 	require.True(t, got.Skipped)
 	require.Equal(t, botBatchStatusAccepted, got.Status)
 	require.Equal(t, "already_stopped", got.ErrorCode)
+
+	native := botItemResultToProto(bot.BotItemResult{BotID: "bot-1", Skipped: true, Status: "already-stopped"})
+	require.Equal(t, got, native)
+}
+
+func TestPlanBotBatchCountsConnectingAgainstCapacity(t *testing.T) {
+	capacity := bot.BotCapacitySnapshot{Ready: true, MaxBots: 2, ActiveBots: 1, ConnectingBots: 1}
+	plan := planBotBatch([]*workerpb.BotAssignment{validRunningAssignment("new", 1)}, capacity, nil, nil)
+	require.Empty(t, plan.createConfigs)
+	require.Equal(t, botBatchStatusCapacity, plan.results[0].Status)
 }
 
 func TestPlanBotBatchAllowsReplacementAtFullCapacityAndRejectsStaleGeneration(t *testing.T) {
@@ -390,7 +426,7 @@ func TestPlanBotBatchAllowsReplacementAtFullCapacityAndRejectsStaleGeneration(t 
 	plan := planBotBatch([]*workerpb.BotAssignment{
 		existingAssignment,
 		staleAssignment,
-	}, capacity, append(states, bot.BotState{ID: "bot-stale", Generation: 2}))
+	}, capacity, append(states, bot.BotState{ID: "bot-stale", Generation: 2}), nil)
 
 	require.Equal(t, []int{0}, plan.createIndexes)
 	require.Len(t, plan.createConfigs, 1)
@@ -915,6 +951,111 @@ func TestFleetEventGenerationDropsQueuedOldChildEventsForNewSubscriber(t *testin
 	}
 }
 
+type splitFleetManager struct{ *fakeBotFleetManager }
+
+func (m splitFleetManager) BotShardIndex(id string) (int, bool) {
+	if id == "stable" {
+		return 0, true
+	}
+	return 1, true
+}
+
+func TestFleetOwnershipAndJournalUseSourceShard(t *testing.T) {
+	fake := splitFleetManager{&fakeBotFleetManager{capacity: bot.BotCapacitySnapshot{
+		Ready: true, MaxBots: 4, WorkerEpoch: "shared:2", WorkerEpochGeneration: 3,
+		ShardEpochs: []bot.ShardEpoch{{Epoch: "shared", Generation: 3}, {Epoch: "shared", Generation: 1}},
+	}}}
+	srv := newBotFleetTestServer(fake)
+	assignments := []*workerpb.BotAssignment{validRunningAssignment("stable", 1), validRunningAssignment("changing", 1)}
+	results := []*workerpb.ApplyBotBatchItemResult{{Accepted: true}, {Accepted: true}}
+	srv.updateBotOwnershipLocked(assignments, results, fake.capacity, fake.capacity)
+	require.Len(t, srv.botOwnership, 2)
+	entry, _, err := srv.beginBotBatch(t.Context(), "batch-key", "payload", fake.capacity)
+	require.NoError(t, err)
+	ch := make(chan *bot.BotWorkerEvent, 1)
+	srv.addBotFleetEventSubscriber(ch)
+	defer srv.removeBotEventSubscriber(ch)
+	// 次高代次的片换代时，节点上报的最大代次保持不变。
+	fake.capacity.ShardEpochs[1] = bot.ShardEpoch{Epoch: "new", Generation: 2}
+	require.False(t, botBatchEntryMatchesCapacity(entry, fake.capacity))
+	require.True(t, srv.isFleetOwnedBotLocked("stable"))
+	require.False(t, srv.isFleetOwnedBotLocked("changing"))
+	srv.updateBotOwnershipLocked(assignments, results, fake.capacity, fake.capacity)
+	action := grpcActionTestEvent("action-new", "succeeded", nil)
+	action.ShardIndex, action.WorkerEpochGeneration = 1, 2
+	srv.dispatchBotEvent(action)
+	srv.dispatchBotEvent(&bot.BotWorkerEvent{Evt: "worker-exit", ShardIndex: 1, WorkerEpochGeneration: 1, WorkerEpoch: "shared"})
+	require.Len(t, srv.botActionJournalSnapshot("run-1"), 1)
+	require.Len(t, srv.botOwnership, 2)
+	select {
+	case _, ok := <-ch:
+		require.False(t, ok)
+	case <-time.After(2 * time.Second):
+		t.Fatal("旧订阅未关闭")
+	}
+	srv.dispatchBotEvent(&bot.BotWorkerEvent{Evt: "worker-exit", ShardIndex: 1, WorkerEpochGeneration: 2, WorkerEpoch: "new"})
+	require.Zero(t, srv.botActionJournalSize())
+	require.Contains(t, srv.botOwnership, "stable")
+	require.NotContains(t, srv.botOwnership, "changing")
+}
+
+func TestFleetEventsAfterSiblingRestart(t *testing.T) {
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	var shards [2]*bot.Manager
+	manager := bot.NewShardedManager(bot.ShardedManagerConfig{
+		Shards: 2, MaxBots: 6,
+		NewShard: func(i, _ int) *bot.Manager {
+			shards[i] = bot.NewManager(bot.ManagerConfig{
+				BinaryPath: exe, ShardIndex: i,
+				ExtraEnv: []string{"JM_TEST_BOT_CHILD=1", "JM_BOT_WORKER_MAX_BOTS=3"},
+			})
+			return shards[i]
+		},
+	})
+	defer manager.Stop()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	require.NoError(t, manager.Start(t.Context()))
+	require.NoError(t, manager.WaitReady(ctx))
+	shards[1].Stop()
+	require.NoError(t, manager.Start(t.Context()))
+	require.NoError(t, manager.WaitReady(ctx))
+	require.EqualValues(t, 1, shards[0].CapacitySnapshot().WorkerEpochGeneration)
+	require.EqualValues(t, 2, shards[1].CapacitySnapshot().WorkerEpochGeneration)
+
+	srv := newBotFleetTestServer(manager)
+	events, stop := manager.SubscribeEvents(16)
+	defer stop()
+	out := make(chan *bot.BotWorkerEvent, 8)
+	srv.addBotFleetEventSubscriber(out)
+	defer srv.removeBotEventSubscriber(out)
+	// 旧片的迟到事件不能投递，也不能关闭当前订阅。
+	srv.dispatchBotEvent(&bot.BotWorkerEvent{Evt: "bot-state", ShardIndex: 1, WorkerEpochGeneration: 1, Bots: []bot.BotState{{ID: "obsolete"}}})
+	srv.dispatchBotEvent(&bot.BotWorkerEvent{Evt: "worker-exit", ShardIndex: 1, WorkerEpochGeneration: 1})
+	for i, m := range shards {
+		id := []string{"stable", "restarted"}[i]
+		require.NoError(t, m.CreateBots([]bot.BotConfig{{ID: id, Name: id}}))
+		select {
+		case event := <-events:
+			require.Equal(t, "bot-state", event.Evt)
+			require.Equal(t, i, event.ShardIndex)
+			srv.dispatchBotEvent(event)
+		case <-ctx.Done():
+			t.Fatal("未收到子进程事件")
+		}
+		select {
+		case event, ok := <-out:
+			require.True(t, ok)
+			require.Len(t, event.Bots, 1)
+			require.Equal(t, id, event.Bots[0].ID)
+			require.EqualValues(t, i+1, event.Bots[0].WorkerEpochGeneration)
+		case <-time.After(3 * time.Second):
+			t.Fatalf("丢失分片 %d 的当前事件", i)
+		}
+	}
+}
+
 func TestFleetOwnershipRejectsLegacyMutationWithoutRuntimeIdentity(t *testing.T) {
 	fake := &fakeBotFleetManager{
 		capacity: bot.BotCapacitySnapshot{Ready: true, MaxBots: 50, WorkerEpoch: "epoch-1", WorkerEpochGeneration: 1},
@@ -937,6 +1078,59 @@ func TestFleetOwnershipRejectsLegacyMutationWithoutRuntimeIdentity(t *testing.T)
 	require.NoError(t, err)
 	require.False(t, remove.Success)
 	require.Contains(t, remove.Error, "Fleet RPC")
+}
+
+type recordingStopFleet struct {
+	*fakeBotFleetManager
+	generations map[string]int64
+}
+
+func (f *recordingStopFleet) StopBotBatch(_ context.Context, _ string, ids []string, generation int64, _ string) (*bot.BotWorkerEvent, error) {
+	f.stopCalls++
+	result := &bot.BotWorkerEvent{Evt: "batch-result"}
+	for _, id := range ids {
+		f.generations[id] = generation
+		result.Results = append(result.Results, bot.BotItemResult{BotID: id, Accepted: true})
+	}
+	return result, nil
+}
+
+func TestFleetStopRespectsEachAssignmentGeneration(t *testing.T) {
+	fake := &recordingStopFleet{fakeBotFleetManager: &fakeBotFleetManager{
+		capacity: bot.BotCapacitySnapshot{Ready: true, MaxBots: 50},
+		bots:     []bot.BotState{{ID: "one"}, {ID: "two"}, {ID: "three"}},
+	}, generations: map[string]int64{}}
+	srv := newBotFleetTestServer(fake)
+	req := fleetStoppedRequest("one", "mixed")
+	req.Assignments = append(req.Assignments, validStoppedAssignment("two", 7), validStoppedAssignment("three", 2), validStoppedAssignment("missing", 99))
+
+	resp, err := srv.ApplyBotBatch(t.Context(), req)
+	require.NoError(t, err)
+	require.Equal(t, map[string]int64{"one": 2, "two": 7, "three": 2}, fake.generations)
+	require.Equal(t, 2, fake.stopCalls, "同一代次应共用一次调用")
+	require.Len(t, resp.Results, len(req.Assignments))
+	for i, result := range resp.Results {
+		require.Equal(t, req.Assignments[i].BotUuid, result.BotUuid)
+		require.True(t, result.Accepted)
+	}
+	require.True(t, resp.Results[3].Skipped)
+}
+
+func TestFleetStopBeforeFirstStateNeedsReceipt(t *testing.T) {
+	fake := &fakeBotFleetManager{
+		capacity: bot.BotCapacitySnapshot{Ready: true, MaxBots: 10, WorkerEpoch: "current", WorkerEpochGeneration: 1},
+		apply:    &bot.BotWorkerEvent{Results: []bot.BotItemResult{{BotID: "pending", Accepted: true}}},
+		stop:     &bot.BotWorkerEvent{Results: []bot.BotItemResult{{BotID: "pending", Accepted: true}}},
+	}
+	srv := newBotFleetTestServer(fake)
+	_, err := srv.ApplyBotBatch(t.Context(), fleetRunningRequest("pending", "start"))
+	require.NoError(t, err)
+	require.Empty(t, fake.bots)
+	response, err := srv.ApplyBotBatch(t.Context(), fleetStoppedRequest("pending", "stop-before-state"))
+	require.NoError(t, err)
+	require.Equal(t, 1, fake.stopCalls, "已准入但状态还没到达时也必须通知子进程停止")
+	require.True(t, response.Results[0].Accepted)
+	require.False(t, response.Results[0].Skipped)
 }
 
 func TestFleetOwnershipClearsOnlyAfterAcceptedStop(t *testing.T) {
@@ -1007,6 +1201,7 @@ func TestFleetOwnershipHandlesRejectedAndAlreadyStoppedResults(t *testing.T) {
 	require.False(t, legacyDelete.Success, "停止未 accepted 时必须保留 ownership")
 
 	fake.bots = nil
+	fake.stop = &bot.BotWorkerEvent{Results: []bot.BotItemResult{{BotID: "fleet-bot", Status: "already-stopped", Skipped: true}}}
 	response, err = srv.ApplyBotBatch(context.Background(), fleetStoppedRequest("fleet-bot", "result-already-stopped"))
 	require.NoError(t, err)
 	require.True(t, response.Results[0].Accepted)
