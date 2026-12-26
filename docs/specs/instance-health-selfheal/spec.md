@@ -39,8 +39,10 @@
     达上限后降级为仅告警（落 `health.selfheal_exhausted`），避免假死路径的重启风暴。
 - **崩溃熔断**：维护每实例滚动窗口内的崩溃计数（由 `noteProcessCrash`/`emitCrash` 覆盖 direct/docker waitLoop 与
   daemon wrapper 退出事件三条崩溃来源）。判定对**所有在册实例**评估（含 `RUNNING`）：daemon 下 Java 崩溃时
-  wrapper 仍存活、Worker 记账恒为 `RUNNING`，判定若只挂在非 `RUNNING` 分支上则永不执行。窗口内崩溃次数超
-  `CircuitBreakerThreshold`（默认 5 次/10min）即熔断：停止 `AutoRestart` 并标原因、发站内信告警，等待人工介入。
+wrapper 可能仍在运行。Worker 在熔断当次及后续巡检、心跳和手动复核时分别核对托管进程和业务进程。业务进程仍在时保留 `RUNNING`，已退出时改为 `CRASHED`。权限不足、代号不符或进程归属存疑时标为待确认，保留最后确认时间。
+窗口内崩溃次数达到 `CircuitBreakerThreshold`（默认 10 分钟内 5 次）即熔断，记录触发时的窗口、次数、阈值与原因，通知操作员。
+  - Worker 按异常退出事件计数，样本随时间移出窗口。成功停止、强制停止与显式解除熔断会清空窗口。Worker 重启会丢弃内存窗口，已触发的熔断原因仍从磁盘恢复。
+  - 控制面的 `crashCount`（数据库 `crash_count`）为历史字段，不随巡检事件累加或随窗口清零。该值为 0 也可能已熔断。
   - **熔断生效**：direct/docker 由 Manager 侧 `autoRestartAllowed` 守卫拦住自动重启；daemon 的自动重启在 wrapper
     内部按启动期 env 快照完成，Worker 无法直接触及，故经 wrapper 协议下发 **`disable_restart` 控制帧**
     （粘性，仅由对称的 `enable_restart` 复位），wrapper 收到后不再拉起 Java（若此刻确无 Java 在跑则自行收摊退出；
@@ -48,7 +50,7 @@
     `disable_restart`，兜底「熔断瞬间控制连接断开/即时拨号失败」导致的首帧丢失（否则熔断只落记账、wrapper 仍
     在自动重启）。
   - **熔断解除**：仅**人工确认**解除（spec §5），经 Worker 的人工启动入口（CP 操作员 `StartInstance`）显式解除：
-    清熔断锁 + 清崩溃窗口 + 恢复 `AutoRestart` + 清健康故障标识，并向仍在托管的 daemon wrapper 下发对称的
+清熔断锁、崩溃窗口与健康故障标识，按控制面最新配置恢复自动重启策略。配置允许时向仍在托管的 daemon wrapper 下发对称的
     **`enable_restart` 控制帧**（清 wrapper 内粘性开关，恢复自动重启）。**没有该对称帧时，熔断在 Java 仍在运行时
     触发只发禁用帧、保 `RUNNING`，人工解除将只清 Worker 内存账而不复位 wrapper——Java 下次崩溃仍被 wrapper 拒绝
     重启，而 CP/Worker 却认为已解除（假解除、反向 desync）**。若 wrapper 已收摊退出（熔断时确无 Java 在跑的常见
@@ -89,6 +91,8 @@
 | 7 | 巡检结果经心跳上报，健康总览墙可见 | 真机 |
 | 8 | 自愈/熔断动作写审计，标「自动自愈」 | 真机 |
 | 9 | 关闭 `health_scan_enabled` 后巡检不产生任何动作 | 单测 |
+| 10 | 熔断当次及之后分别核对业务进程和 wrapper，断线时保留最近确认时间，重连后按证据更新状态 | 进程与心跳回归 |
+| 11 | 重启只在旧进程均退出后继续，旧操作回执不得覆盖新操作，超时可手动重新核对 | Linux 子进程、服务与界面回归 |
 
 ## 5. 风险 / 待定
 
