@@ -2000,8 +2000,8 @@
 - **描述**: 切换 legacy Bot 行为模式与行为目标；Worker 委托成功后才更新 DB 行为账本
 - **关联 FR**: FR-009, FR-352
 - **权限**: `bot:manage`（且须可访问该 Bot 所属实例所在组）
-- **请求**: `{ "behavior": "follow", "target": "PlayerName" }`
-- **语义**: `target` 随 `behavior` 一并落账（缺省为空会清空旧目标）并透传到 Worker 的 `SetBotBehavior`；Worker 委托失败时行为与目标均保持原值
+- **请求**: `{ "behavior": "follow", "target": "PlayerName" }`；旧客户端可省略 `target`，此时保留已有目标；显式传空字符串表示清空目标。
+- **语义**: `target` 随 `behavior` 一并落账并透传到 Worker 的 `SetBotBehavior`；新客户端显式传空可清空旧目标，省略 `target` 的旧客户端请求会保留已有目标；Worker 委托失败时行为与目标均保持原值
 - **错误**: 409 `BOT_FLEET_MANAGED`（Bot 的 `loadBatchId` 或 `stressSessionId` 非空，由 Fleet 场景账本管理，禁止旧行为接口修改）；500 `INTERNAL_ERROR`（Worker 委托或 DB 更新失败，DB 行为保持原值）
 
 ### POST /api/v1/bots/:id/command

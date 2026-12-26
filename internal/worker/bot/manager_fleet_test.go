@@ -132,6 +132,19 @@ func TestManagerFleetSnapshotResultAuthoritativelyClearsCache(t *testing.T) {
 	require.Empty(t, mgr.FleetSnapshot(""))
 }
 
+func TestManagerFleetSnapshotTransportErrorIsNotAnEmptySuccess(t *testing.T) {
+	mgr := NewManager(ManagerConfig{})
+	mgr.running = true
+	mgr.transport = &grpcTransport{
+		client: &testFleetClient{gate: make(chan struct{})},
+		inject: mgr.handleEvent,
+	}
+
+	_, err := mgr.RequestFleetSnapshot(context.Background(), "snapshot-error")
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "等待 Bot Worker 回执超时")
+}
+
 func TestManagerFleetSnapshotTracksEpochCapacityAndBots(t *testing.T) {
 	mgr := NewManager(ManagerConfig{})
 	mgr.handleEvent(&BotWorkerEvent{
@@ -289,6 +302,18 @@ func TestManagerApplyBotBatchWaitsForMatchingResult(t *testing.T) {
 	require.Equal(t, "bot-1", evt.Results[0].BotID)
 	require.True(t, evt.Results[0].Accepted)
 	require.Zero(t, mgr.PendingRequestCount())
+}
+
+func TestManagerStartCancellationStopsWaitingForSocket(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	mgr := NewManager(ManagerConfig{BinaryPath: "cmd.exe"})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	start := time.Now()
+	err := mgr.Start(ctx)
+	require.Error(t, err)
+	require.Less(t, time.Since(start), 2*time.Second)
+	mgr.Stop()
 }
 
 func TestManagerMissingBinaryDoesNotFallback(t *testing.T) {

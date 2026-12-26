@@ -20,6 +20,7 @@ const (
 	barrierEventStateReleased          = "released"
 	barrierEventStateTimedOut          = "timed_out"
 	barrierEventStateCancelled         = "cancelled"
+	barrierEventStateFailed            = "failed"
 	barrierEventSourceScenario         = "scenario"
 	barrierEventReasonDeadlineExceeded = "barrier_deadline_exceeded"
 	barrierEventReasonRunStopped       = "run_stopped"

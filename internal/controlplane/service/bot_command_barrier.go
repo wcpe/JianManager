@@ -193,9 +193,16 @@ func (s *BotLoadExecutionService) advanceCommandBarrierLocked(ctx context.Contex
 		if err != nil {
 			return status, err
 		}
-		if allAccepted {
-			state.accepted = true
+		if !allAccepted {
+			state.failed = true
+			state.failReason = "release_admission_failed"
+			if err := s.writeCommandBarrierReleaseFailure(ctx, session, cfg, expectedBots, accepted, state, now); err != nil {
+				return status, err
+			}
+			status.Failed = true
+			return status, nil
 		}
+		state.accepted = true
 	}
 	windowEndMS := state.releaseAt.Add(time.Duration(cfg.releaseWindowMS) * time.Millisecond).UnixMilli()
 	if s.clock.Now().UTC().UnixMilli() >= windowEndMS {
@@ -292,6 +299,9 @@ func (s *BotLoadExecutionService) loadCommandBarrierState(ctx context.Context, s
 			state.accepted = true
 		case barrierEventStateReleased:
 			state.released = true
+		case barrierEventStateFailed:
+			state.failed = true
+			state.failReason = payload.Reason
 		case barrierEventStateTimedOut:
 			for _, botUUID := range payload.AffectedBotUUIDs {
 				if botUUID != "" {
@@ -525,6 +535,35 @@ func (s *BotLoadExecutionService) writeCommandBarrierDecisionFail(
 	})
 }
 
+func (s *BotLoadExecutionService) writeCommandBarrierReleaseFailure(
+	ctx context.Context,
+	session *model.BotStressSession,
+	cfg commandBarrierConfig,
+	expectedBots []model.Bot,
+	accepted map[string]struct{},
+	state *botLoadCommandBarrierState,
+	now time.Time,
+) error {
+	affected := make([]string, 0, len(expectedBots))
+	for _, bot := range expectedBots {
+		if _, ok := accepted[bot.UUID]; ok {
+			affected = append(affected, bot.UUID)
+		}
+	}
+	counts := commandBarrierCounts{expected: len(expectedBots), arrived: len(accepted), timedOut: state.timedOutNum}
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		decision := commandBarrierCountsPayload(cfg, counts, barrierEventStateDecision, barrierEventDecisionFail, now, time.Time{})
+		decision.Reason = "release_admission_failed"
+		if err := appendCommandBarrierEventTx(ctx, tx, session, decision, now); err != nil {
+			return err
+		}
+		payload := commandBarrierCountsPayload(cfg, counts, barrierEventStateFailed, "", state.decidedAt, state.releaseAt)
+		payload.Reason = "release_admission_failed"
+		payload.AffectedBotUUIDs = affected
+		return appendCommandBarrierEventTx(ctx, tx, session, payload, now)
+	})
+}
+
 func (s *BotLoadExecutionService) dispatchCommandBarrierRelease(
 	ctx context.Context,
 	session *model.BotStressSession,
@@ -585,7 +624,7 @@ func (s *BotLoadExecutionService) dispatchCommandBarrierRelease(
 	}
 	sort.Slice(nodeIDs, func(i, j int) bool { return nodeIDs[i] < nodeIDs[j] })
 	allAccepted := true
-	acceptedCount := 0
+	acceptedIDs := make(map[string]struct{}, len(preparedBots))
 	preparedByUUID := make(map[string]struct{}, len(preparedBots))
 	for _, bot := range preparedBots {
 		preparedByUUID[bot.UUID] = struct{}{}
@@ -624,6 +663,9 @@ func (s *BotLoadExecutionService) dispatchCommandBarrierRelease(
 				allAccepted = false
 				continue
 			}
+			if len(response.Results) != len(items) {
+				allAccepted = false
+			}
 			for _, result := range response.Results {
 				if result == nil || !strings.EqualFold(result.Disposition, "accepted") {
 					allAccepted = false
@@ -634,11 +676,15 @@ func (s *BotLoadExecutionService) dispatchCommandBarrierRelease(
 					allAccepted = false
 					continue
 				}
-				acceptedCount++
+				if _, duplicate := acceptedIDs[result.BotUuid]; duplicate {
+					allAccepted = false
+					continue
+				}
+				acceptedIDs[result.BotUuid] = struct{}{}
 			}
 		}
 	}
-	if acceptedCount != len(preparedByUUID) {
+	if len(acceptedIDs) != len(preparedByUUID) {
 		allAccepted = false
 	}
 	if allAccepted && !state.accepted {

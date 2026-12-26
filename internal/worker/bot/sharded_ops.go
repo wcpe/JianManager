@@ -66,6 +66,19 @@ func (s *ShardedManager) ApplyBotBatch(ctx context.Context, requestID, batchID, 
 	sliceIndex := make(map[int]int, len(s.shards))
 
 	for i := range configs {
+		if existingIdx, existing := s.routeShard(configs[i].ID); existing != nil {
+			idx := existingIdx
+			j, exists := sliceIndex[idx]
+			if !exists {
+				slices = append(slices, slice{shardIdx: idx})
+				j = len(slices) - 1
+				sliceIndex[idx] = j
+			}
+			slices[j].configs = append(slices[j].configs, configs[i])
+			slices[j].positions = append(slices[j].positions, i)
+			pending[idx]++
+			continue
+		}
 		idx := s.pickShardWithPending(pending)
 		if idx < 0 {
 			overflow = append(overflow, i)
@@ -245,8 +258,7 @@ func (s *ShardedManager) RequestFleetSnapshot(ctx context.Context, requestID str
 		evt, err := sh.RequestFleetSnapshot(callCtx, shardReqID)
 		cancel()
 		if err != nil {
-			slog.Warn("分片快照请求失败", "shard", i, "error", err)
-			continue
+			return nil, fmt.Errorf("分片 %d 快照请求失败: %w", i, err)
 		}
 		if evt != nil {
 			merged.Bots = append(merged.Bots, evt.Bots...)

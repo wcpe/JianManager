@@ -221,13 +221,17 @@ func (s *BotService) Delete(id uint) error {
 }
 
 // UpdateBehavior 更新 Bot 行为并委托 Worker 切换。
-func (s *BotService) UpdateBehavior(id uint, behavior, target string) error {
+func (s *BotService) UpdateBehavior(id uint, behavior, target string, targetProvided ...bool) error {
 	var bot model.Bot
 	if err := s.db.First(&bot, id).Error; err != nil {
 		return ErrBotNotFound
 	}
 	if isFleetOwnedBot(&bot) {
 		return ErrBotFleetManaged
+	}
+	provided := len(targetProvided) == 0 || targetProvided[0]
+	if !provided {
+		target = bot.Target
 	}
 	if err := s.delegateSetBehavior(&bot, behavior, target); err != nil {
 		return err

@@ -332,7 +332,7 @@ Control Plane 一台，Worker 多台：各 Worker 设相同 `JIANMANAGER_CONTROL
 
 用仓库根目录的 `Dockerfile.control-plane`、`Dockerfile.worker` 与 `docker-compose.yml` 在本机构建并启动 **CP + 一个 Worker**（开发/试用；生产请改密钥并评估数据卷备份）。
 
-> **Worker 镜像**基于 Alpine 3.21，含 `openjdk21-jre`，不含 Node.js 和 mcbot。使用机器人时，把对应架构的 Linux 静态 `mcbot` 可执行文件只读挂载到 `/app/mcbot`，或设置 `JIANMANAGER_BOT_WORKER_BINARY` 指向挂载位置。
+> **Worker 镜像**基于 Alpine 3.21，含 `openjdk21-jre` 和默认的 Linux amd64 静态 `mcbot`（v0.17.0，构建时按 SHA-256 校验），不含 Node.js。默认 amd64 Compose 路径可直接启用 Bot；arm64 或自定义版本请在构建时覆盖 `MCBOT_URL`/`MCBOT_SHA256`，或把对应架构的静态 `mcbot` 只读挂载到 `/app/mcbot` 并设置 `JIANMANAGER_BOT_WORKER_BINARY=/app/mcbot`。
 
 ### 前置
 

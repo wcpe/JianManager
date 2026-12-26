@@ -36,7 +36,7 @@ type grpcTransport struct {
 // dialGRPCBotWorker 建连并建立事件流（子进程启动期 socket 未就绪，退避重试）。
 // 不用 grpc.WithBlock+DialContext——其与 unix resolver 相冲致永久超时（实测二分定案）；
 // NewClient 懒连接，靠 StreamEvents 首次调用自身等待传输就绪。
-func dialGRPCBotWorker(socketPath string, generation int64, inject func(*BotWorkerEvent), unhealthy func(string)) (*grpcTransport, error) {
+func dialGRPCBotWorker(ctx context.Context, socketPath string, generation int64, inject func(*BotWorkerEvent), unhealthy func(string)) (*grpcTransport, error) {
 	// 无自定义 dialer：grpc 原生解析 unix: target——实测自定义 dialer 收到的是
 	// canonical 串（unix:///path）而非裸路径，直接 dial 必炸（逐变量二分定案）。
 	conn, err := grpc.NewClient("unix:"+socketPath,
@@ -52,7 +52,7 @@ func dialGRPCBotWorker(socketPath string, generation int64, inject func(*BotWork
 		inject:     inject,
 		unhealthy:  unhealthy,
 	}
-	if err := t.startStream(); err != nil {
+	if err := t.startStream(ctx); err != nil {
 		conn.Close()
 		return nil, err
 	}
@@ -63,13 +63,9 @@ func dialGRPCBotWorker(socketPath string, generation int64, inject func(*BotWork
 // WaitForReady：连接未就绪时 RPC 透明等待——子进程绑定 socket 的启动窗口被
 // grpc 客户端自身重试吸收，无需手搓重试循环；worker-ready 不到达即由
 // manager 层 ready 等待超时判失败（既有机制兜底）。
-func (t *grpcTransport) startStream() error {
-	ctx, cancel := context.WithCancel(context.Background())
-	dialTimer := time.AfterFunc(grpcDialTimeout, cancel)
+func (t *grpcTransport) startStream(parent context.Context) error {
+	ctx, cancel := context.WithTimeout(parent, grpcDialTimeout)
 	stream, err := t.client.StreamEvents(ctx, &botworkerpb.StreamEventsRequest{}, grpc.WaitForReady(true))
-	if !dialTimer.Stop() && err == nil {
-		err = context.DeadlineExceeded
-	}
 	if err != nil {
 		cancel()
 		return fmt.Errorf("StreamEvents 建立失败: %w", err)

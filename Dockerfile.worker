@@ -23,6 +23,14 @@ RUN mkdir -p internal/worker/embed/cfr; \
 
 RUN CGO_ENABLED=0 GOOS=linux go build -o worker ./apps/worker
 
+# 默认随镜像提供 Linux amd64 mcbot，保证官方 Compose 的原生 Bot 路径开箱可用。
+# 其它架构或自建版本可通过 MCBOT_URL / MCBOT_SHA256 覆盖发布资产。
+ARG MCBOT_URL=https://github.com/wcpe/mcbot/releases/download/v0.17.0/mcbot-linux-amd64
+ARG MCBOT_SHA256=9bf7280e5927cfe08ede7c0ac4e649ca7c81ff0af8bfdcfbd6ee4965cac1432c
+RUN wget -q -O /tmp/mcbot "${MCBOT_URL}" \
+    && echo "${MCBOT_SHA256}  /tmp/mcbot" | sha256sum -c - \
+    && chmod 0755 /tmp/mcbot
+
 FROM alpine:3.21
 RUN apk --no-cache add ca-certificates openjdk21-jre \
 	&& java -version
@@ -30,6 +38,7 @@ RUN apk --no-cache add ca-certificates openjdk21-jre \
 WORKDIR /app
 COPY --from=builder /app/worker .
 COPY --from=builder /app/configs/worker.yml ./configs/
+COPY --from=builder /tmp/mcbot ./mcbot
 RUN mkdir -p /app/servers
 
 EXPOSE 9101 9102

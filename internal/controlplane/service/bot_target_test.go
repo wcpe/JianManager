@@ -35,6 +35,24 @@ func TestBotCreatePersistsAndDelegatesTarget(t *testing.T) {
 	require.Equal(t, "Steve", loaded.Target)
 }
 
+func TestBotUpdateBehaviorWithoutTargetPreservesExistingTarget(t *testing.T) {
+	db := newBotScaleDB(t)
+	pool := cpgrpc.NewClientPool()
+	svc := NewBotService(db, pool)
+	node := createBotScaleNode(t, db, "节点T", "node-target-preserve")
+	instance := createBotScaleInstance(t, db, node.ID, "目标服", 25565)
+	bot := createBotScaleBot(t, db, instance.ID, "legacy-target", model.BotStatusConnected, "idle")
+	require.NoError(t, db.Model(&model.Bot{}).Where("id = ?", bot.ID).Update("target", "Steve").Error)
+	worker := &fakeBotScaleWorker{setBehaviorSuccess: true}
+	pool.SetWorkerClientForTest(node.UUID, worker)
+
+	require.NoError(t, svc.UpdateBehavior(bot.ID, "follow", "", false))
+	var loaded model.Bot
+	require.NoError(t, db.First(&loaded, bot.ID).Error)
+	require.Equal(t, "Steve", loaded.Target)
+	require.Equal(t, "Steve", worker.setBehaviorCalls[0].Target)
+}
+
 func TestBotUpdateBehaviorDelegatesAndPersistsTarget(t *testing.T) {
 	db := newBotScaleDB(t)
 	pool := cpgrpc.NewClientPool()

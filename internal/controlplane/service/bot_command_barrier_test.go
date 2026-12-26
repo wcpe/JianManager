@@ -3,10 +3,12 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/wcpe/JianManager/proto/workerpb"
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 )
@@ -201,6 +203,37 @@ func TestCommandBarrierPrepareDeadlineReleasesPreparedSubset(t *testing.T) {
 	require.Equal(t, barrierEventStateReleased, terminal.State)
 	require.Equal(t, 1, terminal.Released)
 	require.Equal(t, 1, terminal.TimedOut)
+}
+
+func TestCommandBarrierReleaseRejectsDuplicateBotReceipt(t *testing.T) {
+	h, session, bots := startCommandBarrierHarness(t, 2, 3000)
+	markCommandBarrierBotsConnected(t, h, bots)
+	h.dispatcher.releaseHandler = func(_ string, req *workerpb.ReleaseBotCommandSchedulesRequest) (*workerpb.ReleaseBotCommandSchedulesResponse, error) {
+		item := req.Items[0]
+		return &workerpb.ReleaseBotCommandSchedulesResponse{Results: []*workerpb.ReleaseBotCommandScheduleItemResult{
+			{BotUuid: item.BotUuid, ScheduleRunId: item.ScheduleRunId, Disposition: "accepted"},
+			{BotUuid: item.BotUuid, ScheduleRunId: item.ScheduleRunId, Disposition: "accepted"},
+		}}, nil
+	}
+	status, err := h.service.advanceCommandBarrier(context.Background(), session)
+	require.NoError(t, err)
+	require.True(t, status.Failed)
+	events := loadCommandBarrierTestEvents(t, h, session.ID)
+	require.Contains(t, commandBarrierStates(events), barrierEventStateFailed)
+}
+
+func TestCommandBarrierReleaseRPCFailureMarksFailed(t *testing.T) {
+	h, session, bots := startCommandBarrierHarness(t, 2, 3000)
+	markCommandBarrierBotsConnected(t, h, bots)
+	h.dispatcher.releaseHandler = func(string, *workerpb.ReleaseBotCommandSchedulesRequest) (*workerpb.ReleaseBotCommandSchedulesResponse, error) {
+		return nil, fmt.Errorf("模拟 release 失败")
+	}
+	status, err := h.service.advanceCommandBarrier(context.Background(), session)
+	require.NoError(t, err)
+	require.True(t, status.Failed)
+	events := loadCommandBarrierTestEvents(t, h, session.ID)
+	require.Contains(t, commandBarrierStates(events), barrierEventStateFailed)
+	require.NotContains(t, commandBarrierStates(events), barrierEventStateReleased)
 }
 
 func TestCommandBarrierReleaseAtRunDeadlineFailsWithoutRelease(t *testing.T) {
