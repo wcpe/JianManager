@@ -1847,6 +1847,7 @@
         "legacy": false,
         "maxBots": 50,
         "activeBots": 10,
+        "connectingBots": 0,
         "reservedBots": 5,
         "availableBots": 35,
         "capacityGeneration": 7,
@@ -1863,7 +1864,7 @@
     "updatedAt": "datetime"
   }
   ```
-  - `availableBots = max(0, maxBots - activeBots - reservedBots)`；`reservedBots` 合并未完成持久批次与 CP 内存软预留
+  - `availableBots = max(0, maxBots - activeBots - connectingBots - reservedBots)`；`reservedBots` 合并未完成持久批次与 CP 内存软预留
   - `capacityGeneration` 只表示 max/features/epoch/admission 等容量语义版本；`activeBots` 等即时利用率快照变化本身不使已有计划失效
   - 不可用节点仍可出现在 `items`，通过 `unavailableReason`（如 `NODE_OFFLINE` / `NODE_MAINTENANCE` / `LEGACY_WORKER` / `CAPACITY_SNAPSHOT_STALE`）说明原因，`availableBots=0`
   - 响应不返回节点 host、gRPC 端口、node secret、计划签名密钥或其他敏感配置
@@ -1931,6 +1932,7 @@
   - `action` ∈ `set-behavior` | `start` | `stop` | `delete`
   - 目标二选一：`ids` 或 `filter`（皆空 → 400；同时给出以 `ids` 为准）
   - `behavior`：`action=set-behavior` 时必填；目标上限 5000（超出 → 400）
+  - 批量切换行为时可省略 `target`，每个 Bot 沿用自己的原目标。显式传空字符串会清空目标。只更新 Worker 确认成功的行。MCP 工具 `bot_set_behavior` 遵循相同的目标语义。
   - 动作映射（复用既有 per-bot RPC）：`set-behavior`→SetBotBehavior、`start`→CreateBot、`stop`→DeleteBot(保留行,置 stopped)、`delete`→DeleteBot+软删
 - **响应**:
   ```json
@@ -2252,9 +2254,10 @@
 ### FR-352 内部场景契约（非 HTTP endpoint）
 
 - **CP → Worker `BotAssignment`**：`cohort_key` 固定该 Bot 的分组；`scenario_json` 为规范信封 `{ "seed": int64, "botOrdinal": int, "runDeadlineUnixMs": int64, "scenario": { "key": string, "steps": [...] } }`。`botOrdinal` 按会话与 Bot UUID 稳定恢复，重试/重放不重新抽 cohort；`runDeadlineUnixMs` 以该 Bot 冻结的 `max(session.startedAt, connectNotBefore)` 加所属 cohort 完整有界场景预算计算，覆盖所有前置 step、重试/退避和完整 observation。该信封参与 `config_hash`，Worker/Bot Worker 不解析 YAML。
-- **Bot Worker → Worker → CP**：Node IPC `action-event` 映射到 `StreamBotFleetEvents.action_event`，携 `botUuid/sessionUuid/generation/actionRunId/stepId/attempt/status/errorCode/message/correlationToken/resultJson/durationMs/observedAtUnixMs`。V2 `correlationToken` 必须非空且为 UUID；非法 start、finish、barrier 不落账。CP `ActionResultService` 按执行节点、会话、Bot 与 desired generation 强校验，以 `actionRunId` 幂等写 running 和首个终态。Worker 在当前进程内维护 60,000 条上限的有界压缩 action journal：按 action identity 只保留最新 running/waiting 或首个 terminal，terminal 替代非终态，覆盖 50 Bot × 100 step × 10 attempt 的 50,000 合法 identities 并保留 20% 余量；新 Fleet 订阅按接收序号 replay 后再接 live。该 journal 不落盘；Worker 进程重启后 Bot 集合由 CP desired-state reconcile 恢复（FR-365）。
-- **CP → Worker → Bot Worker**：`SignalBotActions` / IPC `signal-actions` 每批最多 100 条，信号携 `signalId/botUuid/sessionUuid/generation/actionRunId/stepId/type/correlationToken/payloadJson/observedAtUnixMs`，逐项返回 accepted/skipped/error。`ActionSignalRouter` 每 500 项批量查询等待动作，按节点最多 16 路并发、节点内每 100 项分块，只投递与当前 running 动作完整关联的信号；receipt 保持原输入顺序，重试复用稳定 `signalId`。屏障内部信号类型为 `barrier-release`（payload=`{round,releaseAtUnixMs}`）与 `barrier-fail`（payload=`{round,failAtUnixMs}`）；二者均复用既有字符串 `type`/JSON payload，不新增 proto 枚举或字段。CP 首次 scope 冻结唯一 deadline，并按 `min(1s, timeoutBudget/4, remaining)` 动态 lead 在 deadline 前投递；Bot Worker 对 deadline 同毫秒的已接收屏障动作优先于通用 timeout，`barrier-fail` 最终上报 `timed_out/BARRIER_TIMEOUT`。
+- **Bot Worker → Worker → CP**：mcbot 的 `StreamEvents.action_event` 映射到 `StreamBotFleetEvents.action_event`，携 `botUuid/sessionUuid/generation/actionRunId/stepId/attempt/status/errorCode/message/correlationToken/resultJson/durationMs/observedAtUnixMs`。V2 `correlationToken` 必须非空且为 UUID；非法 start、finish、barrier 不落账。CP `ActionResultService` 按执行节点、会话、Bot 与 desired generation 强校验，以 `actionRunId` 幂等写 running 和首个终态。Worker 在当前进程内维护 60,000 条上限的有界压缩 action journal：按 action identity 只保留最新 running/waiting 或首个 terminal，terminal 替代非终态，覆盖 50 Bot × 100 step × 10 attempt 的 50,000 合法 identities 并保留 20% 余量；新 Fleet 订阅按接收序号 replay 后再接 live。该 journal 不落盘；Worker 进程重启后 Bot 集合由 CP desired-state reconcile 恢复（FR-365）。
+- **CP → Worker → Bot Worker**：`SignalBotActions` / 本机 gRPC `SignalActions` 每批最多 100 条，信号携 `signalId/botUuid/sessionUuid/generation/actionRunId/stepId/type/correlationToken/payloadJson/observedAtUnixMs`，逐项返回 accepted/skipped/error。`ActionSignalRouter` 每 500 项批量查询等待动作，按节点最多 16 路并发、节点内每 100 项分块，只投递与当前 running 动作完整关联的信号；receipt 保持原输入顺序，重试复用稳定 `signalId`。屏障内部信号类型为 `barrier-release`（payload=`{round,releaseAtUnixMs}`）与 `barrier-fail`（payload=`{round,failAtUnixMs}`）；二者均复用既有字符串 `type`/JSON payload，不新增 proto 枚举或字段。CP 首次 scope 冻结唯一 deadline，并按 `min(1s, timeoutBudget/4, remaining)` 动态 lead 在 deadline 前投递；Bot Worker 对 deadline 同毫秒的已接收屏障动作优先于通用 timeout，`barrier-fail` 最终上报 `timed_out/BARRIER_TIMEOUT`。
 - **CP → Worker → Bot Worker（FR-369）**：`ApplyBotCommandSchedules` 每批最多 100 项，下发 CP 已展开 occurrence plan（含 `durationMs/jitterMs/occurrences[commandId,occurrence,declarationIndex,baseAtMs,jitterOffsetMs,actionRunId,command]`）与 `start.mode=absolute|barrier`、`runDeadlineUnixMs`、`jitterSeed`、`skipOccurrences`；`ReleaseBotCommandSchedules` 以共同 `releaseAtUnixMs` 启动 prepared 命令计划；`CancelBotCommandSchedules` 下发 `unresolvedOccurrences` 用于无活动计划/tombstone 时的合成 cancelled。Worker 派生稳定 IPC requestId = `UUIDv5(requestId, "apply|release|cancel" + NUL + botUuid + NUL + generation + NUL + scheduleRunId)`，Bot Worker 集中 scheduler 每个 `scheduleRunId` 维护唯一 plan：occurrence 已发立即写入 sent，未开始 occurrence 在取消时立即写 cancelled，正在执行的同步发送不强制中断。`command-schedule-result` 经 Worker 映射为既有 `BotActionEvent`（`sent→succeeded`、`failed/timed_out/cancelled` 原样透传错误码），最终仍只经 `StreamBotFleetEvents.action_event` 回传并经 ActionResultService 首终态胜出。
+- Worker 将计划的创建、放行和取消发送给目标 Bot 的归属分片。mcbot 的回执须唯一且与请求的 `scheduleRunId` 一致。缺失、重复或错配时返回 `unknown`，不得据此推进屏障。
 - **动作终态错误码**：`CONNECT_TIMEOUT`、`CONNECT_ENDED`、`PATHFINDER_UNAVAILABLE`、`PATH_NOT_FOUND`、`MOVE_TIMEOUT`、`TARGET_NOT_FOUND`、`ATTACK_ASSERTION_UNMET`、`ATTACK_ACTIVITY_UNMET`、`RESPAWN_LIMIT_EXCEEDED`、`PROBE_EVENT_TIMEOUT`、`BARRIER_TIMEOUT`、`ACTION_CANCELLED`、`ACTION_INTERNAL_ERROR`。其中 `ATTACK_ASSERTION_UNMET` 表示 `attack_until` 截止时可信伤害/击杀/事件或证据窗口断言未满足；`ATTACK_ACTIVITY_UNMET` 只表示本地攻击调用次数未达配置下限；二者均不得记为成功。
 - **模板绑定边界**：`tower-defense-core-v1` 是内部纯数据预设，不构成新 HTTP 模板端点；调用方必须提供安全 `RoomKey`，构建期把 `{{roomKey}}` 烘焙进进房命令并保留运行期 `{{correlationToken}}`。通用 Scenario V2 当前没有 roomKey 值来源，因此提交未绑定 `{{roomKey}}` 返回 422 `BOT_LOAD_SCENARIO_INVALID`，而不是下发后才失败。
 - **成功边界**：`send_command` 由客户端确认发送即为命令动作成功；路由、gRPC、参数处理或客户端发送失败仍为动作失败。ServerProbe/业务事件只可作为独立观测，不改变该结果。

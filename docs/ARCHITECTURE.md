@@ -328,7 +328,7 @@ internal/worker/
   process/{manager,command,direct,daemon,docker,images,preflight,detach*}.go
   daemon/{wrapper,conn*,pid_file,pid_alive*,buffer,frame}.go
   ws/{server,bridge}.go                          # 终端 WS 与探针桥 WS
-  bot/{manager,ipc}.go                           # Bot 子进程管理与 IPC
+  bot/{manager,grpc_transport,sharded}.go                           # Bot 子进程管理与 IPC
   metrics/{collector,serverprobe}.go             # ServerProbe /metrics 抓取与解析
   artifactcache/                                 # 节点服务端核心缓存（内容寻址）
   jdk/                                           # JDK 目录、下载与登记
@@ -603,7 +603,7 @@ Protobuf 定义位于 `proto/worker.proto`，包含：
 - **Worker 日志 RPC**：历史查询包含 `GetLogCapabilities`、`LogCreateView`、`LogSearch`、`LogStats`、`LogFields`、`LogFacets`、`LogStreams`、`LogStreamFieldNames`、`LogStreamFieldValues` 和兼容 `LogTail`。新增 `LogTailLive(LogTailRequest) returns (stream LogEvent)` 专供 VL 原生持续尾流，保留旧 LogTail 的有界批次行为以兼容混版。`LogStatsRequest.metric_field` 与事件结构化 fields 加性传递，不新增 Worker Export RPC。runtime 管理与已退役的归档/迁移兼容声明不表示对应运行能力仍存在。
   **⚠ proto 已声明但 Worker 无实现（调用得 Unimplemented）的 4 个**：`LogCutoverReadiness`、`LogResolveIngestGaps`、`LogImportArchives`、`LogClearIdentityConflicts`——它们随对应能力下线（cutover 下线 / ArchiveImporter 删除）而失去运维对象，proto 声明作为历史保留。CP 侧零生产调用（仅测试替身）。**下文关于 `LogImportArchives` 形态与 HTTP 转发的描述属已下线能力的历史记录，不要当作现役功能。**
   受管 VL 未就绪时仍返回 `LOG_UNSUPPORTED`/`LOG_NOT_READY`，不得把空响应视为完整结果；CP 侧 `logcoord.Assemble` 和节点 runtime/archive 管理面使用反向隧道。节点级 runtime 管理面的 HTTP 端点见 API.md「Worker 日志平台」。
-- 生命周期：Register, Heartbeat (双向 stream), FetchBotWorkerArchive
+- 生命周期：Register, Heartbeat (双向 stream)
   - `Register` 的身份匹配经 gRPC metadata 携带 `node-uuid`/`node-secret`（重注册必须同时出示）或 `enroll-token`（新节点准入），均不改 proto；Host 和名称不再作为身份凭据（ADR-081）。
   - `RegisterResponse` 携带 `ws_token_secret`（FR-275，见 ADR-061）：CP↔Worker 专用 **WS 令牌密钥**（只签终端/插件桥令牌，与签用户会话的 `jwt.secret` 隔离，Worker 永不持有后者）。首注册与重注册均下发；Worker 持久化到 `etc/node-identity.json` 并热应用到 WS 校验。CP 侧密钥三轨：显式 `jwt.ws_secret` > 生产 autogen 持久化 `<dataRoot>/etc/ws-token-secret.key`（0600）> dev 回退 `dev-secret-change-me`；若既无本地持久化值也未收到响应值，Worker 拒绝启动 WS 服务。
   - `Heartbeat` 必须携带 `node-secret` metadata；CP 在处理首条负载前按 `node_uuid` 校验 secret，并将 UUID 绑定到整条流。无凭据、未知节点、凭据不匹配或流内 UUID 改变一律拒绝且无状态副作用（ADR-081）。认证通过的负载携带节点指标（CPU/内存/磁盘/累计网络字节/`load_avg1` 系统负载，FR-062）与 `instance_metrics`（每实例 ServerProbe 快照：TPS/MSPT/在线/堆/线程/CPU/uptime + 分世界负载，FR-060）；CP 经 `IngestHeartbeat` 落库为时序样本。`process_metrics`（受管实例进程 TOPN 快照）逐进程携带 `cpu_available` / `rss_available`，区分真实零值与读取失败；旧 Worker 不上报时按 false 处理，CP 聚合和配额巡检必须把未知维度保守按缺测，不能把 0 当回落证据。
@@ -917,7 +917,11 @@ Worker 直接 spawn Go mcbot，通过本机 Unix domain socket 上的 gRPC 通�
 
 `StreamEvents` 首包为就绪事件，后续传递心跳、状态、动作与错误。创建、停止、动作信号和快照查询走独立的一元 RPC，Worker 在进程内关联回执并清理超时请求。创建准入不代表连接成功，`GetFleetSnapshot` 的结果由一元 RPC 返回。信号与动作使用会话、Bot、代次、动作、步骤和关联令牌匹配，避免迟到事件推进错误的动作。
 
-Worker Manager 为每次 spawn 递增本地 child generation，并把 gRPC event stream、transport、`WaitReady`、Bot runtime 缓存和退出事件绑定到该代；旧 reader/旧 `Wait` 的迟到结果不能冲掉新 child。子进程退出会清空 runtime/容量缓存、关闭就绪信号并让 `StreamBotFleetEvents` 以 unavailable 退出，后续 Fleet RPC 懒重拉新 child。Worker gRPC 层另维护按 Bot、worker epoch 与 child generation 绑定的 Fleet ownership 账本：Fleet Apply 与 legacy Create/Delete 串行，ownership 存在时旧接口不得越过 Fleet 修改；停止逐项 accepted 或 already-stopped 后才释放，子进程世代变化时旧 ownership 与幂等缓存失效，相同 idempotencyKey 必须在新 child 重新下发。普通 legacy Bot 与 Fleet Bot 因此在同一进程内隔离，旧 `StreamBotEvents` 不承担 Fleet 生命周期收敛。
+每次启动都会递增本片的进程代次。拨号超时只约束建流，事件流随子进程存活。启动失败时先收回本次子进程，再允许下一次启动。快照失败保留原缓存，只有有效的完整快照可以替换它。
+
+Worker 按来源分片校验事件和 Fleet 归属。节点容量对外报告分片代次的最大值，进程内订阅和幂等缓存使用代次之和感知任一分片重启。旧进程的迟到事件不能覆盖当前状态，也不能关闭新订阅。
+
+创建、停止和命令计划按 Bot 归属路由。仅重放已获准入的配置。传输结果未知时保持原路由，避免重试时在另一片重复创建。在线与连接中的 Bot 均占用容量，批次内只为新增占用预留名额。子进程退出会清空 runtime/容量缓存、关闭就绪信号并让 `StreamBotFleetEvents` 以 unavailable 退出，后续 Fleet RPC 懒重拉新 child。Worker gRPC 层另维护按 Bot、worker epoch 与 child generation 绑定的 Fleet ownership 账本：Fleet Apply 与 legacy Create/Delete 串行，ownership 存在时旧接口不得越过 Fleet 修改；停止逐项 accepted 或 already-stopped 后才释放，子进程世代变化时旧 ownership 与幂等缓存失效，相同 idempotencyKey 必须在新 child 重新下发。普通 legacy Bot 与 Fleet Bot 因此在同一进程内隔离，旧 `StreamBotEvents` 不承担 Fleet 生命周期收敛。
 
 Bot 场景保持 **Control Plane 单点解析**（FR-274/352/404）：新会话的 `scenario` 可提交 Scenario V2 JSON 对象或 YAML/JSON 字符串，两种输入都解析为显式 Go DTO、走同一 validator，并冻结为规范 JSON `ScenarioSnapshot`。MCP `loadtest_run_create.scenario` 将结构化对象原样交给同一创建链路，不另设解析或授权旁路。CP 按 seed 与稳定 Bot ordinal 确定性分配 cohort，把单 Bot `{seed,botOrdinal,scenario:{key,steps}}` 信封写入 Fleet assignment；Worker Node 只透传规范 JSON。旧 `orchestrationYaml` 与无编排 `behavior` 仍保留，CP 尽力转换为单 cohort V2 snapshot；转换失败时继续走原 `orchestrated`/legacy 行为，不覆盖原 YAML、不破坏既有会话。完整 Scenario V2 字段与动作语义见 [FR-352 规格](specs/bot-scenario-engine/spec.md)，跨节点执行边界见 [ADR-074](adr/074-bot-distributed-load.md)。
 
