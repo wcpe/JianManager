@@ -85,7 +85,7 @@ func TestBotBatchSetBehaviorPersistsTarget(t *testing.T) {
 	pool.SetWorkerClientForTest(node.UUID, worker)
 
 	result, err := svc.Batch(BotBatchRequest{
-		Action: BotBatchSetBehavior, IDs: []uint{bot.ID}, Behavior: "follow", Target: "Alex",
+		Action: BotBatchSetBehavior, IDs: []uint{bot.ID}, Behavior: "follow", Target: new("Alex"),
 	}, nil, false)
 	require.NoError(t, err)
 	require.Equal(t, 1, result.Succeeded)
@@ -96,6 +96,46 @@ func TestBotBatchSetBehaviorPersistsTarget(t *testing.T) {
 	require.NoError(t, db.First(&loaded, bot.ID).Error)
 	require.Equal(t, "follow", loaded.Behavior)
 	require.Equal(t, "Alex", loaded.Target)
+
+	result, err = svc.Batch(BotBatchRequest{
+		Action: BotBatchSetBehavior, IDs: []uint{bot.ID}, Behavior: "idle", Target: new(""),
+	}, nil, false)
+	require.NoError(t, err)
+	require.Equal(t, 1, result.Succeeded)
+	require.Len(t, worker.setBehaviorCalls, 2)
+	require.Empty(t, worker.setBehaviorCalls[1].Target)
+	require.NoError(t, db.First(&loaded, bot.ID).Error)
+	require.Empty(t, loaded.Target)
+}
+
+func TestBotBatchSetBehaviorPreservesEachOmittedTarget(t *testing.T) {
+	db := newBotScaleDB(t)
+	pool := cpgrpc.NewClientPool()
+	svc := NewBotService(db, pool)
+	req := BotBatchRequest{Action: BotBatchSetBehavior, Behavior: "idle"}
+	workers := make(map[uint]*fakeBotScaleWorker)
+	want := make(map[uint]string)
+	for _, target := range []string{"Alex", "Steve"} {
+		node := createBotScaleNode(t, db, target, "node-"+target)
+		instance := createBotScaleInstance(t, db, node.ID, "instance-"+target, 25565)
+		bot := createBotScaleBot(t, db, instance.ID, "bot-"+target, model.BotStatusConnected, "follow")
+		require.NoError(t, db.Model(&model.Bot{}).Where("id = ?", bot.ID).Update("target", target).Error)
+		worker := &fakeBotScaleWorker{setBehaviorSuccess: true}
+		pool.SetWorkerClientForTest(node.UUID, worker)
+		workers[bot.ID], want[bot.ID] = worker, target
+		req.IDs = append(req.IDs, bot.ID)
+	}
+	result, err := svc.Batch(req, nil, false)
+	require.NoError(t, err)
+	require.Equal(t, 2, result.Succeeded)
+	for id, worker := range workers {
+		require.Len(t, worker.setBehaviorCalls, 1)
+		require.Equal(t, want[id], worker.setBehaviorCalls[0].Target)
+		var loaded model.Bot
+		require.NoError(t, db.First(&loaded, id).Error)
+		require.Equal(t, want[id], loaded.Target)
+		require.Equal(t, "idle", loaded.Behavior)
+	}
 }
 
 func TestBuildRunningBotLoadAssignmentCarriesTarget(t *testing.T) {

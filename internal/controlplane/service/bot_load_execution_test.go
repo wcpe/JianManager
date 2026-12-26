@@ -979,6 +979,16 @@ func TestBotLoadExecutionStart_InvalidPlansHaveZeroSideEffects(t *testing.T) {
 }
 
 func TestBotLoadExecutionStart_ConfigAndDatabaseFailureDoNotDispatch(t *testing.T) {
+	t.Run("旧代理配置不能退回直连", func(t *testing.T) {
+		h := newBotLoadExecutionHarness(t, []int{50}, 50, nil)
+		require.NoError(t, h.db.Model(h.session).Update("config", `{"host":"localhost","port":25565,"bungee":{"server":"example-hub"}}`).Error)
+		_, err := h.service.Start(t.Context(), h.session.ID, h.token)
+		require.ErrorIs(t, err, ErrBotLoadConfigInvalid)
+		require.ErrorContains(t, err, "直连")
+		require.Zero(t, h.capacity.Calls())
+		require.Empty(t, h.dispatcher.Calls())
+	})
+
 	t.Run("连接配置缺字段", func(t *testing.T) {
 		h := newBotLoadExecutionHarness(t, []int{50}, 50, nil)
 		require.NoError(t, h.db.Model(h.session).Update("config", `{"auth":"offline"}`).Error)

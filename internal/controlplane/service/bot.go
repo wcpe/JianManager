@@ -31,28 +31,14 @@ type botConnConfig struct {
 	Username string `json:"username"`
 	Version  string `json:"version"`
 	Auth     string `json:"auth"`
-	// Bungee 非空表示经 BungeeCord 代理接入；worker 据此在握手前注入 ip_forward 数据。
-	// 不填 = 直连语义，与改动前逐字一致。
-	Bungee *botLoadBungeeConfig `json:"bungee,omitempty"`
+	// 保留旧请求的代理配置，由 Worker 明确拒绝不支持的连接方式。
+	Bungee json.RawMessage `json:"bungee,omitempty"`
 	// DisablePhysics 关闭客户端物理模拟。
 	//
 	// 压测 Bot 长时间停在大厅等待（如等跨服、等插库）时，客户端物理模拟可能使它
 	// 持续下坠；服务端 allow-flight=false 的反作弊在落地前就判「floating too long」踢人。
 	// 关掉物理即可让 Bot 稳稳停在出生点。不填时由 worker 按 behavior 自行决定（保持旧行为）。
 	DisablePhysics *bool `json:"disablePhysics,omitempty"`
-}
-
-// bungeeConfigJSON 把转发配置序列化给 worker；未配置时返回空串（直连语义）。
-func bungeeConfigJSON(conn botConnConfig) string {
-	if conn.Bungee == nil || conn.Bungee.Server == "" {
-		return ""
-	}
-	raw, err := json.Marshal(conn.Bungee)
-	if err != nil {
-		// 序列化失败不该阻断建 Bot：退回直连，让上层按「连不上」的统一路径暴露。
-		return ""
-	}
-	return string(raw)
 }
 
 // disablePhysicsOf 读取「是否关闭客户端物理」；未配置时返回 false（沿用 worker 旧口径）。
@@ -236,7 +222,11 @@ func (s *BotService) UpdateBehavior(id uint, behavior, target string, targetProv
 	if err := s.delegateSetBehavior(&bot, behavior, target); err != nil {
 		return err
 	}
-	return s.db.Model(&bot).Updates(map[string]any{"behavior": behavior, "target": target}).Error
+	changes := map[string]any{"behavior": behavior}
+	if provided {
+		changes["target"] = target
+	}
+	return s.db.Model(&bot).Updates(changes).Error
 }
 
 func isFleetOwnedBot(bot *model.Bot) bool {
@@ -268,7 +258,7 @@ func (s *BotService) delegateCreateBot(bot *model.Bot, behaviorConfig json.RawMe
 		Behavior:       bot.Behavior,
 		Target:         bot.Target,
 		BehaviorConfig: string(behaviorConfig),
-		BungeeConfig:   bungeeConfigJSON(conn),
+		BungeeConfig:   string(conn.Bungee),
 		DisablePhysics: disablePhysicsOf(conn.DisablePhysics),
 	})
 	if err != nil {

@@ -113,19 +113,11 @@ type botLoadConnectionConfig struct {
 	Username string `json:"username"`
 	Version  string `json:"version"`
 	Auth     string `json:"auth"`
-	// Bungee 非空时表示「经 BungeeCord 代理接入」，由 worker 在握手前注入 ip_forward 数据。
-	// 不填则逐字沿用直连语义（旧的直连压测配置无需改动）。
-	Bungee *botLoadBungeeConfig `json:"bungee,omitempty"`
+	// 识别旧配置，拒绝把经代理的压测静默切换为直连。
+	Bungee *json.RawMessage `json:"bungee,omitempty"`
 	// DisablePhysics 关闭客户端物理；用于 Bot 需长时间停在出生点的场景
 	// （服务端 allow-flight=false 时，下坠会被反作弊判「floating too long」踢出）。
 	DisablePhysics *bool `json:"disablePhysics,omitempty"`
-}
-
-// botLoadBungeeConfig 代理转发参数；server 是 BC 配置里的后端服名（如 example-hub）。
-type botLoadBungeeConfig struct {
-	Server  string `json:"server"`
-	Address string `json:"address,omitempty"`
-	Port    int    `json:"port,omitempty"`
 }
 
 type botLoadStartPreparation struct {
@@ -463,6 +455,9 @@ func parseBotLoadConnectionConfig(raw string) (botLoadConnectionConfig, error) {
 	var config botLoadConnectionConfig
 	if strings.TrimSpace(raw) == "" || json.Unmarshal([]byte(raw), &config) != nil {
 		return config, fmt.Errorf("%w: config 必须是有效 JSON", ErrBotLoadConfigInvalid)
+	}
+	if config.Bungee != nil {
+		return config, fmt.Errorf("%w: 原生 Bot 当前仅支持离线直连", ErrBotLoadConfigInvalid)
 	}
 	if strings.TrimSpace(config.Server) == "" {
 		config.Server = strings.TrimSpace(config.Host)

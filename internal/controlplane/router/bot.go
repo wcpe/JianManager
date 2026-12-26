@@ -115,7 +115,7 @@ type batchRequest struct {
 	IDs      []uint               `json:"ids"`
 	Filter   *service.BotFilterIn `json:"filter"`
 	Behavior string               `json:"behavior"`
-	Target   string               `json:"target"`
+	Target   *string              `json:"target"`
 }
 
 // purgeRequest 清理历史 Bot 的请求体。

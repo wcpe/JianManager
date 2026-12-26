@@ -187,6 +187,18 @@ func TestBotLoadCapacityDirectory_ConcurrencyLimitAndTimeoutContract(t *testing.
 	require.Equal(t, BotLoadUnavailableCapacityTimeout, snapshot.NodeCapacities[0].UnavailableReason)
 }
 
+func TestBotLoadCapacityDirectory_ConnectingBotsOccupySlots(t *testing.T) {
+	clock := &botLoadFakeClock{now: time.Now()}
+	directory := NewBotLoadCapacityDirectory(nil, nil, nil, clock)
+	raw := workerCapacity(clock.Now(), 10, 3, 7)
+	raw.ConnectingBots = 2
+	capacity, limit := directory.mergeNodeCapacity(onlineBotLoadNode(1), botLoadCachedCapacity{capacity: raw}, 4, 1)
+	require.Equal(t, 3, capacity.ActiveBots)
+	require.Equal(t, 2, capacity.ConnectingBots)
+	require.Equal(t, 1, capacity.AvailableBots)
+	require.Equal(t, 4, limit)
+}
+
 func TestBotLoadCapacityDirectory_UnavailableReasonsAndReservations(t *testing.T) {
 	clock := &botLoadFakeClock{now: time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC)}
 	nodes := []model.Node{

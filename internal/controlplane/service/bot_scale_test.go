@@ -152,7 +152,7 @@ func TestBotScaleBatchDelegatesAndSkipsOutOfScope(t *testing.T) {
 		Action:   BotBatchSetBehavior,
 		IDs:      []uint{botA.ID, botB.ID, 99999},
 		Behavior: "follow",
-		Target:   "Steve",
+		Target:   new("Steve"),
 	}, []uint{instA.ID}, true)
 	require.NoError(t, err)
 	require.Equal(t, 1, res.Requested)

@@ -222,18 +222,39 @@ func TestCommandBarrierReleaseRejectsDuplicateBotReceipt(t *testing.T) {
 	require.Contains(t, commandBarrierStates(events), barrierEventStateFailed)
 }
 
-func TestCommandBarrierReleaseRPCFailureMarksFailed(t *testing.T) {
-	h, session, bots := startCommandBarrierHarness(t, 2, 3000)
-	markCommandBarrierBotsConnected(t, h, bots)
-	h.dispatcher.releaseHandler = func(string, *workerpb.ReleaseBotCommandSchedulesRequest) (*workerpb.ReleaseBotCommandSchedulesResponse, error) {
-		return nil, fmt.Errorf("模拟 release 失败")
+func TestCommandBarrierReleaseFailureStaysFailedAfterWindow(t *testing.T) {
+	for _, cause := range []string{"rpc", "missing", "wrong-schedule"} {
+		t.Run(cause, func(t *testing.T) {
+			h, session, bots := startCommandBarrierHarness(t, 2, 3000)
+			markCommandBarrierBotsConnected(t, h, bots)
+			calls := 0
+			h.dispatcher.releaseHandler = func(_ string, req *workerpb.ReleaseBotCommandSchedulesRequest) (*workerpb.ReleaseBotCommandSchedulesResponse, error) {
+				calls++
+				if cause == "rpc" {
+					return nil, fmt.Errorf("模拟 release 失败")
+				}
+				resp := &workerpb.ReleaseBotCommandSchedulesResponse{RequestId: req.RequestId}
+				if cause == "wrong-schedule" {
+					for _, item := range req.Items {
+						resp.Results = append(resp.Results, &workerpb.ReleaseBotCommandScheduleItemResult{
+							BotUuid: item.BotUuid, ScheduleRunId: "other", Disposition: "accepted",
+						})
+					}
+				}
+				return resp, nil
+			}
+			for range 2 {
+				state, err := h.service.advanceCommandBarrier(t.Context(), session)
+				require.NoError(t, err)
+				require.True(t, state.Failed)
+				h.clock.Advance(10 * time.Second)
+			}
+			require.Equal(t, 1, calls)
+			states := commandBarrierStates(loadCommandBarrierTestEvents(t, h, session.ID))
+			require.Contains(t, states, barrierEventStateFailed)
+			require.NotContains(t, states, barrierEventStateReleased)
+		})
 	}
-	status, err := h.service.advanceCommandBarrier(context.Background(), session)
-	require.NoError(t, err)
-	require.True(t, status.Failed)
-	events := loadCommandBarrierTestEvents(t, h, session.ID)
-	require.Contains(t, commandBarrierStates(events), barrierEventStateFailed)
-	require.NotContains(t, commandBarrierStates(events), barrierEventStateReleased)
 }
 
 func TestCommandBarrierReleaseAtRunDeadlineFailsWithoutRelease(t *testing.T) {

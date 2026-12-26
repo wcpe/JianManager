@@ -94,7 +94,7 @@ func botToolSpecs() []toolSpec {
 				InputSchema: objectSchema(map[string]any{
 					"id":       numberProp("Bot ID"),
 					"behavior": stringProp("目标行为模式"),
-					"target":   stringProp("可选：行为目标（follow 玩家名或坐标点）"),
+					"target":   stringProp("省略时保留原目标，传空字符串清空目标"),
 				}, []string{"id", "behavior"}),
 			},
 			Action: service.AgentActionBotSetBehavior,
@@ -223,8 +223,13 @@ func execBotSetBehavior(_ context.Context, deps ToolDeps, p *service.AgentPrinci
 	if behavior == "" {
 		return toolErr("缺少必填参数 behavior")
 	}
-	target := strings.TrimSpace(stringArg(args, "target"))
-	if err := deps.Bot.UpdateBehavior(bot.ID, behavior, target); err != nil {
+	target, provided := args["target"].(string)
+	if provided {
+		target = strings.TrimSpace(target)
+	} else {
+		target = bot.Target
+	}
+	if err := deps.Bot.UpdateBehavior(bot.ID, behavior, target, provided); err != nil {
 		return toolErr("切换 Bot 行为失败: " + err.Error())
 	}
 	return toolOK(map[string]any{"ok": true, "botId": bot.ID, "behavior": behavior, "target": target})
