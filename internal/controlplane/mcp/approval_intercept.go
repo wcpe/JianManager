@@ -141,13 +141,51 @@ func interceptApproval(
 	if res.Err != nil {
 		return true, toolErr(res.Message)
 	}
-	// 已落票：返回 requestId + ticketId。Agent 后续用 approval_list / approval_get
-	// 自查结果（spec §8.4 已于 2026-11-09 补齐，按 TokenID 限域）。
-	return true, toolOK(map[string]any{
-		"status":    "awaiting_approval",
-		"requestId": res.RequestID,
-		"ticketId":  res.TicketID,
-		"message":   res.Message,
+	return true, awaitingApproval(p, name, req.Reason, res)
+}
+
+func toolApprovalPolicy(name, mode, reason string, devMode bool) map[string]any {
+	return map[string]any{"scope": "jianmanager.mcp", "tool": name, "mode": mode, "devMode": devMode, "reason": reason}
+}
+
+// awaitingApproval 只给原令牌列出当前可发现且可调用的操作。列表不带待审过滤，以便看到最终执行结果。
+func awaitingApproval(p *service.AgentPrincipal, name, reason string, res service.ApprovalInterceptResult) ToolResult {
+	steps := map[string]map[string]any{}
+	message := res.Message + "本次适用 JianManager MCP 人工审批策略（server.dev_mode=false），仅针对当前工具，不改变外部服务的审批规则。"
+	if _, ok := approvalTokenScope(p); ok {
+		for _, spec := range approvalToolSpecs {
+			if _, err := service.CanDiscover(p, spec.Action); err != nil {
+				continue
+			}
+			if _, err := service.Authorize(p, spec.Action, service.AgentTrustedTarget{}); err != nil {
+				continue
+			}
+			args := map[string]any{"id": res.TicketID}
+			switch spec.Action {
+			case service.AgentActionApprovalGet:
+				message += fmt.Sprintf("用 approval_get({\"id\":%d}) 查询本票。", res.TicketID)
+			case service.AgentActionApprovalList:
+				args = map[string]any{}
+				message += "用 approval_list({}) 查看本令牌的申请。"
+			case service.AgentActionApprovalWithdraw:
+				message += fmt.Sprintf("仅本令牌可在票据待审且未过期时用 approval_withdraw({\"id\":%d}) 撤回。", res.TicketID)
+			default:
+				continue
+			}
+			steps[spec.Def.Name] = args
+		}
+	}
+	_, canWithdraw := steps["approval_withdraw"]
+	if len(steps) == 0 {
+		message += "当前调用身份无法使用票据自查工具，请由申请人或有查阅权限的人员在审批中心凭票号核对。"
+	}
+	if !canWithdraw {
+		message += "当前客户端不可撤回。"
+	}
+	return toolOK(map[string]any{
+		"status": "awaiting_approval", "requestId": res.RequestID, "ticketId": res.TicketID, "message": message,
+		"executed": false, "expiresAt": res.ExpiresAt, "policy": toolApprovalPolicy(name, "manual", reason, false),
+		"nextSteps": steps, "canWithdraw": canWithdraw,
 	})
 }
 

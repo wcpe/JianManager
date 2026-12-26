@@ -2301,13 +2301,16 @@ message ReloadProbeConfigResponse {
 
 // === 面板自更新 ===
 
-message GetVersionRequest {}
+message GetVersionRequest {
+  bool include_management = 1; // 仅节点诊断显式请求，日常探活与升级检查不查询服务
+}
 
 message GetVersionResponse {
   string version = 1; // Worker 当前版本（internal/version.Version）
   string os = 2;      // runtime.GOOS（linux/windows/darwin）
   string arch = 3;    // runtime.GOARCH（amd64/arm64）
   string backup_version = 4; // 本地升级前备份的版本（无备份为空，供 CP 透出 backupVersion）
+  WorkerManagement management = 5;
 }
 
 // CheckDocker 探测本机 Docker 守护进程可用性。
@@ -3370,4 +3373,16 @@ message InstanceLifecycle {
   string pending_reason = 7;
   string circuit_reason = 8; // 触发时的窗口、崩溃计数和阈值，不随窗口滚动
   bool in_flight = 9;
+}
+
+// WorkerManagement 只描述 Worker 自身的托管事实，与节点心跳、实例进程漂移相互独立。
+message WorkerManagement {
+  string expected = 1; // unconfigured / manual / systemd / systemd-user / invalid
+  string unit = 2; // 仅返回显式配置且格式合法的目标单元
+  string source = 3; // service / session / unknown
+  string check = 4; // unconfigured / manual / invalid / unavailable / unverified / matched / mismatch
+  string active = 5; // ActiveState
+  string sub = 6; // SubState
+  string autostart = 7; // UnitFileState
+  string restart = 8; // Restart
 }

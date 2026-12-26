@@ -212,7 +212,7 @@ MCP 工具名与 agent 运维面 action 是两套命名（`instance_stop` vs `ag
 
 | 入口 | 需审 action 的响应 | 位置 |
 |---|---|---|
-| MCP | 200 + `{status:"awaiting_approval", requestId}` | `mcp/approval_intercept.go` |
+| MCP | 200 + `{status:"awaiting_approval", executed:false, requestId, ticketId, expiresAt, policy, nextSteps, canWithdraw, message}` | `mcp/approval_intercept.go` |
 | curl / CLI | **202 Accepted** + 同结构 | `router/agent.go` 的 `gateApproval` |
 
 - action 映射规则只有一条：去掉 `agent.` 前缀后**必须命中登记表**才算需审
@@ -290,19 +290,16 @@ Agent 无法自行轮询票据结果），属独立改动，不作为本次交�
    导致 Agent 提交后**无法自行轮询**结果，与 FR-490 原文「使 Agent 提交后能轮询结果、
    闭环不断在盲等」存在差距。
 
-   **实现（`internal/controlplane/mcp/tools_approval.go`）**：新增三个 MCP 工具——
-   `approval_list`（可按 status 过滤、默认 20 条）、`approval_get`（含冻结参数，
-   供 Agent 核对当时提交了什么）、`approval_withdraw`（仅 pending 可撤）。
+MCP 通过 `approval_list` 查询当前令牌的申请，默认 20 条，可按状态过滤。`approval_get` 返回状态和目标摘要。两者都不披露冻结正文。待审回执中的 `nextSteps` 给出当前调用方能用的工具及参数，依据实际审批策略和权限生成。申请人可在票据有效期内撤回待审票据。直接执行仍需授权与确认，工具结果保留原文，策略附在 `_meta` 中。
 
    **限域口径改为按 TokenID 而非申请人**（比 spec 原提案更窄）：一个用户可能持多把
    Token（CI 一把、本地调试一把），按 applicant 限域会让 Token A 看到 Token B 的票
-   （含冻结参数与目标）。`ApprovalListFilter` 因此新增 `TokenID *string`；
+及其目标。`ApprovalListFilter` 因此新增 `TokenID *string`，
    三个工具都强制带当前 principal 的 TokenID，**拿不到 TokenID（助手委托链）直接拒绝**
    —— 那条链的票 `token_id` 为空，按空串查会把所有人的无 Token 票混在一起。
 
    越权与不存在共用同一文案（不区分 404/403）：分开回等于给出「这个 id 存在吗」的探测接口。
-   `approval_withdraw` 先取出票验 `token_id` 归属、再用票内 applicant 去撤；
-   两步之间票据状态可能变，但 `Withdraw` 本身是 CAS（仅 pending），不会误撤。
+`approval_withdraw` 先核实原令牌，再按申请人、待审状态和有效期条件更新。审批抢先完成时按同一身份读回最新状态，只解释不可撤回的原因。Web 的「我的申请」使用登录用户归属查询，审批人不能代替其他申请人撤回。
 
    回归：`tools_approval_test.go` 6 条（跨 Token 不可见 / 跨 Token 不可撤 /
    无 Token 直接拒 / 工具已注册 / 服务未装配明确报错 / 详情回冻结参数）。

@@ -319,8 +319,7 @@ export default function Workspace() {
             <Route path="database" element={<RequirePlatformAdmin><DatabasePage /></RequirePlatformAdmin>} />
             <Route path="system-update" element={<RequirePlatformAdmin><SystemUpdatePage /></RequirePlatformAdmin>} />
             <Route path="agent-tokens" element={<RequirePlatformAdmin><AgentTokensPage /></RequirePlatformAdmin>} />
-            {/* 平台审批中心：读写分权由后端 approval.read / approval.decide 把关，
-                路由侧只要求登录；无读权限时后端 403，页面呈现为空并透出错误。 */}
+            {/* 登录后可查本人申请，审批队列和决策由后端分别鉴权。 */}
             <Route path="approvals" element={<ApprovalsPage />} />
             <Route path="mcp-activity" element={<RequirePlatformAdmin><McpActivityPage /></RequirePlatformAdmin>} />
             {/* 端点无状态化后会话维度视图已无数据源，旧链接重定向到按 Token 聚合的活动视图。 */}

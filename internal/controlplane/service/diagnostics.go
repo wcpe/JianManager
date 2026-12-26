@@ -80,12 +80,14 @@ type HTTPReachabilityResult struct {
 
 // NodePingResult 节点存活探测结果。
 type NodePingResult struct {
-	Alive     bool   `json:"alive"`
-	LatencyMs int64  `json:"latencyMs"`
-	Version   string `json:"version,omitempty"` // Worker 版本（存活时）
-	Os        string `json:"os,omitempty"`
-	Arch      string `json:"arch,omitempty"`
-	Error     string `json:"error,omitempty"`
+	Alive         bool                       `json:"alive"`
+	LatencyMs     int64                      `json:"latencyMs"`
+	Version       string                     `json:"version,omitempty"` // Worker 版本（存活时）
+	Os            string                     `json:"os,omitempty"`
+	Arch          string                     `json:"arch,omitempty"`
+	Error         string                     `json:"error,omitempty"`
+	LastHeartbeat *time.Time                 `json:"lastHeartbeat,omitempty"`
+	Management    *workerpb.WorkerManagement `json:"management,omitempty"`
 }
 
 // TestHTTPReachability 经出站客户端 GET 目标 URL，返回是否可达 + 状态码 + 往返耗时。
@@ -196,7 +198,7 @@ func isPublicAddr(addr netip.Addr) bool {
 
 // PingNode 经 gRPC 调用 Worker GetVersion 主动探活。
 // 节点不存在→ErrNodeNotFound；未连接/调用失败→返回 Alive=false（非 error，便于前端按结果显示离线）。
-func (s *DiagnosticsService) PingNode(ctx context.Context, nodeID uint) (*NodePingResult, error) {
+func (s *DiagnosticsService) PingNode(ctx context.Context, nodeID uint, includeManagement bool) (*NodePingResult, error) {
 	var n model.Node
 	if err := s.db.First(&n, nodeID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -204,17 +206,29 @@ func (s *DiagnosticsService) PingNode(ctx context.Context, nodeID uint) (*NodePi
 		}
 		return nil, err
 	}
+	// 心跳是上次上报的事实，不能因服务查询或本次 RPC 失败而抹去。
+	result := &NodePingResult{}
+	if includeManagement {
+		result.LastHeartbeat = n.LastHeartbeat
+	}
 	client, ok := s.pool.Get(n.UUID)
 	if !ok {
-		return &NodePingResult{Alive: false, Error: "节点未连接"}, nil
+		result.Error = "节点未连接"
+		return result, nil
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, nodePingTimeout)
 	defer cancel()
 	start := time.Now()
-	resp, err := client.Worker.GetVersion(reqCtx, &workerpb.GetVersionRequest{})
-	elapsed := time.Since(start).Milliseconds()
+	resp, err := client.Worker.GetVersion(reqCtx, &workerpb.GetVersionRequest{IncludeManagement: includeManagement})
+	result.LatencyMs = time.Since(start).Milliseconds()
 	if err != nil {
-		return &NodePingResult{Alive: false, LatencyMs: elapsed, Error: err.Error()}, nil
+		result.Error = err.Error()
+		return result, nil
 	}
-	return &NodePingResult{Alive: true, LatencyMs: elapsed, Version: resp.Version, Os: resp.Os, Arch: resp.Arch}, nil
+	result.Alive = true
+	result.Version, result.Os, result.Arch = resp.Version, resp.Os, resp.Arch
+	if includeManagement {
+		result.Management = resp.GetManagement()
+	}
+	return result, nil
 }

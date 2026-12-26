@@ -5,12 +5,15 @@ import (
 	"net/http"
 	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 	"gorm.io/gorm"
 
 	cpgrpc "github.com/wcpe/JianManager/internal/controlplane/grpc"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/proto/workerpb"
 )
 
 type roundTripperFunc func(*http.Request) (*http.Response, error)
@@ -136,7 +139,7 @@ func TestDiagnostics_TestHTTPReachability_NoProvider(t *testing.T) {
 func TestDiagnostics_PingNode_NotFound(t *testing.T) {
 	db := newDiagTestDB(t)
 	svc := NewDiagnosticsService(db, cpgrpc.NewClientPool())
-	_, err := svc.PingNode(context.Background(), 999999)
+	_, err := svc.PingNode(context.Background(), 999999, false)
 	require.ErrorIs(t, err, ErrNodeNotFound)
 }
 
@@ -146,8 +149,55 @@ func TestDiagnostics_PingNode_Offline(t *testing.T) {
 	node := &model.Node{Name: "diag-offline", Host: "127.0.0.1", GRPCPort: 1, WSPort: 2, Secret: "s", UUID: "diag-uuid-offline", Status: model.NodeStatusOnline}
 	require.NoError(t, db.Create(node).Error)
 	svc := NewDiagnosticsService(db, cpgrpc.NewClientPool())
-	res, err := svc.PingNode(context.Background(), node.ID)
+	res, err := svc.PingNode(context.Background(), node.ID, false)
 	require.NoError(t, err)
 	require.False(t, res.Alive)
 	require.NotEmpty(t, res.Error)
+}
+
+type diagnosticWorker struct {
+	workerpb.WorkerServiceClient
+	management *workerpb.WorkerManagement
+	requested  bool
+}
+
+func (w *diagnosticWorker) GetVersion(_ context.Context, req *workerpb.GetVersionRequest, _ ...grpc.CallOption) (*workerpb.GetVersionResponse, error) {
+	w.requested = req.GetIncludeManagement()
+	return &workerpb.GetVersionResponse{Version: "test", Management: w.management}, nil
+}
+
+func TestDiagnostics_PingNodeSeparatesHeartbeatAndManagement(t *testing.T) {
+	db := newDiagTestDB(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	node := &model.Node{Name: "diag-worker", UUID: "diag-worker", LastHeartbeat: &now, Status: model.NodeStatusOnline}
+	require.NoError(t, db.Create(node).Error)
+	pool := cpgrpc.NewClientPool()
+	svc := NewDiagnosticsService(db, pool)
+	disconnected, err := svc.PingNode(t.Context(), node.ID, true)
+	require.NoError(t, err)
+	require.False(t, disconnected.Alive)
+	require.Equal(t, now, *disconnected.LastHeartbeat)
+	worker := &diagnosticWorker{}
+	pool.SetWorkerClientForTest(node.UUID, worker)
+	for _, m := range []*workerpb.WorkerManagement{
+		nil, // 老版本 Worker 只有版本和心跳。
+		{Expected: "systemd", Unit: "example.service", Active: "failed", Source: "session", Check: "mismatch"},
+		{Expected: "systemd", Check: "unavailable"},
+		{Expected: "manual", Check: "manual"},
+		{Expected: "systemd", Active: "active", Check: "matched"},
+	} {
+		worker.management = m
+		res, err := svc.PingNode(t.Context(), node.ID, true)
+		require.NoError(t, err)
+		require.True(t, res.Alive)
+		require.True(t, worker.requested)
+		require.Empty(t, res.Error)
+		require.Equal(t, now, *res.LastHeartbeat)
+		require.Equal(t, m, res.Management)
+		basic, err := svc.PingNode(t.Context(), node.ID, false)
+		require.NoError(t, err)
+		require.False(t, worker.requested)
+		require.Nil(t, basic.Management)
+		require.Nil(t, basic.LastHeartbeat)
+	}
 }

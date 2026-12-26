@@ -6,6 +6,7 @@ import ApprovalsPage from './ApprovalsPage'
 import { ApprovalListView } from '@/components/views/approvals/ApprovalListView'
 import type { ApprovalTicketInfo } from '@/api/approvals'
 import api from '@/api/client'
+import { usePermissionsStore } from '@/stores/permissions'
 
 vi.mock('@/api/client', () => ({
   default: {
@@ -110,7 +111,9 @@ describe('ApprovalListView（DOM）', () => {
 
 describe('ApprovalsPage（DOM）', () => {
   beforeEach(() => {
+    window.history.replaceState({}, '', '/approvals')
     vi.clearAllMocks()
+    usePermissionsStore.setState({ isPlatformAdmin: true, loaded: true, nodes: new Set() })
   })
 
   it('「全部」按 status=all 下发，不再被后端当作一个不存在的状态而返回空列表', async () => {
@@ -166,5 +169,70 @@ describe('ApprovalsPage（DOM）', () => {
 
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(mockedApi.post).not.toHaveBeenCalled()
+  })
+
+  it('无审批权限仅查本人申请，使用票据号查询和二次确认撤回', async () => {
+    usePermissionsStore.setState({ isPlatformAdmin: false })
+    const user = userEvent.setup()
+    const row = ticket({ id: 51, applicantKind: 'agent' })
+    mockList([row])
+    renderWithProviders(<ApprovalsPage />)
+    await user.click(await screen.findByRole('button', { name: 'instance_stop' }))
+    expect(mockedApi.get).toHaveBeenCalledWith('/approvals/own', { params: { limit: 50 } })
+    expect(screen.queryByRole('button', { name: '批准' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '全部' })).toBeNull()
+    expect(screen.getByText(/申请已提交，操作尚未执行/)).toBeInTheDocument()
+    expect(screen.getByText(/ticketId 51 · requestId u-1/)).toBeInTheDocument()
+    expect(document.body).toHaveTextContent('approval_get({"id":51})')
+    expect(document.body).toHaveTextContent('approval_list({})')
+    expect(document.body).toHaveTextContent('approval_withdraw({"id":51})')
+    expect(document.body).toHaveTextContent('不会自动批准')
+    await user.click(screen.getByRole('button', { name: '撤回' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(mockedApi.post).not.toHaveBeenCalled()
+    const withdrawn = { ...row, status: 'withdrawn' as const }
+    mockedApi.post.mockResolvedValueOnce({ data: withdrawn })
+    mockList([withdrawn])
+    await user.click(within(dialog).getByRole('button', { name: '撤回' }))
+    expect(await screen.findByText(/票据 #51 已撤回/)).toBeInTheDocument()
+    expect(mockedApi.post).toHaveBeenCalledExactlyOnceWith('/approvals/own/51/withdraw')
+    expect(screen.queryByRole('button', { name: '撤回' })).toBeNull()
+    expect(mockedApi.get.mock.calls.every(([url]) => url === '/approvals/own')).toBe(true)
+  })
+
+  it.each([
+    [409, 'executing', '执行中'],
+    [410, 'expired', '已过期'],
+    [409, 'succeeded', '已成功'],
+    [409, 'failed', '执行失败'],
+  ] as const)('撤回遇到 %i 时读回本人票据并显示实际状态 %s', async (code, status, label) => {
+    const user = userEvent.setup()
+    const row = ticket({ id: 4, applicantKind: 'agent' })
+    mockList([row])
+    renderWithProviders(<ApprovalsPage />)
+    await screen.findByRole('button', { name: '批准' })
+    expect(screen.queryByRole('button', { name: '撤回' })).toBeNull()
+    await user.click(screen.getByRole('button', { name: '我的申请' }))
+    await user.click(await screen.findByRole('button', { name: '撤回' }))
+    const latest = { ...row, status }
+    mockedApi.post.mockRejectedValueOnce({ response: { status: code } })
+    mockedApi.get.mockResolvedValueOnce({ data: latest })
+    mockList([latest])
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '撤回' }))
+    expect(await screen.findByText(/不可撤回/)).toHaveTextContent(label)
+    expect(mockedApi.get).toHaveBeenCalledWith('/approvals/own/4')
+    expect(mockedApi.post).toHaveBeenCalledTimes(1)
+    expect(await screen.findByText(label)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '撤回' })).toBeNull()
+    expect(screen.queryByText(/操作尚未执行/)).toBeNull()
+  })
+
+  it('审批只读用户能看队列但没有决策或代撤入口', async () => {
+    usePermissionsStore.setState({ isPlatformAdmin: false, nodes: new Set(['approval.read']) })
+    mockList([ticket({ applicantUserId: 9 })])
+    renderWithProviders(<ApprovalsPage />)
+    await screen.findByText('instance_stop')
+    expect(mockedApi.get.mock.calls[0][0]).toBe('/approvals')
+    for (const name of ['批准', '驳回', '撤回']) expect(screen.queryByRole('button', { name })).toBeNull()
   })
 })
