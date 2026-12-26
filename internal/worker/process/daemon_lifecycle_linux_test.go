@@ -28,7 +28,7 @@ func TestDaemonRestartAfterReapedWrapperLinux(t *testing.T) {
 		WorkDir: dir, PIDDir: dir,
 	})
 	rec := waitPIDRecord(t, dir, id)
-	m := NewManager(dir)
+	m := newDaemonTestManager(t, dir)
 	m.SetMemGuard(MemGuardConfig{Disabled: true})
 	addInstance(m, id, StateRunning, false, 0, 0)
 	d := newDaemonStrategy(m, CommandSpec{UUID: id, WorkDir: dir, ProcessType: ProcessTypeDaemon, StartCommand: "echo started >> starts && read command"})
@@ -39,7 +39,6 @@ func TestDaemonRestartAfterReapedWrapperLinux(t *testing.T) {
 	t.Cleanup(func() {
 		_ = d.Stop()
 		_ = d.Close()
-		m.waitInstanceIndexIdle(3 * time.Second)
 	})
 	before, o, err := m.InspectLifecycle(id)
 	require.NoError(t, err)
@@ -76,7 +75,7 @@ func TestBrokenDaemonRecoversWithRealWorkerRegistrationLinux(t *testing.T) {
 	t.Setenv(daemon.EnvCgroupIsolation, "0")
 	const id = "recover"
 	register := func() *Manager {
-		m := NewManager(dir)
+		m := newDaemonTestManager(t, dir)
 		m.SetMemGuard(MemGuardConfig{Disabled: true})
 		require.NoError(t, m.Create(id, id, "echo launched >> launches && read command && exit 1", "stop", dir, nil, true, ProcessTypeDaemon, "", "", 0, 2))
 		t.Cleanup(func() {
@@ -86,7 +85,6 @@ func TestBrokenDaemonRecoversWithRealWorkerRegistrationLinux(t *testing.T) {
 			if inst, ok := m.GetInstance(id); ok && inst.strategy != nil {
 				_ = inst.strategy.Close()
 			}
-			m.waitInstanceIndexIdle(3 * time.Second)
 		})
 		return m
 	}

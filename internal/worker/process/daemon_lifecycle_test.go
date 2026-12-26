@@ -38,11 +38,18 @@ func (d *lifecycleDaemon) Start(context.Context) error {
 func (d *lifecycleDaemon) DisableAutoRestart() error { return nil }
 func (d *lifecycleDaemon) EnableAutoRestart() error  { return nil }
 
+// 先注册写盘收尾。后续登记的进程清理会先执行，随后等清单写完，再由测试框架移除目录。
+func newDaemonTestManager(t *testing.T, dir string) *Manager {
+	t.Helper()
+	m := NewManager(dir)
+	t.Cleanup(func() { m.waitInstanceIndexIdle(3 * time.Second) })
+	return m
+}
+
 func newLifecycleDaemon(t *testing.T) (*Manager, *lifecycleDaemon, *daemon.PIDFile, map[int]bool) {
 	t.Helper()
 	dir := t.TempDir()
-	m := NewManager(dir)
-	t.Cleanup(func() { m.waitInstanceIndexIdle(3 * time.Second) })
+	m := newDaemonTestManager(t, dir)
 	m.SetMemGuard(MemGuardConfig{Disabled: true})
 	addInstance(m, "test", StateRunning, true, 0, 0)
 	d := &lifecycleDaemon{daemonStrategy: newDaemonStrategy(m, CommandSpec{UUID: "test", WorkDir: dir, ProcessType: ProcessTypeDaemon}), stopErr: fmt.Errorf("停止 wrapper 进程树失败: %w", os.ErrProcessDone)}
@@ -230,7 +237,7 @@ func TestBrokenDaemonRestoresAfterWorkerRestart(t *testing.T) {
 				require.NoError(t, daemon.NewPIDFile(daemon.PIDFileName(dir, id)).ExitReceipt().WriteRecord(
 					daemon.PIDRecord{InstanceUUID: id, WrapperPID: 101, JavaPID: 102, WorkDir: dir, Generation: "previous"}))
 			}
-			m := NewManager(dir)
+			m := newDaemonTestManager(t, dir)
 			m.recoverPIDAlive = func(int) bool { return false }
 			require.NoError(t, m.Create(id, id, "run", "stop", dir, nil, true, ProcessTypeDaemon, "", "", 0, 0))
 			m.SetLaunchConfig(id, "run", "", "", nil, true)
@@ -339,7 +346,7 @@ func TestDaemonLifecycleRegistrationBeforeAdoption(t *testing.T) {
 	const id = "unadopted"
 	dir := t.TempDir()
 	pf := daemon.NewPIDFile(daemon.PIDFileName(dir, id))
-	m := NewManager(dir)
+	m := newDaemonTestManager(t, dir)
 	require.NoError(t, m.Create(id, id, "run", "stop", dir, nil, true, ProcessTypeDaemon, "", "", 0, 0))
 	require.Nil(t, m.GetAllInstanceStates()[0].Lifecycle)
 	require.NoError(t, pf.WriteRecord(daemon.PIDRecord{InstanceUUID: id, WrapperPID: os.Getpid(), JavaPID: os.Getpid() + 1, Generation: "prior", WorkDir: dir}))

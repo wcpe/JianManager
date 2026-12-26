@@ -65,8 +65,6 @@ func TestRV014PeriodicAdoptionIsolation(t *testing.T) {
 // 完整登记被收养后，下一次启动应重建策略并携带完整启动规格。
 func TestRV015AdoptedCompleteSpecRebuilt(t *testing.T) {
 	f := newAdoptFixture(t)
-	// 晚于下方的 Kill 清理执行，确保托管实例的异步清单写盘结束后再回收临时目录。
-	t.Cleanup(func() { f.m.waitInstanceIndexIdle(3 * time.Second) })
 	f.m.SetMemGuard(MemGuardConfig{Disabled: true})
 	workDir, err := filepath.EvalSymlinks(f.dir)
 	require.NoError(t, err)
