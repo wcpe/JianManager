@@ -14,7 +14,7 @@
 
 JianManager 是面向中小型游戏服务器运营团队的自托管管理平台：一个 Go 二进制内嵌完整 React 控制台，落地即用（零配置 SQLite 起步，生产可切 MySQL）；受管节点经**反向隧道只出站接入**——家用宽带 NAT、内网、云主机混合组网都不需要在节点侧开放任何入站端口。
 
-从「在面板上点一下搭出 Paper/Velocity 群组服」到「托管 JDK/Node.js 运行时、Bot 自动化、监控告警、备份、客户端整合包 OTA 分发」，覆盖游戏服日常运营的完整生命周期。
+从「在面板上点一下搭出 Paper/Velocity 群组服」到「托管 JDK、Go Bot 自动化、监控告警、备份、客户端整合包 OTA 分发」，覆盖游戏服日常运营的完整生命周期。
 
 ## ✨ 核心特性
 
@@ -39,14 +39,14 @@ JianManager 是面向中小型游戏服务器运营团队的自托管管理平�
 
 **运行时与资产**
 - **托管多 JDK**：foojay 多厂商多版本一键下载安装、自动扫描已装 JDK、实例级绑定
-- **Node.js 运行时与全局包**：节点级包管理器（npm/pnpm，多 registry / 镜像源），Bot 依赖装全局即用
+- **Go Bot 运行时**：Worker 直接管理 Go mcbot，通过本机 gRPC 编排 Bot
 - **制品缓存**：服务端核心 / 探针等制品节点级缓存，重复建服秒命中
 
 **可观测与运营**
 - **监控**：节点 / 实例 CPU · 内存 · TPS · MSPT 时序图表，进程级采集，探针（ServerProbe）深度指标
 - **告警与通知**：阈值告警 + Webhook；任务中心 + 站内信收敛全部长任务进度与终态
 - **日志与审计**：平台日志中心（API 错误自动落库可追查）、审计日志含失败操作与错误内容、操作名中英双语
-- **Bot 平台**：Mineflayer Bot 托管（follow / guard / patrol 行为引擎），bot-worker 运行时由面板自动下发自愈
+- **Bot 平台**：原生 Go mcbot 托管与场景编排
 - **客户端 OTA 分发**：整合包发布 / 分块上传 / Ed25519 签名 manifest / 防降级，玩家侧启动器增量更新
 
 **安全与体验**
@@ -84,6 +84,8 @@ chmod +x control-plane && ./control-plane
 ### 2. 添加节点（Worker）
 
 面板 **「节点 → 添加节点」** 会生成一条一键安装命令，到目标机粘贴执行即可：Worker 安装为系统服务、自动注册上线，并经反向隧道保持连接——**节点侧无需开放任何入站端口**，家用 NAT 后的机器也能直接接入。
+
+如需机器人，请在执行节点单独部署 Go `mcbot` 并配置 `bot_worker.binary`，详见 [部署指南](docs/DEPLOY.md#6-worker-node-配置)。客户端 `jm` 可直接下载，也可在操作机上执行 `npm install -g @jianmanager/jm`。
 
 ### 3. 开服
 
@@ -137,14 +139,14 @@ JM_SSH_HOST=5.6.7.8 JM_SSH_USER=deploy scripts/rollback-worker.sh <版本目录�
 <details>
 <summary><b>从源码构建</b></summary>
 
-需要 Go 1.26.2、Node.js 22（Bot Worker 与受管节点运行时要求 `>=22.13.0`）、pnpm（经 corepack）和 go-task：
+构建需要 Go 1.26.2、Node.js 22、pnpm（经 corepack）和 go-task。运行已构建的 Control Plane 和 Worker 不需要 Node.js。
 
 ```bash
 go install github.com/go-task/task/v3/cmd/task@latest
-task dist    # 前端 + Bot Worker + 全部内嵌资产 + Windows/Linux amd64 四个二进制 → dist/
+task dist    # 前端 + 全部内嵌资产 + Windows/Linux amd64 四个二进制 → dist/
 ```
 
-`task dist` 会把 Bot Worker 的生产构建归档内嵌进 Control Plane，并为所有 Go 产物注入同一版本。版本号由 Git tag 派生（`scripts/release-metadata.mjs`，源码不存版本号）：在 tag 上得到裸 `X.Y.Z`，tag 之后的提交得到 `X.Y.Z-dev+g<sha>`。
+`task dist` 打包内嵌前端的 Control Plane 和 Worker；另用 `make dist-jm` 构建 Go CLI，或 `make dist-jm-npm` 生成 npm 平台包。版本号统一由 `scripts/release-metadata.mjs` 从 Git tag 派生。
 </details>
 
 ## 🏗 架构
@@ -159,14 +161,14 @@ task dist    # 前端 + Bot Worker + 全部内嵌资产 + Windows/Linux amd64 �
  Worker Node（Go，×N）
      ├── 进程管理（direct / 守护进程 / Docker）
      ├── ServerProbe 探针桥（TPS/MSPT 等深度指标）
-     └── Bot Worker（Node.js 子进程，Mineflayer）
+     └── Go mcbot（本机 gRPC Unix socket）
 ```
 
 | 进程 | 语言 | 数量 | 职责 |
 |---|---|---|---|
 | Control Plane | Go | 1 | API、认证、调度、数据库、前端托管、制品分发 |
-| Worker Node | Go | N | 游戏服进程管理、终端、指标采集、文件操作 |
-| Bot Worker | Node.js | 按需 | Mineflayer 连接与行为引擎 |
+| Worker Node | Go | N | 游戏服进程管理、终端、指标采集、文件操作、Bot 编排 |
+| mcbot | Go | 按需 | 原生协议连接、Bot 行为与场景执行 |
 
 **端口**：对外仅需暴露面板 HTTP（默认 `8080`）与 CP gRPC（默认 `9100`，供节点出站连接）；Worker 不开放 CP 入站 gRPC，WS `9102` 仅供本机回环终端桥与本机探针使用。
 
@@ -202,15 +204,16 @@ task web:e2e    # Playwright 真浏览器整站 E2E（mock 模式）
 ```
 
 ```
-apps/                  # 可运行外壳：control-plane / worker / jmctl（Go）
-                       #             control-plane-web / ui-museum（React）/ bot-worker（Node.js）
+apps/                  # 可运行外壳：control-plane / worker / jm / jmctl（Go）
+                       #             control-plane-web / ui-museum（React）
 packages/              # 共享 JS 库：ui / devmock / tsconfig / eslint-config（pnpm workspace）
+                       #             jm-npm（Go jm 的 npm 分发壳，独立生成平台包）
 internal/              # Go 内部包（controlplane / worker / platform）
 proto/                 # gRPC Protobuf 定义
 docs/                  # 架构 / API / 部署 等全套文档
 ```
 
-CI 在 PR、master push 与正式 tag 上运行：前端 lint / vitest / 构建 / E2E，bot-worker 生产依赖审计 / typecheck / lint / build，Go 编译 / vet 与 Linux、Windows 双平台分片单测；`client-updater` 按 updater-core / wedge 矩阵并行执行 Gradle build（含单元测试与 jar）；独立 Qodana workflow 用 Community linter 扫描该 JVM 子项目（当前为信息性报告工件，不设阻断阈值，也不进入 release verify-ci）。发布 workflow 另以独立 metadata job 由 Git tag 派生版本并校验 Git ref 与 tag，同版本构建/内嵌 Bot Worker 和四个 Go 产物，再分别在 Linux / Windows 原生 runner 执行四项 `--version` smoke；全部通过后才创建 Release。
+CI 在 PR、master push 与正式 tag 上运行：前端 lint / vitest / 构建 / E2E，Go 编译 / vet 与 Linux、Windows 双平台分片单测；`client-updater` 按 updater-core / wedge 矩阵并行执行 Gradle build（含单元测试与 jar）；独立 Qodana workflow 用 Community linter 扫描该 JVM 子项目（当前为信息性报告工件，不设阻断阈值，也不进入 release verify-ci）。发布 workflow 另以独立 metadata job 由 Git tag 派生版本并校验 Git ref 与 tag，构建 Go 产物并执行 Linux / Windows 原生 runner 的版本 smoke；全部通过后才创建 Release，jm 另可按需发布 npm 平台分包。
 
 版本规则：正式 Git tag / Release 为 `vX.Y.Z`，二进制内部版本为裸 `X.Y.Z`；开发构建为 `X.Y.Z-dev+g<sha>`，均由 Git tag 派生，无人工维护的版本号。提交信息遵循 Conventional Commits（中文描述），详见 [docs/CONVENTIONS.md](docs/CONVENTIONS.md)。
 

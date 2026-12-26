@@ -23,26 +23,25 @@ RUN mkdir -p internal/worker/embed/cfr; \
 
 RUN CGO_ENABLED=0 GOOS=linux go build -o worker ./apps/worker
 
-FROM node:22-alpine AS botdeps
-WORKDIR /app
-COPY apps/bot-worker/package.json apps/bot-worker/package-lock.json ./
-RUN npm ci --omit=dev
+# 默认随镜像提供 Linux amd64 mcbot，保证官方 Compose 的原生 Bot 路径开箱可用。
+# 其它架构或自建版本可通过 MCBOT_URL / MCBOT_SHA256 覆盖发布资产。
+ARG MCBOT_URL=https://github.com/wcpe/mcbot/releases/download/v0.17.0/mcbot-linux-amd64
+ARG MCBOT_SHA256=9bf7280e5927cfe08ede7c0ac4e649ca7c81ff0af8bfdcfbd6ee4965cac1432c
+RUN wget -q -O /tmp/mcbot "${MCBOT_URL}" \
+    && echo "${MCBOT_SHA256}  /tmp/mcbot" | sha256sum -c - \
+    && chmod 0755 /tmp/mcbot
 
-# alpine 3.21：主仓 nodejs=22.23.x（>= bot-worker 要求 22.13），musl 原生可执行。
-# 3.20 仅有 nodejs 20.x，且 data 目录 glibc 官方 Node 在 Alpine 上无法 exec（fcntl64）。
 FROM alpine:3.21
-RUN apk --no-cache add ca-certificates openjdk21-jre nodejs \
-	&& node -v \
+RUN apk --no-cache add ca-certificates openjdk21-jre \
 	&& java -version
 
 WORKDIR /app
 COPY --from=builder /app/worker .
 COPY --from=builder /app/configs/worker.yml ./configs/
-COPY --from=botdeps /app/node_modules /opt/jianmanager/bot-worker-node_modules
-COPY scripts/worker-entrypoint.sh /usr/local/bin/worker-entrypoint
+COPY --from=builder /tmp/mcbot ./mcbot
 RUN mkdir -p /app/servers
-RUN chmod 755 /usr/local/bin/worker-entrypoint
 
 EXPOSE 9101 9102
 
-ENTRYPOINT ["/usr/local/bin/worker-entrypoint"]
+ENTRYPOINT ["/app/worker"]
+CMD ["configs/worker.yml"]

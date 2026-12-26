@@ -1,6 +1,8 @@
 # FR-306 / FR-307: 节点包管理器 + 多 registry 配置 + 全局包可视化管理
 
-> 状态：草拟　·　关联 PRD：FR-306（本 FR，地基）/ FR-307（依赖 306）　·　分支：feature/fr-306-node-pkg-mgmt
+> 状态：已废弃（ADR-120）　·　关联 PRD：FR-306（本 FR，地基）/ FR-307（依赖 306）　·　分支：feature/fr-306-node-pkg-mgmt
+>
+> **退役说明（2026-12-25）**：本文件仅保留节点 Node.js 包管理的历史设计与验收记录，不是当前实现契约。ADR-120 已统一使用 Go `mcbot`，节点不再安装 Node.js、配置 npm/pnpm/yarn 或管理 Mineflayer 包；`jm` 的 npm 分发是客户端二进制分发渠道，与本文件的节点包管理无关。当前 Bot 部署契约见 [ADR-120](../../adr/120-native-bot-worker.md)。
 > 波1 只实现 FR-306；FR-307 依赖 FR-306 落 dev 后并行开（波2，与 FR-308 同批）。本 spec 一份覆盖两条。
 
 ## 1. 背景与目标

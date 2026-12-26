@@ -295,6 +295,42 @@ func TestBotStressSessionScenario_CreateDetailAndValidationError(t *testing.T) {
 	})
 }
 
+func TestBotStressSessionScenario_CreateInitializesV2AndReportAfterStop(t *testing.T) {
+	db, _, _, ctx := setupBotLoadHTTP(t, 10)
+	created := makeRequest(ctx.router, http.MethodPost, "/api/v1/bots/stress-sessions", map[string]any{
+		"instanceId": ctx.instanceID,
+		"count":      2,
+		"namePrefix": "v2-report",
+		"config":     map[string]any{"server": "127.0.0.1", "port": 25565, "auth": "offline"},
+		"scenario":   validBotLoadScenarioSource(),
+	}, ctx.token)
+	require.Equalf(t, http.StatusCreated, created.Code, "创建 V2 场景会话失败: %s", created.Body.String())
+	body := parseJSON(t, created)
+	require.Equal(t, float64(2), body["schemaVersion"])
+	require.Equal(t, "pending", body["runState"])
+	require.NotNil(t, body["loadProfile"])
+	require.NotNil(t, body["thresholds"])
+	sessionID := uint(body["id"].(float64))
+
+	stopped := makeRequest(ctx.router, http.MethodPost, "/api/v1/bots/stress-sessions/"+itoa(sessionID)+"/stop",
+		map[string]any{"reason": "验收结束"}, ctx.token)
+	require.Equalf(t, http.StatusAccepted, stopped.Code, "停止未启动 V2 会话失败: %s", stopped.Body.String())
+
+	var session model.BotStressSession
+	require.NoError(t, db.First(&session, sessionID).Error)
+	require.Equal(t, 2, session.SchemaVersion)
+	require.NotNil(t, session.RunState)
+	require.Equal(t, model.BotLoadRunCancelled, *session.RunState)
+	require.Equal(t, model.BotStressSessionStopped, session.Status)
+
+	report := makeRequest(ctx.router, http.MethodGet, "/api/v1/bots/stress-sessions/"+itoa(sessionID)+"/report?format=json", nil, ctx.token)
+	require.Equalf(t, http.StatusOK, report.Code, "V2 终态报告导出失败: %s", report.Body.String())
+	rep := parseJSON(t, report)
+	run := rep["run"].(map[string]any)
+	require.Equal(t, float64(2), run["schemaVersion"])
+	require.Equal(t, "cancelled", run["runState"])
+}
+
 func TestBotStressSessionScenario_CreateUnknownFieldReturns422WithoutSideEffects(t *testing.T) {
 	tests := []struct {
 		name     string

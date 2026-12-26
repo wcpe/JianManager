@@ -1,4 +1,4 @@
-//  构建期依赖与许可证扫描：覆盖 Web、Bot Worker、Go 与客户端更新器，
+//  构建期依赖与许可证扫描：覆盖 Web、Go 与客户端更新器，
 // 产出 apps/control-plane-web/public/licenses.json 供前端 /licenses 页读取。**构建期生成、不手维护**。
 //
 // 用法：node scripts/gen-licenses.mjs            （由 Makefile `gen-licenses` 调用，build 前置）
@@ -20,10 +20,9 @@ const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = resolve(SCRIPT_DIR, '..')
 //  前端迁 apps/control-plane-web（pnpm workspace，锁文件在仓库根 pnpm-lock.yaml）。
 const WEB_DIR = join(REPO_ROOT, 'apps', 'control-plane-web')
-const BOT_DIR = join(REPO_ROOT, 'apps', 'bot-worker')
 const CLIENT_UPDATER_DIR = join(REPO_ROOT, 'client-updater')
 const OUT_FILE = join(WEB_DIR, 'public', 'licenses.json')
-const REQUIRED_SCOPES = ['web', 'bot-worker', 'go', 'client-updater']
+const REQUIRED_SCOPES = ['web', 'go', 'client-updater']
 
 const MAX_BUFFER = 128 * 1024 * 1024
 const MAX_LICENSE_TEXT = 64 * 1024
@@ -33,8 +32,6 @@ const FORCE = process.argv.includes('--force') || process.env.LICENSES_FORCE ===
 const DEPENDENCY_INPUT_FILES = [
   join(WEB_DIR, 'package.json'),
   join(REPO_ROOT, 'pnpm-lock.yaml'),
-  join(BOT_DIR, 'package.json'),
-  join(BOT_DIR, 'package-lock.json'),
   join(REPO_ROOT, 'go.mod'),
   join(REPO_ROOT, 'go.sum'),
   join(CLIENT_UPDATER_DIR, 'settings.gradle.kts'),
@@ -155,7 +152,7 @@ function normLicense(lic) {
   return String(lic || 'Unknown')
 }
 
-// ─────────────────────────── npm（web / bot-worker） ───────────────────────────
+// ─────────────────────────── npm（web） ───────────────────────────
 
 /** 跑一次 license-checker，返回 { "name@version": meta } 映射；失败抛出。 */
 function runLicenseChecker(targetDir, mode /* 'production' | 'development' */) {
@@ -167,7 +164,7 @@ function runLicenseChecker(targetDir, mode /* 'production' | 'development' */) {
   return JSON.parse(out.slice(start, end + 1))
 }
 
-/** 扫一个 npm 源（web/bot-worker），返回依赖数组。 */
+/** 扫一个 npm 源，返回依赖数组。 */
 function scanNpm(scope, dir) {
   if (!existsSync(join(dir, 'node_modules'))) {
     console.warn(`[gen-licenses] 跳过 ${scope}：未安装依赖（${join(dir, 'node_modules')} 不存在）`)
@@ -457,7 +454,6 @@ function main() {
 
   const deps = [
     ...scanNpm('web', WEB_DIR),
-    ...scanNpm('bot-worker', BOT_DIR),
     ...scanGo(),
     ...scanGradle('client-updater', CLIENT_UPDATER_DIR, ':updater-core', 'runtimeClasspath'),
   ]

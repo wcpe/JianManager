@@ -1,9 +1,11 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -14,6 +16,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/proto/botworkerpb"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
 
@@ -46,7 +49,7 @@ func newBotActionResultHarness(t *testing.T) *botActionResultHarness {
 	require.NoError(t, db.AutoMigrate(
 		&model.Node{}, &model.Instance{}, &model.BotStressSession{},
 		&model.BotLoadBatch{}, &model.Bot{}, &model.BotLoadActionResult{},
-		&model.BotLoadCommandCheckpoint{},
+		&model.BotLoadCommandCheckpoint{}, &model.BotLoadRunEvent{},
 	))
 	node := &model.Node{UUID: "node-action", Name: "动作节点", Host: "127.0.0.1", Secret: "secret"}
 	require.NoError(t, db.Create(node).Error)
@@ -130,6 +133,7 @@ func TestActionResultService_SyncsCommandCheckpointOnTerminal(t *testing.T) {
 	evt := h.event("succeeded")
 	evt.StepId = commandScheduleDefaultStepID
 	evt.ActionRunId = actionRunID
+	evt.ResultJson = `{"plannedAtUnixMs":5000,"sentAtUnixMs":5300}`
 	res, err := h.service.Ingest(context.Background(), h.node.ID, h.session.UUID, evt)
 	require.NoError(t, err)
 	require.Equal(t, ActionResultApplied, res.Decision, res.Diagnostic)
@@ -138,6 +142,9 @@ func TestActionResultService_SyncsCommandCheckpointOnTerminal(t *testing.T) {
 	require.NoError(t, h.db.Where("action_run_id = ?", actionRunID).First(&ck).Error)
 	require.Equal(t, model.BotLoadCommandCheckpointSent, ck.Status)
 	require.NotNil(t, ck.SentAtUnixMs)
+	require.EqualValues(t, 5300, *ck.SentAtUnixMs)
+	require.NotNil(t, ck.PlannedAtUnixMs)
+	require.EqualValues(t, 5000, *ck.PlannedAtUnixMs)
 }
 
 func TestActionResultService_FirstTerminalWinsAndLateEventsAreIdempotent(t *testing.T) {
@@ -185,6 +192,26 @@ func TestActionResultService_AcceptsAttackAssertionUnmet(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, ActionResultApplied, result.Decision)
 	require.Equal(t, ActionErrorAttackAssertionUnmet, h.reload(t).ErrorCode)
+}
+
+func TestActionResultService_AcceptsEveryProtoActionErrorCode(t *testing.T) {
+	for protoName := range botworkerpb.ActionErrorCode_value {
+		if protoName == "ACTION_ERROR_CODE_UNSPECIFIED" {
+			continue
+		}
+		code := strings.TrimPrefix(protoName, "ACTION_ERROR_CODE_")
+		t.Run(code, func(t *testing.T) {
+			h := newBotActionResultHarness(t)
+			event := h.event("failed")
+			event.ErrorCode = code
+			event.Message = "冻结错误码回归"
+
+			result, err := h.service.Ingest(context.Background(), h.node.ID, h.session.UUID, event)
+			require.NoError(t, err)
+			require.Equal(t, ActionResultApplied, result.Decision, result.Diagnostic)
+			require.Equal(t, code, h.reload(t).ErrorCode)
+		})
+	}
 }
 
 func TestActionResultService_TruncatesResultJSONWithRecognizableMetadata(t *testing.T) {
@@ -265,6 +292,29 @@ func TestBotFleetRuntimeCoordinator_HandsActionEventToResultService(t *testing.T
 	require.Equal(t, model.BotLoadActionRunning, h.reload(t).Status)
 }
 
+func TestBotFleetRuntimeCoordinator_LogsDroppedActionEventDiagnostics(t *testing.T) {
+	h := newBotActionResultHarness(t)
+	coordinator := NewBotFleetRuntimeCoordinator(NewBotFleetRuntimeService(h.db, botFleetTestClock{now: h.now}), &botFleetFakeClient{}, nil)
+	coordinator.SetActionEventHandler(h.service)
+
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	event := h.event("failed")
+	event.ErrorCode = "UNKNOWN_ERROR" // 触发 invalid 决策，验证诊断落日志。
+	wrapped := &workerpb.BotFleetEvent{Event: &workerpb.BotFleetEvent_ActionEvent{ActionEvent: event}}
+	result, err := coordinator.HandleEvent(context.Background(), h.node.ID, h.node.UUID, h.session.UUID, wrapped)
+	require.NoError(t, err)
+	require.Equal(t, BotFleetRuntimeIgnoredActionEvent, result.Decision)
+
+	output := logs.String()
+	require.Contains(t, output, "Bot 动作事件已丢弃")
+	require.Contains(t, output, event.ActionRunId)
+	require.Contains(t, output, "UNKNOWN")
+}
+
 func TestActionResultService_TerminalIdentityConflictsDoNotMutateRunningAction(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -336,4 +386,66 @@ func ingestAction(t *testing.T, h *botActionResultHarness, event *workerpb.BotAc
 	t.Helper()
 	_, err := h.service.Ingest(context.Background(), h.node.ID, h.session.UUID, event)
 	return err
+}
+
+func TestActionResultService_ScenarioCompleteRecordsEventWithoutPollutingActionLedger(t *testing.T) {
+	h := newBotActionResultHarness(t)
+	event := h.event("succeeded")
+	event.StepId = ScenarioCompleteStepID
+	event.ActionRunId = "00000000-0000-4000-8000-0000000003c1"
+	event.ResultJson = `{"completed":true,"steps":4}`
+
+	first, err := h.service.Ingest(context.Background(), h.node.ID, h.session.UUID, event)
+	require.NoError(t, err)
+	require.Equal(t, ActionResultApplied, first.Decision, first.Diagnostic)
+
+	var actionCount int64
+	require.NoError(t, h.db.Model(&model.BotLoadActionResult{}).Count(&actionCount).Error)
+	require.Zero(t, actionCount, "场景完成合成事件不得写入动作账本")
+
+	var events []model.BotLoadRunEvent
+	require.NoError(t, h.db.Where("stress_session_id = ? AND action_run_id = ?", h.session.ID, event.ActionRunId).Find(&events).Error)
+	require.Len(t, events, 1)
+	require.Equal(t, model.BotLoadRunEventScenarioAction, events[0].Type)
+	require.NotNil(t, events[0].StepID)
+	require.Equal(t, ScenarioCompleteStepID, *events[0].StepID)
+	var payload map[string]any
+	require.NoError(t, json.Unmarshal([]byte(events[0].PayloadJSON), &payload))
+	require.Equal(t, "succeeded", payload["status"])
+	require.Equal(t, "scenario_complete", payload["actionType"])
+	require.NotNil(t, payload["result"])
+
+	duplicate, err := h.service.Ingest(context.Background(), h.node.ID, h.session.UUID, event)
+	require.NoError(t, err)
+	require.Equal(t, ActionResultIgnoredDuplicate, duplicate.Decision)
+	require.NoError(t, h.db.Model(&model.BotLoadRunEvent{}).
+		Where("stress_session_id = ? AND action_run_id = ?", h.session.ID, event.ActionRunId).Count(&actionCount).Error)
+	require.Equal(t, int64(1), actionCount)
+}
+
+func TestActionResultService_ScenarioCompleteFailureKeepsCodeMessageAndResult(t *testing.T) {
+	h := newBotActionResultHarness(t)
+	event := h.event("failed")
+	event.StepId = ScenarioCompleteStepID
+	event.ActionRunId = "00000000-0000-4000-8000-0000000003c2"
+	event.ErrorCode = ActionErrorTargetNotFound
+	event.Message = "场景第 3 步失败"
+	event.ResultJson = `{"failedStepId":"find-entity"}`
+
+	result, err := h.service.Ingest(context.Background(), h.node.ID, h.session.UUID, event)
+	require.NoError(t, err)
+	require.Equal(t, ActionResultApplied, result.Decision, result.Diagnostic)
+	var stored model.BotLoadRunEvent
+	require.NoError(t, h.db.Where("action_run_id = ?", event.ActionRunId).First(&stored).Error)
+	var payload map[string]any
+	require.NoError(t, json.Unmarshal([]byte(stored.PayloadJSON), &payload))
+	require.Equal(t, "failed", payload["status"])
+	require.Equal(t, ActionErrorTargetNotFound, payload["errorCode"])
+	require.Equal(t, "场景第 3 步失败", payload["message"])
+	require.NotNil(t, payload["result"])
+
+	projection := NewBotLoadProjectionService(h.db)
+	failures, err := projection.ListFailures(context.Background(), h.session.ID, ListFailuresQuery{})
+	require.NoError(t, err)
+	require.Zero(t, failures.Total, "场景完成 sentinel 不得作为普通失败返回")
 }

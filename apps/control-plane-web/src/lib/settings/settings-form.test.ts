@@ -167,7 +167,7 @@ describe('keyCategory（github.token 归网络类，与出站代理同面板）'
 
 // 后端 settings.go 的 editable 数组是「界面上应当可编辑」的真源，这里把契约钉住。
 // 曾出现：运行时策略类新键未同步 keyCategory 的前缀族，兜底落进 security，
-// 而 security 分区只渲染只读行 —— 23 个可编辑键在界面上完全不可见（含 runtime.mirror.nodejs、
+// 而 security 分区只渲染只读行 —— 23 个可编辑键在界面上完全不可见（含
 // health.*、snapshot.*、quota.*、instance_reverse_reconcile.*、bot_reclaim.*、crash.*）。
 describe('keyCategory 与后端可编辑键的契约', () => {
   // 敏感项走专用构造器（proxyURLItem / inviteSMTPPasswordItem / githubTokenItem），
@@ -225,7 +225,7 @@ describe('keyCategory 与后端可编辑键的契约', () => {
     expect(keyCategory('instance_reverse_reconcile.grace_period')).toBe('policy')
     expect(keyCategory('bot_reclaim.auto_reclaim')).toBe('policy')
     expect(keyCategory('snapshot.retention_days')).toBe('backup')
-    expect(keyCategory('runtime.mirror.nodejs')).toBe('runtime')
+    expect(keyCategory('jdk.mirror.temurin')).toBe('runtime')
     // 凭证与审批有效期（可编辑）归运行策略，不落进只读的 security
     expect(keyCategory('oauth.auth_code_ttl')).toBe('policy')
     expect(keyCategory('oauth.access_token_ttl')).toBe('policy')

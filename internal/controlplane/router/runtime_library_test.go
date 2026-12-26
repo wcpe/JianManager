@@ -97,7 +97,8 @@ func TestRuntimeScanEndpoint(t *testing.T) {
 	node := createTestNode(t, db)
 	fake := &fakeRuntimeScanWorker{candidates: []*workerpb.RuntimeCandidate{
 		{Type: "jdk", Vendor: "Temurin", Version: "21.0.4+9", MajorVersion: 21, Arch: "x64", Path: "/usr/lib/jvm/temurin-21"},
-		{Type: "nodejs", Vendor: "Node.js", Version: "22.17.0", MajorVersion: 22, Arch: "x64", Path: "/usr/local/bin/node"},
+		{Type: "jdk", Vendor: "Zulu", Version: "17.0.12", MajorVersion: 17, Arch: "x64", Path: "/opt/jdks/zulu-17"},
+		{Type: "nodejs", Path: "legacy"},
 	}}
 	pool.SetWorkerClientForTest(node.UUID, fake)
 
@@ -109,11 +110,11 @@ func TestRuntimeScanEndpoint(t *testing.T) {
 	require.NoError(t, db.Create(&model.NodeJDK{NodeID: node.ID, Vendor: "Temurin", MajorVersion: 21, Version: "21.0.4+9", Arch: "x64", Path: "/usr/lib/jvm/temurin-21"}).Error)
 
 	scanResp := makeRequest(r, http.MethodPost, fmt.Sprintf("/api/v1/nodes/%d/runtimes/scan", node.ID), map[string]any{
-		"types": []string{"jdk", "nodejs"},
+		"types": []string{"jdk"},
 	}, adminToken)
 	require.Equal(t, http.StatusOK, scanResp.Code, scanResp.Body.String())
 	require.NotNil(t, fake.scanReq)
-	require.Equal(t, []string{"jdk", "nodejs"}, fake.scanReq.Types)
+	require.Equal(t, []string{"jdk"}, fake.scanReq.Types)
 
 	var scanBody struct {
 		Candidates []struct {
@@ -131,11 +132,12 @@ func TestRuntimeScanEndpoint(t *testing.T) {
 		byPath[c.Path] = c.AlreadyRegistered
 	}
 	require.True(t, byPath["/usr/lib/jvm/temurin-21"], "已在库路径应补标 alreadyRegistered")
-	require.False(t, byPath["/usr/local/bin/node"])
+	require.Contains(t, byPath, "/opt/jdks/zulu-17")
+	require.False(t, byPath["/opt/jdks/zulu-17"])
 
 	// 未知扫描类型 422。
 	badType := makeRequest(r, http.MethodPost, fmt.Sprintf("/api/v1/nodes/%d/runtimes/scan", node.ID), map[string]any{
-		"types": []string{"ruby"},
+		"types": []string{"nodejs"},
 	}, adminToken)
 	require.Equal(t, http.StatusUnprocessableEntity, badType.Code, badType.Body.String())
 
@@ -167,24 +169,11 @@ func TestRuntimeRegisterListDelete(t *testing.T) {
 	require.NoError(t, db.Model(&model.NodeJDK{}).Where("node_id = ? AND path = ?", node.ID, "/opt/jdks/temurin-21").Count(&jdkCount).Error)
 	require.Equal(t, int64(1), jdkCount)
 
-	// 登记 type=nodejs：落新表 node_runtimes。
+	// 不允许再登记旧运行时，避免向已退役的管理链路写入。
 	nodeResp := makeRequest(r, http.MethodPost, fmt.Sprintf("/api/v1/nodes/%d/runtimes", node.ID), map[string]any{
 		"type": "nodejs", "name": "Node.js 22", "majorVersion": 22, "version": "22.17.0", "arch": "x64", "path": "/usr/local/bin/node",
 	}, adminToken)
-	require.Equal(t, http.StatusCreated, nodeResp.Code, nodeResp.Body.String())
-	var created runtimeViewRow
-	require.NoError(t, json.Unmarshal(nodeResp.Body.Bytes(), &created))
-	require.Equal(t, "nodejs", created.Type)
-	require.Equal(t, node.ID, created.NodeID)
-	var rtCount int64
-	require.NoError(t, db.Model(&model.NodeRuntime{}).Where("node_id = ? AND type = ? AND path = ?", node.ID, "nodejs", "/usr/local/bin/node").Count(&rtCount).Error)
-	require.Equal(t, int64(1), rtCount)
-
-	// 同 (node,type,path) 重复登记拒绝。
-	dup := makeRequest(r, http.MethodPost, fmt.Sprintf("/api/v1/nodes/%d/runtimes", node.ID), map[string]any{
-		"type": "nodejs", "name": "Node.js 22", "majorVersion": 22, "version": "22.17.0", "arch": "x64", "path": "/usr/local/bin/node",
-	}, adminToken)
-	require.Equal(t, http.StatusUnprocessableEntity, dup.Code, dup.Body.String())
+	require.Equal(t, http.StatusUnprocessableEntity, nodeResp.Code, nodeResp.Body.String())
 
 	// 未知类型 422。
 	badType := makeRequest(r, http.MethodPost, fmt.Sprintf("/api/v1/nodes/%d/runtimes", node.ID), map[string]any{
@@ -192,27 +181,18 @@ func TestRuntimeRegisterListDelete(t *testing.T) {
 	}, adminToken)
 	require.Equal(t, http.StatusUnprocessableEntity, badType.Code, badType.Body.String())
 
-	// 统一视图：node_jdks(type=jdk) + node_runtimes 读侧拼装。
+	// 当前节点运行时库只列出 JDK。
 	listResp := makeRequest(r, http.MethodGet, fmt.Sprintf("/api/v1/nodes/%d/runtimes", node.ID), nil, adminToken)
 	require.Equal(t, http.StatusOK, listResp.Code, listResp.Body.String())
 	var rows []runtimeViewRow
 	require.NoError(t, json.Unmarshal(listResp.Body.Bytes(), &rows))
-	require.Len(t, rows, 2)
+	require.Len(t, rows, 1)
 	types := map[string]runtimeViewRow{}
 	for _, row := range rows {
 		types[row.Type] = row
 	}
 	require.Equal(t, "Temurin", types["jdk"].Name)
 	require.Equal(t, 21, types["jdk"].MajorVersion)
-	require.Equal(t, "Node.js 22", types["nodejs"].Name)
-	require.Equal(t, "/usr/local/bin/node", types["nodejs"].Path)
-
-	// 删除 nodejs 登记（外部登记只删记录）。
-	delResp := makeRequest(r, http.MethodDelete, fmt.Sprintf("/api/v1/nodes/%d/runtimes/%d?type=nodejs", node.ID, created.ID), nil, adminToken)
-	require.Equal(t, http.StatusOK, delResp.Code, delResp.Body.String())
-	require.NoError(t, db.Model(&model.NodeRuntime{}).Where("node_id = ?", node.ID).Count(&rtCount).Error)
-	require.Equal(t, int64(0), rtCount)
-
 	// 删除 type=jdk 走现有 JDK 删除链路。
 	jdkRow := types["jdk"]
 	delJDK := makeRequest(r, http.MethodDelete, fmt.Sprintf("/api/v1/nodes/%d/runtimes/%d?type=jdk", node.ID, jdkRow.ID), nil, adminToken)
@@ -221,15 +201,15 @@ func TestRuntimeRegisterListDelete(t *testing.T) {
 	require.Equal(t, int64(0), jdkCount)
 
 	// 缺 type 的删除 400。
-	noType := makeRequest(r, http.MethodDelete, fmt.Sprintf("/api/v1/nodes/%d/runtimes/%d", node.ID, created.ID), nil, adminToken)
+	noType := makeRequest(r, http.MethodDelete, fmt.Sprintf("/api/v1/nodes/%d/runtimes/%d", node.ID, jdkRow.ID), nil, adminToken)
 	require.Equal(t, http.StatusBadRequest, noType.Code)
 
 	// 登记/删除写审计。
 	var regAudits, delAudits int64
 	require.NoError(t, db.Model(&model.AuditLog{}).Where("action = ?", "node.runtime.register").Count(&regAudits).Error)
 	require.NoError(t, db.Model(&model.AuditLog{}).Where("action = ?", "node.runtime.delete").Count(&delAudits).Error)
-	require.GreaterOrEqual(t, regAudits, int64(2))
-	require.GreaterOrEqual(t, delAudits, int64(2))
+	require.EqualValues(t, 1, regAudits)
+	require.EqualValues(t, 1, delAudits)
 }
 
 // TestJDKInUseDeleteBlocked 删除被实例占用的 JDK（经统一运行时端点）仍被 409 拦截。
@@ -270,8 +250,8 @@ func TestRuntimeLibrary_Probe(t *testing.T) {
 		probeResp: &workerpb.ProbeRuntimeResponse{
 			Valid: true,
 			Candidate: &workerpb.RuntimeCandidate{
-				Type: "nodejs", Vendor: "Node.js", Version: "22.17.0",
-				MajorVersion: 22, Arch: "x64", Path: "/opt/my-node/bin/node",
+				Type: "jdk", Vendor: "Temurin", Version: "21.0.4",
+				MajorVersion: 21, Arch: "x64", Path: "/opt/my-jdk",
 			},
 		},
 	}
@@ -279,18 +259,18 @@ func TestRuntimeLibrary_Probe(t *testing.T) {
 
 	// 非平台管理员 403。
 	forbidden := makeRequest(r, http.MethodPost, fmt.Sprintf("/api/v1/nodes/%d/runtimes/probe", node.ID), map[string]any{
-		"type": "nodejs", "path": "/opt/my-node",
+		"type": "jdk", "path": "/opt/my-jdk",
 	}, memberToken)
 	require.Equal(t, http.StatusForbidden, forbidden.Code)
 
 	// 探测成功：200 + valid + candidate。
 	resp := makeRequest(r, http.MethodPost, fmt.Sprintf("/api/v1/nodes/%d/runtimes/probe", node.ID), map[string]any{
-		"type": "nodejs", "path": "/opt/my-node",
+		"type": "jdk", "path": "/opt/my-jdk",
 	}, adminToken)
 	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
 	require.NotNil(t, fake.probeReq, "应向 Worker 下发探测")
-	require.Equal(t, "nodejs", fake.probeReq.Type)
-	require.Equal(t, "/opt/my-node", fake.probeReq.Path)
+	require.Equal(t, "jdk", fake.probeReq.Type)
+	require.Equal(t, "/opt/my-jdk", fake.probeReq.Path)
 
 	var okBody struct {
 		Valid     bool `json:"valid"`
@@ -303,13 +283,13 @@ func TestRuntimeLibrary_Probe(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &okBody))
 	require.True(t, okBody.Valid)
-	require.Equal(t, "22.17.0", okBody.Candidate.Version)
-	require.Equal(t, "/opt/my-node/bin/node", okBody.Candidate.Path)
+	require.Equal(t, "21.0.4", okBody.Candidate.Version)
+	require.Equal(t, "/opt/my-jdk", okBody.Candidate.Path)
 
 	// 路径不对：**200** + valid=false + error 文案（不是 4xx/5xx）。
-	fake.probeResp = &workerpb.ProbeRuntimeResponse{Valid: false, Error: "该路径不是有效的 Node.js"}
+	fake.probeResp = &workerpb.ProbeRuntimeResponse{Valid: false, Error: "该路径不是有效的 JDK"}
 	bad := makeRequest(r, http.MethodPost, fmt.Sprintf("/api/v1/nodes/%d/runtimes/probe", node.ID), map[string]any{
-		"type": "nodejs", "path": "/nonexistent",
+		"type": "jdk", "path": "/nonexistent",
 	}, adminToken)
 	require.Equal(t, http.StatusOK, bad.Code, "输错路径应当是可展示的业务结果，而非服务错误: %s", bad.Body.String())
 	var badBody struct {
@@ -328,7 +308,7 @@ func TestRuntimeLibrary_Probe(t *testing.T) {
 
 	// 纯空白路径应直接 400，不得穿透为 502。
 	blank := makeRequest(r, http.MethodPost, fmt.Sprintf("/api/v1/nodes/%d/runtimes/probe", node.ID), map[string]any{
-		"type": "nodejs", "path": "   ",
+		"type": "jdk", "path": "   ",
 	}, adminToken)
 	require.Equal(t, http.StatusBadRequest, blank.Code, blank.Body.String())
 }

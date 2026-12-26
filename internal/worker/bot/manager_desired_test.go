@@ -8,8 +8,19 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// rememberDesiredRunning 为重放测试构造已全部准入的期望状态。
+func (m *Manager) rememberDesiredRunning(configs []BotConfig) {
+	results := make([]BotItemResult, len(configs))
+	for i, cfg := range configs {
+		results[i] = BotItemResult{BotID: cfg.ID, Accepted: true}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.rememberDesiredRunningLocked(configs, results)
+}
+
 func TestManager_DesiredMapTracksRunningAndStopped(t *testing.T) {
-	mgr := NewManager(ManagerConfig{BotWorkerPath: "unused"})
+	mgr := NewManager(ManagerConfig{BinaryPath: "unused"})
 	mgr.rememberDesiredRunning([]BotConfig{
 		{ID: "bot-a", Generation: 1, ConfigHash: "hash-a", SessionID: "run-1", Name: "a"},
 		{ID: "bot-b", Generation: 2, ConfigHash: "hash-b", SessionID: "run-1", Name: "b"},
@@ -36,7 +47,7 @@ func TestManager_DesiredMapTracksRunningAndStopped(t *testing.T) {
 }
 
 func TestManager_CrashMarksDesiredDisconnectedAndCircuit(t *testing.T) {
-	mgr := NewManager(ManagerConfig{BotWorkerPath: "unused"})
+	mgr := NewManager(ManagerConfig{BinaryPath: "unused"})
 	mgr.rememberDesiredRunning([]BotConfig{
 		{ID: "bot-1", Generation: 1, ConfigHash: "h", SessionID: "run", Name: "b1"},
 	})
@@ -56,7 +67,7 @@ func TestManager_CrashMarksDesiredDisconnectedAndCircuit(t *testing.T) {
 }
 
 func TestManager_ReplayDesiredUsesBatchAndIdempotency(t *testing.T) {
-	mgr := NewManager(ManagerConfig{BotWorkerPath: "unused", RequestTimeout: 50 * time.Millisecond})
+	mgr := NewManager(ManagerConfig{BinaryPath: "unused", RequestTimeout: 50 * time.Millisecond})
 	// 注入假 start：不真实 spawn，仅标记 ready。
 	mgr.startFn = func(ctx context.Context) error {
 		mgr.mu.Lock()

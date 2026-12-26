@@ -1414,7 +1414,7 @@
     "jdkInUse": "JDK is in use by instances: {{names}}",
     "runtimeLib": {
       "title": "Runtimes",
-      "subtitle": "Unified runtime view for this node (JDK / Node.js); scan common install paths to discover candidates",
+      "subtitle": "Scan common installation paths for JDKs available on this node.",
       "scan": "Scan & Discover",
       "scanTitle": "Scan for runtimes",
       "scanning": "Scanning common install paths on the node…",
@@ -1431,18 +1431,7 @@
       "deleteRecordDesc": "Externally-registered runtimes only have their platform record removed; files on disk are not touched.",
       "deleteManagedTitle": "Delete managed runtime and its files?",
       "deleteManagedDesc": "This runtime was installed by the platform. Deleting it also removes the entire install directory on the node. This cannot be undone.",
-      "installNode": "Install Node.js",
-      "installTitle": "Install Node.js",
-      "installMajor": "Major version",
-      "installHint": "Downloads the latest portable archive of this major from nodejs.org dist (or the configured mirror) via the node's outbound proxy into the managed directory. Track progress in Task Center.",
-      "installConfirm": "Install",
-      "installDispatched": "Node.js install task dispatched; track progress in Task Center",
-      "installFailed": "Failed to dispatch install",
-      "installMajorPlaceholder": "Select the Node.js version to install",
-      "installPreview": "Will install Node.js {{major}} ({{lts}})",
-      "installDispatching": "Dispatching…",
-      "cancelWhilePending": "Dispatching — wait for acceptance",
-      "installReused": "The same install is already running; reused that task"
+      "cancelWhilePending": "Dispatching — wait for acceptance"
     },
     "enroll": {
       "addNode": "Add Node",
@@ -1616,9 +1605,6 @@
       "cacheCap": "Artifact cache cap",
       "cacheCapHint": "Exceeding the cap triggers LRU eviction (destructive, requires confirmation)",
       "seeCacheTab": "See “Artifact cache”",
-      "pm": "Package manager",
-      "pmHint": "corepack activation and registry configuration",
-      "seeRuntimeTab": "See “Runtime”",
       "probe": "Probe version",
       "probeHint": "Only affects newly created instances; existing ones are never auto-upgraded",
       "seeProbeTab": "See “Probe version”",
@@ -1635,7 +1621,6 @@
       "proxyInherit": "Inherit global · {{url}}",
       "proxyCustom": "Custom · {{url}}",
       "cacheUnlimited": "Unlimited",
-      "pmValue": "{{pm}} {{version}} · {{count}} registries",
       "probeInherit": "Inherit global · {{version}}",
       "probePinned": "Pinned · {{version}}",
       "pendingPush": "Pending",
@@ -1733,7 +1718,7 @@
       "sections": "Runtime sections",
       "inventoryTitle": "Runtime inventory",
       "addRuntime": "Add runtime",
-      "addRuntimeHint": "Add an executable runtime to this node. JDK serves Java instances; Node.js serves Node-dependent plugins and tooling.",
+      "addRuntimeHint": "Install a JDK, register an existing one or scan common installation paths.",
       "addTabs": "Add method",
       "offlineHint": "Node offline: install and scan require the node to be online.",
       "blockedCount": "{{count}} blocked",
@@ -1747,15 +1732,12 @@
       "bindingMajor": "Instance resolves by major version; it may fall back to another JDK of the same major",
       "sub": {
         "inventory": "Runtime assets",
-        "packages": "Package manager",
         "log": "Log platform",
         "logAcq": "Collection rules"
       },
       "item": {
         "java": "Java runtime",
-        "node": "Node.js",
-        "log": "Log platform",
-        "packages": "Package manager"
+        "log": "Log platform"
       },
       "col": {
         "type": "Type",
@@ -1773,12 +1755,8 @@
         "install": "Download JDK",
         "register": "Register existing JDK",
         "scan": "Scan for runtimes",
-        "jdk": "Install JDK",
-        "node": "Install Node.js",
-        "registerNode": "Register existing Node.js"
+        "jdk": "Install JDK"
       },
-      "installMajorPlaceholder": "Select the Node.js version to install",
-      "installPreview": "Will install Node.js {{major}} ({{lts}})",
       "copyPath": "Copy path",
       "revealPath": "Copy path and reveal in file manager",
       "refsCount": "{{count}} instance(s) using it",
@@ -1789,14 +1767,6 @@
       "forceStopHint": "Interrupt the running download/install; you can retry afterwards",
       "stopping": "Stopping…",
       "waitingWorker": "Waiting for node",
-      "nodeInstallHint": "Install a managed Node.js on this node. Plugins and bot toolchains that depend on Node need it; Java servers are unaffected.",
-      "nodeVersion": "Node.js version",
-      "nodeVersionPlaceholder": "Select a version",
-      "nodeInstallPreview": "Will install Node.js {{major}} ({{channel}})",
-      "nodeInstallPreviewEmpty": "Select a version to install",
-      "pmEdit": "Edit config",
-      "pmSummary": "Current {{pm}}, {{count}} registry source(s)",
-      "pmSummaryEmpty": "No package manager configured",
       "logAcqEdit": "Edit rules",
       "logAcqSummary": "Changes apply via heartbeat (≤1 cycle, ~30s); unoverridden items inherit the platform default."
     },
@@ -1804,10 +1774,8 @@
     "jdkInstallReused": "The same JDK install is already running; reused that task",
     "register": {
       "jdkHint": "If this node already has a JDK (installed manually, say), just point at its path to register it — no need to download again.",
-      "nodeHint": "If this node already has Node.js, point at its path to register it. Plugins and bot tooling that depend on Node need it; Java servers are unaffected.",
       "path": "{{name}} path",
       "jdkPlaceholder": "e.g. /opt/jdk-21 or /usr/lib/jvm/temurin-21",
-      "nodePlaceholder": "e.g. /opt/node/bin/node or /opt/node-v22",
       "browse": "Browse node directories",
       "probing": "Probing…",
       "probe": "Probe",
@@ -4900,7 +4868,6 @@
       "jdk.mirror.temurin": "JDK mirror (Temurin)",
       "jdk.mirror.corretto": "JDK mirror (Corretto)",
       "jdk.mirror.zulu": "JDK mirror (Zulu)",
-      "runtime.mirror.nodejs": "Node.js mirror base",
       "graceful_stop.timeout": "Graceful stop timeout",
       "direct_probe.slp_timeout": "MC direct-probe timeout (SLP)",
       "direct_probe.query_timeout": "MC direct-probe timeout (Query)",
@@ -5914,21 +5881,6 @@
     "nextPage": "Next",
     "pageOf": "Page {{page}} / {{total}}"
   },
-  "pmConfig": {
-    "title": "Package manager & registries",
-    "pmLabel": "Package manager",
-    "registries": "Registries (first = default, others by @scope)",
-    "addRegistry": "Add registry",
-    "defaultScope": "Default (leave scope empty)",
-    "scope": "scope",
-    "registryUrl": "Registry URL",
-    "token": "Token",
-    "tokenOptional": "Token (optional)",
-    "saved": "Package manager config saved",
-    "saveFailed": "Save failed",
-    "noCorepack": "Managed Node has no corepack; npm only",
-    "save": "Save config"
-  },
   "botsLoad": {
     "tabFleet": "Fleet",
     "tabSessions": "Load sessions",
@@ -6242,27 +6194,6 @@
     "commandPlan": "Command plan",
     "thresholds": "Thresholds",
     "allocations": "Allocations"
-  },
-  "pkg": {
-    "empty": "No packages installed in the managed global directory yet (bot dependencies such as mineflayer are installed here)",
-    "install": "Install",
-    "installFailed": "Failed to submit installation",
-    "installSubmitted": "Install task submitted — see the task center for progress",
-    "listFailed": "Failed to load global packages",
-    "nameLabel": "Package name",
-    "remove": "Uninstall",
-    "removeDesc": "{{name}} will be uninstalled from the managed global directory (it can be reinstalled at any time).",
-    "removeFailed": "Uninstall failed",
-    "removeTitle": "Uninstall global package?",
-    "removed": "Uninstalled",
-    "searchPlaceholder": "Search packages",
-    "title": "Global packages",
-    "updatableTo": "Upgradable to {{version}}",
-    "upgrade": "Upgrade",
-    "versionLabel": "Version",
-    "versionPlaceholder": "Version (empty = latest)",
-    "installing": "Submitting…",
-    "installReused": "The same package install is already running; reused that task"
   },
   "permissions": {
     "title": "Permissions",

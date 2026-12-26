@@ -27,11 +27,6 @@ func (s TaskState) IsTerminal() bool {
 const (
 	// TaskKindJDKInstall JDK 一键下载安装任务（首批载体）。
 	TaskKindJDKInstall = "jdk_install"
-	// TaskKindPkgInstall 全局包安装/升级任务。
-	TaskKindPkgInstall = "pkg_install"
-	// TaskKindRuntimeInstall 非 JDK 运行时一键下载安装任务（首批 Node.js）。
-	// 复用 jdk_install 的异步任务模式；终态副作用落 model.NodeRuntime。
-	TaskKindRuntimeInstall = "runtime_install"
 	// TaskKindProvision 一键搭建后端子服任务：与其它 kind 不同，执行体在 CP 后台
 	// goroutine（下载在 worker、编排在 CP），进度/终态由 CP 直写而非 worker 心跳快照。
 	TaskKindProvision = "provision"

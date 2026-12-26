@@ -2,9 +2,7 @@ package bot
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -16,11 +14,7 @@ import (
 
 // 分片启动失败自愈（issue #102）的回归测试。
 //
-// 【现场】节点首次启动时 mineflayer 等依赖未装齐 → 分片 Start 失败、无任何 Ready 片；
-// 之后即使依赖装齐，也没有任何路径重新拉起该片（pickShardWithPending 只挑 Ready 片），
-// 于是「一切 CreateBot 报分片容量不足」，只能重启整个 worker 才恢复。
-//
-// 这里用可注入的 StartShard 替身（不 spawn 真 Node 进程）驱动自愈路径：
+// 这里用可注入的 StartShard 替身（不启动真实子进程）驱动自愈路径：
 //   - 依赖未装齐 → 启动失败，且 fail-fast 语义与错误文案保持
 //   - 依赖装齐 → 一次普通创建/等待就绪请求即触发重试并恢复容量
 //   - 重试带指数退避，退避窗口内不重复 spawn
@@ -29,12 +23,12 @@ import (
 
 // fakeShardEnv 模拟分片启动所依赖的外部环境（依赖是否装齐、某片是否恒故障）。
 type fakeShardEnv struct {
-	// depsReady 模拟「运维是否已装齐 Bot 运行时依赖」（mineflayer 等）。
+	// depsReady 模拟「运维是否已装齐 Bot 运行时依赖」。
 	depsReady atomic.Bool
 	// brokenShards 恒失败的片（模拟只有某一片装不上，其余正常）。
 	brokenShards map[int]bool
 	// readyDelay > 0 时模拟「子进程已起、worker-ready 还没到」：启动返回成功但立刻未就绪，
-	// 过 readyDelay 才就绪。真机冷启动（起 Node + import mineflayer）正是这个形态。
+	// 过 readyDelay 才就绪。真机冷启动（建立事件流）正是这个形态。
 	readyDelay time.Duration
 
 	mu       sync.Mutex
@@ -61,8 +55,8 @@ func (e *fakeShardEnv) start(ctx context.Context, index int, shard *Manager) err
 	broken := e.brokenShards[index]
 	e.mu.Unlock()
 	if broken || !e.depsReady.Load() {
-		// 与 botdist.CheckDeps 同源的 fail-fast 文案：错误里必须带「缺什么」。
-		return errors.New("bot 依赖未在同一目录完整安装：缺少 mineflayer、mineflayer-pathfinder")
+		// 模拟二进制尚未部署的错误。
+		return errors.New("启动失败：缺少 mcbot")
 	}
 	if e.readyDelay > 0 {
 		// 已 spawn 但未就绪：running=true、Ready=false。
@@ -103,7 +97,7 @@ func (e *fakeShardEnv) contexts() []context.Context {
 // newRetryShardStub 构造一片「未启动」的替身分片：running=false、Ready=false，
 // 正是 Manager.Start 失败后留下的状态。
 func newRetryShardStub(perShardMax int) *Manager {
-	m := NewManager(ManagerConfig{BotWorkerPath: "unused"})
+	m := NewManager(ManagerConfig{})
 	m.capacity.MaxBots = perShardMax
 	m.capacity.ObservedAt = time.Now()
 	return m
@@ -114,7 +108,7 @@ func markShardStarted(m *Manager) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.running = true
-	m.stdin = json.NewEncoder(io.Discard)
+	m.transport = &grpcTransport{client: &testFleetClient{}}
 	m.capacity.Ready = true
 	m.capacity.UnavailableReason = ""
 	m.capacity.WorkerEpoch = "epoch-test"
@@ -134,13 +128,13 @@ func markShardStarted(m *Manager) {
 }
 
 // markShardBooting 把替身分片置为「子进程已起、但还没打出 worker-ready」。
-// 真机冷启动（起 Node、import mineflayer）就是这段窗口——此前这段窗口里的 CreateBot
+// 真机冷启动（建立事件流）就是这段窗口——此前这段窗口里的 CreateBot
 // 会被直接判成「分片容量不足」。
 func markShardBooting(m *Manager) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.running = true
-	m.stdin = json.NewEncoder(io.Discard)
+	m.transport = &grpcTransport{client: &testFleetClient{}}
 	m.capacity.Ready = false
 	m.capacity.UnavailableReason = "bot-worker 正在启动"
 	m.capacity.ObservedAt = time.Now()
@@ -176,7 +170,7 @@ func TestShardedRetry_RecoversAfterDepsInstalled(t *testing.T) {
 	// 1) 依赖未装齐：fail-fast，错误里带出「缺什么」。
 	err := s.Start(context.Background())
 	require.Error(t, err, "依赖未装齐时必须 fail-fast，而不是静默降级")
-	assert.Contains(t, err.Error(), "缺少 mineflayer", "错误必须说清缺哪个依赖")
+	assert.Contains(t, err.Error(), "缺少 mcbot", "错误必须说清缺哪个依赖")
 	assert.Equal(t, 1, env.attemptsFor(0), "首次 Start 每片只应尝试一次")
 	assert.False(t, s.IsRunning(), "全部片启动失败时不算在运行")
 
@@ -184,7 +178,7 @@ func TestShardedRetry_RecoversAfterDepsInstalled(t *testing.T) {
 	err = s.CreateBots([]BotConfig{{ID: "bot-a"}})
 	require.Error(t, err, "没有就绪分片时不应创建成功")
 	assert.Contains(t, err.Error(), "分片容量不足")
-	assert.Contains(t, err.Error(), "缺少 mineflayer", "容量不足的错误必须带出真实根因，否则运维会去查容量")
+	assert.Contains(t, err.Error(), "缺少 mcbot", "容量不足的错误必须带出真实根因，否则运维会去查容量")
 
 	// 3) 运维装齐依赖后，一次普通创建请求即可触发自愈并成功（无需重启 worker）。
 	env.depsReady.Store(true)
@@ -356,7 +350,7 @@ func TestShardedRetry_PartialFailureKeepsHealthyShards(t *testing.T) {
 	c := s.CapacitySnapshot()
 	assert.False(t, c.Ready, "有片未就绪时整体不算就绪")
 	assert.Contains(t, c.UnavailableReason, "分片 1")
-	assert.Contains(t, c.UnavailableReason, "缺少 mineflayer", "原因必须带出真实根因")
+	assert.Contains(t, c.UnavailableReason, "缺少 mcbot", "原因必须带出真实根因")
 }
 
 // TestShardedRetry_ShardHealthExposed 断言诊断面能看出「哪片、试了几次、为什么失败」。
@@ -375,7 +369,7 @@ func TestShardedRetry_ShardHealthExposed(t *testing.T) {
 
 	assert.False(t, health[1].Ready, "故障片应报未就绪")
 	assert.Equal(t, 1, health[1].ConsecutiveFailures)
-	assert.Contains(t, health[1].LastError, "缺少 mineflayer", "诊断面必须能直接看到启动失败原因")
+	assert.Contains(t, health[1].LastError, "缺少 mcbot", "诊断面必须能直接看到启动失败原因")
 	assert.False(t, health[1].LastAttemptAt.IsZero())
 
 	// 运行时快照应透传同一份分片健康明细（供节点诊断面读取）。
@@ -400,5 +394,5 @@ func TestShardedRetry_ApplyBatchReportsRootCause(t *testing.T) {
 	assert.False(t, evt.Results[0].Accepted)
 	assert.Equal(t, "capacity_insufficient", evt.Results[0].ErrorCode)
 	assert.Contains(t, evt.Results[0].Error, "分片容量不足")
-	assert.Contains(t, evt.Results[0].Error, "缺少 mineflayer", "批次回执也必须带出真实根因")
+	assert.Contains(t, evt.Results[0].Error, "缺少 mcbot", "批次回执也必须带出真实根因")
 }

@@ -18,6 +18,12 @@ jwt_secret: dev-secret-change-me
 grpc:
   port: 9101
 
+# Go mcbot 原生 Bot Worker。Bot 能力启用时必须提供该二进制路径。
+bot_worker:
+  binary: ./mcbot
+  max_bots: 50
+  shards: 1
+
 ws:
   port: 9102
 

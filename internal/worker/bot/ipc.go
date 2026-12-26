@@ -1,6 +1,6 @@
 /**
  * Go 侧 Bot 管理层 IPC 类型定义。
- * 与 apps/bot-worker/src/ipc/types.ts 保持同步。
+ * 保持与 Bot Worker gRPC 契约中的命令和事件结构同步。
  */
 
 package bot
@@ -84,6 +84,10 @@ type BotConfig struct {
 	Version          string          `json:"version,omitempty"`
 	Auth             string          `json:"auth,omitempty"`
 	Behavior         string          `json:"behavior,omitempty"`
+	Target           string          `json:"target,omitempty"`
+	DisablePhysics   *bool           `json:"disablePhysics,omitempty"`
+	ViewDistance     int             `json:"viewDistance,omitempty"`
+	Bungee           json.RawMessage `json:"bungee,omitempty"`
 	BehaviorConfig   interface{}     `json:"behaviorConfig,omitempty"`
 	Server           string          `json:"server,omitempty"`
 	SessionID        string          `json:"sessionId,omitempty"`

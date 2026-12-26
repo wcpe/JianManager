@@ -189,7 +189,6 @@ export function validateSettingDraft(key: string, value: string): string | undef
     case 'jdk.mirror.temurin':
     case 'jdk.mirror.corretto':
     case 'jdk.mirror.zulu':
-    case 'runtime.mirror.nodejs':
       return v === '' ? 'validation.required' : undefined
     case 'proxy.url': {
       if (v === '') return undefined // 空=清除代理覆盖，合法

@@ -115,7 +115,7 @@ type batchRequest struct {
 	IDs      []uint               `json:"ids"`
 	Filter   *service.BotFilterIn `json:"filter"`
 	Behavior string               `json:"behavior"`
-	Target   string               `json:"target"`
+	Target   *string              `json:"target"`
 }
 
 // purgeRequest 清理历史 Bot 的请求体。
@@ -348,7 +348,8 @@ func (h *BotHandler) Delete(c *gin.Context) {
 }
 
 type updateBehaviorRequest struct {
-	Behavior string `json:"behavior" binding:"required"`
+	Behavior string  `json:"behavior" binding:"required"`
+	Target   *string `json:"target"`
 }
 
 // UpdateBehavior 切换 Bot 行为模式。
@@ -388,7 +389,11 @@ func (h *BotHandler) UpdateBehavior(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST"})
 		return
 	}
-	if err := h.botSvc.UpdateBehavior(id, req.Behavior); err != nil {
+	target := ""
+	if req.Target != nil {
+		target = *req.Target
+	}
+	if err := h.botSvc.UpdateBehavior(id, req.Behavior, target, req.Target != nil); err != nil {
 		if errors.Is(err, service.ErrBotFleetManaged) {
 			c.JSON(http.StatusConflict, gin.H{"error": service.BotFleetManagedErrorCode, "message": err.Error()})
 			return

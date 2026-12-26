@@ -50,6 +50,7 @@ type botLoadServiceBundle struct {
 	signer         *service.BotLoadPlanTokenSigner
 	preflight      *service.BotLoadPreflightService
 	execution      *service.BotLoadExecutionService
+	runCoordinator *service.BotLoadRunCoordinator
 	actionResults  *service.ActionResultService
 	barriers       *service.BarrierCoordinator
 	signalRouter   *service.ActionSignalRouter
@@ -87,6 +88,8 @@ func assembleBotLoadServices(db *gorm.DB, pool *cpgrpc.ClientPool, stableSecret 
 	// V2 运行状态机：stop/complete 写 bot_load_run_events。
 	preflight.SetRunIntentService(intents)
 	execution.SetRunIntentService(intents)
+	runCoordinator := service.NewBotLoadRunCoordinator(intents)
+	runCoordinator.SetExecution(execution)
 	// 状态新鲜度巡检，将幽灵 connected 收敛为 disconnected/error。
 	freshnessSvc := service.NewBotFreshnessService(db, nil)
 	freshness := service.NewBotFreshnessSweeper(freshnessSvc)
@@ -94,7 +97,8 @@ func assembleBotLoadServices(db *gorm.DB, pool *cpgrpc.ClientPool, stableSecret 
 	return &botLoadServiceBundle{
 		capacity: capacity, reservations: reservations, signer: signer,
 		preflight: preflight, execution: execution, actionResults: actionResults,
-		barriers: barriers, signalRouter: signalRouter, scenarioEvents: scenarioEvents,
+		runCoordinator: runCoordinator,
+		barriers:       barriers, signalRouter: signalRouter, scenarioEvents: scenarioEvents,
 		coordinator: coordinator, subscriptions: subscriptions, freshness: freshness,
 	}, nil
 }
@@ -292,7 +296,6 @@ func main() {
 	nodeRuntimeSvc := service.NewNodeRuntimeService(db, pool)
 	// 节点运行时库：统一 Runtime 视图 + 扫描发现 + 泛化登记（JDK 写路径委托 jdkSvc）。
 	runtimeLibrarySvc := service.NewRuntimeLibraryService(db, pool, jdkSvc)
-	pmConfigSvc := service.NewPMConfigService(db, pool)
 	// 连通性测试：出站 HTTP 经当前出站代理客户端、节点存活经 gRPC GetVersion。
 	diagnosticsSvc := service.NewDiagnosticsService(db, pool)
 	diagnosticsSvc.SetHTTPClientProvider(outboundProvider.Client)
@@ -338,6 +341,10 @@ func main() {
 	botLoadMetricSampler.SetTargetResourceProvider(service.NewGRPCBotLoadTargetResourceProvider(pool))
 	botLoadMetricSampler.Start()
 	defer botLoadMetricSampler.Stop()
+	if botLoadSvcs.runCoordinator != nil {
+		botLoadSvcs.runCoordinator.Start()
+		defer botLoadSvcs.runCoordinator.Stop()
+	}
 	// failures/events 投影（读路径，无后台循环）。
 	botLoadProjectionSvc := service.NewBotLoadProjectionService(db)
 	// 终态报告导出起同时供 MCP 工具复用。
@@ -912,9 +919,6 @@ func main() {
 	defer approvalSvc.Stop()
 	taskSvc.SetNotificationService(notificationSvc)
 	jdkSvc.SetTaskService(taskSvc)
-	pmConfigSvc.SetTaskService(taskSvc) // 全局包异步安装走任务中心
-	// 运行时库安装异步化：Node.js 安装复用 jdk_install 的任务模式（kind=runtime_install）。
-	runtimeLibrarySvc.SetTaskService(taskSvc)
 	// 一键搭建异步化：后端服与代理的下载/配置在后台任务推进，不再受 HTTP 请求取消影响。
 	provisionSvc.SetTaskService(taskSvc)
 	proxySvc.SetTaskService(taskSvc)
@@ -1145,8 +1149,6 @@ func main() {
 	//   JDK 安装读 jdk.mirror.<vendor>；实例启动读 graceful_stop.timeout 随启动下发；
 	//   备份裁剪读 backup.retention_days 定期回收旧备份。
 	jdkSvc.SetSettingsReader(settingsSvc)
-	// Node.js 安装读 runtime.mirror.nodejs 随安装下发。
-	runtimeLibrarySvc.SetSettingsReader(settingsSvc)
 	instanceSvc.SetSettingsReader(settingsSvc)
 	backupSvc.SetSettingsReader(settingsSvc)
 	backupSvc.Start()
@@ -1260,7 +1262,6 @@ func main() {
 		JDK:               jdkSvc,
 		NodeRuntime:       nodeRuntimeSvc,
 		RuntimeLibrary:    runtimeLibrarySvc,
-		PMConfig:          pmConfigSvc,
 		Diagnostics:       diagnosticsSvc,
 		// 工作区保留独立的远端授权与操作员边界。
 		// 进程自身日志诊断的路径提供者（见 /diagnostics/log）。
@@ -1301,6 +1302,8 @@ func main() {
 		BotLoadReport:           botLoadReportSvc,
 		BotLoadMetrics:          botLoadMetricSampler,
 		BotLoadProjection:       botLoadProjectionSvc,
+		BotLoadActions:          botLoadSvcs.actionResults,
+		BotScenarioEvents:       botLoadSvcs.scenarioEvents,
 		Alert:                   alertSvc,
 		AlertChannel:            alertChannelSvc,
 		QQDiscovery:             qqDiscoverySvc,

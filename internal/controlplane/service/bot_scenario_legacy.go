@@ -39,12 +39,16 @@ func ConvertStressOrchestrationToScenarioV2(raw string, seed int64) (*ScenarioV2
 }
 
 // ConvertLegacyBehaviorToScenarioV2 把旧单 behavior 转换为兼容 snapshot。
-func ConvertLegacyBehaviorToScenarioV2(behavior string, seed int64) (*ScenarioV2, error) {
+func ConvertLegacyBehaviorToScenarioV2(behavior, target string, seed int64) (*ScenarioV2, error) {
 	behavior = strings.TrimSpace(behavior)
 	if behavior == "" {
 		return nil, fmt.Errorf("%w: 旧 behavior 为空", ErrBotStressSessionInvalid)
 	}
-	phase := StressOrchestrationPhase{DurationSec: legacyScenarioDurationMS / 1000, Behavior: behavior}
+	phase := StressOrchestrationPhase{
+		DurationSec: legacyScenarioDurationMS / 1000,
+		Behavior:    behavior,
+		Target:      strings.TrimSpace(target),
+	}
 	steps, err := convertLegacyPhase(phase, 0)
 	if err != nil {
 		return nil, err
@@ -186,10 +190,14 @@ func newLegacyAttackScenarioAction(id string, durationMS int) ScenarioAction {
 		ScenarioActionBase: newScenarioActionBase(id, ScenarioActionAttackUntil),
 		Selector:           ScenarioEntitySelector{Kind: "hostile", Radius: 16, Priority: "nearest"},
 		Stop:               ScenarioAttackStop{DurationMS: max(1, durationMS), SuccessPolicy: "any"},
-		AttackIntervalMS:   1000, Chase: true, Reacquire: true,
+		AttackIntervalMS:   1000, Chase: true, Reacquire: scenarioBoolPtr(true),
 		LegacyDurationSuccess: true,
 	}
 	return ScenarioAction{AttackUntil: value}
+}
+
+func scenarioBoolPtr(value bool) *bool {
+	return &value
 }
 
 func newLegacyBehaviorScenarioAction(id, behavior, target string, durationMS int, step *StressOrchestrationStep) ScenarioAction {

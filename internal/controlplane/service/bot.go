@@ -23,7 +23,7 @@ var (
 	ErrBotFleetManaged = errors.New("Bot 由 Fleet 场景管理，禁止通过旧行为接口修改")
 )
 
-// botConnConfig 解析 Bot.Config(JSON)中的连接参数，用于向 Worker 下发 Mineflayer 连接目标。
+// botConnConfig 解析 Bot.Config(JSON)中的连接参数，用于向 Worker 下发 Bot 连接目标。
 type botConnConfig struct {
 	Server   string `json:"server"`
 	Host     string `json:"host"`
@@ -31,28 +31,14 @@ type botConnConfig struct {
 	Username string `json:"username"`
 	Version  string `json:"version"`
 	Auth     string `json:"auth"`
-	// Bungee 非空表示经 BungeeCord 代理接入；worker 据此在握手前注入 ip_forward 数据。
-	// 不填 = 直连语义，与改动前逐字一致。
-	Bungee *botLoadBungeeConfig `json:"bungee,omitempty"`
+	// 保留旧请求的代理配置，由 Worker 明确拒绝不支持的连接方式。
+	Bungee json.RawMessage `json:"bungee,omitempty"`
 	// DisablePhysics 关闭客户端物理模拟。
 	//
-	// 压测 Bot 长时间停在大厅等待（如等跨服、等插库）时，mineflayer 的物理会让它
+	// 压测 Bot 长时间停在大厅等待（如等跨服、等插库）时，客户端物理模拟可能使它
 	// 持续下坠；服务端 allow-flight=false 的反作弊在落地前就判「floating too long」踢人。
 	// 关掉物理即可让 Bot 稳稳停在出生点。不填时由 worker 按 behavior 自行决定（保持旧行为）。
 	DisablePhysics *bool `json:"disablePhysics,omitempty"`
-}
-
-// bungeeConfigJSON 把转发配置序列化给 worker；未配置时返回空串（直连语义）。
-func bungeeConfigJSON(conn botConnConfig) string {
-	if conn.Bungee == nil || conn.Bungee.Server == "" {
-		return ""
-	}
-	raw, err := json.Marshal(conn.Bungee)
-	if err != nil {
-		// 序列化失败不该阻断建 Bot：退回直连，让上层按「连不上」的统一路径暴露。
-		return ""
-	}
-	return string(raw)
 }
 
 // disablePhysicsOf 读取「是否关闭客户端物理」；未配置时返回 false（沿用 worker 旧口径）。
@@ -71,7 +57,7 @@ func parseBotConn(cfg string) botConnConfig {
 	return c
 }
 
-// botConnTarget 据 Bot.Config 与所属实例解析 Mineflayer 连接目标（host/port + 其余连接配置）。
+// botConnTarget 据 Bot.Config 与所属实例解析 Bot 连接目标（host/port + 其余连接配置）。
 // 缺省回环 + 实例 server_port，避免 Bot 连到错误端口；创建与重连复用同一逻辑。
 func botConnTarget(bot *model.Bot, instance *model.Instance) (host string, port int, conn botConnConfig) {
 	conn = parseBotConn(bot.Config)
@@ -89,7 +75,7 @@ func botConnTarget(bot *model.Bot, instance *model.Instance) (host string, port 
 	if port == 0 {
 		port = 25565
 	}
-	// 默认用 Bot 名作为游戏内用户名（否则 bot-worker 用 Bot_xxxx 默认名）。
+	// 默认用 Bot 名作为游戏内用户名（否则 mcbot 用 Bot_xxxx 默认名）。
 	if conn.Username == "" {
 		conn.Username = sanitizeMCUsername(bot.Name)
 	}
@@ -97,7 +83,7 @@ func botConnTarget(bot *model.Bot, instance *model.Instance) (host string, port 
 }
 
 // sanitizeMCUsername 规整为合法 MC 用户名（[A-Za-z0-9_]，≤16 位）；无合法字符返回空，
-// 交由 bot-worker 兜底默认名。
+// 交由 mcbot 兜底默认名。
 func sanitizeMCUsername(name string) string {
 	var b strings.Builder
 	for _, r := range name {
@@ -111,7 +97,7 @@ func sanitizeMCUsername(name string) string {
 	return b.String()
 }
 
-// mapWorkerBotStatus 把 Worker/bot-worker 上报的状态字符串映射为模型状态枚举。
+// mapWorkerBotStatus 把 Worker/mcbot 上报的状态字符串映射为模型状态枚举。
 func mapWorkerBotStatus(s string) model.BotStatus {
 	switch s {
 	case "connecting":
@@ -147,17 +133,19 @@ type CreateBotRequest struct {
 	Name            string          `json:"name" binding:"required"`
 	Config          string          `json:"config"` // JSON
 	Behavior        string          `json:"behavior"`
+	Target          string          `json:"target"`
 	BehaviorConfig  json.RawMessage `json:"behaviorConfig,omitempty"`
 	StressSessionID *uint           `json:"-"`
 }
 
-// Create 创建 Bot 并委托 Worker 启动 Mineflayer 连接。
+// Create 创建 Bot 并委托 Worker 启动 Bot 连接。
 func (s *BotService) Create(req CreateBotRequest) (*model.Bot, error) {
 	bot := &model.Bot{
 		InstanceID:      req.InstanceID,
 		Name:            req.Name,
 		Config:          req.Config,
 		Behavior:        req.Behavior,
+		Target:          req.Target,
 		Status:          model.BotStatusPending,
 		StressSessionID: req.StressSessionID,
 		/*
@@ -219,7 +207,7 @@ func (s *BotService) Delete(id uint) error {
 }
 
 // UpdateBehavior 更新 Bot 行为并委托 Worker 切换。
-func (s *BotService) UpdateBehavior(id uint, behavior string) error {
+func (s *BotService) UpdateBehavior(id uint, behavior, target string, targetProvided ...bool) error {
 	var bot model.Bot
 	if err := s.db.First(&bot, id).Error; err != nil {
 		return ErrBotNotFound
@@ -227,10 +215,18 @@ func (s *BotService) UpdateBehavior(id uint, behavior string) error {
 	if isFleetOwnedBot(&bot) {
 		return ErrBotFleetManaged
 	}
-	if err := s.delegateSetBehavior(&bot, behavior); err != nil {
+	provided := len(targetProvided) == 0 || targetProvided[0]
+	if !provided {
+		target = bot.Target
+	}
+	if err := s.delegateSetBehavior(&bot, behavior, target); err != nil {
 		return err
 	}
-	return s.db.Model(&bot).Update("behavior", behavior).Error
+	changes := map[string]any{"behavior": behavior}
+	if provided {
+		changes["target"] = target
+	}
+	return s.db.Model(&bot).Updates(changes).Error
 }
 
 func isFleetOwnedBot(bot *model.Bot) bool {
@@ -260,8 +256,9 @@ func (s *BotService) delegateCreateBot(bot *model.Bot, behaviorConfig json.RawMe
 		Version:        conn.Version,
 		Auth:           conn.Auth,
 		Behavior:       bot.Behavior,
+		Target:         bot.Target,
 		BehaviorConfig: string(behaviorConfig),
-		BungeeConfig:   bungeeConfigJSON(conn),
+		BungeeConfig:   string(conn.Bungee),
 		DisablePhysics: disablePhysicsOf(conn.DisablePhysics),
 	})
 	if err != nil {
@@ -313,7 +310,7 @@ func (s *BotService) refreshStatus(bot *model.Bot) {
 }
 
 // SendCommand 向 Bot 下发聊天/控制命令（同步委托 Worker，复用 SendBotCommand RPC）。
-// 链路：CP → Worker(SendBotCommand) → bot-worker(send-command IPC) → Mineflayer chat。
+// 链路：CP → Worker(SendBotCommand) → mcbot（SendCommand）。
 func (s *BotService) SendCommand(id uint, command string) error {
 	var bot model.Bot
 	if err := s.db.First(&bot, id).Error; err != nil {
@@ -383,7 +380,7 @@ func (s *BotService) delegateDeleteBot(bot *model.Bot) error {
 }
 
 // delegateSetBehavior 委托 Worker 切换 Bot 行为。
-func (s *BotService) delegateSetBehavior(bot *model.Bot, behavior string) error {
+func (s *BotService) delegateSetBehavior(bot *model.Bot, behavior, target string) error {
 	client, _, _, err := s.getWorkerClient(bot)
 	if err != nil {
 		return err
@@ -395,6 +392,7 @@ func (s *BotService) delegateSetBehavior(bot *model.Bot, behavior string) error 
 	resp, err := client.Worker.SetBotBehavior(ctx, &workerpb.SetBotBehaviorRequest{
 		BotUuid:  bot.UUID,
 		Behavior: behavior,
+		Target:   target,
 	})
 	if err != nil {
 		return fmt.Errorf("gRPC SetBotBehavior 失败: %w", err)

@@ -38,7 +38,7 @@ issues:
 - 不得有未使用的变量或导入（`unused`）
 - 不得有竞态条件（`go vet -race`）
 
-## TypeScript (前端 + Bot Worker)
+## TypeScript (前端)
 
 ### 必须通过
 
@@ -64,7 +64,6 @@ issues:
 go vet ./...
 golangci-lint run
 
-# TypeScript（等价 task lint / task bot:lint）
+# TypeScript（等价 task web:lint）
 cd apps/control-plane-web && pnpm exec tsc -b --noEmit && pnpm lint
-cd apps/bot-worker && npx tsc --noEmit && npm run lint
 ```

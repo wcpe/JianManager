@@ -1,7 +1,7 @@
 # ADR-072: 节点包改用受控项目依赖根
 
 - **日期**: 2026-07-17
-- **状态**: accepted（取代 [ADR-070](070-bot-worker-dist-selfheal.md)；保留其 CP 内嵌 dist、Worker 经 gRPC 自愈、数据根原子物化与 ESM `node_modules` 链接决策，仅取代 npm/pnpm 真全局安装模型）
+- **状态**: superseded-by [ADR-120](120-native-bot-worker.md)（取代 [ADR-070](070-bot-worker-dist-selfheal.md)；保留其 CP 内嵌 dist、Worker 经 gRPC 自愈、数据根原子物化与 ESM `node_modules` 链接决策，仅取代 npm/pnpm 真全局安装模型）
 - **上下文**: FR-307/FR-308。ADR-070 将 bot-worker 的 mineflayer 依赖交给节点「全局包管理」，并用 `<数据根>/opt/runtimes/global` 作为包管理器全局前缀。真全局安装存在两个长期问题：一是 npm/pnpm 的平台布局与全局语义不同，需要在 `global/node_modules`、`global/lib/node_modules`、`PNPM_HOME` 间分支；二是真全局安装不稳定消费项目级 `overrides`，无法在不降级 mineflayer 的前提下定向收敛其传递依赖安全漏洞。节点需要一个仍由平台独占管理、但遵循普通项目依赖解析与锁定规则的统一根。
 - **决策**:
   1. **保留 ADR-070 的分发与进程决策**：bot-worker dist 仍由 Control Plane 构建期内嵌，Worker 注册后经 `FetchBotWorkerArchive` 自愈拉取，sha256 复核后原子物化到 `<数据根>/opt/bot-worker/`；入口解析、CP 不可达时使用本地副本、Node.js 子进程与 stdin/stdout JSON IPC 均不变。

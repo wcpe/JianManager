@@ -132,7 +132,7 @@ type BotBatchRequest struct {
 	IDs      []uint
 	Filter   *BotFilter
 	Behavior string
-	Target   string
+	Target   *string // nil 保留每个 Bot 自己的目标，空字符串显式清空。
 	// AllowFleetOwned 表示这次批量操作由 **Fleet 场景自己**发起（如压测会话 Stop），
 	// 允许处理 load_batch_id / stress_session_id 归属的 Bot。
 	//
@@ -572,7 +572,11 @@ func (s *BotService) Batch(req BotBatchRequest, scopeIDs []uint, scope bool) (*B
 	wg.Wait()
 
 	if req.Action == BotBatchSetBehavior && len(successfulBehaviorIDs) > 0 {
-		if err := s.db.Model(&model.Bot{}).Where("id IN ?", successfulBehaviorIDs).Update("behavior", req.Behavior).Error; err != nil {
+		changes := map[string]any{"behavior": req.Behavior}
+		if req.Target != nil {
+			changes["target"] = *req.Target
+		}
+		if err := s.db.Model(&model.Bot{}).Where("id IN ?", successfulBehaviorIDs).Updates(changes).Error; err != nil {
 			result.Succeeded -= len(successfulBehaviorIDs)
 			result.Failed += len(successfulBehaviorIDs)
 			for _, botID := range successfulBehaviorIDs {
@@ -594,17 +598,13 @@ func botBatchErrorCode(err error) string {
 	return ""
 }
 
-// applyBatchDBChange 应用批量操作的 DB 侧变更（行为/状态/软删除）。
+// applyBatchDBChange 应用批量停止和删除的数据库变更。
 func (s *BotService) applyBatchDBChange(req BotBatchRequest, bots []model.Bot) {
 	ids := make([]uint, 0, len(bots))
 	for _, b := range bots {
 		ids = append(ids, b.ID)
 	}
 	switch req.Action {
-	case BotBatchSetBehavior:
-		if err := s.db.Model(&model.Bot{}).Where("id IN ?", ids).Update("behavior", req.Behavior).Error; err != nil {
-			slog.Warn("批量更新 Bot 行为失败", "error", err)
-		}
 	case BotBatchStop:
 		// stop 必须对称地写 desired_state=stopped 并 bump generation。
 		//
@@ -647,10 +647,14 @@ func (s *BotService) delegateBatchOne(req BotBatchRequest, bot *model.Bot) error
 
 	switch req.Action {
 	case BotBatchSetBehavior:
+		target := bot.Target
+		if req.Target != nil {
+			target = *req.Target
+		}
 		resp, err := client.Worker.SetBotBehavior(ctx, &workerpb.SetBotBehaviorRequest{
 			BotUuid:  bot.UUID,
 			Behavior: req.Behavior,
-			Target:   req.Target,
+			Target:   target,
 		})
 		if err != nil {
 			return fmt.Errorf("gRPC SetBotBehavior 失败: %w", err)
@@ -679,7 +683,8 @@ func (s *BotService) delegateBatchOne(req BotBatchRequest, bot *model.Bot) error
 			Version:      conn.Version,
 			Auth:         conn.Auth,
 			Behavior:     bot.Behavior,
-			BungeeConfig: bungeeConfigJSON(conn),
+			Target:       bot.Target,
+			BungeeConfig: string(conn.Bungee),
 			// 压测 Bot 常需停在出生点等跨服/等插库，物理下坠会被 allow-flight=false 的反作弊踢掉。
 			DisablePhysics: disablePhysicsOf(conn.DisablePhysics),
 		})

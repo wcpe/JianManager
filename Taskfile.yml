@@ -22,8 +22,8 @@ tasks:
     deps: [go:build, web:build]
 
   test:
-    desc: 全量测试（Go + 前端含 devmock 包 + Bot Worker）
-    deps: [go:test, web:test, bot:test]
+    desc: 全量测试（Go + 前端含 devmock 包）
+    deps: [go:test, web:test]
 
   lint:
     desc: 全量静态检查（go vet + 前端 tsc/eslint）
@@ -102,27 +102,6 @@ tasks:
     dir: apps/control-plane-web
     cmds:
       - pnpm dev:mock
-
-  # ─────────────── Bot Worker（npm 自管） ───────────────
-
-  bot:build:
-    desc: 构建 bot-worker（Mineflayer Node 子进程）
-    dir: apps/bot-worker
-    cmds:
-      - npm run build
-
-  bot:test:
-    desc: 运行 bot-worker Node 单元与 IPC 测试
-    dir: apps/bot-worker
-    cmds:
-      - npm test
-
-  bot:lint:
-    desc: bot-worker 类型检查 + eslint
-    dir: apps/bot-worker
-    cmds:
-      - npx tsc --noEmit
-      - npm run lint
 
   # ─────────────── 内嵌资产 / 发布（委托 Makefile 配方真源） ───────────────
 

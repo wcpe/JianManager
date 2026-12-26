@@ -1,4 +1,4 @@
-# 前端与 bot-worker 质量门禁（见 ADR-047 决策 8 / spec §9）。
+# 前端质量门禁。
 #
 # 触发：pull_request + 主干 master push + 正式 v* tag。
 #   单主干模型下不再对任意分支 push 跑门禁——短分支（feature/fix/refactor/hotfix/docs/chore）
@@ -22,10 +22,6 @@
 # 路径与命令对齐 monorepo 真貌：前端位于 apps/control-plane-web，由 pnpm workspace 管理；
 #   pnpm 版本由根 package.json 的 packageManager 字段经 corepack 锁定，各步骤与 Taskfile.yml
 #   的 web:lint / web:test / web:build / web:e2e 同配方，CI 直调底层命令不经 task。
-#
-# bot-quality：apps/bot-worker 质量门禁（npm 自管、不入 pnpm workspace，见 ADR-064）——
-#   npm ci 后依次执行生产依赖审计、类型检查、lint 与构建；
-#   npm 缓存以 apps/bot-worker/package-lock.json 为 key。
 #
 # go-quality：Go 编译与静态检查门禁，并固定执行日志联邦回归测试；
 #   使用 Go 1.26.2 与模块缓存，避免后端质量回归只在发布工作流暴露。
@@ -265,42 +261,6 @@ jobs:
           [[ "${NODE_TEST_RESULT}" == "success" ]]
           [[ "${DOM_TEST_RESULT}" == "success" ]]
           [[ "${E2E_RESULT}" == "success" ]]
-
-  bot-quality:
-    runs-on: ubuntu-24.04
-    defaults:
-      run:
-        working-directory: apps/bot-worker
-    steps:
-      - name: Checkout（不需子模块，纯 bot-worker 门禁）
-        uses: actions/checkout@v7
-        with:
-          submodules: false
-
-      - name: Setup Node
-        uses: actions/setup-node@v7
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-
-      - name: 缓存 npm
-        uses: actions/cache@v6
-        with:
-          path: ~/.npm
-          key: npm-${{ runner.os }}-${{ hashFiles('apps/bot-worker/package-lock.json') }}
-          restore-keys: |
-            npm-${{ runner.os }}-
-
-      - name: 安装依赖（npm 自管，不入 pnpm workspace）
-        run: npm ci
-
-      - name: Bot Worker 生产依赖审计 / 类型检查 / Lint / 构建
-        shell: bash
-        run: |
-          set -euo pipefail
-          npm run audit:prod
-          npm run typecheck
-          npm run lint
-          npm run build
 
   go-quality:
     runs-on: ubuntu-24.04

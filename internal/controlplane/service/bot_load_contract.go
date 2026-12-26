@@ -63,6 +63,7 @@ type BotLoadNodeCapacity struct {
 	Legacy             bool   `json:"legacy"`
 	MaxBots            int    `json:"maxBots"`
 	ActiveBots         int    `json:"activeBots"`
+	ConnectingBots     int    `json:"connectingBots"`
 	ReservedBots       int    `json:"reservedBots"`
 	AvailableBots      int    `json:"availableBots"`
 	CapacityGeneration int64  `json:"capacityGeneration"`

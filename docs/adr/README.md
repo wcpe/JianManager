@@ -14,10 +14,11 @@
 
 理解系统现状看 [`../ARCHITECTURE.md`](../ARCHITECTURE.md)（永远是当前真貌的综合），ADR 只在追问「当初为什么」时按需翻；**当前架构 = 未被取代的活跃集**，被取代的归档不打扰。当前生效的关键决策速查表见 [`.claude/rules/decision-alignment.md`](../../.claude/rules/decision-alignment.md)。
 
-当前 Bot Worker 分发与节点依赖根决策见 [ADR-072](072-managed-node-package-root.md)；它完整取代 ADR-070，同时保留 CP 内嵌、自愈物化与 ESM 链接模型。
+当前 Bot Worker 由节点按需启动 Go mcbot，见 [ADR-120](120-native-bot-worker.md)。
 
 ## 索引（最近新增）
 
+- [ADR-120](120-native-bot-worker.md) 原生 Bot Worker、本机 gRPC 与编排回执
 - [ADR-119](119-world-backup.md) 世界与插件持久数据独立加密备份（停写、restic、专用仓库、保留与可信传输）
 - [ADR-118](118-server-artifact-catalog.md) 服务端核心与插件制品版本目录（内容寻址、逻辑版本身份、摘要冲突与引用保护）
 - [ADR-117](117-github-config-source.md) 控制面只读观测 GitHub 配置源（仓库/分支提交观测、轮询与签名通知、失败保留与修订 CAS）

@@ -26,7 +26,6 @@ import (
 	workercfg "github.com/wcpe/JianManager/internal/worker"
 	"github.com/wcpe/JianManager/internal/worker/artifactcache"
 	"github.com/wcpe/JianManager/internal/worker/bot"
-	"github.com/wcpe/JianManager/internal/worker/botdist"
 	"github.com/wcpe/JianManager/internal/worker/crashreport"
 	"github.com/wcpe/JianManager/internal/worker/daemon"
 	"github.com/wcpe/JianManager/internal/worker/decompiler"
@@ -45,10 +44,8 @@ import (
 	"github.com/wcpe/JianManager/internal/worker/logutil"
 	"github.com/wcpe/JianManager/internal/worker/metrics"
 	"github.com/wcpe/JianManager/internal/worker/orphanaudit"
-	"github.com/wcpe/JianManager/internal/worker/pkgmgr"
 	"github.com/wcpe/JianManager/internal/worker/process"
 	"github.com/wcpe/JianManager/internal/worker/register"
-	wruntime "github.com/wcpe/JianManager/internal/worker/runtime"
 	"github.com/wcpe/JianManager/internal/worker/runtimescan"
 	"github.com/wcpe/JianManager/internal/worker/setup"
 	"github.com/wcpe/JianManager/internal/worker/tunnel"
@@ -1015,31 +1012,13 @@ func runWorker() {
 	// Worker 升级二进制下载与服务端 jar 下载经进程级出站持有者：
 	// CP 下发代理改动运行时即时生效。
 	workerServer.SetHTTPClientProvider(outboundProvider.Client)
-	// 非 JDK 运行时安装管理器（首批 Node.js）：托管根 <dataRoot>/opt/runtimes，
-	// 下载经进程级出站持有者（代理改动运行时即时生效，同 JDK）。
-	runtimeMgr := wruntime.NewManager(root.RuntimesDir())
-	runtimeMgr.SetHTTPClientProvider(outboundProvider.Client)
-	workerServer.SetRuntimeManager(runtimeMgr)
-	// 运行时扫描器（节点运行时库）：ScanRuntimes 按常见安装路径发现 jdk/nodejs 候选；
-	// JDK 托管根与运行时托管根传入，其下候选标 already_registered。
+	// 运行时扫描器只负责发现 JDK 候选。
 	var runtimeManagedRoots []string
 	if jdkMgr != nil {
 		runtimeManagedRoots = append(runtimeManagedRoots, jdkMgr.RootDir())
 	}
-	runtimeManagedRoots = append(runtimeManagedRoots, runtimeMgr.RootDir())
 	runtimeScanner := runtimescan.New(runtimeManagedRoots)
-	// ×胶合：托管安装根不在默认 node 路径表内，动态追加两种布局
-	// （linux tar.gz 解出 bin/node；windows zip 顶层 node.exe），使一键安装的托管 Node
-	// 能被扫描发现并被 Bot spawn 解析器选中。
-	runtimeScanner.AddNodeGlobs(
-		filepath.Join(runtimeMgr.RootDir(), "nodejs-*", "bin", "node"),
-		filepath.Join(runtimeMgr.RootDir(), "nodejs-*", "*", "bin", "node"),
-		filepath.Join(runtimeMgr.RootDir(), "nodejs-*", "node.exe"),
-		filepath.Join(runtimeMgr.RootDir(), "nodejs-*", "*", "node.exe"),
-	)
 	workerServer.SetRuntimeScanner(runtimeScanner)
-	// 包管理器：托管 .npmrc 与 corepack 激活落 opt/runtimes（与 nodejs-* 平级）。
-	workerServer.SetPkgManager(pkgmgr.NewManager(runtimeMgr.RootDir()))
 	// 全文搜索追加忽略规则（worker.yml search.ignore，叠加内置默认集）。
 	workerServer.SetSearchIgnore(cfg.Search.Ignore)
 	// 节点制品缓存：按 sha256 缓存下载过的核心 jar（var/artifact-cache），建实例命中即秒拷免重下。
@@ -1054,54 +1033,18 @@ func runWorker() {
 		slog.Info("世界备份暂存孤儿已清理", "cleaned", cleaned)
 	}
 
-	// Bot 管理器：按需 spawn bot-worker(Node) 子进程，经 stdin/stdout IPC 管理 Mineflayer Bot。
-	// 入口脚本解析顺序（迁移后口径）：
-	// JIANMANAGER_BOT_WORKER_PATH 显式覆盖 > 数据根自愈物化副本（注册后拉取，见下方
-	// botdist.Ensure）> apps/bot-worker/dist/index.js（仓库内直跑新布局）> 旧相对路径
-	// bot-worker/dist/index.js（存量部署把 bot-worker 平铺在安装目录，不因升级断 Bot 能力）。
-	// NodeResolver 对显式/托管/PATH 全部真实探测，强制 >=22.13.0；托管候选按完整版本排序。
-	botWorkerPath := os.Getenv("JIANMANAGER_BOT_WORKER_PATH")
-	botWorkerPathPinned := botWorkerPath != ""
-	if botWorkerPath == "" {
-		botWorkerPath = filepath.Join("apps", "bot-worker", "dist", "index.js")
-		if _, statErr := os.Stat(botWorkerPath); statErr != nil {
-			legacy := filepath.Join("bot-worker", "dist", "index.js")
-			if _, legacyErr := os.Stat(legacy); legacyErr == nil {
-				botWorkerPath = legacy
-			}
-		}
-	}
-	// mineflayer 等运行时依赖不随 dist 分发。NODE_PATH 只兜底 CJS；ESM 由受控 dist
-	// 同级 node_modules 链接承载，且每次 spawn 前按新旧根完整性刷新后再预检。
-	globalNM := botdist.GlobalNodeModulesCandidates(runtimeMgr.RootDir())
-	managedBotWorkerDir := root.BotWorkerDir()
-	// 308：扫描只提供候选路径，NodeResolver 会逐个真实探测并强制 >=22.13.0。
-	//
-	// 分片（shards）：单 Node 进程承载 bot 有硬上限——实测 272 bot 时主线程 99.9% CPU、
-	// RSS 9.2GB，事件循环排不上 10s 心跳，stdout 停更致控制面判定容量快照过期。
-	// 故按 shards 起多个 bot-worker 进程，每片承载 ceil(max_bots/shards)。
-	// shards<=1 时行为与旧版单进程完全一致（可随时回退）。
-	newBotWorkerMgr := func(perShardMax int) *bot.Manager {
-		return bot.NewManager(bot.ManagerConfig{
-			BotWorkerPath: botWorkerPath,
-			NodeResolver: bot.NewNodeResolver("", func() []runtimescan.Candidate {
-				return runtimeScanner.Scan([]string{runtimescan.TypeNodeJS})
-			}),
-			ExtraEnv: append([]string{botdist.NodePathEnv(globalNM)}, cfg.BotWorker.ApplyEnvForShard(perShardMax)...),
-			PrepareSpawn: func(distDir string) error {
-				if filepath.Clean(distDir) != filepath.Clean(managedBotWorkerDir) {
-					return nil
-				}
-				return botdist.RefreshNodeModulesLink(distDir, runtimeMgr.RootDir())
-			},
-			DepsPrecheck: botdist.CheckDeps,
-		})
-	}
+	// 每个分片独立启动 mcbot，子进程使用分片容量而非节点总容量。
 	shardCfg := cfg.BotWorker.Normalize()
 	botMgr := bot.NewShardedManager(bot.ShardedManagerConfig{
-		Shards:   shardCfg.Shards,
-		MaxBots:  shardCfg.MaxBots,
-		NewShard: func(_ int, perShardMax int) *bot.Manager { return newBotWorkerMgr(perShardMax) },
+		Shards:  shardCfg.Shards,
+		MaxBots: shardCfg.MaxBots,
+		NewShard: func(index, perShardMax int) *bot.Manager {
+			return bot.NewManager(bot.ManagerConfig{
+				ShardIndex: index,
+				BinaryPath: shardCfg.Binary,
+				ExtraEnv:   shardCfg.ApplyEnvForShard(perShardMax),
+			})
+		},
 	})
 	defer botMgr.Stop()
 	if n := botMgr.ShardCount(); n > 1 {
@@ -1341,28 +1284,6 @@ func runWorker() {
 	crashReporter.SetIdentity(nodeUUID, regResult.NodeSecret)
 	// 孤儿处置审计上报（456）同样就绪：此后运行期扫描/接管兜底的处置动作可落 CP 审计库。
 	orphanAuditReporter.SetIdentity(nodeUUID, regResult.NodeSecret)
-
-	// bot-worker dist 自愈下发：注册成功即持身份从 CP 拉取内嵌归档，
-	// 物化到数据根后切换 bot 入口路径。显式 JIANMANAGER_BOT_WORKER_PATH 时尊重覆盖不自愈；
-	// CP 未内嵌/拉取失败回退本地已有（物化副本或旧相对路径），只告警不阻断启动。
-	if !botWorkerPathPinned {
-		ensureCtx, cancelEnsure := context.WithTimeout(context.Background(), 60*time.Second)
-		entry, err := botdist.Ensure(ensureCtx, botdist.Options{
-			CPAddr:            cpAddr,
-			Dialer:            dialer,
-			NodeUUID:          nodeUUID,
-			NodeSecret:        regResult.NodeSecret,
-			Dir:               root.BotWorkerDir(),
-			GlobalNodeModules: botdist.GlobalNodeModulesDir(runtimeMgr.RootDir()),
-		})
-		cancelEnsure()
-		if err != nil {
-			slog.Warn("bot-worker 自愈下发未成，沿用现有入口路径", "error", err, "fallback", botWorkerPath)
-		} else {
-			botMgr.SetBotWorkerPath(entry)
-			slog.Info("bot-worker dist 已就绪", "entry", entry)
-		}
-	}
 
 	// CP 下发的 WS 令牌密钥热应用：注册响应非空即应用到终端/插件桥。
 	// 旧 CP 未下发密钥时仅可使用此前由 CP 持久化的密钥，绝不回退 worker.yml 的 jwt_secret。

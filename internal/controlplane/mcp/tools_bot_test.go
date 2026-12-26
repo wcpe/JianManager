@@ -8,11 +8,13 @@ import (
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 	"gorm.io/gorm"
 
 	cpgrpc "github.com/wcpe/JianManager/internal/controlplane/grpc"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
+	"github.com/wcpe/JianManager/proto/workerpb"
 )
 
 // stubBotLoadExecutor 记录 start 收到的 planToken，用于断言 MCP 原样透传不解析。
@@ -45,6 +47,7 @@ func newBotToolDB(t *testing.T) *gorm.DB {
 	require.NoError(t, db.AutoMigrate(
 		&model.Node{}, &model.Instance{}, &model.Bot{},
 		&model.BotStressSession{}, &model.BotLoadBatch{}, &model.BotLoadTemplate{},
+		&model.BotLoadRunEvent{}, &model.BotLoadCommandCheckpoint{},
 	))
 	return db
 }
@@ -177,6 +180,42 @@ func TestToolsForPrincipal_V1CannotSeeBotDomain(t *testing.T) {
 	}
 	for _, n := range forbidden {
 		assert.False(t, names[n], "V1 Token 不得看到 %s", n)
+	}
+}
+
+type behaviorTargetWorker struct {
+	workerpb.WorkerServiceClient
+	targets []string
+}
+
+func (w *behaviorTargetWorker) SetBotBehavior(_ context.Context, req *workerpb.SetBotBehaviorRequest, _ ...grpc.CallOption) (*workerpb.SetBotBehaviorResponse, error) {
+	w.targets = append(w.targets, req.Target)
+	return &workerpb.SetBotBehaviorResponse{Success: true}, nil
+}
+
+func TestCallToolBotBehaviorTargetPresence(t *testing.T) {
+	db := newBotToolDB(t)
+	f := seedBotToolFixture(t, db)
+	pool := cpgrpc.NewClientPool()
+	worker := &behaviorTargetWorker{}
+	pool.SetWorkerClientForTest(f.node.UUID, worker)
+	deps := ToolDeps{Agent: service.NewAgentTokenService(db), Bot: service.NewBotService(db, pool)}
+	require.NoError(t, db.Model(f.bot).Update("target", "Steve").Error)
+
+	args := map[string]any{"id": float64(f.bot.ID), "behavior": "idle"}
+	for i, want := range []string{"Steve", "", "Alex"} {
+		if i > 0 {
+			args["target"] = want
+		}
+		res := CallTool(t.Context(), deps, botLoadPrincipal(f), "bot_set_behavior", args)
+		require.False(t, res.IsError, res.Content[0].Text)
+		require.Len(t, worker.targets, i+1)
+		require.Equal(t, want, worker.targets[i])
+		require.NoError(t, db.First(f.bot, f.bot.ID).Error)
+		require.Equal(t, want, f.bot.Target)
+		var payload map[string]any
+		require.NoError(t, json.Unmarshal([]byte(res.Content[0].Text), &payload))
+		require.Equal(t, want, payload["target"])
 	}
 }
 

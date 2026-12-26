@@ -1,7 +1,7 @@
 # ADR-006: Bot Worker 通过 Node.js 子进程实现
 
 - **日期**: 2025-06-16
-- **状态**: accepted
+- **状态**: superseded-by [ADR-120](120-native-bot-worker.md)
 - **上下文**: Mineflayer 是 Node.js 库，无法在 Go 中直接使用。需要一种方式让 Go 调度 Node.js 代码。
 - **决策**: Go Worker Node 通过 `exec.Command` spawn Node.js 子进程（bot-worker），通过 stdin/stdout JSON 行协议通信。
 - **理由**:

@@ -26,7 +26,7 @@ Worker Node (Go) × 20~100
     ├── 守护进程 Wrapper
     ├── WebSocket 终端服务（仅本机回环；CP 经 TerminalSession gRPC 隧道桥接）
     ├── 插件桥反向 WS 服务 (/ws/plugin-bridge, 探针主动连入, token, FR-065/ADR-016)
-    ├── Bot 容量/runtime 真源 → Node.js 子进程 (Mineflayer)
+    ├── Bot 容量/runtime 真源 → Go mcbot 子进程
     └── 指标采集（ServerProbe /metrics）
         ▲ HTTP GET /metrics (本机回环抓取)  +  ◀ 反向 WS (探针桥, 治理/事件通道)
         └── ServerProbe 探针 jar (运行于游戏服 JVM, FR-010 监控见 ADR-014, 治理桥见 ADR-016)
@@ -40,7 +40,7 @@ Worker Node (Go) × 20~100
 |---|---|---|---|
 | Control Plane | Go | 1 个实例 | API、人类 JWT + Agent Token 鉴权、跨 Worker 调度与 desired-state 真源、仅反向隧道的 gRPC 客户端池、终端 WS 中转、前端静态文件 |
 | Worker Node | Go | 20-100 个实例 | 反向隧道客户端、进程管理、Docker 管理、Bot 容量/runtime 真源、WS 终端本机桥 |
-| Bot Worker | Node.js | 由 Worker 按需 spawn | Mineflayer 连接、行为引擎、寻路、脚本执行；仅经 stdin/stdout JSON IPC 受管 |
+| Bot Worker | Go | 由 Worker 按需 spawn | mcbot 通过本机 gRPC 执行行为、脚本与场景。 |
 
 旁路客户端（非常驻服务进程，不改三进程模型）：
 
@@ -68,8 +68,8 @@ Worker Node (Go) × 20~100
 | 终端前端 | 实例控制台：DOM 虚拟日志列表 + 原生命令输入；xterm.js 仅保留遗留兼容渲染器 |
 | 图表 | Recharts |
 | 编辑器 | CodeMirror 6 |
-| Bot 运行时 | Node.js >=22.13.0 + Mineflayer |
-| Bot IPC | stdin/stdout JSON 行协议 |
+| Bot 运行时 | Go mcbot |
+| Bot IPC | gRPC Unix socket |
 | 国际化 | i18next |
 
 ## 4. Control Plane 架构
@@ -284,7 +284,7 @@ Agent 运维 API（/api/v1/agent/*）  +  内嵌 MCP（/api/v1/mcp）
 
 ### 4.2 Bot 目标实例与执行节点（FR-351 / ADR-074）
 
-`Bot.InstanceID` 始终表示被测目标实例，也是权限、指标与可选 ServerProbe 观测的归属；`Bot.ExecutorNodeID` 表示实际运行 Mineflayer 的 Worker。所有 Bot 创建、删除、停止、行为、命令、状态刷新与事件订阅统一经 `BotExecutorResolver` 解析：`ExecutorNodeID` 非空时优先，否则回退 `Instance.NodeID`，既有普通 Bot 与 V1 压测会话保持兼容；`WorkerID` 仅用于兼容展示，不作路由真源。
+`Bot.InstanceID` 始终表示被测目标实例，也是权限、指标与可选 ServerProbe 观测的归属；`Bot.ExecutorNodeID` 表示实际运行 mcbot 的 Worker。所有 Bot 创建、删除、停止、行为、命令、状态刷新与事件订阅统一经 `BotExecutorResolver` 解析：`ExecutorNodeID` 非空时优先，否则回退 `Instance.NodeID`，既有普通 Bot 与 V1 压测会话保持兼容；`WorkerID` 仅用于兼容展示，不作路由真源。
 
 Control Plane 负责发现发压节点、生成确定性分片、保存批次与 Bot desired generation，并以事务物化记录后异步派发；Worker 只执行 assignment，并以本节点 Bot Manager 的准入容量和 runtime 事件为真源。默认单 Bot Worker 容量仍为 50，不通过放大单进程容量实现 500 Bot；跨节点扩容不改变三进程模型，也不新增第四类服务。
 
@@ -304,7 +304,7 @@ Control Plane 启动时会为当前已连接 Worker 恢复持久化活动批次�
 ├─ 终端与日志流 ──────────────────────────────────────┤
 │  process stdout/stderr → WS terminal/log + gRPC events │
 ├─ Bot 管理层 ────────────────────────────────────────┤
-│  bot manager, fleet 容量/runtime, 批量 IPC, Node.js 子进程生命周期 │
+│  bot manager, fleet 容量/runtime, 本机 gRPC, mcbot 子进程生命周期 │
 ├─ 指标采集 ──────────────────────────────────────────┤
 │  collector, serverprobe(/metrics), heartbeat snapshots │
 ├─ 群组服层 (V2) ─────────────────────────────────────┤
@@ -328,7 +328,7 @@ internal/worker/
   process/{manager,command,direct,daemon,docker,images,preflight,detach*}.go
   daemon/{wrapper,conn*,pid_file,pid_alive*,buffer,frame}.go
   ws/{server,bridge}.go                          # 终端 WS 与探针桥 WS
-  bot/{manager,ipc}.go                           # Bot 子进程管理与 IPC
+  bot/{manager,grpc_transport,sharded}.go                           # Bot 子进程管理与 IPC
   metrics/{collector,serverprobe}.go             # ServerProbe /metrics 抓取与解析
   artifactcache/                                 # 节点服务端核心缓存（内容寻址）
   jdk/                                           # JDK 目录、下载与登记
@@ -603,14 +603,13 @@ Protobuf 定义位于 `proto/worker.proto`，包含：
 - **Worker 日志 RPC**：历史查询包含 `GetLogCapabilities`、`LogCreateView`、`LogSearch`、`LogStats`、`LogFields`、`LogFacets`、`LogStreams`、`LogStreamFieldNames`、`LogStreamFieldValues` 和兼容 `LogTail`。新增 `LogTailLive(LogTailRequest) returns (stream LogEvent)` 专供 VL 原生持续尾流，保留旧 LogTail 的有界批次行为以兼容混版。`LogStatsRequest.metric_field` 与事件结构化 fields 加性传递，不新增 Worker Export RPC。runtime 管理与已退役的归档/迁移兼容声明不表示对应运行能力仍存在。
   **⚠ proto 已声明但 Worker 无实现（调用得 Unimplemented）的 4 个**：`LogCutoverReadiness`、`LogResolveIngestGaps`、`LogImportArchives`、`LogClearIdentityConflicts`——它们随对应能力下线（cutover 下线 / ArchiveImporter 删除）而失去运维对象，proto 声明作为历史保留。CP 侧零生产调用（仅测试替身）。**下文关于 `LogImportArchives` 形态与 HTTP 转发的描述属已下线能力的历史记录，不要当作现役功能。**
   受管 VL 未就绪时仍返回 `LOG_UNSUPPORTED`/`LOG_NOT_READY`，不得把空响应视为完整结果；CP 侧 `logcoord.Assemble` 和节点 runtime/archive 管理面使用反向隧道。节点级 runtime 管理面的 HTTP 端点见 API.md「Worker 日志平台」。
-- 生命周期：Register, Heartbeat (双向 stream), FetchBotWorkerArchive
+- 生命周期：Register, Heartbeat (双向 stream)
   - `Register` 的身份匹配经 gRPC metadata 携带 `node-uuid`/`node-secret`（重注册必须同时出示）或 `enroll-token`（新节点准入），均不改 proto；Host 和名称不再作为身份凭据（ADR-081）。
   - `RegisterResponse` 携带 `ws_token_secret`（FR-275，见 ADR-061）：CP↔Worker 专用 **WS 令牌密钥**（只签终端/插件桥令牌，与签用户会话的 `jwt.secret` 隔离，Worker 永不持有后者）。首注册与重注册均下发；Worker 持久化到 `etc/node-identity.json` 并热应用到 WS 校验。CP 侧密钥三轨：显式 `jwt.ws_secret` > 生产 autogen 持久化 `<dataRoot>/etc/ws-token-secret.key`（0600）> dev 回退 `dev-secret-change-me`；若既无本地持久化值也未收到响应值，Worker 拒绝启动 WS 服务。
   - `Heartbeat` 必须携带 `node-secret` metadata；CP 在处理首条负载前按 `node_uuid` 校验 secret，并将 UUID 绑定到整条流。无凭据、未知节点、凭据不匹配或流内 UUID 改变一律拒绝且无状态副作用（ADR-081）。认证通过的负载携带节点指标（CPU/内存/磁盘/累计网络字节/`load_avg1` 系统负载，FR-062）与 `instance_metrics`（每实例 ServerProbe 快照：TPS/MSPT/在线/堆/线程/CPU/uptime + 分世界负载，FR-060）；CP 经 `IngestHeartbeat` 落库为时序样本。`process_metrics`（受管实例进程 TOPN 快照）逐进程携带 `cpu_available` / `rss_available`，区分真实零值与读取失败；旧 Worker 不上报时按 false 处理，CP 聚合和配额巡检必须把未知维度保守按缺测，不能把 0 当回落证据。
   - `Heartbeat` 还加性携带 `tasks`（`TaskSnapshot`：task_id/state/progress/error/result/recent_log_lines，FR-183/ADR-040）——Worker 把运行中长任务（如 JDK 安装）的进度随心跳上报，CP 经 `TaskService.IngestSnapshots` upsert `Task` + 幂等追加 `TaskLog`，并在任务**首次进终态**时触发副作用（jdk_install 成功落 `NodeJDK` + 发成功站内信，失败发失败站内信）。日志行编码为 `<绝对序号>\t<正文>`，跨周期重叠窗口按绝对序号去重
   - **实例状态双向对账**：`Heartbeat.instances`（`InstanceState`：uuid/state + 可选 `pid`，FR-326）既服务**正向对账**（CP 以 Worker 为真源：本节点 DB 为 RUNNING/STARTING/STOPPING 但本拍未上报者置 STOPPED，语义不变），也服务**反向对账**（FR-326，见 ADR-079）：Worker 有、CP 无记录（软删视为无）→ `OrphanRuntimeTracker` 记 `orphan_runtimes`（pending→宽限后 confirmed；默认 `auto_dispose=false` 只列表/日志，管理员 `POST /orphan-runtimes/:uuid/dispose` 或开启自动后下发 `DisposeOrphanRuntime`）。老 Worker 不填新字段 / 未注入 Tracker 时反向路径关闭、不崩；**不重建 CP 实例、不改写正向语义**
   - `HeartbeatResponse` 加性携带 `ws_token_secret`（FR-275，见 ADR-061）：WS 令牌密钥每拍随心跳下发，Worker 比对「值变化」才热更新终端/插件桥校验并补写身份文件——CP 轮换密钥后 Worker 不重启即自愈（≤1 心跳周期）
-  - `FetchBotWorkerArchive`（FR-308，见 ADR-072；CP 侧实现，Worker 调用）：Worker 注册成功后凭 `node_uuid+node_secret`（与重注册同源校验）拉取 CP 内嵌 bot-worker dist 归档；请求携带本地 `known_sha256`，指纹一致 CP 回空归档省流；CP 未内嵌回 `success=false` + 原因（Worker 回退本地已有）。归档 ~25KB 单 unary 传输（64MiB 上限内，FR-305）
   - `HeartbeatResponse` 加性携带 `proxy_url`/`proxy_no_proxy`/`proxy_generation`（出站代理可视化下发，FR-185/ADR-043）——CP 据「节点 custom ? 节点值 : 全局默认」算每节点**期望出站代理**，每拍随心跳响应下发；Worker 仅当 `proxy_generation`（期望代理配置的 FNV 哈希）变化时才 `httpclient.New` 重建出站持有者（`httpclient.Provider` 原子替换，避免每拍重建），新 client 注入到各下载点（JDK/CFR/自更新/服务端 jar）即时生效。真相源 = CP DB（`nodes.proxy_*`），Worker **不落盘**，重连/重启由后续心跳天然重发；下发为空回退本地 `worker.yml`/env。CP 自身出站代理由设置面板 `proxy.url`/`proxy.no_proxy`（settings DB 覆盖）管控、运行时重建，且作为各节点默认代理（优先级 settings DB > yaml > env）
 - 实例操作：CreateInstance, StartInstance, StopInstance, RestartInstance, KillInstance, SendCommand, GetInstanceStatus, ListInstances, DisposeOrphanRuntime, InspectManagedProcess, TerminateManagedProcess
   - `CreateInstance` 除 `start_command` 外携带 `stop_command`（优雅停止命令，CP 按实例角色派生：backend/universal=`stop`，proxy=`end`），由 daemon wrapper 在优雅停止时写入进程 stdin；并携带 `probe_port`（CP 分配的 ServerProbe 端口，daemon 模式透传到 wrapper→PID 记录，供 Worker 心跳自采与重启恢复，FR-060）；以及 `graceful_stop_timeout_seconds`（CP 从平台设置 `graceful_stop.timeout` 取生效值随启动下发，daemon 透传到 wrapper 做超时强杀兜底，FR-063；值在启动时定型，对设置变更后新启动的实例生效）。同 UUID 幂等重注册会刷新启动命令、JDK、环境变量与 autoRestart；运行中的 daemon 不被打断，旧 strategy 标记过期，正常 Stop→Start 或 Restart 前重建并采用最新规格（FR-233）。docker 模式（FR-078，ADR-019）额外携带 `image`（容器镜像引用）与 `port_mappings`（容器端口↔宿主端口，宿主端口来自 FR-032 端口池），Worker 启动容器前据 `image` 自动拉取缺失镜像
@@ -636,11 +635,11 @@ Protobuf 定义位于 `proto/worker.proto`，包含：
 - 终端：IssueTerminalToken
 - Bot 基础操作：CreateBot, DeleteBot, ListBots, SetBotBehavior, SendBotCommand, StreamBotEvents；Control Plane 统一经 `BotExecutorResolver` 路由到 `ExecutorNodeID ?? Instance.NodeID`，目标实例与实际执行节点可不同（ADR-074）。旧 `StreamBotEvents` 继续服务普通 Bot 兼容事件，但不是 Fleet runtime、批次 `connected_count` 或停止完成的真源
 - Bot Fleet（FR-351/352/399，加性协议，见 [ADR-074](adr/074-bot-distributed-load.md)）：`GetBotCapacity` 返回 ready/legacy/max/active/connecting、`capacity_generation`、worker epoch、bot-worker 版本/feature、**bot-worker RSS**、Go Worker 自身 RSS 与事件循环 p95；`GetInstanceResourceSnapshot` 按受管实例根 PID 聚合完整子进程树的 RSS/CPU/运行时长，缺失时给出可识别 unavailable 原因，不用零值冒充。`ApplyBotBatch` 每批最多 50 个 assignment，携 `batch_id`、`idempotency_key`、期望容量世代并返回逐 Bot accepted/skipped/error 回执；`GetBotFleetSnapshot` 建立完整 runtime 基线；`StreamBotFleetEvents` 持续发送 `runtime_snapshot | action_event`；`SignalBotActions` 每次最多 100 个通用动作信号并逐项回执。`BotAssignment.scenario_json` 承载 CP 已冻结的单 Bot 场景信封 `{seed,botOrdinal,runDeadlineUnixMs,scenario:{key,steps}}`，并与 `cohort_key`、`resume_step_id`、`connect_not_before_unix_ms`、`correlation_seed` 一并下发；`runDeadlineUnixMs` 以 `max(session.startedAt, connectNotBefore)` 为稳定基准，加上所属 cohort 全步骤的 duration/timeout、重试次数、退避与有界重生回跳预算，最后一个 Bot 仍获得完整观察窗；Worker 与 Bot Worker 不解析 YAML、不重新分组
-- Bot 通用命令编排（FR-369，见 [ADR-075](adr/075-bot-command-orchestration.md)）：在 `WorkerService` 上加性新增 `ApplyBotCommandSchedules` / `ReleaseBotCommandSchedules` / `CancelBotCommandSchedules`，每批最多 100 个 Bot 项；逐项结果固定 `accepted|rejected|unknown`，最终 occurrence 终态仍只经 `StreamBotFleetEvents.action_event` 回传。Worker 与 Bot Worker 在 IPC 层加性新增 `command-schedule` / `command-schedule-accepted` / `command-schedule-release` / `command-schedule-release-result` / `command-schedule-result` / `command-schedule-cancel` / `command-schedule-cancel-result`；Bot Worker 维护集中 scheduler，每个 `scheduleRunId` 唯一管理 occurrence 计划；`bot.chat` 调用未同步抛错即记 `sent`、同步抛错按 V1 固定重试（≤3 次，250ms/500ms 退避），其余错误不重试；取消幂等，未开始 occurrence 立刻写 `cancelled`，同步 `bot.chat` 当前 occurrence 完成后再停。变量白名单仅 `botName`/`botOrdinal`/`cohortKey`/`runId`/`actionRunId`/`correlationToken`，CP 在 Apply 前冻结 occurrence plan 并按固定算法复算 jitter 偏移，Worker/Bot Worker 不再展开模板。`bot_stress_sessions.command_schedule_snapshot` 与 `bot_load_command_checkpoints` 持久化冻结计划与 occurrence 账本（稳定键 `runUuid+botUuid+stepId+commandId+occurrence`）。
+- Bot 通用命令编排（FR-369，见 [ADR-075](adr/075-bot-command-orchestration.md)）：在 `WorkerService` 上加性新增 `ApplyBotCommandSchedules` / `ReleaseBotCommandSchedules` / `CancelBotCommandSchedules`，每批最多 100 个 Bot 项；逐项结果固定 `accepted|rejected|unknown`，最终 occurrence 终态仍只经 `StreamBotFleetEvents.action_event` 回传。Worker 通过本机 gRPC 下发、放行、取消计划；mcbot 回传逐条执行结果。变量白名单仅 `botName`/`botOrdinal`/`cohortKey`/`runId`/`actionRunId`/`correlationToken`，CP 在 Apply 前冻结 occurrence plan 并按固定算法复算 jitter 偏移，Worker/Bot Worker 不再展开模板。`bot_stress_sessions.command_schedule_snapshot` 与 `bot_load_command_checkpoints` 持久化冻结计划与 occurrence 账本（稳定键 `runUuid+botUuid+stepId+commandId+occurrence`）。
   - 每个 `sessionUUID + executor node` 只有一条活动订阅；首次订阅与每次断流重连都严格先取 snapshot baseline、再开 stream。订阅槽带独立 generation，旧流迟到的 runtime 事件在进入协调器前丢弃，避免覆盖新 baseline；已经接收并进入统一 action 队列的事件跨 generation 排空，不能因切代永久丢失
   - 普通 stream 事件必须按 desired generation、configHash、Bot Worker epoch generation 与 eventSeq 单调前进；完整 baseline 仍校验执行节点、session、desired generation 与 configHash，但允许用当前子进程的较低 epoch 重置旧基线。空 snapshot 同样是有效完整基线：活动 Bot 缺失项收敛为 `disconnected`，已有停止意图时收敛为 `stopped`，并重算批次 `connected_count`
   - `capacityGeneration` 只在 max/features、Worker/Bot Worker epoch 或 admission ready/unavailable 等**容量语义**变化时递增；active/connecting 只是即时利用率快照，不单独使 planToken 失效
-  - `BotFleetEvent.action_event` 由 CP `ScenarioActionEventService` 接入，先经 `ActionResultService` 按执行节点、session、Bot 与 desired generation 强校验并写入 `bot_load_action_results`：V2 `correlationToken` 必须非空且为 UUID，非法 start/finish/barrier 在落账与屏障冻结前拒绝；actionRunId 幂等创建 running，首个终态条件更新胜出，重复/迟到事件不改账本；result JSON 最大 16KiB，超限改存带 `truncated/originalBytes/preview` 的可识别元数据。Worker gRPC 层为 action-event 维护当前进程内、非持久化的有界压缩 journal：按 `actionRunId` identity 只保留最新 running/waiting 或首个 terminal，容量上限 60,000 条；新订阅按接收序号 replay 后再接 live。Worker 进程重启后 Bot desired 集合由 CP reconcile 恢复（FR-365）；action journal 本身仍不落盘。`barrier-arrived` 再进入 `BarrierCoordinator`，兼容外部动作信号由 `ActionSignalRouter` 经 `SignalBotActions` 投递。ADR-075 起，`send_command` 的通用成功只表示 Bot Worker 调用 `bot.chat` 时未同步抛错；调用前路由、IPC、参数处理失败或调用同步抛错仍记动作失败，ServerProbe/TPS/MSPT 不参与通用命令结果。
+  - `BotFleetEvent.action_event` 由 CP `ScenarioActionEventService` 接入，先经 `ActionResultService` 按执行节点、session、Bot 与 desired generation 强校验并写入 `bot_load_action_results`：V2 `correlationToken` 必须非空且为 UUID，非法 start/finish/barrier 在落账与屏障冻结前拒绝；actionRunId 幂等创建 running，首个终态条件更新胜出，重复/迟到事件不改账本；result JSON 最大 16KiB，超限改存带 `truncated/originalBytes/preview` 的可识别元数据。Worker gRPC 层为 action-event 维护当前进程内、非持久化的有界压缩 journal：按 `actionRunId` identity 只保留最新 running/waiting 或首个 terminal，容量上限 60,000 条；新订阅按接收序号 replay 后再接 live。Worker 进程重启后 Bot desired 集合由 CP reconcile 恢复（FR-365）；action journal 本身仍不落盘。`barrier-arrived` 再进入 `BarrierCoordinator`，兼容外部动作信号由 `ActionSignalRouter` 经 `SignalBotActions` 投递。ADR-075 起，`send_command` 的通用成功只表示客户端发送成功；路由、参数、传输或发送失败仍记动作失败，ServerProbe/TPS/MSPT 不参与通用命令结果。
 - 探针部署：`ArtifactPackage/Source/Version` 叠加在既有 CAS 上（FR-409/411、ADR-083/085）。CP 手动同步 GitHub Releases 或由平台管理员按顺序提交 `version` 后提交本地 JAR；上传接口直接流式写入 CAS，不经 multipart 临时文件或完整内存缓冲，并以文件字节数实施 64 MiB 上限。来源由版本记录关联的 SourceID 判定，避免共享 CAS asset 混淆来源。版本按全局→Worker→实例解析；`DeployServerProbe` 只下发 CP-local 下载 URL、摘要、版本和生成的 config.yml。Worker 拉取到临时文件、校验后原子替换 `plugins/ServerProbe.jar`。不再分发 `libraries_zip`，游戏服首启自行联网解析依赖；实例更新只在下次重启生效。
 - 插件桥（FR-065；见 ADR-016）：StreamPluginEvents (server stream，CP 订阅某实例/全部探针经反向 WS 上报的事件流 connected/disconnected/heartbeat/玩家事件)、SendPluginCommand（CP 经 Worker 向探针下发治理/查询指令）、QueryServerState（查询子服全状态骨架）。地基阶段真实承载 connected/disconnected/heartbeat 与通道层，业务事件/治理执行语义留 FR-066/067
   - **JBIS 业务动作授权（[ADR-046](adr/046-business-action-authorization.md)）**：由 CP 在既有身份、权限和目标范围内，按实例 ID 与精确 `domain.action` 查可信 `READ` / `WRITE` / `DESTRUCTIVE` 策略；第三方条目来自启动 YAML 的 `business_action_policy`（`instance_id`、`domain`、`action`、`risk`），默认未登记，不因 manifest 或探针重连变化而受信。客户端 `write` / `actionRisk` 不选择通道；批量票据绑定签发者、目标集合、动作和风险，对账仅允许明确 `READ`。清单发现和平台诊断继续走专用入口；MCP 探针诊断在实例范围与观察权限下仅允许 CP 核实的只读工具，远端声明不增加权限。Worker/探针协议不变；CP 只识别授权等级和可信写信封，不解释或存储插件业务内容。
@@ -650,11 +649,8 @@ Protobuf 定义位于 `proto/worker.proto`，包含：
 - 玩家管理：SendPluginCommand（FR-067/ADR-016；CP 经 Worker 反向 WS 向探针下发踢/封/解封/白名单治理指令，探针经服务端 API 执行；在线列表经探针事件聚合）。**RCON 路径已退役**，`ExecRconCommand`/`rcon_client` 移除；探针未连入时优雅降级
 - 配置 (V2)：ListConfigFiles, ReadConfig, WriteConfig, ListConfigVersions, RollbackConfig
 - 运行时 (V2)：ListJDKs, InstallJDK, RemoveJDK, JDKCatalog, ProbeJDK, ScanRuntimes, ProbeRuntime, InstallRuntime, RemoveRuntime, GetPMConfig, SetPMConfig, ListGlobalPackages, InstallGlobalPackage(异步任务), RemoveGlobalPackage, DownloadCore, InstallForgeServer, ListArtifactCache, EvictArtifactCache, ClearArtifactCache, SetArtifactCacheCap, BrowseDir
-  - `ProbeRuntime`（FR-572 运行时路径探测）：按用户给定路径探测指定类型（jdk/nodejs）运行时并读出版本候选；`path` 可传 home 目录或可执行文件，传目录时 Worker 按类型拼可执行文件（`bin/java` / `bin/node`）。**探测失败（路径不存在、类型不符、执行失败）不是 RPC 错误**——以 `valid=false` + `error` 返回，与「节点失联」（RPC 错误）明确区分，供 CP `POST /nodes/:id/runtimes/probe` 直接展示
-  - `ScanRuntimes`（FR-298 节点运行时库）：按类型（jdk/nodejs）扫描节点**常见安装路径**发现运行时候选（`internal/worker/runtimescan`，路径表按 GOOS 内置：jdk=`/usr/lib/jvm/*`/`/opt/java*`/`/opt/jdk*`/sdkman 与 Windows `Program Files\Java|Eclipse Adoptium|Microsoft\jdk*`；nodejs=`/usr/local/bin/node`/`/usr/bin/node`/`/opt/node*/bin/node`/nvm 与 Windows `Program Files\nodejs`、`%APPDATA%\nvm`）。jdk 探测复用 `jdk.detectAt` 语义、nodejs 跑 `node --version` + `node -p process.arch`（arch 保留 nodejs 命名 x64/arm64）；路径不存在/探测失败**静默跳过**不阻断整体；托管根下候选标 `already_registered`，CP 侧再按 DB 已登记路径补标
-  - `InstallRuntime` / `RemoveRuntime`（FR-299 Node.js 一键安装）：`InstallRuntime` **仅异步任务路径**（`task_id` 必填，语义同 InstallJDK 异步）——Worker 侧 `internal/worker/runtime` 安装器经 `<mirror>/index.json`（默认 `https://nodejs.org/dist`，镜像可配平台设置 `runtime.mirror.nodejs`）解析该 major 最新版本，下载便携归档（linux tar.gz / windows zip）解压到托管目录 `<数据根>/opt/runtimes/nodejs-<major>/`；下载复用 jdk 包导出的 `DownloadAndExtract` 基建（同一出站 client + 停滞看门狗 FR-290 + 网络失败引导 FR-279），残骸自愈完成标记 = node 可执行文件（`bin/node`|`node.exe`，FR-291），arch 用 nodejs 命名（x64/arm64，CP 按类型归一、未知 422，齐平 FR-289）。终态经心跳落 `node_runtimes`（managed=true）。`RemoveRuntime` 删除托管目录（归一顶层清理、拒根本身与根外路径，FR-292）
-  - `GetPMConfig` / `SetPMConfig`（FR-306 节点包管理器）：PM 偏好（npm/pnpm/yarn，pnpm/yarn 经托管 Node 的 **corepack enable** 激活，`internal/worker/pkgmgr`）与多 registry 配置。registry 落节点**托管 .npmrc**（`<数据根>/opt/runtimes/.npmrc` 原子写；默认源/`@scope` 域源/`_authToken` 凭据行），后续 PM 操作（FR-307 全局包）经 `NPM_CONFIG_USERCONFIG` 指向它、不污染用户 `~/.npmrc`。偏好真相源 = CP `node_pm_configs`（Worker 不持久化偏好）；`GetPMConfig` 回读 .npmrc 时**凭据行不回传**；corepack 探测=托管 Node bin 下有无 corepack、PM 版本=`<pm> --version`
-  - `ListGlobalPackages` / `InstallGlobalPackage` / `RemoveGlobalPackage`（FR-307，见 ADR-072）：公开语义仍为节点级「全局包」，实现改为平台独占的普通项目根 `<数据根>/opt/runtimes/global`。Worker 原子合并 `package.json`，保留 dependencies/未知字段并写入 `private`、npm `overrides`、`pnpm.overrides` 安全约束；npm 全部本地操作带 `--prefix <root>`，pnpm 带 `--dir <root>`，yarn 继续拒绝。依赖统一落 `<root>/node_modules`，旧 `<root>/lib/node_modules` 仅作 Bot 升级兼容候选。
+  - `ProbeRuntime`：仅探测指定 JDK 目录或 Java 可执行文件，失败时返回 `valid=false` 和原因。
+  - `ScanRuntimes`：扫描常见 JDK 目录，按托管根和控制面登记路径标记 `already_registered`。
   - `InstallJDK` 携带 `mirror_base`（CP 从平台设置 `jdk.mirror.<vendor>` 取生效值后下发；Worker 用它构造下载 URL，使运行时配置的镜像源真生效，FR-033/FR-063；为空回退 Worker 本地 env/官方默认源）
   - `InstallJDK` 加性携带 `task_id`（FR-183/ADR-040）：非空时走**异步**——Worker 登记内存任务表、`go` 后台下载（带字节进度计数）、RPC 立即返回 `task_id`（不再阻塞最长 20min），进度/日志/终态经心跳 `tasks` 上报，CP 据终态落 `NodeJDK` + 发站内信；为空回退同步路径（向后兼容）
   - `InstallJDK` 加性携带 `version`（FR-178）：非空时 Worker 经 **foojay disco API** 按具体版本解析下载源；为空取该大版本最新 GA
@@ -915,43 +911,25 @@ Flags:   bit0=compressed(zlib)
 - **状态机/重启**：容器退出由 `ContainerWait` 异步监听，非正常退出回写 CRASHED 并触发指数退避重启（与 direct 策略一致，统一在 Manager 层记账）。`Stop` 先经 stdin 下发停止命令再 `ContainerStop`（宽限期后 SIGKILL）；`Kill` 用 `ContainerKill`+`ContainerRemove` 确保端口/卷彻底释放。
 - **JDK**：docker 模式不注入宿主 JDK（JAVA_HOME/PATH），JDK 随镜像提供（ADR-008 的 JDK 注入对 docker 不适用）。
 
-### 6.4 Bot Worker IPC
+### 6.4 Bot Worker gRPC
 
-```
-Go → Node.js (stdin, JSON 行):
-  {"cmd":"create-bots","requestId":"...","batchId":"...","idempotencyKey":"...","bots":[...]}
-  {"cmd":"stop-bots","requestId":"...","botIds":[...],"generation":2,"reason":"..."}
-  {"cmd":"signal-actions","requestId":"...","signals":[...]}
-  {"cmd":"get-fleet-snapshot","requestId":"..."}
-  {"cmd":"set-behavior","botId":"b1","behavior":"follow","target":"player","config":{...}}
-  {"cmd":"send-command","botId":"b1","command":"say hello"}
-  {"cmd":"run-script","scriptId":"s1","botIds":["b1"],"steps":[...]}
-  {"cmd":"stop-script","scriptId":"s1"}
+Worker 直接 spawn Go mcbot，通过本机 Unix domain socket 上的 gRPC 通信。契约为 `proto/botworker.proto` 的 BotWorkerService。每个分片拥有独立的 worker epoch、世代和 socket，流断开后按既有退出路径恢复。stdout/stderr 仅用于诊断日志，Fleet ownership、场景信封、动作账本与容量收敛保持不变。
 
-Node.js → Go (stdout, JSON 行):
-  {"evt":"worker-ready","workerEpoch":"...","maxBots":50,"features":["fleet-v1"],"capacityGeneration":1}
-  {"evt":"heartbeat","activeBots":10,"connectingBots":2,"rssBytes":...,"eventLoopP95Ms":...,"capacityGeneration":1}
-  {"evt":"batch-result","requestId":"...","batchId":"...","idempotencyKey":"...","results":[...]}
-  {"evt":"signal-result","requestId":"...","signalResults":[...]}
-  {"evt":"fleet-snapshot-result","requestId":"...","bots":[...]}
-  {"evt":"bot-state","bots":[...]}
-  {"evt":"action-event","action":{...}}
-  {"evt":"bot-event","botId":"b1","type":"chat","data":{...}}
-  {"evt":"bot-error","botId":"b1","error":"ECONNREFUSED"}
-  {"evt":"script-progress","scriptId":"s1","status":"running","progress":50}
-```
+`StreamEvents` 首包为就绪事件，后续传递心跳、状态、动作与错误。创建、停止、动作信号和快照查询走独立的一元 RPC，Worker 在进程内关联回执并清理超时请求。创建准入不代表连接成功，`GetFleetSnapshot` 的结果由一元 RPC 返回。信号与动作使用会话、Bot、代次、动作、步骤和关联令牌匹配，避免迟到事件推进错误的动作。
 
-Fleet 同步命令均携 `requestId`，Worker Manager 维护有界 pending map 与超时/迟到回执清理；写入 stdin 不代表 accepted，必须收到 `batch-result`/`signal-result` 的逐项确认。同步写入和回执共用 deadline：若 stdin Encode 阻塞，Worker 会关闭管道、隔离并终止不健康 child，使 pending、`WaitReady` 与 Fleet stream 一并退出，而不是无限卡住 RPC。`create-bots` 的 assignment 可携 `connectNotBeforeUnixMs`（兼容 `connectNotBefore`）以及规范化 `scenario` 信封；bot-worker 在到时前只登记 connecting 并以定时器门控真实 Mineflayer 连接。停止、重放与相同 idempotencyKey 均保持幂等。通用动作信号命令精确使用 `signal-actions`，信号与 `action-event` 均以 run/session、Bot、generation、actionRunId、stepId、correlationToken 强关联，避免错投、迟到或重复事件推进当前动作。
+每次启动都会递增本片的进程代次。拨号超时只约束建流，事件流随子进程存活。启动失败时先收回本次子进程，再允许下一次启动。快照失败保留原缓存，只有有效的完整快照可以替换它。
 
-Worker Manager 为每次 spawn 递增本地 child generation，并把 stdout reader、stdin writer、`WaitReady`、Bot runtime 缓存和退出事件绑定到该代；旧 reader/旧 `Wait` 的迟到结果不能冲掉新 child。子进程退出会清空 runtime/容量缓存、关闭就绪信号并让 `StreamBotFleetEvents` 以 unavailable 退出，后续 Fleet RPC 懒重拉新 child。Worker gRPC 层另维护按 Bot、worker epoch 与 child generation 绑定的 Fleet ownership 账本：Fleet Apply 与 legacy Create/Delete 串行，ownership 存在时旧接口不得越过 Fleet 修改；停止逐项 accepted 或 already-stopped 后才释放，子进程世代变化时旧 ownership 与幂等缓存失效，相同 idempotencyKey 必须在新 child 重新下发。普通 legacy Bot 与 Fleet Bot 因此在同一进程内隔离，旧 `StreamBotEvents` 不承担 Fleet 生命周期收敛。
+Worker 按来源分片校验事件和 Fleet 归属。节点容量对外报告分片代次的最大值，进程内订阅和幂等缓存使用代次之和感知任一分片重启。旧进程的迟到事件不能覆盖当前状态，也不能关闭新订阅。
 
-Bot 场景保持 **Control Plane 单点解析**（FR-274/352/404）：新会话的 `scenario` 可提交 Scenario V2 JSON 对象或 YAML/JSON 字符串，两种输入都解析为显式 Go DTO、走同一 validator，并冻结为规范 JSON `ScenarioSnapshot`。MCP `loadtest_run_create.scenario` 将结构化对象原样交给同一创建链路，不另设解析或授权旁路。CP 按 seed 与稳定 Bot ordinal 确定性分配 cohort，把单 Bot `{seed,botOrdinal,scenario:{key,steps}}` 信封写入 Fleet assignment；Worker Node 只透传规范 JSON。旧 `orchestrationYaml` 与无编排 `behavior` 仍保留，CP 尽力转换为单 cohort V2 snapshot；转换失败时继续走原 `orchestrated`/legacy 行为，不覆盖原 YAML、不破坏既有会话。完整 Scenario V2 字段与动作语义见 [FR-352 规格](specs/bot-scenario-engine/spec.md)，跨节点执行边界见 [ADR-074](adr/074-bot-distributed-load.md)。当前代码没有 `commandSchedule` 请求字段或通用命令 scheduler；FR-358 的未来设计只存在于功能规格，落地前不属于当前架构能力。
+创建、停止和命令计划按 Bot 归属路由。仅重放已获准入的配置。传输结果未知时保持原路由，避免重试时在另一片重复创建。在线与连接中的 Bot 均占用容量，批次内只为新增占用预留名额。子进程退出会清空 runtime/容量缓存、关闭就绪信号并让 `StreamBotFleetEvents` 以 unavailable 退出，后续 Fleet RPC 懒重拉新 child。Worker gRPC 层另维护按 Bot、worker epoch 与 child generation 绑定的 Fleet ownership 账本：Fleet Apply 与 legacy Create/Delete 串行，ownership 存在时旧接口不得越过 Fleet 修改；停止逐项 accepted 或 already-stopped 后才释放，子进程世代变化时旧 ownership 与幂等缓存失效，相同 idempotencyKey 必须在新 child 重新下发。普通 legacy Bot 与 Fleet Bot 因此在同一进程内隔离，旧 `StreamBotEvents` 不承担 Fleet 生命周期收敛。
+
+Bot 场景保持 **Control Plane 单点解析**（FR-274/352/404）：新会话的 `scenario` 可提交 Scenario V2 JSON 对象或 YAML/JSON 字符串，两种输入都解析为显式 Go DTO、走同一 validator，并冻结为规范 JSON `ScenarioSnapshot`。MCP `loadtest_run_create.scenario` 将结构化对象原样交给同一创建链路，不另设解析或授权旁路。CP 按 seed 与稳定 Bot ordinal 确定性分配 cohort，把单 Bot `{seed,botOrdinal,scenario:{key,steps}}` 信封写入 Fleet assignment；Worker Node 只透传规范 JSON。旧 `orchestrationYaml` 与无编排 `behavior` 仍保留，CP 尽力转换为单 cohort V2 snapshot；转换失败时继续走原 `orchestrated`/legacy 行为，不覆盖原 YAML、不破坏既有会话。完整 Scenario V2 字段与动作语义见 [FR-352 规格](specs/bot-scenario-engine/spec.md)，跨节点执行边界见 [ADR-074](adr/074-bot-distributed-load.md)。
 
 #### 6.4.1 分布式压测预检与执行（FR-351 / ADR-074）
 
 - `GET /api/v1/bots/load-nodes?instanceId=` 返回目标实例权限作用域内的发压节点容量摘要；CP 的 `BotLoadCapacityDirectory` 并发聚合 Worker `GetBotCapacity`，单节点超时 3 秒、并发上限 16、缓存最长 15 秒，并合并 DB 中未完成批次占用与 CP 进程内 60 秒软预留。软预留是派生状态，CP 重启可丢失，**不写数据库**。
 - `POST /api/v1/bots/stress-sessions/:id/preflight` 按可选执行节点和每节点连接速率生成确定性轮转分片；单批 ≤50，容量不足仍返回 200 且 `ready=false`。ready 时服务端持久化 allocation plan，签发短期 `planToken`，客户端不回传或修改计划正文。
-- `POST .../:id/start` 校验 planToken、容量世代和即时节点可用性，在单事务中创建/恢复 `bot_load_batches` 与 Bot desired 记录；事务提交后才异步 dispatch，HTTP 返回 202，不等待 accepted 或 connected。各批独立回写，单节点失败不回滚其他成功批次，也不会把仅写入 stdin 的 Bot 计为 accepted；`connected_count` 只随可信 Fleet runtime 的 connected 进入/退出原子增减，并在完整 baseline 后按 Bot 真状态重算。
+- `POST .../:id/start` 校验 planToken、容量世代和即时节点可用性，在单事务中创建/恢复 `bot_load_batches` 与 Bot desired 记录；事务提交后才异步 dispatch，HTTP 返回 202，不等待 accepted 或 connected。各批独立回写，单节点失败不回滚其他成功批次，也不会把未获准入回执的 Bot 计为 accepted；`connected_count` 只随可信 Fleet runtime 的 connected 进入/退出原子增减，并在完整 baseline 后按 Bot 真状态重算。
 - FR-399 的 `BotLoadMetricSampler` 每 5 秒以 `bot_load_batches` 确定本会话执行节点，写入 executor 与 `targetLegacy.targetResource` 资源样本；容量目录只提供当次 Worker 读取，历史曲线只以样本表为真源。资源未知统一写 JSON `null` 与 `unavailable` 原因。终态报告按阶段跳过前三帧、以第 4 帧为 baseline，分别给出实测峰值和 25% 安全余量建议。目标 SSH 主机为 64 GiB 时，报告要求保留 8 GiB 系统内存；不满足该约束、500 connected Bot、10 个实际执行节点或既有 verdict 时，只能声明最大稳定实测规模。
 - `POST .../:id/stop` 先持久化 stopped desired generation，再按实际执行节点分组、每 50 条异步停止并返回 202。响应与逐项 accepted 都只表示停止意图/命令已接受，不伪造 Bot runtime `stopped`；会话保持 `waiting_runtime`，直到 `StreamBotFleetEvents` 的 stopped/not-found 事件或完整 baseline 缺失项收敛确认真实退出，才将批次/会话标为 stopped。RPC 拒绝或归真失败保留错误态和可诊断原因，不伪报完成。
 - 旧 V1 会话仅在 count≤50、仍是旧字段形态且目标节点即时容量足够时，允许空 body start 由服务端内部生成单节点计划；旧配置可继续显式使用 `auth=offline`。只要出现 scenario/loadProfile/cohorts/executor pool 等 V2 专属字段，就不再属于 V1 兼容形态，缺 `planToken` 返回容量计划已变化并要求重新预检。
@@ -959,12 +937,12 @@ Bot 场景保持 **Control Plane 单点解析**（FR-274/352/404）：新会话�
 #### 6.4.2 场景执行、屏障与动作信号（FR-352）
 
 - **Bot Worker 执行器**：每个 Bot 至多一个 `ScenarioRunner`，由 FleetController 的单一集中 scheduler 与旧行为共同驱动，不为每 Bot 创建无界 interval。Runner 统一持有当前 step/attempt/deadline/cancel token/锁定实体，切步前 dispose 旧动作并清理 pathfinder goal 与 timer；终态只上报一次 `action-event`。
-- **动作能力**：Runner 已实现 `wait_spawn`、`roam_in_area`、`send_command`、`wait_probe_event`、`barrier`、`move_to_and_wait`、`find_entity`、`attack_until`、`wait`、`respawn_and_rejoin`。漫游目标由 seed+botOrdinal+stepId 确定性生成；移动需在半径内稳定后才推进；`attack_until` 支持锁敌、追击、节奏、确定性随机重选、`searchArea` 搜敌，以及死亡后的单次 `respawn()`→新 spawn 恢复。`minClientAttackAttempts` 只记录本地攻击调用活跃度，不替代可信 damage/kill/窗口断言，也不作为服务端伤害证据。真实 Mineflayer/pathfinder/服务端伤害证据仍须真机验证。
-- **动作结果口径**：复用 §6.1 已定义的 `ActionResultService` 账本，不另建平行事件流；终态错误码冻结为 `CONNECT_TIMEOUT`、`CONNECT_ENDED`、`PATHFINDER_UNAVAILABLE`、`PATH_NOT_FOUND`、`MOVE_TIMEOUT`、`TARGET_NOT_FOUND`、`ATTACK_ASSERTION_UNMET`、`ATTACK_ACTIVITY_UNMET`、`RESPAWN_LIMIT_EXCEEDED`、`PROBE_EVENT_TIMEOUT`、`BARRIER_TIMEOUT`、`ACTION_CANCELLED`、`ACTION_INTERNAL_ERROR`。
+- **动作能力**：Runner 已实现 `wait_spawn`、`roam_in_area`、`send_command`、`wait_probe_event`、`barrier`、`move_to_and_wait`、`find_entity`、`attack_until`、`wait`、`respawn_and_rejoin`；原生 mcbot 运行时额外支持 `bot_op`（原版操作统一入口）与可选背包/窗口状态摘要。漫游目标由 seed+botOrdinal+stepId 确定性生成；移动需在半径内稳定后才推进；`attack_until` 支持锁敌、追击、节奏、确定性随机重选、`searchArea` 搜敌，以及死亡后的单次 `respawn()`→新 spawn 恢复。`minClientAttackAttempts` 只记录本地攻击调用活跃度，不替代可信 damage/kill/窗口断言，也不作为服务端伤害证据。真实移动、寻路与服务端伤害证据仍须真机验证。
+- **动作结果口径**：复用 §6.1 已定义的 `ActionResultService` 账本，不另建平行事件流；终态错误码冻结为 `CONNECT_TIMEOUT`、`CONNECT_ENDED`、`PATHFINDER_UNAVAILABLE`、`PATH_NOT_FOUND`、`MOVE_TIMEOUT`、`TARGET_NOT_FOUND`、`ATTACK_ASSERTION_UNMET`、`ATTACK_ACTIVITY_UNMET`、`RESPAWN_LIMIT_EXCEEDED`、`PROBE_EVENT_TIMEOUT`、`BARRIER_TIMEOUT`、`ACTION_CANCELLED`、`ACTION_INTERNAL_ERROR`。`GET /api/v1/bots/stress-sessions/:id/actions` 只读投影该账本，支持 `botUuid`/`stepId`/`status` 分页过滤，`result` 仅透传合法回执原文。
 - **屏障协调**：`BarrierCoordinator` 以 `runUuid+stageIndex+cohortKey+barrierKey+round` 为内存作用域，跨进程映射 proto `session_uuid`；数字 runId 仅用于数据库/API 引用。首次进入同时冻结 Bot UUID/current desired generation 与唯一 absolute deadline；后续 Bot 即使因不同到达时刻上报不同本地 deadline，也不能改变该 scope 的截止时间。到达按 Bot+generation 幂等，支持 all/count/percent（百分比向上取整）。正常达阈值时 `releaseAtUnixMs` 始终不晚于冻结 deadline；动态 lead 为 `min(1s, timeoutBudget/4, remaining)`，剩余时间小于冻结 lead 时立即释放，且预调度旧回执不能确认新的立即 releaseAt。
-- **信号路由**：`ActionSignalRouter` 只路由仍为 running 且 run/Bot/actionRunId/correlationToken/generation 完整匹配的动作；等待动作与 Bot executor/generation 通过每 500 项一次的批量 JOIN 查询解析，禁止逐 Bot preload。按当前 `ExecutorNodeID`（为空回退目标实例节点）分组后，节点间最多 16 路并发、节点内每 100 项串行分块；一个节点 3 秒超时不会阻止其他节点立即收到，receipt 始终按原输入 index 返回。Worker 的 accepted/skipped/error 逐项保留；节点调用失败、缺失回执和单项错误均标为可重试，重试复用稳定 signalId。
+- **信号路由**：`ActionSignalRouter` 只路由仍为 running 且 run/Bot/actionRunId/correlationToken/generation 完整匹配的动作；等待动作与 Bot executor/generation 通过每 500 项一次的批量 JOIN 查询解析，禁止逐 Bot preload。按当前 `ExecutorNodeID`（为空回退目标实例节点）分组后，节点间最多 16 路并发、节点内每 100 项串行分块；一个节点 3 秒超时不会阻止其他节点立即收到，receipt 始终按原输入 index 返回。Worker 的 accepted/skipped/error 逐项保留；节点调用失败、缺失回执和单项错误均标为可重试，重试复用稳定 signalId。HTTP `POST .../signals` 以 `botUuid`+`stepId` 定位 running 动作后复用同一路由器，等待动作不存在返回 404。
 - `barrier-arrived` 使用既有 `BotActionEvent.result_json` 承载 stage/cohort/barrier/round/release/deadline，不修改 proto。达到阈值后发 `barrier-release`（`round+releaseAtUnixMs`）；`release-arrived` 在冻结 deadline 前按动态 lead 预投递、统一以 deadline 释放，Runner 在同毫秒先执行已接收的屏障动作再裁决 timeout。`fail` 同样提前投递内部字符串信号 `barrier-fail`（`round+failAtUnixMs`，不改 proto），Bot Worker 到冻结 deadline 产出 `timed_out/BARRIER_TIMEOUT`；deadline 后慢到达同一已超时 scope 的 Bot 会立即收到同一关联失败信号，不再等待自己的本地 timeout。仅 accepted 或无错误 skipped 才从 pending delivery 移除；重复、迟到、重连和终态后重放均幂等。
-- 内置纯数据预设 `tower-defense-core-v1` 生成 20% lobby（wait_spawn→roam observation）与 80% combat（wait_spawn→send_command→room_joined→barrier→game_started→move+area probe→attack observation）Scenario V2。固定随机种子、`RoomKey`、带 `{{roomKey}}` 与 `{{correlationToken}}` 的进房命令、主城/战斗坐标与半径、区域标识、怪物类型和锁敌半径均须由调用方参数提供；构建期校验 RoomKey 后只烘焙 `{{roomKey}}`，运行期关联占位符继续保留。通用 Scenario V2 没有 roomKey 值来源，提交未绑定 `{{roomKey}}` 会在 CP 创建期按叶子 path 拒绝，而不是拖到 Node 执行时报内部错误。
+- 内置纯数据预设 `tower-defense-core-v1` 生成 20% lobby（wait_spawn→roam observation）与 80% combat（wait_spawn→send_command→room_joined→barrier→game_started→move+area probe→attack observation）Scenario V2。固定随机种子、`RoomKey`、带 `{{roomKey}}` 与 `{{correlationToken}}` 的进房命令、主城/战斗坐标与半径、区域标识、怪物类型和锁敌半径均须由调用方参数提供；构建期校验 RoomKey 后只烘焙 `{{roomKey}}`，运行期关联占位符继续保留。通用 Scenario V2 没有 roomKey 值来源，提交未绑定 `{{roomKey}}` 会在 CP 创建期按叶子 path 拒绝，而不是拖到 mcbot 执行时报内部错误。
 
 ServerProbe 仍只与目标实例**本机 Worker**通信（`/metrics` 回环抓取 + `/ws/plugin-bridge` 反向连接），不因 Bot 在其他 Worker 执行而跨节点直连；浏览器仍只访问 Control Plane。真实 ServerProbe 场景事件与塔防插件适配不属于取代 FR-353 的 FR-358，未来如需接入必须作为独立可选适配器，不改变 ADR-075 的通用命令成功语义。FR-352 当前只完成 fake/自动化关联验证，不宣称真 MC、真实 pathfinder 或 500 Bot 场景通过。
 
@@ -1039,7 +1017,7 @@ Backup ──N:1──▶ BackupStorage (storage_id, 远程存储位置, V2)
 Instance(proxy) ──M:N──▶ Instance(backend)   # V2 ServerRegistration: alias/priority/forced_host
 Network ──M:N──▶ Instance                    # V2 NetworkMember（非独占软标签）
 Node ──1:N──▶ NodeJDK                         # V2
-Node ──1:N──▶ NodeRuntime                     # V2 FR-298（非 JDK 运行时：nodejs/python 预留）
+Node ──1:N──▶ NodeRuntime                     # V2 FR-298（只读历史登记）
 Instance ──1:N──▶ InstanceConfigVersion       # V2（仅配置文件，FR-031）
 Instance ──1:N──▶ FileVersion                 # V2（任意文件改前快照，FR-051）
 AuditLog ──N:1──▶ User
@@ -1094,8 +1072,7 @@ QQGatewayConnection ──1:N──▶ QQDiscoveredGroup  # FR-495（逻辑归�
 | network_members (V2) | network_id(FK), instance_id(FK)（M:N，一个子服可属多群组） |
 | server_registrations (V2) | proxy_id(FK), backend_id(FK), alias, priority, forced_host, restricted, enabled；UNIQUE(proxy_id, alias) |
 | node_jdks (V2) | node_id(FK), vendor, major_version, version, arch, path, managed(下载/登记) |
-| node_runtimes (V2, FR-298) | node_id(FK), type(varchar16: nodejs/python 预留，jdk 不落本表), name(展示名如 "Node.js 22"), version, major, arch, path, managed；UNIQUE(node_id,type,path)（节点运行时库非 JDK 承载表：JDK 沿用 node_jdks 不迁移、实例外键零变更；读侧与 node_jdks 拼统一 Runtime 视图、写侧各走各表） |
-| node_pm_configs (V2, FR-306) | node_id(UNIQUE), pm(varchar16 default npm: npm/pnpm/yarn), registries(text, JSON 数组 [{name,url,scope,token}])（节点包管理器配置单例：token 入库明文、API 出参与日志脱敏（掩码回传=不改），Worker 侧落托管 .npmrc + corepack enable） |
+| node_runtimes (V2, FR-298) | 仅保留历史扩展运行时登记，供跨节点库存只读展示；JDK 继续使用 node_jdks，任何历史 Node.js 行不参与当前 Worker 或 Bot 运行。 |
 | managed_config_layers (FR-573) | scope(global/node/instance), scope_ref_id(global=0、node=nodes.id、instance=instances.id), scope_name(冗余可读名，列表免逐行 JOIN), config(增量 JSON 原文，显式 null=删键), version(写入代数，乐观并发基线), identity(层身份令牌，删层重建不复用，与版本配对校验防旧草稿盖新层), remark, created_by, created_at, updated_at；UNIQUE(scope,scope_ref_id)（**增量**不是全量：节点层只写自己关心的键，不被全局层后续变更覆盖成快照；逐键来源据此可查） |
 | managed_push_sessions (FR-573) | kind(push/rollback), scope, scope_ref_id, scope_name, config_version(CP 侧代数，单调递增，**不是**探针版本), values_json/removals_json/traced_json(**冻结快照**，回滚重推它而非按现层重新合并), reason, operator, batch_size(0=单批全量), failure_rate_threshold(默认 20，0=关闭熔断), ack_timeout_sec(默认 30), status, pause_kind/pause_reason, break_reason/break_threshold/break_observed, planned/applied/failed/timeout/skipped/pending_count, current_batch/total_batches, source_session_id, confirm_token, created_by, started_at/finished_at |
 | managed_push_targets (FR-573) | session_id(FK), instance_id, instance_uuid, instance_name, node_id, batch_no, state(pending/pushing/applied/rejected/failed/timeout/skipped), desired_version(本次目标版本), base_version(下发时用的探针基线，取自上次回执), ack_version(探针回执确认的版本), planned_payload_json(创建会话时冻结的合并载荷，随批推进防中途改层渗入), pushed_payload_json(实际发出载荷，回滚回放源), effective_json(探针回报的生效值), error_kind/error(分类见 API 文档), attempts, pushed_at, finished_at；UNIQUE(session_id,instance_id) |
@@ -1233,7 +1210,7 @@ Control Plane 持有数据库唯一读写入口，浏览器与 Worker/Bot 均不
   - **文件**段 = 共享资源管理器 `components/explorer/ResourceExplorer`（FR-070）：左懒加载目录树（`FileTree`）+ 右目录内容（`FileList` 多选/右键/拖拽源）/ CodeMirror 编辑器（`editor/CodeEditor`，多格式高亮 + Ctrl+S 拦截保存接 FR-051 历史）。交互全集（新建文件夹/重命名/删除/剪切复制粘贴/树内拖拽移动/拖拽上传/单文件流式与多选 zip 批量下载/shift·ctrl·全选多选）抽为纯函数（`selection`/`clipboard`/`paths`/`language`，vitest 覆盖）；删除/回滚走 `DangerConfirm`（FR-059），历史版本经右侧抽屉 `VersionDrawer`。`ResourceExplorer` 接受可选 `config` 能力注入（编辑器插槽 / 左栏插槽 / 配置版本抽屉），不注入即为纯文件资源管理器。**此组件为 FR-071/073/074/075/082/083/084 复用地基**。归档浏览/反编译（FR-075）叠加为右栏互斥面板：`FileList` 双击/右键按 jar/zip→`ArchiveViewer`（内部条目子树 + 点文本条目只读查看 + 点 `.class` 触发反编译）、`.class`→`DecompileViewer`（只读 Java 源码），与文本编辑器三者互斥占用右栏；API client `api/archive.ts`，只读端点不触碰写操作。
   - **共享文件浏览器** `components/file-browser/FileBrowser`（FR-213）：**展示型、数据源经 props 注入、不耦合具体后端**的只读浏览组件——左目录树/列表（`FileBrowserTree`，支持「懒加载分层」与「扁平全量+`tree.ts` 建树」两形态）+ 右内容预览（`FilePreview` 复用 `editor/CodeEditor` 只读多格式高亮；二进制/超大/错误**显式降级**为「不可预览+下载兜底」）。数据/下载/操作全经 `FileBrowserSource`/`FileBrowserAction` 契约注入（组件主体不 import 任何后端 api）；实例工作目录适配器见 `file-browser/sources/instanceSource`（二进制=NUL 字节、超大=1 MiB 阈值判定）。实例「资源卡片」（`console/InstanceResourceCard`）= 「管理」Tab 全功能 `ConfigExplorer`（能力不减）+「文件」Tab 纯文件 `ResourceExplorer`（通用 `fileVersions` / diff / 回滚生产入口，FR-204）+「浏览」Tab 共享 `FileBrowser`；客户端分发文件预览（FR-214）复用同一组件喂 manifest 数据源（`sources/clientDistSource`，经管理面 sha256 端点读已上传制品文本）。**发布编排页（FR-250）尚未上传时的内容预览另有 `sources/localDraftSource`**——直接读浏览器内 `File` 文本（同一 NUL/1 MiB 降级口径），零网络、无 sha256 依赖。
   - **配置**段 = `components/config-explorer/ConfigExplorer`（FR-071）：**复用 `ResourceExplorer`** 并注入配置能力——打开文件改用 `ConfigFileEditor`（schema 表单/文本双模式 + 跨文件校验 + Ctrl+S 存**配置版本**，FR-031；文本模式复用共享 `CodeEditor` 多格式高亮）；左栏顶部 `FavoritesBar`（收藏书签存 `localStorage`，纯函数 `favorites.ts` + 已发现配置面板 `GET /configs/discover` 递归全部配置，分组纯函数 `discover.ts`）；历史经 `ConfigVersionDrawer`（FR-031 配置版本/diff/回滚）。树/列表本身呈现工作目录全部文件，满足「目录树呈现自动发现的全部配置」。原独立三栏 `ConfigEditor` 已移除。
-  - 其余路由在工作区按路由渲染。**总览页（`OverviewPage`）** = 环形仪表盘 + 跨节点聚合历史曲线（FR-060：总 CPU/内存/在线玩家）+ 异常实例 / 近期任务 / 活跃告警三栏一屏速扫（各最多 5 条、独立加载/空态/错误降级，FR-271）+ 虚拟渲染密集实例表（mock 模式 1000+ 服务器时仅渲染可视窗口）；**节点页（`NodesPage`）**：未选节点时显示集群指标、运行概览、筛选和默认卡片墙；保留显式 `?layout=list` 表格、活跃/归档切换与分页。卡片按内容定高，展示 IP、系统、硬件、CPU/内存/磁盘水位与容量、实例数、隧道和心跳；表格行高与动态分页计算同源，宽度足够时不强制横滚。选中节点通过 `?node=<id>&tab=<tab>` 进入对象详情，保留身份与操作、资源仪表、概览/实例/运行时/制品缓存/端口/监控等分段。**服务器页（`InstancesPage`）**：服务端分页搜索与聚合、默认卡片及显式 `?view=list` 列表；卡片从节点表注入真实 host，与游戏端口组合为连接地址，未分配端口不猜默认值。运行态已挂载卡片读取实时指标，CPU/内存缺测与人数/TPS 可用位分别处理，选择和生命周期确认沿用页面级流程。顶部 `InstanceRuntimeOverview` 复用范围内状态聚合绘制分布图；本页近一小时有效采样汇总 CPU、堆内存、后端人数和 TPS，并显示采样覆盖，不冒充全平台实时汇总，不额外逐服轮询。**开源许可页（`LicensesPage`，`/licenses`，FR-135）** = 构建期 `scripts/gen-licenses.mjs` 扫描 control-plane-web(pnpm) + bot-worker(npm) + Go(go-licenses) + client-updater(Gradle runtimeClasspath) + ServerProbe(Gradle taboo 发行依赖) 五个发行来源，任一来源为空即失败，生成 `apps/control-plane-web/public/licenses.json`（静态资源、非 `/api`）；页面提供包名搜索 + 运行时/开发分区计数 + 表格 [包名·版本·许可证·作者] + 行内展开许可证全文。
+  - 其余路由在工作区按路由渲染。**总览页（`OverviewPage`）** = 环形仪表盘 + 跨节点聚合历史曲线（FR-060：总 CPU/内存/在线玩家）+ 异常实例 / 近期任务 / 活跃告警三栏一屏速扫（各最多 5 条、独立加载/空态/错误降级，FR-271）+ 虚拟渲染密集实例表（mock 模式 1000+ 服务器时仅渲染可视窗口）；**节点页（`NodesPage`）**：未选节点时显示集群指标、运行概览、筛选和默认卡片墙；保留显式 `?layout=list` 表格、活跃/归档切换与分页。卡片按内容定高，展示 IP、系统、硬件、CPU/内存/磁盘水位与容量、实例数、隧道和心跳；表格行高与动态分页计算同源，宽度足够时不强制横滚。选中节点通过 `?node=<id>&tab=<tab>` 进入对象详情，保留身份与操作、资源仪表、概览/实例/运行时/制品缓存/端口/监控等分段。**服务器页（`InstancesPage`）**：服务端分页搜索与聚合、默认卡片及显式 `?view=list` 列表；卡片从节点表注入真实 host，与游戏端口组合为连接地址，未分配端口不猜默认值。运行态已挂载卡片读取实时指标，CPU/内存缺测与人数/TPS 可用位分别处理，选择和生命周期确认沿用页面级流程。顶部 `InstanceRuntimeOverview` 复用范围内状态聚合绘制分布图；本页近一小时有效采样汇总 CPU、堆内存、后端人数和 TPS，并显示采样覆盖，不冒充全平台实时汇总，不额外逐服轮询。**开源许可页（`LicensesPage`，`/licenses`，FR-135）** = 构建期 `scripts/gen-licenses.mjs` 扫描 control-plane-web(pnpm) + Go(go-licenses) + client-updater(Gradle runtimeClasspath) + ServerProbe(Gradle taboo 发行依赖) 四个发行来源，任一来源为空即失败，生成 `apps/control-plane-web/public/licenses.json`（静态资源、非 `/api`）；页面提供包名搜索 + 运行时/开发分区计数 + 表格 [包名·版本·许可证·作者] + 行内展开许可证全文。Bot Worker 已改为 Go mcbot，不再有 bot-worker npm 发行源。
   - **跨实例超级工作台（FR-167，`/super`，集群域独立入口，复用 ADR-034）**：把可组合画布的作用域从「限当前实例」扩展为**跨实例**——同一画布并存任意实例的卡（如 4 个不同实例终端拼监看墙）。两作用域在 `stores/workspace.ts` 清晰并存：单实例画布 `canvasByInstance[id]`（卡省略 instanceId，按实例 id 记忆）与超级工作台 `superCanvas`（**卡显式携带 `instanceId`**）。页面 `components/console/SuperWorkbenchPage` = 左侧可收起**实例库** `InstanceLibrary`（搜索实例 + 实例展开看 6+ 功能；**HTML5 原生 DnD 拖拽源**：拖实例=加该实例默认卡组、拖功能=加单卡、多选批量拖=一次拼监看墙；放置区 dragover 高亮 + 松手落位）+ 右侧跨实例画布（复用同一 `WorkspaceCard` 卡壳与网格、**惰性挂载**未上画布的卡不建 WS）。卡片所属实例名由 `WorkspaceCard` 按 `instanceId` 自解析（每卡可属不同实例）。**跨实例预设**与单实例共享同一份 `userPresets` localStorage（`lib/workspace-preset` 序列化扩为携 `instanceId`，**向后兼容**无 instanceId 的旧预设）。拖拽载荷的序列化/解析与「载荷→卡片」「跨实例卡去重（同实例同功能去重，多实例同功能并存）」抽为纯函数 `lib/instance-library.ts`（vitest 覆盖）。
   - **工作区导播台（FR-168，`/director`，集群域独立入口 / 超级工作台工具栏「导播台」按钮进，ADR-035）**：在多个**场景**（= FR-167 跨实例预设）间像 OBS **瞬切零延迟** + 缩略图条 + 定时轮播。页面 `components/console/DirectorConsolePage`：① **场景缩略图条** `DirectorSceneStrip`（一排场景，点击 / 数字键 1-9 / ←→ 瞬切；三态指示——active 主色脉动 / 预热绿点 / cold 灰点；右侧并发上限滑杆）；② **舞台**把所有**预热场景的画布同时挂载**（`DirectorCanvas`，只读网格复用 `WorkspaceCard` 卡壳），仅 active 可见。**核心 = ADR-035 预热并发模型**：要瞬切零延迟，目标场景的卡 WS 必须**已保活**；但多场景同时全速渲染会过载浏览器（WS 同域 ~6 连接 + 多 xterm/图表重绘吃满 CPU），故——**场景三态状态机**（纯逻辑 `lib/director.ts`，vitest 覆盖 LRU 驱逐 / 状态转移 / 轮播序列）：激活唯一 + **预热是受并发上限约束的集合**（默认保守 3，可配 1~6），新预热超限按 **LRU 驱逐**最久未激活的预热场景（降 cold，下次切换重连）；**非激活降频 / 暂停渲染**——非激活场景的 `DirectorCanvas` 用 `content-visibility:hidden`（浏览器跳过整棵子树布局/绘制）+ 终端经 `lib/director-render.ts` 的 `DirectorRenderProvider active=false` 让 xterm **暂停 render 但 WS 继续收数据进缓冲**（`Terminal.tsx` 加 paused 模式累积输出），切回一次性 flush。**cold 场景不挂载**（不建 WS）。导播台运行态（场景定义 + 状态机 + 轮播）由 `stores/director.ts`（Zustand，场景/上限/轮播间隔 localStorage 持久）承载，**纯前端**——只管理既有终端/监控 WS 的保活与渲染节流，不新增协议、不逾越进程边界（守架构不变量）。**真机多连接压测为硬验收维度**（单元只覆盖状态机逻辑）。
 - **设计系统（FR-061 + FR-163 视觉底座 + FR-267 A+C 收口 + FR-273 组件包）**：CSS 变量 token 驱动；默认亮色为 **A+C Jian 绿 `#158053`**，辅助钴蓝 `#2563EB`，结构色为背景 `#F5F6F8` / 面板 `#FFFFFF` / 边框 `#D7DCE3`，状态色系继续由 success/warning/danger/info 与阈值 helper（见 `@jianmanager/ui/lib/threshold`）驱动。**设计底座 token（`index.css`）**：`--primary: #158053`、`--brand-forest: #158053`、`--brand-cobalt: #2563EB`、`--radius: 0.375rem`、`--workspace-bg-image` 指向 A+C 背景素材；暗色模式按 B 高密度专业运维方向保留更深表面层级。**交互细节（FR-176/244/267）**：卡片/行/chip 原语 hover 只换阴影不位移；输入焦点环使用 `ring-2 + ring-ring/40`；全局 motion token（`--motion-duration-fast/normal/slow/route`、`--motion-easing-standard/emphasized`）在 app 与 `@jianmanager/ui` 两侧暴露，侧栏、顶栏、路由、移动导航面板、工具条与固定顶层进度条 `TopLoadingBar` 均引用同一时长/缓动；React Query 请求/变更忙碌时进度条进入循环加载态；`prefers-reduced-motion` 下保留切页/进度条状态反馈动画，仅关闭平滑滚动；全局主题化细滚动条随明暗 + 双主题自适配。**通用组件包**：`packages/ui`（FR-283 迁仓库根，见 ADR-064）以 `@jianmanager/ui` **pnpm workspace 真依赖**（源码 exports，消费方 Vite 直接转译；Tailwind 侧各 app 显式 `@source` 声明其源码为扫描源）暴露 Button / Panel / StatCard / StatusBadge / SummaryChips / Table / Form primitives、`RangePicker` / `TimeSeriesChart` / `MonitorChart` / `MetricsOverviewStrip` 等通用 chart，以及 `utils` / `threshold` / `brush` / `chart-hover` / `monitor-metrics` helper；旧 `web/src/components/ui`、第一版通用 chart 与 helper 入口保留兼容 re-export。**控件博物馆**：`apps/ui-museum`（原 `web/wiki`，FR-283 更名迁移）是独立 Vite workspace 应用，直接消费 `@jianmanager/ui` 展示 Foundation / Actions / Forms / Data / Overlay / Monitoring 控件矩阵。**弃 shadcn `Card` 松散用法**（`card.tsx` 标 `@deprecated`，eslint `no-restricted-imports` 阻断新引入，见 ADR-032）。**全局双主题（FR-164）**：组件层零硬编码品牌色，品牌色全经 CSS 变量（`--primary`/`--primary-foreground`/`--accent`/`--accent-foreground`/`--ring`/`--brand-shadow`/`--chart-1`）。第二主题青绿 `#14B8A6` 仅在 `index.css` 用 `[data-theme="teal"]` 与 `[data-theme="teal"].dark` 覆盖这组品牌变量（结构色/状态色不动）；Jian 绿为默认（无 `data-theme` 即承 `:root`/`.dark`，兼容旧 `colorTheme: indigo` 存储值）。**主题色（`colorTheme: indigo|teal`）与明暗（`light|dark|system`）正交、各自 `localStorage` 持久**；纯逻辑下沉 `lib/theme.ts`，`stores/theme.ts` 统管两轴。**主题/明暗初始化提到 app 入口**（`main.tsx` 在 React 挂载前 `initThemeFromStorage()` 套 `<html data-theme>` + `.dark`），登录/初始化页也套主题且首屏无闪。一处切（侧栏底部 `ThemeSwitcher`）全站 CSS 变量实时跟变（按钮/曲线/选中态/进度条随主色）。仍基于 shadcn/ui + Tailwind v4 + OKLCH，不引入新框架。
@@ -1506,7 +1483,7 @@ Workspace 将 `/logs` 纳入固定视口路由，`PageShell fixed`、内容区�
 - **群组服 `/networks` + `/networks/topology`** (V2): `/networks/topology` 为拓扑视图（代理 + 已注册后端，含各子服在线人数），`/networks` 为群组管理；管理 proxy↔backend 注册（别名/优先级/forced-host）；群组软标签筛选与批量启停；「搭建子服 / 搭建代理」向导入口
 - **玩家管理 `/players`** (V2): 在线玩家（探针事件实时聚合，标注所在子服，BC 跨服感知，FR-066）/封禁记录/白名单三视图；踢出/封禁二次确认 + 原因输入，解封（经探针插件桥 `SendPluginCommand` 执行，FR-067）；探针未连入降级提示。**「实时事件」标签**经 SSE 驱动在线名册 + 事件流
 - **运行时/JDK** (V2): 在节点详情页 `/nodes/:id` 增「JDK」标签——列出已装 JDK、安装指定版本、登记系统已有 JDK、查看被哪些实例占用
-- **运行时与制品全局页 `/runtime-assets`（FR-082 / FR-301）**：系统域平台维护入口，Control Plane 聚合 `nodes`/`node_jdks`/`node_runtimes`/`instances`/`assets` 现有表，不新增 proto 或 Worker RPC。JDK 区按 `instances.jdk_id` 生成 `direct` 引用、按同节点 `java_major_version` 解析到同大版本最大 id JDK 生成 `major` 引用；制品区只展示 FR-045 既有 `ref_count`、类型分组、冷热/归档/外置状态与 `client-file` metadata 路径，不臆造实例级制品连接。FR-301 起 overview 加性携带**多运行时矩阵**（`node_jdks`(type=jdk，含引用实例) + `node_runtimes`(nodejs/python 预留，引用恒空) 读侧拼装）与每节点/整体上次同步时间（`nodes.runtime_synced_at`，JDK syncFromWorker 成功即刷新）；`POST /api/v1/runtime-assets/refresh` 强制全节点库存同步——单节点失败容忍（逐节点回报 ok/error，DB 旧数据保留显旧），写审计 `runtime_assets.refresh`。端点均限平台管理员。
+- **运行时与制品全局页 `/runtime-assets`（FR-082 / FR-301）**：系统域平台维护入口，Control Plane 聚合 `nodes`/`node_jdks`/`node_runtimes`/`instances`/`assets` 现有表，不新增 proto 或 Worker RPC。JDK 区按 `instances.jdk_id` 生成 `direct` 引用、按同节点 `java_major_version` 解析到同大版本最大 id JDK 生成 `major` 引用；制品区只展示 FR-045 既有 `ref_count`、类型分组、冷热/归档/外置状态与 `client-file` metadata 路径，不臆造实例级制品连接。FR-301 起 overview 加性携带**JDK 与历史扩展登记矩阵**（`node_jdks`(type=jdk，含引用实例) + `node_runtimes`(历史登记，引用恒空) 读侧拼装）与每节点/整体上次同步时间（`nodes.runtime_synced_at`，JDK syncFromWorker 成功即刷新）；`node_runtimes` 只用于历史资产只读展示，不参与当前 Worker/Bot 运行。`POST /api/v1/runtime-assets/refresh` 强制全节点库存同步——单节点失败容忍（逐节点回报 ok/error，DB 旧数据保留显旧），写审计 `runtime_assets.refresh`。端点均限平台管理员。
 - **配置编辑器** (V2): 位于工作区**资源卡**（文件+配置合一，FR-130/FR-166）——复用资源管理器（`ConfigExplorer`，FR-071）呈现工作目录全部配置（递归自动发现）+ schema 表单/原始双模式 + 一致性校验 + 配置版本 diff/回滚 + 收藏书签（非独立页面）
 
 ### 8.4 核心用户流程
@@ -1533,8 +1510,8 @@ Workspace 将 `/logs` 纳入固定视口路由，`PageShell fixed`、内容区�
 ```
 Bot 页面 → 创建压测会话 → 选择目标实例 + bot 数量
 → 填写 YAML 编排（可留空回退旧 behavior）→ CP 校验并保存原始 YAML + 摘要
-→ 开始压测 → CP 下发 orchestrated behavior_config，Worker 透传，bot-worker 按阶段执行
-→ 观察 bot 陆续上线
+→ 开始压测 → CP 下发 orchestrated behavior_config，Worker 透传，Go mcbot 按阶段执行
+→ 观察 Bot 经 Go mcbot 陆续上线
 → 查看 bot 状态（位置/血量/行为）
 → 结束压测 → bot 批量下线
 ```
@@ -1592,28 +1569,10 @@ web/
 
 ## 9. Bot Worker 架构
 
-```
-apps/bot-worker/src/
-  ipc/          # stdin/stdout JSON 行协议、FleetController 与集中 scheduler
-  bot/          # Mineflayer 连接、重连、生命周期
-  behavior/     # 兼容行为引擎：follow, guard, patrol, idle, custom, orchestrated
-  scenario/     # ScenarioRunner、动作工厂、取消/重试/信号关联与场景能力适配
-  script/       # 脚本执行器 + 进度上报
-  debug/        # 交互式调试会话
-  pathfinder/   # mineflayer-pathfinder 封装
-  state/        # 3s 周期状态上报
-  health/       # 心跳检测
-```
-
-Node 测试入口固定为 `apps/bot-worker/test/run-tests.mjs`：用内置 `node:test.run()` 递归收集 `test/**/*.test.mjs`，`npm test` 先 build 再运行全部测试，避免 Node 版本或 shell glob 差异漏测；FR-352 自动化基线为 69/69。
-
-默认准入容量仍为 **50 bots/worker**；FR-351 通过 Control Plane 将同一目标实例的 Bot 确定性分片到多个 Worker，而不是提高单 Bot Worker 默认容量。bot-worker 的 `worker-ready` 声明 `fleet-v1`、maxBots、worker epoch、worker epoch generation 与 capacityGeneration，heartbeat 上报 active/connecting、RSS 和事件循环 p95；runtime 的 generation/configHash/epoch/eventSeq 由 CP 归真，旧进程或乱序事件不得覆盖新 desired 状态。Bot Worker 内部只为 Fleet envelope 创建的 Bot 标记 `fleetManaged`，拒绝缺 requestId/generation 的 legacy stop 越权；停止先清 desired、取消 pending 重连、释放连接/行为/定时器并发出 stopped runtime，再从内存集合移除。FR-365：kicked/end/error 且 desired running 时按指数退避+抖动自动重连（base=1s、max=60s、jitter=20%，≥10 次降级固定 max），进程级 connecting 信号量默认 `min(10,maxBots/5)`；Worker Manager 内存保留 desired assignment，子进程崩溃后熔断（5 次/5 分钟开路 60s）并重放 `replay:<epoch>:<batch>`。
-
-Worker spawn bot-worker 的 node 可执行经解析策略选定（FR-300，`internal/worker/bot/noderesolver.go`）：显式配置（`ManagerConfig.NodePath`，V1 只留结构无配置面）> 节点本地扫描最高 major Node（复用 `runtimescan` node 路径表）> 回退 PATH `"node"`（保兼容）；解析一次缓存、spawn 失败重扫重试一次，路径与来源（explicit-config/managed-scan/path-fallback）打进 Bot 启动日志。
-
-**dist 分发与依赖（FR-308，见 ADR-072 取代 ADR-070 并继续修订 ADR-006）**：bot-worker dist 由构建期 `make embed-botworker` 打成确定性 tar.gz（含 `package.json` 保 ESM 语义）内嵌 CP；Worker 注册成功后经 unary RPC `FetchBotWorkerArchive`（`node_uuid+node_secret` 与重注册同源鉴权，指纹一致回空归档省流）自愈物化到 `<数据根>/opt/bot-worker/`（`internal/worker/botdist`，sha256 复核 + 临时目录 rename 原子换入）。入口解析顺序：`JIANMANAGER_BOT_WORKER_PATH` 显式覆盖（不自愈）> 数据根物化副本 > 旧相对路径 `bot-worker/dist/index.js`；CP 未内嵌/不可达回退本地已有，只告警不阻断启动。运行时要求 Node.js `>=22.13.0`；mineflayer / mineflayer-pathfinder 不随归档分发，由 FR-307 节点受控项目根 `<runtimes>/global` 提供。自愈时在 dist 同级建 `node_modules` 链接：新 `<global>/node_modules` 同时具备 mineflayer 与 mineflayer-pathfinder 时才优先，否则旧 `<global>/lib/node_modules` 依赖完整时继续兼容，两者都不完整时默认新根（Windows junction / 其余 symlink）并由预检报错；依赖预检要求两项依赖在同一根完整命中，`NODE_PATH` 候选固定新在前旧在后且仅作 CJS 兜底。
-
-`orchestrated` 保留为 FR-274/V1 兼容组合行为，不直接解析 YAML：它只消费 Control Plane 已规范化的 `behaviorConfig`，按阶段创建并切换既有行为类。FR-352 的新会话走 `scenario` 目录下的 `ScenarioRunner`；旧 `orchestrationYaml`/behavior 可由 CP 转换为兼容 V2 snapshot，无法安全转换时仍回退原 `orchestrated`/legacy 路径，避免两端维护两套 YAML 语义并保持历史兼容。
+- Worker 按 `bot_worker.shards` 启动独立的 Go `mcbot` 子进程，默认单片、节点总容量 50。每片以 `JM_BOT_WORKER_MAX_BOTS` 传入独立容量。未设置 `bot_worker.binary` 时 Bot 请求失败，不影响其他节点能力。
+- `internal/worker/bot` 负责进程生命周期、批次切分、路由和快照合并；`proto/botworker.proto` 定义本机命令和事件流。子进程只接受本机 Worker 委托，不访问控制面或数据库。
+- 连接、行为、场景、脚本与命令计划由 mcbot 执行。控制面解析编排并保留 V1 行为兼容，不再分发脚本归档或管理节点的 npm 依赖。节点运行时页仍提供 JDK 安装、登记、扫描、日志平台和采集规则。
+- Worker 依据世代丢弃旧事件和迟到回执。崩溃后按退避策略重启并重放期望运行的 Bot，连续崩溃触发熔断。详见 [本机契约](specs/botworker-grpc/api.md)。
 
 ## 10. 状态机
 
@@ -1914,7 +1873,6 @@ data/
 ├── bin/              # 平台/辅助可执行
 ├── etc/              # 平台与节点配置；当前 OTA 不再生成 client-sign-key.pem 作为信任根，key_enc 主密钥可由 JIANMANAGER_CLIENT_KEY_ENC_SECRET 注入或自动生成持久化为 client-key-enc.key；CP 侧 WS 令牌密钥生产 autogen 持久化为 ws-token-secret.key（0600，FR-275/ADR-061，勿删——删除即轮换、已下发探针 token 失效）；Worker 侧 node-identity.json 含 wsTokenSecret
 ├── opt/jdks/         # 便携 JDK：<vendor>-<ver>/（取代旧的 <serversDir>/jdks）
-├── opt/runtimes/     # 便携非 JDK 运行时：nodejs-<major>/；global/ 为节点受控包项目根（package.json + node_modules，ADR-072）
 ├── var/
 │   ├── servers/      # 服务器工作目录：<slug>-<shortid>/（系统分配）
 │   ├── index/        # 全文搜索倒排索引：<instance-uuid>/（Worker 本地派生，ADR-017）
@@ -1977,16 +1935,16 @@ proxy:
 
 ### 12.1 构建与发布管线（GitHub Actions，FR-173，见 ADR-036 / ADR-108）
 
-`.github/workflows/release.yml` 固定使用 Go 1.26.2、Node.js 22 与 JDK21，当前 job 链路为 `metadata → prepare-embeds → test → build → smoke → release`：
+`.github/workflows/release.yml` 固定使用 Go 1.26.2、Node.js 22 与 JDK21，当前 job 链路为 `metadata → verify-ci → prepare-embeds → go-test → build → smoke → release`：
 
 - **metadata**：完整 checkout Git 历史后执行 `scripts/release-metadata.mjs`，用 `git describe --tags --long --match 'v[0-9]*'` 把 Git tag 反解为版本（源码不存版本号，`internal/version/version.go` 的默认值只是构建期注入的占位），并联合校验 Git ref 与 SHA；统一输出 `version`、`release_tag`、`is_release`、`publish_release`，后续 job 不再各自推导版本。正式 tag `vX.Y.Z` 要求 tag 指向当前提交，Git tag / Release 保留 `v`，二进制与内嵌资产注入裸 `X.Y.Z`；tag 之后的开发态派生为 `X.Y.Z-dev+g<7位sha>`。位于正式 tag 提交上的普通分支 ref 只验证、不重复发布 `latest`。
-- **prepare-embeds**：一次性构建平台无关资产并作为 artifact 复用。发布链路对前端、Bot Worker、客户端更新器与 CFR 执行各自构建；其中 `apps/bot-worker` 执行 `npm ci`、生产依赖审计、类型检查、lint、build，再以 metadata 版本打确定性归档内嵌 CP。发布版 CP 自带前端 + Bot Worker + 客户端更新器，Worker 自带 CFR；ServerProbe 改由运行时制品版本库缓存和分发。Bot 构建使用 Node.js 22，节点执行时仍要求 Node.js `>=22.13.0`（ADR-072）。任一必需 embed 缺失即 fail-fast；客户端 `wedge.jar` 与 `updater-core.jar` 复制后另做非空硬校验，缺失或 0 字节均以中文错误终止发布。
+- **prepare-embeds**：构建前端、客户端更新器与 CFR，CP 内嵌前端和更新器，Worker 内嵌 CFR。mcbot 由执行节点单独部署。客户端 `wedge.jar` 和 `updater-core.jar` 必须非空。
 - **test**：还原同一批 embed 资产后运行 `go build ./...`、`go vet ./...`、`go test ./...`，以及前端 lint、vitest、生产构建和 Playwright E2E；门禁失败则不进入制品构建。
-- **build**：matrix 交叉编译 `linux/amd64` 与 `windows/amd64` 的 Control Plane / Worker 共 4 个最终二进制；构建 CP 前还注入同版本的两平台 Worker 与 manifest。全部二进制、Bot 归档和 Worker manifest 只消费 metadata 的同一 `version`。
-- **smoke**：四项矩阵逐一验证最终产物——两个 Linux 二进制在 `ubuntu-24.04` 原生执行，两个 Windows `.exe` 在 `windows-latest` 原生执行；`--version` 必须退出码 0、stdout 严格等于 metadata 版本且 stderr 为空。`release` 直接依赖全部 smoke 成功。全部 runner 显式锁定版本，不用 `-latest` 浮动标签。
-- **release**：汇总 4 个二进制并生成 `checksums.txt`（ADR-036 命名 / sha256 契约），说明由 `gh release create --generate-notes` 自动生成（只统计相邻两 tag 间合并的 PR，故必须「先合 PR 到主干、后打 tag」）。唯一发布动作是 push tag `vX.Y.Z`；`release.yml` 不监听主干 push 与 `pull_request`（非 tag ref 上源码版本解析不出合法版本），主干与 PR 的构建校验由 `ci.yml` 承担，`latest` 滚动预发布渠道已移除。
+- **build**：构建 Linux / Windows 的完整与精简版 Control Plane、Worker、jmctl 和五个平台的 jm。构建完整 CP 前注入同版本的两平台 Worker 与 manifest。
+- **smoke**：在 Linux 和 Windows 原生执行发布二进制，核对 `--version`、退出码和标准错误。
+- **release**：汇总各平台二进制并生成 `checksums.txt`（ADR-036 命名 / sha256 契约），说明由 `gh release create --generate-notes` 自动生成（只统计相邻两 tag 间合并的 PR，故必须「先合 PR 到主干、后打 tag」）。唯一发布动作是 push tag `vX.Y.Z`；`release.yml` 不监听主干 push 与 `pull_request`（非 tag ref 上源码版本解析不出合法版本），主干与 PR 的构建校验由 `ci.yml` 承担，`latest` 滚动预发布渠道已移除。
 
-ADR-108 追加修订 ADR-036 的版本来源、Bot Worker 内嵌资产与发布前 smoke，不重写其历史；ADR-036 的产物命名、校验和 stable/prerelease 渠道契约继续生效。当前实现尚未按用户选择推送远端，GitHub-hosted runner、artifact 传递、权限与实际 Release 创建仍为 **Actions 待验**。
+部署路径见 [ADR-120](adr/120-native-bot-worker.md)。版本、命名与校验和规则不变；`jm` 仍可按平台分包发布到 npm。
 
 ### 12.2 SSH 推送式远程部署（FR-277 / FR-410，见 ADR-063 / ADR-084）
 
