@@ -260,8 +260,6 @@ func (m *Manager) InspectLifecycle(uuid string) (InstanceState, *workerpb.Instan
 	}
 	inst.State = state
 	m.mu.Unlock()
-	if state != old {
-		m.emitStateChange(uuid, old, state)
-	}
+	m.emitObservedState(uuid, old, state)
 	return state, o, nil
 }

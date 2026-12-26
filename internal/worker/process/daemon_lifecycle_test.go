@@ -2,9 +2,11 @@ package process
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -55,6 +57,44 @@ func newLifecycleDaemon(t *testing.T) (*Manager, *lifecycleDaemon, *daemon.PIDFi
 		return uuid == "test" && workDir == dir && alive[pid]
 	}
 	return m, d, pf, alive
+}
+
+func TestDaemonLifecycleRefreshesInstanceIndexOnExit(t *testing.T) {
+	m, _, _, _ := newLifecycleDaemon(t)
+	require.NoError(t, m.WriteInstanceIndex(m.serversDir))
+	state, facts, err := m.InspectLifecycle("test")
+	require.NoError(t, err)
+	require.Equal(t, StateCrashed, state)
+	require.Equal(t, processExited, facts.Business)
+	readState := func() string {
+		t.Helper()
+		m.waitInstanceIndexIdle(3 * time.Second)
+		raw, err := os.ReadFile(filepath.Join(m.serversDir, InstanceIndexFilename))
+		require.NoError(t, err)
+		var idx InstanceIndex
+		require.NoError(t, json.Unmarshal(raw, &idx))
+		require.Len(t, idx.Instances, 1)
+		return idx.Instances[0].State
+	}
+	require.Equal(t, string(state), readState(), "业务退出后清单不能保留旧的运行态")
+	require.NoError(t, m.ManualStartContext(context.Background(), "test"))
+	require.Equal(t, string(StateRunning), readState(), "人工恢复后清单不能保留崩溃状态")
+}
+
+func TestDaemonLifecycleIndexMatchesHeartbeatWhenOnlyWrapperExited(t *testing.T) {
+	m, d, _, alive := newLifecycleDaemon(t)
+	d.state = StateCrashed
+	alive[102] = true
+	states := m.GetAllInstanceStates()
+	require.Len(t, states, 1)
+	require.Equal(t, processRunning, states[0].Lifecycle.Business)
+	require.Equal(t, processExited, states[0].Lifecycle.Wrapper)
+	require.Equal(t, string(StateRunning), states[0].State)
+	m.mu.RLock()
+	idx := m.buildInstanceIndexLocked()
+	m.mu.RUnlock()
+	require.Len(t, idx.Instances, 1)
+	require.Equal(t, states[0].State, idx.Instances[0].State, "托管进程退出不能把仍存活的业务标为崩溃")
 }
 
 func TestDaemonRestartAlreadyExited(t *testing.T) {

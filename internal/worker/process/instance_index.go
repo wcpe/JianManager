@@ -59,10 +59,7 @@ type InstanceEntry struct {
 func (m *Manager) buildInstanceIndexLocked() InstanceIndex {
 	entries := make([]InstanceEntry, 0, len(m.instances))
 	for uuid, inst := range m.instances {
-		state := inst.State
-		if inst.State == StateRunning && inst.strategy != nil && inst.strategy.State() == StateCrashed {
-			state = StateCrashed
-		}
+		state := inst.snapshotStateLocked()
 		pid := 0
 		if inst.strategy != nil {
 			pid = inst.strategy.GetPID()

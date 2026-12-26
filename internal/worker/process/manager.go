@@ -638,6 +638,24 @@ func (m *Manager) emitStateChange(instanceUUID string, oldState, newState Instan
 	}
 }
 
+// emitObservedState 先登记清单刷新，确保状态观察者收到事件后能排空在飞写盘。
+func (m *Manager) emitObservedState(uuid string, oldState, newState InstanceState) {
+	if oldState == newState {
+		return
+	}
+	m.refreshInstanceIndexAsync("state:" + string(newState))
+	m.emitStateChange(uuid, oldState, newState)
+}
+
+// 托管进程由 jmctl 读取本机清单。人工恢复和正常启停完成时也要取代上次复核的结论。
+func (m *Manager) emitActionResult(uuid string, strategy IProcessCommand, oldState, newState InstanceState) {
+	if _, managed := strategy.(daemonObserver); managed {
+		m.emitObservedState(uuid, oldState, newState)
+		return
+	}
+	m.emitStateChange(uuid, oldState, newState)
+}
+
 // markStrategyState 由策略在检测到自身异步状态变化（如 wrapper/子进程退出 = 崩溃或停止）时回调，
 // 把变化同步到 Manager 的实例记账（inst.State）并扇出状态事件。调用方不得持有策略锁。
 //
@@ -668,11 +686,7 @@ func (m *Manager) markStrategyState(uuid string, newState InstanceState) {
 	}
 	inst.State = newState
 	m.mu.Unlock()
-	// 实例清单快照刷新必须先于状态扇出登记（refreshInstanceIndexAsync 同步置脏后才起
-	// 写盘 goroutine），使观察者收到状态变更信号时 Remove 的排空已能看到在飞写盘；
-	// 颠倒过来则「信号先到、登记后到」，排空会漏掉一次迟到写盘，撞 TempDir 清理。
-	m.refreshInstanceIndexAsync("state:" + string(newState))
-	m.emitStateChange(uuid, oldState, newState)
+	m.emitObservedState(uuid, oldState, newState)
 }
 
 // InstanceSnapshot 表示单个实例的状态快照（用于心跳上报）。
@@ -694,6 +708,18 @@ type InstanceSnapshot struct {
 	ForeignPID int
 	// ForeignCmdline 上述漂移进程的命令行摘要（已截断）。
 	ForeignCmdline string
+}
+
+// snapshotStateLocked 供心跳和本机清单共用。调用方须持有 Manager 的读锁或写锁。
+// daemon 的策略状态只描述 wrapper，业务状态由进程复核更新。
+func (inst *Instance) snapshotStateLocked() InstanceState {
+	if inst.State != StateRunning || inst.strategy == nil {
+		return inst.State
+	}
+	if _, daemonOwned := inst.strategy.(daemonObserver); !daemonOwned && inst.strategy.State() == StateCrashed {
+		return StateCrashed
+	}
+	return inst.State
 }
 
 // GetAllInstanceStates 返回所有实例的状态快照（用于心跳上报）。
@@ -718,12 +744,7 @@ func (m *Manager) GetAllInstanceStates() []InstanceSnapshot {
 				obs.CircuitReason, _ = m.isCircuitBroken(uuid)
 			}
 		}
-		// 以管理器记账状态为准；仅当「记账为 RUNNING 但策略已崩溃」时用策略实时状态纠正为 CRASHED。
-		// （否则会把停止时 inst.State 已置的 STOPPED 被策略的瞬态 STOPPING 覆盖，导致无法再次启动。）
-		state := inst.State
-		if _, daemonOwned := inst.strategy.(daemonObserver); !daemonOwned && inst.State == StateRunning && obs == nil && inst.strategy != nil && inst.strategy.State() == StateCrashed {
-			state = StateCrashed
-		}
+		state := inst.snapshotStateLocked()
 		pid := 0
 		if inst.strategy != nil {
 			pid = inst.strategy.GetPID()
@@ -1239,7 +1260,7 @@ func (m *Manager) startWithPolicy(ctx context.Context, uuid string, inst *Instan
 		prevState := inst.State
 		inst.State = StateCrashed
 		m.mu.Unlock()
-		m.emitStateChange(uuid, prevState, StateCrashed)
+		m.emitActionResult(uuid, strategy, prevState, StateCrashed)
 		return fmt.Errorf("启动实例 %s 失败: %w", uuid, err)
 	}
 
@@ -1265,7 +1286,7 @@ func (m *Manager) startWithPolicy(ctx context.Context, uuid string, inst *Instan
 		// 新一代已按当前配置启动，无须再向它拨号或向旧 wrapper 补发启用帧。
 		m.releaseCircuitBreaker(uuid, false)
 	}
-	m.emitStateChange(uuid, StateStarting, StateRunning)
+	m.emitActionResult(uuid, strategy, StateStarting, StateRunning)
 	slog.Info("实例已启动", "instanceId", uuid)
 	return nil
 }
@@ -1353,7 +1374,7 @@ func (m *Manager) stopLocked(ctx context.Context, uuid string, inst *Instance) e
 	m.mu.Unlock()
 	// 人工/正常停止清空崩溃重启窗口（给予一次干净的重启配额，避免历史崩溃影响后续熔断判定）。
 	m.clearRestartWindow(uuid)
-	m.emitStateChange(uuid, oldState, StateStopped)
+	m.emitActionResult(uuid, strategy, oldState, StateStopped)
 	return nil
 }
 
@@ -1486,7 +1507,7 @@ func (m *Manager) killLocked(uuid string, inst *Instance) error {
 	m.mu.Unlock()
 	// 强制终止同样清空崩溃重启窗口。
 	m.clearRestartWindow(uuid)
-	m.emitStateChange(uuid, oldState, StateStopped)
+	m.emitActionResult(uuid, strategy, oldState, StateStopped)
 	return nil
 }
 
@@ -1748,7 +1769,7 @@ func (m *Manager) removeLocked(uuid string, inst *Instance) error {
 		}
 	}
 
-	// 排空实例清单的异步写盘：崩溃记账经 markStrategyState 触发 refreshInstanceIndexAsync，
+	// 排空实例清单的异步写盘：状态复核经 emitObservedState 触发 refreshInstanceIndexAsync，
 	// Remove 返回后 serversDir 里可能仍有在飞的 instances.json 写操作，会与调用方清理
 	// 数据根（测试里的 t.TempDir）竞出 "directory not empty" 的偶发失败。
 	m.waitInstanceIndexIdle(3 * time.Second)
@@ -1756,7 +1777,7 @@ func (m *Manager) removeLocked(uuid string, inst *Instance) error {
 }
 
 // waitInstanceIndexIdle 排空实例清单的异步写盘（无脏标记且无在飞写盘）。
-// markStrategyState 在状态扇出前已登记刷新（见该函数内注释），故 Remove 走到这里时
+// emitObservedState 在状态扇出前已登记刷新（见该函数内注释），故 Remove 走到这里时
 // 只需等已在飞的写盘收尾——写盘本就毫秒级，超时只放弃等待、不报错。
 func (m *Manager) waitInstanceIndexIdle(timeout time.Duration) {
 	deadline := time.Now().Add(timeout)
