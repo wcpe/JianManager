@@ -13,9 +13,14 @@ import (
 	"github.com/wcpe/JianManager/internal/worker/daemon"
 )
 
+// 真实 wrapper 由测试二进制启动。竞态检测器在进程退出时默认再等待一秒，
+// 包级测试压缩的一秒预算不足以观察进程回收，两个用例都保留额外的收尾时间。
+const realWrapperExitBudget = "5s"
+
 // 真进程与 Unix socket。由测试夹具先 Wait 完旧 wrapper，不向 Manager 投递退出通知。
 // 随后的 Stop 会落到 Linux Process.Kill 的 ErrProcessDone，不能靠字符串比较兜底。
 func TestDaemonRestartAfterReapedWrapperLinux(t *testing.T) {
+	t.Setenv("JIANMANAGER_START_WAIT_PRIOR_EXIT_TIMEOUT", realWrapperExitBudget)
 	dir := shortDaemonPIDDir(t)
 	const id = "reaped"
 	first := startRealWrapper(t, daemon.WrapperConfig{
@@ -65,6 +70,7 @@ func TestDaemonRestartAfterReapedWrapperLinux(t *testing.T) {
 
 // 用产生真实退出事件的业务进程串起熔断、Worker 重新登记和人工恢复。
 func TestBrokenDaemonRecoversWithRealWorkerRegistrationLinux(t *testing.T) {
+	t.Setenv("JIANMANAGER_START_WAIT_PRIOR_EXIT_TIMEOUT", realWrapperExitBudget)
 	dir := shortDaemonPIDDir(t)
 	t.Setenv(adoptWrapperHelperEnv, "1")
 	t.Setenv(daemon.EnvCgroupIsolation, "0")
