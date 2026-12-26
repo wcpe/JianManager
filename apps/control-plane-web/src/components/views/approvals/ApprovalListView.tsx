@@ -62,15 +62,12 @@ export function ApprovalListView({
     return <EmptyState title={t('approvals.empty')} description={t('approvals.subtitle')} />
   }
 
-  // `min-w-0` 是关键：表格自带 overflow-x-auto，但在 flex/grid 父级里它的最小宽度
-  // 默认是内容宽度（min-width:auto），于是窄屏下整张表把**文档**撑宽而不是自己内部滚动，
-  // 表现为决策按钮跑到视口外（e2e 实测 390px 视口下批准按钮落在 x≈849）。
-  // 加上 min-w-0 后，滚动被收进表格容器内，页面不再横向溢出。
+  // 审批队列保留可横向滚动的宽表。本人申请按可用宽度排版，确保回执和撤回无需横滑即可看到。
   return (
-    <div className="min-w-0">
-      <Table>
-      <TableHeader>
-        <TableRow>
+    <div className={onWithdraw ? 'min-w-0 @container/own' : 'min-w-0'}>
+      <Table className="@max-5xl/own:block">
+        <TableHeader className="@max-5xl/own:sr-only">
+          <TableRow>
           <TableHead>{t('approvals.action')}</TableHead>
           <TableHead>{t('approvals.target')}</TableHead>
           <TableHead>{t('approvals.applicant')}</TableHead>
@@ -80,7 +77,7 @@ export function ApprovalListView({
           <TableHead className="text-right">{t('common.actions')}</TableHead>
         </TableRow>
       </TableHeader>
-      <TableBody>
+        <TableBody className="@max-5xl/own:block">
         {items.map((row) => {
           const expanded = expandedId === row.id
           return (
@@ -125,8 +122,8 @@ function FragmentRow({
   const pending = row.status === 'pending'
   return (
     <>
-      <TableRow>
-        <TableCell className="font-medium">
+      <TableRow className="@max-5xl/own:grid @max-5xl/own:grid-cols-[minmax(0,1fr)_auto] @max-5xl/own:py-2 @max-5xl/own:[&>td]:py-1">
+        <TableCell className="font-medium @max-5xl/own:whitespace-normal @max-5xl/own:wrap-anywhere">
           {onToggleExpand ? (
             <button
               type="button"
@@ -141,22 +138,22 @@ function FragmentRow({
           )}
           <div className="text-xs text-muted-foreground">{t('approvals.ticket')} #{row.id}</div>
         </TableCell>
-        <TableCell className="text-muted-foreground">{targetLabel(row)}</TableCell>
-        <TableCell className="text-muted-foreground">
+        <TableCell className="text-muted-foreground @max-5xl/own:whitespace-normal @max-5xl/own:wrap-anywhere">{targetLabel(row)}</TableCell>
+        <TableCell className="text-muted-foreground @max-5xl/own:text-right">
           {row.applicantKind === 'agent' ? t('approvals.applicantAgent') : t('approvals.applicantHuman')}
           {row.applicantUserId ? ` #${row.applicantUserId}` : ''}
         </TableCell>
-        <TableCell className="max-w-[280px] truncate" title={row.reason}>
+        <TableCell className="max-w-[280px] truncate @max-5xl/own:col-span-full @max-5xl/own:max-w-full" title={row.reason}>
           {row.reason}
         </TableCell>
-        <TableCell>
+        <TableCell className="@max-5xl/own:col-span-full @max-5xl/own:row-start-2">
           <Badge variant={approvalStatusVariant(row.status)}>{approvalStatusLabel(t, row.status)}</Badge>
           {pending && <p className="mt-1 min-w-40 whitespace-normal text-xs">{t('approvals.submitted')}</p>}
         </TableCell>
-        <TableCell className="whitespace-nowrap text-muted-foreground">
+        <TableCell className="whitespace-nowrap text-muted-foreground @max-5xl/own:col-span-full">
           {new Date(row.createdAt).toLocaleString()}
         </TableCell>
-        <TableCell className="text-right">
+        <TableCell className="text-right @max-5xl/own:col-start-2 @max-5xl/own:row-start-1">
           {pending && onWithdraw ? (
             <Button size="sm" variant="outline" onClick={() => onWithdraw(row)}>
               {t('approvals.withdraw')}
@@ -176,8 +173,8 @@ function FragmentRow({
         </TableCell>
       </TableRow>
       {expanded && (
-        <TableRow>
-          <TableCell colSpan={7} className="bg-muted/40">
+        <TableRow className="@max-5xl/own:block">
+          <TableCell colSpan={7} className="bg-muted/40 @max-5xl/own:block @max-5xl/own:whitespace-normal @max-5xl/own:wrap-anywhere">
             <ApprovalDetail row={row} />
           </TableCell>
         </TableRow>
@@ -230,7 +227,7 @@ function ApprovalDetail({ row }: { row: ApprovalTicketInfo }) {
           <pre className="max-h-48 overflow-auto rounded bg-background p-2 text-xs">{row.evidence}</pre>
         </div>
       ) : null}
-      <div className="grid grid-cols-2 gap-2 text-muted-foreground sm:grid-cols-4">
+      <div className="grid grid-cols-2 gap-2 text-muted-foreground sm:grid-cols-4 @max-md/own:grid-cols-1">
         <div>
           {t('approvals.expiresAt')}: {new Date(row.expiresAt).toLocaleString()}
         </div>
