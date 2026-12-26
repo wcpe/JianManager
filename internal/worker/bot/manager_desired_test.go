@@ -8,6 +8,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// rememberDesiredRunning 为重放测试构造已全部准入的期望状态。
+func (m *Manager) rememberDesiredRunning(configs []BotConfig) {
+	results := make([]BotItemResult, len(configs))
+	for i, cfg := range configs {
+		results[i] = BotItemResult{BotID: cfg.ID, Accepted: true}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.rememberDesiredRunningLocked(configs, results)
+}
+
 func TestManager_DesiredMapTracksRunningAndStopped(t *testing.T) {
 	mgr := NewManager(ManagerConfig{BinaryPath: "unused"})
 	mgr.rememberDesiredRunning([]BotConfig{

@@ -71,6 +71,12 @@ type ActionEvent struct {
 	ObservedAt       int64           `json:"observedAt,omitempty"`
 }
 
+// ShardEpoch 标识一个分片当前的子进程，供 Worker 本机校验事件来源与 Bot 归属。
+type ShardEpoch struct {
+	Epoch      string
+	Generation int64
+}
+
 // BotCapacitySnapshot 描述当前 bot-worker 的 fleet 准入与利用率。
 type BotCapacitySnapshot struct {
 	Ready                 bool
@@ -81,6 +87,7 @@ type BotCapacitySnapshot struct {
 	CapacityGeneration    int64
 	WorkerEpoch           string
 	WorkerEpochGeneration int64
+	ShardEpochs           []ShardEpoch `json:"-"`
 	BotWorkerVersion      string
 	RSSBytes              int64
 	EventLoopP95Ms        float64
@@ -211,6 +218,12 @@ type CommandAttemptError struct {
 
 // EventCallback 事件回调函数。
 type EventCallback func(event *BotWorkerEvent)
+
+// pendingRequest 在回执与请求仍匹配时提交准入状态，避免子进程退出后才登记重放。
+type pendingRequest struct {
+	result   chan pendingRequestResult
+	creating []BotConfig
+}
 
 type pendingRequestResult struct {
 	event *BotWorkerEvent
@@ -422,7 +435,7 @@ type Manager struct {
 	onEvent        EventCallback
 	eventSubs      map[uint64]*eventSubscriber
 	nextSubID      uint64
-	pending        map[string]chan pendingRequestResult
+	pending        map[string]pendingRequest
 	requestTimeout time.Duration
 	capacity       BotCapacitySnapshot
 	readyCh        chan struct{}
@@ -500,7 +513,7 @@ func NewManager(config ManagerConfig) *Manager {
 		bots:           make(map[string]*BotState),
 		desired:        make(map[string]*desiredAssignment),
 		eventSubs:      make(map[uint64]*eventSubscriber),
-		pending:        make(map[string]chan pendingRequestResult),
+		pending:        make(map[string]pendingRequest),
 		requestTimeout: requestTimeout,
 		capacity: BotCapacitySnapshot{
 			Legacy:                false,
@@ -573,6 +586,9 @@ func (m *Manager) Start(ctx context.Context) error {
 		m.mu.Unlock()
 		return fmt.Errorf("Bot 管理器正在收束或启动")
 	}
+	if m.rootCtx.Err() != nil && ctx.Err() == nil {
+		m.rootCtx, m.rootCancel = context.WithCancel(context.Background())
+	}
 	m.starting = true
 	startCtx, startCancel := context.WithCancel(ctx)
 	m.startCancel = startCancel
@@ -590,22 +606,24 @@ func (m *Manager) Start(ctx context.Context) error {
 
 	err := m.startGRPC(startCtx)
 	m.mu.Lock()
+	if err == nil {
+		err = startCtx.Err()
+	}
 	if err != nil {
+		// 等待本代子进程退出后才释放启动权，避免旧清理读到下一代的句柄。
+		m.mu.Unlock()
 		startCancel()
+		m.cleanupFailedStart()
+		m.mu.Lock()
 	}
 	m.startCancel = nil
-	if m.startDone != nil {
-		close(m.startDone)
-		m.startDone = nil
-	}
+	close(m.startDone)
+	m.startDone = nil
 	m.starting = false
 	if !m.running && m.cmd == nil {
 		m.stopping = false
 	}
 	m.mu.Unlock()
-	if err != nil {
-		m.cleanupFailedStart()
-	}
 	return err
 }
 
@@ -682,7 +700,7 @@ func (m *Manager) startGRPC(ctx context.Context) error {
 		return err
 	}
 	m.mu.Lock()
-	if !m.running || m.cmd != info.child || m.activeReaderGeneration != info.generation {
+	if !m.running || m.stopping || m.cmd != info.child || m.activeReaderGeneration != info.generation {
 		m.mu.Unlock()
 		transport.close()
 		return fmt.Errorf("Bot Worker 启动状态已变化")
@@ -713,22 +731,20 @@ func (m *Manager) startGRPCLocked(ctx context.Context) (grpcStartInfo, error) {
 		fmt.Sprintf("--grpc-socket=%s", socketPath),
 		fmt.Sprintf("--worker-epoch-generation=%d", generation),
 	}
-	childCtx, cancel := context.WithCancel(ctx)
-	stderrTail, spawnErr := m.spawnGRPCLocked(childCtx, m.binaryPath, args)
+	stderrTail, spawnErr := m.spawnGRPCLocked(ctx, m.binaryPath, args)
 	if spawnErr != nil {
 		cleanup()
-		cancel()
 		return grpcStartInfo{}, spawnErr
 	}
 
-	m.cancel = cancel
+	m.cancel = m.startCancel
 	m.running = true
 	m.activeReaderGeneration = generation
 	m.waitDone = make(chan struct{})
 	slog.Info("Bot Worker 已启动（grpc 轨）", "pid", m.cmd.Process.Pid, "binary", m.binaryPath, "socket", socketPath)
 
 	child, done := m.cmd, m.waitDone
-	go func() { defer cleanup(); m.waitChild(child, done, stderrTail) }()
+	go func() { defer cleanup(); m.waitChild(ctx, child, done, stderrTail) }()
 	return grpcStartInfo{socketPath: socketPath, generation: generation, child: child}, nil
 }
 
@@ -750,14 +766,14 @@ func (m *Manager) spawnGRPCLocked(ctx context.Context, binaryPath string, args [
 }
 
 // waitChild 等待子进程退出并归位运行态（本代 cmd 的唯一 Wait 调用方）。
-func (m *Manager) waitChild(cmd *exec.Cmd, done chan struct{}, stderrTail *tailBuffer) {
+func (m *Manager) waitChild(ctx context.Context, cmd *exec.Cmd, done chan struct{}, stderrTail *tailBuffer) {
 	err := cmd.Wait()
 
 	m.mu.Lock()
 	// 代际守卫：仅当仍是本代子进程时归位，避免旧代 Wait 迟到冲掉重拉后的新状态。
 	current := m.cmd == cmd
 	wasRunning := m.running
-	wasStopping := m.stopping
+	wasStopping := m.stopping || ctx.Err() != nil
 	var exitEvent *BotWorkerEvent
 	var cb EventCallback
 	var shouldAutoRestart bool
@@ -766,6 +782,7 @@ func (m *Manager) waitChild(cmd *exec.Cmd, done chan struct{}, stderrTail *tailB
 		m.markDesiredDisconnectedLocked("worker-crashed")
 		exitEvent, cb = m.invalidateRuntimeLocked("bot-worker 进程已退出", fmt.Errorf("Bot Worker 进程已退出"))
 		m.cmd = nil
+		cancel := m.cancel
 		m.cancel = nil
 		shouldAutoRestart = wasRunning && !wasStopping && m.hasDesiredRunningLocked()
 		if shouldAutoRestart {
@@ -774,6 +791,9 @@ func (m *Manager) waitChild(cmd *exec.Cmd, done chan struct{}, stderrTail *tailB
 		if m.transport != nil {
 			m.transport.close()
 			m.transport = nil
+		}
+		if cancel != nil {
+			cancel()
 		}
 	}
 	m.mu.Unlock()
@@ -1006,19 +1026,16 @@ func (m *Manager) Stop() {
 		// 取消后台自动重拉，防止 stop 后复活。
 		m.rootCancel()
 	}
-	if m.startCancel != nil {
+	if m.starting {
+		// Start 负责等待这一次启动的清理。不能递归 Stop，否则可能误停随后启动的进程。
+		m.stopping = true
+		if m.transport != nil {
+			m.transport.close()
+		}
 		m.startCancel()
-	}
-	if m.starting && !m.running {
 		startDone := m.startDone
 		m.mu.Unlock()
-		if startDone != nil {
-			select {
-			case <-startDone:
-			case <-time.After(5 * time.Second):
-			}
-		}
-		m.Stop()
+		<-startDone
 		return
 	}
 	if !m.running || m.stopping {
@@ -1096,7 +1113,11 @@ func (m *Manager) sendRequest(ctx context.Context, requestID string, cmd interfa
 		return nil, fmt.Errorf("requestId 已存在: %s", requestID)
 	}
 	resultCh := make(chan pendingRequestResult, 1)
-	m.pending[requestID] = resultCh
+	waiter := pendingRequest{result: resultCh}
+	if create, ok := cmd.(CreateBotsCommand); ok {
+		waiter.creating = create.Bots
+	}
+	m.pending[requestID] = waiter
 	transport, timeout := m.transport, m.requestTimeout
 	if len(customDeadline) > 0 && customDeadline[0] > 0 {
 		timeout = customDeadline[0]
@@ -1123,7 +1144,7 @@ func (m *Manager) sendRequest(ctx context.Context, requestID string, cmd interfa
 
 func (m *Manager) removePendingRequest(requestID string, waiter chan pendingRequestResult) {
 	m.mu.Lock()
-	if m.pending[requestID] == waiter {
+	if m.pending[requestID].result == waiter {
 		delete(m.pending, requestID)
 	}
 	m.mu.Unlock()
@@ -1132,7 +1153,7 @@ func (m *Manager) removePendingRequest(requestID string, waiter chan pendingRequ
 func (m *Manager) failPendingLocked(err error) {
 	for requestID, waiter := range m.pending {
 		delete(m.pending, requestID)
-		waiter <- pendingRequestResult{err: err}
+		waiter.result <- pendingRequestResult{err: err}
 	}
 }
 
@@ -1143,9 +1164,8 @@ func (m *Manager) PendingRequestCount() int {
 	return len(m.pending)
 }
 
-// ApplyBotBatch 先按 generation 更新 desired，再发送 create-bots 并等待 batch-result。
+// ApplyBotBatch 仅将本代子进程明确准入的配置用于崩溃重放。
 func (m *Manager) ApplyBotBatch(ctx context.Context, requestID, batchID, idempotencyKey string, configs []BotConfig) (*BotWorkerEvent, error) {
-	m.rememberDesiredRunning(configs)
 	return m.sendRequest(ctx, requestID, CreateBotsCommand{
 		Cmd: "create-bots", RequestID: requestID, BatchID: batchID,
 		IdempotencyKey: idempotencyKey, Bots: configs,
@@ -1160,14 +1180,15 @@ func (m *Manager) StopBotBatch(ctx context.Context, requestID string, botIDs []s
 	})
 }
 
-// rememberDesiredRunning 仅保留更高 generation 的 running assignment。
-func (m *Manager) rememberDesiredRunning(configs []BotConfig) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+// rememberDesiredRunningLocked 按代次记录已准入的运行配置。
+func (m *Manager) rememberDesiredRunningLocked(configs []BotConfig, results []BotItemResult) {
 	if m.desired == nil {
 		m.desired = make(map[string]*desiredAssignment)
 	}
-	for _, config := range configs {
+	for i, config := range configs {
+		if i >= len(results) || !results[i].Accepted || results[i].BotID != config.ID {
+			continue
+		}
 		if config.ID == "" {
 			continue
 		}
@@ -1488,6 +1509,10 @@ func (m *Manager) handleEventLocked(event *BotWorkerEvent, sourceGeneration int6
 	case "heartbeat":
 		m.applyHeartbeat(event)
 	case "fleet-snapshot-result":
+		if event.Error != "" {
+			m.completePendingLocked(event)
+			return nil, false
+		}
 		m.replaceFleetSnapshotLocked(event, sourceGeneration)
 		m.completePendingLocked(event)
 	case "batch-result", "signal-result",
@@ -1507,7 +1532,10 @@ func (m *Manager) handleEventLocked(event *BotWorkerEvent, sourceGeneration int6
 func (m *Manager) completePendingLocked(event *BotWorkerEvent) {
 	if waiter, ok := m.pending[event.RequestID]; ok {
 		delete(m.pending, event.RequestID)
-		waiter <- pendingRequestResult{event: event}
+		if event.Evt == "batch-result" && event.Error == "" && len(waiter.creating) != 0 {
+			m.rememberDesiredRunningLocked(waiter.creating, event.Results)
+		}
+		waiter.result <- pendingRequestResult{event: event}
 	} else if event.RequestID != "" {
 		slog.Debug("收到已超时的 Bot Worker 回执", "requestId", event.RequestID, "event", event.Evt)
 	}

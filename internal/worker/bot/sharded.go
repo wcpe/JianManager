@@ -18,7 +18,7 @@ import (
 //   - 按片容量切分批次（ApplyBotBatch）
 //   - 按 bot 归属路由单 bot 操作（StopBotBatch / SignalActions / SetBehavior / ...）
 //   - 汇总容量与 fleet 快照
-//   - 广播 session 级命令计划（CommandSchedule*）
+//   - 创建、放行和取消命令计划均按目标 Bot 的归属分片路由。
 //
 // 片段数 = 1 时行为与直接用 Manager 完全一致（兼容旧部署）。
 type ShardedManager struct {
@@ -166,17 +166,24 @@ func (s *ShardedManager) SetEventCallback(cb EventCallback) {
 	for i, sh := range s.shards {
 		idx := i
 		sh.SetEventCallback(func(evt *BotWorkerEvent) {
-			if evt != nil {
-				evt.ShardIndex = idx
-			}
 			s.extraMu.Lock()
 			inner := s.onEvent
 			s.extraMu.Unlock()
 			if inner != nil {
-				inner(evt)
+				inner(eventFromShard(evt, idx))
 			}
 		})
 	}
+}
+
+// Manager 将同一事件交给回调和多个订阅者。分片元数据只能写入各自的副本。
+func eventFromShard(event *BotWorkerEvent, index int) *BotWorkerEvent {
+	if event == nil {
+		return nil
+	}
+	out := *event
+	out.ShardIndex = index
+	return &out
 }
 
 // Start 启动所有分片。返回错误若任一片启动失败（已成功的片保持运行，便于部分可用）。
@@ -549,13 +556,10 @@ func (s *ShardedManager) SubscribeEvents(buffer int) (<-chan *BotWorkerEvent, fu
 		go func() {
 			defer wg.Done()
 			for evt := range events {
-				if evt != nil {
-					evt.ShardIndex = idx
-				}
 				// 上层通道满时丢弃而非阻塞：阻塞会卡住该片的事件泵，
 				// 进而拖慢 mcbot 的事件流消费。
 				select {
-				case out <- evt:
+				case out <- eventFromShard(evt, idx):
 				default:
 				}
 			}
@@ -611,15 +615,17 @@ func (s *ShardedManager) CapacitySnapshot() BotCapacitySnapshot {
 		return BotCapacitySnapshot{}
 	}
 	out := BotCapacitySnapshot{
-		Ready:      true,
-		MaxBots:    s.maxBots,
-		ObservedAt: time.Time{},
+		Ready:       true,
+		MaxBots:     s.maxBots,
+		ObservedAt:  time.Time{},
+		ShardEpochs: make([]ShardEpoch, len(s.shards)),
 	}
 	var epoch string
 	allReady := true
 	var unreadyDetails []string
 	for i, sh := range s.shards {
 		c := sh.CapacitySnapshot()
+		out.ShardEpochs[i] = ShardEpoch{Epoch: c.WorkerEpoch, Generation: c.WorkerEpochGeneration}
 		if i == 0 {
 			epoch = c.WorkerEpoch
 		}
@@ -706,6 +712,12 @@ func (s *ShardedManager) routeShard(botID string) (int, *Manager) {
 		}
 	}
 	return -1, nil
+}
+
+// BotShardIndex 返回最近确认或预留的归属，供上层按分片判定所有权是否仍有效。
+func (s *ShardedManager) BotShardIndex(botID string) (int, bool) {
+	index, owner := s.routeShard(botID)
+	return index, owner != nil
 }
 
 // rememberShard 记录 bot 归属。

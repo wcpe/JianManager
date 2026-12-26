@@ -23,6 +23,7 @@ func TestManagerPendingRequestTimeoutRemovesWaiter(t *testing.T) {
 
 	mgr.handleEvent(&BotWorkerEvent{Evt: "batch-result", RequestID: "request-timeout"})
 	require.Zero(t, mgr.PendingRequestCount())
+	require.Empty(t, mgr.DesiredSnapshot())
 }
 
 func TestManagerProcessExitReleasesPendingRequest(t *testing.T) {
@@ -135,14 +136,18 @@ func TestManagerFleetSnapshotResultAuthoritativelyClearsCache(t *testing.T) {
 func TestManagerFleetSnapshotTransportErrorIsNotAnEmptySuccess(t *testing.T) {
 	mgr := NewManager(ManagerConfig{})
 	mgr.running = true
+	mgr.bots["live"] = &BotState{ID: "live", Status: "connected"}
 	mgr.transport = &grpcTransport{
-		client: &testFleetClient{gate: make(chan struct{})},
+		client: &testFleetClient{snapshotErr: fmt.Errorf("temporary failure")},
 		inject: mgr.handleEvent,
 	}
 
 	_, err := mgr.RequestFleetSnapshot(context.Background(), "snapshot-error")
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "等待 Bot Worker 回执超时")
+	require.ErrorContains(t, err, "temporary failure")
+	state, ok := mgr.GetBot("live")
+	require.True(t, ok, "失败响应不能冒充权威空快照")
+	require.Equal(t, "connected", state.Status)
+	require.Zero(t, mgr.PendingRequestCount())
 }
 
 func TestManagerFleetSnapshotTracksEpochCapacityAndBots(t *testing.T) {
@@ -226,7 +231,7 @@ func TestManagerRejectsStaleGRPCEvents(t *testing.T) {
 		ID: "bot-1", Status: "connected", WorkerEpochGeneration: 5, EventSeq: 8,
 	}
 	waiter := make(chan pendingRequestResult, 1)
-	mgr.pending["late-request"] = waiter
+	mgr.pending["late-request"] = pendingRequest{result: waiter}
 	mgr.running = true
 	mgr.activeReaderGeneration = 5
 	for _, evt := range []*BotWorkerEvent{
@@ -262,7 +267,8 @@ func TestManagerRejectsStaleGRPCEvents(t *testing.T) {
 // 同步准入与异步回执都走真实的 gRPC 适配层；用门闩模拟迟到回执。
 type testFleetClient struct {
 	pb.BotWorkerServiceClient
-	gate <-chan struct{}
+	gate        <-chan struct{}
+	snapshotErr error
 }
 
 func (c *testFleetClient) CreateBots(ctx context.Context, req *pb.CreateBotsRequest, _ ...grpc.CallOption) (*pb.CreateBotsResponse, error) {
@@ -281,6 +287,9 @@ func (c *testFleetClient) CreateBots(ctx context.Context, req *pb.CreateBotsRequ
 }
 
 func (c *testFleetClient) GetFleetSnapshot(ctx context.Context, _ *pb.GetFleetSnapshotRequest, _ ...grpc.CallOption) (*pb.GetFleetSnapshotResponse, error) {
+	if c.snapshotErr != nil {
+		return nil, c.snapshotErr
+	}
 	select {
 	case <-c.gate:
 		return &pb.GetFleetSnapshotResponse{}, nil
@@ -302,6 +311,35 @@ func TestManagerApplyBotBatchWaitsForMatchingResult(t *testing.T) {
 	require.Equal(t, "bot-1", evt.Results[0].BotID)
 	require.True(t, evt.Results[0].Accepted)
 	require.Zero(t, mgr.PendingRequestCount())
+}
+
+type malformedAdmissionClient struct {
+	pb.BotWorkerServiceClient
+	results []*pb.BotItemResult
+}
+
+func (c malformedAdmissionClient) CreateBots(context.Context, *pb.CreateBotsRequest, ...grpc.CallOption) (*pb.CreateBotsResponse, error) {
+	return &pb.CreateBotsResponse{Results: c.results}, nil
+}
+
+func TestManagerRejectsMalformedAdmissionBeforeReplay(t *testing.T) {
+	first := &pb.BotItemResult{BotId: "first", Accepted: true}
+	for name, results := range map[string][]*pb.BotItemResult{
+		"missing": {first}, "nil": {first, nil}, "duplicate": {first, first}, "wrong": {first, {BotId: "other", Accepted: true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newTestShard(4, 0)
+			m.transport = &grpcTransport{client: malformedAdmissionClient{results: results}, inject: m.handleEvent}
+			evt, err := m.ApplyBotBatch(t.Context(), "apply", "batch", "key", []BotConfig{{ID: "first"}, {ID: "second"}})
+			require.NoError(t, err)
+			require.NotEmpty(t, evt.Error)
+			require.Len(t, evt.Results, 2)
+			for _, r := range evt.Results {
+				require.False(t, r.Accepted)
+			}
+			require.Empty(t, m.DesiredSnapshot())
+		})
+	}
 }
 
 func TestManagerStartCancellationStopsWaitingForSocket(t *testing.T) {

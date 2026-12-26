@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -64,26 +65,33 @@ func dialGRPCBotWorker(ctx context.Context, socketPath string, generation int64,
 // grpc 客户端自身重试吸收，无需手搓重试循环；worker-ready 不到达即由
 // manager 层 ready 等待超时判失败（既有机制兜底）。
 func (t *grpcTransport) startStream(parent context.Context) error {
-	ctx, cancel := context.WithTimeout(parent, grpcDialTimeout)
+	// 超时只限制等待套接字，建流成功后保留父上下文的取消信号。
+	ctx, cancel := context.WithCancel(parent)
+	timer := time.AfterFunc(grpcDialTimeout, cancel)
 	stream, err := t.client.StreamEvents(ctx, &botworkerpb.StreamEventsRequest{}, grpc.WaitForReady(true))
+	if !timer.Stop() {
+		err = context.DeadlineExceeded
+	} else if parent.Err() != nil {
+		err = parent.Err()
+	}
 	if err != nil {
 		cancel()
 		return fmt.Errorf("StreamEvents 建立失败: %w", err)
 	}
 	t.streamCancel = cancel
-	go t.consumeStream(stream)
+	go t.consumeStream(ctx, stream)
 	return nil
 }
 
-// consumeStream 事件流消费：转换注入；断开即 child 不健康（spec 硬语义）。
-func (t *grpcTransport) consumeStream(stream grpc.ServerStreamingClient[botworkerpb.BotWorkerEvent]) {
+// consumeStream 只将运行中的意外断流报告为故障。父进程停机也会取消分片上下文。
+func (t *grpcTransport) consumeStream(ctx context.Context, stream grpc.ServerStreamingClient[botworkerpb.BotWorkerEvent]) {
 	for {
 		evt, err := stream.Recv()
 		if err != nil {
 			t.mu.Lock()
 			closed := t.closed
 			t.mu.Unlock()
-			if !closed {
+			if !closed && ctx.Err() == nil {
 				slog.Warn("gRPC bot-worker 事件流断开，按 child 不健康处置", "error", err)
 				t.unhealthy(fmt.Sprintf("事件流断开: %v", err))
 			}
@@ -96,7 +104,7 @@ func (t *grpcTransport) consumeStream(stream grpc.ServerStreamingClient[botworke
 	}
 }
 
-// write 类型化命令下发：unary 异步执行+回执合成注入（pending 关联零改动）。
+// write 下发类型化命令，将异步一元调用的回执关联到等待者。
 func (t *grpcTransport) write(cmd interface{}) error {
 	t.mu.Lock()
 	if t.closed {
@@ -107,7 +115,7 @@ func (t *grpcTransport) write(cmd interface{}) error {
 	switch c := cmd.(type) {
 	case CreateBotsCommand:
 		for _, cfg := range c.Bots {
-			if len(cfg.Bungee) > 0 && string(cfg.Bungee) != "null" {
+			if bungee := strings.TrimSpace(string(cfg.Bungee)); bungee != "" && bungee != "null" {
 				return fmt.Errorf("原生 Bot 当前仅支持离线直连")
 			}
 			if cfg.BehaviorConfig != nil {
@@ -197,6 +205,19 @@ func commandResult(name string, r interface {
 }
 
 func checkAdmission(bots []BotConfig, stops []string, results []*botworkerpb.BotItemResult, err error) error {
+	if err = validateBatchReceipt(bots, stops, results, err); err != nil {
+		return err
+	}
+	for _, r := range results {
+		if !r.GetAccepted() && !(len(stops) > 0 && r.GetStatus() == "already-stopped") {
+			return fmt.Errorf("Bot %s 被拒绝: %s %s", r.GetBotId(), r.GetErrorCode(), r.GetError())
+		}
+	}
+	return nil
+}
+
+// 批量请求允许部分拒绝，数量和顺序仍必须与提交项逐一对应。
+func validateBatchReceipt(bots []BotConfig, stops []string, results []*botworkerpb.BotItemResult, err error) error {
 	if err != nil {
 		return err
 	}
@@ -210,11 +231,8 @@ func checkAdmission(bots []BotConfig, stops []string, results []*botworkerpb.Bot
 		} else {
 			expected = bots[n].ID
 		}
-		if r.GetBotId() != expected {
+		if r == nil || r.GetBotId() != expected {
 			return fmt.Errorf("Bot 回执标识不符")
-		}
-		if !r.GetAccepted() && !(len(stops) > 0 && r.GetStatus() == "already-stopped") {
-			return fmt.Errorf("Bot %s 被拒绝: %s %s", expected, r.GetErrorCode(), r.GetError())
 		}
 	}
 	return nil
@@ -224,7 +242,7 @@ func unaryCtx() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), grpcUnaryTimeout)
 }
 
-// unaryError 传输级错误判定：连接级错误按 child 不健康处理并合成失败回执。
+// unaryError 记录本次调用的错误，子进程状态由独立的事件流判断。
 func (t *grpcTransport) unaryError(cmdName string, err error) {
 	slog.Warn("gRPC unary 调用失败", "cmd", cmdName, "error", err)
 }
@@ -260,9 +278,6 @@ func botConfigsToProto(configs []BotConfig) []*botworkerpb.BotConfig {
 				pbc.BehaviorConfigJson = string(raw)
 			}
 		}
-		if len(c.Bungee) > 0 {
-			pbc.BungeeJson = string(c.Bungee)
-		}
 		out = append(out, pbc)
 	}
 	return out
@@ -291,7 +306,7 @@ func (t *grpcTransport) unaryCreateBots(c CreateBotsCommand) {
 		BatchID:        c.BatchID,
 		IdempotencyKey: c.IdempotencyKey,
 	}
-	if err != nil {
+	if err = validateBatchReceipt(c.Bots, nil, resp.GetResults(), err); err != nil {
 		t.unaryError("create-bots", err)
 		evt.Error = err.Error()
 		for _, bc := range c.Bots {
@@ -299,6 +314,10 @@ func (t *grpcTransport) unaryCreateBots(c CreateBotsCommand) {
 		}
 	} else {
 		evt.Results = botItemResultsFromProto(resp.Results)
+		evt.Accepted = true
+		for _, result := range evt.Results {
+			evt.Accepted = evt.Accepted && result.Accepted
+		}
 	}
 	t.inject(evt)
 }
@@ -310,7 +329,7 @@ func (t *grpcTransport) unaryStopBots(c StopBotsCommand) {
 		BotIds: c.BotIds, Generation: c.Generation, Reason: c.Reason,
 	})
 	evt := &BotWorkerEvent{Evt: "batch-result", RequestID: c.RequestID}
-	if err != nil {
+	if err = validateBatchReceipt(nil, c.BotIds, resp.GetResults(), err); err != nil {
 		t.unaryError("stop-bots", err)
 		evt.Error = err.Error()
 		for _, id := range c.BotIds {
@@ -318,6 +337,10 @@ func (t *grpcTransport) unaryStopBots(c StopBotsCommand) {
 		}
 	} else {
 		evt.Results = botItemResultsFromProto(resp.Results)
+		evt.Accepted = true
+		for _, result := range evt.Results {
+			evt.Accepted = evt.Accepted && stopConfirmed(result)
+		}
 	}
 	t.inject(evt)
 }
@@ -401,17 +424,30 @@ func scheduleItemToProto(c CommandScheduleCommand) *botworkerpb.CommandScheduleI
 	return item
 }
 
+// 每次仅向本机提交一个计划。缺少、重复或串到其它计划的回执均不能证明执行结果。
+func scheduleReceipt[T interface{ GetScheduleRunId() string }](id string, results []T, err error) (T, error) {
+	var zero T
+	if err != nil {
+		return zero, err
+	}
+	if id == "" || len(results) != 1 || results[0].GetScheduleRunId() != id {
+		return zero, fmt.Errorf("命令计划回执数量或标识不匹配")
+	}
+	return results[0], nil
+}
+
 func (t *grpcTransport) unaryScheduleApply(c CommandScheduleCommand) {
 	ctx, cancel := unaryCtx()
 	defer cancel()
 	item := scheduleItemToProto(c)
 	resp, err := t.client.ApplyCommandSchedules(ctx, &botworkerpb.ApplyCommandSchedulesRequest{Items: []*botworkerpb.CommandScheduleItem{item}})
-	evt := &BotWorkerEvent{Evt: "command-schedule-accepted", RequestID: c.RequestID, ScheduleRunID: c.ScheduleRunID}
+	r, err := scheduleReceipt(c.ScheduleRunID, resp.GetResults(), err)
+	evt := &BotWorkerEvent{Evt: "command-schedule-accepted", RequestID: c.RequestID}
 	if err != nil {
 		t.unaryError("command-schedule", err)
 		evt.Error = err.Error()
-	} else if len(resp.Results) > 0 {
-		r := resp.Results[0]
+	} else {
+		evt.ScheduleRunID = r.ScheduleRunId
 		evt.Accepted = r.Accepted
 		evt.AlreadyCancelled = r.AlreadyCancelled
 		evt.ErrorCode = r.ErrorCode
@@ -430,12 +466,13 @@ func (t *grpcTransport) unaryScheduleRelease(c CommandScheduleReleaseCommand) {
 			ReleaseAtUnixMs: c.ReleaseAtUnixMs,
 		}},
 	})
-	evt := &BotWorkerEvent{Evt: "command-schedule-release-result", RequestID: c.RequestID, ScheduleRunID: c.ScheduleRunID}
+	r, err := scheduleReceipt(c.ScheduleRunID, resp.GetResults(), err)
+	evt := &BotWorkerEvent{Evt: "command-schedule-release-result", RequestID: c.RequestID}
 	if err != nil {
 		t.unaryError("command-schedule-release", err)
 		evt.Error = err.Error()
-	} else if len(resp.Results) > 0 {
-		r := resp.Results[0]
+	} else {
+		evt.ScheduleRunID = r.ScheduleRunId
 		evt.Accepted = r.Accepted
 		evt.AlreadyReleased = r.AlreadyReleased
 		evt.ErrorCode = r.ErrorCode
@@ -454,12 +491,13 @@ func (t *grpcTransport) unaryScheduleCancel(c CommandScheduleCancelCommand) {
 			CorrelationToken: c.CorrelationToken,
 		}},
 	})
-	evt := &BotWorkerEvent{Evt: "command-schedule-cancel-result", RequestID: c.RequestID, ScheduleRunID: c.ScheduleRunID}
+	r, err := scheduleReceipt(c.ScheduleRunID, resp.GetResults(), err)
+	evt := &BotWorkerEvent{Evt: "command-schedule-cancel-result", RequestID: c.RequestID}
 	if err != nil {
 		t.unaryError("command-schedule-cancel", err)
 		evt.Error = err.Error()
-	} else if len(resp.Results) > 0 {
-		r := resp.Results[0]
+	} else {
+		evt.ScheduleRunID = r.ScheduleRunId
 		evt.Accepted = r.Accepted
 		evt.AlreadyCancelled = r.AlreadyCancelled
 		evt.ErrorCode = r.ErrorCode

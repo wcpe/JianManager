@@ -151,6 +151,25 @@ func TestShardedManager_ApplyBatchOverflow(t *testing.T) {
 	assert.Equal(t, 5, overflowCount, "25 个投到总容量 20 的集群，应有 5 个溢出")
 }
 
+func TestShardedEventMetadataIsPrivate(t *testing.T) {
+	s := newTestSharded(t, 2, 4, []int{0, 0})
+	stream, unsubscribe := s.SubscribeEvents(2)
+	defer unsubscribe()
+	var callback *BotWorkerEvent
+	s.SetEventCallback(func(event *BotWorkerEvent) { callback = event })
+	original := &BotWorkerEvent{Evt: "heartbeat"}
+	s.shards[1].handleEvent(original)
+	select {
+	case event := <-stream:
+		require.Equal(t, 1, event.ShardIndex)
+		require.Equal(t, 1, callback.ShardIndex)
+		require.NotSame(t, event, callback)
+		require.Zero(t, original.ShardIndex)
+	case <-time.After(2 * time.Second):
+		t.Fatal("未转发分片事件")
+	}
+}
+
 // TestShardedManager_RouteShard 验证按登记归属路由。
 func TestShardedManager_RouteShard(t *testing.T) {
 	s := newTestSharded(t, 3, 300, []int{0, 0, 0})
