@@ -1150,6 +1150,7 @@ func main() {
 	//   备份裁剪读 backup.retention_days 定期回收旧备份。
 	jdkSvc.SetSettingsReader(settingsSvc)
 	instanceSvc.SetSettingsReader(settingsSvc)
+	instanceSvc.StartLifecycleReconciler()
 	backupSvc.SetSettingsReader(settingsSvc)
 	backupSvc.Start()
 	defer backupSvc.Stop()

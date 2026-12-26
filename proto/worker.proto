@@ -723,6 +723,7 @@ message InstanceState {
   int32 foreign_pid = 6;
   // foreign_cmdline 是上述漂移进程的命令行摘要（已截断，供运维识别来源）；仅 foreign_pid>0 时有意义。
   string foreign_cmdline = 7;
+  InstanceLifecycle lifecycle = 8; // 可选，老 Worker 未提供时不得推断业务已退出。
 }
 
 // DisposeOrphanRuntimeRequest CP 请求 Worker 清理无主运行时。
@@ -1102,6 +1103,7 @@ message SendCommandResponse {
 message GetInstanceStatusResponse {
   string instance_uuid = 1;
   string state = 2; // STOPPED, STARTING, RUNNING, STOPPING, CRASHED
+  InstanceLifecycle lifecycle = 3;
 }
 
 message ListInstancesRequest {}
@@ -3354,4 +3356,18 @@ message CreateWorldBackupResponse {
   int64 added_bytes = 7;
   string retention = 8; // 跳过、成功或失败。
   repeated string removed_snapshot_ids = 9;
+}
+
+// InstanceLifecycle 同一轮核对的业务进程、托管通道和生效策略。时间为 Unix 毫秒。
+// checked_at_ms 含探测失败，confirmed_at_ms 只在确认业务事实时推进，0 表示未知。
+message InstanceLifecycle {
+  string business = 1; // running / exited / unknown
+  string wrapper = 2; // running / exited / unknown
+  bool connected = 3; // Worker 当前是否持有该 wrapper 的控制通道
+  bool auto_restart = 4;
+  int64 checked_at_ms = 5;
+  int64 confirmed_at_ms = 6;
+  string pending_reason = 7;
+  string circuit_reason = 8; // 触发时的窗口、崩溃计数和阈值，不随窗口滚动
+  bool in_flight = 9;
 }

@@ -7,7 +7,7 @@ import { toast } from 'sonner'
 import { Card } from '@jianmanager/ui/components/card'
 import { Button } from '@jianmanager/ui/components/button'
 
-import { useInstance, useKillInstance, useRebuildInstance, useRestartInstance, useStartInstance, useStopInstance, isProvisioningInstance, isRebuildingInstance } from '@/api/instances'
+import { useInstance, useKillInstance, useRecheckInstance, useRebuildInstance, useRestartInstance, useStartInstance, useStopInstance, isProvisioningInstance, isRebuildingInstance } from '@/api/instances'
 import { usePermissionsStore } from '@/stores/permissions'
 import { runtimeDriftOf } from '@/lib/runtime-assets/runtime-drift'
 import DangerConfirm from '@/components/views/common/DangerConfirm'
@@ -123,6 +123,7 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
     })
   }, [logFederation, instanceId, instance?.uuid])
 
+  const recheck = useRecheckInstance()
   const restart = useRestartInstance()
   const stop = useStopInstance()
   const start = useStartInstance()
@@ -313,7 +314,8 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
   return (
     <InstanceConsolePageView
       instance={instance}
-      node={{ name: node?.name, diskUsage: node?.diskUsage }}
+      node={{ name: node?.name, diskUsage: node?.diskUsage, offline: node?.status === 0 }}
+      rechecking={recheck.isPending}
       metrics={metrics}
       players={{ online, maxPlayers, onlineAvailable: playersAvailable, maxAvailable: maxPlayersAvailable }}
       alertCount={watchItems.length}
@@ -326,6 +328,7 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
       rebuilding={rebuilding}
       canOperate={canOperate}
       actions={{
+        recheck: () => recheck.mutate(instance.id),
         start: () => setLifecycleConfirm('start'),
         rebuild: () => rebuild.mutate(instance.id),
         restart: () => setLifecycleConfirm('restart'),

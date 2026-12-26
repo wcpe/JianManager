@@ -242,7 +242,7 @@ func (m *Manager) adoptUnmanagedRecord(instanceUUID string, rec *daemon.PIDRecor
 			"instanceId", instanceUUID, "wrapperPid", rec.WrapperPID, "socket", rec.SocketAddr, "error", err)
 		return false
 	}
-	strategy.SetWrapperPID(rec.WrapperPID)
+	strategy.setWrapperIdentity(rec)
 
 	// 终验 Low #3 同口径：若 Worker 重启前该实例已熔断，收养时同样恢复熔断态，
 	// 避免「Worker 以为可自动重启」而 wrapper 的粘性 autoRestartOff 仍在拒绝，形成反向 desync。

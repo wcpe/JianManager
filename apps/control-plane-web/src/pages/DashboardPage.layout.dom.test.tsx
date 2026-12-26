@@ -19,6 +19,7 @@ vi.mock('@/api/instances', () => ({
   useStartInstance: () => ({ mutate: () => undefined }),
   useStopInstance: () => ({ mutate: () => undefined }),
   useRestartInstance: () => ({ mutate: () => undefined }),
+  useRecheckInstance: () => ({ mutate: () => undefined, isPending: false }),
   useKillInstance: () => ({ mutate: () => undefined }),
   // 实例控制台始终初始化重建 mutation，布局测试的整模块 mock 必须同步提供。
   useRebuildInstance: () => ({ mutate: () => undefined }),

@@ -88,7 +88,7 @@ func newRealAdoptHarnessPorts(t *testing.T, recordProbePort, javaListenPort int)
 	require.True(t, isPIDAliveLocal(rec.WrapperPID), "wrapper 应存活")
 	require.True(t, isPIDAliveLocal(rec.JavaPID), "Java 应存活")
 
-	m := NewManager(pidDir)
+	m := newDaemonTestManager(t, pidDir)
 	m.onOrphanAudit = func(action, targetID, detail string, success bool, errMsg string) {
 		*h.audits = append(*h.audits, scanAudit{action: action, targetID: targetID, detail: detail, success: success})
 	}

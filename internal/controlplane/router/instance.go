@@ -447,6 +447,31 @@ func (h *InstanceHandler) Delete(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"message": "已删除"})
 }
 
+// Recheck 只核对事实，不派发启停或强杀。
+func (h *InstanceHandler) Recheck(c *gin.Context) {
+	if !requireNodes(c, "instance.operate") {
+		return
+	}
+	id, err := parseID(c)
+	if err != nil {
+		return
+	}
+	if !canAccessInstance(c, h.authz, id) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "NOT_FOUND", "message": "实例不存在"})
+		return
+	}
+	instance, err := h.instanceSvc.RecheckLifecycle(c.Request.Context(), id)
+	if errors.Is(err, service.ErrInstanceNotFound) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "NOT_FOUND", "message": "实例不存在"})
+		return
+	}
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "INTERNAL_ERROR", "message": "复核失败"})
+		return
+	}
+	c.JSON(http.StatusOK, instance)
+}
+
 // Start 启动实例。
 func (h *InstanceHandler) Start(c *gin.Context) {
 	if !requireNodes(c, "instance.operate") {
@@ -817,6 +842,7 @@ func (h *InstanceHandler) RegisterRoutes(rg *gin.RouterGroup) {
 		instances.POST("/:id/stop", h.Stop)
 		instances.POST("/:id/restart", h.Restart)
 		instances.POST("/:id/kill", h.Kill)
+		instances.POST("/:id/recheck", h.Recheck)
 		instances.POST("/:id/adopt-runtime", h.AdoptRuntime)
 		// adopt-inplace：只登记现有进程，**不重启**（就地导入的服已在 tmux/systemd 下跑着）。
 		// 与 adopt-runtime（先停后启）是两个语义，不能混为一个端点。

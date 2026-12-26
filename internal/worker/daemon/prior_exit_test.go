@@ -43,6 +43,27 @@ func reapedPID(t *testing.T) int {
 // 而 Manager.Restart 早已返回成功（静默假成功）。修复后超时必须显式失败：
 // 宁可让本次启动失败并保留可观测的旧进程，也不允许新旧进程并存。
 func TestWaitForPriorExit(t *testing.T) {
+	t.Run("探测目标无效不能视为已退出", func(t *testing.T) {
+		for _, pid := range []int{0, -1} {
+			alive, err := ProbePID(pid)
+			require.Error(t, err)
+			require.False(t, alive)
+		}
+	})
+	t.Run("记录损坏或不属于本实例拒绝启动", func(t *testing.T) {
+		dir := t.TempDir()
+		const id = "expected"
+		pf := NewPIDFile(PIDFileName(dir, id))
+		require.NoError(t, os.WriteFile(pf.Path(), []byte("{"), 0600))
+		require.ErrorContains(t, WaitForPriorExit(dir, id, time.Second), "无法读取上一代进程记录")
+		for _, record := range []PIDRecord{
+			{InstanceUUID: id},
+			{InstanceUUID: "other", WrapperPID: os.Getpid()},
+		} {
+			require.NoError(t, pf.WriteRecord(record))
+			require.ErrorContains(t, WaitForPriorExit(dir, id, time.Second), "记录不匹配")
+		}
+	})
 	t.Run("无 PID 文件立即返回", func(t *testing.T) {
 		start := time.Now()
 		require.NoError(t, waitForPriorExit(context.Background(), t.TempDir(), "absent", 5*time.Second),

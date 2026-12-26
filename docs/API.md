@@ -487,6 +487,29 @@
 - **关联 FR**: FR-005、FR-310
 - **权限**: `instance.delete`
 
+### POST /api/v1/instances/:id/recheck
+
+仅查询当前运行事实并有条件地更新实例记录。无请求体，需要 `instance.operate` 和实例访问权。关联 FR-005、FR-455、FR-459。
+
+成功返回 HTTP 200，结构与单实例详情一致。操作在途或 Worker 离线时保留原状态，在 `lifecycle.pendingReason` 中说明原因。复核不会下发启动、停止、重启或强制停止，也不会解除熔断。例子中托管进程仍在，业务进程已退出。
+
+```json
+{
+  "id": 42,
+  "status": "CRASHED",
+  "crashCount": 0,
+  "lifecycle": {
+    "business": "exited", "wrapper": "running", "connected": true,
+    "autoRestart": false, "checkedAtMs": 1800000000000, "confirmedAtMs": 1800000000000,
+    "circuitReason": "持续崩溃已熔断，10 分钟内崩溃 5 次（阈值 5）"
+  }
+}
+```
+
+`lifecycle` 可缺省，旧 Worker 可能只返回状态。`business` 与 `wrapper` 各自取 `running`、`exited` 或 `unknown`。`connected` 只表示 Worker 与 wrapper 的控制连接。`autoRestart` 为复核时生效的策略。时间为 Unix 毫秒，0 表示尚无记录。核对时间可以推进，确认时间仅在事实明确时更新。可选字段 `workerOffline`、`inFlight`、`pendingReason`、`circuitReason` 分别标记 Worker 不可达、有在途操作、待确认原因和熔断原因。离线或在途时不能从缺省值推断进程已退出。
+
+参数无效返回 400，未登录返回 401，缺少操作权限返回 403，实例不存在或不在可访问范围返回 404 `NOT_FOUND`，内部复核失败返回 500 `INTERNAL_ERROR`。
+
 ### POST /api/v1/instances/:id/start
 - **描述**: 启动实例。启动前依次过：在途长操作闸（FR-319 二轮②/FR-331，FR-323 补漏扩展：关联本实例的 provision/import/clone 任务未终态即 422 拒绝，文案按 kind 区分「搭建中/导入中/克隆中」并引导看任务中心）、内存水位预警闸（FR-317）、同步预检（FR-314）
 - **关联 FR**: FR-005、FR-314、FR-317、FR-319、FR-323、FR-331

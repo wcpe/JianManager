@@ -11,21 +11,18 @@ import (
 
 // TestDelegateRPCTimeout 验证实例动作委托给 Worker 的 RPC 超时预算。
 //
-// start 与 restart 在 Worker 侧都要等「上一代进程退出」（见 worker daemon.PriorExitBudget：
+// start、stop 与 restart 在 Worker 侧都要等「上一代进程退出」（见 worker daemon.PriorExitBudget：
 // 生效优雅停止超时 + 收尾余量），预算耗尽即**拒绝启动**（宁可保留仍在服务的旧进程，也不新旧
 // 并存）。若 start 仍与其它动作共用 30s，慢关服实例点「启动」会先被 CP 判超时——实例被误标
 // CRASHED 且原因写成 RPC 超时（假失败）——随后 Worker 的等待到点又返回「上一代未在预算内退出」
 // （第二次失败）：两个错误都不是真因（2026-10-02 复审 P1-4/P1-5）。
 func TestDelegateRPCTimeout(t *testing.T) {
 	t.Run("不需要等上一代退出的动作沿用默认 30s", func(t *testing.T) {
-		for _, action := range []string{"stop", "kill"} {
-			assert.Equal(t, delegateRPCTimeoutDefault, delegateRPCTimeout(action, 120),
-				"动作 %s 不等待进程退出，不应被等待预算放大", action)
-		}
+		assert.Equal(t, delegateRPCTimeoutDefault, delegateRPCTimeout("kill", 120))
 	})
 
-	t.Run("start/restart 按生效优雅停止超时同口径放大", func(t *testing.T) {
-		for _, action := range []string{"start", "restart"} {
+	t.Run("start/stop/restart 按生效优雅停止超时同口径放大", func(t *testing.T) {
+		for _, action := range []string{"start", "stop", "restart"} {
 			assert.Equal(t, 30*time.Second+lifecycleWaitRPCTimeoutMargin, delegateRPCTimeout(action, 30),
 				"%s：平台设置为默认 30s 时，预算应覆盖 Worker 侧 30s 强杀兜底加余量", action)
 			assert.Equal(t, 120*time.Second+lifecycleWaitRPCTimeoutMargin, delegateRPCTimeout(action, 120),
@@ -35,7 +32,7 @@ func TestDelegateRPCTimeout(t *testing.T) {
 
 	t.Run("未取到生效值时按基线默认兜底", func(t *testing.T) {
 		want := time.Duration(gracefulStopTimeoutDefaultSeconds)*time.Second + lifecycleWaitRPCTimeoutMargin
-		for _, action := range []string{"start", "restart"} {
+		for _, action := range []string{"start", "stop", "restart"} {
 			assert.Equal(t, want, delegateRPCTimeout(action, 0),
 				"%s：未装配 settings（取不到生效值）时须按平台基线默认兜底", action)
 			assert.Greater(t, want, delegateRPCTimeoutDefault,
@@ -52,7 +49,7 @@ func TestDelegateRPCTimeout(t *testing.T) {
 		t.Setenv("JIANMANAGER_GRACEFUL_STOP_TIMEOUT", "")
 		for _, graceful := range []int32{0, 30, 90, 120} {
 			budget := daemon.PriorExitBudget(int(graceful))
-			for _, action := range []string{"start", "restart"} {
+			for _, action := range []string{"start", "stop", "restart"} {
 				got := delegateRPCTimeout(action, graceful)
 				assert.Greater(t, got, budget,
 					"gracefulStop=%ds 时 %s 的委托超时（%s）必须覆盖 Worker 等待预算（%s），"+

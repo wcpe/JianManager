@@ -348,6 +348,9 @@ func newStateSyncFixture(t *testing.T) (*ControlPlaneHandler, *gorm.DB, *model.N
 	dsn := "file:" + t.Name() + "?mode=memory&cache=shared"
 	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
 	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
 	require.NoError(t, db.AutoMigrate(&model.Node{}, &model.Instance{}))
 	node := &model.Node{UUID: "node-sync", Name: "n", Secret: "s", Status: model.NodeStatusOnline}
 	require.NoError(t, db.Create(node).Error)
