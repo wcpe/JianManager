@@ -15,13 +15,17 @@ import (
 
 // fakeEvidenceProbe 可编程的进程侧证据客户端。
 type fakeEvidenceProbe struct {
-	running map[string]bool
-	err     error
-	calls   int
+	running     map[string]bool
+	err         error
+	calls       int
+	beforeReply func()
 }
 
 func (f *fakeEvidenceProbe) ProbeInstanceEvidence(_ context.Context, _ string, _ []string) (map[string]bool, error) {
 	f.calls++
+	if f.beforeReply != nil {
+		f.beforeReply()
+	}
 	return f.running, f.err
 }
 
@@ -30,6 +34,9 @@ func newReconcileFixture(t *testing.T) (*ControlPlaneHandler, *gorm.DB, *model.N
 	dsn := "file:" + t.Name() + "?mode=memory&cache=shared"
 	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
 	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
 	require.NoError(t, db.AutoMigrate(&model.Node{}, &model.Instance{}))
 	node := &model.Node{UUID: "node-rec-test", Name: "n", Secret: "s", Status: model.NodeStatusOnline}
 	require.NoError(t, db.Create(node).Error)
@@ -167,4 +174,57 @@ func TestSyncInstanceStates_ReportedInstanceUntouched(t *testing.T) {
 	require.Zero(t, probe.calls, "上报的实例不应触发证据拉取")
 	status, _ := statusOf(t, db, "i-reported")
 	require.Equal(t, model.InstanceStatus("STARTING"), status, "以上报态为准")
+}
+
+// 证据探测可能跨越一次完整启停。即使状态名已回到 RUNNING，也不能沿用旧结论。
+func TestLifecycleMissingHeartbeatRejectsOldEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		evidence map[string]bool
+		next     model.InstanceStatus
+	}{
+		{"restarted", map[string]bool{"target": false}, model.InstanceStatusRunning},
+		{"stopping", map[string]bool{"target": false}, model.InstanceStatusStopping},
+		{"starting", map[string]bool{"target": true}, model.InstanceStatusStarting},
+		{"unknown", nil, model.InstanceStatusRunning},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, db, node := newReconcileFixture(t)
+			seedRunningInstance(t, db, node.ID, "target", model.InstanceStatusRunning)
+			probe := &fakeEvidenceProbe{running: tc.evidence, beforeReply: func() {
+				require.NoError(t, db.Model(&model.Instance{}).Where("uuid = ?", "target").Updates(map[string]any{
+					"status": tc.next, "status_reason": "新操作", "lifecycle_revision": 1,
+				}).Error)
+			}}
+			h.SetEvidenceProbe(probe)
+			h.syncInstanceStates(node.UUID, nil)
+			require.Equal(t, 1, probe.calls)
+			state, reason := statusOf(t, db, "target")
+			require.Equal(t, tc.next, state)
+			require.Equal(t, "新操作", reason)
+		})
+	}
+}
+
+// 缺少本次托管快照时，旧的布尔探测不能证明两层进程都已退出。
+func TestLifecycleMissingHeartbeatKeepsDaemonUnconfirmed(t *testing.T) {
+	h, db, node := newReconcileFixture(t)
+	seedRunningInstance(t, db, node.ID, "pending", model.InstanceStatusStopping)
+	seedRunningInstance(t, db, node.ID, "tripped", model.InstanceStatusRunning)
+	snapshot := &model.InstanceLifecycle{Business: "running", Wrapper: "running", Connected: true, ConfirmedAtMs: 1234, CircuitReason: "熔断现场"}
+	require.NoError(t, db.Model(&model.Instance{}).Where("uuid = ?", "tripped").Update("lifecycle", LifecycleJSON(snapshot)).Error)
+	h.SetEvidenceProbe(&fakeEvidenceProbe{running: map[string]bool{"tripped": false}})
+	for range evidenceReconcileGraceBeats {
+		h.syncInstanceStates(node.UUID, nil)
+	}
+	state, _ := statusOf(t, db, "pending")
+	require.Equal(t, model.InstanceStatusStopping, state)
+	var got model.Instance
+	require.NoError(t, db.Where("uuid = ?", "tripped").First(&got).Error)
+	require.Equal(t, model.InstanceStatusRunning, got.Status)
+	require.NotNil(t, got.Lifecycle)
+	require.Equal(t, "unknown", got.Lifecycle.Business)
+	require.NotEmpty(t, got.Lifecycle.PendingReason)
+	require.EqualValues(t, 1234, got.Lifecycle.ConfirmedAtMs)
+	require.Equal(t, snapshot.CircuitReason, got.Lifecycle.CircuitReason)
 }

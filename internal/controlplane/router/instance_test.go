@@ -105,6 +105,31 @@ func TestInstance_List_WithData(t *testing.T) {
 	assert.Len(t, resp, 1)
 }
 
+func TestInstance_Recheck_Offline(t *testing.T) {
+	db := setupTestDB(t)
+	router := setupTestRouter(db)
+	token := getAdminToken(t, router)
+	createTestNode(t, db)
+	w := makeRequest(router, "POST", "/api/v1/instances", map[string]any{
+		"nodeId": 1, "name": "待复核", "type": "generic", "processType": "daemon", "startCommand": "run",
+	}, token)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	id := uint(parseJSON(t, w)["id"].(float64))
+	require.NoError(t, db.Exec("UPDATE instances SET status = ?, status_reason = ? WHERE id = ?", "STOPPING", "停止失败", id).Error)
+	path := "/api/v1/instances/" + itoa(id) + "/recheck"
+	require.Equal(t, http.StatusUnauthorized, makeRequest(router, "POST", path, nil, "").Code)
+	w = makeRequest(router, "POST", path, nil, token)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	data := parseJSON(t, w)
+	require.Equal(t, "STOPPING", data["status"])
+	require.Equal(t, "停止失败", data["statusReason"])
+	require.NotContains(t, data, "lifecycleRevision")
+	facts := data["lifecycle"].(map[string]any)
+	require.Equal(t, true, facts["workerOffline"])
+	require.NotEmpty(t, facts["pendingReason"])
+	require.NotZero(t, facts["checkedAtMs"])
+}
+
 func TestInstance_Get_Success(t *testing.T) {
 	db := setupTestDB(t)
 	r := setupTestRouter(db)

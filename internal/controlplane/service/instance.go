@@ -1279,7 +1279,7 @@ func (s *InstanceService) stopForDelete(instance *model.Instance) error {
 			return fmt.Errorf("%w：%v", ErrInstanceRunning, err)
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), delegateRPCTimeout("stop", s.gracefulStopTimeoutSeconds()))
 	defer cancel()
 	resp, err := client.Worker.StopInstance(ctx, &workerpb.InstanceActionRequest{InstanceUuid: instance.UUID})
 	if err != nil {
@@ -1651,7 +1651,7 @@ func (s *InstanceService) killInternal(id, expectedNodeID uint) error {
 	// 强制终止是逃生通道：从任意状态（含 RUNNING / STARTING）直接置 STOPPED，绕过状态机校验。
 	// 修 BUG——强杀原走 transition，RUNNING→STOPPED 不在 validTransitions（须经 STOPPING）被「无效的状态转换」
 	// 拦下，导致卡在 RUNNING/STARTING 的实例无法强停。validTransitions 仅约束正常生命周期，强杀不受其限。
-	if err := s.UpdateStatus(id, model.InstanceStatusStopped); err != nil {
+	if err := beginLifecycle(s.db, instance, model.InstanceStatusStopped, 0); err != nil {
 		return err
 	}
 
@@ -2322,7 +2322,7 @@ func (s *InstanceService) Shutdown() {
 const (
 	// delegateRPCTimeoutDefault 是实例生命周期动作委托给 Worker 的默认 RPC 超时。
 	delegateRPCTimeoutDefault = 30 * time.Second
-	// lifecycleWaitRPCTimeoutMargin 是**需要等上一代进程退出**的动作（start/restart）在
+	// lifecycleWaitRPCTimeoutMargin 是**需要等上一代进程退出**的动作（start/stop/restart）在
 	// 「生效优雅停止超时」之外的余量：覆盖 Worker 侧等待预算之后的进程启动与状态检查开销
 	// （见 worker daemon.PriorExitBudget = 优雅停止超时 + 收尾余量 10s）。
 	lifecycleWaitRPCTimeoutMargin = 60 * time.Second
@@ -2333,18 +2333,12 @@ const (
 
 // delegateRPCTimeout 返回把生命周期动作委托给 Worker 的 RPC 超时。
 //
-// start 与 restart 在 Worker 侧都要**等上一代进程退出**：daemon 策略的 Start 会先执行
-// WaitForPriorExit（预算 = 生效优雅停止超时 + 收尾余量，平台设 120s 时 = 130s），超预算即
-// **拒绝启动**（宁可保留仍在服务的旧进程，也不新旧并存）。因此两者必须同口径放大：
-//   - 若 start 仍用 30s，慢关服实例点「启动」会先被 CP 判超时——实例被误标 CRASHED 且原因写成
-//     RPC 超时（假失败），随后 Worker 的等待到点又返回「上一代未在预算内退出」（第二次失败）：
-//     运维看到两个都不是真因的错误，且「点一次启动就崩」的观感与实际原因完全脱节。
-//   - 放大后 CP 的等待必然覆盖 Worker 的判定，返回的永远是 Worker 的结论（真正的根因）。
-//
-// stop/kill 不等待进程退出（只下发停止帧），仍用 30s。
+// daemon 的 stop 等待托管与业务进程退出，start 与 restart 还需核实上一代已经退出。
+// 委托预算覆盖实际优雅停止时长和 Worker 收尾时间，避免慢关服时控制面先判超时。
+// kill 不等待优雅停止，沿用默认超时。
 func delegateRPCTimeout(action string, gracefulStopSeconds int32) time.Duration {
 	switch action {
-	case "start", "restart":
+	case "start", "stop", "restart":
 	default:
 		return delegateRPCTimeoutDefault
 	}
@@ -2437,7 +2431,7 @@ func (s *InstanceService) delegateToWorker(instance *model.Instance, action stri
 		// 仅当仍处 STARTING 时才置 RUNNING：启动委托回来前用户可能已点停止（STARTING→STOPPING），
 		// 此时迟到的 start 成功不得把已在停止中的实例「复活」成 RUNNING（修 #5 启动中停止竞态）。
 		if observed.Status == model.InstanceStatusStarting {
-			writeLifecycleObservation(s.db, &observed, model.InstanceStatusRunning, "")
+			completeLifecycle(s.db, client.Worker, &observed, model.InstanceStatusRunning)
 		}
 		slog.Info("Worker 操作成功", "action", action, "instanceId", instance.UUID)
 		return
@@ -2451,54 +2445,8 @@ func (s *InstanceService) delegateToWorker(instance *model.Instance, action stri
 		targetStatus = model.InstanceStatusRunning
 	}
 
-	writeLifecycleObservation(s.db, &observed, targetStatus, "")
+	completeLifecycle(s.db, client.Worker, &observed, targetStatus)
 	slog.Info("Worker 操作成功", "action", action, "instanceId", instance.UUID)
-}
-
-// writeLifecycleObservation 条件回写派发前事实：身份/节点/状态任一变化即放弃迟到结果。
-//
-// CAS 字段为何**不含 updated_at**：updated_at 是 GORM 自动维护的副作用字段，心跳每拍都会对全部
-// 上报实例执行 statusQ.Update("status", status)（见 grpc/handler.go），**即使状态值没变也会推进它**。
-// 而本函数的调用点在 Worker RPC 返回之后，start/restart 的链路耗时可达「优雅停止超时 + 60s」
-// （delegateRPCTimeout），远大于心跳间隔 ⇒ 「派发 → 回写」之间几乎必然落进一拍心跳，
-// updated_at 恒失配 ⇒ RowsAffected=0 ⇒ 失败原因与终态写不进去，且旧实现只查 Error 不查
-// RowsAffected，整个过程完全静默。status 只在真正的状态迁移时改变，心跳写同值不推进它，
-// 因此用 status 做 CAS 既保留了「派发前事实已变则放弃迟到结果」的语义，又不会被心跳误伤。
-func writeLifecycleObservation(db *gorm.DB, observed *model.Instance, target model.InstanceStatus, reason string) {
-	res := db.Model(&model.Instance{}).
-		Where("id = ? AND uuid = ? AND node_id = ? AND status = ?", observed.ID, observed.UUID, observed.NodeID, observed.Status).
-		Updates(map[string]any{"status": target, "status_reason": reason, "status_reason_source": ""})
-	if res.Error != nil {
-		slog.Warn("生命周期结果条件回写失败", "instanceId", observed.UUID, "error", res.Error)
-		return
-	}
-	if res.RowsAffected == 0 {
-		// 条件失配 = 期间状态/归属已被心跳或后续操作改写：放弃迟到结果是对的，但必须留痕——
-		// 否则「为什么这次回写没生效」在日志里完全不可见（旧实现的静默缺陷）。
-		slog.Warn("生命周期结果条件回写被跳过：派发前事实已变化",
-			"instanceId", observed.UUID, "observedStatus", observed.Status,
-			"targetStatus", target, "reason", reason)
-	}
-}
-
-// markLifecycleUnconfirmed 只写「结果待确认」原因、**不动 status**。
-//
-// 与 writeLifecycleObservation 分开的理由（修 CP-4）：结果查询失败时我们把 observed.Status 原样写回，
-// 语义上不是「更新状态」而是「什么都没查清」。而 CP 写入的原因（status_reason_source 为空串）不会被
-// 下一拍健康心跳清掉，于是「原样回写 + 待确认文案」会给实例钉上一条长期可见但无信息量的兜底文案，
-// 覆盖掉此前更有价值的原因。因此该分支只更新原因，让心跳去真正收敛状态（函数注释的承诺）。
-func markLifecycleUnconfirmed(db *gorm.DB, observed *model.Instance, reason string) {
-	res := db.Model(&model.Instance{}).
-		Where("id = ? AND uuid = ? AND node_id = ? AND status = ?", observed.ID, observed.UUID, observed.NodeID, observed.Status).
-		Updates(map[string]any{"status_reason": reason, "status_reason_source": ""})
-	if res.Error != nil {
-		slog.Warn("生命周期待确认原因回写失败", "instanceId", observed.UUID, "error", res.Error)
-		return
-	}
-	if res.RowsAffected == 0 {
-		slog.Warn("生命周期待确认原因回写被跳过：派发前事实已变化",
-			"instanceId", observed.UUID, "observedStatus", observed.Status, "reason", reason)
-	}
 }
 
 // reconcileLifecycleObservation 传输失败/取消不是崩溃证据；复用现有状态查询，失败则交给心跳收敛。
@@ -2517,28 +2465,6 @@ func reconcileLifecycleFailure(db *gorm.DB, worker workerpb.WorkerServiceClient,
 	reconcileLifecycleResult(db, worker, observed, failure, "操作失败，状态待心跳收敛: "+failure)
 }
 
-func reconcileLifecycleResult(db *gorm.DB, worker workerpb.WorkerServiceClient, observed *model.Instance, knownReason, pendingReason string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	resp, err := worker.GetInstanceStatus(ctx, &workerpb.InstanceActionRequest{InstanceUuid: observed.UUID})
-	if err != nil || resp == nil {
-		// 连状态都查不清：只留痕原因，不碰 status（见 markLifecycleUnconfirmed）。
-		slog.Warn("生命周期结果查询失败，交由心跳收敛", "instanceId", observed.UUID, "reason", pendingReason, "error", err)
-		markLifecycleUnconfirmed(db, observed, pendingReason)
-		return
-	}
-	// Worker 是运行态的权威来源：查到明确状态就回写，让面板不必等下一拍心跳收敛。
-	// 状态不可识别（空串/未知取值）时不猜——同样只留痕原因。
-	switch state := model.InstanceStatus(resp.State); state {
-	case model.InstanceStatusStopped, model.InstanceStatusStarting, model.InstanceStatusRunning, model.InstanceStatusStopping, model.InstanceStatusCrashed:
-		writeLifecycleObservation(db, observed, state, knownReason)
-	default:
-		slog.Warn("生命周期结果查询返回未知状态，交由心跳收敛",
-			"instanceId", observed.UUID, "state", resp.State, "reason", pendingReason)
-		markLifecycleUnconfirmed(db, observed, pendingReason)
-	}
-}
-
 func (s *InstanceService) updateStatusAsync(id uint, status model.InstanceStatus) {
 	if err := s.UpdateStatus(id, status); err != nil {
 		slog.Error("更新实例状态失败", "instanceId", id, "status", status, "error", err)
@@ -2548,8 +2474,7 @@ func (s *InstanceService) updateStatusAsync(id uint, status model.InstanceStatus
 // updateStatusFromTo 仅当实例当前状态为 from 时才置为 to（条件更新，单条 SQL 原子）。
 // 用于异步委托回写时避免覆盖期间发生的并发状态变更（如启动成功覆盖已发起的停止）。
 func (s *InstanceService) updateStatusFromTo(id uint, from, to model.InstanceStatus) {
-	if err := s.db.Model(&model.Instance{}).Where("id = ? AND status = ?", id, from).
-		Update("status", to).Error; err != nil {
+	if err := s.db.Model(&model.Instance{}).Where("id = ? AND status = ?", id, from).Updates(map[string]any{"status": to, "lifecycle_deadline_at": nil}).Error; err != nil {
 		slog.Error("条件更新实例状态失败", "instanceId", id, "from", from, "to", to, "error", err)
 	}
 }
@@ -2609,8 +2534,14 @@ func (s *InstanceService) transition(id uint, target model.InstanceStatus, actio
 		return fmt.Errorf("%s: 当前状态 %s 无法转换到 %s: %w", action, instance.Status, target, ErrInvalidTransition)
 	}
 
-	// 正常状态推进清空崩溃原因（StatusReason 仅在异步委托失败时写入；每次启动/停止重置）。
-	if err := s.db.Model(instance).Updates(map[string]any{"status": target, "status_reason": ""}).Error; err != nil {
+	op := "stop"
+	if target == model.InstanceStatusStarting {
+		op = "start"
+	}
+	if action == "重启-停止" {
+		op = "restart"
+	}
+	if err := beginLifecycle(s.db, instance, target, delegateRPCTimeout(op, s.gracefulStopTimeoutSeconds())); err != nil {
 		return fmt.Errorf("%s失败: %w", action, err)
 	}
 
