@@ -370,8 +370,20 @@ func execApprovalWithdraw(_ context.Context, deps ToolDeps, p *service.AgentPrin
 	}
 	// 先按令牌验归属，再由服务按申请人和待审状态做条件更新。
 	withdrawn, err := deps.Approval.Withdraw(t.ID, t.ApplicantUserID)
-	if errors.Is(err, service.ErrApprovalNotPending) {
-		return toolErr(service.ErrApprovalNotPending.Error())
+	if errors.Is(err, service.ErrApprovalNotPending) || errors.Is(err, service.ErrApprovalExpired) {
+		// 审批可能抢先完成。重新校验自查权限与令牌归属，只返回状态，不触发执行结果取件。
+		if _, authErr := service.Authorize(p, service.AgentActionApprovalGet, service.AgentTrustedTarget{}); authErr != nil {
+			return toolErr("状态已变化，仅未过期的待审申请可撤回")
+		}
+		latest, readErr := ownApproval(deps, p, args)
+		if readErr != nil {
+			return toolErr(readErr.Error())
+		}
+		summary := summarizeApproval(latest)
+		result := toolOK(map[string]any{"id": latest.ID, "requestId": latest.UUID, "status": summary["status"], "canWithdraw": false,
+			"message": fmt.Sprintf("%s，不可撤回。仅未过期的待审申请可撤回。", summary["summary"])})
+		result.IsError = true
+		return result
 	}
 	if err != nil {
 		return toolErr("撤回审批票据失败")
@@ -380,7 +392,7 @@ func execApprovalWithdraw(_ context.Context, deps ToolDeps, p *service.AgentPrin
 }
 
 var approvalSummaries = map[string]string{
-	model.ApprovalStatusPending:   "等待人工审批",
+	model.ApprovalStatusPending:   "申请已提交，操作尚未执行，等待人工审批",
 	model.ApprovalStatusWithdrawn: "申请已撤回",
 	model.ApprovalStatusRejected:  "申请已驳回",
 	model.ApprovalStatusExpired:   "申请已过期",
