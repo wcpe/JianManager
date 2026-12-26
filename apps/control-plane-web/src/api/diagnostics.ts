@@ -17,6 +17,19 @@ export interface NodePingResult {
   os?: string
   arch?: string
   error?: string
+  lastHeartbeat?: string
+  management?: WorkerManagement
+}
+
+export interface WorkerManagement {
+  expected: 'unconfigured' | 'manual' | 'systemd' | 'systemd-user' | 'invalid'
+  unit?: string
+  source: 'service' | 'session' | 'unknown'
+  check: 'unconfigured' | 'manual' | 'invalid' | 'unavailable' | 'unverified' | 'matched' | 'mismatch'
+  active?: string
+  sub?: string
+  autostart?: string
+  restart?: string
 }
 
 /** 
@@ -34,8 +47,9 @@ export function useTestHTTP() {
  * 节点存活探测：经 gRPC 调用 Worker 轻量 GetVersion 主动探活（不读心跳缓存）。
  * 供 JDK 一键下载前「测试节点是否存活」，避免对离线/卡顿节点发起会卡死的下载。
  */
-export function usePingNode(nodeId: number) {
+export function usePingNode(nodeId: number, includeManagement = false) {
+  const url = `/nodes/${nodeId}/ping${includeManagement ? '?includeManagement=true' : ''}`
   return useMutation({
-    mutationFn: () => api.post<NodePingResult>(`/nodes/${nodeId}/ping`, {}).then((r) => r.data),
+    mutationFn: () => api.post<NodePingResult>(url, {}).then((r) => r.data),
   })
 }
