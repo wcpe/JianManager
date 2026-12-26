@@ -12,7 +12,7 @@
     "./*": "./src/*.ts"
   },
   "dependencies": {
-    "msw": "^2.14.6"
+    "msw": "^3.0.13"
   },
   "devDependencies": {
     "typescript": "~6.0.2",
