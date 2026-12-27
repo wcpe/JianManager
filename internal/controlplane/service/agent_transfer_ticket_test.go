@@ -185,6 +185,9 @@ func TestAgentTransferTicket_IssueRejectsBadInput(t *testing.T) {
 	_, _, err = tickets.Issue(p, inst.ID, AgentTransferDirectionUpload, "../../etc/passwd")
 	assert.Error(t, err, "路径穿越必须拒绝")
 
+	_, _, err = tickets.Issue(p, inst.ID, AgentTransferDirectionUpload, ".jianmanager-trash/deleted.txt")
+	assert.ErrorContains(t, err, "回收站目录不可直接", "回收站路径不得签发传输票据")
+
 	_, _, err = tickets.Issue(p, inst.ID, AgentTransferDirectionUpload, "")
 	assert.Error(t, err, "空路径必须拒绝")
 

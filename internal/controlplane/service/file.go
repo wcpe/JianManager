@@ -187,6 +187,9 @@ func (s *FileService) ChmodPath(instanceID uint, path, mode string) (string, err
 	if err := validatePath(path); err != nil {
 		return "", err
 	}
+	if isTrashPath(path) {
+		return "", fmt.Errorf("回收站目录不可直接访问")
+	}
 	instance, node, err := s.getInstanceAndNode(instanceID)
 	if err != nil {
 		return "", err
@@ -724,6 +727,9 @@ func (s *FileService) DownloadArchive(ctx context.Context, instanceID uint, path
 		if err := validatePath(p); err != nil {
 			return nil, err
 		}
+		if isTrashPath(p) {
+			return nil, fmt.Errorf("回收站目录不可直接访问")
+		}
 	}
 
 	instance, node, err := s.getInstanceAndNode(instanceID)
@@ -752,6 +758,9 @@ func (s *FileService) DownloadArchive(ctx context.Context, instanceID uint, path
 func (s *FileService) DownloadFile(ctx context.Context, instanceID uint, path string) (workerpb.WorkerService_DownloadFileClient, error) {
 	if err := validatePath(path); err != nil {
 		return nil, err
+	}
+	if isTrashPath(path) {
+		return nil, fmt.Errorf("回收站目录不可直接访问")
 	}
 
 	instance, node, err := s.getInstanceAndNode(instanceID)
@@ -807,6 +816,9 @@ func (s *FileService) SearchFiles(instanceID uint, query, mode string, maxResult
 		if err := validatePath(scope.RootPath); err != nil {
 			return nil, err
 		}
+		if isTrashPath(scope.RootPath) {
+			return nil, fmt.Errorf("回收站目录不可直接访问")
+		}
 	}
 	instance, node, err := s.getInstanceAndNode(instanceID)
 	if err != nil {
@@ -839,9 +851,12 @@ func (s *FileService) SearchFiles(instanceID uint, query, mode string, maxResult
 		return nil, fmt.Errorf("搜索失败: %w", err)
 	}
 
-	hits := make([]SearchHit, len(resp.Hits))
-	for i, h := range resp.Hits {
-		hits[i] = SearchHit{Path: h.Path, Line: int(h.Line), Snippet: h.Snippet}
+	hits := make([]SearchHit, 0, len(resp.Hits))
+	for _, h := range resp.Hits {
+		if isTrashPath(h.Path) {
+			continue
+		}
+		hits = append(hits, SearchHit{Path: h.Path, Line: int(h.Line), Snippet: h.Snippet})
 	}
 	if hasSearchScope(scope) {
 		hits, resp.Truncated = filterSearchHits(hits, maxResults, scope, resp.Truncated)
@@ -917,6 +932,9 @@ func (s *FileService) ListArchiveEntries(instanceID uint, path string) (*Archive
 	if err := validatePath(path); err != nil {
 		return nil, err
 	}
+	if isTrashPath(path) {
+		return nil, fmt.Errorf("回收站目录不可直接访问")
+	}
 	instance, node, err := s.getInstanceAndNode(instanceID)
 	if err != nil {
 		return nil, err
@@ -961,6 +979,9 @@ func (s *FileService) ReadArchiveEntry(instanceID uint, path, entry string) (*Ar
 	if err := validatePath(path); err != nil {
 		return nil, err
 	}
+	if isTrashPath(path) {
+		return nil, fmt.Errorf("回收站目录不可直接访问")
+	}
 	if entry == "" {
 		return nil, fmt.Errorf("缺少归档条目名")
 	}
@@ -1001,6 +1022,9 @@ func (s *FileService) DecompileClass(instanceID uint, path, entry string) (*Deco
 	if err := validatePath(path); err != nil {
 		return nil, err
 	}
+	if isTrashPath(path) {
+		return nil, fmt.Errorf("回收站目录不可直接访问")
+	}
 	instance, node, err := s.getInstanceAndNode(instanceID)
 	if err != nil {
 		return nil, err
@@ -1031,7 +1055,13 @@ func (s *FileService) DecompileClass(instanceID uint, path, entry string) (*Deco
 
 // ValidateInstancePath 对外暴露实例内相对路径校验（：MCP 与票据端点复用同一口径）。
 func ValidateInstancePath(path string) error {
-	return validatePath(path)
+	if err := validatePath(path); err != nil {
+		return err
+	}
+	if isTrashPath(path) {
+		return fmt.Errorf("回收站目录不可直接访问")
+	}
+	return nil
 }
 
 // ValidateNonRootInstancePath 校验必须指向工作目录内具体条目的路径。
@@ -1041,7 +1071,7 @@ func ValidateNonRootInstancePath(path string) error {
 	if normalized == "" || pathpkg.Clean(normalized) == "." {
 		return fmt.Errorf("路径不得为工作目录根")
 	}
-	return validatePath(path)
+	return ValidateInstancePath(path)
 }
 
 // ValidateConfigInstancePath 校验 MCP 配置面只能操作受支持的配置文件，不能绕过 instance.content 能力边界。
