@@ -195,9 +195,10 @@ describe('PluginManager（mock 假后端）', () => {
     await userEvent.click(screen.getByRole('button', { name: '上传插件' }))
     const dropzone = await screen.findByTestId('plugin-dropzone')
 
+    const dropFile = new File(['jar'], 'DropTest.jar', { type: 'application/java-archive' })
     fireEvent.drop(dropzone, {
       dataTransfer: {
-        files: [new File(['jar'], 'DropTest.jar', { type: 'application/java-archive' })],
+        files: [dropFile],
         types: ['Files'],
       },
     })

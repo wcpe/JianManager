@@ -110,7 +110,7 @@ export function useUploadPlugin(instanceId: number) {
       if (payload.dir) form.append('dir', payload.dir)
       if (payload.overwrite) form.append('overwrite', 'true')
       const { data } = await api.post(`/instances/${instanceId}/plugins`, form, {
-        headers: { 'Content-Type': 'multipart/form-data' },
+        // 让 Axios 根据 FormData 自动补 multipart boundary，手工固定 Content-Type 会让服务端无法解析正文。
         onUploadProgress: (evt: AxiosProgressEvent) => {
           payload.onProgress?.(evt.loaded, evt.total ?? payload.file.size)
         },
