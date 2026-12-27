@@ -2,16 +2,6 @@
   "name": "jianmanager",
   "private": true,
   "packageManager": "pnpm@10.11.0",
-  "pnpm": {
-    "overrides": {
-      "i18next": "27.2.10",
-      "react-i18next": "18.0.3",
-      "zustand": "5.1.0",
-      "immer": "11.1.11",
-      "@tanstack/react-query": "5.108.4",
-      "@tanstack/query-core": "5.108.4"
-    }
-  },
   "scripts": {
     "dev": "pnpm --filter control-plane-web dev",
     "build": "pnpm -r build",
