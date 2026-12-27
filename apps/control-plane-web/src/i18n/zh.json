@@ -5762,6 +5762,7 @@
     "freeFolderUnpinned": "已取消置顶文件夹",
     "freeFolderCreatedFromDrop": "已创建文件夹「{{name}}」",
     "freeRootDropHint": "拖到空白处移到列表末尾",
+    "freeLayoutLoadFailed": "个人布局加载失败，暂停编辑",
     "freeLayoutSaveFailed": "保存自由布局失败",
     "pinFolder": "置顶文件夹",
     "unpinFolder": "取消置顶文件夹",

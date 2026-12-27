@@ -41,6 +41,9 @@ export interface SidebarFreeLayout {
   root: SidebarFreeNode[]
 }
 
+/** 等到本次保存开始时再应用操作，避免用旧快照覆盖先前已确认的修改。 */
+export type FreeLayoutEdit = (current: SidebarFreeLayout) => SidebarFreeLayout
+
 /** 指向布局中某个根级节点的引用（用于 before/after 定位）。 */
 export type FreeNodeRef =
   | { kind: 'instance'; instanceId: number }

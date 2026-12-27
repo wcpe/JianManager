@@ -148,6 +148,7 @@ import {
   type FreeDragPayload,
   type FreeDropPosition,
   type SidebarFreeFolderNode,
+  type FreeLayoutEdit,
   type SidebarFreeLayout,
 } from '@/lib/console/free-layout'
 import {
@@ -416,10 +417,11 @@ export interface SidebarResourcePanelProps {
   groupTree: InstanceGroupNode[]
   /** 打开服务器（接线层负责导航与「最近打开」记账）。 */
   onOpen: (inst: StorableInstance) => void
-  /** 自由模式个人布局（缺省视为空布局）。 */
+  /** 接入持久化后，undefined 表示尚未成功读取，不能当成空布局写回。 */
   freeLayout?: SidebarFreeLayout
-  /** 保存自由模式布局（每次操作后提交完整 normalized 布局；缺省仅本地演示）。 */
-  onSaveFreeLayout?: (layout: SidebarFreeLayout) => Promise<void>
+  onRetryFreeLayout?: () => void
+  /** 传递操作，保存层将它应用到最新已确认的布局；缺省时仅本地演示。 */
+  onSaveFreeLayout?: (edit: FreeLayoutEdit) => Promise<void>
   /** 当前路由选中的实例 id（用于行高亮；null/缺省表示无选中）。 */
   activeInstanceId?: number | null
   /** 分组 / 标签 / 生命周期写动作、权限与 toast 回执（应用接线层注入）。 */
@@ -445,6 +447,7 @@ export function SidebarResourcePanel({
   onOpen,
   freeLayout,
   onSaveFreeLayout,
+  onRetryFreeLayout,
   activeInstanceId = null,
   actions,
 }: SidebarResourcePanelProps) {
@@ -471,25 +474,9 @@ export function SidebarResourcePanel({
   } | null>(null)
   /** 非自由模式下「实例拖到实例行/全局置顶行聚合」的当前落点高亮键。 */
   const [mergeDropKey, setMergeDropKey] = useState<string | null>(null)
-  /**
-   * 自由模式布局：后端 prop 为真源，本地乐观覆盖仅在 prop 内容未变化时生效
-   * （保存成功后 prop 更新或失败回滚都会自然回到正确值，无需 effect 同步）。
-   */
-  const normalizedPropFreeLayout = useMemo(
-    () => normalizeSidebarFreeLayout(freeLayout),
-    [freeLayout],
-  )
-  const propFreeKey = useMemo(
-    () => JSON.stringify(normalizedPropFreeLayout),
-    [normalizedPropFreeLayout],
-  )
-  const [freeOverride, setFreeOverride] = useState<{
-    baseKey: string
-    value: SidebarFreeLayout
-  } | null>(null)
-  const activeFreeOverride =
-    freeOverride && freeOverride.baseKey === propFreeKey ? freeOverride : null
-  const freeLayoutState = activeFreeOverride?.value ?? normalizedPropFreeLayout
+  const layoutReady = !onSaveFreeLayout || freeLayout !== undefined
+  const [demoLayout, setDemoLayout] = useState(() => normalizeSidebarFreeLayout(onSaveFreeLayout ? undefined : freeLayout))
+  const freeLayoutState = onSaveFreeLayout && freeLayout ? freeLayout : demoLayout
   /** 自由模式文件夹对话框（新建/重命名）。 */
   const [folderDialog, setFolderDialog] = useState<
     { mode: 'create' } | { mode: 'rename'; folderId: string; current: string } | null
@@ -799,15 +786,20 @@ export function SidebarResourcePanel({
       return
     }
     const alreadyPinned = favorites.some((item) => item.id === id)
-    if (scope?.kind === 'folder') unpinFolderInstance(scope.groupId, id)
-    else if (scope?.kind === 'freeFolder') {
+    const pin = () => {
+      pinFavoriteServer(storable)
+      if (!alreadyPinned) notify('success', t('sidebarResource.pinnedToGlobal'))
+    }
+    if (scope?.kind === 'freeFolder') {
       void applyFreeLayout(
         (layout) => unpinInstanceInFreeFolder(layout, scope.folderId, id),
         { key: 'sidebarResource.unpinnedFromFolder' },
+        pin,
       )
+      return
     }
-    pinFavoriteServer(storable)
-    if (!alreadyPinned) notify('success', t('sidebarResource.pinnedToGlobal'))
+    if (scope?.kind === 'folder') unpinFolderInstance(scope.groupId, id)
+    pin()
   }
 
   /** 松手在列表空白根区域：置顶来源的实例恢复普通列表（取消对应置顶）。 */
@@ -880,40 +872,31 @@ export function SidebarResourcePanel({
 
   const visibleRowIds = useMemo(() => rows.map((row) => rowId(row)), [rows])
 
-  /** 自由模式落盘：乐观更新本地布局，失败回滚并 toast。编辑时把未纳入布局的可见实例一并纳入。 */
+  /** 所有入口共用读取门控。保存确认前不改变收藏、分组置顶或展示模式。 */
   const applyFreeLayout = async (
-    mutate: (layout: SidebarFreeLayout) => SidebarFreeLayout,
+    mutate: FreeLayoutEdit,
     success?: { key: string; params?: Record<string, unknown> },
-  ): Promise<boolean> => {
-    const previous = freeLayoutState
-    const previousOverride = activeFreeOverride
-    const base = appendUnplacedInstances(previous, visibleRowIds)
-    const mutated = mutate(base)
-    const next = appendUnplacedInstances(mutated, visibleRowIds)
-    if (JSON.stringify(next) === JSON.stringify(previous)) {
-      if (success) notify('success', t(success.key, { ...success.params }))
-      return true
+    afterSave?: () => void,
+  ) => {
+    if (!layoutReady) return
+    const edit: FreeLayoutEdit = (current) => {
+      const base = appendUnplacedInstances(current, visibleRowIds)
+      return appendUnplacedInstances(mutate(base), visibleRowIds)
     }
-    setFreeOverride({ baseKey: propFreeKey, value: next })
-    if (onSaveFreeLayout) {
-      try {
-        await onSaveFreeLayout(next)
-      } catch (err) {
-        setFreeOverride((cur) => {
-          if (!cur || cur.baseKey !== propFreeKey || cur.value !== next) return cur
-          return previousOverride
-        })
-        notify('error', apiErrorMessage(err, t('sidebarResource.freeLayoutSaveFailed')))
-        return false
-      }
+    try {
+      if (onSaveFreeLayout) await onSaveFreeLayout(edit)
+      else setDemoLayout(edit)
+    } catch (err) {
+      notify('error', apiErrorMessage(err, t('sidebarResource.freeLayoutSaveFailed')))
+      return
     }
+    afterSave?.()
     if (success) notify('success', t(success.key, { ...success.params }))
-    return true
   }
 
   /**
    * 统一聚合入口：任意模式下把两个实例合并成自由文件夹并切到自由模式。
-   * 取消双方全局置顶与旧分组内文件夹置顶，生成自动名称后保存完整布局。
+   * 生成自动名称后保存完整布局，等保存成功再取消双方原有置顶。
    */
   const mergeInstancesIntoFreeFolder = (sourceId: number, targetId: number) => {
     if (
@@ -929,14 +912,16 @@ export function SidebarResourcePanel({
     clearFreeDragState()
     const name = autoFreeFolderName(nameOfInstance(sourceId), nameOfInstance(targetId))
     const folderId = newFreeFolderId()
-    unpinFavoriteServer(sourceId)
-    unpinFavoriteServer(targetId)
-    removeInstanceFromAllFolderPins(sourceId)
-    removeInstanceFromAllFolderPins(targetId)
-    changeMode('free')
     void applyFreeLayout(
       (layout) => foldInstancesIntoFreeFolder(layout, sourceId, targetId, { id: folderId, name }),
       { key: 'sidebarResource.freeFolderCreatedFromDrop', params: { name } },
+      () => {
+        unpinFavoriteServer(sourceId)
+        unpinFavoriteServer(targetId)
+        removeInstanceFromAllFolderPins(sourceId)
+        removeInstanceFromAllFolderPins(targetId)
+        changeMode('free')
+      },
     )
   }
 
@@ -1113,6 +1098,11 @@ export function SidebarResourcePanel({
     setFreeDropTarget((prev) => (prev?.key === key ? null : prev))
   }
 
+  const releasePin = (scope: PinDragScope | null, id: number) => {
+    if (scope?.kind === 'global') unpinGlobalInstance(id)
+    else if (scope?.kind === 'folder') unpinFolderInstance(scope.groupId, id)
+  }
+
   const handleFreeInstanceRowDrop = (
     event: ReactDragEvent<HTMLDivElement>,
     line: Extract<SidebarFlatLine, { kind: 'server' }>,
@@ -1141,8 +1131,11 @@ export function SidebarResourcePanel({
       mergeInstancesIntoFreeFolder(instanceId, targetId)
       return
     }
-    if (scope?.kind === 'global') unpinGlobalInstance(instanceId)
-    void applyFreeLayout((layout) => moveInstanceRelative(layout, instanceId, targetId, position))
+    void applyFreeLayout(
+      (layout) => moveInstanceRelative(layout, instanceId, targetId, position),
+      undefined,
+      () => releasePin(scope, instanceId),
+    )
   }
 
   const handleFreeFolderRowDrop = (
@@ -1167,9 +1160,11 @@ export function SidebarResourcePanel({
     }
     const source = resolveFreeInstanceSource(dt)
     if (!source) return
-    if (scope?.kind === 'global') unpinGlobalInstance(source.instanceId)
-    else if (scope?.kind === 'folder') unpinFolderInstance(scope.groupId, source.instanceId)
-    void applyFreeLayout((layout) => moveInstanceToFolder(layout, source.instanceId, folder.id))
+    void applyFreeLayout(
+      (layout) => moveInstanceToFolder(layout, source.instanceId, folder.id),
+      undefined,
+      () => releasePin(scope, source.instanceId),
+    )
   }
 
   const handleFreeFolderPinDrop = (event: ReactDragEvent<HTMLDivElement>, folder: SidebarFreeFolderNode) => {
@@ -1183,12 +1178,11 @@ export function SidebarResourcePanel({
     if (payload?.kind === 'folder') return
     const instanceId = payload?.kind === 'instance' ? payload.instanceId : readServerDragId(dt)
     if (instanceId <= 0) return
-    if (scope?.kind === 'global') unpinGlobalInstance(instanceId)
-    else if (scope?.kind === 'folder') unpinFolderInstance(scope.groupId, instanceId)
-    void applyFreeLayout((layout) => pinInstanceInFreeFolder(layout, folder.id, instanceId), {
-      key: 'sidebarResource.pinnedToFolder',
-      params: { group: folder.name },
-    })
+    void applyFreeLayout(
+      (layout) => pinInstanceInFreeFolder(layout, folder.id, instanceId),
+      { key: 'sidebarResource.pinnedToFolder', params: { group: folder.name } },
+      () => releasePin(scope, instanceId),
+    )
   }
 
   /** 自由模式空白处：实例拖到空白回根末尾；带 pin scope 的置顶行取消置顶；文件夹不接收。 */
@@ -1201,9 +1195,7 @@ export function SidebarResourcePanel({
       event.preventDefault()
       const id = payload.instanceId
       clearFreeDragState()
-      if (scope?.kind === 'global') unpinGlobalInstance(id)
-      else if (scope?.kind === 'folder') unpinFolderInstance(scope.groupId, id)
-      void applyFreeLayout((layout) => moveInstanceToRoot(layout, id, null))
+      void applyFreeLayout((layout) => moveInstanceToRoot(layout, id, null), undefined, () => releasePin(scope, id))
       return
     }
     if (!scope || !dt.types.includes(SERVER_DRAG_MIME)) return
@@ -1685,6 +1677,7 @@ export function SidebarResourcePanel({
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
                   className="text-xs"
+                  disabled={!layoutReady}
                   onSelect={openCreateFolderDialog}
                   data-testid="sidebar-filter-menu-new-folder"
                 >
@@ -1715,6 +1708,7 @@ export function SidebarResourcePanel({
             type="button"
             variant="invisible"
             size="auto"
+            disabled={!layoutReady}
             onClick={openCreateFolderDialog}
             aria-label={t('sidebarResource.newFolder')}
             title={t('sidebarResource.newFolder')}
@@ -1725,6 +1719,15 @@ export function SidebarResourcePanel({
           </Button>
         )}
       </div>
+
+      {onRetryFreeLayout && (
+        <div role="alert" className="flex items-center gap-2 px-2 py-1 text-xs text-muted-foreground">
+          <span>{t('sidebarResource.freeLayoutLoadFailed')}</span>
+          <Button type="button" size="sm" variant="outline" onClick={onRetryFreeLayout}>
+            {t('common.retry')}
+          </Button>
+        </div>
+      )}
 
       {/*
         置顶区（独立于分组，用户要求）：拖任意服务器行到这里即置顶。
@@ -1973,7 +1976,7 @@ export function SidebarResourcePanel({
               type="button"
               data-testid="sidebar-free-folder-name-submit"
               onClick={submitFolderDialog}
-              disabled={!folderName.trim()}
+              disabled={!layoutReady || !folderName.trim()}
             >
               {t('common.confirm')}
             </Button>

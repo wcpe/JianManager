@@ -5727,6 +5727,7 @@
     "freeFolderUnpinned": "Folder unpinned",
     "freeFolderCreatedFromDrop": "Created folder \"{{name}}\"",
     "freeRootDropHint": "Drop in blank space to move to the end",
+    "freeLayoutLoadFailed": "Cannot edit until your layout loads",
     "freeLayoutSaveFailed": "Failed to save free layout",
     "pinFolder": "Pin folder",
     "unpinFolder": "Unpin folder",

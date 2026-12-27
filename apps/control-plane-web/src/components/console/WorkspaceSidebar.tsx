@@ -122,11 +122,12 @@ export default function WorkspaceSidebar() {
   const { data: groupTree } = useInstanceGroups({ enabled: canReadInstances })
 
   // 自由模式个人布局（`GET /sidebar/free-layout`）；无记录时视为空布局。
-  const { data: freeLayout } = useSidebarFreeLayout(canReadInstances)
+  const { data: freeLayout, isError: layoutError, refetch: refetchLayout } = useSidebarFreeLayout(canReadInstances)
+  const retryLayout = useCallback(() => { void refetchLayout() }, [refetchLayout])
   const { mutateAsync: saveFreeLayoutAsync } = useSaveSidebarFreeLayout()
   const saveFreeLayout = useCallback(
-    (layout: Parameters<typeof saveFreeLayoutAsync>[0]) =>
-      saveFreeLayoutAsync(layout).then(() => undefined),
+    (edit: Parameters<typeof saveFreeLayoutAsync>[0]) =>
+      saveFreeLayoutAsync(edit).then(() => undefined),
     [saveFreeLayoutAsync],
   )
 
@@ -229,7 +230,8 @@ export default function WorkspaceSidebar() {
         onOpen={openFromPanel}
         networkKeyOf={networkKeyOf}
         groupTree={groupTree ?? []}
-        freeLayout={freeLayout}
+        freeLayout={canReadInstances && !layoutError ? freeLayout : undefined}
+        onRetryFreeLayout={canReadInstances && layoutError ? retryLayout : undefined}
         onSaveFreeLayout={saveFreeLayout}
         activeInstanceId={activeInstanceId}
         actions={resourceActions}
@@ -244,6 +246,8 @@ export default function WorkspaceSidebar() {
       networkKeyOf,
       groupTree,
       freeLayout,
+      layoutError,
+      retryLayout,
       saveFreeLayout,
       activeInstanceId,
       resourceActions,

@@ -980,7 +980,7 @@ describe('SidebarResourcePanel 实例卡片与置顶增强', () => {
     const onSaveFreeLayout = vi.fn(async (layout: SidebarFreeLayout) => {
       if (layout.version !== 1) throw new Error('unexpected layout version')
     })
-    renderPanel({
+    renderSavedPanel({
       instances: [makeInstance(7, 'lobby-01'), makeInstance(8, 'survival-01')],
       actions,
       freeLayout: { version: 1, root: [] },
@@ -1019,7 +1019,7 @@ describe('SidebarResourcePanel 实例卡片与置顶增强', () => {
     const onSaveFreeLayout = vi.fn(async (layout: SidebarFreeLayout) => {
       if (layout.version !== 1) throw new Error('unexpected layout version')
     })
-    renderPanel({
+    renderSavedPanel({
       instances: [makeInstance(7, 'lobby-01'), makeInstance(8, 'survival-01')],
       actions,
       freeLayout: { version: 1, root: [] },
@@ -1082,6 +1082,35 @@ describe('SidebarResourcePanel 实例卡片与置顶增强', () => {
   })
 })
 
+/** 用最近一次成功保存的回执驱动受控面板，与正式接线一致。 */
+function renderSavedPanel({
+  onSaveFreeLayout,
+  freeLayout,
+  ...rest
+}: Partial<Omit<SidebarResourcePanelProps, 'onSaveFreeLayout'>> & {
+  freeLayout: SidebarFreeLayout
+  onSaveFreeLayout: (layout: SidebarFreeLayout) => Promise<void>
+}) {
+  const panel = panelProps(rest)
+  function SavedPanel() {
+    const [current, setCurrent] = useState(freeLayout)
+    return (
+      <SidebarResourcePanel
+        {...panel.props}
+        freeLayout={current}
+        onSaveFreeLayout={async (edit) => {
+          const next = edit(current)
+          if (JSON.stringify(next) === JSON.stringify(current)) return
+          await onSaveFreeLayout(next)
+          setCurrent(next)
+        }}
+      />
+    )
+  }
+  renderWithProviders(<SavedPanel />)
+  return panel
+}
+
 /** 渲染自由模式面板：统一注入空布局与保存回调。 */
 function renderFreePanel(args: {
   instances?: InstanceInfo[]
@@ -1092,7 +1121,7 @@ function renderFreePanel(args: {
   const onSaveFreeLayout = vi.fn(async (layout: SidebarFreeLayout) => {
     if (layout.version !== 1) throw new Error('unexpected layout version')
   })
-  const result = renderPanel({
+  const result = renderSavedPanel({
     instances: args.instances ?? [
       makeInstance(7, 'lobby-01'),
       makeInstance(8, 'survival-01'),
@@ -1637,5 +1666,62 @@ describe('侧栏个人布局持久化与操作门控', () => {
     act(() => update({ ...stopped, statusReason: '导入中：请等待' }))
     await user.click(within(dialog).getByRole('button', { name: '启动' }))
     expect(actions.onStartInstance).not.toHaveBeenCalled()
+  })
+
+  it('首次读取失败前后都不能用空布局覆盖，允许显式重试', async () => {
+    const user = userEvent.setup()
+    localStorage.setItem('jm.sidebar.groupMode', 'free')
+    const retry = vi.fn()
+    const save = vi.fn()
+    const { props } = panelProps({ onSaveFreeLayout: save })
+    function LoadingPanel() {
+      const [failed, setFailed] = useState(false)
+      return (
+        <>
+          <button onClick={() => setFailed(true)}>模拟失败</button>
+          <SidebarResourcePanel {...props} onRetryFreeLayout={failed ? retry : undefined} />
+        </>
+      )
+    }
+    renderWithProviders(<LoadingPanel />)
+    expect(screen.getByTestId('sidebar-resource-new-folder')).toBeDisabled()
+    await user.click(screen.getByText('模拟失败'))
+    expect(screen.getByTestId('sidebar-resource-new-folder')).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: '重试' }))
+    expect(retry).toHaveBeenCalledOnce()
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  it('个人布局还未加载时，默认模式下拖动聚合也不会写入', async () => {
+    const save = vi.fn()
+    renderPanel({ instances: [makeInstance(7, 'lobby'), makeInstance(8, 'survival')], onSaveFreeLayout: save })
+    const [first, second] = screen.getAllByTestId('sidebar-resource-row')
+    fireEvent.dragStart(first, { dataTransfer: makeDataTransfer() })
+    fireEvent.drop(second, { dataTransfer: serverTransfer(7) })
+    expect(save).not.toHaveBeenCalled()
+    expect(localStorage.getItem('jm.sidebar.groupMode')).toBeNull()
+  })
+
+  it('聚合保存失败时保留两侧的收藏、组内置顶和原展示模式', async () => {
+    const favorites = [favoriteSeed(8, 'survival-01')]
+    const pins = { '110': [7, 8] }
+    localStorage.setItem(FAVORITES_KEY, JSON.stringify(favorites))
+    localStorage.setItem(FOLDER_PINS_KEY, JSON.stringify(pins))
+    const save = vi.fn().mockRejectedValue(new Error('模拟保存失败'))
+    const { actions } = renderPanel({
+      instances: [makeInstance(7, 'lobby-01'), makeInstance(8, 'survival-01')],
+      freeLayout: { version: 1, root: [] },
+      onSaveFreeLayout: save,
+    })
+    const source = screen.getByTestId('sidebar-resource-row')
+    const target = screen.getByTestId('sidebar-pinned-row')
+    fireEvent.dragStart(source, { dataTransfer: makeDataTransfer() })
+    fireEvent.dragOver(target, { dataTransfer: serverTransfer(7) })
+    fireEvent.drop(target, { dataTransfer: serverTransfer(7) })
+    await waitFor(() => expect(actions.notify).toHaveBeenCalledWith('error', expect.any(String)))
+    expect(save).toHaveBeenCalledOnce()
+    expect(JSON.parse(localStorage.getItem(FAVORITES_KEY) ?? '[]')).toEqual(favorites)
+    expect(JSON.parse(localStorage.getItem(FOLDER_PINS_KEY) ?? '{}')).toEqual(pins)
+    expect(localStorage.getItem('jm.sidebar.groupMode')).toBeNull()
   })
 })
