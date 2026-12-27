@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { GripVertical, Settings2 } from 'lucide-react'
@@ -60,6 +60,13 @@ export function InstanceTabSettingsPopover({
   const ghostRef = useRef<HTMLDivElement>(null)
   const rowRefs = useRef(new Map<string, HTMLDivElement>())
   const panelRef = useRef<HTMLDivElement>(null)
+  const removeDragListeners = useRef<(() => void) | null>(null)
+
+  useEffect(() => () => {
+    removeDragListeners.current?.()
+    removeDragListeners.current = null
+    dragRef.current = null
+  }, [])
 
   const currentOrder = [
     ...tabOrder.filter((tab) => visibleTabs.includes(tab)),
@@ -121,19 +128,24 @@ export function InstanceTabSettingsPopover({
     }
   }
 
-  const finishDrag = () => {
+  const finishDrag = (commit: boolean) => {
+    removeDragListeners.current?.()
+    removeDragListeners.current = null
     const current = dragRef.current
     if (!current) return
     dragRef.current = null
     dragCentersRef.current = []
-    if (current.moved) commitDrag(current)
+    if (commit && current.moved) commitDrag(current)
     setDrag(null)
   }
 
   const DragIcon = drag ? TAB_ICON[drag.tab] : null
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={(next) => {
+      if (!next) finishDrag(false)
+      setOpen(next)
+    }}>
       <PopoverTrigger asChild>
         <Button
           type="button"
@@ -179,7 +191,8 @@ export function InstanceTabSettingsPopover({
                     data-index={index}
                     data-testid={`instance-tab-setting-row-${tab}`}
                     onPointerDown={(event) => {
-                      if (event.button !== 0) return
+                      if (event.button !== 0 || dragRef.current) return
+                      const { pointerId } = event
                       event.preventDefault()
                       const centers = computeDropCenters(tab)
                       dragCentersRef.current = centers
@@ -194,16 +207,23 @@ export function InstanceTabSettingsPopover({
                       }
                       dragRef.current = next
                       setDrag(next)
-                      const onMove = (moveEvent: globalThis.PointerEvent) => updateDrag(moveEvent, tab)
-                      const onEnd = () => {
+                      const onMove = (ev: PointerEvent) => {
+                        if (ev.pointerId === pointerId) updateDrag(ev, tab)
+                      }
+                      const onEnd = (ev: PointerEvent) => {
+                        if (ev.pointerId === pointerId) finishDrag(ev.type === 'pointerup')
+                      }
+                      const onBlur = () => finishDrag(false)
+                      removeDragListeners.current = () => {
                         window.removeEventListener('pointermove', onMove)
                         window.removeEventListener('pointerup', onEnd)
                         window.removeEventListener('pointercancel', onEnd)
-                        finishDrag()
+                        window.removeEventListener('blur', onBlur)
                       }
                       window.addEventListener('pointermove', onMove)
                       window.addEventListener('pointerup', onEnd)
                       window.addEventListener('pointercancel', onEnd)
+                      window.addEventListener('blur', onBlur)
                     }}
                     className={cn(
                       'flex cursor-grab touch-none select-none items-center gap-1.5 rounded-md px-1.5 py-1 text-xs transition-colors hover:bg-accent/60',

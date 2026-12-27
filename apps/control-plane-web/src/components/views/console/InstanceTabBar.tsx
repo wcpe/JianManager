@@ -74,7 +74,7 @@ export function InstanceTabBar({
   const barRef = useRef<HTMLDivElement>(null)
   const tabRefs = useRef(new Map<TabKey, HTMLButtonElement>())
   const measureRefs = useRef(new Map<TabKey, HTMLSpanElement>())
-  const pendingDragRef = useRef<{ tab: TabKey; startX: number; startY: number; active: boolean; centers: number[] } | null>(null)
+  const pendingDragRef = useRef<{ tab: TabKey; pointerId: number; startX: number; startY: number; active: boolean; centers: number[] } | null>(null)
   const dragStateRef = useRef<TabDragState | null>(null)
   const suppressClickRef = useRef<TabKey | null>(null)
   const ghostRef = useRef<HTMLDivElement>(null)
@@ -166,6 +166,14 @@ export function InstanceTabBar({
     onTabOrderChange([...mergedOrder, ...nonVisibleOrder])
   }
 
+  const cancelTabDrag = (pointerId: number) => {
+    if (pendingDragRef.current?.pointerId !== pointerId) return
+    pendingDragRef.current = null
+    dragStateRef.current = null
+    suppressClickRef.current = null
+    setDrag(null)
+  }
+
   const activateSiblingTab = (current: TabKey, delta: 1 | -1) => {
     if (displayedTabs.length === 0) return
     const index = displayedTabs.indexOf(current)
@@ -227,23 +235,23 @@ export function InstanceTabBar({
               aria-controls={`instance-tabpanel-${key}`}
               tabIndex={activeTab === key ? 0 : -1}
               onPointerDown={(event) => {
-                if (event.button !== 0) return
+                if (!canReorder || event.button !== 0 || pendingDragRef.current) return
+                suppressClickRef.current = null
                 const centers = displayedTabs
                   .filter((tab) => tab !== key)
                   .map((tab) => {
                     const rect = tabRefs.current.get(tab)?.getBoundingClientRect()
                     return rect ? rect.left + rect.width / 2 : Number.POSITIVE_INFINITY
                   })
-                pendingDragRef.current = { tab: key, startX: event.clientX, startY: event.clientY, active: false, centers }
+                pendingDragRef.current = { tab: key, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, active: false, centers }
                 event.currentTarget.setPointerCapture(event.pointerId)
               }}
               onPointerMove={(event) => {
                 const pending = pendingDragRef.current
-                if (!pending || pending.tab !== key) return
+                if (!pending || pending.tab !== key || pending.pointerId !== event.pointerId) return
                 if (!pending.active) {
                   if (Math.hypot(event.clientX - pending.startX, event.clientY - pending.startY) < 6) return
                   pending.active = true
-                  suppressClickRef.current = key
                 }
                 let dropIndex = 0
                 while (dropIndex < pending.centers.length && event.clientX >= pending.centers[dropIndex]!) dropIndex += 1
@@ -269,24 +277,25 @@ export function InstanceTabBar({
               }}
               onPointerUp={(event) => {
                 const pending = pendingDragRef.current
-                if (!pending || pending.tab !== key) return
-                if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-                  event.currentTarget.releasePointerCapture(event.pointerId)
-                }
+                if (!pending || pending.tab !== key || pending.pointerId !== event.pointerId) return
                 pendingDragRef.current = null
                 const current = dragStateRef.current
                 dragStateRef.current = null
                 setDrag(null)
-                if (pending.active && current) commitTabDrag(current)
+                if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+                  event.currentTarget.releasePointerCapture(event.pointerId)
+                }
+                if (pending.active && current) {
+                  suppressClickRef.current = key
+                  commitTabDrag(current)
+                }
               }}
-              onPointerCancel={() => {
-                pendingDragRef.current = null
-                dragStateRef.current = null
-                setDrag(null)
-              }}
+              onPointerCancel={(event) => cancelTabDrag(event.pointerId)}
+              onLostPointerCapture={(event) => cancelTabDrag(event.pointerId)}
               onClick={(event) => {
-                if (suppressClickRef.current === key) {
-                  suppressClickRef.current = null
+                const suppress = suppressClickRef.current === key && event.detail > 0
+                suppressClickRef.current = null
+                if (suppress) {
                   event.preventDefault()
                   return
                 }
