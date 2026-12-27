@@ -42,7 +42,7 @@ export default function BinarySegment({ processSlot, launch }: BinarySegmentProp
  * 变更对下次启动生效，故给显式提示，不做乐观生效假设。
  *
  * 受控视图：已持久化的命令经 props 注入，保存经 `onSave` 上报；
- * 本地草稿在「注入值变化」时同步（首载与保存后刷新都走这条路）。
+ * 未编辑时直接呈现持久值。草稿在服务端确认相同的命令后才解除。
  */
 export interface LaunchParamsPanelProps {
   /** 当前已持久化的启动命令（外壳取数注入）。 */
@@ -66,20 +66,18 @@ export interface LaunchParamsPanelProps {
  */
 export function LaunchParamsPanel({ startCommand, loaded = true, saving = false, onSave }: LaunchParamsPanelProps) {
   const { t } = useTranslation()
-  const [command, setCommand] = useState('')
+  const [draft, setCommand] = useState<string | null>(null)
+  const command = draft ?? startCommand
+  // 保存回执与后台取数都可能晚于用户的下一次输入，不能覆盖较新的草稿。
+  if (loaded && draft === startCommand) setCommand(null)
   // 结构化 ↔ 原始编辑的模式开关（用户手动切原始模式后不再随命令内容自动回弹）。
   const [rawMode, setRawMode] = useState(false)
   const [copied, setCopied] = useState(false)
-  const [savedNotice, setSavedNotice] = useState(false)
-
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- 实例加载/刷新后同步草稿
-    setCommand(startCommand)
-  }, [startCommand])
+  const [savedNotice, setSavedNotice] = useState<string | null>(null)
 
   useEffect(() => {
     if (!savedNotice) return
-    const timer = window.setTimeout(() => setSavedNotice(false), 2400)
+    const timer = window.setTimeout(() => setSavedNotice(null), 2400)
     return () => window.clearTimeout(timer)
   }, [savedNotice])
 
@@ -98,7 +96,7 @@ export function LaunchParamsPanel({ startCommand, loaded = true, saving = false,
 
   const save = () => {
     void Promise.resolve(onSave(command)).then((ok) => {
-      if (ok) setSavedNotice(true)
+      if (ok) setSavedNotice(command)
     })
   }
 
@@ -192,7 +190,7 @@ export function LaunchParamsPanel({ startCommand, loaded = true, saving = false,
         )}
       >
         <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-          {savedNotice ? (
+          {savedNotice === command ? (
             <>
               <span className="size-1.5 rounded-full bg-status-success" />
               {t('binary.launchSavedNotice')}

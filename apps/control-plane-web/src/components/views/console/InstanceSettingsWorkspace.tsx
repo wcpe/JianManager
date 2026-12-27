@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from 'react'
+import { Activity, useMemo, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Check, ChevronDown } from 'lucide-react'
 import { cn } from '@jianmanager/ui'
@@ -150,9 +150,8 @@ export function InstanceSettingsWorkspace({
     [instance.type, t],
   )
 
-  const panes: Record<InstanceSettingsSectionKey, ReactNode> = {
+  const panes: Record<Exclude<InstanceSettingsSectionKey, 'launch'>, ReactNode> = {
     overview,
-    launch,
     env,
     config,
     quota,
@@ -270,7 +269,11 @@ export function InstanceSettingsWorkspace({
         className="min-w-0 space-y-3"
         aria-label={t(SECTION_LABEL_KEY[activeSection])}
       >
-        {panes[activeSection]}
+        {/* 只保留启动编辑器的本地草稿。切换实例重置，其他分区仍按需挂载。 */}
+        <Activity key={instance.id} mode={activeSection === 'launch' ? 'visible' : 'hidden'}>
+          {launch}
+        </Activity>
+        {activeSection !== 'launch' && panes[activeSection]}
       </section>
     </div>
   )

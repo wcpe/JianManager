@@ -1,4 +1,6 @@
+import { Activity, useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
+import { LaunchParamsPanel } from '@/components/views/instances/BinarySegment'
 import { screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders } from '@/test/render'
@@ -107,5 +109,68 @@ describe('InstanceSettingsWorkspace', () => {
     // 上下文卡展示只读权限与工作目录。
     expect(screen.getByText('只读')).toBeInTheDocument()
     expect(screen.getAllByText('/srv/mc/lobby-1').length).toBeGreaterThan(0)
+  })
+})
+
+describe('启动参数草稿生命周期', () => {
+  it.each(['设置分区', '页签'] as const)('切换%s保留未保存草稿，切换实例丢弃旧草稿', async (scenario) => {
+    function Editor() {
+      const [other, setOther] = useState(false)
+      const [away, setAway] = useState(false)
+      const [saved, setSaved] = useState('./original')
+      const [active, setActive] = useState<InstanceSettingsSectionKey>('launch')
+      return (
+        <>
+          <button onClick={() => setOther(true)}>切换实例</button>
+          <button onClick={() => setAway(!away)}>切换页签</button>
+          <button onClick={() => setSaved('./refetched')}>模拟刷新</button>
+          <Activity mode={away ? 'hidden' : 'visible'}>
+            <InstanceSettingsWorkspace
+              instance={{ ...instance, id: other ? 4 : 3 }}
+              canWrite
+              activeSection={active}
+              onSectionChange={setActive}
+              overview={null}
+              launch={<LaunchParamsPanel startCommand={saved} onSave={async (command) => {
+                setSaved(command)
+                return true
+              }} />}
+              env={<div>环境变量内容</div>}
+              config={null}
+              quota={null}
+              version={null}
+              probe={null}
+            />
+          </Activity>
+        </>
+      )
+    }
+    renderWithProviders(<Editor />)
+    const user = userEvent.setup()
+    const input = () => screen.getByRole('textbox')
+    await user.clear(input())
+    await user.type(input(), './local')
+    if (scenario === '设置分区') {
+      await user.click(screen.getByTestId('instance-settings-nav-env'))
+      expect(screen.queryByRole('textbox')).toBeNull()
+      await user.click(screen.getByTestId('instance-settings-nav-launch'))
+    } else {
+      await user.click(screen.getByText('切换页签'))
+      expect(screen.queryByRole('textbox')).toBeNull()
+      await user.click(screen.getByText('切换页签'))
+    }
+    expect(input()).toHaveValue('./local')
+    await user.click(screen.getByText('模拟刷新'))
+    expect(input()).toHaveValue('./local')
+    expect(screen.getByTestId('launch-save')).toBeEnabled()
+    await user.click(screen.getByText('切换实例'))
+    expect(input()).toHaveValue('./refetched')
+    expect(screen.getByTestId('launch-save')).toBeDisabled()
+    await user.type(input(), '-new')
+    await user.click(screen.getByTestId('launch-save'))
+    expect(input()).toHaveValue('./refetched-new')
+    expect(screen.getByTestId('launch-save')).toBeDisabled()
+    await user.click(screen.getByText('模拟刷新'))
+    expect(input()).toHaveValue('./refetched')
   })
 })
