@@ -267,6 +267,8 @@ export function InstanceConsolePageView({
 
   const { pending, start: canStart, restart: canRestart, stop: canStop, kill: canKill } =
     instanceLifecycleControls(instance, node?.offline)
+  // 在途任务保留禁用的启动入口和任务中心提示，避免用户误以为操作已消失。
+  const showStart = canStart || (provisioning && !pending)
   const isDamaged = instance.status === 'DAMAGED'
   // 失败原因横幅：只看 statusReason 非空、不看 status——Worker 心跳会把 CRASHED
   // 冲回 STOPPED，若以状态为前置条件横幅会随之消失；再次启动时 CP transition 清空 reason，
@@ -384,7 +386,7 @@ export function InstanceConsolePageView({
                     />
                     <h1 className="min-w-0 flex-1 truncate text-base font-semibold tracking-tight lg:text-lg">{instance.name}</h1>
                     <div data-testid="instance-operate-actions" className="ml-auto flex shrink-0 items-center gap-1 self-center">
-                      {canStart && (
+                      {showStart && (
                         <Button size="sm" className="h-7 gap-1 px-2 text-xs" aria-label={t('instances.start')} disabled={provisioning || !canOperate} data-testid="instance-operate-start" title={!canOperate ? t('permissions.operateDenied') : provisioning ? t('instances.provisioningBlocked') : t('instances.start')} onClick={actions.start}>
                           <Play className="size-3.5" />
                           <span className="hidden sm:inline">{t('instances.start')}</span>
@@ -396,7 +398,7 @@ export function InstanceConsolePageView({
                           <span className="hidden sm:inline">{t('serverConsole.rebuild')}</span>
                         </Button>
                       )}
-                      {(canKill || isDamaged || canStart) && (
+                      {(canKill || isDamaged || showStart) && (
                         <DropdownMenu>
                           <DropdownMenuTrigger asChild>
                             <Button
@@ -412,7 +414,7 @@ export function InstanceConsolePageView({
                             </Button>
                           </DropdownMenuTrigger>
                           <DropdownMenuContent align="end" className="w-44">
-                            {canStart && (
+                            {showStart && (
                               <DropdownMenuItem disabled={provisioning || !canOperate} onClick={actions.start} data-testid="instance-operate-start-menu">
                                 <Play className="size-3.5" />
                                 {t('instances.start')}

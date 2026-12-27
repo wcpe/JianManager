@@ -14,6 +14,11 @@ export interface InstanceLifecyclePresentation {
   transitioning: boolean
 }
 
+/** 搭建、导入和克隆期间实例仍为 STOPPED，按控制面约定的原因前缀禁止启动。 */
+export function isProvisioningInstance(inst: Pick<LifecycleInstanceLike, 'status' | 'statusReason'>): boolean {
+  return inst.status === 'STOPPED' && /^(搭建中|导入中|克隆中)/.test(inst.statusReason ?? '')
+}
+
 /** 状态栏、侧栏菜单和二次确认共用同一份进程状态，避免等待复核时重复启动。 */
 export function instanceLifecycleControls(instance: LifecycleInstanceLike | undefined, offline = false) {
   const status = instance?.status
@@ -22,7 +27,7 @@ export function instanceLifecycleControls(instance: LifecycleInstanceLike | unde
   const stop = status === 'RUNNING' || status === 'STARTING'
   return {
     pending,
-    start: !pending && (status === 'STOPPED' || status === 'CRASHED'),
+    start: !pending && (status === 'CRASHED' || (instance?.status === 'STOPPED' && !isProvisioningInstance(instance))),
     restart: !pending && stop,
     stop,
     // 停止中不能再发停止或重启，仍可强制终止进程。

@@ -774,7 +774,7 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
               const action = lifecycleConfirm
               setLifecycleConfirm(null)
               if (!action) return
-              if (!canOperate || !instanceLifecycleControls(instance, node?.status === 0)[action] || (action === 'start' && provisioning)) {
+              if (!canOperate || !instanceLifecycleControls(instance, node?.status === 0)[action]) {
                 toast.error(t(!canOperate ? 'permissions.operateDenied' : `sidebarResource.${action}Unavailable`))
                 return
               }

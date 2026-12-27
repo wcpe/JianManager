@@ -1612,3 +1612,30 @@ describe('SidebarResourcePanel 自由模式文件夹菜单', () => {
     expect(actions.notify).toHaveBeenCalledWith('success', '文件夹已解散')
   })
 })
+
+describe('侧栏个人布局持久化与操作门控', () => {
+  it.each(['搭建中', '导入中', '克隆中'])('%s的实例不可启动', async (stage) => {
+    renderPanel({ instances: [makeInstance(7, 'lobby-01', { status: 'STOPPED', statusReason: stage + '：请等待' })] })
+    fireEvent.contextMenu(screen.getByTestId('sidebar-resource-row'))
+    expect(within(await waitForMenu()).getByTestId('sidebar-row-menu-start')).toHaveAttribute('data-disabled')
+  })
+
+  it('确认启动期间实例进入导入状态，确认时重新检查', async () => {
+    const user = userEvent.setup()
+    const { actions, props } = panelProps()
+    const stopped = makeInstance(7, 'lobby-01', { status: 'STOPPED' })
+    let update: (next: InstanceInfo) => void
+    function LivePanel() {
+      const [instance, setInstance] = useState(stopped)
+      useEffect(() => { update = setInstance }, [])
+      return <SidebarResourcePanel {...props} instances={[instance]} />
+    }
+    renderWithProviders(<LivePanel />)
+    fireEvent.contextMenu(screen.getByTestId('sidebar-resource-row'))
+    await user.click(within(await waitForMenu()).getByTestId('sidebar-row-menu-start'))
+    const dialog = await screen.findByRole('dialog')
+    act(() => update({ ...stopped, statusReason: '导入中：请等待' }))
+    await user.click(within(dialog).getByRole('button', { name: '启动' }))
+    expect(actions.onStartInstance).not.toHaveBeenCalled()
+  })
+})
