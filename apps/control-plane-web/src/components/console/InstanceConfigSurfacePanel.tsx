@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { checkFileAccess, readFileContent, writeFileContent } from '@/api/files'
@@ -22,53 +22,46 @@ function ConfigFilePreviewDialog({
   onClose,
 }: {
   instanceId: number
-  path: string | null
+  path: string
   onClose: () => void
 }) {
   const { t } = useTranslation()
   const qc = useQueryClient()
-  const [editing, setEditing] = useState(false)
-  const [draft, setDraft] = useState('')
+  // 未编辑时直接展示查询结果；进入编辑后，后台刷新不能覆盖用户的输入。
+  const [draft, setDraft] = useState<string | null>(null)
+  const editing = draft !== null
+  const previewKey = ['instance-file-preview', instanceId, path] as const
 
   const readQ = useQuery({
-    queryKey: ['instance-file-preview', instanceId, path],
-    queryFn: () => readFileContent(instanceId, path!),
-    enabled: !!path,
+    queryKey: previewKey,
+    queryFn: () => readFileContent(instanceId, path),
   })
   const accessQ = useQuery({
     queryKey: ['instance-file-access', instanceId, path],
-    queryFn: () => checkFileAccess(instanceId, path!),
-    enabled: !!path,
+    queryFn: () => checkFileAccess(instanceId, path),
   })
   const writeMut = useMutation({
-    mutationFn: (content: string) => writeFileContent(instanceId, path!, content),
-    onSuccess: async () => {
-      await qc.invalidateQueries({ queryKey: ['instance-file-preview', instanceId, path] })
-      await qc.invalidateQueries({ queryKey: ['config-surface', instanceId] })
-      setEditing(false)
+    mutationFn: (content: string) => writeFileContent(instanceId, path, content),
+    onSuccess: async (_, submitted) => {
+      await qc.cancelQueries({ queryKey: previewKey })
+      qc.setQueryData(previewKey, submitted)
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: previewKey }),
+        qc.invalidateQueries({ queryKey: ['config-surface', instanceId] }),
+      ])
+      // 保存和回读期间仍允许输入，只有当前草稿与提交内容一致时才退出编辑。
+      setDraft((current) => current === submitted ? null : current)
     },
   })
 
-  useEffect(() => {
-    if (!path) return
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- 文件切换时重置小窗状态
-    setEditing(false)
-    setDraft('')
-  }, [path])
-
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- 读取完成后同步文件草稿
-    if (readQ.data !== undefined) setDraft(readQ.data)
-  }, [readQ.data])
-
-  const dirty = editing && readQ.data !== undefined && draft !== readQ.data
+  const dirty = editing && (draft !== readQ.data || (writeMut.isPending && draft !== writeMut.variables))
   const requestClose = () => {
     if (dirty && !window.confirm(t('configSurface.unsavedConfirm'))) return
     onClose()
   }
 
   return (
-    <Dialog open={!!path} onOpenChange={(open) => { if (!open) requestClose() }}>
+    <Dialog open onOpenChange={(open) => { if (!open) requestClose() }}>
       <DialogContent className="flex max-h-[85vh] min-h-0 flex-col sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle className="truncate font-mono text-sm">{path || t('configSurface.filePreview')}</DialogTitle>
@@ -84,7 +77,7 @@ function ConfigFilePreviewDialog({
           <Textarea
             aria-label={t('configSurface.fileContent')}
             className="min-h-0 flex-1 resize-none font-mono text-xs"
-            value={readQ.isLoading ? '' : draft}
+            value={draft ?? readQ.data ?? ''}
             readOnly={!editing}
             placeholder={readQ.isLoading ? t('common.loading') : undefined}
             onChange={(event) => setDraft(event.target.value)}
@@ -108,7 +101,7 @@ function ConfigFilePreviewDialog({
               <Button
                 type="button"
                 disabled={readQ.isLoading || !!readQ.isError || !accessQ.data?.writable}
-                onClick={() => setEditing(true)}
+                onClick={() => setDraft(readQ.data ?? '')}
               >
                 {t('configSurface.editFile')}
               </Button>
@@ -137,7 +130,14 @@ export default function InstanceConfigSurfacePanel({ instanceId }: { instanceId:
         onSave={(updates) => update.mutate(updates)}
         onOpenFile={openFile}
       />
-      <ConfigFilePreviewDialog instanceId={instanceId} path={filePath} onClose={() => setFilePath(null)} />
+      {filePath && (
+        <ConfigFilePreviewDialog
+          key={`${instanceId}:${filePath}`}
+          instanceId={instanceId}
+          path={filePath}
+          onClose={() => setFilePath(null)}
+        />
+      )}
     </>
   )
 }
