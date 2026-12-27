@@ -2,16 +2,6 @@
   "name": "jianmanager",
   "private": true,
   "packageManager": "pnpm@10.11.0",
-  "pnpm": {
-    "overrides": {
-      "i18next": "27.2.10",
-      "react-i18next": "18.0.3",
-      "zustand": "5.1.0",
-      "immer": "11.1.11",
-      "@tanstack/react-query": "5.108.4",
-      "@tanstack/query-core": "5.108.4"
-    }
-  },
   "scripts": {
     "dev": "pnpm --filter control-plane-web dev",
     "build": "pnpm -r build",
@@ -19,11 +9,11 @@
     "lint": "pnpm -r lint"
   },
   "dependencies": {
-    "@astryxdesign/core": "^0.7.16",
+    "@astryxdesign/core": "^0.7.33",
     "@astryxdesign/theme-neutral": "^0.7.17",
     "@stylexjs/stylex": "^0.19.2"
   },
   "devDependencies": {
-    "@astryxdesign/cli": "^0.6.3"
+    "@astryxdesign/cli": "^0.7.33"
   }
 }

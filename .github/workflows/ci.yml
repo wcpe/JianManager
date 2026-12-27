@@ -529,6 +529,9 @@ jobs:
       - name: 校验发布工作流契约（触发条件 / runner / 版本来源）
         run: node --test scripts/release-metadata.test.mjs
 
+      - name: 校验 pnpm 锁文件覆盖配置一致性
+        run: node --test scripts/pnpm-lock-compat.test.mjs
+
       - name: 校验 TypeScript 7 配置兼容性
         run: node --test scripts/typescript7-compat.test.mjs
 

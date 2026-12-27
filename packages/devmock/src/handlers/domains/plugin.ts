@@ -289,11 +289,6 @@ function pluginUploadName(file: FormDataEntryValue | null, dir: ManagedPluginDir
   return `uploaded-${plugins.list().length + 1}${PLUGIN_DIR_EXT[dir]}`
 }
 
-function pluginUploadSize(file: FormDataEntryValue | null): number {
-  const fileLike = file as { size?: unknown } | null
-  return typeof fileLike?.size === 'number' ? fileLike.size : 0
-}
-
 function isValidPluginUploadName(dir: ManagedPluginDir, name: string): boolean {
   return (
     name !== '' &&
@@ -303,6 +298,34 @@ function isValidPluginUploadName(dir: ManagedPluginDir, name: string): boolean {
     !name.endsWith('.disabled') &&
     name.toLowerCase().endsWith(PLUGIN_DIR_EXT[dir])
   )
+}
+
+/**
+ * 从 multipart 原始文本中提取文件 part 的文件名和字节数。
+ * mock 只消费文件元数据，避免 jsdom File 交给 undici formData() 时的互操作问题。
+ */
+function extractMultipartFile(raw: string, field: string): { name: string; size: number } | null {
+  const marker = `name="${field}"`
+  const at = raw.indexOf(marker)
+  if (at < 0) return null
+  const headerEnd = raw.indexOf('\r\n\r\n', at)
+  if (headerEnd < 0) return null
+  const bodyEnd = raw.indexOf('\r\n--', headerEnd + 4)
+  const header = raw.slice(at, headerEnd)
+  const filename = /filename="([^"]*)"/.exec(header)?.[1] ?? ''
+  const body = raw.slice(headerEnd + 4, bodyEnd < 0 ? raw.length : bodyEnd)
+  return { name: filename, size: new TextEncoder().encode(body).byteLength }
+}
+
+/** 从 multipart 原始文本中提取指定文本字段的正文。 */
+function extractMultipartField(raw: string, field: string): string | null {
+  const marker = `name="${field}"`
+  const at = raw.indexOf(marker)
+  if (at < 0) return null
+  const bodyStart = raw.indexOf('\r\n\r\n', at)
+  if (bodyStart < 0) return null
+  const bodyEnd = raw.indexOf('\r\n--', bodyStart + 4)
+  return raw.slice(bodyStart + 4, bodyEnd < 0 ? raw.length : bodyEnd)
 }
 
 // ======================== Handlers ========================
@@ -326,12 +349,16 @@ export const handlers = [
     const denied = requireAuth(info)
     if (denied) return denied
     const id = Number(info.params.id)
-    const form = await info.request.formData()
-    const file = form.get('file')
-    const dir = normalizePluginDir(form.get('dir'))
-    const overwrite = form.get('overwrite') === 'true'
-    const name = pluginUploadName(file, dir)
-    const size = pluginUploadSize(file)
+    // 不走 request.formData()。Vitest 5 + jsdom 31 下，undici 对 jsdom File
+    // 的 multipart 解析会触发跨运行时的 File 断言失败。此 mock 只需要字段和文件元数据，
+    // 从原始 multipart 文本读取即可，生产端仍由浏览器/Axios 负责正常编码。
+    const raw = await info.request.text()
+    const file = extractMultipartFile(raw, 'file')
+    const fileValue = extractMultipartField(raw, 'file')
+    const dir = normalizePluginDir(extractMultipartField(raw, 'dir'))
+    const overwrite = extractMultipartField(raw, 'overwrite') === 'true'
+    const name = file?.name || fileValue || pluginUploadName(null, dir)
+    const size = file?.size ?? 0
     if (!isValidPluginUploadName(dir, name)) {
       return HttpResponse.json({ error: 'INVALID_NAME', message: '非法的插件文件名' }, { status: 400 })
     }

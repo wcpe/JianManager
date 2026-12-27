@@ -172,7 +172,7 @@ export async function uploadClientFilesBatch(
     `/client-channels/${channelId}/files/batch`,
     form,
     {
-      headers: { 'Content-Type': 'multipart/form-data' },
+      // 让 Axios 根据 FormData 自动补 multipart boundary，手工固定 Content-Type 会让服务端无法解析正文。
       timeout: 120_000,
       signal: opts.signal,
       onUploadProgress: (evt) => opts.onUploadProgress?.(evt.loaded ?? 0),

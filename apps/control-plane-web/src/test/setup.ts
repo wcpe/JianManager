@@ -1,5 +1,6 @@
 import '@testing-library/jest-dom/vitest'
 import { webcrypto } from 'node:crypto'
+import { createRequire } from 'node:module'
 import { afterAll, afterEach, beforeAll } from 'vitest'
 import { cleanup, configure } from '@testing-library/react'
 import { server } from '@jianmanager/devmock/server'
@@ -29,9 +30,21 @@ configure({ asyncUtilTimeout: 5000 })
 // Radix Select/Checkbox 在 jsdom 缺的四个 API（全站控件统一后升为全局 polyfill，
 // 原散落各测试文件的 beforeAll 局部版本由本处统一承担）。
 if (!Element.prototype.scrollIntoView) Element.prototype.scrollIntoView = () => {}
-if (!Element.prototype.hasPointerCapture) Element.prototype.hasPointerCapture = () => false
-if (!Element.prototype.setPointerCapture) Element.prototype.setPointerCapture = () => {}
-if (!Element.prototype.releasePointerCapture) Element.prototype.releasePointerCapture = () => {}
+// jsdom 31 已声明 Pointer Capture 方法，但在没有真实指针设备时调用会抛
+// `NotFoundError: No active pointer`。用最小的按元素跟踪实现保留 has/release 语义，
+// 同时避免 DOM 测试被环境实现细节污染。
+const capturedPointers = new WeakMap<Element, Set<number>>()
+Element.prototype.hasPointerCapture = function (pointerId: number) {
+  return capturedPointers.get(this)?.has(pointerId) ?? false
+}
+Element.prototype.setPointerCapture = function (pointerId: number) {
+  const pointers = capturedPointers.get(this) ?? new Set<number>()
+  pointers.add(pointerId)
+  capturedPointers.set(this, pointers)
+}
+Element.prototype.releasePointerCapture = function (pointerId: number) {
+  capturedPointers.get(this)?.delete(pointerId)
+}
 
 if (globalThis.crypto && !globalThis.crypto.subtle) {
   Object.defineProperty(globalThis.crypto, 'subtle', {
@@ -55,6 +68,97 @@ if (typeof Blob !== 'undefined' && typeof Blob.prototype.stream !== 'function') 
       })
     },
   })
+}
+
+/**
+ * Vitest 5.1 与 jsdom 31 的内部 Blob 绑定路径暂未对齐。
+ * Vitest 的 Node Request 适配器需要同步取得 jsdom Blob 的内部字节，
+ * 旧路径找不到实现时会在 multipart 请求构造阶段抛错，文件上传因此还没到 MSW handler 就失败。
+ * 通过 jsdom 当前公开的 webidl2js 桥接暴露同一个内部实现符号，仅影响 DOM 测试环境。
+ */
+if (typeof window !== 'undefined' && typeof window.Blob === 'function') {
+  try {
+    const appRequire = createRequire(import.meta.url)
+    const vitestRequire = createRequire(appRequire.resolve('vitest'))
+    const { implForWrapper } = vitestRequire('jsdom/lib/generated/idl/webidl2js-api.js') as {
+      implForWrapper: (value: object) => unknown
+    }
+    const blobImplSymbol = Symbol('jianmanager.jsdomBlobImpl')
+    Object.defineProperty(window.Blob.prototype, blobImplSymbol, {
+      configurable: true,
+      get() {
+        return implForWrapper(this)
+      },
+    })
+    const patchObject = (objectConstructor: typeof Object) => {
+      const getOwnPropertySymbols = objectConstructor.getOwnPropertySymbols
+      objectConstructor.getOwnPropertySymbols = ((value: object) => {
+        const symbols = getOwnPropertySymbols(value)
+        if (value instanceof window.Blob && !symbols.includes(blobImplSymbol)) return [blobImplSymbol, ...symbols]
+        return symbols
+      }) as typeof Object.getOwnPropertySymbols
+    }
+    patchObject(Object)
+    if (window.Object !== Object) patchObject(window.Object)
+  } catch {
+    // 其他测试环境可能没有 Vitest 的 jsdom 依赖，保持原生环境行为。
+  }
+}
+
+/**
+ * jsdom 31 没有给 Blob wrapper 暴露自己的实现符号，Vitest 5.1 的旧回退路径因此得到
+ * `undefined` 属性名。测试里的 File 由已知 parts 构造，可以在构造时保存一份兼容字节，
+ * 让 multipart 适配器继续工作，同时保留 jsdom File 的标准行为与 instanceof 关系。
+ */
+if (typeof window !== 'undefined' && typeof window.File === 'function') {
+  const NativeFile = window.File
+  const bytesFromParts = (parts: readonly BlobPart[]): Uint8Array => {
+    const chunks = parts.map((part) => {
+      if (typeof part === 'string') return new TextEncoder().encode(part)
+      if (part instanceof ArrayBuffer) return new Uint8Array(part)
+      if (ArrayBuffer.isView(part)) return new Uint8Array(part.buffer, part.byteOffset, part.byteLength)
+      const bytes = (part as Blob & { undefined?: { _bytes?: Uint8Array } }).undefined?._bytes
+      return bytes ? new Uint8Array(bytes) : new Uint8Array(part.size)
+    })
+    const total = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0)
+    const result = new Uint8Array(total)
+    let offset = 0
+    for (const chunk of chunks) {
+      result.set(chunk, offset)
+      offset += chunk.byteLength
+    }
+    return result
+  }
+  class CompatFile extends NativeFile {
+    constructor(parts: BlobPart[], name: string, options?: FilePropertyBag) {
+      super(parts, name, options)
+      Object.defineProperty(this, 'undefined', {
+        configurable: true,
+        value: { _bytes: bytesFromParts(parts) },
+      })
+    }
+  }
+  Object.defineProperty(window, 'File', { configurable: true, writable: true, value: CompatFile })
+  const nativeAppend = window.FormData.prototype.append
+  window.FormData.prototype.append = function (name: string, value: string | Blob, filename?: string) {
+    if (filename === undefined) nativeAppend.call(this, name, value)
+    else nativeAppend.call(this, name, value, filename)
+    const stored = this.getAll(name).at(-1)
+    const bytes = (value as Blob & { undefined?: { _bytes?: Uint8Array } }).undefined?._bytes
+    if (stored instanceof window.Blob && bytes) {
+      Object.defineProperty(stored, 'undefined', {
+        configurable: true,
+        value: { _bytes: new Uint8Array(bytes) },
+      })
+      const compatSymbol = Object.getOwnPropertySymbols(value).find((symbol) => String(symbol) === 'Symbol(jianmanager.jsdomBlobImpl)')
+      if (compatSymbol) {
+        Object.defineProperty(stored, compatSymbol, {
+          configurable: true,
+          value: { _bytes: new Uint8Array(bytes) },
+        })
+      }
+    }
+  }
 }
 
 /** 

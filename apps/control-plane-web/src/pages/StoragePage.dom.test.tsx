@@ -73,7 +73,7 @@ describe('StoragePage（mock 假后端）', () => {
       expect(within(cacheRow as HTMLElement).getByText('0')).toBeInTheDocument()
     })
     // refreshKey 重拉后目录折叠，再展开 cache 应为空且无旧文件
-    await user.click(screen.getByRole('button', { name: 'cache' }))
+    await user.click(await screen.findByRole('button', { name: 'cache' }))
     expect(await screen.findByText(/该目录为空|空目录/)).toBeInTheDocument()
     expect(screen.queryByText('tmp-build.log')).not.toBeInTheDocument()
   })
