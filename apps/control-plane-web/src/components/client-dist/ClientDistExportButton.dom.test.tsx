@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { screen } from '@testing-library/react'
+import { screen, waitFor } from '@testing-library/react'
 import { toast } from 'sonner'
 import userEvent from '@testing-library/user-event'
 import { HttpResponse } from 'msw'
@@ -22,6 +22,8 @@ describe('ClientDistExportButton', () => {
         },
       })
     }))
+    // Node 运行时的 URL.createObjectURL 不能接收 jsdom Blob，显式模拟浏览器下载 API。
+    const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:client-dist')
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
     const user = userEvent.setup()
     renderWithProviders(
@@ -41,7 +43,11 @@ describe('ClientDistExportButton', () => {
     expect(url.searchParams.get('outcome')).toBe('failure')
     expect(url.searchParams.get('eventKind')).toBe('manifest')
     expect(url.searchParams.get('machineId')).toBe('m-1')
-    expect(click).toHaveBeenCalledOnce()
+    // 新版依赖下，下载请求完成与 React 事件回调收尾可能跨越额外的微任务轮次。
+    // 等待真实下载动作，避免把异步调度差异误判为导出失败。
+    await waitFor(() => expect(click).toHaveBeenCalledOnce())
+    expect(createObjectURL).toHaveBeenCalledOnce()
+    createObjectURL.mockRestore()
     click.mockRestore()
   })
 
