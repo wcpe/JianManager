@@ -41,7 +41,7 @@ if (!('ResizeObserver' in globalThis)) {
  * NodesPage 强断言：①渲染 seed 节点 ②进入维护写操作→列表联动出维护标记
  * ③详情激活 Tab 可寻址（?tab= 读写 + ?node= 深链）④注入 500→错误态。
  * NodesPage 跨域调 GET /instances（域），本域 worktree 未注册——用 server.use 本地桩返回空，
- * 满足 onUnhandledRequest:'error' 覆盖闸，且不污染他域 handler 文件。
+ * 满足 onUnhandledFrame:'error' 覆盖闸，且不污染他域 handler 文件。
  */
 function stubInstances() {
   server.use(http.get(API('/instances'), () => HttpResponse.json([])))

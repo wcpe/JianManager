@@ -40,7 +40,7 @@ async function fetchRanking(token: string, query = ''): Promise<RankingResultInf
   return (await r.json()) as RankingResultInfo
 }
 
-beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
+beforeAll(() => server.listen({ onUnhandledFrame: 'error' }))
 afterEach(() => {
   server.resetHandlers()
   resetDb()

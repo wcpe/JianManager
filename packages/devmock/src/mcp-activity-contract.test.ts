@@ -40,7 +40,7 @@ async function activityBody(token: string, window?: string): Promise<McpActivity
   return (await r.json()) as McpActivityResponse
 }
 
-beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
+beforeAll(() => server.listen({ onUnhandledFrame: 'error' }))
 afterEach(() => {
   server.resetHandlers()
   resetDb()

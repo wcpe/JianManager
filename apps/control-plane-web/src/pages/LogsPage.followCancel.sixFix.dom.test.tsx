@@ -40,6 +40,14 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers() })
 async function advance(ms: number) {
   await act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  // MSW 3 在假定时器下会分两轮调度拦截帧和 React Query 通知。
+  // 每次推进时钟后都冲刷这些异步轮次。
+  for (let i = 0; i < 3; i++) {
+    await act(async () => {
+      await Promise.resolve()
+      await vi.advanceTimersByTimeAsync(0)
+    })
+  }
 }
 
 describe('跟随完成后调度与输入去抖', () => {
@@ -66,6 +74,7 @@ describe('跟随完成后调度与输入去抖', () => {
     await advance(249)
     expect(keywords).toEqual([''])
     await advance(100)
+    await advance(0)
     expect(keywords).toEqual(['', 'abc'])
   })
 

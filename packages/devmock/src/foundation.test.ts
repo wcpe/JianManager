@@ -11,7 +11,7 @@ import { requireAuth } from './auth-middleware'
  */
 const BASE = 'http://localhost/api/v1'
 
-beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
+beforeAll(() => server.listen({ onUnhandledFrame: 'error' }))
 afterEach(() => {
   server.resetHandlers()
   resetDb()

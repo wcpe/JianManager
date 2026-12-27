@@ -14,7 +14,7 @@ import { db } from '@jianmanager/devmock/db'
  *
  * ## 为什么必须补
  *
- * 这四个顶层端点此前在 devmock 下**零实现**：`onUnhandledRequest: 'bypass'` 会把请求放行到
+ * 这四个顶层端点此前在 devmock 下**零实现**：`onUnhandledFrame: 'bypass'` 会把请求放行到
  * 代理目标（mock 模式下是刻意无监听的 `127.0.0.1:9`），于是页面只能看到骨架与「读取失败」。
  * 缺 mock 不等于前端有缺陷，但会让 e2e 永远覆盖不到新增页面。
  *
