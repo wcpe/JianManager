@@ -69,9 +69,16 @@ export function LaunchParamsPanel({ startCommand, loaded = true, saving = false,
   const { t } = useTranslation()
   const canWrite = useContext(LaunchWriteContext)
   const [draft, setCommand] = useState<string | null>(null)
-  const command = draft ?? startCommand
-  // 保存回执与后台取数都可能晚于用户的下一次输入，不能覆盖较新的草稿。
-  if (loaded && draft === startCommand) setCommand(null)
+  const [submitting, setSubmitting] = useState(false)
+  const [saved, setSaved] = useState<{ previous: string; command: string } | null>(null)
+  const busy = saving || submitting
+  // 写入成功到查询结果更新之间，旧值仍可能是用户刚刚重新输入的草稿。
+  // 以最近一次成功提交为基准，等回读追上再恢复跟随后台值。
+  const awaitingRead = saved && startCommand === saved.previous
+  const baseline = awaitingRead ? saved.command : startCommand
+  if (loaded && saved && !awaitingRead) setSaved(null)
+  if (loaded && !busy && !awaitingRead && draft === startCommand) setCommand(null)
+  const command = draft ?? baseline
   // 结构化 ↔ 原始编辑的模式开关（用户手动切原始模式后不再随命令内容自动回弹）。
   const [rawMode, setRawMode] = useState(false)
   const [copied, setCopied] = useState(false)
@@ -83,7 +90,7 @@ export function LaunchParamsPanel({ startCommand, loaded = true, saving = false,
     return () => window.clearTimeout(timer)
   }, [savedNotice])
 
-  const dirty = loaded && command !== startCommand
+  const dirty = loaded && command !== baseline
   // 结构化编辑承接条件：java -jar 形态且解析重建与原串逐字相等（无损往返）。
   // 带引号/非标准形态一律回退原始编辑——宁可少结构化，不吞用户任何 token。
   const structuredAvailable = canLosslesslyEdit(command)
@@ -96,11 +103,18 @@ export function LaunchParamsPanel({ startCommand, loaded = true, saving = false,
     window.setTimeout(() => setCopied(false), 1800)
   }
 
-  const save = () => {
-    if (!canWrite || !dirty || saving) return
-    void Promise.resolve(onSave(command)).then((ok) => {
-      if (ok) setSavedNotice(command)
-    })
+  const save = async () => {
+    if (!canWrite || !dirty || busy) return
+    setSubmitting(true)
+    try {
+      if (await onSave(command)) {
+        // 前一次回读尚未返回就改回原值并再次提交，当前数据已与新回执一致。
+        setSaved(command === startCommand ? null : { previous: startCommand, command })
+        setSavedNotice(command)
+      }
+    } finally {
+      setSubmitting(false)
+    }
   }
 
   const body = (
@@ -172,11 +186,11 @@ export function LaunchParamsPanel({ startCommand, loaded = true, saving = false,
             size="sm"
             className="h-9 w-full shrink-0 gap-1 sm:w-auto"
             data-testid="launch-save"
-            disabled={!canWrite || !dirty || saving}
+            disabled={!canWrite || !dirty || busy}
             onClick={save}
           >
             <Save className="size-3.5" />
-            {saving ? t('common.saving') : t('common.save')}
+            {busy ? t('common.saving') : t('common.save')}
           </Button>
         </div>
 
@@ -193,7 +207,7 @@ export function LaunchParamsPanel({ startCommand, loaded = true, saving = false,
         )}
       >
         <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-          {savedNotice === command ? (
+          {!dirty && savedNotice === command ? (
             <>
               <span className="size-1.5 rounded-full bg-status-success" />
               {t('binary.launchSavedNotice')}
