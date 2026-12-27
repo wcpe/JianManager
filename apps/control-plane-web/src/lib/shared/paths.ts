@@ -29,8 +29,8 @@ function normalizeRelativePath(path: string | null | undefined): string {
 /**
  * 解析实例文件页的 `path`/`file` 深链参数。
  *
- * `file` 存在时，`path` 是其所在目录；兼容旧链接时，只有 `path` 的请求若末段像文件名
- * （带扩展名或以点开头）也会拆成父目录 + 文件，避免把 `server.properties` 当作目录请求。
+ * `file` 指定文件，末尾分隔符明确表示目录。仅有 `path` 的旧链接中，末段带点时
+ * 先给出候选文件，文件页挂载浏览器前再核对路径类型。
  */
 export function resolveInstanceFileDeepLink(
   path: string | null | undefined,
@@ -49,10 +49,9 @@ export function resolveInstanceFileDeepLink(
     }
   }
 
-  if (!normalizedPath) return { initialDir: '' }
+  if (!normalizedPath || /[\\/]$/.test(path?.trim() ?? '')) return { initialDir: normalizedPath }
 
-  const name = baseName(normalizedPath)
-  if (name.includes('.') || name.startsWith('.')) {
+  if (baseName(normalizedPath).includes('.')) {
     return { initialDir: parentDir(normalizedPath), initialFile: normalizedPath }
   }
   return { initialDir: normalizedPath }

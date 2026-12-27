@@ -159,7 +159,7 @@ describe('InstanceConfigSurfacePanel（关键配置面板受控视图）', () =>
     expect(screen.getByText('42')).toBeInTheDocument()
     expect(renderLink).toHaveBeenCalled()
     const link = screen.getByRole('link', { name: /打开文件/ })
-    expect(link).toHaveAttribute('href', '/instances/7/files?path=server.properties')
+    expect(link).toHaveAttribute('href', '/instances/7/files?file=server.properties')
   })
 
   it('注入 onOpenFile 时文件引用改为按钮并回传路径。', async () => {

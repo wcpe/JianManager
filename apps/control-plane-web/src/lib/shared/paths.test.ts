@@ -101,6 +101,15 @@ describe('resolveInstanceFileDeepLink', () => {
     expect(resolveInstanceFileDeepLink('plugins', null)).toEqual({ initialDir: 'plugins' })
   })
 
+  it('末尾分隔符明确表示目录，显式文件仍相对于带点目录解析', () => {
+    expect(resolveInstanceFileDeepLink('plugins/Sample.v2/', null)).toEqual({ initialDir: 'plugins/Sample.v2' })
+    expect(resolveInstanceFileDeepLink('plugins\\.hidden\\', '')).toEqual({ initialDir: 'plugins/.hidden' })
+    expect(resolveInstanceFileDeepLink('plugins/Sample.v2/', 'LICENSE')).toEqual({
+      initialDir: 'plugins/Sample.v2',
+      initialFile: 'plugins/Sample.v2/LICENSE',
+    })
+  })
+
   it('空 path/file 回到根目录且不打开文件', () => {
     expect(resolveInstanceFileDeepLink('', '')).toEqual({ initialDir: '' })
     expect(resolveInstanceFileDeepLink(null, undefined)).toEqual({ initialDir: '' })

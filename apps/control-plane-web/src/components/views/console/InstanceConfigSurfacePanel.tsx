@@ -484,7 +484,7 @@ function SurfaceRow({
                 </Button>
               ) : renderLink ? (
                 renderLink({
-                  to: `/instances/${instanceId}/files?path=${encodeURIComponent(draft.filePath)}`,
+                  to: `/instances/${instanceId}/files?file=${encodeURIComponent(draft.filePath)}`,
                   className: 'inline-flex shrink-0 items-center gap-1 text-[11px] text-primary underline-offset-2 hover:underline',
                   children: (
                     <>

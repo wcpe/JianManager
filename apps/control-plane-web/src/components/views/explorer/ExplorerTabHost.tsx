@@ -147,7 +147,8 @@ export default function ExplorerTabHost({
     const tab = state.tabs.find((x) => x.id === id)
     if (!tab) return
     const q = new URLSearchParams()
-    if (tab.currentDir) q.set('path', tab.currentDir)
+    // 目录链接保留末尾分隔符，使带点的目录也能直接打开。
+    if (tab.currentDir) q.set('path', tab.openFilePath ? tab.currentDir : `${tab.currentDir}/`)
     if (tab.openFilePath) q.set('file', tab.openFilePath)
     const url = `${window.location.origin}/instances/${instanceId}/files${q.toString() ? `?${q}` : ''}`
     window.open(url, '_blank', 'noopener,noreferrer')
