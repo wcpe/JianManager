@@ -48,10 +48,11 @@ const (
 )
 
 // ArtifactReconcileRun 一次制品索引 ↔ S3 对象清单的对账运行记录。
-// 逐 s3 渠道对账；local 不对账（本地文件系统由 CAS 自管）。面板查最近 N 次。
+// 服务端目录支持本机和外部渠道，只读报告不能套用客户端处置动作。
 type ArtifactReconcileRun struct {
-	ID        uint `gorm:"primaryKey" json:"id"`
-	ChannelID uint `gorm:"not null;index" json:"channelId"`
+	Scope     string `gorm:"type:varchar(16);not null;default:client" json:"scope"`
+	ID        uint   `gorm:"primaryKey" json:"id"`
+	ChannelID uint   `gorm:"not null;index" json:"channelId"`
 	// ChannelName 渠道名快照：渠道后续改名/删除不影响历史报告可读。
 	ChannelName string `gorm:"type:varchar(128)" json:"channelName"`
 	// Status running | succeeded | failed。

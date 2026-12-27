@@ -16,6 +16,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/wcpe/JianManager/internal/controlplane/model"
 )
 
 // TestCapabilityRequiredPermissions_CoversAllCapabilities 每个已知能力都必须有反查条目。
@@ -23,16 +25,7 @@ import (
 // 漏登记的后果是“该能力永远不可用”（fail-closed），但那是隐形故障——
 // 用户只会看到工具全部失败，而不知道是漏了一张表。所以这里要求全覆盖。
 func TestCapabilityRequiredPermissions_CoversAllCapabilities(t *testing.T) {
-	all := []string{
-		AgentCapabilityNodeRead, AgentCapabilityNodeOperate, AgentCapabilityNodeDestructive,
-		AgentCapabilityInstanceRead, AgentCapabilityInstanceWrite, AgentCapabilityInstanceLife,
-		AgentCapabilityInstanceCommand, AgentCapabilityInstanceProvision,
-		AgentCapabilityInstanceConfigure, AgentCapabilityInstanceContent,
-		AgentCapabilityInstanceDestructive,
-		AgentCapabilityBotRead, AgentCapabilityBotManage, AgentCapabilityBotLoad,
-		AgentCapabilityObservabilityRead,
-	}
-	for _, c := range all {
+	for _, c := range AgentKnownCapabilities() {
 		nodes, ok := capabilityRequiredPermissions[c]
 		require.True(t, ok, "能力 %q 缺少 required-permissions 条目（会导致该能力永远不可用）", c)
 		require.NotEmpty(t, nodes, "能力 %q 的节点列表不得为空（空=无人可用）", c)
@@ -46,7 +39,7 @@ func TestCapabilityRequiredPermissions_NameSpaceSeparation(t *testing.T) {
 		AgentCapabilityInstanceLife, AgentCapabilityInstanceConfigure,
 		AgentCapabilityInstanceContent, AgentCapabilityInstanceDestructive,
 		AgentCapabilityNodeOperate, AgentCapabilityObservabilityRead,
-		AgentCapabilityBotLoad, AgentCapabilityInstanceProvision,
+		AgentCapabilityBotLoad, AgentCapabilityInstanceProvision, AgentCapabilitySystemRead,
 	}
 	for cap, nodes := range capabilityRequiredPermissions {
 		for _, n := range nodes {
@@ -121,4 +114,45 @@ func TestCanWithCapability_ReintegratesWithGrantSide(t *testing.T) {
 			require.True(t, ok, "权限 %q 授予的能力 %q 没有反查条目", perm, c)
 		}
 	}
+}
+
+// TestOverviewCapabilityMappingKeepsDedicatedReadNodes 单节点角色不能借总览读取其他类别的摘要。
+func TestOverviewCapabilityMappingKeepsDedicatedReadNodes(t *testing.T) {
+	db, authz := newAssistantOverviewTestDB(t)
+	perm := NewPermissionService(db)
+	for _, node := range []string{"instance.read", "task.read", "alert.read", "node.read", "instance.write"} {
+		t.Run(node, func(t *testing.T) {
+			user := model.User{Username: node, Role: model.RoleMember, Status: model.UserStatusActive}
+			require.NoError(t, db.Create(&user).Error)
+			role, err := perm.CreateRole(node, "", []string{node})
+			require.NoError(t, err)
+			require.NoError(t, perm.BindUserRole(user.ID, role.ID))
+			access, err := authz.LoadUserAccess(user.ID)
+			require.NoError(t, err)
+			p, err := AssistantPrincipalForOwner(authz, user.ID)
+			require.NoError(t, err)
+			require.NotNil(t, p)
+			read := OAuthReadCapabilities(p.Capabilities)
+			for capability, required := range map[string]string{
+				AgentCapabilitySystemRead: "instance.read",
+				AgentCapabilityTaskRead:   "task.read",
+				AgentCapabilityAlertRead:  "alert.read",
+			} {
+				want := node == required
+				require.Equal(t, want, access.CanWithCapability(capability), "应用侧校验：%s", capability)
+				require.Equal(t, want, principalHasCapability(p, capability), "助手：%s", capability)
+				require.Equal(t, want, containsStr(read, capability), "只读 OAuth：%s", capability)
+			}
+		})
+	}
+}
+
+// TestOAuthReadCapabilitiesPreservesOnlyReadCapabilities 只读授权只能筛选已有能力，未知读能力也不得放行。
+func TestOAuthReadCapabilitiesPreservesOnlyReadCapabilities(t *testing.T) {
+	input := append(AgentKnownCapabilities(), "unknown.read")
+	require.ElementsMatch(t, []string{
+		AgentCapabilityNodeRead, AgentCapabilityInstanceRead, AgentCapabilityFileRead, AgentCapabilityBotRead,
+		AgentCapabilityObservabilityRead, AgentCapabilitySystemRead, AgentCapabilityTaskRead, AgentCapabilityAlertRead,
+	}, OAuthReadCapabilities(input))
+	require.Empty(t, OAuthReadCapabilities(nil))
 }

@@ -197,6 +197,10 @@ export interface SettingsPageViewProps {
   language: 'zh' | 'en'
   /** 语言变更上报（外壳落盘并切换）。 */
   onLanguageChange: (language: 'zh' | 'en') => void
+  /** 当前动效档位（外壳从主题 store 注入）。 */
+  motionLevel: 'full' | 'reduced' | 'off'
+  /** 动效档位变更上报（外壳落盘并套用）。 */
+  onMotionLevelChange: (level: 'full' | 'reduced' | 'off') => void
   /** 出站连通性测试入口插槽（网络/运行时分类各一处）；缺省则该分类不渲染测试入口。 */
   renderOutboundTest?: (args: SettingsOutboundTestArgs) => ReactNode
   /** 取数失败时的重试（外壳注入）。 */
@@ -208,6 +212,8 @@ export interface SettingsPageViewProps {
    * 且该入口只有平台管理员可见——角色与路由都由外壳决定。
    */
   assistantEntry?: ReactNode
+  /** 实例工作区指标卡偏好入口；由外壳注入受控面板，保持设置视图无全局 store 依赖。 */
+  instanceMetricsEntry?: ReactNode
 }
 
 /** 
@@ -229,8 +235,11 @@ export function SettingsPageView({
   onThemeChange,
   language,
   onLanguageChange,
+  motionLevel,
+  onMotionLevelChange,
   renderOutboundTest,
   assistantEntry,
+  instanceMetricsEntry,
   onRetry,
 }: SettingsPageViewProps) {
   const { t } = useTranslation()
@@ -341,6 +350,9 @@ export function SettingsPageView({
               onThemeChange={onThemeChange}
               language={language}
               onLanguageChange={onLanguageChange}
+              motionLevel={motionLevel}
+              onMotionLevelChange={onMotionLevelChange}
+              instanceMetricsEntry={instanceMetricsEntry}
             />
           ) : (
             <PlatformCategory
@@ -390,10 +402,16 @@ interface AppearanceSettingsProps {
   language: 'zh' | 'en'
   /** 语言变更上报。 */
   onLanguageChange: (language: 'zh' | 'en') => void
+  /** 当前动效档位（客户端偏好，全站动画/过渡分级）。 */
+  motionLevel: 'full' | 'reduced' | 'off'
+  /** 动效档位变更上报。 */
+  onMotionLevelChange: (level: 'full' | 'reduced' | 'off') => void
+  /** 实例工作区指标卡偏好入口。 */
+  instanceMetricsEntry?: ReactNode
 }
 
 /** 外观：主题模式 + 语言（客户端偏好）。主题色切换在侧栏，此处不重复。 */
-function AppearanceSettings({ theme, onThemeChange, language, onLanguageChange }: AppearanceSettingsProps) {
+function AppearanceSettings({ theme, onThemeChange, language, onLanguageChange, motionLevel, onMotionLevelChange, instanceMetricsEntry }: AppearanceSettingsProps) {
   const { t } = useTranslation()
   return (
     <Panel bodyClassName="space-y-4 p-4">
@@ -434,6 +452,33 @@ function AppearanceSettings({ theme, onThemeChange, language, onLanguageChange }
           </SelectContent>
         </Select>
       </div>
+
+      <div className="flex items-center justify-between gap-4">
+        <div>
+          <p className="text-sm font-medium">{t('settings.motionLevel')}</p>
+          <p className="text-xs text-muted-foreground">{t('settings.motionLevelDesc')}</p>
+        </div>
+        <Select value={motionLevel} onValueChange={(v: string) => onMotionLevelChange(v as 'full' | 'reduced' | 'off')}>
+          <SelectTrigger size="sm" className="w-36" aria-label={t('settings.motionLevel')} data-testid="motion-level-select">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="full">{t('settings.motionLevelFull')}</SelectItem>
+            <SelectItem value="reduced">{t('settings.motionLevelReduced')}</SelectItem>
+            <SelectItem value="off">{t('settings.motionLevelOff')}</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+
+      {instanceMetricsEntry && (
+        <div className="border-t pt-4" data-testid="settings-instance-metrics">
+          <div className="mb-3">
+            <p className="text-sm font-medium">{t('settings.instanceMetricStyle', '实例指标样式')}</p>
+            <p className="text-xs text-muted-foreground">{t('settings.instanceMetricStyleDesc', '配置实例页顶部实时状态卡的样式和读数；也可以通过实例页顶部右键快速调整。')}</p>
+          </div>
+          {instanceMetricsEntry}
+        </div>
+      )}
     </Panel>
   )
 }

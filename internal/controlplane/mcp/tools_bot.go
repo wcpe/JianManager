@@ -82,6 +82,7 @@ func botToolSpecs() []toolSpec {
 					"name":       stringProp("Bot 名称"),
 					"config":     stringProp("可选：连接配置 JSON 字符串（server/port/username/version/auth）"),
 					"behavior":   stringProp("可选：行为模式"),
+					"target":     stringProp("可选：行为目标（follow 玩家名或坐标点）"),
 				}, []string{"instanceId", "name"}),
 			},
 			Action: service.AgentActionBotCreate,
@@ -93,6 +94,7 @@ func botToolSpecs() []toolSpec {
 				InputSchema: objectSchema(map[string]any{
 					"id":       numberProp("Bot ID"),
 					"behavior": stringProp("目标行为模式"),
+					"target":   stringProp("省略时保留原目标，传空字符串清空目标"),
 				}, []string{"id", "behavior"}),
 			},
 			Action: service.AgentActionBotSetBehavior,
@@ -203,6 +205,7 @@ func execBotCreate(_ context.Context, deps ToolDeps, p *service.AgentPrincipal, 
 		Name:       name,
 		Config:     stringArg(args, "config"),
 		Behavior:   stringArg(args, "behavior"),
+		Target:     stringArg(args, "target"),
 	})
 	if err != nil {
 		return toolErr("创建 Bot 失败: " + err.Error())
@@ -220,10 +223,16 @@ func execBotSetBehavior(_ context.Context, deps ToolDeps, p *service.AgentPrinci
 	if behavior == "" {
 		return toolErr("缺少必填参数 behavior")
 	}
-	if err := deps.Bot.UpdateBehavior(bot.ID, behavior); err != nil {
+	target, provided := args["target"].(string)
+	if provided {
+		target = strings.TrimSpace(target)
+	} else {
+		target = bot.Target
+	}
+	if err := deps.Bot.UpdateBehavior(bot.ID, behavior, target, provided); err != nil {
 		return toolErr("切换 Bot 行为失败: " + err.Error())
 	}
-	return toolOK(map[string]any{"ok": true, "botId": bot.ID, "behavior": behavior})
+	return toolOK(map[string]any{"ok": true, "botId": bot.ID, "behavior": behavior, "target": target})
 }
 
 // execBotSendCommand 下发命令；返回文案严格遵循发送边界。

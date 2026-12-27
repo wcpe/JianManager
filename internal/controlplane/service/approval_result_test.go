@@ -66,7 +66,7 @@ func TestApprovalResult_TransferTicketPersistedToTicket(t *testing.T) {
 	require.NoError(t, err)
 
 	_, derr := svc.Decide(context.Background(), DecideApprovalParams{
-		TicketID: ticket.ID, ActorUserID: 1, Approve: true,
+		TicketID: ticket.ID, ActorUserID: 99, Approve: true,
 	})
 	require.NoError(t, derr)
 	require.NoError(t, ex.Execute(context.Background(), ticket.ID))
@@ -116,7 +116,7 @@ func TestApprovalResult_FailedExecutionWritesNothing(t *testing.T) {
 	})
 	require.NoError(t, err)
 	_, derr := svc.Decide(context.Background(), DecideApprovalParams{
-		TicketID: ticket.ID, ActorUserID: 1, Approve: true,
+		TicketID: ticket.ID, ActorUserID: 99, Approve: true,
 	})
 	require.NoError(t, derr)
 	_ = ex.Execute(context.Background(), ticket.ID)

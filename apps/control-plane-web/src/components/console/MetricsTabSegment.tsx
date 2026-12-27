@@ -1,31 +1,29 @@
-import { useInstance } from '@/api/instances'
-import { useInstanceMetrics } from '@/api/metrics'
-import { useInstanceCapabilities } from '@/lib/instances/capabilities'
-import { resolveMetricsTabStyle } from '@/lib/metrics/metrics-source'
+import { useMonitorData } from './useMonitorData'
 import MetricsTabSegmentView from '@/components/views/instances/MetricsTabSegment'
+import { ObservedRegionPanel } from '@/components/views/instances/ObservedRegionPanel'
 import MetricsSegment from './MetricsSegment'
 import MetricsFallbackSegment from './MetricsFallbackSegment'
 
-/** 
- * `metrics` Tab 分流器的应用接线层。
- *
- * 分流判定留在应用侧：它要读能力画像与探针可用性（`resolveMetricsTabStyle` 也是应用侧知识）。
- * 视图只按结果渲染，两个分支在此注入。保留同路径的默认导出与同一套 props，调用点无需改动。
- */
+/** 独立工作台的指标卡自带采样；实例详情交由监控容器提供同一份数据。 */
 export default function MetricsTabSegment({ instanceId }: { instanceId: number }) {
-  const { data: instance } = useInstance(instanceId)
-  const profile = useInstanceCapabilities(instance)
-  const { data: metrics } = useInstanceMetrics(instanceId, true)
-  const style = resolveMetricsTabStyle(profile, {
-    // 接入点：采集降级编排落地后，此处补 `sourceAvailable` 更细可用性位。
-    probeAvailable: metrics?.probeAvailable,
-  })
+  const data = useMonitorData(instanceId, 'standalone')
+  return <MetricsTabContent data={data} />
+}
+
+export function MetricsTabContent({ data, embedded = false }: {
+  data: ReturnType<typeof useMonitorData>
+  embedded?: boolean
+}) {
+  const { instanceId, instance, style, metrics, folia, generation, samplingError } = data
+  const observedRegionSlot = folia && (
+    <ObservedRegionPanel key={generation} instanceId={instanceId} knownFolia data={metrics} isError={samplingError} />
+  )
 
   return (
     <MetricsTabSegmentView
       style={style}
-      probeSlot={<MetricsSegment instanceUuid={instance?.uuid ?? ''} instanceId={instanceId} />}
-      fallbackSlot={<MetricsFallbackSegment instanceId={instanceId} />}
+      probeSlot={<MetricsSegment instanceUuid={instance?.uuid ?? ''} instanceId={instanceId} metrics={metrics} observedRegionSlot={observedRegionSlot} embedded={embedded} />}
+      fallbackSlot={<MetricsFallbackSegment observedRegionSlot={observedRegionSlot} embedded={embedded} />}
     />
   )
 }

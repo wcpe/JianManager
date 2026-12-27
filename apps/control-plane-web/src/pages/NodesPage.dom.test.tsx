@@ -729,9 +729,10 @@ describe('NodesPage（mock 假后端）', () => {
     stubMetricSeries()
     renderWithProviders(<NodesPage />, { route: '/nodes?node=1&tab=config' })
 
-    // 配置项齐备（8 项）
+    // 仅展示仍可用的配置项
     await screen.findByTestId('node-config-proxy')
-    for (const key of ['proxy', 'cacheCap', 'pm', 'probe', 'grpcPort', 'wsPort', 'autoStart', 'health']) {
+    expect(screen.queryByTestId('node-config-pm')).not.toBeInTheDocument()
+    for (const key of ['proxy', 'cacheCap', 'probe', 'grpcPort', 'wsPort', 'autoStart', 'health']) {
       expect(screen.getByTestId(`node-config-${key}`)).toBeInTheDocument()
     }
 

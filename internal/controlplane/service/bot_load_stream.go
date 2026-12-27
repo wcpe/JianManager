@@ -15,17 +15,18 @@ import (
 
 // BotLoadStreamSnapshot 会话 SSE 一帧聚合投影（372）。
 type BotLoadStreamSnapshot struct {
-	Run          map[string]any
-	RunState     string
-	Verdict      string
-	CurrentStage int
-	LoadCounts   map[string]int64
-	CommandTotal map[string]int64
-	Barrier      map[string]int64
-	Metric       *BotLoadMetricPointView
-	Terminal     bool
-	ReportReady  bool
-	Timestamp    time.Time
+	Run            map[string]any
+	RunState       string
+	Verdict        string
+	VerdictReasons []BotLoadVerdictReason
+	CurrentStage   int
+	LoadCounts     map[string]int64
+	CommandTotal   map[string]int64
+	Barrier        map[string]int64
+	Metric         *BotLoadMetricPointView
+	Terminal       bool
+	ReportReady    bool
+	Timestamp      time.Time
 }
 
 // ProjectStreamSnapshot 为 SSE 组装 init/counts/metric/complete 所需投影。
@@ -67,7 +68,10 @@ func (s *BotLoadMetricSampler) ProjectStreamSnapshot(ctx context.Context, sessio
 		"timedOut":  cmd["timed_out"],
 		"cancelled": cmd["cancelled"],
 	}
-	barrier := map[string]int64{"waiting": 0, "arrived": 0, "released": 0, "timedOut": 0}
+	barrier, err := loadBotLoadBarrierCounts(ctx, s.db, sessionID)
+	if err != nil {
+		return nil, err
+	}
 
 	runState := ""
 	if sess.RunState != nil {
@@ -89,6 +93,7 @@ func (s *BotLoadMetricSampler) ProjectStreamSnapshot(ctx context.Context, sessio
 	if sess.Verdict != nil {
 		verdict = string(*sess.Verdict)
 	}
+	verdictReasons := decodeVerdictReasons(sess.VerdictReasons)
 	stage := 0
 	if sess.CurrentStage != nil {
 		stage = *sess.CurrentStage
@@ -137,7 +142,7 @@ func (s *BotLoadMetricSampler) ProjectStreamSnapshot(ctx context.Context, sessio
 	run["status"] = sess.Status
 	run["runState"] = runState
 	run["verdict"] = verdict
-	run["verdictReasons"] = []any{}
+	run["verdictReasons"] = verdictReasons
 	run["currentStage"] = stage
 	run["loadCounts"] = frontLoad
 	run["commandCounts"] = map[string]any{"command-schedule": frontCmd}
@@ -152,6 +157,9 @@ func (s *BotLoadMetricSampler) ProjectStreamSnapshot(ctx context.Context, sessio
 		if json.Unmarshal([]byte(sess.FailureSummary), &fs) == nil {
 			run["failureSummary"] = fs
 		}
+	}
+	if _, ok := run["failureSummary"].(map[string]any); !ok {
+		run["failureSummary"] = EmptyFailureSummary()
 	}
 	if sess.TemplateID != nil {
 		run["templateId"] = *sess.TemplateID
@@ -174,8 +182,11 @@ func (s *BotLoadMetricSampler) ProjectStreamSnapshot(ctx context.Context, sessio
 
 	return &BotLoadStreamSnapshot{
 		Run: run, RunState: runState, Verdict: verdict, CurrentStage: stage,
-		LoadCounts: frontLoad, CommandTotal: frontCmd, Barrier: barrier,
-		Metric: metric, Terminal: terminal, ReportReady: terminal && sess.SchemaVersion == 2,
+		VerdictReasons: verdictReasons,
+		LoadCounts:     frontLoad, CommandTotal: frontCmd, Barrier: barrier,
+		Metric: metric, Terminal: terminal,
+		ReportReady: terminal && sess.SchemaVersion == 2 &&
+			verdict != "" && verdict != string(model.BotLoadVerdictPending),
 		Timestamp: now,
 	}, nil
 }

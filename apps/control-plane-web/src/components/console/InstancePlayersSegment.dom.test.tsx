@@ -29,7 +29,9 @@ function loginMockAdmin(): void {
 
 /** 按 Panel 标题定位其面板容器（在线/白名单都含 Alice，需分区隔离断言）。 */
 function panelByTitle(title: string): HTMLElement {
-  return screen.getByText(title).closest('[data-slot="panel"]') as HTMLElement
+  const headings = screen.getAllByText(title)
+  const heading = headings.find((node) => node.closest('[data-slot="panel"]'))
+  return heading!.closest('[data-slot="panel"]') as HTMLElement
 }
 
 /** 
@@ -47,6 +49,55 @@ describe('InstancePlayersSegment（mock 假后端）', () => {
     Object.defineProperty(HTMLElement.prototype, 'setPointerCapture', { configurable: true, value: () => undefined })
     Object.defineProperty(HTMLElement.prototype, 'releasePointerCapture', { configurable: true, value: () => undefined })
     Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: () => undefined })
+  })
+
+  it('顶部治理摘要显示在线、白名单、有效封禁与数据状态', async () => {
+    loginMockAdmin()
+    renderWithProviders(<InstancePlayersSegment instanceId={1} />)
+
+    const summary = await screen.findByRole('region', { name: '玩家治理摘要' })
+    expect(within(summary).getByText('在线')).toBeInTheDocument()
+    expect(within(summary).getByText('白名单')).toBeInTheDocument()
+    expect(within(summary).getByText('有效封禁')).toBeInTheDocument()
+    expect(within(summary).getByText('数据状态')).toBeInTheDocument()
+    expect(await within(summary).findByText('数据正常')).toBeInTheDocument()
+  })
+
+  it('摘要只统计本实例玩家和本实例的探针状态', async () => {
+    loginMockAdmin()
+    const local = { instanceId: 1, instanceName: 'local' }
+    const other = { instanceId: 2, instanceName: 'other' }
+    server.use(http.get(API('/players'), () => HttpResponse.json({
+      players: [{ ...local, name: 'LocalPlayer' }, { ...other, name: 'OtherPlayer' }],
+      backends: [{ ...local, available: true }, { ...other, available: true }, { instanceId: 3, instanceName: 'offline', available: false }],
+    })))
+    renderWithProviders(<InstancePlayersSegment instanceId={1} />)
+    expect(await screen.findByText('LocalPlayer')).toBeInTheDocument()
+    const summary = within(screen.getByRole('region', { name: '玩家治理摘要' }))
+    expect(summary.getByText('在线').parentElement).toHaveTextContent(/^在线1$/)
+    expect(await summary.findByText('数据正常')).toBeInTheDocument()
+    expect(screen.queryByText('OtherPlayer')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    { names: ['LocalPlayer'], onlineCount: 2, shown: '2' },
+    { names: [], onlineCount: 2, shown: '2' },
+    { names: [], onlineCount: undefined, shown: '—' },
+  ])('名单不完整时显示探针总数或未知，不用名单长度推断人数 $shown', async ({ names, onlineCount, shown }) => {
+    loginMockAdmin()
+    const backend = { instanceId: 1, instanceName: 'local' }
+    server.use(http.get(API('/players'), () => HttpResponse.json({
+      players: names.map((name) => ({ ...backend, name })),
+      backends: [{ ...backend, available: true, rosterIncomplete: true, onlineCount }],
+    })))
+    renderWithProviders(<InstancePlayersSegment instanceId={1} />)
+    expect(await screen.findByText(/玩家名单不完整/)).toBeInTheDocument()
+    const summary = within(screen.getByRole('region', { name: '玩家治理摘要' }))
+    expect(summary.getByText('在线').parentElement).toHaveTextContent('在线' + shown)
+    expect(await summary.findByText('部分降级')).toBeInTheDocument()
+    expect(screen.queryByText('暂无在线玩家')).not.toBeInTheDocument()
+    expect(screen.queryByText(/探针不可达/)).not.toBeInTheDocument()
+    if (names.length) expect(screen.getByText('LocalPlayer')).toBeInTheDocument()
   })
 
   it('在线列表按本实例过滤：仅渲染实例 1 的玩家（Alice），实例 2 的 Bob 不入列', async () => {
@@ -113,8 +164,13 @@ describe('InstancePlayersSegment（mock 假后端）', () => {
     renderWithProviders(<InstancePlayersSegment instanceId={1} />)
 
     const bansPanel = panelByTitle('封禁记录')
+    // 移动端使用同一张表的紧凑卡片行，桌面端恢复完整宽表，不重复挂载记录数据。
+    const bansTable = await within(bansPanel).findByRole('table')
+    expect(bansTable).toHaveClass('block', 'min-w-0', 'lg:table')
     // 全量展示：生效中的 Griefer 与已解除的 Spammer 均在列（network/global 封禁同样影响本实例）。
     const grieferRow = (await within(bansPanel).findByText('Griefer')).closest('tr') as HTMLElement
+    expect(grieferRow).toHaveClass('block', 'rounded-lg', 'lg:table-row')
+    expect(within(grieferRow).getByText('玩家')).toBeInTheDocument()
     expect(within(grieferRow).getByText('生效中')).toBeInTheDocument()
     // 生效封禁带 scope 徽章（global → 全局）。
     expect(within(grieferRow).getByText('全局')).toBeInTheDocument()
@@ -203,7 +259,28 @@ describe('InstancePlayersSegment（mock 假后端）', () => {
 
     // 降级横幅文案带子服名（players.degraded 插值）。
     expect(await screen.findByText(/survival-1/)).toBeInTheDocument()
-    // 无在线玩家 → 空态。
-    expect(await screen.findByText('暂无在线玩家')).toBeInTheDocument()
+    // 探针不可达时真实空态应为“无法确认在线状态”，不再伪装成普通的暂无在线玩家。
+    expect(await screen.findByText('探针不可达，无法确认在线状态')).toBeInTheDocument()
+  })
+
+  it('在线聚合查询失败时显示刷新入口，重试后恢复卡片列表', async () => {
+    const user = userEvent.setup()
+    let failed = true
+    loginMockAdmin()
+    server.use(
+      http.get(API('/players'), () => {
+        if (failed) return HttpResponse.json({ message: '在线玩家加载失败' }, { status: 500 })
+        return HttpResponse.json({
+          players: [{ name: 'RetryAlice', instanceId: 1, instanceName: 'survival-1' }],
+          backends: [{ instanceId: 1, instanceName: 'survival-1', available: true }],
+        })
+      }),
+    )
+    renderWithProviders(<InstancePlayersSegment instanceId={1} />)
+    const online = panelByTitle('在线玩家')
+    expect(await within(online).findByRole('alert')).toHaveTextContent('在线玩家加载失败')
+    failed = false
+    await user.click(within(online).getByRole('button', { name: '刷新' }))
+    expect(await within(online).findByText('RetryAlice')).toBeInTheDocument()
   })
 })

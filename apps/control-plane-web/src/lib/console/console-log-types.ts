@@ -7,6 +7,8 @@
 
 export interface LogEntry {
   id: number
+  /** 联邦事件的稳定标识，旧响应可能缺省。 */
+  eventId?: string
   /** 来源：instance（实例）/ control_plane（平台）/ worker。 */
   source: string
   /**

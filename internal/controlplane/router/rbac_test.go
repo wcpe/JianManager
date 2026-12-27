@@ -46,7 +46,7 @@ func TestRBAC_MeAndCatalogAndRoles(t *testing.T) {
 	protected := api.Group("")
 	protected.Use(middleware.JWTAuth(jwtCfg.Secret))
 	protected.Use(middleware.LoadAccess(authz))
-	NewAuthMeHandler(authz, perm).RegisterRoutes(protected)
+	NewAuthMeHandler(authz, perm, false).RegisterRoutes(protected)
 	NewRBACHandler(perm, userSvc).RegisterRoutes(protected)
 
 	w := doRBACReq(r, "GET", "/api/v1/auth/me", nil, adminPair.AccessToken)

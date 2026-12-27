@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { Routes, Route } from 'react-router'
@@ -172,6 +172,108 @@ describe('ConfigFileDetailPage（层版本与有效值预览）', () => {
     await waitFor(() => expect(editor.value).toContain('server-port=25566'))
     expect(screen.getByTestId('config-layer-history')).toBeInTheDocument()
     expect(screen.getByText('调整端口')).toBeInTheDocument()
+  })
+
+  it('切换层前拦截未保存草稿，确认后才切换并丢弃草稿', async () => {
+    useHandlers([
+      layer('group', 2, '生存', 3),
+      layer('group', 3, '大厅', 1),
+    ])
+    const { user } = renderPage()
+
+    await user.click(await screen.findByTestId('config-layer-item-group-2'))
+    const editor = (await screen.findByTestId('config-layer-editor')) as HTMLTextAreaElement
+    fireEvent.change(editor, { target: { value: 'server-port=29999\\n' } })
+
+    await user.click(screen.getByTestId('config-layer-item-group-3'))
+    const guard = await screen.findByRole('dialog', { name: '放弃未保存的修改？' })
+    expect(within(guard).getByText('当前层有未保存的修改，切换后将丢失。')).toBeInTheDocument()
+    expect((screen.getByTestId('config-layer-editor') as HTMLTextAreaElement).value).toContain('29999')
+
+    await user.click(within(guard).getByRole('button', { name: '取消' }))
+    expect(screen.getByTestId('config-layer-item-group-2')).toHaveAttribute('aria-current', 'true')
+
+    await user.click(screen.getByTestId('config-layer-item-group-3'))
+    await user.click(within(await screen.findByRole('dialog', { name: '放弃未保存的修改？' })).getByRole('button', { name: '放弃修改' }))
+    await waitFor(() => expect(screen.getByTestId('config-layer-item-group-3')).toHaveAttribute('aria-current', 'true'))
+  })
+
+  it('草稿保存始终携带开始编辑时的 head，冲突刷新不能偷偷改成新 head', async () => {
+    useHandlers([layer('group', 2, '生存', 3)])
+    let historyReads = 0
+    const requests: Array<{ expectedHeadVersionId?: number }> = []
+    server.use(
+      http.get(API('/config-files/7/layers/:scopeType/:scopeId/history'), () => {
+        historyReads += 1
+        const id = historyReads === 1 ? 101 : 102
+        return HttpResponse.json({ versions: [{ id, versionNo: id - 100, contentHash: 'c'.repeat(64), content: 'server-port: 25565\n', remark: '', createdBy: 1, createdAt: 1759300000 }] })
+      }),
+      http.post(API('/config-files/7/layers'), async ({ request }) => {
+        requests.push(await request.json() as { expectedHeadVersionId?: number })
+        if (requests.length === 1) return HttpResponse.json({ error: 'CONFIG_LAYER_CONFLICT', message: '冲突' }, { status: 409 })
+        return HttpResponse.json({ id: 103, content: 'server-port: 25566\n' }, { status: 201 })
+      }),
+    )
+    const { user } = renderPage()
+    await user.click(await screen.findByTestId('config-layer-item-group-2'))
+    const editor = (await screen.findByTestId('config-layer-editor')) as HTMLTextAreaElement
+    fireEvent.change(editor, { target: { value: 'server-port=29999\n' } })
+    await user.click(screen.getByTestId('config-layer-save'))
+    await waitFor(() => expect(requests).toHaveLength(1))
+    await waitFor(() => expect(historyReads).toBeGreaterThan(1))
+    await user.click(screen.getByTestId('config-layer-save'))
+    await waitFor(() => expect(requests).toHaveLength(2))
+    expect(requests.map((request) => request.expectedHeadVersionId)).toEqual([101, 101])
+  })
+
+  it('新建层的未保存输入切换到已有层时也会先确认', async () => {
+    useHandlers([layer('group', 2, '生存', 3)])
+    const { user } = renderPage()
+    await user.click(await screen.findByTestId('config-layer-add'))
+    const editor = screen.getByLabelText('层原文') as HTMLTextAreaElement
+    fireEvent.change(editor, { target: { value: 'motd=未保存\n' } })
+    await user.click(screen.getByTestId('config-layer-item-group-2'))
+    const guard = await screen.findByRole('dialog', { name: '放弃未保存的修改？' })
+    expect(within(guard).getByText('当前层有未保存的修改，切换后将丢失。')).toBeInTheDocument()
+    expect(screen.getByLabelText('层原文')).toHaveValue('motd=未保存\n')
+  })
+
+  it('回滚响应晚于切层时不会覆盖当前作用域的编辑框', async () => {
+    useHandlers([layer('group', 2, '生存', 3), layer('group', 3, '大厅', 1)])
+    let release!: () => void
+    server.use(
+      http.post(API('/config-files/7/layers/:scopeType/:scopeId/rollback'), async () => {
+        await new Promise<void>((resolve) => { release = resolve })
+        return HttpResponse.json({ id: 99, content: 'rollback-from-group-2\n' }, { status: 201 })
+      }),
+    )
+    const { user } = renderPage()
+    await user.click(await screen.findByTestId('config-layer-item-group-2'))
+    await user.click(await screen.findByTestId('config-layer-rollback-1'))
+    await user.click(screen.getByTestId('config-layer-item-group-3'))
+    const editor = (await screen.findByTestId('config-layer-editor')) as HTMLTextAreaElement
+    await waitFor(() => expect(editor.value).toContain('group:3'))
+    release()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(editor.value).toContain('group:3')
+    expect(editor.value).not.toContain('rollback-from-group-2')
+  })
+
+  it('YAML 层使用共享编辑器并展示语法校验状态', async () => {
+    useHandlers([{ ...layer('group', 2, '生存', 3), }])
+    server.use(
+      http.get(API('/config-files/7'), () => HttpResponse.json({ ...FILE, format: 'yaml' })),
+      http.get(API('/config-files/7/layers/:scopeType/:scopeId/history'), () =>
+        HttpResponse.json({
+          versions: [{ id: 1, versionNo: 3, contentHash: 'c'.repeat(64), content: 'server-port: 25566\\n', remark: '调整端口', createdBy: 1, createdAt: 1759300000 }],
+        }),
+      ),
+    )
+    const { user } = renderPage()
+
+    await user.click(await screen.findByTestId('config-layer-item-group-2'))
+    expect(await screen.findByTestId('managed-yaml-editor')).toBeInTheDocument()
+    expect(screen.getByTestId('managed-yaml-status-ok')).toBeInTheDocument()
   })
 
   // ---- 约束 1：预览是规范化结果 ----

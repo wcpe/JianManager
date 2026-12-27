@@ -50,8 +50,11 @@ func (s *heartbeatTestStream) Send(resp *workerpb.HeartbeatResponse) error {
 	return nil
 }
 
-func ctxWithHeartbeatSecret(secret string) context.Context {
-	return metadata.NewIncomingContext(context.Background(), metadata.New(map[string]string{nodeSecretHeader: secret}))
+// ctxWithHeartbeatIdentity 模拟 StreamNodeAuthInterceptor 已认证：把节点身份写入流上下文。
+func ctxWithHeartbeatIdentity(node *model.Node) context.Context {
+	return cpgrpc.WithNodeIdentity(context.Background(), &cpgrpc.NodeIdentity{
+		NodeID: node.ID, UUID: node.UUID, Name: node.Name,
+	})
 }
 
 func newHeartbeatHandler(t *testing.T) (*cpgrpc.ControlPlaneHandler, *gorm.DB) {
@@ -91,7 +94,7 @@ func TestHeartbeat_ValidSecretUpdatesNode(t *testing.T) {
 	eventLoopP95 := 4.5
 	observedAt := time.Now().Add(-time.Second)
 
-	stream := newHeartbeatTestStream(ctxWithHeartbeatSecret("node-secret-ok"), &workerpb.HeartbeatRequest{
+	stream := newHeartbeatTestStream(ctxWithHeartbeatIdentity(node), &workerpb.HeartbeatRequest{
 		NodeUuid:         node.UUID,
 		CpuUsage:         0.42,
 		MemoryUsage:      0.51,
@@ -155,7 +158,7 @@ func TestHeartbeat_KeepsDamagedOnStoppedReport(t *testing.T) {
 	require.NoError(t, db.Create(damaged).Error)
 
 	// Worker 上报 STOPPED：损毁态必须保留。
-	stream := newHeartbeatTestStream(ctxWithHeartbeatSecret("node-secret-ok"), &workerpb.HeartbeatRequest{
+	stream := newHeartbeatTestStream(ctxWithHeartbeatIdentity(node), &workerpb.HeartbeatRequest{
 		NodeUuid:  node.UUID,
 		Instances: []*workerpb.InstanceState{{InstanceUuid: damaged.UUID, State: "STOPPED"}},
 	})
@@ -166,7 +169,7 @@ func TestHeartbeat_KeepsDamagedOnStoppedReport(t *testing.T) {
 	require.Equal(t, model.InstanceStatusDamaged, fromDB.Status, "心跳上报 STOPPED 不得降级 DAMAGED")
 
 	// Worker 上报 RUNNING（进程确实活着）：允许覆盖损毁态，以 Worker 实况为准。
-	stream2 := newHeartbeatTestStream(ctxWithHeartbeatSecret("node-secret-ok"), &workerpb.HeartbeatRequest{
+	stream2 := newHeartbeatTestStream(ctxWithHeartbeatIdentity(node), &workerpb.HeartbeatRequest{
 		NodeUuid:  node.UUID,
 		Instances: []*workerpb.InstanceState{{InstanceUuid: damaged.UUID, State: "RUNNING"}},
 	})
@@ -175,21 +178,22 @@ func TestHeartbeat_KeepsDamagedOnStoppedReport(t *testing.T) {
 	require.Equal(t, model.InstanceStatusRunning, fromDB.Status, "运行类上报应照常同步")
 }
 
-// TestHeartbeat_WrongSecretRejected 覆盖：错误 node-secret 的心跳必须拒绝，且不得更新节点状态。
-func TestHeartbeat_WrongSecretRejected(t *testing.T) {
+// TestHeartbeat_UnauthenticatedStreamRejected 未通过拦截器认证的流（无节点身份上下文）一律 Unauthenticated，
+// 且不得更新节点状态。错误的 node-secret 由 StreamNodeAuthInterceptor 在入口拦下（PermissionDenied，见 node_auth_test.go）。
+func TestHeartbeat_UnauthenticatedStreamRejected(t *testing.T) {
 	h, db := newHeartbeatHandler(t)
 	oldHeartbeat := time.Now().Add(-2 * time.Minute)
 	node := seedHeartbeatNode(t, db, model.NodeStatusOffline, oldHeartbeat)
 
-	stream := newHeartbeatTestStream(ctxWithHeartbeatSecret("wrong-secret"), &workerpb.HeartbeatRequest{
+	stream := newHeartbeatTestStream(context.Background(), &workerpb.HeartbeatRequest{
 		NodeUuid: node.UUID,
 		CpuUsage: 0.99,
 	})
 
 	err := h.Heartbeat(stream)
 	require.Error(t, err)
-	require.Equal(t, codes.PermissionDenied, status.Code(err))
-	require.Empty(t, stream.sent, "鉴权失败不得返回成功响应")
+	require.Equal(t, codes.Unauthenticated, status.Code(err))
+	require.Empty(t, stream.sent, "未认证流不得返回成功响应")
 
 	var fromDB model.Node
 	require.NoError(t, db.Where("uuid = ?", node.UUID).First(&fromDB).Error)
@@ -230,7 +234,7 @@ func TestHeartbeat_BindsStreamToFirstAuthenticatedUUID(t *testing.T) {
 	}
 	require.NoError(t, db.Create(second).Error)
 
-	stream := newHeartbeatTestStream(ctxWithHeartbeatSecret("node-secret-ok"),
+	stream := newHeartbeatTestStream(ctxWithHeartbeatIdentity(first),
 		&workerpb.HeartbeatRequest{NodeUuid: first.UUID, CpuUsage: 0.2},
 		&workerpb.HeartbeatRequest{NodeUuid: second.UUID, CpuUsage: 0.9},
 	)
@@ -288,7 +292,7 @@ func TestHeartbeat_InvokesOrphanReverseReconcile(t *testing.T) {
 	spy := &orphanObserveSpy{}
 	h.SetOrphanRuntimeIngester(spy)
 
-	stream := newHeartbeatTestStream(ctxWithHeartbeatSecret("node-secret-ok"), &workerpb.HeartbeatRequest{
+	stream := newHeartbeatTestStream(ctxWithHeartbeatIdentity(node), &workerpb.HeartbeatRequest{
 		NodeUuid: node.UUID,
 		Instances: []*workerpb.InstanceState{
 			{InstanceUuid: "ghost", State: "RUNNING", Pid: 99},
@@ -301,7 +305,7 @@ func TestHeartbeat_InvokesOrphanReverseReconcile(t *testing.T) {
 	// 未注入：旧行为不崩（同一测试用独立 handler，避免与固定 node UUID 冲突）。
 	h2, db2 := newHeartbeatHandlerWithoutSharedName(t)
 	n2 := seedHeartbeatNode(t, db2, model.NodeStatusOnline, time.Now())
-	stream2 := newHeartbeatTestStream(ctxWithHeartbeatSecret("node-secret-ok"), &workerpb.HeartbeatRequest{
+	stream2 := newHeartbeatTestStream(ctxWithHeartbeatIdentity(n2), &workerpb.HeartbeatRequest{
 		NodeUuid: n2.UUID,
 	})
 	require.True(t, errors.Is(h2.Heartbeat(stream2), io.EOF))
@@ -325,20 +329,55 @@ func TestHeartbeat_CPUWindowPreservesUnknownAndAcceptsMeasuredZero(t *testing.T)
 
 	// Current workers leave every CPU component empty when their sampling window
 	// is invalid. Missing CPU must not overwrite a known value with fabricated zero.
-	stream := newHeartbeatTestStream(ctxWithHeartbeatSecret(node.Secret), &workerpb.HeartbeatRequest{NodeUuid: node.UUID})
+	stream := newHeartbeatTestStream(ctxWithHeartbeatIdentity(node), &workerpb.HeartbeatRequest{NodeUuid: node.UUID})
 	require.ErrorIs(t, h.Heartbeat(stream), io.EOF)
 	require.NoError(t, db.First(&node, node.ID).Error)
 	require.InDelta(t, 0.4, node.CPUUsage, 1e-6)
 
 	// A valid idle-only window is a measured zero, not missing data.
-	stream = newHeartbeatTestStream(ctxWithHeartbeatSecret(node.Secret), &workerpb.HeartbeatRequest{NodeUuid: node.UUID, CpuIdle: 1})
+	stream = newHeartbeatTestStream(ctxWithHeartbeatIdentity(node), &workerpb.HeartbeatRequest{NodeUuid: node.UUID, CpuIdle: 1})
 	require.ErrorIs(t, h.Heartbeat(stream), io.EOF)
 	require.NoError(t, db.First(&node, node.ID).Error)
 	require.Zero(t, node.CPUUsage)
 
 	// Legacy workers can still report a positive scalar without the breakdown.
-	stream = newHeartbeatTestStream(ctxWithHeartbeatSecret(node.Secret), &workerpb.HeartbeatRequest{NodeUuid: node.UUID, CpuUsage: 0.2})
+	stream = newHeartbeatTestStream(ctxWithHeartbeatIdentity(node), &workerpb.HeartbeatRequest{NodeUuid: node.UUID, CpuUsage: 0.2})
 	require.ErrorIs(t, h.Heartbeat(stream), io.EOF)
 	require.NoError(t, db.First(&node, node.ID).Error)
 	require.InDelta(t, 0.2, node.CPUUsage, 1e-6)
+}
+
+// TestHeartbeat_LegacyWorkerSecretOnlyMetadata 老 Worker 心跳兼容：metadata 只带 node-secret，
+// node-uuid 在首条消息体里——handler 仍按「首条消息 uuid + metadata secret」核验并绑定整条流。
+func TestHeartbeat_LegacyWorkerSecretOnlyMetadata(t *testing.T) {
+	h, db := newHeartbeatHandler(t)
+	node := seedHeartbeatNode(t, db, model.NodeStatusOffline, time.Now().Add(-time.Minute))
+
+	legacyCtx := metadata.NewIncomingContext(context.Background(), metadata.New(map[string]string{
+		nodeSecretHeader: "node-secret-ok",
+	}))
+	stream := newHeartbeatTestStream(legacyCtx, &workerpb.HeartbeatRequest{NodeUuid: node.UUID, CpuUsage: 0.33})
+	err := h.Heartbeat(stream)
+	require.True(t, errors.Is(err, io.EOF), "legacy 心跳应正常处理并以 EOF 退出")
+	require.Len(t, stream.sent, 1)
+
+	var fromDB model.Node
+	require.NoError(t, db.Where("uuid = ?", node.UUID).First(&fromDB).Error)
+	require.Equal(t, model.NodeStatusOnline, fromDB.Status)
+	require.InDelta(t, 0.33, fromDB.CPUUsage, 0.001)
+
+	// legacy 流内切换节点身份：仍受绑定约束。
+	second := &model.Node{UUID: "node-legacy-second", Name: "s2", Secret: "s2", Status: model.NodeStatusOffline}
+	require.NoError(t, db.Create(second).Error)
+	stream2 := newHeartbeatTestStream(legacyCtx,
+		&workerpb.HeartbeatRequest{NodeUuid: node.UUID},
+		&workerpb.HeartbeatRequest{NodeUuid: second.UUID})
+	require.Equal(t, codes.PermissionDenied, status.Code(h.Heartbeat(stream2)))
+
+	// legacy secret 不匹配：拒。
+	badCtx := metadata.NewIncomingContext(context.Background(), metadata.New(map[string]string{
+		nodeSecretHeader: "wrong-secret",
+	}))
+	require.Equal(t, codes.PermissionDenied, status.Code(h.Heartbeat(newHeartbeatTestStream(badCtx,
+		&workerpb.HeartbeatRequest{NodeUuid: node.UUID}))))
 }

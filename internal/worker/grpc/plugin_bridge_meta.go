@@ -68,17 +68,26 @@ func (s *Server) probeRoundTrip(instanceUUID, action, payloadJSON string, timeou
 	if s.bridge == nil {
 		return ws.CommandResult{}, false, errProbeBridgeDisabled
 	}
-	if !s.bridge.IsConnected(instanceUUID) {
+	session, ok := s.bridge.CommandSession(instanceUUID)
+	if !ok {
 		return ws.CommandResult{}, false, errProbeNotConnected
 	}
+	return probeSessionRoundTrip(session, action, payloadJSON, timeout)
+}
+
+func probeSessionRoundTrip(session ws.ProbeCommandSession, action, payloadJSON string, timeout time.Duration) (ws.CommandResult, bool, error) {
 	requestID := uuid.NewString()
+	if action == "mcp" {
+		// 供桥识别仅投递本机等待者的只读回执，迟到的结果也不得作为原始事件上送。
+		requestID = ws.ProbeReadRequestPrefix + requestID
+	}
 	frame := pluginCommandFrame(&workerpb.PluginCommand{
 		Domain:      probeCoreDomain,
 		Action:      action,
 		PayloadJson: payloadJSON,
 		RequestId:   requestID,
 	})
-	res, err := s.bridge.SendCommandAndWait(instanceUUID, requestID, frame, timeout)
+	res, err := session.SendCommandAndWait(requestID, frame, timeout)
 	if err != nil {
 		if errors.Is(err, ws.ErrBridgeNotConnected) {
 			return ws.CommandResult{}, false, errProbeNotConnected

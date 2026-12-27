@@ -76,7 +76,7 @@ func TestHeartbeat_DeliversWSTokenSecret(t *testing.T) {
 	h.SetWSTokenSecret("cp-ws-secret")
 	node := seedHeartbeatNode(t, db, model.NodeStatusOffline, time.Now().Add(-time.Minute))
 
-	stream := newHeartbeatTestStream(ctxWithHeartbeatSecret("node-secret-ok"),
+	stream := newHeartbeatTestStream(ctxWithHeartbeatIdentity(node),
 		&workerpb.HeartbeatRequest{NodeUuid: node.UUID})
 
 	err := h.Heartbeat(stream)
@@ -85,13 +85,13 @@ func TestHeartbeat_DeliversWSTokenSecret(t *testing.T) {
 	require.Equal(t, "cp-ws-secret", stream.sent[0].WsTokenSecret)
 }
 
-// TestHeartbeat_MissingSecretDoesNotDeliverWSTokenSecret 匿名心跳在读取请求前即被拒绝。
+// TestHeartbeat_MissingSecretDoesNotDeliverWSTokenSecret 未认证心跳（无节点身份上下文）在读取请求前即被拒绝。
 func TestHeartbeat_MissingSecretDoesNotDeliverWSTokenSecret(t *testing.T) {
 	h, db := newHeartbeatHandler(t)
 	h.SetWSTokenSecret("cp-ws-secret")
 	node := seedHeartbeatNode(t, db, model.NodeStatusOffline, time.Now().Add(-time.Minute))
 
-	// 不带 node-secret metadata 的流（匿名/旧版）不得进入心跳处理。
+	// 未经 StreamNodeAuthInterceptor 认证的流（无身份上下文）不得进入心跳处理。
 	stream := newHeartbeatTestStream(context.Background(), &workerpb.HeartbeatRequest{NodeUuid: node.UUID})
 
 	err := h.Heartbeat(stream)
@@ -104,7 +104,7 @@ func TestHeartbeat_NoWSTokenSecret_WhenUnset(t *testing.T) {
 	h, db := newHeartbeatHandler(t)
 	node := seedHeartbeatNode(t, db, model.NodeStatusOffline, time.Now().Add(-time.Minute))
 
-	stream := newHeartbeatTestStream(ctxWithHeartbeatSecret("node-secret-ok"),
+	stream := newHeartbeatTestStream(ctxWithHeartbeatIdentity(node),
 		&workerpb.HeartbeatRequest{NodeUuid: node.UUID})
 
 	err := h.Heartbeat(stream)

@@ -1,7 +1,9 @@
-// 视图已回迁应用侧（迁包已撤销）；本层只做目录查询与四个写动作（含提示文案）的接线。
+// 视图已回迁应用侧（迁包已撤销）；本层只做目录查询与五个写动作（含提示文案）的接线。
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
-import { useCacheServerProbeVersion, useServerProbeCatalog, useSetGlobalProbeVersion, useSyncServerProbeSource, useUploadServerProbeVersion } from '@/api/artifactVersions'
+import { useBootstrapServerProbe, useCacheServerProbeVersion, useServerProbeCatalog, useSetGlobalProbeVersion, useSyncServerProbeSource, useUploadServerProbeVersion } from '@/api/artifactVersions'
+import type { ServerProbeBootstrapResult } from '@/api/artifactVersions'
 import { ArtifactVersionsPageView } from '@/components/views/artifacts/ArtifactVersionsPageView'
 
 /** 从 mutation 错误里取后端消息，缺省回落到兜底文案。 */
@@ -23,6 +25,9 @@ export default function ArtifactVersionsPage() {
   const upload = useUploadServerProbeVersion()
   const cache = useCacheServerProbeVersion()
   const setDefault = useSetGlobalProbeVersion()
+  const bootstrap = useBootstrapServerProbe()
+  // 最近一次准备结果：面板据此显示版本来源与「还缺公共基址/插件桥」的提示。
+  const [bootstrapResult, setBootstrapResult] = useState<ServerProbeBootstrapResult | null>(null)
 
   return (
     <ArtifactVersionsPageView
@@ -33,6 +38,17 @@ export default function ArtifactVersionsPage() {
       uploadPending={upload.isPending}
       cachePending={cache.isPending}
       defaultPending={setDefault.isPending}
+      bootstrapPending={bootstrap.isPending}
+      bootstrapResult={bootstrapResult}
+      onBootstrap={() => {
+        bootstrap.mutate(undefined, {
+          onSuccess: (result) => {
+            setBootstrapResult(result)
+            toast.success(t('artifactVersions.bootstrapSucceeded', { version: result.version }))
+          },
+          onError: (error) => toast.error(errMessage(error, t('artifactVersions.actionFailed'))),
+        })
+      }}
       onSync={(sourceId) => {
         sync.mutate(sourceId, {
           onSuccess: (result) => toast.success(t('artifactVersions.synced', { count: result.created })),

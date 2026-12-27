@@ -1,0 +1,31 @@
+syntax = "proto3";
+
+package worker;
+
+option go_package = "github.com/wcpe/JianManager/proto/workerpb";
+
+// 仅在既有节点反向隧道注册，不向节点提供对象存储地址或凭据。
+service ArtifactCacheService {
+  // 首帧只含版本元数据，其余帧为内容；流正常结束且校验通过才发布缓存。
+  rpc Store(stream ArtifactCacheChunk) returns (ArtifactCacheReceipt);
+}
+
+message ArtifactCacheHeader {
+  string type = 1;
+  string package_key = 2;
+  string version = 3;
+  string sha256 = 4;
+  int64 size = 5;
+}
+
+message ArtifactCacheChunk {
+  oneof part {
+    ArtifactCacheHeader header = 1;
+    bytes data = 2;
+  }
+}
+
+message ArtifactCacheReceipt {
+  string sha256 = 1;
+  int64 size = 2;
+}

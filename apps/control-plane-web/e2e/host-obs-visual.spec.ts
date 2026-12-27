@@ -1,3 +1,4 @@
+import { resolve } from 'node:path'
 import { test, expect, type Page } from '@playwright/test'
 import { login } from './helpers'
 
@@ -20,25 +21,21 @@ import { login } from './helpers'
 
 const SHOT_DIR = 'test-results/host-obs'
 
-/** 
- * 打开**经典**首页（三个资源球所在页），等外壳与页面就绪。
+/**
+ * 打开平台总览（三个资源球所在页），等外壳与页面就绪。
  *
- * 【为何必须带 `?home=classic`】自§9.1 起，`/` 默认渲染 **AI 首页**；
- * 经典仪表盘（就是带三个资源球与归因浮层的那个）需显式参数进入。
- * 不带参数等 `[data-page="overview"]` 会永远超时——这一步踩过一次。
+ * `/` 固定渲染总览面板（AI 助手已移至独立路由 `/assistant`），
+ * 不再需要 `?home=classic` 这类模式参数。
  */
 async function openOverview(page: Page): Promise<void> {
-  await page.goto('/?home=classic')
+  await page.goto('/')
   await expect(page.locator('[data-slot="console-shell"]'), '控制台外壳就绪').toBeVisible({ timeout: 30_000 })
-  await expect(page.locator('[data-page="overview"]'), '经典首页就绪').toBeVisible({ timeout: 30_000 })
+  await expect(page.locator('[data-page="overview"]'), '总览就绪').toBeVisible({ timeout: 30_000 })
 }
 
-/** 点开某个资源球的归因浮层（负载球最能看到全部四处）。 */
-async function openAttributionPopover(page: Page, label: string): Promise<void> {
-  const trigger = page.getByRole('button', { name: new RegExp(`资源归因|${label}`) }).first()
-  await expect(trigger, `${label} 归因触发器可见`).toBeVisible({ timeout: 20_000 })
-  await trigger.click()
-  await expect(page.getByText('负载三档'), '归因浮层已展开').toBeVisible({ timeout: 20_000 })
+/** 侧栏实例按钮的名称也包含 CPU 读数，只在总览中匹配完整的资源球名称。 */
+function cpuAttributionTrigger(page: Page) {
+  return page.locator('[data-page="overview"]').getByRole('button', { name: '总 CPU 资源归因', exact: true })
 }
 
 test.describe('主机级观测版式取证（真浏览器）', () => {
@@ -49,61 +46,86 @@ test.describe('主机级观测版式取证（真浏览器）', () => {
 
   test('四处新版式全部渲染并逐块截图', async ({ page }) => {
     await openOverview(page)
-    await openAttributionPopover(page, 'CPU')
+    const trigger = cpuAttributionTrigger(page)
+    await trigger.hover()
+    await expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    // 浮层经 Portal 挂载在总览之外，侧栏悬浮卡也可能同时存在。
+    const popover = page.getByTestId('overview-resource-attribution')
+    await expect(popover).toBeVisible()
 
     // ── ① 负载三档 ──
-    await expect(page.getByText('负载三档'), '① 负载三档标题').toBeVisible()
+    await expect(popover.getByText('负载三档'), '① 负载三档标题').toBeVisible()
     // 三档都必须在：只显示 1m 等于没修。
     // 用 aria-label + `exact: true` 定位：
     // - 文案正则 `/5m /` 会同时命中 `15m `（子串）；
     // - `getByLabel` 默认也是**子串匹配**，`5 分钟负载` 会命中 `15 分钟负载`。
     // 两个坑都踩过，必须 exact。
-    const popover = page.locator('[data-radix-popper-content-wrapper]').first()
     await expect(popover.getByLabel('1 分钟负载', { exact: true }), '① 1m 读数').toBeVisible()
     await expect(popover.getByLabel('5 分钟负载', { exact: true }), '① 5m 读数').toBeVisible()
     await expect(popover.getByLabel('15 分钟负载', { exact: true }), '① 15m 读数').toBeVisible()
     await page.screenshot({ path: `${SHOT_DIR}/01-load-tiers.png`, fullPage: false })
 
     // ── ② CPU 构成 ──
-    await expect(page.getByText('CPU 构成'), '② CPU 构成标题').toBeVisible()
-    await expect(page.getByText('用户态'), '② 用户态一行').toBeVisible()
-    await expect(page.getByText('内核态'), '② 内核态一行').toBeVisible()
+    await expect(popover.getByText('CPU 构成'), '② CPU 构成标题').toBeVisible()
+    await expect(popover.getByText('用户态'), '② 用户态一行').toBeVisible()
+    await expect(popover.getByText('内核态'), '② 内核态一行').toBeVisible()
     // iowait 是这套版式存在的核心理由：必须有
-    await expect(page.getByText(/iowait|IO 等待/), '② iowait 一行').toBeVisible()
+    await expect(popover.getByText(/iowait|IO 等待/), '② iowait 一行').toBeVisible()
     await page.screenshot({ path: `${SHOT_DIR}/02-cpu-breakdown.png`, fullPage: false })
 
     // ── ③ 分挂载点磁盘 ──
-    await expect(page.getByText('分挂载点磁盘'), '③ 分挂载点磁盘标题').toBeVisible()
-    await expect(page.getByText('/var'), '③ /var 挂载点').toBeVisible()
+    await expect(popover.getByText('分挂载点磁盘'), '③ 分挂载点磁盘标题').toBeVisible()
+    await expect(popover.getByText('/var', { exact: true }), '③ /var 挂载点').toBeVisible()
     await page.screenshot({ path: `${SHOT_DIR}/03-mounts.png`, fullPage: false })
 
     // ── ④ 整机 Top 进程 + 进程数 ──
-    await expect(page.getByText('整机 Top 进程'), '④ 整机 Top 进程标题').toBeVisible()
+    await expect(popover.getByText('整机 Top 进程'), '④ 整机 Top 进程标题').toBeVisible()
     // 与「Top 受管进程」必须是两个不同标题（口径不同的证据）
-    await expect(page.getByText(/Top 受管进程/), '④ 受管 Top 与整机 Top 可区分').toBeVisible()
-    await expect(page.getByText(/进程数/), '④ 进程数一行').toBeVisible()
+    await expect(popover.getByText(/Top 受管进程/), '④ 受管 Top 与整机 Top 可区分').toBeVisible()
+    await expect(popover.getByText(/进程数/), '④ 进程数一行').toBeVisible()
     await page.screenshot({ path: `${SHOT_DIR}/04-host-top-processes.png`, fullPage: false })
 
     // 整张浮层完整版（交付主图）
     await page.screenshot({ path: `${SHOT_DIR}/00-all-four-blocks.png`, fullPage: false })
   })
 
-  test.skip('无主机级数据时四处版式整体不占位（老 Worker 兼容）', async ({ page }) => {
-    /* 
-      【为何 skip：技术上做不到，且已有更合适的归属】
-      这条断言本身很重要（老 Worker 不报主机级字段时不能渲染四个空壳），但它**已在
-      dom 层被完整覆盖**：`OverviewHostObs.dom.test.tsx` 第 55 行
-      「未上报时四处新版式都不渲染（不占位）」直接用构造数据断言四个标题全部为 null，
-      那比经过整条链路的 e2e 更精确也更稳定。
+  test('键盘打开和关闭 CPU 归因时，按钮状态与浮层保持同步', async ({ page }) => {
+    await openOverview(page)
+    const trigger = cpuAttributionTrigger(page)
+    const popover = page.getByTestId('overview-resource-attribution')
+    await trigger.press('Enter')
+    await expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    await expect(popover.getByText('CPU 构成')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    await expect(popover).toBeHidden()
+  })
 
-      在 e2e 里重做这件事的技术障碍：mock 是 **MSW Service Worker**
-      （`startMockWorker()`，见 main.tsx 注释），请求在 SW 线程里被拦截，
-      `page.route()` **拦不到**——本用例首版就是因此失败（四个标题仍存在）。
-      要绕过得先 unregister SW 再自己重建 mock，成本远大于它带来的额外价值。
-
-      保留这个 skip 而非删掉，是为了把「为什么不在这里做」写清楚，
-      避免以后有人以为是漏写而不停重试。
-    */
-    await page.goto('/?home=classic')
+  test('老 Worker 只显示受管资源，不为未上报的主机数据占位', async ({ page }) => {
+    await openOverview(page)
+    // 归因在首次展开时按需读取。通过页面使用的模拟路由注入旧版响应，避免与 Service Worker 争抢请求。
+    const modulePath = resolve(process.cwd(), '../../packages/devmock/src/inject.ts').replaceAll('\\', '/')
+    await page.evaluate(async (path) => {
+      const { mockInject } = await import(path)
+      mockInject('get', '/metrics/resource-attribution', {
+        kind: 'status',
+        status: 200,
+        body: {
+          sampledAt: new Date().toISOString(),
+          freshness: 'fresh',
+          nodes: [{ nodeId: 1, nodeUuid: 'legacy', name: '旧版节点', status: 'fresh', cpuPct: 25 }],
+          topInstances: [],
+          topProcesses: [],
+        },
+      })
+    }, `/@fs/${modulePath.replace(/^\//, '')}`)
+    await cpuAttributionTrigger(page).hover()
+    const popover = page.getByTestId('overview-resource-attribution')
+    await expect(popover.getByRole('link', { name: /旧版节点/ })).toBeVisible()
+    await expect(popover.getByText('Top 受管进程', { exact: true })).toBeVisible()
+    for (const title of ['负载三档', 'CPU 构成', '分挂载点磁盘', '整机 Top 进程']) {
+      await expect(popover.getByText(title, { exact: true })).toHaveCount(0)
+    }
+    await expect(popover.getByText(/进程数/)).toHaveCount(0)
   })
 })

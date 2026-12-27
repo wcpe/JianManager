@@ -29,7 +29,7 @@ func TestWorkerProto_FleetContractFrozen(t *testing.T) {
 		"bot_uuid", "instance_uuid", "session_uuid", "generation", "desired_state",
 		"config_hash", "name", "host", "port", "username", "version", "auth",
 		"cohort_key", "scenario_json", "resume_step_id", "connect_not_before_unix_ms",
-		"correlation_seed",
+		"correlation_seed", "target", "disable_physics",
 	})
 	assertMessageFields(t, file, "BotRuntimeSnapshot", []string{
 		"bot_uuid", "session_uuid", "generation", "config_hash", "worker_epoch",

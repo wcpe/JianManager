@@ -115,8 +115,7 @@ go test -race ./...          # 竞态检测
 go test -cover ./...         # 覆盖率
 
 # TypeScript
-cd web && npm test
-cd bot-worker && npm test
+pnpm --filter control-plane-web test
 ```
 
 ## 质量门禁

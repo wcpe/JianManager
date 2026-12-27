@@ -73,6 +73,9 @@ type FileVersionDiff struct {
 // 读到则将旧内容落库为一个版本。超过 MaxSizeBytes 的文件跳过快照。
 // 该方法只负责快照，真正的写入仍由调用方（FileService）执行，从而无需新增 proto。
 func (s *FileVersionService) SnapshotBeforeWrite(instanceID uint, filePath string, authorID uint) error {
+	if err := validateVersionPath(filePath); err != nil {
+		return err
+	}
 	inst, client, err := s.client(instanceID)
 	if err != nil {
 		return err
@@ -94,6 +97,12 @@ func (s *FileVersionService) SnapshotBeforeWrite(instanceID uint, filePath strin
 // Rollback 回滚到指定版本：先对当前文件做改前快照，再经 gRPC 把旧内容写回（验收 3）。
 // 返回写回后新生成的版本 ID。
 func (s *FileVersionService) Rollback(instanceID uint, filePath string, versionID uint, authorID uint) (uint, error) {
+	if err := validateVersionPath(filePath); err != nil {
+		return 0, err
+	}
+	if err := CheckManagedFileWrite(s.db, instanceID, filePath); err != nil {
+		return 0, err
+	}
 	var ver model.FileVersion
 	if err := s.db.Where("id = ? AND instance_id = ? AND file_path = ?", versionID, instanceID, filePath).First(&ver).Error; err != nil {
 		return 0, fmt.Errorf("版本 #%d 不存在: %w", versionID, err)
@@ -131,6 +140,9 @@ func (s *FileVersionService) Rollback(instanceID uint, filePath string, versionI
 
 // Versions 返回某文件的版本列表（按 ID 倒序，最新在前）。
 func (s *FileVersionService) Versions(instanceID uint, filePath string) ([]FileVersion, error) {
+	if err := validateVersionPath(filePath); err != nil {
+		return nil, err
+	}
 	var rows []model.FileVersion
 	if err := s.db.Where("instance_id = ? AND file_path = ?", instanceID, filePath).
 		Order("id DESC").Find(&rows).Error; err != nil {
@@ -153,6 +165,9 @@ func (s *FileVersionService) Versions(instanceID uint, filePath string) ([]FileV
 // Diff 返回 fromID 与 toID 之间的 unified diff（复用配置版本的 unifiedDiff 实现）。
 // toID=0 表示与当前文件内容比较（经 gRPC 读取）。任一侧为二进制时返回 Binary=true。
 func (s *FileVersionService) Diff(instanceID uint, filePath string, fromID, toID uint) (*FileVersionDiff, error) {
+	if err := validateVersionPath(filePath); err != nil {
+		return nil, err
+	}
 	var fromVer model.FileVersion
 	if err := s.db.Where("id = ? AND instance_id = ? AND file_path = ?", fromID, instanceID, filePath).First(&fromVer).Error; err != nil {
 		return nil, fmt.Errorf("源版本 #%d 不存在: %w", fromID, err)
@@ -194,6 +209,16 @@ func (s *FileVersionService) Diff(instanceID uint, filePath string, fromID, toID
 		return nil, err
 	}
 	return &FileVersionDiff{FromVersionID: fromID, ToVersionID: toID, UnifiedDiff: unified}, nil
+}
+
+func validateVersionPath(filePath string) error {
+	if err := validatePath(filePath); err != nil {
+		return err
+	}
+	if isTrashPath(filePath) {
+		return fmt.Errorf("回收站目录不可直接访问")
+	}
+	return nil
 }
 
 // saveVersion 落库一条版本并按保留策略裁剪旧版本。content 为原始字节，存库前 base64 编码。

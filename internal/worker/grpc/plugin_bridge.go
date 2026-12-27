@@ -197,11 +197,8 @@ const pluginCommandTimeout = 5 * time.Second
 // wait=true：同步等待探针执行回执 command_result（踢/封/解封/白名单/在线列表），把成功/输出/错误返回；
 // wait=false：即发即忘（仅校验已下发）。实例无活动探针会话时返回 success=false 且 error 说明未连接，
 // 让 CP 聚合多后端时不因单点失败中断、并向前端展示优雅降级（取代退役的 RCON 路径）。
-func (s *Server) SendPluginCommand(_ context.Context, req *workerpb.SendPluginCommandRequest) (*workerpb.SendPluginCommandResponse, error) {
-	requestID := ""
-	if req.Command != nil {
-		requestID = req.Command.RequestId
-	}
+func (s *Server) SendPluginCommand(ctx context.Context, req *workerpb.SendPluginCommandRequest) (*workerpb.SendPluginCommandResponse, error) {
+	requestID := req.Command.GetRequestId()
 	if s.bridge == nil {
 		return &workerpb.SendPluginCommandResponse{Success: false, Error: "本节点未启用插件桥", RequestId: requestID, Outcome: "transport"}, nil
 	}
@@ -218,8 +215,25 @@ func (s *Server) SendPluginCommand(_ context.Context, req *workerpb.SendPluginCo
 		return &workerpb.SendPluginCommandResponse{Success: true, RequestId: requestID}, nil
 	}
 
-	// 同步往返：下发并等 command_result（按 request_id 关联）。
-	res, err := s.bridge.SendCommandAndWait(req.InstanceUuid, requestID, payload, pluginCommandTimeout)
+	bridgeID, timeout := requestID, pluginCommandTimeout
+	if req.Command.GetDomain() == probeCoreDomain && req.Command.GetAction() == "mcp" {
+		if deadline, ok := ctx.Deadline(); ok {
+			if remaining := time.Until(deadline); remaining < timeout {
+				timeout = remaining
+			}
+		}
+		if timeout <= 0 || ctx.Err() != nil {
+			err := ws.ErrBridgeCommandTimeout
+			if ctx.Err() == context.Canceled {
+				err = context.Canceled
+			}
+			return &workerpb.SendPluginCommandResponse{Error: err.Error(), RequestId: requestID, Outcome: "transport"}, nil
+		}
+		// 仅替换桥帧的关联号：重试时旧回执既不能命中新等待者，也不能进入普通事件流。
+		bridgeID = ws.ProbeReadRequestPrefix + uuid.NewString()
+		payload["requestId"] = bridgeID
+	}
+	res, err := s.bridge.SendCommandAndWait(req.InstanceUuid, bridgeID, payload, timeout)
 	if err != nil {
 		// 未连接/超时：success=false + error，CP 据此优雅降级。
 		return &workerpb.SendPluginCommandResponse{Success: false, Error: err.Error(), RequestId: requestID, Outcome: "transport"}, nil

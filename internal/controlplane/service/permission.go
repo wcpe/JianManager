@@ -38,7 +38,7 @@ func (s *PermissionService) SeedSystemRoles() error {
 	seed := SystemRoleSeed()
 	for key, meta := range seed {
 		var role model.RoleTemplate
-		err := s.db.Where("key = ?", key).First(&role).Error
+		err := s.db.Where("role_templates.key = ?", key).First(&role).Error
 		if err != nil {
 			if err != gorm.ErrRecordNotFound {
 				return fmt.Errorf("查询角色模板 %s: %w", key, err)

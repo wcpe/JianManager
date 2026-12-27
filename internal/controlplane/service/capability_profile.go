@@ -14,7 +14,7 @@ var universalFallback = model.InstanceCapabilityProfile{
 	Type:         "",
 	Role:         "",
 	MCSemantics:  false,
-	Capabilities: []model.Capability{model.CapOverview, model.CapTerminal, model.CapFiles, model.CapBackup},
+	Capabilities: []model.Capability{model.CapOverview, model.CapTerminal, model.CapFiles, model.CapSettings, model.CapBackup},
 }
 
 // capabilityRegistry 代码内描述符注册表（不入 DB）：
@@ -28,7 +28,10 @@ var capabilityRegistry = map[profileKey]model.InstanceCapabilityProfile{
 		MCSemantics: true,
 		Capabilities: []model.Capability{
 			model.CapOverview, model.CapTerminal, model.CapFiles, model.CapPlugins,
-			model.CapMetrics, model.CapPlayers, model.CapBusiness, model.CapBot, model.CapBackup,
+			model.CapMetrics, model.CapPlayers, model.CapBusiness, model.CapBot,
+			// 进程/健康/配置页签：MC 后端同样是 java 进程，启动参数、端口探活与配置文件
+			// 都需要独立入口；数据源分别走节点运行态与直连端口/工作目录。
+			model.CapProcess, model.CapHealth, model.CapConfig, model.CapSettings, model.CapBackup,
 			// 动作级能力（不落 Tab）：仅后端子服可克隆（复制工作目录/配置）。
 			model.CapClone,
 		},
@@ -36,6 +39,8 @@ var capabilityRegistry = map[profileKey]model.InstanceCapabilityProfile{
 			model.CapMetrics: {model.SourceProbe, model.SourceDirect},
 			model.CapPlayers: {model.SourceProbe, model.SourceDirect},
 			model.CapProcess: {model.SourceNode},
+			model.CapHealth:  {model.SourceDirect},
+			model.CapConfig:  {model.SourceNode},
 		},
 	},
 	// BC 代理（BungeeCord/Waterfall/Velocity）：无世界/TPS，故无 metrics；自身运行指标走 process；
@@ -46,7 +51,7 @@ var capabilityRegistry = map[profileKey]model.InstanceCapabilityProfile{
 		MCSemantics: false,
 		Capabilities: []model.Capability{
 			model.CapOverview, model.CapTerminal, model.CapFiles, model.CapBCTopology,
-			model.CapPlayers, model.CapPlugins, model.CapProcess, model.CapHealth, model.CapConfig, model.CapBackup,
+			model.CapPlayers, model.CapPlugins, model.CapProcess, model.CapHealth, model.CapConfig, model.CapSettings, model.CapBackup,
 		},
 		Sources: map[model.Capability][]model.DataSource{
 			model.CapBCTopology: {model.SourceNode},
@@ -63,7 +68,7 @@ var capabilityRegistry = map[profileKey]model.InstanceCapabilityProfile{
 		MCSemantics: false,
 		Capabilities: []model.Capability{
 			model.CapOverview, model.CapTerminal, model.CapFiles,
-			model.CapProcess, model.CapHealth, model.CapConfig, model.CapBackup,
+			model.CapProcess, model.CapHealth, model.CapConfig, model.CapSettings, model.CapBackup,
 		},
 		Sources: map[model.Capability][]model.DataSource{
 			model.CapProcess: {model.SourceNode},
@@ -77,7 +82,7 @@ var capabilityRegistry = map[profileKey]model.InstanceCapabilityProfile{
 		MCSemantics: false,
 		Capabilities: []model.Capability{
 			model.CapOverview, model.CapTerminal, model.CapFiles,
-			model.CapProcess, model.CapHealth, model.CapConfig, model.CapBackup,
+			model.CapProcess, model.CapHealth, model.CapConfig, model.CapSettings, model.CapBackup,
 		},
 		Sources: map[model.Capability][]model.DataSource{
 			model.CapProcess: {model.SourceNode},

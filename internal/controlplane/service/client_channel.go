@@ -90,7 +90,7 @@ func (s *ClientChannelService) ListChannels() ([]ChannelSummary, error) {
 }
 
 // CreateChannel 创建分发频道（channelId 为 slug，全局唯一）。
-func (s *ClientChannelService) CreateChannel(channelID, name, description string) (*model.ClientChannel, error) {
+func (s *ClientChannelService) CreateChannel(channelID, name, description string, instanceIDs ...uint) (*model.ClientChannel, error) {
 	if !model.ValidChannelID(channelID) {
 		return nil, ErrInvalidChannelID
 	}
@@ -107,7 +107,11 @@ func (s *ClientChannelService) CreateChannel(channelID, name, description string
 		return nil, fmt.Errorf("查询频道失败: %w", err)
 	}
 
-	ch := &model.ClientChannel{ChannelID: channelID, Name: name, Description: description}
+	var instanceID uint
+	if len(instanceIDs) > 0 {
+		instanceID = instanceIDs[0]
+	}
+	ch := &model.ClientChannel{ChannelID: channelID, Name: name, Description: description, InstanceID: instanceID}
 	if err := s.db.Create(ch).Error; err != nil {
 		return nil, fmt.Errorf("创建频道失败: %w", err)
 	}

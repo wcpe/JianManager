@@ -10,9 +10,10 @@ import (
 
 // Client gRPC 客户端封装。
 type Client struct {
-	Conn     *grpc.ClientConn
-	Worker   workerpb.WorkerServiceClient
-	NodeUUID string
+	Conn          *grpc.ClientConn
+	Worker        workerpb.WorkerServiceClient
+	ArtifactCache workerpb.ArtifactCacheServiceClient
+	NodeUUID      string
 }
 
 // TunnelProvider 提供节点反向隧道通道；由 TunnelRegistry 实现。
@@ -65,7 +66,7 @@ func (p *ClientPool) Get(nodeUUID string) (*Client, bool) {
 	if tp != nil {
 		if ch, tunneled := tp.Channel(nodeUUID); tunneled {
 			// 隧道客户端按取即建（轻量封装，无底层 Conn 需管理）。
-			return &Client{Worker: workerpb.NewWorkerServiceClient(ch), NodeUUID: nodeUUID}, true
+			return &Client{Worker: workerpb.NewWorkerServiceClient(ch), ArtifactCache: workerpb.NewArtifactCacheServiceClient(ch), NodeUUID: nodeUUID}, true
 		}
 		return nil, false
 	}

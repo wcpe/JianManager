@@ -56,7 +56,7 @@ export interface LicenseDepEntry {
   author: string
   /** 依赖主页；仅 `https?://` 前缀渲染为可点链接。 */
   url: string
-  /** 来源：web/bot-worker 为 npm，go 为 go.mod，client-updater 为 Gradle。 */
+  /** 来源：web 为 npm，go 为 go.mod，client-updater 为 Gradle。 */
   scope: string
   /** 运行时依赖 vs 开发依赖（决定落在哪个分区表）。 */
   type: 'runtime' | 'dev'

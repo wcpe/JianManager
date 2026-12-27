@@ -12,21 +12,17 @@ import (
 
 // 本文件实现「重型任务的单在途互斥」（任务队列语义）。
 //
-// 【为什么需要它】JDK 一键安装、运行时（Node.js）安装、全局包安装这几个动作都是
-// **重型且互相踩踏**的：它们写同一个托管目录（<data>/opt/jdks、<data>/opt/runtimes），
+// 【为什么需要它】JDK 一键安装是节点级重型操作，必须防止同节点并发写托管目录，
 // 并发跑会争抢磁盘与网络，且失败时难以判断是谁踩了谁。此前只能靠前端防重（而且前端
 // 只能挡同一个浏览器 tab 的连点），换个 tab、换个人、直接调 API 都能绕过。
 //
 // 所以真正的闸门必须在 CP：**同一节点上，同一互斥组只能有一个非终态任务**。
 //
-// 互斥组（ExclusiveGroup）的划分原则是「写同一批资源」：
-//   - runtime_install：所有运行时安装（JDK 与 Node.js 共用一个组）
-//     —— 它们都写节点级托管运行时目录，且 Node.js 安装在极端情况下会动 PATH 邻近文件；
-//   - pkg_install：全局包安装（写 <data>/opt/runtimes/global/**），与运行时安装分开，
-//     因为它不动运行时二进制本身。若将来发现两者确实互相影响，把它们并进一组即可。
+// 互斥组（ExclusiveGroup）的划分原则是「写同一批资源」。JDK 任务保留
+// runtime_install 组名，以兼容已有任务记录。
 //
 // 【为什么不直接对 kind 做互斥】kind 是「这是什么任务」，不是「这是抢哪块资源」。
-// 两个不同 kind 完全可能抢同一块盘（jdk_install 与 runtime_install 就是）。
+// 两个不同 kind 未来也可能抢同一块盘，应继续按资源分组。
 
 // ErrTaskExclusiveBusy 表示同节点同互斥组已有非终态任务。
 var ErrTaskExclusiveBusy = errors.New("该节点已有同类任务在跑")
@@ -66,12 +62,9 @@ func (e *TaskExclusiveBusyError) Unwrap() error { return ErrTaskExclusiveBusy }
 // 新增重型任务时按同样标准判断：它写的是不是别人也在写的那块资源。
 func exclusiveGroupOf(kind string) string {
 	switch kind {
-	case model.TaskKindJDKInstall, model.TaskKindRuntimeInstall:
-		// 运行时安装共用一个组：都写节点级托管运行时目录。
+	case model.TaskKindJDKInstall:
+		// JDK 安装写节点级托管运行时目录。
 		return "runtime_install"
-	case model.TaskKindPkgInstall:
-		// 全局包安装写 <data>/opt/runtimes/global，与运行时二进制分离。
-		return "pkg_install"
 	default:
 		return ""
 	}
@@ -260,8 +253,6 @@ func (s *TaskService) AcquireExclusive(nodeID uint, kind, _ string) error {
 func kindsInGroup(group string) []string {
 	all := []string{
 		model.TaskKindJDKInstall,
-		model.TaskKindRuntimeInstall,
-		model.TaskKindPkgInstall,
 	}
 	out := make([]string, 0, len(all))
 	for _, k := range all {

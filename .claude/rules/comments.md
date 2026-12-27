@@ -49,7 +49,7 @@ interface InstanceTerminalPageProps {
 }
 ```
 
-## Bot Worker (Node.js)
+## Bot Worker (Go mcbot)
 
-- IPC 消息类型必须在 `ipc/types.ts` 中有 JSDoc 注释
-- 行为引擎的 Behavior 子类必须注释其触发条件和行为逻辑
+- 本机命令和事件必须在 `proto/botworker.proto` 中说明语义
+- 行为实现必须注释其触发条件和行为逻辑

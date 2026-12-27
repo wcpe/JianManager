@@ -78,11 +78,15 @@ func TestBotLoadProjection_ListFailuresAndEvents(t *testing.T) {
 	require.Equal(t, int64(2), fails.Total)
 	require.Len(t, fails.Items, 2)
 
-	// category filter
+	// category filter：动作目标找不到与命令超时都属于 scenario，不是 target 服务器崩溃
+	onlyScenario, err := svc.ListFailures(context.Background(), sess.ID, ListFailuresQuery{Page: 1, PageSize: 10, Category: "scenario"})
+	require.NoError(t, err)
+	require.Equal(t, int64(2), onlyScenario.Total)
+	require.Equal(t, "scenario", onlyScenario.Items[0].Category)
+
 	onlyTarget, err := svc.ListFailures(context.Background(), sess.ID, ListFailuresQuery{Page: 1, PageSize: 10, Category: "target"})
 	require.NoError(t, err)
-	require.Equal(t, int64(1), onlyTarget.Total)
-	require.Equal(t, "target", onlyTarget.Items[0].Category)
+	require.Equal(t, int64(0), onlyTarget.Total)
 
 	events, err := svc.ListEvents(context.Background(), sess.ID, ListEventsQuery{Page: 1, PageSize: 10})
 	require.NoError(t, err)

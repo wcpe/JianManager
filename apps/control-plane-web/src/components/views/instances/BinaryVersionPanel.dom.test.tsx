@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import i18n from 'i18next'
@@ -16,6 +16,14 @@ import { Role } from '@/lib/shared/danger'
  * 取消、X 关闭与确认三个按钮，按位置取会随 DialogContent 结构变化而错位。
  * 文案取自 zh.json 原值。
  */
+
+// Radix Select 在 jsdom 缺这几个 API（与 test/notification-ux.dom.test.tsx 同款 polyfill）。
+beforeAll(() => {
+  if (!Element.prototype.scrollIntoView) Element.prototype.scrollIntoView = () => {}
+  if (!Element.prototype.hasPointerCapture) Element.prototype.hasPointerCapture = () => false
+  if (!Element.prototype.setPointerCapture) Element.prototype.setPointerCapture = () => {}
+  if (!Element.prototype.releasePointerCapture) Element.prototype.releasePointerCapture = () => {}
+})
 const testI18n = i18n.createInstance()
 void testI18n.use(initReactI18next).init({
   lng: 'zh-CN',
@@ -40,6 +48,9 @@ void testI18n.use(initReactI18next).init({
           binaryVersionRollbackConfirmBody: '将回滚到 {{target}}。',
           binaryVersionLoadFailed: '读取二进制版本失败',
           binaryVersionUnbound: '该实例未登记版本绑定',
+          binaryVersionNotApplicableTitle: '当前实例不使用制品库版本管理',
+          binaryVersionNotApplicableBody: '这是 Minecraft Java 实例，版本由启动参数管理。',
+          binaryVersionOpenLaunch: '打开启动参数',
           binaryVersionNoLibrary: '该来源没有制品库版本',
           binaryVersionDrift: '检测到版本漂移',
           binaryVersionDiskChecked: '已核对磁盘文件摘要',
@@ -99,9 +110,44 @@ describe('BinaryVersionPanel', () => {
     expect(screen.getByTestId('binary-version-disk-checked')).toBeInTheDocument()
   })
 
-  it('未绑定版本时给出说明而非空壳', () => {
+  it('跳过原因与校验文案互斥且单行截断', () => {
+    renderPanel({
+      view: {
+        ...view,
+        diskCheckSkippedReason: '工作目录中的 beacon-1.1.0-linux-amd64 超过 32 MiB，本次未做磁盘内容比对',
+      },
+    })
+    // 跳过即未比对：已校验文案不得并列出现（字面自相矛盾），跳过行独占且带截断。
+    expect(screen.queryByTestId('binary-version-disk-checked')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('binary-version-disk-unchecked')).not.toBeInTheDocument()
+    const skipped = screen.getByTestId('binary-version-disk-skipped')
+    expect(skipped.className).toContain('truncate')
+    expect(skipped).toHaveAttribute('title', expect.stringContaining('超过 32 MiB'))
+  })
+
+  it('未绑定版本时给出说明而非空壳，永久禁用的操作行整行省略', () => {
     renderPanel({ view: { ...view, bound: false, note: '该实例未登记版本绑定' } })
     expect(screen.getByTestId('binary-version-unbound')).toHaveTextContent('该实例未登记版本绑定')
+    // 密度治理：未绑定实例升级/回滚/选版本永远不可用，整行禁用控件不渲染。
+    expect(screen.queryByRole('button', { name: '升级' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '回滚上一版本' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('combobox', { name: '目标版本' })).not.toBeInTheDocument()
+  })
+
+  it('Minecraft Java 实例明确提示版本由启动参数管理，并提供跳转入口', async () => {
+    const onOpenLaunch = vi.fn()
+    const user = userEvent.setup()
+    renderPanel({ notApplicable: true, onOpenLaunch })
+    expect(screen.getByTestId('binary-version-not-applicable')).toHaveTextContent('版本由启动参数管理')
+    await user.click(screen.getByRole('button', { name: '打开启动参数' }))
+    expect(onOpenLaunch).toHaveBeenCalledTimes(1)
+  })
+
+  it('绑定版本时操作行渲染（阴性断言的阳性对照）', () => {
+    renderPanel()
+    expect(screen.getByRole('button', { name: '升级' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '回滚上一版本' })).toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: '目标版本' })).toBeInTheDocument()
   })
 
   it('读取失败时给出错误块与刷新入口', async () => {
@@ -129,8 +175,9 @@ describe('BinaryVersionPanel', () => {
     const onUpgrade = vi.fn().mockResolvedValue(true)
     renderPanel({ onUpgrade })
 
-    // 选目标版本 → 点升级 → 弹确认框。
-    await user.selectOptions(screen.getByLabelText('目标版本'), '9')
+    // 选目标版本 → 点升级 → 弹确认框。shadcn Select（Radix）：点开 trigger 再点选项。
+    await user.click(screen.getByLabelText('目标版本'))
+    await user.click(await screen.findByRole('option', { name: /1\.2\.0/ }))
     await user.click(screen.getByRole('button', { name: '升级' }))
 
     expect(await screen.findByText('确认升级二进制版本？')).toBeInTheDocument()

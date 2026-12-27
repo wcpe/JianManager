@@ -55,6 +55,28 @@ export interface NodeProbeVersion {
   versionId: number
 }
 
+/** 一键准备 ServerProbe 的结果（对应后端 Bootstrap 响应）。 */
+export interface ServerProbeBootstrapResult {
+  ready: boolean
+  version: string
+  versionId: number
+  assetName: string
+  sha256: string
+  /** 版本来源类型：github-release / local-upload。 */
+  source: string
+  /** 字节早已在 CAS，本次未重新下载。 */
+  reused: boolean
+  /** 执行后的全局默认版本。 */
+  defaultVersion: number
+  /** 本次是否顺带设置了默认（已有默认时恒为 false）。 */
+  defaultSet: boolean
+  /** 是否已配置 platform.public_base_url（Worker 回拉 jar 的前提）。 */
+  publicBaseReady: boolean
+  publicBase: string
+  /** 插件桥是否可用（探针接入的能力前提）。 */
+  bridgeReady: boolean
+}
+
 export function useServerProbeCatalog(options?: { enabled?: boolean }) {
   return useQuery({
     queryKey: ['artifact-package', 'serverprobe'],
@@ -133,6 +155,25 @@ export function useDeleteProbeVersion() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (versionId: number) => api.delete(`/artifact-packages/serverprobe/versions/${versionId}`),
+    onSuccess: invalidateProbeVersions(qc),
+  })
+}
+
+/**
+ * 一键准备 ServerProbe：同步来源 → 选最新正式版（或指定版本）→ 校验缓存 → 缺默认时补默认。
+ *
+ * 幂等，可重复点击；返回结果里有公共基址/插件桥的实况，供界面直接解释「为什么还不能接入」。
+ * 版本 jar 可达数十 MB，故与缓存/上传共用长超时。
+ */
+export function useBootstrapServerProbe() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (version?: string) =>
+      api.post<ServerProbeBootstrapResult>(
+        '/artifact-packages/serverprobe/bootstrap',
+        version ? { version } : {},
+        { timeout: SERVER_PROBE_TRANSFER_TIMEOUT_MS },
+      ).then((r) => r.data),
     onSuccess: invalidateProbeVersions(qc),
   })
 }

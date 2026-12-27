@@ -37,7 +37,7 @@ func newStorageTestDB(t *testing.T) *gorm.DB {
 	if sqlDB, derr := db.DB(); derr == nil {
 		t.Cleanup(func() { _ = sqlDB.Close() })
 	}
-	require.NoError(t, db.AutoMigrate(&model.BackupStorage{}, &model.Backup{}))
+	require.NoError(t, db.AutoMigrate(&model.BackupStorage{}, &model.Backup{}, &model.WorldBackupPolicy{}, &model.WorldBackupRun{}))
 	return db
 }
 

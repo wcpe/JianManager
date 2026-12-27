@@ -10,24 +10,24 @@
 |---|---|
 | `control-plane`(`.exe`) | Control Plane：唯一面向浏览器的 HTTP 入口，已内嵌前端 UI（单二进制） |
 | `worker`(`.exe`) | Worker Node：受 Control Plane 通过 gRPC 调度，管理本机游戏服进程、终端、指标、Bot |
-| `jm` | 人类侧命令行客户端：经 CP HTTPS + 用户令牌（`jmut_`）做日常运维，也可 `npm i -g @jianmanager/jm` 获取 |
+| `jm` | 人类侧命令行客户端：经 CP HTTPS + 用户令牌（`jmut_`）做日常运维；可直接使用 Release 中的 Go 二进制，也可通过 `npm install -g @jianmanager/jm` 安装 |
 | `jmctl`(`.exe`) | 紧急控制台：CP 与 Worker 全挂时本机直连 daemon socket 做最后救援（无网络面，见 §10） |
 | `control-plane.yml` / `worker.yml` | 配置样例 |
 | `README.md` / `DEPLOY.md` / `CHANGELOG.md` | 文档 |
 
-`jm` 不内嵌在 CP 二进制里：它是独立演进的人类侧工具，随 Release 单独发布（另有 npm 包）。
+`jm` 是独立的 Go CLI。直接运行 Release 二进制无需 Node.js；npm 安装的 `jm` 由本地 Node.js 启动器调用同一平台二进制，Worker 不使用这个启动器。
 `jmctl` 则**内嵌**在 CP 里（`make embed-jmctl`，~3MB）：Worker 安装与升级时经 CP 的
 `/downloads/jmctl-*` 路由同步分发到 `<Worker安装目录>/bin/`——jmctl 只操作本机 daemon 的
 pid/socket，和 Worker 同机部署才有意义，与 CP 同版本发布保证协议兼容。
 
-三进程模型：`浏览器 →(HTTP/WS)→ Control Plane →(gRPC)→ Worker Node →(spawn)→ Bot Worker(Node.js)`。
-Bot Worker 是 Node.js 子进程，其 dist 已内嵌 Control Plane，Worker 注册后**自动下发**到本机，无需手动准备文件（FR-308，见 §6）。
+三进程模型：`浏览器 →(HTTP/WS)→ Control Plane →(gRPC)→ Worker Node →(spawn)→ Go mcbot`。
+Bot Worker 是 Worker 直接启动的 Go mcbot 子进程，经本机 gRPC Unix socket 通信；Worker 运行时不需要 Node.js。
 
 ## 2. 环境要求
 
 - Control Plane / Worker：对应平台的可执行文件即可运行，无需额外运行时（纯 Go 静态二进制，内置 SQLite）。
 - 运行 Minecraft 等游戏服：目标 Worker 机需要对应 JDK。现代 Paper（1.18+）需 Java 17/21——可在节点托管便携 JDK（见 §7），无需系统预装。
-- Bot 功能：Worker 机需要 Node.js >=22.13.0——可在节点「运行时」页一键安装托管 Node，无需系统预装（见 §6）。
+- Bot 功能：Worker 机需要部署 `bot_worker.binary` 指定的 Go mcbot，不需要 Node.js。
 - 数据库：默认 SQLite（零依赖）；生产可切 MySQL（见 §4）。
 
 ## 3. 快速部署（单机）
@@ -58,6 +58,11 @@ server:
   dev_mode: false
 grpc:
   port: 9100          # Worker 连接的 gRPC 端口
+  tls:
+    enabled: false    # 开启后 Worker 使用 CA/server_name 建立 TLS，禁止明文降级
+    ca_file: ""      # CP 证书链；留空时使用系统/开发证书策略
+    server_name: ""  # 可选 TLS SNI/校验名
+  trusted_cidrs: []  # 仅用于明确授权私有网段上的可信传输；只接受 RFC1918/ULA 网段
 database:
   driver: sqlite      # sqlite | mysql
   dsn: data/jianmanager.db   # MySQL 示例: user:pass@tcp(host:3306)/jianmanager?charset=utf8mb4&parseTime=True
@@ -85,6 +90,10 @@ business_action_policy: []  # 第三方业务动作授权；默认不开放，�
 |---|---|---|
 | `JIANMANAGER_SERVER_PORT` | server.port | 8080 |
 | `JIANMANAGER_GRPC_PORT` | grpc.port | 9100 |
+| `JIANMANAGER_GRPC_TLS_ENABLED` | grpc.tls.enabled | false |
+| `JIANMANAGER_GRPC_TLS_CA_FILE` | grpc.tls.ca_file | 空 |
+| `JIANMANAGER_GRPC_TLS_SERVER_NAME` | grpc.tls.server_name | 空 |
+| `JIANMANAGER_GRPC_TRUSTED_CIDRS` | grpc.trusted_cidrs | 空 |
 | `JIANMANAGER_DATABASE_DRIVER` | database.driver | sqlite |
 | `JIANMANAGER_DATABASE_DSN` | database.dsn | data/jianmanager.db |
 | `JIANMANAGER_JWT_SECRET` | jwt.secret | dev-secret-change-me（**必改**；只签用户会话，不再下发 Worker） |
@@ -113,30 +122,28 @@ Worker 全部用环境变量配置（也可放 `worker.yml` 同名键）：
 | `JIANMANAGER_HOST` | 节点信息展示地址；不用于 CP 拨号 | 自动 |
 | `JIANMANAGER_WS_PORT` | Worker WS 端口（本机探针 plugin-bridge + 本机终端回环桥，浏览器不直连） | 9102 |
 | `JIANMANAGER_DATA_DIR` | 数据根（游戏服在 `var/servers/`、JDK 在 `opt/jdks/`） | 进程目录下 `data/` |
-| `JIANMANAGER_BOT_WORKER_PATH` | 显式覆盖 Bot Worker 入口 `index.js` 路径（指定后固定该入口、不再自愈下发；仅仓库式部署等特殊场景需要，见下） | 留空自动解析（数据根自愈副本优先） |
+| `JIANMANAGER_MANAGEMENT_MANAGER` | 托管诊断的预期方式，对应 `management.manager`，可填 `manual`、`systemd` 或 `systemd-user` | 空，不推测 |
+| `JIANMANAGER_MANAGEMENT_UNIT` | `management.unit`，系统级或用户级服务的完整单元名 | 空 |
+| `JIANMANAGER_BOT_WORKER_BINARY` | Go mcbot 二进制路径（通常直接在 `worker.yml` 配置 `bot_worker.binary`） | `./mcbot`（样例配置） |
 | `JIANMANAGER_DISABLE_JDK` | 设为 `1` 关闭托管 JDK 能力 | 启用 |
 | `JIANMANAGER_JDK_TEMURIN_BASE` | 一键安装 Temurin 的下载基址（国内可换镜像） | `https://api.adoptium.net` |
 | `JIANMANAGER_JDK_CORRETTO_BASE` | 一键安装 Corretto 的下载基址 | `https://corretto.aws` |
 | `JIANMANAGER_JDK_ZULU_BASE` | 一键安装 Zulu 的元数据 API 基址 | `https://api.azul.com` |
 
-### Bot Worker（Node.js，自动下发）
+### Bot Worker（Go mcbot）
 
-Bot 功能由 Node.js 子进程承载。bot-worker 的 dist 已内嵌 Control Plane 二进制（FR-308，见 ADR-072；取代 ADR-070）：Worker 注册成功后经 gRPC（`FetchBotWorkerArchive`）自动拉取并物化到 `<数据根>/opt/bot-worker/`（sha256 校验 + 原子换入；指纹一致跳过；CP 不可达时回退本地已有副本，只告警不阻断启动）。**发布包部署无需手动准备 bot-worker 文件**，只需在 Worker 机备好两项运行时：
+Bot 功能由 Worker 直接启动 Go `mcbot` 子进程承载，经本机 gRPC Unix socket 通信。Worker 运行时不依赖 Node.js、Mineflayer、npm 或 pnpm。
 
-1. **Node.js >=22.13.0**：推荐在节点「运行时」页一键安装托管 Node 22（FR-299）；Worker spawn 时优先用本机扫描到的最高版 Node，无候选回退 PATH 中的 `node`（FR-300）。旧 Node 20 不再满足 bot-worker 当前运行时与工具链要求。
-2. **Bot 运行时依赖**（`mineflayer`、`mineflayer-pathfinder`）：不随归档分发，在节点「全局包管理」安装（FR-307）。该页面把依赖安装到 `<数据根>/opt/runtimes/global` 受控普通项目，npm 使用 `--prefix`、pnpm 使用 `--dir`，统一落 `global/node_modules` 并应用平台安全 overrides；它是节点共享依赖根，不是 npm/pnpm 真全局安装。缺装时 Bot 启动会返回明确的安装指引，不会裸崩。
+在 `worker.yml` 中配置：
 
-入口解析顺序：`JIANMANAGER_BOT_WORKER_PATH` 显式覆盖（指定后不再自愈下发）> 数据根自愈副本 > 仓库相对路径 `apps/bot-worker/dist/index.js`（旧布局 `bot-worker/dist/index.js` 兼容）。依赖链接仅在新 `<runtimes>/global/node_modules` 同时具备 mineflayer 与 mineflayer-pathfinder 后才切换；否则旧 `<runtimes>/global/lib/node_modules` 依赖完整时继续兼容。任一新包操作都会使用新受控根，确认两项 Bot 依赖均已安装且 Bot 正常后再人工清理旧目录。
-
-**仓库式部署回退（按源码运行）**：从仓库检出运行 Worker 时，可自行构建并显式指定入口：
-
-```bash
-cd apps/bot-worker
-npm install
-npm run build          # 产出 dist/index.js
-# 然后在 Worker 进程设置：
-export JIANMANAGER_BOT_WORKER_PATH="$(pwd)/dist/index.js"
+```yaml
+bot_worker:
+  binary: ./mcbot
+  max_bots: 50
+  shards: 1
 ```
+
+`binary` 指向与 Worker 同机部署的可执行文件（Windows 为 `mcbot.exe`），建议使用绝对路径。升级前停止 Bot 任务，部署引擎并重启 Worker。旧的 `bot_worker.mode` 和 `JIANMANAGER_BOT_WORKER_PATH` 不再选择执行引擎。缺少二进制时 Bot 请求失败，不会回退到脚本。
 
 ### 终端 / 探针监控 401 排查（FR-275/276，见 ADR-061）
 
@@ -262,6 +269,31 @@ systemctl --user show <unit> -p KillMode   # 复核：应变为 process
 
 该 drop-in 对**同名 transient 单元被重新创建**后依然生效（已实测），故是一次性补救而非临时措施。
 
+#### Worker 在线，但预期单元失败
+
+在「节点详情 → 操作 → 查看诊断日志」点「检查 Worker 托管」。先看上次心跳和本次 gRPC 探活，再看进程归属、目标单元状态、自启动和重启策略。心跳来自正在工作的进程。即使同机预期单元显示 `failed`，该进程也可能一直在线。此时直接启动单元有双开风险。
+
+在实际加载的 `worker.yml` 中记录预期方式。下例适用于系统服务，用户级服务改用 `systemd-user`，单元名按部署目录和安装参数核实。多套部署不共用一个默认名称。
+
+```yml
+management:
+  manager: systemd
+  unit: jianmanager-worker.service
+```
+
+- **手工运行**可显式选 `manual` 并留空单元名。核对启动账户、工作目录、数据根与进程号，用 `cat /proc/<PID>/cgroup` 查看归属。登录会话中的进程可能由人工启动，不能据此断言重启后会自动恢复。
+- **服务托管**用 `systemctl show jianmanager-worker.service -p LoadState -p ActiveState -p SubState -p MainPID -p ControlGroup -p UnitFileState -p Restart -p KillMode` 对照同一进程和数据根。用户服务以运行账户执行 `systemctl --user show` 并检查 `loginctl show-user "$USER" -p Linger`。单元启用状态、开机时用户管理器能否启动、进程失败后的重启策略是三件事。
+- 只读检查仅在配置了管理器和有效单元名后查询本机。无 systemd、权限不足、超时、旧 Worker 或无法核实 cgroup v2 归属时按未知处理，不能据此判定节点离线。页面不会启停服务、接管进程或修改自启动。
+- 「查看本节点实例」用于单独检查工作目录里的未纳管进程。实例的「进程漂移」和 Worker 自身的服务归属可独立发生。不要用重启实例来修复 Worker 的启动方式。
+
+**计划接管时按顺序核对**
+
+1. 记录当前 Worker 的节点身份、版本、配置与数据目录、在管实例和进程号。检查原启动脚本、计划任务、服务单元和回退路径，约定维护窗口，暂停新任务。
+2. 在窗口内先核对运行账户、数据目录权限、实例托管方式、`KillMode=process` 和重启策略。确认如何保留或安全停服并恢复实例后，才退出原 Worker 并排除原启动源再次拉起的可能。
+3. 确认旧 Worker 已退出，再由唯一目标单元启动同一节点。失败时先确认新进程退出，再按原方式回退，避免两个进程同时写同一个数据根。
+4. 核对本机只有一个对应 Worker，核实主进程与控制组、心跳持续更新、实例仍受管，且自启动与重启策略符合预期。需要验证整机重启时另选维护窗口。
+
+
 #### 启动自检（新版 Worker 自动告警）
 
 新版 Worker 启动时会读取自身单元的生效 `KillMode`，若发现**无保护**则打印告警，提示补 `KillMode=process`；有保护时打印一行 INFO。该自检：
@@ -327,7 +359,7 @@ Control Plane 一台，Worker 多台：各 Worker 设相同 `JIANMANAGER_CONTROL
 
 用仓库根目录的 `Dockerfile.control-plane`、`Dockerfile.worker` 与 `docker-compose.yml` 在本机构建并启动 **CP + 一个 Worker**（开发/试用；生产请改密钥并评估数据卷备份）。
 
-> **Worker 运行时基座**：`Dockerfile.worker` 使用 **Alpine 3.21**，镜像内预装 **musl Node.js ≥22.13**（主仓 `nodejs`，构建时校验 `node -v`）与 `openjdk21-jre`。Bot Fleet / FR-369 依赖 PATH 或托管扫描拿到可执行 Node；勿在 Alpine Worker 上仅挂载 glibc 官方 Node 二进制（会 `fcntl64`/无法 exec，容量侧表现为 `LEGACY_WORKER`）。
+> **Worker 镜像**基于 Alpine 3.21，含 `openjdk21-jre` 和默认的 Linux amd64 静态 `mcbot`（v0.17.0，构建时按 SHA-256 校验），不含 Node.js。默认 amd64 Compose 路径可直接启用 Bot；arm64 或自定义版本请在构建时覆盖 `MCBOT_URL`/`MCBOT_SHA256`，或把对应架构的静态 `mcbot` 只读挂载到 `/app/mcbot` 并设置 `JIANMANAGER_BOT_WORKER_BINARY=/app/mcbot`。
 
 ### 前置
 

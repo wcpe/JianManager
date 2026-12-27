@@ -23,8 +23,8 @@
 /** 路由表键 → chunk 加载器。值写成箭头函数（模块级只建一次），调用方才不会每次渲染新建 import。 */
 export const ROUTE_CHUNKS = {
   '/': () => import('@/pages/OverviewPage'),
-  // AI 首页：与经典首页互斥挂载，由路由层按 ?home 二选一。
-  '/assistant-home': () => import('@/pages/AssistantHomePage'),
+  // AI 助手独立页：对话 + 建议问题 + 运维摘要卡。
+  '/assistant': () => import('@/pages/AssistantHomePage'),
   // 对话历史（543）：检索 + 编辑 + 回退。
   '/assistant/history': () => import('@/pages/AssistantHistoryPage'),
   '/monitor': () => import('@/pages/MonitoringPage'),
@@ -32,7 +32,13 @@ export const ROUTE_CHUNKS = {
   '/instances': () => import('@/pages/InstancesPage'),
   '/instances/new': () => import('@/pages/InstanceWizardPage'),
   '/instances/:id': () => import('@/pages/InstanceDetailPage'),
+  '/instances/:id/files/trash': () => import('@/pages/InstanceTrashPage'),
   '/instances/:id/files': () => import('@/pages/InstanceFilesPage'),
+  '/gitops/source': () => import('@/pages/GitHubSourcePage'),
+  '/gitops/workspaces': () => import('@/pages/GitOpsWorkspacePage'),
+  '/gitops/imports': () => import('@/pages/GitOpsImportPage'),
+  '/gitops/deliveries': () => import('@/pages/GitOpsDeliveriesPage'),
+  '/gitops/deliveries/:id': () => import('@/pages/GitOpsDeliveriesPage'),
   '/config-baselines': () => import('@/pages/ConfigBaselinesPage'),
   // 分层配置：配置文件列表与层版本编辑/有效值预览。
   '/config-files': () => import('@/pages/ConfigFilesPage'),
@@ -63,6 +69,7 @@ export const ROUTE_CHUNKS = {
   '/groups': () => import('@/pages/GroupsPage'),
   '/templates': () => import('@/pages/TemplatesPage'),
   '/runtime-assets': () => import('@/pages/RuntimeAssetsPage'),
+  '/runtime-assets/versions': () => import('@/pages/ArtifactCatalogPage'),
   '/schedules': () => import('@/pages/SchedulesPage'),
   '/backups': () => import('@/pages/BackupsPage'),
   '/backup-storages': () => import('@/pages/BackupStoragesPage'),

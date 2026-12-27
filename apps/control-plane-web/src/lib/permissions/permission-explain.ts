@@ -59,6 +59,9 @@ export const PERM_EXPLAIN_ZH: Record<string, string> = {
   'agent.mcp.read': '能查看 MCP 活动（按 Token 聚合的调用与失败统计）。',
   'agent.calllog.read': '能查看 Agent 调用流水。',
 
+  'workspace.read': '能查看自己的 GitOps 工作区、提交历史和配置基线。',
+  'workspace.write': '配合读取权限编辑草稿、提交变更和维护基线，不直接修改运行中的实例。',
+  'workspace.push': '配合读取与编辑权限创建远端分支、推送提交，不允许强推。',
   'network.read': '能查看群组网络与拓扑。',
   'network.manage': '能创建/修改网络群组与成员关系。',
   'player.read': '能查看在线/历史玩家。',

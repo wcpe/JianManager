@@ -23,6 +23,7 @@ const (
 	ScenarioActionAttackUntil      ScenarioActionType = "attack_until"
 	ScenarioActionWait             ScenarioActionType = "wait"
 	ScenarioActionRespawnAndRejoin ScenarioActionType = "respawn_and_rejoin"
+	ScenarioActionBotOp            ScenarioActionType = "bot_op"
 
 	// ScenarioActionLegacyBehavior 只允许 V1 转换后的内部 snapshot 使用。
 	ScenarioActionLegacyBehavior ScenarioActionType = "legacy_behavior"
@@ -167,7 +168,7 @@ type AttackUntilAction struct {
 	Stop                    ScenarioAttackStop     `json:"stop" yaml:"stop"`
 	AttackIntervalMS        int                    `json:"attackIntervalMs" yaml:"attackIntervalMs"`
 	Chase                   bool                   `json:"chase,omitempty" yaml:"chase,omitempty"`
-	Reacquire               bool                   `json:"reacquire,omitempty" yaml:"reacquire,omitempty"`
+	Reacquire               *bool                  `json:"reacquire,omitempty" yaml:"reacquire,omitempty"`
 	TargetNotFoundTimeoutMS int                    `json:"targetNotFoundTimeoutMs,omitempty" yaml:"targetNotFoundTimeoutMs,omitempty"`
 	MaxPathFailures         int                    `json:"maxPathFailures,omitempty" yaml:"maxPathFailures,omitempty"`
 	Respawn                 *ScenarioAttackRespawn `json:"respawn,omitempty" yaml:"respawn,omitempty"`
@@ -184,6 +185,13 @@ type WaitAction struct {
 type RespawnAndRejoinAction struct {
 	ScenarioActionBase `yaml:",inline"`
 	EntryStepID        string `json:"entryStepId" yaml:"entryStepId"`
+}
+
+// BotOpAction 在原生运行时执行命名原版操作（参数为 JSON 对象）。
+type BotOpAction struct {
+	ScenarioActionBase `yaml:",inline"`
+	Op                 string         `json:"op" yaml:"op"`
+	Args               map[string]any `json:"args,omitempty" yaml:"args,omitempty"`
 }
 
 // LegacyBehaviorAction 是 V1 转换的内部兼容动作，不允许新建 V2 场景直接提交。
@@ -207,6 +215,7 @@ type ScenarioAction struct {
 	AttackUntil      *AttackUntilAction
 	Wait             *WaitAction
 	RespawnAndRejoin *RespawnAndRejoinAction
+	BotOp            *BotOpAction
 	LegacyBehavior   *LegacyBehaviorAction
 	Unknown          *ScenarioActionBase
 }
@@ -243,6 +252,8 @@ func (a ScenarioAction) Base() *ScenarioActionBase {
 		return &a.Wait.ScenarioActionBase
 	case a.RespawnAndRejoin != nil:
 		return &a.RespawnAndRejoin.ScenarioActionBase
+	case a.BotOp != nil:
+		return &a.BotOp.ScenarioActionBase
 	case a.LegacyBehavior != nil:
 		return &a.LegacyBehavior.ScenarioActionBase
 	default:
@@ -273,6 +284,8 @@ func (a ScenarioAction) MarshalJSON() ([]byte, error) {
 		return json.Marshal(a.Wait)
 	case a.RespawnAndRejoin != nil:
 		return json.Marshal(a.RespawnAndRejoin)
+	case a.BotOp != nil:
+		return json.Marshal(a.BotOp)
 	case a.LegacyBehavior != nil:
 		return json.Marshal(a.LegacyBehavior)
 	case a.Unknown != nil:
@@ -382,6 +395,9 @@ func newScenarioAction(actionType ScenarioActionType) (ScenarioAction, any) {
 	case ScenarioActionRespawnAndRejoin:
 		value := &RespawnAndRejoinAction{}
 		return ScenarioAction{RespawnAndRejoin: value}, value
+	case ScenarioActionBotOp:
+		value := &BotOpAction{}
+		return ScenarioAction{BotOp: value}, value
 	case ScenarioActionLegacyBehavior:
 		value := &LegacyBehaviorAction{}
 		return ScenarioAction{LegacyBehavior: value}, value

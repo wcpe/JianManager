@@ -9,7 +9,6 @@
 # 生态与本仓布局的对应：
 #   gomod(/)              → Go 模块（control-plane / worker / jmagent 等）
 #   npm(/)                → pnpm workspace 根（package.json + pnpm-lock.yaml）
-#   npm(/apps/bot-worker) → Bot Worker（npm 自管，不入 pnpm workspace，见 ADR-064）
 #   gradle(/client-updater) → 客户端更新器楔子 / updater-core
 #   github-actions(/)     → .github/workflows 内的 action 版本
 
@@ -38,19 +37,6 @@ updates:
       include: scope
     groups:
       pnpm-deps:
-        patterns: ["*"]
-        update-types: ["minor", "patch"]
-
-  - package-ecosystem: npm
-    directory: "/apps/bot-worker"
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
-    commit-message:
-      prefix: build
-      include: scope
-    groups:
-      bot-worker-deps:
         patterns: ["*"]
         update-types: ["minor", "patch"]
 

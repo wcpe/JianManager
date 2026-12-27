@@ -7,10 +7,10 @@
  */
 
 /** 二级 sub。缺省 = inventory（运行时资产）。 */
-export type RuntimeSub = 'inventory' | 'packages' | 'log' | 'logAcq'
+export type RuntimeSub = 'inventory' | 'log' | 'logAcq'
 
 /** 全部合法 sub（顺序即 Segments 的渲染顺序）。 */
-export const RUNTIME_SUBS: RuntimeSub[] = ['inventory', 'packages', 'log', 'logAcq']
+export const RUNTIME_SUBS: RuntimeSub[] = ['inventory', 'log', 'logAcq']
 
 /**
  * 从 URL 解析 sub；非法值回退默认。

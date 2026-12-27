@@ -123,6 +123,10 @@ func putTimeout(size int64) time.Duration {
 func reqTimeout() time.Duration { return 2 * time.Minute }
 
 func (s *s3Store) PutFile(ctx context.Context, key, srcPath string, size int64) error {
+	return s.putFile(ctx, key, srcPath, size, false)
+}
+
+func (s *s3Store) putFile(ctx context.Context, key, srcPath string, size int64, exclusive bool) error {
 	f, err := os.Open(srcPath)
 	if err != nil {
 		return fmt.Errorf("打开待上传文件失败: %w", err)
@@ -135,6 +139,9 @@ func (s *s3Store) PutFile(ctx context.Context, key, srcPath string, size int64) 
 		return err
 	}
 	req.ContentLength = size
+	if exclusive {
+		req.Header.Set("If-None-Match", "*")
+	}
 	// SigV4 需对 payload 取哈希；为流式上传不缓冲大文件，用 UNSIGNED-PAYLOAD（同 worker 备份域策略）。
 	signV4(req, unsignedPayload, s.accessKey, s.secretKey, s.region, s.now().UTC())
 	resp, err := s.client.Do(req)
@@ -142,6 +149,10 @@ func (s *s3Store) PutFile(ctx context.Context, key, srcPath string, size int64) 
 		return fmt.Errorf("S3 上传失败: %w", err)
 	}
 	defer drainClose(resp.Body)
+	if exclusive && resp.StatusCode == http.StatusPreconditionFailed {
+		// 并发创建已胜出，调用方仍须按摘要读回验证。
+		return nil
+	}
 	if resp.StatusCode/100 != 2 {
 		return fmt.Errorf("S3 上传失败: HTTP %d", resp.StatusCode)
 	}

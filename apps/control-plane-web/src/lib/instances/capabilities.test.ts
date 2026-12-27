@@ -16,12 +16,13 @@ import {
  * 后端下发的 `capabilities` 优先，缺失时按 (type, role) 本地兜底。
  */
 describe('capabilityProfileFor（本地兜底表）', () => {
-  it('backend 画像 = 现有 9 Tab + 动作级 clone，具备 MC 世界语义', () => {
+  it('backend 画像 = 12 Tab（含 process/health/config）+ 动作级 clone，具备 MC 世界语义', () => {
     const p = capabilityProfileFor('minecraft_java', 'backend')
     expect(p.mcSemantics).toBe(true)
     expect(p.capabilities).toEqual([
-      'overview', 'terminal', 'files', 'plugins', 'metrics', 'players', 'business', 'bot', 'backup', 'clone',
+      'overview', 'terminal', 'files', 'plugins', 'metrics', 'players', 'business', 'bot', 'process', 'health', 'config', 'settings', 'backup', 'clone',
     ])
+    expect(p.sources).toEqual({ metrics: ['probe', 'direct'], players: ['probe', 'direct'], process: ['node'], health: ['direct'], config: ['node'] })
   })
 
   it('动作级 clone 能力仅后端子服声明（零硬编码判据）', () => {
@@ -55,7 +56,7 @@ describe('capabilityProfileFor（本地兜底表）', () => {
     for (const role of ['beacon', 'universal'] as const) {
       const p = capabilityProfileFor('generic', role)
       expect(p.mcSemantics).toBe(false)
-      expect(p.capabilities).toEqual(['overview', 'terminal', 'files', 'process', 'health', 'config', 'backup'])
+      expect(p.capabilities).toEqual(['overview', 'terminal', 'files', 'process', 'health', 'config', 'settings', 'backup'])
       for (const cap of ['metrics', 'plugins', 'players', 'business', 'bot'] as const) {
         expect(p.capabilities).not.toContain(cap)
       }
@@ -64,7 +65,7 @@ describe('capabilityProfileFor（本地兜底表）', () => {
 
   it('未知 (type, role) 回退安全子集，不白屏', () => {
     expect(capabilityProfileFor('mythical_binary', 'wizard')).toBe(UNIVERSAL_FALLBACK)
-    expect(UNIVERSAL_FALLBACK.capabilities).toEqual(['overview', 'terminal', 'files', 'backup'])
+    expect(UNIVERSAL_FALLBACK.capabilities).toEqual(['overview', 'terminal', 'files', 'settings', 'backup'])
   })
 
   it('注册表四种内置画像齐全', () => {

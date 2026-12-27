@@ -3,6 +3,7 @@ import { domainRoute } from '@jianmanager/devmock/inject'
 import { requireAuth, requirePlatformAdmin } from '@jianmanager/devmock/auth-middleware'
 import { db } from '@jianmanager/devmock/db'
 import { mockDataScaleProfile } from '@jianmanager/devmock/runtime-control'
+import { catalogReferenceCount } from './artifact-catalog'
 
 /** 
  * 节点与运行时域 mock handler（照 spec §7 范式）。
@@ -72,7 +73,7 @@ interface MockEnrollToken {
 }
 
 /** 假后端制品（字段同 web/src/api/runtimeAssets.ts AssetInfo）。 */
-interface MockAsset {
+export interface MockAsset {
   id: number
   type: 'core' | 'plugin' | 'image' | 'video' | 'archive' | 'blob' | 'client-file'
   name: string
@@ -130,6 +131,7 @@ const FEED_LATEST = '0.10.0'
 
 /** 从 multipart 请求提取制品导入所需字段。 */
 interface MultipartAssetFields {
+  bytes?: ArrayBuffer
   type?: string
   name?: string
   version?: string
@@ -149,6 +151,7 @@ async function readMultipartFields(request: Request): Promise<MultipartAssetFiel
     const file = form.get('file')
     const fileLike = file as { name?: unknown; size?: unknown; type?: unknown } | null
     return {
+      bytes: file && typeof file !== 'string' ? await file.arrayBuffer() : undefined,
       type: strOrUndef(form.get('type')),
       name: strOrUndef(form.get('name')),
       version: strOrUndef(form.get('version')),
@@ -165,6 +168,7 @@ async function readMultipartFields(request: Request): Promise<MultipartAssetFiel
     }
     const fileMatch = raw.match(/name="file"; filename="([^"]*)"[\s\S]*?\r?\n\r?\n([\s\S]*?)\r?\n--/i)
     return {
+      bytes: fileMatch ? new TextEncoder().encode(fileMatch[2]).buffer : undefined,
       type: field('type'),
       name: field('name'),
       version: field('version'),
@@ -386,19 +390,6 @@ interface MockNodeRuntime {
 
 const nodeRuntimes = db<MockNodeRuntime>('node-runtimes', () => [])
 
-/** 全局包内存清单：装/卸联动；mineflayer 种子标可更新（升级入口可见）。 */
-interface MockGlobalPackage {
-  id: number
-  name: string
-  version: string
-  latest?: string
-}
-
-const globalPkgs = db<MockGlobalPackage>('node-global-packages', () => [
-  { id: 1, name: 'mineflayer', version: '4.20.0', latest: '4.21.0' },
-  { id: 2, name: 'typescript', version: '5.6.0' },
-])
-
 /** 每节点上次库存同步时间；syncedAt=null 表示从未同步。刷新端点只前移在线节点。 */
 interface MockRuntimeSync {
   id: number
@@ -458,7 +449,7 @@ const assets = db<MockAsset>('assets', () => [
     contentType: 'application/java-archive',
     sourceUrl: '',
     metadata: '{}',
-    storageState: 'archived',
+    storageState: 'hot',
     storageBackend: 'local',
     storageChannelId: 0,
     refCount: 0,
@@ -702,6 +693,14 @@ export const handlers = [
     return HttpResponse.json({ ok: true, status: 200, latencyMs: 42 })
   }),
 
+  domainRoute('get', '/nodes/:id/diagnostics/log', (info) => {
+    const denied = requireAuth(info)
+    if (denied) return denied
+    if (!nodes.get(Number(info.params.id))) return HttpResponse.json({ error: 'NOT_FOUND' }, { status: 404 })
+    // 日志不可用时，独立的 Worker 托管检查仍应可用。
+    return HttpResponse.json({ content: '', truncated: false, fileBytes: 0, path: '', note: '演示节点未启用文件日志' })
+  }),
+
   domainRoute('post', '/nodes/:id/ping', (info) => {
     const denied = requireAuth(info)
     if (denied) return denied
@@ -709,9 +708,14 @@ export const handlers = [
     const n = nodes.get(id)
     if (!n) return HttpResponse.json({ error: 'NOT_FOUND', message: '节点不存在' }, { status: 404 })
     // mock：按 db 节点 status（1=在线）返存活/离线，联动节点状态。
-    return n.status === 1
-      ? HttpResponse.json({ alive: true, latencyMs: 12, version: '0.12.0', os: 'linux', arch: 'amd64' })
-      : HttpResponse.json({ alive: false, latencyMs: 0, error: '节点未连接' })
+    const details = new URL(info.request.url).searchParams.get('includeManagement') === 'true'
+    const heartbeat = details ? { lastHeartbeat: n.lastHeartbeat ?? undefined } : {}
+    if (n.status !== 1) return HttpResponse.json({ alive: false, latencyMs: 0, error: '节点未连接', ...heartbeat })
+    const management = details ? {
+      expected: 'systemd', unit: 'example-worker.service', source: 'session', check: 'mismatch',
+      active: 'failed', sub: 'failed', autostart: 'enabled', restart: 'on-failure',
+    } : undefined
+    return HttpResponse.json({ alive: true, latencyMs: 12, version: '0.12.0', os: 'linux', arch: 'amd64', ...heartbeat, management })
   }),
 
   domainRoute('post', '/nodes/:id/docker/check', (info) => {
@@ -1108,7 +1112,7 @@ export const handlers = [
   }),
 
   /* ===================== 节点运行时库 ===================== */
-  // 统一 Runtime 视图：node-jdks(type=jdk) + node-runtimes 读侧拼装。
+  // 节点运行时库只返回 JDK，跨节点资产页单独保留历史记录。
   domainRoute('get', '/nodes/:id/runtimes', (info) => {
     const denied = requireAuth(info)
     if (denied) return denied
@@ -1125,17 +1129,17 @@ export const handlers = [
       managed: j.managed,
       createdAt: j.createdAt,
     }))
-    return HttpResponse.json([...jdkRows, ...nodeRuntimes.list((r) => r.nodeId === nodeId)])
+    return HttpResponse.json(jdkRows)
   }),
 
-  // 扫描发现：固定两条候选（jdk 同 seed 路径→已在库；nodejs 未登记时可勾选入库，入库后重扫标已在库）。
+  // 扫描发现：固定两条候选（一条已登记的 JDK，一条可入库的 JDK）。
   domainRoute('post', '/nodes/:id/runtimes/scan', async (info) => {
     const denied = requireAuth(info)
     if (denied) return denied
     const nodeId = Number((info.params as { id: string }).id)
     await delay(50)
     const jdkPath = '/opt/jdks/temurin-21'
-    const nodePath = '/usr/local/bin/node'
+    const otherPath = '/opt/jdks/zulu-17'
     return HttpResponse.json({
       candidates: [
         {
@@ -1143,14 +1147,13 @@ export const handlers = [
           alreadyRegistered: jdks.list((j) => j.nodeId === nodeId && j.path === jdkPath).length > 0,
         },
         {
-          type: 'nodejs', vendor: 'Node.js', version: '22.17.0', majorVersion: 22, arch: 'x64', path: nodePath,
-          alreadyRegistered: nodeRuntimes.list((r) => r.nodeId === nodeId && r.path === nodePath).length > 0,
+          type: 'jdk', vendor: 'Zulu', version: '17.0.12', majorVersion: 17, arch: 'x64', path: otherPath,
+          alreadyRegistered: jdks.list((r) => r.nodeId === nodeId && r.path === otherPath).length > 0,
         },
       ],
     })
   }),
 
-  // 泛化登记：type=jdk 落 node-jdks 走现链路语义；其它落 node-runtimes（同 node+type+path 重复 422）。
   domainRoute('post', '/nodes/:id/runtimes', async (info) => {
     const denied = requireAuth(info)
     if (denied) return denied
@@ -1158,32 +1161,12 @@ export const handlers = [
     const body = (await info.request.json()) as {
       type: string; name?: string; vendor?: string; majorVersion: number; version: string; arch?: string; path: string; managed?: boolean
     }
-    if (!['jdk', 'nodejs', 'python'].includes(body.type)) {
+    if (body.type !== 'jdk') {
       return HttpResponse.json({ error: 'BUSINESS_ERROR', message: `不支持的运行时类型: ${body.type}` }, { status: 422 })
     }
-    if (body.type === 'jdk') {
-      const created = jdks.insert({
-        nodeId,
-        vendor: body.vendor || body.name || 'Unknown',
-        majorVersion: body.majorVersion,
-        version: body.version,
-        arch: body.arch ?? '',
-        path: body.path,
-        managed: body.managed ?? false,
-        createdAt: NOW,
-      })
-      return HttpResponse.json({
-        id: created.id, nodeId, type: 'jdk', name: created.vendor, majorVersion: created.majorVersion,
-        version: created.version, arch: created.arch, path: created.path, managed: created.managed, createdAt: NOW,
-      }, { status: 201 })
-    }
-    if (nodeRuntimes.list((r) => r.nodeId === nodeId && r.type === body.type && r.path === body.path).length > 0) {
-      return HttpResponse.json({ error: 'BUSINESS_ERROR', message: '该路径已登记同类型运行时' }, { status: 422 })
-    }
-    const created = nodeRuntimes.insert({
+    const created = jdks.insert({
       nodeId,
-      type: body.type,
-      name: body.name || `${body.type === 'nodejs' ? 'Node.js' : 'Python'} ${body.majorVersion}`,
+      vendor: body.vendor || body.name || 'Unknown',
       majorVersion: body.majorVersion,
       version: body.version,
       arch: body.arch ?? '',
@@ -1191,43 +1174,12 @@ export const handlers = [
       managed: body.managed ?? false,
       createdAt: NOW,
     })
-    return HttpResponse.json(created, { status: 201 })
+    return HttpResponse.json({
+      id: created.id, nodeId, type: 'jdk', name: created.vendor, majorVersion: created.majorVersion,
+      version: created.version, arch: created.arch, path: created.path, managed: created.managed, createdAt: NOW,
+    }, { status: 201 })
   }),
 
-  // 一键安装 Node.js：202+taskId 受理；mock 同步落一条托管运行时行，模拟任务终态落库。
-  domainRoute('post', '/nodes/:id/runtimes/install', async (info) => {
-    const denied = requireAuth(info)
-    if (denied) return denied
-    const nodeId = Number((info.params as { id: string }).id)
-    const body = (await info.request.json()) as { type: string; major: number; arch?: string }
-    if (body.type !== 'nodejs') {
-      return HttpResponse.json({ error: 'BUSINESS_ERROR', message: `不支持的运行时类型: ${body.type}` }, { status: 422 })
-    }
-    if (!Number.isInteger(body.major) || body.major <= 0) {
-      return HttpResponse.json({ error: 'INVALID_REQUEST', message: '请求参数错误' }, { status: 400 })
-    }
-    const version = `${body.major}.0.0`
-    const path = `/data/opt/runtimes/nodejs-${body.major}/node-v${version}-linux-x64/bin/node`
-    const taskId = `task-runtime-install-${body.major}`
-    // 幂等复用演示（同大版本已存在 → 200 + reused），先判重再落库，对齐真后端语义。
-    const already = nodeRuntimes.list((r) => r.nodeId === nodeId && r.type === 'nodejs' && r.majorVersion === body.major)[0]
-    const payload = { taskId, task: { taskId, kind: 'runtime_install', state: 'running' } }
-    if (already) return HttpResponse.json({ ...payload, reused: true })
-    nodeRuntimes.insert({
-      nodeId,
-      type: 'nodejs',
-      name: `Node.js ${body.major}`,
-      majorVersion: body.major,
-      version,
-      arch: body.arch || 'x64',
-      path,
-      managed: true,
-      createdAt: NOW,
-    })
-    return HttpResponse.json(payload, { status: 202 })
-  }),
-
-  // 探测指定路径上的运行时（jdk / nodejs），对齐真后端 POST /nodes/:id/runtimes/probe。
   domainRoute('post', '/nodes/:id/runtimes/probe', async (info) => {
     const denied = requireAuth(info)
     if (denied) return denied
@@ -1238,29 +1190,12 @@ export const handlers = [
     if (!typ || !rawPath) {
       return HttpResponse.json({ error: 'INVALID_REQUEST', message: '请求参数错误：type 与 path 不能为空' }, { status: 400 })
     }
-    if (typ !== 'jdk' && typ !== 'nodejs') {
+    if (typ !== 'jdk') {
       return HttpResponse.json({ error: 'BUSINESS_ERROR', message: `不支持的运行时类型: ${typ}` }, { status: 422 })
     }
     const lower = rawPath.toLowerCase()
-    if (lower.includes('invalid') || (typ === 'nodejs' && !lower.includes('node')) || (typ === 'jdk' && !lower.includes('jdk') && !lower.includes('java'))) {
-      return HttpResponse.json({ valid: false, error: `该路径不是有效的 ${typ === 'jdk' ? 'JDK' : 'Node.js'}` })
-    }
-    if (typ === 'nodejs') {
-      const m = rawPath.match(/(\d{2})/)
-      const major = m ? Number(m[1]) : 22
-      const alreadyRegistered = nodeRuntimes.list((r) => r.nodeId === nodeId && r.type === 'nodejs' && r.path === rawPath).length > 0
-      return HttpResponse.json({
-        valid: true,
-        candidate: {
-          type: 'nodejs',
-          vendor: 'Node.js',
-          version: `${major}.14.0`,
-          majorVersion: major,
-          arch: 'x64',
-          path: rawPath,
-          alreadyRegistered,
-        },
-      })
+    if (lower.includes('invalid') || (!lower.includes('jdk') && !lower.includes('java'))) {
+      return HttpResponse.json({ valid: false, error: '该路径不是有效的 JDK' })
     }
     const alreadyRegistered = jdks.list((j) => j.nodeId === nodeId && j.path === rawPath).length > 0
     return HttpResponse.json({
@@ -1277,7 +1212,6 @@ export const handlers = [
     })
   }),
 
-  // 删除：type 定位承载表（jdk → node-jdks，其它 → node-runtimes；托管 nodejs 语义=连文件，mock 仅删记录）。
   domainRoute('delete', '/nodes/:id/runtimes/:rid', (info) => {
     const denied = requireAuth(info)
     if (denied) return denied
@@ -1288,76 +1222,9 @@ export const handlers = [
       if (!jdks.get(rid)) return HttpResponse.json({ error: 'NOT_FOUND', message: '运行时不存在' }, { status: 404 })
       jdks.remove(rid)
     } else {
-      if (!nodeRuntimes.get(rid)) return HttpResponse.json({ error: 'NOT_FOUND', message: '运行时不存在' }, { status: 404 })
-      nodeRuntimes.remove(rid)
+      return HttpResponse.json({ error: 'BUSINESS_ERROR', message: '仅支持 JDK' }, { status: 422 })
     }
     return HttpResponse.json({ message: '已删除' })
-  }),
-
-  /* ===================== 节点包管理器配置 ===================== */
-  domainRoute('get', '/nodes/:id/pm-config', (info) => {
-    const denied = requireAuth(info)
-    if (denied) return denied
-    return HttpResponse.json({
-      pm: 'npm',
-      corepackAvailable: true,
-      pmVersion: '10.8.2',
-      nodeBin: '/data/opt/runtimes/nodejs-22/node-v22.17.0-linux-x64/bin/node',
-      registries: [{ url: 'https://registry.npmmirror.com', scope: '' }],
-    })
-  }),
-  domainRoute('put', '/nodes/:id/pm-config', async (info) => {
-    const denied = requireAuth(info)
-    if (denied) return denied
-    const body = (await info.request.json()) as { pm?: string; registries?: { url: string; scope?: string; token?: string }[] }
-    return HttpResponse.json({
-      pm: body.pm || 'npm',
-      corepackAvailable: true,
-      pmVersion: body.pm === 'pnpm' ? '9.1.0' : '10.8.2',
-      nodeBin: '/data/opt/runtimes/nodejs-22/node-v22.17.0-linux-x64/bin/node',
-      registries: (body.registries ?? []).map((r) => ({
-        url: r.url,
-        scope: r.scope ?? '',
-        token: r.token ? '********' : '',
-        tokenMasked: !!r.token,
-      })),
-    })
-  }),
-
-  /* ===================== 节点全局包管理 ===================== */
-  // 有状态内存清单：装/卸联动列表；mineflayer 种子标可更新（升级入口可见）。
-  domainRoute('get', '/nodes/:id/packages', (info) => {
-    const denied = requireAuth(info)
-    if (denied) return denied
-    return HttpResponse.json({ pm: 'npm', packages: globalPkgs.list().map((row) => ({ name: row.name, version: row.version, latest: row.latest })) })
-  }),
-  domainRoute('post', '/nodes/:id/packages', async (info) => {
-    const denied = requireAuth(info)
-    if (denied) return denied
-    const body = (await info.request.json()) as { name?: string; version?: string }
-    if (!body.name) return HttpResponse.json({ error: 'INVALID_REQUEST', message: '缺少 name' }, { status: 400 })
-    const existing = globalPkgs.list((p) => p.name === body.name)[0]
-    const ver = body.version || '9.9.9'
-    const taskId = `t-pkg-${body.name}`
-    // 先判重再写入：同包同版本已在列表里 → 200 + reused；升级版本或新包 → 202。
-    if (existing && existing.version === ver) {
-      return HttpResponse.json({ taskId, reused: true })
-    }
-    if (existing) {
-      globalPkgs.update(existing.id, { version: ver, latest: undefined })
-    } else {
-      globalPkgs.insert({ name: body.name, version: ver } as Omit<MockGlobalPackage, 'id'>)
-    }
-    return HttpResponse.json({ taskId }, { status: 202 })
-  }),
-  domainRoute('delete', '/nodes/:id/packages', (info) => {
-    const denied = requireAuth(info)
-    if (denied) return denied
-    const name = new URL(info.request.url).searchParams.get('name')
-    const hit = globalPkgs.list((p) => p.name === name)[0]
-    if (!hit) return HttpResponse.json({ error: 'BUSINESS_ERROR', message: '包不存在' }, { status: 422 })
-    globalPkgs.remove(hit.id)
-    return HttpResponse.json({ message: '已卸载' })
   }),
 
   /* ===================== 节点制品缓存 ===================== */
@@ -1565,12 +1432,20 @@ export const handlers = [
     // 轻微延迟：模拟上传耗时，让前端进度反馈有可观测窗口（导入进度是本 endpoint 的核心体验）。
     await delay(30)
     const filename = fields.filename
+    // 目录按摘要裁决同版冲突。不同文件必须得到各自的摘要，同内容重复上传则复用原资产。
+    const digest = await crypto.subtle.digest('SHA-256', fields.bytes ?? new ArrayBuffer(0))
+    const sha256 = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('')
+    const existing = assets.find((asset) => asset.type === type && asset.sha256 === sha256)
+    if (existing) {
+      assets.update(existing.id, { lastUsedAt: new Date().toISOString() })
+      return HttpResponse.json(existing)
+    }
     const created = assets.insert({
       type,
       name: fields.name || filename.replace(/\.[^.]+$/, ''),
       version: fields.version || '',
       filename,
-      sha256: 'imported'.padEnd(64, '0'),
+      sha256,
       md5: 'imported'.padEnd(32, '0'),
       size: fields.size || 1024,
       contentType: fields.contentType || 'application/octet-stream',
@@ -1594,8 +1469,11 @@ export const handlers = [
     const a = assets.get(id)
     if (!a) return HttpResponse.json({ error: 'NOT_FOUND', message: '制品不存在' }, { status: 404 })
     if (a.refCount > 0) {
-      return HttpResponse.json({ error: 'BUSINESS_ERROR', message: '制品被引用，无法删除', count: a.refCount }, { status: 409 })
+      // 与真实后端同形状：占用统一报 ASSET_IN_USE 并用英文 reason 键区分保护来源。
+      return HttpResponse.json({ error: 'ASSET_IN_USE', message: '制品被引用，无法删除', reason: 'REF_COUNT', count: a.refCount }, { status: 409 })
     }
+    const count = catalogReferenceCount(id)
+    if (count) return HttpResponse.json({ error: 'ASSET_IN_USE', reason: 'CATALOG_VERSION', count }, { status: 409 })
     assets.remove(id)
     return new HttpResponse(null, { status: 204 })
   }),

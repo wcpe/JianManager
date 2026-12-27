@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -33,6 +32,10 @@ var (
 	ErrPluginNotFound = errors.New("插件不存在")
 	// ErrInvalidPluginAsset 制品不是可部署的插件 jar。
 	ErrInvalidPluginAsset = errors.New("制品不是可部署的插件 jar")
+	// ErrPluginCASRequired 插件写操作缺少当前摘要基线。
+	ErrPluginCASRequired = errors.New("插件操作必须提供 expectedSha256")
+	// ErrPluginCASConflict 插件当前摘要与批准/请求基线不一致。
+	ErrPluginCASConflict = errors.New("插件 CAS 冲突")
 )
 
 // disabledSuffix 禁用插件的文件名后缀：约定原文件名启用 / 加 `.disabled` 禁用。
@@ -456,11 +459,11 @@ func (s *PluginService) loadBatchAssets(assetIDs []uint) ([]pluginBatchAsset, er
 		if err != nil {
 			return nil, err
 		}
-		content, err := os.ReadFile(s.asset.AbsPath(asset))
-		if err != nil {
+		var content bytes.Buffer
+		if err := s.asset.readCatalogBlob(context.Background(), asset, &content); err != nil {
 			return nil, fmt.Errorf("读取插件制品失败: %w", err)
 		}
-		assets = append(assets, pluginBatchAsset{id: id, filename: filename, content: content})
+		assets = append(assets, pluginBatchAsset{id: id, filename: filename, content: content.Bytes()})
 	}
 	return assets, nil
 }

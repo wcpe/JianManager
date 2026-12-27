@@ -29,7 +29,10 @@ func newBotStressSessionTestDB(t *testing.T) *gorm.DB {
 	if sqlDB, derr := db.DB(); derr == nil {
 		t.Cleanup(func() { _ = sqlDB.Close() })
 	}
-	require.NoError(t, db.AutoMigrate(&model.Node{}, &model.Instance{}, &model.Bot{}, &model.BotStressSession{}, &model.BotLoadBatch{}))
+	require.NoError(t, db.AutoMigrate(
+		&model.Node{}, &model.Instance{}, &model.Bot{}, &model.BotStressSession{},
+		&model.BotLoadBatch{}, &model.BotLoadRunEvent{}, &model.BotLoadCommandCheckpoint{},
+	))
 	return db
 }
 
@@ -426,9 +429,24 @@ func TestBotStressSession_CreatePersistsCanonicalScenarioFromJSONAndYAML(t *test
 			require.Equal(t, "scenario_v2", created.Behavior)
 			require.NotNil(t, created.Scenario)
 			require.Equal(t, int64(20260719), created.Scenario.Seed)
+			require.Equal(t, 2, created.SchemaVersion)
+			require.NotNil(t, created.RunState)
+			require.Equal(t, model.BotLoadRunPending, *created.RunState)
+			require.NotNil(t, created.Verdict)
+			require.Equal(t, model.BotLoadVerdictPending, *created.Verdict)
+			require.NotNil(t, created.CurrentStage)
+			require.Zero(t, *created.CurrentStage)
+			require.NotNil(t, created.MaxStableBots)
+			require.Zero(t, *created.MaxStableBots)
 
 			var row model.BotStressSession
 			require.NoError(t, db.First(&row, created.ID).Error)
+			require.Equal(t, 2, row.SchemaVersion)
+			require.NotNil(t, row.RunState)
+			require.Equal(t, model.BotLoadRunPending, *row.RunState)
+			require.NotEmpty(t, row.LoadProfile)
+			require.NotEmpty(t, row.Thresholds)
+			require.NotEmpty(t, row.FailureSummary)
 			stored, err := ParseScenarioSnapshot(row.ScenarioSnapshot)
 			require.NoError(t, err)
 			base := stored.Cohorts[0].Steps[0].Base()
@@ -440,6 +458,65 @@ func TestBotStressSession_CreatePersistsCanonicalScenarioFromJSONAndYAML(t *test
 			require.Equal(t, "all", detail.Scenario.Cohorts[0].Key)
 		})
 	}
+}
+
+func TestBotStressSession_CreateCommandScheduleInitializesV2Snapshot(t *testing.T) {
+	db := newBotStressSessionTestDB(t)
+	inst := createBotStressInstance(t, db)
+	svc := newBotStressSessionService(t, db)
+	schedule := json.RawMessage(`{"commands":[{"id":"say-ready","atMs":0,"command":"/say ready {{botName}}"}],"durationMs":3000,"jitterMs":0}`)
+
+	created, err := svc.Create(CreateBotStressSessionRequest{
+		InstanceID:      inst.ID,
+		Count:           2,
+		NamePrefix:      "command",
+		Config:          json.RawMessage(`{"server":"127.0.0.1","port":25565,"auth":"offline"}`),
+		CommandSchedule: schedule,
+	})
+	require.NoError(t, err)
+	require.Equal(t, 2, created.SchemaVersion)
+	require.NotNil(t, created.RunState)
+	require.Equal(t, model.BotLoadRunPending, *created.RunState)
+	require.NotEmpty(t, created.CommandSchedule)
+	require.NotEmpty(t, created.LoadProfile)
+	require.NotEmpty(t, created.Thresholds)
+	require.NotEmpty(t, created.FailureSummary)
+
+	var profile BotLoadProfile
+	require.NoError(t, json.Unmarshal(created.LoadProfile, &profile))
+	require.Equal(t, "stable", profile.Type)
+	require.NotNil(t, profile.Stable)
+	require.Equal(t, 2, profile.Stable.TargetBots)
+	require.Equal(t, 60, profile.Stable.DurationSeconds)
+}
+
+func TestBotStressSession_CreateV2ValidatesProfileThresholdsAndSchedule(t *testing.T) {
+	db := newBotStressSessionTestDB(t)
+	inst := createBotStressInstance(t, db)
+	svc := newBotStressSessionService(t, db)
+	base := CreateBotStressSessionRequest{
+		InstanceID:      inst.ID,
+		Count:           2,
+		NamePrefix:      "invalid-v2",
+		Config:          json.RawMessage(`{"server":"127.0.0.1","port":25565,"auth":"offline"}`),
+		CommandSchedule: json.RawMessage(`{"commands":[{"id":"say-ready","atMs":0,"command":"/say ready"}],"durationMs":3000}`),
+	}
+
+	mismatch := base
+	mismatch.LoadProfile = json.RawMessage(`{"type":"stable","targetBots":3,"rampUpSeconds":0,"durationSeconds":10}`)
+	_, err := svc.Create(mismatch)
+	require.ErrorIs(t, err, ErrBotLoadProfileInvalid)
+
+	badThresholds := base
+	badThresholds.Thresholds = json.RawMessage(`{"minOnlineRate":1.5}`)
+	_, err = svc.Create(badThresholds)
+	require.ErrorIs(t, err, ErrBotLoadThresholdsInvalid)
+
+	badSchedule := base
+	badSchedule.CommandSchedule = json.RawMessage(`{"commands":[],"durationMs":3000}`)
+	_, err = svc.Create(badSchedule)
+	var scheduleErr *CommandScheduleValidationError
+	require.ErrorAs(t, err, &scheduleErr)
 }
 
 func TestBotStressSession_CreateV1BuildsSnapshotAndKeepsOriginalYAML(t *testing.T) {

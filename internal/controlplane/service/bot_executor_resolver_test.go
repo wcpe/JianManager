@@ -151,7 +151,7 @@ func TestBotService_RoutesExistingOperationsToExecutorNode(t *testing.T) {
 	loaded, err := svc.GetByID(botRecord.ID)
 	require.NoError(t, err)
 	require.Equal(t, model.BotStatusConnected, loaded.Status)
-	require.NoError(t, svc.UpdateBehavior(botRecord.ID, "guard"))
+	require.NoError(t, svc.UpdateBehavior(botRecord.ID, "guard", ""))
 	require.NoError(t, svc.SendCommand(botRecord.ID, "/spawn"))
 	_, _, err = svc.StreamEvents(context.Background(), botRecord.ID)
 	require.NoError(t, err)

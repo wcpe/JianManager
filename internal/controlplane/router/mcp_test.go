@@ -314,6 +314,82 @@ func TestMCP_ToolsCall_Whoami(t *testing.T) {
 	assert.Contains(t, lw.Body.String(), "agent.whoami")
 }
 
+// 通过真实签发与每请求鉴权，验证工具发现、执行和聚合使用同一份授权。
+func TestMCP_OverviewIssuedCapabilities(t *testing.T) {
+	grants := map[string]string{"cluster_overview": "system.read", "system_overview": "system.read", "list_tasks": "task.read", "list_alerts": "alert.read"}
+	for _, capability := range []string{"instance.read", "system.read", "task.read", "alert.read"} {
+		t.Run(capability, func(t *testing.T) {
+			db, r, admin, node, inst := setupAgentGate(t)
+			other := createTestNodeWithSuffix(t, db, "overview-other")
+			hidden := &model.Instance{NodeID: other.ID, Name: "other-instance", Type: model.InstanceTypeGeneric, ProcessType: model.ProcessTypeDirect, Status: model.InstanceStatusStopped}
+			require.NoError(t, db.Create(hidden).Error)
+			var owner model.User
+			require.NoError(t, db.Where("username = ?", "admin").First(&owner).Error)
+			var taskID, alertID uint
+			for _, target := range []*model.Instance{inst, hidden} {
+				task := model.Task{TaskID: "task-" + target.Name, CreatedBy: owner.ID, InstanceID: target.ID, State: model.TaskStateRunning}
+				rule := model.AlertRule{UUID: "rule-" + target.Name, Name: target.Name, TargetType: "instance", TargetID: &target.ID}
+				require.NoError(t, db.Create(&task).Error)
+				require.NoError(t, db.Create(&rule).Error)
+				event := model.AlertEvent{RuleID: rule.ID, TargetID: target.ID, Level: model.AlertLevelCritical}
+				require.NoError(t, db.Create(&event).Error)
+				if target.ID == inst.ID {
+					taskID, alertID = task.ID, event.ID
+				}
+			}
+			_, plain := issueAgentPlaintext(t, r, admin, map[string]any{
+				"name": "overview-" + capability, "policyVersion": 2,
+				"capabilities": []string{capability}, "scopedNodeIds": []uint{node.ID},
+			})
+			code, listed := mcpToolsList(t, r, plain)
+			require.Equal(t, http.StatusOK, code)
+			for name, required := range grants {
+				allowed := required == capability
+				require.Equal(t, allowed, listed[name], "工具发现：%s", name)
+				w := mcpPOST(t, r, "/api/v1/mcp", plain, "", map[string]any{
+					"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+					"params": map[string]any{"name": name, "arguments": map[string]any{}},
+				})
+				require.Equal(t, http.StatusOK, w.Code)
+				var reply struct {
+					Result *mcp.ToolResult `json:"result"`
+				}
+				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &reply))
+				require.NotNil(t, reply.Result, name)
+				require.NotEmpty(t, reply.Result.Content, name)
+				require.Equal(t, !allowed, reply.Result.IsError, "工具调用：%s", name)
+				if !allowed {
+					continue
+				}
+				text := []byte(reply.Result.Content[0].Text)
+				switch name {
+				case "list_tasks", "list_alerts":
+					var rows []struct {
+						ID uint `json:"id"`
+					}
+					require.NoError(t, json.Unmarshal(text, &rows))
+					require.Len(t, rows, 1)
+					want := taskID
+					if name == "list_alerts" {
+						want = alertID
+					}
+					require.Equal(t, want, rows[0].ID, name)
+				default:
+					var counts service.AssistantSystemOverview
+					require.NoError(t, json.Unmarshal(text, &counts))
+					require.True(t, counts.Scoped)
+					require.Equal(t, 1, counts.NodeCount)
+					require.Equal(t, 1, counts.InstanceCount)
+					if name == "system_overview" {
+						require.Equal(t, 1, counts.TaskCount)
+						require.Equal(t, 1, counts.AlertCount)
+					}
+				}
+			}
+		})
+	}
+}
+
 // ---- 活动视图（取代会话列表/踢线）----
 
 type mcpActivityResp struct {

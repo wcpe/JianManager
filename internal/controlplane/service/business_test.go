@@ -289,6 +289,41 @@ func TestBusinessDispatch_PolicyAndDedicatedCalls(t *testing.T) {
 	assert.JSONEq(t, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"server_status","arguments":{}}}`, worker.commands[5].PayloadJson)
 }
 
+// TestBusinessProbe_DevModeBypassesReadOnlyGate 开发模式下 Service 层探针只读门禁同样让路。
+//
+// MCP 执行器已按 server.dev_mode 放开 arthas 全族与 server_command；Service 层若仍按
+// IsReadOnlyProbeInvocation 拒绝，两个入口的口径就不一致（页眉宣称「全部放开」也不成立）。
+func TestBusinessProbe_DevModeBypassesReadOnlyGate(t *testing.T) {
+	db := newBusinessTestDB(t)
+	node := &model.Node{Name: "n-dev", UUID: "node-uuid-dev"}
+	require.NoError(t, db.Create(node).Error)
+	inst := mkBizInstance(t, db, "biz-dev", node.ID)
+	pool := cpgrpc.NewClientPool()
+	worker := &businessWorkerStub{}
+	pool.SetWorkerClientForTest(node.UUID, worker)
+	svc := NewBusinessService(db, pool)
+
+	// 非开发模式：门禁仍在，非只读工具被拒且不下发。
+	_, err := svc.ProbeDiagnose(inst.ID, "server_command", map[string]any{"command": "say hi"})
+	require.ErrorIs(t, err, ErrBusinessActionForbidden)
+	require.Empty(t, worker.commands)
+
+	svc.SetDevMode(true)
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"arthas_redefine", map[string]any{"class": "a.B"}},
+		{"server_command", map[string]any{"command": "say hi"}},
+		{"arthas_execute", map[string]any{"command": "redefine /tmp/x.class; ognl 1+1"}},
+	} {
+		_, err := svc.ProbeDiagnose(inst.ID, tc.name, tc.args)
+		require.NoError(t, err, tc.name)
+	}
+	require.Len(t, worker.commands, 3, "三条非只读探针调用都该经桥下发")
+	assert.JSONEq(t, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"arthas_redefine","arguments":{"class":"a.B"}}}`, worker.commands[0].PayloadJson)
+}
+
 // TestBusinessAuditOutcome 只用固定分类表达结果，不把无明确回执的下游错误当成业务失败。
 func TestBusinessAuditOutcome(t *testing.T) {
 	for _, tc := range []struct{ detail, want string }{

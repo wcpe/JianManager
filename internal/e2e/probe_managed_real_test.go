@@ -49,23 +49,37 @@ func TestE2E_ProbeManagedRealProbe(t *testing.T) {
 
 	client, nodeID, _ := setupCluster(t, probeManagedRealE2EBasePort)
 
-	// ---- 1. 上传探针 jar，登记为可选版本 ----
+	// ---- 0. 一键准备：不手工同步/缓存/设默认，直接让准备接口把探针准备到可部署 ----
+	// 这一段是本测试对「首次使用必须手工点四次」缺口的真机回归：准备接口必须自己同步来源、
+	// 选中正式版本并写入 CAS，且在全局默认为空时补默认。
+	prepared := bootstrapProbe(t, client, "")
+	require.True(t, prepared["ready"].(bool), "一键准备未就绪: %v", prepared)
+	require.NotEmpty(t, prepared["version"], "一键准备未返回版本: %v", prepared)
+	require.NotEmpty(t, prepared["sha256"], "一键准备未返回摘要: %v", prepared)
+	// 公共基址已由集群配置给出；没有它 Worker 无法回拉 jar。
+	require.True(t, prepared["publicBaseReady"].(bool), "一键准备应报告公共基址就绪: %v", prepared)
+	t.Logf("一键准备完成：version=%v sha=%v reused=%v defaultSet=%v",
+		prepared["version"], prepared["sha256"], prepared["reused"], prepared["defaultSet"])
+
+	// 幂等：重复调用命中缓存、不再改默认。
+	again := bootstrapProbe(t, client, "")
+	require.Equal(t, prepared["versionId"], again["versionId"], "重复准备不得换版本: %v", again)
+	require.True(t, again["reused"].(bool), "重复准备应命中缓存: %v", again)
+	require.False(t, again["defaultSet"].(bool), "已有默认时不得再设默认: %v", again)
+
+	// ---- 1. 上传本地探针 jar 并显式指定版本（覆盖「指定版本」分支）----
 	version := "0.8.0-e2e"
 	versionID := uploadLocalProbeJar(t, client, absJar, version)
 	t.Logf("探针 jar 已上传：version=%s id=%d size=%d", version, versionID, info.Size())
 
-	// 必须设为全局默认版本：建服时 ResolveInstanceProbeVersion 依次看「实例覆盖 → 节点覆盖 →
-	// 全局默认」，三者皆空即 ErrArtifactVersionNotCached，**探针部署被静默跳过**（只记告警、
-	// 不阻断建服）。漏了这一步，Paper 会正常起来但根本没有探针插件加载。
-	setGlobalProbeDefault(t, client, versionID)
-
 	// ---- 2. 经 JM 一键搭建 Paper 服（含探针部署与身份文件写入）----
 	resp, data, err := client.request("POST", "/api/v1/instances/provision/server", map[string]interface{}{
-		"nodeId":    nodeID,
-		"name":      "probe-managed-real",
-		"coreType":  "paper",
-		"mcVersion": "1.20.1",
-		"memoryMb":  1024,
+		"nodeId":         nodeID,
+		"name":           "probe-managed-real",
+		"coreType":       "paper",
+		"mcVersion":      "1.20.1",
+		"memoryMb":       1024,
+		"probeVersionId": versionID,
 	})
 	require.NoError(t, err)
 	require.Equal(t, http.StatusCreated, resp.StatusCode, "搭建 Paper 服失败: %s", string(data))
@@ -207,13 +221,17 @@ func uploadLocalProbeJar(t *testing.T, client *e2eClient, jarPath, version strin
 	return uint(id)
 }
 
-// setGlobalProbeDefault 把某探针版本设为全局默认（建服时的兜底选择）。
-func setGlobalProbeDefault(t *testing.T, client *e2eClient, versionID uint) {
+// bootstrapProbe 调一键准备接口；version 为空表示「最新正式版」。
+func bootstrapProbe(t *testing.T, client *e2eClient, version string) map[string]interface{} {
 	t.Helper()
-	resp, data, err := client.request("PUT", "/api/v1/artifact-packages/serverprobe/default-version",
-		map[string]interface{}{"versionId": versionID})
+	body := map[string]interface{}{}
+	if version != "" {
+		body["version"] = version
+	}
+	resp, data, err := client.request("POST", "/api/v1/artifact-packages/serverprobe/bootstrap", body)
 	require.NoError(t, err)
-	require.Equal(t, http.StatusOK, resp.StatusCode, "设为全局默认版本失败: %s", string(data))
+	require.Equal(t, http.StatusOK, resp.StatusCode, "一键准备 ServerProbe 失败: %s", string(data))
+	return parseJSON(t, data)
 }
 
 // waitProvisionTask 等搭建任务进入终态。

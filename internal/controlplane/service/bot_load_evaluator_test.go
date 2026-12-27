@@ -117,7 +117,23 @@ func TestClassifyBotLoadError(t *testing.T) {
 
 	c, leg = ClassifyBotLoadError("PROBE_EVENT_TIMEOUT")
 	require.Equal(t, BotLoadFailureScenario, c)
+	require.Empty(t, leg)
+
+	c, leg = ClassifyBotLoadError("PROBE_CUSTOM")
+	require.Equal(t, BotLoadFailureScenario, c)
 	require.Equal(t, "probe", leg)
+
+	for _, code := range []string{
+		"TARGET_NOT_FOUND", "ACTION_TARGET_NOT_FOUND", "ATTACK_ASSERTION_UNMET",
+		"PATH_NOT_FOUND", "MOVE_TIMEOUT", "RESPAWN_LIMIT_EXCEEDED",
+		"BARRIER_TIMEOUT", "CHAT_TIMEOUT",
+	} {
+		c, _ = ClassifyBotLoadError(code)
+		require.Equal(t, BotLoadFailureScenario, c, code)
+	}
+
+	c, _ = ClassifyBotLoadError("INSTANCE_CRASH")
+	require.Equal(t, BotLoadFailureTarget, c)
 
 	c, _ = ClassifyBotLoadError("WORKER_UNREACHABLE")
 	require.Equal(t, BotLoadFailureExecutor, c)

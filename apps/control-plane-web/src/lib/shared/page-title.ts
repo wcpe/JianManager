@@ -45,6 +45,7 @@ const SEGMENT_TITLE_KEYS: Record<string, string> = {
  */
 export function consoleTitleKey(pathname: string): string {
   const segs = pathname.split('/').filter(Boolean)
+  if (segs[0] === 'runtime-assets' && segs[1] === 'versions') return 'artifactCatalog.title'
   if (segs[0] === 'networks') return segs[1] === 'topology' ? 'nav.networkTopology' : 'nav.groupManagement'
   const seg = segs[0]
   if (!seg) return 'nav.platformHome'

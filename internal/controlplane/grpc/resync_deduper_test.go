@@ -80,6 +80,33 @@ func TestResyncDeduper_Cooldown(t *testing.T) {
 	require.Equal(t, int32(2), atomic.LoadInt32(&calls))
 }
 
+// 新隧道必须在旧连接重推结束后收到最新一次补推；普通心跳仍然受冷却限制。
+func TestResyncDeduper_ReconnectDuringCooldown(t *testing.T) {
+	d := NewResyncDeduper(time.Hour)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	completed := make(chan string, 4)
+	require.True(t, d.Trigger("node", func(string) {
+		close(started)
+		<-release
+		completed <- "旧连接"
+	}))
+	<-started
+	first := d.TriggerNow("node", func(string) { completed <- "中间连接" })
+	last := d.TriggerNow("node", func(string) { completed <- "最新连接" })
+	close(release)
+	require.True(t, first && last)
+	waitNoInflight(t, d, "node")
+	require.Len(t, completed, 2)
+	require.Equal(t, "旧连接", <-completed)
+	require.Equal(t, "最新连接", <-completed)
+	require.False(t, d.Trigger("node", func(string) {}))
+	require.True(t, d.TriggerNow("node", func(string) { completed <- "再次重连" }))
+	waitNoInflight(t, d, "node")
+	require.Len(t, completed, 1)
+	require.Equal(t, "再次重连", <-completed)
+}
+
 // TestResyncDeduper_PerNodeIsolation 不同节点互不影响。
 func TestResyncDeduper_PerNodeIsolation(t *testing.T) {
 	d := NewResyncDeduper(time.Hour)

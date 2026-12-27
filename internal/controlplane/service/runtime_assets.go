@@ -59,7 +59,7 @@ type RuntimeAssetsOverview struct {
 	// AssetSummary 制品区汇总（资产总数 / 总占用 / 去重省下 / 被引用数）。
 	AssetSummary AssetSummary `json:"assetSummary"`
 	// Runtimes 跨节点多运行时矩阵（加性扩展）：node_jdks(type=jdk，含引用实例)
-	// 与 node_runtimes（nodejs / python 预留）读侧拼装；不改 JDKs 等老字段。
+	// 与历史扩展运行时登记表读侧拼装；不改 JDKs 等老字段。
 	Runtimes []RuntimeMatrixItem `json:"runtimes"`
 	// RuntimeSyncs 每节点上次库存同步状态：SyncedAt=nil 表示从未同步。
 	RuntimeSyncs []RuntimeNodeSync `json:"runtimeSyncs"`

@@ -94,6 +94,39 @@ func TestBotLoadCommandCheckpointService_MarkFailed(t *testing.T) {
 	require.Equal(t, 3, row.Attempt)
 }
 
+func TestBotLoadCommandCheckpointService_SetPlannedTimesKeepsFirstValue(t *testing.T) {
+	db := setupCheckpointDB(t)
+	svc := NewBotLoadCommandCheckpointService(db)
+	var session model.BotStressSession
+	require.NoError(t, db.First(&session).Error)
+	plan := &CommandSchedulePlan{DurationMS: 1000}
+	plan.Occurrences = []CommandScheduleOccurrence{
+		{CommandID: "a", Occurrence: 0},
+		{CommandID: "b", Occurrence: 0},
+	}
+	scheduleRunID := "11111111-2222-3333-4444-555555555555"
+	runUUID := "22222222-3333-4444-5555-666666666666"
+	botUUID := "00000000-0000-0000-0000-000000000001"
+	require.NoError(t, svc.EnsureOccurrences(context.Background(), session.ID, runUUID, botUUID, "command-schedule", scheduleRunID, "ct", 1, plan.Occurrences, nil))
+	require.NoError(t, svc.SetPlannedTimes(context.Background(), runUUID, botUUID, "command-schedule", scheduleRunID, map[string]int64{
+		commandOccurrenceKey("a", 0): 1000,
+		commandOccurrenceKey("b", 0): 1500,
+	}))
+	// 同一 scheduleRunId 的重放不得覆盖首次冻结的计划时间。
+	require.NoError(t, svc.SetPlannedTimes(context.Background(), runUUID, botUUID, "command-schedule", scheduleRunID, map[string]int64{
+		commandOccurrenceKey("a", 0): 9000,
+		commandOccurrenceKey("b", 0): 9500,
+	}))
+
+	var rows []model.BotLoadCommandCheckpoint
+	require.NoError(t, db.Order("command_id ASC").Find(&rows).Error)
+	require.Len(t, rows, 2)
+	require.NotNil(t, rows[0].PlannedAtUnixMs)
+	require.EqualValues(t, 1000, *rows[0].PlannedAtUnixMs)
+	require.NotNil(t, rows[1].PlannedAtUnixMs)
+	require.EqualValues(t, 1500, *rows[1].PlannedAtUnixMs)
+}
+
 func TestBotCommandScheduleSnapshot_RoundTrip(t *testing.T) {
 	plan, err := NormalizeCommandSchedule(sampleCommandSchedule())
 	require.NoError(t, err)

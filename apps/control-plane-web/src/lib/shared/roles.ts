@@ -33,6 +33,9 @@ export function isPlatformAdmin(role: number | null | undefined): boolean {
 
 /** 后端 systemRoleNodes 种子节点（platform_admin 由调用方按全开处理，此处不展开）。 */
 const GROUP_ADMIN_NODES = [
+  'workspace.read',
+  'workspace.write',
+  'workspace.push',
   'instance.read',
   'instance.create',
   'instance.write',
@@ -68,6 +71,8 @@ const GROUP_ADMIN_NODES = [
 ]
 
 const GROUP_OPERATOR_NODES = [
+  'workspace.read',
+  'workspace.write',
   'instance.read',
   'instance.write',
   'instance.operate',
@@ -97,6 +102,7 @@ const GROUP_OPERATOR_NODES = [
 ]
 
 const GROUP_VIEWER_NODES = [
+  'workspace.read',
   'instance.read',
   'file.read',
   'bot.read',
@@ -145,6 +151,9 @@ export const DEFAULT_ROLE_NODES: Record<number, string[]> = {
 
 /** 目录中全部常见节点 id（权限 store 测试 / mock 用；不含后端动态扩展）。 */
 export const ALL_PERMISSION_NODE_IDS: string[] = [
+  'workspace.read',
+  'workspace.write',
+  'workspace.push',
   'user.read',
   'user.manage',
   'group.read',

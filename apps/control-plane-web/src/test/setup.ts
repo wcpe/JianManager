@@ -1,13 +1,18 @@
 import '@testing-library/jest-dom/vitest'
 import { webcrypto } from 'node:crypto'
 import { afterAll, afterEach, beforeAll } from 'vitest'
-import { cleanup } from '@testing-library/react'
+import { cleanup, configure } from '@testing-library/react'
 import { server } from '@jianmanager/devmock/server'
 import { resetDb } from '@jianmanager/devmock/db'
 import { clearInjections } from '@jianmanager/devmock/inject'
 import { useAuthStore, flushAuthDynamicImports } from '@/stores/auth'
 import { usePermissionsStore } from '@/stores/permissions'
 import type { TerminalSessionManager } from '@/lib/console/terminal-session-manager'
+
+// jsdom 下 motion/react 的弹簧、MSW 和 React 提交都在真实计时器上运行。
+// 默认 1s asyncUtilTimeout 在并发 worker 或冷启动时会把仍在收敛的断言误报为失败。
+// 把等待窗口设为 5s，仍由每个用例的显式超时控制更长工作，不会掩盖真正的挂起。
+configure({ asyncUtilTimeout: 5000 })
 
 /** 
  * jsdom Blob 缺 `stream()` 的最小 polyfill（CI Node 20 真机踩坑）：
@@ -21,6 +26,13 @@ import type { TerminalSessionManager } from '@/lib/console/terminal-session-mana
  * `crypto.subtle.digest('SHA-256', …)` 算秒传预查 hash，jsdom 的 window.crypto 只有
  * getRandomValues——桥接 Node 内建 WebCrypto 的 subtle（与浏览器同规范实现）。
  */
+// Radix Select/Checkbox 在 jsdom 缺的四个 API（全站控件统一后升为全局 polyfill，
+// 原散落各测试文件的 beforeAll 局部版本由本处统一承担）。
+if (!Element.prototype.scrollIntoView) Element.prototype.scrollIntoView = () => {}
+if (!Element.prototype.hasPointerCapture) Element.prototype.hasPointerCapture = () => false
+if (!Element.prototype.setPointerCapture) Element.prototype.setPointerCapture = () => {}
+if (!Element.prototype.releasePointerCapture) Element.prototype.releasePointerCapture = () => {}
+
 if (globalThis.crypto && !globalThis.crypto.subtle) {
   Object.defineProperty(globalThis.crypto, 'subtle', {
     configurable: true,
@@ -68,6 +80,54 @@ if (typeof Range !== 'undefined') {
  * Uncaught Exception 并以非零码退出。这里给一个只满足契约的空实现（不回调）：
  * jsdom 下没有真实布局，尺寸观测对这些断言没有意义。
  */
+/**
+ * jsdom 缺 `matchMedia`：effects 动效件经 useReducedMotion 读
+ * `(prefers-reduced-motion: reduce)`，缺该 API 渲染即抛 TypeError。
+ * 垫为「无偏好」（matches 恒 false）——测试默认验证正常动效路径，
+ * 降级路径的契约由 packages/ui 内 effects 单测覆盖。
+ */
+if (typeof window !== 'undefined' && typeof window.matchMedia !== 'function') {
+  window.matchMedia = ((query: string) => ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => false,
+  })) as unknown as typeof window.matchMedia
+}
+
+/**
+ * jsdom 缺 `IntersectionObserver`：motion 库的 useInView 依赖它触发入视口回调，
+ * 空 stub（不回调）会让数字滚动/入场动效永远停在初始帧——测试 awaiting 终值将超时。
+ * 故垫片在 observe 时**立即异步回调 isIntersecting=true**：jsdom 无真实视口几何，
+ * 「立即在视口内」是对断言最诚实的环境语义。
+ */
+if (typeof globalThis.IntersectionObserver === 'undefined') {
+  class IntersectionObserverStub {
+    private callback: IntersectionObserverCallback
+    constructor(callback: IntersectionObserverCallback) {
+      this.callback = callback
+    }
+    observe(target: Element): void {
+      queueMicrotask(() => {
+        this.callback(
+          [{ isIntersecting: true, target } as unknown as IntersectionObserverEntry],
+          this as unknown as IntersectionObserver,
+        )
+      })
+    }
+    unobserve(): void {}
+    disconnect(): void {}
+    takeRecords(): IntersectionObserverEntry[] {
+      return []
+    }
+  }
+  globalThis.IntersectionObserver = IntersectionObserverStub as unknown as typeof IntersectionObserver
+}
+
 if (typeof globalThis.ResizeObserver === 'undefined') {
   class ResizeObserverStub implements ResizeObserver {
     observe(): void {}

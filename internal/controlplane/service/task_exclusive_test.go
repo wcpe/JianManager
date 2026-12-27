@@ -37,24 +37,6 @@ func TestTaskService_AcquireExclusive(t *testing.T) {
 			blocked: true,
 		},
 		{
-			name:    "JDK 在跑时装 Node.js：拦（同一互斥组，都写托管运行时目录）",
-			first:   model.TaskKindJDKInstall,
-			second:  model.TaskKindRuntimeInstall,
-			blocked: true,
-		},
-		{
-			name:    "JDK 在跑时装全局包：不拦（不同互斥组）",
-			first:   model.TaskKindJDKInstall,
-			second:  model.TaskKindPkgInstall,
-			blocked: false,
-		},
-		{
-			name:    "全局包在跑时再装全局包：拦",
-			first:   model.TaskKindPkgInstall,
-			second:  model.TaskKindPkgInstall,
-			blocked: true,
-		},
-		{
 			name:    "备份任务不参与互斥（不写托管运行时目录）",
 			first:   model.TaskKindBackupCreate,
 			second:  model.TaskKindJDKInstall,
@@ -109,7 +91,7 @@ func TestTaskService_AcquireExclusive_TerminalReleases(t *testing.T) {
 func TestTaskService_AcquireExclusive_PendingStillHolds(t *testing.T) {
 	db := newTaskTestDB(t)
 	svc := NewTaskService(db)
-	seedTask(t, db, "t-pending", 1, model.TaskKindRuntimeInstall, model.TaskStatePending)
+	seedTask(t, db, "t-pending", 1, model.TaskKindJDKInstall, model.TaskStatePending)
 
 	require.ErrorIs(t, svc.AcquireExclusive(1, model.TaskKindJDKInstall, ""), ErrTaskExclusiveBusy)
 }
@@ -227,7 +209,7 @@ func TestTaskExclusiveIndex_BlocksConcurrentInsert(t *testing.T) {
 	}).Error)
 
 	err := db.Create(&model.Task{
-		TaskID: "b", NodeID: 1, Kind: model.TaskKindRuntimeInstall,
+		TaskID: "b", NodeID: 1, Kind: model.TaskKindJDKInstall,
 		State: model.TaskStatePending, ExclusiveGroup: "runtime_install", Title: "second",
 	}).Error
 	require.Error(t, err, "同节点同组两条非终态任务必须被数据库拒绝")

@@ -88,7 +88,7 @@ export default function UnifiedExplorerShell({
             {...browserPropsFromCapability(capability)}
             refreshKey={refreshKey}
             theme={theme}
-            className="h-full min-h-[320px]"
+            className="h-full min-h-0"
           />
         )}
         {capability.mode === 'custom' && children}

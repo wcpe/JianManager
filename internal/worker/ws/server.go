@@ -368,7 +368,14 @@ func mergeAdjacentChunks(chunks []RedrawChunk) []RedrawChunk {
 }
 
 // BroadcastRedraw 向所有观察者广播编码重绘分块，并把重绘后的可见文本写回共享环形缓冲区。
+//
+// 先写缓冲区、再发消息：顺序反过来时，客户端收到 redraw 后立刻读缓冲区会读到旧内容
+// （重连回放与崩溃快照都读同一份缓冲）。写入是广播行为的一部分，必须先于对外可见。
 func (s *TerminalServer) BroadcastRedraw(instanceID string, chunks []RedrawChunk) {
+	// 先写共享环形缓冲区：它是重连回放与崩溃快照的真源，必须早于观察者收到消息。
+	buf := s.getOrCreateBuffer(instanceID)
+	buf.WriteChunks(chunks)
+
 	s.mu.RLock()
 	sessions := s.sessions[instanceID]
 	s.mu.RUnlock()
@@ -383,15 +390,20 @@ func (s *TerminalServer) BroadcastRedraw(instanceID string, chunks []RedrawChunk
 			slog.Warn("广播重绘消息失败", "instanceId", instanceID, "error", err)
 		}
 	}
-
-	buf := s.getOrCreateBuffer(instanceID)
-	buf.WriteChunks(chunks)
 }
 
 // Broadcast 向指定实例的所有观察者广播消息，同时写入共享环形缓冲区。
+//
+// 先写缓冲区、再发消息（与 BroadcastRedraw 同序）：缓冲区是重连回放与崩溃快照的真源，
+// 客户端收到消息后立即读缓冲时必须已经能看到这段输出。
 func (s *TerminalServer) Broadcast(instanceID string, msgType, data string) {
 	release := s.acquireOutputLock(instanceID)
 	defer release()
+
+	// 写入共享环形缓冲区（无论是否有连接）
+	buf := s.getOrCreateBuffer(instanceID)
+	buf.Write(msgType, data)
+
 	s.mu.RLock()
 	sessions := s.sessions[instanceID]
 	s.mu.RUnlock()
@@ -407,10 +419,6 @@ func (s *TerminalServer) Broadcast(instanceID string, msgType, data string) {
 			slog.Warn("广播消息失败", "instanceId", instanceID, "error", err)
 		}
 	}
-
-	// 写入共享环形缓冲区（无论是否有连接）
-	buf := s.getOrCreateBuffer(instanceID)
-	buf.Write(msgType, data)
 }
 
 func (s *TerminalServer) addSession(instanceID string, session *TerminalSession) {

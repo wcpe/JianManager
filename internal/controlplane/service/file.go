@@ -8,8 +8,10 @@ import (
 	pathpkg "path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	gogrpc "google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -26,15 +28,38 @@ var (
 	ErrWorkDirNotSet    = errors.New("实例未设置工作目录")
 )
 
+const fileTrashRoot = ".jianmanager-trash"
+
+// FileTrashEntryView 是回收站列表的稳定返回结构。
+type FileTrashEntryView struct {
+	ID           uint      `json:"id"`
+	InstanceID   uint      `json:"instanceId"`
+	OriginalPath string    `json:"originalPath"`
+	Name         string    `json:"name"`
+	IsDir        bool      `json:"isDir"`
+	Size         int64     `json:"size"`
+	AuthorID     uint      `json:"authorId"`
+	DeletedAt    time.Time `json:"deletedAt"`
+}
+
 // FileService 文件管理服务（Control Plane 侧，通过 gRPC 委托给 Worker）。
 type FileService struct {
-	db   *gorm.DB
-	pool *grpc.ClientPool
+	db              *gorm.DB
+	pool            *grpc.ClientPool
+	trashSchemaOnce sync.Once
+	trashSchemaErr  error
 }
 
 // NewFileService 创建文件服务。
 func NewFileService(db *gorm.DB, pool *grpc.ClientPool) *FileService {
 	return &FileService{db: db, pool: pool}
+}
+
+func (s *FileService) ensureTrashSchema() error {
+	s.trashSchemaOnce.Do(func() {
+		s.trashSchemaErr = s.db.AutoMigrate(&model.FileTrashEntry{})
+	})
+	return s.trashSchemaErr
 }
 
 // FileInfo 文件信息（：含权限元数据，加性字段）。
@@ -69,6 +94,9 @@ func (s *FileService) ListFiles(instanceID uint, path string) ([]FileInfo, error
 	if err := validatePath(path); err != nil {
 		return nil, err
 	}
+	if isTrashPath(path) {
+		return nil, fmt.Errorf("回收站目录不可直接浏览")
+	}
 
 	instance, node, err := s.getInstanceAndNode(instanceID)
 	if err != nil {
@@ -92,8 +120,12 @@ func (s *FileService) ListFiles(instanceID uint, path string) ([]FileInfo, error
 	}
 
 	files := make([]FileInfo, len(resp.Files))
-	for i, f := range resp.Files {
-		files[i] = FileInfo{
+	write := 0
+	for _, f := range resp.Files {
+		if path == "" && f.Name == fileTrashRoot {
+			continue
+		}
+		files[write] = FileInfo{
 			Name:       f.Name,
 			IsDir:      f.IsDir,
 			Size:       f.Size,
@@ -105,14 +137,18 @@ func (s *FileService) ListFiles(instanceID uint, path string) ([]FileInfo, error
 			Owner:      f.Owner,
 			Group:      f.Group,
 		}
+		write++
 	}
-	return files, nil
+	return files[:write], nil
 }
 
 // CheckPathAccess 探测实例内路径可读/可写。
 func (s *FileService) CheckPathAccess(instanceID uint, path string) (*PathAccess, error) {
 	if err := validatePath(path); err != nil {
 		return nil, err
+	}
+	if isTrashPath(path) {
+		return nil, fmt.Errorf("回收站目录不可直接访问")
 	}
 	instance, node, err := s.getInstanceAndNode(instanceID)
 	if err != nil {
@@ -152,6 +188,9 @@ func (s *FileService) ChmodPath(instanceID uint, path, mode string) (string, err
 	if err := validatePath(path); err != nil {
 		return "", err
 	}
+	if isTrashPath(path) {
+		return "", fmt.Errorf("回收站目录不可直接访问")
+	}
 	instance, node, err := s.getInstanceAndNode(instanceID)
 	if err != nil {
 		return "", err
@@ -174,6 +213,37 @@ func (s *FileService) ChmodPath(instanceID uint, path, mode string) (string, err
 		return "", fmt.Errorf("%s", resp.Error)
 	}
 	return resp.ModeOctal, nil
+}
+
+// HashFile 计算实例内文件的完整 SHA-256，避免 ReadFile 的正文截断影响 CAS。
+func (s *FileService) HashFile(instanceID uint, path string) (string, error) {
+	if err := validatePath(path); err != nil {
+		return "", err
+	}
+	if isTrashPath(path) {
+		return "", fmt.Errorf("回收站目录不可直接访问")
+	}
+	instance, node, err := s.getInstanceAndNode(instanceID)
+	if err != nil {
+		return "", err
+	}
+	client, ok := s.pool.Get(node.UUID)
+	if !ok {
+		return "", ErrNodeNotConnected
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	resp, err := client.Worker.HashFile(ctx, &workerpb.HashFileRequest{InstanceUuid: instance.UUID, Path: path, MaxBytes: 0})
+	if err != nil {
+		return "", fmt.Errorf("计算文件摘要失败: %w", err)
+	}
+	if resp.Error != "" || resp.TooLarge {
+		if resp.Error != "" {
+			return "", fmt.Errorf("计算文件摘要失败: %s", resp.Error)
+		}
+		return "", fmt.Errorf("计算文件摘要失败: 文件超过服务端上限")
+	}
+	return resp.Sha256, nil
 }
 
 // ReadFile 读取文件内容。
@@ -199,6 +269,9 @@ type FileReadResult struct {
 func (s *FileService) ReadFileWindow(instanceID uint, path string, tailBytes int64) (*FileReadResult, error) {
 	if err := validatePath(path); err != nil {
 		return nil, err
+	}
+	if isTrashPath(path) {
+		return nil, fmt.Errorf("回收站目录不可直接访问")
 	}
 
 	instance, node, err := s.getInstanceAndNode(instanceID)
@@ -229,6 +302,12 @@ func (s *FileService) ReadFileWindow(instanceID uint, path string, tailBytes int
 // WriteFile 写入文件内容。
 func (s *FileService) WriteFile(instanceID uint, path string, content []byte) error {
 	if err := validatePath(path); err != nil {
+		return err
+	}
+	if isTrashPath(path) {
+		return fmt.Errorf("不能写入回收站内容")
+	}
+	if err := CheckManagedFileWrite(s.db, instanceID, path); err != nil {
 		return err
 	}
 
@@ -272,6 +351,12 @@ const legacyUploadMaxBytes = 64*1024*1024 - 64*1024
 // 流式需贯穿整个 HTTP 请求，故由调用方传入请求级 ctx（不设固定超时——正是要移除的 10s 硬超时）。
 func (s *FileService) UploadFile(ctx context.Context, instanceID uint, filePath string, r io.Reader) error {
 	if err := validatePath(filePath); err != nil {
+		return err
+	}
+	if isTrashPath(filePath) {
+		return fmt.Errorf("不能上传到回收站目录")
+	}
+	if err := CheckManagedFileWrite(s.db, instanceID, filePath); err != nil {
 		return err
 	}
 
@@ -412,9 +497,24 @@ func uploadViaLegacyWriteFile(ctx context.Context, w workerFileUploader, instanc
 }
 
 // DeleteFile 删除文件。
-func (s *FileService) DeleteFile(instanceID uint, path string) error {
+func (s *FileService) DeleteFile(instanceID uint, path string, authors ...uint) error {
+	if err := s.ensureTrashSchema(); err != nil {
+		return fmt.Errorf("初始化回收站失败: %w", err)
+	}
 	if err := validatePath(path); err != nil {
 		return err
+	}
+	if isTrashPath(path) {
+		return fmt.Errorf("不能直接操作回收站内容")
+	}
+	paths, err := managedFilePaths(s.db, instanceID)
+	if err != nil {
+		return err
+	}
+	for _, managedPath := range paths {
+		if managedPathCovers(path, managedPath) {
+			return ErrGitOpsManagedFile
+		}
 	}
 
 	instance, node, err := s.getInstanceAndNode(instanceID)
@@ -429,19 +529,188 @@ func (s *FileService) DeleteFile(instanceID uint, path string) error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	authorID := uint(0)
+	if len(authors) > 0 {
+		authorID = authors[0]
+	}
+	access, accessErr := s.CheckPathAccess(instanceID, path)
+	if accessErr != nil {
+		return fmt.Errorf("删除前检查路径失败: %w", accessErr)
+	}
+	// 路径探测是为了记录目录类型，不作为删除前置门禁。部分旧 Worker
+	// 只实现删除/重命名而不会返回 Exists，最终由 RenameFile 给出权威结果。
+	isDir := access != nil && access.Exists && access.IsDir
 
-	resp, err := client.Worker.DeleteFile(ctx, &workerpb.DeleteFileRequest{
-		InstanceUuid: instance.UUID,
-		Path:         path,
+	// Worker 的重命名不会创建父目录。已有目标首次进入回收站时，先通过写入接口准备目录。
+	// 未报告 Exists 的旧节点仍可直接尝试移动，由 Worker 返回实际结果。
+	if access != nil && access.Exists {
+		ready, err := client.Worker.WriteFile(ctx, &workerpb.WriteFileRequest{
+			InstanceUuid: instance.UUID, Path: fileTrashRoot + "/.keep",
+		})
+		if err != nil {
+			return fmt.Errorf("创建回收站失败: %w", err)
+		}
+		if !ready.GetSuccess() {
+			return fmt.Errorf("创建回收站失败: %s", ready.GetError())
+		}
+	}
+
+	// 普通删除只允许移动。节点不支持重命名或 RPC 失败时，不得代替用户执行永久删除。
+	// 物理名称与原文件名无关，避免合法长文件名加前缀后超出单段上限。
+	trashPath := fileTrashRoot + "/" + uuid.NewString()
+	resp, err := client.Worker.RenameFile(ctx, &workerpb.RenameFileRequest{
+		InstanceUuid: instance.UUID, OldPath: path, NewPath: trashPath,
 	})
+	if err != nil {
+		return fmt.Errorf("移入回收站失败: %w", err)
+	}
+	if !resp.GetSuccess() {
+		return fmt.Errorf("移入回收站失败: %s", resp.GetError())
+	}
+	size := int64(-1) // 目录和未报告大小的旧节点不能与空文件混淆。
+	if resp.FileSize != nil {
+		size = resp.GetFileSize()
+	}
+	entry := &model.FileTrashEntry{
+		InstanceID: instanceID, OriginalPath: path, TrashPath: trashPath,
+		Name: pathpkg.Base(path), IsDir: isDir, Size: size, AuthorID: authorID, DeletedAt: time.Now(),
+	}
+	if err := s.db.Create(entry).Error; err != nil {
+		// 元数据落库失败时尽量把文件放回原位，避免只剩隐藏文件。
+		if undoErr := restoreTrashPath(ctx, client.Worker, instance.UUID, trashPath, path); undoErr != nil {
+			return fmt.Errorf("保存回收站记录失败，文件保留在 %s，自动还原失败（%v）: %w", trashPath, undoErr, err)
+		}
+		return fmt.Errorf("保存回收站记录失败: %w", err)
+	}
+	return nil
+}
+
+// ListTrash 列出尚未恢复或永久清理的实例文件。
+func (s *FileService) ListTrash(instanceID uint) ([]FileTrashEntryView, error) {
+	if err := s.ensureTrashSchema(); err != nil {
+		return nil, fmt.Errorf("初始化回收站失败: %w", err)
+	}
+	var rows []model.FileTrashEntry
+	if err := s.db.Where("instance_id = ? AND restored_at IS NULL AND purged_at IS NULL AND purge_started_at IS NULL", instanceID).
+		Order("deleted_at DESC").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	out := make([]FileTrashEntryView, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, FileTrashEntryView{ID: row.ID, InstanceID: row.InstanceID, OriginalPath: row.OriginalPath, Name: row.Name, IsDir: row.IsDir, Size: row.Size, AuthorID: row.AuthorID, DeletedAt: row.DeletedAt})
+	}
+	return out, nil
+}
+
+// RestoreTrash 将回收站文件恢复到原路径，目标路径存在时拒绝覆盖。
+func (s *FileService) RestoreTrash(instanceID, entryID uint) error {
+	if err := s.ensureTrashSchema(); err != nil {
+		return fmt.Errorf("初始化回收站失败: %w", err)
+	}
+	var entry model.FileTrashEntry
+	if err := s.db.Where("id = ? AND instance_id = ? AND restored_at IS NULL AND purged_at IS NULL AND purge_started_at IS NULL", entryID, instanceID).First(&entry).Error; err != nil {
+		return fmt.Errorf("回收站记录不存在")
+	}
+	if err := validatePath(entry.OriginalPath); err != nil || isTrashPath(entry.OriginalPath) {
+		return fmt.Errorf("原路径无效")
+	}
+	if !isTrashPath(entry.TrashPath) {
+		return fmt.Errorf("回收站记录路径无效")
+	}
+	instance, node, err := s.getInstanceAndNode(instanceID)
+	if err != nil {
+		return err
+	}
+	client, ok := s.pool.Get(node.UUID)
+	if !ok {
+		return ErrNodeNotConnected
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	access, err := s.CheckPathAccess(instanceID, entry.OriginalPath)
+	if err != nil {
+		return fmt.Errorf("还原前检查原路径失败: %w", err)
+	}
+	if access.Exists {
+		return fmt.Errorf("原路径已存在，请先改名或删除现有文件")
+	}
+	if err := restoreTrashPath(ctx, client.Worker, instance.UUID, entry.TrashPath, entry.OriginalPath); err != nil {
+		return err
+	}
+	now := time.Now()
+	return s.db.Model(&entry).Updates(map[string]any{"restored_at": &now}).Error
+}
+
+// 检查之后仍可能有其他进程写入同名路径，必须由 Worker 执行原子无覆盖移动。
+func restoreTrashPath(ctx context.Context, client workerpb.WorkerServiceClient, instanceUUID, src, dest string) error {
+	resp, err := client.RestoreFromTrash(ctx, &workerpb.RenameFileRequest{InstanceUuid: instanceUUID, OldPath: src, NewPath: dest})
+	if status.Code(err) == codes.Unimplemented {
+		return errors.New("节点不支持无覆盖还原，请先升级 Worker")
+	}
+	if err != nil {
+		return fmt.Errorf("恢复文件失败: %w", err)
+	}
+	if !resp.GetSuccess() {
+		return fmt.Errorf("恢复文件失败: %s", resp.GetError())
+	}
+	return nil
+}
+
+// PurgeTrash 永久删除回收站文件。
+func (s *FileService) PurgeTrash(instanceID, entryID uint) error {
+	if err := s.ensureTrashSchema(); err != nil {
+		return fmt.Errorf("初始化回收站失败: %w", err)
+	}
+	var entry model.FileTrashEntry
+	if err := s.db.Where("id = ? AND instance_id = ? AND restored_at IS NULL AND purged_at IS NULL AND purge_started_at IS NULL", entryID, instanceID).First(&entry).Error; err != nil {
+		return fmt.Errorf("回收站记录不存在")
+	}
+	if !isTrashPath(entry.TrashPath) {
+		return fmt.Errorf("回收站记录路径无效")
+	}
+	started := time.Now()
+	if err := s.db.Model(&entry).Updates(map[string]any{"purge_started_at": &started}).Error; err != nil {
+		return fmt.Errorf("记录回收站清理状态失败: %w", err)
+	}
+	if err := s.deleteRemoteFile(instanceID, entry.TrashPath); err != nil {
+		if resetErr := s.db.Model(&entry).Updates(map[string]any{"purge_started_at": nil}).Error; resetErr != nil {
+			return errors.Join(err, fmt.Errorf("恢复回收站清理状态失败: %w", resetErr))
+		}
+		return err
+	}
+	now := time.Now()
+	if err := s.db.Model(&entry).Updates(map[string]any{"purged_at": &now, "purge_started_at": nil}).Error; err != nil {
+		return fmt.Errorf("远端文件已删除，但回收站状态写入失败: %w", err)
+	}
+	return nil
+}
+
+func (s *FileService) deleteRemoteFile(instanceID uint, path string) error {
+	instance, node, err := s.getInstanceAndNode(instanceID)
+	if err != nil {
+		return err
+	}
+	client, ok := s.pool.Get(node.UUID)
+	if !ok {
+		return ErrNodeNotConnected
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	resp, err := client.Worker.DeleteFile(ctx, &workerpb.DeleteFileRequest{InstanceUuid: instance.UUID, Path: path})
 	if err != nil {
 		return fmt.Errorf("删除文件失败: %w", err)
 	}
 	if !resp.Success {
 		return fmt.Errorf("删除文件失败: %s", resp.Error)
 	}
-
 	return nil
+}
+
+func isTrashPath(path string) bool {
+	clean := pathpkg.Clean(strings.ReplaceAll(path, "\\", "/"))
+	prefix := fileTrashRoot + "/"
+	return strings.EqualFold(clean, fileTrashRoot) ||
+		(len(clean) >= len(prefix) && strings.EqualFold(clean[:len(prefix)], prefix))
 }
 
 // RenameFile 重命名文件或目录。
@@ -450,6 +719,12 @@ func (s *FileService) RenameFile(instanceID uint, oldPath, newPath string) error
 		return err
 	}
 	if err := validatePath(newPath); err != nil {
+		return err
+	}
+	if isTrashPath(oldPath) || isTrashPath(newPath) {
+		return fmt.Errorf("不能重命名回收站内容")
+	}
+	if err := CheckManagedFileRename(s.db, instanceID, oldPath, newPath); err != nil {
 		return err
 	}
 
@@ -492,6 +767,9 @@ func (s *FileService) DownloadArchive(ctx context.Context, instanceID uint, path
 		if err := validatePath(p); err != nil {
 			return nil, err
 		}
+		if isTrashPath(p) {
+			return nil, fmt.Errorf("回收站目录不可直接访问")
+		}
 	}
 
 	instance, node, err := s.getInstanceAndNode(instanceID)
@@ -520,6 +798,9 @@ func (s *FileService) DownloadArchive(ctx context.Context, instanceID uint, path
 func (s *FileService) DownloadFile(ctx context.Context, instanceID uint, path string) (workerpb.WorkerService_DownloadFileClient, error) {
 	if err := validatePath(path); err != nil {
 		return nil, err
+	}
+	if isTrashPath(path) {
+		return nil, fmt.Errorf("回收站目录不可直接访问")
 	}
 
 	instance, node, err := s.getInstanceAndNode(instanceID)
@@ -575,6 +856,9 @@ func (s *FileService) SearchFiles(instanceID uint, query, mode string, maxResult
 		if err := validatePath(scope.RootPath); err != nil {
 			return nil, err
 		}
+		if isTrashPath(scope.RootPath) {
+			return nil, fmt.Errorf("回收站目录不可直接访问")
+		}
 	}
 	instance, node, err := s.getInstanceAndNode(instanceID)
 	if err != nil {
@@ -607,9 +891,12 @@ func (s *FileService) SearchFiles(instanceID uint, query, mode string, maxResult
 		return nil, fmt.Errorf("搜索失败: %w", err)
 	}
 
-	hits := make([]SearchHit, len(resp.Hits))
-	for i, h := range resp.Hits {
-		hits[i] = SearchHit{Path: h.Path, Line: int(h.Line), Snippet: h.Snippet}
+	hits := make([]SearchHit, 0, len(resp.Hits))
+	for _, h := range resp.Hits {
+		if isTrashPath(h.Path) {
+			continue
+		}
+		hits = append(hits, SearchHit{Path: h.Path, Line: int(h.Line), Snippet: h.Snippet})
 	}
 	if hasSearchScope(scope) {
 		hits, resp.Truncated = filterSearchHits(hits, maxResults, scope, resp.Truncated)
@@ -685,6 +972,9 @@ func (s *FileService) ListArchiveEntries(instanceID uint, path string) (*Archive
 	if err := validatePath(path); err != nil {
 		return nil, err
 	}
+	if isTrashPath(path) {
+		return nil, fmt.Errorf("回收站目录不可直接访问")
+	}
 	instance, node, err := s.getInstanceAndNode(instanceID)
 	if err != nil {
 		return nil, err
@@ -729,6 +1019,9 @@ func (s *FileService) ReadArchiveEntry(instanceID uint, path, entry string) (*Ar
 	if err := validatePath(path); err != nil {
 		return nil, err
 	}
+	if isTrashPath(path) {
+		return nil, fmt.Errorf("回收站目录不可直接访问")
+	}
 	if entry == "" {
 		return nil, fmt.Errorf("缺少归档条目名")
 	}
@@ -769,6 +1062,9 @@ func (s *FileService) DecompileClass(instanceID uint, path, entry string) (*Deco
 	if err := validatePath(path); err != nil {
 		return nil, err
 	}
+	if isTrashPath(path) {
+		return nil, fmt.Errorf("回收站目录不可直接访问")
+	}
 	instance, node, err := s.getInstanceAndNode(instanceID)
 	if err != nil {
 		return nil, err
@@ -799,7 +1095,13 @@ func (s *FileService) DecompileClass(instanceID uint, path, entry string) (*Deco
 
 // ValidateInstancePath 对外暴露实例内相对路径校验（：MCP 与票据端点复用同一口径）。
 func ValidateInstancePath(path string) error {
-	return validatePath(path)
+	if err := validatePath(path); err != nil {
+		return err
+	}
+	if isTrashPath(path) {
+		return fmt.Errorf("回收站目录不可直接访问")
+	}
+	return nil
 }
 
 // ValidateNonRootInstancePath 校验必须指向工作目录内具体条目的路径。
@@ -809,7 +1111,7 @@ func ValidateNonRootInstancePath(path string) error {
 	if normalized == "" || pathpkg.Clean(normalized) == "." {
 		return fmt.Errorf("路径不得为工作目录根")
 	}
-	return validatePath(path)
+	return ValidateInstancePath(path)
 }
 
 // ValidateConfigInstancePath 校验 MCP 配置面只能操作受支持的配置文件，不能绕过 instance.content 能力边界。

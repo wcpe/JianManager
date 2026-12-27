@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/viper"
 
+	"github.com/wcpe/JianManager/internal/platform/grpctransport"
 	"github.com/wcpe/JianManager/internal/platform/httpclient"
 	"github.com/wcpe/JianManager/internal/platform/rollog"
 )
@@ -222,7 +223,9 @@ type ServerConfig struct {
 
 // GRPCConfig gRPC 服务器配置。
 type GRPCConfig struct {
-	Port int `mapstructure:"port"`
+	Port         int                     `mapstructure:"port"`
+	TLS          grpctransport.ServerTLS `mapstructure:"tls"`
+	TrustedCIDRs []string                `mapstructure:"trusted_cidrs"`
 }
 
 // DatabaseConfig 数据库配置。
@@ -461,6 +464,10 @@ func Load(path string) (*Config, error) {
 	v.SetDefault("server.port", 8080)
 	v.SetDefault("server.dev_mode", false)
 	v.SetDefault("grpc.port", 9100)
+	v.SetDefault("grpc.tls.enabled", false)
+	v.SetDefault("grpc.tls.cert_file", "")
+	v.SetDefault("grpc.tls.key_file", "")
+	v.SetDefault("grpc.trusted_cidrs", []string{})
 	v.SetDefault("database.driver", "sqlite")
 	v.SetDefault("database.dsn", "data/jianmanager.db")
 	v.SetDefault("jwt.secret", defaultJWTSecret)
@@ -524,6 +531,18 @@ func Load(path string) (*Config, error) {
 	if err := v.BindEnv("client_dist.key_enc_secret", "JIANMANAGER_CLIENT_KEY_ENC_SECRET"); err != nil {
 		return nil, fmt.Errorf("绑定客户端密钥加密环境变量失败: %w", err)
 	}
+	for key, env := range map[string]string{
+		"grpc.tls.enabled":   "JIANMANAGER_GRPC_TLS_ENABLED",
+		"grpc.tls.cert_file": "JIANMANAGER_GRPC_TLS_CERT_FILE",
+		"grpc.tls.key_file":  "JIANMANAGER_GRPC_TLS_KEY_FILE",
+	} {
+		if err := v.BindEnv(key, env); err != nil {
+			return nil, fmt.Errorf("绑定 %s 失败: %w", env, err)
+		}
+	}
+	if raw := os.Getenv("JIANMANAGER_GRPC_TRUSTED_CIDRS"); raw != "" {
+		v.Set("grpc.trusted_cidrs", strings.Split(raw, ","))
+	}
 
 	// 配置文件：.yml 优先、找不到回退 .yaml。viper 默认搜索按 SupportedExts 顺序
 	// （yaml 先于 yml），无法据此让 .yml 优先；故显式按 [.yml, .yaml] 在搜索目录探测，命中即 SetConfigFile。
@@ -557,6 +576,9 @@ func Load(path string) (*Config, error) {
 		return nil, err
 	}
 	cfg.BusinessActionPolicy = policyConfig.rules
+	if _, err := grpctransport.ParseTrustedCIDRs(cfg.GRPC.TrustedCIDRs); err != nil {
+		return nil, err
+	}
 
 	return &cfg, nil
 }

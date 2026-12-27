@@ -9,8 +9,8 @@
  */
 import type { JDKRefInstance } from '@/api/jdks'
 
-/** 合并行的类型（jdk / nodejs / python…）。 */
-export type RuntimeRowType = 'jdk' | 'nodejs' | 'python' | (string & {})
+/** 合并行的类型。 */
+export type RuntimeRowType = 'jdk' | (string & {})
 
 /** 单条运行时（合并视图的行）。 */
 export interface RuntimeInventoryRow {
@@ -39,12 +39,10 @@ export interface RuntimeInventoryRow {
 /** 运行时类型展示名（专有名词，不进 i18n）。 */
 export const RUNTIME_TYPE_LABEL: Record<string, string> = {
   jdk: 'JDK',
-  nodejs: 'Node.js',
-  python: 'Python',
 }
 
 /** 类型排序权重：JDK 在前（Java 服是主体），其次 Node，其余按名字。 */
-const TYPE_ORDER: Record<string, number> = { jdk: 0, nodejs: 1, python: 2 }
+const TYPE_ORDER: Record<string, number> = { jdk: 0 }
 
 /** 清单行筛选：全部 / 按类型。 */
 export type RuntimeTypeFilter = 'all' | RuntimeRowType

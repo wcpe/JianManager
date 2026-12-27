@@ -9,6 +9,8 @@ import { Skeleton } from '@jianmanager/ui/components/skeleton'
 import { ThemeMatrix } from './ThemeMatrix'
 import {
   Badge,
+  BlurFade,
+  BorderBeam,
   Button,
   CardsGrid,
   Checkbox,
@@ -31,6 +33,7 @@ import {
   MetricGrid,
   MiniBar,
   NODE_CHART_DEFS,
+  NumberTicker,
   ObjectPageHeader,
   PageHeader,
   PageShell,
@@ -149,6 +152,7 @@ const SECTIONS = [
   { id: 'data', label: 'Data', hint: '表格、卡片、统计与图谱' },
   { id: 'overlay', label: 'Overlay', hint: '对话框与 Sheet' },
   { id: 'monitoring', label: 'Monitoring', hint: '图表与指标条' },
+  { id: 'effects', label: '动效', hint: 'Magic UI 动效件与降级' },
   { id: 'tabs', label: 'Tabs', hint: '页签' },
   { id: 'layout', label: '布局', hint: '页面壳与布局原语' },
 ] as const
@@ -556,6 +560,52 @@ export default function App() {
               chartHeight={110}
               useSeries={() => ({ series: [], isLoading: true })}
             />
+          </Panel>
+        </Section>
+
+        <Section id="effects" active={section} title="动效" hint="Magic UI 源码集成件，reduced-motion 全局降级">
+          <Panel title="NumberTicker 数字滚动">
+            <div className="flex flex-wrap items-end gap-8">
+              <div>
+                <NumberTicker value={1024} className="text-3xl font-semibold" />
+                <p className="mt-1 text-xs text-muted-foreground">整数（千分位）</p>
+              </div>
+              <div>
+                <NumberTicker value={99.95} decimalPlaces={2} className="text-3xl font-semibold" />
+                <p className="mt-1 text-xs text-muted-foreground">两位小数</p>
+              </div>
+              <div>
+                <NumberTicker value={0} startValue={100} direction="down" className="text-3xl font-semibold" />
+                <p className="mt-1 text-xs text-muted-foreground">倒数 100 → 0</p>
+              </div>
+            </div>
+          </Panel>
+          <Panel title="BlurFade 模糊入场">
+            <div className="flex flex-wrap gap-3">
+              {(['up', 'down', 'left', 'right'] as const).map((dir) => (
+                <BlurFade key={dir} direction={dir} inView>
+                  <div className="rounded-md border bg-card px-4 py-3 text-sm">direction=&quot;{dir}&quot;</div>
+                </BlurFade>
+              ))}
+            </div>
+          </Panel>
+          <Panel title="BorderBeam 边框光束">
+            <div className="flex flex-wrap gap-4">
+              <div className="relative rounded-lg border bg-card p-6">
+                <BorderBeam />
+                <p className="text-sm">默认 token 色（primary → accent）</p>
+              </div>
+              <div className="relative rounded-lg border bg-card p-6">
+                <BorderBeam size={80} duration={4} reverse borderWidth={2} />
+                <p className="text-sm">反向 · 快档 · 粗光束</p>
+              </div>
+            </div>
+          </Panel>
+          <Panel title="reduced-motion 降级契约">
+            <p className="text-sm text-muted-foreground">
+              系统级「减少动态效果」开启时：NumberTicker 首帧落终值、BlurFade 瞬时呈现、
+              BorderBeam 整体不渲染。可用操作系统辅助功能开关真机验证（三件共用 useReducedMotion）。
+            </p>
           </Panel>
         </Section>
 

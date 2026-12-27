@@ -159,6 +159,21 @@ func (t *AlertEventTriggers) OnBackupFailed(backup *model.Backup, msg string) {
 	}
 }
 
+// OnWorldBackupFailed 复用实例备份失败规则，以运行标识隔离通用备份和保留策略事件。
+func (t *AlertEventTriggers) OnWorldBackupFailed(run *model.WorldBackupRun) {
+	stage := "世界备份失败"
+	if run.Retention == "failed" {
+		stage = "世界备份已成功，保留策略执行失败"
+	}
+	for _, rule := range t.matchRules(model.AlertTriggerBackupFailed, run.InstanceID) {
+		t.dispatcher.Fire(AlertTrigger{
+			Rule: rule, TargetID: run.InstanceID,
+			DedupKey: fmt.Sprintf("world_backup:%d:%s", rule.ID, run.RunID),
+			Message:  fmt.Sprintf("实例 #%d %s（%s），任务 %s", run.InstanceID, stage, run.ErrorCode, run.TaskID),
+		})
+	}
+}
+
 // matchRules 返回某触发类型下、目标匹配（全局或精确实例/节点 ID）的已启用规则。
 func (t *AlertEventTriggers) matchRules(triggerType string, targetID uint) []*model.AlertRule {
 	var rules []model.AlertRule

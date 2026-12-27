@@ -7,25 +7,26 @@
 #   - workflow_dispatch           → 手工重跑（须在正式 tag ref 上）。
 #
 # 刻意**不**监听主干 push，也不监听 pull_request：
-#   metadata job 用 scripts/release-metadata.mjs 解析版本，该脚本要求「裸 X.Y.Z 版本必须存在
-#   同 SHA 的 vX.Y.Z tag」。主干/开发分支上的源码是裸版本或 X.Y.Z-dev，两者都不满足，会直接
-#   失败（实测：主干 push 时 metadata job 0s 报「普通分支源码使用裸版本 0.22.0，但当前提交没有
-#   同 SHA tag v0.22.0」）；PR 的 ref 是 refs/pull/N/merge，同样解析不出合法版本。
-#   故主干与 PR 的构建校验统一由 ci.yml 承担，本工作流只负责发版。
+#   metadata job 用 scripts/release-metadata.mjs 从 Git tag 派生版本；PR 的 ref 是
+#   refs/pull/N/merge，解析不出正式版本。主干与 PR 的构建校验统一由 ci.yml 承担，
+#   本工作流只负责发版（主干上的开发构建不在此发布）。
 # 硬门禁：正式 tag 对应提交必须已在 origin/master 历史上（release-metadata.mjs 校验）。
 #   禁止从 feature/* 等非主干 tip 直接打 tag 出正式版；顺序必须"先合 PR 到主干，后打 tag"，
 #   否则该提交掉出 --generate-notes 的统计区间（只统计两 tag 间合并的 PR）。
 #
-# 版本号单一真源：internal/version/version.go（ADR-065）。metadata job 解析并校验 Git ref/tag，
-#   正式 tag `vX.Y.Z` 注入裸 `X.Y.Z`，开发构建注入 `X.Y.Z-dev+g<7位sha>`；
+# 版本号由 Git tag 派生（ADR-114，取代 ADR-065）：源码里没有人工维护的版本号，
+#   internal/version/version.go 的默认值只是构建期注入的占位。metadata job 用
+#   `git describe --tags --long --match 'v[0-9]*'` 把 tag 反解成版本并校验 Git ref/tag：
+#   正式 tag `vX.Y.Z` 注入裸 `X.Y.Z`，tag 之后注入 `X.Y.Z-dev+g<7位sha>`；
 #   后续 job 只消费同一份 metadata output，禁止各自拼版本。
 #
 # 产物：
 #   - control-plane（full，内嵌双平台 Worker）/ control-plane-slim（不内嵌 Worker）
 #   - worker × linux/amd64 + windows/amd64
 #   共 6 个二进制 + checksums.txt；命名 `<component>[-slim]-<os>-<arch>[.exe]`（ADR-036 §1）。
+#   jm Go CLI 另经 dist-jm 构建，并可通过 npm 平台分包分发。
 #
-# 内嵌：发布二进制内嵌全部可选资产——CP 内嵌前端 + Bot Worker + 客户端更新器两件套，
+# 内嵌：发布二进制内嵌全部可选资产——CP 内嵌前端 + 客户端更新器两件套，
 #   Worker 内嵌 CFR 反编译器（ADR-036 §5）。go:embed 缺目录即编译失败，故 prepare-embeds 必须
 #   产出所有 embed 目录内容、任一步失败即 fail-fast。
 
@@ -168,30 +169,14 @@ jobs:
           restore-keys: |
             gradle-${{ runner.os }}-
 
-      - name: 缓存包管理器（pnpm store / bot-worker npm）
+      - name: 缓存 pnpm
         uses: actions/cache@v6
         with:
           path: |
             ~/.local/share/pnpm/store
-            ~/.npm
-          key: js-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'apps/bot-worker/package-lock.json') }}
+          key: js-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
           restore-keys: |
             js-${{ runner.os }}-
-
-      - name: Bot Worker 依赖与发布门禁 + 内嵌资产
-        shell: bash
-        run: |
-          set -euo pipefail
-          npm --prefix apps/bot-worker ci
-          npm --prefix apps/bot-worker run audit:prod
-          npm --prefix apps/bot-worker run typecheck
-          npm --prefix apps/bot-worker run lint
-          npm --prefix apps/bot-worker run build
-          go run ./scripts/embed-botworker.go \
-            --src apps/bot-worker/dist \
-            --pkgjson apps/bot-worker/package.json \
-            --out internal/controlplane/embed/botworker \
-            --version "${{ needs.metadata.outputs.version }}"
 
       - name: 前端依赖与构建 + 许可清单（pnpm workspace）
         shell: bash
@@ -230,14 +215,13 @@ jobs:
           curl -fsSL -o internal/worker/embed/cfr/cfr.jar https://repo1.maven.org/maven2/org/benf/cfr/0.152/cfr-0.152.jar
           echo "f686e8f3ded377d7bc87d216a90e9e9512df4156e75b06c655a16648ae8765b2  internal/worker/embed/cfr/cfr.jar" | sha256sum -c -
 
-      - name: 上传 CP embed 产物（dist + client-updater + botworker）
+      - name: 上传 CP embed 产物（dist + client-updater）
         uses: actions/upload-artifact@v7
         with:
           name: embed-controlplane
           path: |
             internal/controlplane/embed/dist/
             internal/controlplane/embed/client-updater/
-            internal/controlplane/embed/botworker/
           retention-days: 1
           include-hidden-files: true # 保留各目录 .gitignore 占位，避免空目录被丢弃
 
@@ -250,7 +234,7 @@ jobs:
           include-hidden-files: true
 
   # ───────────────────────── go-test：Go 编译/静态检查/单测（发布前门禁） ─────────────────────────
-  # 前端与 Bot 门禁复用同提交 CI；此处只验证依赖完整 embed 的 Go 代码。
+  # 前端门禁复用同提交 CI；此处只验证依赖完整 embed 的 Go 代码。
   go-test:
     needs: prepare-embeds
     runs-on: ubuntu-24.04
@@ -439,7 +423,7 @@ jobs:
           VERSION: ${{ needs.metadata.outputs.version }}
         run: |
           set -euo pipefail
-          # 仅删内嵌 Worker 字节，保留 .gitignore；前端/botworker/客户端更新器仍在
+          # 仅删内嵌 Worker 字节，保留 .gitignore；前端与客户端更新器仍在
           find internal/controlplane/embed/worker -type f ! -name '.gitignore' -delete
           LDFLAGS="-s -w -X github.com/wcpe/JianManager/internal/version.Version=${VERSION}"
           go build -trimpath -ldflags "${LDFLAGS}" \
@@ -598,14 +582,24 @@ jobs:
       # 仅在配置了 NPM_TOKEN 时执行：未配置的仓库/分支不因缺密钥而失败。
       # 顺序上必须「先平台分包、再主包」——主包通过 optionalDependencies 引用平台包，
       # 主包先发布会让安装者在平台包就位前解析失败。
+      # 版本经 JM_VERSION 传入 metadata job 的版本，与二进制同源（本 job 的 checkout
+      # 没有完整 tag 历史，不该在本地再算一套版本）。
+      - name: 准备 jm 分包工具
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
       - name: 校验 npm 平台清单与 optionalDependencies 一致
         shell: bash
+        env:
+          JM_VERSION: ${{ needs.metadata.outputs.version }}
         run: node packages/jm-npm/scripts/build-npm-packages.js
 
       - name: 发布 jm 到 npm（平台分包 + 主包）
         shell: bash
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          JM_VERSION: ${{ needs.metadata.outputs.version }}
         run: |
           set -euo pipefail
           # secrets 不能直接用于 if 条件，故在步骤内判断：未配置令牌时明确跳过，

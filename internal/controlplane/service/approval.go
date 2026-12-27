@@ -35,6 +35,10 @@ var (
 	ErrApprovalNotPending = errors.New("该审批已不是待审批状态")
 	// ErrApprovalAgentCannotDecide **Agent 身份永久不可批准/驳回**。
 	ErrApprovalAgentCannotDecide = errors.New("Agent 身份不可批准或驳回审批")
+	// ErrApprovalSelfDecision **申请人不可批准/驳回自己提交的审批**。
+	// 判据是申请人归属（含助手委托链的委托用户），不是权限节点：
+	// 持 approval.decide 的人若能批自己的票，审批就退化成「自己给自己签字」。
+	ErrApprovalSelfDecision = errors.New("申请人不可批准或驳回自己提交的审批")
 	// ErrApprovalExpired 已超过 24 小时。
 	ErrApprovalExpired = errors.New("该审批已过期")
 	// ErrApprovalTargetDrift 执行前目标漂移（资源版本与证据快照不符）。
@@ -51,8 +55,10 @@ const ApprovalTTL = 24 * time.Hour
 // ApprovalService 审批票据服务。
 type ApprovalService struct {
 	db *gorm.DB
-	// now 便于测试替换时钟（过期判定与 24h TTL 都依赖它）。
+	// now 便于测试替换时钟（过期判定与 TTL 都依赖它）。
 	now func() time.Time
+	// settings 平台设置读取器（approval.ticket_ttl 覆盖）；nil 时用 ApprovalTTL 常量默认。
+	settings SettingsReader
 
 	// 到期巡检的启停（与 artifact_reconcile 同构）。
 	loopMu  sync.Mutex
@@ -63,6 +69,22 @@ type ApprovalService struct {
 // NewApprovalService 创建审批服务。
 func NewApprovalService(db *gorm.DB) *ApprovalService {
 	return &ApprovalService{db: db, now: time.Now}
+}
+
+// SetSettingsReader 注入平台设置读取器（approval.ticket_ttl）。
+// 读取点在新出票时，落库即时生效、只影响新出票；已出票的 expires_at 不变。
+func (s *ApprovalService) SetSettingsReader(r SettingsReader) { s.settings = r }
+
+// ticketTTL 取当前生效的审批票据有效期；未注入/值非法回落 ApprovalTTL 常量。
+func (s *ApprovalService) ticketTTL() time.Duration {
+	if s.settings == nil {
+		return ApprovalTTL
+	}
+	d, err := time.ParseDuration(strings.TrimSpace(s.settings.EffectiveValue(SettingKeyApprovalTicketTTL)))
+	if err != nil || d <= 0 {
+		return ApprovalTTL
+	}
+	return d
 }
 
 // ── 申请 ────────────────────────────────────────────────────────────────
@@ -92,7 +114,7 @@ type SubmitApprovalParams struct {
 	Reason string
 }
 
-// SubmitApproval 提交一张审批票据；pending 期间重复提交返回**原票据**。
+// SubmitApproval 提交一张审批票据；待审期间仅同一主体重复提交可取回原票据。
 func (s *ApprovalService) SubmitApproval(p SubmitApprovalParams) (*model.ApprovalTicket, bool, error) {
 	if strings.TrimSpace(p.Reason) == "" {
 		// 没有理由的审批请求等于让批准人凭空判断，直接拒收。
@@ -142,28 +164,40 @@ func (s *ApprovalService) SubmitApproval(p SubmitApprovalParams) (*model.Approva
 		Evidence:        string(evidence),
 		Reason:          truncateRunes(p.Reason, 512),
 		Status:          model.ApprovalStatusPending,
-		ExpiresAt:       now.Add(ApprovalTTL),
+		ExpiresAt:       now.Add(s.ticketTTL()),
 	}
 
 	// 幂等：靠部分唯一索引 `ux_approval_tickets_pending`。
 	// 先查再插在并发下会双双插入，幂等当场破功——与 assistant_runs 幂等键同一个坑。
 	err = s.db.Create(ticket).Error
-	if err != nil {
-		if isUniqueViolation(err) {
-			// 已有同条件的 pending 票据：回读它，语义是「你之前提过，这就是那张」。
-			var existing model.ApprovalTicket
-			e2 := s.db.Where(
-				"applicant_user_id = ? AND action = ? AND target_type = ? AND target_id = ? AND payload_hash = ? AND status = ?",
-				p.ApplicantUserID, p.Action, p.TargetType, p.TargetID, hash, model.ApprovalStatusPending).
-				First(&existing).Error
-			if e2 == nil {
-				return &existing, false, nil
-			}
-			return nil, false, fmt.Errorf("提交审批失败: %w", err)
-		}
+	if err == nil {
+		return ticket, true, nil
+	}
+	if !isUniqueViolation(err) {
 		return nil, false, fmt.Errorf("提交审批失败: %w", err)
 	}
-	return ticket, true, nil
+
+	// 唯一索引只区分申请用户，不能据此认定是同一把令牌或同一申请渠道。
+	// 仅能确认主体的重试才复用原票；冲突时不披露已有票号或数据库约束。
+	if p.ApplicantUserID != 0 || strings.TrimSpace(p.TokenID) != "" {
+		var existing model.ApprovalTicket
+		lookupErr := s.db.Where("applicant_user_id = ? AND applicant_kind = ? AND token_id = ?",
+			p.ApplicantUserID, p.ApplicantKind, p.TokenID).
+			Where("action = ? AND target_type = ? AND target_id = ? AND payload_hash = ? AND status = ?",
+				p.Action, p.TargetType, p.TargetID, hash, model.ApprovalStatusPending).
+			First(&existing).Error
+		if lookupErr == nil && existing.TokenID == p.TokenID && existing.ApplicantKind == p.ApplicantKind {
+			// 巡检前的过期票仍占用待审唯一索引，不能提示申请人继续等待或撤回。
+			if s.isExpired(&existing) {
+				if err := s.expireTicket(existing.ID); err != nil {
+					return nil, false, errors.New("更新审批状态失败")
+				}
+				return nil, false, ErrApprovalExpired
+			}
+			return &existing, false, nil
+		}
+	}
+	return nil, false, errors.New("提交审批失败，请稍后重试")
 }
 
 // hashApprovalPayload 参数规范化后的 SHA-256（键排序，保证同内容同哈希）。
@@ -309,13 +343,23 @@ func (s *ApprovalService) Withdraw(id uint, applicantID uint) (*model.ApprovalTi
 	if t.ApplicantUserID != applicantID {
 		return nil, ErrApprovalNotFound
 	}
+	if t.Status == model.ApprovalStatusExpired {
+		return nil, ErrApprovalExpired
+	}
 	if t.Status != model.ApprovalStatusPending {
 		return nil, fmt.Errorf("%w: 当前状态 %s", ErrApprovalNotPending, t.Status)
 	}
 	now := s.now()
-	// CAS：WHERE status='pending'，靠 RowsAffected 判断是否抢到。
+	if !t.ExpiresAt.IsZero() && now.After(t.ExpiresAt) {
+		if err := s.expireTicket(id); err != nil {
+			return nil, err
+		}
+		return nil, ErrApprovalExpired
+	}
+	// 决策、过期与撤回只允许一方推进待审票。归属和有效期在更新时一并核对。
 	res := s.db.Model(&model.ApprovalTicket{}).
-		Where("id = ? AND status = ?", id, model.ApprovalStatusPending).
+		Where("id = ? AND applicant_user_id = ? AND status = ?", id, applicantID, model.ApprovalStatusPending).
+		Where("expires_at >= ? OR expires_at = ?", now, time.Time{}).
 		Updates(map[string]any{
 			"status":     model.ApprovalStatusWithdrawn,
 			"decided_at": now,
@@ -338,6 +382,12 @@ type DecideApprovalParams struct {
 	ActorUserID uint
 	// ActorIsAgent 调用方是否 Agent 身份。**为 true 时一律拒绝**（spec §2 第 5 条）。
 	ActorIsAgent bool
+	// ActorCanSelfDecide 决策人是否被允许批准自己提交的票（平台管理员为 true）。
+	//
+	// 审批约束的是自动化/Agent 代办（MCP、Agent Token）；平台管理员在后台的
+	// 人工操作代表真人本人，因此**允许**批准自己的票。非管理员（哪怕持
+	// approval.decide 节点）仍不得自批——避免「自己给自己签字」绕过复核。
+	ActorCanSelfDecide bool
 	// Approve true=批准，false=驳回。
 	Approve bool
 	// Note 驳回理由（可选）。
@@ -356,6 +406,12 @@ func (s *ApprovalService) Decide(ctx context.Context, p DecideApprovalParams) (*
 	var t model.ApprovalTicket
 	if err := s.db.First(&t, p.TicketID).Error; err != nil {
 		return nil, ErrApprovalNotFound
+	}
+	// 申请人不可自批：判据是申请人归属（助理委托链同样记委托用户 id），
+	// 不是权限节点——但平台管理员例外（人工后台操作代表真人本人，不走审批语义；
+	// 审批用来约束自动化/Agent 代办）。非管理员即使持 approval.decide 也要拒。
+	if !p.ActorCanSelfDecide && p.ActorUserID != 0 && t.ApplicantUserID != 0 && p.ActorUserID == t.ApplicantUserID {
+		return nil, ErrApprovalSelfDecision
 	}
 	if t.Status != model.ApprovalStatusPending {
 		if t.Status == model.ApprovalStatusExpired || s.isExpired(&t) {

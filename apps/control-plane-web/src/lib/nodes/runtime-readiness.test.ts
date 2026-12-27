@@ -12,13 +12,11 @@ function base(over: Partial<ReadinessInput> = {}): ReadinessInput {
   return {
     nodeOnline: true,
     jdks: [{ managed: true, majorVersion: 21, refCount: 2 }],
-    runtimes: [{ type: 'nodejs', majorVersion: 22 }],
-    packages: { pm: 'pnpm', globalPackageCount: 3 },
     logRuntime: { instances: [{ namespace: 'hot', state: 'RUNNING', health_ok: true }] },
     logAssetCached: true,
     logDiskPct: 42,
     logDiskUsedBytes: 3 * 1024 ** 3,
-    loaded: { jdks: true, runtimes: true, log: true },
+    loaded: { jdks: true, log: true },
     ...over,
   }
 }
@@ -61,7 +59,7 @@ describe('evaluateReadiness：Java', () => {
 
   it('未加载完 → unknown 而不是 blocked（取数中不能误报缺 JDK）', () => {
     const item = byKey(
-      evaluateReadiness(base({ loaded: { jdks: false, runtimes: true, log: true } })),
+      evaluateReadiness(base({ loaded: { jdks: false, log: true } })),
       'java',
     )
     expect(item.level).toBe('unknown')
@@ -111,65 +109,33 @@ describe('evaluateReadiness：日志平台', () => {
   })
 })
 
-describe('evaluateReadiness：Node 与包管理', () => {
-  it('未安装 Node.js → warn（不影响 Java 服，但工具链不可用）', () => {
-    const item = byKey(evaluateReadiness(base({ runtimes: [] })), 'node')
-    expect(item.level).toBe('warn')
-    expect(item.action?.key).toBe('installNode')
-  })
-
-  it('包管理器未配置 → warn 且指向「配置包管理器」，不是「安装 Node」', () => {
-    /*
-      【这条断言改过，原因是原实现错了】原先 package 未配置时给的 action 是 `installNode`，
-      于是那个写着「配置包管理器」的按钮点下去会跳到装 Node 的分段——文案与落地内容打架。
-      现在用独立的 `openPackages`（落到包管理 sub）。
-      钉住 key 就够了：它是"按钮带用户去哪"的唯一标识。
-    */
-    const item = byKey(evaluateReadiness(base({ packages: { pm: null } })), 'packages')
-    expect(item.level).toBe('warn')
-    expect(item.action?.key).toBe('openPackages')
-    expect(item.action?.label).toBe('配置包管理器')
-  })
-})
-
 describe('evaluateReadiness：离线与汇总', () => {
   it('节点离线时 ok/warn 一律压成 blocked，unknown 保留（取数失败不该被「离线」掩盖）', () => {
     const items = evaluateReadiness(
-      base({ nodeOnline: false, loaded: { jdks: false, runtimes: true, log: true } }),
+      base({ nodeOnline: false, loaded: { jdks: false, log: true } }),
     )
     expect(byKey(items, 'java').level).toBe('unknown')
-    expect(byKey(items, 'node').level).toBe('blocked')
-    expect(byKey(items, 'node').detail).toContain('节点离线')
+    expect(byKey(items, 'log').level).toBe('blocked')
+    expect(byKey(items, 'log').detail).toContain('节点离线')
   })
 
   it('worstLevel：有 blocked 就是 blocked，其次 warn，再次 unknown，全 ok 才 ok', () => {
     expect(worstLevel(evaluateReadiness(base()))).toBe('ok')
-    expect(worstLevel(evaluateReadiness(base({ runtimes: [] })))).toBe('warn')
+    expect(worstLevel(evaluateReadiness(base({ logDiskPct: 85 })))).toBe('warn')
     expect(worstLevel(evaluateReadiness(base({ jdks: [] })))).toBe('blocked')
     expect(
-      worstLevel(evaluateReadiness(base({ loaded: { jdks: false, runtimes: false, log: false } }))),
+      worstLevel(evaluateReadiness(base({ loaded: { jdks: false, log: false } }))),
     ).toBe('unknown')
   })
 
   it('summarizeReadiness：折叠态必须给出结论，不能收起来就什么都不说', () => {
     expect(summarizeReadiness(evaluateReadiness(base()))).toBe('运行时全部就绪')
     expect(summarizeReadiness(evaluateReadiness(base({ jdks: [] })))).toContain('需处理')
-    expect(summarizeReadiness(evaluateReadiness(base({ runtimes: [] })))).toContain('隐患')
+    expect(summarizeReadiness(evaluateReadiness(base({ logDiskPct: 85 })))).toContain('隐患')
   })
 
-  it('4 条判定的 key 与顺序固定：Java → Node → 日志 → 包管理', () => {
-    const keys = evaluateReadiness(base()).map((i) => i.key)
-    expect(keys).toEqual(['java', 'node', 'log', 'packages'])
-  })
-
-  it('包管理器未加载完或取数报错时返回 unknown，不误报「未配置」', () => {
-    const items = evaluateReadiness(
-      base({
-        packages: { pm: null },
-        loaded: { jdks: true, runtimes: true, log: true, packages: false },
-      }),
-    )
-    expect(byKey(items, 'packages').level).toBe('unknown')
+  it('只对 JDK 和日志做就绪判定，不把 Node.js 或包管理器当成运行前置条件', () => {
+    expect(evaluateReadiness(base()).map((item) => item.key)).toEqual(['java', 'log'])
   })
 })
 

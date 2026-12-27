@@ -141,6 +141,8 @@ export interface ImportAssetPayload {
   file: File
   name?: string
   version?: string
+  /** 目录核心/插件显式选择的存储渠道；零值保持本机。 */
+  storageChannelId?: number
   /** 进度回调：已上传字节 / 总字节。 */
   onProgress?: (loaded: number, total: number) => void
 }
@@ -160,6 +162,7 @@ export function useImportAsset() {
       form.append('file', payload.file, payload.file.name)
       if (payload.name) form.append('name', payload.name)
       if (payload.version) form.append('version', payload.version)
+      if (payload.storageChannelId) form.append('storageChannelId', String(payload.storageChannelId))
       const { data } = await api.post<AssetInfo>('/assets', form, {
         headers: { 'Content-Type': 'multipart/form-data' },
         onUploadProgress: (evt: AxiosProgressEvent) => {

@@ -16,12 +16,11 @@ import (
 	"github.com/wcpe/JianManager/internal/platform/dataroot"
 	"github.com/wcpe/JianManager/internal/worker/artifactcache"
 	"github.com/wcpe/JianManager/internal/worker/bot"
+	"github.com/wcpe/JianManager/internal/worker/daemon"
 	"github.com/wcpe/JianManager/internal/worker/decompiler"
 	"github.com/wcpe/JianManager/internal/worker/jdk"
 	"github.com/wcpe/JianManager/internal/worker/metrics"
-	"github.com/wcpe/JianManager/internal/worker/pkgmgr"
 	"github.com/wcpe/JianManager/internal/worker/process"
-	wruntime "github.com/wcpe/JianManager/internal/worker/runtime"
 	"github.com/wcpe/JianManager/internal/worker/runtimescan"
 	"github.com/wcpe/JianManager/internal/worker/search"
 	"github.com/wcpe/JianManager/internal/worker/taskreg"
@@ -61,6 +60,7 @@ type Server struct {
 	nodeUUID            string
 	collector           *metrics.Collector
 	probeSnapshotReader ProbeSnapshotReader
+	managementProbe     func(context.Context) daemon.ManagementStatus
 	jdkMgr              *jdk.Manager
 	// logQuery日志 RPC 装配点（T11）；nil 时 Log* 走 Unimplemented。
 	logQuery     interface{}
@@ -70,7 +70,7 @@ type Server struct {
 	logSourceOverrides InstanceLogSourceOverrides
 	// root 是本节点数据根，用于把 CP 下发的相对工作目录解析为绝对路径。
 	root *dataroot.Root
-	// botMgr 管理本节点 Bot（spawn bot-worker Node 子进程，stdin/stdout IPC）。
+	// botMgr 管理本节点 Bot（Worker spawn Go mcbot 子进程，经本机 gRPC Unix socket 通信）。
 	// 为 nil 表示本节点未启用 Bot 能力，相关 RPC 返回明确错误。由 SetBotManager 注入。
 	//
 	// 用接口而非 *bot.Manager：单进程部署注入 *Manager，多分片部署注入 *ShardedManager
@@ -108,6 +108,8 @@ type Server struct {
 	// 插件桥（ServerProbe 反向 WS）。
 	// bridge 提供「实例 UUID→探针会话」表与下发能力；为 nil 表示本节点未启用插件桥。由 SetPluginBridge 注入。
 	bridge *ws.PluginBridgeServer
+	// 同一连接的监控请求共享一次只读回退，避免慢探针阻塞写出时产生无界积压。
+	observedRegionReads sync.Map // ws.ProbeCommandSession → *observedRegionRead
 
 	// terminalWSAddr 本机终端 WS 服务回环地址（M2）：
 	// TerminalSession 据此回环拨自身 WS 终端服务桥接会话。由 SetTerminalWSAddr 注入。
@@ -154,15 +156,8 @@ type Server struct {
 	coreFlightMu sync.Mutex
 	coreFlights  map[string]*coreFlight
 
-	// runtimeScanner 运行时扫描器（节点运行时库）：ScanRuntimes 按常见安装路径
-	// 发现 jdk/nodejs 候选。为 nil 表示未启用（返回空候选）。由 SetRuntimeScanner 注入。
+	// runtimeScanner 运行时扫描器（节点运行时库）：ScanRuntimes 按常见安装路径发现 JDK 候选。
 	runtimeScanner *runtimescan.Scanner
-	// runtimeMgr 非 JDK 运行时安装管理器（首批 Node.js）：InstallRuntime/RemoveRuntime
-	// 经此下载安装/托管删除。为 nil 表示未启用（RPC 返回明确错误）。由 SetRuntimeManager 注入。
-	runtimeMgr *wruntime.Manager
-	// pkgMgr 节点包管理器：PM 偏好（corepack 激活）与托管 .npmrc registry 配置读写。
-	// 为 nil 表示未启用（PM 配置 RPC 返回明确错误）。由 SetPkgManager 注入。
-	pkgMgr *pkgmgr.Manager
 	// importJDKProbe 导入探测中「某目录是否为 JDK」的探测钩子，仅测试注入替身：
 	// 真探测（jdk.detectAt 语义）要跑 bin/java，伪目录布局单测不可得。为 nil 时走 jdkMgr.Probe。
 	importJDKProbe func(dir string) (*workerpb.ImportJdkCandidate, bool)
@@ -200,6 +195,11 @@ func NewServer(manager *process.Manager, nodeUUID string, collector *metrics.Col
 // 读取器返回 false 时，实时指标继续走既有 HTTP → SLP → Query 回退链。
 func (s *Server) SetProbeSnapshotReader(r ProbeSnapshotReader) {
 	s.probeSnapshotReader = r
+}
+
+// SetManagementProbe 注入 Worker 本机只读托管检查，仅节点诊断按需调用。
+func (s *Server) SetManagementProbe(probe func(context.Context) daemon.ManagementStatus) {
+	s.managementProbe = probe
 }
 
 // SetHTTPClient 注入出站 client（经进程级代理）：Worker 升级二进制下载经此 client。
@@ -441,18 +441,12 @@ func (s *Server) ResyncInstances(ctx context.Context, req *workerpb.ResyncInstan
 
 // StartInstance 启动实例。
 //
-// 这是**人工启动**（CP 操作员动作）入口，故先显式解除崩溃熔断——「熔断期间人工启动
-// 不受阻」且「移除熔断锁后恢复自动重启」（spec §4 验收 5 / §5 人工确认解除）由同一次人工动作
-// 完成。自动重启路径（direct/docker waitLoop 回调 Manager.Start）不经此处，因此熔断期间不会被
-// 自己解除；配置编辑（SetLaunchConfig）也不再隐式清熔断（复审项 6）。
+// 人工启动成功才解除熔断。自动重启回调与配置编辑都不经过人工确认。
 func (s *Server) StartInstance(ctx context.Context, req *workerpb.InstanceActionRequest) (*workerpb.InstanceActionResponse, error) {
 	// N-3：先应用请求携带的生效限额，再启动。运行期配额登记的「待收紧限额」因此
 	// 不再依赖「启动前的幂等重注册一定成功」——重注册失败时限额仍随本请求送达。
 	s.applyActionLimits(req)
-	if reason, released := s.manager.ReleaseCircuitBreaker(req.InstanceUuid); released {
-		slog.Info("人工启动解除实例崩溃熔断", "instanceId", req.InstanceUuid, "wasReason", reason)
-	}
-	if err := s.manager.StartContext(ctx, req.InstanceUuid); err != nil {
+	if err := s.manager.ManualStartContext(ctx, req.InstanceUuid); err != nil {
 		return lifecycleActionFailure(ctx, err)
 	}
 	return &workerpb.InstanceActionResponse{Success: true}, nil
@@ -568,13 +562,14 @@ func (s *Server) SendCommand(ctx context.Context, req *workerpb.SendCommandReque
 
 // GetInstanceStatus 获取实例状态。
 func (s *Server) GetInstanceStatus(ctx context.Context, req *workerpb.InstanceActionRequest) (*workerpb.GetInstanceStatusResponse, error) {
-	state, err := s.manager.GetState(req.InstanceUuid)
+	state, obs, err := s.manager.InspectLifecycle(req.InstanceUuid)
 	if err != nil {
 		return nil, fmt.Errorf("获取实例状态失败: %w", err)
 	}
 	return &workerpb.GetInstanceStatusResponse{
 		InstanceUuid: req.InstanceUuid,
 		State:        string(state),
+		Lifecycle:    obs,
 	}, nil
 }
 
@@ -728,6 +723,13 @@ func (s *Server) GetInstanceMetrics(ctx context.Context, req *workerpb.GetInstan
 	resp.SlpAvailable = tel.SLPAvailable
 	resp.QueryAvailable = tel.QueryAvailable
 	resp.SourceMask = []byte{byte(tel.Sources)}
+	if req.IncludeObservedRegions {
+		resp.ObservedRegionSnapshot = tel.ObservedRegionSnapshot()
+		// 只有旧托管推送缺少区域字段才补查。显式空快照、过期及非 Folia 均以原来源为准。
+		if collectCfg.ProbeSnapshot != nil && resp.ObservedRegionSnapshot == nil {
+			resp.ObservedRegionSnapshot = s.readObservedRegions(ctx, req.InstanceUuid)
+		}
+	}
 	return resp, nil
 }
 
@@ -1002,15 +1004,15 @@ func (s *Server) StreamInstanceEvents(req *workerpb.StreamInstanceEventsRequest,
 
 // === Bot 操作 ===
 //
-// Worker 侧 Bot 由 bot.Manager spawn 的 Node 子进程（bot-worker）经 stdin/stdout IPC 管理，
-// 一个 bot-worker 进程承载本节点全部 Bot。
+// Worker 侧 Bot 由 bot.Manager spawn 的 Go mcbot 子进程经本机 gRPC Unix socket 管理，
+// 每个分片进程承载本片 Bot。
 // botMgr 为 nil 表示本节点未启用 Bot 能力，相关 RPC 返回明确错误而非 panic。
 // Bot 状态（connecting/connected/disconnected）由 CP 经 ListBots 拉取回填（懒拉取，见 BotService.refreshStatus）。
 
 // botManager 是 grpc 层对 Bot 管理器的最小依赖面。
 //
 // 由 *bot.Manager（单进程）与 *bot.ShardedManager（多分片）共同实现。
-// 窄接口让上层对「几个 bot-worker 进程」保持无知；Fleet RPC 另见 botFleetManager。
+// 窄接口让上层对分片进程数量保持无知；Fleet RPC 另见 botFleetManager。
 type botManager interface {
 	botFleetManager
 	Start(ctx context.Context) error
@@ -1023,7 +1025,7 @@ type botManager interface {
 	StopBots(botIDs []string) error
 	SetBehavior(botID, behavior, target string) error
 	SendBotCommand(botID, command string) error
-	// SubscribeEvents 订阅 bot-worker 事件流（含 action journal 窗口）。
+	// SubscribeEvents 订阅 mcbot 事件流（含 action journal 窗口）。
 	SubscribeEvents(buffer int) (<-chan *bot.BotWorkerEvent, func())
 }
 
@@ -1039,7 +1041,7 @@ func (s *Server) SetBotManager(m botManager) {
 	s.clearBotActionJournalLocked()
 	s.botEventMu.Unlock()
 	s.clearBotBatchCache()
-	s.clearBotOwnership("", 0)
+	s.clearBotOwnership(nil)
 
 	if m == nil {
 		return
@@ -1057,22 +1059,42 @@ func (s *Server) SetBotManager(m botManager) {
 	}()
 }
 
-// dispatchBotEvent 把 bot-worker 事件非阻塞地扇出给所有 Bot 事件订阅者。
+// dispatchBotEvent 把 mcbot 事件非阻塞地扇出给所有 Bot 事件订阅者。
 func (s *Server) dispatchBotEvent(event *bot.BotWorkerEvent) {
-	if event != nil && event.Evt == "worker-exit" {
-		s.clearBotBatchCache()
-		s.clearBotOwnership(event.WorkerEpoch, event.WorkerEpochGeneration)
-		s.dispatchBotWorkerExit(event)
+	if event == nil {
 		return
 	}
-	currentGeneration := s.currentBotWorkerGeneration()
+	var capacity bot.BotCapacitySnapshot
+	if s.botFleet != nil {
+		capacity = s.botFleet.CapacitySnapshot()
+	}
+	source, ok := botShardEpoch(capacity, event.ShardIndex)
+	if !ok {
+		return
+	}
+	currentGeneration := botFleetGeneration(capacity)
+	stale := event.WorkerEpochGeneration != 0 && source.Generation != 0 && event.WorkerEpochGeneration != source.Generation
+	if event.Evt == "worker-exit" {
+		if stale || (event.WorkerEpoch != "" && source.Epoch != "" && event.WorkerEpoch != source.Epoch) {
+			// 迟到的退出只终止旧订阅，不清空当前代缓存和所有权。
+			s.dispatchBotWorkerExit(event, currentGeneration, true)
+			return
+		}
+		s.clearBotBatchCache()
+		s.clearBotOwnership(event)
+		s.dispatchBotWorkerExit(event, currentGeneration, false)
+		return
+	}
+	if stale {
+		return
+	}
 	s.botEventMu.Lock()
 	s.appendBotActionJournalLocked(event, currentGeneration)
 	overflowed := make([]*botFleetEventSubscriber, 0)
 	remaining := s.botEventSubs[:0]
 	for _, ch := range s.botEventSubs {
 		subscriber, fleet := s.botFleetEventSubs[ch]
-		if fleet && !matchesBotWorkerGeneration(event, subscriber.generation, currentGeneration) {
+		if fleet && subscriber.generation != currentGeneration {
 			remaining = append(remaining, ch)
 			continue
 		}
@@ -1093,22 +1115,24 @@ func (s *Server) dispatchBotEvent(event *bot.BotWorkerEvent) {
 	}
 }
 
-func (s *Server) dispatchBotWorkerExit(event *bot.BotWorkerEvent) {
-	sourceGeneration := event.WorkerEpochGeneration
+func (s *Server) dispatchBotWorkerExit(event *bot.BotWorkerEvent, generation int64, stale bool) {
+	expired := func(subscribed int64) bool {
+		return subscribed < generation || (!stale && subscribed == generation)
+	}
 	s.botEventMu.Lock()
-	if sourceGeneration == 0 || s.botActionJournalGeneration == 0 || s.botActionJournalGeneration == sourceGeneration {
+	if expired(s.botActionJournalGeneration) {
 		s.clearBotActionJournalLocked()
 	}
 	fleetSubscribers := make([]*botFleetEventSubscriber, 0, len(s.botFleetEventSubs))
 	remaining := s.botEventSubs[:0]
 	for _, ch := range s.botEventSubs {
 		subscriber, fleet := s.botFleetEventSubs[ch]
-		if fleet && (sourceGeneration == 0 || subscriber.generation == sourceGeneration) {
+		if fleet && expired(subscriber.generation) {
 			fleetSubscribers = append(fleetSubscribers, subscriber)
 			delete(s.botFleetEventSubs, ch)
 			continue
 		}
-		if !fleet {
+		if !fleet && !stale {
 			dispatchBotEventNonBlocking(ch, event)
 		}
 		remaining = append(remaining, ch)
@@ -1125,24 +1149,14 @@ func (s *Server) currentBotWorkerGeneration() int64 {
 	if s.botFleet == nil {
 		return 0
 	}
-	return s.botFleet.CapacitySnapshot().WorkerEpochGeneration
-}
-
-func matchesBotWorkerGeneration(event *bot.BotWorkerEvent, subscriberGeneration, currentGeneration int64) bool {
-	if event == nil || event.WorkerEpochGeneration == 0 {
-		return true
-	}
-	if event.WorkerEpochGeneration != subscriberGeneration {
-		return false
-	}
-	return subscriberGeneration == currentGeneration
+	return botFleetGeneration(s.botFleet.CapacitySnapshot())
 }
 
 func dispatchBotEventNonBlocking(ch chan *bot.BotWorkerEvent, event *bot.BotWorkerEvent) {
 	select {
 	case ch <- event:
 	default:
-		// 旧 BotEvent 流允许丢帧，不能反压 bot-worker stdout 读取循环。
+		// 旧 BotEvent 流允许丢帧，不能反压 Bot 事件流读取循环。
 	}
 }
 
@@ -1154,7 +1168,7 @@ func (s *Server) SetSearchIgnore(rules []string) {
 	s.searchIgnore = rules
 }
 
-// ensureBotManager 确保 bot-worker 子进程已启动（首次创建 Bot 时懒启动）。
+// ensureBotManager 确保 mcbot 子进程已启动（首次创建 Bot 时懒启动）。
 // 子进程生命周期跟随 Worker（用 background 上下文），由 botMgr.Stop() 收束。
 func (s *Server) ensureBotManager() error {
 	s.botStartMu.Lock()
@@ -1164,7 +1178,7 @@ func (s *Server) ensureBotManager() error {
 	}
 	if !s.botMgr.IsRunning() {
 		if err := s.botMgr.Start(context.Background()); err != nil {
-			return fmt.Errorf("启动 bot-worker 失败: %w", err)
+			return fmt.Errorf("启动 mcbot 失败: %w", err)
 		}
 	}
 	return nil
@@ -1177,10 +1191,13 @@ func (s *Server) CreateBot(ctx context.Context, req *workerpb.CreateBotRequest) 
 	if s.rejectLegacyFleetMutationLocked(req.BotUuid) {
 		return &workerpb.CreateBotResponse{Success: false, Error: legacyFleetMutationError(req.BotUuid)}, nil
 	}
+	if bungee := strings.TrimSpace(req.BungeeConfig); bungee != "" && bungee != "null" {
+		return &workerpb.CreateBotResponse{Error: "原生 Bot 当前仅支持离线直连"}, nil
+	}
 	if err := s.ensureBotManager(); err != nil {
 		// 失败必须留 Worker 侧日志：此前只装进响应，Worker 日志零痕迹，
-		// 真机排障（bot 依赖未装/node 缺失）两侧都看不到原因。
-		slog.Warn("CreateBot 拒绝：bot-worker 未就绪", "botUuid", req.BotUuid, "error", err)
+		// 二进制缺失等现场问题在节点侧无从排查。
+		slog.Warn("CreateBot 拒绝：mcbot 未就绪", "botUuid", req.BotUuid, "error", err)
 		return &workerpb.CreateBotResponse{Success: false, Error: err.Error()}, nil
 	}
 	slog.Info("CreateBot", "botUuid", req.BotUuid, "host", req.Host, "port", req.Port, "username", req.Username, "version", req.Version)
@@ -1193,6 +1210,12 @@ func (s *Server) CreateBot(ctx context.Context, req *workerpb.CreateBotRequest) 
 		Version:  req.Version,
 		Auth:     req.Auth,
 		Behavior: req.Behavior,
+		Target:   req.Target,
+	}
+	if req.DisablePhysics {
+		// 旧版 CreateBot 只有 bool：true 显式关闭物理；false 保持按 behavior 推导的旧口径。
+		disabled := true
+		cfg.DisablePhysics = &disabled
 	}
 	if req.BehaviorConfig != "" {
 		cfg.BehaviorConfig = json.RawMessage(req.BehaviorConfig)

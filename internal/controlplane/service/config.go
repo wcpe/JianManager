@@ -237,6 +237,9 @@ func (s *ConfigService) Read(instanceID uint, filePath string) (*ConfigReadResul
 // WriteFields 表单模式保存：把字段修改字段级补丁回原始文件（保留注释/顺序），再写入并生成版本。
 // updates 为「键→新值」，键为 properties 平铺键 / yaml 点路径 / toml 顶层键。
 func (s *ConfigService) WriteFields(instanceID uint, filePath string, updates map[string]string, message string, authorID uint) (uint, map[string]any, error) {
+	if err := CheckManagedFileWrite(s.db, instanceID, filePath); err != nil {
+		return 0, nil, err
+	}
 	inst, client, err := s.client(instanceID)
 	if err != nil {
 		return 0, nil, err
@@ -270,6 +273,9 @@ func (s *ConfigService) WriteFields(instanceID uint, filePath string, updates ma
 // 起向 Worker 传 expectedHash，由 Worker 落盘后读回比对：
 // 只有磁盘上真的写入了这份内容才算成功，否则返回 WRITE_VERIFY_FAILED。
 func (s *ConfigService) Write(instanceID uint, filePath, content, message string, authorID uint, rollbackOfVersionID *uint) (uint, map[string]any, error) {
+	if err := CheckManagedFileWrite(s.db, instanceID, filePath); err != nil {
+		return 0, nil, err
+	}
 	inst, client, err := s.client(instanceID)
 	if err != nil {
 		return 0, nil, err
@@ -382,6 +388,12 @@ func (s *ConfigService) Rollback(instanceID uint, filePath string, versionID uin
 
 // CheckCrossFile 对当前文件做跨实例一致性校验（聚合当前实例 + 同节点其它实例）。
 func (s *ConfigService) CheckCrossFile(instanceID uint, filePath, content string) ([]map[string]any, error) {
+	return s.CheckCrossFileScoped(instanceID, filePath, content, nil)
+}
+
+// CheckCrossFileScoped 只把允许范围内的同节点实例纳入结果，避免 MCP 跨 scope 泄露 sibling 标识。
+// allowedInstanceIDs=nil 表示调用方已拥有该节点的完整实例继承范围。
+func (s *ConfigService) CheckCrossFileScoped(instanceID uint, filePath, content string, allowedInstanceIDs []uint) ([]map[string]any, error) {
 	inst, _, err := s.client(instanceID)
 	if err != nil {
 		return nil, err
@@ -394,7 +406,16 @@ func (s *ConfigService) CheckCrossFile(instanceID uint, filePath, content string
 		return nil, err
 	}
 	cfgs := []schema.ParsedConfig{current}
+	allowed := make(map[uint]struct{}, len(allowedInstanceIDs))
+	for _, id := range allowedInstanceIDs {
+		allowed[id] = struct{}{}
+	}
 	for _, sib := range siblings {
+		if allowedInstanceIDs != nil {
+			if _, ok := allowed[sib.ID]; !ok {
+				continue
+			}
+		}
 		var latest model.InstanceConfigVersion
 		err := s.db.Where("instance_id = ? AND file_path = ?", sib.ID, filePath).Order("id DESC").First(&latest).Error
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {

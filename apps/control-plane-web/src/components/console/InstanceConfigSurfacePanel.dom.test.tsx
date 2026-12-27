@@ -21,7 +21,7 @@ describe('InstanceConfigSurfacePanel（配置源明面化）', () => {
     renderPanel()
 
     const inlineRow = await screen.findByTestId('config-surface-row-props.query.port')
-    expect(within(inlineRow).getByLabelText('Query 监听端口')).toHaveValue('25566')
+    expect(within(inlineRow).getByLabelText('Query 监听端口')).toHaveValue(25566)
 
     const fileRow = screen.getByTestId('config-surface-row-props.motd')
     // file 项只读展示解析生效值，且不提供内联输入。
@@ -38,7 +38,7 @@ describe('InstanceConfigSurfacePanel（配置源明面化）', () => {
     await user.click(screen.getByTestId('config-surface-save'))
 
     await waitFor(() =>
-      expect(within(screen.getByTestId('config-surface-row-props.query.port')).getByLabelText('Query 监听端口')).toHaveValue('25577'),
+      expect(within(screen.getByTestId('config-surface-row-props.query.port')).getByLabelText('Query 监听端口')).toHaveValue(25577),
     )
   })
 
@@ -66,6 +66,94 @@ describe('InstanceConfigSurfacePanel（配置源明面化）', () => {
         items: [{ itemKey: 'props.motd', source: 'inline', inlineValue: 'A Mock Minecraft Server' }],
       }),
     )
+  })
+
+  it('文件引用打开预览小窗：默认只读，可切换编辑并保存文件', async () => {
+    const { user } = renderPanel()
+    const row = await screen.findByTestId('config-surface-row-props.motd')
+    await user.click(within(row).getByRole('button', { name: '打开文件' }))
+
+    const dialog = await screen.findByRole('dialog')
+    const content = within(dialog).getByLabelText('文件内容')
+    expect(content).toHaveAttribute('readonly')
+    expect(content).toHaveValue('motd=A Minecraft Server\nmax-players=20\nonline-mode=true\n')
+
+    await user.click(within(dialog).getByRole('button', { name: '编辑文件' }))
+    await user.clear(content)
+    await user.type(content, 'Edited from surface')
+    expect(within(dialog).getByRole('button', { name: '保存' })).toBeEnabled()
+    await user.click(within(dialog).getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: '编辑文件' })).toBeEnabled())
+  })
+
+  it('文件保存期间继续编辑，回执仅确认已提交的内容，后续输入仍可再次保存', async () => {
+    let release!: () => void
+    const hold = new Promise<void>((resolve) => { release = resolve })
+    const writes: string[] = []
+    let saved = 'first'
+    server.use(
+      http.get(API('/instances/1/files/read'), () => HttpResponse.text(saved)),
+      http.post(API('/instances/1/files/write'), async ({ request }) => {
+        const { content } = await request.json() as { content: string }
+        writes.push(content)
+        await hold
+        saved = content
+        return HttpResponse.json({ success: true })
+      }),
+    )
+    const { user } = renderPanel()
+    const row = await screen.findByTestId('config-surface-row-props.motd')
+    await user.click(within(row).getByRole('button', { name: '打开文件' }))
+    const dialog = within(await screen.findByRole('dialog'))
+    const content = dialog.getByLabelText('文件内容')
+    await waitFor(() => expect(content).toHaveValue('first'))
+    await user.click(dialog.getByRole('button', { name: '编辑文件' }))
+    await user.clear(content)
+    await user.type(content, 'submitted')
+    await user.click(dialog.getByRole('button', { name: '保存' }))
+    try {
+      await waitFor(() => expect(writes).toEqual(['submitted']))
+      await user.type(content, '-extra')
+      expect(content).toHaveValue('submitted-extra')
+    } finally {
+      release()
+    }
+    await waitFor(() => expect(dialog.getByRole('button', { name: '保存' })).toBeEnabled())
+    expect(content).not.toHaveAttribute('readonly')
+    expect(content).toHaveValue('submitted-extra')
+    await user.click(dialog.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(content).toHaveAttribute('readonly'))
+    expect(content).toHaveValue('submitted-extra')
+    expect(writes).toEqual(['submitted', 'submitted-extra'])
+  })
+
+  it('写入失败保留清空后的草稿，可以直接重试', async () => {
+    const writes: string[] = []
+    server.use(
+      http.get(API('/instances/1/files/read'), () => HttpResponse.text(writes.length < 2 ? 'before' : '')),
+      http.post(API('/instances/1/files/write'), async ({ request }) => {
+        const { content } = await request.json() as { content: string }
+        writes.push(content)
+        return writes.length === 1
+          ? HttpResponse.json({ message: '写入失败' }, { status: 500 })
+          : HttpResponse.json({ success: true })
+      }),
+    )
+    const { user } = renderPanel()
+    const row = await screen.findByTestId('config-surface-row-props.motd')
+    await user.click(within(row).getByRole('button', { name: '打开文件' }))
+    const dialog = within(await screen.findByRole('dialog'))
+    const content = await dialog.findByDisplayValue('before')
+    await user.click(dialog.getByRole('button', { name: '编辑文件' }))
+    await user.clear(content)
+    await user.click(dialog.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(writes).toEqual(['']))
+    await waitFor(() => expect(dialog.getByRole('button', { name: '保存' })).toBeEnabled())
+    expect(content).toHaveValue('')
+    await user.click(dialog.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(content).toHaveAttribute('readonly'))
+    expect(content).toHaveValue('')
+    expect(writes).toEqual(['', ''])
   })
 
   it('无改动时保存按钮禁用', async () => {

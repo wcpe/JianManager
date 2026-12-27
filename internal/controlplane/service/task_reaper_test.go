@@ -122,7 +122,7 @@ func TestTaskReaper_ReclaimsStalePendingAndLegacyRows(t *testing.T) {
 	svc := NewTaskService(db)
 
 	_, _, err := svc.AdmitTask("t-pending-stuck", TaskAdmitSpec{
-		NodeID: 1, Kind: model.TaskKindPkgInstall, Title: "安装全局包",
+		NodeID: 1, Kind: model.TaskKindJDKInstall, Title: "安装 JDK",
 	})
 	require.NoError(t, err)
 	require.NoError(t, db.Model(&model.Task{}).Where("task_id = ?", "t-pending-stuck").

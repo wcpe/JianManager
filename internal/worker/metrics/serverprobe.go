@@ -24,6 +24,7 @@ type ProbeSnapshot struct {
 	SystemCPULoad float64              // serverprobe_system_cpu_load（0~1，<0 表示不可用）
 	UptimeSeconds float64              // serverprobe_uptime_seconds
 	Worlds        map[string]WorldStat // 按世界名聚合的世界负载
+	observedRegionData
 
 	// GC：cumulative counter，跨收集器（gc 标签）求和。不直接当曲线用，CP 侧据相邻差推导速率。
 	GCCountTotal int64   // Σ serverprobe_gc_count_total{gc=...}
@@ -104,6 +105,7 @@ func parseServerProbeMetrics(text string) *ProbeSnapshot {
 	snap := &ProbeSnapshot{Worlds: map[string]WorldStat{}}
 	// gcTimeVariant 记录 GC 耗时首个命中的指标命名变体（见下方 S2 说明）。
 	gcTimeVariant := ""
+	var observed observedProm
 	sc := bufio.NewScanner(strings.NewReader(text))
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for sc.Scan() {
@@ -111,10 +113,16 @@ func parseServerProbeMetrics(text string) *ProbeSnapshot {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue // 跳过空行与 # HELP/# TYPE 注释
 		}
+		// 在拆分标签前限制单行长度，避免异常标签占用整份快照的预算。
+		if strings.HasPrefix(line, observedPrefix) && len(line) > 4096 {
+			observed.data.truncated = true
+			continue
+		}
 		s, ok := parsePromLine(line)
 		if !ok || !strings.HasPrefix(s.name, "serverprobe_") {
 			continue
 		}
+		observed.add(s)
 		switch s.name {
 		case "serverprobe_tps":
 			// 取 1 分钟窗口为代表 TPS；无 window 标签时也接受。
@@ -174,6 +182,7 @@ func parseServerProbeMetrics(text string) *ProbeSnapshot {
 			snap.Worlds[s.labels["world"]] = w
 		}
 	}
+	snap.observedRegionData = observed.result()
 	return snap
 }
 
@@ -186,7 +195,9 @@ func parsePromLine(line string) (promSample, bool) {
 			return s, false
 		}
 		s.name = line[:brace]
-		parseLabels(line[brace+1:end], s.labels)
+		if !parseLabels(line[brace+1:end], s.labels) {
+			return s, false
+		}
 		v, err := strconv.ParseFloat(firstField(strings.TrimSpace(line[end+1:])), 64)
 		if err != nil {
 			return s, false
@@ -215,30 +226,36 @@ func firstField(s string) string {
 	return s
 }
 
-// parseLabels 解析 `k1="v1",k2="v2"`，按引号外的逗号切分，去掉值两端引号。
-func parseLabels(s string, out map[string]string) {
-	var b strings.Builder
-	inQuote := false
-	flush := func(part string) {
-		if eq := strings.IndexByte(part, '='); eq >= 0 {
-			k := strings.TrimSpace(part[:eq])
-			v := strings.Trim(strings.TrimSpace(part[eq+1:]), `"`)
-			out[k] = v
+// 标签允许转义的双引号和逗号；重名标签会造成世界或区域身份歧义，整行弃用。
+func parseLabels(s string, out map[string]string) bool {
+	for s = strings.TrimSpace(s); s != ""; {
+		key, rest, ok := strings.Cut(s, "=")
+		key, rest = strings.TrimSpace(key), strings.TrimSpace(rest)
+		if !ok || key == "" || !strings.HasPrefix(rest, `"`) {
+			return false
+		}
+		if _, duplicate := out[key]; duplicate {
+			return false
+		}
+		quoted, err := strconv.QuotedPrefix(rest)
+		if err != nil {
+			return false
+		}
+		// 仅扫描坐标标签的语法边界；无需解码或保存坐标值。
+		if key != "chunk_x" && key != "chunk_z" {
+			value, err := strconv.Unquote(quoted)
+			if err != nil {
+				return false
+			}
+			out[key] = value
+		}
+		s = strings.TrimSpace(rest[len(quoted):])
+		if s != "" {
+			if s[0] != ',' {
+				return false
+			}
+			s = strings.TrimSpace(s[1:])
 		}
 	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c == '"' {
-			inQuote = !inQuote
-		}
-		if c == ',' && !inQuote {
-			flush(b.String())
-			b.Reset()
-			continue
-		}
-		b.WriteByte(c)
-	}
-	if b.Len() > 0 {
-		flush(b.String())
-	}
+	return true
 }

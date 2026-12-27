@@ -18,10 +18,9 @@ import (
 	"github.com/shirou/gopsutil/v4/load"
 	"github.com/shirou/gopsutil/v4/mem"
 	psnet "github.com/shirou/gopsutil/v4/net"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 
+	"github.com/wcpe/JianManager/internal/platform/grpctransport"
 	"github.com/wcpe/JianManager/internal/worker/dirusage"
 	"github.com/wcpe/JianManager/internal/worker/hostobs"
 	"github.com/wcpe/JianManager/internal/worker/metrics"
@@ -56,6 +55,8 @@ type Config struct {
 	// 校验 secret 后重注册，避免 name 锚定带来的重名覆写。首注册留空。
 	NodeUUID   string
 	NodeSecret string
+	// Dialer 是注册使用的传输配置；零值保持旧部署连接方式。
+	Dialer grpctransport.Dialer
 }
 
 // Result 注册结果。
@@ -68,9 +69,7 @@ type Result struct {
 
 // Register 向 Control Plane 注册当前 Worker Node。
 func Register(ctx context.Context, cfg Config) (*Result, error) {
-	conn, err := grpc.NewClient(cfg.ControlPlaneAddr,
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
-	)
+	conn, err := cfg.Dialer.NewClient(cfg.ControlPlaneAddr)
 	if err != nil {
 		return nil, fmt.Errorf("连接 Control Plane 失败: %w", err)
 	}
@@ -181,13 +180,15 @@ func getOutboundIP() string {
 }
 
 // WaitForControlPlane 等待 Control Plane 可用。
-func WaitForControlPlane(addr string, timeout time.Duration) error {
+func WaitForControlPlane(addr string, timeout time.Duration, dialers ...grpctransport.Dialer) error {
 	deadline := time.Now().Add(timeout)
+	var dialer grpctransport.Dialer
+	if len(dialers) > 0 {
+		dialer = dialers[0]
+	}
 
 	for time.Now().Before(deadline) {
-		conn, err := grpc.NewClient(addr,
-			grpc.WithTransportCredentials(insecure.NewCredentials()),
-		)
+		conn, err := dialer.NewClient(addr)
 		if err == nil {
 			// 尝试调用
 			client := workerpb.NewWorkerServiceClient(conn)

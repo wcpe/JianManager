@@ -8,6 +8,18 @@
 > `approval_withdraw` 三个自查工具（按 TokenID 严格限域），Agent 提交后能自己轮询票据结果。
 > 详见 §8.4 的实现记录。
 
+## 运维治理增量：确认、审批与回执（FR-490 / FR-491 / FR-492 / FR-493，开发中）
+
+本节约束已有入口，历史验收记录不代表本次变更已经交付。不增加写权限、人类批准入口或变更运行时模式的接口。
+
+1. 已有精确确认的实例删除与强制结束、已归档节点清理、文件删除及快照回滚，在授权后、生产出票前校验调用者给出的确认。批准执行前再次核对冻结目标与确认，缺失、不符或目标漂移则拒绝。不得用可信目标替调用者填写确认。开发模式只省去平台出票，工具内的授权、参数校验及精确确认不变。
+2. 强制结束与删除实例一样，生产需要平台审批。受理仅表示等待人类决定；无服务时拒绝，未批准不得调用领域写操作。重复待审申请只可向原主体返回原票标识；不能把另一个 Token 的票返回给当前调用者。维持原有审批生命周期和执行认领机制。
+- 批准前后的目标证据由服务端获取。历史票缺少本次要求的 `confirmation` 证据时不自动补齐，请重新发起。重复申请与另一个主体的待审票冲突时返回固定错误，不跨主体复用。
+3. 自查仅返回申请者自己票据的固定字段。列表、详情与撤回不展示冻结正文、人类意见、底层错误、任意结果或证据正文。传输取件仍限原 Token 的专用成功详情，维持既有过期处理，不开放新的凭据读取入口。
+4. 内置助手的本人确认与平台审批是两件事。本人同意后若平台受理，显示待审批而不是执行成功。只回灌状态与必要票号，不透传工具原文，不重复发起操作。
+
+验收覆盖有效与无效确认、越界拒绝、开发模式无票、生产待审零副作用、目标漂移、重复申请、缺审批服务、回执状态与自查输出。使用隔离夹具，线上不做破坏性验证。
+
 ## 1. 背景与目标
 
 ### 1.1 现状（只读核实结论）
@@ -200,7 +212,7 @@ MCP 工具名与 agent 运维面 action 是两套命名（`instance_stop` vs `ag
 
 | 入口 | 需审 action 的响应 | 位置 |
 |---|---|---|
-| MCP | 200 + `{status:"awaiting_approval", requestId}` | `mcp/approval_intercept.go` |
+| MCP | 200 + `{status:"awaiting_approval", executed:false, requestId, ticketId, expiresAt, policy, nextSteps, canWithdraw, message}` | `mcp/approval_intercept.go` |
 | curl / CLI | **202 Accepted** + 同结构 | `router/agent.go` 的 `gateApproval` |
 
 - action 映射规则只有一条：去掉 `agent.` 前缀后**必须命中登记表**才算需审
@@ -278,19 +290,16 @@ Agent 无法自行轮询票据结果），属独立改动，不作为本次交�
    导致 Agent 提交后**无法自行轮询**结果，与 FR-490 原文「使 Agent 提交后能轮询结果、
    闭环不断在盲等」存在差距。
 
-   **实现（`internal/controlplane/mcp/tools_approval.go`）**：新增三个 MCP 工具——
-   `approval_list`（可按 status 过滤、默认 20 条）、`approval_get`（含冻结参数，
-   供 Agent 核对当时提交了什么）、`approval_withdraw`（仅 pending 可撤）。
+MCP 通过 `approval_list` 查询当前令牌的申请，默认 20 条，可按状态过滤。`approval_get` 返回状态和目标摘要。两者都不披露冻结正文。待审回执中的 `nextSteps` 给出当前调用方能用的工具及参数，依据实际审批策略和权限生成。申请人可在票据有效期内撤回待审票据。直接执行仍需授权与确认，工具结果保留原文，策略附在 `_meta` 中。
 
    **限域口径改为按 TokenID 而非申请人**（比 spec 原提案更窄）：一个用户可能持多把
    Token（CI 一把、本地调试一把），按 applicant 限域会让 Token A 看到 Token B 的票
-   （含冻结参数与目标）。`ApprovalListFilter` 因此新增 `TokenID *string`；
+及其目标。`ApprovalListFilter` 因此新增 `TokenID *string`，
    三个工具都强制带当前 principal 的 TokenID，**拿不到 TokenID（助手委托链）直接拒绝**
    —— 那条链的票 `token_id` 为空，按空串查会把所有人的无 Token 票混在一起。
 
    越权与不存在共用同一文案（不区分 404/403）：分开回等于给出「这个 id 存在吗」的探测接口。
-   `approval_withdraw` 先取出票验 `token_id` 归属、再用票内 applicant 去撤；
-   两步之间票据状态可能变，但 `Withdraw` 本身是 CAS（仅 pending），不会误撤。
+`approval_withdraw` 先核实原令牌，再按申请人、待审状态和有效期条件更新。审批抢先完成时按同一身份读回最新状态，只解释不可撤回的原因。Web 的「我的申请」使用登录用户归属查询，审批人不能代替其他申请人撤回。
 
    回归：`tools_approval_test.go` 6 条（跨 Token 不可见 / 跨 Token 不可撤 /
    无 Token 直接拒 / 工具已注册 / 服务未装配明确报错 / 详情回冻结参数）。

@@ -19,6 +19,8 @@ export interface StoppedLogsViewProps {
    * 本视图不触达 api，所以只接一个已算好的 key。
    */
   errorKey?: string | null
+  /** 结果不完整或联邦未就绪时的可见说明；不等同于请求失败，仍可展示已取到的行。 */
+  noticeKey?: string | null
   /** 重试回调（失败态展示重试按钮）；缺省时不渲染按钮。 */
   onRetry?: () => void
   /** 提示通道：视图算好文案交外壳展示（本包不弹 toast）。 */
@@ -42,6 +44,7 @@ export function StoppedLogsView({
   entries: rawEntries,
   isLoading,
   errorKey,
+  noticeKey,
   onRetry,
   onNotify,
   renderLink,
@@ -68,23 +71,26 @@ export function StoppedLogsView({
 
   return (
     // h-full：起本视图与命令栏同处一个 flex 列中，不撑满就会在自己下方留一大片空白。
-    <div className="flex h-full min-h-[400px] flex-col rounded-lg bg-[#1a1b26]">
-      <div className="flex items-center justify-between gap-2 border-b border-white/10 px-3 py-1.5 text-xs">
-        <span className="truncate text-gray-300">{t('instanceDetail.stoppedShowingHistory', { status })}</span>
+    <div
+      data-testid="stopped-logs-view"
+      className="flex h-full min-h-0 flex-col rounded-lg bg-[var(--terminal-bg)] text-[var(--terminal-fg)] sm:min-h-[400px]"
+    >
+      <div className="flex items-center justify-between gap-2 border-b border-[var(--terminal-border)] px-3 py-1.5 text-xs">
+        <span className="truncate text-[var(--terminal-fg)]">{t('instanceDetail.stoppedShowingHistory', { status })}</span>
         <div className="flex shrink-0 items-center gap-3">
           <Button
             type="button"
             variant="invisible"
             size="auto"
             onClick={() => void copyAll()}
-            className="flex items-center gap-1 text-xs font-normal text-gray-400 hover:text-gray-100"
+            className="flex items-center gap-1 text-xs font-normal text-[var(--terminal-muted)] hover:text-[var(--terminal-fg-strong)]"
           >
             <Copy className="size-3" />
             {t('instanceDetail.consoleCopyLogs')}
           </Button>
           {renderLink?.({
             to: `/logs?instanceId=${instanceId}`,
-            className: 'text-blue-400 hover:underline',
+            className: 'text-[var(--terminal-accent)] hover:underline',
             children: t('instanceDetail.viewFullHistory'),
           })}
         </div>
@@ -92,7 +98,7 @@ export function StoppedLogsView({
       {/* 失败横幅：既包括「无行可展示」也包括「有旧行但本次未刷新」。
           后者不能直接报错（旧行还有用），也不能拿旧行充新——必须明确说“本次未刷新”。 */}
       {errorKey && (
-        <div role="alert" className="flex items-center justify-between gap-2 border-b border-white/10 px-3 py-2 text-xs text-status-warning">
+        <div role="alert" className="flex items-center justify-between gap-2 border-b border-[var(--terminal-border)] px-3 py-2 text-xs text-[var(--terminal-warning)]">
           <span>
             {t(errorKey)}
             {entries.length > 0 && ` · ${t('instanceDetail.historyStale')}`}
@@ -104,27 +110,34 @@ export function StoppedLogsView({
           )}
         </div>
       )}
-      <div ref={bodyRef} className="min-h-0 flex-1 overflow-auto p-2 font-mono text-xs leading-relaxed text-gray-300">
+      {!errorKey && noticeKey && (
+        <div role="status" className="border-b border-[var(--terminal-border)] px-3 py-2 text-xs text-[var(--terminal-warning)]">
+          {t(noticeKey)}
+        </div>
+      )}
+      <div ref={bodyRef} className="min-h-0 flex-1 overflow-auto p-2 font-mono text-xs leading-relaxed text-[var(--terminal-fg)]">
         {isLoading ? (
-          <p className="text-gray-500">{t('common.loading')}</p>
+          <p className="text-[var(--terminal-subtle)]">{t('common.loading')}</p>
         ) : errorKey && entries.length === 0 ? (
-          <p className="text-gray-500">{t('instanceDetail.historyNotLoaded')}</p>
+          <p className="text-[var(--terminal-subtle)]">{t('instanceDetail.historyNotLoaded')}</p>
         ) : entries.length === 0 ? (
           // 空态居中卡片：原先一行灰字吊在左上角， pane 大半空白显得像坏了。
           <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
-            <div className="grid size-10 place-items-center rounded-full bg-white/[0.04] text-gray-500">
+            <div className="grid size-10 place-items-center rounded-full bg-[var(--terminal-hover)] text-[var(--terminal-subtle)]">
               <History className="size-4.5" />
             </div>
-            <p className="max-w-72 text-xs leading-relaxed text-gray-500">{t('instanceDetail.noHistoryLogs')}</p>
+            <p className="max-w-72 text-xs leading-relaxed text-[var(--terminal-subtle)]">{t('instanceDetail.noHistoryLogs')}</p>
           </div>
         ) : (
-          entries.map((e) => (
+          entries.map((e, index) => (
             <div
-              key={e.id}
+              // 联邦旧版本可能只返回 event_id/event_time_utc，接线层会原样保留未知字段。
+              // 仍要给每一行稳定的兜底 key，避免停机日志回放在兼容响应上触发 React key 警告。
+              key={e.id ?? `${e.time ?? 'unknown'}:${e.message}:${index}`}
               className={cn(
                 'whitespace-pre-wrap break-all',
-                e.level === 'error' && 'text-red-400',
-                e.level === 'warn' && 'text-amber-400',
+                e.level === 'error' && 'text-[var(--terminal-error)]',
+                e.level === 'warn' && 'text-[var(--terminal-warning)]',
               )}
             >
               {e.message}

@@ -21,9 +21,6 @@ service WorkerService {
   rpc ReportStartupProgress(ReportStartupProgressRequest) returns (ReportStartupProgressResponse);
   // Heartbeat 双向心跳流，Worker 上报资源指标。
   rpc Heartbeat(stream HeartbeatRequest) returns (stream HeartbeatResponse);
-  // FetchBotWorkerArchive Worker 自愈拉取 CP 内嵌的 bot-worker dist 归档（CP 侧实现）：
-  // 携带节点身份鉴权 + 本地已知 sha256，指纹一致回空归档（省流），否则回 tar.gz 字节。
-  rpc FetchBotWorkerArchive(FetchBotWorkerArchiveRequest) returns (FetchBotWorkerArchiveResponse);
   // ReportCrashSnapshot Worker 上报实例崩溃快照（CP 侧实现）：进程非正常退出
   //（退出码 ≠ 0 或 RUNNING/STARTING 态意外退出）时携带节点身份上报现场（退出码/信号/
   // 时长/尾部输出），CP 持久化并按实例滚动保留最近 5 条。与注册/心跳同信道（隧道/直拨
@@ -148,6 +145,8 @@ service WorkerService {
   rpc DeleteFile(DeleteFileRequest) returns (DeleteFileResponse);
   // RenameFile 重命名文件。
   rpc RenameFile(RenameFileRequest) returns (RenameFileResponse);
+  // RestoreFromTrash 仅在目标不存在时原子还原。独立 RPC 避免旧节点忽略保护条件。
+  rpc RestoreFromTrash(RenameFileRequest) returns (RenameFileResponse);
   // CheckPathAccess 探测路径可读/可写（相对 Worker 进程用户）。
   // instance_uuid 非空：path 为实例工作目录相对路径；为空：path 须为节点绝对路径（与 BrowseDir 同语义）。
   rpc CheckPathAccess(CheckPathAccessRequest) returns (CheckPathAccessResponse);
@@ -210,33 +209,16 @@ service WorkerService {
   rpc JDKCatalog(JDKCatalogRequest) returns (JDKCatalogResponse);
   // ProbeJDK 探测节点上某路径（JDK home 或 java 可执行文件）的 JDK 厂商/版本/架构，供登记自动填。
   rpc ProbeJDK(ProbeJDKRequest) returns (ProbeJDKResponse);
-  // ScanRuntimes 扫描节点常见安装路径发现运行时候选（jdk/nodejs，节点运行时库）。
+  // ScanRuntimes 扫描节点常见安装路径发现 JDK 候选（节点运行时库）。
   // 路径不存在/探测失败静默跳过，不阻断整体扫描；托管根下的候选标 already_registered。
   rpc ScanRuntimes(ScanRuntimesRequest) returns (ScanRuntimesResponse);
-  // ProbeRuntime 探测**指定路径**上的运行时（jdk/nodejs，节点运行时库）。
+  // ProbeRuntime 探测**指定路径**上的 JDK（节点运行时库）。
   //
   // 为什么需要它：ScanRuntimes 只在硬编码的常见目录里找，用户把运行时装在
   // /opt/my-runtime 这类位置时扫不到。而登记接口要求提供 version 等字段，
-  // 让用户手填版本号既容易错、也没必要——节点上跑一下 `node --version` 就知道。
+  // 让用户手填版本号既容易错、也没必要——节点上跑一下 `java -version` 就知道。
   // 本 RPC 就是"给一个路径，读出它是什么版本"。
   rpc ProbeRuntime(ProbeRuntimeRequest) returns (ProbeRuntimeResponse);
-  // InstallRuntime 下载并安装指定运行时到 Worker 托管目录（首批 nodejs）。
-  // 携带 task_id 异步执行（语义同 InstallJDK）：启动即返回，进度/日志/终态经心跳上报。
-  rpc InstallRuntime(InstallRuntimeRequest) returns (InstallRuntimeResponse);
-  // RemoveRuntime 删除 Worker 托管的运行时目录（删除顶层清理语义同 RemoveJDK）。
-  rpc RemoveRuntime(RemoveRuntimeRequest) returns (RemoveRuntimeResponse);
-  // GetPMConfig 读取节点包管理器与 registry 配置：当前 PM 偏好、corepack 可用性、
-  // 已激活 PM 版本、托管 .npmrc 现有 registry。
-  rpc GetPMConfig(GetPMConfigRequest) returns (GetPMConfigResponse);
-  // SetPMConfig 设置 PM 偏好（pnpm/yarn 经 corepack enable 激活）并写托管 .npmrc。
-  rpc SetPMConfig(SetPMConfigRequest) returns (SetPMConfigResponse);
-  // ListGlobalPackages 列出托管全局目录下已装包（含 outdated 可更新标记，best-effort）。
-  rpc ListGlobalPackages(ListGlobalPackagesRequest) returns (ListGlobalPackagesResponse);
-  // InstallGlobalPackage 安装/升级全局包（task_id 必填走任务中心异步，版本空=latest，
-  // 升级=对已装包再装 @latest）。
-  rpc InstallGlobalPackage(InstallGlobalPackageRequest) returns (InstallGlobalPackageResponse);
-  // RemoveGlobalPackage 卸载全局包（同步）。
-  rpc RemoveGlobalPackage(RemoveGlobalPackageRequest) returns (RemoveGlobalPackageResponse);
   // DownloadCore 下载服务端核心 jar 到实例工作目录（一键开服）。
   // 先查节点核心缓存（sha256 键 / 组合键），命中免远程下载。
   rpc DownloadCore(DownloadCoreRequest) returns (DownloadCoreResponse);
@@ -410,6 +392,11 @@ service WorkerService {
   // CP 据此在「心跳清单缺失」时二次确认实例是否真已停机，避免通道抖动误判（消除
   // 「面板 STOPPED 而进程在跑」）。老 Worker 返回 Unimplemented，CP 退化为旧行为。
   rpc ProbeInstanceEvidence(ProbeInstanceEvidenceRequest) returns (ProbeInstanceEvidenceResponse);
+
+  // 只读采样不调用带写权限探测的文件管理接口。旧节点不支持时，控制面不得回退。
+  rpc SampleGitOpsConfig(SampleGitOpsConfigRequest) returns (SampleGitOpsConfigResponse);
+  // CreateWorldBackup 在停写期间将指定世界和插件持久数据备份到独立加密仓库。
+  rpc CreateWorldBackup(CreateWorldBackupRequest) returns (CreateWorldBackupResponse);
 }
 
 // === 注册 ===
@@ -471,7 +458,7 @@ message ReportStartupProgressResponse {
 
 // ReportCrashSnapshotRequest 一条实例崩溃快照：进程非正常退出的现场留存。
 message ReportCrashSnapshotRequest {
-  string node_uuid = 1;          // 节点身份（与 FetchBotWorkerArchive 同源校验）
+  string node_uuid = 1;          // 节点身份校验
   string node_secret = 2;
   string instance_uuid = 3;      // 崩溃实例（须属于该节点）
   int64 occurred_at_unix_ms = 4; // 崩溃发生时刻（Unix 毫秒）
@@ -509,21 +496,6 @@ message ReportOrphanAuditResponse {
 }
 
 // === 心跳 ===
-
-// bot-worker dist 自愈下发（CP 侧实现）。
-message FetchBotWorkerArchiveRequest {
-  string node_uuid = 1;   // 节点身份（与重注册同源校验）
-  string node_secret = 2;
-  string known_sha256 = 3; // 本地已有 dist 的清单指纹（空=本地无）
-}
-
-message FetchBotWorkerArchiveResponse {
-  bool success = 1;
-  string error = 2;      // CP 未内嵌 bot-worker 时明确说明
-  string sha256 = 3;     // 当前内嵌归档指纹
-  string version = 4;    // 构建版本（同 CP version）
-  bytes archive = 5;     // tar.gz 字节；known_sha256 已一致时为空（跳过重拉）
-}
 
 message HeartbeatRequest {
   string node_uuid = 1;
@@ -753,6 +725,7 @@ message InstanceState {
   int32 foreign_pid = 6;
   // foreign_cmdline 是上述漂移进程的命令行摘要（已截断，供运维识别来源）；仅 foreign_pid>0 时有意义。
   string foreign_cmdline = 7;
+  InstanceLifecycle lifecycle = 8; // 可选，老 Worker 未提供时不得推断业务已退出。
 }
 
 // DisposeOrphanRuntimeRequest CP 请求 Worker 清理无主运行时。
@@ -839,6 +812,7 @@ message InstanceMetricSample {
   // bridge_metrics_present 区分「上报了 0」与「没上报」——老探针为 false。
   // 没有它，CP 会把“不知道”画成“健康”，而那正是本项监控要防的事。
   bool bridge_metrics_present = 35;
+  ObservedRegionSnapshot observed_region_snapshot = 36;
 }
 
 // ProcessMetricSample 受管实例进程 TOPN 快照。
@@ -1131,6 +1105,7 @@ message SendCommandResponse {
 message GetInstanceStatusResponse {
   string instance_uuid = 1;
   string state = 2; // STOPPED, STARTING, RUNNING, STOPPING, CRASHED
+  InstanceLifecycle lifecycle = 3;
 }
 
 message ListInstancesRequest {}
@@ -1306,6 +1281,7 @@ message RenameFileRequest {
 message RenameFileResponse {
   bool success = 1;
   string error = 2;
+  optional int64 file_size = 3; // 移动的普通文件大小（字节），目录和旧节点不返回。
 }
 
 message DownloadArchiveRequest {
@@ -1516,6 +1492,7 @@ message GetInstanceMetricsRequest {
   // 探针缺失时用于回填 MOTD/版本/在线人数/玩家名单等基础信息。0=未知/未开启。
   int32 server_port = 3;
   int32 query_port = 4;
+  bool include_observed_regions = 5;
 }
 
 message GetInstanceMetricsResponse {
@@ -1553,6 +1530,7 @@ message GetInstanceMetricsResponse {
   bool plugins_available = 27;
   bool map_available = 28;
   bool player_names_partial = 29;      // true=名单取自 SLP sample（可能不完整，非实名）
+  ObservedRegionSnapshot observed_region_snapshot = 30;
 }
 
 // GetInstanceResourceSnapshotRequest 查询实例根进程及其完整子进程树的资源快照。
@@ -1611,6 +1589,18 @@ message CreateBotRequest {
   string auth = 8;           // offline, microsoft
   string behavior = 9;       // idle, follow, patrol, guard, custom
   string behavior_config = 10; // JSON: custom 行为配置
+  // bungee_config 非空表示「经 BungeeCord 代理接入」：内容为 JSON
+  // {"server":"example-hub","address":"127.0.0.1","port":0}，worker 据此在握手前注入
+  // ip_forward 转发数据。空串 = 直连语义（与改动前逐字一致）。
+  // 用 JSON 字符串而非嵌套消息：字段会随代理形态演进，且本消息已在多处构造，
+  // 新增嵌套消息要连带改所有构造点与生成代码。
+  string bungee_config = 11;
+  // disable_physics 为 true 时关闭客户端物理模拟。
+  // 用于 Bot 需长时间停在出生点的场景：服务端 allow-flight=false 时，
+  // 物理下坠会让反作弊判「floating too long」把 Bot 踢出。
+  // 不设（默认 false）时沿用 worker 按 behavior 推导的旧口径。
+  bool disable_physics = 12;
+  string target = 13;
 }
 
 message CreateBotResponse {
@@ -1931,20 +1921,20 @@ message ProbeJDKResponse {
 
 // === 节点运行时库 ===
 
-// ScanRuntimes 扫描常见安装路径发现运行时候选（jdk/nodejs）。
+// ScanRuntimes 扫描常见安装路径发现运行时候选（jdk）。
 message ScanRuntimesRequest {
-  // types 过滤要扫描的运行时类型（jdk / nodejs）；空 = 扫描全部支持类型。
+  // types 过滤要扫描的运行时类型（jdk）；空 = 扫描全部支持类型。
   repeated string types = 1;
 }
 
 // RuntimeCandidate 一条扫描发现的运行时候选。
 message RuntimeCandidate {
-  string type = 1;             // 运行时类型（jdk / nodejs）
-  string vendor = 2;           // jdk=归一厂商（Temurin/...）；nodejs=展示名（Node.js）
-  string version = 3;          // 完整版本（如 21.0.4+9 / 22.17.0）
-  int32 major_version = 4;     // 主版本（如 21 / 22）
-  string arch = 5;             // 架构（jdk：os.arch；nodejs：process.arch 的 x64/arm64）
-  string path = 6;             // jdk=home 目录绝对路径；nodejs=node 可执行文件绝对路径
+  string type = 1;             // 运行时类型（jdk）
+  string vendor = 2;           // 归一厂商（Temurin/...）
+  string version = 3;          // 完整版本（如 21.0.4+9）
+  int32 major_version = 4;     // 主版本（如 21）
+  string arch = 5;             // 架构（os.arch）
+  string path = 6;             // JDK home 目录绝对路径
   bool already_registered = 7; // 位于 Worker 托管根下（已在库），CP 侧另按 DB 记录补标
 }
 
@@ -1954,10 +1944,9 @@ message ScanRuntimesResponse {
 
 // ProbeRuntimeRequest 探测指定路径上的运行时。
 message ProbeRuntimeRequest {
-  // type 运行时类型（jdk / nodejs）。
+  // type 运行时类型（jdk）。
   string type = 1;
-  // path jdk=home 目录或 java 可执行文件；nodejs=node 可执行文件。
-  // 传目录时由 Worker 按类型拼出可执行文件（bin/java、bin/node）。
+  // path JDK home 目录或 java 可执行文件；传目录时由 Worker 拼出 bin/java。
   string path = 2;
 }
 
@@ -1972,111 +1961,6 @@ message ProbeRuntimeResponse {
   string error = 2;
   // candidate 探测成功时的候选（字段语义同 RuntimeCandidate）。
   RuntimeCandidate candidate = 3;
-}
-
-// InstallRuntime 下载并安装运行时（首批 nodejs：nodejs.org dist 便携归档）。
-message InstallRuntimeRequest {
-  string type = 1;        // 运行时类型（首批仅 nodejs）
-  int32 major = 2;        // 主版本（如 22）
-  // arch 用该运行时下载源的命名（nodejs：x64 / arm64；CP 已按类型归一）。
-  // 为空时 Worker 按本机 GOARCH 推导。
-  string arch = 3;
-  // mirror_base 下载基址（CP 从平台设置 runtime.mirror.nodejs 取生效值后下发）。
-  // 为空时回退 Worker 本地 env/官方默认源（https://nodejs.org/dist）。
-  string mirror_base = 4;
-  // task_id CP 任务业务 ID（异步语义同 InstallJDK）：必填，Worker 启动即返回，
-  // 后台下载解压，进度/日志/终态经心跳按此 task_id 上报。
-  string task_id = 5;
-}
-
-message InstallRuntimeResponse {
-  bool success = 1;   // 已受理并启动（异步）
-  string error = 2;
-  string task_id = 3; // 回显受理的任务 ID（CP 据此把 Task 置为 running）
-}
-
-// RemoveRuntime 删除托管运行时目录。path 可为登记的内层路径（如 …/bin/node），
-// Worker 归一到托管根（opt/runtimes）下的顶层子目录整体删除。
-message RemoveRuntimeRequest {
-  string type = 1; // 运行时类型（首批仅 nodejs）
-  string path = 2;
-}
-
-message RemoveRuntimeResponse {
-  bool success = 1;
-  string error = 2;
-}
-
-// PMRegistry 单条 registry。scope 空=默认源；非空=@scope 域源。token 可选凭据。
-message PMRegistry {
-  string name = 1;
-  string url = 2;
-  string scope = 3;
-  string token = 4; // CP→Worker 下发明文；Worker→CP 回读时清空（不回传凭据）
-}
-
-message GetPMConfigRequest {
-  string pm = 1; // CP 侧 DB 偏好，Worker 据此报该 PM 版本（空=npm）
-}
-
-message GetPMConfigResponse {
-  string pm = 1;                     // 当前 PM 偏好（npm/pnpm/yarn）
-  bool corepack_available = 2;       // 托管 Node 是否含 corepack
-  string pm_version = 3;             // 已激活 PM 版本（<pm> --version）
-  repeated PMRegistry registries = 4; // 托管 .npmrc 现有 registry（token 已清空）
-  string node_bin = 5;               // 定位到的托管 node 可执行（诊断用）
-}
-
-message SetPMConfigRequest {
-  string pm = 1;
-  repeated PMRegistry registries = 2;
-}
-
-message SetPMConfigResponse {
-  bool success = 1;
-  string error = 2;
-  string pm_version = 3; // 激活后的 PM 版本
-}
-
-// 全局包可视化管理：托管全局目录 <数据根>/opt/runtimes/global，
-// PM 操作统一带托管 .npmrc（NPM_CONFIG_USERCONFIG）与托管 Node PATH。
-message GlobalPackage {
-  string name = 1;
-  string version = 2;
-  string latest = 3; // outdated 探测到的最新版（空=已最新/探测失败）
-}
-
-message ListGlobalPackagesRequest {
-  string pm = 1; // npm|pnpm（yarn 全局不支持，回明确错误）
-}
-
-message ListGlobalPackagesResponse {
-  bool success = 1;
-  string error = 2;
-  repeated GlobalPackage packages = 3;
-}
-
-message InstallGlobalPackageRequest {
-  string pm = 1;
-  string name = 2;    // 包名（含 @scope/ 前缀合法）
-  string version = 3; // 空=latest
-  string task_id = 4; // 必填：任务中心异步（进度/日志经心跳上报）
-}
-
-message InstallGlobalPackageResponse {
-  bool success = 1; // 任务已受理
-  string error = 2;
-  string task_id = 3;
-}
-
-message RemoveGlobalPackageRequest {
-  string pm = 1;
-  string name = 2;
-}
-
-message RemoveGlobalPackageResponse {
-  bool success = 1;
-  string error = 2;
 }
 
 message DeployServerProbeRequest {
@@ -2420,13 +2304,16 @@ message ReloadProbeConfigResponse {
 
 // === 面板自更新 ===
 
-message GetVersionRequest {}
+message GetVersionRequest {
+  bool include_management = 1; // 仅节点诊断显式请求，日常探活与升级检查不查询服务
+}
 
 message GetVersionResponse {
   string version = 1; // Worker 当前版本（internal/version.Version）
   string os = 2;      // runtime.GOOS（linux/windows/darwin）
   string arch = 3;    // runtime.GOARCH（amd64/arm64）
   string backup_version = 4; // 本地升级前备份的版本（无备份为空，供 CP 透出 backupVersion）
+  WorkerManagement management = 5;
 }
 
 // CheckDocker 探测本机 Docker 守护进程可用性。
@@ -2615,6 +2502,8 @@ message BotAssignment {
   string resume_step_id = 15;
   int64 connect_not_before_unix_ms = 16;
   string correlation_seed = 17;
+  string target = 18;
+  optional bool disable_physics = 19; // 未设置时由 Bot 按行为/场景决定物理模拟
 }
 
 message ApplyBotBatchRequest {
@@ -3377,4 +3266,126 @@ message PluginCommandPrincipal {
   uint64 operator_id = 2;
   string node_id = 3;
   string reason = 4;
+}
+
+// ObservedRegionSnapshot 是 Folia observed-region 实时快照，不持久化区域历史。
+message ObservedRegionSnapshot {
+  string freshness = 1;
+  bool truncated = 2;
+  repeated ObservedRegionMetric regions = 3;
+  int64 collected_at_ms = 4;
+  repeated ObservedRegionWorldMetric worlds = 5;
+}
+
+// ObservedRegionMetric 是单个已观测 Folia region 的指标；缺测字段保持未设置。
+// 不通过协议发送中心区块坐标，避免把位置维度扩散到 Control Plane。
+message ObservedRegionMetric {
+  string world_name = 1;
+  int64 folia_region_id = 2;
+  int64 region_sequence = 3;
+  bool observed = 4;
+  optional int32 player_count = 5;
+  optional int32 entity_count = 6;
+  optional int32 chunk_count = 7;
+  optional int64 sample_count = 8;
+  optional int64 last_seen_ms = 9;
+  optional double tps_avg = 10;
+  optional double tps_p95 = 11;
+  optional double tps_p99 = 12;
+  optional double mspt_avg = 13;
+  optional double mspt_p95 = 14;
+  optional double mspt_p99 = 15;
+}
+
+// ObservedRegionWorldMetric 是按世界汇总的 observed-region 指标；缺测字段保持未设置。
+message ObservedRegionWorldMetric {
+  string world_name = 1;
+  optional int32 player_count = 2;
+  optional int32 entity_count = 3;
+  optional int32 chunk_count = 4;
+  optional int64 sample_count = 5;
+  optional double tps_avg = 6;
+  optional double tps_p95 = 7;
+  optional double tps_p99 = 8;
+  optional double mspt_avg = 9;
+  optional double mspt_p95 = 10;
+  optional double mspt_p99 = 11;
+  optional int32 active_regions = 12;
+}
+
+// 空路径清单表示采集所有准入文件的摘要；正文仅允许单路径回读。
+message SampleGitOpsConfigRequest {
+  string instance_uuid = 1;
+  uint64 allowlist_revision = 2;
+  repeated string paths = 3;
+  bool include_content = 4;
+  bool generation_only = 5; // 列表复核代次时不读目录和文件
+}
+
+// 摘要对应完整且通过准入校验的文本，修改时间单位为秒。
+message GitOpsConfigFile {
+  string path = 1;
+  string sha256 = 2;
+  int64 size_bytes = 3;
+  int64 mod_time = 4;
+  bytes content = 5;
+}
+
+// 代次随节点或实例重启变化。失败只返回固定错误码，不返回部分扫描结果。
+message SampleGitOpsConfigResponse {
+  repeated GitOpsConfigFile files = 1;
+  string generation = 2;
+  string error_code = 3;
+}
+
+// CreateWorldBackupRequest 只经认证反向隧道传输，含本次调用的凭据，禁止记录请求正文。
+message CreateWorldBackupRequest {
+  string instance_uuid = 1;
+  string run_id = 2;
+  repeated string world_dirs = 3;
+  repeated string plugin_dirs = 4;
+  StorageBackendSpec storage = 5; // 原渠道前缀，实例专用后缀由节点追加。
+  string password = 6;
+  string expected_repository_id = 7; // 同一定位的首次成功备份前为空。
+  repeated string known_snapshot_ids = 8; // 同仓同实例已成功且未清理的快照，由新到旧。
+  int32 keep_last = 9; // 零表示关闭清理。
+}
+
+// CreateWorldBackupResponse 只回传受控错误码。快照成功后保留成功事实。
+message CreateWorldBackupResponse {
+  bool success = 1;
+  string error_code = 2;
+  string repository_id = 3;
+  string snapshot_id = 4;
+  int64 file_count = 5;
+  int64 total_bytes = 6;
+  int64 added_bytes = 7;
+  string retention = 8; // 跳过、成功或失败。
+  repeated string removed_snapshot_ids = 9;
+}
+
+// InstanceLifecycle 同一轮核对的业务进程、托管通道和生效策略。时间为 Unix 毫秒。
+// checked_at_ms 含探测失败，confirmed_at_ms 只在确认业务事实时推进，0 表示未知。
+message InstanceLifecycle {
+  string business = 1; // running / exited / unknown
+  string wrapper = 2; // running / exited / unknown
+  bool connected = 3; // Worker 当前是否持有该 wrapper 的控制通道
+  bool auto_restart = 4;
+  int64 checked_at_ms = 5;
+  int64 confirmed_at_ms = 6;
+  string pending_reason = 7;
+  string circuit_reason = 8; // 触发时的窗口、崩溃计数和阈值，不随窗口滚动
+  bool in_flight = 9;
+}
+
+// WorkerManagement 只描述 Worker 自身的托管事实，与节点心跳、实例进程漂移相互独立。
+message WorkerManagement {
+  string expected = 1; // unconfigured / manual / systemd / systemd-user / invalid
+  string unit = 2; // 仅返回显式配置且格式合法的目标单元
+  string source = 3; // service / session / unknown
+  string check = 4; // unconfigured / manual / invalid / unavailable / unverified / matched / mismatch
+  string active = 5; // ActiveState
+  string sub = 6; // SubState
+  string autostart = 7; // UnitFileState
+  string restart = 8; // Restart
 }

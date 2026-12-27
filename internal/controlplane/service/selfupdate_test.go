@@ -26,6 +26,18 @@ func newSelfUpdateTestDB(t *testing.T) *gorm.DB {
 	return db
 }
 
+// withCurrentVersion 在测试期间把当前进程版本设为给定值，测试结束自动还原。
+//
+// 为什么需要它：version.Version 是构建期注入的，跑 go test 时没有 ldflags，
+// 它等于占位值。占位值不参与升降级比较，于是「当前版本高于/低于 feed」这类
+// 断言在占位值下测不到东西——要测比较语义，就必须先声明自己站在哪个版本上。
+func withCurrentVersion(t *testing.T, v string) {
+	t.Helper()
+	old := version.Version
+	version.Version = v
+	t.Cleanup(func() { version.Version = old })
+}
+
 func TestSelectArtifact(t *testing.T) {
 	feed := &Feed{
 		Version: "1.0.0",
@@ -84,6 +96,10 @@ func TestVersionIsUpgrade(t *testing.T) {
 		{"1.2", "1.2.1", true},
 		{"", "0.1.0", true}, // 空当前 + 有 latest：可升
 		{"0.1.0", "", false},
+		// 构建占位值（版本号未注入）不参与升降级比较：它低于任何已发布版本，
+		// 照常比较会让本地随手构建的二进制被告知「可升级到任意旧发布版」。
+		{version.Placeholder, "v0.16.0", false},
+		{version.Placeholder, "v9.9.9", false},
 	}
 	for _, c := range cases {
 		if got := versionIsUpgrade(c.cur, c.latest); got != c.want {
@@ -141,6 +157,9 @@ func TestCheckUpdate_NotConfigured(t *testing.T) {
 }
 
 func TestCheckUpdate_WithFeed_CPUpdateAvailable(t *testing.T) {
+	// 当前版本必须是一个真实版本号：占位值不参与升降级比较，
+	// 不声明的话这条断言就不是在测「更高版本可升级」这件事。
+	withCurrentVersion(t, "1.0.0")
 	db := newSelfUpdateTestDB(t)
 	svc := NewSelfUpdateService(db, cpgrpc.NewClientPool(), SelfUpdateConfig{FeedURL: "https://x"}, nil)
 	// 注入 feed 桩：声明一个严格更高的版本 + CP 本平台制品。
@@ -168,6 +187,9 @@ func TestCheckUpdate_WithFeed_CPUpdateAvailable(t *testing.T) {
 
 // TestCheckUpdate_WithFeed_DoesNotOfferDowngrade feed 低于当前时 UpdateAvailable 必须为 false（F1）。
 func TestCheckUpdate_WithFeed_DoesNotOfferDowngrade(t *testing.T) {
+	// 这条测「feed 低于当前不得标可升级」；占位值不参与升降级比较，
+	// 不声明真实当前版本的话断言无论如何都成立（等于没测）。
+	withCurrentVersion(t, "1.0.0")
 	svc := NewSelfUpdateService(newSelfUpdateTestDB(t), cpgrpc.NewClientPool(), SelfUpdateConfig{FeedURL: "https://x"}, nil)
 	svc.feedFetcher = func(_ context.Context) (*Feed, error) {
 		return &Feed{
@@ -185,6 +207,8 @@ func TestCheckUpdate_WithFeed_DoesNotOfferDowngrade(t *testing.T) {
 }
 
 func TestUpgradeControlPlane_AlreadyLatest(t *testing.T) {
+	// 声明真实当前版本：占位值下「feed 与当前一致」会退化成占位值自比，测不到同版本判定。
+	withCurrentVersion(t, "1.0.0")
 	svc := NewSelfUpdateService(newSelfUpdateTestDB(t), cpgrpc.NewClientPool(), SelfUpdateConfig{FeedURL: "https://x"}, nil)
 	// feed 版本与当前一致 → 已最新。
 	svc.feedFetcher = func(_ context.Context) (*Feed, error) {
@@ -203,6 +227,8 @@ func TestUpgradeControlPlane_AlreadyLatest(t *testing.T) {
 
 // TestUpgradeControlPlane_RejectsDowngrade feed 低于当前时拒绝执行升级（F1 门闸）。
 func TestUpgradeControlPlane_RejectsDowngrade(t *testing.T) {
+	// 声明真实当前版本：降级门闸靠版本序比较，占位值不参与比较会让门闸形同虚设。
+	withCurrentVersion(t, "1.0.0")
 	svc := NewSelfUpdateService(newSelfUpdateTestDB(t), cpgrpc.NewClientPool(), SelfUpdateConfig{FeedURL: "https://x"}, nil)
 	svc.feedFetcher = func(_ context.Context) (*Feed, error) {
 		return &Feed{

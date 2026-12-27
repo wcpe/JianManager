@@ -337,3 +337,70 @@ func TestArtifactVersionSyncRateLimited(t *testing.T) {
 	require.Equal(t, "GITHUB_RATE_LIMITED", parseJSON(t, w)["error"])
 	require.Contains(t, w.Body.String(), "限流")
 }
+
+// TestArtifactVersionBootstrap 一键准备端点：
+// ① 成功时给出 ready/version/sha256 与公共基址、插件桥的实况；
+// ② 重复调用仍成功（幂等）；
+// ③ 来源限流时回 429 而不是笼统的 502。
+func TestArtifactVersionBootstrap(t *testing.T) {
+	db := setupTestDB(t)
+	root, err := dataroot.Init(filepath.Join(t.TempDir(), "data"))
+	require.NoError(t, err)
+	versions := service.NewArtifactVersionService(db, service.NewAssetService(db, root))
+
+	jar := []byte("serverprobe-bootstrap")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(jar)
+	}))
+	defer server.Close()
+	sum := sha256.Sum256(jar)
+	versions.SetProvider(model.ArtifactProviderGitHubRelease, staticReleaseProvider{releases: []service.ArtifactRelease{{
+		Version: "0.9.0", ReleaseRef: "v0.9.0", AssetName: "ServerProbe-0.9.0.jar",
+		URL: server.URL + "/ServerProbe-0.9.0.jar", SHA256: hex.EncodeToString(sum[:]),
+	}}})
+	require.NoError(t, db.Create(&model.PlatformSetting{Key: service.SettingKeyPlatformPublicBaseURL, Value: "https://cp.example.test"}).Error)
+
+	r := gin.New()
+	h := NewArtifactVersionHandler(versions)
+	h.SetBridgeReady(func() bool { return true })
+	h.RegisterRoutes(r.Group(""))
+
+	for attempt := 0; attempt < 2; attempt++ {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/artifact-packages/serverprobe/bootstrap", nil))
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		body := parseJSON(t, w)
+		require.Equal(t, true, body["ready"])
+		require.Equal(t, "0.9.0", body["version"])
+		require.Equal(t, hex.EncodeToString(sum[:]), body["sha256"])
+		require.Equal(t, true, body["publicBaseReady"])
+		require.Equal(t, "https://cp.example.test", body["publicBase"])
+		require.Equal(t, true, body["bridgeReady"])
+		require.Equal(t, attempt == 0, body["defaultSet"], "首次补默认，重复调用不再改（幂等）")
+	}
+}
+
+// staticReleaseProvider 返回固定发布列表（不依赖真实 GitHub）。
+type staticReleaseProvider struct {
+	releases []service.ArtifactRelease
+}
+
+func (p staticReleaseProvider) ListVersions(_ context.Context, _ model.ArtifactSource) ([]service.ArtifactRelease, error) {
+	return p.releases, nil
+}
+
+// TestArtifactVersionBootstrapRateLimited 准备接口遇 GitHub 限额：429 + GITHUB_RATE_LIMITED。
+func TestArtifactVersionBootstrapRateLimited(t *testing.T) {
+	db := setupTestDB(t)
+	root, err := dataroot.Init(filepath.Join(t.TempDir(), "data"))
+	require.NoError(t, err)
+	versions := service.NewArtifactVersionService(db, service.NewAssetService(db, root))
+	versions.SetProvider(model.ArtifactProviderGitHubRelease, rateLimitedReleaseProvider{})
+
+	r := gin.New()
+	NewArtifactVersionHandler(versions).RegisterRoutes(r.Group(""))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/artifact-packages/serverprobe/bootstrap", nil))
+	require.Equal(t, http.StatusTooManyRequests, w.Code, w.Body.String())
+	require.Equal(t, "GITHUB_RATE_LIMITED", parseJSON(t, w)["error"])
+}

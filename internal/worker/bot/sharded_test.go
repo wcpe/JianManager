@@ -2,8 +2,6 @@ package bot
 
 import (
 	"context"
-	"encoding/json"
-	"io"
 	"testing"
 	"time"
 
@@ -11,15 +9,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// 分片管理器测试：验证「多 bot-worker 进程」这个新增抽象的路由与汇总语义。
-// 背景见 sharded.go 注释：单进程承载 bot 有硬上限（272 bot 时主线程 99.9% CPU、
-// 心跳停发），故按 ~150/片拆分。
-
 // newTestShard 构造一个「已就绪、带指定容量」的假分片，用于纯逻辑测试（不 spawn 真进程）。
 func newTestShard(total, active int) *Manager {
-	m := NewManager(ManagerConfig{BotWorkerPath: "unused"})
+	m := NewManager(ManagerConfig{})
 	m.running = true
-	m.stdin = json.NewEncoder(io.Discard)
 	m.capacity = BotCapacitySnapshot{
 		Ready:              true,
 		MaxBots:            total,
@@ -128,27 +121,6 @@ func TestShardedManager_PickShardAllFull(t *testing.T) {
 func TestShardedManager_ApplyBatchSplitsAcrossShards(t *testing.T) {
 	s := newTestSharded(t, 2, 20, []int{0, 0}) // 每片容量 10
 
-	configs := make([]BotConfig, 0, 20)
-	for i := 0; i < 20; i++ {
-		configs = append(configs, BotConfig{ID: botIDAt(i)})
-	}
-
-	// 两个片的 stdin 都要能接收并回执；这里只验证「切分后各片收到的量」，
-	// 用真实 Manager 的 pending 机制模拟回执。
-	for i, sh := range s.shards {
-		sh.stdin = json.NewEncoder(io.Discard)
-		// 起一个 goroutine 消费命令并回执，模拟 bot-worker。
-		go func(idx int, m *Manager) {
-			// 简化：直接为该片所有请求写回执
-			time.Sleep(20 * time.Millisecond)
-			for _, cfg := range configs {
-				_ = cfg
-			}
-			_ = idx
-			_ = m
-		}(i, sh)
-	}
-
 	// 只验证分配阶段：调用 pickShardWithPending 的累加是否让 20 个 config 分散到 2 片。
 	pending := make(map[int]int, 2)
 	counts := make([]int, 2)
@@ -177,6 +149,25 @@ func TestShardedManager_ApplyBatchOverflow(t *testing.T) {
 		pending[idx]++
 	}
 	assert.Equal(t, 5, overflowCount, "25 个投到总容量 20 的集群，应有 5 个溢出")
+}
+
+func TestShardedEventMetadataIsPrivate(t *testing.T) {
+	s := newTestSharded(t, 2, 4, []int{0, 0})
+	stream, unsubscribe := s.SubscribeEvents(2)
+	defer unsubscribe()
+	var callback *BotWorkerEvent
+	s.SetEventCallback(func(event *BotWorkerEvent) { callback = event })
+	original := &BotWorkerEvent{Evt: "heartbeat"}
+	s.shards[1].handleEvent(original)
+	select {
+	case event := <-stream:
+		require.Equal(t, 1, event.ShardIndex)
+		require.Equal(t, 1, callback.ShardIndex)
+		require.NotSame(t, event, callback)
+		require.Zero(t, original.ShardIndex)
+	case <-time.After(2 * time.Second):
+		t.Fatal("未转发分片事件")
+	}
 }
 
 // TestShardedManager_RouteShard 验证按登记归属路由。
@@ -282,11 +273,6 @@ func TestShardedManager_ForgetShard(t *testing.T) {
 }
 
 // TestShardedManager_ShardCallCtxDetachesFromParent 验证分片下发用的是脱离调用方生命周期的 ctx。
-//
-// 回归保护（真机事故）：分片后一次上层调用会派发到多个片，而调用方 ctx 常是 gRPC 请求级
-// （响应返回后即取消）。若直接透传，第二个片会拿到已取消的 ctx → Manager 判「stdin 阻塞」
-// 并主动 kill 子进程 → 启动后只剩 1 个 bot-worker。
-// 日志证据：requestId=create-...:s1 ctxErr="context canceled" writeCompleted=false
 func TestShardedManager_ShardCallCtxDetachesFromParent(t *testing.T) {
 	s := newTestSharded(t, 2, 200, []int{0, 0})
 
@@ -306,17 +292,8 @@ func TestShardedManager_ShardCallCtxDetachesFromParent(t *testing.T) {
 	assert.NoError(t, ctx2.Err(), "上游取消不应波及分片下游的已接受工作")
 }
 
-// botIDAt 生成可读的测试 bot ID。
-func botIDAt(i int) string {
-	return "bot-" + string(rune('a'+i%26)) + string(rune('0'+i/26))
-}
-
 // TestShardedManager_ShardsGetIndependentContexts 验证各片启动 context 互相独立，
 // 且生命周期归 ShardedManager 而非调用方。
-//
-// 回归保护：曾因各片共用调用方传入的同一 ctx，导致任一片的「隔离不健康子进程」
-// cancel 波及所有片（真机表现：启动后仅剩 1 个 bot-worker，日志出现
-// stdin 阻塞 + context canceled）。
 func TestShardedManager_ShardsGetIndependentContexts(t *testing.T) {
 	s := newTestSharded(t, 2, 300, []int{0, 0})
 	require.NotNil(t, s.rootCtx, "ShardedManager 应有自己的 rootCtx")

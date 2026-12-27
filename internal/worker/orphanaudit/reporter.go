@@ -24,10 +24,17 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	"github.com/wcpe/JianManager/internal/platform/grpctransport"
 	"github.com/wcpe/JianManager/proto/workerpb"
+)
+
+// nodeUUIDHeader / nodeSecretHeader 节点身份 gRPC metadata header 名（与 CP 侧约定一致）。
+const (
+	nodeUUIDHeader   = "node-uuid"
+	nodeSecretHeader = "node-secret"
 )
 
 const (
@@ -53,6 +60,7 @@ type Event struct {
 // Reporter 生命周期由 main 持有，进程退出前应调用 Close 释放连接与派发 goroutine。
 type Reporter struct {
 	cpAddr string
+	dialer grpctransport.Dialer
 
 	// connMu 同时守护惰性建连与关闭，避免 Close 与在建上报竞争。
 	connMu  sync.Mutex
@@ -80,6 +88,13 @@ func New(cpAddr string) *Reporter {
 		queue:  make(chan Event, reportQueueSize),
 		stopCh: make(chan struct{}),
 	}
+}
+
+// NewWithDialer 创建使用同一出站传输配置的上报器，连接仍按需建立并复用。
+func NewWithDialer(cpAddr string, dialer grpctransport.Dialer) *Reporter {
+	r := New(cpAddr)
+	r.dialer = dialer
+	return r
 }
 
 // SetIdentity 注入节点身份（注册成功后由 main 装配调用），供上报鉴权。
@@ -160,7 +175,7 @@ func (r *Reporter) serviceClient() (workerpb.WorkerServiceClient, error) {
 	if r.client != nil || r.connErr != nil {
 		return r.client, r.connErr
 	}
-	conn, err := grpc.NewClient(r.cpAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	conn, err := r.dialer.NewClient(r.cpAddr)
 	if err != nil {
 		r.connErr = err
 		return nil, err
@@ -186,8 +201,11 @@ func (r *Reporter) report(ev Event) {
 		return
 	}
 
+	// 节点身份经 metadata 出示（CP 侧统一节点鉴权拦截器要求 metadata；
+	// 请求体里的字段保留兼容老 CP）。
 	ctx, cancel := context.WithTimeout(context.Background(), reportTimeout)
 	defer cancel()
+	ctx = metadata.AppendToOutgoingContext(ctx, nodeUUIDHeader, nodeUUID, nodeSecretHeader, nodeSecret)
 
 	_, err = client.ReportOrphanAudit(ctx, &workerpb.ReportOrphanAuditRequest{
 		NodeUuid:   nodeUUID,

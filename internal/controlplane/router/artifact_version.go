@@ -17,9 +17,58 @@ import (
 	"github.com/wcpe/JianManager/internal/controlplane/service"
 )
 
+type bootstrapServerProbeRequest struct {
+	// Version 为空表示「跟随最新正式版本」；指定时按版本号精确匹配。
+	Version string `json:"version"`
+}
+
+// Bootstrap POST /artifact-packages/serverprobe/bootstrap — 一键把探针准备到可部署状态。
+//
+// 幂等：重复调用只会命中缓存与已有默认。返回里同时给出「部署前置条件」的实况
+// （公共基址、插件桥），让前端在一个响应里就能解释「为什么还不能接入」。
+func (h *ArtifactVersionHandler) Bootstrap(c *gin.Context) {
+	var req bootstrapServerProbeRequest
+	// 允许空请求体：不带 version 即「准备最新正式版」。
+	if c.Request.ContentLength > 0 {
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "请求参数错误"})
+			return
+		}
+	}
+	result, err := h.svc.EnsureServerProbeReady(c.Request.Context(), req.Version)
+	if err != nil {
+		h.respondError(c, err)
+		return
+	}
+	base := h.svc.PlatformPublicBaseURL()
+	c.JSON(http.StatusOK, gin.H{
+		"ready":          true,
+		"version":        result.Version,
+		"versionId":      result.VersionID,
+		"assetName":      result.AssetName,
+		"sha256":         result.SHA256,
+		"source":         result.SourceProvider,
+		"reused":         result.Reused,
+		"defaultVersion": result.DefaultVersionID,
+		"defaultSet":     result.DefaultVersionSet,
+		// publicBaseReady=false 时前端应直接提示去平台设置填 platform.public_base_url，
+		// 而不是让用户以为「准备好了就能装」。
+		"publicBaseReady": base != "",
+		"publicBase":      base,
+		"bridgeReady":     h.bridgeReady != nil && h.bridgeReady(),
+	})
+}
+
+// SetBridgeReady 注入插件桥就绪探测（main 接线）；未注入时响应里恒为 false。
+func (h *ArtifactVersionHandler) SetBridgeReady(probe func() bool) {
+	h.bridgeReady = probe
+}
+
 // ArtifactVersionHandler 管理版本化制品包；首期提供 ServerProbe 来源同步、本地上传、缓存和默认版本操作。
 type ArtifactVersionHandler struct {
 	svc *service.ArtifactVersionService
+	// bridgeReady 报告插件桥是否可用（探针接入的能力前提）；nil 表示未接线。
+	bridgeReady func() bool
 }
 
 // NewArtifactVersionHandler 创建制品版本库路由处理器。
@@ -323,6 +372,9 @@ func (h *ArtifactVersionHandler) respondError(c *gin.Context, err error) {
 		// GitHub 匿名限额耗尽（429/403+Remaining:0）是可自愈的暂态：回 429 并透出带配额重置
 		// 时间的完整错误，管理员据此知道等重置或配 update.github_token，而非对着 502 摸不着头脑。
 		c.JSON(http.StatusTooManyRequests, gin.H{"error": "GITHUB_RATE_LIMITED", "message": err.Error()})
+	case errors.Is(err, service.ErrArtifactBootstrapNoVersion), errors.Is(err, service.ErrArtifactBootstrapMissingDigest):
+		// 来源里没有可部署版本、或版本缺摘要：这是需要人去处理的业务状态，不是网关故障。
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "BOOTSTRAP_UNPROCESSABLE", "message": err.Error()})
 	case errors.Is(err, service.ErrArtifactVersionNotCached), errors.Is(err, service.ErrArtifactVersionInUse), errors.Is(err, service.ErrArtifactReleaseInvalid), errors.Is(err, service.ErrArtifactSourceNotSyncable):
 		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "BUSINESS_ERROR", "message": err.Error()})
 	default:
@@ -372,6 +424,7 @@ func (h *ArtifactVersionHandler) respondDownloadError(c *gin.Context, err error)
 // RegisterRoutes 注册平台管理员的版本库管理 API。
 func (h *ArtifactVersionHandler) RegisterRoutes(rg *gin.RouterGroup) {
 	rg.GET("/artifact-packages/serverprobe", h.Catalog)
+	rg.POST("/artifact-packages/serverprobe/bootstrap", h.Bootstrap)
 	rg.POST("/artifact-packages/serverprobe/sources/:id/sync", h.Sync)
 	rg.POST("/artifact-packages/serverprobe/versions/:id/cache", h.Cache)
 	rg.POST("/artifact-packages/serverprobe/versions/upload", h.UploadLocal)

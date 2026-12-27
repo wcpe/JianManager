@@ -187,9 +187,12 @@ func (h *BotLoadTemplateHandler) CreateRun(c *gin.Context) {
 
 func writeBotLoadTemplateError(c *gin.Context, err error) {
 	var scenarioErr *service.ScenarioValidationError
+	var commandErr *service.CommandScheduleValidationError
 	switch {
 	case errors.As(err, &scenarioErr):
 		writeBotScenarioValidationError(c, scenarioErr)
+	case errors.As(err, &commandErr):
+		writeBotCommandScheduleValidationError(c, commandErr)
 	case errors.Is(err, service.ErrBotLoadTemplateNotFound):
 		c.JSON(http.StatusNotFound, gin.H{"error": "NOT_FOUND", "message": "模板不存在"})
 	case errors.Is(err, service.ErrBotLoadTemplateNameConflict):

@@ -23,10 +23,24 @@ const (
 	AgentCapabilityInstanceConfigure   = "instance.configure"
 	AgentCapabilityInstanceContent     = "instance.content"
 	AgentCapabilityInstanceDestructive = "instance.destructive"
-	AgentCapabilityBotRead             = "bot.read"
-	AgentCapabilityBotManage           = "bot.manage"
-	AgentCapabilityBotLoad             = "bot.load"
-	AgentCapabilityObservabilityRead   = "observability.read"
+	// 配置、文件、插件与密钥细粒度能力。
+	AgentCapabilityConfigRead        = "config.read"
+	AgentCapabilityConfigWrite       = "config.write"
+	AgentCapabilityConfigRollback    = "config.rollback"
+	AgentCapabilityFileWrite         = "file.write"
+	AgentCapabilityFileDestructive   = "file.destructive"
+	AgentCapabilityPluginRead        = "plugin.read"
+	AgentCapabilityPluginWrite       = "plugin.write"
+	AgentCapabilityPluginDestructive = "plugin.destructive"
+	AgentCapabilitySecretMetadata    = "secret.metadata"
+	AgentCapabilitySecretReveal      = "secret.reveal"
+	AgentCapabilityBotRead           = "bot.read"
+	AgentCapabilityBotManage         = "bot.manage"
+	AgentCapabilityBotLoad           = "bot.load"
+	AgentCapabilityObservabilityRead = "observability.read"
+	AgentCapabilitySystemRead        = "system.read"
+	AgentCapabilityTaskRead          = "task.read"
+	AgentCapabilityAlertRead         = "alert.read"
 
 	// V1 流水兼容标签（非授权来源）。
 	AgentLegacyCapabilityRead            = "legacy.read"
@@ -56,10 +70,23 @@ type AgentActionDescriptor struct {
 	HTTPMethod      string
 	HTTPPath        string
 	HTTPInContract  bool
-	RequiresConfirm bool // destructive 操作须服务端精确确认参数
+	RequiresConfirm bool // 工具要求精确确认目标，与平台审批相互独立
+	ConfirmField    string
+	// ConfirmFields 仅在有多种等价确认方式时提供，首项作为兼容的 ConfirmField。
+	ConfirmFields []string
+	// ProductionApprovalRequired 描述生产策略，不随开发模式或助手本人确认而变化。
+	ProductionApprovalRequired bool
 
 	// Summary 是一句话摘要，供 MCP tool Description 使用。
 	Summary string
+	// RiskLevel 是客户端展示用的风险分级；不替代服务端授权和审批。
+	RiskLevel string
+	// ApprovalMode 是当前 action 的执行策略摘要：none/direct/confirm/approval。
+	ApprovalMode string
+	// OutputClass 是输出敏感度摘要：none/summary/sensitive/credential。
+	OutputClass string
+	// RequiredPermissions 是用户 RBAC 读取该 action 所需的权限节点；空表示仅使用 capability/scope。
+	RequiredPermissions []string
 
 	// AgentSubjectOnly 该 action **只能由 Agent 主体发起**，人类不可申请、不可代签。
 	//
@@ -85,6 +112,56 @@ func (d AgentActionDescriptor) IsDestructive() bool {
 }
 
 // IsReadOnly 报告该 action 是否只读。
+
+// WithDerivedMetadata 用统一目录为旧条目补齐风险、审批和输出分类元数据。
+// 这些字段用于 MCP/助手披露和审计提示，不会替代最终授权、审批或服务层脱敏。
+func (d AgentActionDescriptor) WithDerivedMetadata() AgentActionDescriptor {
+	if d.RiskLevel == "" {
+		switch d.Operation {
+		case AgentOperationRead:
+			d.RiskLevel = "low"
+		case AgentOperationDestructive:
+			d.RiskLevel = "critical"
+		default:
+			d.RiskLevel = "medium"
+		}
+	}
+	// 确认只决定兼容字段的展示优先级，不替代生产审批。登记表使用去掉入口前缀的工具名。
+	need, err := ClassifyApprovalRequirement(strings.TrimPrefix(d.Action, "agent."), d.Operation == AgentOperationWrite || d.IsDestructive())
+	d.ProductionApprovalRequired = err == nil && need.Required
+	if len(d.ConfirmFields) > 0 {
+		d.ConfirmFields = append([]string(nil), d.ConfirmFields...)
+		d.ConfirmField = d.ConfirmFields[0]
+	}
+	if d.ApprovalMode == "" {
+		switch {
+		case d.RequiresConfirm:
+			d.ApprovalMode = "confirm"
+		case d.IsReadOnly():
+			d.ApprovalMode = "none"
+		case d.ProductionApprovalRequired:
+			d.ApprovalMode = "approval"
+		default:
+			d.ApprovalMode = "direct"
+		}
+	}
+	if d.OutputClass == "" {
+		d.OutputClass = "none"
+		if d.Operation == AgentOperationRead {
+			d.OutputClass = "summary"
+		}
+		if strings.Contains(d.Action, "env") || strings.Contains(d.Action, "config_read") ||
+			strings.Contains(d.Action, "config_diff") || strings.Contains(d.Action, "file_read") ||
+			strings.Contains(d.Action, "instance_logs") || strings.Contains(d.Action, "probe_") ||
+			strings.Contains(d.Action, "crash") {
+			d.OutputClass = "sensitive"
+		}
+		if strings.Contains(d.Action, "transfer_ticket") || strings.Contains(d.Action, "secret") {
+			d.OutputClass = "credential"
+		}
+	}
+	return d
+}
 func (d AgentActionDescriptor) IsReadOnly() bool {
 	return d.Operation == AgentOperationRead
 }
@@ -114,10 +191,23 @@ var agentKnownCapabilities = map[string]struct{}{
 	AgentCapabilityInstanceConfigure:   {},
 	AgentCapabilityInstanceContent:     {},
 	AgentCapabilityInstanceDestructive: {},
+	AgentCapabilityConfigRead:          {},
+	AgentCapabilityConfigWrite:         {},
+	AgentCapabilityConfigRollback:      {},
+	AgentCapabilityFileWrite:           {},
+	AgentCapabilityFileDestructive:     {},
+	AgentCapabilityPluginRead:          {},
+	AgentCapabilityPluginWrite:         {},
+	AgentCapabilityPluginDestructive:   {},
+	AgentCapabilitySecretMetadata:      {},
+	AgentCapabilitySecretReveal:        {},
 	AgentCapabilityBotRead:             {},
 	AgentCapabilityBotManage:           {},
 	AgentCapabilityBotLoad:             {},
 	AgentCapabilityObservabilityRead:   {},
+	AgentCapabilitySystemRead:          {},
+	AgentCapabilityTaskRead:            {},
+	AgentCapabilityAlertRead:           {},
 }
 
 // agentActionCatalog 是 action→capability→scope 的唯一真源。
@@ -159,22 +249,47 @@ var agentActionCatalog = map[string]AgentActionDescriptor{
 	},
 	// 助手概览类只读：ResourceType=none，只按能力把关。
 	AgentActionClusterOverview: {
-		Action: AgentActionClusterOverview, V2Capability: AgentCapabilityInstanceRead,
+		Action: AgentActionClusterOverview, V2Capability: AgentCapabilitySystemRead,
 		ResourceType: AgentResourceNone, Operation: AgentOperationRead,
-		V1Allowed: true, // 只读聚合，MCP 专属，不进 HTTP 契约投影
-		Summary:   "汇总集群概览（仅 MCP）",
+		V1Allowed:           true, // 只读聚合，MCP 专属，不进 HTTP 契约投影
+		RequiredPermissions: []string{"instance.read"},
+		Summary:             "汇总集群概览（仅 MCP）",
 	},
 	AgentActionListTasksBrief: {
-		Action: AgentActionListTasksBrief, V2Capability: AgentCapabilityInstanceRead,
+		Action: AgentActionListTasksBrief, V2Capability: AgentCapabilityTaskRead,
 		ResourceType: AgentResourceNone, Operation: AgentOperationRead,
-		V1Allowed: true, // 只读聚合，MCP 专属，不进 HTTP 契约投影
-		Summary:   "列出任务简报（仅 MCP）",
+		V1Allowed:           true, // 只读聚合，MCP 专属，不进 HTTP 契约投影
+		RequiredPermissions: []string{"task.read"},
+		Summary:             "列出任务简报（仅 MCP）",
 	},
 	AgentActionListAlertsBrief: {
-		Action: AgentActionListAlertsBrief, V2Capability: AgentCapabilityInstanceRead,
+		Action: AgentActionListAlertsBrief, V2Capability: AgentCapabilityAlertRead,
 		ResourceType: AgentResourceNone, Operation: AgentOperationRead,
-		V1Allowed: true, // 只读聚合，MCP 专属，不进 HTTP 契约投影
-		Summary:   "列出告警简报（仅 MCP）",
+		V1Allowed:           true, // 只读聚合，MCP 专属，不进 HTTP 契约投影
+		RequiredPermissions: []string{"alert.read"},
+		Summary:             "列出告警简报（仅 MCP）",
+	},
+	AgentActionSystemOverview: {
+		Action: AgentActionSystemOverview, V2Capability: AgentCapabilitySystemRead,
+		ResourceType: AgentResourceNone, Operation: AgentOperationRead,
+		V1Allowed:           true, // 只读聚合，MCP 专属，不进 HTTP 契约投影
+		RequiredPermissions: []string{"task.read", "alert.read"},
+		Summary:             "汇总系统状态（仅 MCP）",
+	},
+	AgentActionNodeHealthList: {
+		Action: AgentActionNodeHealthList, V2Capability: AgentCapabilityObservabilityRead,
+		ResourceType: AgentResourceNode, Operation: AgentOperationRead,
+		V1Allowed: false, Summary: "列出节点健康摘要（仅 MCP）",
+	},
+	AgentActionInstanceHealthList: {
+		Action: AgentActionInstanceHealthList, V2Capability: AgentCapabilityObservabilityRead,
+		ResourceType: AgentResourceInstance, Operation: AgentOperationRead,
+		V1Allowed: false, Summary: "列出实例健康摘要（仅 MCP）",
+	},
+	AgentActionInstanceProblemSummary: {
+		Action: AgentActionInstanceProblemSummary, V2Capability: AgentCapabilityObservabilityRead,
+		ResourceType: AgentResourceInstance, Operation: AgentOperationRead,
+		V1Allowed: false, Summary: "查看实例问题摘要（仅 MCP）",
 	},
 	AgentActionInstanceStart: {
 		Action: AgentActionInstanceStart, V2Capability: AgentCapabilityInstanceLife,
@@ -227,7 +342,7 @@ var capabilityDomainActions = []AgentActionDescriptor{
 	{Action: AgentActionNodeListArchived, V2Capability: AgentCapabilityNodeRead, ResourceType: AgentResourceNode, Operation: AgentOperationRead,
 		Summary: "列出已归档节点"},
 	{Action: AgentActionNodePurgeArchived, V2Capability: AgentCapabilityNodeDestructive, ResourceType: AgentResourceNode, Operation: AgentOperationDestructive, RequiresConfirm: true,
-		Summary: "永久清除已归档节点（不可恢复）"},
+		ConfirmField: "confirmNodeName", Summary: "永久清除已归档节点（不可恢复）"},
 	{Action: AgentActionInstanceSearch, V2Capability: AgentCapabilityInstanceRead, ResourceType: AgentResourceInstance, Operation: AgentOperationRead,
 		Summary: "在 Token scope 内搜索实例"},
 	{Action: AgentActionInstanceGetEnv, V2Capability: AgentCapabilityInstanceRead, ResourceType: AgentResourceInstance, Operation: AgentOperationRead,
@@ -275,7 +390,7 @@ var capabilityDomainActions = []AgentActionDescriptor{
 	{Action: AgentActionInstanceGroupUpdate, V2Capability: AgentCapabilityInstanceWrite, ResourceType: AgentResourceInstance, Operation: AgentOperationWrite,
 		Summary: "更新实例分组"},
 	{Action: AgentActionInstanceGroupDelete, V2Capability: AgentCapabilityInstanceWrite, ResourceType: AgentResourceInstance, Operation: AgentOperationDestructive, RequiresConfirm: true,
-		Summary: "删除实例分组（不可恢复）"},
+		ConfirmField: "confirmGroupName", Summary: "删除实例分组（不可恢复）"},
 	{Action: AgentActionInstanceGroupAddMembers, V2Capability: AgentCapabilityInstanceWrite, ResourceType: AgentResourceInstance, Operation: AgentOperationWrite,
 		Summary: "向实例分组添加成员"},
 	{Action: AgentActionInstanceGroupRemoveMembers, V2Capability: AgentCapabilityInstanceWrite, ResourceType: AgentResourceInstance, Operation: AgentOperationWrite,
@@ -304,9 +419,9 @@ var capabilityDomainActions = []AgentActionDescriptor{
 	{Action: AgentActionInstanceBatch, V2Capability: AgentCapabilityInstanceLife, ResourceType: AgentResourceInstance, Operation: AgentOperationWrite,
 		Summary: "批量下发实例生命周期操作"},
 	{Action: AgentActionInstanceKill, V2Capability: AgentCapabilityInstanceDestructive, ResourceType: AgentResourceInstance, Operation: AgentOperationDestructive, RequiresConfirm: true,
-		Summary: "强制终止实例（不保证优雅退出）"},
+		ConfirmField: "confirmInstanceName", Summary: "强制终止实例（不保证优雅退出）"},
 	{Action: AgentActionInstanceDelete, V2Capability: AgentCapabilityInstanceDestructive, ResourceType: AgentResourceInstance, Operation: AgentOperationDestructive, RequiresConfirm: true,
-		Summary: "删除实例（不可恢复）"},
+		ConfirmField: "confirmInstanceName", Summary: "删除实例（不可恢复）"},
 }
 
 func init() {
@@ -324,7 +439,8 @@ var networkDomainActions = []AgentActionDescriptor{
 	{Action: AgentActionNetworkRead, V2Capability: AgentCapabilityInstanceRead, ResourceType: AgentResourceInstance, Operation: AgentOperationRead},
 	{Action: AgentActionNetworkCreate, V2Capability: AgentCapabilityInstanceWrite, ResourceType: AgentResourceInstance, Operation: AgentOperationWrite},
 	{Action: AgentActionNetworkUpdate, V2Capability: AgentCapabilityInstanceWrite, ResourceType: AgentResourceInstance, Operation: AgentOperationWrite},
-	{Action: AgentActionNetworkDelete, V2Capability: AgentCapabilityInstanceWrite, ResourceType: AgentResourceInstance, Operation: AgentOperationDestructive, RequiresConfirm: true},
+	{Action: AgentActionNetworkDelete, V2Capability: AgentCapabilityInstanceWrite, ResourceType: AgentResourceInstance, Operation: AgentOperationDestructive, RequiresConfirm: true,
+		ConfirmField: "confirmName"},
 	{Action: AgentActionNetworkAddMembers, V2Capability: AgentCapabilityInstanceWrite, ResourceType: AgentResourceInstance, Operation: AgentOperationWrite},
 	{Action: AgentActionNetworkRemoveMember, V2Capability: AgentCapabilityInstanceWrite, ResourceType: AgentResourceInstance, Operation: AgentOperationWrite},
 	{Action: AgentActionTopologyGet, V2Capability: AgentCapabilityInstanceRead, ResourceType: AgentResourceInstance, Operation: AgentOperationRead},
@@ -405,7 +521,8 @@ func init() {
 var snapshotDomainActions = []AgentActionDescriptor{
 	{Action: AgentActionInstanceSnapshotList, V2Capability: AgentCapabilityInstanceRead, ResourceType: AgentResourceInstance, Operation: AgentOperationRead},
 	{Action: AgentActionInstanceSnapshotCreate, V2Capability: AgentCapabilityInstanceWrite, ResourceType: AgentResourceInstance, Operation: AgentOperationWrite},
-	{Action: AgentActionInstanceSnapshotRollback, V2Capability: AgentCapabilityInstanceWrite, ResourceType: AgentResourceInstance, Operation: AgentOperationWrite},
+	{Action: AgentActionInstanceSnapshotRollback, V2Capability: AgentCapabilityInstanceWrite, ResourceType: AgentResourceInstance, Operation: AgentOperationWrite, RequiresConfirm: true,
+		ConfirmFields: []string{"confirmSnapshotId", "confirmName"}},
 }
 
 func init() {
@@ -428,7 +545,7 @@ var botDomainActions = []AgentActionDescriptor{
 	{Action: AgentActionBotSendCommand, V2Capability: AgentCapabilityBotManage, ResourceType: AgentResourceBot, Operation: AgentOperationWrite,
 		Summary: "向 Bot 下发指令"},
 	{Action: AgentActionBotDelete, V2Capability: AgentCapabilityBotManage, ResourceType: AgentResourceBot, Operation: AgentOperationDestructive,
-		Summary: "删除 Bot（不可恢复）"},
+		RequiresConfirm: true, ConfirmField: "confirmBotName", Summary: "删除 Bot（不可恢复）"},
 
 	// 模板不绑定实例：ResourceType=none，仅由 capability 把关（持 bot.load 即可管理全部模板）。
 	{Action: AgentActionLoadTestTemplateList, V2Capability: AgentCapabilityBotRead, ResourceType: AgentResourceNone, Operation: AgentOperationRead,
@@ -440,7 +557,7 @@ var botDomainActions = []AgentActionDescriptor{
 	{Action: AgentActionLoadTestTemplateUpdate, V2Capability: AgentCapabilityBotLoad, ResourceType: AgentResourceNone, Operation: AgentOperationWrite,
 		Summary: "更新压测模板"},
 	{Action: AgentActionLoadTestTemplateDelete, V2Capability: AgentCapabilityBotLoad, ResourceType: AgentResourceNone, Operation: AgentOperationDestructive,
-		Summary: "删除压测模板（不可恢复）"},
+		RequiresConfirm: true, ConfirmField: "confirmTemplateName", Summary: "删除压测模板（不可恢复）"},
 
 	{Action: AgentActionLoadTestRunCreate, V2Capability: AgentCapabilityBotLoad, ResourceType: AgentResourceInstance, Operation: AgentOperationWrite,
 		Summary: "创建压测运行"},
@@ -478,27 +595,62 @@ func init() {
 	}
 }
 
-// init 追加内容运维 action（文件/配置/插件/传输票据）。
-// 全部 V1Allowed=false、MCP 专属（无 HTTP 契约投影），资源恒为 instance。
+// init 追加内容运维 action（文件/配置/插件/传输票据/密钥）。
+// 全部 V1Allowed=false、MCP 专属（无 HTTP 契约投影），实例内容按可信实例归属授权。
 func init() {
 	registerAgentInstanceActions(AgentCapabilityFileRead, AgentOperationRead,
 		AgentActionFileList, AgentActionFileCheckAccess, AgentActionFileReadText,
 		AgentActionFileVersions, AgentActionFileDiff,
+	)
+	registerAgentInstanceActions(AgentCapabilityConfigRead, AgentOperationRead,
 		AgentActionConfigDiscover, AgentActionConfigRead, AgentActionConfigCrossCheck,
 		AgentActionConfigVersions, AgentActionConfigDiff,
-		AgentActionPluginList,
 	)
-	registerAgentInstanceActions(AgentCapabilityInstanceContent, AgentOperationWrite,
+	registerAgentInstanceActions(AgentCapabilityPluginRead, AgentOperationRead, AgentActionPluginList)
+	registerAgentInstanceActions(AgentCapabilityFileWrite, AgentOperationWrite,
 		AgentActionFileWriteText, AgentActionFileRename, AgentActionFileChmod,
-		AgentActionFileRollback, AgentActionFileIssueTransferTicket,
+	)
+	registerAgentInstanceActions(AgentCapabilityConfigWrite, AgentOperationWrite,
+		AgentActionConfigWriteText, AgentActionConfigWriteFields,
+	)
+	registerAgentInstanceActions(AgentCapabilityPluginWrite, AgentOperationWrite,
 		AgentActionPluginDeployFromAsset, AgentActionPluginToggle,
 	)
-	registerAgentInstanceActions(AgentCapabilityInstanceContent, AgentOperationDestructive,
-		AgentActionFileDelete, AgentActionPluginDelete,
-	)
-	registerAgentInstanceActions(AgentCapabilityInstanceConfigure, AgentOperationWrite,
-		AgentActionConfigWriteText, AgentActionConfigWriteFields, AgentActionConfigRollback,
-	)
+	registerAgentInstanceActions(AgentCapabilityInstanceContent, AgentOperationWrite, AgentActionFileIssueTransferTicket)
+	for _, item := range []struct{ action, capability, operation, field string }{
+		{AgentActionFileDelete, AgentCapabilityFileDestructive, AgentOperationDestructive, "confirmPath"},
+		{AgentActionFileRollback, AgentCapabilityFileDestructive, AgentOperationWrite, "confirmPath"},
+		{AgentActionConfigRollback, AgentCapabilityConfigRollback, AgentOperationWrite, "confirmPath"},
+		{AgentActionPluginDelete, AgentCapabilityPluginDestructive, AgentOperationDestructive, "confirmName"},
+	} {
+		agentActionCatalog[item.action] = AgentActionDescriptor{
+			Action: item.action, V2Capability: item.capability, ResourceType: AgentResourceInstance,
+			Operation: item.operation, RequiresConfirm: true, ConfirmField: item.field,
+			Summary: agentActionFallbackSummary(item.action, item.operation),
+		}
+	}
+	// 密钥引用由控制面按受控实例解析，不接受任意文件路径；只读元数据绝不返回凭据。
+	agentActionCatalog[AgentActionSecretMetadataList] = AgentActionDescriptor{
+		Action: AgentActionSecretMetadataList, V2Capability: AgentCapabilitySecretMetadata, ResourceType: AgentResourceInstance,
+		Operation: AgentOperationRead, Summary: "列出密钥引用元数据（不含明文）", OutputClass: "summary",
+	}
+	agentActionCatalog[AgentActionSecretReveal] = AgentActionDescriptor{
+		Action: AgentActionSecretReveal, V2Capability: AgentCapabilitySecretReveal, ResourceType: AgentResourceInstance,
+		Operation: AgentOperationWrite, Summary: "申请一次性密钥揭示凭据", RiskLevel: "critical",
+		RequiresConfirm: true, ConfirmField: "confirmSecretRef", OutputClass: "credential", AgentSubjectOnly: true,
+	}
+	agentActionCatalog[AgentActionSecretRevealConsume] = AgentActionDescriptor{
+		Action: AgentActionSecretRevealConsume, V2Capability: AgentCapabilitySecretReveal, ResourceType: AgentResourceInstance,
+		Operation: AgentOperationWrite, Summary: "消费一次性密钥揭示凭据", RiskLevel: "critical",
+		OutputClass: "credential", AgentSubjectOnly: true,
+	}
+	// 差异、字段、校验与版本说明都可能含敏感值，不能按普通摘要展示。
+	for _, action := range []string{AgentActionFileReadText, AgentActionFileVersions, AgentActionFileDiff, AgentActionConfigRead,
+		AgentActionConfigCrossCheck, AgentActionConfigVersions, AgentActionConfigDiff} {
+		d := agentActionCatalog[action]
+		d.OutputClass = "sensitive"
+		agentActionCatalog[action] = d
+	}
 	// ServerProbe 诊断代理：只读观测面，按 observability.read 把关。
 	//
 	// 刻意归 read 而不是 write：42 个工具里绝大多数是纯只读（指标/线程/GC/插件清单），
@@ -607,10 +759,13 @@ func IsAgentKnownCapability(cap string) bool {
 // 但下游 MCP 工具描述与 Catalog 契约要求每项都有摘要，故在出口补全而不改登记点。
 func DescribeAgentAction(action string) (AgentActionDescriptor, bool) {
 	d, ok := agentActionCatalog[action]
-	if ok && d.Summary == "" {
+	if !ok {
+		return AgentActionDescriptor{}, false
+	}
+	if d.Summary == "" {
 		d.Summary = agentActionFallbackSummary(d.Action, d.Operation)
 	}
-	return d, ok
+	return d.WithDerivedMetadata(), true
 }
 
 // AgentActionCatalog 返回全部已登记 action 描述（无序）。
@@ -620,7 +775,7 @@ func AgentActionCatalog() []AgentActionDescriptor {
 		if d.Summary == "" {
 			d.Summary = agentActionFallbackSummary(d.Action, d.Operation)
 		}
-		out = append(out, d)
+		out = append(out, d.WithDerivedMetadata())
 	}
 	return out
 }
@@ -801,7 +956,11 @@ func authorizeCapability(p *AgentPrincipal, d AgentActionDescriptor) error {
 		if isResourceFreeReadAction(d.Action) {
 			return nil
 		}
-		if d.V2Capability == "" || !principalHasCapability(p, d.V2Capability) {
+		// 密钥明文 action 只能由 Agent Token 主体发起；传输票据沿用既有出票拦截语义。
+		if isSecretRevealAction(d.Action) && d.AgentSubjectOnly && p.TokenID == 0 {
+			return ErrAgentForbidden
+		}
+		if d.V2Capability == "" || (!principalHasCapability(p, d.V2Capability) && !hasLegacyContentCapability(p, d.Action)) {
 			return ErrAgentForbidden
 		}
 		return nil
@@ -816,6 +975,28 @@ func authorizeCapability(p *AgentPrincipal, d AgentActionDescriptor) error {
 		}
 	}
 	return nil
+}
+
+// isSecretRevealAction 判断是否属于密钥明文揭示链路。
+func isSecretRevealAction(action string) bool {
+	return action == AgentActionSecretReveal || action == AgentActionSecretRevealConsume
+}
+
+// hasLegacyContentCapability 仅兼容旧版内容域已经授权的动作，不向新动作或密钥域扩权。
+// 按动作逐项列举，不按能力前缀推断；新工具必须显式决定授权边界。
+func hasLegacyContentCapability(p *AgentPrincipal, action string) bool {
+	switch action {
+	case AgentActionConfigDiscover, AgentActionConfigRead, AgentActionConfigCrossCheck,
+		AgentActionConfigVersions, AgentActionConfigDiff, AgentActionPluginList:
+		return principalHasCapability(p, AgentCapabilityFileRead)
+	case AgentActionConfigWriteText, AgentActionConfigWriteFields, AgentActionConfigRollback:
+		return principalHasCapability(p, AgentCapabilityInstanceConfigure)
+	case AgentActionFileWriteText, AgentActionFileRename, AgentActionFileChmod, AgentActionFileDelete,
+		AgentActionFileRollback, AgentActionPluginDeployFromAsset, AgentActionPluginToggle, AgentActionPluginDelete:
+		return principalHasCapability(p, AgentCapabilityInstanceContent)
+	default:
+		return false
+	}
 }
 
 // isResourceFreeReadAction 判定无需 capability 的只读 action。

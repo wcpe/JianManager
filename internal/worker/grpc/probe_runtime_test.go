@@ -2,9 +2,6 @@ package grpc
 
 import (
 	"context"
-	"os"
-	"path/filepath"
-	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -36,21 +33,9 @@ func TestServer_ProbeRuntime_ValidationAndSecurity(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, resp.Valid)
 
-	if runtime.GOOS == "windows" {
-		return
-	}
-	dir := t.TempDir()
-	binDir := filepath.Join(dir, "bin")
-	require.NoError(t, os.MkdirAll(binDir, 0o755))
-	fakeNode := filepath.Join(binDir, "node")
-	script := "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo v22.15.0; else echo x64; fi\n"
-	require.NoError(t, os.WriteFile(fakeNode, []byte(script), 0o755))
-
-	resp, err = s.ProbeRuntime(context.Background(), &workerpb.ProbeRuntimeRequest{Type: "nodejs", Path: dir})
+	resp, err = s.ProbeRuntime(context.Background(), &workerpb.ProbeRuntimeRequest{Type: "nodejs", Path: t.TempDir()})
 	require.NoError(t, err)
-	require.True(t, resp.Valid)
-	require.NotNil(t, resp.Candidate)
-	require.Equal(t, "22.15.0", resp.Candidate.Version)
-	require.Equal(t, int32(22), resp.Candidate.MajorVersion)
-	require.Equal(t, fakeNode, resp.Candidate.Path)
+	require.False(t, resp.Valid)
+	require.Contains(t, resp.Error, "不支持")
+	require.Empty(t, s.runtimeScanner.Scan([]string{"nodejs"}))
 }

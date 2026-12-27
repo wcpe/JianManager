@@ -1,0 +1,100 @@
+import { screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { http, HttpResponse } from 'msw'
+import { beforeEach, describe, expect, it } from 'vitest'
+import { API } from '@jianmanager/devmock/api'
+import { server } from '@jianmanager/devmock/server'
+import { renderWithProviders } from '@/test/render'
+import { loginMockUser } from '@/test/auth'
+import { usePermissionsStore } from '@/stores/permissions'
+import GitOpsDeliveriesPage from './GitOpsDeliveriesPage'
+
+const batch = {
+  id: 7,
+  uuid: 'batch-uuid',
+  manifestId: 'manifest-2026-12-24',
+  mode: 'approval',
+  state: 'paused',
+  approvalId: 12,
+  createdBy: 1,
+  pauseReason: '健康指标异常',
+  createdAt: '2026-12-24T08:00:00Z',
+  updatedAt: '2026-12-24T08:10:00Z',
+}
+const targets = [
+  { id: 1, batchId: 7, targetId: 31, state: 'failed', currentStep: 'apply', retryCount: 2, lastError: 'WORKER_UNAVAILABLE', createdAt: batch.createdAt, updatedAt: batch.updatedAt },
+  { id: 2, batchId: 7, targetId: 32, state: 'activated', currentStep: 'activate', retryCount: 0, createdAt: batch.createdAt, updatedAt: batch.updatedAt },
+]
+
+function allow(...nodes: string[]) {
+  usePermissionsStore.setState({ loaded: true, isPlatformAdmin: false, roleKey: 'custom', nodes: new Set(nodes) })
+}
+
+function handlers() {
+  server.use(
+    http.get(API('/gitops/deliveries'), () => HttpResponse.json({ items: [batch], total: 1 })),
+    http.get(API('/gitops/deliveries/7'), () => HttpResponse.json(batch)),
+    http.get(API('/gitops/deliveries/7/targets'), () => HttpResponse.json({ items: targets, total: 2 })),
+    http.get(API('/gitops/deliveries/7/steps'), () => HttpResponse.json({ items: [
+      { id: 1, targetId: 1, name: 'apply', state: 'failed', attempt: 2, errorCode: 'WORKER_UNAVAILABLE', error: '节点离线', createdAt: batch.createdAt, updatedAt: batch.updatedAt },
+    ] })),
+    http.get(API('/gitops/deliveries/7/events'), () => HttpResponse.json({ items: [{ id: 1, type: 'delivery.paused', message: '健康指标异常', createdAt: batch.updatedAt }], nextCursor: null })),
+    http.get(API('/approvals/12'), () => HttpResponse.json({ id: 12, status: 'pending', action: 'gitops.delivery.apply', createdAt: batch.createdAt })),
+  )
+}
+
+describe('GitOps 发布看板', () => {
+  beforeEach(() => {
+    loginMockUser()
+    allow('release.read', 'release.write', 'release.reclaim')
+    handlers()
+  })
+
+  it('展示批次状态、审批入口和目标/步骤/事件详情', async () => {
+    renderWithProviders(<GitOpsDeliveriesPage />, { route: '/gitops/deliveries?deliveryId=7' })
+    expect(await screen.findByTestId('gitops-delivery-detail')).toBeVisible()
+    expect(screen.getByText('manifest-2026-12-24')).toBeVisible()
+    expect(await screen.findByTestId('delivery-approval')).toHaveTextContent('#12')
+    expect(screen.getByTestId('delivery-pause-reason')).toHaveTextContent('健康指标异常')
+    expect(screen.getByText('WORKER_UNAVAILABLE')).toBeVisible()
+    expect(screen.getByText('节点离线')).toBeVisible()
+    expect(screen.getByTestId('delivery-events')).toHaveTextContent('健康指标异常')
+  })
+
+  it('暂停后按 retry_failed 或 skip_failed 恢复，并传递明确语义', async () => {
+    let pauseBody: unknown
+    let resumeBody: unknown
+    server.use(
+      http.post(API('/gitops/deliveries/7/pause'), async ({ request }) => { pauseBody = await request.json(); return HttpResponse.json({ ...batch, state: 'paused' }) }),
+      http.post(API('/gitops/deliveries/7/resume'), async ({ request }) => { resumeBody = await request.json(); return HttpResponse.json({ ...batch, state: 'applying' }) }),
+    )
+    const user = userEvent.setup()
+    renderWithProviders(<GitOpsDeliveriesPage />, { route: '/gitops/deliveries?deliveryId=7' })
+    await user.click(await screen.findByRole('button', { name: '继续发布' }))
+    await waitFor(() => expect(resumeBody).toEqual({ mode: 'retry_failed', idempotencyKey: expect.any(String) }))
+    // 已暂停状态不会重复显示暂停按钮；暂停动作由独立状态机分支覆盖，此处验证恢复请求语义。
+    expect(pauseBody).toBeUndefined()
+  })
+
+  it('撤管先预览再确认，并阻断不可撤管目标', async () => {
+    let confirmed: unknown
+    server.use(
+      http.post(API('/gitops/reclaims/preview'), async ({ request }) => {
+        const body = await request.json() as { targetId: number }
+        if (body.targetId === 32) return HttpResponse.json({ previewId: 'preview-1', manifestId: batch.manifestId, targetId: 32, eligible: true })
+        return HttpResponse.json({ previewId: 'preview-2', manifestId: batch.manifestId, targetId: 31, eligible: false, reason: '目标不满足撤管条件' }, { status: 422 })
+      }),
+      http.post(API('/gitops/reclaims'), async ({ request }) => { confirmed = await request.json(); return HttpResponse.json({ status: 'accepted' }, { status: 202 }) }),
+    )
+    const user = userEvent.setup()
+    renderWithProviders(<GitOpsDeliveriesPage />, { route: '/gitops/deliveries?deliveryId=7' })
+    const row = (await screen.findAllByRole('row'))[4]
+    expect(within(row).getByRole('button', { name: '撤管预览' })).toBeEnabled()
+    await user.click(within(row).getByRole('button', { name: '撤管预览' }))
+    await user.click(screen.getByRole('button', { name: '确认撤管' }))
+    await waitFor(() => expect(confirmed).toEqual({ previewId: 'preview-1', confirm: 'confirm', idempotencyKey: expect.any(String) }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    const failedRow = (await screen.findAllByRole('row'))[3]
+    expect(within(failedRow).queryByRole('button', { name: '撤管预览' })).not.toBeInTheDocument()
+  })
+})

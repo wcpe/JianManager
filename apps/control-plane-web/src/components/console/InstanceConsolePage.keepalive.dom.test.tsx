@@ -30,7 +30,9 @@ function CaptureQueryClient({ onClient }: { onClient: (qc: QueryClient) => void 
 }
 
 async function findSocket() {
-  await waitFor(() => expect(wsSockets.length).toBeGreaterThan(0))
+  // 实例详情与终端模块先后就绪，连接还要等待首次凭据请求。不把这些时间叠进默认的一秒。
+  await screen.findByTestId('console-output', {}, { timeout: 5000 })
+  await waitFor(() => expect(wsSockets.length).toBeGreaterThan(0), { timeout: 5000 })
   return wsSockets.at(-1)!
 }
 
@@ -57,7 +59,6 @@ describe('InstanceConsolePage 页签 keep-alive', () => {
 
     // 终端首连：一条 WS + 一个常驻会话（起输出区是 DOM 虚拟列表，非 xterm）。
     const socket = await findSocket()
-    await screen.findByTestId('console-output')
     await waitFor(() => expect(terminalSessionManager.hasSession(1)).toBe(true))
     act(() => socket.emitMessage({ type: 'stdout', data: 'keepalive-buffer-line\n' }))
     expect(screen.getByText('keepalive-buffer-line')).toBeInTheDocument()
@@ -106,7 +107,7 @@ describe('InstanceConsolePage 页签 keep-alive', () => {
         <CaptureQueryClient onClient={(qc) => { capturedQueryClient = qc }} />
         <InstanceConsolePage instanceId={1} />
       </>,
-      { route: '/instances/1?tab=metrics' },
+      { route: '/instances/1?tab=monitor' },
     )
 
     // 监控页签激活：metricSeries 查询有活跃观察者（30s 轮询由观察者驱动）。
@@ -117,12 +118,12 @@ describe('InstanceConsolePage 页签 keep-alive', () => {
     })
 
     // 切到概览：监控页签 Activity 隐藏 → effects 卸载 → 其查询订阅暂停（轮询停止）。
-    // 概览自身也用 metricSeries 画真实 TPS 火花线（去 mock-api），概览可见时其查询活跃；
-    // 它与监控页签的宽查询 queryKey 不同（概览带 metrics=['inst_tps']），故此处只校验监控页签查询归零。
-    await user.click(screen.getByRole('tab', { name: '概览' }))
+    // 顶栏与概览还会持有带指标过滤串的常驻 metricSeries 查询，监控页自己的宽查询
+    // 指标过滤串为空（queryKey 第 5 位 === ''），这里精确断言该查询观察者归零。
+    await user.click(await screen.findByRole('tab', { name: '概览' }))
     await waitFor(() => {
       const queries = capturedQueryClient!.getQueryCache().findAll({ queryKey: ['metricSeries'] })
-        .filter((q) => !q.queryKey.includes('inst_tps'))
+        .filter((q) => q.queryKey[4] === '')
       expect(queries.length).toBeGreaterThan(0)
       expect(queries.every((q) => q.getObserversCount() === 0)).toBe(true)
     })

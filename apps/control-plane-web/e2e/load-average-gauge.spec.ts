@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { login, pinClassicHome } from './helpers'
+import { login } from './helpers'
 
 /** 
  *节点负载（load average）采集与仪表盘 · 单机（Playwright + mock 模式）验收。
@@ -10,8 +10,7 @@ import { login, pinClassicHome } from './helpers'
  */
 
 test('仪表盘总负载环 + 负载趋势曲线', async ({ page }) => {
-  // `/` 默认已改 AI 首页；经典首页的负载环只在经典模式下渲染，故先钉住模式。
-  await pinClassicHome(page)
+  // `/` 固定为平台总览面板，负载环就渲染在这里（AI 助手已移至独立路由 `/assistant`）。
   await login(page)
   await expect(page.locator('[data-page="overview"]')).toBeVisible()
 
@@ -45,8 +44,10 @@ test('监控页节点级负载图（node_load 单序列）', async ({ page }) =>
   // 下钻到节点 → 节点级 defs 含独立「负载」图（monitor.chart.load，node_load 单序列）。
   const drill = page.getByRole('combobox', { name: '下钻到实例' }).first()
   await expect(drill).toBeVisible()
-  const nodeOption = drill.locator('option').filter({ hasNotText: /平台|节点…|全部/ }).first()
-  await drill.selectOption((await nodeOption.getAttribute('value')) ?? { index: 1 })
+  // Radix 化后选项仅在下拉打开时挂载（portal），原生 selectOption 不再适用：点开 trigger 再点选项。
+  await drill.click()
+  const nodeOption = page.getByRole('option').filter({ hasNotText: /平台|节点…|全部/ }).first()
+  await nodeOption.click()
 
   // 节点视图仍有「负载」图（monitor.chart.load，node_load 单序列）+ 曲线真渲染。
   const nodeLoadTitle = page.getByText('负载', { exact: true }).first()

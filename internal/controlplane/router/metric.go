@@ -20,11 +20,21 @@ type MetricHandler struct {
 	authz     *service.AuthzService
 	// capacityTrend 容量趋势告警器；nil 时预测仍返回、仅不发告警。
 	capacityTrend *service.CapacityTrendAlerter
+	// alertSvc 告警服务；cluster-snapshot 需要它取「那一刻仍在燃烧」的告警。
+	alertSvc *service.AlertService
 }
 
 // NewMetricHandler 创建时序指标路由处理器。
 func NewMetricHandler(metricSvc *service.MetricService, authz *service.AuthzService, capacityTrend *service.CapacityTrendAlerter) *MetricHandler {
 	return &MetricHandler{metricSvc: metricSvc, authz: authz, capacityTrend: capacityTrend}
+}
+
+// SetAlertService 注入告警服务（cluster-snapshot 的燃烧告警区）。
+// 单独 setter 而非加构造参数：NewMetricHandler 的调用点只有 router.go 一处，
+// 但构造参数已经三个，再加一个会让「哪些依赖是必配」在签名层面失读——
+// 告警对 /metrics 主路径是可选协作面，缺省时 cluster-snapshot 的 burningAlerts 为空数组。
+func (h *MetricHandler) SetAlertService(alertSvc *service.AlertService) {
+	h.alertSvc = alertSvc
 }
 
 // RegisterRoutes 注册 /metrics 路由。
@@ -41,6 +51,7 @@ func (h *MetricHandler) RegisterRoutes(rg *gin.RouterGroup) {
 	m.GET("/players/trend", h.PlayerTrend)
 	m.GET("/slo", h.SLO)
 	m.GET("/capacity/forecast", h.CapacityForecast)
+	m.GET("/cluster-snapshot", h.ClusterSnapshot)
 }
 
 // BotRuntime 返回节点关联的共享 Bot Worker 历史观测；不将进程资源归属到单个 Bot 或会话。
@@ -551,6 +562,96 @@ func parseProcessTopLimit(raw string) int {
 		return 10
 	}
 	return n
+}
+
+// ClusterSnapshot 返回「某一历史时刻」的集群资源拆解：各节点水位 + 进程 Top5 + 燃烧告警。
+//
+// 供首页趋势图点击定位问题：用户点了跨节点聚合曲线上的一个点，这个接口回答「那一刻」
+// 是谁高、是谁在吃资源、哪些告警正在烧。
+//
+// 权限：跨节点+跨实例聚合明细，v1 直接平台管理员限定（与 ResourceAttribution 同口径，
+// 非管理员跨节点聚合 → 403）。
+func (h *MetricHandler) ClusterSnapshot(c *gin.Context) {
+	access := getAccess(c)
+	if access == nil {
+		c.JSON(http.StatusForbidden, gin.H{"error": "FORBIDDEN", "message": "权限不足"})
+		return
+	}
+	if !access.IsPlatformAdmin {
+		c.JSON(http.StatusForbidden, gin.H{"error": "FORBIDDEN", "message": "需要平台管理员权限"})
+		return
+	}
+
+	atStr := c.Query("at")
+	if atStr == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_AT", "message": "at 缺失，必须为 RFC3339 时间"})
+		return
+	}
+	// 进程榜单用零时间表示当前值，历史快照不能让显式传入的零时间触发该分支。
+	at, err := time.Parse(time.RFC3339, atStr)
+	if err != nil || at.IsZero() {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_AT", "message": "at 必须为非零 RFC3339 时间"})
+		return
+	}
+
+	nodes, err := h.metricSvc.ClusterSnapshotAt(at)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "INTERNAL_ERROR", "message": "查询节点水位快照失败"})
+		return
+	}
+
+	// 进程 Top5：与 ProcessTop 同一查询，固定 sort=cpu、limit=5、无目标过滤（全集群）。
+	// at 超 48h 时进程快照已被 TTL 清理，返回空数组属正常（前端展示「超出快照保留期」），
+	// 后端不做特殊处理——空数组与「当时没有受管进程」语义不同，但前端无法用别的信号区分，
+	// 而补一个「保留期外」标志反而让契约多一个前端必须理解的状态。
+	topProcesses, err := h.metricSvc.QueryProcessTop(service.ProcessTopQuery{
+		Sort:  "cpu",
+		Limit: 5,
+		At:    at,
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "INTERNAL_ERROR", "message": "查询进程快照失败"})
+		return
+	}
+	if topProcesses == nil {
+		topProcesses = []service.ProcessTopItem{}
+	}
+
+	// 燃烧告警：alertSvc 未注入时降级为空数组，不影响主路径。
+	burningAlerts := []service.AlertEventView{}
+	if h.alertSvc != nil {
+		alerts, err := h.alertSvc.ListBurningAlertsAt(at)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "INTERNAL_ERROR", "message": "查询告警快照失败"})
+			return
+		}
+		if alerts != nil {
+			burningAlerts = alerts
+		}
+	}
+
+	// 玩家分布：首页玩家在线图点击的钻取数据（与资源趋势图共用同一接口）。
+	// 玩家指标走 metric_series（players_online 是常规采样），不受进程快照 48h TTL 限制——
+	// 但受指标样本自身保留期约束（raw 48h / 5m 30d / 1h 更久，随选档自然衰减精度）。
+	playerInstances, err := h.metricSvc.ClusterSnapshotPlayersAt(at)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "INTERNAL_ERROR", "message": "查询玩家快照失败"})
+		return
+	}
+	if playerInstances == nil {
+		playerInstances = []service.PlayerInstanceSnapshot{}
+	}
+	if nodes == nil {
+		nodes = []service.NodeSnapshot{}
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"at":              at.UTC(),
+		"nodes":           nodes,
+		"topProcesses":    topProcesses,
+		"burningAlerts":   burningAlerts,
+		"playerInstances": playerInstances,
+	})
 }
 
 // authorizeInstanceTarget 校验实例维度查询目标：解析 UUID → 数值 ID，再按 CanAccessInstance 收敛。

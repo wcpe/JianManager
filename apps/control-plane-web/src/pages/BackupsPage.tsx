@@ -1,5 +1,7 @@
 // 视图已回迁应用侧（迁包已撤销）；本层只做列表取数、进行中轮询、写动作与 toast 接线。
-import { useState } from 'react'
+import { useSearchParams } from 'react-router'
+import { usePermissionsStore } from '@/stores/permissions'
+import WorldBackupPanel from '@/components/console/WorldBackupPanel'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { useBackups, useCreateBackup, useDeleteBackup, useRestoreBackup } from '@/api/backups'
@@ -35,16 +37,22 @@ function errMessage(err: unknown, fallback: string): string {
  */
 export default function BackupsPage() {
   const { t } = useTranslation()
-  /** 当前选中实例；null = 未选（不发起备份列表与实例详情查询）。 */
-  const [instanceId, setInstanceId] = useState<number | null>(null)
-  const { data: storages } = useBackupStorages()
-  // 当前选中实例详情（恢复守卫需其状态；深链/搜索翻页后仍可解析名称与状态）。
-  const { data: selectedInst } = useInstance(instanceId ?? 0)
+  const [params, setParams] = useSearchParams()
+  const id = Number(params.get('instanceId'))
+  const instanceId = Number.isSafeInteger(id) && id > 0 ? id : null
+  const canRead = usePermissionsStore((s) => s.hasPerm('backup.read'))
+  const canWrite = usePermissionsStore((s) => s.hasPerm('backup.write'))
+  const showWorld = (canRead || canWrite) && !!instanceId && params.get('tab') === 'world'
+  const { data: storages } = useBackupStorages(canRead && !showWorld)
+  // 切换实例时详情查询会短暂返回上一实例的占位值，不能用它判断新实例已停写。
+  const detail = useInstance(instanceId ?? 0)
+  const selectedInst = detail.data?.id === instanceId && !detail.isError ? detail.data : undefined
+  const archiveInstanceId = !showWorld && instanceId ? instanceId : undefined
 
   // 先无轮询取一次以判定是否有进行中备份，再据此决定轮询间隔。
-  const probe = useBackups(instanceId ?? undefined)
+  const probe = useBackups(archiveInstanceId)
   const active = hasActiveBackup(probe.data ?? [])
-  const { data: backups, isLoading, isError } = useBackups(instanceId ?? undefined, {
+  const { data: backups, isLoading, isError } = useBackups(archiveInstanceId, {
     refetchInterval: active ? ACTIVE_POLL_MS : false,
   })
 
@@ -59,7 +67,27 @@ export default function BackupsPage() {
   return (
     <BackupsPageView
       instanceId={instanceId}
-      onInstanceChange={setInstanceId}
+      onInstanceChange={(next) => setParams((prev) => {
+        if (next) prev.set('instanceId', String(next))
+        else prev.delete('instanceId')
+        return prev
+      }, { replace: true })}
+      showWorld={showWorld}
+      onTabChange={(tab) => setParams((prev) => {
+        if (tab === 'world') prev.set('tab', tab)
+        else prev.delete('tab')
+        return prev
+      }, { replace: true })}
+      worldBackups={instanceId && (canRead || canWrite) && (
+        <WorldBackupPanel
+          key={instanceId}
+          instanceId={instanceId}
+          instance={selectedInst}
+          onRefreshInstance={() => void detail.refetch()}
+          canRead={canRead}
+          canWrite={canWrite}
+        />
+      )}
       storages={storages ?? []}
       backups={backups ?? EMPTY_BACKUPS}
       isLoading={isLoading}

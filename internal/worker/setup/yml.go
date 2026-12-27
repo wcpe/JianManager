@@ -9,8 +9,7 @@ import (
 
 // WriteWorkerYML 原子写出 worker.yml。
 //
-// 字段与 install-worker.sh 写出的一组保持一致（name / control_plane / data_dir / ws.port /
-// log）。**enrollment token 绝不写入**（一次性凭据不留盘，沿用）；
+// 只记录 TLS 所需的 CA 路径和服务名，不内嵌证书内容，也不写入一次性注册令牌；
 // data_dir 仅在显式给出时写（缺省留空 = ./data，不把派生绝对路径钉死进文件）。
 //
 // 直接拼 YAML 文本（而非引第三方 marshaler）：字段少且固定、需带说明注释、对值做最小转义，
@@ -27,6 +26,12 @@ func WriteWorkerYML(path string, in *Inputs) error {
 	fmt.Fprintf(&b, "control_plane: %s\n", yamlScalar(in.ControlPlane))
 	if strings.TrimSpace(in.DataDir) != "" {
 		fmt.Fprintf(&b, "data_dir: %s\n", yamlScalar(in.DataDir))
+	}
+	if in.TLS.Enabled || in.TLS.CAFile != "" || in.TLS.ServerName != "" {
+		b.WriteString("grpc:\n  tls:\n")
+		fmt.Fprintf(&b, "    enabled: %t\n", in.TLS.Enabled)
+		fmt.Fprintf(&b, "    ca_file: %s\n", yamlScalar(in.TLS.CAFile))
+		fmt.Fprintf(&b, "    server_name: %s\n", yamlScalar(in.TLS.ServerName))
 	}
 	b.WriteString("ws:\n")
 	fmt.Fprintf(&b, "  port: %d\n", in.WSPort)

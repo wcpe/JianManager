@@ -45,6 +45,8 @@ func TestAgentToken_IssueAuthRevoke(t *testing.T) {
 	p, err := svc.Authenticate(plain)
 	require.NoError(t, err)
 	assert.Equal(t, "ci", p.Name)
+	assert.Equal(t, uint(1), p.ActAsUserID)
+	assert.Equal(t, uint(1), p.SubjectUserID())
 	assert.Equal(t, []uint{1, 2}, p.ScopedInstanceIDs)
 	assert.Contains(t, p.WriteAllowlist, AgentWriteInstanceLife)
 

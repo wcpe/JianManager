@@ -3,15 +3,14 @@ package router
 import (
 	"fmt"
 	"strings"
-	"unicode/utf8"
+
+	"github.com/wcpe/JianManager/internal/controlplane/logcoord"
 
 	"github.com/gin-gonic/gin"
 )
 
-// HTTP expressions are filter-only. VL parses full field/filter syntax; this
-// inexpensive boundary check protects our event-row/view/aggregation contract
-// without mistaking a quoted regex alternation for a pipe operator.
-const advancedFilterMaxLen = 8 * 1024
+// HTTP 过滤表达式仅作过滤用途。VL 负责解析完整语法；本文件的职责是保证
+// 用户表达式与结构化条件拼接后不会越出授权边界（详见 logcoord 的校验实现）。
 
 func federationFilter(c *gin.Context) (string, error) {
 	advanced := parseBoolParam(c.Query("advanced"))
@@ -55,84 +54,11 @@ func federationFilter(c *gin.Context) (string, error) {
 	return "(" + expression + ") AND " + joined, nil
 }
 
-// validateLogFilterExpression deliberately does not reimplement LogsQL. It
-// validates framing only (quotes/groups/ranges, no pipes/comments/control bytes)
-// so both keyword and logsQL are safe to combine with structured filters. VL
-// receives the user expression in extra_filters and the authorized selector in
-// query; a valid OR or _time condition can only narrow that intersection.
+// validateLogFilterExpression 委托给 logcoord.ValidateFilterExpression。
+//
+// 校验逻辑只在 logcoord 里维护一份：MCP 与 HTTP 两个入口都必须用同一套框架校验，
+// 否则两条路径会出现安全口径分叉（一个入口拦下的表达式从另一个入口能进来）。
+// 语义细节与安全模型见 logcoord.ValidateFilterExpression 的文档注释。
 func validateLogFilterExpression(expression string) error {
-	if len(expression) > advancedFilterMaxLen {
-		return fmt.Errorf("LogsQL 过滤表达式超过 %d 字节，请缩短条件", advancedFilterMaxLen)
-	}
-	if !utf8.ValidString(expression) {
-		return fmt.Errorf("LogsQL 过滤表达式不是有效 UTF-8")
-	}
-	type group struct {
-		open  byte
-		comma bool
-	}
-	var groups []group
-	var quote byte
-	for i := 0; i < len(expression); i++ {
-		ch := expression[i]
-		if ch < 0x20 && ch != '\t' && ch != '\n' && ch != '\r' {
-			return fmt.Errorf("LogsQL 过滤表达式含不支持的控制字符")
-		}
-		if quote != 0 {
-			if ch == '\\' && quote != '`' && i+1 < len(expression) {
-				// Escapes are part of a quoted string, never structural syntax.
-				i++
-				if expression[i] < 0x20 && expression[i] != '\t' && expression[i] != '\n' && expression[i] != '\r' {
-					return fmt.Errorf("LogsQL 过滤表达式含不支持的控制字符")
-				}
-				continue
-			}
-			if ch == quote {
-				quote = 0
-			}
-			continue
-		}
-		switch ch {
-		case '"', '\'', '`':
-			quote = ch
-		case '|':
-			return fmt.Errorf("此入口仅支持 LogsQL 过滤条件，不支持管道；统计请使用分析区")
-		case '#':
-			return fmt.Errorf("LogsQL 过滤条件不支持注释；请把 # 放在引号内")
-		case '/':
-			if i+1 < len(expression) && (expression[i+1] == '/' || expression[i+1] == '*') {
-				return fmt.Errorf("LogsQL 过滤条件不支持注释；请把文本放在引号内")
-			}
-		case '(', '[', '{':
-			if len(groups) >= 64 {
-				return fmt.Errorf("LogsQL 括号嵌套超过 64 层")
-			}
-			groups = append(groups, group{open: ch})
-		case ',':
-			if len(groups) > 0 {
-				groups[len(groups)-1].comma = true
-			}
-		case ')', ']', '}':
-			if len(groups) == 0 {
-				return fmt.Errorf("LogsQL 括号不配对")
-			}
-			last := groups[len(groups)-1]
-			matched := (last.open == '(' && ch == ')') || (last.open == '[' && ch == ']') || (last.open == '{' && ch == '}')
-			// LogsQL ranges may mix inclusivity: [min,max) and (min,max].
-			if last.comma && ((last.open == '[' && ch == ')') || (last.open == '(' && ch == ']')) {
-				matched = true
-			}
-			if !matched {
-				return fmt.Errorf("LogsQL 括号不配对")
-			}
-			groups = groups[:len(groups)-1]
-		}
-	}
-	if quote != 0 {
-		return fmt.Errorf("LogsQL 引号不配对")
-	}
-	if len(groups) > 0 {
-		return fmt.Errorf("LogsQL 括号不配对")
-	}
-	return nil
+	return logcoord.ValidateFilterExpression(expression)
 }

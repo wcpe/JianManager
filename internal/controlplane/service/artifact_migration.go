@@ -82,6 +82,14 @@ func (s *ArtifactMigrationService) RecoverOrphans() error {
 // Start 发起「迁移到渠道 targetID」后台任务，返回 taskID。
 // 守卫顺序：渠道存在 → 一次一个在途（409）→ 目标真连探测（探测失败即拒，422）。
 func (s *ArtifactMigrationService) Start(targetID, createdBy uint) (string, error) {
+	return s.StartScoped(targetID, createdBy, model.ArtifactScopeClient)
+}
+
+// StartScoped 仅搬运显式选中的一类资产，未选择范围的旧入口仍只迁移客户端。
+func (s *ArtifactMigrationService) StartScoped(targetID, createdBy uint, scope string) (string, error) {
+	if scope != model.ArtifactScopeClient && scope != model.ArtifactScopeCatalog {
+		return "", ErrInvalidCatalogRequest
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -117,16 +125,16 @@ func (s *ArtifactMigrationService) Start(targetID, createdBy uint) (string, erro
 	}
 	// 登记行与任务同步落库（手写生命周期而非 RunAsync 的原因：发起返回前四计数行必须已存在，
 	// 否则 goroutine 首条计数更新与前端首次查询都有丢失窗口）。
-	if cerr := s.db.Create(&model.ArtifactMigration{TaskID: taskID, TargetChannelID: target.ID}).Error; cerr != nil {
+	if cerr := s.db.Create(&model.ArtifactMigration{TaskID: taskID, TargetChannelID: target.ID, Scope: scope}).Error; cerr != nil {
 		s.markTaskFailed(taskID, "创建迁移登记失败: "+cerr.Error())
 		return "", fmt.Errorf("创建迁移登记失败: %w", cerr)
 	}
-	go s.run(taskID, target, targetStore)
+	go s.run(taskID, target, targetStore, scope)
 	return taskID, nil
 }
 
 // run 后台执行体：快照存量 → 分拣跳过 → 逐条搬运（每条前检查强停/超时）→ 终态收尾。
-func (s *ArtifactMigrationService) run(taskID string, target *model.ArtifactStorageChannel, targetStore blobstore.Store) {
+func (s *ArtifactMigrationService) run(taskID string, target *model.ArtifactStorageChannel, targetStore blobstore.Store, scope string) {
 	ctx, cancel := context.WithTimeout(context.Background(), artifactMigrationTimeout)
 	defer cancel()
 	if err := s.tasks.MarkRunning(taskID); err != nil {
@@ -135,7 +143,11 @@ func (s *ArtifactMigrationService) run(taskID string, target *model.ArtifactStor
 
 	// 快照存量（发起后新上传按活跃渠道已落对位置，不进本次快照）。
 	var assets []model.Asset
-	if err := s.db.Where("type = ?", model.AssetTypeClientFile).Order("id asc").Find(&assets).Error; err != nil {
+	types := []model.AssetType{model.AssetTypeClientFile}
+	if scope == model.ArtifactScopeCatalog {
+		types = []model.AssetType{model.AssetTypeCore, model.AssetTypePlugin}
+	}
+	if err := s.db.Where("type IN ?", types).Order("id asc").Find(&assets).Error; err != nil {
 		s.markTaskFailed(taskID, "查询存量制品失败: "+err.Error())
 		return
 	}
@@ -212,6 +224,12 @@ func (s *ArtifactMigrationService) markTaskFailed(taskID, reason string) {
 // migrateOne 单条搬运，顺序不可变：源读取（sha256 复核）→ 写目标 →
 // **先改记录 → 再删源**。返回 err = 该条失败（不删源、记录不动、读取不受影响）。
 func (s *ArtifactMigrationService) migrateOne(ctx context.Context, a *model.Asset, target *model.ArtifactStorageChannel, targetStore blobstore.Store) error {
+	if model.IsCatalogAssetType(a.Type) {
+		defer lockCatalogBlob(a.SHA256)()
+		if !((a.StorageBackend == model.AssetBackendLocal && a.StorageState == model.AssetStorageHot) || (a.StorageBackend == model.AssetBackendS3 && a.StorageState == model.AssetStorageExternal)) {
+			return ErrCatalogAssetUnavailable
+		}
+	}
 	src, err := s.channels.StoreForAsset(a)
 	if err != nil {
 		return fmt.Errorf("解析源存储失败: %w", err)
@@ -255,8 +273,18 @@ func (s *ArtifactMigrationService) migrateOne(ctx context.Context, a *model.Asse
 		return fmt.Errorf("源内容 sha256 校验不符：实际 %s ≠ 记录 %s", sum, a.SHA256)
 	}
 
-	if err := targetStore.PutFile(ctx, a.RelPath, tmpPath, size); err != nil {
+	if model.IsCatalogAssetType(a.Type) {
+		if err := materializeCatalogBlob(ctx, targetStore, a, tmpPath); err != nil {
+			if errors.Is(err, ErrChecksumMismatch) {
+				return fmt.Errorf("目标读回校验失败: %w", err)
+			}
+			return ErrCatalogAssetUnavailable
+		}
+	} else if err := targetStore.PutFile(ctx, a.RelPath, tmpPath, size); err != nil {
 		return fmt.Errorf("写入目标失败: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
 	// 先改记录（乐观守卫：仅记录仍指向读取时的源位置才生效）。目标副本不回收——
@@ -265,8 +293,9 @@ func (s *ArtifactMigrationService) migrateOne(ctx context.Context, a *model.Asse
 	if target.Type == model.ArtifactStorageS3 {
 		newBackend, newChannelID, newState = model.AssetBackendS3, target.ID, model.AssetStorageExternal
 	}
-	res := s.db.Model(&model.Asset{}).
+	res := s.db.WithContext(ctx).Model(&model.Asset{}).
 		Where("id = ? AND storage_backend = ? AND storage_channel_id = ?", a.ID, a.StorageBackend, a.StorageChannelID).
+		Where("storage_state = ? AND type = ? AND sha256 = ? AND size = ? AND rel_path = ?", a.StorageState, a.Type, a.SHA256, a.Size, a.RelPath).
 		Updates(map[string]any{
 			"storage_backend":    newBackend,
 			"storage_channel_id": newChannelID,
@@ -362,6 +391,7 @@ func artifactMigrationInFlight(db *gorm.DB) (bool, error) {
 
 // ArtifactMigrationInfo 迁移登记与实时计数（GET /artifact-storages/migration 响应体，spec §3.5）。
 type ArtifactMigrationInfo struct {
+	Scope           string `json:"scope"`
 	TaskID          string `json:"taskId"`
 	TargetChannelID uint   `json:"targetChannelId"`
 	// TargetName 目标渠道当前名称（迁移后渠道被删时为空串）。
@@ -393,7 +423,7 @@ func (s *ArtifactMigrationService) Latest() (*ArtifactMigrationStatus, error) {
 	var reg model.ArtifactMigration
 	if rerr := s.db.Where("task_id = ?", t.TaskID).First(&reg).Error; rerr == nil {
 		info := &ArtifactMigrationInfo{
-			TaskID: reg.TaskID, TargetChannelID: reg.TargetChannelID,
+			Scope: reg.Scope, TaskID: reg.TaskID, TargetChannelID: reg.TargetChannelID,
 			Total: reg.Total, Migrated: reg.Migrated, Failed: reg.Failed, Skipped: reg.Skipped,
 		}
 		if ch, cerr := s.channels.GetByID(reg.TargetChannelID); cerr == nil {

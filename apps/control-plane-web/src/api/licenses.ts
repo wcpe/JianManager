@@ -7,8 +7,8 @@ export interface LicenseDependency {
   license: string
   author: string
   url: string
-  /** 来源：两个 npm 应用、Go 模块或客户端更新器。 */
-  scope: 'web' | 'bot-worker' | 'go' | 'client-updater'
+  /** 来源：前端、Go 模块或客户端更新器。 */
+  scope: 'web' | 'go' | 'client-updater'
   ecosystem: 'npm' | 'go' | 'maven'
   /** 运行时依赖 vs 开发依赖（Go/Java 发行依赖一律 runtime）。 */
   type: 'runtime' | 'dev'

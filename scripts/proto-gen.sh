@@ -21,7 +21,41 @@ PROTO_DIR="proto"
 OUT_DIR="proto/workerpb"
 MODULE="github.com/wcpe/JianManager"
 
-# 清理旧的生成文件
+# ── 工具链版本护栏 ──────────────────────────────────────────────
+# 为什么钉死：protoc-gen-go 的版本直接决定 Go API 形态——v1.36 起换成
+# open struct（字段挪顶 + protogen tag + unsafe 访问），同样的 proto 会
+# 产出上万行风格迁移噪声 diff，把真实语义变更（一个字段）彻底淹没。
+# 2026-12 就发生过一次：v1.36.6/v4.25.1 的产物混进工作区，+5172/-11662。
+# 要升级工具链请单独发起一次"工具链迁移"提交，并同步改这里的期望值。
+WANT_GO_PLUGIN="v1.34.2"
+WANT_GRPC_PLUGIN="1.5.1"
+WANT_PROTOC_MAJOR="29"   # libprotoc 29.x（注释行写作 v5.29.x）
+
+die_toolchain() {
+  echo "错误: $1" >&2
+  echo "期望工具链: protoc-gen-go ${WANT_GO_PLUGIN} + protoc-gen-go-grpc ${WANT_GRPC_PLUGIN} + libprotoc ${WANT_PROTOC_MAJOR}.x" >&2
+  echo "参考本文件头部口径第 3 条：用 .tmp/protoc-bin 里的 29.3，或改用 .tmp/protogen 离线链" >&2
+  exit 1
+}
+
+GOT_GO_PLUGIN="$(protoc-gen-go --version 2>/dev/null | awk '{print $2}')" \
+  || die_toolchain "找不到 protoc-gen-go（未安装或不在 PATH）"
+[ "${GOT_GO_PLUGIN}" = "${WANT_GO_PLUGIN}" ] \
+  || die_toolchain "protoc-gen-go 版本不对: ${GOT_GO_PLUGIN:-未知}"
+
+GOT_GRPC_PLUGIN="$(protoc-gen-go-grpc --version 2>/dev/null | awk '{print $2}')" \
+  || die_toolchain "找不到 protoc-gen-go-grpc（未安装或不在 PATH）"
+[ "${GOT_GRPC_PLUGIN}" = "${WANT_GRPC_PLUGIN}" ] \
+  || die_toolchain "protoc-gen-go-grpc 版本不对: ${GOT_GRPC_PLUGIN:-未知}"
+
+GOT_PROTOC="$(protoc --version 2>/dev/null | awk '{print $2}')" \
+  || die_toolchain "找不到 protoc（未安装或不在 PATH）"
+case "${GOT_PROTOC}" in
+  "${WANT_PROTOC_MAJOR}".*) ;;
+  *) die_toolchain "protoc 大版本不对: ${GOT_PROTOC:-未知}（rawDesc 字节流随 protoc 版本漂移，会冲掉等价判据）" ;;
+esac
+
+# 清理旧的生成文件（必须在版本护栏之后：护栏失败时不动现有生成物）
 rm -f "${OUT_DIR}/worker.pb.go" "${OUT_DIR}/worker_grpc.pb.go"
 
 protoc \

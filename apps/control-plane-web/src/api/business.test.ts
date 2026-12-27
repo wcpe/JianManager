@@ -1,14 +1,15 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 // 用 hoisted mock 暴露 post spy，断言 dispatchBusiness 拼装的请求体。
-const { postMock } = vi.hoisted(() => ({ postMock: vi.fn() }))
-vi.mock('@/api/client', () => ({ default: { post: postMock, get: vi.fn() } }))
+const { postMock, getMock } = vi.hoisted(() => ({ postMock: vi.fn(), getMock: vi.fn() }))
+vi.mock('@/api/client', () => ({ default: { post: postMock, get: getMock } }))
 
-import { dispatchBusiness } from './business'
+import { dispatchBusiness, fetchBusinessManifest } from './business'
 
 describe('dispatchBusiness 写动作横切参数', () => {
   beforeEach(() => {
     postMock.mockReset()
+    getMock.mockReset()
     postMock.mockResolvedValue({ data: { instanceId: 1, domain: 'economy', action: 'deposit', available: true, output: null } })
   })
 
@@ -43,5 +44,34 @@ describe('dispatchBusiness 写动作横切参数', () => {
     await dispatchBusiness(3, 'inventory', 'give', '{}', { write: true, operationId: stable })
     const [, body] = postMock.mock.calls[0]
     expect(body.operationId).toBe(stable)
+  })
+})
+
+describe('fetchBusinessManifest 归一化 ServerProbe manifest', () => {
+  it('把 name/risk/inputSchema 映射成控制台动作契约', async () => {
+    getMock.mockResolvedValue({
+      data: {
+        instanceId: 1,
+        domain: 'jbis',
+        action: 'manifest',
+        available: true,
+        output: {
+          domains: {
+            serverops: {
+              actions: [
+                { name: 'status', risk: 'READ', inputSchema: null },
+                { name: 'config.set', risk: 'WRITE', inputSchema: '{"properties":{"file":{},"key":{}}}' },
+              ],
+            },
+          },
+        },
+      },
+    })
+
+    const result = await fetchBusinessManifest(1)
+    expect(result.output?.domains?.serverops?.actions).toEqual([
+      { name: 'status', risk: 'READ', inputSchema: null, action: 'status', args: undefined, readOnly: true },
+      { name: 'config.set', risk: 'WRITE', inputSchema: '{"properties":{"file":{},"key":{}}}', action: 'config.set', args: ['file', 'key'], readOnly: false },
+    ])
   })
 })

@@ -122,7 +122,7 @@ proto/                  # Protobuf 定义
 
 ---
 
-## TypeScript (前端 + Bot Worker)
+## TypeScript (前端)
 
 ### 命名
 - 组件：PascalCase（`InstanceListPage.tsx`）
@@ -138,10 +138,10 @@ proto/                  # Protobuf 定义
 - 样式用 TailwindCSS，不用自定义 CSS，不用内联 style
 - 组件从 shadcn/ui 按需拷贝，不安装整个包
 
-### Bot Worker 约定
-- IPC 消息类型定义在 `ipc/types.ts`
-- 行为继承 `Behavior` 基类
-- 所有异步操作用 `async/await`，不用裸 Promise
+## Bot Worker 约定
+
+- 通过 `bot_worker.binary` 指定本机 Go mcbot，Worker 按需启动并管理各个分片。
+- 命令和事件定义在 `proto/botworker.proto`，通过本机 gRPC 传输。标准输出与错误输出仅用于日志。
 
 ---
 
@@ -175,10 +175,10 @@ docs: 更新 API.md 新增 bot 接口定义
 
 ### 版本号
 
-单一真值来源为 `internal/version/version.go` 的 `var Version`，命名遵循 `.claude/rules/versioning.md`（ADR-065）：
+版本号**由 Git tag 派生**，源码不保存手工维护的版本号（见 `.claude/rules/versioning.md` 与 ADR-114）：
 
 - **正式发布版** 裸 `X.Y.Z`：仅出现在打了 tag `vX.Y.Z` 的那个提交上。
-- **开发版** `X.Y.Z-dev`：两个 tag 之间的所有开发态（`dev` 分支常态），`X.Y.Z` 为按 SemVer（feat→MINOR / fix→PATCH / 破坏性→MAJOR）推断的**下一个目标版本**；`-dev` 为 SemVer 预发布标识，满足 `上个正式版 < X.Y.Z-dev < X.Y.Z`。
-- **候选版**（可选）`X.Y.Z-rc.N`：冻结候选时短暂使用。
+- **开发版** `X.Y.Z-dev+g<sha>`：两个 tag 之间的所有开发态（主干常态）；`X.Y.Z` 取自上一个正式 tag 的版本号。
+- **没有 tag 时** 派生失败并报错，不编造版本号。
 
-发版由 `sdd-release-version` 去 `-dev` → 打 tag `vX.Y.Z` → 立即 bump 到下一个 `-dev`。构建期版本经 `-ldflags` 注入（ADR-036），产物命名 `<component>-<os>-<arch>[.exe]` 不含版本号。禁止 `version.go` 停留在已发布的裸版本号造成漂移。
+`internal/version/version.go` 的 `var Version` 只是构建期注入的占位（`0.0.0-dev`）；`scripts/release-metadata.mjs` 是唯一派生实现，本地 `make` 与发布流水线共用它。发版只剩「选一个 tag 号并打 tag」这一动作——不再有改源码、也不再需要「重开开发窗口」的补提交。产物命名 `<component>-<os>-<arch>[.exe]` 不含版本号。

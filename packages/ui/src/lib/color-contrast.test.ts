@@ -76,8 +76,11 @@ const BLOCK_AT_RULE_PATTERN = /@[a-z-]+[^{;]*\{/i
 function parseStylesheet(css: string, sourceName: string): Stylesheet {
   // 注释里含冒号、引号甚至伪代码，必须先剔除，否则会干扰块与声明的切分
   const withoutComments = css.replace(/\/\*[\s\S]*?\*\//g, '')
+  // tokens.css 的全局 focus 兜底使用 `@layer base` 包裹，层内仍是本解析器支持的
+  // 选择器声明；只展开这个已知层包装，其他会改变层叠语义的 at-rule 继续拒绝。
+  const normalizedCss = withoutComments.replace(/@layer\s+base\s*\{([\s\S]*)\}\s*$/i, '$1')
 
-  if (BLOCK_AT_RULE_PATTERN.test(withoutComments)) {
+  if (BLOCK_AT_RULE_PATTERN.test(normalizedCss)) {
     throw new Error(
       `${sourceName} 出现了块级 at-rule（@media/@supports/@layer）：简易解析器无法还原其层叠语义，` +
         `请先扩展 parseStylesheet 再依赖本文件的对比度断言`,
@@ -93,7 +96,7 @@ function parseStylesheet(css: string, sourceName: string): Stylesheet {
   }
 
   const blockPattern = /([^{}]+)\{([^{}]*)\}/g
-  for (const block of withoutComments.matchAll(blockPattern)) {
+  for (const block of normalizedCss.matchAll(blockPattern)) {
     const selectorText = block[1]
     const declarationText = block[2]
     // 两个捕获组都是必选组，匹配成功即存在；缺失说明 blockPattern 被改成了可选组。
@@ -111,6 +114,9 @@ function parseStylesheet(css: string, sourceName: string): Stylesheet {
     for (const selector of selectors) {
       const classified = classifySelector(selector)
       if (!classified) {
+        // tokens.css 也承载全局 focus-visible 兜底；这些非主题选择器不声明颜色变量，
+        // 不属于对比度合并范围，但不能因此被当成未知主题作用域。
+        if (selector === ':focus-visible' || selector === ':focus:not(:focus-visible)') continue
         // 例：将来有人把主题块写成 `html[data-theme="x"]`，这里会立刻暴露而不是被悄悄跳过
         sheet.unknownSelectors.push(selector)
         continue

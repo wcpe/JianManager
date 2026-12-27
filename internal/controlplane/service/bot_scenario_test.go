@@ -94,10 +94,38 @@ func TestParseScenarioV2_AllowsAttackUntilExtensions(t *testing.T) {
 	require.NoError(t, err)
 	action := scenario.Cohorts[0].Steps[0].AttackUntil
 	require.NotNil(t, action)
+	require.NotNil(t, action.Reacquire)
+	require.True(t, *action.Reacquire)
 	require.Equal(t, "random", action.Selector.Priority)
 	require.NotNil(t, action.SearchArea)
 	require.NotNil(t, action.Respawn)
 	require.Equal(t, 10, action.Stop.MinClientAttackAttempts)
+}
+
+func TestParseScenarioV2_ReacquireFalseSurvivesCanonicalSerialization(t *testing.T) {
+	raw := `{"version":2,"seed":7,"cohorts":[{"key":"all","percent":100,"steps":[{"id":"brawl","type":"attack_until","observationStep":true,"selector":{"types":["zombie"],"radius":24,"priority":"nearest"},"stop":{"durationMs":30000,"successPolicy":"any","minClientAttackAttempts":1},"attackIntervalMs":600,"chase":true,"reacquire":false,"targetNotFoundTimeoutMs":1000}]}]}`
+	scenario, err := ParseScenarioV2([]byte(raw))
+	require.NoError(t, err)
+	action := scenario.Cohorts[0].Steps[0].AttackUntil
+	require.NotNil(t, action)
+	require.NotNil(t, action.Reacquire)
+	require.False(t, *action.Reacquire)
+
+	cohorts, err := ScenarioCohortJSONMap(scenario)
+	require.NoError(t, err)
+	var decoded struct {
+		Scenario struct {
+			Steps []map[string]any `json:"steps"`
+		} `json:"scenario"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(cohorts["all"]), &decoded))
+	reacquire, ok := decoded.Scenario.Steps[0]["reacquire"]
+	require.True(t, ok, "显式 false 不得被 omitempty 丢弃")
+	require.Equal(t, false, reacquire)
+
+	snapshot, err := CanonicalScenarioSnapshot(scenario, false)
+	require.NoError(t, err)
+	require.Contains(t, snapshot, `"reacquire":false`)
 }
 
 func TestParseScenarioV2_RequiresTrustedAttackConditionAndCompleteEvidenceWindow(t *testing.T) {
@@ -121,6 +149,43 @@ func TestParseScenarioV2_RequiresTrustedAttackConditionAndCompleteEvidenceWindow
 		t.Run(test.name, func(t *testing.T) {
 			raw := `{"version":2,"seed":7,"cohorts":[{"key":"all","percent":100,"steps":[{"id":"attack","type":"attack_until","observationStep":true,"selector":{"kind":"hostile","types":["zombie"],"radius":16},"stop":` + test.stop + `,"attackIntervalMs":600,"chase":true}]}]}`
 			_, err := ParseScenarioV2([]byte(raw))
+			var validationErr *ScenarioValidationError
+			require.ErrorAs(t, err, &validationErr)
+			require.Equal(t, test.path, validationErr.Path)
+		})
+	}
+}
+
+func TestParseScenarioV2_RejectsMissingPositionAndInvalidScenarioBounds(t *testing.T) {
+	tests := []struct {
+		name string
+		step string
+		path string
+	}{
+		{
+			name: "move 缺少 pos",
+			step: `{"id":"move","type":"move_to_and_wait","radius":2}`,
+			path: "cohorts[0].steps[0].pos",
+		},
+		{
+			name: "pos 缺少 x",
+			step: `{"id":"move","type":"move_to_and_wait","pos":{"y":64,"z":0},"radius":2}`,
+			path: "cohorts[0].steps[0].pos.x",
+		},
+		{
+			name: "roam maxPathFailures 超上限",
+			step: `{"id":"roam","type":"roam_in_area","observationStep":true,"durationMs":1000,"area":{"type":"radius","center":{"x":0,"y":64,"z":0},"radius":2},"maxPathFailures":101}`,
+			path: "cohorts[0].steps[0].maxPathFailures",
+		},
+		{
+			name: "attack targetNotFoundTimeoutMs 为负",
+			step: `{"id":"attack","type":"attack_until","observationStep":true,"selector":{"radius":16},"attackIntervalMs":600,"targetNotFoundTimeoutMs":-1,"stop":{"durationMs":1000,"damageAtLeast":1}}`,
+			path: "cohorts[0].steps[0].targetNotFoundTimeoutMs",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := ParseScenarioV2([]byte(scenarioJSONWithStep(test.step)))
 			var validationErr *ScenarioValidationError
 			require.ErrorAs(t, err, &validationErr)
 			require.Equal(t, test.path, validationErr.Path)
@@ -220,10 +285,14 @@ func TestConvertStressOrchestrationToScenarioV2_LegacyContinuousBehaviorsAreObse
 		})
 	}
 
-	scenario, err := ConvertLegacyBehaviorToScenarioV2("roam", 7)
+	scenario, err := ConvertLegacyBehaviorToScenarioV2("roam", "", 7)
 	require.NoError(t, err)
 	require.True(t, scenario.Cohorts[0].Steps[0].Base().ObservationStep)
 	require.Equal(t, "roam", scenario.Cohorts[0].Steps[0].LegacyBehavior.Behavior)
+
+	targeted, err := ConvertLegacyBehaviorToScenarioV2("follow", "Steve", 7)
+	require.NoError(t, err)
+	require.Equal(t, "Steve", targeted.Cohorts[0].Steps[0].LegacyBehavior.Target)
 }
 
 func TestParseScenarioV2_LegacyAttackDurationSuccessIsInternalOnly(t *testing.T) {
@@ -354,6 +423,42 @@ func TestParseScenarioV2_LegacyBehaviorIsInternalOnly(t *testing.T) {
 	internal := `{"version":2,"seed":7,"cohorts":[{"key":"legacy","percent":100,"steps":[{"id":"legacy","type":"legacy_behavior","behavior":"patrol","durationMs":1000},{"id":"observe","type":"roam_in_area","observationStep":true,"durationMs":1000,"area":{"type":"radius","center":{"x":0,"y":64,"z":0},"radius":2}}]}]}`
 	_, err = ParseScenarioSnapshot(internal)
 	require.NoError(t, err)
+}
+
+// TestParseScenarioV2_BotOpContract 原生原版操作动作：op 必填且合法、args 必须是 JSON 对象、
+// 默认 30s 超时；非法输入按叶子 path 拒绝。
+func TestParseScenarioV2_BotOpContract(t *testing.T) {
+	scenario, err := ParseScenarioV2([]byte(scenarioJSONWithStep(`{"id":"op","type":"bot_op","op":"set_sneaking","args":{"on":true}},{"id":"observe","type":"roam_in_area","observationStep":true,"durationMs":1000,"area":{"type":"radius","center":{"x":0,"y":64,"z":0},"radius":2}}`)))
+	require.NoError(t, err)
+	action := scenario.Cohorts[0].Steps[0].BotOp
+	require.NotNil(t, action)
+	require.Equal(t, "set_sneaking", action.Op)
+	require.Equal(t, true, action.Args["on"])
+	require.NotNil(t, action.TimeoutMS)
+	require.Equal(t, 30_000, *action.TimeoutMS)
+	cohorts, err := ScenarioCohortJSONMap(scenario)
+	require.NoError(t, err)
+	require.Contains(t, cohorts["all"], `"type":"bot_op"`)
+	require.Contains(t, cohorts["all"], `"op":"set_sneaking"`)
+	require.Contains(t, cohorts["all"], `"args":{"on":true}`)
+
+	for _, test := range []struct {
+		name string
+		step string
+		path string
+	}{
+		{"缺 op", `{"id":"op","type":"bot_op"}`, "cohorts[0].steps[0].op"},
+		{"op 非法", `{"id":"op","type":"bot_op","op":"Bad Op"}`, "cohorts[0].steps[0].op"},
+		{"args 非对象", `{"id":"op","type":"bot_op","op":"send","args":[1,2]}`, "cohorts[0].steps[0].args"},
+		{"args 超限", `{"id":"op","type":"bot_op","op":"send","args":{"blob":"` + strings.Repeat("a", 65536) + `"}}`, "cohorts[0].steps[0].args"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := ParseScenarioV2([]byte(scenarioJSONWithStep(test.step)))
+			var validationErr *ScenarioValidationError
+			require.ErrorAs(t, err, &validationErr)
+			require.Equal(t, test.path, validationErr.Path)
+		})
+	}
 }
 
 func scenarioJSONWithStep(step string) string {

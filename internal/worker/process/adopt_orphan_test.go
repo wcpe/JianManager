@@ -42,7 +42,7 @@ func newAdoptFixture(t *testing.T) *adoptFixture {
 	dir := t.TempDir()
 	f := &adoptFixture{dir: dir, socket: filepath.Join(dir, adoptUUID+".sock")}
 
-	m := NewManager(dir)
+	m := newDaemonTestManager(t, dir)
 	m.onOrphanAudit = func(action, targetID, detail string, success bool, errMsg string) {
 		f.audits = append(f.audits, scanAudit{action: action, targetID: targetID, detail: detail, success: success})
 	}

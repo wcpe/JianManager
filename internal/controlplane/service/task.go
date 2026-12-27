@@ -31,6 +31,8 @@ type TaskService struct {
 	db *gorm.DB
 	// notifications 终态时发站内信（jdk 成功/失败）。可为 nil（不发信，仅落库）。
 	notifications *NotificationService
+	// 世界备份由控制面持有调用上下文，取消时直接中断该调用，不等待节点任务心跳。
+	cancelWorldBackup func(string)
 }
 
 // NewTaskService 创建任务服务。
@@ -300,6 +302,17 @@ func (s *TaskService) Cancel(access *UserAccess, taskID string) error {
 	if t.State.IsTerminal() {
 		return ErrTaskAlreadyTerminal
 	}
+	if t.Kind == model.TaskKindWorldBackup && s.cancelWorldBackup != nil {
+		result := s.db.Model(&model.Task{}).Where("task_id = ? AND state IN ?", taskID, []model.TaskState{model.TaskStatePending, model.TaskStateRunning}).Update("cancel_requested", true)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return ErrTaskAlreadyTerminal
+		}
+		s.cancelWorldBackup(taskID)
+		return nil
+	}
 	if t.State == model.TaskStatePending || !s.nodeOnline(t.NodeID) {
 		// 无运行中 Worker 操作可中断：直接落 canceled 终态 + 触发副作用。
 		if err := s.db.Model(&model.Task{}).Where("task_id = ?", taskID).
@@ -330,6 +343,7 @@ func (s *TaskService) PendingCancelTaskIDsByNodeUUID(nodeUUID string) []string {
 	var ids []string
 	s.db.Model(&model.Task{}).
 		Joins("JOIN nodes ON nodes.id = tasks.node_id").
+		Where("tasks.kind <> ?", model.TaskKindWorldBackup).
 		Where("nodes.uuid = ? AND tasks.cancel_requested = ? AND tasks.state IN ?", nodeUUID, true,
 			[]model.TaskState{model.TaskStatePending, model.TaskStateRunning}).
 		Pluck("tasks.task_id", &ids)
@@ -417,16 +431,6 @@ func (s *TaskService) finalizeTerminal(t *model.Task) {
 			s.notify(t.CreatedBy, model.NotificationLevelError,
 				"JDK 安装失败", failBody(t), t.TaskID)
 		}
-	case model.TaskKindRuntimeInstall:
-		// 运行时安装（首批 Node.js）：成功落 node_runtimes（managed=true）+ 发信。
-		if t.State == model.TaskStateSucceeded {
-			s.persistRuntimeFromTask(t)
-			s.notify(t.CreatedBy, model.NotificationLevelSuccess,
-				"运行时安装完成", successRuntimeBody(t), t.TaskID)
-		} else {
-			s.notify(t.CreatedBy, model.NotificationLevelError,
-				"运行时安装失败", failBody(t), t.TaskID)
-		}
 	default:
 		// 其它任务类型：仅按成功/失败发通用站内信。
 		if t.State == model.TaskStateSucceeded {
@@ -469,41 +473,6 @@ func (s *TaskService) persistJDKFromTask(t *model.Task) {
 	}
 	if err := s.db.Create(jdk).Error; err != nil {
 		slog.Warn("任务完成落 JDK 记录失败", "taskId", t.TaskID, "error", err)
-	}
-}
-
-// persistRuntimeFromTask 解析 runtime_install 任务的 result 落一条 model.NodeRuntime
-// （managed=true）。同 (node,type,path) 已存在则跳过（幂等双保险，同 persistJDKFromTask）。
-func (s *TaskService) persistRuntimeFromTask(t *model.Task) {
-	var r struct {
-		Type    string `json:"type"`
-		Name    string `json:"name"`
-		Version string `json:"version"`
-		Major   int    `json:"major"`
-		Arch    string `json:"arch"`
-		Path    string `json:"path"`
-	}
-	if err := json.Unmarshal([]byte(t.Result), &r); err != nil || r.Path == "" || r.Type == "" {
-		slog.Warn("解析运行时安装结果失败", "taskId", t.TaskID, "error", err)
-		return
-	}
-	var n int64
-	s.db.Model(&model.NodeRuntime{}).Where("node_id = ? AND type = ? AND path = ?", t.NodeID, r.Type, r.Path).Count(&n)
-	if n > 0 {
-		return
-	}
-	rt := &model.NodeRuntime{
-		NodeID:  t.NodeID,
-		Type:    r.Type,
-		Name:    r.Name,
-		Version: r.Version,
-		Major:   r.Major,
-		Arch:    r.Arch,
-		Path:    r.Path,
-		Managed: true,
-	}
-	if err := s.db.Create(rt).Error; err != nil {
-		slog.Warn("任务完成落运行时记录失败", "taskId", t.TaskID, "error", err)
 	}
 }
 
@@ -573,18 +542,6 @@ func successJDKBody(t *model.Task) string {
 	}
 	if json.Unmarshal([]byte(t.Result), &r) == nil && r.Version != "" {
 		return fmt.Sprintf("%s %s 已安装到 %s", r.Vendor, r.Version, r.Path)
-	}
-	return t.Title + " 已完成"
-}
-
-func successRuntimeBody(t *model.Task) string {
-	var r struct {
-		Name    string `json:"name"`
-		Version string `json:"version"`
-		Path    string `json:"path"`
-	}
-	if json.Unmarshal([]byte(t.Result), &r) == nil && r.Version != "" {
-		return fmt.Sprintf("%s %s 已安装到 %s", r.Name, r.Version, r.Path)
 	}
 	return t.Title + " 已完成"
 }

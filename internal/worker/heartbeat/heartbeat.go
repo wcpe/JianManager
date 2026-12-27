@@ -8,11 +8,11 @@ import (
 	"sync"
 	"time"
 
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/wcpe/JianManager/internal/platform/directprobe"
+	"github.com/wcpe/JianManager/internal/platform/grpctransport"
 	"github.com/wcpe/JianManager/internal/platform/httpclient"
 	"github.com/wcpe/JianManager/internal/worker/hostobs"
 	"github.com/wcpe/JianManager/internal/worker/metrics"
@@ -123,7 +123,7 @@ var pushedStore = metrics.NewPushedSnapshotStore()
 // 返回指针可直接赋给 `pluginBridge.SetMetricSnapshotHandler` 的回调里使用：
 //
 //	bridge.SetMetricSnapshotHandler(func(f ws.MetricSnapshotFrame) {
-//	    if snap, ok := metrics.ProbeSnapshotFromPushed(f.Metrics); ok {
+//	    if snap, ok := metrics.ProbeSnapshotFromPushedFrame(f.Metrics, f.TS); ok {
 //	        heartbeat.PushedSnapshotStore().Store(f.InstanceUUID, snap)
 //	    }
 //	})
@@ -142,10 +142,13 @@ type probeAttempt struct {
 	query bool
 }
 
-// nodeSecretHeader gRPC metadata 中携带 node_secret 的 header 名。
+// nodeSecretHeader / nodeUUIDHeader gRPC metadata 中携带节点身份（node_secret / node_uuid）的 header 名。
 // 心跳鉴权不放进 proto 字段，改用 gRPC metadata（HTTP/2 header），
-// 避免改动 proto 与重新生成代码。
-const nodeSecretHeader = "node-secret"
+// 避免改动 proto 与重新生成代码。CP 侧统一节点鉴权拦截器要求两者同时携带。
+const (
+	nodeSecretHeader = "node-secret"
+	nodeUUIDHeader   = "node-uuid"
+)
 
 // InstanceStateProvider 提供所有实例的状态快照。
 type InstanceStateProvider interface {
@@ -200,6 +203,7 @@ type VLDiskReading struct {
 // Heartbeat 心跳上报器。
 type Heartbeat struct {
 	controlPlaneAddr string
+	dialer           grpctransport.Dialer
 	nodeUUID         string
 	nodeSecret       string
 	interval         time.Duration
@@ -238,6 +242,13 @@ func New(controlPlaneAddr, nodeUUID, nodeSecret string, interval time.Duration, 
 		stopCh:           make(chan struct{}),
 		instanceProvider: provider,
 	}
+}
+
+// NewWithDialer 创建每次心跳都使用显式传输策略的上报器。
+func NewWithDialer(controlPlaneAddr, nodeUUID, nodeSecret string, interval time.Duration, provider InstanceStateProvider, dialer grpctransport.Dialer) *Heartbeat {
+	h := New(controlPlaneAddr, nodeUUID, nodeSecret, interval, provider)
+	h.dialer = dialer
+	return h
 }
 
 // SetHostObserver 在 Start 前注入主机级观测采集器。
@@ -378,6 +389,7 @@ func (h *Heartbeat) buildHeartbeatRequest() (*workerpb.HeartbeatRequest, []strin
 				Pid:          int32(s.PID),
 				Health:       s.Health,
 				StatusReason: s.StatusReason,
+				Lifecycle:    s.Lifecycle,
 				// foreign_pid/foreign_cmdline：孤儿扫描观测到的「实例目录下外来活进程」，
 				// 供 CP 写 instances.runtime_drift_* 并在面板提示接管。0=无漂移（零值兼容老 CP）。
 				ForeignPid:     int32(s.ForeignPID),
@@ -416,9 +428,7 @@ func (h *Heartbeat) buildHeartbeatRequest() (*workerpb.HeartbeatRequest, []strin
 
 // sendHeartbeat 把已组装好的负载发往 Control Plane 并应用响应里的下发项。
 func (h *Heartbeat) sendHeartbeat(req *workerpb.HeartbeatRequest) error {
-	conn, err := grpc.NewClient(h.controlPlaneAddr,
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
-	)
+	conn, err := h.dialer.NewClient(h.controlPlaneAddr)
 	if err != nil {
 		slog.Warn("心跳连接 Control Plane 失败", "error", err)
 		return err
@@ -427,8 +437,9 @@ func (h *Heartbeat) sendHeartbeat(req *workerpb.HeartbeatRequest) error {
 
 	client := workerpb.NewWorkerServiceClient(conn)
 
-	// 通过 gRPC metadata 携带 node_secret 供 Control Plane 鉴权
-	ctx := metadata.AppendToOutgoingContext(context.Background(), nodeSecretHeader, h.nodeSecret)
+	// 通过 gRPC metadata 携带节点身份（node-uuid + node-secret）供 Control Plane 鉴权
+	ctx := metadata.AppendToOutgoingContext(context.Background(),
+		nodeUUIDHeader, h.nodeUUID, nodeSecretHeader, h.nodeSecret)
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
@@ -551,6 +562,8 @@ func collectInstanceMetricsAt(snaps []process.InstanceSnapshot, now time.Time, b
 	}
 
 	out := make([]*workerpb.InstanceMetricSample, len(targets))
+	// 无论正常结束还是采集超时，都按目标顺序限制本拍节点总量，不因完成顺序抖动。
+	defer limitHeartbeatRegions(out)
 	deadline := time.NewTimer(budget)
 	defer deadline.Stop()
 	for received := 0; received < len(targets); {
@@ -606,6 +619,7 @@ func probeConfigWithBackoff(t process.InstanceSnapshot, now time.Time) (metrics.
 // 提供，每拍重复携带只会放大载荷（审计项 3）。
 func fillInstanceMetricSample(sample *workerpb.InstanceMetricSample, tel *metrics.InstanceTelemetry) {
 	sample.ProbeAvailable = tel.ProbeAvailable
+	sample.ObservedRegionSnapshot = tel.ObservedRegionSnapshot()
 	sample.Tps = tel.TPS
 	sample.MsptMillis = tel.MSPTMillis
 	sample.PlayersOnline = tel.PlayersOnline
@@ -648,6 +662,30 @@ func fillInstanceMetricSample(sample *workerpb.InstanceMetricSample, tel *metric
 	}
 	sample.SlpAvailable = tel.SLPAvailable
 	sample.QueryAvailable = tel.QueryAvailable
+}
+
+// 区域明细不进时序库。多实例同拍上报时再设节点级预算，不能挤占常规心跳字段。
+func limitHeartbeatRegions(samples []*workerpb.InstanceMetricSample) {
+	remaining := 256 << 10
+	for _, sample := range samples {
+		s := sample.GetObservedRegionSnapshot()
+		if s == nil {
+			continue
+		}
+		// 计算字段本身的编码大小，并为外层实例消息的长度前缀增长预留两字节。
+		size := proto.Size(&workerpb.InstanceMetricSample{ObservedRegionSnapshot: s}) + 2
+		if size > remaining {
+			sample.ObservedRegionSnapshot = &workerpb.ObservedRegionSnapshot{
+				Freshness: "unavailable", Truncated: true, CollectedAtMs: s.CollectedAtMs,
+			}
+			size = proto.Size(&workerpb.InstanceMetricSample{ObservedRegionSnapshot: sample.ObservedRegionSnapshot}) + 2
+			if size > remaining {
+				sample.ObservedRegionSnapshot = nil
+				continue
+			}
+		}
+		remaining -= size
+	}
 }
 
 // recordProbeSourceOutcomes 按本拍**实际尝试过**的来源记录退避状态（未尝试的不动，避免把「未配置」

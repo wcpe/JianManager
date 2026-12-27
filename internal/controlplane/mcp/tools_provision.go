@@ -65,6 +65,11 @@ func init() {
 							"required": []string{"kind", "filename"},
 						},
 						"startCommand": map[string]any{"type": "string", "description": "coreType=binary/beacon 的显式启动命令；留空则由落盘文件名派生 ./<filename>"},
+						"installProbe": map[string]any{
+							"type":        "boolean",
+							"description": "是否自动安装并接入 ServerProbe 探针（默认 true）。false 时创建不含探针的纯服，结果里不会宣称已接入",
+						},
+						"probeVersionId": map[string]any{"type": "number", "description": "指定探针版本 ID（须已缓存或可缓存）；缺省跟随全局默认，没有默认时按最新正式版自动准备"},
 					},
 					"required": []string{"nodeId", "name", "coreType"},
 				},
@@ -275,6 +280,15 @@ func execInstanceProvisionServer(ctx context.Context, deps ToolDeps, p *service.
 	if v, ok := args["memoryMb"]; ok {
 		if n, e := toUint(v); e == nil {
 			req.MemoryMb = int(n)
+		}
+	}
+	// installProbe 缺省不赋值（nil = 默认安装）；显式 false 才传指针，避免零值冒充默认。
+	if v, ok := args["installProbe"].(bool); ok {
+		req.InstallProbe = &v
+	}
+	if v, ok := args["probeVersionId"]; ok {
+		if n, e := toUint(v); e == nil {
+			req.ProbeVersionID = n
 		}
 	}
 	// Agent 非平台用户：createdBy=0。

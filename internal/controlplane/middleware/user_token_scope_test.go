@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -161,4 +162,81 @@ func TestUserToken_InstanceScopeEnforced(t *testing.T) {
 
 	assert.Equal(t, http.StatusOK, tokenReq(r, "GET", "/inst/1", res.Plaintext))
 	assert.Equal(t, http.StatusForbidden, tokenReq(r, "GET", "/inst/2", res.Plaintext), "scope 外实例应 403")
+}
+
+// bearerAuthEngine 组装只挂 BearerAuth 的最小引擎（模拟 /stats 与业务流的混合鉴权面）。
+func bearerAuthEngine(t *testing.T, cfg BearerAuthConfig) *gin.Engine {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	g := r.Group("/api/v1")
+	g.Use(BearerAuth(cfg))
+	g.GET("/probe", func(c *gin.Context) {
+		scene := "user"
+		if p := GetAgentPrincipal(c); p != nil {
+			scene = "agent"
+		} else if GetUserTokenPrincipal(c) != nil {
+			scene = "user-token"
+		}
+		c.JSON(http.StatusOK, gin.H{"scene": scene, "userId": GetUserID(c)})
+	})
+	return r
+}
+
+// TestBearerAuth_UserTokenBranchBearerAuth 混合鉴权必须接受 jmut_（此前 /stats 与业务流都不认它）。
+func TestBearerAuth_UserTokenBranchEndsWithAccess(t *testing.T) {
+	_, tokenSvc, authz, db := setupTokenScopeChain(t)
+
+	user := model.User{Username: "u-mixed", Password: "x", Role: model.RoleMember, Status: model.UserStatusActive}
+	require.NoError(t, db.Create(&user).Error)
+	role, err := authz.Permissions().CreateRole("mixed", "", []string{"instance.read"})
+	require.NoError(t, err)
+	require.NoError(t, authz.Permissions().BindUserRole(user.ID, role.ID))
+	res, err := tokenSvc.Create(user.ID, service.CreateUserTokenRequest{Name: "mixed"})
+	require.NoError(t, err)
+
+	jwtSecret := "test-secret"
+	r := bearerAuthEngine(t, BearerAuthConfig{
+		UserToken: tokenSvc,
+		Authz:     authz,
+		JWTSecret: jwtSecret,
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/probe", nil)
+	req.Header.Set("Authorization", "Bearer "+res.Plaintext)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	body := parseBearerBody(t, w)
+	assert.Equal(t, "user-token", body["scene"], "jmut_ 必须走用户令牌分支")
+
+	// 无凭据：401。
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/probe", nil))
+	require.Equal(t, http.StatusUnauthorized, w.Code)
+}
+
+// TestBearerAuth_RejectsUnknownPrefix 非 jmat_/jmut_ 的 Bearer 按 JWT 解析，失败即 401。
+func TestBearerAuth_RejectsUnknownPrefix(t *testing.T) {
+	_, tokenSvc, authz, _ := setupTokenScopeChain(t)
+	r := bearerAuthEngine(t, BearerAuthConfig{
+		UserToken: tokenSvc,
+		Authz:     authz,
+		JWTSecret: "test-secret",
+	})
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/probe", nil)
+	req.Header.Set("Authorization", "Bearer not-a-token")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusUnauthorized, w.Code)
+	body := parseBearerBody(t, w)
+	assert.Equal(t, "UNAUTHORIZED", body["error"])
+}
+
+// parseBearerBody 解析响应体为通用 map（测试助手）。
+func parseBearerBody(t *testing.T, w *httptest.ResponseRecorder) map[string]any {
+	t.Helper()
+	var out map[string]any
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
+	return out
 }

@@ -85,7 +85,7 @@ func towerDefenseCombatSteps(params TowerDefenseCorePresetParams) []ScenarioActi
 				DurationMS: towerDefenseObservationDurationMS, ProbeEvent: "damage", SuccessPolicy: "all",
 				EvidenceWindowMS: towerDefenseEvidenceWindowMS, MinDamageEventsPerWindow: towerDefenseMinDamageEventsPerWindow,
 			},
-			AttackIntervalMS: towerDefenseAttackIntervalMS, Chase: true, Reacquire: true,
+			AttackIntervalMS: towerDefenseAttackIntervalMS, Chase: true, Reacquire: scenarioBoolPtr(true),
 		}},
 	}
 }

@@ -119,7 +119,7 @@ func batchPrincipal(scope ...uint) *service.AgentPrincipal {
 	return &service.AgentPrincipal{
 		TokenID:           1,
 		PolicyVersion:     service.AgentPolicyVersionV2,
-		Capabilities:      []string{service.AgentCapabilityInstanceLife},
+		Capabilities:      []string{service.AgentCapabilityInstanceLife, service.AgentCapabilityInstanceRead},
 		ScopedInstanceIDs: scope,
 	}
 }

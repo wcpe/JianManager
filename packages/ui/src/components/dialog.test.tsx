@@ -173,7 +173,9 @@ describe('Dialog', () => {
     fireEvent.pointerDown(overlay)
     fireEvent.click(overlay)
 
-    // 先证明这次点击真的打到了 Radix 的外部按下链路（否则下面的"没关"会因事件根本没送达而假绿）
+    // 先证明这次点击真的打到了 Radix 的外部按下链路（否则下面的"没关"会因事件根本没送达而假绿）。
+    // radix-ui 1.8 链路重写后左键 outside 按下延迟到 click 后经 queueMicrotask 分发，须先让出微任务。
+    await flushMacrotask()
     expect(onPointerDownOutside).toHaveBeenCalledTimes(1)
     // 再锁定既有契约：外部点击被 no-op 掉，表单型弹窗保持打开
     expect(screen.getByRole('dialog')).toBeInTheDocument()

@@ -41,7 +41,7 @@ export async function login(page: Page, username = 'admin', password = 'admin123
  * 标记由 main.tsx 在 `await startMockWorker()` 之后写入。非 mock 模式（真后端）
  * 不会有这个标记，但那条路径也不跑 e2e。
  */
-async function waitForMockReady(page: Page): Promise<void> {
+export async function waitForMockReady(page: Page): Promise<void> {
   await page.waitForFunction(
     () => (window as unknown as { __JM_MOCK_READY__?: boolean }).__JM_MOCK_READY__ === true,
     undefined,
@@ -80,29 +80,6 @@ async function fillStable(locator: Locator, value: string): Promise<void> {
   }
   // 十轮都没稳住：交给断言给出可读的失败（而不是带着空字段去点登录，报成别的错）。
   await expect(locator).toHaveValue(value)
-}
-
-/**
- * 把首页模式固定为「经典」，供需要经典首页（`[data-page="overview"]`）的用例使用。
- *
- * 【为什么需要】`/` 的默认模式已改为 AI 首页（`DEFAULT_HOME_MODE = 'assistant'`），
- * 而经典首页的 `data-page="overview"` 只在记忆为 classic 或深链带 `?home=classic` 时才会出现。
- * 靠 localStorage 记忆而不是每次都改写 URL，是因为多数用例进首页不是靠 `goto('/')`，
- * 而是靠登录后的默认落地 —— 那时已经没有“改 URL”的机会了。
- *
- * 必须在**任何导航之前**调用（`addInitScript` 在每次文档创建时都会跑，比 `evaluate` 可靠）。
- *
- * 【为何不叫 useXxx】它不是 React Hook，只是个 async 工具函数；但以 `use` 开头会被
- * `react-hooks/rules-of-hooks` 当成 Hook（已在 navigation-benchmark 里报 error）。
- */
-export async function pinClassicHome(page: Page): Promise<void> {
-  await page.addInitScript(() => {
-    try {
-      localStorage.setItem('console.homeMode', 'classic')
-    } catch {
-      // 隐私模式下列 localStorage 可能抛错；失败即退化为默认模式，由调用方的断言报错。
-    }
-  })
 }
 
 /** 在服务端搜索型 Combobox 中输入并选择精确选项。 */

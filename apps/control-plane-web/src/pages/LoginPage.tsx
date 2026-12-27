@@ -16,22 +16,34 @@ export default function LoginPage() {
   const location = useLocation()
   const [returnTo] = useState(() => getSafeReturnTo(new URLSearchParams(location.search).get('returnTo')))
 
-  const { data: setupStatus, isLoading } = useSetupStatus()
+  const { data: setupStatus, isLoading, errorUpdatedAt } = useSetupStatus()
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated)
   const login = useLogin(returnTo)
+
+  /**
+   * 整屏「加载中...」只在**首次落定前**显示：一旦出过结果（拿到 setupStatus 或失败过），
+   * 重取就不再切回加载态——否则 `LoginPageView` 会把已经渲染好的表单整棵卸掉。
+   *
+   * 为何必须这样：`isLoading` 是 `isPending && isFetching`，而重取时 fetchState 会把
+   * 无数据的查询重新置回 `pending`。mock 模式下首批 `/setup/status` 抢在 MSW 接管前发出
+   * 得到 502（落定为 error），随后 `invalidateQueries()` 触发的重取又令 `isLoading` 为真。
+   * 若据此回跳加载态，表单卸载会连带清掉 `PasswordInput` 内部的显隐状态——「点开眼睛
+   * 又变回 password」正是这样偶发的（E2E 登录密码框 eye 显隐切换用例踩中过）。
+   */
+  const initialLoading = isLoading && errorUpdatedAt === 0
 
   // 已登录用户不应停留在登录页，返回安全的原页面（BUG-006、DEF-FR157-1）。
   if (isAuthenticated) {
     return <Navigate to={returnTo} replace />
   }
 
-  if (!isLoading && setupStatus?.setupRequired) {
+  if (!initialLoading && setupStatus?.setupRequired) {
     return <Navigate to="/setup" replace />
   }
 
   return (
     <LoginPageView
-      loading={isLoading}
+      loading={initialLoading}
       submitting={login.isPending}
       onSubmit={async (values) => {
         await login.mutateAsync(values)

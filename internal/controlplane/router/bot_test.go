@@ -300,6 +300,47 @@ func TestBot_Batch_Validation(t *testing.T) {
 	}
 }
 
+type batchTargetWorker struct {
+	workerpb.WorkerServiceClient
+	target string
+}
+
+func (w *batchTargetWorker) SetBotBehavior(_ context.Context, req *workerpb.SetBotBehaviorRequest, _ ...grpc.CallOption) (*workerpb.SetBotBehaviorResponse, error) {
+	w.target = req.Target
+	return &workerpb.SetBotBehaviorResponse{Success: true}, nil
+}
+
+func TestBot_Batch_SetBehavior_TargetPresence(t *testing.T) {
+	db := setupTestDB(t)
+	node := createTestNode(t, db)
+	instance := model.Instance{NodeID: node.ID, Name: "target", Type: model.InstanceTypeMinecraftJava, ProcessType: model.ProcessTypeDirect, StartCommand: "java -jar server.jar", ServerPort: 25565}
+	require.NoError(t, db.Create(&instance).Error)
+	record := model.Bot{InstanceID: instance.ID, Name: "target-bot", Status: model.BotStatusConnected, Target: "Steve"}
+	require.NoError(t, db.Create(&record).Error)
+	worker := &batchTargetWorker{}
+	pool := cpgrpc.NewClientPool()
+	pool.SetWorkerClientForTest(node.UUID, worker)
+	r := gin.New()
+	r.Use(func(c *gin.Context) {
+		c.Set(middleware.CtxAccess, &service.UserAccess{IsPlatformAdmin: true})
+		c.Next()
+	})
+	NewBotHandler(service.NewBotService(db, pool), service.NewAuthzService(db)).RegisterRoutes(r.Group("/api/v1"))
+	body := map[string]any{"action": "set-behavior", "behavior": "follow", "ids": []uint{record.ID}}
+	for i, want := range []string{"Steve", "", "Alex"} {
+		if i > 0 {
+			body["target"] = want
+		}
+		w := makeRequest(r, "POST", "/api/v1/bots/batch", body, "")
+		require.Equal(t, http.StatusOK, w.Code)
+		require.Equal(t, float64(1), parseJSON(t, w)["succeeded"])
+		require.Equal(t, want, worker.target)
+		var saved model.Bot
+		require.NoError(t, db.First(&saved, record.ID).Error)
+		require.Equal(t, want, saved.Target)
+	}
+}
+
 // TestBot_Batch_SetBehavior_WorkerFailureKeepsDB set-behavior 委托失败时不得提前修改账本。
 func TestBot_Batch_SetBehavior_WorkerFailureKeepsDB(t *testing.T) {
 	db := setupTestDB(t)

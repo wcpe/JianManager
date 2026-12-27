@@ -137,11 +137,14 @@ type OrphanRuntimeIngester interface {
 
 type ControlPlaneHandler struct {
 	workerpb.WorkerServiceServer
-	db          *gorm.DB
-	pool        *ClientPool
-	metrics     MetricIngester             // 时序指标入库（nil 时心跳不落时序）
-	tasks       TaskIngester               // 任务进度入库（nil 时心跳不落任务）
-	enroll      EnrollmentValidator        // enrollment token 校验消费（nil 时退化为自助注册）
+	db      *gorm.DB
+	pool    *ClientPool
+	metrics MetricIngester      // 时序指标入库（nil 时心跳不落时序）
+	tasks   TaskIngester        // 任务进度入库（nil 时心跳不落任务）
+	enroll  EnrollmentValidator // enrollment token 校验消费
+	// devMode 开发模式（server.dev_mode）：仅此模式下未注入 enrollment 校验器时
+	// 新节点注册退化为自助注册；生产（dev_mode=false）未注入即拒绝新节点（fail-closed）。
+	devMode     bool
 	proxy       NodeProxyResolver          // 节点期望代理解析（nil 时心跳响应不携带代理）
 	directProbe DirectProbeTimeoutResolver // MC 直探超时解析（nil 时心跳响应不携带直探超时）
 	// healthPolicy 实例健康巡检策略解析（nil 时心跳响应不携带巡检策略）。
@@ -159,8 +162,10 @@ type ControlPlaneHandler struct {
 	evidence EvidenceProbeClient
 	// orphanAudit 孤儿处置审计落库器（nil 时丢弃上报456）。
 	orphanAudit OrphanAuditRecorder
-	// resyncTrigger 注册成功后/心跳兜底触发的幂等重推入口（②）；nil 时不触发。
+	// resyncTrigger 心跳兜底触发的幂等重推节流入口（②）；nil 时不触发。
 	resyncTrigger func(nodeUUID string)
+	// resyncTriggerNow 注册成功等权威连接事件触发的即时重推入口；nil 时退化复用 resyncTrigger。
+	resyncTriggerNow func(nodeUUID string)
 	// reconcileGrace 记录「DB 运行态但清单缺失、进程侧证据未确认停机」的连续心跳拍数（③）。
 	reconcileMu    sync.Mutex
 	reconcileGrace map[string]int
@@ -175,9 +180,14 @@ func NewControlPlaneHandler(db *gorm.DB, pool *ClientPool) *ControlPlaneHandler 
 }
 
 // SetResyncTrigger 注入实例规格重推的幂等入口（②）。
-// 注入后：Register 成功与心跳均触发该入口（由实现方按节点去重），使重推触发多源化、消除单点漏推。
+// 心跳兜底走该节流入口；未注入独立的重连处理器时，注册也沿用该入口。
 func (h *ControlPlaneHandler) SetResyncTrigger(fn func(nodeUUID string)) {
 	h.resyncTrigger = fn
+}
+
+// SetResyncTriggerNow 注入连接事件的即时重推入口，避免重连被冷却窗口吞掉。
+func (h *ControlPlaneHandler) SetResyncTriggerNow(fn func(nodeUUID string)) {
+	h.resyncTriggerNow = fn
 }
 
 // SetReconcileDispatcher 注入证据对账任务的派发器（F10）。
@@ -194,6 +204,18 @@ func (h *ControlPlaneHandler) triggerResync(nodeUUID string) {
 	}
 }
 
+// 新进程注册时旧进程的心跳冷却仍可能生效，不能据此推断新进程已经收到实例清单。
+func (h *ControlPlaneHandler) triggerRegisteredResync(nodeUUID string) {
+	if nodeUUID == "" {
+		return
+	}
+	if h.resyncTriggerNow != nil {
+		h.resyncTriggerNow(nodeUUID)
+		return
+	}
+	h.triggerResync(nodeUUID)
+}
+
 // SetMetricIngester 注入时序指标入库器；不注入则心跳仅更新节点当前值不落时序。
 func (h *ControlPlaneHandler) SetMetricIngester(m MetricIngester) {
 	h.metrics = m
@@ -205,10 +227,17 @@ func (h *ControlPlaneHandler) SetTaskIngester(t TaskIngester) {
 }
 
 // SetEnrollmentValidator 注入 enrollment token 校验器。
-// 注入后：新节点（name 未命中）注册必须携带有效 enrollment token；
-// 不注入则退化为行为（任何 name 均可自助注册），保证开发环境与既有部署零配置可用。
+// 注入后：新节点（name 未命中）注册必须携带有效 enrollment token。
+// 未注入时仅 dev_mode=true 允许退化（任何 name 可自助注册）；生产未注入 → 新节点注册被拒
+// （fail-closed，避免装配漏注入静默变成开放注册）。
 func (h *ControlPlaneHandler) SetEnrollmentValidator(v EnrollmentValidator) {
 	h.enroll = v
+}
+
+// SetDevMode 注入开发模式开关（装配层取 server.dev_mode）。
+// 只在「未注入 enrollment 校验器」的退化分支上有区分：dev 允许自助注册，生产拒绝。
+func (h *ControlPlaneHandler) SetDevMode(devMode bool) {
+	h.devMode = devMode
 }
 
 // SetNodeProxyResolver 注入节点期望代理解析器。
@@ -327,8 +356,8 @@ func (h *ControlPlaneHandler) reregisterExisting(node *model.Node, req *workerpb
 	}
 	slog.Info("节点已重新注册", "name", req.Name, "uuid", node.UUID, "matchBy", matchBy)
 
-	// ②：注册成功即触发一次幂等重推（去重器吸收与隧道 onOpen 的重复触发）。
-	h.triggerResync(node.UUID)
+	// 重新注册对应一个可能清空了本地实例清单的新进程。
+	h.triggerRegisteredResync(node.UUID)
 
 	// 把首装期「按名字」记录的启动进度行归并到真实 UUID。
 	// 必须做，否则面板会同时看到「按名字的启动中」与「该 UUID 已在线」两条，比没有进度更误导。
@@ -339,10 +368,18 @@ func (h *ControlPlaneHandler) reregisterExisting(node *model.Node, req *workerpb
 }
 
 // createNewNode 创建全新节点：凭有效 enrollment token 准入，
-// 换发全新 UUID/secret。未注入校验器（开发/既有部署零配置）则退化为自助注册。
+// 换发全新 UUID/secret。
+//
+// 未注入 enrollment 校验器时：仅 dev_mode=true 允许退化为自助注册（本地开发零配置）；
+// 生产（dev_mode=false）一律拒绝——装配漏注入不得静默变成开放注册（fail-closed）。
 func (h *ControlPlaneHandler) createNewNode(ctx context.Context, req *workerpb.RegisterRequest) (*workerpb.RegisterResponse, error) {
 	newUUID := uuid.New().String()
 	name := req.Name
+	if h.enroll == nil && !h.devMode {
+		slog.Error("新节点注册被拒：未注入 enrollment 校验器且非开发模式（fail-closed）", "name", req.Name)
+		return nil, status.Error(codes.PermissionDenied,
+			"新节点注册需要有效的 enrollment token（服务端未启用节点准入校验，请在面板「添加节点」重新生成）")
+	}
 	if h.enroll != nil {
 		enrollToken := enrollTokenFromContext(ctx)
 		presetName, cerr := h.enroll.ConsumeForNewNode(enrollToken, newUUID)
@@ -385,8 +422,8 @@ func (h *ControlPlaneHandler) createNewNode(ctx context.Context, req *workerpb.R
 	RekeyStartupProgress(h.db, node.Name, node.UUID)
 	MarkStartupProgressDone(h.db, node.UUID)
 
-	// ②：首注册成功即触发一次幂等重推（新节点此刻可能尚无实例，重推为空亦无副作用）。
-	h.triggerResync(node.UUID)
+	// 首次注册与重连采用同一入口，空实例清单不会产生写入。
+	h.triggerRegisteredResync(node.UUID)
 
 	// WS 令牌密钥随首注册下发：一键安装的新节点开箱终端/插件桥可用。
 	return &workerpb.RegisterResponse{NodeUuid: node.UUID, NodeSecret: node.Secret, WsTokenSecret: h.wsTokenSecret}, nil
@@ -421,14 +458,22 @@ func metadataValue(ctx context.Context, header string) string {
 
 // Heartbeat 处理 Worker Node 心跳（双向流）。
 func (h *ControlPlaneHandler) Heartbeat(stream workerpb.WorkerService_HeartbeatServer) error {
-	secret := nodeSecretFromContext(stream.Context())
-	if secret == "" {
-		return status.Error(codes.Unauthenticated, "心跳缺少 node_secret")
+	// 节点身份由 StreamNodeAuthInterceptor 统一校验并写入上下文（本 RPC 不在豁免表内）。
+	//
+	// legacy 心跳（改造前的 Worker：metadata 只带 node-secret、node-uuid 在首条消息体里）
+	// 在拦截器阶段无法核对 UUID，会被放行到本 handler，由下面的 legacy 分支按
+	// 「首条消息的 node-uuid + metadata 的 node-secret」校验（与改造前语义一致）。
+	ident, hasIdent := NodeIdentityFromContext(stream.Context())
+	legacySecret := ""
+	if !hasIdent {
+		legacySecret = nodeSecretFromContext(stream.Context())
+		if legacySecret == "" {
+			return status.Error(codes.Unauthenticated, "心跳缺少节点身份")
+		}
 	}
 
-	// 认证通过后 UUID 必须在整条流内保持不变，防止同一已认证流冒用其他节点。
+	// 已认证流内的载荷必须始终属于同一节点：防止同一已认证流冒用其他节点。
 	var lastNodeUUID string
-	var authenticatedUUID string
 	for {
 		req, err := stream.Recv()
 		if err != nil {
@@ -444,19 +489,22 @@ func (h *ControlPlaneHandler) Heartbeat(stream workerpb.WorkerService_HeartbeatS
 		}
 		lastNodeUUID = req.NodeUuid
 
-		if authenticatedUUID == "" {
-			var node model.Node
-			if err := h.db.Where("uuid = ?", req.NodeUuid).First(&node).Error; err != nil {
-				slog.Warn("心跳鉴权失败：节点不存在", "nodeUUID", req.NodeUuid)
-				return status.Errorf(codes.NotFound, "节点 %s 不存在", req.NodeUuid)
+		if !hasIdent {
+			// legacy 路径：首条消息的 node-uuid + metadata 的 node-secret 核对一次，
+			// 之后整条流绑定到该 UUID（与改造前一致）。
+			if ident == nil {
+				id, verr := verifyNodeCreds(h.db, req.NodeUuid, legacySecret)
+				if verr != nil {
+					slog.Warn("心跳鉴权失败（legacy）", "nodeUUID", req.NodeUuid, "error", verr)
+					return verr
+				}
+				ident = id
+			} else if req.NodeUuid != ident.UUID {
+				return status.Error(codes.PermissionDenied, "心跳流节点身份不一致")
 			}
-			if node.Secret != secret {
-				slog.Warn("心跳鉴权失败：secret 不匹配", "nodeUUID", req.NodeUuid)
-				return status.Errorf(codes.PermissionDenied, "心跳鉴权失败")
-			}
-			authenticatedUUID = req.NodeUuid
-		} else if req.NodeUuid != authenticatedUUID {
-			slog.Warn("心跳鉴权失败：流内节点 UUID 改变", "expectedNodeUUID", authenticatedUUID, "nodeUUID", req.NodeUuid)
+		} else if req.NodeUuid != ident.UUID {
+			slog.Warn("心跳鉴权失败：流内节点 UUID 与已认证身份不一致",
+				"expectedNodeUUID", ident.UUID, "nodeUUID", req.NodeUuid)
 			return status.Error(codes.PermissionDenied, "心跳流节点身份不一致")
 		}
 
@@ -865,6 +913,26 @@ func (h *ControlPlaneHandler) syncInstanceStates(nodeUUID string, states []*work
 	reported := make([]string, 0, len(states))
 	for _, s := range states {
 		reported = append(reported, s.InstanceUuid)
+	}
+	// 每批只读一次。复核无结论时沿用最后确认时间，回写须仍属同一节点、同一操作。
+	previous := make(map[string]*model.Instance, len(states))
+	if len(reported) > 0 {
+		var rows []model.Instance
+		if err := h.db.Select("uuid", "node_id", "status", "updated_at", "lifecycle_revision", "lifecycle").
+			Where("node_id = (?)", h.db.Model(&model.Node{}).Select("id").Where("uuid = ?", nodeUUID)).
+			Where("uuid IN ?", reported).Find(&rows).Error; err != nil {
+			slog.Warn("读取心跳前生命周期状态失败", "error", err)
+			return
+		}
+		for i := range rows {
+			previous[rows[i].UUID] = &rows[i]
+		}
+	}
+	for _, s := range states {
+		before := previous[s.InstanceUuid]
+		if before == nil {
+			continue
+		}
 		status := model.InstanceStatus(s.State)
 		// status_reason 的待写值（nil=本拍无可写原因，不动该列）。
 		// 终验 Major：status 与 status_reason 的写入条件不同，必须拆成两条 UPDATE——
@@ -921,13 +989,43 @@ func (h *ControlPlaneHandler) syncInstanceStates(nodeUUID string, states []*work
 		// 运行类状态（进程确实活着）才允许覆盖 DAMAGED。
 		damagedGuard := status == model.InstanceStatusStopped || status == model.InstanceStatusCrashed
 
-		// ① status 恒写（不含 reasonEmptyCond，避免原因条件连带冻结状态）。
-		statusQ := h.db.Model(&model.Instance{}).Where("uuid = ?", s.InstanceUuid)
+		// 生命周期委托尚在预算内时，心跳可能采集于派发前。禁止用它覆盖新操作。
+		// 过期或老版本留下的过渡态由定期复核兜底，旧 Worker 不上报快照仍兼容。
+		statusQ := h.db.Model(&model.Instance{}).Where("uuid = ? AND node_id = ? AND lifecycle_revision = ? AND status = ?", s.InstanceUuid, before.NodeID, before.LifecycleRevision, before.Status).
+			Where("lifecycle_deadline_at IS NULL OR lifecycle_deadline_at <= ?", time.Now())
 		if damagedGuard {
 			statusQ = statusQ.Where("status <> ?", model.InstanceStatusDamaged)
 		}
-		if err := statusQ.Update("status", status).Error; err != nil {
-			slog.Warn("同步实例状态失败", "instanceUUID", s.InstanceUuid, "state", s.State, "error", err)
+		updates := map[string]any{}
+		snapshot := LifecycleSnapshot(s.Lifecycle, before.Lifecycle)
+		pending := LifecyclePending(status, snapshot)
+		if snapshot != nil {
+			updates["lifecycle"] = LifecycleJSON(snapshot)
+		} else if before.Lifecycle != nil && status != model.InstanceStatusStarting && status != model.InstanceStatusStopping {
+			updates["lifecycle"] = nil
+		}
+		next := before.Status
+		if !pending {
+			updates["status"] = status
+			next = status
+		}
+		if next == model.InstanceStatusStarting || next == model.InstanceStatusStopping {
+			// 旧数据第一次被心跳刷新时固定原时限，后续未决读数不能反复延后主动复核。
+			since := time.Now()
+			if next == before.Status {
+				since = before.UpdatedAt
+			}
+			updates["lifecycle_deadline_at"] = gorm.Expr("COALESCE(lifecycle_deadline_at, ?)", since.Add(90*time.Second))
+		} else if !pending {
+			updates["lifecycle_deadline_at"] = nil
+		}
+		result := statusQ.Updates(updates)
+		if result.Error != nil {
+			slog.Warn("同步实例状态失败", "instanceUUID", s.InstanceUuid, "state", s.State, "error", result.Error)
+			continue
+		}
+		if result.RowsAffected == 0 || (pending && s.Health != healthFaultCircuitBroken) {
+			continue
 		}
 
 		// ② status_reason 单独写：泛化原因场景附加「库中原因为空」条件；DAMAGED 守卫与 status 一致，
@@ -939,7 +1037,8 @@ func (h *ControlPlaneHandler) syncInstanceStates(nodeUUID string, states []*work
 		//    不能被下一拍 RUNNING+healthy 的心跳抹平成空；同时把来源复位为空串，避免残留的
 		//    'worker' 标记让「CP 随后写入的原因」被误判成心跳自有原因而在将来被清掉。
 		if reasonValue != nil {
-			reasonQ := h.db.Model(&model.Instance{}).Where("uuid = ?", s.InstanceUuid)
+			reasonQ := h.db.Model(&model.Instance{}).Where("uuid = ? AND node_id = ? AND lifecycle_revision = ?", s.InstanceUuid, before.NodeID, before.LifecycleRevision).
+				Where("lifecycle_deadline_at IS NULL OR lifecycle_deadline_at <= ?", time.Now())
 			if damagedGuard {
 				reasonQ = reasonQ.Where("status <> ?", model.InstanceStatusDamaged)
 			}
@@ -1071,9 +1170,6 @@ func truncateCmdline(s string, maxBytes int) string {
 	return b.String() + ellipsis
 }
 
-// runningStatuses DB 侧「运行类」状态集合。
-var runningStatuses = []string{"RUNNING", "STARTING", "STOPPING"}
-
 // 健康巡检结论标识（与 internal/worker/process 的 HealthFault* 取值对齐）。
 const (
 	healthFaultHealthy       = "healthy"
@@ -1113,100 +1209,92 @@ func (h *ControlPlaneHandler) maybeNotifyCircuitBroken(nodeUUID string, s *worke
 	}
 }
 
-// reconcileMissingInstances 处理「DB 运行态但心跳清单缺失」的实例（③）。
-// 未注入证据客户端时退化为旧行为（直接落 STOPPED）。
+// reconcileMissingInstances 处理库中运行、心跳清单却缺失的实例。
+// 过渡态（包括升级前未记录期限的操作）交给主动复核，缺报本身不能证明停机。
 func (h *ControlPlaneHandler) reconcileMissingInstances(node model.Node, reported []string) {
-	q := h.db.Model(&model.Instance{}).Where("node_id = ? AND status IN ?", node.ID, runningStatuses)
+	q := h.db.Model(&model.Instance{}).Where("node_id = ? AND status = ? AND lifecycle_deadline_at IS NULL", node.ID, model.InstanceStatusRunning)
 	if len(reported) > 0 {
 		q = q.Where("uuid NOT IN ?", reported)
 	}
-	if h.evidence == nil {
-		if err := q.Update("status", "STOPPED").Error; err != nil {
-			slog.Warn("对账离线实例状态失败", "nodeUUID", node.UUID, "error", err)
-		}
-		return
-	}
-
-	var missing []struct {
-		UUID   string
-		Status string
-	}
-	if err := q.Select("uuid", "status").Scan(&missing).Error; err != nil {
+	var missing []model.Instance
+	if err := q.Select("uuid", "lifecycle_revision", "lifecycle", "updated_at").Find(&missing).Error; err != nil {
 		slog.Warn("对账查询缺失实例失败", "nodeUUID", node.UUID, "error", err)
 		return
 	}
-	if len(missing) == 0 {
+	// 证据 RPC 可跨越一次完整启停。状态名相同也要排除新的操作、新心跳和已迁移的实例。
+	current := func(m *model.Instance) *gorm.DB {
+		return h.db.Model(&model.Instance{}).
+			Where("node_id = ? AND uuid = ? AND status = ?", node.ID, m.UUID, model.InstanceStatusRunning).
+			Where("lifecycle_revision = ? AND lifecycle_deadline_at IS NULL AND updated_at = ?", m.LifecycleRevision, m.UpdatedAt)
+	}
+	legacy := make([]*model.Instance, 0, len(missing))
+	uuids := make([]string, 0, len(missing))
+	for i := range missing {
+		m := &missing[i]
+		if m.Lifecycle == nil {
+			legacy = append(legacy, m)
+			uuids = append(uuids, m.UUID)
+			continue
+		}
+		// 已有独立进程事实时，旧探测的布尔值不能替代同代托管与业务进程的退出证据。
+		h.clearReconcileGrace(m.UUID)
+		pending := &model.InstanceLifecycle{
+			Business: "unknown", Wrapper: "unknown", CheckedAtMs: time.Now().UnixMilli(),
+			ConfirmedAtMs: m.Lifecycle.ConfirmedAtMs, CircuitReason: m.Lifecycle.CircuitReason,
+			PendingReason: "心跳清单中暂时缺少此实例，等待 Worker 复核",
+		}
+		if err := current(m).Update("lifecycle", LifecycleJSON(pending)).Error; err != nil {
+			slog.Warn("标记心跳清单缺失失败", "instanceUUID", m.UUID, "error", err)
+		}
+	}
+	if len(legacy) == 0 {
 		return
 	}
 
-	uuids := make([]string, 0, len(missing))
-	for _, m := range missing {
-		uuids = append(uuids, m.UUID)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), evidenceProbeTimeout)
-	defer cancel()
-	evidence, evErr := h.evidence.ProbeInstanceEvidence(ctx, node.UUID, uuids)
-	if evErr != nil {
-		slog.Warn("实例对账证据拉取失败，本轮按不可得宽限处理", "nodeUUID", node.UUID, "error", evErr)
-	}
-
-	for _, m := range missing {
-		running, hasEvidence := evidence[m.UUID]
-		switch {
-		case evErr == nil && hasEvidence && running:
-			// 证据确认仍在跑：保持当前态 + 标 statusReason（消除通道抖动误判），清宽限计数。
-			// 该文案同属**心跳侧巡检**结论（描述「心跳清单暂缺」这一通道状态），来源标记按 worker 写：
-			// 实例重新出现在心跳清单且健康时应被清掉（否则面板长期残留过期对账文案），
-			// 健康墙的 degraded 口径也据此把它算作降级信号。
-			h.clearReconcileGrace(m.UUID)
-			// 带运行类状态守卫：对账是**异步派发**的，「证据显示仍在跑」只对「此刻仍在运行类状态」的
-			// 实例成立。若快照之后状态已落 STOPPED/CRASHED，这条「仍在运行」的文案就是谎言，
-			// 写上去也没人再清（面板自相矛盾）。行不匹配时本次写入自然空转，无需额外处理。
-			if err := h.db.Model(&model.Instance{}).
-				Where("uuid = ? AND status IN ?", m.UUID, runningStatuses).
-				Updates(map[string]interface{}{
-					"status_reason":        "进程侧证据显示实例仍在运行（心跳清单暂缺，已延迟对账）",
-					"status_reason_source": statusReasonSourceWorker,
-				}).Error; err != nil {
-				slog.Warn("更新对账 statusReason 失败", "instanceUUID", m.UUID, "error", err)
-			}
-		case evErr == nil && hasEvidence && !running:
-			// 证据确认已不在跑：落 STOPPED（PID 无、socket 不可达）。
-			h.clearReconcileGrace(m.UUID)
-			h.setStopped(m.UUID)
-		default:
-			// 证据缺失/拉取失败：宽限计数，连续 N 拍才落 STOPPED，避免抖动误判。
-			beats := h.bumpReconcileGrace(m.UUID)
-			if beats >= evidenceReconcileGraceBeats {
-				h.clearReconcileGrace(m.UUID)
-				h.setStopped(m.UUID)
-			} else if err := h.db.Model(&model.Instance{}).
-				Where("uuid = ? AND status IN ?", m.UUID, runningStatuses).
-				Updates(map[string]interface{}{
-					"status_reason":        fmt.Sprintf("进程侧证据暂不可得，宽限对账中（第 %d/%d 拍）", beats, evidenceReconcileGraceBeats),
-					"status_reason_source": statusReasonSourceWorker,
-				}).Error; err != nil {
-				slog.Warn("更新对账 statusReason 失败", "instanceUUID", m.UUID, "error", err)
-			}
+	var evidence map[string]bool
+	var evErr error
+	if h.evidence != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), evidenceProbeTimeout)
+		defer cancel()
+		evidence, evErr = h.evidence.ProbeInstanceEvidence(ctx, node.UUID, uuids)
+		if evErr != nil {
+			slog.Warn("实例对账证据拉取失败，本轮按不可得宽限处理", "nodeUUID", node.UUID, "error", evErr)
 		}
 	}
-}
-
-// setStopped 把实例置 STOPPED 并清空 statusReason。
-//
-// status 与 status_reason 必须拆成两条 UPDATE：原因清空附加了「来源为心跳」条件，
-// 若与 status 挤在同一条 UPDATE，CP 写入的失败原因（来源非 worker）会让整条 UPDATE 不匹配，
-// status 就永远停在 RUNNING（与 syncInstanceStates 里同一个踩坑模式）。
-func (h *ControlPlaneHandler) setStopped(uuid string) {
-	if err := h.db.Model(&model.Instance{}).Where("uuid = ?", uuid).
-		Update("status", "STOPPED").Error; err != nil {
-		slog.Warn("对账落 STOPPED 失败", "instanceUUID", uuid, "error", err)
-	}
-	// 只清心跳自写的巡检原因（假死/宽限对账等）；CP 写入的生命周期失败原因须留存供面板展示，
-	// 同时把来源复位为空串，避免残留的 'worker' 标记让后续 CP 写入的原因被误清。
-	if err := h.db.Model(&model.Instance{}).
-		Where("uuid = ? AND status_reason_source = ?", uuid, statusReasonSourceWorker).
-		Updates(map[string]interface{}{"status_reason": "", "status_reason_source": ""}).Error; err != nil {
-		slog.Warn("对账清空巡检原因失败", "instanceUUID", uuid, "error", err)
+	for _, m := range legacy {
+		running, known := evidence[m.UUID]
+		var reason string
+		switch {
+		case h.evidence == nil:
+			// 未注入客户端时沿用旧清单语义。
+		case evErr == nil && known:
+			if running {
+				reason = "进程侧证据显示实例仍在运行（心跳清单暂缺，已延迟对账）"
+			}
+		default:
+			beats := h.bumpReconcileGrace(m.UUID)
+			if beats < evidenceReconcileGraceBeats {
+				reason = fmt.Sprintf("进程侧证据暂不可得，宽限对账中（第 %d/%d 拍）", beats, evidenceReconcileGraceBeats)
+			}
+		}
+		if reason == "" || evErr == nil && known {
+			h.clearReconcileGrace(m.UUID)
+		}
+		var result *gorm.DB
+		if reason != "" {
+			result = current(m).Updates(map[string]any{"status_reason": reason, "status_reason_source": statusReasonSourceWorker})
+		} else {
+			// 一次条件更新，只清心跳自身写入的原因，保留控制面记录的失败原因。
+			result = current(m).Updates(map[string]any{
+				"status":               model.InstanceStatusStopped,
+				"status_reason":        gorm.Expr("CASE WHEN status_reason_source = ? THEN '' ELSE status_reason END", statusReasonSourceWorker),
+				"status_reason_source": gorm.Expr("CASE WHEN status_reason_source = ? THEN '' ELSE status_reason_source END", statusReasonSourceWorker),
+			})
+		}
+		if result.Error != nil {
+			slog.Warn("回写心跳对账结果失败", "instanceUUID", m.UUID, "error", result.Error)
+		} else if result.RowsAffected == 0 {
+			h.clearReconcileGrace(m.UUID)
+		}
 	}
 }

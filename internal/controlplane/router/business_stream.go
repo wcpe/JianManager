@@ -52,63 +52,34 @@ const sseWriteTimeout = 15 * time.Second
 // 对端 socket 缓冲通常已满，终止帧要等对端读走一部分才写得出去。
 const sseTerminateWriteTimeout = 10 * time.Second
 
-// businessStreamAuth 是本端点的鉴权组合：Agent Token 优先，人类 JWT 兜底。
+// businessStreamAuth 是本端点的鉴权组合：Agent Token 优先，用户令牌 / 人类 JWT 兜底。
 //
 // 为什么不是单纯挂 AgentAuth：对外契约（业务台）用 Agent Token，但同一份事件流也是
-// 运维页面要看的，浏览器手里只有 JWT。二者都失败才 401——不放宽任何一条既有校验，
-// 只是把两种合法主体并列。
+// 运维页面要看的，浏览器手里只有 JWT（或用户令牌）。二者都失败才 401——不放宽任何
+// 一条既有校验，只是把两类合法主体并列。
 //
-// 实现上按 Token 前缀**二选一**（jmat_ 走 AgentAuth，其余走 JWTAuth），而不是串两条中间件：
-// 两个中间件都以 c.Next() 收尾，连续调用会把后续 handler 执行两遍。这里只让选中那条
-// 调用 Next，语义与「单独挂某一条」完全一致。
-func businessStreamAuth(agentSvc *service.AgentTokenService, authz *service.AuthzService, jwtSecret string) gin.HandlerFunc {
-	agentMW := middleware.AgentAuth(agentSvc)
-	jwtMW := middleware.JWTAuth(jwtSecret)
-	// JWT 分支必须再过一道授权：**认证 ≠ 有权看这条流**。
-	//
-	// 为什么这条不能省（本端点此前的真实缺陷）：它被从 `/business/events` 改造而来，
-	// 而旧端点挂的是 `permRead("instance.read")`。改造时只保留了「谁能进来」，
-	// 丢掉了「进来能看什么」——于是任何登录用户（哪怕角色模板被清空、连 instance.read
-	// 都没有）都能订阅**全平台所有实例**的业务事件，无需知道实例 id，也无需 scope。
-	// 这是相对旧端点的**权限回退**，不是取舍。
-	accessMW := middleware.LoadAccess(authz)
-	// 事件流的内容是「实例的业务动态」，判据与旧端点一致取 instance.read。
-	// 不用 permRead 中间件是因为它按「任一节点」判定，而这里还要把可访问实例集合
-	// 传给 handler 做行级收敛（见 resolveStreamScope）。
-	requireRead := func(c *gin.Context) {
-		access := getAccess(c)
-		if access == nil || !access.Can("instance.read") {
-			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
-				"error":   "FORBIDDEN",
-				"message": "需要 instance.read 权限",
-			})
-			return
-		}
-		c.Next()
-	}
-	return func(c *gin.Context) {
-		auth := c.GetHeader("Authorization")
-		if strings.HasPrefix(strings.TrimPrefix(auth, "Bearer "), "jmat_") {
-			// Agent Token 自带 scope，由 AgentAuth 落实；不需要再叠 RBAC。
-			agentMW(c)
-			return
-		}
-		jwtMW(c)
-		if c.IsAborted() {
-			return
-		}
-		accessMW(c)
-		if c.IsAborted() {
-			return
-		}
-		requireRead(c)
-		if c.IsAborted() {
-			return
-		}
-		// 授权通过后把**可访问实例集合**一并算出来交给 handler 做行级收敛。
-		// 放在中间件而不是 handler：它要 authz 与当前 access，两者这里都有。
-		c.Set(ctxBusinessStreamScope, resolveStreamScope(c, authz))
-	}
+// 实现委托 middleware.BearerAuth（与 /stats/* 共用同一条实现）：按 Token 前缀三选一
+// 并只调用一次 c.Next()，不会出现「连续挂两条以 c.Next() 收尾的中间件把 handler
+// 推进两遍」的问题。JWT 分支必须再过两道：**认证 ≠ 有权看这条流**，且进来后还要把
+// 可访问实例集合算出来交给 handler 做行级收敛——这两步通过 RequireUserNode 与
+// AfterUserAuth 钩子接回。
+//
+// 关于 RequireUserNode 的判据：事件流的内容是「实例的业务动态」，与旧端点一致取
+// instance.read（不用 permRead 按「任一节点」判定，因为这里还要算可访问实例集合）。
+func businessStreamAuth(agentSvc *service.AgentTokenService, userTokenSvc *service.UserTokenService, authz *service.AuthzService, jwtSecret string) gin.HandlerFunc {
+	return middleware.BearerAuth(middleware.BearerAuthConfig{
+		Agent:                  agentSvc,
+		UserToken:              userTokenSvc,
+		Authz:                  authz,
+		JWTSecret:              jwtSecret,
+		RequireUserNode:        "instance.read",
+		RequireUserNodeMessage: "需要 instance.read 权限",
+		AfterUserAuth: func(c *gin.Context) {
+			// 授权通过后把**可访问实例集合**一并算出来交给 handler 做行级收敛。
+			// 放在中间件而不是 handler：它要 authz 与当前 access，两者这里都有。
+			c.Set(ctxBusinessStreamScope, resolveStreamScope(c, authz))
+		},
+	})
 }
 
 // resolveStreamScope 返回该连接可订阅的实例 id 集合（nil 表示不受限）。

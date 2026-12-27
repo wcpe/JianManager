@@ -1,11 +1,7 @@
 /**
  * 运行时就绪判定（节点详情「运行时」页签的结论层）。
  *
- * 【为什么需要它】改造前那个页签是三块独立面板竖排：JDK 面板说「有 3 个 JDK」、
- * 运行时面板说「Node.js 22 已登记」、日志面板说「实例未就绪」——每句都是原子事实，
- * 但没有一句回答「**这台节点现在能不能干活、缺什么**」。用户实际问的是后者。
- *
- * 本模块把那三份原子事实折算成 4 条**带结论的判定**，页面顶部只需渲染它：
+ * JDK 与日志平台各自判定；缺少监控数据不等于服务故障。
  *   ok       绿 —— 一切就绪
  *   warn     黄 —— 能跑，但有隐患（如日志磁盘将满、无托管运行时）
  *   blocked  红 —— 缺前置，相关能力不可用
@@ -22,8 +18,6 @@ export type ReadinessLevel = 'ok' | 'warn' | 'blocked' | 'unknown'
 export type ReadinessActionKey =
   | 'installJDK'
   | 'registerJDK'
-  | 'installNode'
-  | 'openPackages'
   | 'scanRuntimes'
   | 'dispatchLogAsset'
   | 'startLogRuntime'
@@ -33,7 +27,7 @@ export type ReadinessActionKey =
 /** 一条判定。 */
 export interface ReadinessItem {
   /** 稳定 key（React 列表与测试定位）。 */
-  key: 'java' | 'node' | 'log' | 'packages'
+  key: 'java' | 'log'
   level: ReadinessLevel
   /** 主数字/主结论（如「3 个可用」「运行时未启动」）。 */
   headline: string
@@ -48,10 +42,6 @@ export interface ReadinessInput {
   nodeOnline: boolean
   /** JDK 行（只需 managed/majorVersion/refCount）。 */
   jdks?: Array<{ managed: boolean; majorVersion: number; refCount: number }>
-  /** 非 JDK 运行时（nodejs / python…）。 */
-  runtimes?: Array<{ type: string; majorVersion: number }>
-  /** 包管理器配置（pm 名即可；未配置为 undefined）。 */
-  packages?: { pm: string | null; globalPackageCount?: number }
   /**
    * 日志运行时状态。
    *
@@ -66,7 +56,7 @@ export interface ReadinessInput {
   /** 日志存储已用字节（与 pct 二选一展示，pct 缺失时兜底）。 */
   logDiskUsedBytes?: number | null
   /** 各数据源是否已加载完（未加载完或取数报错→ unknown，不误判 blocked/warn）。 */
-  loaded: { jdks: boolean; runtimes: boolean; log: boolean; packages?: boolean }
+  loaded: { jdks: boolean; log: boolean }
 }
 
 /** 阈值：与全站资源水位口径一致（≥90 危险、≥80 注意）。 */
@@ -117,37 +107,6 @@ function judgeJava(input: ReadinessInput): ReadinessItem {
     level: 'ok',
     headline: `${jdks.length} 个可用`,
     detail: `Java ${majors.join(' / ')} · 托管 ${managed} · 被引用 ${used}`,
-  }
-}
-
-/**
- * Node.js / 包管理就绪：插件部署与 Bot 依赖这些，但缺了不影响 Java 服跑起来，
- * 所以缺失是 warn 而不是 blocked。
- */
-function judgeNode(input: ReadinessInput): ReadinessItem {
-  if (!input.loaded.runtimes) {
-    return { key: 'node', level: 'unknown', headline: '读取中…' }
-  }
-  const nodeRuntimes = (input.runtimes ?? []).filter((r) => r.type === 'nodejs')
-  const pm = input.packages?.pm ?? null
-  if (nodeRuntimes.length === 0) {
-    return {
-      key: 'node',
-      level: 'warn',
-      headline: '未安装 Node.js',
-      detail: '依赖 Node 的插件与 Bot 工具链不可用；Java 服不受影响',
-      action: { key: 'installNode', label: '安装 Node.js' },
-    }
-  }
-  const majors = nodeRuntimes.map((r) => r.majorVersion).sort((a, b) => b - a)
-  const pkgCount = input.packages?.globalPackageCount
-  return {
-    key: 'node',
-    level: 'ok',
-    headline: `Node.js ${majors[0]}`,
-    detail: [pm ? `包管理器 ${pm}` : '包管理器未配置', typeof pkgCount === 'number' ? `全局包 ${pkgCount}` : null]
-      .filter(Boolean)
-      .join(' · '),
   }
 }
 
@@ -218,45 +177,8 @@ function judgeLog(input: ReadinessInput): ReadinessItem {
   }
 }
 
-/**
- * 托管盘余量：回答「还能装几个运行时/放多少日志」。
- * 与前三项不同，它没有「缺失」态——只在磁盘告急时降级。
- */
-function judgePackages(input: ReadinessInput): ReadinessItem {
-  if (input.loaded.packages === false) {
-    return { key: 'packages', level: 'unknown', headline: '读取中…' }
-  }
-  const used = input.logDiskUsedBytes ?? null
-  const pkgCount = input.packages?.globalPackageCount
-  const pm = input.packages?.pm
-  if (!pm) {
-    return {
-      key: 'packages',
-      level: 'warn',
-      headline: '包管理器未配置',
-      detail: '全局包安装需要先选定 npm / pnpm / yarn',
-      // 包管理器配置与"装 Node"是两件事，不能共用一个动作 key——共用会让按钮把用户带去装 Node。
-      action: { key: 'openPackages', label: '配置包管理器' },
-    }
-  }
-  return {
-    key: 'packages',
-    level: 'ok',
-    headline: pm,
-    detail: [typeof pkgCount === 'number' ? `全局包 ${pkgCount}` : null, used ? `日志占用 ${formatBytes(used)}` : null]
-      .filter(Boolean)
-      .join(' · '),
-  }
-}
-
-/**
- * 总判定：固定 4 条，顺序即页面渲染顺序（Java → Node → 日志 → 包管理）。
- *
- * 【为什么顺序固定】页签内三块面板的阅读顺序是「JDK → 运行时 → 日志」，
- * 结论带必须与之同序，否则用户要在两处之间来回映射。
- */
 export function evaluateReadiness(input: ReadinessInput): ReadinessItem[] {
-  const items = [judgeJava(input), judgeNode(input), judgeLog(input), judgePackages(input)]
+  const items = [judgeJava(input), judgeLog(input)]
   // 节点离线时全部能力不可用：把 ok/warn 统一压成 blocked，并说明原因。
   // 【为什么仍保留 unknown】数据没取到是另一回事，不能用「离线」掩盖取数失败。
   if (!input.nodeOnline) {

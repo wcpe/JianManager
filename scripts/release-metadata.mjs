@@ -1,20 +1,58 @@
-// 发布元数据单一解析入口：源码版本、Git ref 与当前提交 tag 必须相互一致。
+// 发布元数据单一解析入口：版本真值由 Git tag 派生，不再由源码人工维护。
 // 工作流只消费本脚本输出，避免 Bot 清单、二进制和 Release 名称各自推导版本。
+//
+// 版本形态（`git describe --tags --long --match 'v[0-9]*'` 的一条输出直接决定）：
+//   - `vX.Y.Z-0-g<sha>`：当前提交正是该 tag ⇒ 裸 `X.Y.Z`（正式发布版）；
+//   - `vX.Y.Z-<N>-g<sha>`（N>0）：tag 之后的开发态 ⇒ `X.Y.Z-dev+g<sha>`；
+//   - 仓库尚无任何 tag：`0.0.0-dev+g<sha>`。
+//
+// 为什么由 git 派生而不是在源码里写版本号：源码里的版本号要靠人在每次发版后手改，
+// 漏改就是漂移（本仓已发生过两次，靠补一个「重开开发窗口」提交才修回）。tag 是版本
+// 唯一真源，让 tag 直接决定报告版本，就不存在「人手维护的另一份镜像」。
 
 import { execFileSync } from 'node:child_process'
-import { appendFileSync, readFileSync } from 'node:fs'
+import { appendFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = resolve(SCRIPT_DIR, '..')
-const BARE_VERSION_RE = /^\d+\.\d+\.\d+$/
-const DEVELOPMENT_VERSION_RE = /^\d+\.\d+\.\d+-(?:dev|rc\.\d+)$/
+const DESCRIBE_RE = /^(v\d+\.\d+\.\d+)-(\d+)-g([0-9a-f]+)$/
 
-export function extractSourceVersion(source) {
-  const match = String(source).match(/^var Version = "([^"]+)"$/m)
-  if (!match) throw new Error('无法从 internal/version/version.go 读取 Version 真值')
-  return match[1]
+/**
+ * 把 `git describe` 的单行输出解析成「应报告的版本」。
+ * @param {string} describeOutput `git describe --tags --long --match 'v[0-9]*'` 的原样输出
+ * @returns {{ version: string, isOnTag: boolean, tag: string }}
+ */
+export function parseGitDescribe(describeOutput) {
+  const line = String(describeOutput || '').trim().split(/\r?\n/)[0] || ''
+  // DESCRIBE_RE 已把 tag 段锁成 vX.Y.Z 形态，故不必再单独校验一遍 tag 格式。
+  const match = line.match(DESCRIBE_RE)
+  if (!match) {
+    // 取不到 describe（浅克隆 / 无 tag / 非 git 仓库）时必须失败而不是编一个版本：
+    // 一个能编出来的版本号会把「无法溯源」伪装成「可溯源」。
+    throw new Error(`无法从 git describe 派生版本（输出：${line || '空'}）`)
+  }
+  const [, tag, distance, sha] = match
+  const bare = tag.slice(1)
+  // distance=0 表示当前提交正是该 tag 的提交：这是正式发布态的唯一定义。
+  const isOnTag = distance === '0'
+  return {
+    tag,
+    isOnTag,
+    version: isOnTag ? bare : `${bare}-dev+g${sha}`,
+  }
+}
+
+/** 读取当前 HEAD 的 `git describe` 输出并派生版本。 */
+export function deriveVersionFromGit(opts = {}) {
+  const runGit = opts.runGit || ((args) => execFileSync('git', args, {
+    cwd: REPO_ROOT,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }))
+  const output = runGit(['describe', '--tags', '--long', '--match', 'v[0-9]*'])
+  return parseGitDescribe(output)
 }
 
 /**
@@ -64,20 +102,27 @@ export function assertFormalTagCommitOnMaster(sha, opts = {}) {
   }
 }
 
-export function resolveReleaseMetadata({ ref, sha, sourceVersion, exactTags = [], onMaster = true }) {
+/**
+ * 解析本次构建的发布元数据。
+ *
+ * @param {{ ref: string, sha: string, derive: { version: string, isOnTag: boolean, tag: string }, onMaster?: boolean }} opts
+ */
+export function resolveReleaseMetadata({ ref, sha, derive, onMaster = true }) {
   if (!ref || !sha) throw new Error('缺少 Git ref 或提交 SHA')
-  const shortSha = sha.slice(0, 7)
-  // exactTags：本提交上的 tag 列表（`git tag --points-at HEAD`）。软跳过路径当前不依赖它，
-  // 保留参数以兼容正式 tag 路径与既有测试签名。
+  if (!derive || !derive.version) throw new Error('缺少由 git describe 派生的版本')
 
   if (ref.startsWith('refs/tags/')) {
     const releaseTag = ref.slice('refs/tags/'.length)
     if (!/^v\d+\.\d+\.\d+$/.test(releaseTag)) {
       throw new Error(`正式发布 tag 格式非法：${releaseTag}`)
     }
-    const version = releaseTag.slice(1)
-    if (sourceVersion !== version) {
-      throw new Error(`源码版本 ${sourceVersion} 与正式 tag ${releaseTag} 不一致`)
+    // tag 必须与 git describe 认到的 tag 一致：否则说明这个 tag 指的不是当前提交
+    // （本地打了 tag 但 push 的是另一个提交），或仓库里有并行 tag —— 两者都不能发版。
+    if (derive.tag !== releaseTag) {
+      throw new Error(`tag ${releaseTag} 与 git describe 认到的 tag ${derive.tag} 不一致`)
+    }
+    if (!derive.isOnTag) {
+      throw new Error(`tag ${releaseTag} 未指向当前提交，无法据此发布正式版`)
     }
     // 单测可传 onMaster:true 跳过；main() 默认先 assertFormalTagCommitOnMaster 再调用
     if (onMaster === false) {
@@ -86,40 +131,31 @@ export function resolveReleaseMetadata({ ref, sha, sourceVersion, exactTags = []
           '禁止从非 master 分支打 tag 发布正式版。请先将发版提交合入 master 再打 tag。',
       )
     }
-    return { version, releaseTag, isRelease: true, publishRelease: true }
+    return {
+      version: derive.version,
+      releaseTag,
+      isRelease: true,
+      publishRelease: true,
+    }
   }
 
-  if (BARE_VERSION_RE.test(sourceVersion)) {
-    // 非 tag ref（如 master）上的裸 X.Y.Z：正式发布只由 tag 流水线产出。
-    // 发版顺序是「先合 master 再打 tag」，master 的 release 与 tag 的 release 双触发时，
-    // master 侧可能尚看不到同 SHA tag——此前硬失败会打红一条无意义的 run。
-    // 现统一软跳过：无论 tag 是否已在本提交上，publishRelease 皆为 false，不发 latest。
-    // 同 SHA 已有 tag 时行为与历史一致；tag 未就绪时也不阻塞 CI。
+  // 非 tag ref（master 等）：
+  //   - 正好位于某个正式 tag 的提交上（distance=0）⇒ 与 tag 流水线重复，不重复发布 latest；
+  //   - 其余 ⇒ 开发构建，发布滚动 latest。
+  if (derive.isOnTag) {
     return {
-      version: sourceVersion,
+      version: derive.version,
       releaseTag: 'latest',
       isRelease: false,
       publishRelease: false,
     }
   }
-
-  if (!DEVELOPMENT_VERSION_RE.test(sourceVersion)) {
-    throw new Error(`开发分支源码版本格式非法：${sourceVersion}`)
-  }
   return {
-    version: `${sourceVersion}+g${shortSha}`,
+    version: derive.version,
     releaseTag: 'latest',
     isRelease: false,
     publishRelease: true,
   }
-}
-
-function currentExactTags() {
-  const output = execFileSync('git', ['tag', '--points-at', 'HEAD'], {
-    cwd: REPO_ROOT,
-    encoding: 'utf8',
-  })
-  return output.split(/\r?\n/).map((tag) => tag.trim()).filter(Boolean)
 }
 
 function writeOutputs(metadata) {
@@ -133,16 +169,27 @@ function writeOutputs(metadata) {
     appendFileSync(process.env.GITHUB_OUTPUT, `${lines.join('\n')}\n`)
   }
   process.stdout.write(`${JSON.stringify(metadata)}\n`)
-  // 非 tag 推送 + 裸版本 + 未发布：在日志里点明原因，便于对照双触发流水线。
-  if (!metadata.isRelease && !metadata.publishRelease && BARE_VERSION_RE.test(metadata.version)) {
+  // 位于正式 tag 提交上的非 tag ref：点明为什么跳过，便于对照双触发流水线。
+  if (!metadata.isRelease && !metadata.publishRelease) {
     process.stdout.write(
-      `publish_release=false：非 tag ref 源码为裸版本 ${metadata.version}，` +
+      `publish_release=false：当前提交已是正式 tag 提交（版本 ${metadata.version}），` +
         '跳过 latest；正式发布由 tag push（refs/tags/vX.Y.Z）触发。\n',
     )
   }
 }
 
 function main() {
+  // --print-version：只打印派生版本，供 Makefile 与本地构建复用同一实现。
+  // 构建脚本与发布流水线各算一套版本，本身就是版本漂移的入口之一。
+  if (process.argv.includes('--print-version')) {
+    try {
+      process.stdout.write(`${deriveVersionFromGit().version}\n`)
+    } catch (error) {
+      process.stderr.write(`${error.message}\n`)
+      process.exitCode = 1
+    }
+    return
+  }
   try {
     const ref = process.env.GITHUB_REF
     const sha = process.env.GITHUB_SHA
@@ -150,12 +197,10 @@ function main() {
     if (ref && ref.startsWith('refs/tags/v') && /^refs\/tags\/v\d+\.\d+\.\d+$/.test(ref)) {
       assertFormalTagCommitOnMaster(sha)
     }
-    const versionSource = readFileSync(resolve(REPO_ROOT, 'internal/version/version.go'), 'utf8')
     const metadata = resolveReleaseMetadata({
       ref,
       sha,
-      sourceVersion: extractSourceVersion(versionSource),
-      exactTags: currentExactTags(),
+      derive: deriveVersionFromGit(),
       onMaster: true,
     })
     writeOutputs(metadata)

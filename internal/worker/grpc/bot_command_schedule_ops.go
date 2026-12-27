@@ -398,10 +398,10 @@ func commandScheduleApplyResultFromEvent(botUUID, scheduleRunID string, event *b
 	if event == nil {
 		return &workerpb.ApplyBotCommandScheduleItemResult{BotUuid: botUUID, ScheduleRunId: scheduleRunID, Disposition: "unknown"}
 	}
-	if event.Evt != "command-schedule-accepted" {
+	if event.Evt != "command-schedule-accepted" || scheduleRunID == "" || event.ScheduleRunID != scheduleRunID {
 		return &workerpb.ApplyBotCommandScheduleItemResult{
 			BotUuid: botUUID, ScheduleRunId: scheduleRunID, Disposition: "unknown",
-			ErrorCode: CommandErrorIPCFailed, Error: "Bot Worker 回执类型非法: " + event.Evt,
+			ErrorCode: CommandErrorIPCFailed, Error: "Bot Worker 回执类型或计划标识不匹配",
 		}
 	}
 	if event.Accepted {
@@ -423,10 +423,10 @@ func commandScheduleReleaseResultFromEvent(botUUID, scheduleRunID string, event 
 	if event == nil {
 		return &workerpb.ReleaseBotCommandScheduleItemResult{BotUuid: botUUID, ScheduleRunId: scheduleRunID, Disposition: "unknown"}
 	}
-	if event.Evt != "command-schedule-release-result" {
+	if event.Evt != "command-schedule-release-result" || scheduleRunID == "" || event.ScheduleRunID != scheduleRunID {
 		return &workerpb.ReleaseBotCommandScheduleItemResult{
 			BotUuid: botUUID, ScheduleRunId: scheduleRunID, Disposition: "unknown",
-			ErrorCode: CommandErrorIPCFailed, Error: "Bot Worker 回执类型非法: " + event.Evt,
+			ErrorCode: CommandErrorIPCFailed, Error: "Bot Worker 回执类型或计划标识不匹配",
 		}
 	}
 	if event.Accepted {
@@ -449,10 +449,10 @@ func commandScheduleCancelResultFromEvent(botUUID, scheduleRunID string, event *
 	if event == nil {
 		return &workerpb.CancelBotCommandScheduleItemResult{BotUuid: botUUID, ScheduleRunId: scheduleRunID, Disposition: "unknown"}
 	}
-	if event.Evt != "command-schedule-cancel-result" {
+	if event.Evt != "command-schedule-cancel-result" || scheduleRunID == "" || event.ScheduleRunID != scheduleRunID {
 		return &workerpb.CancelBotCommandScheduleItemResult{
 			BotUuid: botUUID, ScheduleRunId: scheduleRunID, Disposition: "unknown",
-			ErrorCode: CommandErrorIPCFailed, Error: "Bot Worker 回执类型非法: " + event.Evt,
+			ErrorCode: CommandErrorIPCFailed, Error: "Bot Worker 回执类型或计划标识不匹配",
 		}
 	}
 	if event.Accepted {

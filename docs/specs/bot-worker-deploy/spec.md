@@ -1,6 +1,8 @@
 # FR-308: bot-worker runtime 下发部署 + 经节点受控包根运行
 
-> 状态：草拟　·　关联 PRD：FR-308　·　分支：feature/fr-308-bot-worker-deploy　·　关联 ADR：ADR-072（取代 ADR-070；保留其对 ADR-006 分发假设的修订）
+> 状态：已废弃（ADR-120）　·　关联 PRD：FR-308　·　分支：feature/fr-308-bot-worker-deploy　·　历史关联 ADR：ADR-072（现已由 ADR-120 取代）
+>
+> **退役说明（2026-12-25）**：本文件仅保留 Node.js/Mineflayer Bot Worker 的历史设计与验收记录，不是当前实现契约。ADR-120 已将生产运行时统一为 Worker 直接启动 Go `mcbot`；节点不再安装或管理 Node.js、npm 包，也不再下发 JavaScript 机器人归档。当前部署契约见 [ADR-120](../../adr/120-native-bot-worker.md) 与 [部署指南](../../DEPLOY.md)。
 
 ## 1. 背景与目标
 

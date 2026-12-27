@@ -119,6 +119,59 @@ func TestApproval_PendingIsIdempotent(t *testing.T) {
 	require.NotEqual(t, tk.ID, other.ID)
 }
 
+// TestApproval_PendingRequiresSameSubject 同一申请人的不同渠道和不同令牌不能互取票号。
+func TestApproval_PendingRequiresSameSubject(t *testing.T) {
+	for _, tc := range []struct {
+		name, token, retryToken, retryKind string
+		owner                              uint
+	}{
+		{"同一用户不同令牌", "9", "10", model.ApprovalApplicantAgent, 1},
+		{"归属未知的不同令牌", "9", "10", model.ApprovalApplicantAgent, 0},
+		{"委托与令牌", "", "9", model.ApprovalApplicantAgent, 1},
+		{"令牌与委托", "9", "", model.ApprovalApplicantAgent, 1},
+		{"委托与人类", "", "", model.ApprovalApplicantHuman, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := newApprovalTestDB(t)
+			svc := NewApprovalService(db)
+			p := ApprovalInterceptParams{
+				ToolName: "instance_stop", Operation: AgentOperationWrite,
+				TargetType: "instance", TargetID: "7", Payload: map[string]any{"id": 7},
+				ApplicantUserID: tc.owner, ApplicantKind: model.ApprovalApplicantAgent, TokenID: tc.token,
+			}
+			first := svc.InterceptForApproval(p)
+			require.NoError(t, first.Err)
+			require.NotEmpty(t, first.RequestID)
+			require.NotZero(t, first.TicketID)
+
+			other := p
+			other.TokenID, other.ApplicantKind = tc.retryToken, tc.retryKind
+			conflict := svc.InterceptForApproval(other)
+			require.True(t, conflict.Blocked)
+			require.EqualError(t, conflict.Err, "提交审批失败，请稍后重试")
+			require.Equal(t, conflict.Err.Error(), conflict.Message)
+			require.Zero(t, conflict.TicketID)
+			require.Empty(t, conflict.RequestID)
+
+			retry := svc.InterceptForApproval(p)
+			require.NoError(t, retry.Err)
+			require.Equal(t, first.RequestID, retry.RequestID)
+			require.Equal(t, first.TicketID, retry.TicketID)
+			var count int64
+			require.NoError(t, db.Model(&model.ApprovalTicket{}).Count(&count).Error)
+			require.Equal(t, int64(1), count)
+
+			// 索引只限制待审票，原申请撤回后另一主体应能正常提交。
+			_, err := svc.Withdraw(first.TicketID, tc.owner)
+			require.NoError(t, err)
+			later := svc.InterceptForApproval(other)
+			require.NoError(t, later.Err)
+			require.NotEqual(t, first.TicketID, later.TicketID)
+			require.NotEqual(t, first.RequestID, later.RequestID)
+		})
+	}
+}
+
 // TestApproval_OnlyPendingCanBeDecided 非 pending 一律拒绝决策。
 func TestApproval_OnlyPendingCanBeDecided(t *testing.T) {
 	db := newApprovalTestDB(t)
@@ -290,4 +343,59 @@ func ptrUint(v uint) *uint { return &v }
 // jsonUnmarshalForTest 小包装，避免在用例里到处 import encoding/json。
 func jsonUnmarshalForTest(raw string, out any) error {
 	return json.Unmarshal([]byte(raw), out)
+}
+
+// TestApproval_SelfDecisionForbidden 非管理员不可批准/驳回自己提交的审批。
+//
+// 判据是申请人归属（含助手委托链：委托用户就是申请人），不是权限节点——
+// 持 approval.decide 的人若能给自己的票签字，审批就退化成「自己给自己签字」。
+// 平台管理员例外（ActorCanSelfDecide，见 TestApproval_PlatformAdminMaySelfDecide）。
+func TestApproval_SelfDecisionForbidden(t *testing.T) {
+	db := newApprovalTestDB(t)
+	svc := NewApprovalService(db)
+	tk := submitOne(t, svc, 7, "mcp.instance_stop", map[string]any{"instanceId": float64(7)})
+
+	// 申请人本人批准：拒。
+	_, err := svc.Decide(context.Background(), DecideApprovalParams{
+		TicketID: tk.ID, ActorUserID: 7, Approve: true,
+	})
+	require.Error(t, err)
+	require.True(t, errors.Is(err, ErrApprovalSelfDecision), "自批必须返回 ErrApprovalSelfDecision，得到 %v", err)
+
+	// 申请人本人驳回：同样拒（驳回也是决策，同样不该自己说了算）。
+	_, err = svc.Decide(context.Background(), DecideApprovalParams{
+		TicketID: tk.ID, ActorUserID: 7, Approve: false,
+	})
+	require.True(t, errors.Is(err, ErrApprovalSelfDecision))
+
+	// 票仍 pending、未落 decided_by（自批尝试不得留下任何决策痕迹）。
+	var pending model.ApprovalTicket
+	require.NoError(t, db.First(&pending, tk.ID).Error)
+	require.Equal(t, model.ApprovalStatusPending, pending.Status)
+	require.Nil(t, pending.DecidedByUserID)
+
+	// 他人（哪怕是 0=未知申请人也可）可以正常决策。
+	ok, err := svc.Decide(context.Background(), DecideApprovalParams{
+		TicketID: tk.ID, ActorUserID: 99, Approve: true,
+	})
+	require.NoError(t, err)
+	require.Equal(t, model.ApprovalStatusExecuting, ok.Status)
+}
+
+// TestApproval_PlatformAdminMaySelfDecide 平台管理员可以批准自己提交的票。
+//
+// 审批约束的是自动化/Agent 代办；平台管理员在后台的人工操作代表真人本人，
+// 不走审批语义。因此 ActorCanSelfDecide=true 时同一张票可以自批。
+func TestApproval_PlatformAdminMaySelfDecide(t *testing.T) {
+	db := newApprovalTestDB(t)
+	svc := NewApprovalService(db)
+	tk := submitOne(t, svc, 7, "mcp.instance_stop", map[string]any{"instanceId": float64(7)})
+
+	ok, err := svc.Decide(context.Background(), DecideApprovalParams{
+		TicketID: tk.ID, ActorUserID: 7, ActorCanSelfDecide: true, Approve: true,
+	})
+	require.NoError(t, err, "平台管理员自批必须放行")
+	require.Equal(t, model.ApprovalStatusExecuting, ok.Status)
+	require.NotNil(t, ok.DecidedByUserID)
+	require.Equal(t, uint(7), *ok.DecidedByUserID)
 }

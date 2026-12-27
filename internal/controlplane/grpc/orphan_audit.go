@@ -115,19 +115,11 @@ const (
 //   - action/targetId/detail 长度受限，detail 超限截断；
 //   - targetId 能在库中解析为实例时，该实例必须属于上报节点（节点只能报自己的实例）。
 func (h *ControlPlaneHandler) ReportOrphanAudit(ctx context.Context, req *workerpb.ReportOrphanAuditRequest) (*workerpb.ReportOrphanAuditResponse, error) {
-	if req.NodeUuid == "" || req.NodeSecret == "" {
-		return nil, status.Errorf(codes.Unauthenticated, "缺少节点身份（node_uuid/node_secret）")
-	}
-	var node model.Node
-	if err := h.db.Where("uuid = ?", req.NodeUuid).First(&node).Error; err != nil {
-		if err == gorm.ErrRecordNotFound {
-			return nil, status.Errorf(codes.PermissionDenied, "节点身份校验失败")
-		}
-		return nil, err
-	}
-	if node.Secret != req.NodeSecret {
-		slog.Warn("孤儿审计上报被拒：node_secret 不匹配", "uuid", req.NodeUuid)
-		return nil, status.Errorf(codes.PermissionDenied, "节点身份校验失败")
+	// 节点身份由 StreamNodeAuthInterceptor 统一校验并写入上下文（本 RPC 不在豁免表内；它是 unary，
+	// 实际走 UnaryNodeAuthInterceptor——两条拦截器都覆盖，写在这里按上下文读取即可）。
+	ident, ok := NodeIdentityFromContext(ctx)
+	if !ok {
+		return nil, status.Error(codes.Unauthenticated, "缺少节点身份（node_uuid/node_secret）")
 	}
 
 	action := strings.TrimSpace(req.Action)
@@ -135,7 +127,7 @@ func (h *ControlPlaneHandler) ReportOrphanAudit(ctx context.Context, req *worker
 		return nil, status.Errorf(codes.InvalidArgument, "action 非法（为空或超长）")
 	}
 	if _, ok := orphanAuditAllowedActions[action]; !ok {
-		slog.Warn("孤儿审计上报被拒：action 不在白名单", "node", node.Name, "action", action)
+		slog.Warn("孤儿审计上报被拒：action 不在白名单", "node", ident.Name, "action", action)
 		return nil, status.Errorf(codes.InvalidArgument, "action 不在允许集合内")
 	}
 
@@ -143,8 +135,8 @@ func (h *ControlPlaneHandler) ReportOrphanAudit(ctx context.Context, req *worker
 	// 工作目录路径（direct 孤儿）。可在库中解析为实例时强制归属校验（负面清单：解析到他节点的实例
 	// 即拒）；解析不到（目录路径 / 实例已从库中消失）时不做绑定——孤儿审计恰恰常发生在实例已被
 	// 清册之后，强绑定会把这些最需要留痕的事件丢掉。
-	if !h.orphanTargetBelongsToNode(req.TargetId, node.ID) {
-		slog.Warn("孤儿审计上报被拒：target 实例不属于该节点", "node", node.Name, "target", req.TargetId)
+	if !h.orphanTargetBelongsToNode(req.TargetId, ident.NodeID) {
+		slog.Warn("孤儿审计上报被拒：target 实例不属于该节点", "node", ident.Name, "target", req.TargetId)
 		return nil, status.Errorf(codes.PermissionDenied, "target 不属于该节点")
 	}
 

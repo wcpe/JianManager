@@ -28,18 +28,24 @@ const (
 	ActionErrorMoveTimeout           = "MOVE_TIMEOUT"
 	ActionErrorTargetNotFound        = "TARGET_NOT_FOUND"
 	ActionErrorAttackAssertionUnmet  = "ATTACK_ASSERTION_UNMET"
+	ActionErrorAttackActivityUnmet   = "ATTACK_ACTIVITY_UNMET"
+	ActionErrorRespawnLimitExceeded  = "RESPAWN_LIMIT_EXCEEDED"
 	ActionErrorProbeEventTimeout     = "PROBE_EVENT_TIMEOUT"
 	ActionErrorBarrierTimeout        = "BARRIER_TIMEOUT"
 	ActionErrorCancelled             = "ACTION_CANCELLED"
 	ActionErrorInternal              = "ACTION_INTERNAL_ERROR"
+	ActionErrorRespawnTimeout        = "RESPAWN_TIMEOUT"
+	ActionErrorChatNotReady          = "CHAT_NOT_READY"
 )
 
 var actionErrorCodes = map[string]struct{}{
 	ActionErrorConnectTimeout: {}, ActionErrorConnectEnded: {},
 	ActionErrorPathfinderUnavailable: {}, ActionErrorPathNotFound: {},
 	ActionErrorMoveTimeout: {}, ActionErrorTargetNotFound: {}, ActionErrorAttackAssertionUnmet: {},
+	ActionErrorAttackActivityUnmet: {}, ActionErrorRespawnLimitExceeded: {},
 	ActionErrorProbeEventTimeout: {}, ActionErrorBarrierTimeout: {},
-	ActionErrorCancelled: {}, ActionErrorInternal: {},
+	ActionErrorCancelled: {}, ActionErrorInternal: {}, ActionErrorRespawnTimeout: {},
+	ActionErrorChatNotReady: {},
 	// 通用命令编排新增的错误码。
 	CommandErrorRouteFailed: {}, CommandErrorIPCFailed: {},
 	CommandErrorArgumentInvalid: {}, CommandErrorRuntimeUnavailable: {},
@@ -234,6 +240,9 @@ func (s *ActionResultService) Ingest(ctx context.Context, executorNodeID uint, e
 	if diagnostic = validateActionIdentity(bot, executorNodeID, expectedSessionUUID, event); diagnostic != "" {
 		return actionIngestResult(ActionResultIgnoredIdentity, event, diagnostic), nil
 	}
+	if event.StepId == ScenarioCompleteStepID {
+		return s.ingestScenarioComplete(ctx, executorNodeID, bot, event, status)
+	}
 	result := s.actionResult(bot, event, status)
 	var decision ActionResultDecision
 	if status == model.BotLoadActionRunning {
@@ -249,6 +258,64 @@ func (s *ActionResultService) Ingest(ctx context.Context, executorNodeID uint, e
 		s.syncCommandCheckpoint(ctx, bot, event, status)
 	}
 	return actionIngestResult(decision, event, "动作事件已幂等处理"), nil
+}
+
+// ingestScenarioComplete 处理 mcbot 场景自然结束的合成终态事件。
+// 合成事件不进动作结果账本（避免污染失败统计），只按 actionRunId 幂等写一条
+// scenario-action 运行事件，供协调器识别场景已收束。
+func (s *ActionResultService) ingestScenarioComplete(ctx context.Context, executorNodeID uint, bot *model.Bot, event *workerpb.BotActionEvent, status model.BotLoadActionResultStatus) (ActionResultIngestResult, error) {
+	switch status {
+	case model.BotLoadActionSucceeded, model.BotLoadActionFailed, model.BotLoadActionCancelled:
+	default:
+		return actionIngestResult(ActionResultIgnoredInvalid, event, "场景完成事件状态非法"), nil
+	}
+	if s.db == nil || bot == nil || bot.StressSessionID == nil {
+		return actionIngestResult(ActionResultApplied, event, "场景完成事件已接受"), nil
+	}
+	db := s.db.WithContext(ctx)
+	var existing model.BotLoadRunEvent
+	err := db.Where("stress_session_id = ? AND action_run_id = ? AND type = ?",
+		*bot.StressSessionID, event.ActionRunId, model.BotLoadRunEventScenarioAction).First(&existing).Error
+	if err == nil {
+		return actionIngestResult(ActionResultIgnoredDuplicate, event, "场景完成事件重复"), nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return ActionResultIngestResult{}, fmt.Errorf("查询场景完成事件失败: %w", err)
+	}
+	observedAt := s.clock.Now().UTC()
+	if event.ObservedAtUnixMs > 0 {
+		observedAt = time.UnixMilli(event.ObservedAtUnixMs).UTC()
+	}
+	payload := map[string]any{
+		"cohortKey":        bot.CohortKey,
+		"actionType":       "scenario_complete",
+		"attempt":          int(event.Attempt),
+		"durationMs":       event.DurationMs,
+		"correlationToken": event.CorrelationToken,
+		"status":           string(status),
+	}
+	if event.ErrorCode != "" {
+		payload["errorCode"] = event.ErrorCode
+	}
+	if event.Message != "" {
+		payload["message"] = event.Message
+	}
+	if strings.TrimSpace(event.ResultJson) != "" && json.Valid([]byte(event.ResultJson)) {
+		payload["result"] = json.RawMessage(event.ResultJson)
+	}
+	executor := executorNodeID
+	if err := insertBotLoadRunEvent(db, *bot.StressSessionID, event.SessionUuid, botLoadRunEventRecord{
+		Type:           model.BotLoadRunEventScenarioAction,
+		OccurredAt:     observedAt,
+		ActionRunID:    event.ActionRunId,
+		BotUUID:        event.BotUuid,
+		ExecutorNodeID: &executor,
+		StepID:         ScenarioCompleteStepID,
+		Payload:        payload,
+	}); err != nil {
+		return ActionResultIngestResult{}, fmt.Errorf("写入场景完成事件失败: %w", err)
+	}
+	return actionIngestResult(ActionResultApplied, event, "场景完成事件已记录"), nil
 }
 
 // syncCommandCheckpoint 将 Fleet action 终态映射到 bot_load_command_checkpoints。
@@ -272,7 +339,17 @@ func (s *ActionResultService) syncCommandCheckpoint(ctx context.Context, bot *mo
 	}
 	switch status {
 	case model.BotLoadActionSucceeded:
-		if err := ck.MarkSent(ctx, row.RunUUID, row.BotUUID, row.StepID, row.CommandID, row.Occurrence, attempt, event.ObservedAtUnixMs); err != nil {
+		plannedAt, sentAt := commandScheduleResultTimes(event.ResultJson)
+		if plannedAt > 0 {
+			if err := ck.SetPlannedTimes(ctx, row.RunUUID, row.BotUUID, row.StepID, row.ScheduleRunID,
+				map[string]int64{commandOccurrenceKey(row.CommandID, row.Occurrence): plannedAt}); err != nil {
+				slog.Warn("补齐命令检查点计划时间失败", "runUuid", row.RunUUID, "botUuid", row.BotUUID, "error", err)
+			}
+		}
+		if sentAt <= 0 {
+			sentAt = event.ObservedAtUnixMs
+		}
+		if err := ck.MarkSent(ctx, row.RunUUID, row.BotUUID, row.StepID, row.CommandID, row.Occurrence, attempt, sentAt); err != nil {
 			slog.Warn("同步命令检查点发送状态失败", "runUuid", row.RunUUID, "botUuid", row.BotUUID, "error", err)
 		}
 	case model.BotLoadActionFailed:
@@ -291,6 +368,27 @@ func (s *ActionResultService) syncCommandCheckpoint(ctx context.Context, bot *mo
 			slog.Warn("同步命令检查点取消状态失败", "runUuid", row.RunUUID, "botUuid", row.BotUUID, "error", err)
 		}
 	}
+}
+
+// commandScheduleResultTimes 提取命令计划回执中的实际计划/发送时间；缺失或非法时为 0。
+func commandScheduleResultTimes(resultJSON string) (plannedAt, sentAt int64) {
+	if strings.TrimSpace(resultJSON) == "" {
+		return 0, 0
+	}
+	var payload struct {
+		PlannedAtUnixMs *int64 `json:"plannedAtUnixMs"`
+		SentAtUnixMs    *int64 `json:"sentAtUnixMs"`
+	}
+	if err := json.Unmarshal([]byte(resultJSON), &payload); err != nil {
+		return 0, 0
+	}
+	if payload.PlannedAtUnixMs != nil {
+		plannedAt = *payload.PlannedAtUnixMs
+	}
+	if payload.SentAtUnixMs != nil {
+		sentAt = *payload.SentAtUnixMs
+	}
+	return plannedAt, sentAt
 }
 
 // FindWaitingAction 强校验完整关联并返回当前执行节点和 generation。

@@ -10,11 +10,11 @@ import { useSubmitGuard } from '@/lib/hooks/use-submit-guard'
 import { useProbeRuntime, type RegisterRuntimeBody, type RuntimeProbeResult } from '@/api/runtimes'
 
 /**
- * 「使用本机已有运行时」登记段（JDK / Node.js 共用）。
+ * 「使用本机已有 JDK」登记段。
  *
  * 【为什么需要一个探测步骤】后端的登记接口要求提供 version / majorVersion /
  * vendor / arch。让用户手填这些既容易错、也完全没必要——节点上跑一次
- * `java -XshowSettings:properties -version` 或 `node --version` 就是准确值。
+ * `java -XshowSettings:properties -version` 就是准确值。
  * 所以流程是：**选路径（或手输）→ 探测 → 回显探测结果 → 确认入库**。
  *
  * 【与「扫描发现」的分工】扫描只在 Worker 硬编码的常见目录里找，适合"我不知道装在哪"。
@@ -25,8 +25,7 @@ import { useProbeRuntime, type RegisterRuntimeBody, type RuntimeProbeResult } fr
  */
 export interface NodeRegisterSectionProps {
   nodeId: number
-  /** jdk 或 nodejs。 */
-  type: 'jdk' | 'nodejs'
+  type: 'jdk'
   /** 节点是否在线（离线时探测与目录浏览都不可用）。 */
   online: boolean
   /** 登记在途（外壳 mutation 的 isPending）。 */
@@ -37,14 +36,13 @@ export interface NodeRegisterSectionProps {
 
 /** 把探测结果转成登记请求体所需的字段。 */
 function toRegisterBody(
-  type: 'jdk' | 'nodejs',
+  type: 'jdk',
   c: NonNullable<RuntimeProbeResult['candidate']>,
 ): RegisterRuntimeBody {
   return {
     type,
-    // jdk 的展示名是厂商（Temurin/…）；nodejs 用「Node.js <major>」更可读。
-    vendor: type === 'jdk' ? c.vendor : undefined,
-    name: type === 'jdk' ? undefined : `Node.js ${c.majorVersion}`,
+    vendor: c.vendor,
+    name: undefined,
     majorVersion: c.majorVersion,
     version: c.version,
     arch: c.arch,
@@ -69,7 +67,7 @@ export function NodeRegisterSection({
   const probe = useProbeRuntime(nodeId)
   const probeSeqRef = useRef(0)
 
-  const label = type === 'jdk' ? 'JDK' : 'Node.js'
+  const label = 'JDK'
   const trimmed = path.trim()
 
   const runProbe = (p: string) => {
@@ -114,15 +112,7 @@ export function NodeRegisterSection({
   return (
     <div className="space-y-3" data-testid={`node-register-${type}`}>
       <p className="text-xs text-muted-foreground">
-        {type === 'jdk'
-          ? t(
-              'nodes.register.jdkHint',
-              '如果这台节点上已经有 JDK（比如手工装过），填它的路径即可登记，不必重新下载。',
-            )
-          : t(
-              'nodes.register.nodeHint',
-              '如果这台节点上已经有 Node.js，填它的路径即可登记。依赖 Node 的插件与 Bot 工具链需要它；Java 服不受影响。',
-            )}
+        {t('nodes.register.jdkHint', '如果这台节点上已经有 JDK，填它的路径即可登记，不必重新下载。')}
       </p>
 
       <div className="space-y-1.5">
@@ -139,11 +129,7 @@ export function NodeRegisterSection({
               // 改了路径，之前的探测结果与在途探测都过期了——留着会让人以为新路径已验证。
               setProbed(null)
             }}
-            placeholder={
-              type === 'jdk'
-                ? t('nodes.register.jdkPlaceholder', '如 /opt/jdk-21 或 /usr/lib/jvm/temurin-21')
-                : t('nodes.register.nodePlaceholder', '如 /opt/node/bin/node 或 /opt/node-v22')
-            }
+            placeholder={t('nodes.register.jdkPlaceholder', '如 /opt/jdk-21 或 /usr/lib/jvm/temurin-21')}
             className="h-8 flex-1 font-mono text-xs"
             disabled={!online}
             data-testid={`node-register-path-${type}`}

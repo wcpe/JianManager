@@ -26,6 +26,7 @@ func openMetricSamplerDB(t *testing.T) *gorm.DB {
 	require.NoError(t, db.AutoMigrate(
 		&model.Node{}, &model.Instance{}, &model.BotStressSession{},
 		&model.Bot{}, &model.BotLoadBatch{}, &model.BotLoadCommandCheckpoint{}, &model.BotLoadMetricSample{},
+		&model.BotLoadActionResult{}, &model.BotLoadRunEvent{},
 		&model.MetricSeries{}, &model.MetricSampleRaw{},
 	))
 	return db

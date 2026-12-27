@@ -2,14 +2,28 @@
 import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
+import { execFileSync } from 'node:child_process'
 import path from 'path'
-import { readFileSync } from 'node:fs'
 
-// 版本唯一真源 = internal/version/version.go。
-// 构建期（dev 与 build 同路径）解析注入 __APP_VERSION__，package.json 不再承载
-// 版本语义（冻结 0.0.0）——bump 真源一处，前端展示 / Go /version / 产物路径三者一致。
-const versionGo = readFileSync(path.resolve(__dirname, '../../internal/version/version.go'), 'utf8')
-const appVersion = /^var Version = "(.+)"$/m.exec(versionGo)?.[1] ?? '0.0.0-unknown'
+// 版本与 Go 侧同源：由 Git tag 派生（scripts/release-metadata.mjs --print-version）。
+// 不再读 internal/version/version.go —— 那只是构建期注入的占位默认值，读它会让前端
+// 永远显示占位号，与 CP 自报版本对不上。
+// 优先用构建注入的 APP_VERSION（发布流水线与 make 都传），取不到再问 Git；
+// 浅克隆/无 tag 的 CI 门禁作业会走到回退分支，那时版本展示不影响门禁结论。
+function resolveAppVersion(): string {
+  const injected = process.env.APP_VERSION?.trim()
+  if (injected) return injected
+  try {
+    return execFileSync(
+      process.execPath,
+      [path.resolve(__dirname, '../../scripts/release-metadata.mjs'), '--print-version'],
+      { encoding: 'utf8' },
+    ).trim()
+  } catch {
+    return '0.0.0-dev'
+  }
+}
+const appVersion = resolveAppVersion()
 
 // https://vite.dev/config/
 export default defineConfig(({ mode }) => {
@@ -150,9 +164,15 @@ export default defineConfig(({ mode }) => {
         test: {
           name: 'dom',
           environment: 'jsdom',
+          // pretendToBeVisual 补上 jsdom 默认缺失的 rAF——动效库的
+          // 帧循环靠 rAF 驱动，缺它 spring 永不着陆，动效件断言全部超时假死。
+          environmentOptions: { jsdom: { pretendToBeVisual: true } },
           include: ['src/**/*.dom.test.tsx'],
           setupFiles: ['./src/test/setup.ts'],
-          testTimeout: 10_000,
+          // 页面级 jsdom 用例会同时驱动真实动画、MSW 请求和虚拟列表。并发 worker
+          // 的冷启动下单例用例偶尔超过 10s，但仍在正常收敛。30s 给它留出余量，
+          // 真正的未结束用例仍会被 timeout 命令/CI 外层门禁捕获。
+          testTimeout: 30_000,
           // DOM 项目里有若干**真实计时**的用例（WS 重连、热缓存 LRU、页签 keep-alive），
           // 单个用例本身就要跑 5 秒以上。开到 4 并发时，在负载较高的机器上会因 CPU 饥饿
           // 让 React 状态更新来不及在 waitFor 默认窗口内落地，表现为「每轮换一批用例失败、

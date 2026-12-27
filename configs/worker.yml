@@ -4,6 +4,12 @@ name: node-01
 control_plane: localhost:9100
 node_secret: ${JIANMANAGER_NODE_SECRET}
 
+# 可选，只供节点诊断读取。留空不推测单元，手工运行填 manual。
+# systemd 或 systemd-user 需同时填写实际单元名，例如 jianmanager-worker.service。
+management:
+  manager: ""
+  unit: ""
+
 # 注册上报给 CP 的本机地址（供 CP 反向连接）；留空自动探测出口 IP。
 # host: ""
 
@@ -17,6 +23,12 @@ jwt_secret: dev-secret-change-me
 
 grpc:
   port: 9101
+
+# Go mcbot 原生 Bot Worker。Bot 能力启用时必须提供该二进制路径。
+bot_worker:
+  binary: ./mcbot
+  max_bots: 50
+  shards: 1
 
 ws:
   port: 9102

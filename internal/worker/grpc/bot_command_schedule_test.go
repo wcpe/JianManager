@@ -12,7 +12,7 @@ import (
 )
 
 func TestApplyBotCommandSchedules_AcceptedOnAcceptedEvent(t *testing.T) {
-	fake := &fakeBotFleetManager{apply: &bot.BotWorkerEvent{Evt: "command-schedule-accepted", Accepted: true}}
+	fake := &fakeBotFleetManager{apply: &bot.BotWorkerEvent{ScheduleRunID: makeApplyItem().ScheduleRunId, Evt: "command-schedule-accepted", Accepted: true}}
 	srv := newBotFleetTestServer(fake)
 	resp, err := srv.ApplyBotCommandSchedules(context.Background(), &workerpb.ApplyBotCommandSchedulesRequest{
 		RequestId: "11111111-2222-3333-4444-555555555555",
@@ -27,7 +27,7 @@ func TestApplyBotCommandSchedules_AcceptedOnAcceptedEvent(t *testing.T) {
 }
 
 func TestApplyBotCommandSchedules_RejectedCarriesErrorCode(t *testing.T) {
-	fake := &fakeBotFleetManager{apply: &bot.BotWorkerEvent{Evt: "command-schedule-accepted", Accepted: false, ErrorCode: "COMMAND_ARGUMENT_INVALID", Error: "bad"}}
+	fake := &fakeBotFleetManager{apply: &bot.BotWorkerEvent{ScheduleRunID: makeApplyItem().ScheduleRunId, Evt: "command-schedule-accepted", Accepted: false, ErrorCode: "COMMAND_ARGUMENT_INVALID", Error: "bad"}}
 	srv := newBotFleetTestServer(fake)
 	resp, err := srv.ApplyBotCommandSchedules(context.Background(), &workerpb.ApplyBotCommandSchedulesRequest{
 		RequestId: "11111111-2222-3333-4444-555555555555",
@@ -71,9 +71,20 @@ func TestApplyBotCommandSchedules_RejectsBadStartMode(t *testing.T) {
 	})
 	require.Error(t, err)
 }
+func TestCommandScheduleRejectsMismatchedReceipt(t *testing.T) {
+	for _, reported := range []string{"", "other"} {
+		event := &bot.BotWorkerEvent{Accepted: true, ScheduleRunID: reported}
+		event.Evt = "command-schedule-accepted"
+		require.Equal(t, "unknown", commandScheduleApplyResultFromEvent("bot", "plan", event).Disposition)
+		event.Evt = "command-schedule-release-result"
+		require.Equal(t, "unknown", commandScheduleReleaseResultFromEvent("bot", "plan", event).Disposition)
+		event.Evt = "command-schedule-cancel-result"
+		require.Equal(t, "unknown", commandScheduleCancelResultFromEvent("bot", "plan", event).Disposition)
+	}
+}
 
 func TestReleaseBotCommandSchedules_Accepted(t *testing.T) {
-	fake := &fakeBotFleetManager{release: &bot.BotWorkerEvent{Evt: "command-schedule-release-result", Accepted: true, AlreadyReleased: false}}
+	fake := &fakeBotFleetManager{release: &bot.BotWorkerEvent{ScheduleRunID: makeReleaseItem().ScheduleRunId, Evt: "command-schedule-release-result", Accepted: true, AlreadyReleased: false}}
 	srv := newBotFleetTestServer(fake)
 	resp, err := srv.ReleaseBotCommandSchedules(context.Background(), &workerpb.ReleaseBotCommandSchedulesRequest{
 		RequestId: "11111111-2222-3333-4444-555555555555",
@@ -85,7 +96,7 @@ func TestReleaseBotCommandSchedules_Accepted(t *testing.T) {
 }
 
 func TestReleaseBotCommandSchedules_AlreadyReleased(t *testing.T) {
-	fake := &fakeBotFleetManager{release: &bot.BotWorkerEvent{Evt: "command-schedule-release-result", Accepted: true, AlreadyReleased: true}}
+	fake := &fakeBotFleetManager{release: &bot.BotWorkerEvent{ScheduleRunID: makeReleaseItem().ScheduleRunId, Evt: "command-schedule-release-result", Accepted: true, AlreadyReleased: true}}
 	srv := newBotFleetTestServer(fake)
 	resp, err := srv.ReleaseBotCommandSchedules(context.Background(), &workerpb.ReleaseBotCommandSchedulesRequest{
 		RequestId: "11111111-2222-3333-4444-555555555555",
@@ -96,7 +107,7 @@ func TestReleaseBotCommandSchedules_AlreadyReleased(t *testing.T) {
 }
 
 func TestCancelBotCommandSchedules_AlreadyCancelled(t *testing.T) {
-	fake := &fakeBotFleetManager{cancel: &bot.BotWorkerEvent{Evt: "command-schedule-cancel-result", Accepted: true, AlreadyCancelled: true}}
+	fake := &fakeBotFleetManager{cancel: &bot.BotWorkerEvent{ScheduleRunID: makeCancelItem().ScheduleRunId, Evt: "command-schedule-cancel-result", Accepted: true, AlreadyCancelled: true}}
 	srv := newBotFleetTestServer(fake)
 	resp, err := srv.CancelBotCommandSchedules(context.Background(), &workerpb.CancelBotCommandSchedulesRequest{
 		RequestId: "11111111-2222-3333-4444-555555555555",
@@ -122,19 +133,12 @@ func TestCommandScheduleResultMapping_SentToSucceeded(t *testing.T) {
 	require.Contains(t, action.ResultJson, `"status":"sent"`)
 }
 
-// TestCommandScheduleResult_FlatWireFormatFromTS TS Bot Worker 实际输出的是**扁平** JSON
-// （apps/bot-worker/src/scheduler/command-schedule.ts emitResult → process.stdout.write）：
-// runUuid/botUuid/status/actionRunId 全在顶层，既没有 data 也没有 commandScheduleResult 包裹。
-//
-// 这条从「真实线上 JSON 文本」出发做解码，而不是像此前那样手工把字段塞进 Data——
-// 正是手工 fixture 掩盖了协议不兼容：旧实现在 len(Data)==0 时直接返回 0 件事件，
-// 命令终态在 Fleet 侧全部丢失，而单元测试却全绿。
-func TestCommandScheduleResult_FlatWireFormatFromTS(t *testing.T) {
-	// 直接从 TS 端 emitResult 会写出的形状取样本（字段名与顺序照抄 interface）。
+// gRPC 结果映射在事件顶层，不能只在 Data 有值时转发。
+func TestCommandScheduleResult_FlatEvent(t *testing.T) {
 	raw := `{"evt":"command-schedule-result","runId":"run-1","runUuid":"00000000-0000-0000-0000-000000000099","botUuid":"00000000-0000-0000-0000-000000000001","generation":3,"stepId":"command-schedule","scheduleRunId":"00000000-0000-0000-0000-0000000000aa","actionRunId":"00000000-0000-0000-0000-0000000000bb","correlationToken":"00000000-0000-0000-0000-0000000000cc","commandId":"cmd-a","occurrence":2,"attempt":1,"durationMs":42,"observedAtUnixMs":1700000000000,"status":"sent","plannedAtUnixMs":1699999999000,"sentAtUnixMs":1700000000000,"attemptErrors":[]}`
 
 	var event bot.BotWorkerEvent
-	require.NoError(t, json.Unmarshal([]byte(raw), &event), "TS 扁平 JSON 必须能被 BotWorkerEvent 解码")
+	require.NoError(t, json.Unmarshal([]byte(raw), &event), "扁平事件 JSON 必须能被 BotWorkerEvent 解码")
 	require.Empty(t, event.Data, "扁平形态没有 data 字段——这正是旧实现丢掉事件的原因")
 
 	fleet := botWorkerEventToFleetProto(&event, "")

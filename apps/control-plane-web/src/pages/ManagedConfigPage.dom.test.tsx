@@ -1,3 +1,4 @@
+import { selectValueLike } from '@/test/select-like'
 import { describe, expect, it } from 'vitest'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -7,6 +8,7 @@ import { loginMockUser } from '@/test/auth'
 import { server } from '@jianmanager/devmock/server'
 import { API } from '@jianmanager/devmock/api'
 import { validateManagedYaml } from '@/lib/managed-config/managed-yaml'
+import { parse as parseYaml } from 'yaml'
 import ManagedConfigPage from './ManagedConfigPage'
 import {
   releaseGuard,
@@ -258,6 +260,26 @@ function useLayerEndpoints(options: {
 }
 
 describe('托管配置层：校验 / 影响预演 / 保存', () => {
+  it('非法层内容可通过可视化字段修复并保存', async () => {
+    loginMockUser()
+    const puts: Record<string, unknown>[] = []
+    useLayerEndpoints({
+      layer: layerOf({ config: 'collect-period-ticks: [坏的\\n' }),
+      onPut: (body) => puts.push(body),
+    })
+
+    renderWithProviders(<ManagedConfigPage />)
+    await screen.findByTestId('managed-editor-parse-error')
+    const ticks = await screen.findByTestId('managed-field-input-collect-period-ticks')
+    fireEvent.change(ticks, { target: { value: '50' } })
+
+    await waitFor(() => expect(screen.getByTestId('managed-layer-save')).toBeEnabled())
+    fireEvent.click(screen.getByTestId('managed-layer-save'))
+    await waitFor(() => expect(puts).toHaveLength(1))
+    expect(parseYaml(puts[0].config as string)).toMatchObject({ 'collect-period-ticks': 50 })
+    expect(screen.queryByTestId('managed-editor-parse-error')).not.toBeInTheDocument()
+  })
+
   it('保存成功后提示并回到最新版本', async () => {
     loginMockUser()
     useLayerEndpoints()
@@ -566,7 +588,7 @@ describe('托管配置层：校验 / 影响预演 / 保存', () => {
     renderWithProviders(<ManagedConfigPage />)
     await screen.findByTestId('managed-layer-editor')
 
-    await user.selectOptions(screen.getByTestId('managed-scope'), 'node')
+    await selectValueLike(user, screen.getByTestId('managed-scope'), 'node');
 
     expect(await screen.findByTestId('managed-layer-need-target')).toBeInTheDocument()
     expect(screen.queryByTestId('managed-layer-editor')).not.toBeInTheDocument()
@@ -842,7 +864,7 @@ describe('实例作用域：只有一台实例时自动选中', () => {
     renderWithProviders(<ManagedConfigPage />)
 
     // 切到实例作用域：此时 scopeRefId 为空，正是自动选中的触发条件。
-    await user.selectOptions(screen.getByTestId('managed-scope'), 'instance')
+    await selectValueLike(user, screen.getByTestId('managed-scope'), 'instance');
 
     // 单机运维时，选择一个已经确定的目标纯属多余——自动选中后编辑器应直接可用。
     await waitFor(() => {
@@ -864,7 +886,7 @@ describe('实例作用域：只有一台实例时自动选中', () => {
     ])
 
     renderWithProviders(<ManagedConfigPage />)
-    await user.selectOptions(screen.getByTestId('managed-scope'), 'instance')
+    await selectValueLike(user, screen.getByTestId('managed-scope'), 'instance');
 
     // 自动选谁都可能选错，而配置会真的下发到那台探针——多台时必须留空。
     await waitFor(() => {

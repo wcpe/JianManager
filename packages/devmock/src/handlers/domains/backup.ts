@@ -2,8 +2,9 @@ import { HttpResponse } from 'msw'
 import { domainRoute } from '@jianmanager/devmock/inject'
 import { db } from '@jianmanager/devmock/db'
 import { requireAuth } from '@jianmanager/devmock/auth-middleware'
-import type { BackupInfo, CreateBackupBody } from '@jianmanager/devmock/contracts'
+import type { BackupInfo, CreateBackupBody, InstanceInfo, Task } from '@jianmanager/devmock/contracts'
 import type { BackupStorage, CreateBackupStorageBody } from '@jianmanager/devmock/contracts'
+import type { Entity } from '@jianmanager/devmock/db/collection'
 import type { ScheduleInfo, ScheduleLogInfo, CreateScheduleBody, UpdateScheduleBody } from '@jianmanager/devmock/contracts'
 
 /** 
@@ -150,7 +151,176 @@ const scheduleLogs = db<ScheduleLogInfo>('scheduleLogs', () => [
   },
 ])
 
+interface WorldBackupSettings {
+  revision: number
+  enabled: boolean
+  storageId: number
+  worldDirs: string[]
+  pluginDirs: string[]
+  passwordEnv: string
+  intervalMinutes: number
+  keepLast: number
+}
+
+interface StoredWorldBackupPolicy extends WorldBackupSettings, Entity {
+  lastSuccessAt: string | null
+}
+
+interface StoredWorldBackupRun extends Entity {
+  runId: string
+  taskId: string
+  instanceId: number
+  trigger: 'manual' | 'scheduled'
+  revision: number
+  state: 'pending' | 'running' | 'succeeded' | 'failed' | 'interrupted'
+  snapshotId: string
+  fileCount: number
+  totalBytes: number
+  addedBytes: number
+  retention: 'skipped' | 'succeeded' | 'failed'
+  errorCode: string
+  startedAt: string | null
+  finishedAt: string | null
+}
+
+interface StoredTaskLog extends Entity {
+  taskId: string
+  line: string
+  ts: string
+  seq?: number
+}
+
+const worldPolicies = db<StoredWorldBackupPolicy>('worldBackupPolicies', () => [])
+const worldRuns = db<StoredWorldBackupRun>('worldBackupRuns', () => [])
+const worldRunLogs = db<StoredTaskLog>('worldBackupLogs', () => [])
+
+function worldAccess(info: { request: Request }, write = false) {
+  const denied = requireAuth(info)
+  if (denied) return { error: denied }
+  const token = info.request.headers.get('Authorization')?.replace(/^Bearer /, '')
+  const session = db<{ id: number; userId: number; accessToken: string }>('sessions').find((s) => s.accessToken === token)
+  const user = session ? db<{ id: number; role: number; disabled?: boolean }>('users').get(session.userId) : undefined
+  if (!user || user.disabled) return { error: HttpResponse.json({ error: 'FORBIDDEN' }, { status: 403 }) }
+  const admin = user.role >= 10
+  if (write && !admin) return { error: HttpResponse.json({ error: 'FORBIDDEN' }, { status: 403 }) }
+  return { admin, instanceId: Number(info.params.id) }
+}
+
+function worldPolicyResponse(row: StoredWorldBackupPolicy, admin: boolean) {
+  const { id: _id, passwordEnv, lastSuccessAt, ...settings } = row
+  if (!admin) return { ...settings, passwordEnv: '', nextRunAt: null, lastSuccessAt }
+  return { ...settings, passwordEnv, nextRunAt: row.enabled ? new Date(Date.now() + row.intervalMinutes * 60_000).toISOString() : null, lastSuccessAt }
+}
+
+function worldRunResponse({ id: _id, instanceId: _instanceId, ...row }: StoredWorldBackupRun) {
+  return row
+}
+
+function worldFailure(info: { request: Request }, error: string, status: number) {
+  return HttpResponse.json({ error }, { status })
+}
+
+function validWorldSettings(settings: WorldBackupSettings) {
+  if (!Number.isInteger(settings.storageId) || settings.storageId <= 0 || !Number.isInteger(settings.intervalMinutes)
+    || settings.intervalMinutes < 15 || settings.intervalMinutes > 43200 || !Number.isInteger(settings.keepLast)
+    || settings.keepLast < 0 || settings.keepLast > 1000 || !Number.isInteger(settings.revision) || settings.revision < 0) return false
+  if (!Array.isArray(settings.worldDirs) || !settings.worldDirs.length || settings.worldDirs.length + (settings.pluginDirs?.length ?? 0) > 128
+    || !/^JM_WORLD_BACKUP_[A-Z0-9_]{1,240}$/.test(settings.passwordEnv)) return false
+  const paths = new Set<string>()
+  for (const [dirs, plugin] of [[settings.worldDirs, false], [settings.pluginDirs ?? [], true]] as const) {
+    if (!Array.isArray(dirs)) return false
+    for (const dir of dirs) {
+      if (typeof dir !== 'string' || /[\p{Cc}\p{Cs}\\:*?\[\]]/u.test(dir)) return false
+      const parts = dir.split('/')
+      if (parts.some((s) => !s || s !== s.trim() || s === '.' || s === '..')) return false
+      if (plugin ? parts[0] !== 'plugins' || parts.length < 3 : parts[0].toLowerCase() === 'plugins') return false
+      const path = dir.toLowerCase()
+      if (paths.has(path)) return false
+      paths.add(path)
+    }
+  }
+  for (const path of paths) {
+    for (let i = path.indexOf('/'); i !== -1; i = path.indexOf('/', i + 1)) if (paths.has(path.slice(0, i))) return false
+  }
+  return true
+}
+
 export const handlers = [
+  domainRoute('get', '/instances/:id/world-backups/policy', (info) => {
+    const ctx = worldAccess(info)
+    if ('error' in ctx) return ctx.error
+    const row = worldPolicies.find((r) => r.id === ctx.instanceId)
+    return HttpResponse.json(row ? worldPolicyResponse(row, ctx.admin) : null)
+  }),
+  domainRoute('put', '/instances/:id/world-backups/policy', async (info) => {
+    const ctx = worldAccess(info, true)
+    if ('error' in ctx) return ctx.error
+    const input = await info.request.json().catch(() => null) as (WorldBackupSettings & { confirmRetention: boolean }) | null
+    if (!input || !validWorldSettings(input)) return worldFailure(info, 'INVALID_POLICY', 422)
+    const storage = backupStorages.get(input.storageId)
+    if (!storage || storage.type !== 's3') return worldFailure(info, 'INVALID_POLICY', 422)
+    const current = worldPolicies.find((r) => r.id === ctx.instanceId)
+    if ((current?.revision ?? 0) !== input.revision) return worldFailure(info, 'POLICY_CHANGED', 409)
+    const tighten = input.keepLast > 0 && (!current?.keepLast || input.keepLast < current.keepLast || current.storageId !== input.storageId)
+    if (tighten && input.confirmRetention !== true) return worldFailure(info, 'RETENTION_CONFIRM_REQUIRED', 422)
+    const { confirmRetention: _confirmed, ...settings } = input
+    const saved = current
+      ? worldPolicies.update(current.id, { ...settings, revision: current.revision + 1 })
+      : worldPolicies.insert({ id: ctx.instanceId, ...settings, revision: settings.revision + 1, lastSuccessAt: null })
+    return HttpResponse.json(worldPolicyResponse(saved!, true))
+  }),
+  domainRoute('post', '/instances/:id/world-backups/runs', (info) => {
+    const denied = requireAuth(info)
+    if (denied) return denied
+    const instanceId = Number(info.params.id)
+    const policy = worldPolicies.find((r) => r.id === instanceId)
+    const instance = db<InstanceInfo>('instances').get(instanceId)
+    if (!instance) return worldFailure(info, 'NOT_FOUND', 404)
+    if (instance.status !== 'STOPPED') return worldFailure(info, 'INSTANCE_NOT_STOPPED', 409)
+    if (!policy) return worldFailure(info, 'INVALID_POLICY', 422)
+    if (worldRuns.find((r) => r.instanceId === instanceId && (r.state === 'pending' || r.state === 'running'))) {
+      return worldFailure(info, 'BACKUP_IN_PROGRESS', 409)
+    }
+    const now = new Date().toISOString()
+    const runId = `world-run-${Date.now()}`
+    const taskId = `world-task-${Date.now()}`
+    const previous = worldRuns.list((r) => r.instanceId === instanceId && r.state === 'succeeded')
+    const totalBytes = 6 * 1024 * 1024 + previous.length * 48 * 1024
+    const addedBytes = previous.length ? 36 * 1024 : totalBytes
+    const snapshotId = crypto.randomUUID().replaceAll('-', '').padEnd(64, '0')
+    worldRuns.insert({
+      id: runId, runId, taskId, instanceId, revision: policy.revision, trigger: 'manual', state: 'succeeded',
+      snapshotId, fileCount: 142 + previous.length * 2, totalBytes, addedBytes,
+      retention: policy.keepLast > 0 ? 'succeeded' : 'skipped', errorCode: '', startedAt: now, finishedAt: now,
+    })
+    worldPolicies.update(policy.id, { lastSuccessAt: now })
+    worldRunLogs.insert({ id: `${runId}-1`, taskId, line: '已将核对后的文件纳入加密备份。', ts: now, seq: 1 })
+    db<Task>('tasks').insert({
+      id: Date.now(), taskId, nodeId: instance.nodeId, kind: 'world_backup', state: 'succeeded', progress: 100,
+      title: `世界备份 · ${instance.name}`, detail: '独立仓库', error: '', result: '', cancelRequested: false,
+      createdBy: 1, createdAt: now, updatedAt: now,
+    })
+    return HttpResponse.json({ taskId, runId }, { status: 202 })
+  }),
+  domainRoute('get', '/instances/:id/world-backups/runs', (info) => {
+    const denied = requireAuth(info)
+    if (denied) return denied
+    const instanceId = Number(info.params.id)
+    const url = new URL(info.request.url)
+    const page = Math.max(1, Number(url.searchParams.get('page') ?? 1) || 1)
+    const pageSize = Math.min(100, Math.max(1, Number(url.searchParams.get('pageSize') ?? 20) || 20))
+    const runs = worldRuns.list((r) => r.instanceId === instanceId).reverse().map(worldRunResponse)
+    return HttpResponse.json({ items: runs.slice((page - 1) * pageSize, page * pageSize), total: runs.length, page, pageSize })
+  }),
+  // 保留与通用归档互相独立的任务日志与详情路径，避免同名任务混用。
+  domainRoute('get', '/tasks/:taskId', (info) => {
+    const denied = requireAuth(info)
+    if (denied) return denied
+    const taskId = String(info.params.taskId)
+    const task = db<Task>('tasks').find((row) => row.taskId === taskId && row.kind === 'world_backup')
+    if (!task) return undefined
+    return HttpResponse.json({ task, logs: worldRunLogs.list((log) => log.taskId === taskId) })
+  }),
   // ---- 备份（056/057）----
   domainRoute('get', '/instances/:id/backups', (info) => {
     const denied = requireAuth(info)

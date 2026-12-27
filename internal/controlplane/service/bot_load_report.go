@@ -1,12 +1,9 @@
 package service
 
 import (
-	"encoding/csv"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"log/slog"
-	"strings"
+	"sort"
 	"time"
 
 	"gorm.io/gorm"
@@ -14,7 +11,9 @@ import (
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 )
 
-// BotLoadReportService 终态运行报告（partial）。
+const botLoadReportDisclaimer = "默认 verdict 只证明连接、命令发送、调度、已配置屏障与 Worker 健康达到阈值；bot.chat 成功仅表示 Bot Worker 调用 bot.chat 未同步抛错，不证明服务器接受、权限通过或产生预期业务效果；TPS/MSPT 和业务事件仅是附加观测。"
+
+// BotLoadReportService 终态运行报告。
 type BotLoadReportService struct {
 	db *gorm.DB
 }
@@ -24,23 +23,133 @@ func NewBotLoadReportService(db *gorm.DB) *BotLoadReportService {
 	return &BotLoadReportService{db: db}
 }
 
-// BotLoadReportJSON 最小 JSON 报告。
-type BotLoadReportJSON struct {
-	RunID          uint                   `json:"runId"`
-	RunUUID        string                 `json:"runUuid"`
-	SchemaVersion  int                    `json:"schemaVersion"`
-	RunState       string                 `json:"runState"`
-	Verdict        string                 `json:"verdict"`
-	MaxStableBots  *int                   `json:"maxStableBots,omitempty"`
-	FailureSummary map[string]int         `json:"failureSummary,omitempty"`
-	ReportSummary  string                 `json:"reportSummary,omitempty"`
-	GeneratedAt    time.Time              `json:"generatedAt"`
-	Disclaimer     string                 `json:"disclaimer"`
-	Capacity       *BotLoadCapacityReport `json:"capacity"`
+// BotLoadReportRun 是报告内嵌的 BotLoadRunV2 冻结快照。
+type BotLoadReportRun struct {
+	SchemaVersion        int                         `json:"schemaVersion"`
+	ID                   uint                        `json:"id"`
+	UUID                 string                      `json:"uuid"`
+	InstanceID           uint                        `json:"instanceId"`
+	InstanceName         string                      `json:"instanceName,omitempty"`
+	Name                 string                      `json:"name"`
+	NamePrefix           string                      `json:"namePrefix"`
+	Count                int                         `json:"count"`
+	Behavior             string                      `json:"behavior"`
+	Config               map[string]any              `json:"config"`
+	OrchestrationSummary map[string]any              `json:"orchestrationSummary,omitempty"`
+	Status               string                      `json:"status"`
+	Counts               BotStressSessionCounts      `json:"counts"`
+	Allocations          []BotLoadAllocation         `json:"allocations"`
+	Batches              []BotLoadBatchSummary       `json:"batches"`
+	StartedAt            *time.Time                  `json:"startedAt,omitempty"`
+	StoppedAt            *time.Time                  `json:"stoppedAt,omitempty"`
+	EndedAt              *time.Time                  `json:"endedAt,omitempty"`
+	CreatedAt            time.Time                   `json:"createdAt"`
+	UpdatedAt            time.Time                   `json:"updatedAt"`
+	TemplateID           *uint                       `json:"templateId,omitempty"`
+	TargetBots           int                         `json:"targetBots"`
+	RunState             string                      `json:"runState"`
+	Verdict              string                      `json:"verdict"`
+	VerdictReasons       []BotLoadVerdictReason      `json:"verdictReasons"`
+	CurrentStage         int                         `json:"currentStage"`
+	LoadProfile          json.RawMessage             `json:"loadProfile"`
+	Thresholds           json.RawMessage             `json:"thresholds"`
+	LoadCounts           map[string]int64            `json:"loadCounts"`
+	CommandCounts        map[string]map[string]int64 `json:"commandCounts"`
+	Barrier              map[string]int64            `json:"barrier"`
+	MaxStableBots        int                         `json:"maxStableBots"`
+	FailureSummary       map[string]int              `json:"failureSummary"`
+	CommandSchedule      json.RawMessage             `json:"commandSchedule,omitempty"`
+	Scenario             *ScenarioV2                 `json:"scenario,omitempty"`
+	OrchestrationYAML    string                      `json:"orchestrationYaml,omitempty"`
 }
 
-// BuildJSON 仅 schemaVersion=2 且终态可导出。
+// BotLoadStageReport 是报告中的阶段摘要。
+type BotLoadStageReport struct {
+	StageIndex     int                    `json:"stageIndex"`
+	TargetBots     int                    `json:"targetBots"`
+	State          string                 `json:"state"`
+	StartedAt      *time.Time             `json:"startedAt,omitempty"`
+	EndedAt        *time.Time             `json:"endedAt,omitempty"`
+	Verdict        string                 `json:"verdict"`
+	VerdictReasons []BotLoadVerdictReason `json:"verdictReasons"`
+}
+
+// BotLoadLatencySummary 是报告和指标共享的三类延迟摘要。
+type BotLoadLatencySummary struct {
+	ConnectP50Ms           *float64 `json:"connectP50Ms"`
+	ConnectP95Ms           *float64 `json:"connectP95Ms"`
+	ConnectP99Ms           *float64 `json:"connectP99Ms"`
+	ScheduleLagP50Ms       *float64 `json:"scheduleLagP50Ms"`
+	ScheduleLagP95Ms       *float64 `json:"scheduleLagP95Ms"`
+	ScheduleLagP99Ms       *float64 `json:"scheduleLagP99Ms"`
+	BarrierReleaseLagP50Ms *float64 `json:"barrierReleaseLagP50Ms"`
+	BarrierReleaseLagP95Ms *float64 `json:"barrierReleaseLagP95Ms"`
+	BarrierReleaseLagP99Ms *float64 `json:"barrierReleaseLagP99Ms"`
+}
+
+// BotLoadFailureReport 是失败摘要与明细。
+type BotLoadFailureReport struct {
+	Summary map[string]int       `json:"summary"`
+	Items   []BotLoadFailureView `json:"items"`
+}
+
+// BotLoadExecutorReport 是执行节点报告项。
+type BotLoadExecutorReport struct {
+	NodeID             uint     `json:"nodeId"`
+	NodeUUID           string   `json:"nodeUuid"`
+	Health             string   `json:"health"`
+	PeakActiveBots     int      `json:"peakActiveBots"`
+	PeakRssBytes       *int64   `json:"peakRssBytes,omitempty"`
+	PeakEventLoopP95Ms *float64 `json:"peakEventLoopP95Ms,omitempty"`
+}
+
+// BotLoadCommandReport 是单个命令的报告汇总。
+type BotLoadCommandReport struct {
+	Planned   int      `json:"planned"`
+	Sent      int      `json:"sent"`
+	Failed    int      `json:"failed"`
+	TimedOut  int      `json:"timedOut"`
+	Cancelled int      `json:"cancelled"`
+	LagP50Ms  *float64 `json:"lagP50Ms"`
+	LagP95Ms  *float64 `json:"lagP95Ms"`
+	LagP99Ms  *float64 `json:"lagP99Ms"`
+}
+
+// BotLoadBarrierReport 是单轮屏障的报告汇总。
+type BotLoadBarrierReport struct {
+	StageIndex      int      `json:"stageIndex"`
+	BarrierKey      string   `json:"barrierKey"`
+	Round           int      `json:"round"`
+	Expected        int      `json:"expected"`
+	Arrived         int      `json:"arrived"`
+	Released        int      `json:"released"`
+	TimedOut        int      `json:"timedOut"`
+	ReleaseLagP50Ms *float64 `json:"releaseLagP50Ms"`
+	ReleaseLagP95Ms *float64 `json:"releaseLagP95Ms"`
+	ReleaseLagP99Ms *float64 `json:"releaseLagP99Ms"`
+}
+
+// BotLoadReportJSON 对齐 BotLoadReport API 契约。
+type BotLoadReportJSON struct {
+	Run            BotLoadReportRun                `json:"run"`
+	Stages         []BotLoadStageReport            `json:"stages"`
+	VerdictReasons []BotLoadVerdictReason          `json:"verdictReasons"`
+	MaxStableBots  int                             `json:"maxStableBots"`
+	Latency        BotLoadLatencySummary           `json:"latency"`
+	Failures       BotLoadFailureReport            `json:"failures"`
+	Executors      []BotLoadExecutorReport         `json:"executors"`
+	Commands       map[string]BotLoadCommandReport `json:"commands"`
+	Barriers       map[string]BotLoadBarrierReport `json:"barriers"`
+	Legacy         map[string]any                  `json:"legacy,omitempty"`
+	Disclaimer     string                          `json:"disclaimer"`
+	Capacity       *BotLoadCapacityReport          `json:"capacity,omitempty"`
+}
+
+// BuildJSON 构建 schemaVersion=2 的终态冻结报告。
 func (s *BotLoadReportService) BuildJSON(sessionID uint) (*BotLoadReportJSON, error) {
+	if s == nil || s.db == nil {
+		return nil, errors.New("报告服务未初始化")
+	}
 	var sess model.BotStressSession
 	if err := s.db.First(&sess, sessionID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -48,85 +157,39 @@ func (s *BotLoadReportService) BuildJSON(sessionID uint) (*BotLoadReportJSON, er
 		}
 		return nil, err
 	}
-	if sess.SchemaVersion != 2 || sess.RunState == nil {
+	if sess.SchemaVersion != 2 || sess.RunState == nil || !IsTerminalRunState(*sess.RunState) {
 		return nil, ErrBotLoadReportNotReady
 	}
-	if !IsTerminalRunState(*sess.RunState) {
+	if sess.Verdict == nil || *sess.Verdict == model.BotLoadVerdictPending {
 		return nil, ErrBotLoadReportNotReady
 	}
-	var samples []model.BotLoadMetricSample
-	if err := s.db.Where("stress_session_id = ?", sessionID).Order("sampled_at ASC").Find(&samples).Error; err != nil {
-		return nil, err
+	switch *sess.Verdict {
+	case model.BotLoadVerdictPassed, model.BotLoadVerdictFailed, model.BotLoadVerdictAborted:
+	default:
+		return nil, ErrBotLoadReportNotReady
 	}
-	rep := &BotLoadReportJSON{
-		RunID: sess.ID, RunUUID: sess.UUID, SchemaVersion: sess.SchemaVersion,
-		RunState: string(*sess.RunState), GeneratedAt: time.Now().UTC(),
-		Disclaimer: "命令发送成功仅表示 bot.chat 未同步抛错，不证明服务器接受或业务效果。",
-	}
-	rep.Capacity = buildBotLoadCapacityReport(sess, samples)
-	if sess.Verdict != nil {
-		rep.Verdict = string(*sess.Verdict)
-	}
-	rep.MaxStableBots = sess.MaxStableBots
-	if sess.ReportSummary != "" {
-		rep.ReportSummary = sess.ReportSummary
-	}
-	if sess.FailureSummary != "" {
-		if err := json.Unmarshal([]byte(sess.FailureSummary), &rep.FailureSummary); err != nil {
-			slog.Warn("解析 Bot 负载失败摘要失败", "sessionId", sessionID, "error", err)
-		}
-	}
-	return rep, nil
+	return s.buildReport(&sess)
 }
 
-// BuildCSV 导出一行摘要 CSV（UTF-8 BOM）。
+// BuildCSV 导出 BotLoadReport CSV（UTF-8 BOM、CRLF、固定 30 列表头）。
 func (s *BotLoadReportService) BuildCSV(sessionID uint) ([]byte, error) {
 	rep, err := s.BuildJSON(sessionID)
 	if err != nil {
 		return nil, err
 	}
-	var b strings.Builder
-	b.WriteString("\ufeff")
-	w := csv.NewWriter(&b)
-	if err := w.Write([]string{"runId", "runUuid", "runState", "verdict", "maxStableBots", "generatedAt", "capacityPeakBots", "capacityClaimedAs500", "capacityTargetProcessRssBytes", "capacityRecommendedTargetProcessRssBytes", "capacityTargetHostMemoryWithinReserve"}); err != nil {
-		return nil, fmt.Errorf("写入 Bot 负载报告 CSV 表头失败: %w", err)
-	}
-	maxStable := ""
-	if rep.MaxStableBots != nil {
-		maxStable = fmt.Sprintf("%d", *rep.MaxStableBots)
-	}
-	capacity := rep.Capacity
-	if err := w.Write([]string{
-		fmt.Sprintf("%d", rep.RunID), rep.RunUUID, rep.RunState, rep.Verdict,
-		maxStable, rep.GeneratedAt.Format(time.RFC3339), capacityCSVInt(capacity.TestedScale.PeakBots), fmt.Sprintf("%t", capacity.TestedScale.ClaimedAs500),
-		capacityCSVInt64(capacity.MeasuredPeak.TargetProcessRssBytes.Value), capacityCSVInt64(capacity.Recommended.TargetProcessRssBytes), capacityCSVBool(capacity.TargetHostMemory.WithinReserve),
-	}); err != nil {
-		return nil, fmt.Errorf("写入 Bot 负载报告 CSV 数据失败: %w", err)
-	}
-	w.Flush()
-	if err := w.Error(); err != nil {
-		return nil, err
-	}
-	return []byte(b.String()), nil
+	return BuildBotLoadReportCSV(rep)
 }
 
-func capacityCSVInt(value *int) string {
-	if value == nil {
-		return ""
-	}
-	return fmt.Sprintf("%d", *value)
+// BuildBotLoadReportCSV 使用已冻结的报告对象生成确定性 CSV。
+func BuildBotLoadReportCSV(rep *BotLoadReportJSON) ([]byte, error) {
+	return renderBotLoadReportCSV(rep)
 }
 
-func capacityCSVInt64(value *int64) string {
-	if value == nil {
-		return ""
-	}
-	return fmt.Sprintf("%d", *value)
-}
-
-func capacityCSVBool(value *bool) string {
-	if value == nil {
-		return ""
-	}
-	return fmt.Sprintf("%t", *value)
+// sortedReportReasons 返回按 key 稳定排序的副本。
+func sortedReportReasons(source []BotLoadVerdictReason) []BotLoadVerdictReason {
+	out := append([]BotLoadVerdictReason(nil), source...)
+	sort.SliceStable(out, func(i, j int) bool {
+		return string(out[i].Key) < string(out[j].Key)
+	})
+	return out
 }

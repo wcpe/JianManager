@@ -28,7 +28,7 @@ func TestHeartbeat_DeliversDirectProbeTimeouts(t *testing.T) {
 	h.SetDirectProbeTimeoutResolver(stubDirectProbeTimeouts{slp: 1500 * time.Millisecond, query: 2 * time.Second})
 	node := seedHeartbeatNode(t, db, model.NodeStatusOffline, time.Now().Add(-time.Minute))
 
-	stream := newHeartbeatTestStream(ctxWithHeartbeatSecret("node-secret-ok"),
+	stream := newHeartbeatTestStream(ctxWithHeartbeatIdentity(node),
 		&workerpb.HeartbeatRequest{NodeUuid: node.UUID})
 
 	err := h.Heartbeat(stream)
@@ -43,7 +43,7 @@ func TestHeartbeat_NoDirectProbeTimeouts_WhenUnset(t *testing.T) {
 	h, db := newHeartbeatHandler(t)
 	node := seedHeartbeatNode(t, db, model.NodeStatusOffline, time.Now().Add(-time.Minute))
 
-	stream := newHeartbeatTestStream(ctxWithHeartbeatSecret("node-secret-ok"),
+	stream := newHeartbeatTestStream(ctxWithHeartbeatIdentity(node),
 		&workerpb.HeartbeatRequest{NodeUuid: node.UUID})
 
 	err := h.Heartbeat(stream)

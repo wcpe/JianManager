@@ -187,14 +187,8 @@ func (s *Server) appendBotActionJournalLocked(event *bot.BotWorkerEvent, current
 	if event == nil || event.Evt != "action-event" || event.Action == nil {
 		return
 	}
-	eventGeneration := event.WorkerEpochGeneration
-	if eventGeneration == 0 {
-		eventGeneration = currentGeneration
-	}
-	if currentGeneration > 0 && eventGeneration > 0 && eventGeneration != currentGeneration {
-		return
-	}
-	s.alignBotActionJournalGenerationLocked(eventGeneration)
+	// 来源分片已在分发入口校验。日志随整组订阅换代，保留事件自身的分片代次。
+	s.alignBotActionJournalGenerationLocked(currentGeneration)
 	identity := botActionJournalIdentity(event.Action)
 	phase := classifyBotActionJournalPhase(event.Action)
 	if !s.prepareBotActionJournalIdentityLocked(identity, phase) {
@@ -367,6 +361,9 @@ type botBatchCacheEntry struct {
 }
 
 type botFleetOwnership struct {
+	assignmentGeneration  int64
+	configHash            string
+	shardIndex            int
 	workerEpoch           string
 	workerEpochGeneration int64
 }
@@ -375,8 +372,7 @@ type botBatchDispatchPlan struct {
 	results       []*workerpb.ApplyBotBatchItemResult
 	createConfigs []bot.BotConfig
 	createIndexes []int
-	stopIDs       []string
-	stopIndexes   []int
+	stopGroups    map[int64][]int
 }
 
 var botRequestSequence atomic.Uint64
@@ -389,7 +385,7 @@ func (s *Server) GetBotCapacity(ctx context.Context, _ *workerpb.GetBotCapacityR
 	return populateWorkerProcessRSS(ctx, capacityToProto(s.botFleet.CapacitySnapshot())), nil
 }
 
-// ApplyBotBatch 幂等应用最多 50 个 assignment，并仅把 Node 明确回执计为 accepted。
+// ApplyBotBatch 幂等应用最多 50 个 assignment，并仅把 mcbot 明确回执计为 accepted。
 func (s *Server) ApplyBotBatch(ctx context.Context, req *workerpb.ApplyBotBatchRequest) (*workerpb.ApplyBotBatchResponse, error) {
 	if err := validateBotBatchRequest(req); err != nil {
 		return nil, err
@@ -437,7 +433,7 @@ func (s *Server) applyBotBatchOnce(ctx context.Context, req *workerpb.ApplyBotBa
 		return nil, status.Errorf(codes.FailedPrecondition, "Bot 容量世代已变化: expected=%d actual=%d", req.ExpectedCapacityGeneration, capacity.CapacityGeneration)
 	}
 
-	plan := planBotBatch(req.Assignments, capacity, s.botFleet.FleetSnapshot(""))
+	plan := planBotBatch(req.Assignments, capacity, s.botFleet.FleetSnapshot(""), s.botOwnership)
 	s.dispatchBotCreates(ctx, req, &plan)
 	s.dispatchBotStops(ctx, req, &plan)
 	currentCapacity := s.botFleet.CapacitySnapshot()
@@ -450,7 +446,7 @@ func (s *Server) applyBotBatchOnce(ctx context.Context, req *workerpb.ApplyBotBa
 	}, nil
 }
 
-// GetBotFleetSnapshot 返回 Node 当前完整快照，供 CP 建立流基线。
+// GetBotFleetSnapshot 返回节点当前完整快照，供 CP 建立流基线。
 func (s *Server) GetBotFleetSnapshot(ctx context.Context, req *workerpb.GetBotFleetSnapshotRequest) (*workerpb.GetBotFleetSnapshotResponse, error) {
 	if err := s.prepareBotFleet(ctx); err != nil {
 		return nil, status.Error(codes.Unavailable, err.Error())
@@ -580,7 +576,7 @@ func (s *Server) beginBotBatch(ctx context.Context, key, payloadHash string, cap
 	}
 	s.cleanupBotBatchCacheLocked(time.Now())
 	if entry, ok := s.botBatchResults[key]; ok {
-		if entry.workerEpoch != capacity.WorkerEpoch || entry.workerEpochGeneration != capacity.WorkerEpochGeneration {
+		if !botBatchEntryMatchesCapacity(entry, capacity) {
 			delete(s.botBatchResults, key)
 		} else {
 			if entry.payloadHash != payloadHash {
@@ -602,7 +598,7 @@ func (s *Server) beginBotBatch(ctx context.Context, key, payloadHash string, cap
 	}
 	entry := &botBatchCacheEntry{
 		payloadHash: payloadHash, workerEpoch: capacity.WorkerEpoch,
-		workerEpochGeneration: capacity.WorkerEpochGeneration, createdAt: time.Now(), done: make(chan struct{}),
+		workerEpochGeneration: botFleetGeneration(capacity), createdAt: time.Now(), done: make(chan struct{}),
 	}
 	s.botBatchResults[key] = entry
 	s.botBatchMu.Unlock()
@@ -639,18 +635,33 @@ func stableBotBatchResponse(response *workerpb.ApplyBotBatchResponse) bool {
 }
 
 func botBatchEntryMatchesCapacity(entry *botBatchCacheEntry, capacity bot.BotCapacitySnapshot) bool {
-	return entry.workerEpoch == capacity.WorkerEpoch && entry.workerEpochGeneration == capacity.WorkerEpochGeneration
+	return entry.workerEpoch == capacity.WorkerEpoch && entry.workerEpochGeneration == botFleetGeneration(capacity)
 }
 
-func sameBotWorkerEpoch(left, right bot.BotCapacitySnapshot) bool {
-	return left.WorkerEpoch == right.WorkerEpoch && left.WorkerEpochGeneration == right.WorkerEpochGeneration
+// botFleetGeneration 仅用于本机缓存和订阅。任一片重启都换代，节点对外容量仍上报最大代次。
+func botFleetGeneration(capacity bot.BotCapacitySnapshot) int64 {
+	if len(capacity.ShardEpochs) == 0 {
+		return capacity.WorkerEpochGeneration
+	}
+	var generation int64
+	for _, shard := range capacity.ShardEpochs {
+		generation += shard.Generation
+	}
+	return generation
+}
+
+func botShardEpoch(capacity bot.BotCapacitySnapshot, index int) (bot.ShardEpoch, bool) {
+	if len(capacity.ShardEpochs) == 0 {
+		return bot.ShardEpoch{Epoch: capacity.WorkerEpoch, Generation: capacity.WorkerEpochGeneration}, index == 0
+	}
+	if index < 0 || index >= len(capacity.ShardEpochs) {
+		return bot.ShardEpoch{}, false
+	}
+	return capacity.ShardEpochs[index], true
 }
 
 func (s *Server) updateBotOwnershipLocked(assignments []*workerpb.BotAssignment, results []*workerpb.ApplyBotBatchItemResult, started, current bot.BotCapacitySnapshot) {
-	if !sameBotWorkerEpoch(started, current) {
-		s.pruneBotOwnershipLocked(current)
-		return
-	}
+	s.pruneBotOwnershipLocked(current)
 	if s.botOwnership == nil {
 		s.botOwnership = make(map[string]botFleetOwnership)
 	}
@@ -660,8 +671,21 @@ func (s *Server) updateBotOwnershipLocked(assignments []*workerpb.BotAssignment,
 		}
 		result := results[index]
 		if assignment.DesiredState == "running" && result.Accepted {
-			s.botOwnership[assignment.BotUuid] = botFleetOwnership{
-				workerEpoch: current.WorkerEpoch, workerEpochGeneration: current.WorkerEpochGeneration,
+			index := 0
+			if sharded, ok := s.botFleet.(interface{ BotShardIndex(string) (int, bool) }); ok {
+				var found bool
+				index, found = sharded.BotShardIndex(assignment.BotUuid)
+				if !found {
+					continue
+				}
+			}
+			before, existed := botShardEpoch(started, index)
+			after, present := botShardEpoch(current, index)
+			if existed && present && before == after {
+				s.botOwnership[assignment.BotUuid] = botFleetOwnership{
+					assignmentGeneration: assignment.Generation, configHash: assignment.ConfigHash,
+					shardIndex: index, workerEpoch: after.Epoch, workerEpochGeneration: after.Generation,
+				}
 			}
 		}
 		if assignment.DesiredState == "stopped" && (result.Accepted || result.ErrorCode == "already_stopped") {
@@ -672,7 +696,8 @@ func (s *Server) updateBotOwnershipLocked(assignments []*workerpb.BotAssignment,
 
 func (s *Server) pruneBotOwnershipLocked(capacity bot.BotCapacitySnapshot) {
 	for botID, ownership := range s.botOwnership {
-		if ownership.workerEpoch != capacity.WorkerEpoch || ownership.workerEpochGeneration != capacity.WorkerEpochGeneration {
+		epoch, ok := botShardEpoch(capacity, ownership.shardIndex)
+		if !ok || ownership.workerEpoch != epoch.Epoch || ownership.workerEpochGeneration != epoch.Generation {
 			delete(s.botOwnership, botID)
 		}
 	}
@@ -688,18 +713,18 @@ func (s *Server) isFleetOwnedBotLocked(botID string) bool {
 	return owned
 }
 
-func (s *Server) clearBotOwnership(epoch string, generation int64) {
+func (s *Server) clearBotOwnership(exit *bot.BotWorkerEvent) {
 	s.botOwnershipMu.Lock()
 	defer s.botOwnershipMu.Unlock()
-	if epoch == "" && generation == 0 {
+	if exit == nil {
 		clear(s.botOwnership)
 		return
 	}
 	for botID, ownership := range s.botOwnership {
-		if epoch != "" && ownership.workerEpoch != epoch {
+		if ownership.shardIndex != exit.ShardIndex || exit.WorkerEpoch != "" && ownership.workerEpoch != exit.WorkerEpoch {
 			continue
 		}
-		if generation != 0 && ownership.workerEpochGeneration != generation {
+		if exit.WorkerEpochGeneration != 0 && ownership.workerEpochGeneration != exit.WorkerEpochGeneration {
 			continue
 		}
 		delete(s.botOwnership, botID)
@@ -812,15 +837,24 @@ func assignmentBotID(assignment *workerpb.BotAssignment) string {
 	return assignment.BotUuid
 }
 
-func planBotBatch(assignments []*workerpb.BotAssignment, capacity bot.BotCapacitySnapshot, states []bot.BotState) botBatchDispatchPlan {
-	plan := botBatchDispatchPlan{results: make([]*workerpb.ApplyBotBatchItemResult, len(assignments))}
+func planBotBatch(assignments []*workerpb.BotAssignment, capacity bot.BotCapacitySnapshot, states []bot.BotState, ownership map[string]botFleetOwnership) botBatchDispatchPlan {
+	plan := botBatchDispatchPlan{results: make([]*workerpb.ApplyBotBatchItemResult, len(assignments)), stopGroups: make(map[int64][]int)}
 	existing := make(map[string]bot.BotState, len(states))
 	for _, state := range states {
 		existing[state.ID] = state
 	}
-	remaining := capacity.MaxBots - capacity.ActiveBots
+	remaining := capacity.MaxBots - capacity.ActiveBots - capacity.ConnectingBots
 	seen := make(map[string]struct{}, len(assignments))
 	for index, assignment := range assignments {
+		// 创建回执可能先于第一条状态事件，已准入的 Bot 必须等子进程确认停止。
+		if assignment.GetDesiredState() == "stopped" {
+			id := assignment.BotUuid
+			if _, observed := existing[id]; !observed {
+				if owner, ok := ownership[id]; ok {
+					existing[id] = bot.BotState{ID: id, Generation: owner.assignmentGeneration, ConfigHash: owner.configHash}
+				}
+			}
+		}
 		remaining = planBotAssignment(&plan, index, assignment, existing, seen, capacity, remaining)
 	}
 	return plan
@@ -868,8 +902,7 @@ func planBotStop(plan *botBatchDispatchPlan, index int, assignment *workerpb.Bot
 		}
 		return remaining
 	}
-	plan.stopIndexes = append(plan.stopIndexes, index)
-	plan.stopIDs = append(plan.stopIDs, assignment.BotUuid)
+	plan.stopGroups[assignment.Generation] = append(plan.stopGroups[assignment.Generation], index)
 	return remaining + 1
 }
 
@@ -899,11 +932,15 @@ func (s *Server) dispatchBotCreates(ctx context.Context, req *workerpb.ApplyBotB
 }
 
 func (s *Server) dispatchBotStops(ctx context.Context, req *workerpb.ApplyBotBatchRequest, plan *botBatchDispatchPlan) {
-	if len(plan.stopIDs) == 0 {
-		return
+	// 停止协议每次只能携带一个代次，不能用其他 Bot 的代次覆盖本项。
+	for generation, indexes := range plan.stopGroups {
+		ids := make([]string, len(indexes))
+		for i, index := range indexes {
+			ids[i] = req.Assignments[index].BotUuid
+		}
+		event, err := s.botFleet.StopBotBatch(ctx, nextBotRequestID("stop"), ids, generation, "desired_state=stopped")
+		mergeBotDispatchResults(plan.results, indexes, ids, event, err)
 	}
-	event, err := s.botFleet.StopBotBatch(ctx, nextBotRequestID("stop"), plan.stopIDs, maxAssignmentGeneration(req.Assignments), "desired_state=stopped")
-	mergeBotDispatchResults(plan.results, plan.stopIndexes, plan.stopIDs, event, err)
 }
 
 func mergeBotDispatchResults(results []*workerpb.ApplyBotBatchItemResult, indexes []int, botIDs []string, event *bot.BotWorkerEvent, err error) {
@@ -934,9 +971,11 @@ func botConfigFromAssignment(assignment *workerpb.BotAssignment) bot.BotConfig {
 	return bot.BotConfig{
 		ID: assignment.BotUuid, Name: assignment.Name, Host: assignment.Host, Port: int(assignment.Port),
 		Username: assignment.Username, Version: assignment.Version, Auth: assignment.Auth,
+		Target:    assignment.Target,
 		SessionID: assignment.SessionUuid, Generation: assignment.Generation, ConfigHash: assignment.ConfigHash,
 		CohortKey: assignment.CohortKey, Scenario: json.RawMessage(assignment.ScenarioJson), ResumeStepID: assignment.ResumeStepId,
 		ConnectNotBefore: assignment.ConnectNotBeforeUnixMs, CorrelationSeed: assignment.CorrelationSeed,
+		DisablePhysics: assignment.DisablePhysics,
 	}
 }
 
@@ -945,6 +984,14 @@ func botItemResultToProto(result bot.BotItemResult) *workerpb.ApplyBotBatchItemR
 	switch {
 	case result.Accepted:
 		statusValue = botBatchStatusAccepted
+	case result.Status == "already-stopped":
+		return &workerpb.ApplyBotBatchItemResult{
+			BotUuid: result.BotID, Accepted: true, Skipped: true, Status: botBatchStatusAccepted, ErrorCode: "already_stopped",
+		}
+	case result.ErrorCode == "GRPC_TRANSPORT" || result.ErrorCode == "shard_error":
+		statusValue = botBatchStatusUnavailable
+	case result.ErrorCode == "CAPACITY_FULL" || result.ErrorCode == botBatchStatusCapacity:
+		statusValue = botBatchStatusCapacity
 	case statusValue == "" && result.Skipped:
 		statusValue = botBatchStatusConflict
 	case statusValue == "":
@@ -982,16 +1029,6 @@ func unavailableBotBatchResponse(req *workerpb.ApplyBotBatchRequest, err error) 
 		results = append(results, unavailableBotResult(botID, err.Error()))
 	}
 	return &workerpb.ApplyBotBatchResponse{BatchId: req.BatchId, IdempotencyKey: req.IdempotencyKey, Results: results}
-}
-
-func maxAssignmentGeneration(assignments []*workerpb.BotAssignment) int64 {
-	var generation int64
-	for _, assignment := range assignments {
-		if assignment != nil && assignment.Generation > generation {
-			generation = assignment.Generation
-		}
-	}
-	return generation
 }
 
 func capacityToProto(snapshot bot.BotCapacitySnapshot) *workerpb.GetBotCapacityResponse {
@@ -1072,7 +1109,7 @@ func botWorkerEventToFleetProto(event *bot.BotWorkerEvent, sessionID string) []*
 		return []*workerpb.BotFleetEvent{{Event: &workerpb.BotFleetEvent_ActionEvent{ActionEvent: actionEventToProto(event.Action)}}}
 	}
 	// 终态事件的实际来源有两条（必须都认）：
-	//   1. Bot Worker（TS）把字段**扁平**写在顶层：runUuid/botUuid/status/actionRunId…；
+	//   1. gRPC 适配器把字段**扁平**写在顶层：runUuid/botUuid/status/actionRunId…；
 	//   2. 旧路径/手工构造把同一批字段塞在 data 里。
 	// 此前只认 `len(event.Data) > 0`，扁平形态直接返回 0 个事件——命令终态在 Fleet 侧彻底丢失，
 	// 而单元测试用「手工 Data fixture」把这条路径盖住了（review 实证）。
@@ -1101,9 +1138,7 @@ func botWorkerEventToFleetProto(event *bot.BotWorkerEvent, sessionID string) []*
 
 // isCommandScheduleResultEvent 判定 command-schedule-result 是否携带可用的终态载荷。
 //
-// TS 侧（apps/bot-worker/src/scheduler/command-schedule.ts emitResult）把字段直接平铺在
-// 事件对象顶层，Go 的 BotWorkerEvent 没有这些同名字段，解码后 Data 为空——
-// 只按 Data 判定就等于把整类事件丢掉。
+// 不能只判断 Data：gRPC 适配器把字段直接放在事件顶层。
 func isCommandScheduleResultEvent(event *bot.BotWorkerEvent) bool {
 	if len(event.Data) > 0 {
 		return true
@@ -1114,7 +1149,7 @@ func isCommandScheduleResultEvent(event *bot.BotWorkerEvent) bool {
 // commandScheduleResultFromEvent 把 Bot Worker command-schedule-result 映射为既有 BotActionEvent。
 //
 // 载荷两种形态都要支持：
-//   - 扁平顶层（TS Bot Worker 实际输出）：见 bot.CommandScheduleResultPayload 的 flat 字段；
+//   - 扁平顶层（gRPC 适配器输出）：见 bot.CommandScheduleResultPayload 的 flat 字段；
 //   - data 内嵌（历史/手工构造）：优先扁平，扁平不完整时回退 data。
 func commandScheduleResultFromEvent(event *bot.BotWorkerEvent) (*workerpb.BotActionEvent, error) {
 	payload := commandSchedulePayloadOf(event)

@@ -6,7 +6,6 @@ import { useAuthStore } from '@/stores/auth'
 import { usePermissionsStore } from '@/stores/permissions'
 import { isPlatformAdmin } from '@/lib/shared/roles'
 import { ROUTE_CHUNKS } from '@/lib/shared/route-chunks'
-import { parseHomeModeParam, resolveHomeMode } from '@/lib/shared/home-mode'
 import WorkspaceEmpty from '@/components/views/console/WorkspaceEmpty'
 
 /** 
@@ -30,13 +29,18 @@ function RedirectKeepQuery({ to }: { to: string }) {
  * 「hover 预取过的 chunk」与「点下去要等的 chunk」是同一个（否则预取会静默失效）。
  */
 const OverviewPage = lazy(ROUTE_CHUNKS['/'])
-const AssistantHomePage = lazy(ROUTE_CHUNKS['/assistant-home'])
+const AssistantHomePage = lazy(ROUTE_CHUNKS['/assistant'])
 const MonitoringPage = lazy(ROUTE_CHUNKS['/monitor'])
 const NodesPage = lazy(ROUTE_CHUNKS['/nodes'])
 const InstancesPage = lazy(ROUTE_CHUNKS['/instances'])
 const InstanceDetailPage = lazy(ROUTE_CHUNKS['/instances/:id'])
 const InstanceFilesPage = lazy(ROUTE_CHUNKS['/instances/:id/files'])
+const InstanceTrashPage = lazy(ROUTE_CHUNKS['/instances/:id/files/trash'])
 const InstanceWizardPage = lazy(ROUTE_CHUNKS['/instances/new'])
+const GitHubSourcePage = lazy(ROUTE_CHUNKS['/gitops/source'])
+const GitOpsWorkspacePage = lazy(ROUTE_CHUNKS['/gitops/workspaces'])
+const GitOpsImportPage = lazy(ROUTE_CHUNKS['/gitops/imports'])
+const GitOpsDeliveriesPage = lazy(ROUTE_CHUNKS['/gitops/deliveries'])
 const ConfigBaselinesPage = lazy(ROUTE_CHUNKS['/config-baselines'])
 const ConfigFilesPage = lazy(ROUTE_CHUNKS['/config-files'])
 const ConfigFileDetailPage = lazy(ROUTE_CHUNKS['/config-files/:id'])
@@ -59,6 +63,7 @@ const BotLoadSessionPage = lazy(ROUTE_CHUNKS['/bots/sessions/:id'])
 const AuditPage = lazy(ROUTE_CHUNKS['/audit'])
 const TemplatesPage = lazy(ROUTE_CHUNKS['/templates'])
 const RuntimeAssetsPage = lazy(ROUTE_CHUNKS['/runtime-assets'])
+const ArtifactCatalogPage = lazy(ROUTE_CHUNKS['/runtime-assets/versions'])
 const AlertsPage = lazy(ROUTE_CHUNKS['/alerts'])
 const SettingsPage = lazy(ROUTE_CHUNKS['/settings'])
 const AssistantSettingsPage = lazy(ROUTE_CHUNKS['/settings/ai'])
@@ -131,23 +136,6 @@ function RequirePermissions({ nodes, children }: { nodes: string[]; children: Re
  * 跨实例超级工作台走 `/super`，全幅渲染（自带左侧实例库 + 画布，无统一内边距）。
  * 工作区导播台走 `/director`，同为全幅（场景舞台 + 缩略图条，多预设预热瞬切）。
  */
-/** 
- * 首页模式选择器（§4.1）。
- *
- * 优先级：**显式 `?home=` 参数 > 记忆的模式 > 默认（AI 首页）**。
- *
- * - 显式参数只对本次渲染生效，**不写记忆**：用户从文档/告警点一条 `?home=classic` 深链进来，
- *   不该因此永久改变他下次打开首页的模式。
- * - 记忆在**render 期同步读取**（`resolveHomeMode` 内部直接读 localStorage），
- *   不能放进 effect：先按默认渲染再切成记忆值会让首帧闪回，而且两棵树的 chunk 都会被拉下来。
- * - 两棵树仍由路由层二选一，互不嵌套（查询随分支挂载的前提）。
- */
-function HomeRoute() {
-  const location = useLocation()
-  const param = parseHomeModeParam(new URLSearchParams(location.search).get('home'))
-  const mode = resolveHomeMode(param)
-  return mode === 'classic' ? <OverviewPage /> : <AssistantHomePage />
-}
 
 export default function Workspace() {
   const { t } = useTranslation()
@@ -176,7 +164,7 @@ export default function Workspace() {
   const isNodesRoute = /^\/nodes\/?$/.test(location.pathname)
   const isLogsRoute = location.pathname === '/logs'
   const isFixedViewportRoute =
-    isInstanceRoute || isInstanceListRoute || isPermissionsRoute || isNodesRoute || isLogsRoute
+    isInstanceListRoute || isPermissionsRoute || isNodesRoute || isLogsRoute
   // 路由过渡容器 key 仅按 pathname——同页仅 query 变化（如发布向导 ?step= 步骤切换、列表筛选、
   // tab 切换）不得 remount 路由子树，否则会清空页内本地状态（如发布向导本地暂存的 drafts）。
   // 页面级切换（pathname 变）仍会换 key 重放进场动画。
@@ -204,9 +192,8 @@ export default function Workspace() {
   }
 
   return (
-    // 实例路由走视口自适应骨架：外层不滚动，滚动收口到页内卡片；
-    // 顶栏与 Tab 栏因此常驻可见，底部不再随屏幕变大而留白。其他路由保持整页滚动不变。
-    // 两条骨架分支的外边距必须同值（曾为 p-3 / p-3 sm:p-5 lg:p-6，固定视口页因此紧一档）。
+    // 列表、权限、节点与日志路由走固定视口骨架；实例详情恢复自然高度整页滚动，
+    // 卡片型页签内部自行收口滚动，长横幅不会被视口骨架压缩。两条骨架分支的外边距必须同值。
     <div
       className={
         isFixedViewportRoute
@@ -233,14 +220,18 @@ export default function Workspace() {
           }
         >
           <Routes>
-            {/* 首页模式（§9.1）：`?home=classic` 走经典仪表盘，否则默认 AI 首页。
-                刻意在**路由层**二选一而不是页内条件渲染：后者会让两套查询同时存活，
-                与「只挂载当前模式的数据查询」直接冲突。
-                深链 `/?home=classic` 刷新仍落经典模式（查询参数由路由保证，不存内存态）。 */}
-            <Route index element={<HomeRoute />} />
+            {/* 首页：平台总览面板（仪表盘 + 聚合卡 + 趋势图 + 实例表）。
+                AI 助手已移至独立路由 /assistant，本路径不再有模式分支。 */}
+            <Route index element={<OverviewPage />} />
             <Route path="monitor" element={<MonitoringPage />} />
             <Route path="nodes" element={<NodesPage />} />
             <Route path="instances" element={<InstancesPage />} />
+            {/* 配置源页等待有效管理员身份后才挂载查询，直达时可显示权限不足原因。 */}
+            <Route path="gitops/source" element={<GitHubSourcePage />} />
+            <Route path="gitops/workspaces" element={<GitOpsWorkspacePage />} />
+            <Route path="gitops/imports" element={<GitOpsImportPage />} />
+            <Route path="gitops/deliveries" element={<GitOpsDeliveriesPage />} />
+            <Route path="gitops/deliveries/:id" element={<GitOpsDeliveriesPage />} />
             {/* 配置基线：集群级配置模板下发/漂移检测/一键收敛。 */}
             <Route path="config-baselines" element={<ConfigBaselinesPage />} />
             {/* 分层配置：配置文件列表 → 层版本编辑 + 有效值预览。
@@ -264,6 +255,7 @@ export default function Workspace() {
             <Route path="instances/new" element={<InstanceWizardPage />} />
             <Route path="instances/:id" element={<InstanceDetailPage />} />
             {/*文件深链（浏览器新标签）；不并入 instances-console 热缓存 key */}
+            <Route path="instances/:id/files/trash" element={<InstanceTrashPage />} />
             <Route path="instances/:id/files" element={<InstanceFilesPage />} />
             <Route path="networks" element={<NetworksPage />} />
             <Route path="networks/topology" element={<NetworksPage />} />
@@ -278,6 +270,7 @@ export default function Workspace() {
             <Route path="groups" element={<GroupsPage />} />
             <Route path="templates" element={<TemplatesPage />} />
             <Route path="runtime-assets" element={<RuntimeAssetsPage />} />
+            <Route path="runtime-assets/versions" element={<RequirePlatformAdmin><ArtifactCatalogPage /></RequirePlatformAdmin>} />
             <Route path="schedules" element={<SchedulesPage />} />
             <Route path="backups" element={<BackupsPage />} />
             <Route path="backup-storages" element={<BackupStoragesPage />} />
@@ -317,6 +310,9 @@ export default function Workspace() {
                 </RequirePlatformAdmin>
               }
             />
+            {/* AI 助手独立页：对话 + 建议问题 + 运维摘要卡。
+                不包守卫：与原首页一致，所有登录用户可见，页内按权限裁剪摘要。 */}
+            <Route path="assistant" element={<AssistantHomePage />} />
             {/* 对话历史（543）：检索 + 编辑 + 回退。
                 不包 RequirePlatformAdmin：历史是**每个用户自己的**会话内容，
                 判据是会话归属（后端已按 owner 过滤），不需要管理员权限。 */}
@@ -324,8 +320,7 @@ export default function Workspace() {
             <Route path="database" element={<RequirePlatformAdmin><DatabasePage /></RequirePlatformAdmin>} />
             <Route path="system-update" element={<RequirePlatformAdmin><SystemUpdatePage /></RequirePlatformAdmin>} />
             <Route path="agent-tokens" element={<RequirePlatformAdmin><AgentTokensPage /></RequirePlatformAdmin>} />
-            {/* 平台审批中心：读写分权由后端 approval.read / approval.decide 把关，
-                路由侧只要求登录；无读权限时后端 403，页面呈现为空并透出错误。 */}
+            {/* 登录后可查本人申请，审批队列和决策由后端分别鉴权。 */}
             <Route path="approvals" element={<ApprovalsPage />} />
             <Route path="mcp-activity" element={<RequirePlatformAdmin><McpActivityPage /></RequirePlatformAdmin>} />
             {/* 端点无状态化后会话维度视图已无数据源，旧链接重定向到按 Token 聚合的活动视图。 */}

@@ -7,7 +7,7 @@ import api from '@/api/client'
 
 // 业务动作契约已回迁应用侧（受控视图与业务页面共用）；此处原样再导出，调用点无需改动。
 // 本地绑定供本文件的函数签名使用。
-import type { BusinessManifest, BusinessResult, BusinessWriteOptions } from '@/lib/console/business'
+import type { BusinessAction, BusinessManifest, BusinessResult, BusinessWriteOptions } from '@/lib/console/business'
 export type { BusinessAction, BusinessManifest, BusinessResult, BusinessWriteOptions } from '@/lib/console/business'
 
 /** 
@@ -20,6 +20,42 @@ export async function fetchBusinessManifest(
   const { data } = await api.get<BusinessResult<BusinessManifest>>(
     `/instances/${instanceId}/business/manifest`,
   )
+  // ServerProbe 的 JBIS manifest 使用 `name`、`risk`、`inputSchema` 字段，
+  // 控制台内部契约使用 `action`、`readOnly`、`args`。统一在 API 边界归一化，
+  // 避免业务页显示空动作名，也避免把只读动作误当成写动作。
+  if (data.output?.domains) {
+    const domains = Object.fromEntries(
+      Object.entries(data.output.domains).map(([domain, definition]) => [
+        domain,
+        {
+          ...definition,
+          actions: (definition.actions ?? []).map((raw) => {
+            const source = raw as BusinessAction & {
+              name?: string
+              risk?: string
+              inputSchema?: string | null
+            }
+            let args = source.args
+            if ((!args || args.length === 0) && source.inputSchema) {
+              try {
+                const schema = JSON.parse(source.inputSchema) as { properties?: Record<string, unknown> }
+                args = Object.keys(schema.properties ?? {})
+              } catch {
+                args = undefined
+              }
+            }
+            return {
+              ...source,
+              action: source.action || source.name || '',
+              args,
+              readOnly: source.readOnly ?? source.risk === 'READ',
+            }
+          }),
+        },
+      ]),
+    )
+    return { ...data, output: { ...data.output, domains } }
+  }
   return data
 }
 

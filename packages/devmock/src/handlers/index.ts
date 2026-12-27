@@ -1,13 +1,21 @@
 import type { HttpHandler } from 'msw'
 import { instanceEventsHandlers } from '../realtime/instance-events'
 import { terminalTokenHandler } from '../realtime/terminal-ws'
+import { handlers as gitOpsHandlers } from './domains/gitops'
+import { handlers as gitOpsImportHandlers } from './domains/gitops-import-drift'
 
 /**
  * 自动聚合 domains/*.ts 的 handler：域簇加文件即生效，无需改本文件。
  * import.meta.glob 由 Vite/vitest 解析；eager 立即 import → 触发各域顶层 db() 播种。
  */
 const modules = import.meta.glob<{ handlers?: HttpHandler[] }>('./domains/*.ts', { eager: true })
-const domainHandlers: HttpHandler[] = Object.values(modules).flatMap((m) => m.handlers ?? [])
+const domainHandlers: HttpHandler[] = [
+  ...gitOpsHandlers,
+  ...gitOpsImportHandlers,
+  ...Object.entries(modules)
+    .filter(([path]) => !path.endsWith('/gitops.ts') && !path.endsWith('/gitops-import-drift.ts'))
+    .flatMap(([, m]) => m.handlers ?? []),
+]
 
 /**
  * server（node/jsdom 测试）与 browser（mock 模式）共用的 handler 集：

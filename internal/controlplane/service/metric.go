@@ -524,6 +524,10 @@ type ProcessTopItem struct {
 	User             string    `json:"user"`
 	CommandSummary   string    `json:"commandSummary"`
 	SampledAt        time.Time `json:"sampledAt"`
+	// 只在历史快照补充标记，保留当前榜单的响应结构和历史值的数值类型。
+	CPUAvailable    *bool `json:"cpuAvailable,omitempty"`
+	RSSAvailable    *bool `json:"rssAvailable,omitempty"`
+	InstanceDeleted bool  `json:"instanceDeleted,omitempty"`
 }
 
 // IngestProcessMetrics 保存一次心跳中的受管实例进程 TOPN 快照。
@@ -566,6 +570,25 @@ func (s *MetricService) IngestProcessMetrics(nodeUUID string, samples []*workerp
 // Worker 每 30s 一采集，4 拍容错；超过即视为目标已停更（停机/掉线），不再当作当前进程。
 const processTopFreshness = 2 * time.Minute
 
+// processTopOrder 历史榜单按主指标优先展示可用值，保证真实零值排在缺测之前。
+// 读数相同时使用稳定次序，避免重查同一时刻的入榜名单抖动。当前榜单保持原排序。
+func processTopOrder(q ProcessTopQuery) string {
+	cpu, rss, tie := "cpu_percent DESC", "rss_bytes DESC", ""
+	if !q.At.IsZero() {
+		cpu = "cpu_available DESC, " + cpu
+		rss = "rss_available DESC, " + rss
+		tie = ", p.instance_uuid, p.node_uuid, p.pid"
+	}
+	switch q.Sort {
+	case "memory":
+		return rss + ", " + cpu + tie
+	case "io":
+		return "(read_bytes_per_sec + write_bytes_per_sec) DESC, " + cpu + tie
+	default:
+		return cpu + ", " + rss + tie
+	}
+}
+
 // QueryProcessTop 返回最新一拍进程快照中的 TOPN。
 func (s *MetricService) QueryProcessTop(q ProcessTopQuery) ([]ProcessTopItem, error) {
 	limit := q.Limit
@@ -579,13 +602,6 @@ func (s *MetricService) QueryProcessTop(q ProcessTopQuery) ([]ProcessTopItem, er
 	}
 	if q.NodeUUID != "" {
 		latestQuery = latestQuery.Where("node_uuid = ?", q.NodeUUID)
-	}
-	order := "cpu_percent DESC, rss_bytes DESC"
-	switch q.Sort {
-	case "memory":
-		order = "rss_bytes DESC, cpu_percent DESC"
-	case "io":
-		order = "(read_bytes_per_sec + write_bytes_per_sec) DESC, cpu_percent DESC"
 	}
 
 	var rows []model.ProcessMetricSnapshot
@@ -629,18 +645,28 @@ func (s *MetricService) QueryProcessTop(q ProcessTopQuery) ([]ProcessTopItem, er
 			Joins("JOIN nodes AS n ON n.id = i.node_id AND n.uuid = p.node_uuid AND n.deleted_at IS NULL").
 			Where("i.status = ? AND n.status = ? AND n.last_heartbeat >= ?",
 				model.InstanceStatusRunning, model.NodeStatusOnline, freshAfter)
+	} else {
+		// 心跳重放会追加同一进程的多行，排序和截断前按同节点、实例、采样时刻、进程号去重。
+		lastWrite := s.db.Table("process_metric_snapshots AS r").Select("MAX(r.id)").
+			Where("r.instance_uuid = p.instance_uuid AND r.sampled_at = p.sampled_at AND r.node_uuid = p.node_uuid AND r.pid = p.pid")
+		query = query.Where("p.id = (?)", lastWrite)
 	}
-	if err := query.Order(order).Limit(limit).Scan(&rows).Error; err != nil {
+	if err := query.Order(processTopOrder(q)).Limit(limit).Scan(&rows).Error; err != nil {
 		return nil, err
 	}
-	ids, err := s.instanceIDsByUUID(rows)
+	uuids := make([]string, 0, len(rows))
+	for _, row := range rows {
+		uuids = append(uuids, row.InstanceUUID)
+	}
+	instances, err := s.snapshotInstances(uuids, !q.At.IsZero())
 	if err != nil {
 		return nil, err
 	}
 	out := make([]ProcessTopItem, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, ProcessTopItem{
-			InstanceID:       ids[row.InstanceUUID],
+		inst := instances[row.InstanceUUID]
+		item := ProcessTopItem{
+			InstanceID:       inst.ID,
 			InstanceUUID:     row.InstanceUUID,
 			NodeUUID:         row.NodeUUID,
 			PID:              row.PID,
@@ -652,30 +678,318 @@ func (s *MetricService) QueryProcessTop(q ProcessTopQuery) ([]ProcessTopItem, er
 			User:             row.User,
 			CommandSummary:   row.CommandSummary,
 			SampledAt:        row.SampledAt,
-		})
+		}
+		if !q.At.IsZero() {
+			item.CPUAvailable = &row.CPUAvailable
+			item.RSSAvailable = &row.RSSAvailable
+			item.InstanceDeleted = inst.DeletedAt.Valid
+		}
+		out = append(out, item)
 	}
 	return out, nil
 }
 
-func (s *MetricService) instanceIDsByUUID(rows []model.ProcessMetricSnapshot) (map[string]uint, error) {
-	uuids := make([]string, 0, len(rows))
-	seen := map[string]struct{}{}
-	for _, row := range rows {
-		if _, ok := seen[row.InstanceUUID]; !ok {
-			seen[row.InstanceUUID] = struct{}{}
-			uuids = append(uuids, row.InstanceUUID)
-		}
+// NodeSnapshot 某节点在「某一历史时刻」的资源水位快照。
+//
+// 指针字段区分「缺测」（nil）与「真实零值」：节点在 at 之前从未上报过该指标时为 nil，
+// 前端据此渲染 `--` 而不是 0——把「不知道」画成 0 会误导运维判断（与 ResourceAttribution 同一约定）。
+type NodeSnapshot struct {
+	NodeUUID      string     `json:"nodeUuid"`
+	NodeName      string     `json:"nodeName"`
+	CPUPct        *float64   `json:"cpuPct"`
+	LoadPct       *float64   `json:"loadPct"`
+	MemUsedBytes  *float64   `json:"memUsedBytes"`
+	MemTotalBytes *float64   `json:"memTotalBytes"`
+	SampledAt     *time.Time `json:"sampledAt"` // 四指标中最早的采样时刻（原始档）或桶结束时间（聚合档）
+	Resolution    string     `json:"resolution"`
+}
+
+// clusterSnapshotKeys 集群快照要查的四个节点级指标键。
+// 一次 `IN` 查询全部取回，比分四条 SQL 少三趟往返（CP 的 SQLite 连接池收敛为 1，
+// 每趟往返都是排队成本）。
+var clusterSnapshotKeys = []string{
+	model.MetricNodeCPUPct,
+	model.MetricNodeLoad,
+	model.MetricNodeMemUsed,
+	model.MetricNodeMemTotal,
+}
+
+// snapshotResolutionAt 单点查询无需限制趋势点数，按保留期选择最精细的档位。
+func snapshotResolutionAt(now, at time.Time) string {
+	age := now.Sub(at)
+	switch {
+	case age <= metricRawRetention:
+		return "raw"
+	case age <= metric5mRetention:
+		return "5m"
+	default:
+		return "1h"
 	}
-	if len(uuids) == 0 {
-		return map[string]uint{}, nil
+}
+
+// snapshotTierSource 聚合档用末值保留尖峰，桶宽用于确定末值的时间上界。
+func snapshotTierSource(namer interface{ TableName(string) string }, res string) (table, valueCol, tsCol string, width time.Duration) {
+	switch res {
+	case "1h":
+		return namer.TableName("MetricRollup1h"), "last", "bucket_ts", metricBucket1h
+	case "5m":
+		return namer.TableName("MetricRollup5m"), "last", "bucket_ts", metricBucket5m
+	default:
+		return namer.TableName("MetricSampleRaw"), "value", "ts", 0
 	}
-	var instances []model.Instance
-	if err := s.db.Select("id", "uuid").Where("uuid IN ?", uuids).Find(&instances).Error; err != nil {
+}
+
+type snapshotMetricRow struct {
+	ID           uint
+	NodeUUID     string
+	InstanceUUID string
+	MetricKey    string
+	Val          float64
+	SampleTS     time.Time
+	Resolution   string
+}
+
+// snapshotRows 清理线会切掉查询点前最后一拍，5m 桶还可能因按起点清理而提前消失。
+// 仅在清理线后一个粗桶宽度内，为首选档完全缺失的对象补查下一档，避免将跨档读数拼成一行。
+func (s *MetricService) snapshotRows(now, at time.Time, scope model.MetricScope, keys []string) ([]snapshotMetricRow, error) {
+	res := snapshotResolutionAt(now, at)
+	rows, err := s.snapshotTierRows(at, res, scope, keys)
+	if err != nil {
 		return nil, err
 	}
-	out := map[string]uint{}
+	var fallback string
+	age := now.Sub(at)
+	switch {
+	case res == "raw" && age > metricRawRetention-metricBucket5m:
+		fallback = "5m"
+	case res == "5m" && age > metric5mRetention-metricBucket1h:
+		fallback = "1h"
+	default:
+		return rows, nil
+	}
+	coarse, err := s.snapshotTierRows(at, fallback, scope, keys)
+	if err != nil {
+		return nil, err
+	}
+	owner := func(r snapshotMetricRow) string {
+		if scope == model.MetricScopeInstance {
+			return r.InstanceUUID
+		}
+		return r.NodeUUID
+	}
+	// 在归并迁服序列之前按对象选档，保留选中档的全部候选，让同桶冲突仍可被识别。
+	covered := make(map[string]bool, len(rows))
+	for _, r := range rows {
+		covered[owner(r)] = true
+	}
+	for _, r := range coarse {
+		if !covered[owner(r)] {
+			rows = append(rows, r)
+		}
+	}
+	return rows, nil
+}
+
+// snapshotTierRows 按序列索引倒序取不晚于指定时刻的最近非空拍，同刻重放以最后写入为准。
+// 聚合表只有桶起点，无法恢复末次采样的时刻。仅当整桶已经结束才能读取末值，
+// 返回该桶的右端点作为排他上界，调用方同时返回分辨率。原始档宽度为零，保留精确时刻。
+func (s *MetricService) snapshotTierRows(at time.Time, res string, scope model.MetricScope, keys []string) ([]snapshotMetricRow, error) {
+	table, valueCol, tsCol, width := snapshotTierSource(s.db.NamingStrategy, res)
+	latest := s.db.Table(table+" AS v2").Select("v2.id").
+		Where("v2.series_id = s.id AND v2."+valueCol+" IS NOT NULL").
+		Where("v2."+tsCol+" <= ?", at.UTC().Add(-width)).
+		Order("v2." + tsCol + " DESC, v2.id DESC").Limit(1)
+	var rows []snapshotMetricRow
+	err := s.db.Table("metric_series AS s").
+		Select("v.id, s.node_uuid, s.instance_id AS instance_uuid, s.metric_key, v."+valueCol+" AS val, v."+tsCol+" AS sample_ts").
+		Joins("JOIN "+table+" AS v ON v.id = (?)", latest).
+		Where("s.scope = ? AND s.metric_key IN ? AND s.world = ''", scope, keys).
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	for i := range rows {
+		rows[i].SampleTS = rows[i].SampleTS.UTC().Add(width)
+		rows[i].Resolution = res
+	}
+	return rows, nil
+}
+
+// ClusterSnapshotAt 返回指定时刻各节点的资源水位。四个指标分别取最近一次可确定的观测，
+// 不设新鲜度下界，以便回看节点在停更前的最后一拍。聚合档仅使用已结束的桶。
+func (s *MetricService) ClusterSnapshotAt(at time.Time) ([]NodeSnapshot, error) {
+	return s.clusterSnapshotAt(time.Now().UTC(), at)
+}
+
+// clusterSnapshotAt 注入 now 便于测试选档边界。
+func (s *MetricService) clusterSnapshotAt(now, at time.Time) ([]NodeSnapshot, error) {
+	rows, err := s.snapshotRows(now, at, model.MetricScopeNode, clusterSnapshotKeys)
+	if err != nil {
+		return nil, fmt.Errorf("查询集群快照失败: %w", err)
+	}
+
+	// 四指标取拍相互独立，取最早一个时间，避免较新的指标掩盖旧读数。
+	byNode := map[string]*NodeSnapshot{}
+	order := []string{}
+	for _, r := range rows {
+		snap, ok := byNode[r.NodeUUID]
+		if !ok {
+			snap = &NodeSnapshot{NodeUUID: r.NodeUUID, Resolution: r.Resolution}
+			byNode[r.NodeUUID] = snap
+			order = append(order, r.NodeUUID)
+		}
+		v := r.Val
+		switch r.MetricKey {
+		case model.MetricNodeCPUPct:
+			snap.CPUPct = &v
+		case model.MetricNodeLoad:
+			snap.LoadPct = &v
+		case model.MetricNodeMemUsed:
+			snap.MemUsedBytes = &v
+		case model.MetricNodeMemTotal:
+			snap.MemTotalBytes = &v
+		}
+		ts := r.SampleTS.UTC()
+		if snap.SampledAt == nil || ts.Before(*snap.SampledAt) {
+			snap.SampledAt = &ts
+		}
+	}
+
+	// 补节点名：一次全量查 nodes（节点数量级小），uuid→name。
+	// 软删节点查不到时名留空——历史快照场景下「节点当时存在、现已归档」是常态，
+	// 空名比整条丢弃更有用（前端可回退显示 uuid）。
+	var nodes []model.Node
+	if err := s.db.Select("uuid", "name").Find(&nodes).Error; err != nil {
+		return nil, fmt.Errorf("查询节点名失败: %w", err)
+	}
+	nameByUUID := make(map[string]string, len(nodes))
+	for _, n := range nodes {
+		nameByUUID[n.UUID] = n.Name
+	}
+
+	out := make([]NodeSnapshot, 0, len(order))
+	for _, uuid := range order {
+		snap := byNode[uuid]
+		snap.NodeName = nameByUUID[uuid]
+		out = append(out, *snap)
+	}
+	// 稳定排序：按 node_uuid，避免 map 遍历序导致同一时刻两次响应顺序不一致。
+	sort.Slice(out, func(i, j int) bool { return out[i].NodeUUID < out[j].NodeUUID })
+	return out, nil
+}
+
+// PlayerInstanceSnapshot 集群快照中单个实例在「某一历史时刻」的在线人数。
+//
+// 与 NodeSnapshot 的指针语义不同：无样本的实例**不进榜**（不伪造 0），
+// 故 Players 恒为真实观测值，不需要指针区分缺测。
+type PlayerInstanceSnapshot struct {
+	InstanceID      uint      `json:"instanceId"`
+	InstanceUUID    string    `json:"instanceUuid"`
+	Name            string    `json:"name"`
+	Players         float64   `json:"players"`
+	SampledAt       time.Time `json:"sampledAt"` // 原始档为实际采样时刻，聚合档为桶结束时间
+	Resolution      string    `json:"resolution"`
+	InstanceDeleted bool      `json:"instanceDeleted,omitempty"`
+}
+
+// clusterSnapshotPlayerLimit 快照玩家分布的返回条数上限。
+// 首页面板高度有限，Top N 已足够定位「人在哪个服」；全量由排行榜/监控页承担。
+const clusterSnapshotPlayerLimit = 8
+
+// ClusterSnapshotPlayersAt 返回指定时刻各实例的在线人数，沿用节点水位的选档和取拍规则。
+// 实例换节点后多条序列仍表示同一批玩家，按时间取一条，不相加。无样本的实例不进榜。
+func (s *MetricService) ClusterSnapshotPlayersAt(at time.Time) ([]PlayerInstanceSnapshot, error) {
+	return s.clusterSnapshotPlayersAt(time.Now().UTC(), at)
+}
+
+// clusterSnapshotPlayersAt 注入 now 便于测试选档边界。
+func (s *MetricService) clusterSnapshotPlayersAt(now, at time.Time) ([]PlayerInstanceSnapshot, error) {
+	rows, err := s.snapshotRows(now, at, model.MetricScopeInstance, []string{model.MetricInstPlayersOnline})
+	if err != nil {
+		return nil, fmt.Errorf("查询集群玩家快照失败: %w", err)
+	}
+
+	// 原始拍同刻重放按写入编号决胜。聚合行的编号只表示封桶顺序，不能证明迁移先后，
+	// 多序列在最新桶留下不同末值时，宁可缺测也不把任意一段当成最新读数。
+	type latestPlayer struct {
+		snapshotMetricRow
+		conflict bool
+	}
+	byInstance := make(map[string]latestPlayer, len(rows))
+	for _, r := range rows {
+		cur, ok := byInstance[r.InstanceUUID]
+		switch {
+		case !ok || r.SampleTS.After(cur.SampleTS):
+			byInstance[r.InstanceUUID] = latestPlayer{snapshotMetricRow: r}
+		case r.SampleTS.Equal(cur.SampleTS):
+			if r.Resolution == "raw" && r.ID > cur.ID {
+				cur.snapshotMetricRow = r
+			} else if r.Resolution != "raw" && r.Val != cur.Val {
+				cur.conflict = true
+			}
+			byInstance[r.InstanceUUID] = cur
+		}
+	}
+	uuids := make([]string, 0, len(byInstance))
+	for uuid, latest := range byInstance {
+		if !latest.conflict {
+			uuids = append(uuids, uuid)
+		}
+	}
+	instances, err := s.snapshotInstances(uuids, true)
+	if err != nil {
+		return nil, fmt.Errorf("查询实例名失败: %w", err)
+	}
+	// 硬删后无法核对实例身份，沿用原规则跳过。
+	out := make([]PlayerInstanceSnapshot, 0, len(instances))
+	for uuid, inst := range instances {
+		latest := byInstance[uuid]
+		out = append(out, PlayerInstanceSnapshot{
+			InstanceID:      inst.ID,
+			InstanceUUID:    uuid,
+			Name:            inst.Name,
+			Players:         latest.Val,
+			SampledAt:       latest.SampleTS,
+			Resolution:      latest.Resolution,
+			InstanceDeleted: inst.DeletedAt.Valid,
+		})
+	}
+	// 降序 + 截断：玩家分布回答「人在哪个服」，多的在前。
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Players != out[j].Players {
+			return out[i].Players > out[j].Players
+		}
+		return out[i].InstanceUUID < out[j].InstanceUUID
+	})
+	if len(out) > clusterSnapshotPlayerLimit {
+		out = out[:clusterSnapshotPlayerLimit]
+	}
+	return out, nil
+}
+
+type snapshotInstance struct {
+	ID        uint
+	UUID      string
+	Name      string
+	DeletedAt gorm.DeletedAt
+}
+
+// snapshotInstances 历史读数需要保留已软删实例的身份，当前进程榜单仍只关联未删除实例。
+func (s *MetricService) snapshotInstances(uuids []string, historical bool) (map[string]snapshotInstance, error) {
+	if len(uuids) == 0 {
+		return nil, nil
+	}
+	query := s.db.Model(&model.Instance{})
+	if historical {
+		query = query.Unscoped()
+	}
+	var instances []snapshotInstance
+	if err := query.Select("id", "uuid", "name", "deleted_at").Where("uuid IN ?", uuids).Find(&instances).Error; err != nil {
+		return nil, err
+	}
+	out := make(map[string]snapshotInstance, len(instances))
 	for _, inst := range instances {
-		out[inst.UUID] = inst.ID
+		out[inst.UUID] = inst
 	}
 	return out, nil
 }

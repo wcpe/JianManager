@@ -1,16 +1,21 @@
 // 审批中心：列表取数、状态筛选与决策动作接线都在本层决定，行渲染与详情展开交共享视图。
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 import {
   useApprovals,
   useApproveApproval,
   useRejectApproval,
+  useWithdrawApproval,
+  approvalStatusLabel,
   type ApprovalTicketInfo,
 } from '@/api/approvals'
 import { Button } from '@jianmanager/ui/components/button'
 import { PageHelp } from '@jianmanager/ui/components/layout'
 import { ApprovalListView } from '@/components/views/approvals/ApprovalListView'
+import DangerConfirm from '@/components/views/common/DangerConfirm'
+import { usePermissionsStore } from '@/stores/permissions'
 
 type ErrResp = { response?: { data?: { message?: string }; status?: number } }
 
@@ -28,7 +33,14 @@ const errMsg = (e: unknown, fallback: string) => (e as ErrResp)?.response?.data?
  */
 export default function ApprovalsPage() {
   const { t } = useTranslation()
-  const [status, setStatus] = useState('pending')
+  const canDecide = usePermissionsStore((s) => s.hasPerm('approval.decide'))
+  const canRead = usePermissionsStore((s) => s.hasPerm('approval.read')) || canDecide
+  const [params, setParams] = useSearchParams()
+  const filter = params.get('view')
+  const status = !canRead || filter === 'mine' ? 'mine' : filter === 'all' ? 'all' : 'pending'
+  const own = status === 'mine'
+  const [withdrawTarget, setWithdrawTarget] = useState<ApprovalTicketInfo | null>(null)
+  const [withdrawNotice, setWithdrawNotice] = useState('')
   const [expandedId, setExpandedId] = useState<number | null>(null)
   const [confirmTarget, setConfirmTarget] = useState<{ row: ApprovalTicketInfo; mode: 'approve' | 'reject' } | null>(
     null,
@@ -37,6 +49,27 @@ export default function ApprovalsPage() {
   const listQ = useApprovals(status)
   const approve = useApproveApproval()
   const reject = useRejectApproval()
+  const withdraw = useWithdrawApproval()
+
+  const selectFilter = (value: string) => {
+    setParams(value === 'pending' ? {} : { view: value }, { replace: true })
+    setExpandedId(null)
+    setWithdrawNotice('')
+  }
+
+  const submitWithdrawal = async () => {
+    if (!withdrawTarget) return
+    try {
+      const { ticket, withdrawn } = await withdraw.mutateAsync(withdrawTarget.id)
+      setWithdrawNotice(t(withdrawn ? 'approvals.withdrawnNotice' : 'approvals.withdrawConflict', {
+        id: ticket.id, status: approvalStatusLabel(t, ticket.status),
+      }))
+    } catch (e) {
+      toast.error(errMsg(e, t('common.error')))
+    } finally {
+      setWithdrawTarget(null)
+    }
+  }
 
   const handleApprove = (row: ApprovalTicketInfo) => {
     setConfirmTarget({ row, mode: 'approve' })
@@ -86,21 +119,29 @@ export default function ApprovalsPage() {
             />
           </div>
         </div>
-        {/* 状态筛选只有两个高频取值：待办与全部。其余 5 态是结果，不该混进筛选主路径。 */}
-        <div className="flex gap-2">
-          <Button
-            size="sm"
-            variant={status === 'pending' ? 'default' : 'outline'}
-            onClick={() => setStatus('pending')}
-          >
-            {t('approvals.pending')}
+        <div className="flex flex-wrap gap-2">
+          {canRead && (
+            <>
+              <Button size="sm" variant={status === 'pending' ? 'default' : 'outline'} onClick={() => selectFilter('pending')}>
+                {t('approvals.pending')}
+              </Button>
+              <Button size="sm" variant={status === 'all' ? 'default' : 'outline'} onClick={() => selectFilter('all')}>
+                {t('approvals.all')}
+              </Button>
+            </>
+          )}
+          <Button size="sm" variant={own ? 'default' : 'outline'} onClick={() => selectFilter('mine')}>
+            {t('approvals.mine')}
           </Button>
-          <Button size="sm" variant={status === 'all' ? 'default' : 'outline'} onClick={() => setStatus('all')}>
-            {t('approvals.all')}
+          <Button size="sm" variant="outline" disabled={listQ.isFetching} onClick={() => void listQ.refetch()}>
+            {t('common.refresh')}
           </Button>
         </div>
       </div>
 
+      {own && <p className="text-sm text-muted-foreground">{t('approvals.mineHelp')}</p>}
+      {own && withdrawNotice && <p role="status" className="text-sm">{withdrawNotice}</p>}
+      {listQ.isError && <p role="alert">{t('approvals.loadFailed')}</p>}
       <ApprovalListView
         items={listQ.data ?? []}
         loading={listQ.isLoading}
@@ -108,7 +149,17 @@ export default function ApprovalsPage() {
         onToggleExpand={(id) => setExpandedId((cur) => (cur === id ? null : id))}
         onApprove={handleApprove}
         onReject={handleReject}
-        canDecide
+        canDecide={canDecide && !own}
+        onWithdraw={own ? setWithdrawTarget : undefined}
+      />
+      <DangerConfirm
+        open={withdrawTarget !== null}
+        title={t('approvals.withdrawConfirm')}
+        description={t('approvals.withdrawBody', { id: withdrawTarget?.id, action: withdrawTarget?.action })}
+        confirmLabel={t('approvals.withdraw')}
+        onConfirm={() => void submitWithdrawal()}
+        onCancel={() => setWithdrawTarget(null)}
+        pending={withdraw.isPending}
       />
 
       {confirmTarget ? (

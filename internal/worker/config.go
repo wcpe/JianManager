@@ -19,9 +19,11 @@ import (
 
 	"github.com/spf13/viper"
 
+	"github.com/wcpe/JianManager/internal/platform/grpctransport"
 	"github.com/wcpe/JianManager/internal/platform/httpclient"
 	"github.com/wcpe/JianManager/internal/platform/rollog"
 	"github.com/wcpe/JianManager/internal/platform/vlruntime"
+	"github.com/wcpe/JianManager/internal/worker/daemon"
 	"github.com/wcpe/JianManager/internal/worker/hostobs"
 	"github.com/wcpe/JianManager/internal/worker/logs/logconf"
 	"github.com/wcpe/JianManager/internal/worker/logs/logtypes"
@@ -30,6 +32,11 @@ import (
 	"github.com/wcpe/JianManager/internal/worker/logutil"
 	"github.com/wcpe/JianManager/internal/worker/process"
 )
+
+// GRPCConfig 只保留 Worker 的出站传输配置；监听端口已不属于节点配置。
+type GRPCConfig struct {
+	TLS grpctransport.ClientTLS `mapstructure:"tls" yaml:"tls"`
+}
 
 // Config Worker Node 配置。
 type Config struct {
@@ -41,9 +48,12 @@ type Config struct {
 	// 永远是「进程读的不是你改的那个文件」（cwd / exe 旁 / configs 三处都在搜索路径里，服务形态下
 	// cwd 还可能是 System32）。启动日志里打出实际读到的路径与生效的采集口径，一眼可判。
 	configPath   string
-	ControlPlane string   `mapstructure:"control_plane"`
-	NodeSecret   string   `mapstructure:"node_secret"`
-	WS           WSConfig `mapstructure:"ws"`
+	ControlPlane string     `mapstructure:"control_plane"`
+	GRPC         GRPCConfig `mapstructure:"grpc"`
+	NodeSecret   string     `mapstructure:"node_secret"`
+	// Management 是节点诊断的预期托管方式，留空不猜测单元。
+	Management daemon.ManagementConfig `mapstructure:"management"`
+	WS         WSConfig                `mapstructure:"ws"`
 	// DataDir 是项目自包含数据根（默认 ./data，可经 JIANMANAGER_DATA_DIR 覆盖）。
 	// JDK、服务器工作目录等运行态数据统一收口到此根。
 	DataDir string `mapstructure:"data_dir"`
@@ -395,18 +405,16 @@ func (c RecoverConfig) RetryBackoffSequence() []time.Duration {
 	return seq
 }
 
-// BotWorkerConfig bot-worker 子进程调参；零值即用内置默认（总容量 50、单进程）。
+// BotWorkerConfig Go mcbot 子进程调参；零值即用内置默认（总容量 50、单进程）。
 type BotWorkerConfig struct {
 	// MaxBots 本节点可创建的 Bot 总上限（多分片时为各片之和）；0 = 默认 50。
 	// 大压测（数百 Bot）需调高，同时关注各片 eventLoopP95Ms 与 RSS。
 	MaxBots int `mapstructure:"max_bots"`
-	// Shards bot-worker 子进程分片数；0/1 = 单进程（与旧版行为一致）。
-	//
-	// 为什么需要分片：单 Node 进程承载 mineflayer bot 有硬上限——实测 272 bot 时
-	// 主线程持续 99.9% CPU、RSS 9.2GB，事件循环排不上 10s 心跳定时器，stdout 停止输出，
-	// 控制面据此判定容量快照过期（CAPACITY_SNAPSHOT_STALE）并使可用容量归零，
-	// 新 bot 再也起不来。按 ~150 bot/片拆分可让每片的心跳保持可调度。
+	// Shards mcbot 子进程分片数；0/1 = 单进程。
+	// 单进程容量受事件循环与资源上限约束，按片拆分可保持心跳和事件流可调度。
 	Shards int `mapstructure:"shards"`
+	// Binary Go mcbot 二进制路径，经本机 gRPC Unix socket 与 Worker 通信。
+	Binary string `mapstructure:"binary"`
 }
 
 // Normalize 归一化分片配置：Shards<=0 视为 1（单进程），MaxBots<=0 用默认 50。
@@ -427,7 +435,7 @@ func (c BotWorkerConfig) PerShardMaxBots() int {
 	return (n.MaxBots + n.Shards - 1) / n.Shards
 }
 
-// ApplyEnv 把总容量落到子进程环境变量（单进程场景；多分片请用 ApplyEnvForShard）。
+// ApplyEnv 把总容量落到 Go mcbot 的准入环境变量（单进程场景）。
 func (c BotWorkerConfig) ApplyEnv() []string {
 	if c.MaxBots <= 0 {
 		return nil
@@ -435,10 +443,7 @@ func (c BotWorkerConfig) ApplyEnv() []string {
 	return []string{fmt.Sprintf("JM_BOT_WORKER_MAX_BOTS=%d", c.MaxBots)}
 }
 
-// ApplyEnvForShard 把「单片容量」落到子进程环境变量（供 bot-worker 读取）。
-//
-// 多分片时每个子进程只应知道自己那一片的上限，否则各片都按总容量准入，
-// 合起来会超出节点可承载量。perShardMax<=0 时回退到总容量（保持旧行为）。
+// ApplyEnvForShard 把单片容量落到 Go mcbot 的准入环境变量。
 func (c BotWorkerConfig) ApplyEnvForShard(perShardMax int) []string {
 	if perShardMax > 0 {
 		return []string{fmt.Sprintf("JM_BOT_WORKER_MAX_BOTS=%d", perShardMax)}
@@ -1783,7 +1788,12 @@ func Load(path string) (*Config, error) {
 	// 默认值（零配置即可启动开发环境）。
 	v.SetDefault("name", "node-01")
 	v.SetDefault("control_plane", "localhost:9100")
+	v.SetDefault("grpc.tls.enabled", false)
+	v.SetDefault("grpc.tls.ca_file", "")
+	v.SetDefault("grpc.tls.server_name", "")
 	v.SetDefault("node_secret", "")
+	v.SetDefault("management.manager", "")
+	v.SetDefault("management.unit", "")
 	v.SetDefault("ws.port", 9102)
 	v.SetDefault("data_dir", "")
 	v.SetDefault("servers_dir", "")
@@ -1981,7 +1991,21 @@ func Load(path string) (*Config, error) {
 	if err := v.BindEnv("enroll_token", "JIANMANAGER_ENROLL_TOKEN"); err != nil {
 		return nil, fmt.Errorf("绑定注册令牌环境变量失败: %w", err)
 	}
+	for key, env := range map[string]string{
+		"grpc.tls.enabled":     "JIANMANAGER_GRPC_TLS_ENABLED",
+		"grpc.tls.ca_file":     "JIANMANAGER_GRPC_TLS_CA_FILE",
+		"grpc.tls.server_name": "JIANMANAGER_GRPC_TLS_SERVER_NAME",
+	} {
+		if err := v.BindEnv(key, env); err != nil {
+			return nil, fmt.Errorf("绑定 %s 失败: %w", env, err)
+		}
+	}
 
+	for _, key := range []string{"bot_worker.binary", "bot_worker.shards", "bot_worker.max_bots"} {
+		if err := v.BindEnv(key); err != nil {
+			return nil, fmt.Errorf("绑定 Bot Worker 配置 %s 失败: %w", key, err)
+		}
+	}
 	readErr := v.ReadInConfig()
 	if readErr != nil {
 		var notFound viper.ConfigFileNotFoundError
@@ -2012,6 +2036,9 @@ func Load(path string) (*Config, error) {
 	// 见 validateLogSources 的文档注释（含 2026-10-17 dev 实测现场）。
 	if err := validateLogSources(cfg.LogSources); err != nil {
 		return nil, fmt.Errorf("log_sources: %w", err)
+	}
+	if _, err := cfg.GRPC.TLS.Dialer(); err != nil {
+		return nil, err
 	}
 	// **无条件校验保留期一致性**（2026-10-21 架构复审）：旧实现在 `Enabled` 为假时
 	// 整段跳过，于是最危险的组合「搬运关闭 + VL retention 有限」**完全不报错**

@@ -253,6 +253,19 @@ func (s *BackupStorageService) Delete(id uint) error {
 		return fmt.Errorf("%w: 当前被 %d 个备份引用", ErrStorageInUse, refs)
 	}
 	return s.db.Transaction(func(tx *gorm.DB) error {
+		// 已停用的策略仍能手动执行，保留中的快照也依赖同一渠道。
+		if err := tx.Model(&model.WorldBackupPolicy{}).Where("storage_id = ?", id).Count(&refs).Error; err != nil {
+			return err
+		}
+		if refs > 0 {
+			return fmt.Errorf("%w: 仍有世界备份策略引用", ErrStorageInUse)
+		}
+		if err := tx.Model(&model.WorldBackupRun{}).Where("storage_id = ? AND removed_at IS NULL AND state IN ?", id, []string{"pending", "running", "succeeded"}).Count(&refs).Error; err != nil {
+			return err
+		}
+		if refs > 0 {
+			return fmt.Errorf("%w: 仍有在途任务或世界快照引用", ErrStorageInUse)
+		}
 		if err := tx.Model(&model.BackupStorage{}).Where("id = ?", id).Update("active_name_key", nil).Error; err != nil {
 			return fmt.Errorf("释放存储后端名称键失败: %w", err)
 		}
@@ -317,6 +330,11 @@ func (s *BackupStorageService) ResolveSpec(id uint) (*workerpb.StorageBackendSpe
 	if err != nil {
 		return nil, err
 	}
+	return resolveBackupStorageSpec(st)
+}
+
+// resolveBackupStorageSpec 使用已核验的同一份渠道记录，避免再次查询时定位发生变化。
+func resolveBackupStorageSpec(st *model.BackupStorage) (*workerpb.StorageBackendSpec, error) {
 	ak, err := resolveEnvRef(st.AccessKeyEnv)
 	if err != nil {
 		return nil, fmt.Errorf("解析 access key: %w", err)

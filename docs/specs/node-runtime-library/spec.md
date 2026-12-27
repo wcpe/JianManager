@@ -1,6 +1,8 @@
 # FR-298~301: 节点运行时库（多运行时泛化 / 自动扫描 / Node.js 安装器 / Bot 接管 / 聚合刷新）
 
-> 状态：草拟　·　关联 PRD：FR-298 / FR-299 / FR-300 / FR-301　·　分支：feature/fr-298-runtime-library（波1）+ 波2 三分支
+> 状态：部分保留（FR-298/301 保留，FR-299/300 已废弃）　·　关联 PRD：FR-298 / FR-299 / FR-300 / FR-301　·　分支：feature/fr-298-runtime-library（波1）+ 波2 三分支
+>
+> **退役说明（2026-12-25）**：Node.js 安装、Node Bot 接管和相关运行时生产契约（FR-299/300）已由 ADR-120 退役。当前 Worker 只扫描、登记和管理 JDK；`node_runtimes` 仅作为历史扩展资产的只读兼容来源，不能作为 Bot Worker 运行依赖。当前 Bot 部署见 [ADR-120](../../adr/120-native-bot-worker.md)。
 > 波 1 仅实现 FR-298；FR-299/300/301 依赖 FR-298 落 dev 后并行开（波 2）。本 spec 一份覆盖四条的设计契约。
 
 ## 1. 背景与目标

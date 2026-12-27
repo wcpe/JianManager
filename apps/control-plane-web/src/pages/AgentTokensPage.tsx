@@ -6,7 +6,15 @@ import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router'
 import { toast } from 'sonner'
 import { useAuthStore } from '@/stores/auth'
-import { useAgentTokens, useIssueAgentToken, useRevokeAgentToken, agentTokenStatus, WRITE_ALLOWLIST_OPTIONS, CAPABILITY_OPTIONS, DEFAULT_CAPABILITIES } from '@/api/agentTokens'
+import {
+  useAgentTokens,
+  useIssueAgentToken,
+  useRevokeAgentToken,
+  agentTokenStatus,
+  WRITE_ALLOWLIST_OPTIONS,
+  AGENT_CAPABILITY_OPTIONS,
+  DEFAULT_CAPABILITIES,
+} from '@/api/agentTokens'
 import { mcpBaseUrl } from '@/api/agentObservability'
 import { useInstanceSearch } from '@/api/instances'
 import { useNodes } from '@/api/nodes'
@@ -94,7 +102,7 @@ export default function AgentTokensPage() {
         if (kind === 'success') toast.success(message)
         else toast.error(message)
       }}
-      capabilityOptions={CAPABILITY_OPTIONS}
+      capabilityOptions={AGENT_CAPABILITY_OPTIONS}
       defaultCapabilities={DEFAULT_CAPABILITIES}
       writeAllowlistOptions={WRITE_ALLOWLIST_OPTIONS}
       instanceCandidates={instPage?.items}

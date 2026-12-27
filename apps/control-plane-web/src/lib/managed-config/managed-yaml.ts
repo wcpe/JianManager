@@ -109,6 +109,29 @@ export function validateManagedYaml(text: string): YamlParseResult {
   return base
 }
 
+/** 编辑器共用的 YAML 诊断；合法文本返回 null，非法文本返回可跳转位置。 */
+export interface ManagedYamlDiagnostic {
+  message: string
+  line: number
+  column: number
+}
+
+/** 把解析结果统一成编辑器使用的诊断结构。 */
+export function diagnoseManagedYaml(text: string): ManagedYamlDiagnostic | null {
+  const result = validateManagedYaml(text)
+  if (!result.error) return null
+  return {
+    message: result.error,
+    line: result.line,
+    column: result.column,
+  }
+}
+
+/** 只有语法与重复键都通过时才允许重建注释，避免覆盖用户原文。 */
+export function canRegenerateManagedYaml(text: string): boolean {
+  return diagnoseManagedYaml(text) === null
+}
+
 /**
  * 把 `yaml` 的英文报错翻成中文。
  *

@@ -97,6 +97,18 @@ type ProvisionServerRequest struct {
 	// 仅 coreType=binary 使用；留空则由落盘文件名派生 `./<filename>`。
 	// 需要附加参数时（如 `./beacon-1.1.0-linux-amd64 -config config.yml`）在此指定。
 	StartCommand string `json:"startCommand,omitempty"`
+	// InstallProbe 是建服时是否安装并接入 ServerProbe 探针；缺省（nil）视为安装。
+	//
+	// 为什么用指针：false 必须是「用户显式要一台纯服」，不能被零值冒充成默认。
+	// 仅对 minecraft_java 后端生效；代理、Beacon、generic 核心一律跳过并由结果说明理由。
+	InstallProbe *bool `json:"installProbe,omitempty"`
+	// ProbeVersionID 指定探针版本；0 表示跟随全局默认（没有默认时按最新正式版准备）。
+	ProbeVersionID uint `json:"probeVersionId,omitempty"`
+}
+
+// installProbeRequested 返回本次搭建是否应安装探针（缺省安装）。
+func installProbeRequested(req ProvisionServerRequest) bool {
+	return req.InstallProbe == nil || *req.InstallProbe
 }
 
 // ProvisionBukkitRequest 保留旧 /instances/provision/bukkit 的请求体兼容。
@@ -150,7 +162,7 @@ func (p *ProvisionService) ProvisionServer(ctx context.Context, req ProvisionSer
 		return nil, err
 	}
 
-	if err := p.provisionOnWorkerWithBaseURL(ctx, inst, core, boolOr(req.OnlineMode, false), nil, ""); err != nil {
+	if err := p.provisionOnWorkerWithPolicy(ctx, inst, core, boolOr(req.OnlineMode, false), nil, "", installProbeRequested(req)); err != nil {
 		// 实例已落库（STOPPED），返回实例与错误，便于用户重试或删除。
 		return inst, fmt.Errorf("子服搭建失败: %w", err)
 	}
@@ -196,6 +208,14 @@ func (p *ProvisionService) ProvisionServerAsyncWithBaseURL(ctx context.Context, 
 		return nil, "", err
 	}
 
+	// 显式指定探针版本时先钉到实例上（实例级覆盖，不改全局默认）：
+	// 之后的任务与重建都按同一解析结果下发同一个 jar，避免「建服时一个版本、重启后另一个」。
+	if installProbeRequested(req) && req.ProbeVersionID != 0 {
+		if err := p.pinInstanceProbeVersion(inst.ID, req.ProbeVersionID); err != nil {
+			return inst, "", err
+		}
+	}
+
 	// 存搭建参数供损毁后「重建」复用：搭建任一阶段失败进 DAMAGED 时参数已在库，
 	// 用户修好网络/环境点重建即复用重跑，无需重填。
 	if specJSON, mErr := json.Marshal(req); mErr == nil {
@@ -212,16 +232,27 @@ func (p *ProvisionService) ProvisionServerAsyncWithBaseURL(ctx context.Context, 
 	taskID := p.tasks.RunAsync(RunSpec{
 		NodeID: req.NodeID, InstanceID: inst.ID, Kind: model.TaskKindProvision, Title: title, CreatedBy: createdBy,
 	}, func(ctx context.Context, stage func(int, string)) (string, error) {
-		if err := p.provisionOnWorkerWithBaseURL(ctx, inst, core, onlineMode, stage, probeBaseURL); err != nil {
+		// 探针策略：默认安装；显式关闭时不准备版本，也不在结果里宣称已接入。
+		installProbe := installProbeRequested(req)
+		probeVersion := ""
+		if installProbe {
+			stage(5, "准备 ServerProbe 探针版本 …")
+			ready, err := p.ensureProbeReadyForProvision(ctx, req.ProbeVersionID)
+			if err != nil {
+				markProvisionFailed(p.db, inst.ID, err)
+				return "", err
+			}
+			probeVersion = ready.Version
+		}
+		if err := p.provisionOnWorkerWithPolicy(ctx, inst, core, onlineMode, stage, probeBaseURL, installProbe); err != nil {
 			// 搭建任一阶段失败 → 损毁态：直写 DAMAGED＋原因，参数已存 ProvisionSpec 可重建。
 			// statusReason 让实例卡片/详情可见「为什么不可用」，启动前一目了然（损毁态亦拦启动）。
-			_ = p.db.Model(&model.Instance{}).Where("id = ?", inst.ID).
-				Updates(map[string]any{"status": model.InstanceStatusDamaged, "status_reason": "搭建未完成：" + err.Error()}).Error
+			markProvisionFailed(p.db, inst.ID, err)
 			return "", err
 		}
 		_ = p.db.Model(&model.Instance{}).Where("id = ?", inst.ID).Update("status_reason", "").Error
-		slog.Info("一键搭建完成", "instance", inst.Name, "instanceId", inst.ID)
-		return "", nil
+		slog.Info("一键搭建完成", "instance", inst.Name, "instanceId", inst.ID, "probeInstalled", installProbe, "probeVersion", probeVersion)
+		return probeVersion, nil
 	})
 	if taskID == "" {
 		return inst, "", fmt.Errorf("登记搭建任务失败")
@@ -437,6 +468,11 @@ func (p *ProvisionService) provisionOnWorker(ctx context.Context, inst *model.In
 }
 
 func (p *ProvisionService) provisionOnWorkerWithBaseURL(ctx context.Context, inst *model.Instance, core *CoreInfo, onlineMode bool, stageFn func(int, string), probeBaseURL string) error {
+	return p.provisionOnWorkerWithPolicy(ctx, inst, core, onlineMode, stageFn, probeBaseURL, true)
+}
+
+// provisionOnWorkerWithPolicy 是带探针策略的完整实现；installProbe=false 时跳过探针阶段。
+func (p *ProvisionService) provisionOnWorkerWithPolicy(ctx context.Context, inst *model.Instance, core *CoreInfo, onlineMode bool, stageFn func(int, string), probeBaseURL string, installProbe bool) error {
 	stage := func(progress int, text string) {
 		if stageFn != nil {
 			stageFn(progress, text)
@@ -491,19 +527,35 @@ func (p *ProvisionService) provisionOnWorkerWithBaseURL(ctx context.Context, ins
 		}
 	}
 
-	// 部署 ServerProbe 监控探针（409）：只下发 CP 本地 jar 下载引用；
-	// 未选择已缓存版本时跳过。探针为辅助监控，部署失败仅告警、不阻断建服。
+	// 部署 ServerProbe 监控探针（409）：只下发 CP 本地 jar 下载引用；未选择已缓存版本时跳过。
+	//
+	// 语义分两种：
+	//   - 默认（installProbe 未显式关闭）：探针是这个实例「能被管起来」的一部分，失败即失败。
+	//     此前的做法是只告警继续，结果是「建服成功」但实例上没有探针、也永远接不进控制面，
+	//     用户只能从别的页面发现缺件。现在把错误带回任务终态与实例 statusReason。
+	//   - 显式 installProbe=false：用户要一台纯服，跳过并在结果里标注未安装。
 	stage(85, "部署监控探针 …")
-	if err := p.deployServerProbe(ctx, inst, &node, probeBaseURL); err != nil {
-		slog.Warn("部署 ServerProbe 探针失败（不阻断建服）", "instance", inst.UUID, "err", err)
+	if installProbe {
+		if err := p.deployServerProbe(ctx, inst, &node, probeBaseURL); err != nil {
+			return fmt.Errorf("部署 ServerProbe 探针失败: %w", err)
+		}
+	} else {
+		slog.Info("按请求跳过 ServerProbe 探针安装", "instance", inst.UUID)
 	}
 	return nil
 }
 
 // deployServerProbe 为一个新建或重建的实例下发探针版本引用；Worker 负责从 CP 拉 jar。
+//
+// baseURL 为空时回退平台公共基址（与 DeployProbeForInstance / 二进制分发同口径）：
+// 拼下载地址必须有一个 Worker 能回拉的绝对基址，空串只会得到「基址或参数无效」这种
+// 无法指向下一步的报错。
 func (p *ProvisionService) deployServerProbe(ctx context.Context, inst *model.Instance, node *model.Node, baseURL string) error {
 	if p.artifacts == nil {
 		return nil
+	}
+	if strings.TrimSpace(baseURL) == "" {
+		baseURL = p.platformPublicBaseURL()
 	}
 	version, _, err := p.artifacts.ResolveInstanceProbeVersion(inst.ID)
 	if err != nil {
@@ -515,7 +567,7 @@ func (p *ProvisionService) deployServerProbe(ctx context.Context, inst *model.In
 	}
 	downloadURL, err := p.artifacts.BuildProbeDownloadURL(baseURL, version.ID, token)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w：请在平台设置中配置 platform.public_base_url（探针 jar 需由 Worker 从 CP 回拉）", err)
 	}
 	client, ok := p.pool.Get(node.UUID)
 	if !ok {
@@ -539,6 +591,59 @@ func (p *ProvisionService) deployServerProbe(ctx context.Context, inst *model.In
 	}
 	if !resp.Success {
 		return errors.New(resp.Error)
+	}
+	return nil
+}
+
+// markProvisionFailed 把搭建失败收敛到实例状态：DAMAGED + 可读原因（参数已存，可重建）。
+func markProvisionFailed(db *gorm.DB, instanceID uint, cause error) {
+	if db == nil {
+		return
+	}
+	_ = db.Model(&model.Instance{}).Where("id = ?", instanceID).
+		Updates(map[string]any{"status": model.InstanceStatusDamaged, "status_reason": "搭建未完成：" + cause.Error()}).Error
+}
+
+// ensureProbeReadyForProvision 在建服任务里准备探针版本：有默认/指定版本时只复用缓存，
+// 否则自动同步并缓存最新正式版。
+//
+// 语义：versionID 非零 = 用户显式选了版本（只校验并缓存它，不改默认）；
+// 为零 = 跟随全局默认，没有默认时由 EnsureServerProbeReady 补齐（它不会覆盖已有默认）。
+func (p *ProvisionService) ensureProbeReadyForProvision(ctx context.Context, versionID uint) (*ServerProbeBootstrapResult, error) {
+	if p.artifacts == nil {
+		return nil, errors.New("制品版本库服务未装配，无法安装 ServerProbe 探针（可关闭 installProbe 建纯服）")
+	}
+	if versionID == 0 {
+		return p.artifacts.EnsureServerProbeReady(ctx, "")
+	}
+	// 显式版本：只保证它属于 ServerProbe 包并已写入 CAS，不改任何默认。
+	pkg, _, err := p.artifacts.EnsureDefaultServerProbe()
+	if err != nil {
+		return nil, err
+	}
+	version, err := p.artifacts.cachedVersionInPackage(pkg.ID, versionID)
+	if err != nil {
+		// 尚未缓存（ErrArtifactVersionNotCached）时先下载校验，其余错误原样返回。
+		if !errors.Is(err, ErrArtifactVersionNotCached) {
+			return nil, err
+		}
+		version, err = p.artifacts.CacheVersion(ctx, versionID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return &ServerProbeBootstrapResult{
+		PackageID: pkg.ID,
+		VersionID: version.ID, Version: version.Version, AssetName: version.AssetName,
+		SHA256: normalizeSHA256(version.ExpectedSHA256), Reused: true,
+		DefaultVersionID: pkg.DefaultVersionID,
+	}, nil
+}
+
+// pinInstanceProbeVersion 把用户指定的版本钉到实例上（实例级覆盖，不改全局默认）。
+func (p *ProvisionService) pinInstanceProbeVersion(instanceID, versionID uint) error {
+	if err := p.artifacts.SetInstanceProbeVersion(instanceID, versionID); err != nil {
+		return fmt.Errorf("应用实例探针版本失败: %w", err)
 	}
 	return nil
 }

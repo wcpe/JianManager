@@ -49,8 +49,6 @@ func setupJDKRouter(t *testing.T, db *gorm.DB, pool *cpgrpc.ClientPool) *gin.Eng
 	taskSvc.SetNotificationService(notificationSvc)
 	jdkSvc := service.NewJDKService(db, pool)
 	jdkSvc.SetTaskService(taskSvc)
-	pmSvc := service.NewPMConfigService(db, pool)
-	pmSvc.SetTaskService(taskSvc) // 全局包异步安装
 
 	svcs := &Services{
 		Auth:          service.NewAuthService(db, jwtCfg),
@@ -58,7 +56,6 @@ func setupJDKRouter(t *testing.T, db *gorm.DB, pool *cpgrpc.ClientPool) *gin.Eng
 		Group:         groupSvc,
 		Node:          nodeSvc,
 		JDK:           jdkSvc,
-		PMConfig:      pmSvc,
 		Instance:      instanceSvc,
 		InstanceBatch: service.NewInstanceBatchService(db, pool),
 		Audit:         service.NewAuditService(db),

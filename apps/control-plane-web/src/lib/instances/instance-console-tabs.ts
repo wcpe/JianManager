@@ -6,11 +6,10 @@ import {
   DatabaseBackup,
   FileCog,
   FolderTree,
-  Gauge,
-  HeartPulse,
   LayoutDashboard,
   Network,
   Puzzle,
+  Settings,
   TerminalSquare,
   Users,
 } from 'lucide-react'
@@ -23,15 +22,11 @@ import type { Capability } from './capabilities'
  */
 
 /** 控制台页签键。 */
-export type TabKey = 'overview' | 'terminal' | 'resource' | 'metrics' | 'players' | 'plugins' | 'backup' | 'business' | 'bot' | 'bcTopology' | 'process' | 'health' | 'config'
-
-/** 资源页（页签名「文件配置」）的三个分段。 */
-export type ResourceSegment = 'files' | 'config' | 'env'
+export type TabKey = 'overview' | 'terminal' | 'resource' | 'plugins' | 'config' | 'monitor' | 'players' | 'business' | 'bot' | 'backup' | 'bcTopology' | 'settings'
 
 /** 页签 → 工作台卡片类型（供「在编排台打开」用）。 */
 export const TAB_CARD_TYPE: Partial<Record<TabKey, CardType>> = {
   terminal: 'terminal',
-  metrics: 'metrics',
   plugins: 'plugins',
   business: 'business',
   bot: 'bot',
@@ -39,42 +34,67 @@ export const TAB_CARD_TYPE: Partial<Record<TabKey, CardType>> = {
 
 // Tab 全量登记表（448）：这是「有哪些 Tab、顺序如何、图标标签是什么」的唯一登记处；
 // **实际渲染的可见集合由能力画像 `capabilities` 过滤**（见 useInstanceCapabilities），不再硬编码角色分支。
-// Tab 重组：原「环境变量」并入「文件配置」的一个分段；分隔线按职能分组（运行/配置/观测/运营）。
-export const TAB_KEYS: TabKey[] = ['overview', 'terminal', 'resource', 'plugins', 'metrics', 'players', 'business', 'bot', 'backup', 'bcTopology', 'process', 'health', 'config']
+// Tab 重组：原「环境变量」页签并入「设置」页签；监控、进程、健康检查合并为「监控」页签，组内以二级锚点切换。
+export const TAB_KEYS: TabKey[] = ['overview', 'terminal', 'resource', 'plugins', 'config', 'monitor', 'players', 'business', 'bot', 'backup', 'bcTopology', 'settings']
 
-/** 在该 key 之前插入分组分隔线。 */
-export const TAB_GROUP_BREAK: ReadonlySet<TabKey> = new Set<TabKey>(['resource', 'metrics', 'business', 'bcTopology', 'process'])
+/** 页签职能分组键。 */
+export type TabGroupKey = 'run' | 'config' | 'observe' | 'ops' | 'network' | 'system'
+
+/** 页签 → 职能分组：分组小标签按「可见集合中每组首个页签」渲染（见视图层），
+    能力收窄导致组首不可见时标签自动挪到组内下一个可见页签，不留孤儿成员。 */
+export const TAB_GROUP: Record<TabKey, TabGroupKey> = {
+  overview: 'run',
+  terminal: 'run',
+  resource: 'config',
+  plugins: 'config',
+  config: 'config',
+  monitor: 'observe',
+  players: 'observe',
+  business: 'ops',
+  bot: 'ops',
+  backup: 'ops',
+  bcTopology: 'network',
+  settings: 'system',
+}
+
+/** 分组键 → 文案 i18n key。 */
+export const TAB_GROUP_LABEL_KEY: Record<TabGroupKey, string> = {
+  run: 'serverConsole.tabGroupRun',
+  config: 'serverConsole.tabGroupConfig',
+  observe: 'serverConsole.tabGroupObserve',
+  ops: 'serverConsole.tabGroupOps',
+  network: 'serverConsole.tabGroupNetwork',
+  system: 'serverConsole.tabGroupSystem',
+}
 
 export const TAB_LABEL_KEY: Record<TabKey, string> = {
   overview: 'serverConsole.overview',
   terminal: 'serverConsole.console',
   resource: 'serverConsole.filesConfig',
-  metrics: 'serverConsole.metrics',
-  players: 'serverConsole.players',
   plugins: 'serverConsole.plugins',
-  backup: 'serverConsole.backupSchedule',
+  config: 'serverConsole.config',
+  monitor: 'serverConsole.monitor',
+  players: 'serverConsole.players',
   business: 'serverConsole.business',
   bot: 'serverConsole.bot',
+  backup: 'serverConsole.backupSchedule',
   bcTopology: 'serverConsole.bcTopology',
-  process: 'serverConsole.process',
-  health: 'serverConsole.health',
-  config: 'serverConsole.config',
+  settings: 'serverConsole.settings',
 }
 
 export const TAB_ICON: Record<TabKey, LucideIcon> = {
   overview: LayoutDashboard,
   terminal: TerminalSquare,
   resource: FolderTree,
-  metrics: ActivityIcon,
-  players: Users,
   plugins: Puzzle,
-  backup: DatabaseBackup,
+  config: FileCog,
+  monitor: ActivityIcon,
+  players: Users,
   business: Coins,
   bot: Bot,
+  backup: DatabaseBackup,
   bcTopology: Network,
-  process: Gauge,
-  health: HeartPulse,
-  config: FileCog,
+  settings: Settings,
 }
 
 /** 
@@ -88,35 +108,37 @@ export const CAPABILITY_TAB: Partial<Record<Capability, TabKey>> = {
   terminal: 'terminal',
   files: 'resource',
   plugins: 'plugins',
-  metrics: 'metrics',
+  metrics: 'monitor',
   players: 'players',
   business: 'business',
   bot: 'bot',
   backup: 'backup',
   bcTopology: 'bcTopology',
-  process: 'process',
-  health: 'health',
+  process: 'monitor',
+  health: 'monitor',
   config: 'config',
+  settings: 'settings',
 }
 
-/** 按画像能力集合推导有序可见 Tab（画像为空回退全量，保证非白屏）。 */
+/** 将接口、深链和旧持久化值归一为当前页签键；未知值返回 null。 */
+export function normalizeTabKey(value: unknown): TabKey | null {
+  if (typeof value !== 'string') return null
+  if (value === 'env') return 'settings'
+  if (value === 'metrics' || value === 'process' || value === 'health') return 'monitor'
+  return TAB_KEYS.includes(value as TabKey) ? (value as TabKey) : null
+}
+
+/** 按画像能力集合推导有序可见 Tab（画像为空回退全量，保证非白屏）。
+    顺序恒取 TAB_KEYS 规范序过滤——能力数组自身的声明顺序不影响页签序，
+    否则各画像数组排序不一致会把职能分组撕裂（教训：backup 在 backend 数组里
+    声明在 settings 之后，运营组被系统组拦腰截断、组标签重复出现）。 */
 export function visibleTabsFor(capabilities: Capability[]): TabKey[] {
-  const tabs = capabilities.map((c) => CAPABILITY_TAB[c]).filter((k): k is TabKey => !!k)
-  return tabs.length > 0 ? tabs : TAB_KEYS
+  const tabSet = new Set(capabilities.map((c) => CAPABILITY_TAB[c]).filter((k): k is TabKey => !!k))
+  const ordered = TAB_KEYS.filter((k) => tabSet.has(k))
+  return ordered.length > 0 ? ordered : TAB_KEYS
 }
 
 /** 解析深链 `?tab=` 为活跃页签（未知值回退 overview）。 */
 export function readActiveTab(searchParams: URLSearchParams): TabKey {
-  const tab = searchParams.get('tab')
-  // 旧深链兼容：`?tab=env` 曾是独立页签，现落到「文件配置」的环境变量分段。
-  if (tab === 'env') return 'resource'
-  return TAB_KEYS.includes(tab as TabKey) ? (tab as TabKey) : 'overview'
-}
-
-/** 解析资源页分段（含旧深链兼容）。 */
-export function readResourceSegment(searchParams: URLSearchParams): ResourceSegment {
-  // 旧深链兼容：`?tab=env` 落到「环境变量」分段；`?seg=config` 落到「关键配置」分段。
-  if (searchParams.get('tab') === 'env') return 'env'
-  const seg = searchParams.get('seg')
-  return seg === 'env' || seg === 'config' ? seg : 'files'
+  return normalizeTabKey(searchParams.get('tab')) ?? 'overview'
 }

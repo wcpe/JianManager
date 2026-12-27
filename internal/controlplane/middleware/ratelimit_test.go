@@ -30,6 +30,21 @@ func newTestEngine(mw gin.HandlerFunc) *gin.Engine {
 	return r
 }
 
+// 限流发生在会话校验之前，诊断请求被限流时仍须禁用缓存。
+func TestRateLimitProbeDiagnosticsNoStore(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	reject := func(c *gin.Context) { writeRateLimited(c, 1) }
+	r.GET("/api/v1/instances/:id/probe/diagnostics", reject)
+	r.GET("/api/v1/instances/:id/probe/update", reject)
+	for suffix, want := range map[string]string{"diagnostics": "no-store", "update": ""} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/instances/1/probe/"+suffix, nil))
+		require.Equal(t, http.StatusTooManyRequests, w.Code)
+		require.Equal(t, want, w.Header().Get("Cache-Control"))
+	}
+}
+
 // doReq 发起一次 GET，返回状态码、Retry-After 头与响应体。
 func doReq(t *testing.T, r *gin.Engine, path string) (int, string, string) {
 	t.Helper()

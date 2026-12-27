@@ -34,8 +34,6 @@ func TestRegistryCoversAllDangerousTools(t *testing.T) {
 		"network_delete":           "已有 confirmName 精确确认",
 		"plugin_delete":            "已有 confirmName 精确确认",
 		"files_delete":             "已有 confirm 语义（文件级显式路径确认）",
-		// 文件写入本身已被硬拒（不在工具目录），其绕过路径已在审批名单里。
-		"config_write_fields": "配置写入为常规运维操作，非不可逆",
 		// 只读/查询类名字里恰好含 update/restore/archived 等词根的，不是写操作。
 		"node_list_archived":      "只读查询（名字含 archived 但无副作用）",
 		"instance_quota_status":   "只读查询",
@@ -134,6 +132,22 @@ func TestApprovalIntercept_StopProducesTicketAndStartDoesNot(t *testing.T) {
 	res2 := CallTool(t.Context(), deps, p, "instance_start", map[string]any{"id": float64(1)})
 	require.NotContains(t, firstText(res2), "awaiting_approval",
 		"instance_start 不该产生审批票据")
+}
+
+// 开发模式（server.dev_mode）下审批拦截整体让路：需审操作不出票、直接放行给工具本身。
+// 这是「只记录不拦截」语义的闸口验证——流水记录由 handler 层负责，不属本测试范围。
+func TestApprovalIntercept_DevModeSkipsTicketing(t *testing.T) {
+	deps := newApprovalTestDeps(t)
+	deps.DevMode = true
+	p := &service.AgentPrincipal{
+		TokenID:           1,
+		ScopedInstanceIDs: []uint{1},
+		WriteAllowlist:    []string{service.AgentWriteInstanceLife},
+	}
+
+	res := CallTool(t.Context(), deps, p, "instance_stop", map[string]any{"id": float64(1)})
+	require.NotContains(t, firstText(res), "awaiting_approval",
+		"dev 模式下 instance_stop 不应产生审批票据")
 }
 
 // firstText 取 ToolResult 的首段文本（便于断言）。

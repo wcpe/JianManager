@@ -87,7 +87,7 @@ func TestHeartbeat_FormalMetricsRequireRegisteredOwner(t *testing.T) {
 					InstanceUuid: uuid, Available: true, WorkDirBytes: 123,
 				})
 			}
-			stream := newHeartbeatTestStream(ctxWithHeartbeatSecret(nodeA.Secret), req)
+			stream := newHeartbeatTestStream(ctxWithHeartbeatIdentity(&nodeA), req)
 			require.True(t, errors.Is(h.Heartbeat(stream), io.EOF))
 			require.Len(t, stream.sent, 1, "legitimate node heartbeat still receives its response")
 
@@ -163,7 +163,7 @@ func TestHeartbeat_OwnershipLookupErrorSkipsInstanceSideEffects(t *testing.T) {
 		ProcessMetrics:  []*workerpb.ProcessMetricSample{{InstanceUuid: inst.UUID, Pid: 101}},
 		WorkDirUsages:   []*workerpb.InstanceWorkDirUsage{{InstanceUuid: inst.UUID, Available: true, WorkDirBytes: 999}},
 	}
-	stream := newHeartbeatTestStream(ctxWithHeartbeatSecret(node.Secret), req)
+	stream := newHeartbeatTestStream(ctxWithHeartbeatIdentity(&node), req)
 	require.True(t, errors.Is(h.Heartbeat(stream), io.EOF))
 	require.True(t, lookupFailed, "the test must actually exercise an ownership query failure")
 	require.Len(t, stream.sent, 1)

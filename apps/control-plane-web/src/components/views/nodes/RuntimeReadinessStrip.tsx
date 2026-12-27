@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ChevronDown, ChevronRight, Coffee, Hexagon, Package, ScrollText, ShieldAlert } from 'lucide-react'
+import { ChevronDown, ChevronRight, Coffee, ScrollText, ShieldAlert } from 'lucide-react'
 import { cn } from '@jianmanager/ui'
 import { Button } from '@jianmanager/ui/components/button'
 import {
@@ -13,12 +13,6 @@ import {
 /**
  * 运行时就绪带：整个「运行时」页签顶部的**结论层**。
  *
- * 【为什么要有这一层】改造前那个页签是三块面板竖排，每块只报原子事实
- * （「3 个 JDK」「Node.js 22」「HOT 未就绪」），用户得自己在三块之间拼出
- * 「这台节点现在能不能干活」。这条带把它压成 4 条带颜色的结论 + 一个主行动，
- * 是整页**唯一**回答「行不行」的地方，内容区因此可以专心做「怎么做」。
- *
- * 【为什么可折叠】KPI + 4 张卡约占 96px，而下面清单表在 1080 视口下一屏只能放 8 行左右。
  * 折叠后只剩一行结论（约 32px），把高度还给表格；选择持久化，与
  * `NodeRuntimeOverview` 的折叠头保持同一交互习惯。
  */
@@ -59,9 +53,7 @@ const LEVEL_TEXT: Record<ReadinessLevel, string> = {
 /** 判定 key → 图标（与内容区各分区的图标一致，形成锚点）。 */
 const ITEM_ICON = {
   java: Coffee,
-  node: Hexagon,
   log: ScrollText,
-  packages: Package,
 } as const
 
 export interface RuntimeReadinessStripProps {
@@ -141,7 +133,7 @@ export function RuntimeReadinessStrip({ items, onAction, className }: RuntimeRea
       </div>
 
       {!collapsed && (
-        <div className="grid gap-1.5 border-t border-border/60 p-2 sm:grid-cols-2 xl:grid-cols-4">
+        <div className="grid gap-1.5 border-t border-border/60 p-2 sm:grid-cols-2">
           {items.map((item) => {
             const Icon = ITEM_ICON[item.key]
             return (
@@ -161,7 +153,7 @@ export function RuntimeReadinessStrip({ items, onAction, className }: RuntimeRea
                 </span>
                 {/*
                   detail 单行截断 + 动作按钮同行：一行 detail 两行会各占 30px，
-                  4 张卡就吃掉 176px，把表格挤到首屏之外。完整说明留在 title 里。
+                  卡片会占据大量空间，把表格挤到首屏之外。完整说明留在 title 里。
                 */}
                 <div className="mt-auto flex items-center gap-1.5">
                   {item.detail && (

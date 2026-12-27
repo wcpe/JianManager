@@ -10,10 +10,13 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/glebarez/sqlite"
+	mysqlDriver "github.com/go-sql-driver/mysql"
+	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
@@ -26,6 +29,14 @@ func New(cfg config.DatabaseConfig) (*gorm.DB, error) {
 	var dialector gorm.Dialector
 
 	switch cfg.Driver {
+	case "mysql":
+		// 所有时间列都按 time.Time 读取；先解析再设置，避免重复拼接参数或回显含密码的连接串。
+		dsn, err := mysqlDriver.ParseDSN(cfg.DSN)
+		if err != nil || dsn.DBName == "" {
+			return nil, fmt.Errorf("MySQL DSN 无效或未指定数据库名")
+		}
+		dsn.ParseTime = true
+		dialector = mysql.New(mysql.Config{DSNConfig: dsn})
 	case "sqlite":
 		// 首次部署自动创建数据库文件的父目录（含多级）：否则 modernc/glebarez 打开
 		// 不存在目录下的文件报 SQLITE_CANTOPEN（表象 "out of memory (14)"），逼运维手动 mkdir。
@@ -127,6 +138,10 @@ func AutoMigrate(db *gorm.DB) error {
 	if err := migrateProcessMetricPIDColumn(db); err != nil {
 		return err
 	}
+	// 摘要列先于 AutoMigrate 补齐并回填，避免存量表直接追加非空列失败。
+	if err := prepareArtifactCatalogDigestColumns(db); err != nil {
+		return err
+	}
 
 	if err := db.AutoMigrate(
 		&model.User{},
@@ -142,11 +157,8 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.GroupQuota{},
 		&model.Node{},
 		&model.NodeJDK{},
-		// 节点运行时库：非 JDK 运行时（nodejs/python 预留）承载表，
-		// 读侧与 node_jdks 拼统一视图，写侧各走各表；JDK 不迁移。
+		// 历史运行时登记仍供跨节点资产矩阵读取；节点管理仅操作 JDK。
 		&model.NodeRuntime{},
-		// 节点包管理器与 registry 配置（节点单例）。
-		&model.NodePMConfig{},
 		&model.NodeEnrollToken{},
 		// Worker 启动阶段进度：注册前的临时进度，注册成功后删除。
 		// 单独成表而非给 Node 加列——首装时 CP 还没有该节点的正式记录（连 UUID 都没有）。
@@ -170,6 +182,7 @@ func AutoMigrate(db *gorm.DB) error {
 		// Agent 调用流水：读+写 Ops 与日后 MCP tool。
 		&model.AgentCallLog{},
 		&model.AgentTransferTicket{},
+		&model.AgentSecretRevealGrant{},
 		&model.Instance{},
 		&model.LogTargetHolder{},
 		&model.LogCutoverState{},
@@ -179,6 +192,8 @@ func AutoMigrate(db *gorm.DB) error {
 		// 与用户组 / 网络群组正交，仅供组织归类，不承载 RBAC / 部署语义。
 		&model.InstanceGroupNode{},
 		&model.InstanceGroupMember{},
+		// 侧边栏自由布局：用户个人偏好，按 user_id 一人一行保存规范化 JSON。
+		&model.SidebarFreeLayout{},
 		// 实例崩溃快照：进程非正常退出现场留存，每实例滚动保留最近 5 条。
 		// 起快照增根因/指纹/证据/置信度列（旧行为空，读侧降级 unknown）。
 		&model.InstanceCrashSnapshot{},
@@ -209,6 +224,9 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.BotLoadTemplate{},
 		&model.BotLoadMetricSample{},
 		&model.BotLoadRunEvent{},
+		// GitOps P10 逻辑容量基线运行与聚合指标。
+		&model.CapacityRun{},
+		&model.CapacityMetricSample{},
 		&model.Bot{},
 		&model.BanRecord{},
 		&model.AlertRule{},
@@ -221,9 +239,50 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.ScheduleExecutionLog{},
 		&model.Backup{},
 		&model.BackupStorage{},
+		&model.WorldBackupPolicy{},
+		&model.WorldBackupRun{},
+		&model.WorldRestorePreflight{},
+		&model.WorldRestoreRun{},
 		&model.Template{},
 		&model.AuditLog{},
 		&model.InstanceConfigVersion{},
+		&model.GitOpsSource{},
+		&model.GitOpsObservation{},
+		// GitOps P3 工作区、提交链、冲突草稿、环境基线和实例覆盖。
+		&model.GitOpsWorkspace{},
+		&model.GitOpsWorkspaceFile{},
+		&model.GitOpsWorkspaceCommit{},
+		&model.GitOpsWorkspaceConflict{},
+		&model.GitOpsBaseline{},
+		&model.GitOpsInstanceOverride{},
+		&model.GitOpsSecretReference{},
+		// 导入只保留来源映射和摘要，实例快照和目标分表以便复查授权。
+		&model.GitOpsImportBatch{},
+		&model.GitOpsImportEntry{},
+		&model.GitOpsSourceMapping{},
+		&model.GitOpsCollection{},
+		&model.GitOpsCollectionTarget{},
+		&model.GitOpsCollectionSnapshot{},
+		&model.GitOpsImportConflict{},
+		&model.GitOpsDrift{},
+		&model.GitOpsManagedFile{},
+		// P5 可复现发布清单：元数据、条目、目标快照、验证和替代关系均不可变追加。
+		&model.ReleaseManifest{},
+		&model.ReleaseManifestItem{},
+		&model.ReleaseManifestTargetSnapshot{},
+		&model.ReleaseManifestVerification{},
+		&model.ReleaseManifestSupersession{},
+		&model.ReleaseArtifactLock{},
+		// P6 GitOps 交付批次、目标步骤、事件和可逆撤管。
+		&model.DeliveryBatch{},
+		&model.DeliveryTarget{},
+		&model.DeliveryStep{},
+		&model.DeliveryEvent{},
+		&model.DeliveryReclaimPreview{},
+		&model.DeliveryReclaimRun{},
+		// P7 GitOps 回退意图与目标级状态，仅允许配置和制品范围。
+		&model.RollbackOrder{},
+		&model.RollbackTarget{},
 		// 受管配置项来源登记表：二态来源（内联/文件引用）。
 		&model.InstanceConfigSource{},
 		// 实例滚动/分批/灰度编排会话。
@@ -240,7 +299,9 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.ConfigDeliveryTarget{},
 		&model.ConfigDeliveryRollback{},
 		&model.FileVersion{},
+		&model.FileTrashEntry{},
 		&model.Asset{},
+		&model.ArtifactCatalogVersion{},
 		// 通用制品版本库：逻辑包/来源/版本映射到既有 Asset CAS，首个接入为 ServerProbe。
 		&model.ArtifactPackage{},
 		&model.ArtifactSource{},
@@ -325,6 +386,10 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.ManagedPushSession{},
 		&model.ManagedPushTarget{},
 		&model.ManagedInstanceConfigState{},
+		// P6 GitOps 交付看板：批次、逐实例目标与步骤回执。
+		&model.DeliveryBatch{},
+		&model.DeliveryTarget{},
+		&model.DeliveryStep{},
 	); err != nil {
 		return err
 	}
@@ -341,6 +406,12 @@ func AutoMigrate(db *gorm.DB) error {
 		return err
 	}
 	if err := migrateArtifactVersionSourceVersionIndex(db); err != nil {
+		return err
+	}
+	if err := migrateArtifactCatalogDigestIndex(db); err != nil {
+		return err
+	}
+	if err := migrateReleaseManifestOwnerDigestIndex(db); err != nil {
 		return err
 	}
 	// §5.2 / §6.1：助手 run 的两个部分唯一索引（单会话单活跃 run、提交幂等键）。
@@ -383,6 +454,12 @@ func AutoMigrate(db *gorm.DB) error {
 	if err := backfillBotStopError(db); err != nil {
 		return err
 	}
+	// 幂等回填 bots.kind：该列是后加的派生列，存量行会停留在列默认值 persistent，
+	// 而它们中绝大多数其实挂在压测 Fleet 名下——不回填的话「清理临时 Bot」对历史数据
+	// matched 恒为 0，功能形同虚设。
+	if err := backfillBotKind(db); err != nil {
+		slog.Warn("Bot kind 回填未完成（不阻断启动，清理接口对新数据仍生效）", "error", err)
+	}
 	// 幂等预置推荐告警规则（**默认不启用**）。
 	//
 	// 生产实测 alert_rules 表原本一条规则都没有——指标采了、时序库写了，
@@ -405,14 +482,32 @@ func migrateOAuthGrantRevocationFamilies(db *gorm.DB) error {
 	if !db.Migrator().HasTable("oauth_grant_revocations") {
 		return nil
 	}
-	return db.Transaction(func(tx *gorm.DB) error {
-		// 初版撤销表的唯一索引只有 (user_id, client_id)。族级撤销会为同一对键写多行，
-		// 必须先退役旧索引；AutoMigrate 不会自动改写既有索引定义。
-		if err := tx.Exec("DROP INDEX IF EXISTS idx_oauth_grant_revocation_user_client").Error; err != nil {
-			return fmt.Errorf("删除旧 OAuth 撤销唯一索引失败: %w", err)
+	// 旧索引只含用户和客户端，必须在同一客户端写入多条授权族前退役。
+	// MySQL 的索引 DDL 会隐式提交，放到回填事务之外；先确认新约束再移除旧约束。
+	isMySQL := db.Dialector.Name() == "mysql"
+	if isMySQL {
+		m := db.Migrator()
+		revocations := &model.OAuthGrantRevocation{}
+		const current, legacy = "idx_oauth_grant_revocation_chain", "idx_oauth_grant_revocation_user_client"
+		if !m.HasIndex(revocations, current) {
+			if err := m.CreateIndex(revocations, current); err != nil {
+				return fmt.Errorf("重建 OAuth 撤销授权族唯一索引失败: %w", err)
+			}
 		}
-		if err := tx.Exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_oauth_grant_revocation_chain ON oauth_grant_revocations (user_id, client_id, session_id)").Error; err != nil {
-			return fmt.Errorf("重建 OAuth 撤销授权族唯一索引失败: %w", err)
+		if m.HasIndex(revocations, legacy) {
+			if err := m.DropIndex(revocations, legacy); err != nil {
+				return fmt.Errorf("删除旧 OAuth 撤销唯一索引失败: %w", err)
+			}
+		}
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		if !isMySQL {
+			if err := tx.Exec("DROP INDEX IF EXISTS idx_oauth_grant_revocation_user_client").Error; err != nil {
+				return fmt.Errorf("删除旧 OAuth 撤销唯一索引失败: %w", err)
+			}
+			if err := tx.Exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_oauth_grant_revocation_chain ON oauth_grant_revocations (user_id, client_id, session_id)").Error; err != nil {
+				return fmt.Errorf("重建 OAuth 撤销授权族唯一索引失败: %w", err)
+			}
 		}
 		if err := backfillOAuthCodeSessions(tx); err != nil {
 			return err
@@ -628,6 +723,35 @@ func backfillBotStopError(db *gorm.DB) error {
 	return nil
 }
 
+// backfillBotKind 按 Fleet 归属回填 bots.kind（幂等）。
+//
+// 该列是后加的派生列：AutoMigrate 只会给存量行填上列默认值 persistent，
+// 而历史行里绝大多数其实挂在 stress_session / load_batch 名下。
+// 不回填的后果是「清理临时 Bot」对历史数据 matched 恒为 0——接口正常返回却什么也不清，
+// 比报错更难发现。
+func backfillBotKind(db *gorm.DB) error {
+	if !db.Migrator().HasTable("bots") || !db.Migrator().HasColumn(&model.Bot{}, "Kind") {
+		return nil
+	}
+	// 有任一 Fleet 归属即临时；两个关联列任一非空都要覆盖到。
+	if err := db.Exec(`
+		UPDATE bots SET kind = ?
+		WHERE deleted_at IS NULL
+		  AND (stress_session_id IS NOT NULL OR load_batch_id IS NOT NULL)
+		  AND kind <> ?
+	`, model.BotKindTemporary, model.BotKindTemporary).Error; err != nil {
+		return err
+	}
+	// 反向：无 Fleet 归属却标成临时的（例如批次已解绑），归正为持久。
+	// 不回正会让「持久 Bot」在列表里被当成可清理对象。
+	return db.Exec(`
+		UPDATE bots SET kind = ?
+		WHERE deleted_at IS NULL
+		  AND stress_session_id IS NULL AND load_batch_id IS NULL
+		  AND kind <> ?
+	`, model.BotKindPersistent, model.BotKindPersistent).Error
+}
+
 // backfillBotDesiredState 将历史 Bot 的 desired_state 按活动会话与 runtime status 回填。
 // 活动会话中 status=pending/connecting/connected/disconnected/error → running；
 // stopped 或无活动会话 → stopped；DesiredStateGeneration≤0 时修正为 1。可重复运行。
@@ -690,6 +814,19 @@ func backfillBotDesiredStateGORM(db *gorm.DB, activeStatuses []model.BotStatus) 
 		Update("desired_state", model.BotDesiredRunning).Error
 }
 
+// conditionalUniqueIndexSQL 只接受迁移代码中的固定表名、列名和谓词，不接收外部输入。
+// MySQL 不支持部分索引：在原键后附加一个函数键，命中谓词时取 1，否则取 NULL。
+// 唯一索引允许多个 NULL，因此历史行可共存，状态切换或软删时由数据库原子释放占位。
+// MySQL 也不支持索引的 IF NOT EXISTS，调用者均先用 HasIndex 检查。
+func conditionalUniqueIndexSQL(db *gorm.DB, name, table, columns, predicate string) string {
+	if db.Dialector.Name() == "mysql" {
+		return fmt.Sprintf("CREATE UNIQUE INDEX %s ON %s (%s, (CASE WHEN %s THEN 1 ELSE NULL END))",
+			name, table, columns, predicate)
+	}
+	return fmt.Sprintf("CREATE UNIQUE INDEX IF NOT EXISTS %s ON %s (%s) WHERE %s",
+		name, table, columns, predicate)
+}
+
 // nodeNameUniqueIndexName 节点名活跃唯一索引名（仅约束 deleted_at IS NULL 的活跃行）。
 const nodeNameUniqueIndexName = "uniq_nodes_name_active"
 
@@ -709,9 +846,7 @@ func migrateNodeNameUnique(db *gorm.DB) error {
 	if db.Migrator().HasIndex(&model.Node{}, nodeNameUniqueIndexName) {
 		return nil
 	}
-	stmt := fmt.Sprintf(
-		"CREATE UNIQUE INDEX IF NOT EXISTS %s ON nodes (name) WHERE deleted_at IS NULL",
-		nodeNameUniqueIndexName)
+	stmt := conditionalUniqueIndexSQL(db, nodeNameUniqueIndexName, "nodes", "name", "deleted_at IS NULL")
 	if err := db.Exec(stmt).Error; err != nil {
 		return fmt.Errorf("创建节点名唯一索引失败: %w", err)
 	}
@@ -761,12 +896,21 @@ func dedupeActiveNodeNames(db *gorm.DB) error {
 
 // nextDedupeNodeName 生成未被其它活跃节点占用的迁移去重名称。
 func nextDedupeNodeName(db *gorm.DB, name string, id uint) (string, error) {
-	base := fmt.Sprintf("%s-dup-%d", name, id)
+	base := fmt.Sprintf("-dup-%d", id)
 	for suffix := 0; ; suffix++ {
-		candidate := base
+		ending := base
 		if suffix > 0 {
-			candidate = fmt.Sprintf("%s-%d", base, suffix)
+			ending = fmt.Sprintf("%s-%d", base, suffix)
 		}
+		prefix := name
+		if db.Dialector.Name() == "mysql" {
+			// MySQL 严格执行 nodes.name 的 128 字符上限。按字符截前缀，给完整的 ASCII 后缀留位。
+			chars := []rune(name)
+			if room := 128 - len(ending); len(chars) > room {
+				prefix = string(chars[:room])
+			}
+		}
+		candidate := prefix + ending
 		var count int64
 		if err := db.Model(&model.Node{}).Where("name = ? AND deleted_at IS NULL", candidate).Count(&count).Error; err != nil {
 			return "", fmt.Errorf("检查节点去重名称 %q 失败: %w", candidate, err)
@@ -879,7 +1023,7 @@ func migrateBackupStorageActiveNameKey(db *gorm.DB) error {
 	return nil
 }
 
-// migrateScopedUniqueIndexes 移除不含软删或 node→zone scope 的旧唯一索引。
+// migrateScopedUniqueIndexes 移除未区分软删、工作区及基线归属的旧唯一索引。
 // 新索引由 AutoMigrate 先创建，随后才释放旧索引，迁移期间不会出现无约束窗口。
 func migrateScopedUniqueIndexes(db *gorm.DB) error {
 	for _, migration := range []struct {
@@ -888,6 +1032,10 @@ func migrateScopedUniqueIndexes(db *gorm.DB) error {
 	}{
 		{&model.BackupStorage{}, "idx_backup_storages_name"},
 		{&model.BackupStorage{}, "uniq_backup_storage_name_active"},
+		{&model.GitOpsWorkspaceCommit{}, "idx_gitops_workspace_commits_commit"},
+		{&model.GitOpsWorkspaceConflict{}, "uniq_gitops_workspace_conflict"},
+		{&model.GitOpsBaseline{}, "uniq_gitops_baseline"},
+		{&model.GitOpsInstanceOverride{}, "uniq_gitops_instance_override"},
 	} {
 		if db.Migrator().HasIndex(migration.model, migration.index) {
 			if err := db.Migrator().DropIndex(migration.model, migration.index); err != nil {
@@ -926,7 +1074,7 @@ const assistantConfirmPendingIndexName = "ux_assistant_confirmations_pending"
 //   - 幂等索引排除空值（NULL 与空串都排除）——不带 Idempotency-Key 的请求不应互相顶掉，
 //     这是 §6.1 的硬要求。
 //
-// 幂等：HasIndex 先行跳过 + DDL 自带 IF NOT EXISTS，重复执行（每次 CP 启动）不报错。
+// 每次启动先用 HasIndex 跳过已存在的索引。
 func migrateAssistantRunUniqueIndexes(db *gorm.DB) error {
 	if !db.Migrator().HasTable("assistant_runs") {
 		return nil
@@ -943,16 +1091,13 @@ func migrateAssistantRunUniqueIndexes(db *gorm.DB) error {
 	}{
 		{
 			name: assistantRunActiveIndexName,
-			stmt: fmt.Sprintf(
-				"CREATE UNIQUE INDEX IF NOT EXISTS %s ON assistant_runs (conversation_id) WHERE status IN (%s)",
-				assistantRunActiveIndexName, strings.Join(quoted, ", ")),
+			stmt: conditionalUniqueIndexSQL(db, assistantRunActiveIndexName, "assistant_runs", "conversation_id",
+				"status IN ("+strings.Join(quoted, ", ")+")"),
 		},
 		{
 			name: assistantRunIdemIndexName,
-			stmt: fmt.Sprintf(
-				"CREATE UNIQUE INDEX IF NOT EXISTS %s ON assistant_runs (owner_user_id, conversation_id, idempotency_key) "+
-					"WHERE idempotency_key IS NOT NULL AND idempotency_key <> ''",
-				assistantRunIdemIndexName),
+			stmt: conditionalUniqueIndexSQL(db, assistantRunIdemIndexName, "assistant_runs",
+				"owner_user_id, conversation_id, idempotency_key", "idempotency_key IS NOT NULL AND idempotency_key <> ''"),
 		},
 	}
 	for _, ddl := range ddls {
@@ -1012,9 +1157,8 @@ func migrateAssistantConfirmPendingIndex(db *gorm.DB) error {
 		}
 	}
 
-	stmt := fmt.Sprintf(
-		"CREATE UNIQUE INDEX IF NOT EXISTS %s ON assistant_confirmations (run_id) WHERE status = '%s'",
-		assistantConfirmPendingIndexName, model.AssistantConfirmStatusPending)
+	stmt := conditionalUniqueIndexSQL(db, assistantConfirmPendingIndexName, "assistant_confirmations", "run_id",
+		fmt.Sprintf("status = '%s'", model.AssistantConfirmStatusPending))
 	if err := db.Exec(stmt).Error; err != nil {
 		return fmt.Errorf("创建助手确认票据 pending 唯一索引失败: %w", err)
 	}
@@ -1042,10 +1186,9 @@ func migrateApprovalPendingUniqueIndex(db *gorm.DB) error {
 	if db.Migrator().HasIndex(&model.ApprovalTicket{}, approvalPendingIndexName) {
 		return nil
 	}
-	stmt := fmt.Sprintf(
-		"CREATE UNIQUE INDEX IF NOT EXISTS %s ON approval_tickets "+
-			"(applicant_user_id, action, target_type, target_id, payload_hash) WHERE status = '%s'",
-		approvalPendingIndexName, model.ApprovalStatusPending)
+	stmt := conditionalUniqueIndexSQL(db, approvalPendingIndexName, "approval_tickets",
+		"applicant_user_id, action, target_type, target_id, payload_hash",
+		fmt.Sprintf("status = '%s'", model.ApprovalStatusPending))
 	if err := db.Exec(stmt).Error; err != nil {
 		return fmt.Errorf("创建审批票据幂等唯一索引失败: %w", err)
 	}
@@ -1108,14 +1251,12 @@ func migrateTaskExclusiveIndexes(db *gorm.DB) error {
 
 	// 幂等键先建：它的冲突处理是「复用」，比互斥组的「拒绝」更优先。
 	if needIdem {
-		if err := createTaskPartialUniqueIndex(db, taskIdemIndexName,
-			"(node_id, idem_key)", "idem_key <> ''"); err != nil {
+		if err := createTaskPartialUniqueIndex(db, taskIdemIndexName, "idem_key"); err != nil {
 			return err
 		}
 	}
 	if needExclusive {
-		return createTaskPartialUniqueIndex(db, taskExclusiveIndexName,
-			"(node_id, exclusive_group)", "exclusive_group <> ''")
+		return createTaskPartialUniqueIndex(db, taskExclusiveIndexName, "exclusive_group")
 	}
 	return nil
 }
@@ -1123,26 +1264,18 @@ func migrateTaskExclusiveIndexes(db *gorm.DB) error {
 // backfillLegacyActiveExclusiveGroups 为升级前残留的非终态重型任务补齐 exclusive_group。
 func backfillLegacyActiveExclusiveGroups(db *gorm.DB) error {
 	active := []model.TaskState{model.TaskStatePending, model.TaskStateRunning}
-	if err := db.Model(&model.Task{}).
-		Where("state IN ? AND exclusive_group = '' AND kind IN ?",
-			active, []string{model.TaskKindJDKInstall, model.TaskKindRuntimeInstall}).
-		UpdateColumn("exclusive_group", "runtime_install").Error; err != nil {
-		return err
-	}
 	return db.Model(&model.Task{}).
-		Where("state IN ? AND exclusive_group = '' AND kind = ?",
-			active, model.TaskKindPkgInstall).
-		UpdateColumn("exclusive_group", "pkg_install").Error
+		Where("state IN ? AND exclusive_group = '' AND kind = ?", active, model.TaskKindJDKInstall).
+		UpdateColumn("exclusive_group", "runtime_install").Error
 }
 
 // createTaskPartialUniqueIndex 建一个「仅约束非终态行」的部分唯一索引（幂等）。
-func createTaskPartialUniqueIndex(db *gorm.DB, name, columns, predicate string) error {
+func createTaskPartialUniqueIndex(db *gorm.DB, name, key string) error {
 	if db.Migrator().HasIndex(&model.Task{}, name) {
 		return nil
 	}
-	stmt := fmt.Sprintf(
-		"CREATE UNIQUE INDEX IF NOT EXISTS %s ON tasks %s WHERE state IN ('%s','%s') AND %s",
-		name, columns, model.TaskStatePending, model.TaskStateRunning, predicate)
+	predicate := fmt.Sprintf("state IN ('%s','%s') AND %s <> ''", model.TaskStatePending, model.TaskStateRunning, key)
+	stmt := conditionalUniqueIndexSQL(db, name, "tasks", "node_id, "+key, predicate)
 	if err := db.Exec(stmt).Error; err != nil {
 		return fmt.Errorf("创建任务唯一索引 %s 失败: %w", name, err)
 	}
@@ -1162,18 +1295,16 @@ var taskCollapseKeys = []string{"exclusive_group", "idem_key"}
 func collapseDuplicateActiveTasks(db *gorm.DB) error {
 	// 按两个键各自收敛；用原生 SQL 一次扫描，避免把全表拉进内存。
 	for _, key := range taskCollapseKeys {
+		active := fmt.Sprintf("state IN ('%s','%s') AND %s <> ''", model.TaskStatePending, model.TaskStateRunning, key)
+		keep := fmt.Sprintf("SELECT MAX(id) AS keep_id FROM tasks WHERE %s GROUP BY node_id, %s", active, key)
+		if db.Dialector.Name() == "mysql" {
+			// MySQL 禁止在子查询中直接读取更新目标；带聚合的派生表会先物化保留名单。
+			keep = "SELECT keep_id FROM (" + keep + ") AS task_winners"
+		}
 		stmt := fmt.Sprintf(`
 UPDATE tasks SET state = '%s',
   error = '历史遗留的重复在途任务，创建唯一约束时自动收尾'
-WHERE state IN ('%s','%s') AND %s <> ''
-  AND id NOT IN (
-    SELECT MAX(id) FROM tasks
-    WHERE state IN ('%s','%s') AND %s <> ''
-    GROUP BY node_id, %s
-  )`,
-			model.TaskStateFailed,
-			model.TaskStatePending, model.TaskStateRunning, key,
-			model.TaskStatePending, model.TaskStateRunning, key, key)
+WHERE %s AND id NOT IN (%s)`, model.TaskStateFailed, active, keep)
 		if err := db.Exec(stmt).Error; err != nil {
 			return err
 		}
@@ -1219,6 +1350,135 @@ func artifactVersionSourceVersionIndexIsCorrect(db *gorm.DB) (bool, error) {
 		return known && unique && len(columns) == 2 && columns[0] == "source_id" && columns[1] == "version", nil
 	}
 	return false, nil
+}
+
+// prepareArtifactCatalogDigestColumns 为存量制品目录补齐版本摘要，并移除旧的原文唯一索引。
+// 版本原文保留可读性，唯一性由 IdentityDigest 承担，避免 SQLite 数值亲和与 MySQL 大小写排序差异。
+func prepareArtifactCatalogDigestColumns(db *gorm.DB) error {
+	table := "artifact_catalog_versions"
+	if !db.Migrator().HasTable(table) {
+		return nil
+	}
+	if !db.Migrator().HasColumn(table, "version_digest") {
+		if err := db.Exec("ALTER TABLE artifact_catalog_versions ADD COLUMN version_digest char(64)").Error; err != nil {
+			return fmt.Errorf("为制品目录补摘要列失败: %w", err)
+		}
+	}
+	var rows []map[string]any
+	if err := db.Table(table).Select("id, type, package_key, source_key, version, version_digest").Scan(&rows).Error; err != nil {
+		return fmt.Errorf("读取制品目录存量行失败: %w", err)
+	}
+	seen := make(map[string]uint64, len(rows))
+	var duplicates []uint64
+	for _, row := range rows {
+		id, err := strconv.ParseUint(migrateScalarText(row["id"]), 10, 64)
+		if err != nil {
+			return fmt.Errorf("解析制品目录主键失败: %w", err)
+		}
+		version := migrateScalarText(row["version"])
+		digest := model.IdentityDigest(version)
+		key := migrateScalarText(row["type"]) + "\x00" + migrateScalarText(row["package_key"]) + "\x00" + migrateScalarText(row["source_key"]) + "\x00" + digest
+		if keep, ok := seen[key]; ok {
+			slog.Warn("摘要迁移合并重复制品版本", "keep", keep, "drop", id)
+			duplicates = append(duplicates, id)
+			continue
+		}
+		seen[key] = id
+		if migrateScalarText(row["version_digest"]) == "" {
+			if err := db.Table(table).Where("id = ?", id).Update("version_digest", digest).Error; err != nil {
+				return fmt.Errorf("回填制品版本摘要失败: %w", err)
+			}
+		}
+	}
+	if len(duplicates) > 0 {
+		if err := db.Table(table).Where("id IN ?", duplicates).Delete(nil).Error; err != nil {
+			return fmt.Errorf("合并制品目录重复行失败: %w", err)
+		}
+	}
+	if db.Migrator().HasIndex(&model.ArtifactCatalogVersion{}, "idx_catalog_identity") {
+		if correct, err := artifactCatalogDigestIndexIsCorrect(db); err != nil {
+			return err
+		} else if !correct {
+			if err := db.Migrator().DropIndex(&model.ArtifactCatalogVersion{}, "idx_catalog_identity"); err != nil {
+				return fmt.Errorf("删除旧制品目录唯一索引失败: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
+func migrateArtifactCatalogDigestIndex(db *gorm.DB) error {
+	if !db.Migrator().HasTable(&model.ArtifactCatalogVersion{}) {
+		return nil
+	}
+	correct, err := artifactCatalogDigestIndexIsCorrect(db)
+	if err != nil {
+		return err
+	}
+	if correct {
+		return nil
+	}
+	if db.Migrator().HasIndex(&model.ArtifactCatalogVersion{}, "idx_catalog_identity") {
+		if err := db.Migrator().DropIndex(&model.ArtifactCatalogVersion{}, "idx_catalog_identity"); err != nil {
+			return fmt.Errorf("删除制品目录旧唯一索引失败: %w", err)
+		}
+	}
+	if err := db.Migrator().CreateIndex(&model.ArtifactCatalogVersion{}, "idx_catalog_identity"); err != nil {
+		return fmt.Errorf("创建制品目录摘要唯一索引失败: %w", err)
+	}
+	return nil
+}
+
+func artifactCatalogDigestIndexIsCorrect(db *gorm.DB) (bool, error) {
+	indexes, err := db.Migrator().GetIndexes(&model.ArtifactCatalogVersion{})
+	if err != nil {
+		return false, fmt.Errorf("读取制品目录索引失败: %w", err)
+	}
+	for _, index := range indexes {
+		if index.Name() != "idx_catalog_identity" {
+			continue
+		}
+		unique, known := index.Unique()
+		columns := index.Columns()
+		return known && unique && len(columns) == 4 && columns[0] == "type" && columns[1] == "package_key" && columns[2] == "source_key" && columns[3] == "version_digest", nil
+	}
+	return false, nil
+}
+
+func migrateScalarText(v any) string {
+	switch value := v.(type) {
+	case nil:
+		return ""
+	case []byte:
+		return string(value)
+	case string:
+		return value
+	default:
+		return fmt.Sprintf("%v", value)
+	}
+}
+
+const releaseManifestOwnerDigestIndexName = "uniq_release_manifest_owner_digest"
+
+func migrateReleaseManifestOwnerDigestIndex(db *gorm.DB) error {
+	if !db.Migrator().HasTable(&model.ReleaseManifest{}) {
+		return nil
+	}
+	m := db.Migrator()
+	for _, legacy := range []string{"uni_release_manifests_digest", "idx_release_manifests_digest", "uix_release_manifests_digest"} {
+		if m.HasIndex(&model.ReleaseManifest{}, legacy) {
+			if err := m.DropIndex(&model.ReleaseManifest{}, legacy); err != nil {
+				return fmt.Errorf("删除清单全局摘要唯一索引失败: %w", err)
+			}
+		}
+	}
+	if m.HasIndex(&model.ReleaseManifest{}, releaseManifestOwnerDigestIndexName) {
+		return nil
+	}
+	if err := m.CreateIndex(&model.ReleaseManifest{}, releaseManifestOwnerDigestIndexName); err != nil {
+		return fmt.Errorf("创建清单归属摘要唯一索引失败: %w", err)
+	}
+	return nil
 }
 
 // dynamicGormLogger 让 GORM 的 SQL 日志跟随调试开关（FIX-7）。

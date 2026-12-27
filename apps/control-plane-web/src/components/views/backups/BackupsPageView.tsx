@@ -14,6 +14,7 @@ import { PageHeader, PageShell } from '@jianmanager/ui/components/layout'
 import { Panel } from '@jianmanager/ui/components/panel'
 import { StatusBadge } from '@jianmanager/ui/components/status-badge'
 import { NativeSelect } from '@jianmanager/ui/components/native-select'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@jianmanager/ui/components/tabs'
 import {
   Table,
   TableBody,
@@ -84,6 +85,10 @@ export interface BackupsPageViewProps {
   onInstanceChange: (id: number | null) => void
   /** 实例选择器插槽；千级实例须走服务端搜索，由外壳注入（必填）。 */
   renderInstancePicker: (args: BackupsInstancePickerArgs) => ReactNode
+  /** 世界备份和通用归档共用实例选择，操作与记录彼此独立。 */
+  worldBackups?: ReactNode
+  showWorld?: boolean
+  onTabChange?: (tab: string) => void
   /** 可选备份存储位置（缺省本地）；容器取数后注入。 */
   storages?: BackupStorageChoice[]
   /** 备份列表；容器取数后注入（缺省或空数组渲染空态）。 */
@@ -116,6 +121,9 @@ export function BackupsPageView({
   instanceId = null,
   onInstanceChange,
   renderInstancePicker,
+  worldBackups,
+  showWorld = false,
+  onTabChange,
   storages,
   backups,
   isLoading = false,
@@ -245,31 +253,33 @@ export function BackupsPageView({
     <PageShell data-page="backups">
       <PageHeader
         title={t('backups.title', '备份管理')}
-        description={t('backups.subtitle')}
+        description={t(showWorld ? 'worldBackup.subtitle' : 'backups.subtitle')}
         actions={
           <>
             {/* 实例选择器由外壳注入：候选走服务端搜索，视图不持实例候选与查询状态。 */}
             {renderInstancePicker({ value: selected, onChange: onInstanceChange })}
-            {/* 存储位置候选来自后端（数量随运维增长），不走 Radix Select 全量挂载；
-                用统一样式的 NativeSelect 保留原生语义，aria-label 保持原有读屏契约。 */}
-            <NativeSelect
-              className="w-auto"
-              value={storageId ?? ''}
-              onChange={(e) => setStorageId(e.target.value ? Number(e.target.value) : undefined)}
-              aria-label={t('backups.selectStorage', '存储位置')}
-            >
-              <option value="">{t('backups.localStorage', '本地')}</option>
-              {(storages ?? []).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-            </NativeSelect>
-            {hasInstance && (
-              <ConfigViewToggle view={view} onChange={setView} cardLabel={t('common.cardView')} listLabel={t('common.listView')} />
+            {!showWorld && (
+              <>
+                <NativeSelect
+                  className="w-auto"
+                  value={storageId ?? ''}
+                  onChange={(e) => setStorageId(e.target.value ? Number(e.target.value) : undefined)}
+                  aria-label={t('backups.selectStorage', '存储位置')}
+                >
+                  <option value="">{t('backups.localStorage', '本地')}</option>
+                  {(storages ?? []).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                </NativeSelect>
+                {hasInstance && (
+                  <ConfigViewToggle view={view} onChange={setView} cardLabel={t('common.cardView')} listLabel={t('common.listView')} />
+                )}
+                <Button onClick={() => onCreate({ incremental: false, storageId })} disabled={!hasInstance || creating}>
+                  {t('backups.createFull', '全量备份')}
+                </Button>
+                <Button variant="outline" onClick={() => onCreate({ incremental: true, storageId })} disabled={!hasInstance || creating}>
+                  {t('backups.createIncremental', '增量备份')}
+                </Button>
+              </>
             )}
-            <Button onClick={() => onCreate({ incremental: false, storageId })} disabled={!hasInstance || creating}>
-              {t('backups.createFull', '全量备份')}
-            </Button>
-            <Button variant="outline" onClick={() => onCreate({ incremental: true, storageId })} disabled={!hasInstance || creating}>
-              {t('backups.createIncremental', '增量备份')}
-            </Button>
           </>
         }
       />
@@ -277,7 +287,7 @@ export function BackupsPageView({
       {!hasInstance && <p className="text-muted-foreground">{t('backups.hint', '请先选择一个实例查看备份列表')}</p>}
 
       {hasInstance && (
-        <>
+        <BackupTabs worldBackups={worldBackups} showWorld={showWorld} onTabChange={onTabChange}>
           {/* 汇总条：总占用 / 份数 / 最近成功；进行中时显轮询提示。 */}
           <div className="flex flex-wrap items-center gap-3">
             <ConfigSummaryChips
@@ -454,7 +464,7 @@ export function BackupsPageView({
               </div>
             </Panel>
           )}
-        </>
+        </BackupTabs>
       )}
 
       {/* 恢复二次确认：scope 保持原页的 group、不新增 allowed 门禁——迁移不改动门禁语义。 */}
@@ -479,6 +489,21 @@ export function BackupsPageView({
         onCancel={() => setDeleteTarget(null)}
       />
     </PageShell>
+  )
+}
+
+function BackupTabs({ worldBackups, showWorld, onTabChange, children }: Pick<BackupsPageViewProps, 'worldBackups' | 'showWorld' | 'onTabChange'> & { children: ReactNode }) {
+  const { t } = useTranslation()
+  if (!worldBackups) return children
+  return (
+    <Tabs value={showWorld ? 'world' : 'archive'} onValueChange={onTabChange} className="min-w-0 gap-3">
+      <TabsList aria-label={t('backups.type')}>
+        <TabsTrigger value="archive">{t('worldBackup.archive')}</TabsTrigger>
+        <TabsTrigger value="world">{t('worldBackup.title')}</TabsTrigger>
+      </TabsList>
+      <TabsContent value="archive" className="flex min-w-0 flex-col gap-3">{children}</TabsContent>
+      <TabsContent value="world" className="min-w-0">{worldBackups}</TabsContent>
+    </Tabs>
   )
 }
 

@@ -11,7 +11,6 @@ import { useInstanceAggregate, useInstanceSearch } from '@/api/instances'
 import { useNodeProxy, useUpdateNodeProxy } from '@/api/nodes'
 import { useArtifactCache, useSetArtifactCacheCap } from '@/api/nodeRuntime'
 import { describeCap } from '@/lib/artifacts/artifact-cache'
-import { useNodePMConfig } from '@/api/pmConfig'
 import { useNodeProbeVersion, useServerProbeCatalog, useSetNodeProbeVersion } from '@/api/artifactVersions'
 import { useAuditLogs } from '@/api/audit'
 import { parseTags } from '@/lib/instances/instance-grouping'
@@ -1078,10 +1077,10 @@ export default function NodesPage() {
                 */}
                 {/*
                   运行时页签 = 三块独立面板，而不是「一个 JDK 面板里塞四件事」：
-                  JDK 管理 / 节点运行时（运行时库 + 包管理器 + 全局包）/ 日志平台运行时。
+                  JDK 资产、日志平台与采集规则。
                   间距统一 space-y-3，与其它页签一致。
                 */}
-                {/* 运行时 = 一个工作台（就绪带 + 二级 sub：资产/包管理/日志/采集规则），
+                {/* 运行时 = 一个工作台（就绪带 + 二级 sub：资产/日志/采集规则），
                     不再是三块面板竖排。sub 由 URL `?sub=` 承载，可深链、可分享。 */}
                 {tabKey === 'runtime' && (
                   <NodeRuntimeWorkspace node={paneNode} sub={runtimeSub} onSub={setRuntimeSub} />
@@ -1257,7 +1256,7 @@ function errMessage(err: unknown, fallback: string): string {
 /** 
  * 「配置」页签：把四个可配置项的**当前生效值**取回来注入视图。
  *
- * 【为什么要单独取】这些值分散在四个专用端点（代理 / 制品缓存 / 包管理器 / 探针版本），
+ * 【为什么要单独取】这些值分散在三个专用端点（代理 / 制品缓存 / 探针版本），
  * 而「配置总览」的用途正是「一眼看到现在是什么值、去哪儿改」。不取的话这一页只能写
  * 「见「XX」分区」，等于让用户再点四次。四个 hook 都是既有实现，命中缓存时几乎零成本。
  */
@@ -1270,19 +1269,17 @@ function NodeConfigContainer({ node, onTab }: { node: NodeInfo; onTab: (tab: Det
   */
   const { data: proxy } = useNodeProxy(node.id)
   const { data: cache } = useArtifactCache(node.id, { enabled: true })
-  const { data: pm } = useNodePMConfig(node.id)
   const { data: probeSelection } = useNodeProbeVersion(node.id)
   const { data: probeCatalog } = useServerProbeCatalog()
 
   /* 
     最近一次配置类变更：审计日志按 node 目标查一条即可覆盖整页四行。
-    只看这几类动作（改代理/缓存上限/包管理器/探针版本），避免把「进入维护」也算进「配置变更」。
+    只看这几类动作（改代理/缓存上限/探针版本），避免把「进入维护」也算进「配置变更」。
   */
   const { data: auditPage } = useAuditLogs({ targetType: 'node', targetId: String(node.id) })
   const CONFIG_ACTIONS = new Set([
     'node.proxy.set',
     'node.artifact_cache.set_cap',
-    'node.pm_config.set',
     'node.probe_version.set',
   ])
   const recentEvent = auditPage?.pages
@@ -1316,7 +1313,6 @@ function NodeConfigContainer({ node, onTab }: { node: NodeInfo; onTab: (tab: Det
             }
           : {}),
         ...(cache ? { cacheCapBytes: cache.capBytes } : {}),
-        ...(pm ? { pm: { pm: pm.pm, pmVersion: pm.pmVersion, registryCount: pm.registries.length } } : {}),
         ...(probeCatalog
           ? {
               probe: {

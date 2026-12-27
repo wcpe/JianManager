@@ -402,6 +402,7 @@ export interface BotLoadNodeCapacity {
   legacy: boolean
   maxBots: number
   activeBots: number
+  connectingBots?: number
   reservedBots: number
   availableBots: number
   capacityGeneration: number

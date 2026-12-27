@@ -30,6 +30,7 @@ import (
 	"github.com/wcpe/JianManager/internal/controlplane/config"
 	"github.com/wcpe/JianManager/internal/controlplane/database"
 	cpembed "github.com/wcpe/JianManager/internal/controlplane/embed"
+	"github.com/wcpe/JianManager/internal/controlplane/gitops"
 	cpgrpc "github.com/wcpe/JianManager/internal/controlplane/grpc"
 	"github.com/wcpe/JianManager/internal/controlplane/logcoord"
 	"github.com/wcpe/JianManager/internal/controlplane/mcp"
@@ -37,6 +38,7 @@ import (
 	"github.com/wcpe/JianManager/internal/controlplane/router"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
 	"github.com/wcpe/JianManager/internal/platform/dataroot"
+	"github.com/wcpe/JianManager/internal/platform/grpctransport"
 	"github.com/wcpe/JianManager/internal/platform/httpclient"
 	"github.com/wcpe/JianManager/internal/version"
 	"github.com/wcpe/JianManager/proto/workerpb"
@@ -48,6 +50,7 @@ type botLoadServiceBundle struct {
 	signer         *service.BotLoadPlanTokenSigner
 	preflight      *service.BotLoadPreflightService
 	execution      *service.BotLoadExecutionService
+	runCoordinator *service.BotLoadRunCoordinator
 	actionResults  *service.ActionResultService
 	barriers       *service.BarrierCoordinator
 	signalRouter   *service.ActionSignalRouter
@@ -85,6 +88,8 @@ func assembleBotLoadServices(db *gorm.DB, pool *cpgrpc.ClientPool, stableSecret 
 	// V2 运行状态机：stop/complete 写 bot_load_run_events。
 	preflight.SetRunIntentService(intents)
 	execution.SetRunIntentService(intents)
+	runCoordinator := service.NewBotLoadRunCoordinator(intents)
+	runCoordinator.SetExecution(execution)
 	// 状态新鲜度巡检，将幽灵 connected 收敛为 disconnected/error。
 	freshnessSvc := service.NewBotFreshnessService(db, nil)
 	freshness := service.NewBotFreshnessSweeper(freshnessSvc)
@@ -92,7 +97,8 @@ func assembleBotLoadServices(db *gorm.DB, pool *cpgrpc.ClientPool, stableSecret 
 	return &botLoadServiceBundle{
 		capacity: capacity, reservations: reservations, signer: signer,
 		preflight: preflight, execution: execution, actionResults: actionResults,
-		barriers: barriers, signalRouter: signalRouter, scenarioEvents: scenarioEvents,
+		runCoordinator: runCoordinator,
+		barriers:       barriers, signalRouter: signalRouter, scenarioEvents: scenarioEvents,
 		coordinator: coordinator, subscriptions: subscriptions, freshness: freshness,
 	}, nil
 }
@@ -195,6 +201,14 @@ func main() {
 	if err := config.ValidateLogExportConfig(cfg.LogExport); err != nil {
 		log.Fatalf("日志导出配置无效: %v", err)
 	}
+	trustedNetworks, err := grpctransport.ParseTrustedCIDRs(cfg.GRPC.TrustedCIDRs)
+	if err != nil {
+		log.Fatalf("gRPC 可信网段配置无效: %v", err)
+	}
+	grpcServerOptions, err := cfg.GRPC.TLS.ServerOptions()
+	if err != nil {
+		log.Fatalf("gRPC TLS 配置无效: %v", err)
+	}
 	// 在数据和网络服务初始化前验证整份动作策略，不带着部分规则启动。
 	actionRules := make([]service.BusinessActionPolicyRule, 0, len(cfg.BusinessActionPolicy))
 	for _, rule := range cfg.BusinessActionPolicy {
@@ -274,6 +288,8 @@ func main() {
 	instanceBatchSvc.SetInstanceService(instanceSvc)
 	// 实例组织分组树：文件夹式多级嵌套归类 + 实例 M:N，仅 CP 读写。
 	instanceGroupSvc := service.NewInstanceGroupService(db)
+	// 侧边栏自由布局：用户个人偏好持久化（按 user_id 隔离）。
+	sidebarFreeLayoutSvc := service.NewSidebarFreeLayoutService(db)
 	// 回填实例服务与 Worker 连接池，供节点排空（drain）和实时指标拉取复用。
 	nodeSvc.SetInstanceService(instanceSvc)
 	nodeSvc.SetClientPool(pool)
@@ -282,7 +298,6 @@ func main() {
 	nodeRuntimeSvc := service.NewNodeRuntimeService(db, pool)
 	// 节点运行时库：统一 Runtime 视图 + 扫描发现 + 泛化登记（JDK 写路径委托 jdkSvc）。
 	runtimeLibrarySvc := service.NewRuntimeLibraryService(db, pool, jdkSvc)
-	pmConfigSvc := service.NewPMConfigService(db, pool)
 	// 连通性测试：出站 HTTP 经当前出站代理客户端、节点存活经 gRPC GetVersion。
 	diagnosticsSvc := service.NewDiagnosticsService(db, pool)
 	diagnosticsSvc.SetHTTPClientProvider(outboundProvider.Client)
@@ -328,6 +343,10 @@ func main() {
 	botLoadMetricSampler.SetTargetResourceProvider(service.NewGRPCBotLoadTargetResourceProvider(pool))
 	botLoadMetricSampler.Start()
 	defer botLoadMetricSampler.Stop()
+	if botLoadSvcs.runCoordinator != nil {
+		botLoadSvcs.runCoordinator.Start()
+		defer botLoadSvcs.runCoordinator.Stop()
+	}
 	// failures/events 投影（读路径，无后台循环）。
 	botLoadProjectionSvc := service.NewBotLoadProjectionService(db)
 	// 终态报告导出起同时供 MCP 工具复用。
@@ -418,6 +437,10 @@ func main() {
 	// 平台自身日志也不再落库：它落 rollog 文件（见 process_log.go），
 	// 面板平台视图读文件尾部。
 	assetSvc := service.NewAssetService(db, root)
+	artifactCatalogSvc := service.NewArtifactCatalogService(assetSvc)
+	if err := artifactCatalogSvc.CheckLocalAssets(context.Background()); err != nil {
+		slog.Warn("服务端制品本地可用性检查未完成，登记时仍会校验文件", "error", err)
+	}
 	// 制品入库下载（如服务端核心 IngestFromURL）经进程级出站代理。
 	// 用持有者注入，使全局代理改动运行时即时生效。
 	assetSvc.SetHTTPClientProvider(outboundProvider.Client)
@@ -530,6 +553,7 @@ func main() {
 		// 降级日志已在 ResolveKeyEncryptor 返回错误时带真实原因输出。
 	}
 	clientChannelSvc.SetKeyEncryptor(keyEncryptor)
+	secretRevealSvc := service.NewSecretRevealService(db, clientChannelSvc)
 	// 制品存储渠道：client-file 制品外置对象存储的落点路由配置。
 	// 凭证复用拉取密钥加密器（同一份主密钥，运维口径一致）；
 	// EnsureBuiltin 幂等 seed 内置「本机存储」渠道并兜底活跃（local 恒可用）。
@@ -627,7 +651,14 @@ func main() {
 	// 接上后走的是与建服**完全相同**的下发链路（provision.deployServerProbe），
 	// 因此两条路径的产物同形，不会出现“新建的能连、导入的连不上”。
 	importServerSvc.SetProbeDeployer(provisionSvc)
-	playerSvc := service.NewPlayerService(db, pool)
+	// 控制面按启动策略授权精确动作，业务正文和结果仍经探针桥原样透传。
+	// 玩家与服务器状态服务复用同一个业务桥，避免继续调用已退役的 root list/query_state action。
+	businessSvc := service.NewBusinessService(db, pool, businessActionPolicy)
+	// 开发模式（server.dev_mode）：探针只读门禁整体让路，与 MCP 侧 probe_diagnose
+	// 保持同一口径，否则 MCP 放开后仍会被 Service 层的只读检查拒掉。
+	businessSvc.SetDevMode(cfg.Server.DevMode)
+	playerSvc := service.NewPlayerService(db, pool, businessSvc)
+	playerSvc.SetInstanceService(instanceSvc)
 	// 服务器状态查询服务：按需经探针反向 WS 桥的 QueryServerState
 	// 取回某实例全量 Bukkit 内部状态（前端「服务器状态」tab 开/刷新才查）。
 	serverStateSvc := service.NewServerStateService(db, pool)
@@ -638,8 +669,6 @@ func main() {
 	// 崩溃与资源关联（§2.3）：查崩前 5min 的进程 RSS / 堆指标，为 OOM 提供证据链。
 	crashCorrelationSvc := service.NewCrashCorrelationService(db)
 	crashSnapshotSvc.SetCorrelation(crashCorrelationSvc)
-	// 控制面按启动策略授权精确动作，业务正文和结果仍经探针桥原样透传。
-	businessSvc := service.NewBusinessService(db, pool, businessActionPolicy)
 	// 业务批量命令：目标解析 + 跨区风险分级 + confirmToken + 流式进度。
 	// 令牌密钥从主密钥域分离派生（与 Agent 传输票据、压测计划令牌同一套手法），
 	// 明文 JWT 密钥绝不复用为签名密钥。
@@ -850,6 +879,7 @@ func main() {
 	// 把时序数据源注入崩溃关联服务，为崩溃提供堆指标证据链。
 	crashCorrelationSvc.SetMetrics(metricSvc)
 	platformObservabilitySvc := service.NewPlatformObservabilityService(db)
+	agentDiagnosticsSvc := service.NewAgentDiagnosticsService(db, authzSvc, platformObservabilitySvc, crashSnapshotSvc)
 	// 仅将已认证 Heartbeat 的当前快照按固定周期沉淀为节点级历史指标。
 	botRuntimeMetricSampler := service.NewBotRuntimeMetricSampler(db, metricSvc)
 	botRuntimeMetricSampler.Start()
@@ -866,6 +896,12 @@ func main() {
 	// 执行器：批准后由路由层触发。注入 taskSvc 使长操作经 RunAsync 承载，
 	// 避免出现两条互不相识的异步链路。
 	approvalExec := service.NewApprovalExecutor(db, approvalSvc, taskSvc)
+	// P6 GitOps 交付看板：登记批次/目标/步骤并复用统一审批与任务中心。
+	deliverySvc := service.NewDeliveryService(db, taskSvc, approvalSvc)
+	deliverySvc.SetDevMode(cfg.Server.DevMode)
+	deliverySvc.SetAudit(auditSvc)
+	deliverySvc.SetFileAdapter(service.NewFileServiceDeliveryAdapter(fileSvc))
+	// 清单只保存摘要，正文必须由来源服务显式提供；未接入来源时执行会诚实失败，不伪造落盘。
 	// 执行前目标漂移校验：批准的是「那一刻的那件事」，
 	// 从批准到执行之间目标被改过（改名 / 换节点 / 换二进制等都会推进 updated_at），
 	// 就不能把批准人的授权挪用去执行另一件事。此前 SetTargetVerifier 只有定义、
@@ -887,9 +923,6 @@ func main() {
 	defer approvalSvc.Stop()
 	taskSvc.SetNotificationService(notificationSvc)
 	jdkSvc.SetTaskService(taskSvc)
-	pmConfigSvc.SetTaskService(taskSvc) // 全局包异步安装走任务中心
-	// 运行时库安装异步化：Node.js 安装复用 jdk_install 的任务模式（kind=runtime_install）。
-	runtimeLibrarySvc.SetTaskService(taskSvc)
 	// 一键搭建异步化：后端服与代理的下载/配置在后台任务推进，不再受 HTTP 请求取消影响。
 	provisionSvc.SetTaskService(taskSvc)
 	proxySvc.SetTaskService(taskSvc)
@@ -897,6 +930,20 @@ func main() {
 	importServerSvc.SetTaskService(taskSvc)
 	cloneSvc.SetTaskService(taskSvc)
 	backupSvc.SetTaskService(taskSvc)
+	worldBackupSvc := service.NewWorldBackupService(db, pool, taskSvc)
+	worldRestoreSvc := service.NewWorldRestoreService(db, taskSvc, pool)
+	if err := worldRestoreSvc.Recover(); err != nil {
+		slog.Warn("世界恢复未能回收中断任务", "error", err)
+	}
+	defer worldRestoreSvc.Stop()
+	worldBackupSvc.SetFailureHook(alertTriggers.OnWorldBackupFailed)
+	if err := worldBackupSvc.Start(); err != nil {
+		slog.Error("世界备份未能回收中断任务，停用该能力", "error", err)
+		worldBackupSvc.Stop()
+		worldBackupSvc = nil
+	} else {
+		defer worldBackupSvc.Stop()
+	}
 	// 二进制/Beacon 版本管理：实例当前版本查询 + 受控升级 + 一级回滚。
 	// 取件复用 ProvisionService 的 Worker FetchBinary 通道与制品签名分发，不另起链路。
 	binaryVersionSvc := service.NewBinaryVersionService(db, provisionSvc)
@@ -945,6 +992,7 @@ func main() {
 		Config:      configSvc,
 		Plugin:      pluginSvc,
 		Transfer:    agentTransferSvc,
+		Secret:      secretRevealSvc,
 		// 实例分组：按结构树批量运维。
 		InstanceGroup: instanceGroupSvc,
 		// Beacon 拓扑拉取：手动触发映射集群→大区→小区分组树。
@@ -961,6 +1009,7 @@ func main() {
 		// Bot 舰队与压测编排复用管理面同一批 service 实例，不另建策略副本。
 		// 助手概览类只读（补回）：按调用者 RBAC 收敛的聚合摘要。
 		AssistantOverview: service.NewAssistantOverviewService(db, authzSvc),
+		Diagnostics:       agentDiagnosticsSvc,
 		Bot:               botSvc,
 		LoadTemplate:      botLoadTemplateSvc,
 		StressSession:     botStressSessionSvc,
@@ -974,6 +1023,8 @@ func main() {
 		// 漏了这行不会编译失败，只会让 probe_tools / probe_diagnose 恒回
 		// 「业务下发服务不可用」——看起来像探针没连上，实际是装配漏了。
 		Business: businessSvc,
+		// 开发模式（server.dev_mode）：探针门禁整体放开（probe_tools 不过滤、probe_diagnose 免名单）。
+		DevMode: cfg.Server.DevMode,
 	}
 	mcpHandler := mcp.NewHandler(mcpConns, mcpToolDeps, agentCallLogSvc)
 	// 助手调用平台工具的执行入口：按用户权限派生身份后走 MCP 的 CallTool。
@@ -1007,6 +1058,11 @@ func main() {
 	// 平台配置：在 YAML+env 基线上叠加 DB 覆盖层，白名单项可运行时调整。
 	// 构造时重放已落库的可即时生效覆盖（如日志级别），保证重启后覆盖仍生效。
 	settingsSvc := service.NewSettingsService(db, cfg)
+	// 凭证与审批有效期设置（oauth.* / approval.ticket_ttl / jwt.access_ttl / jwt.refresh_ttl）：
+	// 读取点在新签发/出票时。
+	oauthSvc.SetSettingsReader(settingsSvc)
+	approvalSvc.SetSettingsReader(settingsSvc)
+	authSvc.SetSettingsReader(settingsSvc)
 	// AI 助手配置：供应商/模型与默认模型。
 	// 凭据复用既有主密钥（clientChannelSvc 已装配的同一把 KeyEncryptor），
 	// 不为 AI 新增第二套密钥——否则运维要同时备份两份，任一份丢失都不可解密。
@@ -1097,9 +1153,8 @@ func main() {
 	//   JDK 安装读 jdk.mirror.<vendor>；实例启动读 graceful_stop.timeout 随启动下发；
 	//   备份裁剪读 backup.retention_days 定期回收旧备份。
 	jdkSvc.SetSettingsReader(settingsSvc)
-	// Node.js 安装读 runtime.mirror.nodejs 随安装下发。
-	runtimeLibrarySvc.SetSettingsReader(settingsSvc)
 	instanceSvc.SetSettingsReader(settingsSvc)
+	instanceSvc.StartLifecycleReconciler()
 	backupSvc.SetSettingsReader(settingsSvc)
 	backupSvc.Start()
 	defer backupSvc.Stop()
@@ -1178,22 +1233,43 @@ func main() {
 	})
 	settingsSvc.ApplyDebugBaseline()
 
+	// 代理覆盖生效后再恢复轮询，避免首轮检查绕过管理员配置的出站代理。
+	gitOpsSvc := gitops.New(db, outboundProvider.Client)
+	defer gitOpsSvc.Close()
+	gitOpsWorkspaceSvc := gitops.NewWorkspaceService(db).WithRemote(gitOpsSvc)
+	gitOpsImportDriftSvc := gitops.NewImportDriftService(db, gitOpsWorkspaceSvc, pool).WithGitReader(gitOpsSvc)
+	gitOpsManifestSvc := gitops.NewManifestService(db, gitOpsSvc, gitOpsWorkspaceSvc)
+	gitOpsRollbackSvc := gitops.NewRollbackService(db)
+	capacitySvc := service.NewCapacityService(db, taskSvc)
+	gitOpsImportDriftSvc.StartSampling()
+	defer gitOpsImportDriftSvc.StopSampling()
 	r := router.Setup(&router.Services{
-		Auth:           authSvc,
-		User:           userSvc,
-		Group:          groupSvc,
-		Permission:     authzSvc.Permissions(),
-		Node:           nodeSvc,
-		NodeProxy:      nodeProxySvc,
-		Instance:       instanceSvc,
-		InstanceBatch:  instanceBatchSvc,
-		InstanceGroup:  instanceGroupSvc,
-		BeaconSync:     beaconSyncSvc,
-		JDK:            jdkSvc,
-		NodeRuntime:    nodeRuntimeSvc,
-		RuntimeLibrary: runtimeLibrarySvc,
-		PMConfig:       pmConfigSvc,
-		Diagnostics:    diagnosticsSvc,
+		DevMode: cfg.Server.DevMode,
+		// 插件桥就绪度：探针的 MCP 工具面在托管模式下只经桥暴露，
+		// 没有它就谈不上「已接入」，故由准备接口如实回报。
+		PluginBridgeReady: func() bool { return pluginBridgeSvc != nil },
+		Auth:              authSvc,
+		User:              userSvc,
+		Group:             groupSvc,
+		GitOps:            gitOpsSvc,
+		GitOpsWorkspace:   gitOpsWorkspaceSvc,
+		GitOpsImportDrift: gitOpsImportDriftSvc,
+		GitOpsManifest:    gitOpsManifestSvc,
+		GitOpsRollback:    gitOpsRollbackSvc,
+		Capacity:          capacitySvc,
+		Permission:        authzSvc.Permissions(),
+		Node:              nodeSvc,
+		NodeProxy:         nodeProxySvc,
+		Instance:          instanceSvc,
+		InstanceBatch:     instanceBatchSvc,
+		InstanceGroup:     instanceGroupSvc,
+		SidebarFreeLayout: sidebarFreeLayoutSvc,
+		BeaconSync:        beaconSyncSvc,
+		JDK:               jdkSvc,
+		NodeRuntime:       nodeRuntimeSvc,
+		RuntimeLibrary:    runtimeLibrarySvc,
+		Diagnostics:       diagnosticsSvc,
+		// 工作区保留独立的远端授权与操作员边界。
 		// 进程自身日志诊断的路径提供者（见 /diagnostics/log）。
 		ProcessLogPath: platformLogPath,
 		DockerImage:    dockerImageSvc,
@@ -1222,6 +1298,7 @@ func main() {
 		ConfigFile:              configFileSvc,
 		ConfigAdopt:             configAdoptSvc,
 		ConfigDelivery:          configDeliverySvc,
+		Delivery:                deliverySvc,
 		Bot:                     botSvc,
 		BotStressSession:        botStressSessionSvc,
 		BotLoadCapacity:         botLoadSvcs.capacity,
@@ -1231,12 +1308,16 @@ func main() {
 		BotLoadReport:           botLoadReportSvc,
 		BotLoadMetrics:          botLoadMetricSampler,
 		BotLoadProjection:       botLoadProjectionSvc,
+		BotLoadActions:          botLoadSvcs.actionResults,
+		BotScenarioEvents:       botLoadSvcs.scenarioEvents,
 		Alert:                   alertSvc,
 		AlertChannel:            alertChannelSvc,
 		QQDiscovery:             qqDiscoverySvc,
 		QQBind:                  qqBindSvc,
 		Schedule:                scheduleSvc,
 		Backup:                  backupSvc,
+		WorldBackup:             worldBackupSvc,
+		WorldRestore:            worldRestoreSvc,
 		BackupStorage:           backupStorageSvc,
 		ArtifactStorage:         artifactStorageSvc,
 		ArtifactMigration:       artifactMigrationSvc,
@@ -1248,6 +1329,7 @@ func main() {
 		Authz:                   authzSvc,
 		Event:                   eventSvc,
 		Asset:                   assetSvc,
+		ArtifactCatalog:         artifactCatalogSvc,
 		ArtifactVersion:         artifactVersionSvc,
 		Core:                    coreSvc,
 		Provision:               provisionSvc,
@@ -1294,6 +1376,7 @@ func main() {
 		OAuth:                   oauthSvc,
 		AgentCallLog:            agentCallLogSvc,
 		AgentTransfer:           agentTransferSvc,
+		SecretReveal:            secretRevealSvc,
 		MCP:                     mcpHandler,
 		EnrollInstall: router.EnrollInstallConfig{
 			AdvertiseGRPC: cfg.Enroll.AdvertiseGRPC,
@@ -1327,6 +1410,9 @@ func main() {
 
 	// 启动 gRPC 服务器（用于 Worker Node 注册和心跳）
 	grpcHandler := cpgrpc.NewControlPlaneHandler(db, pool)
+	// 开发模式（server.dev_mode）：未注入 enrollment 校验器时仅 dev 允许新节点自助注册；
+	// 生产未注入即拒（fail-closed）。
+	grpcHandler.SetDevMode(cfg.Server.DevMode)
 	// WS 令牌密钥经注册/心跳下发 Worker。
 	grpcHandler.SetWSTokenSecret(wsTokenSecret)
 	// ③：进程侧证据拉取（心跳清单缺失时二次确认实例是否真已停机）。
@@ -1335,10 +1421,8 @@ func main() {
 	grpcHandler.SetReconcileDispatcher(cpgrpc.NewEvidenceReconcileDispatcher().Dispatch)
 	// 456：Worker 孤儿处置/误杀拦截审计落 CP 审计库（不静默）。
 	grpcHandler.SetOrphanAuditRecorder(auditSvc)
-	// ②：重推去重器（按节点单飞 + 冷却），吸收隧道/注册/心跳多源触发的重复重推，
-	// 既保证「每次事件都尝试触发、不漏推」，又避免瞬时多源「猛推」。
-	resyncDeduper := cpgrpc.NewResyncDeduper(60 * time.Second)
-	// Register 成功 / 心跳兜底经此同一幂等入口触发重推（多源化的后两源）。
+	// 心跳在一分钟内只兜底一次；注册或隧道建立必须让新进程及时收到实例清单。
+	resyncDeduper := cpgrpc.NewResyncDeduper(time.Minute)
 	grpcHandler.SetResyncTrigger(func(nodeUUID string) {
 		resyncDeduper.Trigger(nodeUUID, instanceSvc.ResyncNode)
 	})
@@ -1353,12 +1437,12 @@ func main() {
 			slog.Warn("恢复 Worker 的 Bot Fleet 订阅失败", "nodeUUID", nodeUUID, "error", err)
 		}
 	}
-	// ②：隧道每次建立都触发重推（不依赖 n==1，避免瞬时 active=2 漏推）；由去重器按节点
-	// 吸收瞬时重复触发。与上面的长驻订阅副作用分离，互不影响。
-	// 异步执行：该回调可能在心跳处理路径内触发，重推不应阻塞心跳应答。
+	// 注册可能早于隧道就绪。此时若重推仍在进行，新隧道会登记一次补推，
+	// 既不漏掉重连，也不会重复建立只应在首次连接时启动的订阅。
 	onWorkerTunnelConnected := func(nodeUUID string) {
-		resyncDeduper.Trigger(nodeUUID, instanceSvc.ResyncNode)
+		resyncDeduper.TriggerNow(nodeUUID, instanceSvc.ResyncNode)
 	}
+	grpcHandler.SetResyncTriggerNow(onWorkerTunnelConnected)
 	// 心跳负载落库为时序样本（节点指标 + 每实例 ServerProbe 快照）。
 	grpcHandler.SetMetricIngester(metricSvc)
 	// 心跳负载里的运行中任务快照汇聚落库 + 终态副作用（落 NodeJDK / 发站内信）。
@@ -1387,13 +1471,24 @@ func main() {
 	// CP 指令仅经反向隧道下发，Worker 不开放任何 CP 直拨入口。
 	// 鉴权拦截器仅拦 OpenReverseTunnel，其余流式方法（心跳等）原样放行。
 	tunnelReg := cpgrpc.NewTunnelRegistry(db)
+	tunnelReg.SetTrustedNetworks(trustedNetworks)
 	tunnelReg.SetOnFirstConnected(onWorkerFirstConnected)
 	tunnelReg.SetOnConnected(onWorkerTunnelConnected)
 	pool.SetTunnelProvider(tunnelReg)
 	// 节点与 Bot 容量观测面共用实时隧道状态，不读取 gorm:- 运行态字段。
 	nodeSvc.SetTunnelStatus(tunnelReg)
 	botLoadSvcs.capacity.SetTunnelStatus(tunnelReg)
-	grpcServer := grpc.NewServer(grpc.ChainStreamInterceptor(tunnelReg.StreamAuthInterceptor()))
+	// 鉴权：两层拦截器——TunnelService 的隧道建立走 TunnelRegistry 专用校验；
+	// WorkerService 其余 RPC 走统一节点身份拦截器（metadata node-uuid/node-secret，
+	// 豁免表外的 WorkerService 方法一律要求有效身份，未注入校验的 RPC 默认被拒）。
+	grpcServerOptions = append(grpcServerOptions,
+		grpc.ChainUnaryInterceptor(cpgrpc.UnaryNodeAuthInterceptor(db)),
+		grpc.ChainStreamInterceptor(
+			tunnelReg.StreamAuthInterceptor(),
+			cpgrpc.StreamNodeAuthInterceptor(db),
+		),
+	)
+	grpcServer := grpc.NewServer(grpcServerOptions...)
 	workerpb.RegisterWorkerServiceServer(grpcServer, grpcHandler)
 	tunnelpb.RegisterTunnelServiceServer(grpcServer, tunnelReg.Service())
 

@@ -74,7 +74,8 @@ func (h *ArtifactReconcileHandler) UpdateSettings(c *gin.Context) {
 
 // triggerReconcileRequest 触发对账请求体：channelId>0 单渠道；缺省/0 全部 s3 渠道。
 type triggerReconcileRequest struct {
-	ChannelID uint `json:"channelId"`
+	Scope     string `json:"scope"`
+	ChannelID uint   `json:"channelId"`
 }
 
 // triggerReconcileResponse 触发结果：started 已起 run、skipped 被跳过渠道（在途）。
@@ -94,8 +95,19 @@ func (h *ArtifactReconcileHandler) Trigger(c *gin.Context) {
 		}
 	}
 	resp := triggerReconcileResponse{Started: []model.ArtifactReconcileRun{}, Skipped: []service.ReconcileSkipped{}}
+	if req.Scope == "" {
+		req.Scope = model.ArtifactScopeClient
+	}
+	if req.Scope != model.ArtifactScopeClient && (req.Scope != model.ArtifactScopeCatalog || req.ChannelID == 0) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST"})
+		return
+	}
+	if req.Scope == model.ArtifactScopeCatalog && !middleware.IsPlatformAdmin(c) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "FORBIDDEN"})
+		return
+	}
 	if req.ChannelID > 0 {
-		run, err := h.svc.Trigger(req.ChannelID, model.ArtifactReconcileTriggerManual)
+		run, err := h.svc.TriggerScoped(req.ChannelID, model.ArtifactReconcileTriggerManual, req.Scope)
 		if err != nil {
 			h.respondErr(c, err)
 			return
@@ -229,7 +241,8 @@ func (h *ArtifactReconcileHandler) respondErr(c *gin.Context, err error) {
 	case errors.Is(err, service.ErrReconcileInProgress),
 		errors.Is(err, service.ErrReconcileRunRunning):
 		c.JSON(http.StatusConflict, gin.H{"error": "RECONCILE_IN_PROGRESS", "message": err.Error()})
-	case errors.Is(err, service.ErrReconcileChannelUnsupported),
+	case errors.Is(err, service.ErrReconcileReadOnly),
+		errors.Is(err, service.ErrReconcileChannelUnsupported),
 		errors.Is(err, service.ErrReconcileNoChannel),
 		errors.Is(err, service.ErrReconcileInvalidInterval),
 		errors.Is(err, service.ErrReconcileRunNotSucceeded):

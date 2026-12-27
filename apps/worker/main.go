@@ -26,7 +26,6 @@ import (
 	workercfg "github.com/wcpe/JianManager/internal/worker"
 	"github.com/wcpe/JianManager/internal/worker/artifactcache"
 	"github.com/wcpe/JianManager/internal/worker/bot"
-	"github.com/wcpe/JianManager/internal/worker/botdist"
 	"github.com/wcpe/JianManager/internal/worker/crashreport"
 	"github.com/wcpe/JianManager/internal/worker/daemon"
 	"github.com/wcpe/JianManager/internal/worker/decompiler"
@@ -45,13 +44,12 @@ import (
 	"github.com/wcpe/JianManager/internal/worker/logutil"
 	"github.com/wcpe/JianManager/internal/worker/metrics"
 	"github.com/wcpe/JianManager/internal/worker/orphanaudit"
-	"github.com/wcpe/JianManager/internal/worker/pkgmgr"
 	"github.com/wcpe/JianManager/internal/worker/process"
 	"github.com/wcpe/JianManager/internal/worker/register"
-	wruntime "github.com/wcpe/JianManager/internal/worker/runtime"
 	"github.com/wcpe/JianManager/internal/worker/runtimescan"
 	"github.com/wcpe/JianManager/internal/worker/setup"
 	"github.com/wcpe/JianManager/internal/worker/tunnel"
+	"github.com/wcpe/JianManager/internal/worker/worldbackup"
 	"github.com/wcpe/JianManager/internal/worker/ws"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
@@ -339,6 +337,13 @@ func runWorker() {
 		cfg = loaded
 	}
 
+	// 所有 Worker 出站 gRPC 连接共享同一传输策略；TLS 配置错误时拒绝启动，绝不降级明文。
+	dialer, err := cfg.GRPC.TLS.Dialer()
+	if err != nil {
+		slog.Error("gRPC TLS 配置无效，拒绝启动", "error", err)
+		os.Exit(1)
+	}
+
 	// 2026-10-04（候选 2 测量）：按需开启互斥锁争用采样 —— m.mu 是全局热锁（代码侧 61 个调用点、
 	// pprof 点名 14 个等待者），"谁持锁最久/谁被等最多"必须先有数据再谈收窄。
 	// 0 = 关闭（Go 默认 fraction=0，也是本项默认）。
@@ -527,7 +532,7 @@ func runWorker() {
 	if cpAddr == "" {
 		cpAddr = "localhost:9100"
 	}
-	orphanAuditReporter := orphanaudit.New(cpAddr)
+	orphanAuditReporter := orphanaudit.NewWithDialer(cpAddr, dialer)
 	// 进程退出前释放复用的上报连接与派发 goroutine（N4）。
 	defer orphanAuditReporter.Close()
 	// 身份注入同样提前：本地身份文件已在启动早期加载（重注册路径），此处先注入，使**启动期**恢复
@@ -603,6 +608,7 @@ func runWorker() {
 
 	workerServer := wgrpc.NewServer(manager, nodeUUID, collector, jdkMgr, root)
 	workerServer.SetProbeSnapshotReader(heartbeat.PushedSnapshotStore())
+	workerServer.SetManagementProbe(cfg.Management.Inspect)
 	// T11：装配 Worker 日志查询栈（Catalog+Planner+grpcsvc）。
 	// 配置了健康的 localhost VL 时接入真实 RangeClient；否则保留显式 LOG_UNSUPPORTED。
 	var rangeClient query.RangeClient
@@ -1007,31 +1013,13 @@ func runWorker() {
 	// Worker 升级二进制下载与服务端 jar 下载经进程级出站持有者：
 	// CP 下发代理改动运行时即时生效。
 	workerServer.SetHTTPClientProvider(outboundProvider.Client)
-	// 非 JDK 运行时安装管理器（首批 Node.js）：托管根 <dataRoot>/opt/runtimes，
-	// 下载经进程级出站持有者（代理改动运行时即时生效，同 JDK）。
-	runtimeMgr := wruntime.NewManager(root.RuntimesDir())
-	runtimeMgr.SetHTTPClientProvider(outboundProvider.Client)
-	workerServer.SetRuntimeManager(runtimeMgr)
-	// 运行时扫描器（节点运行时库）：ScanRuntimes 按常见安装路径发现 jdk/nodejs 候选；
-	// JDK 托管根与运行时托管根传入，其下候选标 already_registered。
+	// 运行时扫描器只负责发现 JDK 候选。
 	var runtimeManagedRoots []string
 	if jdkMgr != nil {
 		runtimeManagedRoots = append(runtimeManagedRoots, jdkMgr.RootDir())
 	}
-	runtimeManagedRoots = append(runtimeManagedRoots, runtimeMgr.RootDir())
 	runtimeScanner := runtimescan.New(runtimeManagedRoots)
-	// ×胶合：托管安装根不在默认 node 路径表内，动态追加两种布局
-	// （linux tar.gz 解出 bin/node；windows zip 顶层 node.exe），使一键安装的托管 Node
-	// 能被扫描发现并被 Bot spawn 解析器选中。
-	runtimeScanner.AddNodeGlobs(
-		filepath.Join(runtimeMgr.RootDir(), "nodejs-*", "bin", "node"),
-		filepath.Join(runtimeMgr.RootDir(), "nodejs-*", "*", "bin", "node"),
-		filepath.Join(runtimeMgr.RootDir(), "nodejs-*", "node.exe"),
-		filepath.Join(runtimeMgr.RootDir(), "nodejs-*", "*", "node.exe"),
-	)
 	workerServer.SetRuntimeScanner(runtimeScanner)
-	// 包管理器：托管 .npmrc 与 corepack 激活落 opt/runtimes（与 nodejs-* 平级）。
-	workerServer.SetPkgManager(pkgmgr.NewManager(runtimeMgr.RootDir()))
 	// 全文搜索追加忽略规则（worker.yml search.ignore，叠加内置默认集）。
 	workerServer.SetSearchIgnore(cfg.Search.Ignore)
 	// 节点制品缓存：按 sha256 缓存下载过的核心 jar（var/artifact-cache），建实例命中即秒拷免重下。
@@ -1040,55 +1028,24 @@ func runWorker() {
 	artifactCache.SetCap(cfg.ArtifactCache.MaxBytes)
 	workerServer.SetArtifactCache(artifactCache)
 	slog.Info("节点制品缓存已启用", "dir", root.ArtifactCacheDir(), "maxBytes", cfg.ArtifactCache.MaxBytes)
+	if cleaned, cleanupErr := worldbackup.CleanupOrphans(root.Abs("var")); cleanupErr != nil {
+		slog.Warn("世界备份暂存孤儿清理未完成", "cleaned", cleaned, "error", cleanupErr)
+	} else if cleaned > 0 {
+		slog.Info("世界备份暂存孤儿已清理", "cleaned", cleaned)
+	}
 
-	// Bot 管理器：按需 spawn bot-worker(Node) 子进程，经 stdin/stdout IPC 管理 Mineflayer Bot。
-	// 入口脚本解析顺序（迁移后口径）：
-	// JIANMANAGER_BOT_WORKER_PATH 显式覆盖 > 数据根自愈物化副本（注册后拉取，见下方
-	// botdist.Ensure）> apps/bot-worker/dist/index.js（仓库内直跑新布局）> 旧相对路径
-	// bot-worker/dist/index.js（存量部署把 bot-worker 平铺在安装目录，不因升级断 Bot 能力）。
-	// NodeResolver 对显式/托管/PATH 全部真实探测，强制 >=22.13.0；托管候选按完整版本排序。
-	botWorkerPath := os.Getenv("JIANMANAGER_BOT_WORKER_PATH")
-	botWorkerPathPinned := botWorkerPath != ""
-	if botWorkerPath == "" {
-		botWorkerPath = filepath.Join("apps", "bot-worker", "dist", "index.js")
-		if _, statErr := os.Stat(botWorkerPath); statErr != nil {
-			legacy := filepath.Join("bot-worker", "dist", "index.js")
-			if _, legacyErr := os.Stat(legacy); legacyErr == nil {
-				botWorkerPath = legacy
-			}
-		}
-	}
-	// mineflayer 等运行时依赖不随 dist 分发。NODE_PATH 只兜底 CJS；ESM 由受控 dist
-	// 同级 node_modules 链接承载，且每次 spawn 前按新旧根完整性刷新后再预检。
-	globalNM := botdist.GlobalNodeModulesCandidates(runtimeMgr.RootDir())
-	managedBotWorkerDir := root.BotWorkerDir()
-	// 308：扫描只提供候选路径，NodeResolver 会逐个真实探测并强制 >=22.13.0。
-	//
-	// 分片（shards）：单 Node 进程承载 bot 有硬上限——实测 272 bot 时主线程 99.9% CPU、
-	// RSS 9.2GB，事件循环排不上 10s 心跳，stdout 停更致控制面判定容量快照过期。
-	// 故按 shards 起多个 bot-worker 进程，每片承载 ceil(max_bots/shards)。
-	// shards<=1 时行为与旧版单进程完全一致（可随时回退）。
-	newBotWorkerMgr := func(perShardMax int) *bot.Manager {
-		return bot.NewManager(bot.ManagerConfig{
-			BotWorkerPath: botWorkerPath,
-			NodeResolver: bot.NewNodeResolver("", func() []runtimescan.Candidate {
-				return runtimeScanner.Scan([]string{runtimescan.TypeNodeJS})
-			}),
-			ExtraEnv: append([]string{botdist.NodePathEnv(globalNM)}, cfg.BotWorker.ApplyEnvForShard(perShardMax)...),
-			PrepareSpawn: func(distDir string) error {
-				if filepath.Clean(distDir) != filepath.Clean(managedBotWorkerDir) {
-					return nil
-				}
-				return botdist.RefreshNodeModulesLink(distDir, runtimeMgr.RootDir())
-			},
-			DepsPrecheck: botdist.CheckDeps,
-		})
-	}
+	// 每个分片独立启动 mcbot，子进程使用分片容量而非节点总容量。
 	shardCfg := cfg.BotWorker.Normalize()
 	botMgr := bot.NewShardedManager(bot.ShardedManagerConfig{
-		Shards:   shardCfg.Shards,
-		MaxBots:  shardCfg.MaxBots,
-		NewShard: func(_ int, perShardMax int) *bot.Manager { return newBotWorkerMgr(perShardMax) },
+		Shards:  shardCfg.Shards,
+		MaxBots: shardCfg.MaxBots,
+		NewShard: func(index, perShardMax int) *bot.Manager {
+			return bot.NewManager(bot.ManagerConfig{
+				ShardIndex: index,
+				BinaryPath: shardCfg.Binary,
+				ExtraEnv:   shardCfg.ApplyEnvForShard(perShardMax),
+			})
+		},
 	})
 	defer botMgr.Stop()
 	if n := botMgr.ShardCount(); n > 1 {
@@ -1167,7 +1124,7 @@ func runWorker() {
 	// 不接的后果是真机实测过的：桥连上了、config_push 也生效，但面板上
 	// TPS / MSPT / 玩家数 / 堆内存永远是 0——托管了个“看不到”的服。
 	pluginBridge.SetMetricSnapshotHandler(func(f ws.MetricSnapshotFrame) {
-		snap, ok := metrics.ProbeSnapshotFromPushed(f.Metrics)
+		snap, ok := metrics.ProbeSnapshotFromPushedFrame(f.Metrics, f.TS)
 		if !ok {
 			slog.Debug("托管指标帧解析失败，丢弃本帧", "instanceId", f.InstanceUUID, "ts", f.TS)
 			return
@@ -1222,7 +1179,7 @@ func runWorker() {
 	// 崩溃快照上报：进程非正常退出时，把策略捕获的退出码/信号/时长 +
 	// 终端环形缓冲的尾部输出（最后 200 行 / 64KB）组装为快照，异步经 gRPC 上报 CP
 	// 持久化。上报失败（网络 / 老 CP Unimplemented）记日志丢弃，不阻塞状态机。
-	crashReporter := crashreport.New(cpAddr)
+	crashReporter := crashreport.NewWithDialer(cpAddr, dialer)
 	manager.SetCrashHandler(func(instanceID string, info process.CrashInfo) {
 		crashReporter.Report(crashreport.Snapshot{
 			InstanceUUID: instanceID,
@@ -1259,6 +1216,7 @@ func runWorker() {
 
 		regCfg := register.Config{
 			ControlPlaneAddr: cpAddr,
+			Dialer:           dialer,
 			NodeName:         nodeName,
 			WsPort:           wsPort,
 			GrpcPort:         0,
@@ -1328,27 +1286,6 @@ func runWorker() {
 	// 孤儿处置审计上报（456）同样就绪：此后运行期扫描/接管兜底的处置动作可落 CP 审计库。
 	orphanAuditReporter.SetIdentity(nodeUUID, regResult.NodeSecret)
 
-	// bot-worker dist 自愈下发：注册成功即持身份从 CP 拉取内嵌归档，
-	// 物化到数据根后切换 bot 入口路径。显式 JIANMANAGER_BOT_WORKER_PATH 时尊重覆盖不自愈；
-	// CP 未内嵌/拉取失败回退本地已有（物化副本或旧相对路径），只告警不阻断启动。
-	if !botWorkerPathPinned {
-		ensureCtx, cancelEnsure := context.WithTimeout(context.Background(), 60*time.Second)
-		entry, err := botdist.Ensure(ensureCtx, botdist.Options{
-			CPAddr:            cpAddr,
-			NodeUUID:          nodeUUID,
-			NodeSecret:        regResult.NodeSecret,
-			Dir:               root.BotWorkerDir(),
-			GlobalNodeModules: botdist.GlobalNodeModulesDir(runtimeMgr.RootDir()),
-		})
-		cancelEnsure()
-		if err != nil {
-			slog.Warn("bot-worker 自愈下发未成，沿用现有入口路径", "error", err, "fallback", botWorkerPath)
-		} else {
-			botMgr.SetBotWorkerPath(entry)
-			slog.Info("bot-worker dist 已就绪", "entry", entry)
-		}
-	}
-
 	// CP 下发的 WS 令牌密钥热应用：注册响应非空即应用到终端/插件桥。
 	// 旧 CP 未下发密钥时仅可使用此前由 CP 持久化的密钥，绝不回退 worker.yml 的 jwt_secret。
 	currentWSSecret := wsTokenSecret
@@ -1387,7 +1324,7 @@ func runWorker() {
 	// 启动心跳上报（携带注册获得的 node_secret 供 Control Plane 鉴权）。
 	// 节拍取共享契约值 directprobe.HeartbeatInterval：单拍采集预算的上界正是
 	// 由它反推（见 internal/platform/directprobe），两处必须同源，否则「预算 < 节拍」的护栏失效。
-	hb := heartbeat.New(cpAddr, nodeUUID, regResult.NodeSecret, directprobe.HeartbeatInterval, manager)
+	hb := heartbeat.NewWithDialer(cpAddr, nodeUUID, regResult.NodeSecret, directprobe.HeartbeatInterval, manager, dialer)
 	// 心跳消费同一窗口，不重新读取累计 CPU 计数或推进采样基线。
 	hb.SetCPUReader(cpuSampler)
 	// 受管运行时快照随反向隧道 Heartbeat 上报；只读取既有 Worker/Bot Worker，不会拉起 Bot 子进程。
@@ -1439,9 +1376,10 @@ func runWorker() {
 	defer hb.Stop()
 
 	// 常驻反向隧道：把同一 workerServer 实现挂到隧道上，Worker 不监听 CP 直拨 gRPC 端口。
-	tunnelRunner := tunnel.New(cpAddr, nodeUUID, regResult.NodeSecret, func(reg grpc.ServiceRegistrar) {
+	tunnelRunner := tunnel.NewWithDialer(cpAddr, nodeUUID, regResult.NodeSecret, func(reg grpc.ServiceRegistrar) {
 		workerpb.RegisterWorkerServiceServer(reg, workerServer)
-	})
+		workerpb.RegisterArtifactCacheServiceServer(reg, wgrpc.NewArtifactCacheReceiver(artifactCache))
+	}, dialer)
 	tunnelRunner.Start()
 	defer tunnelRunner.Stop()
 

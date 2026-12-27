@@ -192,6 +192,7 @@ const SERVER_PROPERTIES_SCHEMA = JSON.stringify({
 })
 
 // 集合在所属域 handler 模块顶层带 seedFn 唯一声明（import 即播种，resetDb 重播）。
+const WORLD_EDIT_CONFIG = 'limits:\n  max-blocks-changed: 5000\n'
 const configFiles = db<MockConfigFile>('configFiles', () => [
   {
     id: '1:server.properties',
@@ -209,6 +210,18 @@ const configFiles = db<MockConfigFile>('configFiles', () => [
       { key: 'max-players', value: '20', type: 'int', description: '最大玩家数', line: 4 },
     ],
     schemaJson: SERVER_PROPERTIES_SCHEMA,
+  },
+  {
+    id: '1:plugins/WorldEdit/config.yml',
+    instanceId: 1,
+    path: 'plugins/WorldEdit/config.yml',
+    format: 'yaml',
+    size: WORLD_EDIT_CONFIG.length,
+    updatedAt: 1710000100,
+    supported: false,
+    content: WORLD_EDIT_CONFIG,
+    fields: [],
+    schemaJson: '',
   },
   {
     id: '1:config/paper-global.yml',
@@ -410,6 +423,14 @@ export function seed(): void {
 }
 
 export const handlers = [
+  // 托管配置目录是只读资源。页面测试会按用例覆盖完整 fixture，默认空目录用于
+  // 其余页面的挂载请求，避免把正常的回退路径报成 MSW 未匹配请求。
+  domainRoute('get', '/managed-configs/catalog', (info) => {
+    const denied = requireAuth(info)
+    if (denied) return denied
+    return HttpResponse.json({ items: [], groups: {} })
+  }),
+
   // ── 配置引擎─────────────────────────────────────────────
 
   // 递归发现工作目录全部配置文件（扁平列表 + 截断标记）。

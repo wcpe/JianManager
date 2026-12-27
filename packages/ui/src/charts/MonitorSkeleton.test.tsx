@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { MonitorSkeleton, type MonitorSeriesHook } from './MonitorSkeleton'
 import { INSTANCE_CHART_DEFS, type PlotSeries } from '../lib/monitor-metrics'
@@ -41,5 +41,32 @@ describe('MonitorSkeleton query states', () => {
     render(view({ series: [], isLoading: true }))
     expect(screen.getByText('common.loading')).toBeInTheDocument()
     expect(screen.queryByText('common.noData')).not.toBeInTheDocument()
+  })
+
+  it('页级范围变化会广播到全部图卡查询', async () => {
+    const useSeries = vi.fn(() => ({ series: [], isLoading: false }))
+    const { rerender } = render(
+      <MonitorSkeleton
+        defs={INSTANCE_CHART_DEFS.slice(0, 2)}
+        source={{ kind: 'instance', uuid: 'i' }}
+        defaultRange="24h"
+        useSeries={useSeries}
+      />,
+    )
+    useSeries.mockClear()
+
+    rerender(
+      <MonitorSkeleton
+        defs={INSTANCE_CHART_DEFS.slice(0, 2)}
+        source={{ kind: 'instance', uuid: 'i' }}
+        defaultRange="7d"
+        useSeries={useSeries}
+      />,
+    )
+
+    await waitFor(() => expect(useSeries.mock.calls.slice(-2)).toEqual([
+      [{ kind: 'instance', uuid: 'i' }, '7d', 'auto'],
+      [{ kind: 'instance', uuid: 'i' }, '7d', 'auto'],
+    ]))
   })
 })

@@ -346,8 +346,10 @@ func (d *BotLoadCapacityDirectory) mergeNodeCapacity(node model.Node, cached bot
 	if capacity.UnavailableReason != "" {
 		return capacity, 0
 	}
-	limit := max(0, capacity.MaxBots-capacity.ActiveBots-persistent)
-	capacity.AvailableBots = max(0, capacity.MaxBots-capacity.ActiveBots-capacity.ReservedBots)
+	// 引擎分别统计已上线和正在连接的 Bot，两者都占用进程名额。
+	free := capacity.MaxBots - capacity.ActiveBots - capacity.ConnectingBots
+	limit := max(0, free-persistent)
+	capacity.AvailableBots = max(0, free-capacity.ReservedBots)
 	return capacity, limit
 }
 
@@ -356,6 +358,7 @@ func (d *BotLoadCapacityDirectory) applyWorkerCapacity(capacity *BotLoadNodeCapa
 	capacity.Legacy = worker.Legacy
 	capacity.MaxBots = max(0, worker.MaxBots)
 	capacity.ActiveBots = max(0, worker.ActiveBots)
+	capacity.ConnectingBots = max(0, worker.ConnectingBots)
 	capacity.CapacityGeneration = worker.CapacityGeneration
 	capacity.WorkerEpoch = worker.WorkerEpoch
 	capacity.WorkerEpochGeneration = worker.WorkerEpochGeneration

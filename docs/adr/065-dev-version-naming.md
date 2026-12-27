@@ -1,7 +1,7 @@
 # ADR-065: 开发版本命名——`-dev` 预发布标识指向下一目标版
 
 - **日期**: 2026-07-12
-- **状态**: accepted
+- **状态**: superseded-by [ADR-114](114-version-derived-from-git-tag.md)（2026-12-14：版本号改由 Git tag 派生，源码不再保存人工维护的版本号）
 
 ## 上下文
 

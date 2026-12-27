@@ -114,7 +114,7 @@ func TestExecute_HumanTicketStillFailsClosed(t *testing.T) {
 	})
 	require.NoError(t, err)
 	_, derr := svc.Decide(t.Context(), DecideApprovalParams{
-		TicketID: ticket.ID, ActorUserID: 1, Approve: true,
+		TicketID: ticket.ID, ActorUserID: 99, Approve: true,
 	})
 	require.NoError(t, derr)
 	// 未装配 TaskService 时 Execute 同步执行并返回适配器错误——

@@ -14,8 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
-	"strconv"
 	"testing"
 	"time"
 
@@ -73,18 +71,13 @@ func (c *e2eClient) request(method, path string, body interface{}) (*http.Respon
 }
 
 // stopProcessTree 终止整棵进程树。
-// `go run` 会再 spawn 真正的二进制子进程，直接 Kill `go run` 会留下孤儿进程持有
-// 测试的 stdout/stderr 句柄，导致 go test 报 "Test I/O incomplete" 而失败。
-// Windows 用 taskkill /T 递归终止，其他平台回退到 Process.Kill。
+// `go run` 会再 spawn 真正的二进制子进程，测试启动时已把它们放进独立进程组，
+// 收尾时统一终止，避免子进程继续持有 stdout/stderr 句柄导致 Test I/O incomplete。
 func stopProcessTree(cmd *exec.Cmd) {
 	if cmd == nil || cmd.Process == nil {
 		return
 	}
-	if runtime.GOOS == "windows" {
-		_ = exec.Command("taskkill", "/F", "/T", "/PID", strconv.Itoa(cmd.Process.Pid)).Run()
-	} else {
-		_ = cmd.Process.Kill()
-	}
+	killProcessTree(cmd)
 	_ = cmd.Wait()
 }
 
@@ -190,6 +183,7 @@ func TestE2E_InstanceFullLifecycle(t *testing.T) {
 	cpCmd.Stdout = os.Stdout
 	cpCmd.Stderr = os.Stderr
 	cpCmd.WaitDelay = 10 * time.Second
+	prepareProcessTree(cpCmd)
 	require.NoError(t, cpCmd.Start(), "启动 Control Plane 失败")
 	t.Cleanup(func() { stopProcessTree(cpCmd) })
 
@@ -231,6 +225,7 @@ func TestE2E_InstanceFullLifecycle(t *testing.T) {
 	workerCmd.Stdout = os.Stdout
 	workerCmd.Stderr = os.Stderr
 	workerCmd.WaitDelay = 10 * time.Second
+	prepareProcessTree(workerCmd)
 	require.NoError(t, workerCmd.Start(), "启动 Worker 失败")
 	t.Cleanup(func() { stopProcessTree(workerCmd) })
 

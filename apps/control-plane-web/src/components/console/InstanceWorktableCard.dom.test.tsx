@@ -38,6 +38,42 @@ describe('InstanceWorktableCard 应用接线', () => {
     expect(fetchMetrics).toHaveBeenCalledTimes(1)
   })
 
+  it('TPS 健康色阶三档：正常绿/警告琥珀/危险红分别命中语义色', async () => {
+    const cases = [
+      { tps: 19.8, expectClass: 'text-status-success', label: '正常' },
+      { tps: 17.5, expectClass: 'text-status-warning', label: '警告' },
+      { tps: 15.2, expectClass: 'text-status-danger', label: '危险' },
+    ] as const
+    for (const c of cases) {
+      server.use(http.get(API('/instances/42/metrics'), () => HttpResponse.json({
+        cpuPercent: 18, memoryMb: 1536, heapMaxMb: 4096,
+        onlinePlayers: 0, maxPlayers: 100, tps: c.tps,
+        playersAvailable: true, maxPlayersAvailable: true, probeAvailable: true,
+      })))
+      loginMockUser()
+      const { unmount } = renderWithProviders(
+        <InstanceWorktableCard inst={instance} nodeName="host-a" roleBadge={null} menu={null} />,
+      )
+      const el = await screen.findByText(c.tps.toFixed(1))
+      expect(el.className, `${c.label}档 TPS ${c.tps} 应命中 ${c.expectClass}`).toContain(c.expectClass)
+      unmount()
+    }
+  })
+
+  it('在线人数满员命中警告色，未满员保持主色', async () => {
+    server.use(http.get(API('/instances/42/metrics'), () => HttpResponse.json({
+      cpuPercent: 18, memoryMb: 1536, heapMaxMb: 4096,
+      onlinePlayers: 100, maxPlayers: 100, tps: 19.9,
+      playersAvailable: true, maxPlayersAvailable: true, probeAvailable: true,
+    })))
+    loginMockUser()
+    renderWithProviders(
+      <InstanceWorktableCard inst={instance} nodeName="host-a" roleBadge={null} menu={null} />,
+    )
+    const el = await screen.findByText('100 / 100')
+    expect(el.className).toContain('text-status-warning')
+  })
+
   it('停机态不向 Worker 轮询指标，保留缺测占位', () => {
     const fetchMetrics = vi.fn(() => HttpResponse.json({ cpuPercent: 99 }))
     server.use(http.get(API('/instances/42/metrics'), fetchMetrics))

@@ -10,6 +10,11 @@ import {
 } from '@jianmanager/ui/components/dropdown-menu'
 import { cn } from '@jianmanager/ui'
 import { Button } from '@jianmanager/ui/components/button'
+import type { AttentionEntry } from '@/lib/console/attention'
+
+// `AttentionEntry` 的真源在 `@/lib/console/attention`（页眉与首页共用组装逻辑）；
+// 此处 re-export 仅维持既有导入路径（ConsoleHeader / 测试）零改动。
+export type { AttentionEntry } from '@/lib/console/attention'
 
 /** 
  * 统一通知条目（站内信 / 告警混合；字段取渲染与快捷跳转所需）。
@@ -27,29 +32,6 @@ export interface NotificationFeedEntry {
   read: boolean
   /** 任务类站内信携带，用于跳任务中心定位该任务。 */
   taskId?: string
-}
-
-/** 
- * 「需要处理」条目（首页收缩后上移到页眉）。
- *
- * 与 `NotificationFeedEntry` 分开：那些是「已发生的通知」，这些是**此刻就要动手**的事，
- * 两者语义不同、处置方式也不同（前者读，后者跳转去修）。同列会让「要动手的」被已读通知淹没。
- */
-export interface AttentionEntry {
-  key: string
-  /** 紧急度：0 崩溃实例 / 1 失败任务 / 1.5 严重告警 / 2 警告。 */
-  rank: number
-  /** 类别，用于图标与分组。 */
-  kind: 'instance' | 'task' | 'alert'
-  title: string
-  /** 补充说明（实例的节点名、任务的失败原因等）。 */
-  detail?: string
-  /** 状态徽标文案。 */
-  statusLabel?: string
-  /** 状态级别：决定徽标配色。 */
-  statusLevel?: 'danger' | 'warning' | 'info' | 'neutral' | 'success'
-  /** 点击跳转目标。 */
-  href?: string
 }
 
 export interface NotificationBellProps {
@@ -210,8 +192,11 @@ export function NotificationBell({
  *
  * 与通知预览的区别：这里的 `detail` **不截断成一行**而是两行截断
  * （`line-clamp-2`）——失败原因、节点名这类信息被截成半句就看不出该不该动手。
+ *
+ * 导出供首页「需处理」卡复用（页眉下拉与首页清单行形态一致）。`timeText` 可选：
+ * 首页传入相对时间（「3 分钟前」），页眉不传则不显示，互不影响。
  */
-function AttentionPreviewRow({ entry, onOpen }: { entry: AttentionEntry; onOpen: () => void }) {
+export function AttentionPreviewRow({ entry, onOpen, timeText }: { entry: AttentionEntry; onOpen: () => void; timeText?: string }) {
   const Icon = entry.kind === 'instance' ? ServerCrash : entry.kind === 'task' ? ClipboardList : AlertTriangle
   return (
     <Button
@@ -240,6 +225,7 @@ function AttentionPreviewRow({ entry, onOpen }: { entry: AttentionEntry; onOpen:
         {entry.detail && (
           <p className="mt-0.5 line-clamp-2 break-words text-[11px] text-muted-foreground">{entry.detail}</p>
         )}
+        {timeText && <p className="mt-0.5 text-[10px] text-muted-foreground/80 tabular-nums">{timeText}</p>}
       </div>
     </Button>
   )

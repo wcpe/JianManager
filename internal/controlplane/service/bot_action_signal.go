@@ -5,11 +5,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"gorm.io/gorm"
 
 	cpgrpc "github.com/wcpe/JianManager/internal/controlplane/grpc"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
@@ -77,6 +80,39 @@ func (s *ActionResultService) FindWaitingActions(ctx context.Context, inputs []A
 		waiting[index] = item
 	}
 	return waiting, nil
+}
+
+// FindWaitingActionByStep 按会话 + Bot + 步骤定位运行中的等待动作：
+// 探针事件注入方只需声明业务位置，动作 run id 与关联令牌由账本补齐。
+// 找不到时返回 (nil, nil)，与 FindWaitingAction 的语义一致。
+func (s *ActionResultService) FindWaitingActionByStep(ctx context.Context, stressSessionID uint, botUUID, stepID string) (*WaitingAction, error) {
+	if s.db == nil || stressSessionID == 0 || strings.TrimSpace(botUUID) == "" || strings.TrimSpace(stepID) == "" {
+		return nil, nil
+	}
+	row := waitingActionRow{}
+	err := s.db.WithContext(ctx).Table("bot_load_action_results AS action_results").
+		Select(`action_results.stress_session_id, action_results.bot_id, action_results.cohort_key,
+			action_results.step_id, action_results.action_run_id, action_results.attempt,
+			action_results.correlation_token, bots.uuid AS bot_uuid, sessions.uuid AS session_uuid,
+			bots.instance_id, COALESCE(executor_nodes.id, target_nodes.id) AS executor_node_id,
+			COALESCE(executor_nodes.uuid, target_nodes.uuid) AS executor_node_uuid,
+			bots.desired_state_generation AS generation`).
+		Joins("JOIN bots ON bots.id = action_results.bot_id AND bots.deleted_at IS NULL").
+		Joins("JOIN bot_stress_sessions AS sessions ON sessions.id = action_results.stress_session_id AND sessions.deleted_at IS NULL").
+		Joins("JOIN instances ON instances.id = bots.instance_id AND instances.deleted_at IS NULL").
+		Joins("JOIN nodes AS target_nodes ON target_nodes.id = instances.node_id AND target_nodes.deleted_at IS NULL").
+		Joins("LEFT JOIN nodes AS executor_nodes ON executor_nodes.id = bots.executor_node_id AND executor_nodes.deleted_at IS NULL").
+		Where("action_results.stress_session_id = ? AND bots.uuid = ? AND action_results.step_id = ? AND action_results.status = ?",
+			stressSessionID, botUUID, stepID, model.BotLoadActionRunning).
+		Order("action_results.id DESC").
+		Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("查询等待动作失败: %w", err)
+	}
+	return waitingActionFromRow(row), nil
 }
 
 func (r *gormActionResultRepository) FindWaitingActions(ctx context.Context, inputs []ActionSignalInput) ([]*WaitingAction, error) {

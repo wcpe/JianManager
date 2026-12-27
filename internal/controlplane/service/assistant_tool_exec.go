@@ -38,7 +38,41 @@ const (
 	assistantReceiptSummaryMax = 8 * 1024
 	// assistantToolTimeout 单次工具执行超时（spec §8：30 秒）。
 	assistantToolTimeout = 30 * time.Second
+	// 平台受理不等于工具执行成功。回执列最多容纳十六个字符，摘要与事件保留平台状态原值。
+	assistantReceiptPendingApproval = "pending_approval"
+	assistantAwaitingApproval       = "awaiting_approval"
 )
+
+// assistantApprovalAck 只允许平台状态与数字票号进入回执，不能把工具原文当作模型指令。
+type assistantApprovalAck struct {
+	Status   string `json:"status"`
+	TicketID uint   `json:"ticketId,omitempty"`
+}
+
+func parseAssistantApprovalAck(result string) *assistantApprovalAck {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(result), &fields); err != nil {
+		return nil
+	}
+	var status string
+	if err := json.Unmarshal(fields["status"], &status); err != nil || status != assistantAwaitingApproval {
+		return nil
+	}
+	ack := &assistantApprovalAck{Status: status}
+	// 异常票号只影响展示，不得让已经受理的申请落回执行成功分支。
+	if err := json.Unmarshal(fields["ticketId"], &ack.TicketID); err != nil {
+		ack.TicketID = 0
+	}
+	return ack
+}
+
+func (ack assistantApprovalAck) text() string {
+	id := ""
+	if ack.TicketID != 0 {
+		id = fmt.Sprintf("（审批票号：%d）", ack.TicketID)
+	}
+	return "用户已确认，待平台审批，尚未执行" + id + "。请勿重复提交。"
+}
 
 // assistantToolOutcome 一次工具执行的结局。
 type assistantToolOutcome struct {
@@ -468,7 +502,7 @@ func (s *AssistantChatService) DecideConfirmation(
 		s.recordConfirmationToolMessage(&ticket, "用户拒绝了这个操作，本次调用未执行。")
 		// 拒绝也要把 run 接回执行：否则它停在 waiting_confirmation，
 		// 占着单会话单活跃 run 的唯一索引，会话从此再也提不了新消息。
-		s.resumeRunAfterDecision(owner, &ticket, "用户拒绝了该操作")
+		s.resumeRunAfterDecision(owner, &ticket)
 		return &ticket, nil
 	}
 
@@ -549,6 +583,7 @@ func (s *AssistantChatService) approveAndRun(
 	execCtx, cancel := context.WithTimeout(ctx, assistantToolTimeout)
 	defer cancel()
 	var execErr error
+	var approval *assistantApprovalAck
 	// 判据必须用**票据里的工具名**，不能解引用 tool。
 	//
 	// `findAssistantTool` 只查内置注册表，对外部工具名（`conn.<slug>.<tool>`）**必为 nil**。
@@ -571,7 +606,11 @@ func (s *AssistantChatService) approveAndRun(
 		if execFn == nil {
 			execErr = fmt.Errorf("%w: 工具执行入口未装配", ErrAssistantInvalid)
 		} else {
-			_, execErr = execFn(execCtx, ticket.OwnerUserID, ticket.ToolName, frozen)
+			var result string
+			result, execErr = execFn(execCtx, ticket.OwnerUserID, ticket.ToolName, frozen)
+			if execErr == nil {
+				approval = parseAssistantApprovalAck(result)
+			}
 		}
 	}
 
@@ -603,19 +642,33 @@ func (s *AssistantChatService) approveAndRun(
 		return nil, &AssistantToolExecError{Err: execErr}
 	}
 
-	if err := s.db.Model(&model.AssistantReceipt{}).Where("id = ?", receiptID).
-		Updates(map[string]any{"outcome": model.AssistantReceiptOK, "finished_at": finish}).Error; err != nil {
-		_ = err
+	updates := map[string]any{"outcome": model.AssistantReceiptOK, "finished_at": finish}
+	if approval != nil {
+		updates["outcome"] = assistantReceiptPendingApproval
+		summary, err := json.Marshal(approval)
+		if err != nil {
+			slog.Warn("助手运行时：审批摘要序列化失败", "receiptId", receiptID, "error", err)
+		} else {
+			updates["result_summary"] = string(summary)
+		}
 	}
-	s.auditToolExecution(ticket, true, "")
+	if err := s.db.Model(&model.AssistantReceipt{}).Where("id = ?", receiptID).Updates(updates).Error; err != nil {
+		slog.Warn("助手运行时：更新工具回执失败", "receiptId", receiptID, "error", err)
+	}
 
-	// 批准路径也要补一条 tool 消息：`buildHistory` 要求「assistant 工具调用」与
-	// 「role=tool 结果」严格成对（含顺序与 callId），缺一条就会把整轮丢弃（dropped），
-	// 模型下轮就看不到这次调用的结果。现在工具已真执行完，回灌真实结果。
-	s.recordConfirmationToolMessage(ticket, s.confirmationToolResultText(ticket))
-
-	// 执行完也必须把 run 接回执行（批/拒两条路径都要，缺一条就把会话锁死）。
-	s.resumeRunAfterDecision(ticket.OwnerUserID, ticket, "")
+	// 本人确认已经消费。即使回执落库失败，已受理的操作也不能被当作已执行或要求重试。
+	var content string
+	if approval != nil {
+		content = approval.text()
+		s.auditToolAction(ticket, "assistant.tool.awaiting_approval", true, "")
+		s.writeToolAwaitingApproval(ticket, content)
+	} else {
+		s.auditToolExecution(ticket, true, "")
+		content = s.confirmationToolResultText(ticket)
+	}
+	// 两种结果都要先补齐原调用的配对消息，再接回对话，避免模型重复发起写操作。
+	s.recordConfirmationToolMessage(ticket, content)
+	s.resumeRunAfterDecision(ticket.OwnerUserID, ticket)
 
 	var updated model.AssistantConfirmation
 	_ = s.db.First(&updated, ticket.ID).Error
@@ -630,7 +683,7 @@ func (s *AssistantChatService) approveAndRun(
 // 而重试只会得到 409 已消费。正确做法是：动作结果照常返回，
 // 续跑失败只影响「模型能不能接着说下一句」，属于可降级问题。
 // 因此这里只记日志 + 把 run 收尾到终态（不让它继续占住唯一索引），不反抛。
-func (s *AssistantChatService) resumeRunAfterDecision(owner uint, ticket *model.AssistantConfirmation, note string) {
+func (s *AssistantChatService) resumeRunAfterDecision(owner uint, ticket *model.AssistantConfirmation) {
 	if ticket == nil || ticket.RunID == 0 {
 		return
 	}
@@ -638,9 +691,6 @@ func (s *AssistantChatService) resumeRunAfterDecision(owner uint, ticket *model.
 	if err := s.db.First(&run, ticket.RunID).Error; err != nil {
 		slog.Warn("助手运行时：续跑前读取 run 失败", "runId", ticket.RunID, "error", err)
 		return
-	}
-	if note == "" {
-		note = "用户已确认并执行完成"
 	}
 	if err := s.resumeAfterConfirmation(owner, &run); err != nil {
 		slog.Warn("助手运行时：确认后续跑失败", "runId", run.ID, "error", err)
@@ -714,6 +764,12 @@ func (s *AssistantChatService) confirmationToolResultText(ticket *model.Assistan
 		return "用户已确认该操作。"
 	}
 	switch rec.Outcome {
+	case assistantReceiptPendingApproval:
+		// 状态由回执决定；摘要丢失或损坏时也不能报失败或将摘要原文透传给模型。
+		if ack := parseAssistantApprovalAck(rec.ResultSummary); ack != nil {
+			return ack.text()
+		}
+		return assistantApprovalAck{}.text()
 	case model.AssistantReceiptOK:
 		return "用户已确认，操作已执行成功。"
 	case model.AssistantReceiptUnverified:
@@ -741,6 +797,11 @@ func (s *AssistantChatService) confirmationToolResultText(ticket *model.Assistan
 func (s *AssistantChatService) auditToolExecution(
 	ticket *model.AssistantConfirmation, success bool, errMsg string,
 ) {
+	s.auditToolAction(ticket, "assistant.tool."+ticket.ToolName, success, errMsg)
+}
+
+// 审批受理与实际执行共用调用关联信息，但必须能按审计动作区分。
+func (s *AssistantChatService) auditToolAction(ticket *model.AssistantConfirmation, action string, success bool, errMsg string) {
 	targetType, targetID := "", ""
 	if ticket.TargetFingerprint != "" {
 		if i := strings.Index(ticket.TargetFingerprint, ":"); i >= 0 {
@@ -759,7 +820,7 @@ func (s *AssistantChatService) auditToolExecution(
 	convID, runID := ticket.ConversationID, ticket.RunID
 	s.audit().RecordCorrelatedSafe(
 		ticket.OwnerUserID,
-		"assistant.tool."+ticket.ToolName,
+		action,
 		targetType, targetID,
 		string(detail), "",
 		success, errMsg,
@@ -773,6 +834,21 @@ func (s *AssistantChatService) invalidateTicket(id uint, _ string) {
 	_ = s.db.Model(&model.AssistantConfirmation{}).
 		Where("id = ? AND status = ?", id, model.AssistantConfirmStatusPending).
 		Updates(map[string]any{"status": model.AssistantConfirmStatusInvalidated, "decided_at": now}).Error
+}
+
+// 先更新状态再补展示摘要。若只有结果事件，历史视图可能把受理推断成执行成功。
+func (s *AssistantChatService) writeToolAwaitingApproval(ticket *model.AssistantConfirmation, content string) {
+	sink := newAssistantEventSink(s.db, &model.AssistantRun{ID: ticket.RunID, ConversationID: ticket.ConversationID}, s.limits)
+	sink.hub = s.hub
+	if err := sink.appendStatus(ticket.CallID, assistantAwaitingApproval, ""); err != nil {
+		slog.Warn("助手运行时：写入待审批状态失败", "runId", ticket.RunID, "error", err)
+		return
+	}
+	if err := sink.append(model.AssistantEventTypeToolResult, map[string]any{
+		"callId": ticket.CallID, "preview": content, "truncated": false,
+	}, nil, &ticket.CallID); err != nil {
+		slog.Warn("助手运行时：写入审批受理摘要失败", "runId", ticket.RunID, "error", err)
+	}
 }
 
 // writeToolRejectedEvent 拒绝时补一条 tool_status 事件，让流里有记录。
@@ -896,7 +972,7 @@ func (e *assistantDelegatedExecutor) metaSearchTools(rawArgs string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "共 %d 个匹配（先 describe_tool 取参数定义，再 call_tool 调用）：\n", len(matched))
 	for _, d := range matched {
-		fmt.Fprintf(&b, "- %s [%s]%s：%s\n", d.Name, d.Operation, confirmMark(d.RequiresConfirm), d.Summary)
+		fmt.Fprintf(&b, "- %s [%s]%s：%s\n", d.Name, d.Operation, d.approvalMark(), d.Summary)
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
@@ -933,7 +1009,7 @@ func (e *assistantDelegatedExecutor) metaDescribeTool(rawArgs string) string {
 		return metaToolError("无法序列化参数定义")
 	}
 	return fmt.Sprintf("工具：%s\n操作类型：%s%s\n用途：%s\n参数定义（JSON Schema）：\n%s",
-		d.Name, d.Operation, confirmMark(d.RequiresConfirm), d.Summary, string(blob))
+		d.Name, d.Operation, d.approvalMark(), d.Summary, string(blob))
 }
 
 // metaCallTool 执行一次真实工具调用；**写操作先出助手侧确认票，不直接下发**。

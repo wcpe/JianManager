@@ -1,3 +1,4 @@
+import { selectValueLike } from '@/test/select-like'
 import { describe, it, expect, beforeAll, beforeEach } from 'vitest'
 import { http, HttpResponse } from 'msw'
 import { screen, waitFor, within } from '@testing-library/react'
@@ -139,12 +140,10 @@ describe('MonitoringPage（mock 假后端）', () => {
     renderWithProviders(<MonitoringPage />)
     // 平台层：面包屑起点「平台」+「节点…」下钻下拉列出 seed 节点。
     expect(await screen.findByText('平台')).toBeInTheDocument()
-    const drill = (await screen.findByLabelText('下钻到实例')) as HTMLSelectElement
-    await waitFor(() => {
-      expect(within(drill).getByRole('option', { name: '北京节点' })).toBeInTheDocument()
-    })
+    const drill = await screen.findByLabelText('下钻到实例')
+    // Radix 选项仅打开时挂载：节点异步就绪与「北京节点」存在性由 selectValueLike 内部同步校验。
     // 下钻到该节点 → 面包屑出现节点名（变为节点视图）。
-    await user.selectOptions(drill, 'node-1-uuid')
+    await selectValueLike(user, drill, 'node-1-uuid');
     expect(await screen.findByText('北京节点')).toBeInTheDocument()
     expect(await screen.findByText('共享 Bot Worker 运行时')).toBeInTheDocument()
     expect(screen.getByText('Bot Worker 资源为共享进程观察值，不代表任一 Bot 或会话的独占资源。')).toBeInTheDocument()
@@ -172,7 +171,7 @@ describe('MonitoringPage（mock 假后端）', () => {
     // 节点级仍是原生 select；实例级已改为 InstancePicker（Popover 基座 + 普通 button 选项，
     // 不再是 role=combobox 的 <select>，故 selectOptions 不适用）。
     const nodeDrill = (await screen.findByLabelText('下钻到实例')) as HTMLSelectElement
-    await user.selectOptions(nodeDrill, 'node-1-uuid')
+    await selectValueLike(user, nodeDrill, 'node-1-uuid');
     await user.click(await screen.findByLabelText('选择实例…'))
     await user.click(await screen.findByRole('button', { name: 'survival' }))
 
@@ -230,7 +229,7 @@ describe('MonitoringPage（mock 假后端）', () => {
     // 节点级仍是原生 select；实例级已改为 InstancePicker（Popover 基座 + 普通 button 选项，
     // 不再是 role=combobox 的 <select>，故 selectOptions 不适用）。
     const nodeDrill = (await screen.findByLabelText('下钻到实例')) as HTMLSelectElement
-    await user.selectOptions(nodeDrill, 'node-1-uuid')
+    await selectValueLike(user, nodeDrill, 'node-1-uuid');
     await user.click(await screen.findByLabelText('选择实例…'))
     await user.click(await screen.findByRole('button', { name: 'survival' }))
 

@@ -5,6 +5,7 @@
       "overview",
       "terminal",
       "files",
+      "settings",
       "backup"
     ]
   },
@@ -18,6 +19,7 @@
         "process",
         "health",
         "config",
+        "settings",
         "backup"
       ],
       "sources": {
@@ -41,6 +43,7 @@
         "process",
         "health",
         "config",
+        "settings",
         "backup"
       ],
       "sources": {
@@ -66,10 +69,20 @@
         "players",
         "business",
         "bot",
+        "process",
+        "health",
+        "config",
+        "settings",
         "backup",
         "clone"
       ],
       "sources": {
+        "config": [
+          "node"
+        ],
+        "health": [
+          "direct"
+        ],
         "metrics": [
           "probe",
           "direct"
@@ -95,6 +108,7 @@
         "process",
         "health",
         "config",
+        "settings",
         "backup"
       ],
       "sources": {

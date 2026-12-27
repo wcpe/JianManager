@@ -1,3 +1,4 @@
+import { selectValueLike } from '@/test/select-like'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
@@ -30,7 +31,7 @@ describe('LogFieldExplorer', () => {
     await user.click(screen.getByTestId('log-field-explorer-trigger'))
     expect(screen.getByText('选择字段后按需查询，未选字段不扫描数据。')).toBeInTheDocument()
     expect(seen).toHaveLength(0)
-    await user.selectOptions(screen.getByLabelText('字段'), 'shard')
+    await selectValueLike(user, screen.getByLabelText('字段'), 'shard');
     expect(await screen.findByTestId('field-value-row')).toHaveTextContent('blue')
     expect(seen).toHaveLength(1)
     expect(Object.fromEntries(seen[0])).toMatchObject({ ...params, instanceId: '2', dimensions: 'shard', dimensionLimit: '20', explore: 'true' })
@@ -64,7 +65,7 @@ describe('LogFieldExplorer', () => {
     expect(seen).toHaveLength(0)
     await user.click(within(notice).getByRole('button', { name: '重试' }))
     expect(retryFields).toHaveBeenCalledTimes(1)
-    await user.selectOptions(screen.getByLabelText('字段'), 'shard')
+    await selectValueLike(user, screen.getByLabelText('字段'), 'shard');
     expect(await screen.findByTestId('field-value-row')).toHaveTextContent('blue')
     expect(screen.getByTestId('field-value-row')).toHaveTextContent('≈4')
     expect(screen.getByRole('columnheader', { name: '观测条数' })).toBeInTheDocument()
@@ -112,7 +113,7 @@ describe('LogFieldExplorer', () => {
     const user = userEvent.setup()
     renderWithProviders(<Harness />)
     await user.click(screen.getByTestId('log-field-explorer-trigger'))
-    await user.selectOptions(screen.getByLabelText('字段'), 'duration_ms')
+    await selectValueLike(user, screen.getByLabelText('字段'), 'duration_ms');
     await user.click(screen.getByRole('tab', { name: '数值统计' }))
     await user.click(screen.getByRole('button', { name: '运行统计' }))
     await screen.findByTestId('field-stats-row')
@@ -142,7 +143,7 @@ describe('LogFieldExplorer', () => {
     const user = userEvent.setup()
     renderWithProviders(<Harness />)
     await user.click(screen.getByTestId('log-field-explorer-trigger'))
-    await user.selectOptions(screen.getByLabelText('字段'), 'shard')
+    await selectValueLike(user, screen.getByLabelText('字段'), 'shard');
     await screen.findByTestId('field-value-row')
     act(() => setFields(['duration_ms']))
     expect(screen.getByText('该字段已不在当前查询范围中，请重新选择。')).toBeInTheDocument()
@@ -159,7 +160,7 @@ describe('LogFieldExplorer', () => {
     const user = userEvent.setup()
     renderWithProviders(<LogFieldExplorer params={params} enabled fields={fields} onFilter={onFilter} />)
     await user.click(screen.getByTestId('log-field-explorer-trigger'))
-    await user.selectOptions(screen.getByLabelText('字段'), 'shard')
+    await selectValueLike(user, screen.getByLabelText('字段'), 'shard');
     const row = await screen.findByTestId('field-value-row')
     await user.click(within(row).getByRole('button', { name: /仅包含/ }))
     await user.click(within(row).getByRole('button', { name: /排除/ }))
@@ -178,10 +179,10 @@ describe('LogFieldExplorer', () => {
     const user = userEvent.setup()
     renderWithProviders(<LogFieldExplorer params={params} enabled fields={fields} onFilter={() => {}} />)
     await user.click(screen.getByTestId('log-field-explorer-trigger'))
-    await user.selectOptions(screen.getByLabelText('字段'), 'duration_ms')
+    await selectValueLike(user, screen.getByLabelText('字段'), 'duration_ms');
     await user.click(screen.getByRole('tab', { name: '数值统计' }))
-    await user.selectOptions(screen.getByLabelText('分组字段'), 'shard')
-    await user.selectOptions(screen.getByLabelText('时间桶'), '5m')
+    await selectValueLike(user, screen.getByLabelText('分组字段'), 'shard');
+    await selectValueLike(user, screen.getByLabelText('时间桶'), '5m');
     expect(seen).toHaveLength(0)
     await user.click(screen.getByRole('button', { name: '运行统计' }))
     const row = await screen.findByTestId('field-stats-row')
@@ -206,7 +207,7 @@ describe('LogFieldExplorer', () => {
     const user = userEvent.setup()
     renderWithProviders(<LogFieldExplorer params={params} enabled fields={fields} onFilter={() => {}} />)
     await user.click(screen.getByTestId('log-field-explorer-trigger'))
-    await user.selectOptions(screen.getByLabelText('字段'), 'shard')
+    await selectValueLike(user, screen.getByLabelText('字段'), 'shard');
     expect(await screen.findByText('当前节点不支持该查询。')).toBeInTheDocument()
     expect(screen.queryByText('当前窗口没有该字段值。')).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: '重试' }))
@@ -219,7 +220,7 @@ describe('LogFieldExplorer', () => {
     const user = userEvent.setup()
     renderWithProviders(<LogFieldExplorer params={params} enabled fields={fields} onFilter={() => {}} />)
     await user.click(screen.getByTestId('log-field-explorer-trigger'))
-    await user.selectOptions(screen.getByLabelText('字段'), 'shard')
+    await selectValueLike(user, screen.getByLabelText('字段'), 'shard');
     expect(await screen.findByText('仅返回部分结果，覆盖不完整。')).toBeInTheDocument()
     expect(screen.getByText('结果已截断，请缩小范围或减少分组。')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '重试' })).toBeEnabled()
@@ -244,7 +245,7 @@ describe('LogFieldExplorer', () => {
     renderWithProviders(<LogFieldExplorer params={params} enabled fields={['http.status_code', 'trace-id']} onFilter={onFilter} />)
     await user.click(screen.getByTestId('log-field-explorer-trigger'))
     for (const [field, value] of [['http.status_code', '200'], ['trace-id', 'edge-a']]) {
-      await user.selectOptions(screen.getByLabelText('字段'), field)
+      await selectValueLike(user, screen.getByLabelText('字段'), field);
       await waitFor(() => expect(screen.getByTestId('field-value-row')).toHaveTextContent(value))
       const row = screen.getByTestId('field-value-row')
       await user.click(within(row).getByRole('button', { name: /仅包含/ }))
@@ -254,9 +255,9 @@ describe('LogFieldExplorer', () => {
       ['("http.status_code":="200")'], ['NOT ("http.status_code":="200")'],
       ['("trace-id":="edge-a")'], ['NOT ("trace-id":="edge-a")'],
     ])
-    await user.selectOptions(screen.getByLabelText('字段'), 'http.status_code')
+    await selectValueLike(user, screen.getByLabelText('字段'), 'http.status_code');
     await user.click(screen.getByRole('tab', { name: '数值统计' }))
-    await user.selectOptions(screen.getByLabelText('分组字段'), 'trace-id')
+    await selectValueLike(user, screen.getByLabelText('分组字段'), 'trace-id');
     await user.click(screen.getByRole('button', { name: '运行统计' }))
     expect(await screen.findByTestId('field-stats-row')).toHaveTextContent('edge-a')
     expect(Object.fromEntries(numericRequests[0])).toMatchObject({ metricField: 'http.status_code', groupBy: 'trace-id' })
@@ -272,10 +273,10 @@ describe('LogFieldExplorer', () => {
     const user = userEvent.setup()
     renderWithProviders(<LogFieldExplorer params={params} enabled fields={['bad OR *', 'shard']} onFilter={() => {}} />)
     await user.click(screen.getByTestId('log-field-explorer-trigger'))
-    await user.selectOptions(screen.getByLabelText('字段'), 'bad OR *')
+    await selectValueLike(user, screen.getByLabelText('字段'), 'bad OR *');
     expect(screen.getByText('该字段名不符合当前节点查询契约，无法执行查询。')).toBeInTheDocument()
     expect(facetsCalls).toBe(0)
-    await user.selectOptions(screen.getByLabelText('字段'), 'shard')
+    await selectValueLike(user, screen.getByLabelText('字段'), 'shard');
     await user.click(screen.getByRole('tab', { name: '数值统计' }))
     await user.click(screen.getByRole('button', { name: '运行统计' }))
     expect(await screen.findByText('该字段未返回有效数值指标，请选择数值字段或检查节点响应。')).toBeInTheDocument()
@@ -295,7 +296,7 @@ describe('LogFieldExplorer', () => {
     const user = userEvent.setup()
     renderWithProviders(<LogFieldExplorer params={params} enabled fields={fields} onFilter={() => {}} />)
     await user.click(screen.getByTestId('log-field-explorer-trigger'))
-    await user.selectOptions(screen.getByLabelText('字段'), 'shard')
+    await selectValueLike(user, screen.getByLabelText('字段'), 'shard');
     try {
       await waitFor(() => expect(requested).toBe(true))
       // MSW's XHR projection does not link Request.signal; inspect axios's actual signal and native abort.
@@ -320,7 +321,7 @@ describe('LogFieldExplorer', () => {
     const user = userEvent.setup()
     renderWithProviders(<LogFieldExplorer params={params} enabled fields={fields} onFilter={() => {}} />)
     await user.click(screen.getByTestId('log-field-explorer-trigger'))
-    await user.selectOptions(screen.getByLabelText('字段'), 'duration_ms')
+    await selectValueLike(user, screen.getByLabelText('字段'), 'duration_ms');
     await user.click(screen.getByRole('tab', { name: '数值统计' }))
     await user.click(screen.getByRole('button', { name: '运行统计' }))
     expect(await screen.findByText('节点响应缺少所选字段数据，未将其当作成功空结果。')).toBeInTheDocument()
@@ -354,7 +355,7 @@ describe('LogFieldExplorer', () => {
     expect(screen.getByText('仅实例 VL 日志的固定查询视图支持字段分析。')).toBeInTheDocument()
     expect(calls).toBe(0)
     act(() => update({ params, enabled: true }))
-    await user.selectOptions(screen.getByLabelText('字段'), 'shard')
+    await selectValueLike(user, screen.getByLabelText('字段'), 'shard');
     await screen.findByText('当前窗口没有该字段值。')
     expect(calls).toBe(1)
     act(() => update({ params: { ...params, viewId: 'next-view' }, enabled: true }))

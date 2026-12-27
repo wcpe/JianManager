@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"regexp"
@@ -15,6 +16,7 @@ const (
 
 var (
 	scenarioKeyPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
+	scenarioOpPattern  = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 	allowedTemplates   = map[string]struct{}{
 		"botName": {}, "botUuid": {}, "runId": {}, "cohortKey": {},
 		"correlationToken": {}, "roomKey": {},
@@ -150,6 +152,8 @@ func validateScenarioAction(action *ScenarioAction, path string, allowLegacy boo
 		return validatePositiveDuration(action.Wait.DurationMS, path+".durationMs")
 	case ScenarioActionRespawnAndRejoin:
 		return validateRespawnAction(action.RespawnAndRejoin, path)
+	case ScenarioActionBotOp:
+		return validateBotOpAction(action.BotOp, path)
 	case ScenarioActionLegacyBehavior:
 		if allowLegacy {
 			return validateLegacyAction(action.LegacyBehavior, path)
@@ -199,11 +203,32 @@ func defaultScenarioTimeout(actionType ScenarioActionType) int {
 		return 60_000
 	case ScenarioActionMoveToAndWait:
 		return 45_000
+	case ScenarioActionBotOp:
+		return 30_000
 	case ScenarioActionAttackUntil, ScenarioActionRoamInArea, ScenarioActionWait, ScenarioActionLegacyBehavior:
 		return maxScenarioTimeoutMS
 	default:
 		return 30_000
 	}
+}
+
+// validateBotOpAction 限制操作名与参数体积；参数必须是 JSON 对象。
+// 具体 op 的字段由原生运行时用 json.Decoder.DisallowUnknownFields 再校验。
+func validateBotOpAction(action *BotOpAction, path string) error {
+	if action == nil {
+		return scenarioValidationError(path, "动作不能为空")
+	}
+	if !scenarioOpPattern.MatchString(strings.TrimSpace(action.Op)) {
+		return scenarioValidationError(path+".op", "必须匹配 [a-z][a-z0-9_-]{0,63}")
+	}
+	encoded, err := json.Marshal(action.Args)
+	if err != nil {
+		return scenarioValidationError(path+".args", "必须是 JSON 对象")
+	}
+	if len(encoded) > 65536 {
+		return scenarioValidationError(path+".args", "不能超过 65536 字节")
+	}
+	return nil
 }
 
 func validateRoamAction(action *RoamInAreaAction, path string) error {
@@ -218,6 +243,9 @@ func validateRoamAction(action *RoamInAreaAction, path string) error {
 	}
 	if action.MaxPathFailures == 0 {
 		action.MaxPathFailures = 3
+	}
+	if action.MaxPathFailures < 1 || action.MaxPathFailures > 100 {
+		return scenarioValidationError(path+".maxPathFailures", "必须在 1..100 之间")
 	}
 	return nil
 }
@@ -339,6 +367,9 @@ func validateAttackAction(action *AttackUntilAction, path string, allowLegacy bo
 	}
 	if action.AttackIntervalMS < 100 || action.AttackIntervalMS > 5000 {
 		return scenarioValidationError(path+".attackIntervalMs", "必须在 100..5000 之间")
+	}
+	if action.TargetNotFoundTimeoutMS < 0 || action.TargetNotFoundTimeoutMS > 86_400_000 {
+		return scenarioValidationError(path+".targetNotFoundTimeoutMs", "必须在 0..86400000 之间")
 	}
 	if action.MaxPathFailures < 0 || action.MaxPathFailures > 100 {
 		return scenarioValidationError(path+".maxPathFailures", "必须在 0..100 之间")

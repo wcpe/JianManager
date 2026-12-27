@@ -132,7 +132,8 @@ func (s *BotLoadProjectionService) ListFailures(ctx context.Context, sessionID u
 	// 1) 动作终态失败
 	var actions []model.BotLoadActionResult
 	aq := s.db.WithContext(ctx).Where("stress_session_id = ? AND status IN ?", sessionID,
-		[]model.BotLoadActionResultStatus{model.BotLoadActionFailed, model.BotLoadActionTimedOut, model.BotLoadActionCancelled})
+		[]model.BotLoadActionResultStatus{model.BotLoadActionFailed, model.BotLoadActionTimedOut, model.BotLoadActionCancelled}).
+		Where("step_id <> ?", ScenarioCompleteStepID)
 	if q.ErrorCode != "" {
 		aq = aq.Where("error_code = ?", q.ErrorCode)
 	}

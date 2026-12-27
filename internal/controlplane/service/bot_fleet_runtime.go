@@ -528,6 +528,21 @@ func (c *BotFleetRuntimeCoordinator) handleActionEvent(ctx context.Context, node
 	if result.Decision == ActionResultApplied {
 		return runtimeResult(BotFleetRuntimeActionApplied, result.BotUUID, result.Diagnostic), nil
 	}
+	if result.Decision == ActionResultIgnoredInvalid || result.Decision == ActionResultIgnoredIdentity {
+		errorCode := ""
+		if event != nil {
+			errorCode = event.ErrorCode
+		}
+		slog.Warn("Bot 动作事件已丢弃",
+			"decision", result.Decision,
+			"actionRunId", result.ActionRunID,
+			"botUuid", result.BotUUID,
+			"errorCode", errorCode,
+			"executorNodeId", nodeID,
+			"sessionUuid", sessionUUID,
+			"diagnostic", result.Diagnostic,
+		)
+	}
 	return runtimeResult(BotFleetRuntimeIgnoredActionEvent, result.BotUUID, result.Diagnostic), nil
 }
 

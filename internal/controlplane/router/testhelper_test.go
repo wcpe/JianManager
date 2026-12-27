@@ -236,6 +236,7 @@ func setupTestRouterFull(db *gorm.DB, pool *cpgrpc.ClientPool, beaconSync *servi
 	_ = artifactStorageSvc.EnsureBuiltin()
 	// 制品对账：不 Start（测试不跑定期调度循环）；执行走假 store——
 	// 测试经包级 testArtifactReconcile.SetStoreFactory 注入（串行测试安全）。
+	assetSvc.SetStorageChannels(artifactStorageSvc)
 	artifactReconcileSvc := service.NewArtifactReconcileService(db, artifactStorageSvc)
 	testArtifactReconcile = artifactReconcileSvc
 	botSvc := service.NewBotService(db, pool)
@@ -268,26 +269,27 @@ func setupTestRouterFull(db *gorm.DB, pool *cpgrpc.ClientPool, beaconSync *servi
 	// 「配置页建供应商/模型 → 提交一轮对话」真正走通。
 	testAssistantSvc := assistantOrDefault(assistant, db)
 	svcs := &Services{
-		Auth:            authSvc,
-		User:            userSvc,
-		Group:           groupSvc,
-		Node:            nodeSvc,
-		Instance:        instanceSvc,
-		InstanceBatch:   instanceBatchSvc,
-		InstanceGroup:   service.NewInstanceGroupService(db),
-		BeaconSync:      beaconSync,
-		NodeRuntime:     service.NewNodeRuntimeService(db, pool),
-		ProbeUpdate:     service.NewProbeUpdateService(db, pool, service.NewPluginBridgeService(jwtCfg.Secret)),
-		Terminal:        service.NewTerminalService(db, jwtCfg.Secret, "ws://localhost:8080"),
-		File:            fileSvc,
-		FileVersion:     fileVersionSvc,
-		Plugin:          service.NewPluginService(db, pool, assetSvc),
-		Config:          configSvc,
-		ConfigSource:    configSourceSvc,
-		InstanceRolling: instanceRollingSvc,
-		ConfigBaseline:  configBaselineSvc,
-		ConfigFile:      service.NewConfigFileService(db),
-		ConfigAdopt:     service.NewConfigAdoptService(db, service.NewConfigFileService(db), configSvc),
+		Auth:              authSvc,
+		User:              userSvc,
+		Group:             groupSvc,
+		Node:              nodeSvc,
+		Instance:          instanceSvc,
+		InstanceBatch:     instanceBatchSvc,
+		InstanceGroup:     service.NewInstanceGroupService(db),
+		SidebarFreeLayout: service.NewSidebarFreeLayoutService(db),
+		BeaconSync:        beaconSync,
+		NodeRuntime:       service.NewNodeRuntimeService(db, pool),
+		ProbeUpdate:       service.NewProbeUpdateService(db, pool, service.NewPluginBridgeService(jwtCfg.Secret)),
+		Terminal:          service.NewTerminalService(db, jwtCfg.Secret, "ws://localhost:8080"),
+		File:              fileSvc,
+		FileVersion:       fileVersionSvc,
+		Plugin:            service.NewPluginService(db, pool, assetSvc),
+		Config:            configSvc,
+		ConfigSource:      configSourceSvc,
+		InstanceRolling:   instanceRollingSvc,
+		ConfigBaseline:    configBaselineSvc,
+		ConfigFile:        service.NewConfigFileService(db),
+		ConfigAdopt:       service.NewConfigAdoptService(db, service.NewConfigFileService(db), configSvc),
 		// 配置分批灰度与交付编排：生产 main.go 必装；测试此前漏装，导致
 		// /config-deliveries 全部端点 404——“越权被拒”类断言会因为 404≠201
 		// 而**假绿**（根本没走到 handler）。这里按生产同构装配。
@@ -305,14 +307,18 @@ func setupTestRouterFull(db *gorm.DB, pool *cpgrpc.ClientPool, beaconSync *servi
 		BotLoadReport:     service.NewBotLoadReportService(db),
 		BotLoadMetrics:    service.NewBotLoadMetricSampler(db, nil),
 		BotLoadProjection: service.NewBotLoadProjectionService(db),
+		BotLoadActions:    service.NewActionResultService(db, nil),
 		Alert:             service.NewAlertService(db),
 		AlertChannel:      service.NewAlertChannelService(db),
 		QQDiscovery:       service.NewQQDiscoveryService(db, nil),
 		QQBind:            qqBindSvc,
 		Schedule:          service.NewScheduleService(db),
 		Backup:            service.NewBackupService(db, pool),
+		WorldBackup:       service.NewWorldBackupService(db, pool, service.NewTaskService(db)),
+		WorldRestore:      service.NewWorldRestoreService(db, service.NewTaskService(db)),
 		BackupStorage:     backupStorageSvc,
 		ArtifactStorage:   artifactStorageSvc,
+		ArtifactMigration: service.NewArtifactMigrationService(db, root, artifactStorageSvc, service.NewTaskService(db)),
 		ArtifactReconcile: artifactReconcileSvc,
 		Template:          service.NewTemplateService(db),
 		Audit:             service.NewAuditService(db),
@@ -335,6 +341,7 @@ func setupTestRouterFull(db *gorm.DB, pool *cpgrpc.ClientPool, beaconSync *servi
 		// 位点账本查询：只读位点，与 BusinessStream 同组鉴权。
 		BusinessCursor:        service.NewBusinessCursorService(db, service.BusinessCursorRetentionDays),
 		Asset:                 assetSvc,
+		ArtifactCatalog:       service.NewArtifactCatalogService(assetSvc),
 		ArtifactVersion:       service.NewArtifactVersionService(db, assetSvc),
 		RuntimeAssets:         runtimeAssetsSvc,
 		Storage:               service.NewStorageService(db, root),
@@ -350,6 +357,8 @@ func setupTestRouterFull(db *gorm.DB, pool *cpgrpc.ClientPool, beaconSync *servi
 		ImportServer:  service.NewImportServerService(db, pool, instanceSvc),
 		// Agent Token 策略真源（388）：测试路由需挂 agent 管理/运维面。
 		AgentToken: service.NewAgentTokenService(db),
+		// 用户自助令牌（jmut_）：与生产同构接线，混合鉴权端点（/stats、业务流）才可测。
+		UserToken: service.NewUserTokenService(db, authzSvc),
 		// Agent 调用流水：Ops 读+写记流水；Token 列表 callCount24h。
 		AgentCallLog: service.NewAgentCallLogService(db),
 		// 对外只读统计契约：六组 /stats/* 端点。
@@ -367,8 +376,9 @@ func setupTestRouterFull(db *gorm.DB, pool *cpgrpc.ClientPool, beaconSync *servi
 		Node:     svcs.Node,
 		// 实例日志走联邦查询（真源在 Worker 的 VL）。测试未注入协调器时
 		// agent_get_instance_logs 返回「日志服务不可用」——与未配置时的行为一致。
-		LogCoord: svcs.LogCoord,
-		Agent:    agentTok,
+		LogCoord:          svcs.LogCoord,
+		Agent:             agentTok,
+		AssistantOverview: service.NewAssistantOverviewService(db, authzSvc),
 	}, svcs.AgentCallLog)
 	return Setup(svcs, jwtCfg.Secret)
 }

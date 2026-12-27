@@ -5,6 +5,7 @@ import { renderWithProviders } from '@/test/render'
 import { useAuthStore } from '@/stores/auth'
 import AgentTokensPage, { parseIdInput, mergeIds, formatScopeSummary } from './AgentTokensPage'
 import api from '@/api/client'
+import type { IssuedAgentToken, IssueAgentTokenRequest } from '@/api/agentTokens'
 
 // 对话框内 Radix Checkbox 依赖 ResizeObserver，jsdom 未实现，需垫片（同备份存储页先例）。
 if (!('ResizeObserver' in globalThis)) {
@@ -214,7 +215,13 @@ describe('AgentTokensPage（DOM）', () => {
     )
   })
 
-  it('创建成功展示一次性明文与 JM_AGENT_TOKEN，并提交 V2 payload', async () => {
+  it.each([
+    { title: '仅提交原默认能力', selected: [] },
+    { title: '可独立勾选系统概览', selected: ['system.read'] },
+    { title: '可独立勾选任务简报', selected: ['task.read'] },
+    { title: '可独立勾选告警简报', selected: ['alert.read'] },
+  ])('V2 签发$title，创建成功展示一次性明文与 JM_AGENT_TOKEN', async ({ selected }) => {
+    const expectedCapabilities = ['node.read', 'instance.read', 'observability.read', ...selected]
     login(10)
     mockedApi.get.mockImplementation(async (url: string) => {
       if (url === '/agent/tokens') return { data: [] }
@@ -233,14 +240,14 @@ describe('AgentTokensPage（DOM）', () => {
           scopedNodeIds: '[]',
           writeAllowlist: '[]',
           policyVersion: 2,
-          capabilities: ['node.read', 'instance.read', 'observability.read'],
+          capabilities: expectedCapabilities,
           expiresAt: '2099-01-01T00:00:00Z',
           revoked: false,
           createdAt: '2026-07-23T00:00:00Z',
           createdBy: 1,
         },
         plaintext: 'jmat_xy99secretplaintext',
-      },
+      } satisfies IssuedAgentToken,
     })
 
     const user = userEvent.setup()
@@ -249,20 +256,29 @@ describe('AgentTokensPage（DOM）', () => {
     await user.click(screen.getByRole('button', { name: /新建 Token|New Token/ }))
     const nameInput = await screen.findByLabelText(/名称|Name/)
     await user.type(nameInput, 'cursor-dev')
+    await user.click(await screen.findByRole('checkbox', { name: 'survival' }))
+    for (const value of ['system.read', 'task.read', 'alert.read']) {
+      const option = screen.getByRole('checkbox', { name: (name) => name.endsWith(value) })
+      expect(option).not.toBeChecked()
+      if (selected.includes(value)) {
+        await user.click(option)
+        expect(option).toBeChecked()
+      }
+    }
     await user.click(screen.getByRole('button', { name: /签发|Issue/ }))
 
-    await waitFor(() => {
-      expect(mockedApi.post).toHaveBeenCalledWith(
-        '/agent/tokens',
-        expect.objectContaining({
-          name: 'cursor-dev',
-          policyVersion: 2,
-          capabilities: expect.arrayContaining(['node.read', 'instance.read', 'observability.read']),
-        }),
-      )
-    })
-    const body = mockedApi.post.mock.calls[0][1] as Record<string, unknown>
-    expect(body).not.toHaveProperty('writeAllowlist')
+    await waitFor(() => expect(mockedApi.post).toHaveBeenCalledTimes(1))
+    expect(mockedApi.post.mock.calls[0]).toStrictEqual([
+      '/agent/tokens',
+      {
+        name: 'cursor-dev',
+        scopedInstanceIds: [1],
+        scopedNodeIds: [],
+        policyVersion: 2,
+        capabilities: expectedCapabilities,
+        ttlDays: 90,
+      } satisfies IssueAgentTokenRequest,
+    ])
     expect(await screen.findByText('jmat_xy99secretplaintext')).toBeInTheDocument()
     expect(screen.getByText(/JM_AGENT_TOKEN=jmat_xy99secretplaintext/)).toBeInTheDocument()
   })

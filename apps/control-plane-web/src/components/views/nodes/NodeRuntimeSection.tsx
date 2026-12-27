@@ -1,49 +1,15 @@
-import { useMemo, useState, type ReactNode } from 'react'
+import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Boxes, Coffee, Copy, Hexagon, Radar, Trash2 } from 'lucide-react'
+import { Coffee, Radar } from 'lucide-react'
 import { Button } from '@jianmanager/ui/components/button'
 import { Badge } from '@jianmanager/ui/components/badge'
-import { Card } from '@jianmanager/ui/components/card'
 import { Checkbox } from '@jianmanager/ui/components/checkbox'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@jianmanager/ui/components/dialog'
 import { scrollableDialogContentClass, ScrollableDialogBody } from '@jianmanager/ui/components/scrollable-dialog'
-import { Skeleton } from '@jianmanager/ui/components/skeleton'
 import { cn } from '@jianmanager/ui'
 import { Spinner } from '@jianmanager/ui/components/spinner'
-import DangerConfirm from '@/components/views/common/DangerConfirm'
-import { copyToClipboard } from '@/lib/shared/clipboard'
 
-/** 运行时类型展示名（专有名词，不进 i18n）。 */
-const TYPE_LABEL: Record<string, string> = { jdk: 'JDK', nodejs: 'Node.js', python: 'Python' }
-
-/**
- * Node.js 主版本候选（静态表，不代理 nodejs.org 的 index.json）。
- *
- * 【为什么不手输主版本】装运行时是「挑一个现成选项」而不是「填一个数字」：
- * 手输 23 会装到一个非 LTS 版本、输 999 会在后端才失败。这里把候选连**决策信息**
- * 一起给出（是否 LTS、维护到什么时候），用户不需要知道 Node 的版本策略也能选对。
- */
-/** 运行时类型图标：jdk=咖啡、nodejs=六边形、其它=通用盒。 */
-function TypeIcon({ type, className }: { type: string; className?: string }) {
-  if (type === 'jdk') return <Coffee className={className} />
-  if (type === 'nodejs') return <Hexagon className={className} />
-  return <Boxes className={className} />
-}
-
-/** 运行时列表行（本组件所需的最小结构；外壳传 API 返回项会结构兼容）。 */
-export interface RuntimeRowView {
-  id: number
-  type: string
-  name: string
-  version: string
-  arch: string
-  path: string
-  /** 是否由平台托管（托管项删除会连文件一起删）。 */
-  managed?: boolean
-  majorVersion: number
-}
-
-/** 扫描发现的候选运行时（同上）。 */
+/** 扫描发现的候选 JDK。 */
 export interface RuntimeCandidateView {
   type: string
   vendor: string
@@ -55,43 +21,16 @@ export interface RuntimeCandidateView {
   alreadyRegistered?: boolean
 }
 
-/** 
- * 节点「运行时」分区（节点运行时库）：
- * - 统一 Runtime 列表（node_jdks + node_runtimes 读侧拼装，类型徽章区分）；
- * - 「扫描发现」按钮开模态（scrollable-dialog 壳）列候选勾选入库，已在库项禁勾；
- * - 删除走 DangerConfirm（type=jdk 委托现链路托管连文件；其它只删记录）。
- *
- * 受控视图：不取数、不发请求、不弹 toast。
- * - 扫描结果、登记成功数、安装与删除的结果都由回调的返回值交回（视图要据此
- *   关闭模态或复位勾选），故四个回调都返回结果而非仅上报；
- * - 分区尾部的两个子区块（包管理器配置、全局包管理）各自取数、不属本视图，
- *   经 `footer` 槽注入——这样视图不必认识它们，也就不会反向依赖应用层组件。
- */
 export interface NodeRuntimeSectionProps {
-  /** 运行时列表（含 jdk；本组件会过滤掉 jdk，理由见 render 内注释）。 */
-  runtimes?: RuntimeRowView[]
-  /** 列表加载态。 */
-  isLoading?: boolean
-  /** 尾部扩展区：外壳注入包管理器配置与全局包等子区块。 */
-  footer?: ReactNode
   /** 扫描发现候选。成功回传列表；失败回 null（视图据此关闭模态）。 */
   onScan: () => Promise<RuntimeCandidateView[] | null>
   /** 登记选中的候选（逐条 POST）。回传成功条数，供视图决定提示与是否关闭模态。 */
   onRegister: (picked: RuntimeCandidateView[]) => Promise<number>
-  /** 删除一条运行时。返回是否成功。 */
-  onDelete: (item: RuntimeRowView) => Promise<boolean>
-  /** 复制路径的结果上报（由外壳决定提示文案）。 */
-  onCopyResult?: (ok: boolean) => void
 }
 
 export default function NodeRuntimeSection({
-  runtimes,
-  isLoading,
-  footer,
   onScan,
   onRegister,
-  onDelete,
-  onCopyResult,
 }: NodeRuntimeSectionProps) {
   const { t } = useTranslation()
 
@@ -99,15 +38,8 @@ export default function NodeRuntimeSection({
   const [scanning, setScanning] = useState(false)
   const [candidates, setCandidates] = useState<RuntimeCandidateView[] | null>(null)
   const [checked, setChecked] = useState<Record<string, boolean>>({})
-  const [pendingDel, setPendingDel] = useState<RuntimeRowView | null>(null)
-  const [deleting, setDeleting] = useState(false)
   const [registering, setRegistering] = useState(false)
 
-
-  // 列表只承载非 JDK 类型（v0.15.0 验收 e2e 抓出的双列重复修复）：JDK 已由上方 JDK 面板
-  // 富列表（行卡片/筛选/复制/删除守卫）唯一呈现，此处再列 type=jdk 即整页重复；
-  // 统一视图保留在 API 层（GET /nodes/:id/runtimes 仍含 jdk），扫描/登记链路不变。
-  const rows = (runtimes ?? []).filter((rt) => rt.type !== 'jdk')
   const selectedCount = useMemo(() => Object.values(checked).filter(Boolean).length, [checked])
 
   // 打开模态即扫描（重扫也走这里）：候选与勾选态清零重建。
@@ -117,7 +49,7 @@ export default function NodeRuntimeSection({
     setScanning(true)
     const list = await onScan()
     setScanning(false)
-    if (list) setCandidates(list)
+    if (list) setCandidates(list.filter((c) => c.type === 'jdk'))
     else setScanOpen(false)
   }
 
@@ -126,7 +58,7 @@ export default function NodeRuntimeSection({
     void runScan()
   }
 
-  // 勾选入库：逐条 POST（type=jdk 转发现有 JDK 登记链路，其它落 node_runtimes）。
+  // 扫描与登记只处理 JDK，旧节点返回的其他类型不展示。
   const onRegisterSelected = async () => {
     const picked = (candidates ?? []).filter((c) => checked[c.path])
     if (picked.length === 0) return
@@ -134,11 +66,6 @@ export default function NodeRuntimeSection({
     const okCount = await onRegister(picked)
     setRegistering(false)
     if (okCount > 0) setScanOpen(false)
-  }
-
-  const copyPath = async (p: string) => {
-    const ok = await copyToClipboard(p)
-    onCopyResult?.(ok)
   }
 
   return (
@@ -157,73 +84,6 @@ export default function NodeRuntimeSection({
           </Button>
         </div>
       </div>
-
-      {/* 统一列表：类型徽章区分 */}
-      {isLoading ? (
-        /* 骨架占位：按运行时行卡片（size-9 图标 + 双行文本 ≈ h-14）轮廓，替代裸文字。 */
-        <div className="space-y-2">
-          <Skeleton className="h-14 w-full" />
-          <Skeleton className="h-14 w-full" />
-        </div>
-      ) : rows.length === 0 ? (
-        <p className="py-4 text-center text-sm text-muted-foreground">{t('nodes.runtimeLib.empty')}</p>
-      ) : (
-        <div className="space-y-2">
-          {rows.map((rt) => (
-            /* 列表行：Card 只作统一外壳，行内布局与 hover 涂层原样保留。 */
-            <Card
-              key={`${rt.type}-${rt.id}`}
-              className="flex-row items-center gap-3 px-3 py-2.5 transition-colors hover:bg-muted/40"
-            >
-              <div
-                className={cn(
-                  'flex size-9 shrink-0 items-center justify-center rounded-md',
-                  rt.managed ? 'bg-accent text-primary' : 'bg-muted text-muted-foreground',
-                )}
-              >
-                <TypeIcon type={rt.type} className="size-[18px]" />
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <Badge variant="secondary" className="bg-accent font-medium text-primary">
-                    {TYPE_LABEL[rt.type] ?? rt.type}
-                  </Badge>
-                  <span className="font-medium">{rt.name}</span>
-                  <span className="text-xs text-muted-foreground">
-                    {[rt.version, rt.arch].filter(Boolean).join(' · ')}
-                  </span>
-                </div>
-                {/* 路径复制：等宽小字，视觉是纯文本，故取 invisible + auto。 */}
-                <Button
-                  type="button"
-                  variant="invisible"
-                  size="auto"
-                  className="mt-0.5 flex max-w-full items-center justify-start gap-1 font-mono text-xs font-normal text-muted-foreground transition-colors hover:text-foreground"
-                  title={rt.path}
-                  onClick={() => void copyPath(rt.path)}
-                >
-                  <span className="truncate">{rt.path}</span>
-                  <Copy className="size-3 shrink-0" />
-                </Button>
-              </div>
-              <span className={cn('whitespace-nowrap text-xs', rt.managed ? 'font-medium text-primary' : 'text-muted-foreground')}>
-                {rt.managed ? t('nodes.jdkManaged') : t('nodes.jdkExternal')}
-              </span>
-              {/* 纯图标删除 → ghost + icon-xs */}
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                aria-label={t('common.delete')}
-                className="shrink-0 text-muted-foreground hover:text-status-danger"
-                onClick={() => setPendingDel(rt)}
-              >
-                <Trash2 className="size-4" />
-              </Button>
-            </Card>
-          ))}
-        </div>
-      )}
 
       {/* 扫描发现模态：scrollable-dialog 壳（头/脚固定、候选超高内部滚动） */}
       <Dialog open={scanOpen} onOpenChange={setScanOpen}>
@@ -254,11 +114,11 @@ export default function NodeRuntimeSection({
                     onCheckedChange={(v) => setChecked((prev) => ({ ...prev, [c.path]: v === true }))}
                     aria-label={c.path}
                   />
-                  <TypeIcon type={c.type} className="size-4 shrink-0 text-muted-foreground" />
+                  <Coffee className="size-4 shrink-0 text-muted-foreground" />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
                       <Badge variant="secondary" className="bg-accent font-medium text-primary">
-                        {TYPE_LABEL[c.type] ?? c.type}
+                        JDK
                       </Badge>
                       <span className="text-sm font-medium">
                         {c.vendor} {c.majorVersion}
@@ -291,31 +151,6 @@ export default function NodeRuntimeSection({
           </DialogFooter>
         </DialogContent>
       </Dialog>
-
-      {/* 删除确认：托管的连文件（jdk 委托现链路 / nodejs 经 RemoveRuntime），外部登记只删记录 */}
-      <DangerConfirm
-        open={pendingDel !== null}
-        title={pendingDel?.managed
-          ? (pendingDel.type === 'jdk' ? t('nodes.jdkDeleteFilesTitle') : t('nodes.runtimeLib.deleteManagedTitle'))
-          : t('nodes.runtimeLib.deleteRecordTitle')}
-        description={pendingDel?.managed
-          ? (pendingDel.type === 'jdk' ? t('nodes.jdkDeleteFilesDesc') : t('nodes.runtimeLib.deleteManagedDesc'))
-          : t('nodes.runtimeLib.deleteRecordDesc')}
-        confirmLabel={t('common.delete')}
-        confirmText={pendingDel?.managed
-          ? (pendingDel.type === 'jdk' ? `${pendingDel.name} ${pendingDel.majorVersion}` : pendingDel.name)
-          : undefined}
-        pending={deleting}
-        onConfirm={() => {
-          const target = pendingDel!
-          setPendingDel(null)
-          setDeleting(true)
-          void onDelete(target).finally(() => setDeleting(false))
-        }}
-        onCancel={() => setPendingDel(null)}
-      />
-
-      {footer}
     </div>
   )
 }

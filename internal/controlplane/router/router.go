@@ -9,12 +9,14 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/wcpe/JianManager/internal/controlplane/embed"
+	"github.com/wcpe/JianManager/internal/controlplane/gitops"
 	cpgrpc "github.com/wcpe/JianManager/internal/controlplane/grpc"
 	"github.com/wcpe/JianManager/internal/controlplane/logcoord"
 	"github.com/wcpe/JianManager/internal/controlplane/mcp"
 	"github.com/wcpe/JianManager/internal/controlplane/middleware"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
 	"github.com/wcpe/JianManager/internal/platform/trafficlimit"
+	"github.com/wcpe/JianManager/internal/version"
 )
 
 // Services 聚合所有服务依赖。
@@ -23,11 +25,28 @@ type Services struct {
 	User  *service.UserService
 	Group *service.GroupService
 	Node  *service.NodeService
+	// DevMode 启动配置 server.dev_mode 的只读快照：true 时 MCP 审批豁免、
+	// 探针只读门禁放开。/auth/me 透传给页眉展示，运行时不可经 API 翻转。
+	DevMode bool
+	// PluginBridgeReady 报告插件桥是否可用（探针接入的能力前提）；nil 视为不可用。
+	PluginBridgeReady func() bool
+	// GitOps 只在控制面装配，管理请求和签名通知共用同一同步器。
+	GitOps *gitops.Service
+	// GitOpsWorkspace 提供操作员隔离的编辑空间、基线与密钥引用预检。
+	GitOpsWorkspace *gitops.WorkspaceService
+	// GitOpsImportDrift 提供 P4 导入、采集、冲突裁决与漂移采样。
+	GitOpsImportDrift *gitops.ImportDriftService
+	// GitOpsManifest 提供 P5 不可变发布清单及验证。
+	GitOpsManifest *gitops.ManifestService
+	// GitOpsRollback 提供 P7 回退候选、回退意图和目标级状态。
+	GitOpsRollback *gitops.RollbackService
 	// NodeProxy 节点级出站代理管控；nil 时节点代理端点关闭。
 	NodeProxy     *service.NodeProxyService
 	Instance      *service.InstanceService
 	InstanceBatch *service.InstanceBatchService
 	InstanceGroup *service.InstanceGroupService
+	// SidebarFreeLayout 侧边栏自由布局（用户个人偏好）；nil 时对应端点关闭。
+	SidebarFreeLayout *service.SidebarFreeLayoutService
 	// BeaconSync Beacon 拓扑拉取映射；nil 时 /beacon/topology 端点关闭。
 	BeaconSync  *service.BeaconSyncService
 	JDK         *service.JDKService
@@ -35,9 +54,7 @@ type Services struct {
 	// RuntimeLibrary 节点运行时库：统一 Runtime 视图 + 扫描发现 + 泛化登记；
 	// nil 时 /nodes/:id/runtimes 端点关闭。
 	RuntimeLibrary *service.RuntimeLibraryService
-	// PMConfig 节点包管理器与 registry 配置；nil 时 /nodes/:id/pm-config 端点关闭。
-	PMConfig    *service.PMConfigService
-	Diagnostics *service.DiagnosticsService
+	Diagnostics    *service.DiagnosticsService
 	// ProcessLogPath 返回 CP 进程自身日志文件的绝对路径（空串 = 未启用文件日志）。
 	//
 	// 仅供 /diagnostics/log 读取尾部用：它是“进程自身诊断”，与日志中心（实例/平台
@@ -91,7 +108,9 @@ type Services struct {
 	ConfigAdopt *service.ConfigAdoptService
 	// ConfigDelivery 配置分批灰度与生效编排（532）；
 	// nil 时 /config-deliveries 端点关闭。
-	ConfigDelivery   *service.ConfigDeliveryService
+	ConfigDelivery *service.ConfigDeliveryService
+	// Delivery P6 GitOps 交付看板最小垂直切片；仅登记批次/目标/步骤，不写实例文件。
+	Delivery         *service.DeliveryService
 	Bot              *service.BotService
 	BotStressSession *service.BotStressSessionService
 	// BotLoadCapacity/Preflight/Execution 是进程级共享单例；nil 时仅保留旧会话入口。
@@ -106,14 +125,22 @@ type Services struct {
 	BotLoadMetrics *service.BotLoadMetricSampler
 	// BotLoadProjection failures/events 投影；nil 时对应端点关闭。
 	BotLoadProjection *service.BotLoadProjectionService
-	Alert             *service.AlertService
-	AlertChannel      *service.AlertChannelService
+	// BotLoadActions 动作账本（每 Bot 每步尝试与回执）；nil 时 /stress-sessions/:id/actions 关闭。
+	BotLoadActions *service.ActionResultService
+	// BotScenarioEvents 场景动作事件处理链；nil 时探针信号注入端点关闭。
+	BotScenarioEvents *service.ScenarioActionEventService
+	// Capacity GitOps 逻辑容量基线运行；nil 时端点不注册。
+	Capacity     *service.CapacityService
+	Alert        *service.AlertService
+	AlertChannel *service.AlertChannelService
 	// QQDiscovery QQ 群发现服务；nil 时三端点返回 503（等价「未部署该能力」）。
 	QQDiscovery *service.QQDiscoveryService
 	// QQBind QQ 机器人扫码绑定服务；nil 时两个绑定端点返回 503。
 	QQBind        *service.QQBindService
 	Schedule      *service.ScheduleService
 	Backup        *service.BackupService
+	WorldBackup   *service.WorldBackupService
+	WorldRestore  *service.WorldRestoreService
 	BackupStorage *service.BackupStorageService
 	// ArtifactStorage 制品存储渠道：client-file 外置对象存储配置；
 	// nil 时渠道端点关闭（上传恒本地）。
@@ -131,9 +158,10 @@ type Services struct {
 	ApprovalExec *service.ApprovalExecutor
 	Authz        *service.AuthzService
 	// Permission 可选显式权限服务；nil 时从 Authz.Permissions() 取。
-	Permission *service.PermissionService
-	Event      *service.EventService
-	Asset      *service.AssetService
+	Permission      *service.PermissionService
+	Event           *service.EventService
+	Asset           *service.AssetService
+	ArtifactCatalog *service.ArtifactCatalogService
 	// ArtifactVersion 通用制品版本库；首期为 ServerProbe 提供来源、缓存和版本选择。
 	ArtifactVersion *service.ArtifactVersionService
 	Core            *service.CoreService
@@ -210,6 +238,7 @@ type Services struct {
 	// AgentTransfer 流式传输票据：MCP 不承载大文件字节，改由票据换取一次性数据面。
 	// nil 时 /api/v1/agent-transfer 关闭（未配置服务端主密钥）。
 	AgentTransfer *service.AgentTransferTicketService
+	SecretReveal  *service.SecretRevealService
 	// MCP 内嵌 MCP 网关（无状态化）；
 	// nil 时 /api/v1/mcp 与 Token 活动视图关闭。
 	MCP *mcp.Handler
@@ -248,7 +277,10 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 		panic("配置 Gin 受信任代理失败: " + err.Error())
 	}
 	r.Use(gin.LoggerWithConfig(gin.LoggerConfig{
-		Skip: skipSignedAssetAccessLog,
+		// 即使诊断请求误把查询词放入查询串并被拒绝，也不将完整地址写入访问日志。
+		Skip: func(c *gin.Context) bool {
+			return skipSignedAssetAccessLog(c) || middleware.ProbeDiagnosticsCategory(c) != ""
+		},
 	}))
 	r.Use(gin.Recovery())
 
@@ -323,6 +355,10 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 	setupHandler := NewSetupHandler(svcs.Auth)
 	setupHandler.RegisterRoutes(api)
 
+	// 服务器公开信息（/system/info）：开发模式徽标的数据源，登录前也可读。
+	// 只放「藏不住」的事实，敏感信息永不进这个响应（见 system_info.go）。
+	NewSystemInfoHandler(svcs.DevMode, version.Version).RegisterRoutes(api)
+
 	// Agent 流式传输数据面：票据自身即完整凭据（HMAC 签名 + 一次性 + 实时重验），
 	// 故挂公开组而非 Agent 鉴权组；端点不接受任何路径/实例参数，无参数注入面。
 	if svcs.AgentTransfer != nil && svcs.File != nil && svcs.FileVersion != nil {
@@ -357,6 +393,10 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 
 	// 需要认证的路由
 	protected := api.Group("")
+	if svcs.Business != nil {
+		// 先于会话校验，认证失败同样禁止缓存并留下脱敏结果。
+		protected.Use(probeDiagnosticsAudit(svcs.Audit))
+	}
 	// 用户令牌分流置于 JWT 之前：jmut_ 走 UserTokenAuth，其余前缀交给 JWTAuth。
 	// 顺序不可调换，否则 jmut_ 会先被 JWTAuth 判为「Token 无效」。
 	if svcs.UserToken != nil {
@@ -370,6 +410,21 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 	}))
 	// 加载授权上下文（用户角色 + 组成员关系 + 权限树节点），供后续权限判断使用
 	protected.Use(middleware.LoadAccess(svcs.Authz))
+	if svcs.GitOps != nil {
+		registerGitOps(api, protected, svcs.GitOps, svcs.Audit)
+	}
+	if svcs.GitOpsWorkspace != nil {
+		registerGitOpsWorkspace(protected, svcs.GitOpsWorkspace, svcs.Audit, svcs.Authz)
+	}
+	if svcs.GitOpsImportDrift != nil {
+		registerGitOpsImportDrift(protected, svcs.GitOpsImportDrift, svcs.Authz, svcs.InstanceGroup, svcs.Audit)
+	}
+	if svcs.GitOpsManifest != nil {
+		registerGitOpsManifest(protected, svcs.GitOpsManifest, svcs.Authz, svcs.Audit)
+	}
+	if svcs.GitOpsRollback != nil {
+		registerGitOpsRollback(protected, svcs.GitOpsRollback, svcs.Authz, svcs.Audit)
+	}
 
 	// 权限树：seed 系统角色模板 + /auth/me 扩展 + /rbac 管理面
 	permSvc := svcs.Permission
@@ -380,7 +435,7 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 		if err := permSvc.SeedSystemRoles(); err != nil {
 			slog.Error("seed system role templates failed", "err", err)
 		}
-		NewAuthMeHandler(svcs.Authz, permSvc).RegisterRoutes(protected)
+		NewAuthMeHandler(svcs.Authz, permSvc, svcs.DevMode).RegisterRoutes(protected)
 		NewRBACHandler(permSvc, svcs.User).RegisterRoutes(protected)
 	}
 
@@ -441,11 +496,6 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 			runtimeLibraryHandler.RegisterRoutes(permRead("node.read", "node.manage"))
 		}
 
-		// 节点包管理器与 registry 配置：PM 偏好（corepack 激活）+ 多 registry。仅平台管理员 + 审计。
-		if svcs.PMConfig != nil {
-			NewPMConfigHandler(svcs.PMConfig, svcs.Audit).RegisterRoutes(permRead("node.read", "node.manage"))
-		}
-
 		// 节点级出站代理：查看/设置某节点继承全局或自定义代理。
 		// Handler 内按平台管理员收敛 + 设置写审计；经心跳下发 Worker 运行时生效。
 		if svcs.NodeProxy != nil {
@@ -491,6 +541,8 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 					Provision:     svcs.Provision,
 					Transfer:      svcs.AgentTransfer,
 					Agent:         svcs.AgentToken,
+					Plugin:        svcs.Plugin,
+					Secret:        svcs.SecretReveal,
 				})
 				if len(unwired) > 0 {
 					slog.Warn("部分高危 action 尚无 adapter，批准后将失败关闭", "actions", unwired)
@@ -519,6 +571,11 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 		if svcs.InstanceGroup != nil {
 			instanceGroupHandler := NewInstanceGroupHandler(svcs.InstanceGroup, svcs.Authz)
 			instanceGroupHandler.RegisterRoutes(permRead("instance.read"))
+		}
+
+		// 侧边栏自由布局：登录用户个人偏好，按 currentUserID 隔离；挂 instance.read 权限组。
+		if svcs.SidebarFreeLayout != nil {
+			NewSidebarFreeLayoutHandler(svcs.SidebarFreeLayout).RegisterRoutes(permRead("instance.read"))
 		}
 
 		// Beacon 拓扑拉取：手动触发从 Beacon 拉取区服结构树并映射为
@@ -586,6 +643,15 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 				WithInstanceGroups(svcs.InstanceGroup).
 				RegisterRoutes(permRead("file.read", "instance.read", "file.write", "instance.write"))
 		}
+		// P6 GitOps 交付看板：先完成批次/目标/步骤登记与状态控制，执行体后续接入。
+		if svcs.Delivery != nil {
+			NewDeliveryHandler(svcs.Delivery).RegisterRoutes(
+				protected,
+				middleware.RequireAnyPerm("release.read", "instance.read"),
+				middleware.RequireAnyPerm("release.write", "instance.write"),
+				middleware.RequireAnyPerm("release.reclaim", "instance.write"),
+			)
+		}
 
 		// Bot 分布式容量静态路由必须先于 /bots/:id 注册，且复用进程级 CapacityDirectory。
 		if svcs.BotLoadCapacity != nil {
@@ -597,9 +663,15 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 		}
 		if svcs.BotStressSession != nil {
 			botStressSessionHandler := NewBotStressSessionHandler(
-				svcs.BotStressSession, svcs.Authz, svcs.BotLoadPreflight, svcs.BotLoadExecution, svcs.BotLoadReport, svcs.BotLoadMetrics, svcs.BotLoadProjection, svcs.Audit,
+				svcs.BotStressSession, svcs.Authz, svcs.BotLoadPreflight, svcs.BotLoadExecution, svcs.BotLoadReport, svcs.BotLoadMetrics, svcs.BotLoadProjection, svcs.BotLoadActions, svcs.Audit,
 			)
 			botStressSessionHandler.RegisterRoutes(permRead("bot.read", "bot.manage"))
+		}
+		if svcs.BotScenarioEvents != nil {
+			NewBotActionSignalHandler(svcs.BotScenarioEvents).RegisterRoutes(permRead("bot.read", "bot.manage"))
+		}
+		if svcs.Capacity != nil {
+			NewCapacityHandler(svcs.Capacity).RegisterRoutes(permRead("observability.read"), permRead("observability.write"))
 		}
 
 		botHandler := NewBotHandler(svcs.Bot, svcs.Authz)
@@ -639,6 +711,13 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 		// JBIS 业务对接：经探针桥下发业务命令（domain.action+payload）并透传结果，instance:operate 且实例可访问。
 		// 仅保留纯透传通道；业务事件读接口（events / economy.*）已退役。
 		if svcs.Business != nil {
+			// 诊断要求多个读权限同时成立，不能复用业务透传的任一权限放行规则。
+			diagnostics := protected.Group(middleware.ProbeDiagnosticsPath)
+			query := probeDiagnosticsHandler(svcs.Business, svcs.Authz)
+			diagnostics.GET("", query)
+			for _, category := range middleware.ProbeDiagnosticsQueries() {
+				diagnostics.POST("/"+category, query)
+			}
 			businessHandler := NewBusinessHandler(svcs.Business, svcs.Authz, svcs.Audit)
 			businessHandler.RegisterRoutes(permRead("instance.read", "instance.business.write", "instance.operate"))
 		}
@@ -688,6 +767,12 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 
 		backupHandler := NewBackupHandler(svcs.Backup, svcs.Authz)
 		backupHandler.RegisterRoutes(permRead("backup.read", "backup.write"))
+		if svcs.WorldBackup != nil {
+			worldBackupHandler{svc: svcs.WorldBackup, authz: svcs.Authz}.register(permRead("backup.read", "backup.write"))
+		}
+		if svcs.WorldRestore != nil {
+			worldRestoreHandler{svc: svcs.WorldRestore, authz: svcs.Authz}.register(permRead("backup.read", "backup.write", "backup.restore"))
+		}
 
 		templateHandler := NewTemplateHandler(svcs.Template)
 		templateHandler.RegisterRoutes(permRead("template.read", "template.manage"))
@@ -695,6 +780,9 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 		// 制品库：平台级共享资源，Handler 内部按平台管理员收敛。
 		assetHandler := NewAssetHandler(svcs.Asset)
 		assetHandler.RegisterRoutes(permRead("node.manage", "node.read"))
+		if svcs.ArtifactCatalog != nil {
+			artifactCatalogHandler{catalog: svcs.ArtifactCatalog, nodes: svcs.NodeRuntime, audit: svcs.Audit}.registerRoutes(protected)
+		}
 
 		// 运行时与制品全局页聚合：JDK 矩阵 + 引用实例 + 制品占用/去重/冷热；
 		// 另含多运行时矩阵与强制刷新（写审计）。平台级共享资源，Handler 内部按平台管理员收敛。
@@ -737,6 +825,8 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 
 		// 时序监控历史曲线：node 维度对认证用户开放，instance 维度按 CanAccessInstance 收敛。
 		metricHandler := NewMetricHandler(svcs.Metric, svcs.Authz, svcs.CapacityTrend)
+		// cluster-snapshot 的燃烧告警区需要告警服务（缺省时该区降级为空数组）。
+		metricHandler.SetAlertService(svcs.Alert)
 		metricHandler.RegisterRoutes(permRead("monitor.read", "stats.read"))
 		if svcs.PlatformObservability != nil {
 			observabilityHandler := NewObservabilityHandler(svcs.PlatformObservability)
@@ -955,7 +1045,12 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 		}
 		// 版本化制品包。
 		if svcs.ArtifactVersion != nil {
-			NewArtifactVersionHandler(svcs.ArtifactVersion).RegisterRoutes(permRead("system.update", "node.manage"))
+			artifactHandler := NewArtifactVersionHandler(svcs.ArtifactVersion)
+			// 插件桥是否可用（探针接入的能力前提）：未接线时如实报 false。
+			if svcs.PluginBridgeReady != nil {
+				artifactHandler.SetBridgeReady(svcs.PluginBridgeReady)
+			}
+			artifactHandler.RegisterRoutes(permRead("system.update", "node.manage"))
 		}
 	}
 
@@ -975,6 +1070,8 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 		// 三入口同策略：HTTP/CLI 入口也必须过审批闸，
 		// 否则同一个 Token 换个 transport 就能跳过人工批准。
 		opsHandler.SetApproval(svcs.Approval)
+		// 开发模式（server.dev_mode）：审批闸整体让路，与 MCP 侧同口径。
+		opsHandler.SetDevMode(svcs.DevMode)
 		// 业务桥（serverops 等）：让持有 Agent Token 的程序（CLI / MCP 客户端 /
 		// AI 助手 / 脚本 CI，见 docs/specs/agent-token/spec.md）在 token 的 scope 与
 		// 能力范围内访问实例业务能力，而不必持有平台管理员账密。
@@ -993,7 +1090,7 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 	// 两者都失败才 401。单 Token 并发上限按拿到的主体分别计（agent:<tokenId> / user:<id>）。
 	if svcs.BusinessStream != nil {
 		streamGroup := api.Group("")
-		streamGroup.Use(businessStreamAuth(svcs.AgentToken, svcs.Authz, jwtSecret))
+		streamGroup.Use(businessStreamAuth(svcs.AgentToken, svcs.UserToken, svcs.Authz, jwtSecret))
 		NewBusinessStreamHandler(svcs.BusinessStream).RegisterRoutes(streamGroup)
 	}
 
@@ -1003,7 +1100,7 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 	// 若两者鉴权不一致，会出现「能订阅事件却查不到位点」的分裂，业务台无法完成缺口恢复。
 	if svcs.BusinessCursor != nil {
 		cursorGroup := api.Group("")
-		cursorGroup.Use(businessStreamAuth(svcs.AgentToken, svcs.Authz, jwtSecret))
+		cursorGroup.Use(businessStreamAuth(svcs.AgentToken, svcs.UserToken, svcs.Authz, jwtSecret))
 		NewBusinessCursorHandler(svcs.BusinessCursor).RegisterRoutes(cursorGroup)
 	}
 
@@ -1016,7 +1113,7 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 	// 注意路由前缀：契约路径是 `/stats/*`，相对于 servers.url 的 `/api/v1`。
 	if svcs.Stats != nil {
 		statsGroup := api.Group("")
-		statsGroup.Use(statsAuth(svcs.AgentToken, jwtSecret, svcs.Authz))
+		statsGroup.Use(statsAuth(svcs.AgentToken, svcs.UserToken, jwtSecret, svcs.Authz))
 		statsGroup.Use(statsScreen(svcs.Stats))
 		NewStatsHandler(svcs.Stats, svcs.Authz).RegisterRoutes(statsGroup)
 	}
@@ -1079,7 +1176,11 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 func skipSignedAssetAccessLog(c *gin.Context) bool {
 	path := c.Request.URL.Path
 	return strings.HasPrefix(path, "/worker-assets/") || strings.HasPrefix(path, "/probe-artifacts/") ||
-		strings.HasPrefix(path, "/log-vl-assets/")
+		strings.HasPrefix(path, "/log-vl-assets/") ||
+		// 无效的环境变量名也可能含有误粘贴的凭据，访问日志不能保留原始查询串。
+		(strings.HasPrefix(path, "/api/v1/gitops/") && c.Request.URL.RawQuery != "") ||
+		// 未经验证的工作区文件名也不能进入访问日志，操作由专用审计记录。
+		strings.HasPrefix(path, "/api/v1/gitops/workspaces/")
 }
 
 func marshalAuditDetail(detail any) string {

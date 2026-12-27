@@ -45,8 +45,9 @@ var approvalRequiredActions = map[string]string{
 	// ── 覆盖既有数据 ──
 	"instance_snapshot_rollback": "回滚实例快照（覆盖当前工作目录）",
 
-	// ── PRD 明确要求：停服需审，启停的另外两个不要求 ──
+	// 停止和强制结束都影响线上服务，启动和重启保留原策略。
 	"instance_stop": "停止实例（会赶走在线玩家）",
+	"instance_kill": "强制终止实例（未保存的数据可能丢失）",
 
 	// ── 聚合型写操作：等价「批量停服」，必须与单实例停服同等对待 ──
 	//
@@ -76,8 +77,18 @@ var approvalRequiredActions = map[string]string{
 	"file_delete":     "删除实例内文件",
 	"file_rollback":   "回滚实例内文件到历史版本（覆盖当前内容）",
 	// 配置写入与回滚：改配置即可改启动命令等执行上下文。
-	"config_write_text": "整份写入实例配置（可改 startCommand）",
-	"config_rollback":   "回滚实例配置（覆盖当前配置）",
+	"config_write_text":   "整份写入实例配置（可改 startCommand）",
+	"config_write_fields": "按字段修改实例配置（可改启动命令等执行上下文）",
+	"config_rollback":     "回滚实例配置（覆盖当前配置）",
+	// 文件重命名与权限调整会改变可执行内容边界，必须与写入同等审批。
+	"file_rename": "重命名实例内文件（改变目标路径）",
+	"file_chmod":  "修改实例内文件权限（可能授予执行权限）",
+	// 插件部署、启停与删除会加载或卸载可执行代码，必须与替换制品同等审批。
+	"plugin_deploy_from_asset": "从制品部署插件（加载可执行代码）",
+	"plugin_toggle":            "启用或禁用实例插件（改变待加载代码）",
+	"plugin_delete":            "删除实例插件（不可恢复并改变加载内容）",
+	// 密钥明文揭示属于高危凭据流出，必须走审批与一次性消费。
+	"secret_reveal": "申请揭示密钥明文（一次性凭据流出）",
 	// Bot 下发命令：Bot 在服务器内的行为，等价代为操作。
 	"bot_send_command": "让 Bot 下发命令（等价代为操作）",
 	// 后端注册关系删除：会把后端从代理摘掉，影响线上流量。

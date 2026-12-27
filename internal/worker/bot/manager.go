@@ -1,21 +1,18 @@
 /**
  * Bot 管理器。
- * 负责 spawn Bot Worker 子进程（Node.js），通过 stdin/stdout JSON 行协议通信，
+ * 负责 spawn Go mcbot 子进程，通过本机 gRPC 通信，
  * 管理 Bot 生命周期。
  *
- * 架构：Worker Node → (exec + IPC) → Bot Worker (Node.js)
- * 遵循 Bot 必须通过 Node.js 子进程 + stdin/stdout IPC。
+ * 架构：Worker Node → (exec + gRPC Unix socket) → Go mcbot
  */
 
 package bot
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -32,6 +29,7 @@ type BotState struct {
 	ID                    string  `json:"id"`
 	Status                string  `json:"status"`
 	Name                  string  `json:"name,omitempty"`
+	Dimension             string  `json:"dimension,omitempty"`
 	Health                float64 `json:"health,omitempty"`
 	Food                  int     `json:"food,omitempty"`
 	Position              *Vec3   `json:"position,omitempty"`
@@ -73,6 +71,12 @@ type ActionEvent struct {
 	ObservedAt       int64           `json:"observedAt,omitempty"`
 }
 
+// ShardEpoch 标识一个分片当前的子进程，供 Worker 本机校验事件来源与 Bot 归属。
+type ShardEpoch struct {
+	Epoch      string
+	Generation int64
+}
+
 // BotCapacitySnapshot 描述当前 bot-worker 的 fleet 准入与利用率。
 type BotCapacitySnapshot struct {
 	Ready                 bool
@@ -83,6 +87,7 @@ type BotCapacitySnapshot struct {
 	CapacityGeneration    int64
 	WorkerEpoch           string
 	WorkerEpochGeneration int64
+	ShardEpochs           []ShardEpoch `json:"-"`
 	BotWorkerVersion      string
 	RSSBytes              int64
 	EventLoopP95Ms        float64
@@ -118,7 +123,7 @@ type ScriptProgress struct {
 	Error    string `json:"error,omitempty"`
 }
 
-// BotWorkerEvent Bot Worker 发出的事件（JSON 解码目标）。
+// BotWorkerEvent Bot Worker 事件流与命令回执的统一投影。
 type BotWorkerEvent struct {
 	Evt              string                      `json:"evt"`
 	RequestID        string                      `json:"requestId,omitempty"`
@@ -145,12 +150,7 @@ type BotWorkerEvent struct {
 	Step             string                      `json:"step,omitempty"`
 	// command-schedule-result 异步 occurrence 终态。
 	//
-	// 【两种线上形态都必须在场】
-	// Bot Worker（apps/bot-worker/src/scheduler/command-schedule.ts emitResult）是把结果字段
-	// **直接平铺在事件顶层**写出 stdout 的（runUuid/botUuid/status/actionRunId…），
-	// 没有 data、也没有 commandScheduleResult 包裹。此前 Go 只声明了 CommandResult 与 Data，
-	// 于是 TS 的实际输出解码后这些字段全部丢失，Fleet 侧收到 0 个终态事件。
-	// 下面这组扁平字段用于接住那条路径；CommandResult/Data 保留以兼容内嵌形态。
+	// gRPC 适配器把结果映射到顶层，内嵌形态保留用于兼容既有事件。
 	RunID      string `json:"runId,omitempty"`
 	RunUUID    string `json:"runUuid,omitempty"`
 	BotUUID    string `json:"botUuid,omitempty"`
@@ -218,6 +218,12 @@ type CommandAttemptError struct {
 
 // EventCallback 事件回调函数。
 type EventCallback func(event *BotWorkerEvent)
+
+// pendingRequest 在回执与请求仍匹配时提交准入状态，避免子进程退出后才登记重放。
+type pendingRequest struct {
+	result   chan pendingRequestResult
+	creating []BotConfig
+}
 
 type pendingRequestResult struct {
 	event *BotWorkerEvent
@@ -411,17 +417,16 @@ type desiredAssignment struct {
 }
 
 // Manager Bot 管理器。
-// spawn 一个 Bot Worker 子进程，通过 stdin/stdout JSON 行协议通信。
+// spawn 一个 Go mcbot 子进程，通过 gRPC Unix socket 通信。
 type Manager struct {
 	mu                     sync.Mutex
-	writeMu                sync.Mutex
 	cmd                    *exec.Cmd
-	stdin                  *json.Encoder
-	stdinPipe              io.Closer
-	stdout                 *bufio.Scanner
 	activeReaderGeneration int64
 	running                bool
+	starting               bool
 	stopping               bool
+	startCancel            context.CancelFunc
+	startDone              chan struct{}
 	cancel                 context.CancelFunc
 	waitDone               chan struct{} // 本代子进程 Wait 归来即关闭（单一 waiter，Stop 复用）
 	bots                   map[string]*BotState
@@ -430,22 +435,18 @@ type Manager struct {
 	onEvent        EventCallback
 	eventSubs      map[uint64]*eventSubscriber
 	nextSubID      uint64
-	pending        map[string]chan pendingRequestResult
+	pending        map[string]pendingRequest
 	requestTimeout time.Duration
 	capacity       BotCapacitySnapshot
 	readyCh        chan struct{}
-	prewarm        int
-	botWorker      string        // bot-worker 脚本路径
-	nodeRes        *NodeResolver // node 可执行解析器（：托管/扫描 Node 优先，回退 PATH）
-	extraEnv       []string      // spawn 追加环境（：NODE_PATH 仅作 CJS 兜底）
-	// prepareSpawn 在依赖预检前刷新受控 dist 的 ESM node_modules 链接。
-	prepareSpawn func(distDir string) error
-	// depsPrecheck spawn 前只按 ESM 可见路径检查依赖，避免裸全局根误放行。
-	depsPrecheck func(distDir string) error
 	// 崩溃自动恢复：连续 5 次/5 分钟开路 60 秒。
 	crashTimes       []time.Time
 	circuitOpenUntil time.Time
 	autoRestarting   bool
+	binaryPath       string
+	extraEnv         []string
+	shardIndex       int
+	transport        *grpcTransport
 	// startFn 可注入，便于测试崩溃重放而不真实 spawn。
 	startFn func(ctx context.Context) error
 	// rootCtx 供后台自动重拉使用；Stop 时取消。
@@ -489,29 +490,20 @@ func (t *tailBuffer) String() string {
 
 // ManagerConfig 管理器配置。
 type ManagerConfig struct {
-	BotWorkerPath string // bot-worker 入口脚本路径（dist/index.js）
-	PrewarmCount  int    // 预热 Bot 数量
-	// NodePath 显式指定 spawn 用的 node 可执行（V1 无 UI/配置面，仅留结构）。
-	NodePath string
-	// NodeResolver 可注入的 node 解析器（测试/后续 CP 下发接入点）；
-	// nil 时按 NodePath + 本地扫描构造默认解析器。
-	NodeResolver *NodeResolver
-	// ExtraEnv spawn 时在继承环境上追加的变量（：NODE_PATH 仅作 CJS 兜底）。
-	ExtraEnv []string
-	// PrepareSpawn 在依赖预检前准备当前入口目录；受控 dist 用它刷新 node_modules 链接。
-	PrepareSpawn func(distDir string) error
-	// DepsPrecheck spawn 前按 ESM 可见路径预检依赖；nil 时不预检（测试/旧行为）。
-	DepsPrecheck func(distDir string) error
-	// RequestTimeout 同步 IPC 请求等待逐项回执的超时；零值使用 10 秒。
+	// RequestTimeout 批量请求等待逐项回执的超时；零值使用 10 秒。
 	RequestTimeout time.Duration
+	// ShardIndex 分片下标（非分片场景为 0）：grpc 轨 unix socket 路径的区分维度——
+	// 同 worker 进程内各分片 generation 序列相同，仅靠 pid+generation 会路径碰撞，
+	// 两片 bind 同一 socket 后 worker 双连接落进同一子进程，分片退化成单点。
+	ShardIndex int
+	// BinaryPath Go mcbot 二进制路径。
+	BinaryPath string
+	// ExtraEnv 是传给 Go mcbot 子进程的运行参数环境变量。
+	ExtraEnv []string
 }
 
 // NewManager 创建 Bot 管理器。
 func NewManager(config ManagerConfig) *Manager {
-	resolver := config.NodeResolver
-	if resolver == nil {
-		resolver = NewNodeResolver(config.NodePath, nil)
-	}
 	requestTimeout := config.RequestTimeout
 	if requestTimeout <= 0 {
 		requestTimeout = 10 * time.Second
@@ -521,36 +513,25 @@ func NewManager(config ManagerConfig) *Manager {
 		bots:           make(map[string]*BotState),
 		desired:        make(map[string]*desiredAssignment),
 		eventSubs:      make(map[uint64]*eventSubscriber),
-		pending:        make(map[string]chan pendingRequestResult),
+		pending:        make(map[string]pendingRequest),
 		requestTimeout: requestTimeout,
 		capacity: BotCapacitySnapshot{
-			Legacy:                true,
+			Legacy:                false,
 			MaxBots:               50,
 			CapacityGeneration:    1,
 			WorkerEpochGeneration: 0,
 			ObservedAt:            time.Now(),
 			UnavailableReason:     "bot-worker 尚未就绪",
 		},
-		readyCh:      make(chan struct{}),
-		prewarm:      config.PrewarmCount,
-		botWorker:    config.BotWorkerPath,
-		nodeRes:      resolver,
-		extraEnv:     config.ExtraEnv,
-		prepareSpawn: config.PrepareSpawn,
-		depsPrecheck: config.DepsPrecheck,
-		rootCtx:      rootCtx,
-		rootCancel:   rootCancel,
+		readyCh:    make(chan struct{}),
+		binaryPath: config.BinaryPath,
+		extraEnv:   config.ExtraEnv,
+		shardIndex: config.ShardIndex,
+		rootCtx:    rootCtx,
+		rootCancel: rootCancel,
 	}
 	m.startFn = m.Start
 	return m
-}
-
-// SetBotWorkerPath 运行时更新 bot-worker 入口脚本路径（：自愈下发完成后切到数据根物化副本）。
-// 只影响下一次 spawn；已运行的子进程不打扰。
-func (m *Manager) SetBotWorkerPath(p string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.botWorker = p
 }
 
 // SetEventCallback 设置事件回调。
@@ -561,7 +542,7 @@ func (m *Manager) SetEventCallback(cb EventCallback) {
 }
 
 // SubscribeEvents 订阅 Bot Worker 事件。
-// 每个订阅者使用单一有界泵：runtime 可合并/丢旧，action/退出事件优先保留，不反压 stdout。
+// 每个订阅者使用单一有界泵：runtime 可合并/丢旧，action/退出事件优先保留，不反压事件流。
 func (m *Manager) SubscribeEvents(buffer int) (<-chan *BotWorkerEvent, func()) {
 	if buffer <= 0 {
 		buffer = 1
@@ -597,25 +578,21 @@ func (m *Manager) SubscribeEvents(buffer int) (<-chan *BotWorkerEvent, func()) {
 // Start 启动 Bot Worker 子进程。
 func (m *Manager) Start(ctx context.Context) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	if m.running {
+		m.mu.Unlock()
 		return fmt.Errorf("Bot 管理器已在运行")
 	}
-
-	distDir := filepath.Dir(m.botWorker)
-	if m.prepareSpawn != nil {
-		if err := m.prepareSpawn(distDir); err != nil {
-			return fmt.Errorf("准备 Bot Worker 运行时失败: %w", err)
-		}
+	if m.stopping || m.starting {
+		m.mu.Unlock()
+		return fmt.Errorf("Bot 管理器正在收束或启动")
 	}
-	// mineflayer 不随 dist 分发；链接刷新后再按 ESM 实际可见路径预检，
-	// 避免裸受控根完整但入口仍指向旧根时误放行。
-	if m.depsPrecheck != nil {
-		if err := m.depsPrecheck(distDir); err != nil {
-			return err
-		}
+	if m.rootCtx.Err() != nil && ctx.Err() == nil {
+		m.rootCtx, m.rootCancel = context.WithCancel(context.Background())
 	}
+	m.starting = true
+	startCtx, startCancel := context.WithCancel(ctx)
+	m.startCancel = startCancel
+	m.startDone = make(chan struct{})
 
 	m.capacity.WorkerEpochGeneration++
 	m.capacity.Ready = false
@@ -625,96 +602,178 @@ func (m *Manager) Start(ctx context.Context) error {
 	m.capacity.ObservedAt = time.Now()
 	m.bumpCapacityGenerationLocked(0)
 	m.readyCh = make(chan struct{})
-	args := []string{m.botWorker, fmt.Sprintf("--worker-epoch-generation=%d", m.capacity.WorkerEpochGeneration)}
-	if m.prewarm > 0 {
-		args = append(args, fmt.Sprintf("--prewarm=%d", m.prewarm))
-	}
+	m.mu.Unlock()
 
-	// 三类来源都先真实探测并强制最低版本；只有成功解析才缓存。
-	res, err := m.nodeRes.Resolve()
+	err := m.startGRPC(startCtx)
+	m.mu.Lock()
+	if err == nil {
+		err = startCtx.Err()
+	}
+	if err != nil {
+		// 等待本代子进程退出后才释放启动权，避免旧清理读到下一代的句柄。
+		m.mu.Unlock()
+		startCancel()
+		m.cleanupFailedStart()
+		m.mu.Lock()
+	}
+	m.startCancel = nil
+	close(m.startDone)
+	m.startDone = nil
+	m.starting = false
+	if !m.running && m.cmd == nil {
+		m.stopping = false
+	}
+	m.mu.Unlock()
+	return err
+}
+
+func (m *Manager) cleanupFailedStart() {
+	m.mu.Lock()
+	cancel, done, cmd := m.cancel, m.waitDone, m.cmd
+	transport := m.transport
+	if transport != nil {
+		transport.close()
+	}
+	m.running = false
+	m.cancel = nil
+	m.transport = nil
+	m.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	if done == nil {
+		return
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		if cmd != nil && cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		<-done
+	}
+	m.mu.Lock()
+	if m.cmd == cmd {
+		m.cmd = nil
+		m.waitDone = nil
+	}
+	m.mu.Unlock()
+}
+
+// grpcSocketPath unix socket 路径：pid+分片下标+世代三元组保证唯一——
+// 分片维度缺失曾致两片同路径 bind 碰撞（worker 双连接落入同一子进程）。
+func grpcSocketPath(pid, shardIndex int, generation int64) string {
+	return filepath.Join(os.TempDir(), fmt.Sprintf("jm-bw-%d-%d-%d.sock", pid, shardIndex, generation))
+}
+
+// startGRPC grpc 轨启动：spawn 二进制后在锁外建立 Unix socket 事件流。
+// 事件经 transport 流消费注入同一收敛路径，stdout/stderr 全进取证尾巴。
+type grpcStartInfo struct {
+	socketPath string
+	generation int64
+	child      *exec.Cmd
+}
+
+func (m *Manager) startGRPC(ctx context.Context) error {
+	m.mu.Lock()
+	info, err := m.startGRPCLocked(ctx)
+	m.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	childCtx, cancel := context.WithCancel(ctx)
-	stderrTail, spawnErr := m.spawnLocked(childCtx, res.Path, args)
-	if spawnErr != nil {
-		// 探测与 spawn 间仍可能发生删除/移动；清缓存重扫后固定重试一次。
-		// PATH 来源文本可能仍是 "node"，但实际解析到的可执行已经变化，不能只比较字符串路径。
-		retry, refreshErr := m.nodeRes.Refresh()
-		if refreshErr != nil {
-			cancel()
-			return fmt.Errorf("%w；重扫 Node.js 失败: %v", spawnErr, refreshErr)
+
+	expectedGeneration := info.generation
+	inject := func(evt *BotWorkerEvent) {
+		m.handleReaderEvent(evt, expectedGeneration)
+	}
+	unhealthy := func(reason string) {
+		slog.Warn("gRPC bot-worker 传输不健康，隔离并终止 child", "reason", reason, "generation", expectedGeneration)
+		m.mu.Lock()
+		if m.activeReaderGeneration == expectedGeneration && m.cmd == info.child && m.cmd.Process != nil {
+			_ = m.cmd.Process.Kill()
 		}
-		slog.Warn("Bot Worker 启动失败，重扫 Node.js 后重试",
-			"error", spawnErr, "node", retry.Path, "nodeVersion", retry.Version, "nodeSource", retry.Source)
-		res = retry
-		stderrTail, spawnErr = m.spawnLocked(childCtx, res.Path, args)
+		m.mu.Unlock()
 	}
-	if spawnErr != nil {
-		cancel()
-		return spawnErr
+	transport, err := dialGRPCBotWorker(ctx, info.socketPath, info.generation, inject, unhealthy)
+	if err != nil {
+		return err
 	}
-
-	m.cancel = cancel
-	m.running = true
-	m.activeReaderGeneration = m.capacity.WorkerEpochGeneration
-	m.waitDone = make(chan struct{})
-	slog.Info("Bot Worker 已启动",
-		"pid", m.cmd.Process.Pid, "node", res.Path, "nodeVersion", res.Version, "nodeSource", res.Source)
-
-	// 启动事件读取循环；固定绑定本代 scanner 与本地世代，旧 reader 的迟到事件一律丢弃。
-	go m.readLoop(m.stdout, m.activeReaderGeneration)
-	// 单一 waiter：子进程退出（崩溃/被杀/正常）即归位 running=false，
-	// 使 ensureBotManager 懒重拉恢复生效；否则后续 IPC 全部写入死管道、Bot 永卡 connecting。
-	go m.waitChild(m.cmd, m.waitDone, stderrTail)
-
+	m.mu.Lock()
+	if !m.running || m.stopping || m.cmd != info.child || m.activeReaderGeneration != info.generation {
+		m.mu.Unlock()
+		transport.close()
+		return fmt.Errorf("Bot Worker 启动状态已变化")
+	}
+	m.transport = transport
+	m.mu.Unlock()
 	return nil
 }
 
-// spawnLocked 用指定 node 可执行拉起 bot-worker 子进程并接好 stdio（须持有 m.mu）。
-// 失败不留半成品：exec.Cmd.Start 出错时会自行关闭已建管道，Manager 状态由调用方决定是否重试。
-func (m *Manager) spawnLocked(ctx context.Context, nodePath string, args []string) (*tailBuffer, error) {
-	cmd := exec.CommandContext(ctx, nodePath, args...)
+// startGRPCLocked 仅在短暂装配阶段持有 m.mu；gRPC 拨号在锁外执行。
+func (m *Manager) startGRPCLocked(ctx context.Context) (grpcStartInfo, error) {
+	if m.binaryPath == "" {
+		return grpcStartInfo{}, fmt.Errorf("未配置 bot_worker.binary")
+	}
+	generation := m.capacity.WorkerEpochGeneration
+	dir, err := os.MkdirTemp("", "jm-bw-")
+	if err != nil {
+		return grpcStartInfo{}, fmt.Errorf("创建 Bot 通信目录失败: %w", err)
+	}
+	socketPath := filepath.Join(dir, filepath.Base(grpcSocketPath(os.Getpid(), m.shardIndex, generation)))
+	cleanup := func() { _ = os.Remove(socketPath); _ = os.Remove(dir) }
+	if len(socketPath) >= 104 {
+		cleanup()
+		return grpcStartInfo{}, fmt.Errorf("Bot 通信套接字路径过长，请设置较短的临时目录")
+	}
+
+	args := []string{
+		fmt.Sprintf("--grpc-socket=%s", socketPath),
+		fmt.Sprintf("--worker-epoch-generation=%d", generation),
+	}
+	stderrTail, spawnErr := m.spawnGRPCLocked(ctx, m.binaryPath, args)
+	if spawnErr != nil {
+		cleanup()
+		return grpcStartInfo{}, spawnErr
+	}
+
+	m.cancel = m.startCancel
+	m.running = true
+	m.activeReaderGeneration = generation
+	m.waitDone = make(chan struct{})
+	slog.Info("Bot Worker 已启动（grpc 轨）", "pid", m.cmd.Process.Pid, "binary", m.binaryPath, "socket", socketPath)
+
+	child, done := m.cmd, m.waitDone
+	go func() { defer cleanup(); m.waitChild(ctx, child, done, stderrTail) }()
+	return grpcStartInfo{socketPath: socketPath, generation: generation, child: child}, nil
+}
+
+// spawnGRPCLocked spawn grpc 轨子进程：无 stdin/stdout 协议管道——
+// stdout 与 stderr 合并进取证尾巴（grpc 轨 stdout 不再是协议通道，可自由输出日志）。
+func (m *Manager) spawnGRPCLocked(ctx context.Context, binaryPath string, args []string) (*tailBuffer, error) {
+	cmd := exec.CommandContext(ctx, binaryPath, args...)
 	if len(m.extraEnv) > 0 {
 		cmd.Env = append(os.Environ(), m.extraEnv...)
 	}
-
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, fmt.Errorf("创建 stdin 管道失败: %w", err)
-	}
-
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, fmt.Errorf("创建 stdout 管道失败: %w", err)
-	}
-
-	// 捕获 stderr 尾巴：子进程崩溃时留取证现场（此前直接丢弃，死因不可查）。
 	stderrTail := &tailBuffer{limit: stderrTailLimit}
 	cmd.Stderr = stderrTail
-
+	cmd.Stdout = stderrTail
 	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("启动 Bot Worker 失败: %w", err)
+		return nil, fmt.Errorf("启动 Bot Worker（grpc 轨）失败: %w", err)
 	}
-
 	m.cmd = cmd
-	m.stdin = json.NewEncoder(stdin)
-	m.stdinPipe = stdin
-	m.stdout = bufio.NewScanner(stdout)
-	// 增大扫描缓冲区，避免长行被截断
-	m.stdout.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	return stderrTail, nil
 }
 
 // waitChild 等待子进程退出并归位运行态（本代 cmd 的唯一 Wait 调用方）。
-func (m *Manager) waitChild(cmd *exec.Cmd, done chan struct{}, stderrTail *tailBuffer) {
+func (m *Manager) waitChild(ctx context.Context, cmd *exec.Cmd, done chan struct{}, stderrTail *tailBuffer) {
 	err := cmd.Wait()
 
 	m.mu.Lock()
 	// 代际守卫：仅当仍是本代子进程时归位，避免旧代 Wait 迟到冲掉重拉后的新状态。
 	current := m.cmd == cmd
 	wasRunning := m.running
-	wasStopping := m.stopping
+	wasStopping := m.stopping || ctx.Err() != nil
 	var exitEvent *BotWorkerEvent
 	var cb EventCallback
 	var shouldAutoRestart bool
@@ -723,13 +782,18 @@ func (m *Manager) waitChild(cmd *exec.Cmd, done chan struct{}, stderrTail *tailB
 		m.markDesiredDisconnectedLocked("worker-crashed")
 		exitEvent, cb = m.invalidateRuntimeLocked("bot-worker 进程已退出", fmt.Errorf("Bot Worker 进程已退出"))
 		m.cmd = nil
-		m.stdin = nil
-		m.stdinPipe = nil
-		m.stdout = nil
+		cancel := m.cancel
 		m.cancel = nil
 		shouldAutoRestart = wasRunning && !wasStopping && m.hasDesiredRunningLocked()
 		if shouldAutoRestart {
 			m.recordCrashLocked()
+		}
+		if m.transport != nil {
+			m.transport.close()
+			m.transport = nil
+		}
+		if cancel != nil {
+			cancel()
 		}
 	}
 	m.mu.Unlock()
@@ -962,11 +1026,27 @@ func (m *Manager) Stop() {
 		// 取消后台自动重拉，防止 stop 后复活。
 		m.rootCancel()
 	}
+	if m.starting {
+		// Start 负责等待这一次启动的清理。不能递归 Stop，否则可能误停随后启动的进程。
+		m.stopping = true
+		if m.transport != nil {
+			m.transport.close()
+		}
+		m.startCancel()
+		startDone := m.startDone
+		m.mu.Unlock()
+		<-startDone
+		return
+	}
 	if !m.running || m.stopping {
 		m.mu.Unlock()
 		return
 	}
 	m.stopping = true
+	// 先关闭订阅，再终止子进程；主动停止不应被报告成传输故障。
+	if m.transport != nil {
+		m.transport.close()
+	}
 	cancel, done, cmd := m.cancel, m.waitDone, m.cmd
 	m.mu.Unlock()
 
@@ -995,33 +1075,22 @@ func (m *Manager) IsRunning() bool {
 	return m.running
 }
 
-var errBotWriterReplaced = errors.New("Bot Worker stdin 已失效")
+var errBotWriterReplaced = errors.New("Bot Worker gRPC transport 已失效")
+
+func (m *Manager) hasWriterLocked() bool {
+	return m.transport != nil
+}
 
 // sendCommand 向 Bot Worker 发送命令。
 func (m *Manager) sendCommand(cmd interface{}) error {
 	m.mu.Lock()
-	if !m.running || m.stdin == nil {
+	if !m.running || !m.hasWriterLocked() {
 		m.mu.Unlock()
 		return fmt.Errorf("Bot Worker 未运行")
 	}
-	generation, encoder, timeout := m.activeReaderGeneration, m.stdin, m.requestTimeout
+	transport := m.transport
 	m.mu.Unlock()
-
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	writeDone := m.startWrite(generation, encoder, cmd)
-	select {
-	case err := <-writeDone:
-		return err
-	case <-timer.C:
-		if err, completed := pollWrite(writeDone); completed {
-			return err
-		}
-		err := fmt.Errorf("等待 Bot Worker stdin 写入超时")
-		m.isolateBlockedWriter(generation, encoder, err)
-		<-writeDone
-		return err
-	}
+	return transport.write(cmd)
 }
 
 const maxPendingRequests = 1024
@@ -1031,7 +1100,7 @@ func (m *Manager) sendRequest(ctx context.Context, requestID string, cmd interfa
 		return nil, fmt.Errorf("requestId 不能为空")
 	}
 	m.mu.Lock()
-	if !m.running || m.stdin == nil {
+	if !m.running || !m.hasWriterLocked() {
 		m.mu.Unlock()
 		return nil, fmt.Errorf("Bot Worker 未运行")
 	}
@@ -1044,58 +1113,23 @@ func (m *Manager) sendRequest(ctx context.Context, requestID string, cmd interfa
 		return nil, fmt.Errorf("requestId 已存在: %s", requestID)
 	}
 	resultCh := make(chan pendingRequestResult, 1)
-	m.pending[requestID] = resultCh
-	generation, encoder, timeout := m.activeReaderGeneration, m.stdin, m.requestTimeout
+	waiter := pendingRequest{result: resultCh}
+	if create, ok := cmd.(CreateBotsCommand); ok {
+		waiter.creating = create.Bots
+	}
+	m.pending[requestID] = waiter
+	transport, timeout := m.transport, m.requestTimeout
 	if len(customDeadline) > 0 && customDeadline[0] > 0 {
 		timeout = customDeadline[0]
 	}
 	m.mu.Unlock()
-
-	// 超时必须先于 Encode 启动，阻塞管道写也受同一 deadline 约束。
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	writeDone := m.startWrite(generation, encoder, cmd)
-	select {
-	case err := <-writeDone:
-		if err != nil {
-			if errors.Is(err, errBotWriterReplaced) {
-				select {
-				case result := <-resultCh:
-					return result.event, result.err
-				default:
-				}
-			}
-			m.removePendingRequest(requestID, resultCh)
-			if !errors.Is(err, errBotWriterReplaced) {
-				m.isolateBlockedWriter(generation, encoder, err)
-			}
-			return nil, fmt.Errorf("写入 Bot Worker stdin 失败: %w", err)
-		}
-	case <-ctx.Done():
+	if err := transport.write(cmd); err != nil {
 		m.removePendingRequest(requestID, resultCh)
-		if !writeCompleted(writeDone) {
-			// 诊断：多分片部署下曾出现启动期误隔离（片被主动 kill）。
-			// 记录请求与取消原因，便于区分「调用方主动取消」与「写入真的卡住」。
-			slog.Warn("IPC 请求被取消，判定 stdin 是否阻塞",
-				"requestId", requestID, "ctxErr", ctx.Err(),
-				"writeCompleted", writeCompleted(writeDone))
-			m.isolateBlockedWriter(generation, encoder, ctx.Err())
-			<-writeDone
-		}
-		return nil, ctx.Err()
-	case <-timer.C:
-		m.removePendingRequest(requestID, resultCh)
-		if !writeCompleted(writeDone) {
-			err := fmt.Errorf("等待 Bot Worker stdin 写入超时: requestId=%s", requestID)
-			slog.Warn("IPC 请求写入超时，判定 stdin 阻塞",
-				"requestId", requestID, "timeout", timeout, "generation", generation)
-			m.isolateBlockedWriter(generation, encoder, err)
-			<-writeDone
-			return nil, err
-		}
-		return nil, fmt.Errorf("等待 Bot Worker 回执超时: requestId=%s", requestID)
+		return nil, fmt.Errorf("写入 Bot Worker gRPC 请求失败: %w", err)
 	}
 
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
 	select {
 	case result := <-resultCh:
 		return result.event, result.err
@@ -1108,73 +1142,9 @@ func (m *Manager) sendRequest(ctx context.Context, requestID string, cmd interfa
 	}
 }
 
-func (m *Manager) startWrite(generation int64, encoder *json.Encoder, cmd interface{}) <-chan error {
-	done := make(chan error, 1)
-	go func() {
-		m.writeMu.Lock()
-		defer m.writeMu.Unlock()
-		m.mu.Lock()
-		current := m.running && m.activeReaderGeneration == generation && m.stdin == encoder
-		m.mu.Unlock()
-		if !current {
-			done <- errBotWriterReplaced
-			return
-		}
-		done <- encoder.Encode(cmd)
-	}()
-	return done
-}
-
-func pollWrite(done <-chan error) (error, bool) {
-	select {
-	case err := <-done:
-		return err, true
-	default:
-		return nil, false
-	}
-}
-
-func writeCompleted(done <-chan error) bool {
-	select {
-	case <-done:
-		return true
-	default:
-		return false
-	}
-}
-
-func (m *Manager) isolateBlockedWriter(generation int64, encoder *json.Encoder, cause error) {
-	m.mu.Lock()
-	if !m.running || m.activeReaderGeneration != generation || m.stdin != encoder {
-		m.mu.Unlock()
-		return
-	}
-	cmd, pipe, cancel := m.cmd, m.stdinPipe, m.cancel
-	pendingErr := fmt.Errorf("Bot Worker stdin 不可用: %w", cause)
-	exitEvent, cb := m.invalidateRuntimeLocked("bot-worker stdin 不可用", pendingErr)
-	m.cmd, m.stdin, m.stdinPipe, m.stdout, m.cancel = nil, nil, nil, nil, nil
-	m.mu.Unlock()
-
-	if pipe != nil {
-		_ = pipe.Close()
-	}
-	if cancel != nil {
-		cancel()
-	}
-	if cmd != nil && cmd.Process != nil {
-		if err := cmd.Process.Kill(); err != nil {
-			slog.Warn("终止不健康的 Bot Worker 失败", "error", err)
-		}
-	}
-	if cb != nil {
-		cb(exitEvent)
-	}
-	slog.Warn("Bot Worker stdin 阻塞，已隔离不健康子进程", "error", cause)
-}
-
 func (m *Manager) removePendingRequest(requestID string, waiter chan pendingRequestResult) {
 	m.mu.Lock()
-	if m.pending[requestID] == waiter {
+	if m.pending[requestID].result == waiter {
 		delete(m.pending, requestID)
 	}
 	m.mu.Unlock()
@@ -1183,20 +1153,19 @@ func (m *Manager) removePendingRequest(requestID string, waiter chan pendingRequ
 func (m *Manager) failPendingLocked(err error) {
 	for requestID, waiter := range m.pending {
 		delete(m.pending, requestID)
-		waiter <- pendingRequestResult{err: err}
+		waiter.result <- pendingRequestResult{err: err}
 	}
 }
 
-// PendingRequestCount 返回当前同步 IPC 等待者数量。
+// PendingRequestCount 返回当前同步请求等待者数量。
 func (m *Manager) PendingRequestCount() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return len(m.pending)
 }
 
-// ApplyBotBatch 先按 generation 更新 desired，再发送 create-bots 并等待 batch-result。
+// ApplyBotBatch 仅将本代子进程明确准入的配置用于崩溃重放。
 func (m *Manager) ApplyBotBatch(ctx context.Context, requestID, batchID, idempotencyKey string, configs []BotConfig) (*BotWorkerEvent, error) {
-	m.rememberDesiredRunning(configs)
 	return m.sendRequest(ctx, requestID, CreateBotsCommand{
 		Cmd: "create-bots", RequestID: requestID, BatchID: batchID,
 		IdempotencyKey: idempotencyKey, Bots: configs,
@@ -1211,14 +1180,15 @@ func (m *Manager) StopBotBatch(ctx context.Context, requestID string, botIDs []s
 	})
 }
 
-// rememberDesiredRunning 仅保留更高 generation 的 running assignment。
-func (m *Manager) rememberDesiredRunning(configs []BotConfig) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+// rememberDesiredRunningLocked 按代次记录已准入的运行配置。
+func (m *Manager) rememberDesiredRunningLocked(configs []BotConfig, results []BotItemResult) {
 	if m.desired == nil {
 		m.desired = make(map[string]*desiredAssignment)
 	}
-	for _, config := range configs {
+	for i, config := range configs {
+		if i >= len(results) || !results[i].Accepted || results[i].BotID != config.ID {
+			continue
+		}
 		if config.ID == "" {
 			continue
 		}
@@ -1305,7 +1275,14 @@ func (m *Manager) CancelCommandSchedule(ctx context.Context, requestID string, c
 
 // RequestFleetSnapshot 请求 bot-worker 返回当前全部 Bot 快照。
 func (m *Manager) RequestFleetSnapshot(ctx context.Context, requestID string) (*BotWorkerEvent, error) {
-	return m.sendRequest(ctx, requestID, GetFleetSnapshotCommand{Cmd: "get-fleet-snapshot", RequestID: requestID})
+	event, err := m.sendRequest(ctx, requestID, GetFleetSnapshotCommand{Cmd: "get-fleet-snapshot", RequestID: requestID})
+	if err != nil {
+		return nil, err
+	}
+	if event != nil && event.Error != "" {
+		return nil, fmt.Errorf("Bot fleet 快照失败: %s", event.Error)
+	}
+	return event, nil
 }
 
 // CreateBots 批量创建 Bot。
@@ -1326,7 +1303,12 @@ func (m *Manager) StopBots(botIds []string) error {
 
 // SetBehavior 切换 Bot 行为模式。
 func (m *Manager) SetBehavior(botID, behavior, target string) error {
-	return m.sendCommand(SetBehaviorCommand{
+	return m.SetBehaviorConfig(botID, behavior, target, nil)
+}
+
+// SetBehaviorConfig 将目标和配置原样交给所属客户端。
+func (m *Manager) SetBehaviorConfig(botID, behavior, target string, config any) error {
+	return m.sendCommand(SetBehaviorCommand{Config: config,
 		Cmd:      "set-behavior",
 		BotID:    botID,
 		Behavior: behavior,
@@ -1473,33 +1455,10 @@ func (m *Manager) GetBot(botID string) (*BotState, bool) {
 	return &cp, true
 }
 
-// readLoop 读取指定子进程世代的 Bot Worker stdout 事件。
-func (m *Manager) readLoop(scanner *bufio.Scanner, sourceGeneration int64) {
-	for scanner.Scan() {
-		line := scanner.Text()
-		if line == "" {
-			continue
-		}
-
-		var event BotWorkerEvent
-		if err := json.Unmarshal([]byte(line), &event); err != nil {
-			slog.Warn("解析 Bot Worker 事件失败", "error", err, "line", line)
-			continue
-		}
-		m.handleReaderEvent(&event, scanner, sourceGeneration)
-	}
-
+func (m *Manager) handleReaderEvent(event *BotWorkerEvent, sourceGeneration int64) {
 	m.mu.Lock()
-	current := m.stdout == scanner && m.activeReaderGeneration == sourceGeneration
-	m.mu.Unlock()
-	if err := scanner.Err(); err != nil && current {
-		slog.Error("Bot Worker stdout 读取错误", "error", err)
-	}
-}
-
-func (m *Manager) handleReaderEvent(event *BotWorkerEvent, scanner *bufio.Scanner, sourceGeneration int64) {
-	m.mu.Lock()
-	if m.stdout != scanner || m.activeReaderGeneration != sourceGeneration {
+	// 事件流和异步命令回执都可能在子进程退出后到达，不能覆盖新进程的状态。
+	if !m.running || m.stopping || m.activeReaderGeneration != sourceGeneration {
 		m.mu.Unlock()
 		return
 	}
@@ -1529,7 +1488,7 @@ func (m *Manager) handleEventLocked(event *BotWorkerEvent, sourceGeneration int6
 		return nil, false
 	}
 	if sourceGeneration > 0 {
-		// 本地 reader 世代覆盖 JSON 值，供 Server 在广播前隔离旧 child 已排队事件。
+		// 本地事件流世代覆盖上报值，供 Server 在广播前隔离旧 child 已排队事件。
 		event.WorkerEpochGeneration = sourceGeneration
 	}
 
@@ -1550,6 +1509,10 @@ func (m *Manager) handleEventLocked(event *BotWorkerEvent, sourceGeneration int6
 	case "heartbeat":
 		m.applyHeartbeat(event)
 	case "fleet-snapshot-result":
+		if event.Error != "" {
+			m.completePendingLocked(event)
+			return nil, false
+		}
 		m.replaceFleetSnapshotLocked(event, sourceGeneration)
 		m.completePendingLocked(event)
 	case "batch-result", "signal-result",
@@ -1569,7 +1532,10 @@ func (m *Manager) handleEventLocked(event *BotWorkerEvent, sourceGeneration int6
 func (m *Manager) completePendingLocked(event *BotWorkerEvent) {
 	if waiter, ok := m.pending[event.RequestID]; ok {
 		delete(m.pending, event.RequestID)
-		waiter <- pendingRequestResult{event: event}
+		if event.Evt == "batch-result" && event.Error == "" && len(waiter.creating) != 0 {
+			m.rememberDesiredRunningLocked(waiter.creating, event.Results)
+		}
+		waiter.result <- pendingRequestResult{event: event}
 	} else if event.RequestID != "" {
 		slog.Debug("收到已超时的 Bot Worker 回执", "requestId", event.RequestID, "event", event.Evt)
 	}
@@ -1631,6 +1597,10 @@ func mergeBotStateFields(existing *BotState, state BotState) {
 	}
 	if state.Name != "" {
 		existing.Name = state.Name
+	}
+	if state.Position != nil {
+		existing.Health, existing.Food, existing.Dimension = state.Health, state.Food, state.Dimension
+		existing.CurrentStepID, existing.ErrorCode, existing.LastError = state.CurrentStepID, state.ErrorCode, state.LastError
 	}
 	if state.Health != 0 {
 		existing.Health = state.Health

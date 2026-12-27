@@ -7,9 +7,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// bot-worker 分片配置（见 BotWorkerConfig 注释：单 Node 进程承载 bot 有硬上限，
-// 272 bot 时主线程 99.9% CPU、心跳停发，故支持按片拆分）。
-
 // TestBotWorkerConfig_NormalizeDefaults 验证零值归一：片数默认 1（单进程）、容量默认 50。
 func TestBotWorkerConfig_NormalizeDefaults(t *testing.T) {
 	var c BotWorkerConfig // 零值

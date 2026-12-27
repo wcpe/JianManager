@@ -1,4 +1,5 @@
 /** VL 全窗口时间桶、字段探索与流值筛选。 */
+import { selectValueLike } from '@/test/select-like'
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest'
 import { http, HttpResponse } from 'msw'
 import userEvent from '@testing-library/user-event'
@@ -149,7 +150,7 @@ describe('LogsPage 查询分析工作台', () => {
     expect(discoveryStatus).toHaveTextContent('unavailable-instance')
     expect(discoveryStatus).toHaveTextContent('RANGE_UNAVAILABLE')
     expect(screen.queryByText('字段列表查询失败。')).not.toBeInTheDocument()
-    await userEvent.setup().selectOptions(screen.getByLabelText('字段', { exact: true }), 'level')
+    await selectValueLike(userEvent.setup(), screen.getByLabelText('字段', { exact: true }), 'level')
     expect(await screen.findByTestId('field-value-row')).toHaveTextContent('≈4')
     expect(screen.getByRole('tab', { name: '数值统计', exact: true })).toBeDisabled()
     expect(numericRequests).toBe(0)

@@ -138,6 +138,9 @@ func TestRefreshCheck_Unconfigured(t *testing.T) {
 //  1. 用本进程 version.Version 覆盖 CP currentVersion；
 //  2. 按 versionIsUpgrade 重算，禁止把更低 feed 标成可升级。
 func TestCachedCheck_RefreshesStaleLocalVersion(t *testing.T) {
+	// 断言「当前版本高于缓存里的 latest」才算不可升级，故必须声明真实当前版本：
+	// 占位值低于 v0.16.0，会让这条断言失去意义。
+	withCurrentVersion(t, "1.0.0")
 	db := newCacheTestDB(t)
 	svc := NewSelfUpdateService(db, cpgrpc.NewClientPool(), SelfUpdateConfig{GitHubRepo: "wcpe/JianManager"}, nil)
 

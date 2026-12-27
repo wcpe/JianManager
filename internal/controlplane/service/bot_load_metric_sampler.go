@@ -187,7 +187,8 @@ func (s *BotLoadMetricSampler) SampleSession(ctx context.Context, sessionID uint
 		}
 		return fmt.Errorf("查询压测会话失败: %w", err)
 	}
-	now := s.clock.Now().UTC().Truncate(botLoadMetricSampleInterval)
+	observedAt := s.clock.Now().UTC()
+	sampledAt := observedAt.Truncate(botLoadMetricSampleInterval)
 	stage := 0
 	if sess.CurrentStage != nil {
 		stage = *sess.CurrentStage
@@ -209,36 +210,41 @@ func (s *BotLoadMetricSampler) SampleSession(ctx context.Context, sessionID uint
 	if err != nil {
 		return err
 	}
-	executorJSON, err := s.collectExecutorResources(ctx, sessionID, now)
+	executorJSON, err := s.collectExecutorResources(ctx, sessionID, observedAt)
 	if err != nil {
 		return err
 	}
-	targetLegacyJSON, err := s.collectTargetLegacy(ctx, sess.InstanceID, now)
+	targetLegacyJSON, err := s.collectTargetLegacy(ctx, sess.InstanceID, observedAt)
 	if err != nil {
 		return err
 	}
-	// 屏障、延迟和错误的真实源仍由后续压测迭代补充。
-	emptyObj := []byte(`{}`)
-	latency := map[string]any{
-		"connectP50Ms": nil, "connectP95Ms": nil, "connectP99Ms": nil,
-		"scheduleLagP50Ms": nil, "scheduleLagP95Ms": nil, "scheduleLagP99Ms": nil,
-		"barrierReleaseLagP50Ms": nil, "barrierReleaseLagP95Ms": nil, "barrierReleaseLagP99Ms": nil,
+	latency, barrier, errorsByCode, err := s.collectDerivedMetrics(ctx, &sess, stage, observedAt)
+	if err != nil {
+		return err
 	}
 	latencyJSON, err := json.Marshal(latency)
 	if err != nil {
 		return fmt.Errorf("序列化 Bot 延迟指标失败: %w", err)
 	}
+	barrierJSON, err := json.Marshal(barrier)
+	if err != nil {
+		return fmt.Errorf("序列化 Bot 屏障指标失败: %w", err)
+	}
+	errorsJSON, err := json.Marshal(errorsByCode)
+	if err != nil {
+		return fmt.Errorf("序列化 Bot 错误指标失败: %w", err)
+	}
 
 	row := model.BotLoadMetricSample{
 		StressSessionID:  sessionID,
-		SampledAt:        now,
+		SampledAt:        sampledAt,
 		StageIndex:       stage,
 		CountsJSON:       string(countsJSON),
 		CommandJSON:      string(commandJSON),
-		BarrierJSON:      string(emptyObj),
+		BarrierJSON:      string(barrierJSON),
 		ExecutorJSON:     string(executorJSON),
 		LatencyJSON:      string(latencyJSON),
-		ErrorsJSON:       string(emptyObj),
+		ErrorsJSON:       string(errorsJSON),
 		TargetLegacyJSON: targetLegacyJSON,
 	}
 	// unique(session, sampled_at) 冲突时覆盖 JSON 字段（同窗重采幂等）。

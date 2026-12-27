@@ -89,6 +89,46 @@ func (s *BotLoadCommandCheckpointService) MarkSent(ctx context.Context, runUUID,
 	return nil
 }
 
+// MarkScheduled 在 Worker accepted 命令计划后把 prepared 行推进为 scheduled。
+func (s *BotLoadCommandCheckpointService) MarkScheduled(ctx context.Context, runUUID, botUUID, stepID, scheduleRunID string) error {
+	if s == nil || s.db == nil {
+		return errors.New("checkpoint 服务未初始化")
+	}
+	if err := s.db.WithContext(ctx).Model(&model.BotLoadCommandCheckpoint{}).
+		Where("run_uuid = ? AND bot_uuid = ? AND step_id = ? AND schedule_run_id = ? AND status = ?",
+			runUUID, botUUID, stepID, scheduleRunID, model.BotLoadCommandCheckpointPrepared).
+		Update("status", model.BotLoadCommandCheckpointScheduled).Error; err != nil {
+		return err
+	}
+	return nil
+}
+
+// SetPlannedTimes 冻结每个 occurrence 的绝对计划时间，用于 schedule lag 样本。
+// 仅填充空值：同一 scheduleRunId 的重放或重复 Apply 不会覆盖首次冻结的时间。
+func (s *BotLoadCommandCheckpointService) SetPlannedTimes(ctx context.Context, runUUID, botUUID, stepID, scheduleRunID string, plannedAtByKey map[string]int64) error {
+	if s == nil || s.db == nil {
+		return errors.New("checkpoint 服务未初始化")
+	}
+	if len(plannedAtByKey) == 0 {
+		return nil
+	}
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		for key, plannedAt := range plannedAtByKey {
+			commandID, occurrence, ok := splitCommandOccurrenceKey(key)
+			if !ok {
+				return errors.New("命令 occurrence 键非法")
+			}
+			if err := tx.Model(&model.BotLoadCommandCheckpoint{}).
+				Where("run_uuid = ? AND bot_uuid = ? AND step_id = ? AND schedule_run_id = ? AND command_id = ? AND occurrence = ? AND planned_at_unix_ms IS NULL",
+					runUUID, botUUID, stepID, scheduleRunID, commandID, occurrence).
+				UpdateColumn("planned_at_unix_ms", plannedAt).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // MarkFailed 写回 failed/timed_out/cancelled 终态与错误码。
 func (s *BotLoadCommandCheckpointService) MarkFailed(ctx context.Context, runUUID, botUUID, stepID, commandID string, occurrence int, status model.BotLoadCommandCheckpointStatus, attempt int, errorCode string) error {
 	if s == nil || s.db == nil {

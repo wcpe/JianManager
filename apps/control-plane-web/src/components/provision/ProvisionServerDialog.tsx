@@ -93,6 +93,7 @@ export default function ProvisionServerDialog({ open, onClose }: ProvisionServer
             jvmArgs: args,
             groupId: draft.groupId ? Number(draft.groupId) : undefined,
             onlineMode: draft.onlineMode,
+            installProbe: draft.installProbe,
           })
           // 异步化：实例已建，核心下载在后台任务推进（慢源可能数分钟），进度看任务中心。
           toast.success(t('provision.submitted'))

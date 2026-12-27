@@ -14,7 +14,7 @@ import (
 //
 // ## 为什么集中在这里而不是散在 main.go
 //
-// 19 个高危 action 的参数映射各自不同，逐个散装会出现「某个 action 忘了注册」——
+// 高危动作的参数映射各自不同，逐个散装会出现「某个动作忘了注册」——
 // 而那种遗漏的表现是「批准后失败关闭」，看起来像执行器坏了，实际是装配漏了。
 // 集中一处 + 一个覆盖度测试（`TestAdaptersCoverAllRequiredActions`）能把这类遗漏
 // 变成编译期可见。
@@ -47,6 +47,9 @@ type ApprovalAdapterDeps struct {
 	Transfer *AgentTransferTicketService
 	// Agent 用于按票据里的 tokenId 重建原始 Agent 主体。
 	Agent *AgentTokenService
+	// Plugin / Secret 用于插件与密钥审批动作。
+	Plugin *PluginService
+	Secret *SecretRevealService
 }
 
 // loadTicketPrincipal 按票据记录的 tokenId 重建 Agent 主体。
@@ -137,13 +140,8 @@ func RegisterApprovalAdapters(ex *ApprovalExecutor, d ApprovalAdapterDeps) []str
 			}
 			return nil
 		})
-		reg(ex, "instance_delete", func(ctx context.Context, t *model.ApprovalTicket, p map[string]any) error {
-			id, err := payloadUint(p, "id")
-			if err != nil {
-				return err
-			}
-			return d.Instance.Delete(id)
-		})
+		reg(ex, "instance_kill", d.confirmedAdapter(AgentActionInstanceKill))
+		reg(ex, "instance_delete", d.confirmedAdapter(AgentActionInstanceDelete))
 		reg(ex, "instance_send_command", func(ctx context.Context, t *model.ApprovalTicket, p map[string]any) error {
 			id, err := payloadUint(p, "id")
 			if err != nil {
@@ -171,16 +169,7 @@ func RegisterApprovalAdapters(ex *ApprovalExecutor, d ApprovalAdapterDeps) []str
 
 	// ── 节点 ──
 	if d.Node != nil {
-		reg(ex, "node_purge_archived", func(ctx context.Context, t *model.ApprovalTicket, p map[string]any) error {
-			// 归档域的永久删除以归档行的 uuid 标识；这里用 target 里的 ID
-			//（票据目标是审批时冻结的，执行时以它为准）。
-			id, err := strconv.ParseUint(t.TargetID, 10, 64)
-			if err != nil || id == 0 {
-				return fmt.Errorf("目标 ID 不合法: %q", t.TargetID)
-			}
-			_, err = d.Node.Purge(uint(id), true)
-			return err
-		})
+		reg(ex, "node_purge_archived", d.confirmedAdapter(AgentActionNodePurgeArchived))
 	}
 
 	// ── 文件 ──
@@ -198,37 +187,81 @@ func RegisterApprovalAdapters(ex *ApprovalExecutor, d ApprovalAdapterDeps) []str
 			if err != nil {
 				return err
 			}
-			// 改前快照必须在这里补：MCP 正常路径在 callFileWriteText 里有这一步，
-			// 审批执行是**绕开工具函数**直接调领域的，漏了就会出现
-			// 「批准写入不经快照」——那条文件从此没有可回滚的历史版本，
-			// 而 file_rollback 是靠这些版本工作的。两条路径对同一动作必须同义。
-			if d.FileVersion != nil {
-				if serr := d.FileVersion.SnapshotBeforeWrite(id, path, 0); serr != nil {
-					return serr
-				}
+			baseline, err := payloadCASBaseline(p)
+			if err != nil {
+				return err
 			}
-			return d.File.WriteFile(id, path, []byte(content))
+			return d.File.WithCAS(id, path, baseline, func() error {
+				if d.FileVersion != nil {
+					if serr := d.FileVersion.SnapshotBeforeWrite(id, path, t.ApplicantUserID); serr != nil {
+						return serr
+					}
+				}
+				return d.File.WriteFile(id, path, []byte(content))
+			})
+		})
+		reg(ex, "file_rename", func(ctx context.Context, t *model.ApprovalTicket, p map[string]any) error {
+			id, err := payloadUint(p, "id")
+			if err != nil {
+				return err
+			}
+			oldPath, err := payloadString(p, "oldPath")
+			if err != nil {
+				return err
+			}
+			newPath, err := payloadString(p, "newPath")
+			if err != nil {
+				return err
+			}
+			baseline, err := payloadCASBaseline(p)
+			if err != nil {
+				return err
+			}
+			return d.File.WithCAS(id, oldPath, baseline, func() error {
+				return d.File.RenameFile(id, oldPath, newPath)
+			})
+		})
+		reg(ex, "file_chmod", func(ctx context.Context, t *model.ApprovalTicket, p map[string]any) error {
+			id, err := payloadUint(p, "id")
+			if err != nil {
+				return err
+			}
+			path, err := payloadString(p, "path")
+			if err != nil {
+				return err
+			}
+			mode, _ := payloadString(p, "mode")
+			baseline, err := payloadCASBaseline(p)
+			if err != nil {
+				return err
+			}
+			return d.File.WithCAS(id, path, baseline, func() error {
+				_, e := d.File.ChmodPath(id, path, mode)
+				return e
+			})
 		})
 		reg(ex, "file_delete", func(ctx context.Context, t *model.ApprovalTicket, p map[string]any) error {
 			id, err := payloadUint(p, "id")
 			if err != nil {
 				return err
 			}
-			path, err := payloadString(p, "path")
+			_, confirmed, err := d.verifyConfirmedTicket(AgentActionFileDelete, t, p)
 			if err != nil {
 				return err
 			}
-			return d.File.DeleteFile(id, path)
+			baseline, err := payloadCASBaseline(p)
+			if err != nil {
+				return err
+			}
+			return d.File.WithCAS(id, confirmed.path, baseline, func() error {
+				return d.File.DeleteFile(id, confirmed.path)
+			})
 		})
 	}
 
-	if d.FileVersion != nil {
+	if d.FileVersion != nil && d.File != nil {
 		reg(ex, "file_rollback", func(ctx context.Context, t *model.ApprovalTicket, p map[string]any) error {
 			id, err := payloadUint(p, "id")
-			if err != nil {
-				return err
-			}
-			path, err := payloadString(p, "path")
 			if err != nil {
 				return err
 			}
@@ -236,9 +269,18 @@ func RegisterApprovalAdapters(ex *ApprovalExecutor, d ApprovalAdapterDeps) []str
 			if err != nil {
 				return err
 			}
-			// authorID 用申请人：审计要能追到「谁批准的这次回滚」的起点。
-			_, err = d.FileVersion.Rollback(id, path, ver, t.ApplicantUserID)
-			return err
+			_, confirmed, err := d.verifyConfirmedTicket(AgentActionFileRollback, t, p)
+			if err != nil {
+				return err
+			}
+			baseline, err := payloadCASBaseline(p)
+			if err != nil {
+				return err
+			}
+			return d.File.WithCAS(id, confirmed.path, baseline, func() error {
+				_, e := d.FileVersion.Rollback(id, confirmed.path, ver, t.ApplicantUserID)
+				return e
+			})
 		})
 	}
 
@@ -258,10 +300,14 @@ func RegisterApprovalAdapters(ex *ApprovalExecutor, d ApprovalAdapterDeps) []str
 				return err
 			}
 			msg, _ := payloadString(p, "message")
-			_, _, err = d.Config.Write(id, path, content, msg, t.ApplicantUserID, nil)
+			baseline, err := payloadCASBaseline(p)
+			if err != nil {
+				return err
+			}
+			_, _, err = d.Config.WriteWithCAS(id, path, content, msg, t.ApplicantUserID, baseline)
 			return err
 		})
-		reg(ex, "config_rollback", func(ctx context.Context, t *model.ApprovalTicket, p map[string]any) error {
+		reg(ex, "config_write_fields", func(ctx context.Context, t *model.ApprovalTicket, p map[string]any) error {
 			id, err := payloadUint(p, "id")
 			if err != nil {
 				return err
@@ -270,14 +316,144 @@ func RegisterApprovalAdapters(ex *ApprovalExecutor, d ApprovalAdapterDeps) []str
 			if err != nil {
 				return err
 			}
+			updates, err := payloadStringMap(p, "updates")
+			if err != nil {
+				return err
+			}
+			msg, _ := payloadString(p, "message")
+			baseline, err := payloadCASBaseline(p)
+			if err != nil {
+				return err
+			}
+			_, _, err = d.Config.WriteFieldsWithCAS(id, path, updates, msg, t.ApplicantUserID, baseline)
+			return err
+		})
+		reg(ex, "config_rollback", func(ctx context.Context, t *model.ApprovalTicket, p map[string]any) error {
+			id, err := payloadUint(p, "id")
+			if err != nil {
+				return err
+			}
 			ver, err := payloadUint(p, "versionId")
 			if err != nil {
 				return err
 			}
-			// 用领域现成的 Rollback，不要自己查版本再拼 Write：
-			// 那样会漏掉「版本归属校验」（versionID 必须属于该实例该文件）。
-			_, err = d.Config.Rollback(id, path, ver, "审批回滚", t.ApplicantUserID)
+			msg, _ := payloadString(p, "message")
+			if msg == "" {
+				msg = "审批回滚"
+			}
+			_, confirmed, err := d.verifyConfirmedTicket(AgentActionConfigRollback, t, p)
+			if err != nil {
+				return err
+			}
+			baseline, err := payloadCASBaseline(p)
+			if err != nil {
+				return err
+			}
+			_, err = d.Config.RollbackWithCAS(id, confirmed.path, ver, msg, t.ApplicantUserID, baseline)
 			return err
+		})
+	}
+
+	// ── 插件 / 密钥 ──
+	if d.Plugin != nil {
+		reg(ex, "plugin_deploy_from_asset", func(ctx context.Context, t *model.ApprovalTicket, p map[string]any) error {
+			id, err := payloadUint(p, "id")
+			if err != nil {
+				return err
+			}
+			assetID, err := payloadUint(p, "assetId")
+			if err != nil {
+				return err
+			}
+			dir, _ := payloadString(p, "dir")
+			switch dir {
+			case "", "plugins", "mods", "resourcepacks", "datapacks":
+			default:
+				return fmt.Errorf("非法插件目录 %q", dir)
+			}
+			if d.Instance != nil {
+				inst, ierr := d.Instance.GetByID(id)
+				if ierr != nil {
+					return ierr
+				}
+				if inst.Status != model.InstanceStatusStopped {
+					return fmt.Errorf("插件部署前实例必须处于 STOPPED 状态")
+				}
+			}
+			overwrite, _ := p["overwrite"].(bool)
+			expectedSHA, _ := payloadString(p, "expectedSha256")
+			if overwrite {
+				if expectedSHA == "" {
+					return ErrPluginCASRequired
+				}
+				if err := d.Plugin.VerifyDeployAssetCAS(id, dir, assetID, expectedSHA); err != nil {
+					return err
+				}
+			}
+			result, derr := d.Plugin.BatchDeploy(PluginBatchDeployRequest{
+				AssetIDs: []uint{assetID}, Target: PluginBatchTarget{IDs: []uint{id}}, Destination: dir, Overwrite: overwrite,
+			}, []uint{id}, true)
+			if derr != nil {
+				return derr
+			}
+			if result == nil || result.Succeeded == 0 || result.Failed > 0 {
+				return fmt.Errorf("插件部署未成功")
+			}
+			return nil
+		})
+		reg(ex, "plugin_toggle", func(ctx context.Context, t *model.ApprovalTicket, p map[string]any) error {
+			id, name, dir, err := payloadPluginTarget(p)
+			if err != nil {
+				return err
+			}
+			expectedSHA, err := payloadString(p, "expectedSha256")
+			if err != nil {
+				return err
+			}
+			if err := d.Plugin.VerifyCAS(id, dir, name, expectedSHA); err != nil {
+				return err
+			}
+			_, err = d.Plugin.Toggle(id, dir, name)
+			return err
+		})
+		reg(ex, "plugin_delete", func(ctx context.Context, t *model.ApprovalTicket, p map[string]any) error {
+			id, name, dir, err := payloadPluginTarget(p)
+			if err != nil {
+				return err
+			}
+			if _, _, err := d.verifyConfirmedTicket(AgentActionPluginDelete, t, p); err != nil {
+				return err
+			}
+			expectedSHA, err := payloadString(p, "expectedSha256")
+			if err != nil {
+				return err
+			}
+			if err := d.Plugin.VerifyCAS(id, dir, name, expectedSHA); err != nil {
+				return err
+			}
+			return d.Plugin.Delete(id, dir, name)
+		})
+	}
+	if d.Secret != nil && d.Agent != nil {
+		ex.RegisterAdapterWithResult("secret_reveal", func(ctx context.Context, t *model.ApprovalTicket, p map[string]any) (any, error) {
+			id, err := payloadUint(p, "id")
+			if err != nil {
+				return nil, err
+			}
+			ref, err := payloadString(p, "secretRef")
+			if err != nil {
+				return nil, err
+			}
+			reason, _ := payloadString(p, "reason")
+			idempotencyKey, _ := payloadString(p, "idempotencyKey")
+			principal, _, verr := d.verifyConfirmedTicket(AgentActionSecretReveal, t, p)
+			if verr != nil {
+				return nil, verr
+			}
+			if _, _, aerr := d.Agent.AuthorizeInstanceAction(principal, AgentActionSecretReveal, id); aerr != nil {
+				return nil, aerr
+			}
+			return d.Secret.RequestReveal(principal, id, ref, reason, idempotencyKey)
 		})
 	}
 
@@ -420,14 +596,7 @@ func RegisterApprovalAdapters(ex *ApprovalExecutor, d ApprovalAdapterDeps) []str
 
 	// ── 快照 / 二进制 ──
 	if d.Snapshot != nil {
-		reg(ex, "instance_snapshot_rollback", func(ctx context.Context, t *model.ApprovalTicket, p map[string]any) error {
-			snapID, err := payloadUint(p, "snapshotId")
-			if err != nil {
-				return err
-			}
-			_, err = d.Snapshot.Rollback(ctx, snapID, t.ApplicantUserID)
-			return err
-		})
+		reg(ex, "instance_snapshot_rollback", d.confirmedAdapter(AgentActionInstanceSnapshotRollback))
 	}
 	if d.BinaryVersion != nil {
 		reg(ex, "instance_binary_upgrade", func(ctx context.Context, t *model.ApprovalTicket, p map[string]any) error {
@@ -465,6 +634,77 @@ func RegisterApprovalAdapters(ex *ApprovalExecutor, d ApprovalAdapterDeps) []str
 // reg 注册一个 adapter（nil 安全）。
 func reg(ex *ApprovalExecutor, action string, fn ApprovalAdapter) {
 	ex.RegisterAdapter(action, fn)
+}
+
+func payloadCASBaseline(p map[string]any) (CASBaseline, error) {
+	var b CASBaseline
+	if raw, ok := p["expectedRevision"]; ok && raw != nil {
+		switch n := raw.(type) {
+		case float64:
+			if n < 0 || n != float64(uint64(n)) {
+				return b, fmt.Errorf("参数 expectedRevision 非法")
+			}
+			rev := uint(n)
+			b.ExpectedRevision = &rev
+		case string:
+			var rev uint
+			if _, err := fmt.Sscanf(n, "%d", &rev); err != nil {
+				return b, fmt.Errorf("参数 expectedRevision 非法")
+			}
+			b.ExpectedRevision = &rev
+		default:
+			return b, fmt.Errorf("参数 expectedRevision 非法")
+		}
+	}
+	if raw, ok := p["expectedSha256"]; ok && raw != nil {
+		hash, ok := raw.(string)
+		if !ok {
+			return b, fmt.Errorf("参数 expectedSha256 非法")
+		}
+		b.ExpectedSHA256 = strings.TrimSpace(hash)
+	}
+	if b.ExpectedRevision == nil && b.ExpectedSHA256 == "" {
+		return b, ErrCASConflict
+	}
+	return b, nil
+}
+
+func payloadStringMap(p map[string]any, key string) (map[string]string, error) {
+	raw, ok := p[key]
+	if !ok || raw == nil {
+		return nil, fmt.Errorf("缺少参数 %s", key)
+	}
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("参数 %s 须为对象", key)
+	}
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		s, ok := v.(string)
+		if !ok {
+			return nil, fmt.Errorf("参数 %s.%s 须为字符串", key, k)
+		}
+		out[k] = s
+	}
+	return out, nil
+}
+
+func payloadPluginTarget(p map[string]any) (uint, string, string, error) {
+	id, err := payloadUint(p, "id")
+	if err != nil {
+		return 0, "", "", err
+	}
+	name, err := payloadString(p, "name")
+	if err != nil {
+		return 0, "", "", err
+	}
+	dir, _ := payloadString(p, "dir")
+	switch dir {
+	case "", "plugins", "mods", "resourcepacks", "datapacks":
+	default:
+		return 0, "", "", fmt.Errorf("非法插件目录 %q", dir)
+	}
+	return id, name, dir, nil
 }
 
 // ── 参数取值（缺失即报错，不猜默认值）──────────────────────────────────

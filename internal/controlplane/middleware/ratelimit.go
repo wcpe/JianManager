@@ -433,6 +433,10 @@ func writeRateLimited(c *gin.Context, retryAfterSec int) {
 	if retryAfterSec < 1 {
 		retryAfterSec = 1
 	}
+	// 限流早于诊断会话链，只有命中诊断模板的拒绝响应需补上禁用缓存头。
+	if ProbeDiagnosticsCategory(c) != "" {
+		c.Header("Cache-Control", "no-store")
+	}
 	c.Header("Retry-After", strconv.Itoa(retryAfterSec))
 	c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
 		"error":   "RATE_LIMITED",

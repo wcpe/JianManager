@@ -191,6 +191,16 @@ func TestWrapperJavaStartFixture(t *testing.T) {
 //
 // 修复后：启动窗口内的停止请求被暂存，javaCmd 登记完成即补发停止——wrapper 退出前 Java 必已终止。
 func TestWrapper_StopDuringJavaStartDoesNotOrphanJava(t *testing.T) {
+	checkWrapperDeferredStop(t, false)
+}
+
+// 强制终止也要由 javaWait 收尾。Kill 返回时进程可能尚未回收，不能提前清掉退出凭据。
+func TestWrapper_DeferredKillWaitsForExitReceipt(t *testing.T) {
+	checkWrapperDeferredStop(t, true)
+}
+
+func checkWrapperDeferredStop(t *testing.T, force bool) {
+	t.Helper()
 	workDir := t.TempDir()
 	stopFile := filepath.Join(workDir, "java-start-fixture.stop")
 	executable, err := os.Executable()
@@ -201,6 +211,7 @@ func TestWrapper_StopDuringJavaStartDoesNotOrphanJava(t *testing.T) {
 	}
 	cfg := WrapperConfig{
 		InstanceUUID: "test-stop-race",
+		Generation:   "test-run",
 		StartCommand: command,
 		EnvVars: map[string]string{
 			"JIANMANAGER_WRAPPER_START_TEST_STOP_FILE":  stopFile,
@@ -226,7 +237,7 @@ func TestWrapper_StopDuringJavaStartDoesNotOrphanJava(t *testing.T) {
 	w.state = StateStarting
 	w.javaStarting = true
 	w.mu.Unlock()
-	w.stopJava(false)
+	w.stopJava(force)
 
 	if w.isClosed() {
 		t.Fatal("启动窗口内的 stop 不得让 wrapper 收摊退出：随后拉起的 Java 会无人托管")
@@ -249,7 +260,10 @@ func TestWrapper_StopDuringJavaStartDoesNotOrphanJava(t *testing.T) {
 	w.javaStarting = false
 	w.mu.Unlock()
 
+	rec := PIDRecord{InstanceUUID: cfg.InstanceUUID, Generation: cfg.Generation, WrapperPID: os.Getpid(), JavaPID: javaCmd.Process.Pid}
+	writeErr := w.pidFile.WriteRecord(rec)
 	w.applyDeferredStop()
+	closedBeforeWait := w.isClosed()
 	javaWaitDone := make(chan struct{})
 	go func() {
 		defer close(javaWaitDone)
@@ -288,8 +302,16 @@ func TestWrapper_StopDuringJavaStartDoesNotOrphanJava(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("wrapper 收摊后 Java 回收协程未退出")
 	}
+	require.NoError(t, writeErr)
+	require.False(t, closedBeforeWait, "收到终止请求时不能提前关闭 wrapper")
 	require.NotNil(t, javaCmd.ProcessState, "Java 必须已由 cmd.Wait 回收")
-	require.Zero(t, javaCmd.ProcessState.ExitCode(), "替身必须实际响应暂存的 stdin stop，而非启动失败或强杀退出")
+	if !force {
+		require.Zero(t, javaCmd.ProcessState.ExitCode(), "替身必须实际响应暂存的 stdin stop，而非启动失败或强杀退出")
+	}
+	w.cleanupPIDFile()
+	proof, err := w.pidFile.ExitReceipt().ReadRecord()
+	require.NoError(t, err)
+	require.Equal(t, rec, *proof)
 }
 
 // TestWrapper_StdoutForward 验证 wrapper 把 Java 的 stdout 转发为帧给 Worker。
