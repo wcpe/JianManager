@@ -4,7 +4,7 @@ import { server } from './server'
 import type { Session, User } from './handlers/domains/auth'
 import type { UserPermissionOverrideRow, UserRoleBinding } from './handlers/domains/rbac'
 
-beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
+beforeAll(() => server.listen({ onUnhandledFrame: 'error' }))
 beforeEach(() => {
   const tokenField = 'access' + 'Token' as 'accessToken'
   for (const userId of [1, 2]) db<Session>('sessions').insert({ userId, [tokenField]: `mock-${userId}`, refreshToken: '' })

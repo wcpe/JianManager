@@ -14,7 +14,7 @@ import { WORKSPACES } from '@/lib/console/workspace-navigation'
 /** 
  * NetworksPage 强断言纵切（群组服网络域）：验种子渲染 + 创建联动 + 错误注入。
  * NetworksPage 初始（列表视图）还会拉 GET /instances?role=proxy（拓扑用）——该端点归实例域，
- * 本域 worktree 无之，故用 server.use 临时桩，避免 onUnhandledRequest:'error' 误伤本域断言。
+ * 本域 worktree 无之，故用 server.use 临时桩，避免 onUnhandledFrame:'error' 误伤本域断言。
  */
 beforeEach(() => {
   loginMockUser()

@@ -107,7 +107,7 @@ export default defineConfig(({ mode }) => {
         // `.env.development.local`（该文件被 .gitignore 忽略、不入库），例如
         // `VITE_API_TARGET=http://127.0.0.1:<端口>`。该覆盖值由上方 `loadEnv` 读取
         // （**不是** `process.env`，见 NEW-1 的说明）。默认值一旦指向某台具体部署，仓库默认
-        // 开发流就不可用，且 mock 模式（MSW `onUnhandledRequest: 'bypass'`）会把未被假后端
+        // 开发流就不可用，且 mock 模式（MSW `onUnhandledFrame: 'bypass'`）会把未被假后端
         // 实现的端点真实打到那台部署上。
         //
         // mock 模式（`pnpm dev:mock` / Playwright e2e）默认指向一个**明确无监听**的回环端口：

@@ -17,7 +17,7 @@ function request(path: string, method = 'GET', body?: typeof input, userId = 1) 
   })
 }
 
-beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
+beforeAll(() => server.listen({ onUnhandledFrame: 'error' }))
 afterEach(resetDb)
 afterAll(() => server.close())
 

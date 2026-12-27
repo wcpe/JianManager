@@ -1,5 +1,6 @@
 import { setupWorker } from 'msw/browser'
 import { handlers } from './handlers'
+import { createMockWorkerStartOptions } from './browser-options'
 import { terminalWsHandler } from './realtime/terminal-ws'
 import { isMockRequestLogEnabled, setMockRequestLogEnabled } from './runtime-control'
 
@@ -16,10 +17,10 @@ export const worker = setupWorker(...handlers, terminalWsHandler)
  * 「Request / Handler / Response」日志，且响应体整段进 console——首屏几十个请求直接刷穿控制台，
  * `/instances` 那一行还是 1200 条实例，真正想看的前端日志、React 警告全被埋掉。
  * 需要看「这个请求命中了哪个 handler、返回了什么」时，用调试面板的「请求日志」开关临时打开。
- * 静默只关日志，拦截行为、`onUnhandledRequest: 'bypass'` 语义都不变。
+ * 静默只关日志，拦截行为、`onUnhandledFrame: 'bypass'` 语义都不变。
  */
 export async function startMockWorker(): Promise<void> {
-  await worker.start({ onUnhandledRequest: 'bypass', quiet: !isMockRequestLogEnabled() })
+  await worker.start(createMockWorkerStartOptions(!isMockRequestLogEnabled()))
 }
 
 /** 
@@ -32,6 +33,6 @@ export async function startMockWorker(): Promise<void> {
 export async function setMockRequestLog(enabled: boolean): Promise<void> {
   if (enabled === isMockRequestLogEnabled()) return
   setMockRequestLogEnabled(enabled)
-  worker.stop()
-  await worker.start({ onUnhandledRequest: 'bypass', quiet: !enabled })
+  await worker.stop()
+  await worker.start(createMockWorkerStartOptions(!enabled))
 }

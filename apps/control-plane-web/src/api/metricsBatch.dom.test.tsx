@@ -8,7 +8,7 @@ import { useMetricSeriesBatch } from './metrics'
 /** 
  * useMetricSeriesBatch 契约测试。走 MSW 假后端 /metrics/series/batch handler
  * （domains/observ.ts），断言按 targetId 分组的同构序列 + metrics 过滤 + 空目标不发请求。
- * setup.ts 已 onUnhandledRequest:'error'（未 mock 请求即失败）。
+ * setup.ts 已 onUnhandledFrame:'error'（未 mock 请求即失败）。
  */
 function wrapper({ children }: { children: ReactNode }) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })

@@ -8,7 +8,7 @@ import { useClientDistObservability } from './clientDistObservability'
 /** 
  * useClientDistObservability 强断言（消费）。
  * 走 MSW 假后端的 /client-dist/observability handler（domains/client.ts），断言时序/分布/汇总解析；
- * enabled=false（channelId 为 null）时不触发请求。setup.ts 已 onUnhandledRequest:'error'。
+ * enabled=false（channelId 为 null）时不触发请求。setup.ts 已 onUnhandledFrame:'error'。
  */
 function wrapper({ children }: { children: ReactNode }) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })

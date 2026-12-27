@@ -42,7 +42,7 @@ async function fetchTasks(token: string, limit: number): Promise<{ items: TaskRo
   return (await r.json()) as { items: TaskRow[]; total: number }
 }
 
-beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
+beforeAll(() => server.listen({ onUnhandledFrame: 'error' }))
 afterEach(() => {
   server.resetHandlers()
   resetDb()
