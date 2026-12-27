@@ -2,6 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
+import { useEffect, useState } from 'react'
+import { type QueryClient, useQueryClient } from '@tanstack/react-query'
+import { flushAuthDynamicImports } from '@/stores/auth'
+import { usePermissionsStore } from '@/stores/permissions'
 
 vi.mock('sonner', () => ({
   toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() },
@@ -121,6 +125,96 @@ describe('TerminalPane（mock 假后端）', () => {
     expect(input).toBeDisabled()
     expect(screen.getByText('实例未运行（STOPPED），命令输入已禁用')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '启动实例' })).toBeEnabled()
+  })
+
+  async function openStartDialog() {
+    let cache!: QueryClient
+    function Panel() {
+      const client = useQueryClient()
+      useEffect(() => { cache = client }, [client])
+      return <TerminalPane instanceId={2} hideHeader />
+    }
+    renderWithProviders(<Panel />)
+    const start = await screen.findByTestId('instance-operate-start-from-terminal')
+    fireEvent.click(start)
+    const dialog = await screen.findByRole('dialog')
+    const confirm = within(dialog).getByRole('button', { name: '启动' })
+    return { cache, start, confirm }
+  }
+
+  it('终端启动确认与克隆状态更新在同一轮执行时，不发起启动请求', async () => {
+    loginMockUser()
+    const { cache, confirm } = await openStartDialog()
+    const before = cache.getMutationCache().getAll().length
+    act(() => {
+      cache.setQueryData(['instances', 2], (previous: object | undefined) => ({
+        ...previous, statusReason: '克隆中：正在复制',
+      }))
+      expect(confirm).toBeInTheDocument()
+      fireEvent.click(confirm)
+    })
+    expect(cache.getMutationCache().getAll()).toHaveLength(before)
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+
+  it.each([
+    ['搭建中', { statusReason: '搭建中：正在准备' }],
+    ['导入中', { statusReason: '导入中：正在搬迁' }],
+    ['克隆中', { statusReason: '克隆中：正在复制' }],
+    ['等待复核', { lifecycle: { pendingReason: '等待进程核对' } }],
+    ['旧版待确认提示', { statusReason: '操作结果待确认，等待状态收敛' }],
+    ['已有请求', { lifecycle: { inFlight: true } }],
+    ['工作节点离线', { lifecycle: { workerOffline: true } }],
+    ['节点列表显示离线', { nodeId: 2, lifecycle: { business: 'unknown' } }],
+  ] as const)('终端启动时遇到%s，入口禁用且已打开的确认框失效', async (_, change) => {
+    loginMockUser()
+    const submit = vi.fn()
+    server.use(http.post('*/api/v1/instances/2/start', () => {
+      submit()
+      return HttpResponse.json({ taskId: 'sample' }, { status: 202 })
+    }))
+    const { cache, start } = await openStartDialog()
+    act(() => {
+      cache.setQueryData(['nodes'], [{ id: 1, status: 1 }, { id: 2, status: 0 }])
+      cache.setQueryData(['instances', 2], (previous: object | undefined) => ({ ...previous, ...change }))
+    })
+    await waitFor(() => expect(start).toBeDisabled())
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    fireEvent.click(start)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(submit).not.toHaveBeenCalled()
+  })
+
+  it('仅有终端访问权限不能启动，移除操作权限也会取消待确认的启动', async () => {
+    loginMockUser()
+    await flushAuthDynamicImports()
+    renderWithProviders(<TerminalPane instanceId={2} hideHeader />)
+    const start = await screen.findByTestId('instance-operate-start-from-terminal')
+    fireEvent.click(start)
+    expect(await screen.findByRole('dialog')).toBeVisible()
+    act(() => usePermissionsStore.setState({
+      loaded: true, isPlatformAdmin: false, roleKey: 'member', nodes: new Set(['instance.read', 'terminal.access']),
+    }))
+    expect(start).toBeDisabled()
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+
+  it('切换实例时原来的启动确认不会转给新实例', async () => {
+    loginMockUser()
+    function Switcher() {
+      const [id, setId] = useState(2)
+      return (
+        <>
+          <button data-testid="change-instance" onClick={() => setId(3)}>切换实例</button>
+          <TerminalPane instanceId={id} hideHeader />
+        </>
+      )
+    }
+    renderWithProviders(<Switcher />)
+    fireEvent.click(await screen.findByTestId('instance-operate-start-from-terminal'))
+    expect(await screen.findByRole('dialog')).toBeVisible()
+    fireEvent.click(screen.getByTestId('change-instance'))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
 
   it('停机实例点击「启动实例」先弹二次确认，确认后才 POST 启动请求', async () => {

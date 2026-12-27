@@ -204,7 +204,7 @@ export function TerminalPane({
       size="xs"
       variant="outline"
       data-testid="instance-operate-start-from-terminal"
-      disabled={isStarting || !canAccessTerminal}
+      disabled={isStarting || !canAccessTerminal || !onStartInstance}
       onClick={() => {
         onStartInstance?.()
       }}

@@ -4,7 +4,10 @@ import { useTranslation } from 'react-i18next'
 import { TerminalPane as TerminalPaneImpl } from '@/components/views/console/TerminalPane'
 import type { TerminalPaneProps as TerminalPanePropsFull } from '@/components/views/console/TerminalPane'
 import DangerConfirm from '@/components/views/common/DangerConfirm'
-import { useInstance, useStartInstance } from '@/api/instances'
+import { useQueryClient } from '@tanstack/react-query'
+import { instanceQueryOptions, useInstance, useInstanceLifecyclePending, useStartInstance } from '@/api/instances'
+import { useNodes } from '@/api/nodes'
+import { instanceLifecycleControls } from '@/lib/instances/instance-lifecycle-status'
 import { useOnlinePlayers } from '@/api/players'
 import { useTerminalToken } from '@/api/terminal'
 import { usePermissionsStore } from '@/stores/permissions'
@@ -42,11 +45,13 @@ export type TerminalPaneProps = Omit<
  */
 export default function TerminalPane({ instanceId, ...rest }: TerminalPaneProps) {
   const { t } = useTranslation()
-  const { data: instance } = useInstance(instanceId)
+  const client = useQueryClient()
+  const { data: detail } = useInstance(instanceId)
+  const instance = detail?.id === instanceId ? detail : undefined
   const status = instance?.status ?? ''
   const isStopped = status === 'STOPPED'
-  // 启动实例前二次确认，确认后才下发启动请求。
-  const [startConfirmOpen, setStartConfirmOpen] = useState(false)
+  // 切换实例时不沿用上一台的确认框，即使两台都处于停机状态。
+  const [confirmId, setConfirmId] = useState<number | null>(null)
   // 仅在状态已知且非完全停机时请求 token：STOPPED 与状态未知都不发起 WS。
   const canAttach = !!status && !isStopped
   const { isLoading, error, refetch } = useTerminalToken(instanceId, 'write', canAttach)
@@ -61,6 +66,15 @@ export default function TerminalPane({ instanceId, ...rest }: TerminalPaneProps)
   }, [refetch])
   const startInstance = useStartInstance()
   const canAccessTerminal = usePermissionsStore((s) => s.hasPerm('terminal.access'))
+  const canOperate = usePermissionsStore((s) => s.hasPerm('instance.operate'))
+  const { busy } = useInstanceLifecyclePending(instanceId)
+  // 订阅工作区已有的节点列表，不为每个分屏再轮询整张表。
+  const { data: nodes } = useNodes({ enabled: false })
+  const offline = nodes?.find((node) => node.id === instance?.nodeId)?.status === 0
+  const canStart = canAccessTerminal && canOperate && !busy && !startInstance.isPending
+    && instanceLifecycleControls(instance, offline).start
+  if (confirmId !== null && (!canStart || confirmId !== instanceId)) setConfirmId(null)
+
   // 在线名册：`/players` 是跨实例聚合，按本实例过滤属取数层职责。
   // 控制台输出解析出的 join/quit/list 名册在视图内做并集兜底，两路都不可得时补全退化但不报错。
   const { data: onlineData } = useOnlinePlayers()
@@ -88,7 +102,7 @@ export default function TerminalPane({ instanceId, ...rest }: TerminalPaneProps)
         fetchToken={fetchToken}
         isTokenLoading={isLoading}
         tokenError={error ? (error as Error).message : undefined}
-        onStartInstance={() => setStartConfirmOpen(true)}
+        onStartInstance={canStart ? () => setConfirmId(instanceId) : undefined}
         isStarting={startInstance.isPending}
         canAccessTerminal={canAccessTerminal}
         onlinePlayers={onlinePlayers}
@@ -99,14 +113,22 @@ export default function TerminalPane({ instanceId, ...rest }: TerminalPaneProps)
         )}
       />
       <DangerConfirm
-        open={startConfirmOpen}
+        open={confirmId === instanceId && canStart}
         title={t('danger.startInstanceTitle', { name: instance?.name ?? `#${instanceId}` })}
         description={t('danger.startInstanceDesc')}
         confirmLabel={t('instances.start')}
         pending={startInstance.isPending}
-        onCancel={() => setStartConfirmOpen(false)}
+        onCancel={() => setConfirmId(null)}
         onConfirm={() => {
-          setStartConfirmOpen(false)
+          setConfirmId(null)
+          // 查询已更新而 React 尚未重绘的同一事件循环内也要再检查。
+          const latest = client.getQueryData(instanceQueryOptions(instanceId).queryKey)
+          const latestNodes = client.getQueryData<typeof nodes>(['nodes'])
+          const nowOffline = latestNodes?.find((node) => node.id === latest?.nodeId)?.status === 0
+          const { hasPerm } = usePermissionsStore.getState()
+          if (confirmId !== instanceId || !canStart || latest?.id !== instanceId
+            || !hasPerm('instance.operate') || !hasPerm('terminal.access')
+            || !instanceLifecycleControls(latest, nowOffline).start) return
           startInstance.mutate(instanceId, {
             onError: (err) => toast.error(err instanceof Error ? err.message : '操作失败'),
           })

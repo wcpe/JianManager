@@ -23,7 +23,10 @@ export function isProvisioningInstance(inst: Pick<LifecycleInstanceLike, 'status
 export function instanceLifecycleControls(instance: LifecycleInstanceLike | undefined, offline = false) {
   const status = instance?.status
   const lifecycle = instance?.lifecycle
-  const pending = Boolean(lifecycle?.pendingReason || lifecycle?.inFlight || lifecycle?.workerOffline || (lifecycle && offline))
+  const pending = Boolean(
+    lifecycle?.pendingReason || lifecycle?.inFlight || lifecycle?.workerOffline || (lifecycle && offline)
+    || (instance && AWAITING_CONFIRMATION_PREFIX.test(instance.statusReason?.trim() ?? '') && !hasObservedTerminalState(instance)),
+  )
   const stop = status === 'RUNNING' || status === 'STARTING'
   return {
     pending,
@@ -39,6 +42,14 @@ export function instanceLifecycleControls(instance: LifecycleInstanceLike | unde
 const AWAITING_CONFIRMATION_PREFIX = /^操作结果待确认(?:[：:,，]|\s|$)/
 const OPERATION_FAILURE_PREFIX = /^操作失败，状态待心跳收敛:/
 const START_FAILURE_PREFIX = /^启动失败[：:]/
+
+/** 已收到与当前状态一致的进程观测时，忽略旧的待确认提示。 */
+function hasObservedTerminalState(inst: LifecycleInstanceLike): boolean {
+  return !inst.lifecycle?.workerOffline && !inst.lifecycle?.inFlight && (
+    (inst.status === 'RUNNING' && inst.lifecycle?.business === 'running')
+    || ((inst.status === 'STOPPED' || inst.status === 'CRASHED') && inst.lifecycle?.business === 'exited')
+  )
+}
 
 export function instanceLifecyclePresentation(
   inst: LifecycleInstanceLike,
@@ -62,11 +73,7 @@ export function instanceLifecyclePresentation(
       labelKey: 'instances.lifecycle.awaitingConfirmation', labelFallback: '操作结果待确认',
     }
   }
-  const observedTerminal = !inst.lifecycle?.workerOffline && !inst.lifecycle?.inFlight && (
-    (inst.status === 'RUNNING' && inst.lifecycle?.business === 'running')
-    || ((inst.status === 'STOPPED' || inst.status === 'CRASHED') && inst.lifecycle?.business === 'exited')
-  )
-  if (observedTerminal && AWAITING_CONFIRMATION_PREFIX.test(detail)) detail = ''
+  if (hasObservedTerminalState(inst) && AWAITING_CONFIRMATION_PREFIX.test(detail)) detail = ''
   if (AWAITING_CONFIRMATION_PREFIX.test(detail)) {
     return {
       kind: 'awaiting_confirmation', tone: 'warning', detail, transitioning: true,
