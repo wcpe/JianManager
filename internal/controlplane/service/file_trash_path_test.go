@@ -44,6 +44,19 @@ func TestFileService_RejectsTrashPathBeforeWorker(t *testing.T) {
 	}
 }
 
+func TestIsTrashPathRejectsCaseVariants(t *testing.T) {
+	for _, path := range []string{
+		".JIANMANAGER-TRASH",
+		".JianManager-Trash/deleted.txt",
+		".JIANMANAGER-TRASH\\nested\\deleted.txt",
+	} {
+		t.Run(path, func(t *testing.T) {
+			require.True(t, isTrashPath(path))
+		})
+	}
+	require.False(t, isTrashPath(".jianmanager-trash-backup/deleted.txt"))
+}
+
 func TestFileVersionService_RejectsTrashPath(t *testing.T) {
 	svc := &FileVersionService{}
 	path := fileTrashRoot + "/deleted.txt"

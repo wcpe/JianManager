@@ -23,7 +23,7 @@ const instance = {
   processType: 'daemon',
   status: 'RUNNING',
   startCommand: 'java -Xms1G -Xmx2G -jar folia.jar nogui',
-  workDir: '/srv/mc/lobby-1',
+  workDir: '/tmp/jianmanager-test/lobby-1',
   serverPort: 21000,
   autoStart: false,
   autoRestart: false,
@@ -163,7 +163,7 @@ describe('InstanceSettingsWorkspace', () => {
     expect(within(nav).queryByTestId('instance-settings-nav-probe')).toBeNull()
     // 上下文卡展示只读权限与工作目录。
     expect(screen.getByText('只读')).toBeInTheDocument()
-    expect(screen.getAllByText('/srv/mc/lobby-1').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('/tmp/jianmanager-test/lobby-1').length).toBeGreaterThan(0)
   })
 })
 

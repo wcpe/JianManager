@@ -591,7 +591,7 @@ func (s *FileService) ListTrash(instanceID uint) ([]FileTrashEntryView, error) {
 		return nil, fmt.Errorf("初始化回收站失败: %w", err)
 	}
 	var rows []model.FileTrashEntry
-	if err := s.db.Where("instance_id = ? AND restored_at IS NULL AND purged_at IS NULL", instanceID).
+	if err := s.db.Where("instance_id = ? AND restored_at IS NULL AND purged_at IS NULL AND purge_started_at IS NULL", instanceID).
 		Order("deleted_at DESC").Find(&rows).Error; err != nil {
 		return nil, err
 	}
@@ -608,7 +608,7 @@ func (s *FileService) RestoreTrash(instanceID, entryID uint) error {
 		return fmt.Errorf("初始化回收站失败: %w", err)
 	}
 	var entry model.FileTrashEntry
-	if err := s.db.Where("id = ? AND instance_id = ? AND restored_at IS NULL AND purged_at IS NULL", entryID, instanceID).First(&entry).Error; err != nil {
+	if err := s.db.Where("id = ? AND instance_id = ? AND restored_at IS NULL AND purged_at IS NULL AND purge_started_at IS NULL", entryID, instanceID).First(&entry).Error; err != nil {
 		return fmt.Errorf("回收站记录不存在")
 	}
 	if err := validatePath(entry.OriginalPath); err != nil || isTrashPath(entry.OriginalPath) {
@@ -662,17 +662,27 @@ func (s *FileService) PurgeTrash(instanceID, entryID uint) error {
 		return fmt.Errorf("初始化回收站失败: %w", err)
 	}
 	var entry model.FileTrashEntry
-	if err := s.db.Where("id = ? AND instance_id = ? AND restored_at IS NULL AND purged_at IS NULL", entryID, instanceID).First(&entry).Error; err != nil {
+	if err := s.db.Where("id = ? AND instance_id = ? AND restored_at IS NULL AND purged_at IS NULL AND purge_started_at IS NULL", entryID, instanceID).First(&entry).Error; err != nil {
 		return fmt.Errorf("回收站记录不存在")
 	}
 	if !isTrashPath(entry.TrashPath) {
 		return fmt.Errorf("回收站记录路径无效")
 	}
+	started := time.Now()
+	if err := s.db.Model(&entry).Updates(map[string]any{"purge_started_at": &started}).Error; err != nil {
+		return fmt.Errorf("记录回收站清理状态失败: %w", err)
+	}
 	if err := s.deleteRemoteFile(instanceID, entry.TrashPath); err != nil {
+		if resetErr := s.db.Model(&entry).Updates(map[string]any{"purge_started_at": nil}).Error; resetErr != nil {
+			return errors.Join(err, fmt.Errorf("恢复回收站清理状态失败: %w", resetErr))
+		}
 		return err
 	}
 	now := time.Now()
-	return s.db.Model(&entry).Updates(map[string]any{"purged_at": &now}).Error
+	if err := s.db.Model(&entry).Updates(map[string]any{"purged_at": &now, "purge_started_at": nil}).Error; err != nil {
+		return fmt.Errorf("远端文件已删除，但回收站状态写入失败: %w", err)
+	}
+	return nil
 }
 
 func (s *FileService) deleteRemoteFile(instanceID uint, path string) error {
@@ -698,7 +708,9 @@ func (s *FileService) deleteRemoteFile(instanceID uint, path string) error {
 
 func isTrashPath(path string) bool {
 	clean := pathpkg.Clean(strings.ReplaceAll(path, "\\", "/"))
-	return clean == fileTrashRoot || strings.HasPrefix(clean, fileTrashRoot+"/")
+	prefix := fileTrashRoot + "/"
+	return strings.EqualFold(clean, fileTrashRoot) ||
+		(len(clean) >= len(prefix) && strings.EqualFold(clean[:len(prefix)], prefix))
 }
 
 // RenameFile 重命名文件或目录。

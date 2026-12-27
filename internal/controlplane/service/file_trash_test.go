@@ -230,3 +230,34 @@ func TestFileTrashRejectsInvalidStoredTrashPath(t *testing.T) {
 	require.ErrorContains(t, files.PurgeTrash(id, row.ID), "回收站记录路径无效")
 	require.FileExists(t, hiddenPath)
 }
+
+func TestFileTrashPurgeFailureLeavesPendingStateHidden(t *testing.T) {
+	files, _, id, workDir := newFileCASFixture(t)
+	original := filepath.Join(workDir, "notes.txt")
+	require.NoError(t, os.WriteFile(original, []byte("purge me"), 0644))
+	require.NoError(t, files.DeleteFile(id, "notes.txt"))
+	rows, err := files.ListTrash(id)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+
+	files.db.Callback().Update().Before("gorm:update").Register("test_fail_file_trash_purge_update", func(tx *gorm.DB) {
+		if tx.Statement.Schema == nil || tx.Statement.Schema.Name != "FileTrashEntry" {
+			return
+		}
+		values, ok := tx.Statement.Dest.(map[string]any)
+		if ok && values["purged_at"] != nil {
+			tx.AddError(errors.New("forced purge metadata failure"))
+		}
+	})
+
+	err = files.PurgeTrash(id, rows[0].ID)
+	require.ErrorContains(t, err, "远端文件已删除")
+	list, listErr := files.ListTrash(id)
+	require.NoError(t, listErr)
+	require.Empty(t, list)
+	var entry model.FileTrashEntry
+	require.NoError(t, files.db.First(&entry, rows[0].ID).Error)
+	require.NotNil(t, entry.PurgeStartedAt)
+	require.Nil(t, entry.PurgedAt)
+	require.NoFileExists(t, filepath.Join(workDir, entry.TrashPath))
+}

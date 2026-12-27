@@ -303,7 +303,8 @@ func (s *Server) DeleteFile(ctx context.Context, req *workerpb.DeleteFileRequest
 // isTrashEntryPath 判断是否为回收站内的条目，不包含回收站根目录。
 func isTrashEntryPath(rel string) bool {
 	normalized := strings.Trim(filepath.ToSlash(filepath.Clean(rel)), "/")
-	return strings.HasPrefix(normalized, ".jianmanager-trash/")
+	prefix := ".jianmanager-trash/"
+	return len(normalized) >= len(prefix) && strings.EqualFold(normalized[:len(prefix)], prefix)
 }
 
 // RestoreFromTrash 仅允许从回收站还原到普通工作路径。
