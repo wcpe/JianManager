@@ -164,6 +164,40 @@ describe('Alt/Option 矩形选区', () => {
       }),
     ).toBe('bcd\nhij')
   })
+
+  it('自动换行矩形复制按实际换行点分行，向上拖选时保留未挂载行的换行点', () => {
+    const buffer = new ConsoleLineBuffer()
+    for (const text of ['abc012', 'def345', 'ghi678']) buffer.appendChunk(text + '\n', 'stdout')
+    const ends = new Map([0, 1, 2].map((seq) => [seq, [3, 6]] as const))
+    const wrap = { ends, anchorRow: 0, headRow: 1, lineHeight: 14 }
+    const range = { anchorSeq: 2, headSeq: 0, anchorColumn: 1, headColumn: 0, wrap }
+    expect(rectangularSelectionText(buffer.snapshot(), range)).toBe('01\nde\n34\ngh')
+    expect(rectangularSelectionText(buffer.snapshot(), {
+      ...range, anchorSeq: 0, wrap: { ...wrap, anchorRow: 1 },
+    })).toBe('01')
+  })
+
+  it('矩形复制使用实际显示的正文，保留宽字和组合字，整行复制仍保留原文', () => {
+    const buffer = new ConsoleLineBuffer()
+    buffer.appendChunk('[09:12:12] [Server thread/INFO]: [World] original\n', 'stdout')
+    const line = { ...buffer.snapshot()[0]!, displayBody: '\u001b[31m中e\u0301文\u001b[0m.rest' }
+    const range = { anchorSeq: 0, headSeq: 0, anchorColumn: 4, headColumn: 0 }
+    expect(rectangularSelectionText([line], range)).toBe('中e\u0301文')
+    expect(selectionText([line], { anchor: 0, head: 0 })).toBe(line.raw)
+  })
+
+  it('正文列按屏幕上的时间、级别和来源定位，原日志中被隐藏的线程名不占列', () => {
+    const buffer = new ConsoleLineBuffer()
+    buffer.appendChunk('[09:12:12] [Server thread/INFO]: [World] abcdef\n', 'stdout')
+    buffer.appendChunk('[09:12:13] [Other/ERROR]: [World] ghijkl\n', 'stdout')
+    // 时间占 8 列，级别列固定为 6，来源占 7 列，间距各 1 列。
+    const grid = { charWidth: 10, wideWidth: 20, levelWidth: 60, gap: 10, padding: 0, offset: 0 }
+    const range = { anchorSeq: 1, headSeq: 0, anchorColumn: 24, headColumn: 26, grid }
+    expect(rectangularSelectionText(buffer.snapshot(), range)).toBe('abc\nghi')
+    expect(rectangularSelectionText(buffer.snapshot(), { ...range, anchorColumn: 0, headColumn: 7 })).toBe('09:12:12\n09:12:13')
+    expect(rectangularSelectionText(buffer.snapshot(), { ...range, anchorColumn: 9, headColumn: 14 })).toBe('INFO\nERROR')
+    expect(rectangularSelectionText(buffer.snapshot(), { ...range, anchorColumn: 16, headColumn: 22 })).toBe('[World]\n[World]')
+  })
 })
 
 describe('边缘自动滚动步长', () => {

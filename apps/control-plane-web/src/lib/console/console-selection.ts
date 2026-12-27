@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { ansiPlainText } from './console-ansi'
+import { charWidthClass } from './console-wrap'
 import type { LogLine } from './console-log-line'
 
 /** 
@@ -87,6 +88,14 @@ export interface RectangularSelection {
   headSeq: number
   anchorColumn: number
   headColumn: number
+  grid?: ConsoleColumnGrid
+  /** 虚拟行卸载后仍按当时的断行点复制。偏移对应去除 ANSI 后的正文。 */
+  wrap?: {
+    ends: ReadonlyMap<number, readonly number[]>
+    lineHeight: number
+    anchorRow: number
+    headRow: number
+  }
 }
 
 /** 规范化矩形选区的列边界。 */
@@ -96,10 +105,101 @@ export function columnRangeBounds(range: ColumnRange): { start: number; end: num
     : { start: range.head, end: range.anchor }
 }
 
+/** Alt 拖动开始时量一次实际字号和各列尺寸。高亮与复制共用行左边框内侧这一原点。 */
+export interface ConsoleColumnGrid {
+  charWidth: number
+  wideWidth: number
+  levelWidth: number
+  gap: number
+  padding: number
+  offset: number
+  border?: number
+  levelCharWidth?: number
+  stackToggleWidth?: number
+  indent?: number
+  measure?: (text: string) => number
+}
+
+/** 同一条日志内的显示行区间。上下反向拖拽时，高亮和复制也用同一对边界。 */
+export function wrappedRowSlice(selection: RectangularSelection, seq: number) {
+  const wrap = selection.wrap
+  const ends = wrap?.ends.get(seq)
+  if (!wrap || !ends?.length) return
+  const at = (target: number, row: number) => seq === target ? row : seq < target ? ends.length - 1 : 0
+  const anchor = at(selection.anchorSeq, wrap.anchorRow)
+  const head = at(selection.headSeq, wrap.headRow)
+  return { ends, lineHeight: wrap.lineHeight, start: Math.min(anchor, head), end: Math.max(anchor, head) }
+}
+
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+
+/** 行内展示顺序与 ConsoleRow 相同。只取字形中心落入高亮区的字符，不截断组合字或代理对。 */
+function displayColumns(line: LogLine, start: number, end: number, selection: RectangularSelection, stackHead?: boolean): string {
+  const { grid } = selection
+  const width = grid?.charWidth ?? 1
+  const gap = grid?.gap ?? 0
+  const left = (grid?.offset ?? 0) + start * width
+  const right = (grid?.offset ?? 0) + (end + 1) * width
+  let x = grid?.padding ?? 0
+  const parts: string[] = []
+  const cell = (text: string, fixedWidth?: number, charWidth = width) => {
+    if (x >= right) return
+    const origin = x
+    let part = ''
+    if (/^[ -~]*$/.test(text)) {
+      // 常见的纯 ASCII 行不逐字分配对象，长日志拖选只截取命中部分。
+      const from = Math.max(0, Math.ceil((left - x) / charWidth - 0.5))
+      const to = Math.max(0, Math.ceil((right - x) / charWidth - 0.5))
+      part = text.slice(from, to)
+      x += text.length * charWidth
+    } else {
+      for (const { segment } of graphemes.segment(text)) {
+        if (x >= right) break
+        const size = segment === '\t'
+          ? 8 * width - ((x - origin) % (8 * width))
+          : grid?.measure?.(segment) ?? (charWidthClass(segment.codePointAt(0)!) === 2 ? grid?.wideWidth ?? 2 : width)
+        const middle = x + size / 2
+        if (middle >= left && middle < right) part += segment
+        x += size
+      }
+    }
+    if (part) parts.push(part)
+    if (fixedWidth !== undefined) x = origin + fixedWidth
+    x += gap
+  }
+  if (grid) {
+    if (line.kind === 'command') cell('>')
+    if (stackHead) x += (grid.stackToggleWidth ?? width + gap) + gap
+    if (line.ts) cell(line.ts)
+    if (grid.levelWidth && line.level && line.kind !== 'command' && line.kind !== 'system') {
+      cell(line.level, grid.levelWidth, grid.levelCharWidth)
+    }
+    if (line.source) cell(`[${line.source}]`)
+    if (line.kind === 'stack-frame') x += grid.indent ?? 2 * gap
+  }
+  const slice = wrappedRowSlice(selection, line.seq)
+  if (!slice) {
+    if (x < right) cell(ansiPlainText(line.displayBody ?? line.body).plain)
+    return parts.join(' ')
+  }
+  const body = ansiPlainText(line.displayBody ?? line.body).plain
+  const bodyStart = x
+  const selected: string[] = []
+  for (let row = slice.start; row <= slice.end; row++) {
+    // 只有首行显示前缀，续行正文仍从同一横坐标起排。
+    if (row > 0) parts.length = 0
+    x = bodyStart
+    cell(body.slice(slice.ends[row - 1] ?? 0, slice.ends[row]))
+    selected.push(parts.join(' '))
+  }
+  return selected.join('\n')
+}
+
 /** 矩形选区的文本：按行输出列范围，短行按空串补齐，不读取 DOM。 */
 export function rectangularSelectionText(
   lines: readonly LogLine[],
   selection: RectangularSelection | null | undefined,
+  stackHeads?: { has(seq: number): boolean },
 ): string {
   if (!selection) return ''
   const { start: startSeq, end: endSeq } = seqRangeBounds({
@@ -112,7 +212,7 @@ export function rectangularSelectionText(
   })
   return lines
     .filter((line) => line.seq >= startSeq && line.seq <= endSeq)
-    .map((line) => ansiPlainText(line.raw).plain.slice(startColumn, endColumn + 1))
+    .map((line) => displayColumns(line, startColumn, endColumn, selection, stackHeads?.has(line.seq)))
     .join('\n')
 }
 

@@ -32,8 +32,9 @@ import {
   seqRangeBounds,
   useEdgeAutoScroll,
   useSeqSelection,
+  wrappedRowSlice,
 } from '@/lib/console/console-selection'
-import type { RectangularSelection, SeqRange } from '@/lib/console/console-selection'
+import type { ConsoleColumnGrid, RectangularSelection, SeqRange } from '@/lib/console/console-selection'
 import { buildStackBlocks, stackBlockText, visibleConsoleRows } from '@/lib/console/console-stack-block'
 import type { StackBlock } from '@/lib/console/console-stack-block'
 import { estimateRowLines } from '@/lib/console/console-wrap'
@@ -70,12 +71,120 @@ const STACK_DECOR_PX = 76
 /** 判定「已在底部」的容差：滚动条像素级抖动不该反复切换跟随态。 */
 const BOTTOM_EPSILON = 8
 
-/** 等宽终端列宽的保守估算；矩形选区不依赖单行 DOM，故用字号保持跨虚拟行一致。 */
-const CONSOLE_CHAR_WIDTH_RATIO = 0.6
+/** 拖动起点建立列网格。行滚出视口后仍可按同一列宽从日志缓冲区复制。 */
+function consoleGrid(el: HTMLElement, seq: number, fontSize: number): ConsoleColumnGrid {
+  const row = el.querySelector<HTMLElement>(`[data-console-line-seq="${seq}"]`)
+  const style = getComputedStyle(row ?? el)
+  const level = el.querySelector<HTMLElement>('[data-console-level]')
+  const levelStyle = level && getComputedStyle(level)
+  const gap = parseFloat(style.columnGap) || 0
+  const padding = parseFloat(style.paddingLeft) || 0
+  const ctx = typeof CanvasRenderingContext2D !== 'undefined' ? document.createElement('canvas').getContext('2d') : null
+  if (ctx) ctx.font = `${fontSize}px ${style.fontFamily || 'monospace'}`
+  const charWidth = ctx?.measureText('0').width || fontSize * 0.6
+  const wideWidth = ctx?.measureText('中').width || 2 * charWidth
+  const levelWidth = levelStyle ? parseFloat(levelStyle.width) || 0 : 0
+  const levelFont = levelStyle ? parseFloat(levelStyle.fontSize) : 0
+  const body = row?.querySelector<HTMLElement>('[data-console-body]')
+  const bodyStart = body && row && row.offsetWidth
+    ? body.getBoundingClientRect().left - row.getBoundingClientRect().left - row.clientLeft + (parseFloat(getComputedStyle(body).paddingLeft) || 0)
+    : padding + (levelWidth ? levelWidth + gap : 0)
+  const toggle = el.querySelector<HTMLElement>('[data-console-stack-toggle]')
+  return {
+    charWidth, wideWidth, levelWidth, gap, padding,
+    border: parseFloat(style.borderLeftWidth) || 0,
+    // 让起始行的正文恰好落在网格边界上，前缀中也可以单独框选时间或级别。
+    offset: bodyStart % charWidth,
+    levelCharWidth: levelFont ? charWidth * levelFont / fontSize : charWidth,
+    stackToggleWidth: toggle?.getBoundingClientRect().width,
+    measure: ctx ? (text) => ctx.measureText(text).width : undefined,
+  }
+}
 
-function consoleColumnAtClientX(clientX: number, rect: DOMRect, scrollLeft: number, fontSize: number): number {
-  const charWidth = Math.max(1, fontSize * CONSOLE_CHAR_WIDTH_RATIO)
-  return Math.max(0, Math.floor((clientX - rect.left + scrollLeft) / charWidth))
+function consoleColumnAtClientX(clientX: number, el: HTMLElement, grid: ConsoleColumnGrid): number {
+  const x = clientX - el.getBoundingClientRect().left + el.scrollLeft - (grid.border ?? 0) - grid.offset
+  return Math.max(0, Math.floor(x / grid.charWidth))
+}
+
+type RectangleDrag = {
+  mode: 'rectangle'
+  grid: ConsoleColumnGrid
+  anchorSeq: number
+  anchorColumn: number
+  clientX: number
+  clientY: number
+  wrap?: RectangularSelection['wrap']
+  lastSeq?: number
+}
+
+/** 浏览器决定在哪个单词或字形处折行。只在拖选跨入换行正文时二分查找断点，不逐字符读布局。 */
+function bodyRowEnds(body: HTMLElement, lineHeight: number): number[] {
+  const ends: number[] = []
+  if (body.offsetHeight <= lineHeight) return ends
+  const top = body.getBoundingClientRect().top
+  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT)
+  const range = document.createRange()
+  let offset = 0
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const text = node as Text
+    const rowAt = (index: number) => {
+      range.setStart(text, index)
+      range.setEnd(text, index + 1)
+      const box = range.getBoundingClientRect()
+      return Math.max(0, Math.floor((box.top + box.height / 2 - top) / lineHeight))
+    }
+    for (let start = 0; start < text.length;) {
+      const row = rowAt(start)
+      let lo = start + 1
+      let hi = text.length
+      if (rowAt(hi - 1) === row) lo = hi
+      while (lo < hi) {
+        const mid = Math.floor((lo + hi) / 2)
+        if (rowAt(mid) === row) lo = mid + 1
+        else hi = mid
+      }
+      ends[row] = offset + lo
+      start = lo
+    }
+    offset += text.length
+  }
+  return ends
+}
+
+/** 记录经过的虚拟行，横向移动与滚动扩选共用同一套端点换算。 */
+function rectangleAt(el: HTMLElement, seq: number, drag: RectangleDrag) {
+  const { grid, anchorSeq, anchorColumn, clientX, clientY } = drag
+  if (drag.wrap) {
+    const { lineHeight, ends } = drag.wrap
+    let next: Map<number, readonly number[]> | undefined
+    if (seq !== drag.lastSeq) {
+      const bounds = seqRangeBounds({ anchor: drag.lastSeq ?? anchorSeq, head: seq })
+      for (const row of el.querySelectorAll<HTMLElement>('[data-console-line-seq]')) {
+        const id = Number(row.dataset.consoleLineSeq)
+        if (id < bounds.start || id > bounds.end || ends.has(id)) continue
+        const body = row.querySelector<HTMLElement>('[data-console-body]')
+        if (!body) continue
+        const breaks = bodyRowEnds(body, lineHeight)
+        if (breaks.length < 2) continue
+        next ??= new Map(ends)
+        next.set(id, breaks)
+      }
+    }
+    const measured = next ?? ends
+    const breaks = measured.get(seq)
+    const row = breaks && el.querySelector<HTMLElement>(`[data-console-line-seq="${seq}"]`)
+    const headRow = breaks && row
+      ? Math.max(0, Math.min(breaks.length - 1, Math.floor((clientY - row.getBoundingClientRect().top) / lineHeight)))
+      : 0
+    const anchorRow = drag.lastSeq === undefined ? headRow : drag.wrap.anchorRow
+    drag.wrap = { ends: measured, lineHeight, anchorRow, headRow }
+    drag.lastSeq = seq
+  }
+  return {
+    grid, anchorSeq, anchorColumn, headSeq: seq,
+    headColumn: consoleColumnAtClientX(clientX, el, grid),
+    wrap: drag.wrap,
+  }
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -217,7 +326,7 @@ function renderCellText(
         data-terminal-search-match="true"
         data-terminal-search-current={current ? 'true' : undefined}
         className={cn(
-          'rounded px-0.5 text-black',
+          'rounded text-black',
           current ? 'bg-amber-300 ring-1 ring-amber-100' : 'bg-yellow-300/60',
         )}
       >
@@ -293,7 +402,7 @@ function renderBody(
             data-terminal-search-match="true"
             data-terminal-search-current={isSameMatch(hit, currentMatch) ? 'true' : undefined}
             className={cn(
-              'rounded px-0.5 text-black',
+              'rounded text-black',
               isSameMatch(hit, currentMatch) ? 'bg-amber-300 ring-1 ring-amber-100' : 'bg-yellow-300/60',
             )}
           >
@@ -328,11 +437,10 @@ function ConsoleRow({
   currentMatch,
   abbreviations,
   ansiPalette,
-  fontSize = 14,
   block,
   collapsed,
   selected,
-  rectangularColumns,
+  rectangle,
   onToggleBlock,
   onCopyBlock,
   onSelectBlock,
@@ -347,12 +455,11 @@ function ConsoleRow({
   abbreviations?: readonly ClassAbbreviation[]
   /** 当前终端主题的 ANSI 16 色调色板。 */
   ansiPalette?: readonly string[]
-  fontSize?: number
   /** 本行是某个堆栈块的异常头时给出该块（spec §3.2）。 */
   block?: StackBlock
   collapsed?: boolean
   selected?: boolean
-  rectangularColumns?: { start: number; end: number }
+  rectangle?: { left: number; width: number; top?: number; height?: number }
   onToggleBlock?: (block: StackBlock) => void
   onCopyBlock?: (block: StackBlock) => void
   onSelectBlock?: (block: StackBlock) => void
@@ -388,14 +495,11 @@ function ConsoleRow({
         line.kind !== 'command' && line.kind !== 'system' && LEVEL_CLASS[line.level ?? ''],
       )}
     >
-      {rectangularColumns && (
+      {rectangle && (
         <span
           data-console-rectangle-highlight="true"
           aria-hidden="true"
-          style={{
-            left: `${rectangularColumns.start * fontSize * CONSOLE_CHAR_WIDTH_RATIO}px`,
-            width: `${(rectangularColumns.end - rectangularColumns.start + 1) * fontSize * CONSOLE_CHAR_WIDTH_RATIO}px`,
-          }}
+          style={rectangle}
           className="pointer-events-none absolute inset-y-0 z-0 rounded-sm bg-[var(--terminal-selection)]/70 ring-1 ring-inset ring-[var(--terminal-accent)]/50"
         />
       )}
@@ -424,7 +528,7 @@ function ConsoleRow({
         </span>
       )}
       {line.level && line.kind !== 'command' && line.kind !== 'system' && (
-        <span className="w-[3.25rem] shrink-0 text-[0.9em] opacity-80">
+        <span data-console-level className="w-[3.25rem] shrink-0 text-[0.9em] opacity-80">
           {renderCellText(line.level, cellMatch(CONSOLE_CELL_LEVEL), currentMatch)}
         </span>
       )}
@@ -433,7 +537,7 @@ function ConsoleRow({
           [{renderCellText(line.source, cellMatch(CONSOLE_CELL_SOURCE), currentMatch)}]
         </span>
       )}
-      <span
+      <span data-console-body
         className={cn(
           // 换行模式下正文吃满前缀列之外的剩余宽度，才有界可折。
           'min-w-0',
@@ -760,7 +864,13 @@ export function ConsoleOutputView({
   const selection = useSeqSelection()
   const selectionRange = selection.range
   /** Alt/Option 拖出的矩形选区；复制时按列切片，不改变普通行区间语义。 */
-  const [rectangularSelection, setRectangularSelection] = useState<RectangularSelection | null>(null)
+  const [rectangularSelection, setRectangularSelection] = useState<(RectangularSelection & { grid: ConsoleColumnGrid }) | null>(null)
+  const rectangle = useMemo(() => {
+    if (!rectangularSelection) return undefined
+    const { anchorColumn, headColumn, grid } = rectangularSelection
+    const { start, end } = columnRangeBounds({ anchor: anchorColumn, head: headColumn })
+    return { left: grid.offset + start * grid.charWidth, width: (end - start + 1) * grid.charWidth }
+  }, [rectangularSelection])
   /** 
    * 进行中的拖拽。
    *
@@ -769,7 +879,7 @@ export function ConsoleOutputView({
    */
   const dragRef = useRef<
     | { mode: 'line'; anchorSeq: number; started: boolean; clientY: number }
-    | { mode: 'rectangle'; anchorSeq: number; anchorColumn: number; clientX: number; clientY: number }
+    | RectangleDrag
     | null
   >(null)
   /** 上一次按下的行，供首次 `Shift+Click`（此前还没有区间）有个锚点可用。 */
@@ -811,9 +921,7 @@ export function ConsoleOutputView({
     const seq = seqAtClientY(drag.clientY)
     if (seq === null) return
     if (drag.mode === 'rectangle') {
-      const rect = el.getBoundingClientRect()
-      const column = consoleColumnAtClientX(drag.clientX, rect, el.scrollLeft, fontSize)
-      setRectangularSelection((prev) => (prev ? { ...prev, headSeq: seq, headColumn: column } : prev))
+      setRectangularSelection(rectangleAt(el, seq, drag))
     } else {
       selection.extendTo(seq)
     }
@@ -840,20 +948,9 @@ export function ConsoleOutputView({
       if (seq === null) return
 
       if (drag.mode === 'rectangle') {
-        const rect = el.getBoundingClientRect()
-        const column = consoleColumnAtClientX(clientX, rect, el.scrollLeft, fontSize)
         setAnchorDragging(true)
         window.getSelection()?.removeAllRanges()
-        setRectangularSelection((prev) =>
-          prev
-            ? { ...prev, headSeq: seq, headColumn: column }
-            : {
-                anchorSeq: drag.anchorSeq,
-                headSeq: seq,
-                anchorColumn: drag.anchorColumn,
-                headColumn: column,
-              },
-        )
+        setRectangularSelection(rectangleAt(el, seq, drag))
       } else if (!drag.started) {
         // 同一行内不进锚点模式（spec §3.1），交给原生字符级选区。
         if (seq === drag.anchorSeq) return
@@ -870,7 +967,7 @@ export function ConsoleOutputView({
       const rect = el.getBoundingClientRect()
       autoScroll.setStep(edgeScrollStep(clientY, { top: rect.top, bottom: rect.bottom }))
     },
-    [autoScroll, containerRef, fontSize, selection, seqAtClientY],
+    [autoScroll, containerRef, selection, seqAtClientY],
   )
 
   /** 
@@ -906,16 +1003,19 @@ export function ConsoleOutputView({
       if (!el) return
       event.preventDefault()
       const rect = el.getBoundingClientRect()
-      const column = consoleColumnAtClientX(event.clientX, rect, el.scrollLeft, fontSize)
+      const grid = consoleGrid(el, seq, fontSize)
+      const column = consoleColumnAtClientX(event.clientX, el, grid)
       lastClickSeqRef.current = seq
       selection.clear()
-      setRectangularSelection({
-        anchorSeq: seq,
-        headSeq: seq,
-        anchorColumn: column,
-        headColumn: column,
-      })
-      dragRef.current = { mode: 'rectangle', anchorSeq: seq, anchorColumn: column, clientX: event.clientX, clientY: event.clientY }
+      const drag: RectangleDrag = {
+        mode: 'rectangle', grid, anchorSeq: seq, anchorColumn: column, clientX: event.clientX, clientY: event.clientY,
+      }
+      if (wrap) {
+        const lineHeight = parseFloat(getComputedStyle(el).lineHeight) || fontSize
+        drag.wrap = { ends: new Map(), lineHeight, anchorRow: 0, headRow: 0 }
+      }
+      dragRef.current = drag
+      setRectangularSelection(rectangleAt(el, seq, drag))
       setAnchorDragging(true)
       window.getSelection()?.removeAllRanges()
       const edgeStep = edgeScrollStep(event.clientY, { top: rect.top, bottom: rect.bottom })
@@ -975,6 +1075,12 @@ export function ConsoleOutputView({
   const hasSelection = selectionRange !== null || rectangularSelection !== null
   const selectionIsRectangular = (seq: number) =>
     rectangularSeqBounds !== null && seq >= rectangularSeqBounds.start && seq <= rectangularSeqBounds.end
+  const rectangleFor = (seq: number) => {
+    if (!rectangularSelection || !rectangle || !selectionIsRectangular(seq)) return
+    const slice = wrappedRowSlice(rectangularSelection, seq)
+    if (!slice) return rectangle
+    return { ...rectangle, top: slice.start * slice.lineHeight, height: (slice.end - slice.start + 1) * slice.lineHeight }
+  }
 
   // 选区文本外送（外层「复制选区」用；锚点模式下原生选区为空，见 onSelectionChange 注释）。
   // 回调走 latest-ref：外层多半写内联箭头函数，直接入依赖会让这个 effect 每渲染都跑一遍。
@@ -985,7 +1091,7 @@ export function ConsoleOutputView({
   useEffect(() => {
     onSelectionChangeRef.current?.(
       rectangularSelection
-        ? rectangularSelectionText(lines, rectangularSelection)
+        ? rectangularSelectionText(rows, rectangularSelection, blocks)
         : selectionRange
           ? selectionText(lines, selectionRange)
           : '',
@@ -1004,7 +1110,7 @@ export function ConsoleOutputView({
   const copySelection = () => {
     // 文本从行缓冲按区间取，**不从 DOM 取**——屏幕外的行没有节点（spec §3.1）。
     const text = rectangularSelection
-      ? rectangularSelectionText(lines, rectangularSelection)
+      ? rectangularSelectionText(rows, rectangularSelection, blocks)
       : selectionText(lines, selectionRange)
     void notifyCopy(text)
   }
@@ -1012,7 +1118,7 @@ export function ConsoleOutputView({
   const saveSelection = () => {
     if (!selectionRange && !rectangularSelection) return
     const text = rectangularSelection
-      ? rectangularSelectionText(lines, rectangularSelection)
+      ? rectangularSelectionText(rows, rectangularSelection, blocks)
       : selectionText(lines, selectionRange)
     if (!text) return
     const { start, end } = rectangularSelection
@@ -1203,12 +1309,7 @@ export function ConsoleOutputView({
                 currentMatch={currentMatch}
                 abbreviations={line.abbreviations}
                 ansiPalette={ansiPalette}
-                fontSize={fontSize}
-                rectangularColumns={
-                  rectangularSelection && selectionIsRectangular(line.seq)
-                    ? columnRangeBounds({ anchor: rectangularSelection.anchorColumn, head: rectangularSelection.headColumn })
-                    : undefined
-                }
+                rectangle={rectangleFor(line.seq)}
                 block={blocks.get(line.seq)}
                 collapsed={blocks.has(line.seq) ? !effectiveExpanded.has(line.seq) : undefined}
                 selected={isLineSelected(selectionRange, line) || selectionIsRectangular(line.seq)}
