@@ -66,6 +66,7 @@ const (
 	WorkerService_WriteFile_FullMethodName                   = "/worker.WorkerService/WriteFile"
 	WorkerService_DeleteFile_FullMethodName                  = "/worker.WorkerService/DeleteFile"
 	WorkerService_RenameFile_FullMethodName                  = "/worker.WorkerService/RenameFile"
+	WorkerService_RestoreFromTrash_FullMethodName            = "/worker.WorkerService/RestoreFromTrash"
 	WorkerService_CheckPathAccess_FullMethodName             = "/worker.WorkerService/CheckPathAccess"
 	WorkerService_ChmodPath_FullMethodName                   = "/worker.WorkerService/ChmodPath"
 	WorkerService_DownloadArchive_FullMethodName             = "/worker.WorkerService/DownloadArchive"
@@ -287,6 +288,8 @@ type WorkerServiceClient interface {
 	DeleteFile(ctx context.Context, in *DeleteFileRequest, opts ...grpc.CallOption) (*DeleteFileResponse, error)
 	// RenameFile 重命名文件。
 	RenameFile(ctx context.Context, in *RenameFileRequest, opts ...grpc.CallOption) (*RenameFileResponse, error)
+	// RestoreFromTrash 仅在目标不存在时原子还原。独立 RPC 避免旧节点忽略保护条件。
+	RestoreFromTrash(ctx context.Context, in *RenameFileRequest, opts ...grpc.CallOption) (*RenameFileResponse, error)
 	// CheckPathAccess 探测路径可读/可写（相对 Worker 进程用户）。
 	// instance_uuid 非空：path 为实例工作目录相对路径；为空：path 须为节点绝对路径（与 BrowseDir 同语义）。
 	CheckPathAccess(ctx context.Context, in *CheckPathAccessRequest, opts ...grpc.CallOption) (*CheckPathAccessResponse, error)
@@ -989,6 +992,16 @@ func (c *workerServiceClient) RenameFile(ctx context.Context, in *RenameFileRequ
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(RenameFileResponse)
 	err := c.cc.Invoke(ctx, WorkerService_RenameFile_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *workerServiceClient) RestoreFromTrash(ctx context.Context, in *RenameFileRequest, opts ...grpc.CallOption) (*RenameFileResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RenameFileResponse)
+	err := c.cc.Invoke(ctx, WorkerService_RestoreFromTrash_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -1940,6 +1953,8 @@ type WorkerServiceServer interface {
 	DeleteFile(context.Context, *DeleteFileRequest) (*DeleteFileResponse, error)
 	// RenameFile 重命名文件。
 	RenameFile(context.Context, *RenameFileRequest) (*RenameFileResponse, error)
+	// RestoreFromTrash 仅在目标不存在时原子还原。独立 RPC 避免旧节点忽略保护条件。
+	RestoreFromTrash(context.Context, *RenameFileRequest) (*RenameFileResponse, error)
 	// CheckPathAccess 探测路径可读/可写（相对 Worker 进程用户）。
 	// instance_uuid 非空：path 为实例工作目录相对路径；为空：path 须为节点绝对路径（与 BrowseDir 同语义）。
 	CheckPathAccess(context.Context, *CheckPathAccessRequest) (*CheckPathAccessResponse, error)
@@ -2288,6 +2303,9 @@ func (UnimplementedWorkerServiceServer) DeleteFile(context.Context, *DeleteFileR
 }
 func (UnimplementedWorkerServiceServer) RenameFile(context.Context, *RenameFileRequest) (*RenameFileResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method RenameFile not implemented")
+}
+func (UnimplementedWorkerServiceServer) RestoreFromTrash(context.Context, *RenameFileRequest) (*RenameFileResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method RestoreFromTrash not implemented")
 }
 func (UnimplementedWorkerServiceServer) CheckPathAccess(context.Context, *CheckPathAccessRequest) (*CheckPathAccessResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method CheckPathAccess not implemented")
@@ -3342,6 +3360,24 @@ func _WorkerService_RenameFile_Handler(srv interface{}, ctx context.Context, dec
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(WorkerServiceServer).RenameFile(ctx, req.(*RenameFileRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _WorkerService_RestoreFromTrash_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RenameFileRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(WorkerServiceServer).RestoreFromTrash(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: WorkerService_RestoreFromTrash_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(WorkerServiceServer).RestoreFromTrash(ctx, req.(*RenameFileRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -4792,6 +4828,10 @@ var WorkerService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "RenameFile",
 			Handler:    _WorkerService_RenameFile_Handler,
+		},
+		{
+			MethodName: "RestoreFromTrash",
+			Handler:    _WorkerService_RestoreFromTrash_Handler,
 		},
 		{
 			MethodName: "CheckPathAccess",

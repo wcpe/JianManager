@@ -44,6 +44,14 @@ describe('instanceLifecyclePresentation', () => {
     expect(result.detail).toBe('操作结果待确认，状态查询/心跳收敛: Worker 未连接')
   })
 
+  it('复核已确认终态后解除待确认标记，保留真正的操作失败', () => {
+    const terminal = { status: 'STOPPED', lifecycle: { business: 'exited' } }
+    const resolved = instanceLifecyclePresentation({ ...terminal, statusReason: '操作结果待确认，状态查询/心跳收敛: 连接断开' })
+    expect(resolved.kind).toBe('stopped')
+    expect(resolved.transitioning).toBe(false)
+    expect(instanceLifecyclePresentation({ ...terminal, statusReason: '停止失败: 拒绝访问' }).detail).toContain('拒绝访问')
+  })
+
   it('把真实启动失败原因保持为明确的红色失败', () => {
     const result = instanceLifecyclePresentation({
       status: 'CRASHED',

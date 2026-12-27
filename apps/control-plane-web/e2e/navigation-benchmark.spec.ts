@@ -599,11 +599,19 @@ test.describe('页面切换 benchmark（mock 模式）', () => {
 
     const mobileNav = page.locator('[data-slot="mobile-console-nav"]')
     await expect(mobileNav, '移动端导航可见').toBeVisible()
-    // 阶段 6：底部格子从「六域顶层组」换成「四工作区」（旧实现 slice(0,5)，
-    // 观测/客户端分发/平台设置在手机上永远点不到）。故这里点的是工作区名，面板里列的是它下的分组。
+    // 底栏切换到工作区首页，顶栏按钮单独控制该工作区的二级导航。
+    const mobilePanel = mobileNav.locator('[data-slot="mobile-nav-panel"]')
+    await mobileNav.getByRole('button', { name: '观测与自动化' }).click()
+    await expect(page).toHaveURL((url) => url.pathname === '/monitor')
+    await expect(page.locator('[data-page="monitoring"]'), '观测工作区就绪').toBeVisible({ timeout: ROUTE_READY_TIMEOUT_MS })
+    await expect(mobilePanel).toHaveCount(0)
     await mobileNav.getByRole('button', { name: '服务器运维' }).click()
-    const mobilePanel = page.locator('[data-slot="mobile-nav-panel"]')
+    await expect(page).toHaveURL((url) => url.pathname === '/')
+    await expect(page.locator('[data-page="overview"]'), '服务器运维工作区就绪').toBeVisible({ timeout: ROUTE_READY_TIMEOUT_MS })
+    await expect(mobilePanel).toHaveCount(0)
+    await page.getByRole('button', { name: '打开导航', exact: true }).click()
     await expect(mobilePanel, '移动端导航抽屉展开').toHaveAttribute('data-state', 'open')
+    await expect(mobilePanel).toHaveAccessibleName('服务器运维')
     await expect.poll(async () => mobilePanel.evaluate((el) => getComputedStyle(el).animationName), { message: '移动端导航抽屉展开动画' }).toContain('jm-panel-up')
     await expect(mobileNav.getByRole('link', { name: '服务器' }), '服务器分组链接可见').toBeVisible()
     await expect(mobileNav.getByRole('link', { name: '节点' }), '节点链接可见').toBeVisible()

@@ -22,8 +22,13 @@ export function RangePicker({
   onChange: (range: MetricRange) => void
   className?: string
 }) {
+  const { t } = useTranslation()
   return (
-    <div className={cn('jm-toolbar-surface inline-flex items-center gap-1 p-1', className)} role="tablist">
+    <div
+      className={cn('jm-toolbar-surface flex max-w-full min-w-0 items-center gap-1 overflow-x-auto p-1', className)}
+      role="tablist"
+      aria-label={t('monitor.range', '时间范围')}
+    >
       {METRIC_RANGES.map((r) => (
         <Button
           key={r}
@@ -32,9 +37,10 @@ export function RangePicker({
           variant={value === r ? 'default' : 'ghost'}
           role="tab"
           aria-selected={value === r}
+          aria-label={r}
           onClick={() => onChange(r)}
           className={cn(
-            'h-7 px-2.5',
+            'h-7 shrink-0 px-2.5',
             value === r ? 'shadow-soft' : 'text-muted-foreground hover:text-foreground',
           )}
         >
@@ -60,7 +66,11 @@ export function ResolutionPicker({
 }) {
   const { t } = useTranslation()
   return (
-    <div className={cn('jm-toolbar-surface inline-flex items-center gap-1 p-1', className)} role="tablist" aria-label={t('monitor.resolution')}>
+    <div
+      className={cn('jm-toolbar-surface flex max-w-full min-w-0 items-center gap-1 overflow-x-auto p-1', className)}
+      role="tablist"
+      aria-label={t('monitor.resolution')}
+    >
       {METRIC_RESOLUTIONS.map((r) => (
         <Button
           key={r}

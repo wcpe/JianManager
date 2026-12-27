@@ -29,12 +29,25 @@ test('导播台: 轮播 + 场景切换 + 添加场景', async ({ page }) => {
   await page.screenshot({ path: '../.tmp/acceptance/director-canvas/single-machine-director.png', fullPage: false })
 })
 
-test('可组合卡片工作区: 功能卡在服务器控制台渲染', async ({ page }) => {
+test('旧监控链接进入实例工作区，切换分区时保留查询参数', async ({ page }) => {
   await login(page)
-  // 布局下监控段仍在 metrics Tab；「当前健康」可能延后渲染，放宽超时
-  await page.goto('/instances/1?tab=metrics')
-  await expect(page.locator('[data-page="instance-console"]')).toBeVisible()
-  await expect(page.getByText('当前健康', { exact: true }).first()).toBeVisible()
+  await page.goto('/instances/1?tab=metrics&keep=1')
+  const workspace = page.locator('[data-page="instance-console"]').getByTestId('monitor-workspace')
+  const checkSection = async (section: string) => {
+    await expect(page).toHaveURL((url) =>
+      url.searchParams.get('tab') === 'monitor' && url.searchParams.get('section') === section &&
+      url.searchParams.get('keep') === '1')
+    await expect(workspace.getByTestId(`monitor-subtab-${section}`)).toHaveAttribute('aria-selected', 'true')
+    await expect(workspace.getByTestId(`monitor-section-${section}`)).toBeVisible()
+  }
+  await checkSection('metrics')
+  await expect(workspace.getByRole('heading', { name: '历史指标' })).toBeVisible()
+  await workspace.getByRole('tab', { name: '服务端状态', exact: true }).click()
+  await checkSection('server')
+  await expect(workspace.getByTestId('monitor-section-metrics')).toBeHidden()
+  await workspace.getByRole('tab', { name: '指标趋势', exact: true }).click()
+  await checkSection('metrics')
+  await expect(workspace.getByTestId('monitor-section-server')).toBeHidden()
   // /super 提供该实例的可组合画布引擎（预设持久化）
   await page.goto('/super')
   await expect(page.getByRole('button', { name: '另存为预设' })).toBeVisible()

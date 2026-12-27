@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, createEvent, fireEvent, render, screen, within } from '@testing-library/react'
 import type { ComponentProps, ReactNode } from 'react'
 import i18n from 'i18next'
 import { initReactI18next, I18nextProvider } from 'react-i18next'
@@ -287,6 +287,100 @@ describe('锚点选区：跨行区间（spec §3.1）', () => {
     fireEvent.click(screen.getByRole('button', { name: '退出区间' }))
     expect(screen.queryByTestId('console-range-filter')).not.toBeInTheDocument()
     expect(renderedSeqs()).toContain(0)
+  })
+})
+
+describe('Alt/Option 矩形选区与复制优先级', () => {
+  it('自动换行矩形选择第二行时，高亮和剪贴板都只覆盖第二行的数字', async () => {
+    const buffer = new ConsoleLineBuffer()
+    buffer.appendChunk('abc012\n', 'stdout')
+    const changed = vi.fn()
+    renderConsole(buffer.snapshot(), { wrap: true, onSelectionChange: changed })
+    const el = output()
+    const body = el.querySelector<HTMLElement>('[data-console-body]')!
+    Object.defineProperty(body, 'offsetHeight', { configurable: true, value: 28 })
+    // 此处模拟浏览器把 abc 和 012 分配给两个 14px 高的显示行。
+    const create = document.createRange.bind(document)
+    const stub = vi.spyOn(document, 'createRange').mockImplementation(() => {
+      const range = create()
+      range.getBoundingClientRect = () => new DOMRect(0, range.startOffset < 3 ? 0 : 14, 8, 14)
+      return range
+    })
+    try {
+      fireEvent.mouseDown(el, { clientX: 2, clientY: 17, button: 0, altKey: true })
+      fireEvent.mouseMove(window, { clientX: 20, clientY: 17 })
+      fireEvent.mouseUp(window)
+      const highlight = el.querySelector<HTMLElement>('[data-console-rectangle-highlight]')!
+      expect(highlight.style.top).toBe('14px')
+      expect(highlight.style.height).toBe('14px')
+      expect(changed).toHaveBeenLastCalledWith('012')
+      fireEvent.keyDown(el, { key: 'c', ctrlKey: true })
+      await vi.waitFor(() => expect(copiedText()).toBe('012'))
+    } finally {
+      stub.mockRestore()
+    }
+  })
+
+  it('带水平滚动、行内边距和补齐的 INFO 列时，选中高亮与复制均为正文前三个字符', async () => {
+    const buffer = new ConsoleLineBuffer()
+    buffer.appendChunk('0123456789\n', 'stdout')
+    buffer.appendChunk('abcdefghij\n', 'stdout')
+    const changed = vi.fn()
+    renderConsole(buffer.snapshot(), { onSelectionChange: changed })
+    const el = output()
+    el.scrollLeft = 24
+    for (const row of el.querySelectorAll<HTMLElement>('[data-console-line-seq]')) {
+      row.style.paddingLeft = '8px'
+      row.style.borderLeftWidth = '2px'
+      row.style.columnGap = '8px'
+      const level = within(row).getByText('INFO')
+      level.style.width = '52px'
+    }
+    // 正文首列左缘：边框 2 + 内边距 8 + 级别列 52 + 间隔 8 - 已滚动 24 = 46。
+    fireEvent.mouseDown(el, { clientX: 50, clientY: yOfRow(0), button: 0, altKey: true })
+    fireEvent.mouseMove(window, { clientX: 67, clientY: yOfRow(1) })
+    fireEvent.mouseUp(window)
+    const highlight = el.querySelector<HTMLElement>('[data-console-rectangle-highlight]')!
+    expect(parseFloat(highlight.style.left)).toBeCloseTo(68)
+    expect(parseFloat(highlight.style.width)).toBeCloseTo(3 * 8.4)
+    expect(changed).toHaveBeenLastCalledWith('012\nabc')
+    fireEvent.keyDown(el, { key: 'c', ctrlKey: true })
+    await vi.waitFor(() => expect(copiedText()).toBe('012\nabc'))
+  })
+
+  it('Alt+拖拽按列逐行复制，并阻止 Ctrl+C 默认行为', async () => {
+    const buffer = new ConsoleLineBuffer()
+    buffer.appendChunk('abcdef\n', 'stdout')
+    buffer.appendChunk('ghijkl\n', 'stdout')
+    buffer.appendChunk('mnopqr\n', 'stdout')
+    renderConsole(buffer.snapshot())
+    const el = output()
+
+    // 字号 14 的估算列宽为 8.4px：从第 1 列拖到第 3 列，覆盖 bcd/hij/nop。
+    fireEvent.mouseDown(el, { clientX: 9, clientY: yOfRow(0), button: 0, altKey: true })
+    fireEvent.mouseMove(window, { clientX: 26, clientY: yOfRow(2) })
+    fireEvent.mouseUp(window)
+
+    expect(el).toHaveAttribute('data-console-rectangle-selection', '0-2:1-3')
+    const copyEvent = createEvent.keyDown(el, { key: 'c', ctrlKey: true })
+    fireEvent(el, copyEvent)
+    expect(copyEvent.defaultPrevented).toBe(true)
+    await vi.waitFor(() => expect(navigator.clipboard.writeText).toHaveBeenCalledWith('bcd\nhij\nnop'))
+  })
+
+  it('输入框内 Ctrl+C 保持浏览器原生复制，不抢走输出区选区复制', () => {
+    const buffer = new ConsoleLineBuffer()
+    buffer.appendChunk('abcdef\n', 'stdout')
+    renderConsole(buffer.snapshot())
+    const el = output()
+    const input = document.createElement('input')
+    el.appendChild(input)
+
+    const copyEvent = createEvent.keyDown(input, { key: 'c', ctrlKey: true })
+    fireEvent(input, copyEvent)
+
+    expect(copyEvent.defaultPrevented).toBe(false)
+    expect(navigator.clipboard.writeText).not.toHaveBeenCalled()
   })
 })
 

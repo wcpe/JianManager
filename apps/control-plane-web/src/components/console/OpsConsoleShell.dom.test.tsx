@@ -1,10 +1,15 @@
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from '@/test/render'
 import { loginMockUser } from '@/test/auth'
 import { useConsoleStore } from '@/stores/console'
 import { useAuthStore } from '@/stores/auth'
 import DashboardPage from '@/pages/DashboardPage'
+
+vi.mock('@/api/sidebarFreeLayout', () => ({
+  useSidebarFreeLayout: () => ({ data: { version: 1, root: [] } }),
+  useSaveSidebarFreeLayout: () => ({ mutateAsync: vi.fn(async (layout: unknown) => layout) }),
+}))
 
 class ResizeObserverStub {
   observe() {}

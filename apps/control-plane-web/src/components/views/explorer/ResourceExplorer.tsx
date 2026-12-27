@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Download, FileQuestion, History, Loader2, Save, X } from 'lucide-react'
+import { ArrowLeft, Download, FileQuestion, History, Loader2, Save, X } from 'lucide-react'
 import { Button } from '@jianmanager/ui/components/button'
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@jianmanager/ui/components/sheet'
 import {
   Dialog,
   DialogContent,
@@ -183,6 +184,10 @@ interface ResourceExplorerProps {
     onOpenChange: (open: boolean) => void
     onRolledBack: () => void
   }) => ReactNode
+  /** 回收站抽屉，由应用侧注入实例级数据与恢复/清理请求。 */
+  renderTrashDrawer?: (args: { open: boolean; onOpenChange: (open: boolean) => void }) => ReactNode
+  /** 独立回收站页面链接。提供后优先使用页面导航，避免把回收站塞进目录抽屉。 */
+  trashHref?: string
   theme: 'light' | 'dark'
   /** 跨文件搜索（透传给内嵌 SearchPanel）。 */
   searchFiles: (
@@ -352,6 +357,8 @@ function BatchOperationNotice({
   )
 }
 
+const DEFAULT_FAVORITE_DIRS = ['config', 'plugins', 'logs']
+
 export default function ResourceExplorer({
   instanceId,
   config,
@@ -366,6 +373,8 @@ export default function ResourceExplorer({
   reportDraft,
   invalidateVersions,
   renderVersionDrawer,
+  renderTrashDrawer,
+  trashHref,
   searchFiles,
   listArchiveEntries,
   readArchiveEntry,
@@ -405,7 +414,38 @@ export default function ResourceExplorer({
   const [fileSort, setFileSort] = useState<FileSortState>(() => loadSortState())
   const [viewMode, setViewMode] = useState<FileViewMode>(() => loadViewMode())
   const explorerRootRef = useRef<HTMLDivElement>(null)
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false)
+  const favoriteStorageKey = `jm-explorer-favorites:${instanceId}`
+  const favoriteSeedKey = `jm-explorer-favorites-seeded:${instanceId}`
+  const [favoriteDirs, setFavoriteDirs] = useState<string[]>(() => {
+    if (typeof window === 'undefined') return DEFAULT_FAVORITE_DIRS
+    try {
+      const raw = window.localStorage.getItem(favoriteStorageKey)
+      const parsed = raw ? JSON.parse(raw) : []
+      const stored = Array.isArray(parsed)
+        ? parsed.filter((path): path is string => typeof path === 'string' && path.length > 0)
+        : []
+      if (stored.length > 0 || window.localStorage.getItem(favoriteSeedKey) === '1') return stored
+      window.localStorage.setItem(favoriteSeedKey, '1')
+      return DEFAULT_FAVORITE_DIRS
+    } catch {
+      return DEFAULT_FAVORITE_DIRS
+    }
+  })
 
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(favoriteStorageKey, JSON.stringify(favoriteDirs))
+      window.localStorage.setItem(favoriteSeedKey, '1')
+    } catch {
+      // 浏览器隐私模式禁用 storage 时仍保留内存收藏。
+    }
+  }, [favoriteDirs, favoriteSeedKey, favoriteStorageKey])
+
+  const toggleFavoriteDir = useCallback((path: string) => {
+    if (!path) return
+    setFavoriteDirs((current) => current.includes(path) ? current.filter((item) => item !== path) : [...current, path])
+  }, [])
 
   // 树刷新信号（增删改后递增以重置树缓存）。
   const [treeRefresh, setTreeRefresh] = useState(0)
@@ -490,6 +530,7 @@ export default function ResourceExplorer({
   >(null)
   const [deleteTargets, setDeleteTargets] = useState<string[] | null>(null)
   const [versionFor, setVersionFor] = useState<string | null>(null)
+  const [trashOpen, setTrashOpen] = useState(false)
 
   // 有序文件名（shift 范围选择 / 全选基于此；与列表展示排序一致）。
   const orderedNames = useMemo(() => sortFiles(files, fileSort).map((f) => f.name), [files, fileSort])
@@ -1154,26 +1195,52 @@ export default function ResourceExplorer({
     reportDraft(instanceId, draftKey, dirty)
   }, [dirty, instanceId, draftKey, reportDraft])
 
+  const renderSidebar = (closeAfterNavigate: boolean) => (
+    <>
+      {config?.sidebarExtra}
+      <div className="min-h-0 flex-1 overflow-auto overscroll-contain p-1">
+        <FileTree
+          instanceId={instanceId}
+          currentDir={currentDir}
+          onSelectDir={(dir) => {
+            navigate(dir)
+            if (closeAfterNavigate) setMobileSidebarOpen(false)
+          }}
+          onDropMove={onDropMove}
+          refreshKey={treeRefresh}
+          fetchEntries={fetchFileList}
+          favorites={favoriteDirs}
+          onToggleFavorite={toggleFavoriteDir}
+        />
+      </div>
+    </>
+  )
+
   return (
     <div
       ref={explorerRootRef}
-      className="flex h-full min-h-[480px] max-h-full overflow-hidden rounded-lg border"
+      className="flex h-full min-h-0 w-full min-w-0 overflow-hidden rounded-lg border"
       data-testid="resource-explorer"
     >
-      {/* 左：收藏/发现（配置模式）+ 目录树（滚动隔离） */}
-      <div className="flex w-56 shrink-0 flex-col overflow-hidden border-r bg-muted/20">
-        {config?.sidebarExtra}
-        <div className="min-h-0 flex-1 overflow-auto overscroll-contain p-1">
-          <FileTree
-            instanceId={instanceId}
-            currentDir={currentDir}
-            onSelectDir={navigate}
-            onDropMove={onDropMove}
-            refreshKey={treeRefresh}
-            fetchEntries={fetchFileList}
-          />
-        </div>
+      {/* 桌面端保留双栏；手机端目录树与收藏/发现收进左侧抽屉。 */}
+      <div className="hidden h-full min-h-0 w-64 shrink-0 flex-col overflow-hidden border-r bg-muted/20 xl:w-72 lg:flex">
+        {renderSidebar(false)}
       </div>
+      <Sheet open={mobileSidebarOpen} onOpenChange={setMobileSidebarOpen}>
+        <SheetContent
+          side="left"
+          className="isolate flex w-[min(88vw,20rem)] flex-col gap-0 border-r bg-background p-0 shadow-2xl sm:max-w-sm lg:hidden"
+          data-testid="resource-mobile-sidebar"
+        >
+          <SheetHeader className="border-b px-4 py-3 text-left">
+            <SheetTitle className="text-base">{t('files.treeLabel')}</SheetTitle>
+            <SheetDescription className="sr-only">{t('files.treeLabel')}</SheetDescription>
+          </SheetHeader>
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-muted/20">
+            {renderSidebar(true)}
+          </div>
+        </SheetContent>
+      </Sheet>
 
       {/* 右：工具栏 + 内容/编辑器 */}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
@@ -1199,6 +1266,9 @@ export default function ResourceExplorer({
           viewMode={viewMode}
           onViewModeChange={changeViewMode}
           leading={toolbarLeading}
+          onOpenSidebar={() => setMobileSidebarOpen(true)}
+          onOpenTrash={renderTrashDrawer ? () => setTrashOpen(true) : undefined}
+          trashHref={trashHref}
           itemCount={dirSummary?.itemCount}
           totalSize={dirSummary?.totalSize}
         />
@@ -1210,7 +1280,13 @@ export default function ResourceExplorer({
               查看器（ArchiveViewer flex-1 / DecompileViewer flex-1）占满右栏，避免树｜列表｜查看器三栏挤。
               打开文本编辑器时与编辑器并排 w-1/2（编辑场景需对照文件列表，保留）。 */}
           {!archiveFor && !decompileFor && (
-            <div className={openFile || blockedPreview ? 'flex w-1/2 min-h-0 flex-col overflow-hidden border-r' : 'flex min-h-0 flex-1 flex-col overflow-hidden'}>
+            <div
+              className={
+                openFile || blockedPreview
+                  ? 'hidden min-h-0 w-full flex-col overflow-hidden border-r lg:flex lg:w-1/2'
+                  : 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden'
+              }
+            >
               {searchOpen ? (
                 <SearchPanel
                   instanceId={instanceId}
@@ -1247,9 +1323,21 @@ export default function ResourceExplorer({
           {/* 编辑器：可走配置面的文件用注入的配置编辑器，其余（日志/jar 等）用默认 CodeEditor */}
           {openFile &&
             (config != null && usesConfigSemantics(openFile.path) ? (
-              <div className="flex w-1/2 min-w-0 flex-col">
-                {/* eslint-disable-next-line react-hooks/refs -- runOrAskDiscard/setConfigDirty 仅在回调内访问 ref，renderEditor 渲染期不读 ref 值 */}
-                {config.renderEditor({
+              <div className="flex min-h-0 min-w-0 flex-1 flex-col lg:w-1/2 lg:flex-none">
+                <div className="flex shrink-0 items-center border-b bg-muted/30 px-2 py-1 lg:hidden">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 gap-1 px-1.5 text-xs"
+                    aria-label={t('files.navBack')}
+                    onClick={() => runOrAskDiscard(() => setOpenFile(null))}
+                  >
+                    <ArrowLeft className="size-3.5" /> {t('files.navBack')}
+                  </Button>
+                </div>
+                <div className="min-h-0 flex-1">
+                  {/* eslint-disable-next-line react-hooks/refs -- runOrAskDiscard/setConfigDirty 仅在回调内访问 ref，renderEditor 渲染期不读 ref 值 */}
+                  {config.renderEditor({
                   instanceId,
                   path: openFile.path,
                   name: openFile.name,
@@ -1258,11 +1346,12 @@ export default function ResourceExplorer({
                   onOpenVersions: () => setVersionFor(openFile.path),
                   onDirtyChange: setConfigDirty,
                   gotoLine: openFile.gotoLine,
-                  gotoNonce: openFile.gotoNonce,
-                })}
+                    gotoNonce: openFile.gotoNonce,
+                  })}
+                </div>
               </div>
             ) : (
-              <div className="flex w-1/2 min-w-0 min-h-0 flex-col overflow-hidden">
+              <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden lg:w-1/2 lg:flex-none">
                 <div className="flex shrink-0 items-center justify-between border-b bg-muted/30 px-2 py-1 text-sm">
                   <span className="truncate font-medium">
                     {openFile.name}
@@ -1285,7 +1374,16 @@ export default function ResourceExplorer({
                       </span>
                     )}
                   </span>
-                  <div className="flex items-center gap-1">
+                  <div className="flex min-w-0 items-center gap-1">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 gap-1 px-1.5 text-xs lg:hidden"
+                      aria-label={t('files.navBack')}
+                      onClick={() => runOrAskDiscard(() => setOpenFile(null))}
+                    >
+                      <ArrowLeft className="size-3.5" /> {t('files.navBack')}
+                    </Button>
                     <EditorShortcutsHelp />
                     {openFileWritable === false && (
                       <Button
@@ -1343,18 +1441,29 @@ export default function ResourceExplorer({
             ))}
 
           {blockedPreview && (
-            <div className="flex w-1/2 min-w-0 flex-col">
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col lg:w-1/2 lg:flex-none">
               <div className="flex items-center justify-between border-b bg-muted/30 px-2 py-1 text-sm">
-                <span className="truncate font-medium">{blockedPreview.name}</span>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="h-7 px-1.5"
-                  title={t('common.close')}
-                  onClick={() => setBlockedPreview(null)}
-                >
-                  <X className="size-3.5" />
-                </Button>
+                <span className="min-w-0 truncate font-medium">{blockedPreview.name}</span>
+                <div className="flex shrink-0 items-center gap-1">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 gap-1 px-1.5 text-xs lg:hidden"
+                    aria-label={t('files.navBack')}
+                    onClick={() => setBlockedPreview(null)}
+                  >
+                    <ArrowLeft className="size-3.5" /> {t('files.navBack')}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 px-1.5"
+                    title={t('common.close')}
+                    onClick={() => setBlockedPreview(null)}
+                  >
+                    <X className="size-3.5" />
+                  </Button>
+                </div>
               </div>
               <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
                 <FileQuestion className="size-8 text-muted-foreground" />
@@ -1495,6 +1604,7 @@ export default function ResourceExplorer({
           },
         })
 )}
+      {renderTrashDrawer?.({ open: trashOpen, onOpenChange: setTrashOpen })}
 </div>
 )
 }

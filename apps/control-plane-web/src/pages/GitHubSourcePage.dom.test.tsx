@@ -10,6 +10,11 @@ import { flushAuthDynamicImports } from '@/stores/auth'
 import { loginMockUser } from '@/test/auth'
 import { renderWithProviders } from '@/test/render'
 
+vi.mock('@/api/sidebarFreeLayout', () => ({
+  useSidebarFreeLayout: () => ({ data: { version: 1, root: [] } }),
+  useSaveSidebarFreeLayout: () => ({ mutateAsync: vi.fn(async (layout: unknown) => layout) }),
+}))
+
 const route = '/gitops/source'
 const binding = {
   revision: 3, owner: 'team', repo: 'game-config', branch: 'release/main', enabled: true,

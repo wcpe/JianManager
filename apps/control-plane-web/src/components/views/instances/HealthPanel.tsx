@@ -30,9 +30,11 @@ export interface HealthPanelProps {
   probePort?: number
   /** 探针/直探连接态：available=本次取回成功、connected=探针在位。 */
   serverState?: { available?: boolean; connected?: boolean }
+  /** 实时指标中的探针可用位。server-state 旧通道不可用时仍可证明探针在线。 */
+  probeAvailable?: boolean
 }
 
-export function HealthPanel({ status, serverPort, queryPort, probePort, serverState }: HealthPanelProps) {
+export function HealthPanel({ status, serverPort, queryPort, probePort, serverState, probeAvailable }: HealthPanelProps) {
   const { t } = useTranslation()
   const running = status === 'RUNNING'
 
@@ -41,7 +43,7 @@ export function HealthPanel({ status, serverPort, queryPort, probePort, serverSt
     ? 'unknown'
     : !running
       ? 'unreachable'
-      : serverState?.available
+      : probeAvailable || serverState?.available
         ? 'reachable'
         : serverState?.connected
           ? 'timeout'
@@ -62,12 +64,12 @@ export function HealthPanel({ status, serverPort, queryPort, probePort, serverSt
   return (
     <Panel title={t('health.title')} data-testid="health-panel">
       <div className="space-y-2 p-2 text-xs">
-        <div className="flex flex-wrap items-center gap-3">
-          <span className={cn('inline-flex items-center gap-1.5 rounded-md border px-2 py-1', tone[reachability])} data-health-state={reachability}>
+        <div className="flex min-w-0 flex-wrap items-center gap-3">
+          <span className={cn('inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2 py-1', tone[reachability])} data-health-state={reachability}>
             <Radio className="size-3.5" />
             {t(`health.state.${reachability}`)}
           </span>
-          <span className="text-muted-foreground">{t('health.probeHint')}</span>
+          <span className="min-w-0 text-muted-foreground">{t('health.probeHint')}</span>
         </div>
 
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">

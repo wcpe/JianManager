@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react'
+import { type ComponentProps, useContext, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { cn } from '@jianmanager/ui'
 import { NativeSelect } from '@jianmanager/ui/components/native-select'
 
 import { buildJvmCommand, parseJvmCommand, splitMemSpec, joinMemSpec, type JvmCommandParts } from './jvm-command'
+import { LaunchWriteContext } from './launch-write-context'
 
 /**
  * JVM 启动命令结构化编辑器（纯受控视图）：把单行 java 命令拆成
@@ -16,6 +17,12 @@ import { buildJvmCommand, parseJvmCommand, splitMemSpec, joinMemSpec, type JvmCo
  */
 
 const MEM_UNITS = ['K', 'M', 'G'] as const
+
+/** Radix 菜单在门户中渲染。显式禁用触发器，权限变化时只重建下拉框，收起已展开的菜单。 */
+function LaunchSelect(props: ComponentProps<typeof NativeSelect>) {
+  const canWrite = useContext(LaunchWriteContext)
+  return <NativeSelect {...props} key={canWrite ? 'edit' : 'readonly'} disabled={!canWrite} />
+}
 
 function MemInput({
   label,
@@ -41,7 +48,7 @@ function MemInput({
         title={hint}
         onChange={(e) => onChange(joinMemSpec(e.target.value, unit || 'G'))}
       />
-      <NativeSelect
+      <LaunchSelect
         className="h-7 w-[4.2rem] px-1.5 text-xs"
         value={unit || 'G'}
         onChange={(e) => onChange(joinMemSpec(amount, (e.target as HTMLSelectElement).value))}
@@ -50,7 +57,7 @@ function MemInput({
         {MEM_UNITS.map((u) => (
           <option key={u} value={u}>{u}</option>
         ))}
-      </NativeSelect>
+      </LaunchSelect>
     </label>
   )
 }
@@ -82,7 +89,7 @@ export function JvmLaunchFields({ command, onChange }: { command: string; onChan
   }
 
   return (
-    <div className="space-y-1.5 rounded-md border bg-muted/30 p-2" data-testid="jvm-launch-fields">
+    <div className="space-y-2 rounded-lg border border-border/60 bg-muted/20 p-2.5" data-testid="jvm-launch-fields">
       {/* 内存 + GC 一行：占比语义最强的三个字段聚首。 */}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
         <MemInput
@@ -99,7 +106,7 @@ export function JvmLaunchFields({ command, onChange }: { command: string; onChan
         />
         <label className="flex min-w-0 items-center gap-1.5">
           <span className="shrink-0 text-muted-foreground" title={t('binary.jvmGcHint')}>{t('binary.jvmGc')}</span>
-          <NativeSelect
+          <LaunchSelect
             className="h-7 w-[7.5rem] px-1.5 text-xs"
             value={parts.gc}
             onChange={(e) => update({ gc: (e.target as HTMLSelectElement).value })}
@@ -109,7 +116,7 @@ export function JvmLaunchFields({ command, onChange }: { command: string; onChan
             {['G1GC', 'ZGC', 'ShenandoahGC', 'ParallelGC', 'SerialGC'].map((gc) => (
               <option key={gc} value={gc}>{gc}</option>
             ))}
-          </NativeSelect>
+          </LaunchSelect>
         </label>
       </div>
       {/* jar + 程序参数一行。 */}

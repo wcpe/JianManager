@@ -9,23 +9,8 @@ import { crosshairPrimaryValue, nextPinnedTs } from '../lib/chart-drilldown'
 
 const CHART_COLORS = ['var(--chart-1)', 'var(--chart-2)', 'var(--chart-3)', 'var(--chart-4)', 'var(--chart-5)']
 
-/** 
- * 容器宽度变化的防抖时长（阶段 6 补丁）。
- *
- * 侧栏开合、面板折叠、窗口拖拽都会让容器宽度**逐帧**变化，ResizeObserver 因此每帧回调。
- * 而 recharts 重绘极贵——实测展开一次侧栏，图表侧产生 240 次 `<g>` 子节点替换 +
- * 48 次 `<line>` 宽度改写，正好铺满 320ms 过渡期，把主线程占满、动画帧插不进来。
- *
- * 【为什么取 2000ms 而不是刚够盖住动画】取值必须大于侧栏折叠动画（320ms），否则防抖到期时
- * 动画仍在进行，那次重绘会直接砸在动画中间（实测 120ms 时展开期间只剩 4 帧、最大帧间隔
- * 433ms）。但仅取 400ms 仍然不够：React Profiler 埋点显示，点击侧栏后内容区累计阻塞
- * 538.8ms、最大单项 229ms，且**从点击后 812ms 才开始**——正好落在防抖到期处。
- * 也就是说"图表适应新宽度"这件事本身要花几百毫秒，只要它还挨着操作时段，用户就会感到卡。
- * 取 2000ms 把它推到操作结束之后：用户点完侧栏、视线移开，图表才安静地重排一次。
- * 代价是图表宽度延迟约 2 秒跟随——对趋势图这种"看形状不看精确宽度"的内容肉眼无感，
- * 这也是与用户确认后接受的取舍。
- */
-const CHART_RESIZE_DEBOUNCE_MS = 2000
+/** 容器连续变化时短暂防抖，避免侧栏动画逐帧重绘，同时不让图表停顿数秒。 */
+const CHART_RESIZE_DEBOUNCE_MS = 160
 
 /** 据跨度选 X 轴时间格式：≤24h 显示时:分，更长显示月-日（与 TimeSeriesChart 一致）。 */
 function makeTickFormatter(spanMs: number): (ts: string) => string {
@@ -147,6 +132,8 @@ export function MonitorChart({
   const [width, setWidth] = useState(0)
   const observerRef = useRef<ResizeObserver | null>(null)
   const debounceRef = useRef<number | undefined>(undefined)
+  const lastWidthRef = useRef(0)
+  const hasMeasuredRef = useRef(false)
   const containerRef = useCallback((el: HTMLDivElement | null) => {
     observerRef.current?.disconnect()
     window.clearTimeout(debounceRef.current)
@@ -154,23 +141,39 @@ export function MonitorChart({
       observerRef.current = null
       return
     }
+    const commit = (next: number) => {
+      if (next <= 0 || next === lastWidthRef.current) return
+      lastWidthRef.current = next
+      startTransition(() => setWidth(next))
+    }
     const observer = new ResizeObserver((entries) => {
       const next = Math.floor(entries[0]?.contentRect.width ?? 0)
+      if (!hasMeasuredRef.current) {
+        hasMeasuredRef.current = true
+        commit(next)
+        return
+      }
       window.clearTimeout(debounceRef.current)
-      debounceRef.current = window.setTimeout(() => {
-        // startTransition：把这次重绘降级为可中断的低优先级更新，
-        // 让浏览器优先绘制正在进行的 CSS 动画帧（见 CHART_RESIZE_DEBOUNCE_MS 的说明）。
-        startTransition(() => setWidth(next))
-      }, CHART_RESIZE_DEBOUNCE_MS)
+      debounceRef.current = window.setTimeout(() => commit(next), CHART_RESIZE_DEBOUNCE_MS)
     })
     observer.observe(el)
     observerRef.current = observer
   }, [])
 
+  useEffect(() => () => {
+    observerRef.current?.disconnect()
+    window.clearTimeout(debounceRef.current)
+  }, [])
+
   const hasData = rows.some((row) => series.some((s) => row[s.key] != null))
   if (!hasData) {
     return (
-      <div className="flex items-center justify-center text-xs text-muted-foreground" style={{ height }}>
+      <div
+        role="img"
+        aria-label={chartAccessibleName(series, ariaLabel, emptyHint)}
+        className="flex items-center justify-center text-xs text-muted-foreground"
+        style={{ height }}
+      >
         {emptyHint ?? t('common.noData')}
       </div>
     )

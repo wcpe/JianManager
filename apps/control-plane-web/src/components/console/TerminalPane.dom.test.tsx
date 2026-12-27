@@ -2,6 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
+import { useEffect, useState } from 'react'
+import { type QueryClient, useQueryClient } from '@tanstack/react-query'
+import { flushAuthDynamicImports } from '@/stores/auth'
+import { usePermissionsStore } from '@/stores/permissions'
 
 vi.mock('sonner', () => ({
   toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() },
@@ -23,6 +27,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  try { localStorage.removeItem('jm.console.toolbarLayout') } catch { /* ignore */ }
   vi.unstubAllGlobals()
 })
 
@@ -60,10 +65,11 @@ describe('TerminalPane（mock 假后端）', () => {
     fireEvent.keyDown(container.firstElementChild!, { key: 'F11', bubbles: true })
 
     const immersive = await screen.findByLabelText('专注终端工作台')
-    expect(immersive).toHaveClass('bg-[#0f1115]')
+    expect(immersive).toHaveAttribute('data-terminal-theme', 'midnight')
+    expect(immersive).toHaveStyle({ '--terminal-bg': '#000000' })
     expect(within(immersive).getByRole('textbox', { name: '控制台命令输入' })).toHaveClass(
-      'bg-[#101419]',
-      'text-slate-100',
+      'bg-[var(--terminal-input)]',
+      'text-[var(--terminal-fg-strong)]',
     )
   })
 
@@ -121,6 +127,122 @@ describe('TerminalPane（mock 假后端）', () => {
     expect(screen.getByRole('button', { name: '启动实例' })).toBeEnabled()
   })
 
+  async function openStartDialog() {
+    let cache!: QueryClient
+    function Panel() {
+      const client = useQueryClient()
+      useEffect(() => { cache = client }, [client])
+      return <TerminalPane instanceId={2} hideHeader />
+    }
+    renderWithProviders(<Panel />)
+    const start = await screen.findByTestId('instance-operate-start-from-terminal')
+    fireEvent.click(start)
+    const dialog = await screen.findByRole('dialog')
+    const confirm = within(dialog).getByRole('button', { name: '启动' })
+    return { cache, start, confirm }
+  }
+
+  it('终端启动确认与克隆状态更新在同一轮执行时，不发起启动请求', async () => {
+    loginMockUser()
+    const { cache, confirm } = await openStartDialog()
+    const before = cache.getMutationCache().getAll().length
+    act(() => {
+      cache.setQueryData(['instances', 2], (previous: object | undefined) => ({
+        ...previous, statusReason: '克隆中：正在复制',
+      }))
+      expect(confirm).toBeInTheDocument()
+      fireEvent.click(confirm)
+    })
+    expect(cache.getMutationCache().getAll()).toHaveLength(before)
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+
+  it.each([
+    ['搭建中', { statusReason: '搭建中：正在准备' }],
+    ['导入中', { statusReason: '导入中：正在搬迁' }],
+    ['克隆中', { statusReason: '克隆中：正在复制' }],
+    ['等待复核', { lifecycle: { pendingReason: '等待进程核对' } }],
+    ['旧版待确认提示', { statusReason: '操作结果待确认，等待状态收敛' }],
+    ['已有请求', { lifecycle: { inFlight: true } }],
+    ['工作节点离线', { lifecycle: { workerOffline: true } }],
+    ['节点列表显示离线', { nodeId: 2, lifecycle: { business: 'unknown' } }],
+  ] as const)('终端启动时遇到%s，入口禁用且已打开的确认框失效', async (_, change) => {
+    loginMockUser()
+    const submit = vi.fn()
+    server.use(http.post('*/api/v1/instances/2/start', () => {
+      submit()
+      return HttpResponse.json({ taskId: 'sample' }, { status: 202 })
+    }))
+    const { cache, start } = await openStartDialog()
+    act(() => {
+      cache.setQueryData(['nodes'], [{ id: 1, status: 1 }, { id: 2, status: 0 }])
+      cache.setQueryData(['instances', 2], (previous: object | undefined) => ({ ...previous, ...change }))
+    })
+    await waitFor(() => expect(start).toBeDisabled())
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    fireEvent.click(start)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(submit).not.toHaveBeenCalled()
+  })
+
+  it('仅有终端访问权限不能启动，移除操作权限也会取消待确认的启动', async () => {
+    loginMockUser()
+    await flushAuthDynamicImports()
+    renderWithProviders(<TerminalPane instanceId={2} hideHeader />)
+    const start = await screen.findByTestId('instance-operate-start-from-terminal')
+    fireEvent.click(start)
+    expect(await screen.findByRole('dialog')).toBeVisible()
+    act(() => usePermissionsStore.setState({
+      loaded: true, isPlatformAdmin: false, roleKey: 'member', nodes: new Set(['instance.read', 'terminal.access']),
+    }))
+    expect(start).toBeDisabled()
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+
+  it('切换实例时原来的启动确认不会转给新实例', async () => {
+    loginMockUser()
+    function Switcher() {
+      const [id, setId] = useState(2)
+      return (
+        <>
+          <button data-testid="change-instance" onClick={() => setId(3)}>切换实例</button>
+          <TerminalPane instanceId={id} hideHeader />
+        </>
+      )
+    }
+    renderWithProviders(<Switcher />)
+    fireEvent.click(await screen.findByTestId('instance-operate-start-from-terminal'))
+    expect(await screen.findByRole('dialog')).toBeVisible()
+    fireEvent.click(screen.getByTestId('change-instance'))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+
+  it('停机实例点击「启动实例」先弹二次确认，确认后才 POST 启动请求', async () => {
+    const user = userEvent.setup()
+    loginMockUser()
+    const startRequests: string[] = []
+    server.use(
+      http.get('*/api/v1/logs/federation', () => HttpResponse.json({ sourceTag: 'federated', items: [], coverage: { complete: true, targets: [] } })),
+      http.post('*/api/v1/instances/2/start', ({ request }) => {
+        startRequests.push(new URL(request.url).pathname)
+        return HttpResponse.json({ taskId: 'task-start-2' }, { status: 202 })
+      }),
+    )
+    renderWithProviders(<TerminalPane instanceId={2} hideHeader />)
+
+    const startButton = await screen.findByRole('button', { name: '启动实例' })
+    expect(startButton).toBeEnabled()
+    await user.click(startButton)
+
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('启动实例「lobby-proxy」？')).toBeInTheDocument()
+    expect(within(dialog).getByText('启动会占用该实例配置的 CPU/内存，并立即对玩家开放连接。')).toBeInTheDocument()
+    expect(startRequests).toEqual([])
+
+    await user.click(within(dialog).getByRole('button', { name: '启动' }))
+    await waitFor(() => expect(startRequests).toEqual(['/api/v1/instances/2/start']))
+  })
+
   it('运行中实例：挂载控制台（不显示停机占位）', async () => {
     loginMockUser()
     renderWithProviders(<TerminalPane instanceId={1} hideHeader />)
@@ -135,18 +257,24 @@ describe('TerminalPane（mock 假后端）', () => {
     // 挂载成功的证据即上面的 findOutput()（DOM 输出区已就位）。
   })
 
-  it('运行中实例：显示读写徽标、重连和字号工具', async () => {
+  it('运行中实例：不显示读写徽标，重连为纯图标按钮；字号可在工具侧栏「排版」调整', async () => {
     const user = userEvent.setup()
     loginMockUser()
     renderWithProviders(<TerminalPane instanceId={1} hideHeader />)
 
     // 字号落在输出区的行内 style 上（DOM 输出区的字号是纯 CSS，不再是 xterm option）。
     expect(await findOutput()).toHaveStyle({ fontSize: '14px' })
-    expect(screen.getByText('可写')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '重新连接' })).toBeInTheDocument()
+    expect(screen.queryByText('可写')).not.toBeInTheDocument()
+    const reconnect = screen.getByRole('button', { name: '重新连接' })
+    expect(reconnect).toBeInTheDocument()
+    expect(reconnect).not.toHaveTextContent('重新连接')
+    expect(reconnect.querySelector('svg')).not.toBeNull()
 
-    await user.click(await screen.findByRole('button', { name: '放大字号' }))
-    expect(await screen.findByText('15px')).toBeInTheDocument()
+    // 打开工具侧栏，切到「排版」页签，用滑块调整字号。
+    await user.click(screen.getByRole('button', { name: '终端工具' }))
+    await user.click(await screen.findByRole('tab', { name: /排版/ }))
+    fireEvent.change(screen.getByTestId('console-tool-font-size'), { target: { value: '15' } })
+    expect((await screen.findAllByText('15px')).length).toBeGreaterThan(0)
     expect(await findOutput()).toHaveStyle({ fontSize: '15px' })
   })
 

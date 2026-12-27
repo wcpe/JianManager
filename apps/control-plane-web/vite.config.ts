@@ -169,7 +169,10 @@ export default defineConfig(({ mode }) => {
           environmentOptions: { jsdom: { pretendToBeVisual: true } },
           include: ['src/**/*.dom.test.tsx'],
           setupFiles: ['./src/test/setup.ts'],
-          testTimeout: 10_000,
+          // 页面级 jsdom 用例会同时驱动真实动画、MSW 请求和虚拟列表。并发 worker
+          // 的冷启动下单例用例偶尔超过 10s，但仍在正常收敛。30s 给它留出余量，
+          // 真正的未结束用例仍会被 timeout 命令/CI 外层门禁捕获。
+          testTimeout: 30_000,
           // DOM 项目里有若干**真实计时**的用例（WS 重连、热缓存 LRU、页签 keep-alive），
           // 单个用例本身就要跑 5 秒以上。开到 4 并发时，在负载较高的机器上会因 CPU 饥饿
           // 让 React 状态更新来不及在 waitFor 默认窗口内落地，表现为「每轮换一批用例失败、

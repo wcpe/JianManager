@@ -98,7 +98,7 @@ func (s *AgentTransferTicketService) Issue(p *AgentPrincipal, instanceID uint, d
 	if path == "" {
 		return "", time.Time{}, fmt.Errorf("path 不能为空")
 	}
-	if err := validatePath(path); err != nil {
+	if err := ValidateNonRootInstancePath(path); err != nil {
 		return "", time.Time{}, err
 	}
 	if _, _, err := s.agent.AuthorizeInstanceAction(p, AgentActionFileIssueTransferTicket, instanceID); err != nil {

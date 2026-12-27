@@ -401,10 +401,10 @@ export default function MonitoringPage(props: MonitoringPageProps) {
         title={t('monitor.title')}
         description={t('monitor.subtitle')}
         actions={
-          <>
-            <ResolutionPicker value={resolution} onChange={onResolutionChange} />
-            <RangePicker value={range} onChange={onRangeChange} />
-          </>
+          <div className="flex max-w-full flex-wrap justify-end gap-2">
+            <ResolutionPicker value={resolution} onChange={onResolutionChange} className="max-w-full" />
+            <RangePicker value={range} onChange={onRangeChange} className="max-w-full" />
+          </div>
         }
       />
 

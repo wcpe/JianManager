@@ -33,13 +33,12 @@ describe('FavoritesBar 已发现配置面板（mock 假后端）', () => {
     loginMockUser() // /configs/discover 经 requireAuth，需有效 session
   })
 
-  it('渲染种子：discover 列出工作目录配置文件（server.properties + paper-global.yml）', async () => {
+  it('发现列表计数覆盖根目录、服务端子目录和插件目录', async () => {
     renderBar()
-    // 两份种子配置文件按 basename 呈现（discover 返回 2 条，标题计数也是 2）。
     expect(await screen.findByText('server.properties')).toBeInTheDocument()
     expect(screen.getByText('paper-global.yml')).toBeInTheDocument()
-    // 已发现配置 section header 带发现计数「(2)」（收藏 header 为「(0)」，故 (2) 唯一）。
-    expect(screen.getByText(/\(2\)/)).toBeInTheDocument()
+    expect(screen.getByTitle('plugins/WorldEdit/config.yml')).toBeInTheDocument()
+    expect(screen.getByText(/\(3\)/)).toBeInTheDocument()
   })
 
   it('交互：点选已发现文件 → onOpen 收到完整相对路径（非 basename）', async () => {
@@ -76,5 +75,26 @@ describe('FavoritesBar 已发现配置面板（mock 假后端）', () => {
     mockInject('get', '/instances/:id/configs/discover', { kind: 'status', status: 500 })
     renderBar()
     expect(await screen.findByText('发现配置失败')).toBeInTheDocument()
+  })
+
+  it('大量已发现配置只渲染首屏窗口，点击显示更多后继续追加', async () => {
+    const files = Array.from({ length: 500 }, (_, i) => ({
+      path: `plugins/p${String(i).padStart(3, '0')}/config.yml`,
+      format: 'yaml',
+      supported: true,
+    }))
+    mockInject('get', '/instances/:id/configs/discover', {
+      kind: 'status',
+      status: 200,
+      body: { files, truncated: false },
+    })
+    renderBar()
+    await screen.findByText(/\(500\)/)
+    // 首屏最多渲染一个分页窗口（含目录标题行），不会把 500 条全部挂载。
+    expect(screen.getAllByRole('button', { name: '收藏' }).length).toBeLessThanOrEqual(80)
+    const more = screen.getByTestId('config-discover-show-more')
+    const before = screen.getAllByRole('button', { name: '收藏' }).length
+    await userEvent.setup().click(more)
+    expect(screen.getAllByRole('button', { name: '收藏' }).length).toBeGreaterThan(before)
   })
 })

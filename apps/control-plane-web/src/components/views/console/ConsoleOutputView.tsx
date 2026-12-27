@@ -18,11 +18,23 @@ import { Button } from '@jianmanager/ui/components/button'
 import { copyToClipboard } from '@/lib/shared/clipboard'
 import { parseAnsi } from '@/lib/console/console-ansi'
 import type { AnsiSegment } from '@/lib/console/console-ansi'
+import type { ClassAbbreviation } from '@/lib/console/console-class-abbrev'
 import type { LogLine } from '@/lib/console/console-log-line'
 import { CONSOLE_CELL_BODY, CONSOLE_CELL_LEVEL, CONSOLE_CELL_SOURCE, CONSOLE_CELL_TS, isSameMatch, matchesForCell } from '@/lib/console/console-search'
 import type { ConsoleSearchMatch } from '@/lib/console/console-search'
-import { edgeScrollStep, isLineSelected, linesInRange, selectionText, seqRangeBounds, useEdgeAutoScroll, useSeqSelection } from '@/lib/console/console-selection'
-import type { SeqRange } from '@/lib/console/console-selection'
+import {
+  columnRangeBounds,
+  edgeScrollStep,
+  isLineSelected,
+  linesInRange,
+  rectangularSelectionText,
+  selectionText,
+  seqRangeBounds,
+  useEdgeAutoScroll,
+  useSeqSelection,
+  wrappedRowSlice,
+} from '@/lib/console/console-selection'
+import type { ConsoleColumnGrid, RectangularSelection, SeqRange } from '@/lib/console/console-selection'
 import { buildStackBlocks, stackBlockText, visibleConsoleRows } from '@/lib/console/console-stack-block'
 import type { StackBlock } from '@/lib/console/console-stack-block'
 import { estimateRowLines } from '@/lib/console/console-wrap'
@@ -59,6 +71,129 @@ const STACK_DECOR_PX = 76
 /** 判定「已在底部」的容差：滚动条像素级抖动不该反复切换跟随态。 */
 const BOTTOM_EPSILON = 8
 
+/** 拖动起点建立列网格。行滚出视口后仍可按同一列宽从日志缓冲区复制。 */
+function consoleGrid(el: HTMLElement, seq: number, fontSize: number): ConsoleColumnGrid {
+  const row = el.querySelector<HTMLElement>(`[data-console-line-seq="${seq}"]`)
+  const style = getComputedStyle(row ?? el)
+  const level = el.querySelector<HTMLElement>('[data-console-level]')
+  const levelStyle = level && getComputedStyle(level)
+  const gap = parseFloat(style.columnGap) || 0
+  const padding = parseFloat(style.paddingLeft) || 0
+  const ctx = typeof CanvasRenderingContext2D !== 'undefined' ? document.createElement('canvas').getContext('2d') : null
+  if (ctx) ctx.font = `${fontSize}px ${style.fontFamily || 'monospace'}`
+  const charWidth = ctx?.measureText('0').width || fontSize * 0.6
+  const wideWidth = ctx?.measureText('中').width || 2 * charWidth
+  const levelWidth = levelStyle ? parseFloat(levelStyle.width) || 0 : 0
+  const levelFont = levelStyle ? parseFloat(levelStyle.fontSize) : 0
+  const body = row?.querySelector<HTMLElement>('[data-console-body]')
+  const bodyStart = body && row && row.offsetWidth
+    ? body.getBoundingClientRect().left - row.getBoundingClientRect().left - row.clientLeft + (parseFloat(getComputedStyle(body).paddingLeft) || 0)
+    : padding + (levelWidth ? levelWidth + gap : 0)
+  const toggle = el.querySelector<HTMLElement>('[data-console-stack-toggle]')
+  return {
+    charWidth, wideWidth, levelWidth, gap, padding,
+    border: parseFloat(style.borderLeftWidth) || 0,
+    // 让起始行的正文恰好落在网格边界上，前缀中也可以单独框选时间或级别。
+    offset: bodyStart % charWidth,
+    levelCharWidth: levelFont ? charWidth * levelFont / fontSize : charWidth,
+    stackToggleWidth: toggle?.getBoundingClientRect().width,
+    measure: ctx ? (text) => ctx.measureText(text).width : undefined,
+  }
+}
+
+function consoleColumnAtClientX(clientX: number, el: HTMLElement, grid: ConsoleColumnGrid): number {
+  const x = clientX - el.getBoundingClientRect().left + el.scrollLeft - (grid.border ?? 0) - grid.offset
+  return Math.max(0, Math.floor(x / grid.charWidth))
+}
+
+type RectangleDrag = {
+  mode: 'rectangle'
+  grid: ConsoleColumnGrid
+  anchorSeq: number
+  anchorColumn: number
+  clientX: number
+  clientY: number
+  wrap?: RectangularSelection['wrap']
+  lastSeq?: number
+}
+
+/** 浏览器决定在哪个单词或字形处折行。只在拖选跨入换行正文时二分查找断点，不逐字符读布局。 */
+function bodyRowEnds(body: HTMLElement, lineHeight: number): number[] {
+  const ends: number[] = []
+  if (body.offsetHeight <= lineHeight) return ends
+  const top = body.getBoundingClientRect().top
+  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT)
+  const range = document.createRange()
+  let offset = 0
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const text = node as Text
+    const rowAt = (index: number) => {
+      range.setStart(text, index)
+      range.setEnd(text, index + 1)
+      const box = range.getBoundingClientRect()
+      return Math.max(0, Math.floor((box.top + box.height / 2 - top) / lineHeight))
+    }
+    for (let start = 0; start < text.length;) {
+      const row = rowAt(start)
+      let lo = start + 1
+      let hi = text.length
+      if (rowAt(hi - 1) === row) lo = hi
+      while (lo < hi) {
+        const mid = Math.floor((lo + hi) / 2)
+        if (rowAt(mid) === row) lo = mid + 1
+        else hi = mid
+      }
+      ends[row] = offset + lo
+      start = lo
+    }
+    offset += text.length
+  }
+  return ends
+}
+
+/** 记录经过的虚拟行，横向移动与滚动扩选共用同一套端点换算。 */
+function rectangleAt(el: HTMLElement, seq: number, drag: RectangleDrag) {
+  const { grid, anchorSeq, anchorColumn, clientX, clientY } = drag
+  if (drag.wrap) {
+    const { lineHeight, ends } = drag.wrap
+    let next: Map<number, readonly number[]> | undefined
+    if (seq !== drag.lastSeq) {
+      const bounds = seqRangeBounds({ anchor: drag.lastSeq ?? anchorSeq, head: seq })
+      for (const row of el.querySelectorAll<HTMLElement>('[data-console-line-seq]')) {
+        const id = Number(row.dataset.consoleLineSeq)
+        if (id < bounds.start || id > bounds.end || ends.has(id)) continue
+        const body = row.querySelector<HTMLElement>('[data-console-body]')
+        if (!body) continue
+        const breaks = bodyRowEnds(body, lineHeight)
+        if (breaks.length < 2) continue
+        next ??= new Map(ends)
+        next.set(id, breaks)
+      }
+    }
+    const measured = next ?? ends
+    const breaks = measured.get(seq)
+    const row = breaks && el.querySelector<HTMLElement>(`[data-console-line-seq="${seq}"]`)
+    const headRow = breaks && row
+      ? Math.max(0, Math.min(breaks.length - 1, Math.floor((clientY - row.getBoundingClientRect().top) / lineHeight)))
+      : 0
+    const anchorRow = drag.lastSeq === undefined ? headRow : drag.wrap.anchorRow
+    drag.wrap = { ends: measured, lineHeight, anchorRow, headRow }
+    drag.lastSeq = seq
+  }
+  return {
+    grid, anchorSeq, anchorColumn, headSeq: seq,
+    headColumn: consoleColumnAtClientX(clientX, el, grid),
+    wrap: drag.wrap,
+  }
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  const element = target as HTMLElement | null
+  if (!element) return false
+  const tag = element.tagName?.toLowerCase()
+  return tag === 'input' || tag === 'textarea' || tag === 'select' || element.isContentEditable
+}
+
 function consoleRowHeight(fontSize: number): number {
   return Math.round(fontSize * ROW_HEIGHT_RATIO)
 }
@@ -79,6 +214,8 @@ export interface ConsoleOutputViewProps {
   /** 因环形缓冲溢出被丢弃的行数；>0 时顶部挂「更早日志需回溯」锚点（据此加载）。 */
   droppedCount: number
   fontSize: number
+  /** ANSI 16 色调色板（由当前终端主题注入；缺省沿用旧 xterm 默认色板）。 */
+  ansiPalette?: readonly string[]
   /** 搜索命中（全量）；为空即不高亮。 */
   matches?: readonly ConsoleSearchMatch[]
   /** 当前命中项，用于区分「当前」与「其余」高亮，并驱动滚动定位。 */
@@ -139,6 +276,8 @@ export interface ConsoleHistoryBanner {
   loading: boolean
   /** 已到数据库最早一条：横幅必须明示「已是最早」，不得静默停住。 */
   exhausted: boolean
+  /** 服务端未到最早但暂未给游标：可继续向上/点此重试。 */
+  retryRequired?: boolean
   /** 已从数据库回溯的行数。 */
   rowCount: number
   /** 
@@ -163,10 +302,10 @@ const EARLIER_TRIGGER_PX = 240
 
 /** 级别对应的文字色。ERROR/WARN 用 status token，DEBUG/TRACE 压暗，INFO 保持默认。 */
 const LEVEL_CLASS: Record<string, string> = {
-  ERROR: 'text-red-400',
-  WARN: 'text-amber-400',
-  DEBUG: 'text-gray-500',
-  TRACE: 'text-gray-500',
+  ERROR: 'text-[var(--terminal-error)]',
+  WARN: 'text-[var(--terminal-warning)]',
+  DEBUG: 'text-[var(--terminal-subtle)]',
+  TRACE: 'text-[var(--terminal-subtle)]',
 }
 
 /** 把一列纯文本按命中区间切成 `<mark>` 与普通文本。data 属性沿用旧搜索的契约。 */
@@ -187,7 +326,7 @@ function renderCellText(
         data-terminal-search-match="true"
         data-terminal-search-current={current ? 'true' : undefined}
         className={cn(
-          'rounded px-0.5 text-black',
+          'rounded text-black',
           current ? 'bg-amber-300 ring-1 ring-amber-100' : 'bg-yellow-300/60',
         )}
       >
@@ -223,8 +362,11 @@ function renderBody(
   segments: readonly AnsiSegment[],
   cellMatches: readonly ConsoleSearchMatch[],
   currentMatch: ConsoleSearchMatch | undefined,
+  abbreviations?: readonly ClassAbbreviation[],
 ): ReactNode {
-  if (cellMatches.length === 0) {
+  const noMatches = cellMatches.length === 0
+  const noAbbrev = !abbreviations || abbreviations.length === 0
+  if (noMatches && noAbbrev) {
     return segments.map((segment, index) => styledSpan(String(index), segment, segment.text))
   }
 
@@ -240,6 +382,10 @@ function renderBody(
       if (match.start > segStart && match.start < segEnd) cuts.add(match.start)
       if (match.end > segStart && match.end < segEnd) cuts.add(match.end)
     }
+    for (const abbrev of abbreviations ?? []) {
+      if (abbrev.start > segStart && abbrev.start < segEnd) cuts.add(abbrev.start)
+      if (abbrev.end > segStart && abbrev.end < segEnd) cuts.add(abbrev.end)
+    }
     const points = [...cuts].sort((a, b) => a - b)
 
     // 相邻切点成对遍历：`cuts` 恒含 segStart/segEnd，排序后首点即 segStart，
@@ -247,21 +393,34 @@ function renderBody(
     let from = points[0] ?? segStart
     for (const to of points.slice(1)) {
       const hit = cellMatches.find((match) => match.start <= from && match.end >= to)
+      const abbrev = abbreviations?.find((item) => item.start <= from && item.end >= to)
       const text = segment.text.slice(from - segStart, to - segStart)
-      const content = hit ? (
-        <mark
-          data-terminal-search-match="true"
-          data-terminal-search-current={isSameMatch(hit, currentMatch) ? 'true' : undefined}
-          className={cn(
-            'rounded px-0.5 text-black',
-            isSameMatch(hit, currentMatch) ? 'bg-amber-300 ring-1 ring-amber-100' : 'bg-yellow-300/60',
-          )}
-        >
-          {text}
-        </mark>
-      ) : (
-        text
-      )
+      let content: ReactNode = text
+      if (hit) {
+        content = (
+          <mark
+            data-terminal-search-match="true"
+            data-terminal-search-current={isSameMatch(hit, currentMatch) ? 'true' : undefined}
+            className={cn(
+              'rounded text-black',
+              isSameMatch(hit, currentMatch) ? 'bg-amber-300 ring-1 ring-amber-100' : 'bg-yellow-300/60',
+            )}
+          >
+            {text}
+          </mark>
+        )
+      }
+      if (abbrev) {
+        content = (
+          <span
+            data-console-class-abbrev="true"
+            title={abbrev.full}
+            className="console-class-abbrev"
+          >
+            {content}
+          </span>
+        )
+      }
       pieces.push(styledSpan(`${index}-${from}`, segment, content))
       from = to
     }
@@ -276,9 +435,12 @@ function ConsoleRow({
   wrap = false,
   matches,
   currentMatch,
+  abbreviations,
+  ansiPalette,
   block,
   collapsed,
   selected,
+  rectangle,
   onToggleBlock,
   onCopyBlock,
   onSelectBlock,
@@ -289,17 +451,24 @@ function ConsoleRow({
   wrap?: boolean
   matches: readonly ConsoleSearchMatch[]
   currentMatch: ConsoleSearchMatch | undefined
+  /** 正文中被缩写的长类名区间（用于包裹完整类名悬停提示）。 */
+  abbreviations?: readonly ClassAbbreviation[]
+  /** 当前终端主题的 ANSI 16 色调色板。 */
+  ansiPalette?: readonly string[]
   /** 本行是某个堆栈块的异常头时给出该块（spec §3.2）。 */
   block?: StackBlock
   collapsed?: boolean
   selected?: boolean
+  rectangle?: { left: number; width: number; top?: number; height?: number }
   onToggleBlock?: (block: StackBlock) => void
   onCopyBlock?: (block: StackBlock) => void
   onSelectBlock?: (block: StackBlock) => void
 }) {
   const { t } = useTranslation()
   // 绝大多数 MC 行不含 ANSI，parseAnsi 内部走快路径；此处 memo 只为滚动时避免重复解析。
-  const segments = useMemo(() => parseAnsi(line.body), [line.body])
+  // 显示正文优先用缩写后的 displayBody，完整原文仍保留在 line.raw 供复制/导出。
+  const displayBody = line.displayBody ?? line.body
+  const segments = useMemo(() => parseAnsi(displayBody, ansiPalette), [displayBody, ansiPalette])
   const cellMatch = (cell: number) => matchesForCell(matches, line.seq, cell)
 
   return (
@@ -311,23 +480,31 @@ function ConsoleRow({
       // 双击异常头 = 选中整块（spec §3.2）：折叠态下帧不在屏上，拖选圈不住它们。
       onDoubleClick={block && onSelectBlock ? () => onSelectBlock(block) : undefined}
       className={cn(
-        'group flex gap-2 border-l-2 border-transparent px-2',
+        'group relative flex gap-2 border-l-2 border-transparent px-2',
         wrap
           ? // 溢出裁剪盒锁在分配高内，但 scrollHeight 仍报完整内容高（自校正的测量口）。
             'w-full items-start overflow-hidden whitespace-pre-wrap [overflow-wrap:break-word]'
           : 'w-max min-w-full items-center whitespace-pre',
         // 警告/报错整行底色 + 左色条：扫读长日志时一眼定位问题行（文字色保留、对齐不偏移
         // ——所有行统一 2px 透明左框，问题行只换框色）。选中高亮优先于级别底色。
-        line.level === 'ERROR' && 'border-red-500/60 bg-red-500/10',
-        line.level === 'WARN' && 'border-amber-500/60 bg-amber-500/10',
-        selected ? 'bg-sky-500/25' : 'hover:bg-white/5',
-        line.kind === 'command' && 'text-sky-300',
-        line.kind === 'system' && 'text-gray-500 italic',
+        line.level === 'ERROR' && 'border-[var(--terminal-error)] bg-[var(--terminal-error-soft)]',
+        line.level === 'WARN' && 'border-[var(--terminal-warning)] bg-[var(--terminal-warning-soft)]',
+        selected ? 'bg-[var(--terminal-selection)]' : 'hover:bg-[var(--terminal-hover)]',
+        line.kind === 'command' && 'text-[var(--terminal-command)]',
+        line.kind === 'system' && 'text-[var(--terminal-subtle)] italic',
         line.kind !== 'command' && line.kind !== 'system' && LEVEL_CLASS[line.level ?? ''],
       )}
     >
+      {rectangle && (
+        <span
+          data-console-rectangle-highlight="true"
+          aria-hidden="true"
+          style={rectangle}
+          className="pointer-events-none absolute inset-y-0 z-0 rounded-sm bg-[var(--terminal-selection)]/70 ring-1 ring-inset ring-[var(--terminal-accent)]/50"
+        />
+      )}
       {/* 命令回显用 `>` 标记与服务端输出区分：本地回显不等服务端确认（spec §2.2）。 */}
-      {line.kind === 'command' && <span className="shrink-0 select-none text-sky-500">{'>'}</span>}
+      {line.kind === 'command' && <span className="shrink-0 select-none text-[var(--terminal-command)]">{'>'}</span>}
       {block && (
         <Button
           type="button"
@@ -340,38 +517,38 @@ function ConsoleRow({
           onClick={() => onToggleBlock?.(block)}
           aria-expanded={!collapsed}
           aria-label={collapsed ? t('instanceDetail.consoleStackExpand') : t('instanceDetail.consoleStackCollapse')}
-          className="shrink-0 select-none rounded px-1 leading-none text-[length:inherit] text-gray-400 hover:bg-white/10 hover:text-gray-100"
+          className="shrink-0 select-none rounded px-1 leading-none text-[length:inherit] text-[var(--terminal-muted)] hover:bg-[var(--terminal-active)] hover:text-[var(--terminal-fg-strong)]"
         >
           {collapsed ? '▶' : '▼'}
         </Button>
       )}
       {line.ts && (
-        <span className="shrink-0 text-gray-600">
+        <span className="shrink-0 text-[var(--terminal-subtle)]">
           {renderCellText(line.ts, cellMatch(CONSOLE_CELL_TS), currentMatch)}
         </span>
       )}
       {line.level && line.kind !== 'command' && line.kind !== 'system' && (
-        <span className="w-[3.25rem] shrink-0 text-[0.9em] opacity-80">
+        <span data-console-level className="w-[3.25rem] shrink-0 text-[0.9em] opacity-80">
           {renderCellText(line.level, cellMatch(CONSOLE_CELL_LEVEL), currentMatch)}
         </span>
       )}
       {line.source && (
-        <span className="shrink-0 text-violet-300/80">
+        <span className="shrink-0 text-[var(--terminal-source)]">
           [{renderCellText(line.source, cellMatch(CONSOLE_CELL_SOURCE), currentMatch)}]
         </span>
       )}
-      <span
+      <span data-console-body
         className={cn(
           // 换行模式下正文吃满前缀列之外的剩余宽度，才有界可折。
           'min-w-0',
           wrap && 'flex-1',
-          line.kind === 'stack-frame' && 'pl-4 text-gray-500',
+          line.kind === 'stack-frame' && 'pl-4 text-[var(--terminal-muted)]',
         )}
       >
-        {renderBody(segments, cellMatch(CONSOLE_CELL_BODY), currentMatch)}
+        {renderBody(segments, cellMatch(CONSOLE_CELL_BODY), currentMatch, abbreviations)}
       </span>
       {block && collapsed && (
-        <span className="shrink-0 rounded bg-white/10 px-1.5 text-[0.85em] leading-normal text-gray-300">
+        <span className="shrink-0 rounded bg-[var(--terminal-active)] px-1.5 text-[0.85em] leading-normal text-[var(--terminal-fg)]">
           {t('instanceDetail.consoleStackFrames', { count: block.frameSeqs.length })}
         </span>
       )}
@@ -383,7 +560,7 @@ function ConsoleRow({
           // 与上一处同理：字号继承控制台的 inline fontSize，故显式 text-[length:inherit]。
           onClick={() => onCopyBlock?.(block)}
           // 常驻 DOM、只用透明度隐藏：按条件挂载会在悬停瞬间插入节点，让行内容左右抖动。
-          className="shrink-0 rounded px-1 text-[0.85em] leading-normal text-gray-400 opacity-0 hover:bg-white/10 hover:text-gray-100 focus:opacity-100 group-hover:opacity-100"
+          className="shrink-0 rounded px-1 text-[0.85em] leading-normal text-[var(--terminal-muted)] opacity-0 hover:bg-[var(--terminal-active)] hover:text-[var(--terminal-fg-strong)] focus:opacity-100 group-hover:opacity-100"
         >
           {t('instanceDetail.consoleStackCopyBlock')}
         </Button>
@@ -396,6 +573,7 @@ export function ConsoleOutputView({
   lines,
   droppedCount,
   fontSize,
+  ansiPalette,
   matches = [],
   currentMatch,
   filterActive = false,
@@ -470,7 +648,7 @@ export function ConsoleOutputView({
         ts: line.ts,
         level: line.level,
         source: line.source,
-        body: line.body,
+        body: line.displayBody ?? line.body,
         kind: line.kind,
         blockDecorPx: blocks.has(line.seq) ? STACK_DECOR_PX : undefined,
         rowWidthPx,
@@ -685,13 +863,25 @@ export function ConsoleOutputView({
   // ---- 锚点选区（spec §3.1）----
   const selection = useSeqSelection()
   const selectionRange = selection.range
+  /** Alt/Option 拖出的矩形选区；复制时按列切片，不改变普通行区间语义。 */
+  const [rectangularSelection, setRectangularSelection] = useState<(RectangularSelection & { grid: ConsoleColumnGrid }) | null>(null)
+  const rectangle = useMemo(() => {
+    if (!rectangularSelection) return undefined
+    const { anchorColumn, headColumn, grid } = rectangularSelection
+    const { start, end } = columnRangeBounds({ anchor: anchorColumn, head: headColumn })
+    return { left: grid.offset + start * grid.charWidth, width: (end - start + 1) * grid.charWidth }
+  }, [rectangularSelection])
   /** 
    * 进行中的拖拽。
    *
    * `started=false` 表示「按下了但还没跨行」——此时**不进入锚点模式**，
    * 原生字符级选区照常工作，用户仍能精确圈一个 UUID / 坐标（spec §3.1）。
    */
-  const dragRef = useRef<{ anchorSeq: number; started: boolean; clientY: number } | null>(null)
+  const dragRef = useRef<
+    | { mode: 'line'; anchorSeq: number; started: boolean; clientY: number }
+    | RectangleDrag
+    | null
+  >(null)
   /** 上一次按下的行，供首次 `Shift+Click`（此前还没有区间）有个锚点可用。 */
   const lastClickSeqRef = useRef<number | null>(null)
   /** 仅在锚点拖拽进行中置位：据此关掉原生选区（拖完立刻恢复，否则行内字符选取就废了）。 */
@@ -723,35 +913,45 @@ export function ConsoleOutputView({
   const autoScroll = useEdgeAutoScroll((step) => {
     const el = containerRef.current
     const drag = dragRef.current
-    if (!el || !drag?.started) return
+    if (!el || (!drag || (drag.mode === 'line' && !drag.started))) return
     const max = Math.max(0, el.scrollHeight - el.clientHeight)
     el.scrollTop = Math.min(max, Math.max(0, el.scrollTop + step))
     onScroll()
     // 指针不动但行在滚——终点必须按滚动后的几何重算，否则选区停在触发自动滚动的那一行。
     const seq = seqAtClientY(drag.clientY)
-    if (seq !== null) selection.extendTo(seq)
+    if (seq === null) return
+    if (drag.mode === 'rectangle') {
+      setRectangularSelection(rectangleAt(el, seq, drag))
+    } else {
+      selection.extendTo(seq)
+    }
   })
 
   const endDrag = useCallback(() => {
     const drag = dragRef.current
     dragRef.current = null
     autoScroll.stop()
-    if (!drag?.started) return
+    if (!drag || (drag.mode === 'line' && !drag.started)) return
     setAnchorDragging(false)
     // 锚点模式期间浏览器可能仍攒了半截原生选区，清掉以免与区间语义并存。
     window.getSelection()?.removeAllRanges()
   }, [autoScroll])
 
   const handleDragMove = useCallback(
-    (clientY: number, preventDefault: () => void) => {
+    (clientX: number, clientY: number, preventDefault: () => void) => {
       const drag = dragRef.current
       const el = containerRef.current
       if (!drag || !el) return
       drag.clientY = clientY
+      if (drag.mode === 'rectangle') drag.clientX = clientX
       const seq = seqAtClientY(clientY)
       if (seq === null) return
 
-      if (!drag.started) {
+      if (drag.mode === 'rectangle') {
+        setAnchorDragging(true)
+        window.getSelection()?.removeAllRanges()
+        setRectangularSelection(rectangleAt(el, seq, drag))
+      } else if (!drag.started) {
         // 同一行内不进锚点模式（spec §3.1），交给原生字符级选区。
         if (seq === drag.anchorSeq) return
         drag.started = true
@@ -782,7 +982,7 @@ export function ConsoleOutputView({
   useEffect(() => {
     const onMove = (event: globalThis.MouseEvent) => {
       if (!dragRef.current) return
-      latestDragHandlers.current.handleDragMove(event.clientY, () => event.preventDefault())
+      latestDragHandlers.current.handleDragMove(event.clientX, event.clientY, () => event.preventDefault())
     }
     const onUp = () => latestDragHandlers.current.endDrag()
     window.addEventListener('mousemove', onMove)
@@ -798,32 +998,89 @@ export function ConsoleOutputView({
     const seq = seqAtClientY(event.clientY)
     if (seq === null) return
 
+    if (event.altKey) {
+      const el = containerRef.current
+      if (!el) return
+      event.preventDefault()
+      const rect = el.getBoundingClientRect()
+      const grid = consoleGrid(el, seq, fontSize)
+      const column = consoleColumnAtClientX(event.clientX, el, grid)
+      lastClickSeqRef.current = seq
+      selection.clear()
+      const drag: RectangleDrag = {
+        mode: 'rectangle', grid, anchorSeq: seq, anchorColumn: column, clientX: event.clientX, clientY: event.clientY,
+      }
+      if (wrap) {
+        const lineHeight = parseFloat(getComputedStyle(el).lineHeight) || fontSize
+        drag.wrap = { ends: new Map(), lineHeight, anchorRow: 0, headRow: 0 }
+      }
+      dragRef.current = drag
+      setRectangularSelection(rectangleAt(el, seq, drag))
+      setAnchorDragging(true)
+      window.getSelection()?.removeAllRanges()
+      const edgeStep = edgeScrollStep(event.clientY, { top: rect.top, bottom: rect.bottom })
+      autoScroll.setStep(edgeStep)
+      return
+    }
+
     if (event.shiftKey) {
       // Shift+Click 扩选：锚点不动，只挪终点（spec §3.1）。
       event.preventDefault()
       const anchor = selectionRange?.anchor ?? lastClickSeqRef.current ?? seq
       selection.setRange({ anchor, head: seq })
+      setRectangularSelection(null)
       lastClickSeqRef.current = anchor
       return
     }
 
     // 不 preventDefault：同一行内的原生字符级选区必须照常工作。
     lastClickSeqRef.current = seq
-    dragRef.current = { anchorSeq: seq, started: false, clientY: event.clientY }
+    dragRef.current = { mode: 'line', anchorSeq: seq, started: false, clientY: event.clientY }
     selection.clear()
+    setRectangularSelection(null)
   }
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
+    // 输出区未来可能承载搜索/过滤输入框；输入框中的复制必须保留浏览器原生语义。
+    if (isEditableTarget(event.target)) return
+    const modifier = event.ctrlKey || event.metaKey
+    if (modifier && event.key.toLowerCase() === 'c') {
+      // 有锚点/矩形选区或仍处在拖拽中时，内部复制优先于原生 DOM 复制。
+      if (selectionRange || rectangularSelection || dragRef.current) {
+        event.preventDefault()
+        void copySelection()
+      }
+    } else if (modifier && event.key.toLowerCase() === 'a') {
       // 全选**缓冲**而不是 DOM 里那几十行——这正是锚点选区存在的意义（spec §3.1）。
       event.preventDefault()
+      setRectangularSelection(null)
       selection.selectAll(lines)
     } else if (event.key === 'Escape') {
       selection.clear()
+      setRectangularSelection(null)
     }
   }
 
-  const selectedLines = useMemo(() => linesInRange(lines, selectionRange), [lines, selectionRange])
+  const rectangularSeqBounds = useMemo(
+    () =>
+      rectangularSelection
+        ? seqRangeBounds({ anchor: rectangularSelection.anchorSeq, head: rectangularSelection.headSeq })
+        : null,
+    [rectangularSelection],
+  )
+  const selectedLines = useMemo(() => {
+    if (!rectangularSeqBounds) return linesInRange(lines, selectionRange)
+    return lines.filter((line) => line.seq >= rectangularSeqBounds.start && line.seq <= rectangularSeqBounds.end)
+  }, [lines, rectangularSeqBounds, selectionRange])
+  const hasSelection = selectionRange !== null || rectangularSelection !== null
+  const selectionIsRectangular = (seq: number) =>
+    rectangularSeqBounds !== null && seq >= rectangularSeqBounds.start && seq <= rectangularSeqBounds.end
+  const rectangleFor = (seq: number) => {
+    if (!rectangularSelection || !rectangle || !selectionIsRectangular(seq)) return
+    const slice = wrappedRowSlice(rectangularSelection, seq)
+    if (!slice) return rectangle
+    return { ...rectangle, top: slice.start * slice.lineHeight, height: (slice.end - slice.start + 1) * slice.lineHeight }
+  }
 
   // 选区文本外送（外层「复制选区」用；锚点模式下原生选区为空，见 onSelectionChange 注释）。
   // 回调走 latest-ref：外层多半写内联箭头函数，直接入依赖会让这个 effect 每渲染都跑一遍。
@@ -832,10 +1089,16 @@ export function ConsoleOutputView({
     onSelectionChangeRef.current = onSelectionChange
   }, [onSelectionChange])
   useEffect(() => {
-    onSelectionChangeRef.current?.(selectionRange ? selectionText(lines, selectionRange) : '')
+    onSelectionChangeRef.current?.(
+      rectangularSelection
+        ? rectangularSelectionText(rows, rectangularSelection, blocks)
+        : selectionRange
+          ? selectionText(lines, selectionRange)
+          : '',
+    )
     // lines 不入依赖：区间不动时新日志涌入不改变选区文本，不必每来一行都回调一次。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectionRange])
+  }, [rectangularSelection, selectionRange])
 
   const notifyCopy = async (text: string) => {
     if (!text) return
@@ -845,15 +1108,22 @@ export function ConsoleOutputView({
   }
 
   const copySelection = () => {
-    // 文本从行缓冲按 seq 区间取，**不从 DOM 取**——屏幕外的行没有节点（spec §3.1）。
-    void notifyCopy(selectionText(lines, selectionRange))
+    // 文本从行缓冲按区间取，**不从 DOM 取**——屏幕外的行没有节点（spec §3.1）。
+    const text = rectangularSelection
+      ? rectangularSelectionText(rows, rectangularSelection, blocks)
+      : selectionText(lines, selectionRange)
+    void notifyCopy(text)
   }
 
   const saveSelection = () => {
-    if (!selectionRange) return
-    const text = selectionText(lines, selectionRange)
+    if (!selectionRange && !rectangularSelection) return
+    const text = rectangularSelection
+      ? rectangularSelectionText(rows, rectangularSelection, blocks)
+      : selectionText(lines, selectionRange)
     if (!text) return
-    const { start, end } = seqRangeBounds(selectionRange)
+    const { start, end } = rectangularSelection
+      ? seqRangeBounds({ anchor: rectangularSelection.anchorSeq, head: rectangularSelection.headSeq })
+      : seqRangeBounds(selectionRange!)
     const blob = new Blob([text], { type: 'text/plain;charset=utf-8' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
@@ -864,9 +1134,18 @@ export function ConsoleOutputView({
   }
 
   const onlyThisRange = () => {
-    if (!selectionRange) return
-    setRangeFilter(selectionRange)
-    selection.clear()
+    if (selectionRange) {
+      setRangeFilter(selectionRange)
+      selection.clear()
+      setRectangularSelection(null)
+      return
+    }
+    if (rectangularSelection) {
+      const range = { anchor: rectangularSelection.anchorSeq, head: rectangularSelection.headSeq }
+      setRangeFilter(range)
+      selection.clear()
+      setRectangularSelection(null)
+    }
   }
 
   const toggleBlock = (block: StackBlock) => {
@@ -893,22 +1172,41 @@ export function ConsoleOutputView({
       {history && (
         <div
           data-testid="console-backtrack-banner"
-          className={cn('flex shrink-0 items-center gap-2 rounded-t-md border-b border-white/10 px-2 py-1 text-xs text-gray-400', immersive ? 'bg-[#171b22]' : 'bg-[#16161e]')}
+          className="flex shrink-0 items-center gap-2 rounded-t-md border-b border-[var(--terminal-border)] bg-[var(--terminal-panel)] px-2 py-0.5 text-[11px] text-[var(--terminal-muted)]"
         >
           {history.error ? (
-            // 失败不能只在控制台里 console.error：给出可点的重试，否则用户只会看到「不再加载了」。
+            // 失败不能只在控制台里 console.error：给出可点的重试，并展示具体原因方便排查。
+            <span className="flex min-w-0 shrink items-center gap-1.5">
+              <Button
+                type="button"
+                variant="invisible"
+                size="auto"
+                // 字号继承横幅的 text-xs（Button 基础类自带 text-sm，需显式交还）
+                onClick={onLoadEarlier}
+                className="shrink-0 rounded px-1 text-[length:inherit] text-[var(--terminal-warning)] underline decoration-dotted hover:bg-[var(--terminal-active)]"
+              >
+                {t('instanceDetail.consoleBacktrackFailed')}
+              </Button>
+              <span
+                data-testid="console-backtrack-error"
+                className="max-w-[28rem] truncate text-[10px] text-[var(--terminal-warning)]/80"
+                title={history.error}
+              >
+                {history.error}
+              </span>
+            </span>
+          ) : history.loading ? (
+            <span role="status">{t('instanceDetail.consoleBacktrackLoading')}</span>
+          ) : history.retryRequired ? (
             <Button
               type="button"
               variant="invisible"
               size="auto"
-              // 字号继承横幅的 text-xs（Button 基础类自带 text-sm，需显式交还）
               onClick={onLoadEarlier}
-              className="rounded px-1 text-[length:inherit] text-amber-400 underline decoration-dotted hover:bg-white/10"
+              className="rounded px-1 text-[length:inherit] text-[var(--terminal-warning)] underline decoration-dotted hover:bg-[var(--terminal-active)]"
             >
-              {t('instanceDetail.consoleBacktrackFailed')}
+              {t('instanceDetail.consoleBacktrackNotReady')}
             </Button>
-          ) : history.loading ? (
-            <span role="status">{t('instanceDetail.consoleBacktrackLoading')}</span>
           ) : history.exhausted ? (
             // spec §4.3：到最早必须明示，不能静默停住（否则用户以为「卡了」而反复上滚）。
             <span data-testid="console-backtrack-earliest">{t('instanceDetail.consoleBacktrackEarliest')}</span>
@@ -916,7 +1214,7 @@ export function ConsoleOutputView({
             <span>{t('instanceDetail.consoleBacktrackHint')}</span>
           )}
           {/* 数据来自哪层（spec §4.3）：内存缓冲 vs 数据库，两个数字分别标注。 */}
-          <span className="truncate text-gray-500">
+          <span className="truncate text-[var(--terminal-subtle)]">
             {t('instanceDetail.consoleBacktrackLayers', {
               memory: history.memoryCount,
               database: history.rowCount,
@@ -940,17 +1238,27 @@ export function ConsoleOutputView({
         // 的「回到行首」语义（spec §2.3），故把按键限制在本容器内。
         tabIndex={0}
         data-testid="console-output"
+        data-terminal-immersive={immersive ? 'true' : undefined}
         data-console-follow={follow ? 'true' : 'false'}
         data-console-selection={
           selectionRange
             ? `${seqRangeBounds(selectionRange).start}-${seqRangeBounds(selectionRange).end}`
+            : rectangularSeqBounds
+              ? `${rectangularSeqBounds.start}-${rectangularSeqBounds.end}`
+              : undefined
+        }
+        data-console-rectangle-selection={
+          rectangularSelection
+            ? `${rectangularSeqBounds?.start}-${rectangularSeqBounds?.end}:${columnRangeBounds({ anchor: rectangularSelection.anchorColumn, head: rectangularSelection.headColumn }).start}-${columnRangeBounds({ anchor: rectangularSelection.anchorColumn, head: rectangularSelection.headColumn }).end}`
             : undefined
         }
         className={cn(
-          'overflow-auto font-mono leading-none outline-none selection:bg-sky-500/40',
-          immersive ? 'bg-[#12161d] text-slate-200' : 'bg-[#1a1b26] text-[#a9b1d6]',
-          // 有横幅时圆角只留下方，且高度由 flex 分配而非 h-full（否则会把横幅顶出容器）。
-          history ? 'min-h-0 flex-1 rounded-b-md' : 'h-full rounded-md',
+          'overflow-auto font-mono leading-none outline-none selection:bg-[var(--terminal-selection)]',
+          'bg-[var(--terminal-bg)] text-[var(--terminal-fg)]',
+          // 输出区始终让 flex 父层分配剩余高度。使用 h-full 会在窄屏把命令栏
+          // 挤出终端工作区，尤其是没有回溯横幅时更明显。
+          'min-h-0 flex-1',
+          history ? 'rounded-b-md' : 'rounded-md',
           // 仅拖拽进行中禁用原生选区：常驻禁用会连单行字符级选取一起废掉。
           anchorDragging && 'select-none',
         )}
@@ -960,7 +1268,7 @@ export function ConsoleOutputView({
         {droppedCount > 0 && (
           <div
             data-testid="console-earlier-anchor"
-            className="border-b border-white/10 bg-white/5 px-2 py-1 text-xs text-gray-400"
+            className="border-b border-[var(--terminal-border)] bg-[var(--terminal-hover)] px-2 py-1 text-xs text-[var(--terminal-muted)]"
           >
             {t('instanceDetail.consoleEarlierDropped', { count: droppedCount })}
           </div>
@@ -969,7 +1277,7 @@ export function ConsoleOutputView({
         {rangeFilter && (
           <div
             data-testid="console-range-filter"
-            className="flex items-center gap-2 border-b border-white/10 bg-sky-500/10 px-2 py-1 text-xs text-sky-200"
+            className="flex items-center gap-2 border-b border-[var(--terminal-border)] bg-[var(--terminal-accent-soft)] px-2 py-1 text-xs text-[var(--terminal-accent)]"
           >
             <span>{t('instanceDetail.consoleRangeFilterActive', { count: scoped.length })}</span>
             <Button
@@ -978,14 +1286,14 @@ export function ConsoleOutputView({
               size="auto"
               // 字号继承横幅的 text-xs
               onClick={() => setRangeFilter(null)}
-              className="rounded bg-white/10 px-1.5 py-0.5 text-[length:inherit] text-gray-200 hover:bg-white/20"
+              className="rounded bg-[var(--terminal-active)] px-1.5 py-0.5 text-[length:inherit] text-[var(--terminal-fg)] hover:bg-[var(--terminal-hover)]"
             >
               {t('instanceDetail.consoleRangeFilterExit')}
             </Button>
           </div>
         )}
         {rows.length === 0 ? (
-          <p className="p-2 text-xs text-gray-500">
+          <p className="p-2 text-xs text-[var(--terminal-subtle)]">
             {filterActive ? t('instanceDetail.consoleFilteredEmpty') : t('instanceDetail.consoleEmpty')}
           </p>
         ) : (
@@ -999,9 +1307,12 @@ export function ConsoleOutputView({
                 wrap={wrap}
                 matches={matches}
                 currentMatch={currentMatch}
+                abbreviations={line.abbreviations}
+                ansiPalette={ansiPalette}
+                rectangle={rectangleFor(line.seq)}
                 block={blocks.get(line.seq)}
                 collapsed={blocks.has(line.seq) ? !effectiveExpanded.has(line.seq) : undefined}
-                selected={isLineSelected(selectionRange, line)}
+                selected={isLineSelected(selectionRange, line) || selectionIsRectangular(line.seq)}
                 onToggleBlock={toggleBlock}
                 onCopyBlock={copyBlock}
                 onSelectBlock={selectBlock}
@@ -1013,13 +1324,13 @@ export function ConsoleOutputView({
       </div>
 
       {/* 选区工具条（spec §3.1）：操作对象是 seq 区间，不是 DOM 选区。 */}
-      {selectionRange && (
+      {hasSelection && (
         <div
           data-testid="console-selection-toolbar"
           // flex-wrap + 宽度上限：窄 pane（分屏半宽/小窗）里五个动作不再把工具条顶出屏。
-          className="absolute bottom-3 left-3 z-10 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center gap-1 rounded-xl border border-white/10 bg-[#1f2030]/95 px-2 py-1 text-xs text-gray-200 shadow-lg"
+          className="absolute bottom-3 left-3 z-10 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center gap-1 rounded-xl border border-[var(--terminal-border)] bg-[var(--terminal-panel-2)] px-2 py-1 text-xs text-[var(--terminal-fg)] shadow-lg"
         >
-          <span className="px-1 text-gray-400">
+          <span className="px-1 text-[var(--terminal-muted)]">
             {t('instanceDetail.consoleSelectionCount', { count: selectedLines.length })}
           </span>
           {/*
@@ -1032,7 +1343,7 @@ export function ConsoleOutputView({
             variant="invisible"
             size="auto"
             onClick={copySelection}
-            className="rounded px-1.5 py-0.5 text-[length:inherit] hover:bg-white/10"
+            className="rounded px-1.5 py-0.5 text-[length:inherit] hover:bg-[var(--terminal-active)]"
           >
             {t('instanceDetail.consoleSelectionCopy')}
           </Button>
@@ -1041,7 +1352,7 @@ export function ConsoleOutputView({
             variant="invisible"
             size="auto"
             onClick={saveSelection}
-            className="rounded px-1.5 py-0.5 text-[length:inherit] hover:bg-white/10"
+            className="rounded px-1.5 py-0.5 text-[length:inherit] hover:bg-[var(--terminal-active)]"
           >
             {t('instanceDetail.consoleSelectionSave')}
           </Button>
@@ -1050,7 +1361,7 @@ export function ConsoleOutputView({
             variant="invisible"
             size="auto"
             onClick={onlyThisRange}
-            className="rounded px-1.5 py-0.5 text-[length:inherit] hover:bg-white/10"
+            className="rounded px-1.5 py-0.5 text-[length:inherit] hover:bg-[var(--terminal-active)]"
           >
             {t('instanceDetail.consoleSelectionOnly')}
           </Button>
@@ -1058,8 +1369,11 @@ export function ConsoleOutputView({
             type="button"
             variant="invisible"
             size="auto"
-            onClick={() => selection.clear()}
-            className="rounded px-1.5 py-0.5 text-[length:inherit] text-gray-400 hover:bg-white/10 hover:text-gray-100"
+            onClick={() => {
+              selection.clear()
+              setRectangularSelection(null)
+            }}
+            className="rounded px-1.5 py-0.5 text-[length:inherit] text-[var(--terminal-muted)] hover:bg-[var(--terminal-active)] hover:text-[var(--terminal-fg-strong)]"
           >
             {t('instanceDetail.consoleSelectionCancel')}
           </Button>
@@ -1074,7 +1388,7 @@ export function ConsoleOutputView({
           // size="auto" 交出高度与圆角，胶囊的内距/圆角由 className 决定（不被 h-9 拉高）。
           size="auto"
           onClick={jumpToBottom}
-          className="absolute bottom-3 right-4 rounded-full px-3 py-1 text-xs font-medium shadow-lg"
+          className="absolute bottom-3 right-4 rounded-full bg-[var(--terminal-accent)] px-3 py-1 text-xs font-medium text-[var(--terminal-bg)] shadow-lg hover:brightness-110"
         >
           {unseen > 0
             ? t('instanceDetail.consoleJumpToBottomCount', { count: unseen })

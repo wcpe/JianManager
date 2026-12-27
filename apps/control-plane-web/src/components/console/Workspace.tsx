@@ -35,6 +35,7 @@ const NodesPage = lazy(ROUTE_CHUNKS['/nodes'])
 const InstancesPage = lazy(ROUTE_CHUNKS['/instances'])
 const InstanceDetailPage = lazy(ROUTE_CHUNKS['/instances/:id'])
 const InstanceFilesPage = lazy(ROUTE_CHUNKS['/instances/:id/files'])
+const InstanceTrashPage = lazy(ROUTE_CHUNKS['/instances/:id/files/trash'])
 const InstanceWizardPage = lazy(ROUTE_CHUNKS['/instances/new'])
 const GitHubSourcePage = lazy(ROUTE_CHUNKS['/gitops/source'])
 const GitOpsWorkspacePage = lazy(ROUTE_CHUNKS['/gitops/workspaces'])
@@ -163,7 +164,7 @@ export default function Workspace() {
   const isNodesRoute = /^\/nodes\/?$/.test(location.pathname)
   const isLogsRoute = location.pathname === '/logs'
   const isFixedViewportRoute =
-    isInstanceRoute || isInstanceListRoute || isPermissionsRoute || isNodesRoute || isLogsRoute
+    isInstanceListRoute || isPermissionsRoute || isNodesRoute || isLogsRoute
   // 路由过渡容器 key 仅按 pathname——同页仅 query 变化（如发布向导 ?step= 步骤切换、列表筛选、
   // tab 切换）不得 remount 路由子树，否则会清空页内本地状态（如发布向导本地暂存的 drafts）。
   // 页面级切换（pathname 变）仍会换 key 重放进场动画。
@@ -191,9 +192,8 @@ export default function Workspace() {
   }
 
   return (
-    // 实例路由走视口自适应骨架：外层不滚动，滚动收口到页内卡片；
-    // 顶栏与 Tab 栏因此常驻可见，底部不再随屏幕变大而留白。其他路由保持整页滚动不变。
-    // 两条骨架分支的外边距必须同值（曾为 p-3 / p-3 sm:p-5 lg:p-6，固定视口页因此紧一档）。
+    // 列表、权限、节点与日志路由走固定视口骨架；实例详情恢复自然高度整页滚动，
+    // 卡片型页签内部自行收口滚动，长横幅不会被视口骨架压缩。两条骨架分支的外边距必须同值。
     <div
       className={
         isFixedViewportRoute
@@ -255,6 +255,7 @@ export default function Workspace() {
             <Route path="instances/new" element={<InstanceWizardPage />} />
             <Route path="instances/:id" element={<InstanceDetailPage />} />
             {/*文件深链（浏览器新标签）；不并入 instances-console 热缓存 key */}
+            <Route path="instances/:id/files/trash" element={<InstanceTrashPage />} />
             <Route path="instances/:id/files" element={<InstanceFilesPage />} />
             <Route path="networks" element={<NetworksPage />} />
             <Route path="networks/topology" element={<NetworksPage />} />
@@ -319,8 +320,7 @@ export default function Workspace() {
             <Route path="database" element={<RequirePlatformAdmin><DatabasePage /></RequirePlatformAdmin>} />
             <Route path="system-update" element={<RequirePlatformAdmin><SystemUpdatePage /></RequirePlatformAdmin>} />
             <Route path="agent-tokens" element={<RequirePlatformAdmin><AgentTokensPage /></RequirePlatformAdmin>} />
-            {/* 平台审批中心：读写分权由后端 approval.read / approval.decide 把关，
-                路由侧只要求登录；无读权限时后端 403，页面呈现为空并透出错误。 */}
+            {/* 登录后可查本人申请，审批队列和决策由后端分别鉴权。 */}
             <Route path="approvals" element={<ApprovalsPage />} />
             <Route path="mcp-activity" element={<RequirePlatformAdmin><McpActivityPage /></RequirePlatformAdmin>} />
             {/* 端点无状态化后会话维度视图已无数据源，旧链接重定向到按 Token 聚合的活动视图。 */}

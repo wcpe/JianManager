@@ -9,6 +9,8 @@ interface ConfigVersionDrawerProps {
   filePath: string | null
   open: boolean
   onOpenChange: (open: boolean) => void
+  /** 文件有未保存的内容时仍可查看、对比历史，但不得回滚。 */
+  rollbackBlocked?: boolean
   /** 回滚成功后回调。 */
   onRolledBack: () => void
 }
@@ -29,6 +31,7 @@ export default function ConfigVersionDrawer({
   filePath,
   open,
   onOpenChange,
+  rollbackBlocked,
   onRolledBack,
 }: ConfigVersionDrawerProps) {
   const [diffFrom, setDiffFrom] = useState<number | null>(null)
@@ -43,6 +46,7 @@ export default function ConfigVersionDrawer({
       filePath={filePath}
       open={open}
       onOpenChange={onOpenChange}
+      rollbackBlocked={rollbackBlocked}
       onRolledBack={onRolledBack}
       versions={versionsQ.data}
       versionsLoading={versionsQ.isLoading}

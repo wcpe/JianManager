@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 
 import type { ManagedKeyMeta } from '@/api/managedConfig'
 import {
+  canRegenerateManagedYaml,
+  diagnoseManagedYaml,
   parseManagedYaml,
   stringifyManagedYaml,
   validateManagedYaml,
@@ -110,6 +112,17 @@ describe('parseManagedYaml / validateManagedYaml', () => {
   it('同一层级重复键必须报错（YAML 默认静默取后者）', () => {
     const result = validateManagedYaml('collect: 1\ncollect: 2\n')
     expect(result.error).toContain('重复键')
+  })
+
+  it('统一诊断返回重复键的行列，供编辑器跳转', () => {
+    const diagnostic = diagnoseManagedYaml('collect: 1\ncollect: 2\n')
+    expect(diagnostic).toMatchObject({ line: 2, column: 1 })
+    expect(diagnostic?.message).toContain('重复键')
+  })
+
+  it('非法 YAML 不允许重建注释，合法 YAML 才允许', () => {
+    expect(canRegenerateManagedYaml('collect: [')).toBe(false)
+    expect(canRegenerateManagedYaml('# 手写注释\ncollect: 1\n')).toBe(true)
   })
 })
 

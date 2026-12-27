@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"gorm.io/gorm"
@@ -20,7 +22,8 @@ import (
 // 只记录控制面派发的请求，不启动进程、不读写工作目录。
 type confirmationWorker struct {
 	workerpb.WorkerServiceClient
-	calls chan string
+	calls           chan string
+	hasDeleteTarget bool
 }
 
 func (w *confirmationWorker) KillInstance(_ context.Context, r *workerpb.InstanceActionRequest, _ ...grpc.CallOption) (*workerpb.InstanceActionResponse, error) {
@@ -33,8 +36,22 @@ func (w *confirmationWorker) RemoveInstance(_ context.Context, r *workerpb.Remov
 	return &workerpb.RemoveInstanceResponse{Success: true}, nil
 }
 
-func (w *confirmationWorker) CheckPathAccess(_ context.Context, _ *workerpb.CheckPathAccessRequest, _ ...grpc.CallOption) (*workerpb.CheckPathAccessResponse, error) {
-	return &workerpb.CheckPathAccessResponse{Success: true, Exists: false}, nil
+func (w *confirmationWorker) CheckPathAccess(_ context.Context, r *workerpb.CheckPathAccessRequest, _ ...grpc.CallOption) (*workerpb.CheckPathAccessResponse, error) {
+	exists := w.hasDeleteTarget && r.InstanceUuid == "room" && r.Path == "data/test"
+	return &workerpb.CheckPathAccessResponse{Success: true, Exists: exists}, nil
+}
+
+func (w *confirmationWorker) WriteFile(_ context.Context, r *workerpb.WriteFileRequest, _ ...grpc.CallOption) (*workerpb.WriteFileResponse, error) {
+	w.calls <- fmt.Sprintf("write:%s:%s:%d", r.InstanceUuid, r.Path, len(r.Content))
+	return &workerpb.WriteFileResponse{Success: true}, nil
+}
+
+func (w *confirmationWorker) RenameFile(_ context.Context, r *workerpb.RenameFileRequest, _ ...grpc.CallOption) (*workerpb.RenameFileResponse, error) {
+	if !w.hasDeleteTarget {
+		return &workerpb.RenameFileResponse{Success: false, Error: "删除目标不存在"}, nil
+	}
+	w.calls <- "rename:" + r.InstanceUuid + ":" + r.OldPath + ":" + r.NewPath
+	return &workerpb.RenameFileResponse{Success: true}, nil
 }
 
 func (w *confirmationWorker) DeleteFile(_ context.Context, r *workerpb.DeleteFileRequest, _ ...grpc.CallOption) (*workerpb.DeleteFileResponse, error) {
@@ -225,6 +242,41 @@ func TestApprovalConfirmAuthorizationPrecedesComparison(t *testing.T) {
 	r.checkCalls(t)
 }
 
+func (r *confirmationRig) seedDeleteTarget(t *testing.T) {
+	t.Helper()
+	require.NoError(t, r.db.AutoMigrate(&model.FileVersion{}, &model.FileTrashEntry{}))
+	require.NoError(t, r.db.Create(&model.FileVersion{ID: 41, InstanceID: 11, FilePath: "data/test"}).Error)
+	r.work.hasDeleteTarget = true
+}
+
+func TestApprovalConfirmFileDeleteRechecksTarget(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		missing bool
+	}{
+		{"审批期间文件消失", true},
+		{"审批期间版本变化", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newConfirmationRig(t)
+			r.seedDeleteTarget(t)
+			ticket := r.submit(t, "file_delete", map[string]any{
+				"id": 11, "path": "data/test", "confirmPath": "data/test", "expectedRevision": 41,
+			})
+			if tc.missing {
+				r.work.hasDeleteTarget = false
+			} else {
+				require.NoError(t, r.db.Create(&model.FileVersion{ID: 42, InstanceID: 11, FilePath: "data/test"}).Error)
+			}
+			r.approve(t, ticket.ID, false)
+			r.checkCalls(t)
+			var count int64
+			require.NoError(t, r.db.Model(&model.FileTrashEntry{}).Count(&count).Error)
+			require.Zero(t, count)
+		})
+	}
+}
+
 // TestApprovalConfirmDispatchesOnlyAfterDecision 用真实审批状态机验证待审无副作用、批准后只派发一次。
 func TestApprovalConfirmDispatchesOnlyAfterDecision(t *testing.T) {
 	for _, tc := range []struct {
@@ -234,7 +286,7 @@ func TestApprovalConfirmDispatchesOnlyAfterDecision(t *testing.T) {
 	}{
 		{"instance_kill", map[string]any{"id": 11, "confirmInstanceName": "Room"}, []string{"kill:room"}},
 		{"instance_delete", map[string]any{"id": 11, "confirmInstanceName": "Room"}, []string{"remove:room"}},
-		{"file_delete", map[string]any{"id": 11, "path": "data/test", "confirmPath": "data/test", "expectedRevision": 0}, []string{"delete:room:data/test"}},
+		{"file_delete", map[string]any{"id": 11, "path": "data/test", "confirmPath": "data/test", "expectedRevision": 41}, nil},
 		{"instance_snapshot_rollback", map[string]any{"snapshotId": 21, "confirmName": "目标快照"}, []string{"backup:room", "restore:room:[backups/target.tar.gz]"}},
 		{"instance_snapshot_rollback", map[string]any{"snapshotId": 21, "confirmSnapshotId": 21}, []string{"backup:room", "restore:room:[backups/target.tar.gz]"}},
 	} {
@@ -246,6 +298,9 @@ func TestApprovalConfirmDispatchesOnlyAfterDecision(t *testing.T) {
 			r := newConfirmationRig(t)
 			if tc.name == "instance_kill" {
 				require.NoError(t, r.db.Model(&model.Instance{}).Where("id = ?", 11).Update("status", model.InstanceStatusRunning).Error)
+			}
+			if tc.name == "file_delete" {
+				r.seedDeleteTarget(t)
 			}
 			ticket := r.submit(t, tc.name, tc.args)
 			require.Equal(t, "instance", ticket.TargetType)
@@ -260,7 +315,21 @@ func TestApprovalConfirmDispatchesOnlyAfterDecision(t *testing.T) {
 			}
 			r.approve(t, ticket.ID, true)
 			require.Error(t, r.exec.Execute(t.Context(), ticket.ID), "重复执行不能再次派发")
-			r.checkCalls(t, tc.calls...)
+			if tc.name == "file_delete" {
+				// 普通删除通过移动入回收站完成，记录的目标必须与实际派发完全一致。
+				var trash []model.FileTrashEntry
+				require.NoError(t, r.db.Find(&trash).Error)
+				require.Len(t, trash, 1)
+				require.Equal(t, uint(11), trash[0].InstanceID)
+				require.Equal(t, "data/test", trash[0].OriginalPath)
+				trashName, ok := strings.CutPrefix(trash[0].TrashPath, ".jianmanager-trash/")
+				require.True(t, ok)
+				_, err = uuid.Parse(trashName)
+				require.NoError(t, err)
+				r.checkCalls(t, "write:room:.jianmanager-trash/.keep:0", "rename:room:data/test:"+trash[0].TrashPath)
+			} else {
+				r.checkCalls(t, tc.calls...)
+			}
 		})
 	}
 }

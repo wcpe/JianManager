@@ -4,6 +4,8 @@ import { db } from '@jianmanager/devmock/db'
 import { requireAuth } from '@jianmanager/devmock/auth-middleware'
 import { capabilityProfileFor, type MockCapabilityProfile } from '@jianmanager/devmock/capability-profile'
 import { mockDataScaleProfile } from '@jianmanager/devmock/runtime-control'
+import { sidebarLayoutHandlers } from '../sidebarFreeLayout'
+import { hasConfigGroupLayers } from './configFiles'
 
 /** 
  * 实例核心域 mock handler（照 spec §7 范式）。
@@ -28,6 +30,19 @@ export interface MockInstance {
   status: string
   /** 当前状态原因（对齐 InstanceInfo.statusReason）：CRASHED 时给出具体崩溃原因，供浮窗显示。 */
   statusReason?: string
+  crashCount?: number
+  lifecycle?: {
+    business: string
+    wrapper: string
+    connected: boolean
+    autoRestart: boolean
+    checkedAtMs: number
+    confirmedAtMs: number
+    pendingReason?: string
+    circuitReason?: string
+    inFlight?: boolean
+    workerOffline?: boolean
+  }
   startCommand: string
   /** 直接绑定的 JDK id；0/缺省表示未直接绑定。 */
   jdkId?: number
@@ -62,6 +77,7 @@ export interface MockInstanceGroup {
   name: string
   parentId: number | null
   sort: number
+  marker?: string
 }
 
 /** 分组 ↔ 实例成员关系（多对多；instanceCount 由子树去重聚合）。 */
@@ -785,8 +801,7 @@ function directMemberIds(groupId: number): number[] {
   return groupMembers.list((m) => m.groupId === groupId).map((m) => m.instanceId)
 }
 
-/** 子树（含自身及所有后代）去重的实例 ID 集合，对应 instanceCount / GET …/instances 语义。 */
-function subtreeInstanceIds(groupId: number): number[] {
+function subtreeGroupIds(groupId: number): Set<number> {
   const descendants = new Set<number>([groupId])
   let grew = true
   while (grew) {
@@ -798,6 +813,12 @@ function subtreeInstanceIds(groupId: number): number[] {
       }
     }
   }
+  return descendants
+}
+
+/** 子树（含自身及所有后代）去重的实例 ID 集合，对应 instanceCount / GET …/instances 语义。 */
+function subtreeInstanceIds(groupId: number): number[] {
+  const descendants = subtreeGroupIds(groupId)
   const ids = new Set<number>()
   for (const m of groupMembers.list()) {
     if (descendants.has(m.groupId)) ids.add(m.instanceId)
@@ -953,6 +974,7 @@ function rollingControl(
 }
 
 export const handlers = [
+  ...sidebarLayoutHandlers,
   // ---- 滚动/分批/灰度编排；须在 /instances/:id 之前注册（避免 'rolling' 被当 id）----
   domainRoute('post', '/instances/rolling', async (info) => {
     const denied = requireAuth(info)
@@ -1173,6 +1195,17 @@ export const handlers = [
     return new HttpResponse(null, { status: 204 })
   }),
 
+  // 人工复核只更新核对时间，不模拟启停或伪造确认。
+  domainRoute('post', '/instances/:id/recheck', (info) => {
+    const denied = requireAuth(info)
+    if (denied) return denied
+    const inst = instances.get(Number(info.params.id))
+    if (!inst) return HttpResponse.json({ error: 'NOT_FOUND', message: '实例不存在' }, { status: 404 })
+    const lifecycle = inst.lifecycle ? { ...inst.lifecycle, checkedAtMs: Date.now() } : undefined
+    instances.update(inst.id, { lifecycle })
+    return HttpResponse.json({ ...withDriftDefaults(inst), lifecycle, capabilities: capabilitiesFor(inst) })
+  }),
+
   // ---- 状态机：start/stop/restart/kill 改 status，列表/详情联动 ----
   domainRoute('post', '/instances/:id/start', (info) => {
     const denied = requireAuth(info)
@@ -1188,7 +1221,7 @@ export const handlers = [
       )
     }
     // 对齐真 CP：启动 transition 清空 statusReason（失败原因横幅随查询刷新消失）。
-    instances.update(Number(info.params.id), { status: 'RUNNING', statusReason: undefined })
+    instances.update(Number(info.params.id), { status: 'RUNNING', statusReason: undefined, lifecycle: undefined })
     return HttpResponse.json({ message: '已启动' })
   }),
 
@@ -1665,6 +1698,7 @@ export const handlers = [
       name: g.name,
       parentId: g.parentId,
       sort: g.sort,
+      marker: g.marker ?? '',
       instanceCount: subtreeInstanceIds(g.id).length,
       memberInstanceIds: directMemberIds(g.id),
     }))
@@ -1694,12 +1728,58 @@ export const handlers = [
     const id = Number(info.params.id)
     if (!instanceGroups.get(id))
       return HttpResponse.json({ error: 'INSTANCE_GROUP_NOT_FOUND', message: '分组不存在' }, { status: 404 })
-    const body = (await info.request.json()) as { name?: string; parentId?: number | null }
+    const body = (await info.request.json()) as { name?: string; parentId?: number | null; marker?: string }
     const patch: Partial<MockInstanceGroup> = {}
+    if (body.marker !== undefined) {
+      if (typeof body.marker !== 'string' || [...body.marker.trim()].length > 16) {
+        return HttpResponse.json({ error: 'INVALID_REQUEST', message: '分组标记无效' }, { status: 400 })
+      }
+      patch.marker = body.marker.trim()
+    }
     if (body.name !== undefined) patch.name = body.name
     if ('parentId' in body) patch.parentId = body.parentId ?? null
     const updated = instanceGroups.update(id, patch)
-    return HttpResponse.json({ ...updated, instanceCount: subtreeInstanceIds(id).length })
+    return HttpResponse.json({ ...updated, instanceCount: subtreeInstanceIds(id).length, memberInstanceIds: directMemberIds(id) })
+  }),
+
+  domainRoute('post', '/instance-groups/:id/merge', async (info) => {
+    const denied = requireAuth(info)
+    if (denied) return denied
+    const sourceGroupId = Number(info.params.id)
+    const { targetGroupId } = (await info.request.json()) as { targetGroupId: number }
+    if (!Number.isSafeInteger(targetGroupId) || targetGroupId <= 0)
+      return HttpResponse.json({ error: 'INVALID_REQUEST', message: '目标分组无效' }, { status: 400 })
+    if (sourceGroupId === targetGroupId)
+      return HttpResponse.json({ error: 'INSTANCE_GROUP_MERGE_SAME', message: '不能合并到自身' }, { status: 400 })
+    if (!instanceGroups.get(sourceGroupId) || !instanceGroups.get(targetGroupId))
+      return HttpResponse.json({ error: 'INSTANCE_GROUP_NOT_FOUND', message: '分组不存在' }, { status: 404 })
+    if (subtreeGroupIds(sourceGroupId).has(targetGroupId))
+      return HttpResponse.json({ error: 'INSTANCE_GROUP_CYCLE', message: '不能合并到子分组' }, { status: 409 })
+    if (hasConfigGroupLayers(sourceGroupId))
+      return HttpResponse.json({ error: 'INSTANCE_GROUP_HAS_LAYERS', message: '分组仍有配置层，请先迁移或移除对应配置层' }, { status: 409 })
+
+    const existing = new Set(directMemberIds(targetGroupId))
+    const source = groupMembers.list((m) => m.groupId === sourceGroupId)
+    let duplicateMembers = 0
+    for (const member of source) {
+      if (existing.has(member.instanceId)) {
+        groupMembers.remove(member.id)
+        duplicateMembers++
+      } else {
+        groupMembers.update(member.id, { groupId: targetGroupId })
+        existing.add(member.instanceId)
+      }
+    }
+    const children = instanceGroups.list((g) => g.parentId === sourceGroupId)
+      .sort((a, b) => a.sort - b.sort || a.id - b.id)
+    const start = instanceGroups.list((g) => g.parentId === targetGroupId && g.id !== sourceGroupId)
+      .reduce((n, g) => Math.max(n, g.sort + 1), 0)
+    children.forEach((g, i) => instanceGroups.update(g.id, { parentId: targetGroupId, sort: start + i }))
+    instanceGroups.remove(sourceGroupId)
+    return HttpResponse.json({
+      sourceGroupId, targetGroupId, duplicateMembers,
+      movedMembers: source.length - duplicateMembers, movedChildren: children.length,
+    })
   }),
 
   domainRoute('delete', '/instance-groups/:id', (info) => {
@@ -1710,6 +1790,8 @@ export const handlers = [
     const hasMember = groupMembers.list((m) => m.groupId === id).length > 0
     if (hasChild || hasMember)
       return HttpResponse.json({ error: 'INSTANCE_GROUP_NOT_EMPTY', message: '分组非空' }, { status: 409 })
+    if (hasConfigGroupLayers(id))
+      return HttpResponse.json({ error: 'INSTANCE_GROUP_HAS_LAYERS', message: '分组仍有配置层，请先迁移或移除对应配置层' }, { status: 409 })
     instanceGroups.remove(id)
     return new HttpResponse(null, { status: 204 })
   }),

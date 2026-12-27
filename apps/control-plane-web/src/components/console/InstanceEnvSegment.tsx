@@ -1,5 +1,6 @@
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
+import { Button } from '@jianmanager/ui/components/button'
 import { useInstanceEnv, useUpdateInstance } from '@/api/instances'
 import InstanceEnvSegmentView from '@/components/views/instances/InstanceEnvSegment'
 
@@ -11,15 +12,28 @@ import InstanceEnvSegmentView from '@/components/views/instances/InstanceEnvSegm
  */
 export default function InstanceEnvSegment({ instanceId }: { instanceId: number }) {
   const { t } = useTranslation()
-  const { data: env } = useInstanceEnv(instanceId)
+  const { data: env, isError, refetch } = useInstanceEnv(instanceId)
   const update = useUpdateInstance()
+
+  // 首次读取前没有可供比较的配置，不能把加载中的空表当作已保存的环境变量。
+  if (!env) {
+    if (isError) {
+      return (
+        <div role="alert" className="flex items-center gap-2 text-sm">
+          {t('common.error')}
+          <Button size="sm" variant="outline" onClick={() => void refetch()}>{t('common.retry')}</Button>
+        </div>
+      )
+    }
+    return <p role="status" className="text-sm text-muted-foreground">{t('common.loading')}</p>
+  }
 
   return (
     <InstanceEnvSegmentView
-      configured={env?.configured}
-      runtime={env?.runtime}
-      runtimeAvailable={env?.runtimeAvailable}
-      note={env?.note}
+      configured={env.configured}
+      runtime={env.runtime}
+      runtimeAvailable={env.runtimeAvailable}
+      note={env.note}
       saving={update.isPending}
       onSave={async (envVars) => {
         try {

@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, useNavigate } from 'react-router'
-import { FileCode2, Layers, Pencil, Plus, Trash2 } from 'lucide-react'
+import { FileCode2, Layers, Pencil, Plus, RotateCcw, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@jianmanager/ui/components/button'
 import { Badge } from '@jianmanager/ui/components/badge'
@@ -26,8 +26,11 @@ import DangerConfirm from '@/components/views/common/DangerConfirm'
 import {
   CONFIG_FILE_FORMATS,
   useConfigFiles,
+  useDeletedConfigFiles,
   useCreateConfigFile,
   useDeleteConfigFile,
+  useRestoreConfigFile,
+  usePurgeConfigFile,
   useUpdateConfigFile,
 } from '@/api/configFiles'
 import type { ConfigFileFormat, ConfigFileView } from '@/api/configFiles'
@@ -63,6 +66,7 @@ export default function ConfigFilesPage() {
 
   const [keyword, setKeyword] = useState('')
   const [page, setPage] = useState(1)
+  const [view, setView] = useState<'active' | 'trash'>('active')
   // 键入防抖（落定后才进查询参数，避免每个字符都发一次请求）。
   const debouncedKeyword = useDebounced(keyword, 300)
 
@@ -71,18 +75,27 @@ export default function ConfigFilesPage() {
     page,
     pageSize: PAGE_SIZE,
   })
+  const trashQuery = useDeletedConfigFiles({
+    ...(debouncedKeyword ? { q: debouncedKeyword } : {}),
+    page,
+    pageSize: PAGE_SIZE,
+  })
   const createMut = useCreateConfigFile()
   const updateMut = useUpdateConfigFile()
   const deleteMut = useDeleteConfigFile()
+  const restoreMut = useRestoreConfigFile()
+  const purgeMut = usePurgeConfigFile()
 
   // 新建/编辑共用同一个对话框；`editing` 为 null 表示新建。
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editing, setEditing] = useState<ConfigFileView | null>(null)
   const [draft, setDraft] = useState<FileDraft>(EMPTY_DRAFT)
   const [deleting, setDeleting] = useState<ConfigFileView | null>(null)
+  const [purging, setPurging] = useState<ConfigFileView | null>(null)
 
-  const files = listQuery.data?.files ?? []
-  const total = listQuery.data?.total ?? 0
+  const currentQuery = view === 'trash' ? trashQuery : listQuery
+  const files = currentQuery.data?.files ?? []
+  const total = currentQuery.data?.total ?? 0
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
 
   const openCreate = () => {
@@ -141,6 +154,26 @@ export default function ConfigFilesPage() {
     }
   }
 
+  const confirmPurge = async () => {
+    if (!purging) return
+    try {
+      await purgeMut.mutateAsync(purging.id)
+      toast.success(t('configFiles.purged'))
+      setPurging(null)
+    } catch (err) {
+      toast.error(apiErrorMessage(err, t('configFiles.purgeFailed')))
+    }
+  }
+
+  const restore = async (file: ConfigFileView) => {
+    try {
+      await restoreMut.mutateAsync(file.id)
+      toast.success(t('configFiles.restored'))
+    } catch (err) {
+      toast.error(apiErrorMessage(err, t('configFiles.restoreFailed')))
+    }
+  }
+
   const nameInvalid = !editing && draft.name.trim() === ''
 
   return (
@@ -157,7 +190,11 @@ export default function ConfigFilesPage() {
                 {t('nav.configBaselines')}
               </Link>
             </Button>
-            <Button size="sm" onClick={openCreate} data-testid="config-file-create">
+            <Button variant={view === 'trash' ? 'secondary' : 'outline'} size="sm" onClick={() => { setView(view === 'trash' ? 'active' : 'trash'); setPage(1) }}>
+              <Trash2 aria-hidden />
+              {t('configFiles.recycleBin')}
+            </Button>
+            <Button size="sm" onClick={openCreate} disabled={view === 'trash'} data-testid="config-file-create">
               <Plus aria-hidden />
               {t('configFiles.create')}
             </Button>
@@ -166,7 +203,7 @@ export default function ConfigFilesPage() {
       />
 
       <Panel
-        title={t('configFiles.listTitle')}
+        title={view === 'trash' ? t('configFiles.recycleBin') : t('configFiles.listTitle')}
         bodyClassName="p-0"
         actions={
           <Input
@@ -197,20 +234,20 @@ export default function ConfigFilesPage() {
           ) : undefined
         }
       >
-        {listQuery.isLoading ? (
+        {currentQuery.isLoading ? (
           <ListSkeleton rows={6} />
-        ) : listQuery.isError ? (
+        ) : currentQuery.isError ? (
           // 取数失败与「没有任何配置文件」必须区分：后者会让运维以为平台还没建过配置。
           <p className="px-4 py-6 text-sm text-destructive" data-testid="config-file-error">
-            {apiErrorMessage(listQuery.error, t('configFiles.loadFailed'))}
+            {apiErrorMessage(currentQuery.error, t('configFiles.loadFailed'))}
           </p>
         ) : files.length === 0 ? (
           <EmptyState
             icon={<FileCode2 aria-hidden />}
-            title={debouncedKeyword ? t('configFiles.searchEmpty') : t('configFiles.empty')}
-            description={debouncedKeyword ? undefined : t('configFiles.emptyHint')}
+            title={view === 'trash' ? t('configFiles.recycleBinEmpty') : debouncedKeyword ? t('configFiles.searchEmpty') : t('configFiles.empty')}
+            description={view === 'trash' || debouncedKeyword ? undefined : t('configFiles.emptyHint')}
             action={
-              debouncedKeyword ? undefined : (
+              view === 'trash' || debouncedKeyword ? undefined : (
                 <Button size="sm" onClick={openCreate}>
                   {t('configFiles.create')}
                 </Button>
@@ -288,6 +325,17 @@ export default function ConfigFilesPage() {
                   </TableCell>
                   <TableCell className="text-right">
                     <div className="flex items-center justify-end gap-1">
+                      {view === 'trash' ? (
+                        <>
+                          <Button variant="ghost" size="sm" onClick={() => { void restore(file) }} disabled={restoreMut.isPending}>
+                            <RotateCcw aria-hidden />
+                            {t('configFiles.restore')}
+                          </Button>
+                          <Button variant="ghost" size="icon-sm" aria-label={t('configFiles.purge')} onClick={() => setPurging(file)} disabled={purgeMut.isPending}>
+                            <Trash2 aria-hidden className="text-destructive" />
+                          </Button>
+                        </>
+                      ) : <>
                       <Button
                         variant="ghost"
                         size="sm"
@@ -314,6 +362,7 @@ export default function ConfigFilesPage() {
                       >
                         <Trash2 aria-hidden />
                       </Button>
+                      </>}
                     </div>
                   </TableCell>
                 </TableRow>
@@ -402,6 +451,15 @@ export default function ConfigFilesPage() {
         onConfirm={() => { void confirmDelete() }}
         onCancel={() => setDeleting(null)}
         pending={deleteMut.isPending}
+      />
+      <DangerConfirm
+        open={purging !== null}
+        title={t('configFiles.purgeTitle')}
+        description={t('configFiles.purgeBody', { name: purging?.name ?? '' })}
+        confirmLabel={t('configFiles.purge')}
+        onConfirm={() => { void confirmPurge() }}
+        onCancel={() => setPurging(null)}
+        pending={purgeMut.isPending}
       />
     </PageShell>
   )

@@ -60,6 +60,7 @@ function useInstancePlayers(instanceId: number, enabled: boolean) {
 export default function ConsoleHeader() {
   const { t } = useTranslation()
   const { workspaces, activeKey, goToWorkspace } = useWorkspaceNavigation()
+  const requestMobileNav = useConsoleStore((s) => s.requestMobileNav)
 
   return (
     <TopNav
@@ -73,7 +74,7 @@ export default function ConsoleHeader() {
       // 去掉 `backdrop-blur-xl`：顶栏是 `relative`（并非 sticky/fixed），下方没有任何内容
       // 会滚到它底下，模糊永远作用在同一块静止背景上——纯粹的合成层开销，零视觉收益。
       className="jm-console-header relative z-30 h-[44px] flex-none text-[12px]"
-      brand={<BrandSegment />}
+      brand={<BrandSegment onOpenMobileNav={requestMobileNav} />}
       workspaces={workspaces.map((workspace) => ({
         key: workspace.key,
         label: t(workspace.labelKey),
@@ -239,10 +240,10 @@ function HeaderTools() {
  * 上一版在品牌区右侧放过一个收起按钮，但它在折叠态被 `{!collapsed && …}` 卸载，
  * 成了「缩回去就展不开」的缺口；补上底部常驻开关后这里便是重复入口，已删除。
  */
-function BrandSegment() {
+function BrandSegment({ onOpenMobileNav }: { onOpenMobileNav?: () => void }) {
   const collapsed = useConsoleStore((s) => s.sidebarCollapsed)
   const navigate = useNavigate()
-  return <ConsoleBrandSegment collapsed={collapsed} onNavigateHome={() => navigate('/')} />
+  return <ConsoleBrandSegment collapsed={collapsed} onNavigateHome={() => navigate('/')} onOpenMobileNav={onOpenMobileNav} />
 }
 
 /** 靠右常驻搜索入口：开面板动作注入包内展示件，此处只读 console store。 */

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders } from '@/test/render'
@@ -15,6 +15,22 @@ describe('ExplorerTabHost', () => {
   beforeEach(() => {
     resetTabIdSeq(0)
     loginMockUser()
+  })
+
+  it('在浏览器打开带点目录时，链接保留明确的目录标记', async () => {
+    const user = userEvent.setup()
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    try {
+      renderWithProviders(<ExplorerTabHost instanceId={1} initialDir="plugins/Sample.v2" />)
+      await user.click(await screen.findByRole('button', { name: '在浏览器新标签打开' }))
+      expect(open).toHaveBeenCalledTimes(1)
+      const link = new URL(String(open.mock.calls[0]?.[0]))
+      expect(link.pathname).toBe('/instances/1/files')
+      expect(link.searchParams.get('path')).toBe('plugins/Sample.v2/')
+      expect(link.searchParams.has('file')).toBe(false)
+    } finally {
+      open.mockRestore()
+    }
   })
 
   it('默认一签，可新建第二签并切换', async () => {

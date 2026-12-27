@@ -11,6 +11,7 @@ import {
   type ProcessLogTail,
 } from '@/api/nodeDiagnostics'
 import { copyToClipboard } from '@/lib/shared/clipboard'
+import { WorkerManagementPanel } from '@/components/nodes/WorkerManagementPanel'
 
 /**
  * 进程日志诊断抽屉（不是日志检索页）。
@@ -132,6 +133,7 @@ export default function DiagnosticsLogDialog({ open, onOpenChange, nodeId, title
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
         </DialogHeader>
+        {open && nodeId ? <WorkerManagementPanel key={nodeId} nodeId={nodeId} /> : null}
         <div className="flex items-center gap-2 text-xs">
           <span className="text-muted-foreground">{t('diagnostics.linesLabel')}</span>
           {[100, 200, 500].map((n) => (

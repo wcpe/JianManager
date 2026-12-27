@@ -53,6 +53,17 @@ func TestDefaultReserveMB(t *testing.T) {
 	}
 }
 
+func TestReserveMBEnvOverride(t *testing.T) {
+	t.Setenv("JIANMANAGER_MEMORY_GUARD_RESERVE_MB", "2048")
+	if got := ReserveMB(80691); got != 2048 {
+		t.Fatalf("ReserveMB env override = %d, want 2048", got)
+	}
+	t.Setenv("JIANMANAGER_MEMORY_GUARD_RESERVE_MB", "128")
+	if got := ReserveMB(80691); got != 8069 {
+		t.Fatalf("ReserveMB rejects unsafe override = %d, want default 8069", got)
+	}
+}
+
 // TestCheck 水位判定边界与错误文案可操作性。
 func TestCheck(t *testing.T) {
 	// 可用 3000，需求 2611，保留 512 → 3000-2611=389 < 512 拒绝

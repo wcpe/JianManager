@@ -1,5 +1,6 @@
-import { useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useNavigate } from 'react-router'
 import {
   FilePlus,
   FolderPlus,
@@ -16,6 +17,7 @@ import {
   LayoutList,
   List,
   LayoutGrid,
+  Menu,
   MoreHorizontal,
 } from 'lucide-react'
 import { Button } from '@jianmanager/ui/components/button'
@@ -51,6 +53,10 @@ interface ToolbarProps {
   searchActive: boolean
   viewMode?: FileViewMode
   onViewModeChange?: (mode: FileViewMode) => void
+  /** 手机端打开目录树/收藏抽屉。桌面端不渲染。 */
+  onOpenSidebar?: () => void
+  onOpenTrash?: () => void
+  trashHref?: string
   /** 
    *：横栏左端插槽。宿主（如资源卡的「管理/文件/浏览」分段）把自己的切换控件塞进本行，
    * 而不是在工具栏之上再叠一条只放几个 pill 的横栏。
@@ -63,6 +69,14 @@ interface ToolbarProps {
   itemCount?: number
   /** 当前目录内文件字节总计（不含子目录递归）。0 或 undefined 不渲染。 */
   totalSize?: number
+}
+
+const mobileToolbarMediaQuery = '(max-width: 639px)'
+
+function getInitialMobileToolbarState() {
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia(mobileToolbarMediaQuery).matches
+    : false
 }
 
 /** 
@@ -105,13 +119,31 @@ export default function Toolbar({
   searchActive,
   viewMode = 'details',
   onViewModeChange,
+  onOpenSidebar,
+  onOpenTrash,
+  trashHref,
   leading,
   itemCount,
   totalSize,
 }: ToolbarProps) {
   const { t } = useTranslation()
+  const navigate = useNavigate()
   const uploadRef = useRef<HTMLInputElement>(null)
   const crumbs = breadcrumbs(currentDir)
+  const [isMobileToolbar, setIsMobileToolbar] = useState(getInitialMobileToolbarState)
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+    const mediaQuery = window.matchMedia(mobileToolbarMediaQuery)
+    const update = () => setIsMobileToolbar(mediaQuery.matches)
+    update()
+    mediaQuery.addEventListener?.('change', update)
+    mediaQuery.addListener?.(update)
+    return () => {
+      mediaQuery.removeEventListener?.('change', update)
+      mediaQuery.removeListener?.(update)
+    }
+  }, [])
 
   // 地址栏编辑态：默认展示面包屑，进入编辑才渲染输入框（同一横栏内互换，不各占一行）。
   const [editingPath, setEditingPath] = useState(false)
@@ -135,13 +167,91 @@ export default function Toolbar({
   if (totalSize !== undefined && totalSize > 0) summaryParts.push(formatFileSize(totalSize))
   const summary = summaryParts.join(' · ')
 
+  const pathControl = (
+    <div data-testid="explorer-pathbar" className="flex min-w-0 flex-1 items-center gap-0.5">
+      {editingPath ? (
+        <form onSubmit={submitAddr} className="min-w-0 flex-1">
+          <input
+            data-addr-bar="1"
+            autoFocus
+            value={addr}
+            onChange={(e) => setAddr(e.target.value)}
+            onBlur={() => setEditingPath(false)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') setEditingPath(false)
+            }}
+            className="h-7 w-full rounded-md border bg-background px-2 font-mono text-xs"
+            aria-label={t('files.addressBar')}
+            placeholder="/"
+          />
+        </form>
+      ) : (
+        <>
+          <nav
+            aria-label={t('files.pathBreadcrumb')}
+            className="flex min-w-0 shrink items-center gap-0.5 overflow-x-auto text-xs text-muted-foreground"
+          >
+            <Button
+              type="button"
+              variant="invisible"
+              size="auto"
+              className="shrink-0 rounded px-1 text-xs hover:bg-accent hover:text-foreground"
+              onClick={() => onNavigate('')}
+            >
+              /
+            </Button>
+            {crumbs.map((c) => (
+              <span key={c.path} className="flex shrink-0 items-center gap-0.5">
+                <ChevronRight className="size-3" />
+                <Button
+                  type="button"
+                  variant="invisible"
+                  size="auto"
+                  className="rounded px-1 text-xs hover:bg-accent hover:text-foreground"
+                  onClick={() => onNavigate(c.path)}
+                >
+                  {c.name}
+                </Button>
+              </span>
+            ))}
+          </nav>
+          <Button
+            type="button"
+            variant="invisible"
+            size="auto"
+            className="min-w-0 flex-1 truncate rounded px-1 py-0.5 text-left text-[11px] text-muted-foreground hover:bg-accent/60"
+            aria-label={t('files.editPath')}
+            title={t('files.editPath')}
+            onClick={startEditPath}
+          >
+            {summary}
+          </Button>
+        </>
+      )}
+    </div>
+  )
+
   return (
     <div
       data-testid="explorer-toolbar"
-      className="flex shrink-0 flex-wrap items-center gap-1 border-b bg-muted/30 px-2 py-1"
+      className="flex min-w-0 shrink-0 flex-wrap items-center gap-1 border-b bg-muted/30 px-2 py-1"
     >
+      {!isMobileToolbar && <div data-testid="explorer-desktop-toolbar" className="hidden w-full min-w-0 flex-wrap items-center gap-1 sm:flex">
       {/* 分段等宿主控件。 */}
       {leading}
+      {onOpenSidebar && (
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          className="h-7 w-7 shrink-0 p-0 lg:hidden"
+          title={t('files.treeLabel')}
+          aria-label={t('files.treeLabel')}
+          onClick={onOpenSidebar}
+        >
+          <Menu className="size-3.5" />
+        </Button>
+      )}
 
       {/* 后退 / 前进 */}
       <Button
@@ -170,82 +280,13 @@ export default function Toolbar({
       </Button>
 
       {/* 路径：面包屑（含目录汇总）⇄ 地址栏输入，占中间弹性空间 */}
-      <div className="flex min-w-[10rem] flex-1 items-center gap-0.5">
-        {editingPath ? (
-          <form onSubmit={submitAddr} className="min-w-0 flex-1">
-            <input
-              data-addr-bar="1"
-              autoFocus
-              value={addr}
-              onChange={(e) => setAddr(e.target.value)}
-              onBlur={() => setEditingPath(false)}
-              onKeyDown={(e) => {
-                // Esc 退回面包屑：编辑态是临时的，键盘用户要能不提交就退出。
-                if (e.key === 'Escape') setEditingPath(false)
-              }}
-              className="h-7 w-full rounded-md border bg-background px-2 font-mono text-xs"
-              aria-label={t('files.addressBar')}
-              placeholder="/"
-            />
-          </form>
-        ) : (
-          <>
-            <nav
-              aria-label={t('files.pathBreadcrumb')}
-              className="flex min-w-0 shrink items-center gap-0.5 overflow-x-auto text-xs text-muted-foreground"
-            >
-              {/* 面包屑是「输入框之外的备用地址栏」，视觉必须像纯文本而非按钮，
-                  故取 invisible + auto：按钮语义与焦点环由 Button 统一提供，
-                  内边距/圆角/悬停底色仍沿用下面手写的 className。
-                  两处都显式写 text-xs（= 原父级 nav 的继承值）：Button 基础类带 text-sm，
-                  不显式覆盖就会把 12px 的路径字放大到 14px。 */}
-              <Button
-                type="button"
-                variant="invisible"
-                size="auto"
-                className="shrink-0 rounded px-1 text-xs hover:bg-accent hover:text-foreground"
-                onClick={() => onNavigate('')}
-              >
-                /
-              </Button>
-              {crumbs.map((c) => (
-                <span key={c.path} className="flex shrink-0 items-center gap-0.5">
-                  <ChevronRight className="size-3" />
-                  <Button
-                    type="button"
-                    variant="invisible"
-                    size="auto"
-                    className="rounded px-1 text-xs hover:bg-accent hover:text-foreground"
-                    onClick={() => onNavigate(c.path)}
-                  >
-                    {c.name}
-                  </Button>
-                </span>
-              ))}
-            </nav>
-            {/* 面包屑右侧空白即「切到地址栏」的点击区（Windows 资源管理器同款），
-                同时承载目录汇总——既省一条横栏，又让这块空白有信息量。
-                整行弹性铺满（flex-1），外观完全由 className 决定，故 invisible + auto。 */}
-            <Button
-              type="button"
-              variant="invisible"
-              size="auto"
-              className="min-w-0 flex-1 truncate rounded px-1 py-0.5 text-left text-[11px] text-muted-foreground hover:bg-accent/60"
-              aria-label={t('files.editPath')}
-              title={t('files.editPath')}
-              onClick={startEditPath}
-            >
-              {summary}
-            </Button>
-          </>
-        )}
-      </div>
+      {pathControl}
 
       {/* 高频动作：新建 / 上传 / （有选中时）下载 / 删除 / 搜索 */}
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button size="sm" variant="outline" className="h-7 shrink-0 gap-1 px-2 text-xs">
-            <FilePlus className="size-3.5" /> {t('files.new')}
+          <Button size="sm" variant="outline" className="h-7 shrink-0 gap-1 px-2 text-xs" title={t('files.new')}>
+            <FilePlus className="size-3.5" /> <span className="hidden sm:inline">{t('files.new')}</span>
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent>
@@ -264,7 +305,7 @@ export default function Toolbar({
         className="h-7 shrink-0 gap-1 px-2 text-xs"
         onClick={() => uploadRef.current?.click()}
       >
-        <Upload className="size-3.5" /> {t('files.upload')}
+        <Upload className="size-3.5" /> <span className="hidden sm:inline">{t('files.upload')}</span>
       </Button>
       <input
         ref={uploadRef}
@@ -283,17 +324,19 @@ export default function Toolbar({
             size="sm"
             variant="outline"
             className="h-7 shrink-0 gap-1 px-2 text-xs"
+            title={t('files.download')}
             onClick={onDownloadSelected}
           >
-            <Download className="size-3.5" /> {t('files.download')}
+            <Download className="size-3.5" /> <span className="hidden sm:inline">{t('files.download')}</span>
           </Button>
           <Button
             size="sm"
             variant="outline"
             className="h-7 shrink-0 gap-1 px-2 text-xs"
+            title={t('files.delete')}
             onClick={onDeleteSelected}
           >
-            <Trash2 className="size-3.5" /> {t('files.delete')}
+            <Trash2 className="size-3.5" /> <span className="hidden sm:inline">{t('files.delete')}</span>
           </Button>
         </>
       )}
@@ -304,8 +347,18 @@ export default function Toolbar({
         className="h-7 shrink-0 gap-1 px-2 text-xs"
         onClick={onToggleSearch}
       >
-        <Search className="size-3.5" /> {t('search.title')}
+        <Search className="size-3.5" /> <span className="hidden sm:inline">{t('search.title')}</span>
       </Button>
+
+      {trashHref ? (
+        <Button size="sm" variant="outline" className="h-7 shrink-0 gap-1 px-2 text-xs" title={t('files.recycleBin')} onClick={() => navigate(trashHref)}>
+          <Trash2 className="size-3.5" /> <span className="hidden sm:inline">{t('files.recycleBin')}</span>
+        </Button>
+      ) : onOpenTrash ? (
+        <Button size="sm" variant="outline" className="h-7 shrink-0 gap-1 px-2 text-xs" onClick={onOpenTrash} title={t('files.recycleBin')}>
+          <Trash2 className="size-3.5" /> <span className="hidden sm:inline">{t('files.recycleBin')}</span>
+        </Button>
+      ) : null}
 
       {/* 低频动作收纳。收进来的项**一个都没删**：disabled 语义与原按钮逐一对应。 */}
       <DropdownMenu>
@@ -335,6 +388,11 @@ export default function Toolbar({
           <DropdownMenuItem disabled={!canPaste} onSelect={onPaste}>
             <ClipboardPaste className="size-4" /> {t('files.paste')}
           </DropdownMenuItem>
+          {(onOpenTrash || trashHref) && (
+          <DropdownMenuItem onSelect={() => { if (trashHref) navigate(trashHref); else onOpenTrash?.() }}>
+              <Trash2 className="size-4" /> {t('files.recycleBin')}
+            </DropdownMenuItem>
+          )}
           <DropdownMenuItem onSelect={onSelectAll}>
             <CheckSquare className="size-4" /> {t('files.selectAll')}
           </DropdownMenuItem>
@@ -371,6 +429,124 @@ export default function Toolbar({
           ))}
         </Segments>
       )}
+      </div>}
+
+      {isMobileToolbar && <div data-testid="explorer-mobile-actions" className="flex w-full flex-col gap-1 sm:hidden">
+        <div className="flex min-w-0 items-center gap-1">
+          {onOpenSidebar && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-8 shrink-0 gap-1 px-2 text-xs"
+              title={t('files.treeLabel')}
+              aria-label={t('files.treeLabel')}
+              onClick={onOpenSidebar}
+            >
+              <Menu className="size-3.5" />
+              <span>{t('files.treeLabel')}</span>
+            </Button>
+          )}
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="h-8 w-8 shrink-0 p-0"
+            disabled={!canBack}
+            title={t('files.navBack')}
+            aria-label={t('files.navBack')}
+            onClick={onBack}
+          >
+            <ArrowLeft className="size-3.5" />
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="h-8 w-8 shrink-0 p-0"
+            disabled={!canForward}
+            title={t('files.navForward')}
+            aria-label={t('files.navForward')}
+            onClick={onForward}
+          >
+            <ArrowRight className="size-3.5" />
+          </Button>
+          {/* 手机端把路径栏收进导航同一行，避免出现「导航一行、路径一行、动作一行」的三层错位。 */}
+          <div className="min-w-0 flex-1 overflow-hidden rounded-md border bg-background px-1">
+            {pathControl}
+          </div>
+          {onViewModeChange && (
+            <Segments aria-label={t('files.viewMode')}>
+              <Segment
+                title={t('files.viewDetails')}
+                aria-label={t('files.viewDetails')}
+                active={viewMode === 'details'}
+                onClick={() => onViewModeChange('details')}
+                className="px-1.5 py-1"
+              >
+                <LayoutList className="size-3.5" />
+              </Segment>
+            </Segments>
+          )}
+        </div>
+
+        {/* 高频动作固定为等宽网格，手机上四个入口始终同时可见，不再依赖横向滚动。 */}
+        <div
+          className="grid min-w-0 gap-1"
+          style={{ gridTemplateColumns: `repeat(${onOpenTrash || trashHref ? 4 : 3}, minmax(0, 1fr))` }}
+        >
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-8 min-w-0 w-full gap-1 px-1.5 text-[11px]"
+                title={t('files.new')}
+                aria-label={t('files.new')}
+              >
+                <FilePlus className="size-3.5" /> <span>{t('files.new')}</span>
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent>
+              <DropdownMenuItem onSelect={onNewFile}>
+                <FilePlus className="size-4" /> {t('files.newFile')}
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={onNewFolder}>
+                <FolderPlus className="size-4" /> {t('files.newFolder')}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-8 min-w-0 w-full gap-1 px-1.5 text-[11px]"
+            title={t('files.upload')}
+            aria-label={t('files.upload')}
+            onClick={() => uploadRef.current?.click()}
+          >
+            <Upload className="size-3.5" /> <span>{t('files.upload')}</span>
+          </Button>
+          <Button
+            size="sm"
+            variant={searchActive ? 'secondary' : 'outline'}
+            className="h-8 min-w-0 w-full gap-1 px-1.5 text-[11px]"
+            title={t('search.title')}
+            aria-label={t('search.title')}
+            onClick={onToggleSearch}
+          >
+            <Search className="size-3.5" /> <span>{t('search.title')}</span>
+          </Button>
+          {trashHref ? (
+            <Button size="sm" variant="outline" className="h-8 min-w-0 w-full gap-1 px-1.5 text-[11px]" title={t('files.recycleBin')} aria-label={t('files.recycleBin')} onClick={() => navigate(trashHref)}>
+              <Trash2 className="size-3.5" /> <span>{t('files.recycleBin')}</span>
+            </Button>
+          ) : onOpenTrash ? (
+            <Button size="sm" variant="outline" className="h-8 min-w-0 w-full gap-1 px-1.5 text-[11px]" title={t('files.recycleBin')} aria-label={t('files.recycleBin')} onClick={onOpenTrash}>
+              <Trash2 className="size-3.5" /> <span>{t('files.recycleBin')}</span>
+            </Button>
+          ) : null}
+        </div>
+      </div>}
     </div>
   )
 }

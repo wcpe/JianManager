@@ -288,13 +288,20 @@ function LayerEditor({ scope, scopeRefId, layer, layerReady, onSaved, onRequestD
   const catalogQuery = useManagedKeyCatalog()
   const catalog = catalogQuery.data
 
-  const draftText = useMemo(
-    () => editedText ?? stringifyManagedYaml(parseLayerConfig(layer?.config), catalog?.items ?? []),
-    [editedText, layer?.config, catalog?.items],
-  )
+  const draftText = useMemo(() => {
+    if (editedText !== null) return editedText
+    const raw = layer?.config ?? ''
+    const parsed = validateManagedYaml(raw)
+    // 非法历史配置必须原样进入高级编辑器，不能先被解析失败吞成空对象；
+    // 这样用户才能通过可视化字段修复后重新保存，而不是面对一份看似空白的配置。
+    if (parsed.error) return raw
+    return stringifyManagedYaml(parsed.value ?? {}, catalog?.items ?? [])
+  }, [editedText, layer?.config, catalog?.items])
   const setDraftText = (next: string | ((prev: string) => string)) => {
     setEditedText((prev) => {
-      const base = prev ?? stringifyManagedYaml(parseLayerConfig(layer?.config), catalog?.items ?? [])
+      const raw = layer?.config ?? ''
+      const parsed = validateManagedYaml(raw)
+      const base = prev ?? (parsed.error ? raw : stringifyManagedYaml(parsed.value ?? {}, catalog?.items ?? []))
       return typeof next === 'function' ? next(base) : next
     })
   }

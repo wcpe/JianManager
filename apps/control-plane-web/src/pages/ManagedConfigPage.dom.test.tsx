@@ -8,6 +8,7 @@ import { loginMockUser } from '@/test/auth'
 import { server } from '@jianmanager/devmock/server'
 import { API } from '@jianmanager/devmock/api'
 import { validateManagedYaml } from '@/lib/managed-config/managed-yaml'
+import { parse as parseYaml } from 'yaml'
 import ManagedConfigPage from './ManagedConfigPage'
 import {
   releaseGuard,
@@ -259,6 +260,26 @@ function useLayerEndpoints(options: {
 }
 
 describe('托管配置层：校验 / 影响预演 / 保存', () => {
+  it('非法层内容可通过可视化字段修复并保存', async () => {
+    loginMockUser()
+    const puts: Record<string, unknown>[] = []
+    useLayerEndpoints({
+      layer: layerOf({ config: 'collect-period-ticks: [坏的\\n' }),
+      onPut: (body) => puts.push(body),
+    })
+
+    renderWithProviders(<ManagedConfigPage />)
+    await screen.findByTestId('managed-editor-parse-error')
+    const ticks = await screen.findByTestId('managed-field-input-collect-period-ticks')
+    fireEvent.change(ticks, { target: { value: '50' } })
+
+    await waitFor(() => expect(screen.getByTestId('managed-layer-save')).toBeEnabled())
+    fireEvent.click(screen.getByTestId('managed-layer-save'))
+    await waitFor(() => expect(puts).toHaveLength(1))
+    expect(parseYaml(puts[0].config as string)).toMatchObject({ 'collect-period-ticks': 50 })
+    expect(screen.queryByTestId('managed-editor-parse-error')).not.toBeInTheDocument()
+  })
+
   it('保存成功后提示并回到最新版本', async () => {
     loginMockUser()
     useLayerEndpoints()
