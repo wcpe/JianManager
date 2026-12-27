@@ -200,7 +200,7 @@ export function WorkspaceSidebar({
 
   /**
    * 结束当前拖动：移除 window 监听与临时样式；commit 为真时提交当前宽度，
-   * 为假（pointercancel / 新拖动抢占）时把 DOM 宽度恢复为拖动起点。
+   * 取消或窗口失焦时把 DOM 宽度恢复为拖动起点。
    */
   const endDrag = useCallback((commit: boolean) => {
     const session = dragSessionRef.current
@@ -230,13 +230,10 @@ export function WorkspaceSidebar({
 
   /** 拖动把手按下：仅展开态响应；记录起点后挂全局监听，期间只改 DOM 不写 store。 */
   const handleResizePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (collapsed) return
-    // 鼠标只响应主键（左键）；触摸/笔的主动触点可正常开始拖动。
-    if (event.pointerType === 'mouse' && event.button !== 0) return
+    if (collapsed || dragSessionRef.current || event.button !== 0) return
     event.preventDefault()
     event.stopPropagation()
-    // 新拖动开始前先收尾残留会话，避免重复绑定全局监听。
-    if (dragSessionRef.current) endDrag(false)
+    const { pointerId } = event
 
     const handle = event.currentTarget
     const shell = handle.closest('[data-slot="console-shell"]') as HTMLElement | null
@@ -253,25 +250,26 @@ export function WorkspaceSidebar({
     applySidebarDomWidth(shell, sidebar, handle, startWidth)
 
     const onMove = (ev: PointerEvent) => {
-      const next = widthFromPointer(startWidth, startX, ev.clientX)
+      if (ev.pointerId !== pointerId) return
       const session = dragSessionRef.current
-      if (session) session.currentWidth = next
-      applySidebarDomWidth(shell, sidebar, handle, next)
+      if (!session) return
+      session.currentWidth = widthFromPointer(startWidth, startX, ev.clientX)
+      applySidebarDomWidth(shell, sidebar, handle, session.currentWidth)
     }
     const onUp = (ev: PointerEvent) => {
-      const next = widthFromPointer(startWidth, startX, ev.clientX)
-      const session = dragSessionRef.current
-      if (session) session.currentWidth = next
-      applySidebarDomWidth(shell, sidebar, handle, next)
+      if (ev.pointerId !== pointerId) return
+      onMove(ev)
       endDrag(true)
     }
-    const onCancel = () => {
-      endDrag(false)
+    const onCancel = (ev: PointerEvent) => {
+      if (ev.pointerId === pointerId) endDrag(false)
     }
+    const onBlur = () => endDrag(false)
     const cleanup = () => {
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('pointercancel', onCancel)
+      window.removeEventListener('blur', onBlur)
       document.body.style.userSelect = prevUserSelect
       document.body.style.cursor = prevCursor
       shell?.removeAttribute('data-sidebar-resizing')
@@ -288,6 +286,7 @@ export function WorkspaceSidebar({
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
     window.addEventListener('pointercancel', onCancel)
+    window.addEventListener('blur', onBlur)
   }
 
   /** 键盘调整：方向键步进 16px，Home/End 直达最小/最大。 */

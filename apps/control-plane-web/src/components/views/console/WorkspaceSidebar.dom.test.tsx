@@ -406,6 +406,31 @@ describe('WorkspaceSidebar 拖动调整宽度', () => {
     expect(shell).not.toHaveAttribute('data-sidebar-resizing')
   })
 
+  it.each(['取消', '提交'])('多点触摸时只接受发起拖动的指针%s宽度', (finish) => {
+    const onSidebarWidthChange = vi.fn()
+    const { container } = renderSidebar({ sidebarWidth: 246, onSidebarWidthChange })
+    const handle = container.querySelector('[data-testid="sidebar-resize-handle"]') as HTMLElement
+    const first = { pointerId: 11, pointerType: 'touch', button: 0 }
+    const second = { pointerId: 12, pointerType: 'touch', button: 0 }
+    fireEvent.pointerDown(handle, { ...first, clientX: 246 })
+    fireEvent.pointerMove(window, { ...first, clientX: 280 })
+    expect(handle).toHaveAttribute('aria-valuenow', '280')
+    fireEvent.pointerDown(handle, { ...second, clientX: 500 })
+    fireEvent.pointerMove(window, { ...second, clientX: 620 })
+    fireEvent.pointerCancel(window, second)
+    fireEvent.pointerUp(window, { ...second, clientX: 670 })
+    expect(handle).toHaveAttribute('aria-valuenow', '280')
+    expect(onSidebarWidthChange).not.toHaveBeenCalled()
+    if (finish === '取消') {
+      fireEvent.pointerCancel(window, first)
+      expect(handle).toHaveAttribute('aria-valuenow', '246')
+      expect(onSidebarWidthChange).not.toHaveBeenCalled()
+    } else {
+      fireEvent.pointerUp(window, { ...first, clientX: 300 })
+      expect(onSidebarWidthChange).toHaveBeenCalledExactlyOnceWith(300)
+    }
+  })
+
   it('键盘方向键每次 ±16px，Home/End 直达最小/最大宽度', () => {
     const onSidebarWidthChange = vi.fn()
     const { container } = renderSidebar({ sidebarWidth: 246, onSidebarWidthChange })
