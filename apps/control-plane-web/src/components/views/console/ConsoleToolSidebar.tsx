@@ -50,7 +50,7 @@ export interface ConsoleToolSidebarProps {
   /** 普通点击只填入命令栏草稿，不直接下发。 */
   onFillCommand: (command: string) => void
   /** 右键菜单中的显式动作：立即执行历史命令。 */
-  onExecuteCommand: (command: string) => void
+  onExecuteCommand?: (command: string) => void
   fontSize: number
   onFontSizeChange: (size: number) => void
   wrapText: boolean
@@ -482,12 +482,13 @@ export function ConsoleToolSidebar({
               <button
                 type="button"
                 role="menuitem"
+                disabled={!onExecuteCommand}
                 data-testid="console-command-context-execute"
                 onClick={() => {
-                  onExecuteCommand(commandMenu.command)
+                  onExecuteCommand?.(commandMenu.command)
                   setCommandMenu(null)
                 }}
-                className="block w-full rounded px-2 py-1.5 text-left text-xs hover:bg-accent hover:text-accent-foreground"
+                className="block w-full rounded px-2 py-1.5 text-left text-xs enabled:hover:bg-accent enabled:hover:text-accent-foreground disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {t('instanceDetail.consoleCommandExecuteNow')}
               </button>

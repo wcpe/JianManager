@@ -3,7 +3,9 @@ import { fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import i18n from 'i18next'
 import { initReactI18next, I18nextProvider } from 'react-i18next'
-import type { ComponentProps, ReactNode } from 'react'
+import { Activity, type ComponentProps, type ReactNode } from 'react'
+import { terminalSessionManager } from '@/lib/console/terminal-session-manager'
+import { clearCommandHistory, pushCommandHistory } from '@/lib/console/console-command-history'
 import { InstanceConsoleView } from '@/components/views/console/InstanceConsoleView'
 import type { ConsoleHistoryState } from '@/lib/console/console-history'
 
@@ -407,5 +409,65 @@ describe('InstanceConsoleView（实例控制台受控视图）', () => {
       disabledAction: <button type="button">启动实例</button>,
     })
     expect(screen.getByRole('button', { name: '启动实例' })).toBeInTheDocument()
+  })
+})
+
+describe('历史命令的运行状态与草稿', () => {
+  const instanceId = 8
+  const view = (readOnly = false, hidden = false) => (
+    <I18nextProvider i18n={testI18n}>
+      <Activity mode={hidden ? 'hidden' : 'visible'}>
+        <InstanceConsoleView
+          instanceId={instanceId}
+          historyBacktrack={historyBacktrack()}
+          onNotify={vi.fn()}
+          readOnly={readOnly}
+        />
+      </Activity>
+    </I18nextProvider>
+  )
+  const history = async (user: ReturnType<typeof userEvent.setup>) => {
+    await user.click(screen.getByRole('button', { name: '终端工具' }))
+    await user.click(screen.getByRole('tab', { name: /历史命令/ }))
+    return screen.getByRole('button', { name: '历史草稿' })
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    clearCommandHistory(instanceId)
+  })
+
+  it('历史菜单打开后切为只读时不发送，恢复可写后可以执行', async () => {
+    const user = userEvent.setup()
+    pushCommandHistory(instanceId, '历史草稿')
+    const send = vi.spyOn(terminalSessionManager, 'sendCommand').mockImplementation(() => false)
+    const { container, rerender } = render(view())
+    fireEvent.contextMenu(await history(user))
+    const execute = await screen.findByTestId('console-command-context-execute')
+    expect(execute).toBeEnabled()
+    rerender(view(true))
+    expect(container.querySelector('textarea')).toBeDisabled()
+    expect(execute).toBeDisabled()
+    await user.click(execute)
+    expect(send).not.toHaveBeenCalled()
+    rerender(view())
+    await user.click(execute)
+    expect(send).toHaveBeenCalledExactlyOnceWith(instanceId, '历史草稿')
+  })
+
+  it('返回终端保留手工编辑，再选择相同历史时仍可主动覆盖', async () => {
+    const user = userEvent.setup()
+    pushCommandHistory(instanceId, '历史草稿')
+    const { container, rerender } = render(view())
+    await user.click(await history(user))
+    const input = container.querySelector('textarea')!
+    expect(input).toHaveValue('历史草稿')
+    await user.clear(input)
+    await user.type(input, '用户后续编辑')
+    rerender(view(false, true))
+    rerender(view())
+    expect(input).toHaveValue('用户后续编辑')
+    await user.click(screen.getByRole('button', { name: '历史草稿' }))
+    expect(input).toHaveValue('历史草稿')
   })
 })

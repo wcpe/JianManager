@@ -118,6 +118,7 @@ export function ConsoleCommandBar({
   /** 历史游标：-1 = 正在编辑草稿，≥0 = 指向 history 的下标。 */
   const [historyIndex, setHistoryIndex] = useState(-1)
   const draftRef = useRef('')
+  const appliedDraftToken = useRef<number | undefined>(undefined)
   /** 需要在 value 落定后设置的光标位（React 受控 input 无法在 setState 同步设选区）。 */
   const pendingCaretRef = useRef<number | null>(null)
 
@@ -138,8 +139,9 @@ export function ConsoleCommandBar({
   }, [value])
 
   useEffect(() => {
-    if (!draftRequest) return
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- 外部草稿指令（历史命令点选等）到来时同步命令栏输入，属合法同步
+    // 页签恢复可见时会重连 effect，已消费的指令不能覆盖用户后续编辑。
+    if (!draftRequest || draftRequest.token === appliedDraftToken.current) return
+    appliedDraftToken.current = draftRequest.token
     setValue(draftRequest.value)
     setHistoryIndex(-1)
     draftRef.current = draftRequest.value

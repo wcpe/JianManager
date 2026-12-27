@@ -275,12 +275,13 @@ export function InstanceConsoleView({
   // ---- 命令提交 ----
   const submitCommand = useCallback(
     (line: string) => {
+      if (readOnly) return
       // 回显与下发都在管理器内完成：回显必须落在常驻缓冲里，才能跨卸载留存。
       terminalSessionManager.sendCommand(instanceId, line)
       // 持久化写盘与内存态同源（相邻去重 + 500 条上限都在模块内）。
       setHistory(pushCommandHistory(instanceId, line))
     },
-    [instanceId],
+    [instanceId, readOnly],
   )
 
   const fillCommandDraft = useCallback((command: string) => {
@@ -1258,7 +1259,7 @@ export function InstanceConsoleView({
             onClose={() => setToolSidebarOpen(false)}
             history={history}
             onFillCommand={fillCommandDraft}
-            onExecuteCommand={submitCommand}
+            onExecuteCommand={readOnly ? undefined : submitCommand}
             fontSize={fontSize}
             onFontSizeChange={(size) => onFontSizeChange?.(Math.min(20, Math.max(11, size)))}
             wrapText={wrapText}
