@@ -365,6 +365,8 @@ func writeInstanceGroupError(c *gin.Context, err error) {
 		c.JSON(http.StatusConflict, gin.H{"error": "INSTANCE_GROUP_CYCLE", "message": err.Error()})
 	case errors.Is(err, service.ErrInstanceGroupNotEmpty):
 		c.JSON(http.StatusConflict, gin.H{"error": "INSTANCE_GROUP_NOT_EMPTY", "message": err.Error()})
+	case errors.Is(err, service.ErrInstanceGroupHasLayers):
+		c.JSON(http.StatusConflict, gin.H{"error": "INSTANCE_GROUP_HAS_LAYERS", "message": err.Error()})
 	case errors.Is(err, service.ErrInstanceGroupMarkerTooLong):
 		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": err.Error()})
 	case errors.Is(err, service.ErrInstanceGroupMergeSame):

@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 )
@@ -22,6 +23,7 @@ var (
 	ErrInstanceGroupNotEmpty       = errors.New("分组非空，请先清空子分组与成员")
 	ErrInstanceGroupMarkerTooLong  = errors.New("分组标记过长（最多 16 个字符）")
 	ErrInstanceGroupMergeSame      = errors.New("源分组与目标分组不能相同")
+	ErrInstanceGroupHasLayers      = errors.New("分组仍有配置层，请先迁移或移除对应配置层（含回收站中的配置）")
 )
 
 // InstanceGroupService 管理「实例组织分组树」：
@@ -310,14 +312,14 @@ func (s *InstanceGroupService) Merge(sourceID, targetID uint) (*InstanceGroupMer
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		// 源与目标都必须存在（未软删）。
 		var source model.InstanceGroupNode
-		if err := tx.First(&source, sourceID).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&source, sourceID).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrInstanceGroupNotFound
 			}
 			return fmt.Errorf("查询源分组失败: %w", err)
 		}
 		var target model.InstanceGroupNode
-		if err := tx.First(&target, targetID).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&target, targetID).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrInstanceGroupNotFound
 			}
@@ -332,6 +334,11 @@ func (s *InstanceGroupService) Merge(sourceID, targetID uint) (*InstanceGroupMer
 		targetIDCopy := targetID
 		if wouldCreateCycle(nodes, sourceID, &targetIDCopy) {
 			return fmt.Errorf("%w: 目标分组不能位于源分组的子树内", ErrInstanceGroupCycle)
+		}
+
+		// 层历史绑定源组，强行改挂会与目标组的覆盖顺序、版本号产生歧义。
+		if err := checkGroupLayers(tx, sourceID); err != nil {
+			return err
 		}
 
 		// 1) 源直接成员迁移到目标：目标已有同实例则去重（删除源侧关系），否则改挂目标。
@@ -401,27 +408,48 @@ func (s *InstanceGroupService) Merge(sourceID, targetID uint) (*InstanceGroupMer
 	return res, nil
 }
 
-// Delete 删除分组节点。非空（有子节点或成员）时拒删（ErrInstanceGroupNotEmpty），不级联。
-// 软删节点本身，不触及实例。
+// checkGroupLayers 同时保护活动配置和回收站中将来仍可还原的配置。
+func checkGroupLayers(tx *gorm.DB, id uint) error {
+	var count int64
+	if err := tx.Model(&model.ConfigLayerVersion{}).
+		Where("scope_level = ? AND scope_ref_id = ?", model.ConfigScopeGroup, id).
+		Count(&count).Error; err != nil {
+		return fmt.Errorf("检查分组配置层失败: %w", err)
+	}
+	if count > 0 {
+		return ErrInstanceGroupHasLayers
+	}
+	return nil
+}
+
+// Delete 仅软删没有成员、子节点或配置层的分组。
 func (s *InstanceGroupService) Delete(id uint) error {
-	if _, err := s.get(id); err != nil {
-		return err
-	}
-	var childCount int64
-	if err := s.db.Model(&model.InstanceGroupNode{}).Where("parent_id = ?", id).Count(&childCount).Error; err != nil {
-		return fmt.Errorf("检查子分组失败: %w", err)
-	}
-	if childCount > 0 {
-		return ErrInstanceGroupNotEmpty
-	}
-	var memberCount int64
-	if err := s.db.Model(&model.InstanceGroupMember{}).Where("group_id = ?", id).Count(&memberCount).Error; err != nil {
-		return fmt.Errorf("检查分组成员失败: %w", err)
-	}
-	if memberCount > 0 {
-		return ErrInstanceGroupNotEmpty
-	}
-	return s.db.Delete(&model.InstanceGroupNode{}, id).Error
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&model.InstanceGroupNode{}, id).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrInstanceGroupNotFound
+			}
+			return err
+		}
+		var childCount int64
+		if err := tx.Model(&model.InstanceGroupNode{}).Where("parent_id = ?", id).Count(&childCount).Error; err != nil {
+			return fmt.Errorf("检查子分组失败: %w", err)
+		}
+		if childCount > 0 {
+			return ErrInstanceGroupNotEmpty
+		}
+		var memberCount int64
+		if err := tx.Model(&model.InstanceGroupMember{}).Where("group_id = ?", id).Count(&memberCount).Error; err != nil {
+			return fmt.Errorf("检查分组成员失败: %w", err)
+		}
+		if memberCount > 0 {
+			return ErrInstanceGroupNotEmpty
+		}
+		if err := checkGroupLayers(tx, id); err != nil {
+			return err
+		}
+		return tx.Delete(&model.InstanceGroupNode{}, id).Error
+	})
 }
 
 // AddMembers 将实例批量加入分组（幂等：已存在或不存在的实例跳过）。返回新增数与最新成员视图。

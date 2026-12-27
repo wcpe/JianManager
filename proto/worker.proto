@@ -145,6 +145,8 @@ service WorkerService {
   rpc DeleteFile(DeleteFileRequest) returns (DeleteFileResponse);
   // RenameFile 重命名文件。
   rpc RenameFile(RenameFileRequest) returns (RenameFileResponse);
+  // RestoreFromTrash 仅在目标不存在时原子还原。独立 RPC 避免旧节点忽略保护条件。
+  rpc RestoreFromTrash(RenameFileRequest) returns (RenameFileResponse);
   // CheckPathAccess 探测路径可读/可写（相对 Worker 进程用户）。
   // instance_uuid 非空：path 为实例工作目录相对路径；为空：path 须为节点绝对路径（与 BrowseDir 同语义）。
   rpc CheckPathAccess(CheckPathAccessRequest) returns (CheckPathAccessResponse);
@@ -1279,6 +1281,7 @@ message RenameFileRequest {
 message RenameFileResponse {
   bool success = 1;
   string error = 2;
+  optional int64 file_size = 3; // 移动的普通文件大小（字节），目录和旧节点不返回。
 }
 
 message DownloadArchiveRequest {

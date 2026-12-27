@@ -66,8 +66,12 @@ export function readMonitorSection(
 }
 
 /** 旧顶级页签键到监控分区的兼容映射。 */
-export function legacyMonitorTabToSection(tab: string | null | undefined): MonitorSectionKey | null {
-  if (tab === 'metrics' || tab === 'process') return 'metrics'
-  if (tab === 'health') return 'server'
+export function legacyMonitorTabToSection(
+  tab: string | null | undefined,
+  visible: readonly MonitorSectionKey[] = ['metrics', 'server', 'diagnostics'],
+): MonitorSectionKey | null {
+  if (tab === 'metrics') return visible.includes('metrics') ? 'metrics' : visible[0] ?? 'metrics'
+  if (tab === 'process') return visible.includes('process') ? 'process' : visible.includes('metrics') ? 'metrics' : visible[0] ?? 'metrics'
+  if (tab === 'health') return visible.includes('health') ? 'health' : visible.includes('server') ? 'server' : visible[0] ?? 'metrics'
   return null
 }

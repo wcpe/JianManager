@@ -13,7 +13,7 @@
  */
 import { useEffect, useRef } from 'react'
 import { EditorView, lineNumbers, highlightActiveLine, highlightActiveLineGutter, keymap } from '@codemirror/view'
-import { EditorState, Compartment } from '@codemirror/state'
+import { EditorState, Compartment, Transaction } from '@codemirror/state'
 import { defaultKeymap, history, historyKeymap, insertTab } from '@codemirror/commands'
 import {
   bracketMatching,
@@ -144,7 +144,10 @@ export function ManagedYamlEditor({
     const current = view.state.doc.toString()
     if (current === value) return
     externalRef.current = value
-    view.dispatch({ changes: { from: 0, to: current.length, insert: value } })
+    view.dispatch({
+      changes: { from: 0, to: current.length, insert: value },
+      annotations: Transaction.addToHistory.of(false),
+    })
   }, [value])
 
   const gotoErrorLine = () => {

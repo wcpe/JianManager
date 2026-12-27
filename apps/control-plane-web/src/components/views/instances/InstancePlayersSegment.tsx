@@ -90,14 +90,20 @@ export interface InstancePlayersSegmentProps {
 }
 
 export default function InstancePlayersSegment(props: InstancePlayersSegmentProps) {
+  // 聚合接口包含多个子服，摘要与明细共用同一份本实例数据。封禁保留全局视图。
+  const { online, instanceId } = props
+  const scopedOnline = useMemo(() => online && ({
+    players: online.players.filter((player) => player.instanceId === instanceId),
+    backends: online.backends.filter((backend) => backend.instanceId === instanceId),
+  }), [online, instanceId])
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
-      <GovernanceSummary {...props} />
+      <GovernanceSummary {...props} online={scopedOnline} />
       <div className="flex min-h-0 flex-1 flex-col gap-2 xl:flex-row">
         {/* 左栏 38%：两卡均内容驱动高度。xl 以下退成整页纵向堆叠，权重只在 xl 生效——
             窄屏若仍按权重分高度，两栏会互相挤压，页面该滚的时候滚不动。 */}
         <div className="flex flex-none flex-col gap-2 xl:min-h-0 xl:flex-1">
-          <OnlinePlayersPanel {...props} />
+          <OnlinePlayersPanel {...props} online={scopedOnline} />
           <WhitelistPanel {...props} />
         </div>
 
@@ -125,22 +131,27 @@ function whitelistStatusLabel(t: ReturnType<typeof useTranslation>['t'], error?:
 function GovernanceSummary({
   online,
   onlineLoading = false,
+  onlineError = false,
   bans,
   bansLoading = false,
   whitelist,
   whitelistLoading = false,
 }: InstancePlayersSegmentProps) {
   const { t } = useTranslation()
-  const onlineCount = online?.players.length ?? 0
+  const backend = online?.backends[0]
+  const onlineCount = onlineError || !online || backend?.available === false
+    ? '—'
+    : backend?.onlineCount ?? (backend?.rosterIncomplete || (!backend && online.players.length === 0) ? '—' : online.players.length)
   const whitelistCount = whitelist?.players.length ?? 0
   const activeBanCount = bans.filter((ban) => ban.active).length
   const whitelistCapabilityUnavailable = whitelist?.available === false && /unsupported|folia|不支持/i.test(whitelist.error ?? '')
-  const isDegraded = online?.backends.some((backend) => !backend.available) || (whitelist?.available === false && !whitelistCapabilityUnavailable)
+  const isDegraded = onlineError || backend?.available === false || backend?.rosterIncomplete
+    || (whitelist?.available === false && !whitelistCapabilityUnavailable)
   const dataStatus = onlineLoading || bansLoading || whitelistLoading
     ? summaryLabel(t, 'players.governanceLoading', '加载中')
     : isDegraded
       ? summaryLabel(t, 'players.governanceDegraded', '部分降级')
-      : online && whitelist
+      : online && (backend || online.players.length > 0) && whitelist
         ? summaryLabel(t, 'players.governanceHealthy', '数据正常')
         : summaryLabel(t, 'players.governancePending', '等待数据')
 
@@ -229,13 +240,10 @@ function OnlinePlayersPanel({
   const [reason, setReason] = useState('')
   const [pending, setPending] = useState(false)
 
-  const players = useMemo(
-    () => (online?.players ?? []).filter((p) => p.instanceId === instanceId),
-    [online?.players, instanceId],
-  )
-  // 本实例探针不可达 → 降级横幅（复用 players.degraded 文案形态）。
-  const backend = (online?.backends ?? []).find((b) => b.instanceId === instanceId)
-  const degraded = backend !== undefined && !backend.available
+  const players = online?.players ?? []
+  const backend = online?.backends[0]
+  const degraded = backend?.available === false
+  const incomplete = backend?.rosterIncomplete || (online && !backend && players.length === 0)
 
   const closeConfirm = () => {
     setConfirm(null)
@@ -269,6 +277,13 @@ function OnlinePlayersPanel({
           </AlertDescription>
         </Alert>
       )}
+      {incomplete && !degraded && (
+        <Alert variant="warning" className="mb-3 py-2">
+          <AlertDescription className="text-xs">
+            {t('players.rosterIncomplete', { server: backend?.instanceName ?? `#${instanceId}`, total: backend?.onlineCount ?? '—' })}
+          </AlertDescription>
+        </Alert>
+      )}
       {onlineLoading ? (
         <RowsSkeleton />
       ) : onlineError ? (
@@ -281,11 +296,11 @@ function OnlinePlayersPanel({
           icon={<Users />}
           title={degraded
             ? summaryLabel(t, 'players.onlineUnavailable', '探针不可达，无法确认在线状态')
-            : t('players.noOnline')}
+            : incomplete ? t('players.rosterUnavailable') : t('players.noOnline')}
           description={degraded
             ? summaryLabel(t, 'players.onlineUnavailableHint', '请检查该实例的探针连接后重试')
             : undefined}
-          action={degraded ? (
+          action={degraded || incomplete ? (
             <Button type="button" variant="outline" size="sm" onClick={onRetryOnline}>
               {t('common.refresh')}
             </Button>

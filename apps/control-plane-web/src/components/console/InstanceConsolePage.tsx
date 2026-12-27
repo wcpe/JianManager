@@ -139,7 +139,7 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
   const rawTab = searchParams.get('tab')
   const legacySettings = legacySettingsSection(searchParams)
   const settingsSection = legacySettings ?? readInstanceSettingsSection(searchParams.get('section'), instance?.type)
-  const requestedMonitorSection = legacyMonitorTabToSection(rawTab ?? '') ?? searchParams.get('section')
+  const requestedMonitorSection = legacyMonitorTabToSection(rawTab ?? '', monitorSections) ?? searchParams.get('section')
   const monitorSection = readMonitorSection(requestedMonitorSection, monitorSections)
   const hasExplicitTab = searchParams.has('tab') || searchParams.has('seg')
   const manualOverviewForCurrentInstance = !hasExplicitTab && location.state && (location.state as { instanceTabManual?: number }).instanceTabManual === instanceId
@@ -167,7 +167,7 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
   // 原 metrics/process/health 三个顶级页签收拢到「监控」并保留二级锚点。
   useEffect(() => {
     if (!instance) return
-    const monitor = legacyMonitorTabToSection(rawTab ?? '')
+    const monitor = legacyMonitorTabToSection(rawTab ?? '', monitorSections)
     if (!monitor && !legacySettings) return
     const next = new URLSearchParams(searchParams)
     if (legacySettings) {
@@ -179,7 +179,7 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
     }
     next.delete('seg')
     setSearchParams(next, { replace: true })
-  }, [instance, legacySettings, rawTab, searchParams, setSearchParams])
+  }, [instance, legacySettings, monitorSections, rawTab, searchParams, setSearchParams])
 
   // 监控页二级分区归一化：无可见分区时清掉遗留 section；
   // 有可见分区时把旧别名或越界值改写为当前解析出的合法分区，避免 URL 与页内高亮脱节。

@@ -64,6 +64,8 @@ describe('实例监控分区', () => {
     expect(legacyMonitorTabToSection('metrics')).toBe('metrics')
     expect(legacyMonitorTabToSection('process')).toBe('metrics')
     expect(legacyMonitorTabToSection('health')).toBe('server')
+  expect(legacyMonitorTabToSection('health', ['process', 'health'])).toBe('health')
+  expect(legacyMonitorTabToSection('process', ['process', 'health'])).toBe('process')
     expect(legacyMonitorTabToSection('monitor')).toBeNull()
     expect(legacyMonitorTabToSection('config')).toBeNull()
     expect(legacyMonitorTabToSection('server')).toBeNull()

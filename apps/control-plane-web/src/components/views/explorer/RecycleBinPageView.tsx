@@ -15,8 +15,8 @@ export interface RecycleBinPageViewProps {
   items?: FileTrashEntry[]
   loading: boolean
   failed: boolean
-  onRestore: (id: number) => Promise<void>
-  onPurge: (id: number) => Promise<void>
+  onRestore: (id: number) => void
+  onPurge: (id: number) => void
   pending?: boolean
 }
 

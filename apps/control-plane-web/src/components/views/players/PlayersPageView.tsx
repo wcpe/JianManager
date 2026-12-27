@@ -192,7 +192,9 @@ export function PlayersOnlineTabView({
 
   const players = useMemo(() => online?.players ?? [], [online?.players])
   const backends = useMemo(() => online?.backends ?? [], [online?.backends])
-  const unavailable = backends.filter((b) => !b.available)
+  const scopedBackends = backends.filter((b) => serverFilter === ALL_SERVERS || String(b.instanceId) === serverFilter)
+  const unavailable = scopedBackends.filter((b) => !b.available)
+  const incomplete = scopedBackends.filter((b) => b.available && b.rosterIncomplete)
   const pending = actionPending
   const serverOptions = useMemo(() => {
     const servers = new Map<number, string>()
@@ -294,6 +296,11 @@ export function PlayersOnlineTabView({
           {t('players.degraded', { names: unavailable.map((b) => b.instanceName).join(', ') })}
         </div>
       )}
+      {incomplete.map((backend) => (
+        <div key={backend.instanceId} role="status" className="mb-3 rounded-md border border-status-warning/40 px-3 py-2 text-xs text-status-warning">
+          {t('players.rosterIncomplete', { server: backend.instanceName, total: backend.onlineCount ?? '—' })}
+        </div>
+      ))}
 
       {isLoading ? (
         <p className="text-muted-foreground">{t('common.loading')}</p>
@@ -366,7 +373,7 @@ export function PlayersOnlineTabView({
                   <Fragment key={group.id}>
                     <TableRow className="bg-muted/25 hover:bg-muted/25">
                       <TableCell colSpan={4} className="text-xs font-medium text-muted-foreground">
-                        {t('players.serverGroupLabel', { server: group.name, count: group.players.length })}
+                        {t(incomplete.some((b) => b.instanceId === group.id) ? 'players.namedGroupLabel' : 'players.serverGroupLabel', { server: group.name, count: group.players.length })}
                       </TableCell>
                     </TableRow>
                     {group.players.map((p) => (
@@ -394,17 +401,10 @@ export function PlayersOnlineTabView({
                     ))}
                   </Fragment>
                 ))}
-                {players.length === 0 && (
+                {visiblePlayers.length === 0 && (
                   <TableRow>
                     <TableCell colSpan={4} className="text-center text-muted-foreground">
-                      {t('players.noOnline')}
-                    </TableCell>
-                  </TableRow>
-                )}
-                {players.length > 0 && visiblePlayers.length === 0 && (
-                  <TableRow>
-                    <TableCell colSpan={4} className="text-center text-muted-foreground">
-                      {t('players.noOnline')}
+                      {t(incomplete.length || unavailable.length ? 'players.rosterUnavailable' : 'players.noOnline')}
                     </TableCell>
                   </TableRow>
                 )}

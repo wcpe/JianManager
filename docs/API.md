@@ -919,7 +919,7 @@
 ### GET /api/v1/players
 - **描述**: 在线玩家列表，经 ServerProbe 探针事件实时聚合（FR-066/067），每个玩家标注所在子服（BC 跨服感知）；按可访问实例集合收敛
 - **权限**: `instance.read`
-- **响应**: `{ "players":[{"name":"alice","instanceId":3,"instanceName":"lobby"}], "backends":[{"instanceId":3,"instanceName":"lobby","available":true}] }`（`available=false` 的后端探针未连入，结果优雅降级）
+- **响应**: `{ "players":[{"name":"alice","instanceId":3,"instanceName":"lobby"}], "backends":[{"instanceId":3,"instanceName":"lobby","available":true,"onlineCount":1,"rosterIncomplete":false}] }`。`onlineCount` 是已知在线总数，`rosterIncomplete=true` 表示名单缺失、部分返回或与总数不一致，此时 `players` 只能作为已知样本，调用方不得把空名单解释为在线人数为零。`available=false` 的后端探针未连入时仍优雅降级，在线总数未知则省略 `onlineCount`。
 - **关联 FR**: FR-054
 
 ### GET /api/v1/instances/:id/players/events
@@ -1433,14 +1433,14 @@
 - **权限** 需要 `instance:write`，源分组、目标分组和源子树涉及的实例均须可写。
 - **请求** `{ "targetGroupId": 4 }`
 - **响应** `200`，返回 `sourceGroupId`、`targetGroupId`、新增直接成员数 `movedMembers`、重复成员数 `duplicateMembers` 和迁移子分组数 `movedChildren`。
-- **错误** 合并到自身返回 400 `INSTANCE_GROUP_MERGE_SAME`，目标位于源子树内返回 409 `INSTANCE_GROUP_CYCLE`。分组不存在返回 404 `INSTANCE_GROUP_NOT_FOUND`，权限不足返回 403。
+- **错误** 合并到自身返回 400 `INSTANCE_GROUP_MERGE_SAME`，目标位于源子树内返回 409 `INSTANCE_GROUP_CYCLE`。源分组仍被配置层引用时返回 409 `INSTANCE_GROUP_HAS_LAYERS`，调用方应先迁移或删除这些配置层。分组不存在返回 404 `INSTANCE_GROUP_NOT_FOUND`，权限不足返回 403。
 
 ### DELETE /api/v1/instance-groups/:id
 - **描述**: 删除分组节点。非空（有子节点或成员实例）时**拒删**（提示先清空，不级联）；删组只解绑成员关系，不删实例
 - **关联 FR**: FR-165
 - **权限**: `instance:write`
 - **响应**: `204`
-- **错误**: 409 `INSTANCE_GROUP_NOT_EMPTY`（有子组或成员）；404 `INSTANCE_GROUP_NOT_FOUND`
+- **错误**: 409 `INSTANCE_GROUP_NOT_EMPTY`（有子组或成员）或 `INSTANCE_GROUP_HAS_LAYERS`（仍被配置层引用）；404 `INSTANCE_GROUP_NOT_FOUND`
 
 ### GET /api/v1/instance-groups/:id/instances
 - **描述**: 返回该组「子树（含自身及后代）去重」的实例 ID 集合，供「按组（含子树）筛选」与右列表共用
@@ -1643,7 +1643,22 @@
 - **描述**: 删除文件
 - **关联 FR**: FR-008
 - **权限**: `file.read`
-- **请求**: `{ "path": "string" }`
+- **请求**: `{ "path": "string" }`。文件不会直接物理删除，而是以 UUID 物理名移动到节点工作目录的 `.jianmanager-trash/`，回收站路径不能通过普通文件 API 访问。
+
+### GET /api/v1/instances/:id/files/trash
+- **描述**: 列出实例文件回收站中仍可恢复或清理的条目。`size=-1` 表示节点未报告常规文件大小或条目为目录。
+- **权限**: `instance.file`（可访问实例）
+- **响应**: `{ "items": [{ "id": 7, "originalPath": "plugins/config.yml", "name": "config.yml", "isDir": false, "size": 128, "deletedAt": "..." }] }`
+
+### POST /api/v1/instances/:id/files/trash/:entryId/restore
+- **描述**: 以无覆盖原子移动恢复回收站条目。目标路径已存在、移动期间发生冲突或 Worker 不支持该能力时拒绝，回收站条目保留。
+- **权限**: `instance.file`（可管理实例）
+- **响应**: `200 { "restored": true }`
+
+### DELETE /api/v1/instances/:id/files/trash/:entryId
+- **描述**: 永久清理回收站条目。该操作不可恢复。
+- **权限**: `instance.file`（可管理实例）
+- **响应**: `200 { "purged": true }`
 
 ### POST /api/v1/instances/:id/files/rename
 - **描述**: 重命名/移动文件或目录。`newPath` 跨目录时即「移动」（Worker `os.Rename`），故资源管理器树内拖拽移动复用本端点，无需独立 move 端点

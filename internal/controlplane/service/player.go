@@ -72,12 +72,14 @@ type OnlinePlayer struct {
 	InstanceName string `json:"instanceName"`
 }
 
-// BackendStatus 单个后端子服的 RCON 可用性（用于优雅降级提示）。
+// BackendStatus 将后端可达性、可用的在线总人数和名单完整性分开报告。
 type BackendStatus struct {
-	InstanceID   uint   `json:"instanceId"`
-	InstanceName string `json:"instanceName"`
-	Available    bool   `json:"available"`
-	Error        string `json:"error,omitempty"`
+	InstanceID       uint   `json:"instanceId"`
+	InstanceName     string `json:"instanceName"`
+	Available        bool   `json:"available"`
+	Error            string `json:"error,omitempty"`
+	OnlineCount      *int32 `json:"onlineCount,omitempty"`
+	RosterIncomplete bool   `json:"rosterIncomplete,omitempty"`
 }
 
 // OnlinePlayersResult 在线玩家聚合结果。
@@ -129,15 +131,11 @@ func (s *PlayerService) OnlinePlayers(scopeIDs []uint, scoped bool) (*OnlinePlay
 		// ServerProbe 当前以 JBIS serverops.players 作为在线名册真源。
 		// 旧的 root list action 在新探针上只保留兼容壳，会返回「未实现治理执行」，
 		// 这会把已连入的探针误报成不可达。业务桥成功时优先使用它，旧节点再回退 root action。
-		if names, ok, bizErr := s.serverOpsPlayers(&b); ok {
-			result.Backends = append(result.Backends, BackendStatus{InstanceID: b.ID, InstanceName: b.Name, Available: true})
+		if names, backend := s.serverOpsPlayers(&b); backend != nil {
+			result.Backends = append(result.Backends, *backend)
 			for _, name := range names {
 				result.Players = append(result.Players, OnlinePlayer{Name: name, InstanceID: b.ID, InstanceName: b.Name})
 			}
-			continue
-		} else if bizErr != "" {
-			// 业务桥已回执但正文非法时，保留错误原因，避免用空列表掩盖协议问题。
-			result.Backends = append(result.Backends, BackendStatus{InstanceID: b.ID, InstanceName: b.Name, Available: false, Error: bizErr})
 			continue
 		}
 		out, available, execErr := s.execPluginCommand(&b, pluginActionList, "", nil)
@@ -281,39 +279,53 @@ func (s *PlayerService) Whitelist(instanceID uint) (*WhitelistResult, error) {
 	return res, nil
 }
 
-// serverOpsPlayers 读取当前探针提供的 serverops.players。返回值中的第三项仅在
-// 业务桥确实回执但 JSON 不符合契约时使用。桥未注入或未提供时返回空错误，交给旧通道回退。
-func (s *PlayerService) serverOpsPlayers(inst *model.Instance) ([]string, bool, string) {
+// serverOpsPlayers 只在业务桥未提供结果时返回空状态，交由旧通道回退。
+func (s *PlayerService) serverOpsPlayers(inst *model.Instance) ([]string, *BackendStatus) {
 	if s.business == nil {
-		return nil, false, ""
+		return nil, nil
 	}
 	res, err := s.business.Dispatch(inst.ID, "serverops", "players", "{}")
 	if err != nil || res == nil {
-		return nil, false, ""
+		return nil, nil
 	}
+	backend := &BackendStatus{InstanceID: inst.ID, InstanceName: inst.Name}
 	if !res.Available {
-		// Folia 当前不提供需要 region 调度的在线名册动作，但实时指标仍能
-		// 证明探针在线。名单不可用时返回空名册，页面显示“暂无在线玩家”，
-		// 不再把已连接探针渲染成不可达。
-		if strings.Contains(strings.ToUpper(res.Error), "UNSUPPORTED") {
-			if s.instances != nil {
-				metrics, metricsErr := s.instances.GetMetrics(inst.ID)
-				if metricsErr == nil && metrics != nil && metrics.ProbeAvailable {
-					if metrics.PlayerNamesAvailable {
-						return append([]string(nil), metrics.PlayerNames...), true, ""
-					}
-					return []string{}, true, ""
-				}
-			}
-			return nil, false, res.Error
+		if !strings.Contains(strings.ToUpper(res.Error), "UNSUPPORTED") {
+			return nil, nil
 		}
-		return nil, false, ""
+		backend.Error = res.Error
+		if s.instances == nil {
+			return nil, backend
+		}
+		metrics, err := s.instances.GetMetrics(inst.ID)
+		if err != nil || metrics == nil || !metrics.ProbeAvailable {
+			return nil, backend
+		}
+		// 指标中的姓名可能只是抽样，不能用样本数替代在线总数。只有显式报告的零才表示无人在线。
+		backend.Available = true
+		backend.Error = ""
+		if metrics.PlayersAvailable && metrics.OnlinePlayers >= 0 {
+			backend.OnlineCount = &metrics.OnlinePlayers
+		}
+		var names []string
+		if metrics.PlayerNamesAvailable {
+			names = metrics.PlayerNames
+		}
+		knownEmpty := backend.OnlineCount != nil && *backend.OnlineCount == 0 && len(names) == 0
+		backend.RosterIncomplete = !knownEmpty && (!metrics.PlayerNamesAvailable || metrics.PlayerNamesPartial ||
+			(backend.OnlineCount != nil && int(*backend.OnlineCount) != len(names)))
+		if backend.RosterIncomplete {
+			backend.Error = "探针在线，玩家名单不完整"
+		}
+		return names, backend
 	}
 	players, err := parseServerOpsPlayers(res.Output)
 	if err != nil {
-		return nil, false, "业务回执无法解析"
+		backend.Error = "业务回执无法解析"
+		return nil, backend
 	}
-	return players, true, ""
+	backend.Available = true
+	return players, backend
 }
 
 // serverOpsWhitelist 读取当前探针提供的 serverops.whitelist。业务桥不可用时

@@ -5,6 +5,7 @@ import { requireAuth } from '@jianmanager/devmock/auth-middleware'
 import { capabilityProfileFor, type MockCapabilityProfile } from '@jianmanager/devmock/capability-profile'
 import { mockDataScaleProfile } from '@jianmanager/devmock/runtime-control'
 import { sidebarLayoutHandlers } from '../sidebarFreeLayout'
+import { hasConfigGroupLayers } from './configFiles'
 
 /** 
  * 实例核心域 mock handler（照 spec §7 范式）。
@@ -1754,6 +1755,8 @@ export const handlers = [
       return HttpResponse.json({ error: 'INSTANCE_GROUP_NOT_FOUND', message: '分组不存在' }, { status: 404 })
     if (subtreeGroupIds(sourceGroupId).has(targetGroupId))
       return HttpResponse.json({ error: 'INSTANCE_GROUP_CYCLE', message: '不能合并到子分组' }, { status: 409 })
+    if (hasConfigGroupLayers(sourceGroupId))
+      return HttpResponse.json({ error: 'INSTANCE_GROUP_HAS_LAYERS', message: '分组仍有配置层，请先迁移或移除对应配置层' }, { status: 409 })
 
     const existing = new Set(directMemberIds(targetGroupId))
     const source = groupMembers.list((m) => m.groupId === sourceGroupId)
@@ -1787,6 +1790,8 @@ export const handlers = [
     const hasMember = groupMembers.list((m) => m.groupId === id).length > 0
     if (hasChild || hasMember)
       return HttpResponse.json({ error: 'INSTANCE_GROUP_NOT_EMPTY', message: '分组非空' }, { status: 409 })
+    if (hasConfigGroupLayers(id))
+      return HttpResponse.json({ error: 'INSTANCE_GROUP_HAS_LAYERS', message: '分组仍有配置层，请先迁移或移除对应配置层' }, { status: 409 })
     instanceGroups.remove(id)
     return new HttpResponse(null, { status: 204 })
   }),

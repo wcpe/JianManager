@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ManagedYamlEditor } from './ManagedYamlEditor'
 
@@ -37,5 +37,22 @@ describe('ManagedYamlEditor YAML 守卫', () => {
 
     await user.click(screen.getByTestId('managed-yaml-regenerate'))
     expect(onRegenerate).toHaveBeenCalledTimes(1)
+  })
+
+  it('外部切换配置层不进入撤销历史，当前层的手工编辑仍可撤销', async () => {
+    const user = userEvent.setup()
+    const onChange = vi.fn()
+    const { rerender } = render(
+      <ManagedYamlEditor value={'scope: one\n'} onChange={onChange} />,
+    )
+    const host = await screen.findByTestId('managed-yaml-host')
+    await waitFor(() => expect(host.querySelector('.cm-content')).toHaveTextContent('scope: one'))
+
+    rerender(<ManagedYamlEditor value={'scope: two\n'} onChange={onChange} />)
+    await waitFor(() => expect(host.querySelector('.cm-content')).toHaveTextContent('scope: two'))
+    await user.click(host)
+    await user.keyboard('{Control>}z{/Control}')
+
+    expect(host.querySelector('.cm-content')).toHaveTextContent('scope: two')
   })
 })

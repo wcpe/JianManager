@@ -316,6 +316,17 @@ describe('InstanceConsolePage', () => {
     expect(screen.queryByTestId('monitor-section-diagnostics')).toBeNull()
   })
 
+  it('普通进程的旧 ?tab=health 保留健康分区，不错误跳到服务端状态', async () => {
+    renderWithProviders(<InstanceConsolePage instanceId={30} />, { route: '/instances/30?tab=health' })
+
+    const segment = await screen.findByTestId('monitor-tab-segment')
+    await waitFor(() => expect(window.location.search).toBe('?tab=monitor&section=health'))
+    expect(within(segment).getByRole('tab', { name: '健康检查' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByTestId('monitor-section-health')).toBeInTheDocument()
+    expect(screen.queryByTestId('monitor-section-process')).toBeNull()
+    expect(screen.queryByTestId('monitor-section-server')).toBeNull()
+  })
+
   it('监控页二级 Tab 切换写入 section 且只显示对应面板、保留其它查询参数', async () => {
     const user = userEvent.setup()
     renderWithProviders(<InstanceConsolePage instanceId={1} />, { route: '/instances/1?tab=monitor&section=metrics&keep=1' })

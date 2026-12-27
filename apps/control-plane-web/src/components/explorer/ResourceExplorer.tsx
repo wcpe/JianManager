@@ -48,7 +48,7 @@ function ConnectedRecycleBinDrawer({ instanceId, open, onOpenChange }: { instanc
     onSuccess: () => { void qc.invalidateQueries({ queryKey: ['fileTrash', instanceId] }); toast.success(t('files.purged')) },
     onError: () => toast.error(t('files.purgeFailed')),
   })
-  return <RecycleBinDrawer open={open} onOpenChange={onOpenChange} items={query.data} loading={query.isLoading} failed={!!query.error} onRestore={(id) => restore.mutateAsync(id).then(() => undefined)} onPurge={(id) => purge.mutateAsync(id).then(() => undefined)} pending={restore.isPending || purge.isPending} />
+  return <RecycleBinDrawer open={open} onOpenChange={onOpenChange} items={query.data} loading={query.isLoading} failed={!!query.error} onRestore={(id) => restore.mutate(id)} onPurge={(id) => purge.mutate(id)} pending={restore.isPending || purge.isPending} />
 }
 
 /**

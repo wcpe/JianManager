@@ -183,6 +183,21 @@ func TestInstanceGroup_HTTPMerge(t *testing.T) {
 	targetID := createGroup("目标", nil)
 	sourceID := createGroup("源", nil)
 
+	// 空分组只要仍有配置层就不能删除或合并。目标分组有配置层则不影响接收成员。
+	layer := model.ConfigLayerVersion{ConfigFileID: 1, ScopeLevel: model.ConfigScopeGroup, ScopeRefID: targetID, VersionNo: 1, Content: "motd=test"}
+	require.NoError(t, db.Create(&layer).Error)
+	for _, action := range []string{"delete", "merge"} {
+		method, path, body := "DELETE", "/api/v1/instance-groups/"+itoa(targetID), map[string]interface{}{}
+		if action == "merge" {
+			method = "POST"
+			path += "/merge"
+			body["targetGroupId"] = sourceID
+		}
+		resp := makeRequest(r, method, path, body, token)
+		require.Equal(t, http.StatusConflict, resp.Code, resp.Body.String())
+		require.Equal(t, "INSTANCE_GROUP_HAS_LAYERS", parseJSON(t, resp)["error"])
+	}
+
 	w := makeRequest(r, "POST", "/api/v1/instance-groups/"+itoa(targetID)+"/members",
 		map[string]interface{}{"instanceIds": []uint{i2.ID, i3.ID}}, token)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())

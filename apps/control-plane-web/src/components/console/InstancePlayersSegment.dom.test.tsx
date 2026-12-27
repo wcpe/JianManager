@@ -63,6 +63,43 @@ describe('InstancePlayersSegment（mock 假后端）', () => {
     expect(await within(summary).findByText('数据正常')).toBeInTheDocument()
   })
 
+  it('摘要只统计本实例玩家和本实例的探针状态', async () => {
+    loginMockAdmin()
+    const local = { instanceId: 1, instanceName: 'local' }
+    const other = { instanceId: 2, instanceName: 'other' }
+    server.use(http.get(API('/players'), () => HttpResponse.json({
+      players: [{ ...local, name: 'LocalPlayer' }, { ...other, name: 'OtherPlayer' }],
+      backends: [{ ...local, available: true }, { ...other, available: true }, { instanceId: 3, instanceName: 'offline', available: false }],
+    })))
+    renderWithProviders(<InstancePlayersSegment instanceId={1} />)
+    expect(await screen.findByText('LocalPlayer')).toBeInTheDocument()
+    const summary = within(screen.getByRole('region', { name: '玩家治理摘要' }))
+    expect(summary.getByText('在线').parentElement).toHaveTextContent(/^在线1$/)
+    expect(await summary.findByText('数据正常')).toBeInTheDocument()
+    expect(screen.queryByText('OtherPlayer')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    { names: ['LocalPlayer'], onlineCount: 2, shown: '2' },
+    { names: [], onlineCount: 2, shown: '2' },
+    { names: [], onlineCount: undefined, shown: '—' },
+  ])('名单不完整时显示探针总数或未知，不用名单长度推断人数 $shown', async ({ names, onlineCount, shown }) => {
+    loginMockAdmin()
+    const backend = { instanceId: 1, instanceName: 'local' }
+    server.use(http.get(API('/players'), () => HttpResponse.json({
+      players: names.map((name) => ({ ...backend, name })),
+      backends: [{ ...backend, available: true, rosterIncomplete: true, onlineCount }],
+    })))
+    renderWithProviders(<InstancePlayersSegment instanceId={1} />)
+    expect(await screen.findByText(/玩家名单不完整/)).toBeInTheDocument()
+    const summary = within(screen.getByRole('region', { name: '玩家治理摘要' }))
+    expect(summary.getByText('在线').parentElement).toHaveTextContent('在线' + shown)
+    expect(await summary.findByText('部分降级')).toBeInTheDocument()
+    expect(screen.queryByText('暂无在线玩家')).not.toBeInTheDocument()
+    expect(screen.queryByText(/探针不可达/)).not.toBeInTheDocument()
+    if (names.length) expect(screen.getByText('LocalPlayer')).toBeInTheDocument()
+  })
+
   it('在线列表按本实例过滤：仅渲染实例 1 的玩家（Alice），实例 2 的 Bob 不入列', async () => {
     loginMockAdmin()
     renderWithProviders(<InstancePlayersSegment instanceId={1} />)

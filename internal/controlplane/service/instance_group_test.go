@@ -25,6 +25,7 @@ func newGroupTreeTestDB(t *testing.T) *gorm.DB {
 		&model.Instance{},
 		&model.InstanceGroupNode{},
 		&model.InstanceGroupMember{},
+		&model.ConfigLayerVersion{},
 	))
 	return db
 }

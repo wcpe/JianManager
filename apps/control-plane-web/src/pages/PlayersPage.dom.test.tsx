@@ -34,6 +34,17 @@ describe('PlayersPage（mock 假后端）', () => {
     Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: () => undefined })
   })
 
+  it('列表无可见姓名时保留指标总人数和名单降级原因', async () => {
+    loginMockUser()
+    server.use(http.get('/api/v1/players', () => Response.json({
+      players: [],
+      backends: [{ instanceId: 1, instanceName: 'lobby', available: true, rosterIncomplete: true, onlineCount: 2 }],
+    })))
+    renderWithProviders(<PlayersPage />, { route: '/players' })
+    expect(await screen.findByText(/lobby.*2.*玩家名单不完整/)).toBeInTheDocument()
+    expect(screen.queryByText('暂无在线玩家')).not.toBeInTheDocument()
+  })
+
   it('渲染 seed 在线玩家', async () => {
     loginMockUser()
     renderWithProviders(<PlayersPage />, { route: '/players' })

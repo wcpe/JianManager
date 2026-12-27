@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	gogrpc "google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -555,7 +556,8 @@ func (s *FileService) DeleteFile(instanceID uint, path string, authors ...uint) 
 	}
 
 	// 普通删除只允许移动。节点不支持重命名或 RPC 失败时，不得代替用户执行永久删除。
-	trashPath := fmt.Sprintf("%s/%d-%s", fileTrashRoot, time.Now().UnixNano(), pathpkg.Base(path))
+	// 物理名称与原文件名无关，避免合法长文件名加前缀后超出单段上限。
+	trashPath := fileTrashRoot + "/" + uuid.NewString()
 	resp, err := client.Worker.RenameFile(ctx, &workerpb.RenameFileRequest{
 		InstanceUuid: instance.UUID, OldPath: path, NewPath: trashPath,
 	})
@@ -565,13 +567,19 @@ func (s *FileService) DeleteFile(instanceID uint, path string, authors ...uint) 
 	if !resp.GetSuccess() {
 		return fmt.Errorf("移入回收站失败: %s", resp.GetError())
 	}
+	size := int64(-1) // 目录和未报告大小的旧节点不能与空文件混淆。
+	if resp.FileSize != nil {
+		size = resp.GetFileSize()
+	}
 	entry := &model.FileTrashEntry{
 		InstanceID: instanceID, OriginalPath: path, TrashPath: trashPath,
-		Name: pathpkg.Base(path), IsDir: isDir, AuthorID: authorID, DeletedAt: time.Now(),
+		Name: pathpkg.Base(path), IsDir: isDir, Size: size, AuthorID: authorID, DeletedAt: time.Now(),
 	}
 	if err := s.db.Create(entry).Error; err != nil {
 		// 元数据落库失败时尽量把文件放回原位，避免只剩隐藏文件。
-		_, _ = client.Worker.RenameFile(ctx, &workerpb.RenameFileRequest{InstanceUuid: instance.UUID, OldPath: trashPath, NewPath: path})
+		if undoErr := restoreTrashPath(ctx, client.Worker, instance.UUID, trashPath, path); undoErr != nil {
+			return fmt.Errorf("保存回收站记录失败，文件保留在 %s，自动还原失败（%v）: %w", trashPath, undoErr, err)
+		}
 		return fmt.Errorf("保存回收站记录失败: %w", err)
 	}
 	return nil
@@ -606,6 +614,9 @@ func (s *FileService) RestoreTrash(instanceID, entryID uint) error {
 	if err := validatePath(entry.OriginalPath); err != nil || isTrashPath(entry.OriginalPath) {
 		return fmt.Errorf("原路径无效")
 	}
+	if !isTrashPath(entry.TrashPath) {
+		return fmt.Errorf("回收站记录路径无效")
+	}
 	instance, node, err := s.getInstanceAndNode(instanceID)
 	if err != nil {
 		return err
@@ -617,18 +628,32 @@ func (s *FileService) RestoreTrash(instanceID, entryID uint) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	access, err := s.CheckPathAccess(instanceID, entry.OriginalPath)
-	if err == nil && access.Exists {
+	if err != nil {
+		return fmt.Errorf("还原前检查原路径失败: %w", err)
+	}
+	if access.Exists {
 		return fmt.Errorf("原路径已存在，请先改名或删除现有文件")
 	}
-	resp, err := client.Worker.RenameFile(ctx, &workerpb.RenameFileRequest{InstanceUuid: instance.UUID, OldPath: entry.TrashPath, NewPath: entry.OriginalPath})
-	if err != nil {
-		return fmt.Errorf("恢复文件失败: %w", err)
-	}
-	if !resp.Success {
-		return fmt.Errorf("恢复文件失败: %s", resp.Error)
+	if err := restoreTrashPath(ctx, client.Worker, instance.UUID, entry.TrashPath, entry.OriginalPath); err != nil {
+		return err
 	}
 	now := time.Now()
 	return s.db.Model(&entry).Updates(map[string]any{"restored_at": &now}).Error
+}
+
+// 检查之后仍可能有其他进程写入同名路径，必须由 Worker 执行原子无覆盖移动。
+func restoreTrashPath(ctx context.Context, client workerpb.WorkerServiceClient, instanceUUID, src, dest string) error {
+	resp, err := client.RestoreFromTrash(ctx, &workerpb.RenameFileRequest{InstanceUuid: instanceUUID, OldPath: src, NewPath: dest})
+	if status.Code(err) == codes.Unimplemented {
+		return errors.New("节点不支持无覆盖还原，请先升级 Worker")
+	}
+	if err != nil {
+		return fmt.Errorf("恢复文件失败: %w", err)
+	}
+	if !resp.GetSuccess() {
+		return fmt.Errorf("恢复文件失败: %s", resp.GetError())
+	}
+	return nil
 }
 
 // PurgeTrash 永久删除回收站文件。
@@ -639,6 +664,9 @@ func (s *FileService) PurgeTrash(instanceID, entryID uint) error {
 	var entry model.FileTrashEntry
 	if err := s.db.Where("id = ? AND instance_id = ? AND restored_at IS NULL AND purged_at IS NULL", entryID, instanceID).First(&entry).Error; err != nil {
 		return fmt.Errorf("回收站记录不存在")
+	}
+	if !isTrashPath(entry.TrashPath) {
+		return fmt.Errorf("回收站记录路径无效")
 	}
 	if err := s.deleteRemoteFile(instanceID, entry.TrashPath); err != nil {
 		return err

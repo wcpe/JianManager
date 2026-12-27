@@ -284,7 +284,7 @@ func (s *Server) DeleteFile(ctx context.Context, req *workerpb.DeleteFileRequest
 		return &workerpb.DeleteFileResponse{Success: false, Error: "删除目标必须是工作目录内的普通文件或回收站目录"}, nil
 	}
 
-	if info.IsDir() && !isTrashDeletePath(req.Path) {
+	if info.IsDir() && !isTrashEntryPath(req.Path) {
 		return &workerpb.DeleteFileResponse{Success: false, Error: "删除目录仅允许清理回收站中的目录"}, nil
 	}
 	var removeErr error
@@ -300,12 +300,18 @@ func (s *Server) DeleteFile(ctx context.Context, req *workerpb.DeleteFileRequest
 	return &workerpb.DeleteFileResponse{Success: true}, nil
 }
 
-// isTrashDeletePath permits recursive deletion only inside the control-plane
-// managed recycle-bin namespace. User files and directories retain the
-// ordinary-file-only delete behavior.
-func isTrashDeletePath(rel string) bool {
+// isTrashEntryPath 判断是否为回收站内的条目，不包含回收站根目录。
+func isTrashEntryPath(rel string) bool {
 	normalized := strings.Trim(filepath.ToSlash(filepath.Clean(rel)), "/")
 	return strings.HasPrefix(normalized, ".jianmanager-trash/")
+}
+
+// RestoreFromTrash 仅允许从回收站还原到普通工作路径。
+func (s *Server) RestoreFromTrash(ctx context.Context, req *workerpb.RenameFileRequest) (*workerpb.RenameFileResponse, error) {
+	if !isTrashEntryPath(req.OldPath) || isTrashEntryPath(req.NewPath) {
+		return &workerpb.RenameFileResponse{Error: "回收站还原路径无效"}, nil
+	}
+	return s.RenameFile(ctx, req)
 }
 
 // RenameFile 重命名文件或目录。
@@ -331,11 +337,23 @@ func (s *Server) RenameFile(ctx context.Context, req *workerpb.RenameFileRequest
 		return &workerpb.RenameFileResponse{Success: false, Error: "重命名目标不得是符号链接"}, nil
 	}
 
-	if err := os.Rename(oldPath, newPath); err != nil {
-		return &workerpb.RenameFileResponse{Success: false, Error: fmt.Sprintf("重命名失败: %v", err)}, nil
+	// 旧控制面也可能通过普通重命名还原。回收站两侧的移动都不得覆盖目标。
+	rename := os.Rename
+	if isTrashEntryPath(req.OldPath) || isTrashEntryPath(req.NewPath) {
+		rename = renameNoReplace
 	}
-
-	return &workerpb.RenameFileResponse{Success: true}, nil
+	if err := rename(oldPath, newPath); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return &workerpb.RenameFileResponse{Error: "目标路径已存在，请先改名或删除现有文件"}, nil
+		}
+		return &workerpb.RenameFileResponse{Error: fmt.Sprintf("重命名失败: %v", err)}, nil
+	}
+	resp := &workerpb.RenameFileResponse{Success: true}
+	if oldInfo.Mode().IsRegular() {
+		size := oldInfo.Size()
+		resp.FileSize = &size
+	}
+	return resp, nil
 }
 
 // resolveFileOperationPath 解析通用文件操作路径，并拒绝工作目录祖先中的符号链接逃逸。

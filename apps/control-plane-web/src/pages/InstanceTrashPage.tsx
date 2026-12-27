@@ -47,8 +47,8 @@ export default function InstanceTrashPage() {
       items={trashQuery.data}
       loading={trashQuery.isLoading}
       failed={!!trashQuery.error}
-      onRestore={(trashId) => restore.mutateAsync(trashId).then(() => undefined)}
-      onPurge={(trashId) => purge.mutateAsync(trashId).then(() => undefined)}
+      onRestore={(trashId) => restore.mutate(trashId)}
+      onPurge={(trashId) => purge.mutate(trashId)}
       pending={restore.isPending || purge.isPending}
     />
   )

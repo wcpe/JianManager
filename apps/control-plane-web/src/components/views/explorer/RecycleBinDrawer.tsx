@@ -12,9 +12,17 @@ export interface RecycleBinDrawerProps {
   items?: FileTrashEntry[]
   loading: boolean
   failed: boolean
-  onRestore: (id: number) => Promise<void>
-  onPurge: (id: number) => Promise<void>
+  onRestore: (id: number) => void | Promise<void>
+  onPurge: (id: number) => void | Promise<void>
   pending?: boolean
+}
+
+/** 兼容异步调用方，同时把已由调用方处理的失败 Promise 收口在事件边界。 */
+function invokeRecycleBinAction(action: (id: number) => void | Promise<void>, id: number) {
+  const result = action(id)
+  if (result && typeof result.then === 'function') {
+    void result.catch(() => undefined)
+  }
 }
 
 export default function RecycleBinDrawer({
@@ -53,7 +61,7 @@ export default function RecycleBinDrawer({
                         <p className="text-[10px] text-muted-foreground">{new Date(item.deletedAt).toLocaleString()}</p>
                       </div>
                       <div className="flex shrink-0 gap-1">
-                        <Button size="icon-sm" variant="ghost" title={t('files.restore')} aria-label={t('files.restore')} disabled={pending} onClick={() => void onRestore(item.id)}>
+                        <Button size="icon-sm" variant="ghost" title={t('files.restore')} aria-label={t('files.restore')} disabled={pending} onClick={() => invokeRecycleBinAction(onRestore, item.id)}>
                           <RotateCcw className="size-3.5" />
                         </Button>
                         <Button size="icon-sm" variant="ghost" title={t('files.purge')} aria-label={t('files.purge')} disabled={pending} onClick={() => setPurgeTarget(item)}>
@@ -77,7 +85,7 @@ export default function RecycleBinDrawer({
         onConfirm={() => {
           const id = purgeTarget?.id
           setPurgeTarget(null)
-          if (id != null) void onPurge(id)
+          if (id != null) invokeRecycleBinAction(onPurge, id)
         }}
         onCancel={() => setPurgeTarget(null)}
       />

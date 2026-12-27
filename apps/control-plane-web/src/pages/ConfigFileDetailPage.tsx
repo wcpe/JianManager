@@ -131,7 +131,9 @@ export default function ConfigFileDetailPage() {
   const [selected, setSelected] = useState<SelectedScope | null>(null)
   const [draft, setDraft] = useState('')
   const [draftBaseline, setDraftBaseline] = useState('')
+  const [draftHeadVersionId, setDraftHeadVersionId] = useState<number | null>(null)
   const activeScopeRef = useRef<string | null>(null)
+  const selectionGenerationRef = useRef(0)
   const [discardAction, setDiscardAction] = useState<(() => void) | null>(null)
   const [yamlValid, setYamlValid] = useState(true)
   const [remark, setRemark] = useState('')
@@ -197,6 +199,7 @@ export default function ConfigFileDetailPage() {
       const content = headVersion?.content ?? ''
       setDraft(content)
       setDraftBaseline(content)
+      setDraftHeadVersionId(headVersion?.id ?? null)
       setYamlValid(true)
     }
     activeScopeRef.current = scopeKey
@@ -214,7 +217,12 @@ export default function ConfigFileDetailPage() {
   const warnInstancePrecedence = shouldWarnInstancePrecedence(layers, previewInstance)
   const tracedRows = useMemo(() => buildTracedRows(effectiveQuery.data?.traced), [effectiveQuery.data])
 
-  const draftDirty = selected !== null && draft !== draftBaseline
+  const draftDirty = (selected !== null || addingOpen) && (
+    draft !== draftBaseline || remark.trim() !== ''
+  )
+  const isCurrentSelection = (generation: number, scopeKey: string | null) =>
+    selectionGenerationRef.current === generation &&
+    (scopeKey === null ? selected === null && addingOpen : `${selected?.level}:${selected?.id}` === scopeKey)
   const runOrAskDiscard = (action: () => void) => {
     if (draftDirty) {
       setDiscardAction(() => action)
@@ -225,6 +233,7 @@ export default function ConfigFileDetailPage() {
 
   const selectLayer = (level: ConfigScopeLevel, id: number, name: string) => {
     runOrAskDiscard(() => {
+      selectionGenerationRef.current += 1
       setSelected({ level, id, name })
       setAddingOpen(false)
       setRemark('')
@@ -233,9 +242,11 @@ export default function ConfigFileDetailPage() {
 
   const startAddLayer = () => {
     runOrAskDiscard(() => {
+      selectionGenerationRef.current += 1
       setSelected(null)
       setDraft('')
       setDraftBaseline('')
+      setDraftHeadVersionId(null)
       setRemark('')
       setYamlValid(true)
       setAddLevel('group')
@@ -246,27 +257,33 @@ export default function ConfigFileDetailPage() {
 
   const saveNewVersion = async () => {
     if (!selected || !yamlValid) return
+    const generation = selectionGenerationRef.current
+    const scopeKey = `${selected.level}:${selected.id}`
+    const content = draft
+    const expectedHeadVersionId = draftHeadVersionId
     try {
-      await saveLayer.mutateAsync({
+      const saved = await saveLayer.mutateAsync({
         scopeType: selected.level,
         scopeId: selected.id,
-        content: draft,
+        content,
         remark: remark.trim() || undefined,
         /*
           乐观并发：告诉服务端「我是基于这一版改的」。
           不带它时，两个人同时编辑同一层，后保存的会静默把对方的整层内容覆盖掉
           （新版本成为 head，对方改动只剩在历史里，也没人被告知）。
         */
-        ...(headVersion ? { expectedHeadVersionId: headVersion.id } : {}),
+        ...(expectedHeadVersionId != null ? { expectedHeadVersionId } : {}),
       })
-      setDraftBaseline(draft)
+      if (!isCurrentSelection(generation, scopeKey)) return
+      setDraftBaseline(content)
+      setDraftHeadVersionId(saved.id)
       toast.success(t('configFiles.layerSaved'))
       setRemark('')
     } catch (err) {
       // 409 = 别人先保存了：说明情况并刷新历史，让用户看到新的 head 再决定怎么合。
       if (isLayerConflict(err)) {
         toast.error(t('configFiles.layerConflict', '该层已被其他人保存更新，已为你刷新到最新版本，请重新修改'))
-        await historyQuery.refetch()
+        if (isCurrentSelection(generation, scopeKey)) await historyQuery.refetch()
         return
       }
       toast.error(apiErrorMessage(err, t('configFiles.layerSaveFailed')))
@@ -276,8 +293,11 @@ export default function ConfigFileDetailPage() {
   const saveFirstVersion = async () => {
     const scopeId = Number(addScopeId)
     if (!Number.isFinite(scopeId) || scopeId <= 0) return
+    const generation = selectionGenerationRef.current
+    const content = draft
     try {
-      await saveLayer.mutateAsync({ scopeType: addLevel, scopeId, content: draft, remark: remark.trim() || undefined })
+      await saveLayer.mutateAsync({ scopeType: addLevel, scopeId, content, remark: remark.trim() || undefined })
+      if (!isCurrentSelection(generation, null)) return
       toast.success(t('configFiles.layerSaved'))
       setAddingOpen(false)
       setDraft('')
@@ -287,8 +307,21 @@ export default function ConfigFileDetailPage() {
     }
   }
 
+  const cancelAdding = () => {
+    runOrAskDiscard(() => {
+      selectionGenerationRef.current += 1
+      setAddingOpen(false)
+      setDraft('')
+      setDraftBaseline('')
+      setDraftHeadVersionId(null)
+      setRemark('')
+    })
+  }
+
   const rollbackTo = async (versionId: number) => {
     if (!selected) return
+    const generation = selectionGenerationRef.current
+    const scopeKey = `${selected.level}:${selected.id}`
     try {
       const rolledBack = await rollbackLayer.mutateAsync({
         scopeType: selected.level,
@@ -296,8 +329,10 @@ export default function ConfigFileDetailPage() {
         versionId,
         remark: t('configFiles.rollbackRemark', { versionId }),
       })
+      if (!isCurrentSelection(generation, scopeKey)) return
       setDraft(rolledBack.content)
       setDraftBaseline(rolledBack.content)
+      setDraftHeadVersionId(rolledBack.id)
       setYamlValid(true)
       toast.success(t('configFiles.layerRolledBack'))
     } catch (err) {
@@ -307,11 +342,17 @@ export default function ConfigFileDetailPage() {
 
   const removeLayer = async () => {
     if (!selected) return
+    const generation = selectionGenerationRef.current
+    const scopeKey = `${selected.level}:${selected.id}`
     try {
       await deleteLayer.mutateAsync({ scopeType: selected.level, scopeId: selected.id })
       toast.success(t('configFiles.layerDeleted'))
+      if (!isCurrentSelection(generation, scopeKey)) return
+      selectionGenerationRef.current += 1
       setSelected(null)
       setDraft('')
+      setDraftBaseline('')
+      setDraftHeadVersionId(null)
     } catch (err) {
       toast.error(apiErrorMessage(err, t('configFiles.layerDeleteFailed')))
     }
@@ -444,6 +485,7 @@ export default function ConfigFileDetailPage() {
                   </div>
                   {format === 'yaml' ? (
                     <ManagedYamlEditor
+                      key={`new-${fileId}-${addLevel}-${addScopeId}`}
                       value={draft}
                       onChange={setDraft}
                       onValidityChange={setYamlValid}
@@ -460,7 +502,7 @@ export default function ConfigFileDetailPage() {
                     />
                   )}
                   <div className="flex items-center justify-between gap-2">
-                    <Button variant="outline" size="sm" onClick={() => setAddingOpen(false)}>
+                    <Button variant="outline" size="sm" onClick={cancelAdding}>
                       {t('common.cancel')}
                     </Button>
                     <Button
@@ -505,6 +547,7 @@ export default function ConfigFileDetailPage() {
                   </p>
                   {format === 'yaml' ? (
                     <ManagedYamlEditor
+                      key={`${fileId}-${selected.level}-${selected.id}`}
                       value={draft}
                       onChange={setDraft}
                       onValidityChange={setYamlValid}

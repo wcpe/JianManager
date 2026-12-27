@@ -499,6 +499,8 @@ func (h *ConfigFileHandler) respondErr(c *gin.Context, err error) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "NOT_FOUND", "message": err.Error()})
 	case errors.Is(err, service.ErrConfigFileExists):
 		c.JSON(http.StatusConflict, gin.H{"error": "ALREADY_EXISTS", "message": err.Error()})
+	case errors.Is(err, service.ErrConfigTrashConflict):
+		c.JSON(http.StatusConflict, gin.H{"error": "CONFIG_TRASH_CONFLICT", "message": err.Error()})
 	case errors.Is(err, service.ErrConfigLayerConflict):
 		// 409 + 稳定错误码：前端据此提示「已被他人更新」并重新拉历史，
 		// 而不是把这条当成可无脑重试的业务错误（重试会再撞一次）。
