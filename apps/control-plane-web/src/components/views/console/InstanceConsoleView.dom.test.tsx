@@ -342,6 +342,39 @@ describe('InstanceConsoleView（实例控制台受控视图）', () => {
     })
   })
 
+  it.each(['布局编辑器', '更多菜单'])('%s 取消拖动只清除预览，正常松开才写入新顺序', async (surface) => {
+    const user = userEvent.setup()
+    renderView({ onFontSizeChange: vi.fn() })
+    const more = surface === '更多菜单'
+    if (more) {
+      await user.click(screen.getByTestId('console-toolbar-more'))
+    } else {
+      await user.click(screen.getByRole('button', { name: '终端工具' }))
+      await user.click(screen.getByRole('tab', { name: /工具栏/ }))
+    }
+    const grip = screen.getByTestId(more ? 'console-toolbar-more-grip-fontSize' : 'console-toolbar-grip-stowed-fontSize')
+    const row = more ? 'data-more-row-id' : 'data-toolbar-row-id'
+    const order = () => Array.from(document.querySelectorAll(`[${row}]`), (el) => el.getAttribute(row))
+    const key = 'jm.console.toolbarLayout'
+    const original = order()
+    const stored = localStorage.getItem(key)
+    const dragToTop = () => {
+      fireEvent.pointerDown(grip, { button: 0, clientX: 20, clientY: 30, pointerId: 1 })
+      fireEvent.pointerMove(grip, { clientX: 20, clientY: -20, pointerId: 1 })
+      expect(screen.getByTestId('console-toolbar-drag-preview')).toBeInTheDocument()
+    }
+    dragToTop()
+    fireEvent.pointerCancel(grip, { pointerId: 1 })
+    expect(screen.queryByTestId('console-toolbar-drag-preview')).toBeNull()
+    expect(order()).toEqual(original)
+    expect(localStorage.getItem(key)).toBe(stored)
+
+    dragToTop()
+    fireEvent.pointerUp(grip, { pointerId: 1 })
+    expect(order()).not.toEqual(original)
+    expect(JSON.parse(localStorage.getItem(key) ?? '{}').stowed[0]).toBe('fontSize')
+  })
+
   it('拖拽布局项时显示跟随指针的浮起预览', () => {
     try { localStorage.removeItem('jm.console.toolbarLayout') } catch { /* ignore */ }
     renderView({ onFontSizeChange: vi.fn() })

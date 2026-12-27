@@ -333,7 +333,7 @@ export function ConsoleToolbarLayoutEditor() {
       data-testid="console-toolbar-layout-editor"
       onPointerMove={handlePointerMove}
       onPointerUp={finishDrag}
-      onPointerCancel={finishDrag}
+      onPointerCancel={() => updateDrag(null)}
     >
       {renderZone('shown', t('instanceDetail.consoleToolbarShown'), layout.shown)}
       <div className="mx-2 my-1 h-px bg-border" role="separator" />
@@ -690,7 +690,7 @@ export function ConsoleToolbarMoreMenu(actions: ConsoleToolbarMoreActions) {
           ref={menuRef}
           onPointerMove={handlePointerMove}
           onPointerUp={finishDrag}
-          onPointerCancel={finishDrag}
+          onPointerCancel={() => updateDrag(null)}
           className="max-h-[min(70dvh,460px)] overflow-y-auto p-1"
         >
           {stowed.length === 0 ? (
