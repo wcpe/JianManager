@@ -4,7 +4,6 @@
     "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.app.tsbuildinfo",
 
     /* Paths（app 语义，留本地） */
-    "baseUrl": ".",
     "paths": {
       "@/*": ["./src/*"]
     }
