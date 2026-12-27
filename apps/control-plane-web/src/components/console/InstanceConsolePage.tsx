@@ -9,7 +9,7 @@ import { Button } from '@jianmanager/ui/components/button'
 import { cn } from '@jianmanager/ui'
 import { Check } from 'lucide-react'
 
-import { useInstance, useInstanceEnv, useKillInstance, useRebuildInstance, useRestartInstance, useStartInstance, useStopInstance, useUpdateInstance, isProvisioningInstance, isRebuildingInstance } from '@/api/instances'
+import { useInstance, useInstanceEnv, useKillInstance, useRecheckInstance, useRebuildInstance, useRestartInstance, useStartInstance, useStopInstance, useUpdateInstance, isProvisioningInstance, isRebuildingInstance } from '@/api/instances'
 import { usePermissionsStore } from '@/stores/permissions'
 import { useAuthStore } from '@/stores/auth'
 import { runtimeDriftOf } from '@/lib/runtime-assets/runtime-drift'

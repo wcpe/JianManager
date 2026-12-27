@@ -305,6 +305,9 @@ export function InstanceConsolePageView({
     // data-page 由 PageShell spread 透传，e2e 的就绪信号依赖它。
     <PageShell variant="tool" data-page="instance-console" className="text-[13px] text-foreground">
       <div className="flex min-w-0 flex-col gap-1.5">
+        {!isDamaged && !provisioning && !rebuilding && (instance.processType === 'daemon' || instance.lifecycle || lifecycle.transitioning) && (
+          <InstanceLifecyclePanel instance={instance} offline={node?.offline} onRecheck={actions.recheck} disabled={!canOperate || rechecking} />
+        )}
         {showLifecycleBanner && (
           <div data-testid="instance-lifecycle-banner" data-lifecycle-kind={lifecycle.kind} role="status" className="flex shrink-0 items-start gap-2 rounded-md border border-status-warning/40 bg-status-warning/10 px-3 py-2 text-xs text-status-warning">
             <Loader2 className="mt-0.5 size-3.5 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden />
