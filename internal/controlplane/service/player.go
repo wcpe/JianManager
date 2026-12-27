@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -44,14 +45,25 @@ const pluginExecTimeout = 8 * time.Second
 // BC 跨服感知通过聚合「群组内各后端探针的 list」并标注玩家所在子服实现；封禁记录入库留档
 // （model.BanRecord）。实时在线列表另由 PlayerEventService 的事件名册提供。
 type PlayerService struct {
-	db   *gorm.DB
-	pool *cpgrpc.ClientPool
+	db        *gorm.DB
+	pool      *cpgrpc.ClientPool
+	business  *BusinessService
+	instances *InstanceService
 }
 
 // NewPlayerService 创建玩家管理服务。
-func NewPlayerService(db *gorm.DB, pool *cpgrpc.ClientPool) *PlayerService {
-	return &PlayerService{db: db, pool: pool}
+// business 可选。未注入时保留旧的插件治理通道，便于离线单测与旧节点平滑升级。
+func NewPlayerService(db *gorm.DB, pool *cpgrpc.ClientPool, business ...*BusinessService) *PlayerService {
+	var biz *BusinessService
+	if len(business) > 0 {
+		biz = business[0]
+	}
+	return &PlayerService{db: db, pool: pool, business: biz}
 }
+
+// SetInstanceService 注入实时指标服务，用于在 Folia 不开放玩家名册动作时
+// 仍以探针指标判断连接状态，避免把“能力不适用”误报成“探针不可达”。
+func (s *PlayerService) SetInstanceService(instances *InstanceService) { s.instances = instances }
 
 // OnlinePlayer 一个在线玩家及其所在子服（跨服感知）。
 type OnlinePlayer struct {
@@ -114,6 +126,20 @@ func (s *PlayerService) OnlinePlayers(scopeIDs []uint, scoped bool) (*OnlinePlay
 
 	result := &OnlinePlayersResult{Players: []OnlinePlayer{}, Backends: []BackendStatus{}}
 	for _, b := range backends {
+		// ServerProbe 当前以 JBIS serverops.players 作为在线名册真源。
+		// 旧的 root list action 在新探针上只保留兼容壳，会返回「未实现治理执行」，
+		// 这会把已连入的探针误报成不可达。业务桥成功时优先使用它，旧节点再回退 root action。
+		if names, ok, bizErr := s.serverOpsPlayers(&b); ok {
+			result.Backends = append(result.Backends, BackendStatus{InstanceID: b.ID, InstanceName: b.Name, Available: true})
+			for _, name := range names {
+				result.Players = append(result.Players, OnlinePlayer{Name: name, InstanceID: b.ID, InstanceName: b.Name})
+			}
+			continue
+		} else if bizErr != "" {
+			// 业务桥已回执但正文非法时，保留错误原因，避免用空列表掩盖协议问题。
+			result.Backends = append(result.Backends, BackendStatus{InstanceID: b.ID, InstanceName: b.Name, Available: false, Error: bizErr})
+			continue
+		}
 		out, available, execErr := s.execPluginCommand(&b, pluginActionList, "", nil)
 		st := BackendStatus{InstanceID: b.ID, InstanceName: b.Name, Available: available}
 		if !available {
@@ -240,6 +266,11 @@ func (s *PlayerService) Whitelist(instanceID uint) (*WhitelistResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	if players, ok, bizErr := s.serverOpsWhitelist(b); ok {
+		return &WhitelistResult{InstanceID: instanceID, Available: true, Players: players}, nil
+	} else if bizErr != "" {
+		return &WhitelistResult{InstanceID: instanceID, Available: false, Players: []string{}, Error: bizErr}, nil
+	}
 	out, available, execErr := s.execPluginCommand(b, pluginActionWhitelistList, "", nil)
 	res := &WhitelistResult{InstanceID: instanceID, Available: available, Players: []string{}}
 	if !available {
@@ -248,6 +279,66 @@ func (s *PlayerService) Whitelist(instanceID uint) (*WhitelistResult, error) {
 	}
 	res.Players = parseWhitelist(out)
 	return res, nil
+}
+
+// serverOpsPlayers 读取当前探针提供的 serverops.players。返回值中的第三项仅在
+// 业务桥确实回执但 JSON 不符合契约时使用。桥未注入或未提供时返回空错误，交给旧通道回退。
+func (s *PlayerService) serverOpsPlayers(inst *model.Instance) ([]string, bool, string) {
+	if s.business == nil {
+		return nil, false, ""
+	}
+	res, err := s.business.Dispatch(inst.ID, "serverops", "players", "{}")
+	if err != nil || res == nil {
+		return nil, false, ""
+	}
+	if !res.Available {
+		// Folia 当前不提供需要 region 调度的在线名册动作，但实时指标仍能
+		// 证明探针在线。名单不可用时返回空名册，页面显示“暂无在线玩家”，
+		// 不再把已连接探针渲染成不可达。
+		if strings.Contains(strings.ToUpper(res.Error), "UNSUPPORTED") {
+			if s.instances != nil {
+				metrics, metricsErr := s.instances.GetMetrics(inst.ID)
+				if metricsErr == nil && metrics != nil && metrics.ProbeAvailable {
+					if metrics.PlayerNamesAvailable {
+						return append([]string(nil), metrics.PlayerNames...), true, ""
+					}
+					return []string{}, true, ""
+				}
+			}
+			return nil, false, res.Error
+		}
+		return nil, false, ""
+	}
+	players, err := parseServerOpsPlayers(res.Output)
+	if err != nil {
+		return nil, false, "业务回执无法解析"
+	}
+	return players, true, ""
+}
+
+// serverOpsWhitelist 读取当前探针提供的 serverops.whitelist。业务桥不可用时
+// 交给旧的 whitelist_list action 回退，兼容尚未升级的探针。
+func (s *PlayerService) serverOpsWhitelist(inst *model.Instance) ([]string, bool, string) {
+	if s.business == nil {
+		return nil, false, ""
+	}
+	res, err := s.business.Dispatch(inst.ID, "serverops", "whitelist", "{}")
+	if err != nil || res == nil {
+		return nil, false, ""
+	}
+	if !res.Available {
+		// 保留探针返回的能力限制，前端可明确告知“白名单能力不适用”，
+		// 而不是再回退到已退役的 root action 并显示探针不可达。
+		if strings.Contains(strings.ToUpper(res.Error), "UNSUPPORTED") {
+			return nil, false, res.Error
+		}
+		return nil, false, ""
+	}
+	players, err := parseServerOpsWhitelist(res.Output)
+	if err != nil {
+		return nil, false, "业务回执无法解析"
+	}
+	return players, true, ""
 }
 
 // WhitelistAction 对单个后端子服的白名单增/删（探针 whitelist_add|whitelist_remove）。
@@ -544,6 +635,49 @@ func parsePlayerList(raw string) []string {
 		}
 	}
 	return players
+}
+
+// parseServerOpsPlayers 解析 serverops.players 的结构化回执。
+// 业务插件允许在玩家对象上附带世界、权限、血量等字段，平台玩家页只取 name。
+func parseServerOpsPlayers(raw json.RawMessage) ([]string, error) {
+	var payload struct {
+		Players []struct {
+			Name string `json:"name"`
+		} `json:"players"`
+	}
+	if len(raw) == 0 || string(raw) == "null" {
+		return []string{}, nil
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(payload.Players))
+	for _, player := range payload.Players {
+		if name := strings.TrimSpace(player.Name); name != "" {
+			names = append(names, name)
+		}
+	}
+	return names, nil
+}
+
+// parseServerOpsWhitelist 解析 serverops.whitelist 的结构化回执。
+func parseServerOpsWhitelist(raw json.RawMessage) ([]string, error) {
+	var payload struct {
+		Players []string `json:"players"`
+	}
+	if len(raw) == 0 || string(raw) == "null" {
+		return []string{}, nil
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, err
+	}
+	players := make([]string, 0, len(payload.Players))
+	for _, player := range payload.Players {
+		if name := strings.TrimSpace(player); name != "" {
+			players = append(players, name)
+		}
+	}
+	return players, nil
 }
 
 // parseWhitelist 从 `whitelist list` 输出解析白名单玩家名。

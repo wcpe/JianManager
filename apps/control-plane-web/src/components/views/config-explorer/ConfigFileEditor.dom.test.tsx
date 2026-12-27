@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { Activity } from 'react'
 import i18n from 'i18next'
 import { initReactI18next, I18nextProvider } from 'react-i18next'
 import type { ComponentProps, ReactNode } from 'react'
@@ -19,9 +20,11 @@ void testI18n.use(initReactI18next).init({
   resources: {
     'zh-CN': {
       translation: {
-        common: { loading: '加载中…', save: '保存' },
+        common: { loading: '加载中…', save: '保存', cancel: '取消', close: '关闭' },
         configExplorer: {
           reverted: '已还原',
+          revert: '撤销',
+          invalidInt: '请输入整数',
           crossCheck: '跨文件校验',
           textMode: '原文',
           formMode: '表单',
@@ -63,12 +66,18 @@ function renderEditor(props: Partial<ComponentProps<typeof ConfigFileEditor>> = 
     renderCodeEditor,
     ...props,
   }
-  const view = render(
+  const editor = (update: Partial<ComponentProps<typeof ConfigFileEditor>> = {}, hidden = false) => (
     <I18nextProvider i18n={testI18n}>
-      <ConfigFileEditor {...(merged as ComponentProps<typeof ConfigFileEditor>)} />
-    </I18nextProvider> as ReactNode,
+      <Activity mode={hidden ? 'hidden' : 'visible'}>
+        <ConfigFileEditor {...merged} {...update} />
+      </Activity>
+    </I18nextProvider> as ReactNode
   )
-  return { ...merged, ...view, onDirtyChange, onWrite, renderCodeEditor }
+  const view = render(editor())
+  return {
+    ...merged, ...view, onDirtyChange, onWrite, renderCodeEditor,
+    update: (...args: Parameters<typeof editor>) => view.rerender(editor(...args)),
+  }
 }
 
 describe('ConfigFileEditor（单文件配置编辑器受控视图）', () => {
@@ -135,5 +144,142 @@ describe('ConfigFileEditor（单文件配置编辑器受控视图）', () => {
     expect(screen.getByTestId('config-field-row-motd')).toHaveClass('sm:grid-cols-3')
     expect(screen.getByPlaceholderText('提交说明')).toHaveClass('basis-full', 'sm:basis-0')
     expect(container.querySelector('#config-field-motd')).toHaveClass('w-full')
+  })
+})
+
+const server = {
+  path: 'server.properties',
+  content: 'max-players=20\nonline-mode=true',
+  format: 'properties',
+  fields: [
+    { key: 'max-players', type: 'int', value: '20' },
+    { key: 'online-mode', type: 'bool', value: 'true' },
+  ],
+  schemaJson: JSON.stringify({
+    fields: {
+      'max-players': { type: 'int', description: '最大在线人数' },
+      'online-mode': { type: 'bool', description: '正版验证' },
+    },
+  }),
+  validation: { valid: true, issues: [] },
+}
+const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }))
+const setCapacity = (value: string) => fireEvent.change(screen.getByRole('textbox', { name: /最大在线人数/ }), { target: { value } })
+
+describe('单实例配置编辑器', () => {
+  it('加载、失败都保留选文件和版本入口；有字段定义时首次读取直接进入表单', () => {
+    const { update, onOpenVersions } = renderEditor({
+      workspace: true, filePicker: <button>切换配置文件</button>, readData: undefined, isReadLoading: true,
+    })
+    expect(screen.getByText('切换配置文件')).toBeInTheDocument()
+    expect(screen.getByText('实例根目录')).toBeInTheDocument()
+    expect(screen.queryByText('已保存')).toBeNull()
+    update({ isReadLoading: false, readError: '读取失败' })
+    expect(screen.getByText('切换配置文件')).toBeInTheDocument()
+    expect(screen.getByText('读取失败')).toBeInTheDocument()
+    click('版本')
+    expect(onOpenVersions).toHaveBeenCalledOnce()
+    update({ isReadLoading: false, readData: server })
+    expect(screen.getByText('max-players')).toBeInTheDocument()
+    expect(screen.getByRole('switch', { name: /正版验证/ })).toBeChecked()
+    expect(screen.getByText('已保存')).toBeInTheDocument()
+    expect(screen.queryByTestId('injected-editor')).toBeNull()
+    expect(screen.getByRole('button', { name: '保存配置' })).toBeDisabled()
+  })
+
+  it('无字段定义时仅提供原文，按插件路径校验和写入当前草稿', async () => {
+    const path = 'plugins/example/config.yml'
+    const { onCrossCheck, onWrite } = renderEditor({
+      workspace: true, path, name: 'config.yml', readData: { ...server, path, content: 'x: 1', schemaJson: '' },
+    })
+    expect(screen.getByText('plugins/example')).toBeInTheDocument()
+    expect(screen.getByText('该文件仅支持原文编辑')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '表单' })).toBeNull()
+    fireEvent.change(screen.getByTestId('injected-editor'), { target: { value: 'x: 2' } })
+    await act(async () => { click('跨文件校验') })
+    expect(onCrossCheck).toHaveBeenCalledWith({ path, content: 'x: 2' })
+    click('保存配置')
+    expect(onWrite).toHaveBeenCalledWith({ path, content: 'x: 2', message: '' }, expect.anything())
+  })
+
+  it('切模式和撤销前都要求确认，取消时保留脏态和版本说明', () => {
+    const { onDirtyChange } = renderEditor({ workspace: true, readData: server })
+    setCapacity('abc')
+    expect(screen.getByText('请输入整数')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '保存配置' })).toBeDisabled()
+    fireEvent.change(screen.getByPlaceholderText('版本说明（选填）'), { target: { value: '扩容' } })
+    click('原文')
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    click('取消')
+    expect(screen.getByDisplayValue('abc')).toBeInTheDocument()
+    expect(screen.getByDisplayValue('扩容')).toBeInTheDocument()
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true)
+    click('原文')
+    click('放弃修改')
+    expect(screen.getByTestId('injected-editor')).toHaveValue(server.content)
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false)
+    fireEvent.change(screen.getByTestId('injected-editor'), { target: { value: 'a=1' } })
+    click('撤销')
+    expect(screen.getByTestId('injected-editor')).toHaveValue('a=1')
+    click('放弃修改')
+    expect(screen.getByTestId('injected-editor')).toHaveValue(server.content)
+    expect(screen.queryByPlaceholderText('版本说明（选填）')).toBeNull()
+  })
+
+  it('后台重读与隐藏恢复都不重置草稿或向切换守卫上报干净', () => {
+    const { update, onDirtyChange } = renderEditor({ workspace: true, readData: server })
+    setCapacity('30')
+    onDirtyChange.mockClear()
+    update({}, true)
+    update({ readData: { ...server, content: '# new\n' + server.content, schemaJson: '' } })
+    expect(screen.getByDisplayValue('30')).toBeInTheDocument()
+    expect(screen.getByText('有未保存修改')).toBeInTheDocument()
+    expect(onDirtyChange).not.toHaveBeenCalledWith(false)
+    update({ path: 'other.yml', readData: { ...server, path: 'other.yml', content: 'x: 1', schemaJson: '' } })
+    expect(screen.getByTestId('injected-editor')).toHaveValue('x: 1')
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false)
+  })
+
+  it('重读失败保留原文和未保存状态，清理已过期的校验反馈', async () => {
+    const onCrossCheck = vi.fn(async () => [{ level: 'warning', message: '端口重复' }])
+    const { update } = renderEditor({ workspace: true, readData: server, onCrossCheck })
+    click('原文')
+    const editor = screen.getByTestId('injected-editor')
+    fireEvent.change(editor, { target: { value: 'x=1' } })
+    await act(async () => { click('跨文件校验') })
+    expect(screen.getByText(/端口重复/)).toBeInTheDocument()
+    fireEvent.change(editor, { target: { value: 'x=2' } })
+    expect(screen.queryByText(/端口重复/)).toBeNull()
+    update({ readError: '后台读取失败' })
+    expect(screen.getByText('后台读取失败')).toBeInTheDocument()
+    expect(screen.getByText('有未保存修改')).toBeInTheDocument()
+    expect(screen.getByTestId('injected-editor')).toHaveValue('x=2')
+    update({ readData: { ...server, content: 'x=3' } })
+    expect(screen.getByTestId('injected-editor')).toHaveValue('x=2')
+  })
+
+  it('字段补丁只提交变化项，保存回执和随后的重读不覆盖新编辑', () => {
+    const onWriteFields = vi.fn<ComponentProps<typeof ConfigFileEditor>['onWriteFields']>()
+    const { update, onDirtyChange, onAfterSave } = renderEditor({ workspace: true, readData: server, onWriteFields })
+    fireEvent.click(screen.getByRole('switch'))
+    fireEvent.change(screen.getByPlaceholderText('版本说明（选填）'), { target: { value: '修改验证' } })
+    click('保存配置')
+    expect(onWriteFields).toHaveBeenCalledWith({ path: server.path, fields: { 'online-mode': 'false' }, message: '修改验证' }, expect.anything())
+    setCapacity('25')
+    act(() => onWriteFields.mock.calls[0]?.[1]?.onSuccess?.())
+    expect(onAfterSave).toHaveBeenCalledOnce()
+    update({ readData: {
+      ...server, content: 'max-players=20\nonline-mode=false',
+      fields: server.fields.map((f) => f.key === 'online-mode' ? { ...f, value: 'false' } : f),
+    } })
+    expect(screen.getByDisplayValue('25')).toBeInTheDocument()
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true)
+    click('保存配置')
+    expect(onWriteFields).toHaveBeenLastCalledWith({ path: server.path, fields: { 'max-players': '25' }, message: '' }, expect.anything())
+    act(() => onWriteFields.mock.calls[1]?.[1]?.onSuccess?.())
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false)
+    expect(screen.getByText('已保存')).toBeInTheDocument()
+    setCapacity('20')
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true)
   })
 })

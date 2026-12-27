@@ -153,6 +153,10 @@ export interface PlayersOnlineTabViewProps {
   online?: OnlinePlayersResult
   /** 名册加载态。 */
   isLoading?: boolean
+  /** 名册查询失败。 */
+  isError?: boolean
+  /** 重试名册查询。 */
+  onRefresh?: () => void
   /** 踢/封在途：禁用行内与批量的危险按钮（防止在途重复提交）。 */
   actionPending?: boolean
   /** 
@@ -169,6 +173,8 @@ export interface PlayersOnlineTabViewProps {
 export function PlayersOnlineTabView({
   online,
   isLoading = false,
+  isError = false,
+  onRefresh,
   actionPending = false,
   onPlayerAction,
 }: PlayersOnlineTabViewProps) {
@@ -291,6 +297,11 @@ export function PlayersOnlineTabView({
 
       {isLoading ? (
         <p className="text-muted-foreground">{t('common.loading')}</p>
+      ) : isError ? (
+        <div className="flex items-center gap-3 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-3 text-sm">
+          <p role="alert" className="min-w-0 flex-1 text-destructive">{t('players.onlineLoadFailed', '在线玩家加载失败')}</p>
+          <Button type="button" variant="outline" size="sm" onClick={onRefresh}>{t('common.refresh')}</Button>
+        </div>
       ) : (
         <>
           <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -965,6 +976,10 @@ export interface PlayersPageViewProps {
   online?: OnlinePlayersResult
   /** 在线名册加载态。 */
   onlineLoading?: boolean
+  /** 在线名册查询失败。 */
+  onlineError?: boolean
+  /** 重试在线名册查询。 */
+  onRetryOnline: () => void
   /** 踢/封在途（禁用行内与批量按钮）。 */
   playerActionPending?: boolean
   /** 踢出/封禁上报（容器循环提交并汇总 succeeded/failed 文案）。 */
@@ -1022,6 +1037,8 @@ export function PlayersPageView({
   onTabChange,
   online,
   onlineLoading = false,
+  onlineError = false,
+  onRetryOnline,
   playerActionPending = false,
   onPlayerAction,
   livePicker,
@@ -1083,6 +1100,8 @@ export function PlayersPageView({
           <PlayersOnlineTabView
             online={online}
             isLoading={onlineLoading}
+            isError={onlineError}
+            onRefresh={onRetryOnline}
             actionPending={playerActionPending}
             onPlayerAction={onPlayerAction}
           />

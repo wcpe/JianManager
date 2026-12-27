@@ -7,6 +7,7 @@ import { Button } from '@jianmanager/ui/components/button'
 import { Card } from '@jianmanager/ui/components/card'
 import type { SidebarLinkArgs } from '@/components/views/console/sidebar-link'
 import type { NavGroup, NavSection, WorkspaceDef } from '@/lib/console/workspace-navigation'
+import { isDeepLink } from '@/lib/hooks/use-workspace-navigation'
 
 /** 收集一个分组下所有可导航路由，用于移动端主域高亮。 */
 function groupRoutes(group: NavGroup): string[] {
@@ -44,19 +45,23 @@ export interface MobileConsoleNavProps {
   pathname: string
   /** 链接渲染（应用侧接路由；`className` 支持激活态回调）。 */
   renderLink: (args: SidebarLinkArgs) => ReactNode
+  /** 工作区按钮的落地页切换。底部栏只负责切换工作区，不展开二级菜单。 */
+  onWorkspaceChange?: (key: string) => void
+  /** 顶栏菜单按钮的展开请求序号。 */
+  openRequest?: number
 }
 
 /** 
- * 手机端底部导航：侧栏在小屏隐藏时的等价入口。数据与路由由 props 注入。
+ * 手机端底部导航：侧栏在小屏隐藏时的工作区入口。数据与路由由 props 注入。
  *
  * 【为何以「工作区」为底部格子（阶段 6）】
  * 旧实现把六域顶层分组直接铺成 5 格，于是只有前 5 个域可见——观测、客户端分发、
  * 平台设置在手机上**永远点不到**，是个静默的功能缺失。四工作区结构下如果照搮平铺，
  * 会变成 13 个分组只显示 5 个，缺失更严重。
- * 以工作区为格子后：格子数固定为 4（≤5，不会截断），而工作区内部的分组与侧栏同源，
- * 于是「四工作区导航在三处一致可达」（验收①）在手机上真正成立。
+ * 以工作区为格子后：格子数固定为 4（≤5，不会截断），点击格子回到该工作区落地页。
+ * 二级分组仍由顶栏左侧的菜单入口打开，避免底部页眉按钮和桌面页眉语义重复。
  */
-export function MobileConsoleNav({ workspaces, pathname, renderLink }: MobileConsoleNavProps) {
+export function MobileConsoleNav({ workspaces, pathname, renderLink, onWorkspaceChange, openRequest = 0 }: MobileConsoleNavProps) {
   const { t } = useTranslation()
   const [openKey, setOpenKey] = useState<string | null>(null)
   const [panelWorkspace, setPanelWorkspace] = useState<WorkspaceDef | null>(null)
@@ -101,42 +106,76 @@ export function MobileConsoleNav({ workspaces, pathname, renderLink }: MobileCon
     [],
   )
 
+  useEffect(() => {
+    if (openRequest <= 0 || workspaces.length === 0) return
+    const active = workspaces.find((workspace) => workspaceRoutes(workspace).some((to) => isRouteActive(pathname, to)))
+    const timer = window.setTimeout(() => togglePanel(active ?? workspaces[0]!), 0)
+    return () => window.clearTimeout(timer)
+    // 请求序号只用于触发一次打开动作，依赖工作区和路径可确保切换路由后仍能选中正确工作区。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openRequest])
+
   return (
     <nav
       data-slot="mobile-console-nav"
       aria-label="移动导航"
-      className="fixed inset-x-0 bottom-0 z-40 border-t bg-card/96 px-2 pb-[max(env(safe-area-inset-bottom),0.5rem)] pt-2 shadow-[0_-16px_32px_-28px_rgb(var(--shadow-color)/0.45)] backdrop-blur-xl sm:hidden"
+      /*
+       * 手机端导航占据整个视口的交互层。
+       *
+       * 旧布局把面板作为底部栏的绝对子项，面板高度受 `60vh` 限制，长侧栏会被内容区
+       * 截断，而且顶栏菜单与底部格子的入口看起来像两套导航。把外壳铺满视口后，
+       * 面板可以稳定地落在顶栏下方，底部工作区格子始终保持可见，遮罩也能阻止用户
+       * 在面板打开时误点后面的页面。
+       */
+      className="pointer-events-none fixed inset-0 z-40 sm:hidden"
     >
       {panelWorkspace && (
-        // 卡片视觉交给 Card；data-slot / data-state 是测试与 CSS 动画契约，必须透传。
-        <Card
-          data-slot="mobile-nav-panel"
-          data-state={panelState}
-          className="jm-mobile-nav-panel absolute inset-x-2 bottom-[calc(100%+0.5rem)] max-h-[min(60vh,32rem)] overflow-y-auto p-2 shadow-lift"
-        >
-          <div className="mb-1 flex items-center justify-between px-2 py-1 text-xs font-medium text-muted-foreground">
-            <span>{t(panelWorkspace.labelKey)}</span>
-            <Button
-              type="button"
-              variant="invisible"
-              size="auto"
-              onClick={closePanel}
-              className="rounded p-1 text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
-              aria-label="收起移动导航"
-            >
-              <ChevronDown className="size-4" />
-            </Button>
-          </div>
-          {/* 工作区内的分组：与侧栏同一份数据，组标题就当作面板里的小节标题。 */}
-          <div className="grid gap-1">
-            {panelWorkspace.groups.map((group) => (
-              <MobileGroup key={group.key} group={group} onNavigate={closePanel} renderLink={renderLink} />
-            ))}
-          </div>
-        </Card>
+        <>
+          <button
+            type="button"
+            data-slot="mobile-nav-backdrop"
+            aria-label="关闭移动导航"
+            onClick={closePanel}
+            className="pointer-events-auto absolute inset-0 top-[44px] bg-black/20 backdrop-blur-[1px] transition-opacity duration-[var(--motion-duration-normal)]"
+          />
+          {/* 卡片视觉交给 Card；data-slot / data-state 是测试与 CSS 动画契约，必须透传。 */}
+          <Card
+            data-slot="mobile-nav-panel"
+            data-state={panelState}
+            role="dialog"
+            aria-modal="true"
+            aria-label={t(panelWorkspace.labelKey)}
+            className="jm-mobile-nav-panel pointer-events-auto absolute inset-x-2 top-[52px] overflow-y-auto p-2 shadow-lift"
+            style={{ bottom: 'calc(4.75rem + max(env(safe-area-inset-bottom), 0.5rem))' }}
+          >
+            <div className="mb-1 flex items-center justify-between px-2 py-1 text-xs font-medium text-muted-foreground">
+              <span>{t(panelWorkspace.labelKey)}</span>
+              <Button
+                type="button"
+                variant="invisible"
+                size="auto"
+                onClick={closePanel}
+                className="rounded p-1 text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
+                aria-label="收起移动导航"
+              >
+                <ChevronDown className="size-4" />
+              </Button>
+            </div>
+            {/* 工作区内的分组：与侧栏同一份数据，组标题就当作面板里的小节标题。 */}
+            <div className="grid gap-1">
+              {panelWorkspace.groups.map((group) => (
+                <MobileGroup key={group.key} group={group} onNavigate={closePanel} renderLink={renderLink} />
+              ))}
+            </div>
+          </Card>
+        </>
       )}
 
-      <div className="grid gap-1" style={{ gridTemplateColumns: `repeat(${Math.min(workspaces.length, 5)}, minmax(0, 1fr))` }}>
+      <div
+        data-slot="mobile-console-nav-bar"
+        className="pointer-events-auto absolute inset-x-0 bottom-0 grid gap-1 border-t bg-card/96 px-2 pb-[max(env(safe-area-inset-bottom),0.5rem)] pt-2 shadow-[0_-16px_32px_-28px_rgb(var(--shadow-color)/0.45)] backdrop-blur-xl"
+        style={{ gridTemplateColumns: `repeat(${Math.min(workspaces.length, 5)}, minmax(0, 1fr))` }}
+      >
         {workspaces.slice(0, 5).map((workspace) => {
           const Icon = workspace.icon
           const active = workspaceRoutes(workspace).some((to) => isRouteActive(pathname, to))
@@ -148,8 +187,8 @@ export function MobileConsoleNav({ workspaces, pathname, renderLink }: MobileCon
               type="button"
               variant="invisible"
               size="auto"
-              aria-expanded={openKey === workspace.key}
-              onClick={() => togglePanel(workspace)}
+              aria-expanded={undefined}
+              onClick={() => onWorkspaceChange?.(workspace.key)}
               className={cn(
                 'relative flex min-w-0 flex-col items-center gap-1 rounded-md px-1 py-1.5 text-[11px] font-normal transition-[background-color,color,transform] duration-150 ease-ios active:scale-[0.97] sm:px-1.5',
                 active || openKey === workspace.key
@@ -206,7 +245,7 @@ function MobileGroup({
             </>
           ),
         })}
-      {group.children?.map((item) => (
+      {group.children?.filter((item) => !isDeepLink(item.to)).map((item) => (
         <Fragment key={item.to}>
           {renderLink({
             to: item.to,
@@ -242,7 +281,7 @@ function MobileSection({
   return (
     <div className="space-y-1">
       <div className="px-3 pt-2 text-[11px] font-medium text-muted-foreground/70">{t(section.labelKey)}</div>
-      {section.children.map((item) => (
+      {section.children.filter((item) => !isDeepLink(item.to)).map((item) => (
         <Fragment key={item.to}>
           {renderLink({
             to: item.to,

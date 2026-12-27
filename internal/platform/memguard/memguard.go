@@ -6,6 +6,7 @@ package memguard
 
 import (
 	"fmt"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -63,6 +64,18 @@ func DefaultReserveMB(totalMB int64) int64 {
 		return tenth
 	}
 	return 512
+}
+
+// ReserveMB 返回当前节点的保留水位。
+// 生产环境可以通过 JIANMANAGER_MEMORY_GUARD_RESERVE_MB 显式设置，
+// 让控制面预警闸与 Worker 的 worker.yml 配置保持一致。未设置或非法时沿用默认策略。
+func ReserveMB(totalMB int64) int64 {
+	if raw := strings.TrimSpace(os.Getenv("JIANMANAGER_MEMORY_GUARD_RESERVE_MB")); raw != "" {
+		if value, err := strconv.ParseInt(raw, 10, 64); err == nil && value >= 512 {
+			return value
+		}
+	}
+	return DefaultReserveMB(totalMB)
 }
 
 // Check 判定水位：可用 − 需求 < 保留 即拒绝，错误文案含三个数字可直接面向用户。

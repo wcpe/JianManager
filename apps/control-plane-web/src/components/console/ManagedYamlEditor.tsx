@@ -14,8 +14,16 @@
 import { useEffect, useRef } from 'react'
 import { EditorView, lineNumbers, highlightActiveLine, highlightActiveLineGutter, keymap } from '@codemirror/view'
 import { EditorState, Compartment } from '@codemirror/state'
-import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
-import { bracketMatching, indentOnInput, syntaxHighlighting, defaultHighlightStyle } from '@codemirror/language'
+import { defaultKeymap, history, historyKeymap, insertTab } from '@codemirror/commands'
+import {
+  bracketMatching,
+  foldGutter,
+  foldKeymap,
+  indentOnInput,
+  indentUnit,
+  syntaxHighlighting,
+  defaultHighlightStyle,
+} from '@codemirror/language'
 import { yaml } from '@codemirror/lang-yaml'
 import { AlertTriangle, Check, WandSparkles } from 'lucide-react'
 
@@ -23,7 +31,7 @@ import { Badge } from '@jianmanager/ui/components/badge'
 import { Button } from '@jianmanager/ui/components/button'
 
 import type { ManagedKeyMeta } from '@/api/managedConfig'
-import { validateManagedYaml } from '@/lib/managed-config/managed-yaml'
+import { diagnoseManagedYaml, canRegenerateManagedYaml } from '@/lib/managed-config/managed-yaml'
 
 export interface ManagedYamlEditorProps {
   /**
@@ -75,8 +83,8 @@ export function ManagedYamlEditor({
   }, [onChange, onValidityChange])
 
   // 解析态直接由当前文本算出，不另存 state：少一处可能与文本不同步的地方。
-  const parseResult = validateManagedYaml(value)
-  const hasError = parseResult.error !== ''
+  const diagnostic = diagnoseManagedYaml(value)
+  const hasError = diagnostic !== null
 
   useEffect(() => {
     onValidityRef.current?.(!hasError)
@@ -94,10 +102,12 @@ export function ManagedYamlEditor({
         highlightActiveLineGutter(),
         history(),
         bracketMatching(),
+        foldGutter(),
         indentOnInput(),
+        indentUnit.of('  '),
         syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
         yaml(),
-        keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
+        keymap.of([{ key: 'Tab', run: insertTab }, ...foldKeymap, ...defaultKeymap, ...historyKeymap]),
         EditorView.lineWrapping,
         themeCompartment.of(detectDark() ? darkTheme : lightTheme),
         EditorView.updateListener.of((update) => {
@@ -139,8 +149,8 @@ export function ManagedYamlEditor({
 
   const gotoErrorLine = () => {
     const view = viewRef.current
-    if (!view || parseResult.line <= 0) return
-    const line = view.state.doc.line(Math.min(parseResult.line, view.state.doc.lines))
+    if (!view || !diagnostic || diagnostic.line <= 0) return
+    const line = view.state.doc.line(Math.min(diagnostic.line, view.state.doc.lines))
     view.dispatch({ selection: { anchor: line.from }, scrollIntoView: true })
     view.focus()
   }
@@ -159,8 +169,10 @@ export function ManagedYamlEditor({
             <span className="flex items-center gap-1 text-xs text-destructive" data-testid="managed-yaml-status-error">
               <AlertTriangle aria-hidden className="size-3.5" />
               {/* 行号是 YAML 报错里唯一有用的定位信息，优先展示。 */}
-              {parseResult.line > 0 ? `第 ${parseResult.line} 行：` : ''}
-              {parseResult.error}
+              {diagnostic && diagnostic.line > 0
+                ? `第 ${diagnostic.line} 行第 ${diagnostic.column || 1} 列：`
+                : ''}
+              {diagnostic?.message}
             </span>
           ) : (
             <span className="flex items-center gap-1 text-xs text-status-success" data-testid="managed-yaml-status-ok">
@@ -181,14 +193,23 @@ export function ManagedYamlEditor({
 
       <div className="flex flex-wrap items-center gap-2">
         {onRegenerate ? (
-          <Button type="button" size="xs" variant="outline" onClick={onRegenerate} data-testid="managed-yaml-regenerate">
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            onClick={() => {
+              if (canRegenerateManagedYaml(value)) onRegenerate()
+            }}
+            disabled={hasError}
+            data-testid="managed-yaml-regenerate"
+          >
             <WandSparkles />
             重建注释
           </Button>
         ) : null}
-        {hasError && parseResult.line > 0 ? (
+        {hasError && diagnostic?.line > 0 ? (
           <Button type="button" size="xs" variant="ghost" onClick={gotoErrorLine} data-testid="managed-yaml-goto-error">
-            跳到第 {parseResult.line} 行
+            跳到第 {diagnostic.line} 行
           </Button>
         ) : null}
         <span className="text-[11px] text-muted-foreground">注释由配置目录自动生成；改动会同步到可视化表单</span>

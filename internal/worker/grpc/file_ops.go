@@ -280,15 +280,32 @@ func (s *Server) DeleteFile(ctx context.Context, req *workerpb.DeleteFileRequest
 	if err != nil {
 		return &workerpb.DeleteFileResponse{Success: false, Error: formatPermError("删除", err)}, nil
 	}
-	if info.IsDir() || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return &workerpb.DeleteFileResponse{Success: false, Error: "删除目标必须是工作目录内的普通文件"}, nil
+	if info.Mode()&os.ModeSymlink != 0 || (!info.IsDir() && !info.Mode().IsRegular()) {
+		return &workerpb.DeleteFileResponse{Success: false, Error: "删除目标必须是工作目录内的普通文件或回收站目录"}, nil
 	}
 
-	if err := os.Remove(path); err != nil {
-		return &workerpb.DeleteFileResponse{Success: false, Error: fmt.Sprintf("删除失败: %v", err)}, nil
+	if info.IsDir() && !isTrashDeletePath(req.Path) {
+		return &workerpb.DeleteFileResponse{Success: false, Error: "删除目录仅允许清理回收站中的目录"}, nil
+	}
+	var removeErr error
+	if info.IsDir() {
+		removeErr = os.RemoveAll(path)
+	} else {
+		removeErr = os.Remove(path)
+	}
+	if removeErr != nil {
+		return &workerpb.DeleteFileResponse{Success: false, Error: fmt.Sprintf("删除失败: %v", removeErr)}, nil
 	}
 
 	return &workerpb.DeleteFileResponse{Success: true}, nil
+}
+
+// isTrashDeletePath permits recursive deletion only inside the control-plane
+// managed recycle-bin namespace. User files and directories retain the
+// ordinary-file-only delete behavior.
+func isTrashDeletePath(rel string) bool {
+	normalized := strings.Trim(filepath.ToSlash(filepath.Clean(rel)), "/")
+	return strings.HasPrefix(normalized, ".jianmanager-trash/")
 }
 
 // RenameFile 重命名文件或目录。

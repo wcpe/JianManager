@@ -90,6 +90,8 @@ interface ConsoleState {
    * 且浮窗必须**跨路由常驻**（路由切换不卸载），因此开关不能绑在某个页面的生命周期上。
    */
   assistantDockOpen: boolean
+  /** 手机端顶栏菜单请求序号。每次递增以触发底部导航面板展开。 */
+  mobileNavRequest: number
   /** 
    * 上次选择的工作区键（阶段 6，持久）。
    * 类型故意保持 `string`：工作区键的唯一真源在导航数据层，store 不该反向依赖它；
@@ -106,6 +108,7 @@ interface ConsoleState {
   /** 打开/关闭全局命令面板。 */
   setCommandPaletteOpen: (open: boolean) => void
   setAssistantDockOpen: (open: boolean) => void
+  requestMobileNav: () => void
   /** 记住用户选过的工作区（阶段 6）：仅供顶栏在路由判不出工作区时兜底高亮。 */
   setLastWorkspaceKey: (key: string) => void
 }
@@ -117,6 +120,7 @@ export const useConsoleStore = create<ConsoleState>((set) => ({
   sidebarWidth: loadSidebarWidth(),
   commandPaletteOpen: false,
   assistantDockOpen: false,
+  mobileNavRequest: 0,
   lastWorkspaceKey: loadString(LAST_WORKSPACE_KEY, null),
   setSelectedNodeId: (nodeId) => {
     persist(SELECTED_NODE_KEY, nodeId === null ? null : String(nodeId))
@@ -141,6 +145,7 @@ export const useConsoleStore = create<ConsoleState>((set) => ({
   },
   setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
   setAssistantDockOpen: (open) => set({ assistantDockOpen: open }),
+  requestMobileNav: () => set((s) => ({ mobileNavRequest: s.mobileNavRequest + 1 })),
   setLastWorkspaceKey: (key) => {
     persist(LAST_WORKSPACE_KEY, key)
     set({ lastWorkspaceKey: key })

@@ -30,9 +30,11 @@ export interface HealthPanelProps {
   probePort?: number
   /** 探针/直探连接态：available=本次取回成功、connected=探针在位。 */
   serverState?: { available?: boolean; connected?: boolean }
+  /** 实时指标中的探针可用位。server-state 旧通道不可用时仍可证明探针在线。 */
+  probeAvailable?: boolean
 }
 
-export function HealthPanel({ status, serverPort, queryPort, probePort, serverState }: HealthPanelProps) {
+export function HealthPanel({ status, serverPort, queryPort, probePort, serverState, probeAvailable }: HealthPanelProps) {
   const { t } = useTranslation()
   const running = status === 'RUNNING'
 
@@ -41,7 +43,7 @@ export function HealthPanel({ status, serverPort, queryPort, probePort, serverSt
     ? 'unknown'
     : !running
       ? 'unreachable'
-      : serverState?.available
+      : probeAvailable || serverState?.available
         ? 'reachable'
         : serverState?.connected
           ? 'timeout'

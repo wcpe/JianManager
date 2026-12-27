@@ -36,10 +36,7 @@ import {
   SettingsStatusChip,
   SettingsStepRow,
 } from '@/components/views/console/InstanceSettingsWorkspace'
-import {
-  readInstanceSettingsSection,
-  type InstanceSettingsSectionKey,
-} from '@/lib/instances/instance-settings-sections'
+import { readInstanceSettingsSection, type InstanceSettingsSectionKey } from '@/lib/instances/instance-settings-sections'
 import {
   classifyProbeStatus,
   formatInstanceUptime,
@@ -69,6 +66,7 @@ import InstanceEnvSegment from './InstanceEnvSegment'
 import QuotaPanel from './QuotaPanel'
 import SnapshotPanel from './SnapshotPanel'
 import GenericConfigSegment from './GenericConfigSegment'
+import PluginManager from '@/components/plugins/PluginManager'
 import ProbeSettingsSegment from './ProbeSettingsSegment'
 import MonitorTabSegment from './MonitorTabSegment'
 import { LaunchParamsPanel } from '@/components/views/instances/BinarySegment'
@@ -232,6 +230,9 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
   if (!mountedTabs.includes(activeTab)) {
     setMountedTabs((prev) => (prev.includes(activeTab) ? prev : [...prev, activeTab]))
   }
+  // 实例切换时丢弃上一个实例的插件配置定位请求，避免保活页签串用路径。
+  const [configRequest, setConfigRequest] = useState<{ instanceId: number; path: string }>()
+  if (configRequest && configRequest.instanceId !== instanceId) setConfigRequest(undefined)
   const { data: nodes = [] } = useNodes({ refetchInterval: 30_000 })
   // 页头与监控页共用一条采样，只在指标趋势分区请求额外的区域快照。
   const viewingTrends = activeTab === 'monitor' && monitorSection === 'metrics'
@@ -287,6 +288,7 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
   // 首批写门禁：无 instance.operate 时主操作按钮禁用（平台管理员 hasPerm 恒 true）。
   const canOperate = usePermissionsStore((s) => s.hasPerm('instance.operate'))
   const canWrite = usePermissionsStore((s) => s.hasPerm('instance.write'))
+  const canReadConfigs = usePermissionsStore((s) => s.hasPerm('file.read') && s.hasPerm('instance.read'))
   // 强杀走统一危险操作确认，不直发请求。
   const [killConfirmOpen, setKillConfirmOpen] = useState(false)
   // 重建同属不可逆破坏性操作，确认后才下发重建请求。
@@ -502,6 +504,11 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
     setSearchParams(next, { state: { instanceTabManual: instanceId } })
   }
 
+  const openPluginConfig = (path: string) => {
+    setConfigRequest({ instanceId, path })
+    setActiveTab('config')
+  }
+
   // 页签内容装配：每个页签对应一组自带取数的接线层组件，故由容器按页签注入，包内视图只提供 keep-alive 外壳。
   const renderTabPanel = (tab: TabKey): ReactNode => {
     if (tab === 'overview') {
@@ -573,7 +580,9 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
       )
     }
     // 结构化配置编辑（衔接）：BC config.yml / 原生二进制配置。
-    if (tab === 'config') return <GenericConfigSegment instanceId={instance.id} />
+    if (tab === 'config') {
+      return <GenericConfigSegment key={instance.id} instanceId={instance.id} openRequest={configRequest} />
+    }
     /* 设置页签：实例级操作面——概览、配额、版本、关键配置、启动参数、环境变量与探针治理。
        settings 能力全画像声明（含回退），任何实例可见；移动端保持单列纵向阅读。 */
     if (tab === 'settings') {
@@ -678,6 +687,14 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
             }
           />
         </div>
+      )
+    }
+    if (tab === 'plugins') {
+      return (
+        <PluginManager
+          instanceId={instance.id}
+          onOpenConfig={canReadConfigs && visibleTabs.includes('config') ? openPluginConfig : undefined}
+        />
       )
     }
     const cardType = TAB_CARD_TYPE[tab]

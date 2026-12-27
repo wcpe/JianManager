@@ -382,6 +382,20 @@ export const handlers = [
     })
   }),
 
+  // 管理面上的可选资源默认返回空集合。具体测试可用 server.use 覆盖种子数据，
+  // 但基础 handler 不能让页面挂载时把正常的空态请求报成 MSW 未匹配。
+  domainRoute('get', '/assistant/admin/connections', ({ request }) => {
+    const denied = deniedFor({ request })
+    if (denied) return denied
+    return HttpResponse.json({ items: [] })
+  }),
+
+  domainRoute('get', '/assistant/admin/skills', ({ request }) => {
+    const denied = deniedFor({ request })
+    if (denied) return denied
+    return HttpResponse.json({ skills: [], skipped: {} })
+  }),
+
   domainRoute('put', '/assistant/admin/settings', async ({ request }) => {
     const denied = deniedFor({ request })
     if (denied) return denied

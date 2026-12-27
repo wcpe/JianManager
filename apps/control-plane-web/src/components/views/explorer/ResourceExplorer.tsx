@@ -184,6 +184,10 @@ interface ResourceExplorerProps {
     onOpenChange: (open: boolean) => void
     onRolledBack: () => void
   }) => ReactNode
+  /** 回收站抽屉，由应用侧注入实例级数据与恢复/清理请求。 */
+  renderTrashDrawer?: (args: { open: boolean; onOpenChange: (open: boolean) => void }) => ReactNode
+  /** 独立回收站页面链接。提供后优先使用页面导航，避免把回收站塞进目录抽屉。 */
+  trashHref?: string
   theme: 'light' | 'dark'
   /** 跨文件搜索（透传给内嵌 SearchPanel）。 */
   searchFiles: (
@@ -353,6 +357,8 @@ function BatchOperationNotice({
   )
 }
 
+const DEFAULT_FAVORITE_DIRS = ['config', 'plugins', 'logs']
+
 export default function ResourceExplorer({
   instanceId,
   config,
@@ -367,6 +373,8 @@ export default function ResourceExplorer({
   reportDraft,
   invalidateVersions,
   renderVersionDrawer,
+  renderTrashDrawer,
+  trashHref,
   searchFiles,
   listArchiveEntries,
   readArchiveEntry,
@@ -407,6 +415,37 @@ export default function ResourceExplorer({
   const [viewMode, setViewMode] = useState<FileViewMode>(() => loadViewMode())
   const explorerRootRef = useRef<HTMLDivElement>(null)
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false)
+  const favoriteStorageKey = `jm-explorer-favorites:${instanceId}`
+  const favoriteSeedKey = `jm-explorer-favorites-seeded:${instanceId}`
+  const [favoriteDirs, setFavoriteDirs] = useState<string[]>(() => {
+    if (typeof window === 'undefined') return DEFAULT_FAVORITE_DIRS
+    try {
+      const raw = window.localStorage.getItem(favoriteStorageKey)
+      const parsed = raw ? JSON.parse(raw) : []
+      const stored = Array.isArray(parsed)
+        ? parsed.filter((path): path is string => typeof path === 'string' && path.length > 0)
+        : []
+      if (stored.length > 0 || window.localStorage.getItem(favoriteSeedKey) === '1') return stored
+      window.localStorage.setItem(favoriteSeedKey, '1')
+      return DEFAULT_FAVORITE_DIRS
+    } catch {
+      return DEFAULT_FAVORITE_DIRS
+    }
+  })
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(favoriteStorageKey, JSON.stringify(favoriteDirs))
+      window.localStorage.setItem(favoriteSeedKey, '1')
+    } catch {
+      // 浏览器隐私模式禁用 storage 时仍保留内存收藏。
+    }
+  }, [favoriteDirs, favoriteSeedKey, favoriteStorageKey])
+
+  const toggleFavoriteDir = useCallback((path: string) => {
+    if (!path) return
+    setFavoriteDirs((current) => current.includes(path) ? current.filter((item) => item !== path) : [...current, path])
+  }, [])
 
   // 树刷新信号（增删改后递增以重置树缓存）。
   const [treeRefresh, setTreeRefresh] = useState(0)
@@ -491,6 +530,7 @@ export default function ResourceExplorer({
   >(null)
   const [deleteTargets, setDeleteTargets] = useState<string[] | null>(null)
   const [versionFor, setVersionFor] = useState<string | null>(null)
+  const [trashOpen, setTrashOpen] = useState(false)
 
   // 有序文件名（shift 范围选择 / 全选基于此；与列表展示排序一致）。
   const orderedNames = useMemo(() => sortFiles(files, fileSort).map((f) => f.name), [files, fileSort])
@@ -1169,6 +1209,8 @@ export default function ResourceExplorer({
           onDropMove={onDropMove}
           refreshKey={treeRefresh}
           fetchEntries={fetchFileList}
+          favorites={favoriteDirs}
+          onToggleFavorite={toggleFavoriteDir}
         />
       </div>
     </>
@@ -1181,13 +1223,13 @@ export default function ResourceExplorer({
       data-testid="resource-explorer"
     >
       {/* 桌面端保留双栏；手机端目录树与收藏/发现收进左侧抽屉。 */}
-      <div className="hidden h-full min-h-0 w-56 shrink-0 flex-col overflow-hidden border-r bg-muted/20 lg:flex">
+      <div className="hidden h-full min-h-0 w-64 shrink-0 flex-col overflow-hidden border-r bg-muted/20 xl:w-72 lg:flex">
         {renderSidebar(false)}
       </div>
       <Sheet open={mobileSidebarOpen} onOpenChange={setMobileSidebarOpen}>
         <SheetContent
           side="left"
-          className="flex w-[min(90vw,20rem)] flex-col gap-0 p-0 sm:max-w-sm lg:hidden"
+          className="isolate flex w-[min(88vw,20rem)] flex-col gap-0 border-r bg-background p-0 shadow-2xl sm:max-w-sm lg:hidden"
           data-testid="resource-mobile-sidebar"
         >
           <SheetHeader className="border-b px-4 py-3 text-left">
@@ -1225,6 +1267,8 @@ export default function ResourceExplorer({
           onViewModeChange={changeViewMode}
           leading={toolbarLeading}
           onOpenSidebar={() => setMobileSidebarOpen(true)}
+          onOpenTrash={renderTrashDrawer ? () => setTrashOpen(true) : undefined}
+          trashHref={trashHref}
           itemCount={dirSummary?.itemCount}
           totalSize={dirSummary?.totalSize}
         />
@@ -1560,6 +1604,7 @@ export default function ResourceExplorer({
           },
         })
 )}
+      {renderTrashDrawer?.({ open: trashOpen, onOpenChange: setTrashOpen })}
 </div>
 )
 }

@@ -651,7 +651,14 @@ func main() {
 	// 接上后走的是与建服**完全相同**的下发链路（provision.deployServerProbe），
 	// 因此两条路径的产物同形，不会出现“新建的能连、导入的连不上”。
 	importServerSvc.SetProbeDeployer(provisionSvc)
-	playerSvc := service.NewPlayerService(db, pool)
+	// 控制面按启动策略授权精确动作，业务正文和结果仍经探针桥原样透传。
+	// 玩家与服务器状态服务复用同一个业务桥，避免继续调用已退役的 root list/query_state action。
+	businessSvc := service.NewBusinessService(db, pool, businessActionPolicy)
+	// 开发模式（server.dev_mode）：探针只读门禁整体让路，与 MCP 侧 probe_diagnose
+	// 保持同一口径，否则 MCP 放开后仍会被 Service 层的只读检查拒掉。
+	businessSvc.SetDevMode(cfg.Server.DevMode)
+	playerSvc := service.NewPlayerService(db, pool, businessSvc)
+	playerSvc.SetInstanceService(instanceSvc)
 	// 服务器状态查询服务：按需经探针反向 WS 桥的 QueryServerState
 	// 取回某实例全量 Bukkit 内部状态（前端「服务器状态」tab 开/刷新才查）。
 	serverStateSvc := service.NewServerStateService(db, pool)
@@ -662,11 +669,6 @@ func main() {
 	// 崩溃与资源关联（§2.3）：查崩前 5min 的进程 RSS / 堆指标，为 OOM 提供证据链。
 	crashCorrelationSvc := service.NewCrashCorrelationService(db)
 	crashSnapshotSvc.SetCorrelation(crashCorrelationSvc)
-	// 控制面按启动策略授权精确动作，业务正文和结果仍经探针桥原样透传。
-	businessSvc := service.NewBusinessService(db, pool, businessActionPolicy)
-	// 开发模式（server.dev_mode）：探针只读门禁整体让路，与 MCP 侧 probe_diagnose
-	// 保持同一口径，否则 MCP 放开后仍会被 Service 层的只读检查拒掉。
-	businessSvc.SetDevMode(cfg.Server.DevMode)
 	// 业务批量命令：目标解析 + 跨区风险分级 + confirmToken + 流式进度。
 	// 令牌密钥从主密钥域分离派生（与 Agent 传输票据、压测计划令牌同一套手法），
 	// 明文 JWT 密钥绝不复用为签名密钥。

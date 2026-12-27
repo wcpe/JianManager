@@ -35,7 +35,7 @@ export interface MonitorWorkspaceViewProps {
 
 /** 导航分组：与设置页 NAV_GROUPS 同构，分组顺序固定。 */
 const NAV_GROUPS: { labelKey: string; sections: MonitorSectionKey[] }[] = [
-  { labelKey: 'serverConsole.monitorGroupObserve', sections: ['metrics', 'server'] },
+  { labelKey: 'serverConsole.monitorGroupObserve', sections: ['metrics', 'server', 'process', 'health'] },
   { labelKey: 'serverConsole.monitorGroupDiagnostics', sections: ['diagnostics'] },
 ]
 

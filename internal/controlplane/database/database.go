@@ -299,6 +299,7 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.ConfigDeliveryTarget{},
 		&model.ConfigDeliveryRollback{},
 		&model.FileVersion{},
+		&model.FileTrashEntry{},
 		&model.Asset{},
 		&model.ArtifactCatalogVersion{},
 		// 通用制品版本库：逻辑包/来源/版本映射到既有 Asset CAS，首个接入为 ServerProbe。

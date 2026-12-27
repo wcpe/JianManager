@@ -71,7 +71,10 @@ export function StoppedLogsView({
 
   return (
     // h-full：起本视图与命令栏同处一个 flex 列中，不撑满就会在自己下方留一大片空白。
-    <div className="flex h-full min-h-[400px] flex-col rounded-lg bg-[var(--terminal-bg)] text-[var(--terminal-fg)]">
+    <div
+      data-testid="stopped-logs-view"
+      className="flex h-full min-h-0 flex-col rounded-lg bg-[var(--terminal-bg)] text-[var(--terminal-fg)] sm:min-h-[400px]"
+    >
       <div className="flex items-center justify-between gap-2 border-b border-[var(--terminal-border)] px-3 py-1.5 text-xs">
         <span className="truncate text-[var(--terminal-fg)]">{t('instanceDetail.stoppedShowingHistory', { status })}</span>
         <div className="flex shrink-0 items-center gap-3">
@@ -126,9 +129,11 @@ export function StoppedLogsView({
             <p className="max-w-72 text-xs leading-relaxed text-[var(--terminal-subtle)]">{t('instanceDetail.noHistoryLogs')}</p>
           </div>
         ) : (
-          entries.map((e) => (
+          entries.map((e, index) => (
             <div
-              key={e.id}
+              // 联邦旧版本可能只返回 event_id/event_time_utc，接线层会原样保留未知字段。
+              // 仍要给每一行稳定的兜底 key，避免停机日志回放在兼容响应上触发 React key 警告。
+              key={e.id ?? `${e.time ?? 'unknown'}:${e.message}:${index}`}
               className={cn(
                 'whitespace-pre-wrap break-all',
                 e.level === 'error' && 'text-[var(--terminal-error)]',

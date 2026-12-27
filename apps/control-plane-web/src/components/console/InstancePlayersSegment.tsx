@@ -10,7 +10,7 @@ import InstancePlayersSegmentView from '@/components/views/instances/InstancePla
  * 保留同路径的默认导出与同一套 props，调用点无需改动。
  */
 export default function InstancePlayersSegment({ instanceId }: { instanceId: number }) {
-  const { data: online, isLoading: onlineLoading } = useOnlinePlayers()
+  const { data: online, isLoading: onlineLoading, isError: onlineError, refetch: refetchOnline } = useOnlinePlayers()
   const { data: bans, isLoading: bansLoading } = useBans()
   const {
     data: whitelist,
@@ -29,6 +29,8 @@ export default function InstancePlayersSegment({ instanceId }: { instanceId: num
       instanceId={instanceId}
       online={online}
       onlineLoading={onlineLoading}
+      onlineError={onlineError}
+      onRetryOnline={() => void refetchOnline()}
       bans={bans ?? []}
       bansLoading={bansLoading}
       whitelist={whitelist}

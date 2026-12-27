@@ -1,4 +1,7 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useId, useMemo, useState, type ReactNode } from 'react'
+import { Switch } from '@jianmanager/ui/components/switch'
+import { Input } from '@jianmanager/ui/components/input'
+import DangerConfirm from '@/components/views/common/DangerConfirm'
 import { useTranslation } from 'react-i18next'
 import { History, Save, X } from 'lucide-react'
 import { cardSurface, cardSurfaceTone, cn } from '@jianmanager/ui'
@@ -21,6 +24,10 @@ import type { ConfigReadResult, CrossCheckIssue, FieldSchema, ModelSchema, Valid
  * 取数、写入与编辑器本体全部由 props 注入：本视图不触达 api / store / toast。
  */
 export interface ConfigFileEditorProps {
+  /** 单实例配置页签使用独立工作区；文件资源管理器仍按原布局打开文本。 */
+  workspace?: boolean
+  /** 窄屏切换文件的入口，由工作区外壳提供。 */
+  filePicker?: ReactNode
   /** 相对工作目录的文件路径。 */
   path: string
   /** 文件名（多格式高亮用）。 */
@@ -103,7 +110,14 @@ function fieldErrorKey(fs: FieldSchema, value: string): string | null {
   return null
 }
 
-export function ConfigFileEditor({
+export function ConfigFileEditor(props: ConfigFileEditorProps) {
+  // 仅切换文件才重建工作区；隐藏和恢复页签保留整个编辑会话。
+  return <FileSession key={props.workspace ? props.path : undefined} {...props} />
+}
+
+function FileSession({
+  workspace = false,
+  filePicker,
   path,
   name,
   onClose,
@@ -112,7 +126,7 @@ export function ConfigFileEditor({
   onDirtyChange,
   gotoLine,
   gotoNonce,
-  readData,
+  readData: incoming,
   isReadLoading,
   readError,
   onWrite,
@@ -125,11 +139,20 @@ export function ConfigFileEditor({
 }: ConfigFileEditorProps) {
   const { t } = useTranslation()
   const notify = (kind: 'success' | 'error' | 'info', message: string) => onNotify?.(kind, message)
-  const [mode, setMode] = useState<EditMode>('text')
-  const [draft, setDraft] = useState('')
-  const [formDraft, setFormDraft] = useState<Record<string, string>>({})
+  const [preferredMode, setMode] = useState<EditMode>(workspace && !gotoLine ? 'form' : 'text')
+  const [textEdit, setDraft] = useState<string>()
+  const [fieldEdits, setFormDraft] = useState<Record<string, string>>()
   const [message, setMessage] = useState('')
-  const [crossIssues, setCrossIssues] = useState<CrossCheckIssue[] | null>(null)
+  const [check, setCheck] = useState<{ source?: ConfigReadResult; issues?: CrossCheckIssue[] }>()
+  const sessionId = useId()
+  const [discardTarget, setDiscardTarget] = useState<EditMode | null>(null)
+  // 只在编辑期间固定原始快照，后台刷新不能替换草稿的字段定义或比较基准。
+  const [editingBase, setEditingBase] = useState<ConfigReadResult>()
+  // 写接口只返回版本号。重读到达前先以实际提交值为基准，允许用户继续编辑。
+  const [saved, setSaved] = useState<{ previous?: ConfigReadResult; data: ConfigReadResult }>()
+  const awaitingRead = saved && saved.previous === incoming
+  const latest = awaitingRead ? saved.data : incoming
+  const readData = editingBase ?? latest
 
   // eslint-disable-next-line react-hooks/preserve-manual-memoization -- 手动 useMemo 解析 schema JSON，行为正确
   const schema = useMemo<ModelSchema | null>(() => {
@@ -148,26 +171,31 @@ export function ConfigFileEditor({
     return m
   }, [readData?.fields])
 
-  // 切文件/重读完成：初始化草稿；无 schema 强制文本模式。
-  useEffect(() => {
-    if (!readData) return
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- 读取完成后初始化草稿，属合法同步
-    setDraft(readData.content)
+  const initialFields = useMemo(() => {
     const init: Record<string, string> = {}
-    // 用 entries() 同时取键与字段规格，避免 schema.fields[key] 下标访问被判为可能不存在
     if (schema) for (const [key, fs] of Object.entries(schema.fields)) init[key] = valueByKey[key] ?? fs.default ?? ''
-    setFormDraft(init)
+    return init
+  }, [schema, valueByKey])
+  const mode = schema ? preferredMode : 'text'
+  const draft = textEdit ?? readData?.content ?? ''
+  const formDraft = fieldEdits ?? initialFields
+
+  useEffect(() => {
+    if (!readData || workspace) return
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- 资源管理器沿用重读后重置草稿的契约
+    setDraft(undefined)
+    setFormDraft(undefined)
     setMessage('')
-    setCrossIssues(null)
+    setCheck(undefined)
     if (!schema) setMode('text')
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅在文件切换/重读时初始化，valueByKey 故意不入依赖
-  }, [readData?.path, readData?.content, schema])
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 资源管理器仅在内容或结构变化时重置
+  }, [workspace, readData?.path, readData?.content, schema])
 
   const issues: ValidationIssue[] = readData?.validation?.issues ?? []
   const textDirty = useMemo(() => readData != null && draft !== readData.content, [draft, readData])
   const changedFields = useMemo(
-    () => Object.keys(formDraft).filter((k) => formDraft[k] !== (valueByKey[k] ?? schema?.fields[k]?.default ?? '')),
-    [formDraft, valueByKey, schema],
+    () => Object.keys(formDraft).filter((k) => formDraft[k] !== initialFields[k]),
+    [formDraft, initialFields],
   )
   const fieldGroups = useMemo(
     () => (schema ? groupSchemaFields(schema, t('configExplorer.defaultGroup')) : []),
@@ -186,24 +214,58 @@ export function ConfigFileEditor({
   const dirty = mode === 'text' ? textDirty : formDirty
   const formInvalid = mode === 'form' && Object.keys(formErrors).length > 0
   const saving = isSaving
+  const directory = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : t('configExplorer.instanceRoot', '实例根目录')
+  const keepDraft = workspace && dirty
+  const ready = keepDraft || (!!readData && !isReadLoading && !readError)
+
+  useEffect(() => {
+    // 手动改回原值或保存后释放固定快照。写请求在途时保留用户可能反向编辑到的原值。
+    if (!editingBase || dirty || saving) return
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- 草稿与基准相同后重新跟随查询结果
+    setEditingBase(undefined)
+    setDraft(undefined)
+    setFormDraft(undefined)
+    setMessage('')
+  }, [dirty, saving, editingBase])
 
   // 搜索命中定位：行定位只在文本模式有意义，命中到来时强制切回文本模式
   // （本组件跨文件复用同一实例，上一个文件可能停留在表单模式）。
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- 命中跳转到来时切模式，属合法同步
-    if (gotoLine && gotoLine > 0) setMode('text')
-  }, [gotoLine, gotoNonce])
+    if (!workspace && gotoLine && gotoLine > 0) setMode('text')
+  }, [workspace, gotoLine, gotoNonce])
 
-  // 把内部 dirty 上报给资源管理器，供切换/关闭守卫判断（BUG-018 #36）；卸载时复位为干净。
   useEffect(() => {
     onDirtyChange(dirty)
   }, [dirty, onDirtyChange])
-  useEffect(() => () => onDirtyChange(false), [onDirtyChange])
+  useEffect(() => {
+    // 工作区隐藏时也会执行清理，不能让外层守卫误判草稿已丢弃。
+    if (!workspace) return () => onDirtyChange(false)
+  }, [workspace, onDirtyChange])
+
+  const beginEdit = () => {
+    if (!workspace) return
+    setEditingBase(readData)
+    setCheck(undefined)
+  }
+  const handleSaved = () => {
+    if (workspace && readData) {
+      // 只更新保存基准，不覆盖提交后输入的新值或新说明。
+      const data = mode === 'text'
+        ? { ...readData, content: draft }
+        : { ...readData, fields: Object.entries(formDraft).map(([key, value]) => ({ key, value, type: schema?.fields[key]?.type ?? 'string' })) }
+      setSaved({ previous: incoming, data })
+      setEditingBase(data)
+      setMessage((current) => current === message ? '' : current)
+      setCheck(undefined)
+    }
+    onAfterSave()
+  }
 
   const handleSave = () => {
     if (!dirty || saving || formInvalid) return
     if (mode === 'text') {
-      onWrite({ path, content: draft, message }, { onSuccess: onAfterSave })
+      onWrite({ path, content: draft, message }, { onSuccess: handleSaved })
     } else {
       const payload: Record<string, string> = {}
       // changedFields 取自 formDraft 的键，值恒存在；判 undefined 仅用于类型收窄
@@ -211,31 +273,92 @@ export function ConfigFileEditor({
         const v = formDraft[k]
         if (v !== undefined) payload[k] = v
       }
-      onWriteFields({ path, fields: payload, message }, { onSuccess: onAfterSave })
+      onWriteFields({ path, fields: payload, message }, { onSuccess: handleSaved })
     }
   }
 
+  // 表单补丁只在服务端合成原文，跨实例校验必须使用最近一次读到的已保存内容。
+  const checkSource = mode === 'text' ? readData : latest
+  const crossIssues = check?.source === checkSource ? check?.issues : undefined
   const handleCrossCheck = () => {
-    const content = mode === 'text' ? draft : (readData?.content ?? '')
-    void onCrossCheck({ path, content }).then((iss) => setCrossIssues(iss))
+    const content = mode === 'text' ? draft : (checkSource?.content ?? '')
+    // 编辑或切换模式后舍弃迟到的结果。请求失败由应用层统一提示。
+    const pending = { source: checkSource }
+    setCheck(pending)
+    void onCrossCheck({ path, content }).then((issues) => {
+      setCheck((current) => current === pending ? { ...pending, issues } : current)
+    }).catch(() => setCheck((current) => current === pending ? undefined : current))
   }
 
   const handleRevert = () => {
-    if (mode === 'text') {
-      setDraft(readData?.content ?? '')
-    } else {
-      const init: Record<string, string> = {}
-      // 同上：entries() 直接给出字段规格，无需下标访问
-      if (schema) for (const [k, fs] of Object.entries(schema.fields)) init[k] = valueByKey[k] ?? fs.default ?? ''
-      setFormDraft(init)
+    if (workspace) {
+      setEditingBase(undefined)
+      setMode(discardTarget ?? mode)
+      setDiscardTarget(null)
+      setCheck(undefined)
     }
+    if (mode === 'text') setDraft(undefined)
+    else setFormDraft(undefined)
     setMessage('')
     notify('info', t('configExplorer.reverted'))
   }
 
-  return (
-    <div className="flex h-full min-w-0 flex-col">
-      {/* 头部：文件名 + 模式切换 + 校验/历史/关闭 */}
+  const switchMode = (next: EditMode) => {
+    if (next === mode) return
+    if (dirty) setDiscardTarget(next)
+    else {
+      setCheck(undefined)
+      setMode(next)
+    }
+  }
+
+  const invalid = formInvalid || (!dirty && readData?.validation.valid === false)
+  const header = workspace ? (
+    <div data-testid="config-editor-header" className="shrink-0 space-y-3 border-b p-2.5 sm:px-4 sm:py-3">
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        {filePicker}
+        <div className="min-w-0 flex-1 basis-[12rem]" title={path}>
+          <h3 className="truncate text-sm font-semibold">{name}</h3>
+          <p className="mt-0.5 truncate text-xs text-muted-foreground">{directory}</p>
+        </div>
+        <div className="ml-auto flex shrink-0 items-center text-muted-foreground">
+          <Button variant="ghost" size="sm" className="h-11 gap-1.5 px-2 sm:h-9" onClick={onOpenVersions}>
+            <History aria-hidden className="size-4" /> {t('configExplorer.versions')}
+          </Button>
+          <Button variant="ghost" size="auto" className="size-11 sm:size-9" aria-label={t('common.close')} onClick={onClose}>
+            <X aria-hidden className="size-4" />
+          </Button>
+        </div>
+      </div>
+      {ready && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          {schema ? (
+            <div className="flex gap-0.5 rounded-lg bg-muted p-0.5">
+              {(['form', 'text'] as const).map((option) => (
+                <Button
+                  key={option}
+                  variant="invisible"
+                  size="auto"
+                  aria-pressed={mode === option}
+                  disabled={option !== mode && (saving || awaitingRead)}
+                  onClick={() => switchMode(option)}
+                  className={cn('h-9 rounded-md px-3 text-xs sm:h-7', mode === option && 'bg-background font-semibold text-primary shadow-sm')}
+                >
+                  {option === 'form' ? t('configExplorer.modeForm') : t('configExplorer.rawMode', '原文')}
+                </Button>
+              ))}
+            </div>
+          ) : (
+            <span className="text-muted-foreground">{t('configExplorer.rawOnly', '该文件仅支持原文编辑')}</span>
+          )}
+          <span role="status" className={cn('ml-auto text-primary', dirty && 'text-amber-700 dark:text-amber-400', invalid && 'text-destructive')}>
+            {invalid ? t('configExplorer.checkInput', '检查输入值') : saving ? t('configExplorer.saving')
+              : dirty ? t('configExplorer.unsaved', '有未保存修改') : t('configExplorer.saved', '已保存')}
+          </span>
+        </div>
+      )}
+    </div>
+  ) : (
       <div
         data-testid="config-editor-header"
         className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/30 px-2 py-1 text-sm"
@@ -292,12 +415,28 @@ export function ConfigFileEditor({
           </Button>
         </div>
       </div>
+  )
 
-      {/* 主体 */}
+  return (
+    <div className={cn('flex h-full min-w-0 flex-col', workspace && 'min-h-0 flex-1 overflow-hidden bg-card')}>
+      {header}
+      {discardTarget && (
+        <DangerConfirm
+          open
+          title={t('configExplorer.discardTitle', '放弃未保存的修改？')}
+          description={t('configExplorer.discardDescription', '当前文件的修改和版本说明将丢失。')}
+          confirmLabel={t('configExplorer.discard', '放弃修改')}
+          onConfirm={handleRevert}
+          onCancel={() => setDiscardTarget(null)}
+        />
+      )}
       <div className="flex min-h-0 flex-1 flex-col">
-        {isReadLoading ? (
+        {keepDraft && readError && (
+          <p role="alert" className="max-h-20 overflow-auto px-3 py-2 text-sm wrap-anywhere text-destructive">{readError}</p>
+        )}
+        {!keepDraft && isReadLoading ? (
           <p className="p-4 text-sm text-muted-foreground">{t('common.loading')}</p>
-        ) : readError ? (
+        ) : !keepDraft && readError ? (
           <p className="p-4 text-sm text-destructive">{readError}</p>
         ) : mode === 'text' ? (
           <div className="min-h-0 flex-1">
@@ -306,39 +445,62 @@ export function ConfigFileEditor({
               filename: name,
               gotoLine,
               gotoNonce,
-              onChange: setDraft,
+              onChange: (value) => {
+                beginEdit()
+                setDraft(value)
+              },
               onSave: handleSave,
             })}
           </div>
         ) : (
-          <div className="min-h-0 flex-1 space-y-3 overflow-auto p-3">
-            {schema?.description && <p className="text-xs text-muted-foreground">{schema.description}</p>}
+          <div className={cn('min-h-0 flex-1 overflow-auto', workspace ? 'px-3 pb-2 sm:px-4' : 'space-y-3 p-3')}>
+            {!workspace && schema?.description && <p className="text-xs text-muted-foreground">{schema.description}</p>}
             {fieldGroups.map((group) => (
               // 字段分组保留 <fieldset>/<legend> 的表单语义（换成 Card 的 div 会丢掉
               // 「一组字段」的可访问名与分组关系），因此复用 Card 同源的表面常量，
               // 让圆角/描边/底色/阴影仍由 packages/ui 一处决定。原 bg-card/35 → faint 档。
               <fieldset
                 key={group.name}
-                className={cn('space-y-2 p-3', cardSurface, cardSurfaceTone.faint)}
+                className={workspace ? 'min-w-0 divide-y border-b last:border-b-0' : cn('space-y-2 p-3', cardSurface, cardSurfaceTone.faint)}
               >
-                <legend className="px-1 text-xs font-medium text-muted-foreground">{group.name}</legend>
+                <legend className={workspace ? 'sr-only' : 'px-1 text-xs font-medium text-muted-foreground'}>{group.name}</legend>
                 {group.fields.map(({ key, schema: fs }) => {
                   const val = formDraft[key] ?? ''
-                  const inputId = `config-field-${key.replace(/[^a-zA-Z0-9_-]/g, '-')}`
+                  const inputId = workspace ? `${sessionId}-${key}` : `config-field-${key.replace(/[^a-zA-Z0-9_-]/g, '-')}`
                   const error = formErrors[key]
                   const errorId = `${inputId}-error`
-                  const onChange = (v: string) => setFormDraft((d) => ({ ...d, [key]: v }))
+                  const onChange = (v: string) => {
+                    beginEdit()
+                    setFormDraft((d) => ({ ...(d ?? initialFields), [key]: v }))
+                  }
                   return (
                     <div
                       key={key}
                       data-testid={`config-field-row-${key}`}
-                      className="grid min-w-0 gap-2 sm:grid-cols-3 sm:items-start"
+                        className={workspace
+                        ? 'grid min-w-0 grid-cols-1 gap-2 py-3 sm:grid-cols-[minmax(0,1fr)_minmax(8rem,34%)] sm:items-center sm:gap-3'
+                        : 'grid min-w-0 gap-2 sm:grid-cols-3 sm:items-start'}
                     >
-                      <label htmlFor={inputId} className="break-all font-mono text-xs sm:pt-1.5" title={fs.description}>
-                        {key}
-                      </label>
-                      <div className="min-w-0 space-y-1 sm:col-span-2">
-                        {fs.type === 'bool' ? (
+                      {workspace ? (
+                        <label htmlFor={inputId} className="min-w-0 text-sm wrap-anywhere">
+                          {fs.description && <span className="block">{fs.description}</span>}
+                          <span className="block font-mono text-xs text-muted-foreground">{key}</span>
+                        </label>
+                      ) : (
+                        <label htmlFor={inputId} className="break-all font-mono text-xs sm:pt-1.5" title={fs.description}>
+                          {key}
+                        </label>
+                      )}
+                      <div className={cn('min-w-0 space-y-1', workspace ? 'text-left sm:text-right' : 'sm:col-span-2')}>
+                        {fs.type === 'bool' && workspace ? (
+                          <Switch
+                            id={inputId}
+                            checked={val === 'true'}
+                            aria-invalid={!!error}
+                            aria-describedby={error ? errorId : undefined}
+                            onCheckedChange={(checked) => onChange(String(checked))}
+                          />
+                        ) : fs.type === 'bool' ? (
                           <NativeSelect
                             id={inputId}
                             className="w-full"
@@ -373,7 +535,9 @@ export function ConfigFileEditor({
                             inputMode={fs.type === 'int' ? 'numeric' : undefined}
                             aria-invalid={!!error}
                             aria-describedby={error ? errorId : undefined}
-                            className="w-full rounded bg-muted px-2 py-1.5 text-xs"
+                              className={workspace
+                              ? 'h-10 w-full min-w-0 rounded-md border bg-background px-2 text-left text-sm focus-visible:ring-2 focus-visible:ring-ring aria-invalid:border-destructive sm:h-9 sm:text-right'
+                              : 'w-full rounded bg-muted px-2 py-1.5 text-xs'}
                             value={val}
                             onChange={(e) => onChange(e.target.value)}
                           />
@@ -383,7 +547,7 @@ export function ConfigFileEditor({
                             {error}
                           </p>
                         )}
-                        {fs.description && <p className="text-[10px] text-muted-foreground">{fs.description}</p>}
+                        {!workspace && fs.description && <p className="text-[10px] text-muted-foreground">{fs.description}</p>}
                       </div>
                     </div>
                   )
@@ -422,23 +586,50 @@ export function ConfigFileEditor({
         )}
 
         {/* 底部：提交说明 + 校验/保存/撤销 */}
-        <div data-testid="config-editor-footer" className="flex shrink-0 flex-wrap items-center gap-2 border-t p-2">
-          <input
-            className="min-w-0 flex-1 basis-full rounded bg-muted px-2 py-1 text-xs sm:basis-0"
-            placeholder={t('configExplorer.commitMsg')}
-            value={message}
-            onChange={(e) => setMessage(e.target.value)}
-          />
-          <Button size="sm" variant="outline" className="shrink-0" disabled={isChecking} onClick={handleCrossCheck}>
-            {isChecking ? t('common.loading') : t('configExplorer.crossCheck')}
-          </Button>
-          <Button size="sm" variant="outline" className="shrink-0" disabled={!dirty || saving} onClick={handleRevert}>
-            {t('configExplorer.revert')}
-          </Button>
-          <Button size="sm" className="shrink-0 gap-1" disabled={!dirty || saving || formInvalid} onClick={handleSave}>
-            <Save className="size-3.5" /> {saving ? t('configExplorer.saving') : t('common.save')}
-          </Button>
-        </div>
+        {(!workspace || ready) && (
+          <div
+            data-testid="config-editor-footer"
+            className={cn('flex shrink-0 flex-wrap items-center gap-2 border-t p-2', workspace && 'justify-end p-3 sm:px-4 [&_button]:h-10 sm:[&_button]:h-9')}
+          >
+            {workspace && dirty && mode === 'form' && (
+              <p className="basis-full text-xs text-muted-foreground">
+                {t('configExplorer.checkSavedOnly', '跨实例校验仅检查已保存的配置，不包含表单草稿。')}
+              </p>
+            )}
+            {workspace ? dirty && (
+              <Input
+                className="min-w-0 basis-full text-xs"
+                aria-label={t('configExplorer.versionNote', '版本说明（选填）')}
+                placeholder={t('configExplorer.versionNote', '版本说明（选填）')}
+                value={message}
+                onChange={(e) => setMessage(e.target.value)}
+              />
+            ) : (
+              <input
+                className="min-w-0 flex-1 basis-full rounded bg-muted px-2 py-1 text-xs sm:basis-0"
+                placeholder={t('configExplorer.commitMsg')}
+                value={message}
+                onChange={(e) => setMessage(e.target.value)}
+              />
+            )}
+            <Button
+              size="sm"
+              variant={workspace ? 'ghost' : 'outline'}
+              className={workspace ? 'mr-auto' : 'shrink-0'}
+              disabled={isChecking || (workspace && mode === 'form' && (!latest || awaitingRead))}
+              onClick={handleCrossCheck}
+            >
+              {isChecking ? t('common.loading') : t('configExplorer.crossCheck')}
+            </Button>
+            <Button size="sm" variant="outline" disabled={!dirty || saving} onClick={() => workspace ? setDiscardTarget(mode) : handleRevert()}>
+              {t('configExplorer.revert')}
+            </Button>
+            <Button size="sm" className="shrink-0 gap-1" disabled={!dirty || saving || formInvalid} onClick={handleSave}>
+              {!workspace && <Save className="size-3.5" />}
+              {saving ? t('configExplorer.saving') : workspace ? t('configExplorer.saveConfig', '保存配置') : t('common.save')}
+            </Button>
+          </div>
+        )}
       </div>
     </div>
   )

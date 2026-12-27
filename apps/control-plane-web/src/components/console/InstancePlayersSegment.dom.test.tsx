@@ -225,4 +225,25 @@ describe('InstancePlayersSegment（mock 假后端）', () => {
     // 探针不可达时真实空态应为“无法确认在线状态”，不再伪装成普通的暂无在线玩家。
     expect(await screen.findByText('探针不可达，无法确认在线状态')).toBeInTheDocument()
   })
+
+  it('在线聚合查询失败时显示刷新入口，重试后恢复卡片列表', async () => {
+    const user = userEvent.setup()
+    let failed = true
+    loginMockAdmin()
+    server.use(
+      http.get(API('/players'), () => {
+        if (failed) return HttpResponse.json({ message: '在线玩家加载失败' }, { status: 500 })
+        return HttpResponse.json({
+          players: [{ name: 'RetryAlice', instanceId: 1, instanceName: 'survival-1' }],
+          backends: [{ instanceId: 1, instanceName: 'survival-1', available: true }],
+        })
+      }),
+    )
+    renderWithProviders(<InstancePlayersSegment instanceId={1} />)
+    const online = panelByTitle('在线玩家')
+    expect(await within(online).findByRole('alert')).toHaveTextContent('在线玩家加载失败')
+    failed = false
+    await user.click(within(online).getByRole('button', { name: '刷新' }))
+    expect(await within(online).findByText('RetryAlice')).toBeInTheDocument()
+  })
 })

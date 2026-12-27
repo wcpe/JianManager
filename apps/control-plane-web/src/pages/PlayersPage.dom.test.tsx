@@ -1,9 +1,9 @@
 import { beforeAll, describe, it, expect, vi } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/react'
+import { http } from 'msw'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders } from '@/test/render'
 import { loginMockUser } from '@/test/auth'
-import { mockInject } from '@jianmanager/devmock/inject'
 import { server } from '@jianmanager/devmock/server'
 import { db } from '@jianmanager/devmock/db'
 import { useAuthStore } from '@/stores/auth'
@@ -209,15 +209,23 @@ describe('PlayersPage（mock 假后端）', () => {
     }
   })
 
-  it('注入 500 → 在线列表降级为空态，不崩溃（页面标题仍在）', async () => {
-    mockInject('get', '/players', { kind: 'status', status: 500 })
+  it('注入 500 → 在线列表显示错误并可点击刷新重试', async () => {
+    const user = userEvent.setup()
+    let failed = true
+    server.use(
+      http.get('/api/v1/players', () => {
+        if (failed) return new Response(JSON.stringify({ message: '在线玩家加载失败' }), { status: 500, headers: { 'Content-Type': 'application/json' } })
+        return new Response(JSON.stringify({ players: [{ name: 'Alice', instanceId: 1, instanceName: 'lobby' }], backends: [] }), { headers: { 'Content-Type': 'application/json' } })
+      }),
+    )
     loginMockAdmin()
     renderWithProviders(<PlayersPage />, { route: '/players' })
 
-    // 标题始终渲染（未整页崩溃/刷新）。
     expect(screen.getByRole('heading', { name: '玩家管理' })).toBeInTheDocument()
-    // 加载失败后优雅降级为空态文案。
-    expect(await screen.findByText('暂无在线玩家')).toBeInTheDocument()
+    expect(await screen.findByRole('alert')).toHaveTextContent('在线玩家加载失败')
+    failed = false
+    await user.click(screen.getByRole('button', { name: '刷新' }))
+    expect(await screen.findByText('Alice')).toBeInTheDocument()
   })
 
   it('实时事件支持暂停、过滤与清空控件', async () => {

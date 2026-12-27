@@ -79,9 +79,12 @@ describe('InstanceConsolePage 能力画像门控', () => {
     await user.click(within(bar).getByRole('tab', { name: '监控' }))
     const segment = await screen.findByTestId('monitor-tab-segment')
     expect(screen.getByTestId('monitor-kpi-strip')).toBeInTheDocument()
-    expect(within(segment).queryByRole('tablist')).toBeNull()
+    const monitorTabs = await within(segment).findByRole('tablist', { name: '监控视图' })
+    for (const label of ['进程', '健康检查']) {
+      expect(within(monitorTabs).getByRole('tab', { name: label })).toBeInTheDocument()
+    }
     for (const label of ['指标趋势', '服务端状态', '探针诊断']) {
-      expect(within(segment).queryByRole('tab', { name: label })).toBeNull()
+      expect(within(monitorTabs).queryByRole('tab', { name: label })).toBeNull()
     }
     for (const section of ['metrics', 'server', 'diagnostics'] as const) {
       expect(screen.queryByTestId(`monitor-section-${section}`)).toBeNull()
@@ -101,9 +104,12 @@ describe('InstanceConsolePage 能力画像门控', () => {
     await user.click(within(bar).getByRole('tab', { name: '监控' }))
     const segment = await screen.findByTestId('monitor-tab-segment')
     expect(screen.getByTestId('monitor-kpi-strip')).toBeInTheDocument()
-    expect(within(segment).queryByRole('tablist')).toBeNull()
+    const monitorTabs = await within(segment).findByRole('tablist', { name: '监控视图' })
+    for (const label of ['进程', '健康检查']) {
+      expect(within(monitorTabs).getByRole('tab', { name: label })).toBeInTheDocument()
+    }
     for (const label of ['指标趋势', '服务端状态', '探针诊断']) {
-      expect(within(segment).queryByRole('tab', { name: label })).toBeNull()
+      expect(within(monitorTabs).queryByRole('tab', { name: label })).toBeNull()
     }
     for (const section of ['metrics', 'server', 'diagnostics'] as const) {
       expect(screen.queryByTestId(`monitor-section-${section}`)).toBeNull()

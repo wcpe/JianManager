@@ -55,6 +55,8 @@ export interface ConfigVersionDrawerProps {
   diffError?: string
   /** 回滚到指定版本；失败请抛错或静默（提示由容器侧 mutation 负责）。 */
   onRollback: (versionId: number) => Promise<void>
+  /** 编辑中的文件允许查看和对比历史，但不可用回滚覆盖草稿。 */
+  rollbackBlocked?: boolean
   /** 回滚在途：禁用版本行上的回滚按钮。 */
   rollbackPending: boolean
 }
@@ -78,14 +80,17 @@ export default function ConfigVersionDrawer({
   diffLoading,
   diffError,
   onRollback,
+  rollbackBlocked = false,
   rollbackPending,
 }: ConfigVersionDrawerProps) {
   const { t } = useTranslation()
   const [rollbackTarget, setRollbackTarget] = useState<number | null>(null)
   const versions: ConfigVersion[] = input ?? []
+  // 确认期间出现草稿时撤销旧目标，解除保护后也必须重新选择版本。
+  if (rollbackBlocked && rollbackTarget != null) setRollbackTarget(null)
 
   const confirmRollback = async () => {
-    if (rollbackTarget == null) return
+    if (rollbackTarget == null || rollbackBlocked || rollbackPending) return
     const target = rollbackTarget
     setRollbackTarget(null)
     try {
@@ -104,6 +109,11 @@ export default function ConfigVersionDrawer({
             <SheetTitle>{t('configExplorer.versions')}</SheetTitle>
             <SheetDescription className="truncate font-mono text-xs">{filePath}</SheetDescription>
           </SheetHeader>
+          {rollbackBlocked && (
+            <p role="status" className="px-4 text-xs text-status-warning">
+              {t('config2.rollbackBlocked', '请先保存或撤销当前修改，再回滚版本。')}
+            </p>
+          )}
 
           <div className="flex-1 overflow-auto">
             {versionsLoading ? (
@@ -144,7 +154,7 @@ export default function ConfigVersionDrawer({
                           variant="invisible"
                           size="auto"
                           className="text-amber-600 hover:underline disabled:pointer-events-none disabled:opacity-50"
-                          disabled={rollbackPending}
+                          disabled={rollbackPending || rollbackBlocked}
                           onClick={() => setRollbackTarget(v.id)}
                         >
                           {t('configExplorer.rollback')}

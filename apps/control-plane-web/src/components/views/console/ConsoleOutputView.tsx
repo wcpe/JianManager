@@ -1149,8 +1149,10 @@ export function ConsoleOutputView({
         className={cn(
           'overflow-auto font-mono leading-none outline-none selection:bg-[var(--terminal-selection)]',
           'bg-[var(--terminal-bg)] text-[var(--terminal-fg)]',
-          // 有横幅时圆角只留下方，且高度由 flex 分配而非 h-full（否则会把横幅顶出容器）。
-          history ? 'min-h-0 flex-1 rounded-b-md' : 'h-full rounded-md',
+          // 输出区始终让 flex 父层分配剩余高度。使用 h-full 会在窄屏把命令栏
+          // 挤出终端工作区，尤其是没有回溯横幅时更明显。
+          'min-h-0 flex-1',
+          history ? 'rounded-b-md' : 'rounded-md',
           // 仅拖拽进行中禁用原生选区：常驻禁用会连单行字符级选取一起废掉。
           anchorDragging && 'select-none',
         )}

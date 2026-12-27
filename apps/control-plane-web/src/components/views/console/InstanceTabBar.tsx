@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { MoreHorizontal } from 'lucide-react'
@@ -60,10 +60,13 @@ export function InstanceTabBar({
   onFollowLastTab,
 }: InstanceTabBarProps) {
   const { t } = useTranslation()
-  const orderedTabs = [
-    ...tabOrder.filter((tab) => visibleTabs.includes(tab)),
-    ...visibleTabs.filter((tab) => !tabOrder.includes(tab)),
-  ]
+  const orderedTabs = useMemo(
+    () => [
+      ...tabOrder.filter((tab) => visibleTabs.includes(tab)),
+      ...visibleTabs.filter((tab) => !tabOrder.includes(tab)),
+    ],
+    [tabOrder, visibleTabs],
+  )
   const orderedKey = orderedTabs.join(',')
 
   const [overflow, setOverflow] = useState<TabOverflowState>(() => ({ visible: orderedTabs, hidden: [] }))
@@ -131,7 +134,7 @@ export function InstanceTabBar({
       window.removeEventListener('resize', compute)
     }
     // orderedKey 覆盖页签集合与顺序变化，宽度变化由 ResizeObserver 补足；切页签不再触发重算。
-  }, [orderedKey, canReorder])
+  }, [orderedKey, orderedTabs, canReorder])
 
   const visibleKeys = new Set(overflow.visible)
   const fallbackVisible = orderedTabs.filter((tab) => visibleKeys.has(tab))

@@ -35,6 +35,7 @@ const NodesPage = lazy(ROUTE_CHUNKS['/nodes'])
 const InstancesPage = lazy(ROUTE_CHUNKS['/instances'])
 const InstanceDetailPage = lazy(ROUTE_CHUNKS['/instances/:id'])
 const InstanceFilesPage = lazy(ROUTE_CHUNKS['/instances/:id/files'])
+const InstanceTrashPage = lazy(ROUTE_CHUNKS['/instances/:id/files/trash'])
 const InstanceWizardPage = lazy(ROUTE_CHUNKS['/instances/new'])
 const GitHubSourcePage = lazy(ROUTE_CHUNKS['/gitops/source'])
 const GitOpsWorkspacePage = lazy(ROUTE_CHUNKS['/gitops/workspaces'])
@@ -254,6 +255,7 @@ export default function Workspace() {
             <Route path="instances/new" element={<InstanceWizardPage />} />
             <Route path="instances/:id" element={<InstanceDetailPage />} />
             {/*文件深链（浏览器新标签）；不并入 instances-console 热缓存 key */}
+            <Route path="instances/:id/files/trash" element={<InstanceTrashPage />} />
             <Route path="instances/:id/files" element={<InstanceFilesPage />} />
             <Route path="networks" element={<NetworksPage />} />
             <Route path="networks/topology" element={<NetworksPage />} />

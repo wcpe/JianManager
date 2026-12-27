@@ -28,6 +28,7 @@ export default function MonitorKpiStrip({ instance: inst, metrics, serverState, 
       status={inst?.status}
       metrics={metrics}
       serverState={serverState}
+      probeAvailable={metrics?.probeAvailable}
       serverPort={inst?.serverPort}
       queryPort={inst?.queryPort}
       probePort={inst?.probePort}

@@ -172,7 +172,7 @@ export function ConsoleImmersiveMode({
 }: ConsoleImmersiveModeProps) {
   const { t } = useTranslation()
   /** 提示通道的局部别名，避免逐处重复 optional 链。 */
-  const notify = (kind: 'success' | 'error' | 'info', message: string) => onNotify?.(kind, message)
+  const notify = useCallback((kind: 'success' | 'error' | 'info', message: string) => onNotify?.(kind, message), [onNotify])
   const ids = useRef(0)
   // 恢复上次工作台布局（可用性增强）：快照 leaf 全部重编 id，避免与新会话的
   // `pane-<instanceId>-<n>` 生成序列撞车（React key 冲突 + 焦点错乱）。
@@ -253,7 +253,7 @@ export function ConsoleImmersiveMode({
       setPickerQuery('')
       setPickerIndex(0)
     },
-    [focusedPane.id, maxPanes, t, visibleLayout],
+    [focusedPane.id, maxPanes, notify, t, visibleLayout],
   )
 
   /** 拖拽分隔条：按引用定位树节点更新占比（见 setSplitRatio）。 */
@@ -293,7 +293,7 @@ export function ConsoleImmersiveMode({
       if (nextFocus !== undefined) setFocusedPaneId(nextFocus.id)
       setMaximizedPaneId(null)
     },
-    [layout, t],
+    [layout, notify, t],
   )
 
   const toggleMaximize = useCallback((paneId: string) => {
@@ -396,7 +396,7 @@ export function ConsoleImmersiveMode({
     }
     window.addEventListener('keydown', handleKeyDown, true)
     return () => window.removeEventListener('keydown', handleKeyDown, true)
-  }, [onExit, picker, t])
+  }, [notify, onExit, picker, t])
 
   // basis：被父 split 指定份额（拖拽后的 ratio）；未指定走 flex-1 均分。
   const renderTree = (tree: ImmersivePaneTree, basis?: string): ReactNode => {

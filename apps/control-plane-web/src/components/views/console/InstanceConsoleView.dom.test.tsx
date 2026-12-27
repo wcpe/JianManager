@@ -193,6 +193,9 @@ describe('InstanceConsoleView（实例控制台受控视图）', () => {
     const outputShell = container.querySelector('[data-testid="terminal-output-shell"]')
     expect(outputShell).toHaveClass('min-h-0', 'flex-1')
 
+    const output = container.querySelector('[data-testid="console-output"]')
+    expect(output).toHaveClass('min-h-0', 'flex-1')
+
     const toolbar = container.querySelector('[data-testid="terminal-output-toolbar"]')
     expect(toolbar).toHaveClass('h-9', 'sm:h-8', 'flex-none')
 

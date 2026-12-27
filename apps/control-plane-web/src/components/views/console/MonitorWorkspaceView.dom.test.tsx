@@ -111,6 +111,19 @@ describe('MonitorWorkspaceView', () => {
     expect(renderSection).toHaveBeenCalledWith('diagnostics')
   })
 
+  it('proxy/generic 工作区展示 process/health 语义分区，不混入 metrics/server', () => {
+    const { renderSection } = renderWorkspace({ sections: ['process', 'health'], activeSection: 'process' })
+
+    const tablist = screen.getByRole('tablist', { name: '监控视图' })
+    expect(within(tablist).getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['进程', '健康检查'])
+    expect(screen.getByTestId('monitor-section-process')).toBeInTheDocument()
+    expect(screen.getByTestId('monitor-content-process')).toBeInTheDocument()
+    expect(screen.queryByTestId('monitor-subtab-metrics')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('monitor-subtab-server')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('monitor-subtab-diagnostics')).not.toBeInTheDocument()
+    expect(renderSection).toHaveBeenCalledWith('process')
+  })
+
   it('sections 为空时保留工作区根节点，不渲染 Tab 栏与面板', () => {
     const { renderSection } = renderWorkspace({ sections: [], activeSection: 'metrics' })
 

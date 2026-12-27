@@ -293,6 +293,67 @@ func (s *ConfigFileService) List(keyword string, page, pageSize int) ([]ConfigFi
 	return out, total, nil
 }
 
+// ListDeleted 列出回收站中的配置逻辑文件。
+func (s *ConfigFileService) ListDeleted(keyword string, page, pageSize int) ([]ConfigFileView, int64, error) {
+	if page < 1 {
+		page = 1
+	}
+	if pageSize <= 0 || pageSize > 200 {
+		pageSize = 20
+	}
+	q := s.db.Unscoped().Model(&model.ConfigFile{}).Where("deleted_at IS NOT NULL")
+	if kw := strings.TrimSpace(keyword); kw != "" {
+		like := "%" + kw + "%"
+		q = q.Where("name LIKE ? OR description LIKE ?", like, like)
+	}
+	var total int64
+	if err := q.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	var rows []model.ConfigFile
+	if err := q.Order("deleted_at DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&rows).Error; err != nil {
+		return nil, 0, err
+	}
+	out := make([]ConfigFileView, 0, len(rows))
+	for _, row := range rows {
+		count, err := s.layerCount(row.ID)
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, ConfigFileView{ConfigFile: row, LayerCount: count})
+	}
+	return out, total, nil
+}
+
+// Restore 恢复回收站中的配置逻辑文件。
+func (s *ConfigFileService) Restore(id uint) error {
+	var row model.ConfigFile
+	if err := s.db.Unscoped().Where("id = ?", id).First(&row).Error; err != nil {
+		return fmt.Errorf("%w: #%d", ErrConfigFileNotFound, id)
+	}
+	if !row.DeletedAt.Valid {
+		return fmt.Errorf("配置文件未在回收站中")
+	}
+	return s.db.Unscoped().Model(&model.ConfigFile{}).Where("id = ?", id).Update("deleted_at", nil).Error
+}
+
+// Purge 永久删除回收站中的配置逻辑文件，层历史一并清理。
+func (s *ConfigFileService) Purge(id uint) error {
+	var row model.ConfigFile
+	if err := s.db.Unscoped().Where("id = ?", id).First(&row).Error; err != nil {
+		return fmt.Errorf("%w: #%d", ErrConfigFileNotFound, id)
+	}
+	if !row.DeletedAt.Valid {
+		return fmt.Errorf("只能永久删除回收站中的配置文件")
+	}
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("config_file_id = ?", id).Delete(&model.ConfigLayerVersion{}).Error; err != nil {
+			return err
+		}
+		return tx.Unscoped().Delete(&row).Error
+	})
+}
+
 // mustGet 读取未软删的配置文件。
 func (s *ConfigFileService) mustGet(id uint) (*model.ConfigFile, error) {
 	var row model.ConfigFile

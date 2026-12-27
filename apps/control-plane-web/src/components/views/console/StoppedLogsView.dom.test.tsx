@@ -92,6 +92,11 @@ describe('StoppedLogsView（停机日志回放受控视图）', () => {
     expect(screen.getByText('加载中…')).toBeInTheDocument()
   })
 
+  it('手机端允许日志区在命令栏上方收缩，桌面端保留最小高度。', () => {
+    renderView()
+    expect(screen.getByTestId('stopped-logs-view')).toHaveClass('min-h-0', 'sm:min-h-[400px]')
+  })
+
   it('无历史日志时给居中空态卡片。', () => {
     renderView({ entries: [] })
     expect(screen.getByText('暂无历史日志')).toBeInTheDocument()

@@ -1,6 +1,15 @@
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { AlertTriangle, Puzzle, Store, UploadCloud } from 'lucide-react'
+import { Box, Ellipsis, Info, Layers, Package, Power, Puzzle, Search, SlidersHorizontal, Trash2, Upload, UploadCloud } from 'lucide-react'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@jianmanager/ui/components/tabs'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@jianmanager/ui/components/dropdown-menu'
 import type { PluginInfo } from '@/lib/plugins/plugin-contracts'
 import type { AssetInfo } from '@/lib/artifacts/asset-contracts'
 import type { InstanceInfo } from '@/lib/instances/instance-types'
@@ -10,6 +19,7 @@ import { Checkbox } from '@jianmanager/ui/components/checkbox'
 import { EmptyState } from '@jianmanager/ui/components/empty-state'
 import { Panel } from '@jianmanager/ui/components/panel'
 import { Progress } from '@jianmanager/ui/components/progress'
+import { Skeleton } from '@jianmanager/ui/components/skeleton'
 import {
   Dialog,
   DialogContent,
@@ -66,6 +76,14 @@ export interface PluginManagerProps {
   instanceId: number
   /** 制品列表（应用侧 `usePlugins`）。 */
   plugins?: PluginInfo[]
+  /** 配置发现结果中的明确匹配，键为插件完整文件名，仅对插件目录有效。 */
+  configPaths?: ReadonlyMap<string, string>
+  /** 配置发现被后端截断时显示提示，且不提供不完整的配置跳转。 */
+  configDiscoveryTruncated?: boolean
+  /** 仅能切换到配置页的宿主提供此回调。 */
+  onOpenConfig?: (path: string) => void
+  /** 批量部署弹窗开合回调，供宿主门控目标实例查询。 */
+  onBatchDeployOpenChange?: (open: boolean) => void
   isLoading?: boolean
   /** 读取失败原因（有值时展示失败态）。 */
   errorText?: string
@@ -77,7 +95,7 @@ export interface PluginManagerProps {
     dir: string
     overwrite: boolean
     onProgress: (loaded: number, total: number) => void
-    onSettled: () => void
+    onSettled: (success?: boolean) => void
   }) => void
   /** 启用/禁用中。 */
   isToggling?: boolean
@@ -109,6 +127,10 @@ export interface PluginManagerProps {
     /** 本次请求的实例数 / 资产数（回执里写明，便于核对）。 */
     requestedInstances?: number
     requestedAssets?: number
+    /** 逐实例结果。 */
+    results?: Array<{ id: number | string; name: string; skipped?: boolean; reason?: string; error?: string }>
+    /** 逐实例 × 逐插件结果。 */
+    items?: Array<{ instanceId: number; assetId: number; ok: boolean; error?: string }>
   } | null
   /** 批量部署对话框的实例搜索词变化（应用侧据此外发查询）。 */
   onInstanceQueryChange?: (query: string) => void
@@ -116,444 +138,405 @@ export interface PluginManagerProps {
   onNotify?: (kind: 'success' | 'error' | 'info', message: string) => void
 }
 
-/** 
- * 分栏（spec §3.1 插件 62:38）：左 62% 是插件表（5 列 × 4 个目录分组，横向要空间、纵向要行数），
- * 右 38% 收「需关注」（重启提示）+ 上传投放 + 插件市场——这些都是内容驱动的窄块，
- * 原先横铺整宽压在表格上方，把表格挤到折叠线以下（重启横幅 + 投放区 ≈ 110px 纯装饰高度）。
- *
- * 高度策略统一为「内容驱动高度 + 栏高封顶（`max-h-full min-h-0 flex-none`）+ 卡内滚动」（spec §3.2）：
- * 插件多时撑到栏高上限后表体内部滚，少时贴合内容；右栏三块一律 `flex-none`，
- * 空白落在栏位空隙而非卡片内部。
- */
-export function PluginManager({
-  instanceId,
-  plugins,
-  isLoading,
-  errorText,
-  isUploading = false,
-  onUpload,
-  isToggling = false,
-  onToggle,
-  isDeleting = false,
-  onDelete,
-  assets = [],
-  isAssetsLoading = false,
-  instances = [],
-  isInstancesLoading = false,
-  isDeploying = false,
-  onBatchDeploy,
-  deployResult = null,
-  onInstanceQueryChange,
-  onNotify,
-}: PluginManagerProps) {
-  const { t } = useTranslation()
-  const notify = (kind: 'success' | 'error' | 'info', message: string) => onNotify?.(kind, message)
-  // 插件列表与四种操作均由 props 注入：本视图不触达 api。
+const DIR_ICONS = { plugins: Puzzle, mods: Box, resourcepacks: Package, datapacks: Layers }
+const ICON_TONES = ['bg-status-success/10 text-status-success', 'bg-status-info/10 text-status-info', 'bg-primary/10 text-primary']
 
-  const fileInputRef = useRef<HTMLInputElement>(null)
-  // 上传目标目录：插件 / 模组 / 资源包 / 数据包。
-  const [uploadDir, setUploadDir] = useState<ManagedDir>('plugins')
-  // 待删除插件（用于二次确认对话框）。
-  const [deleteTarget, setDeleteTarget] = useState<PluginInfo | null>(null)
-  const [overwriteTarget, setOverwriteTarget] = useState<UploadCandidate | null>(null)
-  const [dragActive, setDragActive] = useState(false)
-  const [uploadProgress, setUploadProgress] = useState<UploadProgress | null>(null)
-  const [batchDeployOpen, setBatchDeployOpen] = useState(false)
+// 配色只取决于文件名，不随筛选或排序改变，也不承担启禁状态的含义。
+function iconTone(name: string) {
+  let sum = 0
+  for (const char of name) sum += char.charCodeAt(0)
+  return ICON_TONES[sum % ICON_TONES.length]
+}
+
+type FileAction = { kind: 'toggle' | 'delete'; plugin: PluginInfo }
+
+/** 切换实例时销毁旧文件的待确认状态，避免把操作提交到新实例。 */
+export function PluginManager(props: PluginManagerProps) {
+  return <PluginPanel key={props.instanceId} {...props} />
+}
+
+function PluginPanel(props: PluginManagerProps) {
+  const { t } = useTranslation()
+  const { plugins = [], isLoading, errorText, onToggle, onDelete, isDeleting, isToggling } = props
+  const [dir, setDir] = useState<ManagedDir>('plugins')
   const [query, setQuery] = useState('')
-  const [statusFilter, setStatusFilter] = useState<'all' | 'enabled' | 'disabled'>('all')
-  const allPlugins = plugins || []
-  const normalizedQuery = query.trim().toLocaleLowerCase()
-  const filteredPlugins = allPlugins.filter((plugin) => {
-    const metadata = pluginMetadata(plugin)
-    const searchable = [plugin.name, plugin.dir, dirLabel(t, plugin.dir), metadata].join(' ').toLocaleLowerCase()
-    const matchesQuery = !normalizedQuery || searchable.includes(normalizedQuery)
-    const matchesStatus = statusFilter === 'all' || (statusFilter === 'enabled' ? plugin.enabled : !plugin.enabled)
-    return matchesQuery && matchesStatus
+  const [status, setStatus] = useState('all')
+  const [action, setAction] = useState<FileAction | null>(null)
+  const [uploadOpen, setUploadOpen] = useState(false)
+  const [batchOpen, setBatchOpen] = useState(false)
+  const current = plugins.filter((item) => item.dir === dir)
+  const enabled = current.filter((item) => item.enabled).length
+  const dirName = dirLabel(t, dir)
+  const search = query.trim().toLowerCase()
+  const shown = current.filter((item) => {
+    if (status !== 'all' && item.enabled !== (status === 'enabled')) return false
+    return !search || [item.name, dir, dirName, pluginMetadata(item)].join(' ').toLowerCase().includes(search)
   })
-  // 按受管目录分组展示（plugins / mods / resourcepacks / datapacks）。
-  const grouped = MANAGED_DIRS.map((dir) => ({
-    dir,
-    items: filteredPlugins.filter((p) => p.dir === dir),
-    total: allPlugins.filter((p) => p.dir === dir).length,
-  }))
-  const enabledCount = filteredPlugins.filter((plugin) => plugin.enabled).length
-  const disabledCount = filteredPlugins.length - enabledCount
-  const totalSize = filteredPlugins.reduce((sum, plugin) => sum + plugin.size, 0)
-  const hasFilters = query.trim().length > 0 || statusFilter !== 'all'
+  const totalSize = shown.reduce((sum, item) => sum + item.size, 0)
+  const uploadLabel = t('plugins.uploadCategory', '上传{{dir}}', { dir: dirName })
+  const title = t('plugins.managerTitle', '插件管理')
+  const ready = !isLoading && !errorText
   const clearFilters = () => {
     setQuery('')
-    setStatusFilter('all')
+    setStatus('all')
   }
-
-  const onPickFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
-    if (file) handleUploadFile(file, uploadDir)
-    if (fileInputRef.current) fileInputRef.current.value = ''
+  const changeDir = (value: string) => {
+    setDir(value as ManagedDir)
+    clearFilters()
   }
-
-  const handleUploadFile = (file: File, dir: ManagedDir, overwrite = false) => {
-    if (!isAcceptedUpload(file, dir)) {
-      notify('error', t('plugins.invalidUploadType', { extensions: UPLOAD_ACCEPT[dir] }))
-      return
+  const target = action?.plugin
+  const deleting = action?.kind === 'delete'
+  const toggleLabel = target?.enabled ? t('plugins.disable') : t('plugins.enable')
+  const confirm = () => {
+    if (target) {
+      const submit = deleting ? onDelete : onToggle
+      submit?.({ name: target.name, dir: target.dir })
     }
-    if (!overwrite && plugins?.some((p) => p.dir === dir && p.name === file.name)) {
-      setOverwriteTarget({ file, dir })
-      return
-    }
-    setUploadProgress({ fileName: file.name, loaded: 0, total: file.size })
-    onUpload?.({
-      file,
-      dir,
-      overwrite,
-      onProgress: (loaded, total) => {
-        setUploadProgress({ fileName: file.name, loaded, total: total || file.size })
-      },
-      // 请求结束（成功或失败）都要清进度态，否则失败时进度条会一直挂着。
-      onSettled: () => setUploadProgress(null),
-    })
+    setAction(null)
   }
-
-  const onDrop = (e: React.DragEvent<HTMLDivElement>) => {
-    e.preventDefault()
-    setDragActive(false)
-    const file = e.dataTransfer.files?.[0]
-    if (file) handleUploadFile(file, uploadDir)
-  }
-
-  const confirmDelete = () => {
-    if (deleteTarget) onDelete?.({ name: deleteTarget.name, dir: deleteTarget.dir })
-    setDeleteTarget(null)
-  }
-
-  const confirmOverwrite = () => {
-    if (overwriteTarget) handleUploadFile(overwriteTarget.file, overwriteTarget.dir, true)
-    setOverwriteTarget(null)
+  const setBatchDialogOpen = (open: boolean) => {
+    setBatchOpen(open)
+    props.onBatchDeployOpenChange?.(open)
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-2 xl:flex-row">
-      {/* 左栏 62%：插件表。批量部署留在卡头 actions——它作用于表内容，滚动时也需常驻可点。 */}
-      <div className="flex flex-none flex-col xl:min-h-0 xl:flex-[1.6]">
-        <Panel
-          className="max-h-full min-h-0 flex-none"
-          bodyClassName="flex min-h-0 flex-col overflow-hidden p-0"
-          icon={<Puzzle className="size-3.5" />}
-          title={t('plugins.title')}
-          actions={
-            <Button size="sm" variant="outline" onClick={() => setBatchDeployOpen(true)}>
-              {t('plugins.batchDeploy.action')}
-            </Button>
-          }
-        >
-          {isLoading ? (
-            <p className="p-3 text-sm text-muted-foreground">{t('plugins.loading')}</p>
-          ) : errorText ? (
-            <p className="p-3 text-sm text-destructive">{errorText || t('plugins.loadFailed')}</p>
-          ) : allPlugins.length === 0 ? (
-            /* 空态高度按内容走（spec §3.2）：去掉原 p-8 虚线大方块，不再为一句话占固定高度。 */
-            <EmptyState icon={<Puzzle />} title={t('plugins.empty')} />
-          ) : (
-            <div className="min-h-0 space-y-3 overflow-auto p-3">
-              <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4" aria-label={t('plugins.summaryTitle', { defaultValue: '汇总' })}>
-                {MANAGED_DIRS.map((dir) => {
-                  const items = allPlugins.filter((plugin) => plugin.dir === dir)
-                  const enabled = items.filter((plugin) => plugin.enabled).length
-                  return (
-                    <div key={dir} className="rounded-lg border bg-muted/20 p-2.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold">{dirLabel(t, dir)}</span>
-                        <Badge variant="outline">{items.length}</Badge>
-                      </div>
-                      <div className="mt-1 text-[11px] text-muted-foreground">
-                        {t('plugins.summaryStatus', { defaultValue: '启用 {{enabled}} · 禁用 {{disabled}}', enabled, disabled: items.length - enabled })}
-                      </div>
-                      <div className="mt-1 text-xs tabular-nums text-muted-foreground">
-                        {t('plugins.summarySize', { defaultValue: '总大小 {{size}}', size: formatFileSize(items.reduce((sum, plugin) => sum + plugin.size, 0)) })}
-                      </div>
-                    </div>
-                  )
-                })}
-              </div>
-
-              <div className="flex flex-col gap-2 rounded-lg border bg-card p-2.5 md:flex-row md:items-center">
-                <Input
-                  value={query}
-                  onChange={(event) => setQuery(event.target.value)}
-                  placeholder={t('plugins.searchPlaceholder', { defaultValue: '搜索名称 / 目录 / 元数据' })}
-                  aria-label={t('plugins.searchPlaceholder', { defaultValue: '搜索名称 / 目录 / 元数据' })}
-                  className="h-8 min-w-0 text-xs md:flex-1"
-                />
-                <Select value={statusFilter} onValueChange={(value) => setStatusFilter(value as 'all' | 'enabled' | 'disabled')}>
-                  <SelectTrigger size="sm" className="w-full text-xs md:w-32" aria-label={t('plugins.statusFilter', { defaultValue: '状态筛选' })}>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all">{t('plugins.filterAll', { defaultValue: '全部' })}</SelectItem>
-                    <SelectItem value="enabled">{t('plugins.filterEnabled', { defaultValue: '已启用' })}</SelectItem>
-                    <SelectItem value="disabled">{t('plugins.filterDisabled', { defaultValue: '已禁用' })}</SelectItem>
-                  </SelectContent>
-                </Select>
-                {hasFilters && (
-                  <Button size="sm" variant="ghost" onClick={clearFilters}>
-                    {t('plugins.clearFilters', { defaultValue: '清除筛选' })}
-                  </Button>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                <span>{t('plugins.summaryTotal', { defaultValue: '当前 {{current}} / 总数 {{total}}', current: filteredPlugins.length, total: allPlugins.length })}</span>
-                <span>{t('plugins.summaryEnabled', { defaultValue: '已启用 {{count}}', count: enabledCount })}</span>
-                <span>{t('plugins.summaryDisabled', { defaultValue: '已禁用 {{count}}', count: disabledCount })}</span>
-                <span>{t('plugins.summaryTotalSize', { defaultValue: '总大小 {{size}}', size: formatFileSize(totalSize) })}</span>
-              </div>
-
-              {filteredPlugins.length === 0 ? (
-                <EmptyState
-                  icon={<Puzzle />}
-                  title={t('plugins.filterEmpty', { defaultValue: '没有匹配的文件' })}
-                  description={t('plugins.filterEmptyHint', { defaultValue: '请调整名称、目录、元数据或状态筛选条件。' })}
-                  action={
-                    <Button size="sm" variant="outline" onClick={clearFilters}>
-                      {t('plugins.clearFilters', { defaultValue: '清除筛选' })}
-                    </Button>
-                  }
-                />
-              ) : (
-                grouped.map(({ dir, items, total }) => (
-                  <section key={dir} aria-label={dirLabel(t, dir)} className="rounded-lg border">
-                    <div className="flex items-center gap-2 border-b bg-muted/50 px-3 py-2">
-                      <h3 className="text-sm font-semibold">{dirLabel(t, dir)}</h3>
-                      <Badge variant="outline">{items.length} / {total}</Badge>
-                    </div>
-                    {items.length === 0 ? (
-                      <p className="px-3 py-3 text-center text-sm text-muted-foreground">{t('plugins.sectionEmpty')}</p>
-                    ) : (
-                      <Table className="block md:table" containerClassName="overflow-visible md:overflow-x-auto">
-                        <TableHeader className="hidden md:table-header-group">
-                          <TableRow>
-                            <TableHead>{t('plugins.name')}</TableHead>
-                            <TableHead>{t('plugins.metadata')}</TableHead>
-                            <TableHead className="w-24">{t('plugins.status')}</TableHead>
-                            <TableHead className="w-24 text-right">{t('plugins.size')}</TableHead>
-                            <TableHead className="w-44 text-right">{t('plugins.actions')}</TableHead>
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody className="block md:table-row-group">
-                          {items.map((p) => (
-                            <TableRow
-                              key={`${p.dir}/${p.name}`}
-                              className="block rounded-md border-b bg-card px-2 py-2 last:border-b-0 md:table-row md:rounded-none md:px-0 md:py-0"
-                            >
-                              <TableCell className="block px-1 py-1.5 md:table-cell md:px-2 md:py-1.5">
-                                <div className="font-mono text-xs break-all">{p.name}</div>
-                                <div className="mt-1 text-xs text-muted-foreground">{p.dir}</div>
-                              </TableCell>
-                              <TableCell className="block px-1 py-1.5 text-xs text-muted-foreground md:table-cell md:px-2 md:py-1.5">
-                                <span className="mr-2 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground md:hidden">
-                                  {t('plugins.metadata')}
-                                </span>
-                                {pluginMetadata(p)}
-                              </TableCell>
-                              <TableCell className="block px-1 py-1.5 md:table-cell md:px-2 md:py-1.5">
-                                <span className="mr-2 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground md:hidden">
-                                  {t('plugins.status')}
-                                </span>
-                                {p.enabled ? (
-                                  <Badge className="bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
-                                    {t('plugins.statusEnabled')}
-                                  </Badge>
-                                ) : (
-                                  <Badge variant="secondary">{t('plugins.statusDisabled')}</Badge>
-                                )}
-                              </TableCell>
-                              <TableCell className="block px-1 py-1.5 tabular-nums text-xs text-muted-foreground md:table-cell md:px-2 md:py-1.5 md:text-right">
-                                <span className="mr-2 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground md:hidden">
-                                  {t('plugins.size')}
-                                </span>
-                                {formatFileSize(p.size)}
-                              </TableCell>
-                              <TableCell className="block px-1 py-1.5 md:table-cell md:px-2 md:py-1.5 md:text-right">
-                                <span className="mr-2 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground md:hidden">
-                                  {t('plugins.actions')}
-                                </span>
-                                <div className="flex flex-wrap gap-1.5 md:justify-end">
-                                  <Button
-                                    size="xs"
-                                    variant="outline"
-                                    disabled={isToggling}
-                                    onClick={() => onToggle?.({ name: p.name, dir: p.dir })}
-                                  >
-                                    {p.enabled ? t('plugins.disable') : t('plugins.enable')}
-                                  </Button>
-                                  <Button
-                                    size="xs"
-                                    variant="ghost"
-                                    className="text-destructive hover:text-destructive"
-                                    disabled={isDeleting}
-                                    onClick={() => setDeleteTarget(p)}
-                                  >
-                                    {t('plugins.delete')}
-                                  </Button>
-                                </div>
-                              </TableCell>
-                            </TableRow>
-                          ))}
-                        </TableBody>
-                      </Table>
-                    )}
-                  </section>
-                ))
-              )}
-            </div>
+    <Panel
+      role="region"
+      aria-label={title}
+      className="@container w-full min-w-0 flex-none overflow-hidden"
+      bodyClassName="flex min-w-0 flex-col p-0"
+      footer={
+        <div className="flex w-full flex-wrap items-center justify-between gap-x-4 gap-y-1.5">
+          {ready && (
+            <span className="tabular-nums" aria-live="polite">
+              {t('plugins.fileSummary', '{{count}} 个文件 · {{size}}', { count: shown.length, size: formatFileSize(totalSize) })}
+            </span>
           )}
-        </Panel>
-      </div>
-
-      {/* 右栏 38%：需关注 + 上传投放 + 市场。xl 以下退成整页纵向堆叠，权重只在 xl 生效——
-          窄屏若仍按权重分高度，两栏会互相挤压，页面该滚的时候滚不动。 */}
-      <div className="flex flex-none flex-col gap-2 xl:min-h-0 xl:flex-1">
-        {/* 需关注：重启才生效是本页最容易踩的坑，原先是横铺整宽的琥珀条，现在收成一张窄卡。 */}
-        <Panel
-          className="flex-none"
-          tone="warning"
-          icon={<AlertTriangle className="size-3.5" />}
-          title={t('plugins.noticeTitle')}
-        >
-          <p className="text-xs text-status-warning">{t('plugins.restartHint')}</p>
-        </Panel>
-
-        {/* 上传投放：目录选择 / 上传按钮 / 拖拽区 / 进度条同属一件事，合到一张卡里，
-            不再让「选目录」在页头、「拖到这里」在页中隔着一条横幅。 */}
-        <Panel
-          className="flex-none"
-          bodyClassName="flex flex-col gap-2 p-3"
-          icon={<UploadCloud className="size-3.5" />}
-          title={t('plugins.upload')}
-        >
-          <div className="flex flex-wrap items-center gap-2">
-            <Select value={uploadDir} onValueChange={(v) => setUploadDir(v as ManagedDir)}>
-              <SelectTrigger size="sm" className="w-32">
-                <SelectValue />
-              </SelectTrigger>
+          <span className="flex items-center gap-1.5"><Info aria-hidden className="size-3.5 shrink-0" />{t('plugins.restartHint')}</span>
+        </div>
+      }
+    >
+      <header className="flex flex-wrap items-center justify-between gap-2 px-3 py-3 @lg:px-4">
+        <div className="min-w-0">
+          <h3 className="text-base font-semibold">{title}</h3>
+          {ready && (
+            <p className="text-xs tabular-nums text-muted-foreground">
+              {t('plugins.summaryStatus', { enabled, disabled: current.length - enabled })}
+            </p>
+          )}
+        </div>
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
+          <Button size="sm" variant="outline" className="h-10 text-xs @xl:h-9 @xl:text-sm" disabled={!props.onBatchDeploy} onClick={() => setBatchDialogOpen(true)}>
+            <Layers aria-hidden className="hidden @xs:block" />{t('plugins.batchDeploy.action')}
+          </Button>
+          <Button size="sm" className="h-10 text-xs @xl:h-9 @xl:text-sm" aria-label={uploadLabel} disabled={!props.onUpload || props.isUploading} onClick={() => setUploadOpen(true)}>
+            <Upload aria-hidden />
+            <span className="@xl:hidden">{t('plugins.upload')}</span>
+            <span className="hidden @xl:inline">{uploadLabel}</span>
+          </Button>
+        </div>
+      </header>
+      {props.configDiscoveryTruncated && (
+        <p role="status" className="border-y border-status-warning/30 bg-status-warning/10 px-3 py-2 text-xs text-status-warning [overflow-wrap:anywhere]">
+          {t('plugins.configDiscoveryTruncated', '配置发现结果已截断，仅显示部分配置文件')}
+        </p>
+      )}
+      {isLoading ? (
+        <div role="status" aria-label={t('plugins.loading')} data-testid="plugin-loading-skeleton" className="space-y-3 p-3 @lg:p-4">
+          <div className="flex items-center gap-2">
+            <Skeleton className="h-9 min-w-0 flex-1" />
+            <Skeleton className="h-9 w-24" />
+          </div>
+          <div className="space-y-2">
+            {Array.from({ length: 5 }, (_, index) => (
+              <div key={index} className="flex items-center gap-2 rounded-lg border border-border/60 px-2 py-2">
+                <Skeleton className="size-8 shrink-0 rounded-lg" />
+                <Skeleton className="h-4 min-w-0 flex-1" />
+                <Skeleton className="h-6 w-16" />
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : errorText ? (
+        <p role="alert" className="p-4 text-sm text-destructive [overflow-wrap:anywhere]">{errorText}</p>
+      ) : (
+        <Tabs value={dir} onValueChange={changeDir} className="min-w-0 gap-3">
+          <div className="px-2 @lg:px-4">
+            <TabsList aria-label={t('plugins.dir')} className="w-full justify-start gap-0.5 overflow-x-auto @xl:w-fit">
+              {MANAGED_DIRS.map((key) => (
+                <TabsTrigger key={key} value={key} className="flex-auto gap-1 px-1 text-xs data-[state=active]:text-primary @sm:px-3 @xl:flex-none @xl:text-sm">
+                  {dirLabel(t, key)}
+                  <span className="rounded bg-foreground/5 px-1 text-xs tabular-nums">{plugins.filter((item) => item.dir === key).length}</span>
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </div>
+          <div className="flex items-center gap-2 px-3 @lg:px-4">
+            <div className="relative min-w-0 flex-1">
+              <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+              <Input type="search" value={query} onChange={(e) => setQuery(e.target.value)} className="h-9 pl-9 text-xs @xl:text-sm"
+                aria-label={t('plugins.searchPlaceholder')} placeholder={t('plugins.searchPlaceholder')} />
+            </div>
+            <Select value={status} onValueChange={setStatus}>
+              <SelectTrigger aria-label={t('plugins.statusFilter')} className="w-24 text-xs @xl:w-32 @xl:text-sm"><SelectValue /></SelectTrigger>
               <SelectContent>
-                {MANAGED_DIRS.map((dir) => (
-                  <SelectItem key={dir} value={dir}>
-                    {dirLabel(t, dir)}
-                  </SelectItem>
+                <SelectItem value="all">{t('plugins.filterAll')}</SelectItem>
+                <SelectItem value="enabled">{t('plugins.filterEnabled')}</SelectItem>
+                <SelectItem value="disabled">{t('plugins.filterDisabled')}</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <TabsContent key={dir} value={dir} className="min-w-0 border-t">
+            {shown.length ? (
+              <PluginTable items={shown} dir={dir} onAction={setAction} manager={props} />
+            ) : current.length ? (
+              <EmptyState icon={<Search />} title={t('plugins.filterEmpty')} description={t('plugins.filterEmptyHint')}
+                action={<Button size="sm" variant="outline" onClick={clearFilters}>{t('plugins.clearFilters')}</Button>} />
+            ) : (
+              <EmptyState icon={<Puzzle />} title={t('plugins.sectionEmpty')}
+                action={props.onUpload && <Button size="sm" variant="outline" disabled={props.isUploading} onClick={() => setUploadOpen(true)}>{uploadLabel}</Button>} />
+            )}
+          </TabsContent>
+        </Tabs>
+      )}
+      {action && (
+        <DangerConfirm
+          open
+          title={deleting ? t('plugins.deleteTitle') : t('plugins.toggleTitle', '确认{{action}}文件？', { action: toggleLabel })}
+          description={deleting
+            ? t('plugins.deleteConfirm', { name: action.plugin.name })
+            : t('plugins.toggleConfirm', '确定{{action}} {{name}}？通常需要重启实例后生效。', { name: action.plugin.name, action: toggleLabel })}
+          confirmLabel={deleting ? t('plugins.delete') : toggleLabel}
+          confirmText={deleting ? action.plugin.name : undefined}
+          scope={deleting ? 'group' : undefined}
+          pending={deleting ? isDeleting : isToggling}
+          onConfirm={confirm}
+          onCancel={() => setAction(null)}
+        />
+      )}
+      {uploadOpen && (
+        <PluginUploadDialog initialDir={dir} manager={props} onClose={() => setUploadOpen(false)} onUploaded={changeDir} />
+      )}
+      {batchOpen && (
+        <PluginBatchDeployDialog
+          defaultTargetId={props.instanceId}
+          onOpenChange={setBatchDialogOpen}
+          assets={props.assets}
+          isAssetsLoading={props.isAssetsLoading}
+          instances={props.instances}
+          isInstancesLoading={props.isInstancesLoading}
+          isDeploying={props.isDeploying}
+          onBatchDeploy={props.onBatchDeploy}
+          deployResult={props.deployResult}
+          onInstanceQueryChange={props.onInstanceQueryChange}
+        />
+      )}
+    </Panel>
+  )
+}
+
+/** 同一套单元格按面板宽度重排，窄画布和手机都不需要左右拖动查找操作。 */
+function PluginTable({ items, dir, onAction, manager }: {
+  items: PluginInfo[]
+  dir: ManagedDir
+  onAction: (action: FileAction) => void
+  manager: Pick<PluginManagerProps, 'configPaths' | 'onOpenConfig' | 'isToggling' | 'isDeleting' | 'onToggle' | 'onDelete'>
+}) {
+  const { t } = useTranslation()
+  const { onOpenConfig, configPaths, isToggling, isDeleting, onToggle, onDelete } = manager
+  const Icon = DIR_ICONS[dir]
+  return (
+    <Table stickyHeader aria-label={dirLabel(t, dir)} containerClassName="@2xl:max-h-[58dvh] @2xl:overflow-auto" className="block table-fixed @2xl:table">
+      <TableHeader className="hidden @2xl:table-header-group">
+        <TableRow>
+          <TableHead className="pl-4">{t('plugins.name')}</TableHead>
+          <TableHead className="w-[17%]">{t('plugins.version', '版本')}</TableHead>
+          <TableHead className="w-24">{t('plugins.status')}</TableHead>
+          <TableHead className="w-24" align="right">{t('plugins.size')}</TableHead>
+          <TableHead className="w-36 pr-4" align="right">{t('plugins.actions')}</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody className="block @2xl:table-row-group @2xl:[&_tr:not(:last-child)>td]:border-b">
+        {items.map((plugin) => {
+          const { name, enabled, version, author, dependencies, size } = plugin
+          const configPath = dir === 'plugins' ? configPaths?.get(name) : undefined
+          const details = [author, ...(dependencies ?? [])].filter(Boolean).join(' · ')
+          return (
+            <TableRow key={name} className="grid grid-cols-[minmax(0,1fr)_4.5rem_5.5rem] items-center gap-x-1 px-1 py-2 @xs:px-2 @2xl:table-row @2xl:p-0">
+              <TableCell className="row-span-2 min-w-0 px-1 py-0 whitespace-normal @2xl:py-2.5 @2xl:pl-4">
+                <div className="flex min-w-0 items-center gap-1.5 @xs:gap-2 @2xl:gap-2.5">
+                  <span className={cn('flex size-7 shrink-0 items-center justify-center rounded-lg @2xl:size-9', iconTone(name))}>
+                    <Icon className="size-4 @2xl:size-5" aria-hidden />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="truncate font-semibold" title={name}>{name}</div>
+                    <div className="truncate text-xs text-muted-foreground" title={pluginMetadata(plugin)}>
+                      {version && <span className="@2xl:hidden">{version}</span>}
+                      {version && details && <span className="@2xl:hidden"> · </span>}
+                      {details && <span>{details}</span>}
+                    </div>
+                  </div>
+                </div>
+              </TableCell>
+              <TableCell className="hidden truncate text-xs text-muted-foreground @2xl:table-cell" title={version}>
+                {version || '—'}
+              </TableCell>
+              <TableCell className="col-start-2 row-start-1 p-0 text-center @2xl:px-2 @2xl:text-left">
+                <Badge variant="secondary" className={cn('rounded-full', enabled && 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300')}>
+                  {enabled ? t('plugins.statusEnabled') : t('plugins.statusDisabled')}
+                </Badge>
+              </TableCell>
+              <TableCell className="col-start-2 row-start-2 p-0 text-center text-xs tabular-nums text-muted-foreground @2xl:px-2 @2xl:text-right">
+                {formatFileSize(size)}
+              </TableCell>
+              <TableCell className="col-start-3 row-span-2 row-start-1 p-0 @2xl:pr-3">
+                <div className="flex items-center justify-end">
+                  {configPath && onOpenConfig && (
+                    <Button size="sm" variant="ghost" className="size-11 px-0 text-primary @2xl:h-8 @2xl:w-auto @2xl:text-xs"
+                      title={configPath} aria-label={t('plugins.openConfig', '配置 {{name}}', { name })} onClick={() => onOpenConfig(configPath)}>
+                      <SlidersHorizontal aria-hidden /><span className="hidden @2xl:inline">{t('plugins.config', '配置')}</span>
+                    </Button>
+                  )}
+                  <DropdownMenu modal={false}>
+                    <DropdownMenuTrigger asChild>
+                      <Button size="icon-sm" variant="ghost" className="size-11 @2xl:size-8" aria-label={t('plugins.moreActions', '{{name}} 更多操作', { name })}>
+                        <Ellipsis aria-hidden className="size-5" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" className="max-w-[min(18rem,calc(100vw-2rem))]">
+                      <DropdownMenuLabel className="[overflow-wrap:anywhere]">
+                        {dir}/{name}
+                        <span className="block text-xs font-normal text-muted-foreground">{pluginMetadata(plugin)} · {formatFileSize(size)}</span>
+                      </DropdownMenuLabel>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem disabled={!onToggle || isToggling || isDeleting} onSelect={() => onAction({ kind: 'toggle', plugin })}>
+                        <Power className="size-4" aria-hidden />{enabled ? t('plugins.disable') : t('plugins.enable')}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem variant="destructive" disabled={!onDelete || isToggling || isDeleting} onSelect={() => onAction({ kind: 'delete', plugin })}>
+                        <Trash2 className="size-4" aria-hidden />{t('plugins.delete')}
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
+              </TableCell>
+            </TableRow>
+          )
+        })}
+      </TableBody>
+    </Table>
+  )
+}
+
+function PluginUploadDialog({ initialDir, manager, onClose, onUploaded }: {
+  initialDir: ManagedDir
+  manager: Pick<PluginManagerProps, 'plugins' | 'isUploading' | 'onUpload' | 'onNotify'>
+  onClose: () => void
+  onUploaded: (dir: ManagedDir) => void
+}) {
+  const { t } = useTranslation()
+  const { plugins, isUploading, onUpload, onNotify } = manager
+  const input = useRef<HTMLInputElement>(null)
+  const [dir, setDir] = useState(initialDir)
+  const [dragActive, setDragActive] = useState(false)
+  const [progress, setProgress] = useState<UploadProgress | null>(null)
+  const [overwriteTarget, setOverwriteTarget] = useState<UploadCandidate | null>(null)
+  const busy = Boolean(isUploading || progress)
+  const progressText = progress && t('plugins.uploadProgress', { name: progress.fileName, percent: uploadPercent(progress) })
+
+  const upload = ({ file, dir }: UploadCandidate, overwrite = false) => {
+    if (!onUpload || busy) return
+    if (!isAcceptedUpload(file, dir)) {
+      onNotify?.('error', t('plugins.invalidUploadType', { extensions: UPLOAD_ACCEPT[dir] }))
+      return
+    }
+    if (!overwrite && plugins?.some((item) => item.dir === dir && item.name === file.name)) {
+      setOverwriteTarget({ file, dir })
+      return
+    }
+    setProgress({ fileName: file.name, loaded: 0, total: file.size })
+    onUpload({
+      file, dir, overwrite,
+      onProgress: (loaded, total) => setProgress({ fileName: file.name, loaded, total: total || file.size }),
+      onSettled: (success) => {
+        setProgress(null)
+        // 只有请求明确成功才切换目录；失败保留投放区和目标，方便重试。
+        if (success) {
+          onUploaded(dir)
+          onClose()
+        }
+      },
+    })
+  }
+
+  return (
+    <>
+      <Dialog open onOpenChange={(open) => { if (!open && !busy && !overwriteTarget) onClose() }}>
+        <DialogContent className={`${scrollableDialogContentClass} sm:max-w-md`} showCloseButton={!busy}>
+          <DialogHeader>
+            <DialogTitle>{t('plugins.uploadFile', '上传文件')}</DialogTitle>
+          </DialogHeader>
+          <ScrollableDialogBody className="min-w-0 space-y-3">
+            <Select value={dir} disabled={busy} onValueChange={(value) => setDir(value as ManagedDir)}>
+              <SelectTrigger className="w-full" aria-label={t('plugins.dir')}><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {MANAGED_DIRS.map((key) => (
+                  <SelectItem key={key} value={key}>{dirLabel(t, key)} · {key}/</SelectItem>
                 ))}
               </SelectContent>
             </Select>
-            <Button size="sm" disabled={isUploading} onClick={() => fileInputRef.current?.click()}>
-              {t('plugins.upload')}
-            </Button>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept={UPLOAD_ACCEPT[uploadDir]}
-              className="hidden"
-              onChange={onPickFile}
-            />
-          </div>
-          <div className="grid gap-1 rounded-md bg-muted/30 px-2.5 py-2 text-xs text-muted-foreground sm:grid-cols-3">
-            <span>
-              {t('plugins.uploadTarget', { defaultValue: '目标目录：{{dir}}', dir: dirLabel(t, uploadDir) })}
-            </span>
-            <span>
-              {t('plugins.uploadFormats', { defaultValue: '允许格式：{{extensions}}', extensions: UPLOAD_ACCEPT[uploadDir] })}
-            </span>
-            <span>{t('plugins.uploadOverwriteHint', { defaultValue: '同名文件需确认覆盖，通常重启后生效。' })}</span>
-          </div>
-          <div
-            data-testid="plugin-dropzone"
-            className={cn(
-              'rounded-lg border border-dashed px-3 py-2.5 text-xs transition-colors',
-              dragActive ? 'border-primary bg-primary/5 text-primary' : 'border-muted-foreground/30 text-muted-foreground',
-            )}
-            onDragEnter={(e) => {
-              e.preventDefault()
-              setDragActive(true)
-            }}
-            onDragOver={(e) => {
-              e.preventDefault()
-              e.dataTransfer.dropEffect = 'copy'
-            }}
-            onDragLeave={() => setDragActive(false)}
-            onDrop={onDrop}
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span>{t('plugins.dropUploadHint', { dir: dirLabel(t, uploadDir), extensions: UPLOAD_ACCEPT[uploadDir] })}</span>
-              {uploadProgress && (
-                <span className="font-mono text-xs" role="status">
-                  {t('plugins.uploadProgress', {
-                    name: uploadProgress.fileName,
-                    percent: uploadPercent(uploadProgress),
-                  })}
-                </span>
-              )}
+            <div
+              data-testid="plugin-dropzone"
+              className={cn('flex flex-col items-center gap-3 rounded-lg border border-dashed px-3 py-6 text-center text-sm transition-colors',
+                dragActive ? 'border-primary bg-primary/5 text-primary' : 'border-muted-foreground/40 bg-muted/20')}
+              onDragOver={(event) => {
+                event.preventDefault()
+                event.dataTransfer.dropEffect = busy ? 'none' : 'copy'
+                setDragActive(!busy)
+              }}
+              onDragLeave={() => setDragActive(false)}
+              onDrop={(event) => {
+                event.preventDefault()
+                setDragActive(false)
+                const file = event.dataTransfer.files?.[0]
+                if (file) upload({ file, dir })
+              }}
+            >
+              <UploadCloud className="size-6 text-primary" aria-hidden />
+              {t('plugins.dropUploadHint', { dir: dirLabel(t, dir), extensions: UPLOAD_ACCEPT[dir] })}
+              <Button variant="outline" disabled={busy} onClick={() => input.current?.click()}>{t('plugins.chooseFile', '选择文件')}</Button>
+              <input ref={input} type="file" hidden accept={UPLOAD_ACCEPT[dir]} disabled={busy} onChange={(event) => {
+                const file = event.target.files?.[0]
+                event.target.value = ''
+                if (file) upload({ file, dir })
+              }} />
             </div>
-            {uploadProgress && (
-              <Progress
-                className="mt-2 h-1.5 bg-muted"
-                value={uploadPercent(uploadProgress)}
-                aria-label={t('plugins.uploadProgress', {
-                  name: uploadProgress.fileName,
-                  percent: uploadPercent(uploadProgress),
-                })}
-              />
+            {progress && (
+              <div className="space-y-1 text-xs [overflow-wrap:anywhere]">
+                <span role="status">{progressText}</span>
+                <Progress className="h-1.5" value={uploadPercent(progress)} aria-label={progressText ?? undefined} />
+              </div>
             )}
-          </div>
-        </Panel>
-
-        {/* 市场：入口尚未接通（按钮 disabled），单独一张窄卡说明缘由，不再占页头一格。 */}
-        <Panel className="flex-none" bodyClassName="flex flex-col items-start gap-2 p-3" icon={<Store className="size-3.5" />} title={t('plugins.market')}>
-          <EmptyState
-            className="w-full px-2 py-3"
-            icon={<Store />}
-            title={t('plugins.marketEmpty', { defaultValue: '插件市场暂不可用' })}
-            description={t('plugins.marketSoon')}
-            action={
-              <Button size="sm" variant="outline" disabled title={t('plugins.marketSoon')}>
-                <Store className="mr-1 size-3.5" aria-hidden="true" />
-                {t('plugins.market')}
-              </Button>
-            }
-          />
-        </Panel>
-      </div>
-
-      <DangerConfirm
-        open={!!deleteTarget}
-        title={t('plugins.deleteTitle')}
-        description={t('plugins.deleteConfirm', { name: deleteTarget?.name ?? '' })}
-        confirmLabel={t('plugins.delete')}
-        confirmText={deleteTarget?.name ?? ''}
-        scope="group"
-        onConfirm={confirmDelete}
-        onCancel={() => setDeleteTarget(null)}
-      />
-      <DangerConfirm
-        open={!!overwriteTarget}
-        title={t('plugins.overwriteTitle')}
-        description={t('plugins.overwriteConfirm', { name: overwriteTarget?.file.name ?? '' })}
-        confirmLabel={t('plugins.overwrite')}
-        onConfirm={confirmOverwrite}
-        onCancel={() => setOverwriteTarget(null)}
-      />
-      {batchDeployOpen && (
-        <PluginBatchDeployDialog
-          defaultTargetId={instanceId}
-          onOpenChange={setBatchDeployOpen}
-          assets={assets}
-          isAssetsLoading={isAssetsLoading}
-          instances={instances}
-          isInstancesLoading={isInstancesLoading}
-          isDeploying={isDeploying}
-          onBatchDeploy={onBatchDeploy}
-          deployResult={deployResult}
-          onInstanceQueryChange={onInstanceQueryChange}
+            <p className="text-xs text-muted-foreground">{t('plugins.uploadOverwriteHint')}</p>
+          </ScrollableDialogBody>
+          <DialogFooter>
+            <Button variant="outline" onClick={onClose} disabled={busy}>{t('common.cancel')}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      {overwriteTarget && (
+        <DangerConfirm
+          open
+          title={t('plugins.overwriteTitle')}
+          description={t('plugins.overwriteConfirm', { name: `${overwriteTarget.dir}/${overwriteTarget.file.name}` })}
+          confirmLabel={t('plugins.overwrite')}
+          onConfirm={() => {
+            setOverwriteTarget(null)
+            upload(overwriteTarget, true)
+          }}
+          onCancel={() => setOverwriteTarget(null)}
         />
       )}
-    </div>
+    </>
   )
 }
 
@@ -589,6 +572,8 @@ function PluginBatchDeployDialog({
     skipped?: number
     requestedInstances?: number
     requestedAssets?: number
+    results?: Array<{ id: number | string; name: string; skipped?: boolean; reason?: string; error?: string }>
+    items?: Array<{ instanceId: number; assetId: number; ok: boolean; error?: string }>
   } | null
   /** 实例搜索词变化通知（应用侧据此外发查询）。 */
   onInstanceQueryChange?: (query: string) => void
@@ -605,6 +590,8 @@ function PluginBatchDeployDialog({
   // 资产与实例候选由 props 注入：本视图不触达 api。
   const pluginAssets = assets
   const result = deployResult
+  const instanceNames = new Map(instances.map((instance) => [instance.id, instance.name]))
+  const assetNames = new Map(pluginAssets.map((asset) => [asset.id, asset.filename || asset.name]))
   const canSubmit = selectedAssets.size > 0 && selectedInstances.size > 0 && !isDeploying
 
   const toggleAsset = (id: number) => {
@@ -729,7 +716,7 @@ function PluginBatchDeployDialog({
           </section>
 
           {result && (
-            <div className="rounded-md border bg-muted/30 p-3 text-xs">
+            <div className="rounded-md border bg-muted/30 p-3 text-xs" data-testid="plugin-batch-result">
               <div className="font-semibold">
                 {t('plugins.batchResult', {
                   succeeded: result.succeeded,
@@ -743,6 +730,26 @@ function PluginBatchDeployDialog({
                   assets: result.requestedAssets,
                 })}
               </div>
+              {((result.results?.length ?? 0) > 0 || (result.items?.length ?? 0) > 0) && (
+                <ul className="mt-2 space-y-1 border-t pt-2 [overflow-wrap:anywhere]" aria-label={t('plugins.batchFailureDetails', '失败明细')}>
+                  {result.results?.map((item) => (
+                    <li key={`instance-${item.id}`}>
+                      <span className="font-medium">{item.name}</span>
+                      {item.skipped ? ` · ${item.reason || t('plugins.batchSkipped', '已跳过')}` : item.error ? ` · ${item.error}` : ` · ${t('plugins.batchDeploy.ok')}`}
+                    </li>
+                  ))}
+                  {result.items?.filter((item) => !item.ok || item.error).map((item) => (
+                    <li key={`item-${item.instanceId}-${item.assetId}`}>
+                      <span className="font-medium">
+                        {instanceNames.get(item.instanceId) || t('plugins.batchInstanceFallback', { defaultValue: '实例 #{{id}}', id: item.instanceId })}
+                        {' / '}
+                        {assetNames.get(item.assetId) || t('plugins.batchAssetFallback', { defaultValue: '插件制品 #{{id}}', id: item.assetId })}
+                      </span>
+                      {item.error ? ` · ${item.error}` : ` · ${t('plugins.batchDeployFailed')}`}
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
           )}
           </ScrollableDialogBody>

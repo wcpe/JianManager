@@ -1470,7 +1470,7 @@ func (s *InstanceService) memoryGate(instance *model.Instance) error {
 	}
 	availMB := node.MemoryMB - node.MemoryUsedMB
 	required := memguard.EstimateStartMB(instance.StartCommand, instance.MemLimitMB)
-	reserve := memguard.DefaultReserveMB(node.MemoryMB)
+	reserve := memguard.ReserveMB(node.MemoryMB)
 	if err := memguard.Check(availMB, required, reserve); err != nil {
 		return fmt.Errorf("节点 %s %w", node.Name, err)
 	}

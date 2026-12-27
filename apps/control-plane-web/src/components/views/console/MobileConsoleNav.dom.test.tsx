@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, within, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import i18n from 'i18next'
 import { initReactI18next, I18nextProvider } from 'react-i18next'
@@ -13,7 +13,7 @@ import type { SidebarLinkArgs } from '@/components/views/console/sidebar-link'
  * 手机端底部导航 · 受控视图测。
  *
  * 补的是**展示契约**（阶段 6）：底部格子一格一个**工作区**（≤5 个）、
- * 点开后面板展示该工作区下的分组与子项、点击子项收起面板、工作区激活高亮。
+ * 点击格子回到工作区落地页，顶栏请求打开面板，点击子项收起面板、工作区激活高亮。
  * 权限裁剪与路由联动由应用侧接线层承担。
  */
 const testI18n = i18n.createInstance()
@@ -97,7 +97,7 @@ const workspaces: WorkspaceDef[] = [
 ]
 
 function renderNav(props: Partial<ComponentProps<typeof MobileConsoleNav>> = {}) {
-  const merged = { workspaces, pathname: '/', renderLink, ...props }
+  const merged = { workspaces, pathname: '/', renderLink, onWorkspaceChange: vi.fn(), ...props }
   const { container } = render(
     <I18nextProvider i18n={testI18n}>
       <MobileConsoleNav {...merged} />
@@ -107,48 +107,42 @@ function renderNav(props: Partial<ComponentProps<typeof MobileConsoleNav>> = {})
 }
 
 describe('MobileConsoleNav（移动端底部导航受控视图）', () => {
-  it('底部格子一格一个工作区，全部渲染为可展开按钮。', () => {
-    renderNav()
+  it('底部格子一格一个工作区，点击后切到对应工作区首页。', async () => {
+    const rendered = renderNav()
     const nav = screen.getByRole('navigation', { name: '移动导航' })
-    // 工作区没有 `to`，一律是展开面板的按钮（不再有「直跳链接」那种格子）。
     expect(within(nav).getByRole('button', { name: /总览/ })).toBeInTheDocument()
     expect(within(nav).getByRole('button', { name: /系统/ })).toBeInTheDocument()
     expect(within(nav).queryAllByRole('link')).toHaveLength(0)
+    await userEvent.setup().click(within(nav).getByRole('button', { name: /系统/ }))
+    expect(rendered.onWorkspaceChange).toHaveBeenCalledWith('platform')
+    expect(nav.querySelector('[data-slot="mobile-nav-panel"]')).toBeNull()
   })
 
-  it('点击工作区展开面板，aria-expanded 反映状态。', async () => {
-    const user = userEvent.setup()
-    renderNav()
-    const trigger = screen.getByRole('button', { name: /总览/ })
-    expect(trigger).toHaveAttribute('aria-expanded', 'false')
-
-    await user.click(trigger)
-    expect(screen.getByRole('button', { name: /总览/ })).toHaveAttribute('aria-expanded', 'true')
+  it('顶栏请求打开当前工作区面板。', async () => {
+    renderNav({ openRequest: 1 })
+    await waitFor(() => expect(screen.getByRole('dialog', { name: '总览' })).toBeInTheDocument())
     expect(screen.getByText('全部服务器')).toBeInTheDocument()
     expect(screen.getByText('节点')).toBeInTheDocument()
   })
 
   it('面板内子项点击后收起面板（走注入的 onClick）。', async () => {
     const user = userEvent.setup()
-    renderNav()
-    await user.click(screen.getByRole('button', { name: /总览/ }))
+    renderNav({ openRequest: 1 })
+    await screen.findByRole('dialog', { name: '总览' })
     await user.click(screen.getByRole('link', { name: /全部服务器/ }))
-    expect(screen.getByRole('button', { name: /总览/ })).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.getByRole('dialog', { name: '总览' })).toHaveAttribute('data-state', 'closed')
   })
 
   it('面板内分节渲染小标题与子链接。', async () => {
-    const user = userEvent.setup()
-    renderNav()
-    await user.click(screen.getByRole('button', { name: /系统/ }))
+    renderNav({ pathname: '/settings', openRequest: 1 })
+    await screen.findByRole('dialog', { name: '系统' })
     expect(screen.getByText('账户与审计')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /平台设置/ })).toHaveAttribute('href', '/settings')
   })
 
   it('分组自身是链接时（无 children）仍渲染为可点链接。', async () => {
-    const user = userEvent.setup()
-    renderNav()
-    // observability 工作区里那个分组只有 `to`，没有 children
-    await user.click(screen.getByRole('button', { name: /服务器运维/ }))
+    renderNav({ pathname: '/monitor', openRequest: 1 })
+    await screen.findByRole('dialog', { name: '服务器运维' })
     expect(screen.getByRole('link', { name: /监控/ })).toHaveAttribute('href', '/monitor')
   })
 
@@ -160,19 +154,17 @@ describe('MobileConsoleNav（移动端底部导航受控视图）', () => {
     expect(screen.getByRole('button', { name: /系统/ }).className).not.toContain('bg-accent text-primary')
   })
 
-  it('展开中的工作区同时带激活样式。', async () => {
-    const user = userEvent.setup()
-    renderNav()
-    await user.click(screen.getByRole('button', { name: /系统/ }))
+  it('当前工作区保持激活样式。', () => {
+    renderNav({ pathname: '/settings' })
     expect(screen.getByRole('button', { name: /系统/ }).className).toContain('bg-accent text-primary')
   })
 
   it('收起按钮关闭面板。', async () => {
     const user = userEvent.setup()
-    renderNav()
-    await user.click(screen.getByRole('button', { name: /总览/ }))
+    renderNav({ openRequest: 1 })
+    await screen.findByRole('dialog', { name: '总览' })
     await user.click(screen.getByRole('button', { name: '收起移动导航' }))
-    expect(screen.getByRole('button', { name: /总览/ })).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.getByRole('dialog', { name: '总览' })).toHaveAttribute('data-state', 'closed')
   })
 
   it('工作区超过 5 个时只取前 5 个格子。', () => {

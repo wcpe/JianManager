@@ -61,6 +61,10 @@ export interface InstancePlayersSegmentProps {
   online?: OnlinePlayersResult
   /** 在线列表加载中。 */
   onlineLoading?: boolean
+  /** 在线聚合查询失败。 */
+  onlineError?: boolean
+  /** 重试在线聚合查询。 */
+  onRetryOnline: () => void
   /** 封禁记录（全量，不按实例过滤）。 */
   bans: BanRecord[]
   /** 封禁列表加载中。 */
@@ -110,6 +114,13 @@ function summaryLabel(t: ReturnType<typeof useTranslation>['t'], key: string, fa
   return t(key, { defaultValue: fallback })
 }
 
+function whitelistStatusLabel(t: ReturnType<typeof useTranslation>['t'], error?: string): string {
+  if (/unsupported|folia|不支持/i.test(error ?? '')) {
+    return summaryLabel(t, 'players.whitelistFoliaUnsupported', 'Folia 实例暂不提供白名单能力，探针连接正常')
+  }
+  return error || summaryLabel(t, 'players.whitelistUnavailable', '白名单暂不可用')
+}
+
 /** 顶部治理摘要：把三类数据的当前规模与可用性放在同一视觉入口。 */
 function GovernanceSummary({
   online,
@@ -123,7 +134,8 @@ function GovernanceSummary({
   const onlineCount = online?.players.length ?? 0
   const whitelistCount = whitelist?.players.length ?? 0
   const activeBanCount = bans.filter((ban) => ban.active).length
-  const isDegraded = online?.backends.some((backend) => !backend.available) || whitelist?.available === false
+  const whitelistCapabilityUnavailable = whitelist?.available === false && /unsupported|folia|不支持/i.test(whitelist.error ?? '')
+  const isDegraded = online?.backends.some((backend) => !backend.available) || (whitelist?.available === false && !whitelistCapabilityUnavailable)
   const dataStatus = onlineLoading || bansLoading || whitelistLoading
     ? summaryLabel(t, 'players.governanceLoading', '加载中')
     : isDegraded
@@ -185,7 +197,7 @@ function PlayerRowList({ label, children }: { label: string; children: ReactNode
  */
 function PlayerRow({ name, actions }: { name: string; actions: ReactNode }) {
   return (
-    <li className="flex items-center gap-2.5 border-b px-2.5 py-1.5 last:border-b-0 hover:bg-muted/60">
+    <li className="flex min-w-0 flex-wrap items-center gap-2.5 border-b px-2.5 py-1.5 last:border-b-0 hover:bg-muted/60 sm:flex-nowrap">
       {/* 头像统一取主色而不按名字哈希配色：status-* 那套色带语义（红=危险），
           拿来给玩家头像上色会读成「这人有问题」。 */}
       <span
@@ -195,7 +207,7 @@ function PlayerRow({ name, actions }: { name: string; actions: ReactNode }) {
         {name.slice(0, 1).toUpperCase()}
       </span>
       <span className="min-w-0 flex-1 truncate text-body font-medium">{name}</span>
-      <div className="flex shrink-0 items-center gap-1.5">{actions}</div>
+      <div className="flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1.5">{actions}</div>
     </li>
   )
 }
@@ -205,6 +217,8 @@ function OnlinePlayersPanel({
   instanceId,
   online,
   onlineLoading = false,
+  onlineError = false,
+  onRetryOnline,
   onKick,
   onBan,
   notify,
@@ -257,6 +271,11 @@ function OnlinePlayersPanel({
       )}
       {onlineLoading ? (
         <RowsSkeleton />
+      ) : onlineError ? (
+        <div className="flex items-center gap-3 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-3 text-sm">
+          <p role="alert" className="min-w-0 flex-1 text-destructive">{summaryLabel(t, 'players.onlineLoadFailed', '在线玩家加载失败')}</p>
+          <Button type="button" variant="outline" size="sm" onClick={onRetryOnline}>{t('common.refresh')}</Button>
+        </div>
       ) : players.length === 0 ? (
         <EmptyState
           icon={<Users />}
@@ -266,6 +285,11 @@ function OnlinePlayersPanel({
           description={degraded
             ? summaryLabel(t, 'players.onlineUnavailableHint', '请检查该实例的探针连接后重试')
             : undefined}
+          action={degraded ? (
+            <Button type="button" variant="outline" size="sm" onClick={onRetryOnline}>
+              {t('common.refresh')}
+            </Button>
+          ) : undefined}
         />
       ) : (
         <PlayerRowList label={t('players.tab_online')}>
@@ -580,7 +604,7 @@ function WhitelistPanel({
           </Button>
         </div>
       ) : whitelist && !whitelist.available ? (
-        <p className="text-sm text-status-warning">{t('players.whitelistUnavailable')}</p>
+        <p className="text-sm text-status-warning">{whitelistStatusLabel(t, whitelist.error)}</p>
       ) : !whitelist || whitelist.players.length === 0 ? (
         <EmptyState
           icon={<ListChecks />}

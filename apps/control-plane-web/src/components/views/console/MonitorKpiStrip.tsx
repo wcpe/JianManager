@@ -19,6 +19,8 @@ export interface MonitorKpiStripProps {
   metrics?: InstanceMetricsData
   /** 探针全量状态快照（线程数回退与健康态来源）。 */
   serverState?: ServerStateResponse
+  /** 实时指标中的探针可用位，作为旧全量快照不可用时的健康证据。 */
+  probeAvailable?: boolean
   serverPort?: number
   queryPort?: number
   probePort?: number
@@ -67,10 +69,10 @@ function formatUptime(sec: number | null): string {
 }
 
 /** 健康四态：与端口健康面板同口径（未知 / 不可达 / 可达 / 超时）。 */
-function resolveHealthState(status?: string, serverState?: ServerStateResponse): HealthState {
+function resolveHealthState(status?: string, serverState?: ServerStateResponse, probeAvailable?: boolean): HealthState {
   if (status == null) return 'unknown'
   if (status !== 'RUNNING') return 'unreachable'
-  if (serverState?.available) return 'reachable'
+  if (probeAvailable || serverState?.available) return 'reachable'
   if (serverState?.connected) return 'timeout'
   return 'unknown'
 }
@@ -185,6 +187,7 @@ export default function MonitorKpiStrip({
   status,
   metrics,
   serverState,
+  probeAvailable,
   serverPort,
   queryPort,
   probePort,
@@ -213,7 +216,7 @@ export default function MonitorKpiStrip({
     ?? positiveNumber(serverState?.state?.jvm?.threadCount)
   const peakThreads = positiveNumber(serverState?.state?.jvm?.peakThreadCount)
   const uptime = formatUptime(finiteNumber(metrics?.uptimeSeconds))
-  const health = resolveHealthState(status, serverState)
+  const health = resolveHealthState(status, serverState, probeAvailable)
   const cores = positiveNumber(cpuCores) ?? positiveNumber(serverState?.state?.jvm?.availableProcessors)
   const startedNote = startedAt && Date.parse(startedAt) > 0
     ? t('serverConsole.monitorKpiUptimeNote', { time: new Date(startedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) })

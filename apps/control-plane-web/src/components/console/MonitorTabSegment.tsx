@@ -4,6 +4,8 @@ import { useTranslation } from 'react-i18next'
 import type { MetricSeriesResponse } from '@/api/metrics'
 import { useMonitorData } from './useMonitorData'
 import type { InstanceMetricsData } from '@/lib/instances/instance-metrics'
+import { ProcessPanel } from '@/components/views/instances/ProcessPanel'
+import { HealthPanel } from '@/components/views/instances/HealthPanel'
 import type { MonitorSectionKey } from '@/lib/instances/instance-monitor-sections'
 import MonitorWorkspaceView from '@/components/views/console/MonitorWorkspaceView'
 import MonitorKpiStrip from './MonitorKpiStrip'
@@ -18,6 +20,12 @@ function sourceLabelKey(metrics: InstanceMetricsData | undefined): string {
   if (metrics.slpAvailable) return 'serverConsole.monitorContextSourceSlp'
   if (metrics.queryAvailable) return 'serverConsole.monitorContextSourceQuery'
   return 'serverConsole.monitorContextSourceUnavailable'
+}
+
+/** 节点指标中的负数是缺测哨兵，进程分区必须转成不可用而非展示伪值。 */
+function knownMetric(value: number | undefined, positive = false): number | undefined {
+  if (value == null || !Number.isFinite(value) || value < 0 || (positive && value === 0)) return undefined
+  return value
 }
 
 /**
@@ -44,6 +52,14 @@ export default function MonitorTabSegment({
   const { t } = useTranslation()
   const data = useMonitorData(instanceId, activeSection)
   const { instance, metrics, serverState, generation } = data
+  const isBackend = instance?.role === 'backend'
+  const processMetrics = useMemo(() => ({
+    cpuPercent: knownMetric(metrics?.cpuPercent),
+    memoryMb: knownMetric(metrics?.memoryMb),
+    heapMaxMb: knownMetric(metrics?.heapMaxMb),
+    threads: knownMetric(metrics?.threads, true),
+    uptimeSeconds: knownMetric(metrics?.uptimeSeconds, true),
+  }), [metrics])
 
   const badges = useMemo<Partial<Record<MonitorSectionKey, { text: string; tone?: 'green' | 'amber' | 'neutral' }>>>(
     () => ({
@@ -54,8 +70,12 @@ export default function MonitorTabSegment({
         ? { text: t('serverConsole.monitorBadgeSnapshot'), tone: 'neutral' }
         : undefined,
       diagnostics: { text: t('serverConsole.monitorBadgeOnDemand'), tone: 'amber' },
+      process: { text: t('serverConsole.monitorBadgeNode'), tone: 'neutral' },
+      health: instance?.status === 'RUNNING'
+        ? { text: t('serverConsole.monitorBadgeRuntime'), tone: 'green' }
+        : { text: t('serverConsole.monitorBadgeUnavailable'), tone: 'neutral' },
     }),
-    [metrics?.probeAvailable, serverState?.available, t],
+    [instance?.status, metrics?.probeAvailable, serverState?.available, t],
   )
 
   const context = (
@@ -95,6 +115,19 @@ export default function MonitorTabSegment({
         renderSection={(section) => {
           if (section === 'metrics') return <MetricsTabContent data={data} embedded />
           if (section === 'server') return <ServerStateSegment instanceId={instanceId} />
+          if (section === 'process') return <ProcessPanel metrics={processMetrics} embedded />
+          if (section === 'health') {
+            return (
+              <HealthPanel
+                status={instance?.status}
+                serverPort={instance?.serverPort}
+                queryPort={instance?.queryPort}
+                probePort={instance?.probePort}
+                serverState={isBackend ? serverState : undefined}
+                probeAvailable={metrics?.probeAvailable}
+              />
+            )
+          }
           return <ProbeDiagnostics key={`${generation}:${instance?.status}`} instanceId={instanceId} />
         }}
       />

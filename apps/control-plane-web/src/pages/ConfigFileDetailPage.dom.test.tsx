@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { Routes, Route } from 'react-router'
@@ -172,6 +172,47 @@ describe('ConfigFileDetailPage（层版本与有效值预览）', () => {
     await waitFor(() => expect(editor.value).toContain('server-port=25566'))
     expect(screen.getByTestId('config-layer-history')).toBeInTheDocument()
     expect(screen.getByText('调整端口')).toBeInTheDocument()
+  })
+
+  it('切换层前拦截未保存草稿，确认后才切换并丢弃草稿', async () => {
+    useHandlers([
+      layer('group', 2, '生存', 3),
+      layer('group', 3, '大厅', 1),
+    ])
+    const { user } = renderPage()
+
+    await user.click(await screen.findByTestId('config-layer-item-group-2'))
+    const editor = (await screen.findByTestId('config-layer-editor')) as HTMLTextAreaElement
+    fireEvent.change(editor, { target: { value: 'server-port=29999\\n' } })
+
+    await user.click(screen.getByTestId('config-layer-item-group-3'))
+    const guard = await screen.findByRole('dialog', { name: '放弃未保存的修改？' })
+    expect(within(guard).getByText('当前层有未保存的修改，切换后将丢失。')).toBeInTheDocument()
+    expect((screen.getByTestId('config-layer-editor') as HTMLTextAreaElement).value).toContain('29999')
+
+    await user.click(within(guard).getByRole('button', { name: '取消' }))
+    expect(screen.getByTestId('config-layer-item-group-2')).toHaveAttribute('aria-current', 'true')
+
+    await user.click(screen.getByTestId('config-layer-item-group-3'))
+    await user.click(within(await screen.findByRole('dialog', { name: '放弃未保存的修改？' })).getByRole('button', { name: '放弃修改' }))
+    await waitFor(() => expect(screen.getByTestId('config-layer-item-group-3')).toHaveAttribute('aria-current', 'true'))
+  })
+
+  it('YAML 层使用共享编辑器并展示语法校验状态', async () => {
+    useHandlers([{ ...layer('group', 2, '生存', 3), }])
+    server.use(
+      http.get(API('/config-files/7'), () => HttpResponse.json({ ...FILE, format: 'yaml' })),
+      http.get(API('/config-files/7/layers/:scopeType/:scopeId/history'), () =>
+        HttpResponse.json({
+          versions: [{ id: 1, versionNo: 3, contentHash: 'c'.repeat(64), content: 'server-port: 25566\\n', remark: '调整端口', createdBy: 1, createdAt: 1759300000 }],
+        }),
+      ),
+    )
+    const { user } = renderPage()
+
+    await user.click(await screen.findByTestId('config-layer-item-group-2'))
+    expect(await screen.findByTestId('managed-yaml-editor')).toBeInTheDocument()
+    expect(screen.getByTestId('managed-yaml-status-ok')).toBeInTheDocument()
   })
 
   // ---- 约束 1：预览是规范化结果 ----

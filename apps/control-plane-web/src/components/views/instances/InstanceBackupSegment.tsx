@@ -102,7 +102,11 @@ export default function InstanceBackupSegment(props: InstanceBackupSegmentProps)
       {/* 左栏 62%：备份记录横向要 7 列、纵向要行数，是本页的主列表。 */}
       <div className="flex flex-none flex-col gap-2 xl:min-h-0 xl:flex-[1.6]">
         <BackupsPanel {...props} />
-        {props.worldBackupLink && <div>{props.worldBackupLink}</div>}
+        {props.worldBackupLink && (
+          <div className="rounded-lg border border-border/70 bg-card p-2 shadow-xs [&>a]:w-full sm:[&>a]:w-auto">
+            {props.worldBackupLink}
+          </div>
+        )}
       </div>
 
       {/* 右栏 38%：定时任务。xl 以下退成整页纵向堆叠，权重只在 xl 生效——
@@ -387,6 +391,19 @@ function BackupsPanel({
       title={t('backups.title')}
       actions={createActions}
     >
+      <div className="grid shrink-0 grid-cols-2 gap-2 border-b px-3 py-2 sm:grid-cols-4" aria-label={t('backups.summary', '备份概览')}>
+        {[
+          [t('backups.summaryCount', '备份份数'), String(list.length)],
+          [t('backups.summaryTotalSize', '占用空间'), formatSizeMb(list.reduce((sum, b) => sum + (Number.isFinite(b.fileSizeMb) ? b.fileSizeMb : 0), 0))],
+          [t('backups.summaryCompleted', '已完成'), String(list.filter((b) => b.status === BACKUP_COMPLETED).length)],
+          [t('backups.summaryIncremental', '增量备份'), String(list.filter((b) => b.mode === BACKUP_MODE_INCREMENTAL).length)],
+        ].map(([label, value]) => (
+          <div key={label} className="rounded-lg bg-muted/40 px-2.5 py-1.5">
+            <div className="text-[10px] text-muted-foreground">{label}</div>
+            <strong className="text-sm leading-tight">{value}</strong>
+          </div>
+        ))}
+      </div>
       {backupsActive && (
         <div className="flex-none px-3 pt-2">
           <span className="inline-flex items-center gap-1.5 text-xs text-status-info">
