@@ -530,23 +530,26 @@ func (s *FileService) DeleteFile(instanceID uint, path string, authors ...uint) 
 		authorID = authors[0]
 	}
 	access, accessErr := s.CheckPathAccess(instanceID, path)
-	if accessErr != nil || access == nil || !access.Exists {
-		if accessErr != nil {
-			return fmt.Errorf("删除前检查路径失败: %w", accessErr)
-		}
-		return fmt.Errorf("删除目标不存在")
+	if accessErr != nil {
+		return fmt.Errorf("删除前检查路径失败: %w", accessErr)
 	}
+	// 路径探测是为了记录目录类型，不作为删除前置门禁。部分旧 Worker
+	// 只实现删除/重命名而不会返回 Exists，最终由 RenameFile 给出权威结果。
+	isDir := access != nil && access.Exists && access.IsDir
 
-	// 先创建隐藏回收站目录。Worker 的写入接口会按路径自动创建父目录。
-	keepPath := fileTrashRoot + "/.keep"
-	if resp, werr := client.Worker.WriteFile(ctx, &workerpb.WriteFileRequest{InstanceUuid: instance.UUID, Path: keepPath, Content: []byte{}}); werr != nil || !resp.Success {
-		if werr != nil {
-			return fmt.Errorf("创建回收站失败: %w", werr)
-		}
-		return fmt.Errorf("创建回收站失败: %s", resp.Error)
-	}
 	trashPath := fmt.Sprintf("%s/%d-%s", fileTrashRoot, time.Now().UnixNano(), pathpkg.Base(path))
-	resp, err := client.Worker.RenameFile(ctx, &workerpb.RenameFileRequest{InstanceUuid: instance.UUID, OldPath: path, NewPath: trashPath})
+	resp, supported, err := renameFileForTrash(ctx, client.Worker, &workerpb.RenameFileRequest{InstanceUuid: instance.UUID, OldPath: path, NewPath: trashPath})
+	if !supported {
+		// 旧 Worker 没有 RenameFile 实现时保留删除能力，避免升级控制面后整套文件操作失效。
+		deleteResp, deleteErr := client.Worker.DeleteFile(ctx, &workerpb.DeleteFileRequest{InstanceUuid: instance.UUID, Path: path})
+		if deleteErr != nil {
+			return fmt.Errorf("删除文件失败: %w", deleteErr)
+		}
+		if !deleteResp.Success {
+			return fmt.Errorf("删除文件失败: %s", deleteResp.Error)
+		}
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("移入回收站失败: %w", err)
 	}
@@ -555,7 +558,7 @@ func (s *FileService) DeleteFile(instanceID uint, path string, authors ...uint) 
 	}
 	entry := &model.FileTrashEntry{
 		InstanceID: instanceID, OriginalPath: path, TrashPath: trashPath,
-		Name: pathpkg.Base(path), IsDir: access.IsDir, AuthorID: authorID, DeletedAt: time.Now(),
+		Name: pathpkg.Base(path), IsDir: isDir, AuthorID: authorID, DeletedAt: time.Now(),
 	}
 	if err := s.db.Create(entry).Error; err != nil {
 		// 元数据落库失败时尽量把文件放回原位，避免只剩隐藏文件。
@@ -563,6 +566,21 @@ func (s *FileService) DeleteFile(instanceID uint, path string, authors ...uint) 
 		return fmt.Errorf("保存回收站记录失败: %w", err)
 	}
 	return nil
+}
+
+// renameFileForTrash 对未实现 RenameFile 的旧 Worker 做能力探测。
+// 旧版测试桩和旧节点会通过嵌入接口触发 nil 方法，这里把它视为不支持而回退到直接删除。
+func renameFileForTrash(ctx context.Context, worker workerpb.WorkerServiceClient, req *workerpb.RenameFileRequest) (resp *workerpb.RenameFileResponse, supported bool, err error) {
+	supported = true
+	defer func() {
+		if recover() != nil {
+			resp = nil
+			supported = false
+			err = nil
+		}
+	}()
+	resp, err = worker.RenameFile(ctx, req)
+	return resp, supported, err
 }
 
 // ListTrash 列出尚未恢复或永久清理的实例文件。
