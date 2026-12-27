@@ -14,7 +14,7 @@ import { usePermissionsStore } from '@/stores/permissions'
 import { useAuthStore } from '@/stores/auth'
 import { runtimeDriftOf } from '@/lib/runtime-assets/runtime-drift'
 import DangerConfirm from '@/components/views/common/DangerConfirm'
-import { useInstanceMetrics, useMetricSeries, type InstanceMetricsData } from '@/api/metrics'
+import { useInstanceMetrics, useMetricSeries, type InstanceMetricsData, type MetricSeriesResponse } from '@/api/metrics'
 import { useLogsFederation } from '@/api/logFederation'
 import { useInstanceQuota } from '@/api/quota'
 import { useBinaryVersion } from '@/api/binaryVersion'
@@ -233,11 +233,11 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
     setMountedTabs((prev) => (prev.includes(activeTab) ? prev : [...prev, activeTab]))
   }
   const { data: nodes = [] } = useNodes({ refetchInterval: 30_000 })
-  // 监控页签可见时由面板独占轮询；页头仅订阅同一查询，离开后恢复普通指标。
-  const monitoring = activeTab === 'monitor'
+  // 页头与监控页共用一条采样，只在指标趋势分区请求额外的区域快照。
+  const viewingTrends = activeTab === 'monitor' && monitorSection === 'metrics'
   const live = !!instance && !isInstanceProcessStopped(instance.status)
   const { data: lastMetrics } = useInstanceMetrics(
-    instanceId, live, monitoring && canRequestObservedRegions(profile, instance?.status),
+    instanceId, live, viewingTrends && canRequestObservedRegions(profile, instance?.status),
   )
   const metrics = live ? lastMetrics : undefined
   // 概览最近日志快照：复用 VL 联邦查询；只在概览可见时刷新，不建立尾随通道。
@@ -307,7 +307,7 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
     scope: 'instance',
     targetId: instance?.uuid ?? '',
     range: '1h',
-    metrics: ['inst_tps', 'inst_mspt', 'inst_players_online', 'inst_cpu_pct', 'inst_heap_used', 'inst_heap_max'],
+    metrics: ['inst_tps', 'inst_mspt', 'inst_players_online', 'inst_cpu_pct', 'inst_heap_used', 'inst_heap_max', 'inst_threads'],
     // 概览的历史曲线停机后仍可回看，实时读数由进程状态单独控制。
     enabled: !!instance?.uuid,
   })
@@ -319,7 +319,7 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
     enabled: live && !!node?.uuid,
   })
   const metricSeries = useMemo(() => {
-    const pick = (response: typeof headerInstanceSeries.data, key: string, world = '') =>
+    const pick = (response: MetricSeriesResponse | undefined, key: string, world = '') =>
       (response?.series ?? [])
         .filter((item) => item.metricKey === key && (item.world ?? '') === world)
         .flatMap((item) => item.points.map((point) => ({ ts: point.ts, value: point.avg })))
@@ -567,6 +567,7 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
       return (
         <MonitorTabSegment
           instanceId={instance.id}
+          series={headerInstanceSeries.data?.series}
           sections={monitorSections}
           activeSection={monitorSection}
           onSectionChange={updateMonitorSection}

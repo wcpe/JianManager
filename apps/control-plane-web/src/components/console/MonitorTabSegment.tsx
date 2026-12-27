@@ -1,15 +1,13 @@
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { useInstance } from '@/api/instances'
-import { isInstanceProcessStopped } from '@/lib/metrics/metrics-source'
-import { useInstanceMetrics } from '@/api/metrics'
-import { useServerState } from '@/api/serverState'
+import type { MetricSeriesResponse } from '@/api/metrics'
+import { useMonitorData } from './useMonitorData'
 import type { InstanceMetricsData } from '@/lib/instances/instance-metrics'
 import type { MonitorSectionKey } from '@/lib/instances/instance-monitor-sections'
 import MonitorWorkspaceView from '@/components/views/console/MonitorWorkspaceView'
 import MonitorKpiStrip from './MonitorKpiStrip'
-import MetricsTabSegment from './MetricsTabSegment'
+import { MetricsTabContent } from './MetricsTabSegment'
 import ServerStateSegment from './ServerStateSegment'
 import ProbeDiagnostics from './ProbeDiagnostics'
 
@@ -30,6 +28,7 @@ function sourceLabelKey(metrics: InstanceMetricsData | undefined): string {
  */
 export interface MonitorTabSegmentProps {
   instanceId: number
+  series?: MetricSeriesResponse['series']
   sections: MonitorSectionKey[]
   activeSection: MonitorSectionKey
   onSectionChange: (section: MonitorSectionKey) => void
@@ -37,18 +36,14 @@ export interface MonitorTabSegmentProps {
 
 export default function MonitorTabSegment({
   instanceId,
+  series,
   sections,
   activeSection,
   onSectionChange,
 }: MonitorTabSegmentProps) {
   const { t } = useTranslation()
-  const { data: instance } = useInstance(instanceId)
-  const live = !!instance && !isInstanceProcessStopped(instance.status)
-  // 禁用查询后缓存里仍可能保留上次进程的采样，徽标和摘要均按当前进程状态取值。
-  const { data: lastMetrics } = useInstanceMetrics(instanceId, live)
-  const { data: lastState } = useServerState(instanceId, live)
-  const metrics = live ? lastMetrics : undefined
-  const serverState = live ? lastState : undefined
+  const data = useMonitorData(instanceId, activeSection)
+  const { instance, metrics, serverState } = data
 
   const badges = useMemo<Partial<Record<MonitorSectionKey, { text: string; tone?: 'green' | 'amber' | 'neutral' }>>>(
     () => ({
@@ -90,7 +85,7 @@ export default function MonitorTabSegment({
 
   return (
     <div data-testid="monitor-tab-segment" className="min-w-0 space-y-3">
-      <MonitorKpiStrip instance={instance} metrics={metrics} serverState={serverState} />
+      <MonitorKpiStrip instance={instance} metrics={metrics} serverState={serverState} series={series} />
       <MonitorWorkspaceView
         sections={sections}
         activeSection={activeSection}
@@ -98,7 +93,7 @@ export default function MonitorTabSegment({
         context={sections.length > 0 ? context : undefined}
         badges={badges}
         renderSection={(section) => {
-          if (section === 'metrics') return <MetricsTabSegment instanceId={instanceId} embedded />
+          if (section === 'metrics') return <MetricsTabContent data={data} embedded />
           if (section === 'server') return <ServerStateSegment instanceId={instanceId} />
           return <ProbeDiagnostics instanceId={instanceId} />
         }}

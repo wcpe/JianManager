@@ -1,7 +1,6 @@
 import { useMemo } from 'react'
 import type { InstanceInfo } from '@/api/instances'
-import { useMetricSeries } from '@/api/metrics'
-import { isInstanceProcessStopped } from '@/lib/metrics/metrics-source'
+import type { MetricSeriesResponse } from '@/api/metrics'
 import MonitorKpiStripView, { type KpiSparkPoints, type MonitorKpiStripProps } from '@/components/views/console/MonitorKpiStrip'
 
 /** 从历史序列里取某指标的非空均值点位（世界维度为空）。 */
@@ -11,23 +10,18 @@ function pickPoints(series: { metricKey: string; world?: string; points: { avg?:
   return found.points.map((p) => (p.avg != null && Number.isFinite(p.avg) ? p.avg : null))
 }
 
-type Props = Pick<MonitorKpiStripProps, 'metrics' | 'serverState'> & { instance?: InstanceInfo }
+type Props = Pick<MonitorKpiStripProps, 'metrics' | 'serverState'> & {
+  instance?: InstanceInfo
+  series?: MetricSeriesResponse['series']
+}
 
-/** 复用监控页的实时采样和按需快照，仅在展示实时卡片时读取迷你曲线。 */
-export default function MonitorKpiStrip({ instance: inst, metrics, serverState }: Props) {
-  const { data: seriesData } = useMetricSeries({
-    scope: 'instance',
-    targetId: inst?.uuid ?? '',
-    range: '1h',
-    metrics: ['inst_cpu_pct', 'inst_heap_used', 'inst_threads'],
-    enabled: !!inst?.uuid && !isInstanceProcessStopped(inst.status),
-  })
-
+/** 迷你曲线直接复用页头一小时序列，避免两个不同的字段集各自轮询。 */
+export default function MonitorKpiStrip({ instance: inst, metrics, serverState, series }: Props) {
   const sparks = useMemo(() => ({
-    cpu: pickPoints(seriesData?.series, 'inst_cpu_pct'),
-    memory: pickPoints(seriesData?.series, 'inst_heap_used'),
-    threads: pickPoints(seriesData?.series, 'inst_threads'),
-  }), [seriesData])
+    cpu: pickPoints(series, 'inst_cpu_pct'),
+    memory: pickPoints(series, 'inst_heap_used'),
+    threads: pickPoints(series, 'inst_threads'),
+  }), [series])
 
   return (
     <MonitorKpiStripView

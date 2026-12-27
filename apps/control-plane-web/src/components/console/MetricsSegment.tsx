@@ -25,8 +25,8 @@ export default function MetricsSegment({ instanceUuid, instanceId, metrics, obse
   const { data, isLoading } = useMetricSeries({ scope: 'instance', targetId: instanceUuid, range })
   const { data: inst } = useInstance(instanceId)
   const running = inst?.status === 'RUNNING'
-  const { data: standaloneMetrics } = useInstanceMetrics(instanceId, running && !metrics)
-  const directMetrics = running ? metrics ?? standaloneMetrics : undefined
+  const { data: standaloneMetrics } = useInstanceMetrics(instanceId, !embedded && running && !metrics)
+  const directMetrics = running ? metrics ?? (embedded ? undefined : standaloneMetrics) : undefined
 
   // ServerProbe 安装/更新已统一归设置页；监控页只保留曲线、实时指标和归因信息。
   const update = useUpdateProbe(instanceId)
