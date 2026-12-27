@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"gorm.io/gorm"
@@ -320,7 +322,10 @@ func TestApprovalConfirmDispatchesOnlyAfterDecision(t *testing.T) {
 				require.Len(t, trash, 1)
 				require.Equal(t, uint(11), trash[0].InstanceID)
 				require.Equal(t, "data/test", trash[0].OriginalPath)
-				require.Regexp(t, `^\.jianmanager-trash/[0-9]+-test$`, trash[0].TrashPath)
+				trashName, ok := strings.CutPrefix(trash[0].TrashPath, ".jianmanager-trash/")
+				require.True(t, ok)
+				_, err = uuid.Parse(trashName)
+				require.NoError(t, err)
 				r.checkCalls(t, "write:room:.jianmanager-trash/.keep:0", "rename:room:data/test:"+trash[0].TrashPath)
 			} else {
 				r.checkCalls(t, tc.calls...)
