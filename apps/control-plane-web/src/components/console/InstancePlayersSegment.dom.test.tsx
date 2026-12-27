@@ -187,6 +187,23 @@ describe('InstancePlayersSegment（mock 假后端）', () => {
     })
   })
 
+  it('探针未提供白名单查询时不误报离线或零人，也不展示无法使用的表单', async () => {
+    loginMockAdmin()
+    server.use(http.get(API('/instances/1/whitelist'), () => HttpResponse.json({
+      instanceId: 1, available: false, players: [], error: 'UNSUPPORTED: 当前探针未提供白名单查询能力',
+    })))
+    renderWithProviders(<InstancePlayersSegment instanceId={1} />)
+    const whitelist = within(panelByTitle('白名单'))
+    expect(await whitelist.findByText('当前探针不支持查询白名单。')).toBeVisible()
+    expect(whitelist.getByText('白名单成员').parentElement).toHaveTextContent('白名单成员—')
+    expect(whitelist.queryByRole('textbox')).not.toBeInTheDocument()
+    expect(whitelist.queryByRole('button', { name: '添加' })).not.toBeInTheDocument()
+    const summary = within(screen.getByRole('region', { name: '玩家治理摘要' }))
+    expect(summary.getByText('白名单').parentElement).toHaveTextContent('白名单—')
+    expect(await summary.findByText('数据正常')).toBeVisible()
+    expect(screen.queryByText(/探针未连入|探针不可达/)).not.toBeInTheDocument()
+  })
+
   it('白名单渲染实例 1 种子成员并可添加（写联动）', async () => {
     const user = userEvent.setup()
     loginMockAdmin()

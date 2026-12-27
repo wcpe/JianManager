@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -45,10 +46,11 @@ const pluginExecTimeout = 8 * time.Second
 // BC 跨服感知通过聚合「群组内各后端探针的 list」并标注玩家所在子服实现；封禁记录入库留档
 // （model.BanRecord）。实时在线列表另由 PlayerEventService 的事件名册提供。
 type PlayerService struct {
-	db        *gorm.DB
-	pool      *cpgrpc.ClientPool
-	business  *BusinessService
-	instances *InstanceService
+	db                 *gorm.DB
+	pool               *cpgrpc.ClientPool
+	business           *BusinessService
+	instances          *InstanceService
+	rosterCapabilities sync.Map // 实例 UUID → *rosterCapabilityEntry
 }
 
 // NewPlayerService 创建玩家管理服务。
@@ -284,41 +286,20 @@ func (s *PlayerService) serverOpsPlayers(inst *model.Instance) ([]string, *Backe
 	if s.business == nil {
 		return nil, nil
 	}
+	if s.rosterCapabilitiesFor(inst).playersMissing {
+		return s.playersFromMetrics(inst, "探针未提供在线名单且实时指标不可用")
+	}
 	res, err := s.business.Dispatch(inst.ID, "serverops", "players", "{}")
 	if err != nil || res == nil {
 		return nil, nil
 	}
-	backend := &BackendStatus{InstanceID: inst.ID, InstanceName: inst.Name}
 	if !res.Available {
 		if !strings.Contains(strings.ToUpper(res.Error), "UNSUPPORTED") {
 			return nil, nil
 		}
-		backend.Error = res.Error
-		if s.instances == nil {
-			return nil, backend
-		}
-		metrics, err := s.instances.GetMetrics(inst.ID)
-		if err != nil || metrics == nil || !metrics.ProbeAvailable {
-			return nil, backend
-		}
-		// 指标中的姓名可能只是抽样，不能用样本数替代在线总数。只有显式报告的零才表示无人在线。
-		backend.Available = true
-		backend.Error = ""
-		if metrics.PlayersAvailable && metrics.OnlinePlayers >= 0 {
-			backend.OnlineCount = &metrics.OnlinePlayers
-		}
-		var names []string
-		if metrics.PlayerNamesAvailable {
-			names = metrics.PlayerNames
-		}
-		knownEmpty := backend.OnlineCount != nil && *backend.OnlineCount == 0 && len(names) == 0
-		backend.RosterIncomplete = !knownEmpty && (!metrics.PlayerNamesAvailable || metrics.PlayerNamesPartial ||
-			(backend.OnlineCount != nil && int(*backend.OnlineCount) != len(names)))
-		if backend.RosterIncomplete {
-			backend.Error = "探针在线，玩家名单不完整"
-		}
-		return names, backend
+		return s.playersFromMetrics(inst, res.Error)
 	}
+	backend := &BackendStatus{InstanceID: inst.ID, InstanceName: inst.Name}
 	players, err := parseServerOpsPlayers(res.Output)
 	if err != nil {
 		backend.Error = "业务回执无法解析"
@@ -328,11 +309,42 @@ func (s *PlayerService) serverOpsPlayers(inst *model.Instance) ([]string, *Backe
 	return players, backend
 }
 
+func (s *PlayerService) playersFromMetrics(inst *model.Instance, unavailable string) ([]string, *BackendStatus) {
+	backend := &BackendStatus{InstanceID: inst.ID, InstanceName: inst.Name, Error: unavailable}
+	if s.instances == nil {
+		return nil, backend
+	}
+	metrics, err := s.instances.GetMetrics(inst.ID)
+	if err != nil || metrics == nil || !metrics.ProbeAvailable {
+		return nil, backend
+	}
+	// 指标中的姓名可能只是抽样，不能用样本数替代在线总数。只有显式报告的零才表示无人在线。
+	backend.Available = true
+	backend.Error = ""
+	if metrics.PlayersAvailable && metrics.OnlinePlayers >= 0 {
+		backend.OnlineCount = &metrics.OnlinePlayers
+	}
+	var names []string
+	if metrics.PlayerNamesAvailable {
+		names = metrics.PlayerNames
+	}
+	knownEmpty := backend.OnlineCount != nil && *backend.OnlineCount == 0 && len(names) == 0
+	backend.RosterIncomplete = !knownEmpty && (!metrics.PlayerNamesAvailable || metrics.PlayerNamesPartial ||
+		(backend.OnlineCount != nil && int(*backend.OnlineCount) != len(names)))
+	if backend.RosterIncomplete {
+		backend.Error = "探针在线，玩家名单不完整"
+	}
+	return names, backend
+}
+
 // serverOpsWhitelist 读取当前探针提供的 serverops.whitelist。业务桥不可用时
 // 交给旧的 whitelist_list action 回退，兼容尚未升级的探针。
 func (s *PlayerService) serverOpsWhitelist(inst *model.Instance) ([]string, bool, string) {
 	if s.business == nil {
 		return nil, false, ""
+	}
+	if s.rosterCapabilitiesFor(inst).whitelistMissing {
+		return nil, false, "UNSUPPORTED: 当前探针未提供白名单查询能力"
 	}
 	res, err := s.business.Dispatch(inst.ID, "serverops", "whitelist", "{}")
 	if err != nil || res == nil {

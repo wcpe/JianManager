@@ -828,6 +828,8 @@ func main() {
 	// 这里独立于上面的托管钩子挂接，因为 connected/disconnected 对所有实例都发生，
 	// 不限于托管模式下的托管帧。
 	playerEventSvc.SetProbeBridgeStateHook(func(instanceUUID string, connected bool) {
+		// 断开即丢弃名单能力，重连时也不能复用旧探针的动作清单。
+		playerSvc.InvalidateRosterCapabilities(instanceUUID)
 		go func() {
 			defer func() {
 				if r := recover(); r != nil {

@@ -312,6 +312,7 @@
     "whitelistRemoved": "已将 {{player}} 移出白名单",
     "whitelistEmpty": "白名单为空",
     "whitelistUnavailable": "该子服探针未连入，无法读取白名单",
+    "whitelistUnsupported": "当前探针不支持查询白名单。",
     "tab_live": "实时事件",
     "liveSelectInstance": "选择实例",
     "liveProbeConnected": "探针已连入，实时推送中",

@@ -483,6 +483,10 @@ func parseBusinessStatusDomains(statusJSON string) []DomainStatusResult {
 	}
 	out := make([]DomainStatusResult, 0, len(wire.Domains))
 	for name, d := range wire.Domains {
+		// ServerProbe 上报 Unix 毫秒。对外契约使用秒，兼容已按秒上报的旧探针和未调用的 0。
+		if d.LastDispatchAt >= 1_000_000_000_000 {
+			d.LastDispatchAt = time.UnixMilli(d.LastDispatchAt).Unix()
+		}
 		out = append(out, DomainStatusResult{
 			Domain:         name,
 			Available:      d.Available,

@@ -312,6 +312,7 @@
     "whitelistRemoved": "Removed {{player}} from whitelist",
     "whitelistEmpty": "Whitelist is empty",
     "whitelistUnavailable": "Probe not connected on this subserver; cannot read whitelist",
+    "whitelistUnsupported": "This probe does not support whitelist queries.",
     "tab_live": "Live Events",
     "liveSelectInstance": "Select instance",
     "liveProbeConnected": "Probe connected, streaming live",

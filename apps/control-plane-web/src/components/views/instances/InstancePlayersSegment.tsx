@@ -120,11 +120,8 @@ function summaryLabel(t: ReturnType<typeof useTranslation>['t'], key: string, fa
   return t(key, { defaultValue: fallback })
 }
 
-function whitelistStatusLabel(t: ReturnType<typeof useTranslation>['t'], error?: string): string {
-  if (/unsupported|folia|不支持/i.test(error ?? '')) {
-    return summaryLabel(t, 'players.whitelistFoliaUnsupported', 'Folia 实例暂不提供白名单能力，探针连接正常')
-  }
-  return error || summaryLabel(t, 'players.whitelistUnavailable', '白名单暂不可用')
+function whitelistUnsupported(whitelist: InstancePlayersSegmentProps['whitelist']): boolean {
+  return whitelist?.available === false && /unsupported|folia|不支持/i.test(whitelist.error ?? '')
 }
 
 /** 顶部治理摘要：把三类数据的当前规模与可用性放在同一视觉入口。 */
@@ -142,11 +139,10 @@ function GovernanceSummary({
   const onlineCount = onlineError || !online || backend?.available === false
     ? '—'
     : backend?.onlineCount ?? (backend?.rosterIncomplete || (!backend && online.players.length === 0) ? '—' : online.players.length)
-  const whitelistCount = whitelist?.players.length ?? 0
+  const whitelistCount = whitelist?.available ? whitelist.players.length : '—'
   const activeBanCount = bans.filter((ban) => ban.active).length
-  const whitelistCapabilityUnavailable = whitelist?.available === false && /unsupported|folia|不支持/i.test(whitelist.error ?? '')
   const isDegraded = onlineError || backend?.available === false || backend?.rosterIncomplete
-    || (whitelist?.available === false && !whitelistCapabilityUnavailable)
+    || (whitelist?.available === false && !whitelistUnsupported(whitelist))
   const dataStatus = onlineLoading || bansLoading || whitelistLoading
     ? summaryLabel(t, 'players.governanceLoading', '加载中')
     : isDegraded
@@ -591,22 +587,24 @@ function WhitelistPanel({
     <Panel className="flex-none" icon={<ListChecks className="size-3.5" />} title={t('players.tab_whitelist')}>
       <div className="mb-3 flex items-center justify-between rounded-md bg-muted/40 px-3 py-2 text-sm">
         <span className="text-muted-foreground">{summaryLabel(t, 'players.whitelistCountLabel', '白名单成员')}</span>
-        <span className="font-semibold tabular-nums">{whitelistLoading ? '—' : whitelist?.players.length ?? 0}</span>
+        <span className="font-semibold tabular-nums">{!whitelistLoading && whitelist?.available ? whitelist.players.length : '—'}</span>
       </div>
       {/* 单行输入添加：行内微交互，不属「弹出表单」模态纪律范畴。
           宽度与下方行卡片列表取同一上限——原先表单 max-w-md、列表 max-w-md、
           而在线列表却铺满整宽，同一页三种宽度策略本身就是病症之一。 */}
-      <form onSubmit={(e) => void add(e)} className="mb-3 flex max-w-[700px] flex-col gap-2 sm:flex-row">
-        <Input
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          placeholder={t('players.whitelistAddPlaceholder')}
-          className="min-w-0"
-        />
-        <Button type="submit" className="w-full shrink-0 sm:w-auto" disabled={pending || !name.trim()}>
-          {t('players.whitelistAdd')}
-        </Button>
-      </form>
+      {whitelist?.available && (
+        <form onSubmit={(e) => void add(e)} className="mb-3 flex max-w-[700px] flex-col gap-2 sm:flex-row">
+          <Input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder={t('players.whitelistAddPlaceholder')}
+            className="min-w-0"
+          />
+          <Button type="submit" className="w-full shrink-0 sm:w-auto" disabled={pending || !name.trim()}>
+            {t('players.whitelistAdd')}
+          </Button>
+        </form>
+      )}
 
       {whitelistLoading ? (
         <RowsSkeleton />
@@ -619,7 +617,9 @@ function WhitelistPanel({
           </Button>
         </div>
       ) : whitelist && !whitelist.available ? (
-        <p className="text-sm text-status-warning">{whitelistStatusLabel(t, whitelist.error)}</p>
+        whitelistUnsupported(whitelist)
+          ? <p className="text-sm text-muted-foreground">{t('players.whitelistUnsupported')}</p>
+          : <p className="text-sm text-status-warning">{whitelist.error || t('players.whitelistUnavailable')}</p>
       ) : !whitelist || whitelist.players.length === 0 ? (
         <EmptyState
           icon={<ListChecks />}

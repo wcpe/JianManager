@@ -394,7 +394,11 @@ func injectWriteContext(payloadJSON string, wc WriteContext) (string, error) {
 
 // Manifest 只下发固定的能力发现元查询；清单不参与授权。
 func (s *BusinessService) Manifest(instanceID uint) (*BusinessResult, error) {
-	return s.dispatchTransport(instanceID, businessMetaDomain, manifestAction, "", businessDispatchTimeout, nil, nil)
+	return s.manifestWithTimeout(instanceID, businessDispatchTimeout)
+}
+
+func (s *BusinessService) manifestWithTimeout(instanceID uint, timeout time.Duration) (*BusinessResult, error) {
+	return s.dispatchTransport(instanceID, businessMetaDomain, manifestAction, "", timeout, nil, nil)
 }
 
 // ProbeTools 仅用于经专用诊断入口授权后列出探针工具。
