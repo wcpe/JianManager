@@ -41,8 +41,15 @@ export default function ConfigFileEditor({ instanceId, path, ...rest }: ConfigFi
       readData={readQ.data}
       isReadLoading={readQ.isLoading}
       readError={readQ.error ? (readQ.error as Error).message : undefined}
-      onWrite={(args, opts) => writeMut.mutate(args, opts)}
-      onWriteFields={(args, opts) => writeFieldsMut.mutate(args, opts)}
+      // 页签隐藏时订阅会断开，工作区改由请求本身交付成功回执，失败仍由请求钩子统一提示。
+      onWrite={(args, opts) => {
+        if (!rest.workspace) return writeMut.mutate(args, opts)
+        void writeMut.mutateAsync(args).then(() => opts?.onSuccess?.(), () => undefined)
+      }}
+      onWriteFields={(args, opts) => {
+        if (!rest.workspace) return writeFieldsMut.mutate(args, opts)
+        void writeFieldsMut.mutateAsync(args).then(() => opts?.onSuccess?.(), () => undefined)
+      }}
       onCrossCheck={(args) => crossMut.mutateAsync(args)}
       isSaving={writeMut.isPending || writeFieldsMut.isPending}
       isChecking={crossMut.isPending}

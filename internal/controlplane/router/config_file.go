@@ -45,10 +45,13 @@ func (h *ConfigFileHandler) WithInstanceGroups(g *service.InstanceGroupService) 
 func (h *ConfigFileHandler) RegisterRoutes(rg *gin.RouterGroup) {
 	g := rg.Group("/config-files")
 	g.GET("", h.List)
+	g.GET("/trash", h.ListTrash)
 	g.POST("", h.Create)
 	g.GET("/:id", h.Get)
 	g.PUT("/:id", h.Update)
 	g.DELETE("/:id", h.Delete)
+	g.POST("/:id/restore", h.Restore)
+	g.DELETE("/:id/permanent", h.Purge)
 	// 层版本：history 是固定尾段，必须在通配之前不影响——这里无通配，顺序仅为可读性。
 	g.GET("/:id/layers", h.ListLayers)
 	g.POST("/:id/layers", h.SaveLayer)
@@ -56,6 +59,59 @@ func (h *ConfigFileHandler) RegisterRoutes(rg *gin.RouterGroup) {
 	g.POST("/:id/layers/:scopeType/:scopeId/rollback", h.RollbackLayer)
 	g.DELETE("/:id/layers/:scopeType/:scopeId", h.DeleteLayer)
 	g.GET("/:id/effective", h.Effective)
+}
+
+// ListTrash 列出配置逻辑文件回收站。
+func (h *ConfigFileHandler) ListTrash(c *gin.Context) {
+	if !requireNodes(c, "file.read", "instance.read") {
+		return
+	}
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "20"))
+	rows, total, err := h.svc.ListDeleted(c.Query("q"), page, pageSize)
+	if err != nil {
+		h.respondErr(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"files": rows, "total": total, "page": page, "pageSize": pageSize})
+}
+
+// Restore 恢复配置逻辑文件。
+func (h *ConfigFileHandler) Restore(c *gin.Context) {
+	if !requireNodes(c, "file.write", "instance.write") {
+		return
+	}
+	id, ok := h.parseID(c)
+	if !ok {
+		return
+	}
+	if err := h.svc.Restore(id); err != nil {
+		h.respondErr(c, err)
+		return
+	}
+	uid, _ := c.Get(middleware.CtxUserID)
+	authorID, _ := uid.(uint)
+	h.recordAudit(c, authorID, "config_file_restore", id, "")
+	c.JSON(http.StatusOK, gin.H{"restored": true})
+}
+
+// Purge 永久删除回收站中的配置逻辑文件。
+func (h *ConfigFileHandler) Purge(c *gin.Context) {
+	if !requireNodes(c, "file.write", "instance.write") {
+		return
+	}
+	id, ok := h.parseID(c)
+	if !ok {
+		return
+	}
+	if err := h.svc.Purge(id); err != nil {
+		h.respondErr(c, err)
+		return
+	}
+	uid, _ := c.Get(middleware.CtxUserID)
+	authorID, _ := uid.(uint)
+	h.recordAudit(c, authorID, "config_file_purge", id, "")
+	c.JSON(http.StatusOK, gin.H{"purged": true})
 }
 
 // List 分页列出配置文件。门禁 file.read / instance.read。
@@ -443,6 +499,8 @@ func (h *ConfigFileHandler) respondErr(c *gin.Context, err error) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "NOT_FOUND", "message": err.Error()})
 	case errors.Is(err, service.ErrConfigFileExists):
 		c.JSON(http.StatusConflict, gin.H{"error": "ALREADY_EXISTS", "message": err.Error()})
+	case errors.Is(err, service.ErrConfigTrashConflict):
+		c.JSON(http.StatusConflict, gin.H{"error": "CONFIG_TRASH_CONFLICT", "message": err.Error()})
 	case errors.Is(err, service.ErrConfigLayerConflict):
 		// 409 + 稳定错误码：前端据此提示「已被他人更新」并重新拉历史，
 		// 而不是把这条当成可无脑重试的业务错误（重试会再撞一次）。

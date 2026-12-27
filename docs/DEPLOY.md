@@ -122,6 +122,8 @@ Worker 全部用环境变量配置（也可放 `worker.yml` 同名键）：
 | `JIANMANAGER_HOST` | 节点信息展示地址；不用于 CP 拨号 | 自动 |
 | `JIANMANAGER_WS_PORT` | Worker WS 端口（本机探针 plugin-bridge + 本机终端回环桥，浏览器不直连） | 9102 |
 | `JIANMANAGER_DATA_DIR` | 数据根（游戏服在 `var/servers/`、JDK 在 `opt/jdks/`） | 进程目录下 `data/` |
+| `JIANMANAGER_MANAGEMENT_MANAGER` | 托管诊断的预期方式，对应 `management.manager`，可填 `manual`、`systemd` 或 `systemd-user` | 空，不推测 |
+| `JIANMANAGER_MANAGEMENT_UNIT` | `management.unit`，系统级或用户级服务的完整单元名 | 空 |
 | `JIANMANAGER_BOT_WORKER_BINARY` | Go mcbot 二进制路径（通常直接在 `worker.yml` 配置 `bot_worker.binary`） | `./mcbot`（样例配置） |
 | `JIANMANAGER_DISABLE_JDK` | 设为 `1` 关闭托管 JDK 能力 | 启用 |
 | `JIANMANAGER_JDK_TEMURIN_BASE` | 一键安装 Temurin 的下载基址（国内可换镜像） | `https://api.adoptium.net` |
@@ -266,6 +268,31 @@ systemctl --user show <unit> -p KillMode   # 复核：应变为 process
 ```
 
 该 drop-in 对**同名 transient 单元被重新创建**后依然生效（已实测），故是一次性补救而非临时措施。
+
+#### Worker 在线，但预期单元失败
+
+在「节点详情 → 操作 → 查看诊断日志」点「检查 Worker 托管」。先看上次心跳和本次 gRPC 探活，再看进程归属、目标单元状态、自启动和重启策略。心跳来自正在工作的进程。即使同机预期单元显示 `failed`，该进程也可能一直在线。此时直接启动单元有双开风险。
+
+在实际加载的 `worker.yml` 中记录预期方式。下例适用于系统服务，用户级服务改用 `systemd-user`，单元名按部署目录和安装参数核实。多套部署不共用一个默认名称。
+
+```yml
+management:
+  manager: systemd
+  unit: jianmanager-worker.service
+```
+
+- **手工运行**可显式选 `manual` 并留空单元名。核对启动账户、工作目录、数据根与进程号，用 `cat /proc/<PID>/cgroup` 查看归属。登录会话中的进程可能由人工启动，不能据此断言重启后会自动恢复。
+- **服务托管**用 `systemctl show jianmanager-worker.service -p LoadState -p ActiveState -p SubState -p MainPID -p ControlGroup -p UnitFileState -p Restart -p KillMode` 对照同一进程和数据根。用户服务以运行账户执行 `systemctl --user show` 并检查 `loginctl show-user "$USER" -p Linger`。单元启用状态、开机时用户管理器能否启动、进程失败后的重启策略是三件事。
+- 只读检查仅在配置了管理器和有效单元名后查询本机。无 systemd、权限不足、超时、旧 Worker 或无法核实 cgroup v2 归属时按未知处理，不能据此判定节点离线。页面不会启停服务、接管进程或修改自启动。
+- 「查看本节点实例」用于单独检查工作目录里的未纳管进程。实例的「进程漂移」和 Worker 自身的服务归属可独立发生。不要用重启实例来修复 Worker 的启动方式。
+
+**计划接管时按顺序核对**
+
+1. 记录当前 Worker 的节点身份、版本、配置与数据目录、在管实例和进程号。检查原启动脚本、计划任务、服务单元和回退路径，约定维护窗口，暂停新任务。
+2. 在窗口内先核对运行账户、数据目录权限、实例托管方式、`KillMode=process` 和重启策略。确认如何保留或安全停服并恢复实例后，才退出原 Worker 并排除原启动源再次拉起的可能。
+3. 确认旧 Worker 已退出，再由唯一目标单元启动同一节点。失败时先确认新进程退出，再按原方式回退，避免两个进程同时写同一个数据根。
+4. 核对本机只有一个对应 Worker，核实主进程与控制组、心跳持续更新、实例仍受管，且自启动与重启策略符合预期。需要验证整机重启时另选维护窗口。
+
 
 #### 启动自检（新版 Worker 自动告警）
 

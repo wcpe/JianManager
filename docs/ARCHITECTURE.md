@@ -209,6 +209,8 @@ Agent 运维 API（/api/v1/agent/*）  +  内嵌 MCP（/api/v1/mcp）
 
 **审批与危险确认**：平台需审和目标确认相互独立。`productionApprovalRequired` 来自服务端审批登记，确认字段描述由同一动作目录提供。实例删除与强制结束、归档节点清理、文件删除、快照回滚在授权后核对确认，生产模式出票时冻结，执行器按当前目标复验。助手的本人确认不代表平台已批准，受理回执不代表执行成功。MCP 审批自查以原申请 Token 为边界，展示摘要不参与执行，冻结参数留给执行器。
 
+MCP 申请回执只列出本调用方能使用的票据工具。待审、已批准执行中和最终执行结果独立展示。原令牌限域的自查与浏览器登录用户的本人申请分开取数。控制台「我的令牌 → 我的申请」使用 `/approvals/own`，审批中心按读取和决策权限显示队列与操作。撤回与批准竞争待审状态，冲突后重新读取所属票据。
+
 **MCP 排查只读诊断（FR-611）**：在上述统一 subject 与 scope 链路之上增加 `node_health_list`、`instance_health_list`、`instance_problem_summary` 三个只读 action。三者复用 `observability.read`，问题摘要仅在调用方按需请求任务/告警时追加 `task.read` / `alert.read`；任何显式目标越权或不存在均使用相同 `FORBIDDEN` 语义。输出只保留稳定标识、状态、健康级别、可用性、固定问题码、计数和短摘要，严格限制目标数、条数与响应字节，不透传原始日志、堆栈、命令行、环境变量、凭据、玩家标识、路径、任务载荷、告警正文或原始探针 JSON。局部观测缺失以 `available=false`/`null` 表示，只有完全无法形成快照时才返回固定 `OBSERVABILITY_UNAVAILABLE`。
 
 **MCP 配置、文件、插件与密钥安全面（FR-612，开发中）**：四类资源继续共用 CP 的 subject、RBAC、Agent Token scope、`AgentActionDescriptor`、审批和审计，不新增 HTTP 回环或任意节点路径入口。配置写入/回滚、文件写入/重命名/权限/删除、插件部署/切换/删除及大文件票据均按 `config.*`、`file.*`、`plugin.*` 与 `instance.content` 能力登记；secret 只登记 metadata 读取和 Agent Token 专属的一次性 reveal。写类 action 必须带 `expectedRevision` 或 `expectedSha256`，CP 在同一锁/事务边界重验目标归属、受控相对路径、版本摘要和精确确认，CAS 冲突统一零副作用失败；遮盖副本不得直接回写。生产模式的高危写操作与 reveal 先审批，开发模式只跳过出票，不跳过 scope、能力、CAS、确认和审计。secret 明文不进入普通响应、审批结果、任务/告警、审计、日志或缓存，只能由原 Token 在短 TTL 内消费一次；FR-612 的 action 名称、capability 和接口在实现与回归完成前不代表当前已上线能力。
@@ -266,6 +268,7 @@ Agent 运维 API（/api/v1/agent/*）  +  内嵌 MCP（/api/v1/mcp）
    gRPC 反向隧道（CP → Worker 指令）：TunnelService.OpenReverseTunnel 专用校验（node-uuid+node-secret）
    传输安全：可配置 TLS 1.2+（CA/server_name 由 Worker 配置，CP 可配置可信私网 CIDR）；高风险备份/恢复/存储 RPC 仅允许 TLS、回环或显式可信网段，禁止明文降级。
    实例清单重推：注册成功与每次反向隧道建立都立即触发；同一节点已有重推运行时合并为一次后续补推。只对心跳兜底使用一分钟冷却，长期事件订阅仍只在首次连接时建立。
+   节点诊断：CP → GetVersion(include_management=true) → Worker 本机只读归属检查 → 可选 WorkerManagement
 ```
 
 | 凭证 | 前缀/形态 | 入口 | 校验点 | 有效期 / 吊销 |
@@ -1040,7 +1043,8 @@ QQGatewayConnection ──1:N──▶ QQDiscoveredGroup  # FR-495（逻辑归�
 | nodes | uuid(UNIQUE，身份锚定键，ADR-039), name(活跃唯一：部分唯一索引 `uniq_nodes_name_active` WHERE deleted_at IS NULL，软删可释放名), host, grpc_port, ws_port, secret, status(0/1/2), maintenance(bool, cordon 维护模式，与在线/离线正交), os, arch, cpu_cores, memory_mb, disk_total_mb, load_avg1(V2, 系统负载, FR-062), managed_runtime_observed_at、bot_capacity_max(均为当前受管运行时快照，NULL=缺测)、bot_capacity_unavailable_reason(FR-400), proxy_mode(inherit/custom, 出站代理模式, 默认 inherit, FR-185/ADR-043), proxy_url(节点自定义代理, 仅 custom, 含凭据/API 脱敏), proxy_no_proxy(节点自定义免代理列表, 仅 custom), last_heartbeat, runtime_synced_at(V2, FR-301, 上次运行时库存从 Worker 同步成功时间——JDK syncFromWorker 成功即刷新, NULL=从未同步, 运行时资产页「上次同步」锚点), deleted_at |
 | instances | uuid, node_id(FK), name, type, role(proxy/backend/universal/beacon, V2；后三者非群组服角色，FR-433 支持经 API 变更), process_type, status, start_command, work_dir(系统分配), env_vars(JSON), auto_start, auto_restart, jdk_id(FK, V2), launch_spec(JSON: jvm_args/core_jar/args/omit_nogui, V2), image(docker 模式镜像引用, FR-078), container_id(docker 模式最近容器 ID), cpu_limit/mem_limit_mb/disk_limit_mb(docker 资源限额，0=不限制，磁盘仅展示), throttle_cpu_limit/throttle_mem_limit_mb(FR-467 throttle 档登记的**待收紧限额**，0=无；启动容器时生效限额取 min(配置限额, 待收紧限额)——cgroup 限额只能在创建容器时注入，不落库这个意图就等于限流永不发生), forwarding_secret(V2, Velocity 转发), proxy_online_mode(V2, 代理正版校验), server_port/query_port, probe_port(V2, ServerProbe /metrics 端口, 29940 段), mc_*, tags(JSON), work_dir_in_place(FR-302, 就地导入标记=工作目录在托管区外、删除不删原目录) |
 | group_instances | group_id, instance_id(UNIQUE) |
-| instance_group_nodes (V2, FR-165) | uuid, name, parent_id(自引用 FK, NULL=根), sort, deleted_at（实例组织分组树节点，邻接表表达多级嵌套；正交于用户组/网络群组，仅组织归类，ADR-033）；INDEX(parent_id) |
+| instance_group_nodes (V2, FR-165) | uuid, name, parent_id(自引用 FK, NULL=根), sort, marker（最多 16 字符的展示标记）, deleted_at（实例组织分组树节点，邻接表表达多级嵌套；正交于用户组/网络群组，仅组织归类，ADR-033）；INDEX(parent_id) |
+| sidebar_free_layouts | id, user_id, payload, created_at, updated_at。UNIQUE(user_id) 保证每位用户只有一份侧栏自由布局。payload 保存版本和有序的实例、文件夹及置顶项，布局不授予实例访问权限。 |
 | instance_group_members (V2, FR-165) | group_id(FK instance_group_nodes), instance_id(FK)；UNIQUE(group_id, instance_id)（实例-组织分组 M:N，一实例可属多组；删组只解绑、不删实例） |
 | instance_crash_snapshots (FR-313) | instance_id(FK, INDEX), occurred_at, exit_code(无法获知=-1), signal(Unix 信号名；Windows/非信号退出为空), duration_ms, tail_output(TEXT, ≤200 行/64KB Worker 侧截取), root_cause(varchar(32), INDEX；FR-470 根因枚举 oom/port_in_use/class_not_found/jvm_args/permission/segfault/corrupt_data/unknown；旧行为空), signature(varchar(255), INDEX；FR-470 归一化同类指纹), evidence(TEXT；命中证据原文 JSON 数组), confidence(float；归类置信度 0~1)（进程非正常退出现场；Worker 经 ReportCrashSnapshot 上报，写入同事务同步分类 + 按实例滚动只留最近 5 条，删实例级联清） |
 | instance_crash_stats (FR-470) | instance_id(FK), bucket_day(char(10)，日粒度 UTC), root_cause(varchar(32)), signature(varchar(255)), count；UNIQUE(instance_id, bucket_day, root_cause, signature)（崩溃趋势汇总：**独立于 K=5 滚动裁剪**，每次快照入库 upsert 一条计数，使「连崩 >5 次照样看得到趋势」；日粒度使行数有界 = 实例数 × 天数 × 根因数，超 `crash.stat_retention_days`(90) 由后台巡检裁剪） |
@@ -1162,6 +1166,12 @@ Control Plane 持有数据库唯一读写入口，浏览器与 Worker/Bot 均不
 > 当前方向（FR-267~272，见 ADR-055/056/057；顶栏贯通 FR-334/ADR-071）：控制台外壳从功能域导航进一步收敛为 **平台 → 节点 → 服务器** 资源主轴，外壳为 **T 型**——整宽顶栏在上（品牌区 + 面包屑 + 搜索、集群状态、任务、通知、账户），其下「侧栏 + 工作区」一行。`JianManager` 品牌固定在顶栏左端品牌区（宽度与侧栏同步、右缘对齐连线），主题入口固定在侧栏底部。左侧导航只放跨服务器或平台级入口（平台首页 / 服务器 / 群组网络 / 观测 / 平台管理）。原页眉节点作用域下拉已随顶栏贯通下线（ADR-071），其 `selectedNodeId` 数据面保留、改由全部服务器页自带节点筛选驱动，仍联动命令面板实例结果与创建实例默认节点。单服能力默认归入 `/instances/:id` 的服务器统一控制台；FR-166 可组合画布、FR-167 超级工作台、FR-168 导播台作为高级拼屏/监看能力保留，不作为单服默认入口。
 
 小屏下桌面侧栏隐藏后由 `MobileConsoleNav` 接管主导航：底部固定显示高频分组，点击分组在底部上方展开同一套 IA 的入口列表，避免手机端失去导航能力。群组网络入口中 `/networks` 使用精确匹配，`/networks/topology` 不再同时点亮「分组管理」。桌面侧栏折叠/展开使用受控宽度动画，抽屉关键帧保持在边界内并以静止态结束，避免越过停止线后回弹。
+
+实例工作区在统一控制台壳层内采用紧凑上下文栏、能力画像页签和页内 panel frame。实例页签的用户偏好只保存在浏览器本地，并按 access token 的 claims user id 隔离；显式 `?tab`/资源分段深链优先于偏好，裸实例入口才使用“跟随上次”或“固定默认页签”。侧栏和列表入口不复制偏好判定，统一进入实例页解析器；终端继续复用既有 Worker 反向 WebSocket、一次性 token、历史回放和 keep-alive，会话协议不因视觉布局变化而改变。
+
+实例监控统一使用 `?tab=monitor&section=metrics|server|diagnostics`。旧页签 `metrics` 和 `process` 映射到指标趋势，`health` 映射到服务端状态，切换分区保留其他查询参数。实例停止、崩溃或损毁后，页头和监控摘要收起实时采样，保留健康状态、监听端口和能力画像支持的历史曲线。探针版本选择与更新位于 `?tab=settings&section=probe`，监控页不请求探针更新状态。进程核对入口位于状态栏上方，结果待确认时禁止重复启动和重启。
+
+单实例「插件」与「配置」使用同一实例的配置发现结果。仅对能明确匹配的插件显示配置入口，由实例页传递本次打开的相对路径，配置页核对发现结果后选中。独立「配置」页签复用 `ConfigFileEditor` 与 `ConfigVersionDrawer`，切换文件前检查草稿，保留原文和字段补丁两种保存方式，不改变「文件配置」浏览器或「设置 → 关键配置」的归属。
 
 登录后默认进入「运维控制台」Shell（`DashboardPage`，见 ADR-009 / FR-037 / FR-061）：外壳为 **T 型**——整宽顶栏在上、其下「侧栏 + 工作区」一行（顶栏贯通 FR-334/ADR-071）。下图为早期布局示意（logo 尚画在侧栏顶、含已下线的节点作用域下拉，均以下方正文为准），当前实现已按 FR-267~272 收敛到平台 → 节点 → 服务器主轴、并按 ADR-071 将 logo 抬入整宽顶栏品牌区：
 
@@ -1583,6 +1593,10 @@ STOPPED → STARTING → RUNNING → STOPPING → STOPPED
 
 搭建/重建任一阶段失败 → DAMAGED → (重建，复用参数重跑搭建) → STOPPED   (FR-342：损毁态)
 ```
+
+**启停复核（FR-005、FR-455）**。控制面为每次操作递增 `lifecycle_revision`，单实例过渡态写入委托截止时间。操作回执按实例、节点、状态和操作序号条件回写。未命中时重读，若同一操作仍超时则再查询一次。每 15 秒扫描超时的 `STARTING` 和 `STOPPING`。查询与心跳共用 `InstanceLifecycle`，操作在途、节点失联或进程证据不完整时保留原状态，记录待确认原因和最近复核时间。操作员可从详情发起只读进程复核。
+
+**daemon 进程证据（FR-459）**。每代 wrapper 写入独立代号、实例、工作目录、wrapper PID 与业务 PID。回收业务进程后才留下该代退出凭据。Worker 独立核对两个进程，控制连接或端口不能单独证明业务存活。停止路径遇到 `os.ErrProcessDone` 时，仅两者均已确认退出才允许继续重启。熔断后继续复核，业务确已退出时进入 `CRASHED` 并保留熔断原因。
 
 **损毁态与重建（FR-342）**：一键搭建/代理搭建过程中任一阶段失败（下载/校验/配置写入/探针部署/Forge 安装器）的实例进入 `DAMAGED`（损毁），原始搭建参数存实例 `provision_spec`（JSON），失败原因写 `status_reason`。DAMAGED 由搭建/重建任务失败时直写（同 statusReason，不走 `transition()` 状态机）；`validTransitions[DAMAGED]` 留空 + `Start()` 显式守卫 → 损毁实例不可直接启动（返回 `PREFLIGHT_FAILED`「已损毁，请先重建」）。`POST /instances/:id/rebuild` 复用 `provision_spec` 重跑搭建到既有工作目录（覆盖残缺 jar/配置），成功直写 STOPPED、失败仍 DAMAGED，重建在途经长操作闸拦重复重建/启动。
 

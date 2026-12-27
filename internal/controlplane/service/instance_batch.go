@@ -292,6 +292,14 @@ func (s *InstanceBatchService) delegateBatchOneContext(parent context.Context, r
 		}
 	}
 
+	if !ValidInstanceBatchAction(req.Action) {
+		return fmt.Errorf("不支持的批量动作: %s", req.Action)
+	}
+	if req.Action != InstanceBatchCommand {
+		if err := beginLifecycle(s.db, inst, inst.Status, 0); err != nil {
+			return err
+		}
+	}
 	client, ok := s.pool.Get(inst.Node.UUID)
 	if !ok {
 		// 节点不可达只说明未能确认操作，绝不把健康服务器记成崩溃。
@@ -362,7 +370,7 @@ func (s *InstanceBatchService) delegateBatchOneContext(parent context.Context, r
 		return fmt.Errorf("Worker %s 失败: %s", req.Action, resp.Error)
 	}
 
-	writeLifecycleObservation(s.db, inst, target, "")
+	completeLifecycle(s.db, client.Worker, inst, target)
 	return nil
 }
 

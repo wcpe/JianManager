@@ -7,6 +7,20 @@ import (
 	"gorm.io/gorm"
 )
 
+// InstanceLifecycle 是最近一次核对快照，独立于配置值和历史 crash_count。
+type InstanceLifecycle struct {
+	Business      string `json:"business"`
+	Wrapper       string `json:"wrapper"`
+	Connected     bool   `json:"connected"`
+	AutoRestart   bool   `json:"autoRestart"`
+	CheckedAtMs   int64  `json:"checkedAtMs"`
+	ConfirmedAtMs int64  `json:"confirmedAtMs"`
+	PendingReason string `json:"pendingReason,omitempty"`
+	CircuitReason string `json:"circuitReason,omitempty"`
+	InFlight      bool   `json:"inFlight,omitempty"`
+	WorkerOffline bool   `json:"workerOffline,omitempty"`
+}
+
 // InstanceStatus 实例状态。
 type InstanceStatus string
 
@@ -190,10 +204,14 @@ type Instance struct {
 	//     RUNNING+healthy 的心跳会把刚写下的失败原因清成空，用户只看得到「运行中」而无任何原因。
 	// 该标记仅服务端内部使用（健康墙 degraded 口径亦按它过滤），不外泄给前端，故 json 为 "-"。
 	StatusReasonSource string `gorm:"type:varchar(16);default:''" json:"-"`
-	StartCommand       string `gorm:"type:varchar(1024);not null" json:"startCommand"`
-	JDKID              uint   `gorm:"index" json:"jdkId"`
-	JavaMajorVersion   int    `gorm:"index" json:"javaMajorVersion"`
-	LaunchSpec         string `gorm:"type:text" json:"launchSpec"`
+	// 只有新操作才推进序号。心跳、复核和配置编辑均不延长操作期限。
+	LifecycleRevision   uint64             `gorm:"not null;default:0" json:"-"`
+	LifecycleDeadlineAt *time.Time         `json:"-"`
+	Lifecycle           *InstanceLifecycle `gorm:"serializer:json;type:text" json:"lifecycle,omitempty"`
+	StartCommand        string             `gorm:"type:varchar(1024);not null" json:"startCommand"`
+	JDKID               uint               `gorm:"index" json:"jdkId"`
+	JavaMajorVersion    int                `gorm:"index" json:"javaMajorVersion"`
+	LaunchSpec          string             `gorm:"type:text" json:"launchSpec"`
 	// ProvisionSpec 存一键搭建/代理搭建的原始请求（JSON），供损毁后「重建」复用参数重跑搭建。
 	// 仅经搭建入口创建的实例有值；手动/导入实例为空、不适用重建。
 	ProvisionSpec string `gorm:"type:text" json:"provisionSpec,omitempty"`

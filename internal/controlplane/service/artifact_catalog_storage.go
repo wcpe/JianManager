@@ -85,6 +85,11 @@ func copyCheckedBlob(ctx context.Context, store blobstore.Store, a *model.Asset,
 }
 
 func (s *AssetService) readCatalogBlob(ctx context.Context, a *model.Asset, dst io.Writer) error {
+	// 读取与登记、删除、迁移共用摘要锁。Windows 不允许删除仍被打开的文件，
+	// 若读取在锁外进行，删除可能先删掉数据库记录，再因文件句柄占用而留下孤儿文件。
+	if a != nil && model.IsCatalogAssetType(a.Type) {
+		defer lockCatalogBlob(a.SHA256)()
+	}
 	store, err := s.catalogStore(a)
 	if err == nil {
 		err = copyCheckedBlob(ctx, store, a, dst)

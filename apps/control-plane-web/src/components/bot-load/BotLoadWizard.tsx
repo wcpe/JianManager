@@ -41,7 +41,6 @@ export default function BotLoadWizard({ open, onOpenChange, template }: BotLoadW
   }
 
   const onEnsureRun = async (draft: BotLoadWizardDraft): Promise<number> => {
-    // eslint-disable-next-line react-hooks/purity -- 仅在用户提交路径生成默认名，非 render 期
     const name = draft.name.trim() || `run-${Date.now()}`
     const base = {
       instanceId: draft.instanceId!,

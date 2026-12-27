@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, useParams } from 'react-router'
 import { AlertTriangle, ArrowLeft, GitCompareArrows, History, Layers, Plus, Trash2 } from 'lucide-react'
@@ -38,6 +38,7 @@ import { apiErrorMessage } from '@/lib/shared/api-error'
 import { useDebounced } from '@/lib/hooks/use-debounced'
 import { formatRelativeTime } from '@/lib/shared/relative-time'
 import type { InstanceGroupNode } from '@/lib/instances/instance-group'
+import { ManagedYamlEditor } from '@/components/console/ManagedYamlEditor'
 
 /** 预览实例候选窗口（服务端搜索，避免千级全量列举）。 */
 const INSTANCE_CANDIDATE_LIMIT = 50
@@ -129,6 +130,12 @@ export default function ConfigFileDetailPage() {
   // 当前选中的层（null = 新建某作用域的 v1）。
   const [selected, setSelected] = useState<SelectedScope | null>(null)
   const [draft, setDraft] = useState('')
+  const [draftBaseline, setDraftBaseline] = useState('')
+  const [draftHeadVersionId, setDraftHeadVersionId] = useState<number | null>(null)
+  const activeScopeRef = useRef<string | null>(null)
+  const selectionGenerationRef = useRef(0)
+  const [discardAction, setDiscardAction] = useState<(() => void) | null>(null)
+  const [yamlValid, setYamlValid] = useState(true)
   const [remark, setRemark] = useState('')
   // 新建层的目标作用域（仅「新增层」时展开）。
   const [addingOpen, setAddingOpen] = useState(false)
@@ -182,10 +189,22 @@ export default function ConfigFileDetailPage() {
    * 在用户输入过程中被反复重置。
    */
   useEffect(() => {
-    if (!selected) return
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- 外部身份（选中层/其最新版本）变化时对齐草稿，属该规则的合法例外
-    setDraft(headVersion?.content ?? '')
-  }, [selected, headVersion])
+    if (!selected) {
+      activeScopeRef.current = null
+      return
+    }
+    const scopeKey = `${selected.level}:${selected.id}`
+    // 切到另一作用域时无条件加载该层 head；同一层仅在当前草稿未修改时跟随新 head。
+    if (activeScopeRef.current !== scopeKey || draft === draftBaseline) {
+      const content = headVersion?.content ?? ''
+      setDraft(content)
+      setDraftBaseline(content)
+      setDraftHeadVersionId(headVersion?.id ?? null)
+      setYamlValid(true)
+    }
+    activeScopeRef.current = scopeKey
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 草稿本身是守卫条件，不作为同步源
+  }, [selected?.level, selected?.id, headVersion?.id, headVersion?.content])
 
   const instanceOptions: ComboboxOption[] = (instanceSearch.data?.items ?? []).map((i) => ({
     value: String(i.id),
@@ -198,43 +217,73 @@ export default function ConfigFileDetailPage() {
   const warnInstancePrecedence = shouldWarnInstancePrecedence(layers, previewInstance)
   const tracedRows = useMemo(() => buildTracedRows(effectiveQuery.data?.traced), [effectiveQuery.data])
 
+  const draftDirty = (selected !== null || addingOpen) && (
+    draft !== draftBaseline || remark.trim() !== ''
+  )
+  const isCurrentSelection = (generation: number, scopeKey: string | null) =>
+    selectionGenerationRef.current === generation &&
+    (scopeKey === null ? selected === null && addingOpen : `${selected?.level}:${selected?.id}` === scopeKey)
+  const runOrAskDiscard = (action: () => void) => {
+    if (draftDirty) {
+      setDiscardAction(() => action)
+      return
+    }
+    action()
+  }
+
   const selectLayer = (level: ConfigScopeLevel, id: number, name: string) => {
-    setSelected({ level, id, name })
-    setAddingOpen(false)
-    setRemark('')
+    runOrAskDiscard(() => {
+      selectionGenerationRef.current += 1
+      setSelected({ level, id, name })
+      setAddingOpen(false)
+      setRemark('')
+    })
   }
 
   const startAddLayer = () => {
-    setSelected(null)
-    setDraft('')
-    setRemark('')
-    setAddLevel('group')
-    setAddScopeId('')
-    setAddingOpen(true)
+    runOrAskDiscard(() => {
+      selectionGenerationRef.current += 1
+      setSelected(null)
+      setDraft('')
+      setDraftBaseline('')
+      setDraftHeadVersionId(null)
+      setRemark('')
+      setYamlValid(true)
+      setAddLevel('group')
+      setAddScopeId('')
+      setAddingOpen(true)
+    })
   }
 
   const saveNewVersion = async () => {
-    if (!selected) return
+    if (!selected || !yamlValid) return
+    const generation = selectionGenerationRef.current
+    const scopeKey = `${selected.level}:${selected.id}`
+    const content = draft
+    const expectedHeadVersionId = draftHeadVersionId
     try {
-      await saveLayer.mutateAsync({
+      const saved = await saveLayer.mutateAsync({
         scopeType: selected.level,
         scopeId: selected.id,
-        content: draft,
+        content,
         remark: remark.trim() || undefined,
         /*
           乐观并发：告诉服务端「我是基于这一版改的」。
           不带它时，两个人同时编辑同一层，后保存的会静默把对方的整层内容覆盖掉
           （新版本成为 head，对方改动只剩在历史里，也没人被告知）。
         */
-        ...(headVersion ? { expectedHeadVersionId: headVersion.id } : {}),
+        ...(expectedHeadVersionId != null ? { expectedHeadVersionId } : {}),
       })
+      if (!isCurrentSelection(generation, scopeKey)) return
+      setDraftBaseline(content)
+      setDraftHeadVersionId(saved.id)
       toast.success(t('configFiles.layerSaved'))
       setRemark('')
     } catch (err) {
       // 409 = 别人先保存了：说明情况并刷新历史，让用户看到新的 head 再决定怎么合。
       if (isLayerConflict(err)) {
         toast.error(t('configFiles.layerConflict', '该层已被其他人保存更新，已为你刷新到最新版本，请重新修改'))
-        await historyQuery.refetch()
+        if (isCurrentSelection(generation, scopeKey)) await historyQuery.refetch()
         return
       }
       toast.error(apiErrorMessage(err, t('configFiles.layerSaveFailed')))
@@ -244,8 +293,11 @@ export default function ConfigFileDetailPage() {
   const saveFirstVersion = async () => {
     const scopeId = Number(addScopeId)
     if (!Number.isFinite(scopeId) || scopeId <= 0) return
+    const generation = selectionGenerationRef.current
+    const content = draft
     try {
-      await saveLayer.mutateAsync({ scopeType: addLevel, scopeId, content: draft, remark: remark.trim() || undefined })
+      await saveLayer.mutateAsync({ scopeType: addLevel, scopeId, content, remark: remark.trim() || undefined })
+      if (!isCurrentSelection(generation, null)) return
       toast.success(t('configFiles.layerSaved'))
       setAddingOpen(false)
       setDraft('')
@@ -255,15 +307,33 @@ export default function ConfigFileDetailPage() {
     }
   }
 
+  const cancelAdding = () => {
+    runOrAskDiscard(() => {
+      selectionGenerationRef.current += 1
+      setAddingOpen(false)
+      setDraft('')
+      setDraftBaseline('')
+      setDraftHeadVersionId(null)
+      setRemark('')
+    })
+  }
+
   const rollbackTo = async (versionId: number) => {
     if (!selected) return
+    const generation = selectionGenerationRef.current
+    const scopeKey = `${selected.level}:${selected.id}`
     try {
-      await rollbackLayer.mutateAsync({
+      const rolledBack = await rollbackLayer.mutateAsync({
         scopeType: selected.level,
         scopeId: selected.id,
         versionId,
         remark: t('configFiles.rollbackRemark', { versionId }),
       })
+      if (!isCurrentSelection(generation, scopeKey)) return
+      setDraft(rolledBack.content)
+      setDraftBaseline(rolledBack.content)
+      setDraftHeadVersionId(rolledBack.id)
+      setYamlValid(true)
       toast.success(t('configFiles.layerRolledBack'))
     } catch (err) {
       toast.error(apiErrorMessage(err, t('configFiles.layerRollbackFailed')))
@@ -272,11 +342,17 @@ export default function ConfigFileDetailPage() {
 
   const removeLayer = async () => {
     if (!selected) return
+    const generation = selectionGenerationRef.current
+    const scopeKey = `${selected.level}:${selected.id}`
     try {
       await deleteLayer.mutateAsync({ scopeType: selected.level, scopeId: selected.id })
       toast.success(t('configFiles.layerDeleted'))
+      if (!isCurrentSelection(generation, scopeKey)) return
+      selectionGenerationRef.current += 1
       setSelected(null)
       setDraft('')
+      setDraftBaseline('')
+      setDraftHeadVersionId(null)
     } catch (err) {
       toast.error(apiErrorMessage(err, t('configFiles.layerDeleteFailed')))
     }
@@ -407,22 +483,32 @@ export default function ConfigFileDetailPage() {
                       </div>
                     </div>
                   </div>
-                  <Textarea
-                    aria-label={t('configFiles.fieldContent')}
-                    value={draft}
-                    rows={10}
-                    className="font-mono text-xs"
-                    placeholder={t('configFiles.contentPlaceholder', { format })}
-                    onChange={(e) => setDraft(e.target.value)}
-                  />
+                  {format === 'yaml' ? (
+                    <ManagedYamlEditor
+                      key={`new-${fileId}-${addLevel}-${addScopeId}`}
+                      value={draft}
+                      onChange={setDraft}
+                      onValidityChange={setYamlValid}
+                      className="[&_.cm-editor]:max-h-[260px]"
+                    />
+                  ) : (
+                    <Textarea
+                      aria-label={t('configFiles.fieldContent')}
+                      value={draft}
+                      rows={10}
+                      className="font-mono text-xs"
+                      placeholder={t('configFiles.contentPlaceholder', { format })}
+                      onChange={(e) => setDraft(e.target.value)}
+                    />
+                  )}
                   <div className="flex items-center justify-between gap-2">
-                    <Button variant="outline" size="sm" onClick={() => setAddingOpen(false)}>
+                    <Button variant="outline" size="sm" onClick={cancelAdding}>
                       {t('common.cancel')}
                     </Button>
                     <Button
                       size="sm"
                       onClick={() => { void saveFirstVersion() }}
-                      disabled={!addScopeId || saveLayer.isPending}
+                      disabled={!addScopeId || saveLayer.isPending || (format === 'yaml' && !yamlValid)}
                       data-testid="config-layer-create-submit"
                     >
                       {saveLayer.isPending ? t('common.saving') : t('common.save')}
@@ -441,7 +527,7 @@ export default function ConfigFileDetailPage() {
                     <Button
                       variant="ghost"
                       size="sm"
-                      onClick={() => setDeleteOpen(true)}
+                      onClick={() => runOrAskDiscard(() => setDeleteOpen(true))}
                       data-testid="config-layer-delete"
                     >
                       <Trash2 aria-hidden />
@@ -459,14 +545,24 @@ export default function ConfigFileDetailPage() {
                         })
                       : t('configFiles.headMissing')}
                   </p>
-                  <Textarea
-                    aria-label={t('configFiles.fieldContent')}
-                    value={draft}
-                    rows={12}
-                    className="font-mono text-xs"
-                    onChange={(e) => setDraft(e.target.value)}
-                    data-testid="config-layer-editor"
-                  />
+                  {format === 'yaml' ? (
+                    <ManagedYamlEditor
+                      key={`${fileId}-${selected.level}-${selected.id}`}
+                      value={draft}
+                      onChange={setDraft}
+                      onValidityChange={setYamlValid}
+                      className="[&_.cm-editor]:max-h-[360px]"
+                    />
+                  ) : (
+                    <Textarea
+                      aria-label={t('configFiles.fieldContent')}
+                      value={draft}
+                      rows={12}
+                      className="font-mono text-xs"
+                      onChange={(e) => setDraft(e.target.value)}
+                      data-testid="config-layer-editor"
+                    />
+                  )}
                   <div className="flex flex-wrap items-center gap-2">
                     <Input
                       value={remark}
@@ -476,9 +572,22 @@ export default function ConfigFileDetailPage() {
                       className="h-8 max-w-xs"
                     />
                     <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        setDraft(draftBaseline)
+                        setYamlValid(true)
+                        setRemark('')
+                      }}
+                      disabled={!draftDirty || saveLayer.isPending}
+                      data-testid="config-layer-revert"
+                    >
+                      {t('configFiles.revert')}
+                    </Button>
+                    <Button
                       size="sm"
                       onClick={() => { void saveNewVersion() }}
-                      disabled={saveLayer.isPending}
+                      disabled={saveLayer.isPending || (format === 'yaml' && !yamlValid)}
                       data-testid="config-layer-save"
                     >
                       {saveLayer.isPending ? t('common.saving') : t('configFiles.saveVersion')}
@@ -513,7 +622,7 @@ export default function ConfigFileDetailPage() {
                             <Button
                               variant="ghost"
                               size="sm"
-                              onClick={() => { void rollbackTo(ver.id) }}
+                              onClick={() => runOrAskDiscard(() => { void rollbackTo(ver.id) })}
                               disabled={rollbackLayer.isPending}
                               data-testid={`config-layer-rollback-${ver.id}`}
                             >
@@ -667,6 +776,19 @@ export default function ConfigFileDetailPage() {
           </div>
         </div>
       )}
+
+      <DangerConfirm
+        open={discardAction !== null}
+        title={t('configExplorer.discardTitle')}
+        description={t('configFiles.discardLayerBody', '当前层有未保存的修改，切换后将丢失。')}
+        confirmLabel={t('configExplorer.discard')}
+        onConfirm={() => {
+          const action = discardAction
+          setDiscardAction(null)
+          action?.()
+        }}
+        onCancel={() => setDiscardAction(null)}
+      />
 
       <DangerConfirm
         open={deleteOpen}

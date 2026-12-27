@@ -269,7 +269,8 @@ describe('ResourceExplorer（mock 假后端）', () => {
     // 地址栏跳转。：默认位展示面包屑，点「编辑路径」才换出可输入的地址栏
     // （同一条横栏内互换，不再面包屑与输入框各占一行）。
     expect(screen.queryByLabelText('地址栏')).not.toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: '编辑路径' }))
+    const desktopToolbar = within(screen.getByTestId('explorer-toolbar')).getByTestId('explorer-desktop-toolbar')
+    await user.click(within(desktopToolbar).getByRole('button', { name: '编辑路径' }))
     const addr = screen.getByLabelText('地址栏')
     await user.clear(addr)
     await user.type(addr, 'plugins{Enter}')
@@ -281,19 +282,19 @@ describe('ResourceExplorer（mock 假后端）', () => {
     ).toBeInTheDocument()
 
     // 后退回根
-    const back = screen.getByRole('button', { name: '后退' })
+    const back = within(desktopToolbar).getByRole('button', { name: '后退' })
     expect(back).not.toBeDisabled()
     await user.click(back)
     expect(await screen.findByText('locked.txt')).toBeInTheDocument()
 
     // 三视图切换已收敛为分段控件（Segments/Segment）：每段是 role=tab，
     // 选中态由 aria-selected 表达（原 button + aria-pressed）。
-    await user.click(screen.getByRole('tab', { name: '大图标' }))
-    expect(screen.getByRole('tab', { name: '大图标' })).toHaveAttribute('aria-selected', 'true')
-    await user.click(screen.getByRole('tab', { name: '列表' }))
-    expect(screen.getByRole('tab', { name: '列表' })).toHaveAttribute('aria-selected', 'true')
-    await user.click(screen.getByRole('tab', { name: '详细信息' }))
-    expect(screen.getByRole('tab', { name: '详细信息' })).toHaveAttribute('aria-selected', 'true')
+    await user.click(within(desktopToolbar).getByRole('tab', { name: '大图标' }))
+    expect(within(desktopToolbar).getByRole('tab', { name: '大图标' })).toHaveAttribute('aria-selected', 'true')
+    await user.click(within(desktopToolbar).getByRole('tab', { name: '列表' }))
+    expect(within(desktopToolbar).getByRole('tab', { name: '列表' })).toHaveAttribute('aria-selected', 'true')
+    await user.click(within(desktopToolbar).getByRole('tab', { name: '详细信息' }))
+    expect(within(desktopToolbar).getByRole('tab', { name: '详细信息' })).toHaveAttribute('aria-selected', 'true')
   })
 
   it('分段/导航/面包屑/工具/视图同处一条横栏，面包屑只一份', async () => {
@@ -305,22 +306,23 @@ describe('ResourceExplorer（mock 假后端）', () => {
 
     // 原先四条横栏（分段 / 导航+地址栏+视图 / 面包屑 / 八个平铺按钮）现在同处一个横栏容器。
     const bar = screen.getByTestId('explorer-toolbar')
-    expect(within(bar).getByRole('button', { name: '分段占位' })).toBeInTheDocument()
-    expect(within(bar).getByRole('button', { name: '后退' })).toBeInTheDocument()
-    expect(within(bar).getByRole('button', { name: '前进' })).toBeInTheDocument()
-    expect(within(bar).getByRole('navigation', { name: '路径导航' })).toBeInTheDocument()
-    expect(within(bar).getByRole('button', { name: '新建' })).toBeInTheDocument()
-    expect(within(bar).getByRole('button', { name: '上传' })).toBeInTheDocument()
-    expect(within(bar).getByRole('button', { name: '搜索' })).toBeInTheDocument()
-    expect(within(bar).getByRole('button', { name: '更多操作' })).toBeInTheDocument()
-    expect(within(bar).getByRole('tab', { name: '详细信息' })).toBeInTheDocument()
+    const desktop = within(bar).getByTestId('explorer-desktop-toolbar')
+    expect(within(desktop).getByRole('button', { name: '分段占位' })).toBeInTheDocument()
+    expect(within(desktop).getByRole('button', { name: '后退' })).toBeInTheDocument()
+    expect(within(desktop).getByRole('button', { name: '前进' })).toBeInTheDocument()
+    expect(within(desktop).getByRole('navigation', { name: '路径导航' })).toBeInTheDocument()
+    expect(within(desktop).getByRole('button', { name: '新建' })).toBeInTheDocument()
+    expect(within(desktop).getByRole('button', { name: '上传' })).toBeInTheDocument()
+    expect(within(desktop).getByRole('button', { name: '搜索' })).toBeInTheDocument()
+    expect(within(desktop).getByRole('button', { name: '更多操作' })).toBeInTheDocument()
+    expect(within(desktop).getByRole('tab', { name: '详细信息' })).toBeInTheDocument()
 
     // 病症之一是「路径输入框里一份、下面再渲染一份」——现在全局只有一份路径 UI。
     expect(screen.getAllByRole('navigation', { name: '路径导航' })).toHaveLength(1)
     expect(screen.queryByLabelText('地址栏')).not.toBeInTheDocument()
 
     // 目录汇总取自真实列表（种子根目录 3 项 + 唯一文件的字节数），不是写死的装饰。
-    expect(within(bar).getByRole('button', { name: '编辑路径' })).toHaveTextContent(/^3 项 · \d+ B$/)
+    expect(within(desktop).getByRole('button', { name: '编辑路径' })).toHaveTextContent(/^3 项 · \d+ B$/)
   })
 
   it('收进「更多操作」的动作仍可达、可键盘打开、可触发', async () => {
@@ -330,7 +332,8 @@ describe('ResourceExplorer（mock 假后端）', () => {
     await screen.findByText('server.properties')
 
     const bar = screen.getByTestId('explorer-toolbar')
-    const more = within(bar).getByRole('button', { name: '更多操作' })
+    const desktop = within(bar).getByTestId('explorer-desktop-toolbar')
+    const more = within(desktop).getByRole('button', { name: '更多操作' })
 
     // 键盘可达：聚焦下拉触发器后回车即展开（Radix DropdownMenu 语义）。
     more.focus()
@@ -350,11 +353,11 @@ describe('ResourceExplorer（mock 假后端）', () => {
     expect(screen.getByRole('checkbox', { name: 'plugins' })).toBeChecked()
 
     // 有选中后下载/删除提升为明文按钮（此时它们是用户的下一步动作，不该藏起来）。
-    expect(within(bar).getByRole('button', { name: '下载' })).toBeEnabled()
-    expect(within(bar).getByRole('button', { name: '删除' })).toBeEnabled()
+    expect(within(desktop).getByRole('button', { name: '下载' })).toBeEnabled()
+    expect(within(desktop).getByRole('button', { name: '删除' })).toBeEnabled()
 
     // 「清空选择」转可用，且从下拉里点得动。
-    await user.click(within(bar).getByRole('button', { name: '更多操作' }))
+    await user.click(within(desktop).getByRole('button', { name: '更多操作' }))
     const clear = within(await screen.findByRole('menu')).getByRole('menuitem', { name: /清空选择/ })
     expect(clear).not.toHaveAttribute('aria-disabled', 'true')
     await user.click(clear)
@@ -362,8 +365,66 @@ describe('ResourceExplorer（mock 假后端）', () => {
       expect(screen.getByRole('checkbox', { name: 'server.properties' })).not.toBeChecked(),
     )
     // 选中清空后下载/删除退回下拉，明文位不再有永久 disabled 的噪声按钮。
-    expect(within(bar).queryByRole('button', { name: '下载' })).not.toBeInTheDocument()
-    expect(within(bar).queryByRole('button', { name: '删除' })).not.toBeInTheDocument()
+    expect(within(desktop).queryByRole('button', { name: '下载' })).not.toBeInTheDocument()
+    expect(within(desktop).queryByRole('button', { name: '删除' })).not.toBeInTheDocument()
+  })
+
+  it('手机版工具栏保留目录树、搜索、回收站、新建和上传入口，目录树从左侧抽屉滑出', async () => {
+    loginMockUser()
+    const originalMatchMedia = window.matchMedia
+    window.matchMedia = ((query: string) => ({
+      matches: query === '(max-width: 639px)',
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    })) as unknown as typeof window.matchMedia
+    const user = userEvent.setup()
+    try {
+      renderWithProviders(<ResourceExplorer instanceId={1} />)
+      await screen.findByText('server.properties')
+
+      const bar = screen.getByTestId('explorer-toolbar')
+      const mobileActions = within(bar).getByTestId('explorer-mobile-actions')
+      expect(within(mobileActions).getByRole('button', { name: '文件目录树' })).toBeInTheDocument()
+      expect(within(mobileActions).getByRole('button', { name: '新建' })).toBeInTheDocument()
+      expect(within(mobileActions).getByRole('button', { name: '上传' })).toBeInTheDocument()
+      expect(within(mobileActions).getByRole('button', { name: '搜索' })).toBeInTheDocument()
+      expect(within(mobileActions).getByRole('button', { name: '回收站' })).toBeInTheDocument()
+
+      await user.click(within(mobileActions).getByRole('button', { name: '文件目录树' }))
+      const drawer = await screen.findByTestId('resource-mobile-sidebar')
+      expect(drawer).toBeVisible()
+      expect(within(drawer).getByRole('tree', { name: '文件目录树' })).toBeInTheDocument()
+      await user.keyboard('{Escape}')
+
+      // 抽屉关闭后，高频搜索入口仍可直接打开工作区。
+      await user.click(within(mobileActions).getByRole('button', { name: '搜索' }))
+      expect(await screen.findByPlaceholderText('输入关键字搜索文件内容…')).toBeInTheDocument()
+
+      // 回收站与新建按钮必须有清晰可访问名，避免手机端只剩图标后无法判断用途。
+      expect(within(mobileActions).getByRole('button', { name: '新建' })).toHaveAccessibleName('新建')
+      expect(within(mobileActions).getByRole('button', { name: '上传' })).toHaveAccessibleName('上传')
+      expect(within(mobileActions).getByRole('button', { name: '回收站' })).toHaveAccessibleName('回收站')
+    } finally {
+      window.matchMedia = originalMatchMedia
+    }
+  })
+
+  it('首次进入时默认展示常用收藏目录', async () => {
+    loginMockUser()
+    window.localStorage.removeItem('jm-explorer-favorites:1')
+    window.localStorage.removeItem('jm-explorer-favorites-seeded:1')
+    renderWithProviders(<ResourceExplorer instanceId={1} />)
+
+    await screen.findByText('server.properties')
+    const favorites = screen.getByTestId('explorer-favorites')
+    expect(within(favorites).getByText('config', { exact: true })).toBeInTheDocument()
+    expect(within(favorites).getByText('plugins', { exact: true })).toBeInTheDocument()
+    expect(within(favorites).getByText('logs', { exact: true })).toBeInTheDocument()
   })
 
   it('目录汇总不造数——加载失败时不显示项数与大小', async () => {
@@ -372,7 +433,8 @@ describe('ResourceExplorer（mock 假后端）', () => {
     renderWithProviders(<ResourceExplorer instanceId={1} />)
 
     await waitFor(() => expect(screen.getByText('注入的模拟错误')).toBeInTheDocument())
-    expect(screen.getByRole('button', { name: '编辑路径' })).toHaveTextContent('')
+    const desktop = within(screen.getByTestId('explorer-toolbar')).getByTestId('explorer-desktop-toolbar')
+    expect(within(desktop).getByRole('button', { name: '编辑路径' })).toHaveTextContent('')
   })
 })
 

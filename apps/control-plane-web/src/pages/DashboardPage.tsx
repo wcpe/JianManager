@@ -7,6 +7,7 @@ import ConsoleHeader from '@/components/console/ConsoleHeader'
 import { AssistantDock } from '@/components/views/assistant/AssistantDock'
 import { useAssistantChat } from '@/components/views/assistant/useAssistantChat'
 import { AssistantChatProvider } from '@/components/views/assistant/assistant-chat-context'
+import { clampSidebarWidth } from '@/lib/console/sidebar-layout'
 import { useConsoleStore } from '@/stores/console'
 import WorkspaceSidebar from '@/components/console/WorkspaceSidebar'
 import CommandPalette from '@/components/console/CommandPalette'
@@ -14,17 +15,24 @@ import MobileConsoleNav from '@/components/console/MobileConsoleNav'
 import Workspace from '@/components/console/Workspace'
 
 /** 
- * 侧栏基准宽度（阶段 6）：展开 246px / 折叠 54px，照原型 `.sidebar`。
+ * 侧栏宽度变量的内联初值：展开宽度取 store 持久值（默认 246px），折叠 54px 保持原型值。
  *
  * 为什么要在外壳上写这两个变量：外壳 CSS 的原值是 15rem / 3.5rem（240 / 56），
  * 与 ui 包 `SideNav` 的 246 / 54 差 6px——两个真源不齐时，侧栏右缘会与品牌列、
  * 内容区错开几像素（折叠动画期间最明显）。变量挂在外壳而不是侧栏上，
  * 是因为顶栏品牌列读的是同一组变量，必须同源。
+ *
+ * 【为什么用 getState 而不订阅】展开宽度是可拖拽的用户偏好：在这里订阅会让
+ * 整个页面树根（约 920 个元素）每次拖动提交/键盘调整都重渲染。首次渲染用
+ * `getState()` 取持久值即可；运行期的变更由 WorkspaceSidebar 的 effect 与拖动
+ * 处理器直接写 DOM CSS 变量，不经过本组件。
  */
-const SIDEBAR_WIDTH_VARS = {
-  '--sidebar-expanded-width': '246px',
-  '--sidebar-collapsed-width': '54px',
-} as CSSProperties
+function sidebarWidthVars(): CSSProperties {
+  return {
+    '--sidebar-expanded-width': `${clampSidebarWidth(useConsoleStore.getState().sidebarWidth)}px`,
+    '--sidebar-collapsed-width': '54px',
+  } as CSSProperties
+}
 
 /** 
  * 运维控制台 Shell（方案 C 品牌顶栏贯通）：
@@ -65,7 +73,7 @@ export default function DashboardPage() {
   return (
     <div
       data-slot="console-shell"
-      style={SIDEBAR_WIDTH_VARS}
+      style={sidebarWidthVars()}
       className="jm-console-shell flex h-screen w-screen flex-col overflow-hidden"
     >
       {/* 整个外壳共享同一份助手会话状态：首页（路由树内）与浮窗（Shell 层）

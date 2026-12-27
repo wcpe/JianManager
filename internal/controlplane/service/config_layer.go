@@ -10,6 +10,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 )
@@ -25,6 +26,8 @@ import (
 var (
 	// ErrConfigFileNotFound 配置文件不存在（含已软删）。
 	ErrConfigFileNotFound = errors.New("配置文件不存在")
+	// ErrConfigTrashConflict 表示回收站记录已恢复、清理或重新删除。
+	ErrConfigTrashConflict = errors.New("配置文件的回收站状态已变化，请刷新后重试")
 	// ErrConfigFileExists 同名配置文件已存在（软删的也占用名字，避免历史混淆）。
 	ErrConfigFileExists = errors.New("同名配置文件已存在")
 	// ErrConfigFormatImmutable 格式创建后不可改。
@@ -293,6 +296,87 @@ func (s *ConfigFileService) List(keyword string, page, pageSize int) ([]ConfigFi
 	return out, total, nil
 }
 
+// ListDeleted 列出回收站中的配置逻辑文件。
+func (s *ConfigFileService) ListDeleted(keyword string, page, pageSize int) ([]ConfigFileView, int64, error) {
+	if page < 1 {
+		page = 1
+	}
+	if pageSize <= 0 || pageSize > 200 {
+		pageSize = 20
+	}
+	q := s.db.Unscoped().Model(&model.ConfigFile{}).Where("deleted_at IS NOT NULL")
+	if kw := strings.TrimSpace(keyword); kw != "" {
+		like := "%" + kw + "%"
+		q = q.Where("name LIKE ? OR description LIKE ?", like, like)
+	}
+	var total int64
+	if err := q.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	var rows []model.ConfigFile
+	if err := q.Order("deleted_at DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&rows).Error; err != nil {
+		return nil, 0, err
+	}
+	out := make([]ConfigFileView, 0, len(rows))
+	for _, row := range rows {
+		count, err := s.layerCount(row.ID)
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, ConfigFileView{ConfigFile: row, LayerCount: count})
+	}
+	return out, total, nil
+}
+
+// deletedConfig 读取本次删除的时间。下游写入仍需匹配它，避免操作到重新删除的同一文件。
+func (s *ConfigFileService) deletedConfig(id uint) (*model.ConfigFile, error) {
+	var row model.ConfigFile
+	if err := s.db.Unscoped().First(&row, id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, fmt.Errorf("%w: #%d", ErrConfigFileNotFound, id)
+		}
+		return nil, err
+	}
+	if !row.DeletedAt.Valid {
+		return nil, ErrConfigTrashConflict
+	}
+	return &row, nil
+}
+
+func checkTrashWrite(result *gorm.DB) error {
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return ErrConfigTrashConflict
+	}
+	return nil
+}
+
+// Restore 仅恢复检查时的那条回收站记录。
+func (s *ConfigFileService) Restore(id uint) error {
+	row, err := s.deletedConfig(id)
+	if err != nil {
+		return err
+	}
+	return checkTrashWrite(s.db.Unscoped().Model(row).
+		Where("deleted_at = ?", row.DeletedAt.Time).Update("deleted_at", nil))
+}
+
+// Purge 先按删除时间抢占记录，再在同一事务内删除历史，任一步失败都回滚。
+func (s *ConfigFileService) Purge(id uint) error {
+	row, err := s.deletedConfig(id)
+	if err != nil {
+		return err
+	}
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		if err := checkTrashWrite(tx.Unscoped().Where("deleted_at = ?", row.DeletedAt.Time).Delete(row)); err != nil {
+			return err
+		}
+		return tx.Where("config_file_id = ?", id).Delete(&model.ConfigLayerVersion{}).Error
+	})
+}
+
 // mustGet 读取未软删的配置文件。
 func (s *ConfigFileService) mustGet(id uint) (*model.ConfigFile, error) {
 	var row model.ConfigFile
@@ -503,43 +587,61 @@ type SaveLayerInput struct {
 	ExpectedHeadVersionID uint `json:"expectedHeadVersionId,omitempty"`
 }
 
+// writeLayer 在同一事务中检查文件、分组和版本，再追加历史。
+// 与分组合并、删除共用组行锁，避免在检查通过后写入一个已经被移走的作用域。
+func (s *ConfigFileService) writeLayer(id uint, level model.ConfigScopeLevel, scopeID uint, apply func(*ConfigFileService, *model.ConfigFile) (*model.ConfigLayerVersion, error)) (*model.ConfigLayerVersion, error) {
+	var result *model.ConfigLayerVersion
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var file model.ConfigFile
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&file, id).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return fmt.Errorf("%w: #%d", ErrConfigFileNotFound, id)
+			}
+			return err
+		}
+		layers := NewConfigFileService(tx)
+		if err := layers.ensureScopeExists(level, scopeID); err != nil {
+			return err
+		}
+		var err error
+		result, err = apply(layers, &file)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
 // SaveLayer 保存某作用域的新版本（追加，不改历史）。
 //
 // 校验时机（§6.1）：保存时只校验**该层原文**，不做合并校验——
 // 某一层本身可能不满足完整 schema（它只是一份覆盖片段），合并后才该满足。
 func (s *ConfigFileService) SaveLayer(configFileID uint, in SaveLayerInput, authorID uint) (*model.ConfigLayerVersion, error) {
-	file, err := s.mustGet(configFileID)
-	if err != nil {
-		return nil, err
-	}
 	level := model.ConfigScopeLevel(strings.ToLower(strings.TrimSpace(in.ScopeLevel)))
-	if !model.ValidConfigScopeLevel(level) {
-		return nil, ErrConfigScopeInvalid
-	}
-	if err := s.ensureScopeExists(level, in.ScopeID); err != nil {
-		return nil, err
-	}
-	// 乐观并发：调用方声明「我是基于哪一版 head 改的」。已变则拒写——
-	// 否则会把别人刚保存的整层内容静默覆盖（新版本成为 head，对方的改动只在历史里）。
-	if in.ExpectedHeadVersionID != 0 {
-		head, err := s.currentLayerHeadID(file.ID, level, in.ScopeID)
-		if err != nil {
-			return nil, err
+	return s.writeLayer(configFileID, level, in.ScopeID, func(layers *ConfigFileService, file *model.ConfigFile) (*model.ConfigLayerVersion, error) {
+		// 乐观并发：调用方声明「我是基于哪一版 head 改的」。已变则拒写——
+		// 否则会把别人刚保存的整层内容静默覆盖（新版本成为 head，对方的改动只在历史里）。
+		if in.ExpectedHeadVersionID != 0 {
+			head, err := layers.currentLayerHeadID(file.ID, level, in.ScopeID)
+			if err != nil {
+				return nil, err
+			}
+			if head != in.ExpectedHeadVersionID {
+				return nil, ErrConfigLayerConflict
+			}
 		}
-		if head != in.ExpectedHeadVersionID {
-			return nil, ErrConfigLayerConflict
+		// 敏感字段占位符还原：历史与 head 接口默认把敏感值脱敏为 ***，
+		// 用户基于遮罩后的文本编辑时，未动过的敏感行仍然是 ***——直接存会把
+		// 真实密钥写成星号。这里把「值仍是占位符」的行改回当前 head 的原文；
+		// 用户真改了值（不再是 ***）则保留用户输入。
+		content := layers.restoreMaskedSecrets(file, level, in.ScopeID, in.Content)
+		// 该层原文的语法与 schema 校验。
+		if issues := layers.validateLayerContent(file, content); len(issues) > 0 {
+			return nil, &ConfigLayerValidationError{Issues: issues}
 		}
-	}
-	// 敏感字段占位符还原：历史与 head 接口默认把敏感值脱敏为 ***，
-	// 用户基于遮罩后的文本编辑时，未动过的敏感行仍然是 ***——直接存会把
-	// 真实密钥写成星号。这里把「值仍是占位符」的行改回当前 head 的原文；
-	// 用户真改了值（不再是 ***）则保留用户输入。
-	content := s.restoreMaskedSecrets(file, level, in.ScopeID, in.Content)
-	// 该层原文的语法与 schema 校验。
-	if issues := s.validateLayerContent(file, content); len(issues) > 0 {
-		return nil, &ConfigLayerValidationError{Issues: issues}
-	}
-	return s.appendLayer(file, level, in.ScopeID, content, in.Remark, nil, authorID)
+		return layers.appendLayer(file, level, in.ScopeID, content, in.Remark, nil, authorID)
+	})
 }
 
 // currentLayerHeadID 返回某作用域当前 head 的版本 id；无任何版本时返回 0。
@@ -900,28 +1002,20 @@ func sensitiveKeyOfLine(format, line string) (key string, sep int, trimmed strin
 // RollbackLayer 回退到指定版本：**追加一个新版本**，内容复制自源版本（§4.2）。
 // 历史行永不修改，因此回退本身也可再回退。
 func (s *ConfigFileService) RollbackLayer(configFileID uint, level model.ConfigScopeLevel, scopeID, versionID, authorID uint, remark string) (*model.ConfigLayerVersion, error) {
-	if _, err := s.mustGet(configFileID); err != nil {
-		return nil, err
-	}
-	if !model.ValidConfigScopeLevel(level) {
-		return nil, ErrConfigScopeInvalid
-	}
-	var src model.ConfigLayerVersion
-	if err := s.db.Where("id = ? AND config_file_id = ? AND scope_level = ? AND scope_ref_id = ?",
-		versionID, configFileID, level, scopeID).First(&src).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, fmt.Errorf("%w: #%d", ErrConfigVersionNotFound, versionID)
+	return s.writeLayer(configFileID, level, scopeID, func(layers *ConfigFileService, file *model.ConfigFile) (*model.ConfigLayerVersion, error) {
+		var src model.ConfigLayerVersion
+		if err := layers.db.Where("id = ? AND config_file_id = ? AND scope_level = ? AND scope_ref_id = ?",
+			versionID, configFileID, level, scopeID).First(&src).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, fmt.Errorf("%w: #%d", ErrConfigVersionNotFound, versionID)
+			}
+			return nil, err
 		}
-		return nil, err
-	}
-	file, err := s.mustGet(configFileID)
-	if err != nil {
-		return nil, err
-	}
-	if remark == "" {
-		remark = fmt.Sprintf("回退到 v%d", src.VersionNo)
-	}
-	return s.appendLayer(file, level, scopeID, src.Content, remark, &src.ID, authorID)
+		if remark == "" {
+			remark = fmt.Sprintf("回退到 v%d", src.VersionNo)
+		}
+		return layers.appendLayer(file, level, scopeID, src.Content, remark, &src.ID, authorID)
+	})
 }
 
 // DeleteLayer 删除某作用域的全部版本（含历史）。
@@ -978,9 +1072,12 @@ func (s *ConfigFileService) ensureScopeExists(level model.ConfigScopeLevel, scop
 	var count int64
 	switch level {
 	case model.ConfigScopeGroup:
-		if err := s.db.Model(&model.InstanceGroupNode{}).Where("id = ?", scopeID).Count(&count).Error; err != nil {
-			return err
+		var group model.InstanceGroupNode
+		err := s.db.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Where("id = ?", scopeID).First(&group).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return fmt.Errorf("%w: %s:%d", ErrConfigScopeRefNotFound, level, scopeID)
 		}
+		return err
 	case model.ConfigScopeInstance:
 		if err := s.db.Model(&model.Instance{}).Where("id = ?", scopeID).Count(&count).Error; err != nil {
 			return err

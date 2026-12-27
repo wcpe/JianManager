@@ -1,38 +1,59 @@
-// 视图已回迁应用侧（迁包已撤销）；本层只注入发现结果与编辑器（受控化）。
-import { GenericConfigSegment as GenericConfigSegmentView } from '@/components/views/console/GenericConfigSegment'
+import { useState } from 'react'
 import { useConfigDiscover } from '@/api/configs'
 import ConfigFileEditor from '@/components/config-explorer/ConfigFileEditor'
+import ConfigVersionDrawer from '@/components/config-explorer/ConfigVersionDrawer'
+import {
+  GenericConfigSegment as GenericConfigSegmentView,
+  type ConfigEditorSlot,
+} from '@/components/views/console/GenericConfigSegment'
 
-/** 
- * 结构化配置编辑分段的取数接线层（衔接450 复用）。
- *
- * 左栏「发现 → 选中」已入包；右侧编辑器留应用侧（`ConfigFileEditor` 含 schema 表单 /
- * 原文双模式与配置版本能力），经 renderEditor 注入。
- */
-export default function GenericConfigSegment({ instanceId }: { instanceId: number }) {
-  const { data, isLoading } = useConfigDiscover(instanceId)
+/** 实例页每次点击插件的配置入口都会发出一个新请求。 */
+interface GenericConfigSegmentProps {
+  instanceId: number
+  openRequest?: { path: string }
+}
 
+/** 实例与路径共同隔离草稿、版本对比范围与回滚目标。 */
+function WorkspaceEditor({ instanceId, path, dirty, ...props }: ConfigEditorSlot & { instanceId: number }) {
+  const [versionsOpen, setVersionsOpen] = useState(false)
   return (
-    <GenericConfigSegmentView
-      files={data?.files ?? []}
-      isLoading={isLoading}
-      renderEditor={({ path, onClose }) => (
-        <ConfigFileEditor
+    <>
+      <ConfigFileEditor
+        {...props}
+        workspace
+        instanceId={instanceId}
+        path={path}
+        name={path.split('/').pop() ?? path}
+        onAfterSave={() => { /* 保存请求会自动刷新配置缓存。 */ }}
+        onOpenVersions={() => setVersionsOpen(true)}
+      />
+      {versionsOpen && (
+        <ConfigVersionDrawer
           instanceId={instanceId}
-          path={path}
-          name={path.split('/').pop() ?? path}
-          onClose={onClose}
-          onAfterSave={() => {
-            /* 读取查询在保存后自动失效刷新 */
-          }}
-          onOpenVersions={() => {
-            /* 版本抽屉仅在文件配置页；此处不阻塞编辑 */
-          }}
-          onDirtyChange={() => {
-            /* 详情页不接管切换守卫 */
-          }}
+          filePath={path}
+          open={versionsOpen}
+          onOpenChange={setVersionsOpen}
+          rollbackBlocked={dirty}
+          onRolledBack={() => setVersionsOpen(false)}
         />
       )}
+    </>
+  )
+}
+
+/** 复用配置发现、编辑和历史查询，不按外部指定的路径直接读取文件。 */
+export default function GenericConfigSegment({ instanceId, openRequest }: GenericConfigSegmentProps) {
+  const { data, isLoading, isError, refetch } = useConfigDiscover(instanceId)
+  return (
+    <GenericConfigSegmentView
+      key={instanceId}
+      openRequest={openRequest}
+      files={data?.files ?? []}
+      truncated={data?.truncated}
+      isLoading={isLoading}
+      isError={isError}
+      onRetry={() => void refetch()}
+      renderEditor={(props) => <WorkspaceEditor key={props.path} instanceId={instanceId} {...props} />}
     />
   )
 }

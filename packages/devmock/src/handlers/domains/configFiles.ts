@@ -36,6 +36,7 @@ export interface MockConfigFileDefinition {
   createdAt: string
   updatedAt: string
   layerCount: number
+  deletedAt?: string
 }
 
 /** 层作用域：分组级（任意分组树层级）或实例级。 */
@@ -130,6 +131,15 @@ const configLayers = db<MockConfigLayer>('config-file-layers', () => [
     createdAt: rfc3339(120),
   },
 ])
+
+function activeConfigFile(id: number): MockConfigFileDefinition | undefined {
+  return configFileDefinitions.list((file) => file.id === id && !file.deletedAt)[0]
+}
+
+/** 分组仍被配置层引用时，分组合并/删除必须拒绝，避免留下不可编辑层。 */
+export function hasConfigGroupLayers(groupId: number): boolean {
+  return configLayers.list((layer) => layer.scopeType === 'group' && Number(layer.scopeId) === groupId).length > 0
+}
 
 function nextLayerId(): number {
   return configLayers.list().reduce((mx, l) => Math.max(mx, l.id), 0) + 1
@@ -235,13 +245,24 @@ export const handlers = [
   }),
 
   // ── 中央配置文件定义（configFiles.ts）─────────────────────────────────────
+  domainRoute('get', '/config-files/trash', (info) => {
+    const denied = requireAuth(info)
+    if (denied) return denied
+    return HttpResponse.json({
+      files: configFileDefinitions.list((f) => Boolean(f.deletedAt)),
+      total: configFileDefinitions.list((f) => Boolean(f.deletedAt)).length,
+      page: 1,
+      pageSize: 20,
+    })
+  }),
+
   domainRoute('get', '/config-files', (info) => {
     const denied = requireAuth(info)
     if (denied) return denied
     const url = new URL(info.request.url)
     const page = Math.max(1, Number(url.searchParams.get('page') ?? 1))
     const pageSize = Math.max(1, Number(url.searchParams.get('pageSize') ?? 20))
-    const all = configFileDefinitions.list()
+    const all = configFileDefinitions.list((f) => !f.deletedAt)
     const start = (page - 1) * pageSize
     return HttpResponse.json({
       files: all.slice(start, start + pageSize),
@@ -255,7 +276,7 @@ export const handlers = [
     const denied = requireAuth(info)
     if (denied) return denied
     const id = Number((info.params as { id: string }).id)
-    const found = configFileDefinitions.list((f) => f.id === id)[0]
+    const found = configFileDefinitions.list((f) => f.id === id && !f.deletedAt)[0]
     if (!found) return HttpResponse.json({ code: 'NOT_FOUND', message: '配置文件不存在' }, { status: 404 })
     return HttpResponse.json(found)
   }),
@@ -284,7 +305,7 @@ export const handlers = [
     if (denied) return denied
     const id = Number((info.params as { id: string }).id)
     const body = (await info.request.json()) as Partial<MockConfigFileDefinition>
-    const found = configFileDefinitions.list((f) => f.id === id)[0]
+    const found = configFileDefinitions.list((f) => f.id === id && !f.deletedAt)[0]
     if (!found) return HttpResponse.json({ code: 'NOT_FOUND', message: '配置文件不存在' }, { status: 404 })
     const updated = { ...found, ...body, id, updatedAt: rfc3339() }
     configFileDefinitions.update(id, body)
@@ -295,8 +316,29 @@ export const handlers = [
     const denied = requirePlatformAdmin(info)
     if (denied) return denied
     const id = Number((info.params as { id: string }).id)
+    const found = configFileDefinitions.list((f) => f.id === id && !f.deletedAt)[0]
+    if (!found) return HttpResponse.json({ code: 'NOT_FOUND', message: '配置文件不存在' }, { status: 404 })
+    configFileDefinitions.update(id, { deletedAt: rfc3339() })
+    return new HttpResponse(null, { status: 204 })
+  }),
+
+  domainRoute('post', '/config-files/:id/restore', (info) => {
+    const denied = requirePlatformAdmin(info)
+    if (denied) return denied
+    const id = Number((info.params as { id: string }).id)
+    const found = configFileDefinitions.list((f) => f.id === id && Boolean(f.deletedAt))[0]
+    if (!found) return HttpResponse.json({ code: 'NOT_FOUND', message: '配置文件不在回收站中' }, { status: 404 })
+    configFileDefinitions.update(id, { deletedAt: undefined, updatedAt: rfc3339() })
+    return new HttpResponse(null, { status: 204 })
+  }),
+
+  domainRoute('delete', '/config-files/:id/permanent', (info) => {
+    const denied = requirePlatformAdmin(info)
+    if (denied) return denied
+    const id = Number((info.params as { id: string }).id)
+    const found = configFileDefinitions.list((f) => f.id === id && Boolean(f.deletedAt))[0]
+    if (!found) return HttpResponse.json({ code: 'NOT_FOUND', message: '配置文件不在回收站中' }, { status: 404 })
     configFileDefinitions.remove(id)
-    // 连带删除该定义的全部层版本，避免列表里出现孤儿 layerCount
     configLayers.list((l) => l.configFileId === id).forEach((l) => configLayers.remove(l.id))
     return new HttpResponse(null, { status: 204 })
   }),
@@ -306,6 +348,7 @@ export const handlers = [
     const denied = requireAuth(info)
     if (denied) return denied
     const id = Number((info.params as { id: string }).id)
+    if (!activeConfigFile(id)) return HttpResponse.json({ code: 'NOT_FOUND', message: '配置文件不存在' }, { status: 404 })
     const layers = configLayers.list((l) => l.configFileId === id)
     // head = 每个 (scopeType, scopeId) 的最新版本
     const heads = new Map<string, MockConfigLayer>()
@@ -336,6 +379,7 @@ export const handlers = [
     const denied = requirePlatformAdmin(info)
     if (denied) return denied
     const id = Number((info.params as { id: string }).id)
+    if (!activeConfigFile(id)) return HttpResponse.json({ code: 'NOT_FOUND', message: '配置文件不存在' }, { status: 404 })
     const body = (await info.request.json()) as { scopeType: 'group' | 'instance'; scopeId: string; content?: string; comment?: string }
     const same = configLayers.list((l) => l.configFileId === id && l.scopeType === body.scopeType && l.scopeId === body.scopeId)
     const layer: MockConfigLayer = {
@@ -362,6 +406,7 @@ export const handlers = [
     const denied = requireAuth(info)
     if (denied) return denied
     const p = info.params as { id: string; scopeType: string; scopeId: string }
+    if (!activeConfigFile(Number(p.id))) return HttpResponse.json({ code: 'NOT_FOUND', message: '配置文件不存在' }, { status: 404 })
     const versions = configLayers
       .list((l) => l.configFileId === Number(p.id) && l.scopeType === p.scopeType && l.scopeId === p.scopeId)
       .sort((a, b) => b.versionNo - a.versionNo)
@@ -382,6 +427,7 @@ export const handlers = [
     const denied = requirePlatformAdmin(info)
     if (denied) return denied
     const p = info.params as { id: string; scopeType: string; scopeId: string }
+    if (!activeConfigFile(Number(p.id))) return HttpResponse.json({ code: 'NOT_FOUND', message: '配置文件不存在' }, { status: 404 })
     configLayers
       .list((l) => l.configFileId === Number(p.id) && l.scopeType === p.scopeType && l.scopeId === p.scopeId)
       .forEach((l) => configLayers.remove(l.id))
@@ -393,6 +439,7 @@ export const handlers = [
     const denied = requirePlatformAdmin(info)
     if (denied) return denied
     const p = info.params as { id: string; scopeType: string; scopeId: string }
+    if (!activeConfigFile(Number(p.id))) return HttpResponse.json({ code: 'NOT_FOUND', message: '配置文件不存在' }, { status: 404 })
     const body = (await info.request.json()) as { versionId?: number; remark?: string }
     const same = configLayers.list(
       (l) => l.configFileId === Number(p.id) && l.scopeType === p.scopeType && l.scopeId === p.scopeId,
@@ -427,6 +474,7 @@ export const handlers = [
     const denied = requireAuth(info)
     if (denied) return denied
     const id = Number((info.params as { id: string }).id)
+    if (!activeConfigFile(id)) return HttpResponse.json({ code: 'NOT_FOUND', message: '配置文件不存在' }, { status: 404 })
     const url = new URL(info.request.url)
     const instanceId = url.searchParams.get('instanceId') ?? ''
     const layers = configLayers

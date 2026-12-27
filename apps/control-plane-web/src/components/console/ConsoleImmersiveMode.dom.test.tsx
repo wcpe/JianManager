@@ -32,6 +32,7 @@ function renderImmersive(onExit = vi.fn()) {
   renderWithProviders(
     <ConsoleImmersiveMode
       initialInstanceId={1}
+      terminalTheme="midnight"
       onExit={onExit}
       renderPane={({ instanceId, focused, onFocus }) => (
         <div>

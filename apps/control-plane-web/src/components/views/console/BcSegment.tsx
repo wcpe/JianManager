@@ -62,12 +62,12 @@ export default function BcSegment({ registrations: input, renderBackendLink }: B
                 <li key={r.id} className="flex flex-wrap items-center gap-2 px-3 py-2 text-xs">
                   <Server className="size-3.5 shrink-0 text-muted-foreground" />
                   {renderBackendLink({ backendId: r.backendId, name: b?.name ?? `#${r.backendId}` })}
-                  {r.alias && <span className="text-muted-foreground">({r.alias})</span>}
+                  {r.alias && <span className="min-w-0 break-words text-muted-foreground">({r.alias})</span>}
                   {b && (
                     <StatusBadge
                       level={instanceStatusLevel(b.status)}
                       label={t(`instances.${b.status.toLowerCase()}`, b.status)}
-                      className="ml-auto"
+                      className="sm:ml-auto"
                     />
                   )}
                   {b && b.serverPort > 0 && <span className="font-mono tabular-nums text-muted-foreground">:{b.serverPort}</span>}

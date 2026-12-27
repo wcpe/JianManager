@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 
 import { loginMockUser } from '@/test/auth'
 import { renderWithProviders } from '@/test/render'
+import { useConsoleStore } from '@/stores/console'
 import DashboardPage from './DashboardPage'
 
 vi.mock('@/api/events', () => ({
@@ -19,19 +20,31 @@ vi.mock('@/api/instances', () => ({
   useStartInstance: () => ({ mutate: () => undefined }),
   useStopInstance: () => ({ mutate: () => undefined }),
   useRestartInstance: () => ({ mutate: () => undefined }),
+  useRecheckInstance: () => ({ mutate: () => undefined, isPending: false }),
   useKillInstance: () => ({ mutate: () => undefined }),
+  useDeleteInstance: () => ({ mutate: () => undefined }),
+  useAdoptInstanceRuntime: () => ({ mutate: () => undefined }),
+  useInstanceLifecyclePendingMap: () => new Map(),
+  // 侧栏资源面板的标签编辑走实例更新 mutation，整模块 mock 需同步提供。
+  useUpdateInstance: () => ({ mutateAsync: async () => undefined }),
   // 实例控制台始终初始化重建 mutation，布局测试的整模块 mock 必须同步提供。
   useRebuildInstance: () => ({ mutate: () => undefined }),
   // 路由挂 InstanceConsolePage 时会调用，工厂 mock 需带上（恒 false=非搭建中）。
   isProvisioningInstance: () => false,
   // 同上，损毁重建在途判定也已收敛为 api/instances 的具名导出（恒 false=非重建中）。
   isRebuildingInstance: () => false,
+  // 实例控制台在设置页签读取运行环境；布局测试路由为概览页，禁用态空数据即可。
+  useInstanceEnv: () => ({ data: undefined, isLoading: false, isError: false }),
   // 崩溃诊断卡经 crashSnapshots.ts 引用该常量（真模块），工厂 mock 缺它会在
   // 懒加载片段落地时抛「No export is defined」偶发炸布局用例。
   INSTANCE_QUERY_GC_TIME_MS: 15 * 60_000,
 }))
 vi.mock('@/api/nodes', () => ({
   useNodes: () => ({ data: [{ id: 1, name: 'alpha', status: 1, diskUsage: 12 }] }),
+}))
+vi.mock('@/api/sidebarFreeLayout', () => ({
+  useSidebarFreeLayout: () => ({ data: { version: 1, root: [] } }),
+  useSaveSidebarFreeLayout: () => ({ mutateAsync: vi.fn(async (layout: unknown) => layout) }),
 }))
 vi.mock('@/api/metrics', () => ({
   useMetricOverview: () => ({ data: { totals: { onlineNodeCount: 1, runningInstances: 2 } } }),
@@ -59,6 +72,7 @@ vi.mock('@/api/notification-feed', () => ({
 describe('DashboardPage 宽屏布局', () => {
   beforeEach(() => {
     loginMockUser()
+    useConsoleStore.setState({ mobileNavRequest: 0 })
   })
 
   it('Shell、右列和工作区容器显式满宽，避免宽屏右侧留白', () => {
@@ -132,7 +146,8 @@ describe('DashboardPage 宽屏布局', () => {
     const mobileNav = screen.getByLabelText('移动导航')
     expect(mobileNav).toHaveAttribute('data-slot', 'mobile-console-nav')
 
-    await user.click(within(mobileNav).getByRole('button', { name: '服务器运维' }))
+    // 底部工作区按钮只负责回到工作区首页，二级导航由顶栏左侧的侧栏入口打开。
+    await user.click(screen.getByRole('button', { name: '打开导航' }))
     expect(mobileNav.querySelector('[data-slot="mobile-nav-panel"]')).toHaveAttribute('data-state', 'open')
     // 阶段 6：底部格子是「工作区」，面板里列该工作区下的分组。
     // 面板内容按权限裁剪（本用例未登录特定角色，`instance.read` / `node.read` 不可见），
@@ -145,10 +160,10 @@ describe('DashboardPage 宽屏布局', () => {
     renderWithProviders(<DashboardPage />, { route: '/instances' })
 
     const mobileNav = screen.getByLabelText('移动导航')
-    await user.click(within(mobileNav).getByRole('button', { name: '服务器运维' }))
+    await user.click(screen.getByRole('button', { name: '打开导航' }))
 
     const panel = mobileNav.querySelector('[data-slot="mobile-nav-panel"]') as HTMLElement
-    expect(panel).toHaveAttribute('data-state', 'open')
+    await waitFor(() => expect(panel).toHaveAttribute('data-state', 'open'))
 
     await user.click(within(mobileNav).getByRole('button', { name: '收起移动导航' }))
 
@@ -161,7 +176,7 @@ describe('DashboardPage 宽屏布局', () => {
 
     const mobileNav = screen.getByLabelText('移动导航')
     // 阶段 6：群组网络已归入「服务器运维」工作区的「群组与工作台」分组。
-    await user.click(within(mobileNav).getByRole('button', { name: '服务器运维' }))
+    await user.click(screen.getByRole('button', { name: '打开导航' }))
 
     expect(within(mobileNav).getByRole('link', { name: '网络拓扑' })).toHaveAttribute('aria-current', 'page')
     expect(within(mobileNav).getByRole('link', { name: '分组管理' })).not.toHaveAttribute('aria-current')

@@ -22,6 +22,13 @@ describe('区域投影仅对运行中且画像支持探针世界指标的实例�
  * 探针全量样式要求「画像声明 probe 来源」且「运行时探针可用」二者同时成立。
  */
 describe('resolveMetricsTabStyle（探针有无两套样式判定）', () => {
+  it.each(['STOPPED', 'CRASHED', 'DAMAGED'])('%s 时保留历史曲线，仍遵守能力和数据来源限制', (status) => {
+    const signals = { status, probeAvailable: false }
+    expect(resolveMetricsTabStyle(backend, signals)).toBe('probe')
+    expect(resolveMetricsTabStyle({ ...backend, capabilities: [] }, signals)).toBe('lightweight')
+    expect(resolveMetricsTabStyle(beacon, signals)).toBe('lightweight')
+  })
+
   it('backend 画像 + 探针可用 → 探针全量样式', () => {
     expect(resolveMetricsTabStyle(backend, { probeAvailable: true })).toBe('probe')
   })

@@ -16,6 +16,7 @@ import (
 	"github.com/wcpe/JianManager/internal/platform/dataroot"
 	"github.com/wcpe/JianManager/internal/worker/artifactcache"
 	"github.com/wcpe/JianManager/internal/worker/bot"
+	"github.com/wcpe/JianManager/internal/worker/daemon"
 	"github.com/wcpe/JianManager/internal/worker/decompiler"
 	"github.com/wcpe/JianManager/internal/worker/jdk"
 	"github.com/wcpe/JianManager/internal/worker/metrics"
@@ -59,6 +60,7 @@ type Server struct {
 	nodeUUID            string
 	collector           *metrics.Collector
 	probeSnapshotReader ProbeSnapshotReader
+	managementProbe     func(context.Context) daemon.ManagementStatus
 	jdkMgr              *jdk.Manager
 	// logQuery日志 RPC 装配点（T11）；nil 时 Log* 走 Unimplemented。
 	logQuery     interface{}
@@ -193,6 +195,11 @@ func NewServer(manager *process.Manager, nodeUUID string, collector *metrics.Col
 // 读取器返回 false 时，实时指标继续走既有 HTTP → SLP → Query 回退链。
 func (s *Server) SetProbeSnapshotReader(r ProbeSnapshotReader) {
 	s.probeSnapshotReader = r
+}
+
+// SetManagementProbe 注入 Worker 本机只读托管检查，仅节点诊断按需调用。
+func (s *Server) SetManagementProbe(probe func(context.Context) daemon.ManagementStatus) {
+	s.managementProbe = probe
 }
 
 // SetHTTPClient 注入出站 client（经进程级代理）：Worker 升级二进制下载经此 client。
@@ -434,18 +441,12 @@ func (s *Server) ResyncInstances(ctx context.Context, req *workerpb.ResyncInstan
 
 // StartInstance 启动实例。
 //
-// 这是**人工启动**（CP 操作员动作）入口，故先显式解除崩溃熔断——「熔断期间人工启动
-// 不受阻」且「移除熔断锁后恢复自动重启」（spec §4 验收 5 / §5 人工确认解除）由同一次人工动作
-// 完成。自动重启路径（direct/docker waitLoop 回调 Manager.Start）不经此处，因此熔断期间不会被
-// 自己解除；配置编辑（SetLaunchConfig）也不再隐式清熔断（复审项 6）。
+// 人工启动成功才解除熔断。自动重启回调与配置编辑都不经过人工确认。
 func (s *Server) StartInstance(ctx context.Context, req *workerpb.InstanceActionRequest) (*workerpb.InstanceActionResponse, error) {
 	// N-3：先应用请求携带的生效限额，再启动。运行期配额登记的「待收紧限额」因此
 	// 不再依赖「启动前的幂等重注册一定成功」——重注册失败时限额仍随本请求送达。
 	s.applyActionLimits(req)
-	if reason, released := s.manager.ReleaseCircuitBreaker(req.InstanceUuid); released {
-		slog.Info("人工启动解除实例崩溃熔断", "instanceId", req.InstanceUuid, "wasReason", reason)
-	}
-	if err := s.manager.StartContext(ctx, req.InstanceUuid); err != nil {
+	if err := s.manager.ManualStartContext(ctx, req.InstanceUuid); err != nil {
 		return lifecycleActionFailure(ctx, err)
 	}
 	return &workerpb.InstanceActionResponse{Success: true}, nil
@@ -561,13 +562,14 @@ func (s *Server) SendCommand(ctx context.Context, req *workerpb.SendCommandReque
 
 // GetInstanceStatus 获取实例状态。
 func (s *Server) GetInstanceStatus(ctx context.Context, req *workerpb.InstanceActionRequest) (*workerpb.GetInstanceStatusResponse, error) {
-	state, err := s.manager.GetState(req.InstanceUuid)
+	state, obs, err := s.manager.InspectLifecycle(req.InstanceUuid)
 	if err != nil {
 		return nil, fmt.Errorf("获取实例状态失败: %w", err)
 	}
 	return &workerpb.GetInstanceStatusResponse{
 		InstanceUuid: req.InstanceUuid,
 		State:        string(state),
+		Lifecycle:    obs,
 	}, nil
 }
 

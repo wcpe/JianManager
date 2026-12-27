@@ -487,6 +487,29 @@
 - **关联 FR**: FR-005、FR-310
 - **权限**: `instance.delete`
 
+### POST /api/v1/instances/:id/recheck
+
+仅查询当前运行事实并有条件地更新实例记录。无请求体，需要 `instance.operate` 和实例访问权。关联 FR-005、FR-455、FR-459。
+
+成功返回 HTTP 200，结构与单实例详情一致。操作在途或 Worker 离线时保留原状态，在 `lifecycle.pendingReason` 中说明原因。复核不会下发启动、停止、重启或强制停止，也不会解除熔断。例子中托管进程仍在，业务进程已退出。
+
+```json
+{
+  "id": 42,
+  "status": "CRASHED",
+  "crashCount": 0,
+  "lifecycle": {
+    "business": "exited", "wrapper": "running", "connected": true,
+    "autoRestart": false, "checkedAtMs": 1800000000000, "confirmedAtMs": 1800000000000,
+    "circuitReason": "持续崩溃已熔断，10 分钟内崩溃 5 次（阈值 5）"
+  }
+}
+```
+
+`lifecycle` 可缺省，旧 Worker 可能只返回状态。`business` 与 `wrapper` 各自取 `running`、`exited` 或 `unknown`。`connected` 只表示 Worker 与 wrapper 的控制连接。`autoRestart` 为复核时生效的策略。时间为 Unix 毫秒，0 表示尚无记录。核对时间可以推进，确认时间仅在事实明确时更新。可选字段 `workerOffline`、`inFlight`、`pendingReason`、`circuitReason` 分别标记 Worker 不可达、有在途操作、待确认原因和熔断原因。离线或在途时不能从缺省值推断进程已退出。
+
+参数无效返回 400，未登录返回 401，缺少操作权限返回 403，实例不存在或不在可访问范围返回 404 `NOT_FOUND`，内部复核失败返回 500 `INTERNAL_ERROR`。
+
 ### POST /api/v1/instances/:id/start
 - **描述**: 启动实例。启动前依次过：在途长操作闸（FR-319 二轮②/FR-331，FR-323 补漏扩展：关联本实例的 provision/import/clone 任务未终态即 422 拒绝，文案按 kind 区分「搭建中/导入中/克隆中」并引导看任务中心）、内存水位预警闸（FR-317）、同步预检（FR-314）
 - **关联 FR**: FR-005、FR-314、FR-317、FR-319、FR-323、FR-331
@@ -896,7 +919,7 @@
 ### GET /api/v1/players
 - **描述**: 在线玩家列表，经 ServerProbe 探针事件实时聚合（FR-066/067），每个玩家标注所在子服（BC 跨服感知）；按可访问实例集合收敛
 - **权限**: `instance.read`
-- **响应**: `{ "players":[{"name":"alice","instanceId":3,"instanceName":"lobby"}], "backends":[{"instanceId":3,"instanceName":"lobby","available":true}] }`（`available=false` 的后端探针未连入，结果优雅降级）
+- **响应**: `{ "players":[{"name":"alice","instanceId":3,"instanceName":"lobby"}], "backends":[{"instanceId":3,"instanceName":"lobby","available":true,"onlineCount":1,"rosterIncomplete":false}] }`。`onlineCount` 是已知在线总数，`rosterIncomplete=true` 表示名单缺失、部分返回或与总数不一致，此时 `players` 只能作为已知样本，调用方不得把空名单解释为在线人数为零。`available=false` 的后端探针未连入时仍优雅降级，在线总数未知则省略 `onlineCount`。
 - **关联 FR**: FR-054
 
 ### GET /api/v1/instances/:id/players/events
@@ -1382,8 +1405,8 @@
 - **响应**:
   ```json
   [
-    { "id": 1, "uuid": "…", "name": "亚洲区", "parentId": null, "sort": 0, "instanceCount": 12 },
-    { "id": 2, "uuid": "…", "name": "生存", "parentId": 1, "sort": 0, "instanceCount": 5 }
+    { "id": 1, "uuid": "…", "name": "亚洲区", "parentId": null, "sort": 0, "marker": "", "instanceCount": 12 },
+    { "id": 2, "uuid": "…", "name": "生存", "parentId": 1, "sort": 0, "marker": "生存", "instanceCount": 5 }
   ]
   ```
   - `instanceCount`：该节点子树（含自身及所有后代）去重后的实例数（同一实例属多组/属祖先与后代只计一次）
@@ -1393,23 +1416,31 @@
 - **关联 FR**: FR-165
 - **权限**: `instance:write`
 - **请求**: `{ "name": "生存", "parentId": 1 }`
-- **响应**: `201` `{ id, uuid, name, parentId, sort }`
+- **响应**: `201` `{ id, uuid, name, parentId, sort, marker }`
 - **错误**: 400 `INVALID_REQUEST`（名称空/超长）；400 `INSTANCE_GROUP_PARENT_NOT_FOUND`（父不存在）
 
 ### PUT /api/v1/instance-groups/:id
-- **描述**: 改名 / 移动父节点（防环）。`parentId` 字段语义三态：**缺省**=不改父；**`null`**=移到根；**数字**=移到该父下
+- **描述** 支持重命名、移动和设置分组标记。省略 `parentId` 保持原父节点，传 `null` 移到根，传数字移到对应父节点。省略 `marker` 保留原标记，传空字符串清除标记，非空内容会去除首尾空白，最多 16 个字符。
 - **关联 FR**: FR-165
 - **权限**: `instance:write`
-- **请求**: `{ "name": "生存服" }` 或 `{ "parentId": 4 }` 或 `{ "parentId": null }`
-- **响应**: `200` `{ id, uuid, name, parentId, sort }`
-- **错误**: 409 `INSTANCE_GROUP_CYCLE`（移到自身或子孙下成环）；400 `INSTANCE_GROUP_PARENT_NOT_FOUND`；404 `INSTANCE_GROUP_NOT_FOUND`
+- **请求**: `{ "name": "生存服", "marker": "主服" }` 或 `{ "parentId": 4 }` 或 `{ "parentId": null }`
+- **响应**: `200` `{ id, uuid, name, parentId, sort, marker }`
+- **错误**: 409 `INSTANCE_GROUP_CYCLE`（移到自身或子孙下成环）；400 `INSTANCE_GROUP_PARENT_NOT_FOUND`；404 `INSTANCE_GROUP_NOT_FOUND`，标记过长返回 400 `INVALID_REQUEST`
+
+### POST /api/v1/instance-groups/:id/merge
+- **描述** 将路径中的源分组合并到目标分组。直接成员去重后并入目标，源分组的直接子分组按原顺序追加到目标末尾，最后软删除源分组。整个操作由单个事务完成，保留实例和目标分组标记。
+- **关联需求** FR-165、FR-614
+- **权限** 需要 `instance:write`，源分组、目标分组和源子树涉及的实例均须可写。
+- **请求** `{ "targetGroupId": 4 }`
+- **响应** `200`，返回 `sourceGroupId`、`targetGroupId`、新增直接成员数 `movedMembers`、重复成员数 `duplicateMembers` 和迁移子分组数 `movedChildren`。
+- **错误** 合并到自身返回 400 `INSTANCE_GROUP_MERGE_SAME`，目标位于源子树内返回 409 `INSTANCE_GROUP_CYCLE`。源分组仍被配置层引用时返回 409 `INSTANCE_GROUP_HAS_LAYERS`，调用方应先迁移或删除这些配置层。分组不存在返回 404 `INSTANCE_GROUP_NOT_FOUND`，权限不足返回 403。
 
 ### DELETE /api/v1/instance-groups/:id
 - **描述**: 删除分组节点。非空（有子节点或成员实例）时**拒删**（提示先清空，不级联）；删组只解绑成员关系，不删实例
 - **关联 FR**: FR-165
 - **权限**: `instance:write`
 - **响应**: `204`
-- **错误**: 409 `INSTANCE_GROUP_NOT_EMPTY`（有子组或成员）；404 `INSTANCE_GROUP_NOT_FOUND`
+- **错误**: 409 `INSTANCE_GROUP_NOT_EMPTY`（有子组或成员）或 `INSTANCE_GROUP_HAS_LAYERS`（仍被配置层引用）；404 `INSTANCE_GROUP_NOT_FOUND`
 
 ### GET /api/v1/instance-groups/:id/instances
 - **描述**: 返回该组「子树（含自身及后代）去重」的实例 ID 集合，供「按组（含子树）筛选」与右列表共用
@@ -1431,6 +1462,34 @@
 - **权限**: `instance:write`
 - **请求**: `{ "instanceIds": [10] }`
 - **响应**: `204`
+
+---
+
+## 侧边栏自由布局
+
+> 登录用户的个人侧边栏布局偏好，按当前用户隔离（`user_id` 唯一）。`root` 为有序数组，元素为 `instance` 或扁平的 `folder`；同一实例在整个布局中最多出现一次；写入口不要求 `instance.write`。
+
+### GET /api/v1/sidebar/free-layout
+- **描述**: 读取当前用户的侧边栏自由布局；无记录时返回默认空布局
+- **权限**: `instance:read`
+- **响应**:
+  ```json
+  {
+    "version": 1,
+    "root": [
+      { "type": "instance", "instanceId": 3 },
+      { "type": "folder", "id": "f_xxx", "name": "常用服", "items": [1, 3], "pinned": [1] }
+    ]
+  }
+  ```
+  - 无记录时 `root` 为 `[]`（不是 `null`）
+
+### PUT /api/v1/sidebar/free-layout
+- **描述**: 校验、规范化并覆盖保存当前用户的完整布局（请求体上限约 512KiB）
+- **权限**: `instance:read`
+- **请求**: 与响应同结构（`version` 固定为 `1`；`folder.id` 去空白后 1..64 字符且全局唯一、不含控制字符；`folder.name` 去空白后 1..128 字符；`items`/`pinned` 内不得重复且 `pinned` 必须为 `items` 子集；文件夹节点支持可选 `folderPinned: true` 持久化置顶标记（仅 true 时输出，instance 节点不携带）；endpoint 会 trim 文件夹 id/name 并把空切片输出为 `[]`）
+- **响应**: `200` 保存后的完整布局对象
+- **错误**: `400 INVALID_REQUEST`（版本非法、类型非法、重复实例/文件夹 id、超限等校验失败）；`401 UNAUTHORIZED`（未登录）
 
 ---
 
@@ -1584,7 +1643,22 @@
 - **描述**: 删除文件
 - **关联 FR**: FR-008
 - **权限**: `file.read`
-- **请求**: `{ "path": "string" }`
+- **请求**: `{ "path": "string" }`。文件不会直接物理删除，而是以 UUID 物理名移动到节点工作目录的 `.jianmanager-trash/`，回收站路径不能通过普通文件 API 访问。
+
+### GET /api/v1/instances/:id/files/trash
+- **描述**: 列出实例文件回收站中仍可恢复或清理的条目。`size=-1` 表示节点未报告常规文件大小或条目为目录。
+- **权限**: `instance.file`（可访问实例）
+- **响应**: `{ "items": [{ "id": 7, "originalPath": "plugins/config.yml", "name": "config.yml", "isDir": false, "size": 128, "deletedAt": "..." }] }`
+
+### POST /api/v1/instances/:id/files/trash/:entryId/restore
+- **描述**: 以无覆盖原子移动恢复回收站条目。目标路径已存在、移动期间发生冲突或 Worker 不支持该能力时拒绝，回收站条目保留。
+- **权限**: `instance.file`（可管理实例）
+- **响应**: `200 { "restored": true }`
+
+### DELETE /api/v1/instances/:id/files/trash/:entryId
+- **描述**: 永久清理回收站条目。该操作不可恢复。
+- **权限**: `instance.file`（可管理实例）
+- **响应**: `200 { "purged": true }`
 
 ### POST /api/v1/instances/:id/files/rename
 - **描述**: 重命名/移动文件或目录。`newPath` 跨目录时即「移动」（Worker `os.Rename`），故资源管理器树内拖拽移动复用本端点，无需独立 move 端点
@@ -3759,11 +3833,33 @@ CP 侧路由与前端「手动导入归档」对话框均已删除。
 - **超时**: 10s
 
 ### POST /api/v1/nodes/:id/ping
-- **描述**: 主动探测节点 Worker 是否存活（JDK 一键下载前先测，避免对离线/卡顿节点发起会卡死的下载）
+用于 JDK 下载前的轻量探活，也供节点诊断显式检查 Worker 托管。
 - **关联 FR**: FR-229
-- **权限**: 平台管理员
+需要 `node.read` 或 `node.manage`。可选查询参数 `includeManagement=true` 只开启本次诊断，不接受远端传入的单元名。
 - **响应**: `{ "alive": true, "latencyMs": 0, "version": "0.12.0", "os": "windows", "arch": "amd64" }`；未连接/调用失败返 `{ "alive": false, "latencyMs": <ms>, "error": "<原因>" }`（非 5xx）；节点不存在 404 `NOT_FOUND`
 - **超时**: 5s
+
+开启诊断时，`lastHeartbeat` 是控制面上次收到心跳的时间，未收到时省略。本次 gRPC 成功时 `alive=true`，即使单元失败或查询不可用也不改变。旧 Worker 可省略 `management`。常规探活和升级检查不查询 systemd。
+
+```json
+{
+  "alive": true,
+  "latencyMs": 12,
+  "lastHeartbeat": "2026-01-01T12:00:00Z",
+  "management": {
+    "expected": "systemd",
+    "unit": "example-worker.service",
+    "source": "session",
+    "check": "mismatch",
+    "active": "failed",
+    "sub": "failed",
+    "autostart": "enabled",
+    "restart": "on-failure"
+  }
+}
+```
+
+`expected` 取 `unconfigured`、`manual`、`systemd`、`systemd-user` 或 `invalid`。`source` 取 `service`、`session` 或 `unknown`，表示当前进程归属。`check` 取 `unconfigured`、`manual`、`invalid`、`unavailable`、`unverified`、`matched` 或 `mismatch`。仅最后一项提示不一致。单元名和各项 systemd 读数不可用时省略，接管前请看[部署清单](DEPLOY.md#worker-在线但预期单元失败)。
 
 ---
 
@@ -4808,6 +4904,10 @@ Control Plane 内嵌 MCP 网关（最小 JSON-RPC over HTTP，无第三方 MCP S
   - 审批票据自查（FR-490~493，`instance.read`）：`approval_list`、`approval_get`、`approval_withdraw`
   - 审批与确认（FR-492、FR-601）：`productionApprovalRequired` 标明生产是否需审，`operation` 标明读写类型；`confirmField` 与可选的 `confirmFields` 描述精确确认。两者可能同时要求，不可仅凭 `approvalMode=confirm` 判断免审。实例强制结束与删除、清理归档节点、文件删除、快照回滚均要求授权和精确确认；开发模式可免平台出票，生产模式还须人工审批。`awaiting_approval` 只代表申请已受理，内置助手本人确认后也可能待审。
   - 自查限当前申请 Token；`approval_get`、`approval_withdraw` 以数字 `id` 查询。列表、详情和撤回返回票号、动作、目标、状态与时间等摘要，不展示冻结正文、任意执行结果或原始失败原因。下述文件传输凭据是成功详情的专用结果。
+  - 需审工具的首段 JSON 保留 `status=awaiting_approval`、`requestId`、`ticketId` 和 `message`，增加 `executed=false`、`expiresAt`、`policy`、`canWithdraw` 与 `nextSteps`。申请已提交，操作尚未执行，请勿重复提交。`policy` 给出当前工具 `tool`、范围 `scope=jianmanager.mcp`、`mode=manual`、`devMode=false` 和来自审批目录的 `reason`。
+  - `nextSteps` 是当前身份可用工具到调用参数的映射，例如 `{"approval_get":{"id":7},"approval_list":{},"approval_withdraw":{"id":7}}`。使用票据数字 ID 查询。原令牌无自查权限或由助手委托调用时映射为空。只有待审且未过期时可以撤回。撤回与审批冲突时返回 `isError=true`，在原归属和查询权限内读回最新状态并说明原因，不提取执行结果。
+  - 直接分发的写工具保留原正文，`_meta["jianmanager/approval"]` 给出同一范围和工具的 `mode=direct`、`devMode` 与 `reason`（`not_required` 或 `server.dev_mode`）。授权、参数和精确确认仍生效。开发模式不审批外部服务请求，也不改变旧票据。直接调用查看 `isError` 和工具业务结果。审批票据的 `executing` 表示已批准，最终结果见 `succeeded` 或 `failed`。
+  - 浏览器登录后通过 `GET /api/v1/approvals/own` 和 `GET /api/v1/approvals/own/:id` 查询本人申请，通过 `POST /api/v1/approvals/own/:id/withdraw` 撤回。非本人或无此票返回 404。非待审返回 409，过期返回 410，客户端重新读取本人票据。审批队列和决策接口继续按原权限校验。
 - **实例日志查询 `agent_get_instance_logs`** 仅查询当前 Token 有权访问的实例 `id`，V2 需 `observability.read`。CP 联邦查询 Worker 的 VictoriaLogs，按时间倒序返回 `items`、`coverage`、`nextCursor`、`exhausted` 和 `sourceTag="federated"`。`exhausted` 表示当前视图的枚举是否结束，日志覆盖情况另见 `coverage`。
   - 首屏可选 `limit`（正整数，默认 50，超过 200 按 200 处理）、`from` 和 `to`（RFC3339，含起点、不含终点，可单独传入）、`filter`（LogsQL 过滤表达式，最多 8192 字节，不支持管道或注释）。例如 `{"id":1,"limit":2,"from":"2026-12-07T15:00:00Z","to":"2026-12-07T16:00:00Z","filter":"ERROR"}`。
   - `nextCursor` 非空时，用同一 Token 传 `{"id":1,"cursor":"<上一页的 nextCursor 原值>"}` 即可续页。省略的 `limit`、`from`、`to`、`filter` 沿用原视图，显式指定的条件须一致。更换实例、主体、查询条件或使用无效游标会报错。视图失效后需重新查询首屏。

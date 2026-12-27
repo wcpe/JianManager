@@ -4,7 +4,7 @@ import { Button } from '@jianmanager/ui/components/button'
 import { EmptyState } from '@jianmanager/ui/components/empty-state'
 import { Skeleton } from '@jianmanager/ui/components/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@jianmanager/ui/components/table'
-import { approvalStatusVariant, type ApprovalTicketInfo } from '@/api/approvals'
+import { approvalStatusLabel, approvalStatusVariant, type ApprovalTicketInfo } from '@/api/approvals'
 
 /** 
  * 审批中心列表视图。
@@ -22,13 +22,6 @@ function targetLabel(t: ApprovalTicketInfo): string {
   return `${t.targetType}:${t.targetId}`
 }
 
-function statusLabel(t: (k: string) => string, status: string): string {
-  const known = ['pending', 'withdrawn', 'rejected', 'expired', 'executing', 'succeeded', 'failed']
-  if (!known.includes(status)) return status
-  const key = `approvals.status${status.charAt(0).toUpperCase()}${status.slice(1)}`
-  return t(key)
-}
-
 export interface ApprovalListViewProps {
   items: ApprovalTicketInfo[]
   loading?: boolean
@@ -39,6 +32,8 @@ export interface ApprovalListViewProps {
   onReject: (t: ApprovalTicketInfo) => void
   /** 无决策权限时隐藏按钮（后端仍有一道关，这里只是不显示会失败的入口）。 */
   canDecide?: boolean
+  /** 仅在本人申请列表传入，仍由服务端检查申请人和有效期。 */
+  onWithdraw?: (t: ApprovalTicketInfo) => void
 }
 
 export function ApprovalListView({
@@ -49,6 +44,7 @@ export function ApprovalListView({
   onApprove,
   onReject,
   canDecide = true,
+  onWithdraw,
 }: ApprovalListViewProps) {
   const { t } = useTranslation()
 
@@ -66,15 +62,12 @@ export function ApprovalListView({
     return <EmptyState title={t('approvals.empty')} description={t('approvals.subtitle')} />
   }
 
-  // `min-w-0` 是关键：表格自带 overflow-x-auto，但在 flex/grid 父级里它的最小宽度
-  // 默认是内容宽度（min-width:auto），于是窄屏下整张表把**文档**撑宽而不是自己内部滚动，
-  // 表现为决策按钮跑到视口外（e2e 实测 390px 视口下批准按钮落在 x≈849）。
-  // 加上 min-w-0 后，滚动被收进表格容器内，页面不再横向溢出。
+  // 审批队列保留可横向滚动的宽表。本人申请按可用宽度排版，确保回执和撤回无需横滑即可看到。
   return (
-    <div className="min-w-0">
-      <Table>
-      <TableHeader>
-        <TableRow>
+    <div className={onWithdraw ? 'min-w-0 @container/own' : 'min-w-0'}>
+      <Table className="@max-5xl/own:block">
+        <TableHeader className="@max-5xl/own:sr-only">
+          <TableRow>
           <TableHead>{t('approvals.action')}</TableHead>
           <TableHead>{t('approvals.target')}</TableHead>
           <TableHead>{t('approvals.applicant')}</TableHead>
@@ -84,7 +77,7 @@ export function ApprovalListView({
           <TableHead className="text-right">{t('common.actions')}</TableHead>
         </TableRow>
       </TableHeader>
-      <TableBody>
+        <TableBody className="@max-5xl/own:block">
         {items.map((row) => {
           const expanded = expandedId === row.id
           return (
@@ -96,6 +89,7 @@ export function ApprovalListView({
               onApprove={onApprove}
               onReject={onReject}
               canDecide={canDecide}
+                onWithdraw={onWithdraw}
               t={t}
             />
           )
@@ -113,6 +107,7 @@ function FragmentRow({
   onApprove,
   onReject,
   canDecide,
+  onWithdraw,
   t,
 }: {
   row: ApprovalTicketInfo
@@ -121,13 +116,14 @@ function FragmentRow({
   onApprove: (t: ApprovalTicketInfo) => void
   onReject: (t: ApprovalTicketInfo) => void
   canDecide: boolean
+  onWithdraw?: (t: ApprovalTicketInfo) => void
   t: (k: string) => string
 }) {
   const pending = row.status === 'pending'
   return (
     <>
-      <TableRow>
-        <TableCell className="font-medium">
+      <TableRow className="@max-5xl/own:grid @max-5xl/own:grid-cols-[minmax(0,1fr)_auto] @max-5xl/own:py-2 @max-5xl/own:[&>td]:py-1">
+        <TableCell className="font-medium @max-5xl/own:whitespace-normal @max-5xl/own:wrap-anywhere">
           {onToggleExpand ? (
             <button
               type="button"
@@ -140,23 +136,29 @@ function FragmentRow({
           ) : (
             row.action
           )}
+          <div className="text-xs text-muted-foreground">{t('approvals.ticket')} #{row.id}</div>
         </TableCell>
-        <TableCell className="text-muted-foreground">{targetLabel(row)}</TableCell>
-        <TableCell className="text-muted-foreground">
+        <TableCell className="text-muted-foreground @max-5xl/own:whitespace-normal @max-5xl/own:wrap-anywhere">{targetLabel(row)}</TableCell>
+        <TableCell className="text-muted-foreground @max-5xl/own:text-right">
           {row.applicantKind === 'agent' ? t('approvals.applicantAgent') : t('approvals.applicantHuman')}
           {row.applicantUserId ? ` #${row.applicantUserId}` : ''}
         </TableCell>
-        <TableCell className="max-w-[280px] truncate" title={row.reason}>
+        <TableCell className="max-w-[280px] truncate @max-5xl/own:col-span-full @max-5xl/own:max-w-full" title={row.reason}>
           {row.reason}
         </TableCell>
-        <TableCell>
-          <Badge variant={approvalStatusVariant(row.status)}>{statusLabel(t, row.status)}</Badge>
+        <TableCell className="@max-5xl/own:col-span-full @max-5xl/own:row-start-2">
+          <Badge variant={approvalStatusVariant(row.status)}>{approvalStatusLabel(t, row.status)}</Badge>
+          {pending && <p className="mt-1 min-w-40 whitespace-normal text-xs">{t('approvals.submitted')}</p>}
         </TableCell>
-        <TableCell className="whitespace-nowrap text-muted-foreground">
+        <TableCell className="whitespace-nowrap text-muted-foreground @max-5xl/own:col-span-full">
           {new Date(row.createdAt).toLocaleString()}
         </TableCell>
-        <TableCell className="text-right">
-          {pending && canDecide ? (
+        <TableCell className="text-right @max-5xl/own:col-start-2 @max-5xl/own:row-start-1">
+          {pending && onWithdraw ? (
+            <Button size="sm" variant="outline" onClick={() => onWithdraw(row)}>
+              {t('approvals.withdraw')}
+            </Button>
+          ) : pending && canDecide ? (
             <div className="flex justify-end gap-2">
               <Button size="sm" onClick={() => onApprove(row)}>
                 {t('approvals.approve')}
@@ -171,9 +173,9 @@ function FragmentRow({
         </TableCell>
       </TableRow>
       {expanded && (
-        <TableRow>
-          <TableCell colSpan={7} className="bg-muted/40">
-            <ApprovalDetail row={row} t={t} />
+        <TableRow className="@max-5xl/own:block">
+          <TableCell colSpan={7} className="bg-muted/40 @max-5xl/own:block @max-5xl/own:whitespace-normal @max-5xl/own:wrap-anywhere">
+            <ApprovalDetail row={row} />
           </TableCell>
         </TableRow>
       )}
@@ -201,20 +203,31 @@ function hasEvidence(evidence?: string): boolean {
 }
 
 /** 详情：冻结参数与申请时快照是审批人真正要看的东西。 */
-function ApprovalDetail({ row, t }: { row: ApprovalTicketInfo; t: (k: string) => string }) {
+function ApprovalDetail({ row }: { row: ApprovalTicketInfo }) {
+  const { t } = useTranslation()
   return (
     <div className="space-y-3 py-2 text-sm">
-      <div>
-        <div className="mb-1 font-medium">{t('approvals.payload')}</div>
-        <pre className="max-h-48 overflow-auto rounded bg-background p-2 text-xs">{row.payloadFrozen || '—'}</pre>
-      </div>
+      <p className="break-all font-mono text-xs">ticketId {row.id} · requestId {row.uuid}</p>
+      {row.applicantKind === 'agent' && (
+        <div className="max-w-prose space-y-1 whitespace-normal">
+          {row.status === 'pending' && <p>{t('approvals.mcpPending')}</p>}
+          <p>{t('approvals.mcpQuery', { id: row.id })}</p>
+          {row.status === 'pending' && <p>{t('approvals.mcpWithdraw', { id: row.id })}</p>}
+        </div>
+      )}
+      {row.payloadFrozen && (
+        <div>
+          <div className="mb-1 font-medium">{t('approvals.payload')}</div>
+          <pre className="max-h-48 overflow-auto rounded bg-background p-2 text-xs">{row.payloadFrozen}</pre>
+        </div>
+      )}
       {hasEvidence(row.evidence) ? (
         <div>
           <div className="mb-1 font-medium">{t('approvals.evidence')}</div>
           <pre className="max-h-48 overflow-auto rounded bg-background p-2 text-xs">{row.evidence}</pre>
         </div>
       ) : null}
-      <div className="grid grid-cols-2 gap-2 text-muted-foreground sm:grid-cols-4">
+      <div className="grid grid-cols-2 gap-2 text-muted-foreground sm:grid-cols-4 @max-md/own:grid-cols-1">
         <div>
           {t('approvals.expiresAt')}: {new Date(row.expiresAt).toLocaleString()}
         </div>

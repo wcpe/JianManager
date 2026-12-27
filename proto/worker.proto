@@ -145,6 +145,8 @@ service WorkerService {
   rpc DeleteFile(DeleteFileRequest) returns (DeleteFileResponse);
   // RenameFile 重命名文件。
   rpc RenameFile(RenameFileRequest) returns (RenameFileResponse);
+  // RestoreFromTrash 仅在目标不存在时原子还原。独立 RPC 避免旧节点忽略保护条件。
+  rpc RestoreFromTrash(RenameFileRequest) returns (RenameFileResponse);
   // CheckPathAccess 探测路径可读/可写（相对 Worker 进程用户）。
   // instance_uuid 非空：path 为实例工作目录相对路径；为空：path 须为节点绝对路径（与 BrowseDir 同语义）。
   rpc CheckPathAccess(CheckPathAccessRequest) returns (CheckPathAccessResponse);
@@ -723,6 +725,7 @@ message InstanceState {
   int32 foreign_pid = 6;
   // foreign_cmdline 是上述漂移进程的命令行摘要（已截断，供运维识别来源）；仅 foreign_pid>0 时有意义。
   string foreign_cmdline = 7;
+  InstanceLifecycle lifecycle = 8; // 可选，老 Worker 未提供时不得推断业务已退出。
 }
 
 // DisposeOrphanRuntimeRequest CP 请求 Worker 清理无主运行时。
@@ -1102,6 +1105,7 @@ message SendCommandResponse {
 message GetInstanceStatusResponse {
   string instance_uuid = 1;
   string state = 2; // STOPPED, STARTING, RUNNING, STOPPING, CRASHED
+  InstanceLifecycle lifecycle = 3;
 }
 
 message ListInstancesRequest {}
@@ -1277,6 +1281,7 @@ message RenameFileRequest {
 message RenameFileResponse {
   bool success = 1;
   string error = 2;
+  optional int64 file_size = 3; // 移动的普通文件大小（字节），目录和旧节点不返回。
 }
 
 message DownloadArchiveRequest {
@@ -2299,13 +2304,16 @@ message ReloadProbeConfigResponse {
 
 // === 面板自更新 ===
 
-message GetVersionRequest {}
+message GetVersionRequest {
+  bool include_management = 1; // 仅节点诊断显式请求，日常探活与升级检查不查询服务
+}
 
 message GetVersionResponse {
   string version = 1; // Worker 当前版本（internal/version.Version）
   string os = 2;      // runtime.GOOS（linux/windows/darwin）
   string arch = 3;    // runtime.GOARCH（amd64/arm64）
   string backup_version = 4; // 本地升级前备份的版本（无备份为空，供 CP 透出 backupVersion）
+  WorkerManagement management = 5;
 }
 
 // CheckDocker 探测本机 Docker 守护进程可用性。
@@ -3354,4 +3362,30 @@ message CreateWorldBackupResponse {
   int64 added_bytes = 7;
   string retention = 8; // 跳过、成功或失败。
   repeated string removed_snapshot_ids = 9;
+}
+
+// InstanceLifecycle 同一轮核对的业务进程、托管通道和生效策略。时间为 Unix 毫秒。
+// checked_at_ms 含探测失败，confirmed_at_ms 只在确认业务事实时推进，0 表示未知。
+message InstanceLifecycle {
+  string business = 1; // running / exited / unknown
+  string wrapper = 2; // running / exited / unknown
+  bool connected = 3; // Worker 当前是否持有该 wrapper 的控制通道
+  bool auto_restart = 4;
+  int64 checked_at_ms = 5;
+  int64 confirmed_at_ms = 6;
+  string pending_reason = 7;
+  string circuit_reason = 8; // 触发时的窗口、崩溃计数和阈值，不随窗口滚动
+  bool in_flight = 9;
+}
+
+// WorkerManagement 只描述 Worker 自身的托管事实，与节点心跳、实例进程漂移相互独立。
+message WorkerManagement {
+  string expected = 1; // unconfigured / manual / systemd / systemd-user / invalid
+  string unit = 2; // 仅返回显式配置且格式合法的目标单元
+  string source = 3; // service / session / unknown
+  string check = 4; // unconfigured / manual / invalid / unavailable / unverified / matched / mismatch
+  string active = 5; // ActiveState
+  string sub = 6; // SubState
+  string autostart = 7; // UnitFileState
+  string restart = 8; // Restart
 }

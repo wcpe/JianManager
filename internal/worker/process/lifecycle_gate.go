@@ -35,6 +35,17 @@ func (g *lifecycleGate) LockContext(ctx context.Context) error {
 
 func (g *lifecycleGate) Lock() { _ = g.LockContext(context.Background()) }
 
+// TryLock 供心跳与主动复核使用。不能排在慢启停后阻塞整批实例的心跳。
+func (g *lifecycleGate) TryLock() bool {
+	g.once.Do(func() { g.held = make(chan struct{}, 1) })
+	select {
+	case g.held <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
 // Unlock 归还闸令牌。
 //
 // 同步保证（修 CP-10）：held 通道由 LockContext 内的 sync.Once 创建，而 Unlock 可能先于

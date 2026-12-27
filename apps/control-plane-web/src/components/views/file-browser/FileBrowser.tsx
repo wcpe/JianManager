@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { Menu } from 'lucide-react'
 import { cn } from '@jianmanager/ui'
+import { Button } from '@jianmanager/ui/components/button'
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@jianmanager/ui/components/sheet'
+import { useTranslation } from 'react-i18next'
 import FileBrowserTree from '@/components/views/file-browser/FileBrowserTree'
 import FilePreview from '@/components/views/file-browser/FilePreview'
 import type { FileBrowserAction, FileBrowserSource, FileEntry, PreviewContent } from '@/lib/file-browser/file-browser-types'
@@ -45,7 +49,9 @@ export default function FileBrowser({
   className,
   theme,
 }: FileBrowserProps) {
+  const { t } = useTranslation()
   const [selected, setSelected] = useState<FileEntry | null>(null)
+  const [mobileTreeOpen, setMobileTreeOpen] = useState(false)
   const [content, setContent] = useState<PreviewContent | null>(null)
   const [loading, setLoading] = useState(false)
   // 用递增 token 丢弃过期的读取响应（快速切文件时防错位）。
@@ -88,21 +94,57 @@ export default function FileBrowser({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [source, refreshKey])
 
+  const renderTree = (closeAfterSelect: boolean) => (
+    <FileBrowserTree
+      source={source}
+      selectedPath={selected?.path ?? null}
+      onSelectFile={(entry) => {
+        selectFile(entry)
+        if (closeAfterSelect) setMobileTreeOpen(false)
+      }}
+      actions={effectiveActions}
+      refreshKey={refreshKey}
+    />
+  )
+
   return (
-    <div className={cn('flex h-[600px] overflow-hidden rounded-lg border', className)}>
-      {/* 左：目录树/列表 */}
-      <div className="w-64 shrink-0 overflow-auto border-r bg-muted/20 p-1">
-        <FileBrowserTree
-          source={source}
-          selectedPath={selected?.path ?? null}
-          onSelectFile={selectFile}
-          actions={effectiveActions}
-          refreshKey={refreshKey}
-        />
+    <div className={cn('flex h-full min-h-0 min-w-0 overflow-hidden rounded-lg border', className)}>
+      {/* 桌面端双栏；手机端目录树改为抽屉。 */}
+      <div className="hidden w-64 shrink-0 overflow-auto border-r bg-muted/20 p-1 lg:block">
+        {renderTree(false)}
       </div>
+      <Sheet open={mobileTreeOpen} onOpenChange={setMobileTreeOpen}>
+        <SheetContent
+          side="left"
+          className="flex w-[min(90vw,20rem)] flex-col gap-0 p-0 sm:max-w-sm lg:hidden"
+          data-testid="file-browser-mobile-tree"
+        >
+          <SheetHeader className="border-b px-4 py-3 text-left">
+            <SheetTitle className="text-base">{t('files.treeLabel')}</SheetTitle>
+            <SheetDescription className="sr-only">{t('files.treeLabel')}</SheetDescription>
+          </SheetHeader>
+          <div className="min-h-0 flex-1 overflow-auto bg-muted/20 p-1">{renderTree(true)}</div>
+        </SheetContent>
+      </Sheet>
       {/* 右：内容预览 */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <FilePreview entry={selected} content={content} loading={loading} onDownload={source.download} theme={theme} />
+        <div className="flex shrink-0 items-center border-b bg-muted/20 px-2 py-1 lg:hidden">
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="h-7 w-7 shrink-0 p-0"
+            title={t('files.treeLabel')}
+            aria-label={t('files.treeLabel')}
+            onClick={() => setMobileTreeOpen(true)}
+          >
+            <Menu className="size-3.5" />
+          </Button>
+          <span className="ml-1 truncate text-xs text-muted-foreground">{selected?.name ?? t('files.treeLabel')}</span>
+        </div>
+        <div className="min-h-0 flex-1">
+          <FilePreview entry={selected} content={content} loading={loading} onDownload={source.download} theme={theme} />
+        </div>
       </div>
     </div>
   )

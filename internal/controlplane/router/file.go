@@ -180,12 +180,82 @@ func (h *FileHandler) Delete(c *gin.Context) {
 		return
 	}
 
-	if err := h.fileSvc.DeleteFile(id, req.Path); err != nil {
+	uid, _ := c.Get(middleware.CtxUserID)
+	authorID, _ := uid.(uint)
+	if err := h.fileSvc.DeleteFile(id, req.Path, authorID); err != nil {
 		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "BUSINESS_ERROR", "message": err.Error()})
 		return
 	}
 
 	c.JSON(http.StatusOK, gin.H{"message": "已删除"})
+}
+
+// Trash 列出实例回收站中的文件。
+func (h *FileHandler) Trash(c *gin.Context) {
+	id, err := parseID(c)
+	if err != nil {
+		return
+	}
+	if !canAccessInstance(c, h.authz, id) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "NOT_FOUND", "message": "实例不存在"})
+		return
+	}
+	items, err := h.fileSvc.ListTrash(id)
+	if err != nil {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "BUSINESS_ERROR", "message": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"items": items})
+}
+
+// RestoreTrash 从回收站恢复文件。
+func (h *FileHandler) RestoreTrash(c *gin.Context) {
+	if !requireNodes(c, "file.write") {
+		return
+	}
+	id, err := parseID(c)
+	if err != nil {
+		return
+	}
+	entryID, err := strconv.ParseUint(c.Param("entryId"), 10, 64)
+	if err != nil || entryID == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "无效的回收站记录"})
+		return
+	}
+	if !canManageInstance(c, h.authz, id) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "NOT_FOUND", "message": "实例不存在"})
+		return
+	}
+	if err := h.fileSvc.RestoreTrash(id, uint(entryID)); err != nil {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "BUSINESS_ERROR", "message": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"restored": true})
+}
+
+// PurgeTrash 永久删除回收站文件。
+func (h *FileHandler) PurgeTrash(c *gin.Context) {
+	if !requireNodes(c, "file.write") {
+		return
+	}
+	id, err := parseID(c)
+	if err != nil {
+		return
+	}
+	entryID, err := strconv.ParseUint(c.Param("entryId"), 10, 64)
+	if err != nil || entryID == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "无效的回收站记录"})
+		return
+	}
+	if !canManageInstance(c, h.authz, id) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "NOT_FOUND", "message": "实例不存在"})
+		return
+	}
+	if err := h.fileSvc.PurgeTrash(id, uint(entryID)); err != nil {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "BUSINESS_ERROR", "message": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"purged": true})
 }
 
 // Upload 文件流式上传。multipart 流式读、经 Worker UploadFile 流式转发，
@@ -758,6 +828,9 @@ func (h *FileHandler) RegisterRoutes(rg *gin.RouterGroup) {
 		files.POST("/search", h.Search)
 		files.POST("/rename", h.Rename)
 		files.DELETE("", h.Delete)
+		files.GET("/trash", h.Trash)
+		files.POST("/trash/:entryId/restore", h.RestoreTrash)
+		files.DELETE("/trash/:entryId", h.PurgeTrash)
 		// 文件版本：加性追加，不重排既有路由。
 		files.GET("/versions", h.Versions)
 		files.GET("/diff", h.FileDiff)

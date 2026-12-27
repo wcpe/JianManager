@@ -30,7 +30,14 @@ export interface ProcessMetricsView {
  * TODO(§2.3.1)：文件句柄（fd）与重启次数尚无数据源——需在 worker 指标通道补采
  * （`GetInstanceMetricsResponse` 增可用标记字段）后再落到本面板；当前不伪造占位值。
  */
-export function ProcessPanel({ metrics }: { metrics?: ProcessMetricsView }) {
+export interface ProcessPanelProps {
+  /** 进程指标；缺测项显「—」。 */
+  metrics?: ProcessMetricsView
+  /** 内嵌于监控工作区分区时不渲染 Panel 标题，仅保留统计卡。 */
+  embedded?: boolean
+}
+
+export function ProcessPanel({ metrics, embedded = false }: ProcessPanelProps) {
   const { t } = useTranslation()
 
   const cpu = metrics?.cpuPercent
@@ -42,24 +49,36 @@ export function ProcessPanel({ metrics }: { metrics?: ProcessMetricsView }) {
   const threadsKnown = threads > 0
   const uptime = metrics?.uptimeSeconds
 
+  const grid = (
+    <div className={cn('grid grid-cols-2 gap-2 text-xs sm:grid-cols-4', !embedded && 'p-2')}>
+      <ProcessStat
+        icon={Cpu}
+        label={t('process.cpu')}
+        value={cpu == null ? '—' : `${Math.round(cpu)}%`}
+        tone={cpu != null && cpu > 85 ? 'warn' : undefined}
+      />
+      <ProcessStat
+        icon={MemoryStick}
+        label={t('process.memory')}
+        value={mem == null ? '—' : hasHeap ? `${formatMb(mem)} / ${formatMb(heapMax)}` : `${formatMb(mem)} RSS`}
+        tone={hasHeap && mem != null && mem / heapMax > 0.9 ? 'warn' : undefined}
+      />
+      <ProcessStat icon={Waypoints} label={t('process.threads')} value={threadsKnown ? String(threads) : '—'} />
+      <ProcessStat icon={Timer} label={t('process.uptime')} value={formatUptime(uptime)} />
+    </div>
+  )
+
+  if (embedded) {
+    return (
+      <div data-testid="process-panel" className="min-w-0">
+        {grid}
+      </div>
+    )
+  }
+
   return (
     <Panel title={t('process.title')} data-testid="process-panel">
-      <div className="grid grid-cols-2 gap-2 p-2 text-xs sm:grid-cols-4">
-        <ProcessStat
-          icon={Cpu}
-          label={t('process.cpu')}
-          value={cpu == null ? '—' : `${Math.round(cpu)}%`}
-          tone={cpu != null && cpu > 85 ? 'warn' : undefined}
-        />
-        <ProcessStat
-          icon={MemoryStick}
-          label={t('process.memory')}
-          value={mem == null ? '—' : hasHeap ? `${formatMb(mem)} / ${formatMb(heapMax)}` : `${formatMb(mem)} RSS`}
-          tone={hasHeap && mem != null && mem / heapMax > 0.9 ? 'warn' : undefined}
-        />
-        <ProcessStat icon={Waypoints} label={t('process.threads')} value={threadsKnown ? String(threads) : '—'} />
-        <ProcessStat icon={Timer} label={t('process.uptime')} value={formatUptime(uptime)} />
-      </div>
+      {grid}
     </Panel>
   )
 }

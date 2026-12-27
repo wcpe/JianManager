@@ -44,6 +44,20 @@ function targetFromSearch(searchParams: URLSearchParams): DrillTarget {
   return { kind: 'platform' }
 }
 
+const MONITOR_RANGES: readonly MetricRange[] = ['1h', '6h', '24h', '7d', '30d', '90d', '1y']
+const MONITOR_RESOLUTIONS: readonly MetricResolution[] = ['auto', 'raw', '5m', '1h']
+
+function searchEnum<T extends string>(value: string | null, values: readonly T[], fallback: T): T {
+  return value && values.includes(value as T) ? (value as T) : fallback
+}
+
+/** 监控筛选写入 URL，保证刷新、分享、前进后退都复现同一范围与粒度。 */
+function withMonitorQuery(searchParams: URLSearchParams, key: 'range' | 'resolution', value: string): URLSearchParams {
+  const next = new URLSearchParams(searchParams)
+  next.set(key, value)
+  return next
+}
+
 /** 
  * 统一监控页的应用接线层。
  *
@@ -57,9 +71,9 @@ export default function MonitoringPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const { data: nodes } = useNodes()
   const [target, setTarget] = useState<DrillTarget>(() => targetFromSearch(searchParams))
-  // 页级范围 + 粒度（驱动概览/对比；主图网格各图另有独立范围，但共享该页级粒度）。
-  const [range, setRange] = useState<MetricRange>('24h')
-  const [resolution, setResolution] = useState<MetricResolution>('auto')
+  // 页级范围 + 粒度从 URL 派生：刷新、分享、前进后退都能复现；改动时由回调写回 URL。
+  const range = searchEnum(searchParams.get('range'), MONITOR_RANGES, '24h')
+  const resolution = searchEnum(searchParams.get('resolution'), MONITOR_RESOLUTIONS, 'auto')
   const [compareSel, setCompareSel] = useState<string[]>(() => [defaultCompareMetric(targetFromSearch(searchParams).kind)])
   const [selectedProcess, setSelectedProcess] = useState<ProcessTopItem | null>(null)
   const [pendingAction, setPendingAction] = useState<ManagedProcessAction | null>(null)
@@ -190,13 +204,16 @@ export default function MonitoringPage() {
     ? `实例 ${actionInstanceName}，PID ${selectedProcess.pid}，模式 ${actionMode}，影响范围：${actionScope}。后端会再次确认 PID 归属并要求 confirm=true。`
     : t('monitor.processActionDescription', '将只作用于该实例当前受管进程树内的目标 PID；后端会再次确认 PID 归属并要求 confirm=true。')
 
+  const changeRange = (next: MetricRange) => setSearchParams(withMonitorQuery(searchParams, 'range', next), { replace: true })
+  const changeResolution = (next: MetricResolution) => setSearchParams(withMonitorQuery(searchParams, 'resolution', next), { replace: true })
+
   return (
     <MonitoringPageView
       target={target}
       range={range}
-      onRangeChange={setRange}
+      onRangeChange={changeRange}
       resolution={resolution}
-      onResolutionChange={setResolution}
+      onResolutionChange={changeResolution}
       compareSel={compareSel}
       onCompareToggle={toggleCompare}
       raw={raw}

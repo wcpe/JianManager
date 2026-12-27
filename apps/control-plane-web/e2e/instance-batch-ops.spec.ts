@@ -32,6 +32,10 @@ test('多选实例 → 批量栏出现并可触发批量重启（有反馈）', 
   await page.screenshot({ path: '../.tmp/acceptancesingle-machine-batch-bar.png', fullPage: false })
 
   await restartBtn.click()
+  // 重启现在与启停操作统一走二次确认，避免批量动作误触。
+  const restartDialog = page.getByRole('dialog', { name: '确认批量重启？' })
+  await expect(restartDialog).toBeVisible()
+  await restartDialog.getByRole('button', { name: '执行' }).click()
   // 反馈：批量完成 toast（instanceBatch.result）。
   await expect(page.getByText(/批量完成：成功/).first()).toBeVisible()
 })

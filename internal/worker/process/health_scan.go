@@ -574,7 +574,7 @@ type autoRestartRearmer interface {
 func (m *Manager) rearmAutoRestart(uuid string) {
 	m.mu.RLock()
 	var strategy IProcessCommand
-	if inst, ok := m.instances[uuid]; ok {
+	if inst, ok := m.instances[uuid]; ok && !inst.autoRestartDisabled {
 		strategy = inst.strategy
 	}
 	m.mu.RUnlock()
@@ -615,6 +615,10 @@ func (m *Manager) isCircuitBroken(uuid string) (string, bool) {
 // 下发后复核保证；此处 enable 是第二道保险，且只在当前确未熔断时下发（避免与并发 breakCircuit
 // 反向交错成「已熔断却被 enable」）。
 func (m *Manager) ReleaseCircuitBreaker(uuid string) (reason string, released bool) {
+	return m.releaseCircuitBreaker(uuid, true)
+}
+
+func (m *Manager) releaseCircuitBreaker(uuid string, rearm bool) (reason string, released bool) {
 	if uuid == "" {
 		return "", false
 	}
@@ -632,7 +636,7 @@ func (m *Manager) ReleaseCircuitBreaker(uuid string) (reason string, released bo
 		// 复核仍被极窄的连接重排穿越、或 frame 在 wrapper 侧丢失，则仅靠人工 Start 才能复位）。
 		// 故此处对 RUNNING 实例再幂等补一次 enable。对 direct/docker（未实现复位能力）是空操作；
 		// 已停/已崩实例下次启动会 spawn 全新 wrapper（autoRestartOff 默认 false），无需亦不应打扰。
-		if m.instanceState(uuid) == StateRunning {
+		if rearm && m.instanceState(uuid) == StateRunning {
 			if _, broken := m.isCircuitBroken(uuid); !broken {
 				m.rearmAutoRestart(uuid)
 			}
@@ -644,16 +648,18 @@ func (m *Manager) ReleaseCircuitBreaker(uuid string) (reason string, released bo
 
 	m.mu.Lock()
 	if inst, ok := m.instances[uuid]; ok {
-		inst.AutoRestart = true
+		inst.AutoRestart = !inst.autoRestartDisabled
 	}
 	m.mu.Unlock()
 	m.clearHealthFault(uuid)
 	// 终验 Major：向仍在托管的 daemon wrapper 复位粘性「禁用自动重启」。
 	// 熔断在 Java 仍运行时触发只发禁用帧、保 RUNNING，此处若不复位，Java 下次崩溃仍被 wrapper
 	// 拒绝重启，而记账/CP 却认为已解除（解除仅在实例停/重建后才生效的隐性降级）。
-	m.rearmAutoRestart(uuid)
+	if rearm {
+		m.rearmAutoRestart(uuid)
+	}
 	m.auditHealthManual("health.circuit_released", uuid, "人工确认解除熔断（人工启动）："+reason)
-	slog.Info("实例熔断已人工解除，恢复自动重启", "instanceId", uuid, "wasReason", reason)
+	slog.Info("实例熔断已人工解除，按最近配置恢复自动重启策略", "instanceId", uuid, "wasReason", reason)
 	return reason, true
 }
 
@@ -952,6 +958,7 @@ func (s *HealthScanner) evaluateCircuitBreaker(uuid string, pol HealthPolicy, no
 		// 终验 Low #4：熔断持续期间每拍幂等补发一次禁用帧，兜底首帧丢失（连接瞬断/即时拨号失败）
 		// 导致「熔断只生效于记账、wrapper 仍在自动重启」的哑火。
 		mgr.redisarmAutoRestart(uuid, reason)
+		mgr.refreshLifecycle(uuid)
 		return HealthReport{UUID: uuid, Fault: HealthFaultCircuitBroken, Reason: reason}, true
 	}
 	// 自动重启已被人工关闭（非本巡检导致）：无可熔断的自动重启，保持既有崩溃记账。
@@ -962,19 +969,23 @@ func (s *HealthScanner) evaluateCircuitBreaker(uuid string, pol HealthPolicy, no
 	if n < pol.CircuitBreakerThreshold {
 		return HealthReport{}, false
 	}
-	reason := fmt.Sprintf("持续崩溃已熔断：%s 内重启 %d 次（阈值 %d），已停止自动重启等待人工确认",
+	reason := fmt.Sprintf("持续崩溃已熔断：%s 内崩溃 %d 次（阈值 %d），已停止自动重启等待人工确认",
 		pol.CircuitBreakerWindow, n, pol.CircuitBreakerThreshold)
-	// 进程侧证据仍显示在跑时只停自动重启、保留真实状态；证据不明/已停则置 CRASHED（spec §2.2）。
-	forceCrash := true
-	if state == StateRunning {
-		forceCrash = !s.liveness(uuid).Running
-	}
+	// daemon 存活证据可能只来自 wrapper。完成禁用后再核对业务进程。
+	mgr.mu.RLock()
+	inst := mgr.instances[uuid]
+	daemonManaged := inst != nil && inst.processType == ProcessTypeDaemon
+	mgr.mu.RUnlock()
+	forceCrash := !daemonManaged && (state != StateRunning || !s.liveness(uuid).Running)
 	rep := HealthReport{UUID: uuid, Fault: HealthFaultCircuitBroken, Reason: reason}
 	if mgr.breakCircuit(uuid, reason, forceCrash) {
 		rep.Actions = []string{HealthActionCircuitBreak}
 		mgr.auditHealth("health.circuit_broken", uuid, reason, true, "")
 		slog.Warn("实例持续崩溃，已熔断停止自动重启（等待人工确认）",
 			"instanceId", uuid, "restarts", n, "window", pol.CircuitBreakerWindow)
+	}
+	if daemonManaged {
+		mgr.refreshLifecycle(uuid)
 	}
 	mgr.setHealthFault(uuid, HealthFaultCircuitBroken, reason)
 	return rep, true
