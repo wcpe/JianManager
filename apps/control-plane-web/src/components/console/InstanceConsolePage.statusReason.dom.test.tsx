@@ -5,7 +5,8 @@ import userEvent from '@testing-library/user-event'
 import { loginMockUser } from '@/test/auth'
 import { renderWithProviders } from '@/test/render'
 import { db } from '@jianmanager/devmock/db'
-import { useAuthStore } from '@/stores/auth'
+import { flushAuthDynamicImports, useAuthStore } from '@/stores/auth'
+import { usePermissionsStore } from '@/stores/permissions'
 import type { MockInstance } from '@jianmanager/devmock/handlers/domains/instance'
 import InstanceConsolePage from './InstanceConsolePage'
 
@@ -19,7 +20,42 @@ describe('InstanceConsolePage 失败原因横幅', () => {
     loginMockUser()
   })
 
+  it('代理服的进程核对仅位于监控的进程分区，无快照不堆叠待确认占位', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<InstanceConsolePage instanceId={2} />, { route: '/instances/2?tab=overview' })
+    await screen.findByTestId('instance-status-bar')
+    expect(screen.queryByTestId('instance-process-facts')).toBeNull()
+    expect(screen.queryByRole('button', { name: '重新核对' })).toBeNull()
+    await user.click(screen.getByRole('tab', { name: '监控' }))
+    const section = await screen.findByTestId('monitor-section-process')
+    const facts = within(section).getByTestId('instance-process-facts')
+    expect(facts).toHaveTextContent('暂无进程核对记录')
+    expect(facts).not.toHaveTextContent('待确认')
+    expect(facts).not.toHaveTextContent('最近核对')
+    await user.click(within(facts).getByRole('button', { name: '重新核对' }))
+    expect(await within(facts).findByText(/节点未返回进程托管详情/)).toBeVisible()
+    await user.click(screen.getByTestId('monitor-subtab-health'))
+    expect(screen.queryByTestId('instance-process-facts')).toBeNull()
+  })
+
+  it('无操作权限时可以查看托管详情，但不能核对', async () => {
+    await flushAuthDynamicImports()
+    usePermissionsStore.setState({ loaded: true, isPlatformAdmin: false, roleKey: 'member', nodes: new Set(['instance.read']) })
+    renderWithProviders(<InstanceConsolePage instanceId={1} />, { route: '/instances/1?tab=monitor&section=server' })
+    const section = await screen.findByTestId('monitor-section-server')
+    expect(within(section).getByRole('button', { name: '重新核对' })).toBeDisabled()
+  })
+
+  it('没有监控分区的实例可在设置概览核对进程', async () => {
+    db<MockInstance>('instances').update(2, { type: 'generic', role: 'unknown' })
+    renderWithProviders(<InstanceConsolePage instanceId={2} />, { route: '/instances/2?tab=settings&section=overview' })
+    const settings = await screen.findByTestId('instance-settings-page')
+    expect(screen.queryByRole('tab', { name: '监控' })).toBeNull()
+    expect(within(settings).getByTestId('instance-process-facts')).toBeVisible()
+  })
+
   it('单独显示熔断现场与当前进程，业务退出后允许人工启动', async () => {
+    const user = userEvent.setup()
     const reason = '持续崩溃已熔断：10m0s 内崩溃 5 次（阈值 5），已停止自动重启等待人工确认'
     db<MockInstance>('instances').update(3, {
       nodeId: 1, processType: 'daemon', status: 'CRASHED', statusReason: reason, crashCount: 0,
@@ -28,8 +64,13 @@ describe('InstanceConsolePage 失败原因横幅', () => {
         checkedAtMs: 1712345000000, confirmedAtMs: 1712344000000, circuitReason: reason,
       },
     })
-    renderWithProviders(<InstanceConsolePage instanceId={3} />, { route: '/instances/3' })
-    const facts = await screen.findByTestId('instance-process-facts')
+    renderWithProviders(<InstanceConsolePage instanceId={3} />, { route: '/instances/3?tab=overview&keep=1' })
+    const bar = await screen.findByTestId('instance-status-bar')
+    expect(screen.queryByTestId('instance-process-facts')).toBeNull()
+    await user.click(within(bar).getByRole('button', { name: '自动重启已熔断' }))
+    const section = await screen.findByTestId('monitor-section-server')
+    expect(new URLSearchParams(window.location.search).get('keep')).toBe('1')
+    const facts = within(section).getByTestId('instance-process-facts')
     expect(facts).toHaveTextContent('业务进程已退出')
     expect(facts).toHaveTextContent('托管进程存活')
     expect(facts).toHaveTextContent('托管连接已连接')
@@ -52,8 +93,8 @@ describe('InstanceConsolePage 失败原因横幅', () => {
     }
     const instances = db<MockInstance>('instances')
     instances.update(3, { status: 'STOPPING', statusReason: '停止失败', lifecycle: initial })
-    renderWithProviders(<InstanceConsolePage instanceId={3} />, { route: '/instances/3' })
-    const facts = await screen.findByTestId('instance-process-facts')
+    renderWithProviders(<InstanceConsolePage instanceId={3} />, { route: '/instances/3?tab=monitor&section=server' })
+    const facts = within(await screen.findByTestId('monitor-section-server')).getByTestId('instance-process-facts')
     expect(facts).toHaveTextContent('业务进程待确认')
     expect(facts).toHaveTextContent('Worker 失联')
     expect(screen.getByTestId('instance-lifecycle-banner')).toHaveTextContent('等待 Worker 重连')
@@ -163,7 +204,8 @@ describe('InstanceConsolePage 失败原因横幅', () => {
       renderWithProviders(<InstanceConsolePage instanceId={3} />, { route: '/instances/3' })
       const bar = await screen.findByTestId('instance-status-bar')
       expect(within(bar).getByText('待确认')).toBeInTheDocument()
-      expect(screen.getByRole('button', { name: '重新核对' })).toBeEnabled()
+      expect(screen.queryByRole('button', { name: '重新核对' })).toBeNull()
+      expect(within(bar).getByRole('button', { name: '查看进程状态' })).toBeEnabled()
       await user.click(within(bar).getByTestId('instance-operate-menu'))
       const menu = within(await screen.findByRole('menu'))
       expect(menu.queryByRole('menuitem', { name: '重启' })).toBeNull()

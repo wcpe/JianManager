@@ -1905,6 +1905,12 @@
       "sampleHint": "本页运行服务器近 1 小时的末次采样；缺测不按 0 计，人数不重复计算代理。"
     },
     "lifecycle": {
+      "title": "进程托管状态",
+      "viewStatus": "查看进程状态",
+      "restartSuspended": "自动重启已熔断",
+      "noObservation": "暂无进程核对记录。",
+      "noDetails": "已核对实例状态，节点未返回进程托管详情。",
+      "recheckHint": "向节点查询当前状态，不会启动或停止实例。",
       "business": "业务进程",
       "wrapper": "托管进程",
       "connection": "托管连接",

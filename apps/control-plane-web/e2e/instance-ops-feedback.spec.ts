@@ -10,14 +10,23 @@ import { login } from './helpers'
  * 证据落 .tmp/acceptance。
  */
 
-test('实例控制台重新核对只查询运行状态，不派发启停', async ({ page }) => {
+test('实例托管状态从控制台移到监控，重新核对只查询运行状态，不派发启停', async ({ page }) => {
+  // 冷启动登录实测约 30 秒，之后还要挂载实例并往返切换控制台和监控。
+  test.setTimeout(120_000)
   await login(page)
-  await page.goto('/instances/1')
-  const facts = page.getByTestId('instance-process-facts')
+  const sidebar = page.getByTestId('sidebar-resource-panel')
+  await sidebar.getByRole('textbox', { name: '搜索服务器' }).fill('survival-1')
+  await sidebar.getByText('survival-1', { exact: true }).first().click()
+  await expect(page.getByRole('heading', { name: 'survival-1', exact: true })).toBeVisible()
+  await page.getByRole('tab', { name: '控制台', exact: true }).click()
+  await expect(page.getByTestId('terminal-command-bar')).toBeInViewport()
+  await expect(page.getByTestId('instance-process-facts')).toHaveCount(0)
+  await page.getByRole('tab', { name: '监控', exact: true }).click()
+  await page.getByTestId('monitor-subtab-server').click()
+  const facts = page.getByTestId('monitor-section-server').getByTestId('instance-process-facts')
   await expect(facts).toBeVisible()
-  await expect(facts).toContainText('业务进程')
-  await expect(facts).toContainText('托管连接')
-  await expect(facts).toContainText('最近确认')
+  await expect(facts).toContainText('暂无进程核对记录')
+  await expect(facts).not.toContainText('待确认')
   const calls: string[] = []
   page.on('request', (request) => {
     const path = new URL(request.url()).pathname
@@ -31,7 +40,11 @@ test('实例控制台重新核对只查询运行状态，不派发启停', async
   expect(checked.ok()).toBe(true)
   expect(await checked.json()).toMatchObject({ id: 1, status: 'RUNNING' })
   await expect(facts.getByRole('button', { name: '重新核对' })).toBeEnabled()
+  await expect(facts).toContainText('节点未返回进程托管详情')
   expect(calls).toEqual(['recheck'])
+  await page.getByRole('tab', { name: '控制台', exact: true }).click()
+  await expect(facts).toBeHidden()
+  await expect(page.getByTestId('terminal-command-bar')).toBeInViewport()
 })
 
 test('行内主操作可发现 + 次要操作收「⋯」菜单', async ({ page }) => {

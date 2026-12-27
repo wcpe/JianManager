@@ -1973,6 +1973,12 @@
       "sampleHint": "Latest samples within the past hour for running servers on this page; missing values are excluded and proxy players are not counted twice."
     },
     "lifecycle": {
+      "title": "Process supervision",
+      "viewStatus": "View process status",
+      "restartSuspended": "Auto-restart suspended",
+      "noObservation": "No process checks recorded yet.",
+      "noDetails": "Instance status checked. The node returned no process supervision details.",
+      "recheckHint": "Check the current status with the node without starting or stopping the instance.",
       "business": "Application process",
       "wrapper": "Wrapper process",
       "connection": "Control connection",

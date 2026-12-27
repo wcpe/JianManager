@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import type { MetricSeriesResponse } from '@/api/metrics'
@@ -40,6 +40,8 @@ export interface MonitorTabSegmentProps {
   sections: MonitorSectionKey[]
   activeSection: MonitorSectionKey
   onSectionChange: (section: MonitorSectionKey) => void
+  /** 节点核对结果独立于探针，服务端快照不可用时仍可查看。 */
+  processStatus?: ReactNode
 }
 
 export default function MonitorTabSegment({
@@ -48,6 +50,7 @@ export default function MonitorTabSegment({
   sections,
   activeSection,
   onSectionChange,
+  processStatus,
 }: MonitorTabSegmentProps) {
   const { t } = useTranslation()
   const data = useMonitorData(instanceId, activeSection)
@@ -114,8 +117,16 @@ export default function MonitorTabSegment({
         badges={badges}
         renderSection={(section) => {
           if (section === 'metrics') return <MetricsTabContent data={data} embedded />
-          if (section === 'server') return <ServerStateSegment instanceId={instanceId} />
-          if (section === 'process') return <ProcessPanel metrics={processMetrics} embedded />
+          if (section === 'server' || section === 'process') {
+            return (
+              <>
+                {processStatus}
+                {section === 'process'
+                  ? <ProcessPanel metrics={processMetrics} embedded />
+                  : <ServerStateSegment instanceId={instanceId} />}
+              </>
+            )
+          }
           if (section === 'health') {
             return (
               <HealthPanel

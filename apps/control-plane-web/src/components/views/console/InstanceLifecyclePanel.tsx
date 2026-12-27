@@ -1,16 +1,20 @@
 import { useTranslation } from 'react-i18next'
+import { RefreshCw, ServerCog } from 'lucide-react'
 import { Button } from '@jianmanager/ui/components/button'
 import type { InstanceInfo } from '@/lib/instances/instance-types'
+import { InstancePanelFrame } from './InstancePanelFrame'
 
 interface Props {
   instance: InstanceInfo
   offline?: boolean
-  onRecheck?: () => void
-  disabled?: boolean
+  onRecheck: () => void
+  disabled: boolean
+  rechecking: boolean
+  checked: boolean
 }
 
 /** 业务存活与控制通道互相独立。断线时只展示上次确认时间，不沿用旧的在线判断。 */
-export function InstanceLifecyclePanel({ instance, offline, onRecheck, disabled }: Props) {
+export function InstanceLifecyclePanel({ instance, offline, onRecheck, disabled, rechecking, checked }: Props) {
   const { t, i18n } = useTranslation()
   const observation = instance.lifecycle
   const disconnected = offline || observation?.workerOffline
@@ -35,24 +39,51 @@ export function InstanceLifecyclePanel({ instance, offline, onRecheck, disabled 
     [t('instances.lifecycle.confirmedAt'), time(observation?.confirmedAtMs)],
   ]
   return (
-    <section data-testid="instance-process-facts" className="flex shrink-0 items-start gap-2 rounded-md border bg-card px-3 py-2 text-xs">
-      <div className="min-w-0 flex-1">
-        <dl className="flex flex-wrap gap-x-4 gap-y-1">
-          {fields.map(([label, value]) => (
-            <div key={label} className="flex gap-1.5">
-              <dt className="text-muted-foreground">{label}</dt>
-              <dd className="font-medium tabular-nums">{value}</dd>
-            </div>
-          ))}
-        </dl>
+    <InstancePanelFrame
+      testId="instance-process-facts"
+      title={
+        <span className="flex items-center gap-1.5">
+          <ServerCog className="size-4 text-muted-foreground" aria-hidden />
+          {t('instances.lifecycle.title')}
+        </span>
+      }
+      actions={
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={disabled || rechecking}
+          title={disabled ? t('permissions.operateDenied') : t('instances.lifecycle.recheckHint')}
+          onClick={onRecheck}
+        >
+          <RefreshCw className={rechecking ? 'size-3.5 animate-spin motion-reduce:animate-none' : 'size-3.5'} aria-hidden />
+          {t('instances.lifecycle.recheck')}
+        </Button>
+      }
+    >
+      <div className="space-y-2 px-3 py-2.5 text-xs" aria-busy={rechecking}>
+        {observation ? (
+          <dl className="grid grid-cols-2 gap-x-3 gap-y-3 sm:grid-cols-4">
+            {fields.map(([label, value], index) => (
+              <div key={label} className={index >= 4 ? 'sm:col-span-2' : undefined}>
+                <dt className="text-muted-foreground">{label}</dt>
+                <dd className="mt-1 break-words font-medium tabular-nums">{value}</dd>
+              </div>
+            ))}
+          </dl>
+        ) : (
+          <p role="status" className="leading-relaxed text-muted-foreground">
+            {offline ? t('instances.lifecycle.workerOffline')
+              : checked ? t('instances.lifecycle.noDetails') : t('instances.lifecycle.noObservation')}
+          </p>
+        )}
         {observation?.circuitReason && (
-          <div className="mt-1.5 break-words text-status-warning">
+          <div className="break-words border-t pt-2 leading-relaxed text-status-warning">
             <p className="font-semibold">{observation.circuitReason}</p>
             <p>{t('instances.lifecycle.countRules', { legacy: instance.crashCount ?? '—' })}</p>
           </div>
         )}
       </div>
-      {onRecheck && <Button size="sm" variant="outline" disabled={disabled} onClick={onRecheck}>{t('instances.lifecycle.recheck')}</Button>}
-    </section>
+    </InstancePanelFrame>
   )
 }
