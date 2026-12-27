@@ -390,8 +390,8 @@ export function InstanceConsolePageView({
                 <div className="order-1 flex w-full min-w-0 flex-col gap-1 xl:w-[min(22rem,34%)] xl:max-w-[22rem] xl:flex-none">
                   <div className="flex min-w-0 items-center gap-2">
                     <StatusBadge
-                      level={instanceStatusLevel(instance.status)}
-                      label={t(`instances.${instance.status.toLowerCase()}`, instance.status)}
+                      level={pending ? 'warning' : instanceStatusLevel(instance.status)}
+                      label={pending ? t('instances.lifecycle.unconfirmed') : t(`instances.${instance.status.toLowerCase()}`, instance.status)}
                       pulse={instance.status === 'STARTING' || instance.status === 'STOPPING'}
                     />
                     <h1 className="min-w-0 flex-1 truncate text-base font-semibold tracking-tight lg:text-lg">{instance.name}</h1>

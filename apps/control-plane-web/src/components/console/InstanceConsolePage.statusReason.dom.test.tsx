@@ -151,6 +151,26 @@ describe('InstanceConsolePage 失败原因横幅', () => {
       expect(screen.queryByRole('button', { name: '更多操作' })).not.toBeInTheDocument()
     })
 
+    it('运行状态待核对时操作菜单禁止重启，仍可停止或强杀', async () => {
+      db<MockInstance>('instances').update(3, {
+        nodeId: 1, status: 'RUNNING', statusReason: '',
+        lifecycle: {
+          business: 'unknown', wrapper: 'unknown', connected: false, workerOffline: true,
+          checkedAtMs: 1712345000000, confirmedAtMs: 1712344000000, autoRestart: false,
+        },
+      })
+      const user = userEvent.setup()
+      renderWithProviders(<InstanceConsolePage instanceId={3} />, { route: '/instances/3' })
+      const bar = await screen.findByTestId('instance-status-bar')
+      expect(within(bar).getByText('待确认')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: '重新核对' })).toBeEnabled()
+      await user.click(within(bar).getByTestId('instance-operate-menu'))
+      const menu = within(await screen.findByRole('menu'))
+      expect(menu.queryByRole('menuitem', { name: '重启' })).toBeNull()
+      expect(menu.getByRole('menuitem', { name: '停止' })).not.toHaveAttribute('aria-disabled', 'true')
+      expect(menu.getByRole('menuitem', { name: '强杀' })).not.toHaveAttribute('aria-disabled', 'true')
+    })
+
     it('停止中只保留强制终止，不再允许重复停止或重启', async () => {
       db<MockInstance>('instances').update(3, { status: 'STOPPING', statusReason: '' })
       const user = userEvent.setup()
