@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/glebarez/sqlite"
@@ -75,6 +76,22 @@ func TestParseWhitelist(t *testing.T) {
 			require.Equal(t, tt.want, got)
 		})
 	}
+}
+
+func TestParseServerOpsPlayers(t *testing.T) {
+	players, err := parseServerOpsPlayers(json.RawMessage(`{"total":2,"max":20,"players":[{"name":" Alice "},{"name":"bob","world":"world"}]}`))
+	require.NoError(t, err)
+	require.Equal(t, []string{"Alice", "bob"}, players)
+
+	players, err = parseServerOpsPlayers(json.RawMessage(`{"total":0,"max":20,"players":[]}`))
+	require.NoError(t, err)
+	require.Empty(t, players)
+}
+
+func TestParseServerOpsWhitelist(t *testing.T) {
+	players, err := parseServerOpsWhitelist(json.RawMessage(`{"enabled":true,"players":[" Alice ","bob"]}`))
+	require.NoError(t, err)
+	require.Equal(t, []string{"Alice", "bob"}, players)
 }
 
 func TestCleanColors(t *testing.T) {

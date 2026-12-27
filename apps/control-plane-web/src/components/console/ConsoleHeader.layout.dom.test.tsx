@@ -80,4 +80,13 @@ describe('ConsoleHeader 布局', () => {
     expect(header.textContent).not.toContain('survival-1')
     expect(header.textContent).not.toContain('空岛一区')
   })
+
+  it('移动端品牌区承载 Logo 与侧栏入口，操作区不再重复放入口', () => {
+    const { container } = renderWithProviders(<ConsoleHeader />, { route: '/instances' })
+    const header = container.querySelector('[data-slot="console-header"]') as HTMLElement
+    const brand = header.querySelector('[data-slot="top-nav-brand"]') as HTMLElement
+    expect(brand.querySelector('img[src="/brand/jianmanager-mark.svg"]')).toBeInTheDocument()
+    expect(brand.querySelector('[data-slot="mobile-nav-trigger"]')).toBeInTheDocument()
+    expect(header.querySelector('[data-slot="top-nav-actions"] [data-slot="mobile-nav-trigger"]')).toBeNull()
+  })
 })

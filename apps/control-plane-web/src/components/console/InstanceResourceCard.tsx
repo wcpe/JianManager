@@ -1,49 +1,16 @@
-// 视图已回迁应用侧（迁包已撤销）；本层只注入三个视图（受控化）。
+// 文件资源管理器接线层：配置编辑由独立 config 页签承载，本卡片只提供 instance-files 主视图。
 import { useMemo } from 'react'
-import { useTranslation } from 'react-i18next'
-import { Download } from 'lucide-react'
 import { InstanceResourceCard as InstanceResourceCardView } from '@/components/views/console/InstanceResourceCard'
-import ConfigExplorer from '@/components/config-explorer/ConfigExplorer'
 import UnifiedExplorerShell from '@/components/file-browser/UnifiedExplorerShell'
-import { instanceBrowseCapability, instanceFilesCapability } from '@/lib/file-browser/file-browser-capability'
-import { instanceFileSource } from '@/components/file-browser/sources/instanceSource'
-import type { FileBrowserAction } from '@/lib/file-browser/file-browser-types'
+import { instanceFilesCapability } from '@/lib/file-browser/file-browser-capability'
 
-/** 
- * 实例「资源卡片」的取数接线层。
- *
- * 分段状态与寄居布局已入包；三个视图（ConfigExplorer 与两种 UnifiedExplorerShell）以及
- * 文件数据源、能力画像、下载动作留应用侧，经三个插槽注入。
- */
+/** 实例文件配置卡片：直接呈现 Windows 风格资源管理器，不再提供管理/文件/浏览分段导航。 */
 export default function InstanceResourceCard({ instanceId }: { instanceId: number }) {
-  const { t } = useTranslation()
-  const source = useMemo(() => instanceFileSource(instanceId), [instanceId])
-
-  const downloadAction = useMemo<FileBrowserAction>(
-    () => ({
-      key: 'download',
-      label: t('fileBrowser.download'),
-      icon: <Download className="size-4" />,
-      visible: (e) => !e.isDir,
-      onAction: (e) => {
-        void source.download?.(e)
-      },
-    }),
-    [t, source],
-  )
-
   const filesCap = useMemo(() => instanceFilesCapability(), [])
-  const browseCap = useMemo(() => instanceBrowseCapability(downloadAction), [downloadAction])
 
   return (
     <InstanceResourceCardView
-      renderManage={(leading) => <ConfigExplorer instanceId={instanceId} toolbarLeading={leading} />}
-      renderFiles={(leading) => (
-        <UnifiedExplorerShell capability={filesCap} instanceId={instanceId} leading={leading} />
-      )}
-      renderBrowse={(header) => (
-        <UnifiedExplorerShell capability={browseCap} source={source} header={header} />
-      )}
+      filesContent={<UnifiedExplorerShell capability={filesCap} instanceId={instanceId} />}
     />
   )
 }

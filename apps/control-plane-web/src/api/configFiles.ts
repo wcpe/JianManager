@@ -263,6 +263,25 @@ export async function deleteConfigFile(id: number): Promise<void> {
   await api.delete(`/config-files/${id}`)
 }
 
+export async function listDeletedConfigFiles(params: {
+  q?: string
+  page?: number
+  pageSize?: number
+} = {}): Promise<{ files: ConfigFileView[]; total: number; page: number; pageSize: number }> {
+  const { data } = await api.get<{ files: ConfigFileView[]; total: number; page: number; pageSize: number }>(
+    '/config-files/trash', { params },
+  )
+  return data
+}
+
+export async function restoreConfigFile(id: number): Promise<void> {
+  await api.post(`/config-files/${id}/restore`)
+}
+
+export async function purgeConfigFile(id: number): Promise<void> {
+  await api.delete(`/config-files/${id}/permanent`)
+}
+
 /** 列出各作用域的当前 head。 */
 export async function listConfigFileLayers(id: number): Promise<ConfigLayerHead[]> {
   const { data } = await api.get<{ layers: ConfigLayerHead[] }>(`/config-files/${id}/layers`)
@@ -398,6 +417,24 @@ export function useDeleteConfigFile() {
     mutationFn: deleteConfigFile,
     onSuccess: () => qc.invalidateQueries({ queryKey: CONFIG_FILES_KEY }),
   })
+}
+
+export function useDeletedConfigFiles(params: { q?: string; page?: number; pageSize?: number } = {}) {
+  return useQuery({
+    queryKey: [...CONFIG_FILES_KEY, 'trash', params],
+    queryFn: () => listDeletedConfigFiles(params),
+    placeholderData: keepPreviousData,
+  })
+}
+
+export function useRestoreConfigFile() {
+  const qc = useQueryClient()
+  return useMutation({ mutationFn: restoreConfigFile, onSuccess: () => qc.invalidateQueries({ queryKey: CONFIG_FILES_KEY }) })
+}
+
+export function usePurgeConfigFile() {
+  const qc = useQueryClient()
+  return useMutation({ mutationFn: purgeConfigFile, onSuccess: () => qc.invalidateQueries({ queryKey: CONFIG_FILES_KEY }) })
 }
 
 /** 保存层版本（新版本会改变 head、也可能改变有效值，故三处一并失效）。 */

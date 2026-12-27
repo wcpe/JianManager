@@ -17,6 +17,31 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+func TestLifecycleStatusRPCDoesNotConfirmUnadoptedDaemon(t *testing.T) {
+	const id = "reconnecting"
+	dir := t.TempDir()
+	m := process.NewManager(dir)
+	require.NoError(t, m.Create(id, id, "run", "stop", dir, nil, true, process.ProcessTypeDaemon, "", "", 0, 0))
+	pf := daemon.NewPIDFile(daemon.PIDFileName(dir, id))
+	require.NoError(t, pf.WriteRecord(daemon.PIDRecord{InstanceUUID: id, WrapperPID: 101, JavaPID: 102, WorkDir: dir, Generation: "prior"}))
+	client := lifecycleRPCClient(t, NewServer(m, "node", nil, nil, nil))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	reply, err := client.GetInstanceStatus(ctx, &workerpb.InstanceActionRequest{InstanceUuid: id})
+	require.NoError(t, err)
+	require.Equal(t, id, reply.InstanceUuid)
+	require.NotNil(t, reply.Lifecycle)
+	require.NotEmpty(t, reply.Lifecycle.PendingReason)
+	require.Equal(t, "unknown", reply.Lifecycle.Business)
+	require.Equal(t, "unknown", reply.Lifecycle.Wrapper)
+	require.Positive(t, reply.Lifecycle.CheckedAtMs)
+	require.Zero(t, reply.Lifecycle.ConfirmedAtMs)
+	require.False(t, reply.Lifecycle.Connected)
+	require.True(t, reply.Lifecycle.AutoRestart)
+	_, err = client.GetInstanceStatus(ctx, &workerpb.InstanceActionRequest{InstanceUuid: "absent"})
+	require.Error(t, err)
+}
+
 func localLifecycleManager(t *testing.T) (*process.Manager, string) {
 	t.Helper()
 	if runtime.GOOS == "windows" {

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { renderWithI18n } from '@/test/i18n'
 import BinarySegment, { LaunchParamsPanel } from '@/components/views/instances/BinarySegment'
@@ -27,9 +27,9 @@ describe('BinarySegment / LaunchParamsPanel', () => {
 
   it('草稿从注入的已持久化命令初始化，未改动时保存禁用', () => {
     renderWithI18n(<LaunchParamsPanel {...launch} />)
-    const input = screen.getByRole('textbox') as HTMLInputElement
+    const input = screen.getByRole('textbox', { name: 'binary.launchCommand' }) as HTMLInputElement
     expect(input.value).toBe('./paper.jar --nogui')
-    expect(screen.getByRole('button')).toBeDisabled()
+    expect(screen.getByTestId('launch-save')).toBeDisabled()
   })
 
   it('改动后保存可用，点击上报新命令', async () => {
@@ -37,22 +37,69 @@ describe('BinarySegment / LaunchParamsPanel', () => {
     const onSave = vi.fn().mockResolvedValue(true)
     renderWithI18n(<LaunchParamsPanel {...launch} onSave={onSave} />)
 
-    const input = screen.getByRole('textbox')
+    const input = screen.getByRole('textbox', { name: 'binary.launchCommand' })
     await user.clear(input)
     await user.type(input, './server.jar')
-    await user.click(screen.getByRole('button'))
+    await user.click(screen.getByTestId('launch-save'))
 
     await waitFor(() => expect(onSave).toHaveBeenCalledWith('./server.jar'))
   })
 
+  it.each(['回执先到', '回读先到', '再次保存仍未回读'] as const)('%s时保留提交后改回旧值的新草稿，可再次保存', async (order) => {
+    const user = userEvent.setup()
+    let resolve!: (ok: boolean) => void
+    const promise = new Promise<boolean>((done) => { resolve = done })
+    const save = vi.fn().mockReturnValueOnce(promise).mockResolvedValue(true)
+    const panel = (command: string) => <LaunchParamsPanel {...launch} startCommand={command} onSave={save} />
+    const original = launch.startCommand
+    const view = renderWithI18n(panel(original))
+    const input = screen.getByRole('textbox', { name: 'binary.launchCommand' })
+    const submit = screen.getByTestId('launch-save')
+    fireEvent.change(input, { target: { value: './second' } })
+    await user.click(submit)
+    expect(save).toHaveBeenCalledWith('./second')
+    fireEvent.change(input, { target: { value: original } })
+    expect(input).toHaveValue(original)
+    if (order === '回读先到') view.rerender(panel('./second'))
+    await act(async () => { resolve(true) })
+    if (order === '回执先到') view.rerender(panel('./second'))
+    expect(input).toHaveValue(original)
+    expect(submit).toBeEnabled()
+    await user.click(submit)
+    expect(save).toHaveBeenLastCalledWith(original)
+    view.rerender(panel(original))
+    expect(submit).toBeDisabled()
+    view.rerender(panel('./external'))
+    expect(input).toHaveValue('./external')
+  })
+
+  it('保存失败时保留新输入并允许重试，没有改动时继续跟随外部更新', async () => {
+    const user = userEvent.setup()
+    let resolve!: (ok: boolean) => void
+    const promise = new Promise<boolean>((done) => { resolve = done })
+    const view = renderWithI18n(<LaunchParamsPanel {...launch} onSave={() => promise} />)
+    const input = screen.getByRole('textbox', { name: 'binary.launchCommand' })
+    const submit = screen.getByTestId('launch-save')
+    fireEvent.change(input, { target: { value: './second' } })
+    await user.click(submit)
+    fireEvent.change(input, { target: { value: './third' } })
+    expect(submit).toBeDisabled()
+    await act(async () => { resolve(false) })
+    expect(input).toHaveValue('./third')
+    expect(submit).toBeEnabled()
+    fireEvent.change(input, { target: { value: launch.startCommand } })
+    view.rerender(<LaunchParamsPanel {...launch} startCommand="./external" />)
+    expect(input).toHaveValue('./external')
+  })
+
   it('实例未加载（loaded=false）时即使草稿不同也不可保存', () => {
     renderWithI18n(<LaunchParamsPanel {...launch} startCommand="" loaded={false} />)
-    expect(screen.getByRole('button')).toBeDisabled()
+    expect(screen.getByTestId('launch-save')).toBeDisabled()
   })
 
   it('保存在途时按钮禁用', () => {
     renderWithI18n(<LaunchParamsPanel {...launch} saving />)
-    expect(screen.getByRole('button')).toBeDisabled()
+    expect(screen.getByTestId('launch-save')).toBeDisabled()
   })
 })
 

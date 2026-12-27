@@ -1,13 +1,14 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import * as logFederationApi from '@/api/logFederation'
 import { http, HttpResponse } from 'msw'
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import { loginMockUser } from '@/test/auth'
 import { renderWithProviders } from '@/test/render'
 import { server } from '@jianmanager/devmock/server'
-import { useAuthStore } from '@/stores/auth'
+import { flushAuthDynamicImports, useAuthStore } from '@/stores/auth'
+import { usePermissionsStore } from '@/stores/permissions'
 import InstanceConsolePage from './InstanceConsolePage'
 
 /** 收集发往 /instances/:id/kill 的请求（断言强杀是否被确认框拦住）。 */
@@ -35,17 +36,19 @@ describe('InstanceConsolePage', () => {
     expect(await screen.findByRole('heading', { name: 'survival-1' })).toBeInTheDocument()
     // 「运行」状态文本与运行组标签同形（分组标签化后同屏两处），按存在性断言。
     expect(screen.getAllByText('运行').length).toBeGreaterThanOrEqual(1)
-    // 页签分组小标签：run/config/observe/ops 组标签各一处（mc backend 无 network/system 组首差异——
-    // process 属 system 组且 mc backend 已有 process 能力，system 标签亦应出现）。
+    // 能力可见页签默认全部铺开（空间足够时不显示「更多」）；分组以分隔线而非文字标签呈现。
     for (const g of ['run', 'config', 'observe', 'ops', 'system']) {
       expect(document.querySelector(`[data-tab-group="${g}"]`)).toBeInTheDocument()
     }
     expect(screen.queryByRole('button', { name: /打开终端/ })).not.toBeInTheDocument()
 
-    for (const tab of ['概览', '控制台', '文件配置', '监控', '玩家', '插件', '备份定时', '业务', 'Bot']) {
+    for (const tab of ['概览', '控制台', '文件配置', '监控', '玩家', '设置', '插件', '业务', 'Bot', '备份定时']) {
       // WAI-ARIA tabs：页签是 tab 角色（不再是裸 button），激活态是 aria-selected。
       expect(screen.getByRole('tab', { name: tab })).toBeInTheDocument()
     }
+    expect(screen.queryByRole('tab', { name: '进程' })).toBeNull()
+    expect(screen.queryByRole('tab', { name: '健康检查' })).toBeNull()
+    expect(screen.queryByTestId('instance-tab-more')).not.toBeInTheDocument()
 
     // 密度治理：概览页签内 KPI 卡已覆盖指标条数字字段，指标条数字段在概览省略——
     // CPU/内存/TPS/MSPT 在概览各只出现一次（KPI 卡），不再同屏双份。
@@ -60,6 +63,21 @@ describe('InstanceConsolePage', () => {
     expect(screen.getByText('最近日志')).toBeInTheDocument()
   })
 
+  it('状态卡身份区与指标条保持紧凑响应式布局', async () => {
+    renderWithProviders(<InstanceConsolePage instanceId={1} />)
+
+    await screen.findByRole('heading', { name: 'survival-1' })
+    const statusBar = screen.getByTestId('instance-status-bar')
+    const actions = screen.getByTestId('instance-operate-actions')
+    const metricStrip = screen.getByTestId('instance-metric-strip')
+
+    expect(statusBar).toContainElement(actions)
+    expect(statusBar).toContainElement(metricStrip)
+    expect(actions).toHaveClass('shrink-0')
+    expect(metricStrip).toHaveClass('grid-cols-2', 'sm:grid-cols-3', 'lg:grid-cols-4', 'xl:flex-1', 'xl:grid-cols-[repeat(auto-fit,minmax(84px,1fr))]')
+    expect(screen.getByRole('button', { name: '实例操作' })).toHaveAttribute('title', '实例操作')
+  })
+
   it('最近日志正文只出现一次，动态区保留状态和崩溃诊断。', async () => {
     server.use(http.get('*/api/v1/logs/federation', () => HttpResponse.json({
       sourceTag: 'federated',
@@ -70,7 +88,8 @@ describe('InstanceConsolePage', () => {
     renderWithProviders(<InstanceConsolePage instanceId={1} />)
     expect(await screen.findAllByText('overview startup ready')).toHaveLength(1)
     expect(screen.getByText('动态与告警')).toBeInTheDocument()
-    expect(screen.getByText('运行状态正常')).toBeInTheDocument()
+    // 联邦日志和实时指标独立返回，日志到达时探针状态可能仍在加载。
+    expect(await screen.findByText('运行状态正常')).toBeInTheDocument()
     expect(await screen.findByTestId('crash-diagnostics')).toBeInTheDocument()
   })
 
@@ -97,24 +116,263 @@ describe('InstanceConsolePage', () => {
     }
   })
 
-  it('Tab 重组：环境变量并入文件配置分段，?tab=env 旧深链仍落到该分段', async () => {
+  it('环境变量切换到启动参数再返回，保留新增的未保存行', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<InstanceConsolePage instanceId={1} />, { route: '/instances/1?tab=settings&section=env' })
+    await user.click(await screen.findByTestId('env-add'))
+    const rows = screen.getAllByTestId('env-row')
+    const last = within(rows[rows.length - 1]!)
+    await user.type(last.getByPlaceholderText('KEY'), 'WORKSPACE_SAMPLE')
+    await user.type(last.getByPlaceholderText('value'), 'demo-text')
+    expect(screen.getByTestId('env-save')).toBeEnabled()
+    await user.click(screen.getByTestId('instance-settings-nav-launch'))
+    expect(await screen.findByTestId('instance-settings-launch')).toBeVisible()
+    await user.click(screen.getByTestId('instance-settings-nav-env'))
+    const env = within(await screen.findByTestId('instance-settings-env'))
+    expect(await env.findByDisplayValue('WORKSPACE_SAMPLE')).toBeVisible()
+    expect(env.getByDisplayValue('demo-text')).toBeVisible()
+    expect(env.getByTestId('env-unsaved-badge')).toBeVisible()
+    expect(env.getByTestId('env-save')).toBeEnabled()
+  })
+
+  it('只有实例读取权限时，启动命令的原始与结构化字段均不可编辑', async () => {
+    // 登录会异步拉取 /auth/me，等它结束后再设置本次用例的只读身份。
+    await flushAuthDynamicImports()
+    usePermissionsStore.setState({ loaded: true, isPlatformAdmin: false, roleKey: 'member', nodes: new Set(['instance.read']) })
+    renderWithProviders(<InstanceConsolePage instanceId={1} />, { route: '/instances/1?tab=settings&section=launch' })
+    const launch = within(await screen.findByTestId('launch-params-panel'))
+    const fields = await launch.findByTestId('jvm-launch-fields')
+    for (const field of fields.querySelectorAll('input')) expect(field).toBeDisabled()
+    // Radix 下拉框响应 pointerdown，仅禁用外层 fieldset 仍会弹出选项。
+    for (const select of within(fields).getAllByRole('combobox')) {
+      fireEvent.pointerDown(select, { button: 0, pointerType: 'mouse', pointerId: 1 })
+      expect(select).toHaveAttribute('aria-expanded', 'false')
+      expect(select).toHaveAttribute('disabled')
+    }
+    expect(screen.queryByRole('listbox')).toBeNull()
+    const user = userEvent.setup()
+    await user.click(launch.getByTestId('launch-mode-toggle'))
+    const raw = document.querySelector<HTMLInputElement>('#launch-cmd')!
+    const original = raw.value
+    expect(raw).toHaveAttribute('readonly')
+    await user.type(raw, ' --changed')
+    expect(raw).toHaveValue(original)
+    expect(launch.getByTestId('launch-save')).toBeDisabled()
+  })
+
+  it('启动参数下拉菜单打开时失去写权限，关闭选项并禁止保存已有草稿', async () => {
+    const user = userEvent.setup()
+    await flushAuthDynamicImports()
+    renderWithProviders(<InstanceConsolePage instanceId={1} />, { route: '/instances/1?tab=settings&section=launch' })
+    const fields = await screen.findByTestId('jvm-launch-fields')
+    const input = fields.querySelector('input')!
+    await user.clear(input)
+    await user.type(input, '320')
+    expect(screen.getByTestId('launch-save')).toBeEnabled()
+    await user.click(within(fields).getAllByRole('combobox')[0]!)
+    expect(await screen.findByRole('listbox')).toBeVisible()
+    act(() => usePermissionsStore.setState({ isPlatformAdmin: false, roleKey: 'member', nodes: new Set(['instance.read']) }))
+    await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull())
+    expect(screen.getByTestId('launch-save')).toBeDisabled()
+    expect(input).toHaveValue('320')
+    act(() => usePermissionsStore.setState({ nodes: new Set(['instance.read', 'instance.write']) }))
+    expect(screen.getByTestId('launch-save')).toBeEnabled()
+    expect(input).toHaveValue('320')
+  })
+
+  it.each(['tab=resource&seg=config', 'seg=config'])('旧链接 %s 打开关键配置并保留其他参数', async (query) => {
+    renderWithProviders(<InstanceConsolePage instanceId={1} />, { route: `/instances/1?${query}&keep=abc` })
+    expect(await screen.findByTestId('config-surface-row-props.motd')).toBeVisible()
+    expect(screen.getByTestId('instance-settings-nav-config')).toHaveAttribute('aria-current', 'page')
+    expect(screen.queryByTestId('config-segment')).toBeNull()
+    const params = new URLSearchParams(window.location.search)
+    expect(params.get('tab')).toBe('settings')
+    expect(params.get('section')).toBe('config')
+    expect(params.get('keep')).toBe('abc')
+    expect(params.has('seg')).toBe(false)
+  })
+
+  it('独立配置页签仍打开结构化编辑器', async () => {
+    renderWithProviders(<InstanceConsolePage instanceId={1} />, { route: '/instances/1?tab=config' })
+    expect(await screen.findByTestId('config-segment')).toBeVisible()
+    expect(screen.queryByTestId('config-surface-panel')).toBeNull()
+    expect(window.location.search).toBe('?tab=config')
+  })
+
+  it.each(['probe', 'overview'])('非 Java 实例进入 %s 时仅显示设置概览，不读取探针信息', async (section) => {
+    const requests: string[] = []
+    const listener = ({ request }: { request: Request }) => {
+      const path = new URL(request.url).pathname
+      if (/\/(probe\/update|probe-version|probe-versions)$/.test(path)) requests.push(path)
+    }
+    server.events.on('request:start', listener)
+    try {
+      renderWithProviders(<InstanceConsolePage instanceId={30} />, {
+        route: `/instances/30?tab=settings&section=${section}&keep=abc`,
+      })
+      expect(await screen.findByTestId('instance-settings-overview')).toBeVisible()
+      expect(screen.getByTestId('instance-settings-nav-overview')).toHaveAttribute('aria-current', 'page')
+      expect(screen.queryByTestId('instance-settings-nav-probe')).toBeNull()
+      expect(screen.queryByTestId('instance-settings-probe')).toBeNull()
+      await waitFor(() => expect(window.location.search).toBe('?tab=settings&section=overview&keep=abc'))
+      expect(requests).toEqual([])
+    } finally {
+      server.events.removeListener('request:start', listener)
+    }
+  })
+
+  it.each([
+    ['settings', 'overview'],
+    ['env', 'env'],
+  ])('页签 %s 遇到无效分区时，地址与实际选中的设置分区一致', async (tab, expected) => {
+    renderWithProviders(<InstanceConsolePage instanceId={1} />, {
+      route: `/instances/1?tab=${tab}&section=not-existing&keep=abc`,
+    })
+    await waitFor(() => {
+      const params = new URLSearchParams(window.location.search)
+      expect(params.get('tab')).toBe('settings')
+      expect(params.get('section')).toBe(expected)
+      expect(params.get('keep')).toBe('abc')
+      expect(screen.getByTestId(`instance-settings-nav-${expected}`)).toHaveAttribute('aria-current', 'page')
+      expect(screen.getByTestId(`instance-settings-${expected}`)).toBeVisible()
+    })
+  })
+
+  it('关键配置与环境变量归入设置页签，?tab=env 旧深链落到设置环境变量分区', async () => {
     const user = userEvent.setup()
     renderWithProviders(<InstanceConsolePage instanceId={1} />, { route: '/instances/1?tab=env' })
 
-    // 「环境变量」不再是顶级页签（Tab 栏内查不到），文件配置页签被旧深链激活。
-    const tabBar = await screen.findByRole('tablist')
-    expect(within(tabBar).getByRole('tab', { name: '文件配置' })).toHaveAttribute('aria-selected', 'true')
+    const tabBar = await screen.findByRole('tablist', { name: '实例页签' })
+    expect(within(tabBar).getByRole('tab', { name: '设置' })).toHaveAttribute('aria-selected', 'true')
+    expect(within(tabBar).getByRole('tab', { name: '文件配置' })).toHaveAttribute('aria-selected', 'false')
     expect(within(tabBar).queryByRole('tab', { name: '环境变量' })).toBeNull()
+    await waitFor(() => expect(window.location.search).toBe('?tab=settings&section=env'))
 
-    // 旧深链落到环境变量分段：分段按钮按下态。
-    const envSegment = screen.getByRole('button', { name: '环境变量' })
-    expect(envSegment).toHaveAttribute('aria-pressed', 'true')
+    const envSection = await screen.findByTestId('instance-settings-env')
+    expect(await within(envSection).findByText('自定义启动环境变量')).toBeInTheDocument()
+    expect(screen.queryByTestId('instance-settings-config')).toBeNull()
+    expect(screen.queryByTestId('instance-settings-launch')).toBeNull()
+    expect(within(tabBar).queryByRole('tab', { name: '进程' })).toBeNull()
+    expect(within(tabBar).queryByRole('tab', { name: '健康检查' })).toBeNull()
 
-    // 切到文件分段 → URL 去掉 seg；再切回环境变量 → seg=env。
-    await user.click(screen.getByRole('button', { name: '文件' }))
+    await user.click(screen.getByTestId('instance-settings-nav-launch'))
+    await waitFor(() => expect(window.location.search).toBe('?tab=settings&section=launch'))
+    const launchSection = await screen.findByTestId('instance-settings-launch')
+    expect(await within(launchSection).findByTestId('launch-params-panel')).toBeInTheDocument()
+    expect(screen.queryByTestId('instance-settings-env')).toBeNull()
+
+    await user.click(screen.getByTestId('instance-settings-nav-config'))
+    await waitFor(() => expect(window.location.search).toBe('?tab=settings&section=config'))
+    const configSection = await screen.findByTestId('instance-settings-config')
+    expect(await within(configSection).findByTestId('config-surface-row-props.query.port')).toBeInTheDocument()
+
+    await user.click(screen.getByTestId('instance-settings-nav-probe'))
+    await waitFor(() => expect(window.location.search).toBe('?tab=settings&section=probe'))
+    expect(await screen.findByTestId('instance-settings-probe')).toBeInTheDocument()
+    expect(screen.queryByTestId('instance-settings-process')).toBeNull()
+    expect(screen.queryByTestId('instance-settings-health')).toBeNull()
+    expect(screen.queryByTestId('instance-settings-structured-config')).toBeNull()
+
+    // 文件配置不再承载分段：切过去后直接展示文件管理器。
+    expect(screen.queryByTestId('resource-segment-trigger')).toBeNull()
+    await user.click(within(tabBar).getByRole('tab', { name: '文件配置' }))
     await waitFor(() => expect(window.location.search).toBe('?tab=resource'))
-    await user.click(envSegment)
-    await waitFor(() => expect(window.location.search).toBe('?tab=resource&seg=env'))
+    expect(await screen.findByTestId('resource-explorer')).toBeInTheDocument()
+    expect(screen.queryByTestId('resource-segment-trigger')).toBeNull()
+  })
+
+  it.each([
+    ['metrics', 'metrics', '指标趋势'],
+    ['process', 'metrics', '指标趋势'],
+    ['health', 'server', '服务端状态'],
+  ] as const)(
+    '旧 ?tab=%s 深链收拢为 ?tab=monitor&section=%s 并激活二级 Tab',
+    async (legacyTab, section, label) => {
+      renderWithProviders(<InstanceConsolePage instanceId={1} />, { route: `/instances/1?tab=${legacyTab}` })
+
+      const tabBar = await screen.findByRole('tablist', { name: '实例页签' })
+      await waitFor(() => expect(window.location.search).toBe(`?tab=monitor&section=${section}`))
+      expect(within(tabBar).getByRole('tab', { name: '监控' })).toHaveAttribute('aria-selected', 'true')
+      for (const legacy of ['进程', '健康检查']) {
+        expect(within(tabBar).queryByRole('tab', { name: legacy })).toBeNull()
+      }
+      const segment = await screen.findByTestId('monitor-tab-segment')
+      expect(within(segment).getByRole('tab', { name: label })).toHaveAttribute('aria-selected', 'true')
+      expect(screen.getByTestId(`monitor-section-${section}`)).toBeInTheDocument()
+      for (const other of (['metrics', 'server', 'diagnostics'] as const).filter((key) => key !== section)) {
+        expect(screen.queryByTestId(`monitor-section-${other}`)).toBeNull()
+      }
+    },
+  )
+
+  it('旧 ?tab=monitor&section=health 归一为 section=server 并激活服务端状态', async () => {
+    renderWithProviders(<InstanceConsolePage instanceId={1} />, { route: '/instances/1?tab=monitor&section=health' })
+
+    const segment = await screen.findByTestId('monitor-tab-segment')
+    await waitFor(() => expect(window.location.search).toBe('?tab=monitor&section=server'))
+    expect(within(segment).getByRole('tab', { name: '服务端状态' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByTestId('monitor-section-server')).toBeInTheDocument()
+    expect(screen.queryByTestId('monitor-section-metrics')).toBeNull()
+    expect(screen.queryByTestId('monitor-section-diagnostics')).toBeNull()
+  })
+
+  it('普通进程的旧 ?tab=health 保留健康分区，不错误跳到服务端状态', async () => {
+    renderWithProviders(<InstanceConsolePage instanceId={30} />, { route: '/instances/30?tab=health' })
+
+    const segment = await screen.findByTestId('monitor-tab-segment')
+    await waitFor(() => expect(window.location.search).toBe('?tab=monitor&section=health'))
+    expect(within(segment).getByRole('tab', { name: '健康检查' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByTestId('monitor-section-health')).toBeInTheDocument()
+    expect(screen.queryByTestId('monitor-section-process')).toBeNull()
+    expect(screen.queryByTestId('monitor-section-server')).toBeNull()
+  })
+
+  it('监控页二级 Tab 切换写入 section 且只显示对应面板、保留其它查询参数', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<InstanceConsolePage instanceId={1} />, { route: '/instances/1?tab=monitor&section=metrics&keep=1' })
+
+    const segment = await screen.findByTestId('monitor-tab-segment')
+    expect(within(segment).getByRole('tab', { name: '指标趋势' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByTestId('monitor-section-metrics')).toBeInTheDocument()
+    expect(screen.queryByTestId('monitor-section-server')).toBeNull()
+    expect(screen.queryByTestId('monitor-section-diagnostics')).toBeNull()
+
+    await user.click(within(segment).getByRole('tab', { name: '服务端状态' }))
+    await waitFor(() => {
+      const params = new URLSearchParams(window.location.search)
+      expect(params.get('tab')).toBe('monitor')
+      expect(params.get('section')).toBe('server')
+      expect(params.get('keep')).toBe('1')
+    })
+    expect(within(segment).getByRole('tab', { name: '服务端状态' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByTestId('monitor-section-server')).toBeInTheDocument()
+    expect(screen.queryByTestId('monitor-section-metrics')).toBeNull()
+    expect(screen.queryByTestId('monitor-section-diagnostics')).toBeNull()
+
+    await user.click(within(segment).getByRole('tab', { name: '探针诊断' }))
+    await waitFor(() => {
+      const params = new URLSearchParams(window.location.search)
+      expect(params.get('tab')).toBe('monitor')
+      expect(params.get('section')).toBe('diagnostics')
+      expect(params.get('keep')).toBe('1')
+    })
+    expect(within(segment).getByRole('tab', { name: '探针诊断' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByTestId('monitor-section-diagnostics')).toBeInTheDocument()
+    expect(screen.queryByTestId('monitor-section-metrics')).toBeNull()
+    expect(screen.queryByTestId('monitor-section-server')).toBeNull()
+  })
+
+  it('从监控页切换其它页签时清理 section 参数', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<InstanceConsolePage instanceId={1} />, { route: '/instances/1?tab=monitor&section=server' })
+
+    const tabBar = await screen.findByRole('tablist', { name: '实例页签' })
+    const segment = await screen.findByTestId('monitor-tab-segment')
+    expect(within(segment).getByRole('tab', { name: '服务端状态' })).toHaveAttribute('aria-selected', 'true')
+
+    await user.click(within(tabBar).getByRole('tab', { name: '概览' }))
+    await waitFor(() => expect(window.location.search).toBe(''))
+    expect(within(tabBar).getByRole('tab', { name: '概览' })).toHaveAttribute('aria-selected', 'true')
   })
 
   it('从 URL 恢复激活 Tab，切换后同步回 searchParams', async () => {
@@ -137,8 +395,9 @@ describe('InstanceConsolePage', () => {
     try {
       renderWithProviders(<InstanceConsolePage instanceId={1} />)
 
-      // 点「强杀」：不得直接发请求，必须先弹危险操作确认框。
-      await user.click(await screen.findByRole('button', { name: /强杀/ }))
+      // 点「强杀」：操作收在实例操作菜单内，且不得直接发请求，必须先弹危险操作确认框。
+      await user.click(await screen.findByRole('button', { name: '实例操作' }))
+      await user.click(await screen.findByRole('menuitem', { name: /强杀/ }))
       const dialog = await screen.findByRole('dialog')
       expect(within(dialog).getByText('强制关停实例「survival-1」？')).toBeInTheDocument()
       expect(spy.paths).toHaveLength(0)
@@ -151,6 +410,21 @@ describe('InstanceConsolePage', () => {
     }
   })
 
+  it('文件配置页签使用响应式固定高度并在面板内部滚动', async () => {
+    renderWithProviders(<InstanceConsolePage instanceId={1} />, { route: '/instances/1?tab=resource' })
+
+    const panel = await screen.findByTestId('instance-resource-panel')
+    expect(panel).toHaveClass(
+      'h-[calc(100dvh-28rem)]',
+      'min-h-[240px]',
+      'sm:h-[calc(100dvh-24rem)]',
+      'md:h-[calc(100dvh-20rem)]',
+      'xl:h-[calc(100dvh-13rem)]',
+      'overflow-hidden',
+    )
+    expect(await screen.findByTestId('resource-explorer')).toHaveClass('h-full', 'min-h-0', 'overflow-hidden')
+  })
+
   it('取消危险操作确认框不发 kill 请求', async () => {
     useAuthStore.setState({ role: 1, isAuthenticated: true })
     const user = userEvent.setup()
@@ -158,7 +432,8 @@ describe('InstanceConsolePage', () => {
     try {
       renderWithProviders(<InstanceConsolePage instanceId={1} />)
 
-      await user.click(await screen.findByRole('button', { name: /强杀/ }))
+      await user.click(await screen.findByRole('button', { name: '实例操作' }))
+      await user.click(await screen.findByRole('menuitem', { name: /强杀/ }))
       const dialog = await screen.findByRole('dialog')
       await user.click(within(dialog).getByRole('button', { name: '取消' }))
 

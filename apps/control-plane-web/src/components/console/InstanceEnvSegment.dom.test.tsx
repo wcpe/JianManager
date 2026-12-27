@@ -26,6 +26,25 @@ beforeEach(() => {
 })
 
 describe('InstanceEnvSegment（当前 SHA 契约）', () => {
+  it('初始读取结束前不开放空白编辑器，读取失败后可以重试', async () => {
+    const user = userEvent.setup()
+    let reads = 0
+    server.use(
+      http.get(API('/instances/:id/env'), () => {
+        if (++reads === 1) return HttpResponse.json({ message: '读取失败' }, { status: 500 })
+        return HttpResponse.json({ configured: { EXISTING: 'demo' }, runtime: null, runtimeAvailable: false })
+      }),
+    )
+    renderWithProviders(<InstanceEnvSegment instanceId={9} />)
+    expect(screen.queryByTestId('env-add')).toBeNull()
+    const retry = await screen.findByRole('button', { name: '重试' })
+    expect(screen.queryByTestId('env-save')).toBeNull()
+    await user.click(retry)
+    expect(await screen.findByDisplayValue('EXISTING')).toBeInTheDocument()
+    expect(screen.getByTestId('env-add')).toBeEnabled()
+    expect(screen.getByTestId('env-save')).toBeDisabled()
+  })
+
   it('分区展示可编辑 configured 与只读 runtime，并保存 envVars', async () => {
     const user = userEvent.setup()
     let savedBody: Record<string, unknown> | null = null

@@ -2,6 +2,8 @@ import { NavLink, useLocation } from 'react-router'
 import { MobileConsoleNav as MobileConsoleNavView } from '@/components/views/console/MobileConsoleNav'
 import { useAuthStore } from '@/stores/auth'
 import { usePermissionsStore } from '@/stores/permissions'
+import { useConsoleStore } from '@/stores/console'
+import { useWorkspaceNavigation } from '@/components/console/use-workspace-navigation'
 import { workspacesForPermissions, workspacesForRole } from '@/lib/console/workspace-navigation'
 
 /** 
@@ -18,11 +20,15 @@ export default function MobileConsoleNav() {
   const permLoaded = usePermissionsStore((s) => s.loaded)
   const workspaces = permLoaded ? workspacesForPermissions(permNodes, permAdmin) : workspacesForRole(role)
   const { pathname } = useLocation()
+  const mobileNavRequest = useConsoleStore((s) => s.mobileNavRequest)
+  const { goToWorkspace } = useWorkspaceNavigation()
 
   return (
     <MobileConsoleNavView
       workspaces={workspaces}
       pathname={pathname}
+      openRequest={mobileNavRequest}
+      onWorkspaceChange={goToWorkspace}
       renderLink={({ to, end, className, ariaCurrent, ariaLabel, title, onClick, children }) => (
         <NavLink
           to={to}

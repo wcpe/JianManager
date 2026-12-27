@@ -10,7 +10,8 @@ import { HealthPanel as HealthPanelView } from '@/components/views/instances/Hea
  */
 export function HealthPanel({ instanceId }: { instanceId: number }) {
   const { data: inst } = useInstance(instanceId)
-  const { data: serverState } = useServerState(instanceId, true, 15_000)
+  // 健康页的深度采集由 ServerStateSegment 统一控制刷新；端口状态只订阅同一缓存，不额外建立轮询。
+  const { data: serverState } = useServerState(instanceId, true, false)
 
   return (
     <HealthPanelView

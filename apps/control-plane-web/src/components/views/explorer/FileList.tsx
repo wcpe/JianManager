@@ -108,6 +108,11 @@ export default function FileList({
 
   const sorted = useMemo(() => sortFiles(files, sort), [files, sort])
 
+  // 表头与数据行共用同一组轨道。Windows 资源管理器式的名称/类型/大小/修改时间/权限列
+  // 需要固定轨道才能避免长文件名把后面的列推开。手机端保留名称和大小，其他列按断点隐藏。
+  const detailColumns =
+    'grid grid-cols-[1rem_1rem_minmax(0,1fr)_4rem] sm:grid-cols-[1rem_1rem_minmax(0,1fr)_4rem_4rem] md:grid-cols-[1rem_1rem_minmax(0,1fr)_4rem_4rem_9rem] lg:grid-cols-[1rem_1rem_minmax(0,1fr)_4rem_4rem_9rem_5rem] items-center gap-x-2'
+
   const handleRowClick = (name: string, e: React.MouseEvent) => {
     const mods = { shift: e.shiftKey, ctrlOrMeta: e.ctrlKey || e.metaKey }
     if (mods.shift || mods.ctrlOrMeta) {
@@ -140,7 +145,7 @@ export default function FileList({
   return (
     <div
       className={cn(
-        'min-h-0 flex-1 overflow-auto overscroll-contain',
+        'min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain',
         dragOverZone && 'bg-primary/5 ring-1 ring-inset ring-primary/40',
       )}
       onDragOver={(e) => {
@@ -208,14 +213,14 @@ export default function FileList({
         <div>
           {/*列头（详情视图） */}
           {viewMode === 'details' && onSortChange && (
-            <div className="sticky top-0 z-10 flex items-center gap-2 border-b bg-muted/40 px-3 py-1">
+            <div className={cn('sticky top-0 z-10 min-w-0 border-b bg-muted/95 px-3 py-1 backdrop-blur-sm', detailColumns)}>
               <span className="w-4 shrink-0" />
               <span className="w-4 shrink-0" />
               <span className="min-w-0 flex-1">{headerBtn('name', t('files.colName'))}</span>
-              <span className="w-16 shrink-0 hidden sm:block">{headerBtn('type', t('files.colType'))}</span>
-              <span className="w-16 shrink-0 text-right">{headerBtn('size', t('files.colSize'), 'justify-end w-full')}</span>
-              <span className="w-36 shrink-0 hidden md:block">{headerBtn('modTime', t('files.colModTime'))}</span>
-              <span className="w-20 shrink-0 hidden lg:block">{headerBtn('perm', t('files.colPerm'))}</span>
+              <span className="hidden sm:block">{headerBtn('type', t('files.colType'))}</span>
+              <span className="text-right">{headerBtn('size', t('files.colSize'), 'justify-end w-full')}</span>
+              <span className="hidden md:block">{headerBtn('modTime', t('files.colModTime'))}</span>
+              <span className="hidden lg:block">{headerBtn('perm', t('files.colPerm'))}</span>
             </div>
           )}
           <ul>
@@ -235,7 +240,8 @@ export default function FileList({
                       draggable
                       onDragStart={(e) => onDragStartItem(f.name, e.dataTransfer)}
                       className={cn(
-                        'group flex items-center gap-2 border-b border-border/40 px-3 py-1.5 text-sm cursor-pointer hover:bg-accent/40',
+                        'group min-w-0 border-b border-border/40 px-3 py-1.5 text-sm cursor-pointer hover:bg-accent/40',
+                        viewMode === 'details' ? detailColumns : 'flex items-center gap-2',
                         checked && 'bg-accent/60',
                       )}
                       onClick={(e) => handleRowClick(f.name, e)}
@@ -261,7 +267,7 @@ export default function FileList({
                       ) : (
                         <FileText className="size-4 shrink-0 text-muted-foreground" />
                       )}
-                      <span className="flex min-w-0 flex-1 items-center gap-1 truncate">
+                      <span className={cn('flex min-w-0 items-center gap-1 truncate', viewMode !== 'details' && 'flex-1')}>
                         <span className="truncate">{f.name}</span>
                         {f.writable === false && (
                           <span title={t('files.notWritable')} className="inline-flex shrink-0">
@@ -271,16 +277,16 @@ export default function FileList({
                       </span>
                       {viewMode === 'details' && (
                         <>
-                          <span className="hidden w-16 shrink-0 truncate text-xs text-muted-foreground sm:block">
+                          <span className="hidden truncate text-xs text-muted-foreground sm:block">
                             {f.isDir ? t('files.folderType') : typeOf(f)}
                           </span>
-                          <span className="w-16 shrink-0 text-right text-xs text-muted-foreground">
+                          <span className="text-right text-xs text-muted-foreground">
                             {f.isDir ? '' : formatFileSize(f.size)}
                           </span>
-                          <span className="hidden w-36 shrink-0 truncate text-xs text-muted-foreground md:block">
+                          <span className="hidden truncate text-xs text-muted-foreground md:block">
                             {formatTime(f.modTime)}
                           </span>
-                          <span className="hidden w-20 shrink-0 truncate font-mono text-[11px] text-muted-foreground lg:block">
+                          <span className="hidden truncate font-mono text-[11px] text-muted-foreground lg:block">
                             {f.modeString || (f.writable === false ? t('files.readOnly') : '')}
                           </span>
                         </>

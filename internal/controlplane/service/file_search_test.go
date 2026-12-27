@@ -66,3 +66,26 @@ func TestFileService_SearchFiles_委托错误(t *testing.T) {
 	require.Contains(t, err.Error(), "搜索失败")
 	require.Contains(t, err.Error(), "worker boom")
 }
+
+func TestFileService_SearchFiles_FiltersTrashHits(t *testing.T) {
+	worker := &fakeFileSearchWorker{resp: &workerpb.SearchFilesResponse{Hits: []*workerpb.SearchHit{
+		{Path: "server.properties", Line: 1, Snippet: "motd=visible"},
+		{Path: ".jianmanager-trash/123-old.properties", Line: 1, Snippet: "motd=deleted"},
+	}}}
+	svc, inst := seedFileSearchService(t, worker)
+
+	res, err := svc.SearchFiles(inst.ID, "motd", "content", 20, SearchScope{})
+	require.NoError(t, err)
+	require.Len(t, res.Hits, 1)
+	require.Equal(t, "server.properties", res.Hits[0].Path)
+}
+
+func TestFileService_SearchFiles_RejectsTrashScope(t *testing.T) {
+	worker := &fakeFileSearchWorker{resp: &workerpb.SearchFilesResponse{}}
+	svc, inst := seedFileSearchService(t, worker)
+
+	res, err := svc.SearchFiles(inst.ID, "motd", "content", 20, SearchScope{RootPath: ".jianmanager-trash"})
+	require.Nil(t, res)
+	require.ErrorContains(t, err, "回收站目录不可直接")
+	require.Nil(t, worker.got, "拒绝回收站范围时不应触达 Worker")
+}

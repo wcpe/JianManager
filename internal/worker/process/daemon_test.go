@@ -85,7 +85,7 @@ func TestManager_DaemonRecover(t *testing.T) {
 	}, 3*time.Second, 100*time.Millisecond)
 
 	// 第二阶段：新 Manager（模拟 Worker 重启），恢复
-	m2 := NewManager(pidDir)
+	m2 := newDaemonTestManager(t, pidDir)
 	recovered, err := m2.RecoverDaemonInstances()
 	require.NoError(t, err)
 	// 不能断言 recovered==1：两阶段化后 RecoverDaemonInstances 只同步做「快速首拨」，

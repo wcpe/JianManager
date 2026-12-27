@@ -33,6 +33,10 @@ void testI18n.use(initReactI18next).init({
           cancel: '取消',
           confirmStopTitle: '确认批量停止？',
           confirmStopDesc: '将向选中的 {{count}} 个实例下发停止指令。',
+          confirmStartTitle: '确认批量启动？',
+          confirmStartDesc: '将启动选中的 {{count}} 个实例。',
+          confirmRestartTitle: '确认批量重启？',
+          confirmRestartDesc: '将重启选中的 {{count}} 个实例，在线玩家会被短暂断开连接。',
           confirmKillTitle: '确认批量强制关服？',
           confirmKillDesc: '强制关服会立即终止进程，可能丢失未保存数据。将作用于选中的 {{count}} 个实例。此操作不可撤销。',
           confirmCommandTitle: '确认批量下发命令？',
@@ -172,15 +176,35 @@ describe('InstanceBatchBar', () => {
     expect(vi.mocked(onRun).mock.calls[0][0]).toEqual({ action: 'kill', ids: [1] })
   })
 
-  it('启动不需确认，直接执行', async () => {
+  it('启动需二次确认，确认后才执行', async () => {
     const user = userEvent.setup()
     // 启动只对可启动状态（STOPPED/CRASHED）开放，故此处选 STOPPED。
     const { onRun } = renderBar({ selected: [STOPPED] })
 
     await user.click(screen.getByRole('button', { name: '批量启动' }))
+    expect(screen.getByText('确认批量启动？')).toBeInTheDocument()
+    expect(screen.getByText('将启动选中的 1 个实例。')).toBeInTheDocument()
+    expect(onRun).not.toHaveBeenCalled()
 
+    await user.click(screen.getByRole('button', { name: '执行' }))
     await waitFor(() => expect(onRun).toHaveBeenCalledTimes(1))
-    expect(screen.queryByText('确认批量停止？')).not.toBeInTheDocument()
+    expect(vi.mocked(onRun).mock.calls[0][0]).toEqual({ action: 'start', ids: [2] })
+  })
+
+  it('重启需二次确认，确认后才执行', async () => {
+    const user = userEvent.setup()
+    const { onRun } = renderBar()
+
+    await user.click(screen.getByRole('button', { name: '批量重启' }))
+    expect(screen.getByText('确认批量重启？')).toBeInTheDocument()
+    expect(
+      screen.getByText('将重启选中的 1 个实例，在线玩家会被短暂断开连接。'),
+    ).toBeInTheDocument()
+    expect(onRun).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole('button', { name: '执行' }))
+    await waitFor(() => expect(onRun).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(onRun).mock.calls[0][0]).toEqual({ action: 'restart', ids: [1] })
   })
 
   it('全部成功：提示成功并清空选择', async () => {
@@ -188,6 +212,8 @@ describe('InstanceBatchBar', () => {
     const { notify, onClear, onRetainFailed } = renderBar({ selected: [STOPPED] })
 
     await user.click(screen.getByRole('button', { name: '批量启动' }))
+    expect(screen.getByText('确认批量启动？')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '执行' }))
 
     await waitFor(() => expect(onClear).toHaveBeenCalledTimes(1))
     expect(notify).toHaveBeenCalledWith('success', '批量完成：成功 1，失败 0，跳过 0')
@@ -209,6 +235,8 @@ describe('InstanceBatchBar', () => {
     })
 
     await user.click(screen.getByRole('button', { name: '批量启动' }))
+    expect(screen.getByText('确认批量启动？')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '执行' }))
 
     // 失败明细用实例名（而非 id）展示，并把失败项交回外壳保留选择。
     expect(await screen.findByText('lobby-02')).toBeInTheDocument()
@@ -228,6 +256,8 @@ describe('InstanceBatchBar', () => {
     })
 
     await user.click(screen.getByRole('button', { name: '批量启动' }))
+    expect(screen.getByText('确认批量启动？')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '执行' }))
 
     await waitFor(() => expect(notify).toHaveBeenCalledWith('error', '目标实例已被锁定'))
   })

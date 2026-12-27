@@ -18,7 +18,9 @@ type InstanceGroupNode struct {
 	// ParentID 父节点 ID，NULL 表示根分组；自引用邻接表表达树。建索引便于按父查子。
 	ParentID *uint `gorm:"index" json:"parentId,omitempty"`
 	// Sort 同级排序权重（升序），由 service 维护；前端可拖拽改序。
-	Sort      int            `gorm:"default:0" json:"sort"`
+	Sort int `gorm:"default:0" json:"sort"`
+	// Marker 分组标记（短标识/图标键，最多 16 个字符），空串表示未设置；仅作展示辅助，不参与权限或拓扑语义。
+	Marker    string         `gorm:"type:varchar(16);not null;default:''" json:"marker"`
 	CreatedAt time.Time      `json:"createdAt"`
 	UpdatedAt time.Time      `json:"updatedAt"`
 	DeletedAt gorm.DeletedAt `gorm:"index" json:"-"`

@@ -19,6 +19,30 @@ export interface PathAccess {
   reason?: string
 }
 
+export interface FileTrashEntry {
+  id: number
+  instanceId: number
+  originalPath: string
+  name: string
+  isDir: boolean
+  size: number
+  authorId: number
+  deletedAt: string
+}
+
+export async function listFileTrash(instanceId: number): Promise<FileTrashEntry[]> {
+  const { data } = await api.get<{ items: FileTrashEntry[] }>(`/instances/${instanceId}/files/trash`)
+  return data.items ?? []
+}
+
+export async function restoreFileTrash(instanceId: number, entryId: number): Promise<void> {
+  await api.post(`/instances/${instanceId}/files/trash/${entryId}/restore`)
+}
+
+export async function purgeFileTrash(instanceId: number, entryId: number): Promise<void> {
+  await api.delete(`/instances/${instanceId}/files/trash/${entryId}`)
+}
+
 /** 探测实例内路径可读/可写。 */
 export async function checkFileAccess(instanceId: number, path: string): Promise<PathAccess> {
   const { data } = await api.post<PathAccess>(`/instances/${instanceId}/files/check-access`, { path })

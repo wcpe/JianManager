@@ -27,8 +27,8 @@ export type BatchNotice = (kind: 'success' | 'warning' | 'error', message: strin
 
 /** 危险动作（需输入关键字二次确认）。 */
 const DANGER_ACTIONS: InstanceBatchAction[] = ['kill']
-/** 需要弹窗二次确认的动作（停止/强杀复述、命令复述）。 */
-const CONFIRM_ACTIONS: InstanceBatchAction[] = ['stop', 'kill']
+/** 需要弹窗二次确认的动作（启停/重启/强杀复述、命令复述）。 */
+const CONFIRM_ACTIONS: InstanceBatchAction[] = ['start', 'stop', 'restart', 'kill']
 
 const STARTABLE = ['STOPPED', 'CRASHED']
 const KILLABLE = ['RUNNING', 'STARTING', 'STOPPING']
@@ -160,6 +160,26 @@ export default function InstanceBatchBar({
   const isDanger = pending !== null && DANGER_ACTIONS.includes(pending)
   // 危险操作要求输入关键字匹配后才放行（kill）。
   const confirmDisabled = isDanger && keyword !== confirmKeyword
+  const confirmTitleKey =
+    pending === 'kill'
+      ? 'instanceBatch.confirmKillTitle'
+      : pending === 'command'
+        ? 'instanceBatch.confirmCommandTitle'
+        : pending === 'start'
+          ? 'instanceBatch.confirmStartTitle'
+          : pending === 'restart'
+            ? 'instanceBatch.confirmRestartTitle'
+            : 'instanceBatch.confirmStopTitle'
+  const confirmDescKey =
+    pending === 'kill'
+      ? 'instanceBatch.confirmKillDesc'
+      : pending === 'command'
+        ? 'instanceBatch.confirmCommandDesc'
+        : pending === 'start'
+          ? 'instanceBatch.confirmStartDesc'
+          : pending === 'restart'
+            ? 'instanceBatch.confirmRestartDesc'
+            : 'instanceBatch.confirmStopDesc'
 
   /** 动作不可用的原因（状态感知禁用，返回 null 表示可用）。 */
   const disabledReason = (action: InstanceBatchAction): string | null => {
@@ -297,24 +317,12 @@ export default function InstanceBatchBar({
         </Dialog>
       )}
 
-      {/* 停止/强杀/命令下发的二次确认。 */}
+      {/* 启停/重启/强杀/命令下发的二次确认。 */}
       <Dialog open={pending !== null} onOpenChange={(v) => { if (!v) setPending(null) }}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>
-              {pending === 'kill'
-                ? t('instanceBatch.confirmKillTitle')
-                : pending === 'command'
-                  ? t('instanceBatch.confirmCommandTitle')
-                  : t('instanceBatch.confirmStopTitle')}
-            </DialogTitle>
-            <DialogDescription>
-              {pending === 'kill'
-                ? t('instanceBatch.confirmKillDesc', { count })
-                : pending === 'command'
-                  ? t('instanceBatch.confirmCommandDesc', { count, command })
-                  : t('instanceBatch.confirmStopDesc', { count })}
-            </DialogDescription>
+            <DialogTitle>{t(confirmTitleKey)}</DialogTitle>
+            <DialogDescription>{t(confirmDescKey, { count, command })}</DialogDescription>
           </DialogHeader>
           {isDanger && (
             <div className="space-y-1">

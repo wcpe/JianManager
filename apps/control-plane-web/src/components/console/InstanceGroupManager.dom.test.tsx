@@ -61,6 +61,52 @@ describe('InstanceGroupManager', () => {
     await waitFor(() => expect(removed).toEqual({ groupId: 2, instanceIds: [1] }))
   })
 
+  it('点击卡片启动先弹二次确认，确认后才发启动请求', async () => {
+    const user = userEvent.setup()
+    const startRequests: string[] = []
+    server.use(
+      http.get(API('/instances'), () =>
+        HttpResponse.json([
+          {
+            id: 1,
+            uuid: 'i-survival',
+            nodeId: 1,
+            name: 'survival-1',
+            type: 'minecraft_java',
+            role: 'backend',
+            processType: 'daemon',
+            status: 'STOPPED',
+            startCommand: 'java -jar server.jar',
+            workDir: '/srv/survival-1',
+            serverPort: 25565,
+            autoStart: false,
+            autoRestart: false,
+            tags: null,
+            createdAt: '2026-01-01T00:00:00Z',
+          },
+        ]),
+      ),
+      http.get(API('/nodes'), () => HttpResponse.json([{ id: 1, name: 'host-1' }])),
+      http.get(API('/instance-groups'), () => HttpResponse.json([])),
+      http.post(API('/instances/:id/start'), ({ request }) => {
+        startRequests.push(new URL(request.url).pathname)
+        return HttpResponse.json({ taskId: 'task-start-1' }, { status: 202 })
+      }),
+    )
+    loginMockUser()
+    renderWithProviders(<InstanceGroupManager />)
+
+    const start = await screen.findByRole('button', { name: '启动' })
+    await user.click(start)
+
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('启动实例「survival-1」？')).toBeInTheDocument()
+    expect(startRequests).toEqual([])
+
+    await user.click(within(dialog).getByRole('button', { name: '启动' }))
+    await waitFor(() => expect(startRequests).toEqual(['/api/v1/instances/1/start']))
+  })
+
   it('千级实例下只渲染可视窗口内的卡片', async () => {
     server.use(
       http.get(API('/instances'), () =>

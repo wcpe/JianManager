@@ -364,8 +364,9 @@ describe('历史按实例持久化（刷新后仍在）', () => {
     )
 
     const input = screen.getByRole('textbox', { name: LABEL }) as HTMLInputElement
-    // 历史抽屉列出持久化内容（命令栏被 readOnly 禁用，↑ 走不通，故断言渲染出的历史）。
-    fireEvent.click(screen.getByRole('button', { name: '历史' }))
+    // 历史侧栏列出持久化内容（命令栏被 readOnly 禁用，↑ 走不通，故断言渲染出的历史）。
+    fireEvent.click(screen.getByRole('button', { name: '终端工具' }))
+    fireEvent.click(screen.getByRole('tab', { name: /历史命令/ }))
     expect(screen.getByRole('button', { name: 'list' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'say from-last-session' })).toBeInTheDocument()
     expect(input).toBeDisabled()
@@ -377,11 +378,32 @@ describe('历史按实例持久化（刷新后仍在）', () => {
     renderWithProviders(
       <InstanceConsoleView instanceId={9999} isLoading={false} readOnly historyBacktrack={historyBacktrack()} />,
     )
-    fireEvent.click(screen.getByRole('button', { name: '历史' }))
+    fireEvent.click(screen.getByRole('button', { name: '终端工具' }))
+    fireEvent.click(screen.getByRole('tab', { name: /历史命令/ }))
 
     expect(screen.getByText('暂无历史')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'only-for-4242' })).not.toBeInTheDocument()
     // 4242 的历史没被清掉，只是没被读进 9999。
     expect(loadCommandHistory(INSTANCE)).toEqual(['only-for-4242'])
+  })
+})
+
+
+describe('多行命令输入', () => {
+  it('多行内容按非空行逐行提交，保留每行内容并清空输入', () => {
+    const { onSubmit, input } = setup()
+    fireEvent.change(input, { target: { value: 'say one\n\nsay two' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(onSubmit.mock.calls.map((call) => call[0])).toEqual(['say one', 'say two'])
+    expect(input).toHaveValue('')
+  })
+
+  it('Shift+Enter 不发送（保留换行），Ctrl/Cmd+Enter 可发送', () => {
+    const { onSubmit, input } = setup()
+    fireEvent.change(input, { target: { value: 'say one\nsay two' } })
+    fireEvent.keyDown(input, { key: 'Enter', shiftKey: true })
+    expect(onSubmit).not.toHaveBeenCalled()
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true })
+    expect(onSubmit.mock.calls.map((call) => call[0])).toEqual(['say one', 'say two'])
   })
 })

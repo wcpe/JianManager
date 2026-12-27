@@ -32,6 +32,7 @@ export const ROUTE_CHUNKS = {
   '/instances': () => import('@/pages/InstancesPage'),
   '/instances/new': () => import('@/pages/InstanceWizardPage'),
   '/instances/:id': () => import('@/pages/InstanceDetailPage'),
+  '/instances/:id/files/trash': () => import('@/pages/InstanceTrashPage'),
   '/instances/:id/files': () => import('@/pages/InstanceFilesPage'),
   '/gitops/source': () => import('@/pages/GitHubSourcePage'),
   '/gitops/workspaces': () => import('@/pages/GitOpsWorkspacePage'),

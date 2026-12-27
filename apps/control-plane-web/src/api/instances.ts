@@ -17,15 +17,7 @@ export const INSTANCE_QUERY_GC_TIME_MS = 15 * 60_000
 import type { InstanceInfo } from '@/lib/instances/instance-types'
 export type { InstanceInfo } from '@/lib/instances/instance-types'
 
-/** 
- * 实例是否处于「长操作在途」（扩展导入/克隆）：一键搭建 / 导入搬迁 / 克隆拷贝
- * 任务未终态期间，后端把实例 statusReason 固定标注为「搭建中：…/导入中：…/克隆中：…」
- * 且状态保持 STOPPED（二轮③）。前端据此硬性禁用启动入口（与后端启动闸同一信号源）；
- * 任务终态后 reason 被清空/改写，自然解禁。
- */
-export function isProvisioningInstance(inst: Pick<InstanceInfo, 'status' | 'statusReason'>): boolean {
-  return inst.status === 'STOPPED' && /^(搭建中|导入中|克隆中)/.test(inst.statusReason ?? '')
-}
+export { isProvisioningInstance } from '@/lib/instances/instance-lifecycle-status'
 
 /** 
  * 实例是否正在「损毁重建」。
@@ -282,6 +274,20 @@ function refreshInstanceQueries(qc: ReturnType<typeof useQueryClient>, instanceI
   void qc.invalidateQueries({ queryKey: ['instanceMetrics', instanceId] })
   void qc.invalidateQueries({ queryKey: ['server-state', instanceId] })
   void qc.invalidateQueries({ queryKey: ['instance-quota', instanceId] })
+}
+
+/** 重新取证，不经过启停请求通道。 */
+export function useRecheckInstance() {
+  const qc = useQueryClient()
+  const { t } = useTranslation()
+  return useMutation({
+    mutationFn: async (id: number) => (await api.post<InstanceInfo>(`/instances/${id}/recheck`)).data,
+    onSuccess: (instance) => {
+      qc.setQueryData(['instances', instance.id], instance)
+      refreshInstanceQueries(qc, instance.id)
+    },
+    onError: (err: Error) => toast.error(apiErrorMessage(err, t('instances.lifecycle.recheckFailed'))),
+  })
 }
 
 /** 启动实例。 */

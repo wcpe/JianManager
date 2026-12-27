@@ -24,6 +24,7 @@ import (
 // 通过环境变量从 Worker 传递给 wrapper 子进程（避免命令行长度/转义问题）。
 type WrapperConfig struct {
 	InstanceUUID string `json:"instance_uuid"`
+	Generation   string `json:"generation,omitempty"`
 	StartCommand string `json:"start_command"`
 	// StopCommand 优雅停止时写入进程 stdin 的命令（不含换行）。
 	// 由 Control Plane 按实例角色派生（MC 后端用 stop，代理用 end）。
@@ -212,12 +213,15 @@ func (w *Wrapper) run(ready chan<- struct{}) error {
 	// 写 PID 文件（wrapper pid + socket 地址，java pid 启动后补写）
 	if err := w.pidFile.WriteRecord(PIDRecord{
 		WrapperPID:   os.Getpid(),
+		Generation:   w.cfg.Generation,
 		InstanceUUID: w.cfg.InstanceUUID,
 		SocketAddr:   w.addr,
 		WorkDir:      w.cfg.WorkDir,
 		ProbePort:    w.cfg.ProbePort,
 	}); err != nil {
 		slog.Warn("写 PID 文件失败", "instanceId", w.cfg.InstanceUUID, "error", err)
+	} else if err := w.pidFile.ExitReceipt().Remove(); err != nil {
+		slog.Warn("清理上一代退出凭据失败", "instanceId", w.cfg.InstanceUUID, "error", err)
 	}
 	defer w.cleanupPIDFile()
 
@@ -356,6 +360,7 @@ func (w *Wrapper) startJava() error {
 	}
 	rec.JavaPID = javaPID
 	rec.WrapperPID = os.Getpid()
+	rec.Generation = w.cfg.Generation
 	rec.SocketAddr = w.addr
 	rec.InstanceUUID = w.cfg.InstanceUUID
 	rec.ProbePort = w.cfg.ProbePort
@@ -614,7 +619,7 @@ func (w *Wrapper) handleControl(cmd string) {
 }
 
 // stopJava 停止 Java 进程。
-// force=true（kill）：直接强杀进程树并立即退出，不等关服序列。
+// force=true（kill）：直接终止进程树，仍由 javaWait 在回收进程后关闭 wrapper。
 // force=false（stop）：向 MC 服务器 stdin 写 "stop" 命令触发优雅关服，
 // 让其保存世界并输出完整停止日志；Java 自行退出后由 javaWait 善后 signalClose。
 // 这样终端能看到「Stopping the server / Saving worlds」等停止日志，而非被瞬间杀掉。
@@ -643,7 +648,6 @@ func (w *Wrapper) stopJava(force bool) {
 
 	if force {
 		w.forceKill(cmd)
-		w.signalClose()
 		return
 	}
 
@@ -662,12 +666,10 @@ func (w *Wrapper) stopJava(force bool) {
 			if err := cmd.Process.Signal(os.Interrupt); err != nil {
 				slog.Warn("向 Java 发送中断信号失败，改为强制终止", "instanceId", w.cfg.InstanceUUID, "error", err)
 				w.forceKill(cmd)
-				w.signalClose()
 				return
 			}
 		} else {
 			w.forceKill(cmd)
-			w.signalClose()
 			return
 		}
 	}
@@ -715,10 +717,20 @@ func (w *Wrapper) forceKill(cmd *exec.Cmd) {
 // 监听的 socket 一并抹掉——新实例从此既无法被 PID 文件发现（WaitForPriorExit 误判「上一代已
 // 清理」直接放行），也无法按路径拨通，控制通道形同失联。
 func (w *Wrapper) cleanupPIDFile() {
-	if rec, err := w.pidFile.ReadRecord(); err == nil && rec.WrapperPID > 0 && rec.WrapperPID != os.Getpid() {
-		slog.Warn("PID 记录已属于新的 wrapper，跳过清理以免破坏其 PID 文件与 socket",
-			"instanceId", w.cfg.InstanceUUID, "recordWrapperPid", rec.WrapperPID, "selfPid", os.Getpid())
+	rec, err := w.pidFile.ReadRecord()
+	if err == nil && ((rec.WrapperPID > 0 && rec.WrapperPID != os.Getpid()) || rec.Generation != w.cfg.Generation) {
+		slog.Warn("PID 记录已属于新的 wrapper，跳过清理", "instanceId", w.cfg.InstanceUUID)
 		return
+	}
+	// 收到 stop / kill 命令不能证明子进程退出。只有 Wait 已完成才留下退出凭据，
+	// 供 PID 文件清理和 Worker 收到退出事件之间的竞态窗口复核。
+	w.mu.Lock()
+	reaped := w.javaCmd == nil && !w.javaStarting
+	w.mu.Unlock()
+	if err == nil && reaped && rec.Generation != "" && rec.JavaPID > 0 && rec.InstanceUUID == w.cfg.InstanceUUID {
+		if err := w.pidFile.ExitReceipt().WriteRecord(*rec); err != nil {
+			slog.Warn("写入业务进程退出凭据失败", "instanceId", w.cfg.InstanceUUID, "error", err)
+		}
 	}
 	if err := w.pidFile.Remove(); err != nil {
 		slog.Warn("删除 PID 文件失败", "instanceId", w.cfg.InstanceUUID, "error", err)

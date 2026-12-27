@@ -48,6 +48,11 @@ export function MetricComparePanel({
   return (
     <div className="space-y-3">
       <p className="text-[11px] text-muted-foreground">{t('monitor.compare.hint')}</p>
+      {formats.length > 1 && (
+        <p role="note" className="rounded-md border border-status-warning/30 bg-status-warning/5 px-2 py-1.5 text-[11px] text-status-warning">
+          {t('monitor.compare.mixedUnits', '当前选择包含混合量纲；Y 轴使用紧凑缩写，悬停值保留各自单位。')}
+        </p>
+      )}
       {/*
         多选指标开关 → ToggleGroup type="multiple"：这正是 Segments 表达不了的那一半
         （Segments 是 role=tablist 的单选；此处每个指标独立开合、可同时选多条叠加对比）。

@@ -101,7 +101,8 @@ export function MonitorSkeleton({
     <div className="grid grid-cols-1 gap-3 lg:grid-cols-2 xl:grid-cols-3">
       {defs.map((def) => (
         <MonitorChartCard
-          key={def.id}
+          // 页级范围变化通过 key 广播到全部图卡；单卡仍可在当前范围上临时细看。
+          key={`${def.id}:${defaultRange}`}
           def={def}
           source={source}
           defaultRange={defaultRange}

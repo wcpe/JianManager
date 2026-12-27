@@ -346,7 +346,7 @@ func (m *Manager) settleStartupTakeoverFailure(instanceUUID string, rec *daemon.
 // 旧实现无条件覆盖内存表即可，因为扫描器在接管之后才启动、不存在并发路径；本缺陷修复让接管重试
 // 与扫描器并行后，这条确认从「防御」变成**现实必需**。
 func (m *Manager) registerAdoptedDaemon(instanceUUID string, rec *daemon.PIDRecord, strategy *daemonStrategy) bool {
-	strategy.SetWrapperPID(rec.WrapperPID)
+	strategy.setWrapperIdentity(rec)
 	// 接管侧的 cgroup 隔离（见 daemon/cgroup.go）：已运行的 wrapper 由**旧二进制** spawn，仍在 Worker
 	// 单元 cgroup 内。若不在此刻迁移，本次部署后的第一个 `systemctl restart` 依旧会连坐杀掉全部实例
 	// ——那正是本缺陷的验收场景本身。迁移只改 cgroup 归属、不发任何信号，失败仅告警、保持原状。

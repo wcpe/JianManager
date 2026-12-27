@@ -132,6 +132,25 @@ func TestCheckPathAccess_AndChmod_RPC(t *testing.T) {
 	}
 }
 
+func TestDeleteFile_AllowsRecursiveRemovalOnlyInTrash(t *testing.T) {
+	srv, workDir, uuid := newPermTestServer(t)
+	ctx := context.Background()
+	require.NoError(t, os.MkdirAll(filepath.Join(workDir, "plugins", "example"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(workDir, "plugins", "example", "config.yml"), []byte("x: 1\n"), 0o644))
+
+	regularDir, err := srv.DeleteFile(ctx, &workerpb.DeleteFileRequest{InstanceUuid: uuid, Path: "plugins"})
+	require.NoError(t, err)
+	require.False(t, regularDir.Success)
+	require.DirExists(t, filepath.Join(workDir, "plugins"))
+
+	require.NoError(t, os.MkdirAll(filepath.Join(workDir, ".jianmanager-trash"), 0o755))
+	require.NoError(t, os.Rename(filepath.Join(workDir, "plugins"), filepath.Join(workDir, ".jianmanager-trash", "entry")))
+	trashDir, err := srv.DeleteFile(ctx, &workerpb.DeleteFileRequest{InstanceUuid: uuid, Path: ".jianmanager-trash/entry"})
+	require.NoError(t, err)
+	require.True(t, trashDir.Success, trashDir.Error)
+	require.NoDirExists(t, filepath.Join(workDir, ".jianmanager-trash", "entry"))
+}
+
 func TestBrowseDir_ChineseErrorOnUnreadable(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows 难造不可读目录")

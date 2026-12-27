@@ -102,7 +102,11 @@ export default function InstanceBackupSegment(props: InstanceBackupSegmentProps)
       {/* 左栏 62%：备份记录横向要 7 列、纵向要行数，是本页的主列表。 */}
       <div className="flex flex-none flex-col gap-2 xl:min-h-0 xl:flex-[1.6]">
         <BackupsPanel {...props} />
-        {props.worldBackupLink && <div>{props.worldBackupLink}</div>}
+        {props.worldBackupLink && (
+          <div className="rounded-lg border border-border/70 bg-card p-2 shadow-xs [&>a]:w-full sm:[&>a]:w-auto">
+            {props.worldBackupLink}
+          </div>
+        )}
       </div>
 
       {/* 右栏 38%：定时任务。xl 以下退成整页纵向堆叠，权重只在 xl 生效——
@@ -179,7 +183,7 @@ function SchedulesPanel({
   return (
     // 内容驱动高度（spec §3.2）：定时任务通常个位数条，撑高只会在卡内留死区。
     // 6 列在 38% 栏内偏挤，用横向滚动兜住而不压缩列（列宽治理归本批不动）。
-    <Panel className="flex-none" icon={<CalendarClock className="size-3.5" />} title={t('schedules.title')} actions={createScheduleLink}>
+    <Panel className="flex-none" icon={<CalendarClock className="size-3.5" />} title={t('schedules.title')} actions={<div className="flex flex-wrap items-center justify-end gap-2">{createScheduleLink}</div>}>
       {schedulesError ? (
         <div role="alert" data-testid="instance-schedules-error" className="flex items-center gap-2 p-3 text-xs text-destructive">
           <span className="min-w-0 flex-1">{t('schedules.loadFailed', '定时任务加载失败')}</span>
@@ -195,7 +199,7 @@ function SchedulesPanel({
         <EmptyState icon={<CalendarClock />} title={t('schedules.empty')} />
       ) : (
         <div className="overflow-x-auto">
-          <Table>
+          <Table className="min-w-[720px]">
             <TableHeader>
               <TableRow>
                 <TableHead>{t('schedules.name')}</TableHead>
@@ -351,11 +355,11 @@ function BackupsPanel({
   )
 
   const createActions = (
-    <>
+    <div className="flex w-full flex-wrap items-center justify-end gap-2 sm:w-auto">
       {/* 存储选择保留只读下拉（列表消费，缺省本地）；仓库增删改属独立页。
           候选来自后端、数量不受控 → 只用统一样式的 NativeSelect，不换 Radix Select。 */}
       <NativeSelect
-        className="w-auto text-xs"
+        className="min-w-0 max-w-full flex-1 text-xs sm:w-auto sm:flex-none"
         size="sm"
         value={storageId ?? ''}
         onChange={(e) => setStorageId(e.target.value ? Number(e.target.value) : undefined)}
@@ -374,7 +378,7 @@ function BackupsPanel({
       <Button size="sm" variant="outline" onClick={() => void handleCreate(true)} disabled={creating}>
         {t('backups.createIncremental')}
       </Button>
-    </>
+    </div>
   )
 
   return (
@@ -387,6 +391,19 @@ function BackupsPanel({
       title={t('backups.title')}
       actions={createActions}
     >
+      <div className="grid shrink-0 grid-cols-2 gap-2 border-b px-3 py-2 sm:grid-cols-4" aria-label={t('backups.summary', '备份概览')}>
+        {[
+          [t('backups.summaryCount', '备份份数'), String(list.length)],
+          [t('backups.summaryTotalSize', '占用空间'), formatSizeMb(list.reduce((sum, b) => sum + (Number.isFinite(b.fileSizeMb) ? b.fileSizeMb : 0), 0))],
+          [t('backups.summaryCompleted', '已完成'), String(list.filter((b) => b.status === BACKUP_COMPLETED).length)],
+          [t('backups.summaryIncremental', '增量备份'), String(list.filter((b) => b.mode === BACKUP_MODE_INCREMENTAL).length)],
+        ].map(([label, value]) => (
+          <div key={label} className="rounded-lg bg-muted/40 px-2.5 py-1.5">
+            <div className="text-[10px] text-muted-foreground">{label}</div>
+            <strong className="text-sm leading-tight">{value}</strong>
+          </div>
+        ))}
+      </div>
       {backupsActive && (
         <div className="flex-none px-3 pt-2">
           <span className="inline-flex items-center gap-1.5 text-xs text-status-info">
@@ -412,7 +429,7 @@ function BackupsPanel({
         <EmptyState icon={<Archive />} title={t('backups.empty')} />
       ) : (
         <div className="min-h-0 overflow-auto">
-          <Table>
+          <Table className="min-w-[760px]">
             <TableHeader>
               <TableRow>
                 <TableHead>{t('backups.name')}</TableHead>

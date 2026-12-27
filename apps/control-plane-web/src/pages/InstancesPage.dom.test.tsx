@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { renderWithProviders } from '@/test/render'
@@ -255,10 +255,7 @@ describe('InstancesPage（mock 假后端）', () => {
    * ① 中间态（'s' / 'su'）从未下发；② 落定值 'sur' 只下发一次。
    */
   it('搜索输入防抖：连续键入只下发一次落定后的服务端搜索', async () => {
-    const user = userEvent.setup()
-    // 把搜索缩到 5 条：本用例断言的是「键入与下发之间的时间关系」，而种子 1000+ 实例下
-    // 每次键入的整页重渲染在 jsdom 里可能就要几百毫秒——那会把 300ms 防抖窗口吃掉，
-    // 让用例变成对机器快慢的赌注，而不是对防抖行为的断言。
+    // 只需几行列表即可验证搜索请求。
     server.use(
       http.get(API('/instances/search'), () =>
         HttpResponse.json({
@@ -292,12 +289,20 @@ describe('InstancesPage（mock 假后端）', () => {
       await screen.findByText('srv-1')
 
       const box = screen.getByRole('searchbox', { name: '搜索实例' })
-      // 逐字键入（每字之间只让 1ms，远小于 300ms 防抖窗口）：真实用户按键本就是独立任务，
-      // 若把三次 change 塞进同一批，只有最后一次进查询 key，用例就测不出「逐键下发」了。
-      await user.type(box, 'sur', { delay: 1 })
-
-      // 落定前不得有任何带 q 的请求（中间态一个都不许漏出去）。
-      expect(searchQueries(requests.urls).filter((q) => q !== '')).toEqual([])
+      // 每次 change 独立提交。只控制防抖计时，让每个输入间隔固定为 100ms，
+      // 避免 jsdom 的整页重渲染耗时超过 300ms，使测试误判用户停顿。
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        for (const value of ['s', 'su', 'sur']) {
+          fireEvent.change(box, { target: { value } })
+          await act(() => vi.advanceTimersByTimeAsync(100))
+        }
+        await act(() => vi.advanceTimersByTimeAsync(199))
+        expect(searchQueries(requests.urls).filter((q) => q !== '')).toEqual([])
+        await act(() => vi.advanceTimersByTimeAsync(1))
+      } finally {
+        vi.useRealTimers()
+      }
 
       await waitFor(() => expect(searchQueries(requests.urls)).toContain('sur'))
       // 只有落定值那一次：'s' / 'su' 永不出现，且 'sur' 不重复下发。
