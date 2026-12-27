@@ -96,6 +96,15 @@ export function writeInstanceTabPreferences(
   }
 }
 
+/** 资源页的旧分段指向设置表单。独立的 config 页签仍是结构化配置编辑器。 */
+export function legacySettingsSection(params: URLSearchParams): 'env' | 'config' | null {
+  const tab = params.get('tab')
+  if (tab === 'env') return 'env'
+  if (tab !== null && tab !== 'resource') return null
+  const seg = params.get('seg')
+  return seg === 'env' || seg === 'config' ? seg : null
+}
+
 /** 解析显式深链、旧资源深链和用户默认偏好的优先级。 */
 export function resolveInstanceTab(args: {
   searchParams: URLSearchParams
@@ -108,16 +117,11 @@ export function resolveInstanceTab(args: {
   if (visibleTabs.length === 0) return 'overview'
 
   const rawTab = searchParams.get('tab')
-  const rawSeg = searchParams.get('seg')
-  // 旧深链兼容：环境变量/关键配置统一落到「设置」；旧监控/进程/健康顶级页签统一落到「监控」。
-  const legacySettingsLink = rawSeg === 'env' || rawSeg === 'config'
-  const explicit = rawTab === null
-    ? null
-    : rawTab === 'resource' && legacySettingsLink
-      ? 'settings'
-      : normalizeTab(rawTab, 'overview')
-  const hasResourceSegment = rawSeg !== null
-  const requested = explicit ?? (hasResourceSegment ? (legacySettingsLink ? 'settings' : 'resource') : null)
+  const requested = legacySettingsSection(searchParams)
+    ? 'settings'
+    : rawTab !== null
+      ? normalizeTab(rawTab, 'overview')
+      : searchParams.has('seg') ? 'resource' : null
   if (requested != null) {
     const tab = TAB_KEYS.includes(requested as TabKey) ? (requested as TabKey) : 'overview'
     return visibleTabs.includes(tab) ? tab : 'overview'

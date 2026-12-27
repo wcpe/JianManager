@@ -36,7 +36,11 @@ import {
   SettingsStatusChip,
   SettingsStepRow,
 } from '@/components/views/console/InstanceSettingsWorkspace'
-import { readInstanceSettingsSection, type InstanceSettingsSectionKey } from '@/lib/instances/instance-settings-sections'
+import {
+  readInstanceSettingsSection,
+  settingsSectionVisible,
+  type InstanceSettingsSectionKey,
+} from '@/lib/instances/instance-settings-sections'
 import {
   classifyProbeStatus,
   formatInstanceUptime,
@@ -78,6 +82,7 @@ import {
   followLastInstanceTab,
   readInstanceTabPreferences,
   rememberInstanceTab,
+  legacySettingsSection,
   resolveInstanceTab,
   setInstanceTabOrder,
   type InstanceTabPreferences,
@@ -132,7 +137,8 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
     [profile],
   )
   const rawTab = searchParams.get('tab')
-  const settingsSection = readInstanceSettingsSection(searchParams.get('section'))
+  const legacySettings = legacySettingsSection(searchParams)
+  const settingsSection = legacySettings ?? readInstanceSettingsSection(searchParams.get('section'), instance?.type)
   const requestedMonitorSection = legacyMonitorTabToSection(rawTab ?? '') ?? searchParams.get('section')
   const monitorSection = readMonitorSection(requestedMonitorSection, monitorSections)
   const hasExplicitTab = searchParams.has('tab') || searchParams.has('seg')
@@ -157,31 +163,23 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
     setSearchParams(next, { replace: true })
   }, [activeTab, hasExplicitTab, instance, searchParams, setSearchParams])
 
-  // 旧深链归一化：环境变量归设置页，历史关键配置分段归配置页；
+  // 旧资源分段归入设置页，显式的结构化配置入口保持原样。
   // 原 metrics/process/health 三个顶级页签收拢到「监控」并保留二级锚点。
   useEffect(() => {
     if (!instance) return
-    const tab = searchParams.get('tab')
-    const seg = searchParams.get('seg')
-    const legacyMonitor = tab === 'metrics' || tab === 'process' || tab === 'health'
-    const legacyEnvLink = tab === 'env'
-      || ((tab === 'resource' || tab === null) && seg === 'env')
-    const legacyConfigLink = (tab === 'resource' || tab === null) && seg === 'config'
-    if (!legacyMonitor && !legacyEnvLink && !legacyConfigLink) return
+    const monitor = legacyMonitorTabToSection(rawTab ?? '')
+    if (!monitor && !legacySettings) return
     const next = new URLSearchParams(searchParams)
-    if (legacyMonitor) {
-      next.set('tab', 'monitor')
-      next.set('section', legacyMonitorTabToSection(tab) ?? 'metrics')
-    } else if (legacyConfigLink) {
-      next.set('tab', 'config')
-      next.delete('section')
-    } else {
+    if (legacySettings) {
       next.set('tab', 'settings')
-      next.set('section', 'env')
+      next.set('section', legacySettings)
+    } else if (monitor) {
+      next.set('tab', 'monitor')
+      next.set('section', monitor)
     }
     next.delete('seg')
     setSearchParams(next, { replace: true })
-  }, [instance, searchParams, setSearchParams])
+  }, [instance, legacySettings, rawTab, searchParams, setSearchParams])
 
   // 监控页二级分区归一化：无可见分区时清掉遗留 section；
   // 有可见分区时把旧别名或越界值改写为当前解析出的合法分区，避免 URL 与页内高亮脱节。
@@ -363,7 +361,8 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
   const settingsEnv = useInstanceEnv(instance?.id ?? 0, settingsDataEnabled)
   const settingsConfig = useConfigSurface(instance?.id ?? 0, settingsDataEnabled)
   const settingsVersion = useBinaryVersion(instance?.id ?? 0, settingsDataEnabled)
-  const settingsProbe = useProbeUpdateStatus(instance?.id ?? 0, settingsDataEnabled)
+  const showProbe = settingsSectionVisible('probe', instance?.type)
+  const settingsProbe = useProbeUpdateStatus(instance?.id ?? 0, settingsDataEnabled && showProbe)
   // 设置导航徽标：配额与探针状态复用对应面板的真实查询结果；
   // 两个 useMemo 必须位于实例早退分支之前，避免实例加载前后 Hooks 数量变化。
   const quotaBadgeState = useMemo<{ text: string; tone?: 'green' | 'amber' | 'neutral' }>(() => {
@@ -400,13 +399,13 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
       : { text: settingsVersion.data.currentVersion || t('serverConsole.binaryVersionCurrent'), tone: 'green' }
   }, [instance, settingsVersion.data, settingsVersion.isError, settingsVersion.isLoading, t])
   const probeBadgeState = useMemo<{ text: string; tone?: 'green' | 'amber' | 'neutral' }>(() => {
-    if (instance?.type !== 'minecraft_java') return { text: '', tone: 'neutral' }
+    if (!showProbe) return { text: '', tone: 'neutral' }
     if (settingsProbe.isLoading) return { text: '', tone: 'neutral' }
     const active = !!settingsProbe.data?.probeConnected || !!metrics?.probeAvailable
     return active
       ? { text: t('serverConsole.settingsProbeActive'), tone: 'green' }
       : { text: t('serverConsole.settingsProbeInactive'), tone: 'amber' }
-  }, [instance?.type, metrics?.probeAvailable, settingsProbe.data?.probeConnected, settingsProbe.isLoading, t])
+  }, [showProbe, metrics?.probeAvailable, settingsProbe.data?.probeConnected, settingsProbe.isLoading, t])
 
   // 跳转统一走包内 renderLink 插槽（包内不认路由）：两处入口共用一套注入实现。
   const renderLink = useCallback(({ to, className, children }: InstanceConsoleLinkArgs) => (

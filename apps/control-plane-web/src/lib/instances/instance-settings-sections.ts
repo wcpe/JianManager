@@ -58,9 +58,13 @@ export const SECTION_ICON: Record<InstanceSettingsSectionKey, typeof Grid2X2> = 
   probe: Radar,
 }
 
-/** 解析 URL 中的设置分区；未知值回退概览。 */
-export function readInstanceSettingsSection(value: unknown): InstanceSettingsSectionKey {
-  return typeof value === 'string' && (INSTANCE_SETTINGS_SECTIONS as string[]).includes(value)
-    ? (value as InstanceSettingsSectionKey)
-    : 'overview'
+/** 设置分区的入口、导航和请求使用同一适用范围。 */
+export function settingsSectionVisible(section: InstanceSettingsSectionKey, instanceType?: string): boolean {
+  return section !== 'probe' || instanceType === 'minecraft_java'
+}
+
+/** 未知或当前实例不支持的分区回退概览。 */
+export function readInstanceSettingsSection(value: unknown, instanceType?: string): InstanceSettingsSectionKey {
+  const section = INSTANCE_SETTINGS_SECTIONS.find((key) => key === value)
+  return section && settingsSectionVisible(section, instanceType) ? section : 'overview'
 }

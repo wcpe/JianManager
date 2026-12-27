@@ -180,6 +180,47 @@ describe('InstanceConsolePage', () => {
     expect(input).toHaveValue('320')
   })
 
+  it.each(['tab=resource&seg=config', 'seg=config'])('旧链接 %s 打开关键配置并保留其他参数', async (query) => {
+    renderWithProviders(<InstanceConsolePage instanceId={1} />, { route: `/instances/1?${query}&keep=abc` })
+    expect(await screen.findByTestId('config-surface-row-props.motd')).toBeVisible()
+    expect(screen.getByTestId('instance-settings-nav-config')).toHaveAttribute('aria-current', 'page')
+    expect(screen.queryByTestId('config-segment')).toBeNull()
+    const params = new URLSearchParams(window.location.search)
+    expect(params.get('tab')).toBe('settings')
+    expect(params.get('section')).toBe('config')
+    expect(params.get('keep')).toBe('abc')
+    expect(params.has('seg')).toBe(false)
+  })
+
+  it('独立配置页签仍打开结构化编辑器', async () => {
+    renderWithProviders(<InstanceConsolePage instanceId={1} />, { route: '/instances/1?tab=config' })
+    expect(await screen.findByTestId('config-segment')).toBeVisible()
+    expect(screen.queryByTestId('config-surface-panel')).toBeNull()
+    expect(window.location.search).toBe('?tab=config')
+  })
+
+  it.each(['probe', 'overview'])('非 Java 实例进入 %s 时仅显示设置概览，不读取探针信息', async (section) => {
+    const requests: string[] = []
+    const listener = ({ request }: { request: Request }) => {
+      const path = new URL(request.url).pathname
+      if (/\/(probe\/update|probe-version|probe-versions)$/.test(path)) requests.push(path)
+    }
+    server.events.on('request:start', listener)
+    try {
+      renderWithProviders(<InstanceConsolePage instanceId={30} />, {
+        route: `/instances/30?tab=settings&section=${section}&keep=abc`,
+      })
+      expect(await screen.findByTestId('instance-settings-overview')).toBeVisible()
+      expect(screen.getByTestId('instance-settings-nav-overview')).toHaveAttribute('aria-current', 'page')
+      expect(screen.queryByTestId('instance-settings-nav-probe')).toBeNull()
+      expect(screen.queryByTestId('instance-settings-probe')).toBeNull()
+      await waitFor(() => expect(window.location.search).toBe('?tab=settings&section=overview&keep=abc'))
+      expect(requests).toEqual([])
+    } finally {
+      server.events.removeListener('request:start', listener)
+    }
+  })
+
   it.each([
     ['settings', 'overview'],
     ['env', 'env'],

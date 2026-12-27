@@ -7,6 +7,8 @@ import { LaunchWriteContext } from '@/components/views/instances/launch-write-co
 import type { InstanceInfo } from '@/lib/instances/instance-types'
 import {
   NAV_GROUPS,
+  readInstanceSettingsSection,
+  settingsSectionVisible,
   SECTION_HINT_KEY,
   SECTION_ICON,
   SECTION_LABEL_KEY,
@@ -136,7 +138,7 @@ export function InstanceSettingsWorkspace({
   instance,
   nodeName,
   canWrite,
-  activeSection,
+  activeSection: requestedSection,
   onSectionChange,
   overview,
   launch,
@@ -148,13 +150,14 @@ export function InstanceSettingsWorkspace({
   navBadges,
 }: InstanceSettingsWorkspaceProps) {
   const { t } = useTranslation()
+  const activeSection = readInstanceSettingsSection(requestedSection, instance.type)
   const statusKey = instance.status.toLowerCase()
   const statusLabel = t(`instances.${statusKey}`, { defaultValue: instance.status })
   const navItems = useMemo(
     () =>
       NAV_GROUPS.map((group) => ({
         label: t(group.labelKey),
-        sections: group.sections.filter((key) => key !== 'probe' || instance.type === 'minecraft_java'),
+        sections: group.sections.filter((key) => settingsSectionVisible(key, instance.type)),
       })).filter((group) => group.sections.length > 0),
     [instance.type, t],
   )
