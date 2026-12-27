@@ -133,4 +133,28 @@ describe('监控页采样与网络显示偏好', () => {
       server.events.removeListener('request:start', record)
     }
   })
+
+  it.each(['netTx', 'netRx'] as const)('只显示 %s 时读数、提示和曲线均采用该方向', async (key) => {
+    const prefs = DEFAULT_INSTANCE_METRIC_PREFERENCES
+    const tx = key === 'netTx'
+    writeInstanceMetricPreferences(useAuthStore.getState().claimsUserId, {
+      ...prefs, visible: { ...prefs.visible, netTx: tx, netRx: !tx },
+    })
+    const points = (values: number[]) => values.map((avg, ts) => ({ avg, ts }))
+    server.use(http.get(API('/metrics/series'), () => HttpResponse.json({
+      series: [
+        { metricKey: 'node_net_rx_rate', points: points([100, 200]) },
+        { metricKey: 'node_net_tx_rate', points: points([400, 300]) },
+      ],
+    })))
+    renderWithProviders(<InstanceConsolePage instanceId={1} />, { route: '/instances/1?tab=monitor&section=server' })
+    const card = await screen.findByTestId('instance-metric-card-network')
+    await waitFor(() => expect(card.querySelector('polyline')).not.toBeNull())
+    expect(card).toHaveTextContent(tx ? '↑' : '↓')
+    expect(card).not.toHaveTextContent(tx ? '↓' : '↑')
+    expect(card.getAttribute('title')).not.toContain(tx ? '↓' : '↑')
+    expect(card.querySelector('polyline')).toHaveAttribute(
+      'points', tx ? '0.0,1.0 100.0,21.0' : '0.0,21.0 100.0,1.0',
+    )
+  })
 })

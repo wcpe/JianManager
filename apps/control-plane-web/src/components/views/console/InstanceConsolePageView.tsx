@@ -284,6 +284,13 @@ export function InstanceConsolePageView({
     ? t('instances.lifecycle.lastOperationFailed') : t('serverConsole.lastStartFailed')
   const stopped = isInstanceProcessStopped(instance.status)
   const richMetricsAvailable = metrics?.probeAvailable ?? false
+  const { netRx, netTx } = metricPreferences.visible
+  const rx = lastPoint(metricSeries?.netRx)
+  const tx = lastPoint(metricSeries?.netTx)
+  const networkReading = (format: typeof formatNetRateCompact, space = '') => [
+    netRx && `↓${space}${format(rx)}`,
+    netTx && `↑${space}${format(tx)}`,
+  ].filter(Boolean).join(' ')
   // 探针缺失芯片只在 MC 世界语义实例出现——非 MC 实例本不该有 ServerProbe，提示只会误导。
   const showProbeChip = mcSemantics && !richMetricsAvailable
 
@@ -545,13 +552,13 @@ export function InstanceConsolePageView({
                       className="xl:min-w-0 xl:flex-1"
                     />
                   )}
-                  {(metricPreferences.visible.netRx || metricPreferences.visible.netTx) && (
+                  {(netRx || netTx) && (
                     <InstanceMetricCard
                       metric="network"
                       label={t('serverConsole.network', '网络')}
-                      value={`↓${formatNetRateCompact(lastPoint(metricSeries?.netRx))} ↑${formatNetRateCompact(lastPoint(metricSeries?.netTx))}`}
-                      hint={`${t('serverConsole.network', '网络')} ↓ ${formatNetRate(lastPoint(metricSeries?.netRx))} ↑ ${formatNetRate(lastPoint(metricSeries?.netTx))}`}
-                      points={metricSeries?.netRx}
+                      value={networkReading(formatNetRateCompact)}
+                      hint={`${t('serverConsole.network', '网络')} ${networkReading(formatNetRate, ' ')}`}
+                      points={netRx ? metricSeries?.netRx : metricSeries?.netTx}
                       style={metricPreferences.style}
                       color="var(--chart-2)"
                       testId="instance-metric-card-network"
