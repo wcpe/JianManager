@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useContext, useEffect, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Save, Terminal } from 'lucide-react'
 
@@ -7,6 +7,7 @@ import { Button } from '@jianmanager/ui/components/button'
 
 import { canLosslesslyEdit } from './jvm-command'
 import { JvmLaunchFields } from './JvmLaunchFields'
+import { LaunchWriteContext } from './launch-write-context'
 
 /** 
  * 进程能力分段——不写死产品名，由画像 `process` 能力驱动
@@ -66,6 +67,7 @@ export interface LaunchParamsPanelProps {
  */
 export function LaunchParamsPanel({ startCommand, loaded = true, saving = false, onSave }: LaunchParamsPanelProps) {
   const { t } = useTranslation()
+  const canWrite = useContext(LaunchWriteContext)
   const [draft, setCommand] = useState<string | null>(null)
   const command = draft ?? startCommand
   // 保存回执与后台取数都可能晚于用户的下一次输入，不能覆盖较新的草稿。
@@ -95,6 +97,7 @@ export function LaunchParamsPanel({ startCommand, loaded = true, saving = false,
   }
 
   const save = () => {
+    if (!canWrite || !dirty || saving) return
     void Promise.resolve(onSave(command)).then((ok) => {
       if (ok) setSavedNotice(command)
     })
@@ -146,9 +149,9 @@ export function LaunchParamsPanel({ startCommand, loaded = true, saving = false,
         </div>
 
         {structured && (
-          <div data-testid="jvm-launch-fields-wrap">
+          <fieldset disabled={!canWrite} className="min-w-0" data-testid="jvm-launch-fields-wrap">
             <JvmLaunchFields command={command} onChange={setCommand} />
-          </div>
+          </fieldset>
         )}
 
         <div className="flex flex-col gap-2 sm:flex-row">
@@ -160,7 +163,7 @@ export function LaunchParamsPanel({ startCommand, loaded = true, saving = false,
               structured && 'text-muted-foreground',
             )}
             value={command}
-            readOnly={structured}
+            readOnly={structured || !canWrite}
             title={structured ? t('binary.launchPreviewHint') : undefined}
             onChange={(e) => setCommand(e.target.value)}
             placeholder={t('binary.launchPlaceholder')}
@@ -169,7 +172,7 @@ export function LaunchParamsPanel({ startCommand, loaded = true, saving = false,
             size="sm"
             className="h-9 w-full shrink-0 gap-1 sm:w-auto"
             data-testid="launch-save"
-            disabled={!dirty || saving}
+            disabled={!canWrite || !dirty || saving}
             onClick={save}
           >
             <Save className="size-3.5" />

@@ -1,13 +1,14 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import * as logFederationApi from '@/api/logFederation'
 import { http, HttpResponse } from 'msw'
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import { loginMockUser } from '@/test/auth'
 import { renderWithProviders } from '@/test/render'
 import { server } from '@jianmanager/devmock/server'
-import { useAuthStore } from '@/stores/auth'
+import { flushAuthDynamicImports, useAuthStore } from '@/stores/auth'
+import { usePermissionsStore } from '@/stores/permissions'
 import InstanceConsolePage from './InstanceConsolePage'
 
 /** 收集发往 /instances/:id/kill 的请求（断言强杀是否被确认框拦住）。 */
@@ -132,6 +133,51 @@ describe('InstanceConsolePage', () => {
     expect(env.getByDisplayValue('demo-text')).toBeVisible()
     expect(env.getByTestId('env-unsaved-badge')).toBeVisible()
     expect(env.getByTestId('env-save')).toBeEnabled()
+  })
+
+  it('只有实例读取权限时，启动命令的原始与结构化字段均不可编辑', async () => {
+    // 登录会异步拉取 /auth/me，等它结束后再设置本次用例的只读身份。
+    await flushAuthDynamicImports()
+    usePermissionsStore.setState({ loaded: true, isPlatformAdmin: false, roleKey: 'member', nodes: new Set(['instance.read']) })
+    renderWithProviders(<InstanceConsolePage instanceId={1} />, { route: '/instances/1?tab=settings&section=launch' })
+    const launch = within(await screen.findByTestId('launch-params-panel'))
+    const fields = await launch.findByTestId('jvm-launch-fields')
+    for (const field of fields.querySelectorAll('input')) expect(field).toBeDisabled()
+    // Radix 下拉框响应 pointerdown，仅禁用外层 fieldset 仍会弹出选项。
+    for (const select of within(fields).getAllByRole('combobox')) {
+      fireEvent.pointerDown(select, { button: 0, pointerType: 'mouse', pointerId: 1 })
+      expect(select).toHaveAttribute('aria-expanded', 'false')
+      expect(select).toHaveAttribute('disabled')
+    }
+    expect(screen.queryByRole('listbox')).toBeNull()
+    const user = userEvent.setup()
+    await user.click(launch.getByTestId('launch-mode-toggle'))
+    const raw = document.querySelector<HTMLInputElement>('#launch-cmd')!
+    const original = raw.value
+    expect(raw).toHaveAttribute('readonly')
+    await user.type(raw, ' --changed')
+    expect(raw).toHaveValue(original)
+    expect(launch.getByTestId('launch-save')).toBeDisabled()
+  })
+
+  it('启动参数下拉菜单打开时失去写权限，关闭选项并禁止保存已有草稿', async () => {
+    const user = userEvent.setup()
+    await flushAuthDynamicImports()
+    renderWithProviders(<InstanceConsolePage instanceId={1} />, { route: '/instances/1?tab=settings&section=launch' })
+    const fields = await screen.findByTestId('jvm-launch-fields')
+    const input = fields.querySelector('input')!
+    await user.clear(input)
+    await user.type(input, '320')
+    expect(screen.getByTestId('launch-save')).toBeEnabled()
+    await user.click(within(fields).getAllByRole('combobox')[0]!)
+    expect(await screen.findByRole('listbox')).toBeVisible()
+    act(() => usePermissionsStore.setState({ isPlatformAdmin: false, roleKey: 'member', nodes: new Set(['instance.read']) }))
+    await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull())
+    expect(screen.getByTestId('launch-save')).toBeDisabled()
+    expect(input).toHaveValue('320')
+    act(() => usePermissionsStore.setState({ nodes: new Set(['instance.read', 'instance.write']) }))
+    expect(screen.getByTestId('launch-save')).toBeEnabled()
+    expect(input).toHaveValue('320')
   })
 
   it('关键配置与环境变量归入设置页签，?tab=env 旧深链落到设置环境变量分区', async () => {

@@ -88,6 +88,32 @@ describe('InstanceSettingsWorkspace', () => {
     expect(readInstanceSettingsSection(123)).toBe('overview')
   })
 
+  it('只读设置的启动参数无法修改或触发保存', async () => {
+    const user = userEvent.setup()
+    const onSave = vi.fn().mockResolvedValue(true)
+    renderWithProviders(
+      <InstanceSettingsWorkspace
+        instance={instance}
+        canWrite={false}
+        activeSection="launch"
+        onSectionChange={vi.fn()}
+        overview={null}
+        launch={<LaunchParamsPanel startCommand="./original" onSave={onSave} />}
+        env={null}
+        config={null}
+        quota={null}
+        version={null}
+        probe={null}
+      />,
+    )
+    const command = screen.getByRole('textbox')
+    await user.type(command, '-changed')
+    await user.click(screen.getByTestId('launch-save'))
+    expect(onSave).not.toHaveBeenCalled()
+    expect(command).toHaveValue('./original')
+    expect(screen.getByTestId('launch-save')).toBeDisabled()
+  })
+
   it('非 Minecraft Java 实例在导航中隐藏 ServerProbe 分区', () => {
     renderWithProviders(
       <InstanceSettingsWorkspace

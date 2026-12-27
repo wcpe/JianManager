@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { Check, ChevronDown } from 'lucide-react'
 import { cn } from '@jianmanager/ui'
 import { Button } from '@jianmanager/ui/components/button'
+import { LaunchWriteContext } from '@/components/views/instances/launch-write-context'
 import type { InstanceInfo } from '@/lib/instances/instance-types'
 import {
   NAV_GROUPS,
@@ -277,7 +278,7 @@ export function InstanceSettingsWorkspace({
         aria-label={t(SECTION_LABEL_KEY[activeSection])}
       >
         <DraftSection key={`launch:${instance.id}`} active={activeSection === 'launch'}>
-          {launch}
+          <LaunchWriteContext value={canWrite}>{launch}</LaunchWriteContext>
         </DraftSection>
         <DraftSection key={`env:${instance.id}`} active={activeSection === 'env'}>
           {env}
