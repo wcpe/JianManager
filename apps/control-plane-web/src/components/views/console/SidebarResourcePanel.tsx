@@ -645,7 +645,6 @@ export function SidebarResourcePanel({
 
   const openMergeDialog = (node: InstanceGroupNode) => {
     if (!actions.canWrite) return
-    if (mergeTargetGroups(groupTree, node.id).length === 0) return
     setMergeTargetId(null)
     setMergeDialog({ source: node })
   }
@@ -1454,7 +1453,7 @@ export function SidebarResourcePanel({
           writeDeniedHint={!actions.canWrite ? t('sidebarResource.writeDenied') : undefined}
           dropTarget={dropTargetGroupId === line.node.id}
           dragging={draggingGroupId === line.node.id}
-          mergeTargets={mergeTargetGroups(groupTree, line.node.id)}
+          groupTree={groupTree}
           onToggle={() => actions.onToggleGroupCollapsed(groupBranchKey(line.node.id))}
           onCreateChild={() => openCreateChildDialog(line.node)}
           onRename={() => openRenameGroupDialog(line.node)}
@@ -1552,7 +1551,10 @@ export function SidebarResourcePanel({
     )
   }
 
-  const mergeTargets = mergeDialog ? mergeTargetGroups(groupTree, mergeDialog.source.id) : []
+  const mergeTargets = useMemo(
+    () => mergeDialog ? mergeTargetGroups(groupTree, mergeDialog.source.id) : [],
+    [groupTree, mergeDialog],
+  )
   const groupDialogTitle =
     groupDialog?.mode === 'rename'
       ? t('instanceGroups.renameTitle')
@@ -2406,7 +2408,7 @@ function GroupRowMenuItems({
   node,
   canWrite,
   writeDeniedHint,
-  mergeTargetCount,
+  groupTree,
   onCreateChild,
   onRename,
   onMarker,
@@ -2418,7 +2420,7 @@ function GroupRowMenuItems({
   node: InstanceGroupNode
   canWrite: boolean
   writeDeniedHint?: string
-  mergeTargetCount: number
+  groupTree: InstanceGroupNode[]
   onCreateChild: () => void
   onRename: () => void
   onMarker: (marker: string) => void
@@ -2427,6 +2429,11 @@ function GroupRowMenuItems({
   onDelete: () => void
 }) {
   const { t } = useTranslation()
+  // 菜单内容只在打开时挂载，不为每个可见组预先枚举或排序候选。
+  const hasTarget = useMemo(
+    () => canWrite && mergeTargetGroups(groupTree, node.id).length > 0,
+    [canWrite, groupTree, node.id],
+  )
   const currentMarker = node.marker ?? ''
   return (
     <>
@@ -2483,7 +2490,7 @@ function GroupRowMenuItems({
       </SidebarMenuSub>
       <SidebarMenuItem
         menu={menu}
-        disabled={!canWrite || mergeTargetCount === 0}
+        disabled={!hasTarget}
         title={writeDeniedHint}
         onSelect={onMerge}
         testId="sidebar-group-menu-merge"
@@ -2534,7 +2541,7 @@ function GroupTreeBranch({
   writeDeniedHint,
   dropTarget,
   dragging,
-  mergeTargets,
+  groupTree,
   onToggle,
   onCreateChild,
   onRename,
@@ -2558,7 +2565,7 @@ function GroupTreeBranch({
   writeDeniedHint?: string
   dropTarget: boolean
   dragging: boolean
-  mergeTargets: InstanceGroupNode[]
+  groupTree: InstanceGroupNode[]
   onToggle: () => void
   onCreateChild: () => void
   onRename: () => void
@@ -2580,7 +2587,7 @@ function GroupTreeBranch({
       node={node}
       canWrite={canWrite}
       writeDeniedHint={writeDeniedHint}
-      mergeTargetCount={mergeTargets.length}
+      groupTree={groupTree}
       onCreateChild={onCreateChild}
       onRename={onRename}
       onMarker={onMarker}

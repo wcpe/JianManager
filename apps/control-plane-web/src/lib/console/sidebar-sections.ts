@@ -311,20 +311,21 @@ export function isGroupInSubtree(
   rootId: number,
   candidateId: number,
 ): boolean {
-  if (candidateId === rootId) return true
+  return groupSubtreeIds(groupTree, rootId).has(candidateId)
+}
+
+/** 每次候选计算只遍历一次源子树，重复引用和异常环都按已访问处理。 */
+function groupSubtreeIds(groupTree: InstanceGroupNode[], rootId: number): Set<number> {
   const childrenOf = groupChildrenOf(groupTree)
-  const stack: number[] = [rootId]
+  const stack = [rootId]
   const seen = new Set<number>()
   while (stack.length > 0) {
-    const id = stack.pop() as number
+    const id = stack.pop()!
     if (seen.has(id)) continue
     seen.add(id)
-    for (const child of childrenOf.get(id) ?? []) {
-      if (child.id === candidateId) return true
-      stack.push(child.id)
-    }
+    for (const child of childrenOf.get(id) ?? []) stack.push(child.id)
   }
-  return false
+  return seen
 }
 
 /** 前端防环：能否把 groupId 挂到 newParentId（null=移到根）下。 */
@@ -354,9 +355,10 @@ export function canMergeGroupInto(
 
 /** 合并目标候选：排除源组自身及其子树（避免把源并进自己的子孙）。 */
 export function mergeTargetGroups(groupTree: InstanceGroupNode[], sourceId: number): InstanceGroupNode[] {
+  if (!groupTree.some((node) => node.id === sourceId)) return []
+  const excluded = groupSubtreeIds(groupTree, sourceId)
   return groupTree
-    .filter((node) => canMergeGroupInto(groupTree, sourceId, node.id))
-    .slice()
+    .filter((node) => !excluded.has(node.id))
     .sort((a, b) => a.name.localeCompare(b.name) || a.id - b.id)
 }
 

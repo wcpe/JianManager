@@ -405,3 +405,22 @@ describe('分组拖拽防环与合并候选', () => {
     expect(mergeTargetGroups(groupTree, 4).map((g) => g.id).sort((a, b) => a - b)).toEqual([1, 2, 3])
   })
 })
+
+it('计算合并候选只扫描一次分组关系，包含多级子树与环时也能终止', () => {
+  let reads = 0
+  const groups = Array.from({ length: 300 }, (_, i) => {
+    const parent = i === 0 ? 3 : i < 3 ? i : null
+    return {
+      ...makeGroup(i + 1, String(i), parent, []),
+      get parentId() {
+        reads++
+        return parent
+      },
+    }
+  })
+  const targets = mergeTargetGroups(groups, 1)
+  expect(targets).toHaveLength(groups.length - 3)
+  expect(targets.every((node) => node.id > 3)).toBe(true)
+  expect(reads).toBeLessThanOrEqual(groups.length * 4)
+  expect(mergeTargetGroups(groups, 500)).toEqual([])
+})

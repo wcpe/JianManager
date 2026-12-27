@@ -8,6 +8,7 @@ import { http, HttpResponse } from 'msw'
 import { server } from '@jianmanager/devmock/server'
 import { API } from '@jianmanager/devmock/api'
 import { SERVER_DRAG_MIME } from '@/lib/assistant/server-drag'
+import * as sidebarSections from '@/lib/console/sidebar-sections'
 import { GROUP_DRAG_MIME, PIN_SCOPE_DRAG_MIME } from '@/lib/console/sidebar-sections'
 import { FREE_LAYOUT_MIME, type SidebarFreeLayout } from '@/lib/console/free-layout'
 import { FOLDER_PINS_KEY } from '@/lib/console/folder-pins'
@@ -199,6 +200,21 @@ describe('SidebarResourcePanel 分组树', () => {
     await waitFor(() =>
       expect(actions.onUpdateGroup).toHaveBeenCalledWith({ id: 100, marker: 'red' }),
     )
+  })
+
+  it('仅打开分组菜单时计算合并目标，父组无合法目标时保持禁用', async () => {
+    const candidates = vi.spyOn(sidebarSections, 'mergeTargetGroups')
+    try {
+      const groupTree = [makeGroup(100, '集群', null), makeGroup(101, '子组', 100)]
+      renderPanel({ groupTree })
+      expect(screen.getByTestId('sidebar-group-row-100')).toBeVisible()
+      expect(candidates).not.toHaveBeenCalled()
+      fireEvent.contextMenu(screen.getByTestId('sidebar-group-row-100'))
+      expect(within(await waitForMenu()).getByTestId('sidebar-group-menu-merge')).toHaveAttribute('data-disabled')
+      expect(candidates).toHaveBeenCalledWith(groupTree, 100)
+    } finally {
+      candidates.mockRestore()
+    }
   })
 
   it('分组合并：打开确认对话框、选择目标组并调用 merge', async () => {
