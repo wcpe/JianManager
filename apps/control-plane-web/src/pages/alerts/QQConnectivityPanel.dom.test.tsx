@@ -60,7 +60,7 @@ function stubGateway(body: Record<string, unknown>) {
   server.use(domainRoute('get', '/alerts/qq/gateway/status', () => HttpResponse.json(body)))
 }
 
-/** 把已发现群端点换成指定条目（onUnhandledRequest: 'error' 下必须显式提供）。 */
+/** 把已发现群端点换成指定条目（onUnhandledFrame: 'error' 下必须显式提供）。 */
 function stubGroups(items: QQDiscoveredGroup[], total = items.length) {
   server.use(domainRoute('get', '/alerts/qq/groups', () => HttpResponse.json({ items, total })))
 }

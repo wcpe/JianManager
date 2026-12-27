@@ -179,7 +179,7 @@ export default function FileList({
       ) : files.length === 0 ? (
         <p className="p-3 text-sm text-muted-foreground">{t('files.dropToUpload')}</p>
       ) : viewMode === 'icons' ? (
-        <ul className="grid grid-cols-[repeat(auto-fill,minmax(88px,1fr))] gap-2 p-2">
+        <ul className="grid grid-cols-[repeat(auto-fill,minmax(88px,1fr))] gap-2 p-2" data-testid="resource-file-list">
           {sorted.map((f) => {
             const checked = isSelected(selection, f.name)
             return (
@@ -223,7 +223,7 @@ export default function FileList({
               <span className="hidden lg:block">{headerBtn('perm', t('files.colPerm'))}</span>
             </div>
           )}
-          <ul>
+          <ul data-testid="resource-file-list">
             {sorted.map((f) => {
               const checked = isSelected(selection, f.name)
               const archive = !f.isDir && isArchiveName(f.name)

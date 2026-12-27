@@ -88,13 +88,17 @@ describe('GitOps 发布看板', () => {
     )
     const user = userEvent.setup()
     renderWithProviders(<GitOpsDeliveriesPage />, { route: '/gitops/deliveries?deliveryId=7' })
-    const row = (await screen.findAllByRole('row'))[4]
-    expect(within(row).getByRole('button', { name: '撤管预览' })).toBeEnabled()
-    await user.click(within(row).getByRole('button', { name: '撤管预览' }))
+    const rows = await screen.findAllByRole('row')
+    const row = rows.find((candidate) => within(candidate).queryByText('#32'))
+    expect(row).toBeDefined()
+    const reclaimableRow = row!
+    expect(within(reclaimableRow).getByRole('button', { name: '撤管预览' })).toBeEnabled()
+    await user.click(within(reclaimableRow).getByRole('button', { name: '撤管预览' }))
     await user.click(screen.getByRole('button', { name: '确认撤管' }))
     await waitFor(() => expect(confirmed).toEqual({ previewId: 'preview-1', confirm: 'confirm', idempotencyKey: expect.any(String) }))
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-    const failedRow = (await screen.findAllByRole('row'))[3]
-    expect(within(failedRow).queryByRole('button', { name: '撤管预览' })).not.toBeInTheDocument()
+    const failedRow = (await screen.findAllByRole('row')).find((candidate) => within(candidate).queryByText('#31'))
+    expect(failedRow).toBeDefined()
+    expect(within(failedRow!).queryByRole('button', { name: '撤管预览' })).not.toBeInTheDocument()
   })
 })

@@ -5,7 +5,7 @@ import { clearInjections } from './inject'
 
 const BASE = 'http://localhost/api/v1'
 let auth: Record<string, string>
-beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
+beforeAll(() => server.listen({ onUnhandledFrame: 'error' }))
 afterAll(() => server.close())
 afterEach(() => { server.resetHandlers(); resetDb(); clearInjections() })
 beforeEach(async () => {

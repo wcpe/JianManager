@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { screen, waitFor } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 
@@ -90,7 +90,11 @@ const CONFIG_EDITOR_PLACEHOLDER = '提交说明（可选）'
 async function openLatestLog(user: ReturnType<typeof userEvent.setup>) {
   // 目录树与列表各有一份「logs」，逐个双击都能完成导航（幂等）。
   for (const row of await screen.findAllByText('logs')) await user.dblClick(row)
-  await user.dblClick(await screen.findByText('latest.log'))
+  await user.dblClick(await within(await screen.findByTestId('resource-file-list')).findByText('latest.log'))
+}
+
+async function findRootFile(name: string) {
+  return within(await screen.findByTestId('resource-file-list')).findByText(name)
 }
 
 describe('配置页打开非配置文件', () => {
@@ -110,7 +114,7 @@ describe('配置页打开非配置文件', () => {
     const user = userEvent.setup()
     const { container } = renderWithProviders(<ConfigExplorer instanceId={1} />)
 
-    await screen.findByText('server.properties')
+    await findRootFile('server.properties')
     await openLatestLog(user)
 
     // 关键断言：配置端点一次都不许打（打出去就是 422）。
@@ -131,7 +135,7 @@ describe('配置页打开非配置文件', () => {
     const user = userEvent.setup()
     renderWithProviders(<ConfigExplorer instanceId={1} />)
 
-    await user.dblClick(await screen.findByText('server.properties'))
+    await user.dblClick(await findRootFile('server.properties'))
 
     await waitFor(() => expect(rec.only(CONFIGS_READ).map((r) => r.path)).toContain('server.properties'))
     // 配置编辑器在场（提交说明输入框 + 校验徽标）。
@@ -143,7 +147,7 @@ describe('配置页打开非配置文件', () => {
     const user = userEvent.setup()
     renderWithProviders(<ConfigExplorer instanceId={1} />)
 
-    await screen.findByText('server.properties')
+    await findRootFile('server.properties')
     await openLatestLog(user)
     await screen.findByRole('button', { name: '历史版本' })
     await user.click(screen.getByRole('button', { name: '历史版本' }))
@@ -156,7 +160,7 @@ describe('配置页打开非配置文件', () => {
     const user = userEvent.setup()
     renderWithProviders(<ConfigExplorer instanceId={1} />)
 
-    await user.dblClick(await screen.findByText('server.properties'))
+    await user.dblClick(await findRootFile('server.properties'))
     await screen.findByPlaceholderText(CONFIG_EDITOR_PLACEHOLDER)
     await user.click(screen.getByRole('button', { name: '历史版本' }))
 

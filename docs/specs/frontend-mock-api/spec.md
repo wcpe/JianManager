@@ -178,7 +178,7 @@ import { afterAll, afterEach, beforeAll } from 'vitest'
 import { server } from '@/mocks/server'
 import { resetDb } from '@/mocks/db'
 import { clearInjections } from '@/mocks/inject'
-beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
+beforeAll(() => server.listen({ onUnhandledFrame: 'error' }))
 afterEach(() => { server.resetHandlers(); resetDb(); clearInjections() })
 afterAll(() => server.close())
 ```
@@ -205,7 +205,7 @@ test: {
 async function enableMocking() {
   if (!import.meta.env.VITE_MOCK) return
   const { worker } = await import('@/mocks/browser')
-  await worker.start({ onUnhandledRequest: 'bypass' })
+  await worker.start({ onUnhandledFrame: 'bypass' })
 }
 enableMocking().then(() => { /* createRoot(...).render(...) 原逻辑 */ })
 ```
@@ -249,7 +249,7 @@ mock 模式下 seed 一次（`browser.ts` 启动时 `seedAll()`），并可挂�
 
 - **WS 终端全仿真**最脆：MSW `ws` API 较新，jsdom 下 WebSocket 行为需验证；若 jsdom 测试不稳，终端交互**降为真机验收**、jsdom 只测 token handler。退路：终端 banner 占位 + SSE 全仿真（ADR-047 未采但保留）。
 - `import.meta.glob` 在 vitest 下需 Vite 解析（vitest 基于 Vite，预期可用）；若失效，退回 `handlers/index.ts` 显式 import（届时成为唯一并行接触点，需串行合并该文件）。
-- `onUnhandledRequest:'error'` 会让未 mock 的请求测试即失败——这是**有意**的覆盖闸，域簇必须补齐自己的 handler。
+- `onUnhandledFrame:'error'` 会让未 mock 的请求测试即失败——这是**有意**的覆盖闸，域簇必须补齐自己的 handler。
 
 ## 7. 域簇范式契约（FR-199~210 照此办理，**不要另行设计**）
 

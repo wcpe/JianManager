@@ -23,7 +23,7 @@ function get(path: string, extra: Record<string, string> = {}, headers = auth) {
   return fetch(`${BASE}/logs/federation${path}?${new URLSearchParams({ ...scope, viewId, ...extra })}`, { headers })
 }
 
-beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
+beforeAll(() => server.listen({ onUnhandledFrame: 'error' }))
 afterAll(() => server.close())
 afterEach(() => { server.resetHandlers(); resetDb(); clearInjections() })
 beforeEach(async () => {

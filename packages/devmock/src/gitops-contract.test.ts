@@ -9,7 +9,7 @@ const request = (path: string, method = 'GET', body?: object, token = 'alice') =
 })
 const create = (branch = 'release/test') => request('/workspaces', 'POST', { sourceId: 1, branch })
 
-beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
+beforeAll(() => server.listen({ onUnhandledFrame: 'error' }))
 afterAll(() => server.close())
 afterEach(() => { server.resetHandlers(); resetDb() })
 beforeEach(() => {

@@ -38,6 +38,11 @@ async function advanceFollowClock(ms: number) {
   for (let elapsed = 0; elapsed < ms; elapsed += 50) {
     await act(async () => { await vi.advanceTimersByTimeAsync(Math.min(50, ms - elapsed)) })
   }
+  // MSW/React Query 的响应提交可能在最后一个计时器轮次后再排队一轮微任务。
+  await act(async () => {
+    await Promise.resolve()
+    await Promise.resolve()
+  })
 }
 
 /** 联邦主查询与经典 `/logs` 的请求计数（每例重置）。 */
@@ -139,7 +144,9 @@ describe('日志中心轮询回退的限流保留与节流', () => {
 
     // 先把「开跟随」到首个桶边界之间的半拍走完，让采样起点与 3 秒桶边界对齐
     // （否则首个采样窗会被这段残差切开，看起来像少一次请求，而非真实行为差异）。
-    await advanceFollowClock(FOLLOW_INTERVAL)
+    // MSW 3 的拦截响应在 jsdom 中可能比计时器晚一个 50ms 提交轮次，给单个 tick 留出极小收尾窗口，
+    // 仍然只允许跨过一个 3 秒轮询周期。
+    await advanceFollowClock(FOLLOW_INTERVAL + 100)
 
     // 逐个 tick 采样：稳态下每 3 秒必须恰好 1 条 tail 请求。
     // 改前的渲染期分桶会让同一 tick 变成 2 条（queryKey 变化 1 条 + refetchInterval 1 条），

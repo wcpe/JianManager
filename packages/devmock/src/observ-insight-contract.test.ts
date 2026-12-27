@@ -38,7 +38,7 @@ async function fetchCapacity(token: string, query: string): Promise<CapacityFore
   return (await r.json()) as CapacityForecastInfo
 }
 
-beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
+beforeAll(() => server.listen({ onUnhandledFrame: 'error' }))
 afterEach(() => {
   server.resetHandlers()
   resetDb()

@@ -4,7 +4,7 @@ import type { Session } from './handlers/domains/auth'
 import type { UserPermissionOverrideRow } from './handlers/domains/rbac'
 import { server } from './server'
 
-beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
+beforeAll(() => server.listen({ onUnhandledFrame: 'error' }))
 beforeEach(() => {
   db<Session>('sessions').insert({ accessToken: 'mock-d', refreshToken: '', userId: 2 })
 })

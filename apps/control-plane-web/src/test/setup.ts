@@ -139,7 +139,7 @@ if (typeof globalThis.ResizeObserver === 'undefined') {
 
 /** 
  * jsdom 组件 / 页面测试的全局 setup（vitest dom project）。
- * onUnhandledRequest:'error' 是有意的覆盖闸：未 mock 的请求即让测试失败，逼域簇补齐 handler。
+ * onUnhandledFrame:'error' 是有意的覆盖闸：未 mock 的请求即让测试失败，逼域簇补齐 handler。
  * 每例后卸载 DOM + 重置 handler 覆盖 + 假后端 + 注入 + 鉴权态（localStorage / store），保证用例隔离
  * （否则成功登录用例写入的 token 会泄漏到下个用例，使 LoginPage 误判已登录而重定向）。
  */
@@ -154,7 +154,7 @@ if (typeof globalThis.ResizeObserver === 'undefined') {
 let terminalSessionManager: TerminalSessionManager | null = null
 
 beforeAll(async () => {
-  server.listen({ onUnhandledRequest: 'error' })
+  server.listen({ onUnhandledFrame: 'error' })
   ;({ terminalSessionManager } = await import('@/lib/console/terminal-session-manager'))
 })
 afterEach(async () => {
