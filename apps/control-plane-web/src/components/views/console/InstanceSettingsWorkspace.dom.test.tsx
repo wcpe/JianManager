@@ -114,6 +114,35 @@ describe('InstanceSettingsWorkspace', () => {
     expect(screen.getByTestId('launch-save')).toBeDisabled()
   })
 
+  it('关键配置按实例按需保留，切换分区保留输入，切换实例重置', async () => {
+    const user = userEvent.setup()
+    const workspace = (id: number, activeSection: InstanceSettingsSectionKey) => (
+      <InstanceSettingsWorkspace
+        instance={{ ...instance, id }}
+        activeSection={activeSection}
+        canWrite
+        onSectionChange={vi.fn()}
+        overview={null}
+        launch={null}
+        env={null}
+        config={<input aria-label="未保存的配置项" defaultValue="" />}
+        quota={null}
+        version={null}
+        probe={null}
+      />
+    )
+    const view = renderWithProviders(workspace(1, 'overview'))
+    expect(screen.queryByLabelText('未保存的配置项')).toBeNull()
+    view.rerender(workspace(1, 'config'))
+    await user.type(screen.getByLabelText('未保存的配置项'), 'draft')
+    view.rerender(workspace(1, 'overview'))
+    expect(screen.queryByRole('textbox')).toBeNull()
+    view.rerender(workspace(1, 'config'))
+    expect(screen.getByLabelText('未保存的配置项')).toHaveValue('draft')
+    view.rerender(workspace(2, 'config'))
+    expect(screen.getByLabelText('未保存的配置项')).toHaveValue('')
+  })
+
   it('非 Minecraft Java 实例在导航中隐藏 ServerProbe 分区', () => {
     renderWithProviders(
       <InstanceSettingsWorkspace

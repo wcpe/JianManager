@@ -75,6 +75,22 @@ test('无效设置分区回到概览，环境变量草稿在切换分区后仍�
   await expect(page.getByTestId('env-save')).toBeEnabled()
 })
 
+test('关键配置切换分区后保留文件引用和内联值', async ({ page }) => {
+  await login(page)
+  await page.goto('/instances/1?tab=settings&section=config')
+  const file = page.getByTestId('config-surface-row-props.motd').locator('input')
+  const inline = page.getByTestId('config-surface-row-props.query.port').locator('input')
+  await file.fill('sample-second.properties')
+  await inline.fill('25572')
+  await expect(page.getByTestId('config-surface-save')).toBeEnabled()
+  await page.getByTestId('instance-settings-nav-launch').click()
+  await expect(page.locator('#launch-cmd')).toBeVisible()
+  await page.getByTestId('instance-settings-nav-config').click()
+  await expect(file).toHaveValue('sample-second.properties')
+  await expect(inline).toHaveValue('25572')
+  await expect(page.getByTestId('config-surface-save')).toBeEnabled()
+})
+
 test('F11 在普通终端和专注终端之间往返', async ({ page }) => {
   await login(page)
   await page.goto('/instances/1?tab=terminal')

@@ -19,7 +19,7 @@ export interface InstanceSettingsWorkspaceProps {
   canWrite: boolean
   activeSection: InstanceSettingsSectionKey
   onSectionChange: (section: InstanceSettingsSectionKey) => void
-  /** 各分区按需挂载，启动参数和环境变量首次访问后保留草稿。 */
+  /** 各分区按需挂载，启动参数、环境变量和关键配置首次访问后保留草稿。 */
   overview: ReactNode
   launch: ReactNode
   env: ReactNode
@@ -159,9 +159,8 @@ export function InstanceSettingsWorkspace({
     [instance.type, t],
   )
 
-  const panes: Record<Exclude<InstanceSettingsSectionKey, 'launch' | 'env'>, ReactNode> = {
+  const panes: Record<Exclude<InstanceSettingsSectionKey, 'launch' | 'env' | 'config'>, ReactNode> = {
     overview,
-    config,
     quota,
     version,
     probe,
@@ -283,7 +282,10 @@ export function InstanceSettingsWorkspace({
         <DraftSection key={`env:${instance.id}`} active={activeSection === 'env'}>
           {env}
         </DraftSection>
-        {activeSection !== 'launch' && activeSection !== 'env' && panes[activeSection]}
+        <DraftSection key={`config:${instance.id}`} active={activeSection === 'config'}>
+          {config}
+        </DraftSection>
+        {activeSection !== 'launch' && activeSection !== 'env' && activeSection !== 'config' && panes[activeSection]}
       </section>
     </div>
   )
