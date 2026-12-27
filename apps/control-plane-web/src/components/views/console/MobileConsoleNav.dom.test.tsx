@@ -125,6 +125,24 @@ describe('MobileConsoleNav（移动端底部导航受控视图）', () => {
     expect(screen.getByText('节点')).toBeInTheDocument()
   })
 
+  it('路由切换晚于打开请求时，已打开的面板随当前工作区切换且不会重新弹出', async () => {
+    const view = (pathname: string) => (
+      <I18nextProvider i18n={testI18n}>
+        <MobileConsoleNav workspaces={workspaces} pathname={pathname} renderLink={renderLink} openRequest={1} />
+      </I18nextProvider>
+    )
+    const { rerender } = render(view('/monitor'))
+    const panel = await screen.findByRole('dialog')
+    expect(within(panel).getByRole('link', { name: '监控' })).toBeInTheDocument()
+    rerender(view('/instances'))
+    expect(panel).toHaveAccessibleName('总览')
+    expect(within(panel).getByRole('link', { name: '全部服务器' })).toBeInTheDocument()
+    expect(within(panel).queryByRole('link', { name: '监控' })).toBeNull()
+    await userEvent.setup().click(within(panel).getByRole('button', { name: '收起移动导航' }))
+    rerender(view('/settings'))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+
   it('面板内子项点击后收起面板（走注入的 onClick）。', async () => {
     const user = userEvent.setup()
     renderNav({ openRequest: 1 })

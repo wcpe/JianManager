@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ChevronDown } from 'lucide-react'
 
@@ -63,57 +63,25 @@ export interface MobileConsoleNavProps {
  */
 export function MobileConsoleNav({ workspaces, pathname, renderLink, onWorkspaceChange, openRequest = 0 }: MobileConsoleNavProps) {
   const { t } = useTranslation()
-  const [openKey, setOpenKey] = useState<string | null>(null)
-  const [panelWorkspace, setPanelWorkspace] = useState<WorkspaceDef | null>(null)
-  const [panelState, setPanelState] = useState<'open' | 'closed'>('closed')
-  const closeTimer = useRef<number | null>(null)
-
-  function clearCloseTimer() {
-    if (closeTimer.current === null) return
-    window.clearTimeout(closeTimer.current)
-    closeTimer.current = null
-  }
-
-  function closePanel() {
-    clearCloseTimer()
-    const closingKey = panelWorkspace?.key
-    setOpenKey(null)
-    setPanelState('closed')
-    if (!closingKey) return
-
-    closeTimer.current = window.setTimeout(() => {
-      setPanelWorkspace((current) => (current?.key === closingKey ? null : current))
-      closeTimer.current = null
-    }, 180)
-  }
-
-  function togglePanel(workspace: WorkspaceDef) {
-    if (openKey === workspace.key) {
-      closePanel()
-      return
-    }
-
-    clearCloseTimer()
-    setPanelWorkspace(workspace)
-    setOpenKey(workspace.key)
-    setPanelState('open')
-  }
-
-  useEffect(
-    () => () => {
-      if (closeTimer.current !== null) window.clearTimeout(closeTimer.current)
-    },
-    [],
+  // 路由提交可能晚于顶栏点击。只保留面板的开合状态，分组始终由当前路径和可见工作区决定。
+  const [panelState, setPanelState] = useState<'open' | 'closed' | null>(null)
+  const panelWorkspace = panelState && (
+    workspaces.find((workspace) => workspaceRoutes(workspace).some((to) => isRouteActive(pathname, to))) ?? workspaces[0]
   )
+  const closePanel = () => setPanelState('closed')
 
   useEffect(() => {
-    if (openRequest <= 0 || workspaces.length === 0) return
-    const active = workspaces.find((workspace) => workspaceRoutes(workspace).some((to) => isRouteActive(pathname, to)))
-    const timer = window.setTimeout(() => togglePanel(active ?? workspaces[0]!), 0)
+    if (openRequest <= 0) return
+    const timer = window.setTimeout(() => setPanelState((state) => state === 'open' ? 'closed' : 'open'), 0)
     return () => window.clearTimeout(timer)
-    // 请求序号只用于触发一次打开动作，依赖工作区和路径可确保切换路由后仍能选中正确工作区。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openRequest])
+
+  useEffect(() => {
+    if (panelState !== 'closed') return
+    // 留出退场动画；重新打开时清除本轮计时器。
+    const timer = window.setTimeout(() => setPanelState(null), 180)
+    return () => window.clearTimeout(timer)
+  }, [panelState])
 
   return (
     <nav
@@ -191,7 +159,7 @@ export function MobileConsoleNav({ workspaces, pathname, renderLink, onWorkspace
               onClick={() => onWorkspaceChange?.(workspace.key)}
               className={cn(
                 'relative flex min-w-0 flex-col items-center gap-1 rounded-md px-1 py-1.5 text-[11px] font-normal transition-[background-color,color,transform] duration-150 ease-ios active:scale-[0.97] sm:px-1.5',
-                active || openKey === workspace.key
+                active || (panelState === 'open' && panelWorkspace?.key === workspace.key)
                   ? 'bg-accent text-primary'
                   : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground',
               )}
