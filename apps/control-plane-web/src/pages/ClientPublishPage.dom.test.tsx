@@ -28,6 +28,8 @@ function renderPublishPage() {
   return renderWithProviders(
     <Routes>
       <Route path="/client-channels/:id/publish" element={<ClientPublishPage />} />
+      {/* 发布成功后页面会回到频道版本页，测试路由也要承接这个真实导航。 */}
+      <Route path="/client-channels" element={<div data-testid="client-channels-destination" />} />
     </Routes>,
     { route: CH },
   )

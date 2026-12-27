@@ -101,6 +101,13 @@ export default function BusinessSegment({
 
 
   const domainEntries = Object.entries(domains)
+  const domainCount = domainEntries.length
+  const availableDomainCount = domainEntries.filter(([, def]) => (def.actions?.length ?? 0) > 0).length
+  const actionCount = domainEntries.reduce((total, [, def]) => total + (def.actions?.length ?? 0), 0)
+  const writeActionCount = domainEntries.reduce(
+    (total, [, def]) => total + (def.actions ?? []).filter((action) => !action.readOnly).length,
+    0,
+  )
 
   const pick = useCallback((domain: string, action: BusinessAction) => {
     setSelected({ domain, action })
@@ -211,6 +218,25 @@ export default function BusinessSegment({
         <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
           <Loader2 className="size-3.5 animate-spin" />
           {t('common.loading')}
+        </div>
+      )}
+
+      {!manifestLoading && (
+        <div className="grid shrink-0 grid-cols-2 gap-2 xl:grid-cols-4" aria-label={t('business.summary', '业务概览')}>
+          {[
+            [t('business.domains', '业务域'), String(domainCount), t('business.domainsHint', '探针上报')],
+            [t('business.available', '可用域'), String(availableDomainCount), t('business.availableHint', '可执行')],
+            [t('business.actions', '动作总数'), String(actionCount), t('business.actionsHint', '已发现能力')],
+            [t('business.writeActions', '写入动作'), String(writeActionCount), t('business.writeActionsHint', '需要确认')],
+          ].map(([label, value, hint]) => (
+            <div key={label} className="rounded-xl border bg-card px-3 py-2 shadow-sm">
+              <div className="text-[11px] text-muted-foreground">{label}</div>
+              <div className="mt-1 flex items-end justify-between gap-2">
+                <strong className="text-xl leading-none">{value}</strong>
+                <span className="text-[10px] text-muted-foreground">{hint}</span>
+              </div>
+            </div>
+          ))}
         </div>
       )}
 

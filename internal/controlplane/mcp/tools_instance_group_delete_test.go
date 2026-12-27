@@ -31,6 +31,7 @@ func groupDeleteTestDB(t *testing.T) *gorm.DB {
 	require.NoError(t, err)
 	require.NoError(t, db.AutoMigrate(
 		&model.Node{}, &model.Instance{}, &model.InstanceGroupNode{}, &model.InstanceGroupMember{},
+		&model.ConfigLayerVersion{},
 		&model.AgentToken{}, &model.AgentCallLog{},
 	))
 	return db

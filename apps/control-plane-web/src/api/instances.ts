@@ -17,15 +17,7 @@ export const INSTANCE_QUERY_GC_TIME_MS = 15 * 60_000
 import type { InstanceInfo } from '@/lib/instances/instance-types'
 export type { InstanceInfo } from '@/lib/instances/instance-types'
 
-/** 
- * 实例是否处于「长操作在途」（扩展导入/克隆）：一键搭建 / 导入搬迁 / 克隆拷贝
- * 任务未终态期间，后端把实例 statusReason 固定标注为「搭建中：…/导入中：…/克隆中：…」
- * 且状态保持 STOPPED（二轮③）。前端据此硬性禁用启动入口（与后端启动闸同一信号源）；
- * 任务终态后 reason 被清空/改写，自然解禁。
- */
-export function isProvisioningInstance(inst: Pick<InstanceInfo, 'status' | 'statusReason'>): boolean {
-  return inst.status === 'STOPPED' && /^(搭建中|导入中|克隆中)/.test(inst.statusReason ?? '')
-}
+export { isProvisioningInstance } from '@/lib/instances/instance-lifecycle-status'
 
 /** 
  * 实例是否正在「损毁重建」。

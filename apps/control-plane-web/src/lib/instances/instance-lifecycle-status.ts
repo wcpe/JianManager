@@ -14,10 +14,42 @@ export interface InstanceLifecyclePresentation {
   transitioning: boolean
 }
 
+/** 搭建、导入和克隆期间实例仍为 STOPPED，按控制面约定的原因前缀禁止启动。 */
+export function isProvisioningInstance(inst: Pick<LifecycleInstanceLike, 'status' | 'statusReason'>): boolean {
+  return inst.status === 'STOPPED' && /^(搭建中|导入中|克隆中)/.test(inst.statusReason ?? '')
+}
+
+/** 状态栏、侧栏菜单和二次确认共用同一份进程状态，避免等待复核时重复启动。 */
+export function instanceLifecycleControls(instance: LifecycleInstanceLike | undefined, offline = false) {
+  const status = instance?.status
+  const lifecycle = instance?.lifecycle
+  const pending = Boolean(
+    lifecycle?.pendingReason || lifecycle?.inFlight || lifecycle?.workerOffline || (lifecycle && offline)
+    || (instance && AWAITING_CONFIRMATION_PREFIX.test(instance.statusReason?.trim() ?? '') && !hasObservedTerminalState(instance)),
+  )
+  const stop = status === 'RUNNING' || status === 'STARTING'
+  return {
+    pending,
+    start: !pending && (status === 'CRASHED' || (instance?.status === 'STOPPED' && !isProvisioningInstance(instance))),
+    restart: !pending && stop,
+    stop,
+    // 停止中不能再发停止或重启，仍可强制终止进程。
+    kill: stop || status === 'STOPPING',
+  }
+}
+
 /** 只有 CP 明确标记的待确认前缀才有此语义，不能用任意“超时/失败/待确认”子串推断。 */
 const AWAITING_CONFIRMATION_PREFIX = /^操作结果待确认(?:[：:,，]|\s|$)/
 const OPERATION_FAILURE_PREFIX = /^操作失败，状态待心跳收敛:/
 const START_FAILURE_PREFIX = /^启动失败[：:]/
+
+/** 已收到与当前状态一致的进程观测时，忽略旧的待确认提示。 */
+function hasObservedTerminalState(inst: LifecycleInstanceLike): boolean {
+  return !inst.lifecycle?.workerOffline && !inst.lifecycle?.inFlight && (
+    (inst.status === 'RUNNING' && inst.lifecycle?.business === 'running')
+    || ((inst.status === 'STOPPED' || inst.status === 'CRASHED') && inst.lifecycle?.business === 'exited')
+  )
+}
 
 export function instanceLifecyclePresentation(
   inst: LifecycleInstanceLike,
@@ -41,11 +73,7 @@ export function instanceLifecyclePresentation(
       labelKey: 'instances.lifecycle.awaitingConfirmation', labelFallback: '操作结果待确认',
     }
   }
-  const observedTerminal = !inst.lifecycle?.workerOffline && !inst.lifecycle?.inFlight && (
-    (inst.status === 'RUNNING' && inst.lifecycle?.business === 'running')
-    || ((inst.status === 'STOPPED' || inst.status === 'CRASHED') && inst.lifecycle?.business === 'exited')
-  )
-  if (observedTerminal && AWAITING_CONFIRMATION_PREFIX.test(detail)) detail = ''
+  if (hasObservedTerminalState(inst) && AWAITING_CONFIRMATION_PREFIX.test(detail)) detail = ''
   if (AWAITING_CONFIRMATION_PREFIX.test(detail)) {
     return {
       kind: 'awaiting_confirmation', tone: 'warning', detail, transitioning: true,

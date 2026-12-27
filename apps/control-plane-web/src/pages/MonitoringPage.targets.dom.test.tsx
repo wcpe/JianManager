@@ -230,4 +230,20 @@ describe('MonitoringPage 目标与范围（回归）', () => {
     expect(view().processTopError).toBe(false)
     expect(screen.queryByRole('button', { name: 'Inspect global-java' })).not.toBeInTheDocument()
   })
+
+  it('从 URL 恢复范围与粒度，并在修改后写回可复现的查询参数', async () => {
+    mount('/monitor?range=7d&resolution=5m')
+
+    await waitFor(() => {
+      expect(view().range).toBe('7d')
+      expect(view().resolution).toBe('5m')
+    })
+
+    act(() => view().onRangeChange('1h'))
+    act(() => view().onResolutionChange('raw'))
+
+    expect(screen.getByTestId('location')).toHaveTextContent('/monitor?range=1h&resolution=raw')
+    expect(view().range).toBe('1h')
+    expect(view().resolution).toBe('raw')
+  })
 })

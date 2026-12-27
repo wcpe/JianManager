@@ -83,7 +83,7 @@ export default function InstanceBackupSegment({ instanceId }: { instanceId: numb
         await deleteSchedule.mutateAsync(scheduleId)
       }}
       worldBackupLink={(canRead || canWrite) && (
-        <Button asChild size="sm" variant="outline">
+        <Button asChild size="sm" variant="outline" className="w-full sm:w-auto">
           <Link to={`/backups?instanceId=${instanceId}&tab=world`}>{t('worldBackup.title')}</Link>
         </Button>
       )}

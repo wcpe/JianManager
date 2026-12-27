@@ -69,7 +69,7 @@ export default function PlayersPage() {
   const [tab, setTab] = useTabParam<PlayerTab>('tab', 'online', PLAYER_TABS)
 
   // ── 在线玩家 ──
-  const { data: online, isLoading: onlineLoading } = useOnlinePlayers({ enabled: tab === 'online' })
+  const { data: online, isLoading: onlineLoading, isError: onlineError, refetch: refetchOnline } = useOnlinePlayers({ enabled: tab === 'online' })
   const kick = useKickPlayer()
   const ban = useBanPlayer()
 
@@ -170,6 +170,8 @@ export default function PlayersPage() {
       onTabChange={setTab}
       online={online}
       onlineLoading={onlineLoading}
+      onlineError={onlineError}
+      onRetryOnline={() => void refetchOnline()}
       playerActionPending={kick.isPending || ban.isPending}
       onPlayerAction={runPlayerAction}
       // valueLabel 是回显兜底：候选窗口随键入变化，已选项可能不在窗口内（否则触发器显示裸 id）。

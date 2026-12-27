@@ -229,6 +229,15 @@ export function usePlayerEvents(instanceId: number | null): PlayerEventsState {
       }
     }
 
+    let retryTimer: ReturnType<typeof setTimeout> | null = null
+    const scheduleReconnect = () => {
+      if (controller.signal.aborted || retryTimer !== null) return
+      retryTimer = setTimeout(() => {
+        retryTimer = null
+        void connect()
+      }, 5000)
+    }
+
     async function connect() {
       try {
         const token = await ensureFreshToken()
@@ -237,7 +246,10 @@ export function usePlayerEvents(instanceId: number | null): PlayerEventsState {
           headers: { Authorization: `Bearer ${token}` },
           signal: controller.signal,
         })
-        if (!resp.ok || !resp.body) return
+        if (!resp.ok || !resp.body) {
+          scheduleReconnect()
+          return
+        }
 
         const reader = resp.body.getReader()
         const decoder = new TextDecoder()
@@ -278,12 +290,15 @@ export function usePlayerEvents(instanceId: number | null): PlayerEventsState {
         }
       } catch {
         if (controller.signal.aborted) return
-        setTimeout(connect, 5000)
+        scheduleReconnect()
       }
     }
 
-    connect()
-    return () => controller.abort()
+    void connect()
+    return () => {
+      controller.abort()
+      if (retryTimer !== null) clearTimeout(retryTimer)
+    }
   }, [instanceId])
 
   return state

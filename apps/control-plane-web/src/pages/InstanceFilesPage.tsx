@@ -1,10 +1,13 @@
 import { Link, useParams, useSearchParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { ArrowLeft } from 'lucide-react'
+import { skipToken, useQuery } from '@tanstack/react-query'
+import { checkFileAccess } from '@/api/files'
 import { useInstance } from '@/api/instances'
 import ResourceExplorer from '@/components/explorer/ResourceExplorer'
 import { Button } from '@jianmanager/ui/components/button'
 import { PageShell } from '@jianmanager/ui/components/layout'
+import { resolveInstanceFileDeepLink } from '@/lib/shared/paths'
 
 /** 
  * 实例文件深链页：`/instances/:id/files?path=&file=&mode=`。
@@ -15,19 +18,41 @@ export default function InstanceFilesPage() {
   const [searchParams] = useSearchParams()
   const { t } = useTranslation()
   const instanceId = Number(id)
-  const path = searchParams.get('path') ?? ''
-  const file = searchParams.get('file') ?? undefined
+  const validId = Number.isFinite(instanceId) && instanceId > 0
+  const file = searchParams.get('file')
+  const link = resolveInstanceFileDeepLink(searchParams.get('path'), file)
+  // 只有未标明类型的旧链接需要探测。资源管理器只在挂载时读取初始路径。
+  const candidate = file?.trim() ? undefined : link.initialFile
+  const access = useQuery({
+    queryKey: ['instance-file-link', instanceId, candidate],
+    queryFn: validId && candidate ? () => checkFileAccess(instanceId, candidate) : skipToken,
+    retry: false,
+    staleTime: Infinity,
+    gcTime: 0,
+  })
   // mode=manage 预留给 Config；MVP 仅 files（spec）
   //
   // `isError` 必须消费：实例 404 / 已被删除时若只把标题回退成 `#id` 照常渲染整页，
   // 用户看到的是一个「看起来正常」的文件浏览器，点进去每一步都失败。
-  const { data: instance, isError } = useInstance(
-    Number.isFinite(instanceId) && instanceId > 0 ? instanceId : 0,
-  )
+  const { data: instance, isError } = useInstance(validId ? instanceId : 0)
 
-  if (!Number.isFinite(instanceId) || instanceId <= 0 || isError) {
+  if (!validId || isError) {
     return <p className="p-4 text-muted-foreground">{t('serverConsole.noInstance')}</p>
   }
+  if (candidate && access.isPending) {
+    return <p className="p-4 text-muted-foreground">{t('common.loading')}</p>
+  }
+  if (candidate && access.isError) {
+    return (
+      <div role="alert" className="flex items-center gap-2 p-4 text-sm">
+        {t('files.loadFailed')}
+        <Button size="sm" variant="outline" onClick={() => void access.refetch()}>{t('common.retry')}</Button>
+      </div>
+    )
+  }
+  const { initialDir, initialFile } = candidate && (!access.data?.exists || access.data.isDir)
+    ? { initialDir: candidate, initialFile: undefined }
+    : link
 
   return (
     // 阶段 6 页面迁移：外壳改用 PageShell 的 tool 变体（gap-0 p-0），再补回本页原有的 p-3
@@ -47,9 +72,10 @@ export default function InstanceFilesPage() {
       </header>
       <div className="min-h-0 flex-1">
         <ResourceExplorer
+          key={JSON.stringify([instanceId, initialDir, initialFile])}
           instanceId={instanceId}
-          initialDir={path}
-          initialFile={file || undefined}
+          initialDir={initialDir}
+          initialFile={initialFile}
           draftKey="resource-deeplink"
         />
       </div>

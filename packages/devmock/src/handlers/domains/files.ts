@@ -42,6 +42,18 @@ interface FileVersionRow {
   content: string
 }
 
+interface FileTrashRow {
+  id: number
+  instanceId: number
+  originalPath: string
+  name: string
+  isDir: boolean
+  size: number
+  authorId: number
+  deletedAt: string
+  nodes: FileNode[]
+}
+
 const FILES_SEED_TIME = 1_719_100_000
 
 // 实例 1 工作目录的种子文件树：根级 server.properties + plugins/ 目录 + plugins 下两个文件 + 一个 jar。
@@ -66,6 +78,8 @@ const fileVersions = db<FileVersionRow>('fileVersions', () => [
     content: 'debug: true\nlanguage: en\n',
   },
 ])
+
+const fileTrash = db<FileTrashRow>('fileTrash', () => [])
 
 function node(instanceId: number, path: string, isDir: boolean, content: string): FileNode {
   return {
@@ -164,6 +178,41 @@ function ensureParents(instanceId: number, path: string): void {
 
 export const handlers = [
   // ---- 列举目录（GET /instances/:id/files?path=）----
+  domainRoute('get', '/instances/:id/files/trash', (info) => {
+    const denied = requireAuth(info)
+    if (denied) return denied
+    const instanceId = Number((info.params as { id: string }).id)
+    return HttpResponse.json({
+      items: fileTrash.list((row) => row.instanceId === instanceId).map(({ nodes: _nodes, ...row }) => row),
+    })
+  }),
+
+  domainRoute('post', '/instances/:id/files/trash/:entryId/restore', (info) => {
+    const denied = requireAuth(info)
+    if (denied) return denied
+    const instanceId = Number((info.params as { id: string }).id)
+    const entryId = Number((info.params as { entryId: string }).entryId)
+    const row = fileTrash.find((item) => item.id === entryId && item.instanceId === instanceId)
+    if (!row) return HttpResponse.json({ error: 'NOT_FOUND', message: '回收站条目不存在' }, { status: 404 })
+    if (files.list((f) => f.instanceId === instanceId && (f.path === row.originalPath || f.path.startsWith(`${row.originalPath}/`))).length > 0) {
+      return HttpResponse.json({ error: 'CONFLICT', message: '原路径已存在，请先改名或删除现有文件' }, { status: 409 })
+    }
+    row.nodes.forEach((nodeRow) => files.insert({ ...nodeRow }))
+    fileTrash.remove(row.id)
+    return new HttpResponse(null, { status: 204 })
+  }),
+
+  domainRoute('delete', '/instances/:id/files/trash/:entryId', (info) => {
+    const denied = requireAuth(info)
+    if (denied) return denied
+    const instanceId = Number((info.params as { id: string }).id)
+    const entryId = Number((info.params as { entryId: string }).entryId)
+    const row = fileTrash.find((item) => item.id === entryId && item.instanceId === instanceId)
+    if (!row) return HttpResponse.json({ error: 'NOT_FOUND', message: '回收站条目不存在' }, { status: 404 })
+    fileTrash.remove(row.id)
+    return new HttpResponse(null, { status: 204 })
+  }),
+
   domainRoute('get', '/instances/:id/files', (info) => {
     const denied = requireAuth(info)
     if (denied) return denied
@@ -244,9 +293,21 @@ export const handlers = [
     const instanceId = Number((info.params as { id: string }).id)
     const { path } = (await info.request.json()) as { path: string }
     const target = path.replace(/^\/+|\/+$/g, '')
-    files
-      .list((f) => f.instanceId === instanceId && (f.path === target || f.path.startsWith(`${target}/`)))
-      .forEach((f) => files.remove(f.id))
+    const nodes = files.list((f) => f.instanceId === instanceId && (f.path === target || f.path.startsWith(`${target}/`)))
+    if (nodes.length === 0) return HttpResponse.json({ error: 'NOT_FOUND', message: '文件不存在' }, { status: 404 })
+    const root = nodes.find((f) => f.path === target)
+    if (!root) return HttpResponse.json({ error: 'NOT_FOUND', message: '文件不存在' }, { status: 404 })
+    fileTrash.insert({
+      instanceId,
+      originalPath: target,
+      name: target.split('/').pop() ?? target,
+      isDir: root.isDir,
+      size: root.size,
+      authorId: 1,
+      deletedAt: new Date().toISOString(),
+      nodes: nodes.map((f) => ({ ...f })),
+    })
+    nodes.forEach((f) => files.remove(f.id))
     return HttpResponse.json({ ok: true })
   }),
 

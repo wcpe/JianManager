@@ -192,6 +192,8 @@ func AutoMigrate(db *gorm.DB) error {
 		// 与用户组 / 网络群组正交，仅供组织归类，不承载 RBAC / 部署语义。
 		&model.InstanceGroupNode{},
 		&model.InstanceGroupMember{},
+		// 侧边栏自由布局：用户个人偏好，按 user_id 一人一行保存规范化 JSON。
+		&model.SidebarFreeLayout{},
 		// 实例崩溃快照：进程非正常退出现场留存，每实例滚动保留最近 5 条。
 		// 起快照增根因/指纹/证据/置信度列（旧行为空，读侧降级 unknown）。
 		&model.InstanceCrashSnapshot{},
@@ -297,6 +299,7 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.ConfigDeliveryTarget{},
 		&model.ConfigDeliveryRollback{},
 		&model.FileVersion{},
+		&model.FileTrashEntry{},
 		&model.Asset{},
 		&model.ArtifactCatalogVersion{},
 		// 通用制品版本库：逻辑包/来源/版本映射到既有 Asset CAS，首个接入为 ServerProbe。
