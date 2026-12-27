@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
@@ -240,6 +241,55 @@ func TestArtifactCatalogConcurrentRegistrationAndDelete(t *testing.T) {
 			require.FileExists(t, assets.AbsPath(asset))
 		}
 	}
+}
+
+type blockingCatalogWriter struct {
+	started chan struct{}
+	release <-chan struct{}
+	once    sync.Once
+}
+
+func (w *blockingCatalogWriter) Write(p []byte) (int, error) {
+	w.once.Do(func() { close(w.started) })
+	<-w.release
+	return len(p), nil
+}
+
+func TestArtifactCatalogDeleteWaitsForActiveRead(t *testing.T) {
+	assets, _ := newCatalogTest(t)
+	a := catalogJAR(t, assets, model.AssetTypeCore, "active-read")
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseRead := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseRead()
+
+	readDone := make(chan error, 1)
+	go func() {
+		readDone <- assets.readCatalogBlob(context.Background(), a, &blockingCatalogWriter{
+			started: started,
+			release: release,
+		})
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("目录制品读取未进入阻塞点")
+	}
+
+	deleteDone := make(chan error, 1)
+	go func() { deleteDone <- NewAssetService(assets.db, assets.root).Delete(a.ID) }()
+	select {
+	case err := <-deleteDone:
+		t.Fatalf("活动读取期间删除不应完成: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	releaseRead()
+	require.NoError(t, <-readDone)
+	require.NoError(t, <-deleteDone)
+	require.NoFileExists(t, assets.AbsPath(a))
 }
 
 func TestArtifactCatalogThreeStarts(t *testing.T) {
