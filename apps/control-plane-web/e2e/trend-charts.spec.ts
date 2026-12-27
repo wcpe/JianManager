@@ -18,14 +18,17 @@ test('多序列图例 + 空态 i18n（TimeSeriesChart）', async ({ page }) => {
   const seriesResponse = await seriesResponsePromise
   expect(seriesResponse.ok()).toBe(true)
 
-  // 多序列常驻图例（堆内存：上限 + 已用）
-  await expect(page.getByText('堆内存')).toBeVisible()
-  await expect(page.getByText('上限', { exact: true }).first()).toBeVisible()
-  await expect(page.getByText('已用', { exact: true }).first()).toBeVisible()
+  // 容量预测异步显示「实例堆内存」。按完整标题定位图表，避免依赖两个请求的返回顺序。
+  const charts = page.getByTestId('monitor-section-metrics').locator('[data-slot="panel"]')
+  const heap = charts.filter({ has: page.getByText('堆内存', { exact: true }) })
+  await expect(heap.getByText('堆内存', { exact: true })).toBeVisible()
+  await expect(heap.getByText('上限', { exact: true })).toBeVisible()
+  await expect(heap.getByText('已用', { exact: true })).toBeVisible()
 
-  // 空态 i18n（分世界实体无数据 → common.noData=「暂无数据」）
-  await expect(page.getByText('分世界实体')).toBeVisible()
-  await expect(page.getByText('暂无数据').first()).toBeVisible()
+  // 模拟数据只有分世界区块，空态必须来自实体面板。
+  const entities = charts.filter({ has: page.getByText('分世界实体', { exact: true }) })
+  await expect(entities.getByText('分世界实体', { exact: true })).toBeVisible()
+  await expect(entities.getByText('暂无数据', { exact: true })).toBeVisible()
 
   await page.screenshot({ path: '../.tmp/acceptancesingle-machine-charts.png', fullPage: true })
 })
