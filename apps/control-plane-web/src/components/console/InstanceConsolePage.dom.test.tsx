@@ -180,6 +180,23 @@ describe('InstanceConsolePage', () => {
     expect(input).toHaveValue('320')
   })
 
+  it.each([
+    ['settings', 'overview'],
+    ['env', 'env'],
+  ])('页签 %s 遇到无效分区时，地址与实际选中的设置分区一致', async (tab, expected) => {
+    renderWithProviders(<InstanceConsolePage instanceId={1} />, {
+      route: `/instances/1?tab=${tab}&section=not-existing&keep=abc`,
+    })
+    await waitFor(() => {
+      const params = new URLSearchParams(window.location.search)
+      expect(params.get('tab')).toBe('settings')
+      expect(params.get('section')).toBe(expected)
+      expect(params.get('keep')).toBe('abc')
+      expect(screen.getByTestId(`instance-settings-nav-${expected}`)).toHaveAttribute('aria-current', 'page')
+      expect(screen.getByTestId(`instance-settings-${expected}`)).toBeVisible()
+    })
+  })
+
   it('关键配置与环境变量归入设置页签，?tab=env 旧深链落到设置环境变量分区', async () => {
     const user = userEvent.setup()
     renderWithProviders(<InstanceConsolePage instanceId={1} />, { route: '/instances/1?tab=env' })

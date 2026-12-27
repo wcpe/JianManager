@@ -37,7 +37,6 @@ import {
   SettingsStepRow,
 } from '@/components/views/console/InstanceSettingsWorkspace'
 import {
-  INSTANCE_SETTINGS_SECTIONS,
   readInstanceSettingsSection,
   type InstanceSettingsSectionKey,
 } from '@/lib/instances/instance-settings-sections'
@@ -135,6 +134,7 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
     [profile],
   )
   const rawTab = searchParams.get('tab')
+  const settingsSection = readInstanceSettingsSection(searchParams.get('section'))
   const requestedMonitorSection = legacyMonitorTabToSection(rawTab ?? '') ?? searchParams.get('section')
   const monitorSection = readMonitorSection(requestedMonitorSection, monitorSections)
   const hasExplicitTab = searchParams.has('tab') || searchParams.has('seg')
@@ -209,15 +209,15 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
   }, [activeTab, instance, monitorSections, monitorSection, searchParams, setSearchParams])
 
   // 非监控/非设置页签不保留二级分区参数，避免刷新或分享链接携带已无关的 section；
-  // 设置页保留 section 作为当前分区，非法值归一为 launch（用户常直接点开启动参数）。
+  // 设置页与导航共用同一解析结果，旧深链先由上方的迁移逻辑处理。
   useEffect(() => {
     if (!instance) return
     if (activeTab === 'settings') {
+      if (rawTab !== 'settings') return
       const current = searchParams.get('section')
-      if (current === null) return
-      if ((INSTANCE_SETTINGS_SECTIONS as string[]).includes(current)) return
+      if (current === null || current === settingsSection) return
       const next = new URLSearchParams(searchParams)
-      next.set('section', 'launch')
+      next.set('section', settingsSection)
       setSearchParams(next, { replace: true })
       return
     }
@@ -225,7 +225,7 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
     const next = new URLSearchParams(searchParams)
     next.delete('section')
     setSearchParams(next, { replace: true })
-  }, [activeTab, instance, searchParams, setSearchParams])
+  }, [activeTab, instance, rawTab, searchParams, setSearchParams, settingsSection])
 
   // 访问过即保活：渲染期把新激活页签并入集合（React 官方「渲染期间调整状态」模式）。
   const [mountedTabs, setMountedTabs] = useState<TabKey[]>([activeTab])
@@ -357,8 +357,6 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
   )
   // 设置页导航徽标复用的配额查询（只在实例存在时启用，未加载不发起请求）。
   const quotaForNav = useInstanceQuota(instance?.id ?? 0, !!instance)
-  // 设置分区参数只在设置页签有意义；其它页签不读取也不展示分区状态。
-  const settingsSection = readInstanceSettingsSection(searchParams.get('section'))
   const settingsDataEnabled = activeTab === 'settings' && !!instance
   const settingsEnv = useInstanceEnv(instance?.id ?? 0, settingsDataEnabled)
   const settingsConfig = useConfigSurface(instance?.id ?? 0, settingsDataEnabled)
@@ -493,7 +491,7 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
     if (tab === 'overview') next.delete('tab')
     else next.set('tab', tab)
     // 离开监控页时清理二级分区参数，避免回到其它页签后 URL 残留。
-    // 进入设置页时保留合法分区（无则落到启动参数，调用方通常已经通过 setSettingsSection 写入）。
+    // 进入设置页时保留合法分区，缺省时使用设置页的默认分区。
     if (tab !== 'monitor' && tab !== 'settings') next.delete('section')
     if (tab === 'settings' && !next.get('section')) next.set('section', settingsSection)
     // 分段已取消：历史 seg 参数不随页签切换继续残留。
@@ -949,7 +947,6 @@ function InstanceSettingsOverviewSection({
       />
 
       <div
-        data-testid="instance-settings-overview"
         className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-status-success/25 bg-status-success/[0.06] px-4 py-3"
       >
         <div className="flex min-w-0 items-center gap-3">

@@ -47,6 +47,34 @@ test('实例启动参数在设置分区和工作区之间切换后保留，探�
   await expect(page.getByTestId('launch-save')).toBeEnabled()
 })
 
+test('无效设置分区回到概览，环境变量草稿在切换分区后仍可保存', async ({ page }) => {
+  await login(page)
+  await page.goto('/instances/1?tab=settings&section=not-existing&keep=abc')
+  await expect(page.getByTestId('instance-settings-overview')).toBeVisible()
+  await expect(page).toHaveURL((url) => url.searchParams.get('section') === 'overview' && url.searchParams.get('keep') === 'abc')
+
+  await page.getByTestId('instance-settings-nav-env').click()
+  const add = page.getByTestId('env-add')
+  const rows = page.getByTestId('env-row')
+  await expect(add).toBeEnabled()
+  const count = await rows.count()
+  await add.click()
+  await expect(rows).toHaveCount(count + 1)
+  const key = rows.last().getByPlaceholder('KEY', { exact: true })
+  const value = rows.last().getByPlaceholder('value', { exact: true })
+  await key.fill('WORKSPACE_SAMPLE')
+  await value.fill('demo-text')
+  await expect(page.getByTestId('env-unsaved-badge')).toBeVisible()
+
+  await page.getByTestId('instance-settings-nav-launch').click()
+  await expect(page.locator('#launch-cmd')).toBeVisible()
+  await page.getByTestId('instance-settings-nav-env').click()
+  await expect(rows).toHaveCount(count + 1)
+  await expect(key).toHaveValue('WORKSPACE_SAMPLE')
+  await expect(value).toHaveValue('demo-text')
+  await expect(page.getByTestId('env-save')).toBeEnabled()
+})
+
 test('F11 在普通终端和专注终端之间往返', async ({ page }) => {
   await login(page)
   await page.goto('/instances/1?tab=terminal')
