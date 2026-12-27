@@ -12,12 +12,15 @@ import {
   defaultKeymap,
   history,
   historyKeymap,
-  indentWithTab,
+  insertTab,
 } from '@codemirror/commands'
 import {
   syntaxHighlighting,
   defaultHighlightStyle,
+  foldGutter,
+  foldKeymap,
   indentOnInput,
+  indentUnit,
   bracketMatching,
 } from '@codemirror/language'
 import { languageExtensionFor } from '@/lib/explorer/explorer-language'
@@ -127,7 +130,9 @@ export default function CodeEditor({
       lineNumbers(),
       history(),
       drawSelection(),
+      foldGutter(),
       indentOnInput(),
+      indentUnit.of('  '),
       bracketMatching(),
       highlightActiveLine(),
       highlightActiveLineGutter(),
@@ -137,7 +142,7 @@ export default function CodeEditor({
       // 迷你 IDE 增强（搜索/替换、行操作、批量注释）。
       // 置于默认键位之前，保证 Mod-/ 等专属键位优先；其内部不绑定 Mod-s，不与保存冲突。
       ...ideExtensions(filename),
-      keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
+      keymap.of([{ key: 'Tab', run: insertTab }, ...foldKeymap, ...defaultKeymap, ...historyKeymap]),
       ...languageExtensionFor(filename),
       EditorState.readOnly.of(readOnly),
       EditorView.editable.of(!readOnly),

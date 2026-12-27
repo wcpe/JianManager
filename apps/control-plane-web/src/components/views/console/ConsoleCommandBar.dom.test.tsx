@@ -33,6 +33,7 @@ void testI18n.use(initReactI18next).init({
           consolePasteMultilineDesc: '粘贴了多行内容',
           consolePasteSendAll: '逐行发送',
           consolePasteFirstOnly: '仅首行',
+          consolePastePutInInput: '放入输入框',
           consoleHistorySearchTitle: '搜索历史',
           consoleHistorySearchInput: '搜索历史命令',
           consoleHistorySearchPlaceholder: '输入关键字…',
@@ -60,6 +61,31 @@ function setup(props: Partial<React.ComponentProps<typeof ConsoleCommandBar>> = 
   const input = screen.getByRole('textbox', { name: label }) as HTMLInputElement
   return { onSubmit, input, view }
 }
+
+describe('多行粘贴按打开对话框前的选区替换命令', () => {
+  it.each([
+    ['放入输入框', 0, 7, 'one\ntwo', 7],
+    ['仅首行', 0, 7, 'one', 3],
+    ['放入输入框', 1, 4, 'sone\ntwoold', 8],
+    ['仅首行', 1, 4, 'soneold', 4],
+    ['放入输入框', 4, 4, 'say one\ntwoold', 11],
+    ['仅首行', 4, 4, 'say oneold', 7],
+  ] as const)('%s，原选区 %i 到 %i', async (action, start, end, expected, caret) => {
+    const user = userEvent.setup()
+    const { onSubmit, input } = setup()
+    fireEvent.change(input, { target: { value: 'say old' } })
+    input.focus()
+    input.setSelectionRange(start, end)
+    fireEvent.paste(input, { clipboardData: { getData: () => 'one\r\ntwo' } })
+    const button = await screen.findByRole('button', { name: action })
+    // 对话框获得焦点后，原输入框的选区可能已被浏览器重置。
+    input.setSelectionRange(0, 0)
+    await user.click(button)
+    expect(input).toHaveValue(expected)
+    expect([input.selectionStart, input.selectionEnd]).toEqual([caret, caret])
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+})
 
 describe('ConsoleCommandBar 提交', () => {
   it('Enter 提交整行并清空输入框', async () => {
@@ -132,17 +158,18 @@ describe('ConsoleCommandBar 输入法组合期（spec §2.3：中文输入无乱
 })
 
 describe('ConsoleCommandBar readline 惯用键', () => {
-  it('Ctrl+A 移到行首、Ctrl+E 移到行尾（非浏览器默认的全选/无动作）', async () => {
+  it('Ctrl/Cmd+A 全选输入内容，Ctrl+E 移到行尾', async () => {
     const user = userEvent.setup()
     const { input } = setup()
     await user.type(input, 'gamemode creative')
 
     fireEvent.keyDown(input, { key: 'a', ctrlKey: true })
     expect(input.selectionStart).toBe(0)
-    expect(input.selectionEnd).toBe(0)
+    expect(input.selectionEnd).toBe('gamemode creative'.length)
 
     fireEvent.keyDown(input, { key: 'e', ctrlKey: true })
     expect(input.selectionStart).toBe('gamemode creative'.length)
+    expect(input.selectionEnd).toBe('gamemode creative'.length)
   })
 
   it('Ctrl+U 删到行首（只删光标之前）', async () => {

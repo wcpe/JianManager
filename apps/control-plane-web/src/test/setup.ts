@@ -1,13 +1,18 @@
 import '@testing-library/jest-dom/vitest'
 import { webcrypto } from 'node:crypto'
 import { afterAll, afterEach, beforeAll } from 'vitest'
-import { cleanup } from '@testing-library/react'
+import { cleanup, configure } from '@testing-library/react'
 import { server } from '@jianmanager/devmock/server'
 import { resetDb } from '@jianmanager/devmock/db'
 import { clearInjections } from '@jianmanager/devmock/inject'
 import { useAuthStore, flushAuthDynamicImports } from '@/stores/auth'
 import { usePermissionsStore } from '@/stores/permissions'
 import type { TerminalSessionManager } from '@/lib/console/terminal-session-manager'
+
+// jsdom 下 motion/react 的弹簧、MSW 和 React 提交都在真实计时器上运行。
+// 默认 1s asyncUtilTimeout 在并发 worker 或冷启动时会把仍在收敛的断言误报为失败。
+// 把等待窗口设为 5s，仍由每个用例的显式超时控制更长工作，不会掩盖真正的挂起。
+configure({ asyncUtilTimeout: 5000 })
 
 /** 
  * jsdom Blob 缺 `stream()` 的最小 polyfill（CI Node 20 真机踩坑）：

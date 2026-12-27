@@ -1,5 +1,7 @@
 import { useInstance, useUpdateInstance } from '@/api/instances'
 import BinarySegmentView from '@/components/views/instances/BinarySegment'
+import { LaunchWriteContext } from '@/components/views/instances/launch-write-context'
+import { usePermissionsStore } from '@/stores/permissions'
 import { ProcessPanel } from './ProcessPanel'
 
 /**
@@ -11,24 +13,27 @@ import { ProcessPanel } from './ProcessPanel'
 export default function BinarySegment({ instanceId }: { instanceId: number }) {
   const { data: inst } = useInstance(instanceId)
   const update = useUpdateInstance()
+  const canWrite = usePermissionsStore((state) => state.hasPerm('instance.write'))
 
   return (
-    <BinarySegmentView
-      processSlot={<ProcessPanel instanceId={instanceId} />}
-      launch={{
-        startCommand: inst?.startCommand ?? '',
-        // 实例未加载时不给保存：避免把空草稿当作「用户改了」写回去。
-        loaded: !!inst,
-        saving: update.isPending,
-        onSave: async (command) => {
-          try {
-            await update.mutateAsync({ id: instanceId, body: { startCommand: command } })
-            return true
-          } catch {
-            return false
-          }
-        },
-      }}
-    />
+    <LaunchWriteContext value={canWrite}>
+      <BinarySegmentView
+        processSlot={<ProcessPanel instanceId={instanceId} />}
+        launch={{
+          startCommand: inst?.startCommand ?? '',
+          // 实例未加载时不给保存：避免把空草稿当作「用户改了」写回去。
+          loaded: !!inst,
+          saving: update.isPending,
+          onSave: async (command) => {
+            try {
+              await update.mutateAsync({ id: instanceId, body: { startCommand: command } })
+              return true
+            } catch {
+              return false
+            }
+          },
+        }}
+      />
+    </LaunchWriteContext>
   )
 }

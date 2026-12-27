@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { screen, waitFor } from '@testing-library/react'
+import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { Activity, useState } from 'react'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders } from '@/test/render'
 import { mockInject } from '@jianmanager/devmock/inject'
@@ -69,6 +70,41 @@ describe('ConfigFileEditor（mock 假后端）', () => {
     await user.click(screen.getByRole('button', { name: /保存/ }))
     // write-fields 成功后回调 onAfterSave（versionId 由 mock 自增返回）。
     await waitFor(() => expect(onAfterSave).toHaveBeenCalled())
+  })
+
+  it('工作区保存时隐藏页签，仍处理回执，恢复后可以再次编辑', async () => {
+    const onAfterSave = vi.fn()
+    const onDirtyChange = vi.fn()
+    function Host() {
+      const [hidden, setHidden] = useState(false)
+      return (
+        <>
+          <button onClick={() => setHidden(!hidden)}>切换页签</button>
+          <Activity mode={hidden ? 'hidden' : 'visible'}>
+            <ConfigFileEditor
+              workspace
+              instanceId={1}
+              path="server.properties"
+              name="server.properties"
+              onClose={noop}
+              onAfterSave={onAfterSave}
+              onOpenVersions={noop}
+              onDirtyChange={onDirtyChange}
+            />
+          </Activity>
+        </>
+      )
+    }
+    renderWithProviders(<Host />)
+    const toggle = screen.getByText('切换页签')
+    fireEvent.change(await screen.findByDisplayValue('20'), { target: { value: '53' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存配置' }))
+    fireEvent.click(toggle)
+    await waitFor(() => expect(onAfterSave).toHaveBeenCalledOnce())
+    fireEvent.click(toggle)
+    await waitFor(() => expect(onDirtyChange).toHaveBeenLastCalledWith(false))
+    fireEvent.change(await screen.findByDisplayValue('53'), { target: { value: '20' } })
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true)
   })
 
   it('表单模式按字段组展示，并即时校验整数输入', async () => {

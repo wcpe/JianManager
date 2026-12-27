@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Search } from 'lucide-react'
+import { Menu, Search } from 'lucide-react'
 import { cardSurfaceTone, cn } from '@jianmanager/ui'
 import { Button } from '@jianmanager/ui/components/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@jianmanager/ui/components/tooltip'
@@ -20,15 +20,18 @@ import { searchBoxClass } from '@/lib/shared/header-layout'
  * 本组件只排两个按钮，**列宽/内边距/右缘描边由 ui 包 `TopNav` 的品牌槽位与外壳 CSS 提供**：
  * 宽度经 CSS 绑定 `--sidebar-expanded-width`/`--sidebar-collapsed-width` 随侧栏同步收放
  * （的「左列一条连续竖线」），因此这里不能再自己写宽度类，否则会与同步规则打架。
- * 窄屏（<sm）侧栏隐藏，品牌列随之隐藏，顶栏回落为「工作区切换 + 操作区」满宽。
+ * 窄屏（<sm）侧栏由底部导航替代，品牌区保留紧凑 logo 与菜单入口。
  */
 export function ConsoleBrandSegment({
   collapsed,
   onNavigateHome,
+  onOpenMobileNav,
 }: {
   collapsed: boolean
   /** 点击品牌图标+文字跳转首页。 */
   onNavigateHome: () => void
+  /** 手机端打开与桌面侧栏同源的工作区导航。 */
+  onOpenMobileNav?: () => void
 }) {
   const { t } = useTranslation()
 
@@ -75,9 +78,23 @@ export function ConsoleBrandSegment({
           <img src="/brand/jianmanager-mark.svg" alt="" aria-hidden="true" className="size-5" />
         </span>
         {!collapsed && (
-          <h2 className="min-w-0 flex-1 truncate text-left text-[13px] font-bold leading-[18px] tracking-tight text-foreground">JianManager</h2>
+          <h2 className="hidden min-w-0 flex-1 truncate text-left text-[13px] font-bold leading-[18px] tracking-tight text-foreground sm:block">JianManager</h2>
         )}
       </Button>
+      {onOpenMobileNav && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          data-slot="mobile-nav-trigger"
+          className="sm:hidden"
+          aria-label={t('header.mobileMenu', '打开导航')}
+          title={t('header.mobileMenu', '打开导航')}
+          onClick={onOpenMobileNav}
+        >
+          <Menu aria-hidden />
+        </Button>
+      )}
       {/*
         【顶栏不再放折叠按钮】用户指定：折叠入口只留侧栏底部那一个。
         此前这里是 `{!collapsed && …}`——展开态有按钮、折叠态整块卸载，

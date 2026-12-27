@@ -8,13 +8,29 @@ import (
 	"time"
 )
 
+// 取消后采集器仍需关闭文件并写回位点，必须等它退出后才能清理临时目录。
+func startWriteAmpCollector(t *testing.T, c *Collector) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- c.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != context.Canceled {
+			t.Errorf("采集器退出时应返回取消错误，实际为 %v", err)
+		}
+	})
+}
+
 // 统计 Flush 真正写盘的次数（用文件 mtime/inode 变化判断 rename 是否发生）。
 func countFlushes(t *testing.T, path string, during func()) int {
 	t.Helper()
 	last := fileMtimeOrZero(path)
 	n := 0
 	done := make(chan struct{})
+	stopped := make(chan struct{})
 	go func() {
+		defer close(stopped)
 		tk := time.NewTicker(20 * time.Millisecond)
 		defer tk.Stop()
 		for {
@@ -31,6 +47,7 @@ func countFlushes(t *testing.T, path string, during func()) int {
 	}()
 	during()
 	close(done)
+	<-stopped
 	return n
 }
 
@@ -64,9 +81,7 @@ func TestNoWriteWhenNothingChanged(t *testing.T) {
 	}
 	c := NewCollector(cfg, reg, SinkFunc(func(context.Context, []Line) error { return nil }))
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go c.Run(ctx)
+	startWriteAmpCollector(t, c)
 
 	// 先让首轮把位点写出来
 	time.Sleep(400 * time.Millisecond)
@@ -94,9 +109,7 @@ func TestWriteOnlyWhenOffsetAdvances(t *testing.T) {
 		ScanInterval: 100 * time.Millisecond, ProgressInterval: 100 * time.Millisecond,
 	}
 	c := NewCollector(cfg, reg, SinkFunc(func(context.Context, []Line) error { return nil }))
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go c.Run(ctx)
+	startWriteAmpCollector(t, c)
 	time.Sleep(400 * time.Millisecond)
 
 	before := fileMtimeOrZero(regPath)

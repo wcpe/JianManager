@@ -115,13 +115,13 @@ export default function SnapshotPanel({
       icon={<Camera className="size-3.5" />}
       bodyClassName="p-2"
       actions={
-        <div className="flex items-center gap-2">
+        <div className="flex w-full flex-wrap items-center justify-end gap-2 sm:w-auto">
           <input
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder={t('serverConsole.snapshotNamePlaceholder')}
             aria-label={t('serverConsole.snapshotNameLabel')}
-            className="h-8 w-40 rounded-md border bg-transparent px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="h-8 min-w-0 flex-1 rounded-md border bg-transparent px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring sm:w-40 sm:flex-none"
           />
           <Button
             size="sm"
@@ -308,7 +308,7 @@ function SnapshotRow({
           {snapshot.notRollableReason}
         </span>
       )}
-      <div className="ml-auto flex items-center gap-1">
+      <div className="flex w-full items-center justify-end gap-1 sm:ml-auto sm:w-auto">
         {rollingBack && <span className="text-meta text-muted-foreground">{t('serverConsole.snapshotRollingBack')}</span>}
         {deleting && <span className="text-meta text-muted-foreground">{t('common.deleting')}</span>}
         <Button

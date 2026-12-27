@@ -92,12 +92,29 @@ func waitForPriorExit(ctx context.Context, pidDir, uuid string, timeout time.Dur
 			return fmt.Errorf("%w: %v", ErrStartWaitCanceled, err)
 		}
 		rec, err := pf.ReadRecord()
-		if err != nil {
-			// PID 文件不存在/不可读：上一代 wrapper 已退出并清理，无需等待。
+		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
-		wrapperAlive := rec.WrapperPID > 0 && IsPIDAlive(rec.WrapperPID)
-		javaAlive := rec.JavaPID > 0 && IsPIDAlive(rec.JavaPID)
+		// 读不到记录或无权探测与进程已退出不同，不能放行下一代启动。
+		if err != nil {
+			return fmt.Errorf("无法读取上一代进程记录，取消启动: %w", err)
+		}
+		if (rec.InstanceUUID != "" && rec.InstanceUUID != uuid) || (rec.WrapperPID <= 0 && rec.JavaPID <= 0) {
+			return fmt.Errorf("实例 %s 的上一代进程记录不匹配，取消启动", uuid)
+		}
+		var wrapperAlive, javaAlive bool
+		if rec.WrapperPID > 0 {
+			wrapperAlive, err = ProbePID(rec.WrapperPID)
+			if err != nil {
+				return fmt.Errorf("无法核实上一代托管进程，取消启动: %w", err)
+			}
+		}
+		if rec.JavaPID > 0 {
+			javaAlive, err = ProbePID(rec.JavaPID)
+			if err != nil {
+				return fmt.Errorf("无法核实上一代业务进程，取消启动: %w", err)
+			}
+		}
 		if !wrapperAlive && !javaAlive {
 			return nil
 		}
@@ -126,8 +143,8 @@ const socketProbeGap = 200 * time.Millisecond
 
 // SocketServed 报告该实例的 wrapper socket 是否仍有人监听。
 //
-// 用途：daemon 策略 spawn 新 wrapper 前的纵深防御。上面的等待只以 PID 文件为依据，而记录可能
-// 缺失/损坏（旧 wrapper 被强杀未及清理、记录被误删），此时等待会误判「上一代已清理」直接放行。
+// 用途：daemon 策略 spawn 新 wrapper 前的纵深防御。即便上一代的 PID 文件被误删，
+// 只要实例唯一的 socket 能拨通，就说明仍有 wrapper 在托管，必须拒绝再次启动。
 // socket 是实例级唯一地址，能拨通就说明确有 wrapper 在托管该实例——调用方此时必须拒绝启动，
 // 宁可本次失败，也不允许两个 wrapper 并存抢同一个实例。
 //

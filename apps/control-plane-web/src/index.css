@@ -48,6 +48,19 @@
   background: transparent;
 }
 
+/* 终端内被智能缩写的高亮类名：点状下划线提示可查看完整名称，悬停显示原始 title。 */
+.console-class-abbrev {
+  cursor: help;
+  text-decoration: underline dotted;
+  text-decoration-color: color-mix(in srgb, var(--terminal-source, currentColor) 65%, transparent);
+  text-underline-offset: 2px;
+}
+
+/* 终端内部滚动条跟随终端主题，不沿用外层应用主题的灰色拇指。 */
+[data-terminal-theme] * {
+  scrollbar-color: color-mix(in srgb, var(--terminal-muted, currentColor) 35%, transparent) transparent;
+}
+
 /* 隐藏滚动条但保留滚动能力（侧栏导航区）。 */
 .scrollbar-none {
   scrollbar-width: none;
@@ -151,6 +164,8 @@ body {
 
 .jm-console-sidebar {
   contain: layout style;
+  /* 右侧拖动把手是绝对定位子元素（aside 内 flex 列之外），需要定位上下文。 */
+  position: relative;
   overflow: visible;
   /* 去掉 `transform: translateZ(0)` 与 `will-change: width`：width 不是可合成属性，
      浏览器无法为它预先建层，写 will-change 只会让侧栏常驻一个合成层却不产生任何加速；
@@ -166,6 +181,11 @@ body {
 
 .jm-console-sidebar[data-state='collapsed'] {
   width: var(--sidebar-collapsed-width);
+}
+
+/* 折叠态隐藏拖动把手（窄轨没有可调宽度；组件侧也不渲染，双保险）。 */
+.jm-console-sidebar[data-state='collapsed'] [data-slot='sidebar-resize-handle'] {
+  display: none;
 }
 
 /*
@@ -361,13 +381,12 @@ body {
   transition: background-color var(--motion-duration-normal) var(--motion-easing-standard), box-shadow var(--motion-duration-normal) var(--motion-easing-standard);
 }
 
-/* 方案 C 品牌顶栏：品牌列宽度随侧栏同步收放，右缘描边与侧栏右缘连成一条竖线。
+/* 方案 C 品牌顶栏：品牌列宽度随侧栏同步收放。
 阶段 6 补丁后品牌列由 ui 包 `TopNav` 的品牌槽位渲染（顶栏是唯一一条、内含 `.space-nav`），
    而 TopNav 的品牌槽位按原型写死 246px（原型折叠只改 `.sidebar`，`.brand` 不动）。这里在外壳侧
-   把它接回侧栏宽度变量：折叠时与侧栏同宽同轴，交界处才不会出现一条错位的竖线。
+   把它接回侧栏宽度变量：折叠时与侧栏同宽同轴。
    选择器走 `data-slot`（ui 包的样式钩子约定），不改 `packages/ui` 一行代码。 */
 .jm-console-header [data-slot='top-nav-brand'] {
-  border-right: 1px solid color-mix(in srgb, var(--border) 76%, transparent);
   transition: width var(--sidebar-motion-duration) var(--motion-easing-standard);
   width: var(--sidebar-expanded-width);
   /* 内边距 16 → 12：ui 包品牌槽位自带 `px-4`，顶栏收到 44px 后横向也要跟着收一档，
@@ -407,6 +426,14 @@ body {
   padding-inline: 12px;
 }
 
+/* 拖动调宽时禁用宽度过渡：宽度逐帧写 DOM，若仍带 320ms 过渡会明显跟手迟滞；
+   顶栏品牌列同样跟手（同一组变量驱动），一并关掉过渡。 */
+.jm-console-sidebar[data-resizing='true'],
+.jm-console-shell[data-sidebar-resizing='true'] .jm-console-sidebar,
+.jm-console-shell[data-sidebar-resizing='true'] .jm-console-header [data-slot='top-nav-brand'] {
+  transition: none;
+}
+
 /* 顶栏内容在窄视口放不下时按优先级让位，而不是把工具区挤出屏幕（实测：不处理会在
    768~1023px 把铃铛/账户推出视口外，被外壳的 overflow-hidden 裁掉）：
  ① 集群徽标（纯信息密度型）在 <xl 收起——它最不关键，且有页面级等价入口；
@@ -439,10 +466,14 @@ body {
   }
 }
 
-/* 窄屏（<sm）侧栏被 `MobileConsoleNav` 取代，品牌列随之隐藏，顶栏回落为「操作区」满宽。 */
+/* 窄屏保留紧凑品牌区。底部工作区按钮负责分类切换，左上角只放品牌首页与侧栏入口。 */
 @media (max-width: 639px) {
   .jm-console-header [data-slot='top-nav-brand'] {
-    display: none;
+    display: flex;
+    width: auto;
+    max-width: 7rem;
+    padding-inline: 0.5rem;
+    gap: 0.25rem;
   }
 }
 
@@ -532,6 +563,10 @@ body {
   transform-origin: bottom center;
   transform: translateZ(0);
   will-change: transform, opacity;
+  /* 移动端面板是独立的导航层，不能让下面的页面透出。Card 默认的 95% 表面
+     在桌面卡片上很合适，但在全视口菜单里会造成内容重影。 */
+  background-color: var(--background);
+  background-image: none;
 }
 
 .jm-mobile-nav-panel[data-state='open'] {
@@ -557,10 +592,6 @@ body {
     linear-gradient(180deg, color-mix(in srgb, var(--card) 98%, transparent) 0%, color-mix(in srgb, var(--muted) 92%, transparent) 100%),
     var(--background);
   box-shadow: 1px 0 0 color-mix(in srgb, var(--border) 86%, transparent), 16px 0 38px -32px rgb(var(--shadow-color) / 0.75);
-}
-
-.dark .jm-console-header [data-slot='top-nav-brand'] {
-  border-right-color: color-mix(in srgb, var(--border) 86%, transparent);
 }
 
 .dark .jm-console-header {

@@ -16,10 +16,13 @@ func TestProfileFor_BuiltinProfiles(t *testing.T) {
 	assert.Equal(t, []model.Capability{
 		model.CapOverview, model.CapTerminal, model.CapFiles, model.CapPlugins,
 		model.CapMetrics, model.CapPlayers, model.CapBusiness, model.CapBot,
-		model.CapProcess, // 进程页签补落：后端同是 java 进程，JVM 启动参数编辑需要入口
+		model.CapProcess, model.CapHealth, model.CapConfig,
 		model.CapSettings, model.CapBackup,
 		model.CapClone, // 动作级能力（不落 Tab）：仅后端子服可克隆
-	}, backend.Capabilities, "backend = 10 Tab（含 process）+ 动作级 clone")
+	}, backend.Capabilities, "backend = 12 Tab（含 process/health/config）+ 动作级 clone")
+	assert.Equal(t, []model.DataSource{model.SourceNode}, backend.Sources[model.CapProcess])
+	assert.Equal(t, []model.DataSource{model.SourceDirect}, backend.Sources[model.CapHealth])
+	assert.Equal(t, []model.DataSource{model.SourceNode}, backend.Sources[model.CapConfig])
 
 	proxy := ProfileFor(model.InstanceTypeMinecraftJava, model.InstanceRoleProxy)
 	assert.False(t, proxy.MCSemantics)

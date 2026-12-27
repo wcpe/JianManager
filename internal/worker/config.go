@@ -23,6 +23,7 @@ import (
 	"github.com/wcpe/JianManager/internal/platform/httpclient"
 	"github.com/wcpe/JianManager/internal/platform/rollog"
 	"github.com/wcpe/JianManager/internal/platform/vlruntime"
+	"github.com/wcpe/JianManager/internal/worker/daemon"
 	"github.com/wcpe/JianManager/internal/worker/hostobs"
 	"github.com/wcpe/JianManager/internal/worker/logs/logconf"
 	"github.com/wcpe/JianManager/internal/worker/logs/logtypes"
@@ -50,7 +51,9 @@ type Config struct {
 	ControlPlane string     `mapstructure:"control_plane"`
 	GRPC         GRPCConfig `mapstructure:"grpc"`
 	NodeSecret   string     `mapstructure:"node_secret"`
-	WS           WSConfig   `mapstructure:"ws"`
+	// Management 是节点诊断的预期托管方式，留空不猜测单元。
+	Management daemon.ManagementConfig `mapstructure:"management"`
+	WS         WSConfig                `mapstructure:"ws"`
 	// DataDir 是项目自包含数据根（默认 ./data，可经 JIANMANAGER_DATA_DIR 覆盖）。
 	// JDK、服务器工作目录等运行态数据统一收口到此根。
 	DataDir string `mapstructure:"data_dir"`
@@ -1789,6 +1792,8 @@ func Load(path string) (*Config, error) {
 	v.SetDefault("grpc.tls.ca_file", "")
 	v.SetDefault("grpc.tls.server_name", "")
 	v.SetDefault("node_secret", "")
+	v.SetDefault("management.manager", "")
+	v.SetDefault("management.unit", "")
 	v.SetDefault("ws.port", 9102)
 	v.SetDefault("data_dir", "")
 	v.SetDefault("servers_dir", "")

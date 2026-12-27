@@ -13,6 +13,8 @@ export interface InstanceGroupNode {
   /** 父节点 ID，null=根分组。 */
   parentId: number | null
   sort: number
+  /** 分组标记（短标识/颜色键，最多 16 个字符）；空串/缺省表示未设置。 */
+  marker?: string
   /** 子树（含自身及所有后代）去重后的实例数。 */
   instanceCount: number
   /** 

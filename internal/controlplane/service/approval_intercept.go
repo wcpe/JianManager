@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // errAgentSubjectOnly 人类（或任何非 Token 主体）申请了 Agent 专属动作。
@@ -29,6 +30,8 @@ type ApprovalInterceptResult struct {
 	TicketID uint
 	// RequestID 给 Agent 的受理标识（申请人可在审批中心据它核对状态）。
 	RequestID string
+	// ExpiresAt 采用出票时冻结的实际期限，重试复用原票时不延长。
+	ExpiresAt time.Time
 	// Message 给 Agent 的中文说明。
 	Message string
 	// Err 需要以错误形式返回时（未登记/参数非法等）。
@@ -160,14 +163,7 @@ func (s *ApprovalService) InterceptForApproval(p ApprovalInterceptParams) Approv
 		Blocked:   true,
 		TicketID:  ticket.ID,
 		RequestID: ticket.UUID,
-		// 文案只承诺真实存在的能力。
-		//
-		// 此前这里写「请用 own.get 轮询」，但 MCP 工具面并没有审批查询工具，
-		// Agent 面也没有对应端点——那句话会让调用方去调一个不存在的东西，
-		// 比不提示更糟。现在如实说明：票已落库、等人工决定、批准后由服务端执行，
-		// 调用方稍后重新查询目标状态即可看到结果。
-		Message: fmt.Sprintf(
-			"该操作需要人工审批，已提交申请（requestId=%s）。本次调用**未执行**任何操作；"+
-				"批准后由服务端执行，请稍后重新查询目标状态确认结果。", ticket.UUID),
+		ExpiresAt: ticket.ExpiresAt,
+		Message:   fmt.Sprintf("申请已提交，操作尚未执行。票据 %d（requestId=%s）等待人工审批，批准后由服务端执行，请勿重复提交。", ticket.ID, ticket.UUID),
 	}
 }

@@ -212,6 +212,8 @@ export interface SettingsPageViewProps {
    * 且该入口只有平台管理员可见——角色与路由都由外壳决定。
    */
   assistantEntry?: ReactNode
+  /** 实例工作区指标卡偏好入口；由外壳注入受控面板，保持设置视图无全局 store 依赖。 */
+  instanceMetricsEntry?: ReactNode
 }
 
 /** 
@@ -237,6 +239,7 @@ export function SettingsPageView({
   onMotionLevelChange,
   renderOutboundTest,
   assistantEntry,
+  instanceMetricsEntry,
   onRetry,
 }: SettingsPageViewProps) {
   const { t } = useTranslation()
@@ -349,6 +352,7 @@ export function SettingsPageView({
               onLanguageChange={onLanguageChange}
               motionLevel={motionLevel}
               onMotionLevelChange={onMotionLevelChange}
+              instanceMetricsEntry={instanceMetricsEntry}
             />
           ) : (
             <PlatformCategory
@@ -402,10 +406,12 @@ interface AppearanceSettingsProps {
   motionLevel: 'full' | 'reduced' | 'off'
   /** 动效档位变更上报。 */
   onMotionLevelChange: (level: 'full' | 'reduced' | 'off') => void
+  /** 实例工作区指标卡偏好入口。 */
+  instanceMetricsEntry?: ReactNode
 }
 
 /** 外观：主题模式 + 语言（客户端偏好）。主题色切换在侧栏，此处不重复。 */
-function AppearanceSettings({ theme, onThemeChange, language, onLanguageChange, motionLevel, onMotionLevelChange }: AppearanceSettingsProps) {
+function AppearanceSettings({ theme, onThemeChange, language, onLanguageChange, motionLevel, onMotionLevelChange, instanceMetricsEntry }: AppearanceSettingsProps) {
   const { t } = useTranslation()
   return (
     <Panel bodyClassName="space-y-4 p-4">
@@ -463,6 +469,16 @@ function AppearanceSettings({ theme, onThemeChange, language, onLanguageChange, 
           </SelectContent>
         </Select>
       </div>
+
+      {instanceMetricsEntry && (
+        <div className="border-t pt-4" data-testid="settings-instance-metrics">
+          <div className="mb-3">
+            <p className="text-sm font-medium">{t('settings.instanceMetricStyle', '实例指标样式')}</p>
+            <p className="text-xs text-muted-foreground">{t('settings.instanceMetricStyleDesc', '配置实例页顶部实时状态卡的样式和读数；也可以通过实例页顶部右键快速调整。')}</p>
+          </div>
+          {instanceMetricsEntry}
+        </div>
+      )}
     </Panel>
   )
 }

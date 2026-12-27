@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ChevronRight, ChevronDown, Folder, FolderOpen } from 'lucide-react'
+import { ChevronRight, ChevronDown, Folder, FolderOpen, Home, Star } from 'lucide-react'
 import type { FileInfo } from '@/lib/file-browser/file-entry'
 import { joinPath } from '@/lib/shared/paths'
 import { cn } from '@jianmanager/ui'
@@ -35,6 +35,10 @@ interface FileTreeProps {
    * 懒加载：仅在该目录首次展开时调用。
    */
   fetchEntries: (instanceId: number, path: string) => Promise<FileInfo[]>
+  /** 用户置顶的目录路径。 */
+  favorites?: string[]
+  /** 切换目录收藏。 */
+  onToggleFavorite?: (path: string) => void
 }
 
 const FILE_TREE_ROW_HEIGHT = 28
@@ -47,6 +51,8 @@ export default function FileTree({
   onDropMove,
   refreshKey,
   fetchEntries,
+  favorites = [],
+  onToggleFavorite,
 }: FileTreeProps) {
   const { t } = useTranslation()
   const [root, setRoot] = useState<TreeNode>({ name: '/', path: '', children: undefined })
@@ -110,6 +116,15 @@ export default function FileTree({
     fallbackViewportSize: 420,
   })
   const virtualNodes = visibleNodes.slice(range.start, range.end)
+  const quickAccess = useMemo(() => {
+    const preferred = ['config', 'plugins', 'logs', 'backups', 'world', 'world_nether', 'world_the_end']
+    const available = new Map((root.children ?? []).map((node) => [node.name, node]))
+    return preferred.map((name) => available.get(name)).filter((node): node is TreeNode => node !== undefined)
+  }, [root.children])
+  const favoriteNodes = useMemo(() => {
+    const byPath = new Map(visibleNodes.map((node) => [node.path, node]))
+    return favorites.map((path) => byPath.get(path) ?? { name: path.split('/').pop() || '/', path })
+  }, [favorites, visibleNodes])
 
   const focusPath = useCallback((path: string) => {
     setFocusedPath(path)
@@ -215,23 +230,91 @@ export default function FileTree({
             {isOpen ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
           </span>
           {isOpen ? <FolderOpen className="size-4 text-amber-500" /> : <Folder className="size-4 text-amber-500" />}
-          <span className="truncate">{node.name === '/' ? '/' : node.name}</span>
+          <span className="min-w-0 flex-1 truncate">{node.name === '/' ? '/' : node.name}</span>
+          {onToggleFavorite && node.path !== '' && (
+            <button
+              type="button"
+              className={cn('grid size-6 shrink-0 place-items-center rounded hover:bg-accent', favorites.includes(node.path) ? 'text-amber-500' : 'text-muted-foreground/50')}
+              aria-label={favorites.includes(node.path) ? `取消收藏 ${node.name}` : `收藏 ${node.name}`}
+              title={favorites.includes(node.path) ? '取消收藏' : '收藏目录'}
+              onClick={(event) => {
+                event.stopPropagation()
+                onToggleFavorite(node.path)
+              }}
+            >
+              <Star className={cn('size-3.5', favorites.includes(node.path) && 'fill-current')} />
+            </button>
+          )}
         </div>
       </div>
     )
   }
 
   return (
-    <div
-      ref={containerRef}
-      onScroll={onScroll}
-      role="tree"
-      aria-label={t('files.treeLabel')}
-      className="h-full overflow-auto text-left"
-    >
-      {range.before > 0 && <div aria-hidden="true" style={{ height: range.before }} />}
-      {virtualNodes.map(renderNode)}
-      {range.after > 0 && <div aria-hidden="true" style={{ height: range.after }} />}
+    <div className="flex h-full min-h-0 flex-col text-left">
+      <div className="shrink-0 border-b bg-background/70 px-2 py-2" data-testid="explorer-quick-access">
+        <p className="px-2 pb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">快速访问</p>
+        <button
+          type="button"
+          className={cn('flex min-h-8 w-full items-center gap-2 rounded-md px-2 text-sm hover:bg-accent/60', currentDir === '' && 'bg-accent font-medium')}
+          onClick={() => onSelectDir('')}
+        >
+          <Home className="size-4 text-primary" />
+          <span className="truncate">工作目录</span>
+        </button>
+        {quickAccess.map((node) => (
+          <button
+            key={node.path}
+            type="button"
+            className={cn('flex min-h-8 w-full items-center gap-2 rounded-md px-2 text-sm hover:bg-accent/60', currentDir === node.path && 'bg-accent font-medium')}
+            onClick={() => onSelectDir(node.path)}
+          >
+            <Folder className="size-4 text-amber-500" />
+            <span className="truncate">{node.name}</span>
+          </button>
+        ))}
+      </div>
+      <div className="shrink-0 border-b px-2 py-2" data-testid="explorer-favorites">
+        <p className="px-2 pb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">收藏目录</p>
+        {favoriteNodes.length === 0 ? (
+          <p className="px-2 text-xs text-muted-foreground">在目录树中点星标即可收藏</p>
+        ) : favoriteNodes.map((node) => (
+          <div key={node.path} className="group flex min-w-0 items-center gap-1">
+            <button
+              type="button"
+              className={cn('flex min-h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-sm hover:bg-accent/60', currentDir === node.path && 'bg-accent font-medium')}
+              onClick={() => onSelectDir(node.path)}
+            >
+              <Star className="size-3.5 shrink-0 fill-current text-amber-500" />
+              <span className="truncate">{node.name}</span>
+            </button>
+            {onToggleFavorite && (
+              <button
+                type="button"
+                className="grid size-6 shrink-0 place-items-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+                aria-label={`取消收藏 ${node.name}`}
+                onClick={() => onToggleFavorite(node.path)}
+              >
+                <Star className="size-3.5 fill-current" />
+              </button>
+            )}
+          </div>
+        ))}
+      </div>
+      <div className="min-h-0 flex-1 border-t px-1 pt-2">
+        <p className="px-2 pb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">目录树</p>
+        <div
+          ref={containerRef}
+          onScroll={onScroll}
+          role="tree"
+          aria-label={t('files.treeLabel')}
+          className="h-full overflow-auto"
+        >
+          {range.before > 0 && <div aria-hidden="true" style={{ height: range.before }} />}
+          {virtualNodes.map(renderNode)}
+          {range.after > 0 && <div aria-hidden="true" style={{ height: range.after }} />}
+        </div>
+      </div>
     </div>
   )
 }

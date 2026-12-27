@@ -6,6 +6,7 @@ import i18n from 'i18next'
 import { initReactI18next, I18nextProvider } from 'react-i18next'
 
 import { ConsoleLineBuffer } from '@/lib/console/console-line-buffer'
+import { findConsoleMatches } from '@/lib/console/console-search'
 import type { LogLine } from '@/lib/console/console-log-line'
 import { ConsoleOutputView } from '@/components/views/console/ConsoleOutputView'
 
@@ -274,6 +275,45 @@ describe('ConsoleOutputView 行渲染', () => {
     expect(row.textContent).toBe('INFOgreen-parttail')
     expect(row.textContent).not.toContain('2J')
     expect(row.textContent).not.toContain('\u001b')
+  })
+
+  it('超长 FQCN 标签智能缩写显示，悬停保留完整类名，原始日志不丢失', () => {
+    const buffer = new ConsoleLineBuffer()
+    buffer.appendChunk(
+      '[09:12:13] [Server thread/INFO]: [top.wcpe.allincore.platform.bukkit.plugin.waypoint.BukkitWaypointTransport] [Waypoint] 已下发传送点\n',
+      'stdout',
+    )
+    const lines = buffer.snapshot()
+    renderWithProviders(<ConsoleOutputView lines={lines} droppedCount={0} fontSize={14} />)
+
+    const short = screen.getByText('[BukkitWaypointTransport]')
+    expect(short).toHaveAttribute(
+      'title',
+      'top.wcpe.allincore.platform.bukkit.plugin.waypoint.BukkitWaypointTransport',
+    )
+    const row = document.querySelector('[data-console-line-seq="0"]')!
+    expect(row.textContent).toContain('[BukkitWaypointTransport]')
+    expect(row.textContent).not.toContain('top.wcpe')
+    // 原始整行仍完整保留，复制/导出取 raw 不受显示缩写影响。
+    expect(lines[0]!.raw).toContain(
+      '[top.wcpe.allincore.platform.bukkit.plugin.waypoint.BukkitWaypointTransport]',
+    )
+  })
+
+  it('缩写后的文本仍可被搜索命中并高亮（命中区间按显示文本计算）', () => {
+    const buffer = new ConsoleLineBuffer()
+    buffer.appendChunk(
+      '[09:12:13] [Server thread/INFO]: [top.wcpe.allincore.platform.bukkit.plugin.waypoint.BukkitWaypointTransport] 已下发传送点\n',
+      'stdout',
+    )
+    const lines = buffer.snapshot()
+    const matches = findConsoleMatches(lines, 'BukkitWaypointTransport')
+    renderWithProviders(
+      <ConsoleOutputView lines={lines} droppedCount={0} fontSize={14} matches={matches} />,
+    )
+    const mark = document.querySelector('mark[data-terminal-search-match="true"]')
+    expect(mark).toHaveTextContent('BukkitWaypointTransport')
+    expect(mark?.closest('[data-console-class-abbrev="true"]')).not.toBeNull()
   })
 
   it('命令回显与系统提示带独立 kind 标记（供样式与后续过滤区分）', () => {

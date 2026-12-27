@@ -453,6 +453,8 @@ jobs:
         shell: bash
         env:
           CGO_ENABLED: '0'
+          # Windows 文件系统与进程创建较慢，脚本默认 10m 会在 job 仍有余量时提前杀死测试进程。
+          CORE_TIMEOUT: 20m
         run: |
           set -euo pipefail
           bash scripts/go-test.sh shard ${{ matrix.shard }} 4

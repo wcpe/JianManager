@@ -1,11 +1,11 @@
 import type { InstanceGroupNode } from './instance-group'
 import { buildGroupTree, type GroupTreeNode } from './instance-group-tree'
 import { resolveCapabilities } from './capabilities'
-import { ENV_TAG_PREFIX } from './instance-tags'
+import { ENV_TAG_PREFIX, REGION_TAG_PREFIX, ZONE_TAG_PREFIX } from './instance-tags'
 import type { InstanceInfo } from './instance-types'
 
-/** 环境维度复用 Tags 字段的约定前缀：常量随视图归包，此处再导出以保单一真源。 */
-export { ENV_TAG_PREFIX }
+/** 环境/大区/小区维度复用 Tags 字段的约定前缀：随标签模块统一声明，此处再导出保调用点不变。 */
+export { ENV_TAG_PREFIX, REGION_TAG_PREFIX, ZONE_TAG_PREFIX }
 
 /** 
  * 把实例 `tags` 字段规范化为字符串数组。
@@ -129,10 +129,6 @@ export interface InstanceGroup {
    */
   direct?: InstanceInfo[]
 }
-
-/** region/zone 标签前缀（与后端 model/beacon_sync.go 的 region:/zone: 一致）。 */
-export const REGION_TAG_PREFIX = 'region:'
-export const ZONE_TAG_PREFIX = 'zone:'
 
 /** 取首个指定前缀标签的值，无则空串。 */
 function tagValueOf(inst: Pick<InstanceInfo, 'tags'>, prefix: string): string {

@@ -32,7 +32,7 @@ const restartDelay = 800 * time.Millisecond
 
 // GetVersion 返回 Worker 当前版本与平台信息（CP 自更新检查比对用）。
 // BackupVersion 透出本地升级前备份版本（无备份为空），供 CP 检查更新展示节点 backupVersion。
-func (s *Server) GetVersion(_ context.Context, _ *workerpb.GetVersionRequest) (*workerpb.GetVersionResponse, error) {
+func (s *Server) GetVersion(ctx context.Context, req *workerpb.GetVersionRequest) (*workerpb.GetVersionResponse, error) {
 	resp := &workerpb.GetVersionResponse{
 		Version: version.Version,
 		Os:      runtime.GOOS,
@@ -40,6 +40,10 @@ func (s *Server) GetVersion(_ context.Context, _ *workerpb.GetVersionRequest) (*
 	}
 	if meta, ok := selfupdate.BackupInfo(selfupdate.ComponentWorker, s.root); ok {
 		resp.BackupVersion = meta.Version
+	}
+	if req.GetIncludeManagement() && s.managementProbe != nil {
+		m := s.managementProbe(ctx)
+		resp.Management = &workerpb.WorkerManagement{Expected: m.Expected, Unit: m.Unit, Source: m.Source, Check: m.Check, Active: m.Active, Sub: m.Sub, Autostart: m.Autostart, Restart: m.Restart}
 	}
 	return resp, nil
 }

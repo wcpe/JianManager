@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import i18n from 'i18next'
 import { initReactI18next, I18nextProvider } from 'react-i18next'
 import type { ReactNode } from 'react'
@@ -45,6 +45,10 @@ void testI18n.use(initReactI18next).init({
           consoleImmersivePickerTitle: '选择要显示的实例',
           consoleImmersivePickerSplitHint: '选一个实例放入新面板',
           consoleImmersivePickerReplaceHint: '选一个实例替换当前面板',
+          terminalChromeLabel: '终端页签栏',
+          terminalStatusConnected: '已连接',
+          terminalStatusReadOnly: '只读',
+          terminalStatusPaneCount: '面板 {{count}}/{{max}}',
         },
       },
     },
@@ -62,6 +66,7 @@ function renderImmersive(props: Partial<ConsoleImmersiveModeProps> = {}) {
   })
   const merged: ConsoleImmersiveModeProps = {
     initialInstanceId: 1,
+    terminalTheme: 'midnight',
     onExit,
     renderPane: ({ instanceId, focused, onFocus }) => (
       <div>
@@ -92,6 +97,71 @@ describe('ConsoleImmersiveMode（沉浸工作台受控视图）', () => {
   beforeEach(() => {
     sessionStorage.clear()
     terminalSessionManager.disposeAll()
+    window.innerWidth = 1024
+    document.body.style.overflow = ''
+    document.documentElement.style.overflow = ''
+  })
+
+  afterEach(() => {
+    cleanup()
+    window.innerWidth = 1024
+    document.body.style.overflow = ''
+    document.documentElement.style.overflow = ''
+  })
+
+  it('沉浸根节点沿用主题变量，并渲染页签栏与绿色状态条。', () => {
+    renderImmersive()
+    const root = screen.getByTestId('console-immersive-mode')
+    expect(root).toHaveAttribute('data-terminal-theme', 'midnight')
+    expect(root).toHaveStyle({ '--terminal-bg': '#000000', '--terminal-chrome': '#d7d7d7' })
+    expect(screen.getByTestId('console-immersive-status-bar')).toHaveTextContent('已连接')
+    expect(screen.getByTestId('console-immersive-status-bar')).toHaveTextContent('面板 1/2')
+  })
+
+  it('使用动态视口高度，并在卸载时恢复滚动状态与进入前焦点。', () => {
+    const restoreTarget = document.createElement('button')
+    restoreTarget.textContent = '恢复焦点'
+    document.body.appendChild(restoreTarget)
+    restoreTarget.focus()
+    document.body.style.overflow = 'auto'
+    document.documentElement.style.overflow = 'scroll'
+
+    renderImmersive()
+    const root = screen.getByTestId('console-immersive-mode')
+    expect(root.className).toContain('h-[100dvh]')
+    expect(root).toHaveFocus()
+    expect(document.body.style.overflow).toBe('hidden')
+    expect(document.documentElement.style.overflow).toBe('hidden')
+
+    cleanup()
+    expect(restoreTarget).toHaveFocus()
+    expect(document.body.style.overflow).toBe('auto')
+    expect(document.documentElement.style.overflow).toBe('scroll')
+    restoreTarget.remove()
+  })
+
+  it('窄屏恢复桌面布局时只投影一个 pane，并保留布局上限。', () => {
+    window.innerWidth = 390
+    sessionStorage.setItem(
+      'console.immersive.layout',
+      JSON.stringify({
+        tree: {
+          type: 'split',
+          direction: 'horizontal',
+          ratio: 0.5,
+          first: { type: 'leaf', id: 'old-1', instanceId: 1 },
+          second: { type: 'leaf', id: 'old-2', instanceId: 2 },
+        },
+        focusedPaneId: 'old-2',
+      }),
+    )
+
+    const { onNotify } = renderImmersive()
+    expect(screen.getAllByTestId(/console-immersive-pane-/)).toHaveLength(1)
+    expect(screen.getByTestId('console-immersive-status-bar')).toHaveTextContent('面板 1/1')
+
+    fireEvent.click(screen.getByRole('button', { name: '添加面板' }))
+    expect(onNotify).toHaveBeenCalledWith('error', '最多 1 个面板')
   })
 
   it('注入的 usePaneData 提供顶栏实例名与指标段（TPS/在线/CPU）。', () => {

@@ -1,6 +1,7 @@
 import type { TFunction } from 'i18next'
 import { useMemo, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
+import { Link } from 'react-router'
 import { toast } from 'sonner'
 import { Copy, Plus, Terminal } from 'lucide-react'
 import {
@@ -100,6 +101,9 @@ export default function UserTokensPage() {
           <p className="jm-page-subtitle">{t('userTokens.subtitle')}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <Link to="/approvals?view=mine" className="text-sm text-primary underline-offset-4 hover:underline">
+            {t('approvals.mine')}
+          </Link>
           <Button variant="outline" size="sm" onClick={() => setShowCreate(true)}>
             <Terminal className="size-4" /> {t('userTokens.cliHint')}
           </Button>

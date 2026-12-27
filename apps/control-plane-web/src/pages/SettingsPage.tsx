@@ -12,6 +12,12 @@ import { useSettings, useUpdateSettings } from '@/api/settings'
 import type { SettingCategory } from '@/lib/settings/settings-form'
 import { OutboundTestButton } from '@/components/nodes/OutboundTestButton'
 import { SettingsPageView } from '@/components/views/settings/SettingsPageView'
+import { InstanceMetricSettingsPanel } from '@/components/views/instances/InstanceMetricSettingsPanel'
+import {
+  readInstanceMetricPreferences,
+  writeInstanceMetricPreferences,
+  type InstanceMetricPreferences,
+} from '@/lib/instances/instance-metric-prefs'
 
 /** 从 mutation 错误里取后端消息，缺省回落到兜底文案。 */
 function errMessage(err: unknown, fallback: string): string {
@@ -33,6 +39,15 @@ export default function SettingsPage() {
   const { t, i18n } = useTranslation()
   const role = useAuthStore((s) => s.role)
   // 明暗偏好：只订阅本页要用的两个字段（主题色变化不牵动本页重渲染）。
+  const claimsUserId = useAuthStore((s) => s.claimsUserId)
+  const [metricPreferenceOverride, setMetricPreferenceOverride] = useState<{ userId: number | null; value: InstanceMetricPreferences } | null>(null)
+  const metricPreferences = metricPreferenceOverride?.userId === claimsUserId
+    ? metricPreferenceOverride.value
+    : readInstanceMetricPreferences(claimsUserId)
+  const updateMetricPreferences = (value: InstanceMetricPreferences) => {
+    writeInstanceMetricPreferences(claimsUserId, value)
+    setMetricPreferenceOverride({ userId: claimsUserId, value })
+  }
   const theme = useThemeStore((s) => s.theme)
   const setTheme = useThemeStore((s) => s.setTheme)
   const motionLevel = useThemeStore((s) => s.motionLevel)
@@ -70,6 +85,13 @@ export default function SettingsPage() {
       onMotionLevelChange={setMotionLevel}
       language={i18n.language as 'zh' | 'en'}
       onLanguageChange={changeLanguage}
+      instanceMetricsEntry={
+        <InstanceMetricSettingsPanel
+          value={metricPreferences}
+          onChange={updateMetricPreferences}
+          idPrefix="settings-instance-metric"
+        />
+      }
       renderOutboundTest={({ category: testCategory }) =>
         testCategory === 'network' ? (
           // 出站代理测试：目标可自定义。

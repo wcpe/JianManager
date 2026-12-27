@@ -142,14 +142,24 @@ export function removeServer(id: number): void {
   writeStored(FAVORITES_KEY, getFavoriteServers().filter((item) => item.id !== id))
 }
 
+/** 幂等收藏（全局置顶）：已收藏则空操作，不改变既有收藏顺序；新收藏置顶到列表头部。 */
+export function pinFavoriteServer(instance: StorableInstance): void {
+  const favorites = getFavoriteServers()
+  if (favorites.some((item) => item.id === instance.id)) return
+  writeStored(FAVORITES_KEY, upsertStored(favorites, toStored(instance), FAVORITES_LIMIT))
+}
+
+/** 幂等取消收藏（全局取消置顶）：不存在则空操作（内容未变不落盘不广播）。 */
+export function unpinFavoriteServer(id: number): void {
+  const favorites = getFavoriteServers()
+  if (!favorites.some((item) => item.id === id)) return
+  writeStored(FAVORITES_KEY, favorites.filter((item) => item.id !== id))
+}
+
 /** 收藏/取消收藏实例，弹窗与常驻列共用同一入口保证互通。 */
 export function toggleFavoriteServer(instance: StorableInstance): void {
-  const favorites = getFavoriteServers()
-  const exists = favorites.some((item) => item.id === instance.id)
-  const next = exists
-    ? favorites.filter((item) => item.id !== instance.id)
-    : upsertStored(favorites, toStored(instance), FAVORITES_LIMIT)
-  writeStored(FAVORITES_KEY, next)
+  if (getFavoriteServers().some((item) => item.id === instance.id)) unpinFavoriteServer(instance.id)
+  else pinFavoriteServer(instance)
 }
 
 /** 收藏列表的响应式订阅（useSyncExternalStore，跨组件互通）。 */

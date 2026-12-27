@@ -17,6 +17,9 @@ export interface BackendStatus {
   instanceId: number
   instanceName: string
   available: boolean
+  /** 指标明确给出的总人数，未提供时不能把抽样名单长度视作总人数。 */
+  onlineCount?: number
+  rosterIncomplete?: boolean
   error?: string
 }
 

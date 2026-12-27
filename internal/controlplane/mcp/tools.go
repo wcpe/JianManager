@@ -29,6 +29,8 @@ type ToolDef struct {
 type ToolResult struct {
 	Content []ToolContent `json:"content"`
 	IsError bool          `json:"isError,omitempty"`
+	// 写工具的直接执行策略独立于原始结果，避免改写已有工具的正文和错误语义。
+	Meta map[string]any `json:"_meta,omitempty"`
 }
 
 // ToolContent 文本内容块。
@@ -401,6 +403,19 @@ func CallTool(ctx context.Context, deps ToolDeps, p *service.AgentPrincipal, nam
 	if blocked, res := interceptApproval(ctx, deps, p, name, action, args); blocked {
 		return res
 	}
+
+	result := dispatchTool(ctx, deps, p, name, action, args)
+	if isWriteOperation(service.ActionOperationOf(name)) {
+		reason := "not_required"
+		if deps.DevMode && service.ApprovalDecisionFor(name) != "" {
+			reason = "server.dev_mode"
+		}
+		result.Meta = map[string]any{"jianmanager/approval": toolApprovalPolicy(name, "direct", reason, deps.DevMode)}
+	}
+	return result
+}
+
+func dispatchTool(ctx context.Context, deps ToolDeps, p *service.AgentPrincipal, name, action string, args map[string]any) ToolResult {
 
 	// 内容运维域（文件/配置/插件）在独立文件内分发。
 	if res, handled := callContentTool(deps, p, name, action, args); handled {
