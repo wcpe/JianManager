@@ -256,39 +256,23 @@ interface ProbeDiagnosticsProps {
 
 function Workspace({ instanceId, allowPlayer, allowLogs }: ProbeDiagnosticsProps & { allowPlayer: boolean; allowLogs: boolean }) {
   const { t } = useTranslation()
-  const { reply: directory, run: runDirectory, clear: clearDirectory } = useTransientRead<ProbeCategory[]>()
+  // Workspace 的 key 隔离实例、进程和会话。保留已读目录，隐藏时只中断未完成的读取。
+  const [directory, setDirectory] = useState<ProbeReply<ProbeCategory[]> | 'pending'>('pending')
   const [selected, setSelected] = useState<ProbeCategory | null>(null)
-  const lastInstance = useRef(instanceId)
-  const mounted = useRef(false)
-
-  const load = useCallback(
-    () => runDirectory((signal) => readProbeDirectory(instanceId, signal)),
-    [instanceId, runDirectory],
-  )
-
-  // 离屏 Activity 会使 effect 重新运行。首轮挂载读取一次目录；同一实例隐藏再激活不重查，
-  // 只有实例真正改变时才丢弃旧目录并重新读取。
   useEffect(() => {
-    const firstMount = !mounted.current
-    mounted.current = true
-    if (firstMount) {
-      void load()
-      return
-    }
-    if (lastInstance.current === instanceId) return
-    clearDirectory()
-    setSelected(null)
-    lastInstance.current = instanceId
-    void load()
-  }, [clearDirectory, instanceId, load])
-
-  useLayoutEffect(() => clearDirectory, [clearDirectory])
+    if (directory !== 'pending') return
+    const request = new AbortController()
+    void readProbeDirectory(instanceId, request.signal).then((reply) => {
+      if (!request.signal.aborted) setDirectory(reply)
+    })
+    return () => request.abort()
+  }, [directory, instanceId])
 
   const categories = directory && directory !== 'pending' && directory.available
     ? directory.data.filter((item) => item === 'threads' || (item === 'player' ? allowPlayer : allowLogs))
     : []
   const current = selected && categories.includes(selected) ? selected : categories[0]
-  const retry = () => { void load() }
+  const retry = () => setDirectory('pending')
 
   return (
     <section data-testid="probe-diagnostics-workspace" data-probe-diagnostics="workspace" className="min-w-0">
@@ -322,15 +306,6 @@ function Workspace({ instanceId, allowPlayer, allowLogs }: ProbeDiagnosticsProps
 
         <div className="min-w-0 space-y-3 rounded-lg border border-border/60 bg-background/60 p-3">
           {directory === 'pending' ? <Pending directory /> : null}
-
-          {directory === null ? (
-            <div className="flex min-w-0 flex-wrap items-center gap-2 rounded-md border border-dashed border-border/70 bg-muted/15 p-3 text-xs text-muted-foreground">
-              <span className="min-w-0 break-words">{t('metrics.diagnostics.hint')}</span>
-              <Button type="button" size="sm" variant="outline" className="ms-auto min-h-10 sm:min-h-0" onClick={retry}>
-                {t('common.retry')}
-              </Button>
-            </div>
-          ) : null}
 
           {directory && directory !== 'pending' && !directory.available ? <Problem code={directory.reasonCode} retry={retry} /> : null}
 

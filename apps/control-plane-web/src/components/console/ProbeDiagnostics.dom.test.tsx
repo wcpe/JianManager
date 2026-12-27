@@ -1,4 +1,5 @@
-import { Activity, type ReactElement } from 'react'
+import { Activity, StrictMode, type ReactElement } from 'react'
+import MonitorTabSegment from './MonitorTabSegment'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { BrowserRouter } from 'react-router'
@@ -346,3 +347,57 @@ describe('探针诊断玩家、日志与取证可视化', () => {
 function df(key: string): string {
   return key === 'window' ? '仅查询近 30 分钟已有的报文摘要，不会启动采集。' : key
 }
+
+it('严格模式重新挂载后目录可用，不能自动执行诊断查询', async () => {
+  render(
+    <StrictMode>
+      <BrowserRouter>
+        <QueryClientProvider client={client}>
+          <TooltipProvider><ProbeDiagnostics instanceId={1} /></TooltipProvider>
+        </QueryClientProvider>
+      </BrowserRouter>
+    </StrictMode>,
+  )
+  expect(await screen.findByTestId('probe-category-threads')).toBeVisible()
+  expect(bodies).toHaveLength(0)
+})
+
+it.each(['PID', '启动时间', 'JVM', '运行时长', '停机'])('同一实例的%s变化后清空上次诊断、查询词及游标', async (change) => {
+  server.use(http.post(API(root + '/logs'), () => reply({
+    lines: [{ lineNumber: 1, offset: 1, text: 'WARN 上次运行' }], nextOffset: 2, lineNumbersExact: true,
+  })))
+  client.setDefaultOptions({ queries: { retry: false, staleTime: Infinity } })
+  const instance = {
+    id: 1, status: 'RUNNING', pid: 552, startedAt: '2026-01-01T01:00:00Z',
+    uuid: '', type: 'minecraft_java', role: 'backend',
+  }
+  const metrics = { memoryMb: 500, cpuPercent: 10, uptimeSeconds: 3600, probeAvailable: true }
+  const snapshot = (startTimeMs: number) => ({ instanceId: 1, available: true, state: { jvm: { startTimeMs } } })
+  client.setQueryData(['instances', 1], instance)
+  client.setQueryData(['instanceMetrics', 1], metrics)
+  client.setQueryData(['server-state', 1], snapshot(1000))
+  mount(<MonitorTabSegment instanceId={1} sections={['metrics', 'server', 'diagnostics']}
+    activeSection="diagnostics" onSectionChange={() => {}} />)
+  await select('logs')
+  input('log-query', 'WARN')
+  click('run')
+  expect(await result()).toHaveTextContent('WARN 上次运行')
+  expect(screen.getByTestId('probe-log-next')).toBeVisible()
+  await act(async () => {
+    client.setQueryData(['instanceMetrics', 1], { ...metrics, cpuPercent: 22, uptimeSeconds: 3610 })
+  })
+  await waitFor(() => expect(screen.getByText('22%')).toBeVisible())
+  expect(screen.getByTestId('probe-diagnostics-result')).toHaveTextContent('WARN 上次运行')
+  await act(async () => {
+    if (change === 'JVM') client.setQueryData(['server-state', 1], snapshot(2000))
+    if (change === 'PID') client.setQueryData(['instances', 1], { ...instance, pid: 560 })
+    if (change === '启动时间') client.setQueryData(['instances', 1], { ...instance, startedAt: '2026-01-01T02:00:00Z' })
+    if (change === '运行时长') client.setQueryData(['instanceMetrics', 1], { ...metrics, uptimeSeconds: 1 })
+    if (change === '停机') client.setQueryData(['instances', 1], { ...instance, status: 'STOPPED' })
+  })
+  await waitFor(() => expect(screen.queryByTestId('probe-diagnostics-result')).toBeNull())
+  await select('logs')
+  expect(screen.getByTestId('probe-log-query')).toHaveValue('')
+  expect(screen.queryByTestId('probe-log-next')).toBeNull()
+  expect(bodies).toHaveLength(1)
+})

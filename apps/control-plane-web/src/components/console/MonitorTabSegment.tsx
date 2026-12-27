@@ -43,7 +43,7 @@ export default function MonitorTabSegment({
 }: MonitorTabSegmentProps) {
   const { t } = useTranslation()
   const data = useMonitorData(instanceId, activeSection)
-  const { instance, metrics, serverState } = data
+  const { instance, metrics, serverState, generation } = data
 
   const badges = useMemo<Partial<Record<MonitorSectionKey, { text: string; tone?: 'green' | 'amber' | 'neutral' }>>>(
     () => ({
@@ -95,7 +95,7 @@ export default function MonitorTabSegment({
         renderSection={(section) => {
           if (section === 'metrics') return <MetricsTabContent data={data} embedded />
           if (section === 'server') return <ServerStateSegment instanceId={instanceId} />
-          return <ProbeDiagnostics instanceId={instanceId} />
+          return <ProbeDiagnostics key={`${generation}:${instance?.status}`} instanceId={instanceId} />
         }}
       />
     </div>
