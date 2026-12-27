@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest'
 import {
   FREE_LAYOUT_MIME,
   appendUnplacedInstances,
+  freeLayoutFits,
+  layoutThroughTarget,
   autoFreeFolderName,
   createEmptyFreeFolder,
   deleteFreeFolder,
@@ -72,6 +74,28 @@ describe('自由布局规范化与空布局', () => {
     // 入参未被修改。
     expect(base.root).toEqual([inst(1), folder('f', 'F', [2, 9], [2])])
     expect([...instancesInFreeLayout(next)]).toEqual([1, 2, 9, 3, 4])
+  })
+
+  it('根据最新布局定位拖动目标，只补齐未编排目标之前的顺序', () => {
+    const base = layoutOf([inst(9), folder('f', 'F', [8])])
+    expect(layoutThroughTarget(base, [1, 8, 2], 8)).toEqual(base)
+    expect(layoutThroughTarget(base, [1, 2, 3, 4], 3).root).toEqual([...base.root, inst(1), inst(2), inst(3)])
+    expect(layoutThroughTarget(base, [1, 2, 3], 4)).toEqual(base)
+    const prepared = layoutThroughTarget(base, [1, 2, 3, 4], 3)
+    expect(moveInstanceRelative(prepared, 4, 3, 'before').root).toEqual([...base.root, inst(1), inst(2), inst(4), inst(3)])
+    expect(base.root).toHaveLength(2)
+  })
+
+  it('根节点、文件夹和实例引用各自达到上限仍可保存，再多一项才拒绝', () => {
+    const folders = Array.from({ length: 500 }, (_, i) => folder(`f${i}`, '分组', []))
+    const items = Array.from({ length: 5000 }, (_, i) => i + 1)
+    const roots = items.slice(0, 2000).map(inst)
+    expect(freeLayoutFits(layoutOf(roots))).toBe(true)
+    expect(freeLayoutFits(layoutOf([...roots, inst(2001)]))).toBe(false)
+    expect(freeLayoutFits(layoutOf(folders))).toBe(true)
+    expect(freeLayoutFits(layoutOf([...folders, folder('extra', '多余', [])]))).toBe(false)
+    expect(freeLayoutFits(layoutOf([folder('f', '分组', items)]))).toBe(true)
+    expect(freeLayoutFits(layoutOf([folder('f', '分组', items), inst(5001)]))).toBe(false)
   })
 })
 

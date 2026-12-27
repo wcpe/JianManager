@@ -219,6 +219,33 @@ export function appendUnplacedInstances(
   return next
 }
 
+/** 只在排序需要时补齐目标之前的未编排实例。已持久化的目标直接按最新布局定位。 */
+export function layoutThroughTarget(
+  layout: SidebarFreeLayout,
+  visibleIds: readonly number[],
+  targetId: number,
+): SidebarFreeLayout {
+  if (locateFreeInstance(layout, targetId)) return layout
+  const index = visibleIds.indexOf(targetId)
+  return index < 0 ? layout : appendUnplacedInstances(layout, visibleIds.slice(0, index + 1))
+}
+
+/** 与控制面 PUT 的容量一致，不截断任何已保存的节点。 */
+export function freeLayoutFits(layout: SidebarFreeLayout): boolean {
+  if (layout.root.length > 2000) return false
+  let folders = 0
+  let instances = 0
+  for (const node of layout.root) {
+    if (node.type === 'folder') {
+      folders++
+      instances += node.items.length
+    } else {
+      instances++
+    }
+  }
+  return folders <= 500 && instances <= 5000
+}
+
 /** 从布局中移除某实例（根节点、文件夹成员与文件夹置顶一并清理）。 */
 function removeInstanceInPlace(layout: SidebarFreeLayout, instanceId: number): void {
   layout.root = layout.root.filter(

@@ -5800,6 +5800,7 @@
     "freeRootDropHint": "Drop in blank space to move to the end",
     "freeLayoutLoadFailed": "Cannot edit until your layout loads",
     "freeLayoutSaveFailed": "Failed to save free layout",
+    "freeLayoutFull": "The sidebar layout is full. Move instances into a folder or reduce the number of folders, then try again.",
     "pinFolder": "Pin folder",
     "unpinFolder": "Unpin folder",
     "dissolveFolder": "Dissolve folder"

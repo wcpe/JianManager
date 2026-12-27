@@ -5836,6 +5836,7 @@
     "freeRootDropHint": "拖到空白处移到列表末尾",
     "freeLayoutLoadFailed": "个人布局加载失败，暂停编辑",
     "freeLayoutSaveFailed": "保存自由布局失败",
+    "freeLayoutFull": "侧栏布局已达上限，请将实例移入文件夹或减少文件夹数量后重试。",
     "pinFolder": "置顶文件夹",
     "unpinFolder": "取消置顶文件夹",
     "dissolveFolder": "解散文件夹"

@@ -127,6 +127,8 @@ import {
 import {
   FREE_LAYOUT_MIME,
   appendUnplacedInstances,
+  freeLayoutFits,
+  layoutThroughTarget,
   autoFreeFolderName,
   createEmptyFreeFolder,
   deleteFreeFolder,
@@ -482,6 +484,7 @@ export function SidebarResourcePanel({
     { mode: 'create' } | { mode: 'rename'; folderId: string; current: string } | null
   >(null)
   const [folderName, setFolderName] = useState('')
+  const [folderSubmitting, setFolderSubmitting] = useState(false)
   /** 分组名对话框（新建根/新建子组/重命名）。 */
   const [groupDialog, setGroupDialog] = useState<
     | { mode: 'create-root' }
@@ -878,20 +881,23 @@ export function SidebarResourcePanel({
     success?: { key: string; params?: Record<string, unknown> },
     afterSave?: () => void,
   ) => {
-    if (!layoutReady) return
+    if (!layoutReady) return false
+    const capacityError = new Error(t('sidebarResource.freeLayoutFull'))
     const edit: FreeLayoutEdit = (current) => {
-      const base = appendUnplacedInstances(current, visibleRowIds)
-      return appendUnplacedInstances(mutate(base), visibleRowIds)
+      const next = mutate(current)
+      if (!freeLayoutFits(next)) throw capacityError
+      return next
     }
     try {
       if (onSaveFreeLayout) await onSaveFreeLayout(edit)
-      else setDemoLayout(edit)
+      else setDemoLayout(edit(freeLayoutState))
     } catch (err) {
-      notify('error', apiErrorMessage(err, t('sidebarResource.freeLayoutSaveFailed')))
-      return
+      notify('error', err === capacityError ? capacityError.message : apiErrorMessage(err, t('sidebarResource.freeLayoutSaveFailed')))
+      return false
     }
     afterSave?.()
     if (success) notify('success', t(success.key, { ...success.params }))
+    return true
   }
 
   /**
@@ -913,7 +919,7 @@ export function SidebarResourcePanel({
     const name = autoFreeFolderName(nameOfInstance(sourceId), nameOfInstance(targetId))
     const folderId = newFreeFolderId()
     void applyFreeLayout(
-      (layout) => foldInstancesIntoFreeFolder(layout, sourceId, targetId, { id: folderId, name }),
+      (layout) => foldInstancesIntoFreeFolder(layoutThroughTarget(layout, visibleRowIds, targetId), sourceId, targetId, { id: folderId, name }),
       { key: 'sidebarResource.freeFolderCreatedFromDrop', params: { name } },
       () => {
         unpinFavoriteServer(sourceId)
@@ -933,20 +939,23 @@ export function SidebarResourcePanel({
     setFolderName(folder.name)
     setFolderDialog({ mode: 'rename', folderId: folder.id, current: folder.name })
   }
-  const submitFolderDialog = () => {
-    const trimmed = folderName.trim()
-    if (!trimmed || !folderDialog) return
-    if (folderDialog.mode === 'create') {
-      const id = newFreeFolderId()
-      void applyFreeLayout((layout) => createEmptyFreeFolder(layout, { id, name: trimmed }), {
-        key: 'sidebarResource.freeFolderCreated',
-      })
-    } else {
-      void applyFreeLayout((layout) => renameFreeFolder(layout, folderDialog.folderId, trimmed), {
-        key: 'sidebarResource.freeFolderRenamed',
-      })
+  const submitFolderDialog = async () => {
+    const name = folderName.trim()
+    if (!name || !folderDialog || folderSubmitting) return
+    setFolderSubmitting(true)
+    try {
+      const { mode } = folderDialog
+      const id = mode === 'create' ? newFreeFolderId() : folderDialog.folderId
+      const saved = await applyFreeLayout((layout) => {
+        if (mode === 'rename') return renameFreeFolder(layout, id, name)
+        // 优先保持新文件夹在可见列表末尾。容量紧张时只新增文件夹，未编排的行继续由视图展示。
+        const ordered = createEmptyFreeFolder(appendUnplacedInstances(layout, visibleRowIds), { id, name })
+        return freeLayoutFits(ordered) ? ordered : createEmptyFreeFolder(layout, { id, name })
+      }, { key: mode === 'create' ? 'sidebarResource.freeFolderCreated' : 'sidebarResource.freeFolderRenamed' })
+      if (saved) setFolderDialog(null)
+    } finally {
+      setFolderSubmitting(false)
     }
-    setFolderDialog(null)
   }
   const handleDeleteFreeFolder = (folder: SidebarFreeFolderNode) => {
     void applyFreeLayout((layout) => deleteFreeFolder(layout, folder.id), {
@@ -1120,7 +1129,7 @@ export function SidebarResourcePanel({
       if (line.folderId != null) return
       const position = folderDropPositionOf(event, fallback)
       void applyFreeLayout((layout) =>
-        moveFolderInRoot(layout, payload.folderId, { kind: 'instance', instanceId: targetId }, position),
+        moveFolderInRoot(layoutThroughTarget(layout, visibleRowIds, targetId), payload.folderId, { kind: 'instance', instanceId: targetId }, position),
       )
       return
     }
@@ -1132,7 +1141,7 @@ export function SidebarResourcePanel({
       return
     }
     void applyFreeLayout(
-      (layout) => moveInstanceRelative(layout, instanceId, targetId, position),
+      (layout) => moveInstanceRelative(layoutThroughTarget(layout, visibleRowIds, targetId), instanceId, targetId, position),
       undefined,
       () => releasePin(scope, instanceId),
     )
@@ -1195,7 +1204,11 @@ export function SidebarResourcePanel({
       event.preventDefault()
       const id = payload.instanceId
       clearFreeDragState()
-      void applyFreeLayout((layout) => moveInstanceToRoot(layout, id, null), undefined, () => releasePin(scope, id))
+      void applyFreeLayout(
+        (layout) => moveInstanceToRoot(appendUnplacedInstances(layout, visibleRowIds), id, null),
+        undefined,
+        () => releasePin(scope, id),
+      )
       return
     }
     if (!scope || !dt.types.includes(SERVER_DRAG_MIME)) return
@@ -1942,7 +1955,7 @@ export function SidebarResourcePanel({
       <Dialog
         open={folderDialog !== null}
         onOpenChange={(open) => {
-          if (!open) setFolderDialog(null)
+          if (!open && !folderSubmitting) setFolderDialog(null)
         }}
       >
         <DialogContent className={`${scrollableDialogContentClass} sm:max-w-md`}>
@@ -1960,23 +1973,24 @@ export function SidebarResourcePanel({
               autoFocus
               data-testid="sidebar-free-folder-name-input"
               value={folderName}
+              disabled={folderSubmitting}
               onChange={(event) => setFolderName(event.target.value)}
               placeholder={t('sidebarResource.folderNamePlaceholder')}
               maxLength={128}
               onKeyDown={(event) => {
-                if (event.key === 'Enter') submitFolderDialog()
+                if (event.key === 'Enter' && !event.nativeEvent.isComposing) void submitFolderDialog()
               }}
             />
           </ScrollableDialogBody>
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setFolderDialog(null)}>
+            <Button type="button" variant="outline" disabled={folderSubmitting} onClick={() => setFolderDialog(null)}>
               {t('common.cancel')}
             </Button>
             <Button
               type="button"
               data-testid="sidebar-free-folder-name-submit"
               onClick={submitFolderDialog}
-              disabled={!layoutReady || !folderName.trim()}
+              disabled={folderSubmitting || !layoutReady || !folderName.trim()}
             >
               {t('common.confirm')}
             </Button>

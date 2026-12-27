@@ -443,7 +443,7 @@ export type SidebarFlatLine =
  * 布局中未加载 / 被筛选隐藏的条目保留在布局里但不输出行。
  *
  * 当前窗口内可见（`rows` 已剔除全局置顶与状态筛选掉的行）但尚未纳入布局的实例，
- * 动态追加到根列表末尾参与展示；编辑保存时由面板用 `appendUnplacedInstances` 纳入布局。
+ * 动态追加到根列表末尾参与展示。只改名称、置顶等属性时不把整个窗口写回布局。
  */
 export function buildFreeLayoutLines(args: {
   rows: PanelRow[]

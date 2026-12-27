@@ -1361,6 +1361,69 @@ describe('SidebarResourcePanel 自由模式', () => {
     ])
   })
 
+  it('没有空间时不发送超限布局，显示原因且保留待创建的名称', async () => {
+    const user = userEvent.setup()
+    const root = Array.from({ length: 2000 }, (_, i) => ({ type: 'instance' as const, instanceId: 10000 + i }))
+    const { onSaveFreeLayout, actions } = renderFreePanel({ layout: { version: 1, root } })
+    await user.click(screen.getByTestId('sidebar-resource-new-folder'))
+    await user.type(await screen.findByTestId('sidebar-free-folder-name-input'), '待创建')
+    await user.click(screen.getByTestId('sidebar-free-folder-name-submit'))
+    await waitFor(() => expect(actions.notify).toHaveBeenCalledWith('error', expect.stringContaining('上限')))
+    expect(onSaveFreeLayout).not.toHaveBeenCalled()
+    expect(screen.getByTestId('sidebar-free-folder-name-input')).toHaveValue('待创建')
+  })
+
+  it('根列表已有 2000 项时改名，保留窗口外节点且不写入当前窗口未编排的实例', async () => {
+    const user = userEvent.setup()
+    const hidden = Array.from({ length: 1999 }, (_, i) => ({ type: 'instance' as const, instanceId: 10000 + i }))
+    const folder = { type: 'folder' as const, id: 'capacity', name: '常用', items: [12], pinned: [12] }
+    const { onSaveFreeLayout } = renderFreePanel({
+      layout: { version: 1, root: [folder, ...hidden] },
+      instances: Array.from({ length: 100 }, (_, i) => makeInstance(i + 50, `server-${i}`)),
+    })
+    await user.click(await screen.findByTestId('sidebar-free-folder-more-capacity'))
+    await waitForMenu()
+    await user.click(screen.getByTestId('sidebar-free-folder-menu-rename'))
+    const input = await screen.findByTestId('sidebar-free-folder-name-input')
+    await user.clear(input)
+    await user.type(input, '常用实例')
+    await user.click(screen.getByTestId('sidebar-free-folder-name-submit'))
+    await waitFor(() => expect(onSaveFreeLayout).toHaveBeenCalledTimes(1))
+    const next = onSaveFreeLayout.mock.calls[0]![0]
+    expect(next.root).toHaveLength(2000)
+    expect(next.root[0]).toEqual({ ...folder, name: '常用实例' })
+    expect(next.root.slice(1)).toEqual(hidden)
+    expect(screen.getAllByTestId('sidebar-resource-row').length).toBeGreaterThan(0)
+  })
+
+  it('仅剩一个根位置时仍可创建文件夹，额外的可见实例不挤占最后的位置', async () => {
+    const user = userEvent.setup()
+    const hidden = Array.from({ length: 1999 }, (_, i) => ({ type: 'instance' as const, instanceId: 10000 + i }))
+    const { onSaveFreeLayout } = renderFreePanel({ layout: { version: 1, root: hidden } })
+    await user.click(screen.getByTestId('sidebar-resource-new-folder'))
+    await user.type(await screen.findByTestId('sidebar-free-folder-name-input'), '最后一组')
+    await user.click(screen.getByTestId('sidebar-free-folder-name-submit'))
+    await waitFor(() => expect(onSaveFreeLayout).toHaveBeenCalledTimes(1))
+    const { root } = onSaveFreeLayout.mock.calls[0]![0]
+    expect(root).toHaveLength(2000)
+    expect(root.slice(0, -1)).toEqual(hidden)
+    expect(root.at(-1)).toMatchObject({ type: 'folder', name: '最后一组' })
+  })
+
+  it('文件夹写入失败保留输入，用户可在原对话框中重试', async () => {
+    const user = userEvent.setup()
+    const { onSaveFreeLayout } = renderFreePanel({})
+    onSaveFreeLayout.mockRejectedValueOnce(new Error('save failed'))
+    await user.click(screen.getByTestId('sidebar-resource-new-folder'))
+    await user.type(await screen.findByTestId('sidebar-free-folder-name-input'), '原输入')
+    await user.click(screen.getByTestId('sidebar-free-folder-name-submit'))
+    await waitFor(() => expect(onSaveFreeLayout).toHaveBeenCalledTimes(1))
+    expect(screen.getByTestId('sidebar-free-folder-name-input')).toHaveValue('原输入')
+    await user.click(screen.getByTestId('sidebar-free-folder-name-submit'))
+    await waitFor(() => expect(onSaveFreeLayout).toHaveBeenCalledTimes(2))
+    expect(await screen.findByText('原输入')).toBeVisible()
+  })
+
   it('新建/重命名/解散文件夹：通过对话框与菜单操作并保存完整布局', async () => {
     const user = userEvent.setup()
     const { onSaveFreeLayout } = renderFreePanel({
