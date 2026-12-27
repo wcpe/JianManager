@@ -91,6 +91,7 @@ async function fetchHistoryCursorPage(params: {
       const o = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
       return {
         id: typeof o.id === 'number' ? o.id : -(index + 1),
+        eventId: typeof o.event_id === 'string' ? o.event_id : undefined,
         source: 'instance',
         level: typeof o.level === 'string' ? o.level.toLowerCase() : 'info',
         instanceId: params.instanceId,
@@ -393,8 +394,14 @@ export function useConsoleHistory({ instanceId, anchorTime }: UseConsoleHistoryO
       cursorToRef.current = nextCursor ? to : undefined
       // 后端按 time DESC 返回（最新在前）；本地统一按时间正序存放，与输出区渲染顺序一致。
       const older = [...page.items].reverse()
-      const existingKeys = new Set(base.rows.map((row) => `${row.time}|${row.message}`))
-      const fresh = older.filter((row) => !existingKeys.has(`${row.time}|${row.message}`))
+      // 时间和文案都可能相同。只按稳定事件标识去重，旧响应没有标识时保留原始行。
+      const known = new Set(base.rows.map((row) => row.eventId))
+      const fresh = older.filter(({ eventId }) => {
+        if (!eventId) return true
+        if (known.has(eventId)) return false
+        known.add(eventId)
+        return true
+      })
       const rows = fresh.length > 0 ? [...fresh, ...base.rows] : base.rows
       let retryRequired = page.retryRequired
       let timeTo = timeToRef.current
@@ -450,11 +457,17 @@ export function useConsoleHistory({ instanceId, anchorTime }: UseConsoleHistoryO
         const oldest = dataRef.current.key === key ? dataRef.current.rows[0] : undefined
         return oldest !== undefined && Date.parse(oldest.time) <= target
       }
+      const visited = new Set<string>()
       for (let page = 0; page < HISTORY_JUMP_MAX_PAGES; page++) {
         if (covered()) return 'reached'
+        if (cursorRef.current) visited.add(cursorRef.current)
         const result = await fetchPage()
         if (!result.ok) return 'failed'
-        if (result.exhausted || result.added === 0) return covered() ? 'reached' : 'exhausted'
+        if (covered()) return 'reached'
+        if (result.exhausted) return 'exhausted'
+        // 即使整页都重叠，游标仍可能推进。停滞或循环时保留重试机会。
+        const next = cursorRef.current
+        if (next ? visited.has(next) : result.added === 0) return 'failed'
       }
       return covered() ? 'reached' : 'capped'
     },

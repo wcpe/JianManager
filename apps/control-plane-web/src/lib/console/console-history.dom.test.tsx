@@ -341,3 +341,40 @@ describe('控制台游标回溯', () => {
     expect(result.current.lines.map((line) => line.raw)).toEqual(['new-instance'])
   })
 })
+
+describe('日志跨页事件与游标', () => {
+  const at = '2026-08-27T00:00:03Z'
+  const earlier = '2026-08-27T00:00:01Z'
+  const page = (id: string | undefined, cursor: string | null, time = at) => ({
+    data: {
+      items: [{ event_id: id, event_time_utc: time, message: '同一行', level: 'INFO', stream: 'stdout' }],
+      next_cursor: cursor,
+      exhausted: !cursor,
+    },
+  })
+  it.each([
+    ['不同事件', 'evt-3', 'evt-2', 3],
+    ['游标推进但事件重复', 'evt-3', 'evt-3', 2],
+    ['旧响应没有事件编号', undefined, undefined, 3],
+  ] as const)('%s 时保留独立记录并找到第三页', async (_, first, second, count) => {
+    mockedGet.mockResolvedValueOnce(page(first, 'c2') as never)
+      .mockResolvedValueOnce(page(second, 'c1') as never)
+      .mockResolvedValueOnce(page('evt-1', null, earlier) as never)
+    const { result } = renderHook(() => useConsoleHistory({ instanceId: 7, anchorTime: '2026-08-27T00:00:04Z' }))
+    await waitFor(() => expect(result.current.rowCount).toBe(1))
+    await act(async () => { expect(await result.current.loadUntil(earlier)).toBe('reached') })
+    expect(pageParams(2).cursor).toBe('c1')
+    expect(result.current.rowCount).toBe(count)
+    expect(result.current.exhausted).toBe(true)
+  })
+
+  it('返回相同游标时停止跳转，不能误报为最早一页', async () => {
+    mockedGet.mockResolvedValueOnce(page('a', 'same') as never)
+      .mockResolvedValueOnce(page('a', 'same') as never)
+    const { result } = renderHook(() => useConsoleHistory({ instanceId: 7, anchorTime: at }))
+    await waitFor(() => expect(result.current.rowCount).toBe(1))
+    await act(async () => { expect(await result.current.loadUntil(earlier)).toBe('failed') })
+    expect(mockedGet).toHaveBeenCalledTimes(2)
+    expect(result.current.exhausted).toBe(false)
+  })
+})
