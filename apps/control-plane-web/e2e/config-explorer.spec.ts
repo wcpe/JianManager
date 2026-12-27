@@ -1,11 +1,5 @@
-import { test, expect, type Page } from '@playwright/test'
+import { test, expect } from '@playwright/test'
 import { login } from './helpers'
-
-async function expectInputValue(page: Page, value: string): Promise<void> {
-  await expect
-    .poll(async () => page.locator('input').evaluateAll((inputs, expected) => inputs.some((input) => (input as HTMLInputElement).value === expected), value))
-    .toBe(true)
-}
 
 /** 配置文件管理引擎在真实浏览器 + MSW mock 模式下的关键链路。 */
 test.describe('配置文件管理引擎（mock 模式）', () => {
@@ -68,38 +62,37 @@ test.describe('配置文件管理引擎（mock 模式）', () => {
     await expect(page.getByRole('heading', { name: 'survival-1', exact: true })).toBeVisible()
     await expect(page.locator('[data-page="instance-console"]')).toBeVisible()
 
-    // 实例分区为 role=tab（tablist「实例页签」）
-    await page.getByRole('tab', { name: '文件配置', exact: true }).click()
-    await expect(page.getByRole('button', { name: /已发现配置/ })).toBeVisible()
-    await expect(page.getByText('server.properties').first()).toBeVisible()
+    // 「文件配置」是文件浏览器；独立「配置」页签会自动打开 server.properties。
+    const read = page.waitForResponse((response) => {
+      const url = new URL(response.url())
+      return url.pathname.endsWith('/instances/1/configs/read') && url.searchParams.get('path') === 'server.properties'
+    })
+    await page.getByRole('tablist', { name: '实例页签' }).getByRole('tab', { name: '配置', exact: true }).click()
+    await expect(page).toHaveURL(/tab=config(?:&|$)/)
+    const segment = page.getByTestId('config-segment')
+    await expect(segment.getByRole('button', { name: 'server.properties', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    const response = await read
+    expect(response.ok()).toBe(true)
+    expect((await response.json()).validation.valid).toBe(true)
+    await expect(segment.getByRole('status').filter({ hasText: '已保存' })).toBeVisible()
+    await segment.getByRole('button', { name: '原文', exact: true }).click()
+    await expect(segment.locator('.cm-content')).toContainText('motd=A Mock Minecraft Server')
+    await segment.getByRole('button', { name: '表单', exact: true }).click()
+    await expect(segment.getByTestId('config-field-row-motd').locator('input')).toHaveValue('A Mock Minecraft Server')
+    await expect(segment.getByTestId('config-field-row-max-players').locator('input')).toHaveValue('20')
+    await segment.getByRole('button', { name: '校验', exact: true }).click()
+    await expect(segment.getByText('跨实例一致性校验通过')).toBeVisible()
 
-    const serverPropertiesRow = page.locator('[title="server.properties"]').filter({ hasText: 'server.properties' }).first()
-    await serverPropertiesRow.getByRole('button').first().click()
-
-    await expect(page.getByRole('button', { name: '表单', exact: true })).toBeEnabled()
-    await page.getByRole('button', { name: '表单', exact: true }).click()
-    await expectInputValue(page, 'A Mock Minecraft Server')
-    await expectInputValue(page, '20')
-    // 用 testid 定位编辑器自己的校验徽标。
-    //
-    // 不能写成 getByText('valid')：页面上资源列表等处也有相同文案，实测会命中 5 个
-    // 元素 ⇒ Playwright 严格模式报错。这不是超时问题，仅增 timeout 也治不好；
-    // 原写法能过是运气（列表恰好未渲染出那些单元格）。
-    await expect(page.getByTestId('config-validation-badge')).toHaveText('valid')
-
-    await page.getByRole('button', { name: '校验', exact: true }).click()
-    await expect(page.getByText('跨实例一致性校验通过')).toBeVisible()
-
-    await page.getByRole('button', { name: '历史版本', exact: true }).click()
-    await expect(page.getByText('改 motd 与玩家上限')).toBeVisible()
-    await expect(page.getByText('初始化配置')).toBeVisible()
-
-    const version1 = page.locator('li').filter({ hasText: '#1' })
-    const version2 = page.locator('li').filter({ hasText: '#2' })
+    await segment.getByRole('button', { name: '历史版本', exact: true }).click()
+    const history = page.getByRole('dialog', { name: '历史版本' })
+    await expect(history.getByText('改 motd 与玩家上限')).toBeVisible()
+    await expect(history.getByText('初始化配置')).toBeVisible()
+    const version1 = history.locator('li').filter({ hasText: '#1' })
+    const version2 = history.locator('li').filter({ hasText: '#2' })
     await version1.getByRole('button', { name: '从', exact: true }).click()
     await version2.getByRole('button', { name: '到', exact: true }).click()
-    await expect(page.getByText('差异 #1 → #2')).toBeVisible()
-    await expect(page.getByText(/A Mock Minecraft Server/)).toBeVisible()
+    await expect(history.getByText('差异 #1 → #2')).toBeVisible()
+    await expect(history.getByText(/A Mock Minecraft Server/)).toBeVisible()
 
     await version1.getByRole('button', { name: '回滚', exact: true }).click()
     await expect(page.getByText('回滚配置版本')).toBeVisible()
