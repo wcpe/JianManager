@@ -55,7 +55,7 @@ export interface LaunchParamsPanelProps {
   onSave: (command: string) => Promise<boolean>
 }
 
-/** 
+/**
  * 启动参数面板。
  *
  * 视觉改版（设置页重构）：顶部「最终启动命令」预览 + 结构化字段 + 底部统一保存栏。

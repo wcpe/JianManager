@@ -126,7 +126,7 @@ export interface WorkspaceSidebarProps {
   onToggleSidebar: () => void
   /** 底部主题切换注入面（透传给受控的 {@link ThemeSwitcher}）。 */
   themeSwitcher: Pick<ThemeSwitcherProps, 'colorTheme' | 'theme' | 'onColorThemeChange' | 'onThemeChange'>
-  /** 
+  /**
    * 展开态侧栏宽度（px，受控）。
    * 缺省用 {@link SIDEBAR_WIDTH_DEFAULT}；折叠态宽度仍由 CSS 变量
    * `--sidebar-collapsed-width` 与 `data-state='collapsed'` 控制，与本值无关。
@@ -155,7 +155,7 @@ interface SidebarDragSession {
   cleanup: () => void
 }
 
-/** 
+/**
  * 把宽度实时写到外壳/侧栏的 CSS 变量与把手的 aria-valuenow。
  * 拖动过程中不触发 React 重渲染（store 只在 pointerup 提交一次）：
  * - 外壳变量驱动顶栏品牌列宽度；
@@ -198,7 +198,7 @@ export function WorkspaceSidebar({
     onWidthChangeRef.current = onSidebarWidthChange
   }, [onSidebarWidthChange])
 
-  /** 
+  /**
    * 结束当前拖动：移除 window 监听与临时样式；commit 为真时提交当前宽度，
    * 为假（pointercancel / 新拖动抢占）时把 DOM 宽度恢复为拖动起点。
    */
@@ -412,7 +412,7 @@ export function WorkspaceSidebar({
           )}
         </div>
       </div>
-      {/* 
+      {/*
         右侧边缘拖动把手：绝对定位贴在侧栏右缘，不影响 aside 内 flex 列布局。
         `role="separator"` 是可聚焦、可键盘调节的语义；折叠态不渲染（窄轨无宽度可调）。
       */}

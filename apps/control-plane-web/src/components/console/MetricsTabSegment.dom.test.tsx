@@ -62,6 +62,15 @@ describe('MetricsTabSegment（探针有无两套样式）', () => {
     expect(screen.queryByTestId('direct-probe-summary')).toBeNull()
   })
 
+  it('停机后即使实时探针已断开，仍可查看历史曲线和区间', async () => {
+    injectMetrics(false)
+    renderWithProviders(<MetricsTabSegment instanceId={21} />)
+    expect(await screen.findByText('TPS 警戒 18')).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: '24h' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.queryByTestId('metrics-fallback')).toBeNull()
+    expect(document.querySelector('[data-metric-sources]')).toBeNull()
+  })
+
   it('探针不可用 → 切到轻量视图（降级说明 + 直探摘要），不再渲染 ProcessPanel，不落 -1 伪值', async () => {
     injectMetrics(false)
     renderWithProviders(<MetricsTabSegment instanceId={1} />)

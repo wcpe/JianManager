@@ -116,7 +116,7 @@ export function SettingsStatusChip({
   )
 }
 
-/** 
+/**
  * 实例设置工作台外壳：左侧分区导航 + 右侧单一分区。
  *
  * 原先设置页把 7 个 Panel 纵向堆叠，每个 Panel 再带一层同名标题与重复说明，滚动很长且

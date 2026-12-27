@@ -34,7 +34,7 @@ describe('useConsoleStore.toggleSidebar', () => {
   })
 })
 
-/** 
+/**
  * 侧栏宽度持久化（可拖拽调宽）。
  * 状态真源在 store：拖动结束/键盘调整提交后写 localStorage，刷新挂载时读回并 clamp。
  */

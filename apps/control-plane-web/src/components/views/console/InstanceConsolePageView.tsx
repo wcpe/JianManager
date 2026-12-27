@@ -68,7 +68,9 @@ import { MetricSourceChips } from '@/components/views/instances/MetricSourceChip
 import { copyToClipboard } from '@/lib/shared/clipboard'
 import type { LogEntry } from '@/lib/console/console-log-types'
 import { instanceStatusGlowClass } from '@/lib/instances/instance-glow'
-import { instanceLifecyclePresentation } from '@/lib/instances/instance-lifecycle-status'
+import { isInstanceProcessStopped } from '@/lib/metrics/metrics-source'
+import { instanceLifecycleControls, instanceLifecyclePresentation } from '@/lib/instances/instance-lifecycle-status'
+import { InstanceLifecyclePanel } from './InstanceLifecyclePanel'
 import { TAB_CARD_TYPE } from '@/lib/instances/instance-console-tabs'
 import type { TabKey } from '@/lib/instances/instance-console-tabs'
 import type { InstanceMetricsData } from '@/lib/instances/instance-metrics'
@@ -263,14 +265,8 @@ export function InstanceConsolePageView({
   }
   /* eslint-enable react-hooks/refs */
 
-  const pending = Boolean(instance.lifecycle?.pendingReason || instance.lifecycle?.inFlight
-    || instance.lifecycle?.workerOffline || (instance.lifecycle && node?.offline))
-  const canStart = !pending && (instance.status === 'STOPPED' || instance.status === 'CRASHED')
-  // STOPPING 不纳入 canControl：状态表只允许 STOPPING→STOPPED/CRASHED，
-  // 此时点重启/停止会被后端判 INVALID_TRANSITION 并报错。停止中只能等待（或强杀）。
-  const canControl = instance.status === 'RUNNING' || instance.status === 'STARTING'
-  // 强杀对 STOPPING 仍然可用：它走的是“直接终止进程”而非状态转移。
-  const canKill = canControl || instance.status === 'STOPPING'
+  const { pending, start: canStart, restart: canRestart, stop: canStop, kill: canKill } =
+    instanceLifecycleControls(instance, node?.offline)
   const isDamaged = instance.status === 'DAMAGED'
   // 失败原因横幅：只看 statusReason 非空、不看 status——Worker 心跳会把 CRASHED
   // 冲回 STOPPED，若以状态为前置条件横幅会随之消失；再次启动时 CP transition 清空 reason，
@@ -280,7 +276,11 @@ export function InstanceConsolePageView({
   const showLifecycleBanner = !provisioning && !rebuilding && lifecycle.transitioning
   const lifecycleLabel = t(lifecycle.labelKey, { defaultValue: lifecycle.labelFallback })
   const lifecycleDetail = lifecycle.detailKey ? t(lifecycle.detailKey, { defaultValue: lifecycle.detail }) : lifecycle.detail
-  const startFailReason = provisioning || rebuilding || showLifecycleBanner ? undefined : instance.statusReason?.trim()
+  const startFailReason = provisioning || rebuilding || showLifecycleBanner || instance.lifecycle?.circuitReason === instance.statusReason
+    ? undefined : lifecycle.detail.trim()
+  const failureLabel = startFailReason && /^(?:停止|重启|强制停止|操作)失败/.test(startFailReason)
+    ? t('instances.lifecycle.lastOperationFailed') : t('serverConsole.lastStartFailed')
+  const stopped = isInstanceProcessStopped(instance.status)
   const richMetricsAvailable = metrics?.probeAvailable ?? false
   // 探针缺失芯片只在 MC 世界语义实例出现——非 MC 实例本不该有 ServerProbe，提示只会误导。
   const showProbeChip = mcSemantics && !richMetricsAvailable
@@ -396,7 +396,7 @@ export function InstanceConsolePageView({
                           <span className="hidden sm:inline">{t('serverConsole.rebuild')}</span>
                         </Button>
                       )}
-                      {(canControl || canKill || isDamaged || canStart) && (
+                      {(canKill || isDamaged || canStart) && (
                         <DropdownMenu>
                           <DropdownMenuTrigger asChild>
                             <Button
@@ -424,13 +424,13 @@ export function InstanceConsolePageView({
                                 {t('serverConsole.rebuild')}
                               </DropdownMenuItem>
                             )}
-                            {canControl && (
+                            {canRestart && (
                               <DropdownMenuItem disabled={!canOperate} onClick={actions.restart} data-testid="instance-operate-restart">
                                 <RotateCw className="size-3.5" />
                                 {t('serverConsole.restart')}
                               </DropdownMenuItem>
                             )}
-                            {canControl && (
+                            {canStop && (
                               <DropdownMenuItem disabled={!canOperate} onClick={actions.stop} data-testid="instance-operate-stop">
                                 <Square className="size-3.5" />
                                 {t('serverConsole.stop')}
@@ -460,18 +460,22 @@ export function InstanceConsolePageView({
                     <span className="max-w-[7rem] truncate">{node?.name ?? t('console.unknownNode', { id: instance.nodeId })}</span>
                     <span aria-hidden>·</span>
                     <span className="font-mono">:{instance.serverPort || '—'}</span>
-                    <span aria-hidden className="hidden md:inline">·</span>
-                    <span className="hidden whitespace-nowrap md:inline" title={t('serverConsole.uptime')}>{formatUptime(metrics?.uptimeSeconds)}</span>
-                    {/* 数据来源与节点元信息同处一行，靠左对齐；右侧只留给告警与实例操作。 */}
-                    <MetricSourceChips
-                      metrics={metrics ?? {}}
-                      compact
-                      className="ml-0.5 shrink-0 border-transparent bg-muted/50 px-1.5 py-0 text-[10px]"
-                    />
-                    {showProbeChip && <ProbeMissingChip />}
+                    {!stopped && (
+                      <>
+                        <span aria-hidden className="hidden md:inline">·</span>
+                        <span className="hidden whitespace-nowrap md:inline" title={t('serverConsole.uptime')}>{formatUptime(metrics?.uptimeSeconds)}</span>
+                        {/* 数据来源与节点元信息同处一行，靠左对齐；右侧只留给告警与实例操作。 */}
+                        <MetricSourceChips
+                          metrics={metrics ?? {}}
+                          compact
+                          className="ml-0.5 shrink-0 border-transparent bg-muted/50 px-1.5 py-0 text-[10px]"
+                        />
+                        {showProbeChip && <ProbeMissingChip />}
+                      </>
+                    )}
                   </div>
                 </div>
-                <div
+                {!stopped && <div
                   data-testid="instance-metric-strip"
                   title={t('serverConsole.metricRightClickHint', '右键设置样式')}
                   className="order-2 grid w-full min-w-0 grid-cols-2 items-stretch gap-1.5 sm:grid-cols-3 lg:grid-cols-4 xl:flex-1 xl:grid-cols-[repeat(auto-fit,minmax(84px,1fr))]"
@@ -551,7 +555,7 @@ export function InstanceConsolePageView({
                       testId="instance-metric-card-network"
                     />
                   )}
-                </div>
+                </div>}
                 {alertCount > 0 && (
                   <div className="order-2 flex shrink-0 items-center xl:order-3">
                     <span className="shrink-0 whitespace-nowrap text-[11px] text-status-danger">

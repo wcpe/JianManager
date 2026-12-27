@@ -6,7 +6,7 @@ import type { InstanceInfo } from '@/lib/instances/instance-types'
 import { readInstanceSettingsSection, type InstanceSettingsSectionKey } from '@/lib/instances/instance-settings-sections'
 import { InstanceSettingsWorkspace } from './InstanceSettingsWorkspace'
 
-/** 
+/**
  * 设置工作台外壳：左侧分区导航一次只显示一个分区，避免旧实现 7 个 Panel 纵向堆叠、
  * 主标题在各层重复出现。测试聚焦导航/分区/URL 契约，不重复覆盖各子面板的内部逻辑。
  */

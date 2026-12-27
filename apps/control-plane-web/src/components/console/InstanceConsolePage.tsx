@@ -55,8 +55,9 @@ import {
   readMonitorSection,
   type MonitorSectionKey,
 } from '@/lib/instances/instance-monitor-sections'
+import { instanceLifecycleControls } from '@/lib/instances/instance-lifecycle-status'
 import { useInstanceCapabilities, hasCapability } from '@/lib/instances/capabilities'
-import { canRequestObservedRegions } from '@/lib/metrics/metrics-source'
+import { canRequestObservedRegions, isInstanceProcessStopped } from '@/lib/metrics/metrics-source'
 import InstanceActivityFeed from './InstanceActivityFeed'
 import InstanceBackupSegment from './InstanceBackupSegment'
 import InstancePlayersSegment from './InstancePlayersSegment'
@@ -234,9 +235,11 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
   const { data: nodes = [] } = useNodes({ refetchInterval: 30_000 })
   // 监控页签可见时由面板独占轮询；页头仅订阅同一查询，离开后恢复普通指标。
   const monitoring = activeTab === 'monitor'
-  const { data: metrics } = useInstanceMetrics(
-    instanceId, true, monitoring && canRequestObservedRegions(profile, instance?.status),
+  const live = !!instance && !isInstanceProcessStopped(instance.status)
+  const { data: lastMetrics } = useInstanceMetrics(
+    instanceId, live, monitoring && canRequestObservedRegions(profile, instance?.status),
   )
+  const metrics = live ? lastMetrics : undefined
   // 概览最近日志快照：复用 VL 联邦查询；只在概览可见时刷新，不建立尾随通道。
   // 原因：CP `logs` 表正在废弃（正文与业务数据混库、关键词检索全表扫），
   // 而实例日志的权威副本本就在 Worker 的 VL 里。
@@ -305,6 +308,7 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
     targetId: instance?.uuid ?? '',
     range: '1h',
     metrics: ['inst_tps', 'inst_mspt', 'inst_players_online', 'inst_cpu_pct', 'inst_heap_used', 'inst_heap_max'],
+    // 概览的历史曲线停机后仍可回看，实时读数由进程状态单独控制。
     enabled: !!instance?.uuid,
   })
   const headerNodeSeries = useMetricSeries({
@@ -312,7 +316,7 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
     targetId: node?.uuid ?? '',
     range: '1h',
     metrics: ['node_net_rx_rate', 'node_net_tx_rate'],
-    enabled: !!node?.uuid,
+    enabled: live && !!node?.uuid,
   })
   const metricSeries = useMemo(() => {
     const pick = (response: typeof headerInstanceSeries.data, key: string, world = '') =>
@@ -769,6 +773,11 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
             onConfirm={() => {
               const action = lifecycleConfirm
               setLifecycleConfirm(null)
+              if (!action) return
+              if (!canOperate || !instanceLifecycleControls(instance, node?.status === 0)[action] || (action === 'start' && provisioning)) {
+                toast.error(t(!canOperate ? 'permissions.operateDenied' : `sidebarResource.${action}Unavailable`))
+                return
+              }
               if (action === 'start') start.mutate(instance.id)
               else if (action === 'stop') stop.mutate(instance.id)
               else if (action === 'restart') restart.mutate(instance.id)

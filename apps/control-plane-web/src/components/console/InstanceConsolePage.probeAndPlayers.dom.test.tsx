@@ -48,14 +48,16 @@ describe('概览探针横幅按 mcSemantics 门控', () => {
       sourceMask: 0,
     })))
     overviewOf(3)
-    expect(await screen.findByText(probeText)).toBeInTheDocument()
+    // 图表空态也会使用该文案，只核对常驻提示，并确认已停止的进程没有实时读数。
+    expect(await screen.findByRole('note')).toHaveTextContent(probeText)
+    expect(screen.queryByTestId('instance-metric-strip')).toBeNull()
   })
 
   it('proxy（无世界语义）→ 不显示 MC 专属探针横幅', async () => {
     overviewOf(2)
     // 概览面板已渲染（动态与告警标题出现）后再断言横幅缺席。
     expect(await screen.findByText('动态与告警')).toBeInTheDocument()
-    expect(screen.queryByText(probeText)).toBeNull()
+    expect(screen.queryByRole('note')).toBeNull()
   })
 })
 

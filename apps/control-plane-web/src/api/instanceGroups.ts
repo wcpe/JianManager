@@ -91,7 +91,7 @@ export interface InstanceGroupMergeResult {
   movedChildren: number
 }
 
-/** 
+/**
  * 把源分组整体合并进目标分组（源直接成员并入、子组改挂、源组删除）。
  * 源与目标都不能位于对方子树内（前端先防环，后端再校验）。
  */

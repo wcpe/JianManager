@@ -87,7 +87,8 @@ describe('InstanceConsolePage', () => {
     renderWithProviders(<InstanceConsolePage instanceId={1} />)
     expect(await screen.findAllByText('overview startup ready')).toHaveLength(1)
     expect(screen.getByText('动态与告警')).toBeInTheDocument()
-    expect(screen.getByText('运行状态正常')).toBeInTheDocument()
+    // 联邦日志和实时指标独立返回，日志到达时探针状态可能仍在加载。
+    expect(await screen.findByText('运行状态正常')).toBeInTheDocument()
     expect(await screen.findByTestId('crash-diagnostics')).toBeInTheDocument()
   })
 

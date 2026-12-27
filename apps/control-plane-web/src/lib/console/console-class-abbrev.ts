@@ -1,6 +1,6 @@
 import { ansiPlainText } from './console-ansi'
 
-/** 
+/**
  * 日志正文中的长 Java 类名智能缩写。
  *
  * 只改**显示文本**：原始 `raw` 与复制/导出仍保留完整日志，避免影响排障与日志检索。
@@ -99,7 +99,7 @@ function shortenSimpleName(simple: string): string {
   return `${head}…${tail}`
 }
 
-/** 
+/**
  * 判断一个完整类名并返回缩写后的简单类名；不满足条件返回 null（调用方保持原样）。
  *
  * 保守规则：必须是合法 FQCN 且长度达到阈值；末段须以大写字母开头（Java 类约定），
@@ -118,7 +118,7 @@ export function shortenFqcn(inner: string): string | null {
   return short
 }
 
-/** 
+/**
  * 扫描正文并缩写所有长 FQCN 方括号标签，同时保持 ANSI 转义序列与样式状态。
  *
  * 返回 null 表示没有可缩写项，调用方无需保存 displayBody/abbreviations。

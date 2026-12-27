@@ -14,6 +14,22 @@ export interface InstanceLifecyclePresentation {
   transitioning: boolean
 }
 
+/** 状态栏、侧栏菜单和二次确认共用同一份进程状态，避免等待复核时重复启动。 */
+export function instanceLifecycleControls(instance: LifecycleInstanceLike | undefined, offline = false) {
+  const status = instance?.status
+  const lifecycle = instance?.lifecycle
+  const pending = Boolean(lifecycle?.pendingReason || lifecycle?.inFlight || lifecycle?.workerOffline || (lifecycle && offline))
+  const stop = status === 'RUNNING' || status === 'STARTING'
+  return {
+    pending,
+    start: !pending && (status === 'STOPPED' || status === 'CRASHED'),
+    restart: !pending && stop,
+    stop,
+    // 停止中不能再发停止或重启，仍可强制终止进程。
+    kill: stop || status === 'STOPPING',
+  }
+}
+
 /** 只有 CP 明确标记的待确认前缀才有此语义，不能用任意“超时/失败/待确认”子串推断。 */
 const AWAITING_CONFIRMATION_PREFIX = /^操作结果待确认(?:[：:,，]|\s|$)/
 const OPERATION_FAILURE_PREFIX = /^操作失败，状态待心跳收敛:/

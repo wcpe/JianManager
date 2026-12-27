@@ -8,7 +8,7 @@ import { NativeSelect } from '@jianmanager/ui/components/native-select'
 import { cn } from '@jianmanager/ui'
 import type { ProbeUpdateCardData } from '@/components/views/instances/MetricsSegment'
 
-/** 
+/**
  * 探针设置分区的展示层（无取数）：与监控页共用同一份状态语义，但改为设置工作台卡片排版。
  * 数据与回调全部由应用侧 `ProbeSettingsSegment` 注入，避免设置页再次出现一层同名 Panel 标题。
  */

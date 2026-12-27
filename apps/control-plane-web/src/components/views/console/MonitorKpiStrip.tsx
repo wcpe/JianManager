@@ -2,6 +2,7 @@ import { useTranslation } from 'react-i18next'
 
 import { Card } from '@jianmanager/ui/components/card'
 import { cn } from '@jianmanager/ui'
+import { isInstanceProcessStopped } from '@/lib/metrics/metrics-source'
 import type { InstanceMetricsData } from '@/lib/instances/instance-metrics'
 import type { ServerStateResponse } from '@/lib/console/server-state'
 
@@ -193,6 +194,7 @@ export default function MonitorKpiStrip({
 }: MonitorKpiStripProps) {
   const { t } = useTranslation()
 
+  const stopped = isInstanceProcessStopped(status)
   const cpu = finiteNumber(metrics?.cpuPercent)
   const cpuWarn = cpu != null && cpu > 85
 
@@ -234,48 +236,52 @@ export default function MonitorKpiStrip({
   }
 
   return (
-    <div data-testid="monitor-kpi-strip" className="grid min-w-0 grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-6">
-      <KpiTile
-        testId="monitor-kpi-cpu"
-        label={t('serverConsole.monitorKpi.cpu')}
-        valueClassName={cn('font-mono', cpuWarn && 'text-status-warning')}
-        note={cores ? t('serverConsole.monitorKpiCoreNote', { n: cores }) : undefined}
-        spark={sparks?.cpu}
-        sparkClassName="text-primary"
-      >
-        {cpu == null ? '—' : `${Math.round(cpu)}%`}
-      </KpiTile>
+    <div data-testid="monitor-kpi-strip" className={cn('grid min-w-0 grid-cols-2 gap-2', !stopped && 'sm:grid-cols-3 xl:grid-cols-6')}>
+      {!stopped && (
+        <>
+          <KpiTile
+            testId="monitor-kpi-cpu"
+            label={t('serverConsole.monitorKpi.cpu')}
+            valueClassName={cn('font-mono', cpuWarn && 'text-status-warning')}
+            note={cores ? t('serverConsole.monitorKpiCoreNote', { n: cores }) : undefined}
+            spark={sparks?.cpu}
+            sparkClassName="text-primary"
+          >
+            {cpu == null ? '—' : `${Math.round(cpu)}%`}
+          </KpiTile>
 
-      <KpiTile
-        testId="monitor-kpi-memory"
-        label={t('serverConsole.monitorKpi.memory')}
-        valueClassName={cn('font-mono', memWarn && 'text-status-warning')}
-        note={memoryNote}
-        spark={sparks?.memory}
-        sparkClassName="text-status-info"
-      >
-        {memoryLabel}
-      </KpiTile>
+          <KpiTile
+            testId="monitor-kpi-memory"
+            label={t('serverConsole.monitorKpi.memory')}
+            valueClassName={cn('font-mono', memWarn && 'text-status-warning')}
+            note={memoryNote}
+            spark={sparks?.memory}
+            sparkClassName="text-status-info"
+          >
+            {memoryLabel}
+          </KpiTile>
 
-      <KpiTile
-        testId="monitor-kpi-threads"
-        label={t('serverConsole.monitorKpi.threads')}
-        valueClassName="font-mono"
-        note={peakThreads ? t('serverConsole.monitorKpiThreadsPeak', { n: peakThreads }) : undefined}
-        spark={sparks?.threads}
-        sparkClassName="text-muted-foreground"
-      >
-        {threads == null ? '—' : String(threads)}
-      </KpiTile>
+          <KpiTile
+            testId="monitor-kpi-threads"
+            label={t('serverConsole.monitorKpi.threads')}
+            valueClassName="font-mono"
+            note={peakThreads ? t('serverConsole.monitorKpiThreadsPeak', { n: peakThreads }) : undefined}
+            spark={sparks?.threads}
+            sparkClassName="text-muted-foreground"
+          >
+            {threads == null ? '—' : String(threads)}
+          </KpiTile>
 
-      <KpiTile
-        testId="monitor-kpi-uptime"
-        label={t('serverConsole.monitorKpi.uptime')}
-        valueClassName="font-mono"
-        note={startedNote}
-      >
-        {uptime}
-      </KpiTile>
+          <KpiTile
+            testId="monitor-kpi-uptime"
+            label={t('serverConsole.monitorKpi.uptime')}
+            valueClassName="font-mono"
+            note={startedNote}
+          >
+            {uptime}
+          </KpiTile>
+        </>
+      )}
 
       <KpiTile
         testId="monitor-kpi-health"

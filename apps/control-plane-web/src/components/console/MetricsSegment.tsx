@@ -26,7 +26,7 @@ export default function MetricsSegment({ instanceUuid, instanceId, metrics, obse
   const { data: inst } = useInstance(instanceId)
   const running = inst?.status === 'RUNNING'
   const { data: standaloneMetrics } = useInstanceMetrics(instanceId, running && !metrics)
-  const directMetrics = metrics ?? standaloneMetrics
+  const directMetrics = running ? metrics ?? standaloneMetrics : undefined
 
   // ServerProbe 安装/更新已统一归设置页；监控页只保留曲线、实时指标和归因信息。
   const update = useUpdateProbe(instanceId)

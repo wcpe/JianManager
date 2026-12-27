@@ -1405,8 +1405,8 @@
 - **响应**:
   ```json
   [
-    { "id": 1, "uuid": "…", "name": "亚洲区", "parentId": null, "sort": 0, "instanceCount": 12 },
-    { "id": 2, "uuid": "…", "name": "生存", "parentId": 1, "sort": 0, "instanceCount": 5 }
+    { "id": 1, "uuid": "…", "name": "亚洲区", "parentId": null, "sort": 0, "marker": "", "instanceCount": 12 },
+    { "id": 2, "uuid": "…", "name": "生存", "parentId": 1, "sort": 0, "marker": "生存", "instanceCount": 5 }
   ]
   ```
   - `instanceCount`：该节点子树（含自身及所有后代）去重后的实例数（同一实例属多组/属祖先与后代只计一次）
@@ -1416,16 +1416,24 @@
 - **关联 FR**: FR-165
 - **权限**: `instance:write`
 - **请求**: `{ "name": "生存", "parentId": 1 }`
-- **响应**: `201` `{ id, uuid, name, parentId, sort }`
+- **响应**: `201` `{ id, uuid, name, parentId, sort, marker }`
 - **错误**: 400 `INVALID_REQUEST`（名称空/超长）；400 `INSTANCE_GROUP_PARENT_NOT_FOUND`（父不存在）
 
 ### PUT /api/v1/instance-groups/:id
-- **描述**: 改名 / 移动父节点（防环）。`parentId` 字段语义三态：**缺省**=不改父；**`null`**=移到根；**数字**=移到该父下
+- **描述** 支持重命名、移动和设置分组标记。省略 `parentId` 保持原父节点，传 `null` 移到根，传数字移到对应父节点。省略 `marker` 保留原标记，传空字符串清除标记，非空内容会去除首尾空白，最多 16 个字符。
 - **关联 FR**: FR-165
 - **权限**: `instance:write`
-- **请求**: `{ "name": "生存服" }` 或 `{ "parentId": 4 }` 或 `{ "parentId": null }`
-- **响应**: `200` `{ id, uuid, name, parentId, sort }`
-- **错误**: 409 `INSTANCE_GROUP_CYCLE`（移到自身或子孙下成环）；400 `INSTANCE_GROUP_PARENT_NOT_FOUND`；404 `INSTANCE_GROUP_NOT_FOUND`
+- **请求**: `{ "name": "生存服", "marker": "主服" }` 或 `{ "parentId": 4 }` 或 `{ "parentId": null }`
+- **响应**: `200` `{ id, uuid, name, parentId, sort, marker }`
+- **错误**: 409 `INSTANCE_GROUP_CYCLE`（移到自身或子孙下成环）；400 `INSTANCE_GROUP_PARENT_NOT_FOUND`；404 `INSTANCE_GROUP_NOT_FOUND`，标记过长返回 400 `INVALID_REQUEST`
+
+### POST /api/v1/instance-groups/:id/merge
+- **描述** 将路径中的源分组合并到目标分组。直接成员去重后并入目标，源分组的直接子分组按原顺序追加到目标末尾，最后软删除源分组。整个操作由单个事务完成，保留实例和目标分组标记。
+- **关联需求** FR-165、FR-614
+- **权限** 需要 `instance:write`，源分组、目标分组和源子树涉及的实例均须可写。
+- **请求** `{ "targetGroupId": 4 }`
+- **响应** `200`，返回 `sourceGroupId`、`targetGroupId`、新增直接成员数 `movedMembers`、重复成员数 `duplicateMembers` 和迁移子分组数 `movedChildren`。
+- **错误** 合并到自身返回 400 `INSTANCE_GROUP_MERGE_SAME`，目标位于源子树内返回 409 `INSTANCE_GROUP_CYCLE`。分组不存在返回 404 `INSTANCE_GROUP_NOT_FOUND`，权限不足返回 403。
 
 ### DELETE /api/v1/instance-groups/:id
 - **描述**: 删除分组节点。非空（有子节点或成员实例）时**拒删**（提示先清空，不级联）；删组只解绑成员关系，不删实例

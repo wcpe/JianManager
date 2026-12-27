@@ -105,6 +105,7 @@ import {
 import { groupPathOf } from '@/lib/instances/instance-group-path'
 import { groupBranchKey } from '@/lib/instances/instance-group-tree'
 import { copyToClipboard } from '@/lib/shared/clipboard'
+import { instanceLifecycleControls } from '@/lib/instances/instance-lifecycle-status'
 import type { InstanceInfo } from '@/lib/instances/instance-types'
 import type { InstanceMetricSnapshot } from '@/components/views/instances/InstanceRowMetrics'
 import { useInstanceWindowMetrics } from '@/components/views/instances/useInstanceWindowMetrics'
@@ -273,7 +274,7 @@ type LifecycleOp = 'start' | 'stop' | 'restart'
 /** 提示通道：视图算好文案交接线层展示（本包不弹 toast）。 */
 export type SidebarResourceNotice = (kind: 'success' | 'error', message: string) => void
 
-/** 
+/**
  * 侧栏资源面板的写动作注入面（由应用接线层注入）。
  * 视图不取数、不发请求、不弹 toast；分组/标签/生命周期/权限全部经此注入。
  */
@@ -2033,10 +2034,15 @@ export function SidebarResourcePanel({
         onConfirm={() => {
           if (!lifecycleConfirm) return
           const { id, op } = lifecycleConfirm
+          setLifecycleConfirm(null)
+          const current = loadedById.get(id)
+          if (!actions.canOperate || !current || !instanceLifecycleControls(current, nodeById.get(current.nodeId)?.status === 0)[op]) {
+            notify('error', t(!actions.canOperate ? 'permissions.operateDenied' : `sidebarResource.${op}Unavailable`))
+            return
+          }
           if (op === 'start') actions.onStartInstance(id)
           else if (op === 'stop') actions.onStopInstance(id)
           else actions.onRestartInstance(id)
-          setLifecycleConfirm(null)
         }}
       />
     </div>
@@ -2193,15 +2199,13 @@ function InstanceRowMenuItems({
   const { t } = useTranslation()
   const { actions, groupTree } = rowMenu
   const inst = row.kind === 'instance' ? row.inst : undefined
-  const status = rowStatus(row)
-  const canStart = status === 'STOPPED' || status === 'CRASHED'
-  const canControl = status === 'RUNNING' || status === 'STARTING'
+  const controls = instanceLifecycleControls(inst, !!inst && rowMenu.nodeById.get(inst.nodeId)?.status === 0)
   const writeDenied = !actions.canWrite ? t('sidebarResource.writeDenied') : undefined
   const notLoadedHint = !inst ? t('sidebarResource.instanceNotLoaded') : undefined
   const operateHint = !actions.canOperate ? t('permissions.operateDenied') : undefined
-  const startHint = operateHint ?? notLoadedHint ?? (canStart ? undefined : t('sidebarResource.startUnavailable'))
-  const stopHint = operateHint ?? notLoadedHint ?? (canControl ? undefined : t('sidebarResource.stopUnavailable'))
-  const restartHint = operateHint ?? notLoadedHint ?? (canControl ? undefined : t('sidebarResource.restartUnavailable'))
+  const startHint = operateHint ?? notLoadedHint ?? (controls.start ? undefined : t('sidebarResource.startUnavailable'))
+  const stopHint = operateHint ?? notLoadedHint ?? (controls.stop ? undefined : t('sidebarResource.stopUnavailable'))
+  const restartHint = operateHint ?? notLoadedHint ?? (controls.restart ? undefined : t('sidebarResource.restartUnavailable'))
   const memberOf = inst
     ? groupTree.filter((group) => (group.memberInstanceIds ?? []).includes(inst.id))
     : []
@@ -2262,7 +2266,7 @@ function InstanceRowMenuItems({
       <SidebarMenuSeparator menu={menu} />
       <SidebarMenuItem
         menu={menu}
-        disabled={!actions.canOperate || !inst || !canStart}
+        disabled={!actions.canOperate || !controls.start}
         title={startHint}
         onSelect={() => rowMenu.onRequestLifecycle(row, 'start')}
         testId="sidebar-row-menu-start"
@@ -2272,7 +2276,7 @@ function InstanceRowMenuItems({
       </SidebarMenuItem>
       <SidebarMenuItem
         menu={menu}
-        disabled={!actions.canOperate || !inst || !canControl}
+        disabled={!actions.canOperate || !controls.stop}
         title={stopHint}
         onSelect={() => rowMenu.onRequestLifecycle(row, 'stop')}
         testId="sidebar-row-menu-stop"
@@ -2282,7 +2286,7 @@ function InstanceRowMenuItems({
       </SidebarMenuItem>
       <SidebarMenuItem
         menu={menu}
-        disabled={!actions.canOperate || !inst || !canControl}
+        disabled={!actions.canOperate || !controls.restart}
         title={restartHint}
         onSelect={() => rowMenu.onRequestLifecycle(row, 'restart')}
         testId="sidebar-row-menu-restart"
@@ -2513,7 +2517,7 @@ function GroupRowMenuItems({
   )
 }
 
-/** 
+/**
  * 分组树的一层组头（可交互修订）：折叠箭头 + 标记点 + 名称 + 子树计数 + 更多菜单。
  *
  * 右键与「更多」按钮共用同一组动作（更多按钮对触屏/窄屏常驻可见）；
@@ -3299,7 +3303,7 @@ function ServerRowImpl({
               ? 'true'
               : undefined
           }
-          /* 
+          /*
             `draggable` 落在外层行盒而不是按钮上：按钮内部已 `onClick` 打开实例，
             再让按钮自身可拖会在「按下即拖」时吞掉点击。行盒可拖、按钮照常可点。
           */

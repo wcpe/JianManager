@@ -3,7 +3,7 @@ import { useInstance } from '@/api/instances'
 import { useInstanceMetrics } from '@/api/metrics'
 import { useServerState } from '@/api/serverState'
 import { useInstanceCapabilities } from '@/lib/instances/capabilities'
-import { canRequestObservedRegions, resolveMetricsTabStyle } from '@/lib/metrics/metrics-source'
+import { canRequestObservedRegions, isInstanceProcessStopped, resolveMetricsTabStyle } from '@/lib/metrics/metrics-source'
 import MetricsTabSegmentView from '@/components/views/instances/MetricsTabSegment'
 import { ObservedRegionPanel } from '@/components/views/instances/ObservedRegionPanel'
 import MetricsSegment from './MetricsSegment'
@@ -19,8 +19,10 @@ export default function MetricsTabSegment({ instanceId, embedded = false }: { in
   const instance = detail?.id === instanceId ? detail : undefined
   const profile = useInstanceCapabilities(instance)
   const includeRegions = canRequestObservedRegions(profile, instance?.status)
-  const { data: metrics, isError, isPaused } = useInstanceMetrics(instanceId, !!instance, includeRegions)
-  const style = resolveMetricsTabStyle(profile, { probeAvailable: metrics?.probeAvailable })
+  const live = !!instance && !isInstanceProcessStopped(instance.status)
+  const { data, isError, isPaused } = useInstanceMetrics(instanceId, live, includeRegions)
+  const metrics = live ? data : undefined
+  const style = resolveMetricsTabStyle(profile, { status: instance?.status, probeAvailable: metrics?.probeAvailable })
 
   // 只订阅外层控制台已有的状态缓存，不为区域明细另发全量请求。老推送可能没有有效的运行时长。
   const { data: state } = useServerState(instanceId, false)

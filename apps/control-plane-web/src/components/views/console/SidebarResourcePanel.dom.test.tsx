@@ -1,6 +1,7 @@
 /** @file SidebarResourcePanel 交互测：分组树编辑、菜单、标签保留、拖拽与权限。 */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { useEffect, useState } from 'react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders } from '@/test/render'
 import { http, HttpResponse } from 'msw'
@@ -83,7 +84,7 @@ function makeActions(overrides: Partial<SidebarResourceActions> = {}): SidebarRe
   }
 }
 
-function renderPanel(overrides: Partial<SidebarResourcePanelProps> = {}) {
+function panelProps(overrides: Partial<SidebarResourcePanelProps> = {}) {
   const actions = overrides.actions ?? makeActions()
   const onOpen = vi.fn()
   const props: SidebarResourcePanelProps = {
@@ -99,8 +100,13 @@ function renderPanel(overrides: Partial<SidebarResourcePanelProps> = {}) {
     actions,
     ...overrides,
   }
-  renderWithProviders(<SidebarResourcePanel {...props} />)
   return { actions, onOpen, props }
+}
+
+function renderPanel(overrides: Partial<SidebarResourcePanelProps> = {}) {
+  const panel = panelProps(overrides)
+  renderWithProviders(<SidebarResourcePanel {...panel.props} />)
+  return panel
 }
 
 const waitForMenu = () => screen.findByRole('menu')
@@ -309,6 +315,50 @@ describe('SidebarResourcePanel 实例右键菜单', () => {
     const menu3 = await waitForMenu()
     await userEvent.click(within(menu3).getByTestId('sidebar-row-menu-open'))
     expect(onOpen).toHaveBeenCalled()
+  })
+
+  it.each([
+    { status: 'STOPPED', action: 'start', offline: true, inFlight: false },
+    { status: 'RUNNING', action: 'restart', offline: false, inFlight: true },
+  ] as const)('进程待确认时禁用侧栏 $action 入口', async ({ status, action, offline, inFlight }) => {
+    renderPanel({
+      nodes: nodes.map((node) => ({ ...node, status: offline ? 0 : 1 })),
+      instances: [makeInstance(7, 'lobby-01', {
+        status,
+        lifecycle: {
+          business: 'unknown', wrapper: 'unknown', connected: !offline, autoRestart: false,
+          checkedAtMs: 0, confirmedAtMs: 0, inFlight,
+        },
+      })],
+    })
+    fireEvent.contextMenu(screen.getByTestId('sidebar-resource-row'))
+    const menu = within(await waitForMenu())
+    expect(menu.getByTestId(`sidebar-row-menu-${action}`)).toHaveAttribute('data-disabled')
+    if (status === 'RUNNING') expect(menu.getByTestId('sidebar-row-menu-stop')).not.toHaveAttribute('data-disabled')
+  })
+
+  it('侧栏重启确认期间收到待核对状态，不再发出重启', async () => {
+    const user = userEvent.setup()
+    const { actions, props } = panelProps()
+    let updateInstances: (next: InstanceInfo[]) => void
+    function LivePanel() {
+      const [instances, setInstances] = useState(props.instances)
+      useEffect(() => { updateInstances = setInstances }, [])
+      return <SidebarResourcePanel {...props} instances={instances} />
+    }
+    renderWithProviders(<LivePanel />)
+    fireEvent.contextMenu(screen.getByTestId('sidebar-resource-row'))
+    await user.click(within(await waitForMenu()).getByTestId('sidebar-row-menu-restart'))
+    const dialog = await screen.findByRole('dialog')
+    const waiting = makeInstance(7, 'lobby-01', {
+      lifecycle: {
+        business: 'unknown', wrapper: 'unknown', connected: false, autoRestart: false,
+        checkedAtMs: 0, confirmedAtMs: 0, pendingReason: '等待 Worker 重连',
+      },
+    })
+    act(() => updateInstances([waiting]))
+    await user.click(within(dialog).getByRole('button', { name: '重启' }))
+    expect(actions.onRestartInstance).not.toHaveBeenCalled()
   })
 
   it('启动需二次确认：取消不调用 action，确认后调用 onStartInstance', async () => {

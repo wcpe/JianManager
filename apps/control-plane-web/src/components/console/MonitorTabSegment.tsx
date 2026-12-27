@@ -1,6 +1,8 @@
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { useInstance } from '@/api/instances'
+import { isInstanceProcessStopped } from '@/lib/metrics/metrics-source'
 import { useInstanceMetrics } from '@/api/metrics'
 import { useServerState } from '@/api/serverState'
 import type { InstanceMetricsData } from '@/lib/instances/instance-metrics'
@@ -40,8 +42,13 @@ export default function MonitorTabSegment({
   onSectionChange,
 }: MonitorTabSegmentProps) {
   const { t } = useTranslation()
-  const { data: metrics } = useInstanceMetrics(instanceId, true)
-  const { data: serverState } = useServerState(instanceId, true, false)
+  const { data: instance } = useInstance(instanceId)
+  const live = !!instance && !isInstanceProcessStopped(instance.status)
+  // 禁用查询后缓存里仍可能保留上次进程的采样，徽标和摘要均按当前进程状态取值。
+  const { data: lastMetrics } = useInstanceMetrics(instanceId, live)
+  const { data: lastState } = useServerState(instanceId, live)
+  const metrics = live ? lastMetrics : undefined
+  const serverState = live ? lastState : undefined
 
   const badges = useMemo<Partial<Record<MonitorSectionKey, { text: string; tone?: 'green' | 'amber' | 'neutral' }>>>(
     () => ({
@@ -83,7 +90,7 @@ export default function MonitorTabSegment({
 
   return (
     <div data-testid="monitor-tab-segment" className="min-w-0 space-y-3">
-      <MonitorKpiStrip instanceId={instanceId} />
+      <MonitorKpiStrip instance={instance} metrics={metrics} serverState={serverState} />
       <MonitorWorkspaceView
         sections={sections}
         activeSection={activeSection}

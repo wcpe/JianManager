@@ -64,4 +64,3 @@ export function readInstanceSettingsSection(value: unknown): InstanceSettingsSec
     ? (value as InstanceSettingsSectionKey)
     : 'overview'
 }
-

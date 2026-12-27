@@ -39,7 +39,7 @@ export interface PartitionedInstanceTags {
   free: string[]
 }
 
-/** 
+/**
  * 把原始标签集合拆成三部分（纯函数）。
  * 输入保持数组顺序，重复项只保留首次出现；非字符串与空白项被忽略。
  */
@@ -70,7 +70,7 @@ export function partitionInstanceTags(tags: readonly string[]): PartitionedInsta
   return { env, locked, free }
 }
 
-/** 
+/**
  * 把三部分重新拼成标签数组（纯函数）：环境在前、保留标签其次、自由标签随后，去重。
  */
 export function composeInstanceTags(parts: {
@@ -104,7 +104,7 @@ export function lockedTagsOf(tags: readonly string[]): string[] {
   return partitionInstanceTags(tags).locked
 }
 
-/** 
+/**
  * 把编辑器回传的标签合并回原标签（纯函数）。
  * 原标签中的 `region:` / `zone:` 始终原样保留；环境与自由标签以编辑结果为准。
  */

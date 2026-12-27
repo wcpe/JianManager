@@ -37,7 +37,7 @@ export interface LogLine {
   source?: string
   /** 去掉已解析前缀后的正文，**保留 ANSI 段**（渲染用）。 */
   body: string
-  /** 
+  /**
    * 长 Java 类名缩写后的显示正文（保留 ANSI）；仅当正文含可缩写 FQCN 时存在。
    * `body` 保持原文语义，搜索/换行/渲染统一优先消费本字段，复制导出仍取 `raw`。
    */

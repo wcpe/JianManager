@@ -98,6 +98,23 @@ describe('MonitorKpiStrip', () => {
     expect(within(ports).getByText(':25580')).toBeInTheDocument()
   })
 
+  it.each(['STOPPED', 'CRASHED'])('%s 时收起旧读数，只保留健康状态和监听端口', (status) => {
+    renderWithProviders(
+      <MonitorKpiStrip
+        status={status}
+        metrics={metrics({ cpuPercent: 85, memoryMb: 512, uptimeSeconds: 120 })}
+        serverState={serverState({ available: true, state: { jvm: { threadCount: 59 } } })}
+        serverPort={25565}
+      />,
+    )
+    const strip = within(screen.getByTestId('monitor-kpi-strip'))
+    for (const metric of ['cpu', 'memory', 'threads', 'uptime']) {
+      expect(strip.queryByTestId(`monitor-kpi-${metric}`)).toBeNull()
+    }
+    expect(strip.getByTestId('monitor-kpi-health')).toHaveTextContent('不可达')
+    expect(strip.getByTestId('monitor-kpi-port-game')).toHaveTextContent(':25565')
+  })
+
   it('缺测值显示破折号，无堆上限显示 RSS，线程缺失回退服务端状态', () => {
     renderWithProviders(
       <MonitorKpiStrip
