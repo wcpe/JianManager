@@ -4,6 +4,7 @@ import { db } from '@jianmanager/devmock/db'
 import { requireAuth } from '@jianmanager/devmock/auth-middleware'
 import { capabilityProfileFor, type MockCapabilityProfile } from '@jianmanager/devmock/capability-profile'
 import { mockDataScaleProfile } from '@jianmanager/devmock/runtime-control'
+import { sidebarLayoutHandlers } from '../sidebarFreeLayout'
 
 /** 
  * 实例核心域 mock handler（照 spec §7 范式）。
@@ -75,6 +76,7 @@ export interface MockInstanceGroup {
   name: string
   parentId: number | null
   sort: number
+  marker?: string
 }
 
 /** 分组 ↔ 实例成员关系（多对多；instanceCount 由子树去重聚合）。 */
@@ -798,8 +800,7 @@ function directMemberIds(groupId: number): number[] {
   return groupMembers.list((m) => m.groupId === groupId).map((m) => m.instanceId)
 }
 
-/** 子树（含自身及所有后代）去重的实例 ID 集合，对应 instanceCount / GET …/instances 语义。 */
-function subtreeInstanceIds(groupId: number): number[] {
+function subtreeGroupIds(groupId: number): Set<number> {
   const descendants = new Set<number>([groupId])
   let grew = true
   while (grew) {
@@ -811,6 +812,12 @@ function subtreeInstanceIds(groupId: number): number[] {
       }
     }
   }
+  return descendants
+}
+
+/** 子树（含自身及所有后代）去重的实例 ID 集合，对应 instanceCount / GET …/instances 语义。 */
+function subtreeInstanceIds(groupId: number): number[] {
+  const descendants = subtreeGroupIds(groupId)
   const ids = new Set<number>()
   for (const m of groupMembers.list()) {
     if (descendants.has(m.groupId)) ids.add(m.instanceId)
@@ -966,6 +973,7 @@ function rollingControl(
 }
 
 export const handlers = [
+  ...sidebarLayoutHandlers,
   // ---- 滚动/分批/灰度编排；须在 /instances/:id 之前注册（避免 'rolling' 被当 id）----
   domainRoute('post', '/instances/rolling', async (info) => {
     const denied = requireAuth(info)
@@ -1689,6 +1697,7 @@ export const handlers = [
       name: g.name,
       parentId: g.parentId,
       sort: g.sort,
+      marker: g.marker ?? '',
       instanceCount: subtreeInstanceIds(g.id).length,
       memberInstanceIds: directMemberIds(g.id),
     }))
@@ -1718,12 +1727,56 @@ export const handlers = [
     const id = Number(info.params.id)
     if (!instanceGroups.get(id))
       return HttpResponse.json({ error: 'INSTANCE_GROUP_NOT_FOUND', message: '分组不存在' }, { status: 404 })
-    const body = (await info.request.json()) as { name?: string; parentId?: number | null }
+    const body = (await info.request.json()) as { name?: string; parentId?: number | null; marker?: string }
     const patch: Partial<MockInstanceGroup> = {}
+    if (body.marker !== undefined) {
+      if (typeof body.marker !== 'string' || [...body.marker.trim()].length > 16) {
+        return HttpResponse.json({ error: 'INVALID_REQUEST', message: '分组标记无效' }, { status: 400 })
+      }
+      patch.marker = body.marker.trim()
+    }
     if (body.name !== undefined) patch.name = body.name
     if ('parentId' in body) patch.parentId = body.parentId ?? null
     const updated = instanceGroups.update(id, patch)
-    return HttpResponse.json({ ...updated, instanceCount: subtreeInstanceIds(id).length })
+    return HttpResponse.json({ ...updated, instanceCount: subtreeInstanceIds(id).length, memberInstanceIds: directMemberIds(id) })
+  }),
+
+  domainRoute('post', '/instance-groups/:id/merge', async (info) => {
+    const denied = requireAuth(info)
+    if (denied) return denied
+    const sourceGroupId = Number(info.params.id)
+    const { targetGroupId } = (await info.request.json()) as { targetGroupId: number }
+    if (!Number.isSafeInteger(targetGroupId) || targetGroupId <= 0)
+      return HttpResponse.json({ error: 'INVALID_REQUEST', message: '目标分组无效' }, { status: 400 })
+    if (sourceGroupId === targetGroupId)
+      return HttpResponse.json({ error: 'INSTANCE_GROUP_MERGE_SAME', message: '不能合并到自身' }, { status: 400 })
+    if (!instanceGroups.get(sourceGroupId) || !instanceGroups.get(targetGroupId))
+      return HttpResponse.json({ error: 'INSTANCE_GROUP_NOT_FOUND', message: '分组不存在' }, { status: 404 })
+    if (subtreeGroupIds(sourceGroupId).has(targetGroupId))
+      return HttpResponse.json({ error: 'INSTANCE_GROUP_CYCLE', message: '不能合并到子分组' }, { status: 409 })
+
+    const existing = new Set(directMemberIds(targetGroupId))
+    const source = groupMembers.list((m) => m.groupId === sourceGroupId)
+    let duplicateMembers = 0
+    for (const member of source) {
+      if (existing.has(member.instanceId)) {
+        groupMembers.remove(member.id)
+        duplicateMembers++
+      } else {
+        groupMembers.update(member.id, { groupId: targetGroupId })
+        existing.add(member.instanceId)
+      }
+    }
+    const children = instanceGroups.list((g) => g.parentId === sourceGroupId)
+      .sort((a, b) => a.sort - b.sort || a.id - b.id)
+    const start = instanceGroups.list((g) => g.parentId === targetGroupId && g.id !== sourceGroupId)
+      .reduce((n, g) => Math.max(n, g.sort + 1), 0)
+    children.forEach((g, i) => instanceGroups.update(g.id, { parentId: targetGroupId, sort: start + i }))
+    instanceGroups.remove(sourceGroupId)
+    return HttpResponse.json({
+      sourceGroupId, targetGroupId, duplicateMembers,
+      movedMembers: source.length - duplicateMembers, movedChildren: children.length,
+    })
   }),
 
   domainRoute('delete', '/instance-groups/:id', (info) => {

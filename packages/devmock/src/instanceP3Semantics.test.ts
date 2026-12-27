@@ -303,3 +303,55 @@ describe('整机快照 mock 可重播性（W-15）', () => {
     expect(one, '实例 1 无快照种子').toHaveLength(0)
   })
 })
+
+describe('侧栏个人布局与组织分组', () => {
+  const request = (path: string, method = 'GET', body?: unknown, headers = authHeaders) =>
+    fetch(BASE + path, {
+      method,
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+
+  it('个人布局按用户读写，非法布局不会替换上次成功值', async () => {
+    const path = '/sidebar/free-layout'
+    const empty = { version: 1, root: [] }
+    expect((await request(path, 'GET', undefined, {})).status).toBe(401)
+    expect(await (await request(path)).json()).toEqual(empty)
+    const folder = { type: 'folder', id: 'f1', name: '大区', items: [3, 1], pinned: [1], folderPinned: true }
+    const layout = { version: 1, root: [folder] }
+    expect(await (await request(path, 'PUT', layout)).json()).toEqual(layout)
+    for (const bad of [
+      { version: 2, root: [] },
+      { version: 1, root: [folder, { type: 'instance', instanceId: 3 }] },
+      { version: 1, root: [{ ...folder, pinned: [2] }] },
+    ]) expect((await request(path, 'PUT', bad)).status).toBe(400)
+    expect(await (await request(path)).json()).toEqual(layout)
+    const other = crypto.randomUUID()
+    db<{ id: number; userId: number; accessToken: string }>('sessions').insert({ userId: 42, accessToken: other })
+    expect(await (await request(path, 'GET', undefined, { Authorization: 'Bearer ' + other })).json()).toEqual(empty)
+  })
+
+  it('分组标记可以设置和清除，合并保留目标标记并去重、移动子组', async () => {
+    const groups = '/instance-groups'
+    const target = groups + '/3'
+    const source = groups + '/2'
+    const patch = (marker: string) => request(target, 'PUT', { marker })
+    expect(await (await patch(' blue ')).json()).toMatchObject({ marker: 'blue' })
+    expect((await patch('红'.repeat(17))).status).toBe(400)
+    expect(await (await patch('')).json()).toMatchObject({ marker: '' })
+    await patch('red')
+    const child = await (await request(groups, 'POST', { parentId: 2, name: '分区' })).json()
+    await request(source + '/members', 'POST', { instanceIds: [3] })
+    const merge = (targetGroupId: number) => request(source + '/merge', 'POST', { targetGroupId })
+    expect((await merge(2)).status).toBe(400)
+    expect((await merge(child.id)).status).toBe(409)
+    expect((await merge(99999)).status).toBe(404)
+    expect(await (await merge(3)).json()).toEqual({
+      sourceGroupId: 2, targetGroupId: 3, movedMembers: 1, duplicateMembers: 1, movedChildren: 1,
+    })
+    const after = await (await request(groups)).json()
+    expect(after).not.toContainEqual(expect.objectContaining({ id: 2 }))
+    expect(after).toContainEqual(expect.objectContaining({ id: 3, marker: 'red', instanceCount: 2, memberInstanceIds: expect.arrayContaining([1, 3]) }))
+    expect(after).toContainEqual(expect.objectContaining({ id: child.id, parentId: 3, sort: 0 }))
+  })
+})
