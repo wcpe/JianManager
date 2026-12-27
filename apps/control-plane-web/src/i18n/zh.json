@@ -1315,6 +1315,8 @@
       "entities": "实体",
       "tileEntities": "方块实体",
       "players": "玩家",
+      "noCounts": "本次快照未提供世界统计，仅显示世界信息。",
+      "missingCounts": "— 表示探针未提供该项统计。",
       "seed": "种子"
     },
     "jvm": {

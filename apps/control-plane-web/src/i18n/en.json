@@ -1337,6 +1337,8 @@
       "entities": "Entities",
       "tileEntities": "Tile entities",
       "players": "Players",
+      "noCounts": "No world counts were reported in this snapshot. Only world details are shown.",
+      "missingCounts": "A dash means the probe did not report a count.",
       "seed": "Seed"
     },
     "jvm": {
