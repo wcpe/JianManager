@@ -128,15 +128,17 @@ export function ConsoleCommandBar({
   const [reverseSearch, setReverseSearch] = useState<{ query: string; index: number } | null>(null)
   const reverseInputRef = useRef<HTMLInputElement>(null)
   // ----：多行粘贴确认 ----
-  /** 保留粘贴文本原貌，允许用户在确认前编辑换行与空白。 */
-  const [pastedText, setPastedText] = useState<string | null>(null)
+  /** 模态框接管焦点前固定替换区间，编辑粘贴内容时只更新文本。 */
+  const [paste, setPaste] = useState<{ text: string; start: number; end: number } | null>(null)
+  const pastedText = paste?.text ?? ''
+  const pastedLines = paste ? splitCommandLines(pastedText) : []
 
   useEffect(() => {
     const caret = pendingCaretRef.current
     if (caret == null) return
     pendingCaretRef.current = null
     inputRef.current?.setSelectionRange(caret, caret)
-  }, [value])
+  }, [value, paste])
 
   useEffect(() => {
     // 页签恢复可见时会重连 effect，已消费的指令不能覆盖用户后续编辑。
@@ -371,38 +373,30 @@ export function ConsoleCommandBar({
    */
   const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     const text = event.clipboardData?.getData('text') ?? ''
-    const lines = splitPastedLines(text)
-    if (lines.length < 2) return
+    if (disabled || splitPastedLines(text).length < 2) return
     event.preventDefault()
     setCompletion(null)
-    setPastedText(text)
+    const { selectionStart: start, selectionEnd: end } = event.currentTarget
+    // textarea 的选区偏移按换行符归一化后的值计算。
+    setPaste({ text: text.replace(/\r\n?/g, '\n'), start, end })
   }
 
   const sendPastedLines = () => {
-    const lines = splitCommandLines(pastedText ?? '')
-    setPastedText(null)
-    for (const line of lines) submitLine(line)
+    if (disabled) return
+    setPaste(null)
+    for (const line of pastedLines) submitLine(line)
     setValue('')
     setHistoryIndex(-1)
     draftRef.current = ''
   }
 
-  const takeFirstPastedLine = () => {
-    const first = splitCommandLines(pastedText ?? '')[0] ?? ''
-    setPastedText(null)
-    const input = inputRef.current
-    const caret = input?.selectionStart ?? value.length
-    const next = `${value.slice(0, caret)}${first}${value.slice(caret)}`
-    applyEdit(next, caret + first.length)
-    input?.focus()
-  }
-
-  const editPastedText = () => {
-    const text = pastedText ?? ''
-    const caret = inputRef.current?.selectionStart ?? value.length
-    setPastedText(null)
-    const next = `${value.slice(0, caret)}${text}${value.slice(caret)}`
-    applyEdit(next, caret + text.length)
+  const insertPastedText = (text: string) => {
+    if (!paste || disabled) return
+    const next = value.slice(0, paste.start) + text + value.slice(paste.end)
+    setPaste(null)
+    setHistoryIndex(-1)
+    draftRef.current = next
+    applyEdit(next, paste.start + text.length)
     inputRef.current?.focus()
   }
 
@@ -647,37 +641,41 @@ export function ConsoleCommandBar({
       </div>
 
       {/* 多行粘贴确认：走模态而非内联展开（.claude/rules/ui-modals.md）。 */}
-      <Dialog open={pastedText !== null} onOpenChange={(open) => !open && setPastedText(null)}>
+      <Dialog open={paste !== null} onOpenChange={(open) => !open && setPaste(null)}>
         <DialogContent className={cn(scrollableDialogContentClass, 'sm:max-w-lg')}>
           <DialogHeader>
             <DialogTitle>{t('instanceDetail.consolePasteMultilineTitle')}</DialogTitle>
             <DialogDescription>
               {t('instanceDetail.consolePasteMultilineDesc', {
-                count: splitCommandLines(pastedText ?? '').length,
+                count: pastedLines.length,
               })}
             </DialogDescription>
           </DialogHeader>
           <ScrollableDialogBody>
             <textarea
-              value={pastedText ?? ''}
-              onChange={(event) => setPastedText(event.target.value)}
+              value={pastedText}
+              onChange={(event) => paste && setPaste({ ...paste, text: event.target.value })}
               aria-label={t('instanceDetail.consolePasteEdit', { defaultValue: '编辑粘贴内容' })}
-              rows={Math.min(12, Math.max(3, (pastedText ?? '').split(/\r\n|\r|\n/).length))}
+              rows={Math.min(12, Math.max(3, pastedText.split('\n').length))}
               className="w-full resize-y rounded-md border bg-muted/40 p-2 font-mono text-xs leading-relaxed outline-none focus:border-primary"
             />
           </ScrollableDialogBody>
           <DialogFooter>
-            <Button variant="ghost" onClick={() => setPastedText(null)}>
+            <Button variant="ghost" onClick={() => setPaste(null)}>
               {t('common.cancel')}
             </Button>
-            <Button variant="outline" onClick={takeFirstPastedLine} disabled={splitCommandLines(pastedText ?? '').length === 0}>
+            <Button
+              variant="outline"
+              onClick={() => insertPastedText(pastedLines[0] ?? '')}
+              disabled={disabled || pastedLines.length === 0}
+            >
               {t('instanceDetail.consolePasteFirstOnly')}
             </Button>
-            <Button variant="outline" onClick={editPastedText} disabled={!pastedText}>
+            <Button variant="outline" onClick={() => insertPastedText(pastedText)} disabled={disabled || !pastedText}>
               {t('instanceDetail.consolePastePutInInput', { defaultValue: '放入输入框' })}
             </Button>
-            <Button onClick={sendPastedLines} disabled={splitCommandLines(pastedText ?? '').length === 0}>
-              {t('instanceDetail.consolePasteSendAll', { count: splitCommandLines(pastedText ?? '').length })}
+            <Button onClick={sendPastedLines} disabled={disabled || pastedLines.length === 0}>
+              {t('instanceDetail.consolePasteSendAll', { count: pastedLines.length })}
             </Button>
           </DialogFooter>
         </DialogContent>
