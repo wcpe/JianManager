@@ -135,7 +135,7 @@ describe('启动参数草稿生命周期', () => {
                 setSaved(command)
                 return true
               }} />}
-              env={<div>环境变量内容</div>}
+              env={<input aria-label="环境草稿" defaultValue="" />}
               config={null}
               quota={null}
               version={null}
@@ -152,7 +152,8 @@ describe('启动参数草稿生命周期', () => {
     await user.type(input(), './local')
     if (scenario === '设置分区') {
       await user.click(screen.getByTestId('instance-settings-nav-env'))
-      expect(screen.queryByRole('textbox')).toBeNull()
+      expect(screen.queryByRole('textbox', { name: '启动命令' })).toBeNull()
+      await user.type(screen.getByLabelText('环境草稿'), 'draft-value')
       await user.click(screen.getByTestId('instance-settings-nav-launch'))
     } else {
       await user.click(screen.getByText('切换页签'))
@@ -163,6 +164,11 @@ describe('启动参数草稿生命周期', () => {
     await user.click(screen.getByText('模拟刷新'))
     expect(input()).toHaveValue('./local')
     expect(screen.getByTestId('launch-save')).toBeEnabled()
+    if (scenario === '设置分区') {
+      await user.click(screen.getByTestId('instance-settings-nav-env'))
+      expect(screen.getByLabelText('环境草稿')).toHaveValue('draft-value')
+      await user.click(screen.getByTestId('instance-settings-nav-launch'))
+    }
     await user.click(screen.getByText('切换实例'))
     expect(input()).toHaveValue('./refetched')
     expect(screen.getByTestId('launch-save')).toBeDisabled()
@@ -170,6 +176,9 @@ describe('启动参数草稿生命周期', () => {
     await user.click(screen.getByTestId('launch-save'))
     expect(input()).toHaveValue('./refetched-new')
     expect(screen.getByTestId('launch-save')).toBeDisabled()
+    await user.click(screen.getByTestId('instance-settings-nav-env'))
+    expect(screen.getByLabelText('环境草稿')).toHaveValue('')
+    await user.click(screen.getByTestId('instance-settings-nav-launch'))
     await user.click(screen.getByText('模拟刷新'))
     expect(input()).toHaveValue('./refetched')
   })

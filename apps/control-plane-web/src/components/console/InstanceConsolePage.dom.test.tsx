@@ -115,6 +115,25 @@ describe('InstanceConsolePage', () => {
     }
   })
 
+  it('环境变量切换到启动参数再返回，保留新增的未保存行', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<InstanceConsolePage instanceId={1} />, { route: '/instances/1?tab=settings&section=env' })
+    await user.click(await screen.findByTestId('env-add'))
+    const rows = screen.getAllByTestId('env-row')
+    const last = within(rows[rows.length - 1]!)
+    await user.type(last.getByPlaceholderText('KEY'), 'WORKSPACE_SAMPLE')
+    await user.type(last.getByPlaceholderText('value'), 'demo-text')
+    expect(screen.getByTestId('env-save')).toBeEnabled()
+    await user.click(screen.getByTestId('instance-settings-nav-launch'))
+    expect(await screen.findByTestId('instance-settings-launch')).toBeVisible()
+    await user.click(screen.getByTestId('instance-settings-nav-env'))
+    const env = within(await screen.findByTestId('instance-settings-env'))
+    expect(await env.findByDisplayValue('WORKSPACE_SAMPLE')).toBeVisible()
+    expect(env.getByDisplayValue('demo-text')).toBeVisible()
+    expect(env.getByTestId('env-unsaved-badge')).toBeVisible()
+    expect(env.getByTestId('env-save')).toBeEnabled()
+  })
+
   it('关键配置与环境变量归入设置页签，?tab=env 旧深链落到设置环境变量分区', async () => {
     const user = userEvent.setup()
     renderWithProviders(<InstanceConsolePage instanceId={1} />, { route: '/instances/1?tab=env' })

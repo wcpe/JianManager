@@ -1,4 +1,4 @@
-import { Activity, useMemo, type ReactNode } from 'react'
+import { Activity, useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Check, ChevronDown } from 'lucide-react'
 import { cn } from '@jianmanager/ui'
@@ -18,7 +18,7 @@ export interface InstanceSettingsWorkspaceProps {
   canWrite: boolean
   activeSection: InstanceSettingsSectionKey
   onSectionChange: (section: InstanceSettingsSectionKey) => void
-  /** 各分区内容由应用层按需注入（只有当前分区会挂载）。 */
+  /** 各分区按需挂载，启动参数和环境变量首次访问后保留草稿。 */
   overview: ReactNode
   launch: ReactNode
   env: ReactNode
@@ -116,6 +116,14 @@ export function SettingsStatusChip({
   )
 }
 
+/** 首次访问时挂载编辑器，切换分区只隐藏，切换实例由外层的 key 重置。 */
+function DraftSection({ active, children }: { active: boolean; children: ReactNode }) {
+  const [visited, setVisited] = useState(active)
+  if (active && !visited) setVisited(true)
+  if (!visited) return null
+  return <Activity mode={active ? 'visible' : 'hidden'}>{children}</Activity>
+}
+
 /**
  * 实例设置工作台外壳：左侧分区导航 + 右侧单一分区。
  *
@@ -150,9 +158,8 @@ export function InstanceSettingsWorkspace({
     [instance.type, t],
   )
 
-  const panes: Record<Exclude<InstanceSettingsSectionKey, 'launch'>, ReactNode> = {
+  const panes: Record<Exclude<InstanceSettingsSectionKey, 'launch' | 'env'>, ReactNode> = {
     overview,
-    env,
     config,
     quota,
     version,
@@ -269,11 +276,13 @@ export function InstanceSettingsWorkspace({
         className="min-w-0 space-y-3"
         aria-label={t(SECTION_LABEL_KEY[activeSection])}
       >
-        {/* 只保留启动编辑器的本地草稿。切换实例重置，其他分区仍按需挂载。 */}
-        <Activity key={instance.id} mode={activeSection === 'launch' ? 'visible' : 'hidden'}>
+        <DraftSection key={`launch:${instance.id}`} active={activeSection === 'launch'}>
           {launch}
-        </Activity>
-        {activeSection !== 'launch' && panes[activeSection]}
+        </DraftSection>
+        <DraftSection key={`env:${instance.id}`} active={activeSection === 'env'}>
+          {env}
+        </DraftSection>
+        {activeSection !== 'launch' && activeSection !== 'env' && panes[activeSection]}
       </section>
     </div>
   )
