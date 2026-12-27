@@ -157,3 +157,12 @@ describe('TerminalPane（工作区终端面板受控视图）', () => {
     expect(terminalSessionManager.getLines(9)).toHaveLength(0)
   })
 })
+
+it('F11 从普通终端进入专注模式，再按一次仅退出专注模式', () => {
+  renderPane({ status: 'RUNNING' })
+  expect(screen.queryByTestId('console-immersive-status-bar')).toBeNull()
+  fireEvent.keyDown(window, { key: 'F11' })
+  expect(screen.getByTestId('console-immersive-status-bar')).toBeInTheDocument()
+  fireEvent.keyDown(window, { key: 'F11' })
+  expect(screen.queryByTestId('console-immersive-status-bar')).toBeNull()
+})

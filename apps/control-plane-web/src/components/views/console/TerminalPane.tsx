@@ -155,12 +155,15 @@ export function TerminalPane({
 
   // 普通全屏需要接住窗口级快捷键：焦点可能在 portal 内的输入框、菜单或工具侧栏。
   useEffect(() => {
-    if (embeddedImmersive) return
+    // 专注层可见时由它独占进出快捷键，避免同一次 F11 再次打开。
+    if (embeddedImmersive || immersive) return
     const handleWindowKeyDown = (event: WindowEventMap['keydown']) => {
       if (event.key === 'F11') {
+        if (event.defaultPrevented) return
         event.preventDefault()
+        if (event.repeat) return
         if (fullscreen) setFullscreen(false)
-        else setImmersive((value) => !value)
+        else setImmersive(true)
         return
       }
       if (event.key !== 'Escape') return
@@ -174,7 +177,7 @@ export function TerminalPane({
     }
     window.addEventListener('keydown', handleWindowKeyDown)
     return () => window.removeEventListener('keydown', handleWindowKeyDown)
-  }, [embeddedImmersive, fullscreen, terminalSearchOpen])
+  }, [embeddedImmersive, immersive, fullscreen, terminalSearchOpen])
 
   // 实例状态由 props 注入（应用侧 useInstance）；缺省即「未知」，不连 WS。
   const isRunning = status === 'RUNNING'

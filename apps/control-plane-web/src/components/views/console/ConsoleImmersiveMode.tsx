@@ -371,7 +371,7 @@ export function ConsoleImmersiveMode({
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key === 'F11') {
         event.preventDefault()
-        onExit()
+        if (!event.repeat) onExit()
         return
       }
       if (event.key !== 'Escape') return
