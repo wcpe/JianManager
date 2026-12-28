@@ -78,6 +78,32 @@ describe('跟随完成后调度与输入去抖', () => {
     expect(keywords).toEqual(['', 'abc'])
   })
 
+  it('字段探索只发送有明确起止时间的查询，全部时间仍可浏览原始日志', async () => {
+    const get = vi.spyOn(api, 'get')
+    const fields = () => get.mock.calls.filter(([path]) => path === '/logs/federation/fields')
+    server.use(
+      http.get(API('/logs/federation'), ({ request }) => {
+        const bounded = new URL(request.url).searchParams.has('from')
+        return HttpResponse.json({ ...response, view: { view_id: bounded ? 'bounded' : 'all-time' } })
+      }),
+      http.get(API('/logs/federation/fields'), () => HttpResponse.json({ ...response, fields: ['level'], explore_applied: true })),
+    )
+    renderWithProviders(<LogsPage />)
+    await advance(300)
+    expect(fields()).toHaveLength(1)
+    expect(fields()[0][1]?.params).toMatchObject({ viewId: 'bounded', from: expect.any(String), to: expect.any(String) })
+    const select = screen.getByTestId('logs-range-select')
+    fireEvent.pointerDown(select, { button: 0, ctrlKey: false })
+    fireEvent.click(select)
+    await advance(50)
+    fireEvent.click(screen.getByRole('option', { name: '全部时间', exact: true }))
+    await advance(300)
+    const aggregates = get.mock.calls.filter(([path]) => path === '/logs/federation/facets')
+    expect(aggregates.at(-1)?.[1]?.params).toMatchObject({ viewId: 'all-time' })
+    expect(fields()).toHaveLength(1)
+    expect(screen.getByText(item.message)).toBeVisible()
+  })
+
   it('全部时间下切换follow不取消其它scope观察者，且不发经典表请求', async () => {
     const toastError = vi.spyOn(toast, 'error')
     const get = vi.spyOn(api, 'get')

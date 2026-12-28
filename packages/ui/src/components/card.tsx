@@ -75,7 +75,7 @@ function Card({
         cardSurfaceTone[surface],
         interactive &&
           cn(
-            "text-left transition-colors hover:border-primary/40",
+            "text-left hover:border-primary/40 hover:shadow-lift",
             "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
             shadowTransition,
           ),

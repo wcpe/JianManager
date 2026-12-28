@@ -54,6 +54,9 @@ describe('MCP 活动 mock（GET /agent/mcp/activity）', () => {
 
     // 真后端回显的是解析后生效窗口的 String() 形态，不是入参原样。
     expect(body.window).toBe('24h0m0s')
+    expect((await activityBody(token, '1h30m')).window).toBe('1h30m0s')
+    expect((await activityBody(token, '1h15m30s')).window).toBe('1h15m30s')
+    expect((await activity(token, '168h1m')).status).toBe(400)
     expect(body.generatedAt).toBeTruthy()
     expect(body.items.length).toBeGreaterThanOrEqual(2)
 

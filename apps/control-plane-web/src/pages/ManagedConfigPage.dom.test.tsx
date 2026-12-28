@@ -759,6 +759,23 @@ describe('下发会话：推进 / 放行 / 目标 / 回滚', () => {
     expect(screen.getByTestId('managed-rollback-blocked')).toHaveTextContent('只有已完成的会话可以回滚。')
   })
 
+  it('会话列表暂时失败时说明错误并支持重试，不能误报旧版或空列表', async () => {
+    loginMockUser()
+    const user = userEvent.setup()
+    usePushEndpoints(sessionOf({ status: 'paused' }))
+    server.use(
+      http.get(API('/managed-pushes'), () => HttpResponse.json({ error: 'INTERNAL_ERROR' }, { status: 500 }), { once: true }),
+    )
+    renderWithProviders(<ManagedConfigPage />)
+    await user.click(await screen.findByRole('tab', { name: '下发会话' }))
+    expect(await screen.findByTestId('managed-push-list-error')).toBeVisible()
+    expect(screen.queryByTestId('managed-push-list-missing')).toBeNull()
+    expect(screen.queryByText('还没有下发会话')).toBeNull()
+    await user.click(screen.getByRole('button', { name: '重试' }))
+    expect(await screen.findByRole('columnheader', { name: '会话' })).toBeVisible()
+    expect(screen.queryByTestId('managed-push-list-error')).toBeNull()
+  })
+
   it('会话列表端点缺失时降级为本地会话并明确提示', async () => {
     loginMockUser()
     server.use(
@@ -774,6 +791,8 @@ describe('下发会话：推进 / 放行 / 目标 / 回滚', () => {
 
     // 「列表接口没就绪」与「没下发过」是两件事，必须分开说。
     expect(await screen.findByTestId('managed-push-list-missing')).toBeInTheDocument()
+    expect(screen.queryByText('还没有下发会话')).toBeNull()
+    expect(screen.queryByTestId('managed-push-list-error')).toBeNull()
   })
 })
 

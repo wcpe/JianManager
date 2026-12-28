@@ -87,14 +87,16 @@ export async function runLimited<T>(
   limit: number,
   signal?: AbortSignal,
 ): Promise<T[]> {
-  if (limit <= 0) throw new Error('limit 必须为正')
+  if (!Number.isSafeInteger(limit) || limit <= 0) throw new Error('limit 必须为正整数')
   const results = new Array<T>(tasks.length)
   let next = 0
-  let firstError: unknown = null
+  // Promise 可用 null 或 undefined 拒绝，不能拿它们表示成功。
+  let failed = false
+  let firstError: unknown
 
   async function worker(): Promise<void> {
     for (;;) {
-      if (firstError !== null || signal?.aborted) return
+      if (failed || signal?.aborted) return
       // 先按当前游标取任务、再推进游标：tasks 是稠密数组，取不到即等价于「下标越界，
       // 已无任务可派发」，同时把 task 收窄为确定的函数。
       const task = tasks[next]
@@ -104,7 +106,10 @@ export async function runLimited<T>(
       try {
         results[i] = await task()
       } catch (err) {
-        if (firstError === null) firstError = err
+        if (!failed) {
+          failed = true
+          firstError = err
+        }
         return
       }
     }
@@ -112,7 +117,7 @@ export async function runLimited<T>(
 
   const workers = Array.from({ length: Math.min(limit, tasks.length) }, () => worker())
   await Promise.all(workers)
-  if (firstError !== null) throw firstError
+  if (failed) throw firstError
   if (signal?.aborted && next < tasks.length) {
     throw new DOMException('上传已取消', 'AbortError')
   }

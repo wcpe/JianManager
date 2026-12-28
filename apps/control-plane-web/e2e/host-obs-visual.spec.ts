@@ -1,6 +1,5 @@
-import { resolve } from 'node:path'
 import { test, expect, type Page } from '@playwright/test'
-import { login } from './helpers'
+import { devMockModuleURL, login } from './helpers'
 
 /** 
  *主机级观测四处新版式的真机截图取证。
@@ -104,8 +103,7 @@ test.describe('主机级观测版式取证（真浏览器）', () => {
   test('老 Worker 只显示受管资源，不为未上报的主机数据占位', async ({ page }) => {
     await openOverview(page)
     // 归因在首次展开时按需读取。通过页面使用的模拟路由注入旧版响应，避免与 Service Worker 争抢请求。
-    const modulePath = resolve(process.cwd(), '../../packages/devmock/src/inject.ts').replaceAll('\\', '/')
-    await page.evaluate(async (path) => {
+      await page.evaluate(async (path) => {
       const { mockInject } = await import(path)
       mockInject('get', '/metrics/resource-attribution', {
         kind: 'status',
@@ -118,7 +116,7 @@ test.describe('主机级观测版式取证（真浏览器）', () => {
           topProcesses: [],
         },
       })
-    }, `/@fs/${modulePath.replace(/^\//, '')}`)
+    }, devMockModuleURL('inject.ts'))
     await cpuAttributionTrigger(page).hover()
     const popover = page.getByTestId('overview-resource-attribution')
     await expect(popover.getByRole('link', { name: /旧版节点/ })).toBeVisible()

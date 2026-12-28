@@ -30,7 +30,6 @@ import {
 import { cardSurface, cardSurfaceTone, cn } from '@jianmanager/ui'
 import { Button } from '@jianmanager/ui/components/button'
 import { Badge } from '@jianmanager/ui/components/badge'
-import { FieldLabel } from '@jianmanager/ui/components/field-label'
 import { Panel } from '@jianmanager/ui/components/panel'
 import { PageHeader, PageShell, SettingsLayout } from '@jianmanager/ui/components/layout'
 import {
@@ -261,7 +260,7 @@ export function SettingsPageView({
     : ['appearance']
 
   // 当前分类的可编辑项（appearance 无平台项）。
-  const currentEditable = (data?.editable ?? []).filter((it) => keyCategory(it.key) === category)
+  const currentEditable = (data?.editable ?? []).filter((it) => keyCategory(it.key, 'editable') === category)
   const currentDirty = hasChanges(currentEditable.map(toDraftItem), draft, defaultSerializeKv)
 
   /** 切分类：当前分类有未保存草稿时先拦截，否则直接上报外壳。 */
@@ -525,8 +524,8 @@ function PlatformCategory({
 }: PlatformCategoryProps) {
   const { t } = useTranslation()
 
-  const editable = (data?.editable ?? []).filter((it) => keyCategory(it.key) === category)
-  const readOnly = (data?.readOnly ?? []).filter((it) => keyCategory(it.key) === category)
+  const editable = (data?.editable ?? []).filter((it) => keyCategory(it.key, 'editable') === category)
+  const readOnly = (data?.readOnly ?? []).filter((it) => keyCategory(it.key, 'readOnly') === category)
 
   const isSecurity = category === 'security'
 
@@ -676,16 +675,19 @@ function ReadOnlyRow({ item }: { item: SettingsItemView }) {
     <div className="flex items-center justify-between gap-4 px-3 py-2">
       <div className="min-w-0">
         <div className="flex items-center gap-2">
-          {/* 用 FieldLabel 而不是 <p>：它是真正的 label 元素，屏幕阅读器可关联到控件；
-              设置项的控件在同行右侧，故用 aria-labelledby 关联而不是 htmlFor（无 id 可用）。 */}
-          <FieldLabel id={`setting-label-${item.key}`} className="truncate">
+          <span id={`setting-label-${item.key}`} className="truncate text-sm font-medium">
             {settingLabel(t, item.key)}
-          </FieldLabel>
+          </span>
           {item.sensitive && <Badge variant="outline">{t('settings.masked', '已脱敏')}</Badge>}
         </div>
         <p className="text-xs text-muted-foreground font-mono">{item.key}</p>
       </div>
-      <code className="text-xs text-muted-foreground max-w-[14rem] truncate text-right">{item.value || '—'}</code>
+      <code
+        aria-labelledby={`setting-label-${item.key}`}
+        className="text-xs text-muted-foreground max-w-[14rem] truncate text-right"
+      >
+        {item.value || '—'}
+      </code>
     </div>
   )
 }

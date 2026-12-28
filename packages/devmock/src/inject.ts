@@ -12,6 +12,8 @@ export type Scenario =
   | { kind: 'empty' }
   | { kind: 'network' }
   | { kind: 'delay'; ms: number; then?: Scenario }
+  /** 由测试控制响应时机，验证取消操作不依赖计时器竞速。 */
+  | { kind: 'wait'; until: Promise<void>; then: Scenario }
 
 const overrides = new Map<string, Scenario>()
 const keyOf = (method: string, pattern: string) => `${method.toUpperCase()} ${pattern}`
@@ -28,6 +30,9 @@ export function clearInjections(): void {
 
 async function applyScenario(s: Scenario): Promise<Response> {
   switch (s.kind) {
+    case 'wait':
+      await s.until
+      return applyScenario(s.then)
     case 'delay':
       await delay(s.ms)
       return s.then ? applyScenario(s.then) : HttpResponse.json({})

@@ -469,7 +469,7 @@ function summarizeOrchestration(raw?: string): OrchestrationSummary | undefined 
   if (!raw?.includes('phases:')) return undefined
   const behaviorMatches = [...raw.matchAll(/^\s*behavior:\s*"?([^"\s#]+)"?/gm)]
   const durationMatches = [...raw.matchAll(/^\s*durationSec:\s*(\d+)/gm)]
-  const behaviors = [...new Set(behaviorMatches.map((m) => m[1]))]
+  const behaviors = [...new Set(behaviorMatches.flatMap((m) => m[1] ? [m[1]] : []))]
   const durations = durationMatches.map((m) => Number(m[1]))
   const stagger = raw.match(/^\s*staggerMs:\s*(\d+)/m)
   return {

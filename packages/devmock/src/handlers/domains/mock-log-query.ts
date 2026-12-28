@@ -15,7 +15,14 @@ export interface MockLogDocument {
 
 type Scalar = string | number | boolean
 export class MockLogQueryError extends Error {
-  constructor(message: string, public status = 501, public code = 'UNSUPPORTED') { super(message) }
+  readonly status: number
+  readonly code: string
+
+  constructor(message: string, status = 501, code = 'UNSUPPORTED') {
+    super(message)
+    this.status = status
+    this.code = code
+  }
 }
 
 export function projectMockLog(row: MockLogDocument): Record<string, Scalar> {

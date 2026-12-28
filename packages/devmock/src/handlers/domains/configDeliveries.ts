@@ -669,7 +669,7 @@ export const handlers = [
     const found = deliveryOrders.list((o) => o.id === id)[0]
     if (!found) return HttpResponse.json({ code: 'NOT_FOUND', message: '交付单不存在' }, { status: 404 })
     // 启动后进入放量中：同时把 startedAt 写上，界面「已开始」分支才正确
-    const updated = deliveryOrders.update(id, {
+    deliveryOrders.update(id, {
       status: 'rolling',
       startedAt: rfc3339(),
       currentBatch: 1,

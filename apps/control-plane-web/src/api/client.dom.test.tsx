@@ -3,6 +3,7 @@ import { http, HttpResponse } from 'msw'
 import { API } from '@jianmanager/devmock/api'
 import { server } from '@jianmanager/devmock/server'
 import api, { ensureFreshToken } from './client'
+import { mockStartup, trackMockStartup } from './mock-startup'
 import { useAuthStore } from '@/stores/auth'
 
 function loginWithExpiredToken(refreshToken: string): string {
@@ -93,5 +94,49 @@ describe('refresh Promise 并发与失败恢复', () => {
     await expect(ensureFreshToken()).resolves.toBe(expiredToken)
     await expect(ensureFreshToken()).resolves.toBe('access-retried')
     expect(refreshCount).toBe(2)
+  })
+})
+
+describe('模拟服务首批请求', () => {
+  it('请求和流式入口都读取接管后的会话', async () => {
+    let start!: () => void
+    trackMockStartup(new Promise<void>((resolve) => { start = resolve }))
+    const original = localStorage.getItem('accessToken')
+    const requests: string[] = []
+    try {
+      localStorage.removeItem('accessToken')
+      const token = ensureFreshToken()
+      const request = api.get('/auth/me', {
+        adapter: async (config) => {
+          requests.push(String(config.headers.Authorization))
+          return { config, data: {}, headers: {}, status: 200, statusText: 'OK' }
+        },
+      })
+      localStorage.setItem('accessToken', 'mock-session')
+      start()
+      expect(await token).toBe('mock-session')
+      await request
+      expect(requests).toEqual(['Bearer mock-session'])
+      expect(mockStartup).toBeUndefined()
+    } finally {
+      start()
+      if (original === null) localStorage.removeItem('accessToken')
+      else localStorage.setItem('accessToken', original)
+    }
+  })
+
+  it('旧启动完成不干扰新启动，失败会解除等待', async () => {
+    let complete!: () => void
+    let reject!: (err: Error) => void
+    trackMockStartup(new Promise<void>((resolve) => { complete = resolve }))
+    const previous = mockStartup
+    trackMockStartup(new Promise<void>((_, fail) => { reject = fail }))
+    const current = mockStartup
+    complete()
+    await previous
+    expect(mockStartup).toBe(current)
+    reject(new Error('模拟启动不可用'))
+    await current
+    expect(mockStartup).toBeUndefined()
   })
 })

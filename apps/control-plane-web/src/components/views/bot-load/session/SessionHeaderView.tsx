@@ -55,6 +55,10 @@ export function SessionHeaderView({
   const live = isLiveRunState(run.runState)
   const terminal = isTerminalRunState(run.runState)
   const stopping = run.runState === 'stopping' || run.runState === 'cancelling'
+  const actionPending = stopPending || cancelPending
+  const canStop = live && !stopping && !actionPending
+  const canCancel = !terminal && run.runState !== 'cancelling' && !actionPending
+  const canConfirm = confirm === 'stop' ? canStop : confirm === 'cancel' && canCancel
   /** 
    * 报告可导出 = 运行已终态 **且** 报告已就绪。
    *
@@ -67,6 +71,7 @@ export function SessionHeaderView({
   const canReport = terminal && reportReady
 
   const onConfirm = () => {
+    if (!canConfirm) return
     if (confirm === 'stop') {
       onStop()
     } else if (confirm === 'cancel') {
@@ -118,25 +123,27 @@ export function SessionHeaderView({
         ]}
         actions={
           <>
-            {live && (
+            {!terminal && (
               <>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={stopping || stopPending}
-                  onClick={() => setConfirm('stop')}
-                >
-                  {stopPending ? (
-                    <Loader2 className="size-3.5 animate-spin" />
-                  ) : (
-                    <Square className="size-3.5" />
-                  )}
-                  {t('botLoad.stop')}
-                </Button>
+                {live && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!canStop}
+                    onClick={() => setConfirm('stop')}
+                  >
+                    {stopPending ? (
+                      <Loader2 className="size-3.5 animate-spin" />
+                    ) : (
+                      <Square className="size-3.5" />
+                    )}
+                    {t('botLoad.stop')}
+                  </Button>
+                )}
                 <Button
                   size="sm"
                   variant="destructive"
-                  disabled={cancelPending}
+                  disabled={!canCancel}
                   onClick={() => setConfirm('cancel')}
                 >
                   {cancelPending ? (
@@ -190,6 +197,7 @@ export function SessionHeaderView({
             </Button>
             <Button
               variant={confirm === 'cancel' ? 'destructive' : 'default'}
+              disabled={!canConfirm}
               onClick={onConfirm}
             >
               {t('common.confirm')}

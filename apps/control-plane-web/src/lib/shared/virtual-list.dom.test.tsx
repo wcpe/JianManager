@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { fireEvent, render, waitFor } from '@testing-library/react'
+import { act, fireEvent, render } from '@testing-library/react'
 import { useVirtualRows } from './virtual-list'
 
 /**
@@ -39,8 +39,12 @@ function Harness({ starts }: { starts: number[] }) {
   return <div ref={containerRef} onScroll={onScroll} data-testid="viewport" />
 }
 
-/** 等一帧 rAF + 一次 React 微任务刷新，让滚动合并的结果落定。 */
-const settle = () => new Promise((resolve) => setTimeout(resolve, 50))
+/** 与被测滚动回调排入同一动画帧，再让 React 提交这一批更新。 */
+async function settle() {
+  await act(async () => {
+    await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()))
+  })
+}
 
 describe('useVirtualRows 滚动路径', () => {
   it('同一帧内的多次滚动合并为一次渲染，且直接落到最后一个位置', async () => {
@@ -52,8 +56,8 @@ describe('useVirtualRows 滚动路径', () => {
     // （同一状态下多渲染一次），那是挂载期的账，不属于滚动路径。
     el.scrollTop = 5 * ITEM_SIZE
     fireEvent.scroll(el)
-    await waitFor(() => expect(starts.at(-1)).toBe(5))
     await settle()
+    expect(starts.at(-1)).toBe(5)
 
     // 一帧内连滚三次（触控板惯性 / 程序化赋值叠加用户滚动都会这样）。
     const before = starts.length
@@ -64,8 +68,8 @@ describe('useVirtualRows 滚动路径', () => {
     el.scrollTop = 30 * ITEM_SIZE
     fireEvent.scroll(el)
 
-    await waitFor(() => expect(starts.at(-1)).toBe(30))
     await settle()
+    expect(starts.at(-1)).toBe(30)
 
     // 合并后只渲染一次，且是最终位置：10/20 这两个中间位置从未进入渲染序列。
     expect(starts.slice(before)).toEqual([30])
@@ -76,8 +80,8 @@ describe('useVirtualRows 滚动路径', () => {
     fireEvent.scroll(el)
     el.scrollTop = 50 * ITEM_SIZE
     fireEvent.scroll(el)
-    await waitFor(() => expect(starts.at(-1)).toBe(50))
     await settle()
+    expect(starts.at(-1)).toBe(50)
 
     expect(starts.slice(afterFirstBurst)).toEqual([50])
   })
@@ -92,8 +96,8 @@ describe('useVirtualRows 滚动路径', () => {
     // 先真实滚一次，让 metrics.scrollOffset 与 DOM 一致。
     el.scrollTop = 5 * ITEM_SIZE
     fireEvent.scroll(el)
-    await waitFor(() => expect(starts.at(-1)).toBe(5))
     await settle()
+    expect(starts.at(-1)).toBe(5)
     const rendersAfterMove = starts.length
 
     // 浏览器在「到头/到底、内容没变、程序化赋值落回原位」等场景会派发 scroll 而 scrollTop 不变。

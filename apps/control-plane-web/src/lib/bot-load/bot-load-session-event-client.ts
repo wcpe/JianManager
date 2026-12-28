@@ -123,27 +123,27 @@ export class BotLoadEventClient {
 
   start(): void {
     if (this.closedPermanently) return
-    this.clearReconnect()
-    void this.connect()
     this.bindVisibility()
+    void this.connect()
   }
 
   stop(): void {
+    this.finish('closed')
+  }
+
+  /** 收到 complete 后调用，永久关闭。 */
+  complete(): void {
+    this.stop()
+  }
+
+  private finish(status: 'closed' | 'error', detail?: string) {
+    if (this.closedPermanently) return
     this.closedPermanently = true
     this.clearReconnect()
     this.unbindVisibility()
     this.abort?.abort()
     this.abort = null
-    this.setStatus('closed')
-  }
-
-  /** 收到 complete 后调用：永久关闭。 */
-  complete(): void {
-    this.closedPermanently = true
-    this.clearReconnect()
-    this.abort?.abort()
-    this.abort = null
-    this.setStatus('closed')
+    this.setStatus(status, detail)
   }
 
   private setStatus(status: BotLoadEventClientStatus, detail?: string) {
@@ -159,29 +159,36 @@ export class BotLoadEventClient {
   }
 
   private scheduleReconnect(reason?: string) {
-    if (this.closedPermanently || this.opts.autoReconnect === false) {
+    if (this.closedPermanently) return
+    if (this.opts.autoReconnect === false) {
       this.setStatus('error', reason)
       return
     }
     const delays = this.opts.backoffMs ?? DEFAULT_BACKOFF
     const delay = delays[Math.min(this.attempt, delays.length - 1)] ?? 10_000
     this.attempt += 1
-    this.setStatus('reconnecting', reason)
+    this.clearReconnect()
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null
       void this.connect()
     }, delay)
+    this.setStatus('reconnecting', reason)
   }
 
   private async connect() {
     if (this.closedPermanently) return
+    this.clearReconnect()
     this.abort?.abort()
-    this.abort = new AbortController()
+    const controller = new AbortController()
+    this.abort = controller
+    // 旧连接即使不响应 AbortSignal，也不能交付帧或更改新连接的状态。
+    const current = () => this.abort === controller && !controller.signal.aborted && !this.closedPermanently
     this.setStatus(this.attempt > 0 ? 'reconnecting' : 'connecting')
 
     try {
+      if (!current()) return
       const token = await this.opts.getToken()
-      if (this.abort.signal.aborted || this.closedPermanently) return
+      if (!current()) return
       if (!token) {
         this.scheduleReconnect('no_token')
         return
@@ -196,12 +203,15 @@ export class BotLoadEventClient {
       const fetchImpl = this.opts.fetchImpl ?? fetch
       const resp = await fetchImpl(this.opts.url, {
         headers,
-        signal: this.abort.signal,
+        signal: controller.signal,
       })
 
+      if (!current()) {
+        await resp.body?.cancel().catch(() => {})
+        return
+      }
       if (resp.status === 404) {
-        this.closedPermanently = true
-        this.setStatus('error', 'not_found')
+        this.finish('error', 'not_found')
         return
       }
       if (resp.status === 401) {
@@ -211,7 +221,7 @@ export class BotLoadEventClient {
       }
       if (resp.status === 503) {
         this.setStatus('unavailable', 'stream_unavailable')
-        this.scheduleReconnect('unavailable')
+        if (current()) this.scheduleReconnect('unavailable')
         return
       }
       if (!resp.ok || !resp.body) {
@@ -220,13 +230,16 @@ export class BotLoadEventClient {
       }
 
       this.attempt = 0
-      this.setStatus('open')
       const reader = resp.body.getReader()
+      const cancel = () => { void reader.cancel().catch(() => {}) }
+      controller.signal.addEventListener('abort', cancel, { once: true })
+      this.setStatus('open')
       const decoder = new TextDecoder()
       let buffer = ''
 
-      while (true) {
+      while (current()) {
         const { done, value } = await reader.read()
+        if (!current()) return
         if (done) {
           this.scheduleReconnect('stream_end')
           break
@@ -235,17 +248,17 @@ export class BotLoadEventClient {
         const { frames, rest } = parseSseBuffer(buffer)
         buffer = rest
         for (const frame of frames) {
-          if (frame.id) this.lastEventId = frame.id
+          if (!current()) return
+          if (frame.id !== undefined) this.lastEventId = frame.id || null
+          this.opts.onEvent(frame)
           if (frame.event === 'complete') {
-            this.opts.onEvent(frame)
-            this.complete()
+            if (current()) this.complete()
             return
           }
-          this.opts.onEvent(frame)
         }
       }
     } catch (err) {
-      if (this.abort?.signal.aborted || this.closedPermanently) return
+      if (!current()) return
       this.scheduleReconnect(err instanceof Error ? err.message : 'network_error')
     }
   }
@@ -262,7 +275,9 @@ export class BotLoadEventClient {
         this.hiddenTimer = setTimeout(() => {
           this.hiddenTimer = null
           // 长时间隐藏：断开以省资源，可见时重连。
+          this.clearReconnect()
           this.abort?.abort()
+          this.abort = null
           this.setStatus('idle', 'hidden')
         }, this.opts.hiddenDisconnectMs ?? 60_000)
       } else {
@@ -270,12 +285,13 @@ export class BotLoadEventClient {
           clearTimeout(this.hiddenTimer)
           this.hiddenTimer = null
         }
-        if (!this.closedPermanently && this.status !== 'open' && this.status !== 'connecting') {
+        if (!this.closedPermanently && (this.status === 'idle' || this.reconnectTimer !== null)) {
           void this.connect()
         }
       }
     }
     document.addEventListener('visibilitychange', this.visibilityHandler)
+    if (this.opts.isDocumentHidden?.() ?? document.visibilityState === 'hidden') this.visibilityHandler()
   }
 
   private unbindVisibility() {
@@ -292,9 +308,7 @@ export class BotLoadEventClient {
 
 type SharedEntry = {
   client: BotLoadEventClient
-  refCount: number
-  listeners: Set<BotLoadEventHandler>
-  statusListeners: Set<BotLoadStatusHandler>
+  listeners: Set<{ onEvent: BotLoadEventHandler; onStatus?: BotLoadStatusHandler }>
 }
 
 const shared = new Map<string, SharedEntry>()
@@ -314,37 +328,34 @@ export function subscribeBotLoadRunStream(opts: {
   const key = String(opts.runId)
   let entry = shared.get(key)
   if (!entry) {
-    const listeners = new Set<BotLoadEventHandler>()
-    const statusListeners = new Set<BotLoadStatusHandler>()
+    const listeners: SharedEntry['listeners'] = new Set()
     const client = new BotLoadEventClient({
       runId: opts.runId,
       url: opts.url,
       getToken: opts.getToken,
       fetchImpl: opts.fetchImpl,
       onEvent: (frame) => {
-        for (const l of listeners) l(frame)
+        for (const l of listeners) l.onEvent(frame)
       },
       onStatus: (status, detail) => {
-        for (const l of statusListeners) l(status, detail)
+        for (const l of listeners) l.onStatus?.(status, detail)
       },
     })
-    entry = { client, refCount: 0, listeners, statusListeners }
+    entry = { client, listeners }
     shared.set(key, entry)
-    client.start()
   }
-  entry.refCount += 1
-  entry.listeners.add(opts.onEvent)
-  if (opts.onStatus) entry.statusListeners.add(opts.onStatus)
+
+  // 同一个回调可被订阅多次。每个退订函数只拥有自己的记录。
+  const subscription = { onEvent: opts.onEvent, onStatus: opts.onStatus }
+  entry.listeners.add(subscription)
+  if (entry.listeners.size === 1) entry.client.start()
+  else opts.onStatus?.(entry.client.getStatus())
 
   return () => {
-    const cur = shared.get(key)
-    if (!cur) return
-    cur.listeners.delete(opts.onEvent)
-    if (opts.onStatus) cur.statusListeners.delete(opts.onStatus)
-    cur.refCount -= 1
-    if (cur.refCount <= 0) {
-      cur.client.stop()
+    if (shared.get(key) !== entry || !entry.listeners.delete(subscription)) return
+    if (entry.listeners.size === 0) {
       shared.delete(key)
+      entry.client.stop()
     }
   }
 }

@@ -16,7 +16,7 @@ function resolveAppVersion(): string {
   try {
     return execFileSync(
       process.execPath,
-      [path.resolve(__dirname, '../../scripts/release-metadata.mjs'), '--print-version'],
+      [path.resolve(import.meta.dirname, '../../scripts/release-metadata.mjs'), '--print-version'],
       { encoding: 'utf8' },
     ).trim()
   } catch {
@@ -83,7 +83,7 @@ export default defineConfig(({ mode }) => {
   plugins: [react(), tailwindcss()],
   // @jianmanager/ui 经 pnpm workspace 真依赖解析（源码 exports，Vite 直接转译），不再 alias。
   resolve: {
-    alias: [{ find: '@', replacement: path.resolve(__dirname, './src') }],
+    alias: [{ find: '@', replacement: path.resolve(import.meta.dirname, './src') }],
   },
   optimizeDeps: {
     // 第一方 workspace 包以**源码**形式被消费（exports 直接指向 src、由消费方 Vite 转译），
@@ -125,6 +125,8 @@ export default defineConfig(({ mode }) => {
   // vitest 双 project：node 跑纯逻辑单测（保留现状），
   // dom 跑 jsdom + testing-library 的组件 / 页面强断言（*.dom.test.tsx）。互不污染。
   test: {
+    // 无终端的分片运行也要持续输出进度，便于区分耗时测试与进程未退出。
+    reporters: process.stdout.isTTY ? undefined : ['tree'],
     /** 
      * 覆盖率（补齐规则与工具的脱节）。
      *

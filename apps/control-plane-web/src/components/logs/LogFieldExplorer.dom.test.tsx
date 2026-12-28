@@ -333,7 +333,7 @@ describe('LogFieldExplorer', () => {
     const user = userEvent.setup()
     renderWithProviders(<LogFieldExplorer params={{ ...params, source }} enabled fields={fields} onFilter={() => {}} />)
     await user.click(screen.getByTestId('log-field-explorer-trigger'))
-    expect(screen.getByText('仅实例 VL 日志的固定查询视图支持字段分析。')).toBeInTheDocument()
+    expect(screen.getByText('请选择实例日志和明确的时间范围，再进行字段分析。')).toBeVisible()
     expect(screen.queryByLabelText('字段')).not.toBeInTheDocument()
   })
 
@@ -352,7 +352,7 @@ describe('LogFieldExplorer', () => {
     }
     renderWithProviders(<Harness />)
     await user.click(screen.getByTestId('log-field-explorer-trigger'))
-    expect(screen.getByText('仅实例 VL 日志的固定查询视图支持字段分析。')).toBeInTheDocument()
+    expect(screen.getByText('请选择实例日志和明确的时间范围，再进行字段分析。')).toBeVisible()
     expect(calls).toBe(0)
     act(() => update({ params, enabled: true }))
     await selectValueLike(user, screen.getByLabelText('字段'), 'shard');

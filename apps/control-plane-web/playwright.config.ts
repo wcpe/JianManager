@@ -10,6 +10,7 @@ const e2eBaseURL = process.env.PLAYWRIGHT_BASE_URL ?? `http://127.0.0.1:${e2ePor
  */
 export default defineConfig({
   testDir: './e2e',
+  globalSetup: './playwright.chromium.ts',
   // benchmark 与登录就绪依赖同一个 mock dev server，串行跑避免并发抢资源造成假性掉帧。
   fullyParallel: false,
   forbidOnly: !!process.env.CI,

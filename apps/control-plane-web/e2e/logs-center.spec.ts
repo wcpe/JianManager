@@ -1,22 +1,21 @@
 import { test, expect, type Page, type Download } from '@playwright/test'
-import { readFile } from 'node:fs/promises'
+import { text } from 'node:stream/consumers'
 import { resolve } from 'node:path'
-import { login } from './helpers'
+import { devMockModuleURL, login } from './helpers'
 
 const evidenceRoot = process.env.PANEL_BROWSER_EVIDENCE_DIR ?? resolve(process.cwd(), '../../.tmp/vl-six-fix-31cf5b3d')
-const dbModulePath = `/@fs${resolve(process.cwd(), '../../packages/devmock/src/db/index.ts')}`
-const injectModulePath = `/@fs${resolve(process.cwd(), '../../packages/devmock/src/inject.ts')}`
+const dbModulePath = devMockModuleURL('db/index.ts')
+const injectModulePath = devMockModuleURL('inject.ts')
 
 async function downloadRows(download: Download, name: string): Promise<Record<string, unknown>[]> {
-  const path = resolve(evidenceRoot, `panel-${name}.ndjson`)
-  await download.saveAs(path)
-  return (await readFile(path, 'utf8')).split('\n').filter(Boolean).map((line) => JSON.parse(line) as Record<string, unknown>)
+  // 只在明确要求留存证据时复制附件。直接从下载流解码，按每条 NDJSON 记录比较。
+  if (process.env.PANEL_BROWSER_EVIDENCE_DIR) await download.saveAs(resolve(evidenceRoot, 'panel-' + name + '.ndjson'))
+  const rows = await text(await download.createReadStream())
+  return rows.split('\n').filter(Boolean).map((line) => JSON.parse(line) as Record<string, unknown>)
 }
+
 async function exportFromMenu(page: Page, label: string) {
-  const closeToast = page.getByRole('button', { name: 'Close toast' })
-  if (await closeToast.count()) {
-    await closeToast.first().click()
-  }
+  // 提示在动画或自动关闭中可能随时卸载。只等待真实导出入口可操作。
   await page.getByTestId('logs-export-trigger').click()
   await page.getByRole('menuitem', { name: label, exact: true }).click()
 }
@@ -117,7 +116,7 @@ test('日志中心 实时跟随 + 时间范围 + 级别过滤 + 导出 + 分页'
 
   await expect(page.getByRole('button', { name: '下一页' })).toBeVisible()
 
-  await page.screenshot({ path: resolve(evidenceRoot, 'panel-logs-smoke.png'), fullPage: true })
+  if (process.env.PANEL_BROWSER_EVIDENCE_DIR) await page.screenshot({ path: resolve(evidenceRoot, 'panel-logs-smoke.png'), fullPage: true })
 })
 
 /** 每条有限流程独立建同样的161+2事件夹具，不靠延长全局超时塞进所有交互。 */
@@ -140,71 +139,85 @@ async function prepareBrowserLogs(page: Page) {
     for (const row of logs.list()) logs.remove(row.id)
     for (const row of rows) logs.insert(row)
   }, { path: dbModulePath, rows })
-  // 改回相对窗口时刷新实际锚点，避免种子创建时刻晚于刚打开页面的上界。
-  await page.getByTestId('logs-range-select').click()
-  await page.getByRole('option', { name: '全部时间', exact: true }).click()
+  // 默认最近一小时。改为最近 15 分钟，直接刷新夹具的锚点。
   await page.getByTestId('logs-range-select').click()
   await page.getByRole('option', { name: '最近 15 分钟', exact: true }).click()
   await expect(page.getByText('浏览器六项-0', { exact: true })).toBeVisible()
-  // 一页 100 条（LogsPage 的 PAGE_SIZE）——163 条夹具里 161 条落在「最近15分钟」窗口内，
-  // 所以当前页渲染满 100 行。
-  //
-  // 早前这里写的是 `<= 24`，与现在的分页尺寸对不上（24 是更早实现遗留的常数），
-  // 已在日志中心重构后失效；真正需要守的是「不多于页尺寸」与「不少于一页」。
-  const rendered = await page.getByTestId('log-row').count()
-  expect(rendered).toBeLessThanOrEqual(100)
-  expect(rendered).toBeGreaterThan(24)
+  await expect(page.getByTestId('log-row')).toHaveCount(100)
   return { rows, seen }
 }
 
-test('六项修复：真实浏览器附件逐字段核对当前页、跨页与整窗', async ({ page }) => {
+test('日志导出保留当前页和跨页附件的完整记录', async ({ page }) => {
   const { rows } = await prepareBrowserLogs(page)
   expect(await downloadFromMenu(page, '导出当前页', 'browser-current-page-1')).toEqual(rows.slice(0, 100))
   await page.getByRole('button', { name: '下一页' }).click()
   await expect(page.getByText('浏览器六项-100', { exact: true })).toBeVisible()
   expect(await downloadFromMenu(page, '导出当前页', 'browser-current-page-2')).toEqual(rows.slice(100, 161))
+})
+
+test('日志全部匹配导出覆盖完整窗口', async ({ page }) => {
+  const { rows } = await prepareBrowserLogs(page)
   expect(await downloadFromMenu(page, '导出全部匹配', 'browser-all-matches')).toEqual(rows.slice(0, 161))
 })
 
-test('六项修复：真实浏览器移窗与UTC范围使用正确scope，取消不下载', async ({ page }) => {
-  const { rows, seen } = await prepareBrowserLogs(page)
+test('日志翻页移窗后按新窗口导出全部匹配', async ({ page }) => {
+  const { rows } = await prepareBrowserLogs(page)
   await page.getByRole('button', { name: '下一页' }).click()
   await expect(page.getByText('浏览器六项-100', { exact: true })).toBeVisible()
   await page.getByRole('button', { name: '下一页' }).click()
   await expect(page.getByText('浏览器六项-161', { exact: true })).toBeVisible()
   expect(await downloadFromMenu(page, '导出全部匹配', 'browser-shifted-window')).toEqual(rows.slice(161))
+})
 
+test('日志 UTC 自选范围不沿用旧视图', async ({ page }) => {
+  const { rows, seen } = await prepareBrowserLogs(page)
   await exportFromMenu(page, '导出所选时间段')
   const dialog = page.getByRole('dialog', { name: '选择导出时间段' })
   await expect(dialog).toBeVisible()
   await page.getByLabel('开始时间（UTC）').fill(rows[41].time.slice(0, 19))
   await page.getByLabel('结束时间（UTC）').fill(rows[40].time.slice(0, 19))
-  await page.screenshot({ path: resolve(evidenceRoot, 'panel-browser-range-dialog.png'), fullPage: true })
+  if (process.env.PANEL_BROWSER_EVIDENCE_DIR) await page.screenshot({ path: resolve(evidenceRoot, 'panel-browser-range-dialog.png'), fullPage: true })
   const [rangeDownload] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: '导出该时间段' }).click()])
   const selected = await downloadRows(rangeDownload, 'browser-selected-range')
   // 精确附件保持全字段相等；from 边界包含，恰好等于 to 的事件必须排除。
   expect(selected).toEqual([rows[41]])
   expect(selected).toHaveLength(1)
   expect(selected.map((row) => row.event_id)).toEqual(['browser-event-41'])
-  expect(selected).not.toContainEqual(rows[40])
   const rangeParams = lastParams(seen, '/api/v1/logs/federation/export')!
   expect(rangeParams.get('from')).toBe(rows[41].time)
   expect(rangeParams.get('to')).toBe(rows[40].time)
   expect(rangeParams.has('viewId')).toBe(false)
   expect(rangeParams.has('cursor')).toBe(false)
+})
 
-  await page.evaluate(async (path) => {
+test('取消待处理的日志导出后不下载且入口可用', async ({ page }) => {
+  await prepareBrowserLogs(page)
+  const release = await page.evaluateHandle(async (path) => {
     const { mockInject } = await import(path)
-    mockInject('post', '/logs/federation/export', { kind: 'delay', ms: 5000, then: { kind: 'status', status: 403 } })
+    let finish!: () => void
+    const until = new Promise<void>((resolve) => { finish = resolve })
+    mockInject('post', '/logs/federation/export', { kind: 'wait', until, then: { kind: 'status', status: 403 } })
+    return finish
   }, injectModulePath)
   const downloaded: Download[] = []
   page.on('download', (download) => downloaded.push(download))
-  await exportFromMenu(page, '导出全部匹配')
-  await page.getByRole('button', { name: '取消', exact: true }).click()
-  await expect(page.getByTestId('logs-export-trigger')).toBeEnabled()
+  try {
+    await Promise.all([
+      page.waitForRequest((req) => req.method() === 'POST' && new URL(req.url()).pathname === '/api/v1/logs/federation/export'),
+      exportFromMenu(page, '导出全部匹配'),
+    ])
+    await page.getByRole('button', { name: '取消', exact: true }).click()
+    await expect(page.getByTestId('logs-export-trigger')).toBeEnabled()
+  } finally {
+    await release.evaluate((finish) => finish())
+    await release.dispose()
+  }
+  await expect(page.getByRole('button', { name: '取消', exact: true })).toHaveCount(0)
   expect(downloaded).toHaveLength(0)
-  await page.setViewportSize({ width: 1280, height: 720 })
-  await page.screenshot({ path: resolve(evidenceRoot, 'panel-browser-logs-1280.png'), fullPage: true })
+  if (process.env.PANEL_BROWSER_EVIDENCE_DIR) {
+    await page.setViewportSize({ width: 1280, height: 720 })
+    await page.screenshot({ path: resolve(evidenceRoot, 'panel-browser-logs-1280.png'), fullPage: true })
+  }
 })
 
 /*
@@ -234,7 +247,7 @@ test('六项修复：英文深色与窄视口下导出对话框仍可操作', as
   expect(bounds!.width).toBeLessThanOrEqual(390)
   expect(bounds!.height).toBeLessThanOrEqual(844)
   await expect(page.getByRole('button', { name: 'Export this time range', exact: true })).toBeVisible()
-  await page.screenshot({ path: resolve(evidenceRoot, 'panel-browser-en-dark-range-390.png'), fullPage: true })
+  if (process.env.PANEL_BROWSER_EVIDENCE_DIR) await page.screenshot({ path: resolve(evidenceRoot, 'panel-browser-en-dark-range-390.png'), fullPage: true })
   await page.keyboard.press('Escape')
   await expect(range).not.toBeVisible()
   /*

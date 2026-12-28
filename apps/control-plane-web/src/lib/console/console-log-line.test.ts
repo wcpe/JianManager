@@ -58,8 +58,8 @@ describe('LogLineParser 前缀解析', () => {
       '[09:12:13] [Server thread/INFO]: [top.wcpe.allincore.platform.bukkit.plugin.waypoint.BukkitWaypointTransport] [Waypoint] 已下发传送点'
     const line = parseOne(raw)
     expect(line.raw).toBe(raw)
-    expect(line.body).toContain(
-      '[top.wcpe.allincore.platform.bukkit.plugin.waypoint.BukkitWaypointTransport]',
+    expect(line.body).toBe(
+      '[top.wcpe.allincore.platform.bukkit.plugin.waypoint.BukkitWaypointTransport] [Waypoint] 已下发传送点',
     )
     expect(line.displayBody).toBe('[BukkitWaypointTransport] [Waypoint] 已下发传送点')
     expect(line.abbreviations).toEqual([

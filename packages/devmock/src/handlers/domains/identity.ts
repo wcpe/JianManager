@@ -229,6 +229,13 @@ export const handlers = [
     )
   }),
 
+  // 初始演示用户没有个人令牌。列表读取仍需有效会话。
+  domainRoute('get', '/user/tokens', (info) => {
+    const denied = requireAuth(info)
+    if (denied) return denied
+    return HttpResponse.json({ tokens: [], count: 0 })
+  }),
+
   // --- users ---
   domainRoute('post', '/users', async (info) => {
     const denied = requirePlatformAdmin(info)

@@ -395,7 +395,7 @@ function currentConfigHash(instanceId: number, filePath: string): string {
   const versions = configVersions
     .list((v) => v.instanceId === instanceId && v.filePath === filePath)
     .sort((a, b) => b.id - a.id)
-  if (versions.length > 0) return mockHash(versions[0].content)
+  if (versions[0]) return mockHash(versions[0].content)
   const cfg = findConfig(instanceId, filePath)
   return mockHash(cfg?.content ?? '')
 }
@@ -516,7 +516,7 @@ export const handlers = [
     }
     const cfg = findConfig(instanceId, path)
     if (cfg) {
-      const nextFields = cfg.fields.map((f) => (f.key in fields ? { ...f, value: fields[f.key] } : f))
+      const nextFields = cfg.fields.map((f) => (Object.hasOwn(fields, f.key) ? { ...f, value: fields[f.key] ?? f.value } : f))
       const nextContent = nextFields.map((f) => `${f.key}=${f.value}`).join('\n')
       configFiles.update(cfg.id, { fields: nextFields, content: nextContent, updatedAt: Date.now() })
     }

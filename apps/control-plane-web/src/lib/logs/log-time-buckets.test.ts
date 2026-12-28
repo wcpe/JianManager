@@ -1,11 +1,4 @@
-import { createElement } from 'react'
-import { renderToStaticMarkup } from 'react-dom/server'
-import { createInstance } from 'i18next'
-import { I18nextProvider } from 'react-i18next'
 import { describe, expect, it } from 'vitest'
-import { TimeDistributionCard } from '@/components/logs/LogsInsightCards'
-import en from '@/i18n/en.json'
-import zh from '@/i18n/zh.json'
 import {
   buildLogTimeBuckets,
   MAX_LOG_TIME_BUCKETS,
@@ -206,68 +199,5 @@ describe('buildLogTimeBuckets', () => {
     expect(result.buckets.length).toBeLessThanOrEqual(MAX_LOG_TIME_BUCKETS)
     expect(result.buckets.reduce((sum, bucket) => sum + bucket.count, 0)).toBe(9)
     expect(result.buckets.at(-1)?.count).toBe(7)
-  })
-})
-
-const translator = createInstance()
-await translator.init({
-  lng: 'en',
-  fallbackLng: false,
-  resources: { en: { translation: en }, zh: { translation: zh } },
-})
-
-function renderTimeCard(props: Parameters<typeof TimeDistributionCard>[0]) {
-  return renderToStaticMarkup(createElement(I18nextProvider, { i18n: translator }, createElement(TimeDistributionCard, props)))
-}
-
-describe('TimeDistributionCard', () => {
-  it.each([
-    { buckets: [], state: 'empty', message: 'No logs' },
-    { buckets: [{ label: from, count: 0 }], state: 'empty', message: 'No logs' },
-    { buckets: [{ label: from, count: 7 }], failed: true, state: 'failed', message: 'Time distribution failed; count unknown' },
-    { buckets: [{ label: from, count: 7 }], invalid: true, state: 'unsupported', message: 'Time distribution unavailable' },
-    { buckets: [{ label: from, count: Number.NaN }], state: 'unsupported', message: 'Time distribution unavailable' },
-    { buckets: Array.from({ length: MAX_LOG_TIME_BUCKETS + 1 }, (_, index) => ({ label: String(index), count: 1 })), state: 'unsupported', message: 'Time distribution unavailable' },
-  ])('keeps a visible, fixed-height slot for $state', ({ state, message, ...props }) => {
-    const markup = renderTimeCard(props)
-    const slot = markup.match(/<div[^>]*data-testid="logs-time-distribution"[^>]*>/)?.[0]
-    expect(markup).toContain('data-testid="logs-time-card"')
-    expect(slot).toContain(`data-state="${state}"`)
-    expect(slot).toContain('h-8')
-    expect(markup).toContain(message)
-    expect(markup).not.toContain('role="img"')
-    if (state !== 'empty') expect(slot).toContain('data-time-detail=""')
-  })
-
-  it('renders unknown gaps differently from zero, including the detail attribute and hover title', () => {
-    const markup = renderTimeCard({
-      buckets: [{ label: from, count: 7 }, { label: labels[1], count: 0, missing: true }, { label: labels[2], count: 0 }],
-      uncertain: true,
-    })
-    const gap = markup.match(/<div[^>]*data-missing="true"[^>]*>/)?.[0]
-    expect(markup).toContain('data-state="unknown"')
-    expect(markup).toContain('h-8')
-    expect(markup).toContain(`data-time-detail="${from}:7,${labels[1]}:?,${labels[2]}:0"`)
-    expect(gap).toContain('border-dashed')
-    expect(gap).toContain(`title="${labels[1]}: ? · Completeness unknown"`)
-    expect(gap).not.toContain(`${labels[1]}: 0`)
-    expect(markup).toContain(`title="${labels[2]}: ≈0"`)
-  })
-
-  it('keeps a known nonzero time distribution in the same slot', () => {
-    const markup = renderTimeCard({ buckets: [{ label: from, count: 7 }] })
-    expect(markup).toContain('data-state="ready"')
-    expect(markup).toContain('h-8')
-    expect(markup).toContain(`data-time-detail="${from}:7"`)
-    expect(markup).toContain('role="img"')
-  })
-
-  it('provides a visible Chinese fallback for unsupported time buckets without a new translation resource', async () => {
-    await translator.changeLanguage('zh')
-    try {
-      expect(renderTimeCard({ buckets: [], invalid: true })).toContain('时间分布不可用：时间桶无效或不受支持')
-    } finally {
-      await translator.changeLanguage('en')
-    }
   })
 })

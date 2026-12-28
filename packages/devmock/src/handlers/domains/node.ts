@@ -173,7 +173,7 @@ async function readMultipartFields(request: Request): Promise<MultipartAssetFiel
       name: field('name'),
       version: field('version'),
       filename: fileMatch?.[1],
-      size: fileMatch ? fileMatch[2].length : undefined,
+      size: fileMatch?.[2]?.length,
     }
   }
 }

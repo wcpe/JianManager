@@ -1,4 +1,5 @@
 import axios from 'axios'
+import { mockStartup } from './mock-startup'
 import { isTokenExpired } from '@/lib/auth/jwt'
 import { useAuthStore } from '@/stores/auth'
 
@@ -45,6 +46,7 @@ let refreshPromise: Promise<string> | null = null
 function refreshTokens(): Promise<string> {
   if (refreshPromise) return refreshPromise
   const pending = (async () => {
+    if (mockStartup) await mockStartup
     const refreshToken = localStorage.getItem('refreshToken')
     if (!refreshToken) {
       throw new Error('no refresh token')
@@ -67,6 +69,7 @@ function refreshTokens(): Promise<string> {
 // 避免登录态下加载期出现一条无谓的 401（BUG-008）。刷新失败时不阻断本次请求——
 // 让其照常发出并由响应 401 拦截器统一处理（跳登录），避免请求层吞掉错误。
 api.interceptors.request.use(async (config) => {
+  if (mockStartup) await mockStartup
   recordMockRequestPath(config.url)
   let token = localStorage.getItem('accessToken')
   if (token && isTokenExpired(token) && localStorage.getItem('refreshToken')) {
@@ -123,6 +126,7 @@ function clearAuth() {
  * 无 token 或刷新失败时返回当前（可能为 null/过期）token，交由调用方与后端兜底。
  */
 export async function ensureFreshToken(): Promise<string | null> {
+  if (mockStartup) await mockStartup
   const token = localStorage.getItem('accessToken')
   if (token && isTokenExpired(token) && localStorage.getItem('refreshToken')) {
     try {

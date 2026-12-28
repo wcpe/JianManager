@@ -104,10 +104,8 @@ import {
  *    否则运维会以为回滚只是把层回退，实际推出去的是一份历史快照。
  * 6. **`timeout` 不是 `failed`**：前者是「没回执（不知道）」，后者是「探针说不行了」。
  *
- * ## 列表端点的缺口
- * 后端 `ManagedPushService.List` 已实现，但路由器未注册 `GET /managed-pushes`，
- * 因此本页在列表请求失败时降级为「本次访问内创建/推进过的会话」并在页面上明确提示。
- * 闭环本身不受影响：创建返回完整会话，每个动作也返回完整会话。
+ * 只有旧版控制面缺少列表接口时才显示本次访问内见过的会话。
+ * 其它查询错误需明确反馈，避免把网络故障误读为没有历史。
  */
 
 /** 服务端分页每页条数。 */
@@ -1416,20 +1414,25 @@ export default function ManagedConfigPage({ defaultTab = 'layers' }: { defaultTa
   // 本次访问内见过的会话：列表端点缺失时它就是唯一数据源。
   const [localSessions, setLocalSessions] = useState<ManagedPushSession[]>([])
   const [activeId, setActiveId] = useState<number | null>(null)
-  const pushesQuery = useManagedPushes({ ...(status ? { status } : {}), page, pageSize: PAGE_SIZE })
+  const pushesQuery = useManagedPushes(
+    { ...(status ? { status } : {}), page, pageSize: PAGE_SIZE },
+    tab === 'pushes',
+  )
 
   const upsertSession = (session: ManagedPushSession) => {
     setLocalSessions((prev) => [session, ...prev.filter((item) => item.id !== session.id)])
   }
 
-  // 列表端点缺失（后端未注册 GET /managed-pushes）时降级为本地已知会话。
-  const listMissing = pushesQuery.isError
-  const remoteSessions = pushesQuery.data?.items ?? []
-  const sessions = listMissing ? localSessions : remoteSessions
+  const failureStatus = (pushesQuery.error as { response?: { status?: number } } | null)?.response?.status
+  const listMissing = pushesQuery.isError && failureStatus === 404
+  const listFailed = pushesQuery.isError && !listMissing
+  const sessions = listMissing
+    ? localSessions.filter((row) => !status || row.status === status)
+    : listFailed ? [] : pushesQuery.data?.items ?? []
   const total = listMissing ? sessions.length : (pushesQuery.data?.total ?? 0)
   const totalPages = Math.max(1, Math.ceil(total / (pushesQuery.data?.pageSize ?? PAGE_SIZE)))
   const active = sessions.find((item) => item.id === activeId) ?? null
-  const activeLive = !!active && (active.status === 'running' || active.status === 'awaiting_release')
+  const activeLive = tab === 'pushes' && active?.status === 'running'
 
   return (
     <PageShell>
@@ -1624,6 +1627,7 @@ export default function ManagedConfigPage({ defaultTab = 'layers' }: { defaultTa
                   data-testid="managed-push-status-filter"
                   value={status}
                   onChange={(e) => {
+                    setActiveId(null)
                     setStatus(e.target.value)
                     setPage(1)
                   }}
@@ -1647,7 +1651,7 @@ export default function ManagedConfigPage({ defaultTab = 'layers' }: { defaultTa
               </div>
             }
             footer={
-              total > 0 && !listMissing ? (
+              total > 0 && !pushesQuery.isError ? (
                 <PaginationBar
                   page={page}
                   totalPages={totalPages}
@@ -1661,7 +1665,7 @@ export default function ManagedConfigPage({ defaultTab = 'layers' }: { defaultTa
             }
           >
             <div className="flex flex-col gap-2">
-              {/* 列表端点缺失必须说清，否则「空列表」会被读成「没下发过」。 */}
+              {/* 旧版兼容提示、读取失败、成功的空列表分别展示。 */}
               {listMissing ? (
                 <Alert variant="warning" className="px-2 py-1.5" data-testid="managed-push-list-missing">
                   <AlertTriangle aria-hidden />
@@ -1669,8 +1673,20 @@ export default function ManagedConfigPage({ defaultTab = 'layers' }: { defaultTa
                 </Alert>
               ) : null}
 
-              {sessions.length === 0 ? (
-                <EmptyState title={t('managedConfig.pushes.empty')} description={t('managedConfig.pushes.emptyHint')} />
+              {pushesQuery.isLoading ? (
+                <p role="status" className="text-sm text-muted-foreground">{t('common.loading')}</p>
+              ) : listFailed ? (
+                <Alert variant="warning" data-testid="managed-push-list-error">
+                  <AlertTriangle aria-hidden />
+                  <AlertDescription>
+                    {t('managedConfig.pushes.listFailed')}
+                    <Button size="sm" variant="outline" onClick={() => void pushesQuery.refetch()}>
+                      {t('common.retry')}
+                    </Button>
+                  </AlertDescription>
+                </Alert>
+              ) : sessions.length === 0 ? (
+                listMissing ? null : <EmptyState title={t('managedConfig.pushes.empty')} description={t('managedConfig.pushes.emptyHint')} />
               ) : (
                 <Table>
                   <TableHeader>
@@ -1735,6 +1751,8 @@ export default function ManagedConfigPage({ defaultTab = 'layers' }: { defaultTa
             onOpenChange={setCreateOpen}
             onCreated={(session) => {
               upsertSession(session)
+              setStatus('')
+              setPage(1)
               setActiveId(session.id)
             }}
           />

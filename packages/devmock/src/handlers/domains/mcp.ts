@@ -61,8 +61,10 @@ function parseGoDurationSeconds(value: string): number | null {
   const whole = /^([+-]?)((?:\d+(?:\.\d*)?|\.\d+)(?:ns|us|µs|μs|ms|s|m|h))+$/.exec(value)
   if (!whole) return null
   let ns = 0
-  for (const seg of whole[2].matchAll(/(\d+(?:\.\d*)?|\.\d+)(ns|us|µs|μs|ms|s|m|h)/g)) {
-    ns += Number(seg[1]) * UNIT_NS[seg[2]]
+  for (const seg of value.matchAll(/(\d+(?:\.\d*)?|\.\d+)(ns|us|µs|μs|ms|s|m|h)/g)) {
+    const unit = seg[2] && UNIT_NS[seg[2]]
+    if (!unit) return null
+    ns += Number(seg[1]) * unit
   }
   return whole[1] === '-' ? -ns / 1e9 : ns / 1e9
 }

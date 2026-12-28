@@ -600,6 +600,33 @@ export const handlers = [
 
   // ---------- 玩家：在线 / 踢封解封 ----------
 
+  // 首帧与增量共用同一个实例，离开页面时由请求取消通知结束流。
+  domainRoute('get', '/instances/:id/players/events', (info) => {
+    const denied = requireAuth(info)
+    if (denied) return denied
+    const instance = db<PluginTargetInstance>('instances').get(Number(info.params.id))
+    if (!instance) return HttpResponse.json({ error: 'NOT_FOUND', message: '实例不存在' }, { status: 404 })
+    const { signal } = info.request
+    const encoder = new TextEncoder()
+    const frame = (type: string, data: unknown) =>
+      encoder.encode('event: ' + type + '\ndata: ' + JSON.stringify(data) + '\n\n')
+    let close: () => void
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        close = () => controller.close()
+        if (signal.aborted) return close()
+        signal.addEventListener('abort', close, { once: true })
+        controller.enqueue(frame('init', { connected: true, players: [{ name: 'Alice', server: 'lobby' }] }))
+        controller.enqueue(frame('player', {
+          instanceId: instance.id, instanceName: instance.name, type: 'player_join',
+          timestamp: Date.now(), playerName: 'Bob', server: 'survival',
+        }))
+      },
+      cancel() { signal.removeEventListener('abort', close) },
+    })
+    return new HttpResponse(stream, { headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' } })
+  }),
+
   // 在线玩家聚合（含后端探针可用性降级标注）。
   domainRoute('get', '/players', (info) => {
     const denied = requireAuth(info)

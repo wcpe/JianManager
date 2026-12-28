@@ -1,13 +1,13 @@
 {
   "extends": "@jianmanager/tsconfig/react-app.json",
   "compilerOptions": {
+    "rootDir": "../..",
     "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.app.tsbuildinfo",
 
-    /* Paths（app 语义，留本地） */
     "paths": {
       "@/*": ["./src/*"]
     }
   },
-  "include": ["src"],
-  "exclude": ["src/**/*.test.ts", "src/**/*.test.tsx", "src/test"]
+  "include": ["src", "../../packages/devmock/src"],
+  "exclude": ["src/**/*.test.ts", "src/**/*.test.tsx", "src/test", "../../packages/devmock/src/**/*.test.ts"]
 }

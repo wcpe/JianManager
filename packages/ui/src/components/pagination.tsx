@@ -1,5 +1,4 @@
 "use client"
-/* eslint-disable react-refresh/only-export-components -- shadcn 组件随组件导出变体/常量，仅影响 Fast Refresh */
 /**
  * @file Pagination：分页导航（自上游 shadcn 基线拉取后适配本项目 token 与 Button）。
  *       纯展示型导航：链接语义落在 `<a>` 上（经 Button asChild），当前页用 aria-current="page"。

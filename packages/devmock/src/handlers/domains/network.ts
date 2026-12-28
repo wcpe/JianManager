@@ -360,7 +360,7 @@ export const handlers = [
       status: i.status,
       nodeId: i.nodeId,
       serverPort: i.serverPort,
-      tags: i.tags ?? '',
+      tags: Array.isArray(i.tags) ? JSON.stringify(i.tags) : i.tags ?? '',
     }))
 
     const resp: TopologyResponse = { proxies, networks: nets, instances: briefs }

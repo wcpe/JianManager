@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import { screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { renderWithProviders } from '@/test/render'
 import { loginMockUser } from '@/test/auth'
 import { mockInject } from '@jianmanager/devmock/inject'
@@ -58,13 +59,20 @@ describe('ClientIntegrationGuide（mock 假后端）', () => {
 
   it('未填入真实密钥时禁止下载配置文件', async () => {
     loginMockUser()
-    vi.stubGlobal('URL', { ...URL, createObjectURL: vi.fn(() => 'blob:mock'), revokeObjectURL: vi.fn() })
+    const user = userEvent.setup()
 
     renderWithProviders(<ClientIntegrationGuide channelId="skyblock-s1" keys={[]} />)
 
     const dlBtns = await screen.findAllByRole('button', { name: /下载 jm-updater\.json/ })
-    expect(dlBtns[0]).toBeDisabled()
-    expect(URL.createObjectURL).not.toHaveBeenCalled()
+    // 直接观察按钮的激活事件，保留用于请求地址解析的浏览器 URL 构造器。
+    const activate = vi.fn()
+    for (const button of dlBtns) {
+      expect(button).toBeDisabled()
+      button.addEventListener('click', activate)
+      await user.click(button)
+    }
+    expect(activate).not.toHaveBeenCalled()
+    expect(await screen.findByTestId('embedded-updater-info')).toBeInTheDocument()
   })
 
   it('接入指引符合无签名与可查看密钥的当前协议', async () => {
@@ -78,7 +86,7 @@ describe('ClientIntegrationGuide（mock 假后端）', () => {
   })
 
   it('流程图不再宣称签名验签或随整合包携带 updater-core', async () => {
-    const user = (await import('@testing-library/user-event')).default.setup()
+    const user = userEvent.setup()
     renderWithProviders(<ClientDistFlowGuide />)
 
     await user.click(screen.getByRole('button', { name: /分发是怎么跑起来的/ }))

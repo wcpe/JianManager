@@ -241,22 +241,28 @@ describe('ConfigFileDetailPage（层版本与有效值预览）', () => {
   it('回滚响应晚于切层时不会覆盖当前作用域的编辑框', async () => {
     useHandlers([layer('group', 2, '生存', 3), layer('group', 3, '大厅', 1)])
     let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const started = vi.fn()
     server.use(
       http.post(API('/config-files/7/layers/:scopeType/:scopeId/rollback'), async () => {
-        await new Promise<void>((resolve) => { release = resolve })
+        started()
+        await gate
         return HttpResponse.json({ id: 99, content: 'rollback-from-group-2\n' }, { status: 201 })
       }),
     )
     const { user } = renderPage()
     await user.click(await screen.findByTestId('config-layer-item-group-2'))
     await user.click(await screen.findByTestId('config-layer-rollback-1'))
+    await waitFor(() => expect(started).toHaveBeenCalledOnce())
     await user.click(screen.getByTestId('config-layer-item-group-3'))
     const editor = (await screen.findByTestId('config-layer-editor')) as HTMLTextAreaElement
-    await waitFor(() => expect(editor.value).toContain('group:3'))
+    const current = '# 来自 group:3\nserver-port=25566\n'
+    await waitFor(() => expect(editor).toHaveValue(current))
+    const rollback = screen.getByTestId('config-layer-rollback-1')
+    expect(rollback).toBeDisabled()
     release()
-    await new Promise((resolve) => setTimeout(resolve, 20))
-    expect(editor.value).toContain('group:3')
-    expect(editor.value).not.toContain('rollback-from-group-2')
+    await waitFor(() => expect(screen.getByTestId('config-layer-rollback-1')).toBeEnabled())
+    expect(screen.getByTestId('config-layer-editor')).toHaveValue(current)
   })
 
   it('YAML 层使用共享编辑器并展示语法校验状态', async () => {

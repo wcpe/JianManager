@@ -213,7 +213,6 @@ export function InstanceWorktableCard({
       - 状态光晕 `instanceStatusGlowClass`（伪元素画外圈，依赖容器自身圆角继承）；
       - `hover:shadow-lift` 悬停反馈；
       - 卡内各段自带 `mt-3` 节奏，故 gap-0 保持原纵向间距。
-      注：`@/test/ui-details` 的守护测试断言本文件保留 hover:shadow-lift，勿删。
     */
     <Card
       interactive

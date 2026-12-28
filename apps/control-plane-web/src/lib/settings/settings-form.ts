@@ -42,16 +42,11 @@ export const MAX_DIRECT_PROBE_TIMEOUT_MS = 10_000
 export const MAX_CREDENTIAL_TTL_MS = 365 * 24 * 3_600_000
 
 /** 
- * 把平台配置键映射到分类：**可编辑项**落 logging / runtime / policy / network / backup / email，
- * **只读项**落 security（该分区的渲染分支只画只读项，见 `SettingsPageView`）。
- *
- * 兜底落 security 意味着「新增一族可编辑键却忘了在此登记」会被静默吞掉——界面上既不显示也不可改。
- * 这条曾经真的发生过：之后的 health / quota / snapshot / crash / instance_reverse_reconcile /
- * bot_reclaim / runtime.mirror 七族共 23 个键全部落进兜底，直到组件受控化迁包时才被发现。
- * 现在由 `settings-form.test.ts` 的守卫用例盯着：它解析后端 `settings.go` 的可编辑键清单，
- * 断言每个键都能归入非 security 分类。**后端加了可编辑键而这里没同步，测试会红。**
+ * 配置项的可编辑性以 API 返回的分组为准。未分类的可编辑键进入策略面板，
+ * 只读项始终进入安全面板，避免新增键静默消失或出现不可提交的编辑器。
  */
-export function keyCategory(key: string): SettingCategory {
+export function keyCategory(key: string, access?: 'editable' | 'readOnly'): SettingCategory {
+  if (access === 'readOnly') return 'security'
   // `log.acq.*` 是日志采集配置（平台默认 + Worker 覆盖，经心跳下发），与 `log.level`
   // （CP 自身日志级别）语义不同，故必须在 `log.` 判定之前分流到独立分类。
   if (key.startsWith('log.acq.')) return 'logAcquisition'
@@ -79,7 +74,7 @@ export function keyCategory(key: string): SettingCategory {
   ) {
     return 'policy'
   }
-  return 'security'
+  return access === 'editable' ? 'policy' : 'security'
 }
 
 /** 

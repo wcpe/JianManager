@@ -179,12 +179,11 @@ export function usePlayerEvents(instanceId: number | null): PlayerEventsState {
   useEffect(() => {
     // 切换实例/卸载时清空名册引用（ref 同步赋值不触发渲染，安全）。
     rosterRef.current = new Map()
-    if (instanceId === null) {
+    if (instanceId === null || !useAuthStore.getState().accessToken) {
       // 异步重置，避免在 effect 体内同步 setState（react-hooks/set-state-in-effect）。
       queueMicrotask(() => setState({ connected: false, roster: [], events: [] }))
       return
     }
-    if (!useAuthStore.getState().accessToken) return
 
     // 切换实例时清空上一实例的展示（异步，避免 effect 同步体内 setState）；
     // 连上后服务端首帧 init 会立即回填最新名册与连接状态。
@@ -232,6 +231,9 @@ export function usePlayerEvents(instanceId: number | null): PlayerEventsState {
     let retryTimer: ReturnType<typeof setTimeout> | null = null
     const scheduleReconnect = () => {
       if (controller.signal.aborted || retryTimer !== null) return
+      // HTTP 流结束后，名册已不再实时。保留历史事件，直到新快照到达才恢复在线状态。
+      rosterRef.current.clear()
+      setState((s) => ({ ...s, connected: false, roster: [] }))
       retryTimer = setTimeout(() => {
         retryTimer = null
         void connect()
@@ -246,6 +248,7 @@ export function usePlayerEvents(instanceId: number | null): PlayerEventsState {
           headers: { Authorization: `Bearer ${token}` },
           signal: controller.signal,
         })
+        if (controller.signal.aborted) return
         if (!resp.ok || !resp.body) {
           scheduleReconnect()
           return
@@ -258,7 +261,12 @@ export function usePlayerEvents(instanceId: number | null): PlayerEventsState {
 
         while (true) {
           const { done, value } = await reader.read()
-          if (done) break
+          // 旧实例已经排队的帧也可能在 abort 之后才交给读取者。
+          if (controller.signal.aborted) return
+          if (done) {
+            scheduleReconnect()
+            return
+          }
           buffer += decoder.decode(value, { stream: true })
           const lines = buffer.split('\n')
           buffer = lines.pop() || ''
