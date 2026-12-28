@@ -142,6 +142,12 @@ func AutoMigrate(db *gorm.DB) error {
 	if err := prepareArtifactCatalogDigestColumns(db); err != nil {
 		return err
 	}
+	// 旧版 GitOps 观测表曾增加 branch_digest，但当前模型已经回到以原始分支列
+	// 作为唯一键。AutoMigrate 不会删除多余列，必须在模型迁移前显式清理旧列，
+	// 否则当前版本写入观测记录时会触发 branch_digest 的 NOT NULL 错误。
+	if err := migrateGitOpsObservationLegacyDigest(db); err != nil {
+		return err
+	}
 
 	if err := db.AutoMigrate(
 		&model.User{},
@@ -469,6 +475,33 @@ func AutoMigrate(db *gorm.DB) error {
 	// best-effort：预置是体验改进，不是启动关键路径，失败只告警不阻断。
 	if err := seedDefaultAlertRules(db); err != nil {
 		slog.Warn("预置推荐告警规则未完成（不阻断启动）", "error", err)
+	}
+	return nil
+}
+
+// migrateGitOpsObservationLegacyDigest 清理与当前 GitOpsObservation 模型不兼容的旧摘要列。
+//
+// 旧版迁移把 branch_digest 加成了 NOT NULL 列，但当前模型并不再写入该列。
+// 这类多余列不会由 GORM AutoMigrate 自动删除，导致观测写入失败并把同步报告为
+// INTERNAL_ERROR。先删除旧唯一索引再删列，兼容旧索引曾经包含 branch_digest 的数据库。
+// 删除后由紧随其后的 AutoMigrate 按当前模型重建唯一索引。
+func migrateGitOpsObservationLegacyDigest(db *gorm.DB) error {
+	const table = "gitops_observations"
+	const index = "uniq_gitops_observation"
+
+	if !db.Migrator().HasTable(table) || !db.Migrator().HasColumn(table, "branch_digest") {
+		return nil
+	}
+	if db.Migrator().HasIndex(&model.GitOpsObservation{}, index) {
+		if err := db.Migrator().DropIndex(&model.GitOpsObservation{}, index); err != nil {
+			return fmt.Errorf("删除 GitOps 观测表旧唯一索引失败: %w", err)
+		}
+	}
+	// 不调用 GORM 的 DropColumn。SQLite Migrator 在传入不含该字段的当前模型时
+	// 会尝试从 nil schema 查字段，旧表升级会 panic。这里的表名和列名都是固定常量，
+	// 使用标准 ALTER TABLE 语法可同时覆盖 SQLite 与 MySQL。
+	if err := db.Exec("ALTER TABLE gitops_observations DROP COLUMN branch_digest").Error; err != nil {
+		return fmt.Errorf("删除 GitOps 观测表旧摘要列失败: %w", err)
 	}
 	return nil
 }

@@ -53,6 +53,56 @@ func TestGitOpsMigration(t *testing.T) {
 	}
 }
 
+// TestGitOpsMigrationRemovesLegacyBranchDigest 验证旧摘要列不会再次阻断观测写入。
+func TestGitOpsMigrationRemovesLegacyBranchDigest(t *testing.T) {
+	cfg := config.DatabaseConfig{Driver: "sqlite", DSN: filepath.Join(t.TempDir(), "legacy.db")}
+	db, err := New(cfg)
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+
+	require.NoError(t, db.Exec(`CREATE TABLE gitops_observations (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		owner TEXT NOT NULL,
+		repo TEXT NOT NULL,
+		branch VARBINARY(255) NOT NULL,
+		branch_digest CHAR(64) NOT NULL,
+		commit_sha TEXT NOT NULL,
+		tree_sha TEXT NOT NULL,
+		observed_at DATETIME NOT NULL
+	)`).Error)
+	require.NoError(t, db.Exec(`CREATE UNIQUE INDEX uniq_gitops_observation
+		ON gitops_observations(owner, repo, branch_digest, commit_sha)`).Error)
+
+	require.NoError(t, AutoMigrate(db))
+	require.False(t, db.Migrator().HasColumn("gitops_observations", "branch_digest"))
+
+	indexes, err := db.Migrator().GetIndexes(&model.GitOpsObservation{})
+	require.NoError(t, err)
+	var found bool
+	for _, index := range indexes {
+		if index.Name() != "uniq_gitops_observation" {
+			continue
+		}
+		found = true
+		unique, known := index.Unique()
+		require.True(t, known)
+		require.True(t, unique)
+		require.Equal(t, []string{"owner", "repo", "branch", "commit_sha"}, index.Columns())
+	}
+	require.True(t, found)
+
+	require.NoError(t, db.Create(&model.GitOpsObservation{
+		Owner: "team", Repo: "config", Branch: "Release", Commit: "commit", Tree: "tree",
+	}).Error)
+	// 第二次启动迁移必须保持幂等，且观测记录仍可写入。
+	require.NoError(t, AutoMigrate(db))
+	var count int64
+	require.NoError(t, db.Model(&model.GitOpsObservation{}).Count(&count).Error)
+	require.EqualValues(t, 1, count)
+}
+
 // 两个操作员可在相同路径处理同一上游提交；同一实例的不同环境也不能互相覆盖。
 func TestGitOpsWorkspaceScopedKeys(t *testing.T) {
 	cfg := config.DatabaseConfig{Driver: "sqlite", DSN: filepath.Join(t.TempDir(), "scope.db")}
