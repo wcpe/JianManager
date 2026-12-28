@@ -24,8 +24,11 @@ final class TestFixtures {
         final List<String> artifactFetches = new ArrayList<>();
         int artifactFetchCount;
 
+        int manifestFetchCount;
+
         @Override
         public String fetchManifest() throws IOException {
+            manifestFetchCount++;
             if (manifestUnreachable) {
                 throw new IOException("模拟端点不可达");
             }

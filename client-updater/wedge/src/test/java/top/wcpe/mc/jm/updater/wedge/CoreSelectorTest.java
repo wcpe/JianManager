@@ -8,6 +8,9 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Properties;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -267,13 +270,15 @@ class CoreSelectorTest {
     void scheduleBootConfirmCreatesFlag(@TempDir Path tmp) throws Exception {
         File coreDir = tmp.resolve(".jm-updater/core").toFile();
         coreDir.mkdirs();
-        CoreSelector.scheduleBootConfirm(coreDir, 1);
         File flag = new File(coreDir, "pending.confirmed");
-        // 看门狗最少睡 1s；轮询至多 ~4s。
-        long deadline = System.currentTimeMillis() + 4000;
-        while (!flag.exists() && System.currentTimeMillis() < deadline) {
-            Thread.sleep(100);
-        }
+        List<Runnable> tasks = new ArrayList<>();
+        CoreSelector.scheduleBootConfirm(coreDir, 0, null, (delay, task) -> {
+            assertEquals(1, delay, "确认延迟至少一秒");
+            tasks.add(task);
+        });
+        assertEquals(1, tasks.size());
+        assertFalse(flag.exists(), "定时器触发前不得提前确认");
+        tasks.get(0).run();
         assertTrue(flag.exists(), "存活到 boot-confirm 时限应建 pending.confirmed 标志");
     }
 
@@ -320,15 +325,12 @@ class CoreSelectorTest {
     void retainLatestJarsDeletesOldestBeyond3(@TempDir Path tmp) throws Exception {
         File coreDir = tmp.resolve(".jm-updater/core").toFile();
         // selected=shaA, prev=shaB, 其他三个 shaC/shaD/shaE（按修改时间递增）
-        stageJar(coreDir, "shaA");
-        Thread.sleep(5);
-        stageJar(coreDir, "shaB");
-        Thread.sleep(5);
-        stageJar(coreDir, "shaC");
-        Thread.sleep(5);
-        stageJar(coreDir, "shaD");
-        Thread.sleep(5);
-        stageJar(coreDir, "shaE");
+        for (int i = 0; i < 5; i++) {
+            String sha = "sha" + (char) ('A' + i);
+            stageJar(coreDir, sha);
+            Files.setLastModifiedTime(new File(coreDir, sha + ".jar").toPath(),
+                    FileTime.fromMillis(1_700_000_000_000L + i * 60_000L));
+        }
         writeState(coreDir, "selectedSha", "shaA", "selectedVersion", "1",
                 "prevSha", "shaB", "prevVersion", "0");
 

@@ -1,9 +1,9 @@
 package top.wcpe.mc.jm.updater.core;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -108,15 +108,13 @@ class PathRulesTest {
     }
 
     @Test
-    void resolveSafeRejectsEscape() {
-        Path game = Paths.get(System.getProperty("java.io.tmpdir")).resolve("jm-game-test");
+    void resolveSafeRejectsEscape(@TempDir Path game) {
         assertThrows(SecurityException.class,
                 () -> PathRules.resolveSafe(game, "../outside.txt"));
     }
 
     @Test
-    void resolveSafeAcceptsInside() {
-        Path game = Paths.get(System.getProperty("java.io.tmpdir")).resolve("jm-game-test");
+    void resolveSafeAcceptsInside(@TempDir Path game) {
         Path resolved = PathRules.resolveSafe(game, "mods/foo.jar");
         assertTrue(resolved.startsWith(game.toAbsolutePath().normalize()));
     }

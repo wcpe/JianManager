@@ -66,6 +66,11 @@ public final class Wedge {
     }
 
     static void runUpdate(File wedgeDir, String gameDir, Messages msg, WedgeLogger log) throws Exception {
+        runUpdate(wedgeDir, gameDir, msg, log, CoreSelector::startWatchdog);
+    }
+
+    static void runUpdate(File wedgeDir, String gameDir, Messages msg, WedgeLogger log,
+                          CoreSelector.Scheduler scheduler) throws Exception {
         log.info("开始执行楔子更新流程");
         log.info("楔子环境 javaVersion=" + System.getProperty("java.version", "")
                 + " os=" + System.getProperty("os.name", "")
@@ -143,7 +148,7 @@ public final class Wedge {
         // 7. 首次 trial 且 core 正常加载运行 → 起 boot-confirm 看门狗。
         boolean coreRanOk = result != CoreLoader.RESULT_LOAD_ERROR && result != CoreLoader.RESULT_TIMEOUT;
         if (sel.trial && coreRanOk) {
-            CoreSelector.scheduleBootConfirm(coreDir, config.bootConfirmSec, log);
+            CoreSelector.scheduleBootConfirm(coreDir, config.bootConfirmSec, log, scheduler);
             log.info("已启动 boot-confirm 看门狗 bootConfirmSec=" + config.bootConfirmSec);
         }
 
@@ -250,7 +255,7 @@ public final class Wedge {
         }
     }
 
-    private static String maskKey(String key) {
+    static String maskKey(String key) {
         if (key == null || key.isEmpty()) {
             return "<empty>";
         }

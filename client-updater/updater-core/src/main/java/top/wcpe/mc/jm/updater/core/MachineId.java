@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.List;
+import java.util.function.Supplier;
 
 /**
  * 客户端机器码身份：稳定、跨平台、<b>不可逆</b>的机器标识，随 manifest/制品/遥测携带（X-Machine-Id）。
@@ -36,11 +37,16 @@ final class MachineId {
 
     /** 取稳定机器码，持久化于指定文件（便于测试注入，避免污染真实 userHome）。 */
     static String get(Path persistFile) {
+        return get(persistFile, MachineId::compute);
+    }
+
+    /** 只在持久值缺失或损坏时采集特征，不让命中缓存的启动依赖网络环境。 */
+    static String get(Path persistFile, Supplier<String> computeId) {
         String existing = readPersisted(persistFile);
         if (existing != null) {
             return existing;
         }
-        String id = compute();
+        String id = computeId.get();
         writePersisted(persistFile, id); // 失败忽略（退化为每次按特征计算，仍尽量稳定）。
         return id;
     }
@@ -50,16 +56,22 @@ final class MachineId {
         return Paths.get(System.getProperty("user.home", "."), ".jm-updater", "machine-id");
     }
 
-    /** 组合多硬件/环境特征 → SHA-256（纯函数，不读写持久化）。 */
-    static String compute() {
+    private static String compute() {
+        return compute(System.getProperty("os.name", ""), System.getProperty("os.arch", ""),
+                System.getProperty("user.name", ""), Runtime.getRuntime().availableProcessors(),
+                totalMemory(), hostname(), macFingerprint());
+    }
+
+    /** 组合已采集的环境特征，保持 v1 编码的字段顺序和分隔符。 */
+    static String compute(String os, String arch, String user, int cpu, long memory, String host, String mac) {
         String seed = "jm-machine|v1"
-                + "|os=" + System.getProperty("os.name", "")
-                + "|arch=" + System.getProperty("os.arch", "")
-                + "|user=" + System.getProperty("user.name", "")
-                + "|cpu=" + Runtime.getRuntime().availableProcessors()
-                + "|mem=" + totalMemory()
-                + "|host=" + hostname()
-                + "|mac=" + macFingerprint();
+                + "|os=" + os
+                + "|arch=" + arch
+                + "|user=" + user
+                + "|cpu=" + cpu
+                + "|mem=" + memory
+                + "|host=" + host
+                + "|mac=" + mac;
         return Hashes.sha256(seed.getBytes(StandardCharsets.UTF_8));
     }
 

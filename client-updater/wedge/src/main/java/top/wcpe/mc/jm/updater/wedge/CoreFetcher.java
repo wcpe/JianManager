@@ -97,9 +97,9 @@ final class CoreFetcher {
                 conn = openGet(coreEndpoint, key, connectMs, readMs);
                 int code = conn.getResponseCode();
                 if (code != 200) {
-                    String error = readErrorSummary(conn);
+                    HttpFailure error = readHttpFailure(conn, code, "查询 core 信息失败 HTTP ");
                     if (log != null) {
-                        log.warn("查询 core 信息失败 HTTP " + code + error);
+                        log.warn(error.getMessage(), error);
                     }
                     conn.disconnect();
                     return null; // 非 200 不重试（服务端错误）
@@ -168,9 +168,9 @@ final class CoreFetcher {
                 conn = openGet(info.downloadUrl, key, connectMs, readMs);
                 int code = conn.getResponseCode();
                 if (code != 200) {
-                    String error = readErrorSummary(conn);
+                    HttpFailure error = readHttpFailure(conn, code, "下载 core jar 失败，HTTP ");
                     conn.disconnect();
-                    throw new IOException("下载 core jar 失败，HTTP " + code + error);
+                    throw error;
                 }
 
                 Files.createDirectories(coreDir.toPath());
@@ -212,7 +212,7 @@ final class CoreFetcher {
                 throw e; // sha256 不符不重试
             } catch (IOException e) {
                 if (log != null) {
-                    log.warn("下载 core jar 异常 attempt=" + attempt + ": " + e);
+                    log.warn("下载 core jar 异常 attempt=" + attempt + ": " + e, e);
                 }
                 deleteQuietly(tmpFile);
                 if (conn != null) {
@@ -251,29 +251,33 @@ final class CoreFetcher {
         return conn;
     }
 
-    private static String readErrorSummary(HttpURLConnection conn) {
-        try {
-            InputStream err = conn.getErrorStream();
-            if (err == null) {
-                return "";
-            }
-            String body = readAll(err).trim();
-            if (body.isEmpty()) {
-                return "";
-            }
-            Map<String, String> parsed = MiniJson.parseFlatObject(body);
-            String code = parsed.get("error");
-            String message = parsed.get("message");
-            if (code != null && message != null) {
-                return " error=" + code + " message=" + message;
-            }
-            if (code != null) {
-                return " error=" + code;
-            }
-            return " body=" + truncate(body);
-        } catch (Exception e) {
-            return "";
+    /** 服务端的 HTTP 状态和业务码独立于本地化文案，供降级诊断使用。 */
+    static final class HttpFailure extends IOException {
+        final int status;
+        final String errorCode;
+
+        HttpFailure(String prefix, int status, String errorCode, String detail) {
+            super(prefix + status + detail);
+            this.status = status;
+            this.errorCode = errorCode;
         }
+    }
+
+    private static HttpFailure readHttpFailure(HttpURLConnection conn, int status, String prefix) {
+        try (InputStream err = conn.getErrorStream()) {
+            String body = err == null ? "" : readAll(err).trim();
+            if (!body.isEmpty()) {
+                Map<String, String> parsed = MiniJson.parseFlatObject(body);
+                String code = parsed.get("error");
+                String message = parsed.get("message");
+                String detail = code == null ? " body=" + truncate(body)
+                        : " error=" + code + (message == null ? "" : " message=" + message);
+                return new HttpFailure(prefix, status, code, detail);
+            }
+        } catch (Exception ignored) {
+            // 错误响应不可解析仍保留原始 HTTP 状态。
+        }
+        return new HttpFailure(prefix, status, null, "");
     }
 
     private static String truncate(String value) {

@@ -10,7 +10,7 @@ class CoreMessagesTest {
 
     @Test
     void zhAndEnSelection() {
-        assertTrue(CoreMessages.forLanguage("zh").title().contains("客户端"));
+        assertEquals("JM 客户端更新", CoreMessages.forLanguage("zh").title());
         assertEquals("JM Client Update", CoreMessages.forLanguage("en").title());
     }
 
@@ -22,9 +22,9 @@ class CoreMessagesTest {
 
     @Test
     void etaWordingLocalized() {
-        assertTrue(CoreMessages.forLanguage("zh").eta(-1).contains("计算中"));
-        assertTrue(CoreMessages.forLanguage("en").eta(-1).contains("--"));
-        assertTrue(CoreMessages.forLanguage("zh").eta(12).contains("12s"));
+        assertEquals("剩余：计算中", CoreMessages.forLanguage("zh").eta(-1));
+        assertEquals("ETA: --", CoreMessages.forLanguage("en").eta(-1));
+        assertEquals("剩余：12s", CoreMessages.forLanguage("zh").eta(12));
         assertTrue(CoreMessages.forLanguage("en").eta(12).startsWith("ETA"));
     }
 
