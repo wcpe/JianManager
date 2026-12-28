@@ -198,8 +198,8 @@ export default function Workspace() {
     <div
       className={
         isFixedViewportRoute
-          ? 'jm-workspace-bg flex h-full w-full flex-col overflow-hidden p-[clamp(6px,0.8vw,12px)]'
-          : 'jm-workspace-bg h-full w-full overflow-auto p-[clamp(6px,0.8vw,12px)] [scrollbar-gutter:stable]'
+          ? 'jm-workspace-bg jm-workspace-inset flex h-full w-full flex-col overflow-hidden'
+          : 'jm-workspace-bg jm-workspace-inset h-full w-full overflow-auto [scrollbar-gutter:stable]'
       }
     >
       <div

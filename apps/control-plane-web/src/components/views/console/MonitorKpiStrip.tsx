@@ -158,7 +158,8 @@ function KpiTile({
       </div>
       <div
         className={cn(
-          'mt-0.5 min-w-0 break-words text-[15px] font-semibold tracking-[-.01em] tabular-nums',
+          // 避免默认 22.5px 行高让整排卡片多出半个像素，导致桌面滚轮提前停下。
+          'mt-0.5 min-w-0 break-words text-[15px]/[22px] font-semibold tracking-[-.01em] tabular-nums',
           valueClassName,
         )}
       >
