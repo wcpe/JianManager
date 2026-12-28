@@ -135,6 +135,83 @@ describe('MonitorChart 可访问性', () => {
     expect(position()).toBeCloseTo(end)
   })
 
+  it('采样点数量变化重建拖选条后仍保留当前滑块焦点', () => {
+    const chart = (count: number) => (
+      <I18nextProvider i18n={i18n}>
+        <MonitorChart series={[{
+          key: 'tps',
+          name: 'TPS',
+          points: Array.from({ length: count }, (_, i) => ({
+            ts: new Date(i * 60_000).toISOString(),
+            value: i,
+          })),
+        }]} />
+      </I18nextProvider>
+    )
+    const { rerender } = render(chart(24))
+    const right = screen.getAllByRole('slider')[1]
+    if (!right) throw new Error('缺少右滑块')
+    act(() => right.focus())
+    fireEvent.keyDown(right, { key: 'ArrowLeft' })
+    rerender(chart(25))
+    expect(screen.getAllByRole('slider')[1]).toHaveFocus()
+  })
+
+  it('缩短数据范围时不会把左右滑块压到同一个采样点', () => {
+    const chart = (count: number) => (
+      <I18nextProvider i18n={i18n}>
+        <MonitorChart series={[{
+          key: 'tps',
+          name: 'TPS',
+          points: Array.from({ length: count }, (_, i) => ({
+            ts: new Date(i * 60_000).toISOString(),
+            value: i,
+          })),
+        }]} />
+      </I18nextProvider>
+    )
+    const { rerender } = render(chart(24))
+    const left = screen.getAllByRole('slider')[0]
+    if (!left) throw new Error('缺少左滑块')
+    act(() => left.focus())
+    for (let i = 0; i < 8; i += 1) fireEvent.keyDown(left, { key: 'ArrowRight' })
+    rerender(chart(6))
+    const [nextLeft, nextRight] = screen.getAllByRole('slider')
+    expect(nextLeft).toBeDefined()
+    expect(nextRight).toBeDefined()
+    expect(Number(nextLeft?.getAttribute('aria-valuenow'))).toBeLessThan(
+      Number(nextRight?.getAttribute('aria-valuenow')),
+    )
+  })
+
+  it('焦点移到图表外的控件后采样变化不会抢回焦点', () => {
+    const chart = (count: number) => (
+      <I18nextProvider i18n={i18n}>
+        <div>
+          <MonitorChart series={[{
+            key: 'tps',
+            name: 'TPS',
+            points: Array.from({ length: count }, (_, i) => ({
+              ts: new Date(i * 60_000).toISOString(),
+              value: i,
+            })),
+          }]} />
+          <button type="button">其他控件</button>
+        </div>
+      </I18nextProvider>
+    )
+    const { rerender } = render(chart(24))
+    const right = screen.getAllByRole('slider')[1]
+    const other = screen.getByRole('button', { name: '其他控件' })
+    if (!right) throw new Error('缺少右滑块')
+    act(() => {
+      right.focus()
+      other.focus()
+    })
+    rerender(chart(25))
+    expect(other).toHaveFocus()
+  })
+
   it('时间范围先缩短再扩展时，拖选条的两个滑块始终有有效坐标', () => {
     const chart = (count: number) => (
       <I18nextProvider i18n={i18n}>

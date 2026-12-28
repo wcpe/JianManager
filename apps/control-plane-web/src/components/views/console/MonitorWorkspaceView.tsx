@@ -103,12 +103,13 @@ export default function MonitorWorkspaceView({
       data-testid="monitor-workspace"
       className="grid min-w-0 grid-cols-1 items-start gap-4 lg:grid-cols-[200px_minmax(0,1fr)]"
     >
-      <aside ref={navRef} className="sticky top-0 z-10 min-w-0 bg-background lg:top-3 lg:bg-transparent">
+      <aside className="min-w-0">
         <nav
+          ref={navRef}
           role="tablist"
           aria-label={t('serverConsole.monitorNavLabel')}
           aria-orientation="vertical"
-          className="flex min-w-0 gap-1 overflow-x-auto rounded-2xl border border-border/70 bg-card/80 p-2 shadow-xs lg:flex-col lg:overflow-visible"
+          className="sticky top-0 z-10 flex min-w-0 gap-1 overflow-x-auto rounded-2xl border border-border/70 bg-card/80 p-2 shadow-xs lg:top-3 lg:flex-col lg:overflow-visible"
         >
           {navGroups.map((group, index) => (
             <div

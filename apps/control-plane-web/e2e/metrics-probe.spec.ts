@@ -65,3 +65,18 @@ test('停机态：收起实时指标，保留不可达状态、端口和历史�
   }
   await page.screenshot({ ...SHOT('single-machine-stopped.png'), fullPage: true })
 })
+
+test('低高度桌面监控的分区导航在滚动到底后仍完整可见', async ({ page }) => {
+  test.setTimeout(120_000)
+  await page.setViewportSize({ width: 1024, height: 545 })
+  await login(page)
+  await page.goto('/instances/1?tab=monitor&section=metrics')
+
+  const panel = page.locator('#instance-tabpanel-monitor')
+  const serverTab = page.getByTestId('monitor-subtab-server')
+  await expect(page.getByTestId('monitor-section-metrics')).toBeVisible()
+  await panel.evaluate((el) => el.scrollTo(0, el.scrollHeight))
+  await expect(serverTab).toBeInViewport({ ratio: 1 })
+  await serverTab.click()
+  await expect(page.getByTestId('instance-process-facts')).toBeInViewport({ ratio: 1 })
+})

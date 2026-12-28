@@ -1,4 +1,4 @@
-import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Brush, CartesianGrid, Legend, Line, LineChart, ReferenceLine, XAxis, YAxis } from 'recharts'
 import { formatterFor, type PlotSeries } from '../lib/monitor-metrics'
@@ -102,8 +102,14 @@ export function MonitorChart({
   // 既避免越界又不必用 effect 重置（实时前移时保留用户已选窗口的相对位置）。
   const [brushIdx, setBrushIdx] = useState<{ start: number; end: number } | null>(null)
   const lastIdx = Math.max(rows.length - 1, 0)
-  const startIndex = Math.min(Math.max(brushIdx?.start ?? 0, 0), lastIdx)
-  const endIndex = Math.min(Math.max(brushIdx?.end ?? lastIdx, 0), lastIdx)
+  const clampedStartIndex = Math.min(Math.max(brushIdx?.start ?? 0, 0), lastIdx)
+  const clampedEndIndex = Math.min(Math.max(brushIdx?.end ?? lastIdx, 0), lastIdx)
+  // A selected window can become empty when polling returns fewer samples than the
+  // previous window. Keep a usable range instead of collapsing both travellers onto
+  // the last sample, which hides the line until the next manual drag.
+  const collapsedSelection = rows.length > 1 && clampedStartIndex >= clampedEndIndex
+  const startIndex = collapsedSelection ? 0 : clampedStartIndex
+  const endIndex = collapsedSelection ? lastIdx : clampedEndIndex
 
   const onBrushChange = useCallback((range: { startIndex?: number; endIndex?: number }) => {
     if (range.startIndex == null || range.endIndex == null) return
@@ -147,11 +153,15 @@ export function MonitorChart({
 
   // 容器实测宽度直喂 LineChart，规避 ResponsiveContainer 在 0 尺寸容器内 width(-1) 告警（BUG-007）。
   const [width, setWidth] = useState(0)
+  const chartHostRef = useRef<HTMLDivElement | null>(null)
+  const focusedBrushRef = useRef<'start' | 'end' | null>(null)
+  const previousRowsLengthRef = useRef(rows.length)
   const observerRef = useRef<ResizeObserver | null>(null)
   const debounceRef = useRef<number | undefined>(undefined)
   const lastWidthRef = useRef(0)
   const hasMeasuredRef = useRef(false)
   const containerRef = useCallback((el: HTMLDivElement | null) => {
+    chartHostRef.current = el
     observerRef.current?.disconnect()
     window.clearTimeout(debounceRef.current)
     if (!el) {
@@ -175,6 +185,32 @@ export function MonitorChart({
     })
     observer.observe(el)
     observerRef.current = observer
+  }, [])
+
+  // Recharts needs a keyed Brush when the sample count changes so its scale is
+  // rebuilt. Preserve the traveller that the user was editing across that
+  // remount, while leaving focus alone when they moved to another control.
+  useLayoutEffect(() => {
+    if (previousRowsLengthRef.current !== rows.length) {
+      const target = focusedBrushRef.current
+      const sliders = chartHostRef.current?.querySelectorAll<HTMLElement>('[role="slider"]')
+      const slider = target && sliders ? sliders[target === 'start' ? 0 : 1] : undefined
+      slider?.focus({ preventScroll: true })
+      previousRowsLengthRef.current = rows.length
+    }
+  }, [rows.length])
+
+  const rememberBrushFocus = useCallback((event: FocusEvent<HTMLDivElement>) => {
+    if ((event.target as HTMLElement).getAttribute('role') !== 'slider') return
+    const sliders = chartHostRef.current?.querySelectorAll<HTMLElement>('[role="slider"]')
+    focusedBrushRef.current = sliders?.[0] === event.target ? 'start' : sliders?.[1] === event.target ? 'end' : null
+  }, [])
+
+  const clearBrushFocus = useCallback((event: FocusEvent<HTMLDivElement>) => {
+    const next = event.relatedTarget as HTMLElement | null
+    if (!next || !event.currentTarget.contains(next) || next.getAttribute('role') !== 'slider') {
+      focusedBrushRef.current = null
+    }
   }, [])
 
   useEffect(() => () => {
@@ -254,6 +290,8 @@ export function MonitorChart({
       {/* role="img" + aria-label：为什么与 TimeSeriesChart 同一处理，见 charts/TimeSeriesChart.tsx 的同位置注释。 */}
       <div
         ref={containerRef}
+        onFocusCapture={rememberBrushFocus}
+        onBlurCapture={clearBrushFocus}
         role="img"
         aria-label={chartAccessibleName(series, ariaLabel, emptyHint)}
         style={{ height, width: '100%' }}
