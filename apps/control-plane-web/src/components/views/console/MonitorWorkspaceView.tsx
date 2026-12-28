@@ -103,7 +103,7 @@ export default function MonitorWorkspaceView({
       data-testid="monitor-workspace"
       className="grid min-w-0 grid-cols-1 items-start gap-4 lg:grid-cols-[200px_minmax(0,1fr)]"
     >
-      <aside className="min-w-0">
+      <aside className="min-w-0 lg:self-stretch">
         <nav
           ref={navRef}
           role="tablist"
