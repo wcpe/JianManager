@@ -1,4 +1,4 @@
-import { act, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from 'i18next'
 import { initReactI18next, I18nextProvider } from 'react-i18next'
@@ -92,6 +92,46 @@ describe('TimeSeriesChart 可访问性', () => {
 })
 
 describe('MonitorChart 可访问性', () => {
+  it('时间范围先缩短再扩展时，拖选条的两个滑块始终有有效坐标', () => {
+    const chart = (count: number) => (
+      <I18nextProvider i18n={i18n}>
+        <MonitorChart series={[{
+          key: 'tps',
+          name: 'TPS',
+          points: Array.from({ length: count }, (_, i) => ({ ts: new Date(i * 60_000).toISOString(), value: i })),
+        }]} />
+      </I18nextProvider>
+    )
+    const handles = () => {
+      const [left, right] = screen.getAllByRole('slider')
+      if (!left || !right) throw new Error('缺少拖选条滑块')
+      return { left, right }
+    }
+    const position = (el: HTMLElement) => Number(el.getAttribute('aria-valuenow'))
+    const { rerender } = render(chart(24))
+    // 最终 DOM 正常也可能曾在中间帧写入 NaN，浏览器会直接报告 SVG 错误。
+    const attributes = vi.spyOn(SVGElement.prototype, 'setAttribute')
+    try {
+      for (const count of [6, 24]) {
+        rerender(chart(count))
+        const { left, right } = handles()
+        expect(position(right)).toBeGreaterThan(position(left))
+      }
+      // 手动调整过的选区在样本恢复后仍按原来的下标显示。
+      const { right } = handles()
+      const end = position(right)
+      fireEvent.keyDown(right, { key: 'ArrowLeft' })
+      const selected = position(handles().right)
+      expect(selected).toBeLessThan(end)
+      rerender(chart(6))
+      rerender(chart(24))
+      expect(position(handles().right)).toBeCloseTo(selected)
+      expect(attributes.mock.calls.filter(([, value]) => /NaN|Infinity/.test(value))).toEqual([])
+    } finally {
+      attributes.mockRestore()
+    }
+  })
+
   it('绘图容器是有名字的 role="img"', () => {
     wrap(
       <MonitorChart

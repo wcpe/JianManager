@@ -306,6 +306,8 @@ export function MonitorChart({
             )}
             {canBrush && (
               <Brush
+                // 样本数变化时同步重建拖选轴的比例尺，避免用旧刻度定位新选区的端点。
+                key={rows.length}
                 dataKey="ts"
                 height={22}
                 travellerWidth={8}
