@@ -387,6 +387,7 @@
   - `networkId` 群组（Network 软标签）ID（FR-047）
   - `env` 环境维度（`dev`/`test`/`prod`，对应 `env:` 前缀标签，FR-047）
   - `tag` 单个自由标签精确匹配（FR-047）
+- 节点、用户组和群组的 ID 筛选值须为正整数。列表、分页搜索和计数均在收到空值、非数字或越界值时返回 `400 INVALID_REQUEST`。非平台管理员仍忽略 `groupId`。
 - **示例**: `?nodeId=1&networkId=2&env=prod&tag=survival&status=RUNNING`
 - **说明**: 返回**裸数组全量**（无分页）。面向 1000+ 规模请改用下面的 `GET /instances/search`（分页）+ `GET /instances/aggregate`（计数）。
 
@@ -926,6 +927,9 @@
 - **关联 FR**: FR-054
 
 ### GET /api/v1/instances/:id/players/events
+
+页面在事件流结束时标记断线、清空过期名册，并在 5 秒后重新订阅。切换实例或离开页面会取消旧订阅及其重连计时器。
+
 - **描述**: SSE 推送某实例（探针）的实时玩家事件（FR-066）。CP 订阅各 Worker 的 `StreamPluginEvents`（探针经反向 WS 上报），按实例 UUID 过滤后扇出。探针未连入时事件流为空（前端据 `connected` 降级提示）。子服端（Bukkit 探针）报本服 `player_join`/`player_quit`/`chat`，代理端（BC 探针）报 `player_join`/`player_quit`/`cross_server`（精确跨服路由）
 - **权限**: `instance.read`（且实例须可访问）
 - **响应**: `text/event-stream`
@@ -1317,7 +1321,7 @@
   - `mcVersion` 不需要（二进制无版本解析语义，填了也会被忽略）；`jdkId` 不需要（编译型二进制不绑定 JDK）
   - `binarySource.kind` 三选一：
     - `asset`：`{"kind":"asset","assetId":12,"filename":"beacon-1.1.0-linux-amd64"}` —— 复用制品库既有 asset；CP 校验资产可用后签发 10 分钟签名 token，Worker 从 CP 拉取（sha256 取自制品库记录，请求内自填的 `sha256` 被忽略）
-    - `url`：`{"kind":"url","url":"https://.../beacon-linux-amd64","sha256":"<64位十六进制，可选>","filename":"..."}` —— **必须 https**（明文可被中间人替换，http/ftp/file 一律 422）；**由 Worker 直连下载**，避免 CP 中转大文件
+    - `url`：`{"kind":"url","url":"https://.../beacon-linux-amd64","sha256":"<64位十六进制，可选>","filename":"..."}`。仅允许公网 HTTPS 443，禁止凭据、片段、回环与私网。格式或字面地址不合规时返回 422。Worker 在实际取件和跳转时重新校验地址及主机名单，拒绝原因经任务终态返回。该来源传入 `assetId` 不会获得制品库分发权限。详见[制品下载范围](DEPLOY.md#制品下载范围)。
     - `node_file`：`{"kind":"node_file","nodePath":"/opt/binaries/beacon","sha256":"...","filename":"..."}` —— 节点本地绝对路径就地复制；**路径须落在运维放行目录内**（CP 配置 `binary.node_file_roots`，默认空集＝该来源关闭），越界一律 422 且不建实例；Worker 侧另有「必须常规文件」的纵深防御（拒绝符号链接/目录/设备）
   - `binarySource.executable` 缺省 true（置可执行位）；纯数据文件传 false
   - `startCommand` 可选：留空则按 `./<filename>` 派生（决策 2A：复用既有 startCommand 字段，不引入新启动结构）；带参数时显式给出，如 `"./beacon -config config.yml"`
@@ -1511,6 +1515,9 @@
 - **响应**: `{ nodeId, ranges:{serverPortBase,rconPortBase,rangeSize}, occupied:[{instanceId,name,role,serverPort,rconPort,queryPort}] }`
 
 ### GET /api/v1/nodes/:id/docker/images
+
+镜像列表、拉取、删除及 Docker 检测共用节点状态约定。未知节点返回 `404 NOT_FOUND`，已登记但未连接的节点返回 `503 NODE_OFFLINE`。
+
 - **描述**: 列出节点本机 Docker 镜像（CP 经 gRPC 委托 Worker，FR-078/ADR-019）
 - **关联 FR**: FR-078
 - **权限**: 平台管理员
@@ -1830,6 +1837,13 @@
 - **描述**: 暂停（阻塞在批边界，并打断批间隔等待）/ 继续（CP 重启后按 DB 游标续跑）/ 取消后续批。写审计。**scope 隔离**同 GET（越权返回 404）
 - **关联 FR**: FR-457
 - **权限**: `instance.operate`
+
+### 配置交付单
+
+- `GET /api/v1/config-deliveries` 分页列出可见交付单，`POST` 创建草稿并返回 201。
+- `GET /api/v1/config-deliveries/:id` 读取单据。同一路径支持 `PUT` 更新和 `DELETE` 删除。
+- 详情路径下的 `targets`、`impact`、`observe` 通过 `GET` 查询。使用 `POST` 请求 `submit`、`approve`、`start`、`pause`、`resume`、`cancel` 或 `rollback` 可推进单据状态。
+- 上述带 ID 的接口对不存在的交付单统一返回 `404 NOT_FOUND`。读取目标失败时仍返回服务错误。
 
 ### GET /api/v1/config-baselines
 - **描述**: 列出配置基线（模板）。基线键为 `(scopeKey, filePath)`，`scopeKey` 限定应共享该基线的实例（`group:<id>` 含子树 / `network:<id>` / `tag:<tag>` / `instance:<id>` / `all`）。**scope 隔离**：非平台管理员仅返回 scope 与可访问实例集合相交的基线
@@ -2314,6 +2328,15 @@
 - **响应**: `202 Accepted` 会话视图。它表示停止意图和后台任务已接受，不表示全部 Bot 已断开；Worker 逐项 accepted 也只确认停止命令已接收，不会把 Bot runtime 伪写为 `stopped`。会话在 `waiting_runtime` 中等待 Fleet stopped/not-found 事件或完整 baseline 缺失项收敛，真实退出全部确认后才把批次/会话标为 stopped；RPC 拒绝或归真失败时保留 error 与可诊断原因
 - **不泄露**: 响应与审计不返回节点密钥、Bot 凭据、停止批次内部错误明细或其他敏感配置
 - **错误**: 400 `INVALID_REQUEST`（JSON 非法或 reason 超长）| 403 `FORBIDDEN` | 404 `NOT_FOUND` | 500 `INTERNAL_ERROR`
+
+### POST /api/v1/bots/stress-sessions/:id/cancel
+
+立即取消非终态的 V2 压测会话，要求调用者有 Bot 管理权限且能管理目标实例。请求体可省略，或传入
+`{"reason":"取消本轮"}`，原因最长 255 个字符。审计动作 `bot_load.run.cancel` 只记录原因长度和状态摘要。
+
+接受后返回 202 和会话视图。存在运行中的 Bot 时先进入 `cancelling`，待节点确认回收完成后进入
+`cancelled`，判定为 `aborted`。没有待回收的 Bot 时可直接返回终态。重复提交取消中的请求不会重复推进期望世代。
+旧版会话和已进入终态的会话返回 409，非法请求体或超长原因返回 400。
 
 ### POST /api/v1/bots/stress-sessions/:id/retry-failed
 - **描述**: 只重试失败 Bot 子集；事务内 `desired_state=running` 且 `desired_state_generation+1`，清当前 `last_error`，按执行节点批量 `ApplyBotBatch`；不改变 Bot UUID/Name/cohort
@@ -3115,6 +3138,7 @@
 > 任务/站内信按归属隔离：非平台管理员只见自己发起的任务、只读/操作自己的站内信；平台管理员可见全部任务。
 
 ### POST /api/v1/nodes/:id/jdks/install（行为变更）
+- JDK 镜像设置只接受不带查询参数的公网 HTTPS 443 基址。目录查询、厂商返回的归档地址和重定向都受 [Worker 取件策略](DEPLOY.md#制品下载范围) 约束。
 - **描述**: 一键下载安装 JDK（**异步化**）。建任务 + 令 Worker 启动即返回，立即回执 `taskId`；进度/完成在任务中心与站内信查看。取代原「同步阻塞最长 20min 返回 JDK 记录」。
 - **关联 FR**: FR-072, FR-183, FR-178
 - **权限**: 平台管理员
@@ -3612,7 +3636,7 @@
 | `error` | `{type,code,message}`；流已开始后的失败通过此帧表达并关闭连接，不能再按 HTTP JSON 成功读取 |
 
 - **有界性**：会话最长 **45 秒或 access token 到期（取较早者）**；单连接最多 **10000 行 / 8 MiB / 8 Worker**，请求 limit 可更小；事件队列 **64 条**，单事件 **64 KiB**，HTTP 写入 deadline 3 秒。CP 进程总连接最多 32、每用户最多 2，超并发返回 HTTP 429。慢消费者/预算超限停止订阅，不静默丢队列或无限缓存。
-- **续接**：VL 原生 `start_offset=10s` 只提供有限 **best effort** 回放；不是持久 cursor，可能重复，断线超过窗口可能缺行，不承诺 ExactlyOnce、全历史完整或跨 Worker 严格全局时间排序。历史检索/补查仍走固定 Query View，不拿 ready/heartbeat 冒充 coverage。
+- **续接**：实时流用 `offset=8s` 为默认多行合并与入库留出时间，每秒查询一次，画面相对日志发生时间约有 8 秒延迟。若采集延迟超过跟随窗口，需通过历史检索补查。VL 原生 `start_offset=10s` 只提供有限 **best effort** 回放；不是持久 cursor，可能重复，断线超过窗口可能缺行，不承诺 ExactlyOnce、全历史完整或跨 Worker 严格全局时间排序。历史检索/补查仍走固定 Query View，不拿 ready/heartbeat 冒充 coverage。
 - **错误动作**：`UNSUPPORTED` 可显式回退兼容轮询；`FORBIDDEN` 停止；`SLOW_CONSUMER/BUDGET_EXCEEDED` 停止并提示收窄条件；`SESSION_EXPIRED/STREAM_UNAVAILABLE` 可有界退避重连。连接前 HTTP 400/401/403/429 与流内错误分开；fetch、gRPC、VL HTTP body 共享取消链，切源/暂停/卸载应 Abort。
 - **浏览器消费函数**：`subscribeLiveLogs(params: Record<string, unknown>, options: { signal: AbortSignal; onFrame: (frame: LiveLogFrame) => void }): Promise<void>`。单次连接原语刷新将到期的 token，401 最多刷新重试一次；`parseLiveSSE` 按 UTF-8 跨块解码，多行 data 合并并限制未闭合帧，不把半帧当完整事件。回看/原生选区期间保护正文 DOM，恢复及重连由页面订阅层控制。
 - **验收边界**：原生流后端、RPC、解析器及隔离真实 VL 测试与 Chromium 页面联合验收分别记录；本节不宣称主页面联合验收、部署或长时间容量验收已完成。
@@ -4691,6 +4715,14 @@ CP 侧路由与前端「手动导入归档」对话框均已删除。
 
 ---
 
+## CLI 设备授权
+
+| 方法 | 路径 | 请求与结果 |
+| --- | --- | --- |
+| POST | `/api/v1/oauth/device/code` | 可省略请求体或提交带可选 `deviceLabel` 的 JSON 对象。返回 `device_code`、`user_code`、`verification_uri`、`expires_in` 和 `interval`。JSON 不完整或字段类型错误时返回 400 和 `invalid_request`，不创建记录。 |
+| POST | `/api/v1/oauth/device/token` | CLI 提交 `deviceCode` 轮询结果。缺少设备码时返回 400 和 `invalid_request`。 |
+| POST | `/api/v1/oauth/device/authorize` | 登录后提交 `userCode` 和布尔值 `approve` 确认或拒绝授权。缺少用户码时返回 400 和 `INVALID_REQUEST`。 |
+
 ## OAuth 2.1 外部 MCP 客户端授权
 
 外部连接器不能复用长期用户令牌；必须通过 Authorization Code + PKCE 获得短时 access token 与可轮换 refresh token。授权端点是浏览器导航入口：已验证回调地址后，授权成功、拒绝与授权协议错误都会通过浏览器重定向送回客户端；`/api/v1/oauth/authorize` 的 POST 仅供站内确认页携带用户登录态提交。
@@ -4889,6 +4921,7 @@ Control Plane 内嵌 MCP 网关（最小 JSON-RPC over HTTP，无第三方 MCP S
 | `/api/v1/mcp/sse` | GET | SSE 兼容：建立 SSE 响应流，推送 `endpoint` 事件 |
 | `/api/v1/mcp/message` | POST | SSE 配套消息口：`?sessionId=` 或 `Mcp-Session-Id` 头指定 **SSE 传输连接标识**（缺参 400；连接不存在 404 `CONN_GONE`；连接不属于当前 Token 403）；响应经 SSE 推送 |
 
+- `tools/list` 将顶层资源主键 `id` 声明为最小值为 1 的整数。调用时请使用正整数。`agent_list_instances` 的可选 `nodeId` 也要求正整数，不筛选时请省略。
 - **鉴权**：仅 Agent Token（`Authorization: Bearer jmat_...`）。人类 JWT **不能**充当 MCP 凭据（401）。
 - **授权**：一律取**每请求重建的 principal**（`middleware.AgentAuth` → `Authenticate`），不再有会话内的 principal 快照——Token 吊销、scope 或能力调整在**下一个请求**即生效。
 - **总览能力签发（FR-600 / FR-601）**：管理端 `GET /api/v1/agent/tokens/catalog` 和 Agent `GET /api/v1/agent/capabilities` 的 `groups` 提供 `system.read`（系统与集群总览）、`task.read`（任务简报）、`alert.read`（告警简报）三个独立只读选项。目录列出的是候选项，不表示已获授权。V2 旧 Token 不会自动增权；如需新增能力，应按最小范围重新签发，确认可用后再吊销旧 Token。受委托身份另受用户权限限制。
@@ -5104,7 +5137,7 @@ Control Plane 内嵌 MCP 网关（最小 JSON-RPC over HTTP，无第三方 MCP S
 
 ### POST /api/v1/managed-pushes
 
-- **描述**: 建下发会话（**不自动开始**，需显式 `start`）。
+- **描述**: 创建下发会话并异步推进首批。成功返回会话，调用方无需另发 `start`。
 - **请求**:
   ```json
   { "scope":"instance", "scopeRefId":5, "instanceIds":[], "batchSize":1,
@@ -5119,7 +5152,8 @@ Control Plane 内嵌 MCP 网关（最小 JSON-RPC over HTTP，无第三方 MCP S
 
 ### POST /api/v1/managed-pushes/:id/start
 
-- **描述**: 开始推进（异步）。单台下发失败不终止整批——目标是逐台终结的，失败率由熔断阈值管。
+- **描述**: 仅在会话为 `running` 时启动推进循环。循环已运行时重复请求保持幂等。
+- 会话不存在或不可见时返回 `404 NOT_FOUND`。已暂停、等待放行或已结束时返回 `409 PUSH_STATE_INVALID`。暂停后用 `resume` 继续，等待人工放行时使用 `release`。
 
 ### POST /api/v1/managed-pushes/:id/release
 
@@ -5140,7 +5174,7 @@ Control Plane 内嵌 MCP 网关（最小 JSON-RPC over HTTP，无第三方 MCP S
 
 ### POST /api/v1/managed-pushes/:id/targets
 
-- **描述**: 分页查该会话的逐台目标状态。
+- **描述**: 分页查该会话的逐台目标状态。会话不存在或不可见时返回 `404 NOT_FOUND`。可见会话暂时没有目标时返回空列表和 `total=0`。
 - **注意**: 是 **POST**（与其余动作端点一致），不是 GET。
 - **查询/请求体**: `state`、`batchNo`、`page`、`pageSize`
 - **响应**: `{ "items":[{"instanceId":5,"instanceName":"lobby","state":"applied","desiredVersion":7,"baseVersion":6,"ackVersion":7,"errorKind":"","error":"","attempts":1,"pushedAt":"...","finishedAt":"..."}], "total":1 }`
@@ -5208,7 +5242,7 @@ Control Plane 内嵌 MCP 网关（最小 JSON-RPC over HTTP，无第三方 MCP S
 
 ### GET /api/v1/managed-matrix/instances/:id
 
-- **描述**: 单实例下钻——期望值、探针实际生效值、逐键来源、最近下发经历。
+- **描述**: 单实例下钻，返回期望值、探针实际生效值、逐键来源和最近下发经历。实例不存在或不可见时返回 `404 NOT_FOUND`。
 - **响应**: `{ "row":{...}, "desiredValues":{...}, "observedEffective":{...}, "traced":[{"key":"collect-period-ticks","value":40,"scope":"instance","scopeRefId":5,"version":2}], "recentPushes":[...] }`
 - **用途**: 「期望 vs 观测」并排看，一眼定位是哪一层、哪一版把值改成了这样。
 

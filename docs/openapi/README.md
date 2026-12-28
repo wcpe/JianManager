@@ -24,7 +24,7 @@ openapi/
 └── paths/
     ├── business.yaml       # 业务通道（6 个接口）
     ├── stream.yaml         # SSE 事件流（1 个）
-    ├── stats.yaml          # 统计数据（6 个）
+    ├── stats.yaml          # 统计数据（5 个）
     └── bridge.yaml         # 桥状态（4 个）
 ```
 
@@ -71,30 +71,16 @@ OpenAPI 无法直接描述事件流。做法：
 
 ## 校验
 
-### 本地
+### 本地与 CI
 
-```bash
-# 语法校验
-python3 -c "import yaml,sys;[yaml.safe_load(open(f)) for f in sys.argv[1:]]" $(find docs/openapi -name '*.yaml')
+在仓库根目录运行 `go run ./scripts/check-openapi` 或 `bash scripts/check-openapi.sh`。
+两种方式都使用 Go 模块声明的 YAML 解码器。无需另外安装 Python 依赖。
 
-# 结构校验（需 Node）
-npx @redocly/cli lint docs/openapi/external.yaml
-```
+1. 每个 YAML 文件只加载一次，校验所有本地引用和完整 JSON Pointer。
+2. 使用面板正式装配函数，在内存中分别注册基础路由和开启业务流、位点、统计服务后的路由。
+3. 将新增路由与 `external.yaml` 按 HTTP 方法和路径双向比对。参数名允许不同，少报、多报或方法不符均失败。
 
-### CI
-
-`scripts/check-openapi.sh` 做了三件事：
-
-1. **YAML 语法与 $ref 可解析**
-2. **路由一致性**：OpenAPI 声明的每个 path+method 在 Gin 里真实存在（反方向不强制——
-   入口文件只写对外面，内部路由本来就不该出现在这里）
-3. **入口路径不得是内部面**：若 `external.yaml` 声明了属于 `JWTAuth` 组的路径，直接失败
-
-防止「文档写了但没实现」与「对外契约里混进了不吃 Agent Token 的路径」。
-
-> 早前该脚本“只告警不失败”且未接进任何 CI workflow——于是上面那四类断裂
-> （文档写了没实现 / 实现了没文档 / 对外声明错鉴权 / 契约与实现相反）
-> 都能全绿合入。现已改为硬失败并接入 `ci.yml`。
+该检查不连接数据库。实际鉴权与接口行为由路由测试覆盖。
 
 ## 渲染
 

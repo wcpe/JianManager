@@ -94,6 +94,17 @@ await page.evaluate(() => new Promise((res) => {
 - 静态检查零容忍：`go vet` / `tsc --noEmit` / `eslint` 全绿（[`static-analysis.md`](../.claude/rules/static-analysis.md)）。
 - 只做当前变更范围内的事，顺手发现的问题登记新 FR 而非夹带（[`scope-discipline.md`](../.claude/rules/scope-discipline.md)）。
 
+### 测试环境和验收范围
+
+- `make e2e` 先将面板、节点编译到独立临时目录，再按就绪接口、注册结果和桥端口判断服务是否可用。两者共用本次编译结果，各用独立数据目录。不要清空日常 Go 缓存来模拟冷启动，可给测试进程指定空的临时 `GOCACHE`。
+- 反编译真机验收需要完整 JDK。先用 `make embed-cfr` 准备固定版本的 JAR，或用 `JM_TEST_CFR_JAR` 指向已有制品的绝对路径，再运行 `make test-real-cfr`。专用入口会核验制品摘要，缺少依赖、摘要不匹配或执行失败都会阻断。普通 Go 测试没有准备 JAR 时显式跳过真机用例，不会临时联网下载。
+- `MCV_E2E_PROBE_JAR` 指向已构建的 ServerProbe JAR 时可以跑真机联调。专用入口 `make e2e-real-probe` 要求提供 JAR。普通入口缺 JAR 会显式跳过该用例，模拟探针通过只能证明编排与回执链路。完整真机验收要求两项都通过。子测试 `ReleaseBootstrap` 依赖 GitHub Releases 的 API 配额和制品下载，验证首次准备及缓存复用。该请求的传输预算为 6 分钟，普通接口仍限 10 秒。子测试 `ManagedPaper` 使用指定的本地 JAR，建服还需访问 Paper 下载源。上游限流时准备项仍会失败，托管项会继续运行。排查时可在仓库根目录用 `go test -tags=e2e -count=1 -timeout=20m -run '^TestE2E_ProbeManagedRealProbe$/^ManagedPaper$' ./internal/e2e` 单独复测托管项。
+- `JM_E2E_VL_BINARY` 指向本地已批准的 VictoriaLogs 可执行文件时，`make e2e-real-vl` 会校验文件摘要，启动隔离的 CP、Worker 和日志库，核对同秒日志分页与实时跟随。测试只用回环地址和临时目录。专用入口缺少二进制时失败，普通 `make e2e` 会显式跳过。
+- 首次执行浏览器测试先运行 `pnpm --filter control-plane-web exec playwright install chromium`。验收会先启动一次 Chromium，启动失败直接报告环境问题。非交互终端用 `pnpm --filter control-plane-web exec vitest run --project dom --shard=1/4 --reporter=tree` 可以看到逐文件进度。如果已输出汇总但进程仍不退出，在同一命令后追加 `--reporter=hanging-process`，保留 `tree` 的进度输出，并在退出超时时打印未关闭句柄的创建位置。仅在排查时启用，避免日常运行跟踪异步资源的额外开销。
+- 前端性能验收使用生产构建和真实控制面。优先使用已嵌入管理台构建产物的真实控制面，将 `REAL_CP_BASE_URL` 指向它的 HTTP 基址，设置 `REAL_CP_USER`、`REAL_CP_PASS` 与 `REAL_CP_REQUIRED=1`，用有访问权限的专用测试账号运行 `FIRSTPAINT_ENFORCE=1 pnpm --filter control-plane-web exec playwright test -c playwright.real.config.ts firstpaint.spec.ts --workers=1 --retries=0`。如需单独测量 Vite 预览站，改用预览站基址并通过 `VITE_API_TARGET` 连接隔离控制面。预览与部署时的静态资源缓存策略不同，请分别报告。
+  记录首页与服务器列表间的首次点击及后续 5 次切换，并对首页、服务器列表、网络拓扑各预热 1 次再整页加载 5 次。各组取后 5 次的中位数，预算为 250ms。测量截止于页面就绪标记可见，保留首次点击读数并核查页面没有整页跳转和 API 错误。日志联邦查询 p95 在目标规模下单独验收。
+- `go run ./scripts/check-openapi` 解析对外契约并核对 Gin 路由。单独的工作流配置检查使用 Python 3 和 PyYAML，执行 `python3 -m pip install -r scripts/requirements-ci.txt` 后可运行 `python3 scripts/workflow_contract.py`。
+
 ## 6. 版本号
 
 版本号由 **Git tag 派生**（ADR-114，取代 ADR-065；另见 [ADR-108](adr/108-release-version-provenance-and-smoke.md)），源码里**没有**手工维护的版本号——`internal/version/version.go` 的 `var Version` 默认值只是占位 `0.0.0-dev`，构建期经 `-ldflags` 注入。普通贡献者不需要、也不应该改版本号。
@@ -110,7 +121,10 @@ await page.evaluate(() => new Promise((res) => {
 针对性本地检查：
 
 ```bash
-node --test scripts/release-metadata.test.mjs
+node --test scripts/release-metadata.test.mjs scripts/typescript7-compat.test.mjs scripts/gen-licenses.test.mjs
+# 规则单测使用内存对象。独立的配置检查依赖 PyYAML。
+python3 -B -m unittest discover -s scripts -p test_workflow_contract.py
+python3 scripts/workflow_contract.py
 ```
 
 完整版本生命周期仍以 [`.claude/rules/versioning.md`](../.claude/rules/versioning.md) 为准。

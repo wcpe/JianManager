@@ -135,6 +135,25 @@ business_action_policy: []  # 第三方业务动作授权；默认不开放，�
 | `JIANMANAGER_JDK_CORRETTO_BASE` | 一键安装 Corretto 的下载基址 | `https://corretto.aws` |
 | `JIANMANAGER_JDK_ZULU_BASE` | 一键安装 Zulu 的元数据 API 基址 | `https://api.azul.com` |
 
+### 制品下载范围
+
+控制面和每个 Worker 可分别在配置文件顶层填写 `artifact_download_hosts`，重启对应进程后生效。控制面的名单用于远程制品入库和在线更新，Worker 的名单用于二进制实例、服务器核心、探针依赖、JDK 目录、镜像和归档。两端按各自用途配置。下例只演示 GitHub 发行包链路。
+
+```yaml
+artifact_download_hosts:
+  - api.github.com
+  - github.com
+  - release-assets.githubusercontent.com
+```
+
+- 默认空名单接受公网 HTTPS 443 的首跳。下载时会检查域名解析出的每个地址，拒绝私网、回环、链路本地、共享地址和元数据端点。只写精确主机名，不能写协议、路径、端口或通配符。
+- 下载最多跟随三次重定向。空名单只跟随同源跳转和内置发行站点。设置名单后，首跳、每次跳转和元数据返回的归档主机都要列出。按所选厂商补齐下载主机，例如 `api.adoptium.net`、`api.foojay.io` 或 `cdn.azul.com`。名单不能用于放行私网。
+- HTTP 代理需支持向数字地址发送 CONNECT，SOCKS5 代理也要能接收已校验的 IP。TLS 证书仍按目标域名校验。若代理 URL 的协议为 `https://`，受保护下载会停止，系统不会自行改走直连。需要直连时，请按原始域名配置 `proxy.no_proxy`。检查运行日志里的 `kind`、`host`、`result` 和 `status` 可定位拒绝发生在哪一步。
+- `result` 记录建立连接和接收响应头的结果。`denied` 和 `redirect_denied` 表示策略拒绝，`dial_timeout` 和 `read_timeout` 分别表示连接、读取超时。`read_failed` 表示响应头到达前读取失败。无请求体的 GET 仅在收到响应头前遇到 EOF 或 TCP 读取中断时使用剩余时间重试一次，取消和超时不会触发重试。`response` 表示已收到响应头，仍需核对状态码、传输是否完整和制品摘要。
+- 内网部署优先上传到制品库，选择 `asset` 来源。更新源确需内网时，在受控环境显式启用 `update.allow_insecure` 并配置 `update.feed_url`。若制品位于独立源，还要配置 `update.binary_base_url`。该例外按协议、主机与端口匹配，禁止跳转。普通实例和 JDK 下载不继承此设置。
+
+升级时先更新控制面，再更新 Worker。旧控制面缺少制品库编号时，新 Worker 会按外部地址检查取件请求。混跑期间暂停内网制品部署，确认节点升级后再恢复。原有 HTTP 镜像和未列出的跨站跳转需要提前迁移。
+
 ### Bot Worker（Go mcbot）
 
 Bot 功能由 Worker 直接启动 Go `mcbot` 子进程承载，经本机 gRPC Unix socket 通信。Worker 运行时不依赖 Node.js、Mineflayer、npm 或 pnpm。

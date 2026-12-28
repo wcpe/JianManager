@@ -453,8 +453,11 @@ PRD 里的 ✅ 只表示**代码与回归已落地**，不代表生产跑过。�
 
 ##### 未达标/未验收（不得当成已完成）
 
-- **FR-498**：250ms 端到端首屏**仍未达标**（SPA 内点击导航中位 391ms、整页 goto 691ms；API 层早已毫秒级，
-  瓶颈在前端首屏）；**9×30min 长稳窗仍未达标/未完成**——具体有两层障碍：
+- **浏览器首屏与站内导航**采用独立的 250ms 中位数预算。早期测量的站内点击中位数为 391ms，整页加载为 691ms。
+  已登录时并行准备外壳和目标路由，等待超过 150ms 即交回原有加载界面。首页仅在网络和空闲条件允许时预取服务器列表模块，
+  预取不读取实例数据。助手面板、命令面板、操作弹窗和行内图表按使用时机加载。采样范围与复现方式见[贡献指南](CONTRIBUTING.md)。
+- **FR-498** 的 250ms 指标按 FAST 日志联邦查询 p95 验收，仍待目标规模环境验证。
+  **9×30min 长稳窗仍未完成**，具体有两层障碍：
   ① 长跑时若出现规模化「不可裁定身份冲突」，旧实现逐条 WARN 会把日志写满
   （2026-11-01 曾观测到 727MB / 180 万条、4.4GB / 1108 万条）；
   **但该现象的触发条件在后续复现中无法重建**（当前 HEAD 三轮重跑均为 0 条；段级全量扫描 311 万事件、0 冲突），
@@ -637,7 +640,8 @@ Protobuf 定义位于 `proto/worker.proto`，包含：
 - **单消息尺寸上限统一（FR-305）**：CP↔Worker 反向隧道两方向共用 **64MiB** 单一真值（`internal/platform/grpcmsg.MaxMessageBytes`）。grpctunnel 不受理 grpc.ServerOption（原天花板为 4GB 硬编码），由 `grpcmsg.WrapRegistrar` 在注册层以双向拦截器（请求进 handler 前、响应发送前 `proto.Size` 判限）施加守卫，超限一律 `ResourceExhausted`+中文引导。大载荷一律走流式 RPC（UploadFile/DownloadFile/DownloadArchive）；`DeployServerProbe` 现只传 CP-local URL、SHA-256 与版本，不再承载 jar 字节。
 - 归档浏览与反编译（FR-075；见 ADR-018）：ListArchiveEntries, ReadArchiveEntry, DecompileClass
   - `ListArchiveEntries`/`ReadArchiveEntry` 用 Go `archive/zip` **只读**列举/读取 jar/zip 内部条目（不起进程、零落盘，条目名经 zip-slip 校验，条目数/单条目字节有上限超出截断，内容嗅探 NUL 判二进制）；`DecompileClass` 经实例绑定 JDK（或系统候选 JDK / `JAVA_HOME` 兜底）**受控 exec** CFR 单 jar 把 `.class`/`.jar`（或 jar 内某 `.class` 抽临时文件）反编译为 Java 源码——CFR 仅静态分析字节码、不加载/运行目标代码，`context` 超时 + 输入体积上限 + 输出截断 + 失败/降级以 `success=false`+结构化 error 返回（不抛错）。CP 加性端点 `GET .../files/archive/entries`、`GET .../files/archive/read`（octet-stream + `X-Truncated`/`X-Binary` 头）、`POST .../files/decompile`，均复用文件「查看」级权限。CFR 分发：配置路径 > 内嵌（`make embed-cfr`，gitignore 不入库）> 数据根缓存 `var/tools/cfr-<ver>.jar` > Maven Central 按需下载（sha256 pin）
-- 终端：IssueTerminalToken
+- 终端令牌由 Control Plane 签发。Worker 保留 `IssueTerminalToken` 接口并返回 `FailedPrecondition`。
+- 实例状态、环境、资源、文件和配置接口在目标实例不存在时通过 gRPC 返回 `NotFound`。已停止实例仍可查询，运行时环境标记为不可用。带业务结果的操作继续使用响应中的 `success` 和错误详情。
 - Bot 基础操作：CreateBot, DeleteBot, ListBots, SetBotBehavior, SendBotCommand, StreamBotEvents；Control Plane 统一经 `BotExecutorResolver` 路由到 `ExecutorNodeID ?? Instance.NodeID`，目标实例与实际执行节点可不同（ADR-074）。旧 `StreamBotEvents` 继续服务普通 Bot 兼容事件，但不是 Fleet runtime、批次 `connected_count` 或停止完成的真源
 - Bot Fleet（FR-351/352/399，加性协议，见 [ADR-074](adr/074-bot-distributed-load.md)）：`GetBotCapacity` 返回 ready/legacy/max/active/connecting、`capacity_generation`、worker epoch、bot-worker 版本/feature、**bot-worker RSS**、Go Worker 自身 RSS 与事件循环 p95；`GetInstanceResourceSnapshot` 按受管实例根 PID 聚合完整子进程树的 RSS/CPU/运行时长，缺失时给出可识别 unavailable 原因，不用零值冒充。`ApplyBotBatch` 每批最多 50 个 assignment，携 `batch_id`、`idempotency_key`、期望容量世代并返回逐 Bot accepted/skipped/error 回执；`GetBotFleetSnapshot` 建立完整 runtime 基线；`StreamBotFleetEvents` 持续发送 `runtime_snapshot | action_event`；`SignalBotActions` 每次最多 100 个通用动作信号并逐项回执。`BotAssignment.scenario_json` 承载 CP 已冻结的单 Bot 场景信封 `{seed,botOrdinal,runDeadlineUnixMs,scenario:{key,steps}}`，并与 `cohort_key`、`resume_step_id`、`connect_not_before_unix_ms`、`correlation_seed` 一并下发；`runDeadlineUnixMs` 以 `max(session.startedAt, connectNotBefore)` 为稳定基准，加上所属 cohort 全步骤的 duration/timeout、重试次数、退避与有界重生回跳预算，最后一个 Bot 仍获得完整观察窗；Worker 与 Bot Worker 不解析 YAML、不重新分组
 - Bot 通用命令编排（FR-369，见 [ADR-075](adr/075-bot-command-orchestration.md)）：在 `WorkerService` 上加性新增 `ApplyBotCommandSchedules` / `ReleaseBotCommandSchedules` / `CancelBotCommandSchedules`，每批最多 100 个 Bot 项；逐项结果固定 `accepted|rejected|unknown`，最终 occurrence 终态仍只经 `StreamBotFleetEvents.action_event` 回传。Worker 通过本机 gRPC 下发、放行、取消计划；mcbot 回传逐条执行结果。变量白名单仅 `botName`/`botOrdinal`/`cohortKey`/`runId`/`actionRunId`/`correlationToken`，CP 在 Apply 前冻结 occurrence plan 并按固定算法复算 jitter 偏移，Worker/Bot Worker 不再展开模板。`bot_stress_sessions.command_schedule_snapshot` 与 `bot_load_command_checkpoints` 持久化冻结计划与 occurrence 账本（稳定键 `runUuid+botUuid+stepId+commandId+occurrence`）。
@@ -1934,6 +1938,21 @@ proxy:
 - 含凭据的代理 URL 经 `${ENV}` 注入、不硬编码（config-files 规范）；日志/错误透出代理地址时**脱敏 `user:pass`**。
 - 启动时 `proxy.url` 非法 → CP/Worker **fail-fast** 退出（配置错误早暴露，不静默直连）。
 - **不在范围**：备份远程存储（SFTP/WebDAV/S3，用户自有端点）、通知/Webhook 投递、Worker 抓本机 ServerProbe `/metrics`（loopback）——均非外部制品下载，不经本工厂。
+
+#### 高权限制品下载的信任边界
+
+实例创建者可以指定外部二进制，节点管理者可以更换 JDK 下载镜像，第三方元数据还能返回不同的归档地址。即使操作已经过权限检查，这些地址和后续重定向也不能获得节点所在网络的访问权限。下载进程负责最后一次准入判断。控制面的格式检查用于提前反馈，无法代替 Worker 所在网络的实际解析结果。
+
+| 来源 | 执行位置与约束 |
+|---|---|
+| 外部二进制、核心、Forge、探针运行库、JDK 目录和归档 | Worker 在每次请求检查公网 HTTPS 443 和本地精确主机名单，实际拨号前检查全部解析结果。任一不合格则整组拒绝。只向合格的数字地址发起连接，TLS 仍验证原主机 |
+| 制品入库、更新源清单、校验文件、升级包 | 控制面执行相同的公网策略，使用自己的名单。运维明确启用 `update.allow_insecure` 后，部署配置指定的更新源和二进制源可同源直取，不跟随跳转 |
+| 控制面分发给节点的制品 | 受信的控制面通过已认证 RPC 签发短期地址。通用二进制额外携带 `FetchBinaryRequest.cp_asset_id`，普通 URL 的值始终为零。Worker 核对路径中的编号、令牌及摘要格式，探针与 Worker 更新走各自专用 RPC。控制面下载端验证签名作用域，Worker 校验内容摘要，禁止跳转 |
+| 节点本地文件 | 继续执行受管根目录约束，不发起网络请求 |
+
+外部链接最多重定向三次，跳转前检查新地址，跨源时清除认证与 Cookie，所有跳转删除 Referer。HTTP 代理的 CONNECT 和 SOCKS5 都只接收经过校验的数字目标地址。HTTP 代理下逐跳创建独立连接，TLS 证书校验、请求主机、相对跳转和免代理规则使用原始域名。HTTPS 代理暂不支持，明确报错且不回退到直连。实现依据 Go 的 [HTTP Transport 拨号接口](https://pkg.go.dev/net/http#Transport) 和 [地址分类语义](https://pkg.go.dev/net/netip#Addr.IsGlobalUnicast)，私网与运营商共享网段额外排除。
+
+下载审计按请求记录类型、主机、响应状态、耗时及拒绝结果。任务标题和网络错误不带签名或查询串。普通 URL 会随创建参数用于重建，应选用可复用且不带凭据的地址，敏感制品使用签名分发。域名准入不能证明文件内容可信，部署方仍应核对可信来源给出的 SHA-256。配置及迁移步骤见[部署手册](DEPLOY.md#制品下载范围)。
 
 #### 可视化配置 + 节点级下发（FR-185 / ADR-043）
 
