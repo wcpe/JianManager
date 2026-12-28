@@ -1,10 +1,4 @@
-/* 
- * 用 node:fs 直接读源文件。`@ts-expect-error` 是必需的：packages/ui 的 tsconfig `types` 只声明
- * vite/client（不含 node），而本文件由 vitest 的 node project 执行、确实能加载 node 内置模块。
- * 不为此给组件包补 node 类型依赖，也不用 Vite 的 `?raw`——后者会被 vitest 的 CSS 兜底
- * （css: false 时把 .css 模块置空）清成空字符串，读不到真实文本，也就守不住源头。
- */
-// @ts-expect-error 见上方说明：node 内置模块类型不在本包 tsconfig 的 types 列表内
+// 直接读取 CSS 源文件，避免 Vitest 在 css: false 时将样式模块替换为空字符串。
 import { readFileSync } from 'node:fs'
 
 import { describe, expect, it } from 'vitest'

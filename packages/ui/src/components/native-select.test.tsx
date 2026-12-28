@@ -1,5 +1,6 @@
 import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import type { ChangeEventHandler } from "react"
 import { beforeAll, describe, expect, it, vi } from "vitest"
 
 import { NativeSelect, NativeSelectOption } from "./native-select"
@@ -18,10 +19,17 @@ beforeAll(() => {
   if (!Element.prototype.releasePointerCapture) Element.prototype.releasePointerCapture = () => {}
 })
 
+function selectChange(value: string) {
+  return expect.objectContaining({
+    target: expect.objectContaining({ value }),
+    currentTarget: expect.objectContaining({ value }),
+  })
+}
+
 describe("NativeSelect", () => {
   it("选择选项经合成 onChange 回调且 target.value 可读", async () => {
     const user = userEvent.setup()
-    const onChange = vi.fn()
+    const onChange = vi.fn<ChangeEventHandler<HTMLSelectElement>>()
     render(
       <NativeSelect aria-label="部署方式" size="sm" defaultValue="a" onChange={onChange}>
         <NativeSelectOption value="a">就地</NativeSelectOption>
@@ -36,14 +44,13 @@ describe("NativeSelect", () => {
     await user.click(trigger)
     await user.click(await screen.findByRole("option", { name: "迁移" }))
 
-    expect(onChange).toHaveBeenCalledTimes(1)
-    expect(onChange.mock.calls[0][0].target.value).toBe("b")
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(selectChange("b"))
     expect(trigger).toHaveTextContent("迁移")
   })
 
   it("受控值与空串选项（sentinel 映射）", async () => {
     const user = userEvent.setup()
-    const onChange = vi.fn()
+    const onChange = vi.fn<ChangeEventHandler<HTMLSelectElement>>()
     render(
       <NativeSelect aria-label="状态" value="" onChange={onChange}>
         <NativeSelectOption value="">全部</NativeSelectOption>
@@ -57,12 +64,12 @@ describe("NativeSelect", () => {
 
     await user.click(trigger)
     await user.click(await screen.findByRole("option", { name: "运行中" }))
-    expect(onChange.mock.calls[0][0].target.value).toBe("running")
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(selectChange("running"))
   })
 
   it("数字 value 按原生语义字符串化回调", async () => {
     const user = userEvent.setup()
-    const onChange = vi.fn()
+    const onChange = vi.fn<ChangeEventHandler<HTMLSelectElement>>()
     render(
       <NativeSelect aria-label="存储" defaultValue={0} onChange={onChange}>
         <NativeSelectOption value={0}>本地</NativeSelectOption>
@@ -73,6 +80,6 @@ describe("NativeSelect", () => {
     await user.click(screen.getByRole("combobox", { name: "存储" }))
     await user.click(await screen.findByRole("option", { name: "远端" }))
     // 原生 DOM 里 option value 恒为字符串；调用点的 Number(e.target.value) 依赖这一行为。
-    expect(onChange.mock.calls[0][0].target.value).toBe("9")
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(selectChange("9"))
   })
 })
