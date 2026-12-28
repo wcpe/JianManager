@@ -4,10 +4,10 @@ import { usePlayerEvents } from './players'
 
 vi.mock('@/api/client', () => ({
   default: { defaults: { baseURL: '/api/v1' } },
-  ensureFreshToken: async () => 'local-fixture',
+  ensureFreshToken: async () => 'jmut_test_player_events',
 }))
 vi.mock('@/stores/auth', () => ({
-  useAuthStore: { getState: () => ({ accessToken: 'local-fixture' }) },
+  useAuthStore: { getState: () => ({ accessToken: 'jmut_test_player_events' }) },
 }))
 
 function playerStream() {

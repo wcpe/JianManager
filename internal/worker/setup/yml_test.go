@@ -12,6 +12,8 @@ import (
 	workercfg "github.com/wcpe/JianManager/internal/worker"
 )
 
+const enrollmentFixture = "jmet_should_not_appear"
+
 // TestWriteWorkerYML_Fields 写出字段正确、token 不在文件中，且能被 config.Load 正常解析回。
 func TestWriteWorkerYML_Fields(t *testing.T) {
 	dir := t.TempDir()
@@ -19,7 +21,7 @@ func TestWriteWorkerYML_Fields(t *testing.T) {
 
 	in := &Inputs{
 		ControlPlane: "cp-host:9100",
-		EnrollToken:  "jmet_should_not_appear",
+		EnrollToken:  enrollmentFixture,
 		NodeName:     "edge-1",
 		WSPort:       19102,
 		DataDir:      filepath.Join(dir, "mydata"),
@@ -47,7 +49,7 @@ func assertWorkerDocument(t *testing.T, raw []byte, want map[string]any) {
 }
 
 func TestWorkerYMLProjection(t *testing.T) {
-	in := &Inputs{ControlPlane: "cp:9100", NodeName: "edge-1", WSPort: 9102, EnrollToken: "jmet_should_not_appear"}
+	in := &Inputs{ControlPlane: "cp:9100", NodeName: "edge-1", WSPort: 9102, EnrollToken: enrollmentFixture}
 	want := map[string]any{
 		"name": in.NodeName, "control_plane": in.ControlPlane,
 		"ws":  map[string]any{"port": in.WSPort},

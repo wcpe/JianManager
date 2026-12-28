@@ -157,7 +157,7 @@ log_vl:
 // TestWiringRetentionCapabilityNoticeIsFiniteAndSecretFree 不把关闭删除或有限缓冲包装成永久副本。
 func TestWiringRetentionCapabilityNoticeIsFiniteAndSecretFree(t *testing.T) {
 	capture := logcapture.New(slog.LevelWarn)
-	cfg, err := loadLogPolicyWithLogger(t, "log_vl:\n  retention_period: 30d\n  username: fixture-user\n  password: constructed-retention-secret\n", slog.New(capture))
+	cfg, err := loadLogPolicyWithLogger(t, "log_vl:\n  retention_period: 30d\n  username: fixture-user\n  password: test-secret-retention\n", slog.New(capture))
 	require.NoError(t, err)
 	var notices []map[string]any
 	for _, row := range capture.Records() {
