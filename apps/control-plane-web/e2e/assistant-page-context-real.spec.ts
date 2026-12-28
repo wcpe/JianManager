@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { expect, test } from '@playwright/test'
+import { realCPAccount, isRealCPRequired } from './real-cp'
 
 /** 
  *后端快照不变 —— **真实 CP 验收**（非 devmock）。
@@ -25,18 +26,15 @@ import { expect, test } from '@playwright/test'
  * ## 运行前提
  *
  *   CP：真实二进制 + 隔离库（本文件按 `REAL_CP_DB` 指向该库做断言）
- *   FE：非 mock 的 vite dev server，`VITE_API_TARGET` 指向该 CP
+ *   FE：该 CP 的内嵌前端，或用 `VITE_API_TARGET` 指向该 CP 的非 mock 前端
  *   baseURL 由 `REAL_CP_BASE_URL` 给出（默认 127.0.0.1:5299）
  *
- * 缺任一前提即 skip，并**明写「未验证」而不是静默通过**。
+ * 默认套件缺少隔离库时跳过。显式运行真实后端验收时，缺少隔离库应直接失败。
  */
 
 const BASE_URL = process.env.REAL_CP_BASE_URL ?? 'http://127.0.0.1:5299'
 // 不写死绝对路径：本文件入了仓库，写死本机路径会泄漏用户名与目录结构。
-// 未设 REAL_CP_DB 时下面的 skip 会生效并明写「未验证」。
 const CP_DB = process.env.REAL_CP_DB ?? ''
-const ADMIN_USER = process.env.REAL_CP_USER ?? 'admin'
-const ADMIN_PASS = process.env.REAL_CP_PASS ?? 'real-live-pass'
 
 test.use({ baseURL: BASE_URL })
 
@@ -56,18 +54,14 @@ function readSnapshot(runId: number): string | null {
 }
 
 test.describe('后端快照（真实 CP）', () => {
-  test.skip(
-    !process.env.REAL_CP_DB && process.env.REAL_CP_REQUIRED !== '1',
-    '需要真实 CP：设置 REAL_CP_DB 指向隔离库、REAL_CP_BASE_URL 指向非 mock 前端；' +
-      '本用例验的是后端落库的快照，devmock 无法替代',
-  )
-
-  test('换页后，已发送轮次的 context_snapshot 原样不变', async ({ page, request }) => {
+  test('换页后，已发送轮次的 context_snapshot 原样不变', async ({ page, request }, testInfo) => {
     test.setTimeout(180_000)
+    test.skip(!isRealCPRequired(testInfo) && !CP_DB, '真实后端快照未验证，需要 REAL_CP_DB 指向隔离库')
+    expect(CP_DB, '真实后端验收需要 REAL_CP_DB 指向隔离库').not.toBe('')
 
     // ── 准备：经真实 CP 登录，拿 token（前端本身也走这条，这里为了直接断言接口返回）──
     const loginResp = await request.post(`${BASE_URL}/api/v1/auth/login`, {
-      data: { username: ADMIN_USER, password: ADMIN_PASS },
+      data: realCPAccount(),
     })
     expect(loginResp.ok(), `真实 CP 登录失败（${loginResp.status()}）：请确认 CP 在跑且账号可用`).toBeTruthy()
     const token = (await loginResp.json()).accessToken as string
