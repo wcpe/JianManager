@@ -140,7 +140,7 @@ export default function MonitorWorkspaceView({
                     onClick={() => onSectionChange(key)}
                     onKeyDown={(event) => handleKeyDown(event, key)}
                     className={cn(
-                      'relative flex h-8 shrink-0 items-center gap-2 whitespace-nowrap rounded-lg px-2.5 text-left text-xs font-medium transition-colors duration-hover ease-ios focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:w-full',
+                      'relative flex h-8 shrink-0 items-center gap-2 whitespace-nowrap rounded-lg px-2.5 max-[23rem]:px-2 text-left text-xs font-medium transition-colors duration-hover ease-ios focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:w-full',
                       active
                         ? 'bg-primary/10 text-primary'
                         : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground',

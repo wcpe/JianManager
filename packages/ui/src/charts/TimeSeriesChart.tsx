@@ -376,6 +376,8 @@ export function TimeSeriesChart({
       >
         {effectiveWidth > 0 && (
           <LineChart
+            // 调整窗口到防抖重绘之间，上一帧的宽度不能撑开外层工作区。
+            className="max-w-full"
             width={effectiveWidth}
             height={height}
             data={data}
@@ -492,7 +494,7 @@ export function TimeSeriesChart({
               <ReferenceLine y={crosshairPrimary.value} stroke="var(--muted-foreground)" strokeDasharray="3 3" strokeOpacity={0.4} />
             )}
             {series.length > 1 && (
-              <Legend wrapperStyle={{ fontSize: 11 }} iconType="plainline" iconSize={12} />
+              <Legend wrapperStyle={{ fontSize: 11, maxWidth: '100%' }} iconType="plainline" iconSize={12} />
             )}
             {referenceLines.map((line) => (
               <ReferenceLine

@@ -47,7 +47,13 @@ function MonitorChartCard({
   const hasSamples = plot.some((s) => s.points.some((p) => p.value != null && Number.isFinite(p.value)))
 
   return (
-    <Panel title={t(def.titleKey)} hoverable wrapActions actions={<RangePicker value={range} onChange={setRange} />}>
+    <Panel
+      title={t(def.titleKey)}
+      hoverable
+      wrapActions
+      className="@container"
+      actions={<RangePicker value={range} onChange={setRange} className="@max-[21rem]:[&>button]:px-1.5" />}
+    >
       {isError && (
         <div role="alert" className="flex items-center justify-center text-xs text-destructive" style={!hasSamples ? { height: height + 20 } : undefined}>
           {t('common.error')}

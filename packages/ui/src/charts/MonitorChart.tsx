@@ -242,6 +242,7 @@ export function MonitorChart({
       >
         {width > 0 && (
           <LineChart
+            className="max-w-full"
             width={width}
             height={height}
             data={rows}
@@ -273,7 +274,7 @@ export function MonitorChart({
               stroke="var(--border)"
               width={yAxisWidth}
             />
-            {series.length > 1 && <Legend wrapperStyle={{ fontSize: 11 }} iconType="plainline" iconSize={12} />}
+            {series.length > 1 && <Legend wrapperStyle={{ fontSize: 11, maxWidth: '100%' }} iconType="plainline" iconSize={12} />}
             {series.map((s, i) => (
               <Line
                 key={s.key}
