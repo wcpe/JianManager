@@ -36,12 +36,15 @@ Bot Worker 是 Worker 直接启动的 Go mcbot 子进程，经本机 gRPC Unix s
 ```bash
 chmod +x worker-linux-amd64
 export JIANMANAGER_CONTROL_PLANE_GRPC=127.0.0.1:9100
-read -rs -p '输入一次性注册凭据 ' JIANMANAGER_ENROLL_TOKEN
-JIANMANAGER_ENROLL_TOKEN="$JIANMANAGER_ENROLL_TOKEN" ./worker-linux-amd64
-unset JIANMANAGER_ENROLL_TOKEN
+(
+  read -rs -p '输入一次性注册凭据 ' JIANMANAGER_ENROLL_TOKEN || exit 1
+  printf '\n'
+  export JIANMANAGER_ENROLL_TOKEN
+  ./worker-linux-amd64
+)
 ```
 
-在面板确认节点在线。正常退出后再次启动时保留数据目录和连接地址，直接运行 `./worker-linux-amd64`，无需重复传入注册凭据。
+一次性凭据只在子 shell 和它启动的进程中生效。在面板确认节点在线。正常退出后再次启动时保留数据目录和连接地址，直接运行 `./worker-linux-amd64`，无需重复传入注册凭据。
 
 ## 4. Control Plane 配置
 
@@ -380,13 +383,16 @@ docker compose logs --tail 50 control-plane
 在 `http://localhost:8080` 创建管理员并签发一次性注册凭据。新建 Worker 数据卷时在同一终端运行以下命令。
 
 ```bash
-read -rs -p '输入一次性注册凭据 ' JIANMANAGER_ENROLL_TOKEN
-JIANMANAGER_ENROLL_TOKEN="$JIANMANAGER_ENROLL_TOKEN" docker compose up -d worker-01
-unset JIANMANAGER_ENROLL_TOKEN
+(
+  read -rs -p '输入一次性注册凭据 ' JIANMANAGER_ENROLL_TOKEN || exit 1
+  printf '\n'
+  export JIANMANAGER_ENROLL_TOKEN
+  docker compose up -d worker-01
+)
 docker compose logs --tail 50 worker-01
 ```
 
-节点在线并写入身份后，可在不提供一次性凭据的情况下执行 `docker compose up -d`。停止服务可用 `docker compose down`。
+节点在线并写入身份后，在未设置注册凭据的终端执行 `docker compose up -d worker-01`，让 Compose 使用已有身份和空注册凭据重新创建容器。之后可直接执行 `docker compose up -d`。停止服务可用 `docker compose down`。
 
 ### 环境变量要点
 
