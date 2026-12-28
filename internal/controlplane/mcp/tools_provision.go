@@ -152,6 +152,8 @@ func init() {
 					"properties": map[string]any{
 						"id":           map[string]any{"type": "number"},
 						"name":         map[string]any{"type": "string"},
+						"serverPort":   map[string]any{"type": "integer", "minimum": 1, "maximum": 65535, "description": "已停稳 MC 实例的服务端口登记，配置文件须单独同步"},
+						"queryPort":    map[string]any{"type": "integer", "minimum": 0, "maximum": 65535, "description": "已停稳 MC 实例的 Query 端口登记，0 取消登记"},
 						"startCommand": map[string]any{"type": "string"},
 						"autoStart":    map[string]any{"type": "boolean"},
 						"autoRestart":  map[string]any{"type": "boolean"},
@@ -466,6 +468,20 @@ func execInstanceUpdateConfig(_ context.Context, deps ToolDeps, p *service.Agent
 		return toolErr("实例服务不可用")
 	}
 	var f service.UpdateInstanceFields
+	if raw, ok := args["serverPort"]; ok {
+		v, err := instancePortArg(raw, 1)
+		if err != nil {
+			return toolErr("serverPort: " + err.Error())
+		}
+		f.ServerPort = &v
+	}
+	if raw, ok := args["queryPort"]; ok {
+		v, err := instancePortArg(raw, 0)
+		if err != nil {
+			return toolErr("queryPort: " + err.Error())
+		}
+		f.QueryPort = &v
+	}
 	if v, ok := args["name"].(string); ok {
 		f.Name = &v
 	}
@@ -599,4 +615,14 @@ func toInt64(v any) (int64, error) {
 	default:
 		return 0, fmt.Errorf("期望数字")
 	}
+}
+
+// instancePortArg 避免 JSON 小数被通用数字转换静默截断。
+func instancePortArg(raw any, minPort int) (int, error) {
+	n, err := toInt64(raw)
+	f, isFloat := raw.(float64)
+	if err != nil || n < int64(minPort) || n > 65535 || (isFloat && f != float64(n)) {
+		return 0, fmt.Errorf("端口必须是 %d–65535 的整数", minPort)
+	}
+	return int(n), nil
 }

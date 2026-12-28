@@ -837,6 +837,8 @@ func (s *InstanceService) GetByID(id uint) (*model.Instance, error) {
 // tags 用于环境/标签多维分组：写入前规范化（去空/去重/保序），
 // 环境维度复用 `env:` 前缀标签，不单独建字段。
 type UpdateInstanceFields struct {
+	ServerPort   *int
+	QueryPort    *int
 	Name         *string
 	StartCommand *string
 	// LaunchSpec MC 结构化启动规格 JSON（配置源明面化：startup.launchSpec 内联项写入）。
@@ -1002,7 +1004,12 @@ func (s *InstanceService) Update(id uint, f UpdateInstanceFields) (*model.Instan
 		}
 	}
 
-	if len(updates) > 0 {
+	portUpdate := f.ServerPort != nil || f.QueryPort != nil
+	if portUpdate {
+		if err := s.updateStoppedPorts(instance, f, updates); err != nil {
+			return nil, err
+		}
+	} else if len(updates) > 0 {
 		if err := s.db.Model(instance).Updates(updates).Error; err != nil {
 			return nil, fmt.Errorf("更新实例失败: %w", err)
 		}
@@ -1013,7 +1020,7 @@ func (s *InstanceService) Update(id uint, f UpdateInstanceFields) (*model.Instan
 		return nil, err
 	}
 	launchSpecChanged := f.StartCommand != nil || f.LaunchSpec != nil || f.AutoRestart != nil || f.JDKID != nil || f.EnvVars != nil || f.ConsoleEncoding != nil
-	if launchSpecChanged && s.pool != nil {
+	if (portUpdate || launchSpecChanged) && s.pool != nil {
 		// 保存只更新 Worker 的下次启动规格，不触发任何生命周期动作；同步失败由后续 Start/Restart 重注册兜底。
 		if err := s.registerOnWorkerLocked(updated); err != nil {
 			slog.Warn("实例启动规格已保存但同步在线 Worker 失败", "instanceId", updated.UUID, "error", err)
