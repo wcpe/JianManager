@@ -74,4 +74,16 @@ describe('fetchBusinessManifest 归一化 ServerProbe manifest', () => {
       { name: 'config.set', risk: 'WRITE', inputSchema: '{"properties":{"file":{},"key":{}}}', action: 'config.set', args: ['file', 'key'], readOnly: false },
     ])
   })
+
+  it('保留完整声明，区分未提供动作和显式空列表', async () => {
+    getMock.mockResolvedValue({
+      data: { available: true, output: { domains: {
+        serverops: { specDeclared: true, actions: [] },
+        legacy: { specDeclared: true },
+      } } },
+    })
+    const { output } = await fetchBusinessManifest(1)
+    expect(output?.domains?.serverops).toEqual({ specDeclared: true, actions: [] })
+    expect(output?.domains?.legacy?.actions).toBeUndefined()
+  })
 })

@@ -29,7 +29,8 @@ export async function fetchBusinessManifest(
         domain,
         {
           ...definition,
-          actions: (definition.actions ?? []).map((raw) => {
+          // 缺少动作数组表示旧版清单未知，只有显式空数组才能表示没有动作。
+          actions: definition.actions?.map((raw) => {
             const source = raw as BusinessAction & {
               name?: string
               risk?: string

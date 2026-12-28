@@ -1,17 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { screen, waitFor } from '@testing-library/react'
+import { act, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders } from '@/test/render'
 import ServerOpsSegment from './ServerOpsSegment'
 
 const mocks = vi.hoisted(() => ({
   dispatchBusiness: vi.fn(),
+  fetchBusinessManifest: vi.fn(),
   previewBusinessBatch: vi.fn(),
   executeBusinessBatch: vi.fn(),
 }))
 
 vi.mock('@/api/business', () => ({
   dispatchBusiness: mocks.dispatchBusiness,
+  fetchBusinessManifest: mocks.fetchBusinessManifest,
 }))
 
 vi.mock('@/api/businessBatch', () => ({
@@ -41,9 +43,20 @@ const status = {
   plugins: { total: 1 },
 }
 
-describe('ServerOpsSegment 玩家治理确认路径', () => {
+function manifest(...names: string[]) {
+  return output({ domains: { serverops: { specDeclared: true, actions: names.map((action) => ({ action })) } } })
+}
+
+function dispatched() {
+  return mocks.dispatchBusiness.mock.calls.map((call) => call[2])
+}
+
+describe('ServerOpsSegment 运维能力与玩家治理', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.fetchBusinessManifest.mockResolvedValue(manifest(
+      'status', 'players', 'player.action', 'whitelist', 'settings.runtime', 'config.catalog',
+    ))
     mocks.dispatchBusiness.mockImplementation((_id: number, _domain: string, action: string) => {
       if (action === 'status') return Promise.resolve(output(status))
       if (action === 'players') {
@@ -55,7 +68,12 @@ describe('ServerOpsSegment 玩家治理确认路径', () => {
       }
       if (action === 'whitelist') return Promise.resolve(output({ enabled: false, players: [] }))
       if (action === 'settings.runtime') return Promise.resolve(output({ server: [], worlds: [] }))
-      if (action === 'config.catalog') return Promise.resolve(output({ files: [] }))
+      if (action === 'config.catalog') {
+        return Promise.resolve(output({ files: [{ file: 'paper', label: 'Paper', exists: true }] }))
+      }
+      if (action === 'config.read') {
+        return Promise.resolve(output({ relative: 'paper.yml', total: 1, entries: [{ path: 'flag', value: 'true' }] }))
+      }
       return Promise.resolve(output({}))
     })
     mocks.previewBusinessBatch.mockResolvedValue({
@@ -71,6 +89,106 @@ describe('ServerOpsSegment 玩家治理确认路径', () => {
       offline: 0,
       results: [{ instanceId: 1, status: 'success', durationMs: 1 }],
     })
+  })
+
+  it('等待清单后只请求 Folia 支持的配置，读权限不显示写入操作', async () => {
+    const user = userEvent.setup()
+    let resolve!: (result: ReturnType<typeof manifest>) => void
+    mocks.fetchBusinessManifest.mockReturnValueOnce(new Promise((done) => { resolve = done }))
+    renderWithProviders(<ServerOpsSegment instanceId={1} />)
+    expect(mocks.fetchBusinessManifest).toHaveBeenCalledWith(1)
+    expect(mocks.dispatchBusiness).not.toHaveBeenCalled()
+    resolve(manifest('config.catalog', 'config.read'))
+    await user.click(await screen.findByText('配置文件（重启生效）'))
+    await user.click(await screen.findByRole('button', { name: 'Paper' }))
+    expect(await screen.findByLabelText('flag 的值')).toHaveAttribute('readonly')
+    expect(screen.queryByRole('button', { name: /保存|删除/ })).not.toBeInTheDocument()
+    expect(screen.queryByText('当前没有玩家在线')).not.toBeInTheDocument()
+    expect(screen.queryByText('名单为空')).not.toBeInTheDocument()
+    expect(dispatched()).toEqual(['config.catalog', 'config.read'])
+  })
+
+  it('仅声明配置写入时仍可保存，不能删除', async () => {
+    const user = userEvent.setup()
+    mocks.fetchBusinessManifest.mockResolvedValueOnce(manifest('config.catalog', 'config.read', 'config.set'))
+    renderWithProviders(<ServerOpsSegment instanceId={1} />)
+    await user.click(await screen.findByText('配置文件（重启生效）'))
+    await user.click(await screen.findByRole('button', { name: 'Paper' }))
+    const input = await screen.findByLabelText('flag 的值')
+    await user.clear(input)
+    await user.type(input, 'false')
+    expect(screen.queryByRole('button', { name: '删除' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(mocks.dispatchBusiness).toHaveBeenCalledWith(
+      1, 'serverops', 'config.set', JSON.stringify({ file: 'paper', key: 'flag', value: 'false' }),
+      expect.objectContaining({ write: true, operationId: expect.any(String), reason: expect.any(String) }),
+    ))
+  })
+
+  it('不依赖概览就能显示玩家，未声明写动作时不允许治理', async () => {
+    mocks.fetchBusinessManifest.mockResolvedValueOnce(manifest('players'))
+    renderWithProviders(<ServerOpsSegment instanceId={1} />)
+    expect(await screen.findByText('Steve')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '踢出' })).not.toBeInTheDocument()
+    expect(dispatched()).toEqual(['players'])
+  })
+
+  it('概览读取失败不阻止独立的白名单查询', async () => {
+    mocks.fetchBusinessManifest.mockResolvedValueOnce(manifest('status', 'whitelist'))
+    mocks.dispatchBusiness.mockResolvedValueOnce({ available: false, error: '概览暂缺' })
+    renderWithProviders(<ServerOpsSegment instanceId={1} />)
+    expect(await screen.findByText('概览暂缺')).toBeInTheDocument()
+    expect(await screen.findByText('名单为空')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '开启' })).not.toBeInTheDocument()
+    expect(dispatched()).toEqual(['status', 'whitelist'])
+  })
+
+  it('清单暂不可用时不下发，重试得到显式空列表也不下发', async () => {
+    const user = userEvent.setup()
+    mocks.fetchBusinessManifest
+      .mockResolvedValueOnce({ available: false, error: '探针离线' })
+      .mockResolvedValueOnce(manifest())
+    renderWithProviders(<ServerOpsSegment instanceId={1} />)
+    expect(await screen.findByText('探针离线')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '重试' }))
+    expect(await screen.findByText(/当前探针不提供/)).toBeInTheDocument()
+    expect(mocks.dispatchBusiness).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { specDeclared: false, actions: [] },
+    { specDeclared: true },
+    { specDeclared: true, actions: [{ action: '' }] },
+  ])('旧版或不完整清单保留原有查询 %j', async (serverops) => {
+    mocks.fetchBusinessManifest.mockResolvedValueOnce(output({ domains: { serverops } }))
+    renderWithProviders(<ServerOpsSegment instanceId={1} />)
+    expect(await screen.findByText('Steve')).toBeInTheDocument()
+    expect(dispatched()).toEqual(expect.arrayContaining(['status', 'players', 'whitelist', 'settings.runtime', 'config.catalog']))
+  })
+
+  it('探针撤回能力后清除旧名单并停止后续轮询', async () => {
+    vi.useFakeTimers()
+    try {
+      mocks.fetchBusinessManifest
+        .mockResolvedValueOnce(manifest('status', 'players'))
+        .mockResolvedValue(manifest('config.catalog'))
+      renderWithProviders(<ServerOpsSegment instanceId={1} />)
+      const tick = async (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+      await tick(10)
+      await tick(10)
+      expect(screen.getByText('Steve')).toBeInTheDocument()
+      await tick(15_000)
+      expect(dispatched().filter((a) => a === 'players')).toHaveLength(2)
+      await tick(15_000)
+      await tick(10)
+      expect(screen.queryByText('Steve')).not.toBeInTheDocument()
+      expect(dispatched()).toContain('config.catalog')
+      mocks.dispatchBusiness.mockClear()
+      await tick(16_000)
+      expect(mocks.dispatchBusiness).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('踢出先输入原因确认，再经预览票据走批量确认通道执行', async () => {
