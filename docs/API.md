@@ -918,6 +918,7 @@
 
 ### GET /api/v1/players
 - **描述**: 在线玩家列表，经 ServerProbe 探针事件实时聚合（FR-066/067），每个玩家标注所在子服（BC 跨服感知）；按可访问实例集合收敛
+  - 探针声明了完整的 `serverops` 动作清单且未提供 `players` 时，控制面直接读取实时指标。旧版探针或清单不完整时仍走原查询和降级流程。
 - **权限**: `instance.read`
 - **响应**: `{ "players":[{"name":"alice","instanceId":3,"instanceName":"lobby"}], "backends":[{"instanceId":3,"instanceName":"lobby","available":true,"onlineCount":1,"rosterIncomplete":false}] }`。`onlineCount` 是已知在线总数，`rosterIncomplete=true` 表示名单缺失、部分返回或与总数不一致，此时 `players` 只能作为已知样本，调用方不得把空名单解释为在线人数为零。`available=false` 的后端探针未连入时仍优雅降级，在线总数未知则省略 `onlineCount`。
 - **关联 FR**: FR-054
@@ -1025,6 +1026,7 @@
 - **响应**: `{ "instanceId":3, "connected":true, "available":true, "state": { "collectedAt":1750000000000, "server":{...}, "worlds":{"items":[...],"total":3,"truncated":false}, "jvm":{...}, "classloader":{"counts":{...},"pluginLoaders":{...}}, "scheduler":{...}, "listeners":{...} }, "error":"" }`
   - `connected=false`：探针未连入 → `state` 为 `null`，前端提示部署/连接探针（HTTP 200，降级不 5xx）
   - `connected=true` 且 `available=false`：探针在线但本次采集超时/失败 → `state` 为 `null` + `error` 说明，前端提示重试
+  - Folia 探针可能省略 `scheduler`。世界计数为 `null`、缺失或旧版的负值时表示缺测，零表示已采集且数值为零。
 - **错误**: `403 FORBIDDEN`（无 `instance.read`）、`404 NOT_FOUND`（实例不可见/不存在）
 - **关联 FR**: FR-076 ｜ **关联 ADR**: ADR-016
 
@@ -1160,6 +1162,10 @@
 - **错误**: `400 INVALID_REQUEST`（缺 domain/action、请求或写信封非法）；`403 FORBIDDEN`（缺策略要求的权限）；`403 BUSINESS_ACTION_FORBIDDEN`（通用入口不允许该动作）；`404 NOT_FOUND`（实例不可见/不存在）。
 - **关联 FR**: FR-116, FR-121 ｜ **关联 ADR**: ADR-026, ADR-027, [ADR-046](adr/046-business-action-authorization.md)
 
+### GET /api/v1/instances/:id/business/status
+- 查询实例的业务域状态，结果按域名排序。缓存有效期为 30 秒，`stale=true` 表示使用上一次成功读取的数据。
+- `domains[].lastDispatchAt` 是 Unix 秒时间戳，零表示从未调用。`dispatchCount` 和 `failureCount` 分别为探针启动以来的累计调用和失败次数。
+
 ### GET /api/v1/instances/:id/business/manifest
 - **描述**: 取某实例的业务能力清单（JBIS 元查询，FR-116）。此专用入口只发送固定的 `jbis.manifest`，探针返回各 Provider 的声明；用于能力发现、动态渲染和制品核验，不授予运行时权限，也不派发到业务 Provider。保留域不能从通用下发入口调用。
 - **权限**: `instance.read`（只读发现；且实例须可访问）
@@ -1267,7 +1273,7 @@
 - **关联 FR**: FR-054
 
 ### GET /api/v1/instances/:id/whitelist
-- **描述**: 查询单后端子服白名单（经探针插件桥 `whitelist list`，FR-067）
+- **描述**: 查询单后端子服白名单（FR-067）。若探针声明的 `serverops` 动作清单明确缺少 `whitelist`，返回 `available=false` 和不支持的原因。此时不能将空数组解释为白名单人数为零。
 - **权限**: `instance.read`
 - **响应**: `{ "instanceId":3,"available":true,"players":["alice","bob"] }`
 - **关联 FR**: FR-054

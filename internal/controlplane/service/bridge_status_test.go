@@ -197,6 +197,20 @@ func TestBridge_SetSubscription_ProbeOffline(t *testing.T) {
 	require.ErrorIs(t, err, ErrBridgeProbeUnavailable)
 }
 
+func TestBusinessStatusLastDispatchAtSeconds(t *testing.T) {
+	domains := parseBusinessStatusDomains(`{"domains":{
+		"legacy":{"lastDispatchAt":1700000000},
+		"recent":{"lastDispatchAt":1700000001123,"dispatchCount":9,"failureCount":2},
+		"unused":{"lastDispatchAt":0}
+	}}`)
+	require.Len(t, domains, 3)
+	assert.Equal(t, int64(1700000000), domains[0].LastDispatchAt)
+	assert.Equal(t, int64(1700000001), domains[1].LastDispatchAt)
+	assert.Equal(t, int64(9), domains[1].DispatchCount)
+	assert.Equal(t, int64(2), domains[1].FailureCount)
+	assert.Zero(t, domains[2].LastDispatchAt)
+}
+
 // TestBridge_BusinessStatus_CacheTTL 域状态 30s 缓存：TTL 内直接命中，过期后重新拉。
 func TestBridge_BusinessStatus_CacheTTL(t *testing.T) {
 	worker := &bridgeFakeWorker{bizStatusResp: &workerpb.QueryBusinessStatusResponse{

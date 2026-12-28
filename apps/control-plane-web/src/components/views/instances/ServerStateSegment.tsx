@@ -14,6 +14,13 @@ const COLLAPSE_THRESHOLD = 20
 /** JVM 内存字段的占位：沿用本卡片原有口径，0/缺失显 `0`（而非 `0 B`）。 */
 const JVM_BYTES_FALLBACK = { fallback: '0' } as const
 
+/** 部分自编译服务端没有构建号，但仍会在版本串中提供 Minecraft 版本。 */
+function serverVersion(value?: string) {
+  const version = value?.trim()
+  if (!version || version === 'null') return '—'
+  return version.replace(/^null\s+\(MC:\s*([^)]+)\)$/, 'Minecraft $1')
+}
+
 /** 紧凑键值行（风格）：标签 + 值，缺省值降级为破折号。 */
 function KV({ label, value }: { label: string; value: ReactNode }) {
   return (
@@ -26,10 +33,11 @@ function KV({ label, value }: { label: string; value: ReactNode }) {
 
 /** 布尔值徽标：true 绿 / false 灰。 */
 function Bool({ v }: { v: boolean | undefined }) {
+  const { t } = useTranslation()
   if (v == null) return <span className="text-muted-foreground">—</span>
   return (
     <span className={cn(v ? 'text-green-600 dark:text-green-400' : 'text-muted-foreground')}>
-      {String(v)}
+      {v ? t('serverState.server.enabled') : t('serverState.server.disabled')}
     </span>
   )
 }
@@ -123,8 +131,8 @@ function ServerPanel({ data }: { data: ServerSection | undefined }) {
   }
   return (
     <Panel title={t('serverState.server.title')}>
-      <div className="grid grid-cols-1 gap-x-6 text-xs sm:grid-cols-2">
-        <KV label={t('serverState.server.version')} value={data.version} />
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,15rem),1fr))] gap-x-6 text-xs">
+        <KV label={t('serverState.server.version')} value={serverVersion(data.version)} />
         <KV label={t('serverState.server.bukkitVersion')} value={data.bukkitVersion} />
         <KV label={t('serverState.server.viewDistance')} value={data.viewDistance} />
         <KV label={t('serverState.server.onlineMode')} value={<Bool v={data.onlineMode} />} />
@@ -139,8 +147,8 @@ function ServerPanel({ data }: { data: ServerSection | undefined }) {
           data={data.plugins}
           rowKey={(p) => p.name}
           columns={[
-            { header: t('serverState.server.pluginName'), cell: (p) => p.name },
-            { header: t('serverState.server.pluginVersion'), cell: (p) => p.version },
+            { header: t('serverState.server.pluginName'), cell: (p) => p.name, className: 'whitespace-normal [overflow-wrap:anywhere]' },
+            { header: t('serverState.server.pluginVersion'), cell: (p) => p.version, className: 'whitespace-normal [overflow-wrap:anywhere]' },
             {
               header: t('serverState.server.pluginEnabled'),
               cell: (p) => (
@@ -156,26 +164,53 @@ function ServerPanel({ data }: { data: ServerSection | undefined }) {
   )
 }
 
-/** worlds 分区：每世界一行的密集表。 */
+const worldCounters = ['loadedChunks', 'entities', 'tileEntities', 'players'] as const
+
+function hasCount(n: number | null) {
+  return n != null && n >= 0
+}
+
+/** 无区域样本时仅列出元数据。保留真实的零计数，兼容旧探针的 -1。 */
 function WorldsPanel({ data }: { data: Bounded<WorldEntry> | undefined }) {
   const { t } = useTranslation()
   if (!data) return null
-  if (!('items' in data)) return <Panel title={t('serverState.worlds.title')}><SectionError /></Panel>
+  if (!Array.isArray(data.items)) return <Panel title={t('serverState.worlds.title')}><SectionError /></Panel>
+  const hasStats = data.items.some((w) => worldCounters.some((key) => hasCount(w[key])))
+  const missing = data.items.some((w) => worldCounters.some((key) => !hasCount(w[key])))
   return (
-    <Panel title={t('serverState.worlds.title')}>
+    <Panel title={t('serverState.worlds.title')} bodyClassName="@container">
       <BoundedTable
         data={data}
         rowKey={(w) => w.name}
         columns={[
-          { header: t('serverState.worlds.name'), cell: (w) => w.name },
-          { header: t('serverState.worlds.environment'), cell: (w) => w.environment },
-          { header: t('serverState.worlds.difficulty'), cell: (w) => w.difficulty },
-          { header: t('serverState.worlds.loadedChunks'), cell: (w) => w.loadedChunks },
-          { header: t('serverState.worlds.entities'), cell: (w) => w.entities },
-          { header: t('serverState.worlds.tileEntities'), cell: (w) => w.tileEntities },
-          { header: t('serverState.worlds.players'), cell: (w) => w.players },
+          {
+            header: t('serverState.worlds.name'),
+            className: 'whitespace-normal [overflow-wrap:anywhere]',
+            cell: (w) => (
+              <>
+                {w.name}{' '}
+                {hasStats && (
+                  <span className="block text-[10px] text-muted-foreground @lg:hidden">
+                    {w.environment} · {w.difficulty}
+                  </span>
+                )}
+              </>
+            ),
+          },
+          { header: t('serverState.worlds.environment'), cell: (w) => w.environment, className: hasStats ? 'hidden @lg:table-cell' : undefined },
+          { header: t('serverState.worlds.difficulty'), cell: (w) => w.difficulty, className: hasStats ? 'hidden @lg:table-cell' : undefined },
+          ...(hasStats ? worldCounters.map((key) => ({
+            header: t(`serverState.worlds.${key}`),
+            cell: (w: WorldEntry) => hasCount(w[key]) ? w[key] : '—',
+            className: 'px-1 text-right whitespace-normal @lg:px-2',
+          })) : []),
         ]}
       />
+      {missing && (
+        <p className="px-2 pb-1 text-[11px] text-muted-foreground">
+          {hasStats ? t('serverState.worlds.missingCounts') : t('serverState.worlds.noCounts')}
+        </p>
+      )}
     </Panel>
   )
 }
@@ -189,7 +224,7 @@ function JvmPanel({ data }: { data: JvmSection | undefined }) {
   }
   return (
     <Panel title={t('serverState.jvm.title')}>
-      <div className="grid grid-cols-1 gap-x-6 text-xs sm:grid-cols-2">
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,15rem),1fr))] gap-x-6 text-xs">
         <KV label={t('serverState.jvm.name')} value={data.jvmName} />
         <KV label={t('serverState.jvm.vendor')} value={data.jvmVendor} />
         <KV label={t('serverState.jvm.version')} value={data.jvmVersion} />
@@ -227,26 +262,22 @@ function ClassloaderPanel({ data }: { data: ClassloaderSection | undefined }) {
           data={data.pluginLoaders}
           rowKey={(p) => p.plugin}
           columns={[
-            { header: t('serverState.classloader.plugin'), cell: (p) => p.plugin },
+            { header: t('serverState.classloader.plugin'), cell: (p) => p.plugin, className: 'w-2/5 whitespace-normal [overflow-wrap:anywhere]' },
             {
               header: t('serverState.classloader.loaderClass'),
-              cell: (p) => <span className="whitespace-nowrap font-mono text-micro">{p.loaderClass}</span>,
-            },
-            {
-              // 父链每段渲染为不换行的 chip，段间以 → 分隔并在 chip 边界换行——
-              // 避免类名被按字符断词（如 ClassLoa der），列超宽时单元格横向滚动。
-              header: t('serverState.classloader.chain'),
+              className: 'whitespace-normal [overflow-wrap:anywhere]',
               cell: (p) => (
-                <div className="flex flex-wrap items-center gap-x-1 gap-y-0.5">
-                  {(p.chain ?? []).map((c, i) => (
-                    <span key={i} className="flex items-center gap-1">
-                      {i > 0 && <span className="text-muted-foreground/50">→</span>}
-                      <span className="whitespace-nowrap rounded bg-muted/50 px-1 font-mono text-micro text-muted-foreground">
-                        {c}
-                      </span>
-                    </span>
-                  ))}
-                </div>
+                <details>
+                  <summary className="cursor-pointer py-1 font-mono text-[11px] text-primary" title={p.loaderClass}>
+                    {p.loaderClass?.split('.').at(-1) || '—'}
+                  </summary>
+                  <div className="pb-1 font-mono text-[11px]">{p.loaderClass}</div>
+                  {!!p.chain?.length && (
+                    <ol className="space-y-1 border-l pl-2 text-[11px] text-muted-foreground" aria-label={t('serverState.classloader.chain')}>
+                      {p.chain.map((c, i) => <li key={i}>{c}</li>)}
+                    </ol>
+                  )}
+                </details>
               ),
             },
           ]}

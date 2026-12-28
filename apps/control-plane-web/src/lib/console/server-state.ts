@@ -33,11 +33,12 @@ export interface WorldEntry {
   name: string
   environment: string
   difficulty: string
-  loadedChunks: number
-  entities: number
-  tileEntities: number
-  players: number
-  seed: number
+  /** Folia 没有区域样本时计数为空，方块实体数也可能不可用。 */
+  loadedChunks: number | null
+  entities: number | null
+  tileEntities: number | null
+  players: number | null
+  seed?: number
 }
 
 /** jvm 分区：堆/非堆/线程/运行时长/处理器数/JVM 名版本 vendor。 */

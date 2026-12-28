@@ -25,6 +25,7 @@ import type { LogEntry } from '@/api/logs'
 import { useNodes } from '@/api/nodes'
 import { buildWatchItems } from '@/components/views/console/console-kpi-parts'
 import { InstanceConsoleOverviewPanel, InstanceConsolePageView } from '@/components/views/console/InstanceConsolePageView'
+import { InstanceLifecyclePanel } from '@/components/views/console/InstanceLifecyclePanel'
 import type { InstanceConsoleLinkArgs } from '@/components/views/console/InstanceConsolePageView'
 import {
   InstanceSettingsHeading,
@@ -55,7 +56,7 @@ import {
   readMonitorSection,
   type MonitorSectionKey,
 } from '@/lib/instances/instance-monitor-sections'
-import { instanceLifecycleControls } from '@/lib/instances/instance-lifecycle-status'
+import { instanceLifecycleControls, instanceLifecyclePresentation } from '@/lib/instances/instance-lifecycle-status'
 import { useInstanceCapabilities, hasCapability } from '@/lib/instances/capabilities'
 import { canRequestObservedRegions, isInstanceProcessStopped } from '@/lib/metrics/metrics-source'
 import InstanceActivityFeed from './InstanceActivityFeed'
@@ -486,7 +487,7 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
     setSearchParams(next, { replace: true, state: { instanceTabManual: instanceId } })
   }
 
-  const setActiveTab = (tab: TabKey) => {
+  const setActiveTab = (tab: TabKey, section?: MonitorSectionKey | 'overview') => {
     if (tab === 'overview') setOverviewLogTime(Date.now())
     const next = new URLSearchParams(searchParams)
     if (tab === 'overview') next.delete('tab')
@@ -494,6 +495,7 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
     // 离开监控页时清理二级分区参数，避免回到其它页签后 URL 残留。
     // 进入设置页时保留合法分区，缺省时使用设置页的默认分区。
     if (tab !== 'monitor' && tab !== 'settings') next.delete('section')
+    if (section) next.set('section', section)
     if (tab === 'settings' && !next.get('section')) next.set('section', settingsSection)
     // 分段已取消：历史 seg 参数不随页签切换继续残留。
     next.delete('seg')
@@ -507,6 +509,28 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
     setConfigRequest({ instanceId, path })
     setActiveTab('config')
   }
+
+  // 代理和通用实例有「进程」，游戏服使用「服务端状态」。无监控能力时仍可从设置概览复核。
+  const processSection = monitorSections.find((section) => section === 'process' || section === 'server')
+  const canInspectProcess = instance.status !== 'DAMAGED' && !provisioning && !rebuilding &&
+    (instance.processType === 'daemon' || !!instance.lifecycle || instanceLifecyclePresentation(instance).transitioning)
+  const inspectingProcess = processSection
+    ? activeTab === 'monitor' && monitorSection === processSection
+    : activeTab === 'settings' && settingsSection === 'overview'
+  const showProcessStatus = () => {
+    if (processSection) setActiveTab('monitor', processSection)
+    else setActiveTab('settings', 'overview')
+  }
+  const processStatus = canInspectProcess && (
+    <InstanceLifecyclePanel
+      instance={instance}
+      offline={node?.status === 0}
+      onRecheck={() => recheck.mutate(instance.id)}
+      disabled={!canOperate}
+      rechecking={recheck.isPending}
+      checked={recheck.isSuccess && recheck.data.id === instance.id}
+    />
+  )
 
   // 页签内容装配：每个页签对应一组自带取数的接线层组件，故由容器按页签注入，包内视图只提供 keep-alive 外壳。
   const renderTabPanel = (tab: TabKey): ReactNode => {
@@ -575,6 +599,7 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
           sections={monitorSections}
           activeSection={monitorSection}
           onSectionChange={updateMonitorSection}
+          processStatus={processStatus}
         />
       )
     }
@@ -602,22 +627,25 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
               probe: probeBadgeState,
             }}
             overview={
-              <InstanceSettingsOverviewSection
-                instance={instance}
-                canWrite={canWrite}
-                metrics={metrics}
-                watchItemCount={watchItems.length}
-                configItems={settingsConfig.data}
-                configLoading={settingsConfig.isLoading}
-                configError={settingsConfig.isError}
-                probeConnected={!!settingsProbe.data?.probeConnected}
-                metricsActive={!!metrics?.probeAvailable}
-                probeVersionId={settingsProbe.data?.versionId}
-                probeVersionError={settingsProbe.data?.versionError}
-                probeLoading={settingsProbe.isLoading}
-                probeError={settingsProbe.isError}
-                onJump={setSettingsSection}
-              />
+              <>
+                {!processSection && processStatus}
+                <InstanceSettingsOverviewSection
+                  instance={instance}
+                  canWrite={canWrite}
+                  metrics={metrics}
+                  watchItemCount={watchItems.length}
+                  configItems={settingsConfig.data}
+                  configLoading={settingsConfig.isLoading}
+                  configError={settingsConfig.isError}
+                  probeConnected={!!settingsProbe.data?.probeConnected}
+                  metricsActive={!!metrics?.probeAvailable}
+                  probeVersionId={settingsProbe.data?.versionId}
+                  probeVersionError={settingsProbe.data?.versionError}
+                  probeLoading={settingsProbe.isLoading}
+                  probeError={settingsProbe.isError}
+                  onJump={setSettingsSection}
+                />
+              </>
             }
             launch={
               <>
@@ -711,7 +739,6 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
     <InstanceConsolePageView
       instance={instance}
       node={{ name: node?.name, diskUsage: node?.diskUsage, offline: node?.status === 0 }}
-      rechecking={recheck.isPending}
       metrics={metrics}
       players={{ online, maxPlayers, onlineAvailable: playersAvailable, maxAvailable: maxPlayersAvailable }}
       alertCount={watchItems.length}
@@ -729,7 +756,7 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
       rebuilding={rebuilding}
       canOperate={canOperate}
       actions={{
-        recheck: () => recheck.mutate(instance.id),
+        showProcessStatus: canInspectProcess && !inspectingProcess ? showProcessStatus : undefined,
         start: () => setLifecycleConfirm('start'),
         rebuild: () => setRebuildConfirmOpen(true),
         restart: () => setLifecycleConfirm('restart'),

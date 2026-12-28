@@ -312,6 +312,7 @@
     "whitelistRemoved": "已将 {{player}} 移出白名单",
     "whitelistEmpty": "白名单为空",
     "whitelistUnavailable": "该子服探针未连入，无法读取白名单",
+    "whitelistUnsupported": "当前探针不支持查询白名单。",
     "tab_live": "实时事件",
     "liveSelectInstance": "选择实例",
     "liveProbeConnected": "探针已连入，实时推送中",
@@ -1315,6 +1316,8 @@
       "entities": "实体",
       "tileEntities": "方块实体",
       "players": "玩家",
+      "noCounts": "本次快照未提供世界统计，仅显示世界信息。",
+      "missingCounts": "— 表示探针未提供该项统计。",
       "seed": "种子"
     },
     "jvm": {
@@ -1905,6 +1908,12 @@
       "sampleHint": "本页运行服务器近 1 小时的末次采样；缺测不按 0 计，人数不重复计算代理。"
     },
     "lifecycle": {
+      "title": "进程托管状态",
+      "viewStatus": "查看进程状态",
+      "restartSuspended": "自动重启已熔断",
+      "noObservation": "暂无进程核对记录。",
+      "noDetails": "已核对实例状态，节点未返回进程托管详情。",
+      "recheckHint": "向节点查询当前状态，不会启动或停止实例。",
       "business": "业务进程",
       "wrapper": "托管进程",
       "connection": "托管连接",

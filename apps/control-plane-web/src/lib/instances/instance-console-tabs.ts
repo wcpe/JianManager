@@ -32,6 +32,13 @@ export const TAB_CARD_TYPE: Partial<Record<TabKey, CardType>> = {
   bot: 'bot',
 }
 
+/** 需要固定视口并把内容滚动收口到页签内部的实例工具页。 */
+export const INSTANCE_TOOL_TABS = ['terminal', 'resource', 'plugins', 'monitor', 'business', 'bot'] as const
+
+export function isInstanceToolTab(value: string | null | undefined): boolean {
+  return value != null && (INSTANCE_TOOL_TABS as readonly string[]).includes(value)
+}
+
 // Tab 全量登记表（448）：这是「有哪些 Tab、顺序如何、图标标签是什么」的唯一登记处；
 // **实际渲染的可见集合由能力画像 `capabilities` 过滤**（见 useInstanceCapabilities），不再硬编码角色分支。
 // Tab 重组：原「环境变量」页签并入「设置」页签；监控、进程、健康检查合并为「监控」页签，组内以二级锚点切换。

@@ -6,6 +6,7 @@ import { useAuthStore } from '@/stores/auth'
 import { usePermissionsStore } from '@/stores/permissions'
 import { isPlatformAdmin } from '@/lib/shared/roles'
 import { ROUTE_CHUNKS } from '@/lib/shared/route-chunks'
+import { isInstanceToolTab } from '@/lib/instances/instance-console-tabs'
 import WorkspaceEmpty from '@/components/views/console/WorkspaceEmpty'
 
 /** 
@@ -147,12 +148,8 @@ export default function Workspace() {
    * 实例**列表页**也走固定视口骨架。
    *
    * 列表页的滚动发生在虚拟表内部（表头吸顶 + 容器内滚），整页不该再滚一层。
-   * 此前只把 `/instances/:id`（详情）纳入固定视口，列表页走的是整页滚动：
-   * 外层 `overflow-auto` + `min-h-full` 的路由容器不给子级确定高度，
-   * 于是表格的 `flex-1` 拿不到可分配空间、退回按内容撑高（实测 8294px），
-   * 被外层再滚一次——两层滚动叠加，表格底部直接被推出视口。
-   * `^/instances(/|$)` 只匹配列表本身，详情路由仍由上面的 `isInstanceRoute` 命中，
-   * 两者互不干扰（且都已包含在下面的或运算里）。
+   * 列表滚动发生在虚拟表内部，详情中的终端/文件等工作区页签滚动发生在页签内部，
+   * 两类路由都需要外层给出确定高度，避免出现两层滚动或内容把页面撑出视口。
    */
   const isInstanceListRoute = /^\/instances\/?$/.test(location.pathname)
   /* 
@@ -163,8 +160,12 @@ export default function Workspace() {
   */
   const isNodesRoute = /^\/nodes\/?$/.test(location.pathname)
   const isLogsRoute = location.pathname === '/logs'
+  // 实例详情中的工作区页签（终端、文件配置以及同样采用内部滚动的卡片页）
+  // 必须拿到确定的视口高度。普通详情页签继续走自然高度，避免改变既有桌面布局。
+  const activeInstanceToolRoute =
+    isInstanceRoute && isInstanceToolTab(new URLSearchParams(location.search).get('tab'))
   const isFixedViewportRoute =
-    isInstanceListRoute || isPermissionsRoute || isNodesRoute || isLogsRoute
+    isInstanceListRoute || activeInstanceToolRoute || isPermissionsRoute || isNodesRoute || isLogsRoute
   // 路由过渡容器 key 仅按 pathname——同页仅 query 变化（如发布向导 ?step= 步骤切换、列表筛选、
   // tab 切换）不得 remount 路由子树，否则会清空页内本地状态（如发布向导本地暂存的 drafts）。
   // 页面级切换（pathname 变）仍会换 key 重放进场动画。
@@ -192,7 +193,7 @@ export default function Workspace() {
   }
 
   return (
-    // 列表、权限、节点与日志路由走固定视口骨架；实例详情恢复自然高度整页滚动，
+    // 列表、工作区页签、权限、节点与日志路由走固定视口骨架；实例详情的普通页签继续自然高度整页滚动。
     // 卡片型页签内部自行收口滚动，长横幅不会被视口骨架压缩。两条骨架分支的外边距必须同值。
     <div
       className={
@@ -210,7 +211,7 @@ export default function Workspace() {
             此前边界包住整个工作区壳，切页时 fallback 把外壳（背景、内边距、滚动容器、路由进场容器）
             一并替换掉，于是「骨架 → 真实页面」会整页跳动一次；现在外壳常驻，只有路由内容在
             「页面骨架 ↔ 真实页面」之间切换，骨架与页面共用同一套留白与滚动模型。
-            骨架壳态跟随当前路由：实例控制台/权限页是固定视口态，其余是整页滚动态。 */}
+            骨架壳态跟随当前路由：列表、工作区页签、权限、节点与日志是固定视口态，其余是整页滚动态。 */}
         <Suspense
           fallback={
             <PageSkeleton

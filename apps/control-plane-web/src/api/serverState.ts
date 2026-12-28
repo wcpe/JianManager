@@ -1,4 +1,4 @@
-import { keepPreviousData, useQuery } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import api from '@/api/client'
 import { INSTANCE_QUERY_GC_TIME_MS } from '@/api/instances'
 
@@ -27,10 +27,9 @@ export function useServerState(
     enabled: enabled && instanceId > 0,
     refetchInterval: refetchMs,
     refetchOnWindowFocus: false,
-    // 自动刷新时数据视为即时过期以便按间隔重拉；手动模式下保持快照不被动重拉。
-    staleTime: refetchMs ? 0 : Infinity,
-    // 跨服回切先呈现缓存快照后台刷新，不打断运营者巡检节奏。
+    // 启动时桥可能先于游戏线程就绪。失败响应同样是 HTTP 200，重新进入时要能再采一次。
+    staleTime: (query) => !refetchMs && query.state.data?.available ? Infinity : 0,
+    // 每台服只显示自己的快照。手动刷新期间 React Query 会保留同一 key 的数据。
     gcTime: INSTANCE_QUERY_GC_TIME_MS,
-    placeholderData: keepPreviousData,
   })
 }

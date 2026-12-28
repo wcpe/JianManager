@@ -312,6 +312,7 @@
     "whitelistRemoved": "Removed {{player}} from whitelist",
     "whitelistEmpty": "Whitelist is empty",
     "whitelistUnavailable": "Probe not connected on this subserver; cannot read whitelist",
+    "whitelistUnsupported": "This probe does not support whitelist queries.",
     "tab_live": "Live Events",
     "liveSelectInstance": "Select instance",
     "liveProbeConnected": "Probe connected, streaming live",
@@ -1337,6 +1338,8 @@
       "entities": "Entities",
       "tileEntities": "Tile entities",
       "players": "Players",
+      "noCounts": "No world counts were reported in this snapshot. Only world details are shown.",
+      "missingCounts": "A dash means the probe did not report a count.",
       "seed": "Seed"
     },
     "jvm": {
@@ -1973,6 +1976,12 @@
       "sampleHint": "Latest samples within the past hour for running servers on this page; missing values are excluded and proxy players are not counted twice."
     },
     "lifecycle": {
+      "title": "Process supervision",
+      "viewStatus": "View process status",
+      "restartSuspended": "Auto-restart suspended",
+      "noObservation": "No process checks recorded yet.",
+      "noDetails": "Instance status checked. The node returned no process supervision details.",
+      "recheckHint": "Check the current status with the node without starting or stopping the instance.",
       "business": "Application process",
       "wrapper": "Wrapper process",
       "connection": "Control connection",

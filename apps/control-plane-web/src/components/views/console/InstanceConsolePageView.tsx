@@ -70,8 +70,7 @@ import type { LogEntry } from '@/lib/console/console-log-types'
 import { instanceStatusGlowClass } from '@/lib/instances/instance-glow'
 import { isInstanceProcessStopped } from '@/lib/metrics/metrics-source'
 import { instanceLifecycleControls, instanceLifecyclePresentation } from '@/lib/instances/instance-lifecycle-status'
-import { InstanceLifecyclePanel } from './InstanceLifecyclePanel'
-import { TAB_CARD_TYPE } from '@/lib/instances/instance-console-tabs'
+import { isInstanceToolTab } from '@/lib/instances/instance-console-tabs'
 import type { TabKey } from '@/lib/instances/instance-console-tabs'
 import type { InstanceMetricsData } from '@/lib/instances/instance-metrics'
 import type { InstanceInfo } from '@/lib/instances/instance-types'
@@ -150,7 +149,8 @@ export interface InstanceConsoleInstanceActions {
   stop: () => void
   /** 强杀入口：只上报意图，危险操作确认框由容器经 `killConfirmDialog` 注入。 */
   kill: () => void
-  recheck?: () => void
+  /** 仅在状态异常时提供到进程诊断的快捷入口。 */
+  showProcessStatus?: () => void
 }
 
 /** 
@@ -164,7 +164,6 @@ export interface InstanceConsolePageViewProps {
   instance: InstanceInfo
   /** 节点归属展示信息（缺 `name` 时回落「未知节点」文案）。 */
   node?: { name?: string; diskUsage?: number; offline?: boolean }
-  rechecking?: boolean
   /** 实例实时指标一拍（页头指标条与概览 KPI 共用）。 */
   metrics?: InstanceMetricsData
   /** 在线人数四元组（页头指标条 vitals 共用同一合并口径）。 */
@@ -224,7 +223,6 @@ export interface InstanceConsolePageViewProps {
 export function InstanceConsolePageView({
   instance,
   node,
-  rechecking,
   metrics,
   players,
   alertCount = 0,
@@ -297,17 +295,23 @@ export function InstanceConsolePageView({
   const linkTo = (args: InstanceConsoleLinkArgs) =>
     renderLink ? renderLink(args) : <a href={args.to} className={args.className}>{args.children}</a>
 
+  const activeTabIsTool = isInstanceToolTab(activeTab)
+
   return (
-    // 自然高度页面：根容器不再把整页锁进视口，横幅、顶栏与页签内容按实际内容向下撑开，
-    // 由 Workspace 的整页滚动容器承载纵向滚动。卡片型页签在下方保留稳定最小高度，
-    // 其内部组件继续负责自己的滚动收口。
+    // 普通详情页签继续按自然高度排列；终端、文件配置等工具页签由 Workspace 提供固定视口，
+    // 页签内部自行收口滚动，避免输出内容把整页撑出可视区域。
     // 阶段 6 页面迁移：外壳改用布局层 PageShell 的 tool 变体（gap-0 p-0）。
     // data-page 由 PageShell spread 透传，e2e 的就绪信号依赖它。
     <PageShell variant="tool" data-page="instance-console" className="text-[13px] text-foreground">
-      <div className="flex min-w-0 flex-col gap-1.5">
-        {!isDamaged && !provisioning && !rebuilding && (instance.processType === 'daemon' || instance.lifecycle || lifecycle.transitioning) && (
-          <InstanceLifecyclePanel instance={instance} offline={node?.offline} onRecheck={actions.recheck} disabled={!canOperate || rechecking} />
+      <div
+        className={cn(
+          'flex min-w-0 flex-col gap-1.5',
+          // 工具页必须把剩余视口高度传给页签面板。没有这一级的 min-h-0 + flex-1，
+          // 终端输出的虚拟列表会按全部日志高度撑开外层（远程实测超过 50,000px），
+          // 输出区自身就没有滚动余量，底部命令栏也会被路由壳裁掉。
+          activeTabIsTool && 'min-h-0 flex-1 overflow-hidden',
         )}
+      >
         {showLifecycleBanner && (
           <div data-testid="instance-lifecycle-banner" data-lifecycle-kind={lifecycle.kind} role="status" className="flex shrink-0 items-start gap-2 rounded-md border border-status-warning/40 bg-status-warning/10 px-3 py-2 text-xs text-status-warning">
             <Loader2 className="mt-0.5 size-3.5 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden />
@@ -485,6 +489,16 @@ export function InstanceConsolePageView({
                         {showProbeChip && <ProbeMissingChip />}
                       </>
                     )}
+                    {actions.showProcessStatus && (pending || instance.lifecycle?.circuitReason) && (
+                      <button
+                        type="button"
+                        className="font-medium text-status-warning underline underline-offset-2"
+                        title={instance.lifecycle?.circuitReason || instance.lifecycle?.pendingReason}
+                        onClick={actions.showProcessStatus}
+                      >
+                        {t(instance.lifecycle?.circuitReason ? 'instances.lifecycle.restartSuspended' : 'instances.lifecycle.viewStatus')}
+                      </button>
+                    )}
                   </div>
                 </div>
                 {!stopped && <div
@@ -620,7 +634,7 @@ export function InstanceConsolePageView({
           const active = tab === activeTab
           const cache = tabPanelCacheRef.current
           if (active || !cache.has(tab)) cache.set(tab, renderTabPanel(tab))
-          const cardLikeTab = Boolean(TAB_CARD_TYPE[tab]) || tab === 'resource'
+          const cardLikeTab = isInstanceToolTab(tab)
           const isResourceTab = tab === 'resource'
           return (
             <Activity key={tab} mode={active ? 'visible' : 'hidden'}>
@@ -639,7 +653,7 @@ export function InstanceConsolePageView({
                   active
                     ? (isResourceTab
                         ? 'h-[calc(100dvh-28rem)] min-h-[240px] sm:h-[calc(100dvh-24rem)] sm:min-h-[280px] md:h-[calc(100dvh-20rem)] xl:h-[calc(100dvh-13rem)]'
-                        : cardLikeTab ? 'min-h-[480px]' : 'min-h-0')
+                        : cardLikeTab ? 'min-h-0 flex-1' : 'min-h-0')
                     : 'hidden',
                   isResourceTab || cardLikeTab ? 'overflow-hidden' : 'overflow-visible',
                 )}
