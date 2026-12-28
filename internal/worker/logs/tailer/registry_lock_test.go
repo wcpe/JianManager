@@ -3,6 +3,7 @@ package tailer
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -11,49 +12,30 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Flush 延迟观测（**不设硬断言**，只打读数供人工 review）。
-//
-// 原始诉求是「采集登记不被长周期锁拖死」。
-//
-// # 我试过的两种判据，都不可靠（写在这里免得后人重走）
-//
-//	① 数「Flush 期间完成多少次 Get」：正常实现 2184 次，
-//	   但往锁内塞一次整表 JSON 序列化后仍有 1313 次——照样绿。
-//	   调度空隙总能给读者钻进去，区分不了锁内/锁外。
-//	② 测「单次锁等待占总耗时的比例」：同一份代码连跑两次得 80% 与 18%；
-//	   注入锁内重活得 55%。三个数互相重叠，无法设阈值。
-//
-// 根因：一次 Flush 只有几百微秒，而 Go 调度抢占粒度与 GC 噪声就同量级。
-// 想在微秒级用墙钟分辨「锁内干重活」，是在噪声里找信号。
-//
-// 所以这里只做观测。**结构上的保证靠代码审阅**：Flush 内只有一个
-// 「拷快照 + 清脏标记」的临界区，序列化与写盘都在锁外。
-// 下面两个弱断言（能推进 > 0）保留，它们能拦住「完全独占到底」那种极端回退。
+// 只记录延迟，不以耗时或调度次数判断锁的范围。锁的约束由下面的暂停写盘测试验证。
 func TestRegistry_FlushLatencyObservation(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "registry.jsonl")
 	r, err := OpenRegistry(path)
 	require.NoError(t, err)
 
+	// 指纹优先于 inode。指纹相同的 4000 次 Put 实际只会更新同一条记录。
 	const n = 4000
-	for i := 0; i < n; i++ {
-		r.Put(FileState{
-			Identity: FileIdentity{Dev: 1, Inode: uint64(i + 1), Fingerprint: "fp"},
-			Path:     "/tmp/server/logs/latest.log",
-			Offset:   int64(i),
-			Size:     int64(i + 1),
-		})
+	for i := range n {
+		r.Put(FileState{Identity: FileIdentity{Fingerprint: strconv.Itoa(i)}, Offset: int64(i)})
 	}
+	require.Len(t, r.Snapshot(), n)
 
 	var maxWaitNs atomic.Int64
 	var samples atomic.Int64
+	ready := make(chan struct{})
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
 
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		id := FileIdentity{Dev: 1, Inode: 1, Fingerprint: "fp"}
+		id := FileIdentity{Fingerprint: "0"}
 		for {
 			select {
 			case <-stop:
@@ -69,17 +51,20 @@ func TestRegistry_FlushLatencyObservation(t *testing.T) {
 					break
 				}
 			}
-			samples.Add(1)
+			if samples.Add(1) == 1 {
+				close(ready)
+			}
 		}
 	}()
 
-	time.Sleep(2 * time.Millisecond)
+	<-ready
 
 	flushStart := time.Now()
-	require.NoError(t, r.Flush())
+	err = r.Flush()
 	flushCost := time.Since(flushStart)
 	close(stop)
 	wg.Wait()
+	require.NoError(t, err)
 
 	maxWait := time.Duration(maxWaitNs.Load())
 	var ratio float64
@@ -93,59 +78,59 @@ func TestRegistry_FlushLatencyObservation(t *testing.T) {
 	require.Greater(t, samples.Load(), int64(0), "观测探针未能采样")
 }
 
-// Flush 期间 Put 也不应被困住（同一把锁）。
-func TestRegistry_FlushDoesNotStarveWriters(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "registry.jsonl")
-	r, err := OpenRegistry(path)
-	require.NoError(t, err)
-
-	for i := 0; i < 4000; i++ {
-		r.Put(FileState{
-			Identity: FileIdentity{Dev: 1, Inode: uint64(i + 1), Fingerprint: "fp"},
-			Path:     "/tmp/server/logs/latest.log",
-			Offset:   int64(i),
-			Size:     int64(i + 1),
-		})
-	}
-
-	var puts atomic.Int64
-	stop := make(chan struct{})
-	var wg sync.WaitGroup
-
-	wg.Add(1)
+// 在完成快照和开始写盘之间暂停 Flush，直到读写检查结束。
+// 此时只存在一个落盘协程，TryLock 可以直接辨别锁是否被它占用，避免回退时测试死锁。
+func withPausedRegistryWrite(t *testing.T, r *Registry, check func()) {
+	t.Helper()
+	ready := make(chan struct{})
+	resume := make(chan struct{})
+	done := make(chan error, 1)
 	go func() {
-		defer wg.Done()
-		var seq int64 = 100000
-		for {
-			select {
-			case <-stop:
-				return
-			default:
-				seq++
-				r.Put(FileState{
-					Identity: FileIdentity{Dev: 2, Inode: uint64(seq), Fingerprint: "fp2"},
-					Offset:   seq,
-					Size:     seq + 1,
-				})
-				puts.Add(1)
-			}
-		}
+		done <- r.flush(func(path string, snapshot []FileState) error {
+			close(ready)
+			<-resume
+			return writeRegistrySnapshot(path, snapshot)
+		})
 	}()
 
-	time.Sleep(2 * time.Millisecond)
-	putsAtStart := puts.Load()
+	select {
+	case err := <-done:
+		t.Fatalf("Flush 未进入写盘阶段就返回了，错误为 %v", err)
+	case <-ready:
+	}
+	defer func() {
+		close(resume)
+		require.NoError(t, <-done)
+	}()
 
+	require.True(t, r.mu.TryLock(), "写盘时仍持有位点表的锁")
+	r.mu.Unlock()
+	check()
+}
+
+func TestRegistry_FlushDoesNotStarveWriters(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "registry.jsonl")
+	r, err := OpenRegistry(path)
+	require.NoError(t, err)
+	first := FileState{Identity: FileIdentity{Fingerprint: "first"}, Offset: 10}
+	late := FileState{Identity: FileIdentity{Fingerprint: "late"}, Offset: 20}
+	r.Put(first)
+
+	withPausedRegistryWrite(t, r, func() {
+		r.Put(late)
+		got, ok := r.Get(late.Identity)
+		require.True(t, ok)
+		require.Equal(t, late, got)
+	})
+
+	// 本轮文件只包含暂停前的快照，新增位点必须在下一轮落盘。
+	disk, err := OpenRegistry(path)
+	require.NoError(t, err)
+	require.Equal(t, []FileState{first}, disk.Snapshot())
 	require.NoError(t, r.Flush())
-
-	putsAfterFlush := puts.Load()
-	close(stop)
-	wg.Wait()
-
-	delta := putsAfterFlush - putsAtStart
-	t.Logf("Flush 期间完成 Put %d 次", delta)
-	require.Greater(t, delta, int64(0),
-		"Flush 期间写操作零推进 —— 新登记被整表落盘阻塞")
+	disk, err = OpenRegistry(path)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []FileState{first, late}, disk.Snapshot())
 }
 
 // 基本的持久化正确性：Flush 后重启能读回。
@@ -175,31 +160,29 @@ func TestRegistry_FlushRoundTrip(t *testing.T) {
 	require.Equal(t, want.Path, got.Path)
 }
 
-// Flush 期间的 Put 不能丢：快照后的写入可以等下一轮，但不能消失。
+// 同一文件在写盘期间继续推进时，快照与内存中的新位点必须相互独立。
 func TestRegistry_PutsDuringFlushSurviveInMemory(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "registry.jsonl")
+	path := filepath.Join(t.TempDir(), "registry.jsonl")
 	r, err := OpenRegistry(path)
 	require.NoError(t, err)
+	before := FileState{Identity: FileIdentity{Fingerprint: "log"}, Offset: 10, Size: 20}
+	after := before
+	after.Offset = 20
+	r.Put(before)
 
-	r.Put(FileState{Identity: FileIdentity{Dev: 1, Inode: 1, Fingerprint: "a"},
-		Offset: 10, Size: 10})
-	require.NoError(t, r.Flush())
+	withPausedRegistryWrite(t, r, func() {
+		r.Put(after)
+	})
 
-	// 模拟「快照已取、磁盘已写完之后又来的登记」。
-	late := FileState{Identity: FileIdentity{Dev: 1, Inode: 2, Fingerprint: "b"},
-		Offset: 20, Size: 20}
-	r.Put(late)
-
-	// 它必须还在内存里（下一轮 Flush 会带上它），不能因为上一轮清脏就丢。
-	got, ok := r.Get(late.Identity)
-	require.True(t, ok, "Flush 之后的新 Put 仍应可见")
-	require.Equal(t, int64(20), got.Offset)
-
-	// 再 Flush 一次，它应当落盘。
-	require.NoError(t, r.Flush())
-	r2, err := OpenRegistry(path)
+	got, ok := r.Get(after.Identity)
+	require.True(t, ok)
+	require.Equal(t, after, got)
+	disk, err := OpenRegistry(path)
 	require.NoError(t, err)
-	_, ok2 := r2.Get(late.Identity)
-	require.True(t, ok2, "下一轮 Flush 应把晚到的 Put 写进文件")
+	require.Equal(t, []FileState{before}, disk.Snapshot())
+
+	require.NoError(t, r.Flush())
+	disk, err = OpenRegistry(path)
+	require.NoError(t, err)
+	require.Equal(t, []FileState{after}, disk.Snapshot())
 }
