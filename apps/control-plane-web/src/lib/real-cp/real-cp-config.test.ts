@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { assertRealCPConfig, isRealCPRequired } from '../../e2e/real-cp'
-import { ensureDecisionData } from '../../e2e/approval-acceptance'
+import { assertRealCPConfig, isRealCPRequired } from '../../../e2e/real-cp'
+import { ensureDecisionData } from '../../../e2e/approval-contract'
 
 type RealCPInfo = Parameters<typeof isRealCPRequired>[0]
 

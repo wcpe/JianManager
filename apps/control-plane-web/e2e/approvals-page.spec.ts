@@ -1,6 +1,6 @@
 import { test, expect, type Page, type TestInfo } from '@playwright/test'
 import { realCPAccount, isRealCPRequired } from './real-cp'
-import { ensureDecisionData } from './approval-acceptance'
+import { ensureDecisionData } from './approval-contract'
 
 /** 
  *平台审批中心 · 三档视口验收。
