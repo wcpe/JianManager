@@ -441,6 +441,13 @@ start_cp() {
     echo "Control Plane 已启动，PID=$pid，HTTP=$HTTP_PORT，gRPC=$GRPC_PORT"
 }
 
+# 发送信号后 /proc 可能在任意两次读取间消失。先检查进程状态，
+# 再确认目录与 PID；读取失败本身不能证明仍在运行的进程已经退出。
+stopped_after_signal() {
+    process_state=$(proc_state "$PID") || process_state=
+    [ "$process_state" = Z ] || [ ! -d "/proc/$PID" ] || ! kill -0 "$PID" 2>/dev/null
+}
+
 stop_cp() {
     validate_config
     INSTALL_DIR=$(canonical_existing_path "$INSTALL_DIR")
@@ -468,13 +475,17 @@ stop_cp() {
     kill -TERM "$PID" 2>/dev/null || fail "无法向 PID $PID 发送 TERM"
     elapsed=0
     while [ "$elapsed" -lt "$STOP_TIMEOUT" ]; do
-        process_state=$(proc_state "$PID")
-        if [ ! -d "/proc/$PID" ] || ! kill -0 "$PID" 2>/dev/null || [ -z "$process_state" ] || [ "$process_state" = Z ]; then
+        if stopped_after_signal; then
             rm -f "$PID_FILE"
             echo "Control Plane 已停止"
             return 0
         fi
         if ! record_identity_matches_process "$PID" "$RECORD_STARTTIME" "$RECORD_EXE" "$RECORD_CWD" "$RECORD_BINARY" "$RECORD_CONFIG"; then
+            if stopped_after_signal; then
+                rm -f "$PID_FILE"
+                echo "Control Plane 已停止"
+                return 0
+            fi
             fail "TERM 等待期间进程身份变化，拒绝 KILL"
         fi
         sleep "$POLL_INTERVAL"
@@ -482,6 +493,11 @@ stop_cp() {
     done
     # 超时后必须再次完整复核，防止 PID 在等待期间被复用或命令行/工作目录变化。
     if ! record_identity_matches_process "$PID" "$RECORD_STARTTIME" "$RECORD_EXE" "$RECORD_CWD" "$RECORD_BINARY" "$RECORD_CONFIG"; then
+        if stopped_after_signal; then
+            rm -f "$PID_FILE"
+            echo "Control Plane 已停止"
+            return 0
+        fi
         fail "TERM 超时后二次身份校验失败，拒绝 KILL"
     fi
     validate_port_ownership "$PID"
@@ -489,8 +505,7 @@ stop_cp() {
     kill -KILL "$PID" 2>/dev/null || fail "无法向 PID $PID 发送 KILL"
     elapsed=0
     while [ "$elapsed" -lt "$STOP_TIMEOUT" ]; do
-        process_state=$(proc_state "$PID")
-        if [ ! -d "/proc/$PID" ] || ! kill -0 "$PID" 2>/dev/null || [ -z "$process_state" ] || [ "$process_state" = Z ]; then
+        if stopped_after_signal; then
             rm -f "$PID_FILE"
             echo "Control Plane 已强制停止"
             return 0
@@ -498,7 +513,7 @@ stop_cp() {
         sleep "$POLL_INTERVAL"
         elapsed=$((elapsed + POLL_INTERVAL))
     done
-    if [ ! -d "/proc/$PID" ] || ! kill -0 "$PID" 2>/dev/null || [ "$(proc_state "$PID")" = Z ]; then
+    if stopped_after_signal; then
         rm -f "$PID_FILE"
         echo "Control Plane 已强制停止"
         return 0
