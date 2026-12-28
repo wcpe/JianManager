@@ -1,6 +1,6 @@
 // 列表行展示层已回迁应用侧（迁包已撤销）：平铺表与分组树表共用的行渲染件在包内；
 // 本层保留取数（无限搜索 / 聚合 / 节点 / 群组 / 分组树）、URL 状态、批量选择与各弹窗目标的装配。
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, startTransition, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router'
 import { usePageContext } from '@/lib/assistant/page-context'
 import { useTranslation } from 'react-i18next'
@@ -261,7 +261,8 @@ export default function InstancesPage() {
   const openInstance = useCallback((id: number) => navigate(`/instances/${id}`), [navigate])
   const location = useLocation()
   const [searchParams, setSearchParams] = useSearchParams()
-  const hadUrlNodeRef = useRef(searchParams.has('nodeId'))
+  // 没有节点参数的首次访问继承页眉。显式选择或清除后，节点与页码随同一次导航生效。
+  const [inheritNode, setInheritNode] = useState(!searchParams.has('nodeId'))
   /** 
    * 写回 URL 状态。`replace: true` 用 `history.replaceState` 原地改写当前条目，
    * 不往历史栈追加——高频来源（如搜索框逐键）必须走这条路，否则每敲一个字符
@@ -270,7 +271,11 @@ export default function InstancesPage() {
   const updateUrl = useCallback((updates: InstanceUrlState, options?: { replace?: boolean }) => {
     const next = new URLSearchParams(searchParams)
     writeInstanceUrlState(next, updates)
-    setSearchParams(next, { replace: options?.replace })
+    startTransition(() => {
+      // 清除继承的节点时，URL 原本就没有 nodeId，不能先清页眉、再切回第一页。
+      if (updates.nodeId === ALL) setInheritNode(false)
+      setSearchParams(next, { replace: options?.replace })
+    })
   }, [searchParams, setSearchParams])
   const [showProvision, setShowProvision] = useState(false)
   const [showProvisionProxy, setShowProvisionProxy] = useState(false)
@@ -323,13 +328,12 @@ export default function InstancesPage() {
   const networkId = readParamOrAll(searchParams, 'networkId')
   const env = readParamOrAll(searchParams, 'env')
   const tag = readParamOrAll(searchParams, 'tag')
-  const selectedNodeId = useConsoleStore((s) => s.selectedNodeId)
+  const headerNodeId = useConsoleStore((s) => s.selectedNodeId)
   const setSelectedNodeId = useConsoleStore((s) => s.setSelectedNodeId)
+  const nodeParam = searchParams.get('nodeId')
+  const selectedNodeId = nodeParam !== null ? Number(nodeParam) : inheritNode ? headerNodeId : null
   const nodeId = selectedNodeId == null ? ALL : String(selectedNodeId)
-  const setNodeFilter = (value: string) => {
-    setSelectedNodeId(value === ALL ? null : Number(value))
-    updateUrl({ nodeId: value, page: '1' })
-  }
+  const setNodeFilter = (value: string) => updateUrl({ nodeId: value, page: '1' })
   const statusFilter = readParamOrAll(searchParams, 'status')
 
   // 分组视图维度。
@@ -372,7 +376,7 @@ export default function InstancesPage() {
   const [columnWidths, setColumnWidths] = useState<InstanceColumnWidths>(readStoredColumnWidths)
   const columnWidthsRef = useRef(columnWidths)
   // 保存视图：整串 search 快照 + 列集合（jm.instances.views）。恢复=导航回快照，
-  // 由 `location.search → 状态` 的同步 effect 落全部字段（过滤/分组/排序/页大小天然保真）。
+  // 查询条件直接从 URL 读取，搜索框、视图和折叠项随后同步。
   const [savedViews, setSavedViews] = useState<SavedInstanceView[]>(readStoredViews)
   const [saveViewOpen, setSaveViewOpen] = useState(false)
   const [viewNameDraft, setViewNameDraft] = useState('')
@@ -389,17 +393,22 @@ export default function InstancesPage() {
       setSearchQuery(nextParams.get('q') ?? '')
       setView(readViewMode(nextParams))
       setCollapsedGroups(readCollapsed(nextParams))
-
-      const hasNode = nextParams.has('nodeId')
-      if (hasNode) {
-        setSelectedNodeId(Number(nextParams.get('nodeId')))
-      } else if (hadUrlNodeRef.current) {
-        setSelectedNodeId(null)
-      }
-      hadUrlNodeRef.current = hasNode
     })
     return () => { cancelled = true }
-  }, [location.search, setSelectedNodeId])
+  }, [location.search])
+
+  useEffect(() => {
+    if (nodeParam === null && inheritNode) return
+    let cancelled = false
+    queueMicrotask(() => {
+      if (cancelled) return
+      // 一次导航只写回一次页眉。历史记录移除节点参数时，先清掉上个节点再恢复继承。
+      const next = nodeParam === null ? null : Number(nodeParam)
+      if (!Object.is(useConsoleStore.getState().selectedNodeId, next)) setSelectedNodeId(next)
+      setInheritNode(nodeParam === null)
+    })
+    return () => { cancelled = true }
+  }, [nodeParam, inheritNode, setSelectedNodeId])
 
   const params: InstanceListParams = useMemo(() => {
     const p: InstanceListParams = {}
@@ -636,7 +645,6 @@ export default function InstancesPage() {
   const activeFilterCount = [networkId, env, tag, nodeId, statusFilter].filter((v) => v !== ALL).length
   const resetFilters = () => {
     setSearchQuery('')
-    setSelectedNodeId(null)
     updateUrl({ q: '', networkId: ALL, env: ALL, tag: ALL, nodeId: ALL, status: ALL, page: '1' })
   }
 

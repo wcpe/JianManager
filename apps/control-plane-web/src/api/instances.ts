@@ -166,8 +166,8 @@ export function useInfiniteInstanceSearch(params: Omit<InstanceSearchParams, 'pa
   })
 }
 
-/** 获取实例维度聚合计数。 */
-export function useInstanceAggregate(params?: InstanceListParams & { q?: string }, enabled = true) {
+/** 无筛选时统一使用空参数，使页眉、侧栏和主表共用同一份聚合计数。 */
+export function useInstanceAggregate(params: InstanceListParams & { q?: string } = {}, enabled = true) {
   return useQuery({
     queryKey: ['instances', 'aggregate', params],
     queryFn: async () => {

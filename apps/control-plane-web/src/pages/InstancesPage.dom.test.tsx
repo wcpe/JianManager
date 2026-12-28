@@ -226,8 +226,61 @@ describe('InstancesPage（mock 假后端）', () => {
         pageSize: Number(searchParams.get('pageSize')),
       })
     }))
-    return (key: 'pageSize' | 'sort' | 'q') => queries.map((params) => [params.get('page'), params.get(key)])
+    return (key: 'pageSize' | 'sort' | 'q' | 'nodeId') => queries.map((params) => [params.get('page'), params.get(key)])
   }
+
+  function recordAggregateNodes() {
+    const nodes: (string | null)[] = []
+    server.use(http.get(API('/instances/aggregate'), ({ request }) => {
+      nodes.push(new URL(request.url).searchParams.get('nodeId'))
+      return HttpResponse.json({ total: 0, byStatus: {}, byNode: [], byRole: {}, byProcessType: {} })
+    }))
+    return nodes
+  }
+
+  it('带节点的深链首屏只查询目标节点，不先查上次选择的节点', async () => {
+    useConsoleStore.setState({ selectedNodeId: 1 })
+    const queries = recordListQueries()
+    const aggregates = recordAggregateNodes()
+    renderWithProviders(<InstancesPage />, { route: '/instances?nodeId=2&page=3&view=list' })
+    await waitFor(() => expect(queries('nodeId').at(-1)).toEqual(['3', '2']))
+    await waitFor(() => expect(aggregates).toEqual(['2']))
+    expect(queries('nodeId')).toEqual([['3', '2']])
+    expect(useConsoleStore.getState().selectedNodeId).toBe(2)
+  })
+
+  it('节点筛选与历史前进后退只查询目标页及其节点', async () => {
+    const user = userEvent.setup()
+    const queries = recordListQueries()
+    const aggregates = recordAggregateNodes()
+    renderWithProviders(<InstancesPage />, { route: '/instances?view=list&page=3' })
+    await waitFor(() => expect(queries('nodeId')).toEqual([['3', null]]))
+    await user.click(await screen.findByRole('combobox', { name: '节点' }))
+    await user.click(await screen.findByRole('option', { name: /node-b/ }))
+    await waitFor(() => expect(queries('nodeId').at(-1)).toEqual(['1', '2']))
+
+    window.history.back()
+    await waitFor(() => expect(queries('nodeId').at(-1)).toEqual(['3', null]))
+    expect(useConsoleStore.getState().selectedNodeId).toBeNull()
+    window.history.forward()
+    await waitFor(() => expect(queries('nodeId').at(-1)).toEqual(['1', '2']))
+    expect(useConsoleStore.getState().selectedNodeId).toBe(2)
+    await waitFor(() => expect(aggregates).toEqual([null, '2', null, '2']))
+    expect(queries('nodeId')).toEqual([['3', null], ['1', '2'], ['3', null], ['1', '2']])
+  })
+
+  it('清除继承的页眉节点时直接请求未筛选的首页', async () => {
+    useConsoleStore.setState({ selectedNodeId: 1 })
+    const queries = recordListQueries()
+    const aggregates = recordAggregateNodes()
+    renderWithProviders(<InstancesPage />, { route: '/instances?view=list&page=3' })
+    await waitFor(() => expect(queries('nodeId')).toEqual([['3', '1']]))
+    fireEvent.click(await screen.findByRole('button', { name: '清除筛选' }))
+    await waitFor(() => expect(queries('nodeId').at(-1)).toEqual(['1', null]))
+    await waitFor(() => expect(aggregates).toEqual(['1', null]))
+    expect(queries('nodeId')).toEqual([['3', '1'], ['1', null]])
+    expect(useConsoleStore.getState().selectedNodeId).toBeNull()
+  })
 
   it('从其他页切换到 200 条只请求首页，深链保留条数，切回默认值移除参数', async () => {
     const queries = recordListQueries()
