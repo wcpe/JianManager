@@ -1,3 +1,4 @@
+import { preferenceStorage } from './preference-storage'
 import type { TabKey } from './instance-console-tabs'
 import { normalizeTabKey } from './instance-console-tabs'
 
@@ -45,8 +46,7 @@ export const DEFAULT_INSTANCE_METRIC_PREFERENCES: InstanceMetricPreferences = {
 
 const PREF_KEY_PREFIX = 'jm.instances.metricPreferences.v1.user.'
 const LAST_TAB_BY_INSTANCE_KEY = 'jm.instances.lastTabByInstance.v1.user.'
-const memoryPreferences = new Map<string, InstanceMetricPreferences>()
-const memoryInstanceTabs = new Map<string, Partial<Record<number, TabKey>>>()
+const preferenceStore = preferenceStorage(DEFAULT_INSTANCE_METRIC_PREFERENCES, normalizePreferences)
 
 function storageKey(userId: number | null | undefined): string {
   return `${PREF_KEY_PREFIX}${userId && userId > 0 ? userId : 'anonymous'}`
@@ -78,33 +78,15 @@ function normalizePreferences(value: unknown): InstanceMetricPreferences {
 
 /** 读取当前用户的实例指标卡偏好。 */
 export function readInstanceMetricPreferences(userId: number | null | undefined): InstanceMetricPreferences {
-  const key = storageKey(userId)
-  try {
-    const raw = typeof localStorage === 'undefined' ? null : localStorage.getItem(key)
-    if (raw) {
-      const parsed = normalizePreferences(JSON.parse(raw))
-      memoryPreferences.set(key, parsed)
-      return parsed
-    }
-  } catch {
-    // 存储不可用时使用内存默认值，不影响实例页渲染。
-  }
-  return memoryPreferences.get(key) ?? DEFAULT_INSTANCE_METRIC_PREFERENCES
+  return preferenceStore.read(storageKey(userId))
 }
 
 /** 保存当前用户的实例指标卡偏好。 */
 export function writeInstanceMetricPreferences(
   userId: number | null | undefined,
-  preferences: InstanceMetricPreferences,
+  next: InstanceMetricPreferences,
 ): void {
-  const key = storageKey(userId)
-  const normalized = normalizePreferences(preferences)
-  memoryPreferences.set(key, normalized)
-  try {
-    if (typeof localStorage !== 'undefined') localStorage.setItem(key, JSON.stringify(normalized))
-  } catch {
-    // 内存值已保存。
-  }
+  preferenceStore.write(storageKey(userId), normalizePreferences(next))
 }
 
 /** 更新读数显示/隐藏，至少保留一项可选，避免空状态无法恢复。 */
@@ -144,39 +126,27 @@ export function resetInstanceMetricPreferences(): InstanceMetricPreferences {
   }
 }
 
-function normalizeLastTab(value: unknown): TabKey | null {
-  return normalizeTabKey(value)
-}
+type LastTabs = Partial<Record<number, TabKey>>
 
-/** 读取某台实例最后一次手动打开的页签（用于侧栏快速跳转）。 */
-export function readLastTabForInstance(userId: number | null | undefined, instanceId: number): TabKey | null {
-  const key = lastTabKey(userId)
-  try {
-    const raw = typeof localStorage === 'undefined' ? null : localStorage.getItem(key)
-    if (raw) {
-      const parsed = JSON.parse(raw) as Record<string, unknown>
-      const map = memoryInstanceTabs.get(key) ?? {}
-      for (const [id, tab] of Object.entries(parsed)) {
-        const normalized = normalizeLastTab(tab)
-        if (normalized && Number(id) > 0) map[Number(id)] = normalized
-      }
-      memoryInstanceTabs.set(key, map)
-    }
-  } catch {
-    // 损坏的本地存储回落到内存值。
+const instanceTabs = preferenceStorage<LastTabs>({}, (raw) => {
+  const next: LastTabs = {}
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return next
+  for (const [key, value] of Object.entries(raw)) {
+    const id = Number(key)
+    const tab = normalizeTabKey(value)
+    if (tab && Number.isSafeInteger(id) && id > 0) next[id] = tab
   }
-  return memoryInstanceTabs.get(key)?.[instanceId] ?? null
+  return next
+})
+
+/** 读取某台实例最后一次手动打开的页签。 */
+export function readLastTabForInstance(userId: number | null | undefined, instanceId: number): TabKey | null {
+  return instanceTabs.read(lastTabKey(userId))[instanceId] ?? null
 }
 
-/** 记录某台实例最后一次手动打开的页签。 */
+/** 在其他窗口可能已更新的记录上合并本次选择。 */
 export function rememberLastTabForInstance(userId: number | null | undefined, instanceId: number, tab: TabKey): void {
   const key = lastTabKey(userId)
-  if (memoryInstanceTabs.get(key)?.[instanceId] === tab) return
-  const map = { ...(memoryInstanceTabs.get(key) ?? {}), [instanceId]: tab }
-  memoryInstanceTabs.set(key, map)
-  try {
-    if (typeof localStorage !== 'undefined') localStorage.setItem(key, JSON.stringify(map))
-  } catch {
-    // 内存值已保存。
-  }
+  const current = instanceTabs.read(key)
+  if (current[instanceId] !== tab) instanceTabs.write(key, { ...current, [instanceId]: tab })
 }

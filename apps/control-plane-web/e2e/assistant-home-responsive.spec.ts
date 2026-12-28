@@ -40,14 +40,12 @@ test.describe('AI 助手页响应式布局', () => {
 
     // ── 宽屏 ──
     await page.setViewportSize(WIDE)
-    // 等一帧让媒体查询重算布局，否则读到的是上一次视口下的计算值。
-    await page.waitForTimeout(120)
-    expect(await gridTracks(grid), '宽屏应为两栏').toBe(2)
+
+    await expect.poll(() => gridTracks(grid), '宽屏应为两栏').toBe(2)
 
     // ── 窄屏 ──
     await page.setViewportSize(NARROW)
-    await page.waitForTimeout(120)
-    expect(await gridTracks(grid), '窄屏应为单栏').toBe(1)
+    await expect.poll(() => gridTracks(grid), '窄屏应为单栏').toBe(1)
 
     // 摘要区不横向滚动：这是 spec 点名的那条「不折叠成横向滚动」。
     const overflow = await page.evaluate(() => {

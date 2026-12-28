@@ -14,7 +14,7 @@ import (
 // 若夹具本身造不出可收养的现场（例如 argv 形状不对、Java 没起来、socket 拨不通），那些用例会以
 // 各种间接形态失败，很难判断是被测逻辑坏了还是夹具坏了。这条把夹具是否成立单独钉住。
 func TestRealWrapperAdoptSmoke(t *testing.T) {
-	h := newRealAdoptHarness(t, 0)
+	h := newRealAdoptHarness(t, noStubProbe)
 	inst := h.adopt(t)
 
 	require.Equal(t, h.wrapper.PID, inst.strategy.GetPID(), "收养只重连，wrapper PID 必须不变")

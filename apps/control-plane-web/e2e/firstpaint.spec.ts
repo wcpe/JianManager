@@ -1,23 +1,11 @@
 import { test, expect, type Page } from '@playwright/test'
+import { setTimeout as pace } from 'node:timers/promises'
 import { login } from './helpers'
+import { isRealCPRequired, realCPAccount } from './real-cp'
 
 /**
- * 首屏性能测量（250ms 端到端门限）。
- *
- * # 与 navigation-benchmark 的分工
- *
- * navigation-benchmark 是**功能回归**（虚拟化、滚动恢复、请求端点断言），它顺带记录
- * elapsedMs 但不对它设门限——因为一个用例里混了功能断言，耗时读数会被夹具准备污染。
- *
- * 本用例只做一件事：**冷导航到关键页，量到「就绪选择器可见」为止的墙钟**，
- * 并断言 p50 ≤ 250ms。夹具刻意保持最小（只登录一次，随后逐页 `goto`），
- * 避免把登录耗时算进来。
- *
- * # 关键设计：先预热一次
- *
- * 首次导航要付 Vite 的模块编译与依赖预打包成本（dev 模式下可达数秒），
- * 那是**开发服务器**的开销而不是产品性能。故每页先 `goto` 一次丢弃读数，
- * 第二次才计入——这与「生产构建后首屏」的口径更接近，也是在 dev 模式测性能的唯一诚实做法。
+ * 预热一次后逐页重载文档，测到页面就绪标记可见的墙钟时间。登录和夹具准备不计时。
+ * 与导航功能测试分开。默认记录实测值，FIRSTPAINT_ENFORCE=1 时执行 250ms 门限。
  */
 
 interface Route {
@@ -26,13 +14,8 @@ interface Route {
   ready: string
 }
 
-// 只列**mock 模式下真能渲染完成**的页面。
-//
-// `/logs` 被排除：它在 mock 下会一直停在「加载中」（日志联邦接口无假后端），
-// 那不是性能问题而是夹具缺件——把它算进来只会得到一个 timeout 而不是读数。
-// 日志页的真实性能证据走另一条路：后端查询延迟（见 cp-log-query-coordinator spec §5.3
-// 的实测 18–21ms/单源、143ms/全量），那才是这一页首屏的**主要成本项**。
-const ROUTES: Route[] = [
+// 日志页依赖真实联邦查询，单独联调。
+const ROUTES: [Route, Route, ...Route[]] = [
   { label: '平台首页', href: '/', ready: '[data-page="overview"]' },
   { label: '全部服务器', href: '/instances', ready: '[data-page="instances"]' },
   { label: '网络拓扑', href: '/networks/topology', ready: '[data-page="networks"]' },
@@ -43,61 +26,138 @@ const FIRST_PAINT_BUDGET_MS = 250
 /** 单页采样次数（取 p50）。 */
 const SAMPLES = 5
 
-/**
- * 是否把 250ms 当硬门禁。
- *
- * 默认**只看不断**（未设 `FIRSTPAINT_ENFORCE` 时只打印读数）。理由：这条门限从未达标过——
- * - 历史真机读数：p95 = 516.8 / 608.4 ms（见 `worker-log-platform-contract` spec §6）；
- * - 本轮生产构建实测（2026-11-04，`vite preview` + MSW）：三页 p50 = 2291 / 2735 / 2654 ms。
- *
- * 一个永远红的门禁只会被忽略（与 `retries: 1` 遮盖竞态同类）。当门禁用时显式开：
- * `FIRSTPAINT_ENFORCE=1 npx playwright test e2e/fr498-firstpaint.spec.ts`。
- */
 const ENFORCE = process.env.FIRSTPAINT_ENFORCE === '1'
 
-async function measureOnce(page: Page, route: Route): Promise<number> {
-  const started = Date.now()
-  await page.goto(route.href)
+async function measureOnce(page: Page, route: Route) {
+  const started = performance.now()
+  const response = await page.goto(route.href)
   await page.locator(route.ready).waitFor({ state: 'visible', timeout: 15_000 })
-  return Date.now() - started
+  const readyMs = Math.round(performance.now() - started)
+  expect(response?.status()).toBe(200)
+  // 计时截止点保持不变。单独等待浏览器的绘制记录，避免把尚未上报的 FCP 当作零耗时。
+  await page.waitForFunction(() => performance.getEntriesByName('first-contentful-paint', 'paint').length > 0)
+  const timing = await page.evaluate(() => {
+    const paint = performance.getEntriesByName('first-contentful-paint', 'paint')[0]
+    const apis = performance.getEntriesByType('resource')
+      .filter((entry) => new URL(entry.name, location.href).pathname.startsWith('/api/'))
+    return {
+      fcpMs: paint ? Math.round(paint.startTime) : null,
+      completedRequests: apis.length,
+      slowestApiMs: apis.length ? Math.round(Math.max(...apis.map((entry) => entry.duration))) : null,
+    }
+  })
+  return { readyMs, ...timing }
+}
+
+type Sample = Awaited<ReturnType<typeof measureOnce>>
+interface NavigationReport {
+  label: string
+  firstMs: number
+  samples: number[]
+  p50: number
+}
+
+/** 采样缺失时明确失败，避免把缺失读数写入报告。 */
+function sampleMedian(samples: readonly number[]): number {
+  const median = [...samples].sort((a, b) => a - b)[Math.floor(SAMPLES / 2)]
+  if (samples.length !== SAMPLES || median === undefined || !Number.isFinite(median)) {
+    throw new Error('页面计时样本缺失或无效')
+  }
+  return median
+}
+
+/** 从用户点击到新页面标记可见，分别保留首次点击和预热后样本。 */
+async function measureNavigation(page: Page, beforeSample: () => Promise<void>): Promise<NavigationReport[]> {
+  const measured = [ROUTES[1], ROUTES[0]].map((route) => ({ route, firstMs: 0, samples: [] as number[] }))
+  const origin = await page.evaluate(() => performance.timeOrigin)
+  await expect(page.locator(ROUTES[0].ready)).toBeVisible()
+  for (let i = 0; i <= SAMPLES; i++) {
+    for (const entry of measured) {
+      const { route } = entry
+      await beforeSample()
+      const link = page.locator('a[href="' + route.href + '"]:visible').first()
+      await expect(link).toBeVisible()
+      const start = performance.now()
+      await link.click()
+      await page.locator(route.ready).waitFor({ state: 'visible', timeout: 15_000 })
+      const elapsed = Math.round(performance.now() - start)
+      expect(await page.evaluate(() => performance.timeOrigin)).toBe(origin)
+      if (i === 0) entry.firstMs = elapsed
+      else entry.samples.push(elapsed)
+    }
+  }
+  return measured.map(({ route, firstMs, samples }) => ({
+    label: route.label, firstMs, samples, p50: sampleMedian(samples),
+  }))
 }
 
 test.describe('首屏性能（250ms 门限）', () => {
-  test('关键页面首屏 p50 ≤ 250ms', async ({ page }) => {
+  test('测量关键页面首屏 p50', async ({ page }, testInfo) => {
     test.setTimeout(180_000)
     // `/` 固定为平台总览面板（AI 助手已移至独立路由 `/assistant`），
     // 本文件首页那条就绪信号 `[data-page="overview"]` 无需再做任何模式固定。
-    await login(page)
+    const real = isRealCPRequired(testInfo)
+    const failed: number[] = []
+    if (real) {
+      const account = realCPAccount()
+      page.on('response', (res) => {
+        if (res.status() >= 400 && new URL(res.url()).pathname.startsWith('/api/')) failed.push(res.status())
+      })
+      await page.goto('/login')
+      await page.getByLabel('用户名', { exact: true }).fill(account.username)
+      await page.getByLabel('密码', { exact: true }).fill(account.password)
+      await page.getByRole('button', { name: '登录', exact: true }).click()
+      await expect(page.locator('[data-slot="console-shell"]')).toBeVisible()
+    } else {
+      await login(page)
+    }
 
-    const report: Array<{ label: string; samples: number[]; p50: number }> = []
+    // 真实控制面按来源限流，每次刷新会发出一组读取请求。仅限制样本发起速率，不参与计时或就绪判定。
+    let nextStart = 0
+    async function beforeSample() {
+      if (real) {
+        const remaining = nextStart - performance.now()
+        if (remaining > 0) await pace(remaining)
+        nextStart = performance.now() + 1000
+      }
+    }
+
+    const navigation = real ? await measureNavigation(page, beforeSample) : []
+    async function sample(route: Route) {
+      await beforeSample()
+      return measureOnce(page, route)
+    }
+
+    const report: Array<{ label: string; samples: Sample[]; p50: number }> = []
 
     for (const route of ROUTES) {
       // 预热：付掉 Vite 的模块编译成本，不计入读数。
-      await measureOnce(page, route)
+      await sample(route)
 
-      const samples: number[] = []
+      const samples: Sample[] = []
       for (let i = 0; i < SAMPLES; i++) {
-        samples.push(await measureOnce(page, route))
+        samples.push(await sample(route))
       }
-      samples.sort((a, b) => a - b)
-      const p50 = samples[Math.floor(samples.length / 2)]
+      const p50 = sampleMedian(samples.map((sample) => sample.readyMs))
       report.push({ label: route.label, samples, p50 })
     }
 
-    // 读数打到 stdout（CI 日志与本地都能看到原始样本，便于判断是偶发还是系统性）。
+    // 保留原始采样顺序和当次分项，便于与对应运行的构建产物交叉核对。
+    await testInfo.attach('firstpaint.json', {
+      body: JSON.stringify({ budgetMs: FIRST_PAINT_BUDGET_MS, enforce: ENFORCE, report, navigation }, null, 2),
+      contentType: 'application/json',
+    })
     for (const r of report) {
-      console.log(`${r.label}: p50=${r.p50}ms samples=[${r.samples.join(', ')}]`)
+      console.log(`${r.label}: p50=${r.p50}ms samples=[${r.samples.map((sample) => sample.readyMs).join(', ')}]`)
     }
-    const worst = report.reduce((a, b) => (a.p50 > b.p50 ? a : b))
+    for (const r of navigation) {
+      console.log('站内导航 ' + r.label + ' first=' + r.firstMs + 'ms p50=' + r.p50 + 'ms samples=[' + r.samples.join(', ') + ']')
+    }
+    const worst = [...report, ...navigation].reduce((a, b) => (a.p50 > b.p50 ? a : b))
     const verdict = worst.p50 <= FIRST_PAINT_BUDGET_MS ? '达标' : '**未达标**'
     console.log(`最差页=${worst.label} p50=${worst.p50}ms 门限=${FIRST_PAINT_BUDGET_MS}ms ⇒ ${verdict}`)
 
-    // 墙钟成分参考（只读，帮后人定位成本在哪）：详见 spec `log-verify-chunking` §5.2。
-    console.log('参考：同轮生产构建 + MSW 的构成分解')
-    console.log('  FCP 304–512ms / LCP 1388–1600ms / DCL 108–228ms')
-    console.log('  ready 等待被 mock 接口吃满：/api/v1/instances 响应 921 KB、首页 8 个接口各 ~740ms')
-    console.log('  客户端路由跳转（不重载文档）实测 113–922ms')
-
+    expect(failed, '真实控制面的接口应正常响应').toEqual([])
     if (!ENFORCE) {
       console.log('未设 FIRSTPAINT_ENFORCE=1 ⇒ 只记录读数，不断言门限')
       return

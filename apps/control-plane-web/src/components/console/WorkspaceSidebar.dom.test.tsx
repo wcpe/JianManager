@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { fireEvent, screen, within } from '@testing-library/react'
+import { act, fireEvent, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import { renderWithProviders } from '@/test/render'
@@ -272,14 +272,21 @@ describe('WorkspaceSidebar 工作区侧栏（重构件）', () => {
   })
 
   it('搜索经防抖落定后才下发服务端 q', async () => {
-    const user = userEvent.setup()
-    renderWithProviders(<WorkspaceSidebar />, { route: '/instances' })
-
-    await user.type(screen.getByRole('textbox', { name: '搜索服务器' }), 'lobby')
-    // 防抖 300ms：落定前不下发 q，落定后最近一次调用带 q。
-    await new Promise((resolve) => setTimeout(resolve, 400))
-    const lastParams = searchCalls.at(-1)?.[0] as { q?: string } | undefined
-    expect(lastParams?.q).toBe('lobby')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      renderWithProviders(<WorkspaceSidebar />, { route: '/instances' })
+      const input = screen.getByRole('textbox', { name: '搜索服务器' })
+      const latestQuery = () => (searchCalls.at(-1)?.[0] as { q?: string } | undefined)?.q
+      fireEvent.change(input, { target: { value: 'lob' } })
+      act(() => { vi.advanceTimersByTime(200) })
+      fireEvent.change(input, { target: { value: 'lobby' } })
+      act(() => { vi.advanceTimersByTime(299) })
+      expect(latestQuery()).toBeUndefined()
+      act(() => { vi.advanceTimersByTime(1) })
+      expect(latestQuery()).toBe('lobby')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('置顶：行内按钮写入收藏（置顶）并可取消', async () => {

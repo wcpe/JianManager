@@ -40,7 +40,10 @@ type DockerImageInfo struct {
 func (s *DockerImageService) workerClient(nodeID uint) (*cpgrpc.Client, error) {
 	var node model.Node
 	if err := s.db.First(&node, nodeID).Error; err != nil {
-		return nil, fmt.Errorf("节点不存在: %w", err)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrNodeNotFound
+		}
+		return nil, fmt.Errorf("查询节点失败: %w", err)
 	}
 	client, ok := s.pool.Get(node.UUID)
 	if !ok {

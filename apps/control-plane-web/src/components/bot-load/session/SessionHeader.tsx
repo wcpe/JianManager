@@ -26,6 +26,7 @@ export function SessionHeader({
 
   return (
     <SessionHeaderView
+      key={run.id}
       run={run}
       streamStatus={streamStatus}
       reportReady={reportReady}

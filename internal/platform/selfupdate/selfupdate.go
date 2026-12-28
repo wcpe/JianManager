@@ -18,6 +18,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/wcpe/JianManager/internal/platform/httpclient"
 )
 
 // ErrChecksumMismatch 下载产物的 SHA-256 与期望值不符（完整性校验失败，绝不替换）。
@@ -58,11 +60,11 @@ func DownloadWith(ctx context.Context, client *http.Client, url, expectedSHA256,
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return fmt.Errorf("构造下载请求失败: %w", err)
+		return fmt.Errorf("构造下载请求失败: %w", httpclient.ArtifactError(err))
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("下载二进制失败: %w", err)
+		return fmt.Errorf("下载二进制失败: %w", httpclient.ArtifactError(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

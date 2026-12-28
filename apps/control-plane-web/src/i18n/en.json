@@ -5852,6 +5852,7 @@
     "resourceLimitNumber": "Must be a number; empty/0/negative means unlimited"
   },
   "combobox": {
+    "moreOptions": "{{count}} more options",
     "searchPlaceholder": "Search or type…",
     "noResults": "No matches",
     "useCustom": "Use \"{{value}}\""
@@ -8463,6 +8464,7 @@
       "colApplied": "Applied",
       "colFailed": "Failed",
       "colCreatedAt": "Created",
+      "listFailed": "Could not load deployment sessions. Try again.",
       "listEndpointMissing": "The session list endpoint is not available (GET /managed-pushes is not registered). Only sessions created or advanced during this visit are shown.",
       "selectHint": "Pick a session above to see batch progress and per-target results."
     },

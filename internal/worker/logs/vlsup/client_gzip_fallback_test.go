@@ -8,11 +8,11 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/wcpe/JianManager/internal/testutil/logcapture"
 )
 
 // gzipRejectingVL 模拟「VL 不认 Content-Encoding: gzip」：带该头的请求一律 400，
@@ -123,23 +123,21 @@ func gunzip(t *testing.T, raw []byte) ([]byte, error) {
 	return io.ReadAll(zr)
 }
 
-// 确保 WARN 日志文案里的关键提示不变（运维手册引用它去关开关）。
-func TestGzipFallbackWarningMentionsDisableSwitch(t *testing.T) {
-	var buf bytes.Buffer
-	handler := slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})
-	previous := slog.Default()
-	slog.SetDefault(slog.New(handler))
-	defer slog.SetDefault(previous)
-
+func TestGzipFallbackEmitsRejectedStatus(t *testing.T) {
+	capture := logcapture.New(slog.LevelWarn)
 	fixture := &gzipRejectingVL{}
 	srv := httptest.NewServer(fixture)
 	defer srv.Close()
-	client, err := NewClient(ClientOptions{BaseURL: srv.URL})
+	client, err := NewClient(ClientOptions{BaseURL: srv.URL, Logger: slog.New(capture)})
 	require.NoError(t, err)
-	_, err = client.InsertJSONLines(context.Background(), ndjsonBatch(1))
-	require.NoError(t, err)
-
-	logged := buf.String()
-	require.Contains(t, logged, "gzip", "退回必须留下可观测的 WARN")
-	require.True(t, strings.Contains(logged, "VL"), "日志里必须明确是谁拒的（当前：%s）", logged)
+	for range 2 {
+		_, err = client.InsertJSONLines(t.Context(), ndjsonBatch(1))
+		require.NoError(t, err)
+	}
+	rows := capture.Records()
+	require.Len(t, rows, 1)
+	require.Equal(t, slog.LevelWarn, rows[0].Level)
+	attrs := logcapture.Attrs(rows[0])
+	require.Equal(t, "/insert/jsonline", attrs["path"])
+	require.EqualValues(t, http.StatusBadRequest, attrs["gzipStatus"])
 }

@@ -1,35 +1,30 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, vi, describe, expect, it } from 'vitest'
 
 import {
   DEFAULT_INSTANCE_METRIC_PREFERENCES,
   readInstanceMetricPreferences,
   readLastTabForInstance,
+  rememberLastTabForInstance,
   toggleInstanceChartMetric,
   toggleInstanceMetric,
   writeInstanceMetricPreferences,
 } from './instance-metric-prefs'
 
 const store = new Map<string, string>()
-beforeAll(() => {
-  Object.defineProperty(globalThis, 'localStorage', {
-    configurable: true,
-    value: {
-      getItem: (key: string) => store.get(key) ?? null,
-      setItem: (key: string, value: string) => void store.set(key, String(value)),
-      removeItem: (key: string) => void store.delete(key),
-      clear: () => store.clear(),
-    },
+beforeEach(() => {
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => void store.set(key, String(value)),
+    removeItem: (key: string) => void store.delete(key),
+    clear: () => store.clear(),
   })
 })
-afterAll(() => {
-  Reflect.deleteProperty(globalThis, 'localStorage')
+afterEach(() => {
+  vi.unstubAllGlobals()
+  store.clear()
 })
 
 describe('实例指标偏好', () => {
-  beforeEach(() => {
-    store.clear()
-  })
-
   it('概览图表默认只启用 TPS、MSPT 与在线玩家', () => {
     expect(DEFAULT_INSTANCE_METRIC_PREFERENCES.chartVisible).toEqual({
       tps: true,
@@ -81,5 +76,24 @@ describe('实例指标偏好', () => {
     expect(readLastTabForInstance(12, 4)).toBe('config')
     expect(readLastTabForInstance(12, 5)).toBe('settings')
     expect(readLastTabForInstance(12, 6)).toBeNull()
+  })
+
+  it('清除存储后同时忘记指标偏好和实例页签', () => {
+    writeInstanceMetricPreferences(31, toggleInstanceMetric(DEFAULT_INSTANCE_METRIC_PREFERENCES, 'memory'))
+    rememberLastTabForInstance(31, 1, 'monitor')
+    localStorage.clear()
+    expect(readLastTabForInstance(31, 1)).toBeNull()
+    expect(readInstanceMetricPreferences(31)).toEqual(DEFAULT_INSTANCE_METRIC_PREFERENCES)
+  })
+
+  it('外部替换页签记录后不合回已删除的实例，也不丢失其他窗口写入的页签', () => {
+    const key = 'jm.instances.lastTabByInstance.v1.user.32'
+    rememberLastTabForInstance(32, 1, 'monitor')
+    localStorage.setItem(key, JSON.stringify({ 2: 'config' }))
+    rememberLastTabForInstance(32, 3, 'settings')
+    expect(readLastTabForInstance(32, 1)).toBeNull()
+    expect(readLastTabForInstance(32, 2)).toBe('config')
+    expect(readLastTabForInstance(32, 3)).toBe('settings')
+    expect(JSON.parse(store.get(key)!)).toEqual({ 2: 'config', 3: 'settings' })
   })
 })

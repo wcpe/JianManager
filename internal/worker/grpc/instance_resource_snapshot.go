@@ -2,7 +2,6 @@ package grpc
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,7 +30,7 @@ const instanceWorkDirSizeTimeout = 10 * time.Second
 func (s *Server) GetInstanceResourceSnapshot(ctx context.Context, req *workerpb.GetInstanceResourceSnapshotRequest) (*workerpb.GetInstanceResourceSnapshotResponse, error) {
 	state, err := s.manager.GetState(req.InstanceUuid)
 	if err != nil {
-		return nil, fmt.Errorf("实例不存在: %w", err)
+		return nil, instanceNotFound(req.InstanceUuid)
 	}
 	if state != process.StateRunning {
 		return unavailableInstanceResourceSnapshot("实例未运行"), nil

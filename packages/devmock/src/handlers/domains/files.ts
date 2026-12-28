@@ -170,8 +170,8 @@ function writeNode(instanceId: number, path: string, content: string): void {
 function ensureParents(instanceId: number, path: string): void {
   const segs = path.split('/')
   let acc = ''
-  for (let i = 0; i < segs.length - 1; i++) {
-    acc = acc === '' ? segs[i] : `${acc}/${segs[i]}`
+  for (const segment of segs.slice(0, -1)) {
+    acc = acc === '' ? segment : `${acc}/${segment}`
     if (!getNode(instanceId, acc)) files.insert(node(instanceId, acc, true, ''))
   }
 }

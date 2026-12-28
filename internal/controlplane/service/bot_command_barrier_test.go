@@ -13,7 +13,7 @@ import (
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 )
 
-const commandBarrierTestSchedule = `{"commands":[{"id":"say-ready","atMs":0,"command":"/say ready {{botName}}"},{"id":"say-late","atMs":500,"command":"/say late"}],"durationMs":3000,"jitterMs":100}`
+const commandBarrierTestSchedule = `{"commands":[{"id":"say-ready","atMs":0,"command":"/say ready {{botName}} {{botOrdinal}}"},{"id":"say-late","atMs":500,"command":"/say late"}],"durationMs":3000,"jitterMs":100}`
 
 func TestValidateCommandScheduleBarrierProfile(t *testing.T) {
 	profile := &BotLoadProfile{Type: "spike", Spike: &BotLoadProfileSpike{
@@ -56,6 +56,7 @@ func TestCommandBarrierReleaseAllPreparedAndWindowSent(t *testing.T) {
 	require.True(t, status.Active)
 	require.Len(t, h.dispatcher.ScheduleCalls(), 1)
 	applyCall := h.dispatcher.ScheduleCalls()[0]
+	requireBotScheduleOrdinals(t, session, h.dispatcher.ScheduleCalls())
 	require.Len(t, applyCall.request.Items, 2)
 	for _, item := range applyCall.request.Items {
 		require.Equal(t, "barrier", item.StartMode)

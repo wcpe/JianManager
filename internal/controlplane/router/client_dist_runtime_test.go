@@ -160,7 +160,7 @@ func TestClientDistEventDetailEndpoint_ShowsRequestAndResponseDetails(t *testing
 	require.Equal(t, "present", detail.RequestHeaders["X-Client-Key"])
 	require.Equal(t, "linux", detail.RequestHeaders["X-Debug-Trace"])
 	require.Equal(t, "application/json", detail.ResponseHeaders["Content-Type"])
-	require.Contains(t, detail.ResponseBody, "INVALID_CLIENT_KEY")
+	require.JSONEq(t, `{"error":"INVALID_CLIENT_KEY","message":"拉取密钥无效"}`, detail.ResponseBody)
 	require.NotContains(t, detail.RequestHeaders, "Authorization")
 }
 
@@ -236,7 +236,5 @@ func TestClientRuntimeClientsEndpoint_UsesTelemetryUpdateResults(t *testing.T) {
 	require.Equal(t, "Steve", withIdentity.PlayerName)
 	require.Equal(t, "machine-a", withIdentity.MachineID)
 	// 增补：完整启动参数（客户端已脱敏 accessToken）应原样落库。
-	require.Contains(t, withIdentity.LaunchArgs, "--username Amazon2")
-	require.Contains(t, withIdentity.LaunchArgs, "--accessToken ***")
-	require.Contains(t, withIdentity.LaunchArgs, "--uuid abc-123")
+	require.Equal(t, telemetry2Body["launchArgs"], withIdentity.LaunchArgs)
 }

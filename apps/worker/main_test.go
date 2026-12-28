@@ -1,8 +1,6 @@
 package main
 
 import (
-	"context"
-	"log/slog"
 	"net"
 	"os"
 	"strconv"
@@ -26,69 +24,6 @@ func TestLocalWSAddrOnlyUsesLoopback(t *testing.T) {
 	}
 	if _, err := strconv.Atoi(port); err != nil {
 		t.Fatalf("监听端口无效: %q", port)
-	}
-}
-
-// sampleLogCapture 是只收集属性、不做格式化的 slog.Handler：断言字段值比解析日志文本稳，
-// 也能让字段名变更直接转红（缺字段即失败）。
-type sampleLogCapture struct {
-	attrs []slog.Attr
-}
-
-func (c *sampleLogCapture) Enabled(context.Context, slog.Level) bool { return true }
-
-func (c *sampleLogCapture) Handle(_ context.Context, record slog.Record) error {
-	record.Attrs(func(attr slog.Attr) bool {
-		c.attrs = append(c.attrs, attr)
-		return true
-	})
-	return nil
-}
-
-func (c *sampleLogCapture) WithAttrs([]slog.Attr) slog.Handler { return c }
-func (c *sampleLogCapture) WithGroup(string) slog.Handler      { return c }
-
-// reset 清空已收集的属性，便于逐个窗口断言。
-func (c *sampleLogCapture) reset() { c.attrs = nil }
-
-// int64Attr 取一条 int64 属性；缺字段直接判失败。
-func (c *sampleLogCapture) int64Attr(t *testing.T, key string) int64 {
-	t.Helper()
-	for _, attr := range c.attrs {
-		if attr.Key == key {
-			return attr.Value.Int64()
-		}
-	}
-	keys := make([]string, 0, len(c.attrs))
-	for _, attr := range c.attrs {
-		keys = append(keys, attr.Key)
-	}
-	t.Fatalf("采样日志缺少字段 %q，实际字段：%v", key, keys)
-	return 0
-}
-
-// captureSampleLog 把 slog 默认 logger 换成属性收集器；测试结束自动还原。
-func captureSampleLog(t *testing.T) *sampleLogCapture {
-	t.Helper()
-	capture := &sampleLogCapture{}
-	previous := slog.Default()
-	slog.SetDefault(slog.New(capture))
-	t.Cleanup(func() { slog.SetDefault(previous) })
-	return capture
-}
-
-// assertWindowDelta 断言这条日志里的三个 Delta 都等于「本窗口新增」，并顺带守住分位字段口径。
-func assertWindowDelta(t *testing.T, capture *sampleLogCapture, window string, wantWritten, wantDeleted, wantBytes int64) {
-	t.Helper()
-	gotWritten := capture.int64Attr(t, "rowsWrittenDelta")
-	gotDeleted := capture.int64Attr(t, "rowsDeletedDelta")
-	gotBytes := capture.int64Attr(t, "bytesWrittenDelta")
-	if gotWritten != wantWritten || gotDeleted != wantDeleted || gotBytes != wantBytes {
-		t.Fatalf("%s 的三个 Delta 都应是「本窗口新增」，实际 written/deleted/bytes = %d/%d/%d，期望 %d/%d/%d",
-			window, gotWritten, gotDeleted, gotBytes, wantWritten, wantDeleted, wantBytes)
-	}
-	if got := capture.int64Attr(t, "p95ms"); got != 62 {
-		t.Fatalf("%s 的分位口径不应随 Delta 改动：p95ms = %d，期望 62", window, got)
 	}
 }
 

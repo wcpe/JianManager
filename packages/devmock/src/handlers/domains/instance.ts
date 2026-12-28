@@ -370,8 +370,8 @@ const ENV_POOL = ['prod', 'test', 'dev'] as const
 
 function buildGeneratedInstance(id: number): MockInstance {
   const role = id % 11 === 0 ? 'proxy' : id % 7 === 0 ? 'universal' : 'backend'
-  const env = ENV_POOL[id % ENV_POOL.length]
-  const status = STATUS_POOL[id % STATUS_POOL.length]
+  const env = ENV_POOL[id % ENV_POOL.length] ?? ENV_POOL[0]
+  const status = STATUS_POOL[id % STATUS_POOL.length] ?? STATUS_POOL[0]
   const name = role === 'proxy' ? `proxy-${id.toString().padStart(4, '0')}` : `server-${id.toString().padStart(4, '0')}`
   return {
     id,
@@ -788,7 +788,7 @@ function sortInstances(rows: MockInstance[], url: URL): MockInstance[] {
   return sorted
 }
 
-function countBy(rows: MockInstance[], key: 'status' | 'role'): Record<string, number> {
+function countBy(rows: MockInstance[], key: 'status' | 'role' | 'processType'): Record<string, number> {
   return rows.reduce<Record<string, number>>((acc, row) => {
     const value = row[key]
     acc[value] = (acc[value] ?? 0) + 1
@@ -1379,8 +1379,7 @@ export const handlers = [
     const bySignature = new Map<string, { signature: string; rootCause: string; count: number }>()
     // 趋势按 (天 × 根因) 求和后每对**恰好一个点**（后端 trendAggregator 的语义）：
     // 统计行唯一键含指纹，逐行 append 会让同一天同一根因输出多个点、与 byRootCause 自相矛盾。
-    const trendIndex = new Map<string, number>()
-    const points: { day: string; rootCause: string; count: number }[] = []
+    const trendIndex = new Map<string, { day: string; rootCause: string; count: number }>()
     for (const st of rows) {
       total += st.count
       byCause.set(st.rootCause, (byCause.get(st.rootCause) ?? 0) + st.count)
@@ -1389,14 +1388,11 @@ export const handlers = [
       sigEntry.count += st.count
       bySignature.set(sigKey, sigEntry)
       const dayKey = `${st.bucketDay}\u0000${st.rootCause}`
-      const at = trendIndex.get(dayKey)
-      if (at === undefined) {
-        trendIndex.set(dayKey, points.length)
-        points.push({ day: st.bucketDay, rootCause: st.rootCause, count: st.count })
-      } else {
-        points[at].count += st.count
-      }
+      const point = trendIndex.get(dayKey) ?? { day: st.bucketDay, rootCause: st.rootCause, count: 0 }
+      point.count += st.count
+      trendIndex.set(dayKey, point)
     }
+    const points = [...trendIndex.values()]
     // 统计行按 (天, 根因) 升序读入时输出同样有序；这里显式排序，不依赖集合内的插入顺序。
     points.sort((a, b) => a.day.localeCompare(b.day) || a.rootCause.localeCompare(b.rootCause))
     return HttpResponse.json({

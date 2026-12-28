@@ -227,7 +227,7 @@ func (h *AgentTokenHandler) Revoke(c *gin.Context) {
 	if !requireAgentTokenWrite(c) {
 		return
 	}
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	id, err := parseResourceID(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "BAD_REQUEST", "message": "id 无效"})
 		return
@@ -536,7 +536,7 @@ func (h *AgentOpsHandler) GetInstance(c *gin.Context) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "UNAUTHORIZED", "message": "需要 Agent Token"})
 		return
 	}
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	id, err := parseResourceID(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "BAD_REQUEST", "message": "id 无效"})
 		return
@@ -562,7 +562,7 @@ func (h *AgentOpsHandler) GetMetrics(c *gin.Context) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "UNAUTHORIZED", "message": "需要 Agent Token"})
 		return
 	}
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	id, err := parseResourceID(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "BAD_REQUEST", "message": "id 无效"})
 		return
@@ -589,7 +589,7 @@ func (h *AgentOpsHandler) lifecycle(c *gin.Context, action string, fn func(id, e
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "UNAUTHORIZED", "message": "需要 Agent Token"})
 		return
 	}
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	id, err := parseResourceID(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "BAD_REQUEST", "message": "id 无效"})
 		return
@@ -683,7 +683,7 @@ func (h *AgentOpsHandler) BusinessManifest(c *gin.Context) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "UNAUTHORIZED", "message": "需要 Agent Token"})
 		return
 	}
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	id, err := parseResourceID(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "BAD_REQUEST", "message": "id 无效"})
 		return
@@ -722,7 +722,7 @@ func (h *AgentOpsHandler) BusinessCall(c *gin.Context) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "UNAUTHORIZED", "message": "需要 Agent Token"})
 		return
 	}
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	id, err := parseResourceID(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "BAD_REQUEST", "message": "id 无效"})
 		return
@@ -881,7 +881,7 @@ func (h *AgentOpsHandler) maintenance(c *gin.Context, action string, enabled boo
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "UNAUTHORIZED", "message": "需要 Agent Token"})
 		return
 	}
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	id, err := parseResourceID(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "BAD_REQUEST", "message": "id 无效"})
 		return

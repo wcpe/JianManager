@@ -1,8 +1,9 @@
-import { type CSSProperties } from 'react'
+import { type CSSProperties, type ReactNode } from 'react'
 import { useIsFetching, useIsMutating } from '@tanstack/react-query'
-import { useLocation } from 'react-router'
+import { useLocation, useMatch } from 'react-router'
 import { TopLoadingBar } from '@/components/views/common/TopLoadingBar'
 import { useInstanceEvents } from '@/api/events'
+import { useHomeShortcut } from '@/lib/shared/route-prefetch'
 import ConsoleHeader from '@/components/console/ConsoleHeader'
 import { AssistantDock } from '@/components/views/assistant/AssistantDock'
 import { useAssistantChat } from '@/components/views/assistant/useAssistantChat'
@@ -53,53 +54,55 @@ function sidebarWidthVars(): CSSProperties {
 export default function DashboardPage() {
   // 订阅实例状态变更 SSE，收到事件后自动失效缓存
   useInstanceEvents()
-  // 外壳注入：TopLoadingBar 已受控（见 @jianmanager/ui 的 components/views/TopLoadingBar），不自行读路由与请求状态。
-  // routeKey 必须含 location.key——否则同一路径上重复点击不产生变化、进度条不再重播。
-  const location = useLocation()
-  const pendingCount = useIsFetching() + useIsMutating()
   // 助手浮窗开关放在 console store（顶栏入口与浮窗分处两棵树，且浮窗需跨路由常驻）。
   const assistantOpen = useConsoleStore((s) => s.assistantDockOpen)
   const setAssistantOpen = useConsoleStore((s) => s.setAssistantDockOpen)
-  /* 
-    会话状态的**唯一持有者**（§3「外壳级单一 manager」）。
-
-    必须在这里调、且只调一次：`useAssistantChat` 内部全是组件级 useState，
-    每多调一次就多一份独立状态。此前首页与浮窗各自调用，导致
-    「首页正在输出的内容，浮窗里看不到」以及两边可能各发一轮撞 409。
-    首页在路由树、浮窗在 Shell 层，两者非父子，只能经 Context 下发。
-  */
-  const assistantChat = useAssistantChat(true)
-
   return (
     <div
       data-slot="console-shell"
       style={sidebarWidthVars()}
       className="jm-console-shell flex h-screen w-screen flex-col overflow-hidden"
     >
-      {/* 整个外壳共享同一份助手会话状态：首页（路由树内）与浮窗（Shell 层）
-          都从这里取，只有一份。拆成两个 Provider 虽然 value 相同也能工作，
-          但会让人误以为存在两份状态，故统一包在最外层。 */}
-      <AssistantChatProvider value={assistantChat}>
-      <TopLoadingBar
-        routeKey={`${location.key}:${location.pathname}${location.search}`}
-        pendingCount={pendingCount}
-      />
-      <ConsoleHeader />
-      <div data-slot="console-body" className="flex min-h-0 w-full flex-1">
-        <WorkspaceSidebar />
-        <div data-slot="console-content" className="jm-console-content relative flex min-w-0 w-full flex-1 flex-col">
-          <main data-slot="console-main" className="jm-console-main jm-workspace-bg min-h-0 w-full flex-1 pb-16 sm:pb-0">
-            <Workspace />
-          </main>
+      <AssistantSession>
+        <DashboardProgress />
+        <ConsoleHeader />
+        <div data-slot="console-body" className="flex min-h-0 w-full flex-1">
+          <WorkspaceSidebar />
+          <div data-slot="console-content" className="jm-console-content relative flex min-w-0 w-full flex-1 flex-col">
+            <main data-slot="console-main" className="jm-console-main jm-workspace-bg min-h-0 w-full flex-1 pb-16 sm:pb-0">
+              <Workspace />
+            </main>
+          </div>
         </div>
-      </div>
-      <MobileConsoleNav />
-      {/* 全局命令面板：始终挂载以监听 Ctrl+K，打开时覆盖全屏。 */}
-      <CommandPalette />
-      {/* 全局助手浮窗：挂在壳层而非页面里，因此跨路由不卸载、
-          会话与 run 不受路由切换影响（关闭浮窗也不停止 run）。 */}
-      <AssistantDock open={assistantOpen} onOpenChange={setAssistantOpen} />
-      </AssistantChatProvider>
+        <MobileConsoleNav />
+        {/* 全局命令面板：始终挂载以监听 Ctrl+K，打开时覆盖全屏。 */}
+        <CommandPalette />
+        {/* 全局助手浮窗：挂在壳层而非页面里，因此跨路由不卸载、
+            会话与 run 不受路由切换影响（关闭浮窗也不停止 run）。 */}
+        <AssistantDock open={assistantOpen} onOpenChange={setAssistantOpen} />
+      </AssistantSession>
     </div>
   )
+}
+
+/** 请求计数变化只需更新进度条，避免每次响应都重绘完整工作区。 */
+function DashboardProgress() {
+  const location = useLocation()
+  useHomeShortcut(location.pathname)
+  const pendingCount = useIsFetching() + useIsMutating()
+  return (
+    <TopLoadingBar
+      routeKey={`${location.key}:${location.pathname}${location.search}`}
+      pendingCount={pendingCount}
+    />
+  )
+}
+
+/** 浮窗与助手页共享会话。切页和收起浮窗时保留在途输出，其他子树不订阅会话变化。 */
+function AssistantSession({ children }: { children: ReactNode }) {
+  const assistantPage = useMatch('/assistant')
+  const open = useConsoleStore((state) => state.assistantDockOpen)
+  // 未打开助手时不查询模型与会话，不卸载钩子以保持流式响应和草稿。
+  const chat = useAssistantChat(open || assistantPage !== null)
+  return <AssistantChatProvider value={chat}>{children}</AssistantChatProvider>
 }

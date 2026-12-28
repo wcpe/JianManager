@@ -1,6 +1,7 @@
 package config
 
 import (
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,11 +10,16 @@ import (
 
 func loadLogPolicyFixture(t *testing.T, body string) (*Config, error) {
 	t.Helper()
+	return loadLogPolicyWithLogger(t, body, slog.Default())
+}
+
+func loadLogPolicyWithLogger(t *testing.T, body string, logger *slog.Logger) (*Config, error) {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "worker.yml")
 	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
 		t.Fatal(err)
 	}
-	return Load(path)
+	return loadWithLogger(path, logger)
 }
 
 // 必须在 Load 阶段拒绝，而不是受管进程已启动后仅关闭驱动器。

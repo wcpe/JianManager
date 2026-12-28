@@ -24,6 +24,7 @@ import (
 	"github.com/wcpe/JianManager/internal/controlplane/database"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/platform/dataroot"
+	"github.com/wcpe/JianManager/internal/platform/httpclient"
 )
 
 var (
@@ -84,7 +85,8 @@ type AssetService struct {
 	root *dataroot.Root
 	// httpClient IngestFromURL 下载远端资源所用出站 client（经进程级代理）。
 	// 为 nil 时回退 http.DefaultClient（向后兼容）。
-	httpClient *http.Client
+	httpClient     *http.Client
+	artifactPolicy httpclient.ArtifactPolicy
 	// httpProvider 运行时出站 client 持有者：非 nil 时每次取当前 client，
 	// 使设置面板改全局代理后立即生效（无需重启），优先于 httpClient。
 	httpProvider func() *http.Client
@@ -106,6 +108,9 @@ func NewAssetService(db *gorm.DB, root *dataroot.Root) *AssetService {
 func (s *AssetService) SetHTTPClient(c *http.Client) {
 	s.httpClient = c
 }
+
+// SetArtifactPolicy 在启动时设置外部制品取件范围。
+func (s *AssetService) SetArtifactPolicy(p httpclient.ArtifactPolicy) { s.artifactPolicy = p }
 
 // SetHTTPClientProvider 注入运行时出站持有者：每次下载取当前 client，
 // 使全局代理改动即时生效。优先于 SetHTTPClient 注入的固定 client。
@@ -393,11 +398,13 @@ func (s *AssetService) IngestFromURL(ctx context.Context, rawURL string, p Inges
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return nil, fmt.Errorf("构造下载请求失败: %w", err)
+		return nil, fmt.Errorf("构造下载请求失败: %w", httpclient.ArtifactError(err))
 	}
-	resp, err := s.outboundClient().Do(req)
+	client := s.artifactPolicy.Client(s.outboundClient(), "asset")
+	defer client.CloseIdleConnections()
+	resp, err := httpclient.DoArtifactGET(client, req)
 	if err != nil {
-		return nil, fmt.Errorf("下载失败: %w", err)
+		return nil, fmt.Errorf("下载失败: %w", httpclient.ArtifactError(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

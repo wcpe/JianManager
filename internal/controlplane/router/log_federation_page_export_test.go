@@ -130,6 +130,10 @@ func TestSixModuleHTTPExportRangeValidationAndAllCompatibility(t *testing.T) {
 		require.Equal(t, "application/x-ndjson", response.Header().Get("Content-Type"))
 		lines := strings.Split(strings.TrimSpace(response.Body.String()), "\n")
 		require.Len(t, lines, 3, "默认/all 均须忽略当前页游标并导出整窗")
-		require.Contains(t, lines[0], `"event_id":"first"`)
+		for i, want := range []string{"first", "second", "third"} {
+			var event logcoord.Event
+			require.NoError(t, json.Unmarshal([]byte(lines[i]), &event))
+			require.Equal(t, want, event.EventID)
+		}
 	}
 }

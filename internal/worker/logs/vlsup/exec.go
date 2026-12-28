@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 	"sync"
 	"time"
 )
@@ -173,7 +174,10 @@ func (p *realProcess) Stop(grace time.Duration) error {
 		<-p.done
 		return nil
 	}
-	_ = p.cmd.Process.Signal(os.Interrupt)
+	if err := p.cmd.Process.Signal(os.Interrupt); err != nil && runtime.GOOS == "windows" {
+		// Windows 不支持对任意子进程发送 os.Interrupt，未能投递时等待宽限期没有意义。
+		grace = 0
+	}
 	timer := time.NewTimer(grace)
 	defer timer.Stop()
 	select {

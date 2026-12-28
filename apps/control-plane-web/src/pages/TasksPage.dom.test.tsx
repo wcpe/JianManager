@@ -250,10 +250,8 @@ describe('TasksPage（mock 假后端）', () => {
     // 截断说明（复用既有计数键，未新增 i18n）：已渲染 500 / 共 600。
     expect(await screen.findByText('已加载 500 / 共 600')).toBeInTheDocument()
     const pre = document.querySelector('pre') as HTMLPreElement
-    // 只渲染尾部 500 行：最早的 log-line-0 不再进 DOM，最新一行仍在。
-    expect(pre.textContent?.split('\n')).toHaveLength(500)
-    expect(pre.textContent).toContain('log-line-599')
-    expect(pre.textContent).not.toContain('log-line-0\n')
+    // 逐行验证尾部窗口，漏行、重复和顺序错误都会失败。
+    expect(pre.textContent?.split('\n')).toEqual(logs.slice(-500).map(({ line }) => line))
   })
 
   it('深链同步：页面已挂载时再跳 ?task=<另一个 id> 会切换展开行', async () => {

@@ -11,7 +11,7 @@ func TestBusinessActionPolicyConfigDefaults(t *testing.T) {
 		"空列表": "server:\n  port: 8015\nbusiness_action_policy: []\n",
 	} {
 		t.Run(name, func(t *testing.T) {
-			cfg, err := Load(writeTempConfig(t, []byte(src)))
+			cfg, err := parseBusinessConfig(src)
 			if err != nil {
 				t.Fatalf("未配置策略不应阻止启动: %v", err)
 			}
@@ -35,7 +35,7 @@ func TestBusinessActionPolicyConfigLoadsExactYAMLRows(t *testing.T) {
     action: update-duration
     risk: WRITE
 `
-	cfg, err := Load(writeTempConfig(t, []byte(src)))
+	cfg, err := parseBusinessConfig(src)
 	if err != nil {
 		t.Fatalf("加载策略配置失败: %v", err)
 	}
@@ -75,7 +75,7 @@ func TestBusinessActionPolicyConfigRejectsMalformedYAMLRows(t *testing.T) {
 		{"非字符串动作", "business_action_policy:\n" + strings.Replace(validRow, "action: list", "action: 42", 1)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg, err := Load(writeTempConfig(t, []byte(tc.src)))
+			cfg, err := parseBusinessConfig(tc.src)
 			if cfg != nil || err == nil {
 				t.Fatal("错误配置不应得到可用配置")
 			}

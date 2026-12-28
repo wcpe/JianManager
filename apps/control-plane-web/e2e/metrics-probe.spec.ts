@@ -1,3 +1,4 @@
+import { expectFullyInViewport } from './viewport'
 import { test, expect, type Locator, type Request } from '@playwright/test'
 import { login } from './helpers'
 
@@ -76,7 +77,7 @@ test('低高度桌面监控的分区导航在滚动到底后仍完整可见', as
   const serverTab = page.getByTestId('monitor-subtab-server')
   await expect(page.getByTestId('monitor-section-metrics')).toBeVisible()
   await panel.evaluate((el) => el.scrollTo(0, el.scrollHeight))
-  await expect(serverTab).toBeInViewport({ ratio: 1 })
+  await expectFullyInViewport(serverTab)
   await serverTab.click()
-  await expect(page.getByTestId('instance-process-facts')).toBeInViewport({ ratio: 1 })
+  await expectFullyInViewport(page.getByTestId('instance-process-facts'))
 })

@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -197,13 +198,25 @@ func TestMigratePIDTreeToCgroupMovesDescendants(t *testing.T) {
 
 	// 造一棵真进程树：父（替身 wrapper）→ 子（替身 java）。子进程继承父进程 cgroup 的时机在 fork，
 	// 此处只验证「枚举 + 写 cgroup.procs」这一步，故用假挂载点承接写入。
-	child := exec.Command("sh", "-c", "sleep 30 & wait")
+	// 让子进程阻塞在专用管道。父进程报告其 PID 后再枚举，测试结束关闭管道并回收整棵树。
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	// t.Context 会在 Cleanup 前取消，故在本函数返回前主动收尾。
+	defer cancel()
+	child := exec.CommandContext(ctx, "sh", "-c", `exec 3<&0; (read -r done <&3 || :) & echo "$!"; wait`)
+	release, err := child.StdinPipe()
+	require.NoError(t, err)
+	ready, err := child.StdoutPipe()
+	require.NoError(t, err)
 	require.NoError(t, child.Start())
-	t.Cleanup(func() { _ = child.Process.Kill(); _, _ = child.Process.Wait() })
-	time.Sleep(300 * time.Millisecond) // 等子进程 fork 出来
-
+	defer func() {
+		assert.NoError(t, release.Close())
+		assert.NoError(t, child.Wait())
+	}()
+	var pid int
+	_, err = fmt.Fscan(ready, &pid)
+	require.NoError(t, err)
 	descendants := descendantsOf(child.Process.Pid)
-	require.NotEmpty(t, descendants, "替身 wrapper 应有后代（模拟 java）")
+	require.Equal(t, []int{pid}, descendants, "必须找到替身 wrapper 报告的直接后代")
 
 	moved, err := MigratePIDTreeToCgroup(child.Process.Pid, "inst-adopt")
 	require.NoError(t, err)

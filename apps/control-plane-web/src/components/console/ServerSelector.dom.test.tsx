@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach } from 'vitest'
-import { fireEvent, screen, within, waitFor } from '@testing-library/react'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { act, fireEvent, screen, within, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse, delay } from 'msw'
 import { renderWithProviders } from '@/test/render'
@@ -113,18 +113,26 @@ describe('ServerSelector DOM', () => {
     }
     server.events.on('request:start', listener)
     try {
-      renderWithProviders(<ServerSelector />)
+      const { queryClient } = renderWithProviders(<ServerSelector />)
       await user.click(screen.getByRole('button', { name: '选择服务器' }))
       const rows = await screen.findAllByTestId('server-selector-row')
 
-      // 快速掠过：进入后立即离开，防抖期内取消，不发预取请求。
-      fireEvent.mouseEnter(rows[0])
-      fireEvent.mouseLeave(rows[0])
-      await new Promise((resolve) => setTimeout(resolve, 250))
-      expect(detailHits).toHaveLength(0)
-
-      // 稳定悬停：超过 150ms 触发一次实例详情预取。
-      fireEvent.mouseEnter(rows[0])
+      const prefetch = vi.spyOn(queryClient, 'prefetchQuery')
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        fireEvent.mouseEnter(rows[0])
+        fireEvent.mouseLeave(rows[0])
+        act(() => { vi.advanceTimersByTime(150) })
+        expect(prefetch).not.toHaveBeenCalled()
+        fireEvent.mouseEnter(rows[0])
+        act(() => { vi.advanceTimersByTime(149) })
+        expect(prefetch).not.toHaveBeenCalled()
+        act(() => { vi.advanceTimersByTime(1) })
+        expect(prefetch).toHaveBeenCalledTimes(1)
+      } finally {
+        vi.useRealTimers()
+        prefetch.mockRestore()
+      }
       await waitFor(() => expect(detailHits.length).toBe(1))
     } finally {
       server.events.removeListener('request:start', listener)

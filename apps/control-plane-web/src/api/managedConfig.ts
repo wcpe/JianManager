@@ -398,9 +398,19 @@ export function useManagedLayer(scope: ManagedScope, scopeRefId: number) {
   })
 }
 
-/** 会话分页列表（GET /managed-pushes — 后端列表端点见路由器注册）。 */
-export function useManagedPushes(params: { status?: string; q?: string; page?: number; pageSize?: number } = {}) {
-  return useQuery({
+const PUSH_REFRESH_MS = 3000
+
+/** 只有可见页中仍有运行中的会话才轮询。暂停、等待人工放行与终态都等动作触发刷新。 */
+export function useManagedPushes(
+  params: { status?: string; q?: string; page?: number; pageSize?: number } = {},
+  visible = true,
+) {
+  return useQuery<ManagedPage<ManagedPushSession>>({
+    enabled: visible,
+    refetchInterval: (query) =>
+      visible && query.state.status === 'success' && query.state.data?.items.some((row) => row.status === 'running')
+        ? PUSH_REFRESH_MS : false,
+    refetchIntervalInBackground: false,
     queryKey: ['managed-pushes', params],
     queryFn: async () => {
       const { data } = await api.get<ManagedPage<ManagedPushSession>>('/managed-pushes', { params })
@@ -439,7 +449,7 @@ export function useManagedPushTargets(
     enabled: !!sessionId,
     placeholderData: keepPreviousData,
     // 推进中的会话目标状态持续变化：不轮询的话「等待回执 → 已应用」永远停在旧值。
-    refetchInterval: live ? 3000 : false,
+    refetchInterval: live ? PUSH_REFRESH_MS : false,
     refetchIntervalInBackground: false,
   })
 }
@@ -527,7 +537,7 @@ export function useManagedImpact() {
   })
 }
 
-/** 建下发会话（POST /managed-pushes）。不自动开始——后端返回后由调用方决定是否 start。 */
+/** 建下发会话（POST /managed-pushes）。服务端自动推进首批。 */
 export function useCreateManagedPush() {
   const qc = useQueryClient()
   return useMutation({

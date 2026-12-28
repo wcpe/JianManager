@@ -3,17 +3,16 @@ package grpc_test
 import (
 	"errors"
 	"io"
-	"path/filepath"
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
 	cpgrpc "github.com/wcpe/JianManager/internal/controlplane/grpc"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
+	"github.com/wcpe/JianManager/internal/testutil/memdb"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
 
@@ -25,6 +24,17 @@ func (o *ownershipOrphanObserver) ObserveHeartbeat(_ string, states []*workerpb.
 	}
 }
 
+// 每个场景独立迁移真实表，查询故障回调不会影响其他心跳。
+func heartbeatOwnershipDB(t *testing.T) *gorm.DB {
+	t.Helper()
+	db := memdb.Open(t)
+	require.NoError(t, db.AutoMigrate(
+		&model.Node{}, &model.Instance{}, &model.MetricSeries{}, &model.MetricSampleRaw{},
+		&model.MetricRollup5m{}, &model.MetricRollup1h{}, &model.ProcessMetricSnapshot{},
+	))
+	return db
+}
+
 // Exercise the authenticated handler and real storage/aggregation together. A fake
 // MetricIngester would miss unknown UUIDs contributing players to the platform.
 func TestHeartbeat_FormalMetricsRequireRegisteredOwner(t *testing.T) {
@@ -34,15 +44,7 @@ func TestHeartbeat_FormalMetricsRequireRegisteredOwner(t *testing.T) {
 			name = "with_orphan_instance_state"
 		}
 		t.Run(name, func(t *testing.T) {
-			db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "ownership.db")), &gorm.Config{})
-			require.NoError(t, err)
-			sqlDB, err := db.DB()
-			require.NoError(t, err)
-			t.Cleanup(func() { _ = sqlDB.Close() })
-			require.NoError(t, db.AutoMigrate(
-				&model.Node{}, &model.Instance{}, &model.MetricSeries{}, &model.MetricSampleRaw{},
-				&model.MetricRollup5m{}, &model.MetricRollup1h{}, &model.ProcessMetricSnapshot{},
-			))
+			db := heartbeatOwnershipDB(t)
 			now := time.Now().UTC()
 			nodeA := model.Node{UUID: "owner-a", Name: "A", Secret: "a-secret", Status: model.NodeStatusOnline, LastHeartbeat: &now}
 			nodeB := model.Node{UUID: "owner-b", Name: "B", Secret: "b-secret", Status: model.NodeStatusOnline, LastHeartbeat: &now}
@@ -130,15 +132,7 @@ func TestHeartbeat_FormalMetricsRequireRegisteredOwner(t *testing.T) {
 // An ownership lookup error must not turn the report into an authoritative empty
 // instance list. The real handler must keep running state and only ingest node data.
 func TestHeartbeat_OwnershipLookupErrorSkipsInstanceSideEffects(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "lookup-error.db")), &gorm.Config{})
-	require.NoError(t, err)
-	sqlDB, err := db.DB()
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = sqlDB.Close() })
-	require.NoError(t, db.AutoMigrate(
-		&model.Node{}, &model.Instance{}, &model.MetricSeries{}, &model.MetricSampleRaw{},
-		&model.MetricRollup5m{}, &model.MetricRollup1h{}, &model.ProcessMetricSnapshot{},
-	))
+	db := heartbeatOwnershipDB(t)
 	now := time.Now().UTC()
 	node := model.Node{UUID: "lookup-owner", Name: "owner", Secret: "node-secret", LastHeartbeat: &now}
 	require.NoError(t, db.Create(&node).Error)

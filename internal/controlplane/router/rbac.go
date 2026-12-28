@@ -3,6 +3,7 @@ package router
 import (
 	"errors"
 	"net/http"
+	"slices"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -70,7 +71,6 @@ func (h *RBACHandler) ListRoles(c *gin.Context) {
 func (h *RBACHandler) GetRole(c *gin.Context) {
 	id, err := parseUintParam(c, "id")
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "请求参数错误"})
 		return
 	}
 	role, err := h.perm.GetRole(id)
@@ -146,7 +146,6 @@ type updateRoleRequest struct {
 func (h *RBACHandler) UpdateRole(c *gin.Context) {
 	id, err := parseUintParam(c, "id")
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "请求参数错误"})
 		return
 	}
 	var req updateRoleRequest
@@ -174,7 +173,6 @@ func (h *RBACHandler) UpdateRole(c *gin.Context) {
 func (h *RBACHandler) DeleteRole(c *gin.Context) {
 	id, err := parseUintParam(c, "id")
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "请求参数错误"})
 		return
 	}
 	if err := h.perm.DeleteRole(id); err != nil {
@@ -195,7 +193,6 @@ func (h *RBACHandler) DeleteRole(c *gin.Context) {
 func (h *RBACHandler) SetRolePermissions(c *gin.Context) {
 	id, err := parseUintParam(c, "id")
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "请求参数错误"})
 		return
 	}
 	var req struct {
@@ -229,29 +226,37 @@ func (h *RBACHandler) SetRolePermissions(c *gin.Context) {
 func (h *RBACHandler) GetUserPermissions(c *gin.Context) {
 	uid, err := parseUintParam(c, "id")
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "请求参数错误"})
 		return
 	}
 	legacy := model.UserRole(0)
 	// 用户可能不存在于 users 表的场景由调用方保证；此处查用户拿 role
 	if h.users != nil {
-		if u, err := h.users.GetByID(uid); err == nil && u != nil {
-			legacy = u.Role
-		} else {
+		u, err := h.users.GetByID(uid)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "NOT_FOUND", "message": "用户不存在"})
 			return
 		}
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "INTERNAL_ERROR", "message": "服务器内部错误"})
+			return
+		}
+		legacy = u.Role
 	}
 	nodes, roleKey, err := h.perm.EffectiveForUser(uid, legacy)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "INTERNAL_ERROR", "message": "服务器内部错误"})
 		return
 	}
-	ovs, _ := h.perm.UserOverrides(uid)
+	ovs, err := h.perm.UserOverrides(uid)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "INTERNAL_ERROR", "message": "服务器内部错误"})
+		return
+	}
 	list := make([]string, 0, len(nodes))
 	for n := range nodes {
 		list = append(list, n)
 	}
+	slices.Sort(list)
 	view := service.UserPermissionView{
 		UserID:          uid,
 		RoleKey:         roleKey,
@@ -260,13 +265,15 @@ func (h *RBACHandler) GetUserPermissions(c *gin.Context) {
 		IsPlatformAdmin: legacy == model.RolePlatformAdmin || roleKey == model.RoleKeyPlatformAdmin,
 	}
 	// 角色 ID
-	if roles, err := h.perm.ListRoles(); err == nil {
-		for i := range roles {
-			if roles[i].Key == roleKey {
-				id := roles[i].ID
-				view.RoleID = &id
-				break
-			}
+	roles, err := h.perm.ListRoles()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "INTERNAL_ERROR", "message": "服务器内部错误"})
+		return
+	}
+	for i := range roles {
+		if roles[i].Key == roleKey {
+			view.RoleID = &roles[i].ID
+			break
 		}
 	}
 	c.JSON(http.StatusOK, view)
@@ -275,7 +282,6 @@ func (h *RBACHandler) GetUserPermissions(c *gin.Context) {
 func (h *RBACHandler) SetUserRole(c *gin.Context) {
 	uid, err := parseUintParam(c, "id")
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "请求参数错误"})
 		return
 	}
 	var req struct {
@@ -309,7 +315,6 @@ func (h *RBACHandler) SetUserRole(c *gin.Context) {
 func (h *RBACHandler) SetUserOverrides(c *gin.Context) {
 	uid, err := parseUintParam(c, "id")
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "请求参数错误"})
 		return
 	}
 	var req struct {

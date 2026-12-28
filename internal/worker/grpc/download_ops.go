@@ -17,7 +17,7 @@ const downloadChunkSize = 64 * 1024
 func (s *Server) DownloadFile(req *workerpb.DownloadFileRequest, stream workerpb.WorkerService_DownloadFileServer) error {
 	inst, exists := s.manager.GetInstance(req.InstanceUuid)
 	if !exists {
-		return fmt.Errorf("实例 %s 不存在", req.InstanceUuid)
+		return instanceNotFound(req.InstanceUuid)
 	}
 	return streamFileDownload(inst.WorkDir, req.Path, func(content []byte, totalSize int64) error {
 		return stream.Send(&workerpb.DownloadFileChunk{Content: content, TotalSize: totalSize})

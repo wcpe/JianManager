@@ -4,11 +4,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/testutil/memdb"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
 
@@ -25,11 +25,7 @@ import (
 
 func newHostSnapshotDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	dsn := "file:hostsnap_" + t.Name() + "?mode=memory&cache=shared"
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
-	if err != nil {
-		t.Fatalf("打开内存库失败: %v", err)
-	}
+	db := memdb.Open(t, &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 	if err := db.AutoMigrate(
 		&model.Node{}, &model.HostMountSnapshot{}, &model.HostProcessSnapshot{},
 	); err != nil {

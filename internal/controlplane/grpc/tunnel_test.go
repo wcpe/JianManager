@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	"github.com/jhump/grpctunnel"
 	"github.com/jhump/grpctunnel/tunnelpb"
 	"github.com/stretchr/testify/require"
@@ -21,6 +20,7 @@ import (
 
 	cpgrpc "github.com/wcpe/JianManager/internal/controlplane/grpc"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/testutil/memdb"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
 
@@ -36,9 +36,7 @@ func (f *fakeTunnelWorker) GetVersion(ctx context.Context, req *workerpb.GetVers
 // startTunnelCP 起一个带隧道注册表的进程内 CP gRPC server（bufconn）。
 func startTunnelCP(t *testing.T) (*cpgrpc.TunnelRegistry, *gorm.DB, *bufconn.Listener) {
 	t.Helper()
-	dsn := "file:" + t.Name() + "?mode=memory&cache=shared"
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
-	require.NoError(t, err)
+	db := memdb.Open(t)
 	require.NoError(t, db.AutoMigrate(&model.Node{}))
 
 	reg := cpgrpc.NewTunnelRegistry(db)

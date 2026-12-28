@@ -121,7 +121,7 @@ func init() {
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"id":      map[string]any{"type": "number", "description": "源实例 ID"},
+						"id":      resourceIDProp("源实例 ID"),
 						"name":    map[string]any{"type": "string"},
 						"mode":    map[string]any{"type": "string", "description": "quick 或 advanced（默认 advanced）"},
 						"dryRun":  map[string]any{"type": "boolean"},
@@ -150,7 +150,7 @@ func init() {
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"id":           map[string]any{"type": "number"},
+						"id":           resourceIDProp("实例 ID"),
 						"name":         map[string]any{"type": "string"},
 						"serverPort":   map[string]any{"type": "integer", "minimum": 1, "maximum": 65535, "description": "已停稳 MC 实例的服务端口登记，配置文件须单独同步"},
 						"queryPort":    map[string]any{"type": "integer", "minimum": 0, "maximum": 65535, "description": "已停稳 MC 实例的 Query 端口登记，0 取消登记"},

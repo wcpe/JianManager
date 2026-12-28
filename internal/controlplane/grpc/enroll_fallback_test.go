@@ -4,7 +4,6 @@ import (
 	"context"
 	"testing"
 
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -13,14 +12,13 @@ import (
 
 	cpgrpc "github.com/wcpe/JianManager/internal/controlplane/grpc"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/testutil/memdb"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
 
 func newEnrollFallbackHandler(t *testing.T, devMode bool) (*cpgrpc.ControlPlaneHandler, *gorm.DB) {
 	t.Helper()
-	dsn := "file:" + t.Name() + "?mode=memory&cache=shared"
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{Logger: logger.Discard})
-	require.NoError(t, err)
+	db := memdb.Open(t, &gorm.Config{Logger: logger.Discard})
 	require.NoError(t, db.AutoMigrate(&model.Node{}, &model.NodeEnrollToken{}))
 	h := cpgrpc.NewControlPlaneHandler(db, cpgrpc.NewClientPool())
 	h.SetDevMode(devMode)

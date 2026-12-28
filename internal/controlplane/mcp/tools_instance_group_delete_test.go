@@ -2,10 +2,8 @@ package mcp
 
 import (
 	"context"
-	"fmt"
 	"testing"
 
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -13,6 +11,7 @@ import (
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
+	"github.com/wcpe/JianManager/internal/testutil/memdb"
 )
 
 // 回归：instance_group_delete 的确认目标既非实例也非节点——descriptor 复用 instance 资源类型
@@ -26,9 +25,7 @@ import (
 
 func groupDeleteTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	dsn := fmt.Sprintf("file:group-delete%s?mode=memory&cache=shared", t.Name())
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
-	require.NoError(t, err)
+	db := memdb.Open(t, &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 	require.NoError(t, db.AutoMigrate(
 		&model.Node{}, &model.Instance{}, &model.InstanceGroupNode{}, &model.InstanceGroupMember{},
 		&model.ConfigLayerVersion{},

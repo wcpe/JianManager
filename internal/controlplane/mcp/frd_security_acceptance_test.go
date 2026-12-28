@@ -534,58 +534,49 @@ func frdActionCases() []frdActionCase {
 func TestFRDSecurity_ProductionApprovalMatrix(t *testing.T) {
 	for _, tc := range frdActionCases() {
 		t.Run(tc.name, func(t *testing.T) {
-			// 待审与驳回：出票与驳回阶段均不得产生副作用。
+			// 每个操作独享真实 Worker 和目录。先验证所有无副作用的分支，再放行唯一一次执行。
 			r := newFRDSecurityRig(t, false)
 			if tc.setup != nil {
 				tc.setup(t, r)
 			}
-			args := tc.args(t, r)
-			ticketID, afterSetup := r.submit(tc.name, args)
-			r.reject(ticketID)
-			require.Equal(t, afterSetup, r.state(), "驳回后必须零副作用")
-
-			// 撤回：待审撤回后零副作用。
-			r = newFRDSecurityRig(t, false)
-			if tc.setup != nil {
-				tc.setup(t, r)
+			baseline := r.state()
+			issued := make(map[uint]bool)
+			next := func(phase string) uint {
+				t.Helper()
+				args := tc.args(t, r)
+				if _, ok := args["idempotencyKey"]; ok {
+					args["idempotencyKey"] = "production-" + phase
+				}
+				ticketID, before := r.submit(tc.name, args)
+				require.Equal(t, baseline, before, "上个阶段不得改变操作目标")
+				require.False(t, issued[ticketID], "每个审批路径都应使用一张新票")
+				issued[ticketID] = true
+				return ticketID
 			}
-			args = tc.args(t, r)
-			ticketID, afterSetup = r.submit(tc.name, args)
+
+			r.reject(next("reject"))
+			require.Equal(t, baseline, r.state(), "驳回后必须零副作用")
+
+			ticketID := next("withdraw")
 			_, err := r.deps.Approval.Withdraw(ticketID, 1)
 			require.NoError(t, err)
 			require.Error(t, r.exec.Execute(context.Background(), ticketID))
-			require.Equal(t, afterSetup, r.state(), "撤回后必须零副作用")
+			require.Equal(t, baseline, r.state(), "撤回后必须零副作用")
 
-			// 过期：超时后不得执行，且零副作用。
-			r = newFRDSecurityRig(t, false)
-			if tc.setup != nil {
-				tc.setup(t, r)
-			}
-			args = tc.args(t, r)
-			ticketID, afterSetup = r.submit(tc.name, args)
+			ticketID = next("expire")
 			require.NoError(t, r.db.Model(&model.ApprovalTicket{}).Where("id = ?", ticketID).Update("expires_at", time.Now().Add(-time.Hour)).Error)
-			_, _ = r.deps.Approval.ExpireStale()
+			_, err = r.deps.Approval.ExpireStale()
+			require.NoError(t, err)
 			require.Error(t, r.exec.Execute(context.Background(), ticketID))
-			require.Equal(t, afterSetup, r.state(), "过期后必须零副作用")
+			require.Equal(t, baseline, r.state(), "过期后必须零副作用")
 
-			// 审批服务缺失：生产模式失败关闭。
-			r = newFRDSecurityRig(t, false)
+			approval := r.deps.Approval
 			r.deps.Approval = nil
-			if tc.setup != nil {
-				tc.setup(t, r)
-			}
-			beforeMissing := r.state()
 			r.callErr(tc.name, tc.args(t, r), "审批服务未装配")
-			require.Equal(t, beforeMissing, r.state(), "审批服务缺失时零副作用")
+			r.deps.Approval = approval
+			require.Equal(t, baseline, r.state(), "审批服务缺失时零副作用")
 
-			// 批准成功：真实回放后产生预期副作用。
-			r = newFRDSecurityRig(t, false)
-			if tc.setup != nil {
-				tc.setup(t, r)
-			}
-			args = tc.args(t, r)
-			ticketID, _ = r.submit(tc.name, args)
-			r.approveAndExecute(ticketID)
+			r.approveAndExecute(next("approve"))
 			tc.verify(t, r)
 		})
 	}

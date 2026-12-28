@@ -1,4 +1,6 @@
 import { defineConfig, globalIgnores } from 'eslint/config'
+import zh from './src/i18n/zh.json' with { type: 'json' }
+import en from './src/i18n/en.json' with { type: 'json' }
 import { reactBase, makeNoRefInCodeConfig } from '@jianmanager/eslint-config'
 
 /**
@@ -66,11 +68,33 @@ const NO_RAW_TABLE = {
  * 不做 lint 强制。新增按钮时优先用 `Button`，只有确属上述三类才写原生。
  */
 
+// 复用 ESLint 的语法树校验全局翻译调用。动态键和独立命名空间由组件测试验证。
+const translationKeys = {
+  create(context) {
+    return {
+      CallExpression(node) {
+        const fn = node.callee
+        const translate = fn.type === 'Identifier' ? fn.name === 't'
+          : fn.type === 'MemberExpression' && fn.property.name === 't' && fn.object.name === 'i18n'
+        if (!translate) return
+        const key = node.arguments[0]?.value
+        if (typeof key !== 'string' || key.split('.').length < 2) return
+        for (const [locale, bundle] of [['zh', zh], ['en', en]]) {
+          const value = key.split('.').reduce((obj, name) => obj?.[name], bundle)
+          if (value == null) {
+            context.report({ node, message: '缺少 {{locale}} 翻译 {{key}}', data: { locale, key } })
+          }
+        }
+      },
+    }
+  },
+}
+
 export default defineConfig([
   // .tmp/ 是过程性暂存目录（探针脚本、中间产物），本就被 .gitignore 忽略；
   // 它不该让 lint 变红——否则每个临时脚本都会污染仓库级 lint 结果。
   // coverage/ 是覆盖率报告产物。
-  globalIgnores(['dist', 'coverage', '.tmp', 'public/mockServiceWorker.js']),
+  globalIgnores(['dist', 'coverage', '.tmp', 'test-results', 'playwright-report', 'public/mockServiceWorker.js']),
   //  共享 React+TS 基线（抽 @jianmanager/eslint-config）作顶层条目
   //（含内部 extends，不能再被 extends 嵌套）；下方同 files 作用域条目为 app 语义叠加。
   reactBase,
@@ -96,8 +120,19 @@ export default defineConfig([
     // 只对应用源码生效：e2e（Playwright 的选择器字符串里可能出现 '<select'）与测试夹具不在此列。
     files: ['src/**/*.{ts,tsx}'],
     ignores: ['src/**/*.test.{ts,tsx}', 'src/**/*.dom.test.{ts,tsx}'],
+    plugins: { app: { rules: { 'translation-keys': translationKeys } } },
     rules: {
-      'no-restricted-syntax': ['error', NO_RAW_SELECT, NO_RAW_TEXTAREA, NO_RAW_TABLE],
+      'app/translation-keys': 'error',
+      'no-restricted-syntax': ['error', NO_RAW_SELECT, NO_RAW_TEXTAREA, NO_RAW_TABLE, {
+        selector: "JSXOpeningElement[name.name='DangerConfirm'] > JSXAttribute[name.name='allowed']",
+        message: '危险操作确认组件根据当前角色判断，不接受外部的 allowed 属性。',
+      }],
+    },
+  },
+  {
+    files: ['src/lib/*.{ts,tsx}', 'src/components/*.{ts,tsx}', 'src/components/views/*.{ts,tsx}'],
+    rules: {
+      'no-restricted-syntax': ['error', { selector: 'Program', message: '应用模块请放入对应的业务子目录。' }],
     },
   },
   //  编号闸：代码里不得出现 FR / ADR / PR 编号（.claude/rules/no-ref-in-code.md）。

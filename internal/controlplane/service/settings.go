@@ -1361,6 +1361,9 @@ func validateSettingValue(key, val string) error {
 		if val == "" {
 			return fmt.Errorf("%w: 镜像源不能为空", ErrSettingValueInvalid)
 		}
+		if err := httpclient.ValidateArtifactURL(val); err != nil || strings.Contains(val, "?") {
+			return fmt.Errorf("%w: 镜像源须为不含查询参数的公网 https 基址", ErrSettingValueInvalid)
+		}
 	case SettingKeyProxyURL:
 		// 复用 httpclient 的 URL/scheme 校验：空=清除代理覆盖（合法，回退 yaml/env）；
 		// 非空但非法（不支持 scheme / 不可解析）则拒绝，不静默直连。

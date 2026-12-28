@@ -33,6 +33,9 @@ func TestGormLogger_FollowsDebugToggle(t *testing.T) {
 	})
 	require.NoError(t, err)
 
+	pool, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = pool.Close() })
 	type widget struct{ ID uint }
 	require.NoError(t, db.AutoMigrate(&widget{}))
 
@@ -40,11 +43,11 @@ func TestGormLogger_FollowsDebugToggle(t *testing.T) {
 	config.SetLogLevel("info")
 	buf.Reset()
 	require.NoError(t, db.Find(&[]widget{}).Error)
-	require.NotContains(t, buf.String(), "SELECT", "非调试模式不应打印 SQL")
+	require.Zero(t, buf.Len(), "非调试模式不应打印 SQL")
 
 	// 调试：同样查询应打印 SQL（运行时切换即时生效）。
 	config.SetLogLevel("debug")
 	buf.Reset()
 	require.NoError(t, db.Find(&[]widget{}).Error)
-	require.Contains(t, buf.String(), "SELECT", "调试模式应打印 SQL")
+	require.Positive(t, buf.Len(), "调试模式应打印 SQL")
 }

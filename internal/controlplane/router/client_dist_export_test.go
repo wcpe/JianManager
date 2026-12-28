@@ -13,6 +13,7 @@ import (
 	"github.com/wcpe/JianManager/internal/controlplane/config"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
+	"github.com/wcpe/JianManager/internal/testutil/auditcheck"
 )
 
 func setupClientDistExportRouter(t *testing.T, db *gorm.DB, maxRows int) *gin.Engine {
@@ -125,7 +126,7 @@ func TestClientDistExport_MasksSensitiveFieldsAndAudits(t *testing.T) {
 
 	var audit model.AuditLog
 	require.NoError(t, db.Where("action = ?", "client_dist.export.csv").First(&audit).Error)
-	require.Contains(t, audit.Detail, `"kind":"security-logs"`)
+	require.Equal(t, "security-logs", auditcheck.Detail(t, audit.Detail)["kind"])
 }
 
 func TestClientDistExport_TruncatesAtConfiguredLimit(t *testing.T) {

@@ -4,18 +4,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/testutil/memdb"
 )
 
 // TestMigrateOAuthGrantRevocationFamilies 覆盖授权族列上线前的升级路径：
 // 旧 user+client 级撤销必须精确落到当时已存在的授权链，不能变成永久拉黑重新授权。
 func TestMigrateOAuthGrantRevocationFamilies(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	require.NoError(t, err)
+	db := memdb.Open(t)
 	require.NoError(t, db.Exec(`CREATE TABLE oauth_authorization_codes (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		code varchar(128) NOT NULL,

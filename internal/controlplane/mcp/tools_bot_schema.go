@@ -30,7 +30,7 @@ func objectProp(desc string) map[string]any {
 
 // runIDSchema 构造以运行 ID 为必填、并可附加额外属性的 schema。
 func runIDSchema(extra map[string]any) map[string]any {
-	properties := map[string]any{"id": numberProp("压测运行（会话）ID")}
+	properties := map[string]any{"id": resourceIDProp("压测运行（会话）ID")}
 	for key, value := range extra {
 		properties[key] = value
 	}

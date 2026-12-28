@@ -151,6 +151,9 @@ func socks5DialContext(proxyURL *url.URL, noProxy string) (func(context.Context,
 		if err != nil {
 			host, port = addr, ""
 		}
+		if original, ok := ctx.Value(originalArtifactHost{}).(string); ok {
+			host = original
+		}
 		if match(host, port) {
 			return direct.DialContext(ctx, network, addr) // 命中 no_proxy → 直连。
 		}

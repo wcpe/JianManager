@@ -4,78 +4,61 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 )
 
-// 只记录延迟，不以耗时或调度次数判断锁的范围。锁的约束由下面的暂停写盘测试验证。
-func TestRegistry_FlushLatencyObservation(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "registry.jsonl")
+// 延迟采样只在基准测试执行。锁的范围和快照一致性由下面的暂停写盘测试验证。
+func BenchmarkRegistryFlushUnderReads(b *testing.B) {
+	path := filepath.Join(b.TempDir(), "registry.jsonl")
 	r, err := OpenRegistry(path)
-	require.NoError(t, err)
-
-	// 指纹优先于 inode。指纹相同的 4000 次 Put 实际只会更新同一条记录。
+	require.NoError(b, err)
 	const n = 4000
 	for i := range n {
 		r.Put(FileState{Identity: FileIdentity{Fingerprint: strconv.Itoa(i)}, Offset: int64(i)})
 	}
-	require.Len(t, r.Snapshot(), n)
-
-	var maxWaitNs atomic.Int64
-	var samples atomic.Int64
+	require.Len(b, r.Snapshot(), n)
+	var maxWaitNs int64
+	var samples int64
 	ready := make(chan struct{})
 	stop := make(chan struct{})
-	var wg sync.WaitGroup
-
-	wg.Add(1)
+	done := make(chan struct{})
+	id := FileIdentity{Fingerprint: "0"}
 	go func() {
-		defer wg.Done()
-		id := FileIdentity{Fingerprint: "0"}
+		defer close(done)
 		for {
 			select {
 			case <-stop:
 				return
 			default:
 			}
-			t0 := time.Now()
+			start := time.Now()
 			r.Get(id)
-			wait := time.Since(t0).Nanoseconds()
-			for {
-				cur := maxWaitNs.Load()
-				if wait <= cur || maxWaitNs.CompareAndSwap(cur, wait) {
-					break
-				}
-			}
-			if samples.Add(1) == 1 {
+			wait := time.Since(start).Nanoseconds()
+			maxWaitNs = max(maxWaitNs, wait)
+			samples++
+			if samples == 1 {
 				close(ready)
 			}
 		}
 	}()
-
 	<-ready
-
-	flushStart := time.Now()
-	err = r.Flush()
-	flushCost := time.Since(flushStart)
-	close(stop)
-	wg.Wait()
-	require.NoError(t, err)
-
-	maxWait := time.Duration(maxWaitNs.Load())
-	var ratio float64
-	if flushCost > 0 {
-		ratio = 100 * float64(maxWait) / float64(flushCost)
+	defer func() {
+		close(stop)
+		<-done
+		b.ReportMetric(float64(maxWaitNs), "max-read-ns")
+		b.ReportMetric(float64(samples), "reads")
+	}()
+	var offset int64
+	for b.Loop() {
+		offset++
+		r.Put(FileState{Identity: id, Offset: offset})
+		if err := r.Flush(); err != nil {
+			b.Fatal(err)
+		}
 	}
-	t.Logf("观测：Flush %v（%d 条）｜单次锁等待最长 %v｜占比 %.0f%%｜采样 %d 次",
-		flushCost, n, maxWait, ratio, samples.Load())
-
-	// 弱断言：探针确实跑起来了（否则上面的读数无意义）。
-	require.Greater(t, samples.Load(), int64(0), "观测探针未能采样")
 }
 
 // 在完成快照和开始写盘之间暂停 Flush，直到读写检查结束。
@@ -185,4 +168,23 @@ func TestRegistry_PutsDuringFlushSurviveInMemory(t *testing.T) {
 	disk, err = OpenRegistry(path)
 	require.NoError(t, err)
 	require.Equal(t, []FileState{after}, disk.Snapshot())
+}
+
+func TestRegistry_RetriesFlushAfterFailure(t *testing.T) {
+	dir := t.TempDir()
+	parent := filepath.Join(dir, "pending")
+	path := filepath.Join(parent, "registry.jsonl")
+	r, err := OpenRegistry(path)
+	require.NoError(t, err)
+	want := FileState{Identity: FileIdentity{Dev: 1, Inode: 42, Fingerprint: "fp"}, Offset: 12, Size: 12}
+	r.Put(want)
+	require.NoError(t, os.WriteFile(parent, nil, 0o600))
+	require.Error(t, r.Flush())
+	require.NoError(t, os.Remove(parent))
+	require.NoError(t, r.Flush())
+	recovered, err := OpenRegistry(path)
+	require.NoError(t, err)
+	got, ok := recovered.Get(want.Identity)
+	require.True(t, ok)
+	require.Equal(t, want, got)
 }

@@ -29,8 +29,6 @@ test.describe('AI 助手页键盘可达性', () => {
   test('Tab 能到达输入器与返回首页入口', async ({ page }) => {
     // 60 次 Tab，每次一次 evaluate；默认 30s 不够
     test.setTimeout(120_000)
-    await page.goto('/login', { waitUntil: 'commit' })
-    await page.waitForTimeout(1500)
     await login(page)
     // AI 助手已是独立路由 /assistant：直接进入即可，不再有模式记忆需要清理。
     await page.goto('/assistant', { waitUntil: 'commit' })
@@ -111,8 +109,6 @@ test.describe('移动端 390px', () => {
   test('390px 下浮窗为全屏 sheet，可输入且不横向溢出', async ({ page }) => {
     test.setTimeout(120_000)
     await page.setViewportSize({ width: 390, height: 844 })
-    await page.goto('/login', { waitUntil: 'commit' })
-    await page.waitForTimeout(1500)
     await login(page)
 
     // 打开浮窗
@@ -213,8 +209,6 @@ test.describe('明暗主题走查', () => {
    */
   test('AI 助手页在明/暗主题下都可读且内容不丢', async ({ page }) => {
     test.setTimeout(120_000)
-    await page.goto('/login', { waitUntil: 'commit' })
-    await page.waitForTimeout(1500)
     await login(page)
     await page.goto('/assistant', { waitUntil: 'commit' })
     await expect(page.locator('[data-page="assistant-home"]')).toBeVisible({ timeout: READY_TIMEOUT })
@@ -236,7 +230,8 @@ test.describe('明暗主题走查', () => {
     const light = await readTheme()
 
     await page.evaluate(() => document.documentElement.classList.add('dark'))
-    await page.waitForTimeout(600)
+    await expect.poll(async () => (await readTheme()).bodyBg).not.toBe(light.bodyBg)
+    await expect.poll(async () => (await readTheme()).h1Color).not.toBe(light.h1Color)
     const dark = await readTheme()
 
     // 主题确实切换了（token 生效）
@@ -301,8 +296,6 @@ test.describe('读屏播报语义（可访问性树）', () => {
    */
   test('消息区在可访问性树中是 polite 的 live region', async ({ page }) => {
     test.setTimeout(120_000)
-    await page.goto('/login', { waitUntil: 'commit' })
-    await page.waitForTimeout(1500)
     await login(page)
     await page.goto('/assistant', { waitUntil: 'commit' })
     await expect(page.locator('[data-page="assistant-home"]')).toBeVisible({ timeout: READY_TIMEOUT })

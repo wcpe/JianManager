@@ -11,8 +11,10 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/pelletier/go-toml/v2"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"gopkg.in/yaml.v3"
 	"gorm.io/gorm"
 
 	"github.com/wcpe/JianManager/internal/controlplane/config"
@@ -183,9 +185,26 @@ func TestProvisionProxyRoutes(t *testing.T) {
 	require.Equal(t, "server.jar", download.DestFilename)
 	require.Equal(t, strings.Repeat("b", 64), download.Sha256)
 	require.Equal(t, result.ForwardingSecret, proxyConfigs["forwarding.secret"])
-	require.Contains(t, proxyConfigs["velocity.toml"], "player-info-forwarding-mode = \"modern\"")
-	require.Contains(t, proxyConfigs["velocity.toml"], "lobby = \"127.0.0.1:25566\"")
-	require.Contains(t, backendConfigs["config/paper-global.yml"], result.ForwardingSecret)
+	var velocity struct {
+		Mode    string `toml:"player-info-forwarding-mode"`
+		Servers struct {
+			Lobby string `toml:"lobby"`
+		} `toml:"servers"`
+	}
+	require.NoError(t, toml.Unmarshal([]byte(proxyConfigs["velocity.toml"]), &velocity))
+	require.Equal(t, "modern", velocity.Mode)
+	require.Equal(t, "127.0.0.1:25566", velocity.Servers.Lobby)
+	var paper struct {
+		Proxies struct {
+			Velocity struct {
+				Enabled bool
+				Secret  string
+			}
+		}
+	}
+	require.NoError(t, yaml.Unmarshal([]byte(backendConfigs["config/paper-global.yml"]), &paper))
+	require.True(t, paper.Proxies.Velocity.Enabled)
+	require.Equal(t, result.ForwardingSecret, paper.Proxies.Velocity.Secret)
 
 	resyncResp := makeRequest(r, http.MethodPost, "/api/v1/proxies/"+itoa(result.Instance.ID)+"/resync", nil, adminToken)
 	require.Equal(t, http.StatusOK, resyncResp.Code, resyncResp.Body.String())

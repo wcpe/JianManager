@@ -3,26 +3,33 @@ package top.wcpe.mc.jm.updater.wedge;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -39,16 +46,15 @@ class CoreFetcherTest {
         return server;
     }
 
-    /** 构造一个假 core jar（编译后的 .class 打入 jar）。 */
+    /** 在内存中构造只包含清单的 core jar。 */
     private byte[] buildFakeJar() throws Exception {
-        Path tmp = Files.createTempFile("fake-core", ".jar");
-        try (JarOutputStream jos = new JarOutputStream(Files.newOutputStream(tmp))) {
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        try (JarOutputStream jos = new JarOutputStream(buffer)) {
             jos.putNextEntry(new JarEntry("META-INF/MANIFEST.MF"));
             jos.write("Manifest-Version: 1.0\n".getBytes("UTF-8"));
             jos.closeEntry();
         }
-        return Files.readAllBytes(tmp);
-        // tmp 文件由 JVM 退出时清理
+        return buffer.toByteArray();
     }
 
     private String sha256Hex(byte[] data) throws Exception {
@@ -109,7 +115,7 @@ class CoreFetcherTest {
     }
 
     @Test
-    void fetchInfoLogsBackendErrorCodeOnNon200(@TempDir Path tmp) throws Exception {
+    void fetchInfoReportsHttpFailureWithoutRetry() throws Exception {
         String body = "{\"error\":\"INVALID_CLIENT_KEY\",\"message\":\"拉取密钥无效\"}";
         HttpServer server = startServer(exchange -> {
             byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
@@ -118,21 +124,27 @@ class CoreFetcherTest {
                 os.write(bytes);
             }
         });
-        try (WedgeLogger log = WedgeLogger.create(tmp.toFile())) {
+        List<LogRecord> events = new ArrayList<>();
+        try (WedgeLogger log = new WedgeLogger(events::add)) {
             String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/";
             assertNull(CoreFetcher.fetchInfo(url, "bad-key", 5000, 5000, log));
         } finally {
             server.stop(0);
         }
-        String logText = new String(Files.readAllBytes(tmp.resolve(".jm-updater/logs/wedge.log")), StandardCharsets.UTF_8);
-        assertTrue(logText.contains("HTTP 401"), "日志应包含 HTTP 状态码");
-        assertTrue(logText.contains("INVALID_CLIENT_KEY"), "日志应包含服务端错误码");
+        LogRecord[] failures = events.stream().filter(r -> r.getLevel() == Level.WARNING).toArray(LogRecord[]::new);
+        assertEquals(1, failures.length, "查询 HTTP 非 200 不应重试");
+        CoreFetcher.HttpFailure failure = (CoreFetcher.HttpFailure) failures[0].getThrown();
+        assertEquals(401, failure.status);
+        assertEquals("INVALID_CLIENT_KEY", failure.errorCode);
     }
 
     @Test
-    void fetchInfoReturnsNullOnUnreachable() {
-        // 指向一个不存在的端口
-        assertNull(CoreFetcher.fetchInfo("http://127.0.0.1:1/updater-core", "k", 200, 200));
+    void fetchInfoReturnsNullOnUnreachable() throws IOException {
+        try (Socket port = new Socket()) {
+            port.bind(new InetSocketAddress("127.0.0.1", 0));
+            String endpoint = "http://127.0.0.1:" + port.getLocalPort() + "/updater-core";
+            assertNull(CoreFetcher.fetchInfo(endpoint, "k", 200, 200));
+        }
     }
 
     @Test
@@ -192,7 +204,7 @@ class CoreFetcherTest {
     }
 
     @Test
-    void downloadJarLogsBackendErrorCodeOnNon200(@TempDir Path tmp) throws Exception {
+    void downloadJarPreservesBackendErrorCode(@TempDir Path tmp) throws Exception {
         File coreDir = tmp.resolve("core").toFile();
         String sha = "0000000000000000000000000000000000000000000000000000000000000000";
         String body = "{\"error\":\"ARTIFACT_NOT_FOUND\",\"message\":\"制品不存在\"}";
@@ -203,23 +215,22 @@ class CoreFetcherTest {
                 os.write(bytes);
             }
         });
-        try (WedgeLogger log = WedgeLogger.create(tmp.toFile())) {
+        List<LogRecord> events = new ArrayList<>();
+        try (WedgeLogger log = new WedgeLogger(events::add)) {
             String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/core.jar";
             CoreFetcher.CoreEndpointInfo info = CoreFetcher.CoreEndpointInfo.fromJson(
                     "{\"version\":1,\"sha256\":\"" + sha + "\",\"downloadUrl\":\"" + url + "\",\"size\":1}");
-            boolean threw = false;
-            try {
-                CoreFetcher.downloadJar(info, "k", coreDir, 5000, 5000, log);
-            } catch (IOException e) {
-                threw = true;
-                assertTrue(e.getMessage().contains("ARTIFACT_NOT_FOUND"), "异常应包含服务端错误码");
-            }
-            assertTrue(threw, "下载 HTTP 非 200 应抛 IOException");
+            CoreFetcher.HttpFailure failure = assertThrows(CoreFetcher.HttpFailure.class,
+                    () -> CoreFetcher.downloadJar(info, "k", coreDir, 5000, 5000, log));
+            assertEquals(404, failure.status);
+            assertEquals("ARTIFACT_NOT_FOUND", failure.errorCode);
+            LogRecord last = events.get(events.size() - 1);
+            assertEquals(Level.WARNING, last.getLevel());
+            assertSame(failure, last.getThrown());
+            assertFalse(new File(coreDir, sha + ".jar").exists());
         } finally {
             server.stop(0);
         }
-        String logText = new String(Files.readAllBytes(tmp.resolve(".jm-updater/logs/wedge.log")), StandardCharsets.UTF_8);
-        assertTrue(logText.contains("ARTIFACT_NOT_FOUND"), "日志应包含下载端服务端错误码");
     }
 
     @Test

@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/testutil/auditcheck"
 )
 
 const routerStressOrchestrationYAML = `loop: true
@@ -173,8 +174,8 @@ func TestBotStressSession_ReportFormatHeadersAndAudit(t *testing.T) {
 	require.NoError(t, db.Where("action = ? AND target_id = ?", "bot_load.report.export", itoa(sess.ID)).
 		Order("id ASC").Find(&audits).Error)
 	require.Len(t, audits, 2)
-	assert.Contains(t, audits[0].Detail, `"format":"json"`)
-	assert.Contains(t, audits[1].Detail, `"format":"csv"`)
+	require.Equal(t, "json", auditcheck.Detail(t, audits[0].Detail)["format"])
+	require.Equal(t, "csv", auditcheck.Detail(t, audits[1].Detail)["format"])
 	assert.False(t, audits[0].Failed)
 	assert.False(t, audits[1].Failed)
 

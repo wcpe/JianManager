@@ -7,14 +7,9 @@ import (
 	"testing"
 )
 
-// startDetachedSleeper 起一个存活进程（ping 计数）模拟被托管进程。Windows 进程树终止靠 taskkill /T，
-// 无需进程组设置。
-func startDetachedSleeper() (*exec.Cmd, error) {
-	cmd := exec.Command("ping", "-n", "30", "127.0.0.1")
-	if err := cmd.Start(); err != nil {
-		return nil, err
-	}
-	return cmd, nil
+// cmd 内建命令只等待管道输入，不依赖 ping 计数或网络。
+func newReapWaiter() *exec.Cmd {
+	return exec.Command("cmd.exe", "/d", "/c", "set /p stop=")
 }
 
 // writeSocketPlaceholder 在 Windows 上为空操作：daemon 通信走命名管道，无对应文件。

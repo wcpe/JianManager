@@ -509,9 +509,11 @@ export default function LogsPage() {
 	const facetsTruncated = facetsSummary.truncated || federationFacets.data?.dimensions?.some((dimension) => dimension.truncated) === true
 	// Fields / Streams / stream fields 均只在实例联邦查询的同一 Query View 内启用。
 	const aggregateReady = federationActive && !follow && !federationQuery.isPlaceholderData && !federationQuery.isFetching && !!federation?.response.viewId
+	// 字段探索需要有限的绝对时间窗。全部时间下仍允许浏览原文、普通聚合与流清单。
+	const fieldExplorerReady = aggregateReady && Boolean(scope.from && scope.to)
 	const federationFields = useLogsFederationFields(
 		{ ...aggregateParams, explore: true },
-		aggregateReady && (federationFacets.isSuccess || federationFacets.isError),
+		fieldExplorerReady && (federationFacets.isSuccess || federationFacets.isError),
 	)
   const fieldDiscovery = describeLogAggregate(federationFields.data)
   const fieldDiscoveryHealth = fieldExplorerStatus(federationFields.data, federationFields.error)
@@ -1184,7 +1186,7 @@ export default function LogsPage() {
         <div className="flex items-center gap-1" data-testid="logs-vl-exploration">
           <LogFieldExplorer
             params={aggregateParams}
-            enabled={aggregateReady && !queryDraftDirty}
+            enabled={fieldExplorerReady && !queryDraftDirty}
             fields={availableFields}
             onFilter={appendStructuredFilter}
             fieldsStatus={fieldDiscoveryStatus}

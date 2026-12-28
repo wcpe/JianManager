@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/wcpe/JianManager/internal/testutil/auditcheck"
 	"github.com/wcpe/JianManager/internal/worker/daemon"
 )
 
@@ -411,7 +412,7 @@ func TestReapOrphanWrapper_WrapperAliveOnlyWarns(t *testing.T) {
 	for _, a := range *audits {
 		if a.action == "orphan.dispose_blocked" {
 			assert.False(t, a.success, "被拦截的处置审计 success 应为 false")
-			assert.Contains(t, a.detail, "alive_unreachable", "审计 detail 应标明拦截原因")
+			assert.Equal(t, "alive_unreachable", auditcheck.Detail(t, a.detail)["reason"])
 		}
 	}
 }
@@ -451,7 +452,7 @@ func TestReapOrphanWrapper_OwnershipUnverifiedBlocksKill(t *testing.T) {
 	for _, a := range *audits {
 		if a.action == "orphan.dispose_blocked" {
 			assert.False(t, a.success)
-			assert.Contains(t, a.detail, "ownership_unverified")
+			assert.Equal(t, "ownership_unverified", auditcheck.Detail(t, a.detail)["reason"])
 		}
 	}
 }

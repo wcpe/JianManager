@@ -46,7 +46,7 @@ var fileToolSpecs = []toolSpec{
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": casSchemaProps(map[string]any{
-					"id":      numberProp("实例 ID"),
+					"id":      resourceIDProp("实例 ID"),
 					"oldPath": stringProp("原路径（相对工作目录）"),
 					"newPath": stringProp("新路径（相对工作目录）"),
 				}),

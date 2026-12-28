@@ -433,6 +433,7 @@ jobs:
       - name: 交叉编译 jm 客户端（三平台，独立于 CP/Worker 形态）
         shell: bash
         env:
+          JM_TARGETS: windows/amd64 linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
           CGO_ENABLED: '0'
           VERSION: ${{ needs.metadata.outputs.version }}
         run: |
@@ -441,7 +442,7 @@ jobs:
           # 因此不随服务的 full/slim 形态分叉，且一次编译覆盖全部目标平台。
           LDFLAGS="-s -w -X github.com/wcpe/JianManager/internal/version.Version=${VERSION}"
           mkdir -p dist
-          for target in windows/amd64 linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+          for target in $JM_TARGETS; do
             os="${target%%/*}"
             arch="${target##*/}"
             ext=""
@@ -454,6 +455,7 @@ jobs:
       - name: 交叉编译 jmctl 紧急控制台（FR-184 / ADR-041）
         shell: bash
         env:
+          JMCTL_TARGETS: windows/amd64 linux/amd64
           CGO_ENABLED: '0'
           VERSION: ${{ needs.metadata.outputs.version }}
         run: |
@@ -465,7 +467,7 @@ jobs:
           # 实际部署只有这两类主机。
           LDFLAGS="-s -w -X github.com/wcpe/JianManager/internal/version.Version=${VERSION}"
           mkdir -p dist
-          for target in windows/amd64 linux/amd64; do
+          for target in $JMCTL_TARGETS; do
             os="${target%%/*}"
             arch="${target##*/}"
             ext=""

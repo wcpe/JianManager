@@ -7,7 +7,6 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
-	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"io"
 	"net/http"
 	"regexp"
@@ -15,6 +14,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/platform/httpclient"
 )
 
 // paperAPIBase 是 PaperMC 下载 API 根（035 核心下载源：paper/velocity/waterfall）。
@@ -562,7 +564,7 @@ func (s *CoreService) getJSON(ctx context.Context, url string, v interface{}) er
 		return err
 	}
 	req.Header.Set("User-Agent", coreHTTPUserAgent)
-	resp, err := s.httpClient().Do(req)
+	resp, err := httpclient.DoArtifactGET(s.httpClient(), req)
 	if err != nil {
 		return fmt.Errorf("请求核心仓库失败: %w", err)
 	}
@@ -583,7 +585,7 @@ func (s *CoreService) getXML(ctx context.Context, url string, v interface{}) err
 		return err
 	}
 	req.Header.Set("User-Agent", coreHTTPUserAgent)
-	resp, err := s.httpClient().Do(req)
+	resp, err := httpclient.DoArtifactGET(s.httpClient(), req)
 	if err != nil {
 		return fmt.Errorf("请求核心仓库失败: %w", err)
 	}

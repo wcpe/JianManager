@@ -12,24 +12,23 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/glebarez/sqlite"
 	"golang.org/x/crypto/bcrypt"
 	"google.golang.org/grpc"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 
 	"github.com/wcpe/JianManager/internal/controlplane/config"
-	"github.com/wcpe/JianManager/internal/controlplane/database"
 	cpgrpc "github.com/wcpe/JianManager/internal/controlplane/grpc"
 	"github.com/wcpe/JianManager/internal/controlplane/mcp"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
 	"github.com/wcpe/JianManager/internal/platform/dataroot"
 	"github.com/wcpe/JianManager/internal/platform/httpclient"
+	"github.com/wcpe/JianManager/internal/testutil/testdb"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
 
@@ -41,56 +40,10 @@ var testArtifactReconcile *service.ArtifactReconcileService
 // 需把上游域名指向假服务端（SetBaseURL），路由测试串行执行下按引用注入安全。
 var testQQBind *service.QQBindService
 
-// setupTestDB 创建临时 SQLite 数据库（磁盘文件，每测试独立目录）并运行自动迁移。
-// 目录用 `t.TempDir()`：testing 框架把落点定为 `os.MkdirTemp(os.Getenv("GOTMPDIR"), ...)`，
-// 而 `GOTMPDIR` 为空时 `os.MkdirTemp("", ...)` 会走 `os.TempDir()`——后者**每次调用都读**
-// `TMPDIR`（无缓存）。本包 `main_test.go` 的 `TestMain` 在 `m.Run()` 之前把 `TMPDIR`
-// /`GOTMPDIR` 指向进程级临时根，故此处创建的所有用例目录都落在那个可整体删除的根之下，
-// 由 testing 框架在用例结束时自动清理；即使测试进程被杀或 panic 也不会在 /tmp 里留下
-// 孤儿目录——启动时的 `sweepStaleTestRoots` 会自愈收掉上一次的遗留根（详见 main_test.go）。
-// 此前用 os.MkdirTemp("") + t.Cleanup 组合，中断即残留 jm-testdb-* 目录。
-//
-// 为什么不用 mode=memory&cache=shared：共享缓存内存库的并发写走表锁语义，
-// 报 SQLITE_LOCKED（"database table is locked (6)"），busy_timeout 对其无效
-// （busy handler 只管 SQLITE_BUSY），TestAuth_SetupAdminConcurrentRequests
-// CreateOnlyOneAdmin 曾因此偶发失败。改用磁盘文件库后：
-//   - journal_mode=WAL 允许读写并发、写写排队；
-//   - busy_timeout(5000) 让并发写等待锁而非立即报错。
+// setupTestDB 复用初始结构，仍为每个请求场景分配独立的 WAL 文件库。
 func setupTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	gin.DefaultWriter = io.Discard
-	dir := t.TempDir()
-	// 为何显式指定 synchronous(NORMAL)（2026-11-10）：
-	//
-	// 驱动（glebarez/sqlite）默认把 synchronous 置为 **FULL**，而 SQLite 官方在 WAL 模式下
-	// 推荐的正是 NORMAL。FULL 的代价是每次提交都 fsync WAL（本包实测单次 AutoMigrate
-	// **1075ms**，改 NORMAL 后 **78ms**，快 13.8 倍）。
-	//
-	// 这不是“为了快而牺牲安全”：WAL+NORMAL 仍然保证**数据库一致性**（不丢事务、不损坏库），
-	// 只可能在**掉电**时丢掉最后几个已提交事务——对测试库无意义（进程结束即删）。
-	//
-	// 为何必须改：本包 `setupTestDB` 被 **522 个用例**各调一次，每次都完整跑 AutoMigrate。
-	// FULL 下 522 × 1.07s ≈ **560s**，与 `go test` 默认超时 **600s** 只差 40s 余量——
-	// 机器 I/O 稍有波动即整包超时（实测：同一份代码在 12 次跑中均为 94~108s，
-	// 第13 次因宿主 I/O 压力升到 600s 撞线）。改 NORMAL 后约 **40s**，余量充足。
-	dsn := "file:" + filepath.ToSlash(filepath.Join(dir, "test.db")) +
-		"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{
-		Logger: logger.Discard,
-	})
-	if err != nil {
-		t.Fatalf("打开测试数据库失败: %v", err)
-	}
-	if err := database.AutoMigrate(db); err != nil {
-		t.Fatalf("自动迁移失败: %v", err)
-	}
-	t.Cleanup(func() {
-		sqlDB, _ := db.DB()
-		if sqlDB != nil {
-			sqlDB.Close()
-		}
-	})
-	return db
+	return testdb.New(t)
 }
 
 // newTestSnapshotService 建测试用快照服务（复用测试路由的备份与实例服务）。
@@ -198,6 +151,30 @@ func setupTestRouterWithAssistantOverride(db *gorm.DB, assistant *service.Assist
 }
 
 func setupTestRouterFull(db *gorm.DB, pool *cpgrpc.ClientPool, beaconSync *service.BeaconSyncService, assistant *service.AssistantService) *gin.Engine {
+	return setupTestRouterWithAccess(db, pool, beaconSync, assistant, gin.LoggerConfig{Output: io.Discard})
+}
+
+// 路由实例各自记录 Gin 交给格式化器的请求路径，不替换进程级输出。
+type accessRecorder struct {
+	mu    sync.Mutex
+	paths []string
+}
+
+func (r *accessRecorder) config() gin.LoggerConfig {
+	return gin.LoggerConfig{Output: io.Discard, Formatter: func(p gin.LogFormatterParams) string {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.paths = append(r.paths, p.Path)
+		return ""
+	}}
+}
+func (r *accessRecorder) snapshot() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.paths...)
+}
+
+func setupTestRouterWithAccess(db *gorm.DB, pool *cpgrpc.ClientPool, beaconSync *service.BeaconSyncService, assistant *service.AssistantService, access gin.LoggerConfig) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	jwtCfg := config.JWTConfig{
 		Secret:     "test-secret-key-for-testing",
@@ -268,7 +245,14 @@ func setupTestRouterFull(db *gorm.DB, pool *cpgrpc.ClientPool, beaconSync *servi
 	// 对话运行时靠它解析凭据与构造出站适配器，测试里两者共用才能让
 	// 「配置页建供应商/模型 → 提交一轮对话」真正走通。
 	testAssistantSvc := assistantOrDefault(assistant, db)
+	managedConfig := service.NewManagedConfigService(db)
+	managedState := service.NewManagedInstanceStateService(db)
+	managedPush := service.NewManagedPushService(db, pool, managedConfig, managedState)
 	svcs := &Services{
+		DockerImage:       service.NewDockerImageService(db, pool),
+		ManagedConfig:     managedConfig,
+		ManagedPush:       managedPush,
+		ManagedMatrix:     service.NewManagedMatrixService(db, managedState, managedPush),
 		Auth:              authSvc,
 		User:              userSvc,
 		Group:             groupSvc,
@@ -380,7 +364,7 @@ func setupTestRouterFull(db *gorm.DB, pool *cpgrpc.ClientPool, beaconSync *servi
 		Agent:             agentTok,
 		AssistantOverview: service.NewAssistantOverviewService(db, authzSvc),
 	}, svcs.AgentCallLog)
-	return Setup(svcs, jwtCfg.Secret)
+	return setupWithAccessLog(svcs, jwtCfg.Secret, access)
 }
 
 // getAdminToken 通过 setup 流程创建管理员并返回 access token。

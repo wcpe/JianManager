@@ -5888,6 +5888,7 @@
     "resourceLimitNumber": "须填写数字；留空/0/负值表示不限制"
   },
   "combobox": {
+    "moreOptions": "还有 {{count}} 个选项",
     "searchPlaceholder": "搜索或输入…",
     "noResults": "无匹配项",
     "useCustom": "使用 \"{{value}}\""
@@ -8499,7 +8500,8 @@
       "colApplied": "已生效",
       "colFailed": "失败",
       "colCreatedAt": "创建时间",
-      "listEndpointMissing": "会话列表接口未就绪（后端未注册 GET /managed-pushes），下面只显示本次访问内创建或推进过的会话。",
+      "listFailed": "下发会话加载失败，请重试。",
+      "listEndpointMissing": "此控制面没有会话列表接口，仅显示本次访问中创建或操作过的会话。",
       "selectHint": "从上方列表点一个会话查看批次进度与逐台目标。"
     },
     "targets": {

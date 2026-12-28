@@ -7,7 +7,7 @@ import { ROUTE_LOADERS, matchRouteKey } from './route-chunks'
  *
  * 切页等待的大头是目标页 chunk 的下载，而 `React.lazy` 只在首次渲染时才发起 import——
  * 用户点下去才开始下载。本模块把「导航意图」（hover / focus / 鼠标进入侧栏）翻译成一次
- * `import()`，让下载与用户「要不要点」的犹豫时间重叠；点下去时模块已在缓存里，`lazy` 同步解析。
+ * `import()`，让下载与用户「要不要点」的犹豫时间重叠；点击时可直接使用已返回的模块。
  *
  * 【幂等】
  * 同一个路由键只真正 import 一次：`import()` 本身有模块缓存，但它仍会走一次 Promise/微任务，
@@ -32,7 +32,14 @@ export function normalizeTarget(to: string): string {
   return raw.length > 1 && raw.endsWith('/') ? raw.slice(0, -1) : raw
 }
 
-/** 
+/** 只缓存成功返回的模块。加载器同时标识模块类型，别名共用同一份结果。 */
+const readyModules = new WeakMap<() => Promise<unknown>, unknown>()
+
+export function prefetchedModule<T>(load: () => Promise<T>): T | undefined {
+  return readyModules.get(load) as T | undefined
+}
+
+/**
  * 创建一个幂等预取器（纯逻辑，供单测与多入口复用；预取动作经 `loaders` 注入，不耦合路由表）。
  * 应用侧用模块级单例 {@link prefetchRoute}，因此所有入口共享同一份「已预取」状态。
  */
@@ -52,7 +59,9 @@ export function createRoutePrefetcher(
     order.push(key)
     // 失败（断网 / 部署换版本导致 chunk 404）不能留下「已预取」的假状态：
     // 撤掉标记，用户下次给出同样意图时再试一次。
-    void load().catch(() => {
+    void load().then((module) => {
+      readyModules.set(load, module)
+    }).catch(() => {
       started.delete(key)
       order.splice(order.indexOf(key), 1)
     })
@@ -144,4 +153,17 @@ export function useSidebarShortcutWarmup(): void {
     document.addEventListener('pointerover', onPointerOver, { passive: true })
     return () => document.removeEventListener('pointerover', onPointerOver)
   }, [])
+}
+
+/** 平台首页空闲后只加载常用的服务器列表模块，不查询用户数据。 */
+export function useHomeShortcut(path: string) {
+  useEffect(() => {
+    if (path !== '/' || !window.requestIdleCallback) return
+    const network = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection
+    if (network?.saveData || network?.effectiveType?.endsWith('2g')) return
+    const id = window.requestIdleCallback(() => {
+      if (document.visibilityState === 'visible') prefetchRoute('/instances')
+    })
+    return () => window.cancelIdleCallback(id)
+  }, [path])
 }

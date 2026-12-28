@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { cn } from '@jianmanager/ui'
 import { fmtBytes } from '@/lib/metrics/metrics-format'
-import { TimeSeriesChart } from '@jianmanager/ui/charts/TimeSeriesChart'
 import { healthHoverBridgeRef } from './health-hover-bridge'
+
+// 行内缩略图由 SVG 直接绘制。鼠标实际停留且存在序列后才需要完整图表库。
+const TimeSeriesChart = lazy(() => import('@jianmanager/ui/charts/TimeSeriesChart').then((m) => ({ default: m.TimeSeriesChart })))
 
 /**
  * 行内缩略 sparkline + 悬浮大图（实例列表行）。
@@ -223,6 +225,9 @@ export function InstanceHealthHoverLayer() {
   // 而渲染期赋值会在 React 丢弃该次渲染（并发模式中断）时留下一个指向不存在渲染的 handler。
   useEffect(() => {
     healthHoverBridgeRef.current = handleHover
+    return () => {
+      if (healthHoverBridgeRef.current === handleHover) healthHoverBridgeRef.current = () => {}
+    }
   }, [handleHover])
 
   if (!hover) return null
@@ -260,14 +265,16 @@ export function InstanceHealthHoverLayer() {
                   显式给宽度：面板宽 520 - 左右 padding 12×2 - 两列间距 12 = 484，单列 242。
                   `TimeSeriesChart` 自测宽要经 2000ms 防抖才落进 state，浮层场景会先空白两秒。
                 */}
-                <TimeSeriesChart
-                  series={[{ key: b.key, name: b.label, points: b.vals }]}
-                  height={96}
-                  width={PANEL_CHART_WIDTH}
-                  yDomain={['auto', 'auto']}
-                  valueFormatter={(v) => b.fmt(v)}
-                  emptyHint={t('instances.health.noSeries', '暂无指标序列')}
-                />
+                <Suspense fallback={<div className="h-24 animate-pulse rounded bg-muted" />}>
+                  <TimeSeriesChart
+                    series={[{ key: b.key, name: b.label, points: b.vals }]}
+                    height={96}
+                    width={PANEL_CHART_WIDTH}
+                    yDomain={['auto', 'auto']}
+                    valueFormatter={(v) => b.fmt(v)}
+                    emptyHint={t('instances.health.noSeries', '暂无指标序列')}
+                  />
+                </Suspense>
               </div>
             )
           })}

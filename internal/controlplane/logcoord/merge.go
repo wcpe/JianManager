@@ -2,6 +2,7 @@ package logcoord
 
 import (
 	"container/heap"
+	"sort"
 )
 
 // mergeCursor K-way merge 中的单路游标。
@@ -92,12 +93,36 @@ type EventStream struct {
 	Items    []Event
 }
 
-// SortEventsInPlace 按 OrderVersion 排序（用于保证单路有序；生产 Worker 侧已排序时可跳过）。
+// SortEventsInPlace 按 OrderVersion 稳定排序，等键事件保留 Worker 的原始顺序。
 func SortEventsInPlace(items []Event) {
-	// 简单插入排序对小样本足够；避免额外依赖。
-	for i := 1; i < len(items); i++ {
-		for j := i; j > 0 && items[j].SortKey().Compare(items[j-1].SortKey()) < 0; j-- {
-			items[j], items[j-1] = items[j-1], items[j]
-		}
+	if len(items) < 2 {
+		return
 	}
+	// Worker 一般已排好序，此时只遍历一次，不分配额外内存。
+	prev := items[0].SortKey()
+	for i := 1; i < len(items); i++ {
+		next := items[i].SortKey()
+		if prev.Compare(next) > 0 {
+			// 乱序数据按行缓存排序键，避免每次比较都重新解析两个时间戳。
+			keys := make([]SortKey, len(items))
+			for j := range items {
+				keys[j] = items[j].SortKey()
+			}
+			sort.Stable(keyedEvents{items: items, keys: keys})
+			return
+		}
+		prev = next
+	}
+}
+
+type keyedEvents struct {
+	items []Event
+	keys  []SortKey
+}
+
+func (s keyedEvents) Len() int           { return len(s.items) }
+func (s keyedEvents) Less(i, j int) bool { return s.keys[i].Compare(s.keys[j]) < 0 }
+func (s keyedEvents) Swap(i, j int) {
+	s.items[i], s.items[j] = s.items[j], s.items[i]
+	s.keys[i], s.keys[j] = s.keys[j], s.keys[i]
 }

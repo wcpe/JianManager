@@ -19,8 +19,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
-	"time"
 )
 
 const (
@@ -57,22 +55,9 @@ type persisted struct {
 	Files map[string]fileFingerprint
 }
 
-// buildStartHook 是后台首建 goroutine 启动时（Update 之前）的测试钩子，生产恒为 nil。
-// 测试用它把一次构建「卡」在途，确定性地验证未就绪查询返回 indexing=true（沿用 BUG-012
-// preflight 的可替换 var 模式）。
-var buildStartHook func()
-
-// SetBuildStartHookForTest 设置后台首建启动钩子并返回旧值，仅供测试注入「构建在途」用（生产恒为 nil）。
-func SetBuildStartHookForTest(fn func()) func() {
-	prev := buildStartHook
-	buildStartHook = fn
-	return prev
-}
-
 // Index 是单实例的全文索引。并发安全（自带锁，构建/增量/查询串行化到该实例）。
 //
-// 首建后台化：ready/building 为进程内就绪态（不落盘，Worker 重启归零）；
-// builtCh 在首建完成（成功或失败）时关闭，供有界等待者唤醒。building 经 CAS 保证单飞构建。
+// 每个对象只有一次后台首建。所有查询等待同一完成信号，取消单次查询不会打断其他调用方。
 type Index struct {
 	mu       sync.Mutex
 	dir      string // 该实例索引目录 <indexRoot>/<instance-uuid>
@@ -81,9 +66,9 @@ type Index struct {
 	files    map[string]fileFingerprint
 	loaded   bool
 
-	ready    atomic.Bool   // 是否已完成至少一次构建（可信查询）
-	building atomic.Bool   // 是否有后台构建在途（CAS 单飞）
-	builtCh  chan struct{} // 首建完成时关闭
+	firstBuild sync.Once
+	builtCh    chan struct{}
+	removed    bool // 在 mu 下标记，防止实例移除后已派发的查询重新落盘。
 }
 
 // Hit 是一条搜索命中。content 模式含行号(1 起)与该行片段；filename 模式 Line=0、Snippet 空。
@@ -112,45 +97,25 @@ func NewIndex(indexRoot, instanceUUID string, extraIgnore []string) *Index {
 	}
 }
 
-// Ready 报告索引是否已完成至少一次构建（可信查询）。进程内状态，Worker 重启归零。
-func (ix *Index) Ready() bool { return ix.ready.Load() }
-
-// EnsureBuilding 若索引未就绪且无构建在途，则启动一次后台全量构建（CAS 单飞，非阻塞）。
-// 构建复用落盘索引做增量追平（非从零）；完成（成功或失败）都置 ready=true 并关闭 builtCh，
-// 避免失败时每次查询重新构建导致「索引中」死循环（自愈交由后续同步增量 Update）。
-func (ix *Index) EnsureBuilding(workDir string) {
-	if ix.ready.Load() {
-		return
-	}
-	if !ix.building.CompareAndSwap(false, true) {
-		return // 已有构建在途。
-	}
-	go func() {
-		// defer LIFO：先置就绪、再关闭信号，确保等待者被唤醒时 Ready() 已为真。
-		defer close(ix.builtCh)
-		defer ix.ready.Store(true)
-		if buildStartHook != nil {
-			buildStartHook()
-		}
-		if _, err := ix.Update(workDir); err != nil {
-			return // 顶层错误（如 workDir 被删）仍置就绪，交给后续增量更新自愈。
-		}
-	}()
-}
-
-// WaitReady 至多等待 d 让首建完成；返回是否已就绪。
-// 小目录构建在预算内完成 → 返回 true（调用方本次即可同步查询，不退化）；
-// 大目录预算内未完成 → 返回 false（调用方返回 indexing=true）。
-func (ix *Index) WaitReady(d time.Duration) bool {
-	if ix.ready.Load() {
-		return true
-	}
+// Ready 报告首建是否已结束。后续的同步增量更新会恢复首建中未处理的文件。
+func (ix *Index) Ready() bool {
 	select {
 	case <-ix.builtCh:
 		return true
-	case <-time.After(d):
-		return ix.ready.Load()
+	default:
+		return false
 	}
+}
+
+// EnsureBuilding 异步发起一次构建，返回首建结束时关闭的通道。
+func (ix *Index) EnsureBuilding(workDir string) <-chan struct{} {
+	ix.firstBuild.Do(func() {
+		go func() {
+			defer close(ix.builtCh)
+			_, _ = ix.Update(workDir)
+		}()
+	})
+	return ix.builtCh
 }
 
 // load 惰性加载落盘索引（若存在且格式版本匹配）。已加载则直接返回。调用方须持锁。
@@ -214,6 +179,9 @@ func (ix *Index) save() error {
 func (ix *Index) Update(workDir string) (int, error) {
 	ix.mu.Lock()
 	defer ix.mu.Unlock()
+	if ix.removed {
+		return 0, fs.ErrClosed
+	}
 	ix.load()
 
 	seen := make(map[string]struct{})
@@ -520,6 +488,7 @@ func baseContains(rel, q string) bool {
 func (ix *Index) Remove() error {
 	ix.mu.Lock()
 	defer ix.mu.Unlock()
+	ix.removed = true
 	ix.postings = make(map[string]map[string]struct{})
 	ix.files = make(map[string]fileFingerprint)
 	ix.loaded = true

@@ -262,12 +262,12 @@ export const handlers = [
     const denied = deniedFor({ request })
     if (denied) return denied
     const id = Number(params.id)
-    const idx = providers.findIndex((p) => p.id === id)
-    if (idx < 0) return HttpResponse.json({ error: 'NOT_FOUND' }, { status: 404 })
     const body = (await request.json()) as Record<string, unknown>
+    const idx = providers.findIndex((p) => p.id === id)
+    const prev = providers[idx]
+    if (!prev) return HttpResponse.json({ error: 'NOT_FOUND' }, { status: 404 })
     const invalid = validateProvider(body)
     if (invalid) return HttpResponse.json({ error: 'INVALID_CONFIG', message: invalid }, { status: 422 })
-    const prev = providers[idx]
     if (body.version !== undefined && Number(body.version) !== prev.version) {
       return HttpResponse.json({ error: 'CONFLICT', message: '数据已被他人修改' }, { status: 409 })
     }
@@ -334,14 +334,14 @@ export const handlers = [
     const denied = deniedFor({ request })
     if (denied) return denied
     const id = Number(params.id)
-    const idx = models.findIndex((m) => m.id === id)
-    if (idx < 0) return HttpResponse.json({ error: 'NOT_FOUND' }, { status: 404 })
     const body = (await request.json()) as Record<string, unknown>
+    const idx = models.findIndex((m) => m.id === id)
     const prev = models[idx]
+    if (!prev) return HttpResponse.json({ error: 'NOT_FOUND' }, { status: 404 })
     if (body.version !== undefined && Number(body.version) !== prev.version) {
       return HttpResponse.json({ error: 'CONFLICT', message: '数据已被他人修改' }, { status: 409 })
     }
-    models[idx] = {
+    const updated = {
       ...prev,
       providerId: Number(body.providerId ?? prev.providerId),
       modelId: String(body.modelId ?? prev.modelId),
@@ -353,7 +353,8 @@ export const handlers = [
       enabled: body.enabled !== false,
       version: prev.version + 1,
     }
-    return HttpResponse.json(modelView(models[idx]))
+    models[idx] = updated
+    return HttpResponse.json(modelView(updated))
   }),
 
   domainRoute('delete', '/assistant/admin/models/:id', ({ request, params }) => {
@@ -651,6 +652,16 @@ export const handlers = [
     })
 
     return HttpResponse.json({ runId, conversationId: convId, status: 'queued' }, { status: 202 })
+  }),
+
+  // 演示脚本只有只读调用，不会生成待确认项。未知运行仍按后端契约返回 404。
+  domainRoute('get', '/assistant/runs/:runId/confirmations', (info) => {
+    const denied = requireAuth(info)
+    if (denied) return denied
+    if (!runEvents.has(Number(info.params.runId))) {
+      return HttpResponse.json({ error: 'RUN_NOT_FOUND', message: '运行不存在' }, { status: 404 })
+    }
+    return HttpResponse.json({ items: [] })
   }),
 
   /** 事件补读：裸数组（与后端一致）。 */

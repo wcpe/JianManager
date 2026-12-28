@@ -3,12 +3,16 @@ package logtail
 import (
 	"context"
 	"encoding/json"
-	"strings"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/wcpe/JianManager/internal/worker/logs/normalize"
 	"github.com/wcpe/JianManager/internal/worker/logs/tailer"
+	"github.com/wcpe/JianManager/internal/worker/logs/vlsup"
 )
 
 // TestInstanceNameFromPath 锤死路径 → 实例名的推导。
@@ -120,10 +124,11 @@ func TestBuildRowFields(t *testing.T) {
 	}
 	sink := NewSink(nil, SourceResolverFunc(func(string) (string, string) { return "inst:318/file", "stdout" }), time.UTC)
 	ts := sink.eventTime(line, "inst:318/file")
-	if _, err := time.Parse(time.RFC3339Nano, ts); err != nil {
+	parsedTime, err := time.Parse(time.RFC3339Nano, ts)
+	if err != nil {
 		t.Fatalf("_time 必须是可解析的 RFC3339，实际 %q: %v", ts, err)
 	}
-	if !strings.HasSuffix(ts, "18:28:02Z") {
+	if parsedTime.UTC().Format("15:04:05") != "18:28:02" {
 		t.Errorf("_time 应保留行内时刻 18:28:02，实际 %q", ts)
 	}
 	row, err := buildRow(line, "inst:318/file", "stdout", ts, textInfo{text: string(line.Content), charset: normalize.CharsetUTF8})
@@ -137,7 +142,7 @@ func TestBuildRowFields(t *testing.T) {
 	if parsed["_time"] != ts {
 		t.Errorf("_time 应为 %q，实际 %q", ts, parsed["_time"])
 	}
-	if !strings.Contains(parsed["_msg"], "hello world") {
+	if parsed["_msg"] != string(line.Content) {
 		t.Errorf("_msg 应保留原文，实际 %q", parsed["_msg"])
 	}
 	if parsed["log_source_id"] != "inst:318/file" {
@@ -192,5 +197,38 @@ func TestSinkSkipsUnresolvedSource(t *testing.T) {
 	}
 	if st.Written != 0 {
 		t.Errorf("不应写入任何行，实际 %d", st.Written)
+	}
+}
+
+func TestSinkCountsEventsInsteadOfResponseStatus(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusNoContent, http.StatusServiceUnavailable} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(status)
+			}))
+			defer server.Close()
+			client, err := vlsup.NewClient(vlsup.ClientOptions{BaseURL: server.URL})
+			require.NoError(t, err)
+			resolver := SourceResolverFunc(func(path string) (string, string) {
+				if path == "other" {
+					return "", ""
+				}
+				return "inst:1/file", "stdout"
+			})
+			sink := NewSink(client, resolver, time.UTC)
+			batch := []tailer.Line{{Path: "one", Content: []byte("a")}, {Path: "other", Content: []byte("b")}, {Path: "one", Content: []byte("c")}}
+			for i := int64(1); i <= 2; i++ {
+				err := sink.Consume(t.Context(), batch)
+				want := Stats{Lines: i * 3, UnresolvedSource: i}
+				if status == http.StatusServiceUnavailable {
+					require.Error(t, err)
+					want.Failed = i * 2
+				} else {
+					require.NoError(t, err)
+					want.Written = i * 2
+				}
+				require.Equal(t, want, sink.Snapshot())
+			}
+		})
 	}
 }

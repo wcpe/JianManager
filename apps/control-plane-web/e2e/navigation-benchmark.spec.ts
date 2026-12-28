@@ -35,7 +35,7 @@ interface BenchRoute {
   }
 }
 
-const ROUTES: BenchRoute[] = [
+const ROUTES: [BenchRoute, BenchRoute, ...BenchRoute[]] = [
   {
     label: '首页',
     href: '/',
@@ -327,7 +327,7 @@ async function sidebarFrameStats(page: Page): Promise<SidebarFrameProbe> {
     }
     const clipRightPx = (raw: string) => {
       const match = raw.match(/^inset\((.+)\)$/)
-      if (!match) return 0
+      if (!match?.[1]) return 0
       const parts = match[1].split(/\s+/)
       const right = parts[1] ?? parts[0] ?? '0px'
       const value = Number.parseFloat(right)
@@ -621,10 +621,16 @@ test.describe('页面切换 benchmark（mock 模式）', () => {
       await expect(mobileNav.getByRole('button', { name }), `移动端可达工作区：${name}`).toBeVisible()
     }
 
-    await mobileNav.getByRole('button', { name: '收起移动导航' }).click()
-    // 收起动画结束后 panel 会卸载（~180ms）；先断言 closed，再允许卸载。
-    await expect(mobilePanel, '移动端导航抽屉收起').toHaveAttribute('data-state', 'closed', { timeout: 2_000 })
-    await expect(page.locator('[data-slot="mobile-nav-panel"]'), '收起动画后抽屉卸载').toHaveCount(0, { timeout: 3_000 })
+    // 保留打开的同一个节点。点击返回时退场动画可能已经结束，
+    // 卸载后仍可检查它最后的状态，不依赖轮询能否赶上动画。
+    const panel = await mobilePanel.evaluateHandle((el) => el)
+    try {
+      await mobileNav.getByRole('button', { name: '收起移动导航' }).click()
+      await expect(page.locator('[data-slot="mobile-nav-panel"]'), '收起动画后抽屉卸载').toHaveCount(0, { timeout: 3_000 })
+      expect(await panel.evaluate((el) => el.getAttribute('data-state')), '原抽屉在卸载前进入关闭状态').toBe('closed')
+    } finally {
+      await panel.dispose()
+    }
   })
 
   test('顶部进度条存在，数据页侧栏折叠/展开只有侧栏自身变宽、内容区平滑跟随', async ({ page }) => {
@@ -667,13 +673,12 @@ test.describe('页面切换 benchmark（mock 模式）', () => {
       await expect(collapseButton).toBeVisible()
       const collapseProbe = await sidebarFrameStats(page)
       await collapseButton.click()
-      // 控制端延迟超过侧栏 320ms 动画，验证探针不依赖断言恢复时机。
-      await page.waitForTimeout(400)
-      const collapseStats = await collapseProbe.read()
       await expect(sidebar, `${route.label} 侧栏折叠动画状态`).toHaveAttribute('data-state', 'collapsed')
       await expect
         .poll(async () => sidebar.evaluate((el) => Math.round(el.getBoundingClientRect().width)), { message: `${route.label} 侧栏折叠后保留 54px 图标轨（原型 .sidebar.collapsed）` })
         .toBe(54)
+      // 等浏览器报告实际终点再取已采集的帧，慢速控制端也不能丢失中段帧。
+      const collapseStats = await collapseProbe.read()
       // 阶段 6 补丁反转了这里的三条契约：宽度过渡从 drawer 移到侧栏自身，
       // 内容区不再做 transform/clip-path 位移补偿（原实现靠两个时钟对齐，落位瞬间会抖）。
       expect(collapseStats.sidebarTransition, `${route.label} 收起由侧栏自身宽度过渡驱动`).toContain('width')
@@ -701,10 +706,9 @@ test.describe('页面切换 benchmark（mock 模式）', () => {
       await expect(expandButton).toHaveAttribute('aria-label', '展开侧栏')
       const expandProbe = await sidebarFrameStats(page)
       await expandButton.click()
-      // 控制端延迟超过侧栏 320ms 动画，验证探针可在慢速 CI 中保留完整结果。
-      await page.waitForTimeout(400)
-      const expandStats = await expandProbe.read()
       await expect(sidebar, `${route.label} 侧栏展开动画状态`).toHaveAttribute('data-state', 'expanded')
+      await expect.poll(() => sidebar.evaluate((el) => Math.round(el.getBoundingClientRect().width))).toBe(246)
+      const expandStats = await expandProbe.read()
       expect(expandStats.sidebarTransition, `${route.label} 展开由侧栏自身宽度过渡驱动`).toContain('width')
       expect(expandStats.midFrames, `${route.label} 展开采样覆盖过渡中段`).toBeGreaterThan(0)
       expect(expandStats.sidebarStartW, `${route.label} 展开前侧栏为折叠宽度`).toBe(54)
@@ -749,15 +753,15 @@ test.describe('页面切换 benchmark（mock 模式）', () => {
     await armVisibleAnimationDurationProbe(page, progressTrackSelector, '[data-testid="top-loading-bar"]')
     const workspaces = page.locator('[data-slot="top-nav-workspaces"]')
     await workspaces.getByRole('button', { name: '观测与自动化' }).click()
-    // 模拟慢速 CI：测试进程恢复断言时，路由进度反馈可能已经结束。
-    await page.waitForTimeout(800)
-    expect(await readVisibleAnimationDurationProbe(page, progressTrackSelector), '减少动态模式下进度条动画可见').toBeGreaterThanOrEqual(120)
     await expect(page.locator('[data-page="monitoring"]'), '观测工作区就绪').toBeVisible({ timeout: ROUTE_READY_TIMEOUT_MS })
     await expect.poll(
       async () => page.locator('[data-slot="top-loading-track"]').getAttribute('data-visible'),
       { message: '切页完成后顶部进度条稳定隐藏' },
     )
       .toBe('false')
+
+    // 进度条已消失时仍能读到显示期间记录的时长。
+    expect(await readVisibleAnimationDurationProbe(page, progressTrackSelector), '减少动态模式下进度条动画可见').toBeGreaterThanOrEqual(120)
 
     // 顺带确认同域内再切一次仍能正常到达日志页（这一次不验进度条时长——同域相邻切换本就极快）。
     await page.locator('a[href="/logs"]').first().click()

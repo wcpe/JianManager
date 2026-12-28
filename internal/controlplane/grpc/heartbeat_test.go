@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -18,6 +17,7 @@ import (
 	cpgrpc "github.com/wcpe/JianManager/internal/controlplane/grpc"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
+	"github.com/wcpe/JianManager/internal/testutil/memdb"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
 
@@ -314,9 +314,7 @@ func TestHeartbeat_InvokesOrphanReverseReconcile(t *testing.T) {
 // newHeartbeatHandlerWithoutSharedName 用唯一 DSN，避免同测试内多次 newHeartbeatHandler 撞 shared memory。
 func newHeartbeatHandlerWithoutSharedName(t *testing.T) (*cpgrpc.ControlPlaneHandler, *gorm.DB) {
 	t.Helper()
-	dsn := "file:" + t.Name() + "-orphan-no-ingester?mode=memory&cache=shared"
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
-	require.NoError(t, err)
+	db := memdb.Open(t)
 	require.NoError(t, db.AutoMigrate(&model.Node{}, &model.NodeEnrollToken{}, &model.Instance{}))
 	h := cpgrpc.NewControlPlaneHandler(db, cpgrpc.NewClientPool())
 	return h, db

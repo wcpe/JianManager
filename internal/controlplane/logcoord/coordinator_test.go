@@ -1647,3 +1647,43 @@ func TestExportPassesWhenAllWorkersReportExact(t *testing.T) {
 	assert.False(t, res.ExportIncomplete, "全 exact 的导出必须判为完整")
 	assert.NotNil(t, res.Artifact, "全 exact 的导出必须下发成功附件")
 }
+
+// 首条日志写入后，刷新要能立即看到它，不能复用采集器刚启动时尚待校验的空页。
+func TestFirstLogVisibleAfterPendingEmptyPage(t *testing.T) {
+	for _, warm := range []bool{false, true} {
+		name := "search"
+		if warm {
+			name = "warm"
+		}
+		t.Run(name, func(t *testing.T) {
+			worker := &fakeWorker{workerID: "w1", searchTarget: []WorkerTargetResult{
+				{TargetID: "inst:1", State: CoverageSuccess, CatalogGeneration: "1"},
+			}}
+			dialer := newFakeDialer()
+			dialer.clients["w1"] = worker
+			coord := New(&fakeTargetResolver{targets: []TargetInfo{{ID: "inst:1", WorkerID: "w1", Readiness: ReadyOnline}}}, dialer)
+			q := Query{AuthorizedTargetIDs: []string{"inst:1"}, PrincipalKey: "p", Budget: QueryBudget{Limit: 3}, Fast: true}
+			lookup := coord.Search
+			if warm {
+				lookup = coord.WarmSearch
+			}
+			empty, err := lookup(t.Context(), q)
+			require.NoError(t, err)
+			require.Empty(t, empty.Items)
+			require.True(t, empty.Coverage.Complete)
+			require.True(t, empty.Coverage.Pending)
+			worker.mu.Lock()
+			worker.searchItems = []Event{mkEvent("first", "inst:1/file", "1", 1, "2026-10-08T07:00:00Z", "INFO", "")}
+			worker.mu.Unlock()
+			for range 2 {
+				result, err := coord.Search(t.Context(), q)
+				require.NoError(t, err)
+				require.Len(t, result.Items, 1)
+				require.Equal(t, "first", result.Items[0].EventID)
+			}
+			worker.mu.Lock()
+			defer worker.mu.Unlock()
+			require.Equal(t, 2, worker.searchCalls)
+		})
+	}
+}

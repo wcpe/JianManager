@@ -14,7 +14,7 @@ import (
 func newBeaconBackfillDB(t *testing.T) *gorm.DB {
 	t.Helper()
 	dsn := filepath.Join(t.TempDir(), "beacon-backfill.db")
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(dsn+cyclePragmas), &gorm.Config{})
 	require.NoError(t, err)
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
@@ -144,7 +144,7 @@ func TestListBeaconNamedNonBeaconInstances_NullRoleAndBestEffort(t *testing.T) {
 // 即完成归正，无需人工干预；再次 AutoMigrate 幂等。
 func TestAutoMigrate_NormalizesLegacyBeaconType(t *testing.T) {
 	dsn := filepath.Join(t.TempDir(), "legacy-beacon.db")
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(dsn+cyclePragmas), &gorm.Config{})
 	require.NoError(t, err)
 	sqlDB, err := db.DB()
 	require.NoError(t, err)

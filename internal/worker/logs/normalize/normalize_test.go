@@ -53,12 +53,8 @@ func TestNPEStackMergesIntoOneEvent(t *testing.T) {
 	require.Equal(t, uint64(5), ev.Record.End)
 
 	msg := ev.Message
-	require.Contains(t, msg, "NullPointerException")
-	require.Contains(t, msg, "Caused by: java.lang.IllegalStateException")
-	require.Contains(t, msg, "MinecraftServer.java:1")
-	require.Contains(t, msg, "Inner.java:9")
+	require.Equal(t, strings.Join(lines[:6], "\n"), msg)
 	require.Equal(t, msg, ev.Fields[FieldMessage])
-	require.Equal(t, 6, strings.Count(msg, "\n")+1, "_msg 应覆盖全部原始行")
 	require.NotEmpty(t, ev.EventID)
 	require.NotEmpty(t, ev.CanonicalHash)
 
@@ -117,8 +113,7 @@ func TestPartialFlushEmitOrDiscard(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, StatusPartial, ParseStatus(ev.Fields[FieldParseStatus]))
 	require.Equal(t, "ERROR", ev.Level)
-	require.Contains(t, ev.Message, "boom")
-	require.Contains(t, ev.Message, "at a.A(A.java:1)")
+	require.Equal(t, strings.Join(lines, "\n"), ev.Message)
 	require.Equal(t, uint64(0), ev.Record.Start)
 	require.Equal(t, uint64(1), ev.Record.End)
 
@@ -166,8 +161,7 @@ func TestFlushUnclosedMarksOnlyTruncatedMultiline(t *testing.T) {
 		"半条堆栈不得伪装成完整事件")
 	require.Equal(t, UnclosedReasonCrossRotation, ev.Fields[FieldMultilineUnclosed],
 		"必须留下可审计的未闭合原因")
-	require.Contains(t, ev.Message, "boom")
-	require.Contains(t, ev.Message, "at a.A(A.java:1)")
+	require.Equal(t, "[12:00:00] [Server thread/ERROR]: boom\n\tat a.A(A.java:1)", ev.Message)
 
 	// ② 单行完整记录：不得标记（轮转恰好发生在两条记录之间是常态，标记即误报）。
 	n2 := New(opts)
@@ -210,16 +204,13 @@ func TestLimitExceededTruncated(t *testing.T) {
 	first := completed[0]
 	require.Equal(t, StatusTruncated, ParseStatus(first.Fields[FieldParseStatus]))
 	require.Equal(t, "ERROR", first.Level)
-	require.Contains(t, first.Message, "boom")
-	require.Contains(t, first.Message, "at a.A")
-	require.NotContains(t, first.Message, "at c.C", "截断事件不得吞掉超限后的行")
-	require.Equal(t, 2, strings.Count(first.Message, "\n")+1)
+	require.Equal(t, strings.Join(lines[:2], "\n"), first.Message, "截断事件不得吞掉超限后的行")
 
 	// 后续时间戳事件不得丢失
 	ev, ok := n.FlushPartial()
 	require.True(t, ok)
 	require.Equal(t, "INFO", ev.Level)
-	require.Contains(t, ev.Message, "next")
+	require.Equal(t, lines[4], ev.Message)
 
 	res := n.Result()
 	require.GreaterOrEqual(t, res.Stats.TruncatedEvents, 1)
@@ -278,8 +269,7 @@ func TestTimeoutClosesIncompleteMultiline(t *testing.T) {
 
 	require.Len(t, completed, 1)
 	require.Equal(t, StatusTimeout, ParseStatus(completed[0].Fields[FieldParseStatus]))
-	require.Contains(t, completed[0].Message, "boom")
-	require.Contains(t, completed[0].Message, "at a.A")
+	require.Equal(t, "[12:00:00] [Server thread/ERROR]: boom\n\tat a.A(A.java:1)", completed[0].Message)
 
 	res := n.Result()
 	require.Equal(t, 1, res.Stats.TimeoutEvents)
@@ -381,7 +371,7 @@ func TestBungeeClockOnlyLineGetsDeterministicEventTime(t *testing.T) {
 	require.Equal(t, "2026-10-15T18:12:59Z", ev.EventTimeUTC,
 		"事件时间必须由 base 的当日 + 行内时刻决定，与采集时刻无关")
 	require.Equal(t, "INFO", ev.Level, "级别必须从 [INFO] 正确带出")
-	require.Contains(t, ev.Message, "Using mbed TLS")
+	require.Equal(t, "18:12:59 [INFO] Using mbed TLS based native cipher.", ev.Message)
 
 	// 同一个 base 下重复解析同一行：时间与哈希必须完全一致（这正是重导不漂移的前提）。
 	n2 := New(opts)

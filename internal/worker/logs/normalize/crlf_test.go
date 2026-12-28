@@ -47,9 +47,7 @@ func TestFeedCRLFMultilineJoinsLikeLF(t *testing.T) {
 	require.Len(t, crlf.Events, 1, "CRLF 不应改变多行归并")
 	require.Equal(t, lf.Events[0].Message, crlf.Events[0].Message)
 	require.Equal(t, lf.Events[0].CanonicalHash, crlf.Events[0].CanonicalHash)
-	require.NotContains(t, crlf.Events[0].Message, "\r")
-	require.Equal(t, strings.Count(lf.Events[0].Message, "\n"), strings.Count(crlf.Events[0].Message, "\n"),
-		"堆栈内部换行符应与 LF 输入一致")
+	require.Equal(t, strings.Join(lfLines, "\n"), crlf.Events[0].Message)
 }
 
 // 混行尾（同一文件内 LF 与 CRLF 并存）同样按终止符处理：既不多剥也不漏剥。

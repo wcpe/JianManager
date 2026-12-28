@@ -3,7 +3,6 @@ package router
 import (
 	"errors"
 	"net/http"
-	"strconv"
 
 	"github.com/gin-gonic/gin"
 
@@ -129,7 +128,7 @@ func (h *RegistrationHandler) RegisterRoutes(rg *gin.RouterGroup) {
 
 // parseRID 解析注册关系 ID（路径参数 :rid）。
 func parseRID(c *gin.Context) (uint, error) {
-	v, err := strconv.ParseUint(c.Param("rid"), 10, 64)
+	v, err := parseResourceID(c.Param("rid"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "无效的注册 ID"})
 		return 0, err

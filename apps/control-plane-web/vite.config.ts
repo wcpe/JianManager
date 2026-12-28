@@ -16,7 +16,7 @@ function resolveAppVersion(): string {
   try {
     return execFileSync(
       process.execPath,
-      [path.resolve(__dirname, '../../scripts/release-metadata.mjs'), '--print-version'],
+      [path.resolve(import.meta.dirname, '../../scripts/release-metadata.mjs'), '--print-version'],
       { encoding: 'utf8' },
     ).trim()
   } catch {
@@ -40,42 +40,27 @@ export default defineConfig(({ mode }) => {
   define: {
     __APP_VERSION__: JSON.stringify(appVersion),
   },
-  // 路由已按页 lazy 分割；第三方依赖**不再按名字拆 vendor chunk**（2025-10 首屏走查，见下）。
-  //
-  // 【为什么撤掉当年的 vendor 分组】原配置把 recharts/d3 拆成 'charts'、react 系拆成
-  // 'react-vendor'、其余拆成 'vendor'/'query'，本意是「vendor 极少变动、可长期缓存」。
-  // 但实测（rolldown 1.0.3 / vite 8.0.16）只要**给 recharts 命名分组**，rolldown 就会把
-  // react、react-dom 一并并进那个 chunk：产物里 `charts-*.js` 同时装着 recharts 与整个
-  // React 运行时，而**每个 chunk 都要 `import { require_react } from "./charts-*.js"`**。
-  // 于是这个 359 kB（gzip 106 kB）的 chunk 成为全站每页首屏的硬依赖，被写进
-  // dist/index.html 的 modulepreload——落地页（/，就是个仪表盘）也得先下完它才能跑。
-  //
-  // 实测对照（`npx vite build`，gzip，只统计首屏必需：入口 + index.html 预加载项）：
-  //   原配置                     入口 153 kB + charts 107 + react-vendor 138 + vendor 110
-  //                              + query 11 ≈ 519 kB，其中 recharts 占 107 kB
-  //   只保留 editor 分组（本配置） 入口 262 kB + react 3.2 + clsx 2.7 + preload-helper 0.7
-  //                              ≈ 268 kB；recharts 落在自己的 LineChart-*.js（322 kB，
-  //                              未被预加载，只有监控/客户端分发等真正画图的路由按需取）
-  //   只给 react 系命名、不给 charts 命名 → recharts 又被并进 react-vendor 并继续被预加载
-  //                              （同样实测过）；charts 与 react 系都命名也一样。
-  //
-  // 结论：命名分组在 rolldown 下换不来「更小的首屏」，只换来「更大的首屏」。
-  // 撤掉后回到 rolldown 默认分块——它按真实可达性分块，react 单独只有 8 kB，
-  // recharts 与编辑器各自独立成 chunk，都不进首屏预加载。
-  // 唯一保留的命名组是编辑器：codemirror 只被少数页面用到，独立分组仍符合原意且无害
-  // （实测它不在预加载列表里）。
   build: {
     // safe-delete 环境下 vite 清空 dist/assets（>50 文件的批量 rmSync）会被拦截报错
     // （SAFE_DELETE_BULK_CONFIRM_REQUIRED，见 .workbuddy 部署日志）。产物全部带内容哈希、
     // index.html 只引用本次构建的文件，残留旧 chunk 无害；彻底清理走脚本 rename 迁移。
     emptyOutDir: false,
-    rollupOptions: {
+    rolldownOptions: {
       output: {
-        manualChunks(id: string) {
-          if (!id.includes('node_modules')) return undefined
-          if (id.includes('@codemirror') || id.includes('codemirror') || id.includes('@lezer')) return 'editor'
-          // 其余一律交回 rolldown 默认分块：不要给 recharts / react / @tanstack 命名。
-          return undefined
+        // 只合并静态依赖。入口和登录后的外壳分别成组，页面、图表、编辑器仍然按需获取。
+        codeSplitting: {
+          groups: [
+            { name: 'editor', test: /(?:@codemirror|codemirror|@lezer)\//, priority: 60, includeDependenciesRecursively: false },
+            { name: 'icons', test: /\/node_modules\/lucide-react\//, minShareCount: 2, priority: 55, includeDependenciesRecursively: false },
+            { name: 'runtime', test: /\/node_modules\/(?:react|react-dom|scheduler)\//, priority: 55, includeDependenciesRecursively: false },
+            { name: 'motion', test: /\/node_modules\/(?:framer-motion|motion|motion-dom|motion-utils)\//, priority: 55, includeDependenciesRecursively: false },
+            { name: 'zh', test: /\/src\/i18n\/zh\.json$/, priority: 50 },
+            { name: 'en', test: /\/src\/i18n\/en\.json$/, priority: 50 },
+            { name: 'bootstrap', test: /\/src\/main\.tsx$/, priority: 40 },
+            { name: 'markdown', test: /\/node_modules\/(?:react-markdown|remark-gfm)\//, priority: 37 },
+            { name: 'controls', test: /\/packages\/ui\/src\/components\//, minShareCount: 3, priority: 35 },
+            { name: 'dashboard', test: /\/src\/pages\/DashboardPage\.tsx$/, priority: 30 },
+          ],
         },
       },
     },
@@ -83,7 +68,7 @@ export default defineConfig(({ mode }) => {
   plugins: [react(), tailwindcss()],
   // @jianmanager/ui 经 pnpm workspace 真依赖解析（源码 exports，Vite 直接转译），不再 alias。
   resolve: {
-    alias: [{ find: '@', replacement: path.resolve(__dirname, './src') }],
+    alias: [{ find: '@', replacement: path.resolve(import.meta.dirname, './src') }],
   },
   optimizeDeps: {
     // 第一方 workspace 包以**源码**形式被消费（exports 直接指向 src、由消费方 Vite 转译），
@@ -125,6 +110,8 @@ export default defineConfig(({ mode }) => {
   // vitest 双 project：node 跑纯逻辑单测（保留现状），
   // dom 跑 jsdom + testing-library 的组件 / 页面强断言（*.dom.test.tsx）。互不污染。
   test: {
+    // 无终端的分片运行也要持续输出进度，便于区分耗时测试与进程未退出。
+    reporters: process.stdout.isTTY ? undefined : ['tree'],
     /** 
      * 覆盖率（补齐规则与工具的脱节）。
      *

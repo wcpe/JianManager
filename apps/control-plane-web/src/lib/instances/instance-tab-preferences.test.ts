@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, vi, describe, expect, it } from 'vitest'
 
 import {
   DEFAULT_INSTANCE_TAB_PREFERENCES,
@@ -12,19 +12,17 @@ import {
 import { TAB_KEYS, type TabKey } from './instance-console-tabs'
 
 const store = new Map<string, string>()
-beforeAll(() => {
-  Object.defineProperty(globalThis, 'localStorage', {
-    configurable: true,
-    value: {
-      getItem: (key: string) => store.get(key) ?? null,
-      setItem: (key: string, value: string) => void store.set(key, String(value)),
-      removeItem: (key: string) => void store.delete(key),
-      clear: () => store.clear(),
-    },
+beforeEach(() => {
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => void store.set(key, String(value)),
+    removeItem: (key: string) => void store.delete(key),
+    clear: () => store.clear(),
   })
 })
-afterAll(() => {
-  Reflect.deleteProperty(globalThis, 'localStorage')
+afterEach(() => {
+  vi.unstubAllGlobals()
+  store.clear()
 })
 
 const allTabs: TabKey[] = [...TAB_KEYS]
@@ -34,10 +32,6 @@ function preferences(overrides: Partial<InstanceTabPreferences> = {}): InstanceT
 }
 
 describe('实例页签偏好解析', () => {
-  beforeEach(() => {
-    store.clear()
-  })
-
   it('显式 ?tab= 优先于 fixed/follow-last 偏好', () => {
     expect(resolveInstanceTab({
       searchParams: new URLSearchParams('tab=players&keep=1'),
@@ -154,4 +148,18 @@ describe('实例页签偏好解析', () => {
     expect(buildInstanceConsolePath(9, '/instances/1/files', '?tab=resource&seg=env')).toBe('/instances/9')
     expect(buildInstanceConsolePath(9, '/instances', '?status=RUNNING')).toBe('/instances/9')
   })
+})
+
+it('清空存储后新开的实例回到默认入口', () => {
+  writeInstanceTabPreferences(35, preferences({ lastTab: 'monitor' }))
+  localStorage.clear()
+  expect(readInstanceTabPreferences(35)).toEqual(DEFAULT_INSTANCE_TAB_PREFERENCES)
+})
+
+it('存储可读但配额耗尽时保留刚选择的页签', () => {
+  writeInstanceTabPreferences(36, preferences({ lastTab: 'monitor' }))
+  vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('quota') })
+  const next = preferences({ lastTab: 'players' })
+  writeInstanceTabPreferences(36, next)
+  expect(readInstanceTabPreferences(36)).toEqual(next)
 })

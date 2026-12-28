@@ -3,11 +3,12 @@ package top.wcpe.mc.jm.updater.wedge;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.function.Consumer;
 import java.util.logging.FileHandler;
 import java.util.logging.Formatter;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
-import java.util.logging.Logger;
+
 
 /** 楔子本地诊断日志，写入 gameDir/.jm-updater/logs/wedge.log。 */
 final class WedgeLogger implements AutoCloseable {
@@ -20,19 +21,20 @@ final class WedgeLogger implements AutoCloseable {
         }
     };
 
-    private final Logger logger;
+    private final Consumer<LogRecord> sink;
     private final FileHandler handler;
 
-    private WedgeLogger(Logger logger, FileHandler handler) {
-        this.logger = logger;
+    WedgeLogger(Consumer<LogRecord> sink) {
+        this(sink, null);
+    }
+
+    private WedgeLogger(Consumer<LogRecord> sink, FileHandler handler) {
+        this.sink = sink;
         this.handler = handler;
     }
 
     static WedgeLogger create(File gameDir) {
-        FileHandler handler;
-        Logger logger = Logger.getLogger("top.wcpe.mc.jm.updater.wedge." + System.identityHashCode(gameDir));
-        logger.setUseParentHandlers(false);
-        logger.setLevel(Level.ALL);
+        FileHandler handler = null;
         try {
             File logDir = new File(new File(gameDir, ".jm-updater"), "logs");
             Files.createDirectories(logDir.toPath());
@@ -42,34 +44,49 @@ final class WedgeLogger implements AutoCloseable {
             handler.setEncoding("UTF-8");
             handler.setFormatter(FORMATTER);
             handler.setLevel(Level.ALL);
-            logger.addHandler(handler);
+            return new WedgeLogger(handler::publish, handler);
         } catch (IOException | SecurityException e) {
-            handler = null;
+            if (handler != null) {
+                handler.close();
+            }
+            return new WedgeLogger(record -> { });
         }
-        return new WedgeLogger(logger, handler);
+    }
+
+    private void publish(Level level, String msg, Throwable cause) {
+        LogRecord record = new LogRecord(level, msg);
+        record.setThrown(cause);
+        sink.accept(record);
     }
 
     void info(String msg) {
-        logger.log(Level.INFO, msg);
+        publish(Level.INFO, msg, null);
     }
 
     void warn(String msg) {
-        logger.log(Level.WARNING, msg);
+        warn(msg, null);
+    }
+
+    void warn(String msg, Throwable cause) {
+        publish(Level.WARNING, msg, cause);
     }
 
     void error(String msg) {
-        logger.log(Level.SEVERE, msg);
+        error(msg, null);
+    }
+
+    void error(String msg, Throwable cause) {
+        publish(Level.SEVERE, msg, cause);
     }
 
     void debug(String msg) {
-        logger.log(Level.FINE, msg);
+        publish(Level.FINE, msg, null);
     }
 
     @Override
     public void close() {
         if (handler != null) {
             handler.close();
-            logger.removeHandler(handler);
         }
     }
 

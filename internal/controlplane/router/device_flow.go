@@ -2,6 +2,7 @@ package router
 
 import (
 	"errors"
+	"io"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -44,8 +45,11 @@ type deviceCodeRequest struct {
 // Code POST /api/v1/oauth/device/code
 func (h *DeviceFlowHandler) Code(c *gin.Context) {
 	var req deviceCodeRequest
-	// 允许空 body。
-	_ = c.ShouldBindJSON(&req)
+	// 允许 CLI 省略请求体，格式错误的请求不能创建记录。
+	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_request", "error_description": "请求体格式错误"})
+		return
+	}
 
 	// verificationURI 指向 CP 自己的设备授权页；用请求 Host 拼装以适配反代。
 	uri := buildBaseURL(c) + "/device"

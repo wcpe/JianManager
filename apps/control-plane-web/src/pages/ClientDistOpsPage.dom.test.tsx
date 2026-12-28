@@ -541,8 +541,7 @@ describe('页面 B 补充：查询按 Tab 懒加载（P0-2）', () => {
 
   /** 
    * B（statsQuery 收敛）回归锁：`/client-dist/stats` 仅在 overview / statistics 发。
-   * 逐 Tab 实测——正例轮询命中；反例在「本页确已发出其它请求」后限定短窗口观察，
-   * 确认其从未发出（stats 为挂载期查询，本页任何请求入账即代表启用查询均已发出）。
+   * 正例等真实请求命中。反例等当前页面的初始查询完成后核对请求清单。
    */
   const statsByTab: { tab: string; landmark: string; stats: boolean }[] = [
     { tab: 'overview', landmark: '分发健康', stats: true },
@@ -560,14 +559,14 @@ describe('页面 B 补充：查询按 Tab 懒加载（P0-2）', () => {
       const { hits, stop } = trackRequests()
       try {
         loginAs(ADMIN_TOKEN)
-        renderWithProviders(<ProtectionCenterPage />, { route: `/client-dist-ops?tab=${tab}` })
+        const { queryClient } = renderWithProviders(<ProtectionCenterPage />, { route: `/client-dist-ops?tab=${tab}` })
         expect(await screen.findByText(landmark)).toBeInTheDocument()
         // 本页确已发出请求（排除 MSW 监听未生效导致的空跑假阳性）。
-        expect(hits.length).toBeGreaterThan(0)
+        await waitFor(() => expect(hits.length).toBeGreaterThan(0))
         if (stats) {
           await waitFor(() => expect(count(hits, '/client-dist/stats')).toBeGreaterThan(0))
         } else {
-          await new Promise((r) => setTimeout(r, 250))
+          await waitFor(() => expect(queryClient.isFetching()).toBe(0))
           expect(count(hits, '/client-dist/stats')).toBe(0)
         }
       } finally {

@@ -6,13 +6,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/wcpe/JianManager/internal/worker/logs/catalog"
 	"github.com/wcpe/JianManager/internal/worker/logs/logtypes"
@@ -59,61 +59,76 @@ func boundaryService(t *testing.T, n int, merged, reverse bool) (*query.Service,
 			rows = append(rows, bad)
 		}
 	}
+	// 样本在整个用例中固定。只编排一次顺序、完整身份和 HTTP 行；
+	// 每次请求仍执行范围、选择器、上限和正反序切换，实际分页器不使用缓存。
+	type fixtureRow struct {
+		at           time.Time
+		id, selector string
+		body         []byte
+	}
+	query.SortEvents(rows)
+	fixtures := make([]fixtureRow, 0, len(rows))
+	for _, ev := range rows {
+		at, err := time.Parse(time.RFC3339Nano, ev.EventTimeUTC)
+		require.NoError(t, err)
+		id, err := hydrationIdentity(ev)
+		require.NoError(t, err)
+		body, err := json.Marshal(map[string]string{
+			"_time": ev.EventTimeUTC, "_msg": "message", "event_id": ev.EventID,
+			"log_source_id": ev.Source.LogSourceID, "source_generation": ev.Source.SourceGeneration,
+			"record_start": fmt.Sprint(ev.Record.Start), "record_end": fmt.Sprint(ev.Record.End),
+			"canonical_content_hash": ev.CanonicalHash, projectionGenerationField: ev.Fields[projectionGenerationField],
+		})
+		require.NoError(t, err)
+		fixtures = append(fixtures, fixtureRow{at, ev.EventID, id.selector(), append(body, '\n')})
+	}
 	var mu sync.Mutex
 	var windows []fakeVLWindow
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Query()
-		start, err := time.Parse(time.RFC3339Nano, p.Get("start"))
-		require.NoError(t, err)
-		end, err := time.Parse(time.RFC3339Nano, p.Get("end"))
-		require.NoError(t, err)
-		if !isSearchHydrationRequest(r) {
-			require.Contains(t, p.Get("query"), "| fields")
-			require.Contains(t, p.Get("query"), "| sort by (_time desc)")
-			require.NotContains(t, p.Get("query"), "sort by (_time desc,")
+		start, startErr := time.Parse(time.RFC3339Nano, p.Get("start"))
+		end, endErr := time.Parse(time.RFC3339Nano, p.Get("end"))
+		limit, limitErr := strconv.Atoi(p.Get("limit"))
+		if startErr != nil || endErr != nil || limitErr != nil {
+			t.Errorf("分页请求参数错误：%v / %v / %v", startErr, endErr, limitErr)
+			http.Error(w, "invalid window", http.StatusBadRequest)
+			return
 		}
-		limit, err := strconv.Atoi(p.Get("limit"))
-		require.NoError(t, err)
+		expr := p.Get("query")
+		hydrate := isSearchHydrationRequest(r)
+		var wanted map[string]bool
+		if hydrate {
+			wanted = searchFixtureHydrationIDs(t, r)
+		} else {
+			assert.Contains(t, expr, "| fields")
+			assert.Contains(t, expr, "| sort by (_time desc)")
+			assert.NotContains(t, expr, "sort by (_time desc,")
+		}
 		mu.Lock()
 		ordinal := len(windows)
-		if !isSearchHydrationRequest(r) {
+		if !hydrate {
 			windows = append(windows, fakeVLWindow{start: start, end: end, limit: limit})
 		}
 		mu.Unlock()
-		matched := append([]logtypes.Event(nil), rows...)
-		if isSearchHydrationRequest(r) {
-			ids := searchFixtureHydrationIDs(t, r)
-			matched = nil
-			for _, ev := range rows {
-				if ids[ev.EventID] {
-					matched = append(matched, ev)
-				}
-			}
-		}
-		if reverse != (ordinal%2 == 0) {
-			sort.SliceStable(matched, func(i, j int) bool {
-				return query.LessSortKey(query.SortKeyOf(matched[i]), query.SortKeyOf(matched[j]))
-			})
-		} else {
-			sort.SliceStable(matched, func(i, j int) bool {
-				return query.LessSortKey(query.SortKeyOf(matched[j]), query.SortKeyOf(matched[i]))
-			})
-		}
-		for _, ev := range matched {
-			et, _ := time.Parse(time.RFC3339Nano, ev.EventTimeUTC)
-			if et.Before(start) || !et.Before(end) {
-				continue
-			}
+		for i := range fixtures {
 			if limit == 0 {
 				break
 			}
-			line, encodeErr := json.Marshal(map[string]string{"_time": ev.EventTimeUTC, "_msg": "message", "event_id": ev.EventID, "log_source_id": ev.Source.LogSourceID, "source_generation": ev.Source.SourceGeneration, "record_start": fmt.Sprint(ev.Record.Start), "record_end": fmt.Sprint(ev.Record.End), "canonical_content_hash": ev.CanonicalHash, projectionGenerationField: ev.Fields[projectionGenerationField]})
-			require.NoError(t, encodeErr)
-			if !searchFixtureLineMatches(t, r, line) {
+			idx := i
+			if reverse == (ordinal%2 == 0) {
+				idx = len(fixtures) - 1 - i
+			}
+			row := &fixtures[idx]
+			if row.at.Before(start) || !row.at.Before(end) {
+				continue
+			}
+			if hydrate && (!wanted[row.id] || !strings.Contains(expr, row.selector)) {
 				continue
 			}
 			limit--
-			_, _ = w.Write(append(line, '\n'))
+			if _, err := w.Write(row.body); err != nil {
+				return
+			}
 		}
 	}))
 	t.Cleanup(srv.Close)

@@ -9,11 +9,14 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/wcpe/JianManager/internal/platform/httpclient"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
 
@@ -55,6 +58,17 @@ func (s *Server) FetchBinary(req *workerpb.FetchBinaryRequest, stream workerpb.W
 	}
 }
 
+// signedAssetClient 只供控制面显式标记的制品库分发使用。私网控制面允许 HTTP，
+// 保留短期签名及摘要校验，禁止跳转。用户输入的 URL 没有资产编号。
+func (s *Server) signedAssetClient(raw, suffix, sha string) (*http.Client, error) {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.Fragment != "" ||
+		path.Clean(u.Path) != u.Path || !strings.HasSuffix(u.Path, suffix) || strings.TrimSpace(u.Query().Get("token")) == "" || !validProbeSHA256(sha) {
+		return nil, errors.New("控制面制品下载参数无效")
+	}
+	return httpclient.WithoutRedirects(s.outboundClient()), nil
+}
+
 // fetchBinaryFromURL 远程下载到工作目录并（可选）校验摘要；进度经流上报。
 func (s *Server) fetchBinaryFromURL(ctx context.Context, req *workerpb.FetchBinaryRequest, stream workerpb.WorkerService_FetchBinaryServer, target, dest string) error {
 	if strings.TrimSpace(req.DownloadUrl) == "" {
@@ -62,23 +76,28 @@ func (s *Server) fetchBinaryFromURL(ctx context.Context, req *workerpb.FetchBina
 	}
 	want := strings.ToLower(strings.TrimSpace(req.Sha256))
 
-	slog.Info("二进制取件开始", "instance", req.InstanceUuid, "url", req.DownloadUrl, "dest", dest)
+	var client *http.Client
+	if req.CpAssetId != 0 {
+		var err error
+		client, err = s.signedAssetClient(req.DownloadUrl, fmt.Sprintf("/binary-assets/%d/download", req.CpAssetId), want)
+		if err != nil {
+			return stream.Send(fetchBinaryFailure(err.Error()))
+		}
+	} else {
+		client = s.artifactClient("binary")
+		defer client.CloseIdleConnections()
+	}
+	slog.Info("二进制取件开始", "assetID", req.CpAssetId, "instance", req.InstanceUuid, "host", httpclient.ArtifactHost(req.DownloadUrl), "dest", dest)
 	start := time.Now()
-	size, sum, err := downloadBinaryWithProgress(ctx, s.outboundClient(), req.DownloadUrl, target, func(downloaded, total int64) {
+	size, sum, err := downloadBinaryWithProgress(ctx, client, req.DownloadUrl, target, want, func(downloaded, total int64) {
 		// 进度帧发送失败（客户端已断开）不阻断下载本身：调用方据末帧缺失判定失败，
 		// 在这里中断反而会把「前端断开」与「取件失败」混为一谈。
 		_ = stream.Send(&workerpb.FetchBinaryProgress{Downloaded: downloaded, Total: total})
 	})
 	if err != nil {
-		slog.Warn("二进制取件失败", "instance", req.InstanceUuid, "url", req.DownloadUrl,
+		slog.Warn("二进制取件失败", "instance", req.InstanceUuid, "host", httpclient.ArtifactHost(req.DownloadUrl),
 			"elapsed", time.Since(start).Round(time.Second), "error", err)
 		return stream.Send(fetchBinaryFailure(err.Error()))
-	}
-	if want != "" && want != sum {
-		_ = os.Remove(target)
-		// 校验不符必须删除半成品：留着会被当成有效二进制启动（与 core 下载同一教训）。
-		return stream.Send(fetchBinaryFailure(
-			fmt.Sprintf("sha256 校验不符：期望 %s 实得 %s", want, sum)))
 	}
 	if err := applyBinaryExecutable(target, req.Executable); err != nil {
 		return stream.Send(fetchBinaryFailure(err.Error()))
@@ -117,16 +136,12 @@ func (s *Server) fetchBinaryFromLocalFile(req *workerpb.FetchBinaryRequest, stre
 	}
 
 	slog.Info("二进制取件开始（节点本地）", "instance", req.InstanceUuid, "src", clean, "dest", dest)
-	size, sum, err := copyBinaryFromFile(clean, target, func(downloaded, total int64) {
+	want := strings.ToLower(strings.TrimSpace(req.Sha256))
+	size, sum, err := copyBinaryFromFile(clean, target, want, func(downloaded, total int64) {
 		_ = stream.Send(&workerpb.FetchBinaryProgress{Downloaded: downloaded, Total: total})
 	})
 	if err != nil {
 		return stream.Send(fetchBinaryFailure(err.Error()))
-	}
-	want := strings.ToLower(strings.TrimSpace(req.Sha256))
-	if want != "" && want != sum {
-		_ = os.Remove(target)
-		return stream.Send(fetchBinaryFailure(fmt.Sprintf("sha256 校验不符：期望 %s 实得 %s", want, sum)))
 	}
 	if err := applyBinaryExecutable(target, req.Executable); err != nil {
 		return stream.Send(fetchBinaryFailure(err.Error()))
@@ -148,13 +163,13 @@ const binaryProgressStride = 1 << 20
 
 // downloadBinaryWithProgress 下载到 target（临时文件 + 原子 rename），边下边算 sha256，
 // 并周期性回调字节进度。任何失败都删除临时文件，不留半截目标。
-func downloadBinaryWithProgress(ctx context.Context, client *http.Client, url, target string, onProgress func(downloaded, total int64)) (int64, string, error) {
+func downloadBinaryWithProgress(ctx context.Context, client *http.Client, url, target, want string, onProgress func(downloaded, total int64)) (int64, string, error) {
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return 0, "", fmt.Errorf("创建工作目录失败: %w", err)
 	}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return 0, "", err
+		return 0, "", httpclient.ArtifactError(err)
 	}
 	if client == nil {
 		client = &http.Client{Timeout: 20 * time.Minute}
@@ -164,9 +179,9 @@ func downloadBinaryWithProgress(ctx context.Context, client *http.Client, url, t
 		c.Timeout = 20 * time.Minute
 		client = &c
 	}
-	resp, err := client.Do(httpReq)
+	resp, err := httpclient.DoArtifactGET(client, httpReq)
 	if err != nil {
-		return 0, "", fmt.Errorf("下载二进制失败: %w", err)
+		return 0, "", fmt.Errorf("下载二进制失败: %w", httpclient.ArtifactError(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
@@ -197,16 +212,25 @@ func downloadBinaryWithProgress(ctx context.Context, client *http.Client, url, t
 		_ = os.Remove(tmpPath)
 		return 0, "", fmt.Errorf("二进制下载不完整：期望 %d 字节实得 %d 字节", resp.ContentLength, size)
 	}
+	return commitBinary(tmpPath, target, size, hex.EncodeToString(h.Sum(nil)), want)
+}
+
+// 两种来源都先校验已关闭的临时文件。摘要不符时保留先前安装的二进制。
+func commitBinary(tmpPath, target string, size int64, sum, want string) (int64, string, error) {
+	if want != "" && want != sum {
+		_ = os.Remove(tmpPath)
+		return 0, "", fmt.Errorf("sha256 校验不符：期望 %s 实得 %s", want, sum)
+	}
 	if err := os.Rename(tmpPath, target); err != nil {
 		_ = os.Remove(tmpPath)
 		return 0, "", fmt.Errorf("落位二进制文件失败: %w", err)
 	}
-	return size, hex.EncodeToString(h.Sum(nil)), nil
+	return size, sum, nil
 }
 
 // copyBinaryFromFile 就地复制本地文件到 target（同样「临时文件 + 原子 rename」），
 // 边拷边算 sha256 并回调进度。用于 node_file 来源。
-func copyBinaryFromFile(src, target string, onProgress func(downloaded, total int64)) (int64, string, error) {
+func copyBinaryFromFile(src, target, want string, onProgress func(downloaded, total int64)) (int64, string, error) {
 	in, err := os.Open(src)
 	if err != nil {
 		return 0, "", fmt.Errorf("打开节点本地文件失败: %w", err)
@@ -241,11 +265,7 @@ func copyBinaryFromFile(src, target string, onProgress func(downloaded, total in
 		_ = os.Remove(tmpPath)
 		return 0, "", fmt.Errorf("复制不完整：源 %d 字节，实得 %d 字节（源文件可能在复制期间被改写）", st.Size(), size)
 	}
-	if err := os.Rename(tmpPath, target); err != nil {
-		_ = os.Remove(tmpPath)
-		return 0, "", fmt.Errorf("落位二进制文件失败: %w", err)
-	}
-	return size, hex.EncodeToString(h.Sum(nil)), nil
+	return commitBinary(tmpPath, target, size, hex.EncodeToString(h.Sum(nil)), want)
 }
 
 // copyWithProgress 把 src 拷到 dst，按 binaryProgressStride 回调进度（total<=0 表示未知长度）。

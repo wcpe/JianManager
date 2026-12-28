@@ -1,6 +1,7 @@
 package ws
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -168,6 +169,8 @@ type PluginSession struct {
 	// 读循环收到匹配的 command_result 时投递到对应 channel；调用方超时/会话断开则清理。
 	pendingMu sync.Mutex
 	pending   map[string]chan CommandResult
+	retired   chan struct{} // 分片、快照和断开事件全部清理后放行下一会话
+	done      chan struct{} // 仅读循环关闭，唤醒当前会话所有仍在等待的命令
 }
 
 // writeJSON 串行化地向探针写一帧 JSON，带写超时。
@@ -221,7 +224,8 @@ type PluginBridgeServer struct {
 	secretMu  sync.RWMutex
 	upgrader  websocket.Upgrader
 	mu        sync.Mutex
-	sessions  map[string]*PluginSession
+	sessions  map[string]*PluginSession // 已可下发命令的会话
+	latest    map[string]*PluginSession // 包含正在接替或清理的会话
 	onEvent   PluginEventHandler
 	// chunks 上行分片帧的重组器（§2.5）。跨实例共享一张表，按
 	// (实例, groupId) 隔离；读循环在语义分发之前调用，故下游永远拿到完整原帧。
@@ -242,6 +246,7 @@ func NewPluginBridgeServer(jwtSecret string) *PluginBridgeServer {
 			CheckOrigin: func(r *http.Request) bool { return true },
 		},
 		sessions: make(map[string]*PluginSession),
+		latest:   make(map[string]*PluginSession),
 		chunks:   newChunkAssembler(),
 	}
 }
@@ -311,26 +316,54 @@ func (s *PluginBridgeServer) Handler() http.HandlerFunc {
 			return
 		}
 
-		session := &PluginSession{InstanceID: instanceID, Conn: conn, pending: make(map[string]chan CommandResult)}
-		s.addSession(session) // 单活动会话：顶替并关闭旧连
-		slog.Info("插件桥已连接", "instanceId", instanceID, "remote", r.RemoteAddr)
-
-		go s.handleSession(session)
+		session := &PluginSession{
+			InstanceID: instanceID,
+			Conn:       conn,
+			pending:    make(map[string]chan CommandResult),
+			done:       make(chan struct{}),
+			retired:    make(chan struct{}),
+		}
+		if s.addSession(session) {
+			slog.Info("插件桥已连接", "instanceId", instanceID, "remote", r.RemoteAddr)
+			go s.handleSession(session)
+		}
 	}
 }
 
-// addSession 注册会话；同实例已有活动会话时顶替旧连（关闭旧 conn），保证单活动会话。
-func (s *PluginBridgeServer) addSession(session *PluginSession) {
+// 快照和分片按实例索引。先撤下旧连接，等其读循环清完再放行新连接。
+// 等待时不持有会话表锁，不同实例独立。连续重连时只有最后一个连接能上线。
+func (s *PluginBridgeServer) addSession(session *PluginSession) bool {
+	id := session.InstanceID
 	s.mu.Lock()
-	old := s.sessions[session.InstanceID]
-	s.sessions[session.InstanceID] = session
+	old := s.latest[id]
+	s.latest[id] = session
+	delete(s.sessions, id)
 	s.mu.Unlock()
 	if old != nil {
-		slog.Info("插件桥旧会话被新连顶替", "instanceId", session.InstanceID)
 		if err := old.Conn.Close(); err != nil {
-			slog.Debug("关闭被顶替的插件桥旧会话失败", "instanceId", session.InstanceID, "error", err)
+			slog.Debug("关闭被顶替的插件桥旧会话失败", "instanceId", id, "error", err)
 		}
+		<-old.retired
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.latest[id] != session {
+		// 后继负责关闭连接。当前连接未上线，无命令或缓存需要清理。
+		close(session.retired)
+		return false
+	}
+	s.sessions[id] = session
+	return true
+}
+
+// 清理回调可以再次查询会话表，全程不在锁内调用外部代码。
+func (s *PluginBridgeServer) retireSession(session *PluginSession) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.latest[session.InstanceID] == session {
+		delete(s.latest, session.InstanceID)
+	}
+	close(session.retired)
 }
 
 // removeSession 仅当表中当前会话正是 session 时移除（避免误删已被顶替的旧会话指针）。
@@ -348,7 +381,10 @@ func (s *PluginBridgeServer) removeSession(session *PluginSession) bool {
 // handleSession 处理一个探针会话的生命周期：连接冒泡 connected、心跳超时管理、
 // 读循环（ping→pong、hello 记录平台/版本、event 冒泡），退出时冒泡 disconnected。
 func (s *PluginBridgeServer) handleSession(session *PluginSession) {
+	defer s.retireSession(session)
 	defer func() {
+		active := s.removeSession(session)
+		close(session.done)
 		if err := session.Conn.Close(); err != nil {
 			slog.Debug("关闭插件桥会话失败", "instanceId", session.InstanceID, "error", err)
 		}
@@ -357,7 +393,7 @@ func (s *PluginBridgeServer) handleSession(session *PluginSession) {
 		// 推送快照同理：探针已断开，旧快照不再代表任何真实状态。
 		// 不清理会让心跳继续把该实例当作有推送源去采集，上报过期指标。
 		s.emitMetricDrop(session.InstanceID)
-		if s.removeSession(session) {
+		if active {
 			s.emit(PluginEvent{
 				InstanceUUID: session.InstanceID,
 				Type:         PluginEventDisconnected,
@@ -612,6 +648,14 @@ func (s *PluginBridgeServer) SendCommandAndWait(instanceID, requestID string, pa
 
 // SendCommandAndWait 只向取得句柄时的连接写出，不能在重连时把旧请求转给新连接。
 func (c ProbeCommandSession) SendCommandAndWait(requestID string, payload interface{}, timeout time.Duration) (CommandResult, error) {
+	return c.SendCommandAndWaitContext(context.Background(), requestID, payload, timeout)
+}
+
+// SendCommandAndWaitContext 在调用方取消时释放本次回执等待，不中断同连接的其他指令。
+func (c ProbeCommandSession) SendCommandAndWaitContext(ctx context.Context, requestID string, payload interface{}, timeout time.Duration) (CommandResult, error) {
+	if err := ctx.Err(); err != nil {
+		return CommandResult{}, err
+	}
 	session := c.session
 	if session == nil {
 		return CommandResult{}, ErrBridgeNotConnected
@@ -629,8 +673,18 @@ func (c ProbeCommandSession) SendCommandAndWait(requestID string, payload interf
 	select {
 	case res := <-ch:
 		return res, nil
+	case <-session.done:
+		// 最后一帧可能是回执，读循环退出前已投递的结果优先于断连。
+		select {
+		case res := <-ch:
+			return res, nil
+		default:
+			return CommandResult{}, ErrBridgeNotConnected
+		}
 	case <-timer.C:
 		return CommandResult{}, ErrBridgeCommandTimeout
+	case <-ctx.Done():
+		return CommandResult{}, ctx.Err()
 	}
 }
 

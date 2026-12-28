@@ -35,7 +35,7 @@ export function useAssistantChat(enabled: boolean) {
   const { t } = useTranslation()
   const conversations = useAssistantConversations(enabled)
   const [conversationId, setConversationId] = useState<number | null>(null)
-  const modelsQuery = useAssistantModels()
+  const modelsQuery = useAssistantModels(enabled)
   const createConversation = useCreateConversation()
   const submitRun = useSubmitRun()
   const cancelRun = useCancelRun()

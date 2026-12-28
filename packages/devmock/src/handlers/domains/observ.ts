@@ -1,4 +1,4 @@
-import { HttpResponse } from 'msw'
+import { HttpResponse, type DefaultBodyType } from 'msw'
 import { domainRoute } from '@jianmanager/devmock/inject'
 import { requireAuth } from '@jianmanager/devmock/auth-middleware'
 import { db } from '@jianmanager/devmock/db'
@@ -193,7 +193,7 @@ const NOTIFICATION_LEVEL_POOL: Notification['level'][] = ['info', 'success', 'wa
   进程清单要按「该节点的真实实例」生成，故直接读同一份 instances 命名空间。
   种子由 instance.ts 首次访问时写入，这里用惰性默认值保持两侧同源。
 */
-const instanceDb = db<{ id: number; uuid: string; nodeId: number; name: string; deletedAt?: string }>('instances', () => [])
+const instanceDb = db<{ id: number; uuid: string; nodeId: number; name: string; status: string; deletedAt?: string }>('instances', () => [])
 
 const alertRules = db<AlertRule>('alertRules', () => [
   {
@@ -413,13 +413,13 @@ function seedNotifications(): Notification[] {
   const generated: Notification[] = []
   for (let i = 4; i <= feedCount + 3; i++) {
     const offset = -Math.floor(((i - 3) / feedCount) * YEAR_MS)
-    const level = NOTIFICATION_LEVEL_POOL[i % NOTIFICATION_LEVEL_POOL.length]
+    const level = NOTIFICATION_LEVEL_POOL[i % NOTIFICATION_LEVEL_POOL.length] ?? 'info'
     generated.push({
       id: i,
       userId: 1,
       level,
       title: `批量运维事件 ${i - 3}`,
-      body: `server-${String(((i - 1) % instanceCount) + 1).padStart(4, '0')} 的 ${TASK_KIND_POOL[i % TASK_KIND_POOL.length]} 已记录`,
+      body: `server-${String(((i - 1) % instanceCount) + 1).padStart(4, '0')} 的 ${TASK_KIND_POOL[i % TASK_KIND_POOL.length] ?? 'jdk_install'} 已记录`,
       taskId: i % 5 === 0 ? `task-scale-${i}` : undefined,
       readAt: i % 4 === 0 ? iso(offset + 120_000) : undefined,
       createdAt: iso(offset),
@@ -515,8 +515,8 @@ function seedTasks(): Task[] {
       ? seq % 2 === 0
         ? 'running'
         : 'pending'
-      : TASK_TERMINAL_POOL[i % TASK_TERMINAL_POOL.length]
-    const kind = TASK_KIND_POOL[i % TASK_KIND_POOL.length]
+      : TASK_TERMINAL_POOL[i % TASK_TERMINAL_POOL.length] ?? 'succeeded'
+    const kind = TASK_KIND_POOL[i % TASK_KIND_POOL.length] ?? 'jdk_install'
     const offset = isRecent ? -(15_000 * seq) : -Math.floor((seq / taskCount) * YEAR_MS)
     const progress = state === 'succeeded' ? 100 : state === 'pending' ? 0 : 10 + (i % 85)
     generated.push({
@@ -619,8 +619,8 @@ function seedLogs(): LogRow[] {
   const generated: LogRow[] = []
   for (let i = 5; i <= logCount + 4; i++) {
     const instanceId = ((i - 1) % instanceCount) + 1
-    const source = LOG_SOURCE_POOL[i % LOG_SOURCE_POOL.length]
-    const level = LOG_LEVEL_POOL[i % LOG_LEVEL_POOL.length]
+    const source = LOG_SOURCE_POOL[i % LOG_SOURCE_POOL.length] ?? 'instance'
+    const level = LOG_LEVEL_POOL[i % LOG_LEVEL_POOL.length] ?? 'info'
     const offset = -Math.floor(((i - 4) / logCount) * YEAR_MS)
     generated.push({
       id: i,
@@ -693,14 +693,14 @@ function mockLogScope(url: URL): string {
   return JSON.stringify(['view', 'source', 'level', 'nodeId', 'instanceId', 'keyword', 'onlineOnly', 'from', 'to']
     .map((key) => [key, key === 'keyword' ? (url.searchParams.get(key) ?? '').trim() : url.searchParams.get(key) ?? '']))
 }
-function unsupportedLogExpression(url: URL): HttpResponse | null {
+function unsupportedLogExpression(url: URL): HttpResponse<DefaultBodyType> | null {
   const keyword = url.searchParams.get('keyword') ?? ''
   if (url.searchParams.get('advanced') === 'true' || url.searchParams.get('query')?.trim() || /\b(?:AND|OR|NOT)\b|\||(?:^|[\s(])(?:[A-Za-z_][A-Za-z0-9_.-]*|"[A-Za-z_][A-Za-z0-9_.-]*"):/.test(keyword)) {
     return HttpResponse.json({ error: 'UNSUPPORTED', message: 'mock 仅支持普通关键词；高级 LogsQL 请连接真实后端验证' }, { status: 501 })
   }
   return null
 }
-function mockLogView(url: URL, request: Request, required = false): MockLogView | HttpResponse {
+function mockLogView(url: URL, request: Request, required = false): MockLogView | HttpResponse<DefaultBodyType> {
   const unsupported = unsupportedLogExpression(url)
   if (unsupported) return unsupported
   const principal = request.headers.get('Authorization') ?? ''
@@ -722,7 +722,7 @@ function mockLogView(url: URL, request: Request, required = false): MockLogView 
   logViews.set(created.id, created)
   return created
 }
-function mockLogPage(url: URL, view: MockLogView): { start: number; items: LogRow[] } | HttpResponse {
+function mockLogPage(url: URL, view: MockLogView): { start: number; items: LogRow[] } | HttpResponse<DefaultBodyType> {
   const cursor = url.searchParams.get('cursor')
   const prefix = `${view.id}:`
   if (cursor && (!cursor.startsWith(prefix) || !/^\d+$/.test(cursor.slice(prefix.length)))) {
@@ -736,7 +736,7 @@ function mockLogPage(url: URL, view: MockLogView): { start: number; items: LogRo
 }
 const exactLogSummary = { coverage: { complete: true, targets: [], partial_reasons: [] }, quality: { duplicate_quality: 'exact', stats_quality: 'exact' }, truncated: false }
 
-function mockLogOperation(request: Request, operation: (rows: LogRow[], url: URL) => Record<string, unknown>): HttpResponse {
+function mockLogOperation(request: Request, operation: (rows: LogRow[], url: URL) => Record<string, unknown>): HttpResponse<DefaultBodyType> {
   const url = new URL(request.url)
   const view = mockLogView(url, request)
   if (view instanceof HttpResponse) return view
@@ -1278,6 +1278,7 @@ interface ObsNode {
 
 /** 全景观测读模型用到的实例快照字段（从 db('instances') 派生）。 */
 interface ObsInstance {
+  id: number
   nodeId: number
   status: string
 }

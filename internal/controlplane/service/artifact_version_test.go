@@ -5,17 +5,22 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/testutil/artifacttest"
 )
 
 type fakeArtifactVersionProvider struct {
@@ -127,11 +132,11 @@ func TestArtifactVersionService_SyncRejectsLocalUploadSource(t *testing.T) {
 }
 
 func TestArtifactVersionService_CacheVerifiesDigestAndResolvesInheritance(t *testing.T) {
-	svc, _ := newArtifactVersionService(t)
+	svc, assets := newArtifactVersionService(t)
 	pkg, source, err := svc.EnsureDefaultServerProbe()
 	require.NoError(t, err)
 	jar := []byte("serverprobe-v0.2.0")
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := artifacttest.New(t, assets, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write(jar)
 	}))
 	defer server.Close()
@@ -139,7 +144,7 @@ func TestArtifactVersionService_CacheVerifiesDigestAndResolvesInheritance(t *tes
 		Version:    "0.2.0",
 		ReleaseRef: "v0.2.0",
 		AssetName:  "ServerProbe-0.2.0.jar",
-		URL:        server.URL + "/ServerProbe-0.2.0.jar",
+		URL:        artifacttest.URL + "/ServerProbe-0.2.0.jar",
 		SHA256:     sha256Text(string(jar)),
 	}}})
 	_, err = svc.SyncSource(context.Background(), source.ID)
@@ -236,34 +241,27 @@ func TestArtifactVersionService_ProbeDownloadTokenIsBoundToVersionAndWorker(t *t
 // 客户端断连会取消 HTTP 请求的 ctx。若缓存下载沿用该 ctx，下载会被中途掐断成
 // 「写入临时文件失败: context canceled」，版本永远停在「尚未缓存」。
 func TestArtifactVersionService_CacheVersionOutlivesCallerContextCancel(t *testing.T) {
-	svc, _ := newArtifactVersionService(t)
+	svc, assets := newArtifactVersionService(t)
 	pkg, source, err := svc.EnsureDefaultServerProbe()
 	require.NoError(t, err)
 
 	jar := []byte("serverprobe-v0.3.0-large-jar-payload")
 	half := len(jar) / 2
-	halfWritten := make(chan struct{})
-	release := make(chan struct{})
-	// 模拟慢速大文件源：先吐一半并保持连接，直到调用方放行或自己观察到客户端断连。
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	// 在服务端发出第一段后、写完响应前取消调用方，下载上下文仍须有效。
+	artifacttest.New(t, assets, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(jar[:half])
-		if flusher, ok := w.(http.Flusher); ok {
-			flusher.Flush()
-		}
-		close(halfWritten)
-		select {
-		case <-release:
-			_, _ = w.Write(jar[half:])
-		case <-r.Context().Done():
-		}
+		w.(http.Flusher).Flush()
+		cancel()
+		_, _ = w.Write(jar[half:])
 	}))
-	defer server.Close()
 
 	svc.SetProvider(model.ArtifactProviderGitHubRelease, fakeArtifactVersionProvider{releases: []ArtifactRelease{{
 		Version:    "0.3.0",
 		ReleaseRef: "v0.3.0",
 		AssetName:  "ServerProbe-0.3.0.jar",
-		URL:        server.URL + "/ServerProbe-0.3.0.jar",
+		URL:        artifacttest.URL + "/ServerProbe-0.3.0.jar",
 		SHA256:     sha256Text(string(jar)),
 	}}})
 	_, err = svc.SyncSource(context.Background(), source.ID)
@@ -272,35 +270,11 @@ func TestArtifactVersionService_CacheVersionOutlivesCallerContextCancel(t *testi
 	require.NoError(t, err)
 	require.Len(t, versions, 1)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	type cacheResult struct {
-		version *model.ArtifactVersion
-		err     error
-	}
-	done := make(chan cacheResult, 1)
-	go func() {
-		cached, cerr := svc.CacheVersion(ctx, versions[0].ID)
-		done <- cacheResult{version: cached, err: cerr}
-	}()
-
-	<-halfWritten
-	// 等响应头与首个分块送达客户端，确保取消发生在「下载已开始流式传输」之后
-	// （对应真实场景：jar 已传了一半，浏览器侧才超时断连）。
-	time.Sleep(150 * time.Millisecond)
-	cancel() // 浏览器断连：调用方 ctx 取消
-	// 给仍绑定请求 ctx 的实现留出传播取消的时间；脱离请求生命周期的实现不受影响。
-	time.Sleep(200 * time.Millisecond)
-	close(release)
-
-	select {
-	case got := <-done:
-		require.NoError(t, got.err, "调用方断连不应掐断已开始的缓存下载")
-		require.NotZero(t, got.version.AssetID)
-		require.Equal(t, sha256Text(string(jar)), got.version.Asset.SHA256)
-	case <-time.After(15 * time.Second):
-		t.Fatal("缓存下载未在预期时间内完成")
-	}
+	cached, err := svc.CacheVersion(ctx, versions[0].ID)
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
+	require.NoError(t, err, "调用方断连不应掐断已开始的缓存下载")
+	require.NotZero(t, cached.AssetID)
+	require.Equal(t, sha256Text(string(jar)), cached.Asset.SHA256)
 }
 
 func sha256Text(value string) string {
@@ -312,20 +286,20 @@ func sha256Text(value string) string {
 // 版本 0.8.0（正式）与 0.9.0-rc1（预发布），用来验证「只挑正式版」。
 func newBootstrapService(t *testing.T) (*ArtifactVersionService, *httptest.Server) {
 	t.Helper()
-	svc, _ := newArtifactVersionService(t)
+	svc, assets := newArtifactVersionService(t)
 	jar := []byte("serverprobe-bootstrap")
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := artifacttest.New(t, assets, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write(jar)
 	}))
 	t.Cleanup(server.Close)
 	svc.SetProvider(model.ArtifactProviderGitHubRelease, fakeArtifactVersionProvider{releases: []ArtifactRelease{
 		{
 			Version: "0.8.0", ReleaseRef: "v0.8.0", AssetName: "ServerProbe-0.8.0.jar",
-			URL: server.URL + "/ServerProbe-0.8.0.jar", SHA256: sha256Text(string(jar)),
+			URL: artifacttest.URL + "/ServerProbe-0.8.0.jar", SHA256: "sha256:" + sha256Text(string(jar)),
 		},
 		{
 			Version: "0.9.0-rc1", ReleaseRef: "v0.9.0-rc1", AssetName: "ServerProbe-0.9.0-rc1.jar",
-			URL: server.URL + "/ServerProbe-0.9.0-rc1.jar", SHA256: sha256Text(string(jar)),
+			URL: artifacttest.URL + "/ServerProbe-0.9.0-rc1.jar", SHA256: sha256Text(string(jar)),
 		},
 	}})
 	return svc, server
@@ -342,7 +316,7 @@ func TestArtifactVersionService_BootstrapPrefersStableAndKeepsAdminDefault(t *te
 	require.True(t, first.DefaultVersionSet, "首次没有默认时应补上")
 	require.Equal(t, first.VersionID, first.DefaultVersionID)
 	require.False(t, first.Reused, "首次必然要下载")
-	require.NotEmpty(t, first.SHA256)
+	require.Equal(t, sha256Text("serverprobe-bootstrap"), first.SHA256)
 
 	second, err := svc.EnsureServerProbeReady(context.Background(), "")
 	require.NoError(t, err)
@@ -418,5 +392,100 @@ func TestIsPrereleaseVersion(t *testing.T) {
 	}
 	for version, want := range cases {
 		require.Equal(t, want, isPrereleaseVersion(version), "isPrereleaseVersion(%q)", version)
+	}
+}
+
+// GitHub 返回带算法名的摘要，数据库只保存规范化的十六进制值。
+func TestArtifactVersionService_BootstrapComparesDigestValue(t *testing.T) {
+	svc, _ := newBootstrapService(t)
+	ctx := t.Context()
+	first, err := svc.EnsureServerProbeReady(ctx, "")
+	require.NoError(t, err)
+	setDigest := func(value string) {
+		svc.SetProvider(model.ArtifactProviderGitHubRelease, fakeArtifactVersionProvider{releases: []ArtifactRelease{{
+			Version: "0.8.0", ReleaseRef: "v0.8.0", AssetName: "ServerProbe-0.8.0.jar",
+			URL: artifacttest.URL + "/ServerProbe-0.8.0.jar", SHA256: value,
+		}}})
+	}
+	for _, digest := range []string{first.SHA256, "sha256:" + first.SHA256, " SHA256:" + strings.ToUpper(first.SHA256) + " "} {
+		setDigest(digest)
+		next, err := svc.EnsureServerProbeReady(ctx, "")
+		require.NoError(t, err)
+		require.True(t, next.Reused)
+		require.Equal(t, first.VersionID, next.VersionID)
+		require.Equal(t, first.SHA256, next.SHA256)
+		require.False(t, next.DefaultVersionSet)
+	}
+
+	setDigest("sha256:" + sha256Text("different release content"))
+	_, err = svc.EnsureServerProbeReady(ctx, "")
+	require.ErrorIs(t, err, ErrArtifactReleaseInvalid)
+	cached, err := svc.cachedVersion(first.VersionID)
+	require.NoError(t, err)
+	require.Equal(t, first.SHA256, cached.ExpectedSHA256)
+	require.Equal(t, first.SHA256, cached.Asset.SHA256)
+}
+
+func TestArtifactVersionService_ReconnectBeforeResponse(t *testing.T) {
+	const release = "/repos/wcpe/ServerProbe/releases"
+	const artifact = "/ServerProbe-0.2.0.jar"
+	for _, stage := range []struct{ name, path string }{
+		{"版本清单", release}, {"探针制品", artifact},
+	} {
+		t.Run(stage.name, func(t *testing.T) {
+			svc, assets := newArtifactVersionService(t)
+			pkg, source, err := svc.EnsureDefaultServerProbe()
+			require.NoError(t, err)
+			jar := []byte("probe test data")
+			sum := sha256Text(string(jar))
+			var releaseCalls, artifactCalls atomic.Int32
+			artifacttest.New(t, assets, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != artifact {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				_, _ = w.Write(jar)
+			}))
+			tr := assets.httpClient.Transport.(*http.Transport)
+			dial := tr.DialContext
+			tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if artifactCalls.Add(1) == 1 && stage.path == artifact {
+					return nil, io.EOF
+				}
+				return dial(ctx, network, addr)
+			}
+			client := &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path != release {
+					return nil, io.ErrClosedPipe
+				}
+				if releaseCalls.Add(1) == 1 && stage.path == release {
+					return nil, io.EOF
+				}
+				data := []byte(fmt.Sprintf(`[{"tag_name":"v0.2.0","assets":[{"name":"ServerProbe-0.2.0.jar","browser_download_url":"%s","digest":"sha256:%s"}]}]`, artifacttest.URL+artifact, sum))
+				return &http.Response{StatusCode: http.StatusOK, ContentLength: int64(len(data)), Body: io.NopCloser(bytes.NewReader(data))}, nil
+			})}
+			provider := NewGitHubReleaseArtifactProvider(func() *http.Client { return client }, "")
+			provider.apiBase = "https://releases.example.test"
+			svc.SetProvider(model.ArtifactProviderGitHubRelease, provider)
+			_, err = svc.SyncSource(t.Context(), source.ID)
+			require.NoError(t, err)
+			versions, err := svc.ListVersions(pkg.ID)
+			require.NoError(t, err)
+			require.Len(t, versions, 1)
+			first, err := svc.CacheVersion(t.Context(), versions[0].ID)
+			require.NoError(t, err)
+			require.NotNil(t, first.Asset)
+			require.Equal(t, sum, first.Asset.SHA256)
+			second, err := svc.CacheVersion(t.Context(), versions[0].ID)
+			require.NoError(t, err)
+			require.NotZero(t, first.AssetID)
+			require.Equal(t, first.AssetID, second.AssetID)
+			want := map[string]int{release: 1, artifact: 1}
+			want[stage.path]++
+			require.Equal(t, want, map[string]int{release: int(releaseCalls.Load()), artifact: int(artifactCalls.Load())})
+			var count int64
+			require.NoError(t, svc.db.Model(&model.Asset{}).Where("sha256 = ?", sum).Count(&count).Error)
+			require.Equal(t, int64(1), count)
+		})
 	}
 }

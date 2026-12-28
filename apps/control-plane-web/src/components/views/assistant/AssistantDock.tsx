@@ -1,11 +1,26 @@
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ChevronDown, History, Maximize2, MessageSquarePlus, Sparkles, X } from 'lucide-react'
 import { Badge, Button } from '@jianmanager/ui'
-import { AssistantChatPanel } from '@/components/views/assistant/AssistantChatPanel'
 import { useAssistantChatCtx } from '@/components/views/assistant/assistant-chat-context'
 import { useAssistantConversationsInfinite } from '@/api/assistant-chat'
 import { useAuthStore } from '@/stores/auth'
+
+// 完整对话面板会加载 Markdown 渲染器。浮窗关闭时只保留共享会话和快捷入口。
+const AssistantChatPanel = lazy(() => import('./AssistantChatPanel').then(({ AssistantChatPanel }) => ({ default: AssistantChatPanel })))
+
+function FocusComposer({ panel, previous }: {
+  panel: RefObject<HTMLDivElement | null>
+  previous: RefObject<HTMLElement | null>
+}) {
+  useEffect(() => {
+    // 等输入框实际挂载。加载期间如果用户移走了焦点，尊重用户的选择。
+    if (document.activeElement === previous.current || document.activeElement === document.body) {
+      panel.current?.querySelector('textarea')?.focus()
+    }
+  }, [panel, previous])
+  return null
+}
 
 /** 
  * 全局助手浮窗（§5.4）。
@@ -60,17 +75,11 @@ export function AssistantDock({ open, onOpenChange }: AssistantDockProps) {
   /** 打开前聚焦的元素：关闭后要把焦点还回去（spec §5.5）。 */
   const restoreFocusRef = useRef<HTMLElement | null>(null)
 
-  // 打开时焦点移入，关闭时归还。
-  useEffect(() => {
-    if (open) {
-      restoreFocusRef.current = document.activeElement as HTMLElement | null
-      // 等浮窗渲染完成再聚焦输入框，否则 ref 还没挂上。
-      const id = window.setTimeout(() => {
-        panelRef.current?.querySelector<HTMLTextAreaElement>('textarea')?.focus()
-      }, 0)
-      return () => window.clearTimeout(id)
-    }
-    restoreFocusRef.current?.focus?.()
+  // 在浮窗取得焦点前记住入口，关闭时归还。
+  useLayoutEffect(() => {
+    if (!open) return
+    restoreFocusRef.current = document.activeElement as HTMLElement | null
+    return () => restoreFocusRef.current?.focus()
   }, [open])
 
   // 记住上次会话 id，供「关闭后再打开回到同一处」。
@@ -229,27 +238,30 @@ export function AssistantDock({ open, onOpenChange }: AssistantDockProps) {
         </div>
       ) : null}
 
-      <AssistantChatPanel
-        messages={chat.messages}
-        running={chat.running}
-        providerName={chat.providerName}
-        modelName={chat.modelName}
-        hint={
-          chat.noModel
-            ? t('assistant.chatNoModelHint', '尚未配置可用模型。请让平台管理员在「AI 助手」设置中添加供应商与模型。')
-            : null
-        }
-        onSend={chat.send}
-        onStop={chat.stop}
-        draft={chat.draft}
-        onDraftChange={chat.setDraft}
-        contextChips={chat.contextChips}
-        runError={chat.runError}
-        contextEntities={chat.contextEntities}
-        onAddContextEntity={chat.addContextEntity}
-        confirmationRunId={chat.runId}
-        toolCalls={chat.toolCalls}
-      />
+      <Suspense fallback={<p role="status" className="p-3 text-sm">{t('common.loading')}</p>}>
+        <AssistantChatPanel
+          messages={chat.messages}
+          running={chat.running}
+          providerName={chat.providerName}
+          modelName={chat.modelName}
+          hint={
+            chat.noModel
+              ? t('assistant.chatNoModelHint', '尚未配置可用模型。请让平台管理员在「AI 助手」设置中添加供应商与模型。')
+              : null
+          }
+          onSend={chat.send}
+          onStop={chat.stop}
+          draft={chat.draft}
+          onDraftChange={chat.setDraft}
+          contextChips={chat.contextChips}
+          runError={chat.runError}
+          contextEntities={chat.contextEntities}
+          onAddContextEntity={chat.addContextEntity}
+          confirmationRunId={chat.runId}
+          toolCalls={chat.toolCalls}
+        />
+        <FocusComposer panel={panelRef} previous={restoreFocusRef} />
+      </Suspense>
     </div>
   )
 }

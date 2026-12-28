@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -107,83 +109,72 @@ func (c queryDeadlineClient) Facets(ctx context.Context, _ AuthoritativeRange, _
 func TestQueryRequestTimeoutAppliesBeforeEveryRangeEntry(t *testing.T) {
 	for _, operation := range []string{"search", "stats", "fields", "facets", "tail", "follow-live"} {
 		t.Run(operation, func(t *testing.T) {
-			cat, key := queryLeaseCatalog(t, nil)
-			planner := NewPlanner(cat, nil)
-			t.Cleanup(func() { require.NoError(t, planner.Close()) })
-			var calls atomic.Int32
-			// 断言「调用时已施加请求级绝对截止时间」，但锚点必须是**调用时刻**而非子测试开始时刻。
-			//
-			// 原实现与 started.Add(50ms) 比较，存在两个不稳定来源：
-			//   1) started 在子测试入口取，而首个物理调用还要经历规划 + 租约登记，
-			//      这段抖动足以吃掉 50ms 预算；
-			//   2) Windows 计时器粒度约 15.6ms，10ms 的 TimeoutMS 会被上调到下一个 tick，
-			//      截止时间因此可能落在边界之外，断言随机翻红。
-			// 本用例真正要锁的是「截止时间来自请求预算、且不晚于调用发生」，故改为与
-			// 调用时刻比较，并给出宽于调度抖动的余量（2s）。
-			callWindow := 2 * time.Second
-			wait := func(ctx context.Context) error {
-				calls.Add(1)
-				deadline, ok := ctx.Deadline()
-				if !ok || deadline.After(time.Now().Add(callWindow)) {
-					return errors.New("未施加请求TimeoutMS绝对截止时间")
+			synctest.Test(t, func(t *testing.T) {
+				cat, key := queryLeaseCatalog(t, nil)
+				planner := NewPlanner(cat, nil)
+				t.Cleanup(func() { require.NoError(t, planner.Close()) })
+				var calls atomic.Int32
+				// 虚拟时钟精确区分请求的 200ms 预算与外层的一秒上限。
+				const requestMS = 200
+				expected := time.Now().Add(requestMS * time.Millisecond)
+				wait := func(ctx context.Context) error {
+					calls.Add(1)
+					deadline, ok := ctx.Deadline()
+					if !ok || !deadline.Equal(expected) {
+						return errors.New("未施加请求TimeoutMS绝对截止时间")
+					}
+					<-ctx.Done()
+					return ctx.Err()
 				}
-				<-ctx.Done()
-				return ctx.Err()
-			}
-			client := queryDeadlineClient{wait: wait, FuncRangeClient: FuncRangeClient{
-				SearchFn: func(ctx context.Context, _ AuthoritativeRange, _ RangeQuery) (RangeResult, error) {
-					return RangeResult{}, wait(ctx)
-				},
-				StatsFn: func(ctx context.Context, _ AuthoritativeRange, _ RangeQuery) (StatsResult, error) {
-					return StatsResult{}, wait(ctx)
-				},
-				TailFn: func(ctx context.Context, _ AuthoritativeRange, _ RangeQuery, _ TailMode) (RangeResult, error) {
-					return RangeResult{}, wait(ctx)
-				},
-			}}
-			svc := NewService(planner, client, "request-timeout")
-			parent, cancel := context.WithTimeout(context.Background(), time.Second)
-			defer cancel()
-			// TimeoutMS 取 200ms 而不是 10ms。
-			//
-			// 本用例要验证的是「请求级 TimeoutMS 会被施加为绝对截止时间、并且真的传导到
-			// 每个 Range 入口」，而不是「10ms 内能走完规划」。取 10ms 时，在 Windows
-			// （计时器粒度约 15.6ms）上规划+租约登记本身就可能吃掉整个窗口，
-			// 于是客户端根本没被调用（calls 恒为 0），断言随机翻红——
-			// 这属于测试对调度速度的隐含假设，不是产品行为缺陷。
-			req := QueryRequest{AuthorizedTargets: []string{key.String()}, Budget: Budget{TimeoutMS: 200}}
-			var queryErr *QueryError
-			var coverage Coverage
-			switch operation {
-			case "search":
-				response := svc.Search(parent, req)
-				queryErr, coverage = response.Err, response.Coverage
-				require.Empty(t, response.NextCursor)
-				require.False(t, response.Exhausted)
-			case "stats":
-				response := svc.Stats(parent, req, nil)
-				queryErr, coverage = response.Err, response.Coverage
-				require.NotEqual(t, StatsExact, response.Quality.StatsQuality)
-			case "fields":
-				response := svc.Fields(parent, req)
-				queryErr, coverage = response.Err, response.Coverage
-			case "facets":
-				response := svc.Facets(parent, req, []string{"level"}, 10)
-				queryErr, coverage = response.Err, response.Coverage
-			case "tail", "follow-live":
-				mode := TailViewBounded
-				if operation == "follow-live" {
-					mode = TailFollowLive
+				client := queryDeadlineClient{wait: wait, FuncRangeClient: FuncRangeClient{
+					SearchFn: func(ctx context.Context, _ AuthoritativeRange, _ RangeQuery) (RangeResult, error) {
+						return RangeResult{}, wait(ctx)
+					},
+					StatsFn: func(ctx context.Context, _ AuthoritativeRange, _ RangeQuery) (StatsResult, error) {
+						return StatsResult{}, wait(ctx)
+					},
+					TailFn: func(ctx context.Context, _ AuthoritativeRange, _ RangeQuery, _ TailMode) (RangeResult, error) {
+						return RangeResult{}, wait(ctx)
+					},
+				}}
+				svc := NewService(planner, client, "request-timeout")
+				parent, cancel := context.WithTimeout(context.Background(), time.Second)
+				defer cancel()
+				req := QueryRequest{AuthorizedTargets: []string{key.String()}, Budget: Budget{TimeoutMS: requestMS}}
+				var queryErr *QueryError
+				var coverage Coverage
+				switch operation {
+				case "search":
+					response := svc.Search(parent, req)
+					queryErr, coverage = response.Err, response.Coverage
+					require.Empty(t, response.NextCursor)
+					require.False(t, response.Exhausted)
+				case "stats":
+					response := svc.Stats(parent, req, nil)
+					queryErr, coverage = response.Err, response.Coverage
+					require.NotEqual(t, StatsExact, response.Quality.StatsQuality)
+				case "fields":
+					response := svc.Fields(parent, req)
+					queryErr, coverage = response.Err, response.Coverage
+				case "facets":
+					response := svc.Facets(parent, req, []string{"level"}, 10)
+					queryErr, coverage = response.Err, response.Coverage
+				case "tail", "follow-live":
+					mode := TailViewBounded
+					if operation == "follow-live" {
+						mode = TailFollowLive
+					}
+					response := svc.Tail(parent, req, mode)
+					queryErr, coverage = response.Err, response.Coverage
+					require.False(t, response.Exhausted)
 				}
-				response := svc.Tail(parent, req, mode)
-				queryErr, coverage = response.Err, response.Coverage
-				require.False(t, response.Exhausted)
-			}
-			require.NotNil(t, queryErr)
-			require.Equal(t, ErrCodeCancelled, queryErr.Code)
-			require.False(t, coverage.Complete)
-			require.Contains(t, coverage.PartialReasons, ReasonCancelled)
-			require.EqualValues(t, 1, calls.Load())
+				require.NotNil(t, queryErr)
+				require.Equal(t, ErrCodeCancelled, queryErr.Code)
+				require.False(t, coverage.Complete)
+				require.Contains(t, coverage.PartialReasons, ReasonCancelled)
+				require.EqualValues(t, 1, calls.Load())
+				require.NoError(t, parent.Err())
+			})
 		})
 	}
 }
@@ -206,65 +197,77 @@ func (c *queryDeadlineCatalog) PinLeasedRead(viewID string, now time.Time) (func
 }
 
 func TestQueryRequestTimeoutPlanningAndQueuedRangeDoNotPin(t *testing.T) {
-	cat, key := queryLeaseCatalog(t, nil)
-	observed := &queryDeadlineCatalog{Catalog: cat}
-	planner := NewPlanner(observed, nil)
-	t.Cleanup(func() { require.NoError(t, planner.Close()) })
-	svc := NewService(planner, UnimplementedRangeClient{}, "deadline-plan")
-	plan := planner.Plan(PlanRequest{TargetIDs: []string{key.String()}})
-	require.Nil(t, plan.Err)
-	observed.pins.Store(0)
-	cancelled, cancel := context.WithCancel(context.Background())
-	cancel()
-	_, release, err := svc.pinRange(cancelled, &plan)
-	release()
-	require.ErrorIs(t, err, context.Canceled)
-	require.Zero(t, observed.pins.Load(), "排队任务到期后不得进入实际read pin，更不能调用RangeClient")
-	require.NoError(t, planner.ReleaseView(plan.View.ViewID))
-	observed.wait = func() { <-time.After(30 * time.Millisecond) }
-	response := svc.OpenView(QueryRequest{AuthorizedTargets: []string{key.String()}, Budget: Budget{TimeoutMS: 10}})
-	require.NotNil(t, response.Err)
-	require.Equal(t, ErrCodeCancelled, response.Err.Code)
-	require.False(t, response.Coverage.Complete)
-	require.Empty(t, planner.Views())
-	record, _ := cat.Get(key)
-	require.Zero(t, record.ActiveLeaseCount(time.Now()))
+	synctest.Test(t, func(t *testing.T) {
+		cat, key := queryLeaseCatalog(t, nil)
+		observed := &queryDeadlineCatalog{Catalog: cat}
+		planner := NewPlanner(observed, nil)
+		t.Cleanup(func() { require.NoError(t, planner.Close()) })
+		svc := NewService(planner, UnimplementedRangeClient{}, "deadline-plan")
+		plan := planner.Plan(PlanRequest{TargetIDs: []string{key.String()}})
+		require.Nil(t, plan.Err)
+		observed.pins.Store(0)
+		cancelled, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, release, err := svc.pinRange(cancelled, &plan)
+		release()
+		require.ErrorIs(t, err, context.Canceled)
+		require.Zero(t, observed.pins.Load(), "排队任务到期后不得进入实际read pin，更不能调用RangeClient")
+		require.NoError(t, planner.ReleaseView(plan.View.ViewID))
+		observed.wait = func() { <-time.After(30 * time.Millisecond) }
+		response := svc.OpenView(QueryRequest{AuthorizedTargets: []string{key.String()}, Budget: Budget{TimeoutMS: 10}})
+		require.NotNil(t, response.Err)
+		require.Equal(t, ErrCodeCancelled, response.Err.Code)
+		require.False(t, response.Coverage.Complete)
+		require.Empty(t, planner.Views())
+		record, _ := cat.Get(key)
+		require.Zero(t, record.ActiveLeaseCount(time.Now()))
+	})
 }
 
 func TestQueryRequestTimeoutKeepsExportReservationUntilActualExit(t *testing.T) {
-	cat, key := queryLeaseCatalog(t, nil)
-	planner := NewPlanner(cat, nil)
-	t.Cleanup(func() { require.NoError(t, planner.Close()) })
-	entered, exit := make(chan context.Context, 1), make(chan struct{})
-	client := FuncRangeClient{SearchFn: func(ctx context.Context, _ AuthoritativeRange, _ RangeQuery) (RangeResult, error) {
-		entered <- ctx
-		<-exit
-		return RangeResult{Exhausted: true}, nil
-	}}
-	budget := &queryResourceRecorder{}
-	svc := NewServiceWithOptions(planner, client, "deadline-export", Options{ResourceBudget: budget})
-	done := make(chan SearchResponse, 1)
-	go func() {
-		done <- svc.Search(context.Background(), QueryRequest{AuthorizedTargets: []string{key.String()}, AllowProjectionDrift: true, Budget: Budget{MaxBytes: 512, TimeoutMS: 30}})
-	}()
-	readCtx := <-entered
-	<-readCtx.Done()
-	require.EqualValues(t, 512, budget.reserved.Load(), "整请求超时也必须等实际忽略ctx的协程退出才归还预留")
-	select {
-	case <-done:
-		t.Fatal("真实读取尚未退出就提前返回并释放保护")
-	default:
-	}
-	// 真实读取尚未退出 ⇒ 物理日不得可退休（与原来的「Detach 未被调用」等价）。
-	if ok, reason := cat.CanRetirePhysicalDay(key.UTCDay); ok {
-		t.Fatalf("真实读取尚未退出时物理日不得可退休：%s", reason)
-	}
-	close(exit)
-	response := <-done
-	require.NotNil(t, response.Err)
-	require.Equal(t, ErrCodeCancelled, response.Err.Code)
-	require.Empty(t, response.NextCursor)
-	require.Zero(t, budget.reserved.Load())
+	synctest.Test(t, func(t *testing.T) {
+		cat, key := queryLeaseCatalog(t, nil)
+		planner := NewPlanner(cat, nil)
+		t.Cleanup(func() { require.NoError(t, planner.Close()) })
+		entered, exit := make(chan context.Context, 1), make(chan struct{})
+		// 虚拟时钟只在所有协程都阻塞后推进，确保读取方先拿到预留。
+		release := sync.OnceFunc(func() { close(exit) })
+		defer release()
+		client := FuncRangeClient{SearchFn: func(ctx context.Context, _ AuthoritativeRange, _ RangeQuery) (RangeResult, error) {
+			entered <- ctx
+			<-exit
+			return RangeResult{Exhausted: true}, nil
+		}}
+		budget := &queryResourceRecorder{}
+		svc := NewServiceWithOptions(planner, client, "deadline-export", Options{ResourceBudget: budget})
+		done := make(chan SearchResponse, 1)
+		go func() {
+			done <- svc.Search(context.Background(), QueryRequest{AuthorizedTargets: []string{key.String()}, AllowProjectionDrift: true, Budget: Budget{MaxBytes: 512, TimeoutMS: 30}})
+		}()
+		var readCtx context.Context
+		select {
+		case readCtx = <-entered:
+		case response := <-done:
+			t.Fatalf("读取尚未开始，请求提前返回: %v", response.Err)
+		}
+		<-readCtx.Done()
+		require.EqualValues(t, 512, budget.reserved.Load(), "整请求超时也必须等实际忽略ctx的协程退出才归还预留")
+		select {
+		case <-done:
+			t.Fatal("真实读取尚未退出就提前返回并释放保护")
+		default:
+		}
+		// 真实读取尚未退出 ⇒ 物理日不得可退休（与原来的「Detach 未被调用」等价）。
+		if ok, reason := cat.CanRetirePhysicalDay(key.UTCDay); ok {
+			t.Fatalf("真实读取尚未退出时物理日不得可退休：%s", reason)
+		}
+		release()
+		response := <-done
+		require.NotNil(t, response.Err)
+		require.Equal(t, ErrCodeCancelled, response.Err.Code)
+		require.Empty(t, response.NextCursor)
+		require.Zero(t, budget.reserved.Load())
+	})
 }
 
 func TestQueryPreCancelledAdmissionDoesNotAllocateSnapshot(t *testing.T) {

@@ -461,6 +461,11 @@ func (p *ProvisionService) NodePorts(nodeID uint) (*NodePortsResult, error) {
 	return &NodePortsResult{NodeID: nodeID, Ranges: DefaultPortRanges(), Occupied: usage}, nil
 }
 
+const (
+	stageCoreCached     = "核心缓存命中：已从节点缓存秒级复用，跳过远程下载"
+	stageCoreDownloaded = "核心下载完成"
+)
+
 // provisionOnWorker 在 Worker 上下载/安装核心并写入 eula.txt / server.properties。
 // stage 非 nil 时各阶段经任务中心上报（323）；nil = 旧同步路径不上报。
 func (p *ProvisionService) provisionOnWorker(ctx context.Context, inst *model.Instance, core *CoreInfo, onlineMode bool, stageFn func(int, string)) error {
@@ -500,9 +505,9 @@ func (p *ProvisionService) provisionOnWorkerWithPolicy(ctx context.Context, inst
 		}
 		// stage 文案区分「缓存命中/下载中」：命中免远程下载，任务轨迹一眼可辨。
 		if cacheHit {
-			stage(60, "核心缓存命中：已从节点缓存秒级复用，跳过远程下载")
+			stage(60, stageCoreCached)
 		} else {
-			stage(60, "核心下载完成")
+			stage(60, stageCoreDownloaded)
 		}
 	}
 	stage(70, "写入 eula.txt / server.properties …")

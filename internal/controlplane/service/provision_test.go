@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -180,8 +181,9 @@ func TestProvisionServer_SpongeVanillaUsesGenericBackendFlow(t *testing.T) {
 	require.Empty(t, fake.download.Sha256)
 	require.Contains(t, fake.download.DownloadUrl, "/spongevanilla/1.21.1-12.0.4-RC2665/")
 	require.Equal(t, "eula=true\n", fake.writes["eula.txt"])
-	require.Contains(t, fake.writes["server.properties"], "online-mode=true")
-	require.Contains(t, fake.writes["server.properties"], "server-port=")
+	props := parseSimpleProperties(fake.writes["server.properties"])
+	require.Equal(t, "true", props["online-mode"])
+	require.Equal(t, strconv.Itoa(inst.ServerPort), props["server-port"])
 }
 
 func TestProvisionServer_SpongeForgeUsesForgeArgFiles(t *testing.T) {

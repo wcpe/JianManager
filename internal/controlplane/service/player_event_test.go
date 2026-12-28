@@ -223,3 +223,23 @@ func TestManagedConfigApplied_AppliedAtBothForms(t *testing.T) {
 		assert.Equal(t, "applied", applied.Result)
 	})
 }
+
+func TestPlayerEventsSubscribeAfterStop(t *testing.T) {
+	svc := NewPlayerEventService(nil, nil)
+	active, cancelActive := svc.Subscribe("test-instance")
+	svc.Stop()
+	late, cancelLate := svc.Subscribe("test-instance")
+	for _, ch := range []<-chan PlayerEvent{active, late} {
+		select {
+		case _, open := <-ch:
+			require.False(t, open)
+		default:
+			t.Fatal("关闭后的订阅不能再等待新事件")
+		}
+	}
+	cancelActive()
+	cancelLate()
+	cancelLate()
+	svc.Stop()
+	require.Empty(t, svc.subs)
+}

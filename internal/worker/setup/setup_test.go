@@ -160,11 +160,11 @@ func TestRun_WritesYMLRegistersPersists(t *testing.T) {
 	ymlPath := filepath.Join(workDir, "worker.yml")
 	raw, err := os.ReadFile(ymlPath)
 	require.NoError(t, err)
-	text := string(raw)
-	assert.Contains(t, text, "control_plane:")
-	assert.Contains(t, text, "edge-7")
-	assert.NotContains(t, text, "jmet_run", "enrollment token 绝不写入 worker.yml")
-	assert.NotContains(t, text, "secret-xyz", "node_secret 不写入 worker.yml")
+	assertWorkerDocument(t, raw, map[string]any{
+		"name": "edge-7", "control_plane": "cp:9100", "data_dir": dataDir,
+		"ws":  map[string]any{"port": defaultWSPort},
+		"log": map[string]any{"level": "info", "format": "json"},
+	})
 
 	// 身份持久化到 <data-dir>/etc/node-identity.json。
 	idPath := filepath.Join(dataDir, "etc", "node-identity.json")

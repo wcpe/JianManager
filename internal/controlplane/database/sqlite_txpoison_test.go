@@ -27,7 +27,7 @@ import (
 // 即愈」完全一致（重启 = 清空连接池）。
 //
 // 触发前提是同库多连接间锁竞争（读事务 SHARED 锁挡住写事务 COMMIT 的 EXCLUSIVE），
-// OOM/swap 风暴只是把持锁窗口放大到必然撞上。修复见 database.New：SQLite 收敛单连接。
+// OOM/swap 风暴只是把持锁窗口放大到必然撞上。生产路径由 WAL、写闸门和事务状态保护共同兜底。
 func TestSQLiteCommitBusyPoisonsConnection(t *testing.T) {
 	// busy_timeout 调小加速失败（生产默认 5000ms，慢 IO 下同样会耗尽）。
 	dsn := filepath.Join(t.TempDir(), "poison.db") + "?_pragma=busy_timeout(50)"
@@ -77,19 +77,10 @@ func TestSQLiteCommitBusyPoisonsConnection(t *testing.T) {
 	require.Contains(t, err.Error(), "cannot start a transaction within a transaction")
 }
 
-// TestNewSQLiteStressNoNestedTransactionError压力回归门：并发状态转换写 +
-// 事务内建/删 Bot + 故意回滚 + 慢读者（长持读事务，模拟 OOM/swap 慢 IO 把持锁窗口放大）
-// 混跑，断言全程不出现 "cannot start a transaction within a transaction" 与
-// "database is locked"。
-//
-// 修复前（连接池不设限）：慢读者的 SHARED 锁让并发写事务 COMMIT BUSY → 连接带打开
-// 事务回池 → 后续随机请求抽到毒连接报 nested transaction 错，本压力可稳定复现；
-// 修复后（database.New 对 SQLite 收敛单连接）：自身连接间锁竞争不复存在，应恒绿。
-//
-// 运行时长：约 5-10s（慢读者持锁 60ms×串行化；期间 GORM 的 SLOW SQL 日志是排队等待
-// 计入耗时所致，属预期观测，非异常）。
+// 两个只读事务先建立快照并保持到所有写者完成。写者需要穿过真实 WAL 和写闸门。
+// 旧夹具的 db.Begin() 会把读者也排进写队列，既没有并发持读，又会为每次写入人为等待。
 func TestNewSQLiteStressNoNestedTransactionError(t *testing.T) {
-	// busy_timeout 调小：修复前让 COMMIT BUSY 更快暴露；修复后单连接下无同库锁竞争，该值无关紧要。
+	t.Setenv(envSQLiteMaxOpenConns, "4")
 	dsn := filepath.Join(t.TempDir(), "stress.db") + "?_pragma=busy_timeout(50)"
 	db, err := New(config.DatabaseConfig{Driver: "sqlite", DSN: dsn})
 	require.NoError(t, err)
@@ -111,6 +102,23 @@ func TestNewSQLiteStressNoNestedTransactionError(t *testing.T) {
 	}
 	require.NoError(t, db.Create(inst).Error)
 
+	snapshot, ok := TxGuardSnapshotOf(db)
+	require.True(t, ok)
+	require.True(t, snapshot.WAL)
+	require.True(t, snapshot.WriteGateActive)
+	// 请求上下文只作死锁保护。若读事务错误地占住写闸门，测试能带着错误退出。
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	db = db.WithContext(ctx)
+	for range 2 {
+		reader := db.Begin(&sql.TxOptions{ReadOnly: true})
+		require.NoError(t, reader.Error)
+		defer func() { require.NoError(t, reader.Rollback().Error) }()
+		var got model.Instance
+		require.NoError(t, reader.First(&got, inst.ID).Error)
+		require.Equal(t, inst.ID, got.ID)
+	}
+
 	var (
 		mu       sync.Mutex
 		failures []string
@@ -127,36 +135,8 @@ func TestNewSQLiteStressNoNestedTransactionError(t *testing.T) {
 	const (
 		writers        = 6
 		itersPerWriter = 20
-		readerHold     = 60 * time.Millisecond
 	)
-	writersDone := make(chan struct{})
 	var writerWG sync.WaitGroup
-
-	// 慢读者：持读事务 60ms（> busy_timeout）再回滚，循环到写者收工。
-	// 模拟慢 IO 下长时间占着 SHARED 锁的读路径（列表页大查询、swap 抖动放大等）。
-	var readerWG sync.WaitGroup
-	for r := 0; r < 2; r++ {
-		readerWG.Add(1)
-		go func() {
-			defer readerWG.Done()
-			for {
-				select {
-				case <-writersDone:
-					return
-				default:
-				}
-				tx := db.Begin()
-				if tx.Error != nil {
-					record("reader begin", tx.Error)
-					continue
-				}
-				var got model.Instance
-				record("reader select", tx.First(&got, inst.ID).Error)
-				time.Sleep(readerHold)
-				record("reader rollback", tx.Rollback().Error)
-			}
-		}()
-	}
 
 	// 写者：模拟 transition 的状态回写（GORM 默认事务包 BEGIN/UPDATE/COMMIT）、
 	// 事务内建/删 Bot（删 bot 链路）、以及故意回滚的事务（回滚路径不得留残留事务）。
@@ -194,7 +174,10 @@ func TestNewSQLiteStressNoNestedTransactionError(t *testing.T) {
 						return err
 					}
 					return sentinel
-				}); err != nil && err != sentinel {
+				}); err != sentinel {
+					if err == nil {
+						err = fmt.Errorf("回滚事务未返回预期错误")
+					}
 					record("rollback tx", err)
 				}
 			}
@@ -202,8 +185,9 @@ func TestNewSQLiteStressNoNestedTransactionError(t *testing.T) {
 	}
 
 	writerWG.Wait()
-	close(writersDone)
-	readerWG.Wait()
+	var count int64
+	require.NoError(t, db.Unscoped().Model(&model.Bot{}).Count(&count).Error)
+	require.Zero(t, count, "显式删除和回滚都不能留下 Bot")
 
 	mu.Lock()
 	defer mu.Unlock()

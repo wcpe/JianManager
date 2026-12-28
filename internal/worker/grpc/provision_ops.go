@@ -18,10 +18,12 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/wcpe/JianManager/internal/platform/httpclient"
 	"github.com/wcpe/JianManager/internal/worker/artifactcache"
 	"github.com/wcpe/JianManager/internal/worker/process"
 	"github.com/wcpe/JianManager/proto/workerpb"
@@ -145,20 +147,18 @@ func (s *Server) fetchCoreFromCache(instanceUUID, want, coreKey, target string) 
 // downloadCoreToTarget 远程下载核心到 target 并（有 sha256 时）校验，成功后存入节点缓存。
 // 开始/结果都留日志：慢源下载被 CP 取消/中断时，此前 worker 全程零痕迹不可追查。
 func (s *Server) downloadCoreToTarget(ctx context.Context, req *workerpb.DownloadCoreRequest, target, dest, want, coreKey string) (int64, error) {
-	slog.Info("核心下载开始", "instance", req.InstanceUuid, "url", req.DownloadUrl)
+	slog.Info("核心下载开始", "instance", req.InstanceUuid, "host", httpclient.ArtifactHost(req.DownloadUrl))
 	start := time.Now()
-	size, sum, err := downloadFile(ctx, s.outboundClient(), req.DownloadUrl, target)
+	client := s.artifactClient("core")
+	defer client.CloseIdleConnections()
+	size, sum, err := downloadFile(ctx, client, req.DownloadUrl, target, want)
 	if err != nil {
-		slog.Warn("核心下载失败", "instance", req.InstanceUuid, "url", req.DownloadUrl,
+		slog.Warn("核心下载失败", "instance", req.InstanceUuid, "host", httpclient.ArtifactHost(req.DownloadUrl),
 			"elapsed", time.Since(start).Round(time.Second), "error", err)
 		return 0, err
 	}
 	slog.Info("核心下载完成", "instance", req.InstanceUuid, "size", size,
 		"elapsed", time.Since(start).Round(time.Second))
-	if want != "" && want != sum {
-		_ = os.Remove(target)
-		return 0, fmt.Errorf("核心 sha256 校验不符：期望 %s 实得 %s", want, sum)
-	}
 
 	// 存入缓存（键 = 实得 sha256，组合键写入 meta 供无 sha 源反查；存入失败不影响本次建实例）。
 	if s.cache != nil && sum != "" {
@@ -246,7 +246,9 @@ func (s *Server) InstallForgeServer(ctx context.Context, req *workerpb.InstallFo
 	}
 
 	installerPath := filepath.Join(inst.WorkDir, ".jianmanager", "forge-installer.jar")
-	if _, _, err := downloadAndVerify(ctx, s.outboundClient(), req.ForgeInstallerUrl, req.ForgeInstallerSha256, installerPath, "Forge installer"); err != nil {
+	client := s.artifactClient("forge")
+	defer client.CloseIdleConnections()
+	if _, _, err := downloadAndVerify(ctx, client, req.ForgeInstallerUrl, req.ForgeInstallerSha256, installerPath, "Forge installer"); err != nil {
 		return &workerpb.InstallForgeServerResponse{Success: false, Error: err.Error()}, nil
 	}
 
@@ -280,7 +282,7 @@ func (s *Server) InstallForgeServer(ctx context.Context, req *workerpb.InstallFo
 	}
 
 	modPath := filepath.Join(inst.WorkDir, "mods", modName)
-	size, _, err := downloadAndVerify(ctx, s.outboundClient(), req.SpongeforgeUrl, req.SpongeforgeSha256, modPath, "SpongeForge")
+	size, _, err := downloadAndVerify(ctx, client, req.SpongeforgeUrl, req.SpongeforgeSha256, modPath, "SpongeForge")
 	if err != nil {
 		return &workerpb.InstallForgeServerResponse{Success: false, Error: err.Error()}, nil
 	}
@@ -579,14 +581,9 @@ func isFileLockedErr(err error) bool {
 }
 
 func downloadAndVerify(ctx context.Context, client *http.Client, url, sha, destPath, label string) (int64, string, error) {
-	size, sum, err := downloadFile(ctx, client, url, destPath)
+	size, sum, err := downloadFile(ctx, client, url, destPath, sha)
 	if err != nil {
 		return 0, "", fmt.Errorf("下载 %s 失败: %w", label, err)
-	}
-	want := strings.ToLower(strings.TrimSpace(sha))
-	if want != "" && want != sum {
-		_ = os.Remove(destPath)
-		return 0, "", fmt.Errorf("%s sha256 校验不符：期望 %s 实得 %s", label, want, sum)
 	}
 	return size, sum, nil
 }
@@ -611,7 +608,19 @@ func (s *Server) DeployServerProbe(ctx context.Context, req *workerpb.DeployServ
 			return &workerpb.DeployServerProbeResponse{Success: false, Error: "ServerProbe 下载请求缺少有效版本或 sha256"}, nil
 		}
 		candidate := filepath.Join(pluginsDir, fmt.Sprintf(".%s-%d.download", serverProbeJarName, time.Now().UnixNano()))
-		_, _, err := downloadAndVerify(ctx, s.outboundClient(), req.DownloadUrl, req.Sha256, candidate, "ServerProbe 探针 jar")
+		probeURL, err := url.Parse(req.DownloadUrl)
+		if err != nil {
+			return &workerpb.DeployServerProbeResponse{Error: "探针分发地址无效"}, nil
+		}
+		id, err := strconv.ParseUint(path.Base(path.Dir(probeURL.Path)), 10, 64)
+		if err != nil || id == 0 {
+			return &workerpb.DeployServerProbeResponse{Error: "探针制品编号无效"}, nil
+		}
+		client, err := s.signedAssetClient(req.DownloadUrl, fmt.Sprintf("/probe-artifacts/%d/download", id), req.Sha256)
+		if err != nil {
+			return &workerpb.DeployServerProbeResponse{Error: err.Error()}, nil
+		}
+		_, _, err = downloadAndVerify(ctx, client, req.DownloadUrl, req.Sha256, candidate, "ServerProbe 探针 jar")
 		if err != nil {
 			_ = os.Remove(candidate)
 			return &workerpb.DeployServerProbeResponse{Success: false, Error: err.Error()}, nil
@@ -903,13 +912,15 @@ func (s *Server) ensureMavenDependency(ctx context.Context, cacheDir string, dep
 	if err := dep.validate(); err != nil {
 		return err
 	}
+	client := s.artifactClient("probe_dependency")
+	defer client.CloseIdleConnections()
 	for _, ext := range []string{"pom", "jar"} {
 		target := filepath.Join(cacheDir, dep.localPath(ext))
 		if hasNonEmptyFile(target) {
 			continue
 		}
 		source := dep.remoteURL(ext)
-		if err := downloadProbeDependency(ctx, s.outboundClient(), source, target); err != nil {
+		if err := downloadProbeDependency(ctx, client, source, target); err != nil {
 			return fmt.Errorf("%s:%s:%s %s 下载失败: %w", dep.group, dep.artifact, dep.version, ext, err)
 		}
 	}
@@ -973,11 +984,11 @@ func probeDependencyHTTPClient(client *http.Client) *http.Client {
 func requestProbeDependency(ctx context.Context, client *http.Client, sourceURL string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, sourceURL, nil)
 	if err != nil {
-		return nil, err
+		return nil, httpclient.ArtifactError(err)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, httpclient.ArtifactError(err)
 	}
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()
@@ -1016,18 +1027,14 @@ func writeProbeDependency(resp *http.Response, target string) error {
 	return os.Rename(tmp, target)
 }
 
-// downloadFile 流式下载 url 到 destPath，边写边算 sha256，返回字节数与 hex 小写摘要。
+// downloadFile 流式下载到临时文件，有预期摘要时先校验再替换目标，保留原有可用版本。
 // client 经进程级出站代理；为 nil 时回退一个 15min 超时的默认 client。
-func downloadFile(ctx context.Context, client *http.Client, url, destPath string) (int64, string, error) {
+func downloadFile(ctx context.Context, client *http.Client, url, destPath, expectedSHA string) (int64, string, error) {
 	if strings.TrimSpace(url) == "" {
 		return 0, "", fmt.Errorf("下载地址为空")
 	}
 	if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
 		return 0, "", fmt.Errorf("创建目录失败: %w", err)
-	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return 0, "", err
 	}
 	if client == nil {
 		client = &http.Client{Timeout: 15 * time.Minute}
@@ -1037,9 +1044,13 @@ func downloadFile(ctx context.Context, client *http.Client, url, destPath string
 		c.Timeout = 15 * time.Minute
 		client = &c
 	}
-	resp, err := client.Do(httpReq)
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return 0, "", fmt.Errorf("下载核心失败: %w", err)
+		return 0, "", httpclient.ArtifactError(err)
+	}
+	resp, err := httpclient.DoArtifactGET(client, httpReq)
+	if err != nil {
+		return 0, "", fmt.Errorf("下载核心失败: %w", httpclient.ArtifactError(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -1072,9 +1083,14 @@ func downloadFile(ctx context.Context, client *http.Client, url, destPath string
 		_ = os.Remove(tmpPath)
 		return 0, "", fmt.Errorf("核心下载不完整：期望 %d 字节实得 %d 字节", resp.ContentLength, n)
 	}
+	sum := hex.EncodeToString(h.Sum(nil))
+	if want := strings.ToLower(strings.TrimSpace(expectedSHA)); want != "" && want != sum {
+		_ = os.Remove(tmpPath)
+		return 0, "", fmt.Errorf("sha256 校验不符：期望 %s 实得 %s", want, sum)
+	}
 	if err := os.Rename(tmpPath, destPath); err != nil {
 		_ = os.Remove(tmpPath)
 		return 0, "", fmt.Errorf("落位核心文件失败: %w", err)
 	}
-	return n, hex.EncodeToString(h.Sum(nil)), nil
+	return n, sum, nil
 }

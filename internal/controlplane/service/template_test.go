@@ -3,27 +3,16 @@ package service
 import (
 	"testing"
 
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
-	"github.com/wcpe/JianManager/internal/controlplane/database"
+	"github.com/wcpe/JianManager/internal/testutil/testdb"
 )
 
 func setupTemplateTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	tmpDir := t.TempDir()
-	db, err := gorm.Open(sqlite.Open(tmpDir+"/test.db"), &gorm.Config{})
-	require.NoError(t, err)
-	require.NoError(t, database.AutoMigrate(db))
-	t.Cleanup(func() {
-		sqlDB, _ := db.DB()
-		if sqlDB != nil {
-			sqlDB.Close()
-		}
-	})
-	return db
+	return testdb.New(t)
 }
 
 func TestTemplateService_CreateListDelete(t *testing.T) {

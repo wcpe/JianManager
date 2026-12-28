@@ -121,8 +121,9 @@ export interface ModelPayload {
 }
 
 /** 可用模型列表（所有登录用户）。 */
-export function useAssistantModels() {
+export function useAssistantModels(enabled = true) {
   return useQuery({
+    enabled,
     queryKey: ['assistant', 'models'],
     queryFn: async () => {
       const { data } = await api.get<{ items: AssistantAvailableModel[]; defaultModelId: number | null }>(

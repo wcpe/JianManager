@@ -1,11 +1,16 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { http, HttpResponse } from 'msw'
+import { server } from '@jianmanager/devmock/server'
+import { API } from '@jianmanager/devmock/api'
 
 import { loginMockUser } from '@/test/auth'
 import { renderWithProviders } from '@/test/render'
 import { useConsoleStore } from '@/stores/console'
 import DashboardPage from './DashboardPage'
+// 布局用例仍挂载真实控制台。先加载路由模块，避免把首次转换整个依赖树的耗时算进 DOM 等待。
+import './InstanceDetailPage'
 
 vi.mock('@/api/events', () => ({
   useInstanceEvents: () => undefined,
@@ -13,7 +18,6 @@ vi.mock('@/api/events', () => ({
 vi.mock('@/api/instances', () => ({
   useInstances: () => ({ data: [{ id: 2, uuid: 'i-lobby', name: 'lobby-proxy', status: 'STOPPED' }] }),
   useInstanceSearch: () => ({ data: { items: [], total: 0, page: 1, pageSize: 30 } }),
-  useInstanceAggregate: () => ({ data: { total: 1, byStatus: { STOPPED: 1 }, byNode: [{ nodeId: 1, count: 1 }], byRole: {} } }),
   useInstance: () => ({ data: { id: 2, uuid: 'i-lobby', name: 'lobby-proxy', status: 'STOPPED', nodeId: 1, serverPort: 25577 } }),
   useSearchInstances: () => ({ data: { items: [], total: 0, page: 1, pageSize: 200 }, isLoading: false, isFetching: false }),
   useInstanceAggregate: () => ({ data: { total: 0, byStatus: { CRASHED: 0 }, byNode: [], byRole: {} } }),
@@ -72,7 +76,7 @@ vi.mock('@/api/notification-feed', () => ({
 describe('DashboardPage 宽屏布局', () => {
   beforeEach(() => {
     loginMockUser()
-    useConsoleStore.setState({ mobileNavRequest: 0 })
+    useConsoleStore.setState({ mobileNavRequest: 0, sidebarCollapsed: false, assistantDockOpen: false })
   })
 
   it('Shell、右列和工作区容器显式满宽，避免宽屏右侧留白', () => {
@@ -180,5 +184,44 @@ describe('DashboardPage 宽屏布局', () => {
 
     expect(within(mobileNav).getByRole('link', { name: '网络拓扑' })).toHaveAttribute('aria-current', 'page')
     expect(within(mobileNav).getByRole('link', { name: '分组管理' })).not.toHaveAttribute('aria-current')
+  })
+
+  it('浮窗打开才加载会话和模型，关闭后恢复入口焦点，重开保留草稿', async () => {
+    const user = userEvent.setup()
+    server.use(
+      http.get(API('/assistant/conversations'), () => HttpResponse.json({ items: [] })),
+      http.get(API('/assistant/models'), () => HttpResponse.json({ items: [], defaultModelId: null })),
+    )
+    const { queryClient } = renderWithProviders(<DashboardPage />, { route: '/instances' })
+    const models = ['assistant', 'models']
+    const conversations = ['assistant', 'chat', 'conversations']
+    expect(queryClient.getQueryState(models)?.fetchStatus).toBe('idle')
+    expect(queryClient.getQueryState(conversations)?.fetchStatus).toBe('idle')
+    const trigger = screen.getByRole('button', { name: '打开 AI 助手' })
+    await user.click(trigger)
+    const dock = screen.getByRole('complementary', { name: 'AI 助手' })
+    const field = await within(dock).findByRole('textbox', { name: '输入消息' })
+    await waitFor(() => {
+      expect(field).toHaveFocus()
+      expect(queryClient.getQueryState(models)?.status).toBe('success')
+      expect(queryClient.getQueryState(conversations)?.status).toBe('success')
+    })
+    await user.type(field, '保留这份草稿')
+    await user.keyboard('{Escape}')
+    expect(trigger).toHaveFocus()
+    expect(screen.queryByRole('complementary', { name: 'AI 助手' })).toBeNull()
+    await user.click(trigger)
+    const reopened = await screen.findByRole('textbox', { name: '输入消息' })
+    expect(reopened).toHaveValue('保留这份草稿')
+    await user.clear(reopened)
+    await user.keyboard('{Escape}')
+  })
+
+  it('直接打开助手页面会启用模型和会话查询', async () => {
+    const { queryClient } = renderWithProviders(<DashboardPage />, { route: '/assistant' })
+    await waitFor(() => {
+      expect(queryClient.getQueryState(['assistant', 'models'])?.status).toBe('success')
+      expect(queryClient.getQueryState(['assistant', 'chat', 'conversations'])?.status).toBe('success')
+    })
   })
 })

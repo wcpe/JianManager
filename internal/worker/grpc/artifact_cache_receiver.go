@@ -1,6 +1,7 @@
 package grpc
 
 import (
+	"context"
 	"errors"
 	"io"
 
@@ -28,6 +29,9 @@ func (s *ArtifactCacheReceiver) Store(stream workerpb.ArtifactCacheService_Store
 		return status.Error(codes.FailedPrecondition, "节点制品缓存未启用")
 	}
 	first, err := stream.Recv()
+	if err == io.EOF {
+		return status.Error(codes.InvalidArgument, "缺少版本头")
+	}
 	if err != nil {
 		return err
 	}
@@ -56,10 +60,16 @@ func (s *ArtifactCacheReceiver) Store(stream workerpb.ArtifactCacheService_Store
 			received += int64(len(b))
 		}
 	})
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return status.FromContextError(err).Err()
+	}
 	if errors.Is(err, artifactcache.ErrIntegrity) {
 		return status.Error(codes.DataLoss, "制品校验失败")
 	}
 	if err != nil {
+		if ctxErr := stream.Context().Err(); ctxErr != nil {
+			return status.FromContextError(ctxErr).Err()
+		}
 		return status.Error(codes.Internal, "节点制品缓存写入失败")
 	}
 	return stream.SendAndClose(&workerpb.ArtifactCacheReceipt{Sha256: h.Sha256, Size: h.Size})

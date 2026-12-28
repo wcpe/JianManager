@@ -9,13 +9,13 @@ package service
  */
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/testutil/auditcheck"
 )
 
 // newAuditTestDB 建审计表。
@@ -64,8 +64,7 @@ func TestAuditToolExecution_CorrelationIDsPersisted(t *testing.T) {
 	require.Equal(t, "call-xyz", got.CallID)
 
 	// 参数原文不得进审计详情：审计可见面更广，只留摘要。
-	require.NotContains(t, got.Detail, "argsFrozen")
-	require.Contains(t, got.Detail, "hash123", "详情应含参数摘要以便比对")
+	require.Equal(t, "hash123", auditcheck.Detail(t, got.Detail, "argsHash", "confirmationId", "policy", "tool")["argsHash"])
 }
 
 // TestAuditToolExecution_FailureAlsoRecorded 失败的写操作也要留审计。
@@ -85,7 +84,7 @@ func TestAuditToolExecution_FailureAlsoRecorded(t *testing.T) {
 	var got model.AuditLog
 	require.NoError(t, db.First(&got).Error)
 	require.True(t, got.Failed, "失败操作必须标 failed")
-	require.Contains(t, got.Error, "节点未连接")
+	require.Equal(t, "节点未连接", got.Error)
 	require.Equal(t, "node", got.TargetType)
 	require.NotNil(t, got.RunID)
 	require.Equal(t, uint(100), *got.RunID)
@@ -172,6 +171,5 @@ func TestAuditToolExecution_DetailHasNoRawArgs(t *testing.T) {
 
 	var got model.AuditLog
 	require.NoError(t, db.First(&got).Error)
-	require.False(t, strings.Contains(got.Detail, "sensitive"), "参数原文泄漏进审计详情")
-	require.Contains(t, got.Detail, "abc")
+	require.Equal(t, "abc", auditcheck.Detail(t, got.Detail, "argsHash", "confirmationId", "policy", "tool")["argsHash"])
 }

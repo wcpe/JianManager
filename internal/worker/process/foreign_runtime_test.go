@@ -11,6 +11,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/wcpe/JianManager/internal/testutil/auditcheck"
 )
 
 // mustListenLocal 在回环地址上占用一个由内核分配的端口（端口占用正例夹具）。
@@ -66,8 +68,8 @@ func TestOrphanScan_ForeignRuntimeDriftOutsideServersDir(t *testing.T) {
 	require.Len(t, *audits, 1)
 	assert.Equal(t, "orphan.foreign_runtime_detected", (*audits)[0].action)
 	assert.Equal(t, uuid, (*audits)[0].targetID)
-	assert.Contains(t, (*audits)[0].detail, `"policy":"observe"`)
-	assert.Contains(t, (*audits)[0].detail, `"pid":5011`)
+	require.Equal(t, "observe", auditcheck.Detail(t, (*audits)[0].detail)["policy"])
+	require.Equal(t, float64(5011), auditcheck.Detail(t, (*audits)[0].detail)["pid"])
 
 	// 观测缓存经心跳快照对外可见。
 	states := m.GetAllInstanceStates()
@@ -244,8 +246,8 @@ func TestOrphanScan_ForeignRuntimeIgnoresNonRuntimeProcess(t *testing.T) {
 	require.Len(t, *audits, 1, "仍需落一条审计（不静默），且同一壳进程不重复落")
 	assert.Equal(t, "orphan.foreign_runtime_unmatched", (*audits)[0].action)
 	assert.Equal(t, uuid, (*audits)[0].targetID)
-	assert.Contains(t, (*audits)[0].detail, `"policy":"observe_only"`)
-	assert.Contains(t, (*audits)[0].detail, `"pid":4101`)
+	require.Equal(t, "observe_only", auditcheck.Detail(t, (*audits)[0].detail)["policy"])
+	require.Equal(t, float64(4101), auditcheck.Detail(t, (*audits)[0].detail)["pid"])
 }
 
 // TestOrphanScan_ForeignRuntimeStillDetectsJavaAlongsideShell：目录里 shell 与 java 共存时，

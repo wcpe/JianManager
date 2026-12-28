@@ -297,19 +297,7 @@ func TestAdopt_DoesNotReserializeStructuredContent(t *testing.T) {
 	head := layerHeadOf(t, db, file.ID, inst.ID)
 	require.NotNil(t, head)
 
-	// 这些特征在「解析 → 重新序列化」后必然丢失或改变。
-	for _, marker := range []string{
-		"# 顶部注释：保留原文即可",            // 注释
-		"    port: 25565",          // 4 空格缩进
-		`"中文 MOTD · 带特殊字符 <>&\"'"`, // 引号风格
-		"block: |",                 // 块标量
-		"folded: >",                // 折叠标量
-		"enabled: true     # 行尾注释", // 行尾注释
-		"中文键值对 ✓",                  // 非 ASCII
-	} {
-		assert.Contains(t, head.Content, marker, "原文特征必须保留（说明未重新序列化）")
-	}
-	// 原文整体相等是最强断言。
+	// 逐字节保留注释、缩进、块标量及引号风格。
 	assert.Equal(t, messyYAML, head.Content)
 }
 

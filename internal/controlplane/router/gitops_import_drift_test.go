@@ -22,6 +22,7 @@ import (
 	cpgrpc "github.com/wcpe/JianManager/internal/controlplane/grpc"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
+	"github.com/wcpe/JianManager/internal/testutil/auditcheck"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
 
@@ -319,7 +320,11 @@ func TestGitOpsImportAudit(t *testing.T) {
 	for i, row := range logs {
 		require.Equal(t, i >= 2, row.Failed)
 		require.NotEmpty(t, row.Action)
-		require.NotContains(t, row.Detail+row.Error+row.TargetID, text)
+		require.Equal(t, float64([]int{201, 200, 403, 400}[i]), auditcheck.Detail(t, row.Detail, "status")["status"])
+		require.Equal(t, []string{"", "", "FORBIDDEN", "INVALID_REQUEST"}[i], row.Error)
+		if i >= 2 {
+			require.True(t, row.TargetID == "" || row.TargetID == "1", "拒绝的请求不应记录正文")
+		}
 	}
 	require.Equal(t, id, logs[0].TargetID)
 	require.Equal(t, itoa(f.own), logs[1].TargetID)
@@ -416,7 +421,8 @@ func TestGitOpsImportConflictAccess(t *testing.T) {
 	require.NoError(t, f.db.Where("action = ? AND failed = ?", "gitops.conflict.resolve", false).Find(&audit).Error)
 	require.Len(t, audit, 1)
 	require.Equal(t, itoa(entry.ConflictID), audit[0].TargetID)
-	require.NotContains(t, audit[0].Detail+audit[0].Error, manual)
+	require.Empty(t, audit[0].Error)
+	require.Equal(t, float64(200), auditcheck.Detail(t, audit[0].Detail, "status")["status"])
 	f.deny(t, "instance.read")
 	f.request(t, f.member, "GET", path, nil, 404)
 	f.request(t, f.member, "POST", path+"/confirm", confirm, 404)

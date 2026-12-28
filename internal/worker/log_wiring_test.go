@@ -3,7 +3,6 @@ package config
 import (
 	"log/slog"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -106,20 +105,14 @@ func TestMaxWALBytesHasFiniteDefault(t *testing.T) {
 	}
 }
 
-// TestWALBudgetNoticeNamesTheUnlimitedCase：「显式不限」必须被点名。
-//
-// 因为 viper 默认值与显式写 0 落到同一个值上，现场光看配置值分不清
-// 「我没配」与「我配成不限」——两者都该被提醒，而默认有限之后前者不再出现。
+// 有限与不限两种预算的提醒行为必须可区分，不绑定具体日志文案。
 func TestWALBudgetNoticeNamesTheUnlimitedCase(t *testing.T) {
-	cfg := loadTestConfig(t)
-	cfg.LogCapacity.MaxWALBytes = 0
-	notice := cfg.WALBudgetNotice()
-	if notice == "" {
-		t.Fatal("显式不限必须提醒（否则「没有上界」这一状态在现场不可见）")
+	cfg := &Config{}
+	if cfg.WALBudgetNotice() == "" {
+		t.Fatal("不限字节数时必须提示")
 	}
-	for _, want := range []string{"max_wal_bytes=0", "不限", "上界"} {
-		if !strings.Contains(notice, want) {
-			t.Errorf("提醒应包含 %q：%s", want, notice)
-		}
+	cfg.LogCapacity.MaxWALBytes = 1
+	if cfg.WALBudgetNotice() != "" {
+		t.Fatal("有限预算不能提示为不限")
 	}
 }

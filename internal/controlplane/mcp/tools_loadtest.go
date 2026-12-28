@@ -80,7 +80,7 @@ func loadTestTemplateToolSpecs() []toolSpec {
 				Name:        "loadtest_template_delete",
 				Description: "删除压测模板（危险操作）。必须传 confirmTemplateName，其值需精确等于模板名称，否则拒绝执行",
 				InputSchema: objectSchema(map[string]any{
-					"id":                  numberProp("模板 ID"),
+					"id":                  resourceIDProp("模板 ID"),
 					"confirmTemplateName": stringProp("精确确认：必须等于目标模板的名称"),
 				}, []string{"id", "confirmTemplateName"}),
 			},
@@ -185,7 +185,7 @@ func loadTestRunToolSpecs() []toolSpec {
 
 // runIDSchemaWithout 构造带 id 必填的模板更新 schema。
 func runIDSchemaWithout(body map[string]any, idDesc string) map[string]any {
-	properties := map[string]any{"id": numberProp(idDesc)}
+	properties := map[string]any{"id": resourceIDProp(idDesc)}
 	for key, value := range body {
 		properties[key] = value
 	}

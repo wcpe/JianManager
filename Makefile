@@ -1,4 +1,4 @@
-.PHONY: build build-cp build-worker build-jmctl build-jmagent build-web dev-cp dev-web lint vet test test-plain e2e clean proto embed-web embed-install-scripts embed-cfr embed-client-updater embed-worker clear-worker-embed gen-licenses docker dist dist-bin dist-full dist-slim dist-all dist-bin-full dist-bin-slim dist-jm dist-jm-npm dist-jmctl dist-prep
+.PHONY: build build-cp build-worker build-jmctl build-jmagent build-web dev-cp dev-web lint vet test test-plain test-real-cfr e2e e2e-real-probe e2e-real-vl clean proto embed-web embed-install-scripts embed-cfr embed-client-updater embed-worker clear-worker-embed gen-licenses docker dist dist-bin dist-full dist-slim dist-all dist-bin-full dist-bin-slim dist-jm dist-jm-npm dist-jmctl dist-prep
 
 # Windows 原生终端（PowerShell/cmd）下 GNU make 默认用 cmd.exe 执行 recipe，而本文件 recipe
 # 全为 POSIX 命令（mkdir -p / cp -r / sed …），cmd 下会报「命令语法不正确」。检测到
@@ -79,7 +79,7 @@ embed-client-updater:
 # 不跑此目标时 Worker 不捆绑 CFR，首次反编译回退到数据根缓存 / 按需下载（联网）。
 embed-cfr:
 	mkdir -p internal/worker/embed/cfr
-	curl -fsSL -o internal/worker/embed/cfr/cfr.jar https://repo1.maven.org/maven2/org/benf/cfr/0.152/cfr-0.152.jar
+	curl -fsSL --retry 3 --connect-timeout 15 --max-time 60 -o internal/worker/embed/cfr/cfr.jar https://repo1.maven.org/maven2/org/benf/cfr/0.152/cfr-0.152.jar
 	echo "f686e8f3ded377d7bc87d216a90e9e9512df4156e75b06c655a16648ae8765b2  internal/worker/embed/cfr/cfr.jar" | sha256sum -c -
 
 # ── 发布产物交叉编译（windows+linux，对齐 .github/workflows/release.yml build job）──
@@ -218,9 +218,24 @@ test:
 test-plain:
 	scripts/go-test.sh all
 
+# 依赖准备与测试分离。用 make embed-cfr 预置，或传入已有的 JAR。
+# 专用入口必须验证制品摘要和真实 JDK，不允许因网络波动跳过。
+test-real-cfr: export JM_TEST_CFR_JAR := $(if $(strip $(JM_TEST_CFR_JAR)),$(JM_TEST_CFR_JAR),$(CURDIR)/internal/worker/embed/cfr/cfr.jar)
+test-real-cfr:
+	go test -count=1 -run '^TestDecompileClass_RealCFR$$' -timeout=3m ./internal/worker/grpc
+
 # E2E 端到端测试（需启动真实 CP + Worker 进程）
 e2e:
-	go test -tags=e2e -run TestE2E ./internal/e2e/ -v -timeout 240s
+	go test -tags=e2e -run TestE2E ./internal/e2e/ -v -count=1 -timeout 20m
+
+e2e-real-probe: export MCV_E2E_REQUIRE_PROBE := 1
+e2e-real-probe:
+	go test -tags=e2e -run '^TestE2E_ProbeManagedRealProbe$$' ./internal/e2e/ -v -count=1 -timeout 20m
+
+# 用 JM_E2E_VL_BINARY 指向仓库已批准版本的本地 VictoriaLogs，不下载生产资产。
+e2e-real-vl: export JM_E2E_REQUIRE_VL := 1
+e2e-real-vl:
+	go test -tags=e2e -run '^TestE2E_RealVictoriaLogs$$' ./internal/e2e/ -v -count=1 -timeout 20m
 
 # Go 测试覆盖率（router 包同样需放宽时限，见 test 目标说明）
 test-cover:

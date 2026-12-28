@@ -48,10 +48,11 @@ type FileState struct {
 //
 // 这也与用户 2026-10-30 的裁定一致：机械盘不做 fsync。
 type Registry struct {
-	path  string
-	mu    sync.Mutex
-	m     map[string]FileState // key: Identity.Key()
-	dirty bool
+	flushMu sync.Mutex // 串行替换同一位点文件，不占用 Get/Put 的锁。
+	path    string
+	mu      sync.Mutex
+	m       map[string]FileState // key: Identity.Key()
+	dirty   bool
 }
 
 // OpenRegistry 加载（或初始化）位点表。
@@ -146,6 +147,7 @@ func (r *Registry) GetGrowing(id FileIdentity, path string, size int64) (FileSta
 
 // Put 写入/更新一个文件的位点（内存，不立即落盘）。
 func (r *Registry) Put(st FileState) {
+	key := st.Identity.Key()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	// 清掉「同一物理文件（dev+inode）但指纹不同」的陈旧条目。
@@ -171,7 +173,7 @@ func (r *Registry) Put(st FileState) {
 	// 当前路径写回，再用同路径清理陈旧指纹，避免截断重写后旧 offset 重新命中。
 	if st.Identity.Inode != 0 {
 		for k, old := range r.m {
-			if k == st.Identity.Key() {
+			if k == key {
 				continue
 			}
 			if old.Identity.Inode == st.Identity.Inode && old.Identity.Dev == st.Identity.Dev {
@@ -181,7 +183,7 @@ func (r *Registry) Put(st FileState) {
 	} else if st.Path != "" {
 		cleanPath := filepath.Clean(st.Path)
 		for k, old := range r.m {
-			if k == st.Identity.Key() || old.Path == "" || filepath.Clean(old.Path) != cleanPath {
+			if k == key || old.Path == "" || filepath.Clean(old.Path) != cleanPath {
 				continue
 			}
 			delete(r.m, k)
@@ -195,10 +197,10 @@ func (r *Registry) Put(st FileState) {
 	// 实测生产：19 个文件里大部分分钟级无写入，却每 2 秒被完整重写一遍。
 	//
 	// 改为：内容（除诊断字段外）完全相同时直接返回。
-	if old, ok := r.m[st.Identity.Key()]; ok && old == st {
+	if old, ok := r.m[key]; ok && old == st {
 		return
 	}
-	r.m[st.Identity.Key()] = st
+	r.m[key] = st
 	r.dirty = true
 }
 
@@ -248,8 +250,10 @@ func (r *Registry) Flush() error {
 	return r.flush(writeRegistrySnapshot)
 }
 
-// flush 在锁内取出本轮快照，将独立的副本交给锁外的写入函数。
+// flush 在锁内复制位点表。写盘过程只将多轮 Flush 串行化，不阻塞 Put 和 Get。
 func (r *Registry) flush(write func(path string, snapshot []FileState) error) error {
+	r.flushMu.Lock()
+	defer r.flushMu.Unlock()
 	// 第一步：在锁内只做「拷快照 + 清脏标记」，这两个操作都是纯内存、微秒级。
 	r.mu.Lock()
 	if !r.dirty {
@@ -268,7 +272,16 @@ func (r *Registry) flush(write func(path string, snapshot []FileState) error) er
 	path := r.path
 	r.dirty = false
 	r.mu.Unlock()
-	return write(path, snapshot)
+
+	// 第二步：写盘期间继续接收新位点。失败后即使没有新数据也要重试，
+	// 不能用旧快照覆盖这期间在内存中更新的位点。
+	if err := write(path, snapshot); err != nil {
+		r.mu.Lock()
+		r.dirty = true
+		r.mu.Unlock()
+		return err
+	}
+	return nil
 }
 
 func writeRegistrySnapshot(path string, snapshot []FileState) error {

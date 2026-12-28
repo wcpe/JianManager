@@ -43,7 +43,7 @@
 #
 # java-quality：client-updater 的 updater-core / wedge 两模块矩阵并行执行 Gradle build
 #   （含单元测试与 jar）。发布产物内嵌这两个 jar，PR 阶段必须拦住编译/测试回归。
-# workflow-contract：发布工作流契约闸（脚本 release-metadata.test.mjs）。
+# workflow-contract：解析工作流配置，验证脚本行为和发布元数据。
 #   断言 ci.yml / release.yml 的触发条件、runner 与版本来源；原先只在 release.yml 里跑，
 #   而 release.yml 不挂 PR，故契约被改坏时 PR 全绿、合入主干才红。前移到 PR 门禁堵住该缺口。
 
@@ -102,7 +102,7 @@ jobs:
       - name: 纯逻辑测试（vitest node 项目）
         run: pnpm --filter control-plane-web exec vitest run --project node
 
-      - name: 组件库纯逻辑与源码边界测试
+      - name: 组件库纯逻辑测试
         run: pnpm --filter @jianmanager/ui test:node
 
       # devmock 的测试**不在** control-plane-web 的 vitest 项目里（它是独立 workspace 包，
@@ -187,6 +187,7 @@ jobs:
           set -euo pipefail
           pnpm --filter @jianmanager/ui exec tsc --noEmit
           pnpm --filter control-plane-web exec tsc -b --noEmit
+          pnpm --filter @jianmanager/ui lint
           pnpm --filter control-plane-web lint
 
       # vitest 两个项目都不在本 job：node → web-test-node，dom → web-test-dom 四片。
@@ -291,11 +292,26 @@ jobs:
           go build ./...
           go vet ./...
 
+      - name: 验证验收程序的就绪判定、轮询和传输预算
+        run: go test -tags=e2e -count=1 -run '^(TestClusterReadiness|TestProbePoll|TestProbeMetricReadiness|TestProbeBootstrapTransferBudget)$' ./internal/e2e
+
       - name: 日志联邦回归测试（覆盖 LogFederation、错误映射与权限摘要）
         shell: bash
         run: |
           set -euo pipefail
           go test ./internal/controlplane/router -run 'LogFederation|WriteFederationError|FederationPermissionScopeDigest' -count=1
+
+      - name: 为真实反编译验收准备 JDK
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: 准备并校验固定版本的 CFR
+        run: make embed-cfr
+
+      - name: 真实反编译、重编译和执行
+        run: make test-real-cfr
 
   # client-updater 是发布内嵌的 Java 运行时组件；PR 阶段按模块并行跑 build（含 test 与 jar），
   # 不把 wedge 与 updater-core 串在同一条关键路径上。CI 与 release 统一使用 JDK21 运行 Gradle，
@@ -528,32 +544,34 @@ jobs:
         with:
           submodules: false
 
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.2'
+          cache: true
+
       - name: Setup Node
         uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
 
-      - name: 校验发布工作流契约（触发条件 / runner / 版本来源）
-        run: node --test scripts/release-metadata.test.mjs
+      - name: 校验版本解析、TypeScript 配置与许可证识别
+        run: node --test scripts/release-metadata.test.mjs scripts/typescript7-compat.test.mjs scripts/gen-licenses.test.mjs
 
-      - name: 校验 pnpm 锁文件覆盖配置一致性
-        run: node --test scripts/pnpm-lock-compat.test.mjs
+      - name: 校验工作流、发行矩阵和 pnpm 依赖覆盖
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/jm-workflow"
+          py="$RUNNER_TEMP/jm-workflow/bin/python"
+          "$py" -m pip install --quiet -r scripts/requirements-ci.txt
+          "$py" -B -m unittest discover -s scripts -p test_workflow_contract.py
+          "$py" scripts/workflow_contract.py
 
-      - name: 校验 TypeScript 7 配置兼容性
-        run: node --test scripts/typescript7-compat.test.mjs
-
-      # gen-licenses 契约测试:SHIPPED_TARGETS 必须覆盖 release.yml 实际发货
-      # 矩阵(全量包 × ./apps/jm),矩阵漂移不更新清单脚本会漏/多算依赖许可。
-      - name: 校验许可清单发行目标（gen-licenses 对齐 release 矩阵）
-        run: node --test scripts/gen-licenses.test.mjs
-
-      # cp-lifecycle.sh 的契约测试（2026-10-20 接入）：该脚本的 awk 转义曾把 comm
-      # 字段解析错（2026-10-12 生产实测：CP 拒绝 stop/start），而行为测试发现不了这类
-      # 缺陷——所以测试直接检查源码形态。但它此前**没有任何自动执行路径**（不在任何
-      # workflow、也不在 Taskfile 里），等于门禁对它零保护。放在本 job 是因为语义相近
-      # （都是「脚本/工作流的形态契约」）且已有 shell 环境。
-      - name: 校验 cp-lifecycle 脚本契约（comm 字段解析）
+      # 在独立进程中观察真实的启动、停止、PID 复用与日志轮转。
+      - name: 校验 CP 生命周期与进程身份
         run: bash scripts/cp-lifecycle.test.sh
+
       # 对外 API 契约：声明的路径必须在 Gin 里真实存在，且对外面的每条路由都已声明。
       #
       # 【为何必须在这里】早前 `scripts/check-openapi.sh` 只告警、恒退出 0，
@@ -564,7 +582,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet pyyaml
           bash scripts/check-openapi.sh
 
       # 代码/文件名/注释里不得出现 FR / ADR / PR 编号（.claude/rules/no-ref-in-code.md）。

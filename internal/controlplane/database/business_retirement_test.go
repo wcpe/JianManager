@@ -15,7 +15,7 @@ import (
 func TestAutoMigrate_DropsRetiredBusinessTables(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "retire.db")
 	open := func() *gorm.DB {
-		db, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{Logger: logger.Discard})
+		db, err := gorm.Open(sqlite.Open(dbPath+cyclePragmas), &gorm.Config{Logger: logger.Discard})
 		require.NoError(t, err)
 		return db
 	}

@@ -194,7 +194,7 @@ const worldPolicies = db<StoredWorldBackupPolicy>('worldBackupPolicies', () => [
 const worldRuns = db<StoredWorldBackupRun>('worldBackupRuns', () => [])
 const worldRunLogs = db<StoredTaskLog>('worldBackupLogs', () => [])
 
-function worldAccess(info: { request: Request }, write = false) {
+function worldAccess(info: { request: Request; params: { id?: string | readonly string[] } }, write = false) {
   const denied = requireAuth(info)
   if (denied) return { error: denied }
   const token = info.request.headers.get('Authorization')?.replace(/^Bearer /, '')
@@ -216,7 +216,7 @@ function worldRunResponse({ id: _id, instanceId: _instanceId, ...row }: StoredWo
   return row
 }
 
-function worldFailure(info: { request: Request }, error: string, status: number) {
+function worldFailure(error: string, status: number) {
   return HttpResponse.json({ error }, { status })
 }
 
@@ -233,7 +233,7 @@ function validWorldSettings(settings: WorldBackupSettings) {
       if (typeof dir !== 'string' || /[\p{Cc}\p{Cs}\\:*?\[\]]/u.test(dir)) return false
       const parts = dir.split('/')
       if (parts.some((s) => !s || s !== s.trim() || s === '.' || s === '..')) return false
-      if (plugin ? parts[0] !== 'plugins' || parts.length < 3 : parts[0].toLowerCase() === 'plugins') return false
+      if (plugin ? parts[0] !== 'plugins' || parts.length < 3 : parts[0]?.toLowerCase() === 'plugins') return false
       const path = dir.toLowerCase()
       if (paths.has(path)) return false
       paths.add(path)
@@ -256,13 +256,13 @@ export const handlers = [
     const ctx = worldAccess(info, true)
     if ('error' in ctx) return ctx.error
     const input = await info.request.json().catch(() => null) as (WorldBackupSettings & { confirmRetention: boolean }) | null
-    if (!input || !validWorldSettings(input)) return worldFailure(info, 'INVALID_POLICY', 422)
+    if (!input || !validWorldSettings(input)) return worldFailure('INVALID_POLICY', 422)
     const storage = backupStorages.get(input.storageId)
-    if (!storage || storage.type !== 's3') return worldFailure(info, 'INVALID_POLICY', 422)
+    if (!storage || storage.type !== 's3') return worldFailure('INVALID_POLICY', 422)
     const current = worldPolicies.find((r) => r.id === ctx.instanceId)
-    if ((current?.revision ?? 0) !== input.revision) return worldFailure(info, 'POLICY_CHANGED', 409)
+    if ((current?.revision ?? 0) !== input.revision) return worldFailure('POLICY_CHANGED', 409)
     const tighten = input.keepLast > 0 && (!current?.keepLast || input.keepLast < current.keepLast || current.storageId !== input.storageId)
-    if (tighten && input.confirmRetention !== true) return worldFailure(info, 'RETENTION_CONFIRM_REQUIRED', 422)
+    if (tighten && input.confirmRetention !== true) return worldFailure('RETENTION_CONFIRM_REQUIRED', 422)
     const { confirmRetention: _confirmed, ...settings } = input
     const saved = current
       ? worldPolicies.update(current.id, { ...settings, revision: current.revision + 1 })
@@ -275,11 +275,11 @@ export const handlers = [
     const instanceId = Number(info.params.id)
     const policy = worldPolicies.find((r) => r.id === instanceId)
     const instance = db<InstanceInfo>('instances').get(instanceId)
-    if (!instance) return worldFailure(info, 'NOT_FOUND', 404)
-    if (instance.status !== 'STOPPED') return worldFailure(info, 'INSTANCE_NOT_STOPPED', 409)
-    if (!policy) return worldFailure(info, 'INVALID_POLICY', 422)
+    if (!instance) return worldFailure('NOT_FOUND', 404)
+    if (instance.status !== 'STOPPED') return worldFailure('INSTANCE_NOT_STOPPED', 409)
+    if (!policy) return worldFailure('INVALID_POLICY', 422)
     if (worldRuns.find((r) => r.instanceId === instanceId && (r.state === 'pending' || r.state === 'running'))) {
-      return worldFailure(info, 'BACKUP_IN_PROGRESS', 409)
+      return worldFailure('BACKUP_IN_PROGRESS', 409)
     }
     const now = new Date().toISOString()
     const runId = `world-run-${Date.now()}`

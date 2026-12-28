@@ -127,16 +127,16 @@ type HealthAlertNotifier interface {
 	NotifyInstanceCircuitBroken(nodeUUID, instanceUUID, reason string)
 }
 
-// ControlPlaneHandler Control Plane 侧的 gRPC 处理器。
-// 处理来自 Worker Node 的 Register 和 Heartbeat 请求。
 // OrphanRuntimeIngester 心跳反向对账入口；由 service.OrphanRuntimeTracker 实现。
 // 声明在 grpc 包避免 controlplane/grpc → service 循环依赖。
 type OrphanRuntimeIngester interface {
 	ObserveHeartbeat(nodeUUID string, reported []*workerpb.InstanceState)
 }
 
+// ControlPlaneHandler 接收 Worker 主动上报；反向调用走 Worker 端实现。
+// 两端共享 WorkerService，由生成的默认实现处理本端不提供的方法。
 type ControlPlaneHandler struct {
-	workerpb.WorkerServiceServer
+	workerpb.UnimplementedWorkerServiceServer
 	db      *gorm.DB
 	pool    *ClientPool
 	metrics MetricIngester      // 时序指标入库（nil 时心跳不落时序）

@@ -3,7 +3,6 @@ package router
 import (
 	"errors"
 	"net/http"
-	"strconv"
 
 	"github.com/gin-gonic/gin"
 
@@ -149,7 +148,7 @@ func (h *NetworkHandler) RemoveMember(c *gin.Context) {
 	if err != nil {
 		return
 	}
-	iid, err := strconv.ParseUint(c.Param("instanceId"), 10, 64)
+	iid, err := parseResourceID(c.Param("instanceId"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "无效的实例 ID"})
 		return

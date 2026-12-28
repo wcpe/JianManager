@@ -379,7 +379,7 @@ func optionalUintArg(args map[string]any, key string) (uint, error) {
 // instancePathSchema 生成「实例 ID + 路径」类工具的 InputSchema。
 func instancePathSchema(pathDesc string, pathRequired bool, extra map[string]any, required ...string) map[string]any {
 	props := map[string]any{
-		"id":   map[string]any{"type": "number", "description": "实例 ID"},
+		"id":   resourceIDProp("实例 ID"),
 		"path": map[string]any{"type": "string", "description": pathDesc},
 	}
 	for k, v := range extra {

@@ -292,6 +292,8 @@ func (s *ArtifactVersionService) SyncSource(ctx context.Context, sourceID uint) 
 			s.recordSourceError(source.ID, err)
 			return 0, err
 		}
+		// GitHub 的摘要可能带 sha256: 前缀，登记、更新和缓存复核必须使用同一种表示。
+		digest := normalizeSHA256(release.SHA256)
 		var existing model.ArtifactVersion
 		err := s.db.Where("source_id = ? AND version = ?", source.ID, release.Version).First(&existing).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -301,7 +303,7 @@ func (s *ArtifactVersionService) SyncSource(ctx context.Context, sourceID uint) 
 				Version:        release.Version,
 				ReleaseRef:     release.ReleaseRef,
 				AssetName:      release.AssetName,
-				ExpectedSHA256: normalizeSHA256(release.SHA256),
+				ExpectedSHA256: digest,
 				SourceURL:      release.URL,
 			}
 			if err := s.db.Create(&entry).Error; err != nil {
@@ -313,14 +315,14 @@ func (s *ArtifactVersionService) SyncSource(ctx context.Context, sourceID uint) 
 		if err != nil {
 			return created, fmt.Errorf("查询制品版本失败: %w", err)
 		}
-		if existing.AssetID != 0 && !strings.EqualFold(existing.ExpectedSHA256, release.SHA256) {
+		if existing.AssetID != 0 && normalizeSHA256(existing.ExpectedSHA256) != digest {
 			return created, fmt.Errorf("%w: 已缓存版本 %s 的来源摘要发生变化", ErrArtifactReleaseInvalid, existing.Version)
 		}
 		if existing.AssetID == 0 {
 			if err := s.db.Model(&existing).Updates(map[string]any{
 				"release_ref":     release.ReleaseRef,
 				"asset_name":      release.AssetName,
-				"expected_sha256": normalizeSHA256(release.SHA256),
+				"expected_sha256": digest,
 				"source_url":      release.URL,
 				"last_error":      "",
 			}).Error; err != nil {

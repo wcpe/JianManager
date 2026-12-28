@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -22,7 +23,9 @@ func TestAlertChannel_CRUD(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEmpty(t, ch.UUID)
 	assert.True(t, ch.Enabled)
-	assert.Contains(t, ch.Config, "JM_DING_URL")
+	var cfg ChannelConfig
+	require.NoError(t, json.Unmarshal([]byte(ch.Config), &cfg))
+	assert.Equal(t, "${JM_DING_URL}", cfg.URL)
 
 	// 明文 URL 被拒。
 	_, err = svc.Create(ChannelRequest{Name: "bad", Type: model.ChannelTypeDingtalk,

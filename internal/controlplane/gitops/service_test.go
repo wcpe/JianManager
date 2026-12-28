@@ -20,6 +20,7 @@ import (
 	"gorm.io/gorm/logger"
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/testutil/memdb"
 )
 
 type mockTransport func(*http.Request) (*http.Response, error)
@@ -40,7 +41,12 @@ func binding() model.GitOpsBinding {
 
 func testDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "gitops.db")), &gorm.Config{Logger: logger.Discard})
+	return openGitOpsTestDB(t, memdb.DSN())
+}
+
+func openGitOpsTestDB(t *testing.T, dsn string) *gorm.DB {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{Logger: logger.Discard})
 	require.NoError(t, err)
 	pool, err := db.DB()
 	require.NoError(t, err)
@@ -261,7 +267,8 @@ func TestGitOpsPolling(t *testing.T) {
 
 // TestGitOpsRestart 中断时取消请求，重启后重新读取绑定，分支删除时保留旧版本。
 func TestGitOpsRestart(t *testing.T) {
-	db := testDB(t)
+	path := filepath.Join(t.TempDir(), "gitops.db")
+	db := openGitOpsTestDB(t, path)
 	begun := make(chan struct{})
 	s := start(db, func(r *http.Request) (*http.Response, error) {
 		close(begun)
@@ -277,6 +284,11 @@ func TestGitOpsRestart(t *testing.T) {
 	}
 	s.Close()
 	observations(t, db, 0)
+	// 重启时重新打开同一文件，避免沿用旧连接掩盖绑定未持久化。
+	pool, err := db.DB()
+	require.NoError(t, err)
+	require.NoError(t, pool.Close())
+	db = openGitOpsTestDB(t, path)
 	var calls atomic.Int32
 	s = start(db, func(r *http.Request) (*http.Response, error) {
 		if calls.Add(1) == 1 {

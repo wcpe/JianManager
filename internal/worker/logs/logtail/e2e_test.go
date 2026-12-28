@@ -24,6 +24,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/wcpe/JianManager/internal/worker/logs/logtail"
 	"github.com/wcpe/JianManager/internal/worker/logs/vlsup"
 )
@@ -98,19 +100,43 @@ func (f *fakeVL) client(t *testing.T) *vlsup.Client {
 	return c
 }
 
-// waitFor 轮询直到条件成立或超时。
-//
-// 采集是周期性的（scan 10s / progress 2s），所以这里必须等；用短间隔让测试尽快完成。
+// 外部 HTTP 和文件通知不能纳入虚拟时间。以明确的状态为准，超时只用于失败兜底。
 func waitFor(t *testing.T, d time.Duration, cond func() bool) bool {
 	t.Helper()
-	deadline := time.Now().Add(d)
-	for time.Now().Before(deadline) {
-		if cond() {
-			return true
+	ctx, cancel := context.WithTimeout(t.Context(), d)
+	defer cancel()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for !cond() {
+		select {
+		case <-ctx.Done():
+			return cond()
+		case <-tick.C:
 		}
-		time.Sleep(20 * time.Millisecond)
 	}
-	return cond()
+	return true
+}
+
+func waitWritten(t *testing.T, runner *logtail.Runner, n int64) {
+	t.Helper()
+	if !waitFor(t, 8*time.Second, func() bool { return runner.Stats().Written >= n }) {
+		t.Fatalf("采集器写入未完成，期望至少 %d 条，实际 %+v", n, runner.Stats())
+	}
+}
+
+// 追加一条带独立标记的记录，等下一轮写入被确认后再检查是否重复导入。
+func assertNextBatch(t *testing.T, runner *logtail.Runner, fake *fakeVL, path string, expected ...string) {
+	t.Helper()
+	const next = "[18:00:03] [Server thread/INFO]: tick"
+	writeLines(t, path, next)
+	waitWritten(t, runner, int64(len(expected)+1))
+	rows := fake.snapshot()
+	got := make([]string, 0, len(rows))
+	for _, row := range rows {
+		require.Equal(t, "inst:1/file", row["log_source_id"])
+		got = append(got, row["_msg"])
+	}
+	require.ElementsMatch(t, append(expected, next), got)
 }
 
 // writeLines 写一个带换行的日志文件。
@@ -218,7 +244,7 @@ func TestCollectorResumesFromRegistryAcrossRestart(t *testing.T) {
 	paths := []string{filepath.Join(root, "servers", "*", "logs", "*.log")}
 
 	runner1, fake1 := newRunner(t, root, paths, nil, true, newBindings(t, workDir))
-	if !waitFor(t, 5*time.Second, func() bool { return fake1.count() >= 1 }) {
+	if !waitFor(t, 5*time.Second, func() bool { return runner1.Stats().Written >= 1 }) {
 		t.Fatalf("首轮未采到行，实际 %d", fake1.count())
 	}
 	runner1.Stop()
@@ -231,17 +257,9 @@ func TestCollectorResumesFromRegistryAcrossRestart(t *testing.T) {
 	if !waitFor(t, 5*time.Second, func() bool { return fake2.count() >= 1 }) {
 		t.Fatalf("重启后未采到新增行，实际 %d", fake2.count())
 	}
-	// 给可能的重复写入一点时间显形。
-	time.Sleep(200 * time.Millisecond)
+	waitWritten(t, runner2, 1)
+	assertNextBatch(t, runner2, fake2, logPath, "[18:00:02] [Server thread/INFO]: second")
 	runner2.Stop()
-
-	rows := fake2.snapshot()
-	if len(rows) != 1 {
-		t.Fatalf("重启后应只采到 1 条新增行（位点续读），实际 %d 条：%v", len(rows), rows)
-	}
-	if !strings.Contains(rows[0]["_msg"], "second") {
-		t.Errorf("采到的应是新增行 second，实际 %q", rows[0]["_msg"])
-	}
 }
 
 // TestCollectorGlobMultipleInstances 是 p2.3 的验收：一条 glob 覆盖多个实例目录。
@@ -288,16 +306,12 @@ func TestCollectorExcludePreventsGz(t *testing.T) {
 	// 归档文件（内容不是真 gzip 也无所谓——只要它被 glob 匹配又必须被排除）。
 	writeLines(t, filepath.Join(logsDir, "2026-11-05-1.log.gz"), `not really gzip`)
 
-	_, fake := newRunner(t, root, []string{filepath.Join(logsDir, "*")}, []string{"*.gz"}, true, newBindings(t, workDir))
+	runner, fake := newRunner(t, root, []string{filepath.Join(logsDir, "*")}, []string{"*.gz"}, true, newBindings(t, workDir))
 	if !waitFor(t, 5*time.Second, func() bool { return fake.count() >= 1 }) {
 		t.Fatalf("未采到任何行，实际 %d", fake.count())
 	}
-	time.Sleep(200 * time.Millisecond)
-	for _, r := range fake.snapshot() {
-		if strings.Contains(r["_msg"], "not really gzip") {
-			t.Fatalf(".gz 被采了（应被 exclude 排除）：%v", r)
-		}
-	}
+	waitWritten(t, runner, 1)
+	assertNextBatch(t, runner, fake, filepath.Join(logsDir, "latest.log"), "[18:00:01] [Server thread/INFO]: live")
 }
 
 // TestCollectorFollowsRotation 是 p2.5 的验收：轮转跟随。
@@ -338,7 +352,7 @@ func TestCollectorFollowsRotation(t *testing.T) {
 	if !waitFor(t, 8*time.Second, func() bool {
 		n := 0
 		for _, r := range fake.snapshot() {
-			if strings.Contains(r["_msg"], "after-rotation") {
+			if r["_msg"] == "[18:00:02] [Server thread/INFO]: after-rotation" {
 				n++
 			}
 		}
@@ -350,7 +364,7 @@ func TestCollectorFollowsRotation(t *testing.T) {
 	// 轮转前的行不得因改名而重复上报。
 	n := 0
 	for _, r := range fake.snapshot() {
-		if strings.Contains(r["_msg"], "before-rotation") {
+		if r["_msg"] == "[18:00:01] [Server thread/INFO]: before-rotation" {
 			n++
 		}
 	}
@@ -372,26 +386,29 @@ func TestCollectorSkipsFilesWithoutBinding(t *testing.T) {
 	writeLines(t, logPath, `[18:00:01] [Server thread/INFO]: historical`)
 	paths := []string{filepath.Join(root, "servers", "*", "logs", "*.log")}
 
-	// 起时绑定表里没有这个目录。
+	// 用已经绑定的对照实例证明首轮扫描完成，同时保持目标目录未绑定。
 	empty, err := logtail.OpenBindings("", "")
 	if err != nil {
 		t.Fatalf("打开绑定表: %v", err)
 	}
+	probe := filepath.Join(root, "servers", "control")
+	writeLines(t, filepath.Join(probe, "logs", "latest.log"), "[18:00:00] [Server thread/INFO]: control")
+	require.NoError(t, empty.Put(logtail.BindingEntry{UUID: "control", TargetID: "inst:2", WorkDir: probe, Mode: "FILE_PRIMARY"}))
 	runner, fake := newRunner(t, root, paths, nil, true, empty)
-	time.Sleep(400 * time.Millisecond)
-	if fake.count() != 0 {
-		t.Fatalf("无绑定时应一行都不写，实际 %d", fake.count())
-	}
+	waitWritten(t, runner, 1)
+	initial := fake.snapshot()
+	require.Len(t, initial, 1)
+	require.Equal(t, "inst:2/file", initial[0]["log_source_id"])
+	require.Equal(t, 1, runner.Harvesters())
 
 	// 绑定到达（CP 下发登记）——同一份绑定表实例，就地更新。
 	if err := empty.Put(logtail.BindingEntry{UUID: "u1", TargetID: "inst:1", WorkDir: workDir, Mode: "FILE_PRIMARY"}); err != nil {
 		t.Fatalf("写绑定: %v", err)
 	}
-	if !waitFor(t, 8*time.Second, func() bool { return fake.count() >= 1 }) {
-		t.Fatalf("绑定到达后应从头采到历史行，实际 %d", fake.count())
-	}
-	if !strings.Contains(fake.snapshot()[0]["_msg"], "historical") {
-		t.Errorf("采到的应是历史行，实际 %q", fake.snapshot()[0]["_msg"])
-	}
+	waitWritten(t, runner, 2)
+	rows := fake.snapshot()
+	require.Len(t, rows, 2)
+	require.Equal(t, "inst:1/file", rows[1]["log_source_id"])
+	require.Equal(t, "[18:00:01] [Server thread/INFO]: historical", rows[1]["_msg"])
 	runner.Stop()
 }

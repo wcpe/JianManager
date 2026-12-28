@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +15,7 @@ import (
 	cpgrpc "github.com/wcpe/JianManager/internal/controlplane/grpc"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
 	"github.com/wcpe/JianManager/internal/platform/dataroot"
+	"github.com/wcpe/JianManager/internal/testutil/auditcheck"
 )
 
 // setupRevealRouter 建一个含客户端分发路由的最小引擎，按 withEnc 决定频道服务是否配可逆加密器。
@@ -71,7 +71,7 @@ func TestRevealKey_AdminGetsPlaintext(t *testing.T) {
 	}
 	resp := parseJSON(t, w)
 	if resp["key"] != plaintext {
-		t.Fatalf("reveal 明文不符：期望 %q 实际 %v", plaintext, resp["key"])
+		t.Fatal("查看结果与新建的密钥不一致")
 	}
 
 	// 审计：记录 client_key.reveal 且 detail 绝不含明文。
@@ -82,8 +82,9 @@ func TestRevealKey_AdminGetsPlaintext(t *testing.T) {
 	}
 	var detail string
 	db.Table("audit_logs").Where("action = ?", "client_key.reveal").Select("detail").Scan(&detail)
-	if strings.Contains(detail, plaintext) {
-		t.Fatalf("审计 detail 绝不应含明文，实得: %s", detail)
+	fields := auditcheck.Detail(t, detail, "channelId", "keyId")
+	if fields["channelId"] != "skyblock-s1" || fields["keyId"] != float64(key.ID) {
+		t.Fatal("密钥查看审计只应记录频道及密钥标识")
 	}
 }
 

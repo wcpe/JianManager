@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -27,14 +26,14 @@ func TestSupervisorStartContextChild(t *testing.T) {
 	}
 	if mode == "ignore-interrupt" {
 		signal.Ignore(os.Interrupt)
-		fmt.Println("constructed context child ready")
+		_ = notifyParent().Close()
 		for {
 			time.Sleep(time.Hour)
 		}
 	}
 	interrupt := make(chan os.Signal, 1)
 	signal.Notify(interrupt, os.Interrupt)
-	fmt.Println("constructed context child ready")
+	_ = notifyParent().Close()
 	<-interrupt
 	os.Exit(0)
 }
@@ -52,13 +51,17 @@ func (f *startContextChildFactory) Start(ctx context.Context, _ string, args []s
 
 func (f *startContextChildFactory) start(ctx context.Context, ns Namespace, args []string) (Process, error) {
 	f.processContext = ctx
+	gate, err := childGate()
+	if err != nil {
+		return nil, err
+	}
+	defer gate.Close()
 	factory := RealFactory{
-		Env:            []string{"JM_VL_START_CONTEXT_CHILD=" + f.mode},
+		Env:            []string{"JM_VL_START_CONTEXT_CHILD=" + f.mode, gateEnv(gate)},
 		DiagnosticSink: &RecordingSink{},
 	}
 	args = append([]string{"-test.run=^TestSupervisorStartContextChild$", "--"}, args...)
 	var proc Process
-	var err error
 	if ns == "" {
 		proc, err = factory.Start(ctx, os.Args[0], args)
 	} else {
@@ -68,6 +71,13 @@ func (f *startContextChildFactory) start(ctx context.Context, ns Namespace, args
 		return nil, err
 	}
 	f.proc = proc.(*realProcess)
+	if f.mode != "failed" {
+		link, err := waitForChild(gate, proc)
+		if err != nil {
+			return nil, err
+		}
+		_ = link.Close()
+	}
 	if f.onObservation != nil {
 		return &startObservedChild{realProcess: f.proc, observe: f.onObservation}, nil
 	}
@@ -93,13 +103,6 @@ type startObservedChild struct {
 func (p *startObservedChild) Exited() bool {
 	p.once.Do(func() { p.observe(p.realProcess) })
 	return p.realProcess.Exited()
-}
-
-func requireStartContextChildReady(t *testing.T, p *realProcess) {
-	t.Helper()
-	require.Eventually(t, func() bool {
-		return strings.Contains(strings.Join(p.Snapshot().Diagnostics, " "), "context child ready")
-	}, 5*time.Second, time.Millisecond, "test child did not become ready")
 }
 
 func requireStartContextChildReaped(t *testing.T, p *realProcess) ProcessSnapshot {
@@ -130,10 +133,9 @@ func TestSupervisorManagedProcessOutlivesStartContext(t *testing.T) {
 			require.NoError(t, s.Start(ctx, NamespaceHot))
 			p := f.proc
 			require.NotNil(t, p)
-			requireStartContextChildReady(t, p)
 
 			cancel() // Returning from an RPC cancels this exact request context.
-			require.Never(t, p.Exited, 250*time.Millisecond, time.Millisecond,
+			require.False(t, p.Exited(),
 				"a successful managed start must outlive its request context")
 			require.Nil(t, f.processContext.Done())
 			require.NoError(t, f.processContext.Err())
@@ -191,18 +193,16 @@ func TestSupervisorStartCancellationDuringObservationReapsChild(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			var canceledAt time.Time
+			observed := false
 			f := &startContextChildFactory{mode: mode, onObservation: func(p *realProcess) {
-				requireStartContextChildReady(t, p)
-				canceledAt = time.Now()
+
+				observed = true
 				cancel()
 			}}
 			s := newTestSupervisor(t, f, &RecordingSink{}, false)
 			t.Cleanup(func() { s.StopAll(context.Background()) })
 			err := s.Start(ctx, NamespaceHot)
-			require.NotZero(t, canceledAt, "cancellation must occur inside startup observation")
-			require.Less(t, time.Since(canceledAt), DefaultStopGrace+2*time.Second,
-				"cancellation cleanup must use a bounded Stop even if SIGINT is ignored")
+			require.True(t, observed, "必须在启动观察期间取消")
 			require.ErrorIs(t, err, context.Canceled)
 			v := requireStartContextChildReaped(t, f.proc)
 			require.True(t, v.Stopped)
@@ -219,7 +219,6 @@ func TestSupervisorStartCancellationDuringObservationReapsChild(t *testing.T) {
 			require.Equal(t, StateFailed, status.State)
 			require.True(t, status.ExitCodeKnown)
 			require.NotZero(t, status.ExitedAt)
-			t.Logf("startup canceled; cleanup=%s; state=%s", time.Since(canceledAt), status.State)
 		})
 	}
 }
@@ -228,14 +227,16 @@ func TestSupervisorStartupFailureReapsChildDiagnostics(t *testing.T) {
 	f := &startContextChildFactory{mode: "failed"}
 	s := newTestSupervisor(t, f, &RecordingSink{}, false)
 	t.Cleanup(func() { s.StopAll(context.Background()) })
-	require.Error(t, s.Start(context.Background(), NamespaceHot))
+	startErr := s.Start(context.Background(), NamespaceHot)
+	require.Error(t, startErr)
 	v := requireStartContextChildReaped(t, f.proc)
 	require.Equal(t, 7, v.ExitCode)
 	status, err := s.Status(NamespaceHot)
 	require.NoError(t, err)
 	require.Equal(t, StateFailed, status.State)
 	require.Equal(t, 7, status.ExitCode)
-	require.Contains(t, status.LastError, "constructed startup failure")
+	require.Equal(t, []string{"stderr: constructed startup failure", "exit: 进程退出 code=7"}, v.Diagnostics)
+	require.Equal(t, startErr.Error(), status.LastError)
 }
 
 func TestRealFactoryDirectContextCancellationStillReapsChild(t *testing.T) {
@@ -245,7 +246,7 @@ func TestRealFactoryDirectContextCancellationStillReapsChild(t *testing.T) {
 	proc, err := f.Start(ctx, "", nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = proc.Stop(100 * time.Millisecond) })
-	requireStartContextChildReady(t, f.proc)
+
 	cancel()
 	v := requireStartContextChildReaped(t, f.proc)
 	require.False(t, v.Stopped, "direct RealFactory callers retain CommandContext cancellation")

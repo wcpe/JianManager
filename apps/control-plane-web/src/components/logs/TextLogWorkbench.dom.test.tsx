@@ -12,7 +12,8 @@ import { downloadLogSnapshot } from '@/lib/logs/log-snapshot-export'
 vi.mock('@/lib/logs/log-snapshot-export', () => ({ downloadLogSnapshot: vi.fn() }))
 
 const props = { nodes: [{ id: 1, name: 'dev-node', status: 1 }], onNodeChange: () => {}, sourceControl: <span>source</span> }
-const tail = { content: 'time=2026-11-11T10:00:00Z level=INFO msg="ready"\ntime=2026-11-11T10:00:01Z level=ERROR msg="failed"', truncated: true, fileBytes: 100000, path: '/var/log/process.log' }
+const failedLine = 'time=2026-11-11T10:00:01Z level=ERROR msg="failed"'
+const tail = { content: ['time=2026-11-11T10:00:00Z level=INFO msg="ready"', failedLine].join('\n'), truncated: true, fileBytes: 100000, path: '/var/log/process.log' }
 
 beforeEach(() => {
   loginMockUserAs(10)
@@ -27,7 +28,7 @@ describe('text log windows', () => {
       return HttpResponse.json(tail)
     }), http.get(API('/logs/federation'), () => { throw new Error('file logs must never query VL') }))
     renderWithProviders(<TextLogWorkbench {...props} kind="worker" nodeId={1} />)
-    expect(await screen.findByText(/msg="failed"/)).toBeInTheDocument()
+    expect(await screen.findByText(failedLine)).toBeInTheDocument()
     expect(screen.getByText(tail.path)).toBeInTheDocument()
     expect(screen.getByTestId('logs-text-status')).toBeEmptyDOMElement()
     expect(screen.queryByText(/搜索与级别筛选仅作用于|已截断，更早内容仍在原文件中/)).not.toBeInTheDocument()
@@ -54,14 +55,14 @@ describe('text log windows', () => {
   it('exports only the visible filtered file window with its truncation and capture boundary', async () => {
     server.use(http.get(API('/nodes/1/diagnostics/log'), () => HttpResponse.json(tail)))
     renderWithProviders(<TextLogWorkbench {...props} kind="worker" nodeId={1} />)
-    await screen.findByText(/msg="failed"/)
+    await screen.findByText(failedLine)
     const user = userEvent.setup()
     await user.type(screen.getByPlaceholderText('搜索已加载文本…'), 'failed')
     await user.click(screen.getByTestId('logs-text-export'))
     expect(downloadLogSnapshot).toHaveBeenCalledOnce()
     const [items, windows, prefix] = vi.mocked(downloadLogSnapshot).mock.calls[0]
     expect(items).toHaveLength(1)
-    expect(items[0]).toMatchObject({ source: 'worker', nodeId: 1, message: expect.stringContaining('failed') })
+    expect(items[0]).toMatchObject({ source: 'worker', nodeId: 1, id: 1, level: 'error', message: failedLine, time: '2026-11-11T10:00:01Z' })
     expect(windows[0]).toMatchObject({ source: 'worker', status: 'ready', loadedRows: 2, limit: 200, truncated: true, capturedAt: expect.any(String) })
     expect(prefix).toBe('node-1-logs')
   })
@@ -69,14 +70,14 @@ describe('text log windows', () => {
   it('keeps native text selection and releases refresh after selection is cleared', async () => {
     server.use(http.get(API('/diagnostics/log'), () => HttpResponse.json(tail)))
     renderWithProviders(<TextLogWorkbench {...props} kind="control_plane" nodeId={null} />)
-    await screen.findByText(/msg="failed"/)
+    await screen.findByText(failedLine)
     const message = screen.getAllByTestId('log-message')[0]
     const range = document.createRange()
     range.selectNodeContents(message)
     document.getSelection()?.addRange(range)
     fireEvent(document, new Event('selectionchange'))
     await waitFor(() => expect(screen.getByRole('button', { name: '刷新' })).toBeDisabled())
-    expect(document.getSelection()?.toString()).toContain('failed')
+    expect(document.getSelection()?.toString()).toBe(failedLine)
     document.getSelection()?.removeAllRanges()
     fireEvent(document, new Event('selectionchange'))
     await waitFor(() => expect(screen.getByRole('button', { name: '刷新' })).toBeEnabled())

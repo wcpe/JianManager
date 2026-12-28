@@ -223,6 +223,11 @@ func NewPlayerEventService(pool *cpgrpc.ClientPool, db *gorm.DB) *PlayerEventSer
 func (s *PlayerEventService) Subscribe(filter string) (<-chan PlayerEvent, func()) {
 	ch := make(chan PlayerEvent, 128)
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		close(ch)
+		return ch, func() {}
+	}
 	s.subs = append(s.subs, playerSub{ch: ch, filter: filter})
 	s.mu.Unlock()
 
@@ -252,16 +257,16 @@ func (s *PlayerEventService) OnlineSnapshot(instanceUUID string) []rosterPlayer 
 	return s.roster.snapshot(instanceUUID)
 }
 
-// InstanceUUIDByID 把实例 DB ID 解析为 UUID（SSE 路由按 :id 订阅时用）。db 为 nil 或未找到返回空串。
-func (s *PlayerEventService) InstanceUUIDByID(id uint) string {
+// InstanceUUIDByID 解析订阅目标。保留查询错误，让调用方区分实例不存在与存储故障。
+func (s *PlayerEventService) InstanceUUIDByID(ctx context.Context, id uint) (string, error) {
 	if s.db == nil {
-		return ""
+		return "", gorm.ErrInvalidDB
 	}
 	var inst model.Instance
-	if err := s.db.Select("uuid").First(&inst, id).Error; err != nil {
-		return ""
+	if err := s.db.WithContext(ctx).Select("uuid").First(&inst, id).Error; err != nil {
+		return "", err
 	}
-	return inst.UUID
+	return inst.UUID, nil
 }
 
 // IsProbeConnected 返回某实例是否有探针在线（名册存在即视为在线，connected 时建、disconnected 时删）。

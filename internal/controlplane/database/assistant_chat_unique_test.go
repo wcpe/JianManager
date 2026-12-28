@@ -3,11 +3,11 @@ package database
 import (
 	"testing"
 
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/testutil/memdb"
 )
 
 // newAssistantChatDB 建一个只迁移助手运行时四张表（含手工部分唯一索引）的内存库。
@@ -16,9 +16,7 @@ import (
 // 全量迁移会把无关表的建表开销与无关迁移的失败都混进来。
 func newAssistantChatDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	dsn := "file:" + t.Name() + "?mode=memory&cache=shared"
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
-	require.NoError(t, err)
+	db := memdb.Open(t)
 	require.NoError(t, db.AutoMigrate(
 		&model.AssistantConversation{},
 		&model.AssistantMessage{},

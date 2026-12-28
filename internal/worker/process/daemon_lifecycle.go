@@ -179,7 +179,7 @@ func (m *Manager) InspectLifecycle(uuid string) (InstanceState, *workerpb.Instan
 	inst := m.instances[uuid]
 	if inst == nil {
 		m.mu.RUnlock()
-		return "", nil, fmt.Errorf("实例 %s 不存在", uuid)
+		return "", nil, fmt.Errorf("%w: %s", ErrInstanceNotFound, uuid)
 	}
 	state, strategy := inst.State, inst.strategy
 	observer, ok := strategy.(daemonObserver)

@@ -13,6 +13,7 @@ import (
 	"github.com/wcpe/JianManager/internal/controlplane/middleware"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
+	"github.com/wcpe/JianManager/internal/testutil/auditcheck"
 )
 
 // Agent 侧业务桥（JBIS）端点的 HTTP 合约测试。
@@ -276,10 +277,10 @@ func TestAgentBusinessAudit_UsesTokenIssuerAsUser(t *testing.T) {
 	require.NoError(t, db.Where("action = ?", service.AgentActionInstanceBusinessCall).Order("id").Find(&logs).Error)
 	require.Len(t, logs, 2)
 	require.Equal(t, issuerID, logs[0].UserID)
-	require.Contains(t, logs[0].Detail, `"tokenId":23`)
-	require.Contains(t, logs[0].Detail, `"actorKind":"agent"`)
+	require.Equal(t, float64(23), auditcheck.Detail(t, logs[0].Detail)["tokenId"])
+	require.Equal(t, "agent", auditcheck.Detail(t, logs[0].Detail)["actorKind"])
 	require.Equal(t, uint(0), logs[1].UserID)
-	require.Contains(t, logs[1].Detail, `"tokenId":24`)
+	require.Equal(t, float64(24), auditcheck.Detail(t, logs[1].Detail)["tokenId"])
 }
 
 func TestAgentBusinessCall_RegisteredActionKeepsCapabilityGate(t *testing.T) {

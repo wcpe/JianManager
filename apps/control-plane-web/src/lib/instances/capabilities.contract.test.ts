@@ -1,5 +1,4 @@
-import { readFileSync } from 'node:fs'
-import path from 'node:path'
+import contract from '../../../../../contracts/capability-profiles.json'
 import { describe, it, expect } from 'vitest'
 
 import { CAPABILITY_REGISTRY, UNIVERSAL_FALLBACK, type InstanceCapabilityProfile } from '@/lib/instances/capabilities'
@@ -72,10 +71,7 @@ function normContract(p: ContractProfile): ReturnType<typeof normProfile> {
 }
 
 describe('能力画像共享契约样本（后端 ↔ 前端）', () => {
-  const repoRoot = path.resolve(__dirname, '../../../../../')
-  const fixture = JSON.parse(
-    readFileSync(path.join(repoRoot, 'contracts/capability-profiles.json'), 'utf8'),
-  ) as ContractDoc
+  const fixture: ContractDoc = contract
 
   it('画像键集合与后端契约样本一致', () => {
     expect(Object.keys(CAPABILITY_REGISTRY).sort()).toEqual(Object.keys(fixture.profiles).sort())

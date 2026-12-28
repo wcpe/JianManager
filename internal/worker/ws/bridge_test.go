@@ -1,6 +1,8 @@
 package ws
 
 import (
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -125,6 +127,33 @@ func dialBridge(t *testing.T, srvURL, instance string) *websocket.Conn {
 	return conn
 }
 
+func readyProbe(t *testing.T, url, instance string) *websocket.Conn {
+	t.Helper()
+	conn := dialBridge(t, url, instance)
+	t.Cleanup(func() { _ = conn.Close() })
+	readWelcome(t, conn)
+	return conn
+}
+
+func readWelcome(t *testing.T, conn *websocket.Conn) {
+	t.Helper()
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+	var msg bridgeMessage
+	require.NoError(t, conn.ReadJSON(&msg))
+	require.Equal(t, "welcome", msg.Type)
+}
+
+func requireReplaced(t *testing.T, conn *websocket.Conn) {
+	t.Helper()
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+	_, _, err := conn.ReadMessage()
+	require.Error(t, err)
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		require.False(t, netErr.Timeout(), "旧连接必须由服务端主动关闭")
+	}
+}
+
 // TestSessionTable_SingleActiveReplace 验证「实例 UUID→会话」表的单活动会话顶替语义：
 // 同实例第二次连入顶替第一次（旧连被关闭），表内同实例始终仅 1 个会话；不同实例各占一格。
 // 经真实 WS 服务端建会话（避免不可构造的裸 *websocket.Conn）。
@@ -133,25 +162,21 @@ func TestSessionTable_SingleActiveReplace(t *testing.T) {
 	srv := httptest.NewServer(s.Handler())
 	defer srv.Close()
 
-	conn1 := dialBridge(t, srv.URL, "inst-1")
-	defer conn1.Close()
-	// 等首连入表。
-	require.Eventually(t, func() bool { return s.IsConnected("inst-1") }, time.Second, 10*time.Millisecond)
-	assert.Equal(t, 1, s.SessionCount())
+	first := readyProbe(t, srv.URL, "inst-1")
+	old, ok := s.CommandSession("inst-1")
+	require.True(t, ok)
+	require.Equal(t, 1, s.SessionCount())
 
-	// 同实例第二连：顶替旧连，表内 inst-1 仍仅 1 个会话。
-	conn2 := dialBridge(t, srv.URL, "inst-1")
-	defer conn2.Close()
-	require.Eventually(t, func() bool {
-		// 顶替完成后旧连被关闭、新连在表，会话数稳定为 1。
-		return s.SessionCount() == 1 && s.IsConnected("inst-1")
-	}, time.Second, 10*time.Millisecond)
+	readyProbe(t, srv.URL, "inst-1")
+	next, ok := s.CommandSession("inst-1")
+	require.True(t, ok)
+	require.False(t, old == next, "重连必须更换会话")
+	require.Equal(t, 1, s.SessionCount())
+	requireReplaced(t, first)
 
-	// 不同实例独立占一格。
-	conn3 := dialBridge(t, srv.URL, "inst-2")
-	defer conn3.Close()
-	require.Eventually(t, func() bool { return s.IsConnected("inst-2") }, time.Second, 10*time.Millisecond)
-	assert.Equal(t, 2, s.SessionCount())
+	readyProbe(t, srv.URL, "inst-2")
+	require.True(t, s.IsConnected("inst-2"))
+	require.Equal(t, 2, s.SessionCount())
 }
 
 // TestBridge_HandshakeHeartbeatLifecycle 端到端走一遍握手→connected→hello→ping/pong→断开→disconnected。
@@ -245,4 +270,46 @@ func TestBridge_RejectsBadScopeOverWS(t *testing.T) {
 	require.Error(t, err) // 握手失败
 	require.NotNil(t, resp)
 	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+}
+
+// 顶替时旧会话清理缓存期间不应暴露新会话，其他实例仍能独立上线。
+func TestBridgeSessionHandoff(t *testing.T) {
+	s := NewPluginBridgeServer(testSecret)
+	cleaning := make(chan bool, 1)
+	release := make(chan struct{})
+	finishCleanup := sync.OnceFunc(func() { close(release) })
+	defer finishCleanup()
+	var first sync.Once
+	s.SetMetricSnapshotDropHandler(func(id string) {
+		if id == "handoff" {
+			first.Do(func() {
+				_, active := s.CommandSession(id)
+				cleaning <- active
+				<-release
+			})
+		}
+	})
+	srv := httptest.NewServer(s.Handler())
+	defer srv.Close()
+	readyProbe(t, srv.URL, "handoff")
+	replacement := dialBridge(t, srv.URL, "handoff")
+	defer replacement.Close()
+	select {
+	case active := <-cleaning:
+		require.False(t, active, "正在清理快照，不能把命令发给尚未就绪的新连接")
+	case <-time.After(5 * time.Second):
+		t.Fatal("旧会话没有开始清理")
+	}
+	readyProbe(t, srv.URL, "independent")
+	require.True(t, s.IsConnected("independent"))
+	require.Equal(t, 1, s.SessionCount())
+	// 中间连接在等待时又被顶替，不能收到 welcome，更不能放行最后一条连接。
+	last := dialBridge(t, srv.URL, "handoff")
+	defer last.Close()
+	requireReplaced(t, replacement)
+	require.False(t, s.IsConnected("handoff"))
+	finishCleanup()
+	readWelcome(t, last)
+	require.True(t, s.IsConnected("handoff"))
+	require.Equal(t, 2, s.SessionCount())
 }

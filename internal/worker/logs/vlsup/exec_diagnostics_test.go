@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/signal"
 	"runtime"
@@ -11,7 +12,12 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
+
+// 子进程参数和模拟诊断输出使用同一段测试数据，避免两个输入随用例演进而脱节。
+const diagnosticFixture = "constructed-split-secret-173"
 
 // 辅助进程只处理本测试的构造输出，不调用shell、不接触真实日志。
 func TestExecDiagnosticHelper(t *testing.T) {
@@ -19,7 +25,7 @@ func TestExecDiagnosticHelper(t *testing.T) {
 	if mode == "" {
 		return
 	}
-	secret := "constructed-split-secret-173"
+	secret := diagnosticFixture
 	switch mode {
 	case "reject":
 		fmt.Fprintln(os.Stderr, "flag provided but not defined: constructed.invalid; password="+secret)
@@ -28,12 +34,15 @@ func TestExecDiagnosticHelper(t *testing.T) {
 		fmt.Fprintln(os.Stderr, "constructed disk failure")
 		os.Exit(7)
 	case "short":
-		time.Sleep(800 * time.Millisecond)
+		link := notifyParent()
+		_ = link.SetReadDeadline(time.Now().Add(30 * time.Second))
+		_, _ = link.Read(make([]byte, 1))
+		_ = link.Close()
 		os.Exit(7)
 	case "normal":
 		ch := make(chan os.Signal, 1)
 		signal.Notify(ch, os.Interrupt)
-		fmt.Println("constructed ready")
+		_ = notifyParent().Close()
 		<-ch
 		os.Exit(0)
 	case "storm":
@@ -56,33 +65,40 @@ func TestExecDiagnosticHelper(t *testing.T) {
 
 func startDiagnosticHelper(t *testing.T, mode string, sink Sink) ExecHandle {
 	t.Helper()
-	p, err := (RealFactory{Env: []string{"JM_VL_DIAGNOSTIC_HELPER=" + mode}, DiagnosticSink: sink}).Start(context.Background(), os.Args[0], []string{"-test.run=^TestExecDiagnosticHelper$", "--", "-httpAuth.password=constructed-split-secret-173"})
+	env := []string{"JM_VL_DIAGNOSTIC_HELPER=" + mode}
+	var gate *net.TCPListener
+	if mode == "normal" {
+		var err error
+		gate, err = childGate()
+		require.NoError(t, err)
+		defer gate.Close()
+		env = append(env, gateEnv(gate))
+	}
+	p, err := (RealFactory{Env: env, DiagnosticSink: sink}).Start(context.Background(), os.Args[0], []string{"-test.run=^TestExecDiagnosticHelper$", "--", "-httpAuth.password=" + diagnosticFixture})
 	if err != nil {
 		t.Fatal(err)
 	}
 	h := p.(ExecHandle)
 	t.Cleanup(func() { _ = h.Stop(100 * time.Millisecond) })
+	if gate != nil {
+		link, err := waitForChild(gate, p)
+		require.NoError(t, err)
+		_ = link.Close()
+	}
 	return h
 }
 
 func awaitDiagnosticExit(t *testing.T, h ExecHandle) ProcessSnapshot {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for !h.Exited() && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	if !h.Exited() {
-		t.Fatal("子进程未在有界窗口退出，可能输出流未持续排空")
-	}
 	p := h.(*realProcess)
 	select {
 	case <-p.done:
-	case <-time.After(time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatal("单Wait未结束")
 	}
 	select {
 	case <-p.diagnostics.reported:
-	case <-time.After(time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatal("诊断落点未完成")
 	}
 	return h.Snapshot()
@@ -93,7 +109,7 @@ func TestExecHandleRecordsActualExitAndBoundedRedactedDiagnostics(t *testing.T) 
 		mode string
 		code int
 		root string
-	}{{"reject", 2, "flag provided but not defined"}, {"nonzero", 7, "constructed disk failure"}, {"storm", 9, ""}} {
+	}{{"reject", 2, "stderr: flag provided but not defined: constructed.invalid; password=[REDACTED]"}, {"nonzero", 7, "stderr: constructed disk failure"}, {"storm", 9, ""}} {
 		t.Run(tc.mode, func(t *testing.T) {
 			sink := &RecordingSink{}
 			h := startDiagnosticHelper(t, tc.mode, sink)
@@ -102,19 +118,30 @@ func TestExecHandleRecordsActualExitAndBoundedRedactedDiagnostics(t *testing.T) 
 				t.Fatalf("真实退出证据错误: %+v", v)
 			}
 			before := v.ExitedAt
-			time.Sleep(time.Millisecond)
 			if !h.Snapshot().ExitedAt.Equal(before) {
 				t.Fatal("读取时间不能替代实际退出时间")
 			}
-			all := strings.Join(v.Diagnostics, " ")
-			for _, r := range sink.Snapshot() {
-				all += " " + r.Err.Error()
-			}
-			if strings.Contains(all, "constructed-split-secret-173") {
-				t.Fatal("秘密进入诊断快照或独立日志")
-			}
-			if tc.root != "" && !strings.Contains(all, tc.root) {
-				t.Fatalf("根因丢失: %s", all)
+			records := sink.Snapshot()
+			require.NotEmpty(t, records)
+			if tc.mode == "storm" {
+				valid := map[string]bool{
+					"exit: 进程退出 code=9":        true,
+					"stdout: storm [REDACTED]": true, "stderr: storm [REDACTED]": true,
+					"stdout: " + diagnosticHiddenLine: true, "stderr: " + diagnosticHiddenLine: true,
+				}
+				for _, line := range v.Diagnostics {
+					require.True(t, valid[line])
+				}
+				for _, row := range records {
+					require.True(t, valid[row.Err.Error()])
+				}
+			} else {
+				expected := []string{tc.root, fmt.Sprintf("exit: 进程退出 code=%d", tc.code)}
+				require.Equal(t, expected, v.Diagnostics)
+				require.Len(t, records, len(expected))
+				for i, record := range records {
+					require.EqualError(t, record.Err, expected[i])
+				}
 			}
 			if len(v.Diagnostics) > DiagnosticMaxLines {
 				t.Fatal("环形缓冲超限")
@@ -133,15 +160,6 @@ func TestExecHandleRecordsActualExitAndBoundedRedactedDiagnostics(t *testing.T) 
 
 func TestExecHandleNormalStopIsSingleWaitAndExitZero(t *testing.T) {
 	h := startDiagnosticHelper(t, "normal", &RecordingSink{})
-	deadline := time.Now().Add(5 * time.Second)
-	for !strings.Contains(strings.Join(h.Snapshot().Diagnostics, " "), "ready") && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	// grace 是「等子进程优雅退出」的预算，超了就走 Kill；Windows 被强杀后的退出码
-	// 通常是 1，而 POSIX 下常见为 -1，测试只在 POSIX 保留精确的 0 断言。
-	// 固定 1 秒在普通构建下很宽裕，但在 -race 下不够：竞态检测器把整条路径放慢几倍，
-	// 子进程收尾往往赶不上，于是「正常停止 ⇒ ExitCode==0」变红，而那个 -1 只是插桩开销。
-	// 故只放宽预算，不把平台相关的退出码当作停止是否完成的判据。
 	grace := time.Second
 	if raceEnabled {
 		grace = 5 * time.Second
@@ -177,25 +195,30 @@ func TestDiagnosticWriterRedactsSecretsAcrossWritesAndTruncation(t *testing.T) {
 	d.close()
 	<-d.reported
 	lines, _, truncated := d.snapshot()
-	all := strings.Join(lines, " ")
-	if strings.Contains(all, "alpha-") || strings.Contains(all, "secret-omega") || !strings.Contains(all, "REDACTED") || truncated != 1 {
-		t.Fatalf("跨Write或截断脱敏失败: %q, truncated=%d", all, truncated)
-	}
+	require.Equal(t, []string{"stderr: prefix [REDACTED] suffix", "stderr: " + diagnosticHiddenLine}, lines)
+	require.EqualValues(t, 1, truncated)
 	if len(w.pending) != 0 {
 		t.Fatal("完整行后不能残留无界缓冲")
 	}
 }
 
 type shortLifeFactory struct {
-	count int
-	last  ExecHandle
+	count   int
+	last    ExecHandle
+	release net.Conn
 }
 
 func (f *shortLifeFactory) Start(ctx context.Context, _ string, args []string) (Process, error) {
-	p, err := (RealFactory{Env: []string{"JM_VL_DIAGNOSTIC_HELPER=short"}, DiagnosticSink: &RecordingSink{}}).Start(ctx, os.Args[0], append([]string{"-test.run=^TestExecDiagnosticHelper$", "--"}, args...))
+	gate, err := childGate()
+	if err != nil {
+		return nil, err
+	}
+	defer gate.Close()
+	p, err := (RealFactory{Env: []string{"JM_VL_DIAGNOSTIC_HELPER=short", gateEnv(gate)}, DiagnosticSink: &RecordingSink{}}).Start(ctx, os.Args[0], append([]string{"-test.run=^TestExecDiagnosticHelper$", "--"}, args...))
 	if err == nil {
 		f.count++
 		f.last = p.(ExecHandle)
+		f.release, err = waitForChild(gate, p)
 	}
 	return p, err
 }
@@ -207,6 +230,7 @@ func TestGuardianRealShortLifeDoesNotRestartAtDelayedFirstObservation(t *testing
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.StopAll(context.Background()) })
+	require.NoError(t, f.release.Close())
 	v := awaitDiagnosticExit(t, f.last)
 	clock := newFakeClock()
 	clock.Advance(31 * time.Second)
@@ -250,12 +274,17 @@ func TestRuntimeRegressionStopAndHealthErrorsAreRedacted(t *testing.T) {
 				t.Fatal("构造错误必须返回")
 			}
 			status, _ := s.Status(NamespaceHot)
-			all := err.Error() + status.LastError
-			for _, r := range sink.Snapshot() {
-				all += r.Err.Error()
-			}
-			if strings.Contains(all, "local-only") {
-				t.Fatal("生命周期错误不能把凭据传播到error/status/log")
+			if mode == "stop" {
+				const cause = "constructed stop failure auth=[REDACTED]"
+				require.Equal(t, cause, status.LastError)
+				require.EqualError(t, err, "vlsup: stop hot: "+cause)
+				records := sink.Snapshot()
+				require.Len(t, records, 1)
+				require.EqualError(t, records[0].Err, err.Error())
+			} else {
+				require.EqualError(t, err, "constructed client failure auth=[REDACTED]")
+				require.Empty(t, status.LastError)
+				require.Empty(t, sink.Snapshot())
 			}
 		})
 	}
@@ -279,12 +308,11 @@ func TestSupervisorNeverLeaksProcessSecretToStatusOrReturnedError(t *testing.T) 
 		t.Fatal("错误参数进程必须拒绝启动")
 	}
 	st, _ := s.Status(NamespaceHot)
-	all := err.Error() + st.LastError
+	expected := fmt.Sprintf("vlsup: %s exited immediately after start; exit_code=2; diagnostic=stderr: flag provided but not defined: constructed.invalid; password=[REDACTED] | exit: 进程退出 code=2", NamespaceHot)
+	require.EqualError(t, err, expected)
+	require.Equal(t, expected, st.LastError)
 	for _, r := range sink.Snapshot() {
-		all += r.Err.Error()
-	}
-	if strings.Contains(all, "constructed-split-secret-173") {
-		t.Fatal("秘密进入返回error/status/log")
+		require.EqualError(t, r.Err, expected)
 	}
 	if !st.ExitCodeKnown || st.ExitCode != 2 || st.ExitedAt.IsZero() {
 		t.Fatalf("失败状态必须保留真实退出证据: %+v", st)

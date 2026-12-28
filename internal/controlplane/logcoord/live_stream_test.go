@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -78,32 +77,33 @@ func TestLiveRejectsOutOfScopeRows(t *testing.T) {
 }
 
 func TestLiveQueueHasHardLimitForSlowConsumer(t *testing.T) {
-	var pushed atomic.Int32
+	// 必须让生产者完成超限写入，才能让消费者出队。仅等到队列满时，
+	// 消费者可能先取走一条，使下一次写入意外成功。
+	finished := make(chan struct{})
+	pushed := 0
 	c, q := liveFixture(t, func(ctx context.Context, req LiveWorkerRequest, send func(Event) error) error {
-		for i := 0; i < LiveQueueSize+2; i++ {
+		defer close(finished)
+		for i := 0; i <= LiveQueueSize; i++ {
 			if err := send(Event{LogSourceID: "inst:1/file"}); err != nil {
 				return err
 			}
-			pushed.Add(1)
+			pushed++
 		}
 		return errors.New("unexpected success")
 	})
-	err := c.Live(context.Background(), q, func(f LiveFrame) error {
+	q.Budget.Limit = LiveQueueSize + 1
+	err := c.Live(t.Context(), q, func(f LiveFrame) error {
 		if f.Type == "ready" {
-			deadline := time.After(time.Second)
-			for pushed.Load() < LiveQueueSize {
-				select {
-				case <-deadline:
-					t.Fatal("producer did not fill queue")
-				default:
-					time.Sleep(time.Millisecond)
-				}
+			select {
+			case <-finished:
+			case <-time.After(5 * time.Second):
+				t.Fatal("生产者未完成超限写入")
 			}
 		}
 		return nil
 	})
 	require.ErrorIs(t, err, ErrLiveSlowConsumer)
-	require.Equal(t, int32(LiveQueueSize), pushed.Load())
+	require.Equal(t, LiveQueueSize, pushed)
 }
 
 func TestLiveRejectsHistoricalCursorAndWrongView(t *testing.T) {

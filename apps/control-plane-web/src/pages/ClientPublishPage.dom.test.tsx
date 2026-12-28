@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { renderWithProviders } from '@/test/render'
 import { loginMockUser } from '@/test/auth'
 import { server } from '@jianmanager/devmock/server'
-import { mockInject } from '@jianmanager/devmock/inject'
+import { clearInjections, mockInject } from '@jianmanager/devmock/inject'
 import { Route, Routes } from 'react-router'
 import ClientPublishPage from './ClientPublishPage'
 
@@ -35,15 +35,18 @@ function renderPublishPage() {
   )
 }
 
-function countUploadRequests(): { get: () => number; stop: () => void } {
+function countUploadRequests() {
   let n = 0
+  let batches = 0
   const listener = ({ request }: { request: Request }) => {
     const p = new URL(request.url).pathname
+    if (request.method === 'POST' && p.endsWith('/files/batch')) batches += 1
     if (/\/client-channels\/[^/]+\/(uploads|files\/precheck|files\/batch)/.test(p)) n += 1
   }
   server.events.on('request:start', listener)
   return {
     get: () => n,
+    batches: () => batches,
     stop: () => server.events.removeListener('request:start', listener),
   }
 }
@@ -129,8 +132,6 @@ describe('ClientPublishPage（本地暂存 + 延迟批量上传）', () => {
 
     // 草稿列表出现该文件路径；计数器仍为 0（未发布不上传）。
     expect(await screen.findByText('a.txt')).toBeInTheDocument()
-    // 让潜在的异步上传有机会发生（若有 bug 即会计数）。
-    await new Promise((r) => setTimeout(r, 30))
     expect(uploads.get()).toBe(0)
   })
 
@@ -186,7 +187,6 @@ describe('ClientPublishPage（本地暂存 + 延迟批量上传）', () => {
 
     // 目录内文件按相对路径进草稿（files 步的列表显示归一后的完整相对路径）。
     expect(await screen.findByText('pack/mods/a.jar')).toBeInTheDocument()
-    await new Promise((r) => setTimeout(r, 30))
     expect(uploads.get()).toBe(0)
   })
 
@@ -203,7 +203,6 @@ describe('ClientPublishPage（本地暂存 + 延迟批量上传）', () => {
 
     // 解包后按包内相对路径进草稿，中文正确（非乱码），且未触发上传。
     expect(await screen.findByText('模组/配置.txt')).toBeInTheDocument()
-    await new Promise((r) => setTimeout(r, 30))
     expect(uploads.get()).toBe(0)
   })
 
@@ -227,7 +226,8 @@ describe('ClientPublishPage（本地暂存 + 延迟批量上传）', () => {
 
       // 发布后：上传端点被调用（>=1：init/chunk/complete）、版本发布端点被调用一次。
       await waitFor(() => expect(uploads.get()).toBeGreaterThan(0))
-      await waitFor(() => expect(versionPub.get()).toBe(1))
+      await screen.findByTestId('client-channels-destination')
+      expect(versionPub.get()).toBe(1)
     } finally {
       versionPub.stop()
     }
@@ -264,7 +264,8 @@ describe('ClientPublishPage（本地暂存 + 延迟批量上传）', () => {
       await user.click(screen.getByRole('button', { name: /下一步/ }))
       await user.click(await screen.findByRole('button', { name: /发布新版本/ }))
 
-      await waitFor(() => expect(versionPub.get()).toBe(1))
+      await screen.findByTestId('client-channels-destination')
+      expect(versionPub.get()).toBe(1)
       // 上传发生（keep.jar 经预查+聚合），删除的 drop.jar 不额外触发（已不在草稿，自然不上传）。
       expect(uploads.get()).toBeGreaterThan(0)
     } finally {
@@ -292,7 +293,8 @@ describe('ClientPublishPage（本地暂存 + 延迟批量上传）', () => {
       await user.click(await screen.findByRole('button', { name: /发布新版本/ }))
 
       // 0 字节文件不再被 init(totalSize=0) 400 弃单——批量上传全过、版本发布端点被调用一次。
-      await waitFor(() => expect(versionPub.get()).toBe(1))
+      await screen.findByTestId('client-channels-destination')
+      expect(versionPub.get()).toBe(1)
     } finally {
       versionPub.stop()
     }
@@ -316,9 +318,9 @@ describe('ClientPublishPage（本地暂存 + 延迟批量上传）', () => {
       await user.click(screen.getByRole('button', { name: /下一步/ }))
       await user.click(await screen.findByRole('button', { name: /发布新版本/ }))
 
-      // 上传被尝试（init 请求发生），但失败——版本不应发布。
-      await waitFor(() => expect(uploads.get()).toBeGreaterThan(0))
-      await new Promise((r) => setTimeout(r, 50))
+      // 预查并不能证明已发起上传。等聚合请求完成、发布按钮恢复后，再检查失败结果。
+      await waitFor(() => expect(uploads.batches()).toBe(1))
+      await waitFor(() => expect(screen.getByRole('button', { name: /发布新版本/ })).toBeEnabled())
       expect(versionPub.get()).toBe(0)
 
       // 回到文件步应仍有草稿（未清空，可重试）。
@@ -326,6 +328,13 @@ describe('ClientPublishPage（本地暂存 + 延迟批量上传）', () => {
       await user.click(screen.getByRole('button', { name: /上一步/ }))
       await user.click(screen.getByRole('button', { name: /上一步/ }))
       expect(await screen.findByText('boom.jar')).toBeInTheDocument()
+
+      clearInjections()
+      for (let i = 0; i < 3; i++) await user.click(screen.getByRole('button', { name: /下一步/ }))
+      await user.click(await screen.findByRole('button', { name: /发布新版本/ }))
+      await screen.findByTestId('client-channels-destination')
+      expect(uploads.batches()).toBe(2)
+      expect(versionPub.get()).toBe(1)
     } finally {
       versionPub.stop()
     }
@@ -382,11 +391,8 @@ describe('ClientPublishPage（清理范围编辑器）', () => {
       await user.click(await screen.findByRole('button', { name: /发布新版本/ }))
 
       // 发布请求体 managedDirs 含 "config/foo"。
-      const body = await waitFor(async () => {
-        const b = await pub.get()
-        expect(Object.keys(b).length).toBeGreaterThan(0)
-        return b
-      })
+      await screen.findByTestId('client-channels-destination')
+      const body = await pub.get()
       expect(body.managedDirs).toContain('config/foo')
     } finally {
       pub.stop()
@@ -415,18 +421,14 @@ describe('ClientPublishPage（清理范围编辑器）', () => {
       const confirmDialog = await screen.findByText(/确认清空整个游戏目录/)
       expect(confirmDialog).toBeInTheDocument()
       // 此时发布请求尚未发出（等二次确认）。
-      await new Promise((r) => setTimeout(r, 30))
       expect(Object.keys(await pub.get()).length).toBe(0)
 
       // 确认 → 发布。
       await user.click(screen.getByRole('button', { name: /我已知晓风险/ }))
 
       // 发布请求体 managedDirs = ["*"]。
-      const body = await waitFor(async () => {
-        const b = await pub.get()
-        expect(Object.keys(b).length).toBeGreaterThan(0)
-        return b
-      })
+      await screen.findByTestId('client-channels-destination')
+      const body = await pub.get()
       expect(body.managedDirs).toEqual(['*'])
     } finally {
       pub.stop()
@@ -458,11 +460,8 @@ describe('ClientPublishPage（清理范围编辑器）', () => {
       await user.click(screen.getByRole('button', { name: /下一步/ }))
       await user.click(await screen.findByRole('button', { name: /发布新版本/ }))
 
-      const body = await waitFor(async () => {
-        const b = await pub.get()
-        expect(Object.keys(b).length).toBeGreaterThan(0)
-        return b
-      })
+      await screen.findByTestId('client-channels-destination')
+      const body = await pub.get()
       expect(body.cleanExclude).toContain('玩家mod')
     } finally {
       pub.stop()
@@ -485,7 +484,7 @@ describe('ClientPublishPage（清理范围编辑器）', () => {
       await user.click(screen.getByRole('button', { name: /^取消$/ }))
 
       // 取消后发布请求不应发出。
-      await new Promise((r) => setTimeout(r, 50))
+      await waitFor(() => expect(screen.queryByText(/确认清空整个游戏目录/)).not.toBeInTheDocument())
       expect(Object.keys(await pub.get()).length).toBe(0)
     } finally {
       pub.stop()

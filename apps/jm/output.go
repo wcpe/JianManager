@@ -12,27 +12,31 @@ import (
 // writeOutput 按 cfg.Output 写出 body：json 原样美化；text 走 formatText。
 // formatText 收到已解析的任意 JSON 值（map/slice/primitive）。
 func writeOutput(cfg Config, body []byte, formatText func(w io.Writer, v any) error) error {
+	w := cfg.OutputWriter
+	if w == nil {
+		w = os.Stdout
+	}
 	if cfg.Output == "json" {
-		return writeJSON(os.Stdout, body)
+		return writeJSON(w, body)
 	}
 	var v any
 	if len(body) == 0 || string(body) == "null" {
 		v = nil
 	} else if err := json.Unmarshal(body, &v); err != nil {
 		// 非 JSON 时 text 模式直接原文输出
-		_, err2 := os.Stdout.Write(body)
+		_, err2 := w.Write(body)
 		if err2 != nil {
 			return err2
 		}
 		if !strings.HasSuffix(string(body), "\n") {
-			fmt.Fprintln(os.Stdout)
+			_, err2 = fmt.Fprintln(w)
 		}
-		return nil
+		return err2
 	}
 	if formatText == nil {
-		return writePrettyAny(os.Stdout, v)
+		return writePrettyAny(w, v)
 	}
-	return formatText(os.Stdout, v)
+	return formatText(w, v)
 }
 
 // writeJSON 将 body 美化为缩进 JSON 写到 w。

@@ -170,7 +170,7 @@ test.describe('AI 助手页摘要', () => {
    * 守的是 spec §6（摘要取数一律有界、不轮询）与 §5.1（右栏各区块最多 5 条）。
    */
   test('千级实例下 AI 助手页摘要区有界：DOM 不随实例数膨胀、摘要请求有界且不轮询', async ({ page }) => {
-    // 落定 + 两个 30s 对照窗，远超默认 30s 的用例预算。
+    // 保留首屏构建与慢速浏览器的预算，观察窗由页面时钟推进。
     test.setTimeout(240_000)
 
     const seen = emptyWatched()
@@ -181,6 +181,8 @@ test.describe('AI 助手页摘要', () => {
     recordDatasetTotal(page, dataset)
 
     await login(page)
+    // 在加载应用前安装时钟。逐个触发到期的定时器，避免一次跳过多次轮询。
+    await page.clock.install()
     await page.goto('/assistant')
     const home = page.locator('[data-page="assistant-home"]')
     await expect(home, '应进入 AI 助手独立页 /assistant').toBeVisible({ timeout: READY_TIMEOUT })
@@ -250,7 +252,7 @@ test.describe('AI 助手页摘要', () => {
 
     // ── 观察窗 1（首页）：统计各端点增量 ──
     const homeMark = { ...seen, overviewSearches: [...seen.overviewSearches] }
-    await page.waitForTimeout(WINDOW_MS)
+    await page.clock.runFor(WINDOW_MS)
     const homeDelta = {
       overview: seen.overviewSearches.length - homeMark.overviewSearches.length,
       alerts: seen.alertEvents - homeMark.alertEvents,
@@ -304,10 +306,10 @@ test.describe('AI 助手页摘要', () => {
       page.getByRole('heading', { level: 1 }),
       `对照页 ${CONTROL_PATH} 应正常渲染（否则对照窗测的不是同一套外壳）`,
     ).toBeVisible({ timeout: READY_TIMEOUT })
-    // 先让对照页自身落定，再从干净起点计时。
-    await page.waitForTimeout(3000)
+    // 以同一页面首次概览请求作为计时起点，避免把首屏请求误算成轮询。
+    await expect.poll(() => seen.overviewSearches.length, { timeout: READY_TIMEOUT }).toBeGreaterThan(controlStart)
     const controlMark = seen.overviewSearches.length
-    await page.waitForTimeout(WINDOW_MS)
+    await page.clock.runFor(WINDOW_MS)
     const controlDelta = seen.overviewSearches.length - controlMark
 
     expect(

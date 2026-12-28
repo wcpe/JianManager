@@ -8,21 +8,19 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"gorm.io/gorm"
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/testutil/memdb"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
 
 // newDriftFixture 准备隔离内存库 + 处理器（心跳漂移消费）。
 func newDriftFixture(t *testing.T) (*ControlPlaneHandler, *gorm.DB, *model.Node) {
 	t.Helper()
-	dsn := "file:" + t.Name() + "?mode=memory&cache=shared"
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
-	require.NoError(t, err)
+	db := memdb.Open(t)
 	require.NoError(t, db.AutoMigrate(&model.Node{}, &model.Instance{}))
 	node := &model.Node{UUID: "node-drift", Name: "n", Secret: "s", Status: model.NodeStatusOnline}
 	require.NoError(t, db.Create(node).Error)

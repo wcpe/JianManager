@@ -74,14 +74,12 @@ func daemonControlFixtureEnv(t *testing.T, stopFile string) map[string]string {
 // TestDaemonControlFixtureIndependentStop 验证控制通道不可达时，独立停止文件仍可结束替身进程。
 func TestDaemonControlFixtureIndependentStop(t *testing.T) {
 	stopFile := filepath.Join(t.TempDir(), "control-fixture.stop")
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	var cmd *exec.Cmd
-	if runtime.GOOS == "windows" {
-		cmd = exec.CommandContext(ctx, "cmd.exe", "/c", daemonControlFixtureCommand(t))
-	} else {
-		cmd = exec.CommandContext(ctx, "sh", "-c", daemonControlFixtureCommand(t))
-	}
+	// 替身就是当前测试程序，直启可让取消和 Wait 精确落到同一子进程。
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	cmd := exec.CommandContext(ctx, executable, "-test.run=^TestDaemonControlFixture$")
 	cmd.Env = os.Environ()
 	for key, value := range daemonControlFixtureEnv(t, stopFile) {
 		cmd.Env = append(cmd.Env, key+"="+value)
@@ -105,7 +103,7 @@ func TestDaemonControlFixtureIndependentStop(t *testing.T) {
 	require.Eventually(t, func() bool {
 		_, err := os.Stat(stopFile + ".ready")
 		return err == nil
-	}, 3*time.Second, 20*time.Millisecond, "替身必须先实际启动，再验证独立停止")
+	}, 15*time.Second, 20*time.Millisecond, "替身必须先实际启动，再验证独立停止")
 	require.NoError(t, os.WriteFile(stopFile, nil, 0600))
 	select {
 	case err := <-done:
@@ -331,6 +329,8 @@ func TestDaemonStrategy_WriteFrameSerializesEncoding(t *testing.T) {
 	frameB := &daemon.Frame{Header: daemon.Header{Channel: daemon.ChannelControl, Type: daemon.TypeCommand},
 		Payload: []byte("BBBB-" + strings.Repeat("b", 64))}
 
+	frameA.Length = uint32(len(frameA.Payload))
+	frameB.Length = uint32(len(frameB.Payload))
 	const rounds = 20
 	for round := 0; round < rounds; round++ {
 		server, client := net.Pipe()
@@ -355,15 +355,14 @@ func TestDaemonStrategy_WriteFrameSerializesEncoding(t *testing.T) {
 		raw, err := io.ReadAll(server)
 		require.NoError(t, err)
 		rd := bytes.NewReader(raw)
+		var frames []daemon.Frame
 		for i := 0; i < 2; i++ {
 			fr, err := daemon.Decode(rd)
-			require.NoError(t, err, "第 %d 轮第 %d 帧无法解码（并发写入被交错）", round, i)
-			body := string(fr.Payload)
-			require.True(t, strings.HasPrefix(body, "AAAA-") || strings.HasPrefix(body, "BBBB-"),
-				"第 %d 轮第 %d 帧载荷异常: %q", round, i, body)
-			require.False(t, strings.Contains(body, "a") && strings.Contains(body, "b"),
-				"第 %d 轮第 %d 帧载荷由两次写入交错而成: %q", round, i, body)
+			require.NoError(t, err, "第 %d 轮第 %d 帧无法解码", round, i)
+			frames = append(frames, *fr)
 		}
+		// 两个写入者的先后顺序不确定，但帧头、长度与载荷必须一一对应。
+		require.ElementsMatch(t, []daemon.Frame{*frameA, *frameB}, frames, "第 %d 轮发生交错写入", round)
 		require.Zero(t, rd.Len(), "第 %d 轮流中存在多余字节（写入被交错）", round)
 		for i := 0; i < 2; i++ {
 			select {

@@ -8,7 +8,7 @@
  * 这组用例直接断言**下发的 targetIds**，而不是间接看渲染结果：请求目标集合正是性能契约本身。
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { renderHook, waitFor } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 
@@ -93,16 +93,17 @@ describe('useInstanceWindowMetrics 增量取数', () => {
   })
 
   it('目标集合完全没变时不产生新请求（防抖后同一窗口幂等）', async () => {
-    const visible = [inst(1), inst(2)]
-    const { result, rerender } = renderHook(() => useInstanceWindowMetrics(visible), { wrapper: makeWrapper() })
+    const { result, rerender } = renderHook(
+      ({ visible }: { visible: InstanceInfo[] }) => useInstanceWindowMetrics(visible),
+      { wrapper: makeWrapper(), initialProps: { visible: [inst(1), inst(2)] } },
+    )
     await waitFor(() => expect(result.current.size).toBe(2))
     const before = mockedPost.mock.calls.length
-
-    // 新数组、同样内容（React 侧确实是新引用）：uuid 集合没变 → 不该再发请求。
-    rerender()
-    await new Promise((resolve) => setTimeout(resolve, 100))
-
-    expect(mockedPost.mock.calls.length).toBe(before)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    rerender({ visible: [inst(1), inst(2)] })
+    act(() => { vi.advanceTimersByTime(300) })
+    expect(mockedPost.mock.calls).toHaveLength(before)
+    expect([...result.current.keys()]).toEqual(['u-1', 'u-2'])
   })
 
   it('快照同时带当前人数与上限（：侧栏「当前/最大」同批取回，不二次请求）', async () => {

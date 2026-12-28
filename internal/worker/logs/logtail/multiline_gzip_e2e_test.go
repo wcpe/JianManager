@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/wcpe/JianManager/internal/worker/logs/logtail"
 	"github.com/wcpe/JianManager/internal/worker/logs/tailer"
 )
@@ -26,12 +28,13 @@ func TestMultilineStacktraceMergedEndToEnd(t *testing.T) {
 	root := t.TempDir()
 	workDir := filepath.Join(root, "servers", "ml")
 	logPath := filepath.Join(workDir, "logs", "latest.log")
-	writeLines(t, logPath,
+	lines := []string{
 		`[18:00:01] [Server thread/ERROR]: Could not pass event`,
 		"\tat com.example.Book.getTitle(Book.java:16)",
 		"\tat com.example.Bootstrap.main(Bootstrap.java:14)",
 		`[18:00:02] [Server thread/INFO]: recovered`,
-	)
+	}
+	writeLines(t, logPath, lines...)
 
 	rule, err := tailer.NewMultiline(tailer.MultilineConfig{Pattern: `^\[`, Negate: true})
 	if err != nil {
@@ -57,26 +60,13 @@ func TestMultilineStacktraceMergedEndToEnd(t *testing.T) {
 	if !waitFor(t, 8*time.Second, func() bool { return fake.count() >= 2 }) {
 		t.Fatalf("期望 2 条事件（堆栈已合并），实际 %d：%v", fake.count(), fake.snapshot())
 	}
-	time.Sleep(200 * time.Millisecond)
+	waitWritten(t, runner, 2)
 	rows := fake.snapshot()
-	if len(rows) != 2 {
-		t.Fatalf("事件数 = %d，期望 2（多行未生效或超时冲刷出错）：%v", len(rows), rows)
-	}
-	var stack string
-	for _, r := range rows {
-		if strings.Contains(r["_msg"], "Could not pass event") {
-			stack = r["_msg"]
-		}
-	}
-	if stack == "" {
-		t.Fatalf("未找到堆栈事件：%v", rows)
-	}
-	if !strings.Contains(stack, "Book.java:16") || !strings.Contains(stack, "Bootstrap.java:14") {
-		t.Errorf("堆栈行未并入事件：%q", stack)
-	}
-	if n := strings.Count(stack, "\n"); n != 2 {
-		t.Errorf("堆栈事件应有 3 行（2 个换行），实际 %d：%q", n, stack)
-	}
+	require.Len(t, rows, 2)
+	require.Equal(t, strings.Join(lines[:3], "\n"), rows[0]["_msg"])
+	require.Equal(t, "ERROR", rows[0]["level"])
+	require.Equal(t, lines[3], rows[1]["_msg"])
+	require.Equal(t, "INFO", rows[1]["level"])
 }
 
 // TestGzipArchiveImportedEndToEnd 验历史 gz 归档真的被导入。
@@ -116,20 +106,11 @@ func TestGzipArchiveImportedEndToEnd(t *testing.T) {
 	if !waitFor(t, 10*time.Second, func() bool { return fake.count() >= 3 }) {
 		t.Fatalf("期望 3 条（live + 2 归档），实际 %d：%v", fake.count(), fake.snapshot())
 	}
-	time.Sleep(300 * time.Millisecond)
-	rows := fake.snapshot()
-	var archived int
-	for _, r := range rows {
-		if strings.Contains(r["_msg"], "archived-") {
-			archived++
-			if r["log_source_id"] != "inst:1/file" {
-				t.Errorf("归档行的源标签错：%q", r["log_source_id"])
-			}
-		}
-	}
-	if archived != 2 {
-		t.Fatalf("归档行数 = %d，期望 2（不重复）", archived)
-	}
+	waitWritten(t, runner, 3)
+	assertNextBatch(t, runner, fake, filepath.Join(logsDir, "latest.log"),
+		"[18:00:01] [Server thread/INFO]: live",
+		"[09:00:01] [Server thread/INFO]: archived-2026-09-20-10.log.gz",
+		"[09:00:02] [Server thread/INFO]: archived-2026-09-20-11.log.gz")
 }
 
 // TestGzipNotReadWhenDisabled 验默认不读 gz（用户明确要求实时不碰归档）。
@@ -164,10 +145,6 @@ func TestGzipNotReadWhenDisabled(t *testing.T) {
 	if !waitFor(t, 8*time.Second, func() bool { return fake.count() >= 1 }) {
 		t.Fatalf("live 行未采到")
 	}
-	time.Sleep(300 * time.Millisecond)
-	for _, r := range fake.snapshot() {
-		if strings.Contains(r["_msg"], "should-not-appear") {
-			t.Fatalf("IncludeGzip=false 时不该读归档：%v", r)
-		}
-	}
+	waitWritten(t, runner, 1)
+	assertNextBatch(t, runner, fake, filepath.Join(logsDir, "latest.log"), "[18:00:01] [Server thread/INFO]: live")
 }

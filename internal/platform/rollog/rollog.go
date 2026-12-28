@@ -390,7 +390,7 @@ func (w *Writer) rotateLocked() error {
 	}
 	w.file = nil
 
-	target, err := w.nextRotatedName()
+	target, err := w.nextRotatedName(time.Now())
 	if err != nil {
 		// rename 名都没算出来：尽力恢复活跃文件，让写入继续。
 		if reopenErr := w.openActiveLocked(); reopenErr != nil {
@@ -433,31 +433,49 @@ const rotatedTimeLayout = "20060102-150405"
 // 保留策略无法区分先后，可能删错其中一份。
 // 这是 2026-11-08 真机并发压测（8 协程 / 200KB 阈值）直接暴露出来的缺陷，
 // 单元测试因为写入速率较慢、没压出同秒多次轮转而没能发现。
-func (w *Writer) nextRotatedName() (string, error) {
-	ts := time.Now().Format(rotatedTimeLayout)
-	for i := 0; i < 100; i++ {
-		name := filepath.Join(w.dir, fmt.Sprintf("%s-%s%s", w.base, ts, w.ext))
-		if i > 0 {
-			name = filepath.Join(w.dir, fmt.Sprintf("%s-%s-%d%s", w.base, ts, i, w.ext))
-		}
-		if !w.rotatedNameTaken(name) {
-			return name, nil
-		}
+func (w *Writer) nextRotatedName(now time.Time) (string, error) {
+	// 老档先被清理会留下空洞。取同秒最大序号的后继，不能复用第一个空位，
+	// 否则新日志会被下一轮按序号排序的保留策略误删。压缩中间态也占用序号。
+	prefix := w.base + "-" + now.Format(rotatedTimeLayout)
+	entries, err := os.ReadDir(w.dir)
+	if err != nil {
+		return "", fmt.Errorf("rollog: 读取轮转目录: %w", err)
 	}
-	return "", fmt.Errorf("同一秒内轮转次数过多")
-}
-
-// rotatedNameTaken 检查某个候选轮转名是否已被占用。
-//
-// 同时看三种形态：未压缩的 .log、已发布的 .gz、以及压缩中的 .gz.tmp。
-// 最后一种是必要的：压缩还没完成时 .gz 尚不存在，但 .tmp 已经占着这个名字了。
-func (w *Writer) rotatedNameTaken(name string) bool {
-	for _, p := range []string{name, name + compressSuffix, name + compressSuffix + tmpSuffix} {
-		if _, err := os.Stat(p); err == nil {
-			return true
+	next := 0
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, prefix) {
+			continue
 		}
+		if strings.HasSuffix(name, compressSuffix+tmpSuffix) {
+			name = strings.TrimSuffix(name, tmpSuffix)
+		}
+		name = strings.TrimSuffix(name, compressSuffix)
+		stem, ok := strings.CutSuffix(name, w.ext)
+		if !ok {
+			continue
+		}
+		if stem == prefix {
+			next = max(next, 1)
+			continue
+		}
+		suffix, ok := strings.CutPrefix(stem, prefix+"-")
+		if !ok {
+			continue
+		}
+		n, err := strconv.Atoi(suffix)
+		if err != nil || n < next {
+			continue
+		}
+		if n >= 99 {
+			return "", fmt.Errorf("同一秒内轮转次数过多")
+		}
+		next = n + 1
 	}
-	return false
+	if next > 0 {
+		prefix += "-" + strconv.Itoa(next)
+	}
+	return filepath.Join(w.dir, prefix+w.ext), nil
 }
 
 // enqueueMaint 投递一次后台维护任务（压缩刚轮转出的档 + 统一做保留清理）。

@@ -14,26 +14,17 @@ package service
 import (
 	"testing"
 
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
 
-	"github.com/wcpe/JianManager/internal/controlplane/database"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/testutil/testdb"
 )
 
 // TestAssistantPrincipal_CarriesActAsUserID 助手身份必须带“代表哪个用户”。
 func TestAssistantPrincipal_CarriesActAsUserID(t *testing.T) {
 	// 用全量 schema 的库：LoadUserAccess 要查 user_role_bindings 等 RBAC 表，
 	// 而 newApprovalTestDB / newConfigTestDB 都只建了几张业务表。
-	db, err := gorm.Open(sqlite.Open(t.TempDir()+"/principal.db"), &gorm.Config{})
-	require.NoError(t, err)
-	require.NoError(t, database.AutoMigrate(db))
-	t.Cleanup(func() {
-		if sqlDB, e := db.DB(); e == nil && sqlDB != nil {
-			_ = sqlDB.Close()
-		}
-	})
+	db := testdb.New(t)
 	authz := NewAuthzService(db)
 
 	// 造一个真用户，否则 LoadUserAccess 拿不到任何权限。

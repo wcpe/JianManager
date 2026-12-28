@@ -9,6 +9,7 @@ import (
 	"strconv"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 
 	"github.com/wcpe/JianManager/internal/controlplane/middleware"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
@@ -270,7 +271,11 @@ func (h *PlayerHandler) PlayersEvents(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "NOT_FOUND", "message": "实例不存在"})
 		return
 	}
-	instanceUUID := h.eventSvc.InstanceUUIDByID(id)
+	instanceUUID, err := h.eventSvc.InstanceUUIDByID(c.Request.Context(), id)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "INTERNAL_ERROR", "message": "服务器内部错误"})
+		return
+	}
 	if instanceUUID == "" {
 		c.JSON(http.StatusNotFound, gin.H{"error": "NOT_FOUND", "message": "实例不存在"})
 		return
@@ -295,7 +300,9 @@ func (h *PlayerHandler) PlayersEvents(c *gin.Context) {
 	c.Header("X-Accel-Buffering", "no")
 	c.Status(http.StatusOK)
 
-	fmt.Fprintf(c.Writer, "event: init\ndata: %s\n\n", initBytes)
+	if _, err := fmt.Fprintf(c.Writer, "event: init\ndata: %s\n\n", initBytes); err != nil {
+		return
+	}
 	c.Writer.Flush()
 
 	ctx := c.Request.Context()

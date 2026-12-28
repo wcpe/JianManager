@@ -1,31 +1,22 @@
+import { expectFullyInViewport } from './viewport'
 import { test, expect, type Page, type TestInfo } from '@playwright/test'
 import { realCPAccount, isRealCPRequired } from './real-cp'
 import { ensureDecisionData } from './approval-contract'
+import { login } from './helpers'
 
-/** 
- *平台审批中心 · 三档视口验收。
- *
- * 为什么要有这条 e2e：审批台是表格页，列多（操作/目标/申请人/理由/状态/时间/决策按钮）。
- * 窄屏下若只是「DOM 里还在、实际被裁掉」，`toBeVisible` 仍会通过 —— 那验不到真问题。
- * 宽表可以在自己的容器内滚动。页面不得横向溢出，滚到决策栏后按钮要能实际接收点击。
- *
- * 登录：经真实 `POST /auth/login` 拿 token 写进 localStorage（应用就是把 token 存在那里，
- * 见 stores/auth.ts），而不是走登录页 UI —— 本用例关心的是表格布局，不是登录表单。
- * 真实后端配置与助手共用 REAL_CP_*。默认套件沿用 E2E_*，避免把真实凭据发到 mock 站点。
+/**
+ * 在三档视口验证宽表布局和两个决策按钮。
+ * 模拟站点由浏览器的 Service Worker 应答，page.request 仅用于专用真实后端。
  */
-
-const USERNAME = process.env.E2E_USERNAME ?? 'admin'
-const PASSWORD = process.env.E2E_PASSWORD ?? 'admin123'
-
 async function signIn(page: Page, testInfo: TestInfo) {
   const required = isRealCPRequired(testInfo)
-  const resp = await page.request.post('/api/v1/auth/login', {
-    data: testInfo.project.metadata.realCP === true ? realCPAccount() : { username: USERNAME, password: PASSWORD },
-  })
-  test.skip(!required && !resp.ok(), '审批中心需要真实后端和已初始化的管理员')
+  if (!required) {
+    await login(page, process.env.E2E_USERNAME, process.env.E2E_PASSWORD)
+    return false
+  }
+  const resp = await page.request.post('/api/v1/auth/login', { data: realCPAccount() })
   expect(resp.ok(), `审批中心登录失败，HTTP ${resp.status()}`).toBe(true)
   const body = (await resp.json()) as { accessToken?: string; refreshToken?: string }
-  test.skip(!required && !body.accessToken, '审批中心需要真实后端的登录凭据')
   expect(body.accessToken, '审批中心登录未返回访问令牌').toBeTruthy()
   await page.addInitScript(
     ([access, refresh]) => {
@@ -54,6 +45,7 @@ for (const vp of VIEWPORTS) {
     ])
     expect(list.ok()).toBe(true)
     const { items } = (await list.json()) as { items: unknown[] }
+    if (!required) expect(items.length, '模拟数据应有待审记录').toBeGreaterThan(0)
     const empty = items.length === 0
     await expect(page.getByRole('heading', { name: '审批中心' })).toBeVisible()
     await expect(empty ? page.getByText('暂无审批申请') : page.locator('table tbody tr').first()).toBeVisible()
@@ -69,7 +61,7 @@ for (const vp of VIEWPORTS) {
     ).toBeLessThanOrEqual(overflow.clientWidth + 1)
 
     // 专用真实配置必须有一条待审记录，否则“决策可点”会因空列表直接早退而假绿。
-    // mock 套件仍单独覆盖空态，真实验收的前置数据缺失应明确失败。
+    // 真实验收的前置数据缺失应明确失败。
     if (!ensureDecisionData(items, required)) return
 
     // 宽表允许在表格容器内横向滚动，滚动后决策按钮必须完整可见。
@@ -77,7 +69,7 @@ for (const vp of VIEWPORTS) {
     for (const name of ['批准', '驳回']) {
       const button = row.getByRole('button', { name, exact: true })
       await button.scrollIntoViewIfNeeded()
-      await expect(button).toBeInViewport({ ratio: 1 })
+      await expectFullyInViewport(button)
       // 让浏览器检查遮挡、禁用和点击命中，不触发真实决策。
       await button.click({ trial: true })
     }

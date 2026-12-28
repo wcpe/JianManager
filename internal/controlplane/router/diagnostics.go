@@ -3,7 +3,6 @@ package router
 import (
 	"errors"
 	"net/http"
-	"strconv"
 
 	"github.com/gin-gonic/gin"
 
@@ -46,7 +45,7 @@ func (h *DiagnosticsHandler) TestHTTP(c *gin.Context) {
 
 // PingNode POST /nodes/:id/ping — 主动探测节点 Worker 是否存活（下载前先测，避免对离线/卡顿节点发起会卡死的下载）。
 func (h *DiagnosticsHandler) PingNode(c *gin.Context) {
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	id, err := parseResourceID(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "BAD_REQUEST", "message": "节点 id 非法"})
 		return

@@ -3,6 +3,7 @@ import { http, HttpResponse } from 'msw'
 import { API } from '@jianmanager/devmock/api'
 import { server } from '@jianmanager/devmock/server'
 import api, { ensureFreshToken } from './client'
+import { mockStartup, trackMockStartup } from './mock-startup'
 import { useAuthStore } from '@/stores/auth'
 
 function loginWithExpiredToken(refreshToken: string): string {
@@ -93,5 +94,98 @@ describe('refresh Promise 并发与失败恢复', () => {
     await expect(ensureFreshToken()).resolves.toBe(expiredToken)
     await expect(ensureFreshToken()).resolves.toBe('access-retried')
     expect(refreshCount).toBe(2)
+  })
+})
+
+describe('模拟服务首批请求', () => {
+  it('请求和流式入口都读取接管后的会话', async () => {
+    let start!: () => void
+    trackMockStartup(new Promise<void>((resolve) => { start = resolve }))
+    const original = localStorage.getItem('accessToken')
+    const requests: string[] = []
+    try {
+      localStorage.removeItem('accessToken')
+      const token = ensureFreshToken()
+      const request = api.get('/auth/me', {
+        adapter: async (config) => {
+          requests.push(String(config.headers.Authorization))
+          return { config, data: {}, headers: {}, status: 200, statusText: 'OK' }
+        },
+      })
+      localStorage.setItem('accessToken', 'mock-session')
+      start()
+      expect(await token).toBe('mock-session')
+      await request
+      expect(requests).toEqual(['Bearer mock-session'])
+      expect(mockStartup).toBeUndefined()
+    } finally {
+      start()
+      if (original === null) localStorage.removeItem('accessToken')
+      else localStorage.setItem('accessToken', original)
+    }
+  })
+
+  it('已排队的请求等最新一轮启动完成后再读取会话', async () => {
+    const original = localStorage.getItem('accessToken')
+    let startFirst!: () => void
+    let startLast!: () => void
+    const first = new Promise<void>((resolve) => { startFirst = resolve })
+    const last = new Promise<void>((resolve) => { startLast = resolve })
+    try {
+      localStorage.removeItem('accessToken')
+      trackMockStartup(first)
+      const token = ensureFreshToken()
+      trackMockStartup(last)
+      startFirst()
+      await first
+      // 让仍在等第一轮的调用方有机会恢复，不能提前读取空会话。
+      await Promise.resolve()
+      localStorage.setItem('accessToken', 'latest-session')
+      startLast()
+      expect(await token).toBe('latest-session')
+    } finally {
+      startFirst()
+      startLast()
+      await mockStartup
+      if (original === null) localStorage.removeItem('accessToken')
+      else localStorage.setItem('accessToken', original)
+    }
+  })
+
+  it('新启动完成即可唤醒已有请求，迟到的旧结果不再发出通知', async () => {
+    let finishOld!: () => void
+    const old = new Promise<void>((resolve) => { finishOld = resolve })
+    const states: (boolean | undefined)[] = []
+    const report = (ready?: boolean) => { states.push(ready) }
+    trackMockStartup(old, report)
+    const waiting = mockStartup
+    trackMockStartup(Promise.resolve(), report)
+    await waiting
+    expect(mockStartup).toBeUndefined()
+    finishOld()
+    await old
+    expect(states).toEqual([undefined, undefined, true])
+  })
+
+  it('旧启动完成不干扰新启动，失败会解除等待', async () => {
+    let complete!: () => void
+    let reject!: (err: Error) => void
+    const states: (boolean | undefined)[] = []
+    const report = (ready?: boolean) => { states.push(ready) }
+    const previous = new Promise<void>((resolve) => { complete = resolve })
+    trackMockStartup(previous, report)
+    trackMockStartup(new Promise<void>((_, fail) => { reject = fail }), report)
+    const current = mockStartup
+    complete()
+    await previous
+    expect(mockStartup).toBe(current)
+    reject(new Error('模拟启动不可用'))
+    await current
+    expect(mockStartup).toBeUndefined()
+    expect(states).toEqual([undefined, undefined, false])
+
+    trackMockStartup(Promise.resolve(), report)
+    await mockStartup
+    expect(states).toEqual([undefined, undefined, false, undefined, true])
   })
 })

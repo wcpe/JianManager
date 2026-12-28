@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -128,7 +129,12 @@ func TestWriteInstanceIndex_NoTempResidue(t *testing.T) {
 // serversDir 为空时异步刷新直接返回，不 panic、不起 goroutine。
 func TestRefreshInstanceIndex_NoServersDir(t *testing.T) {
 	m := NewManager("")
-	m.refreshInstanceIndexAsync("test") // 不应 panic
+	m.refreshInstanceIndexAsync("test")
+	m.indexMu.Lock()
+	defer m.indexMu.Unlock()
+	if m.indexDone != nil || m.indexDirty {
+		t.Fatal("未设置目录的管理器不应启动清单写入")
+	}
 }
 
 // 异步刷新最终会落盘（合并后至少写一次）。
@@ -137,18 +143,54 @@ func TestRefreshInstanceIndex_WritesEventually(t *testing.T) {
 	m := NewManager(dir)
 	m.instances = map[string]*Instance{"u1": {UUID: "u1", Name: "survival"}}
 
-	// 连续触发多次，验证合并逻辑不会漏掉最后一次。
-	for i := 0; i < 10; i++ {
+	// 合并后必须保留最后一次变更，看到文件存在并不能证明后续写盘已经结束。
+	for port := 25560; port <= 25569; port++ {
+		m.mu.Lock()
+		m.instances["u1"].ServerPort = port
+		m.mu.Unlock()
 		m.refreshInstanceIndexAsync("test")
 	}
-
-	target := filepath.Join(dir, InstanceIndexFilename)
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, err := os.Stat(target); err == nil {
-			return // 已落盘
-		}
-		time.Sleep(10 * time.Millisecond)
+	if !m.waitInstanceIndexIdle(5 * time.Second) {
+		t.Fatal("异步清单写入未结束")
 	}
-	t.Fatal("异步刷新未在 3 秒内落盘")
+	raw, err := os.ReadFile(filepath.Join(dir, InstanceIndexFilename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var idx InstanceIndex
+	if err := json.Unmarshal(raw, &idx); err != nil {
+		t.Fatal(err)
+	}
+	if len(idx.Instances) != 1 || idx.Instances[0].UUID != "u1" || idx.Instances[0].ServerPort != 25569 {
+		t.Fatalf("清单未保留最后一次变更: %+v", idx.Instances)
+	}
+}
+
+func TestWaitInstanceIndexIdleFollowsNextBatch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := &Manager{indexDone: make(chan struct{})}
+		result := make(chan bool, 1)
+		go func() { result <- m.waitInstanceIndexIdle(time.Minute) }()
+		synctest.Wait()
+		m.indexMu.Lock()
+		close(m.indexDone)
+		m.indexDone = make(chan struct{})
+		m.indexMu.Unlock()
+		synctest.Wait()
+		select {
+		case <-result:
+			t.Fatal("第二批未完成，等待者提前返回")
+		default:
+		}
+		if m.waitInstanceIndexIdle(time.Second) {
+			t.Fatal("等待到期不应报告落盘成功")
+		}
+		m.indexMu.Lock()
+		close(m.indexDone)
+		m.indexDone = nil
+		m.indexMu.Unlock()
+		if !<-result {
+			t.Fatal("最后一批完成后应唤醒等待者")
+		}
+	})
 }

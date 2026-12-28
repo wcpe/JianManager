@@ -107,6 +107,9 @@ type Config struct {
 	// MemoryGuard 启动内存闸：可用内存不足以再塞下待启实例时拒绝启动，
 	// 防止把节点内存跑满至失去响应。零值即启用 + 默认保留水位 max(512MB, 总内存 10%)。
 	MemoryGuard MemoryGuardConfig `mapstructure:"memory_guard"`
+	// ArtifactDownloadHosts 外部制品下载精确主机白名单，空值仍执行公网 HTTPS 校验。
+	ArtifactDownloadHosts []string `mapstructure:"artifact_download_hosts"`
+
 	// BotWorker bot-worker 子进程容量与资源参数（压测编排）。
 	BotWorker BotWorkerConfig `mapstructure:"bot_worker"`
 	// OrphanScan 运行期周期孤儿扫描：把孤儿清理从「仅启动时」升级为「运行期持续兜底」。
@@ -1783,6 +1786,10 @@ type LogArchiveInstanceGzAdoptConfig struct {
 // 所有项有合理默认，零配置即可启动；JIANMANAGER_ 前缀环境变量按路径覆盖配置文件值。
 // enrollment token 经 JIANMANAGER_ENROLL_TOKEN 注入、不从 yaml 读取（一次性凭据不留盘）。
 func Load(path string) (*Config, error) {
+	return loadWithLogger(path, slog.Default())
+}
+
+func loadWithLogger(path string, logger *slog.Logger) (*Config, error) {
 	v := viper.New()
 
 	// 默认值（零配置即可启动开发环境）。
@@ -1935,6 +1942,7 @@ func Load(path string) (*Config, error) {
 	// 出站代理：默认空（直连/沿用环境变量代理），不破坏现状。
 	v.SetDefault("proxy.url", "")
 	v.SetDefault("proxy.no_proxy", "")
+	v.SetDefault("artifact_download_hosts", []string{})
 	// 运行期周期孤儿扫描：默认启用、周期 60s、只告警（可配 auto 自动清理）。
 	v.SetDefault("orphan_scan.disabled", false)
 	v.SetDefault("orphan_scan.interval", "60s")
@@ -2058,15 +2066,15 @@ func Load(path string) (*Config, error) {
 			if cfg.LogRetention.Enabled {
 				return nil, err
 			}
-			slog.Warn("保留期配置不一致，但保留策略未启用（不阻断启动）：数据到期将由 VictoriaLogs 直接删除",
+			logger.Warn("保留期配置不一致，但保留策略未启用（不阻断启动）：数据到期将由 VictoriaLogs 直接删除",
 				"error", err, "hint", "设置 log_retention.enabled: true 以启用到期处理")
 		}
 		if !cfg.LogRetention.Enabled {
-			slog.Warn("日志自动保留关闭：原生有限 TTL 仍独立淘汰；关闭应用删除不等于永久保留或已有副本",
+			logger.Warn("日志自动保留关闭：原生有限 TTL 仍独立淘汰；关闭应用删除不等于永久保留或已有副本",
 				"automaticRetention", false, "nativeRetention", cfg.LogVL.RetentionPeriod,
 				"applicationDeleteEnabled", cfg.LogVL.DeleteEnabled)
 		} else {
-			slog.Info("日志保留策略已启用：到期分区只能导出独立副本或保留原物",
+			logger.Info("日志保留策略已启用：到期分区只能导出独立副本或保留原物",
 				"nativeRetention", cfg.LogVL.RetentionPeriod,
 				"copyVerifyBudget", cfg.LogRetention.Migration.CopyVerifyBudget,
 				"recoveryBudget", cfg.LogRetention.Migration.RecoveryBudget)
@@ -2130,7 +2138,7 @@ func Load(path string) (*Config, error) {
 		// FILE_PRIMARY 类条目转成 logtail.StaticSources，让节点自身日志也能归源。
 		// 旧文案写的是“将被忽略”，与实现不符，会让人以为配了没用、进而去查
 		// 一个不存在的错。
-		slog.Info("log_tailer.enabled=true：log_sources 将作为非实例静态源接入新采集器",
+		logger.Info("log_tailer.enabled=true：log_sources 将作为非实例静态源接入新采集器",
 			"logSources", len(cfg.LogSources))
 	}
 	if cfg.LogCapacity.DegradedAtPercent <= 0 || cfg.LogCapacity.DegradedAtPercent >= 100 ||

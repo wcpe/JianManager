@@ -41,10 +41,9 @@ func TestReadFileTail_ReturnsOnlyLastBytesAlignedToLines(t *testing.T) {
 	require.Equal(t, info.Size(), res.TotalSize, "total_size 必须是文件总字节数")
 	require.LessOrEqual(t, int64(len(res.Content)), int64(200)+64, "内容不应超出窗口太多")
 
-	// 关键：不得以半行开头。按行对齐后首行必须是完整的 line-xxx-tail。
-	text := string(res.Content)
-	require.True(t, strings.HasPrefix(text, "line-"), "首行必须是完整行，实际开头: %q", text[:min(20, len(text))])
-	require.True(t, strings.HasSuffix(text, "\n"), "尾部行集应以换行结尾")
+	// 200 字节容纳三条完整记录，窗口头的残缺记录必须被丢弃。
+	line := "line-" + strings.Repeat("x", 40) + "-tail\n"
+	require.Equal(t, strings.Repeat(line, 200/len(line)), string(res.Content))
 }
 
 // TestReadFileTail_SmallFileReturnsWholeContentWithoutTruncation 文件小于窗口时返回完整内容且不标记截断。
@@ -119,7 +118,6 @@ func TestReadFileTail_ShortReadDoesNotReturnNulPadding(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, res.Truncated)
 	require.Equal(t, []byte("c\n"), res.Content)
-	require.NotContains(t, string(res.Content), "\x00")
 }
 
 // TestReadFileTail_DirectoryRejected 目录不能作为普通文件读取。

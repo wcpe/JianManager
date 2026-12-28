@@ -321,6 +321,7 @@ func TestBeaconPresetAsync_GitHubFallback(t *testing.T) {
 		beaconAssetJSON("beacon-1.2.3-linux-amd64", "https://github.com/wcpe/Beacon/releases/download/v1.2.3/beacon-1.2.3-linux-amd64", digest),
 	))
 
+	stages := observeTaskStages(t, taskSvc)
 	inst, taskID, err := svc.ProvisionServerAsync(context.Background(), ProvisionServerRequest{
 		NodeID: node.ID, Name: "beacon-gh", CoreType: "beacon",
 	}, 1)
@@ -337,8 +338,8 @@ func TestBeaconPresetAsync_GitHubFallback(t *testing.T) {
 	require.Equal(t, "https://github.com/wcpe/Beacon/releases/download/v1.2.3/beacon-1.2.3-linux-amd64", req.DownloadUrl)
 	require.Equal(t, digest, req.Sha256)
 	require.Equal(t, "beacon-1.2.3-linux-amd64", req.DestFilename)
-	// 任务标题点明来源，便于运维在任务页一眼看出这次用的是哪条来源。
-	require.True(t, stageLogContains(t, taskSvc, taskID, "解析制品来源"))
+	// 任务应先上报制品解析阶段。
+	require.NotEmpty(t, stages()[binaryStageResolve])
 }
 
 // TestBeaconPresetAsync_ExplicitStartCommandWins 显式启动命令（带参数等）优先于派生。

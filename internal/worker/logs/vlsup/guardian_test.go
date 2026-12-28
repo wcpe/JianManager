@@ -94,7 +94,7 @@ func TestGuardianStopsAfterMaxRestartsAndAlerts(t *testing.T) {
 	status, err := s.Status(NamespaceHot)
 	require.NoError(t, err)
 	require.Equal(t, 1, status.RestartAttempts)
-	require.Contains(t, status.LastRestartError, "boom-1")
+	require.Equal(t, "vlsup: start hot: boom-1", status.LastRestartError)
 
 	// 退避期内再扫一轮：不应立刻重试（这就是「退避」的断言点）。
 	s.checkOnce(ctx, opts)
@@ -125,15 +125,14 @@ func TestGuardianStopsAfterMaxRestartsAndAlerts(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, status.RestartsSuspended, "达上限应标记熔断")
 	require.Equal(t, 3, status.RestartAttempts)
-	require.Contains(t, status.LastError, "已达上限")
-	require.Contains(t, status.LastError, "boom-3")
+	require.Equal(t, "vlsup: start hot: boom-3", status.LastRestartError)
+	require.NotEmpty(t, status.LastError)
 
 	// 告警不静默：最后一次上报必须说清熔断与尝试次数。
 	reports := sink.Snapshot()
 	require.NotEmpty(t, reports)
 	last := reports[len(reports)-1]
-	require.Contains(t, last.Err.Error(), "已达上限")
-	require.Contains(t, last.Err.Error(), "3 次")
+	require.EqualError(t, last.Err, status.LastError)
 	require.Equal(t, string(NamespaceHot), last.Instance)
 
 	// 熔断后即使时钟继续推进也不再重启。

@@ -1,7 +1,6 @@
 package service
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -16,6 +15,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/testutil/logcapture"
 	"github.com/wcpe/JianManager/proto/botworkerpb"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
@@ -297,10 +297,8 @@ func TestBotFleetRuntimeCoordinator_LogsDroppedActionEventDiagnostics(t *testing
 	coordinator := NewBotFleetRuntimeCoordinator(NewBotFleetRuntimeService(h.db, botFleetTestClock{now: h.now}), &botFleetFakeClient{}, nil)
 	coordinator.SetActionEventHandler(h.service)
 
-	var logs bytes.Buffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(previous) })
+	capture := logcapture.New(slog.LevelDebug)
+	coordinator.logger = slog.New(capture)
 
 	event := h.event("failed")
 	event.ErrorCode = "UNKNOWN_ERROR" // 触发 invalid 决策，验证诊断落日志。
@@ -309,10 +307,12 @@ func TestBotFleetRuntimeCoordinator_LogsDroppedActionEventDiagnostics(t *testing
 	require.NoError(t, err)
 	require.Equal(t, BotFleetRuntimeIgnoredActionEvent, result.Decision)
 
-	output := logs.String()
-	require.Contains(t, output, "Bot 动作事件已丢弃")
-	require.Contains(t, output, event.ActionRunId)
-	require.Contains(t, output, "UNKNOWN")
+	records := capture.Records()
+	require.Len(t, records, 1)
+	require.Equal(t, slog.LevelWarn, records[0].Level)
+	attrs := logcapture.Attrs(records[0])
+	require.Equal(t, event.ActionRunId, attrs["actionRunId"])
+	require.Equal(t, "UNKNOWN_ERROR", attrs["errorCode"])
 }
 
 func TestActionResultService_TerminalIdentityConflictsDoNotMutateRunningAction(t *testing.T) {

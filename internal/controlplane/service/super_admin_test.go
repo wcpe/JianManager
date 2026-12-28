@@ -4,18 +4,15 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/testutil/memdb"
 )
 
 func newSuperAdminTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("open sqlite: %v", err)
-	}
+	db := memdb.Open(t)
 	if err := db.AutoMigrate(&model.User{}, &model.RoleTemplate{}, &model.RolePermission{},
 		&model.UserRoleBinding{}, &model.UserPermissionOverride{}); err != nil {
 		t.Fatalf("migrate: %v", err)

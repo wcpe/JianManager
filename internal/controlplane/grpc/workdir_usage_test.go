@@ -3,20 +3,18 @@ package grpc
 import (
 	"testing"
 
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/testutil/memdb"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
 
 // newWorkDirUsageFixture 隔离内存库 + 一条实例（心跳落库）。
 func newWorkDirUsageFixture(t *testing.T) (*ControlPlaneHandler, *gorm.DB) {
 	t.Helper()
-	dsn := "file:" + t.Name() + "?mode=memory&cache=shared"
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
-	require.NoError(t, err)
+	db := memdb.Open(t)
 	require.NoError(t, db.AutoMigrate(&model.Node{}, &model.Instance{}))
 	node := &model.Node{UUID: "node-workdir", Name: "n", Secret: "s", Status: model.NodeStatusOnline}
 	require.NoError(t, db.Create(node).Error)

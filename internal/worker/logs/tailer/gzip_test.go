@@ -114,10 +114,8 @@ func TestGzipStripsCRLF(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("ReadAll: %v", err)
 	}
-	for i, l := range got {
-		if strings.HasSuffix(l, "\r") {
-			t.Errorf("第 %d 行尾部仍有 \\r：%q", i, l)
-		}
+	if len(got) != 2 || got[0] != "win1" || got[1] != "win2" {
+		t.Fatalf("去除回车后的两行不符合预期：%q", got)
 	}
 }
 

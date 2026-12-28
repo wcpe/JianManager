@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/wcpe/JianManager/internal/testutil/auditcheck"
 	"github.com/wcpe/JianManager/internal/worker/daemon"
 )
 
@@ -51,12 +51,13 @@ func (l *lockedAuditSink) actions() []string {
 	return out
 }
 
-// hasDetail 报告是否存在「动作为 action 且 detail 含 needle」的审计。
-func (l *lockedAuditSink) hasDetail(action, needle string) bool {
+// hasReason 按审计动作和原因字段匹配，避免其他字段的同名值造成误判。
+func (l *lockedAuditSink) hasReason(t *testing.T, action, reason string) bool {
+	t.Helper()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for _, it := range l.items {
-		if it.action == action && strings.Contains(it.detail, needle) {
+		if it.action == action && auditcheck.Detail(t, it.detail)["reason"] == reason {
 			return true
 		}
 	}
@@ -206,7 +207,7 @@ func TestStartupTakeoverRetriesDoNotBlockOrphanScanner(t *testing.T) {
 	require.True(t, m.WaitStartupTakeover(30*time.Second), "后台接管重试应收敛")
 
 	assert.Contains(t, sink.actions(), "orphan.dispose_blocked", "重试耗尽须落审计（语义不变）")
-	assert.True(t, sink.hasDetail("orphan.dispose_blocked", "alive_unreachable"),
+	assert.True(t, sink.hasReason(t, "orphan.dispose_blocked", "alive_unreachable"),
 		"审计 detail 应标明 alive_unreachable")
 	assert.FileExists(t, pidPath, "只告警不杀：PID 文件必须保留")
 	assert.False(t, m.takeoverPendingHas(pendingUUID), "接管收敛后应撤销在飞声明")

@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -164,40 +165,42 @@ func newRetrySharded(t *testing.T, shards, maxBots int, env *fakeShardEnv) *Shar
 // TestShardedRetry_RecoversAfterDepsInstalled 覆盖 issue #102 的原始现场：
 // 依赖未装齐 → 首次启动失败；装齐后一次普通创建请求即恢复，无需重启 worker。
 func TestShardedRetry_RecoversAfterDepsInstalled(t *testing.T) {
-	env := newFakeShardEnv(2)
-	s := newRetrySharded(t, 2, 20, env)
+	synctest.Test(t, func(t *testing.T) {
+		env := newFakeShardEnv(2)
+		s := newRetrySharded(t, 2, 20, env)
 
-	// 1) 依赖未装齐：fail-fast，错误里带出「缺什么」。
-	err := s.Start(context.Background())
-	require.Error(t, err, "依赖未装齐时必须 fail-fast，而不是静默降级")
-	assert.Contains(t, err.Error(), "缺少 mcbot", "错误必须说清缺哪个依赖")
-	assert.Equal(t, 1, env.attemptsFor(0), "首次 Start 每片只应尝试一次")
-	assert.False(t, s.IsRunning(), "全部片启动失败时不算在运行")
+		// 1) 依赖未装齐：fail-fast，错误里带出「缺什么」。
+		err := s.Start(context.Background())
+		require.Error(t, err, "依赖未装齐时必须 fail-fast，而不是静默降级")
+		assert.Contains(t, err.Error(), "缺少 mcbot", "错误必须说清缺哪个依赖")
+		assert.Equal(t, 1, env.attemptsFor(0), "首次 Start 每片只应尝试一次")
+		assert.False(t, s.IsRunning(), "全部片启动失败时不算在运行")
 
-	// 2) 此刻创建必然拿不到容量，且错误里应带出根因（而不是笼统的「容量不足」）。
-	err = s.CreateBots([]BotConfig{{ID: "bot-a"}})
-	require.Error(t, err, "没有就绪分片时不应创建成功")
-	assert.Contains(t, err.Error(), "分片容量不足")
-	assert.Contains(t, err.Error(), "缺少 mcbot", "容量不足的错误必须带出真实根因，否则运维会去查容量")
+		// 2) 此刻创建必然拿不到容量，且错误里应带出根因（而不是笼统的「容量不足」）。
+		err = s.CreateBots([]BotConfig{{ID: "bot-a"}})
+		require.Error(t, err, "没有就绪分片时不应创建成功")
+		assert.Contains(t, err.Error(), "分片容量不足")
+		assert.Contains(t, err.Error(), "缺少 mcbot", "容量不足的错误必须带出真实根因，否则运维会去查容量")
 
-	// 3) 运维装齐依赖后，一次普通创建请求即可触发自愈并成功（无需重启 worker）。
-	env.depsReady.Store(true)
-	// 上次失败已建立退避窗口（测试里压到 1ms），等它过期再发请求——生产上限是 30s，
-	// 也就是说「装齐依赖 → 最多 30 秒后的下一次创建即恢复」，不再需要重启进程。
-	time.Sleep(20 * time.Millisecond)
-	require.NoError(t, s.CreateBots([]BotConfig{{ID: "bot-b"}}), "依赖装齐后应自愈成功")
+		// 3) 运维装齐依赖后，一次普通创建请求即可触发自愈并成功（无需重启 worker）。
+		env.depsReady.Store(true)
+		// 上次失败已建立退避窗口（测试里压到 1ms），等它过期再发请求——生产上限是 30s，
+		// 也就是说「装齐依赖 → 最多 30 秒后的下一次创建即恢复」，不再需要重启进程。
+		time.Sleep(s.retryMaxDelay)
+		require.NoError(t, s.CreateBots([]BotConfig{{ID: "bot-b"}}), "依赖装齐后应自愈成功")
 
-	assert.True(t, s.IsRunning(), "自愈后分片应在运行")
-	c := s.CapacitySnapshot()
-	assert.True(t, c.Ready, "自愈后容量应重新可用")
-	assert.GreaterOrEqual(t, env.attemptsFor(0), 2, "片 0 应经历「首次失败 + 自愈重试」")
-	assert.GreaterOrEqual(t, env.attemptsFor(1), 1, "片 1 同样应被自愈拉起")
+		assert.True(t, s.IsRunning(), "自愈后分片应在运行")
+		c := s.CapacitySnapshot()
+		assert.True(t, c.Ready, "自愈后容量应重新可用")
+		assert.GreaterOrEqual(t, env.attemptsFor(0), 2, "片 0 应经历「首次失败 + 自愈重试」")
+		assert.GreaterOrEqual(t, env.attemptsFor(1), 1, "片 1 同样应被自愈拉起")
 
-	// 自愈成功后失败记账必须清空，否则诊断面会一直显示旧错误。
-	for _, info := range s.ShardHealth() {
-		assert.Empty(t, info.LastError, "分片 %d 就绪后不应再残留失败原因", info.Index)
-		assert.Zero(t, info.ConsecutiveFailures, "分片 %d 就绪后连续失败计数应归零", info.Index)
-	}
+		// 自愈成功后失败记账必须清空，否则诊断面会一直显示旧错误。
+		for _, info := range s.ShardHealth() {
+			assert.Empty(t, info.LastError, "分片 %d 就绪后不应再残留失败原因", info.Index)
+			assert.Zero(t, info.ConsecutiveFailures, "分片 %d 就绪后连续失败计数应归零", info.Index)
+		}
+	})
 }
 
 // TestShardedRetry_WaitReadyTriggersRecovery 覆盖 fleet 路径（prepareBotFleet → WaitReady）。
@@ -216,29 +219,31 @@ func TestShardedRetry_WaitReadyTriggersRecovery(t *testing.T) {
 
 // TestShardedRetry_BackoffThrottlesRetries 断言重试有退避：窗口内的重复请求不再 spawn。
 func TestShardedRetry_BackoffThrottlesRetries(t *testing.T) {
-	env := newFakeShardEnv(1)
-	s := newRetrySharded(t, 1, 10, env)
-	// 放大到 200ms，才能在测试里稳定区分「窗口内」与「窗口外」。
-	s.retryBaseDelay = 200 * time.Millisecond
-	s.retryMaxDelay = 200 * time.Millisecond
+	synctest.Test(t, func(t *testing.T) {
+		env := newFakeShardEnv(1)
+		s := newRetrySharded(t, 1, 10, env)
+		// 放大到 200ms，才能在测试里稳定区分「窗口内」与「窗口外」。
+		s.retryBaseDelay = 200 * time.Millisecond
+		s.retryMaxDelay = 200 * time.Millisecond
 
-	require.Error(t, s.Start(context.Background()))
-	assert.Equal(t, 1, env.attemptsFor(0))
+		require.Error(t, s.Start(context.Background()))
+		assert.Equal(t, 1, env.attemptsFor(0))
 
-	// 首次失败不留退避窗口：「刚装齐依赖」是最常见现场，允许紧跟着的请求立刻再试。
-	require.Error(t, s.CreateBots([]BotConfig{{ID: "bot-a"}}))
-	assert.Equal(t, 2, env.attemptsFor(0), "首次失败后应允许立即重试一次")
+		// 首次失败不留退避窗口：「刚装齐依赖」是最常见现场，允许紧跟着的请求立刻再试。
+		require.Error(t, s.CreateBots([]BotConfig{{ID: "bot-a"}}))
+		assert.Equal(t, 2, env.attemptsFor(0), "首次失败后应允许立即重试一次")
 
-	// 第二次失败起进入退避：窗口内的连续请求一律跳过，不 spawn。
-	for i := 0; i < 3; i++ {
-		require.Error(t, s.CreateBots([]BotConfig{{ID: "bot-b"}}))
-	}
-	assert.Equal(t, 2, env.attemptsFor(0), "退避窗口内的请求不得重复 spawn（否则 CreateBot 会打成 spawn 风暴）")
+		// 第二次失败起进入退避：窗口内的连续请求一律跳过，不 spawn。
+		for i := 0; i < 3; i++ {
+			require.Error(t, s.CreateBots([]BotConfig{{ID: "bot-b"}}))
+		}
+		assert.Equal(t, 2, env.attemptsFor(0), "退避窗口内的请求不得重复 spawn（否则 CreateBot 会打成 spawn 风暴）")
 
-	// 窗口过去后允许再试一次。
-	time.Sleep(250 * time.Millisecond)
-	require.Error(t, s.CreateBots([]BotConfig{{ID: "bot-c"}}))
-	assert.Equal(t, 3, env.attemptsFor(0), "退避窗口结束后应重新尝试")
+		// 窗口过去后允许再试一次。
+		time.Sleep(s.retryMaxDelay)
+		require.Error(t, s.CreateBots([]BotConfig{{ID: "bot-c"}}))
+		assert.Equal(t, 3, env.attemptsFor(0), "退避窗口结束后应重新尝试")
+	})
 }
 
 // TestShardedRetry_CreateWaitsForBootingShard 覆盖「分片刚 spawn、worker-ready 还没到」的窗口。
@@ -247,20 +252,22 @@ func TestShardedRetry_BackoffThrottlesRetries(t *testing.T) {
 // 才 Ready，期间 CreateBot 一率被报「分片容量不足」。自愈路径里的「等就绪」把这段窗口
 // 吸收掉，而不是让运维以为容量真的不够。
 func TestShardedRetry_CreateWaitsForBootingShard(t *testing.T) {
-	env := newFakeShardEnv(1)
-	env.depsReady.Store(true)
-	env.readyDelay = 40 * time.Millisecond
-	s := newRetrySharded(t, 1, 10, env)
-	s.recoveryWait = time.Second
+	synctest.Test(t, func(t *testing.T) {
+		env := newFakeShardEnv(1)
+		env.depsReady.Store(true)
+		env.readyDelay = 40 * time.Millisecond
+		s := newRetrySharded(t, 1, 10, env)
+		s.recoveryWait = time.Second
 
-	require.NoError(t, s.Start(context.Background()))
-	require.False(t, s.CapacitySnapshot().Ready, "刚 spawn 的分片还没就绪")
+		require.NoError(t, s.Start(context.Background()))
+		require.False(t, s.CapacitySnapshot().Ready, "刚 spawn 的分片还没就绪")
 
-	start := time.Now()
-	require.NoError(t, s.CreateBots([]BotConfig{{ID: "bot-a"}}), "启动窗口内不应误报容量不足")
-	assert.GreaterOrEqual(t, time.Since(start), 20*time.Millisecond, "应等待分片就绪而不是直接判容量不足")
-	assert.True(t, s.CapacitySnapshot().Ready)
-	assert.Equal(t, 1, env.attemptsFor(0), "已 running 的分片只等就绪，不重复 spawn")
+		start := time.Now()
+		require.NoError(t, s.CreateBots([]BotConfig{{ID: "bot-a"}}), "启动窗口内不应误报容量不足")
+		assert.GreaterOrEqual(t, time.Since(start), env.readyDelay, "应等待分片就绪而不是直接判容量不足")
+		assert.True(t, s.CapacitySnapshot().Ready)
+		assert.Equal(t, 1, env.attemptsFor(0), "已 running 的分片只等就绪，不重复 spawn")
+	})
 }
 
 // TestShardedRetry_BackoffSchedule 直接校验退避曲线（0.5s 起步、30s 封顶）。

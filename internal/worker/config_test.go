@@ -215,10 +215,7 @@ func TestFindConfigFile_YmlPreferred(t *testing.T) {
 func TestWorkerConfigExists_FindsConfigBesideExecutable(t *testing.T) {
 	cwd := t.TempDir()
 	exeDir := t.TempDir()
-	wd, err := os.Getwd()
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.Chdir(wd) })
-	require.NoError(t, os.Chdir(cwd)) // cwd 无配置
+	t.Chdir(cwd) // cwd 无配置
 
 	orig := executableDir
 	executableDir = func() string { return exeDir }
@@ -308,10 +305,7 @@ func TestLoad_LogIngestCharsetEnvOverride(t *testing.T) {
 // TestWorkerConfigExists 工作目录有/无 worker 配置文件时正确报告（未配置自检的一半）。
 func TestWorkerConfigExists(t *testing.T) {
 	dir := t.TempDir()
-	wd, err := os.Getwd()
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.Chdir(wd) })
-	require.NoError(t, os.Chdir(dir))
+	t.Chdir(dir)
 
 	assert.False(t, WorkerConfigExists(), "干净目录无配置文件")
 
@@ -541,4 +535,12 @@ func TestLoad_LogSourceTargetShape(t *testing.T) {
 			require.ErrorContains(t, err, "不是可被查询的目标形态", "命名空间 %q 应被拒", ns)
 		}
 	})
+}
+
+func TestLoad_ArtifactDownloadHosts(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "worker.yml")
+	require.NoError(t, os.WriteFile(f, []byte("artifact_download_hosts: [files.example, cdn.example]\n"), 0600))
+	cfg, err := Load(f)
+	require.NoError(t, err)
+	require.Equal(t, []string{"files.example", "cdn.example"}, cfg.ArtifactDownloadHosts)
 }

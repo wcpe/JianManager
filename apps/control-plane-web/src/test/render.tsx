@@ -21,7 +21,7 @@ export function renderWithProviders(
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
-  return render(
+  const rendered = render(
     <BrowserRouter>
       <QueryClientProvider client={queryClient}>
         <TooltipProvider delayDuration={300}>{ui}</TooltipProvider>
@@ -29,4 +29,5 @@ export function renderWithProviders(
     </BrowserRouter>,
     options,
   )
+  return { ...rendered, queryClient }
 }

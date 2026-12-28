@@ -4,7 +4,8 @@ import { defineConfig, devices } from '@playwright/test'
 // REAL_CP_BASE_URL、REAL_CP_USER、REAL_CP_PASS 供两组用例共用。助手还需要 REAL_CP_DB。
 export default defineConfig({
   testDir: './e2e',
-  testMatch: ['**/approvals-page.spec.ts', '**/assistant-page-context-real.spec.ts'],
+  globalSetup: './playwright.chromium.ts',
+  testMatch: ['**/approvals-page.spec.ts', '**/assistant-page-context-real.spec.ts', '**/firstpaint.spec.ts'],
   forbidOnly: true,
   retries: 0,
   timeout: 60_000,

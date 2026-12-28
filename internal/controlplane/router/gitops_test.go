@@ -1,7 +1,6 @@
 package router
 
 import (
-	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -24,6 +23,7 @@ import (
 	"github.com/wcpe/JianManager/internal/controlplane/gitops"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
+	"github.com/wcpe/JianManager/internal/testutil/logcapture"
 )
 
 const (
@@ -49,22 +49,63 @@ func (g *sourceTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
 }
 
-func sourceRouter(t *testing.T) (*gin.Engine, *gorm.DB, *sourceTransport, string, *bytes.Buffer) {
+type sourceLogs struct {
+	access accessRecorder
+	syncer *logcapture.Handler
+}
+
+func (l *sourceLogs) check(t *testing.T) {
+	t.Helper()
+	paths := l.access.snapshot()
+	require.NotEmpty(t, paths)
+	for _, path := range paths {
+		switch path {
+		case "/api/v1/setup", "/api/v1/auth/login", "/api/v1/users", sourcePath, sourcePath + "/sync", hookPath:
+		default:
+			t.Errorf("配置源访问记录存在意外路径 %q", path)
+		}
+	}
+	for _, row := range l.syncer.Records() {
+		attrs := logcapture.Attrs(row)
+		if revision, ok := attrs["revision"]; ok {
+			require.IsType(t, uint64(0), revision)
+			delete(attrs, "revision")
+		}
+		require.Empty(t, attrs)
+		switch row.Message {
+		case "读取 GitHub 配置源失败，稍后重试", "写入 GitHub 配置源检查结果失败":
+		default:
+			t.Fatal("配置源错误仅应使用公开的固定文案")
+		}
+	}
+}
+
+func checkSourceAudits(t *testing.T, audits []model.AuditLog) {
+	t.Helper()
+	for _, audit := range audits {
+		if audit.TargetType != "gitops_source" {
+			continue
+		}
+		var detail map[string]uint64
+		require.NoError(t, json.Unmarshal([]byte(audit.Detail), &detail))
+		delete(detail, "revision")
+		require.Empty(t, detail)
+		require.Equal(t, "1", audit.TargetID)
+	}
+}
+
+func sourceRouter(t *testing.T) (*gin.Engine, *gorm.DB, *sourceTransport, string, *sourceLogs) {
 	t.Helper()
 	t.Setenv("JM_GITOPS_TOKEN_TEST", fakeReadToken)
 	t.Setenv("JM_GITOPS_WEBHOOK_TEST", fakeHookSecret)
 	t.Setenv("JM_GITOPS_TOKEN_MISSING", "")
-	oldWriter, oldLogger := gin.DefaultWriter, slog.Default()
-	var logs bytes.Buffer
+	logs := sourceLogs{syncer: logcapture.New(slog.LevelInfo)}
 	db := setupTestDB(t)
-	gin.DefaultWriter = &logs
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	t.Cleanup(func() { gin.DefaultWriter = oldWriter; slog.SetDefault(oldLogger) })
 	transport := &sourceTransport{}
-	s := gitops.New(db, func() *http.Client { return &http.Client{Transport: transport} })
+	s := gitops.NewWithLogger(db, func() *http.Client { return &http.Client{Transport: transport} }, slog.New(logs.syncer))
 	t.Cleanup(s.Close)
 	jwtCfg := config.JWTConfig{Secret: "test-secret", AccessTTL: 15 * time.Minute, RefreshTTL: 24 * time.Hour}
-	r := Setup(&Services{Auth: service.NewAuthService(db, jwtCfg), User: service.NewUserService(db), Authz: service.NewAuthzService(db), Audit: service.NewAuditService(db), GitOps: s}, jwtCfg.Secret)
+	r := setupWithAccessLog(&Services{Auth: service.NewAuthService(db, jwtCfg), User: service.NewUserService(db), Authz: service.NewAuthzService(db), Audit: service.NewAuditService(db), GitOps: s}, jwtCfg.Secret, logs.access.config())
 	return r, db, transport, getAdminToken(t, r), &logs
 }
 
@@ -108,7 +149,8 @@ func TestGitOpsRoutes(t *testing.T) {
 	require.JSONEq(t, `{"accepted":true}`, w.Body.String())
 	require.Eventually(t, func() bool {
 		w = makeRequest(r, "GET", sourcePath, nil, admin)
-		return strings.Contains(w.Body.String(), `"state":"ready"`) && strings.Contains(w.Body.String(), `"trigger":"manual"`)
+		var result model.GitOpsSource
+		return w.Code == http.StatusOK && json.Unmarshal(w.Body.Bytes(), &result) == nil && result.State == "ready" && result.Trigger == "manual"
 	}, time.Second*3, 50*time.Millisecond)
 	for _, k := range []string{"lastAttemptAt", "lastSuccessAt"} {
 		_, err := time.Parse(time.RFC3339, parseJSON(t, w)[k].(string))
@@ -129,11 +171,14 @@ func TestGitOpsRoutes(t *testing.T) {
 	require.ElementsMatch(t, []string{"gitops.source.bind", "gitops.source.sync", "gitops.source.disable"}, actions)
 	var sources []model.GitOpsSource
 	require.NoError(t, db.Find(&sources).Error)
-	captured, err := json.Marshal([]any{audits, sources, src, logs.String()})
-	require.NoError(t, err)
-	for _, value := range []string{fakeReadToken, fakeHookSecret} {
-		require.NotContains(t, string(captured), value)
-	}
+	require.Len(t, sources, 1)
+	require.Equal(t, "JM_GITOPS_TOKEN_TEST", sources[0].TokenEnv)
+	require.Equal(t, "JM_GITOPS_WEBHOOK_TEST", sources[0].WebhookEnv)
+	require.Equal(t, sources[0].TokenEnv, src["tokenEnv"])
+	require.Equal(t, sources[0].WebhookEnv, src["webhookEnv"])
+	checkSourceAudits(t, audits)
+	logs.check(t)
+
 }
 
 // TestGitOpsInvalidInput 非法引用、未知字段和不完整请求不得落库或污染审计和访问日志。
@@ -171,11 +216,9 @@ func TestGitOpsInvalidInput(t *testing.T) {
 	require.Zero(t, count)
 	var audits []model.AuditLog
 	require.NoError(t, db.Find(&audits).Error)
-	a, err := json.Marshal(audits)
-	require.NoError(t, err)
-	for _, value := range []string{fakeReadToken, fakeHookSecret} {
-		require.NotContains(t, logs.String()+string(a), value)
-	}
+	checkSourceAudits(t, audits)
+	logs.check(t)
+
 }
 
 // TestGitOpsWebhook 验证原始字节签名、推送过滤、重复投递、停用及消息上限。
@@ -226,6 +269,6 @@ func TestGitOpsWebhook(t *testing.T) {
 	b["revision"], b["enabled"] = 2, false
 	require.Equal(t, 200, makeRequest(r, "PUT", sourcePath, b, admin).Code)
 	require.Equal(t, 404, post(push, "push", fakeHookSecret).Code)
-	require.NotContains(t, logs.String(), "synthetic-stale-payload")
-	require.NotContains(t, logs.String(), fakeHookSecret)
+	logs.check(t)
+
 }

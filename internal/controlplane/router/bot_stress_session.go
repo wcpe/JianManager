@@ -217,15 +217,28 @@ type botLoadStopRequest struct {
 
 // Stop 接受可选原因并调用分布式执行服务后台按节点停止。
 func (h *BotStressSessionHandler) Stop(c *gin.Context) {
+	h.endRun(c, false)
+}
+
+// Cancel 保留取消意图，运行中会话回收完成后应为 cancelled 而非 completed。
+func (h *BotStressSessionHandler) Cancel(c *gin.Context) {
+	h.endRun(c, true)
+}
+
+func (h *BotStressSessionHandler) endRun(c *gin.Context, cancelRun bool) {
 	id, err := parseID(c)
 	if err != nil {
 		return
 	}
-	if h.execution == nil {
+	if h.execution == nil && !cancelRun {
 		h.stopLegacyService(c, id)
 		return
 	}
 	if _, ok := h.loadManagedSession(c, id); !ok {
+		return
+	}
+	if h.execution == nil {
+		c.JSON(http.StatusNotImplemented, gin.H{"error": "NOT_IMPLEMENTED", "message": "分布式执行服务未装配"})
 		return
 	}
 	var req botLoadStopRequest
@@ -237,9 +250,15 @@ func (h *BotStressSessionHandler) Stop(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "reason 最长 255 个字符"})
 		return
 	}
-	_, err = h.execution.Stop(c.Request.Context(), id, req.Reason)
+	action := "bot_load.run.stop"
+	if cancelRun {
+		action = "bot_load.run.cancel"
+		_, err = h.execution.Cancel(c.Request.Context(), id, req.Reason)
+	} else {
+		_, err = h.execution.Stop(c.Request.Context(), id, req.Reason)
+	}
 	if err != nil {
-		h.recordRunAudit(c, "bot_load.run.stop", id, gin.H{"reasonLength": utf8.RuneCountInString(req.Reason)}, err)
+		h.recordRunAudit(c, action, id, gin.H{"reasonLength": utf8.RuneCountInString(req.Reason)}, err)
 		writeBotLoadError(c, err)
 		return
 	}
@@ -249,7 +268,7 @@ func (h *BotStressSessionHandler) Stop(c *gin.Context) {
 		detail["status"] = view.Status
 		detail["batchCount"] = len(view.Batches)
 	}
-	h.recordRunAudit(c, "bot_load.run.stop", id, detail, err)
+	h.recordRunAudit(c, action, id, detail, err)
 	if err != nil {
 		writeBotLoadError(c, err)
 		return
@@ -558,6 +577,7 @@ func (h *BotStressSessionHandler) RegisterRoutes(rg *gin.RouterGroup) {
 		}
 		sessions.POST("/:id/start", h.Start)
 		sessions.POST("/:id/stop", h.Stop)
+		sessions.POST("/:id/cancel", h.Cancel)
 		if h.execution != nil {
 			sessions.POST("/:id/retry-failed", h.RetryFailed)
 		}

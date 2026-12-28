@@ -25,6 +25,10 @@ var diagnosticThreadName = regexp.MustCompile(`^(?:main|Server thread|Server con
 // 仅保留类的短名与方法名，舍弃模块、类加载器、包路径、源文件及行号。
 var diagnosticFrame = regexp.MustCompile(`^(?:[A-Za-z0-9_.$@+-]+/{1,2})?(?:[A-Za-z_$][\w$]*\.)*([A-Z_$][\w$]*)\.([A-Za-z_$][\w$]*)\([^()\r\n]*\)$`)
 
+type diagnosticThreadPage struct {
+	Threads []diagnosticThread `json:"threads"`
+}
+
 func (q diagnosticsQuery) threads(call diagnosticsRPC) ProbeDiagnosticsResult {
 	var raw struct {
 		Threads, Deadlocked []diagnosticThread
@@ -68,9 +72,7 @@ func (q diagnosticsQuery) threads(call diagnosticsRPC) ProbeDiagnosticsResult {
 		truncated = truncated || clipped
 		threads = append(threads, row)
 	}
-	return diagnosticSuccess(struct {
-		Threads []diagnosticThread `json:"threads"`
-	}{threads}, truncated)
+	return diagnosticSuccess(diagnosticThreadPage{Threads: threads}, truncated)
 }
 
 func summarizeDiagnosticStack(stack []string) ([]string, bool) {

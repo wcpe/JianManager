@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest'
-import { screen, waitFor } from '@testing-library/react'
+import { act, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { renderWithProviders } from '@/test/render'
@@ -93,5 +93,21 @@ describe('CommandPalette DOM', () => {
 
     expect(await screen.findByText('alpha')).toBeInTheDocument()
     await waitFor(() => expect(seen.some((p) => p.q === 'alpha' && p.nodeId === '2')).toBe(true))
+  })
+
+  it('关闭时不订阅查询，快捷键和按钮重开都从空查询开始', async () => {
+    const user = userEvent.setup()
+    useConsoleStore.setState({ commandPaletteOpen: false })
+    const { queryClient } = renderWithProviders(<CommandPalette />)
+    expect(queryClient.getQueryCache().getAll()).toHaveLength(0)
+    await user.keyboard('{Control>}k{/Control}')
+    const search = screen.getByRole('textbox')
+    await user.type(search, 'alpha')
+    expect(search).toHaveValue('alpha')
+    await user.keyboard('{Control>}k{/Control}')
+    expect(screen.queryByRole('textbox')).toBeNull()
+    expect(queryClient.getQueryCache().getAll().every((q) => q.getObserversCount() === 0)).toBe(true)
+    act(() => useConsoleStore.getState().setCommandPaletteOpen(true))
+    expect(screen.getByRole('textbox')).toHaveValue('')
   })
 })

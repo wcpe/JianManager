@@ -3,10 +3,11 @@ package middleware
 import (
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+	"github.com/wcpe/JianManager/internal/testutil/auditcheck"
 )
 
 // TestAudit_RecordsFailureWithError 失败操作也记审计并带响应错误内容。
@@ -30,9 +31,9 @@ func TestAudit_RecordsFailureWithError(t *testing.T) {
 	if gotSuccess {
 		t.Fatal("4xx 应记 success=false")
 	}
-	if !strings.Contains(gotErr, "内存不足") {
-		t.Fatalf("审计应带错误内容，实际 %q", gotErr)
-	}
+	failure := auditcheck.Detail(t, gotErr, "error", "message")
+	require.Equal(t, "MEM_GATE", failure["error"])
+	require.Equal(t, "节点可用内存不足", failure["message"])
 }
 
 // TestAudit_SuccessKeepsTrue 成功操作 success=true、error 为空（兼容旧语义）。
@@ -64,7 +65,8 @@ func TestErrorLog_CapturesRespBody(t *testing.T) {
 	})
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/x", nil))
-	if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "boom") {
-		t.Fatalf("中间件不得破坏响应：code=%d body=%s", w.Code, w.Body.String())
-	}
+	require.Equal(t, http.StatusUnprocessableEntity, w.Code)
+	body := auditcheck.Detail(t, w.Body.String(), "error", "message")
+	require.Equal(t, "E", body["error"])
+	require.Equal(t, "boom", body["message"])
 }

@@ -5,28 +5,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
-	"github.com/wcpe/JianManager/internal/controlplane/database"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/testutil/testdb"
 )
 
 func setupAuditTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	tmpDir := t.TempDir()
-	db, err := gorm.Open(sqlite.Open(tmpDir+"/test.db"), &gorm.Config{})
-	require.NoError(t, err)
-	require.NoError(t, database.AutoMigrate(db))
-	t.Cleanup(func() {
-		sqlDB, _ := db.DB()
-		if sqlDB != nil {
-			sqlDB.Close()
-		}
-	})
-	return db
+	return testdb.New(t)
 }
 
 func TestAuditService_List_WithTimeFilter(t *testing.T) {
@@ -157,7 +146,7 @@ func TestAuditService_RecordResult_FailurePersistsFalse(t *testing.T) {
 	var failed model.AuditLog
 	require.NoError(t, db.Where("action = ?", "instance.create").First(&failed).Error)
 	require.True(t, failed.Failed, "失败记录落库后 failed 必须为 true")
-	require.Contains(t, failed.Error, "PROVISION_FAILED")
+	require.JSONEq(t, `{"error":"PROVISION_FAILED"}`, failed.Error)
 
 	var ok model.AuditLog
 	require.NoError(t, db.Where("action = ?", "instance.start").First(&ok).Error)

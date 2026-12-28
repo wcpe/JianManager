@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import {
   parseSseBuffer,
   BotLoadEventClient,
@@ -26,7 +26,12 @@ describe('parseSseBuffer', () => {
 
 describe('BotLoadEventClient / 共享订阅', () => {
   beforeEach(() => {
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
     __resetBotLoadStreamSingletonsForTest()
+    vi.useRealTimers()
   })
 
   it('引用计数归零时关闭共享连接', () => {
@@ -56,6 +61,7 @@ describe('BotLoadEventClient / 共享订阅', () => {
 
   it('404 永久关闭不重连', async () => {
     const statuses: string[] = []
+    const fetchImpl = vi.fn(async () => new Response('nf', { status: 404 }))
     const client = new BotLoadEventClient({
       runId: 9,
       url: '/x',
@@ -63,12 +69,88 @@ describe('BotLoadEventClient / 共享订阅', () => {
       onEvent: () => {},
       onStatus: (s) => statuses.push(s),
       autoReconnect: true,
-      fetchImpl: async () => new Response('nf', { status: 404 }),
+      fetchImpl,
     })
     client.start()
-    await new Promise((r) => setTimeout(r, 20))
-    expect(statuses).toContain('error')
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(statuses).toEqual(['connecting', 'error'])
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
     expect(client.getStatus()).toBe('error')
     client.stop()
+  })
+
+  it('重复取消旧订阅不应减少其他订阅或新会话的引用计数', () => {
+    const options = { runId: 3, url: '/x', getToken: async () => 't', onEvent: () => {} }
+    const first = subscribeBotLoadRunStream(options)
+    const second = subscribeBotLoadRunStream(options)
+    first()
+    first()
+    expect(__botLoadStreamSharedCountForTest()).toBe(1)
+    second()
+    expect(__botLoadStreamSharedCountForTest()).toBe(0)
+    const third = subscribeBotLoadRunStream(options)
+    first()
+    expect(__botLoadStreamSharedCountForTest()).toBe(1)
+    third()
+    expect(__botLoadStreamSharedCountForTest()).toBe(0)
+  })
+
+  it('旧请求迟到的 404 不得关闭已经连接的新一代事件流', async () => {
+    let reply!: (value: Response) => void
+    const first = new Promise<Response>((resolve) => { reply = resolve })
+    const fetchImpl = vi.fn<() => Promise<Response>>()
+      .mockReturnValueOnce(first)
+      .mockResolvedValueOnce(new Response(new ReadableStream()))
+    const client = new BotLoadEventClient({ runId: 5, url: '/x', getToken: async () => 't', onEvent: () => {}, fetchImpl })
+    try {
+      client.start()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(fetchImpl).toHaveBeenCalledTimes(1)
+      client.start()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(client.getStatus()).toBe('open')
+      reply(new Response(null, { status: 404 }))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(client.getStatus()).toBe('open')
+    } finally {
+      client.stop()
+    }
+  })
+
+  it('停止后迟到的流不能派发事件或恢复重连', async () => {
+    const onEvent = vi.fn()
+    let reply!: (value: Response) => void
+    const pending = new Promise<Response>((resolve) => { reply = resolve })
+    const fetchImpl = vi.fn(() => pending)
+    const client = new BotLoadEventClient({ runId: 7, url: '/x', getToken: async () => 't', onEvent, fetchImpl })
+    client.start()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    client.stop()
+    reply(new Response('id: 77\nevent: counts\ndata: {}\n\n'))
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(onEvent).not.toHaveBeenCalled()
+    expect(client.getLastEventId()).toBeNull()
+    expect(client.getStatus()).toBe('closed')
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+  })
+
+  it('帧回调取消时不再交付同一批次的后续帧', async () => {
+    const seen: string[] = []
+    const client = new BotLoadEventClient({
+      runId: 8,
+      url: '/x',
+      getToken: async () => 't',
+      onEvent: (frame) => {
+        seen.push(frame.data)
+        client.stop()
+      },
+      fetchImpl: async () => new Response('id: 1\ndata: one\n\nid: 2\ndata: two\n\n'),
+    })
+    client.start()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen).toEqual(['one'])
+    expect(client.getLastEventId()).toBe('1')
+    expect(client.getStatus()).toBe('closed')
   })
 })

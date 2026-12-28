@@ -13,7 +13,7 @@ var secretToolSpecs = []toolSpec{
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"id":        numberProp("实例 ID（用于范围校验）"),
+					"id":        resourceIDProp("实例 ID（用于范围校验）"),
 					"channelId": stringProp("可选：仅列指定受控频道的密钥"),
 				},
 				"required": []string{"id"},
@@ -28,7 +28,7 @@ var secretToolSpecs = []toolSpec{
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"id":               numberProp("实例 ID"),
+					"id":               resourceIDProp("实例 ID"),
 					"secretRef":        stringProp("受控密钥引用，形如 pull-key/<channelId>/<keyId>"),
 					"confirmSecretRef": stringProp("再次输入与 secretRef 完全一致的引用以确认揭示"),
 					"reason":           stringProp("揭示原因"),
@@ -46,7 +46,7 @@ var secretToolSpecs = []toolSpec{
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"id":       numberProp("实例 ID"),
+					"id":       resourceIDProp("实例 ID"),
 					"revealId": stringProp("secret_reveal 返回的一次性揭示凭据"),
 				},
 				"required": []string{"id", "revealId"},

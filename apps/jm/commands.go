@@ -85,6 +85,9 @@ func parseListInstancesFlags(args []string) (nodeID string, err error) {
 		default:
 			return "", fmt.Errorf("未知参数: %s；用法: %s list instances [--node <id>]", a, progName())
 		}
+		if id, err := strconv.ParseUint(nodeID, 10, strconv.IntSize); err != nil || id == 0 {
+			return "", fmt.Errorf("--node 须为正整数，收到 %q", nodeID)
+		}
 	}
 	return nodeID, nil
 }
@@ -102,7 +105,7 @@ func runInstance(c *Client, cfg Config, args []string) error {
 	if id == "" {
 		return fmt.Errorf("实例 id 不能为空")
 	}
-	if _, err := strconv.ParseUint(id, 10, 64); err != nil {
+	if parsed, err := strconv.ParseUint(id, 10, strconv.IntSize); err != nil || parsed == 0 {
 		return fmt.Errorf("实例 id 须为正整数，收到 %q", id)
 	}
 	if len(args) > 2 {
@@ -151,7 +154,7 @@ func runNode(c *Client, cfg Config, args []string) error {
 	if id == "" {
 		return fmt.Errorf("节点 id 不能为空")
 	}
-	if _, err := strconv.ParseUint(id, 10, 64); err != nil {
+	if parsed, err := strconv.ParseUint(id, 10, strconv.IntSize); err != nil || parsed == 0 {
 		return fmt.Errorf("节点 id 须为正整数，收到 %q", id)
 	}
 	if len(args) > 3 {

@@ -17,10 +17,12 @@
  * `<Link prefetch>` 与 `route.lazy` 只对 data router（`createBrowserRouter`）生效；本应用是
  * `BrowserRouter` + `React.lazy` 的路由表（`Workspace.tsx`），迁移路由形态的收益远小于风险。
  * 手写在这里等价的「同 specifier 动态 import」：Vite dev 下同一 URL、构建产物下同一 chunk，
- * 因而与 `lazy()` 命中的是同一个模块，预取过就等于点下去是同步的。
+ * 预取器只在模块兑现后向路由提供同步入口。
  */
 
-/** 路由表键 → chunk 加载器。值写成箭头函数（模块级只建一次），调用方才不会每次渲染新建 import。 */
+const loadNetworks = () => import('@/pages/NetworksPage')
+
+/** 共享页面的入口使用同一个加载器，预取与实际渲染按加载器身份配对。 */
 export const ROUTE_CHUNKS = {
   '/': () => import('@/pages/OverviewPage'),
   // AI 助手独立页：对话 + 建议问题 + 运维摘要卡。
@@ -57,9 +59,9 @@ export const ROUTE_CHUNKS = {
   // 旧路径保留为别名，避免已收藏的链接失效（Workspace 里做重定向）。
   '/managed-configs': () => import('@/pages/ProbeManagedPage'),
   '/managed-matrix': () => import('@/pages/ProbeManagedPage'),
-  '/networks': () => import('@/pages/NetworksPage'),
+  '/networks': loadNetworks,
   // 拓扑与分组管理同属 NetworkPage（同 chunk），但两个入口都要能被预取，故两个键指向同一 import。
-  '/networks/topology': () => import('@/pages/NetworksPage'),
+  '/networks/topology': loadNetworks,
   '/players': () => import('@/pages/PlayersPage'),
   '/bots': () => import('@/pages/BotsPage'),
   '/bots/sessions/:id': () => import('@/pages/BotLoadSessionPage'),
@@ -112,6 +114,10 @@ export const ROUTE_LOADERS: Record<string, () => Promise<unknown>> = ROUTE_CHUNK
 /** 路由表键集合（导航覆盖度自检用）。 */
 export const ROUTE_KEYS: readonly string[] = Object.keys(ROUTE_CHUNKS)
 
+function isRouteKey(path: string): path is keyof typeof ROUTE_CHUNKS {
+  return Object.prototype.hasOwnProperty.call(ROUTE_CHUNKS, path)
+}
+
 /** 
  * 把具体路径归一到路由表键：先精确命中，再逐个动态段换成 `:id` 重试。
  *
@@ -119,12 +125,12 @@ export const ROUTE_KEYS: readonly string[] = Object.keys(ROUTE_CHUNKS)
  * `/bots/sessions/abc`、`/client-channels/x/publish`），比引入完整路径匹配器便宜得多。
  * 未命中返回 `null`——预取是尽力而为，未知路径必须静默忽略而不是抛错。
  */
-export function matchRouteKey(path: string): string | null {
-  if (path in ROUTE_CHUNKS) return path
+export function matchRouteKey(path: string): keyof typeof ROUTE_CHUNKS | null {
+  if (isRouteKey(path)) return path
   const segments = path.split('/').filter(Boolean)
   for (let index = 0; index < segments.length; index += 1) {
     const candidate = `/${segments.map((segment, at) => (at === index ? ':id' : segment)).join('/')}`
-    if (candidate in ROUTE_CHUNKS) return candidate
+    if (isRouteKey(candidate)) return candidate
   }
   return null
 }

@@ -31,15 +31,41 @@ describe('实例规模化查询 hook', () => {
     loginMockUser()
   })
 
-  it('useSearchInstances / useInstanceAggregate 按端点传递查询参数', async () => {
+  it('无筛选的页眉、侧栏和主表共用统计，节点及运行状态各自取数', async () => {
     const seen: Record<string, string>[] = []
+    server.use(http.get(API('/instances/aggregate'), ({ request }) => {
+      const params = Object.fromEntries(new URL(request.url).searchParams)
+      seen.push(params)
+      const total = params.nodeId ? 2 : params.status ? 5 : 8
+      return HttpResponse.json({ total, byStatus: {}, byNode: [], byRole: {}, byProcessType: {} })
+    }))
+
+    function Counts() {
+      const header = useInstanceAggregate()
+      const table = useInstanceAggregate({})
+      const selector = useInstanceAggregate({ q: undefined, nodeId: undefined })
+      const node = useInstanceAggregate({ nodeId: 2 })
+      const running = useInstanceAggregate({ status: 'RUNNING' })
+      return <output>{[header, table, selector, node, running].map((query) => query.data?.total).join('/')}</output>
+    }
+
+    renderWithProviders(<Counts />)
+    expect(await screen.findByText('8/8/8/2/5')).toBeInTheDocument()
+    expect(seen).toHaveLength(3)
+    expect(seen).toEqual(expect.arrayContaining([{}, { nodeId: '2' }, { status: 'RUNNING' }]))
+  })
+
+  it('useSearchInstances / useInstanceAggregate 按端点传递查询参数', async () => {
+    const seen: { path: string; params: Record<string, string> }[] = []
     server.use(
       http.get(API('/instances/search'), ({ request }) => {
-        seen.push(Object.fromEntries(new URL(request.url).searchParams.entries()))
+        const url = new URL(request.url)
+        seen.push({ path: url.pathname, params: Object.fromEntries(url.searchParams) })
         return HttpResponse.json({ items: [], total: 321, page: 2, pageSize: 25 })
       }),
       http.get(API('/instances/aggregate'), ({ request }) => {
-        seen.push(Object.fromEntries(new URL(request.url).searchParams.entries()))
+        const url = new URL(request.url)
+        seen.push({ path: url.pathname, params: Object.fromEntries(url.searchParams) })
         return HttpResponse.json({
           total: 12,
           byStatus: { RUNNING: 12, STOPPED: 0, CRASHED: 0, STARTING: 0, STOPPING: 0 },
@@ -54,7 +80,12 @@ describe('实例规模化查询 hook', () => {
     await waitFor(() => expect(screen.getByLabelText('search-total')).toHaveTextContent('321'))
     await waitFor(() => expect(screen.getByLabelText('aggregate-total')).toHaveTextContent('12'))
     await waitFor(() => expect(seen).toHaveLength(2))
-    expect(seen[0]).toMatchObject({ q: 'server', nodeId: '2', page: '2', pageSize: '25', sort: 'createdAt', order: 'desc' })
-    expect(seen[1]).toMatchObject({ q: 'server', nodeId: '2', status: 'RUNNING' })
+    expect(seen).toEqual(expect.arrayContaining([
+      {
+        path: '/api/v1/instances/search',
+        params: { q: 'server', nodeId: '2', page: '2', pageSize: '25', sort: 'createdAt', order: 'desc' },
+      },
+      { path: '/api/v1/instances/aggregate', params: { q: 'server', nodeId: '2', status: 'RUNNING' } },
+    ]))
   })
 })

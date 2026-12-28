@@ -114,7 +114,6 @@ describe('uploadFilesEfficient', () => {
   })
 
   it('HTTP 非安全上下文无 WebCrypto：小文件用 JS hash 兜底，仍走预查与聚合', async () => {
-    const originalCrypto = globalThis.crypto
     vi.stubGlobal('crypto', {})
     mockPrecheck.mockImplementation(async (_ch, files) => allMiss(files))
 
@@ -135,7 +134,7 @@ describe('uploadFilesEfficient', () => {
       expect(mockChunked).not.toHaveBeenCalled()
       expect(out.size).toBe(2)
     } finally {
-      vi.stubGlobal('crypto', originalCrypto)
+      vi.unstubAllGlobals()
     }
   })
 

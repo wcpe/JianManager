@@ -132,8 +132,7 @@ func TestAgentCallLog_RecordTruncatesErrorAndStripsToken(t *testing.T) {
 	}))
 	var row2 model.AgentCallLog
 	require.NoError(t, db.Where("action = ?", "b").First(&row2).Error)
-	assert.NotContains(t, row2.Error, "jmat_abcsecret")
-	assert.Contains(t, row2.Error, "脱敏")
+	assert.Equal(t, "[已脱敏：含 token 形态字符串]", row2.Error)
 }
 
 // TestAgentCallLog_RecordTruncatesMultibyteError 超长中文错误文案按字符边界截断。

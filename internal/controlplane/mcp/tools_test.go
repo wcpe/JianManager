@@ -393,3 +393,63 @@ func TestToolSpecsHaveUniqueNamesAndActions(t *testing.T) {
 		seenNames[spec.Def.Name] = struct{}{}
 	}
 }
+
+func TestMCPResourceIDContract(t *testing.T) {
+	for _, raw := range []any{0, float64(0), int64(0), "0", json.Number("0"), "", -1, 1.5, nil} {
+		_, err := requireID(map[string]any{"id": raw})
+		require.Error(t, err, "资源主键不允许 %v", raw)
+	}
+	for _, raw := range []any{1, float64(1), int64(1), "1", json.Number("1")} {
+		id, err := requireID(map[string]any{"id": raw})
+		require.NoError(t, err)
+		require.Equal(t, uint(1), id)
+	}
+	// 资源主键之外的无符号参数仍可显式传零。
+	zero, err := toUint(float64(0))
+	require.NoError(t, err)
+	require.Zero(t, zero)
+}
+
+func TestMCPToolInputSchemas(t *testing.T) {
+	tools := RegisteredTools()
+	require.NotEmpty(t, tools)
+	for _, tool := range tools {
+		t.Run(tool.Name, func(t *testing.T) {
+			// 按客户端收到的 JSON 类型校验，不绑定 map 的 Go 构造方式。
+			data, err := json.Marshal(tool.InputSchema)
+			require.NoError(t, err)
+			var schema struct {
+				Type       string
+				Properties map[string]json.RawMessage
+				Required   []string
+			}
+			require.NoError(t, json.Unmarshal(data, &schema))
+			require.Equal(t, "object", schema.Type)
+			seen := make(map[string]bool)
+			for _, field := range schema.Required {
+				_, declared := schema.Properties[field]
+				require.True(t, declared, "必填参数 %s 未声明", field)
+				require.False(t, seen[field], "重复必填参数 %s", field)
+				seen[field] = true
+			}
+			checkID := func(name string) {
+				t.Helper()
+				var prop struct {
+					Type    string
+					Minimum int
+				}
+				require.NoError(t, json.Unmarshal(schema.Properties[name], &prop))
+				require.Equal(t, "integer", prop.Type)
+				require.Equal(t, 1, prop.Minimum)
+			}
+			if _, ok := schema.Properties["id"]; ok {
+				require.True(t, seen["id"])
+				checkID("id")
+			}
+			if tool.Name == "agent_list_instances" {
+				require.False(t, seen["nodeId"])
+				checkID("nodeId")
+			}
+		})
+	}
+}

@@ -1,6 +1,7 @@
 package top.wcpe.mc.jm.updater.wedge;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.File;
@@ -9,14 +10,14 @@ import java.lang.reflect.Method;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
-import java.util.jar.JarEntry;
-import java.util.jar.JarOutputStream;
-import javax.tools.JavaCompiler;
-import javax.tools.ToolProvider;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -45,11 +46,11 @@ class CoreLoaderTest {
     }
 
     @Test
-    void loadsRealCoreAndGetsReturnCode() throws Exception {
+    void loadsRealCoreAndGetsReturnCode(@TempDir Path gameDir) throws Exception {
         // 真实 Core.run：ctx 缺 channel/endpoint → 立即返回 FAIL_STATIC(1)。
         // 证明内存加载 + 反射 Core.run(Map) + 返回码透传全链路可用。
         Map<String, String> ctx = new HashMap<>();
-        ctx.put("gameDir", System.getProperty("java.io.tmpdir"));
+        ctx.put("gameDir", gameDir.toString());
         int rc = CoreLoader.loadAndRun(realCoreJar(), ctx, 30);
         assertEquals(1, rc, "缺配置时真实 core 应返回 fail-static(1)，验证反射调用链路");
     }
@@ -80,82 +81,36 @@ class CoreLoaderTest {
     }
 
     @Test
-    void timesOutOnSlowCore(@TempDir Path tmp) throws Exception {
-        // 构造一个会睡很久的假 core jar，验证超时返回 RESULT_TIMEOUT 且不阻塞放行。
-        File slowJar = buildSlowCoreJar(tmp);
-        long start = System.currentTimeMillis();
-        int rc = CoreLoader.loadAndRun(slowJar, new HashMap<>(), 1);
-        long elapsed = System.currentTimeMillis() - start;
+    @Timeout(30)
+    void timesOutOnSlowCore() throws Exception {
+        // 构造一个等候中断的假 core jar，验证超时返回 RESULT_TIMEOUT 且不阻塞放行。
+        int rc = CoreLoader.loadAndRun(fixtureCoreJar(), Collections.singletonMap("testMode", "block"), 1);
         assertEquals(CoreLoader.RESULT_TIMEOUT, rc, "超时应返回 RESULT_TIMEOUT");
-        assertTrue(elapsed < 10_000, "超时后应及时返回（约 1s），实际 " + elapsed + "ms");
     }
 
     @Test
-    void loadErrorWhenCoreThrows(@TempDir Path tmp) throws Exception {
-        File throwingJar = buildThrowingCoreJar(tmp);
-        int rc = CoreLoader.loadAndRun(throwingJar, new HashMap<>(), 5);
+    void loadErrorWhenCoreThrows() throws Exception {
+        int rc = CoreLoader.loadAndRun(fixtureCoreJar(), Collections.singletonMap("testMode", "throw"), 5);
         assertEquals(CoreLoader.RESULT_LOAD_ERROR, rc, "core 抛异常逃逸时应返回 RESULT_LOAD_ERROR（fail-static）");
     }
 
     @Test
-    void logsLoadErrorWhenCoreThrows(@TempDir Path tmp) throws Exception {
-        File throwingJar = buildThrowingCoreJar(tmp);
-        try (WedgeLogger log = WedgeLogger.create(tmp.toFile())) {
-            int rc = CoreLoader.loadAndRun(throwingJar, new HashMap<>(), 5, log);
+    void logsLoadErrorWhenCoreThrows() throws Exception {
+        List<LogRecord> events = new CopyOnWriteArrayList<>();
+        try (WedgeLogger log = new WedgeLogger(events::add)) {
+            int rc = CoreLoader.loadAndRun(fixtureCoreJar(), Collections.singletonMap("testMode", "throw"), 5, log);
             assertEquals(CoreLoader.RESULT_LOAD_ERROR, rc);
         }
-        String logText = new String(Files.readAllBytes(tmp.resolve(".jm-updater/logs/wedge.log")), StandardCharsets.UTF_8);
-        assertTrue(logText.contains("准备加载 updater-core"), "日志应包含加载准备节点");
-        assertTrue(logText.contains("updater-core 加载或执行异常"), "日志应包含 core 执行异常");
+        assertEquals(Level.INFO, events.get(0).getLevel());
+        LogRecord failure = events.get(events.size() - 1);
+        assertEquals(Level.SEVERE, failure.getLevel());
+        assertEquals(java.lang.reflect.InvocationTargetException.class, failure.getThrown().getClass());
+        assertEquals(IllegalStateException.class, failure.getThrown().getCause().getClass());
     }
 
-    /** 编译并打包一个 {@code Core.run} 会 sleep 60s 的假 core jar。 */
-    private File buildSlowCoreJar(Path tmp) throws Exception {
-        String src =
-                "package top.wcpe.mc.jm.updater.core;\n"
-                        + "import java.util.Map;\n"
-                        + "public final class Core {\n"
-                        + "  public static int run(Map<String,String> ctx) {\n"
-                        + "    try { Thread.sleep(60000); } catch (InterruptedException e) "
-                        + "{ Thread.currentThread().interrupt(); }\n"
-                        + "    return 0;\n"
-                        + "  }\n"
-                        + "}\n";
-        return compileToJar(tmp, "slow", src);
-    }
-
-    /** 编译并打包一个 {@code Core.run} 抛运行时异常的假 core jar。 */
-    private File buildThrowingCoreJar(Path tmp) throws Exception {
-        String src =
-                "package top.wcpe.mc.jm.updater.core;\n"
-                        + "import java.util.Map;\n"
-                        + "public final class Core {\n"
-                        + "  public static int run(Map<String,String> ctx) {\n"
-                        + "    throw new RuntimeException(\"boom\");\n"
-                        + "  }\n"
-                        + "}\n";
-        return compileToJar(tmp, "throwing", src);
-    }
-
-    private File compileToJar(Path tmp, String name, String src) throws Exception {
-        Path workDir = tmp.resolve(name);
-        Path pkgDir = workDir.resolve("top/wcpe/mc/jm/updater/core");
-        Files.createDirectories(pkgDir);
-        Path srcFile = pkgDir.resolve("Core.java");
-        Files.write(srcFile, src.getBytes("UTF-8"));
-
-        JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
-        assertTrue(compiler != null, "需要 JDK（含 javac）运行此测试");
-        int res = compiler.run(null, null, null, srcFile.toString());
-        assertEquals(0, res, "假 core 编译应成功");
-
-        Path classFile = pkgDir.resolve("Core.class");
-        File jar = workDir.resolve(name + "-core.jar").toFile();
-        try (JarOutputStream jos = new JarOutputStream(Files.newOutputStream(jar.toPath()))) {
-            jos.putNextEntry(new JarEntry("top/wcpe/mc/jm/updater/core/Core.class"));
-            jos.write(Files.readAllBytes(classFile));
-            jos.closeEntry();
-        }
+    static File fixtureCoreJar() {
+        File jar = new File(System.getProperty("jm.updater.fixture.jar"));
+        assertTrue(jar.isFile(), "应构建独立的测试 core");
         return jar;
     }
 }

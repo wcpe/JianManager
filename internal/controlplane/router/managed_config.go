@@ -228,7 +228,7 @@ func (h *ManagedConfigHandler) EstimateImpact(c *gin.Context) {
 	c.JSON(http.StatusOK, impact)
 }
 
-// CreatePush POST /managed-pushes — 建下发会话（不自动开始，需显式 start）。
+// CreatePush POST /managed-pushes — 建立下发会话并异步启动首批。
 func (h *ManagedConfigHandler) CreatePush(c *gin.Context) {
 	var in service.ManagedPushInput
 	if err := c.ShouldBindJSON(&in); err != nil {
@@ -258,14 +258,23 @@ func (h *ManagedConfigHandler) CreatePush(c *gin.Context) {
 	c.JSON(http.StatusOK, session)
 }
 
-// StartPush POST /managed-pushes/:id/start — 开始推第一批。
+// StartPush POST /managed-pushes/:id/start — 启动运行中会话的推进循环。
 func (h *ManagedConfigHandler) StartPush(c *gin.Context) {
 	id, err := parseID(c)
 	if err != nil {
 		return
 	}
-	if !h.pushSessionAccessible(c, id) {
-		c.JSON(http.StatusNotFound, gin.H{"error": "NOT_FOUND", "message": "会话不存在"})
+	if !h.requirePushSession(c, id) {
+		return
+	}
+	session, err := h.pushSvc.Get(id)
+	if err != nil {
+		h.respondPushError(c, err)
+		return
+	}
+	// 暂停及等待放行有各自的恢复入口，不能把空操作报告为已启动。
+	if session.Status != model.ManagedPushRunning {
+		h.respondPushError(c, service.ErrManagedPushStateInvalid)
 		return
 	}
 	h.pushSvc.Start(id)
@@ -278,8 +287,7 @@ func (h *ManagedConfigHandler) ReleasePush(c *gin.Context) {
 	if err != nil {
 		return
 	}
-	if !h.pushSessionAccessible(c, id) {
-		c.JSON(http.StatusNotFound, gin.H{"error": "NOT_FOUND", "message": "会话不存在"})
+	if !h.requirePushSession(c, id) {
 		return
 	}
 	session, err := h.pushSvc.Release(id)
@@ -303,8 +311,7 @@ func (h *ManagedConfigHandler) PausePush(c *gin.Context) {
 	}
 	var req managedReasonRequest
 	_ = c.ShouldBindJSON(&req)
-	if !h.pushSessionAccessible(c, id) {
-		c.JSON(http.StatusNotFound, gin.H{"error": "NOT_FOUND", "message": "会话不存在"})
+	if !h.requirePushSession(c, id) {
 		return
 	}
 	session, err := h.pushSvc.Pause(id, req.Reason)
@@ -321,8 +328,7 @@ func (h *ManagedConfigHandler) ResumePush(c *gin.Context) {
 	if err != nil {
 		return
 	}
-	if !h.pushSessionAccessible(c, id) {
-		c.JSON(http.StatusNotFound, gin.H{"error": "NOT_FOUND", "message": "会话不存在"})
+	if !h.requirePushSession(c, id) {
 		return
 	}
 	session, err := h.pushSvc.Resume(id)
@@ -341,8 +347,7 @@ func (h *ManagedConfigHandler) CancelPush(c *gin.Context) {
 	}
 	var req managedReasonRequest
 	_ = c.ShouldBindJSON(&req)
-	if !h.pushSessionAccessible(c, id) {
-		c.JSON(http.StatusNotFound, gin.H{"error": "NOT_FOUND", "message": "会话不存在"})
+	if !h.requirePushSession(c, id) {
 		return
 	}
 	session, err := h.pushSvc.Cancel(id, req.Reason)
@@ -361,8 +366,7 @@ func (h *ManagedConfigHandler) ListTargets(c *gin.Context) {
 	}
 	// 目标行含逐台下发的载荷原文（各实例 node/instance 层合并值），
 	// 跨组会话的载荷不能让只看得见部分目标的运营整页读出。
-	if !h.pushSessionAccessible(c, id) {
-		c.JSON(http.StatusNotFound, gin.H{"error": "NOT_FOUND", "message": "会话不存在"})
+	if !h.requirePushSession(c, id) {
 		return
 	}
 	state := c.Query("state")
@@ -534,7 +538,7 @@ func (h *ManagedConfigHandler) respondConfigError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, service.ErrManagedConfigConflict):
 		c.JSON(http.StatusConflict, gin.H{"error": "VERSION_CONFLICT", "message": err.Error()})
-	case errors.Is(err, service.ErrManagedConfigNotFound):
+	case errors.Is(err, service.ErrManagedConfigNotFound), errors.Is(err, service.ErrManagedInstanceNotFound):
 		c.JSON(http.StatusNotFound, gin.H{"error": "NOT_FOUND", "message": err.Error()})
 	case errors.Is(err, service.ErrManagedConfigForbidden),
 		errors.Is(err, service.ErrManagedConfigInvalid),
@@ -696,18 +700,23 @@ func (h *ManagedConfigHandler) scopeWritable(c *gin.Context, scope model.Managed
 	return h.scopeAccessible(c, scope, refID)
 }
 
-// pushSessionAccessible 判定会话的所有目标实例对当前用户可见。
+// requirePushSession 判定会话的所有目标实例对当前用户可见。
 //
 // 生命周期操作（开始/放行/暂停/恢复/取消/查目标）只对会话目标生效，
 // 但目标可能含有其他组的实例：受限用户不应能对跨组会话整体下达指令或读到
 // 逐台载荷原文。只要有一台不可见就按不存在处理（与整包拒绝口径一致）。
-func (h *ManagedConfigHandler) pushSessionAccessible(c *gin.Context, sessionID uint) bool {
+func (h *ManagedConfigHandler) requirePushSession(c *gin.Context, sessionID uint) bool {
 	ids, err := h.pushSvc.TargetInstanceIDs(sessionID)
 	if err != nil {
+		h.respondPushError(c, err)
 		return false
 	}
 	_, denied := h.filterAccessibleInstances(c, ids)
-	return len(denied) == 0
+	if len(denied) > 0 {
+		h.respondPushError(c, service.ErrManagedPushNotFound)
+		return false
+	}
+	return true
 }
 
 // filterAccessibleInstances 把请求里的实例 ID 收敛到当前用户可见集合。

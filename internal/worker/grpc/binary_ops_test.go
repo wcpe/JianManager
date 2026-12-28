@@ -9,12 +9,15 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 
+	"github.com/wcpe/JianManager/internal/platform/httpclient"
+	"github.com/wcpe/JianManager/internal/testutil/artifacttest"
 	"github.com/wcpe/JianManager/internal/worker/process"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
@@ -62,7 +65,7 @@ func TestFetchBinary_URLDownloadAndVerify(t *testing.T) {
 	payload := []byte("#!/bin/sh\necho beacon\n")
 	sum := sha256.Sum256(payload)
 
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	ts := artifacttest.New(t, srv, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write(payload)
 	}))
 	defer ts.Close()
@@ -71,7 +74,7 @@ func TestFetchBinary_URLDownloadAndVerify(t *testing.T) {
 		InstanceUuid: "22222222-2222-2222-2222-222222222222",
 		SourceKind:   "url",
 		DestFilename: "beacon-1.1.0-linux-amd64",
-		DownloadUrl:  ts.URL,
+		DownloadUrl:  artifacttest.URL,
 		Sha256:       hex.EncodeToString(sum[:]),
 		Executable:   true,
 	}, stream)
@@ -104,7 +107,7 @@ func TestFetchBinary_URLDownloadAndVerify(t *testing.T) {
 // （否则半截/被篡改的二进制会被当成有效文件启动验收项 2）。
 func TestFetchBinary_SHA256MismatchRemovesTarget(t *testing.T) {
 	srv, stream, workDir := newBinaryWorker(t)
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	ts := artifacttest.New(t, srv, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("tampered-payload"))
 	}))
 	defer ts.Close()
@@ -112,7 +115,7 @@ func TestFetchBinary_SHA256MismatchRemovesTarget(t *testing.T) {
 	err := srv.FetchBinary(&workerpb.FetchBinaryRequest{
 		InstanceUuid: "22222222-2222-2222-2222-222222222222",
 		SourceKind:   "url", DestFilename: "beacon",
-		DownloadUrl: ts.URL, Sha256: "deadbeef", Executable: true,
+		DownloadUrl: artifacttest.URL, Sha256: "deadbeef", Executable: true,
 	}, stream)
 	require.NoError(t, err)
 
@@ -129,14 +132,14 @@ func TestFetchBinary_SHA256MismatchRemovesTarget(t *testing.T) {
 // TestFetchBinary_HTTPErrorFails 非 200 响应即失败（含 404 等），不落任何文件。
 func TestFetchBinary_HTTPErrorFails(t *testing.T) {
 	srv, stream, workDir := newBinaryWorker(t)
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	ts := artifacttest.New(t, srv, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	defer ts.Close()
 
 	err := srv.FetchBinary(&workerpb.FetchBinaryRequest{
 		InstanceUuid: "22222222-2222-2222-2222-222222222222",
-		SourceKind:   "url", DestFilename: "beacon", DownloadUrl: ts.URL, Executable: true,
+		SourceKind:   "url", DestFilename: "beacon", DownloadUrl: artifacttest.URL, Executable: true,
 	}, stream)
 	require.NoError(t, err)
 	require.False(t, stream.lastFrame().Success)
@@ -324,14 +327,14 @@ func TestFetchBinary_ProgressStrideOnLargePayload(t *testing.T) {
 	srv, stream, _ := newBinaryWorker(t)
 	// 3MiB 载荷 > 1MiB 步长，应产生至少一个中间进度帧。
 	payload := make([]byte, 3<<20)
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	ts := artifacttest.New(t, srv, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write(payload)
 	}))
 	defer ts.Close()
 
 	err := srv.FetchBinary(&workerpb.FetchBinaryRequest{
 		InstanceUuid: "22222222-2222-2222-2222-222222222222",
-		SourceKind:   "url", DestFilename: "big", DownloadUrl: ts.URL, Executable: true,
+		SourceKind:   "url", DestFilename: "big", DownloadUrl: artifacttest.URL, Executable: true,
 	}, stream)
 	require.NoError(t, err)
 	require.True(t, stream.lastFrame().Success, stream.lastFrame().Error)
@@ -343,4 +346,95 @@ func TestFetchBinary_ProgressStrideOnLargePayload(t *testing.T) {
 		}
 	}
 	require.True(t, sawProgress, "大文件应上报中间进度帧")
+}
+
+func TestFetchBinary_ControlPlaneAssetRequiresExplicitScope(t *testing.T) {
+	var hits atomic.Int32
+	payload := []byte("binary")
+	sum := sha256.Sum256(payload)
+	digest := hex.EncodeToString(sum[:])
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.URL.Query().Get("token") == "moved" {
+			http.Redirect(w, r, "/other", http.StatusFound)
+			return
+		}
+		_, _ = w.Write(payload)
+	}))
+	defer server.Close()
+	for _, tc := range []struct {
+		name       string
+		id         uint64
+		query, sha string
+		ok         bool
+		hits       int32
+	}{
+		{"未标记的普通来源", 0, "?token=fixture", digest, false, 0},
+		{"编号不一致", 8, "?token=fixture", digest, false, 0},
+		{"缺少令牌", 7, "", digest, false, 0},
+		{"缺少摘要", 7, "?token=fixture", "", false, 0},
+		{"签名地址禁止重定向", 7, "?token=moved", digest, false, 1},
+		{"控制面签名分发", 7, "?token=fixture", digest, true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hits.Store(0)
+			srv, stream, dir := newBinaryWorker(t)
+			require.NoError(t, srv.FetchBinary(&workerpb.FetchBinaryRequest{
+				InstanceUuid: "22222222-2222-2222-2222-222222222222", SourceKind: "url", DestFilename: "app",
+				DownloadUrl: server.URL + "/base/binary-assets/7/download" + tc.query, CpAssetId: tc.id, Sha256: tc.sha,
+			}, stream))
+			final := stream.lastFrame()
+			require.NotNil(t, final)
+			require.Equal(t, tc.ok, final.Success, final.Error)
+			require.Equal(t, tc.hits, hits.Load())
+			target := filepath.Join(dir, "app")
+			if tc.ok {
+				actual, err := os.ReadFile(target)
+				require.NoError(t, err)
+				require.Equal(t, payload, actual)
+			} else {
+				require.NoFileExists(t, target)
+				if tc.id == 0 || tc.hits > 0 {
+					require.Equal(t, "下载二进制失败: "+httpclient.ErrBlockedTarget.Error(), final.Error)
+				}
+			}
+		})
+	}
+}
+
+func TestFetchBinary_StagedVerificationPreservesInstalledFile(t *testing.T) {
+	for _, kind := range []string{"url", "node_file"} {
+		t.Run(kind, func(t *testing.T) {
+			srv, stream, dir := newBinaryWorker(t)
+			target := filepath.Join(dir, "app")
+			require.NoError(t, os.MkdirAll(dir, 0o755))
+			require.NoError(t, os.WriteFile(target, []byte("installed"), 0o600))
+			want := sha256.Sum256([]byte("verified"))
+			req := &workerpb.FetchBinaryRequest{
+				InstanceUuid: "22222222-2222-2222-2222-222222222222", SourceKind: kind, DestFilename: "app",
+				Sha256: hex.EncodeToString(want[:]),
+			}
+			if kind == "node_file" {
+				req.NodePath = filepath.Join(t.TempDir(), "source")
+				require.NoError(t, os.WriteFile(req.NodePath, []byte("new"), 0o600))
+			} else {
+				artifacttest.New(t, srv, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					_, _ = w.Write([]byte("new"))
+				}))
+				req.DownloadUrl = artifacttest.URL
+			}
+
+			require.NoError(t, srv.FetchBinary(req, stream))
+			frame := stream.lastFrame()
+			require.NotNil(t, frame)
+			require.True(t, frame.Done)
+			require.False(t, frame.Success)
+			got := sha256.Sum256([]byte("new"))
+			require.Equal(t, "sha256 校验不符：期望 "+req.Sha256+" 实得 "+hex.EncodeToString(got[:]), frame.Error)
+			data, err := os.ReadFile(target)
+			require.NoError(t, err)
+			require.Equal(t, []byte("installed"), data)
+			require.NoFileExists(t, target+".part")
+		})
+	}
 }

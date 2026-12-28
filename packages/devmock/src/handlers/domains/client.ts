@@ -406,17 +406,18 @@ interface MockUpload {
   received: Set<number>
 }
 
-/** 分块上传会话表（模块级内存态，进程内共享；与真后端会话内存态语义一致）。 */
-const uploads = new Map<string, MockUpload>()
-/** uploadId 自增序列（mock 稳定可预测）。 */
-let uploadSeq = 0
+/** 同一轮共享分块会话和秒传索引。重置时整体换代，旧请求仍只持有原来的表。 */
+interface UploadState {
+  id: number
+  uploadSeq: number
+  uploads: Map<string, MockUpload>
+  /** 聚合上传或分块完成后登记，预查按 sha256 和大小全等命中。 */
+  knownArtifacts: Map<string, { md5: string; size: number }>
+}
 
-/** 
- * 已知制品登记表（秒传预查镜像）：sha256 → {md5,size}。
- * 聚合上传 / 分块 complete（带 expectedSha256）成功后登记；预查按 sha+size 全等命中。
- * 与真后端 CAS 语义一致：同内容重复发布 → 预查命中 → 零字节上传。
- */
-const knownArtifacts = new Map<string, { md5: string; size: number }>()
+const uploadStates = db<UploadState>('client-upload-state', () => [
+  { id: 1, uploadSeq: 0, uploads: new Map(), knownArtifacts: new Map() },
+])
 
 /** 由 sha256 派生稳定伪 md5（mock 不真算内容；取前 32 hex 保证确定且互异）。 */
 const pseudoMd5 = (sha256: string) => sha256.slice(0, 32).padEnd(32, '0')
@@ -578,10 +579,10 @@ function parseObsWindow(url: URL): { from: Date; to: Date; range: string } {
   if (fromStr && toStr) {
     const f = new Date(fromStr)
     const t = new Date(toStr)
-    from = Number.isNaN(f.getTime()) ? new Date(now.getTime() - (presetMs[range] ?? presetMs['7d'])) : f
+    from = Number.isNaN(f.getTime()) ? new Date(now.getTime() - (presetMs[range] ?? 7 * 86_400_000)) : f
     to = Number.isNaN(t.getTime()) || t <= from ? now : t
   } else {
-    from = new Date(now.getTime() - (presetMs[range] ?? presetMs['7d']))
+    from = new Date(now.getTime() - (presetMs[range] ?? 7 * 86_400_000))
     to = now
   }
   const maxSpan = 180 * 86_400_000
@@ -653,23 +654,24 @@ function buildObservability(channelId: string, from: Date, to: Date) {
   // 14 天明细保留窗：窗口起点在窗内=exact。
   const exact = from.getTime() >= Date.now() - 14 * 86_400_000
   const span = to.getTime() - from.getTime()
-  const compareSeries = buildHourlySeries(channelId, new Date(from.getTime() - span), from)
+  const compareFrom = new Date(from.getTime() - span)
+  const compareSeries = buildHourlySeries(channelId, compareFrom, from)
   const summary = aggregateSeries(series, exact)
   const compare = (() => {
-    const s = aggregateSeries(compareSeries)
+    const s = aggregateSeries(compareSeries, compareFrom.getTime() >= Date.now() - 14 * 86_400_000)
     const { activeMachinesExact: _e, ...rest } = s
     return rest
   })()
   // 版本/平台/滞后分布：按窗口活动量确定性生成。
   const rnd = mulberry32(hashSeed(`dist|${channelId}|${from.toISOString().slice(0, 10)}`))
   const latest = 30 + Math.floor(rnd() * 4)
-  const versionDist = [0, 1, 2, 3].map((i) => ({ version: latest - i, count: Math.round(summary.updateTotal * [0.55, 0.25, 0.13, 0.07][i] * (0.8 + rnd() * 0.4)) })).filter((v) => v.count > 0)
+  const versionDist = [0.55, 0.25, 0.13, 0.07].map((weight, i) => ({ version: latest - i, count: Math.round(summary.updateTotal * weight * (0.8 + rnd() * 0.4)) })).filter((v) => v.count > 0)
   const platformDist = [
     { os: 'windows', count: Math.round(summary.activeMachines * 0.72) },
     { os: 'linux', count: Math.round(summary.activeMachines * 0.21) },
     { os: 'macos', count: Math.round(summary.activeMachines * 0.07) },
   ].filter((p) => p.count > 0)
-  const lagDist = [0, 1, 2, 3, 5].map((lag, i) => ({ lag, count: Math.round(summary.activeMachines * [0.62, 0.2, 0.1, 0.05, 0.03][i] * (0.85 + rnd() * 0.3)) })).filter((v) => v.count > 0)
+  const lagDist = ([[0, 0.62], [1, 0.2], [2, 0.1], [3, 0.05], [5, 0.03]] as const).map(([lag, weight]) => ({ lag, count: Math.round(summary.activeMachines * weight * (0.85 + rnd() * 0.3)) })).filter((v) => v.count > 0)
   return {
     channelId,
     from: from.toISOString(),
@@ -1115,6 +1117,7 @@ export const handlers = [
   domainRoute('post', '/client-channels/:channelId/uploads', async (info) => {
     const denied = requireAuth(info)
     if (denied) return denied
+    const state = uploadStates.get(1)!
     const channelId = String(info.params.channelId)
     const body = (await info.request.json()) as {
       filename?: string
@@ -1128,8 +1131,8 @@ export const handlers = [
     }
     const chunkSize = clampMockChunk(body.chunkSize)
     const chunkCount = Math.ceil(totalSize / chunkSize)
-    const uploadId = `mock-upload-${++uploadSeq}`
-    uploads.set(uploadId, {
+    const uploadId = `mock-upload-${++state.uploadSeq}`
+    state.uploads.set(uploadId, {
       channelId,
       filename: body.filename ?? '',
       totalSize,
@@ -1144,6 +1147,7 @@ export const handlers = [
   domainRoute('put', '/client-channels/:channelId/uploads/:uploadId/chunks/:index', (info) => {
     const denied = requireAuth(info)
     if (denied) return denied
+    const { uploads } = uploadStates.get(1)!
     const uploadId = String(info.params.uploadId)
     const index = Number(info.params.index)
     const sess = uploads.get(uploadId)
@@ -1162,6 +1166,7 @@ export const handlers = [
   domainRoute('post', '/client-channels/:channelId/uploads/:uploadId/complete', async (info) => {
     const denied = requireAuth(info)
     if (denied) return denied
+    const { uploads, knownArtifacts } = uploadStates.get(1)!
     const uploadId = String(info.params.uploadId)
     const sess = uploads.get(uploadId)
     if (!sess) return HttpResponse.json({ error: 'UPLOAD_NOT_FOUND', message: '上传会话不存在' }, { status: 404 })
@@ -1186,6 +1191,7 @@ export const handlers = [
   domainRoute('post', '/client-channels/:channelId/files/precheck', async (info) => {
     const denied = requireAuth(info)
     if (denied) return denied
+    const { knownArtifacts } = uploadStates.get(1)!
     const body = (await info.request.json()) as { files?: { sha256?: string; size?: number }[] }
     const files = body.files ?? []
     if (files.length === 0) {
@@ -1213,6 +1219,7 @@ export const handlers = [
   domainRoute('post', '/client-channels/:channelId/files/batch', async (info) => {
     const denied = requireAuth(info)
     if (denied) return denied
+    const { knownArtifacts } = uploadStates.get(1)!
     const raw = await info.request.text()
     const metaJson = extractMultipartField(raw, 'meta')
     let metas: { filename?: string; size?: number; sha256?: string }[]
@@ -1241,6 +1248,7 @@ export const handlers = [
   domainRoute('delete', '/client-channels/:channelId/uploads/:uploadId', (info) => {
     const denied = requireAuth(info)
     if (denied) return denied
+    const { uploads } = uploadStates.get(1)!
     uploads.delete(String(info.params.uploadId))
     return new HttpResponse(null, { status: 204 })
   }),

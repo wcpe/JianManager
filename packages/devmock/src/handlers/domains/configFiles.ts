@@ -480,7 +480,7 @@ export const handlers = [
     const layers = configLayers
       .list((l) => l.configFileId === id)
       .filter((l) => l.scopeType === 'group' || (l.scopeType === 'instance' && l.scopeId === instanceId))
-      .sort((a, b) => (a.scopeType === 'group' ? -1 : 1))
+      .sort((a, b) => Number(b.scopeType === 'group') - Number(a.scopeType === 'group'))
     return HttpResponse.json({
       configFileId: id,
       instanceId: Number(instanceId),

@@ -113,17 +113,19 @@ type CrashInfo struct {
 // 它通过 IProcessCommand 策略接口支持多种启动方式（direct/daemon/docker），
 // 守护进程 Wrapper 模式。
 type Manager struct {
-	mu         sync.RWMutex
-	instances  map[string]*Instance
-	serversDir string
-	onOutput   func(instanceID string, stream string, data []byte)
+	// 世界备份的外部进程检查。默认核对宿主进程工作目录。
+	inspectBackupDir func(context.Context, string) error
+	mu               sync.RWMutex
+	instances        map[string]*Instance
+	serversDir       string
+	onOutput         func(instanceID string, stream string, data []byte)
 	// pidDir 存放 daemon wrapper 的 PID 文件目录。
 	pidDir string
-	// indexMu / indexDirty / indexRunning 是实例清单快照的写盘合并控制
+	// indexMu / indexDirty / indexDone 是实例清单快照的写盘合并控制
 	// （见 instance_index.go 的 refreshInstanceIndexAsync）。
-	indexMu      sync.Mutex
-	indexDirty   bool
-	indexRunning bool
+	indexMu    sync.Mutex
+	indexDirty bool
+	indexDone  chan struct{} // 非空表示写入中，合并的最后一次写盘结束时关闭
 	// onStateChange 实例状态变更回调，用于 StreamInstanceEvents 推送。
 	onStateChange func(instanceUUID string, oldState, newState InstanceState)
 	// onCrash 进程非正常退出回调，用于组装崩溃快照上报 CP。
@@ -1622,6 +1624,9 @@ func (m *Manager) signalTree(pid int) error {
 	return signalPIDTree(pid)
 }
 
+// ErrInstanceNotFound 表示查询时实例已不在管理器中。
+var ErrInstanceNotFound = errors.New("实例不存在")
+
 // GetState 获取实例状态。
 func (m *Manager) GetState(uuid string) (InstanceState, error) {
 	m.mu.RLock()
@@ -1629,7 +1634,7 @@ func (m *Manager) GetState(uuid string) (InstanceState, error) {
 
 	inst, exists := m.instances[uuid]
 	if !exists {
-		return "", fmt.Errorf("实例 %s 不存在", uuid)
+		return "", fmt.Errorf("%w: %s", ErrInstanceNotFound, uuid)
 	}
 	return inst.State, nil
 }
@@ -1779,16 +1784,28 @@ func (m *Manager) removeLocked(uuid string, inst *Instance) error {
 // waitInstanceIndexIdle 排空实例清单的异步写盘（无脏标记且无在飞写盘）。
 // emitObservedState 在状态扇出前已登记刷新（见该函数内注释），故 Remove 走到这里时
 // 只需等已在飞的写盘收尾——写盘本就毫秒级，超时只放弃等待、不报错。
-func (m *Manager) waitInstanceIndexIdle(timeout time.Duration) {
-	deadline := time.Now().Add(timeout)
+func (m *Manager) waitInstanceIndexIdle(timeout time.Duration) bool {
+	m.indexMu.Lock()
+	done := m.indexDone
+	m.indexMu.Unlock()
+	if done == nil {
+		return true
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
 	for {
-		m.indexMu.Lock()
-		idle := !m.indexRunning && !m.indexDirty
-		m.indexMu.Unlock()
-		if idle || time.Now().After(deadline) {
-			return
+		select {
+		case <-done:
+			// 已唤醒时可能又启动了下一批写盘，沿用原来的等待预算。
+			m.indexMu.Lock()
+			done = m.indexDone
+			m.indexMu.Unlock()
+			if done == nil {
+				return true
+			}
+		case <-timer.C:
+			return false
 		}
-		time.Sleep(5 * time.Millisecond)
 	}
 }
 

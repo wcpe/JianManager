@@ -162,9 +162,10 @@ type QQDiscoveryService struct {
 	loopDone chan struct{}
 
 	// 可注入的依赖（测试替换）。
-	dialFunc  func(ctx context.Context, url string) (*websocket.Conn, error)
-	newTicker func(d time.Duration) (<-chan time.Time, func())
-	afterFunc func(d time.Duration, f func()) func()
+	dialFunc   func(ctx context.Context, url string) (*websocket.Conn, error)
+	retryAfter func(time.Duration) <-chan time.Time
+	newTicker  func(d time.Duration) (<-chan time.Time, func())
+	afterFunc  func(d time.Duration, f func()) func()
 
 	// 连接运行时状态（内存，持久状态另落库 qq_gateway_connections）。
 	connMu    sync.Mutex
@@ -201,11 +202,12 @@ func NewQQDiscoveryService(db *gorm.DB, notifier *ChannelNotifier) *QQDiscoveryS
 		notifier = NewChannelNotifier()
 	}
 	return &QQDiscoveryService{
-		db:       db,
-		notifier: notifier,
-		stopCh:   make(chan struct{}),
-		status:   model.QQGatewayDisconnected,
-		dialFunc: dialQQGateway,
+		db:         db,
+		notifier:   notifier,
+		stopCh:     make(chan struct{}),
+		status:     model.QQGatewayDisconnected,
+		dialFunc:   dialQQGateway,
+		retryAfter: time.After,
 		newTicker: func(d time.Duration) (<-chan time.Time, func()) {
 			t := time.NewTicker(d)
 			return t.C, func() { t.Stop() }
@@ -685,7 +687,7 @@ func (s *QQDiscoveryService) loop(stop <-chan struct{}) {
 			select {
 			case <-stop:
 				return
-			case <-time.After(qqGatewayBackoffInitial):
+			case <-s.retryAfter(qqGatewayBackoffInitial):
 			}
 			continue
 		}
@@ -705,6 +707,11 @@ func (s *QQDiscoveryService) loop(stop <-chan struct{}) {
 			s.setStatus(model.QQGatewayError, fatal)
 			return
 		}
+		// 已建会的连接正常关闭后也会进入退避，等待期间不能继续显示「已连接」。
+		// 建连失败已经由 failRetryable 写入具体诊断，不能在这里覆盖。
+		if s.currentStatus() == model.QQGatewayConnected {
+			s.setStatus(model.QQGatewayConnecting, "")
+		}
 		// 退避档位在连接成功时（READY/RESUMED）由 markConnected 复位，这里只推进档位。
 		wait := s.nextBackoff(rnd)
 		// 刻意不在此清空 last_error：要保留 failRetryable 写入的失败原因，
@@ -712,7 +719,7 @@ func (s *QQDiscoveryService) loop(stop <-chan struct{}) {
 		select {
 		case <-stop:
 			return
-		case <-time.After(wait):
+		case <-s.retryAfter(wait):
 		}
 	}
 }
@@ -943,7 +950,6 @@ func (s *QQDiscoveryService) serve(stop <-chan struct{}, conn *websocket.Conn, h
 	}()
 
 	tickCh, stopTick := s.newTicker(heartbeatInterval)
-	defer stopTick()
 
 	// hbQuit 由 serve 关闭（唯一所有者）；hbExited 由心跳 goroutine 退出时关闭。
 	hbQuit := make(chan struct{})
@@ -956,6 +962,7 @@ func (s *QQDiscoveryService) serve(stop <-chan struct{}, conn *websocket.Conn, h
 	// 心跳 goroutine：按 interval 发 Op1；ACK 超时视为断线。
 	go func() {
 		defer close(hbExited)
+		defer stopTick() // 由实际消费心跳的协程释放，退出通知在释放之后发送。
 		acked := true
 		for {
 			select {

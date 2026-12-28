@@ -30,12 +30,15 @@ var retiredBusinessTables = []string{
 	"economy_ledger_entries",
 }
 
+// 真实重启仍逐轮迁移、关闭并重开同一路径；仅临时库使用 WAL，避免每条 DDL 同步刷盘。
+const cyclePragmas = "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
+
 // openCycle 打开一个指向**同一个磁盘文件**的连接（模拟一次进程启动）。
 //
 // 关键点：用文件而不是 :memory:——内存库一关就没了，测不出「脏环境」。
 func openCycle(t *testing.T, dbPath string) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{Logger: logger.Discard})
+	db, err := gorm.Open(sqlite.Open(dbPath+cyclePragmas), &gorm.Config{Logger: logger.Discard})
 	require.NoError(t, err)
 	return db
 }

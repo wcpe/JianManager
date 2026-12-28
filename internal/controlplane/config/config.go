@@ -67,6 +67,8 @@ type Config struct {
 	// Proxy CP 出站代理配置：自更新 feed/二进制、服务端 jar 等
 	// 出站下载经此代理。url 留空=直连（沿用环境变量代理）。与各 Worker 各自独立配置。
 	Proxy httpclient.Config `mapstructure:"proxy"`
+	// ArtifactDownloadHosts 控制面外部制品、更新源主机白名单。
+	ArtifactDownloadHosts []string `mapstructure:"artifact_download_hosts"`
 	// Beacon 与 Beacon 区服配置中心的可选协同。
 	Beacon BeaconConfig `mapstructure:"beacon"`
 	// Binary 通用二进制运行时搭建。
@@ -456,6 +458,27 @@ func decodeBusinessActionConfigRules(raw any) ([]BusinessActionPolicyRule, error
 
 // Load 从文件和环境变量加载配置。
 func Load(path string) (*Config, error) {
+	return loadConfigWith(func(v *viper.Viper) error {
+		// 配置文件：.yml 优先、找不到回退 .yaml。viper 默认搜索按 SupportedExts 顺序
+		// （yaml 先于 yml），无法据此让 .yml 优先；故显式按 [.yml, .yaml] 在搜索目录探测，命中即 SetConfigFile。
+		// 两者同为 YAML 格式，SetConfigType 固定 yaml 保证解析正确。
+		if path != "" {
+			v.SetConfigFile(path)
+		} else {
+			v.SetConfigName("control-plane")
+			v.SetConfigType("yaml")
+			v.AddConfigPath(".")
+			v.AddConfigPath("configs")
+			if found := findConfigFile("control-plane", ".", "configs"); found != "" {
+				v.SetConfigFile(found)
+			}
+		}
+		return v.ReadInConfig()
+	})
+}
+
+// 文件解析与内存解析共用默认值、环境变量优先级和策略解码器。
+func loadConfigWith(readConfig func(*viper.Viper) error) (*Config, error) {
 	policyConfig := &businessActionConfigRegistry{DecoderRegistry: viper.NewCodecRegistry()}
 	v := viper.NewWithOptions(viper.WithDecoderRegistry(policyConfig))
 
@@ -504,6 +527,7 @@ func Load(path string) (*Config, error) {
 	// 出站代理：默认空（直连/沿用环境变量代理），不破坏现状。
 	v.SetDefault("proxy.url", "")
 	v.SetDefault("proxy.no_proxy", "")
+	v.SetDefault("artifact_download_hosts", []string{})
 	// Beacon 可选协同：默认全关——未配置 endpoint 即整体跳过，
 	// 未部署 Beacon 时本平台全部功能正常、无任何报错。
 	v.SetDefault("beacon.endpoint", "")
@@ -544,27 +568,12 @@ func Load(path string) (*Config, error) {
 		v.Set("grpc.trusted_cidrs", strings.Split(raw, ","))
 	}
 
-	// 配置文件：.yml 优先、找不到回退 .yaml。viper 默认搜索按 SupportedExts 顺序
-	// （yaml 先于 yml），无法据此让 .yml 优先；故显式按 [.yml, .yaml] 在搜索目录探测，命中即 SetConfigFile。
-	// 两者同为 YAML 格式，SetConfigType 固定 yaml 保证解析正确。
-	if path != "" {
-		v.SetConfigFile(path)
-	} else {
-		v.SetConfigName("control-plane")
-		v.SetConfigType("yaml")
-		v.AddConfigPath(".")
-		v.AddConfigPath("configs")
-		if found := findConfigFile("control-plane", ".", "configs"); found != "" {
-			v.SetConfigFile(found)
-		}
-	}
-
 	// 环境变量
 	v.SetEnvPrefix("JIANMANAGER")
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	v.AutomaticEnv()
 
-	if err := v.ReadInConfig(); err != nil {
+	if err := readConfig(v); err != nil {
 		var notFound viper.ConfigFileNotFoundError
 		if !errors.As(err, &notFound) {
 			return nil, fmt.Errorf("读取配置文件失败: %w", err)

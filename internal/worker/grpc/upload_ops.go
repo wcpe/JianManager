@@ -27,7 +27,7 @@ func (s *Server) UploadFile(stream workerpb.WorkerService_UploadFileServer) erro
 
 	inst, exists := s.manager.GetInstance(first.InstanceUuid)
 	if !exists {
-		return fmt.Errorf("实例 %s 不存在", first.InstanceUuid)
+		return instanceNotFound(first.InstanceUuid)
 	}
 
 	written, err := receiveFileUpload(inst.WorkDir, first, stream.Recv)

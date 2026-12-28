@@ -1,7 +1,7 @@
 // Package httpclient 的受保护出站子模块。
 //
-// 为什么需要单独一套而不复用 New/NewProvider：那些工厂解决的是「代理怎么配」，
-// 默认信任目标地址（下载 JDK、拉 GitHub Releases 都是可信来源）。而模型供应商与
+// New/NewProvider 只负责出站代理。高权限制品下载另由 ArtifactPolicy 约束，
+// 本模块处理需按供应商独立配置访问规则的模型供应商与 MCP 连接。模型供应商与
 // 外部 MCP 连接的地址是**管理员填写的任意 URL**，若直接把 `base_url` 交给普通
 // http.Client，就等于给了一个可访问 127.0.0.1、云元数据 169.254.169.254 与其他内网
 // 服务的 SSRF 原语。

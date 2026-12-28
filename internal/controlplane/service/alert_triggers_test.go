@@ -94,9 +94,11 @@ func TestTriggers_HandleLogLine_KeywordMatch(t *testing.T) {
 	require.Equal(t, int64(1), count)
 
 	var e model.AlertEvent
-	db.First(&e)
+	require.NoError(t, db.First(&e).Error)
 	assert.True(t, e.Resolved, "日志关键字为瞬时事件，直接已解决")
-	assert.Contains(t, e.Message, "OutOfMemoryError")
+	assert.Equal(t, model.AlertTriggerLogKeyword, e.TriggerType)
+	assert.Equal(t, inst.ID, e.TargetID)
+	assert.Equal(t, `实例 smp 日志命中关键字 "OutOfMemoryError"：java.lang.OutOfMemoryError: Java heap space`, e.Message)
 }
 
 func TestTriggers_OnBackupFailed(t *testing.T) {
@@ -132,7 +134,8 @@ func TestTriggers_PlayerEventMatchFiltering(t *testing.T) {
 	var event model.AlertEvent
 	require.NoError(t, db.First(&event).Error)
 	assert.Equal(t, model.AlertTriggerPlayerEvent, event.TriggerType)
-	assert.Contains(t, event.Message, "hello")
+	assert.Equal(t, uint(9), event.TargetID)
+	assert.Equal(t, "玩家 Steve 在 smp 发言：hello", event.Message)
 }
 
 func TestPlayerEventSubtype(t *testing.T) {

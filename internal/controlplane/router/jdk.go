@@ -3,7 +3,6 @@ package router
 import (
 	"errors"
 	"net/http"
-	"strconv"
 
 	"github.com/gin-gonic/gin"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
@@ -243,7 +242,7 @@ func (h *JDKHandler) RegisterRoutes(rg *gin.RouterGroup) {
 }
 
 func parseUintParam(c *gin.Context, name string) (uint, error) {
-	v, err := strconv.ParseUint(c.Param(name), 10, 64)
+	v, err := parseResourceID(c.Param(name))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_ID", "message": "ID 格式错误"})
 		return 0, err

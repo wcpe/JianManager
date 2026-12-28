@@ -1,7 +1,6 @@
 package service
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -13,17 +12,9 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/testutil/logcapture"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
-
-// captureLifecycleSlog 把默认 slog 重定向到内存缓冲，返回缓冲与恢复函数。
-// 为什么要重定向：本用例要断言的可观测量正是「回写被跳过时有告警」，而 slog 无按消息计数的钩子。
-func captureLifecycleSlog() (*bytes.Buffer, func()) {
-	buf := &bytes.Buffer{}
-	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	return buf, func() { slog.SetDefault(prev) }
-}
 
 // newLifecycleObservationInstance 建一条实例并返回「派发前快照」（与 delegateToWorker 同型的回读基准）。
 func newLifecycleObservationInstance(t *testing.T, status model.InstanceStatus, reason string) (*gorm.DB, *model.Instance, *model.Instance) {
@@ -54,8 +45,8 @@ func TestWriteLifecycleObservation_SurvivesHeartbeat(t *testing.T) {
 	db, inst, observed := newLifecycleObservationInstance(t, model.InstanceStatusStarting, "")
 
 	// 心跳介入：写入与库中**完全相同**的 status 值（handler.go ① 的同型写法）。
-	time.Sleep(5 * time.Millisecond) // 保证 updated_at 可分辨（前提校验见下）
-	require.NoError(t, db.Model(&model.Instance{}).Where("uuid = ?", inst.UUID).
+	beat := db.Session(&gorm.Session{NowFunc: func() time.Time { return observed.UpdatedAt.Add(time.Second) }})
+	require.NoError(t, beat.Model(&model.Instance{}).Where("uuid = ?", inst.UUID).
 		Update("status", model.InstanceStatusStarting).Error)
 
 	var afterBeat model.Instance
@@ -75,8 +66,7 @@ func TestWriteLifecycleObservation_SurvivesHeartbeat(t *testing.T) {
 // 派发前事实已变（此处状态被心跳推进为 RUNNING）时回写应放弃，但必须留下告警，
 // 否则运维看不到「为什么这次回写没生效」。旧实现只查 Error，本用例在旧实现下必红（无告警）。
 func TestWriteLifecycleObservation_WarnsWhenFactsChanged(t *testing.T) {
-	buf, restore := captureLifecycleSlog()
-	defer restore()
+	capture := logcapture.New(slog.LevelWarn)
 
 	db, inst, observed := newLifecycleObservationInstance(t, model.InstanceStatusStopping, "")
 
@@ -84,13 +74,20 @@ func TestWriteLifecycleObservation_WarnsWhenFactsChanged(t *testing.T) {
 	require.NoError(t, db.Model(&model.Instance{}).Where("uuid = ?", inst.UUID).
 		Update("status", model.InstanceStatusRunning).Error)
 
-	writeLifecycleObservation(db, observed, model.InstanceStatusStopped, "")
+	latest, err := saveLifecycleWithLogger(db, observed, lifecycleChanges(model.InstanceStatusStopped, ""), slog.New(capture))
+	require.NoError(t, err)
+	require.Nil(t, latest)
 
 	var got model.Instance
 	require.NoError(t, db.First(&got, inst.ID).Error)
 	require.Equal(t, model.InstanceStatusRunning, got.Status, "事实已变时不得覆盖新状态")
-	require.Contains(t, buf.String(), "生命周期结果条件回写被跳过",
-		"回写被跳过必须落告警，不得静默")
+	records := capture.Records()
+	require.Len(t, records, 1)
+	require.Equal(t, slog.LevelWarn, records[0].Level)
+	attrs := logcapture.Attrs(records[0])
+	require.Equal(t, inst.UUID, attrs["instanceId"])
+	require.EqualValues(t, observed.Status, attrs["observedStatus"])
+	require.EqualValues(t, got.Status, attrs["currentStatus"])
 }
 
 // TestReconcileLifecycleObservation_QueryFailureKeepsStatus 守护 CP-4：

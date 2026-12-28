@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"strconv"
 	"testing"
-	"time"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -127,7 +126,6 @@ func TestVerifyTargetDrift_UpdatedAfterApprovalFails(t *testing.T) {
 	snap := CaptureTargetSnapshot(svc, nil, "instance", "7")
 
 	// 模拟「批准后有人改了实例」
-	time.Sleep(2 * time.Millisecond)
 	if err := db.Model(&model.Instance{}).Where("id = ?", 7).
 		Update("name", "renamed-after-approval").Error; err != nil {
 		t.Fatalf("改实例失败: %v", err)
@@ -240,7 +238,6 @@ func TestVerifyTargetDrift_JSONRoundTrip(t *testing.T) {
 	}
 
 	// 变了 → 必须也能判出漂移
-	time.Sleep(2 * time.Millisecond)
 	if err := db.Model(&model.Instance{}).Where("id = ?", 7).Update("name", "x").Error; err != nil {
 		t.Fatalf("改实例失败: %v", err)
 	}

@@ -82,30 +82,51 @@ describe('runLimited 有限并发任务池', () => {
   it('并发峰值不超过 limit 且结果保序', async () => {
     let active = 0
     let peak = 0
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
     const tasks = Array.from({ length: 10 }, (_, i) => async () => {
       active += 1
       peak = Math.max(peak, active)
-      await new Promise((r) => setTimeout(r, 5))
+      await gate
       active -= 1
       return i * 2
     })
-    const out = await runLimited(tasks, 4)
-    expect(peak).toBeLessThanOrEqual(4)
+    const result = runLimited(tasks, 4)
+    const firstWave = active
+    release()
+    const out = await result
+    expect(firstWave).toBe(4)
+    expect(peak).toBe(4)
     expect(out).toEqual(tasks.map((_, i) => i * 2))
   })
 
   it('fail-fast：首错后不再启动新任务，以首错拒绝', async () => {
     const started: number[] = []
     const boom = new Error('boom')
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
     const tasks = Array.from({ length: 8 }, (_, i) => async () => {
       started.push(i)
-      await new Promise((r) => setTimeout(r, 2))
       if (i === 1) throw boom
+      await gate
       return i
     })
-    await expect(runLimited(tasks, 2)).rejects.toBe(boom)
-    // 失败落定后不再派发剩余任务（最多再多启动在途 worker 拉起的下一个）。
-    expect(started.length).toBeLessThan(8)
+    const result = runLimited(tasks, 2)
+    release()
+    await expect(result).rejects.toBe(boom)
+    expect(started).toEqual([0, 1])
+  })
+
+  it('拒绝原因为 null 时仍应停止分派，不能返回带空位的成功结果', async () => {
+    const skipped = vi.fn(async () => 3)
+    await expect(runLimited([async () => Promise.reject(null), skipped], 1)).rejects.toBeNull()
+    expect(skipped).not.toHaveBeenCalled()
+  })
+
+  it.each([0, -1, 0.5, NaN, Infinity])('拒绝非法并发上限 %s', async (limit) => {
+    const task = vi.fn(async () => 1)
+    await expect(runLimited([task], limit)).rejects.toThrow()
+    expect(task).not.toHaveBeenCalled()
   })
 
   it('signal 已中止时不再派发并抛 AbortError', async () => {
@@ -167,7 +188,6 @@ describe('sha256HexOfBlob', () => {
   })
 
   it('HTTP 非安全上下文无 WebCrypto 时，JS 兜底仍符合已知向量', async () => {
-    const originalCrypto = globalThis.crypto
     vi.stubGlobal('crypto', {})
     try {
       expect(await sha256HexOfBlob(new Blob(['abc']))).toBe(
@@ -177,12 +197,11 @@ describe('sha256HexOfBlob', () => {
         'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
       )
     } finally {
-      vi.stubGlobal('crypto', originalCrypto)
+      vi.unstubAllGlobals()
     }
   })
 
   it('JS 兜底跨多个 64 字节块时与 node:crypto 逐字节一致（覆盖消息调度/压缩块边界）', async () => {
-    const originalCrypto = globalThis.crypto
     vi.stubGlobal('crypto', {})
     try {
       // 55/56/63/64/65 覆盖补位与块边界，其余覆盖多块与大于一页的输入。
@@ -194,7 +213,7 @@ describe('sha256HexOfBlob', () => {
         await expect(sha256HexOfBlob(new Blob([bytes])), `size=${size}`).resolves.toBe(expected)
       }
     } finally {
-      vi.stubGlobal('crypto', originalCrypto)
+      vi.unstubAllGlobals()
     }
   })
 })

@@ -1,55 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { applyStreamFrame, createSessionLiveState, sumCommandCounts } from '@/lib/bot-load/bot-load-session-store'
-import type { BotLoadRunV2 } from '@/lib/bot-load/bot-load-types'
-
-function sampleRun(partial?: Partial<BotLoadRunV2>): BotLoadRunV2 {
-  return {
-    schemaVersion: 2,
-    id: 100,
-    uuid: 'u',
-    instanceId: 1,
-    name: 'demo',
-    namePrefix: 'load',
-    count: 100,
-    behavior: 'command',
-    config: {},
-    status: 'running',
-    counts: { total: 100, byStatus: { connected: 90 } },
-    allocations: [],
-    batches: [],
-    createdAt: '2026-06-28T00:00:00Z',
-    updatedAt: '2026-06-28T00:00:00Z',
-    targetBots: 100,
-    runState: 'running',
-    verdict: 'pending',
-    verdictReasons: [],
-    currentStage: 0,
-    loadProfile: { type: 'stable', targetBots: 100, rampUpSeconds: 30, durationSeconds: 300 },
-    thresholds: {
-      minOnlineRate: 0.99,
-      minCommandSentRate: 0.99,
-      minScheduleCompletionRate: 0.99,
-      minWorkerHealthRate: 0.99,
-      minBarrierArrivalRate: 0.99,
-      maxScheduleLagP95Ms: 1000,
-      maxProcessCrashes: 0,
-    },
-    loadCounts: {
-      planned: 100,
-      accepted: 98,
-      connecting: 5,
-      connected: 90,
-      disconnected: 0,
-      failed: 3,
-      stopped: 0,
-    },
-    commandCounts: { cmd_a: { planned: 10, sent: 5, failed: 1, timedOut: 0, cancelled: 0 } },
-    barrier: { waiting: 0, arrived: 0, released: 0, timedOut: 0 },
-    maxStableBots: 0,
-    failureSummary: {},
-    ...partial,
-  }
-}
+import { sampleRun } from '@/test/bot-load-fixture'
 
 describe('applyStreamFrame', () => {
   it('counts 更新 loadCounts 与 commandCounts', () => {

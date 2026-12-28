@@ -107,7 +107,7 @@ final class CoreLoader {
                 return RESULT_TIMEOUT;
             } catch (ExecutionException e) {
                 if (log != null) {
-                    log.error("updater-core 加载或执行异常: " + e.getCause());
+                    log.error("updater-core 加载或执行异常: " + e.getCause(), e.getCause());
                 }
                 // core 内部本应自兜底；若仍逃逸异常，按加载/执行错误 fail-static。
                 return RESULT_LOAD_ERROR;

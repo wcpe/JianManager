@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -17,6 +18,7 @@ import (
 	cpembed "github.com/wcpe/JianManager/internal/controlplane/embed"
 	cpgrpc "github.com/wcpe/JianManager/internal/controlplane/grpc"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/platform/httpclient"
 	"github.com/wcpe/JianManager/internal/version"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
@@ -35,7 +37,7 @@ func TestSelfUpdateWorkerAsset_EnsureCachesAndHits(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	svc := NewSelfUpdateService(newSelfUpdateTestDB(t), cpgrpc.NewClientPool(), SelfUpdateConfig{FeedURL: "https://x", AllowInsecure: true}, newTestRoot(t))
+	svc := NewSelfUpdateService(newSelfUpdateTestDB(t), cpgrpc.NewClientPool(), SelfUpdateConfig{FeedURL: ts.URL + "/feed", AllowInsecure: true}, newTestRoot(t))
 	svc.feedFetcher = func(_ context.Context) (*Feed, error) {
 		return &Feed{Version: version.Version, Artifacts: []FeedArtifact{{
 			Component: ComponentWorker,
@@ -66,7 +68,7 @@ func TestSelfUpdateWorkerAsset_EnsureRedownloadsCorruptCache(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	svc := NewSelfUpdateService(newSelfUpdateTestDB(t), cpgrpc.NewClientPool(), SelfUpdateConfig{FeedURL: "https://x", AllowInsecure: true}, newTestRoot(t))
+	svc := NewSelfUpdateService(newSelfUpdateTestDB(t), cpgrpc.NewClientPool(), SelfUpdateConfig{FeedURL: ts.URL + "/feed", AllowInsecure: true}, newTestRoot(t))
 	svc.feedFetcher = func(_ context.Context) (*Feed, error) {
 		return &Feed{Version: version.Version, Artifacts: []FeedArtifact{{
 			Component: ComponentWorker,
@@ -165,7 +167,7 @@ func TestSelfUpdateUpgradeNode_UsesCachedWorkerAssetURL(t *testing.T) {
 	fake := &fakeUpgradeWorker{}
 	pool.SetWorkerClientForTest(node.UUID, fake)
 
-	svc := NewSelfUpdateService(db, pool, SelfUpdateConfig{FeedURL: "https://x", AllowInsecure: true}, newTestRoot(t))
+	svc := NewSelfUpdateService(db, pool, SelfUpdateConfig{FeedURL: ts.URL + "/feed", AllowInsecure: true}, newTestRoot(t))
 	svc.feedFetcher = func(_ context.Context) (*Feed, error) {
 		return &Feed{Version: version.Version, Artifacts: []FeedArtifact{{
 			Component: ComponentWorker,
@@ -235,7 +237,7 @@ func TestSelfUpdateWorkerAsset_EmbeddedVersionMismatchFallsThrough(t *testing.T)
 	}))
 	defer ts.Close()
 
-	svc := NewSelfUpdateService(newSelfUpdateTestDB(t), cpgrpc.NewClientPool(), SelfUpdateConfig{FeedURL: "https://x", AllowInsecure: true}, newTestRoot(t))
+	svc := NewSelfUpdateService(newSelfUpdateTestDB(t), cpgrpc.NewClientPool(), SelfUpdateConfig{FeedURL: ts.URL + "/feed", AllowInsecure: true}, newTestRoot(t))
 	// 内嵌清单版本与 CP 不一致 → 跳过内嵌、走远程。
 	embedStubFor(svc, "0.0.1-other", "linux", "amd64", "stale-embedded", "")
 	svc.feedFetcher = func(_ context.Context) (*Feed, error) {
@@ -257,7 +259,7 @@ func TestSelfUpdateWorkerAsset_EmbeddedPlatformMissingFallsThrough(t *testing.T)
 	}))
 	defer ts.Close()
 
-	svc := NewSelfUpdateService(newSelfUpdateTestDB(t), cpgrpc.NewClientPool(), SelfUpdateConfig{FeedURL: "https://x", AllowInsecure: true}, newTestRoot(t))
+	svc := NewSelfUpdateService(newSelfUpdateTestDB(t), cpgrpc.NewClientPool(), SelfUpdateConfig{FeedURL: ts.URL + "/feed", AllowInsecure: true}, newTestRoot(t))
 	// 只嵌了 linux/amd64；请求 windows/amd64 → 降级远程。
 	embedStubFor(svc, version.Version, "linux", "amd64", "embedded-linux", "")
 	svc.feedFetcher = func(_ context.Context) (*Feed, error) {
@@ -279,7 +281,7 @@ func TestSelfUpdateWorkerAsset_EmbeddedAbsentGracefulFallback(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	svc := NewSelfUpdateService(newSelfUpdateTestDB(t), cpgrpc.NewClientPool(), SelfUpdateConfig{FeedURL: "https://x", AllowInsecure: true}, newTestRoot(t))
+	svc := NewSelfUpdateService(newSelfUpdateTestDB(t), cpgrpc.NewClientPool(), SelfUpdateConfig{FeedURL: ts.URL + "/feed", AllowInsecure: true}, newTestRoot(t))
 	// 不装配内嵌源：embeddedWorkerManifest() 返回 nil。
 	svc.feedFetcher = func(_ context.Context) (*Feed, error) {
 		return &Feed{Version: version.Version, Artifacts: []FeedArtifact{{
@@ -300,4 +302,44 @@ func TestSelfUpdateWorkerAsset_EmbeddedCorruptManifestRejected(t *testing.T) {
 	_, err := svc.EnsureWorkerAsset(context.Background(), "linux", "amd64")
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "内嵌 Worker 资产校验失败")
+}
+
+func TestSelfUpdateWorkerAssetExplicitOrigin(t *testing.T) {
+	var hits atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte("asset"))
+	}))
+	defer target.Close()
+	feed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
+	}))
+	defer feed.Close()
+	for _, tc := range []struct {
+		name    string
+		cfg     SelfUpdateConfig
+		source  string
+		allowed bool
+	}{
+		{"默认不允许内网", SelfUpdateConfig{FeedURL: target.URL}, target.URL, false},
+		{"更新站点不信任外站", SelfUpdateConfig{FeedURL: feed.URL, AllowInsecure: true}, target.URL, false},
+		{"内网站点不得跳转", SelfUpdateConfig{FeedURL: feed.URL, AllowInsecure: true}, feed.URL, false},
+		{"本地配置指定独立制品站点", SelfUpdateConfig{FeedURL: feed.URL, BinaryBaseURL: target.URL, AllowInsecure: true}, target.URL, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hits.Store(0)
+			svc := NewSelfUpdateService(newSelfUpdateTestDB(t), cpgrpc.NewClientPool(), tc.cfg, newTestRoot(t))
+			client, closeClient := svc.updateClient(tc.source)
+			defer closeClient()
+			response, err := client.Get(tc.source)
+			if tc.allowed {
+				require.NoError(t, err)
+				response.Body.Close()
+				require.Equal(t, int32(1), hits.Load())
+				return
+			}
+			require.ErrorIs(t, err, httpclient.ErrBlockedTarget)
+			require.Zero(t, hits.Load())
+		})
+	}
 }

@@ -90,14 +90,8 @@ func TestMultilineTrueAfterIsJavaStacktrace(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("事件数 = %d，期望 2：%#v", len(got), got)
 	}
-	// 第一条事件包含完整堆栈（三行）
-	if !strings.Contains(got[0], "Could not pass event") ||
-		!strings.Contains(got[0], "Book.java:16") ||
-		!strings.Contains(got[0], "Bootstrap.java:14") {
-		t.Errorf("堆栈行未被合并到事件里：%q", got[0])
-	}
-	if strings.Count(got[0], "\n") != 2 {
-		t.Errorf("第一条事件应有 2 个换行（共 3 行），实际 %d：%q", strings.Count(got[0], "\n"), got[0])
+	if got[0] != strings.Join(lines[:3], "\n") {
+		t.Errorf("第一条事件未完整保留堆栈：%q", got[0])
 	}
 	if got[1] != `[18:00:02] [Server thread/INFO]: recovered` {
 		t.Errorf("第二条事件错：%q", got[1])
@@ -151,7 +145,7 @@ func TestMultilineFlushPattern(t *testing.T) {
 	if len(out) != 1 {
 		t.Fatalf("flush_pattern 未立即冲刷，得 %#v", out)
 	}
-	if !strings.Contains(out[0], "body") || !strings.HasSuffix(out[0], "END") {
+	if out[0] != "[t] start\n body\nEND" {
 		t.Errorf("事件内容不对：%q", out[0])
 	}
 }
@@ -173,22 +167,22 @@ func TestMultilineTimeoutFlush(t *testing.T) {
 		t.Fatalf("接续行不应立刻完结：%#v", out)
 	}
 	// 未超时前 Due 必须为 false（否则正常的多行事件会被切成碎片）。
-	if agg.Due(time.Now()) {
+	if agg.Due(agg.lastAt) {
 		t.Fatal("刚收到行就判定超时了")
 	}
 	// 超时后 Due 为 true，调用方据此冲刷。
-	if !agg.Due(time.Now().Add(100 * time.Millisecond)) {
+	if !agg.Due(agg.lastAt.Add(agg.timeout)) {
 		t.Fatal("超时后 Due 应为 true（否则悬挂事件永不发出）")
 	}
 	out := agg.Flush()
 	if len(out) != 1 {
 		t.Fatalf("超时冲刷应得 1 条事件，实际 %#v", out)
 	}
-	if !strings.Contains(out[0], "stack frame") {
+	if out[0] != "[t] head\n stack frame" {
 		t.Errorf("冲刷出的事件丢了接续行：%q", out[0])
 	}
 	// 冲刷后缓冲清空：再次 Due 必须为 false，否则会变成空转。
-	if agg.Due(time.Now().Add(time.Hour)) {
+	if agg.Due(agg.lastAt.Add(time.Hour)) {
 		t.Error("冲刷后缓冲为空，Due 应为 false")
 	}
 }

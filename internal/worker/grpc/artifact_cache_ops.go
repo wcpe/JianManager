@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"sort"
 
+	"google.golang.org/grpc/status"
+
 	"github.com/wcpe/JianManager/internal/worker/jdk"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
@@ -83,9 +85,14 @@ func (s *Server) SetArtifactCacheCap(_ context.Context, req *workerpb.SetArtifac
 
 // JDKCatalog 经 foojay disco 查询某发行版可选的具体 JDK 版本，喂前端版本选择器。
 // 经进程级出站 client。失败时返回 error 字段、packages 为空（CP 透传给前端提示）。
-func (s *Server) JDKCatalog(_ context.Context, req *workerpb.JDKCatalogRequest) (*workerpb.JDKCatalogResponse, error) {
-	pkgs, err := jdk.FoojayCatalog(s.outboundClient(), "", req.Vendor, int(req.MajorVersion), req.Arch)
+func (s *Server) JDKCatalog(ctx context.Context, req *workerpb.JDKCatalogRequest) (*workerpb.JDKCatalogResponse, error) {
+	client := s.artifactClient("jdk_catalog")
+	defer client.CloseIdleConnections()
+	pkgs, err := jdk.FoojayCatalog(ctx, client, "", req.Vendor, int(req.MajorVersion), req.Arch)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, status.FromContextError(ctxErr).Err()
+		}
 		return &workerpb.JDKCatalogResponse{Error: err.Error()}, nil
 	}
 	out := make([]*workerpb.JDKCatalogPackage, 0, len(pkgs))

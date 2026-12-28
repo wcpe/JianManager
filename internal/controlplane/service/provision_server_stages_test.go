@@ -2,11 +2,13 @@ package service
 
 import (
 	"context"
-	"strings"
+	"maps"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"gorm.io/gorm"
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/proto/workerpb"
@@ -30,6 +32,7 @@ func TestProvisionServerAsync_CacheHitStage(t *testing.T) {
 	worker := &cacheHitProvisionWorker{}
 	svc, taskSvc, node, done := newProvisionServerHarness(t, worker)
 	defer done()
+	stages := observeTaskStages(t, taskSvc)
 
 	_, taskID, err := svc.ProvisionServerAsync(context.Background(), ProvisionServerRequest{
 		NodeID: node.ID, Name: "cache-hit", CoreType: "spongevanilla", MCVersion: "1.21.1", MemoryMb: 1024,
@@ -45,9 +48,8 @@ func TestProvisionServerAsync_CacheHitStage(t *testing.T) {
 	require.Equal(t, "1.21.1", worker.download.McVersion)
 	require.Equal(t, int32(2665), worker.download.Build)
 
-	// ② stage 轨迹含「缓存命中」。
-	require.True(t, stageLogContains(t, taskSvc, taskID, "缓存命中"),
-		"cache_hit 时任务 stage 轨迹应出现「缓存命中」文案")
+	require.Equal(t, stageCoreCached, stages()[60])
+
 }
 
 // TestProvisionServerAsync_DownloadStage 未命中链路（对照）：worker 未回 cache_hit 时
@@ -55,6 +57,7 @@ func TestProvisionServerAsync_CacheHitStage(t *testing.T) {
 func TestProvisionServerAsync_DownloadStage(t *testing.T) {
 	svc, taskSvc, node, done := newProvisionServerHarness(t, &fakeProvisionWorker{})
 	defer done()
+	stages := observeTaskStages(t, taskSvc)
 
 	_, taskID, err := svc.ProvisionServerAsync(context.Background(), ProvisionServerRequest{
 		NodeID: node.ID, Name: "cache-miss", CoreType: "spongevanilla", MCVersion: "1.21.1", MemoryMb: 1024,
@@ -64,20 +67,39 @@ func TestProvisionServerAsync_DownloadStage(t *testing.T) {
 	task := waitTaskTerminal(t, taskSvc, taskID)
 	require.Equal(t, model.TaskStateSucceeded, task.State)
 
-	require.True(t, stageLogContains(t, taskSvc, taskID, "下载核心"), "未命中应有下载中 stage")
-	require.True(t, stageLogContains(t, taskSvc, taskID, "核心下载完成"), "未命中应有下载完成 stage")
-	require.False(t, stageLogContains(t, taskSvc, taskID, "缓存命中"), "未命中不得谎报缓存命中")
+	progress := stages()
+	require.NotEmpty(t, progress[10])
+	require.Equal(t, stageCoreDownloaded, progress[60])
 }
 
-// stageLogContains 查任务 TaskLog 轨迹中是否有包含 substr 的阶段行。
-func stageLogContains(t *testing.T, taskSvc *TaskService, taskID, substr string) bool {
+// 只观察当前用例独享的 GORM 实例。捕获发送给任务中心的进度和状态值，
+// 不读取 TaskLog、不匹配日志文本，也不触碰全局回调。
+func observeTaskStages(t *testing.T, tasks *TaskService) func() map[int]string {
 	t.Helper()
-	var lines []model.TaskLog
-	require.NoError(t, taskSvc.db.Where("task_id = ?", taskID).Find(&lines).Error)
-	for _, l := range lines {
-		if strings.Contains(l.Line, substr) {
-			return true
+	var mu sync.Mutex
+	stages := make(map[int]string)
+	require.NoError(t, tasks.db.Callback().Update().After("gorm:update").Register("test:task_progress", func(tx *gorm.DB) {
+		if tx.Error != nil || tx.RowsAffected == 0 {
+			return
 		}
+		if _, ok := tx.Statement.Model.(*model.Task); !ok {
+			return
+		}
+		values, ok := tx.Statement.Dest.(map[string]any)
+		if !ok {
+			return
+		}
+		progress, ok := values["progress"].(int)
+		detail, isStage := values["detail"].(string)
+		if ok && isStage {
+			mu.Lock()
+			stages[progress] = detail
+			mu.Unlock()
+		}
+	}))
+	return func() map[int]string {
+		mu.Lock()
+		defer mu.Unlock()
+		return maps.Clone(stages)
 	}
-	return false
 }

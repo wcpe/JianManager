@@ -170,6 +170,27 @@ const SEED_SETTINGS = {
 }
 
 describe('SettingsPage 保存后清草稿', () => {
+  it('新配置按后端能力分组，未知可写键可修改，已知前缀的只读键仍受保护', async () => {
+    loginAsPlatformAdmin()
+    const item = SEED_SETTINGS.editable[0]!
+    server.use(
+      http.get(API('/settings'), () => HttpResponse.json({
+        editable: [{ ...item, key: 'future.option', value: 'alpha' }],
+        readOnly: [{ ...item, key: 'log.locked', value: 'fixed', editable: false }],
+      })),
+    )
+    const user = userEvent.setup()
+    renderWithProviders(<SettingsPage />)
+    await user.click(await screen.findByRole('button', { name: /安全 \/ 系统/ }))
+    expect(await screen.findByText('fixed', { selector: 'code' })).toHaveAccessibleName('log.locked')
+    expect(screen.queryByDisplayValue('fixed')).not.toBeInTheDocument()
+    await user.click(await screen.findByRole('button', { name: /运行策略/ }))
+    const field = await screen.findByDisplayValue('alpha')
+    await user.type(field, 'beta')
+    expect(field).toHaveValue('alphabeta')
+    expect(screen.getByRole('button', { name: '保存' })).toBeEnabled()
+  })
+
   it('保存成功后保存按钮回到禁用、脏提示消失', async () => {
     loginAsPlatformAdmin()
     /*

@@ -29,13 +29,23 @@ tasks.jar {
 }
 
 // CoreLoader 测试需要 updater-core 的 jar 制品就绪。
+// 单独编译测试 core，避免测试时反复启动 javac，也避免假 Core 混入楔子或父类加载器。
+val fixtureCore by sourceSets.creating
+val fixtureCoreJar by tasks.registering(Jar::class) {
+    from(fixtureCore.output)
+    archiveClassifier.set("fixture-core")
+    destinationDirectory.set(layout.buildDirectory.dir("test-fixtures"))
+}
+
 tasks.test {
+    inputs.files(fixtureCoreJar)
     useJUnitPlatform()
     dependsOn(":updater-core:jar")
     // 把 updater-core jar 路径作为系统属性传入测试，供 CoreLoaderTest 加载真实 jar。
     val coreJar = project(":updater-core").tasks.named("jar")
     inputs.files(coreJar)
     doFirst {
+        systemProperty("jm.updater.fixture.jar", fixtureCoreJar.get().archiveFile.get().asFile.absolutePath)
         systemProperty("jm.updater.core.jar",
             coreJar.get().outputs.files.singleFile.absolutePath)
     }

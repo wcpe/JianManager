@@ -46,10 +46,8 @@ func TestRuntimeRegressionDiagnosticRedactionShortOverlapUTF8AndEncoding(t *test
 	secrets := credentialSecrets("jm", "E/你+")
 	text := strings.Join(secrets, " ")
 	got := redact(text, secrets)
-	for _, secret := range secrets {
-		if strings.Contains(got, secret) {
-			t.Errorf("特殊编码凭据未去除: length=%d", len(secret))
-		}
+	if got != strings.TrimSpace(strings.Repeat("[REDACTED] ", len(secrets))) {
+		t.Errorf("编码变体必须各自替换为一个掩码，共 %d 项", len(secrets))
 	}
 	for _, input := range []string{strings.Repeat("你", DiagnosticMaxLineBytes), string([]byte{0xff, 0xfe}) + "secret", strings.Repeat("x", DiagnosticMaxLineBytes)} {
 		got := redact(input, []string{"secret"})

@@ -1,3 +1,4 @@
+import { preferenceStorage } from './preference-storage'
 import type { TabKey } from './instance-console-tabs'
 import { TAB_KEYS, normalizeTabKey } from './instance-console-tabs'
 
@@ -63,37 +64,19 @@ function storageKey(userId: number | null | undefined): string {
   return `${STORAGE_PREFIX}${userId && userId > 0 ? userId : 'anonymous'}`
 }
 
-const memoryPreferences = new Map<string, InstanceTabPreferences>()
+const preferenceStore = preferenceStorage(DEFAULT_INSTANCE_TAB_PREFERENCES, normalizePreferences)
 
 /** 安全读取用户页签偏好，存储损坏或不可用时回退默认值。 */
 export function readInstanceTabPreferences(userId: number | null | undefined): InstanceTabPreferences {
-  const key = storageKey(userId)
-  try {
-    const stored = typeof localStorage === 'undefined' ? null : localStorage.getItem(key)
-    if (stored != null) {
-      const parsed = normalizePreferences(JSON.parse(stored))
-      memoryPreferences.set(key, parsed)
-      return parsed
-    }
-  } catch {
-    // 隐私模式、存储损坏或配额异常时退化为内存默认值，不阻断实例页。
-  }
-  return memoryPreferences.get(key) ?? DEFAULT_INSTANCE_TAB_PREFERENCES
+  return preferenceStore.read(storageKey(userId))
 }
 
 /** 写入用户页签偏好；本地存储不可写时仍保留当前页面生命周期内的值。 */
 export function writeInstanceTabPreferences(
   userId: number | null | undefined,
-  preferences: InstanceTabPreferences,
+  next: InstanceTabPreferences,
 ): void {
-  const key = storageKey(userId)
-  const normalized = normalizePreferences(preferences)
-  memoryPreferences.set(key, normalized)
-  try {
-    if (typeof localStorage !== 'undefined') localStorage.setItem(key, JSON.stringify(normalized))
-  } catch {
-    // 内存值已保存，刷新页面时回到安全默认值。
-  }
+  preferenceStore.write(storageKey(userId), normalizePreferences(next))
 }
 
 /** 资源页的旧分段指向设置表单。独立的 config 页签仍是结构化配置编辑器。 */

@@ -97,6 +97,19 @@ func runServer(args []string) error {
 
 // runServerStatus 采集并打印部署概况。
 func runServerStatus(args []string) error {
+	st, asJSON, err := serverStatusFromArgs(args, detectServices)
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		return printJSONValue(st)
+	}
+	printServerStatus(st)
+	return nil
+}
+
+// 采集结果先保留为结构化数据，输出格式由调用方选择。
+func serverStatusFromArgs(args []string, services func() []serviceStatus) (serverStatus, bool, error) {
 	dataDir := ""
 	asJSON := false
 	withDisk := false
@@ -104,7 +117,7 @@ func runServerStatus(args []string) error {
 		switch {
 		case args[i] == "--data-dir":
 			if i+1 >= len(args) {
-				return fmt.Errorf("--data-dir 需要参数")
+				return serverStatus{}, false, fmt.Errorf("--data-dir 需要参数")
 			}
 			i++
 			dataDir = args[i]
@@ -115,17 +128,10 @@ func runServerStatus(args []string) error {
 		case args[i] == "--disk":
 			withDisk = true
 		default:
-			return fmt.Errorf("未知参数 %q；用法: jmctl server status [--data-dir DIR] [--disk] [--json]", args[i])
+			return serverStatus{}, false, fmt.Errorf("未知参数 %q；用法: jmctl server status [--data-dir DIR] [--disk] [--json]", args[i])
 		}
 	}
-
-	st := collectServerStatus(dataDir, withDisk)
-
-	if asJSON {
-		return printJSONValue(st)
-	}
-	printServerStatus(st)
-	return nil
+	return collectServerStatus(dataDir, withDisk, services), asJSON, nil
 }
 
 // collectServerStatus 采集全部信息。
@@ -133,7 +139,7 @@ func runServerStatus(args []string) error {
 // withDisk 控制是否统计磁盘占用：那一步要递归整个数据根，而数据根里可能躺着
 // 上万个小文件（世界存档、jar、备份）。应急场景下命令卡住比少一个数字更糟，
 // 因此默认关闭，由 --disk 显式开启。
-func collectServerStatus(dataDir string, withDisk bool) serverStatus {
+func collectServerStatus(dataDir string, withDisk bool, services func() []serviceStatus) serverStatus {
 	st := serverStatus{
 		Version: version.Version,
 		OS:      runtime.GOOS,
@@ -183,7 +189,7 @@ func collectServerStatus(dataDir string, withDisk bool) serverStatus {
 	}
 
 	// 组件运行状态：优先问 systemd，退回扫进程。
-	st.Services = detectServices()
+	st.Services = services()
 
 	if !st.DataRootOK {
 		st.Warnings = append(st.Warnings, "数据根不存在："+st.DataRoot+"（尚未初始化，或 --data-dir 指错了）")

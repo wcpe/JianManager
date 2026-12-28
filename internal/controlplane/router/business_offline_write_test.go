@@ -13,6 +13,7 @@ import (
 	"github.com/wcpe/JianManager/internal/controlplane/middleware"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
+	"github.com/wcpe/JianManager/internal/testutil/auditcheck"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
 
@@ -178,8 +179,11 @@ func TestHumanBusinessDispatch_PermissionMatrixAndAudit(t *testing.T) {
 	require.NoError(t, db.Where("action = ?", "business.write").Last(&last).Error)
 	require.True(t, last.Failed)
 	require.Equal(t, service.BusinessOutcomeUnknown, last.Error)
-	require.NotContains(t, last.Detail, "fixture-private-error")
-	require.NotContains(t, last.Detail, "fixture-context")
+	detail := auditcheck.Detail(t, last.Detail, "action", "available", "domain", "operationId")
+	require.Equal(t, "config.set", detail["action"])
+	require.Equal(t, "serverops", detail["domain"])
+	require.Equal(t, false, detail["available"])
+	require.Len(t, detail["operationId"], 36)
 
 	access.AccessibleGroups = nil
 	w = makeRequest(r, "POST", path, map[string]any{"domain": "serverops", "action": "config.set"}, "")

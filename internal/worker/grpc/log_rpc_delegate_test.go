@@ -2,20 +2,19 @@ package grpc
 
 import (
 	"context"
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"io/fs"
 	"net"
-	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 
+	"github.com/wcpe/JianManager/internal/worker/logs/query"
+	"github.com/wcpe/JianManager/internal/worker/logs/query/grpcsvc"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
 
@@ -55,59 +54,58 @@ var retiredLogRPCs = map[string]string{
 	"LogClearIdentityConflicts": "旧账本的冲突记录，新采集器不产生身份冲突",
 }
 
-func TestLogRPCs_AllHaveExplicitDelegate(t *testing.T) {
-	declared := declaredServerMethods(t)
-	clientIface := reflect.TypeOf((*workerpb.WorkerServiceClient)(nil)).Elem()
-
-	checked := 0
-	for i := 0; i < clientIface.NumMethod(); i++ {
-		name := clientIface.Method(i).Name
-		if !strings.HasPrefix(name, "Log") {
-			continue
-		}
-		if reason, retired := retiredLogRPCs[name]; retired {
-			// 退役的 RPC 不得残留 delegate：留着等于“看起来支持、实际恒失败”。
-			_, stillDeclared := declared[name]
-			require.False(t, stillDeclared,
-				"%s 已退役（%s），不应再用 delegate——proto 保留是为了 wire 兼容，不是为了让实现活过来", name, reason)
-			continue
-		}
-		checked++
-		_, ok := declared[name]
-		require.True(t, ok,
-			"%s 在 Worker Server 上没有显式 delegate（只有嵌入 Unimplemented 的兜底实现），调用会恒返回 Unimplemented", name)
-	}
-	require.Greater(t, checked, 10, "Log* RPC 数量异常，反射检查可能失效")
+// logDelegateStream 提供一个空请求。已装配但关闭查询的日志服务应主动拒绝请求，不能退回未实现。
+type logDelegateStream struct {
+	grpc.ServerStream
+	ctx context.Context
 }
 
-// declaredServerMethods 解析本包生产源码（跳过 _test.go），收集 `func (s *Server) Xxx` 的方法名。
-func declaredServerMethods(t *testing.T) map[string]struct{} {
-	t.Helper()
-	fset := token.NewFileSet()
-	pkgs, err := parser.ParseDir(fset, ".", func(fi fs.FileInfo) bool {
-		return !strings.HasSuffix(fi.Name(), "_test.go")
-	}, parser.SkipObjectResolution)
-	require.NoError(t, err)
+func (s logDelegateStream) Context() context.Context { return s.ctx }
+func (logDelegateStream) RecvMsg(any) error          { return nil }
 
-	out := make(map[string]struct{})
-	for _, pkg := range pkgs {
-		for _, file := range pkg.Files {
-			for _, decl := range file.Decls {
-				fn, ok := decl.(*ast.FuncDecl)
-				if !ok || fn.Recv == nil || len(fn.Recv.List) != 1 {
-					continue
-				}
-				recv := fn.Recv.List[0].Type
-				if star, ok := recv.(*ast.StarExpr); ok {
-					recv = star.X
-				}
-				if ident, ok := recv.(*ast.Ident); !ok || ident.Name != "Server" {
-					continue
-				}
-				out[fn.Name.Name] = struct{}{}
-			}
+// 实时尾随在未启用能力时也合法返回 Unimplemented。为它提供能力，
+// 让空请求到达参数校验，不会启动真实的订阅。
+type liveDelegateQuery struct {
+	grpcsvc.QueryService
+	query.NativeLiveClient
+}
+
+func TestLogRPCs_AllHaveExplicitDelegate(t *testing.T) {
+	srv := &Server{}
+	srv.SetLogQueryService(grpcsvc.NewDisabled())
+	checked, retired := 0, 0
+	// 直接遍历生成的 gRPC 注册表，执行每个方法的真实解码入口和 Server 委托。
+	// 服务关闭时允许业务降级或返回前置条件错误，仅退役方法应为 Unimplemented。
+	check := func(name string, invoke func(*testing.T) error) {
+		if name != "GetLogCapabilities" && !strings.HasPrefix(name, "Log") {
+			return
 		}
+		t.Run(name, func(t *testing.T) {
+			if name == "LogTailLive" {
+				srv.SetLogQueryService(grpcsvc.New(liveDelegateQuery{}, nil))
+				t.Cleanup(func() { srv.SetLogQueryService(grpcsvc.NewDisabled()) })
+			}
+			code := status.Code(invoke(t))
+			if reason, ok := retiredLogRPCs[name]; ok {
+				retired++
+				require.Equal(t, codes.Unimplemented, code, reason)
+				return
+			}
+			checked++
+			require.NotEqual(t, codes.Unimplemented, code)
+		})
 	}
-	require.NotEmpty(t, out, "未解析到任何 Server 方法，源码解析可能失效")
-	return out
+	for _, method := range workerpb.WorkerService_ServiceDesc.Methods {
+		check(method.MethodName, func(t *testing.T) error {
+			_, err := method.Handler(srv, t.Context(), func(any) error { return nil }, nil)
+			return err
+		})
+	}
+	for _, stream := range workerpb.WorkerService_ServiceDesc.Streams {
+		check(stream.StreamName, func(t *testing.T) error {
+			return stream.Handler(srv, logDelegateStream{ctx: t.Context()})
+		})
+	}
+	require.Positive(t, checked)
+	require.Equal(t, len(retiredLogRPCs), retired)
 }

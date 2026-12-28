@@ -24,6 +24,11 @@ jwt_secret: dev-secret-change-me
 grpc:
   port: 9101
 
+# 外部二进制、服务器核心和 JDK 元数据及归档的精确主机白名单。
+# 默认只允许公网 HTTPS 443；配置后首跳和重定向目标都必须列出，不能放行内网。
+# 例如 [github.com, release-assets.githubusercontent.com]。修改后重启 Worker。
+artifact_download_hosts: []
+
 # Go mcbot 原生 Bot Worker。Bot 能力启用时必须提供该二进制路径。
 bot_worker:
   binary: ./mcbot

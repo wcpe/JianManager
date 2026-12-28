@@ -265,35 +265,41 @@ final class CoreSelector {
      * 游戏仍存活则建 {@code pending.confirmed} 标志（下次 premain 据此 promote）。
      * 游戏崩溃则 daemon 随 JVM 死、标志不建 = 未确认，下次回退。绝不阻塞/挡游戏。
      */
-    static void scheduleBootConfirm(final File coreDir, final int seconds) {
-        scheduleBootConfirm(coreDir, seconds, null);
+    interface Scheduler {
+        void afterSeconds(int seconds, Runnable task);
     }
 
-    static void scheduleBootConfirm(final File coreDir, final int seconds, final WedgeLogger log) {
-        final File flag = new File(coreDir, "pending.confirmed");
-        Thread t = new Thread(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    Thread.sleep(Math.max(1, seconds) * 1000L);
-                    Files.createDirectories(coreDir.toPath());
-                    if (!flag.exists()) {
-                        // 仅 touch（建空文件）——无读改写竞态。
-                        Files.write(flag.toPath(), new byte[0]);
-                        if (log != null) {
-                            log.info("boot-confirm 已写入 pending.confirmed");
-                        }
-                    }
-                } catch (Throwable e) {
-                    if (log != null) {
-                        log.warn("boot-confirm 写入失败: " + e);
-                    }
-                    // 看门狗失败=不确认→下次回退，绝不影响游戏。
-                }
+    static void startWatchdog(int seconds, Runnable task) {
+        Thread t = new Thread(() -> {
+            try {
+                Thread.sleep(seconds * 1000L);
+                task.run();
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
             }
         }, "jm-updater-boot-confirm");
         t.setDaemon(true);
         t.start();
+    }
+
+    static void scheduleBootConfirm(File coreDir, int seconds, WedgeLogger log, Scheduler scheduler) {
+        File flag = new File(coreDir, "pending.confirmed");
+        scheduler.afterSeconds(Math.max(1, seconds), () -> {
+            try {
+                Files.createDirectories(coreDir.toPath());
+                if (!flag.exists()) {
+                    Files.write(flag.toPath(), new byte[0]);
+                    if (log != null) {
+                        log.info("boot-confirm 已写入 pending.confirmed");
+                    }
+                }
+            } catch (IOException | SecurityException e) {
+                // 看门狗失败时不确认，留到下次回退。
+                if (log != null) {
+                    log.warn("boot-confirm 写入失败: " + e);
+                }
+            }
+        });
     }
 
     private static Properties load(File stateFile) {

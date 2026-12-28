@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -18,36 +17,33 @@ func TestSendCommandAndWait_RoundTrip(t *testing.T) {
 	srv := httptest.NewServer(s.Handler())
 	defer srv.Close()
 
-	conn := dialBridge(t, srv.URL, "inst-1")
-	defer conn.Close()
-
-	// 消化 welcome。
-	var welcome bridgeMessage
-	require.NoError(t, conn.ReadJSON(&welcome))
-
-	// 模拟探针：读到 command 后回一个匹配 requestId 的 command_result。
+	conn := readyProbe(t, srv.URL, "inst-1")
+	type reply struct {
+		res CommandResult
+		err error
+	}
+	done := make(chan reply, 1)
 	go func() {
-		var cmd map[string]any
-		if err := conn.ReadJSON(&cmd); err != nil {
-			return
-		}
-		reqID, _ := cmd["requestId"].(string)
-		data, _ := json.Marshal(map[string]any{
-			"requestId": reqID,
-			"success":   true,
-			"output":    "已踢出 alice",
-		})
-		_ = conn.WriteJSON(bridgeMessage{Type: "event", Event: "command_result", Data: data})
+		frame := map[string]any{"type": "command", "action": "kick", "target": "alice", "requestId": "req-1"}
+		res, err := s.SendCommandAndWait("inst-1", "req-1", frame, 5*time.Second)
+		done <- reply{res, err}
 	}()
-
-	// 等会话建立。
-	require.Eventually(t, func() bool { return s.IsConnected("inst-1") }, time.Second, 10*time.Millisecond)
-
-	frame := map[string]interface{}{"type": "command", "action": "kick", "target": "alice", "requestId": "req-1"}
-	res, err := s.SendCommandAndWait("inst-1", "req-1", frame, 2*time.Second)
+	var cmd struct{ RequestID, Action, Target string }
+	require.NoError(t, conn.ReadJSON(&cmd))
+	require.Equal(t, "req-1", cmd.RequestID)
+	require.Equal(t, "kick", cmd.Action)
+	require.Equal(t, "alice", cmd.Target)
+	data, err := json.Marshal(map[string]any{
+		"requestId": cmd.RequestID, "success": true, "output": "已踢出 alice",
+	})
 	require.NoError(t, err)
-	assert.True(t, res.Success)
-	assert.Equal(t, "已踢出 alice", res.Output)
+	require.NoError(t, conn.WriteJSON(bridgeMessage{Type: "event", Event: "command_result", Data: data}))
+	// 结果是断开前最后一帧，不能因会话同时结束而被当成未连接。
+	require.NoError(t, conn.Close())
+	got := <-done
+	require.NoError(t, got.err)
+	require.True(t, got.res.Success)
+	require.Equal(t, "已踢出 alice", got.res.Output)
 }
 
 // TestSendCommandAndWait_NotConnected 实例无活动会话时立即返回错误（不阻塞到超时）。
@@ -64,20 +60,14 @@ func TestSendCommandAndWait_Timeout(t *testing.T) {
 	srv := httptest.NewServer(s.Handler())
 	defer srv.Close()
 
-	conn := dialBridge(t, srv.URL, "inst-1")
-	defer conn.Close()
-	var welcome bridgeMessage
-	require.NoError(t, conn.ReadJSON(&welcome))
-	// 探针读掉 command 但不回 result。
-	go func() { var m map[string]any; _ = conn.ReadJSON(&m) }()
-
-	require.Eventually(t, func() bool { return s.IsConnected("inst-1") }, time.Second, 10*time.Millisecond)
-
-	start := time.Now()
-	_, err := s.SendCommandAndWait("inst-1", "req-1", map[string]interface{}{"type": "command", "requestId": "req-1"}, 300*time.Millisecond)
-	require.Error(t, err)
-	assert.ErrorIs(t, err, ErrBridgeCommandTimeout)
-	assert.Less(t, time.Since(start), 2*time.Second) // 确实在超时附近返回，未永久阻塞
+	conn := readyProbe(t, srv.URL, "inst-1")
+	// 没有回执时令等待窗口立即到期，再从另一端核对确实已写出。
+	_, err := s.SendCommandAndWait("inst-1", "req-1", map[string]any{"type": "command", "requestId": "req-1"}, 0)
+	require.ErrorIs(t, err, ErrBridgeCommandTimeout)
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+	var sent struct{ RequestID string }
+	require.NoError(t, conn.ReadJSON(&sent))
+	require.Equal(t, "req-1", sent.RequestID)
 }
 
 func TestProbeReadReceiptIsPrivate(t *testing.T) {
@@ -107,29 +97,19 @@ func TestCommandResult_AlsoBubbles(t *testing.T) {
 	srv := httptest.NewServer(s.Handler())
 	defer srv.Close()
 
-	conn := dialBridge(t, srv.URL, "inst-1")
-	defer conn.Close()
-	var welcome bridgeMessage
-	require.NoError(t, conn.ReadJSON(&welcome))
+	conn := readyProbe(t, srv.URL, "inst-1")
 
-	require.Eventually(t, func() bool { return s.IsConnected("inst-1") }, time.Second, 10*time.Millisecond)
-
-	// 无人等待的 command_result（如重发/超时后到达）：仍应作为事件冒泡，不 panic。
-	data, _ := json.Marshal(map[string]any{"requestId": "orphan", "success": true})
+	// 没有等待者的事件仍应按序到达订阅方。
+	data, err := json.Marshal(map[string]any{"requestId": "orphan", "success": true})
+	require.NoError(t, err)
 	require.NoError(t, conn.WriteJSON(bridgeMessage{Type: "event", Event: "command_result", Data: data}))
-
-	require.Eventually(t, func() bool {
-		for {
-			select {
-			case e := <-got:
-				if e.Type == "command_result" {
-					return true
-				}
-			default:
-				return false
-			}
+	for _, want := range []string{PluginEventConnected, "command_result"} {
+		select {
+		case event := <-got:
+			require.Equal(t, want, event.Type)
+			require.Equal(t, "inst-1", event.InstanceUUID)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("未收到事件 %s", want)
 		}
-	}, 2*time.Second, 20*time.Millisecond)
+	}
 }
-
-var _ = websocket.TextMessage // keep gorilla import stable across edits

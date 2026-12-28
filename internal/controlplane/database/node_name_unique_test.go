@@ -3,19 +3,17 @@ package database
 import (
 	"testing"
 
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/testutil/memdb"
 )
 
 // newMigratedDB 建一个已完整迁移（含节点名活跃唯一索引）的内存库。
 func newMigratedDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	dsn := "file:" + t.Name() + "?mode=memory&cache=shared"
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
-	require.NoError(t, err)
+	db := memdb.Open(t)
 	require.NoError(t, AutoMigrate(db))
 	return db
 }
@@ -54,9 +52,7 @@ func TestNodeNameUnique_AllowsReuseAfterSoftDelete(t *testing.T) {
 // 且之后能成功建唯一索引（migration 前去重）。
 func TestDedupeActiveNodeNames_RenamesExtras(t *testing.T) {
 	// 先建一个「无唯一索引」的库以注入重名脏数据，再跑去重+建索引。
-	dsn := "file:" + t.Name() + "?mode=memory&cache=shared"
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
-	require.NoError(t, err)
+	db := memdb.Open(t)
 	require.NoError(t, db.AutoMigrate(&model.Node{}))
 
 	// 注入三个同名活跃节点（绕过唯一索引——此时尚未建）。
@@ -88,9 +84,7 @@ func TestMigrateNodeNameUnique_Idempotent(t *testing.T) {
 
 // TestMigrateGRPCPortColumn_GormLegacyColumn 保留 GORM 曾生成的 g_r_p_c_port 数据。
 func TestMigrateGRPCPortColumn_GormLegacyColumn(t *testing.T) {
-	dsn := "file:" + t.Name() + "?mode=memory&cache=shared"
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
-	require.NoError(t, err)
+	db := memdb.Open(t)
 	require.NoError(t, db.Exec("CREATE TABLE nodes (id integer primary key, g_r_p_c_port integer)").Error)
 	require.NoError(t, db.Exec("INSERT INTO nodes (id, g_r_p_c_port) VALUES (1, 19132)").Error)
 
@@ -105,9 +99,7 @@ func TestMigrateGRPCPortColumn_GormLegacyColumn(t *testing.T) {
 
 // TestDedupeActiveNodeNames_AvoidsExistingSuffixCollision 去重名称不能覆盖已有活跃节点名。
 func TestDedupeActiveNodeNames_AvoidsExistingSuffixCollision(t *testing.T) {
-	dsn := "file:" + t.Name() + "?mode=memory&cache=shared"
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
-	require.NoError(t, err)
+	db := memdb.Open(t)
 	require.NoError(t, db.AutoMigrate(&model.Node{}))
 	require.NoError(t, db.Create(&model.Node{ID: 1, Name: "dup", Host: "10.0.0.1", Secret: "s1"}).Error)
 	require.NoError(t, db.Create(&model.Node{ID: 2, Name: "dup", Host: "10.0.0.2", Secret: "s2"}).Error)
@@ -123,9 +115,7 @@ func TestDedupeActiveNodeNames_AvoidsExistingSuffixCollision(t *testing.T) {
 
 // TestMigrateScopedUniqueIndexes_BackupStorageAllowsReuse 验证旧的全局唯一索引被替换为软删感知索引。
 func TestMigrateScopedUniqueIndexes_BackupStorageAllowsReuse(t *testing.T) {
-	dsn := "file:" + t.Name() + "?mode=memory&cache=shared"
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
-	require.NoError(t, err)
+	db := memdb.Open(t)
 	require.NoError(t, db.AutoMigrate(&model.BackupStorage{}))
 	require.NoError(t, db.Exec("CREATE UNIQUE INDEX idx_backup_storages_name ON backup_storages(name)").Error)
 
@@ -148,9 +138,7 @@ func TestMigrateScopedUniqueIndexes_BackupStorageAllowsReuse(t *testing.T) {
 }
 
 func TestAutoMigrate_RepairsArtifactVersionSourceVersionIndex(t *testing.T) {
-	dsn := "file:" + t.Name() + "?mode=memory&cache=shared"
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
-	require.NoError(t, err)
+	db := memdb.Open(t)
 	require.NoError(t, db.AutoMigrate(&model.ArtifactPackage{}, &model.ArtifactSource{}, &model.ArtifactVersion{}))
 
 	pkg := &model.ArtifactPackage{Key: "serverprobe", Name: "ServerProbe", AssetType: model.AssetTypeServerProbe}

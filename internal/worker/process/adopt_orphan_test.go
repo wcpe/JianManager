@@ -1,9 +1,10 @@
 package process
 
 import (
-	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"github.com/wcpe/JianManager/internal/testutil/logcapture"
 	"log/slog"
 	"path/filepath"
 	"testing"
@@ -158,7 +159,9 @@ func TestOrphanScan_AutoAdoptOwnershipBlocked(t *testing.T) {
 			require.Empty(t, f.kills, "复核不过绝不动进程")
 			require.Equal(t, 1, f.countAudit("orphan.adopt_blocked"))
 			require.Equal(t, 0, f.countAudit("orphan.auto_adopted"))
-			require.Contains(t, f.audits[0].detail, tc.wantRole)
+			var detail struct{ Role string }
+			require.NoError(t, json.Unmarshal([]byte(f.audits[0].detail), &detail))
+			require.Equal(t, tc.wantRole, detail.Role)
 			require.True(t, pidFileExists(filepath.Join(f.dir, adoptUUID+".pid")), "保留 PID 文件等下一轮/人工介入")
 		})
 	}
@@ -195,7 +198,8 @@ func TestOrphanScan_AutoAdoptIdempotent(t *testing.T) {
 func TestOrphanScan_AutoAdoptDisabled(t *testing.T) {
 	f := newAdoptFixture(t)
 	f.s.SetAutoAdopt(false)
-	logs := captureScanLogs(t)
+	logs := logcapture.New(slog.LevelWarn)
+	f.s.logger = slog.New(logs)
 
 	findings := f.s.ScanOnce()
 
@@ -213,9 +217,10 @@ func TestOrphanScan_AutoAdoptDisabled(t *testing.T) {
 	require.True(t, pidFileExists(filepath.Join(f.dir, adoptUUID+".pid")), "保留 PID 文件")
 
 	// 告警 + 审计：运维必须能看到这条线索。
-	out := logs()
-	require.Contains(t, out, "自动收养已关闭", "开关关闭时应产出 WARN 级告警")
-	require.Contains(t, out, adoptUUID)
+	rows := logs.Records()
+	require.Len(t, rows, 1)
+	require.Equal(t, slog.LevelWarn, rows[0].Level)
+	require.Equal(t, adoptUUID, logcapture.Attrs(rows[0])["instanceId"])
 	require.Equal(t, 1, f.countAudit("orphan.scan_detected"), "应落一条「发现但未处置」审计")
 	require.Equal(t, 0, f.countAudit("orphan.auto_adopted"))
 	require.Equal(t, 0, f.countAudit("orphan.adopt_blocked"))
@@ -223,8 +228,10 @@ func TestOrphanScan_AutoAdoptDisabled(t *testing.T) {
 		if a.action != "orphan.scan_detected" {
 			continue
 		}
-		require.Contains(t, a.detail, "unmanaged_live_runtime")
-		require.Contains(t, a.detail, "auto_adopt_disabled", "审计须写明未收养的原因")
+		var detail struct{ Kind, Reason string }
+		require.NoError(t, json.Unmarshal([]byte(a.detail), &detail))
+		require.Equal(t, "unmanaged_live_runtime", detail.Kind)
+		require.Equal(t, "auto_adopt_disabled", detail.Reason)
 		require.True(t, a.success)
 	}
 
@@ -271,13 +278,12 @@ func TestOrphanScan_AutoAdoptDisabledNoCandidateNoNoise(t *testing.T) {
 	f.s.SetAutoAdopt(false)
 	// PID 记录仍在，但两个进程都已死：不构成「未纳管活进程」。
 	f.m.recoverPIDAlive = func(int) bool { return false }
-	logs := captureScanLogs(t)
+	logs := logcapture.New(slog.LevelWarn)
+	f.s.logger = slog.New(logs)
 
 	require.Empty(t, f.s.ScanOnce(), "无未纳管活进程不应产出 finding")
 
-	out := logs()
-	require.NotContains(t, out, "未纳管的活进程", "无候选时不得产出噪音日志")
-	require.NotContains(t, out, "自动收养已关闭")
+	require.Empty(t, logs.Records())
 	require.Empty(t, f.audits, "无候选时不得落审计")
 	require.Empty(t, f.dials)
 	require.Empty(t, f.kills)
@@ -300,17 +306,6 @@ func TestOrphanScan_AutoAdoptDisabledIgnoresOwnershipGate(t *testing.T) {
 	require.Equal(t, 0, f.countAudit("orphan.adopt_blocked"), "开关关闭时不存在收养动作")
 	require.Empty(t, f.dials)
 	require.Empty(t, f.kills)
-}
-
-// captureScanLogs 把默认 logger 临时重定向到内存缓冲，返回读取函数（还原由 t.Cleanup 负责）。
-// 本包测试不使用 t.Parallel()，故替换默认 logger 不会与其它用例互相干扰。
-func captureScanLogs(t *testing.T) func() string {
-	t.Helper()
-	var buf bytes.Buffer
-	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	t.Cleanup(func() { slog.SetDefault(prev) })
-	return buf.String
 }
 
 // TestOrphanScan_AutoAdoptRegisteredStoppedKeepsSpec ⑦：实例已在内存表但脱管（STOPPED、无策略，

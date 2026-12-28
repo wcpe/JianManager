@@ -2,8 +2,12 @@ package grpc
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"time"
+
+	"google.golang.org/grpc/status"
 
 	"github.com/wcpe/JianManager/internal/worker/search"
 	"github.com/wcpe/JianManager/proto/workerpb"
@@ -19,9 +23,12 @@ const indexFastPathBudget = 200 * time.Millisecond
 // 索引（扫描 + 指纹比对：新增/变化重索引、删除移除），再查询返回命中文件+行+片段。
 // mode=filename 时走文件名子串匹配（行号为 0）。
 func (s *Server) SearchFiles(ctx context.Context, req *workerpb.SearchFilesRequest) (*workerpb.SearchFilesResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, status.FromContextError(err).Err()
+	}
 	inst, exists := s.manager.GetInstance(req.InstanceUuid)
 	if !exists {
-		return nil, fmt.Errorf("实例 %s 不存在", req.InstanceUuid)
+		return nil, instanceNotFound(req.InstanceUuid)
 	}
 	if inst.WorkDir == "" {
 		return nil, fmt.Errorf("实例未设置工作目录")
@@ -30,31 +37,50 @@ func (s *Server) SearchFiles(ctx context.Context, req *workerpb.SearchFilesReque
 		return nil, fmt.Errorf("数据根未初始化，无法建立搜索索引")
 	}
 
-	ix := s.searchIndexFor(req.InstanceUuid)
+	return searchFiles(ctx, req, inst.WorkDir, s.searchIndexFor(req.InstanceUuid))
+}
 
-	// 首建后台化：索引未就绪时启动后台单飞构建并有界等待——
-	// 小目录在预算内建好本次即出结果；大目录预算内未就绪则返回 indexing=true（空命中、不阻塞），
-	// 由前端显示「索引中」并自动重试。
+type fileSearchIndex interface {
+	Ready() bool
+	EnsureBuilding(string) <-chan struct{}
+	Update(string) (int, error)
+	SearchContent(string, string, int) (search.Result, error)
+	SearchFilename(string, int) search.Result
+}
+
+func searchFiles(ctx context.Context, req *workerpb.SearchFilesRequest, workDir string, ix fileSearchIndex) (*workerpb.SearchFilesResponse, error) {
+	// 单次请求只等待自己的快路径预算。首建是共享任务，不能随某个调用方取消。
 	if !ix.Ready() {
-		ix.EnsureBuilding(inst.WorkDir)
-		if !ix.WaitReady(indexFastPathBudget) {
-			return &workerpb.SearchFilesResponse{Indexing: true}, nil
+		select {
+		case <-ctx.Done():
+			return nil, status.FromContextError(ctx.Err()).Err()
+		case <-ix.EnsureBuilding(workDir):
+		case <-time.After(indexFastPathBudget):
+			if err := ctx.Err(); err != nil {
+				return nil, status.FromContextError(err).Err()
+			}
+			if !ix.Ready() {
+				return &workerpb.SearchFilesResponse{Indexing: true}, nil
+			}
 		}
 	}
-
-	// 已就绪：查询前增量更新索引（：文件变更增量更新）。扫描失败不阻断查询（用既有落盘索引兜底）。
-	if _, err := ix.Update(inst.WorkDir); err != nil {
-		// 仅记账级失败（如目录被并发删改）：继续用现有索引查询，避免整次搜索失败。
-		_ = err
+	if err := ctx.Err(); err != nil {
+		return nil, status.FromContextError(err).Err()
 	}
-
+	// 一般扫描失败沿用已有索引。已移除的实例不能重新创建索引或返回历史结果。
+	if _, err := ix.Update(workDir); errors.Is(err, fs.ErrClosed) {
+		return nil, instanceNotFound(req.InstanceUuid)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, status.FromContextError(err).Err()
+	}
 	var res search.Result
 	switch req.Mode {
 	case "filename":
 		res = ix.SearchFilename(req.Query, int(req.MaxResults))
 	default: // content（含空串，默认全文）
 		var err error
-		res, err = ix.SearchContent(inst.WorkDir, req.Query, int(req.MaxResults))
+		res, err = ix.SearchContent(workDir, req.Query, int(req.MaxResults))
 		if err != nil {
 			return nil, fmt.Errorf("全文搜索失败: %w", err)
 		}

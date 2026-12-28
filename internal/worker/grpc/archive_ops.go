@@ -49,7 +49,7 @@ func (w *archiveStreamWriter) Write(p []byte) (int, error) {
 func (s *Server) DownloadArchive(req *workerpb.DownloadArchiveRequest, stream workerpb.WorkerService_DownloadArchiveServer) error {
 	inst, exists := s.manager.GetInstance(req.InstanceUuid)
 	if !exists {
-		return fmt.Errorf("实例 %s 不存在", req.InstanceUuid)
+		return instanceNotFound(req.InstanceUuid)
 	}
 	return writeZipArchive(&archiveStreamWriter{stream: stream}, inst.WorkDir, req.Paths)
 }

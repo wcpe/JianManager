@@ -96,15 +96,18 @@ func adoptWorkerBin(t *testing.T) string {
 	t.Helper()
 	exe, err := os.Executable()
 	require.NoError(t, err)
-	body, err := os.ReadFile(exe)
-	require.NoError(t, err)
 
 	dir, err := os.MkdirTemp("", "adopt-w-")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 
 	path := filepath.Join(dir, "worker")
-	require.NoError(t, os.WriteFile(path, body, 0o755))
+	// 同一文件系统内复用测试二进制，跨挂载点才复制。
+	if err := os.Link(exe, path); err != nil {
+		body, err := os.ReadFile(exe)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(path, body, 0o755))
+	}
 	return path
 }
 
@@ -130,7 +133,7 @@ func startRealWrapper(t *testing.T, cfg daemon.WrapperConfig) *realWrapperProc {
 		// 归属复核、登记、巡检与停止。
 		daemon.EnvCgroupIsolation+"=0",
 	)
-	logPath := filepath.Join(os.TempDir(), "adopt-wrapper-"+strconv.Itoa(os.Getpid())+"-"+cfg.InstanceUUID+".log")
+	logPath := filepath.Join(t.TempDir(), "wrapper.log")
 	logFile, err := os.Create(logPath)
 	require.NoError(t, err)
 	cmd.Stdout = logFile
@@ -153,12 +156,15 @@ func startRealWrapper(t *testing.T, cfg daemon.WrapperConfig) *realWrapperProc {
 		case <-time.After(5 * time.Second):
 		}
 		_ = logFile.Close()
+		if t.Failed() {
+			t.Logf("wrapper 日志：\n%s", readFileOrEmpty(logPath))
+		}
 	})
 
 	require.Eventuallyf(t, func() bool {
 		_, statErr := os.Stat(readyPath)
 		return statErr == nil
-	}, 10*time.Second, 20*time.Millisecond, "wrapper 未在 10s 内监听就绪，日志：\n%s", readFileOrEmpty(logPath))
+	}, 10*time.Second, 20*time.Millisecond, "wrapper 未在 10s 内监听就绪")
 	return p
 }
 

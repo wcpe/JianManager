@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/wcpe/JianManager/internal/worker/ws"
 	"github.com/wcpe/JianManager/proto/workerpb"
@@ -56,6 +57,12 @@ func (s *Server) EmitPluginEvent(evt *workerpb.PluginEvent) {
 	subs := make([]chan *workerpb.PluginEvent, len(s.pluginEventSubs))
 	copy(subs, s.pluginEventSubs)
 	s.pluginEventMu.Unlock()
+	if evt == nil || len(subs) == 0 {
+		return
+	}
+	// 各订阅者并行序列化，不能在发送时改写同一个事件。
+	// 只清洗一次副本，以免无效 UTF-8 断开整条流或修改调用方的输入。
+	evt = preparePluginEventForSend(proto.CloneOf(evt))
 	for _, ch := range subs {
 		select {
 		case ch <- evt:
@@ -98,35 +105,14 @@ func (s *Server) StreamPluginEvents(req *workerpb.StreamPluginEventsRequest, str
 			if req.InstanceUuid != "" && evt.InstanceUuid != req.InstanceUuid {
 				continue
 			}
-			// 出站前清洗字符串字段：一条含非法 UTF-8 的事件**不能**打断整条流。
-			//
-			// ## 为什么必须在这里兜底（这个缺陷从 2026-09-30 一直存在）
-			//
-			// proto3 的 `string` 在序列化时校验 UTF-8，gRPC-go 直接返回
-			// `string field contains invalid UTF-8`。`stream.Send` 一报错就 `return err`，
-			// 于是**整条 StreamPluginEvents 断开**，CP 每 ~10 秒重连一次，
-			// 累计刷了 6 万余条日志；连带 `QueryBusinessStatus` 这类经同一 gRPC 通道的
-			// 查询也一并失败（CP 侧表现为「域状态查询调用失败」）。
-			//
-			// 脏数据的来源是 `RawJson` 等透传字段：探针把插件上报的原始帧原样透传，
-			// 若插件塞进了非 UTF-8 字节（例如按 GBK 编码的玩家聊天/日志文本），
-			// 到这里就是非法序列。**一条脏数据不该让整条观测通道瘫痪**。
-			//
-			// 清洗不丢语义：非法字节替换为 U+FFFD（与「不可显示字符」的语义一致），
-			// 其余字节原样保留。同时记 WARN 指明是哪个字段，便于从源头修。
-			if err := stream.Send(preparePluginEventForSend(evt)); err != nil {
+			if err := stream.Send(evt); err != nil {
 				return err
 			}
 		}
 	}
 }
 
-// preparePluginEventForSend 是**发送路径上**唯一的出站前处理：
-// 就地清洗非法 UTF-8 并返回同一个事件对象。
-//
-// 单独成函数而不是把逻辑写在 `stream.Send` 前面，是为了让测试能锁住
-// 「发送路径真的调了清洗」。只测 `sanitizePluginEvent` 本身是不够的——
-// 把调用点删掉测试照样通过（那正是这次修 bug 时踩到的坑）。
+// preparePluginEventForSend 在分发前就地清洗 Worker 持有的事件副本。
 func preparePluginEventForSend(evt *workerpb.PluginEvent) *workerpb.PluginEvent {
 	sanitizePluginEvent(evt)
 	return evt
@@ -216,7 +202,8 @@ func (s *Server) SendPluginCommand(ctx context.Context, req *workerpb.SendPlugin
 	}
 
 	bridgeID, timeout := requestID, pluginCommandTimeout
-	if req.Command.GetDomain() == probeCoreDomain && req.Command.GetAction() == "mcp" {
+	mcpRead := req.Command.GetDomain() == probeCoreDomain && req.Command.GetAction() == "mcp"
+	if mcpRead {
 		if deadline, ok := ctx.Deadline(); ok {
 			if remaining := time.Until(deadline); remaining < timeout {
 				timeout = remaining
@@ -233,8 +220,13 @@ func (s *Server) SendPluginCommand(ctx context.Context, req *workerpb.SendPlugin
 		bridgeID = ws.ProbeReadRequestPrefix + uuid.NewString()
 		payload["requestId"] = bridgeID
 	}
-	res, err := s.bridge.SendCommandAndWait(req.InstanceUuid, bridgeID, payload, timeout)
+	session, _ := s.bridge.CommandSession(req.InstanceUuid)
+	res, err := session.SendCommandAndWaitContext(ctx, bridgeID, payload, timeout)
 	if err != nil {
+		// 调用方截止与桥计时器可能同时到期。诊断读取在写出前后保持相同的超时语义。
+		if mcpRead && errors.Is(err, context.DeadlineExceeded) {
+			err = ws.ErrBridgeCommandTimeout
+		}
 		// 未连接/超时：success=false + error，CP 据此优雅降级。
 		return &workerpb.SendPluginCommandResponse{Success: false, Error: err.Error(), RequestId: requestID, Outcome: "transport"}, nil
 	}
@@ -261,18 +253,23 @@ const pluginActionQueryState = "query_state"
 //   - 本节点未启用插件桥 → success=false + error。
 //   - 探针未连入 / 刚断 → success=true, connected=false, state_json=""（前端提示部署/连接探针）。
 //   - 探针在但采集超时 → success=true, connected=true, state_json="" + error（前端提示重试）。
-func (s *Server) QueryServerState(_ context.Context, req *workerpb.QueryServerStateRequest) (*workerpb.QueryServerStateResponse, error) {
+func (s *Server) QueryServerState(ctx context.Context, req *workerpb.QueryServerStateRequest) (*workerpb.QueryServerStateResponse, error) {
+	return s.queryServerState(ctx, req, pluginCommandTimeout)
+}
+
+func (s *Server) queryServerState(ctx context.Context, req *workerpb.QueryServerStateRequest, timeout time.Duration) (*workerpb.QueryServerStateResponse, error) {
 	if s.bridge == nil {
 		return &workerpb.QueryServerStateResponse{Success: false, Error: "本节点未启用插件桥", Connected: false}, nil
 	}
-	if !s.bridge.IsConnected(req.InstanceUuid) {
+	session, connected := s.bridge.CommandSession(req.InstanceUuid)
+	if !connected {
 		// 探针未连入：连接状态降级，不下发指令（避免无谓等待到超时）。
 		return &workerpb.QueryServerStateResponse{Success: true, Connected: false}, nil
 	}
 
 	requestID := uuid.NewString()
 	frame := pluginCommandFrame(&workerpb.PluginCommand{Action: pluginActionQueryState, RequestId: requestID})
-	res, err := s.bridge.SendCommandAndWait(req.InstanceUuid, requestID, frame, pluginCommandTimeout)
+	res, err := session.SendCommandAndWaitContext(ctx, requestID, frame, timeout)
 	if err != nil {
 		// 刚断开：连接状态降级。
 		if errors.Is(err, ws.ErrBridgeNotConnected) {

@@ -27,7 +27,7 @@ func (s *Server) SetDecompiler(p *decompiler.Provider) { s.decompiler = p }
 func (s *Server) DecompileClass(ctx context.Context, req *workerpb.DecompileClassRequest) (*workerpb.DecompileClassResponse, error) {
 	inst, exists := s.manager.GetInstance(req.InstanceUuid)
 	if !exists {
-		return nil, fmt.Errorf("实例 %s 不存在", req.InstanceUuid)
+		return nil, instanceNotFound(req.InstanceUuid)
 	}
 	if s.decompiler == nil {
 		return &workerpb.DecompileClassResponse{Success: false, Error: "本节点未启用反编译能力"}, nil

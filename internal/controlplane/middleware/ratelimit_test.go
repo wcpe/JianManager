@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -200,33 +201,37 @@ func TestRateLimitByRouteClass_ReadBudgetIndependent(t *testing.T) {
 
 // TestRateLimiter_HotReloadViaMiddleware 运行期改预算立即生效（不必重建中间件）。
 func TestRateLimiter_HotReloadViaMiddleware(t *testing.T) {
-	l := testLimiters(RateLimitClassByMethod(nil), trafficlimit.Settings{
-		Read:     trafficlimit.Spec{RatePerSecond: 1, Capacity: 1},
-		Write:    trafficlimit.Spec{RatePerSecond: 1, Capacity: 1},
-		LogQuery: trafficlimit.Spec{RatePerSecond: 1, Capacity: 1},
-		Global:   trafficlimit.Spec{RatePerSecond: 1, Capacity: 1},
-	})
-	r := newTestEngine(RateLimitByRouteClass(l))
+	synctest.Test(t, func(t *testing.T) {
+		l := testLimiters(RateLimitClassByMethod(nil), trafficlimit.Settings{
+			Read:     trafficlimit.Spec{RatePerSecond: 1, Capacity: 1},
+			Write:    trafficlimit.Spec{RatePerSecond: 1, Capacity: 1},
+			LogQuery: trafficlimit.Spec{RatePerSecond: 1, Capacity: 1},
+			Global:   trafficlimit.Spec{RatePerSecond: 1, Capacity: 1},
+		})
+		r := newTestEngine(RateLimitByRouteClass(l))
 
-	code, _, _ := doReq(t, r, "/api/v1/instances")
-	require.Equal(t, http.StatusOK, code, "容量 1 ⇒ 首次放行")
-	code, _, _ = doReq(t, r, "/api/v1/instances")
-	require.Equal(t, http.StatusTooManyRequests, code, "容量耗尽 ⇒ 拒绝")
+		code, _, _ := doReq(t, r, "/api/v1/instances")
+		require.Equal(t, http.StatusOK, code, "容量 1 ⇒ 首次放行")
+		code, _, _ = doReq(t, r, "/api/v1/instances")
+		require.Equal(t, http.StatusTooManyRequests, code, "容量耗尽 ⇒ 拒绝")
 
-	// 运行期放宽（全局也放宽，否则仍被总闸拦住）。
-	//
-	// 语义边界：热更新**不重置已有桶**——已耗尽的 key 不会凭空得到一次满额突发
-	// （那等于每次改配置都放行一波洪峰）。它立即生效的是「补充速率与容量上限」：
-	// 速率从 1/s 提到 1000/s 后，几十毫秒的令牌补充就足以放行一次。
-	l.Apply(trafficlimit.Settings{
-		Read:     trafficlimit.Spec{RatePerSecond: 1000, Capacity: 100},
-		Write:    trafficlimit.Spec{RatePerSecond: 1000, Capacity: 100},
-		LogQuery: trafficlimit.Spec{RatePerSecond: 1000, Capacity: 100},
-		Global:   trafficlimit.Spec{RatePerSecond: 1000, Capacity: 100},
+		// 运行期放宽（全局也放宽，否则仍被总闸拦住）。
+		//
+		// 语义边界：热更新**不重置已有桶**——已耗尽的 key 不会凭空得到一次满额突发
+		// （那等于每次改配置都放行一波洪峰）。它立即生效的是「补充速率与容量上限」：
+		// 虚拟时钟保持在更新时刻，验证旧桶未重置，再推进到首枚令牌补满。
+		l.Apply(trafficlimit.Settings{
+			Read:     trafficlimit.Spec{RatePerSecond: 1000, Capacity: 100},
+			Write:    trafficlimit.Spec{RatePerSecond: 1000, Capacity: 100},
+			LogQuery: trafficlimit.Spec{RatePerSecond: 1000, Capacity: 100},
+			Global:   trafficlimit.Spec{RatePerSecond: 1000, Capacity: 100},
+		})
+		code, _, _ = doReq(t, r, "/api/v1/instances")
+		require.Equal(t, http.StatusTooManyRequests, code, "放宽配置不应直接重置已耗尽的桶")
+		time.Sleep(time.Millisecond)
+		code, _, _ = doReq(t, r, "/api/v1/instances")
+		assert.Equal(t, http.StatusOK, code, "热更新后应按新速率补充并立即放行")
 	})
-	time.Sleep(50 * time.Millisecond)
-	code, _, _ = doReq(t, r, "/api/v1/instances")
-	assert.Equal(t, http.StatusOK, code, "热更新后应按新速率补充并立即放行")
 }
 
 // TestRateLimitByRouteClass_UnlimitedSkips 显式关闭分类预算时该分类一律放行。

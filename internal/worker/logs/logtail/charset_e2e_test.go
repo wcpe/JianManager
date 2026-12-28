@@ -17,7 +17,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -56,8 +55,8 @@ func TestSinkDecodesGBKWhenConfigured(t *testing.T) {
 		t.Fatalf("未采到行，实际 %d", fake.count())
 	}
 	row := fake.snapshot()[0]
-	if !contains(row["_msg"], "中文测试") {
-		t.Fatalf("GBK 正文未被正确转码，实际 %q（应包含“中文测试”）", row["_msg"])
+	if row["_msg"] != "[18:00:01] [Server thread/INFO]: 中文测试" {
+		t.Fatalf("GBK 正文未被正确转码，实际 %q", row["_msg"])
 	}
 	if row["source_charset"] != "gbk" {
 		t.Errorf("发生转码时应当留 source_charset 标记，实际 %q", row["source_charset"])
@@ -95,7 +94,7 @@ func TestSinkKeepsUTF8AndOmitsCharsetField(t *testing.T) {
 		t.Fatalf("未采到行，实际 %d", fake.count())
 	}
 	row := fake.snapshot()[0]
-	if !contains(row["_msg"], "中文测试") {
+	if row["_msg"] != "[18:00:01] [Server thread/INFO]: 中文测试" {
 		t.Fatalf("UTF-8 正文被破坏，实际 %q", row["_msg"])
 	}
 	if _, exists := row["source_charset"]; exists {
@@ -113,5 +112,3 @@ func writeBytes(t *testing.T, path string, data []byte) {
 		t.Fatalf("写 %s: %v", path, err)
 	}
 }
-
-func contains(s, sub string) bool { return strings.Contains(s, sub) }
