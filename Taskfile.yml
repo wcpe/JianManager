@@ -83,6 +83,7 @@ tasks:
   web:lint:
     desc: 前端类型检查 + eslint
     cmds:
+      - pnpm --filter @jianmanager/ui exec tsc --noEmit
       - pnpm --filter control-plane-web exec tsc -b --noEmit
       - pnpm --filter control-plane-web lint
 
