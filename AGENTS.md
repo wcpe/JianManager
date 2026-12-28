@@ -18,7 +18,7 @@
 | `apps/jm`、`apps/jmctl` | 远程运维 CLI 与本机应急控制台 |
 | `apps/control-plane-web`、`apps/ui-museum`、`packages/` | React 管理台、组件展示和共享库。`packages/jm-npm` 为独立分发包 |
 | `client-updater/` | 客户端更新器，使用该目录下的 Gradle Wrapper |
-| `docs/`、`website/` | Markdown 手册与工程资料、静态站配置。不要复制手册或提交构建目录 |
+| `docs/`、`website/` | Markdown 手册与工程资料、静态站配置。用户操作按 [文档地图](docs/README.md) 写在 `docs/wiki/`，新增管理台路由同步 [页面索引](docs/wiki/pages.md)。不要复制手册或提交构建目录 |
 
 ## 验证与交付
 

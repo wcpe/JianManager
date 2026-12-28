@@ -51,6 +51,7 @@ $env:JIANMANAGER_SERVER_HOST = '127.0.0.1'
 
 ## 4. 接下来做什么
 
+- 按 [安装方式与验收](wiki/installation.md) 检查重启和数据持久化。需要查某个菜单时打开 [管理台页面索引](wiki/pages.md)。
 - 已有游戏目录或想新建 Paper、Velocity 实例，继续看 [创建与接管实例](INSTANCES.md)。
 - 节点未上线、终端断开或升级前要做备份，查看 [日常运维与排障](OPERATIONS.md)。
 - 要区分平台日志和游戏服输出，查看 [日志系统说明书](LOGS.md)。

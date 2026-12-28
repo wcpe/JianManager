@@ -6,7 +6,7 @@
 
 ## [Unreleased]
 
-- **用户手册** 新增 [快速开始](docs/QUICKSTART.md)、[创建与接管实例](docs/INSTANCES.md) 与 [日常运维](docs/OPERATIONS.md)，修正首启密钥、节点注册和发布资产说明。[文档站](https://jianmanager.wcpe.top/) 提供中文本地搜索，PR 检查构建，主干统一发布。
+- **用户手册** 新增 [快速开始](docs/QUICKSTART.md)、[创建与接管实例](docs/INSTANCES.md) 与 [日常运维](docs/OPERATIONS.md)。[文档地图](docs/README.md) 收录安装验收、跨主机 TLS、备份恢复和 [管理台页面手册](docs/wiki/pages.md)，补齐配置发布、客户端更新器和命令行接入说明。[文档站](https://jianmanager.wcpe.top/) 提供中文本地搜索，PR 检查构建，主干统一发布。
 - **项目协作** 补充 [安全报告](SECURITY.md)、[贡献入口](CONTRIBUTING.md)、Issue 表单、PR 验证清单和开发助手指引。
 - **超级工作台** 服务器运维卡按探针声明的动作分别加载各区块。Folia 上不再轮询不支持的概览或名单，仍可使用探针提供的配置文件功能。
 - **玩家与业务** 当探针明确不提供名单查询时，在线人数改从实时指标读取，白名单显示不可用。修正业务域最近调用时间，避免反复派发不支持的请求。

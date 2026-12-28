@@ -4,7 +4,11 @@ import Link from '@docusaurus/Link'
 import styles from './index.module.css'
 
 const chapters = [
+  ['wiki/pages', '管理台页面索引', '按菜单或地址查每个页面的用法和操作权限。'],
+  ['wiki/installation', '安装与验收', '选择安装方式，检查持久化、节点和游戏连接。'],
+  ['wiki/nodes', '节点与运行时', '接入主机，登记 JDK，准备核心、探针和模板。'],
   ['INSTANCES', '创建与接管实例', '搭建 Paper 和 Velocity，或导入已有目录。'],
+  ['wiki/console', '实例控制台', '管理终端、插件、配置文件和回收站。'],
   ['DEPLOY', '部署与配置', '选择部署方式，配置节点、端口和运行时。'],
   ['OPERATIONS', '日常运维与排障', '准备备份和回滚，定位节点与实例故障。'],
   ['LOGS', '日志与审计', '检索游戏服输出，核对进程和平台操作。'],

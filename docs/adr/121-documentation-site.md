@@ -9,8 +9,8 @@
 ## 决策
 
 - 在 `website/` 使用独立的 pnpm 工作区和 Docusaurus，直接读取 `docs/`。构建时生成本地中文全文索引。
-- 登记 [快速开始](../QUICKSTART.md)、[实例管理](../INSTANCES.md)、[部署指南](../DEPLOY.md)、[日常运维](../OPERATIONS.md) 与 [日志系统](../LOGS.md)。只有显式登记的页面进入导航与索引。开发规格和历史决策保留在 GitHub。
-- PR 的 Docs Sync 检查站点和链接。只有 `master` 上的发布流程能把检查过的产物交给 `github-pages` 环境，PR 无部署权限。
+- 登记 [快速开始](../QUICKSTART.md)、[实例管理](../INSTANCES.md)、[部署指南](../DEPLOY.md)、[日常运维](../OPERATIONS.md) 与 [日志系统](../LOGS.md)。[文档地图](../README.md) 连接固定入口与 `docs/wiki/` 的主题手册。[页面索引](../wiki/pages.md) 将管理台路径按工作区链接到操作章节。只有在 [导航清单](../../website/guides.json) 显式登记的页面进入导航与搜索索引。开发规格和历史决策保留在 GitHub。
+- PR 的 Docs Sync 检查手册登记、管理台路由覆盖、构建、链接和中文检索。只有 `master` 上的发布流程能把检查过的产物交给 `github-pages` 环境，PR 无部署权限。
 
 ## 理由与后果
 

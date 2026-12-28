@@ -23,7 +23,11 @@ task dist       # 前端 + 全部内嵌资产 + 四个发布二进制
 
 ### 只更新使用手册
 
-文档站独立使用 pnpm 10.32.1。只改手册时无需构建控制面或管理台。到 `website/` 运行 `pnpm install --frozen-lockfile` 和 `pnpm check`。新增用户页面需要在 [导航清单](../website/guides.json) 登记，详见 [文档站说明](../website/README.md)。
+文档站独立使用 pnpm 10.32.1。只改手册时无需构建控制面或管理台。到 `website/` 运行 `pnpm install --frozen-lockfile` 和 `pnpm check`。新增主题文件在 [导航清单](../website/guides.json) 登记，详见 [文档站说明](../website/README.md)。
+
+- 先查 [文档地图](README.md)。用户操作写在 `docs/wiki/`，同一操作流程的列表、详情和结果放在同一篇。文件名用小写英文单词和短横线。保留现有固定入口及发布地址。
+- 新增管理台页面时，在对应手册中使用与界面一致的二级标题，写明入口、可见条件、操作步骤和验证结果。涉及覆盖、删除或停服时说明影响和恢复方式。
+- 更新 [页面索引](wiki/pages.md) 的路径与章节链接，参数路径保留 `:id`。重定向单列到旧地址表。新页签同步到所属页面说明。修改接口或设计仍更新对应契约和规格。
 
 ### E2E 前置：清掉 `DISPLAY`（SSH / X11 转发环境）
 
@@ -115,6 +119,7 @@ node --test scripts/release-metadata.test.mjs
 
 | 想了解 | 看 |
 |---|---|
+| 用户手册与页面入口 | [目录](README.md)、[页面索引](wiki/pages.md) |
 | 需求全景与状态 | [PRD.md](PRD.md) |
 | 系统当前真貌 | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | 接口契约 | [API.md](API.md) |

@@ -8,7 +8,7 @@
 
 A self-hosted game server panel for deploying, monitoring and backing up Minecraft networks across multiple hosts.
 
-[在线手册](https://jianmanager.wcpe.top/) · [快速开始](docs/QUICKSTART.md) · [下载](https://github.com/wcpe/JianManager/releases/latest) · [更新日志](CHANGELOG.md) · [参与贡献](CONTRIBUTING.md)
+[在线手册](https://jianmanager.wcpe.top/) · [快速开始](docs/QUICKSTART.md) · [页面索引](docs/wiki/pages.md) · [下载](https://github.com/wcpe/JianManager/releases/latest) · [更新日志](CHANGELOG.md) · [参与贡献](CONTRIBUTING.md)
 
 [![Release](https://img.shields.io/github/v/release/wcpe/JianManager)](https://github.com/wcpe/JianManager/releases/latest)
 [![Release Pipeline](https://github.com/wcpe/JianManager/actions/workflows/release.yml/badge.svg)](https://github.com/wcpe/JianManager/actions/workflows/release.yml)
@@ -148,6 +148,9 @@ CI 在 PR、master push 与正式 tag 上运行：前端 lint / vitest / 构建 
 
 | 文档 | 内容 |
 |---|---|
+| [文档地图](docs/README.md) | 按任务查手册、技术参考和开发规范 |
+| [管理台页面索引](docs/wiki/pages.md) | 按页面名称或路径查功能、操作与权限 |
+| [安装与验收](docs/wiki/installation.md) | Linux、Windows、容器、跨主机接入与验证 |
 | [QUICKSTART.md](docs/QUICKSTART.md) | 下载、校验、首启和节点注册 |
 | [INSTANCES.md](docs/INSTANCES.md) | 搭建群组服或导入已有目录 |
 | [OPERATIONS.md](docs/OPERATIONS.md) | 备份、升级和常见故障 |

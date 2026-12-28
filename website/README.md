@@ -16,11 +16,14 @@ pnpm serve
 
 日常编辑用 `pnpm start`。本地中文索引在生产构建时生成，请用 `pnpm serve` 预览搜索，输入“节点”“备份”或“日志”并打开结果。`pnpm check` 会检查 TypeScript、构建页面、检查断链与锚点、对比页面和索引范围，并用 Lunr 实际查询中文词条。
 
+生产构建用 `pnpm build`。插件提取文档正文、标题和锚点，[标题索引脚本](scripts/index-headings.mjs) 保留中文分词并补录完整标题，避免“导播台”“配置交付”等名称被拆开后搜不到。`pnpm check` 还会比对浏览器读取的版本化索引，按页面索引中的名称检索并检查前五项是否包含对应章节。升级搜索插件时同步核对字段权重、查询和产物文件名。
+
 ## 增加页面
 
-1. 在 [文档地图](../docs/CONTRIBUTING.md) 和对应决策或规格中登记。将面向用户的 Markdown 放在 `docs/`，第一行使用一级标题。
-2. 在 `guides.json` 的目标分组加入文件名（不带 `.md`），用 `[部署指南](DEPLOY.md)` 形式交叉引用。首页入口按需调整。
-3. 开发规格、API、决策记录等资料仍在 GitHub 阅读。构建前 [链接处理器](src/remark/repository-links.ts) 会核对仓库目标是否存在，再转换引用。请勿把配置、日志或令牌放进静态目录。
+1. 查阅 [文档地图](../docs/README.md) 并优先更新现有主题。新主题在 `docs/wiki/` 下使用小写短横线文件名和一级标题，操作页面用二级标题。每个主题都要有可复核的步骤与结果。
+2. 在 `guides.json` 的目标分组登记相对于 `docs/` 的文件名，去掉 `.md`，例如 `wiki/nodes`。跨层链接用 `[部署指南](../DEPLOY.md)`。目录与收录列表需要一一对应。
+3. 将管理台路由同步到 [页面索引](../docs/wiki/pages.md)，路径使用行内代码，页面名链接到所在手册的具体章节。改动 [公开页面](../apps/control-plane-web/src/App.tsx) 或 [工作区](../apps/control-plane-web/src/components/console/Workspace.tsx) 时，检查参数路由、独立工作台与兼容跳转。实例控制台的页签键写在 [页签速查表](../docs/wiki/console.md) 中。
+4. 开发规格、API、决策记录等资料仍在 GitHub 阅读。构建前 [链接处理器](src/remark/repository-links.ts) 会核对仓库目标是否存在，再转换引用。请勿把配置、日志或令牌放进静态目录。
 
 ## 检查和部署
 

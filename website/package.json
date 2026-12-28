@@ -5,10 +5,10 @@
   "description": "JianManager 用户文档",
   "scripts": {
     "start": "docusaurus start",
-    "build": "docusaurus build",
+    "build": "docusaurus build && node scripts/index-headings.mjs",
     "serve": "docusaurus serve",
     "clear": "docusaurus clear",
-    "check": "tsc --noEmit && docusaurus build && node scripts/check-build.mjs"
+    "check": "node scripts/check-guides.mjs && tsc --noEmit && docusaurus build && node scripts/index-headings.mjs && node scripts/check-build.mjs"
   },
   "dependencies": {
     "@docusaurus/core": "3.10.2",

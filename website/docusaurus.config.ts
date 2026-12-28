@@ -46,6 +46,7 @@ const config: Config = {
       logo: {alt: '', src: logo},
       items: [
         {type: 'docSidebar', sidebarId: 'handbook', label: '使用手册', position: 'left'},
+        {label: '页面索引', to: '/docs/wiki/pages', position: 'left'},
         {label: '更新日志', href: repo + '/blob/master/CHANGELOG.md', position: 'left'},
         {label: '下载', href: repo + '/releases/latest', position: 'right'},
         {label: 'GitHub', href: repo, position: 'right'},
