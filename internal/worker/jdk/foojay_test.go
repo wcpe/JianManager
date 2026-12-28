@@ -61,7 +61,7 @@ func TestFoojayResolveDownloadURL(t *testing.T) {
 	]}`)
 	defer srv.Close()
 
-	url, err := foojayResolveDownloadURL(srv.Client(), srv.URL, "liberica", 21, "", "x64", "tar.gz")
+	url, err := foojayResolveDownloadURL(t.Context(), srv.Client(), srv.URL, "liberica", 21, "", "x64", "tar.gz")
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
@@ -73,7 +73,7 @@ func TestFoojayResolveDownloadURL(t *testing.T) {
 func TestFoojayResolveEmptyResult(t *testing.T) {
 	srv := fakeFoojay(t, `{"result":[]}`)
 	defer srv.Close()
-	if _, err := foojayResolveDownloadURL(srv.Client(), srv.URL, "liberica", 99, "", "x64", "tar.gz"); err == nil {
+	if _, err := foojayResolveDownloadURL(t.Context(), srv.Client(), srv.URL, "liberica", 99, "", "x64", "tar.gz"); err == nil {
 		t.Fatalf("空结果应返回错误")
 	}
 }
@@ -106,7 +106,7 @@ func TestBuildDownloadURLV_ExtendedVendorUsesFoojay(t *testing.T) {
 	defer srv.Close()
 	t.Setenv("JIANMANAGER_JDK_FOOJAY_BASE", srv.URL)
 
-	u, err := buildDownloadURLV(srv.Client(), "Liberica", 17, "", "x64", "")
+	u, err := buildDownloadURLV(t.Context(), srv.Client(), "Liberica", 17, "", "x64", "")
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
@@ -117,10 +117,10 @@ func TestBuildDownloadURLV_ExtendedVendorUsesFoojay(t *testing.T) {
 
 // TestBuildDownloadURL_DirectVendorsUnchanged 验证 Temurin/Corretto 不带具体版本时仍走原直链回退。
 func TestBuildDownloadURL_DirectVendorsUnchanged(t *testing.T) {
-	if u, err := buildDownloadURLV(nil, "Temurin", 21, "", "x64", ""); err != nil || !strings.Contains(u, "api.adoptium.net") {
+	if u, err := buildDownloadURLV(t.Context(), nil, "Temurin", 21, "", "x64", ""); err != nil || !strings.Contains(u, "api.adoptium.net") {
 		t.Fatalf("Temurin 直链回退异常: url=%q err=%v", u, err)
 	}
-	if u, err := buildDownloadURLV(nil, "Corretto", 21, "", "x64", ""); err != nil || !strings.Contains(u, "corretto.aws") {
+	if u, err := buildDownloadURLV(t.Context(), nil, "Corretto", 21, "", "x64", ""); err != nil || !strings.Contains(u, "corretto.aws") {
 		t.Fatalf("Corretto 直链回退异常: url=%q err=%v", u, err)
 	}
 }

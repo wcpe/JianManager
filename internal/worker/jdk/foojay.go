@@ -166,8 +166,8 @@ func foojayFetch(ctx context.Context, client *http.Client, queryURL string) ([]f
 
 // foojayResolveDownloadURL 经 foojay disco 解析某发行版/版本的下载直链（links.pkg_download_redirect）。
 // 取第一个含下载链接的结果；无结果或无链接报错（调用方据此回退直链或失败）。
-func foojayResolveDownloadURL(client *http.Client, base, distribution string, major int, version, arch, archiveType string) (string, error) {
-	pkgs, err := foojayFetch(context.Background(), client, foojayQuery(base, distribution, major, version, arch, archiveType))
+func foojayResolveDownloadURL(ctx context.Context, client *http.Client, base, distribution string, major int, version, arch, archiveType string) (string, error) {
+	pkgs, err := foojayFetch(ctx, client, foojayQuery(base, distribution, major, version, arch, archiveType))
 	if err != nil {
 		return "", err
 	}
@@ -214,23 +214,21 @@ func FoojayCatalog(ctx context.Context, client *http.Client, base, distribution 
 //   - 未指定 version 的 Temurin/Corretto/Zulu → 沿用原直链回退（buildDownloadURL）。
 //   - 未指定 version 的其它扩厂商（Liberica/Microsoft/Semeru/GraalVM…）→ 经 foojay 取该大版本最新。
 //
-// 经 foojay 解析失败时，对三家直链厂商回退直链；其余厂商返回 foojay 错误。
-func buildDownloadURLV(client *http.Client, vendor string, major int, version, arch, mirrorBase string) (string, error) {
+// 指定具体版本时保留查询错误，不能静默改装最新版。
+func buildDownloadURLV(ctx context.Context, client *http.Client, vendor string, major int, version, arch, mirrorBase string) (string, error) {
+	// 小型元数据查询也要受安装任务取消和时间预算约束，归档下载另由进度看门狗管理。
+	ctx, cancel := context.WithTimeout(ctx, downloadStallTimeout)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	hasVersion := strings.TrimSpace(version) != ""
 	if !hasVersion && isDirectLinkVendor(vendor) {
-		return buildDownloadURL(client, vendor, major, arch, mirrorBase)
+		return buildDownloadURL(ctx, client, vendor, major, arch, mirrorBase)
 	}
 
 	dist := foojayDistribution(vendor)
-	url, err := foojayResolveDownloadURL(client, foojayBase(), dist, major, version, arch, "")
-	if err == nil {
-		return url, nil
-	}
-	// foojay 失败：三家直链厂商仍可回退直链（仅对未指定具体版本可行）。
-	if !hasVersion && isDirectLinkVendor(vendor) {
-		return buildDownloadURL(client, vendor, major, arch, mirrorBase)
-	}
-	return "", err
+	return foojayResolveDownloadURL(ctx, client, foojayBase(), dist, major, version, arch, "")
 }
 
 // isDirectLinkVendor 报告 vendor 是否为有静态直链回退的三家（Temurin/Corretto/Zulu）。

@@ -192,6 +192,9 @@ func (m *Manager) Install(vendor string, major int, arch, installDir, mirrorBase
 func (m *Manager) InstallWithProgress(ctx context.Context, vendor string, major int, version, arch, installDir, mirrorBase string, progress Progress) (Info, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return Info{}, err
+	}
 
 	if vendor == "" || major == 0 {
 		return Info{}, fmt.Errorf("vendor 与 major_version 必填")
@@ -229,12 +232,15 @@ func (m *Manager) InstallWithProgress(ctx context.Context, vendor string, major 
 	client := m.artifactPolicy.Client(m.downloadClient(), "jdk")
 	defer client.CloseIdleConnections()
 	report(0, fmt.Sprintf("解析下载源 %s %d (%s)", vendor, major, arch))
-	downloadURL, err := buildDownloadURLV(client, vendor, major, version, arch, mirrorBase)
+	downloadURL, err := buildDownloadURLV(ctx, client, vendor, major, version, arch, mirrorBase)
 	if err != nil {
 		return Info{}, err
 	}
 	slog.Info("开始下载 JDK", "vendor", vendor, "major", major, "arch", arch, "host", httpclient.ArtifactHost(downloadURL))
 	report(0, "开始下载归档")
+	if err := ctx.Err(); err != nil {
+		return Info{}, err
+	}
 
 	if err := os.MkdirAll(installDir, 0o755); err != nil {
 		return Info{}, fmt.Errorf("创建安装目录失败: %w", err)

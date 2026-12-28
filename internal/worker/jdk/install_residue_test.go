@@ -6,13 +6,15 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
+	"github.com/wcpe/JianManager/internal/platform/httpclient"
 )
 
 // TestInstall_ResidueDirAutoCleared 安装失败/取消遗留的残骸目录（无 bin/java 完成标记）
 // 不再堵死重装：安装前检测到残骸即自动清除并继续。
 // 真机复现：卡死任务遗留 4KB 半截 temurin-21/，此后同版本重装永远撞「目标目录已存在」。
-// 用不支持的 vendor 使流程在「解析下载源」步失败——只要错误不再是「目标目录已存在」
-// 且残骸已被移除，即证明检查已越过并清理，无需真实下载。
+// 让制品策略在解析下载源时明确拒绝测试镜像，无需连接外部 JDK 目录。
 func TestInstall_ResidueDirAutoCleared(t *testing.T) {
 	root := t.TempDir()
 	m := NewManager(filepath.Join(root, "jdks"), nil)
@@ -21,16 +23,12 @@ func TestInstall_ResidueDirAutoCleared(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err := m.InstallWithProgress(context.Background(), "nosuchvendor", 21, "", "x64", residue, "", nil)
-	if err == nil {
-		t.Fatal("不支持的 vendor 应失败")
-	}
-	if strings.Contains(err.Error(), "目标目录已存在") {
-		t.Fatalf("残骸目录不应再堵死安装，实际: %v", err)
-	}
-	if _, statErr := os.Stat(residue); !os.IsNotExist(statErr) {
-		t.Fatalf("残骸目录应被自动清除，仍存在: %s", residue)
-	}
+	policy, err := httpclient.NewArtifactPolicy([]string{"jdk.example.test"})
+	require.NoError(t, err)
+	m.SetArtifactPolicy(policy)
+	_, err = m.InstallWithProgress(t.Context(), "Zulu", 21, "", "x64", residue, "https://mirror.example.test", nil)
+	require.ErrorIs(t, err, httpclient.ErrBlockedTarget)
+	require.NoDirExists(t, residue)
 }
 
 // TestInstall_CompleteDirStillRejected 完好已装目录（有 bin/java 完成标记）仍拒绝覆盖，

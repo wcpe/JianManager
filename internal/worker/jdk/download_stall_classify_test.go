@@ -116,3 +116,32 @@ func TestDownload_CancelSourceLookup(t *testing.T) {
 	require.ErrorAs(t, err, &requestErr)
 	require.EqualError(t, err, "foojay 查询失败: "+requestErr.Error())
 }
+
+// 元数据请求没有归档进度，使用独立上限，任务本身的更短时限仍优先。
+func TestMetadataLookupBudget(t *testing.T) {
+	for _, tc := range []struct {
+		vendor          string
+		budget, elapsed time.Duration
+	}{
+		{"Zulu", 2 * downloadStallTimeout, downloadStallTimeout},
+		{"Liberica", 2 * downloadStallTimeout, downloadStallTimeout},
+		{"Temurin", time.Second, time.Second},
+	} {
+		t.Run(tc.vendor, func(t *testing.T) {
+			t.Setenv("JIANMANAGER_JDK_FOOJAY_BASE", "https://jdk.example.test")
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), tc.budget)
+				defer cancel()
+				client := &http.Client{Transport: pausedDownload{}}
+				version := ""
+				if tc.vendor == "Temurin" {
+					version = "21.0.1"
+				}
+				started := time.Now()
+				_, err := buildDownloadURLV(ctx, client, tc.vendor, 21, version, "x64", "https://mirror.example.test")
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				require.Equal(t, tc.elapsed, time.Since(started))
+			})
+		})
+	}
+}

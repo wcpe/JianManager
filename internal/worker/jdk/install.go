@@ -50,14 +50,14 @@ func envOr(key, def string) string {
 // 最后回退官方源（Temurin 默认 Adoptium）；未支持的 vendor 返回明确错误，提示用 POST /jdks 手动登记。
 // client 用于 Zulu 这类需先查元数据 API 的来源（经进程级出站代理）；
 // client 为 nil 时回退 http.DefaultClient。
-func buildDownloadURL(client *http.Client, vendor string, major int, arch, mirrorBase string) (string, error) {
+func buildDownloadURL(ctx context.Context, client *http.Client, vendor string, major int, arch, mirrorBase string) (string, error) {
 	switch strings.ToLower(vendor) {
 	case "temurin", "adoptium":
 		return temurinURL(jdkMirrorBase(vendor, mirrorBase), major, arch), nil
 	case "corretto", "amazon":
 		return correttoURL(jdkMirrorBase(vendor, mirrorBase), major, arch), nil
 	case "zulu", "azul":
-		return zuluURL(client, jdkMirrorBase(vendor, mirrorBase), major, arch)
+		return zuluURL(ctx, client, jdkMirrorBase(vendor, mirrorBase), major, arch)
 	default:
 		return "", fmt.Errorf("unsupported vendor: %s (supported: Temurin, Corretto, Zulu)", vendor)
 	}
@@ -91,7 +91,7 @@ func correttoURL(base string, major int, arch string) string {
 
 // zuluURL queries the Azul metadata API for the latest Zulu JDK download URL.
 // client 经进程级出站代理；为 nil 时回退 http.DefaultClient。
-func zuluURL(client *http.Client, base string, major int, arch string) (string, error) {
+func zuluURL(ctx context.Context, client *http.Client, base string, major int, arch string) (string, error) {
 	osName := "linux"
 	ext := "tar.gz"
 	if runtime.GOOS == "windows" {
@@ -105,7 +105,11 @@ func zuluURL(client *http.Client, base string, major int, arch string) (string, 
 	if client == nil {
 		client = http.DefaultClient
 	}
-	resp, err := client.Get(apiURL)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
+	if err != nil {
+		return "", fmt.Errorf("构造 Zulu 元数据请求失败: %w", httpclient.ArtifactError(err))
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("zulu metadata API failed: %w", httpclient.ArtifactError(err))
 	}

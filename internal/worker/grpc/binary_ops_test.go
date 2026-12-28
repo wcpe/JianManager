@@ -403,19 +403,38 @@ func TestFetchBinary_ControlPlaneAssetRequiresExplicitScope(t *testing.T) {
 }
 
 func TestFetchBinary_StagedVerificationPreservesInstalledFile(t *testing.T) {
-	srv, stream, dir := newBinaryWorker(t)
-	target := filepath.Join(dir, "app")
-	require.NoError(t, os.MkdirAll(dir, 0o755))
-	require.NoError(t, os.WriteFile(target, []byte("installed"), 0600))
-	artifacttest.New(t, srv, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("new")) }))
-	want := sha256.Sum256([]byte("verified"))
-	require.NoError(t, srv.FetchBinary(&workerpb.FetchBinaryRequest{
-		InstanceUuid: "22222222-2222-2222-2222-222222222222", SourceKind: "url", DestFilename: "app",
-		DownloadUrl: artifacttest.URL, Sha256: hex.EncodeToString(want[:]),
-	}, stream))
-	require.False(t, stream.lastFrame().Success)
-	data, err := os.ReadFile(target)
-	require.NoError(t, err)
-	require.Equal(t, []byte("installed"), data)
-	require.NoFileExists(t, target+".part")
+	for _, kind := range []string{"url", "node_file"} {
+		t.Run(kind, func(t *testing.T) {
+			srv, stream, dir := newBinaryWorker(t)
+			target := filepath.Join(dir, "app")
+			require.NoError(t, os.MkdirAll(dir, 0o755))
+			require.NoError(t, os.WriteFile(target, []byte("installed"), 0o600))
+			want := sha256.Sum256([]byte("verified"))
+			req := &workerpb.FetchBinaryRequest{
+				InstanceUuid: "22222222-2222-2222-2222-222222222222", SourceKind: kind, DestFilename: "app",
+				Sha256: hex.EncodeToString(want[:]),
+			}
+			if kind == "node_file" {
+				req.NodePath = filepath.Join(t.TempDir(), "source")
+				require.NoError(t, os.WriteFile(req.NodePath, []byte("new"), 0o600))
+			} else {
+				artifacttest.New(t, srv, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					_, _ = w.Write([]byte("new"))
+				}))
+				req.DownloadUrl = artifacttest.URL
+			}
+
+			require.NoError(t, srv.FetchBinary(req, stream))
+			frame := stream.lastFrame()
+			require.NotNil(t, frame)
+			require.True(t, frame.Done)
+			require.False(t, frame.Success)
+			got := sha256.Sum256([]byte("new"))
+			require.Equal(t, "sha256 校验不符：期望 "+req.Sha256+" 实得 "+hex.EncodeToString(got[:]), frame.Error)
+			data, err := os.ReadFile(target)
+			require.NoError(t, err)
+			require.Equal(t, []byte("installed"), data)
+			require.NoFileExists(t, target+".part")
+		})
+	}
 }

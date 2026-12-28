@@ -136,16 +136,12 @@ func (s *Server) fetchBinaryFromLocalFile(req *workerpb.FetchBinaryRequest, stre
 	}
 
 	slog.Info("二进制取件开始（节点本地）", "instance", req.InstanceUuid, "src", clean, "dest", dest)
-	size, sum, err := copyBinaryFromFile(clean, target, func(downloaded, total int64) {
+	want := strings.ToLower(strings.TrimSpace(req.Sha256))
+	size, sum, err := copyBinaryFromFile(clean, target, want, func(downloaded, total int64) {
 		_ = stream.Send(&workerpb.FetchBinaryProgress{Downloaded: downloaded, Total: total})
 	})
 	if err != nil {
 		return stream.Send(fetchBinaryFailure(err.Error()))
-	}
-	want := strings.ToLower(strings.TrimSpace(req.Sha256))
-	if want != "" && want != sum {
-		_ = os.Remove(target)
-		return stream.Send(fetchBinaryFailure(fmt.Sprintf("sha256 校验不符：期望 %s 实得 %s", want, sum)))
 	}
 	if err := applyBinaryExecutable(target, req.Executable); err != nil {
 		return stream.Send(fetchBinaryFailure(err.Error()))
@@ -216,7 +212,11 @@ func downloadBinaryWithProgress(ctx context.Context, client *http.Client, url, t
 		_ = os.Remove(tmpPath)
 		return 0, "", fmt.Errorf("二进制下载不完整：期望 %d 字节实得 %d 字节", resp.ContentLength, size)
 	}
-	sum := hex.EncodeToString(h.Sum(nil))
+	return commitBinary(tmpPath, target, size, hex.EncodeToString(h.Sum(nil)), want)
+}
+
+// 两种来源都先校验已关闭的临时文件。摘要不符时保留先前安装的二进制。
+func commitBinary(tmpPath, target string, size int64, sum, want string) (int64, string, error) {
 	if want != "" && want != sum {
 		_ = os.Remove(tmpPath)
 		return 0, "", fmt.Errorf("sha256 校验不符：期望 %s 实得 %s", want, sum)
@@ -230,7 +230,7 @@ func downloadBinaryWithProgress(ctx context.Context, client *http.Client, url, t
 
 // copyBinaryFromFile 就地复制本地文件到 target（同样「临时文件 + 原子 rename」），
 // 边拷边算 sha256 并回调进度。用于 node_file 来源。
-func copyBinaryFromFile(src, target string, onProgress func(downloaded, total int64)) (int64, string, error) {
+func copyBinaryFromFile(src, target, want string, onProgress func(downloaded, total int64)) (int64, string, error) {
 	in, err := os.Open(src)
 	if err != nil {
 		return 0, "", fmt.Errorf("打开节点本地文件失败: %w", err)
@@ -265,11 +265,7 @@ func copyBinaryFromFile(src, target string, onProgress func(downloaded, total in
 		_ = os.Remove(tmpPath)
 		return 0, "", fmt.Errorf("复制不完整：源 %d 字节，实得 %d 字节（源文件可能在复制期间被改写）", st.Size(), size)
 	}
-	if err := os.Rename(tmpPath, target); err != nil {
-		_ = os.Remove(tmpPath)
-		return 0, "", fmt.Errorf("落位二进制文件失败: %w", err)
-	}
-	return size, hex.EncodeToString(h.Sum(nil)), nil
+	return commitBinary(tmpPath, target, size, hex.EncodeToString(h.Sum(nil)), want)
 }
 
 // copyWithProgress 把 src 拷到 dst，按 binaryProgressStride 回调进度（total<=0 表示未知长度）。
