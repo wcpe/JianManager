@@ -141,6 +141,8 @@ func (d *daemonStrategy) Start(ctx context.Context) error {
 		PIDDir:                     d.pidDir,
 		ProbePort:                  d.spec.ProbePort,
 		GracefulStopTimeoutSeconds: d.spec.GracefulStopTimeoutSeconds,
+		CPULimit:                   d.spec.CPULimit,
+		MemLimitMB:                 d.spec.MemLimitMB,
 	}
 	cfgBytes, err := json.Marshal(cfg)
 	if err != nil {

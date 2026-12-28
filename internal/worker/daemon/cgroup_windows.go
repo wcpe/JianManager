@@ -20,6 +20,11 @@ func queryWorkerUnitKillMode(string, bool) (string, bool) { return "", false }
 // EscapeWorkerUnitCgroup 在 Windows 上无事可做，恒返回未迁移。
 func EscapeWorkerUnitCgroup(instanceUUID string) (string, error) { return "", nil }
 
+// EscapeWorkerUnitCgroupWithLimits 在 Windows 上无事可做。
+func EscapeWorkerUnitCgroupWithLimits(instanceUUID string, cpuLimit float64, memLimitMB int64) (string, error) {
+	return "", nil
+}
+
 // MigratePIDTreeToCgroup 在 Windows 上无事可做。
 func MigratePIDTreeToCgroup(rootPID int, instanceUUID string) (int, error) { return 0, nil }
 

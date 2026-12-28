@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,6 +44,13 @@ func readOwnCgroupPath() (string, error) {
 // 不返回错误即视为「无需迁移」（非 service 单元、隔离被开关关闭等）；返回错误表示尝试过但失败，
 // 调用方只告警、保持原状。
 func EscapeWorkerUnitCgroup(instanceUUID string) (string, error) {
+	return EscapeWorkerUnitCgroupWithLimits(instanceUUID, 0, 0)
+}
+
+// EscapeWorkerUnitCgroupWithLimits 把 wrapper 迁入实例专属 cgroup，并在迁移前写入
+// cgroup v2 的 CPU/内存硬限制。限制写入失败时返回错误，调用方可 fail-closed，避免实例
+// 在配置了限额的情况下退回到无保护运行。
+func EscapeWorkerUnitCgroupWithLimits(instanceUUID string, cpuLimit float64, memLimitMB int64) (string, error) {
 	if !CgroupIsolationEnabled() {
 		slog.Debug("daemon 子树 cgroup 隔离已由环境开关关闭", "env", EnvCgroupIsolation)
 		return "", nil
@@ -58,13 +66,128 @@ func EscapeWorkerUnitCgroup(instanceUUID string) (string, error) {
 		return "", nil
 	}
 	dir := cgroupFSPath(target)
+	if cpuLimit > 0 || memLimitMB > 0 {
+		if err := enableCgroupControllers(filepath.Dir(dir), cpuLimit > 0, memLimitMB > 0); err != nil {
+			return "", err
+		}
+	}
 	if err := ensureCgroupDir(dir); err != nil {
 		return "", err
+	}
+	if cpuLimit > 0 || memLimitMB > 0 {
+		if err := configureCgroupLimits(dir, cpuLimit, memLimitMB); err != nil {
+			return "", err
+		}
 	}
 	if err := movePIDToCgroup(os.Getpid(), dir); err != nil {
 		return "", err
 	}
 	return dir, nil
+}
+
+const (
+	cgroupCPUPeriodUS           int64 = 100000
+	cgroupMemoryHeadroomPercent       = 25
+)
+
+// enableCgroupControllers makes the requested controllers available to a newly created
+// child cgroup. systemd may rewrite subtree_control during reloads, so this is intentionally
+// repeated at instance start instead of treated as a one-time host setup step.
+func enableCgroupControllers(parent string, cpu, memory bool) error {
+	path := filepath.Join(parent, "cgroup.subtree_control")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("读取 %s 失败: %w", path, err)
+	}
+	current := map[string]bool{}
+	for _, item := range strings.Fields(string(raw)) {
+		current[strings.TrimPrefix(item, "+")] = true
+	}
+	var missing []string
+	if cpu && !current["cpu"] {
+		missing = append(missing, "+cpu")
+	}
+	if memory && !current["memory"] {
+		missing = append(missing, "+memory")
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	if err := os.WriteFile(path, []byte(strings.Join(missing, " ")), 0o644); err != nil {
+		return fmt.Errorf("启用 %s 的 cgroup 控制器失败: %w", parent, err)
+	}
+	return nil
+}
+
+// configureCgroupLimits writes leaf limits before any instance process is moved in.
+// memory.max includes a 25% native-memory headroom above JM's fixed heap limit.
+// memory.oom.group groups the wrapper and Java process for OOM handling, while
+// memory.swap.max=0 avoids swap thrashing when the hard cap is reached.
+func configureCgroupLimits(dir string, cpuLimit float64, memLimitMB int64) error {
+	if cpuLimit < 0 || math.IsNaN(cpuLimit) || math.IsInf(cpuLimit, 0) {
+		return fmt.Errorf("非法 CPU 限制 %.3f", cpuLimit)
+	}
+	if memLimitMB < 0 {
+		return fmt.Errorf("非法内存限制 %d MiB", memLimitMB)
+	}
+	cpuValue := "max " + fmt.Sprint(cgroupCPUPeriodUS)
+	if cpuLimit > 0 {
+		quota := int64(math.Ceil(cpuLimit * float64(cgroupCPUPeriodUS)))
+		if quota < 1 {
+			quota = 1
+		}
+		cpuValue = fmt.Sprintf("%d %d", quota, cgroupCPUPeriodUS)
+	}
+	if err := writeCgroupValue(filepath.Join(dir, "cpu.max"), cpuValue); err != nil {
+		if cpuLimit > 0 {
+			return err
+		}
+	}
+	memoryValue := "max"
+	if memLimitMB > 0 {
+		hardLimitMB, err := cgroupMemoryLimitMB(memLimitMB)
+		if err != nil {
+			return err
+		}
+		memoryValue = strconv.FormatInt(hardLimitMB*1024*1024, 10)
+	}
+	if err := writeCgroupValue(filepath.Join(dir, "memory.max"), memoryValue); err != nil {
+		if memLimitMB > 0 {
+			return err
+		}
+	}
+	if memLimitMB > 0 {
+		if err := writeCgroupValue(filepath.Join(dir, "memory.oom.group"), "1"); err != nil {
+			return err
+		}
+		if err := writeCgroupValue(filepath.Join(dir, "memory.swap.max"), "0"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func cgroupMemoryLimitMB(memLimitMB int64) (int64, error) {
+	if memLimitMB <= 0 {
+		return memLimitMB, nil
+	}
+	if memLimitMB > math.MaxInt64/2 {
+		return 0, fmt.Errorf("内存限制 %d MiB 加 native 余量后溢出", memLimitMB)
+	}
+	extra := (memLimitMB / 100) * cgroupMemoryHeadroomPercent
+	extra += (memLimitMB%100*cgroupMemoryHeadroomPercent + 99) / 100
+	hardLimitMB := memLimitMB + extra
+	if hardLimitMB > math.MaxInt64/(1024*1024) {
+		return 0, fmt.Errorf("内存限制 %d MiB 加 native 余量后溢出", memLimitMB)
+	}
+	return hardLimitMB, nil
+}
+
+func writeCgroupValue(path, value string) error {
+	if err := os.WriteFile(path, []byte(value+"\n"), 0o644); err != nil {
+		return fmt.Errorf("写入 %s=%s 失败: %w", path, value, err)
+	}
+	return nil
 }
 
 // MigratePIDTreeToCgroup 把 rootPID 及其全部后代迁入该实例的隔离目录，返回成功迁移的进程数。

@@ -42,7 +42,9 @@ type WrapperConfig struct {
 	// GracefulStopTimeoutSeconds 优雅停止后等待进程自行退出的上限（秒，CP 从平台设置
 	// graceful_stop.timeout 取生效值后于启动时下发）。>0 时 wrapper 用它做超时强杀兜底；
 	// 0=未指定，回退环境变量/默认。值在启动时定型，故对设置变更后「新启动」的实例生效。
-	GracefulStopTimeoutSeconds int `json:"graceful_stop_timeout_seconds,omitempty"`
+	GracefulStopTimeoutSeconds int     `json:"graceful_stop_timeout_seconds,omitempty"`
+	CPULimit                   float64 `json:"cpu_limit,omitempty"`
+	MemLimitMB                 int64   `json:"mem_limit_mb,omitempty"`
 }
 
 // 环境变量键名约定。Worker spawn wrapper 时写入这些变量。
@@ -184,9 +186,12 @@ func (w *Wrapper) run(ready chan<- struct{}) error {
 	//
 	// 位置是硬约束：必须在 startJava 之前——子进程 fork 时继承父进程当时的 cgroup，先迁后生才能让
 	// java（及 sh -c 包裹）一并落在隔离目录内，一起免疫单元级 SIGTERM。迁移失败只告警、保持原状。
-	if dir, err := EscapeWorkerUnitCgroup(w.cfg.InstanceUUID); err != nil {
+	if dir, err := EscapeWorkerUnitCgroupWithLimits(w.cfg.InstanceUUID, w.cfg.CPULimit, w.cfg.MemLimitMB); err != nil {
 		slog.Warn("daemon 子树迁出 Worker 单元 cgroup 失败，保持原有 cgroup（重启系统单元时会被连坐）",
 			"instanceId", w.cfg.InstanceUUID, "error", err)
+		if w.cfg.CPULimit > 0 || w.cfg.MemLimitMB > 0 {
+			return fmt.Errorf("配置 daemon cgroup 硬限制失败: %w", err)
+		}
 	} else if dir != "" {
 		slog.Info("daemon 子树已迁出 Worker 单元 cgroup（重启单元不再连坐）",
 			"instanceId", w.cfg.InstanceUUID, "cgroup", dir)
