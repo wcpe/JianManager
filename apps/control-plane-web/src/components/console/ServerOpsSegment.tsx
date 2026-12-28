@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
-import { dispatchBusiness } from '@/api/business'
+import { dispatchBusiness, fetchBusinessManifest } from '@/api/business'
 import { executeBusinessBatch, previewBusinessBatch } from '@/api/businessBatch'
 import { newUUID } from '@/lib/shared/uuid'
 import { Button } from '@jianmanager/ui/components/button'
@@ -171,60 +171,107 @@ async function writePlayerAction(instanceId: number, input: PendingPlayerAction 
 const CARD = 'rounded-lg border border-border bg-card p-3'
 
 export default function ServerOpsSegment({ instanceId }: { instanceId: number }) {
+  const manifest = useQuery({
+    queryKey: ['business-manifest', instanceId],
+    queryFn: () => fetchBusinessManifest(instanceId),
+    enabled: !!instanceId,
+    refetchOnMount: 'always',
+    retry: false,
+    refetchInterval: 30_000,
+  })
+
+  // 刚挂载时先核实探针能力，避免沿用同一实例更换服务端前的缓存开始轮询。
+  if (!instanceId || manifest.isPending || (!manifest.isFetchedAfterMount && manifest.isFetching)) {
+    return <div className="p-4 text-sm text-muted-foreground">正在读取运维能力…</div>
+  }
+  const result = manifest.data
+  const ops = result?.available ? result.output?.domains?.serverops : undefined
+  // 聚合成功时，单个域仍可能只返回 error。此时不能套用旧版清单的兼容逻辑。
+  const paused = manifest.isError || !ops || typeof ops.error === 'string'
+
+  // 与玩家页保持兼容，只有完整声明才能证明某个动作不受支持。权限仍由服务端校验。
+  const actions = ops?.specDeclared === true && ops.actions?.every((a) => typeof a.action === 'string' && a.action.trim() !== '')
+    ? new Set(ops.actions.map((a) => a.action))
+    : undefined
+  const supports = (name: string) => actions === undefined || actions.has(name)
+  const canManagePlayers = supports('player.action')
+  const missing = [
+    !supports('status') && '服务器概览与世界',
+    !supports('players') && '在线玩家',
+    !supports('whitelist') && '白名单',
+    !supports('settings.runtime') && '运行中设置',
+    !supports('config.catalog') && '配置文件',
+  ].filter(Boolean)
+
+  return (
+    <div key={instanceId} className="flex min-h-0 flex-col gap-3 overflow-y-auto p-3">
+      {paused && (
+        <div className="rounded-lg border p-4 text-sm">
+          <p>{manifest.error?.message || result?.error || ops?.error || '探针未提供 serverops 业务域'}</p>
+          <Button className="mt-2" variant="outline" onClick={() => void manifest.refetch()}>重试</Button>
+        </div>
+      )}
+      {!paused && missing.length > 0 && (
+        <p className="text-xs text-muted-foreground">当前探针不提供{missing.join('、')}。</p>
+      )}
+      {!paused && supports('status') && <StatusSection instanceId={instanceId} canUpdate={supports('world.update')} />}
+      {!paused && supports('players') && (
+        // 治理能力发生变化时一并清除已打开的确认框及待执行操作。
+        <PlayersSection key={String(canManagePlayers)} instanceId={instanceId} canUpdate={canManagePlayers} />
+      )}
+      {!paused && supports('whitelist') && <WhitelistSection instanceId={instanceId} canUpdate={supports('whitelist.update')} />}
+      {/* 临时失联时停用并隐藏编辑器，保留同一实例的未保存草稿。确认撤回能力后再卸载。 */}
+      <fieldset disabled={paused} hidden={paused} className={paused ? 'hidden' : 'contents'}>
+        {(paused || supports('settings.runtime')) && (
+          <RuntimeSettingsSection instanceId={instanceId} paused={paused} canUpdate={supports('setting.set')} />
+        )}
+        {(paused || supports('config.catalog')) && (
+          <details className={CARD}>
+            <summary className="cursor-pointer text-sm font-medium">配置文件（重启生效）</summary>
+            <div className="mt-3">
+              <ConfigSection
+                instanceId={instanceId}
+                paused={paused}
+                canRead={supports('config.read')}
+                canSet={supports('config.set')}
+                canUnset={supports('config.unset')}
+              />
+            </div>
+          </details>
+        )}
+      </fieldset>
+    </div>
+  )
+}
+
+interface SectionProps {
+  instanceId: number
+  canUpdate: boolean
+}
+
+function useReloadServerOps(instanceId: number) {
   const client = useQueryClient()
+  return () => {
+    void client.invalidateQueries({ queryKey: ['serverops-status', instanceId] })
+    void client.invalidateQueries({ queryKey: ['serverops-players', instanceId] })
+    void client.invalidateQueries({ queryKey: ['serverops-whitelist', instanceId] })
+    void client.invalidateQueries({ queryKey: ['serverops-config', instanceId] })
+  }
+}
+
+function StatusSection({ instanceId, canUpdate }: SectionProps) {
+  const reload = useReloadServerOps(instanceId)
   const status = useQuery({
     queryKey: ['serverops-status', instanceId],
     queryFn: () => call<ServerOpsStatus>(instanceId, 'status'),
     enabled: !!instanceId,
     refetchInterval: 15_000,
   })
-  const players = useQuery({
-    queryKey: ['serverops-players', instanceId],
-    queryFn: () => call<{ total: number; max: number; players: PlayerRow[] }>(instanceId, 'players'),
-    enabled: !!instanceId,
-    refetchInterval: 15_000,
-  })
-  const whitelist = useQuery({
-    queryKey: ['serverops-whitelist', instanceId],
-    queryFn: () => call<Whitelist>(instanceId, 'whitelist'),
-    enabled: !!instanceId,
-  })
-
-  const reload = () => {
-    void client.invalidateQueries({ queryKey: ['serverops-status', instanceId] })
-    void client.invalidateQueries({ queryKey: ['serverops-players', instanceId] })
-    void client.invalidateQueries({ queryKey: ['serverops-whitelist', instanceId] })
-    void client.invalidateQueries({ queryKey: ['serverops-config', instanceId] })
-  }
-
-  const [pendingPlayerAction, setPendingPlayerAction] = useState<PendingPlayerAction | null>(null)
-  const [playerActionReason, setPlayerActionReason] = useState('')
-  const action = useMutation({
-    mutationFn: async (input: PendingPlayerAction & { reason: string }) => writePlayerAction(instanceId, input),
-    onSuccess: () => {
-      toast.success('操作已下发')
-      setPendingPlayerAction(null)
-      setPlayerActionReason('')
-      reload()
-    },
-    onError: (error: Error) => toast.error(error.message),
-  })
-
   const worldAction = useMutation({
     mutationFn: async (input: { world: string; body: Record<string, unknown> }) =>
       write(instanceId, 'world.update', { world: input.world, ...input.body }, 'JM 控制台调整世界参数'),
     onSuccess: () => {
       toast.success('世界参数已调整')
-      reload()
-    },
-    onError: (error: Error) => toast.error(error.message),
-  })
-
-  const whitelistAction = useMutation({
-    mutationFn: async (input: { action: string; player?: string }) =>
-      write(instanceId, 'whitelist.update', input, 'JM 控制台调整白名单'),
-    onSuccess: () => {
-      toast.success('白名单已更新')
       reload()
     },
     onError: (error: Error) => toast.error(error.message),
@@ -237,7 +284,7 @@ export default function ServerOpsSegment({ instanceId }: { instanceId: number })
   if (status.isError) {
     return (
       <div className="m-3 rounded-lg border border-destructive/40 bg-destructive/10 p-4 text-sm">
-        <div className="font-medium text-destructive">serverops 业务域不可用</div>
+        <div className="font-medium text-destructive">服务器概览暂不可用</div>
         <p className="mt-1 text-muted-foreground">
           {(status.error as Error).message}
         </p>
@@ -255,7 +302,7 @@ export default function ServerOpsSegment({ instanceId }: { instanceId: number })
   if (data === undefined) return null
 
   return (
-    <div className="flex min-h-0 flex-col gap-3 overflow-y-auto p-3">
+    <>
       <div className="grid grid-cols-2 gap-2 xl:grid-cols-4">
         <Stat label="在线玩家" value={`${data.server.onlinePlayers}`} unit={`/ ${data.server.maxPlayers}`} />
         <Stat
@@ -278,54 +325,6 @@ export default function ServerOpsSegment({ instanceId }: { instanceId: number })
         </p>
       </section>
 
-      <section className="min-h-0">
-        <div className="flex items-center justify-between pb-1">
-          <h4 className="text-sm font-medium">在线玩家</h4>
-          <span className="text-xs text-muted-foreground">
-            {players.data?.total ?? '—'} / {players.data?.max ?? '—'}
-          </span>
-        </div>
-        {players.isError && <div className="text-xs text-destructive">{(players.error as Error).message}</div>}
-        {(players.data?.players.length ?? 0) === 0 ? (
-          <div className="rounded-lg border border-dashed p-3 text-xs text-muted-foreground">当前没有玩家在线</div>
-        ) : (
-          <div className="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3">
-            {players.data?.players.map((player) => (
-              <div key={`${player.name}-${player.world}`} className="rounded-lg border p-2">
-                <div className="flex items-center justify-between">
-                  <div className="truncate text-sm font-medium">{player.name}</div>
-                  <span className={player.ping < 120 ? 'text-xs text-status-success' : 'text-xs text-amber-600'}>
-                    {player.ping} ms
-                  </span>
-                </div>
-                <div className="mt-1 text-xs text-muted-foreground">
-                  {player.world} · {player.gamemode} · Lv {player.level} · ❤ {player.health.toFixed(1)}
-                  {player.op ? ' · OP' : ''}
-                </div>
-                <div className="mt-2 flex gap-2">
-                  <button
-                    type="button"
-                    className="rounded border px-2 py-0.5 text-xs hover:bg-accent"
-                    disabled={action.isPending}
-                    onClick={() => setPendingPlayerAction({ action: 'kick', player: player.name })}
-                  >
-                    踢出
-                  </button>
-                  <button
-                    type="button"
-                    className="rounded border px-2 py-0.5 text-xs hover:bg-accent"
-                    disabled={action.isPending}
-                    onClick={() => setPendingPlayerAction({ action: player.op ? 'deop' : 'op', player: player.name })}
-                  >
-                    {player.op ? '取消 OP' : '设为 OP'}
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
-
       <section className={CARD}>
         <h4 className="text-sm font-medium">世界</h4>
         <div className="mt-2 grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3">
@@ -341,52 +340,96 @@ export default function ServerOpsSegment({ instanceId }: { instanceId: number })
                 {world.environment} · PVP {world.pvp ? '开' : '关'} · {world.thundering ? '雷雨' : world.storm ? '雨' : '晴'} ·{' '}
                 {world.entities} 实体
               </div>
-              <div className="mt-2 flex flex-wrap gap-1">
-                <MiniButton onClick={() => worldAction.mutate({ world: world.name, body: { time: 'day' } })}>白天</MiniButton>
-                <MiniButton onClick={() => worldAction.mutate({ world: world.name, body: { time: 'night' } })}>夜晚</MiniButton>
-                <MiniButton onClick={() => worldAction.mutate({ world: world.name, body: { weather: 'clear' } })}>晴天</MiniButton>
-                <MiniButton onClick={() => worldAction.mutate({ world: world.name, body: { weather: 'thunder' } })}>雷雨</MiniButton>
-              </div>
+              {canUpdate && (
+                <div className="mt-2 flex flex-wrap gap-1">
+                  <MiniButton onClick={() => worldAction.mutate({ world: world.name, body: { time: 'day' } })}>白天</MiniButton>
+                  <MiniButton onClick={() => worldAction.mutate({ world: world.name, body: { time: 'night' } })}>夜晚</MiniButton>
+                  <MiniButton onClick={() => worldAction.mutate({ world: world.name, body: { weather: 'clear' } })}>晴天</MiniButton>
+                  <MiniButton onClick={() => worldAction.mutate({ world: world.name, body: { weather: 'thunder' } })}>雷雨</MiniButton>
+                </div>
+              )}
             </div>
           ))}
         </div>
       </section>
+    </>
+  )
+}
 
-      <section className={CARD}>
-        <div className="flex items-center justify-between">
-          <h4 className="text-sm font-medium">白名单</h4>
-          <span className={whitelist.data?.enabled === true ? 'text-xs text-status-success' : 'text-xs text-muted-foreground'}>
-            {whitelist.data?.enabled === true ? '已开启' : '已关闭'}
+function PlayersSection({ instanceId, canUpdate }: SectionProps) {
+  const reload = useReloadServerOps(instanceId)
+  const players = useQuery({
+    queryKey: ['serverops-players', instanceId],
+    queryFn: () => call<{ total: number; max: number; players: PlayerRow[] }>(instanceId, 'players'),
+    enabled: !!instanceId,
+    refetchInterval: 15_000,
+  })
+  const [pendingPlayerAction, setPendingPlayerAction] = useState<PendingPlayerAction | null>(null)
+  const [playerActionReason, setPlayerActionReason] = useState('')
+  const action = useMutation({
+    mutationFn: async (input: PendingPlayerAction & { reason: string }) => writePlayerAction(instanceId, input),
+    onSuccess: () => {
+      toast.success('操作已下发')
+      setPendingPlayerAction(null)
+      setPlayerActionReason('')
+      reload()
+    },
+    onError: (error: Error) => toast.error(error.message),
+  })
+
+  if (players.isPending) return <div className="text-xs text-muted-foreground">正在读取在线玩家…</div>
+  if (players.isError) return <div className="text-xs text-destructive">{players.error.message}</div>
+
+  return (
+    <>
+      <section>
+        <div className="flex items-center justify-between pb-1">
+          <h4 className="text-sm font-medium">在线玩家</h4>
+          <span className="text-xs text-muted-foreground">
+            {players.data.total} / {players.data.max}
           </span>
         </div>
-        <div className="mt-2 flex flex-wrap gap-1">
-          <MiniButton onClick={() => whitelistAction.mutate({ action: 'enable' })}>开启</MiniButton>
-          <MiniButton onClick={() => whitelistAction.mutate({ action: 'disable' })}>关闭</MiniButton>
-          {whitelist.data?.players.map((name) => (
-            <button
-              key={name}
-              type="button"
-              className="rounded-full border px-2 py-0.5 text-xs hover:bg-accent"
-              title="点击移除"
-              onClick={() => whitelistAction.mutate({ action: 'remove', player: name })}
-            >
-              {name} ×
-            </button>
-          ))}
-          {(whitelist.data?.players.length ?? 0) === 0 && (
-            <span className="text-xs text-muted-foreground">名单为空</span>
-          )}
-        </div>
+        {players.data.players.length === 0 ? (
+          <div className="rounded-lg border border-dashed p-3 text-xs text-muted-foreground">当前没有玩家在线</div>
+        ) : (
+          <div className="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3">
+            {players.data.players.map((player) => (
+              <div key={`${player.name}-${player.world}`} className="rounded-lg border p-2">
+                <div className="flex items-center justify-between">
+                  <div className="truncate text-sm font-medium">{player.name}</div>
+                  <span className={player.ping < 120 ? 'text-xs text-status-success' : 'text-xs text-amber-600'}>
+                    {player.ping} ms
+                  </span>
+                </div>
+                <div className="mt-1 text-xs text-muted-foreground">
+                  {player.world} · {player.gamemode} · Lv {player.level} · ❤ {player.health.toFixed(1)}
+                  {player.op ? ' · OP' : ''}
+                </div>
+                {canUpdate && (
+                  <div className="mt-2 flex gap-2">
+                    <button
+                      type="button"
+                      className="rounded border px-2 py-0.5 text-xs hover:bg-accent"
+                      disabled={action.isPending}
+                      onClick={() => setPendingPlayerAction({ action: 'kick', player: player.name })}
+                    >
+                      踢出
+                    </button>
+                    <button
+                      type="button"
+                      className="rounded border px-2 py-0.5 text-xs hover:bg-accent"
+                      disabled={action.isPending}
+                      onClick={() => setPendingPlayerAction({ action: player.op ? 'deop' : 'op', player: player.name })}
+                    >
+                      {player.op ? '取消 OP' : '设为 OP'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
       </section>
-
-      <RuntimeSettingsSection instanceId={instanceId} />
-
-      <details className={CARD}>
-        <summary className="cursor-pointer text-sm font-medium">配置文件（重启生效）</summary>
-        <div className="mt-3">
-          <ConfigSection instanceId={instanceId} />
-        </div>
-      </details>
 
       <Dialog
         open={pendingPlayerAction !== null}
@@ -442,7 +485,62 @@ export default function ServerOpsSegment({ instanceId }: { instanceId: number })
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </div>
+    </>
+  )
+}
+
+function WhitelistSection({ instanceId, canUpdate }: SectionProps) {
+  const reload = useReloadServerOps(instanceId)
+  const whitelist = useQuery({
+    queryKey: ['serverops-whitelist', instanceId],
+    queryFn: () => call<Whitelist>(instanceId, 'whitelist'),
+    enabled: !!instanceId,
+  })
+
+  const whitelistAction = useMutation({
+    mutationFn: async (input: { action: string; player?: string }) =>
+      write(instanceId, 'whitelist.update', input, 'JM 控制台调整白名单'),
+    onSuccess: () => {
+      toast.success('白名单已更新')
+      reload()
+    },
+    onError: (error: Error) => toast.error(error.message),
+  })
+
+  if (whitelist.isPending) return <div className="text-xs text-muted-foreground">正在读取白名单…</div>
+  if (whitelist.isError) return <div className="text-xs text-destructive">{whitelist.error.message}</div>
+
+  return (
+    <section className={CARD}>
+      <div className="flex items-center justify-between">
+        <h4 className="text-sm font-medium">白名单</h4>
+        <span className={whitelist.data.enabled ? 'text-xs text-status-success' : 'text-xs text-muted-foreground'}>
+          {whitelist.data.enabled ? '已开启' : '已关闭'}
+        </span>
+      </div>
+      <div className="mt-2 flex flex-wrap gap-1">
+        {canUpdate && (
+          <>
+            <MiniButton onClick={() => whitelistAction.mutate({ action: 'enable' })}>开启</MiniButton>
+            <MiniButton onClick={() => whitelistAction.mutate({ action: 'disable' })}>关闭</MiniButton>
+          </>
+        )}
+        {whitelist.data.players.map((name) => canUpdate ? (
+          <button
+            key={name}
+            type="button"
+            className="rounded-full border px-2 py-0.5 text-xs hover:bg-accent"
+            title="点击移除"
+            onClick={() => whitelistAction.mutate({ action: 'remove', player: name })}
+          >
+            {name} ×
+          </button>
+        ) : <span key={name} className="text-xs">{name}</span>)}
+        {whitelist.data.players.length === 0 && (
+          <span className="text-xs text-muted-foreground">名单为空</span>
+        )}
+      </div>
+    </section>
   )
 }
 
@@ -467,13 +565,17 @@ function MiniButton({ children, onClick }: { children: ReactNode; onClick: () =>
 }
 
 /** 运行中设置（内存里正在生效的值，改完立即生效）。 */
-function RuntimeSettingsSection({ instanceId }: { instanceId: number }) {
+function RuntimeSettingsSection({ instanceId, canUpdate, paused }: SectionProps & { paused: boolean }) {
   const client = useQueryClient()
   const settings = useQuery({
     queryKey: ['serverops-settings', instanceId],
     queryFn: () => call<RuntimeSettings>(instanceId, 'settings.runtime'),
-    enabled: !!instanceId,
+    enabled: !paused,
   })
+  // 编辑器保留挂载时，enabled 只能阻止新查询，已排队的重试需要显式取消。
+  useEffect(() => {
+    if (paused) void client.cancelQueries({ queryKey: ['serverops-settings', instanceId] })
+  }, [client, instanceId, paused])
 
   const save = useMutation({
     mutationFn: async (input: { key: string; value: unknown }) =>
@@ -503,6 +605,7 @@ function RuntimeSettingsSection({ instanceId }: { instanceId: number }) {
           <RuntimeSettingRow
             key={`${setting.key}:${String(setting.value ?? '')}`}
             setting={setting}
+            canUpdate={canUpdate}
             busy={save.isPending}
             onSave={(value) => save.mutate({ key: setting.key, value })}
           />
@@ -519,6 +622,7 @@ function RuntimeSettingsSection({ instanceId }: { instanceId: number }) {
               <RuntimeSettingRow
                 key={`${world.world}:${setting.key}:${String(setting.value ?? '')}`}
                 setting={setting}
+                canUpdate={canUpdate}
                 busy={save.isPending}
                 onSave={(value) => save.mutate({ key: setting.key, value })}
               />
@@ -532,16 +636,18 @@ function RuntimeSettingsSection({ instanceId }: { instanceId: number }) {
 
 function RuntimeSettingRow({
   setting,
+  canUpdate,
   busy,
   onSave,
 }: {
   setting: RuntimeSetting
+  canUpdate: boolean
   busy: boolean
   onSave: (value: unknown) => void
 }) {
   const [draft, setDraft] = useState(String(setting.value ?? ''))
 
-  if (!setting.editable) {
+  if (!canUpdate || !setting.editable) {
     return (
       <div className="flex items-center justify-between gap-2 rounded border px-2 py-1">
         <span className="truncate text-xs text-muted-foreground" title={setting.hint}>
@@ -620,12 +726,18 @@ function RuntimeSettingRow({
 }
 
 /** 配置文件逐项编辑（增删改查）。 */
-function ConfigSection({ instanceId }: { instanceId: number }) {
+function ConfigSection({ instanceId, paused, canRead, canSet, canUnset }: {
+  paused: boolean
+  instanceId: number
+  canRead: boolean
+  canSet: boolean
+  canUnset: boolean
+}) {
   const client = useQueryClient()
   const catalog = useQuery({
     queryKey: ['serverops-config-catalog', instanceId],
     queryFn: () => call<{ files: ConfigFileInfo[] }>(instanceId, 'config.catalog'),
-    enabled: !!instanceId,
+    enabled: !paused,
   })
   const [active, setActive] = useState<string | null>(null)
   const files = catalog.data?.files ?? []
@@ -633,8 +745,12 @@ function ConfigSection({ instanceId }: { instanceId: number }) {
   const config = useQuery({
     queryKey: ['serverops-config', instanceId, active],
     queryFn: () => call<ConfigFile>(instanceId, 'config.read', { file: active }),
-    enabled: !!instanceId && active !== null,
+    enabled: !paused && canRead && active !== null,
   })
+  useEffect(() => {
+    if (paused) void client.cancelQueries({ queryKey: ['serverops-config-catalog', instanceId] })
+    if (paused || !canRead) void client.cancelQueries({ queryKey: ['serverops-config', instanceId] })
+  }, [client, instanceId, paused, canRead])
 
   const save = useMutation({
     mutationFn: async (input: { key: string; value: string }) =>
@@ -665,7 +781,9 @@ function ConfigSection({ instanceId }: { instanceId: number }) {
     <section className={CARD}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h4 className="text-sm font-medium">配置文件（Spigot / Paper / Bukkit）</h4>
-        <span className="text-xs text-muted-foreground">改动写入磁盘，重启后生效；写前自动备份</span>
+        {(canSet || canUnset) && canRead && (
+          <span className="text-xs text-muted-foreground">写前自动备份，重启后生效</span>
+        )}
       </div>
 
       {catalog.isError && <div className="mt-2 text-xs text-destructive">{(catalog.error as Error).message}</div>}
@@ -675,27 +793,27 @@ function ConfigSection({ instanceId }: { instanceId: number }) {
           <button
             key={file.file}
             type="button"
-            disabled={!file.exists}
+            disabled={!file.exists || !canRead}
             className={`rounded border px-2 py-0.5 text-xs transition-colors ${
               active === file.file ? 'bg-primary text-primary-foreground' : 'hover:bg-accent'
             } ${file.exists ? '' : 'opacity-50'}`}
             onClick={() => setActive(file.file)}
-            title={file.exists ? file.note : '文件不存在'}
+            title={!canRead ? '探针未提供配置读取能力' : file.exists ? file.note : '文件不存在'}
           >
             {file.label}
           </button>
         ))}
-        {files.length === 0 && <span className="text-xs text-muted-foreground">没有可管理的配置文件</span>}
+        {catalog.isSuccess && files.length === 0 && <span className="text-xs text-muted-foreground">没有可管理的配置文件</span>}
       </div>
 
-      {active !== null && (
+      {canRead && active !== null && (
         <div className="mt-3">
           {config.isLoading && <div className="text-xs text-muted-foreground">正在读取 {active}…</div>}
           {config.isError && <div className="text-xs text-destructive">{(config.error as Error).message}</div>}
           {config.data !== undefined && (
             <>
               <div className="pb-1 text-xs text-muted-foreground">
-                {config.data.relative} · {config.data.total} 项 · 修改后点保存
+                {config.data.relative} · {config.data.total} 项{canSet && ' · 修改后点保存'}
               </div>
               <div className="max-h-72 space-y-1 overflow-y-auto pr-1">
                 {config.data.entries.map((entry) => (
@@ -703,10 +821,10 @@ function ConfigSection({ instanceId }: { instanceId: number }) {
                     key={`${entry.path}:${entry.value}`}
                     entry={entry}
                     saving={save.isPending}
-                    onSave={(value) => save.mutate({ key: entry.path, value })}
-                    onRemove={() => {
+                    onSave={canSet ? (value) => save.mutate({ key: entry.path, value }) : undefined}
+                    onRemove={canUnset ? () => {
                       if (window.confirm(`删除 ${entry.path}？会先写备份。`)) remove.mutate(entry.path)
-                    }}
+                    } : undefined}
                   />
                 ))}
               </div>
@@ -726,8 +844,8 @@ function ConfigRow({
 }: {
   entry: ConfigEntry
   saving: boolean
-  onSave: (value: string) => void
-  onRemove: () => void
+  onSave?: (value: string) => void
+  onRemove?: () => void
 }) {
   const [draft, setDraft] = useState(entry.value)
 
@@ -738,21 +856,26 @@ function ConfigRow({
       </span>
       <input
         className="min-w-0 flex-1 rounded border bg-transparent px-2 py-0.5 text-xs"
-        value={draft}
+        readOnly={!onSave}
+        value={onSave ? draft : entry.value}
         onChange={(event) => setDraft(event.currentTarget.value)}
         aria-label={`${entry.path} 的值`}
       />
-      <button
-        type="button"
-        className="rounded border px-2 py-0.5 text-xs hover:bg-accent"
-        disabled={saving || draft === entry.value}
-        onClick={() => onSave(draft)}
-      >
-        保存
-      </button>
-      <button type="button" className="rounded border px-2 py-0.5 text-xs hover:bg-accent" onClick={onRemove}>
-        删除
-      </button>
+      {onSave && (
+        <button
+          type="button"
+          className="rounded border px-2 py-0.5 text-xs hover:bg-accent"
+          disabled={saving || draft === entry.value}
+          onClick={() => onSave(draft)}
+        >
+          保存
+        </button>
+      )}
+      {onRemove && (
+        <button type="button" className="rounded border px-2 py-0.5 text-xs hover:bg-accent" onClick={onRemove}>
+          删除
+        </button>
+      )}
     </div>
   )
 }
