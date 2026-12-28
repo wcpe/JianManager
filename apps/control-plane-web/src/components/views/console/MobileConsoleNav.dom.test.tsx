@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { render, screen, within, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, within, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import i18n from 'i18next'
 import { initReactI18next, I18nextProvider } from 'react-i18next'
@@ -143,12 +143,27 @@ describe('MobileConsoleNav（移动端底部导航受控视图）', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
 
-  it('面板内子项点击后收起面板（走注入的 onClick）。', async () => {
-    const user = userEvent.setup()
-    renderNav({ openRequest: 1 })
-    await screen.findByRole('dialog', { name: '总览' })
-    await user.click(screen.getByRole('link', { name: /全部服务器/ }))
-    expect(screen.getByRole('dialog', { name: '总览' })).toHaveAttribute('data-state', 'closed')
+  it.each([
+    ['link', '全部服务器'],
+    ['button', '收起移动导航'],
+    ['button', '关闭移动导航'],
+  ] as const)('点击 %s「%s」先收起面板，退场完成后卸载', (role, name) => {
+    vi.useFakeTimers()
+    try {
+      renderNav({ openRequest: 1 })
+      act(() => { vi.advanceTimersByTime(0) })
+      const panel = screen.getByRole('dialog', { name: '总览' })
+      expect(panel).toHaveAttribute('data-state', 'open')
+      const trigger = screen.getByRole(role, { name })
+      if (role === 'link') trigger.addEventListener('click', (event) => event.preventDefault(), { once: true })
+      fireEvent.click(trigger)
+      expect(panel).toBeInTheDocument()
+      expect(panel).toHaveAttribute('data-state', 'closed')
+      act(() => { vi.runOnlyPendingTimers() })
+      expect(screen.queryByRole('dialog')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('面板内分节渲染小标题与子链接。', async () => {
@@ -177,12 +192,25 @@ describe('MobileConsoleNav（移动端底部导航受控视图）', () => {
     expect(screen.getByRole('button', { name: /系统/ }).className).toContain('bg-accent text-primary')
   })
 
-  it('收起按钮关闭面板。', async () => {
-    const user = userEvent.setup()
-    renderNav({ openRequest: 1 })
-    await screen.findByRole('dialog', { name: '总览' })
-    await user.click(screen.getByRole('button', { name: '收起移动导航' }))
-    expect(screen.getByRole('dialog', { name: '总览' })).toHaveAttribute('data-state', 'closed')
+  it('退场时重新打开，先前的卸载任务不会移除新面板', () => {
+    vi.useFakeTimers()
+    const view = (openRequest: number) => (
+      <I18nextProvider i18n={testI18n}>
+        <MobileConsoleNav workspaces={workspaces} pathname="/" renderLink={renderLink} openRequest={openRequest} />
+      </I18nextProvider>
+    )
+    try {
+      const { rerender } = render(view(1))
+      act(() => { vi.advanceTimersByTime(0) })
+      fireEvent.click(screen.getByRole('button', { name: '收起移动导航' }))
+      expect(screen.getByRole('dialog')).toHaveAttribute('data-state', 'closed')
+      rerender(view(2))
+      act(() => { vi.advanceTimersByTime(0) })
+      act(() => { vi.runOnlyPendingTimers() })
+      expect(screen.getByRole('dialog', { name: '总览' })).toHaveAttribute('data-state', 'open')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('工作区超过 5 个时只取前 5 个格子。', () => {
@@ -196,6 +224,3 @@ describe('MobileConsoleNav（移动端底部导航受控视图）', () => {
     expect(container.querySelectorAll('nav > div > button').length).toBe(5)
   })
 })
-
-/** 抑制未使用告警：vi 用于潜在扩展。 */
-void vi

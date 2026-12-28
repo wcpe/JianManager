@@ -35,7 +35,7 @@ interface BenchRoute {
   }
 }
 
-const ROUTES: BenchRoute[] = [
+const ROUTES: [BenchRoute, BenchRoute, ...BenchRoute[]] = [
   {
     label: '首页',
     href: '/',
@@ -327,7 +327,7 @@ async function sidebarFrameStats(page: Page): Promise<SidebarFrameProbe> {
     }
     const clipRightPx = (raw: string) => {
       const match = raw.match(/^inset\((.+)\)$/)
-      if (!match) return 0
+      if (!match?.[1]) return 0
       const parts = match[1].split(/\s+/)
       const right = parts[1] ?? parts[0] ?? '0px'
       const value = Number.parseFloat(right)
@@ -621,10 +621,16 @@ test.describe('页面切换 benchmark（mock 模式）', () => {
       await expect(mobileNav.getByRole('button', { name }), `移动端可达工作区：${name}`).toBeVisible()
     }
 
-    await mobileNav.getByRole('button', { name: '收起移动导航' }).click()
-    // 收起动画结束后 panel 会卸载（~180ms）；先断言 closed，再允许卸载。
-    await expect(mobilePanel, '移动端导航抽屉收起').toHaveAttribute('data-state', 'closed', { timeout: 2_000 })
-    await expect(page.locator('[data-slot="mobile-nav-panel"]'), '收起动画后抽屉卸载').toHaveCount(0, { timeout: 3_000 })
+    // 保留打开的同一个节点。点击返回时退场动画可能已经结束，
+    // 卸载后仍可检查它最后的状态，不依赖轮询能否赶上动画。
+    const panel = await mobilePanel.evaluateHandle((el) => el)
+    try {
+      await mobileNav.getByRole('button', { name: '收起移动导航' }).click()
+      await expect(page.locator('[data-slot="mobile-nav-panel"]'), '收起动画后抽屉卸载').toHaveCount(0, { timeout: 3_000 })
+      expect(await panel.evaluate((el) => el.getAttribute('data-state')), '原抽屉在卸载前进入关闭状态').toBe('closed')
+    } finally {
+      await panel.dispose()
+    }
   })
 
   test('顶部进度条存在，数据页侧栏折叠/展开只有侧栏自身变宽、内容区平滑跟随', async ({ page }) => {

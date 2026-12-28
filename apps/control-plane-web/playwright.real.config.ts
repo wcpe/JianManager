@@ -5,7 +5,7 @@ import { defineConfig, devices } from '@playwright/test'
 export default defineConfig({
   testDir: './e2e',
   globalSetup: './playwright.chromium.ts',
-  testMatch: ['**/approvals-page.spec.ts', '**/assistant-page-context-real.spec.ts'],
+  testMatch: ['**/approvals-page.spec.ts', '**/assistant-page-context-real.spec.ts', '**/firstpaint.spec.ts'],
   forbidOnly: true,
   retries: 0,
   timeout: 60_000,

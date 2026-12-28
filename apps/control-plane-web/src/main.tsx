@@ -7,6 +7,8 @@ import '@/i18n'
 import './index.css'
 import { initThemeFromStorage } from '@jianmanager/ui/lib/theme'
 import { queryClient } from '@/lib/shared/query-client'
+import { InitialRoute, prepareInitialRoute } from '@/lib/shared/initial-route'
+import { useAuthStore } from '@/stores/auth'
 import App from './App'
 import { trackMockStartup } from './api/mock-startup'
 
@@ -39,8 +41,6 @@ async function enableMocking() {
   // 使 mock 模式刷新后保持登录（否则刷新→会话丢→首个 API 401→跳登录，整站不可持续点）。
   runtime.applyPersistedMockRuntime()
   await startMockWorker()
-  // MSW 已接管，请求可以发出。开发面板的加载不阻塞登录。
-  ;(window as unknown as { __JM_MOCK_READY__?: boolean }).__JM_MOCK_READY__ = true
 }
 
 async function installMockTools() {
@@ -53,22 +53,31 @@ async function installMockTools() {
   mountMockControlPanel()
 }
 
-// 外壳始终立即挂载。只在模拟模式下排队首批请求，避免登录、权限和刷新先打到 Vite 代理。
+// 模拟模式下先启动请求接管，避免登录、权限和刷新先打到 Vite 代理。
 if (import.meta.env.VITE_MOCK) {
   const worker = enableMocking()
-  trackMockStartup(worker)
+  // 浏览器验收只等当前启动结果，开发面板的加载不阻塞登录。
+  const status = window as Window & { __JM_MOCK_READY__?: boolean }
+  trackMockStartup(worker, (ready) => { status.__JM_MOCK_READY__ = ready })
   void worker.then(
     () => installMockTools().catch((err) => console.error('[mock] 加载调试面板失败：', err)),
     (err) => console.error('[mock] 启动失败，控制台将以真后端模式继续：', err),
   )
 }
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <BrowserRouter>
-      <QueryClientProvider client={queryClient}>
-        <App />
-      </QueryClientProvider>
-    </BrowserRouter>
-  </StrictMode>,
-)
+async function mount() {
+  const initial = await prepareInitialRoute(window.location.pathname, useAuthStore.getState().isAuthenticated)
+  createRoot(document.getElementById('root')!).render(
+    <StrictMode>
+      <BrowserRouter>
+        <QueryClientProvider client={queryClient}>
+          <InitialRoute.Provider value={initial}>
+            <App />
+          </InitialRoute.Provider>
+        </QueryClientProvider>
+      </BrowserRouter>
+    </StrictMode>,
+  )
+}
+
+void mount()

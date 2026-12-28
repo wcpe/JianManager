@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest'
-import { act, fireEvent, render } from '@testing-library/react'
+import { useRef } from 'react'
+import { describe, expect, it, vi } from 'vitest'
+import { act, fireEvent, render, renderHook } from '@testing-library/react'
 import { useVirtualRows } from './virtual-list'
 
 /**
@@ -45,6 +46,75 @@ async function settle() {
     await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()))
   })
 }
+
+describe('虚拟列表初次布局', () => {
+  it('缺少尺寸观察器时立即按照容器实际高度校准窗口', () => {
+    const containerRef = { current: document.createElement('div') }
+    Object.defineProperty(containerRef.current, 'clientHeight', { value: 260 })
+    vi.stubGlobal('ResizeObserver', undefined)
+    try {
+      const hook = renderHook(() => useVirtualRows({
+        containerRef, total: 1000, itemSize: ITEM_SIZE, overscan: 0, fallbackViewportSize: VIEWPORT,
+      }))
+      expect(hook.result.current.range.end).toBe(13)
+      hook.unmount()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('先用默认窗口，浏览器交付首个尺寸时立即测量，之后合并侧栏动画的尺寸变化', () => {
+    const height = vi.fn(() => 200)
+    const disconnect = vi.fn()
+    let resized!: () => void
+    vi.useFakeTimers()
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(onResize: () => void) { resized = onResize }
+      observe() {}
+      disconnect = disconnect
+    })
+
+    function MeasuredList() {
+      const containerRef = useRef<HTMLDivElement>(null)
+      const { range } = useVirtualRows({
+        containerRef, total: 1000, itemSize: ITEM_SIZE, overscan: 0, fallbackViewportSize: VIEWPORT,
+      })
+      return <div data-testid="window" data-end={range.end} ref={(el) => {
+        containerRef.current = el
+        if (el) Object.defineProperty(el, 'clientHeight', { configurable: true, get: height })
+      }} />
+    }
+
+    try {
+      const view = render(<MeasuredList />)
+      const el = view.getByTestId('window')
+      expect(el.dataset.end).toBe('5')
+      expect(height).not.toHaveBeenCalled()
+
+      act(() => resized())
+      expect(el.dataset.end).toBe('10')
+      height.mockReturnValue(300)
+      act(() => {
+        resized()
+        vi.advanceTimersByTime(300)
+        resized()
+        vi.advanceTimersByTime(300)
+      })
+      expect(height).toHaveBeenCalledTimes(1)
+      act(() => { vi.advanceTimersByTime(100) })
+      expect(el.dataset.end).toBe('15')
+
+      act(() => resized())
+      view.unmount()
+      expect(disconnect).toHaveBeenCalledOnce()
+      act(() => { vi.advanceTimersByTime(400) })
+      expect(height).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
+  })
+})
 
 describe('useVirtualRows 滚动路径', () => {
   it('同一帧内的多次滚动合并为一次渲染，且直接落到最后一个位置', async () => {

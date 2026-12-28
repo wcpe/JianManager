@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test'
+import { test, expect, type Locator } from '@playwright/test'
 import { login, waitForMockReady } from './helpers'
 import { colorThemeAttr, COLOR_THEMES } from '@jianmanager/ui/lib/theme'
 import { wcagContrast } from '@jianmanager/ui/lib/color-contrast'
@@ -91,6 +91,7 @@ test('主题亮暗两态的有效配色、语义令牌与动效', async ({ page 
         ctx.fillStyle = getComputedStyle(probe).backgroundColor
         ctx.fillRect(0, 0, 1, 1)
         const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data
+        if (r === undefined || g === undefined || b === undefined) throw new Error('无法读取颜色 ' + key)
         if (a !== 255) missing.push(key)
         return [key, { r, g, b }]
       }))
@@ -111,11 +112,35 @@ test('主题亮暗两态的有效配色、语义令牌与动效', async ({ page 
     expect.soft(sample.missing, label).toEqual([])
     expect.soft(sample.times, label).toEqual(motionDuration)
     for (const { fg, bg, minRatio, usage } of CONTRAST_PAIRS) {
-      const ratio = wcagContrast(sample.colors[fg], sample.colors[bg])
+      const foreground = sample.colors[fg]
+      const background = sample.colors[bg]
+      if (!foreground || !background) throw new Error(label + ' 缺少颜色对 ' + fg + ' / ' + bg)
+      const ratio = wcagContrast(foreground, background)
       expect.soft(ratio, label + ' ' + usage).toBeGreaterThanOrEqual(minRatio)
     }
   }
 })
+
+// 入场动画可能在输入框的祖先节点上。等字体与有限动画完成后再读取坐标，
+// 避免把页面整体尚未结束的移动算到聚焦或悬停上。
+async function settledBox(target: Locator) {
+  await target.evaluate(async (node) => {
+    await document.fonts.ready
+    const pending: Promise<Animation>[] = []
+    for (let el: Element | null = node; el; el = el.parentElement) {
+      for (const animation of el.getAnimations()) {
+        if (animation.playState === 'running' && animation.effect?.getComputedTiming().endTime !== Infinity) {
+          pending.push(animation.finished)
+        }
+      }
+    }
+    await Promise.allSettled(pending)
+  })
+  await target.scrollIntoViewIfNeeded()
+  const box = await target.boundingBox()
+  expect(box).not.toBeNull()
+  return box
+}
 
 test('输入焦点环和实例卡悬停反馈不改变布局', async ({ page }) => {
   test.setTimeout(120_000)
@@ -126,12 +151,12 @@ test('输入焦点环和实例卡悬停反馈不改变布局', async ({ page }) 
   await expect(page.locator('body')).toHaveCSS('scrollbar-width', 'thin')
   await expect(page.locator('body')).not.toHaveCSS('scrollbar-color', 'auto')
   await input.evaluate((node) => node.blur())
-  const before = await input.boundingBox()
+  const before = await settledBox(input)
   const unfocused = await input.evaluate((node) => getComputedStyle(node).boxShadow)
   await input.focus()
   await expect(input).toBeFocused()
   await expect(input).not.toHaveCSS('box-shadow', unfocused)
-  expect(await input.boundingBox()).toEqual(before)
+  expect(await settledBox(input)).toEqual(before)
 
   await login(page)
   await page.goto('/instances?view=card&q=creative-1')
@@ -140,11 +165,8 @@ test('输入焦点环和实例卡悬停反馈不改变布局', async ({ page }) 
   await card.scrollIntoViewIfNeeded()
   await page.mouse.move(0, 0)
   const shadow = await card.evaluate((node) => getComputedStyle(node).boxShadow)
-  const initial = await card.boundingBox()
+  const initial = await settledBox(card)
   await card.hover()
   await expect(card).not.toHaveCSS('box-shadow', shadow)
-  await card.evaluate(async (node) => {
-    await Promise.allSettled(node.getAnimations().map((animation) => animation.finished))
-  })
-  expect(await card.boundingBox()).toEqual(initial)
+  expect(await settledBox(card)).toEqual(initial)
 })

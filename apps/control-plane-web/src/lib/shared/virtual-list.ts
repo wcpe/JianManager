@@ -168,6 +168,8 @@ export function useVirtualRows({
    */
   const containerRef = useMemo(() => externalRef ?? internalRef, [externalRef, internalRef])
   const scrollRafRef = useRef<number | null>(null)
+  // 记录最近提交给 React 的偏移量，同一位置不必再分派更新。
+  const lastScrollOffset = useRef(0)
   const [metrics, setMetrics] = useState({
     viewportSize: fallbackViewportSize,
     crossSize: fallbackCrossSize,
@@ -189,6 +191,7 @@ export function useVirtualRows({
       crossSize: el.clientWidth || fallbackCrossSize,
       scrollOffset: el.scrollTop,
     }
+    lastScrollOffset.current = next.scrollOffset
     // 【必须做同值短路】侧栏开合会让内容区宽度**逐帧**变化，ResizeObserver 因此在整个 320ms
     // 过渡里每帧回调。原先这里无条件 `setMetrics({...})`——每次都是新对象引用，React 无法
     // bailout，于是「展开一次」要额外重渲染约 19 次（320ms × 60fps）。
@@ -212,7 +215,6 @@ export function useVirtualRows({
   }, [containerRef, fallbackCrossSize, fallbackViewportSize])
 
   useLayoutEffect(() => {
-    measure()
     const el = containerRef.current
     if (!el) return
 
@@ -230,8 +232,17 @@ export function useVirtualRows({
       timer = window.setTimeout(measure, 400)
     }
 
-    const resizeObserver = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(debouncedMeasure)
-    resizeObserver?.observe(el)
+    // 提交 DOM 时直接读 clientHeight 会强制整个工作区同步布局。先用回退窗口，
+    // 等浏览器完成布局后在首次尺寸通知里校准。后续通知仍需避开侧栏动画。
+    let initial = true
+    const resizeObserver = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
+      if (!initial) return debouncedMeasure()
+      initial = false
+      window.clearTimeout(timer)
+      measure()
+    })
+    if (resizeObserver) resizeObserver.observe(el)
+    else measure()
     window.addEventListener('resize', debouncedMeasure)
     return () => {
       window.clearTimeout(timer)
@@ -249,7 +260,7 @@ export function useVirtualRows({
    *
    * 【为什么必须做同值短路】`setMetrics({...prev, scrollOffset})` 每次都产生新对象，React 无法
    * bailout → 即使 scrollTop 没变也要重渲染整个列表（本文件多处列表页组件树都在千级元素量级）。
-   * 返回 prev 时 React 直接跳过本次渲染，与 measure 里的处理一致。
+   * 刚发生滚动更新时，返回 prev 也可能让 React 先再调用一次组件，因此在分派前就去重。
    */
   // eslint-disable-next-line react-hooks/preserve-manual-memoization -- 同上：稳定 ref + 依赖已手写
   const flushScroll = useCallback(() => {
@@ -257,6 +268,8 @@ export function useVirtualRows({
     const el = containerRef.current
     if (!el) return
     const next = el.scrollTop
+    if (lastScrollOffset.current === next) return
+    lastScrollOffset.current = next
     setMetrics((prev) => (prev.scrollOffset === next ? prev : { ...prev, scrollOffset: next }))
   }, [containerRef])
 

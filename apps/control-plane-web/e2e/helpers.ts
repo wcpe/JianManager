@@ -39,11 +39,14 @@ export async function login(page: Page, username = 'admin', password = 'admin123
 
 /** 等本次页面启动的 MSW 接管请求。登录表单和后续请求共用同一个就绪信号。 */
 export async function waitForMockReady(page: Page): Promise<void> {
-  await page.waitForFunction(
-    () => (window as unknown as { __JM_MOCK_READY__?: boolean }).__JM_MOCK_READY__ === true,
-    undefined,
-    { timeout: 90_000 },
-  )
+  const result = await page.waitForFunction(() => {
+    const ready = (window as Window & { __JM_MOCK_READY__?: boolean }).__JM_MOCK_READY__
+    if (ready === undefined) return
+    return ready ? 'ready' : 'failed'
+  }, undefined, { timeout: 90_000 })
+  if (await result.jsonValue() !== 'ready') {
+    throw new Error('模拟服务启动失败，请检查浏览器跟踪记录中的模块加载和服务注册结果')
+  }
 }
 
 /** 在服务端搜索型 Combobox 中输入并选择精确选项。 */

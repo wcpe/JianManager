@@ -4,13 +4,14 @@ import { useTranslation } from 'react-i18next'
 import { Toaster } from 'sonner'
 import { PageSkeleton } from '@jianmanager/ui/components/layout'
 import { TooltipProvider } from '@jianmanager/ui/components/tooltip'
+import { loadDashboard, routePage } from '@/lib/shared/initial-route'
 import { useAuthStore } from '@/stores/auth'
 import { useThemeStore } from '@/stores/theme'
 import { useLinkIntentPrefetch, useSidebarShortcutWarmup } from '@/lib/shared/route-prefetch'
 
 const LoginPage = lazy(() => import('./pages/LoginPage'))
 const SetupPage = lazy(() => import('./pages/SetupPage'))
-const DashboardPage = lazy(() => import('./pages/DashboardPage'))
+const DashboardPage = routePage(loadDashboard)
 const InvitePage = lazy(() => import('./pages/InvitePage'))
 // 设备授权确认页：CLI 发起登录后，用户在此输入 user_code 确认。
 const DeviceAuthorizePage = lazy(() => import('./pages/DeviceAuthorizePage'))

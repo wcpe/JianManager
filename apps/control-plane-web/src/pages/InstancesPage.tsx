@@ -1,6 +1,6 @@
 // 列表行展示层已回迁应用侧（迁包已撤销）：平铺表与分组树表共用的行渲染件在包内；
 // 本层保留取数（无限搜索 / 聚合 / 节点 / 群组 / 分组树）、URL 状态、批量选择与各弹窗目标的装配。
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router'
 import { usePageContext } from '@/lib/assistant/page-context'
 import { useTranslation } from 'react-i18next'
@@ -15,14 +15,6 @@ import { useRegistrations } from '@/api/registrations'
 import { useConsoleStore } from '@/stores/console'
 import DangerConfirm from '@/components/views/common/DangerConfirm'
 import InstanceBatchBar from '@/components/instances/InstanceBatchBar'
-import ProvisionServerDialog from '@/components/provision/ProvisionServerDialog'
-import ProvisionProxyDialog from '@/components/provision/ProvisionProxyDialog'
-import ImportServerWizard from '@/components/provision/ImportServerWizard'
-import ProxyRegistrationsDialog from '@/components/instances/ProxyRegistrationsDialog'
-import CloneInstanceDialog from '@/components/instances/CloneInstanceDialog'
-import InstanceTagsDialog from '@/components/instances/InstanceTagsDialog'
-import EditInstanceLimitsDialog from '@/components/instances/EditInstanceLimitsDialog'
-import EditInstanceConfigDialog from '@/components/instances/EditInstanceConfigDialog'
 import { useDebounced } from '@/lib/hooks/use-debounced'
 import { resolveCapabilities } from '@/lib/instances/capabilities'
 import { InstanceWorktableCard } from '@/components/console/InstanceWorktableCard'
@@ -88,6 +80,16 @@ import {
 } from '@/lib/instances/instance-view-prefs'
 import { InstanceGroupHeaderContent } from '@/components/views/instances/VirtualizedInstanceTables'
 
+// 列表首屏不加载尚未打开的安装、导入和编辑表单。
+const ProvisionServerDialog = lazy(() => import('@/components/provision/ProvisionServerDialog'))
+const ProvisionProxyDialog = lazy(() => import('@/components/provision/ProvisionProxyDialog'))
+const ImportServerWizard = lazy(() => import('@/components/provision/ImportServerWizard'))
+const ProxyRegistrationsDialog = lazy(() => import('@/components/instances/ProxyRegistrationsDialog'))
+const CloneInstanceDialog = lazy(() => import('@/components/instances/CloneInstanceDialog'))
+const InstanceTagsDialog = lazy(() => import('@/components/instances/InstanceTagsDialog'))
+const EditInstanceLimitsDialog = lazy(() => import('@/components/instances/EditInstanceLimitsDialog'))
+const EditInstanceConfigDialog = lazy(() => import('@/components/instances/EditInstanceConfigDialog'))
+
 // 供针对性测试（rowMenu 门控）沿用既有导入路径。
 export { InstanceRowMenu }
 
@@ -125,7 +127,8 @@ type InstanceUrlState = Partial<{
 }>
 
 const INSTANCE_SORT_KEYS: InstanceSortKey[] = ['name', 'status', 'createdAt', 'nodeId']
-const INSTANCE_PAGE_SIZES = [50, 100, 200] as const
+const DEFAULT_INSTANCE_PAGE_SIZE = 50
+const INSTANCE_PAGE_SIZES = [DEFAULT_INSTANCE_PAGE_SIZE, 100, 200] as const
 
 /** 
  * 实例搜索防抖（毫秒）：停止输入后才把 `q` 下发 `/instances/search`。
@@ -207,7 +210,7 @@ function readSortOrder(searchParams: URLSearchParams): InstanceSortOrder {
 
 function readPageSize(searchParams: URLSearchParams): number {
   const value = Number(searchParams.get('pageSize'))
-  return INSTANCE_PAGE_SIZES.includes(value as (typeof INSTANCE_PAGE_SIZES)[number]) ? value : 50
+  return INSTANCE_PAGE_SIZES.find((size) => size === value) ?? DEFAULT_INSTANCE_PAGE_SIZE
 }
 
 function readPage(searchParams: URLSearchParams): number {
@@ -233,7 +236,7 @@ function writeInstanceUrlState(searchParams: URLSearchParams, updates: InstanceU
   if (updates.groupBy !== undefined) writeParam(searchParams, 'groupBy', updates.groupBy, DEFAULT_GROUP_DIMENSION)
   if (updates.sort !== undefined) writeParam(searchParams, 'sort', updates.sort, 'createdAt')
   if (updates.order !== undefined) writeParam(searchParams, 'order', updates.order, 'asc')
-  if (updates.pageSize !== undefined) writeParam(searchParams, 'pageSize', updates.pageSize, '200')
+  if (updates.pageSize !== undefined) writeParam(searchParams, 'pageSize', updates.pageSize, String(DEFAULT_INSTANCE_PAGE_SIZE))
   if (updates.collapsed !== undefined) writeParam(searchParams, 'collapsed', updates.collapsed, '')
   if (updates.networkId !== undefined) writeParam(searchParams, 'networkId', updates.networkId)
   if (updates.env !== undefined) writeParam(searchParams, 'env', updates.env)
@@ -309,13 +312,17 @@ export default function InstancesPage() {
   // proxy 行 inline 展开已注册 backend 的代理 id 集合。
   const [expandedProxies, setExpandedProxies] = useState<Set<number>>(new Set())
 
-  // 多维筛选状态：群组 / 环境 / 标签 / 节点 / 状态任意组合，下发后端过滤。
+  // 同一份 URL 同时决定页码、条数、排序和筛选，避免先用新条件请求旧页。
+  const page = readPage(searchParams)
+  const pageSize = readPageSize(searchParams)
   const [searchQuery, setSearchQuery] = useState(() => searchParams.get('q') ?? '')
   // 防抖后的搜索词才是「查询真源」：输入框保持即时回显，服务端搜索等落定。
   const debouncedSearchQuery = useDebounced(searchQuery, SEARCH_DEBOUNCE_MS)
-  const [networkId, setNetworkId] = useState<string>(() => readParamOrAll(searchParams, 'networkId'))
-  const [env, setEnv] = useState<string>(() => readParamOrAll(searchParams, 'env'))
-  const [tag, setTag] = useState<string>(() => readParamOrAll(searchParams, 'tag'))
+  // 修改关键词会立即把 URL 页码归一，等关键词落定后再一起查询。
+  const searchSettled = debouncedSearchQuery.trim() === (searchParams.get('q') ?? '').trim()
+  const networkId = readParamOrAll(searchParams, 'networkId')
+  const env = readParamOrAll(searchParams, 'env')
+  const tag = readParamOrAll(searchParams, 'tag')
   const selectedNodeId = useConsoleStore((s) => s.selectedNodeId)
   const setSelectedNodeId = useConsoleStore((s) => s.setSelectedNodeId)
   const nodeId = selectedNodeId == null ? ALL : String(selectedNodeId)
@@ -323,12 +330,12 @@ export default function InstancesPage() {
     setSelectedNodeId(value === ALL ? null : Number(value))
     updateUrl({ nodeId: value, page: '1' })
   }
-  const [statusFilter, setStatusFilter] = useState<string>(() => readParamOrAll(searchParams, 'status'))
+  const statusFilter = readParamOrAll(searchParams, 'status')
 
   // 分组视图维度。
-  const [groupBy, setGroupBy] = useState<GroupDimension>(() => readGroupDimension(searchParams))
-  const [sortKey, setSortKey] = useState<InstanceSortKey>(() => readSortKey(searchParams))
-  const [sortOrder, setSortOrder] = useState<InstanceSortOrder>(() => readSortOrder(searchParams))
+  const groupBy = readGroupDimension(searchParams)
+  const sortKey = readSortKey(searchParams)
+  const sortOrder = readSortOrder(searchParams)
 
   // 页面上报「对外可说什么」（§5.1）：只发结构，不发正文。
   // 上报值全部来自 URL 派生状态（筛选/分组/排序），不读内部 state 对象、不遍历 DOM。
@@ -349,8 +356,6 @@ export default function InstancesPage() {
       [pageContextFilters],
     ),
   )
-  const [page, setPage] = useState(() => readPage(searchParams))
-  const [pageSize, setPageSize] = useState(() => readPageSize(searchParams))
   const [filtersCollapsed, setFiltersCollapsed] = useState(false)
   // 列设置（页面重构件）：可见可选列持久化于 jm.instances.columns；缺省全开（旧行为不变）。
   const [visibleColumns, setVisibleColumns] = useState<Set<InstanceOptionalColumn>>(readStoredColumns)
@@ -382,16 +387,7 @@ export default function InstancesPage() {
     queueMicrotask(() => {
       if (cancelled) return
       setSearchQuery(nextParams.get('q') ?? '')
-      setNetworkId(readParamOrAll(nextParams, 'networkId'))
-      setEnv(readParamOrAll(nextParams, 'env'))
-      setTag(readParamOrAll(nextParams, 'tag'))
-      setStatusFilter(readParamOrAll(nextParams, 'status'))
       setView(readViewMode(nextParams))
-      setGroupBy(readGroupDimension(nextParams))
-      setSortKey(readSortKey(nextParams))
-      setSortOrder(readSortOrder(nextParams))
-      setPage(readPage(nextParams))
-      setPageSize(readPageSize(nextParams))
       setCollapsedGroups(readCollapsed(nextParams))
 
       const hasNode = nextParams.has('nodeId')
@@ -431,7 +427,7 @@ export default function InstancesPage() {
     data: searchData,
     isLoading,
     isFetching,
-  } = useSearchInstances({ ...instanceSearchParams, page }, true)
+  } = useSearchInstances({ ...instanceSearchParams, page }, searchSettled)
   const instances = useMemo(() => searchData?.items ?? [], [searchData])
   const totalCount = searchData?.total ?? instances.length
   const aggregateParams = useMemo(() => {
@@ -584,19 +580,15 @@ export default function InstancesPage() {
     updateUrl({ q: value, page: '1' }, { replace: true })
   }
   const setNetworkFilter = (value: string) => {
-    setNetworkId(value)
     updateUrl({ networkId: value, page: '1' })
   }
   const setEnvFilter = (value: string) => {
-    setEnv(value)
     updateUrl({ env: value, page: '1' })
   }
   const setTagFilter = (value: string) => {
-    setTag(value)
     updateUrl({ tag: value, page: '1' })
   }
   const setStatusFilterParam = (value: string) => {
-    setStatusFilter(value)
     updateUrl({ status: value, page: '1' })
   }
   const setViewParam = (value: ViewMode) => {
@@ -604,28 +596,20 @@ export default function InstancesPage() {
     updateUrl({ view: value })
   }
   const setGroupByParam = (value: GroupDimension) => {
-    setGroupBy(value)
     updateUrl({ groupBy: value, page: '1' })
   }
   const setSortKeyParam = (value: InstanceSortKey) => {
-    setSortKey(value)
     updateUrl({ sort: value, page: '1' })
   }
   const setSortOrderParam = (value: InstanceSortOrder) => {
-    setSortOrder(value)
     updateUrl({ order: value, page: '1' })
   }
   const setTableSortParam = (value: InstanceSortKey) => {
     const nextOrder = sortKey === value && sortOrder === 'asc' ? 'desc' : 'asc'
-    setSortKey(value)
-    setSortOrder(nextOrder)
     updateUrl({ sort: value, order: nextOrder, page: '1' })
   }
   const setPageSizeParam = (value: string) => {
-    const parsed = Number(value)
-    const next = INSTANCE_PAGE_SIZES.includes(parsed as (typeof INSTANCE_PAGE_SIZES)[number]) ? parsed : 50
-    setPageSize(next)
-    updateUrl({ pageSize: String(next), page: '1' })
+    updateUrl({ pageSize: value, page: '1' })
   }
   /** 切换某分组折叠态并写回 URL（`?collapsed=`）。 */
   const toggleGroupCollapsed = (key: string) => {
@@ -652,11 +636,7 @@ export default function InstancesPage() {
   const activeFilterCount = [networkId, env, tag, nodeId, statusFilter].filter((v) => v !== ALL).length
   const resetFilters = () => {
     setSearchQuery('')
-    setNetworkId(ALL)
-    setEnv(ALL)
-    setTag(ALL)
     setSelectedNodeId(null)
-    setStatusFilter(ALL)
     updateUrl({ q: '', networkId: ALL, env: ALL, tag: ALL, nodeId: ALL, status: ALL, page: '1' })
   }
 
@@ -1316,46 +1296,48 @@ export default function InstancesPage() {
         )}
       </div>
 
-      <ProvisionServerDialog open={showProvision} onClose={() => setShowProvision(false)} />
-      <ProvisionProxyDialog open={showProvisionProxy} onClose={() => setShowProvisionProxy(false)} />
-      <ImportServerWizard open={showImport} onClose={() => setShowImport(false)} />
-      {manageProxy && (
-        <ProxyRegistrationsDialog proxyId={manageProxy.id} proxyName={manageProxy.name} onClose={() => setManageProxy(null)} />
-      )}
-      {cloneTarget && (
-        <CloneInstanceDialog sourceId={cloneTarget.id} sourceName={cloneTarget.name} onClose={() => setCloneTarget(null)} />
-      )}
-      {editConfigTarget && (
-        <EditInstanceConfigDialog
-          instanceId={editConfigTarget.id}
-          instanceName={editConfigTarget.name}
-          nodeId={editConfigTarget.nodeId}
-          jdkId={editConfigTarget.jdkId ?? 0}
-          startCommand={editConfigTarget.startCommand}
-          autoRestart={editConfigTarget.autoRestart}
-          consoleEncoding={editConfigTarget.consoleEncoding}
-          onClose={() => setEditConfigTarget(null)}
-        />
-      )}
-      {tagsTarget && (
-        <InstanceTagsDialog
-          instanceId={tagsTarget.id}
-          instanceName={tagsTarget.name}
-          tags={tagsTarget.tags}
-          onClose={() => setTagsTarget(null)}
-        />
-      )}
-      {limitsTarget && (
-        <EditInstanceLimitsDialog
-          instanceId={limitsTarget.id}
-          instanceName={limitsTarget.name}
-          processType={limitsTarget.processType}
-          cpuLimit={limitsTarget.cpuLimit}
-          memLimitMb={limitsTarget.memLimitMb}
-          diskLimitMb={limitsTarget.diskLimitMb}
-          onClose={() => setLimitsTarget(null)}
-        />
-      )}
+      <Suspense fallback={<span role="status" className="sr-only">{t('common.loading')}</span>}>
+        {showProvision && <ProvisionServerDialog open onClose={() => setShowProvision(false)} />}
+        {showProvisionProxy && <ProvisionProxyDialog open onClose={() => setShowProvisionProxy(false)} />}
+        {showImport && <ImportServerWizard open onClose={() => setShowImport(false)} />}
+        {manageProxy && (
+          <ProxyRegistrationsDialog proxyId={manageProxy.id} proxyName={manageProxy.name} onClose={() => setManageProxy(null)} />
+        )}
+        {cloneTarget && (
+          <CloneInstanceDialog sourceId={cloneTarget.id} sourceName={cloneTarget.name} onClose={() => setCloneTarget(null)} />
+        )}
+        {editConfigTarget && (
+          <EditInstanceConfigDialog
+            instanceId={editConfigTarget.id}
+            instanceName={editConfigTarget.name}
+            nodeId={editConfigTarget.nodeId}
+            jdkId={editConfigTarget.jdkId ?? 0}
+            startCommand={editConfigTarget.startCommand}
+            autoRestart={editConfigTarget.autoRestart}
+            consoleEncoding={editConfigTarget.consoleEncoding}
+            onClose={() => setEditConfigTarget(null)}
+          />
+        )}
+        {tagsTarget && (
+          <InstanceTagsDialog
+            instanceId={tagsTarget.id}
+            instanceName={tagsTarget.name}
+            tags={tagsTarget.tags}
+            onClose={() => setTagsTarget(null)}
+          />
+        )}
+        {limitsTarget && (
+          <EditInstanceLimitsDialog
+            instanceId={limitsTarget.id}
+            instanceName={limitsTarget.name}
+            processType={limitsTarget.processType}
+            cpuLimit={limitsTarget.cpuLimit}
+            memLimitMb={limitsTarget.memLimitMb}
+            diskLimitMb={limitsTarget.diskLimitMb}
+            onClose={() => setLimitsTarget(null)}
+          />
+        )}
+      </Suspense>
 
       {/*阶段 6 补丁：数据未到时不再只给一行「加载中」。页头与（吸附的）筛选条先渲染，
           数据区用同壳骨架顶上：上面一条计数行占位、下面一张列表外壳 + 行占位，
@@ -1580,45 +1562,49 @@ export default function InstancesPage() {
       )}
 
       {/* 保存视图：命名后落 jm.instances.views（同名覆盖）。 */}
-      <Dialog open={saveViewOpen} onOpenChange={setSaveViewOpen}>
-        <DialogContent className="sm:max-w-sm">
-          <DialogHeader>
-            <DialogTitle>{t('instances.saveViewTitle')}</DialogTitle>
-          </DialogHeader>
-          <Input
-            value={viewNameDraft}
-            onChange={(event) => setViewNameDraft(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') saveCurrentView()
-            }}
-            placeholder={t('instances.viewNamePlaceholder')}
-            aria-label={t('instances.viewNamePlaceholder')}
-          />
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setSaveViewOpen(false)}>
-              {t('common.cancel', { defaultValue: '取消' })}
-            </Button>
-            <Button disabled={!viewNameDraft.trim()} onClick={saveCurrentView}>
-              {t('common.save', { defaultValue: '保存' })}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {saveViewOpen && (
+        <Dialog open onOpenChange={setSaveViewOpen}>
+          <DialogContent className="sm:max-w-sm">
+            <DialogHeader>
+              <DialogTitle>{t('instances.saveViewTitle')}</DialogTitle>
+            </DialogHeader>
+            <Input
+              value={viewNameDraft}
+              onChange={(event) => setViewNameDraft(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') saveCurrentView()
+              }}
+              placeholder={t('instances.viewNamePlaceholder')}
+              aria-label={t('instances.viewNamePlaceholder')}
+            />
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setSaveViewOpen(false)}>
+                {t('common.cancel', { defaultValue: '取消' })}
+              </Button>
+              <Button disabled={!viewNameDraft.trim()} onClick={saveCurrentView}>
+                {t('common.save', { defaultValue: '保存' })}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
 
-      <DangerConfirm
-        open={deleteTarget !== null}
-        title={t('danger.deleteInstanceTitle', { name: deleteTarget?.name ?? '' })}
-        description={[
-          // 运行中删除先停止再删除，确认时明示进程处置方式。
-          deleteTarget?.running ? t('danger.deleteInstanceStopFirst') : null,
-          deleteTarget?.inPlace ? t('importServer.deleteInPlaceDesc') : t('danger.deleteInstanceDesc'),
-        ].filter(Boolean).join(' ')}
-        confirmLabel={t('common.delete')}
-        confirmText={deleteTarget?.name}
-        scope="group"
-        onConfirm={() => { if (deleteTarget) del.mutate(deleteTarget.id); setDeleteTarget(null) }}
-        onCancel={() => setDeleteTarget(null)}
-      />
+      {deleteTarget && (
+        <DangerConfirm
+          open
+          title={t('danger.deleteInstanceTitle', { name: deleteTarget?.name ?? '' })}
+          description={[
+            // 运行中删除先停止再删除，确认时明示进程处置方式。
+            deleteTarget?.running ? t('danger.deleteInstanceStopFirst') : null,
+            deleteTarget?.inPlace ? t('importServer.deleteInPlaceDesc') : t('danger.deleteInstanceDesc'),
+          ].filter(Boolean).join(' ')}
+          confirmLabel={t('common.delete')}
+          confirmText={deleteTarget?.name}
+          scope="group"
+          onConfirm={() => { if (deleteTarget) del.mutate(deleteTarget.id); setDeleteTarget(null) }}
+          onCancel={() => setDeleteTarget(null)}
+        />
+      )}
 
       {/*
         启停二次确认：三个动作各自给一句「会发生什么」的说明。
@@ -1627,66 +1613,72 @@ export default function InstancesPage() {
         - 启动本身无破坏性，但仍确认一次（与另两个保持同一交互，避免「有的确认有的不确认」）。
         scope 不传：启停只影响单台实例，与 node.operate 那类平台级权限无关。
       */}
-      <DangerConfirm
-        open={lifecycleTarget !== null}
-        title={t(
-          lifecycleTarget?.op === 'stop'
-            ? 'danger.stopInstanceTitle'
-            : lifecycleTarget?.op === 'restart'
-              ? 'danger.restartInstanceTitle'
-              : 'danger.startInstanceTitle',
-          { name: lifecycleTarget?.name ?? '' },
-        )}
-        description={t(
-          lifecycleTarget?.op === 'stop'
-            ? 'danger.stopInstanceDesc'
-            : lifecycleTarget?.op === 'restart'
-              ? 'danger.restartInstanceDesc'
-              : 'danger.startInstanceDesc',
-        )}
-        confirmLabel={t(
-          lifecycleTarget?.op === 'stop'
-            ? 'instances.stop'
-            : lifecycleTarget?.op === 'restart'
-              ? 'instances.restart'
-              : 'instances.start',
-        )}
-        pending={
-          (lifecycleTarget?.op === 'start' && start.isPending) ||
-          (lifecycleTarget?.op === 'stop' && stop.isPending) ||
-          (lifecycleTarget?.op === 'restart' && restart.isPending)
-        }
-        onConfirm={() => {
-          if (!lifecycleTarget) return
-          const { id, op } = lifecycleTarget
-          if (op === 'start') start.mutate(id)
-          else if (op === 'stop') stop.mutate(id)
-          else restart.mutate(id)
-          setLifecycleTarget(null)
-        }}
-        onCancel={() => setLifecycleTarget(null)}
-      />
+      {lifecycleTarget && (
+        <DangerConfirm
+          open
+          title={t(
+            lifecycleTarget?.op === 'stop'
+              ? 'danger.stopInstanceTitle'
+              : lifecycleTarget?.op === 'restart'
+                ? 'danger.restartInstanceTitle'
+                : 'danger.startInstanceTitle',
+            { name: lifecycleTarget?.name ?? '' },
+          )}
+          description={t(
+            lifecycleTarget?.op === 'stop'
+              ? 'danger.stopInstanceDesc'
+              : lifecycleTarget?.op === 'restart'
+                ? 'danger.restartInstanceDesc'
+                : 'danger.startInstanceDesc',
+          )}
+          confirmLabel={t(
+            lifecycleTarget?.op === 'stop'
+              ? 'instances.stop'
+              : lifecycleTarget?.op === 'restart'
+                ? 'instances.restart'
+                : 'instances.start',
+          )}
+          pending={
+            (lifecycleTarget?.op === 'start' && start.isPending) ||
+            (lifecycleTarget?.op === 'stop' && stop.isPending) ||
+            (lifecycleTarget?.op === 'restart' && restart.isPending)
+          }
+          onConfirm={() => {
+            if (!lifecycleTarget) return
+            const { id, op } = lifecycleTarget
+            if (op === 'start') start.mutate(id)
+            else if (op === 'stop') stop.mutate(id)
+            else restart.mutate(id)
+            setLifecycleTarget(null)
+          }}
+          onCancel={() => setLifecycleTarget(null)}
+        />
+      )}
 
-      <DangerConfirm
-        open={killTarget !== null}
-        title={t('danger.killInstanceTitle', { name: killTarget?.name ?? '' })}
-        description={t('danger.killInstanceDesc')}
-        confirmLabel={t('instances.kill')}
-        scope="group"
-        onConfirm={() => { if (killTarget) kill.mutate(killTarget.id); setKillTarget(null) }}
-        onCancel={() => setKillTarget(null)}
-      />
+      {killTarget && (
+        <DangerConfirm
+          open
+          title={t('danger.killInstanceTitle', { name: killTarget?.name ?? '' })}
+          description={t('danger.killInstanceDesc')}
+          confirmLabel={t('instances.kill')}
+          scope="group"
+          onConfirm={() => { if (killTarget) kill.mutate(killTarget.id); setKillTarget(null) }}
+          onCancel={() => setKillTarget(null)}
+        />
+      )}
 
       {/* 接管运行态二次确认：会给该服造成一次真实重启，故与强杀同款二次确认。 */}
-      <DangerConfirm
-        open={adoptTarget !== null}
-        title={t('serverConsole.runtimeDriftAdoptTitle', { name: adoptTarget?.name ?? '' })}
-        description={t('serverConsole.runtimeDriftAdoptDesc', { pid: adoptTarget?.pid ?? 0 })}
-        confirmLabel={t('serverConsole.runtimeDriftAdopt')}
-        scope="group"
-        onConfirm={() => { if (adoptTarget) adopt.mutate(adoptTarget.id); setAdoptTarget(null) }}
-        onCancel={() => setAdoptTarget(null)}
-      />
+      {adoptTarget && (
+        <DangerConfirm
+          open
+          title={t('serverConsole.runtimeDriftAdoptTitle', { name: adoptTarget?.name ?? '' })}
+          description={t('serverConsole.runtimeDriftAdoptDesc', { pid: adoptTarget?.pid ?? 0 })}
+          confirmLabel={t('serverConsole.runtimeDriftAdopt')}
+          scope="group"
+          onConfirm={() => { if (adoptTarget) adopt.mutate(adoptTarget.id); setAdoptTarget(null) }}
+          onCancel={() => setAdoptTarget(null)}
+        />
+      )}
     </PageShell>
   )
 }

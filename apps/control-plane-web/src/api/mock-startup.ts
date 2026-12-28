@@ -1,11 +1,21 @@
-// 只跟踪当前这次开发环境启动。外壳照常挂载，首批请求等 MSW 完成接管。
-// 启动失败时沿用入口的真后端回退。热重载期间旧任务不能解除新任务的等待。
+// 外壳照常挂载，首批请求等 MSW 完成接管。启动失败时沿用入口的真后端回退。
 export let mockStartup: Promise<void> | undefined
 
-export function trackMockStartup(worker: Promise<void>) {
-  const release = () => {
-    if (mockStartup === settled) mockStartup = undefined
+let unblock: (() => void) | undefined
+let generation = 0
+
+export function trackMockStartup(worker: Promise<void>, report?: (ready?: boolean) => void) {
+  // 热重载时复用已有的等待信号。即便旧任务先完成或一直未完成，
+  // 已排队的请求和新请求也只由最新一轮的结果唤醒。
+  const current = ++generation
+  mockStartup ??= new Promise<void>((resolve) => { unblock = resolve })
+  const release = (ready: boolean) => {
+    if (current !== generation) return
+    mockStartup = undefined
+    unblock?.()
+    unblock = undefined
+    report?.(ready)
   }
-  const settled = worker.then(release, release)
-  mockStartup = settled
+  void worker.then(() => release(true), () => release(false))
+  report?.(undefined)
 }

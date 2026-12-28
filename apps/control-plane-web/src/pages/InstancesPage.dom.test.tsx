@@ -213,6 +213,70 @@ describe('InstancesPage（mock 假后端）', () => {
     }
   })
 
+  /** 这里只检查分页查询和路由，空数据足以渲染菜单与排序表头。 */
+  function recordListQueries() {
+    const queries: URLSearchParams[] = []
+    server.use(http.get(API('/instances/search'), ({ request }) => {
+      const { searchParams } = new URL(request.url)
+      queries.push(searchParams)
+      return HttpResponse.json({
+        items: [],
+        total: 0,
+        page: Number(searchParams.get('page')),
+        pageSize: Number(searchParams.get('pageSize')),
+      })
+    }))
+    return (key: 'pageSize' | 'sort' | 'q') => queries.map((params) => [params.get('page'), params.get(key)])
+  }
+
+  it('从其他页切换到 200 条只请求首页，深链保留条数，切回默认值移除参数', async () => {
+    const queries = recordListQueries()
+    const user = userEvent.setup()
+    const view = renderWithProviders(<InstancesPage />, { route: '/instances?page=2&pageSize=100&view=list' })
+    await waitFor(() => expect(queries('pageSize')).toEqual([['2', '100']]))
+    await user.click(await screen.findByRole('button', { name: '显示' }))
+    await user.click(await screen.findByRole('menuitemradio', { name: '200 条' }))
+
+    await waitFor(() => expect(queries('pageSize')).toEqual([['2', '100'], ['1', '200']]))
+    const selected = new URLSearchParams(window.location.search)
+    expect(selected.get('pageSize')).toBe('200')
+    expect(selected.has('page')).toBe(false)
+    expect(selected.get('view')).toBe('list')
+    view.unmount()
+
+    renderWithProviders(<InstancesPage />, { route: window.location.pathname + window.location.search })
+    await waitFor(() => expect(queries('pageSize')).toHaveLength(3))
+    expect(queries('pageSize').at(-1)).toEqual(['1', '200'])
+    await user.click(await screen.findByRole('button', { name: '显示' }))
+    expect(await screen.findByRole('menuitemradio', { name: '200 条' })).toBeChecked()
+    await user.click(screen.getByRole('menuitemradio', { name: '50 条' }))
+    await waitFor(() => expect(queries('pageSize').at(-1)).toEqual(['1', '50']))
+    expect(new URLSearchParams(window.location.search).has('pageSize')).toBe(false)
+  })
+
+  it('从后续页按名称排序，不先请求旧页的新排序结果', async () => {
+    const queries = recordListQueries()
+    renderWithProviders(<InstancesPage />, { route: '/instances?view=list&page=3' })
+    await waitFor(() => expect(queries('sort')).toEqual([['3', 'createdAt']]))
+    fireEvent.click(await screen.findByRole('button', { name: '按名称排序' }))
+    await waitFor(() => expect(queries('sort')).toEqual([['3', 'createdAt'], ['1', 'name']]))
+  })
+
+  it('从后续页搜索，防抖期间不先拿旧关键词请求首页', async () => {
+    const queries = recordListQueries()
+    renderWithProviders(<InstancesPage />, { route: '/instances?view=list&page=3&q=old' })
+    await waitFor(() => expect(queries('q')).toEqual([['3', 'old']]))
+    const box = await screen.findByRole('searchbox', { name: '搜索实例' })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      fireEvent.change(box, { target: { value: 'new' } })
+      await act(() => vi.advanceTimersByTimeAsync(300))
+    } finally {
+      vi.useRealTimers()
+    }
+    await waitFor(() => expect(queries('q')).toEqual([['3', 'old'], ['1', 'new']]))
+  })
+
   it('初始 URL 会把 page 深链下发到分页搜索请求', async () => {
     const requests = collectInstanceRequests()
     try {
