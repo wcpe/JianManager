@@ -329,7 +329,7 @@ func (s *PlayerService) playersFromMetrics(inst *model.Instance, unavailable str
 		names = metrics.PlayerNames
 	}
 	knownEmpty := backend.OnlineCount != nil && *backend.OnlineCount == 0 && len(names) == 0
-	backend.RosterIncomplete = !knownEmpty && (!metrics.PlayerNamesAvailable || metrics.PlayerNamesPartial ||
+	backend.RosterIncomplete = !knownEmpty && (!metrics.PlayersAvailable || !metrics.PlayerNamesAvailable || metrics.PlayerNamesPartial ||
 		(backend.OnlineCount != nil && int(*backend.OnlineCount) != len(names)))
 	if backend.RosterIncomplete {
 		backend.Error = "探针在线，玩家名单不完整"

@@ -142,6 +142,7 @@ func TestPlayerRosterFallbackDistinguishesCountsAndNames(t *testing.T) {
 		{"partial", &workerpb.GetInstanceMetricsResponse{ProbeAvailable: true, PlayersAvailable: true, OnlinePlayers: 2, PlayerNamesAvailable: true, PlayerNamesPartial: true, PlayerNames: []string{"DemoA"}}, 1, true, float64(2)},
 		{"mismatch", &workerpb.GetInstanceMetricsResponse{ProbeAvailable: true, PlayersAvailable: true, OnlinePlayers: 2, PlayerNamesAvailable: true, PlayerNames: []string{"DemoA"}}, 1, true, float64(2)},
 		{"unreported", &workerpb.GetInstanceMetricsResponse{ProbeAvailable: true}, 0, true, nil},
+		{"names-without-count", &workerpb.GetInstanceMetricsResponse{ProbeAvailable: true, PlayerNamesAvailable: true, PlayerNames: []string{"DemoA"}}, 1, true, nil},
 		{"known-zero", &workerpb.GetInstanceMetricsResponse{ProbeAvailable: true, PlayersAvailable: true}, 0, false, float64(0)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

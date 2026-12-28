@@ -65,6 +65,15 @@ describe('Workspace 观测路由与重定向', () => {
     expect(route?.className).toContain('flex-1')
   })
 
+  it('实例监控使用固定视口骨架，长监控内容不撑开外层页面', async () => {
+    const { container } = renderWithProviders(<Workspace />, { route: '/instances/1?tab=monitor&section=server' })
+    expect(await screen.findByText(/服务器控制台 \/ survival-1/)).toBeInTheDocument()
+    const shell = container.querySelector('.jm-workspace-bg')
+    const route = container.querySelector('[data-slot="workspace-route-transition"]')
+    expect(shell?.className).toContain('overflow-hidden')
+    expect(route?.className).toContain('flex-1')
+  })
+
   it('/logs 走固定视口骨架，外层不滚动', async () => {
     const { container } = renderWithProviders(<Workspace />, { route: '/logs' })
     expect(await screen.findByRole('heading', { name: '日志中心' })).toBeInTheDocument()

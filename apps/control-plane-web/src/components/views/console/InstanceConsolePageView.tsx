@@ -70,7 +70,7 @@ import type { LogEntry } from '@/lib/console/console-log-types'
 import { instanceStatusGlowClass } from '@/lib/instances/instance-glow'
 import { isInstanceProcessStopped } from '@/lib/metrics/metrics-source'
 import { instanceLifecycleControls, instanceLifecyclePresentation } from '@/lib/instances/instance-lifecycle-status'
-import { TAB_CARD_TYPE } from '@/lib/instances/instance-console-tabs'
+import { isInstanceToolTab } from '@/lib/instances/instance-console-tabs'
 import type { TabKey } from '@/lib/instances/instance-console-tabs'
 import type { InstanceMetricsData } from '@/lib/instances/instance-metrics'
 import type { InstanceInfo } from '@/lib/instances/instance-types'
@@ -295,7 +295,7 @@ export function InstanceConsolePageView({
   const linkTo = (args: InstanceConsoleLinkArgs) =>
     renderLink ? renderLink(args) : <a href={args.to} className={args.className}>{args.children}</a>
 
-  const activeTabIsTool = Boolean(TAB_CARD_TYPE[activeTab]) || activeTab === 'resource'
+  const activeTabIsTool = isInstanceToolTab(activeTab)
 
   return (
     // 普通详情页签继续按自然高度排列；终端、文件配置等工具页签由 Workspace 提供固定视口，
@@ -634,7 +634,7 @@ export function InstanceConsolePageView({
           const active = tab === activeTab
           const cache = tabPanelCacheRef.current
           if (active || !cache.has(tab)) cache.set(tab, renderTabPanel(tab))
-          const cardLikeTab = Boolean(TAB_CARD_TYPE[tab]) || tab === 'resource'
+          const cardLikeTab = isInstanceToolTab(tab)
           const isResourceTab = tab === 'resource'
           return (
             <Activity key={tab} mode={active ? 'visible' : 'hidden'}>
