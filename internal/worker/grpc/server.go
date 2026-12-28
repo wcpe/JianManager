@@ -890,8 +890,8 @@ func (s *Server) InstallJDK(ctx context.Context, req *workerpb.InstallJDKRequest
 		return &workerpb.InstallJDKResponse{Success: true, TaskId: taskID}, nil
 	}
 
-	// 同步路径（向后兼容）。
-	info, err := s.jdkMgr.Install(req.Vendor, int(req.MajorVersion), req.Arch, req.InstallDir, req.MirrorBase)
+	// 旧控制面的同步调用仍按指定版本解析来源，下载随本次 RPC 取消。
+	info, err := s.jdkMgr.InstallWithProgress(ctx, req.Vendor, int(req.MajorVersion), req.Version, req.Arch, req.InstallDir, req.MirrorBase, nil)
 	if err != nil {
 		return &workerpb.InstallJDKResponse{Success: false, Error: err.Error()}, nil
 	}
