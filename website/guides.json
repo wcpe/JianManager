@@ -1,0 +1,4 @@
+[
+  {"label": "开始使用", "items": ["QUICKSTART", "INSTANCES"]},
+  {"label": "部署与运维", "items": ["DEPLOY", "OPERATIONS", "LOGS"]}
+]

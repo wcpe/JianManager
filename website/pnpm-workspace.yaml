@@ -1,0 +1,9 @@
+# 站点与管理台分别锁定依赖，避免 React 版本互相影响。
+packages:
+  - .
+
+ignoredBuiltDependencies:
+  - core-js
+
+onlyBuiltDependencies:
+  - esbuild
