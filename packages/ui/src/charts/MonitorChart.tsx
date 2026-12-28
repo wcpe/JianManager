@@ -11,6 +11,9 @@ const CHART_COLORS = ['var(--chart-1)', 'var(--chart-2)', 'var(--chart-3)', 'var
 
 /** 容器连续变化时短暂防抖，避免侧栏动画逐帧重绘，同时不让图表停顿数秒。 */
 const CHART_RESIZE_DEBOUNCE_MS = 160
+// Recharts 在滑块外侧绘制时间。给两端的 HH:mm 或 MM-DD 留白，不缩窄主图。
+const BRUSH_LABEL_SPACE = 52
+const BRUSH_HANDLE_WIDTH = 8
 
 /** 据跨度选 X 轴时间格式：≤24h 显示时:分，更长显示月-日（与 TimeSeriesChart 一致）。 */
 function makeTickFormatter(spanMs: number): (ts: string) => string {
@@ -182,7 +185,8 @@ export function MonitorChart({
   const fmt = valueFormatter ?? ((v: number) => String(v))
   const tickFormatter = makeTickFormatter(visibleSpanMs)
   const fullTickFormatter = makeTickFormatter(fullSpanMs)
-  const canBrush = showBrush && rows.length > 4
+  const brushWidth = width - 2 * BRUSH_LABEL_SPACE
+  const canBrush = showBrush && rows.length > 4 && brushWidth > 2 * BRUSH_HANDLE_WIDTH
 
   return (
     <div>
@@ -246,7 +250,7 @@ export function MonitorChart({
             width={width}
             height={height}
             data={rows}
-            margin={{ top: 6, right: 12, bottom: 0, left: 4 }}
+            margin={{ top: 6, right: 12, bottom: canBrush ? 4 : 0, left: 4 }}
             onMouseMove={(s) => {
               const label = (s as { activeLabel?: string | number }).activeLabel
               setHoverTs(label != null ? String(label) : null)
@@ -309,8 +313,10 @@ export function MonitorChart({
                 // 样本数变化时同步重建拖选轴的比例尺，避免用旧刻度定位新选区的端点。
                 key={rows.length}
                 dataKey="ts"
+                x={BRUSH_LABEL_SPACE}
+                width={brushWidth}
                 height={22}
-                travellerWidth={8}
+                travellerWidth={BRUSH_HANDLE_WIDTH}
                 gap={2}
                 stroke="var(--primary)"
                 fill="var(--muted)"
