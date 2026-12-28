@@ -186,17 +186,11 @@ export default function ServerOpsSegment({ instanceId }: { instanceId: number })
   }
   const result = manifest.data
   const ops = result?.available ? result.output?.domains?.serverops : undefined
-  if (manifest.isError || !ops) {
-    return (
-      <div className="m-3 rounded-lg border p-4 text-sm">
-        <p>{manifest.error?.message || result?.error || '探针未提供 serverops 业务域'}</p>
-        <Button className="mt-2" variant="outline" onClick={() => void manifest.refetch()}>重试</Button>
-      </div>
-    )
-  }
+  // 聚合成功时，单个域仍可能只返回 error。此时不能套用旧版清单的兼容逻辑。
+  const paused = manifest.isError || !ops || typeof ops.error === 'string'
 
   // 与玩家页保持兼容，只有完整声明才能证明某个动作不受支持。权限仍由服务端校验。
-  const actions = ops.specDeclared === true && ops.actions?.every((a) => typeof a.action === 'string' && a.action.trim() !== '')
+  const actions = ops?.specDeclared === true && ops.actions?.every((a) => typeof a.action === 'string' && a.action.trim() !== '')
     ? new Set(ops.actions.map((a) => a.action))
     : undefined
   const supports = (name: string) => actions === undefined || actions.has(name)
@@ -211,29 +205,41 @@ export default function ServerOpsSegment({ instanceId }: { instanceId: number })
 
   return (
     <div key={instanceId} className="flex min-h-0 flex-col gap-3 overflow-y-auto p-3">
-      {missing.length > 0 && (
+      {paused && (
+        <div className="rounded-lg border p-4 text-sm">
+          <p>{manifest.error?.message || result?.error || ops?.error || '探针未提供 serverops 业务域'}</p>
+          <Button className="mt-2" variant="outline" onClick={() => void manifest.refetch()}>重试</Button>
+        </div>
+      )}
+      {!paused && missing.length > 0 && (
         <p className="text-xs text-muted-foreground">当前探针不提供{missing.join('、')}。</p>
       )}
-      {supports('status') && <StatusSection instanceId={instanceId} canUpdate={supports('world.update')} />}
-      {supports('players') && (
+      {!paused && supports('status') && <StatusSection instanceId={instanceId} canUpdate={supports('world.update')} />}
+      {!paused && supports('players') && (
         // 治理能力发生变化时一并清除已打开的确认框及待执行操作。
         <PlayersSection key={String(canManagePlayers)} instanceId={instanceId} canUpdate={canManagePlayers} />
       )}
-      {supports('whitelist') && <WhitelistSection instanceId={instanceId} canUpdate={supports('whitelist.update')} />}
-      {supports('settings.runtime') && <RuntimeSettingsSection instanceId={instanceId} canUpdate={supports('setting.set')} />}
-      {supports('config.catalog') && (
-        <details className={CARD}>
-          <summary className="cursor-pointer text-sm font-medium">配置文件（重启生效）</summary>
-          <div className="mt-3">
-            <ConfigSection
-              instanceId={instanceId}
-              canRead={supports('config.read')}
-              canSet={supports('config.set')}
-              canUnset={supports('config.unset')}
-            />
-          </div>
-        </details>
-      )}
+      {!paused && supports('whitelist') && <WhitelistSection instanceId={instanceId} canUpdate={supports('whitelist.update')} />}
+      {/* 临时失联时停用并隐藏编辑器，保留同一实例的未保存草稿。确认撤回能力后再卸载。 */}
+      <fieldset disabled={paused} hidden={paused} className={paused ? 'hidden' : 'contents'}>
+        {(paused || supports('settings.runtime')) && (
+          <RuntimeSettingsSection instanceId={instanceId} paused={paused} canUpdate={supports('setting.set')} />
+        )}
+        {(paused || supports('config.catalog')) && (
+          <details className={CARD}>
+            <summary className="cursor-pointer text-sm font-medium">配置文件（重启生效）</summary>
+            <div className="mt-3">
+              <ConfigSection
+                instanceId={instanceId}
+                paused={paused}
+                canRead={supports('config.read')}
+                canSet={supports('config.set')}
+                canUnset={supports('config.unset')}
+              />
+            </div>
+          </details>
+        )}
+      </fieldset>
     </div>
   )
 }
@@ -559,12 +565,12 @@ function MiniButton({ children, onClick }: { children: ReactNode; onClick: () =>
 }
 
 /** 运行中设置（内存里正在生效的值，改完立即生效）。 */
-function RuntimeSettingsSection({ instanceId, canUpdate }: SectionProps) {
+function RuntimeSettingsSection({ instanceId, canUpdate, paused }: SectionProps & { paused: boolean }) {
   const client = useQueryClient()
   const settings = useQuery({
     queryKey: ['serverops-settings', instanceId],
     queryFn: () => call<RuntimeSettings>(instanceId, 'settings.runtime'),
-    enabled: !!instanceId,
+    enabled: !paused,
   })
 
   const save = useMutation({
@@ -716,7 +722,8 @@ function RuntimeSettingRow({
 }
 
 /** 配置文件逐项编辑（增删改查）。 */
-function ConfigSection({ instanceId, canRead, canSet, canUnset }: {
+function ConfigSection({ instanceId, paused, canRead, canSet, canUnset }: {
+  paused: boolean
   instanceId: number
   canRead: boolean
   canSet: boolean
@@ -726,7 +733,7 @@ function ConfigSection({ instanceId, canRead, canSet, canUnset }: {
   const catalog = useQuery({
     queryKey: ['serverops-config-catalog', instanceId],
     queryFn: () => call<{ files: ConfigFileInfo[] }>(instanceId, 'config.catalog'),
-    enabled: !!instanceId,
+    enabled: !paused,
   })
   const [active, setActive] = useState<string | null>(null)
   const files = catalog.data?.files ?? []
@@ -734,7 +741,7 @@ function ConfigSection({ instanceId, canRead, canSet, canUnset }: {
   const config = useQuery({
     queryKey: ['serverops-config', instanceId, active],
     queryFn: () => call<ConfigFile>(instanceId, 'config.read', { file: active }),
-    enabled: canRead && active !== null,
+    enabled: !paused && canRead && active !== null,
   })
 
   const save = useMutation({

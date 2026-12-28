@@ -21,7 +21,7 @@ export interface BusinessAction {
 
 /** 业务能力清单：域 → 该域的动作列表。 */
 export interface BusinessManifest {
-  domains?: Record<string, { specDeclared?: boolean; actions?: BusinessAction[] }>
+  domains?: Record<string, { specDeclared?: boolean; actions?: BusinessAction[]; error?: string }>
 }
 
 /** 一次业务调用 / 元查询的结果（与后端 service.BusinessResult 对应）。 */

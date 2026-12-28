@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders } from '@/test/render'
 import ServerOpsSegment from './ServerOpsSegment'
@@ -155,6 +155,19 @@ describe('ServerOpsSegment 运维能力与玩家治理', () => {
     expect(mocks.dispatchBusiness).not.toHaveBeenCalled()
   })
 
+  it('清单整体可用但运维域取值失败时暂停派发，重试成功后恢复声明的能力', async () => {
+    const user = userEvent.setup()
+    mocks.fetchBusinessManifest
+      .mockResolvedValueOnce(output({ domains: { serverops: { error: '运维域暂时不可用' } } }))
+      .mockResolvedValueOnce(manifest('players'))
+    renderWithProviders(<ServerOpsSegment instanceId={1} />)
+    expect(await screen.findByText('运维域暂时不可用')).toBeInTheDocument()
+    expect(mocks.dispatchBusiness).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: '重试' }))
+    expect(await screen.findByText('Steve')).toBeInTheDocument()
+    expect(dispatched()).toEqual(['players'])
+  })
+
   it.each([
     { specDeclared: false, actions: [] },
     { specDeclared: true },
@@ -164,6 +177,37 @@ describe('ServerOpsSegment 运维能力与玩家治理', () => {
     renderWithProviders(<ServerOpsSegment instanceId={1} />)
     expect(await screen.findByText('Steve')).toBeInTheDocument()
     expect(dispatched()).toEqual(expect.arrayContaining(['status', 'players', 'whitelist', 'settings.runtime', 'config.catalog']))
+  })
+
+  it('清单暂时失效时暂停读写，恢复后仍保留已选文件和未保存草稿', async () => {
+    vi.useFakeTimers()
+    try {
+      const config = manifest('config.catalog', 'config.read', 'config.set')
+      mocks.fetchBusinessManifest
+        .mockResolvedValueOnce(config)
+        .mockResolvedValueOnce({ available: false, error: '暂时失联' })
+        .mockResolvedValue(config)
+      renderWithProviders(<ServerOpsSegment instanceId={1} />)
+      const tick = async (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+      await tick(10)
+      await tick(10)
+      fireEvent.click(screen.getByText('配置文件（重启生效）'))
+      fireEvent.click(screen.getByText('Paper'))
+      await tick(10)
+      const field = screen.getByLabelText('flag 的值')
+      fireEvent.change(field, { target: { value: 'draft' } })
+      mocks.dispatchBusiness.mockClear()
+      await tick(30_000)
+      expect(screen.getByText('暂时失联')).toBeInTheDocument()
+      expect(field).toBeDisabled()
+      expect(mocks.dispatchBusiness).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByText('重试'))
+      await tick(10)
+      expect(screen.getByLabelText('flag 的值')).toHaveValue('draft')
+      expect(screen.getByLabelText('flag 的值')).toBeEnabled()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('探针撤回能力后清除旧名单并停止后续轮询', async () => {
