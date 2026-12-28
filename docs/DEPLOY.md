@@ -1,19 +1,18 @@
 # JianManager 部署指南
 
-面向运维：如何用发布产物部署并运行 JianManager。开发构建见仓库根 [README.md](../README.md)。
+第一次安装请先看 [快速开始](QUICKSTART.md)。备份和故障定位见 [日常运维](OPERATIONS.md)。开发构建见仓库根 [README.md](../README.md)。
 
 ## 1. 产物与组件
 
-发布包（`jianmanager-vX.Y.Z-<os>-<arch>.tar.gz` / `.zip`）解压后含：
+[发布页](https://github.com/wcpe/JianManager/releases/latest) 按组件和平台提供独立文件。请下载与目标平台匹配的二进制并对照同一发布的 `checksums.txt` 校验。下表省略平台后缀。
 
 | 文件 | 说明 |
 |---|---|
 | `control-plane`(`.exe`) | Control Plane：唯一面向浏览器的 HTTP 入口，已内嵌前端 UI（单二进制） |
 | `worker`(`.exe`) | Worker Node：受 Control Plane 通过 gRPC 调度，管理本机游戏服进程、终端、指标、Bot |
 | `jm` | 人类侧命令行客户端：经 CP HTTPS + 用户令牌（`jmut_`）做日常运维；可直接使用 Release 中的 Go 二进制，也可通过 `npm install -g @jianmanager/jm` 安装 |
-| `jmctl`(`.exe`) | 紧急控制台：CP 与 Worker 全挂时本机直连 daemon socket 做最后救援（无网络面，见 §10） |
-| `control-plane.yml` / `worker.yml` | 配置样例 |
-| `README.md` / `DEPLOY.md` / `CHANGELOG.md` | 文档 |
+| `jmctl`(`.exe`) | 紧急控制台：CP 与 Worker 全挂时本机直连 daemon socket 做最后救援（无网络面，见 §13） |
+| `checksums.txt` | 各平台二进制的 SHA-256 摘要 |
 
 `jm` 是独立的 Go CLI。直接运行 Release 二进制无需 Node.js；npm 安装的 `jm` 由本地 Node.js 启动器调用同一平台二进制，Worker 不使用这个启动器。
 `jmctl` 则**内嵌**在 CP 里（`make embed-jmctl`，~3MB）：Worker 安装与升级时经 CP 的
@@ -26,26 +25,23 @@ Bot Worker 是 Worker 直接启动的 Go mcbot 子进程，经本机 gRPC Unix s
 ## 2. 环境要求
 
 - Control Plane / Worker：对应平台的可执行文件即可运行，无需额外运行时（纯 Go 静态二进制，内置 SQLite）。
-- 运行 Minecraft 等游戏服：目标 Worker 机需要对应 JDK。现代 Paper（1.18+）需 Java 17/21——可在节点托管便携 JDK（见 §7），无需系统预装。
+- 运行 Minecraft 等游戏服：目标 Worker 机需要对应 JDK。请按游戏版本和核心的要求选择 Java 版本。可在节点托管便携 JDK（见 §7），无需系统预装。
 - Bot 功能：Worker 机需要部署 `bot_worker.binary` 指定的 Go mcbot，不需要 Node.js。
 - 数据库：默认 SQLite（零依赖）；生产可切 MySQL（见 §4）。
 
 ## 3. 快速部署（单机）
 
-同一台机器跑 Control Plane + 一个 Worker。
+按 [快速开始](QUICKSTART.md) 完成面板启动和首个管理员创建。通常直接使用「节点 → 添加节点」生成的安装命令。要手动运行 Linux x86-64 Worker，在另一工作目录放置已校验的对应文件，首次在 Bash 中执行以下命令。
 
 ```bash
-# 1. Control Plane（HTTP :8080，gRPC :9100）
-export JIANMANAGER_JWT_SECRET="$(openssl rand -hex 32)"   # 务必设置；只签用户会话，无需与 Worker 同步（FR-275）
-./control-plane
-#   首次启动后浏览器打开 http://<本机IP>:8080，按引导创建管理员（§5）
-
-# 2. Worker Node（另开终端；仅出站反向隧道，WS :9102 仅本机探针桥）
-export JIANMANAGER_CONTROL_PLANE_GRPC="127.0.0.1:9100"     # Control Plane 的 gRPC 地址
-./worker
+chmod +x worker-linux-amd64
+export JIANMANAGER_CONTROL_PLANE_GRPC=127.0.0.1:9100
+read -rs -p '输入一次性注册凭据 ' JIANMANAGER_ENROLL_TOKEN
+JIANMANAGER_ENROLL_TOKEN="$JIANMANAGER_ENROLL_TOKEN" ./worker-linux-amd64
+unset JIANMANAGER_ENROLL_TOKEN
 ```
 
-Worker 启动即向 Control Plane 注册，前端「节点」页应显示在线 + 实时 CPU/内存/磁盘。
+在面板确认节点在线。正常退出后再次启动时保留数据目录和连接地址，直接运行 `./worker-linux-amd64`，无需重复传入注册凭据。
 
 ## 4. Control Plane 配置
 
@@ -67,10 +63,10 @@ database:
   driver: sqlite      # sqlite | mysql
   dsn: data/jianmanager.db   # MySQL 示例: user:pass@tcp(host:3306)/jianmanager?charset=utf8mb4&parseTime=True
 jwt:
-  secret: CHANGE_ME   # 必改；签用户登录会话（自 FR-275 起不再需要与 Worker 同步）
+  # 通过环境变量 JIANMANAGER_JWT_SECRET 注入会话密钥，生产模式拒绝空值和开发默认值。
   # ws_secret: 留空即可——CP↔Worker WS 令牌密钥（终端/探针桥，FR-275/ADR-061）：生产未配时
   # 自动生成并持久化到数据根 etc/ws-token-secret.key，经注册/心跳自动下发给 Worker，零配置可用。
-  # 显式配置仅用于过渡兼容（如设为旧 jwt.secret 值以兼容未升级的 Worker）。
+  # 请与用户会话密钥分开保存。
   access_ttl: 15m
   refresh_ttl: 168h
 log:
@@ -111,11 +107,12 @@ business_action_policy: []  # 第三方业务动作授权；默认不开放，�
 
 ## 6. Worker Node 配置
 
-Worker 全部用环境变量配置（也可放 `worker.yml` 同名键）：
+常规设置可通过 `worker.yml` 或下列环境变量提供。首次注册所用的一次性凭据只通过安装命令或环境变量传入。
 
 | 环境变量 | 说明 | 默认 |
 |---|---|---|
-| `JIANMANAGER_CONTROL_PLANE_GRPC` | **必填**，Control Plane gRPC 地址 `host:9100` | 无 |
+| `JIANMANAGER_CONTROL_PLANE_GRPC` | Control Plane gRPC 地址，异机部署须指定可达地址 | `localhost:9100`（样例） |
+| `JIANMANAGER_ENROLL_TOKEN` | 新节点首次注册必需，后续复用 `etc/node-identity.json` | 空 |
 | `JIANMANAGER_JWT_SECRET` | 历史兼容项，Worker 不再使用；新 CP 会在注册时自动下发 WS 令牌密钥并持久化到 `etc/node-identity.json` | — |
 | `JIANMANAGER_NODE_NAME` | 节点显示名 | node-01 |
 | `JIANMANAGER_NODE_UUID` | 固定节点 UUID（留空则首次生成；重装后想复用既有节点须显式指定） | 自动 |
@@ -150,13 +147,13 @@ bot_worker:
 终端页显示「**终端令牌被节点拒绝**……WS 令牌密钥与平台不一致」（而非普通「连接已断开」）时，按序核对：
 
 1. **节点是否已升级并重启**：新版 Worker 在注册时自动获取 WS 令牌密钥（心跳持续自愈），重启节点即可；CP 与 Worker 建议同批升级。
-2. **手动/旧版部署**：旧版 Worker 仍用本地 `jwt_secret` 校验——将其设为与 CP 一致；或在 CP 显式设 `jwt.ws_secret` 为旧 `jwt.secret` 值过渡（逃生口），待节点升级后移除。
+2. **手动或旧版部署**时优先升级到与面板兼容的 Worker，确认注册时收到了专用 WS 密钥。不要将面板会话密钥复制到节点。
 3. **CP 密钥被轮换过**（改了 `jwt.ws_secret` 或删了数据根 `etc/ws-token-secret.key`）：在网 Worker 会经心跳 ≤1 拍自愈；**已下发的探针桥长期 token 会失效**，需对受影响实例走「探针在线更新」（FR-068）或重建服重发探针配置，插件桥监控才能恢复。
 4. 普通「连接已断开/连接 Worker 失败」是网络类问题（端口不可达、实例未运行），与密钥无关，按网络与端口章节排查。
 
 ## 7. JDK 托管（运行现代 Minecraft 服）
 
-现代 Paper 需 Java 17/21。可让 Worker 托管便携 JDK（无需系统装 Java）：把解压好的 JDK 放到 Worker 数据根 `opt/jdks/<名>/`，节点会扫描并登记；在「一键搭建」向导里为实例绑定该 JDK（向导默认绑定节点最高版本已装 JDK）。也可用系统 Java（向导 JDK 选「不指定」），但需自行保证版本匹配。
+请按目标游戏核心要求选择 Java 版本。可让 Worker 托管便携 JDK（无需系统装 Java）：把解压好的 JDK 放到 Worker 数据根 `opt/jdks/<名>/`，节点会扫描并登记；在「一键搭建」向导里为实例绑定该 JDK（向导默认绑定节点最高版本已装 JDK）。也可用系统 Java（向导 JDK 选「不指定」），但需自行保证版本匹配。
 
 ## 8. 网络与端口
 
@@ -168,7 +165,11 @@ bot_worker:
 
 要点：浏览器只访问 Control Plane（8080）——终端一律经 CP `/ws/terminal` 中转，携带 CP 签发的一次性 token，**不再直连** Worker 的 9102。指令下发只经 Worker 主动建立的 **gRPC 反向隧道**（Worker 只出站连 9100、零入站端口要求，NAT/内网可接入）；无隧道时节点不可调用，CP 不拨号 Worker 地址。终端/探针桥 token 用专用 **WS 令牌密钥**签发校验（FR-275/ADR-061，经注册/心跳自动下发 Worker）；`JIANMANAGER_JWT_SECRET` 只签用户会话、无需 CP 与 Worker 一致，令牌 401 排查见 §6。反向代理（HTTPS）时请透传 `X-Forwarded-Proto`，终端会据此选 `wss://`。
 
+跨主机连接请配置 gRPC TLS，并限制 `9100` 的允许来源。世界备份、恢复与存储验证等操作需要可信连接。TLS、回环或显式授权的私网范围可满足对应传输条件，普通心跳成功并不能证明这些操作可用。管理端口和玩家访问端口请分开规划。
+
 ## 9. 升级与备份
+
+升级前先按 [运维手册](OPERATIONS.md) 验证备份。
 
 - **升级**：停 Control Plane 与 Worker，替换二进制，重启。SQLite/MySQL 表结构由 GORM 自动迁移。daemon 方式启动的游戏服为脱离进程，Worker 重启会经 PID 文件重连恢复，不影响在运行的游戏服。
 - **备份**：定期备份 Control Plane 数据库（SQLite 即 `data/jianmanager.db` 文件）与各 Worker 数据根 `var/servers/`（游戏存档）。
@@ -355,7 +356,7 @@ ssh <用户>@<目标机> 'sh -n <受控脚本目录>/cp-lifecycle.sh'
 
 Control Plane 一台，Worker 多台：各 Worker 设相同 `JIANMANAGER_CONTROL_PLANE_GRPC`（指向同一 CP）、不同 `JIANMANAGER_NODE_NAME`；WS 令牌密钥经注册/心跳自动下发（FR-275），无需在各 Worker 同步 `JIANMANAGER_JWT_SECRET`。注册后在「节点」页统一可见、可分别调度实例。
 
-## 11. Docker Compose（FR-354）
+## 11. Docker Compose
 
 用仓库根目录的 `Dockerfile.control-plane`、`Dockerfile.worker` 与 `docker-compose.yml` 在本机构建并启动 **CP + 一个 Worker**（开发/试用；生产请改密钥并评估数据卷备份）。
 
@@ -369,17 +370,23 @@ Control Plane 一台，Worker 多台：各 Worker 设相同 `JIANMANAGER_CONTROL
 ### 构建与启停
 
 ```bash
-make docker       # docker compose build
-make docker-up    # docker compose up -d
-make docker-down  # docker compose down
-
-# 或直接
+# 在 Bash 中预先注入持久会话密钥，再启动面板。
+: "${JIANMANAGER_JWT_SECRET:?请先配置会话密钥}"
 docker compose build
-docker compose up -d
-docker compose logs -f control-plane
+docker compose up -d control-plane
+docker compose logs --tail 50 control-plane
 ```
 
-浏览器打开 `http://localhost:8080`：首次进入引导创建管理员，之后登录。
+在 `http://localhost:8080` 创建管理员并签发一次性注册凭据。新建 Worker 数据卷时在同一终端运行以下命令。
+
+```bash
+read -rs -p '输入一次性注册凭据 ' JIANMANAGER_ENROLL_TOKEN
+JIANMANAGER_ENROLL_TOKEN="$JIANMANAGER_ENROLL_TOKEN" docker compose up -d worker-01
+unset JIANMANAGER_ENROLL_TOKEN
+docker compose logs --tail 50 worker-01
+```
+
+节点在线并写入身份后，可在不提供一次性凭据的情况下执行 `docker compose up -d`。停止服务可用 `docker compose down`。
 
 ### 环境变量要点
 
@@ -388,7 +395,7 @@ docker compose logs -f control-plane
 | `JIANMANAGER_JWT_SECRET` | control-plane | **生产必改**；compose 默认仅为开发占位 |
 | `JIANMANAGER_CONTROL_PLANE_GRPC` | worker | **正式键**，compose 内为 `control-plane:9100` |
 | `JIANMANAGER_NODE_NAME` | worker | 节点显示名 |
-| `JIANMANAGER_ENROLL_TOKEN` | worker | 可选；需要 enrollment 时经 host env 注入 |
+| `JIANMANAGER_ENROLL_TOKEN` | worker | 新节点首次注册必填，后续保留数据卷即可 |
 
 > 历史误写 `JIANMANAGER_CONTROL_PLANE`（无 `_GRPC` 后缀）在 Worker 侧仍作别名兼容（FR-354），新文档与 compose **只写** `JIANMANAGER_CONTROL_PLANE_GRPC`。
 
@@ -418,30 +425,26 @@ docker compose logs -f control-plane
 ServerProbe 不属于发布内嵌资产；由 CP 在运行时缓存所选版本并向 Worker 分发。
 
 ```bash
-# Linux / macOS — 完整版（默认）
-curl -fsSL https://raw.githubusercontent.com/wcpe/JianManager/dev/scripts/install-cp.sh | sh
-# 或指定安装目录
-sh scripts/install-cp.sh --install-dir /opt/jianmanager
-# 精简版
+# Linux x86-64，在仓库根目录执行。启动前按快速开始设置会话密钥。
+sh scripts/install-cp.sh
+./control-plane
+# 按需选择精简版和安装目录
 sh scripts/install-cp.sh --variant slim --install-dir /opt/jianmanager
-# 镜像基址
-JIANMANAGER_CP_DOWNLOAD_URL=https://mirror.example/jm/releases/latest/download \
-  sh scripts/install-cp.sh --variant slim
-sh scripts/install-cp.sh --start
 ```
 
 ```powershell
-# Windows PowerShell
-irm https://raw.githubusercontent.com/wcpe/JianManager/dev/scripts/install-cp.ps1 | iex
-.\scripts\install-cp.ps1 -InstallDir C:\jianmanager
-.\scripts\install-cp.ps1 -Variant slim -InstallDir C:\jianmanager
+# Windows x64，在仓库根目录执行
+.\scripts\install-cp.ps1
+.\control-plane.exe
 ```
+
+只下载脚本时，请从仓库获取 [Linux 脚本](https://github.com/wcpe/JianManager/blob/master/scripts/install-cp.sh) 或 [Windows 脚本](https://github.com/wcpe/JianManager/blob/master/scripts/install-cp.ps1)，阅读后再按实际位置执行。
 
 离线：`--binary` / `-Binary`。自定义基址：`--download-url` 或 `JIANMANAGER_CP_DOWNLOAD_URL`。
 
 ### Worker 安装取二进制优先级
 
-`scripts/install-worker.sh` / `install-worker.ps1`（面板「添加节点」一键命令同源）：
+`scripts/embed/install-worker.sh` / `scripts/embed/install-worker.ps1`（面板「添加节点」一键命令同源）：
 
 1. **安装目录已有**完整 `jianmanager-worker`（或当前目录的 `worker-<os>-<arch>` 等候选）→ **不下载**  
 2. 显式 `--binary` / `-Binary`  

@@ -4,10 +4,12 @@
 
 ## 1. 开发环境
 
-- Go **1.26.2** · Node.js **22**（前端构建和 jm 分发工具）· pnpm（经 `corepack enable` 激活）· [go-task](https://taskfile.dev)
+- Go **1.26.2** · Node.js **22**（前端构建和 jm 分发工具）· pnpm 10.11.0（根目录 `package.json` 锁定，经 `corepack enable` 激活）· [go-task](https://taskfile.dev)
 - 发布 workflow 固定使用 Go 1.26.2 / Node.js 22 / JDK21；本地发版构建除上述工具外还需满足探针与客户端更新器的 Java 构建条件。
 
 ```bash
+corepack enable
+pnpm install --frozen-lockfile
 go install github.com/go-task/task/v3/cmd/task@latest
 task            # 列出全部任务
 task dev:cp     # 起 Control Plane（--dev 反代前端 dev server）
@@ -18,6 +20,10 @@ task lint       # go vet + tsc + eslint
 task web:e2e    # Playwright 真浏览器整站 E2E
 task dist       # 前端 + 全部内嵌资产 + 四个发布二进制
 ```
+
+### 只更新使用手册
+
+文档站独立使用 pnpm 10.32.1。只改手册时无需构建控制面或管理台。到 `website/` 运行 `pnpm install --frozen-lockfile` 和 `pnpm check`。新增用户页面需要在 [导航清单](../website/guides.json) 登记，详见 [文档站说明](../website/README.md)。
 
 ### E2E 前置：清掉 `DISPLAY`（SSH / X11 转发环境）
 
@@ -48,7 +54,7 @@ await page.evaluate(() => new Promise((res) => {
 }))
 ```
 
-CI 的 runner 不带 `DISPLAY`，因此**该问题只在本地出现，CI 恒为绿**——本地红而 CI 绿时优先按此自查。
+若本地运行超时且 CI 通过，请先检查本地显示环境。
 
 ## 2. 分支与流程
 
@@ -60,8 +66,8 @@ CI 的 runner 不带 `DISPLAY`，因此**该问题只在本地出现，CI 恒为
 - **回滚**：用 `git revert` 反向提交，不做历史改写；**严禁 force push 主干**；严禁 `--no-verify`；严禁 amend 已 push 的提交。
 - PR 必须通过 CI 质量门禁：`web-quality` 跑 lint + vitest + 构建 + E2E；`go-quality` 跑 Go 编译、静态检查与日志联邦回归测试。
 - 发布 workflow 另有完整门禁：metadata 版本/ref/tag 校验 → 前端、更新器及 CFR 内嵌资产→ Go 与前端测试 → 四产物构建 → Linux/Windows 原生 `--version` smoke → Release。任一步失败都不得发布。
-- 发版：先按 §6 把源码切为裸 `X.Y.Z`，在同一提交打 `vX.Y.Z` tag；Git tag / Release 保留 `v`，二进制版本不带 `v`。紧急修复从发布 tag 切 `hotfix/*` 后回流。
-- GitHub-hosted runner 与实际 Release 创建只有 push 后才能验证；当前工作区按用户选择暂不 push，因此远端 Actions 仍待验。
+- 发布版本由 Git 标签派生，见 §6。不要手改源码版本号。紧急修复从发布标签切 `hotfix/*` 后回流。
+- 使用 [PR 模板](../.github/PULL_REQUEST_TEMPLATE.md) 写明验证范围和迁移风险。仅勾选完成的项目，未运行的检查说明原因。
 
 ## 3. 提交规范
 
@@ -91,7 +97,7 @@ CI 的 runner 不带 `DISPLAY`，因此**该问题只在本地出现，CI 恒为
 派生由 `scripts/release-metadata.mjs` 实现（本地构建走它的 `--print-version`，与发布流水线同一份实现），规则如下：
 
 - **正式发布**：tag `vX.Y.Z` 指向的提交 ⇒ 二进制 / 内嵌 Worker manifest 注入裸 `X.Y.Z`；Git tag 与 GitHub Release 用 `vX.Y.Z`。
-- **开发构建**（tag 之后的提交）：`<上个 tag>-dev+g<7位sha>`，如 `0.26.0-dev+gb0f3196fc`。`-dev` 与 `+g<sha>` 都是 SemVer 合法标识，优先级正确且信息量比固定 `-dev` 更多（能看出离上个 tag 多远、对应哪个提交）。
+- **开发构建**（tag 之后的提交）：`X.Y.Z-dev+g<sha>`，版本号部分来自最近的正式标签。`-dev` 与 `+g<sha>` 都是 SemVer 合法标识，优先级正确且信息量比固定 `-dev` 更多（可以定位对应提交）。
 - **没有任何 tag 时**：派生失败并报错——不编造版本号（能编出来就等于把「不可溯源」伪装成「可溯源」）。
 - **发版前置红线**：创建 tag **必须在基线提交（当前主干 tip）的远程 CI 全绿之后**。CI 未绿（含 flake 导致的红）时禁止归档 CHANGELOG、禁止打 tag；本地测试全绿不能替代 CI 结论。详见 [`.claude/rules/gate-merge.md`](../.claude/rules/gate-merge.md) §发版红线。
 - **强校验**：`release-metadata.mjs` 要求 tag 名与 `git describe` 认到的 tag 一致、且该 tag 指向当前提交，否则拒绝发布；正式 tag 对应提交必须已在 `origin/master` 历史上。位于正式 tag 提交上的普通分支 ref 只验证、不重复发布 `latest`。
@@ -115,29 +121,22 @@ node --test scripts/release-metadata.test.mjs
 | 决策为什么这么定 | [docs/adr/](adr/README.md) |
 | 编码 / 命名 / 配置规范 | [CONVENTIONS.md](CONVENTIONS.md) |
 | 部署与运维 | [DEPLOY.md](DEPLOY.md) |
+| 安装与首次接入 | [快速开始](QUICKSTART.md) |
+| 实例搭建和导入 | [创建与接管实例](INSTANCES.md) |
+| 日常运维与日志 | [运维](OPERATIONS.md)、[日志](LOGS.md) |
+| 开发和发布流程 | [生命周期](LIFECYCLE.md)、[更新日志](../CHANGELOG.md) |
+| 社区与安全 | [协作约定](../CODE_OF_CONDUCT.md)、[安全报告](../SECURITY.md) |
+| 开发助手 | [AGENTS.md](../AGENTS.md)、[CLAUDE.md](../CLAUDE.md) |
 
-## 8. 分支保护（新建仓即开启）
+## 8. 分支保护与文档发布
 
-- 主干 `master` 受保护，**新建仓库时即开启**，不依赖事后补配。
-- **默认必须经 PR 合并**，不允许直推主干（普通文档 / 发版提交 / 无行为变更的杂项例外见 [`git-commit.md`](../.claude/rules/git-commit.md) §7）。
-- **必须 CI 检查通过才可合并**：至少通过 `web-quality`、`go-quality`、`agent-gate`；发布另受 release 门禁约束。
-- **管理员同样受约束**，任何角色都不得绕过上述要求直接推主干。
-- **禁止 force push、禁止删除主干**。
-- **合并一律 squash merge**（仓库设置已锁定 merge/rebase 方式，见 [`.claude/rules/git-privacy-and-merge.md`](../.claude/rules/git-privacy-and-merge.md) §2）；源分支仅在特性分支上允许 rebase 后 force-with-lease 推送。
+主干 `master` 受保护，禁止强推或删除。通过 PR 交付时应检查当前分支保护要求和相关 CI 结果，由维护者确认后使用 squash merge。发布另受发版工作流约束。
 
-## 9. 标签（精简 10 个）
+[Docs Sync](../.github/workflows/docs-sync.yml) 在面向主干的 PR 上构建并检查文档，不发布。主干上的手册、站点、品牌资源或发布工作流更新才触发 [Deploy Docs](../.github/workflows/deploy-docs.yml)，手动发布也只允许从 `master` 运行。
 
-GitHub 没有「标签即代码」的原生文件，标签在仓库设置里维护（Settings → Labels），按下面这张表建一次即可：
+## 9. 问题分流
 
-| 标签 | 用途 |
-|---|---|
-| `bug` / `enhancement` / `docs` / `refactor` | Issue / PR 模板自动打，标识类型 |
-| `hotfix` | 线上紧急，优先处理 |
-| `P0` / `P1` / `P2` | 紧急 / 重要 / 一般，新 Issue 由负责人 triage 时打 |
-| `待验证` | 已合入主干，等待提单人回测验证 |
-| `破坏性变更` | 含迁移成本，发版前必须确认迁移说明 |
-
-- `hotfix` + `P0` + `破坏性变更` 同时出现时，发版前必须确认迁移说明已写入 CHANGELOG 与 PR。
+[Issue 表单](https://github.com/wcpe/JianManager/issues/new/choose) 按缺陷、功能建议、文档纠错和使用咨询分别设置 `bug`、`enhancement`、`documentation` 和 `question`。提交前请查重并阅读 [安全说明](../SECURITY.md)。
 
 ## 10. 敏感信息与脱敏（提交前自查）
 

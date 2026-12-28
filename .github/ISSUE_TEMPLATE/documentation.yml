@@ -1,0 +1,43 @@
+name: 文档纠错
+description: 报告错误步骤、缺失说明或失效链接。
+title: "[文档] "
+labels: ["documentation"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请先搜索已有问题。公开内容请隐去密钥、地址、用户路径与玩家信息。
+        涉及安全问题时，请按 [安全说明](https://github.com/wcpe/JianManager/blob/master/SECURITY.md) 私下报告。
+  - type: input
+    id: page
+    attributes:
+      label: 页面或文件位置
+      description: 提供文档网址或仓库相对路径和章节名。
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 对应版本
+      description: 说明使用的发布版本或主干文档。
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: 哪里有问题
+      description: 说明哪个步骤失败、链接失效或哪些信息缺失。
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: 建议修改
+      description: 给出期望内容或已验证的操作方法。
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 公开前确认
+      options:
+        - label: 已检查正文和附件，不含真实凭据、私有地址或个人信息。
+          required: true

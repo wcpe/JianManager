@@ -9,12 +9,12 @@
 ### 新需求
 
 ```
-1. PRD.md 追加新 FR（状态 📋 todo）
+1. PRD.md 追加新 FR（状态 📋 计划）
 2. /sdd-develop-feature FR-XXX
    → 文档 → 脚手架 → 编码 → 审查 → 收尾
-3. 完成后 FR 状态 → ✅ done
+3. 完成后 FR 状态 → ✅ 已交付
 4. Gate 4 检查（gate-merge.md checklist）
-5. 合并到 main
+5. 通过 PR 审阅和检查后，由维护者合入 master
 ```
 
 ### Bug 修复
@@ -50,7 +50,7 @@
 ## 发版周期
 
 ```
-开发积累 → 版本号确定 → /sdd-release-version → CHANGELOG → tag → 打包
+主干 CI 通过 → 确定版本 → 归档 CHANGELOG → 校验发布提交 → 打 tag → 打包
                      ↑                                       |
                      └───────────────────────────────────────┘
 ```
@@ -92,14 +92,6 @@
 编号始终自增，永不复用。
 ```
 
-### 预估频率
-
-- minor 版本：0-2 个新 ADR
-- major 版本：2-5 个新 ADR
-- 项目全生命周期：30-80 个 ADR
-
----
-
 ## 文档变动频率速查
 
 ### 常变动（每个 feature / 每次发版）
@@ -123,20 +115,13 @@
 
 | 文档 | 变动频率 | 说明 |
 |---|---|---|
-| `CLAUDE.md` | 项目结构大改时 | Claude Code 入口指引 |
+| `AGENTS.md`、`CLAUDE.md` | 项目结构和协作方式变化时 | 共用开发指引与工具入口 |
 | `.claude/rules/*.md` | 流程优化时 | 规则调整需谨慎 |
 | `.claude/skills/*.md` | 新增工作流时 | 技能可逐步扩展 |
-| `scripts/check-sdd.sh` | 改 PRD/API 的**格式**时 | 门禁脚本（**未接入 CI**，靠手动跑）。只做结构检查：文件在不在、P0 FR 数、P0 FR 的 spec 路径能否解到、API endpoint 权限标注覆盖度。它不验证内容质量，且判据与文档格式强耦合——文档改版而脚本不改，它会静默空转仍打 ✅（2026-11-08 实测：四条门禁全失效，其中 Gate 2 因写小写 `conventions.md` 而恒报错多年无人知） |
+| `scripts/check-sdd.sh` | 需求与 API 结构变化时 | 手动检查文档结构，仍需人工核对内容 |
 
 ---
 
-## 后续新会话的启动流程
+## 后续工作
 
-```
-1. Claude 自动读取 CLAUDE.md → 了解项目上下文
-2. Claude 自动加载 .claude/rules/*.md → 遵守规则
-3. 用户说「继续开发 FR-XXX」→ Claude 读取对应 spec 继续
-4. 用户说「检查门禁」→ Claude 按 gate-*.md checklist 逐项核对
-```
-
-**无需重复解释架构或规则** —— 所有上下文都在文件中。
+从 [共用开发指引](../AGENTS.md) 和 [贡献指南](CONTRIBUTING.md) 确认任务边界。延续需求时先核对 PRD 的状态和对应规格中的验收项。发布前按 [版本规则](../.claude/rules/versioning.md) 对照主干检查结果，由 Git 标签派生版本。

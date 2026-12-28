@@ -1,7 +1,7 @@
 # JianManager Control Plane 一键下载（Windows PowerShell）。
 #  见：从 GitHub Releases 拉取 control-plane[-slim]-windows-amd64.exe；不做服务化。
 # 用法:
-#   irm https://raw.githubusercontent.com/wcpe/JianManager/dev/scripts/install-cp.ps1 | iex
+#   Invoke-WebRequest https://raw.githubusercontent.com/wcpe/JianManager/master/scripts/install-cp.ps1 -OutFile install-cp.ps1
 #   .\install-cp.ps1 -InstallDir C:\jianmanager -Start
 #   .\install-cp.ps1 -Variant slim
 

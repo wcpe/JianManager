@@ -1,0 +1,29 @@
+name: 使用咨询
+description: 询问安装、接入、迁移或日常操作。
+title: "[咨询] "
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请先搜索已有问题。公开内容请隐去密钥、地址、用户路径与玩家信息。
+        涉及安全问题时，请按 [安全说明](https://github.com/wcpe/JianManager/blob/master/SECURITY.md) 私下报告。
+  - type: textarea
+    id: question
+    attributes:
+      label: 希望完成什么
+      description: 描述目标和具体疑问。如需建立私密联系，只说明联系请求。
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: 已有信息
+      description: 可补充版本、部署方式、查阅过的说明和已尝试的操作。不要公开安全问题细节。
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 公开前确认
+      options:
+        - label: 已检查正文和附件，不含真实凭据、私有地址或个人信息。
+          required: true

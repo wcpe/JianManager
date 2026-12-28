@@ -1,62 +1,19 @@
-# CLAUDE.md — JianManager 项目指引
+# JianManager 开发指引
 
-## 项目概述
+@AGENTS.md
 
-JianManager 是一个面向中小型游戏服务器运营商的多节点管理平台。Go + 内嵌 React 架构，单二进制部署。
+[AGENTS.md](AGENTS.md) 是共用的仓库入口，包含进程边界、目录、验证命令和交付要求。若客户端不支持导入，请先打开该文件。
 
-## 技术栈
+## 按任务选择流程
 
-- **后端**: Go 1.22+, Gin, GORM, gRPC
-- **前端**: React 19, Vite 6, shadcn/ui, TailwindCSS, TanStack Query, Zustand
-- **Bot**: Go mcbot，由 Worker 在本机按需启动
-- **数据库**: SQLite(dev) / MySQL(prod)
-- **通信**: gRPC (Control Plane ↔ Worker), WebSocket (浏览器 ↔ Worker), Unix Socket (Worker ↔ Daemon)
+阅读 [项目规则](.claude/rules/README.md) 和 [开发生命周期](docs/LIFECYCLE.md)。本仓按规格驱动开发，工作流可用时按下表选择。没有对应命令时，按同一份规则执行并记录验证结果。
 
-## 开发流程
+| 任务 | 工作流 | 交付依据 |
+|---|---|---|
+| 新功能 | `/sdd-develop-feature` | 需求、规格中的验收条件和测试 |
+| 缺陷或紧急修复 | `/sdd-fix-bug`、`/sdd-hotfix` | 复现、最小修复和回归结果 |
+| 重构 | `/sdd-refactor-code` | 行为不变，必要时补充决策 |
+| 文档 | `/sdd-update-docs` | [文档演进方式](.claude/rules/doc-evolution.md) 与 [站点构建](website/README.md) |
+| 发版 | `/sdd-release-version` | 明确授权、主干验证和 [版本规则](.claude/rules/versioning.md) |
 
-本项目严格遵循 SDD 开发体系。开发前请阅读：
-
-1. `docs/PRD.md` — 产品需求（FR 列表 + 状态）
-2. `docs/ARCHITECTURE.md` — 系统架构（当前真貌）
-3. `docs/API.md` — API 参考（当前真貌）
-4. `docs/CONVENTIONS.md` — 编码规范
-5. `.claude/rules/` — 所有规则（自动加载）
-6. `.claude/skills/` — 所有技能（通过 /sdd-xxx 调用）
-
-## 工作流
-
-```
-新 Feature:  /sdd-develop-feature FR-XXX
-Bug 修复:    /sdd-fix-bug
-紧急修复:    /sdd-hotfix
-重构:        /sdd-refactor-code
-发版:        /sdd-release-version
-```
-
-## 关键约束
-
-- **三进程模型**: Control Plane / Worker Node / Go mcbot，进程边界不可逾越
-- **通信协议**: gRPC（节点间）、WS（终端直连）、Unix socket 上的 gRPC（Bot IPC）
-- **文档演进**: PRD 增量+状态、ARCHITECTURE/API 原地更新、ADR 只追加不删
-- **提交规范**: 中文描述，Conventional Commits，禁止 AI 签名
-
-## 目录结构
-
-```
-apps/                   # 可运行外壳（ADR-064）
-  control-plane/        #   Go：Control Plane 二进制（原 cmd/control-plane）
-  worker/               #   Go：Worker 二进制（原 cmd/worker）
-  jmctl/                #   Go：紧急控制台 CLI（原 cmd/jmctl，ADR-041）
-  control-plane-web/    #   React 主控台（原 web/）
-  ui-museum/            #   组件博物馆（原 web/wiki，ADR-058）
-internal/               # Go 内部包（第一方 Go 库，Go 原生形态留根，ADR-064）
-proto/                  # Protobuf 定义
-packages/               # 第一方 JS 库（pnpm workspace）
-  ui/                   #   @jianmanager/ui 共享组件/token/charts
-  jm-npm/              # Go jm 客户端的 npm 分发包（不入 workspace）
-third_party/            # vendored 子模块（ServerProbe）
-docs/                   # 文档
-.claude/rules/          # SDD 规则
-.claude/skills/         # SDD 技能
-scripts/                # 构建/检查脚本
-```
+多次会话继续同一任务时，先核对 Git 状态和未完成的验收条件。不要将历史计划、旧分支状态或模拟环境结果当作已发布能力。
