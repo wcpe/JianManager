@@ -9,6 +9,8 @@ import { crosshairPrimaryValue, nextPinnedTs } from '../lib/chart-drilldown'
 
 const CHART_COLORS = ['var(--chart-1)', 'var(--chart-2)', 'var(--chart-3)', 'var(--chart-4)', 'var(--chart-5)']
 
+type SampleIndex = { index: number }
+
 /** 容器连续变化时短暂防抖，避免侧栏动画逐帧重绘，同时不让图表停顿数秒。 */
 const CHART_RESIZE_DEBOUNCE_MS = 160
 // Recharts 在滑块外侧绘制时间。给两端的 HH:mm 或 MM-DD 留白，不缩窄主图。
@@ -73,6 +75,15 @@ export function MonitorChart({
     }
     return [...byTs.values()].sort((a, b) => (String(a.ts) < String(b.ts) ? -1 : 1))
   }, [series])
+
+  // Recharts 在 data 引用变化时先把拖选条重置到全段。滑块有焦点时，受控选区虽会恢复，
+  // 滑块坐标却会停在末端。等长轮询复用采样下标，时间和值通过 dataKey 读取最新一帧。
+  const samples = useMemo(() => Array.from({ length: rows.length }, (_, index) => ({ index })), [rows.length])
+  const sampleTime = useCallback(({ index }: SampleIndex) => rows[index]?.ts, [rows])
+  const lines = useMemo(() => series.map((s) => ({
+    series: s,
+    value: ({ index }: SampleIndex) => rows[index]?.[s.key],
+  })), [series, rows])
 
   const timestamps = useMemo(() => rows.map((r) => String(r.ts)), [rows])
   const fullSpanMs = useMemo(() => {
@@ -249,7 +260,7 @@ export function MonitorChart({
             className="max-w-full"
             width={width}
             height={height}
-            data={rows}
+            data={samples}
             margin={{ top: 6, right: 12, bottom: canBrush ? 4 : 0, left: 4 }}
             onMouseMove={(s) => {
               const label = (s as { activeLabel?: string | number }).activeLabel
@@ -265,7 +276,7 @@ export function MonitorChart({
           >
             <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
             <XAxis
-              dataKey="ts"
+              dataKey={sampleTime}
               tickFormatter={tickFormatter}
               tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }}
               stroke="var(--border)"
@@ -279,11 +290,11 @@ export function MonitorChart({
               width={yAxisWidth}
             />
             {series.length > 1 && <Legend wrapperStyle={{ fontSize: 11, maxWidth: '100%' }} iconType="plainline" iconSize={12} />}
-            {series.map((s, i) => (
+            {lines.map(({ series: s, value }, i) => (
               <Line
                 key={s.key}
                 type="monotone"
-                dataKey={s.key}
+                dataKey={value}
                 name={s.name}
                 stroke={s.color ?? CHART_COLORS[i % CHART_COLORS.length]}
                 strokeWidth={1.5}
@@ -312,7 +323,7 @@ export function MonitorChart({
               <Brush
                 // 样本数变化时同步重建拖选轴的比例尺，避免用旧刻度定位新选区的端点。
                 key={rows.length}
-                dataKey="ts"
+                dataKey={sampleTime}
                 x={BRUSH_LABEL_SPACE}
                 width={brushWidth}
                 height={22}

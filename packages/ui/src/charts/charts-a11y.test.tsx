@@ -92,6 +92,46 @@ describe('TimeSeriesChart 可访问性', () => {
 })
 
 describe('MonitorChart 可访问性', () => {
+  it('键盘选择的时间窗在等长数据重绘和轮询后保持位置，时间与曲线仍会更新', () => {
+    const chart = (offset: number) => (
+      <I18nextProvider i18n={i18n}>
+        <MonitorChart series={[{
+          key: 'tps',
+          name: 'TPS',
+          points: Array.from({ length: 24 }, (_, i) => ({
+            ts: new Date((i + offset) * 60_000).toISOString(),
+            value: offset ? 24 - i : i,
+          })),
+        }]} />
+      </I18nextProvider>
+    )
+    const { container, rerender } = render(chart(0))
+    const right = screen.getAllByRole('slider')[1]
+    if (!right) throw new Error('缺少右滑块')
+    const position = () => Number(right.getAttribute('aria-valuenow'))
+    const curve = () => container.querySelector('.recharts-line-curve')?.getAttribute('d')
+    const end = position()
+    act(() => { right.focus() })
+    fireEvent.keyDown(right, { key: 'ArrowLeft' })
+    const selected = position()
+    const before = curve()
+    expect(selected).toBeLessThan(end)
+    expect(before).toBeTruthy()
+    expect(right.getAttribute('aria-label')).toContain(new Date(22 * 60_000).toISOString())
+
+    rerender(chart(0))
+    expect(right).toHaveFocus()
+    expect(position()).toBeCloseTo(selected)
+    rerender(chart(1))
+    expect(right).toHaveFocus()
+    expect(position()).toBeCloseTo(selected)
+    expect(right.getAttribute('aria-label')).toContain(new Date(23 * 60_000).toISOString())
+    expect(curve()).toBeTruthy()
+    expect(curve()).not.toBe(before)
+    fireEvent.keyDown(right, { key: 'ArrowRight' })
+    expect(position()).toBeCloseTo(end)
+  })
+
   it('时间范围先缩短再扩展时，拖选条的两个滑块始终有有效坐标', () => {
     const chart = (count: number) => (
       <I18nextProvider i18n={i18n}>
