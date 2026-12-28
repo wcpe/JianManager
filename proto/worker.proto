@@ -1799,8 +1799,7 @@ message InstallForgeServerResponse {
 message FetchBinaryRequest {
   string instance_uuid = 1;
   // source_kind 制品来源：url（远程下载）| node_file（节点本地复制）。
-  // asset 来源不经本字段——CP 先经制品库签发短期下载 URL 与 sha256，再以 url 形态下发，
-  // Worker 无需感知制品库语义，分发通道与 ServerProbe 复用同一条签名链路。
+  // 制品库仍以 url 下发，另由控制面标明已签发的资产编号。
   string source_kind = 2;
   // dest_filename 落盘文件名（相对实例工作目录），禁止路径分隔符与穿越。
   string dest_filename = 3;
@@ -1812,6 +1811,8 @@ message FetchBinaryRequest {
   string node_path = 6;
   // executable 是否置可执行位（默认 true；纯数据文件可传 false）。
   bool executable = 7;
+  // 仅由控制面从已解析的制品库记录填入。零值始终走外部下载策略。
+  uint64 cp_asset_id = 8;
 }
 
 // FetchBinaryProgress 取件进度（服务端流）。每帧二选一：中间帧带字节计数，末帧带终态。

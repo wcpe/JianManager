@@ -15,6 +15,7 @@ import (
 	psproc "github.com/shirou/gopsutil/v4/process"
 
 	"github.com/wcpe/JianManager/internal/platform/dataroot"
+	"github.com/wcpe/JianManager/internal/platform/httpclient"
 	"github.com/wcpe/JianManager/internal/worker/artifactcache"
 	"github.com/wcpe/JianManager/internal/worker/bot"
 	"github.com/wcpe/JianManager/internal/worker/daemon"
@@ -135,7 +136,8 @@ type Server struct {
 	httpClient *http.Client
 	// httpProvider 运行时出站持有者：非 nil 时每次取当前 client，
 	// 使 CP 经心跳下发的代理改动即时生效。优先于 httpClient。
-	httpProvider func() *http.Client
+	httpProvider   func() *http.Client
+	artifactPolicy httpclient.ArtifactPolicy
 	// 全文搜索索引。每实例一份 *search.Index，懒创建。
 	// 索引落数据根 var/index/<instance-uuid>/，是 Worker 本地派生资产，不进 CP DB。
 	// searchIgnore 为用户配置追加的忽略 glob（worker.yml search.ignore），叠加内置默认集。
@@ -213,6 +215,13 @@ func (s *Server) SetHTTPClient(c *http.Client) {
 // 使 CP 经心跳下发的代理改动即时生效。优先于 SetHTTPClient 注入的固定 client。
 func (s *Server) SetHTTPClientProvider(p func() *http.Client) {
 	s.httpProvider = p
+}
+
+// SetArtifactPolicy 在启动时设置外部制品下载范围。每次下载仍使用当前出站配置。
+func (s *Server) SetArtifactPolicy(p httpclient.ArtifactPolicy) { s.artifactPolicy = p }
+
+func (s *Server) artifactClient(kind string) *http.Client {
+	return s.artifactPolicy.Client(s.outboundClient(), kind)
 }
 
 // outboundClient 返回出站 client：优先运行时持有者（取当前），其次固定注入，再回退 DefaultClient。

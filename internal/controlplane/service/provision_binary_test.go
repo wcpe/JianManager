@@ -336,6 +336,7 @@ func TestBinaryProvisionAsync_SucceedsAndDerivesStartCommand(t *testing.T) {
 	require.Equal(t, "url", req.SourceKind)
 	require.Equal(t, "beacon-1.1.0-linux-amd64", req.DestFilename)
 	require.Equal(t, "https://example.com/beacon", req.DownloadUrl)
+	require.Zero(t, req.CpAssetId)
 }
 
 // TestBinaryProvisionAsync_ExplicitStartCommandWins 显式启动命令优先于派生（带参数的场景）。
@@ -574,6 +575,7 @@ func TestBinaryProvisionAsync_AssetSourceReusesSignedDelivery(t *testing.T) {
 	req := worker.lastRequest()
 	require.NotNil(t, req)
 	require.Equal(t, "url", req.SourceKind, "asset 归一到 url 形态经签名通道交付")
+	require.Equal(t, uint64(asset.ID), req.CpAssetId)
 	require.Contains(t, req.DownloadUrl, "https://cp.example.com/binary-assets/", "应走 CP 签名分发端点")
 	require.Contains(t, req.DownloadUrl, "token=", "必须带签名 token")
 	require.Equal(t, hex.EncodeToString(sum[:]), req.Sha256, "摘要取自制品库（内容寻址）")
@@ -596,4 +598,23 @@ func TestPlatformPublicBaseURL_RejectsInvalidValue(t *testing.T) {
 		Where("key = ?", SettingKeyPlatformPublicBaseURL).
 		Update("value", "https://cp.example.com").Error)
 	require.Equal(t, "https://cp.example.com", svc.platformPublicBaseURL())
+}
+
+func TestArtifactSourceValidationAndTaskLabels(t *testing.T) {
+	svc := &ProvisionService{}
+	for _, raw := range []string{"https://127.0.0.1/item", "https://[::1]/item", "https://10.0.0.1/item", "https://user@files.example/resource"} {
+		_, _, err := svc.resolveBinarySource(BinarySource{Kind: BinarySourceURL, Filename: "app", URL: raw}, "")
+		require.Error(t, err)
+		for _, key := range []string{SettingKeyJDKMirrorTemurin, SettingKeyJDKMirrorCorretto, SettingKeyJDKMirrorZulu} {
+			require.ErrorIs(t, validateSettingValue(key, raw), ErrSettingValueInvalid)
+		}
+	}
+	require.NoError(t, validateSettingValue(SettingKeyJDKMirrorZulu, "https://files.example/mirror"))
+	const source = "https://files.example/releases/app?sig=temporary"
+	plan, label, err := svc.resolveBinarySource(BinarySource{Kind: BinarySourceURL, Filename: "app", URL: source, AssetID: 7}, "")
+	require.NoError(t, err)
+	require.Equal(t, "远程地址 files.example", label)
+	req := buildFetchBinaryRequest("instance", plan)
+	require.Zero(t, req.CpAssetId)
+	require.Equal(t, source, req.DownloadUrl)
 }

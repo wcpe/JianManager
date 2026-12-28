@@ -536,3 +536,11 @@ func TestLoad_LogSourceTargetShape(t *testing.T) {
 		}
 	})
 }
+
+func TestLoad_ArtifactDownloadHosts(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "worker.yml")
+	require.NoError(t, os.WriteFile(f, []byte("artifact_download_hosts: [files.example, cdn.example]\n"), 0600))
+	cfg, err := Load(f)
+	require.NoError(t, err)
+	require.Equal(t, []string{"files.example", "cdn.example"}, cfg.ArtifactDownloadHosts)
+}

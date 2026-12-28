@@ -4,12 +4,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"github.com/stretchr/testify/require"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -97,7 +99,7 @@ func TestUpgradeWorker_ChecksumMismatch_NoReplace(t *testing.T) {
 	defer ts.Close()
 
 	resp, err := srv.UpgradeWorker(context.Background(), &workerpb.UpgradeWorkerRequest{
-		DownloadUrl:   ts.URL,
+		DownloadUrl:   ts.URL + "/worker-assets/9.9.9/" + runtime.GOOS + "/" + runtime.GOARCH + "/worker?token=fixture",
 		Sha256:        sha256Hex([]byte("WRONG")), // 故意不匹配
 		TargetVersion: "9.9.9",
 		AllowInsecure: true, // httptest 是 http://
@@ -142,7 +144,7 @@ func TestUpgradeWorker_Success_ReplacesAndRestarts(t *testing.T) {
 	defer ts.Close()
 
 	resp, err := srv.UpgradeWorker(context.Background(), &workerpb.UpgradeWorkerRequest{
-		DownloadUrl:   ts.URL,
+		DownloadUrl:   ts.URL + "/worker-assets/9.9.9/" + runtime.GOOS + "/" + runtime.GOARCH + "/worker?token=fixture",
 		Sha256:        sha256Hex(body),
 		TargetVersion: "9.9.9",
 		AllowInsecure: true,
@@ -177,4 +179,24 @@ func TestUpgradeWorker_Success_ReplacesAndRestarts(t *testing.T) {
 	if !restarted {
 		t.Fatal("替换成功后应触发重启")
 	}
+}
+
+func TestUpgradeWorker_RequiresControlPlaneDistribution(t *testing.T) {
+	srv := newSelfUpdateTestServer(t)
+	var hits atomic.Int32
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer source.Close()
+	path := "/worker-assets/9.9.9/" + runtime.GOOS + "/" + runtime.GOARCH + "/worker"
+	for _, suffix := range []string{"/other", path, path + "?token=", "/worker-assets/other/" + runtime.GOOS + "/" + runtime.GOARCH + "/worker?token=fixture"} {
+		resp, err := srv.UpgradeWorker(t.Context(), &workerpb.UpgradeWorkerRequest{
+			TargetVersion: "9.9.9", DownloadUrl: source.URL + suffix, AllowInsecure: true, Sha256: sha256Hex([]byte("worker")),
+		})
+		require.NoError(t, err)
+		require.False(t, resp.Success)
+		require.Equal(t, "控制面制品下载参数无效", resp.Error)
+	}
+	require.Zero(t, hits.Load())
 }

@@ -56,7 +56,7 @@ func TestSelfUpdate_WorkerAssetDownload_RequiresScopedToken(t *testing.T) {
 	}))
 	defer feed.Close()
 
-	svc := service.NewSelfUpdateService(setupTestDB(t), cpgrpc.NewClientPool(), service.SelfUpdateConfig{FeedURL: feed.URL, AllowInsecure: true}, newRouterTestRoot(t))
+	svc := service.NewSelfUpdateService(setupTestDB(t), cpgrpc.NewClientPool(), service.SelfUpdateConfig{FeedURL: feed.URL, BinaryBaseURL: origin.URL, AllowInsecure: true}, newRouterTestRoot(t))
 	_, err := svc.EnsureWorkerAsset(context.Background(), "linux", "amd64")
 	require.NoError(t, err)
 
@@ -93,7 +93,7 @@ func TestSelfUpdate_WorkerAssetDownload_InstallTokenCachesOnDemand(t *testing.T)
 	}))
 	defer feed.Close()
 
-	svc := service.NewSelfUpdateService(setupTestDB(t), cpgrpc.NewClientPool(), service.SelfUpdateConfig{FeedURL: feed.URL, AllowInsecure: true}, newRouterTestRoot(t))
+	svc := service.NewSelfUpdateService(setupTestDB(t), cpgrpc.NewClientPool(), service.SelfUpdateConfig{FeedURL: feed.URL, BinaryBaseURL: origin.URL, AllowInsecure: true}, newRouterTestRoot(t))
 	token, err := svc.IssueWorkerAssetToken(service.WorkerAssetTokenScope{
 		Version: version.Version,
 		OS:      "linux",
@@ -124,7 +124,7 @@ func TestSelfUpdate_WorkerAssetAdminCache(t *testing.T) {
 	}))
 	defer feed.Close()
 
-	svc := service.NewSelfUpdateService(setupTestDB(t), cpgrpc.NewClientPool(), service.SelfUpdateConfig{FeedURL: feed.URL, AllowInsecure: true}, newRouterTestRoot(t))
+	svc := service.NewSelfUpdateService(setupTestDB(t), cpgrpc.NewClientPool(), service.SelfUpdateConfig{FeedURL: feed.URL, BinaryBaseURL: origin.URL, AllowInsecure: true}, newRouterTestRoot(t))
 
 	r := setupWorkerAssetRouter(t, svc)
 	w := makeRequest(r, http.MethodPost, "/api/v1/self-update/worker-assets/cache", map[string]any{"os": "linux", "arch": "amd64"}, "")
@@ -180,7 +180,7 @@ func TestSelfUpdate_WorkerAssetUpgradeURLDownloadsFromCP(t *testing.T) {
 	pool := cpgrpc.NewClientPool()
 	fake := &downloadingUpgradeWorker{}
 	pool.SetWorkerClientForTest(node.UUID, fake)
-	svc := service.NewSelfUpdateService(db, pool, service.SelfUpdateConfig{FeedURL: feed.URL, AllowInsecure: true}, newRouterTestRoot(t))
+	svc := service.NewSelfUpdateService(db, pool, service.SelfUpdateConfig{FeedURL: feed.URL, BinaryBaseURL: origin.URL, AllowInsecure: true}, newRouterTestRoot(t))
 	r := setupWorkerAssetRouter(t, svc)
 	cp := httptest.NewServer(r)
 	defer cp.Close()

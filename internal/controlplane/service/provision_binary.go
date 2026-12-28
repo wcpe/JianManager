@@ -7,12 +7,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net/url"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/platform/httpclient"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
 
@@ -521,7 +521,7 @@ func (p *ProvisionService) resolveBinarySource(src BinarySource, requestBaseURL 
 			SHA256:      sha,
 			Filename:    filename,
 			Executable:  src.ExecutableOrDefault(),
-		}, fmt.Sprintf("远程地址 %s", raw), nil
+		}, fmt.Sprintf("远程地址 %s", httpclient.ArtifactHost(raw)), nil
 
 	case BinarySourceNodeFile:
 		clean := filepath.Clean(strings.TrimSpace(src.NodePath))
@@ -570,17 +570,7 @@ func validateBinaryURL(raw string) error {
 	if raw == "" {
 		return errors.New("kind=url 时缺少 url")
 	}
-	u, err := url.Parse(raw)
-	if err != nil {
-		return fmt.Errorf("url 解析失败: %w", err)
-	}
-	if !strings.EqualFold(u.Scheme, "https") {
-		return fmt.Errorf("url 必须为 https（当前 %q）：二进制经明文传输可被中间人替换", u.Scheme)
-	}
-	if u.Host == "" {
-		return errors.New("url 缺少主机名")
-	}
-	return nil
+	return httpclient.ValidateArtifactURL(raw)
 }
 
 // validateBinaryNodePath 校验节点本地文件路径（防越权读任意文件，spec §3.2 安全约束）。
@@ -718,6 +708,7 @@ func buildFetchBinaryRequest(instanceUUID string, plan *binaryFetchPlan) *worker
 		Sha256:       plan.SHA256,
 		NodePath:     plan.NodePath,
 		Executable:   plan.Executable,
+		CpAssetId:    uint64(plan.AssetID),
 	}
 }
 

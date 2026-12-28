@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -20,6 +22,9 @@ func (fn artifactTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 // 使用内存传输模拟服务端在响应头之前断开，校验请求次数和错误语义。
 func TestDoArtifactGET(t *testing.T) {
 	unavailable := errors.New("不可用")
+	readFailure := &net.OpError{Op: "read", Net: "tcp", Err: net.ErrClosed}
+	readTimeout := &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}
+	dialFailure := &net.OpError{Op: "dial", Net: "tcp", Err: unavailable}
 	for _, tc := range []struct {
 		name   string
 		first  error
@@ -31,6 +36,11 @@ func TestDoArtifactGET(t *testing.T) {
 	}{
 		{name: "首次成功", status: 200, count: 1},
 		{name: "响应前断开", first: io.EOF, status: 200, count: 2},
+		{name: "响应头前 TCP 读取中断", first: readFailure, status: 200, count: 2},
+		{name: "读取中断只重试一次", first: readFailure, next: readFailure, count: 2, want: readFailure},
+		{name: "读取超时不重试", first: readTimeout, count: 1, want: readTimeout},
+		{name: "拨号失败不重试", first: dialFailure, count: 1, want: dialFailure},
+		{name: "读取期间取消", first: readFailure, cancel: true, count: 1, want: context.Canceled},
 		{name: "响应头不完整", first: io.ErrUnexpectedEOF, status: 200, count: 2},
 		{name: "第二次仍断开", first: io.EOF, next: io.ErrUnexpectedEOF, count: 2, want: io.ErrUnexpectedEOF},
 		{name: "用户取消", first: io.EOF, cancel: true, count: 1, want: context.Canceled},

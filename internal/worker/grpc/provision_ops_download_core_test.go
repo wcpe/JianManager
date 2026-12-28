@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sync"
@@ -16,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/wcpe/JianManager/internal/testutil/artifacttest"
 	"github.com/wcpe/JianManager/internal/worker/artifactcache"
 	"github.com/wcpe/JianManager/internal/worker/process"
 	"github.com/wcpe/JianManager/proto/workerpb"
@@ -46,13 +46,13 @@ func TestDownloadCore_CompositeKeyHitSkipsNetwork(t *testing.T) {
 
 	jar := []byte("spongevanilla-core-jar-without-sha256")
 	var hits atomic.Int32
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	ts := artifacttest.New(t, srv, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		hits.Add(1)
 		_, _ = w.Write(jar)
 	}))
 
 	req := &workerpb.DownloadCoreRequest{
-		InstanceUuid: uuid, DestFilename: "server.jar", DownloadUrl: ts.URL,
+		InstanceUuid: uuid, DestFilename: "server.jar", DownloadUrl: artifacttest.URL,
 		CoreType: "spongevanilla", McVersion: "1.21.1", Build: 2665,
 	}
 	resp1, err := srv.DownloadCore(ctx, req)
@@ -84,14 +84,14 @@ func TestDownloadCore_IndeterminateKeyNotReusable(t *testing.T) {
 
 	jar := []byte("bungeecord-latest-jar")
 	var hits atomic.Int32
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	ts := artifacttest.New(t, srv, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		hits.Add(1)
 		_, _ = w.Write(jar)
 	}))
 	defer ts.Close()
 
 	req := &workerpb.DownloadCoreRequest{
-		InstanceUuid: uuid, DestFilename: "server.jar", DownloadUrl: ts.URL,
+		InstanceUuid: uuid, DestFilename: "server.jar", DownloadUrl: artifacttest.URL,
 		CoreType: "bungeecord", McVersion: "latest", Build: 0,
 	}
 	resp1, err := srv.DownloadCore(ctx, req)
@@ -118,13 +118,13 @@ func TestDownloadCore_CorruptCacheEntryRedownloads(t *testing.T) {
 	hexSum := hex.EncodeToString(sum[:])
 
 	var hits atomic.Int32
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	ts := artifacttest.New(t, srv, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		hits.Add(1)
 		_, _ = w.Write(jar)
 	}))
 
 	req := &workerpb.DownloadCoreRequest{
-		InstanceUuid: uuid, DestFilename: "server.jar", DownloadUrl: ts.URL, Sha256: hexSum,
+		InstanceUuid: uuid, DestFilename: "server.jar", DownloadUrl: artifacttest.URL, Sha256: hexSum,
 		CoreType: "paper", McVersion: "1.21.8", Build: 263,
 	}
 	resp1, err := srv.DownloadCore(ctx, req)
@@ -173,7 +173,7 @@ func TestDownloadCore_ConcurrentSameCoreSingleflight(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})
 	var once sync.Once
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	ts := artifacttest.New(t, srv, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		hits.Add(1)
 		once.Do(func() { close(started) })
 		<-release // 卡住领队下载，给其余并发请求汇入单飞的窗口
@@ -202,7 +202,7 @@ func TestDownloadCore_ConcurrentSameCoreSingleflight(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			r, _ := srv.DownloadCore(ctx, &workerpb.DownloadCoreRequest{
-				InstanceUuid: uuids[i], DestFilename: "server.jar", DownloadUrl: ts.URL, Sha256: hexSum,
+				InstanceUuid: uuids[i], DestFilename: "server.jar", DownloadUrl: artifacttest.URL, Sha256: hexSum,
 				CoreType: "paper", McVersion: "1.21.8", Build: 263,
 			})
 			results[i] = r

@@ -24,6 +24,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/wcpe/JianManager/internal/platform/httpclient"
 )
 
 // Info Worker 本地探测到的 JDK 信息。
@@ -48,7 +50,8 @@ type Manager struct {
 	httpClient *http.Client
 	// httpProvider 运行时出站持有者：非 nil 时每次下载取当前 client，
 	// 使 CP 经心跳下发的代理改动即时生效。优先于 httpClient。
-	httpProvider func() *http.Client
+	httpProvider   func() *http.Client
+	artifactPolicy httpclient.ArtifactPolicy
 }
 
 // NewManager 创建 JDK 管理器。
@@ -77,6 +80,13 @@ func (m *Manager) SetHTTPClientProvider(p func() *http.Client) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.httpProvider = p
+}
+
+// SetArtifactPolicy 设置 JDK 元数据和归档共用的出站准入策略。
+func (m *Manager) SetArtifactPolicy(p httpclient.ArtifactPolicy) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.artifactPolicy = p
 }
 
 // downloadClient 返回 JDK 下载所用 client：优先运行时持有者（取当前），其次固定注入，否则裸默认 client。
@@ -216,13 +226,14 @@ func (m *Manager) InstallWithProgress(ctx context.Context, vendor string, major 
 		report(0, "检测到上次安装残留目录，已自动清理")
 	}
 
-	client := m.downloadClient()
+	client := m.artifactPolicy.Client(m.downloadClient(), "jdk")
+	defer client.CloseIdleConnections()
 	report(0, fmt.Sprintf("解析下载源 %s %d (%s)", vendor, major, arch))
 	downloadURL, err := buildDownloadURLV(client, vendor, major, version, arch, mirrorBase)
 	if err != nil {
 		return Info{}, err
 	}
-	slog.Info("开始下载 JDK", "vendor", vendor, "major", major, "arch", arch, "url", downloadURL)
+	slog.Info("开始下载 JDK", "vendor", vendor, "major", major, "arch", arch, "host", httpclient.ArtifactHost(downloadURL))
 	report(0, "开始下载归档")
 
 	if err := os.MkdirAll(installDir, 0o755); err != nil {

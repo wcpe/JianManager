@@ -10,12 +10,14 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
 
+	"github.com/wcpe/JianManager/internal/platform/httpclient"
 	"github.com/wcpe/JianManager/internal/platform/selfupdate"
 	"github.com/wcpe/JianManager/internal/version"
 	"github.com/wcpe/JianManager/proto/workerpb"
@@ -75,7 +77,12 @@ func (s *Server) UpgradeWorker(ctx context.Context, req *workerpb.UpgradeWorkerR
 	}
 	dest := filepath.Join(cacheDir, fmt.Sprintf("worker-upgrade-%d", time.Now().UnixNano()))
 
-	if err := selfupdate.DownloadWith(ctx, s.outboundClient(), req.DownloadUrl, req.Sha256, dest, req.AllowInsecure); err != nil {
+	suffix := fmt.Sprintf("/worker-assets/%s/%s/%s/worker", req.TargetVersion, runtime.GOOS, runtime.GOARCH)
+	client, err := s.signedAssetClient(req.DownloadUrl, suffix, req.Sha256)
+	if err != nil {
+		return &workerpb.UpgradeWorkerResponse{Error: err.Error(), FromVersion: from}, nil
+	}
+	if err := selfupdate.DownloadWith(ctx, client, req.DownloadUrl, req.Sha256, dest, req.AllowInsecure); err != nil {
 		slog.Warn("Worker 升级下载/校验失败", "targetVersion", req.TargetVersion, "error", err)
 		return &workerpb.UpgradeWorkerResponse{Success: false, Error: err.Error(), FromVersion: from}, nil
 	}
@@ -179,17 +186,12 @@ func (s *Server) SetExecutablePath(path string) {
 // Windows 上 jmctl 正在运行会因文件锁 rename 失败，旧文件保留，下次升级重试。
 func (s *Server) syncJmctl(ctx context.Context, req *workerpb.UpgradeWorkerRequest, workerExe string) error {
 	// CP HTTP 基址：从本次升级下载地址推导（worker-assets 与 /downloads 同 host）。
-	u := strings.TrimSpace(req.DownloadUrl)
-	i := strings.Index(u, "://")
-	if i < 0 {
-		return fmt.Errorf("升级下载地址不含 scheme: %s", u)
+	u, err := url.Parse(req.DownloadUrl)
+	if err != nil || u.Host == "" {
+		return errors.New("升级下载地址无效")
 	}
-	rest := u[i+3:]
-	host := rest
-	if j := strings.IndexByte(rest, '/'); j >= 0 {
-		host = rest[:j]
-	}
-	origin := u[:i+3] + host
+	origin := u.Scheme + "://" + u.Host
+	client := httpclient.WithoutRedirects(s.outboundClient())
 
 	// 目标资产清单条目（与 install-worker 分发平台一致：linux/windows amd64）。
 	file := fmt.Sprintf("jmctl-%s-%s", runtime.GOOS, runtime.GOARCH)
@@ -212,9 +214,9 @@ func (s *Server) syncJmctl(ctx context.Context, req *workerpb.UpgradeWorkerReque
 		if err != nil {
 			return err
 		}
-		resp, err := s.outboundClient().Do(req2)
+		resp, err := client.Do(req2)
 		if err != nil {
-			return fmt.Errorf("取 jmctl 清单失败: %w", err)
+			return fmt.Errorf("取 jmctl 清单失败: %w", httpclient.ArtifactError(err))
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusNotFound {
@@ -260,7 +262,7 @@ func (s *Server) syncJmctl(ctx context.Context, req *workerpb.UpgradeWorkerReque
 		return fmt.Errorf("创建 bin 目录失败: %w", err)
 	}
 	tmp := jmctlPath + ".new"
-	if err := selfupdate.DownloadWith(ctx, s.outboundClient(), origin+"/downloads/"+file, wantSHA, tmp, req.AllowInsecure); err != nil {
+	if err := selfupdate.DownloadWith(ctx, client, origin+"/downloads/"+file, wantSHA, tmp, req.AllowInsecure); err != nil {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("jmctl 下载/校验失败: %w", err)
 	}

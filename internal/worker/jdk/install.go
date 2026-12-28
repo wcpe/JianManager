@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/wcpe/JianManager/internal/platform/httpclient"
 )
 
 // jdkMirrorBase 返回指定 vendor 的下载基址：CP 下发的 override 优先（来自平台设置
@@ -105,7 +107,7 @@ func zuluURL(client *http.Client, base string, major int, arch string) (string, 
 	}
 	resp, err := client.Get(apiURL)
 	if err != nil {
-		return "", fmt.Errorf("zulu metadata API failed: %w", err)
+		return "", fmt.Errorf("zulu metadata API failed: %w", httpclient.ArtifactError(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
@@ -171,7 +173,7 @@ func downloadAndExtractStallParams(ctx context.Context, client *http.Client, url
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return fmt.Errorf("构造下载请求失败: %w", err)
+		return fmt.Errorf("构造下载请求失败: %w", httpclient.ArtifactError(err))
 	}
 	pw := &progressWriter{report: report} // total 待响应头到达后填
 	watchdogDone := make(chan struct{})
@@ -181,7 +183,7 @@ func downloadAndExtractStallParams(ctx context.Context, client *http.Client, url
 	resp, err := client.Do(req)
 	if err != nil {
 		// 网络类失败（TLS 超时 / DNS / 连接被拒 / 卡死取消）追加可操作引导。
-		return downloadFailure("下载失败", err)
+		return downloadFailure("下载失败", httpclient.ArtifactError(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {

@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -14,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/wcpe/JianManager/internal/testutil/artifacttest"
 	"github.com/wcpe/JianManager/internal/worker/artifactcache"
 	"github.com/wcpe/JianManager/internal/worker/process"
 	"github.com/wcpe/JianManager/proto/workerpb"
@@ -43,7 +43,7 @@ func TestDownloadCore_LocalStub(t *testing.T) {
 	sum := sha256.Sum256(jar)
 	hexSum := hex.EncodeToString(sum[:])
 
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	ts := artifacttest.New(t, srv, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write(jar)
 	}))
 	defer ts.Close()
@@ -52,7 +52,7 @@ func TestDownloadCore_LocalStub(t *testing.T) {
 		resp, err := srv.DownloadCore(ctx, &workerpb.DownloadCoreRequest{
 			InstanceUuid: uuid,
 			DestFilename: "server.jar",
-			DownloadUrl:  ts.URL,
+			DownloadUrl:  artifacttest.URL,
 			Sha256:       hexSum,
 		})
 		require.NoError(t, err)
@@ -67,7 +67,7 @@ func TestDownloadCore_LocalStub(t *testing.T) {
 		resp, err := srv.DownloadCore(ctx, &workerpb.DownloadCoreRequest{
 			InstanceUuid: uuid,
 			DestFilename: "bad.jar",
-			DownloadUrl:  ts.URL,
+			DownloadUrl:  artifacttest.URL,
 			Sha256:       "deadbeef",
 		})
 		require.NoError(t, err)
@@ -76,11 +76,32 @@ func TestDownloadCore_LocalStub(t *testing.T) {
 		assert.True(t, os.IsNotExist(statErr), "校验失败的文件应被删除")
 	})
 
+	t.Run("校验失败保留原有可用核心", func(t *testing.T) {
+		require.NoError(t, os.MkdirAll(workDir, 0o755))
+		target := filepath.Join(workDir, "installed.jar")
+		installed := []byte("previously-verified-core")
+		require.NoError(t, os.WriteFile(target, installed, 0o644))
+		digest := sha256.Sum256(installed)
+
+		resp, err := srv.DownloadCore(ctx, &workerpb.DownloadCoreRequest{
+			InstanceUuid: uuid,
+			DestFilename: filepath.Base(target),
+			DownloadUrl:  artifacttest.URL,
+			Sha256:       hex.EncodeToString(digest[:]),
+		})
+		require.NoError(t, err)
+		require.False(t, resp.Success)
+		got, err := os.ReadFile(target)
+		require.NoError(t, err)
+		require.Equal(t, installed, got)
+		require.NoFileExists(t, target+".part")
+	})
+
 	t.Run("路径穿越的目标文件名被拒绝", func(t *testing.T) {
 		resp, err := srv.DownloadCore(ctx, &workerpb.DownloadCoreRequest{
 			InstanceUuid: uuid,
 			DestFilename: "../escape.jar",
-			DownloadUrl:  ts.URL,
+			DownloadUrl:  artifacttest.URL,
 		})
 		require.NoError(t, err)
 		assert.False(t, resp.Success)
@@ -89,7 +110,7 @@ func TestDownloadCore_LocalStub(t *testing.T) {
 	t.Run("未注册实例下载失败", func(t *testing.T) {
 		resp, err := srv.DownloadCore(ctx, &workerpb.DownloadCoreRequest{
 			InstanceUuid: "no-such-instance",
-			DownloadUrl:  ts.URL,
+			DownloadUrl:  artifacttest.URL,
 		})
 		require.NoError(t, err)
 		assert.False(t, resp.Success)
@@ -113,7 +134,7 @@ func TestDownloadCore_TruncatedDownloadLeavesNoPartialFile(t *testing.T) {
 	require.True(t, createResp.Success, createResp.Error)
 
 	// 声明较大的 Content-Length，却只写少量字节即结束 → 客户端读到 io.ErrUnexpectedEOF（截断）。
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	ts := artifacttest.New(t, srv, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Length", "4096")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("partial-truncated-core-bytes"))
@@ -126,7 +147,7 @@ func TestDownloadCore_TruncatedDownloadLeavesNoPartialFile(t *testing.T) {
 	resp, err := srv.DownloadCore(ctx, &workerpb.DownloadCoreRequest{
 		InstanceUuid: uuid,
 		DestFilename: "server.jar",
-		DownloadUrl:  ts.URL,
+		DownloadUrl:  artifacttest.URL,
 		Sha256:       "0000000000000000000000000000000000000000000000000000000000000000",
 	})
 	require.NoError(t, err)
@@ -154,7 +175,7 @@ func TestDownloadCore_TargetAbsentUntilComplete(t *testing.T) {
 	target := filepath.Join(workDir, "server.jar")
 	// 慢源：分两段写、中间等一个信号，期间断言目标 server.jar 尚不存在（只应有 .part）。
 	release := make(chan struct{})
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	ts := artifacttest.New(t, srv, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Length", "27")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(payload[:10])
@@ -169,7 +190,7 @@ func TestDownloadCore_TargetAbsentUntilComplete(t *testing.T) {
 	done := make(chan *workerpb.DownloadCoreResponse, 1)
 	go func() {
 		r, _ := srv.DownloadCore(ctx, &workerpb.DownloadCoreRequest{
-			InstanceUuid: uuid, DestFilename: "server.jar", DownloadUrl: ts.URL,
+			InstanceUuid: uuid, DestFilename: "server.jar", DownloadUrl: artifacttest.URL,
 		})
 		done <- r
 	}()
@@ -214,7 +235,7 @@ func TestInstallForgeServer_InstallsForgeAndSpongeForge(t *testing.T) {
 
 	installer := []byte("fake-forge-installer")
 	mod := []byte("fake-spongeforge-mod")
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := artifacttest.New(t, srv, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/installer.jar":
 			_, _ = w.Write(installer)
@@ -237,8 +258,8 @@ func TestInstallForgeServer_InstallsForgeAndSpongeForge(t *testing.T) {
 
 	resp, err := srv.InstallForgeServer(ctx, &workerpb.InstallForgeServerRequest{
 		InstanceUuid:        uuid,
-		ForgeInstallerUrl:   ts.URL + "/installer.jar",
-		SpongeforgeUrl:      ts.URL + "/spongeforge.jar",
+		ForgeInstallerUrl:   artifacttest.URL + "/installer.jar",
+		SpongeforgeUrl:      artifacttest.URL + "/spongeforge.jar",
 		SpongeforgeFilename: "SpongeForge.jar",
 		LaunchJar:           "forge-1.21.1-52.1.5-server.jar",
 	})
@@ -274,7 +295,7 @@ func TestInstallForgeServer_AcceptsModernForgeArgFileLayout(t *testing.T) {
 
 	installer := []byte("fake-forge-installer")
 	mod := []byte("fake-spongeforge-mod")
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := artifacttest.New(t, srv, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/installer.jar":
 			_, _ = w.Write(installer)
@@ -300,8 +321,8 @@ func TestInstallForgeServer_AcceptsModernForgeArgFileLayout(t *testing.T) {
 
 	resp, err := srv.InstallForgeServer(ctx, &workerpb.InstallForgeServerRequest{
 		InstanceUuid:        uuid,
-		ForgeInstallerUrl:   ts.URL + "/installer.jar",
-		SpongeforgeUrl:      ts.URL + "/spongeforge.jar",
+		ForgeInstallerUrl:   artifacttest.URL + "/installer.jar",
+		SpongeforgeUrl:      artifacttest.URL + "/spongeforge.jar",
 		SpongeforgeFilename: "SpongeForge.jar",
 		LaunchJar:           "forge-1.21.1-52.1.5-server.jar",
 	})
@@ -356,14 +377,14 @@ func TestDownloadCore_CacheHitSkipsNetwork(t *testing.T) {
 	hexSum := hex.EncodeToString(sum[:])
 
 	hits := 0
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	ts := artifacttest.New(t, srv, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		hits++
 		_, _ = w.Write(jar)
 	}))
 
 	// 第一次：未命中，走网络下载并存入缓存。
 	resp1, err := srv.DownloadCore(ctx, &workerpb.DownloadCoreRequest{
-		InstanceUuid: uuid, DestFilename: "server.jar", DownloadUrl: ts.URL, Sha256: hexSum,
+		InstanceUuid: uuid, DestFilename: "server.jar", DownloadUrl: artifacttest.URL, Sha256: hexSum,
 	})
 	require.NoError(t, err)
 	require.True(t, resp1.Success, resp1.Error)
@@ -374,7 +395,7 @@ func TestDownloadCore_CacheHitSkipsNetwork(t *testing.T) {
 	ts.Close()
 
 	resp2, err := srv.DownloadCore(ctx, &workerpb.DownloadCoreRequest{
-		InstanceUuid: uuid, DestFilename: "server.jar", DownloadUrl: ts.URL, Sha256: hexSum,
+		InstanceUuid: uuid, DestFilename: "server.jar", DownloadUrl: artifacttest.URL, Sha256: hexSum,
 	})
 	require.NoError(t, err)
 	require.True(t, resp2.Success, resp2.Error)

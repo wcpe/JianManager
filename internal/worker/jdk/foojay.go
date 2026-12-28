@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+
+	"github.com/wcpe/JianManager/internal/platform/httpclient"
 )
 
 // foojayDefaultBase 是 foojay disco API 默认基址。
@@ -149,7 +151,7 @@ func foojayFetch(ctx context.Context, client *http.Client, queryURL string) ([]f
 	resp, err := client.Do(req)
 	if err != nil {
 		// 解析下载源阶段的网络类失败同样追加可操作引导。
-		return nil, annotateDownloadError(fmt.Errorf("foojay 查询失败: %w", err))
+		return nil, annotateDownloadError(fmt.Errorf("foojay 查询失败: %w", httpclient.ArtifactError(err)))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {

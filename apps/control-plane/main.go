@@ -227,6 +227,10 @@ func main() {
 	// 服务端 jar、客户端制品入库等）经此进程级代理 client。proxy.url 留空=直连（沿用环境变量代理）。
 	// 非法代理 URL 启动即 fail-fast。持有者可运行时重建：设置面板改全局代理后即时生效。
 	// 启动时按 yaml/env 基线构造；settings 服务就绪后再据 DB 覆盖重建（优先级 DB > yaml > env）。
+	artifactPolicy, err := httpclient.NewArtifactPolicy(cfg.ArtifactDownloadHosts)
+	if err != nil {
+		log.Fatalf("制品下载白名单配置无效: %v", err)
+	}
 	outboundProvider, err := httpclient.NewProvider(cfg.Proxy)
 	if err != nil {
 		log.Fatalf("初始化出站代理客户端失败 (proxy=%s): %v", httpclient.Sanitize(cfg.Proxy.URL), err)
@@ -444,6 +448,7 @@ func main() {
 	// 制品入库下载（如服务端核心 IngestFromURL）经进程级出站代理。
 	// 用持有者注入，使全局代理改动运行时即时生效。
 	assetSvc.SetHTTPClientProvider(outboundProvider.Client)
+	assetSvc.SetArtifactPolicy(artifactPolicy)
 	// 通用制品版本库：版本元数据与既有 CAS 分层，首个接入 ServerProbe 官方 Releases。
 	artifactVersionSvc := service.NewArtifactVersionService(db, assetSvc)
 	// GitHub Releases provider 复用自更新同源的 update.github_token：匿名 API 限流 60 次/时/IP，
@@ -514,6 +519,7 @@ func main() {
 	// 拉取 feed 与 CP 自身二进制下载经进程级出站代理。
 	// 用持有者注入，使全局代理改动运行时即时生效（CP「检查更新」立即走新代理）。
 	selfUpdateSvc.SetHTTPClientProvider(outboundProvider.Client)
+	selfUpdateSvc.SetArtifactPolicy(artifactPolicy)
 	// 内嵌 Worker 资产装配：安装/升级同版本 Worker 优先取内嵌、不出网。
 	// service 不隐式读 go:embed（测试与构建环境解耦），真实现由此处装配；
 	// 未注入（make embed-worker 未跑）时回退 缓存/远程 链路，打点便于排障。

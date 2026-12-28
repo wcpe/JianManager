@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/wcpe/JianManager/internal/testutil/artifacttest"
 	"github.com/wcpe/JianManager/internal/worker/process"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
@@ -210,7 +211,7 @@ func TestDeployServerProbe_PrefetchesTabooLibLibraries(t *testing.T) {
 	workDir := filepath.Join(tmp, "inst")
 	requireCreatedProbeInstance(t, srv, ctx, uuid, workDir)
 
-	repo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	repo := artifacttest.New(t, srv, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, ".jar"):
 			_, _ = w.Write([]byte("taboolib-module-jar"))
@@ -224,7 +225,7 @@ func TestDeployServerProbe_PrefetchesTabooLibLibraries(t *testing.T) {
 
 	resp, err := srv.DeployServerProbe(ctx, &workerpb.DeployServerProbeRequest{
 		InstanceUuid: uuid,
-		Jar:          makeProbeJar(t, repo.URL, "libraries", "basic-configuration"),
+		Jar:          makeProbeJar(t, artifacttest.URL, "libraries", "basic-configuration"),
 	})
 	require.NoError(t, err)
 	require.True(t, resp.Success, resp.Error)
@@ -244,7 +245,7 @@ func TestDeployServerProbe_UsesCachedTabooLibLibrariesWhenRepoOffline(t *testing
 	requireCreatedProbeInstance(t, srv, ctx, uuid, workDir)
 
 	var jarHits int
-	repo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	repo := artifacttest.New(t, srv, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, ".jar"):
 			jarHits++
@@ -255,7 +256,7 @@ func TestDeployServerProbe_UsesCachedTabooLibLibrariesWhenRepoOffline(t *testing
 			http.NotFound(w, r)
 		}
 	}))
-	jar := makeProbeJar(t, repo.URL, "libraries", "basic-configuration")
+	jar := makeProbeJar(t, artifacttest.URL, "libraries", "basic-configuration")
 
 	first, err := srv.DeployServerProbe(ctx, &workerpb.DeployServerProbeRequest{InstanceUuid: uuid, Jar: jar})
 	require.NoError(t, err)
@@ -281,7 +282,7 @@ func TestDeployServerProbe_LibrariesZipSatisfiesDependenciesOffline(t *testing.T
 	requireCreatedProbeInstance(t, srv, ctx, uuid, workDir)
 
 	// 仓库对任何请求都 404（等效外网不可达）。
-	repo := httptest.NewServer(http.NotFoundHandler())
+	repo := artifacttest.New(t, srv, http.NotFoundHandler())
 	defer repo.Close()
 
 	depDir := "libraries/io/izzel/taboolib/basic-configuration/6.3.0-test/"
@@ -292,7 +293,7 @@ func TestDeployServerProbe_LibrariesZipSatisfiesDependenciesOffline(t *testing.T
 
 	resp, err := srv.DeployServerProbe(ctx, &workerpb.DeployServerProbeRequest{
 		InstanceUuid: uuid,
-		Jar:          makeProbeJar(t, repo.URL, "libraries", "basic-configuration"),
+		Jar:          makeProbeJar(t, artifacttest.URL, "libraries", "basic-configuration"),
 		LibrariesZip: zipData,
 	})
 	require.NoError(t, err)
@@ -312,13 +313,13 @@ func TestDeployServerProbe_DependencyPrefetchDiagnostics(t *testing.T) {
 	workDir := filepath.Join(tmp, "inst")
 	requireCreatedProbeInstance(t, srv, ctx, uuid, workDir)
 
-	repo := httptest.NewServer(http.NotFoundHandler())
+	repo := artifacttest.New(t, srv, http.NotFoundHandler())
 	defer repo.Close()
 
 	t.Run("下载失败返回明确诊断", func(t *testing.T) {
 		resp, err := srv.DeployServerProbe(ctx, &workerpb.DeployServerProbeRequest{
 			InstanceUuid: uuid,
-			Jar:          makeProbeJar(t, repo.URL, "libraries", "basic-configuration"),
+			Jar:          makeProbeJar(t, artifacttest.URL, "libraries", "basic-configuration"),
 		})
 		require.NoError(t, err)
 		assert.False(t, resp.Success)
@@ -329,7 +330,7 @@ func TestDeployServerProbe_DependencyPrefetchDiagnostics(t *testing.T) {
 	t.Run("拒绝越界缓存目录", func(t *testing.T) {
 		resp, err := srv.DeployServerProbe(ctx, &workerpb.DeployServerProbeRequest{
 			InstanceUuid: uuid,
-			Jar:          makeProbeJar(t, repo.URL, "../outside", "basic-configuration"),
+			Jar:          makeProbeJar(t, artifacttest.URL, "../outside", "basic-configuration"),
 		})
 		require.NoError(t, err)
 		assert.False(t, resp.Success)

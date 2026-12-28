@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -21,6 +22,7 @@ import (
 	cpgrpc "github.com/wcpe/JianManager/internal/controlplane/grpc"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/platform/dataroot"
+	"github.com/wcpe/JianManager/internal/platform/httpclient"
 	"github.com/wcpe/JianManager/internal/platform/selfupdate"
 	"github.com/wcpe/JianManager/internal/version"
 	"github.com/wcpe/JianManager/proto/workerpb"
@@ -94,7 +96,8 @@ type SelfUpdateService struct {
 	root            *dataroot.Root
 	// httpClient 出站 client（经进程级代理）：拉 feed 与 CP 自身二进制下载共用。
 	// 为 nil 时回退 http.DefaultClient（向后兼容）。
-	httpClient *http.Client
+	httpClient     *http.Client
+	artifactPolicy httpclient.ArtifactPolicy
 	// httpProvider 运行时出站持有者：非 nil 时每次取当前 client，
 	// 使设置面板改全局代理后立即生效。优先于 httpClient。
 	httpProvider func() *http.Client
@@ -129,6 +132,9 @@ func NewSelfUpdateService(db *gorm.DB, pool *cpgrpc.ClientPool, cfg SelfUpdateCo
 func (s *SelfUpdateService) SetHTTPClient(c *http.Client) {
 	s.httpClient = c
 }
+
+// SetArtifactPolicy 在启动时设置外部制品取件范围。
+func (s *SelfUpdateService) SetArtifactPolicy(p httpclient.ArtifactPolicy) { s.artifactPolicy = p }
 
 // SetHTTPClientProvider 注入运行时出站持有者：每次拉 feed/下载取当前 client，
 // 使全局代理改动即时生效（CP「检查更新」立即走新代理）。优先于固定 client。
@@ -219,11 +225,13 @@ func (s *SelfUpdateService) FetchFeed(ctx context.Context) (*Feed, error) {
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.cfg.FeedURL, nil)
 	if err != nil {
-		return nil, fmt.Errorf("构造 feed 请求失败: %w", err)
+		return nil, fmt.Errorf("构造 feed 请求失败: %w", httpclient.ArtifactError(err))
 	}
-	resp, err := s.outboundClient().Do(req)
+	client, closeClient := s.updateClient(req.URL.String())
+	defer closeClient()
+	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("拉取更新源失败: %w", err)
+		return nil, fmt.Errorf("拉取更新源失败: %w", httpclient.ArtifactError(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -622,7 +630,9 @@ func (s *SelfUpdateService) UpgradeControlPlane(ctx context.Context, wantVersion
 		}
 	}
 	dest := filepath.Join(cacheDir, fmt.Sprintf("control-plane-upgrade-%d", time.Now().UnixNano()))
-	if err := selfupdate.DownloadWith(ctx, s.outboundClient(), art.URL, art.SHA256, dest, s.cfg.AllowInsecure); err != nil {
+	downloadClient, closeDownloadClient := s.updateClient(art.URL)
+	defer closeDownloadClient()
+	if err := selfupdate.DownloadWith(ctx, downloadClient, art.URL, art.SHA256, dest, s.cfg.AllowInsecure); err != nil {
 		return from, feed.Version, err
 	}
 	target, err := os.Executable()
@@ -1014,4 +1024,23 @@ func (s *SelfUpdateService) RolloutSnapshot() *Rollout {
 		cp.FinishedAt = &f
 	}
 	return &cp
+}
+
+// updateClient 只为部署配置中显式允许的同源更新站点保留内网兼容。
+// 更新清单内的外站链接仍须逐个通过公网准入，不能继承清单的内网权限。
+func (s *SelfUpdateService) updateClient(raw string) (*http.Client, func()) {
+	base := s.outboundClient()
+	if s.cfg.AllowInsecure {
+		u, err := url.Parse(raw)
+		if err == nil && u.Hostname() != "" && u.User == nil && u.Fragment == "" && (u.Scheme == "http" || u.Scheme == "https") {
+			for _, configured := range []string{s.cfg.FeedURL, s.cfg.BinaryBaseURL, s.cfg.GitHubAPIBase} {
+				origin, e := url.Parse(configured)
+				if e == nil && origin.User == nil && origin.Scheme == u.Scheme && strings.EqualFold(origin.Host, u.Host) {
+					return httpclient.WithoutRedirects(base), func() {}
+				}
+			}
+		}
+	}
+	client := s.artifactPolicy.Client(base, "update")
+	return client, client.CloseIdleConnections
 }

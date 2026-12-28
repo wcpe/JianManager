@@ -20,6 +20,7 @@ import (
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
 	"github.com/wcpe/JianManager/internal/platform/dataroot"
+	"github.com/wcpe/JianManager/internal/testutil/artifacttest"
 )
 
 func TestArtifactVersionUploadLocalServerProbe(t *testing.T) {
@@ -346,17 +347,18 @@ func TestArtifactVersionBootstrap(t *testing.T) {
 	db := setupTestDB(t)
 	root, err := dataroot.Init(filepath.Join(t.TempDir(), "data"))
 	require.NoError(t, err)
-	versions := service.NewArtifactVersionService(db, service.NewAssetService(db, root))
+	assets := service.NewAssetService(db, root)
+	versions := service.NewArtifactVersionService(db, assets)
 
 	jar := []byte("serverprobe-bootstrap")
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := artifacttest.New(t, assets, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write(jar)
 	}))
 	defer server.Close()
 	sum := sha256.Sum256(jar)
 	versions.SetProvider(model.ArtifactProviderGitHubRelease, staticReleaseProvider{releases: []service.ArtifactRelease{{
 		Version: "0.9.0", ReleaseRef: "v0.9.0", AssetName: "ServerProbe-0.9.0.jar",
-		URL: server.URL + "/ServerProbe-0.9.0.jar", SHA256: "sha256:" + hex.EncodeToString(sum[:]),
+		URL: artifacttest.URL + "/ServerProbe-0.9.0.jar", SHA256: "sha256:" + hex.EncodeToString(sum[:]),
 	}}})
 	require.NoError(t, db.Create(&model.PlatformSetting{Key: service.SettingKeyPlatformPublicBaseURL, Value: "https://cp.example.test"}).Error)
 

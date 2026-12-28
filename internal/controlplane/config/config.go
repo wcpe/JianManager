@@ -67,6 +67,8 @@ type Config struct {
 	// Proxy CP 出站代理配置：自更新 feed/二进制、服务端 jar 等
 	// 出站下载经此代理。url 留空=直连（沿用环境变量代理）。与各 Worker 各自独立配置。
 	Proxy httpclient.Config `mapstructure:"proxy"`
+	// ArtifactDownloadHosts 控制面外部制品、更新源主机白名单。
+	ArtifactDownloadHosts []string `mapstructure:"artifact_download_hosts"`
 	// Beacon 与 Beacon 区服配置中心的可选协同。
 	Beacon BeaconConfig `mapstructure:"beacon"`
 	// Binary 通用二进制运行时搭建。
@@ -525,6 +527,7 @@ func loadConfigWith(readConfig func(*viper.Viper) error) (*Config, error) {
 	// 出站代理：默认空（直连/沿用环境变量代理），不破坏现状。
 	v.SetDefault("proxy.url", "")
 	v.SetDefault("proxy.no_proxy", "")
+	v.SetDefault("artifact_download_hosts", []string{})
 	// Beacon 可选协同：默认全关——未配置 endpoint 即整体跳过，
 	// 未部署 Beacon 时本平台全部功能正常、无任何报错。
 	v.SetDefault("beacon.endpoint", "")

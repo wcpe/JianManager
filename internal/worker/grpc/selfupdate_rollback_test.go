@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -48,7 +49,7 @@ func TestUpgradeWorker_BacksUpBeforeReplace(t *testing.T) {
 	defer ts.Close()
 
 	resp, err := srv.UpgradeWorker(context.Background(), &workerpb.UpgradeWorkerRequest{
-		DownloadUrl:   ts.URL,
+		DownloadUrl:   ts.URL + "/worker-assets/9.9.9/" + runtime.GOOS + "/" + runtime.GOARCH + "/worker?token=fixture",
 		Sha256:        sha256Hex(body),
 		TargetVersion: "9.9.9",
 		AllowInsecure: true,

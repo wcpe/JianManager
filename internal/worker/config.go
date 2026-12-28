@@ -107,6 +107,9 @@ type Config struct {
 	// MemoryGuard 启动内存闸：可用内存不足以再塞下待启实例时拒绝启动，
 	// 防止把节点内存跑满至失去响应。零值即启用 + 默认保留水位 max(512MB, 总内存 10%)。
 	MemoryGuard MemoryGuardConfig `mapstructure:"memory_guard"`
+	// ArtifactDownloadHosts 外部制品下载精确主机白名单，空值仍执行公网 HTTPS 校验。
+	ArtifactDownloadHosts []string `mapstructure:"artifact_download_hosts"`
+
 	// BotWorker bot-worker 子进程容量与资源参数（压测编排）。
 	BotWorker BotWorkerConfig `mapstructure:"bot_worker"`
 	// OrphanScan 运行期周期孤儿扫描：把孤儿清理从「仅启动时」升级为「运行期持续兜底」。
@@ -1939,6 +1942,7 @@ func loadWithLogger(path string, logger *slog.Logger) (*Config, error) {
 	// 出站代理：默认空（直连/沿用环境变量代理），不破坏现状。
 	v.SetDefault("proxy.url", "")
 	v.SetDefault("proxy.no_proxy", "")
+	v.SetDefault("artifact_download_hosts", []string{})
 	// 运行期周期孤儿扫描：默认启用、周期 60s、只告警（可配 auto 自动清理）。
 	v.SetDefault("orphan_scan.disabled", false)
 	v.SetDefault("orphan_scan.interval", "60s")

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/wcpe/JianManager/internal/platform/httpclient"
 	"io"
 	"log/slog"
 	"net/http"
@@ -195,7 +196,7 @@ func (s *SelfUpdateService) getGitHubRelease(ctx context.Context, endpoint strin
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return nil, fmt.Errorf("构造 GitHub API 请求失败: %w", err)
+		return nil, fmt.Errorf("构造 GitHub API 请求失败: %w", httpclient.ArtifactError(err))
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
@@ -203,9 +204,11 @@ func (s *SelfUpdateService) getGitHubRelease(ctx context.Context, endpoint strin
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 
-	resp, err := s.outboundClient().Do(req)
+	client, closeClient := s.updateClient(req.URL.String())
+	defer closeClient()
+	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("请求 GitHub API 失败: %w", err)
+		return nil, fmt.Errorf("请求 GitHub API 失败: %w", httpclient.ArtifactError(err))
 	}
 	defer resp.Body.Close()
 
@@ -245,14 +248,16 @@ func (s *SelfUpdateService) fetchChecksums(ctx context.Context, url string) (map
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, nil)
 	if err != nil {
-		return nil, fmt.Errorf("构造 checksums 请求失败: %w", err)
+		return nil, fmt.Errorf("构造 checksums 请求失败: %w", httpclient.ArtifactError(err))
 	}
 	if tok := s.effectiveGitHubToken(); tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
-	resp, err := s.outboundClient().Do(req)
+	client, closeClient := s.updateClient(req.URL.String())
+	defer closeClient()
+	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("下载 checksums.txt 失败: %w", err)
+		return nil, fmt.Errorf("下载 checksums.txt 失败: %w", httpclient.ArtifactError(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

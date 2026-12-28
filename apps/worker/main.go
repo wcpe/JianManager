@@ -417,6 +417,11 @@ func runWorker() {
 	// 经此进程级代理 client。proxy.url 留空=直连（沿用环境变量代理）。非法代理 URL 启动即 fail-fast。
 	// 持有者可运行时重建：CP 经心跳下发节点期望代理后即时生效（custom→节点值 / inherit→全局默认）。
 	// 启动按 worker.yml/env 基线构造；CP 下发为空时回退此基线。
+	artifactPolicy, err := httpclient.NewArtifactPolicy(cfg.ArtifactDownloadHosts)
+	if err != nil {
+		slog.Error("制品下载白名单配置无效", "error", err)
+		os.Exit(1)
+	}
 	outboundProvider, err := httpclient.NewProvider(cfg.Proxy)
 	if err != nil {
 		slog.Error("初始化出站代理客户端失败", "proxy", httpclient.Sanitize(cfg.Proxy.URL), "error", err)
@@ -519,6 +524,7 @@ func runWorker() {
 		jdkMgr = jdks.NewManager(root.JDKsDir(), systemJDKDirs)
 		// JDK 下载经进程级出站持有者：CP 下发代理改动运行时即时生效。
 		jdkMgr.SetHTTPClientProvider(outboundProvider.Client)
+		jdkMgr.SetArtifactPolicy(artifactPolicy)
 		slog.Info("JDK manager enabled", "rootDir", root.JDKsDir())
 	} else {
 		slog.Info("JDK manager disabled by JIANMANAGER_DISABLE_JDK=1")
@@ -1013,6 +1019,7 @@ func runWorker() {
 	// Worker 升级二进制下载与服务端 jar 下载经进程级出站持有者：
 	// CP 下发代理改动运行时即时生效。
 	workerServer.SetHTTPClientProvider(outboundProvider.Client)
+	workerServer.SetArtifactPolicy(artifactPolicy)
 	// 运行时扫描器只负责发现 JDK 候选。
 	var runtimeManagedRoots []string
 	if jdkMgr != nil {

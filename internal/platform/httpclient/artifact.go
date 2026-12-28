@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"time"
 )
@@ -17,7 +18,7 @@ func DoArtifactGET(client *http.Client, req *http.Request) (*http.Response, erro
 	started := time.Now()
 	// Client.Do 可能根据 CookieJar 改写请求头，重试时应从原始请求重新发起。
 	resp, err := client.Do(req.Clone(req.Context()))
-	if resp != nil || (!errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF)) {
+	if resp != nil || !interruptedArtifactRead(err) {
 		return resp, err
 	}
 	if ctxErr := req.Context().Err(); ctxErr != nil {
@@ -33,4 +34,16 @@ func DoArtifactGET(client *http.Client, req *http.Request) (*http.Response, erro
 		}
 	}
 	return retry.Do(req)
+}
+
+// 只重试响应头前的断流。拨号失败、超时及取消都由调用方处理。
+func interruptedArtifactRead(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var op *net.OpError
+	if errors.As(err, &op) {
+		return op.Op == "read" && (op.Net == "tcp" || op.Net == "tcp4" || op.Net == "tcp6") && !op.Timeout()
+	}
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
 }

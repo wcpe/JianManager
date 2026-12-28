@@ -332,7 +332,9 @@ func (s *SelfUpdateService) ensureWorkerAssetFromArtifact(ctx context.Context, a
 	}
 	binPath := filepath.Join(dir, workerAssetBinaryName(goos))
 	_ = os.Remove(binPath)
-	if err := selfupdate.DownloadWith(ctx, s.outboundClient(), art.URL, art.SHA256, binPath, s.cfg.AllowInsecure); err != nil {
+	downloadClient, closeDownloadClient := s.updateClient(art.URL)
+	defer closeDownloadClient()
+	if err := selfupdate.DownloadWith(ctx, downloadClient, art.URL, art.SHA256, binPath, s.cfg.AllowInsecure); err != nil {
 		return nil, err
 	}
 	st, err := os.Stat(binPath)

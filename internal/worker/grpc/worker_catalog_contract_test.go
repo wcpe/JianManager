@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/wcpe/JianManager/internal/testutil/artifacttest"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
 
@@ -24,15 +26,15 @@ func TestWorkerCatalogCancellation(t *testing.T) {
 	srv := new(Server)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
+	t.Setenv("JIANMANAGER_JDK_FOOJAY_BASE", artifacttest.URL)
+	source := artifacttest.New(t, srv, http.NotFoundHandler())
 	var outbound *http.Request
-	srv.SetHTTPClient(&http.Client{Transport: testHTTPTransport(func(req *http.Request) (*http.Response, error) {
+	// 取件策略校验代理时同步触发取消，避免依赖网络响应和定时器的先后。
+	source.Client().Transport.(*http.Transport).Proxy = func(req *http.Request) (*url.URL, error) {
 		outbound = req
 		cancel()
-		if err := req.Context().Err(); err != nil {
-			return nil, err
-		}
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("{}"))}, nil
-	})})
+		return nil, nil
+	}
 	_, err := srv.JDKCatalog(ctx, &workerpb.JDKCatalogRequest{Vendor: "temurin", MajorVersion: 21, Arch: "x64"})
 	require.NotNil(t, outbound)
 	require.ErrorIs(t, outbound.Context().Err(), context.Canceled)
@@ -40,9 +42,10 @@ func TestWorkerCatalogCancellation(t *testing.T) {
 }
 func TestWorkerCatalogPackages(t *testing.T) {
 	srv := new(Server)
-	srv.SetHTTPClient(&http.Client{Transport: testHTTPTransport(func(req *http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"result":[{"distribution":"temurin","major_version":21,"java_version":"21.0.4","archive_type":"zip","latest_build_available":true}]}`))}, nil
-	})})
+	t.Setenv("JIANMANAGER_JDK_FOOJAY_BASE", artifacttest.URL)
+	artifacttest.New(t, srv, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"result":[{"distribution":"temurin","major_version":21,"java_version":"21.0.4","archive_type":"zip","latest_build_available":true}]}`)
+	}))
 	res, err := srv.JDKCatalog(t.Context(), &workerpb.JDKCatalogRequest{Vendor: "temurin", MajorVersion: 21, Arch: "x64"})
 	require.NoError(t, err)
 	require.Empty(t, res.Error)
@@ -94,11 +97,11 @@ func TestCoreDownloadReconnect(t *testing.T) {
 		}
 	})}
 	target := filepath.Join(t.TempDir(), "paper.jar")
-	n, _, err := downloadFile(t.Context(), client, "https://download.example.test/paper.jar", target)
+	n, _, err := downloadFile(t.Context(), client, "https://download.example.test/paper.jar", target, "")
 	require.NoError(t, err)
 	require.Equal(t, int64(3), n)
 	require.Equal(t, 2, calls)
-	_, _, err = downloadFile(t.Context(), client, "https://download.example.test/paper.jar", target)
+	_, _, err = downloadFile(t.Context(), client, "https://download.example.test/paper.jar", target, "")
 	require.Error(t, err)
 	require.Equal(t, 3, calls)
 	body, err := os.ReadFile(target)
