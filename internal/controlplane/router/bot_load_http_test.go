@@ -17,6 +17,7 @@ import (
 
 	cpgrpc "github.com/wcpe/JianManager/internal/controlplane/grpc"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/testutil/auditcheck"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
 
@@ -196,12 +197,18 @@ func TestBotStressSessionCreate_AuditsCanonicalAndAliasResultsWithoutCredentials
 	for index, audit := range audits {
 		require.Equal(t, tests[index].failed, audit.Failed)
 		require.Equal(t, "bot_load_run", audit.TargetType)
-		require.NotContains(t, audit.Detail, "credential-must-not-appear")
-		require.NotContains(t, audit.Error, "credential-must-not-appear")
-		detail := strings.ToLower(audit.Detail)
-		require.NotContains(t, detail, "config")
-		require.NotContains(t, detail, "password")
-		require.NotContains(t, detail, "username")
+		endpoint := "canonical"
+		if tests[index].path == "/api/v1/bots/stress-test" {
+			endpoint = "alias"
+		}
+		require.Equal(t, map[string]any{
+			"endpoint": endpoint, "instanceId": float64(ctx.instanceID), "targetBots": float64(tests[index].count),
+		}, auditcheck.Detail(t, audit.Detail))
+		if audit.Failed {
+			require.Equal(t, "压测会话参数无效", audit.Error)
+		} else {
+			require.Empty(t, audit.Error)
+		}
 	}
 }
 
@@ -247,9 +254,11 @@ func TestBotLoadPreflight_ValidationCapacityReadyAndAuditRedaction(t *testing.T)
 
 		var audit model.AuditLog
 		require.NoError(t, db.Where("action = ?", "bot_load.run.preflight").Last(&audit).Error)
-		assert.NotContains(t, audit.Detail, result["planToken"].(string))
-		assert.NotContains(t, strings.ToLower(audit.Detail), "secret")
-		assert.NotContains(t, strings.ToLower(audit.Detail), "config")
+		require.Equal(t, map[string]any{
+			"allocationCount": float64(1), "blockers": []any{}, "connectRatePerSecondPerNode": float64(0),
+			"executorNodeCount": float64(1), "ready": true, "targetBots": float64(2),
+		}, auditcheck.Detail(t, audit.Detail))
+		require.Empty(t, audit.Error)
 	})
 }
 
@@ -555,7 +564,7 @@ func TestBotLoadStart_TokenCompatibilityAndIdempotency(t *testing.T) {
 		require.Equalf(t, http.StatusAccepted, w.Code, "V1 兼容启动失败: %s", w.Body.String())
 		var audit model.AuditLog
 		require.NoError(t, db.Where("action = ?", "bot_load.run.start").Last(&audit).Error)
-		assert.Contains(t, audit.Detail, `"legacyCompat":true`)
+		require.Equal(t, true, auditcheck.Detail(t, audit.Detail)["legacyCompat"])
 	})
 
 	t.Run("显式V2字段缺token拒绝", func(t *testing.T) {
@@ -594,6 +603,61 @@ func TestBotLoadStart_TokenCompatibilityAndIdempotency(t *testing.T) {
 	})
 }
 
+// 取消与有序停止共享 Worker 回收流程，但只有显式取消才要求运行中会话以 cancelled 结束。
+func TestBotLoadCancel_V2StatesAndAudit(t *testing.T) {
+	db, _, worker, ctx := setupBotLoadHTTP(t, 10)
+	newRun := func() uint {
+		t.Helper()
+		created := makeRequest(ctx.router, http.MethodPost, "/api/v1/bots/stress-sessions", map[string]any{
+			"instanceId": ctx.instanceID, "count": 2, "namePrefix": "cancel-v2",
+			"config":   map[string]any{"server": "127.0.0.1", "port": 25565, "auth": "offline"},
+			"scenario": validBotLoadScenarioSource(),
+		}, ctx.token)
+		require.Equal(t, http.StatusCreated, created.Code)
+		return uint(parseJSON(t, created)["id"].(float64))
+	}
+	for _, initial := range []model.BotLoadRunState{model.BotLoadRunPending, model.BotLoadRunRunning} {
+		t.Run(string(initial), func(t *testing.T) {
+			id := newRun()
+			path := "/api/v1/bots/stress-sessions/" + itoa(id) + "/cancel"
+			if initial == model.BotLoadRunRunning {
+				require.NoError(t, db.Model(&model.BotStressSession{}).Where("id = ?", id).
+					Updates(map[string]any{"status": model.BotStressSessionRunning, "run_state": initial}).Error)
+			}
+			bad := makeRequest(ctx.router, http.MethodPost, path, map[string]any{"reason": strings.Repeat("停", 256)}, ctx.token)
+			require.Equal(t, http.StatusBadRequest, bad.Code)
+			var before model.BotStressSession
+			require.NoError(t, db.First(&before, id).Error)
+			require.Equal(t, initial, *before.RunState)
+			response := makeRequest(ctx.router, http.MethodPost, path, map[string]any{"reason": "取消本轮"}, ctx.token)
+			require.Equal(t, http.StatusAccepted, response.Code)
+			body := parseJSON(t, response)
+			require.Equal(t, "cancelled", body["runState"])
+			require.Equal(t, "aborted", body["verdict"])
+			var row model.AuditLog
+			require.NoError(t, db.Where("action = ? AND target_id = ?", "bot_load.run.cancel", itoa(id)).Last(&row).Error)
+			require.False(t, row.Failed)
+			require.Equal(t, float64(4), auditcheck.Detail(t, row.Detail, "reasonLength", "status", "batchCount")["reasonLength"])
+			var events int64
+			countEvents := func() int64 {
+				t.Helper()
+				require.NoError(t, db.Model(&model.BotLoadRunEvent{}).Where("stress_session_id = ?", id).Count(&events).Error)
+				return events
+			}
+			first := countEvents()
+			require.Positive(t, first)
+			retry := makeRequest(ctx.router, http.MethodPost, path, nil, ctx.token)
+			require.Equal(t, http.StatusConflict, retry.Code)
+			require.Equal(t, first, countEvents(), "终态不能再次取消或创建第二份事件")
+		})
+	}
+	legacy := createBotLoadSession(t, ctx, 1)
+	legacyResp := makeRequest(ctx.router, http.MethodPost, "/api/v1/bots/stress-sessions/"+itoa(legacy)+"/cancel", nil, ctx.token)
+	require.Equal(t, http.StatusConflict, legacyResp.Code)
+	_, calls := worker.counts()
+	require.Zero(t, calls, "未创建 Bot 时不应下发停止指令")
+}
+
 func TestBotLoadStop_ReasonAsyncFailureIdempotencyAndAudit(t *testing.T) {
 	t.Run("reason长度与不可达节点不伪装stopped", func(t *testing.T) {
 		db, _, worker, ctx := setupBotLoadHTTP(t, 50)
@@ -616,7 +680,7 @@ func TestBotLoadStop_ReasonAsyncFailureIdempotencyAndAudit(t *testing.T) {
 		assert.Zero(t, stopped)
 		var audit model.AuditLog
 		require.NoError(t, db.Where("action = ?", "bot_load.run.stop").Last(&audit).Error)
-		assert.Contains(t, audit.Detail, `"reasonLength":4`)
+		require.Equal(t, float64(4), auditcheck.Detail(t, audit.Detail)["reasonLength"])
 	})
 
 	t.Run("停止命令已接受时重复调用不重复RPC", func(t *testing.T) {

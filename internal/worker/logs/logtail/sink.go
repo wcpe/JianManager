@@ -196,12 +196,13 @@ func (s *Sink) Consume(ctx context.Context, lines []tailer.Line) error {
 	if written == 0 {
 		return nil
 	}
-	n, err := s.client.InsertJSONLines(ctx, []byte(payload.String()))
+	// InsertJSONLines 的第一个返回值是 HTTP 状态码。成功后只统计实际编码发送的行。
+	_, err := s.client.InsertJSONLines(ctx, []byte(payload.String()))
 	s.mu.Lock()
 	if err != nil {
 		s.stats.Failed += int64(written)
 	} else {
-		s.stats.Written += int64(n)
+		s.stats.Written += int64(written)
 	}
 	s.mu.Unlock()
 	if err != nil {

@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -76,7 +75,7 @@ func TestRotateBySize(t *testing.T) {
 	}
 	defer w.Close()
 
-	// 写三次，每次会跨过 16 字节阈值。
+	// 第二次写入跨过阈值，第三行应留在新文件中。
 	for i := 0; i < 3; i++ {
 		if _, err := w.Write([]byte("0123456789\n")); err != nil { // 11 bytes
 			t.Fatalf("Write %d 失败: %v", i, err)
@@ -96,11 +95,15 @@ func TestRotateBySize(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读取轮转档失败: %v", err)
 	}
-	if len(data) == 0 {
-		t.Fatal("轮转档不应为空")
+	if want := bytes.Repeat([]byte("0123456789\n"), 2); !bytes.Equal(data, want) {
+		t.Fatalf("轮转档必须完整保留前两行，得到 %d 字节，期望 %d 字节", len(data), len(want))
 	}
-	if !strings.Contains(string(data), "0123456789") {
-		t.Fatalf("轮转档内容异常: %q", string(data))
+	current, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(current, []byte("0123456789\n")) {
+		t.Fatalf("活跃文件必须只保留第三行，得到 %d 字节", len(current))
 	}
 }
 
@@ -153,7 +156,7 @@ func TestRotateIsRenameNotCopy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读取轮转档失败: %v", err)
 	}
-	if !strings.Contains(string(data), "0123456789") {
+	if !bytes.Equal(data, []byte("0123456789\n")) {
 		t.Fatalf("轮转档必须保留轮转前的字节（rename 语义），实际内容: %q", string(data))
 	}
 
@@ -239,15 +242,15 @@ func TestRetention(t *testing.T) {
 		if _, err := w.Write([]byte(fmt.Sprintf("line-%d\n", i))); err != nil {
 			t.Fatalf("Write %d 失败: %v", i, err)
 		}
-		// 同秒内多次轮转靠序号区分；稍作间隔确保时间戳不同。
-		time.Sleep(2 * time.Millisecond)
 	}
 
-	waitFor(t, "轮转档收敛到 MaxBackups 以内", func() bool {
-		plain, _ := filepath.Glob(filepath.Join(dir, "app-*.log"))
-		gz, _ := filepath.Glob(filepath.Join(dir, "app-*.log.gz"))
-		return len(plain)+len(gz) <= 2
-	})
+	// Close 在返回前排空压缩和保留队列。
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if plain, gz := mustGlob(t, filepath.Join(dir, "app-*.log")), mustGlob(t, filepath.Join(dir, "app-*.log.gz")); len(plain) != 0 || len(gz) != 2 {
+		t.Fatalf("维护完成后应保留两个压缩档，未压缩 %d，压缩 %d", len(plain), len(gz))
+	}
 }
 
 // TestResumePendingCompression 验证：进程在 rename 后、压缩前崩溃留下的 .log，
@@ -470,19 +473,12 @@ func TestRetentionByAgeDisabled(t *testing.T) {
 		t.Fatalf("Write 失败: %v", err)
 	}
 
-	// 等维护轮跑完（轮转档会出现），再断言旧档仍在。
-	waitFor(t, "本次轮转档产生", func() bool {
-		n := 0
-		for _, f := range mustGlob(t, filepath.Join(dir, "app-*.log")) {
-			if f != veryOld {
-				n++
-			}
-		}
-		return n > 0
-	})
-	// 给维护协程一点时间做（错误的）清理；如果它要错删，这里才看得到。
-	time.Sleep(50 * time.Millisecond)
-
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(mustGlob(t, filepath.Join(dir, "app-*.log"))); n != 2 {
+		t.Fatalf("应保留旧档和新档，得到 %d 档", n)
+	}
 	if _, err := os.Stat(veryOld); err != nil {
 		t.Fatalf("MaxAgeDays<0 表示关闭按天保留，旧档不应被删: %v", err)
 	}
@@ -509,12 +505,14 @@ func TestRetentionWithoutCompress(t *testing.T) {
 		if _, err := w.Write([]byte(fmt.Sprintf("line-%d\n", i))); err != nil {
 			t.Fatalf("Write %d 失败: %v", i, err)
 		}
-		time.Sleep(2 * time.Millisecond)
 	}
 
-	waitFor(t, "关压缩时轮转档仍收敛到 MaxBackups 以内", func() bool {
-		return len(mustGlob(t, filepath.Join(dir, "app-*.log"))) <= 2
-	})
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(mustGlob(t, filepath.Join(dir, "app-*.log"))); n != 2 {
+		t.Fatalf("维护完成后应有两份匹配档，得到 %d 档", n)
+	}
 }
 
 // TestRetentionKeepsNewestWhenSameSecond 是“同秒序号档排序反转”的回归。
@@ -606,12 +604,14 @@ func TestRetentionIgnoresForeignFiles(t *testing.T) {
 		if _, err := w.Write([]byte(fmt.Sprintf("line-%d\n", i))); err != nil {
 			t.Fatalf("Write %d 失败: %v", i, err)
 		}
-		time.Sleep(2 * time.Millisecond)
 	}
 
-	waitFor(t, "轮转档收敛", func() bool {
-		return len(mustGlob(t, filepath.Join(dir, "app-*.log"))) <= 2
-	})
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(mustGlob(t, filepath.Join(dir, "app-*.log"))); n != 2 {
+		t.Fatalf("维护完成后应有两份匹配档，得到 %d 档", n)
+	}
 
 	for _, p := range []string{foreign, oddName} {
 		if _, err := os.Stat(p); err != nil {
@@ -664,74 +664,55 @@ func mustGlob(t *testing.T, pattern string) []string {
 // 想用“真实写入压出同秒多次轮转”非常依赖机器速度（本次就是靠 8 协程才撞出来的），
 // 不适合放进 CI。直接造出“同名 .gz 已存在”这一状态，用小代价钉住判据。
 func TestNextRotatedNameAvoidsCompressedSibling(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "app.log")
-
-	w, err := Open(Config{Path: path, DisableCompress: true})
-	if err != nil {
-		t.Fatalf("Open 失败: %v", err)
-	}
-	defer w.Close()
-
-	ts := time.Now().Format(rotatedTimeLayout)
-
-	// 造出三种“名字已被占”的形态，逐个验证 nextRotatedName 会跳过它们。
-	cases := []struct {
-		name string
-		file string
-	}{
-		{"未压缩 .log 已占", "app-" + ts + ".log"},
-		{"已压缩 .gz 已占（真机遇到的形态）", "app-" + ts + ".log.gz"},
-		{"压缩中 .gz.tmp 已占", "app-" + ts + ".log.gz.tmp"},
-	}
-
-	for _, tc := range cases {
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.Local)
+	for _, tc := range []struct{ name, sibling, want string }{
+		{"未压缩", ".log", "-1.log"},
+		{"已压缩", ".log.gz", "-1.log"},
+		{"压缩中", ".log.gz.tmp", "-1.log"},
+		{"保留策略清掉较早的序号后", "-2.log.gz", "-3.log"},
+		{"同秒两位数序号", "-10.log", "-11.log"},
+		{"其他扩展名", "-12.log.debug", ".log"},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p := filepath.Join(dir, tc.file)
-			if err := os.WriteFile(p, []byte("occupied\n"), 0o644); err != nil {
-				t.Fatalf("造占位文件失败: %v", err)
+			dir := t.TempDir()
+			w := &Writer{dir: dir, base: "app", ext: ".log"}
+			prefix := filepath.Join(dir, "app-"+now.Format(rotatedTimeLayout))
+			if err := os.WriteFile(prefix+tc.sibling, nil, 0o600); err != nil {
+				t.Fatal(err)
 			}
-			defer os.Remove(p)
-
-			got, err := w.nextRotatedName()
+			got, err := w.nextRotatedName(now)
 			if err != nil {
-				t.Fatalf("nextRotatedName 失败: %v", err)
+				t.Fatal(err)
 			}
-			if filepath.Base(got) == filepath.Base(p) {
-				t.Fatalf("候选名 %q 已被 %q 占用，却仍被发放", filepath.Base(got), tc.file)
+			if want := prefix + tc.want; got != want {
+				t.Fatalf("得到 %s，期望 %s", got, want)
 			}
 		})
 	}
 }
 
-// TestNextRotatedNameUniqueAcrossSiblingForms 验证：同一秒内 .log 与 .log.gz
-// 不会拿到同一个基础名，且序号递增。
-func TestNextRotatedNameUniqueAcrossSiblingForms(t *testing.T) {
+// 先清理掉同秒的最老档，再次轮转并执行保留策略，验证留住的是最新档。
+func TestNextRotatedNameAfterRetentionGap(t *testing.T) {
 	dir := t.TempDir()
-	w, err := Open(Config{Path: filepath.Join(dir, "app.log"), DisableCompress: true})
-	if err != nil {
-		t.Fatalf("Open 失败: %v", err)
-	}
-	defer w.Close()
-
-	// 模拟“第一次轮转已完成并压缩”：只有 .gz，没有 .log。
-	ts := time.Now().Format(rotatedTimeLayout)
-	gz := filepath.Join(dir, "app-"+ts+".log.gz")
-	if err := os.WriteFile(gz, []byte("old-batch\n"), 0o644); err != nil {
-		t.Fatalf("造档失败: %v", err)
-	}
-
-	name, err := w.nextRotatedName()
-	if err != nil {
-		t.Fatalf("nextRotatedName 失败: %v", err)
-	}
-
-	// 必须拿到带序号的名字（因为同秒无序号名已被 .gz 占领）。
-	base := filepath.Base(name)
-	if base == "app-"+ts+".log" {
-		t.Fatalf("同秒基础名已被 .gz 占用，却仍发放了无序号名 %q", base)
-	}
-	if !strings.HasPrefix(base, "app-"+ts+"-") {
-		t.Fatalf("应拿到带序号的名字，实际 %q", base)
+	w := &Writer{dir: dir, base: "app", ext: ".log", cfg: Config{MaxBackups: 1, MaxAgeDays: -1}}
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.Local)
+	for i := 0; i < 4; i++ {
+		name, err := w.nextRotatedName(now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, []byte{byte(i)}, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.applyRetention(); err != nil {
+			t.Fatal(err)
+		}
+		files, err := w.listRotated()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(files) != 1 || files[0].path != name || files[0].seq != i {
+			t.Fatalf("第 %d 次维护后未保留最新档，得到 %+v", i, files)
+		}
 	}
 }

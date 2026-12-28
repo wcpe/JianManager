@@ -122,19 +122,20 @@ func (m *Manager) refreshInstanceIndexAsync(reason string) {
 	}
 	m.indexMu.Lock()
 	m.indexDirty = true
-	if m.indexRunning {
+	if m.indexDone != nil {
 		// 已有写盘在进行：标记脏后立即返回，由那一轮收尾时补跑。
 		m.indexMu.Unlock()
 		return
 	}
-	m.indexRunning = true
+	m.indexDone = make(chan struct{})
 	m.indexMu.Unlock()
 
 	go func() {
 		for {
 			m.indexMu.Lock()
 			if !m.indexDirty {
-				m.indexRunning = false
+				close(m.indexDone)
+				m.indexDone = nil
 				m.indexMu.Unlock()
 				return
 			}

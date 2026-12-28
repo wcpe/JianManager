@@ -142,6 +142,7 @@ func IsPermanent(err error) bool {
 
 // Client 是面向 127.0.0.1 VictoriaLogs 实例的 Basic-auth HTTP 查询助手。
 type Client struct {
+	logger   *slog.Logger
 	baseURL  string
 	username string
 	password string
@@ -169,6 +170,8 @@ type Client struct {
 
 // ClientOptions 构造 Client。
 type ClientOptions struct {
+	// Logger 接收本客户端诊断，缺省使用进程日志。
+	Logger *slog.Logger
 	// BaseURL 例如 http://127.0.0.1:19441 。测试可注入 httptest.Server URL（仍是 127.0.0.1）。
 	BaseURL  string
 	Username string
@@ -250,6 +253,7 @@ func NewClient(opts ClientOptions) (*Client, error) {
 		}
 	}
 	return &Client{
+		logger:       opts.Logger,
 		baseURL:      strings.TrimRight(raw, "/"),
 		username:     opts.Username,
 		password:     opts.Password,
@@ -520,7 +524,11 @@ func (c *Client) InsertJSONLines(ctx context.Context, lines []byte) (int, error)
 	plainStatus, plainErr := c.insertOnce(ctx, lines, false)
 	if plainErr == nil {
 		c.compressionRejected.Store(true)
-		slog.Warn("VL 不接受 gzip 压缩的写入请求体，本进程内已退回不压缩形态",
+		logger := c.logger
+		if logger == nil {
+			logger = slog.Default()
+		}
+		logger.Warn("VL 不接受 gzip 压缩的写入请求体，本进程内已退回不压缩形态",
 			"path", "/insert/jsonline", "gzipStatus", status,
 			"hint", "如需再次开启，重启 Worker 或检查 VL 版本/压缩支持")
 	}

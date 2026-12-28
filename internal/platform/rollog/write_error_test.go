@@ -1,9 +1,10 @@
 package rollog
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
-	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -93,33 +94,27 @@ func TestWriteReportsReopenFailureViaOnError(t *testing.T) {
 	failReopenByBlockingPath(t, w)
 	w.statInterval = 0 // 禁用节流，让本次 Write 必然走到重建
 
-	if _, werr := w.Write([]byte("boom\n")); werr == nil {
-		t.Fatal("目录已不存在，写入应当失败")
+	_, writeErr := w.Write([]byte("boom\n"))
+	if writeErr == nil {
+		t.Fatal("必须返回写入错误")
 	}
-
-	// 必须至少有一次 OnError，且能看出是“写入丢丢”。
-	var got []string
+	var pathErr *os.PathError
+	if !errors.As(writeErr, &pathErr) || filepath.Clean(pathErr.Path) != filepath.Clean(w.cfg.Path) {
+		t.Fatalf("必须保留底层文件路径错误，实际 %v", writeErr)
+	}
+	if errors.Is(writeErr, os.ErrClosed) || pathErr.Op == "write" {
+		t.Fatalf("应为重新打开文件失败，实际 %v", writeErr)
+	}
+	// 其他维护通知不能掩盖本次失败，回调必须保留同一个错误链。
 	for {
 		select {
-		case e := <-errs:
-			got = append(got, e.Error())
-			continue
+		case reported := <-errs:
+			if errors.Is(reported, writeErr) {
+				return
+			}
 		default:
+			t.Fatal("OnError 没有报告本次文件操作的原始错误")
 		}
-		break
-	}
-	if len(got) == 0 {
-		t.Fatal("写入失败必须经 OnError 上报；否则 slog 吞掉 error 后完全无痕迹")
-	}
-	// 必须有一条能明确认出是「重建失败」的 OnError。
-	//
-	// 断言必须精确到具体文案，不要用 || 容错：
-	// 曾经这里写的是 `!含A && !含B`，其中 B（“写入”）能匹配上别处的消息，
-	// 于是删掉重建失败分支的上报也不会转红——两个上报点共用一个宽松断言，
-	// 等于两个都没守住。现在每个上报点各写一条用例。
-	joined := strings.Join(got, " | ")
-	if !strings.Contains(joined, "丢失且重建失败") {
-		t.Fatalf("重建失败必须经 OnError 上报（带明确文案），实际: %s", joined)
 	}
 }
 
@@ -137,10 +132,10 @@ func TestWriteRecoversWithoutWaitingStatInterval(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
 	}
-	var errCount int
+	var errCount atomic.Int32
 	w, err := Open(Config{
 		Path:            filepath.Join(dir, "app.log"),
-		OnError:         func(error) { errCount++ },
+		OnError:         func(error) { errCount.Add(1) },
 		MaxBackups:      1,
 		MaxAgeDays:      1,
 		DisableCompress: true,
@@ -173,10 +168,10 @@ func TestWriteRecoversWithoutWaitingStatInterval(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadFile: %v", err)
 	}
-	if !strings.Contains(string(data), "recovered") {
+	if string(data) != "recovered\n" {
 		t.Fatalf("自愈后的内容应写进新文件，实际: %q", string(data))
 	}
-	if errCount == 0 {
+	if errCount.Load() == 0 {
 		t.Fatal("丢过日志就应上报：不报的话运维无从得知中间少了一段")
 	}
 }
@@ -219,30 +214,26 @@ func TestWriteReportsUnderlyingWriteFailureViaOnError(t *testing.T) {
 		t.Fatalf("关闭底层 fd: %v", err)
 	}
 
-	if _, werr := w.Write([]byte("will-fail\n")); werr == nil {
-		t.Fatal("底层 fd 已关闭，写入应当失败")
+	_, writeErr := w.Write([]byte("will-fail\n"))
+	if writeErr == nil {
+		t.Fatal("必须返回写入错误")
 	}
-
-	var got []string
+	var pathErr *os.PathError
+	if !errors.As(writeErr, &pathErr) || filepath.Clean(pathErr.Path) != filepath.Clean(w.cfg.Path) {
+		t.Fatalf("必须保留底层文件路径错误，实际 %v", writeErr)
+	}
+	if !errors.Is(writeErr, os.ErrClosed) || pathErr.Op != "write" {
+		t.Fatalf("应为写已关闭文件失败，实际 %v", writeErr)
+	}
+	// 其他维护通知不能掩盖本次失败，回调必须保留同一个错误链。
 	for {
 		select {
-		case e := <-errs:
-			got = append(got, e.Error())
-			continue
+		case reported := <-errs:
+			if errors.Is(reported, writeErr) {
+				return
+			}
 		default:
+			t.Fatal("OnError 没有报告本次文件操作的原始错误")
 		}
-		break
-	}
-	if len(got) == 0 {
-		t.Fatal("底层写失败必须经 OnError 上报；slog 会吞掉返回的 error（logger.go 里 `_ = ...Handle(...)`）")
-	}
-	// 断言精确到 “写入” 具体文案（不带 || 容错）：
-	// 这条只验证 file.Write 失败这一分支，与重建失败那一支各守各的。
-	joined := strings.Join(got, " | ")
-	if !strings.Contains(joined, "写入") {
-		t.Fatalf("底层写失败必须带“写入”文案上报，实际: %v", got)
-	}
-	if strings.Contains(joined, "丢失且重建失败") {
-		t.Fatalf("本用例走的是 file.Write 失败，不应报成重建失败（两个上报点必须可区分）: %v", got)
 	}
 }

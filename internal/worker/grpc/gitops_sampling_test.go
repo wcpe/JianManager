@@ -14,6 +14,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/wcpe/JianManager/internal/platform/gitopsconfig"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
 
@@ -180,19 +181,43 @@ func TestGitOpsSamplingWorldRules(t *testing.T) {
 
 // TestGitOpsSamplingLimitsAndCancel 文件数量和总量在 Worker 即受约束，取消不能返回已读前缀。
 func TestGitOpsSamplingLimitsAndCancel(t *testing.T) {
-	for _, tc := range []struct{ count, size int }{{257, 1}, {9, 512 << 10}} {
-		srv, root, id := newPermTestServer(t)
-		for i := 0; i < tc.count; i++ {
-			sampleTestFile(t, root, fmt.Sprintf("config/item%03d.yml", i), strings.Repeat("a", tc.size))
-		}
-		req := &workerpb.SampleGitOpsConfigRequest{InstanceUuid: id, AllowlistRevision: 1}
-		out, err := srv.SampleGitOpsConfig(t.Context(), req)
-		require.NoError(t, err)
-		require.Equal(t, "PAYLOAD_TOO_LARGE", out.ErrorCode)
-		require.Empty(t, out.Files)
-		ctx, cancel := context.WithCancel(t.Context())
-		cancel()
-		_, err = srv.SampleGitOpsConfig(ctx, req)
-		require.Equal(t, codes.Canceled, status.Code(err))
+	srv, dir, id := newPermTestServer(t)
+	req := &workerpb.SampleGitOpsConfigRequest{InstanceUuid: id, AllowlistRevision: gitopsconfig.Revision}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := srv.SampleGitOpsConfig(ctx, req)
+	require.Equal(t, codes.Canceled, status.Code(err))
+
+	// 直接从边界前一项开始，在同一真实文件上走读取、计数和拒绝路径。
+	const name = "config/item.yml"
+	const payload = "mode: ok"
+	sampleTestFile(t, dir, name, payload)
+	root, err := os.OpenRoot(dir)
+	require.NoError(t, err)
+	defer root.Close()
+	info, err := root.Lstat(name)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name         string
+		count, total int
+	}{
+		{"文件数", gitopsconfig.MaxFiles - 1, 0},
+		{"累计大小", 0, gitopsconfig.MaxBytes - len(payload)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			scan := configScan{root: root, ctx: t.Context(), seen: map[string]sampledFile{}, files: make([]*workerpb.GitOpsConfigFile, tc.count), bytes: tc.total}
+			require.Empty(t, scan.file(name, info))
+			require.Len(t, scan.files, tc.count+1)
+			require.Equal(t, tc.total+len(payload), scan.bytes)
+			require.Equal(t, "PAYLOAD_TOO_LARGE", scan.file(name, info))
+			require.Len(t, scan.files, tc.count+1)
+			require.Equal(t, tc.total+len(payload), scan.bytes)
+		})
 	}
+	// 单文件超限仍经公开 RPC，确保错误码透传且不返回半份清单。
+	sampleTestFile(t, dir, name, strings.Repeat("a", gitopsconfig.MaxFileBytes+1))
+	out, err := srv.SampleGitOpsConfig(t.Context(), req)
+	require.NoError(t, err)
+	require.Equal(t, "PAYLOAD_TOO_LARGE", out.ErrorCode)
+	require.Empty(t, out.Files)
 }

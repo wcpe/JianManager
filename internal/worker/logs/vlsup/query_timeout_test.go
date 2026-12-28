@@ -2,35 +2,57 @@ package vlsup
 
 import (
 	"context"
+	"io"
 	"net/http"
-	"net/http/httptest"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
 )
 
-// 回归：查询类请求（Get/Stream）必须走**独立**的查询客户端，不得与写入共用 5s 硬超时。
-//
-// 事故对照（2026-09-28 生产）：校验查询 `Get .../select/logsql/query` 反复
-// `context deadline exceeded (Client.Timeout exceeded while awaiting headers)`——查询耗时随
-// 事件时间跨度增长（projection 过滤无索引，可能扫全天），5s 会误杀 → 校验失败 →
-// 「日志采集运行时创建失败」→ 采集静默停摆（重启复现）。
-// 本用例注入 150ms 查询超时：查询应超时（证明走 hq），而写入仍用默认 5s（应成功）。
-func TestQueryTimeoutIsSeparateFromWriteTimeout(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(300 * time.Millisecond)
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer srv.Close()
+// 只替换请求传输，保留 NewClient 装配的两个客户端与真实超时逻辑。
+// 在 synctest 的虚拟时钟中，响应耗时固定慢于查询预算、快于写入预算。
+type delayedResponse struct{}
 
-	c, err := NewClient(ClientOptions{BaseURL: srv.URL, QueryTimeout: 150 * time.Millisecond})
+func (delayedResponse) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Body != nil {
+		defer req.Body.Close()
+	}
+	select {
+	case <-req.Context().Done():
+		return nil, req.Context().Err()
+	case <-time.After(300 * time.Millisecond):
+		return &http.Response{
+			StatusCode: http.StatusOK, Header: make(http.Header),
+			Body: io.NopCloser(strings.NewReader(`{"values":[]}`)), Request: req,
+		}, nil
+	}
+}
+
+func newDeadlineClient(t *testing.T, timeout time.Duration) *Client {
+	t.Helper()
+	c, err := NewClient(ClientOptions{BaseURL: "http://127.0.0.1", QueryTimeout: timeout})
 	require.NoError(t, err)
+	require.NotSame(t, c.hc, c.hq)
+	c.hc.Transport = delayedResponse{}
+	c.hq.Transport = delayedResponse{}
+	return c
+}
 
-	_, err = c.Get(context.Background(), "/health", nil)
-	require.Error(t, err, "查询应受 QueryTimeout 约束（走 hq），而不是固定 5s 的写入客户端")
+// 查询与日志写入的预算独立。必须按配置超时，其他错误不能冒充超时。
+func TestQueryTimeoutIsSeparateFromWriteTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const timeout = 150 * time.Millisecond
+		c := newDeadlineClient(t, timeout)
+		started := time.Now()
+		_, err := c.Get(t.Context(), "/health", nil)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Equal(t, timeout, time.Since(started))
 
-	status, err := c.InsertJSONLines(context.Background(), []byte("{}\n"))
-	require.NoError(t, err, "写入仍用默认 5s 客户端，300ms 的插入不应超时")
-	require.Equal(t, http.StatusOK, status)
+		status, err := c.InsertJSONLines(t.Context(), []byte("{}\n"))
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, status)
+	})
 }

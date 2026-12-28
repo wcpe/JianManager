@@ -16,6 +16,7 @@ import (
 
 	cpgrpc "github.com/wcpe/JianManager/internal/controlplane/grpc"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/testutil/auditcheck"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
 
@@ -206,7 +207,7 @@ func TestBeaconPush_CreateSendsRegisterRequest(t *testing.T) {
 	require.Len(t, logs, 1)
 	require.Equal(t, "r1-z1-g1", logs[0].TargetID)
 	require.False(t, logs[0].Failed)
-	require.Contains(t, logs[0].Detail, "create")
+	require.Equal(t, "create", auditcheck.Detail(t, logs[0].Detail)["event"])
 	require.Empty(t, auditLogsByAction(t, db, AuditActionBeaconPushFail))
 }
 
@@ -287,8 +288,7 @@ func TestBeaconPush_UnreachableRecordsFailAudit(t *testing.T) {
 	require.True(t, logs[0].Failed)
 	require.Equal(t, "r1-z1-g1", logs[0].TargetID)
 	require.Equal(t, "10.1.2.3", logs[0].IP)
-	require.Contains(t, logs[0].Error, "HTTP 500")
-	require.Contains(t, logs[0].Error, "boom", "错误详情应带上对端响应正文")
+	require.Equal(t, `Beacon 不可达: /beacon/v1/agent/register 返回 HTTP 500: {"error":"boom"}`, logs[0].Error)
 	require.Empty(t, auditLogsByAction(t, db, AuditActionBeaconPushOK))
 }
 
@@ -354,7 +354,8 @@ func TestBeaconPush_NamespaceUnsetRecordsFail(t *testing.T) {
 	require.Equal(t, 0, mock.requestCount(), "未配置 namespace 时不得盲推")
 	logs := auditLogsByAction(t, db, AuditActionBeaconPushFail)
 	require.Len(t, logs, 1)
-	require.Contains(t, logs[0].Error, "namespace")
+	require.Equal(t, "", auditcheck.Detail(t, logs[0].Detail)["namespace"])
+	require.Equal(t, "未配置推送目标 namespace（beacon.namespace 为空）", logs[0].Error)
 }
 
 // TestBeaconUpdateEvent 更新事件的判定：只有改名/改归属才推，其它维度变更不推。
@@ -417,7 +418,7 @@ func TestInstanceUpdate_PushesOnceWhenBothChange(t *testing.T) {
 	require.Equal(t, "bungee", rec.Payload.Role, "推送体必须带改后的新角色")
 	logs := auditLogsByAction(t, db, AuditActionBeaconPushOK)
 	require.Len(t, logs, 1)
-	require.Contains(t, logs[0].Detail, "rename+ownership")
+	require.Equal(t, "rename+ownership", auditcheck.Detail(t, logs[0].Detail)["event"])
 }
 
 // TestInstanceStartStopNeverPush 验收 #5：实例启停/重启不产生任何推送（避免风暴）。

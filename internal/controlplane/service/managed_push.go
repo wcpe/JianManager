@@ -1164,6 +1164,12 @@ func (s *ManagedPushService) TargetInstanceIDs(sessionID uint) ([]uint, error) {
 		Pluck("instance_id", &ids).Error; err != nil {
 		return nil, fmt.Errorf("查询会话目标实例失败: %w", err)
 	}
+	// 目标查询返回空集并不说明会话存在。只在空集时额外查会话，避免每次轮询都加载冻结载荷。
+	if len(ids) == 0 {
+		if _, err := s.Get(sessionID); err != nil {
+			return nil, err
+		}
+	}
 	return ids, nil
 }
 

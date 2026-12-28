@@ -2,11 +2,9 @@ package mcp
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"testing"
 
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -14,6 +12,7 @@ import (
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
+	"github.com/wcpe/JianManager/internal/testutil/memdb"
 )
 
 func capabilityTestDB(t *testing.T) *gorm.DB {
@@ -22,9 +21,7 @@ func capabilityTestDB(t *testing.T) *gorm.DB {
 	// 而审批是它前面的一道闸——旁路它，才能测到后面的行为。
 	WithApprovalBypassForTest(t)
 	// 内存库：避免 Windows 上 TempDir 清理时 sqlite 文件仍被占用。
-	dsn := fmt.Sprintf("file:capability%s?mode=memory&cache=shared", t.Name())
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
-	require.NoError(t, err)
+	db := memdb.Open(t, &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 	require.NoError(t, db.AutoMigrate(
 		&model.Node{}, &model.Instance{}, &model.AgentToken{}, &model.AgentCallLog{},
 		&model.GroupInstance{}, &model.ServerRegistration{}, &model.NetworkMember{},

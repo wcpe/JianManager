@@ -4,28 +4,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
-	"github.com/wcpe/JianManager/internal/controlplane/database"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/testutil/testdb"
 )
 
 func setupScheduleTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	tmpDir := t.TempDir()
-	db, err := gorm.Open(sqlite.Open(tmpDir+"/test.db"), &gorm.Config{})
-	require.NoError(t, err)
-	require.NoError(t, database.AutoMigrate(db))
-	t.Cleanup(func() {
-		sqlDB, _ := db.DB()
-		if sqlDB != nil {
-			sqlDB.Close()
-		}
-	})
-	return db
+	return testdb.New(t)
 }
 
 // TestScheduleExecutor_RestartUsesInstanceLongOpGate 验证定时重启复用中心化 Restart 闸，
@@ -53,7 +42,7 @@ func TestScheduleExecutor_RestartUsesInstanceLongOpGate(t *testing.T) {
 	var log model.ScheduleExecutionLog
 	require.NoError(t, db.Where("schedule_id = ?", schedule.ID).First(&log).Error)
 	require.Equal(t, model.ScheduleLogStatusFailed, log.Status)
-	require.Contains(t, log.Error, "搭建中")
+	require.Equal(t, "实例正在搭建中（核心下载未完成），请等待任务中心的搭建任务完成后再启动", log.Error)
 }
 
 func TestScheduleService_ListExecutionLogs(t *testing.T) {

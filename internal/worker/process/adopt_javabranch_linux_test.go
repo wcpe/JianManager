@@ -7,11 +7,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/wcpe/JianManager/internal/testutil/auditcheck"
 	"github.com/wcpe/JianManager/internal/worker/daemon"
 )
 
@@ -128,10 +129,10 @@ func TestJavaBranchRejectsCwdOnly_EndToEnd(t *testing.T) {
 	// 审计必须能解释「拦在 Java 分支、口径是 weak_evidence_only」——不是笼统的一句失败。
 	require.Equal(t, 0, f.countAudit("orphan.auto_adopted"))
 	require.Equal(t, 1, f.countAudit("orphan.adopt_blocked"))
-	detail := f.audits[0].detail
-	require.Contains(t, detail, `"role":"java"`, "审计须表明拦在 Java 分支：%s", detail)
-	require.Contains(t, detail, `"evidence":"weak_evidence_only"`, "审计须写明拦截口径：%s", detail)
-	require.Contains(t, detail, `"pid":`+strconv.Itoa(javaPID), "审计须记录被拒的 Java PID：%s", detail)
+	detail := auditcheck.Detail(t, f.audits[0].detail)
+	require.Equal(t, "java", detail["role"])
+	require.Equal(t, "weak_evidence_only", detail["evidence"])
+	require.Equal(t, float64(javaPID), detail["pid"])
 
 	// 两个真实进程都还活着（收养是非破坏动作），PID 文件保留等下一轮/人工介入。
 	require.True(t, isPIDAliveLocal(wrapperPID))
@@ -173,8 +174,8 @@ func TestJavaBranchRejectsForeignInstanceUUID(t *testing.T) {
 		require.False(t, f.m.instanceKnown(adoptUUID))
 		require.Empty(t, f.dials)
 		require.Empty(t, f.kills)
-		require.Contains(t, f.audits[0].detail, `"role":"java"`)
-		require.Contains(t, f.audits[0].detail, `"evidence":"weak_evidence_only"`)
+		require.Equal(t, "java", auditcheck.Detail(t, f.audits[0].detail)["role"])
+		require.Equal(t, "weak_evidence_only", auditcheck.Detail(t, f.audits[0].detail)["evidence"])
 	})
 
 	t.Run("cwd 不在 workDir 下", func(t *testing.T) {
@@ -195,7 +196,7 @@ func TestJavaBranchRejectsForeignInstanceUUID(t *testing.T) {
 		require.False(t, f.m.instanceKnown(adoptUUID))
 		require.Empty(t, f.dials)
 		require.Empty(t, f.kills)
-		require.Contains(t, f.audits[0].detail, `"evidence":"uuid_evidence_missing"`)
+		require.Equal(t, "uuid_evidence_missing", auditcheck.Detail(t, f.audits[0].detail)["evidence"])
 	})
 }
 

@@ -8,12 +8,14 @@ import (
 
 	"github.com/wcpe/JianManager/internal/controlplane/config"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/testutil/memdb"
 )
 
 func newSeedTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := New(config.DatabaseConfig{Driver: "sqlite", DSN: ":memory:"})
+	db, err := New(config.DatabaseConfig{Driver: "sqlite", DSN: memdb.DSN()})
 	require.NoError(t, err)
+	memdb.CloseAfterTest(t, db)
 	require.NoError(t, db.AutoMigrate(&model.AlertRule{}))
 	return db
 }

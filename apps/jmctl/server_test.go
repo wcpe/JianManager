@@ -13,6 +13,11 @@ import (
 // server status 的价值在于「不看代码也知道部署在哪、缺什么」，
 // 因此测试重点放在：目录/配置探测准确、告警可操作、无副作用。
 
+// 布局和参数测试不扫描宿主的服务或进程表。真实探测由独立的结构测试验证。
+func fixtureServices() []serviceStatus {
+	return []serviceStatus{{Name: "worker", Source: "process", Running: true, PID: 42}}
+}
+
 // 标准布局应被完整识别，且不产生告警。
 func TestCollectServerStatus_StandardLayout(t *testing.T) {
 	root := t.TempDir()
@@ -23,7 +28,7 @@ func TestCollectServerStatus_StandardLayout(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(root, f), []byte("{}"), 0o644))
 	}
 
-	st := collectServerStatus(root, false)
+	st := collectServerStatus(root, false, fixtureServices)
 
 	assert.Equal(t, root, st.DataRoot)
 	assert.True(t, st.DataRootOK)
@@ -38,15 +43,11 @@ func TestCollectServerStatus_StandardLayout(t *testing.T) {
 
 // 数据根不存在时要明确点出来，而不是静默给出全 false。
 func TestCollectServerStatus_MissingRoot(t *testing.T) {
-	st := collectServerStatus(filepath.Join(t.TempDir(), "not-created"), false)
+	st := collectServerStatus(filepath.Join(t.TempDir(), "not-created"), false, fixtureServices)
 
 	assert.False(t, st.DataRootOK)
 	assert.False(t, st.Layout.Etc)
-	joined := ""
-	for _, w := range st.Warnings {
-		joined += w + "\n"
-	}
-	assert.Contains(t, joined, "数据根不存在")
+	assert.Equal(t, []string{"数据根不存在：" + st.DataRoot + "（尚未初始化，或 --data-dir 指错了）"}, st.Warnings)
 }
 
 // 只有 CP、没有 Worker 时，应准确反映「worker.yml 未安装」而不报错。
@@ -58,7 +59,7 @@ func TestCollectServerStatus_OnlyControlPlane(t *testing.T) {
 	}
 	require.NoError(t, os.WriteFile(filepath.Join(root, "etc/control-plane.yml"), []byte("{}"), 0o644))
 
-	st := collectServerStatus(root, false)
+	st := collectServerStatus(root, false, fixtureServices)
 
 	byName := map[string]bool{}
 	for _, c := range st.Configs {
@@ -67,9 +68,7 @@ func TestCollectServerStatus_OnlyControlPlane(t *testing.T) {
 	assert.True(t, byName["control-plane.yml"], "CP 配置应存在")
 	assert.False(t, byName["worker.yml"], "Worker 配置应识别为未安装")
 	// 已装一个组件，不应提示「未找到任何配置」。
-	for _, w := range st.Warnings {
-		assert.NotContains(t, w, "未找到 control-plane.yml 或 worker.yml")
-	}
+	assert.Empty(t, st.Warnings)
 }
 
 // 实例统计与 jmctl list 口径一致：无 PID 文件时为 0，不应报错。
@@ -77,7 +76,7 @@ func TestCollectServerStatus_NoInstances(t *testing.T) {
 	root := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "var/servers"), 0o755))
 
-	st := collectServerStatus(root, false)
+	st := collectServerStatus(root, false, fixtureServices)
 	assert.Equal(t, 0, st.Instances.Total)
 	assert.Equal(t, 0, st.Instances.Alive)
 }
@@ -87,10 +86,22 @@ func TestRunServerStatus_ArgParsing(t *testing.T) {
 	root := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "etc"), 0o755))
 
-	assert.NoError(t, runServerStatus([]string{"--data-dir", root}))
-	assert.NoError(t, runServerStatus([]string{"--data-dir=" + root}))
-	assert.Error(t, runServerStatus([]string{"--data-dir"}), "缺值应报错")
-	assert.Error(t, runServerStatus([]string{"--nope"}), "未知参数应报错")
+	for _, args := range [][]string{{"--data-dir", root}, {"--data-dir=" + root}} {
+		st, asJSON, err := serverStatusFromArgs(args, fixtureServices)
+		require.NoError(t, err)
+		require.False(t, asJSON)
+		require.Equal(t, root, st.DataRoot)
+		require.Nil(t, st.DiskUsageMB)
+		require.Equal(t, fixtureServices(), st.Services)
+	}
+	st, asJSON, err := serverStatusFromArgs([]string{"--data-dir", root, "--json", "--disk"}, fixtureServices)
+	require.NoError(t, err)
+	require.True(t, asJSON)
+	require.NotNil(t, st.DiskUsageMB)
+	for _, args := range [][]string{{"--data-dir"}, {"--nope"}} {
+		_, _, err := serverStatusFromArgs(args, func() []serviceStatus { t.Fatal("参数错误时不得扫描系统服务"); return nil })
+		require.Error(t, err)
+	}
 }
 
 // 未给子命令时应打印用法而不是报错退出。
@@ -120,11 +131,11 @@ func TestCollectServerStatus_DiskIsOptIn(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(root, "big.bin"), make([]byte, 2*1024*1024), 0o644))
 
 	// 默认：不统计。
-	st := collectServerStatus(root, false)
+	st := collectServerStatus(root, false, fixtureServices)
 	assert.Nil(t, st.DiskUsageMB, "默认不应统计磁盘占用")
 
 	// 显式开启：有值且至少 2 MB。
-	st = collectServerStatus(root, true)
+	st = collectServerStatus(root, true, fixtureServices)
 	require.NotNil(t, st.DiskUsageMB)
 	assert.GreaterOrEqual(t, *st.DiskUsageMB, int64(2))
 }

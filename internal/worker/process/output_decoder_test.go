@@ -3,7 +3,6 @@ package process
 import (
 	"bytes"
 	"runtime"
-	"strings"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -78,19 +77,14 @@ func TestOutputDecoder_MultiChunkArbitrarySplits(t *testing.T) {
 
 // TestOutputDecoder_NoMojibakeAcrossBoundaries 确认不会产出典型 GBK 误判乱码。
 func TestOutputDecoder_NoMojibakeAcrossBoundaries(t *testing.T) {
-	// 这些是 UTF-8 中文被当成 GBK 解码后最常见的产物。
-	mojibake := []string{"鏈", "嶄", "鍦", "宸", "潃", "�"}
+	// 穷举切点并比较完整记录，避免乱码样本表遗漏错字和丢字。
 
 	const original = "服主: 地址已解析，玩家数 0\n"
 	raw := []byte(original)
 	for cut := 1; cut < len(raw); cut++ {
 		d := newOutputDecoder()
 		got := string(decodeAll(d, raw, []int{cut}))
-		for _, m := range mojibake {
-			if strings.Contains(got, m) {
-				t.Fatalf("切点 %d 产出乱码字符 %q: %q", cut, m, got)
-			}
-		}
+		require.Equal(t, original, got, "UTF-8 记录在切点 %d 必须逐字节一致", cut)
 	}
 }
 
@@ -604,7 +598,7 @@ func TestOutputDecoder_CorruptLineDoesNotDragNextUTF8Line(t *testing.T) {
 	// 坏字节行与干净的 UTF-8 中文行同批到达:后者必须原样保留,流不得翻转。
 	out := dec.Write([]byte("玩家\xff加入\n世界加载完成\n"))
 	require.True(t, utf8.Valid(out), "输出必须合法 UTF-8: %q", out)
-	require.Contains(t, string(out), "世界加载完成\n", "干净的 UTF-8 行不得被误判翻转: %q", out)
+	require.Equal(t, "玩家�加入\n世界加载完成\n", string(out))
 	after := dec.Write([]byte("玩家进入游戏\n"))
 	require.Equal(t, "玩家进入游戏\n", string(after), "流必须保持 UTF-8")
 }
@@ -621,7 +615,7 @@ func TestOutputDecoder_SuspectLimitCutOnCharBoundary(t *testing.T) {
 	var full []byte
 	full = append(full, dec.Write([]byte("中"))...)
 	full = append(full, dec.Flush()...)
-	require.Contains(t, string(full), "中", "横跨截断点的字符必须完整保留: 尾部 %q", full[len(full)-8:])
+	require.Equal(t, "�"+string(pad)+"中", string(full))
 }
 
 func TestOutputDecoder_TruncatedWriteBoundaryNotEvidence(t *testing.T) {
@@ -638,8 +632,8 @@ func TestOutputDecoder_TruncatedWriteBoundaryNotEvidence(t *testing.T) {
 	full = append(full, dec.Write(hanzi[:cut])...)
 	full = append(full, dec.Write(hanzi[cut:])...)
 	full = append(full, dec.Write([]byte("玩家进入游戏\n"))...)
-	require.Contains(t, string(full), "世界加载完成\n", "截断不得导致误判翻转: %q", full)
-	require.Contains(t, string(full), "玩家进入游戏\n", "流必须保持 UTF-8: %q", full)
+	require.Equal(t, "世界加载完成\n玩家进入游戏\n", string(full))
+
 }
 
 func TestOutputDecoder_EOFRecoversGBKDiagnosticAcrossReads(t *testing.T) {
@@ -672,7 +666,7 @@ func TestOutputDecoder_EOFTruncatedUTF8DiagnosticNotFlipped(t *testing.T) {
 	tail := dec.Flush()
 	full := append(out, tail...)
 	require.True(t, utf8.Valid(full), "输出必须是合法 UTF-8")
-	require.Contains(t, string(full), "连接失", "完整汉字不得被改写成 GBK 乱码: %q", full)
+	require.Equal(t, "连接失�", string(full))
 }
 
 func TestOutputDecoder_ValidCoincidenceLineTriggersFlip(t *testing.T) {
@@ -683,8 +677,8 @@ func TestOutputDecoder_ValidCoincidenceLineTriggersFlip(t *testing.T) {
 	dec.Write([]byte{0xD7, 0xB4, '\n'}) // 状(单对巧合,锁 UTF-8)
 	line := []byte{'\x1b', '[', '3', '1', 'm', 0xCD, 0xA3, '\x1b', '[', '0', 'm', ' ', '\x1b', '[', '3', '2', 'm', 0xCD, 0xA8, '\x1b', '[', '0', 'm', '\n'}
 	out := dec.Write(line)
-	require.Contains(t, string(out), "停", "ANSI 行必须翻转还原: %q", out)
-	require.Contains(t, string(out), "通", "ANSI 行必须翻转还原: %q", out)
+	require.Equal(t, "\x1b[31m停\x1b[0m \x1b[32m通\x1b[0m\n", string(out))
+
 	// 翻转后 GBK 流正常工作:分块「失败」完整还原。
 	var full []byte
 	full = append(full, dec.Write([]byte{0xCA, 0xA7})...)
@@ -743,8 +737,8 @@ func TestOutputDecoder_SplitANSILineStillRecovers(t *testing.T) {
 	out1 := dec.Write(part1)
 	out2 := dec.Write(part2)
 	full := append(append(out1, out2...), dec.Flush()...)
-	require.Contains(t, string(full), "停", "分块 ANSI 行必须恢复: %q", full)
-	require.Contains(t, string(full), "通", "分块 ANSI 行必须恢复: %q", full)
+	require.Equal(t, "\x1b[31m停\x1b[0m \x1b[32m通\x1b[0m\n", string(full))
+
 	require.True(t, utf8.Valid(full))
 }
 
@@ -759,8 +753,8 @@ func TestOutputDecoder_SplitInsideEscapeSequenceRecovers(t *testing.T) {
 		full = append(full, dec.Write([]byte{b})...)
 	}
 	full = append(full, dec.Flush()...)
-	require.Contains(t, string(full), "停", "转义序列内切分必须恢复: %q", full)
-	require.Contains(t, string(full), "通", "转义序列内切分必须恢复: %q", full)
+	require.Equal(t, "\x1b[31m停\x1b[0m \x1b[32m通\x1b[0m\n", string(full))
+
 }
 
 func TestOutputDecoder_StrikethroughDigitNotFlipped(t *testing.T) {
@@ -786,7 +780,7 @@ func TestOutputDecoder_CorruptByteDoesNotBorrowNeighborEvidence(t *testing.T) {
 	out1 := dec.Write([]byte{'b', 'a', 'd', ' ', 0xff, ' '})
 	out2 := dec.Write([]byte("\n启动完成\n"))
 	full := append(out1, out2...)
-	require.Contains(t, string(full), "启动完成", "健康行不得乱码: %q", full)
+	require.Equal(t, "bad � \n启动完成\n", string(full))
 	after := dec.Write([]byte("服务器正常运行\n"))
 	require.Equal(t, "服务器正常运行\n", string(after), "后续输出不得乱码: %q", after)
 }
@@ -801,8 +795,8 @@ func TestOutputDecoder_SplitFourByteGB18030StillRecovers(t *testing.T) {
 	out1 := dec.Write([]byte{0xCA, 0xA7, 0xB0, 0xDC, '\n', 0x94, 0x39, 0xFC})
 	out2 := dec.Write([]byte{0x36})
 	full := append(append(out1, out2...), dec.Flush()...)
-	require.Contains(t, string(full), "失败", "诊断必须恢复: %q", full)
-	require.Contains(t, string(full), "😀", "切碎的四字节字符必须还原: %q", full)
+	require.Equal(t, "失败\n😀", string(full))
+
 	require.True(t, utf8.Valid(full))
 }
 
@@ -815,8 +809,8 @@ func TestOutputDecoder_ShortGBKBatchRecoversAcrossLines(t *testing.T) {
 	batch := []byte{0xB4, 0xED, '\n', 0xCD, 0xA3, '\n'}
 	out := dec.Write(batch)
 	full := append(out, dec.Flush()...)
-	require.Contains(t, string(full), "错", "触发行汉字必须恢复: %q", full)
-	require.Contains(t, string(full), "停", "邻行汉字必须一并恢复: %q", full)
+	require.Equal(t, "错\n停\n", string(full))
+
 }
 
 func TestDecodeGBLenientCountNewlineBoundaryStrict(t *testing.T) {
@@ -835,7 +829,7 @@ func TestOutputDecoder_InteractivePromptNotWithheld(t *testing.T) {
 	dec.Write([]byte("Démarrage terminé\n"))
 	// 坏字节行触发嫌疑但门禁必然失败(零替换符门),同批的无换行提示应照常输出
 	out := dec.Write([]byte{'b', 'a', 'd', ' ', 0xff, '\n', '>', ' '})
-	require.Contains(t, string(out), "> ", "交互提示不得被扣留: %q", out)
+	require.Equal(t, "bad �\n> ", string(out))
 }
 
 func TestOutputDecoder_StrayByteValidPairNotFlipped(t *testing.T) {
@@ -845,7 +839,7 @@ func TestOutputDecoder_StrayByteValidPairNotFlipped(t *testing.T) {
 	dec.Write([]byte("Démarrage terminé\n"))
 	out := dec.Write([]byte{'i', 't', 0x92, 's', ' ', 'r', 'e', 'a', 'd', 'y', '\n'})
 	out = append(out, dec.Write([]byte("你好\n"))...)
-	require.Contains(t, string(out), "你好", "健康中文行不得乱码: %q", out)
+	require.Equal(t, "it�s ready\n你好\n", string(out))
 	after := dec.Write([]byte("服务器正常运行\n"))
 	require.Equal(t, "服务器正常运行\n", string(after), "后续输出不得乱码: %q", after)
 }
@@ -860,8 +854,8 @@ func TestOutputDecoder_SplitANSIEscapeKeepsContext(t *testing.T) {
 	// 第二块:1m + GBK 停通 + 换行
 	out := dec.Write([]byte{'1', 'm', 0xCD, 0xA3, 0xCD, 0xA8, '\n'})
 	full := append(out, dec.Flush()...)
-	require.Contains(t, string(full), "停", "分块逃逸场景必须恢复: %q", full)
-	require.Contains(t, string(full), "通", "分块逃逸场景必须恢复: %q", full)
+	require.Equal(t, "\x1b[31m停通\n", string(full))
+
 }
 
 func TestOutputDecoder_LiteralFFFDInGBKRecovers(t *testing.T) {
@@ -872,7 +866,7 @@ func TestOutputDecoder_LiteralFFFDInGBKRecovers(t *testing.T) {
 	// 失败 GBK = CA A7 B0 DC;字面 U+FFFD = 84 31 A4 37
 	out := dec.Write([]byte{0xCA, 0xA7, 0xB0, 0xDC, 0x84, 0x31, 0xA4, 0x37, '\n'})
 	full := append(out, dec.Flush()...)
-	require.Contains(t, string(full), "失败", "含字面替换符的诊断必须恢复: %q", full)
+	require.Equal(t, "失败�\n", string(full))
 	require.True(t, utf8.Valid(full))
 }
 
@@ -895,7 +889,7 @@ func TestOutputDecoder_LetterTerminatedPromptNotWithheld(t *testing.T) {
 	dec := newOutputDecoder()
 	dec.Write([]byte("Démarrage terminé\n"))
 	out := dec.Write([]byte{'b', 'a', 'd', ' ', 0xff, '\n', 'Y', '/', 'N'})
-	require.Contains(t, string(out), "Y/N", "字母结尾的提示必须完整发射: %q", out)
+	require.Equal(t, "bad �\nY/N", string(out))
 }
 
 func TestOutputDecoder_CompleteEscapeTailNotSplit(t *testing.T) {
@@ -908,8 +902,8 @@ func TestOutputDecoder_CompleteEscapeTailNotSplit(t *testing.T) {
 	// 下块:GBK 停通 + 换行
 	out := dec.Write([]byte{0xCD, 0xA3, 0xCD, 0xA8, '\n'})
 	full := append(out, dec.Flush()...)
-	require.Contains(t, string(full), "停", "闭合逃逸尾巴不得抑制恢复: %q", full)
-	require.Contains(t, string(full), "通", "闭合逃逸尾巴不得抑制恢复: %q", full)
+	require.Equal(t, "停通\n", string(full))
+
 }
 
 func TestOutputDecoder_NonUDCUnmappedStillVetoes(t *testing.T) {

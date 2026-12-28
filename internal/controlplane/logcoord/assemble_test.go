@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -15,6 +14,7 @@ import (
 	cpgrpc "github.com/wcpe/JianManager/internal/controlplane/grpc"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
+	"github.com/wcpe/JianManager/internal/testutil/memdb"
 )
 
 type fakeConnected struct{ ids []string }
@@ -288,9 +288,7 @@ func (c *sqlCounter) countHolderQueries() int { return c.holderQueries }
 
 func setupAssembleDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	dsn := "file:" + t.Name() + "?mode=memory&cache=shared"
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
-	require.NoError(t, err)
+	db := memdb.Open(t, &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 	require.NoError(t, db.AutoMigrate(&model.Node{}, &model.Instance{}, &model.LogTargetHolder{}))
 	return db
 }

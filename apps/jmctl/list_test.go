@@ -175,8 +175,5 @@ func TestResolvePrefix_Empty(t *testing.T) {
 // chdir 切换工作目录并在测试结束后还原。
 func chdir(t *testing.T, dir string) {
 	t.Helper()
-	old, err := os.Getwd()
-	require.NoError(t, err)
-	require.NoError(t, os.Chdir(dir))
-	t.Cleanup(func() { _ = os.Chdir(old) })
+	t.Chdir(dir)
 }

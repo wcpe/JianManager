@@ -130,6 +130,14 @@ func (m *Manager) CheckWorldBackupStopped(ctx context.Context, uuid string) erro
 		}
 	}
 	// 现场复查仅取进程目录和运行时名称，不读取参数和环境，也不依赖上轮漂移扫描。
+	inspect := m.inspectBackupDir
+	if inspect == nil {
+		inspect = checkBackupDirProcesses
+	}
+	return inspect(ctx, dir)
+}
+
+func checkBackupDirProcesses(ctx context.Context, dir string) error {
 	procs, err := psproc.ProcessesWithContext(ctx)
 	if err != nil {
 		return ErrWorldBackupNotStopped

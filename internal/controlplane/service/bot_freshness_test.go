@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/glebarez/sqlite"
@@ -128,23 +129,27 @@ func TestBotFreshnessService_MarkNodeOfflineAggregates(t *testing.T) {
 }
 
 func TestBotFreshnessSweeper_StopReleasesGoroutine(t *testing.T) {
-	db, _, _, now := newBotFreshnessHarness(t)
-	svc := NewBotFreshnessServiceWithRepository(
-		newGormBotFreshnessRepository(db), botFleetTestClock{now: now},
-		10*time.Second, 90*time.Second,
-	)
-	sweeper := &BotFreshnessSweeper{service: svc, interval: 50 * time.Millisecond}
-	sweeper.Start()
-	sweeper.Start() // 幂等
-	time.Sleep(80 * time.Millisecond)
-	done := make(chan struct{})
-	go func() {
-		sweeper.Stop()
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("Stop 未在时限内返回")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		db, _, _, now := newBotFreshnessHarness(t)
+		svc := NewBotFreshnessServiceWithRepository(
+			newGormBotFreshnessRepository(db), botFleetTestClock{now: now},
+			10*time.Second, 90*time.Second,
+		)
+		sweeper := &BotFreshnessSweeper{service: svc, interval: 50 * time.Millisecond}
+		sweeper.Start()
+		sweeper.Start() // 幂等
+		synctest.Wait()
+		time.Sleep(sweeper.interval)
+		synctest.Wait()
+		done := make(chan struct{})
+		go func() {
+			sweeper.Stop()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("Stop 未在时限内返回")
+		}
+	})
 }

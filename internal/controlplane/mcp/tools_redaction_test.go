@@ -126,7 +126,7 @@ func TestRedactMCPConfigReadResult_RedactsContentAndFields(t *testing.T) {
 func TestRedactMCPConfigVersions_RedactsUserMessages(t *testing.T) {
 	got := redactMCPConfigVersions([]service.ConfigVersion{{Message: "password=test-secret-message"}, {Message: "正常说明"}})
 	require.Len(t, got, 2)
-	assert.NotContains(t, got[0].Message, "version-secret")
+	assert.Equal(t, "password="+mcpRedactedValue, got[0].Message)
 	assert.Equal(t, "正常说明", got[1].Message)
 }
 

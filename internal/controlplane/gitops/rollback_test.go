@@ -3,17 +3,16 @@ package gitops
 import (
 	"testing"
 
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/testutil/memdb"
 )
 
 func rollbackTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open("file:rollback_test?mode=memory&cache=shared"), &gorm.Config{})
-	require.NoError(t, err)
+	db := memdb.Open(t)
 	require.NoError(t, db.AutoMigrate(&model.ReleaseManifest{}, &model.ReleaseManifestItem{}, &model.ReleaseManifestTargetSnapshot{}, &model.ReleaseArtifactLock{}, &model.RollbackOrder{}, &model.RollbackTarget{}))
 	return db
 }

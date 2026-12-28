@@ -9,6 +9,7 @@ import (
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
+	"github.com/wcpe/JianManager/internal/testutil/auditcheck"
 )
 
 func TestArtifactCatalogAdminAndContract(t *testing.T) {
@@ -90,7 +91,14 @@ func TestArtifactCatalogAdminAndContract(t *testing.T) {
 	require.NoError(t, db.Where("action = ?", "artifact_catalog.register").Find(&audits).Error)
 	var success, failure int
 	for _, audit := range audits {
-		require.NotContains(t, audit.Detail+audit.Error, "private")
+		fields := auditcheck.Detail(t, audit.Detail, "versionId", "created")
+		require.IsType(t, float64(0), fields["versionId"])
+		require.IsType(t, false, fields["created"])
+		switch audit.Error {
+		case "", "INVALID_REQUEST", "ASSET_TYPE_MISMATCH", "VERSION_CONFLICT", "CHECKSUM_MISMATCH", "ASSET_NOT_FOUND":
+		default:
+			t.Fatal("制品审计应仅保留稳定错误码")
+		}
 		if audit.Failed {
 			failure++
 		} else {

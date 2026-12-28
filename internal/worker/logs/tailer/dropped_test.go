@@ -6,7 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 // TestDroppedLinesVisible 钉住「max_lines 截断必须可观测」。
@@ -27,7 +28,7 @@ func TestDroppedLinesVisible(t *testing.T) {
 	}
 	// 再来一个事件头收尾，确保上面的缓冲被 flush
 	b = append(b, []byte("12:00:01 [INFO] next\n")...)
-	os.WriteFile(p, b, 0o644)
+	require.NoError(t, os.WriteFile(p, b, 0o644))
 
 	cfg := CollectorConfig{
 		Paths: []string{filepath.Join(dir, "*.log")}, ReadFromHead: true,
@@ -40,27 +41,17 @@ func TestDroppedLinesVisible(t *testing.T) {
 			}
 			return m
 		}(),
-		ScanInterval: 100 * time.Millisecond, ProgressInterval: 100 * time.Millisecond,
 	}
-	c := NewCollector(cfg, nil, SinkFunc(func(context.Context, []Line) error { return nil }))
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go c.Run(ctx)
-	time.Sleep(800 * time.Millisecond)
-
-	got := c.DroppedLines()
-	t.Logf("DroppedLines() = %d（600 行续行，max_lines=500 ⇒ 应约 100）", got)
-	if got == 0 {
-		t.Fatal("max_lines 超限丢弃必须能从 Collector 读到，否则丢失完全静默")
+	// 手动驱动一次扫描和读取，固定输入已全部处理后再检查计数。
+	collect := func(cfg CollectorConfig) int64 {
+		c := NewCollector(cfg, nil, SinkFunc(func(context.Context, []Line) error { return nil }))
+		t.Cleanup(c.shutdown)
+		require.NoError(t, c.scanOnce(t.Context()))
+		require.NoError(t, c.readOnce(t.Context()))
+		return c.DroppedLines()
 	}
-
-	// 没启用多行时必须是 0（不能凭空造数）
-	c2 := NewCollector(CollectorConfig{
-		Paths: []string{filepath.Join(dir, "*.log")}, ReadFromHead: true,
-		ScanInterval: time.Hour, ProgressInterval: time.Hour,
-	}, nil, SinkFunc(func(context.Context, []Line) error { return nil }))
-	if d := c2.DroppedLines(); d != 0 {
-		t.Fatalf("未启用多行时 DroppedLines 应为 0，实际 %d", d)
-	}
-	t.Logf("未启用多行时 = 0 ✓")
+	// 首行也占用一个位置，第二个事件不计入本组。
+	require.EqualValues(t, 601-DefaultMaxLines, collect(cfg))
+	cfg.Multiline = nil
+	require.Zero(t, collect(cfg))
 }

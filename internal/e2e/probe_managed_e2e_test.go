@@ -3,10 +3,12 @@
 package e2e
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strconv"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -27,11 +29,9 @@ import (
 // 假探针走**真实的 Worker 桥 WS 端点**，只是不跑 MC：Worker 的会话管理、事件上行、
 // CP 的 StreamPluginEvents 消费与落库都是真链路。
 
-const probeManagedE2EBasePort = 18900
-
 // TestE2E_ProbeManagedConfigPush 端到端验证托管配置的下发编排、ACK 消费与对账矩阵。
 func TestE2E_ProbeManagedConfigPush(t *testing.T) {
-	client, nodeID, _ := setupCluster(t, probeManagedE2EBasePort)
+	client, nodeID, wsURL := setupCluster(t)
 
 	// ---- 1. 建一个实例并启动（托管下发要求实例处于 running，否则目标会被判 skipped）----
 	resp, data, err := client.request("POST", "/api/v1/instances", map[string]interface{}{
@@ -40,7 +40,7 @@ func TestE2E_ProbeManagedConfigPush(t *testing.T) {
 		"type":         "minecraft_java",
 		"role":         "backend",
 		"processType":  "direct",
-		"startCommand": "ping -n 120 127.0.0.1",
+		"startCommand": instanceCommand(),
 	})
 	require.NoError(t, err)
 	require.Equal(t, http.StatusCreated, resp.StatusCode, "创建实例失败: %s", string(data))
@@ -59,16 +59,15 @@ func TestE2E_ProbeManagedConfigPush(t *testing.T) {
 	t.Logf("实例已启动 id=%d uuid=%s", instanceID, instanceUUID)
 
 	// ---- 2. 假探针连入 Worker 的插件桥（真 WS 端点，真 Worker 会话）----
-	wsURL := fmt.Sprintf("ws://127.0.0.1:%d/ws/plugin-bridge", probeManagedE2EBasePort+22)
 	probe := dialFakeProbe(t, wsURL, instanceUUID)
 	require.NoError(t, probe.Hello())
 	t.Log("假探针已连入插件桥并发 hello")
 
 	// 等 CP 侧看到 connected：矩阵的连接维度判定依赖它。
-	require.Eventually(t, func() bool {
-		conn := matrixConnection(t, client, instanceID)
+	require.True(t, pollProbe(t.Context(), 30*time.Second, 500*time.Millisecond, func(ctx context.Context) bool {
+		conn := matrixConnection(t, ctx, client, instanceID)
 		return conn == "connected"
-	}, 30*time.Second, 500*time.Millisecond, "CP 未在 30s 内观察到探针连接")
+	}), "CP 未在 30s 内观察到探针连接")
 
 	// ---- 3. 写三层配置：global 基线 + instance 覆盖 ----
 	resp, data, err = client.request("PUT", "/api/v1/managed-configs", map[string]interface{}{
@@ -164,13 +163,13 @@ func TestE2E_ProbeManagedConfigPush(t *testing.T) {
 	require.NoError(t, probe.ReportState(configVersion, values, &cacheAge, "connected"))
 
 	var row map[string]interface{}
-	require.Eventually(t, func() bool {
-		row = matrixRow(t, client, instanceID)
+	require.True(t, pollProbe(t.Context(), 30*time.Second, 500*time.Millisecond, func(ctx context.Context) bool {
+		row = matrixRow(t, ctx, client, instanceID)
 		if row == nil {
 			return false
 		}
 		return row["consistency"] == "inSync"
-	}, 30*time.Second, 500*time.Millisecond, "矩阵未在 30s 内判定 inSync")
+	}), "矩阵未在 30s 内判定 inSync")
 
 	// 期望版本与观测版本都必须是真值，不能是解析失败留下的 0。
 	require.Equal(t, float64(configVersion), row["desiredVersion"],
@@ -193,16 +192,16 @@ func TestE2E_ProbeManagedConfigPush(t *testing.T) {
 
 	// ---- 10. 探针断开后矩阵连接维度必须跟着变 ----
 	probe.Close()
-	require.Eventually(t, func() bool {
-		return matrixConnection(t, client, instanceID) == "disconnected"
-	}, 30*time.Second, 500*time.Millisecond, "探针断开后矩阵应显示 disconnected")
+	require.True(t, pollProbe(t.Context(), 30*time.Second, 500*time.Millisecond, func(ctx context.Context) bool {
+		return matrixConnection(t, ctx, client, instanceID) == "disconnected"
+	}), "探针断开后矩阵应显示 disconnected")
 	t.Log("探针断开后矩阵连接维度已转为 disconnected")
 }
 
 // matrixRow 读矩阵里指定实例的行；未出现返回 nil。
-func matrixRow(t *testing.T, client *e2eClient, instanceID uint) map[string]interface{} {
+func matrixRow(t *testing.T, ctx context.Context, client *e2eClient, instanceID uint) map[string]interface{} {
 	t.Helper()
-	resp, data, err := client.request("GET", "/api/v1/managed-matrix?page=1&pageSize=100", nil)
+	resp, data, err := client.requestContext(ctx, http.MethodGet, "/api/v1/managed-matrix?page=1&pageSize=100", nil)
 	if err != nil || resp.StatusCode != http.StatusOK {
 		return nil
 	}
@@ -218,9 +217,9 @@ func matrixRow(t *testing.T, client *e2eClient, instanceID uint) map[string]inte
 }
 
 // matrixConnection 读矩阵里指定实例的连接态；未出现返回空串。
-func matrixConnection(t *testing.T, client *e2eClient, instanceID uint) string {
+func matrixConnection(t *testing.T, ctx context.Context, client *e2eClient, instanceID uint) string {
 	t.Helper()
-	row := matrixRow(t, client, instanceID)
+	row := matrixRow(t, ctx, client, instanceID)
 	if row == nil {
 		return ""
 	}
@@ -234,10 +233,9 @@ func matrixConnection(t *testing.T, client *e2eClient, instanceID uint) string {
 // 区别只在断言期望哪一个。
 func waitTargetState(t *testing.T, client *e2eClient, sessionID, instanceID uint, timeout time.Duration) string {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
 	var last string
-	for time.Now().Before(deadline) {
-		resp, data, err := client.request("POST", fmt.Sprintf("/api/v1/managed-pushes/%d/targets", sessionID), nil)
+	done := pollProbe(t.Context(), timeout, 500*time.Millisecond, func(ctx context.Context) bool {
+		resp, data, err := client.requestContext(ctx, http.MethodPost, fmt.Sprintf("/api/v1/managed-pushes/%d/targets", sessionID), nil)
 		if err == nil && resp.StatusCode == http.StatusOK {
 			page := parseJSON(t, data)
 			items, _ := page["items"].([]interface{})
@@ -245,16 +243,14 @@ func waitTargetState(t *testing.T, client *e2eClient, sessionID, instanceID uint
 				target, _ := item.(map[string]interface{})
 				if id, ok := target["instanceId"].(float64); ok && uint(id) == instanceID {
 					last, _ = target["state"].(string)
-					if isTerminalTargetState(last) {
-						return last
-					}
+					return isTerminalTargetState(last)
 				}
 			}
 		}
-		time.Sleep(500 * time.Millisecond)
-	}
-	t.Fatalf("目标 %d 未在 %s 内进入终态，最后状态=%q", instanceID, timeout, last)
-	return ""
+		return false
+	})
+	require.True(t, done, "目标 %d 未在 %s 内进入终态，最后状态=%q", instanceID, timeout, last)
+	return last
 }
 
 // isTerminalTargetState 判断目标是否已收敛。
@@ -268,3 +264,47 @@ func isTerminalTargetState(state string) bool {
 
 // 保持 strconv 引用（端口基址推导用）。
 var _ = strconv.Itoa
+
+// pollProbe 在测试协程内读取响应，使断言和状态更新在返回前完成。超时或取消后不再发起请求。
+func pollProbe(parent context.Context, timeout, interval time.Duration, check func(context.Context) bool) bool {
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
+	for ctx.Err() == nil {
+		if check(ctx) {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(interval):
+		}
+	}
+	return false
+}
+
+func TestProbePoll(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tries := 0
+		start := time.Now()
+		ready := pollProbe(t.Context(), time.Minute, time.Second, func(context.Context) bool {
+			tries++
+			return tries == 2
+		})
+		require.True(t, ready)
+		require.Equal(t, 2, tries)
+		require.Equal(t, time.Second, time.Since(start))
+
+		tries = 0
+		ready = pollProbe(t.Context(), time.Second, time.Second, func(ctx context.Context) bool {
+			tries++
+			<-ctx.Done()
+			return false
+		})
+		require.False(t, ready)
+		require.Equal(t, 1, tries)
+		ctx, stop := context.WithCancel(t.Context())
+		stop()
+		require.False(t, pollProbe(ctx, time.Second, time.Millisecond, func(context.Context) bool { tries++; return true }))
+		require.Equal(t, 1, tries)
+	})
+}

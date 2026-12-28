@@ -118,7 +118,7 @@ func init() {
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"id": map[string]any{"type": "number", "description": "实例 ID"},
+						"id": resourceIDProp("实例 ID"),
 						"days": map[string]any{"type": "number", "description": "可选：趋势窗口天数，默认 " +
 							strconv.Itoa(service.CrashTrendDefaultDays) + "，上限 " + strconv.Itoa(service.CrashTrendMaxDays)},
 					},
@@ -135,7 +135,7 @@ func init() {
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"id":      map[string]any{"type": "number", "description": "实例 ID"},
+						"id":      resourceIDProp("实例 ID"),
 						"command": map[string]any{"type": "string", "description": "控制台命令文本"},
 					},
 					"required": []string{"id", "command"},
@@ -173,7 +173,7 @@ func init() {
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"id": map[string]any{"type": "number", "description": "实例 ID"},
+						"id": resourceIDProp("实例 ID"),
 						"confirmInstanceName": map[string]any{
 							"type": "string", "description": "与实例当前名称精确一致的确认字符串（区分大小写）",
 						},
@@ -192,7 +192,7 @@ func init() {
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"id": map[string]any{"type": "number", "description": "实例 ID"},
+						"id": resourceIDProp("实例 ID"),
 						"confirmInstanceName": map[string]any{
 							"type": "string", "description": "与实例当前名称精确一致的确认字符串（区分大小写）",
 						},

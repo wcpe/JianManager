@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // 反编译安全上限。
@@ -90,11 +91,21 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 		return nil, fmt.Errorf("CFR 反编译失败: %s", msg)
 	}
 
-	out := stdout.Bytes()
-	truncated := false
-	if len(out) > MaxOutputBytes {
-		out = out[:MaxOutputBytes]
-		truncated = true
+	return cfrResult(stdout.Bytes())
+}
+
+func cfrResult(out []byte) (*Result, error) {
+	// gRPC 的 string 必须是合法 UTF-8。先修复异常字节，再按完整字符截断。
+	if !utf8.Valid(out) {
+		out = bytes.ToValidUTF8(out, []byte("\uFFFD"))
+	}
+	truncated := len(out) > MaxOutputBytes
+	if truncated {
+		end := MaxOutputBytes
+		for !utf8.RuneStart(out[end]) {
+			end--
+		}
+		out = out[:end]
 	}
 	source := string(out)
 	if strings.TrimSpace(source) == "" {

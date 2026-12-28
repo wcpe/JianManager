@@ -2,8 +2,10 @@ package grpc
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/wcpe/JianManager/internal/worker/decompiler"
+	workerembed "github.com/wcpe/JianManager/internal/worker/embed"
 	"github.com/wcpe/JianManager/internal/worker/process"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
@@ -208,6 +211,11 @@ func findJavacForTest() (javaBin, javacBin string) {
 	}
 	jh := os.Getenv("JAVA_HOME")
 	if jh == "" {
+		jb, errJava := exec.LookPath(exeJava)
+		jc, errJavac := exec.LookPath(exeJavac)
+		if errJava == nil && errJavac == nil {
+			return jb, jc
+		}
 		return "", ""
 	}
 	jb := filepath.Join(jh, "bin", exeJava)
@@ -223,33 +231,82 @@ func fileStat(p string) bool {
 	return err == nil && !info.IsDir()
 }
 
-// TestDecompileClass_RealCFR 真机端到端：编译 class 进实例工作目录 → 经 RPC 反编译出源码。
-// 需 JAVA_HOME 含 javac + 联网拉 CFR；缺任一即跳过（标「待真机验」）。
-func TestDecompileClass_RealCFR(t *testing.T) {
-	if testing.Short() {
-		t.Skip("short 模式跳过真机反编译")
-	}
-	_, javac := findJavacForTest()
-	if javac == "" {
-		t.Skip("无 JAVA_HOME/javac，跳过真机反编译")
-	}
+// 只替换传输层，固定摘要、落盘与缓存均走真实 Provider，不访问公共仓库。
+func offlineCFRProvider(t *testing.T, jar []byte) *decompiler.Provider {
+	t.Helper()
+	return decompiler.NewProvider(decompiler.Config{
+		CacheDir:      t.TempDir(),
+		AllowDownload: true,
+		HTTPClient: &http.Client{Transport: testHTTPTransport(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(jar)), Request: req}, nil
+		})},
+	})
+}
 
+func TestDecompileClass_RejectsWrongCFRFixture(t *testing.T) {
+	prov := offlineCFRProvider(t, []byte("invalid"))
+	path, err := prov.Resolve()
+	require.Error(t, err)
+	require.Empty(t, path)
+}
+
+// TestDecompileClass_RealCFR 真机端到端。准备依赖与测试分离，专用入口缺少 JAR 或 JDK 必须失败。
+func TestDecompileClass_RealCFR(t *testing.T) {
+	var jar []byte
+	if path := os.Getenv("JM_TEST_CFR_JAR"); path != "" {
+		var err error
+		jar, err = os.ReadFile(path)
+		require.NoError(t, err, "读取 CFR 测试制品失败")
+	} else {
+		if testing.Short() {
+			t.Skip("short 模式跳过真机反编译")
+		}
+		jar = workerembed.CFRJar()
+		if len(jar) == 0 {
+			t.Skip("未准备 CFR，请先执行 make embed-cfr 或设置 JM_TEST_CFR_JAR")
+		}
+	}
+	java, javac := findJavacForTest()
+	require.NotEmpty(t, javac, "反编译验收需要完整 JDK")
+	prov := offlineCFRProvider(t, jar)
+	_, err := prov.Resolve()
+	require.NoError(t, err, "CFR 测试制品校验失败")
 	srv, uuid, workDir := newDecompileServer(t)
 	require.NoError(t, os.MkdirAll(workDir, 0o755))
-
-	// CFR Provider（按需下载到临时缓存，sha256 pin 校验真实 jar）。
-	cache := filepath.Join(t.TempDir(), "cache", "tools")
-	prov := decompiler.NewProvider(decompiler.Config{CacheDir: cache, AllowDownload: true})
-	if _, err := prov.Resolve(); err != nil {
-		t.Skipf("CFR 不可用（可能无网络）: %v", err)
-	}
 	srv.SetDecompiler(prov)
 
 	// 在实例工作目录里编译一个最小类。
 	require.NoError(t, os.WriteFile(filepath.Join(workDir, "Hi.java"),
-		[]byte("public class Hi {\n  public String greet(){ return \"hello\"; }\n}\n"), 0o644))
-	out, err := exec.Command(javac, filepath.Join(workDir, "Hi.java")).CombinedOutput()
+		[]byte("public class Hi {\n  public int add(int a,int b) { return a+b; }\n  public String greet(){ return \"hello\"; }\n}\n"), 0o644))
+	out, err := exec.CommandContext(t.Context(), javac, "-d", workDir, filepath.Join(workDir, "Hi.java")).CombinedOutput()
 	require.NoError(t, err, "javac 失败: %s", out)
+
+	// 重编译时只允许解析返回的源码。原始 class 不在编译和执行的类路径上。
+	check := func(t *testing.T, resp *workerpb.DecompileClassResponse) {
+		t.Helper()
+		require.True(t, resp.Success, resp.Error)
+		require.False(t, resp.Truncated)
+		require.Equal(t, "CFR "+decompiler.CFRVersion, resp.Decompiler)
+		dir := t.TempDir()
+		const probe = `public class Check {
+    public static void main(String[] args) {
+        Hi hi = new Hi();
+        if (hi.add(19, -7) != 12 || !"hello".equals(hi.greet())) {
+            throw new AssertionError();
+        }
+    }
+}`
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "Hi.java"), []byte(resp.Source), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "Check.java"), []byte(probe), 0o600))
+		for _, cmd := range []*exec.Cmd{
+			exec.CommandContext(t.Context(), javac, "-encoding", "UTF-8", "-proc:none", "-classpath", ".", "Hi.java", "Check.java"),
+			exec.CommandContext(t.Context(), java, "-cp", ".", "Check"),
+		} {
+			cmd.Dir = dir
+			output, err := cmd.CombinedOutput()
+			require.NoError(t, err, "%s", output)
+		}
+	}
 
 	t.Run("反编译工作目录内 class", func(t *testing.T) {
 		resp, err := srv.DecompileClass(context.Background(), &workerpb.DecompileClassRequest{
@@ -257,10 +314,7 @@ func TestDecompileClass_RealCFR(t *testing.T) {
 			Path:         "Hi.class",
 		})
 		require.NoError(t, err)
-		require.True(t, resp.Success, resp.Error)
-		require.Contains(t, resp.Source, "public class Hi")
-		require.Contains(t, resp.Source, "greet")
-		require.Contains(t, resp.Decompiler, "CFR")
+		check(t, resp)
 	})
 
 	t.Run("反编译 jar 内 class", func(t *testing.T) {
@@ -273,7 +327,8 @@ func TestDecompileClass_RealCFR(t *testing.T) {
 		zw := zip.NewWriter(f)
 		w, werr := zw.Create("Hi.class")
 		require.NoError(t, werr)
-		_, _ = w.Write(classBytes)
+		_, werr = w.Write(classBytes)
+		require.NoError(t, werr)
 		require.NoError(t, zw.Close())
 		require.NoError(t, f.Close())
 
@@ -283,7 +338,6 @@ func TestDecompileClass_RealCFR(t *testing.T) {
 			Entry:        "Hi.class",
 		})
 		require.NoError(t, err)
-		require.True(t, resp.Success, resp.Error)
-		require.Contains(t, resp.Source, "class Hi")
+		check(t, resp)
 	})
 }

@@ -8,13 +8,13 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
+	"github.com/wcpe/JianManager/internal/testutil/memdb"
 )
 
 // 用户令牌收窄回归测试：只读令牌调写接口必须 403，
@@ -23,8 +23,7 @@ import (
 func setupTokenScopeChain(t *testing.T) (*gin.Engine, *service.UserTokenService, *service.AuthzService, *gorm.DB) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
-	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
-	require.NoError(t, err)
+	db := memdb.Open(t)
 	require.NoError(t, db.AutoMigrate(
 		&model.User{}, &model.UserToken{}, &model.DeviceCode{},
 		&model.RoleTemplate{}, &model.RolePermission{},

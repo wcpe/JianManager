@@ -69,37 +69,29 @@ func TestReadMaxLines(t *testing.T) {
 // 事故现场日志可达 35GB（worker.out 真实案例）。本测试造一个远大于 maxBytes 的文件，
 // 断言返回内容长度受 maxBytes 约束、且 Truncated 为真——说明只读了尾部有界区间。
 func TestReadMaxBytesIndependentOfFileSize(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "big.log")
-
+	path := filepath.Join(t.TempDir(), "big.log")
+	// 稀疏文件模拟大日志，窗口前一个字节是哨兵。只写需要验证的最后一个窗口。
 	f, err := os.Create(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 写 4MB（远超 64KB 默认上限），最后留一行可识别的标记。
-	chunk := []byte(strings.Repeat("x", 1023) + "\n")
-	for i := 0; i < 4096; i++ {
-		if _, err := f.Write(chunk); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := f.WriteString("TAIL-MARKER\n"); err != nil {
+	const size = 4 << 20
+	const last = "TAIL-MARKER\n"
+	want := strings.Repeat("x", DefaultMaxBytes-len(last)-1) + "\n" + last
+	_, err = f.WriteAt([]byte("!"+want), size-int64(len(want))-1)
+	closeErr := f.Close()
+	if err != nil {
 		t.Fatal(err)
 	}
-	f.Close()
-
+	if closeErr != nil {
+		t.Fatal(closeErr)
+	}
 	res, err := Read(path, 0, 0)
 	if err != nil {
-		t.Fatalf("Read 失败: %v", err)
+		t.Fatal(err)
 	}
-	if !res.Truncated {
-		t.Fatal("大文件必须标记截断")
-	}
-	if len(res.Content) > DefaultMaxBytes {
-		t.Fatalf("返回内容 %d 字节超过上限 %d", len(res.Content), DefaultMaxBytes)
-	}
-	if !strings.Contains(res.Content, "TAIL-MARKER") {
-		t.Fatal("必须包含文件末尾的标记行")
+	if !res.Truncated || res.FileBytes != size || res.Content != want {
+		t.Fatalf("尾部窗口不完整，文件 %d 字节，返回 %d 字节，截断 %t", res.FileBytes, len(res.Content), res.Truncated)
 	}
 }
 

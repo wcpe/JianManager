@@ -2,7 +2,6 @@ package service
 
 import (
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -39,7 +38,7 @@ func TestInstanceService_Shutdown_RejectsLifecycleActions(t *testing.T) {
 	require.Contains(t, err.Error(), "控制面正在关闭", "错误须说明「本次动作未执行」，而非笼统失败")
 
 	// 同步状态转换仍已发生，但不允许任何异步回写覆盖它。
-	time.Sleep(150 * time.Millisecond)
+	svc.bgWG.Wait()
 
 	var got model.Instance
 	require.NoError(t, db.First(&got, inst.ID).Error)
@@ -66,7 +65,7 @@ func TestInstanceService_DelegateBypass_KeepsAsyncOff(t *testing.T) {
 
 	require.NoError(t, svc.Stop(inst.ID), "旁路下动作仍应被受理")
 
-	time.Sleep(150 * time.Millisecond)
+	svc.bgWG.Wait()
 
 	var got model.Instance
 	require.NoError(t, db.First(&got, inst.ID).Error)

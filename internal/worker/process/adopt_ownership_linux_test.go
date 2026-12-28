@@ -13,6 +13,8 @@ import (
 
 	psproc "github.com/shirou/gopsutil/v4/process"
 	"github.com/stretchr/testify/require"
+
+	"github.com/wcpe/JianManager/internal/testutil/auditcheck"
 	"github.com/wcpe/JianManager/internal/worker/daemon"
 )
 
@@ -252,7 +254,7 @@ func TestOrphanScan_AutoAdoptRejectsCwdOnlyPair(t *testing.T) {
 	require.Empty(t, f.kills, "复核不过绝不动进程")
 	require.Equal(t, 0, f.countAudit("orphan.auto_adopted"))
 	require.Equal(t, 1, f.countAudit("orphan.adopt_blocked"))
-	require.Contains(t, f.audits[0].detail, `"evidence":"wrapper_argv_mismatch"`,
+	require.Equal(t, "wrapper_argv_mismatch", auditcheck.Detail(t, f.audits[0].detail)["evidence"],
 		"审计须解释拦截口径")
 	require.True(t, pidFileExists(filepath.Join(f.dir, adoptUUID+".pid")), "保留 PID 文件等下一轮/人工介入")
 }

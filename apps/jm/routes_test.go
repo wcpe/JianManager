@@ -1,96 +1,80 @@
 package main
 
 import (
-	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
-	"strings"
 	"testing"
 
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// 高频命令糖必须走用户侧路由（/api/v1/*），不得回到 Agent 侧（/api/v1/agent/*）。
-//
-// 两套端点的凭证体系是分离的：/api/v1/agent/* 只认 jmat_，而 jm 登录拿的是 jmut_。
-// 早先这些糖错走了 agent 路由，`jm whoami` 直接报「需要有效的 Agent Token」——
-// 而 `jm api` 因为直连任意路径反倒正常，把问题掩盖住了。
-//
-// 只检查引号内的路径字面量（即真实调用），跳过注释：注释里正需要写清楚
-// 「不要用 /api/v1/agent」这类说明，若连注释一起扫就会自相矛盾地判红。
-func TestCommandsUseUserFacingRoutes(t *testing.T) {
-	wd, err := os.Getwd()
-	require.NoError(t, err)
+// 替换单个客户端的传输层，直接检查最终的 HTTP 方法、路径、查询、凭据和请求体。
+type commandTransport func(*http.Request) (*http.Response, error)
 
-	files := []string{"commands.go", "api.go", "auth.go", "config_cmd.go", "skill.go"}
-	scanned := 0
-	for _, name := range files {
-		body, err := os.ReadFile(filepath.Join(wd, name))
-		if err != nil {
-			continue // 文件可能尚未创建（如未来拆分）
-		}
-		scanned++
-		for _, lit := range stringLiterals(string(body)) {
-			if strings.Contains(lit, "/api/v1/agent") {
-				t.Errorf("%s 仍以字面量引用了 Agent 路由 %q；jm 用的是 jmut_ 用户令牌，应改走 /api/v1/*", name, lit)
-			}
-		}
-	}
-	assert.Positive(t, scanned, "应至少扫描到一个实现文件；否则路径拼错，本用例会假通过")
-}
+func (f commandTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-// stringLiterals 抽出源码里双引号包裹的字符串字面量，顺带跳过行注释。
-//
-// 够用即可：本用例只需要区分「注释里提到」与「代码里真的用了」。
-func stringLiterals(src string) []string {
-	var out []string
-	for _, line := range strings.Split(src, "\n") {
-		if i := strings.Index(line, "//"); i >= 0 {
-			line = line[:i]
-		}
-		parts := strings.Split(line, `"`)
-		// 奇数下标即引号内的内容。
-		for i := 1; i < len(parts); i += 2 {
-			out = append(out, parts[i])
-		}
-	}
-	return out
-}
-
-// 每个糖命令都必须真的打到用户侧端点（防止实现改了但路径写错）。
 func TestSugarCommandsHitUserRoutes(t *testing.T) {
-	var got []string
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got = append(got, r.URL.Path)
-		if strings.HasSuffix(r.URL.Path, "/auth/me") {
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"username": "u", "isPlatformAdmin": false, "nodes": []any{},
+	cfg := Config{BaseURL: "https://cp.example.test", Token: "jmut_test", Output: "json", OutputWriter: io.Discard}
+	for _, tc := range []struct {
+		verb   string
+		target string
+		invoke func(*Client, Config, []string) error
+		args   []string
+		body   string
+	}{
+		{"GET", "/api/v1/auth/me", runWhoami, nil, ""},
+		{"GET", "/api/v1/nodes", runList, []string{"nodes"}, ""},
+		{"GET", "/api/v1/instances", runList, []string{"instances"}, ""},
+		{"GET", "/api/v1/instances?nodeId=4", runList, []string{"instances", "--node=4"}, ""},
+		{"GET", "/api/v1/instances/5", runInstance, []string{"status", "5"}, ""},
+		{"GET", "/api/v1/instances/5/metrics", runInstance, []string{"metrics", "5"}, ""},
+		{"POST", "/api/v1/instances/5/start", runInstance, []string{"start", "5"}, ""},
+		{"POST", "/api/v1/instances/5/stop", runInstance, []string{"stop", "5"}, ""},
+		{"POST", "/api/v1/instances/5/restart", runInstance, []string{"restart", "5"}, ""},
+		{"POST", "/api/v1/nodes/4/maintenance", runNode, []string{"maintenance", "enter", "4"}, `{"enabled":true}`},
+		{"POST", "/api/v1/nodes/4/maintenance", runNode, []string{"maintenance", "leave", "4"}, `{"enabled":false}`},
+	} {
+		t.Run(tc.verb+" "+tc.target, func(t *testing.T) {
+			c := newClient(cfg)
+			calls := 0
+			c.httpClient.Transport = commandTransport(func(r *http.Request) (*http.Response, error) {
+				calls++
+				require.Equal(t, tc.verb, r.Method)
+				require.Equal(t, cfg.BaseURL+tc.target, r.URL.String())
+				require.Equal(t, "Bearer "+cfg.Token, r.Header.Get("Authorization"))
+				if r.Body != nil {
+					defer r.Body.Close()
+				}
+				if tc.body != "" {
+					require.NotNil(t, r.Body)
+					body, err := io.ReadAll(r.Body)
+					require.NoError(t, err)
+					require.JSONEq(t, tc.body, string(body))
+				}
+				w := httptest.NewRecorder()
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.WriteString("{}")
+				return w.Result(), nil
 			})
-			return
-		}
-		_ = json.NewEncoder(w).Encode([]any{})
-	}))
-	defer ts.Close()
-
-	cfg := Config{Token: "jmut_ok", BaseURL: ts.URL, Output: "json"}
-	c := newTestClient(ts, "jmut_ok")
-
-	require.NoError(t, runWhoami(c, cfg, nil))
-	require.NoError(t, runList(c, cfg, []string{"nodes"}))
-	require.NoError(t, runList(c, cfg, []string{"instances"}))
-	require.NoError(t, runInstance(c, cfg, []string{"status", "5"}))
-
-	assert.Equal(t, []string{
-		"/api/v1/auth/me",
-		"/api/v1/nodes",
-		"/api/v1/instances",
-		"/api/v1/instances/5",
-	}, got)
-
-	for _, p := range got {
-		assert.NotContains(t, p, "/agent/", "糖命令不应命中 Agent 路由: %s", p)
+			require.NoError(t, tc.invoke(c, cfg, tc.args))
+			require.Equal(t, 1, calls)
+		})
 	}
+}
+
+func TestListInvalidNodeFilterNeverSendsUnfilteredRequest(t *testing.T) {
+	cfg := Config{BaseURL: "https://cp.example.test", Token: "jmut_test", Output: "json", OutputWriter: io.Discard}
+	c := newClient(cfg)
+	calls := 0
+	c.httpClient.Transport = commandTransport(func(*http.Request) (*http.Response, error) {
+		calls++
+		return httptest.NewRecorder().Result(), nil
+	})
+	for _, v := range []string{"", "0", "-1", "abc", "18446744073709551616"} {
+		for _, args := range [][]string{{"instances", "--node", v}, {"instances", "--node=" + v}} {
+			require.Error(t, runList(c, cfg, args), "%v", args)
+		}
+	}
+	require.Zero(t, calls)
 }

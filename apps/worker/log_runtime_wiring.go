@@ -93,10 +93,10 @@ func (c *managedLogClients) client(owner catalog.Owner) (*vlsup.Client, error) {
 //
 // disabled 为真时打一条对照日志，让「为什么没有流标签」的另一种答案也留在日志里：
 // 那是配置显式关掉的，不是没接上。
-func logStreamFieldsState(disabled bool, override string) {
+func logStreamFieldsState(logger *slog.Logger, disabled bool, override string) {
 	if disabled {
-		slog.Info("VL 流标签已关闭（log_vl.disable_stream_fields）；写入请求不带任何 query 参数，所有日志落在同一个 stream",
-			"stream_fields", "",
+		logger.Info("VL 流标签已关闭（log_vl.disable_stream_fields）；写入请求不带任何 query 参数，所有日志落在同一个 stream",
+			"stream_fields", "", "enabled", false, "backfill", false,
 			"hint", "新写入与历史数据的分区形态一致，但查询无法按源/通道收敛；如需开启请移除 disable_stream_fields")
 		return
 	}
@@ -104,14 +104,14 @@ func logStreamFieldsState(disabled bool, override string) {
 	if fields == "" {
 		fields = vlsup.DefaultStreamFields
 	}
-	slog.Info("VL 流标签已启用；本次启动之前写入的日志 _stream 为空，不会自动迁移",
-		"stream_fields", fields,
+	logger.Info("VL 流标签已启用；本次启动之前写入的日志 _stream 为空，不会自动迁移",
+		"stream_fields", fields, "enabled", true, "backfill", false,
 		"hint", "按 _stream 分组的查询在切换点会看到两类；旧数据随 retention 自然淘汰")
 }
 
 // logReapedVLOrphan 仅输出归属核对所需元数据，绝不接收原始命令行或鉴权配置。
-func logReapedVLOrphan(orphan vlsup.OrphanMatch) {
-	slog.Warn("已回收本节点 vlsup 孤儿（启前）", "pid", orphan.PID, "namespace", orphan.Namespace, "exe", orphan.Exe)
+func logReapedVLOrphan(logger *slog.Logger, orphan vlsup.OrphanMatch) {
+	logger.Warn("已回收本节点 vlsup 孤儿（启前）", "pid", orphan.PID, "namespace", orphan.Namespace, "exe", orphan.Exe)
 }
 
 // logDiskBytes 有界统计日志根；缺失根是已知零，读错或预算耗尽必须保留 unknown。
@@ -180,6 +180,10 @@ func logDiskBytes(roots []string, maxEntries int, maxDuration time.Duration) (in
 }
 
 func sampleLogResources(supervisor *vlsup.Supervisor, roots []string, externalHot bool) vlsup.ResourceSample {
+	return sampleLogResourcesWithDisk(supervisor, roots, externalHot, logDiskBytes)
+}
+
+func sampleLogResourcesWithDisk(supervisor *vlsup.Supervisor, roots []string, externalHot bool, diskBytes func([]string, int, time.Duration) (int64, bool)) vlsup.ResourceSample {
 	sample := vlsup.ResourceSample{Namespaces: map[vlsup.Namespace]vlsup.NamespaceSample{}}
 	if supervisor != nil {
 		sample = supervisor.SampleResources(os.Getpid())
@@ -195,7 +199,7 @@ func sampleLogResources(supervisor *vlsup.Supervisor, roots []string, externalHo
 			sample.WorkerRSSBytes, sample.WorkerRSSKnown = rss, true
 		}
 	}
-	sample.DiskUsedBytes, sample.DiskBytesKnown = logDiskBytes(roots, 100000, 100*time.Millisecond)
+	sample.DiskUsedBytes, sample.DiskBytesKnown = diskBytes(roots, 100000, 100*time.Millisecond)
 	sample.DiskKnown = true
 	sample.DiskUsagePercent = 0
 	for _, root := range roots {

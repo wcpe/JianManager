@@ -1,6 +1,7 @@
 package jdk
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -137,11 +138,15 @@ func foojayQuery(base, distribution string, major int, version, arch, archiveTyp
 }
 
 // foojayFetch 发起 foojay disco /packages 查询并解析响应。client 经进程级出站代理。
-func foojayFetch(client *http.Client, queryURL string) ([]foojayPackage, error) {
+func foojayFetch(ctx context.Context, client *http.Client, queryURL string) ([]foojayPackage, error) {
 	if client == nil {
 		client = http.DefaultClient
 	}
-	resp, err := client.Get(queryURL)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, queryURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		// 解析下载源阶段的网络类失败同样追加可操作引导。
 		return nil, annotateDownloadError(fmt.Errorf("foojay 查询失败: %w", err))
@@ -160,7 +165,7 @@ func foojayFetch(client *http.Client, queryURL string) ([]foojayPackage, error) 
 // foojayResolveDownloadURL 经 foojay disco 解析某发行版/版本的下载直链（links.pkg_download_redirect）。
 // 取第一个含下载链接的结果；无结果或无链接报错（调用方据此回退直链或失败）。
 func foojayResolveDownloadURL(client *http.Client, base, distribution string, major int, version, arch, archiveType string) (string, error) {
-	pkgs, err := foojayFetch(client, foojayQuery(base, distribution, major, version, arch, archiveType))
+	pkgs, err := foojayFetch(context.Background(), client, foojayQuery(base, distribution, major, version, arch, archiveType))
 	if err != nil {
 		return "", err
 	}
@@ -174,12 +179,12 @@ func foojayResolveDownloadURL(client *http.Client, base, distribution string, ma
 
 // FoojayCatalog 返回某发行版在某大版本下可选的具体 JDK 版本，喂前端版本选择器。
 // major<=0 时返回该发行版的可用大版本概览（每大版本最新一条）。client 经出站代理。
-func FoojayCatalog(client *http.Client, base, distribution string, major int, arch string) ([]CatalogPackage, error) {
+func FoojayCatalog(ctx context.Context, client *http.Client, base, distribution string, major int, arch string) ([]CatalogPackage, error) {
 	if base == "" {
 		base = foojayBase()
 	}
 	dist := foojayDistribution(distribution)
-	pkgs, err := foojayFetch(client, foojayQuery(base, dist, major, "", arch, ""))
+	pkgs, err := foojayFetch(ctx, client, foojayQuery(base, dist, major, "", arch, ""))
 	if err != nil {
 		return nil, err
 	}

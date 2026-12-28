@@ -169,7 +169,7 @@ install 选项:
 
 显示当前令牌对应的身份：用户名、角色、策略版本与已授予的能力。
 
-等价于 jm api GET /api/v1/agent/whoami，但输出经整理更易读。
+等价于 jm api GET /api/v1/auth/me，但输出经整理更易读。
 `
 	case "list":
 		return `用法: jm list <资源>

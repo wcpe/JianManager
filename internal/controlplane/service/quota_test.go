@@ -532,7 +532,7 @@ func TestQuotaEnforcer_ThrottleOnNonDockerDegradesHonestly(t *testing.T) {
 	var audit model.AuditLog
 	require.NoError(t, db.Where("action = ?", "instance.quota_throttle_unsupported").First(&audit).Error)
 	require.True(t, audit.Failed, "降级为告警应记为「未按请求限流」")
-	require.Contains(t, audit.Error, "非 docker", "审计必须明确标注能力边界，不能假装已限流")
+	require.Equal(t, "非 docker 模式不支持内核级限流，已降级为告警", audit.Error, "审计必须明确标注能力边界，不能假装已限流")
 }
 
 // TestQuotaEnforcer_ThrottleOnDockerRecordsIntent docker throttle 档：**真的落「待收紧限额」**。
@@ -712,7 +712,7 @@ func TestQuotaEnforcer_DiskDimension(t *testing.T) {
 
 	var audit model.AuditLog
 	require.NoError(t, db.Where("action = ?", "instance.quota_exceeded").First(&audit).Error)
-	require.Contains(t, audit.Detail, "disk")
+	require.Equal(t, "disk usage=150.0 limit=100.0 mode=alert", audit.Detail)
 }
 
 // TestQuotaEnforcer_NoLimitsSkipped 无任何限额的实例不做采样（避免全平台白做开销）。

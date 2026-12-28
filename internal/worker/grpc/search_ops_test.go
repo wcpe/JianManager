@@ -5,9 +5,12 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/wcpe/JianManager/internal/platform/dataroot"
 	"github.com/wcpe/JianManager/internal/worker/process"
@@ -23,7 +26,7 @@ func newSearchServer(t *testing.T) (*Server, context.Context, string) {
 	require.NoError(t, err)
 
 	srv := NewServer(process.NewManager(dataDir), "test-node", nil, nil, root)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	const uuid = "22222222-2222-2222-2222-222222222222"
 	work := filepath.Join(dataDir, "var", "servers", "srv-search")
@@ -47,12 +50,23 @@ func writeSearchFile(t *testing.T, work, rel, content string) {
 	require.NoError(t, os.WriteFile(p, []byte(content), 0o644))
 }
 
+// 结果断言等待同一个首建完成事件。等待预算和取消语义由独立的虚拟时间用例覆盖。
+func prepareSearchIndex(t *testing.T, srv *Server, uuid, work string) {
+	t.Helper()
+	select {
+	case <-srv.searchIndexFor(uuid).EnsureBuilding(work):
+	case <-t.Context().Done():
+		t.Fatal(t.Context().Err())
+	}
+}
+
 func TestSearchFiles_Content(t *testing.T) {
 	srv, ctx, uuid := newSearchServer(t)
 	inst, ok := srv.manager.GetInstance(uuid)
 	require.True(t, ok)
 	writeSearchFile(t, inst.WorkDir, "server.properties", "online-mode=false\nmotd=Hi")
 	writeSearchFile(t, inst.WorkDir, "logs/latest.log", "online-mode noise in log")
+	prepareSearchIndex(t, srv, uuid, inst.WorkDir)
 
 	resp, err := srv.SearchFiles(ctx, &workerpb.SearchFilesRequest{
 		InstanceUuid: uuid,
@@ -61,45 +75,64 @@ func TestSearchFiles_Content(t *testing.T) {
 		MaxResults:   50,
 	})
 	require.NoError(t, err)
-	require.False(t, resp.Indexing, "小目录经快路径同步出结果，不应 indexing=true")
+	require.False(t, resp.Indexing)
 	require.Len(t, resp.Hits, 1, "logs/ ignored, only server.properties should hit")
 	require.Equal(t, "server.properties", resp.Hits[0].Path)
 	require.Equal(t, int32(1), resp.Hits[0].Line)
-	require.Contains(t, resp.Hits[0].Snippet, "online-mode=false")
+	require.Equal(t, "online-mode=false", resp.Hits[0].Snippet)
 }
 
-// TestSearchFiles_IndexingThenReady 验证首建后台化的 RPC 契约：
-// 构建在途时首查返回 indexing=true、空命中；就绪后再查返回 indexing=false + 命中。
+type waitingIndex struct {
+	*search.Index
+	done chan struct{}
+}
+
+func (i waitingIndex) EnsureBuilding(string) <-chan struct{} { return i.done }
+func (i waitingIndex) Ready() bool {
+	select {
+	case <-i.done:
+		return true
+	default:
+		return false
+	}
+}
+
 func TestSearchFiles_IndexingThenReady(t *testing.T) {
-	gate := make(chan struct{})
-	prev := search.SetBuildStartHookForTest(func() { <-gate }) // 把后台构建卡在途
-	defer search.SetBuildStartHookForTest(prev)
+	work, root := t.TempDir(), t.TempDir()
+	writeSearchFile(t, work, "server.properties", "online-mode=false")
+	synctest.Test(t, func(t *testing.T) {
+		ix := waitingIndex{Index: search.NewIndex(root, "indexing", nil), done: make(chan struct{})}
+		req := &workerpb.SearchFilesRequest{Query: "online-mode", Mode: "content", MaxResults: 50}
+		start := time.Now()
+		resp, err := searchFiles(t.Context(), req, work, ix)
+		require.NoError(t, err)
+		require.Equal(t, indexFastPathBudget, time.Since(start))
+		require.True(t, resp.Indexing)
+		require.Empty(t, resp.Hits)
 
+		// 取消一位等待者后，另一位仍能在预算内收到首建完成通知。
+		ctx, cancel := context.WithCancel(t.Context())
+		go func() { synctest.Wait(); cancel() }()
+		resp, err = searchFiles(ctx, req, work, ix)
+		require.Equal(t, codes.Canceled, status.Code(err))
+		require.Nil(t, resp)
+		require.False(t, ix.Ready())
+		go func() { synctest.Wait(); close(ix.done) }()
+		resp, err = searchFiles(t.Context(), req, work, ix)
+		require.NoError(t, err)
+		require.False(t, resp.Indexing)
+		require.Len(t, resp.Hits, 1)
+		require.Equal(t, "server.properties", resp.Hits[0].Path)
+	})
+}
+func TestSearchFiles_CancelBeforeScheduling(t *testing.T) {
 	srv, ctx, uuid := newSearchServer(t)
-	inst, _ := srv.manager.GetInstance(uuid)
-	writeSearchFile(t, inst.WorkDir, "server.properties", "online-mode=false")
-
-	// 首查：构建被卡住，快路径预算内未就绪 → indexing=true、空命中。
-	resp, err := srv.SearchFiles(ctx, &workerpb.SearchFilesRequest{
-		InstanceUuid: uuid, Query: "online-mode", Mode: "content", MaxResults: 50,
-	})
-	require.NoError(t, err)
-	require.True(t, resp.Indexing, "构建在途首查应返回 indexing=true")
-	require.Empty(t, resp.Hits)
-
-	// 放行构建并等就绪。
-	close(gate)
-	ix := srv.searchIndexFor(uuid)
-	require.Eventually(t, ix.Ready, 2*time.Second, 10*time.Millisecond, "放行后索引应就绪")
-
-	// 再查：indexing=false + 命中。
-	resp, err = srv.SearchFiles(ctx, &workerpb.SearchFilesRequest{
-		InstanceUuid: uuid, Query: "online-mode", Mode: "content", MaxResults: 50,
-	})
-	require.NoError(t, err)
-	require.False(t, resp.Indexing)
-	require.Len(t, resp.Hits, 1)
-	require.Equal(t, "server.properties", resp.Hits[0].Path)
+	ctx, cancel := context.WithCancel(ctx)
+	cancel()
+	resp, err := srv.SearchFiles(ctx, &workerpb.SearchFilesRequest{InstanceUuid: uuid, Query: "needle"})
+	require.Equal(t, codes.Canceled, status.Code(err))
+	require.Nil(t, resp)
+	require.Empty(t, srv.searchIndexes)
 }
 
 func TestSearchFiles_FilenameMode(t *testing.T) {
@@ -107,6 +140,7 @@ func TestSearchFiles_FilenameMode(t *testing.T) {
 	inst, _ := srv.manager.GetInstance(uuid)
 	writeSearchFile(t, inst.WorkDir, "bukkit.yml", "x")
 	writeSearchFile(t, inst.WorkDir, "plugins/Essentials/config.yml", "y")
+	prepareSearchIndex(t, srv, uuid, inst.WorkDir)
 
 	resp, err := srv.SearchFiles(ctx, &workerpb.SearchFilesRequest{
 		InstanceUuid: uuid,
@@ -115,19 +149,20 @@ func TestSearchFiles_FilenameMode(t *testing.T) {
 		MaxResults:   50,
 	})
 	require.NoError(t, err)
-	paths := map[string]bool{}
+	require.False(t, resp.Indexing)
+	paths := []string{}
 	for _, h := range resp.Hits {
-		paths[h.Path] = true
+		paths = append(paths, h.Path)
 		require.Equal(t, int32(0), h.Line, "filename mode has no line")
 	}
-	require.True(t, paths["bukkit.yml"])
-	require.True(t, paths["plugins/Essentials/config.yml"])
+	require.ElementsMatch(t, []string{"bukkit.yml", "plugins/Essentials/config.yml"}, paths)
 }
 
 func TestSearchFiles_IncrementalAfterEdit(t *testing.T) {
 	srv, ctx, uuid := newSearchServer(t)
 	inst, _ := srv.manager.GetInstance(uuid)
 	writeSearchFile(t, inst.WorkDir, "a.txt", "findme here")
+	prepareSearchIndex(t, srv, uuid, inst.WorkDir)
 
 	resp, err := srv.SearchFiles(ctx, &workerpb.SearchFilesRequest{InstanceUuid: uuid, Query: "findme", Mode: "content"})
 	require.NoError(t, err)
@@ -152,6 +187,7 @@ func TestSearchFiles_CustomIgnore(t *testing.T) {
 	inst, _ := srv.manager.GetInstance(uuid)
 	writeSearchFile(t, inst.WorkDir, "open.txt", "secret KEYWORD")
 	writeSearchFile(t, inst.WorkDir, "private/hidden.txt", "secret KEYWORD")
+	prepareSearchIndex(t, srv, uuid, inst.WorkDir)
 
 	resp, err := srv.SearchFiles(ctx, &workerpb.SearchFilesRequest{InstanceUuid: uuid, Query: "KEYWORD", Mode: "content"})
 	require.NoError(t, err)

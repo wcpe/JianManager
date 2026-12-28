@@ -2,6 +2,7 @@ package normalize
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"golang.org/x/text/encoding/simplifiedchinese"
@@ -44,13 +45,14 @@ func TestGBKLineDecodesToCorrectUTF8(t *testing.T) {
 	ev := res.Events[0]
 	// Message 是整行原文（含时间戳与级别前缀），只是字节已被正确解码。
 	require.Equal(t, "[23:54:02] [Server thread/INFO]: [Lodestone] 已解析 BC 实例", ev.Message)
-	require.NotContains(t, ev.Message, "\uFFFD", "解码后不得残留替换字符")
 	require.Equal(t, "gb18030", ev.Fields[FieldSourceCharset],
 		"由非 UTF-8 解码而来的事件必须标记源字符集，供审计与历史重写筛选")
 	require.NotContains(t, ev.Fields, FieldEncodingSanitized, "成功解码不是净化")
 	// 级别与时间戳解析不受中文编码影响（前缀是 ASCII）。
 	require.Equal(t, "INFO", ev.Level)
-	require.Contains(t, ev.EventTimeUTC, "T23:54:02")
+	parsed, err := time.Parse(time.RFC3339Nano, ev.EventTimeUTC)
+	require.NoError(t, err)
+	require.Equal(t, "23:54:02", parsed.Format("15:04:05"))
 }
 
 // TestUTF8SourceIsNeverMisdetected 守住「合法 UTF-8 零行为变化」。
@@ -77,7 +79,7 @@ func TestCorruptBytesAreNotDecodedIntoChinese(t *testing.T) {
 	res := ProcessLines([]string{corrupt, "[23:54:03] [Server thread/INFO]: next"}, charsetOptions(""))
 	require.Len(t, res.Events, 2)
 	ev := res.Events[0]
-	require.Contains(t, ev.Message, "\uFFFD")
+	require.Equal(t, "[23:54:02] [Server thread/INFO]: broken \uFFFD and \uFFFD tail", ev.Message)
 	require.Equal(t, "true", ev.Fields[FieldEncodingSanitized],
 		"无法判定的字节必须走净化路径并留标记")
 	require.NotContains(t, ev.Fields, FieldSourceCharset)
@@ -92,7 +94,7 @@ func TestConfiguredCharsetOverridesDetection(t *testing.T) {
 	// 显式 utf-8：即便字节是 GBK 也不解码（配置即事实，由配置错误暴露而不是静默改文本）。
 	forcedUTF8 := ProcessLines([]string{gbkLine, next}, charsetOptions("utf-8"))
 	require.Len(t, forcedUTF8.Events, 2)
-	require.Contains(t, forcedUTF8.Events[0].Message, "\uFFFD")
+	require.Equal(t, "[23:54:02] [Server thread/INFO]: \u01FF\uFFFD\u01BD\uFFFD", forcedUTF8.Events[0].Message)
 	require.Equal(t, "true", forcedUTF8.Events[0].Fields[FieldEncodingSanitized])
 	require.NotContains(t, forcedUTF8.Events[0].Fields, FieldSourceCharset)
 
@@ -100,7 +102,6 @@ func TestConfiguredCharsetOverridesDetection(t *testing.T) {
 	forcedGBK := ProcessLines([]string{gbkLine, next}, charsetOptions("gbk"))
 	require.Len(t, forcedGBK.Events, 2)
 	require.Equal(t, "[23:54:02] [Server thread/INFO]: 强制解码", forcedGBK.Events[0].Message)
-	require.NotContains(t, forcedGBK.Events[0].Message, "\uFFFD")
 	require.Equal(t, "gbk", forcedGBK.Events[0].Fields[FieldSourceCharset])
 }
 
@@ -123,15 +124,10 @@ func TestStickyDetectionSurvivesAsciiAndRecoversOnUTF8(t *testing.T) {
 	// 同一源的第二行是正常 UTF-8 中文：必须原样保留（损坏行不得把源锁进 GB 系解码）。
 	out := n.Feed("[23:54:03] [Server thread/INFO]: 正常中文")
 	require.Len(t, out, 1, "第二行的事件头应闭合第一行")
-	var joined string
-	for _, e := range out {
-		joined += e.Message + "\n"
-	}
+	require.Equal(t, "[23:54:02] [Server thread/INFO]: broken \uFFFD", out[0].Message)
 	ev, ok := n.FlushPartial()
 	require.True(t, ok)
-	joined += ev.Message
-	require.Contains(t, joined, "正常中文", "损坏行不得把源锁进 GB 系解码")
-	require.NotContains(t, joined, "姝ｅ父", "正常中文被按 GB 解码时会出现这类错字")
+	require.Equal(t, "[23:54:03] [Server thread/INFO]: 正常中文", ev.Message)
 }
 
 // TestParseCharsetRejectsUnknownValues 守住「配置错误必须显式暴露」。

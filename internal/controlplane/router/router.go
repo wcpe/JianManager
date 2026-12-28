@@ -268,6 +268,10 @@ func initialRateLimits(svcs *Services) trafficlimit.Settings {
 
 // Setup 创建并配置 Gin 路由引擎。
 func Setup(svcs *Services, jwtSecret string) *gin.Engine {
+	return setupWithAccessLog(svcs, jwtSecret, gin.LoggerConfig{})
+}
+
+func setupWithAccessLog(svcs *Services, jwtSecret string, access gin.LoggerConfig) *gin.Engine {
 	if svcs.User == nil && svcs.Auth != nil {
 		svcs.User = svcs.Auth.UserService()
 	}
@@ -276,12 +280,11 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 	if err := r.SetTrustedProxies(nil); err != nil {
 		panic("配置 Gin 受信任代理失败: " + err.Error())
 	}
-	r.Use(gin.LoggerWithConfig(gin.LoggerConfig{
-		// 即使诊断请求误把查询词放入查询串并被拒绝，也不将完整地址写入访问日志。
-		Skip: func(c *gin.Context) bool {
-			return skipSignedAssetAccessLog(c) || middleware.ProbeDiagnosticsCategory(c) != ""
-		},
-	}))
+	// 即使诊断请求误把查询词放入查询串并被拒绝，也不将完整地址写入访问日志。
+	access.Skip = func(c *gin.Context) bool {
+		return skipSignedAssetAccessLog(c) || middleware.ProbeDiagnosticsCategory(c) != ""
+	}
+	r.Use(gin.LoggerWithConfig(access))
 	r.Use(gin.Recovery())
 
 	api := r.Group("/api/v1")
@@ -1104,7 +1107,7 @@ func Setup(svcs *Services, jwtSecret string) *gin.Engine {
 		NewBusinessCursorHandler(svcs.BusinessCursor).RegisterRoutes(cursorGroup)
 	}
 
-	// 对外只读统计契约：`/api/v1/stats/*` 六组只读端点。
+	// 对外只读统计契约：`/api/v1/stats/*` 五个只读端点。
 	//
 	// 鉴权同业务事件流：契约面向业务台等机器调用方（Agent Token），但统计卡片
 	// 也是运维页面要看的（浏览器 JWT），故两者并列、都失败才 401。

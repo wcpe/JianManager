@@ -85,7 +85,7 @@ func TestFoojayCatalogParsesPackages(t *testing.T) {
 	]}`)
 	defer srv.Close()
 
-	pkgs, err := FoojayCatalog(srv.Client(), srv.URL, "temurin", 21, "x64")
+	pkgs, err := FoojayCatalog(t.Context(), srv.Client(), srv.URL, "temurin", 21, "x64")
 	if err != nil {
 		t.Fatalf("catalog: %v", err)
 	}

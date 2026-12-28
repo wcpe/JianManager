@@ -134,7 +134,6 @@ func TestAuditSkipsBodyCaptureForUploads(t *testing.T) {
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
 		require.Equal(t, 200, w.Code)
-		require.Contains(t, captured, `"name":"ok"`)
-		require.Contains(t, captured, `"password":"***"`, "常规体仍需脱敏捕获")
+		require.JSONEq(t, `{"name":"ok","password":"***"}`, captured)
 	})
 }

@@ -54,6 +54,7 @@ const envSQLiteMaxOpenConns = "JIANMANAGER_SQLITE_MAX_OPEN_CONNS"
 // 这些计数不能只停留在内部：毒化驱逐是异常事件，必须能在事后排障时回答
 // 「有没有发生过、发生了几次、是不是闸门一直在排队」，而不是静默自愈。
 type sqliteTxGuard struct {
+	logger *slog.Logger
 	// dirtyCommits 是 COMMIT 返回错误（事务可能仍打开）的次数。
 	dirtyCommits atomic.Int64
 	// evictedConns 是因「连接带未提交事务」被 database/sql 丢弃的连接数。
@@ -329,7 +330,11 @@ func (g *sqliteTxGuard) logEvictionRateLimited(msg string, kv ...any) bool {
 	if !g.lastEvictLogNanos.CompareAndSwap(last, now) {
 		return false
 	}
-	slog.Error(msg, kv...)
+	logger := g.logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	logger.Error(msg, kv...)
 	return true
 }
 

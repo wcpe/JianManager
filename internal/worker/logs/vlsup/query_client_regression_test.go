@@ -5,7 +5,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 // TestQueryEndpointsForwardExtraFilters 锤死「用户筛选必须下发给 VL」。
@@ -77,32 +80,20 @@ func TestQueryEndpointsForwardExtraFilters(t *testing.T) {
 // 这里用「短 QueryTimeout + 慢服务端」证明查询端**确实**受 QueryTimeout 控制：
 // 若 Post 错误地用了写入客户端（固定 5s），这个用例拿到的会是成功而不是超时。
 func TestQueryPostHonoursQueryTimeout(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// 拖得比 QueryTimeout 长，但远短于写入客户端的 5s。
-		time.Sleep(300 * time.Millisecond)
-		_, _ = w.Write([]byte(`{"values":[]}`))
-	}))
-	defer srv.Close()
+	synctest.Test(t, func(t *testing.T) {
+		const timeout = 50 * time.Millisecond
+		c := newDeadlineClient(t, timeout)
+		start := time.Date(2026, 11, 4, 0, 0, 0, 0, time.UTC)
+		started := time.Now()
+		_, err := c.FieldValues(t.Context(), "*", "", "level", start, start.Add(24*time.Hour))
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Equal(t, timeout, time.Since(started))
 
-	c, err := NewClient(ClientOptions{
-		BaseURL:          srv.URL,
-		AllowNonLoopback: true,
-		QueryTimeout:     50 * time.Millisecond,
+		// 管理端点应走写入客户端，同样的响应耗时必须可成功读取。
+		payload, err := c.Post(t.Context(), "/internal/partition/list", nil)
+		require.NoError(t, err)
+		require.JSONEq(t, `{"values":[]}`, string(payload))
 	})
-	if err != nil {
-		t.Fatalf("NewClient: %v", err)
-	}
-	start := time.Date(2026, 11, 4, 0, 0, 0, 0, time.UTC)
-	end := start.Add(24 * time.Hour)
-
-	if _, err := c.FieldValues(context.Background(), "*", "", "level", start, end); err == nil {
-		t.Fatal("查询端点必须受 QueryTimeout 控制；拿到 nil 说明 Post 用的是写入客户端（5s）而非查询客户端")
-	}
-
-	// 对照：管理类端点仍应用写入客户端，不受 QueryTimeout 影响。
-	if _, err := c.Post(context.Background(), "/internal/partition/list", nil); err != nil {
-		t.Logf("管理端点不受 QueryTimeout 约束（预期行为）: %v", err)
-	}
 }
 
 // TestQueryResponseLimitAllowsLargeAggregation 锤死「查询响应不能被 4MiB 卡死」。

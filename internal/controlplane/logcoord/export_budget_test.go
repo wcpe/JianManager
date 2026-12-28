@@ -3,6 +3,7 @@ package logcoord
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -26,7 +27,7 @@ import (
 //
 // 为什么不用既有的 cursorWorker：它在**每一页**都对全部 items 重排并逐行
 // time.Parse（O(页数 × n log n)），在万行级导出用例里会跑到超时——
-// 那是替身的开销，不是被测逻辑的开销。此处排序键只算一次，逐页线性定位。
+// 那是替身的开销，不是被测逻辑的开销。此处排序键只算一次，逐页二分定位。
 type pagedWorker struct {
 	// noStreamWorker 提供 stream 三方法的「未实现」实现。
 	noStreamWorker
@@ -70,9 +71,7 @@ func (w *pagedWorker) Search(_ context.Context, req WorkerSearchRequest) (*Worke
 			RecordEnd:        cursor.SortKey.RecordEnd,
 			EventID:          cursor.SortKey.EventID,
 		}
-		for start < len(w.items) && w.keys[start].Compare(boundary) <= 0 {
-			start++
-		}
+		start = sort.Search(len(w.keys), func(i int) bool { return w.keys[i].Compare(boundary) > 0 })
 	}
 	rest := w.items[start:]
 	exhausted := true

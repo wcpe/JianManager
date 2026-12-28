@@ -1,7 +1,8 @@
 package config
 
 import (
-	"bytes"
+	"github.com/stretchr/testify/require"
+	"github.com/wcpe/JianManager/internal/testutil/logcapture"
 	"log/slog"
 	"strings"
 	"testing"
@@ -155,21 +156,16 @@ log_vl:
 
 // TestWiringRetentionCapabilityNoticeIsFiniteAndSecretFree 不把关闭删除或有限缓冲包装成永久副本。
 func TestWiringRetentionCapabilityNoticeIsFiniteAndSecretFree(t *testing.T) {
-	var output bytes.Buffer
-	oldLogger := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&output, nil)))
-	t.Cleanup(func() { slog.SetDefault(oldLogger) })
-	const password = "constructed-retention-secret"
-	_, err := loadLogPolicyFixture(t, "log_vl:\n  retention_period: 30d\n  username: fixture-user\n  password: "+password+"\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, message := range []string{"自动保留关闭", "有限 TTL", "关闭应用删除不等于永久保留"} {
-		if !strings.Contains(output.String(), message) {
-			t.Fatalf("缺少真实能力边界 %q: %s", message, output.String())
+	capture := logcapture.New(slog.LevelWarn)
+	cfg, err := loadLogPolicyWithLogger(t, "log_vl:\n  retention_period: 30d\n  username: fixture-user\n  password: constructed-retention-secret\n", slog.New(capture))
+	require.NoError(t, err)
+	var notices []map[string]any
+	for _, row := range capture.Records() {
+		attrs := logcapture.Attrs(row)
+		if _, ok := attrs["automaticRetention"]; ok {
+			require.Equal(t, slog.LevelWarn, row.Level)
+			notices = append(notices, attrs)
 		}
 	}
-	if strings.Contains(output.String(), password) {
-		t.Fatal("留存能力摘要泄露了构造凭据")
-	}
+	require.Equal(t, []map[string]any{{"automaticRetention": false, "nativeRetention": "30d", "applicationDeleteEnabled": cfg.LogVL.DeleteEnabled}}, notices)
 }

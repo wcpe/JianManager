@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -238,7 +239,7 @@ func (s *ShardedManager) SignalActions(ctx context.Context, requestID string, si
 	if len(s.shards) == 1 {
 		return s.shards[0].SignalActions(ctx, requestID, signals)
 	}
-	byShard := make(map[int][]ActionSignal)
+	byShard := make([][]ActionSignal, len(s.shards))
 	for _, sig := range signals {
 		idx, _ := s.routeShard(sig.BotID)
 		if idx < 0 {
@@ -251,7 +252,13 @@ func (s *ShardedManager) SignalActions(ctx context.Context, requestID string, si
 	}
 
 	merged := &BotWorkerEvent{Evt: "signals-applied", RequestID: requestID, Accepted: true}
+	// 路由未知时同一信号会被多个分片接收。按分片序号归并，成功回执
+	// 不能被其他分片的未找到覆盖；最后按请求顺序每个信号返回一次。
+	results := make(map[string]SignalItemResult, len(signals))
 	for idx, sigs := range byShard {
+		if len(sigs) == 0 {
+			continue
+		}
 		callCtx, cancel := s.shardCallCtx(ctx)
 		shardReqID := fmt.Sprintf("%s:s%d", requestID, idx)
 		evt, err := s.shards[idx].SignalActions(callCtx, shardReqID, sigs)
@@ -261,11 +268,33 @@ func (s *ShardedManager) SignalActions(ctx context.Context, requestID string, si
 			merged.Error = err.Error()
 			continue
 		}
-		if evt != nil {
-			merged.SignalResults = append(merged.SignalResults, evt.SignalResults...)
+		if evt == nil {
+			continue
+		}
+		for _, r := range evt.SignalResults {
+			if prev, ok := results[r.SignalID]; !ok || signalResultPriority(r) > signalResultPriority(prev) {
+				results[r.SignalID] = r
+			}
+		}
+	}
+	for _, sig := range signals {
+		if result, ok := results[sig.SignalID]; ok {
+			merged.SignalResults = append(merged.SignalResults, result)
 		}
 	}
 	return merged, nil
+}
+
+// 与控制面逐项回执一致，只有无错误的跳过才能视作已处理。
+func signalResultPriority(r SignalItemResult) int {
+	switch {
+	case r.Accepted:
+		return 2
+	case r.Skipped && r.ErrorCode == "":
+		return 1
+	default:
+		return 0
+	}
 }
 
 // RequestFleetSnapshot 合并各片快照。
@@ -382,26 +411,30 @@ func (s *ShardedManager) SendBotCommand(botID, command string) error {
 	return sh.SendBotCommand(botID, command)
 }
 
-// RunScript 按 bot 归属切分；空 botIds 表示全体（广播）。
+// RunScript 先解析全部目标的归属，再按分片顺序派发。原生接口要求显式目标。
 func (s *ShardedManager) RunScript(scriptID string, steps []ScriptStep, botIDs []string) error {
 	if len(botIDs) == 0 {
-		for _, sh := range s.shards {
-			if err := sh.RunScript(scriptID, steps, nil); err != nil {
-				return err
-			}
-		}
-		return nil
+		return fmt.Errorf("脚本缺少目标 Bot")
 	}
-	byShard := make(map[int][]string)
+	byShard := make([][]string, len(s.shards))
 	for _, id := range botIDs {
 		idx, _ := s.routeShard(id)
 		if idx < 0 {
-			continue
+			return fmt.Errorf("未找到目标 Bot %s 所在分片", id)
 		}
 		byShard[idx] = append(byShard[idx], id)
 	}
 	for idx, ids := range byShard {
+		if len(ids) == 0 {
+			continue
+		}
 		if err := s.shards[idx].RunScript(scriptID, steps, ids); err != nil {
+			// 仅撤回本批已受理的分片，不广播停止其他分片上的同名任务。
+			for prior, accepted := range byShard[:idx] {
+				if len(accepted) > 0 {
+					err = errors.Join(err, s.shards[prior].StopScript(scriptID))
+				}
+			}
 			return err
 		}
 	}

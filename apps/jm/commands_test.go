@@ -6,29 +6,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-// captureStdout 临时劫持 os.Stdout，执行 fn 后返回捕获文本。
-func captureStdout(t *testing.T, fn func()) string {
-	t.Helper()
-	old := os.Stdout
-	r, w, err := os.Pipe()
-	require.NoError(t, err)
-	os.Stdout = w
-	defer func() { os.Stdout = old }()
-
-	fn()
-	_ = w.Close()
-	var buf bytes.Buffer
-	_, _ = io.Copy(&buf, r)
-	return buf.String()
-}
 
 // TestRunWhoami_TextAndJSON 覆盖 whoami 成功 text/json 输出。
 func TestRunWhoami_TextAndJSON(t *testing.T) {
@@ -50,23 +33,18 @@ func TestRunWhoami_TextAndJSON(t *testing.T) {
 	c := newTestClient(ts, "jmat_ok")
 
 	// text：用户侧字段
-	cfg := Config{Token: "jmut_ok", BaseURL: ts.URL, Output: "text"}
-	out := captureStdout(t, func() {
-		require.NoError(t, runWhoami(c, cfg, nil))
-	})
-	assert.Contains(t, out, "username:")
-	assert.Contains(t, out, "ci")
-	assert.Contains(t, out, "platform_admin")
-	assert.Contains(t, out, "isPlatformAdmin:")
+	var output bytes.Buffer
+	cfg := Config{Token: "jmut_ok", BaseURL: ts.URL, Output: "text", OutputWriter: &output}
+	require.NoError(t, runWhoami(c, cfg, nil))
+	require.Equal(t, []string{"username:", "ci", "userId:", "7", "role:", "platform_admin", "isPlatformAdmin:", "true", "permissions:", "2", "项"}, strings.Fields(output.String()))
 
 	// json：原样返回 CP 响应
+	output.Reset()
 	cfg.Output = "json"
-	out = captureStdout(t, func() {
-		require.NoError(t, runWhoami(c, cfg, nil))
-	})
+	require.NoError(t, runWhoami(c, cfg, nil))
 	var m map[string]any
-	require.NoError(t, json.Unmarshal([]byte(out), &m))
-	assert.Equal(t, "ci", m["username"])
+	require.NoError(t, json.Unmarshal(output.Bytes(), &m))
+	assert.Equal(t, payload, m)
 }
 
 // TestRunInstanceStart_Forbidden403 写操作 403：错误为中文且 asAPIError 可断言。
@@ -98,12 +76,11 @@ func TestRunInstanceStart_Success(t *testing.T) {
 	defer ts.Close()
 
 	c := newTestClient(ts, "jmat_w")
-	cfg := Config{Token: "jmat_w", BaseURL: ts.URL, Output: "text"}
-	out := captureStdout(t, func() {
-		require.NoError(t, runInstance(c, cfg, []string{"restart", "3"}))
-	})
-	assert.Contains(t, out, "ok:")
-	assert.Contains(t, out, "true")
+	var output bytes.Buffer
+	cfg := Config{Token: "jmat_w", BaseURL: ts.URL, Output: "text", OutputWriter: &output}
+	require.NoError(t, runInstance(c, cfg, []string{"restart", "3"}))
+	out := output.String()
+	assert.Equal(t, "ok: true\n", out)
 }
 
 // TestRunListInstances_NodeFilter 带 --node 过滤。
@@ -117,12 +94,11 @@ func TestRunListInstances_NodeFilter(t *testing.T) {
 	defer ts.Close()
 
 	c := newTestClient(ts, "jmat_ok")
-	cfg := Config{Token: "jmat_ok", BaseURL: ts.URL, Output: "text"}
-	out := captureStdout(t, func() {
-		require.NoError(t, runList(c, cfg, []string{"instances", "--node", "2"}))
-	})
-	assert.Contains(t, out, "lobby")
-	assert.Contains(t, out, "RUNNING")
+	var output bytes.Buffer
+	cfg := Config{Token: "jmat_ok", BaseURL: ts.URL, Output: "text", OutputWriter: &output}
+	require.NoError(t, runList(c, cfg, []string{"instances", "--node", "2"}))
+	out := output.String()
+	assert.Equal(t, []string{"ID", "NAME", "STATUS", "NODE", "ROLE", "1", "lobby", "RUNNING", "2", "backend"}, strings.Fields(out))
 }
 
 // TestRunListNodes_Empty 空列表 text 提示。
@@ -134,11 +110,11 @@ func TestRunListNodes_Empty(t *testing.T) {
 	defer ts.Close()
 
 	c := newTestClient(ts, "jmat_ok")
-	cfg := Config{Token: "jmat_ok", BaseURL: ts.URL, Output: "text"}
-	out := captureStdout(t, func() {
-		require.NoError(t, runList(c, cfg, []string{"nodes"}))
-	})
-	assert.Contains(t, out, "无节点")
+	var output bytes.Buffer
+	cfg := Config{Token: "jmat_ok", BaseURL: ts.URL, Output: "text", OutputWriter: &output}
+	require.NoError(t, runList(c, cfg, []string{"nodes"}))
+	out := output.String()
+	assert.Equal(t, "(无节点)\n", out)
 }
 
 // TestRunNodeMaintenance_EnterLeave 维护 enter/leave 落到同一端点，靠请求体区分。
@@ -162,7 +138,7 @@ func TestRunNodeMaintenance_EnterLeave(t *testing.T) {
 	defer ts.Close()
 
 	c := newTestClient(ts, "jmut_ok")
-	cfg := Config{Token: "jmut_ok", BaseURL: ts.URL, Output: "json"}
+	cfg := Config{Token: "jmut_ok", BaseURL: ts.URL, Output: "json", OutputWriter: io.Discard}
 
 	require.NoError(t, runNode(c, cfg, []string{"maintenance", "enter", "4"}))
 	require.NoError(t, runNode(c, cfg, []string{"maintenance", "leave", "4"}))
@@ -188,12 +164,11 @@ func TestRunInstanceStatus_Success(t *testing.T) {
 	defer ts.Close()
 
 	c := newTestClient(ts, "jmat_ok")
-	cfg := Config{Token: "jmat_ok", BaseURL: ts.URL, Output: "text"}
-	out := captureStdout(t, func() {
-		require.NoError(t, runInstance(c, cfg, []string{"status", "11"}))
-	})
-	assert.Contains(t, out, "survival")
-	assert.Contains(t, out, "STOPPED")
+	var output bytes.Buffer
+	cfg := Config{Token: "jmat_ok", BaseURL: ts.URL, Output: "text", OutputWriter: &output}
+	require.NoError(t, runInstance(c, cfg, []string{"status", "11"}))
+	out := output.String()
+	assert.Equal(t, []string{"id: 11", "uuid: u-11", "name: survival", "status: STOPPED", "nodeId: 1", "role: universal", "type: minecraft_java", "processType: daemon"}, strings.Split(strings.TrimSpace(out), "\n"))
 }
 
 // TestRunWhoami_MissingToken 无 token 直接失败，不发请求。
@@ -228,4 +203,10 @@ func TestRunList_UnknownTarget(t *testing.T) {
 	err := runList(c, cfg, []string{"pods"})
 	require.Error(t, err)
 	assert.True(t, strings.Contains(err.Error(), "pods") || strings.Contains(err.Error(), "nodes"))
+}
+
+// 零不是合法资源 ID，命令应在发起网络请求之前拒绝。
+func TestResourceCommandsRejectZeroID(t *testing.T) {
+	require.Error(t, runInstance(nil, Config{}, []string{"start", "0"}))
+	require.Error(t, runNode(nil, Config{}, []string{"maintenance", "enter", "00"}))
 }

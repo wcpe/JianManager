@@ -1,7 +1,6 @@
 package router
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +14,7 @@ import (
 	"github.com/wcpe/JianManager/internal/controlplane/middleware"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
+	"github.com/wcpe/JianManager/internal/testutil/auditcheck"
 )
 
 type workspaceTransport struct{}
@@ -115,8 +115,12 @@ func TestGitOpsWorkspaceRoutes(t *testing.T) {
 	var audits []model.AuditLog
 	require.NoError(t, db.Where("target_type = ?", "gitops_workspace").Find(&audits).Error)
 	require.NotEmpty(t, audits)
-	data, err := json.Marshal(audits)
-	require.NoError(t, err)
-	require.NotContains(t, string(data), "fixture-not-for-audit")
-	require.NotContains(t, string(data), "write-fixture")
+	for _, row := range audits {
+		require.Empty(t, auditcheck.Detail(t, row.Detail))
+		switch row.Error {
+		case "", "FORBIDDEN", "INVALID_REFERENCE", "GITHUB_UNAVAILABLE", "REVISION_CONFLICT":
+		default:
+			t.Fatal("工作区审计仅应保留错误码")
+		}
+	}
 }

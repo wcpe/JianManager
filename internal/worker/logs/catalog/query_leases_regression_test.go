@@ -2,8 +2,10 @@ package catalog
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -234,11 +236,42 @@ func TestQueryLeaseFileJournalPublishReleaseCompactPreservesCASAndPinAcrossThree
 	require.True(t, canRetire, reason)
 	require.NoError(t, c.CompletePhysicalDay(key.UTCDay))
 	want, _ := c.Get(key)
+	// 逐条解析真实写出的 JSONL，包含批量记录和分区成员。字符串值里恰好出现同名文本不算字段。
+	var checkFields func(any)
+	checkFields = func(value any) {
+		t.Helper()
+		switch v := value.(type) {
+		case map[string]any:
+			for key, field := range v {
+				require.NotEqual(t, "query_leases", key)
+				require.NotEqual(t, "lease_delta", key)
+				checkFields(field)
+			}
+		case []any:
+			for _, item := range v {
+				checkFields(item)
+			}
+		}
+	}
 	checkAuthority := func() {
-		data, err := os.ReadFile(path)
+		t.Helper()
+		f, err := os.Open(path)
 		require.NoError(t, err)
-		require.False(t, bytes.Contains(data, []byte(`"query_leases"`)), "Record/Records/固定日Members均不得永久嵌入派生租约")
-		require.False(t, bytes.Contains(data, []byte(`"lease_delta"`)))
+		defer f.Close()
+		dec := json.NewDecoder(f)
+		entries := 0
+		for {
+			var entry map[string]any
+			err := dec.Decode(&entry)
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			require.NoError(t, err)
+			require.NotEmpty(t, entry)
+			checkFields(entry)
+			entries++
+		}
+		require.Positive(t, entries)
 	}
 	checkAuthority()
 	for round := 1; round <= 3; round++ {

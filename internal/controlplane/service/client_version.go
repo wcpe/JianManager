@@ -216,6 +216,13 @@ type PublishVersionParams struct {
 // → 在同一事务内把频道 CurrentVersion 指向新版本（切 latest 指针）。
 // 频道不存在返回 ErrChannelNotFound；清单非法返回 ErrInvalidVersionFiles。
 func (s *ClientVersionService) PublishVersion(channelID string, p PublishVersionParams) (*model.ClientVersion, error) {
+	return s.publishVersion(channelID, p, s.buildPatchArtifact)
+}
+
+// 版本清单的排队、降级与持久化独立于具体制品编解码。
+type patchBuilder func(context.Context, ManifestFile, ManifestFile) (*ManifestPatch, bool, error)
+
+func (s *ClientVersionService) publishVersion(channelID string, p PublishVersionParams, build patchBuilder) (*model.ClientVersion, error) {
 	if err := validateManifestFiles(p.Files); err != nil {
 		return nil, err
 	}
@@ -232,7 +239,7 @@ func (s *ClientVersionService) PublishVersion(channelID string, p PublishVersion
 	if err := validateManagedDirs(p.ManagedDirs); err != nil {
 		return nil, err
 	}
-	files, err := s.withPatchArtifacts(channelID, p.Files)
+	files, err := s.withPatchArtifacts(channelID, p.Files, build)
 	if err != nil {
 		return nil, err
 	}
@@ -331,7 +338,7 @@ const (
 // 小内存宿主会被尖刺打爆；串行后峰值约一对 old+new+patch（≈3×patchInMemoryFallbackMaxBytes）。
 var patchInMemoryFallbackSem = make(chan struct{}, 1)
 
-func (s *ClientVersionService) withPatchArtifacts(channelID string, files []ManifestFile) ([]ManifestFile, error) {
+func (s *ClientVersionService) withPatchArtifacts(channelID string, files []ManifestFile, build patchBuilder) ([]ManifestFile, error) {
 	out := append([]ManifestFile(nil), files...)
 	ch, err := s.getChannel(channelID)
 	if err != nil {
@@ -386,11 +393,10 @@ func (s *ClientVersionService) withPatchArtifacts(channelID string, files []Mani
 	}
 
 	jobCh := make(chan patchJob)
-	// stopCh 在预算耗尽时由 AfterFunc 关闭（真实定时器，不依赖逐项 time.Now 的时钟粒度——
-	// Windows 时钟粒度可达 0.5ms+，逐项检查在快路径下会连发多个 job）。耗尽后至多 workers 个在途。
-	stopCh := make(chan struct{})
-	stopTimer := time.AfterFunc(budget, func() { close(stopCh) })
-	defer stopTimer.Stop()
+	// 预算覆盖整个队列。已经在构建的任务可以完成，超时后不再启动新的制品读取。
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
+	defer cancel()
+	stopCh := ctx.Done()
 
 	go func() {
 		defer close(jobCh)
@@ -415,7 +421,10 @@ func (s *ClientVersionService) withPatchArtifacts(channelID string, files []Mani
 		go func() {
 			defer wg.Done()
 			for job := range jobCh {
-				patch, ok, perr := s.buildPatchArtifact(prevByKey[manifestFilePatchKey(out[job.idx])], out[job.idx])
+				if ctx.Err() != nil {
+					return
+				}
+				patch, ok, perr := build(ctx, prevByKey[manifestFilePatchKey(out[job.idx])], out[job.idx])
 				switch {
 				case perr != nil:
 					// patch 是优化：单文件构建失败只记日志跳过，绝不让整个发布 500（FR 修复：INTERNAL_ERROR）。
@@ -434,7 +443,10 @@ func manifestFilePatchKey(f ManifestFile) string {
 	return f.Path + "\x00" + f.Platform
 }
 
-func (s *ClientVersionService) buildPatchArtifact(oldFile, newFile ManifestFile) (*ManifestPatch, bool, error) {
+func (s *ClientVersionService) buildPatchArtifact(ctx context.Context, oldFile, newFile ManifestFile) (*ManifestPatch, bool, error) {
+	if ctx.Err() != nil {
+		return nil, false, nil
+	}
 	oldPath, cleanupOld, ok, err := s.manifestFileContentPath(oldFile)
 	if err != nil || !ok {
 		return nil, ok, err

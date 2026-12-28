@@ -214,9 +214,15 @@ func TestProbeDiagnosticsBoundedSummaries(t *testing.T) {
 	worker.outputs = []string{diagnosticReply(diagnosticJSON(t, map[string]any{"lines": lines, "lineNumbersExact": true}))}
 	r := diagnosticResult(t, svc, id, "logs", `{"mode":"tail"}`, "")
 	require.True(t, r.Truncated)
-	output := diagnosticJSON(t, r.Data)
-	require.Equal(t, len(raw), strings.Count(output, "[REDACTED]"))
-	require.NotContains(t, output, "hidden")
+	page := r.Data.(diagnosticLogPage)
+	require.Len(t, page.Lines, len(raw))
+	require.True(t, page.LineNumbersExact)
+	for i, entry := range page.Lines {
+		require.NotNil(t, entry.LineNumber)
+		require.EqualValues(t, i+1, *entry.LineNumber)
+		require.Nil(t, entry.Offset)
+		require.Equal(t, "[REDACTED]", entry.Text)
+	}
 
 	stack := []string{"hidden body", "hidden/path", "hidden: ERROR"}
 	for range 64 {
@@ -229,13 +235,19 @@ func TestProbeDiagnosticsBoundedSummaries(t *testing.T) {
 	worker.outputs = []string{diagnosticReply(diagnosticJSON(t, map[string]any{"threads": threads}))}
 	r = diagnosticResult(t, svc, id, "threads", `{"mode":"dump","limit":200}`, "")
 	require.True(t, r.Truncated)
-	output = diagnosticJSON(t, r.Data)
-	require.NotContains(t, output, "hidden")
-	require.Contains(t, output, "AAAA")
+	summary := r.Data.(diagnosticThreadPage)
+	require.Len(t, summary.Threads, len(threads))
+	frame := strings.Repeat("A", 48) + "." + strings.Repeat("b", 48)
+	for i, row := range summary.Threads {
+		require.EqualValues(t, i+1, row.ID)
+		require.Equal(t, fmt.Sprintf("Thread-%d", i+1), row.Name)
+		require.Equal(t, "WAITING", row.State)
+		require.Equal(t, []string{frame, frame, frame, frame, frame}, row.Stack)
+	}
 	worker.outputs = []string{diagnosticReply(diagnosticJSON(t, map[string]any{"threads": threads[:51]}))}
 	r = diagnosticResult(t, svc, id, "threads", `{"mode":"dump"}`, "")
 	require.True(t, r.Truncated)
-	require.Equal(t, 50, strings.Count(diagnosticJSON(t, r.Data), `"id":`))
+	require.Len(t, r.Data.(diagnosticThreadPage).Threads, 50)
 }
 
 func TestProbeDiagnosticsEvidencePagination(t *testing.T) {
@@ -247,7 +259,11 @@ func TestProbeDiagnosticsEvidencePagination(t *testing.T) {
 	}
 	r := diagnosticResult(t, svc, id, "evidence", `{"sinceMs":1,"untilMs":100,"limit":101}`, "")
 	require.True(t, r.Truncated)
-	require.Equal(t, 101, strings.Count(diagnosticJSON(t, r.Data), `"packetType":`))
+	records := r.Data.(diagnosticEvidencePage).Records
+	require.Len(t, records, 101)
+	for _, record := range records {
+		require.Equal(t, "CustomPayload", record.PacketType)
+	}
 	require.Len(t, worker.requests, 2)
 	require.Equal(t, worker.deadlines[0], worker.deadlines[1])
 	for i, args := range []string{`{"sinceMs":1,"untilMs":100,"limit":100}`, `{"sinceMs":1,"untilMs":100,"limit":1,"cursorCapturedAtMs":100,"cursorId":8}`} {

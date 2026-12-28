@@ -61,7 +61,7 @@ func init() {
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"id": map[string]any{"type": "number", "description": "节点 ID"},
+						"id": resourceIDProp("节点 ID"),
 						"confirmNodeName": map[string]any{
 							"type": "string", "description": "与节点当前名称精确一致的确认字符串（区分大小写）",
 						},

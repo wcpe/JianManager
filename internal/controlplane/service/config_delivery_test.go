@@ -11,6 +11,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/testutil/auditcheck"
 )
 
 // 单测：覆盖 spec §12 与 §17 的全部验收项。
@@ -394,8 +395,8 @@ func TestDeliveryCircuitBreakAbortsPending(t *testing.T) {
 	require.NoError(t, db.Where("action = ?", "config_delivery.circuit_break").Find(&logs).Error)
 	require.Len(t, logs, 1)
 	require.Equal(t, uint(0), logs[0].UserID, "熔断审计的 actor 应为 system（user_id=0）")
-	require.Contains(t, logs[0].Detail, `"actor":"system"`)
-	require.Contains(t, logs[0].Detail, `"breakReason":"FAILURE_RATE"`)
+	require.Equal(t, "system", auditcheck.Detail(t, logs[0].Detail)["actor"])
+	require.Equal(t, "FAILURE_RATE", auditcheck.Detail(t, logs[0].Detail)["breakReason"])
 }
 
 // TestDeliveryCircuitBreakKeepsLaterBatchesPending 熔断后后续批保持 pending。

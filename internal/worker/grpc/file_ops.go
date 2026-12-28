@@ -19,7 +19,7 @@ import (
 func (s *Server) ListFiles(ctx context.Context, req *workerpb.ListFilesRequest) (*workerpb.ListFilesResponse, error) {
 	inst, exists := s.manager.GetInstance(req.InstanceUuid)
 	if !exists {
-		return nil, fmt.Errorf("实例 %s 不存在", req.InstanceUuid)
+		return nil, instanceNotFound(req.InstanceUuid)
 	}
 
 	dir := filepath.Join(inst.WorkDir, req.Path)
@@ -67,7 +67,7 @@ const readFileTailHardMaxBytes = 512 * 1024
 func (s *Server) ReadFile(ctx context.Context, req *workerpb.ReadFileRequest) (*workerpb.ReadFileResponse, error) {
 	inst, exists := s.manager.GetInstance(req.InstanceUuid)
 	if !exists {
-		return nil, fmt.Errorf("实例 %s 不存在", req.InstanceUuid)
+		return nil, instanceNotFound(req.InstanceUuid)
 	}
 
 	path, err := resolveFileOperationPath(inst.WorkDir, req.Path)
@@ -182,7 +182,7 @@ const hashFileHardMaxBytes = 512 * 1024 * 1024
 func (s *Server) HashFile(ctx context.Context, req *workerpb.HashFileRequest) (*workerpb.HashFileResponse, error) {
 	inst, exists := s.manager.GetInstance(req.InstanceUuid)
 	if !exists {
-		return nil, fmt.Errorf("实例 %s 不存在", req.InstanceUuid)
+		return nil, instanceNotFound(req.InstanceUuid)
 	}
 
 	path, err := resolveFileOperationPath(inst.WorkDir, req.Path)
@@ -245,7 +245,7 @@ func (s *Server) HashFile(ctx context.Context, req *workerpb.HashFileRequest) (*
 func (s *Server) WriteFile(ctx context.Context, req *workerpb.WriteFileRequest) (*workerpb.WriteFileResponse, error) {
 	inst, exists := s.manager.GetInstance(req.InstanceUuid)
 	if !exists {
-		return nil, fmt.Errorf("实例 %s 不存在", req.InstanceUuid)
+		return nil, instanceNotFound(req.InstanceUuid)
 	}
 
 	path, err := resolveFileOperationPath(inst.WorkDir, req.Path)
@@ -269,7 +269,7 @@ func (s *Server) WriteFile(ctx context.Context, req *workerpb.WriteFileRequest) 
 func (s *Server) DeleteFile(ctx context.Context, req *workerpb.DeleteFileRequest) (*workerpb.DeleteFileResponse, error) {
 	inst, exists := s.manager.GetInstance(req.InstanceUuid)
 	if !exists {
-		return nil, fmt.Errorf("实例 %s 不存在", req.InstanceUuid)
+		return nil, instanceNotFound(req.InstanceUuid)
 	}
 
 	path, err := resolveFileOperationPath(inst.WorkDir, req.Path)
@@ -319,7 +319,7 @@ func (s *Server) RestoreFromTrash(ctx context.Context, req *workerpb.RenameFileR
 func (s *Server) RenameFile(ctx context.Context, req *workerpb.RenameFileRequest) (*workerpb.RenameFileResponse, error) {
 	inst, exists := s.manager.GetInstance(req.InstanceUuid)
 	if !exists {
-		return nil, fmt.Errorf("实例 %s 不存在", req.InstanceUuid)
+		return nil, instanceNotFound(req.InstanceUuid)
 	}
 
 	oldPath, err := resolveFileOperationPath(inst.WorkDir, req.OldPath)

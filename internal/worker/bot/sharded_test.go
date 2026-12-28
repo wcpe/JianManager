@@ -2,11 +2,15 @@ package bot
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+
+	"github.com/wcpe/JianManager/proto/botworkerpb"
 )
 
 // newTestShard 构造一个「已就绪、带指定容量」的假分片，用于纯逻辑测试（不 spawn 真进程）。
@@ -321,4 +325,51 @@ func TestShardedManager_ShardsGetIndependentContexts(t *testing.T) {
 	s.rootCancel()
 	assert.Error(t, s.rootCtx.Err(), "rootCancel 应收束 rootCtx")
 	assert.Error(t, ctx1.Err(), "rootCancel 应连带收束各片 ctx")
+}
+
+func TestShardedManager_RunScriptRejectsMissingTargets(t *testing.T) {
+	s := newTestSharded(t, 2, 6, nil)
+	steps := []ScriptStep{{Action: "wait", Duration: 100}}
+	require.Error(t, s.RunScript("test", steps, []string{"absent"}))
+	require.Error(t, s.RunScript("test", steps, nil))
+}
+
+type shardScriptClient struct {
+	botworkerpb.BotWorkerServiceClient
+	runs    []*botworkerpb.RunScriptRequest
+	stops   []string
+	failure error
+}
+
+func (s *shardScriptClient) RunScript(_ context.Context, req *botworkerpb.RunScriptRequest, _ ...grpc.CallOption) (*botworkerpb.RunScriptResponse, error) {
+	s.runs = append(s.runs, req)
+	return &botworkerpb.RunScriptResponse{Accepted: s.failure == nil}, s.failure
+}
+
+func (s *shardScriptClient) StopScript(_ context.Context, req *botworkerpb.StopScriptRequest, _ ...grpc.CallOption) (*botworkerpb.StopScriptResponse, error) {
+	s.stops = append(s.stops, req.ScriptId)
+	return &botworkerpb.StopScriptResponse{Accepted: true}, nil
+}
+
+func TestShardedManager_RunScriptCompensatesOnlyAcceptedShards(t *testing.T) {
+	s := newTestSharded(t, 3, 6, nil)
+	clients := make([]shardScriptClient, 3)
+	for i, sh := range s.shards {
+		sh.transport = &grpcTransport{client: &clients[i]}
+	}
+	s.botShard = map[string]int{"first": 0, "second": 1, "third": 2}
+	steps := []ScriptStep{{Action: "wait", Duration: 100}}
+	require.Error(t, s.RunScript("missing", steps, []string{"first", "missing"}))
+	require.Empty(t, clients[0].runs)
+	fault := errors.New("第二片拒绝")
+	clients[1].failure = fault
+	require.ErrorIs(t, s.RunScript("across", steps, []string{"third", "first", "second"}), fault)
+	require.Len(t, clients[0].runs, 1)
+	require.Equal(t, []string{"first"}, clients[0].runs[0].BotIds)
+	require.Equal(t, int64(100), clients[0].runs[0].Steps[0].DurationMs)
+	require.Equal(t, []string{"across"}, clients[0].stops)
+	require.Len(t, clients[1].runs, 1)
+	require.Empty(t, clients[1].stops)
+	require.Empty(t, clients[2].runs)
+	require.Empty(t, clients[2].stops)
 }

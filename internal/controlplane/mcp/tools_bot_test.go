@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -14,6 +13,7 @@ import (
 	cpgrpc "github.com/wcpe/JianManager/internal/controlplane/grpc"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
+	"github.com/wcpe/JianManager/internal/testutil/memdb"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
 
@@ -42,8 +42,7 @@ func (s *stubBotLoadExecutor) RetryFailed(_ context.Context, _ uint, _ service.B
 // newBotToolDB 建立 Bot/压测工具契约测试所需的内存库。
 func newBotToolDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
-	require.NoError(t, err)
+	db := memdb.Open(t)
 	require.NoError(t, db.AutoMigrate(
 		&model.Node{}, &model.Instance{}, &model.Bot{},
 		&model.BotStressSession{}, &model.BotLoadBatch{}, &model.BotLoadTemplate{},

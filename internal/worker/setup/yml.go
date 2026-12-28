@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -15,6 +16,10 @@ import (
 // 直接拼 YAML 文本（而非引第三方 marshaler）：字段少且固定、需带说明注释、对值做最小转义，
 // 手写更可控、产物与脚本字节风格一致。
 func WriteWorkerYML(path string, in *Inputs) error {
+	return atomicWriteFile(path, renderWorkerYML(in), 0o644)
+}
+
+func renderWorkerYML(in *Inputs) []byte {
 	name := in.NodeName
 	if name == "" {
 		name = defaultNodeName()
@@ -39,7 +44,7 @@ func WriteWorkerYML(path string, in *Inputs) error {
 	b.WriteString("  level: info\n")
 	b.WriteString("  format: json\n")
 
-	return atomicWriteFile(path, []byte(b.String()), 0o644)
+	return []byte(b.String())
 }
 
 // atomicWriteFile 原子写文件：先写临时文件再 rename，避免写一半崩溃留坏配置。
@@ -71,10 +76,6 @@ func defaultNodeName() string {
 // yamlScalar 对标量值做最小安全引用：含 YAML 特殊起始/字符时加双引号并转义。
 // setup 写出的值（host:port、节点名、路径）多含 : 等字符，统一加引号最稳妥、可读。
 func yamlScalar(s string) string {
-	if s == "" {
-		return `""`
-	}
-	escaped := strings.ReplaceAll(s, `\`, `\\`)
-	escaped = strings.ReplaceAll(escaped, `"`, `\"`)
-	return `"` + escaped + `"`
+	// 双引号标量必须转义换行与控制字符，否则 YAML 会将换行折叠为空格。
+	return strconv.Quote(s)
 }

@@ -456,6 +456,27 @@ func decodeBusinessActionConfigRules(raw any) ([]BusinessActionPolicyRule, error
 
 // Load 从文件和环境变量加载配置。
 func Load(path string) (*Config, error) {
+	return loadConfigWith(func(v *viper.Viper) error {
+		// 配置文件：.yml 优先、找不到回退 .yaml。viper 默认搜索按 SupportedExts 顺序
+		// （yaml 先于 yml），无法据此让 .yml 优先；故显式按 [.yml, .yaml] 在搜索目录探测，命中即 SetConfigFile。
+		// 两者同为 YAML 格式，SetConfigType 固定 yaml 保证解析正确。
+		if path != "" {
+			v.SetConfigFile(path)
+		} else {
+			v.SetConfigName("control-plane")
+			v.SetConfigType("yaml")
+			v.AddConfigPath(".")
+			v.AddConfigPath("configs")
+			if found := findConfigFile("control-plane", ".", "configs"); found != "" {
+				v.SetConfigFile(found)
+			}
+		}
+		return v.ReadInConfig()
+	})
+}
+
+// 文件解析与内存解析共用默认值、环境变量优先级和策略解码器。
+func loadConfigWith(readConfig func(*viper.Viper) error) (*Config, error) {
 	policyConfig := &businessActionConfigRegistry{DecoderRegistry: viper.NewCodecRegistry()}
 	v := viper.NewWithOptions(viper.WithDecoderRegistry(policyConfig))
 
@@ -544,27 +565,12 @@ func Load(path string) (*Config, error) {
 		v.Set("grpc.trusted_cidrs", strings.Split(raw, ","))
 	}
 
-	// 配置文件：.yml 优先、找不到回退 .yaml。viper 默认搜索按 SupportedExts 顺序
-	// （yaml 先于 yml），无法据此让 .yml 优先；故显式按 [.yml, .yaml] 在搜索目录探测，命中即 SetConfigFile。
-	// 两者同为 YAML 格式，SetConfigType 固定 yaml 保证解析正确。
-	if path != "" {
-		v.SetConfigFile(path)
-	} else {
-		v.SetConfigName("control-plane")
-		v.SetConfigType("yaml")
-		v.AddConfigPath(".")
-		v.AddConfigPath("configs")
-		if found := findConfigFile("control-plane", ".", "configs"); found != "" {
-			v.SetConfigFile(found)
-		}
-	}
-
 	// 环境变量
 	v.SetEnvPrefix("JIANMANAGER")
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	v.AutomaticEnv()
 
-	if err := v.ReadInConfig(); err != nil {
+	if err := readConfig(v); err != nil {
 		var notFound viper.ConfigFileNotFoundError
 		if !errors.As(err, &notFound) {
 			return nil, fmt.Errorf("读取配置文件失败: %w", err)

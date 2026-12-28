@@ -2,9 +2,11 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"fmt"
-	"strconv"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -24,55 +26,60 @@ func publishPatchTestFileNamed(t *testing.T, svc *ClientVersionService, content 
 	}
 }
 
-// 回归：发布「过多文件」的长清单（回归 INTERNAL_ERROR，见 2026-09 客户端分发发布排障）。
-// 覆盖点：2000 文件一次发布成功；同一频道二次发布（触发 patch 构建）同样成功。
-func TestClientVersion_PublishManyFilesScale(t *testing.T) {
-	versionSvc, _, _ := newClientVersionPatchFixture(t)
-
-	publish := func(tag string) {
-		files := make([]ManifestFile, 0, 2000)
-		for i := 0; i < 2000; i++ {
-			content := []byte(tag + "-" + strconv.Itoa(i) + "-payloadpayloadpayload")
-			files = append(files, publishPatchTestFileNamed(t, versionSvc, content, "mods/f"+strconv.Itoa(i)+".bin"))
-		}
-		_, err := versionSvc.PublishVersion("skyblock-s1", PublishVersionParams{
-			Files:       files,
-			ManagedDirs: []string{"mods"},
-		})
-		require.NoError(t, err)
+// 清单规模与补丁调度使用独立的内存制品元数据。真实上传、编解码与损坏制品由相邻集成用例覆盖。
+func scaleFiles(version string, n int) []ManifestFile {
+	files := make([]ManifestFile, n)
+	for i := range files {
+		content := []byte(fmt.Sprintf("%s-%d-payload", version, i))
+		digest := sha256hex(content)
+		files[i] = ManifestFile{Path: fmt.Sprintf("mods/f%d.bin", i), SHA256: digest, MD5: md5hex(content), Size: int64(len(content)), Sync: "strict", Artifact: ManifestArtifact{SHA256: digest, Size: int64(len(content)), Codec: "none"}}
 	}
-	publish("v1")
-	publish("v2")
+	return files
 }
 
-// 回归：patch 总预算耗尽时发布仍成功（剩余文件无 patch 降级），manifest 完整可用。
-func TestClientVersion_PatchBudgetExceededSkipsPatches(t *testing.T) {
-	versionSvc, _, _ := newClientVersionPatchFixture(t)
-	versionSvc.SetPatchBudget(1) // 1ns：所有 patch 都不再启动
-
-	publish := func(tag string) {
-		files := make([]ManifestFile, 0, 50)
-		for i := 0; i < 50; i++ {
-			content := []byte(fmt.Sprintf("%s-%d", tag, i))
-			files = append(files, publishPatchTestFileNamed(t, versionSvc, content, "mods/f"+strconv.Itoa(i)+".bin"))
-		}
-		_, err := versionSvc.PublishVersion("skyblock-s1", PublishVersionParams{Files: files})
-		require.NoError(t, err, "预算耗尽不得让发布失败")
-	}
-	publish("v1")
-	publish("v2-CHANGED")
-
-	manifest, err := versionSvc.BuildManifest("skyblock-s1")
+func TestClientVersion_PublishManyFilesScale(t *testing.T) {
+	svc, _, _ := newClientVersionPatchFixture(t)
+	const n = 2000
+	first, next := scaleFiles("v1", n), scaleFiles("v2", n)
+	_, err := svc.PublishVersion("skyblock-s1", PublishVersionParams{Files: first, ManagedDirs: []string{"mods"}})
 	require.NoError(t, err)
-	require.Len(t, manifest.Files, 50)
-	// 预算 1ns 由 AfterFunc 强制停喂：至多 workers 个在途 job 漏过（4），其余必须全部跳过。
-	patched := 0
-	for _, f := range manifest.Files {
-		if f.Patch != nil {
-			patched++
-		}
+	var calls atomic.Int32
+	_, err = svc.publishVersion("skyblock-s1", PublishVersionParams{Files: next, ManagedDirs: []string{"mods"}}, func(_ context.Context, old, updated ManifestFile) (*ManifestPatch, bool, error) {
+		calls.Add(1)
+		return &ManifestPatch{OldSHA256: old.SHA256, NewSHA256: updated.SHA256, Artifact: ManifestArtifact{SHA256: sha256hex([]byte(old.SHA256 + updated.SHA256)), Codec: manifestPatchCodec, Size: 1}}, true, nil
+	})
+	require.NoError(t, err)
+	require.EqualValues(t, n, calls.Load())
+	manifest, err := svc.BuildManifest("skyblock-s1")
+	require.NoError(t, err)
+	require.Len(t, manifest.Files, n)
+	for i, file := range manifest.Files {
+		require.Equal(t, next[i].Path, file.Path)
+		require.NotNil(t, file.Patch)
+		require.Equal(t, first[i].SHA256, file.Patch.OldSHA256)
+		require.Equal(t, next[i].SHA256, file.Patch.NewSHA256)
 	}
-	require.LessOrEqual(t, patched, 4, "预算耗尽后几乎全部文件应无 patch")
+}
+
+func TestClientVersion_PatchBudgetExceededSkipsPatches(t *testing.T) {
+	svc, _, _ := newClientVersionPatchFixture(t)
+	const n = 50
+	_, err := svc.PublishVersion("skyblock-s1", PublishVersionParams{Files: scaleFiles("v1", n)})
+	require.NoError(t, err)
+	svc.SetPatchBudget(time.Millisecond)
+	var started atomic.Int32
+	files := scaleFiles("v2", n)
+	// 在途任务等预算结束才交还工作槽，触发超时不依赖 CPU 速度或 zstd 是否安装。
+	_, err = svc.publishVersion("skyblock-s1", PublishVersionParams{Files: files}, func(ctx context.Context, _, _ ManifestFile) (*ManifestPatch, bool, error) {
+		started.Add(1)
+		<-ctx.Done()
+		return nil, false, nil
+	})
+	require.NoError(t, err)
+	require.LessOrEqual(t, int(started.Load()), patchBuildMaxWorkers)
+	manifest, err := svc.BuildManifest("skyblock-s1")
+	require.NoError(t, err)
+	require.Equal(t, files, manifest.Files)
 }
 
 // 回归：单个文件 patch 构建失败（坏 zstd 制品）只跳过该文件补丁，发布整体成功。

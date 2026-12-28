@@ -128,7 +128,8 @@ func TestEvaluator_BaselineROCDetectsStepDown(t *testing.T) {
 	require.NoError(t, db.Where("trigger_type = ?", model.AlertTriggerBaseline).Find(&events).Error)
 	require.Len(t, events, 1)
 	assert.Equal(t, inst.ID, events[0].TargetID)
-	assert.Contains(t, events[0].Message, "下")
+	assert.Equal(t, rule.ID, events[0].RuleID)
+	assert.Equal(t, float64(200), events[0].Value)
 	// 突降方向应结构化落库（不只用自然语言塞进 message）。
 	assert.Equal(t, model.BaselineDirectionDown, events[0].Direction)
 }

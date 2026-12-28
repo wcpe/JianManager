@@ -11,7 +11,6 @@ package logtail_test
 
 import (
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -94,7 +93,7 @@ func TestCollectedFromBindingsAfterStart(t *testing.T) {
 		t.Fatalf("启动后到达的实例日志未被采到（采集路径被启动快照钉死了），实际 %d 行", fake.count())
 	}
 	rows := fake.snapshot()
-	if !strings.Contains(rows[0]["_msg"], "arrived-late") {
+	if rows[0]["_msg"] != "[18:00:01] [Server thread/INFO]: arrived-late" {
 		t.Errorf("采到的内容不对：%q", rows[0]["_msg"])
 	}
 	if rows[0]["log_source_id"] != "inst:77/file" {

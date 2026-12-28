@@ -14,6 +14,7 @@ import (
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
 	"github.com/wcpe/JianManager/internal/platform/httpclient"
+	"github.com/wcpe/JianManager/internal/testutil/auditcheck"
 )
 
 // AI 助手路由权限测试。
@@ -365,25 +366,22 @@ func TestAssistantAuditRecordsWithoutSecrets(t *testing.T) {
 	require.NoError(t, db.Where("action LIKE ?", "assistant.%").Order("id asc").Find(&rows).Error)
 	require.NotEmpty(t, rows, "应有 assistant.* 审计行")
 
-	actions := map[string]bool{}
-	for _, r := range rows {
-		actions[r.Action] = true
-		require.NotContains(t, r.Detail, secret, "审计 detail 不得含明文密钥（action=%s）", r.Action)
-		require.NotContains(t, r.Detail, "credentialEnc", "审计 detail 不得含密文字段（action=%s）", r.Action)
-		require.NotContains(t, r.Detail, "credentialSecret", "审计 detail 不得含密钥字段名（action=%s）", r.Action)
+	// 明确每个动作允许记录的完整字段及值，嵌套字段和重命名都不能带入凭据。
+	expected := map[string]map[string]any{
+		"assistant.provider.create": {"baseUrl": "https://api.example.com", "credentialMode": "stored", "name": "审计用", "protocol": "openai-chat"},
+		"assistant.provider.update": {"baseUrl": "https://api.example.com", "credentialChanged": false, "credentialMode": "stored", "name": "审计用改名", "protocol": "openai-chat"},
+		"assistant.model.create":    {"enabled": true, "modelId": "m-audit", "providerId": float64(p.ID)},
+		"assistant.settings.update": {"allowPrivateCidrs": nil, "defaultModelId": fmt.Sprint(m.ID)},
+		"assistant.model.delete":    {"id": float64(m.ID)},
 	}
-	for _, want := range []string{
-		"assistant.provider.create", "assistant.provider.update",
-		"assistant.model.create", "assistant.settings.update", "assistant.model.delete",
-	} {
-		require.True(t, actions[want], "缺少审计事件 %s（实际 %v）", want, actions)
+	for _, row := range rows {
+		detail, ok := expected[row.Action]
+		require.True(t, ok, "意外或重复的审计动作 %s", row.Action)
+		require.Equal(t, detail, auditcheck.Detail(t, row.Detail))
+		require.Empty(t, row.Error)
+		delete(expected, row.Action)
 	}
-
-	// 「凭据是否被动过」必须可见：否则审计无法回答「这次改动会不会影响密钥」。
-	var updateRow model.AuditLog
-	require.NoError(t, db.Where("action = ?", "assistant.provider.update").First(&updateRow).Error)
-	require.Contains(t, updateRow.Detail, `"credentialChanged":false`,
-		"未改凭据时应记 false，实际 %s", updateRow.Detail)
+	require.Empty(t, expected, "缺少预期的助手审计事件")
 }
 
 // jsonField 从响应体里取一个标量字段的原始文本（用于回传 version）。

@@ -1,6 +1,7 @@
 package router
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -27,10 +28,15 @@ type bootstrapServerProbeRequest struct {
 // 幂等：重复调用只会命中缓存与已有默认。返回里同时给出「部署前置条件」的实况
 // （公共基址、插件桥），让前端在一个响应里就能解释「为什么还不能接入」。
 func (h *ArtifactVersionHandler) Bootstrap(c *gin.Context) {
-	var req bootstrapServerProbeRequest
-	// 允许空请求体：不带 version 即「准备最新正式版」。
-	if c.Request.ContentLength > 0 {
-		if err := c.ShouldBindJSON(&req); err != nil {
+	req := &bootstrapServerProbeRequest{}
+	// 分块传输长度未知，直接读取请求体。只允许空请求或一个完整的版本选择对象。
+	if c.Request.Body != nil {
+		decoder := json.NewDecoder(c.Request.Body)
+		err := decoder.Decode(&req)
+		if err == nil {
+			err = decoder.Decode(&struct{}{})
+		}
+		if req == nil || !errors.Is(err, io.EOF) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "请求参数错误"})
 			return
 		}

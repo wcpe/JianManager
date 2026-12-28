@@ -7,7 +7,6 @@ import (
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -449,9 +448,20 @@ func newQQGatewayTestService(t *testing.T, muxURL string) *QQDiscoveryService {
 }
 
 // startQQGatewayTestService 建一个已配好通道的服务并 Start（测试结束自动 Stop）。
-func startQQGatewayTestService(t *testing.T, muxURL string) *QQDiscoveryService {
+// 每轮仍计算并记录真实指数退避。仅推进场景需要的重连次数，之后等 Stop，
+// 避免随机抖动决定测试耗时，也避免断言失败时在后台无界重连。
+func startQQGatewayTestService(t *testing.T, muxURL string, retries int) *QQDiscoveryService {
 	t.Helper()
 	svc := newQQGatewayTestService(t, muxURL)
+	svc.retryAfter = func(time.Duration) <-chan time.Time {
+		if retries == 0 {
+			return nil
+		}
+		retries--
+		tick := make(chan time.Time, 1)
+		tick <- time.Time{}
+		return tick
+	}
 	svc.Start()
 	t.Cleanup(svc.Stop)
 	return svc
@@ -568,15 +578,14 @@ func TestQQDiscovery_4014停止重连并置error(t *testing.T) {
 
 	svc.Start()
 	defer svc.Stop()
-	waitFor(t, 10*time.Second, func() bool {
-		return svc.GatewayStatus().Status == model.QQGatewayError
-	}, "4014 后状态应为 error")
-	triesAfterError := svc.BackoffTries()
+	select {
+	case <-svc.loopDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("4014 后必须退出重连循环")
+	}
+	require.Equal(t, model.QQGatewayError, svc.GatewayStatus().Status)
 	assert.Contains(t, svc.GatewayStatus().LastError, "1<<25", "4014 错误应明确指向 intent 权限")
-
-	// error 态停止重连：额外等待后退避计数不应增长。
-	time.Sleep(300 * time.Millisecond)
-	assert.Equal(t, triesAfterError, svc.BackoffTries(), "error 态不应继续重连")
+	assert.Zero(t, svc.BackoffTries(), "error 态不应继续重连")
 }
 
 // TestQQDiscovery_致命关闭码翻译 4914/4915 同样停止重连；code 映射断言。
@@ -628,7 +637,7 @@ func TestQQDiscovery_断线后Resume并复位状态(t *testing.T) {
 	gw.readySeq = 42        // READY 后补一帧 s=42：Resume 应带上它。
 	gw.sendResumed = true
 
-	svc := startQQGatewayTestService(t, newQQGatewayMux(t, gw).URL)
+	svc := startQQGatewayTestService(t, newQQGatewayMux(t, gw).URL, 1)
 
 	waitFor(t, 10*time.Second, func() bool { return gw.identifyCount.Load() >= 1 }, "首次连接应发 Identify")
 	waitFor(t, 15*time.Second, func() bool { return gw.resumeCount.Load() >= 1 }, "第二次连接应发 Resume（Op6）")
@@ -669,18 +678,18 @@ func TestQQDiscovery_会话失效后改走Identify(t *testing.T) {
 			gw.closeAfterServed = 1 // 首次建会后关闭：第二次连接走 Resume
 			tc.setup(gw)
 
-			svc := startQQGatewayTestService(t, newQQGatewayMux(t, gw).URL)
+			svc := startQQGatewayTestService(t, newQQGatewayMux(t, gw).URL, 2)
 
 			waitFor(t, 15*time.Second, func() bool { return gw.resumeCount.Load() >= 1 }, "第二次连接应先尝试 Resume")
 			waitFor(t, 15*time.Second, func() bool { return gw.identifyCount.Load() >= 2 }, "会话失效后必须重新 Identify")
 
-			// 会话已复位：稳定后不应再出现 Resume（旧实现会拿陈旧 session_id 无限重试 Resume）。
-			time.Sleep(300 * time.Millisecond)
-			assert.Equal(t, int32(1), gw.resumeCount.Load(), "会话复位后不应再用陈旧 session_id 重试 Resume")
-			assert.Equal(t, int32(2), gw.identifyCount.Load(), "只应多做一次 Identify")
 			waitFor(t, 10*time.Second, func() bool {
 				return svc.GatewayStatus().Status == model.QQGatewayConnected
 			}, "重新 Identify 收到 READY 后状态应 connected")
+			// 用收到 READY 的状态转换作为完成信号。
+			assert.Equal(t, int32(1), gw.resumeCount.Load(), "会话复位后不应再用陈旧 session_id 重试 Resume")
+			assert.Equal(t, int32(2), gw.identifyCount.Load(), "只应多做一次 Identify")
+			assert.Equal(t, 2, svc.BackoffTries())
 		})
 	}
 }
@@ -691,7 +700,7 @@ func TestQQDiscovery_心跳ACK超时立即断开重连(t *testing.T) {
 	gw.noHeartbeatAck = true // 心跳不回 ACK → 客户端应在 interval 内判超时
 	gw.sendResumed = true    // 重连（Resume）能拿到 RESUMED，避免退化成「陈旧会话反复 Resume」
 
-	startQQGatewayTestService(t, newQQGatewayMux(t, gw).URL)
+	startQQGatewayTestService(t, newQQGatewayMux(t, gw).URL, 1)
 
 	waitFor(t, 10*time.Second, func() bool { return gw.hbCount.Load() >= 1 }, "应发出心跳 Op1")
 	// 若 ACK 超时只 return 不关连接，读循环要等 heartbeatInterval+30s（≈30s）才醒，本断言必然超时。
@@ -728,7 +737,7 @@ func TestQQDiscovery_反复重连不累积退避档位(t *testing.T) {
 	gw.closeCode = websocket.CloseNormalClosure // 每轮建会后立即关闭 → 反复重连
 	gw.sendResumed = true                       // 第二轮起是 Resume：回 RESUMED，避免等 30s 读超时
 
-	svc := startQQGatewayTestService(t, newQQGatewayMux(t, gw).URL)
+	svc := startQQGatewayTestService(t, newQQGatewayMux(t, gw).URL, 2)
 
 	waitFor(t, 30*time.Second, func() bool { return svc.BackoffTries() >= 3 }, "应至少完成 3 次退避重连")
 	// 每轮都收到 READY → 档位复位，因此任意时刻观察到的档位都不会超过 1；
@@ -739,7 +748,7 @@ func TestQQDiscovery_反复重连不累积退避档位(t *testing.T) {
 	assert.GreaterOrEqual(t, svc.BackoffTries(), 3, "累计退避次数只增不减")
 }
 
-// TestQQDiscovery_重连不泄漏心跳goroutine 反复「连上又断」后 goroutine 数不随重连次数增长。
+// TestQQDiscovery_重连不泄漏心跳goroutine 每轮「连上又断」后对应的心跳协程必须退出并释放资源。
 func TestQQDiscovery_重连不泄漏心跳goroutine(t *testing.T) {
 	gw := newQQFakeGateway(t, "sess-leak")
 	gw.closeCode = websocket.CloseNormalClosure // 每次建会后立刻断 → 反复走 serve 退出路径
@@ -753,24 +762,19 @@ func TestQQDiscovery_重连不泄漏心跳goroutine(t *testing.T) {
 	stop := make(chan struct{})
 	defer close(stop)
 
-	// 预热一轮，避免首次连接的惰性初始化（连接池等）被算进基线。
-	require.Empty(t, svc.connectAndServe(stop, cred))
-	waitFor(t, 5*time.Second, func() bool { return gw.connCount.Load() >= 1 }, "预热连接应建立")
-	time.Sleep(200 * time.Millisecond) // 等假网关侧连接 goroutine 收尾
-	baseline := runtime.NumGoroutine()
-
-	const rounds = 8
-	for i := 0; i < rounds; i++ {
-		require.Empty(t, svc.connectAndServe(stop, cred), "第 %d 轮连接不应返回致命错误", i+1)
+	// 逐连接观测实际心跳协程释放的 ticker，不采样整个测试进程的协程数。
+	var started, stopped atomic.Int32
+	svc.newTicker = func(time.Duration) (<-chan time.Time, func()) {
+		started.Add(1)
+		return nil, func() { stopped.Add(1) }
 	}
-	waitFor(t, 5*time.Second, func() bool {
-		return gw.connCount.Load() == int32(rounds+1)
-	}, fmt.Sprintf("应完成 %d 次建会", rounds+1))
-
-	// 旧实现每次 serve 退出都泄漏一个永久阻塞的心跳 goroutine（8 轮 → 基线 +8）。
-	waitFor(t, 5*time.Second, func() bool {
-		return runtime.NumGoroutine() <= baseline+2
-	}, "重连后不应残留心跳 goroutine")
+	const rounds = 8
+	for i := int32(1); i <= rounds; i++ {
+		require.Empty(t, svc.connectAndServe(stop, cred), "第 %d 轮连接不应返回致命错误", i)
+		require.Equal(t, i, gw.connCount.Load())
+		require.Equal(t, i, started.Load())
+		require.Equal(t, i, stopped.Load(), "返回时心跳协程必须已经退出")
+	}
 }
 
 // TestQQDiscovery_Stop状态语义 Stop 不得抹掉人工介入态（error）的诊断信息，其余态照常翻回 disconnected。
@@ -779,7 +783,7 @@ func TestQQDiscovery_Stop状态语义(t *testing.T) {
 		gw := newQQFakeGateway(t, "sess-stop")
 		gw.closeCode = qqCloseIntentNoPrivilege // 4014 → 人工介入态
 
-		svc := startQQGatewayTestService(t, newQQGatewayMux(t, gw).URL)
+		svc := startQQGatewayTestService(t, newQQGatewayMux(t, gw).URL, 0)
 		waitFor(t, 10*time.Second, func() bool {
 			return svc.GatewayStatus().Status == model.QQGatewayError
 		}, "4014 后状态应为 error")
@@ -793,12 +797,17 @@ func TestQQDiscovery_Stop状态语义(t *testing.T) {
 
 	t.Run("非人工介入态翻回disconnected", func(t *testing.T) {
 		gw := newQQFakeGateway(t, "sess-stop-2")
-		gw.closeCode = websocket.CloseNormalClosure // 反复断线 → 长期处于 connecting
+		gw.closeCode = websocket.CloseNormalClosure // 建会后关闭，暂停在第一次退避。
 
-		svc := startQQGatewayTestService(t, newQQGatewayMux(t, gw).URL)
+		svc := startQQGatewayTestService(t, newQQGatewayMux(t, gw).URL, 0)
 		waitFor(t, 10*time.Second, func() bool {
-			return svc.GatewayStatus().Status == model.QQGatewayConnecting
-		}, "断线退避中状态应为 connecting")
+			return svc.BackoffTries() == 1
+		}, "首次断线后必须进入退避")
+		require.Equal(t, int32(1), gw.connCount.Load())
+		require.Equal(t, model.QQGatewayConnecting, svc.GatewayStatus().Status)
+		var stored model.QQGatewayConnection
+		require.NoError(t, svc.db.Where("app_id = ?", "1020001").First(&stored).Error)
+		require.Equal(t, model.QQGatewayConnecting, stored.Status)
 
 		svc.Stop()
 		assert.Equal(t, model.QQGatewayDisconnected, svc.GatewayStatus().Status,

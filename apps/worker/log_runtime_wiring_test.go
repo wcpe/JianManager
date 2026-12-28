@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/wcpe/JianManager/internal/testutil/logcapture"
 	"github.com/wcpe/JianManager/internal/worker/logs/catalog"
 	"github.com/wcpe/JianManager/internal/worker/logs/query"
 	"github.com/wcpe/JianManager/internal/worker/logs/vlsup"
@@ -214,12 +215,20 @@ func TestWiringBudgetSamplingPreservesUnknownAndDeduplicatesRoots(t *testing.T) 
 	child := filepath.Join(root, "child")
 	require.NoError(t, os.MkdirAll(child, 0700))
 	require.NoError(t, os.WriteFile(filepath.Join(child, "wal"), []byte("1234567"), 0600))
-	bytes, known := logDiskBytes([]string{child, root, child}, 100, time.Second)
+	bytes, known := logDiskBytes([]string{child, root, child}, 100, time.Minute)
 	require.True(t, known)
 	require.EqualValues(t, 7, bytes)
-	_, known = logDiskBytes([]string{root}, 1, time.Second)
+	_, known = logDiskBytes([]string{root}, 1, time.Minute)
 	require.False(t, known, "有界采样未完成必须unknown")
-	sample := sampleLogResources(nil, []string{root}, false)
+	// 目录枚举已单独验证。预算耗尽是合法结果，不让宿主磁盘速度决定资源断言。
+	meter := func(roots []string, entries int, budget time.Duration) (int64, bool) {
+		require.Equal(t, []string{root}, roots)
+		require.Positive(t, entries)
+		require.Positive(t, budget)
+		return 7, true
+	}
+	sample := sampleLogResourcesWithDisk(nil, []string{root}, false, meter)
+	require.EqualValues(t, 7, sample.DiskUsedBytes)
 	require.True(t, sample.WorkerRSSKnown)
 	require.True(t, sample.DiskKnown)
 	require.True(t, sample.DiskBytesKnown)
@@ -227,7 +236,8 @@ func TestWiringBudgetSamplingPreservesUnknownAndDeduplicatesRoots(t *testing.T) 
 		require.True(t, sample.Namespaces[namespace].RSSKnown)
 		require.Zero(t, sample.Namespaces[namespace].RSSBytes)
 	}
-	external := sampleLogResources(nil, []string{root}, true)
+	external := sampleLogResourcesWithDisk(nil, []string{root}, true, func([]string, int, time.Duration) (int64, bool) { return 0, false })
+	require.False(t, external.DiskBytesKnown)
 	require.False(t, external.Namespaces[vlsup.NamespaceHot].RSSKnown, "外部HOT缺PID证据不能伪装成零")
 	controller, err := vlsup.NewBudgetController(vlsup.RuntimeBudget{RSSBytes: 1, Namespaces: vlsup.DefaultNamespaceBudgets()})
 	require.NoError(t, err)
@@ -240,18 +250,17 @@ func TestWiringBudgetSamplingPreservesUnknownAndDeduplicatesRoots(t *testing.T) 
 // TestWiringOrphanAndStartFailureLogsNeverContainCredentials 使用构造口令核对main所消费的诊断边界。
 func TestWiringOrphanAndStartFailureLogsNeverContainCredentials(t *testing.T) {
 	const password = "constructed-secret-should-never-be-logged"
-	var output bytes.Buffer
-	old := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&output, nil)))
-	t.Cleanup(func() { slog.SetDefault(old) })
+	capture := logcapture.New(slog.LevelDebug)
 	transport := &wiringTransport{rows: map[string][]byte{}, health: true}
 	factory := &wiringFakeFactory{failNext: fmt.Errorf("failed -httpAuth.password=%s", password)}
 	supervisor := newWiringSupervisor(t, t.TempDir(), factory, transport, password)
 	err := supervisor.Start(context.Background(), vlsup.NamespaceHot)
 	require.Error(t, err)
-	slog.Error("VictoriaLogs 启动失败", "error", err)
-	logReapedVLOrphan(vlsup.OrphanMatch{PID: 1234, Exe: "/isolated/victorialogs", Namespace: vlsup.NamespaceHot})
-	require.NotContains(t, output.String(), password)
-	require.NotContains(t, output.String(), "cmdline")
-	require.Contains(t, output.String(), `"namespace":"hot"`)
+	require.EqualError(t, err, "vlsup: start hot: failed -httpAuth.password=[REDACTED]")
+	orphan := vlsup.OrphanMatch{PID: 1234, Exe: "/isolated/victorialogs", Namespace: vlsup.NamespaceHot}
+	logReapedVLOrphan(slog.New(capture), orphan)
+	rows := capture.Records()
+	require.Len(t, rows, 1)
+	require.Equal(t, slog.LevelWarn, rows[0].Level)
+	require.Equal(t, map[string]any{"pid": int64(orphan.PID), "namespace": orphan.Namespace, "exe": orphan.Exe}, logcapture.Attrs(rows[0]))
 }

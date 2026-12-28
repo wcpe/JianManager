@@ -3,7 +3,6 @@ package router
 import (
 	"errors"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -510,7 +509,7 @@ func parseAssistantID(c *gin.Context) (uint, bool) {
 // 必须由管理员确认后走 POST /admin/models 落库。自动导入会把「能力未声明」的
 // 模型塞进默认可选集，之后表现为「聊天报不支持工具」，而问题实际在配置阶段。
 func (h *AssistantHandler) DiscoverModels(c *gin.Context) {
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	id, err := parseResourceID(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "id 无效"})
 		return

@@ -22,6 +22,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/wcpe/JianManager/internal/platform/httpclient"
 	"github.com/wcpe/JianManager/internal/worker/artifactcache"
 	"github.com/wcpe/JianManager/internal/worker/process"
 	"github.com/wcpe/JianManager/proto/workerpb"
@@ -1025,10 +1026,6 @@ func downloadFile(ctx context.Context, client *http.Client, url, destPath string
 	if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
 		return 0, "", fmt.Errorf("创建目录失败: %w", err)
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return 0, "", err
-	}
 	if client == nil {
 		client = &http.Client{Timeout: 15 * time.Minute}
 	} else if client.Timeout == 0 {
@@ -1037,7 +1034,11 @@ func downloadFile(ctx context.Context, client *http.Client, url, destPath string
 		c.Timeout = 15 * time.Minute
 		client = &c
 	}
-	resp, err := client.Do(httpReq)
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return 0, "", err
+	}
+	resp, err := httpclient.DoArtifactGET(client, httpReq)
 	if err != nil {
 		return 0, "", fmt.Errorf("下载核心失败: %w", err)
 	}

@@ -991,6 +991,8 @@ func (s *BotLoadExecutionService) Dispatch(ctx context.Context, sessionID uint) 
 
 func (s *BotLoadExecutionService) dispatchPrepared(ctx context.Context, prepared *botLoadStartPreparation) error {
 	var writeErrors []error
+	// 只在本次派发内共享只读索引。按 Bot 或按批次重建会反复生成整场会话的 UUID。
+	var ordinals map[string]int
 	for _, allocation := range prepared.plan.Allocations {
 		stopped, err := s.stopIntentRecorded(ctx, prepared.session.ID)
 		if err != nil {
@@ -1000,7 +1002,10 @@ func (s *BotLoadExecutionService) dispatchPrepared(ctx context.Context, prepared
 		if stopped {
 			break
 		}
-		if err := s.dispatchAllocation(ctx, prepared.session, prepared.plan, prepared.config, allocation); err != nil {
+		if ordinals == nil {
+			ordinals = stableBotLoadOrdinals(prepared.session.UUID, prepared.plan.TargetBots)
+		}
+		if err := s.dispatchAllocation(ctx, prepared.session, prepared.plan, prepared.config, allocation, ordinals); err != nil {
 			writeErrors = append(writeErrors, err)
 		}
 	}
@@ -1032,7 +1037,7 @@ func (s *BotLoadExecutionService) loadDispatchContext(ctx context.Context, sessi
 	return &botLoadStartPreparation{session: session, plan: plan, config: config}, nil
 }
 
-func (s *BotLoadExecutionService) dispatchAllocation(ctx context.Context, session *model.BotStressSession, plan *BotLoadAllocationPlan, config botLoadConnectionConfig, allocation BotLoadAllocation) error {
+func (s *BotLoadExecutionService) dispatchAllocation(ctx context.Context, session *model.BotStressSession, plan *BotLoadAllocationPlan, config botLoadConnectionConfig, allocation BotLoadAllocation, ordinals map[string]int) error {
 	batch, claimed, err := s.claimBotLoadBatch(ctx, session.ID, allocation.Ordinal)
 	if err != nil || !claimed {
 		return err
@@ -1051,7 +1056,7 @@ func (s *BotLoadExecutionService) dispatchAllocation(ctx context.Context, sessio
 		lastErr := structuredBotLoadError("SCENARIO_INVALID", "conflict", err.Error())
 		return s.failBotLoadBatchWithoutItems(ctx, batch, lastErr)
 	}
-	request, err := buildStartBotLoadBatchRequest(session, plan, config, allocation, bots, cohortJSON, cohortBudgetMS)
+	request, err := buildStartBotLoadBatchRequest(session, plan, config, allocation, bots, cohortJSON, cohortBudgetMS, ordinals)
 	if err != nil {
 		lastErr := structuredBotLoadError("SCENARIO_INVALID", "conflict", err.Error())
 		return s.failBotLoadBatchWithoutItems(ctx, batch, lastErr)
@@ -1063,7 +1068,7 @@ func (s *BotLoadExecutionService) dispatchAllocation(ctx context.Context, sessio
 		return err
 	}
 	// Bot 批 accepted 后下发命令编排 plan（无快照则跳过，兼容旧会话）。
-	if err := s.applyCommandSchedulesAfterBatch(ctx, session, allocation.ExecutorNodeUUID, items); err != nil {
+	if err := s.applyCommandSchedulesAfterBatch(ctx, session, allocation.ExecutorNodeUUID, items, ordinals); err != nil {
 		slog.Error("Bot 命令编排下发失败", "runId", session.ID, "batchId", batch.UUID, "error", err)
 		// 不回滚 Bot 批：连接已 accepted；编排失败记日志，后续可由恢复路径重放。
 	}
@@ -1122,9 +1127,8 @@ func botLoadAllocationLocalIndex(plan *BotLoadAllocationPlan, allocationOrdinal,
 	return max(0, botOrdinal-botLoadAllocationFirstOrdinal(plan, allocationOrdinal))
 }
 
-func buildStartBotLoadBatchRequest(session *model.BotStressSession, plan *BotLoadAllocationPlan, config botLoadConnectionConfig, allocation BotLoadAllocation, bots []model.Bot, cohortJSON map[string]string, cohortBudgetMS map[string]int64) (*workerpb.ApplyBotBatchRequest, error) {
+func buildStartBotLoadBatchRequest(session *model.BotStressSession, plan *BotLoadAllocationPlan, config botLoadConnectionConfig, allocation BotLoadAllocation, bots []model.Bot, cohortJSON map[string]string, cohortBudgetMS map[string]int64, ordinals map[string]int) (*workerpb.ApplyBotBatchRequest, error) {
 	assignments := make([]*workerpb.BotAssignment, 0, len(bots))
-	ordinals := stableBotLoadOrdinals(session.UUID, plan.TargetBots)
 	for index := range bots {
 		botOrdinal := ordinals[bots[index].UUID]
 		localIndex := botLoadAllocationLocalIndex(plan, allocation.Ordinal, botOrdinal)
@@ -1161,7 +1165,7 @@ func (s *BotLoadExecutionService) applyBotLoadBatch(ctx context.Context, nodeUUI
 
 // applyCommandSchedulesAfterBatch 对批次内 accepted 的 Bot 下发命令计划（absolute 模式）。
 // 会话无 CommandScheduleSnap 时 no-op；单 Bot Finalize/RPC 失败不阻断其余 Bot。
-func (s *BotLoadExecutionService) applyCommandSchedulesAfterBatch(ctx context.Context, session *model.BotStressSession, nodeUUID string, items []botLoadDispatchItem) error {
+func (s *BotLoadExecutionService) applyCommandSchedulesAfterBatch(ctx context.Context, session *model.BotStressSession, nodeUUID string, items []botLoadDispatchItem, ordinals map[string]int) error {
 	if session == nil || strings.TrimSpace(session.CommandScheduleSnap) == "" {
 		return nil
 	}
@@ -1206,7 +1210,7 @@ func (s *BotLoadExecutionService) applyCommandSchedulesAfterBatch(ctx context.Co
 		}
 		tplCtx := CommandScheduleTemplateContext{
 			BotName:          bot.Name,
-			BotOrdinal:       fmt.Sprintf("%d", botLoadOrdinalFromUUID(session.UUID, session.BotCount, bot.UUID)),
+			BotOrdinal:       fmt.Sprintf("%d", ordinals[bot.UUID]),
 			CohortKey:        bot.CohortKey,
 			RunID:            fmt.Sprintf("%d", session.ID),
 			CorrelationToken: corr,
@@ -1504,6 +1508,19 @@ func (s *BotLoadExecutionService) finishStartDispatch(ctx context.Context, sessi
 
 // Stop 持久化 stopped desired generation 后提交按执行节点分组的后台批量停止。
 func (s *BotLoadExecutionService) Stop(ctx context.Context, sessionID uint, reasons ...string) (*model.BotStressSession, error) {
+	reason := ""
+	if len(reasons) > 0 {
+		reason = reasons[0]
+	}
+	return s.endRun(ctx, sessionID, reason, BotLoadIntentStop)
+}
+
+// Cancel 将取消意图与停止期望放进同一事务，复用按节点回收和可信运行态确认。
+func (s *BotLoadExecutionService) Cancel(ctx context.Context, sessionID uint, reason string) (*model.BotStressSession, error) {
+	return s.endRun(ctx, sessionID, reason, BotLoadIntentCancel)
+}
+
+func (s *BotLoadExecutionService) endRun(ctx context.Context, sessionID uint, reason string, operation BotLoadRunIntent) (*model.BotStressSession, error) {
 	if err := s.validateDependencies(); err != nil {
 		return nil, err
 	}
@@ -1511,37 +1528,19 @@ func (s *BotLoadExecutionService) Stop(ctx context.Context, sessionID uint, reas
 	if err != nil {
 		return nil, err
 	}
-	if session.Status == model.BotStressSessionStopped {
+	if operation == BotLoadIntentCancel && (s.intents == nil || session.SchemaVersion != 2 || session.RunState == nil || IsTerminalRunState(*session.RunState)) {
+		return nil, fmt.Errorf("%w: 只有非终态的 V2 运行可取消", ErrBotLoadInvalidState)
+	}
+	if operation == BotLoadIntentStop && session.Status == model.BotStressSessionStopped {
 		return session, nil
 	}
-	reason := ""
-	if len(reasons) > 0 {
-		reason = reasons[0]
-	}
-	count, claimedStopIntent, err := s.prepareStopIntent(ctx, sessionID, reason)
+	count, claimedStopIntent, err := s.prepareStopIntent(ctx, sessionID, reason, operation)
 	if err != nil {
 		return nil, err
 	}
 	if claimedStopIntent {
 		if err := s.cancelCommandBarrier(ctx, session, reason); err != nil {
 			slog.Warn("写入命令屏障取消事件失败", "runId", session.ID, "error", err)
-		}
-		// 为 schemaVersion=2 会话走 V2 状态机并写 run-state 事件（stop intent 落库）。
-		if s.intents != nil && session.SchemaVersion == 2 {
-			runState := model.BotLoadRunPending
-			if session.RunState != nil {
-				runState = *session.RunState
-			}
-			var intentErr error
-			switch runState {
-			case model.BotLoadRunPending, model.BotLoadRunPreflighting, model.BotLoadRunReady, model.BotLoadRunCancelling:
-				_, intentErr = s.intents.AcceptCancel(ctx, sessionID, reason)
-			default:
-				_, intentErr = s.intents.AcceptStop(ctx, sessionID, reason)
-			}
-			if intentErr != nil {
-				slog.Debug("V2 stop intent 写事件失败（非致命）", "runId", sessionID, "error", intentErr)
-			}
 		}
 		if s.scenarioLifecycle != nil {
 			s.scenarioLifecycle.StopRun(session.UUID)
@@ -1570,13 +1569,28 @@ func (s *BotLoadExecutionService) Stop(ctx context.Context, sessionID uint, reas
 	return s.loadSession(ctx, sessionID)
 }
 
-func (s *BotLoadExecutionService) prepareStopIntent(ctx context.Context, sessionID uint, reason string) (int64, bool, error) {
+func (s *BotLoadExecutionService) prepareStopIntent(ctx context.Context, sessionID uint, reason string, operation BotLoadRunIntent) (int64, bool, error) {
 	var count int64
 	claimedIntent := false
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var session model.BotStressSession
-		if err := tx.Select("id", "last_error").First(&session, sessionID).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("id", "last_error", "schema_version", "run_state").First(&session, sessionID).Error; err != nil {
 			return err
+		}
+		// 状态机事件和停止意图同事务提交。停止中的会话仍允许升级为取消，
+		// 但不能因重试再次递增期望世代或下发重复的停止指令。
+		if s.intents != nil && session.SchemaVersion == 2 {
+			intent := operation
+			if session.RunState != nil {
+				switch *session.RunState {
+				case model.BotLoadRunPending, model.BotLoadRunPreflighting, model.BotLoadRunReady, model.BotLoadRunCancelling:
+					intent = BotLoadIntentCancel
+				}
+			}
+			if _, err := NewBotLoadRunIntentService(tx).ApplyIntent(ctx, sessionID, intent, reason); err != nil {
+				return err
+			}
 		}
 		if err := tx.Model(&model.Bot{}).Where("stress_session_id = ? AND status <> ?", sessionID, model.BotStatusStopped).Count(&count).Error; err != nil {
 			return err
@@ -1973,19 +1987,23 @@ func (s *BotLoadExecutionService) reconcileStoppedBatch(ctx context.Context, bat
 }
 
 func (s *BotLoadExecutionService) finishStopSession(ctx context.Context, sessionID uint) error {
+	// 判定、终态、报告必须同时可见。失败时保留原停止意图，让协调器下轮重试。
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		return s.finishStopSessionTx(ctx, tx, sessionID)
+	})
+}
+
+func (s *BotLoadExecutionService) finishStopSessionTx(ctx context.Context, tx *gorm.DB, sessionID uint) error {
 	var session model.BotStressSession
-	if err := s.db.WithContext(ctx).Select("id", "uuid", "schema_version", "run_state", "verdict", "last_error").First(&session, sessionID).Error; err != nil {
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "uuid", "schema_version", "run_state", "verdict", "last_error").First(&session, sessionID).Error; err != nil {
 		return fmt.Errorf("查询停止会话失败: %w", err)
 	}
 	// 已进入 V2 终态时只补幂等的 report-ready，不重复计算判定。
 	if session.SchemaVersion == 2 && session.RunState != nil && IsTerminalRunState(*session.RunState) {
-		if err := persistReportReadyRunEvent(ctx, s.db, sessionID); err != nil {
-			slog.Debug("V2 终态补写 report-ready 失败（非致命）", "runId", sessionID, "error", err)
-		}
-		return nil
+		return persistReportReadyRunEvent(ctx, tx, sessionID)
 	}
 	var bots []model.Bot
-	if err := s.db.WithContext(ctx).Where("stress_session_id = ?", sessionID).Find(&bots).Error; err != nil {
+	if err := tx.Select("status", "stop_error").Where("stress_session_id = ? AND status <> ?", sessionID, model.BotStatusStopped).Find(&bots).Error; err != nil {
 		return fmt.Errorf("查询停止会话 Bot 状态失败: %w", err)
 	}
 	remaining, lastErr := 0, ""
@@ -2010,7 +2028,7 @@ func (s *BotLoadExecutionService) finishStopSession(ctx context.Context, session
 			"status": model.BotStressSessionError, "last_error": botLoadStopSessionError("failed", lastErr, stopReason), "ended_at": nil,
 		}
 	}
-	if err := s.db.WithContext(ctx).Model(&model.BotStressSession{}).Where("id = ?", sessionID).Updates(updates).Error; err != nil {
+	if err := tx.Model(&model.BotStressSession{}).Where("id = ?", sessionID).Updates(updates).Error; err != nil {
 		return fmt.Errorf("更新 Bot 停止会话状态失败: %w", err)
 	}
 	// V2 真正停完（无剩余 Bot）时，在终态 intent 之前计算并写入 verdict / 理由 / 报告摘要。
@@ -2031,14 +2049,14 @@ func (s *BotLoadExecutionService) finishStopSession(ctx context.Context, session
 			reason = "stop_failed"
 			forceFailed = true
 		}
-		if _, err := FinalizeBotLoadRun(ctx, s.db, s.intents, sessionID, botLoadFinalizeOptions{Aborted: aborted, ForceFailed: forceFailed}); err != nil {
-			slog.Warn("V2 终态判定持久化失败", "runId", sessionID, "error", err)
+		intents := NewBotLoadRunIntentService(tx)
+		if _, err := FinalizeBotLoadRun(ctx, tx, intents, sessionID, botLoadFinalizeOptions{Aborted: aborted, ForceFailed: forceFailed}); err != nil {
+			return fmt.Errorf("持久化 V2 终态判定失败: %w", err)
 		}
-		if _, intentErr := s.intents.ApplyIntent(ctx, sessionID, intent, reason); intentErr != nil {
-			slog.Debug("V2 终态 intent 写事件失败（非致命）", "runId", sessionID, "error", intentErr)
-		} else if err := persistReportReadyRunEvent(ctx, s.db, sessionID); err != nil {
-			slog.Debug("V2 report-ready 写事件失败（非致命）", "runId", sessionID, "error", err)
+		if _, err := intents.ApplyIntent(ctx, sessionID, intent, reason); err != nil {
+			return fmt.Errorf("持久化 V2 终态事件失败: %w", err)
 		}
+		return persistReportReadyRunEvent(ctx, tx, sessionID)
 	}
 	// 说明：只有真正停完（无 remaining）才发终态 intent。仍有剩余时保持非终态，
 	// 交给 ReconcileBotFleetRuntimeState / 协调器在可信 runtime 真停完后推进，

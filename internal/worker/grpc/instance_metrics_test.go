@@ -28,6 +28,7 @@ import (
 
 const metricsHelperModeEnv = "JM_METRICS_HELPER_MODE"
 const metricsHelperJavaEnv = "JM_METRICS_HELPER_JAVA"
+const metricsHelperCPUEnv = "JM_METRICS_HELPER_CPU"
 const metricsHelperQuoteEnv = "JM_METRICS_HELPER_QUOTE"
 
 // TestMetricsHelperProcess 为指标契约测试提供可识别为 java 的长运行进程与 wrapper→shell→java 进程树。
@@ -51,33 +52,42 @@ func TestMetricsHelperProcess(t *testing.T) {
 func runMetricsJava(t *testing.T, javaPath string) {
 	t.Helper()
 	require.NotEmpty(t, javaPath)
-	deadline := time.Now().Add(60 * time.Second)
-	ready := false
-	for time.Now().Before(deadline) {
-		if _, err := os.Stat(javaPath + ".stop"); err == nil {
-			return
-		} else if !os.IsNotExist(err) {
+	proc, err := psproc.NewProcess(int32(os.Getpid()))
+	require.NoError(t, err)
+	created, err := proc.CreateTime()
+	require.NoError(t, err)
+	// 系统指标按进程累计 CPU 时间计算。只有对应的测试需要先取得一个非零样本，
+	// 其余进程树、控制与推送用例不制造负载。不在整个进程存活期间忙等。
+	if os.Getenv(metricsHelperCPUEnv) == "true" {
+		budget := time.Now().Add(5 * time.Second)
+		for {
+			used, err := proc.Times()
+			require.NoError(t, err)
+			if used.User+used.System > 0 {
+				break
+			}
+			if time.Now().After(budget) {
+				t.Fatal("未能取得非零的进程 CPU 样本")
+			}
+			// 首次计时可能尚未达到操作系统的统计粒度，先在内存中运行一个短时间片。
+			until := time.Now().Add(10 * time.Millisecond)
+			for time.Now().Before(until) {
+			}
+		}
+	}
+	data, err := json.Marshal(metricsJavaReady{PID: proc.Pid, CreateTime: created})
+	require.NoError(t, err)
+	// 先写完身份再发布，避免父进程读到半条记录。
+	staged := javaPath + ".ready.tmp"
+	require.NoError(t, os.WriteFile(staged, data, 0o600))
+	require.NoError(t, os.Rename(staged, javaPath+".ready"))
+	pollMetricsCondition(time.Minute, 50*time.Millisecond, func() bool {
+		_, err := os.Stat(javaPath + ".stop")
+		if err != nil && !os.IsNotExist(err) {
 			t.Fatal(err)
 		}
-		// 指标用例需要真实 CPU 样本，不能用纯休眠进程代替。
-		workUntil := time.Now().Add(25 * time.Millisecond)
-		for time.Now().Before(workUntil) {
-		}
-		if !ready {
-			proc, err := psproc.NewProcess(int32(os.Getpid()))
-			require.NoError(t, err)
-			created, err := proc.CreateTime()
-			require.NoError(t, err)
-			data, err := json.Marshal(metricsJavaReady{PID: proc.Pid, CreateTime: created})
-			require.NoError(t, err)
-			// 先写完身份再发布，避免父进程读到半条记录。
-			staged := javaPath + ".ready.tmp"
-			require.NoError(t, os.WriteFile(staged, data, 0o600))
-			require.NoError(t, os.Rename(staged, javaPath+".ready"))
-			ready = true
-		}
-		runtime.Gosched()
-	}
+		return err == nil
+	})
 }
 
 func TestMetricsProcessRefRejectsIdentityMismatch(t *testing.T) {
@@ -127,7 +137,7 @@ func TestMetricsProcessRefCleanupWaitsWithoutTreeSnapshot(t *testing.T) {
 }
 
 func TestGetInstanceMetrics_RunningWithoutProbeUsesSystemMetrics(t *testing.T) {
-	srv, _, uuid := startMetricsRunningInstance(t)
+	srv, _, uuid := startMetricsInstance(t, "", true)
 
 	var resp *workerpb.GetInstanceMetricsResponse
 	require.True(t, pollMetricsCondition(5*time.Second, 100*time.Millisecond, func() bool {
@@ -178,7 +188,7 @@ func TestCompleteProcessTree_IncludesDescendants(t *testing.T) {
 }
 
 func TestGetInstanceResourceSnapshot_StoppedDoesNotFabricateMetrics(t *testing.T) {
-	mgr := process.NewManager(t.TempDir())
+	mgr := process.NewManager("")
 	const uuid = "metrics-stopped"
 	require.NoError(t, mgr.Create(uuid, "停止实例", "unused", "", t.TempDir(), nil, false, process.ProcessTypeDirect, "", "", 0, 0))
 	srv := NewServer(mgr, "node-metrics", nil, nil, nil)
@@ -284,8 +294,8 @@ serverprobe_heap_used_bytes 134217728
 }
 
 func TestGetInstanceMetrics_PushedSnapshotsAreIsolatedByInstance(t *testing.T) {
-	srvA, _, uuidA := startMetricsRunningInstanceWithSuffix(t, "a")
-	srvB, _, uuidB := startMetricsRunningInstanceWithSuffix(t, "b")
+	srvA, _, uuidA := startMetricsInstance(t, "a", false)
+	srvB, _, uuidB := startMetricsInstance(t, "b", false)
 	store := metrics.NewPushedSnapshotStore()
 	store.Store(uuidA, metrics.ProbeSnapshot{TPS: 11, PlayersOnline: 1})
 	store.Store(uuidB, metrics.ProbeSnapshot{TPS: 22, PlayersOnline: 2})
@@ -315,7 +325,7 @@ func TestGetInstanceMetrics_StoppedDoesNotFabricateMetrics(t *testing.T) {
 	_, err = fmt.Sscanf(portText, "%d", &port)
 	require.NoError(t, err)
 
-	mgr := process.NewManager(t.TempDir())
+	mgr := process.NewManager("")
 	const uuid = "metrics-stopped"
 	require.NoError(t, mgr.Create(uuid, "停止实例", "unused", "", t.TempDir(), nil, false, process.ProcessTypeDirect, "", "", port, 0))
 	srv := NewServer(mgr, "node-metrics", nil, nil, nil)
@@ -341,7 +351,9 @@ func TestResolveGameProc_WrapperShellJava(t *testing.T) {
 
 func startMetricsWrapper(t *testing.T, javaPath string) *metricsProcessFixture {
 	t.Helper()
-	cmd := exec.Command(os.Args[0], "-test.run=^TestMetricsHelperProcess$")
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	cmd := exec.Command(exe, "-test.run=^TestMetricsHelperProcess$")
 	cmd.Env = append(os.Environ(), metricsHelperModeEnv+"=wrapper", metricsHelperJavaEnv+"="+javaPath, metricsHelperQuoteEnv+"=\"")
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
@@ -362,13 +374,17 @@ func startMetricsWrapper(t *testing.T, javaPath string) *metricsProcessFixture {
 }
 
 func startMetricsRunningInstance(t *testing.T) (*Server, *process.Manager, string) {
-	return startMetricsRunningInstanceWithSuffix(t, "")
+	return startMetricsInstance(t, "", false)
 }
 
-func startMetricsRunningInstanceWithSuffix(t *testing.T, suffix string) (*Server, *process.Manager, string) {
+func startMetricsInstance(t *testing.T, suffix string, requireCPU bool) (*Server, *process.Manager, string) {
 	t.Helper()
 	javaPath := copyTestExecutableAsJava(t)
-	mgr := process.NewManager(t.TempDir())
+	// 实例使用隔离工作目录，启动测试二进制时传入的相对路径已失效。
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	// 直连实例无需 PID 目录。指标夹具不启动清单写盘，避免进程退出后异步写入已清理的目录。
+	mgr := process.NewManager("")
 	mgr.SetMemGuard(process.MemGuardConfig{Disabled: true})
 	uuid := "metrics-running-" + strings.ReplaceAll(t.Name(), "/", "-")
 	if suffix != "" {
@@ -377,11 +393,12 @@ func startMetricsRunningInstanceWithSuffix(t *testing.T, suffix string) (*Server
 	require.NoError(t, mgr.Create(
 		uuid,
 		"运行实例",
-		helperInvocation(os.Args[0]),
+		helperInvocation(exe),
 		"",
 		t.TempDir(),
 		map[string]string{
 			metricsHelperModeEnv:  "wrapper",
+			metricsHelperCPUEnv:   fmt.Sprint(requireCPU),
 			metricsHelperJavaEnv:  javaPath,
 			metricsHelperQuoteEnv: `"`,
 		},
@@ -538,8 +555,10 @@ func (f *metricsProcessFixture) waitReady(t *testing.T) int32 {
 		f.watches, lastErr = f.watchTree()
 		return lastErr == nil
 	})
-	require.True(t, ok, "未能确认自有 Java 已就绪并记录完整进程树（耗时 %s）: %v\n%s",
-		time.Since(started).Round(time.Millisecond), lastErr, f.diagnostics())
+	if !ok {
+		t.Fatalf("未能确认自有 Java 已就绪并记录完整进程树（耗时 %s）: %v\n%s",
+			time.Since(started).Round(time.Millisecond), lastErr, f.diagnostics())
+	}
 	return f.javaWatch.pid
 }
 
@@ -743,6 +762,13 @@ func copyTestExecutableAsJava(t *testing.T) string {
 	dir := filepath.Join(t.TempDir(), "metrics java")
 	require.NoError(t, os.Mkdir(dir, 0o755))
 	target := filepath.Join(dir, name)
+	// Linux 下只读执行同一文件，就绪与停止标记仍各自隔离。跨卷时回退到复制。
+	// Windows 运行中映像的硬链接可能阻止删除临时目录，必须保留独立副本。
+	if runtime.GOOS == "linux" {
+		if err := os.Link(source, target); err == nil {
+			return target
+		}
+	}
 	in, err := os.Open(source)
 	require.NoError(t, err)
 	defer in.Close()

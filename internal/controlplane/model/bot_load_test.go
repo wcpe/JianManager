@@ -4,15 +4,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
-	"gorm.io/gorm"
+	"github.com/wcpe/JianManager/internal/testutil/memdb"
 )
 
 func TestBotLoadModels_AutoMigrateAndConstraints(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
-	require.NoError(t, err)
+	db := memdb.Open(t)
 	require.NoError(t, db.AutoMigrate(
 		&model.Node{},
 		&model.Instance{},

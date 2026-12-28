@@ -3,7 +3,6 @@ package router
 import (
 	"fmt"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -86,7 +85,7 @@ func (h *LogRuntimeHandler) operatorFromRequest(c *gin.Context) (string, bool) {
 }
 
 func (h *LogRuntimeHandler) client(c *gin.Context) (*cpgrpc.Client, bool) {
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	id, err := parseResourceID(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_NODE_ID"})
 		return nil, false

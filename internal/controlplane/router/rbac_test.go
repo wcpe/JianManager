@@ -17,6 +17,7 @@ import (
 	"github.com/wcpe/JianManager/internal/controlplane/middleware"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
+	"github.com/wcpe/JianManager/internal/testutil/memdb"
 )
 
 func TestRBAC_MeAndCatalogAndRoles(t *testing.T) {
@@ -94,6 +95,23 @@ func TestRBAC_MeAndCatalogAndRoles(t *testing.T) {
 	access, err = authz.LoadUserAccess(memberUser.ID)
 	require.NoError(t, err)
 	require.False(t, access.HasNode("log.read"))
+
+	w = doRBACReq(r, http.MethodGet, "/api/v1/rbac/users/"+strconv.FormatUint(uint64(memberUser.ID), 10)+"/permissions", nil, adminPair.AccessToken)
+	require.Equal(t, http.StatusOK, w.Code)
+	var permissions service.UserPermissionView
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &permissions))
+	require.Equal(t, memberUser.ID, permissions.UserID)
+	require.Equal(t, created.Key, permissions.RoleKey)
+	require.Equal(t, &created.ID, permissions.RoleID)
+	require.Len(t, permissions.Overrides, 1)
+	require.Equal(t, "deny", permissions.Overrides[0].Effect)
+	require.Equal(t, "log.read", permissions.Overrides[0].Node)
+	for _, node := range permissions.Nodes {
+		require.NotEqual(t, "log.read", node)
+	}
+	require.False(t, permissions.IsPlatformAdmin)
+	w = doRBACReq(r, http.MethodGet, "/api/v1/rbac/users/900001/permissions", nil, adminPair.AccessToken)
+	require.Equal(t, http.StatusNotFound, w.Code)
 	_ = adminUser
 }
 
@@ -110,4 +128,18 @@ func doRBACReq(r *gin.Engine, method, path string, body any, token string) *http
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	return w
+}
+
+func TestGetUserPermissionsDistinguishesReadFailure(t *testing.T) {
+	// 空库故意不迁移 users 表。查询失败不能让界面误以为用户被删除。
+	db := memdb.Open(t)
+	h := NewRBACHandler(service.NewAuthzService(db).Permissions(), service.NewUserService(db))
+	r := gin.New()
+	r.GET("/users/:id/permissions", h.GetUserPermissions)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/users/1/permissions", nil))
+	require.Equal(t, http.StatusInternalServerError, w.Code)
+	var result struct{ Error string }
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
+	require.Equal(t, "INTERNAL_ERROR", result.Error)
 }

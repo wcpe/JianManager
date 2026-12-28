@@ -8,18 +8,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
 
 	cpgrpc "github.com/wcpe/JianManager/internal/controlplane/grpc"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
+	"github.com/wcpe/JianManager/internal/testutil/memdb"
 )
 
 func TestAssembleBotLoadServices_CreatesSharedProcessServices(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file::memory:?cache=shared"), &gorm.Config{})
-	require.NoError(t, err)
+	db := memdb.Open(t)
 	bundle, err := assembleBotLoadServices(db, cpgrpc.NewClientPool(), "stable-server-secret")
 	require.NoError(t, err)
 	t.Cleanup(bundle.subscriptions.Close)
@@ -42,9 +40,8 @@ func TestAssembleBotLoadServices_CreatesSharedProcessServices(t *testing.T) {
 }
 
 func TestAssembleBotLoadServices_RejectsMissingStableSecret(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file::memory:?cache=shared"), &gorm.Config{})
-	require.NoError(t, err)
-	_, err = assembleBotLoadServices(db, cpgrpc.NewClientPool(), "")
+	db := memdb.Open(t)
+	_, err := assembleBotLoadServices(db, cpgrpc.NewClientPool(), "")
 	require.Error(t, err)
 }
 
@@ -65,8 +62,7 @@ func (s *mainTestFleetSubscriptions) Restore(targets []service.BotFleetSubscript
 func (*mainTestFleetSubscriptions) StopSession(string) {}
 
 func TestRecoverConnectedBotFleetSubscriptions_FiltersStartupAndReconnectNodes(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
-	require.NoError(t, err)
+	db := memdb.Open(t)
 	require.NoError(t, db.AutoMigrate(&model.Node{}, &model.Instance{}, &model.BotStressSession{}, &model.BotLoadBatch{}))
 	nodeA := &model.Node{Name: "node-a", Host: "127.0.0.1", Secret: "secret"}
 	nodeB := &model.Node{Name: "node-b", Host: "127.0.0.2", Secret: "secret"}

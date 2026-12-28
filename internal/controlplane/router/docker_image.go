@@ -108,6 +108,8 @@ func (h *DockerImageHandler) Check(c *gin.Context) {
 // writeErr 把 service 错误映射为合适的 HTTP 状态码。
 func (h *DockerImageHandler) writeErr(c *gin.Context, err error) {
 	switch {
+	case errors.Is(err, service.ErrNodeNotFound):
+		c.JSON(http.StatusNotFound, gin.H{"error": "NOT_FOUND", "message": "节点不存在"})
 	case errors.Is(err, service.ErrNodeOffline):
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "NODE_OFFLINE", "message": "节点未连接"})
 	case errors.Is(err, service.ErrDockerUnavailable):

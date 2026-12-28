@@ -1,11 +1,13 @@
 package vlsup
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/stretchr/testify/require"
+	"github.com/wcpe/JianManager/internal/testutil/logcapture"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 )
@@ -47,25 +49,22 @@ func TestRuntimeRegressionShortLivedProcessNeverBecomesStableAfterDeath(t *testi
 	}
 }
 
-func TestRuntimeRegressionDefaultSinkPreservesRootCause(t *testing.T) {
-	var out bytes.Buffer
-	before := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&out, nil)))
-	t.Cleanup(func() { slog.SetDefault(before) })
-	IndependentLoggerSink{}.ReportFailure("hot", errors.New("constructed argument rejected"))
-	if !bytes.Contains(out.Bytes(), []byte("argument rejected")) {
-		t.Fatal("默认独立落点不得丢弃根因")
-	}
+func TestRuntimeRegressionIndependentSinkPreservesRootCause(t *testing.T) {
+	capture := logcapture.New(slog.LevelDebug)
+	cause := errors.New("constructed argument rejected")
+	IndependentLoggerSink{Logger: slog.New(capture)}.ReportFailure("hot", cause)
+	rows := capture.Records()
+	require.Len(t, rows, 1)
+	require.Equal(t, map[string]any{"instance": "hot", "error": cause}, logcapture.Attrs(rows[0]))
 }
 
 func TestRuntimeRegressionOrphanPublicMetadataHasNoCommandLine(t *testing.T) {
-	typeOf := OrphanMatch{}
-	data, err := json.Marshal(typeOf)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if bytes.Contains(bytes.ToLower(data), []byte("cmdline")) {
-		t.Fatal("孤儿公开匹配结果不得携带完整命令行字段")
+	raw, err := json.Marshal(OrphanMatch{})
+	require.NoError(t, err)
+	var fields map[string]any
+	require.NoError(t, json.Unmarshal(raw, &fields))
+	for name := range fields {
+		require.False(t, strings.EqualFold(name, "cmdline"))
 	}
 }
 

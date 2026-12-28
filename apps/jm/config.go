@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -61,6 +62,8 @@ type Config struct {
 	Output string
 	// HostKey 当前 host 在配置文件中的键（URL 的 host 部分）。
 	HostKey string
+	// OutputWriter 可选的命令输出目标。生产命令留空时写 os.Stdout，测试可注入内存 writer。
+	OutputWriter io.Writer
 }
 
 // configPath 返回配置文件绝对路径。

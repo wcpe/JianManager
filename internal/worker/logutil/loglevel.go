@@ -2,6 +2,7 @@ package logutil
 
 import (
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -57,7 +58,9 @@ func (c *LogLevelController) Handler() http.HandlerFunc {
 			writeJSON(w, http.StatusOK, logLevelResponse{Level: levelName(c.levelVar.Level())})
 		case http.MethodPost:
 			var req logLevelRequest
-			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&req); err != nil {
+			// 先校验整份请求再改等级，不能只读到第一个完整对象就提交。
+			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<10))
+			if err != nil || json.Unmarshal(body, &req) != nil {
 				writeJSON(w, http.StatusBadRequest, map[string]string{
 					"error": "请求体不是合法 JSON",
 				})

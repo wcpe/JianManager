@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+	"github.com/wcpe/JianManager/internal/testutil/auditcheck"
 )
 
 // TestAuditMiddleware_PasswordNotRecordedInDetail 复现审计 detail 泄漏凭据的缺陷：
@@ -33,67 +35,29 @@ func TestAuditMiddleware_PasswordNotRecordedInDetail(t *testing.T) {
 	if gotAction != "user.update" {
 		t.Fatalf("action = %q, want user.update", gotAction)
 	}
-	if strings.Contains(gotDetail, plaintext) {
-		t.Fatalf("审计 detail 泄漏明文密码: %s", gotDetail)
-	}
-	if !strings.Contains(gotDetail, "admin") {
-		t.Fatalf("审计 detail 应保留非敏感字段（role）供定位: %s", gotDetail)
-	}
+	detail := auditcheck.Detail(t, gotDetail, "role", "password")
+	require.Equal(t, "admin", detail["role"])
+	require.Equal(t, "***", detail["password"])
 }
 
 // TestSanitizeAuditDetail 覆盖凭据字段掩蔽规则：大小写/命名变体、嵌套对象、数组元素，
 // 以及非 JSON 请求体按原样记录（保持现状，不因脱敏失败丢审计）。
 func TestSanitizeAuditDetail(t *testing.T) {
-	tests := []struct {
-		name     string
-		body     string
-		wantGone []string // 掩蔽后不得出现的明文
-		wantKeep []string // 须保留的非敏感内容
-	}{
-		{
-			name:     "顶层 password",
-			body:     `{"password":"p@ss1","role":"member"}`,
-			wantGone: []string{"p@ss1"},
-			wantKeep: []string{"member"},
-		},
-		{
-			name:     "命名变体 newPassword/refreshToken/apiSecret",
-			body:     `{"newPassword":"np-2","refreshToken":"rt-3","apiSecret":"as-4","note":"keep"}`,
-			wantGone: []string{"np-2", "rt-3", "as-4"},
-			wantKeep: []string{"keep"},
-		},
-		{
-			name:     "大小写不敏感 Password",
-			body:     `{"Password":"P-5"}`,
-			wantGone: []string{"P-5"},
-		},
-		{
-			name:     "嵌套对象与数组",
-			body:     `{"smtp":{"password":"deep-6"},"items":[{"token":"arr-7","id":9}]}`,
-			wantGone: []string{"deep-6", "arr-7"},
-			wantKeep: []string{"9"},
-		},
-		{
-			name:     "非 JSON 原样保留",
-			body:     `not-json password=raw-8`,
-			wantKeep: []string{"not-json password=raw-8"},
-		},
+	tests := []struct{ name, body, want string }{
+		{"顶层口令", `{"password":"example","role":"member"}`, `{"password":"***","role":"member"}`},
+		{"命名变体", `{"newPassword":"example","refreshToken":"fixture","apiSecret":"demo","note":"keep"}`, `{"newPassword":"***","refreshToken":"***","apiSecret":"***","note":"keep"}`},
+		{"大小写", `{"Password":"sample"}`, `{"Password":"***"}`},
+		{"嵌套对象与数组", `{"smtp":{"password":"sample"},"items":[{"token":"fixture","id":9}]}`, `{"smtp":{"password":"***"},"items":[{"token":"***","id":9}]}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := sanitizeAuditDetail([]byte(tt.body))
-			for _, s := range tt.wantGone {
-				if strings.Contains(got, s) {
-					t.Errorf("明文 %q 未被掩蔽: %s", s, got)
-				}
-			}
-			for _, s := range tt.wantKeep {
-				if !strings.Contains(got, s) {
-					t.Errorf("非敏感内容 %q 丢失: %s", s, got)
-				}
-			}
+			require.JSONEq(t, tt.want, sanitizeAuditDetail([]byte(tt.body)))
 		})
 	}
+	t.Run("非 JSON 原样保留", func(t *testing.T) {
+		const raw = "not-json password=raw-8"
+		require.Equal(t, raw, sanitizeAuditDetail([]byte(raw)))
+	})
 }
 
 func TestDetermineManagedProcessAuditAction(t *testing.T) {

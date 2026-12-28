@@ -13,7 +13,10 @@ package tailer
 // 与“从哪里读”无关——stdio 桥接、gz 解压、将来可能有的其他输入都用同一套。
 // 分开后两边都能单独测。
 
-import "time"
+import (
+	"sync/atomic"
+	"time"
+)
 
 // DefaultMultilineTimeout 是官方默认的 `multiline.timeout`。
 //
@@ -43,7 +46,7 @@ type MultilineAggregator struct {
 	// timeout 是 `multiline.timeout`。
 	timeout time.Duration
 	// dropped 是被 max_lines 丢弃的行数（供 /metrics 与排障）。
-	dropped int64
+	dropped atomic.Int64
 }
 
 // NewMultilineAggregator 创建聚合器。rule 为 nil 时退化为「每行都是独立事件」。
@@ -59,7 +62,7 @@ func (a *MultilineAggregator) Dropped() int64 {
 	if a == nil {
 		return 0
 	}
-	return a.dropped
+	return a.dropped.Load()
 }
 
 // Add 推入一行，返回本次可能完结的事件正文（无完结时为 nil）。
@@ -110,7 +113,7 @@ func (a *MultilineAggregator) addForward(line string) []string {
 		return out
 	}
 	if a.rule.Truncated(len(a.lines)) {
-		a.dropped++
+		a.dropped.Add(1)
 		return nil
 	}
 	a.lines = append(a.lines, line)
@@ -145,7 +148,7 @@ func (a *MultilineAggregator) addBackward(line string) []string {
 	}
 	if a.hasPending {
 		if a.rule.Truncated(countLines(a.pending) + 1) {
-			a.dropped++
+			a.dropped.Add(1)
 			return nil
 		}
 		a.pending += "\n" + line

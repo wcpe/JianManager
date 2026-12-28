@@ -3,7 +3,6 @@ package router
 import (
 	"errors"
 	"net/http"
-	"strconv"
 
 	"github.com/gin-gonic/gin"
 
@@ -114,7 +113,7 @@ func (h *ProvisionHandler) ProvisionProxy(c *gin.Context) {
 // Rebuild POST /instances/:id/rebuild —— 重建损毁实例，复用已存搭建参数重跑搭建到既有工作目录，
 // 无需重填。仅 DAMAGED 且有 ProvisionSpec 的实例可重建；起后台任务返回 {taskId}，进度见任务中心。
 func (h *ProvisionHandler) Rebuild(c *gin.Context) {
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	id, err := parseResourceID(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "无效的实例 ID"})
 		return
@@ -145,7 +144,7 @@ func (h *ProvisionHandler) Rebuild(c *gin.Context) {
 
 // ResyncProxy POST /proxies/:id/resync —— 重新把注册关系与 secret 推到代理配置与各后端。
 func (h *ProvisionHandler) ResyncProxy(c *gin.Context) {
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	id, err := parseResourceID(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "无效的代理 ID"})
 		return
@@ -160,7 +159,7 @@ func (h *ProvisionHandler) ResyncProxy(c *gin.Context) {
 
 // Ports GET /nodes/:id/ports —— 查看某节点端口占用与分配范围。
 func (h *ProvisionHandler) Ports(c *gin.Context) {
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	id, err := parseResourceID(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "无效的节点 ID"})
 		return
@@ -179,7 +178,7 @@ func (h *ProvisionHandler) Ports(c *gin.Context) {
 
 // CloneInstance POST /instances/:id/clone —— 一键复制 backend 子服。
 func (h *ProvisionHandler) CloneInstance(c *gin.Context) {
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	id, err := parseResourceID(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "无效的实例 ID"})
 		return

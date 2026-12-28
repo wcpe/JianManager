@@ -126,6 +126,7 @@ type unmanagedLivePeer struct {
 
 // OrphanScanner 运行期周期孤儿扫描器。
 type OrphanScanner struct {
+	logger   *slog.Logger
 	mgr      *Manager
 	interval time.Duration
 	policy   OrphanDisposePolicy
@@ -384,7 +385,7 @@ func (s *OrphanScanner) warnUnmanagedNotAdopted(findings []OrphanFinding) {
 		if len(f.PIDs) >= 2 {
 			wrapperPID, javaPID = f.PIDs[0], f.PIDs[1]
 		}
-		slog.Warn("运行期扫描发现未纳管的活进程（自动收养已关闭，只告警不接管）",
+		s.log().Warn("运行期扫描发现未纳管的活进程（自动收养已关闭，只告警不接管）",
 			"instanceId", f.InstanceUUID, "wrapperPid", wrapperPID, "javaPid", javaPID, "workDir", f.WorkDir)
 		s.mgr.auditOrphan("orphan.scan_detected", f.InstanceUUID,
 			fmt.Sprintf(`{"kind":"unmanaged_live_runtime","instanceUuid":%q,"wrapperPid":%d,"javaPid":%d,"workDir":%q,"policy":"warn","reason":"auto_adopt_disabled"}`,
@@ -549,8 +550,8 @@ func (s *OrphanScanner) warnDowngradedDirectOrphans(peers map[string]unmanagedLi
 		return
 	}
 	for _, peer := range s.newlyDowngraded(peers) {
-		slog.Warn("运行期扫描：未纳管活进程对在 dispose_policy=auto 下本应处置，因 auto_adopt=false 降级为 warn，不做处置",
-			"instanceId", peer.instanceUUID, "wrapperPid", peer.wrapperPID, "javaPid", peer.javaPID, "workDir", peer.workDir)
+		s.log().Warn("运行期扫描：未纳管活进程对在 dispose_policy=auto 下本应处置，因 auto_adopt=false 降级为 warn，不做处置",
+			"effectivePolicy", "warn", "instanceId", peer.instanceUUID, "wrapperPid", peer.wrapperPID, "javaPid", peer.javaPID, "workDir", peer.workDir)
 		s.mgr.auditOrphan("orphan.scan_dispose_blocked", peer.instanceUUID,
 			fmt.Sprintf(`{"kind":"direct_orphan","instanceUuid":%q,"workDir":%q,"wrapperPid":%d,"javaPid":%d,"policy":"auto","effectivePolicy":"warn","reason":"auto_adopt_disabled"}`,
 				peer.instanceUUID, peer.workDir, peer.wrapperPID, peer.javaPID),
@@ -1184,4 +1185,11 @@ func truncateCmdline(cmdline string) string {
 		return cmdline
 	}
 	return cmdline[:240]
+}
+
+func (s *OrphanScanner) log() *slog.Logger {
+	if s.logger != nil {
+		return s.logger
+	}
+	return slog.Default()
 }

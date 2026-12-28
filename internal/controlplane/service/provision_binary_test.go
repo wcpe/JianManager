@@ -482,6 +482,7 @@ func TestBinaryProvisionAsync_ProgressStagesReported(t *testing.T) {
 	}}
 	svc, taskSvc, node := newBinaryHarness(t, worker)
 
+	stages := observeTaskStages(t, taskSvc)
 	_, taskID, err := svc.ProvisionServerAsync(context.Background(), ProvisionServerRequest{
 		NodeID: node.ID, Name: "beacon-stage", CoreType: "binary",
 		BinarySource: &BinarySource{Kind: BinarySourceURL, URL: "https://x.com/b", Filename: "beacon"},
@@ -489,8 +490,10 @@ func TestBinaryProvisionAsync_ProgressStagesReported(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, model.TaskStateSucceeded, waitTaskTerminal(t, taskSvc, taskID).State)
 
-	for _, want := range []string{"解析制品来源", "获取二进制", "下载/复制中", "校验完整性", "写入工作目录", "派生启动命令"} {
-		require.True(t, stageLogContains(t, taskSvc, taskID, want), "阶段轨迹应含 %q", want)
+	progress := stages()
+	for _, pct := range []int{binaryStageResolve, binaryStageFetchFrom, binaryProvisionStageFromBytes(1, 3),
+		binaryStageFetchTo, binaryStageVerify, binaryStageInstall, binaryStageDeriveCmd} {
+		require.NotEmpty(t, progress[pct], "缺少进度 %d 的阶段状态", pct)
 	}
 }
 

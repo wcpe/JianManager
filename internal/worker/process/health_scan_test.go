@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/wcpe/JianManager/internal/testutil/auditcheck"
 )
 
 // 巡检/自愈/熔断单测辅助 ---
@@ -289,7 +290,7 @@ func TestHealthScan_CircuitBreakerManualRelease(t *testing.T) {
 	assert.True(t, hasAudit(*audits, "health.circuit_released"), "人工解除应落审计")
 	for _, a := range *audits {
 		if a.action == "health.circuit_released" {
-			assert.Contains(t, a.detail, `"operator":"manual"`, "人工解除审计应标 operator=manual")
+			assert.Equal(t, "manual", auditcheck.Detail(t, a.detail)["operator"])
 		}
 	}
 

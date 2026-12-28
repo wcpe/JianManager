@@ -156,25 +156,32 @@ func downloadAndExtractStallParams(ctx context.Context, client *http.Client, url
 	// 用可取消 context + stall 看门狗替代「总超时」：慢但在进展的大归档不被拖死，
 	// 仅连续无字节进展（卡死/源不可达）时中断（FIX-4，原 15min 总超时会把进展中的大下载也掐断）。
 	// 子 context 继承外部取消（强制停止）与 stall 看门狗本地取消（FIX-4），任一触发即中断请求。
-	parent := ctx // 保留外部 ctx：区分「看门狗停滞掐断」与「用户强停」两种取消
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	// 以最先触发的取消原因为准，避免用户停止后看门狗再触发而误判。
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	downloadFailure := func(stage string, err error) error {
+		if stalled, ok := context.Cause(ctx).(*downloadStallError); ok {
+			return stalled
+		}
+		failure := fmt.Errorf("%s: %w", stage, err)
+		if ctx.Err() != nil {
+			return failure
+		}
+		return annotateDownloadError(failure)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return fmt.Errorf("构造下载请求失败: %w", err)
 	}
 	pw := &progressWriter{report: report} // total 待响应头到达后填
 	watchdogDone := make(chan struct{})
-	// 看门狗掐断前先置停滞标记：失败时据此产出「下载停滞」专属错误并归网络类，
-	// 而非裸 "context canceled"（真机复现：经代理下载流中途被掐，卡 48% 且错误无引导）。
-	var stalled atomic.Bool
-	go watchStall(func() { stalled.Store(true); cancel() }, pw, stall, interval, watchdogDone)
+	go watchStall(func() { cancel(&downloadStallError{after: stall}) }, pw, stall, interval, watchdogDone)
 	defer close(watchdogDone)
 
 	resp, err := client.Do(req)
 	if err != nil {
 		// 网络类失败（TLS 超时 / DNS / 连接被拒 / 卡死取消）追加可操作引导。
-		return annotateDownloadError(fmt.Errorf("下载失败: %w", err))
+		return downloadFailure("下载失败", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
@@ -207,18 +214,7 @@ func downloadAndExtractStallParams(ctx context.Context, client *http.Client, url
 	pw.total = resp.ContentLength // 响应头已到，io.Copy 前填总长（看门狗只读 written 原子，无并发冲突）
 	if _, err := io.Copy(tmp, io.TeeReader(resp.Body, pw)); err != nil {
 		tmp.Close()
-		// 三分叉：停滞掐断 → 专属说明+网络类引导；用户强停 → 原样不误标；
-		// 其余传输中断（连接被重置等） → 归网络类引导。
-		switch {
-		case stalled.Load():
-			// 停滞由看门狗确定判定，不依赖 isNetworkError 探测（底层是 context canceled），
-			// 直接确定性追加引导。
-			return fmt.Errorf("下载停滞已中断：连续 %v 无字节进展，疑似下载流被掐断/代理断流: %w%s", stall, err, networkHint)
-		case parent.Err() != nil:
-			return fmt.Errorf("写入临时文件失败: %w", err)
-		default:
-			return annotateDownloadError(fmt.Errorf("写入临时文件失败: %w", err))
-		}
+		return downloadFailure("写入临时文件失败", err)
 	}
 	tmp.Close()
 	report(100, "下载完成，开始解压")

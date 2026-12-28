@@ -294,7 +294,9 @@ func (c *Coordinator) storeSearchCache(q Query, resp *SearchResponse) {
 	// 持续命中这份空结果（配合预热预写下一桶形成跨分钟雪球，面板长期显示 0 条）。
 	// 空窗口每次重查代价 1-2s，安全性优先。
 	// 未知范围的同页重试必须重新读取，不能被旧 partial 页缓存短路。
-	if !resp.Coverage.Complete || resp.BudgetCut {
+	// 新建实例首次可查询时，采集器已登记但首批事件尚未对查询可见。
+	// 无结束时间的待复核空页不能遮住随后写入的首条记录。固定时间窗仍可复用。
+	if !resp.Coverage.Complete || resp.BudgetCut || (q.ToUTC == "" && resp.Coverage.Pending && len(resp.Items) == 0) {
 		return
 	}
 	ttl := searchCacheTTLFor(q, resp.Coverage.Pending)

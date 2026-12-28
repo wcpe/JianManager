@@ -2,8 +2,10 @@ package service
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -144,4 +146,31 @@ func TestCoreService_SpongeForgeResolve(t *testing.T) {
 	_, err = s.ResolveBuild(context.Background(), "spongeforge", "1.12.2", 0)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "无法从 SpongeForge")
+}
+
+func TestCoreMetadataReconnect(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		fetch      func(*CoreService, context.Context, string, interface{}) error
+	}{
+		{"JSON", `{"version":"1.20.1"}`, (*CoreService).getJSON},
+		{"XML", "<project><Version>1.20.1</Version></project>", (*CoreService).getXML},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := NewCoreService()
+			var agents []string
+			svc.client.Transport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+				agents = append(agents, r.UserAgent())
+				if len(agents) == 1 {
+					return nil, io.EOF
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+			})
+			var got struct{ Version string }
+			err := tc.fetch(svc, t.Context(), "https://download.example.test", &got)
+			require.NoError(t, err)
+			require.Equal(t, []string{coreHTTPUserAgent, coreHTTPUserAgent}, agents)
+			require.Equal(t, "1.20.1", got.Version)
+		})
+	}
 }

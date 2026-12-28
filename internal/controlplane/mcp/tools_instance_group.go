@@ -51,7 +51,7 @@ func init() {
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"id":       map[string]any{"type": "number", "description": "分组 ID"},
+						"id":       resourceIDProp("分组 ID"),
 						"name":     map[string]any{"type": "string", "description": "可选：新名称"},
 						"parentId": map[string]any{"type": "number", "description": "可选：新父分组 ID；0 表示移到根"},
 					},
@@ -68,7 +68,7 @@ func init() {
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"id":               map[string]any{"type": "number", "description": "分组 ID"},
+						"id":               resourceIDProp("分组 ID"),
 						"confirmGroupName": map[string]any{"type": "string", "description": "与分组当前名称精确一致的确认字符串"},
 					},
 					"required": []string{"id", "confirmGroupName"},
@@ -85,7 +85,7 @@ func init() {
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"id":          map[string]any{"type": "number", "description": "分组 ID"},
+						"id":          resourceIDProp("分组 ID"),
 						"instanceIds": map[string]any{"type": "array", "items": map[string]any{"type": "number"}, "description": "待加入的实例 ID 列表"},
 					},
 					"required": []string{"id", "instanceIds"},
@@ -101,7 +101,7 @@ func init() {
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"id":          map[string]any{"type": "number", "description": "分组 ID"},
+						"id":          resourceIDProp("分组 ID"),
 						"instanceIds": map[string]any{"type": "array", "items": map[string]any{"type": "number"}, "description": "待移出的实例 ID 列表"},
 					},
 					"required": []string{"id", "instanceIds"},

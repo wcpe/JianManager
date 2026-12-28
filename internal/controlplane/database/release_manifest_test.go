@@ -7,11 +7,13 @@ import (
 
 	"github.com/wcpe/JianManager/internal/controlplane/config"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/testutil/memdb"
 )
 
 func TestAutoMigrateReleaseManifestTables(t *testing.T) {
-	db, err := New(config.DatabaseConfig{Driver: "sqlite", DSN: "file:release_manifest_migrate?mode=memory&cache=shared"})
+	db, err := New(config.DatabaseConfig{Driver: "sqlite", DSN: memdb.DSN()})
 	require.NoError(t, err)
+	memdb.CloseAfterTest(t, db)
 	cleanupDB(t, db)
 	require.NoError(t, AutoMigrate(db))
 	for _, table := range []string{"release_manifests", "release_manifest_items", "release_manifest_target_snapshots", "release_manifest_verifications", "release_manifest_supersessions", "release_artifact_locks"} {
@@ -21,8 +23,9 @@ func TestAutoMigrateReleaseManifestTables(t *testing.T) {
 }
 
 func TestReleaseManifestDigestUniquenessIsOwnerScoped(t *testing.T) {
-	db, err := New(config.DatabaseConfig{Driver: "sqlite", DSN: "file:release_manifest_owner_scope?mode=memory&cache=shared"})
+	db, err := New(config.DatabaseConfig{Driver: "sqlite", DSN: memdb.DSN()})
 	require.NoError(t, err)
+	memdb.CloseAfterTest(t, db)
 	cleanupDB(t, db)
 	require.NoError(t, AutoMigrate(db))
 	base := model.ReleaseManifest{Revision: 1, SourceCommit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", SourceTree: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", Environment: "prod", ArtifactLockID: "lock", ConfigDigest: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", ArtifactLockDigest: "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", TargetSnapshotDigest: "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", Digest: "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", State: "candidate"}

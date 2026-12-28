@@ -15,6 +15,7 @@ import (
 
 // Service 管理单个配置源，每个控制面进程仅装配一次。
 type Service struct {
+	logger  *slog.Logger
 	store   repository
 	github  githubClient
 	ctx     context.Context
@@ -31,8 +32,16 @@ type signal struct {
 
 // New 启动串行检查循环。恢复时重新查询启用的绑定，覆盖上次中断留下的同步中状态。
 func New(db *gorm.DB, client func() *http.Client) *Service {
+	return NewWithLogger(db, client, slog.Default())
+}
+
+// NewWithLogger 允许每个同步器独立输出结构化诊断。
+func NewWithLogger(db *gorm.DB, client func() *http.Client, logger *slog.Logger) *Service {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Service{store: repository{db}, github: githubClient{client}, ctx: ctx, cancel: cancel,
+	s := &Service{logger: logger, store: repository{db}, github: githubClient{client}, ctx: ctx, cancel: cancel,
 		done: make(chan struct{}), wake: make(chan struct{}, 1)}
 	src, err := s.Source(ctx)
 	if err != nil {
@@ -129,7 +138,7 @@ func (s *Service) run() {
 			if s.ctx.Err() != nil {
 				return
 			}
-			slog.Warn("读取 GitHub 配置源失败，稍后重试")
+			s.logger.Warn("读取 GitHub 配置源失败，稍后重试")
 			next = signal{trigger: "poll"}
 			timer.Reset(30 * time.Second)
 			continue
@@ -190,7 +199,7 @@ func (s *Service) check(b model.GitOpsBinding, trigger string) error {
 			retryAt = &limited.until
 		}
 		if persistErr := s.store.fail(s.ctx, b.Revision, ErrorCode(err), retryAt); persistErr != nil && s.ctx.Err() == nil {
-			slog.Warn("写入 GitHub 配置源检查结果失败", "revision", b.Revision)
+			s.logger.Warn("写入 GitHub 配置源检查结果失败", "revision", b.Revision)
 		}
 	}
 	return err

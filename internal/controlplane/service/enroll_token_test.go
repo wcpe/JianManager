@@ -6,24 +6,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/testutil/memdb"
 )
 
 func newEnrollTokenSvc(t *testing.T) (*EnrollTokenService, *gorm.DB) {
 	t.Helper()
-	dsn := "file:" + t.Name() + "?mode=memory&cache=shared"
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
-	require.NoError(t, err)
-	// 关闭底层连接：共享内存库在最后一个连接关闭后才释放。不关就长期占着句柄，
-	// 整包跑时累积数百个未释放的库，后续用例的 AutoMigrate（要写锁）会长时间等锁
-	// ——表现为「单个用例秒过、整包随机卡住」，且每次卡住的用例都不一样。
-	if sqlDB, derr := db.DB(); derr == nil {
-		t.Cleanup(func() { _ = sqlDB.Close() })
-	}
+	t.Helper()
+	db := memdb.Open(t)
 	require.NoError(t, db.AutoMigrate(&model.NodeEnrollToken{}))
 	return NewEnrollTokenService(db), db
 }
@@ -167,16 +160,19 @@ func TestEnrollToken_RevokeNotFound(t *testing.T) {
 }
 
 func TestEnrollToken_ListOrdersByCreatedDesc(t *testing.T) {
-	svc, _ := newEnrollTokenSvc(t)
-	_, _, err := svc.Issue("first", 30, 1)
-	require.NoError(t, err)
-	time.Sleep(10 * time.Millisecond)
-	_, _, err = svc.Issue("second", 30, 1)
-	require.NoError(t, err)
-
+	svc, db := newEnrollTokenSvc(t)
+	// 令创建时间与主键的正序、倒序都不同，防止碰巧按插入顺序通过。
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, item := range []struct {
+		name   string
+		offset time.Duration
+	}{{"second", time.Hour}, {"first", 0}, {"third", 2 * time.Hour}} {
+		db.NowFunc = func() time.Time { return base.Add(item.offset) }
+		_, _, err := svc.Issue(item.name, 30, 1)
+		require.NoError(t, err)
+	}
 	list, err := svc.List()
 	require.NoError(t, err)
-	require.Len(t, list, 2)
-	require.Equal(t, "second", list[0].NodeName, "最新的排前面")
-	require.Equal(t, "first", list[1].NodeName)
+	require.Len(t, list, 3)
+	require.Equal(t, []string{"third", "second", "first"}, []string{list[0].NodeName, list[1].NodeName, list[2].NodeName})
 }

@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -422,7 +421,7 @@ func TestCollectorRotateFollowsFingerprint(t *testing.T) {
 	// 新文件的 "new" 必须读到
 	found := false
 	for _, l := range sink.snapshot() {
-		if strings.Contains(l, "new") {
+		if l == "new" {
 			found = true
 		}
 	}

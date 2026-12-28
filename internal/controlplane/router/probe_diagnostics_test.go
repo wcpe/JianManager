@@ -18,6 +18,7 @@ import (
 	cpgrpc "github.com/wcpe/JianManager/internal/controlplane/grpc"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
+	"github.com/wcpe/JianManager/internal/testutil/auditcheck"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
 
@@ -73,7 +74,7 @@ type diagnosticsFixture struct {
 	db          *gorm.DB
 	router      *gin.Engine
 	worker      *diagnosticsWorker
-	accessLog   *strings.Builder
+	accessLog   *accessRecorder
 	id, groupID uint
 	admin, path string
 }
@@ -85,11 +86,8 @@ func setupDiagnostics(t *testing.T) diagnosticsFixture {
 	worker := &diagnosticsWorker{}
 	pool := cpgrpc.NewClientPool()
 	pool.SetWorkerClientForTest(node.UUID, worker)
-	accessLog := &strings.Builder{}
-	previousWriter := gin.DefaultWriter
-	gin.DefaultWriter = accessLog
-	t.Cleanup(func() { gin.DefaultWriter = previousWriter })
-	r := setupTestRouterWithPool(db, pool)
+	accessLog := &accessRecorder{}
+	r := setupTestRouterWithAccess(db, pool, nil, nil, accessLog.config())
 	admin := getAdminToken(t, r)
 	groupID := createGroupViaAPI(t, r, admin, "diagnostics")
 	inst := model.Instance{NodeID: node.ID, Name: "diagnostics", Type: model.InstanceTypeMinecraftJava, Role: model.InstanceRoleBackend, ProcessType: model.ProcessTypeDirect, Status: model.InstanceStatusRunning, ProbePort: 9300}
@@ -224,6 +222,8 @@ func TestProbeDiagnosticsGuardsAndFilteredCatalog(t *testing.T) {
 
 func TestProbeDiagnosticsBoundedInput(t *testing.T) {
 	f := setupDiagnostics(t)
+	beforePaths := f.accessLog.snapshot()
+	require.Contains(t, beforePaths, "/api/v1/setup")
 	for _, tc := range []struct {
 		method, path, body string
 		status             int
@@ -256,17 +256,33 @@ func TestProbeDiagnosticsBoundedInput(t *testing.T) {
 		var row model.AuditLog
 		require.NoError(t, f.db.Last(&row).Error)
 		require.Equal(t, "probe.diagnostics", row.Action)
-		require.NotContains(t, row.Detail+row.TargetID+row.Error+w.Body.String(), "private-")
+		require.Empty(t, row.Error)
+		switch row.TargetID {
+		case "0", itoa(f.id), "9999":
+		default:
+			t.Fatal("诊断审计不得记录非法的原始实例标识")
+		}
+		fields := auditcheck.Detail(t, row.Detail, "category", "resultCode", "durationMs", "truncated")
+		require.Equal(t, tc.code, fields["resultCode"])
+		require.Equal(t, false, fields["truncated"])
+		require.GreaterOrEqual(t, fields["durationMs"], float64(0))
+		switch fields["category"] {
+		case "catalog", "threads", "player", "logs":
+		default:
+			t.Fatal("诊断审计不得记录请求原文")
+		}
+		require.NotContains(t, w.Body.String(), "private-")
 	}
 	require.Zero(t, f.worker.calls)
-	require.Contains(t, f.accessLog.String(), "/api/v1/setup", "普通路由仍须记录访问日志")
-	require.NotContains(t, f.accessLog.String(), "/probe/diagnostics", "不得把被拒的查询串或非法编号写入访问日志")
+	require.Equal(t, beforePaths, f.accessLog.snapshot(), "诊断请求不应进入访问日志")
+	const base = "/api/v1/instances/:id/probe/diagnostics"
+	var registered []string
 	for _, route := range f.router.Routes() {
-		if strings.Contains(route.Path, "/probe/diagnostics") {
-			const base = "/api/v1/instances/:id/probe/diagnostics"
-			require.Contains(t, []string{"GET " + base, "POST " + base + "/threads", "POST " + base + "/player", "POST " + base + "/logs", "POST " + base + "/evidence"}, route.Method+" "+route.Path)
+		if route.Path == base || strings.HasPrefix(route.Path, base+"/") {
+			registered = append(registered, route.Method+" "+route.Path)
 		}
 	}
+	require.ElementsMatch(t, []string{"GET " + base, "POST " + base + "/threads", "POST " + base + "/player", "POST " + base + "/logs", "POST " + base + "/evidence"}, registered)
 }
 
 func TestProbeDiagnosticsInternalError(t *testing.T) {

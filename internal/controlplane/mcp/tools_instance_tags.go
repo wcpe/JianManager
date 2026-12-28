@@ -22,7 +22,7 @@ func init() {
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"id": map[string]any{"type": "number", "description": "实例 ID"},
+						"id": resourceIDProp("实例 ID"),
 						"tags": map[string]any{
 							"type":        "array",
 							"items":       map[string]any{"type": "string"},

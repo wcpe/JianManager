@@ -35,13 +35,16 @@ func TestClientMachine_RecordUpsert(t *testing.T) {
 	var m model.ClientMachine
 	require.NoError(t, db.Where("channel_id = ? AND machine_id = ?", "ch1", "machineA").First(&m).Error)
 	require.Equal(t, int64(1), m.HitCount)
-	firstLastSeen := m.LastSeen
+	firstSeen := m.FirstSeen
+	// 固定已登记时间，验证再次登记只刷新最后一次出现时间，不依赖宿主时钟精度。
+	previous := firstSeen.Add(-time.Hour)
+	require.NoError(t, db.Model(&m).UpdateColumns(map[string]any{"last_seen": previous, "first_seen": previous}).Error)
 
-	time.Sleep(3 * time.Millisecond)
 	require.NoError(t, svc.Record("ch1", "machineA"))
 	require.NoError(t, db.Where("channel_id = ? AND machine_id = ?", "ch1", "machineA").First(&m).Error)
 	require.Equal(t, int64(2), m.HitCount, "再次登记应累加 hit_count")
-	require.False(t, m.LastSeen.Before(firstLastSeen), "last_seen 应抬升")
+	require.True(t, m.LastSeen.After(previous), "last_seen 应抬升")
+	require.True(t, m.FirstSeen.Equal(previous), "first_seen 应保持不变")
 
 	// 同机器码再登记不新增行（upsert）。
 	var rowsA int64

@@ -52,16 +52,12 @@ func TestLayerHistory_MasksSensitiveValues(t *testing.T) {
 	require.Len(t, history, 1)
 	content := history[0].Content
 
-	require.NotContains(t, content, "test-secret-before", "历史不该返回 rcon 密码原文")
-	require.NotContains(t, content, "abcdef", "历史不该返回 token 原文")
-	require.Contains(t, content, "***")
-	// 非敏感行保持不变。
-	require.Contains(t, content, "motd=hello")
+	require.Equal(t, map[string]string{"motd": "hello", "rcon.password": "***", "token": "***"}, parseSimpleProperties(content))
 
 	// 内部链路仍能拿到原文（下发写盘不能写 ***）。
 	raw, err := svc.LayerHistoryUnmasked(fileID, model.ConfigScopeInstance, inst.ID)
 	require.NoError(t, err)
-	require.Contains(t, raw[0].Content, "test-secret-before")
+	require.Equal(t, sensitiveContent, raw[0].Content)
 }
 
 // TestSaveLayer_RestoresMaskedPlaceholder 基于遮罩文本保存时，未改动的敏感值不得被写成 ***。
@@ -87,10 +83,7 @@ func TestSaveLayer_RestoresMaskedPlaceholder(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, history, 2)
 	latest := history[0].Content
-	require.Contains(t, latest, "motd=changed")
-	require.Contains(t, latest, "test-secret-before", "未改动的敏感值应还原为原文而不是 ***")
-	require.Contains(t, latest, "abcdef")
-	require.NotContains(t, latest, maskedSecretPlaceholder)
+	require.Equal(t, map[string]string{"motd": "changed", "rcon.password": "test-secret-before", "token": "abcdef"}, parseSimpleProperties(latest))
 }
 
 // TestSaveLayer_KeepsExplicitNewSecret 用户显式改敏感值时应保留新值。
@@ -113,22 +106,16 @@ func TestSaveLayer_KeepsExplicitNewSecret(t *testing.T) {
 
 	history, err := svc.LayerHistoryUnmasked(fileID, model.ConfigScopeInstance, inst.ID)
 	require.NoError(t, err)
-	require.Contains(t, history[0].Content, "test-secret-after")
+	require.Equal(t, changed, history[0].Content)
 }
 
 // TestMaskSensitiveInContent_PropertiesAndYAML 遮罩启发式按格式生效。
 func TestMaskSensitiveInContent_PropertiesAndYAML(t *testing.T) {
 	props := maskSensitiveInContent(string(model.ConfigFormatProperties), "password=abc\nmotd=x\n", []string{"password"})
-	require.Contains(t, props, "password=***")
-	require.Contains(t, props, "motd=x")
+	require.Equal(t, map[string]string{"password": "***", "motd": "x"}, parseSimpleProperties(props))
 
 	yml := maskSensitiveInContent(string(model.ConfigFormatYAML), "password: abc\nmotd: x\n", []string{"password"})
-	// 结构化遮罩后按 YAML 回写，引号样式由 yaml.v3 决定（'***' 或 "***"），
-	// 断言只锁「值被替换」这个语义，不锁引号字符。
-	require.Contains(t, yml, "password:")
-	require.NotContains(t, yml, "abc", "YAML 敏感值必须被遮罩")
-	require.Contains(t, yml, "***")
-	require.Contains(t, yml, "motd: x")
+	require.YAMLEq(t, "password: '***'\nmotd: x\n", yml)
 }
 
 // TestSaveLayer_RejectsStaleExpectedHead 乐观并发：基于旧 head 的保存必须被拒，
@@ -164,7 +151,7 @@ func TestSaveLayer_RejectsStaleExpectedHead(t *testing.T) {
 	history, err := svc.LayerHistory(fileID, model.ConfigScopeInstance, inst.ID)
 	require.NoError(t, err)
 	require.Len(t, history, 2, "冲突的保存不应写入新版本")
-	require.Contains(t, history[0].Content, "v2")
+	require.Equal(t, "v2", parseSimpleProperties(history[0].Content)["motd"])
 }
 
 // TestSaveLayer_AcceptsMatchingExpectedHead 带着最新 head 的保存照常成功（不误伤正常路径）。
@@ -194,23 +181,18 @@ func TestSaveLayer_AcceptsMatchingExpectedHead(t *testing.T) {
 func TestMaskSensitiveInContent_NestedPaths(t *testing.T) {
 	yml := "server:\n  port: 8080\ndatabase:\n  host: db\n  password: s3cret\n"
 	got := maskSensitiveInContent(string(model.ConfigFormatYAML), yml, []string{"database.password"})
-	require.NotContains(t, got, "s3cret", "嵌套 YAML 凭据必须被遮罩")
-	require.Contains(t, got, "***")
-	require.Contains(t, got, "db", "同级非敏感值不受影响")
-	require.Contains(t, got, "8080")
+	require.YAMLEq(t, "server:\n  port: 8080\ndatabase:\n  host: db\n  password: '***'\n", got)
 
 	js := `{"database":{"host":"db","password":"s3cret"},"motd":"hello"}`
 	gotJSON := maskSensitiveInContent(string(model.ConfigFormatJSON), js, []string{"database.password"})
-	require.NotContains(t, gotJSON, "s3cret")
-	require.Contains(t, gotJSON, "hello")
+	require.JSONEq(t, `{"database":{"host":"db","password":"***"},"motd":"hello"}`, gotJSON)
 }
 
 // TestMaskSensitiveInContent_ArrayIndexPath 数组下标路径也要能定位。
 func TestMaskSensitiveInContent_ArrayIndexPath(t *testing.T) {
 	js := `{"servers":[{"pass":"a"},{"pass":"b"}]}`
 	got := maskSensitiveInContent(string(model.ConfigFormatJSON), js, []string{"servers.1.pass"})
-	require.NotContains(t, got, `"b"`, "命中下标的值必须被遮罩")
-	require.Contains(t, got, `"a"`, "未命中的兄弟项不受影响")
+	require.JSONEq(t, `{"servers":[{"pass":"a"},{"pass":"***"}]}`, got)
 }
 
 // TestMaskSensitiveInContent_UnparsableFallsBack 解析不了时仍要按末段键名兜底，
@@ -218,7 +200,7 @@ func TestMaskSensitiveInContent_ArrayIndexPath(t *testing.T) {
 func TestMaskSensitiveInContent_UnparsableFallsBack(t *testing.T) {
 	broken := "this: [is not\n  valid yaml: json\npassword: s3cret\n"
 	got := maskSensitiveInContent(string(model.ConfigFormatYAML), broken, []string{"database.password"})
-	require.NotContains(t, got, "s3cret", "解析失败也必须按末段键名遮罩")
+	require.Equal(t, "this: [is not\n  valid yaml: json\npassword: \"***\"\n", got)
 }
 
 // TestRestoreMaskedInContent_NestedPathRoundTrip 嵌套路径「遮罩 → 保存」必须能还原。
@@ -228,10 +210,8 @@ func TestMaskSensitiveInContent_UnparsableFallsBack(t *testing.T) {
 func TestRestoreMaskedInContent_NestedPathRoundTrip(t *testing.T) {
 	head := "database:\n  host: db\n  password: s3cret\n"
 	masked := maskSensitiveInContent(string(model.ConfigFormatYAML), head, []string{"database.password"})
-	require.NotContains(t, masked, "s3cret", "前置：嵌套值必须已被遮罩")
-	require.Contains(t, masked, "***")
+	require.YAMLEq(t, "database:\n  host: db\n  password: '***'\n", masked)
 
 	restored := restoreMaskedInContent(string(model.ConfigFormatYAML), masked, head, []string{"database.password"})
-	require.Contains(t, restored, "s3cret", "保存时必须还原成真实值，不能把 *** 写回库")
-	require.NotContains(t, restored, "***")
+	require.YAMLEq(t, head, restored)
 }

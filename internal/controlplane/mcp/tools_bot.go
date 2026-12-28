@@ -92,7 +92,7 @@ func botToolSpecs() []toolSpec {
 				Name:        "bot_set_behavior",
 				Description: "切换 Bot 行为模式；压测舰队管理的 Bot 拒绝改动（须具备 bot.manage 能力）",
 				InputSchema: objectSchema(map[string]any{
-					"id":       numberProp("Bot ID"),
+					"id":       resourceIDProp("Bot ID"),
 					"behavior": stringProp("目标行为模式"),
 					"target":   stringProp("省略时保留原目标，传空字符串清空目标"),
 				}, []string{"id", "behavior"}),
@@ -106,7 +106,7 @@ func botToolSpecs() []toolSpec {
 				Description: "向 Bot 下发聊天/命令。成功仅表示 bot.chat 调用成功，不代表服务器已接受或业务已生效；" +
 					"如需确认业务效果请另行观测服务器状态（须具备 bot.manage 能力）",
 				InputSchema: objectSchema(map[string]any{
-					"id":      numberProp("Bot ID"),
+					"id":      resourceIDProp("Bot ID"),
 					"command": stringProp("要发送的聊天内容或命令"),
 				}, []string{"id", "command"}),
 			},
@@ -117,7 +117,7 @@ func botToolSpecs() []toolSpec {
 				Name:        "bot_delete",
 				Description: "删除 Bot（危险操作）。必须传 confirmBotName，其值需精确等于 Bot 名称，否则拒绝执行",
 				InputSchema: objectSchema(map[string]any{
-					"id":             numberProp("Bot ID"),
+					"id":             resourceIDProp("Bot ID"),
 					"confirmBotName": stringProp("精确确认：必须等于目标 Bot 的名称"),
 				}, []string{"id", "confirmBotName"}),
 			},

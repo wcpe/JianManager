@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -135,27 +136,41 @@ func (w *advancedBudgetWorker) Search(ctx context.Context, req logcoord.WorkerSe
 }
 
 func TestAdvancedQueryDeadlineReachesWorker(t *testing.T) {
-	worker := &advancedDeadlineWorker{}
-	resolver := &fedResolver{targets: []logcoord.TargetInfo{{ID: "inst:1", WorkerID: "w1", Readiness: logcoord.ReadyOnline}}}
-	coord := logcoord.New(resolver, &fedDialer{clients: map[string]logcoord.WorkerClient{"w1": worker}})
-	r, _ := setupFederationRouter(t, coord)
-	token := getAdminToken(t, r)
-	resp := makeRequest(r, http.MethodGet, "/api/v1/logs/federation/search?instanceId=1&advanced=true&logsQL=*&timeoutMs=10", nil, token)
-	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
-	require.True(t, worker.cancelled, "HTTP timeout must cancel the actual Worker read")
-	require.Contains(t, resp.Body.String(), "timeout")
+	// 只装配查询所需依赖，让预算和 Worker 取消使用同一个虚拟时钟。
+	synctest.Test(t, func(t *testing.T) {
+		worker := &advancedDeadlineWorker{}
+		resolver := &fedResolver{targets: []logcoord.TargetInfo{{ID: "inst:1", WorkerID: "w1", Readiness: logcoord.ReadyOnline}}}
+		coord := logcoord.New(resolver, &fedDialer{clients: map[string]logcoord.WorkerClient{"w1": worker}})
+		h := &LogFederationHandler{coord: coord, warmHot: make(map[uint]time.Time), warmFailOnce: make(map[string]time.Time)}
+		resp := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(resp)
+		c.Set(middleware.CtxAccess, &service.UserAccess{UserID: 1, IsPlatformAdmin: true})
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/logs/federation/search?instanceId=1&advanced=true&logsQL=*&timeoutMs=10", nil)
+		h.Search(c)
+		require.Equal(t, http.StatusOK, resp.Code)
+		require.ErrorIs(t, worker.err, context.DeadlineExceeded)
+		var body struct {
+			QueryMeta logQueryMetadata  `json:"query_meta"`
+			Coverage  logcoord.Coverage `json:"coverage"`
+		}
+		require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &body))
+		require.Equal(t, uint32(10), body.QueryMeta.TimeoutMS)
+		require.False(t, body.Coverage.Complete)
+		require.Len(t, body.Coverage.Targets, 1)
+		require.Equal(t, logcoord.CoveragePartial, body.Coverage.Targets[0].State)
+	})
 }
 
 type advancedDeadlineWorker struct {
 	fedWorker
-	cancelled bool
+	err error
 }
 
 func (w *advancedDeadlineWorker) Search(ctx context.Context, req logcoord.WorkerSearchRequest) (*logcoord.WorkerSearchResponse, error) {
 	select {
 	case <-ctx.Done():
-		w.cancelled = true
-		return nil, ctx.Err()
+		w.err = ctx.Err()
+		return nil, w.err
 	case <-time.After(time.Second):
 		return w.fedWorker.Search(ctx, req)
 	}

@@ -14,12 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// 测试替身进程（ping/sleep）不响应 stdin "stop"，缩短优雅停止超时让其快速回退强杀，
-// 避免每个停止用例等满 30s。
-func init() {
-	_ = os.Setenv(envGracefulStopTimeout, "1s")
-}
-
 // keepAliveCommand 返回一个跨平台的「保持存活」命令。
 // wrapper 用它作为 Java 进程的替身，便于测试控制停止与 PID 恢复。
 // 注意：buildJavaCmd 已用 cmd.exe /c（Windows）或 sh -c（unix）包裹，
@@ -32,22 +26,31 @@ func keepAliveCommand() string {
 	return "sleep 30"
 }
 
-// echoForeverCommand 返回一个持续周期性输出一行的命令，
-// 用于验证 wrapper 把 Java stdout 转发为帧给 Worker。
-func echoForeverCommand() string {
-	if runtime.GOOS == "windows" {
-		// 输出 5 次 java-mark，每次间隔 1s，共 ~5s（ping -n 2 ≈ 1s）
-		return `for /l %i in (1,1,5) do @echo java-mark & ping -n 2 127.0.0.1 > nul`
-	}
-	return `for i in 1 2 3 4 5 6 7 8 9 10; do echo java-mark; sleep 0.3; done`
-}
-
 // runWrapperWithReady 在后台启动 wrapper，返回就绪通道与退出通道。
 func runWrapperWithReady(t *testing.T, cfg WrapperConfig) (ready <-chan struct{}, done <-chan error) {
 	t.Helper()
 	r := make(chan struct{}, 1)
 	d := make(chan error, 1)
-	go func() { d <- RunWithReady(cfg, r) }()
+	// 非交互替身可能无法消费 stop，只缩短当前用例的超时。
+	t.Setenv(envGracefulStopTimeout, "2s")
+	go func() { defer close(d); d <- RunWithReady(cfg, r) }()
+	// 断言提前退出时也回收实际拉起的子进程。已关闭的完成通道可以重复等待。
+	t.Cleanup(func() {
+		select {
+		case <-d:
+			return
+		default:
+		}
+		if conn, err := Dial(SocketAddr(cfg.PIDDir, cfg.InstanceUUID)); err == nil {
+			defer conn.Close()
+			_ = (&Frame{Header: Header{Channel: ChannelControl, Type: TypeCommand}, Payload: []byte(ControlKill)}).Encode(conn)
+		}
+		select {
+		case <-d:
+		case <-time.After(15 * time.Second):
+			t.Error("wrapper 清理超时")
+		}
+	})
 	return r, d
 }
 
@@ -63,7 +66,7 @@ func captureJavaPID(t *testing.T, pidDir, uuid string) int {
 		}
 		javaPID = rec.JavaPID
 		return javaPID != 0
-	}, 3*time.Second, 50*time.Millisecond, "应能读到 Java pid")
+	}, 15*time.Second, 50*time.Millisecond, "应能读到 Java pid")
 	return javaPID
 }
 
@@ -101,9 +104,11 @@ func testWorkDir(t *testing.T) string {
 func TestWrapper_StopControl(t *testing.T) {
 	pidDir := testWorkDir(t)
 	uuid := "test-stop"
+	command, env := javaStartFixture(t, filepath.Join(pidDir, "stop"))
 	cfg := WrapperConfig{
 		InstanceUUID: uuid,
-		StartCommand: keepAliveCommand(),
+		StartCommand: command,
+		EnvVars:      env,
 		WorkDir:      pidDir,
 		AutoRestart:  false,
 		PIDDir:       pidDir,
@@ -134,7 +139,7 @@ func TestWrapper_StopControl(t *testing.T) {
 			return false
 		}
 		javaPID = rec.JavaPID
-		return IsPIDAlive(rec.WrapperPID)
+		return javaPID > 0 && IsPIDAlive(javaPID) && IsPIDAlive(rec.WrapperPID)
 	}, 3*time.Second, 100*time.Millisecond, "wrapper pid 应存活")
 
 	// 下发 stop 控制命令
@@ -171,6 +176,10 @@ func TestWrapperJavaStartFixture(t *testing.T) {
 			if scanner.Text() == ControlStop {
 				os.Exit(0)
 			}
+			// 子进程按行回显输入，父进程只观察真实协议帧。
+			if _, err := os.Stdout.WriteString(scanner.Text() + "\n"); err != nil {
+				os.Exit(4)
+			}
 		}
 		// 仅收到真正的 stop 才成功；单纯关 stdin 不得满足外层断言。
 		os.Exit(2)
@@ -199,29 +208,36 @@ func TestWrapper_DeferredKillWaitsForExitReceipt(t *testing.T) {
 	checkWrapperDeferredStop(t, true)
 }
 
-func checkWrapperDeferredStop(t *testing.T, force bool) {
+func javaStartFixture(t *testing.T, stopFile string) (string, map[string]string) {
 	t.Helper()
-	workDir := t.TempDir()
-	stopFile := filepath.Join(workDir, "java-start-fixture.stop")
 	executable, err := os.Executable()
 	require.NoError(t, err)
 	command := "'" + strings.ReplaceAll(executable, "'", "'\\''") + "' -test.run=^TestWrapperJavaStartFixture$"
 	if runtime.GOOS == "windows" {
 		command = `%JIANMANAGER_WRAPPER_START_TEST_EXECUTABLE% -test.run=TestWrapperJavaStartFixture$`
 	}
+	return command, map[string]string{
+		"JIANMANAGER_WRAPPER_START_TEST_STOP_FILE":  stopFile,
+		"JIANMANAGER_WRAPPER_START_TEST_EXECUTABLE": `"` + executable + `"`,
+		// 去掉替身的 race 默认退出延迟，避免其与测试的 优雅停止上限竞争。
+		"GORACE": "atexit_sleep_ms=0",
+	}
+}
+
+func checkWrapperDeferredStop(t *testing.T, force bool) {
+	t.Helper()
+	workDir := t.TempDir()
+	stopFile := filepath.Join(workDir, "java-start-fixture.stop")
+	t.Setenv(envGracefulStopTimeout, "2s")
+	command, env := javaStartFixture(t, stopFile)
 	cfg := WrapperConfig{
 		InstanceUUID: "test-stop-race",
 		Generation:   "test-run",
 		StartCommand: command,
-		EnvVars: map[string]string{
-			"JIANMANAGER_WRAPPER_START_TEST_STOP_FILE":  stopFile,
-			"JIANMANAGER_WRAPPER_START_TEST_EXECUTABLE": `"` + executable + `"`,
-			// 去掉替身的 race 默认退出延迟，避免其与测试的 1s 优雅停止上限竞争。
-			"GORACE": "atexit_sleep_ms=0",
-		},
-		WorkDir:     workDir,
-		AutoRestart: false,
-		PIDDir:      workDir,
+		EnvVars:      env,
+		WorkDir:      workDir,
+		AutoRestart:  false,
+		PIDDir:       workDir,
 	}
 	// 直接构造 Wrapper（不起监听/不跑 run）：本用例只验「启动窗口 + 停止」这段状态机。
 	w := &Wrapper{
@@ -318,9 +334,11 @@ func checkWrapperDeferredStop(t *testing.T, force bool) {
 func TestWrapper_StdoutForward(t *testing.T) {
 	pidDir := testWorkDir(t)
 	uuid := "test-stdout"
+	command, env := javaStartFixture(t, filepath.Join(pidDir, "stop"))
 	cfg := WrapperConfig{
 		InstanceUUID: uuid,
-		StartCommand: echoForeverCommand(),
+		StartCommand: command,
+		EnvVars:      env,
 		WorkDir:      pidDir,
 		AutoRestart:  false,
 		PIDDir:       pidDir,
@@ -339,35 +357,29 @@ func TestWrapper_StdoutForward(t *testing.T) {
 	require.NoError(t, err)
 	defer conn.Close()
 
-	// 读取帧，期望收到含 java-mark 的 stdout
-	var got string
-	deadline := time.After(6 * time.Second)
-	for {
-		select {
-		case <-deadline:
-			t.Fatalf("等待 Java 输出超时，已收: %q", got)
-		default:
-		}
-		fr, err := Decode(conn)
-		if err != nil {
-			t.Fatalf("读取帧失败: %v", err)
-		}
-		if fr.Channel == ChannelStdout {
-			got += string(fr.Payload)
-			if assert.Contains(t, got, "java-mark") {
-				break
-			}
-		}
-	}
-
-	// 停止 wrapper，回收。先捕获 Java pid（stop 后 PID 文件被清理无法再读），
-	// 结束前等待进程真正退出，避免 Windows 句柄占用 pidDir 致 TempDir 清理失败。
+	// PID 登记后 stdin 才可用。按协议有效载荷验证整帧，允许管道分片。
 	javaPID := captureJavaPID(t, pidDir, uuid)
+	request := []byte("echo-" + uuid + "\n")
+	require.NoError(t, conn.SetDeadline(time.Now().Add(15*time.Second)))
+	require.NoError(t, (&Frame{Header: Header{Channel: ChannelStdin, Type: TypeData}, Payload: request}).Encode(conn))
+	var got []byte
+	for len(got) < len(request) {
+		fr, err := Decode(conn)
+		require.NoError(t, err)
+		if fr.Channel != ChannelStdout {
+			continue
+		}
+		require.Equal(t, TypeData, fr.Type)
+		got = append(got, fr.Payload...)
+	}
+	require.Equal(t, request, got)
 	stopFrame := &Frame{Header: Header{Channel: ChannelControl, Type: TypeCommand}, Payload: []byte(ControlStop)}
-	_ = stopFrame.Encode(conn)
+	require.NoError(t, stopFrame.Encode(conn))
 	select {
-	case <-done:
-	case <-time.After(8 * time.Second):
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(15 * time.Second):
+		t.Fatal("回显进程未完成停止")
 	}
 	conn.Close()
 	waitForProcGone(t, javaPID)
@@ -377,9 +389,13 @@ func TestWrapper_StdoutForward(t *testing.T) {
 func TestWrapper_PIDFileCleanup(t *testing.T) {
 	pidDir := testWorkDir(t)
 	uuid := "test-cleanup"
+	cmd := "read -r stopCommand"
+	if runtime.GOOS == "windows" {
+		cmd = "set /p stopCommand="
+	}
 	cfg := WrapperConfig{
 		InstanceUUID: uuid,
-		StartCommand: keepAliveCommand(),
+		StartCommand: cmd,
 		WorkDir:      pidDir,
 		AutoRestart:  false,
 		PIDDir:       pidDir,
@@ -387,10 +403,17 @@ func TestWrapper_PIDFileCleanup(t *testing.T) {
 
 	ready, done := runWrapperWithReady(t, cfg)
 	addr := SocketAddr(pidDir, uuid)
-	<-ready
+	select {
+	case <-ready:
+	case err := <-done:
+		t.Fatalf("wrapper 提前退出: %v", err)
+	case <-time.After(15 * time.Second):
+		t.Fatal("等待监听超时")
+	}
 
 	conn, err := Dial(addr)
 	require.NoError(t, err)
+	defer conn.Close()
 
 	// 捕获 Java pid：stop 后 wrapper 会清理 PID 文件，届时无法再读。
 	javaPID := captureJavaPID(t, pidDir, uuid)
@@ -399,10 +422,9 @@ func TestWrapper_PIDFileCleanup(t *testing.T) {
 	require.NoError(t, stopFrame.Encode(conn))
 	// 等待 wrapper 处理 stop 后再关闭连接，避免 EOF 抢先于 stop 帧
 	select {
-	case <-done:
-		conn.Close()
-	case <-time.After(8 * time.Second):
-		conn.Close()
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(15 * time.Second):
 		t.Fatal("wrapper 未退出")
 	}
 

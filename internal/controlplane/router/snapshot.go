@@ -227,7 +227,7 @@ func (h *SnapshotHandler) Delete(c *gin.Context) {
 
 // parseIDParam 解析任意具名路径参数为 uint（失败写 400，与 parseID 同口径）。
 func parseIDParam(c *gin.Context, name string) (uint, error) {
-	v, err := strconv.ParseUint(c.Param(name), 10, 64)
+	v, err := parseResourceID(c.Param(name))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "无效的 ID"})
 		return 0, err

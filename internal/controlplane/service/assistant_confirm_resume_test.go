@@ -23,6 +23,7 @@ import (
 
 	"github.com/wcpe/JianManager/internal/controlplane/ai"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/testutil/auditcheck"
 )
 
 // seedWaitingRun 造一个停在确认态的会话 + run。
@@ -240,7 +241,11 @@ func TestDecideConfirmation_BuiltinPlatformApproval(t *testing.T) {
 			require.Empty(t, rec.ErrorMessage)
 			var log model.AuditLog
 			require.NoError(t, h.db.Where("call_id = ?", msg.ToolCallID).First(&log).Error)
-			require.NotContains(t, log.Detail+log.Error, "RAW_PRIVATE")
+			require.Empty(t, log.Error)
+			fields := auditcheck.Detail(t, log.Detail, "argsHash", "confirmationId", "policy", "tool")
+			require.Equal(t, float64(id), fields["confirmationId"])
+			require.Equal(t, "node_maintenance_enter", fields["tool"])
+			require.Len(t, fields["argsHash"], 64)
 			if tc.wantSummary == "" {
 				require.Equal(t, model.AssistantReceiptOK, rec.Outcome)
 				require.Empty(t, rec.ResultSummary)

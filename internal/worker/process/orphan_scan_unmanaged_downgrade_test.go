@@ -1,6 +1,9 @@
 package process
 
 import (
+	"encoding/json"
+	"github.com/wcpe/JianManager/internal/testutil/logcapture"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
@@ -125,7 +128,8 @@ func directFindings(findings []OrphanFinding) []OrphanFinding {
 // `dispose_policy=auto` + `auto_adopt=false` + 未纳管活进程对 → **不杀**，且留告警 + 审计说明降级。
 func TestOrphanScan_UnmanagedPairDowngradedWhenAutoAdoptDisabled(t *testing.T) {
 	f := newUnmanagedDowngradeFixture(t, OrphanPolicyAuto, false)
-	logs := captureScanLogs(t)
+	logs := logcapture.New(slog.LevelWarn)
+	f.s.logger = slog.New(logs)
 
 	findings := f.s.ScanOnce()
 
@@ -146,7 +150,9 @@ func TestOrphanScan_UnmanagedPairDowngradedWhenAutoAdoptDisabled(t *testing.T) {
 		require.False(t, d.Disposed, "降级档不得标记为已处置")
 		require.Equal(t, dgUnmanagedUUID, d.InstanceUUID, "降级 finding 须能回溯到实例")
 		require.Equal(t, f.pairDir, d.WorkDir)
-		require.Contains(t, d.Detail, "auto_adopt=false", "finding 须写明降级原因")
+		cmd := map[int]string{dgWrapperPID: "/usr/local/bin/jmworker daemon", dgJavaPID: "java -jar server.jar nogui"}
+		require.Len(t, d.PIDs, 1)
+		require.Equal(t, "无主进程在受管服务器目录运行，但属未纳管活进程对（auto_adopt=false，已降级为 warn 不处置）："+cmd[d.PIDs[0]], d.Detail)
 	}
 
 	// 留痕：审计 1 条「处置被拦截」并写明降级原因；绝不出现「已处置」「已收养」。
@@ -159,14 +165,21 @@ func TestOrphanScan_UnmanagedPairDowngradedWhenAutoAdoptDisabled(t *testing.T) {
 	require.True(t, ok)
 	assert.False(t, blocked.success, "未处置的拦截审计 success 必须为 false")
 	assert.Equal(t, dgUnmanagedUUID, blocked.targetID)
-	assert.Contains(t, blocked.detail, "auto_adopt_disabled", "审计须写明因 auto_adopt=false 降级")
-	assert.Contains(t, blocked.detail, `"effectivePolicy":"warn"`, "审计须写明实际生效的策略")
-	assert.Contains(t, blocked.detail, `"policy":"auto"`, "审计须保留配置的策略，便于对照")
+	var detail struct{ Reason, Policy, EffectivePolicy string }
+	require.NoError(t, json.Unmarshal([]byte(blocked.detail), &detail))
+	require.Equal(t, "auto_adopt_disabled", detail.Reason)
+	require.Equal(t, "auto", detail.Policy)
+	require.Equal(t, "warn", detail.EffectivePolicy)
+	var warnings []string
+	for _, row := range logs.Records() {
+		attrs := logcapture.Attrs(row)
+		if attrs["effectivePolicy"] == "warn" {
+			require.Equal(t, slog.LevelWarn, row.Level)
+			warnings = append(warnings, attrs["instanceId"].(string))
+		}
+	}
+	require.Equal(t, []string{dgUnmanagedUUID}, warnings)
 
-	// 告警：WARN 明确说明降级、不做处置。
-	out := logs()
-	require.Contains(t, out, "降级为 warn", "降级必须产出 WARN 级告警")
-	assert.Contains(t, out, dgUnmanagedUUID)
 }
 
 // TestOrphanScan_UnmanagedPairDowngradeNoRepeatNoise 降级留痕按变化去重：多轮只一条，PID 变化才算新事件。
@@ -303,7 +316,9 @@ func TestOrphanScan_ManagedInstanceStillDisposedUnderAuto(t *testing.T) {
 	blocked, ok := f.findAudit("orphan.scan_dispose_blocked")
 	require.True(t, ok)
 	require.Equal(t, dgUnmanagedUUID, blocked.targetID, "降级痕迹只针对未纳管进程对")
-	require.Contains(t, blocked.detail, "auto_adopt_disabled")
+	var detail struct{ Reason string }
+	require.NoError(t, json.Unmarshal([]byte(blocked.detail), &detail))
+	require.Equal(t, "auto_adopt_disabled", detail.Reason)
 }
 
 // TestOrphanScan_WarnPolicyUnchanged 验收④：`dispose_policy=warn` 行为完全不变。
@@ -326,5 +341,5 @@ func TestOrphanScan_WarnPolicyUnchanged(t *testing.T) {
 		require.False(t, d.Disposed)
 	}
 	// warn 档的 finding 不带降级文案（保持既有形态）。
-	require.NotContains(t, direct[0].Detail, "auto_adopt=false")
+	require.Empty(t, direct[0].InstanceUUID, "warn 不触发自动处置的降级逻辑")
 }

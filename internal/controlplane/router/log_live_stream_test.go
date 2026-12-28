@@ -3,7 +3,9 @@ package router
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"io"
+	"mime"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -24,12 +26,44 @@ func (w *nativeHTTPWorker) LiveTail(ctx context.Context, q logcoord.LiveWorkerRe
 	return w.subscribe(ctx, q, send)
 }
 
+// 按 SSE 边界解析结构化帧，心跳注释和其他事件的正文不能满足断言。
+func readNativeFrame(t *testing.T, body io.Reader, want string) logcoord.LiveFrame {
+	t.Helper()
+	scanner := bufio.NewScanner(body)
+	var event, data string
+	for scanner.Scan() {
+		line := scanner.Text()
+		if line == "" {
+			if event == want {
+				var frame logcoord.LiveFrame
+				require.NoError(t, json.Unmarshal([]byte(data), &frame))
+				require.Equal(t, want, frame.Type)
+				return frame
+			}
+			event, data = "", ""
+			continue
+		}
+		key, value, _ := strings.Cut(line, ":")
+		switch key {
+		case "event":
+			event = strings.TrimSpace(value)
+		case "data":
+			data += strings.TrimPrefix(value, " ") + "\n"
+		}
+	}
+	require.NoError(t, scanner.Err())
+	t.Fatalf("连接关闭前没有收到 %s 帧", want)
+	return logcoord.LiveFrame{}
+}
+
 func TestNativeLogHTTPStreamsImmediatelyAndCancelsWorker(t *testing.T) {
 	stopped := make(chan struct{})
 	worker := &nativeHTTPWorker{fedWorker: &fedWorker{targets: []logcoord.WorkerTargetResult{{TargetID: "inst:1", State: logcoord.CoverageSuccess}}}}
 	worker.subscribe = func(ctx context.Context, q logcoord.LiveWorkerRequest, send func(logcoord.Event) error) error {
 		defer close(stopped)
-		require.Equal(t, []string{"inst:1"}, q.TargetIDs)
+		if len(q.TargetIDs) != 1 || q.TargetIDs[0] != "inst:1" {
+			t.Errorf("查询目标不符 %v", q.TargetIDs)
+		}
 		if err := send(logcoord.Event{EventID: "real-time", LogSourceID: "inst:1/file", Message: "hello"}); err != nil {
 			return err
 		}
@@ -50,16 +84,14 @@ func TestNativeLogHTTPStreamsImmediatelyAndCancelsWorker(t *testing.T) {
 	require.NoError(t, err)
 	defer response.Body.Close()
 	require.Equal(t, http.StatusOK, response.StatusCode)
-	require.Contains(t, response.Header.Get("Content-Type"), "text/event-stream")
-	scanner := bufio.NewScanner(response.Body)
-	found := false
-	for scanner.Scan() {
-		if strings.Contains(scanner.Text(), `"real-time"`) {
-			found = true
-			break
-		}
-	}
-	require.True(t, found, "must get a log before server EOF")
+	media, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
+	require.NoError(t, err)
+	require.Equal(t, "text/event-stream", media)
+	frame := readNativeFrame(t, response.Body, "event")
+	require.NotNil(t, frame.Event)
+	require.Equal(t, "real-time", frame.Event.EventID)
+	require.Equal(t, "inst:1/file", frame.Event.LogSourceID)
+	require.Equal(t, "hello", frame.Event.Message)
 	cancel()
 	response.Body.Close()
 	select {
@@ -102,9 +134,8 @@ func TestNativeLogHTTPRevocationStopsExistingConnection(t *testing.T) {
 	require.NoError(t, err)
 	defer response.Body.Close()
 	require.NoError(t, db.Model(&model.User{}).Where("username = ?", "admin").Update("status", model.UserStatusDisabled).Error)
-	raw, err := io.ReadAll(response.Body)
-	require.NoError(t, err)
-	require.Contains(t, string(raw), "FORBIDDEN")
+	frame := readNativeFrame(t, response.Body, "error")
+	require.Equal(t, "FORBIDDEN", frame.Code)
 	select {
 	case <-stopped:
 	case <-time.After(time.Second):

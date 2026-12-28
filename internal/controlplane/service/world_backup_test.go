@@ -2,12 +2,12 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,6 +19,8 @@ import (
 
 	cpgrpc "github.com/wcpe/JianManager/internal/controlplane/grpc"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/platform/worldbackup"
+	"github.com/wcpe/JianManager/internal/testutil/auditcheck"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
 
@@ -180,6 +182,7 @@ func TestWorldBackupHistoryAndRetention(t *testing.T) {
 	f := newWorldFixture(t)
 	f.save(t)
 	requests := make(chan *workerpb.CreateWorldBackupRequest, 4)
+	var retentionRun model.WorldBackupRun
 	for i := 1; i <= 4; i++ {
 		f.worker(func(_ context.Context, req *workerpb.CreateWorldBackupRequest) (*workerpb.CreateWorldBackupResponse, error) {
 			requests <- req
@@ -212,6 +215,7 @@ func TestWorldBackupHistoryAndRetention(t *testing.T) {
 			require.Equal(t, worldReceipt(i-1).SnapshotId, req.KnownSnapshotIds[0])
 		}
 		if i == 3 {
+			retentionRun = run
 			require.Equal(t, "failed", run.Retention)
 			require.Equal(t, "RETENTION_FAILED", run.ErrorCode)
 		}
@@ -222,15 +226,27 @@ func TestWorldBackupHistoryAndRetention(t *testing.T) {
 	p, err := f.svc.GetPolicy(f.inst.ID)
 	require.NoError(t, err)
 	require.NotNil(t, p.LastSuccessAt)
-	require.Eventually(t, func() bool {
-		var e model.AlertEvent
-		return f.db.First(&e).Error == nil && strings.Contains(e.Message, "RETENTION_FAILED")
-	}, time.Second, time.Millisecond*10)
+	f.svc.Stop()
+	var alerts []model.AlertEvent
+	require.NoError(t, f.db.Find(&alerts).Error)
+	require.Len(t, alerts, 1)
+	require.Equal(t, f.inst.ID, alerts[0].TargetID)
+	require.Equal(t, fmt.Sprintf("实例 #%d 世界备份已成功，保留策略执行失败（%s），任务 %s", f.inst.ID, retentionRun.ErrorCode, retentionRun.TaskID), alerts[0].Message)
 }
 
 func TestWorldBackupControlledFailures(t *testing.T) {
 	f := newWorldFixture(t)
 	f.save(t)
+	var policy model.WorldBackupPolicy
+	require.NoError(t, f.db.First(&policy).Error)
+	require.Equal(t, f.input.PasswordEnv, policy.PasswordEnv)
+	require.Equal(t, f.input.WorldDirs, policy.WorldDirs)
+	require.Equal(t, f.input.PluginDirs, policy.PluginDirs)
+	require.Equal(t, "storage.example.org/archive/isolated/"+worldbackup.RepositoryDir+"/"+f.inst.UUID, policy.Location)
+
+	runs := map[string]model.WorldBackupRun{}
+	var wantAlerts []string
+	wantStages := map[string][]string{}
 	for _, code := range []string{"NODE_OFFLINE", "WORKER_UNSUPPORTED", "TRANSPORT_UNTRUSTED", "AUTH_FAILED", "TOOL_MISSING", "REPOSITORY_UNAVAILABLE", "SOURCE_CHANGED", "UPLOAD_FAILED", "INTERNAL_ERROR", "INTERRUPTED"} {
 		if code != "NODE_OFFLINE" {
 			f.worker(func(ctx context.Context, req *workerpb.CreateWorldBackupRequest) (*workerpb.CreateWorldBackupResponse, error) {
@@ -260,22 +276,76 @@ func TestWorldBackupControlledFailures(t *testing.T) {
 		require.NoError(t, f.db.Where("task_id = ?", run.TaskID).First(&task).Error)
 		require.Equal(t, model.TaskStateFailed, task.State)
 		require.Equal(t, code, task.Error)
+		require.Empty(t, task.Result)
+		require.Equal(t, fmt.Sprintf("实例 #%d 世界备份", f.inst.ID), task.Title)
+		stages := []string{"复核停写状态与备份渠道"}
+		if code != "NODE_OFFLINE" {
+			stages = append(stages, "节点正在核对目录并创建加密快照")
+		}
+		wantStages[run.TaskID] = stages
+		require.Equal(t, stages[len(stages)-1], task.Detail)
+		require.Equal(t, policy.Location, run.Location)
+		require.Equal(t, f.inst.UUID, run.InstanceUUID)
+		require.Empty(t, run.RepositoryID)
+		require.Equal(t, "manual", run.Trigger)
+		require.Equal(t, "skipped", run.Retention)
+		runs[run.TaskID] = run
+		if code != "INTERRUPTED" {
+			wantAlerts = append(wantAlerts, fmt.Sprintf("实例 #%d 世界备份失败（%s），任务 %s", f.inst.ID, code, run.TaskID))
+		}
 	}
 	f.svc.Stop()
+
+	// 逐条核对持久化的任务、告警和审计字段，不将整表序列化后搜索敏感字面量。
+	var logs []model.TaskLog
+	require.NoError(t, f.db.Order("task_id, seq").Find(&logs).Error)
+	gotStages := map[string][]string{}
+	for _, entry := range logs {
+		require.EqualValues(t, len(gotStages[entry.TaskID])+1, entry.Seq)
+		gotStages[entry.TaskID] = append(gotStages[entry.TaskID], entry.Line)
+	}
+	require.Equal(t, wantStages, gotStages)
 	var alerts []model.AlertEvent
 	require.NoError(t, f.db.Find(&alerts).Error)
-	// 中断不发告警：CP 重启回收与用户主动取消都以 INTERRUPTED 收尾，
-	// 值班语义是「需要人处置的失败」，把每次重启/取消都告警只会淹没真实失败。
-	require.Len(t, alerts, 9, "除 INTERRUPTED 外每种失败各一条告警")
-	for _, table := range []string{"tasks", "task_logs", "world_backup_runs", "world_backup_policies", "audit_logs", "alert_events"} {
-		var rows []map[string]any
-		require.NoError(t, f.db.Table(table).Find(&rows).Error)
-		data, err := json.Marshal(rows)
-		require.NoError(t, err)
-		require.NotEmpty(t, rows)
-		require.NotContains(t, string(data), "sample-repository-password")
-		require.NotContains(t, string(data), "sample-object-secret")
+	var gotAlerts []string
+	for _, alert := range alerts {
+		require.Equal(t, f.inst.ID, alert.TargetID)
+		require.Equal(t, model.AlertTriggerBackupFailed, alert.TriggerType)
+		gotAlerts = append(gotAlerts, alert.Message)
 	}
+	require.ElementsMatch(t, wantAlerts, gotAlerts, "INTERRUPTED 不应告警")
+	var audits []model.AuditLog
+	require.NoError(t, f.db.Find(&audits).Error)
+	perAction := map[string]int{}
+	for _, a := range audits {
+		perAction[a.Action]++
+		switch a.Action {
+		case "world_backup.policy":
+			fields := auditcheck.Detail(t, a.Detail, "revision", "storageId", "enabled", "keepLast", "confirmed")
+			require.Equal(t, map[string]any{"revision": float64(policy.Revision), "storageId": float64(policy.StorageID), "enabled": true, "keepLast": float64(policy.KeepLast), "confirmed": true}, fields)
+			require.Empty(t, a.Error)
+		case "world_backup.start", "world_backup.finish":
+			fields := auditcheck.Detail(t, a.Detail, "taskId", "runId", "revision", "trigger", "state", "retention")
+			taskID, ok := fields["taskId"].(string)
+			require.True(t, ok)
+			run, ok := runs[taskID]
+			require.True(t, ok)
+			require.Equal(t, run.RunID, fields["runId"])
+			require.Equal(t, float64(policy.Revision), fields["revision"])
+			require.Equal(t, "manual", fields["trigger"])
+			require.Equal(t, "skipped", fields["retention"])
+			if a.Action == "world_backup.start" {
+				require.Equal(t, "pending", fields["state"])
+				require.Empty(t, a.Error)
+			} else {
+				require.Equal(t, run.State, fields["state"])
+				require.Equal(t, run.ErrorCode, a.Error)
+			}
+		default:
+			t.Fatalf("意外审计动作 %s", a.Action)
+		}
+	}
+	require.Equal(t, map[string]int{"world_backup.policy": 1, "world_backup.start": len(runs), "world_backup.finish": len(runs)}, perAction)
 }
 
 // countWorldAlerts 统计本夹具库中的备份失败告警事件数。
@@ -370,38 +440,36 @@ func countWorldRuns(t *testing.T, db *gorm.DB) int64 {
 // 正确语义是首次扫描发生在第一个节拍之后：节拍前不得产生任何执行记录与告警，
 // 节拍到来后到期策略正常派发成功。
 func TestWorldBackupStartupScanWaitsForFirstTick(t *testing.T) {
-	f := newWorldFixture(t)
-	f.save(t)
-	// 把策略改写成「启动时刻已到期」：复刻控制面停机窗口跨过 next_run_at 的现场。
-	past := time.Now().UTC().Add(-time.Minute)
-	require.NoError(t, f.db.Model(&model.WorldBackupPolicy{}).Where("instance_id = ?", f.inst.ID).Update("next_run_at", past).Error)
-	// 传输层就绪（对照组）：worker 假实现已注入连接池，节拍后的扫描必须能派发成功。
-	f.worker(func(context.Context, *workerpb.CreateWorldBackupRequest) (*workerpb.CreateWorldBackupResponse, error) {
-		return worldReceipt(1), nil
-	})
-	f.svc.scanInterval = 100 * time.Millisecond
+	synctest.Test(t, func(t *testing.T) {
+		f := newWorldFixture(t)
+		f.save(t)
+		// 把策略改写成「启动时刻已到期」：复刻控制面停机窗口跨过 next_run_at 的现场。
+		past := time.Now().UTC().Add(-time.Minute)
+		require.NoError(t, f.db.Model(&model.WorldBackupPolicy{}).Where("instance_id = ?", f.inst.ID).Update("next_run_at", past).Error)
+		// 传输层就绪（对照组）：worker 假实现已注入连接池，节拍后的扫描必须能派发成功。
+		f.worker(func(context.Context, *workerpb.CreateWorldBackupRequest) (*workerpb.CreateWorldBackupResponse, error) {
+			return worldReceipt(1), nil
+		})
 
-	require.NoError(t, f.svc.Start())
+		require.NoError(t, f.svc.Start())
 
-	// 首个节拍（100ms）之前的窗口内：不得产生任何执行记录，更不得产生告警。
-	// 修复前启动即扫描，run 记录在数毫秒内落库，该断言立即破裂。
-	deadline := time.Now().Add(50 * time.Millisecond)
-	for time.Now().Before(deadline) {
+		// 用虚拟时钟走完生产节拍，在边界前一纳秒和边界上分别检查。
+		synctest.Wait()
+		time.Sleep(f.svc.scanInterval - time.Nanosecond)
+		synctest.Wait()
 		require.Zero(t, countWorldRuns(t, f.db), "首次节拍之前不得执行到期扫描")
 		require.Zero(t, countWorldAlerts(t, f.db), "首次节拍之前不得产生告警")
-		time.Sleep(5 * time.Millisecond)
-	}
-
-	// 首个节拍之后：扫描应正常认领并派发成功。
-	require.Eventually(t, func() bool {
-		return countWorldRuns(t, f.db) == 1
-	}, 5*time.Second, 10*time.Millisecond, "首个节拍之后到期策略应被扫描派发")
-	var run model.WorldBackupRun
-	require.NoError(t, f.db.First(&run).Error)
-	require.Equal(t, "succeeded", f.wait(t, run.TaskID).State)
-	require.Equal(t, "scheduled", run.Trigger)
-	require.Empty(t, run.ErrorCode)
-	require.Zero(t, countWorldAlerts(t, f.db), "传输层就绪时启动后的首个扫描不得产生失败告警")
+		time.Sleep(time.Nanosecond)
+		synctest.Wait()
+		require.EqualValues(t, 1, countWorldRuns(t, f.db), "首个节拍应派发一次")
+		var run model.WorldBackupRun
+		require.NoError(t, f.db.First(&run).Error)
+		require.Equal(t, "succeeded", run.State)
+		require.NotNil(t, run.FinishedAt)
+		require.Equal(t, "scheduled", run.Trigger)
+		require.Empty(t, run.ErrorCode)
+		require.Zero(t, countWorldAlerts(t, f.db), "传输层就绪时启动后的首个扫描不得产生失败告警")
+	})
 }
 
 // TestWorldBackupStartupScanNoTransportNoFalseFailure 复现 R-01 的生产现场：
@@ -409,29 +477,29 @@ func TestWorldBackupStartupScanWaitsForFirstTick(t *testing.T) {
 // 首个节拍前不得产生任何执行记录与告警——修复前启动即扫描会立刻落一条 NODE_OFFLINE 失败
 // 并触发 backup_failed 告警，且 next_run_at 已被推进一个完整周期。
 func TestWorldBackupStartupScanNoTransportNoFalseFailure(t *testing.T) {
-	f := newWorldFixture(t)
-	f.save(t)
-	past := time.Now().UTC().Add(-time.Minute)
-	require.NoError(t, f.db.Model(&model.WorldBackupPolicy{}).Where("instance_id = ?", f.inst.ID).Update("next_run_at", past).Error)
-	// 与生产启动窗口一致：不注册任何 worker，传输层未装配。
-	f.svc.scanInterval = 100 * time.Millisecond
+	synctest.Test(t, func(t *testing.T) {
+		f := newWorldFixture(t)
+		f.save(t)
+		past := time.Now().UTC().Add(-time.Minute)
+		require.NoError(t, f.db.Model(&model.WorldBackupPolicy{}).Where("instance_id = ?", f.inst.ID).Update("next_run_at", past).Error)
+		// 与生产启动窗口一致：不注册任何 worker，传输层未装配。
 
-	require.NoError(t, f.svc.Start())
+		require.NoError(t, f.svc.Start())
 
-	deadline := time.Now().Add(50 * time.Millisecond)
-	for time.Now().Before(deadline) {
+		synctest.Wait()
+		time.Sleep(f.svc.scanInterval - time.Nanosecond)
+		synctest.Wait()
 		require.Zero(t, countWorldRuns(t, f.db), "传输层未装配时首次节拍前不得落 NODE_OFFLINE 失败记录")
 		require.Zero(t, countWorldAlerts(t, f.db), "传输层未装配时首次节拍前不得产生告警")
-		time.Sleep(5 * time.Millisecond)
-	}
 
-	// 此时立即停服：进程从未执行过扫描，策略的 next_run_at 必须保持原样不被推进，
-	// 下次启动后该策略仍在到期位置等待执行，而不是被推迟一个周期。
-	f.svc.Stop()
-	var policy model.WorldBackupPolicy
-	require.NoError(t, f.db.Where("instance_id = ?", f.inst.ID).First(&policy).Error)
-	require.NotNil(t, policy.NextRunAt)
-	require.WithinDuration(t, past, *policy.NextRunAt, time.Second, "未扫描就不得推进 next_run_at")
+		// 此时立即停服：进程从未执行过扫描，策略的 next_run_at 必须保持原样不被推进，
+		// 下次启动后该策略仍在到期位置等待执行，而不是被推迟一个周期。
+		f.svc.Stop()
+		var policy model.WorldBackupPolicy
+		require.NoError(t, f.db.Where("instance_id = ?", f.inst.ID).First(&policy).Error)
+		require.NotNil(t, policy.NextRunAt)
+		require.WithinDuration(t, past, *policy.NextRunAt, time.Second, "未扫描就不得推进 next_run_at")
+	})
 }
 
 func TestWorldBackupRecoverUnknown(t *testing.T) {

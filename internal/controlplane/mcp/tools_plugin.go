@@ -24,7 +24,7 @@ var pluginToolSpecs = []toolSpec{
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"id":             numberProp("实例 ID"),
+					"id":             resourceIDProp("实例 ID"),
 					"assetId":        numberProp("制品库中的插件制品 ID"),
 					"dir":            stringProp("可选：目标目录 plugins/mods/resourcepacks/datapacks，默认 plugins"),
 					"overwrite":      map[string]any{"type": "boolean", "description": "可选：是否覆盖同名文件，默认 false"},
@@ -58,7 +58,7 @@ var pluginToolSpecs = []toolSpec{
 // pluginNameSchema 生成「实例 ID + 制品名 + 目录」类工具的 InputSchema。
 func pluginNameSchema(extra map[string]any, required ...string) map[string]any {
 	props := map[string]any{
-		"id":             numberProp("实例 ID"),
+		"id":             resourceIDProp("实例 ID"),
 		"name":           stringProp("制品展示名（含 .jar/.zip 后缀，不含 .disabled）"),
 		"dir":            stringProp("可选：所在目录 plugins/mods/resourcepacks/datapacks，默认 plugins"),
 		"expectedSha256": stringProp("当前插件文件的 SHA-256 摘要"),

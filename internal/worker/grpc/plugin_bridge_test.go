@@ -132,6 +132,16 @@ func TestSendPluginCommand_ReceiptScope(t *testing.T) {
 	}
 }
 
+// receiptDeadline 让测试在读到实际桥帧后推进截止点，不与操作系统定时器竞速。
+type receiptDeadline struct{ context.Context }
+
+func (ctx receiptDeadline) Err() error {
+	if ctx.Context.Err() != nil {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
 // TestSendPluginCommand_MCPLateReceipt 复用外部编号重试时，迟到的失败回执不能串给新等待者或订阅者。
 func TestSendPluginCommand_MCPLateReceipt(t *testing.T) {
 	s, conn, nextEvent := newReceiptBridge(t, "inst-retry")
@@ -139,18 +149,26 @@ func TestSendPluginCommand_MCPLateReceipt(t *testing.T) {
 		InstanceUuid: "inst-retry", Wait: true,
 		Command: &workerpb.PluginCommand{Domain: "core", Action: "mcp", RequestId: "retry"},
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
-	defer cancel()
-	start := time.Now()
-	resp, err := s.SendPluginCommand(ctx, req)
-	require.NoError(t, err)
-	require.Less(t, time.Since(start), 2*time.Second)
-	require.False(t, resp.Success)
-	require.Equal(t, "transport", resp.Outcome)
-	require.Equal(t, "retry", resp.RequestId)
-	require.True(t, resp.Error == ws.ErrBridgeCommandTimeout.Error())
+	ctx, expire := context.WithCancel(t.Context())
+	defer expire()
+	type reply struct {
+		resp *workerpb.SendPluginCommandResponse
+		err  error
+	}
+	finished := make(chan reply, 1)
+	go func() {
+		resp, err := s.SendPluginCommand(receiptDeadline{ctx}, req)
+		finished <- reply{resp, err}
+	}()
 	var first map[string]any
 	require.NoError(t, conn.ReadJSON(&first))
+	expire()
+	got := <-finished
+	require.NoError(t, got.err)
+	require.False(t, got.resp.Success)
+	require.Equal(t, "transport", got.resp.Outcome)
+	require.Equal(t, "retry", got.resp.RequestId)
+	require.Equal(t, ws.ErrBridgeCommandTimeout.Error(), got.resp.Error)
 	oldID, _ := first["requestId"].(string)
 	require.True(t, strings.HasPrefix(oldID, ws.ProbeReadRequestPrefix))
 
@@ -163,12 +181,13 @@ func TestSendPluginCommand_MCPLateReceipt(t *testing.T) {
 		}})
 		return "ok", true
 	})
-	resp, err = s.SendPluginCommand(t.Context(), req)
+	resp, err := s.SendPluginCommand(t.Context(), req)
 	require.NoError(t, err)
 	require.Equal(t, "mcp", <-done)
 	require.NoError(t, lateErr)
 	require.NotEqual(t, oldID, newID)
-	require.True(t, resp.Success && resp.Output == "ok")
+	require.True(t, resp.Success)
+	require.Equal(t, "ok", resp.Output)
 	require.Equal(t, "retry", resp.RequestId)
 	require.NoError(t, conn.Close())
 	nextEvent(ws.PluginEventDisconnected)
@@ -188,7 +207,7 @@ func TestSendPluginCommand_MCPDisconnect(t *testing.T) {
 	require.False(t, resp.Success)
 	require.Equal(t, "transport", resp.Outcome)
 	require.Equal(t, "caller", resp.RequestId)
-	require.True(t, resp.Error == context.Canceled.Error())
+	require.Equal(t, context.Canceled.Error(), resp.Error)
 
 	// 心跳应是取消后第一帧，不能在它之前收到已取消的命令。
 	require.NoError(t, conn.WriteJSON(map[string]string{"type": "ping"}))
@@ -206,13 +225,10 @@ func TestSendPluginCommand_MCPDisconnect(t *testing.T) {
 		}
 		closed <- conn.Close()
 	}()
-	ctx, cancel = context.WithTimeout(t.Context(), 200*time.Millisecond)
-	defer cancel()
-	start := time.Now()
-	resp, err = s.SendPluginCommand(ctx, req)
+	resp, err = s.SendPluginCommand(t.Context(), req)
 	require.NoError(t, err)
 	require.NoError(t, <-closed)
-	require.Less(t, time.Since(start), 2*time.Second)
+	require.Equal(t, ws.ErrBridgeNotConnected.Error(), resp.Error)
 	require.False(t, resp.Success)
 	require.Equal(t, "transport", resp.Outcome)
 	require.Equal(t, "caller", resp.RequestId)
@@ -223,7 +239,7 @@ func TestSendPluginCommand_MCPDisconnect(t *testing.T) {
 	require.False(t, resp.Success)
 	require.Equal(t, "transport", resp.Outcome)
 	require.Equal(t, "caller", resp.RequestId)
-	require.True(t, resp.Error == ws.ErrBridgeNotConnected.Error())
+	require.Equal(t, ws.ErrBridgeNotConnected.Error(), resp.Error)
 }
 
 // TestQueryServerState_NoBridge 本节点未启用插件桥时返回 success=false + error（不 panic）。
@@ -240,13 +256,12 @@ func TestQueryServerState_NoBridge(t *testing.T) {
 func TestQueryServerState_NotConnected(t *testing.T) {
 	bridge := ws.NewPluginBridgeServer(bridgeTestSecret)
 	s := &Server{bridge: bridge}
-	start := time.Now()
-	resp, err := s.QueryServerState(context.Background(), &workerpb.QueryServerStateRequest{InstanceUuid: "nope"})
+	resp, err := s.queryServerState(t.Context(), &workerpb.QueryServerStateRequest{InstanceUuid: "nope"}, 0)
 	require.NoError(t, err)
 	assert.True(t, resp.Success)
 	assert.False(t, resp.Connected)
 	assert.Empty(t, resp.StateJson)
-	assert.Less(t, time.Since(start), time.Second) // 未连入即返回，未走 5s 等待
+	assert.Empty(t, resp.Error) // 即便等待窗口为零，仍应先判定没有连接
 }
 
 // TestQueryServerState_RoundTrip 探针连入时下发 query_state、探针回带 state_json 的 command_result，
@@ -289,24 +304,47 @@ func TestQueryServerState_Timeout(t *testing.T) {
 	bridge, _, conn := newStateBridgeServer(t, instance)
 	s := &Server{bridge: bridge}
 
-	// 探针读掉指令但不回执（模拟采集卡住）。
-	go func() { var m map[string]any; _ = conn.ReadJSON(&m) }()
+	// 服务端真实发送，探针不回执。零等待窗口让内部计时器确定性到期。
+	resp, err := s.queryServerState(t.Context(), &workerpb.QueryServerStateRequest{InstanceUuid: instance}, 0)
+	require.NoError(t, err)
+	require.True(t, resp.Success)
+	require.True(t, resp.Connected)
+	require.Empty(t, resp.StateJson)
+	require.Equal(t, ws.ErrBridgeCommandTimeout.Error(), resp.Error)
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+	var sent struct{ Action string }
+	require.NoError(t, conn.ReadJSON(&sent))
+	require.Equal(t, pluginActionQueryState, sent.Action)
+}
 
-	// 用一个短超时上下文的等价物：直接复用生产 5s 超时，但探针不回 → 走 Worker 侧超时分支。
-	// 为不让单测真等 5s，这里只断言降级语义（connected=true + state 空），并允许至多 ~6s。
-	done := make(chan *workerpb.QueryServerStateResponse, 1)
+func TestQueryServerState_CallerCancelReleasesReceipt(t *testing.T) {
+	const instance = "inst-state-cancel"
+	bridge, _, conn := newStateBridgeServer(t, instance)
+	s := &Server{bridge: bridge}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	type reply struct {
+		resp *workerpb.QueryServerStateResponse
+		err  error
+	}
+	done := make(chan reply, 1)
 	go func() {
-		resp, _ := s.QueryServerState(context.Background(), &workerpb.QueryServerStateRequest{InstanceUuid: instance})
-		done <- resp
+		resp, err := s.queryServerState(ctx, &workerpb.QueryServerStateRequest{InstanceUuid: instance}, time.Minute)
+		done <- reply{resp, err}
 	}()
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+	var sent struct{ Action string }
+	require.NoError(t, conn.ReadJSON(&sent))
+	require.Equal(t, pluginActionQueryState, sent.Action)
+	cancel()
 	select {
-	case resp := <-done:
-		assert.True(t, resp.Success)
-		assert.True(t, resp.Connected) // 探针在线，仅本次采集超时
-		assert.Empty(t, resp.StateJson)
-		assert.NotEmpty(t, resp.Error)
-	case <-time.After(7 * time.Second):
-		t.Fatal("QueryServerState 未在超时窗口内返回（应由 Worker 侧 5s 兜底降级）")
+	case got := <-done:
+		require.NoError(t, got.err)
+		require.True(t, got.resp.Connected)
+		require.Empty(t, got.resp.StateJson)
+		require.Equal(t, context.Canceled.Error(), got.resp.Error)
+	case <-time.After(5 * time.Second):
+		t.Fatal("取消后仍在等待探针")
 	}
 }
 

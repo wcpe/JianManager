@@ -9,6 +9,7 @@ import (
 	"gorm.io/gorm/logger"
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/testutil/memdb"
 )
 
 // 范围②：「正在启动的节点」读模型。
@@ -99,11 +100,7 @@ func TestListStartupProgress_EmptyIsNotNil(t *testing.T) {
 // 老库升级到这个版本但迁移还没跑时就是这样。节点列表是核心页面，
 // 不该因为一个可选的可观测性表缺失而整体 500。
 func TestListStartupProgress_MissingTableIsTolerated(t *testing.T) {
-	dsn := "file:nodestartup_missing_" + t.Name() + "?mode=memory&cache=shared"
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
-	if err != nil {
-		t.Fatalf("打开内存库失败: %v", err)
-	}
+	db := memdb.Open(t, &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 	// 刻意不迁移 NodeStartupProgress
 	svc := NewNodeService(db)
 

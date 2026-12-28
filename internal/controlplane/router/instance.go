@@ -35,30 +35,11 @@ func (h *InstanceHandler) List(c *gin.Context) {
 		return
 	}
 
-	// 多维筛选：节点/状态/角色/群组/环境/标签任意组合。
-	filter := service.InstanceFilter{
-		Env: c.Query("env"),
-		Tag: c.Query("tag"),
+	params, ok := parseInstanceSearchParams(c, access.IsPlatformAdmin)
+	if !ok {
+		return
 	}
-	if v := c.Query("nodeId"); v != "" {
-		if id, err := strconv.ParseUint(v, 10, 64); err == nil {
-			u := uint(id)
-			filter.NodeID = &u
-		}
-	}
-	if v := c.Query("status"); v != "" {
-		s := model.InstanceStatus(v)
-		filter.Status = &s
-	}
-	if v := c.Query("role"); v != "" {
-		r := model.InstanceRole(v)
-		filter.Role = &r
-	}
-	if v := c.Query("networkId"); v != "" {
-		u := uint(parseUintDefault(v, 0))
-		filter.NetworkID = &u
-	}
-
+	filter := params.InstanceFilter
 	// 非平台管理员强制按其可访问组过滤，忽略前端传入的 groupId
 	if !access.IsPlatformAdmin {
 		groupIDs := accessibleGroupIDs(access)
@@ -73,11 +54,6 @@ func (h *InstanceHandler) List(c *gin.Context) {
 		}
 		c.JSON(http.StatusOK, instances)
 		return
-	}
-
-	if v := c.Query("groupId"); v != "" {
-		u := uint(parseUintDefault(v, 0))
-		filter.GroupID = &u
 	}
 
 	instances, err := h.instanceSvc.List(filter)
@@ -96,7 +72,10 @@ func (h *InstanceHandler) Search(c *gin.Context) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "FORBIDDEN", "message": "权限不足"})
 		return
 	}
-	p := parseInstanceSearchParams(c, access.IsPlatformAdmin)
+	p, ok := parseInstanceSearchParams(c, access.IsPlatformAdmin)
+	if !ok {
+		return
+	}
 	p.Normalize()
 	items, total, err := h.instanceSvc.SearchInstances(instanceQueryScope(access), p)
 	if err != nil {
@@ -113,7 +92,10 @@ func (h *InstanceHandler) Aggregate(c *gin.Context) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "FORBIDDEN", "message": "权限不足"})
 		return
 	}
-	p := parseInstanceSearchParams(c, access.IsPlatformAdmin)
+	p, ok := parseInstanceSearchParams(c, access.IsPlatformAdmin)
+	if !ok {
+		return
+	}
 	agg, err := h.instanceSvc.AggregateInstances(instanceQueryScope(access), p)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "INTERNAL_ERROR", "message": "聚合实例计数失败"})
@@ -124,7 +106,7 @@ func (h *InstanceHandler) Aggregate(c *gin.Context) {
 
 // parseInstanceSearchParams 从 query 解析搜索/筛选/分页参数。
 // 非平台管理员忽略 groupId（其作用域由 instanceQueryScope 强制，与 List 一致）。
-func parseInstanceSearchParams(c *gin.Context, isAdmin bool) service.InstanceSearchParams {
+func parseInstanceSearchParams(c *gin.Context, isAdmin bool) (service.InstanceSearchParams, bool) {
 	p := service.InstanceSearchParams{
 		Query: c.Query("q"),
 		Sort:  c.Query("sort"),
@@ -135,9 +117,29 @@ func parseInstanceSearchParams(c *gin.Context, isAdmin bool) service.InstanceSea
 	if v := c.Query("uuid"); v != "" {
 		p.UUID = &v
 	}
-	if v := c.Query("nodeId"); v != "" {
-		u := uint(parseUintDefault(v, 0))
-		p.NodeID = &u
+	// 三个查询入口使用相同的 ID 规则，不能将无效条件悄悄丢弃或当成 0。
+	for _, key := range []string{"nodeId", "networkId", "groupId"} {
+		if key == "groupId" && !isAdmin {
+			continue
+		}
+		raw, provided := c.GetQuery(key)
+		if !provided {
+			continue
+		}
+		id, err := parseResourceID(raw)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": key + " 须为正整数"})
+			return p, false
+		}
+		value := uint(id)
+		switch key {
+		case "nodeId":
+			p.NodeID = &value
+		case "networkId":
+			p.NetworkID = &value
+		case "groupId":
+			p.GroupID = &value
+		}
 	}
 	if v := c.Query("status"); v != "" {
 		st := model.InstanceStatus(v)
@@ -147,23 +149,13 @@ func parseInstanceSearchParams(c *gin.Context, isAdmin bool) service.InstanceSea
 		r := model.InstanceRole(v)
 		p.Role = &r
 	}
-	if v := c.Query("networkId"); v != "" {
-		u := uint(parseUintDefault(v, 0))
-		p.NetworkID = &u
-	}
-	if isAdmin {
-		if v := c.Query("groupId"); v != "" {
-			u := uint(parseUintDefault(v, 0))
-			p.GroupID = &u
-		}
-	}
 	if v := c.Query("page"); v != "" {
 		p.Page = parseIntDefault(v, 0)
 	}
 	if v := c.Query("pageSize"); v != "" {
 		p.PageSize = parseIntDefault(v, 0)
 	}
-	return p
+	return p, true
 }
 
 // instanceQueryScope 返回查询作用域：平台管理员 nil（不限组）；否则其可访问组（空集=无可见实例）。

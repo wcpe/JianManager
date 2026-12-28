@@ -32,7 +32,7 @@ func isArchivePath(p string) bool {
 func (s *Server) ListArchiveEntries(ctx context.Context, req *workerpb.ListArchiveEntriesRequest) (*workerpb.ListArchiveEntriesResponse, error) {
 	inst, exists := s.manager.GetInstance(req.InstanceUuid)
 	if !exists {
-		return nil, fmt.Errorf("实例 %s 不存在", req.InstanceUuid)
+		return nil, instanceNotFound(req.InstanceUuid)
 	}
 	archivePath := filepath.Join(inst.WorkDir, req.Path)
 	if err := validatePath(inst.WorkDir, archivePath); err != nil {
@@ -107,7 +107,7 @@ func isSafeArchiveEntryName(name string) bool {
 func (s *Server) ReadArchiveEntry(ctx context.Context, req *workerpb.ReadArchiveEntryRequest) (*workerpb.ReadArchiveEntryResponse, error) {
 	inst, exists := s.manager.GetInstance(req.InstanceUuid)
 	if !exists {
-		return nil, fmt.Errorf("实例 %s 不存在", req.InstanceUuid)
+		return nil, instanceNotFound(req.InstanceUuid)
 	}
 	archivePath := filepath.Join(inst.WorkDir, req.Path)
 	if err := validatePath(inst.WorkDir, archivePath); err != nil {

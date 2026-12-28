@@ -1,13 +1,13 @@
 package decompiler
 
 import (
+	"bytes"
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/require"
 )
@@ -19,9 +19,7 @@ func TestCFRArgs(t *testing.T) {
 
 	// jar 内某 class：带 --jarfilter，类名去 .class、正斜杠保留。
 	args2 := cfrArgs("/tools/cfr.jar", "/work/Foo.jar", "com/example/Foo.class")
-	require.Contains(t, args2, "--jarfilter")
-	require.Contains(t, args2, "com/example/Foo")
-	require.NotContains(t, strings.Join(args2, " "), ".class")
+	require.Equal(t, []string{"-jar", "/tools/cfr.jar", "/work/Foo.jar", "--silent", "true", "--jarfilter", "com/example/Foo"}, args2)
 }
 
 func TestResolveJavaBin(t *testing.T) {
@@ -64,62 +62,28 @@ func TestRun_NoJavaOrCFR(t *testing.T) {
 	require.Contains(t, err.Error(), "CFR")
 }
 
-// findJavaForTest 找一个可用的 java：优先 JAVA_HOME/bin/java，否则 PATH。无则空串。
-func findJavaForTest() string {
-	exeName := "java"
-	if runtime.GOOS == "windows" {
-		exeName = "java.exe"
+// 纯内存覆盖边界。真实 class 和 jar 的编译、反编译与执行由 Worker 集成测试统一验证。
+func TestCFRResult(t *testing.T) {
+	_, err := cfrResult([]byte("\n\t  "))
+	require.Error(t, err)
+	for _, n := range []int{MaxOutputBytes - 1, MaxOutputBytes, MaxOutputBytes + 1} {
+		res, err := cfrResult(bytes.Repeat([]byte{'x'}, n))
+		require.NoError(t, err)
+		require.Len(t, res.Source, min(MaxOutputBytes, n))
+		require.Equal(t, n > MaxOutputBytes, res.Truncated)
+		require.Equal(t, "CFR "+CFRVersion, res.Decompiler)
 	}
-	if jh := os.Getenv("JAVA_HOME"); jh != "" {
-		cand := filepath.Join(jh, "bin", exeName)
-		if fileExists(cand) {
-			return cand
-		}
-	}
-	if p, err := exec.LookPath(exeName); err == nil {
-		return p
-	}
-	return ""
 }
 
-// TestRun_RealCFR 真机端到端：下载 CFR（sha256 pin）→ 编译一个 class → CFR 反编译出源码。
-// 需要 JDK（含 javac）与联网；缺任一即跳过（标「待真机验」）。
-func TestRun_RealCFR(t *testing.T) {
-	if testing.Short() {
-		t.Skip("short 模式跳过真机 CFR 反编译")
-	}
-	java := findJavaForTest()
-	if java == "" {
-		t.Skip("无可用 JDK，跳过真机反编译")
-	}
-	javac := strings.TrimSuffix(java, "java") + "javac"
-	if runtime.GOOS == "windows" {
-		javac = strings.TrimSuffix(java, "java.exe") + "javac.exe"
-	}
-	if !fileExists(javac) {
-		t.Skip("无 javac，跳过真机反编译")
-	}
-
-	// 解析 CFR（按需下载到临时缓存，sha256 pin 校验真实 jar）。
-	cache := filepath.Join(t.TempDir(), "cache")
-	p := NewProvider(Config{CacheDir: cache, AllowDownload: true})
-	cfrJar, err := p.Resolve()
-	if err != nil {
-		t.Skipf("CFR 不可用（可能无网络）: %v", err)
-	}
-
-	// 写一个最小 Java 类并编译。
-	src := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(src, "Hello.java"),
-		[]byte("public class Hello {\n  public int add(int a,int b){ return a+b; }\n}\n"), 0o644))
-	out, err := exec.Command(javac, filepath.Join(src, "Hello.java")).CombinedOutput()
-	require.NoError(t, err, "javac 失败: %s", out)
-	classFile := filepath.Join(src, "Hello.class")
-	require.FileExists(t, classFile)
-
-	res, err := Run(context.Background(), Options{JavaBin: java, CFRJar: cfrJar, Target: classFile})
+func TestCFRResultUTF8(t *testing.T) {
+	prefix := bytes.Repeat([]byte{'x'}, MaxOutputBytes-1)
+	res, err := cfrResult(append(prefix, []byte("汉字")...))
 	require.NoError(t, err)
-	require.Contains(t, res.Source, "public class Hello")
-	require.Contains(t, res.Source, "add")
-	require.Equal(t, "CFR "+CFRVersion, res.Decompiler)
+	require.True(t, res.Truncated)
+	require.True(t, utf8.ValidString(res.Source))
+	require.Len(t, res.Source, MaxOutputBytes-1)
+
+	raw, err := cfrResult([]byte("x\xffy"))
+	require.NoError(t, err)
+	require.Equal(t, "x\uFFFDy", raw.Source)
 }

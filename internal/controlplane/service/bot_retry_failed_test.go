@@ -310,7 +310,7 @@ func TestRetryFailed_SkipsExpiredScenarioInsteadOfAccepting(t *testing.T) {
 	require.Empty(t, loaded.ErrorCode, "未发起新尝试时不得覆盖原错误码")
 	require.Equal(t, "RUNTIME_MISSING", loaded.LastError, "未发起新尝试时不得覆盖原失败原因")
 
-	count, _, err := svc.prepareStopIntent(context.Background(), session.ID, "test")
+	count, _, err := svc.prepareStopIntent(context.Background(), session.ID, "test", BotLoadIntentStop)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), count, "status 非 stopped 才会纳入停止派发，避免 Worker 运行时隐形占容量")
 	require.NoError(t, svc.persistStopBatchResult(context.Background(), []botLoadDispatchItem{{bot: loaded, accepted: true}}))

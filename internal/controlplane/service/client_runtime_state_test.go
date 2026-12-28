@@ -34,7 +34,8 @@ func TestClientRuntimeState_RecordHeartbeatUpsertsLatest(t *testing.T) {
 		ChannelID: "s1", MachineID: "m1", PlayerName: "Alex", IP: "1.1.1.1", Platform: "windows",
 		JavaVersion: "17", Launcher: "HMCL", CoreVersion: "3", LocalVersion: 14,
 	}))
-	time.Sleep(time.Millisecond)
+	previous := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	require.NoError(t, db.Model(&model.ClientRuntimeState{}).Where("channel_id = ? AND machine_id = ?", "s1", "m1").UpdateColumns(map[string]any{"first_seen_at": previous, "last_heartbeat_at": previous}).Error)
 	require.NoError(t, svc.RecordHeartbeat(ClientRuntimeHeartbeatInput{
 		ChannelID: "s1", MachineID: "m1", PlayerName: "Steve", IP: "2.2.2.2", Platform: "linux",
 		JavaVersion: "21", Launcher: "PCL2", CoreVersion: "4", LocalVersion: 15,
@@ -48,8 +49,8 @@ func TestClientRuntimeState_RecordHeartbeatUpsertsLatest(t *testing.T) {
 	require.Equal(t, "linux", rows[0].Platform)
 	require.Equal(t, "4", rows[0].CoreVersion)
 	require.Equal(t, 15, rows[0].LocalVersion)
-	require.False(t, rows[0].FirstSeenAt.IsZero())
-	require.False(t, rows[0].LastHeartbeatAt.IsZero())
+	require.True(t, rows[0].FirstSeenAt.Equal(previous))
+	require.True(t, rows[0].LastHeartbeatAt.After(previous))
 }
 
 func TestClientRuntimeState_OverviewSeparatesRuntimeAndTelemetry(t *testing.T) {

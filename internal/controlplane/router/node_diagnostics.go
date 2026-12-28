@@ -54,7 +54,7 @@ func (h *NodeDiagnosticsHandler) PullSelfLog(c *gin.Context) {
 		return
 	}
 
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	id, err := parseResourceID(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_NODE_ID"})
 		return

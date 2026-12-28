@@ -24,6 +24,7 @@ import (
 	"github.com/wcpe/JianManager/internal/controlplane/database"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/platform/dataroot"
+	"github.com/wcpe/JianManager/internal/platform/httpclient"
 )
 
 var (
@@ -395,7 +396,7 @@ func (s *AssetService) IngestFromURL(ctx context.Context, rawURL string, p Inges
 	if err != nil {
 		return nil, fmt.Errorf("构造下载请求失败: %w", err)
 	}
-	resp, err := s.outboundClient().Do(req)
+	resp, err := httpclient.DoArtifactGET(s.outboundClient(), req)
 	if err != nil {
 		return nil, fmt.Errorf("下载失败: %w", err)
 	}

@@ -17,6 +17,11 @@ import (
 
 func TestWorldBackupExcludesLifecycleWithoutHoldingLocks(t *testing.T) {
 	m := NewManager(t.TempDir())
+	// 这里只测实例互斥和释放，不把宿主所有进程的枚举耗时算进锁等待。
+	m.inspectBackupDir = func(ctx context.Context, dir string) error {
+		require.NotEmpty(t, dir)
+		return ctx.Err()
+	}
 	m.SetMemGuard(MemGuardConfig{Disabled: true})
 	for _, id := range []string{"target", "other"} {
 		require.NoError(t, m.Create(id, id, "test", "", t.TempDir(), nil, false, ProcessTypeDirect, "", "", 0, 0))
@@ -95,6 +100,11 @@ func TestWorldBackupRejectsUncertainStateAndLiveProcesses(t *testing.T) {
 
 func TestWorldBackupRestoreReservationIsScopedAndReentrantSafe(t *testing.T) {
 	m := NewManager(t.TempDir())
+	// 这里只测实例互斥和释放，不把宿主所有进程的枚举耗时算进锁等待。
+	m.inspectBackupDir = func(ctx context.Context, dir string) error {
+		require.NotEmpty(t, dir)
+		return ctx.Err()
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	for _, id := range []string{"target", "other"} {
@@ -174,4 +184,26 @@ func TestWorldBackupChecksDockerRestartPolicy(t *testing.T) {
 			}
 		})
 	}
+}
+
+// 宿主进程检查未通过时必须撤销预留，后续请求可以重新检查。
+func TestWorldBackupReleasesAfterProcessCheckFailure(t *testing.T) {
+	m := NewManager(t.TempDir())
+	root := t.TempDir()
+	require.NoError(t, m.Create("target", "target", "test", "", root, nil, false, ProcessTypeDirect, "", "", 0, 0))
+	calls := 0
+	m.inspectBackupDir = func(ctx context.Context, dir string) error {
+		calls++
+		require.Equal(t, root, dir)
+		if calls == 1 {
+			return ErrWorldBackupNotStopped
+		}
+		return ctx.Err()
+	}
+	_, _, err := m.BeginWorldBackup(t.Context(), "target")
+	require.ErrorIs(t, err, ErrWorldBackupNotStopped)
+	_, release, err := m.BeginWorldBackup(t.Context(), "target")
+	require.NoError(t, err)
+	defer release()
+	require.Equal(t, 2, calls)
 }

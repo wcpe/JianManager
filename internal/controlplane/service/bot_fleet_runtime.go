@@ -440,6 +440,7 @@ type botFleetSnapshotCall struct {
 
 // BotFleetRuntimeCoordinator 协调 runtime 流、完整快照和有界去重，不启动全局后台守护。
 type BotFleetRuntimeCoordinator struct {
+	logger        *slog.Logger
 	ingester      *BotFleetRuntimeService
 	client        BotFleetRuntimeClient
 	capacitySink  BotFleetCapacityGenerationSink
@@ -533,7 +534,11 @@ func (c *BotFleetRuntimeCoordinator) handleActionEvent(ctx context.Context, node
 		if event != nil {
 			errorCode = event.ErrorCode
 		}
-		slog.Warn("Bot 动作事件已丢弃",
+		logger := c.logger
+		if logger == nil {
+			logger = slog.Default()
+		}
+		logger.Warn("Bot 动作事件已丢弃",
 			"decision", result.Decision,
 			"actionRunId", result.ActionRunID,
 			"botUuid", result.BotUUID,

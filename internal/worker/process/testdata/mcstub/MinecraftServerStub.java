@@ -12,32 +12,26 @@
 //
 // 行为（与真实 MC 服务端的可观测特征一一对应）：
 //   - 启动后周期性向 stdout 追加日志行（模拟服务端日志），供采集/Terminal 侧观察；
-//   - 读 stdin 的 `stop` 后走优雅关服序列（打印 save-all / stopping）再退出——wrapper 的
+//   - 读 stdin 的 `stop` 后走优雅关服序列再退出——wrapper 的
 //     `stop` 控制帧因此能被消费，停止不再是「等到超时被强杀」；
 //   - 注册 SIGTERM shutdown hook，收到信号同样走优雅关服序列（direct/强杀路径验收用）；
-//   - `--port N` 时在 127.0.0.1:N 上起最小 HTTP 服务，`/metrics` 返回 200——健康巡检的响应
-//     维度（HTTPHealthProbe）因此有真实可达目标；不给 --port 则完全不起监听（不可达形态）。
-//   - `--log <file>` 时把每一行同时追写进该文件（模拟真实服务端自己的 logs/latest.log）。
-//     为什么需要：真实 MC 的日志采集读的是**实例目录下的日志文件**，而不是进程 stdout；
-//     stdout 在 wrapper 链路里只经控制连接转发，而控制连接在 wrapper 收到 stop 后立即断开，
-//     停止过程的最后几行往往来不及转发。沿用 stdout 做断言会把「采集还没看到」误判成
-//     「停止没走控制帧」。直接落盘才是与服务端一致的观测面。
-//
-// 用法：java -cp <classes> MinecraftServerStub [--port <n>] [--name <name>]
+//   - --metrics 由系统分配空闲端口，启动成功后通过独立的回环连接告知测试端。
+//   - 该连接只传生命周期事件，不依赖控制台转发、日志文案或轮询磁盘。
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 
 import java.io.BufferedReader;
-import java.io.FileOutputStream;
+import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
-import java.io.PrintWriter;
+import java.net.Socket;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -48,26 +42,29 @@ public final class MinecraftServerStub {
     private static final AtomicBoolean stopping = new AtomicBoolean(false);
     private static volatile HttpServer httpServer;
     private static volatile String name = "stub";
-    private static volatile PrintWriter logFile;
+    // 与 Go 夹具的事件编号一致。信号、EOF 以及 end 均不能冒充 stop 指令。
+    private static final int READY = 1;
+    private static final int CONSOLE_STOP = 2;
+    private static final int SAVED = 3;
+    private static final int NORMAL_EXIT = 4;
+    private static final CountDownLatch saved = new CountDownLatch(1);
+    private static DataOutputStream events;
 
     public static void main(String[] args) throws Exception {
-        int port = 0;
-        String logPath = null;
+        boolean metrics = false;
+        int eventPort = 0;
         for (int i = 0; i < args.length; i++) {
-            if ("--port".equals(args[i]) && i + 1 < args.length) {
-                port = Integer.parseInt(args[++i]);
-            } else if ("--name".equals(args[i]) && i + 1 < args.length) {
+            if ("--metrics".equals(args[i])) {
+                metrics = true;
+            } else if ("--name".equals(args[i])) {
                 name = args[++i];
-            } else if ("--log".equals(args[i]) && i + 1 < args.length) {
-                logPath = args[++i];
+            } else if ("--events".equals(args[i])) {
+                eventPort = Integer.parseInt(args[++i]);
             }
         }
-        if (logPath != null) {
-            // 追加写：模拟服务端自己的日志文件（重启时不清空，与常见 MC 日志行为一致）。
-            logFile = new PrintWriter(new FileOutputStream(logPath, true), true);
-        }
+        Socket socket = new Socket("127.0.0.1", eventPort);
+        events = new DataOutputStream(socket.getOutputStream());
 
-        // shutdown hook：SIGTERM / SIGINT（wrapper 的兜底信号路径）走同一条优雅关服序列。
         Runtime.getRuntime().addShutdownHook(new Thread(new Runnable() {
             @Override
             public void run() {
@@ -78,12 +75,13 @@ public final class MinecraftServerStub {
         log("Starting minecraft server stub " + name);
         log("Done (0.421s)! For help, type \"help\"");
 
-        if (port > 0) {
-            startHttp(port);
-            log("Metrics endpoint listening on 127.0.0.1:" + port);
+        if (metrics) {
+            startHttp(0);
         }
+        events.writeByte(READY);
+        events.writeShort(metrics ? httpServer.getAddress().getPort() : 0);
+        events.flush();
 
-        // 周期性日志：模拟真实服务端的持续输出，供采集侧与终端观察（也证明进程真的在跑）。
         final ScheduledExecutorService ticker = Executors.newSingleThreadScheduledExecutor();
         ticker.scheduleAtFixedRate(new Runnable() {
             private int n = 0;
@@ -129,28 +127,36 @@ public final class MinecraftServerStub {
         console.setName("console");
         console.start();
 
-        // 主线程等待关服完成。
-        while (!stopping.get()) {
-            Thread.sleep(100);
-        }
+        // 收到停止意图时保存可能尚未完成，等到 shutdown 确实收尾再退出。
+        saved.await();
         ticker.shutdownNow();
-        log("Server stub stopped");
-        // 刻意用显式退出：shutdown hook 已经跑过，不再依赖 JVM 收尾判定。
-        Runtime.getRuntime().halt(0);
+        events.writeByte(NORMAL_EXIT);
+        events.flush();
+        socket.close();
+        System.exit(0);
     }
 
     private static void shutdown(String reason) {
         if (!stopping.compareAndSet(false, true)) {
             return;
         }
-        log("[Server thread/INFO] Stopping the server (" + reason + ")");
-        log("[Server thread/INFO] Saving worlds");
-        log("[Server thread/INFO] Saving chunks for level 'world'/overworld");
-        HttpServer srv = httpServer;
-        if (srv != null) {
-            srv.stop(0);
+        try {
+            if ("console-stop".equalsIgnoreCase(reason)) {
+                events.writeByte(CONSOLE_STOP);
+            }
+            log("[Server thread/INFO] Stopping the server (" + reason + ")");
+            log("[Server thread/INFO] Saving worlds");
+            HttpServer srv = httpServer;
+            if (srv != null) {
+                srv.stop(0);
+            }
+            events.writeByte(SAVED);
+            events.flush();
+        } catch (IOException ex) {
+            throw new IllegalStateException(ex);
+        } finally {
+            saved.countDown();
         }
-        log("[Server thread/INFO] Saving worlds complete");
     }
 
     private static void startHttp(int port) throws IOException {
@@ -175,10 +181,5 @@ public final class MinecraftServerStub {
     private static void log(String line) {
         System.out.println(line);
         System.out.flush();
-        PrintWriter f = logFile;
-        if (f != null) {
-            f.println(line);
-            f.flush();
-        }
     }
 }

@@ -1,73 +1,118 @@
 package jdk
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
-	"strings"
+	"net/url"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
-// stallServer 返回一个「发部分字节后永久挂起」的下载服务器，模拟下载流中途被掐
-// （真机复现：经 SOCKS5 代理下载 temurin 21 卡 48%）。block 关闭后 handler 退出。
-func stallServer(t *testing.T, block chan struct{}) *httptest.Server {
-	t.Helper()
+// 在给定阶段停住请求，等待用户或看门狗主动取消。测试用虚拟时钟推进。
+type pausedDownload struct {
+	body bool
+	stop context.CancelFunc
+}
+
+func (p pausedDownload) RoundTrip(req *http.Request) (*http.Response, error) {
+	if p.stop != nil {
+		p.stop()
+	}
+	if !p.body {
+		<-req.Context().Done()
+		return nil, req.Context().Err()
+	}
+	body := io.MultiReader(bytes.NewReader(make([]byte, 1024)), stalledReader{req.Context()})
+	return &http.Response{StatusCode: http.StatusOK, Request: req, ContentLength: 4096, Body: io.NopCloser(body)}, nil
+}
+
+type stalledReader struct{ ctx context.Context }
+
+func (r stalledReader) Read([]byte) (int, error) {
+	<-r.ctx.Done()
+	return 0, r.ctx.Err()
+}
+
+func TestDownload_StallCancelClassifiedAsNetwork(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body bool
+	}{{"等待响应头", false}, {"收到部分响应体", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				client := &http.Client{Transport: pausedDownload{body: tc.body}}
+				var progress []int
+				record := func(percent int, _ string) { progress = append(progress, percent) }
+				err := downloadAndExtractStallParams(t.Context(), client, "https://jdk.example.test", "", record, downloadStallTimeout, stallCheckInterval)
+				var stall *downloadStallError
+				require.ErrorAs(t, err, &stall)
+				require.Equal(t, downloadStallTimeout, stall.after)
+				require.ErrorIs(t, err, context.Canceled)
+				require.True(t, isNetworkError(err))
+				require.EqualError(t, err, "下载停滞已中断：连续 "+downloadStallTimeout.String()+" 无字节进展，疑似下载流被掐断/代理断流: "+context.Canceled.Error()+networkHint)
+				if tc.body {
+					require.Equal(t, []int{25}, progress)
+				} else {
+					require.Empty(t, progress)
+				}
+			})
+		})
+	}
+}
+
+func TestDownload_CancelBeforeHeaders(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		client := &http.Client{Transport: pausedDownload{stop: cancel}}
+		err := downloadAndExtractStallParams(ctx, client, "https://jdk.example.test", "", nil, downloadStallTimeout, stallCheckInterval)
+		require.ErrorIs(t, err, context.Canceled)
+		require.False(t, isNetworkError(err))
+		var requestErr *url.Error
+		require.ErrorAs(t, err, &requestErr)
+		require.EqualError(t, err, "下载失败: "+requestErr.Error())
+	})
+}
+
+// 用真实连接收到第一段内容后主动取消，不靠等待猜测请求是否已建立。
+func TestDownload_UserCancelNotMisclassified(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Length", "1048576")
+		w.Header().Set("Content-Length", "4096")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(make([]byte, 1024))
-		if f, ok := w.(http.Flusher); ok {
-			f.Flush()
-		}
-		<-block
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
 	}))
-	return srv
-}
-
-// TestDownload_StallCancelClassifiedAsNetwork 停滞看门狗掐断的下载 → 错误须含
-// 停滞说明并归网络类（追加引导），而非裸 "context canceled"。
-func TestDownload_StallCancelClassifiedAsNetwork(t *testing.T) {
-	block := make(chan struct{})
-	srv := stallServer(t, block)
 	defer srv.Close()
-	defer close(block) // LIFO：先解锁挂起的 handler，再 srv.Close()，避免 teardown 死锁
-
-	err := downloadAndExtractStallParams(context.Background(), srv.Client(), srv.URL, t.TempDir(), nil,
-		120*time.Millisecond, 20*time.Millisecond)
-	if err == nil {
-		t.Fatal("停滞下载应失败")
-	}
-	if !strings.Contains(err.Error(), "下载停滞") {
-		t.Fatalf("停滞掐断的错误应含「下载停滞」说明，实际: %v", err)
-	}
-	if !strings.Contains(err.Error(), "疑似网络受限") {
-		t.Fatalf("停滞掐断应归网络类（追加引导），实际: %v", err)
-	}
-}
-
-// TestDownload_UserCancelNotMisclassified 用户主动取消（强停，外部 ctx cancel）
-// → 不得误标为网络受限、不得说成下载停滞。
-func TestDownload_UserCancelNotMisclassified(t *testing.T) {
-	block := make(chan struct{})
-	srv := stallServer(t, block)
-	defer srv.Close()
-	defer close(block) // LIFO：先解锁挂起的 handler，再 srv.Close()，避免 teardown 死锁
-
-	ctx, cancel := context.WithCancel(context.Background())
-	go func() {
-		time.Sleep(80 * time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	var progress int
+	stop := func(percent int, _ string) {
+		progress = percent
 		cancel()
-	}()
-	err := downloadAndExtractStallParams(ctx, srv.Client(), srv.URL, t.TempDir(), nil,
-		10*time.Second, 20*time.Millisecond)
-	if err == nil {
-		t.Fatal("被取消的下载应失败")
 	}
-	if strings.Contains(err.Error(), "疑似网络受限") {
-		t.Fatalf("用户主动取消不应误标网络受限，实际: %v", err)
-	}
-	if strings.Contains(err.Error(), "下载停滞") {
-		t.Fatalf("用户主动取消不应说成下载停滞，实际: %v", err)
-	}
+	err := downloadAndExtractStallParams(ctx, srv.Client(), srv.URL, t.TempDir(), stop,
+		downloadStallTimeout, stallCheckInterval)
+	require.Greater(t, progress, 0)
+	require.False(t, isNetworkError(err))
+	require.ErrorIs(t, err, context.Canceled)
+	require.EqualError(t, err, "写入临时文件失败: "+context.Canceled.Error())
+}
+
+func TestDownload_CancelSourceLookup(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	client := &http.Client{Transport: pausedDownload{stop: cancel}}
+	_, err := foojayFetch(ctx, client, "https://jdk.example.test")
+	require.ErrorIs(t, err, context.Canceled)
+	require.False(t, isNetworkError(err))
+	var requestErr *url.Error
+	require.ErrorAs(t, err, &requestErr)
+	require.EqualError(t, err, "foojay 查询失败: "+requestErr.Error())
 }

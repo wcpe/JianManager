@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/platform/httpclient"
 )
 
 type githubReleaseSourceConfig struct {
@@ -109,7 +110,7 @@ func (p *GitHubReleaseArtifactProvider) ListVersions(ctx context.Context, source
 			client = configured
 		}
 	}
-	resp, err := client.Do(req)
+	resp, err := httpclient.DoArtifactGET(client, req)
 	if err != nil {
 		return nil, fmt.Errorf("请求 GitHub Releases 失败: %w", err)
 	}

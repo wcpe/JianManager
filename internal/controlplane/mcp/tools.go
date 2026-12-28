@@ -142,10 +142,7 @@ var allToolSpecs = []toolSpec{
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"nodeId": map[string]any{
-						"type":        "number",
-						"description": "可选：仅返回该节点上的实例",
-					},
+					"nodeId": resourceIDProp("可选：仅返回该节点上的实例"),
 				},
 			},
 		},
@@ -178,10 +175,7 @@ var allToolSpecs = []toolSpec{
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"id": map[string]any{
-						"type":        "number",
-						"description": "实例 ID",
-					},
+					"id": resourceIDProp("实例 ID"),
 					"limit": map[string]any{
 						"type":        "number",
 						"description": "返回条数上限，首屏默认 50，最大 200，续页省略时沿用首屏条数上限",
@@ -465,7 +459,7 @@ func dispatchTool(ctx context.Context, deps ToolDeps, p *service.AgentPrincipal,
 		}
 		var nodeFilter *uint
 		if v, ok := args["nodeId"]; ok {
-			nid, err := toUint(v)
+			nid, err := resourceID(v)
 			if err != nil {
 				return toolErr("参数 nodeId 无效: " + err.Error())
 			}
@@ -895,14 +889,15 @@ func emptySchema() map[string]any {
 	}
 }
 
+func resourceIDProp(desc string) map[string]any {
+	return map[string]any{"type": "integer", "minimum": 1, "description": desc}
+}
+
 func idSchema(desc string) map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"id": map[string]any{
-				"type":        "number",
-				"description": desc,
-			},
+			"id": resourceIDProp(desc),
 		},
 		"required": []string{"id"},
 	}
@@ -913,7 +908,19 @@ func requireID(args map[string]any) (uint, error) {
 	if !ok {
 		return 0, fmt.Errorf("缺少必填参数 id")
 	}
-	return toUint(v)
+	return resourceID(v)
+}
+
+// 资源主键必须为正；偏移量、计数等非负参数仍使用 toUint。
+func resourceID(value any) (uint, error) {
+	id, err := toUint(value)
+	if err != nil {
+		return 0, err
+	}
+	if id == 0 {
+		return 0, fmt.Errorf("须为正整数")
+	}
+	return id, nil
 }
 
 // inheritInstanceLogPage 只补齐省略的条件。显式空值也交给协调器比对，

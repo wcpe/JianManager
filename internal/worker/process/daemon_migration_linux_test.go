@@ -19,7 +19,7 @@ import (
 func TestMigratedDaemonSocketRecoversAndStops(t *testing.T) {
 	for _, recoverAtStartup := range []bool{true, false} {
 		t.Run(map[bool]string{true: "启动恢复", false: "运行期收养"}[recoverAtStartup], func(t *testing.T) {
-			h := newRealAdoptHarness(t, 0)
+			h := newRealAdoptHarness(t, noStubProbe)
 			rec := waitPIDRecord(t, h.pidDir, h.uuid)
 			oldDir := h.pidDir
 			newDir := shortDaemonPIDDir(t)

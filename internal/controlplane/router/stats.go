@@ -36,14 +36,7 @@ func NewStatsHandler(stats *service.StatsService, authz *service.AuthzService) *
 // 也不会把同一 IP 后的多个合法调用方算成一份配额。
 const StatsTokenScopeHeader = "X-JM-Stats-Token"
 
-// RegisterRoutes 注册 /stats 六组只读端点。
-//
-// 调用方须已挂 statsAuth + statsScreen。
-//
-// 路径直接写成完整的 `/stats/...`（而不是 `rg.Group("/stats")` + 相对路径）：
-// `scripts/check-openapi.sh` 的路由一致性校验按 `rg.GET("<path>")` 的字面量抽取路由，
-// 用 Group 前缀会让六条端点全部抽不到，从而一直落在「OpenAPI 声明了但 Gin 未实现」的
-// 缺口列表里——那样这个校验对 /stats/* 就完全失效了。
+// RegisterRoutes 注册五个只读统计端点。调用方须已挂 statsAuth 与 statsScreen。
 func (h *StatsHandler) RegisterRoutes(rg *gin.RouterGroup) {
 	rg.GET("/stats/overview", h.Overview)
 	rg.GET("/stats/instances", h.Instances)

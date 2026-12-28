@@ -62,7 +62,7 @@ func TestLineWithoutClockKeepsRawAndDoesNotInventTime(t *testing.T) {
 	require.Equal(t, StatusRaw, ParseStatus(ev.Fields[FieldParseStatus]),
 		"无法解析的行必须标记 RAW，不得伪装成 OK")
 	require.Equal(t, "", ev.Level, "解析失败绝不发明 level")
-	require.Contains(t, ev.Message, raw, "解析失败必须保留原文")
+	require.Equal(t, raw, ev.Message, "解析失败必须保留原文")
 	// 无语义时间：事件时间留空由上层回退 ingest 时间，不由本层发明。
 	require.Equal(t, "", ev.EventTimeUTC, "本层不得为无时间行发明事件时间")
 }

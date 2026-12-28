@@ -4,6 +4,7 @@ package process
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -33,7 +34,7 @@ import (
 // 这条链路是 CP 面板从「无此实例」收敛回来的唯一入口：心跳是 CP 认状态的唯一真源
 // （除此之外，实例清单本身由 `GetAllInstanceStates` 提供）。若收养登记了却没进快照，CP 依旧看不见它。
 func TestAdoptedHeartbeatReportsRunning(t *testing.T) {
-	h := newRealAdoptHarness(t, 0)
+	h := newRealAdoptHarness(t, noStubProbe)
 	h.adopt(t)
 
 	rec := waitPIDRecord(t, h.pidDir, h.uuid)
@@ -60,13 +61,12 @@ func TestAdoptedHeartbeatReportsRunning(t *testing.T) {
 //     「存活即健康」，`Readiness` 与 `Healthy` 仍为 true，但下面「停掉监听后必须转不健康」的
 //     姊妹用例会转红——两条一起才算把响应维度钉住。
 func TestAdoptedHealthScanCoversHealthy(t *testing.T) {
-	port := freeTCPPort(t)
-	h := newRealAdoptHarness(t, port)
+	h := newRealAdoptHarness(t, healthyStubProbe)
+	port := h.probePort
 
 	// 前置：夹具的 /metrics 必须真的可达，否则「响应维度通过」可能是「无可用探针端口」的
 	// 兼容分支（health_scan.go:878 的 port<=0 兜底）而非真的探到了。两者含义完全不同。
-	require.Eventually(t, func() bool { return metrics.HTTPHealthProbe(healthScanProbeHost, port) == nil },
-		waitJavaListen(t), 50*time.Millisecond, "前置：java 夹具的 /metrics 必须真的可达")
+	require.NoError(t, metrics.HTTPHealthProbe(healthScanProbeHost, port))
 
 	inst := h.adopt(t)
 	// 响应维度只能落在 ProbePort 上（记录里没有 ServerPort）——这正是真机上收养实例的形态。
@@ -107,8 +107,7 @@ func TestAdoptedHealthScanCoversHealthy(t *testing.T) {
 // 本用例把它钉成可回归的事实，而不是假装它不存在。
 func TestAdoptedHealthScanDeadWhenProbeUnreachable(t *testing.T) {
 	// 记录里声明了 ProbePort，但**无人监听**（未部署 ServerProbe 的真实形态）：响应维度必然失败。
-	deadPort := freeTCPPort(t)
-	h := newRealAdoptHarnessPorts(t, deadPort, 0)
+	h := newRealAdoptHarness(t, unreachableStubProbe)
 	h.adopt(t)
 
 	s := NewHealthScanner(h.m, true, time.Minute, DefaultHealthPolicy())
@@ -148,8 +147,7 @@ func TestAdoptedHealthScanDeadWhenProbeUnreachable(t *testing.T) {
 // recover_orphan.go registerAdoptedDaemon 里那条），本用例立即转红——第 1 拍就拿到
 // fault=suspected_dead 而不是 Warmup。
 func TestAdoptedHealthScanHasStartupWarmup(t *testing.T) {
-	deadPort := freeTCPPort(t)
-	h := newRealAdoptHarnessPorts(t, deadPort, 0)
+	h := newRealAdoptHarness(t, unreachableStubProbe)
 	h.adopt(t)
 
 	inst, _ := h.m.GetInstance(h.uuid)
@@ -189,25 +187,10 @@ func TestAdoptedHealthScanHasStartupWarmup(t *testing.T) {
 //   - 没有误杀无关进程；
 //   - **并记录停止走的是哪条路径**（wrapper 控制帧 vs 强杀）——这是规格一致性问题。
 //
-// 关于「走哪条路径」的实现事实（daemon.go:298 Stop / :316 ControlStop / :337 即时拨号 / :343 强杀）：
-// 收养路径的 `SetWrapperPID` 只填了 `os.FindProcess(pid)` 占位句柄，不带真实 `*exec.Cmd`，故
-// 「强杀兜底」在收养实例上实际只能发一个单进程信号。真正的判据是**控制连接在不在**：
-//   - 收养拨号成功 → `d.conn != nil` → 发送 `ControlStop` 控制帧 → wrapper 把 stop 写进 java 的
-//     stdin → java 夹具打印 `console command: stop` 并走优雅关服序列。这是**规格期望**的路径。
-//
-// 本用例的观测点与它为何能区分两条路径：
-// java 夹具把停止过程**同时**写进自己的日志文件（`--log`，模拟真实 MC 的 logs/latest.log，
-// 也正是平台采集侧读取的观测面）。于是：
-//   - 控制帧路径：stop 被写进 java 的 stdin，java 打印 `console command: stop` 并走关服序列
-//     （`Saving worlds complete` 是走完的凭证）——这只能由被托管进程自己产生；
-//   - 强杀路径：进程直接被信号杀掉，日志里不会有关服序列；若 wrapper 走的是「优雅超时后强杀」，
-//     wrapper 自己的日志会打出 `优雅停止超时，强制终止 Java`。
-//
-// 为什么要用日志文件而不是 `Manager.SetOutputHandler` 的 stdio：wrapper 收到 stop 后立即关闭控制
-// 连接（readLoop 退出），java 关服序列的最后几行常常来不及经 stdio 帧转发回 Worker。用 stdio 做
-// 断言会把「转发还没跟上」误判成「停止没走控制帧」——那是夹具的观测面选错了，不是产品缺陷。
+// 只有 Java 确实读到控制台 stop 并完成保存，才会依次收到三个事件。EOF、信号和强杀均不满足。
 func TestAdoptedStopGoesThroughWrapperControlFrame(t *testing.T) {
-	h := newRealAdoptHarness(t, 0)
+	t.Setenv("JIANMANAGER_GRACEFUL_STOP_TIMEOUT", "5s")
+	h := newRealAdoptHarness(t, noStubProbe)
 	inst := h.adopt(t)
 
 	rec := waitPIDRecord(t, h.pidDir, h.uuid)
@@ -215,29 +198,22 @@ func TestAdoptedStopGoesThroughWrapperControlFrame(t *testing.T) {
 	wrapperPID := rec.WrapperPID
 	decoyPID := startDecoy(t) // 一个与实例完全无关的存活进程
 
-	// 前置：采集侧确实看得到实例日志（否则下面的「没有关服日志」不能说明任何事）。
-	before := waitFileContains(t, h.javaLog, "Done (0.421s)!", waitJavaListen(t))
-
 	// 确认夹具此刻确实在跑。
 	require.True(t, isPIDAliveLocal(javaPID))
 	require.True(t, isPIDAliveLocal(wrapperPID))
 
-	// 优雅停止超时压到 1s 级：万一控制帧没被消费，用例不至于等 30s 才发现。
-	t.Setenv("JIANMANAGER_GRACEFUL_STOP_TIMEOUT", "1s")
 	require.NoError(t, h.m.StopContext(t.Context(), h.uuid))
 
-	// ① 停止路径：java 夹具收到 stdin 的 stop 并走完整优雅关服序列（只可能来自 wrapper 控制帧）。
-	after := waitFileContains(t, h.javaLog, "Saving worlds complete", 15*time.Second)
-	require.Contains(t, after, "console command: stop", "停止必须是 wrapper 控制帧写进 java stdin：\n%s", after)
-	require.Contains(t, after, "Stopping the server (console-stop)", "应走优雅关服序列：\n%s", after)
-	require.Greater(t, len(after), len(before), "关服序列必须是在停止动作之后追加的")
-	// 强杀路径的反例日志：wrapper 在优雅超时后强杀 Java 会打出这条。
-	require.NotContains(t, readFileOrEmpty(h.wrapper.LogPath), "优雅停止超时，强制终止 Java",
-		"不得退化为超时强杀")
+	// ① 校验停止来源、保存完成和正常退出的严格顺序。
+	require.NoError(t, h.events.SetReadDeadline(time.Now().Add(15*time.Second)))
+	var events [3]byte
+	_, err := io.ReadFull(h.events, events[:])
+	require.NoError(t, err)
+	require.Equal(t, [3]byte{stubConsoleStop, stubSaved, stubNormalExit}, events)
 
 	// ② java 真的退出（不是「Manager 认为它退了」）。
 	require.Eventuallyf(t, func() bool { return !isPIDAliveLocal(javaPID) },
-		15*time.Second, 50*time.Millisecond, "Stop 后 java 必须退出，wrapper 日志：\n%s", readFileOrEmpty(h.wrapper.LogPath))
+		15*time.Second, 50*time.Millisecond, "Stop 后 java 必须退出")
 
 	// ③ 实例记账为 STOPPED，stale 策略被丢弃（下一代按完整规格重建）。
 	require.Equal(t, StateStopped, instStateOf(t, h.m, h.uuid))
@@ -248,7 +224,8 @@ func TestAdoptedStopGoesThroughWrapperControlFrame(t *testing.T) {
 
 	// ⑤ wrapper 自身随后收摊（AutoRestart=false），PID 文件随之清理——收养链条能干净收尾。
 	require.Equal(t, wrapperPID, h.wrapper.PID)
-	require.True(t, h.wrapper.waitExit(15*time.Second), "wrapper 应在 java 退出后收摊，日志：\n%s", readFileOrEmpty(h.wrapper.LogPath))
+	require.True(t, h.wrapper.waitExit(15*time.Second), "wrapper 应在 java 退出后收摊")
+	require.True(t, h.wrapper.Cmd.ProcessState.Success())
 	require.False(t, pidFileExists(daemon.PIDFileName(h.pidDir, h.uuid)), "wrapper 退出时应清理 PID 文件")
 }
 
@@ -260,11 +237,11 @@ func TestAdoptedStopGoesThroughWrapperControlFrame(t *testing.T) {
 // 生产里 wrapper 由 `setDetachedAttr` 保证独立会话，但收养路径**没有**重新 spawn，因此这条属性
 // 是否真的成立只能实测。
 func TestAdoptedStopKeepsUnrelatedDaemon(t *testing.T) {
-	other := newRealAdoptHarness(t, 0)
+	other := newRealAdoptHarness(t, noStubProbe)
 	other.adopt(t)
 	otherRec := waitPIDRecord(t, other.pidDir, other.uuid)
 
-	h := newRealAdoptHarness(t, 0)
+	h := newRealAdoptHarness(t, noStubProbe)
 	h.adopt(t)
 	rec := waitPIDRecord(t, h.pidDir, h.uuid)
 

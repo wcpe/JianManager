@@ -6,11 +6,10 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/testutil/memdb"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
 
@@ -107,9 +106,7 @@ func TestOrphanAuditAllowedActions_Contract(t *testing.T) {
 // TestReportOrphanAudit_AllowsCgroupIsolateFailed 端到端守护 CP-3：
 // cgroup.isolate_failed 必须能被 ReportOrphanAudit 接受（不在白名单时返回 InvalidArgument）。
 func TestReportOrphanAudit_AllowsCgroupIsolateFailed(t *testing.T) {
-	dsn := "file:orp_audit_cgroup?mode=memory&cache=shared"
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
-	require.NoError(t, err)
+	db := memdb.Open(t)
 	require.NoError(t, db.AutoMigrate(&model.Node{}, &model.Instance{}))
 	node := &model.Node{UUID: "n-cgroup", Secret: "s", Name: "n", Status: model.NodeStatusOnline}
 	require.NoError(t, db.Create(node).Error)
@@ -118,7 +115,7 @@ func TestReportOrphanAudit_AllowsCgroupIsolateFailed(t *testing.T) {
 	// 未装配审计落库器时确认收到即返回成功——此时 action 已过白名单校验。
 	// 身份由拦截器写入上下文（直调时显式注入）。
 	ctx := WithNodeIdentity(context.Background(), &NodeIdentity{NodeID: node.ID, UUID: node.UUID, Name: node.Name})
-	_, err = h.ReportOrphanAudit(ctx, &workerpb.ReportOrphanAuditRequest{
+	_, err := h.ReportOrphanAudit(ctx, &workerpb.ReportOrphanAuditRequest{
 		Action:   "cgroup.isolate_failed",
 		TargetId: "/var/lib/jianmanager-daemons/u1",
 		Detail:   `{"reason":"非特权用户无从迁移 cgroup"}`,

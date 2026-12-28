@@ -3,7 +3,6 @@ package router
 import (
 	"errors"
 	"net/http"
-	"strconv"
 
 	"github.com/gin-gonic/gin"
 
@@ -217,7 +216,7 @@ func (h *GroupHandler) RemoveMember(c *gin.Context) {
 	if !requireNodes(c, "group.member.write") {
 		return
 	}
-	groupID, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	groupID, err := parseResourceID(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "无效的组 ID"})
 		return
@@ -229,7 +228,7 @@ func (h *GroupHandler) RemoveMember(c *gin.Context) {
 		return
 	}
 
-	userID, err := strconv.ParseUint(c.Param("userId"), 10, 64)
+	userID, err := parseResourceID(c.Param("userId"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "无效的用户 ID"})
 		return
@@ -336,7 +335,7 @@ func (h *GroupHandler) RegisterRoutes(rg *gin.RouterGroup) {
 
 // parseID 从路径参数解析 ID。
 func parseID(c *gin.Context) (uint, error) {
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	id, err := parseResourceID(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "无效的 ID"})
 		return 0, err

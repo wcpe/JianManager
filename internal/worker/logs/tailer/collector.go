@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"sync"
 	"time"
@@ -82,6 +83,8 @@ type Collector struct {
 	// 两个文件的日志在时间上是交错的，共用一个缓冲会把 A 文件的堆栈接到 B 文件的行上。
 	// 官方也是对每个 harvester 各自维护 multiline 状态。
 	aggs map[string]*MultilineAggregator
+	// 已结束文件和归档的计数保留下来，不再持有各自的缓冲。
+	retiredDropped int64
 	// gzDone 是已完成读取的 gz 文件（Identity → 行数）。
 	//
 	// # 为何要记
@@ -172,12 +175,14 @@ func (c *Collector) scanOnce(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	// 先记录仍在本轮扫描内的指纹。已轮转到另一路径的文件不能被当成同路径增长。
 	seen := make(map[string]struct{}, len(files))
 	for _, f := range files {
+		seen[f.Identity.Key()] = struct{}{}
+	}
+	c.mu.Lock()
+	for _, f := range files {
 		key := f.Identity.Key()
-		seen[key] = struct{}{}
 		if _, exists := c.harvesters[key]; exists {
 			// 已在该文件：更新路径（轮转后路径会变，fingerprint 不变）。
 			c.harvesters[key].SetPath(f.Path)
@@ -200,8 +205,7 @@ func (c *Collector) scanOnce(ctx context.Context) error {
 			}
 			continue
 		}
-		startAt := c.startOffsetFor(f)
-		h, hErr := NewHarvester(f, startAt, 0)
+		h, hErr := c.openHarvesterLocked(f, seen)
 		if hErr != nil {
 			// 打开失败（权限/竞态删除）不应拖垮整体。
 			slog.Warn("tailer: 打开文件失败，跳过", "path", f.Path, "error", hErr)
@@ -217,11 +221,16 @@ func (c *Collector) scanOnce(ctx context.Context) error {
 		})
 	}
 
-	// 处理消失的 harvester：文件可能已被压缩/删除。
+	// 输出可能涉及网络，不能在锁内调用。先移除本轮消失的文件，再逐个收尾。
+	var retired []*Harvester
 	for key, h := range c.harvesters {
-		if _, still := seen[key]; still {
-			continue
+		if _, still := seen[key]; !still {
+			retired = append(retired, h)
+			delete(c.harvesters, key)
 		}
+	}
+	c.mu.Unlock()
+	for _, h := range retired {
 		// 文件已不在扫描结果里。先把残留行冲掉，再判定是否真的丢失。
 		c.flushHarvester(ctx, h)
 		if h.PendingLength() > 0 || c.unread(h) > 0 {
@@ -233,7 +242,6 @@ func (c *Collector) scanOnce(ctx context.Context) error {
 				"path", h.Path(), "offset", h.Offset(), "pending", h.PendingLength())
 		}
 		_ = h.Close()
-		delete(c.harvesters, key)
 		// 保留 registry 条目而不是删除：
 		// 否则下次同名文件出现会被当成“从未读过”，从 0 重读产生大量重复。
 		// 这与 Filebeat `clean_removed` **默认关闭** 的取舍一致。
@@ -241,18 +249,39 @@ func (c *Collector) scanOnce(ctx context.Context) error {
 	return nil
 }
 
-// startOffsetFor 决定新发现的文件从哪里开始读。
-func (c *Collector) startOffsetFor(f DiscoveredFile) int64 {
-	// 已有位点：从上次位置继续（含小文件增长的前缀匹配，见 Registry.GetGrowing）。
-	if st, ok := c.reg.GetGrowing(f.Identity, f.Path, f.Size); ok {
-		// 若文件变小了（截断/换文件），NewHarvester 会自己校正到 0。
-		return st.Offset
-	}
+// openHarvesterLocked 续读同一小文件时保留半行与多行事件。
+// 文件还没长到指纹长度前，每次追加都会改变键。单独迁移位点会把
+// 尚未发出的最后一条事件留在旧键下，后续扫描也无法再触发它的超时。
+func (c *Collector) openHarvesterLocked(f DiscoveredFile, visible map[string]struct{}) (*Harvester, error) {
+	startAt := f.Size
 	if c.cfg.ReadFromHead {
-		return 0
+		startAt = 0
 	}
-	// 经典 tail 行为：只采新内容。
-	return f.Size
+	if st, ok := c.reg.GetGrowing(f.Identity, f.Path, f.Size); ok {
+		startAt = st.Offset
+		old := st.Identity.Key()
+		h := c.harvesters[old]
+		if _, present := visible[old]; !present && h != nil && h.file != nil && filepath.Clean(h.Path()) == filepath.Clean(f.Path) {
+			// 同路径、同前缀仍可能是替换文件。核对打开的句柄后才能继承未完结的事件。
+			opened, openErr := h.file.Stat()
+			current, statErr := os.Stat(f.Path)
+			if openErr == nil && statErr == nil && os.SameFile(opened, current) {
+				delete(c.harvesters, old)
+				if agg := c.aggs[old]; agg != nil {
+					delete(c.aggs, old)
+					c.aggs[f.Identity.Key()] = agg
+				}
+				h.identity, h.identitySize = f.Identity, f.Size
+				h.SetPath(f.Path)
+				return h, nil
+			}
+			// 已确认发生替换的文件不继承旧位点。
+			if openErr == nil && statErr == nil {
+				startAt = 0
+			}
+		}
+	}
+	return NewHarvester(f, startAt, 0)
 }
 
 // unread 返回文件还有多少字节未读。
@@ -349,7 +378,7 @@ func (c *Collector) readOnce(ctx context.Context) error {
 
 	// gz 归档：一次性读完（没有 offset 可用），读完标记，不再重读。
 	if c.cfg.IncludeGzip {
-		if err := c.readGzOnce(ctx, feed, flush); err != nil {
+		if err := c.readGzOnce(ctx, emit, flush); err != nil {
 			return err
 		}
 	}
@@ -374,7 +403,7 @@ func (c *Collector) DroppedLines() int64 {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	var total int64
+	total := c.retiredDropped
 	for _, agg := range c.aggs {
 		total += agg.Dropped()
 	}
@@ -405,7 +434,7 @@ func (c *Collector) aggregatorFor(identity FileIdentity) *MultilineAggregator {
 // registry 记的是 (identity → offset)，而 gz 读完后的 offset 就是解压字节数，
 // 下次仍然“看起来没读完”（文件大小对不上）。用一个进程内集合标记“这份归档已处理过”
 // 语义更直白；代价是重启后会重读一遍（重复但不会丢，且 gz 是历史归档、重读量有限）。
-func (c *Collector) readGzOnce(ctx context.Context, feed func(string, FileIdentity, []byte) error, flush func() error) error {
+func (c *Collector) readGzOnce(ctx context.Context, emit func(string, FileIdentity, string) error, flush func() error) error {
 	files, err := c.cfg.ScanGzip()
 	if err != nil {
 		return err
@@ -422,7 +451,6 @@ func (c *Collector) readGzOnce(ctx context.Context, feed func(string, FileIdenti
 		if c.harvestable != nil && !c.harvestable(f.Path) {
 			continue
 		}
-		first := true
 		g, openErr := OpenGzip(f.Path)
 		if openErr != nil {
 			// 打不开的归档（非 gzip 内容/权限）：标记为已处理，避免每轮重试刷日志。
@@ -430,34 +458,41 @@ func (c *Collector) readGzOnce(ctx context.Context, feed func(string, FileIdenti
 			c.markGzDone(key, 0)
 			continue
 		}
+		// 每份归档独立聚合，完成的事件直接输出，不能再次喂回聚合器。
+		agg := NewMultilineAggregator(c.cfg.Multiline, c.cfg.MultilineTimeout)
+		var sendErr error
 		readErr := g.ReadAll(func(line []byte) error {
-			if first {
-				// gz 的第一行也要进多行聚合（归档里也可能有堆栈）。
-				first = false
+			if sendErr = ctx.Err(); sendErr != nil {
+				return sendErr
 			}
-			return feed(f.Path, f.Identity, line)
+			for _, event := range agg.Add(string(line)) {
+				if sendErr = emit(f.Path, f.Identity, event); sendErr != nil {
+					return sendErr
+				}
+			}
+			return nil
 		})
 		lines := g.Lines()
 		_ = g.Close()
+		if sendErr != nil {
+			return sendErr
+		}
 		if readErr != nil {
 			// 已读出的行照常投递（它们是对的），只标记这份归档不完整。
 			slog.Error("tailer: gz 归档读取中断（已投递的行不回退，该归档视为不完整）",
 				"path", f.Path, "lines", lines, "error", readErr)
 		}
-		// 多行缓冲收尾：归档读完边界上不会再有下一行。
-		c.mu.Lock()
-		agg := c.aggs[f.Identity.Key()]
-		c.mu.Unlock()
-		if agg != nil {
-			for _, ev := range agg.Flush() {
-				if err := ctx.Err(); err != nil {
-					return err
-				}
-				if err := feed(f.Path, f.Identity, []byte(ev)); err != nil {
-					return err
-				}
+		for _, event := range agg.Flush() {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := emit(f.Path, f.Identity, event); err != nil {
+				return err
 			}
 		}
+		c.mu.Lock()
+		c.retiredDropped += agg.Dropped()
+		c.mu.Unlock()
 		if err := flush(); err != nil {
 			return err
 		}
@@ -474,18 +509,38 @@ func (c *Collector) markGzDone(key string, lines int64) {
 	c.mu.Unlock()
 }
 
-// flushHarvester 把某个 harvester 的残留半行交出去。
+// flushHarvester 先把半行送入本文件的聚合器，最后一次性输出已完结的事件。
+// 路径和身份必须保留，否则下游无法识别日志属于哪个实例。
 func (c *Collector) flushHarvester(ctx context.Context, h *Harvester) {
 	identity := h.Identity()
-	path := h.Path()
-	var batch []Line
+	key := identity.Key()
+	c.mu.Lock()
+	agg := c.aggs[key]
+	delete(c.aggs, key)
+	c.mu.Unlock()
+	if agg == nil {
+		if h.PendingLength() == 0 {
+			return
+		}
+		agg = NewMultilineAggregator(c.cfg.Multiline, c.cfg.MultilineTimeout)
+	}
+	var rows []Line
+	appendRows := func(events []string) {
+		for _, event := range events {
+			rows = append(rows, Line{Path: h.Path(), Content: []byte(event), Identity: identity})
+		}
+	}
 	_ = h.FlushPending(func(line []byte) error {
-		batch = append(batch, Line{Path: path, Content: line, Identity: identity})
+		appendRows(agg.Add(string(line)))
 		return nil
 	})
-	if len(batch) > 0 {
-		if err := c.sink.Consume(ctx, batch); err != nil {
-			slog.Warn("tailer: 冲刷残留行失败", "path", path, "error", err)
+	appendRows(agg.Flush())
+	c.mu.Lock()
+	c.retiredDropped += agg.Dropped()
+	c.mu.Unlock()
+	if len(rows) > 0 {
+		if err := c.sink.Consume(ctx, rows); err != nil {
+			slog.Warn("tailer: 冲刷残留事件失败", "path", h.Path(), "error", err)
 		}
 	}
 }
@@ -502,21 +557,6 @@ func (c *Collector) shutdown() {
 	for _, h := range hs {
 		c.flushHarvester(ctx, h)
 		_ = h.Close()
-	}
-	// 多行缓冲也必须在停机时冲出：否则最后一条（往往正是崩溃堆栈）会留在内存里丢掉。
-	// 这与「半行 pending 要冲」是同一件事的两层——pending 是文件层，aggs 是事件层。
-	c.mu.Lock()
-	pendings := make(map[string]*MultilineAggregator, len(c.aggs))
-	for k, a := range c.aggs {
-		pendings[k] = a
-	}
-	c.mu.Unlock()
-	for _, agg := range pendings {
-		for _, ev := range agg.Flush() {
-			if err := c.sink.Consume(ctx, []Line{{Content: []byte(ev)}}); err != nil {
-				slog.Warn("tailer: 关停时冲刷多行缓冲失败", "error", err)
-			}
-		}
 	}
 	if err := c.reg.Flush(); err != nil {
 		slog.Warn("tailer: 关停时位点落盘失败", "error", err)

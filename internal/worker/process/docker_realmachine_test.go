@@ -10,6 +10,7 @@
 package process
 
 import (
+	"bytes"
 	"context"
 	"strings"
 	"sync"
@@ -36,15 +37,27 @@ const realImage = "alpine:3.20"
 func TestDockerRealMachine_Lifecycle(t *testing.T) {
 	mgr := NewManager(t.TempDir())
 
+	uuid := "realmachine-docker-1"
+	// 只收目标实例的 stdout，按行交付，兼容 attach 把一次写入拆成多帧。
+	lines := make(chan string, 1)
 	var mu sync.Mutex
-	var output strings.Builder
-	mgr.SetOutputHandler(func(_ string, _ string, data []byte) {
+	var pending []byte
+	mgr.SetOutputHandler(func(id, stream string, data []byte) {
+		if id != uuid || stream != "stdout" {
+			return
+		}
 		mu.Lock()
-		output.Write(data)
-		mu.Unlock()
+		defer mu.Unlock()
+		pending = append(pending, data...)
+		if i := bytes.IndexByte(pending, '\n'); i >= 0 {
+			select {
+			case lines <- string(pending[:i]):
+			default:
+			}
+			pending = pending[i+1:]
+		}
 	})
 
-	uuid := "realmachine-docker-1"
 	workDir := t.TempDir()
 	spec := CommandSpec{
 		UUID:        uuid,
@@ -53,7 +66,7 @@ func TestDockerRealMachine_Lifecycle(t *testing.T) {
 		WorkDir:     workDir,
 		ProcessType: ProcessTypeDocker,
 		// 读 stdin 逐行 echo（验证 stdin→stdout 经 attach 解复用路由）。
-		StartCommand: "while read line; do echo \"GOT:$line\"; done",
+		StartCommand: "while read line; do [ \"$line\" = bye ] && exit 0; echo \"GOT:$line\"; done",
 		StopCommand:  "bye",
 		PortMappings: []PortMapping{
 			{ContainerPort: 25565, HostPort: 34567, Protocol: "tcp"},
@@ -73,11 +86,12 @@ func TestDockerRealMachine_Lifecycle(t *testing.T) {
 
 	// 经 stdin 发一行，容器 echo "GOT:hello" 回来（验证 stdin + stdout 解复用全链路）。
 	require.NoError(t, d.SendCommand("hello"))
-	require.Eventually(t, func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return strings.Contains(output.String(), "GOT:hello")
-	}, 10*time.Second, 50*time.Millisecond, "stdin 输入应经容器 echo 回 stdout 并路由到 Manager")
+	select {
+	case line := <-lines:
+		require.Equal(t, "GOT:hello", line)
+	case <-time.After(10 * time.Second):
+		t.Fatal("未收到容器回显帧")
+	}
 
 	// 验证端口确实发布到宿主（容器 inspect 的 NetworkSettings.Ports）。
 	requirePortPublished(t, d, "25565/tcp", "34567")

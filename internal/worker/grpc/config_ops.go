@@ -18,7 +18,7 @@ import (
 func (s *Server) ListConfigFiles(ctx context.Context, req *workerpb.ListConfigFilesRequest) (*workerpb.ListConfigFilesResponse, error) {
 	inst, exists := s.manager.GetInstance(req.InstanceUuid)
 	if !exists {
-		return nil, fmt.Errorf("实例 %s 不存在", req.InstanceUuid)
+		return nil, instanceNotFound(req.InstanceUuid)
 	}
 	dir := filepath.Join(inst.WorkDir, req.Path)
 	if err := validatePath(inst.WorkDir, dir); err != nil {
@@ -52,7 +52,7 @@ func (s *Server) ListConfigFiles(ctx context.Context, req *workerpb.ListConfigFi
 func (s *Server) ReadConfig(ctx context.Context, req *workerpb.ReadConfigRequest) (*workerpb.ReadConfigResponse, error) {
 	inst, exists := s.manager.GetInstance(req.InstanceUuid)
 	if !exists {
-		return nil, fmt.Errorf("实例 %s 不存在", req.InstanceUuid)
+		return nil, instanceNotFound(req.InstanceUuid)
 	}
 	path := filepath.Join(inst.WorkDir, req.Path)
 	if err := validateNonRootPath(inst.WorkDir, path); err != nil {
@@ -109,7 +109,7 @@ func modelNameForPath(p string) string {
 func (s *Server) WriteConfig(ctx context.Context, req *workerpb.WriteConfigRequest) (*workerpb.WriteConfigResponse, error) {
 	inst, exists := s.manager.GetInstance(req.InstanceUuid)
 	if !exists {
-		return nil, fmt.Errorf("实例 %s 不存在", req.InstanceUuid)
+		return nil, instanceNotFound(req.InstanceUuid)
 	}
 	// 路径越界检查（绝对路径 / `..` 穿越 / 符号链接逃逸）。
 	path, err := resolveSafePath(inst.WorkDir, req.Path)

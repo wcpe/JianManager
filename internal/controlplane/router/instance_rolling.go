@@ -109,7 +109,7 @@ func (h *InstanceRollingHandler) Get(c *gin.Context) {
 	if !requireNodes(c, "instance.read", "instance.operate") {
 		return
 	}
-	opID, err := strconv.ParseUint(c.Param("opId"), 10, 64)
+	opID, err := parseResourceID(c.Param("opId"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "无效的编排 ID"})
 		return
@@ -196,7 +196,7 @@ func (h *InstanceRollingHandler) control(c *gin.Context, fn func(uint) error, ac
 		c.JSON(http.StatusForbidden, gin.H{"error": "FORBIDDEN", "message": "权限不足"})
 		return
 	}
-	opID, err := strconv.ParseUint(c.Param("opId"), 10, 64)
+	opID, err := parseResourceID(c.Param("opId"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "无效的编排 ID"})
 		return

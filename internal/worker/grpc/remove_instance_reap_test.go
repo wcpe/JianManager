@@ -16,22 +16,27 @@ import (
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
 
-// startReapedSleeper 起一个独立进程组的存活替身进程，并挂一个 goroutine 在其退出时 Wait 回收
-// （否则被杀后成僵尸，signal-0 探测仍报存活，waitPIDsGone 永等不到死透）。返回 PID 与清理函数。
-func startReapedSleeper(t *testing.T) (int, func()) {
+// 只在清理时关闭输入管道。删除实现若漏掉任一子进程，它不会自行超时退出而使测试假通过。
+func startReapWaiter(t *testing.T) int {
 	t.Helper()
-	cmd, err := startDetachedSleeper()
+	cmd := newReapWaiter()
+	stdin, err := cmd.StdinPipe()
 	require.NoError(t, err)
-	pid := cmd.Process.Pid
+	require.NoError(t, cmd.Start())
 	waited := make(chan struct{})
-	go func() { _, _ = cmd.Process.Wait(); close(waited) }()
-	return pid, func() {
-		_ = daemon.KillPIDTree(pid)
+	go func() { _ = cmd.Wait(); close(waited) }()
+	t.Cleanup(func() {
+		// Wait 会回收退出的子进程，避免重复按可能已复用的 PID 调用 taskkill。
+		_ = stdin.Close()
 		select {
 		case <-waited:
-		case <-time.After(3 * time.Second):
+		case <-time.After(5 * time.Second):
+			_ = cmd.Process.Kill()
+			<-waited
+			t.Error("测试子进程未随输入管道关闭而退出")
 		}
-	}
+	})
+	return cmd.Process.Pid
 }
 
 // TestRemoveInstance_ReapsLingeringDaemonTree 复现真机缺陷：删除运行中 daemon 实例时，
@@ -53,10 +58,8 @@ func TestRemoveInstance_ReapsLingeringDaemonTree(t *testing.T) {
 
 	// wrapper 与 java 各起一棵独立进程组的存活替身（Unix Setpgid，faithful 到真实 wrapper 派生 Java 的
 	// 进程组语义）：唯有按各自 PID 杀树才能都杀掉，杀 wrapper 一棵够不到 java。
-	wrapperPID, cleanWrapper := startReapedSleeper(t)
-	defer cleanWrapper()
-	javaPID, cleanJava := startReapedSleeper(t)
-	defer cleanJava()
+	wrapperPID := startReapWaiter(t)
+	javaPID := startReapWaiter(t)
 
 	// 托管区内的工作目录 + world 子目录（模拟真实实例目录）。
 	workDir := filepath.Join(root.ServersDir(), "precheck-test-c3a5033b")

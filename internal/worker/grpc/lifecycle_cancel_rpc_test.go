@@ -12,7 +12,9 @@ import (
 	"github.com/wcpe/JianManager/internal/worker/process"
 	"github.com/wcpe/JianManager/proto/workerpb"
 	gogrpc "google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 )
 
@@ -30,7 +32,7 @@ func lifecycleRPCClient(t *testing.T, srv *Server, options ...gogrpc.ServerOptio
 
 // 真实本地 RPC 取消必须传到上一代退出等待；不能等预算耗尽才写 CRASHED。
 func TestRV016RPCStartAndRestartCancellation(t *testing.T) {
-	t.Setenv("JIANMANAGER_START_WAIT_PRIOR_EXIT_TIMEOUT", "600ms")
+	t.Setenv("JIANMANAGER_START_WAIT_PRIOR_EXIT_TIMEOUT", "20s")
 	for _, action := range []string{"start", "restart"} {
 		t.Run(action, func(t *testing.T) {
 			pidDir := t.TempDir()
@@ -38,20 +40,53 @@ func TestRV016RPCStartAndRestartCancellation(t *testing.T) {
 			const uuid = "rv016-rpc"
 			require.NoError(t, m.Create(uuid, "实例", "sleep 60", "", t.TempDir(), nil, false, process.ProcessTypeDaemon, "", "", 0, 0))
 			require.NoError(t, daemon.NewPIDFile(daemon.PIDFileName(pidDir, uuid)).WriteRecord(daemon.PIDRecord{WrapperPID: os.Getpid(), JavaPID: os.Getpid(), InstanceUUID: uuid}))
-			// 即使负例转红，也先等等待阶段收尾再删除 PID 文件，避免误放行真实启动。
-			t.Cleanup(func() {
-				require.Eventually(t, func() bool { state, _ := m.GetState(uuid); return state != process.StateStarting }, time.Second, 5*time.Millisecond)
+			// 先确认服务端进入启动流程，再从客户端取消。拦截器记录处理函数
+			// 真正退出的时刻，避免在客户端先返回时误判状态已经收敛。
+			starting, finished := make(chan struct{}), make(chan struct{})
+			client := lifecycleRPCClient(t, NewServer(m, "node", nil, nil, nil), gogrpc.WaitForHandlers(true),
+				gogrpc.UnaryInterceptor(func(ctx context.Context, req any, _ *gogrpc.UnaryServerInfo, handler gogrpc.UnaryHandler) (any, error) {
+					defer close(finished)
+					return handler(ctx, req)
+				}))
+			m.SetStateChangeHandler(func(id string, _, state process.InstanceState) {
+				if id == uuid && state == process.StateStarting {
+					close(starting)
+				}
 			})
-			client := lifecycleRPCClient(t, NewServer(m, "node", nil, nil, nil))
-			ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+			watch, stop := context.WithTimeout(t.Context(), 5*time.Second)
+			defer stop()
+			ctx, cancel := context.WithCancel(watch)
 			defer cancel()
-			if action == "start" {
-				_, _ = client.StartInstance(ctx, &workerpb.InstanceActionRequest{InstanceUuid: uuid})
-			} else {
-				_, _ = client.RestartInstance(ctx, &workerpb.InstanceActionRequest{InstanceUuid: uuid})
+			result := make(chan error, 1)
+			go func() {
+				req := &workerpb.InstanceActionRequest{InstanceUuid: uuid}
+				var err error
+				if action == "start" {
+					_, err = client.StartInstance(ctx, req)
+				} else {
+					_, err = client.RestartInstance(ctx, req)
+				}
+				result <- err
+			}()
+			select {
+			case <-starting:
+				cancel()
+			case err := <-result:
+				t.Fatalf("尚未开始等待，RPC 已返回: %v", err)
+			case <-watch.Done():
+				t.Fatal("未进入启动流程")
 			}
-			require.Eventually(t, func() bool { state, _ := m.GetState(uuid); return state == process.StateStopped }, 200*time.Millisecond, 5*time.Millisecond, "RPC 取消后 Worker 应立即恢复未启动状态")
-			time.Sleep(650 * time.Millisecond)
+			select {
+			case err := <-result:
+				require.Equal(t, codes.Canceled, status.Code(err))
+			case <-watch.Done():
+				t.Fatal("客户端取消未生效")
+			}
+			select {
+			case <-finished:
+			case <-watch.Done():
+				t.Fatal("服务端未响应取消")
+			}
 			state, err := m.GetState(uuid)
 			require.NoError(t, err)
 			require.Equal(t, process.StateStopped, state, "不能迟到崩溃或迟到启动")

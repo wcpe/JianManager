@@ -59,6 +59,10 @@ func lifecycleDue(i *model.Instance, now time.Time) bool {
 
 // 未命中必须重读。只有原节点、原操作还在过期过渡态时，才允许发起一次新查询，绝不重放旧回执。
 func saveLifecycle(db *gorm.DB, i *model.Instance, updates map[string]any) (*model.Instance, error) {
+	return saveLifecycleWithLogger(db, i, updates, slog.Default())
+}
+
+func saveLifecycleWithLogger(db *gorm.DB, i *model.Instance, updates map[string]any, logger *slog.Logger) (*model.Instance, error) {
 	// 旧数据没有独立时限。首次复核前固定原期限，避免重复核实刷新 updated_at 后延长等待。
 	if transientLifecycle(i.Status) && i.LifecycleDeadlineAt == nil {
 		if _, settled := updates["lifecycle_deadline_at"]; !settled {
@@ -80,7 +84,7 @@ func saveLifecycle(db *gorm.DB, i *model.Instance, updates map[string]any) (*mod
 	if err != nil {
 		return nil, err
 	}
-	slog.Warn("生命周期结果条件回写被跳过：派发前事实已变化", "instanceId", i.UUID, "observedStatus", i.Status, "currentStatus", latest.Status)
+	logger.Warn("生命周期结果条件回写被跳过：派发前事实已变化", "instanceId", i.UUID, "observedStatus", i.Status, "currentStatus", latest.Status)
 	if latest.UUID == i.UUID && latest.NodeID == i.NodeID && latest.LifecycleRevision == i.LifecycleRevision && lifecycleDue(&latest, time.Now()) {
 		return &latest, nil
 	}

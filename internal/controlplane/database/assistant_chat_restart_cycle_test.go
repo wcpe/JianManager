@@ -19,7 +19,7 @@ func TestAssistantChatRestartCycle(t *testing.T) {
 	dbPath := filepath.Join(dir, "cycle.db")
 
 	open := func() *gorm.DB {
-		db, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{Logger: logger.Discard})
+		db, err := gorm.Open(sqlite.Open(dbPath+cyclePragmas), &gorm.Config{Logger: logger.Discard})
 		require.NoError(t, err)
 		cleanupDB(t, db)
 		return db

@@ -3,6 +3,7 @@ package grpc
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -560,11 +561,19 @@ func (s *Server) SendCommand(ctx context.Context, req *workerpb.SendCommandReque
 	return &workerpb.SendCommandResponse{Success: true}, nil
 }
 
+func instanceNotFound(uuid string) error {
+	return status.Errorf(codes.NotFound, "实例 %s 不存在", uuid)
+}
+
 // GetInstanceStatus 获取实例状态。
 func (s *Server) GetInstanceStatus(ctx context.Context, req *workerpb.InstanceActionRequest) (*workerpb.GetInstanceStatusResponse, error) {
 	state, obs, err := s.manager.InspectLifecycle(req.InstanceUuid)
 	if err != nil {
-		return nil, fmt.Errorf("获取实例状态失败: %w", err)
+		if errors.Is(err, process.ErrInstanceNotFound) {
+			return nil, instanceNotFound(req.InstanceUuid)
+		}
+		// 复核期间实例被替换，需要重新获取当前一代的状态。
+		return nil, status.Errorf(codes.Aborted, "获取实例状态失败: %v", err)
 	}
 	return &workerpb.GetInstanceStatusResponse{
 		InstanceUuid: req.InstanceUuid,
@@ -621,7 +630,7 @@ func (s *Server) GetInstanceMetrics(ctx context.Context, req *workerpb.GetInstan
 	// 获取实例状态，确认实例存在
 	state, err := s.manager.GetState(req.InstanceUuid)
 	if err != nil {
-		return resp, fmt.Errorf("实例不存在: %w", err)
+		return nil, instanceNotFound(req.InstanceUuid)
 	}
 
 	// 仅运行中的实例有指标
@@ -754,7 +763,7 @@ func (s *Server) GetInstanceEnv(ctx context.Context, req *workerpb.GetInstanceEn
 	resp := &workerpb.GetInstanceEnvResponse{}
 	state, err := s.manager.GetState(req.InstanceUuid)
 	if err != nil {
-		return resp, fmt.Errorf("实例不存在: %w", err)
+		return nil, instanceNotFound(req.InstanceUuid)
 	}
 	if state != "RUNNING" {
 		resp.Note = "实例未运行，无运行时环境"
@@ -793,7 +802,7 @@ func (s *Server) GetInstanceEnv(ctx context.Context, req *workerpb.GetInstanceEn
 // 浏览器经 CP 拿到 token 后直连 Worker WS。此处返回明确错误而非走 Unimplemented，
 // 便于调用方区分「该能力归属 CP」与「Worker 未实现」。
 func (s *Server) IssueTerminalToken(ctx context.Context, req *workerpb.IssueTerminalTokenRequest) (*workerpb.IssueTerminalTokenResponse, error) {
-	return nil, fmt.Errorf("终端 token 由 Control Plane 签发，Worker 不实现此 RPC")
+	return nil, status.Error(codes.FailedPrecondition, "终端 token 由 Control Plane 签发，Worker 不实现此 RPC")
 }
 
 // ListJDKs 列出 Worker 本地 JDK 注册表。
@@ -1025,6 +1034,7 @@ type botManager interface {
 	StopBots(botIDs []string) error
 	SetBehavior(botID, behavior, target string) error
 	SendBotCommand(botID, command string) error
+	RunScript(scriptID string, steps []bot.ScriptStep, botIDs []string) error
 	// SubscribeEvents 订阅 mcbot 事件流（含 action journal 窗口）。
 	SubscribeEvents(buffer int) (<-chan *bot.BotWorkerEvent, func())
 }
@@ -1286,6 +1296,54 @@ func (s *Server) SendBotCommand(ctx context.Context, req *workerpb.SendBotComman
 		return &workerpb.SendBotCommandResponse{Success: false, Error: err.Error()}, nil
 	}
 	return &workerpb.SendBotCommandResponse{Success: true}, nil
+}
+
+// RunBotScript 仅向显式指定的单体 Bot 派发原生动作。整批先校验归属，
+// 避免跨片时只执行目标列表的一部分，或手动操作接管 Fleet 场景。
+func (s *Server) RunBotScript(ctx context.Context, req *workerpb.RunBotScriptRequest) (*workerpb.RunBotScriptResponse, error) {
+	reject := func(reason string) (*workerpb.RunBotScriptResponse, error) {
+		return &workerpb.RunBotScriptResponse{Error: reason}, nil
+	}
+	if req == nil || strings.TrimSpace(req.ScriptId) == "" || len(req.BotUuids) == 0 {
+		return reject("必须提供脚本 ID 和目标 Bot")
+	}
+	var steps []bot.ScriptStep
+	if err := json.Unmarshal([]byte(req.StepsJson), &steps); err != nil || len(steps) == 0 || len(steps) > 1024 {
+		return reject("脚本需要 1 到 1024 个有效步骤")
+	}
+	for i, step := range steps {
+		switch step.Action {
+		case "chat", "command", "move", "wait", "log":
+		default:
+			return reject(fmt.Sprintf("第 %d 步动作不受支持", i+1))
+		}
+	}
+	s.botOwnershipMu.Lock()
+	defer s.botOwnershipMu.Unlock()
+	if s.botMgr == nil {
+		return reject("本节点未启用 Bot 能力")
+	}
+	seen := make(map[string]bool, len(req.BotUuids))
+	for _, id := range req.BotUuids {
+		if strings.TrimSpace(id) == "" || seen[id] {
+			return reject("目标 Bot 不能为空或重复")
+		}
+		seen[id] = true
+		state, ok := s.botMgr.GetBot(id)
+		if !ok || state == nil {
+			return reject(fmt.Sprintf("目标 Bot %s 不存在", id))
+		}
+		if s.isFleetOwnedBotLocked(id) || isFleetManagedBot(state) {
+			return reject(legacyFleetMutationError(id))
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, status.FromContextError(err).Err()
+	}
+	if err := s.botMgr.RunScript(req.ScriptId, steps, req.BotUuids); err != nil {
+		return reject(err.Error())
+	}
+	return &workerpb.RunBotScriptResponse{Success: true}, nil
 }
 
 // ListBots 返回本节点 Bot 的实时状态快照（CP 据此回填 DB）。

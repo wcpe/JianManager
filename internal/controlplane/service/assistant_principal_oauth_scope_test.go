@@ -3,18 +3,16 @@ package service
 import (
 	"testing"
 
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/testutil/memdb"
 )
 
 // TestAssistantPrincipalNodeReadDoesNotInheritInstances OAuth/助手身份的节点可见性
 // 必须使用真实节点记录，且不得借节点 scope 扩大实例权限。
 func TestAssistantPrincipalNodeReadDoesNotInheritInstances(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	require.NoError(t, err)
+	db := memdb.Open(t)
 	require.NoError(t, db.AutoMigrate(
 		&model.User{}, &model.RoleTemplate{}, &model.RolePermission{},
 		&model.UserRoleBinding{}, &model.UserPermissionOverride{},
@@ -49,8 +47,7 @@ func TestAssistantPrincipalNodeReadDoesNotInheritInstances(t *testing.T) {
 // TestAssistantPrincipalPlatformAdminKeepsNodeInheritance 平台管理员已经显式拥有全部实例，
 // 节点 scope 继承不会扩大权限；保留继承语义可避免实例分组等容器操作被误拒。
 func TestAssistantPrincipalPlatformAdminKeepsNodeInheritance(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	require.NoError(t, err)
+	db := memdb.Open(t)
 	require.NoError(t, db.AutoMigrate(
 		&model.User{}, &model.RoleTemplate{}, &model.RolePermission{},
 		&model.UserRoleBinding{}, &model.UserPermissionOverride{},

@@ -478,7 +478,7 @@ func runWorker() {
 	// 继续占用 hot/cold 端口 ⇒ 新 worker 报 `hot exited immediately after start`（现场 ✓，只能靠
 	// RangeClient 接旧实例 ⇒ 采集面降级 ✗）。判据＝**本 data 根**（cmdline 含根 ＋ exe 在根下，两道都过 ✓）
 	// ⇒ 不误杀他进程 ✓；回收本身有界（每个孤儿 TERM→5s→KILL ✓）；非 Linux（无 /proc）仅 Debug 降级 ✓。
-	if reaped, err := vlsup.ReapOrphans(root.Base(), "startup", logReapedVLOrphan); err != nil {
+	if reaped, err := vlsup.ReapOrphans(root.Base(), "startup", func(match vlsup.OrphanMatch) { logReapedVLOrphan(slog.Default(), match) }); err != nil {
 		slog.Debug("vlsup 孤儿回收不可用（非致命）", "error", err)
 	} else if len(reaped) > 0 {
 		slog.Warn("启前 vlsup 孤儿回收完成", "count", len(reaped), "pids", reaped)
@@ -746,7 +746,7 @@ func runWorker() {
 	// 而切换点之前写入的历史数据 `_stream` 是空串，不会被自动迁移。运维将来一定会问
 	// 「为什么查询里有的日志没有 stream 标签？」，没有这条线索就只能当故障排查。
 	// 它只出现一次（不是每轮采集都打），不存在噪声问题。
-	logStreamFieldsState(cfg.LogVL.DisableStreamFields, cfg.LogVL.StreamFields)
+	logStreamFieldsState(slog.Default(), cfg.LogVL.DisableStreamFields, cfg.LogVL.StreamFields)
 
 	logBudgetRoots := []string{root.Abs("var/log")}
 	if strings.TrimSpace(cfg.LogVL.DataRoot) != "" {

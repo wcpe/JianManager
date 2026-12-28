@@ -1,28 +1,30 @@
 package startup
 
 import (
-	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
-// TestTrackerRecordsPhaseCosts 守住「阶段耗时被真实记录」。
+// TestTrackerRecordsPhaseCosts 用虚拟时钟验证阶段耗时和汇总，避免受机器调度影响。
 func TestTrackerRecordsPhaseCosts(t *testing.T) {
-	tr := New()
-	tr.Begin(PhaseConfig)
-	time.Sleep(20 * time.Millisecond)
-	d := tr.Done(PhaseConfig)
+	synctest.Test(t, func(t *testing.T) {
+		tr := New()
+		tr.Begin(PhaseConfig)
+		time.Sleep(20 * time.Millisecond)
+		d := tr.Done(PhaseConfig)
 
-	if d < 15*time.Millisecond {
-		t.Fatalf("阶段耗时应 ≥15ms，实际 %v", d)
-	}
-	if got := tr.PhaseCost(PhaseConfig); got != d {
-		t.Fatalf("PhaseCost 与 Done 返回值不一致：%v vs %v", got, d)
-	}
-	if tr.PhaseCost(PhaseDataRoot) != 0 {
-		t.Fatal("未记录阶段应返回 0，不能凭空产生耗时")
-	}
+		if d != 20*time.Millisecond {
+			t.Fatalf("阶段耗时应为 20ms，实际 %v", d)
+		}
+		if got := tr.PhaseCost(PhaseConfig); got != d {
+			t.Fatalf("PhaseCost 与 Done 返回值不一致：%v vs %v", got, d)
+		}
+		if tr.PhaseCost(PhaseDataRoot) != 0 {
+			t.Fatal("未记录阶段应返回 0，不能凭空产生耗时")
+		}
+	})
 }
 
 // TestDoneWithoutBeginIsIgnored 守住「未 Begin 就 Done 不产生伪数据」。
@@ -42,60 +44,66 @@ func TestDoneWithoutBeginIsIgnored(t *testing.T) {
 
 // TestTrackWrapsFunc 守住便捷包装。
 func TestTrackWrapsFunc(t *testing.T) {
-	tr := New()
-	ran := false
-	d := tr.Track(PhaseHeartbeat, func() {
-		ran = true
-		time.Sleep(10 * time.Millisecond)
+	synctest.Test(t, func(t *testing.T) {
+		tr := New()
+		ran := false
+		d := tr.Track(PhaseHeartbeat, func() {
+			ran = true
+			time.Sleep(10 * time.Millisecond)
+		})
+		if !ran {
+			t.Fatal("Track 必须执行传入函数")
+		}
+		if d != 10*time.Millisecond {
+			t.Fatalf("Track 应记录 10ms，实际 %v", d)
+		}
 	})
-	if !ran {
-		t.Fatal("Track 必须执行传入函数")
-	}
-	if d < 5*time.Millisecond {
-		t.Fatalf("Track 应记录真实耗时，实际 %v", d)
-	}
 }
 
 // TestSnapshotOrderAndSlowest 守住发生顺序与最慢阶段判定。
 func TestSnapshotOrderAndSlowest(t *testing.T) {
-	tr := New()
-	// 故意让后发生的阶段最慢，验证 Slowest 不是「第一个」而是「最慢的」。
-	tr.Track(PhaseConfig, func() { time.Sleep(5 * time.Millisecond) })
-	tr.Track(PhaseRegister, func() { time.Sleep(30 * time.Millisecond) })
-	tr.Track(PhaseHeartbeat, func() { time.Sleep(5 * time.Millisecond) })
+	synctest.Test(t, func(t *testing.T) {
+		tr := New()
+		// 故意让后发生的阶段最慢，验证 Slowest 不是「第一个」而是「最慢的」。
+		tr.Track(PhaseConfig, func() { time.Sleep(5 * time.Millisecond) })
+		tr.Track(PhaseRegister, func() { time.Sleep(30 * time.Millisecond) })
+		tr.Track(PhaseHeartbeat, func() { time.Sleep(5 * time.Millisecond) })
 
-	snap := tr.Snapshot()
-	if len(snap.Costs) != 3 {
-		t.Fatalf("应记录 3 个阶段，实际 %d", len(snap.Costs))
-	}
-	// 按发生顺序
-	want := []Phase{PhaseConfig, PhaseRegister, PhaseHeartbeat}
-	for i, w := range want {
-		if snap.Costs[i].Phase != w {
-			t.Fatalf("第 %d 个阶段应为 %s，实际 %s", i, w, snap.Costs[i].Phase)
+		snap := tr.Snapshot()
+		if len(snap.Costs) != 3 {
+			t.Fatalf("应记录 3 个阶段，实际 %d", len(snap.Costs))
 		}
-	}
-	if snap.Slowest != PhaseRegister {
-		t.Fatalf("最慢阶段应为 register，实际 %s", snap.Slowest)
-	}
-	if snap.Tracked < 35*time.Millisecond {
-		t.Fatalf("已记录总耗时应 ≥35ms，实际 %v", snap.Tracked)
-	}
+		// 按发生顺序
+		want := []Phase{PhaseConfig, PhaseRegister, PhaseHeartbeat}
+		for i, w := range want {
+			if snap.Costs[i].Phase != w {
+				t.Fatalf("第 %d 个阶段应为 %s，实际 %s", i, w, snap.Costs[i].Phase)
+			}
+		}
+		if snap.Slowest != PhaseRegister {
+			t.Fatalf("最慢阶段应为 register，实际 %s", snap.Slowest)
+		}
+		if snap.Tracked != 40*time.Millisecond {
+			t.Fatalf("已记录总耗时应为 40ms，实际 %v", snap.Tracked)
+		}
+	})
 }
 
 // TestSortedSummariesDescending 守住「最慢的排最前」。
 func TestSortedSummariesDescending(t *testing.T) {
-	tr := New()
-	tr.Track(PhaseConfig, func() { time.Sleep(2 * time.Millisecond) })
-	tr.Track(PhaseIngestStateLoad, func() { time.Sleep(25 * time.Millisecond) })
+	synctest.Test(t, func(t *testing.T) {
+		tr := New()
+		tr.Track(PhaseConfig, func() { time.Sleep(2 * time.Millisecond) })
+		tr.Track(PhaseIngestStateLoad, func() { time.Sleep(25 * time.Millisecond) })
 
-	items := tr.Snapshot().SortedSummaries()
-	if len(items) != 2 {
-		t.Fatalf("应有 2 条汇总，实际 %d", len(items))
-	}
-	if !strings.HasPrefix(items[0], string(PhaseIngestStateLoad)) {
-		t.Fatalf("最慢阶段应排首位，实际首位是 %q", items[0])
-	}
+		items := tr.Snapshot().SortedSummaries()
+		if len(items) != 2 {
+			t.Fatalf("应有 2 条汇总，实际 %d", len(items))
+		}
+		if items[0] != string(PhaseIngestStateLoad)+"=25ms" || items[1] != string(PhaseConfig)+"=2ms" {
+			t.Fatalf("最慢阶段应排首位，实际首位是 %q", items[0])
+		}
+	})
 }
 
 // TestConcurrentAccessIsSafe 守住并发安全（range② 的上报会从另一 goroutine 读快照）。

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -41,7 +42,7 @@ func waitDaemonWrapperReady(t *testing.T, ready <-chan struct{}, done <-chan err
 // wrapper 即返回 RUNNING）。若 Stop 在连接窗口内到达（d.conn==nil），旧实现直接 return nil、
 // 从不向 wrapper 下发 ControlStop，wrapper 的子进程永不退出 → 孤儿。
 //
-// 复现手段：在进程内运行真实 wrapper（real OS 子进程托管 keepAlive 命令），构造指向同一 socket 的
+// 复现手段：在进程内运行真实 wrapper（真实 OS 子进程，读到停止命令即退出），构造指向同一 socket 的
 // daemonStrategy。把策略置于「已 spawn、未连接」的窗口态（d.conn==nil）后调用 Stop()，断言被托管
 // 子进程在限定时间内退出。旧实现下 Stop 空转、子进程仍存活（用例红）；修复后 Stop 在连接窗口内
 // 仍能可靠终止（用例绿）。
@@ -56,14 +57,14 @@ func TestDaemonStrategy_StopAfterControlConnectionReplaced_KillsChild(t *testing
 	uuid := "daemon-stop-replaced-" + filepath.Base(pidDir)
 	cfg := daemon.WrapperConfig{
 		InstanceUUID: uuid,
-		StartCommand: keepAliveCmd(),
+		StartCommand: stopAwareCommand(),
 		WorkDir:      pidDir,
 		AutoRestart:  false,
 		PIDDir:       pidDir,
 	}
 	ready := make(chan struct{}, 1)
 	done := make(chan error, 1)
-	go func() { done <- daemon.RunWithReady(cfg, ready) }()
+	go func() { defer close(done); done <- daemon.RunWithReady(cfg, ready) }()
 	waitDaemonWrapperReady(t, ready, done)
 
 	pidPath := filepath.Join(pidDir, uuid+".pid")
@@ -137,17 +138,17 @@ func TestDaemonStrategy_StopDuringConnectWindow_KillsChild(t *testing.T) {
 			// 在跨子用例及 -count 重复运行时也不复用名称，避免上一 wrapper 尚未释放监听端。
 			uuid := fmt.Sprintf("daemon-stop-race-%d-%s", i, filepath.Base(pidDir))
 
-			// 1) 进程内启动真实 wrapper（real OS 子进程托管 keepAlive 命令），模拟「已拉起的实例」。
+			// 1) 进程内启动真实 wrapper（真实 OS 子进程，读到停止命令即退出），模拟「已拉起的实例」。
 			cfg := daemon.WrapperConfig{
 				InstanceUUID: uuid,
-				StartCommand: keepAliveCmd(),
+				StartCommand: stopAwareCommand(),
 				WorkDir:      pidDir,
 				AutoRestart:  false,
 				PIDDir:       pidDir,
 			}
 			ready := make(chan struct{}, 1)
 			done := make(chan error, 1)
-			go func() { done <- daemon.RunWithReady(cfg, ready) }()
+			go func() { defer close(done); done <- daemon.RunWithReady(cfg, ready) }()
 			waitDaemonWrapperReady(t, ready, done)
 
 			// 等 wrapper 写好 PID 文件并拿到被托管子进程 pid + socket 地址。
@@ -198,4 +199,12 @@ func TestDaemonStrategy_StopDuringConnectWindow_KillsChild(t *testing.T) {
 			_ = d.Close()
 		})
 	}
+}
+
+// 单次读入停止命令后退出，避免依赖 ping 的墙钟或 Windows 进程树强杀耗时。
+func stopAwareCommand() string {
+	if runtime.GOOS == "windows" {
+		return "set /p stopCommand="
+	}
+	return "read -r stopCommand"
 }

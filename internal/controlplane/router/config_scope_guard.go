@@ -247,6 +247,10 @@ func (g *configScopeGuard) requireDeliveryOwned(orderID uint) bool {
 		return false
 	}
 	ids, err := g.delivery.TargetInstanceIDs(orderID)
+	if errors.Is(err, service.ErrDeliveryNotFound) {
+		g.ctx.JSON(http.StatusNotFound, gin.H{"error": "NOT_FOUND", "message": "配置交付单不存在"})
+		return false
+	}
 	if err != nil {
 		g.ctx.JSON(http.StatusInternalServerError, gin.H{"error": "INTERNAL_ERROR", "message": "权限校验失败"})
 		return false

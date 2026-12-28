@@ -3,14 +3,15 @@
 package process
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
+	"encoding/binary"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -25,18 +26,20 @@ import (
 // 真的消费 stdin 的 `stop` 并走优雅关服，`sleep` 不读 stdin，wrapper 只能等到优雅超时后强杀，
 // 于是「走的是 wrapper 控制帧还是强杀」这个规格问题在 `sleep` 夹具下永远得不到答案。
 //
-// 编译成本取舍：每次跑到这些用例都调一次 javac 会拖慢 `go test`。故按**源文件内容哈希**缓存到
-// 系统临时目录，正常开发只有源改动后第一次真编。缓存跨进程共享，多个用例、多次运行共用。
-// 没有 java/javac（CI 常无 JDK）时一律 t.Skip——夹具不得把 CI 变红。
+// 同一个测试进程只编译一次，结束后清除产物，不复用其他进程或不同 JDK 的 class。
+var stubBuild struct {
+	sync.Once
+	dir    string
+	err    error
+	output []byte
+}
 
-// mcStubSource 返回夹具源文件路径（testdata 下，随仓库提交）。
-func mcStubSource(t *testing.T) string {
-	t.Helper()
-	path := filepath.Join("testdata", "mcstub", "MinecraftServerStub.java")
-	if _, err := os.Stat(path); err != nil {
-		t.Fatalf("java 夹具源文件缺失：%s（应随仓库提交）", path)
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if stubBuild.dir != "" {
+		_ = os.RemoveAll(stubBuild.dir)
 	}
-	return path
+	os.Exit(code)
 }
 
 // javaToolchain 返回 (java, javac) 可执行文件路径；任一缺失即跳过用例。
@@ -60,36 +63,25 @@ func javaToolchain(t *testing.T) (string, string) {
 	return java, javac
 }
 
-// compileMCStub 编译 java 夹具并返回 classes 目录路径。
-//
-// 缓存在 os.TempDir()/jm-mcstub-<内容哈希>/ 下：源文件一改哈希即变，不会读到陈旧 class。
 func compileMCStub(t *testing.T) string {
 	t.Helper()
 	_, javac := javaToolchain(t)
-	src := mcStubSource(t)
-	body, err := os.ReadFile(src)
-	require.NoError(t, err)
-
-	sum := sha256.Sum256(body)
-	outDir := filepath.Join(os.TempDir(), "jm-mcstub-"+hex.EncodeToString(sum[:8]))
-	classFile := filepath.Join(outDir, "MinecraftServerStub.class")
-	if _, statErr := os.Stat(classFile); statErr == nil {
-		return outDir // 已编译过且源未变
-	}
-	require.NoError(t, os.MkdirAll(outDir, 0o755))
-
-	cmd := exec.Command(javac, "-encoding", "UTF-8", "-d", outDir, src)
-	cmd.Env = filterJavaToolOptions(os.Environ())
-	out, err := cmd.CombinedOutput()
-	require.NoErrorf(t, err, "javac 编译 java 夹具失败：%s", string(out))
-	if _, statErr := os.Stat(classFile); statErr != nil {
-		t.Fatalf("javac 未产出 %s：%v", classFile, statErr)
-	}
-	return outDir
+	stubBuild.Do(func() {
+		stubBuild.dir, stubBuild.err = os.MkdirTemp("", "jm-mcstub-")
+		if stubBuild.err != nil {
+			return
+		}
+		src := filepath.Join("testdata", "mcstub", "MinecraftServerStub.java")
+		cmd := exec.Command(javac, "-encoding", "UTF-8", "-d", stubBuild.dir, src)
+		cmd.Env = filterJavaToolOptions(os.Environ())
+		stubBuild.output, stubBuild.err = cmd.CombinedOutput()
+	})
+	require.NoErrorf(t, stubBuild.err, "无法编译 Java 夹具：%s", stubBuild.output)
+	return stubBuild.dir
 }
 
 // filterJavaToolOptions 去掉 JAVA_TOOL_OPTIONS——开发机常把它设成 -Djava.io.tmpdir=...，
-// JVM 会把它打到 stderr 首行并污染夹具的输出断言（真实 MC 服务端不打这一行）。
+// 不让宿主机的临时目录配置影响夹具编译和启动。
 func filterJavaToolOptions(env []string) []string {
 	const key = "JAVA_TOOL_OPTIONS="
 	out := make([]string, 0, len(env))
@@ -102,51 +94,53 @@ func filterJavaToolOptions(env []string) []string {
 	return out
 }
 
-// freeTCPPort 申请一个空闲 TCP 端口并立即释放，供夹具监听使用。
-//
-// 理想做法是端口 0 让内核分配，但夹具端口要写进 PID 记录并参与巡检，必须在启动前就知道；
-// 故用「先占后放」的经典手法。竞态窗口（放掉后被别人抢走）在测试环境里可以接受，且夹具监听
-// 失败会让用例以「端口未就绪」的形式明确失败，不会伪装成通过。
-func freeTCPPort(t *testing.T) int {
+// 只绑定不监听。端口一直归夹具持有，其他进程无法抢先接收探测请求。
+func unavailableProbePort(t *testing.T) int {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
 	require.NoError(t, err)
-	port := ln.Addr().(*net.TCPAddr).Port
-	require.NoError(t, ln.Close())
-	return port
+	t.Cleanup(func() { _ = syscall.Close(fd) })
+	require.NoError(t, syscall.Bind(fd, &syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}))
+	addr, err := syscall.Getsockname(fd)
+	require.NoError(t, err)
+	return addr.(*syscall.SockaddrInet4).Port
 }
 
-// mcStubStartCommand 构造「以 java 跑夹具」的启动命令串（wrapper 的 StartCommand 是 shell 串）。
-//
-// port>0 时夹具会听 `127.0.0.1:port/metrics`（响应维度可达形态）；port<=0 时完全不起监听
-// （不可达形态，用于验假死判定）。logPath 非空时夹具把每行日志同时追写进该文件（模拟服务端
-// 自己的 logs/latest.log，是「停止是否走优雅关服」唯一可靠的观测面，理由见 java 源文件注释）。
-// shellQuote 复用 shutdown_cgroup_test.go 里已有的同包助手（单引号包裹 + 转义）。
-func mcStubStartCommand(t *testing.T, classes string, port int, name, logPath string) string {
+const (
+	stubReady byte = iota + 1
+	stubConsoleStop
+	stubSaved
+	stubNormalExit
+)
+
+// 控制连接会在发出 stop 后关闭，另用回环连接接收 JVM 事件。
+func mcStubStartCommand(t *testing.T, classes, name string, metrics bool) (string, *net.TCPListener) {
 	t.Helper()
+	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
 	java, _ := javaToolchain(t)
-	cmd := java + " -cp " + shellQuote(classes) + " MinecraftServerStub --name " + shellQuote(name)
-	if port > 0 {
-		cmd += " --port " + strconv.Itoa(port)
+	cmd := shellQuote(java) + " -cp " + shellQuote(classes) + " MinecraftServerStub --name " + shellQuote(name) +
+		" --events " + strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
+	if metrics {
+		cmd += " --metrics"
 	}
-	if logPath != "" {
-		cmd += " --log " + shellQuote(logPath)
-	}
-	return cmd
+	return cmd, ln
 }
 
-// waitFileContains 等文件出现并包含 want 子串，返回等待结束时的完整内容。
-func waitFileContains(t *testing.T, path, want string, timeout time.Duration) string {
+func awaitMCStub(t *testing.T, ln *net.TCPListener) (net.Conn, int) {
 	t.Helper()
-	var last string
-	require.Eventuallyf(t, func() bool {
-		b, err := os.ReadFile(path)
-		if err != nil {
-			return false
-		}
-		last = string(b)
-		return strings.Contains(last, want)
-	}, timeout, 50*time.Millisecond, "文件 %s 未在 %s 内出现 %q，当前内容：\n%s", path, timeout, want, last)
-	b, _ := os.ReadFile(path)
-	return string(b)
+	deadline := time.Now().Add(waitJavaListen(t))
+	require.NoError(t, ln.SetDeadline(deadline))
+	conn, err := ln.Accept()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	require.NoError(t, conn.SetReadDeadline(deadline))
+	var ready struct {
+		Event byte
+		Port  uint16
+	}
+	require.NoError(t, binary.Read(conn, binary.BigEndian, &ready))
+	require.Equal(t, stubReady, ready.Event)
+	return conn, int(ready.Port)
 }

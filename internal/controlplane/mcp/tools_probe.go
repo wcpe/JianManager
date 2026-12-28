@@ -33,7 +33,7 @@ var probeToolSpecs = []toolSpec{
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"id":     numberProp("实例 ID"),
+					"id":     resourceIDProp("实例 ID"),
 					"tool":   stringProp("探针工具名，如 server_status / thread_top / arthas_trace"),
 					"params": map[string]any{"type": "object", "description": "可选：传给该工具的参数对象"},
 				},

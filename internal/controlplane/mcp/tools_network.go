@@ -53,7 +53,7 @@ func init() {
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"id":          map[string]any{"type": "number", "description": "群组 ID"},
+						"id":          resourceIDProp("群组 ID"),
 						"name":        map[string]any{"type": "string", "description": "可选：新群组名"},
 						"description": map[string]any{"type": "string", "description": "可选：新描述"},
 					},
@@ -70,7 +70,7 @@ func init() {
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"id":          map[string]any{"type": "number", "description": "群组 ID"},
+						"id":          resourceIDProp("群组 ID"),
 						"confirmName": map[string]any{"type": "string", "description": "精确确认：必须等于目标群组名称"},
 					},
 					"required": []string{"id", "confirmName"},
@@ -86,7 +86,7 @@ func init() {
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"id":          map[string]any{"type": "number", "description": "群组 ID"},
+						"id":          resourceIDProp("群组 ID"),
 						"instanceIds": map[string]any{"type": "array", "items": map[string]any{"type": "number"}, "description": "待加入的实例 ID 列表"},
 					},
 					"required": []string{"id", "instanceIds"},
@@ -102,7 +102,7 @@ func init() {
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"id":         map[string]any{"type": "number", "description": "群组 ID"},
+						"id":         resourceIDProp("群组 ID"),
 						"instanceId": map[string]any{"type": "number", "description": "待移出的实例 ID"},
 					},
 					"required": []string{"id", "instanceId"},
@@ -136,7 +136,7 @@ func init() {
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"id":         map[string]any{"type": "number", "description": "代理实例 ID（role=proxy）"},
+						"id":         resourceIDProp("代理实例 ID（role=proxy）"),
 						"backendId":  map[string]any{"type": "number", "description": "后端实例 ID（role=backend）"},
 						"alias":      map[string]any{"type": "string", "description": "可选：代理内别名（缺省用后端名）"},
 						"priority":   map[string]any{"type": "number", "description": "可选：优先级（越小越优先，缺省 0）"},
@@ -156,7 +156,7 @@ func init() {
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"id":             map[string]any{"type": "number", "description": "代理实例 ID"},
+						"id":             resourceIDProp("代理实例 ID"),
 						"registrationId": map[string]any{"type": "number", "description": "注册关系 ID"},
 					},
 					"required": []string{"id", "registrationId"},

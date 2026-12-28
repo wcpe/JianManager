@@ -375,6 +375,10 @@ func (s *BotLoadExecutionService) applyConnectedCommandBarrierBots(
 		}
 		grouped[*bot.ExecutorNodeID] = append(grouped[*bot.ExecutorNodeID], bot)
 	}
+	if len(grouped) == 0 {
+		return nil
+	}
+	ordinals := stableBotLoadOrdinals(session.UUID, session.BotCount)
 	nodeIDs := make([]uint, 0, len(grouped))
 	for nodeID := range grouped {
 		nodeIDs = append(nodeIDs, nodeID)
@@ -393,7 +397,7 @@ func (s *BotLoadExecutionService) applyConnectedCommandBarrierBots(
 			items := make([]*workerpb.ApplyBotCommandScheduleItem, 0, end-start)
 			itemByBot := make(map[string]*workerpb.ApplyBotCommandScheduleItem, end-start)
 			for _, bot := range bots[start:end] {
-				botPlan, err := buildCommandBarrierBotPlan(session, basePlan, cfg, bot)
+				botPlan, err := buildCommandBarrierBotPlan(session, basePlan, cfg, bot, ordinals[bot.UUID])
 				if err != nil {
 					slog.Warn("构建命令屏障 Apply 计划失败", "runId", session.ID, "botUuid", bot.UUID, "error", err)
 					continue
@@ -580,12 +584,13 @@ func (s *BotLoadExecutionService) dispatchCommandBarrierRelease(
 		timedOut: state.timedOutNum,
 	}
 	if !state.dispatched {
+		ordinals := stableBotLoadOrdinals(session.UUID, session.BotCount)
 		checkpoints := NewBotLoadCommandCheckpointService(s.db)
 		for _, bot := range expectedBots {
 			if _, ok := accepted[bot.UUID]; !ok {
 				continue
 			}
-			botPlan, err := buildCommandBarrierBotPlan(session, basePlan, cfg, bot)
+			botPlan, err := buildCommandBarrierBotPlan(session, basePlan, cfg, bot, ordinals[bot.UUID])
 			if err != nil {
 				return false, err
 			}
@@ -819,7 +824,7 @@ func (s *BotLoadExecutionService) loadCommandBarrierNodeUUIDs(ctx context.Contex
 	return result, nil
 }
 
-func buildCommandBarrierBotPlan(session *model.BotStressSession, basePlan *CommandSchedulePlan, cfg commandBarrierConfig, bot model.Bot) (*commandBarrierBotPlan, error) {
+func buildCommandBarrierBotPlan(session *model.BotStressSession, basePlan *CommandSchedulePlan, cfg commandBarrierConfig, bot model.Bot, ordinal int) (*commandBarrierBotPlan, error) {
 	scheduleRunID, err := commandBarrierScheduleRunID(session.UUID, cfg.barrierKey, bot.UUID)
 	if err != nil {
 		return nil, err
@@ -832,7 +837,7 @@ func buildCommandBarrierBotPlan(session *model.BotStressSession, basePlan *Comma
 	plan := cloneCommandSchedulePlan(basePlan)
 	tplCtx := CommandScheduleTemplateContext{
 		BotName:          bot.Name,
-		BotOrdinal:       fmt.Sprintf("%d", botLoadOrdinalFromUUID(session.UUID, session.BotCount, bot.UUID)),
+		BotOrdinal:       fmt.Sprintf("%d", ordinal),
 		CohortKey:        bot.CohortKey,
 		RunID:            fmt.Sprintf("%d", session.ID),
 		CorrelationToken: correlationToken,

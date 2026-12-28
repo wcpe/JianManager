@@ -104,7 +104,7 @@ func (h *UserHandler) List(c *gin.Context) {
 
 // Get 用户详情。
 func (h *UserHandler) Get(c *gin.Context) {
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	id, err := parseResourceID(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"error":   "INVALID_REQUEST",
@@ -144,7 +144,7 @@ func (h *UserHandler) Update(c *gin.Context) {
 	if !requireNodes(c, "user.manage") {
 		return
 	}
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	id, err := parseResourceID(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"error":   "INVALID_REQUEST",
@@ -190,7 +190,7 @@ func (h *UserHandler) Delete(c *gin.Context) {
 	if !requireNodes(c, "user.manage") {
 		return
 	}
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	id, err := parseResourceID(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"error":   "INVALID_REQUEST",
@@ -301,7 +301,7 @@ func (h *UserHandler) RevokeInvitation(c *gin.Context) {
 	if !requireNodes(c, "user.manage") {
 		return
 	}
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	id, err := parseResourceID(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "无效的邀请 ID"})
 		return

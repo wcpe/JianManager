@@ -16,6 +16,7 @@ import (
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/testutil/memdb"
 	"github.com/wcpe/JianManager/proto/workerpb"
 	"google.golang.org/protobuf/proto"
 	"gorm.io/gorm"
@@ -293,13 +294,20 @@ type botLoadExecutionHarness struct {
 func newBotLoadExecutionHarness(t *testing.T, capacities []int, target int, runner BotLoadBackgroundRunner) *botLoadExecutionHarness {
 	t.Helper()
 	dsn := filepath.Join(t.TempDir(), "bot-load-execution.db") + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
+	return newBotLoadExecutionHarnessWithDSN(t, capacities, target, runner, dsn)
+}
+
+// 批量派发用例只校验本次会话的顺序、哈希和计划写入，使用独立内存库。
+// 并发抢占、终止和恢复仍走上面的文件库与 WAL。
+func newBotLoadExecutionHarnessWithDSN(t *testing.T, capacities []int, target int, runner BotLoadBackgroundRunner, dsn string) *botLoadExecutionHarness {
+	t.Helper()
 	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
 	require.NoError(t, err)
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
 	sqlDB.SetMaxOpenConns(8)
 	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
-	require.NoError(t, db.AutoMigrate(&model.Node{}, &model.Instance{}, &model.BotStressSession{}, &model.BotLoadBatch{}, &model.Bot{}, &model.BotLoadCommandCheckpoint{}, &model.BotLoadRunEvent{}))
+	require.NoError(t, db.AutoMigrate(&model.Node{}, &model.Instance{}, &model.BotStressSession{}, &model.BotLoadBatch{}, &model.Bot{}, &model.BotLoadCommandCheckpoint{}, &model.BotLoadRunEvent{}, &model.BotLoadMetricSample{}, &model.BotLoadActionResult{}))
 
 	nodes := make([]model.Node, 0, len(capacities))
 	nodeCapacities := make([]BotLoadNodeCapacity, 0, len(capacities))
@@ -318,7 +326,7 @@ func newBotLoadExecutionHarness(t *testing.T, capacities []int, target int, runn
 	instance := &model.Instance{NodeID: nodes[0].ID, Name: "target", Type: model.InstanceTypeMinecraftJava, ProcessType: model.ProcessTypeDirect, WorkDir: "var/servers/target", StartCommand: "java", ServerPort: 25570}
 	require.NoError(t, db.Create(instance).Error)
 	// 默认附带命令计划快照，验证 start 派发后会 ApplyBotCommandSchedules。
-	scheduleSnap := `{"commands":[{"id":"say-ready","atMs":0,"command":"/say ready {{botName}}"}],"durationMs":3000,"jitterMs":0}`
+	scheduleSnap := `{"commands":[{"id":"say-ready","atMs":0,"command":"/say ready {{botName}} {{botOrdinal}}"}],"durationMs":3000,"jitterMs":0}`
 	session := &model.BotStressSession{
 		InstanceID: instance.ID, Name: "distributed-load", NamePrefix: "load", BotCount: target,
 		Status: model.BotStressSessionPending, Behavior: "idle",
@@ -419,8 +427,30 @@ func assignmentRunDeadlineUnixMS(t *testing.T, assignment *workerpb.BotAssignmen
 	return envelope.RunDeadlineUnixMS
 }
 
+// 节点、屏障按不同顺序返回结果。用稳定 UUID 对照全局序号，同时检查漏发和重复下发。
+func requireBotScheduleOrdinals(t *testing.T, session *model.BotStressSession, calls []botLoadScheduleDispatchCall) {
+	t.Helper()
+	expected := make(map[string]string, session.BotCount)
+	for i := 1; i <= session.BotCount; i++ {
+		id := stableBotLoadUUID(fmt.Sprintf("%s|bot|%d", session.UUID, i))
+		name := stableBotLoadBotName(session.NamePrefix, session.UUID, i)
+		expected[id] = fmt.Sprintf("/say ready %s %d", name, i)
+	}
+	for _, call := range calls {
+		for _, item := range call.request.Items {
+			require.NotNil(t, item.Plan)
+			require.NotEmpty(t, item.Plan.Occurrences)
+			want, ok := expected[item.BotUuid]
+			require.True(t, ok, "重复或未知的机器人 %s", item.BotUuid)
+			require.Equal(t, want, item.Plan.Occurrences[0].Command)
+			delete(expected, item.BotUuid)
+		}
+	}
+	require.Empty(t, expected)
+}
+
 func TestBotLoadExecutionStart_Creates500BotsAcrossTenBatches(t *testing.T) {
-	h := newBotLoadExecutionHarness(t, []int{50, 50, 50, 50, 50, 50, 50, 50, 50, 50}, 500, nil)
+	h := newBotLoadExecutionHarnessWithDSN(t, []int{50, 50, 50, 50, 50, 50, 50, 50, 50, 50}, 500, nil, memdb.DSN()+"&_pragma=foreign_keys(1)")
 	setBotLoadExecutionScenario(t, h, `{"version":2,"seed":20260719,"cohorts":[{"key":"all","percent":100,"steps":[{"id":"observe","type":"roam_in_area","observationStep":true,"durationMs":1000,"area":{"type":"radius","center":{"x":0,"y":64,"z":0},"radius":2}}]}]}`)
 
 	snapshot, err := h.service.Start(context.Background(), h.session.ID, h.token)
@@ -486,6 +516,7 @@ func TestBotLoadExecutionStart_Creates500BotsAcrossTenBatches(t *testing.T) {
 	// 每个 accepted Bot 应触发一次命令计划 Apply（可按节点批量）。
 	schedCalls := h.dispatcher.ScheduleCalls()
 	require.NotEmpty(t, schedCalls)
+	requireBotScheduleOrdinals(t, h.session, schedCalls)
 	totalSchedItems := 0
 	for _, sc := range schedCalls {
 		require.NotEmpty(t, sc.request.Items)
@@ -493,9 +524,6 @@ func TestBotLoadExecutionStart_Creates500BotsAcrossTenBatches(t *testing.T) {
 			require.Equal(t, "absolute", item.StartMode)
 			require.NotEmpty(t, item.ScheduleRunId)
 			require.NotEmpty(t, item.CorrelationToken)
-			require.NotNil(t, item.Plan)
-			require.NotEmpty(t, item.Plan.Occurrences)
-			require.Contains(t, item.Plan.Occurrences[0].Command, "/say ready")
 			require.Greater(t, item.ScheduleStartAtUnixMs, int64(0))
 			require.Greater(t, item.RunDeadlineUnixMs, item.ScheduleStartAtUnixMs)
 		}
@@ -693,7 +721,7 @@ func TestBotLoadExecutionStart_MaterializesStableCohortAndScenarioAssignments(t 
 	require.NoError(t, h.db.Where("stress_session_id = ?", h.session.ID).Order("id ASC").Find(&ordered).Error)
 	_, cohortJSON, cohortBudgets, err := prepareBotLoadScenarioAssignments(loaded)
 	require.NoError(t, err)
-	rebuilt, err := buildStartBotLoadBatchRequest(loaded, &h.plan, botLoadConnectionConfig{Server: "mc.example.test", Port: 25570, Auth: "offline", Version: "1.20.4"}, h.plan.Allocations[0], ordered, cohortJSON, cohortBudgets)
+	rebuilt, err := buildStartBotLoadBatchRequest(loaded, &h.plan, botLoadConnectionConfig{Server: "mc.example.test", Port: 25570, Auth: "offline", Version: "1.20.4"}, h.plan.Allocations[0], ordered, cohortJSON, cohortBudgets, stableBotLoadOrdinals(loaded.UUID, h.plan.TargetBots))
 	require.NoError(t, err)
 	firstByBot := make(map[string]*workerpb.BotAssignment, len(calls[0].request.Assignments))
 	for _, assignment := range calls[0].request.Assignments {
@@ -1110,9 +1138,16 @@ func TestBotLoadExecutionDispatch_PartialReceiptsContinueOtherBatches(t *testing
 	var connecting int64
 	require.NoError(t, h.db.Model(&model.Bot{}).Where("status = ?", model.BotStatusConnecting).Count(&connecting).Error)
 	require.Equal(t, int64(75), connecting)
-	var failedBot model.Bot
-	require.NoError(t, h.db.Where("status = ?", model.BotStatusError).First(&failedBot).Error)
-	require.Contains(t, failedBot.LastError, `"code"`)
+	var failedBots []model.Bot
+	require.NoError(t, h.db.Where("status = ?", model.BotStatusError).Find(&failedBots).Error)
+	counts := map[string]int{}
+	for _, bot := range failedBots {
+		var detail struct{ Code, Status string }
+		require.NoError(t, json.Unmarshal([]byte(bot.LastError), &detail))
+		require.Equal(t, map[string]string{"RPC_FAILED": "ephemeral_unavailable", "capacity_insufficient": "capacity_insufficient"}[detail.Code], detail.Status)
+		counts[detail.Code]++
+	}
+	require.Equal(t, map[string]int{"RPC_FAILED": 50, "capacity_insufficient": 25}, counts)
 
 	beforeReplay := len(h.dispatcher.Calls())
 	_, err = h.service.Start(context.Background(), h.session.ID, h.token)
@@ -1174,7 +1209,7 @@ func TestBotLoadExecutionStartStop_SerializesPerSessionWithoutBlockingOthers(t *
 
 func TestBotLoadExecutionDispatch_ReloadKeepsThousandBotOrderAndAssignmentHash(t *testing.T) {
 	runner := &botLoadQueuedRunner{}
-	h := newBotLoadExecutionHarness(t, []int{1000}, 1000, runner)
+	h := newBotLoadExecutionHarnessWithDSN(t, []int{1000}, 1000, runner, memdb.DSN()+"&_pragma=foreign_keys(1)")
 	_, err := h.service.Start(context.Background(), h.session.ID, h.token)
 	require.NoError(t, err)
 
@@ -1211,6 +1246,7 @@ func TestBotLoadExecutionDispatch_ReloadKeepsThousandBotOrderAndAssignmentHash(t
 		}
 	}
 	require.Equal(t, 1001, globalIndex)
+	requireBotScheduleOrdinals(t, h.session, h.dispatcher.ScheduleCalls())
 	lastBatch := calls[len(calls)-1].request.Assignments
 	require.Equal(t, stableBotLoadBotName(h.session.NamePrefix, h.session.UUID, 999), lastBatch[len(lastBatch)-2].Name)
 	require.Equal(t, stableBotLoadBotName(h.session.NamePrefix, h.session.UUID, 1000), lastBatch[len(lastBatch)-1].Name)
@@ -1222,7 +1258,7 @@ func TestBotLoadExecutionStop_UnresolvableNodeDoesNotBlockOtherGroups(t *testing
 	require.NoError(t, err)
 	require.NoError(t, h.db.Delete(&model.Node{}, h.nodes[1].ID).Error, "归档第二个执行节点")
 
-	_, _, err = h.service.prepareStopIntent(context.Background(), h.session.ID, "test")
+	_, _, err = h.service.prepareStopIntent(context.Background(), h.session.ID, "test", BotLoadIntentStop)
 	require.NoError(t, err)
 	groups, err := h.service.loadStopGroups(context.Background(), h.session.ID)
 	require.NoError(t, err, "单个节点不可解析不得阻断其他节点停止派发")
@@ -1312,6 +1348,88 @@ func TestBotLoadExecutionStop_GroupsChunksAndDoesNotFakeUnreachableBots(t *testi
 	require.Equal(t, beforeWaitingRetry, len(h.dispatcher.Calls()), "waiting_runtime 重复 Stop 不得重复 RPC")
 }
 
+func runningV2ForCancel(t *testing.T) *botLoadExecutionHarness {
+	t.Helper()
+	h := newBotLoadExecutionHarness(t, []int{1}, 1, nil)
+	_, err := h.service.Start(t.Context(), h.session.ID, h.token)
+	require.NoError(t, err)
+	require.NoError(t, h.db.Model(&model.BotStressSession{}).Where("id = ?", h.session.ID).
+		Updates(map[string]any{
+			"schema_version": 2, "run_state": model.BotLoadRunRunning,
+			"verdict": model.BotLoadVerdictPending, "current_stage": 0, "max_stable_bots": 0,
+		}).Error)
+	h.service.SetRunIntentService(NewBotLoadRunIntentService(h.db))
+	return h
+}
+
+func TestBotLoadExecutionCancel_StopsOnceAndWaitsForRuntime(t *testing.T) {
+	for _, stopFirst := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stopFirst=%t", stopFirst), func(t *testing.T) {
+			h := runningV2ForCancel(t)
+			before := loadBotLoadBot(t, h.db, 1)
+			if stopFirst {
+				stopping, err := h.service.Stop(t.Context(), h.session.ID)
+				require.NoError(t, err)
+				require.Equal(t, model.BotLoadRunStopping, *stopping.RunState)
+			}
+			for range 2 {
+				cancel, err := h.service.Cancel(t.Context(), h.session.ID, "立即结束")
+				require.NoError(t, err)
+				require.Equal(t, model.BotLoadRunCancelling, *cancel.RunState)
+				require.Equal(t, "waiting_runtime", botLoadStopIntentState(cancel.LastError))
+				require.Nil(t, cancel.EndedAt)
+				bot := loadBotLoadBot(t, h.db, 1)
+				require.Equal(t, model.BotDesiredStopped, bot.DesiredState)
+				require.Equal(t, before.DesiredStateGeneration+1, bot.DesiredStateGeneration)
+				require.Len(t, h.dispatcher.Calls(), 2, "一次启动、一次停止")
+			}
+			// 空的可信快照确认实际停机后，只能以 cancelled 收束。
+			client := &botFleetFakeClient{snapshot: &workerpb.GetBotFleetSnapshotResponse{ObservedAtUnixMs: h.clock.Now().UnixMilli()}}
+			coordinator := NewBotFleetRuntimeCoordinator(NewBotFleetRuntimeService(h.db, h.clock), client, nil)
+			coordinator.SetRuntimeObserver(h.service)
+			h.service.SetFleetSnapshotRefresher(coordinator)
+			finished, err := h.service.Cancel(t.Context(), h.session.ID, "刷新")
+			require.NoError(t, err)
+			require.Equal(t, model.BotLoadRunCancelled, *finished.RunState)
+			require.Equal(t, model.BotLoadVerdictAborted, *finished.Verdict)
+			require.NotNil(t, finished.EndedAt)
+			require.Len(t, h.dispatcher.Calls(), 2)
+		})
+	}
+}
+
+func TestBotLoadExecutionCancel_Rollback(t *testing.T) {
+	for _, failure := range []string{"BotLoadRunEvent", "Bot"} {
+		t.Run(failure, func(t *testing.T) {
+			h := runningV2ForCancel(t)
+			initial := loadBotLoadSession(t, h.db, h.session.ID)
+			bot := loadBotLoadBot(t, h.db, 1)
+			sentinel := errors.New("注入持久化失败")
+			fail := func(tx *gorm.DB) {
+				if tx.Statement.Schema != nil && tx.Statement.Schema.Name == failure {
+					tx.AddError(sentinel)
+				}
+			}
+			if failure == "Bot" {
+				require.NoError(t, h.db.Callback().Update().Before("gorm:update").Register("test:cancel_bot", fail))
+			} else {
+				require.NoError(t, h.db.Callback().Create().Before("gorm:create").Register("test:cancel_event", fail))
+			}
+			_, err := h.service.Cancel(t.Context(), h.session.ID, "回滚")
+			require.ErrorIs(t, err, sentinel)
+			after := loadBotLoadSession(t, h.db, h.session.ID)
+			require.Equal(t, initial.RunState, after.RunState)
+			require.Equal(t, initial.LastError, after.LastError)
+			require.Equal(t, initial.Status, after.Status)
+			require.Equal(t, bot, loadBotLoadBot(t, h.db, 1))
+			var count int64
+			require.NoError(t, h.db.Model(&model.BotLoadRunEvent{}).Where("stress_session_id = ?", h.session.ID).Count(&count).Error)
+			require.Zero(t, count)
+			require.Len(t, h.dispatcher.Calls(), 1, "事务回滚不得下发停止")
+		})
+	}
+}
+
 func TestBotLoadExecutionStop_IncrementsExistingGenerationOnlyOnce(t *testing.T) {
 	h := newBotLoadExecutionHarness(t, []int{1}, 1, nil)
 	_, err := h.service.Start(context.Background(), h.session.ID, h.token)
@@ -1341,11 +1459,11 @@ func TestBotLoadExecutionPrepareStopIntent_ClaimsScenarioLifecycleOnce(t *testin
 	_, err := h.service.Start(context.Background(), h.session.ID, h.token)
 	require.NoError(t, err)
 
-	count, claimed, err := h.service.prepareStopIntent(context.Background(), h.session.ID, "测试停止")
+	count, claimed, err := h.service.prepareStopIntent(context.Background(), h.session.ID, "测试停止", BotLoadIntentStop)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), count)
 	require.True(t, claimed)
-	count, claimed, err = h.service.prepareStopIntent(context.Background(), h.session.ID, "重复停止")
+	count, claimed, err = h.service.prepareStopIntent(context.Background(), h.session.ID, "重复停止", BotLoadIntentStop)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), count)
 	require.False(t, claimed)
@@ -1418,6 +1536,52 @@ func TestBotLoadExecutionStop_EmptyBaselineFinalizesMissingRuntime(t *testing.T)
 	require.Equal(t, []string{h.session.UUID}, subscriptions.Stopped())
 }
 
+func TestBotLoadExecutionCancel_FinalizationRetriesAtomically(t *testing.T) {
+	for _, failure := range []string{"metrics", "report"} {
+		t.Run(failure, func(t *testing.T) {
+			h := newBotLoadExecutionHarness(t, []int{1}, 1, nil)
+			require.NoError(t, h.db.Model(h.session).Updates(map[string]any{
+				"schema_version": 2, "run_state": model.BotLoadRunPending, "verdict": model.BotLoadVerdictPending,
+			}).Error)
+			h.service.SetRunIntentService(NewBotLoadRunIntentService(h.db))
+			fault := errors.New("写入判定或报告失败")
+			inject := true
+			if failure == "metrics" {
+				require.NoError(t, h.db.Callback().Query().Before("gorm:query").Register("test:metrics", func(tx *gorm.DB) {
+					if inject && tx.Statement.Schema != nil && tx.Statement.Schema.Name == "BotLoadMetricSample" {
+						tx.AddError(fault)
+					}
+				}))
+			} else {
+				require.NoError(t, h.db.Callback().Create().Before("gorm:create").Register("test:report", func(tx *gorm.DB) {
+					if event, ok := tx.Statement.Dest.(*model.BotLoadRunEvent); inject && ok && event.Type == model.BotLoadRunEventReportReady {
+						tx.AddError(fault)
+					}
+				}))
+			}
+			_, err := h.service.Cancel(t.Context(), h.session.ID, "取消")
+			require.ErrorIs(t, err, fault)
+			got := loadBotLoadSession(t, h.db, h.session.ID)
+			require.Equal(t, model.BotLoadRunCancelling, *got.RunState)
+			require.Equal(t, model.BotLoadVerdictPending, *got.Verdict)
+			require.Nil(t, got.EndedAt)
+			require.True(t, botLoadStopIntentRecorded(got.LastError))
+			inject = false
+			done, err := h.service.Cancel(t.Context(), h.session.ID, "重试")
+			require.NoError(t, err)
+			require.Equal(t, model.BotLoadRunCancelled, *done.RunState)
+			require.Equal(t, model.BotLoadVerdictAborted, *done.Verdict)
+			require.NoError(t, h.service.FinishStopped(t.Context(), h.session.ID))
+			var events []model.BotLoadRunEvent
+			require.NoError(t, h.db.Where("stress_session_id = ?", h.session.ID).Order("id").Find(&events).Error)
+			require.Len(t, events, 3)
+			require.Equal(t, model.BotLoadRunEventRunState, events[0].Type)
+			require.Equal(t, model.BotLoadRunEventRunState, events[1].Type)
+			require.Equal(t, model.BotLoadRunEventReportReady, events[2].Type)
+		})
+	}
+}
+
 func TestBotLoadExecutionStop_PendingV2SessionCancelsToTerminal(t *testing.T) {
 	h := newBotLoadExecutionHarness(t, []int{1}, 1, nil)
 	pending := model.BotLoadRunPending
@@ -1442,7 +1606,9 @@ func TestBotLoadExecutionStop_PendingV2SessionCancelsToTerminal(t *testing.T) {
 	var event model.BotLoadRunEvent
 	require.NoError(t, h.db.Where("stress_session_id = ? AND type = ?", h.session.ID, model.BotLoadRunEventRunState).
 		Order("id DESC").First(&event).Error)
-	require.Contains(t, event.PayloadJSON, `"runState":"cancelled"`)
+	var payload struct{ RunState model.BotLoadRunState }
+	require.NoError(t, json.Unmarshal([]byte(event.PayloadJSON), &payload))
+	require.Equal(t, model.BotLoadRunCancelled, payload.RunState)
 }
 
 // TestBotLoadExecutionStop_DispatchAutoRefreshesEmptyBaseline 覆盖真机缺陷：

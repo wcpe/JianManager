@@ -36,14 +36,17 @@ func importDriftDB(t *testing.T) *gorm.DB {
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
-	require.NoError(t, db.AutoMigrate(
-		&model.ConfigFile{}, &model.ConfigLayerVersion{}, &model.InstanceGroupNode{}, &model.InstanceGroupMember{},
-		&model.GitOpsManagedFile{}, &model.GitOpsSource{}, &model.GitOpsWorkspace{}, &model.GitOpsWorkspaceFile{},
-		&model.GitOpsWorkspaceCommit{}, &model.GitOpsImportBatch{}, &model.GitOpsImportEntry{},
-		&model.GitOpsSourceMapping{}, &model.GitOpsImportConflict{}, &model.GitOpsCollection{},
-		&model.GitOpsCollectionTarget{}, &model.GitOpsCollectionSnapshot{}, &model.GitOpsDrift{},
-		&model.Node{}, &model.Instance{},
-	))
+	// 初始化空夹具只需要一次提交。业务写入仍走正式连接池和各自的事务。
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		return tx.AutoMigrate(
+			&model.ConfigFile{}, &model.ConfigLayerVersion{}, &model.InstanceGroupNode{}, &model.InstanceGroupMember{},
+			&model.GitOpsManagedFile{}, &model.GitOpsSource{}, &model.GitOpsWorkspace{}, &model.GitOpsWorkspaceFile{},
+			&model.GitOpsWorkspaceCommit{}, &model.GitOpsImportBatch{}, &model.GitOpsImportEntry{},
+			&model.GitOpsSourceMapping{}, &model.GitOpsImportConflict{}, &model.GitOpsCollection{},
+			&model.GitOpsCollectionTarget{}, &model.GitOpsCollectionSnapshot{}, &model.GitOpsDrift{},
+			&model.Node{}, &model.Instance{},
+		)
+	}))
 	require.NoError(t, db.Create(&model.GitOpsSource{ID: 1, GitOpsBinding: model.GitOpsBinding{Revision: 2, Owner: "team", Repo: "config", Branch: "main", Enabled: true}, Commit: importCommit, Tree: importTree}).Error)
 	return db
 }

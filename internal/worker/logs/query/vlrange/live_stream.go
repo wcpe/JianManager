@@ -45,7 +45,10 @@ func (c *Client) LiveTail(ctx context.Context, req query.QueryRequest, consume f
 	if expr == "" {
 		expr = "*"
 	}
-	params := url.Values{"query": {expr}, "extra_filters": {scope}, "start_offset": {"10s"}, "offset": {"1s"}, "refresh_interval": {"1s"}}
+	// 多行合并默认等 5 秒收尾，文件轮询和入库还需要时间。
+	// 事件时间由日志行决定。只延迟 1 秒会让安静文件的末行在写入前就落出跟随窗口。
+	// start_offset 只影响首次回看，不能替代持续读取时的 offset。
+	params := url.Values{"query": {expr}, "extra_filters": {scope}, "start_offset": {"10s"}, "offset": {"8s"}, "refresh_interval": {"1s"}}
 	var used uint64
 	var rows uint32
 	read, err := c.vl.StreamBudget(ctx, "/select/logsql/tail", params, budget.MaxBytes, func(reader io.Reader) error {
