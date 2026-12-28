@@ -16,6 +16,9 @@ const CHART_RESIZE_DEBOUNCE_MS = 160
 // Recharts 在滑块外侧绘制时间。给两端的 HH:mm 或 MM-DD 留白，不缩窄主图。
 const BRUSH_LABEL_SPACE = 52
 const BRUSH_HANDLE_WIDTH = 8
+// 触屏轻点会连续合成 mousemove 和 click。让点击和移动按顺序在同一帧处理，
+// 否则 click 会读到上一次的采样点，首次点按也无法钉住读数。
+const CHART_FRAME_EVENTS = ['mousemove', 'touchmove', 'pointermove', 'scroll', 'wheel', 'click'] as const
 
 /** 据跨度选 X 轴时间格式：≤24h 显示时:分，更长显示月-日（与 TimeSeriesChart 一致）。 */
 function makeTickFormatter(spanMs: number): (ts: string) => string {
@@ -261,6 +264,7 @@ export function MonitorChart({
             width={width}
             height={height}
             data={samples}
+            throttledEvents={CHART_FRAME_EVENTS}
             margin={{ top: 6, right: 12, bottom: canBrush ? 4 : 0, left: 4 }}
             onMouseMove={(s) => {
               const label = (s as { activeLabel?: string | number }).activeLabel
