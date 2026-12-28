@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { expect, test } from '@playwright/test'
-import { realCPAccount, isRealCPRequired } from './real-cp'
+import { assertRealCPConfig, realCPAccount, isRealCPRequired } from './real-cp'
 
 /** 
  *后端快照不变 —— **真实 CP 验收**（非 devmock）。
@@ -56,6 +56,7 @@ function readSnapshot(runId: number): string | null {
 test.describe('后端快照（真实 CP）', () => {
   test('换页后，已发送轮次的 context_snapshot 原样不变', async ({ page, request }, testInfo) => {
     test.setTimeout(180_000)
+    assertRealCPConfig(testInfo)
     test.skip(!isRealCPRequired(testInfo) && !CP_DB, '真实后端快照未验证，需要 REAL_CP_DB 指向隔离库')
     expect(CP_DB, '真实后端验收需要 REAL_CP_DB 指向隔离库').not.toBe('')
 

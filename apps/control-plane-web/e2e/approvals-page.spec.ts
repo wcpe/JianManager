@@ -1,5 +1,6 @@
 import { test, expect, type Page, type TestInfo } from '@playwright/test'
 import { realCPAccount, isRealCPRequired } from './real-cp'
+import { ensureDecisionData } from './approval-acceptance'
 
 /** 
  *平台审批中心 · 三档视口验收。
@@ -33,6 +34,7 @@ async function signIn(page: Page, testInfo: TestInfo) {
     },
     [body.accessToken, body.refreshToken ?? ''],
   )
+  return required
 }
 
 const VIEWPORTS = [
@@ -44,7 +46,7 @@ const VIEWPORTS = [
 for (const vp of VIEWPORTS) {
   test(`审批中心在 ${vp.name} 视口（${vp.width}px）下不横向溢出且决策可点`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width: vp.width, height: vp.height })
-    await signIn(page, testInfo)
+    const required = await signIn(page, testInfo)
     // 页头先于异步列表出现。以真实响应区分空态和待审数据，渲染就绪后再测量布局。
     const [list] = await Promise.all([
       page.waitForResponse((res) => res.request().method() === 'GET' && new URL(res.url()).pathname === '/api/v1/approvals'),
@@ -66,7 +68,9 @@ for (const vp of VIEWPORTS) {
       `视口 ${vp.width}px 下出现横向溢出：scrollWidth=${overflow.scrollWidth} > clientWidth=${overflow.clientWidth}`,
     ).toBeLessThanOrEqual(overflow.clientWidth + 1)
 
-    if (empty) return
+    // 专用真实配置必须有一条待审记录，否则“决策可点”会因空列表直接早退而假绿。
+    // mock 套件仍单独覆盖空态，真实验收的前置数据缺失应明确失败。
+    if (!ensureDecisionData(items, required)) return
 
     // 宽表允许在表格容器内横向滚动，滚动后决策按钮必须完整可见。
     const row = page.locator('table tbody tr').first()
