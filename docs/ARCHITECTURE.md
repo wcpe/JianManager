@@ -6,6 +6,8 @@
 
 ## 1. 系统全景
 
+[停机端口变更](specs/instance-port-update/spec.md)沿用实例操作锁，在端口分配锁内检查同节点占用并按实例状态条件写入，释放分配锁后同步 Worker。文件变更独立使用配置版本接口。
+
 ```
 浏览器 (React SPA, go:embed 嵌入 Control Plane)
     │ HTTP REST /api/v1/*  +  WS /ws/terminal（终端经 CP 中转，浏览器不直连 Worker）

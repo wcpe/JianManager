@@ -456,6 +456,8 @@
 - **说明**: 详情/单查响应增 `capabilities` —— 按当前 `(type, role)` 现算的实例能力画像（FR-445/ADR-091，结构见 `model.InstanceCapabilityProfile`：`type`/`role`/`mcSemantics`/有序 `capabilities[]`/各能力 `sources`）。**不落库、不缓存**，仅在详情/单查路径填充（列表响应不带）；前端据此显隐详情页 Tab。Tab 显隐只由 `capabilities` 决定，`mcSemantics` 只影响同一 Tab 内字段取舍。MCP `agent_get_instance` 同源透出。
 
 ### PUT /api/v1/instances/:id
+- 可选整数 `serverPort`（1–65535）、`queryPort`（0–65535，零取消 Query 登记）。MCP `instance_update_config` 同字段，沿用 `instance.configure`。仅已停止、无存活 PID 或漂移进程的 Minecraft Java 实例可以更新登记。自身服务和 Query 可同号，同节点其他实例的服务、Query、探针、历史 RCON 与本实例的探针、历史 RCON 均不可占用。无效值返回 400，实例未停稳或端口冲突返回 409。
+- 端口登记不改写游戏配置，不触发自动启停。先备份并用配置编辑接口修改实际监听，再更新登记、核对并启动。Worker 同步失败时启动前重新注册。未纳管程序的监听须在宿主机另行核对。
 - **描述**: 更新实例配置
 - **关联 FR**: FR-005, FR-047, FR-079（资源限额）, FR-433（角色）
 - **权限**: `instance.write`

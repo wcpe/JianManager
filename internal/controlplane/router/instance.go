@@ -316,6 +316,8 @@ func (h *InstanceHandler) Create(c *gin.Context) {
 }
 
 type updateInstanceRequest struct {
+	ServerPort   *int    `json:"serverPort"`
+	QueryPort    *int    `json:"queryPort"`
 	Name         *string `json:"name"`
 	StartCommand *string `json:"startCommand"`
 	// LaunchSpec 结构化启动规格 JSON（MC 实例的 memoryMb/coreJar/jvmArgs）。
@@ -373,6 +375,8 @@ func (h *InstanceHandler) Update(c *gin.Context) {
 	}
 
 	instance, err := h.instanceSvc.Update(id, service.UpdateInstanceFields{
+		ServerPort:      req.ServerPort,
+		QueryPort:       req.QueryPort,
 		Name:            req.Name,
 		StartCommand:    req.StartCommand,
 		LaunchSpec:      req.LaunchSpec,
@@ -389,6 +393,15 @@ func (h *InstanceHandler) Update(c *gin.Context) {
 		ConsoleEncoding: req.ConsoleEncoding,
 	})
 	if err != nil {
+		switch {
+		case errors.Is(err, service.ErrInvalidInstancePort):
+			c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_PORT", "message": err.Error()})
+			return
+		case errors.Is(err, service.ErrInstancePortBusy), errors.Is(err, service.ErrInstancePortConflict):
+			c.JSON(http.StatusConflict, gin.H{"error": "PORT_CONFLICT", "message": err.Error()})
+			return
+		}
+
 		if errors.Is(err, service.ErrInstanceNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "NOT_FOUND", "message": "实例不存在"})
 			return
