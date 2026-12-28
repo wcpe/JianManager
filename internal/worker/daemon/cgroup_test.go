@@ -132,6 +132,60 @@ func TestEscapeWorkerUnitCgroupDisabledByEnv(t *testing.T) {
 	assert.Empty(t, entries)
 }
 
+func TestConfigureCgroupLimitsWritesHardLimits(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"cpu.max", "memory.max", "memory.oom.group", "memory.swap.max"} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), nil, 0o644))
+	}
+
+	require.NoError(t, configureCgroupLimits(dir, 1.5, 2048))
+
+	read := func(name string) string {
+		raw, err := os.ReadFile(filepath.Join(dir, name))
+		require.NoError(t, err)
+		return strings.TrimSpace(string(raw))
+	}
+	assert.Equal(t, "150000 100000", read("cpu.max"))
+	assert.Equal(t, "2684354560", read("memory.max"))
+	assert.Equal(t, "1", read("memory.oom.group"))
+	assert.Equal(t, "0", read("memory.swap.max"))
+}
+
+func TestCgroupMemoryLimitMBAddsTwentyFivePercentHeadroom(t *testing.T) {
+	for _, tc := range []struct {
+		input int64
+		want  int64
+	}{
+		{input: 1536, want: 1920},
+		{input: 2048, want: 2560},
+		{input: 6144, want: 7680},
+		{input: 8192, want: 10240},
+	} {
+		got, err := cgroupMemoryLimitMB(tc.input)
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, got)
+	}
+}
+
+func TestConfigureCgroupLimitsRejectsInvalidValues(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"cpu.max", "memory.max", "memory.oom.group", "memory.swap.max"} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), nil, 0o644))
+	}
+	assert.Error(t, configureCgroupLimits(dir, -0.1, 1024))
+	assert.Error(t, configureCgroupLimits(dir, 1, -1))
+}
+
+func TestEnableCgroupControllersWritesMissingControllers(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "cgroup.subtree_control"), []byte("pids\n"), 0o644))
+
+	require.NoError(t, enableCgroupControllers(dir, true, true))
+	raw, err := os.ReadFile(filepath.Join(dir, "cgroup.subtree_control"))
+	require.NoError(t, err)
+	assert.Equal(t, "+cpu +memory", strings.TrimSpace(string(raw)))
+}
+
 // TestMigratePIDTreeToCgroupMovesDescendants 验证接管路径的迁移范围：wrapper 与其 java 是两棵进程组，
 // 只迁 wrapper 会漏掉 java——故必须按 PPID 链枚举后代一并迁移。
 func TestMigratePIDTreeToCgroupMovesDescendants(t *testing.T) {
