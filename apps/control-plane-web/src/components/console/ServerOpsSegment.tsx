@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { dispatchBusiness, fetchBusinessManifest } from '@/api/business'
 import { executeBusinessBatch, previewBusinessBatch } from '@/api/businessBatch'
@@ -572,6 +572,10 @@ function RuntimeSettingsSection({ instanceId, canUpdate, paused }: SectionProps 
     queryFn: () => call<RuntimeSettings>(instanceId, 'settings.runtime'),
     enabled: !paused,
   })
+  // 编辑器保留挂载时，enabled 只能阻止新查询，已排队的重试需要显式取消。
+  useEffect(() => {
+    if (paused) void client.cancelQueries({ queryKey: ['serverops-settings', instanceId] })
+  }, [client, instanceId, paused])
 
   const save = useMutation({
     mutationFn: async (input: { key: string; value: unknown }) =>
@@ -743,6 +747,10 @@ function ConfigSection({ instanceId, paused, canRead, canSet, canUnset }: {
     queryFn: () => call<ConfigFile>(instanceId, 'config.read', { file: active }),
     enabled: !paused && canRead && active !== null,
   })
+  useEffect(() => {
+    if (paused) void client.cancelQueries({ queryKey: ['serverops-config-catalog', instanceId] })
+    if (paused || !canRead) void client.cancelQueries({ queryKey: ['serverops-config', instanceId] })
+  }, [client, instanceId, paused, canRead])
 
   const save = useMutation({
     mutationFn: async (input: { key: string; value: string }) =>

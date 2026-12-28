@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders } from '@/test/render'
@@ -206,6 +207,42 @@ describe('ServerOpsSegment 运维能力与玩家治理', () => {
       expect(screen.getByLabelText('flag 的值')).toHaveValue('draft')
       expect(screen.getByLabelText('flag 的值')).toBeEnabled()
     } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([
+    { label: '探针失联', next: { available: false, error: '暂时失联' }, keys: ['serverops-settings', 'serverops-config-catalog', 'serverops-config'] },
+    { label: '仅撤回配置读取', next: manifest('settings.runtime', 'config.catalog'), keys: ['serverops-config'] },
+  ])('$label 时取消已经排队的读取重试', async ({ next, keys }) => {
+    vi.useFakeTimers()
+    // 常规测试禁用了重试，此处显式模拟生产环境的一次延迟重试。
+    const client = new QueryClient({ defaultOptions: { queries: { retry: 1, retryDelay: 1_000 } } })
+    try {
+      mocks.fetchBusinessManifest.mockResolvedValue(manifest('settings.runtime', 'config.catalog', 'config.read'))
+      renderWithProviders(
+        <QueryClientProvider client={client}>
+          <ServerOpsSegment instanceId={1} />
+        </QueryClientProvider>,
+      )
+      const tick = async (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+      await tick(10)
+      await tick(10)
+      fireEvent.click(screen.getByText('配置文件（重启生效）'))
+      fireEvent.click(screen.getByText('Paper'))
+      await tick(10)
+      expect(screen.getByLabelText('flag 的值')).toBeInTheDocument()
+      mocks.dispatchBusiness.mockClear().mockRejectedValue(new Error('暂时不可用'))
+      for (const key of keys) void client.refetchQueries({ queryKey: [key, 1] })
+      await tick(100)
+      expect(dispatched()).toHaveLength(keys.length)
+      client.setQueryData(['business-manifest', 1], next)
+      await tick(100)
+      mocks.dispatchBusiness.mockClear()
+      await tick(1_000)
+      expect(mocks.dispatchBusiness).not.toHaveBeenCalled()
+    } finally {
+      client.clear()
       vi.useRealTimers()
     }
   })
