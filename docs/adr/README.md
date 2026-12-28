@@ -18,6 +18,7 @@
 
 ## 索引（最近新增）
 
+- [ADR-121](121-documentation-site.md) 用户文档、中文搜索与 Pages 发布（提议）
 - [ADR-120](120-native-bot-worker.md) 原生 Bot Worker、本机 gRPC 与编排回执
 - [ADR-119](119-world-backup.md) 世界与插件持久数据独立加密备份（停写、restic、专用仓库、保留与可信传输）
 - [ADR-118](118-server-artifact-catalog.md) 服务端核心与插件制品版本目录（内容寻址、逻辑版本身份、摘要冲突与引用保护）

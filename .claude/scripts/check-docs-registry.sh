@@ -18,8 +18,8 @@ VERBOSE=0
 [ -d "$DOCS" ] || { echo "docs/ 不存在，跳过"; exit 0; }
 
 # ── 1. 允许的顶层条目（对应 doc-evolution.md 的文档类型表） ──
-ALLOWED_TOP="PRD.md ARCHITECTURE.md API.md LOGS.md CONVENTIONS.md DEPLOY.md LIFECYCLE.md CONTRIBUTING.md README.md"
-ALLOWED_DIRS="adr specs openapi screenshots"
+ALLOWED_TOP="PRD.md ARCHITECTURE.md API.md LOGS.md CONVENTIONS.md DEPLOY.md LIFECYCLE.md CONTRIBUTING.md README.md QUICKSTART.md INSTANCES.md OPERATIONS.md"
+ALLOWED_DIRS="adr specs openapi screenshots wiki"
 
 # ── 2. 登记判定 ──
 #
@@ -66,6 +66,20 @@ for entry in "$DOCS"/* "$DOCS"/.[!.]*; do
     esac
   fi
 done
+
+# wiki 只接受在站点清单中按文件名登记的手册。Docs Sync 再校验 JSON 和路由。
+if [ -d "$DOCS/wiki" ]; then
+  for file in "$DOCS/wiki"/* "$DOCS/wiki"/.[!.]*; do
+    [ -e "$file" ] || continue
+    name=$(basename "$file")
+    if [ -f "$file" ] && printf '%s\n' "$name" | grep -Eq '^[a-z][a-z0-9-]*\.md$' &&
+       grep -Fq "\"wiki/${name%.md}\"" "$ROOT/website/guides.json"; then
+      continue
+    fi
+    echo "docs/wiki/$name 未在 website/guides.json 登记或文件名不符合约定"
+    exit 1
+  done
+fi
 
 # ── 4. 检查 docs/specs 下每个子目录是否被引用过 ──
 if [ -d "$DOCS/specs" ]; then

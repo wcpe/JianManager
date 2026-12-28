@@ -1,19 +1,18 @@
 # JianManager 部署指南
 
-面向运维：如何用发布产物部署并运行 JianManager。开发构建见仓库根 [README.md](../README.md)。
+第一次安装请先看 [快速开始](QUICKSTART.md) 和 [安装方式与验收](wiki/installation.md)。跨主机配置见 [反向代理与节点连接](wiki/networking.md)。备份和故障定位见 [日常运维](OPERATIONS.md)。开发构建见仓库根 [README.md](../README.md)。
 
 ## 1. 产物与组件
 
-发布包（`jianmanager-vX.Y.Z-<os>-<arch>.tar.gz` / `.zip`）解压后含：
+[发布页](https://github.com/wcpe/JianManager/releases/latest) 按组件和平台提供独立文件。请下载与目标平台匹配的二进制并对照同一发布的 `checksums.txt` 校验。下表省略平台后缀。
 
 | 文件 | 说明 |
 |---|---|
 | `control-plane`(`.exe`) | Control Plane：唯一面向浏览器的 HTTP 入口，已内嵌前端 UI（单二进制） |
 | `worker`(`.exe`) | Worker Node：受 Control Plane 通过 gRPC 调度，管理本机游戏服进程、终端、指标、Bot |
 | `jm` | 人类侧命令行客户端：经 CP HTTPS + 用户令牌（`jmut_`）做日常运维；可直接使用 Release 中的 Go 二进制，也可通过 `npm install -g @jianmanager/jm` 安装 |
-| `jmctl`(`.exe`) | 紧急控制台：CP 与 Worker 全挂时本机直连 daemon socket 做最后救援（无网络面，见 §10） |
-| `control-plane.yml` / `worker.yml` | 配置样例 |
-| `README.md` / `DEPLOY.md` / `CHANGELOG.md` | 文档 |
+| `jmctl`(`.exe`) | 紧急控制台：CP 与 Worker 全挂时本机直连 daemon socket 做最后救援（无网络面，见 §13） |
+| `checksums.txt` | 各平台二进制的 SHA-256 摘要 |
 
 `jm` 是独立的 Go CLI。直接运行 Release 二进制无需 Node.js；npm 安装的 `jm` 由本地 Node.js 启动器调用同一平台二进制，Worker 不使用这个启动器。
 `jmctl` 则**内嵌**在 CP 里（`make embed-jmctl`，~3MB）：Worker 安装与升级时经 CP 的
@@ -26,26 +25,26 @@ Bot Worker 是 Worker 直接启动的 Go mcbot 子进程，经本机 gRPC Unix s
 ## 2. 环境要求
 
 - Control Plane / Worker：对应平台的可执行文件即可运行，无需额外运行时（纯 Go 静态二进制，内置 SQLite）。
-- 运行 Minecraft 等游戏服：目标 Worker 机需要对应 JDK。现代 Paper（1.18+）需 Java 17/21——可在节点托管便携 JDK（见 §7），无需系统预装。
+- 运行 Minecraft 等游戏服：目标 Worker 机需要对应 JDK。请按游戏版本和核心的要求选择 Java 版本。可在节点托管便携 JDK（见 §7），无需系统预装。
 - Bot 功能：Worker 机需要部署 `bot_worker.binary` 指定的 Go mcbot，不需要 Node.js。
 - 数据库：默认 SQLite（零依赖）；生产可切 MySQL（见 §4）。
 
 ## 3. 快速部署（单机）
 
-同一台机器跑 Control Plane + 一个 Worker。
+按 [快速开始](QUICKSTART.md) 完成面板启动和首个管理员创建。通常直接使用「节点 → 添加节点」生成的安装命令。要手动运行 Linux x86-64 Worker，在另一工作目录放置已校验的对应文件，首次在 Bash 中执行以下命令。
 
 ```bash
-# 1. Control Plane（HTTP :8080，gRPC :9100）
-export JIANMANAGER_JWT_SECRET="$(openssl rand -hex 32)"   # 务必设置；只签用户会话，无需与 Worker 同步（FR-275）
-./control-plane
-#   首次启动后浏览器打开 http://<本机IP>:8080，按引导创建管理员（§5）
-
-# 2. Worker Node（另开终端；仅出站反向隧道，WS :9102 仅本机探针桥）
-export JIANMANAGER_CONTROL_PLANE_GRPC="127.0.0.1:9100"     # Control Plane 的 gRPC 地址
-./worker
+chmod +x worker-linux-amd64
+export JIANMANAGER_CONTROL_PLANE_GRPC=127.0.0.1:9100
+(
+  read -rs -p '输入一次性注册凭据 ' JIANMANAGER_ENROLL_TOKEN || exit 1
+  printf '\n'
+  export JIANMANAGER_ENROLL_TOKEN
+  ./worker-linux-amd64
+)
 ```
 
-Worker 启动即向 Control Plane 注册，前端「节点」页应显示在线 + 实时 CPU/内存/磁盘。
+一次性凭据只在子 shell 和它启动的进程中生效。在面板确认节点在线。正常退出后再次启动时保留数据目录和连接地址，直接运行 `./worker-linux-amd64`，无需重复传入注册凭据。
 
 ## 4. Control Plane 配置
 
@@ -60,17 +59,17 @@ grpc:
   port: 9100          # Worker 连接的 gRPC 端口
   tls:
     enabled: false    # 开启后 Worker 使用 CA/server_name 建立 TLS，禁止明文降级
-    ca_file: ""      # CP 证书链；留空时使用系统/开发证书策略
-    server_name: ""  # 可选 TLS SNI/校验名
+    cert_file: ""    # 面板的 PEM 证书链，启用 TLS 时必填
+    key_file: ""     # 对应私钥文件，启用 TLS 时必填
   trusted_cidrs: []  # 仅用于明确授权私有网段上的可信传输；只接受 RFC1918/ULA 网段
 database:
   driver: sqlite      # sqlite | mysql
   dsn: data/jianmanager.db   # MySQL 示例: user:pass@tcp(host:3306)/jianmanager?charset=utf8mb4&parseTime=True
 jwt:
-  secret: CHANGE_ME   # 必改；签用户登录会话（自 FR-275 起不再需要与 Worker 同步）
+  # 通过环境变量 JIANMANAGER_JWT_SECRET 注入会话密钥，生产模式拒绝空值和开发默认值。
   # ws_secret: 留空即可——CP↔Worker WS 令牌密钥（终端/探针桥，FR-275/ADR-061）：生产未配时
   # 自动生成并持久化到数据根 etc/ws-token-secret.key，经注册/心跳自动下发给 Worker，零配置可用。
-  # 显式配置仅用于过渡兼容（如设为旧 jwt.secret 值以兼容未升级的 Worker）。
+  # 请与用户会话密钥分开保存。
   access_ttl: 15m
   refresh_ttl: 168h
 log:
@@ -91,8 +90,11 @@ business_action_policy: []  # 第三方业务动作授权；默认不开放，�
 | `JIANMANAGER_SERVER_PORT` | server.port | 8080 |
 | `JIANMANAGER_GRPC_PORT` | grpc.port | 9100 |
 | `JIANMANAGER_GRPC_TLS_ENABLED` | grpc.tls.enabled | false |
-| `JIANMANAGER_GRPC_TLS_CA_FILE` | grpc.tls.ca_file | 空 |
-| `JIANMANAGER_GRPC_TLS_SERVER_NAME` | grpc.tls.server_name | 空 |
+| `JIANMANAGER_GRPC_TLS_CERT_FILE` | grpc.tls.cert_file | 空 |
+| `JIANMANAGER_GRPC_TLS_KEY_FILE` | grpc.tls.key_file | 空 |
+| `JIANMANAGER_OAUTH_ISSUER_URL` | oauth.issuer_url | 空，外部访问时指定面板基址 |
+| `JIANMANAGER_ENROLL_ADVERTISE_GRPC` | enroll.advertise_grpc | 由请求主机名和 gRPC 端口推导 |
+| `JIANMANAGER_ENROLL_SCRIPT_BASE_URL` | enroll.script_base_url | 由请求协议与主机推导 |
 | `JIANMANAGER_GRPC_TRUSTED_CIDRS` | grpc.trusted_cidrs | 空 |
 | `JIANMANAGER_DATABASE_DRIVER` | database.driver | sqlite |
 | `JIANMANAGER_DATABASE_DSN` | database.dsn | data/jianmanager.db |
@@ -111,14 +113,17 @@ business_action_policy: []  # 第三方业务动作授权；默认不开放，�
 
 ## 6. Worker Node 配置
 
-Worker 全部用环境变量配置（也可放 `worker.yml` 同名键）：
+节点 UUID 由面板签发。重装前备份原节点数据根和身份文件，不能靠指定一个同名节点恢复身份。常规设置可通过 `worker.yml` 或下列环境变量提供。首次注册所用的一次性凭据只通过安装命令或环境变量传入。
 
 | 环境变量 | 说明 | 默认 |
 |---|---|---|
-| `JIANMANAGER_CONTROL_PLANE_GRPC` | **必填**，Control Plane gRPC 地址 `host:9100` | 无 |
+| `JIANMANAGER_CONTROL_PLANE_GRPC` | Control Plane gRPC 地址，异机部署须指定可达地址 | `localhost:9100`（样例） |
+| `JIANMANAGER_ENROLL_TOKEN` | 新节点首次注册必需，后续复用 `etc/node-identity.json` | 空 |
 | `JIANMANAGER_JWT_SECRET` | 历史兼容项，Worker 不再使用；新 CP 会在注册时自动下发 WS 令牌密钥并持久化到 `etc/node-identity.json` | — |
 | `JIANMANAGER_NODE_NAME` | 节点显示名 | node-01 |
-| `JIANMANAGER_NODE_UUID` | 固定节点 UUID（留空则首次生成；重装后想复用既有节点须显式指定） | 自动 |
+| `JIANMANAGER_GRPC_TLS_ENABLED` | 使用 TLS 连接面板 gRPC 服务 | false |
+| `JIANMANAGER_GRPC_TLS_CA_FILE` | 校验面板证书用的 PEM 根证书包 | 空，使用系统根 |
+| `JIANMANAGER_GRPC_TLS_SERVER_NAME` | 证书上的主机名或 IP，不含协议和端口 | 从目标地址推导 |
 | `JIANMANAGER_HOST` | 节点信息展示地址；不用于 CP 拨号 | 自动 |
 | `JIANMANAGER_WS_PORT` | Worker WS 端口（本机探针 plugin-bridge + 本机终端回环桥，浏览器不直连） | 9102 |
 | `JIANMANAGER_DATA_DIR` | 数据根（游戏服在 `var/servers/`、JDK 在 `opt/jdks/`） | 进程目录下 `data/` |
@@ -150,13 +155,13 @@ bot_worker:
 终端页显示「**终端令牌被节点拒绝**……WS 令牌密钥与平台不一致」（而非普通「连接已断开」）时，按序核对：
 
 1. **节点是否已升级并重启**：新版 Worker 在注册时自动获取 WS 令牌密钥（心跳持续自愈），重启节点即可；CP 与 Worker 建议同批升级。
-2. **手动/旧版部署**：旧版 Worker 仍用本地 `jwt_secret` 校验——将其设为与 CP 一致；或在 CP 显式设 `jwt.ws_secret` 为旧 `jwt.secret` 值过渡（逃生口），待节点升级后移除。
+2. **手动或旧版部署**时优先升级到与面板兼容的 Worker，确认注册时收到了专用 WS 密钥。不要将面板会话密钥复制到节点。
 3. **CP 密钥被轮换过**（改了 `jwt.ws_secret` 或删了数据根 `etc/ws-token-secret.key`）：在网 Worker 会经心跳 ≤1 拍自愈；**已下发的探针桥长期 token 会失效**，需对受影响实例走「探针在线更新」（FR-068）或重建服重发探针配置，插件桥监控才能恢复。
 4. 普通「连接已断开/连接 Worker 失败」是网络类问题（端口不可达、实例未运行），与密钥无关，按网络与端口章节排查。
 
 ## 7. JDK 托管（运行现代 Minecraft 服）
 
-现代 Paper 需 Java 17/21。可让 Worker 托管便携 JDK（无需系统装 Java）：把解压好的 JDK 放到 Worker 数据根 `opt/jdks/<名>/`，节点会扫描并登记；在「一键搭建」向导里为实例绑定该 JDK（向导默认绑定节点最高版本已装 JDK）。也可用系统 Java（向导 JDK 选「不指定」），但需自行保证版本匹配。
+请按目标游戏核心要求选择 Java 版本。可让 Worker 托管便携 JDK（无需系统装 Java）：把解压好的 JDK 放到 Worker 数据根 `opt/jdks/<名>/`，节点会扫描并登记；在「一键搭建」向导里为实例绑定该 JDK（向导默认绑定节点最高版本已装 JDK）。也可用系统 Java（向导 JDK 选「不指定」），但需自行保证版本匹配。
 
 ## 8. 网络与端口
 
@@ -168,10 +173,14 @@ bot_worker:
 
 要点：浏览器只访问 Control Plane（8080）——终端一律经 CP `/ws/terminal` 中转，携带 CP 签发的一次性 token，**不再直连** Worker 的 9102。指令下发只经 Worker 主动建立的 **gRPC 反向隧道**（Worker 只出站连 9100、零入站端口要求，NAT/内网可接入）；无隧道时节点不可调用，CP 不拨号 Worker 地址。终端/探针桥 token 用专用 **WS 令牌密钥**签发校验（FR-275/ADR-061，经注册/心跳自动下发 Worker）；`JIANMANAGER_JWT_SECRET` 只签用户会话、无需 CP 与 Worker 一致，令牌 401 排查见 §6。反向代理（HTTPS）时请透传 `X-Forwarded-Proto`，终端会据此选 `wss://`。
 
+跨主机连接请配置 gRPC TLS，并限制 `9100` 的允许来源。世界备份、恢复与存储验证等操作需要可信连接。TLS、回环或显式授权的私网范围可满足对应传输条件，普通心跳成功并不能证明这些操作可用。管理端口和玩家访问端口请分开规划。
+
 ## 9. 升级与备份
 
-- **升级**：停 Control Plane 与 Worker，替换二进制，重启。SQLite/MySQL 表结构由 GORM 自动迁移。daemon 方式启动的游戏服为脱离进程，Worker 重启会经 PID 文件重连恢复，不影响在运行的游戏服。
-- **备份**：定期备份 Control Plane 数据库（SQLite 即 `data/jianmanager.db` 文件）与各 Worker 数据根 `var/servers/`（游戏存档）。
+升级前先按 [运维手册](OPERATIONS.md) 验证备份。
+
+- 计划内二进制升级前先核对版本说明和服务托管方式。面板启动可能自动迁移数据库。Worker 能重连仍在运行的 daemon 进程，前提是服务管理器保留子进程，且身份、PID 记录与数据目录仍可用。容器重建或主机重启前要安排停服。
+- 除了数据库，还要备份面板密钥与制品、各节点身份、实例目录和外部依赖。按 [备份与恢复](wiki/backups.md) 执行一次还原验证。
 
 ### 9.1 Linux 普通用户 systemd 的版本化 SSH 部署（FR-410）
 
@@ -188,18 +197,42 @@ bot_worker:
 
 每次部署先校验二进制 SHA-256，再创建不可变版本目录并原子切换 `current`；历史版本不会自动删除。首次运行会将旧安装根的裸二进制及 `.bak` 归档到 `versions/`，保留 CP 配置、数据、Worker `worker.yml` 与节点身份。已有 CP 的 JWT 不旋转；新 CP 在 `service.env` 生成随机 JWT，unit 以 `EnvironmentFile` 读取。
 
+在操作机准备 Bash、SSH 登录和 `dist/` 下对应目标架构的 `control-plane-linux-<架构>` 与 `worker-linux-<架构>`。确认远端的用户级 systemd 可用，退出登录后也能运行。先将下面的示例主机名和账号替换为部署目标。`--dry-run` 只打印计划。以下示例适用于已隔离的受信网络，跨网部署请先按 [节点连接](wiki/networking.md) 配置两端 TLS，SSH 登录仅保护部署过程。
+
 ```bash
-# CP（普通用户目标）
-JM_SSH_HOST=<cp-host> JM_SSH_USER=<user> JM_SERVICE_SCOPE=user scripts/deploy-cp.sh
+export JM_SERVICE_SCOPE=user JM_SSH_USER=deploy
+JM_SSH_HOST=panel.example.com bash scripts/deploy-cp.sh --dry-run
+JM_SSH_HOST=panel.example.com bash scripts/deploy-cp.sh
+```
 
-# 新 Worker 首次仍需 CP 地址与一次性 token；已安装 Worker 更新无需二者
-JM_SSH_HOST=<worker-host> JM_SSH_USER=<user> JM_SERVICE_SCOPE=user \
-  JM_CONTROL_PLANE=<cp-host>:9100 JM_ENROLL_TOKEN=<jmet_...> scripts/deploy-worker.sh
+**先核对脚本版本**。当前 `scripts/deploy-worker.sh` 上传时读取 `scripts/install-worker.sh`，本仓库的实际文件在 `scripts/embed/install-worker.sh`。旧路径缺失时首次部署和更新都会在上传阶段中断，`--dry-run` 无法发现它。可直接用第 9.2 节在目标机安装。必须使用版本化 SSH 部署时，在操作机的临时检出目录执行下面的兼容步骤，保留原仓库不变。
 
-# 先在目标机列出 <安装根>/versions/，再显式指定目录名回滚
-JM_SSH_HOST=<cp-host> JM_SSH_USER=<user> scripts/rollback-cp.sh <版本目录名>
-JM_SSH_HOST=<worker-host> JM_SSH_USER=<user> JM_INSTALL_DIR=/home/<user>/jianmanager-node2 \
-  scripts/rollback-worker.sh <版本目录名>
+```bash
+# Linux 操作机，仅在临时检出目录缺少旧路径时创建相对链接
+if [ ! -e scripts/install-worker.sh ] && [ ! -L scripts/install-worker.sh ]; then
+  ln -s embed/install-worker.sh scripts/install-worker.sh
+fi
+cmp scripts/embed/install-worker.sh scripts/install-worker.sh
+```
+
+确认文件一致后再继续。先完成面板初始化，从「节点」签发凭据。在新节点首次安装时执行以下命令。
+
+```bash
+(
+  read -rs -p '输入一次性注册凭据 ' JM_ENROLL_TOKEN || exit 1
+  printf '\n'
+  export JM_ENROLL_TOKEN
+  JM_SSH_HOST=node.example.com JM_CONTROL_PLANE=panel.example.com:9100 \
+    bash scripts/deploy-worker.sh
+)
+```
+
+更新已安装的 Worker 时，在相同账号和安装路径下执行 `JM_SSH_HOST=node.example.com bash scripts/deploy-worker.sh`。需要回滚时，分别查看目标机安装根的 `versions/`，将已验证的目录名传给对应脚本。若使用了非默认路径，继续传入原先的 `JM_INSTALL_DIR`。
+
+```bash
+# 两条命令按实际需要择一，预先设置相应变量为该组件的版本目录名
+JM_SSH_HOST=panel.example.com bash scripts/rollback-cp.sh "$CP_RELEASE"
+JM_SSH_HOST=node.example.com bash scripts/rollback-worker.sh "$WORKER_RELEASE"
 ```
 
 新版本健康检查失败时脚本会恢复先前 `current`；但数据库 schema、CP 制品数据和 Worker 身份不会随回滚倒退。版本化模型仅覆盖 `user` scope；`system` scope 仍是旧的直接二进制加 `.bak` 更新方式。
@@ -216,55 +249,60 @@ JM_SSH_HOST=<worker-host> JM_SSH_USER=<user> JM_INSTALL_DIR=/home/<user>/jianman
 
 #### 正确做法
 
-**方式 A（推荐）：用安装脚本** —— `scripts/install-worker.sh` 生成的 unit 已含 `KillMode=process`：
+**方式 A 使用安装脚本**
+
+将已校验的 Worker 二进制放在目标机。示例适用于全新、受信网络内的 Linux x86-64 节点，在仓库根目录用普通用户执行。按实际情况调整面板地址。SSH 版本化部署见第 9.1 节，两种方式选一种即可。
 
 ```bash
-scripts/install-worker.sh --service --service-scope user \
-  --control-plane <cp-host>:9100 --token <jmet_...>
+(
+  read -rs -p '输入一次性注册凭据 ' JIANMANAGER_ENROLL_TOKEN || exit 1
+  printf '\n'
+  export JIANMANAGER_ENROLL_TOKEN
+  sh scripts/embed/install-worker.sh --service --service-scope user \
+    --install-dir "$HOME/jianmanager" --binary ./worker-linux-amd64 \
+    --control-plane panel.example.com:9100
+)
 ```
 
-（`--token` 亦可用环境变量 `JIANMANAGER_ENROLL_TOKEN` 传入，避免明文出现在命令行与进程列表）
+注册成功后检查数据根中的 `etc/node-identity.json`。服务安装可能在 systemd 单元或 Windows 服务环境中留下首次注册变量。确认已有身份后移除该变量，保留其余环境和路径，再在维护窗口验证服务重启。共享诊断信息时不要复制完整的服务环境。
 
-或用仓库的版本化部署 `scripts/deploy-worker.sh`（首次部署会内部调用 `install-worker.sh`，同样带该项）：
+**方式 B 手工创建单元**
 
-```bash
-JM_SSH_HOST=<worker-host> JM_SSH_USER=<user> JM_SERVICE_SCOPE=user \
-  JM_CONTROL_PLANE=<cp-host>:9100 JM_ENROLL_TOKEN=<jmet_...> scripts/deploy-worker.sh
-```
-
-**方式 B：手工创建 unit** —— 必须在 `[Service]` 段显式写上：
+先完成注册。以实际安装根替换下面的示例目录。服务名与工作目录都要与实际部署一致。
 
 ```ini
 [Service]
 Type=simple
-WorkingDirectory=<安装根>
-ExecStart=<安装根>/jianmanager-worker
+WorkingDirectory=/opt/jianmanager
+ExecStart=/opt/jianmanager/jianmanager-worker
 Restart=always
 RestartSec=5
-KillMode=process      # ← 必须；漏掉则重启 unit 会杀掉全部游戏服
+KillMode=process
 ```
 
 > ⚠️ **不要**用 `systemd-run --unit=... <worker>` 直接拉起 Worker：这样创建的是 transient 单元，**不带** `KillMode=process`，落到默认 `control-group`。若确需 `systemd-run`，必须显式加 `-p KillMode=process`。
 
 #### 部署后验证（务必执行）
 
+下文以 `jianmanager-worker.service` 为例。安装脚本可能按安装目录生成带后缀的单元名，请替换为实际名称。用户级与系统级命令按部署方式择一执行。
+
 ```bash
 # user 档
-systemctl --user show <unit> -p KillMode
+systemctl --user show jianmanager-worker.service -p KillMode
 # 期望输出：KillMode=process
 # system 档
-systemctl show <unit> -p KillMode
+systemctl show jianmanager-worker.service -p KillMode
 ```
 
 若输出 `KillMode=control-group`，对**已在运行**的单元可用 drop-in 补上（无需重启、不中断服务）：
 
 ```bash
-systemctl --user edit <unit>          # system 档去掉 --user
+systemctl --user edit jianmanager-worker.service          # system 档去掉 --user
 # 写入：
 #   [Service]
 #   KillMode=process
 systemctl --user daemon-reload
-systemctl --user show <unit> -p KillMode   # 复核：应变为 process
+systemctl --user show jianmanager-worker.service -p KillMode   # 复核：应变为 process
 ```
 
 该 drop-in 对**同名 transient 单元被重新创建**后依然生效（已实测），故是一次性补救而非临时措施。
@@ -315,7 +353,7 @@ systemd-run --user --scope go test ./internal/worker/process/ \
   -run TestDaemonSubtreeSurvivesWorkerUnitCgroupKill -count=1 -v
 
 # 若系统已有可写子树，也可直接指向它
-JM_TEST_CGROUP_ROOT=/sys/fs/cgroup/<你的可写子树> \
+JM_TEST_CGROUP_ROOT=/sys/fs/cgroup/jm-test \
   go test ./internal/worker/process/ \
   -run TestDaemonSubtreeSurvivesWorkerUnitCgroupKill -count=1 -v
 ```
@@ -343,10 +381,12 @@ JM_CP_CONFIG=/opt/jianmanager-cp/control-plane.yml \
 目标机若没有该模板，不应直接修改生产目录或手工拼接启停脚本。应先在操作机审查版本与摘要，再按以下步骤由具备权限的运维人员同步到目标机的受控脚本目录（示例路径不等于生产路径）：
 
 ```bash
+# 将示例账号和主机替换为实际目标，确认远端已有受控的 bin 目录
 sha256sum scripts/cp-lifecycle.sh
-scp scripts/cp-lifecycle.sh <用户>@<目标机>:/tmp/cp-lifecycle.sh.new
-ssh <用户>@<目标机> 'install -m 0755 /tmp/cp-lifecycle.sh.new <受控脚本目录>/cp-lifecycle.sh'
-ssh <用户>@<目标机> 'sh -n <受控脚本目录>/cp-lifecycle.sh'
+scp scripts/cp-lifecycle.sh deploy@panel.example.com:cp-lifecycle.sh.new
+ssh deploy@panel.example.com 'sha256sum cp-lifecycle.sh.new && sh -n cp-lifecycle.sh.new'
+# 人工核对摘要一致，备份旧模板后再安装
+ssh deploy@panel.example.com 'install -m 0755 cp-lifecycle.sh.new "$HOME/bin/cp-lifecycle.sh"'
 ```
 
 同步前后应由运维确认安装根、二进制、配置、PID 文件和日志路径，并确保没有 systemd unit 或其他 supervisor 同时管理同一 CP。`scripts/cp-lifecycle.test.sh` 只使用临时目录和伪造 `ss`，不会连接或修改任何目标机。
@@ -355,7 +395,7 @@ ssh <用户>@<目标机> 'sh -n <受控脚本目录>/cp-lifecycle.sh'
 
 Control Plane 一台，Worker 多台：各 Worker 设相同 `JIANMANAGER_CONTROL_PLANE_GRPC`（指向同一 CP）、不同 `JIANMANAGER_NODE_NAME`；WS 令牌密钥经注册/心跳自动下发（FR-275），无需在各 Worker 同步 `JIANMANAGER_JWT_SECRET`。注册后在「节点」页统一可见、可分别调度实例。
 
-## 11. Docker Compose（FR-354）
+## 11. Docker Compose
 
 用仓库根目录的 `Dockerfile.control-plane`、`Dockerfile.worker` 与 `docker-compose.yml` 在本机构建并启动 **CP + 一个 Worker**（开发/试用；生产请改密钥并评估数据卷备份）。
 
@@ -369,17 +409,26 @@ Control Plane 一台，Worker 多台：各 Worker 设相同 `JIANMANAGER_CONTROL
 ### 构建与启停
 
 ```bash
-make docker       # docker compose build
-make docker-up    # docker compose up -d
-make docker-down  # docker compose down
-
-# 或直接
+# 在 Bash 中预先注入持久会话密钥，再启动面板。
+: "${JIANMANAGER_JWT_SECRET:?请先配置会话密钥}"
 docker compose build
-docker compose up -d
-docker compose logs -f control-plane
+docker compose up -d control-plane
+docker compose logs --tail 50 control-plane
 ```
 
-浏览器打开 `http://localhost:8080`：首次进入引导创建管理员，之后登录。
+在 `http://localhost:8080` 创建管理员并签发一次性注册凭据。新建 Worker 数据卷时在同一终端运行以下命令。
+
+```bash
+(
+  read -rs -p '输入一次性注册凭据 ' JIANMANAGER_ENROLL_TOKEN || exit 1
+  printf '\n'
+  export JIANMANAGER_ENROLL_TOKEN
+  docker compose up -d worker-01
+)
+docker compose logs --tail 50 worker-01
+```
+
+节点在线并写入身份后，在未设置注册凭据的终端执行 `docker compose up -d worker-01`，让 Compose 使用已有身份和空注册凭据重新创建容器。之后可直接执行 `docker compose up -d`。停止服务可用 `docker compose down`。
 
 ### 环境变量要点
 
@@ -388,7 +437,7 @@ docker compose logs -f control-plane
 | `JIANMANAGER_JWT_SECRET` | control-plane | **生产必改**；compose 默认仅为开发占位 |
 | `JIANMANAGER_CONTROL_PLANE_GRPC` | worker | **正式键**，compose 内为 `control-plane:9100` |
 | `JIANMANAGER_NODE_NAME` | worker | 节点显示名 |
-| `JIANMANAGER_ENROLL_TOKEN` | worker | 可选；需要 enrollment 时经 host env 注入 |
+| `JIANMANAGER_ENROLL_TOKEN` | worker | 新节点首次注册必填，后续保留数据卷即可 |
 
 > 历史误写 `JIANMANAGER_CONTROL_PLANE`（无 `_GRPC` 后缀）在 Worker 侧仍作别名兼容（FR-354），新文档与 compose **只写** `JIANMANAGER_CONTROL_PLANE_GRPC`。
 
@@ -397,7 +446,9 @@ docker compose logs -f control-plane
 - `cp-data` → CP 容器 `/app/data`（SQLite 等）
 - `worker-01-data` → Worker `/app/data`（数据根）
 
-`docker compose down` **不删**具名卷；清数据用 `docker compose down -v`。
+`docker compose down` 保留具名卷。日常更新和排障不要加 `-v`，该选项会删除卷。重新启动时沿用原 Compose 项目名，否则可能挂到新卷。
+
+示例只映射面板端口，未发布游戏端口。需要从宿主机外连接游戏服时，先在 `worker-01` 下按实际监听端口添加 `ports`，例如 `["25565:25565/tcp"]`，再在维护窗口重建该服务。核对游戏服在容器内的监听地址和宿主机的访问范围。
 
 ### 不做的范围
 
@@ -418,36 +469,31 @@ docker compose logs -f control-plane
 ServerProbe 不属于发布内嵌资产；由 CP 在运行时缓存所选版本并向 Worker 分发。
 
 ```bash
-# Linux / macOS — 完整版（默认）
-curl -fsSL https://raw.githubusercontent.com/wcpe/JianManager/dev/scripts/install-cp.sh | sh
-# 或指定安装目录
-sh scripts/install-cp.sh --install-dir /opt/jianmanager
-# 精简版
+# Linux x86-64，在仓库根目录执行。启动前按快速开始设置会话密钥。
+sh scripts/install-cp.sh
+./control-plane
+# 按需选择精简版和安装目录
 sh scripts/install-cp.sh --variant slim --install-dir /opt/jianmanager
-# 镜像基址
-JIANMANAGER_CP_DOWNLOAD_URL=https://mirror.example/jm/releases/latest/download \
-  sh scripts/install-cp.sh --variant slim
-sh scripts/install-cp.sh --start
 ```
 
 ```powershell
-# Windows PowerShell
-irm https://raw.githubusercontent.com/wcpe/JianManager/dev/scripts/install-cp.ps1 | iex
-.\scripts\install-cp.ps1 -InstallDir C:\jianmanager
-.\scripts\install-cp.ps1 -Variant slim -InstallDir C:\jianmanager
+# Windows x64，在仓库根目录执行
+.\scripts\install-cp.ps1
+.\control-plane.exe
 ```
+
+只下载脚本时，请从仓库获取 [Linux 脚本](https://github.com/wcpe/JianManager/blob/master/scripts/install-cp.sh) 或 [Windows 脚本](https://github.com/wcpe/JianManager/blob/master/scripts/install-cp.ps1)，阅读后再按实际位置执行。
 
 离线：`--binary` / `-Binary`。自定义基址：`--download-url` 或 `JIANMANAGER_CP_DOWNLOAD_URL`。
 
 ### Worker 安装取二进制优先级
 
-`scripts/install-worker.sh` / `install-worker.ps1`（面板「添加节点」一键命令同源）：
+`scripts/embed/install-worker.sh` / `scripts/embed/install-worker.ps1`（面板「添加节点」一键命令同源）：
 
-1. **安装目录已有**完整 `jianmanager-worker`（或当前目录的 `worker-<os>-<arch>` 等候选）→ **不下载**  
-2. 显式 `--binary` / `-Binary`  
-3. 否则 `--download-url` / `JIANMANAGER_WORKER_DOWNLOAD_URL`（镜像）或默认 GitHub / 面板传入的 CP-local 地址  
-
-精简版 CP 场景：把 release 里的 `worker-linux-amd64` 与 CP 放在同一目录，再跑安装脚本，不会去外网拉 Worker。
+1. `--skip-download` / `-SkipDownload` 要求安装目录已有可用二进制。
+2. 显式指定 `--binary` / `-Binary` 时使用指定文件。
+3. 未指定以上参数时，优先查找安装目录和当前目录的完整候选文件。
+4. 本地没有可用文件时使用安装命令提供的下载地址或 `JIANMANAGER_WORKER_DOWNLOAD_URL`。精简版面板配合离线节点时，可把同版 Worker 文件传到目标机，在安装时显式指定它。
 
 Worker 仍推荐面板 **「节点 → 添加节点」** 生成的一键命令（见 §6）。
 
@@ -479,14 +525,20 @@ jmctl **随 Worker 分发**，一般无需单独安装：
 ### 13.2 使用
 
 ```bash
-jmctl list                                    # 列出本机全部 daemon 实例
-jmctl emergency --instance <uuid 前缀>         # 交互式紧急终端（Ctrl+C 优雅停服，连按两次强杀）
-jmctl stop <uuid 前缀>                         # 优雅停服后退出
-jmctl kill <uuid 前缀>                         # 强制终止
-jmctl --version                               # 确认手上这份的版本
+jmctl --version
+jmctl server status
+jmctl list
 ```
 
-PID 目录默认取数据根下 `var/servers`，可用 `--pid-dir` 或 `JIANMANAGER_DATA_DIR` 覆盖。
+从列表核对目标并选择唯一的 UUID 前缀。按需要单独执行相应操作。进入紧急终端后，Ctrl+C 会请求优雅停服，连续两次会强制终止。
+
+| 目的 | 命令（将 `UUID前缀` 替换为实际值） |
+|---|---|
+| 交互式紧急终端 | `jmctl emergency --instance UUID前缀` |
+| 请求优雅停服后退出 | `jmctl stop UUID前缀` |
+| 强制终止，可能丢失未保存的数据 | `jmctl kill UUID前缀` |
+
+使用 `jmctl server status` 检查部署概况。可用 `--data-dir` 或 `JIANMANAGER_DATA_DIR` 指定节点数据根。`--pid-dir` 是兼容旧版本的参数。
 
 > 停止服务后 daemon 会按既有策略回收；恢复 CP/Worker 后实例状态以它们的心跳为准，
 > 必要时在面板上重新校准。本工具不写入任何业务数据。

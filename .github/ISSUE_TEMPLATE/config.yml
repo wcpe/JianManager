@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安全问题与私下报告
+    url: https://github.com/wcpe/JianManager/blob/master/SECURITY.md
+    about: 发现权限、凭据或数据泄露问题时，请先阅读安全说明，不要公开细节。
+  - name: 使用手册
+    url: https://jianmanager.wcpe.top/
+    about: 查看安装、节点注册、实例管理、日志与排障指南。

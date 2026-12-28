@@ -1,0 +1,67 @@
+name: 缺陷报告
+description: 提供可复现的故障和期望结果。
+title: "[缺陷] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请先搜索已有问题。公开内容请隐去密钥、地址、用户路径与玩家信息。
+        涉及安全问题时，请按 [安全说明](https://github.com/wcpe/JianManager/blob/master/SECURITY.md) 私下报告。
+  - type: dropdown
+    id: component
+    attributes:
+      label: 涉及组件
+      description: 选择最接近的范围。
+      options:
+        - 管理面板与 API
+        - Worker 与节点接入
+        - 实例、终端与文件
+        - 监控、日志与备份
+        - Bot 与自动化
+        - 客户端分发与更新器
+        - 命令行工具
+        - 安装与升级
+        - 其他或不确定
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: 版本和环境
+      description: 填写面板及 Worker 版本、操作系统与架构、部署方式。涉及界面时补充浏览器，涉及游戏实例时补充核心和 Java 版本。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 写明起始状态、最少操作步骤和复现频率。
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望结果
+      description: 描述正确行为。
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际结果
+      description: 说明现象、影响范围和首次出现的时间。
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 脱敏日志或截图
+      description: 附必要的时间点、错误摘要和已尝试的排查。勿上传完整配置、身份文件或安装命令。
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 公开前确认
+      options:
+        - label: 已检查正文和附件，不含真实凭据、私有地址或个人信息。
+          required: true

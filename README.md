@@ -1,27 +1,33 @@
 <div align="center">
 
+<img src="apps/control-plane-web/public/brand/jianmanager-mark.svg" alt="" width="80" height="80">
+
 # JianManager
 
-**多节点游戏服务器管理面板 · 单二进制部署 · NAT 友好 · 为 Minecraft 群组服而生**
+**自托管的多节点游戏服务器管理面板，支持 Minecraft 群组服搭建、监控、备份与客户端分发。**
+
+A self-hosted game server panel for deploying, monitoring and backing up Minecraft networks across multiple hosts.
+
+[在线手册](https://jianmanager.wcpe.top/) · [快速开始](docs/QUICKSTART.md) · [页面索引](docs/wiki/pages.md) · [下载](https://github.com/wcpe/JianManager/releases/latest) · [更新日志](CHANGELOG.md) · [参与贡献](CONTRIBUTING.md)
 
 [![Release](https://img.shields.io/github/v/release/wcpe/JianManager)](https://github.com/wcpe/JianManager/releases/latest)
 [![Release Pipeline](https://github.com/wcpe/JianManager/actions/workflows/release.yml/badge.svg)](https://github.com/wcpe/JianManager/actions/workflows/release.yml)
-[![CI](https://github.com/wcpe/JianManager/actions/workflows/ci.yml/badge.svg?branch=dev)](https://github.com/wcpe/JianManager/actions/workflows/ci.yml)
+[![CI](https://github.com/wcpe/JianManager/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/wcpe/JianManager/actions/workflows/ci.yml)
 [![Go](https://img.shields.io/badge/Go-1.26.2+-00ADD8?logo=go&logoColor=white)](go.mod)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 </div>
 
-JianManager 是面向中小型游戏服务器运营团队的自托管管理平台：一个 Go 二进制内嵌完整 React 控制台，落地即用（零配置 SQLite 起步，生产可切 MySQL）；受管节点经**反向隧道只出站接入**——家用宽带 NAT、内网、云主机混合组网都不需要在节点侧开放任何入站端口。
+Control Plane 将 React 控制台嵌入一个 Go 二进制，默认使用 SQLite，也支持 MySQL。Worker 从节点主动建立 gRPC 反向隧道，家用宽带、内网和云主机都可以接入。管理通道无需给节点做入站端口映射，游戏端口按玩家访问需求单独配置。
 
-从「在面板上点一下搭出 Paper/Velocity 群组服」到「托管 JDK、Go Bot 自动化、监控告警、备份、客户端整合包 OTA 分发」，覆盖游戏服日常运营的完整生命周期。
+> 在线手册和此页跟随 `master`。使用已发布版本时，请对照 [Release](https://github.com/wcpe/JianManager/releases) 对应标签的文档。
 
 ## ✨ 核心特性
 
 **部署与接入**
-- **单二进制**：前端经 `go:embed` 内嵌，Control Plane 一个文件即整个面板；SQLite 零配置起步
+- **单二进制**：前端经 `go:embed` 内嵌，Control Plane 一个文件即整个面板；默认附带 SQLite
 - **节点零入站接入**：Worker 主动建立 gRPC 反向隧道，NAT / 内网机器免端口映射；无隧道时节点不可调用
-- **一键装节点**：面板生成安装命令，目标机粘贴执行即注册上线（systemd / Windows 双平台，Worker 二进制内嵌在面板里，**离线 / 受限网络也能装**）
+- **一键装节点**：面板生成安装命令，目标机粘贴执行即注册上线（systemd / Windows 双平台，完整版面板内嵌 Worker，可以在受限网络中分发）
 - **SSH 推送部署**：Linux 普通用户通过 `deploy-cp.sh` / `deploy-worker.sh` 获得永久版本目录、显式回滚与配置/数据/节点身份无损迁移
 - **在线自更新**：面板内检查新版 / 一键升级 / 回滚上一版（CP 与全部节点）
 
@@ -30,7 +36,7 @@ JianManager 是面向中小型游戏服务器运营团队的自托管管理平�
 - **一键搭建群组服**：选版本即搭 Paper 子服 / Velocity 代理，核心下载、初始配置、探针部署全程任务中心可观测；版本-JDK 兼容与启动前同步预检把配置错误拦在启动之前
 - **导入现有服务器**：浏览节点目录 → 探测核心 / 端口 / JDK → 就地接管或搬入托管区
 - **崩溃可诊断**：启动失败原因横幅、退出快照（退出码 + 尾部日志）、状态光晕一眼分辨运行态
-- **内存水位守卫**：CP 预警 + Worker 实时双闸，杜绝「开一个服把整台节点 OOM 拖死」
+- **内存水位守卫**：CP 预警 + Worker 实时双闸，降低节点内存耗尽的风险
 
 **终端与文件**
 - **Web 终端**：xterm.js 实时终端经面板中转直达实例 stdin/stdout，页签切换连接不断
@@ -47,49 +53,18 @@ JianManager 是面向中小型游戏服务器运营团队的自托管管理平�
 - **告警与通知**：阈值告警 + Webhook；任务中心 + 站内信收敛全部长任务进度与终态
 - **日志与审计**：平台日志中心（API 错误自动落库可追查）、审计日志含失败操作与错误内容、操作名中英双语
 - **Bot 平台**：原生 Go mcbot 托管与场景编排
-- **客户端 OTA 分发**：整合包发布 / 分块上传 / Ed25519 签名 manifest / 防降级，玩家侧启动器增量更新
+- **客户端 OTA 分发**：整合包发布 / 分块上传 / HTTPS 拉取 / 拉取密钥鉴权 / SHA-256 校验，玩家侧启动器增量更新
 
 **安全与体验**
 - 用户组权限模型 · JWT 会话与 WS 令牌密钥隔离 · 出站代理（受限网络下载）· `jmctl` 应急控制台（面板不可用时本机直连守护进程）· 双主题明暗模式 · 中英 i18n
 
 ## 🚀 快速开始
 
-### 1. 启动面板（Control Plane）
+1. 从 [最新版本](https://github.com/wcpe/JianManager/releases/latest) 下载 Linux 或 Windows x64 完整版 Control Plane 和 `checksums.txt`。按 [首次启动指南](docs/QUICKSTART.md) 校验文件、配置 `JIANMANAGER_JWT_SECRET` 并启动面板。
+2. 在本机打开 `http://127.0.0.1:8080` 创建管理员。进入「节点 → 添加节点」，在目标机执行面板生成的命令。命令包含一次性注册凭据，切勿公开。
+3. 确认节点在线，按目标核心要求准备 JDK。在「实例」中[搭建 Paper 或 Velocity，或导入已有服务器](docs/INSTANCES.md)。
 
-**方式 A — 一键安装脚本**（自动识别 OS/arch，从 GitHub Releases 拉取）：
-
-```bash
-# Linux / macOS
-curl -fsSL https://raw.githubusercontent.com/wcpe/JianManager/dev/scripts/install-cp.sh | sh
-./control-plane
-```
-
-```powershell
-# Windows PowerShell
-irm https://raw.githubusercontent.com/wcpe/JianManager/dev/scripts/install-cp.ps1 | iex
-.\control-plane.exe
-```
-
-**方式 B — 手动下载二进制**：
-
-```bash
-# Linux amd64
-curl -fsSLo control-plane https://github.com/wcpe/JianManager/releases/latest/download/control-plane-linux-amd64
-chmod +x control-plane && ./control-plane
-# Windows：下载 control-plane-windows-amd64.exe 后运行
-```
-
-浏览器打开 `http://<主机>:8080`，跟随首启引导创建管理员账号——零配置即可跑起来（数据默认落 `data/` 下的 SQLite）。生产请设置 `JIANMANAGER_JWT_SECRET`。完整说明见 [docs/DEPLOY.md](docs/DEPLOY.md) 与 [SECURITY.md](SECURITY.md)。
-
-### 2. 添加节点（Worker）
-
-面板 **「节点 → 添加节点」** 会生成一条一键安装命令，到目标机粘贴执行即可：Worker 安装为系统服务、自动注册上线，并经反向隧道保持连接——**节点侧无需开放任何入站端口**，家用 NAT 后的机器也能直接接入。
-
-如需机器人，请在执行节点单独部署 Go `mcbot` 并配置 `bot_worker.binary`，详见 [部署指南](docs/DEPLOY.md#6-worker-node-配置)。客户端 `jm` 可直接下载，也可在操作机上执行 `npm install -g @jianmanager/jm`。
-
-### 3. 开服
-
-**「实例 → 一键搭建」** 选择 Minecraft 版本与节点即可搭出 Paper 子服或 Velocity 代理；已有服务器目录则用 **「导入现有服务器」** 就地接管。
+需要 Bot 时，在执行节点部署兼容的 Go `mcbot` 并设置 `bot_worker.binary`。日常命令行运维可直接下载 `jm`，也可以执行 `npm install -g @jianmanager/jm`。
 
 ### 界面预览
 
@@ -103,51 +78,14 @@ chmod +x control-plane && ./control-plane
 |:---:|:---:|
 | ![实例](docs/screenshots/instances.jpg) | ![控制台](docs/screenshots/console.jpg) |
 
-### 其它部署方式
+### 其他部署方式
 
-<details>
-<summary><b>Docker Compose</b></summary>
-
-```bash
-make docker && make docker-up   # 构建镜像并起 CP + Worker
-# 浏览器 http://localhost:8080
-docker compose logs -f control-plane
-make docker-down
-```
-
-Worker 须使用环境变量 `JIANMANAGER_CONTROL_PLANE_GRPC`（compose 已写好）。数据卷、密钥与排障见 [docs/DEPLOY.md §11](docs/DEPLOY.md)。
-</details>
-
-<details>
-<summary><b>SSH 推送部署（推荐用于远程 Linux 主机）</b></summary>
-
-在操作机把本地构建产物经 SSH 推送部署 / 更新，首次与更新自动判定、幂等可重复。普通用户的 systemd user 服务使用 `current → versions/<版本>--<UTC>--<sha12>`：每次部署永久保留，稳定配置、数据与 Worker 身份不随切换替换。
-
-```bash
-# 部署面板
-JM_SSH_HOST=1.2.3.4 JM_SSH_USER=deploy JM_SERVICE_SCOPE=user scripts/deploy-cp.sh
-# 部署节点（首次需在面板签发 token；更新可省）
-JM_SSH_HOST=5.6.7.8 JM_SSH_USER=deploy JM_SERVICE_SCOPE=user JM_CONTROL_PLANE=1.2.3.4:9100 JM_ENROLL_TOKEN=jmet_xxx scripts/deploy-worker.sh
-# 显式回滚到 versions/ 下列出的某个版本目录
-JM_SSH_HOST=1.2.3.4 JM_SSH_USER=deploy scripts/rollback-cp.sh <版本目录名>
-JM_SSH_HOST=5.6.7.8 JM_SSH_USER=deploy scripts/rollback-worker.sh <版本目录名>
-```
-
-版本化布局仅适用于普通用户（user 级 systemd + linger）；root / 免密 sudo 的 system scope 保持既有直装 `.bak` 更新行为。详见 [docs/DEPLOY.md](docs/DEPLOY.md)。
-</details>
-
-<details>
-<summary><b>从源码构建</b></summary>
-
-构建需要 Go 1.26.2、Node.js 22、pnpm（经 corepack）和 go-task。运行已构建的 Control Plane 和 Worker 不需要 Node.js。
-
-```bash
-go install github.com/go-task/task/v3/cmd/task@latest
-task dist    # 前端 + 全部内嵌资产 + Windows/Linux amd64 四个二进制 → dist/
-```
-
-`task dist` 打包内嵌前端的 Control Plane 和 Worker；另用 `make dist-jm` 构建 Go CLI，或 `make dist-jm-npm` 生成 npm 平台包。版本号统一由 `scripts/release-metadata.mjs` 从 Git tag 派生。
-</details>
+| 用途 | 操作入口 |
+|---|---|
+| 本机构建容器及挂载持久卷 | [Docker Compose](docs/DEPLOY.md#11-docker-compose) |
+| 远程 Linux 部署、升级与版本回滚 | [部署指南 §9](docs/DEPLOY.md#9-升级与备份) |
+| 从源码构建面板与节点 | [贡献指南](docs/CONTRIBUTING.md) 与 `task dist` |
+| 节点离线、终端断开或备份恢复 | [日常运维与排障](docs/OPERATIONS.md) |
 
 ## 🏗 架构
 
@@ -170,23 +108,11 @@ task dist    # 前端 + 全部内嵌资产 + Windows/Linux amd64 四个二进制
 | Worker Node | Go | N | 游戏服进程管理、终端、指标采集、文件操作、Bot 编排 |
 | mcbot | Go | 按需 | 原生协议连接、Bot 行为与场景执行 |
 
-**端口**：对外仅需暴露面板 HTTP（默认 `8080`）与 CP gRPC（默认 `9100`，供节点出站连接）；Worker 不开放 CP 入站 gRPC，WS `9102` 仅供本机回环终端桥与本机探针使用。
-
 ## ⚙️ 配置
 
-零配置可跑；需要定制时在工作目录放 `control-plane.yml`：
+浏览器访问 Control Plane 的 HTTP/WS 服务（默认 `8080`），节点出站连接其 gRPC 服务（默认 `9100`）。Worker 的 `9102` 供本机终端桥和探针使用。请根据实际访问方限制端口范围。
 
-```yaml
-server:
-  port: 8080
-database:
-  driver: sqlite          # 或 mysql
-  dsn: data/jianmanager.db
-log:
-  level: info
-```
-
-所有配置项均可用 `JIANMANAGER_` 前缀环境变量覆盖（如 `JIANMANAGER_SERVER_PORT=9090`）。JWT / WS 密钥生产态自动生成持久化，无需手工配置。完整配置与运维手册见 [docs/DEPLOY.md](docs/DEPLOY.md)。
+面板与节点分别读取 [control-plane.yml](configs/control-plane.yml) 和 [worker.yml](configs/worker.yml)。会话密钥只在面板配置，生产模式会拒绝空值和开发默认值。WS 令牌密钥由面板独立管理。详见 [部署指南](docs/DEPLOY.md) 与 [安全说明](SECURITY.md)。
 
 ## 🧑‍💻 开发
 
@@ -210,7 +136,8 @@ packages/              # 共享 JS 库：ui / devmock / tsconfig / eslint-config
                        #             jm-npm（Go jm 的 npm 分发壳，独立生成平台包）
 internal/              # Go 内部包（controlplane / worker / platform）
 proto/                 # gRPC Protobuf 定义
-docs/                  # 架构 / API / 部署 等全套文档
+docs/                  # 用户手册、架构、API 与开发规格
+website/               # Docusaurus 文档站，独立 pnpm 工作区
 ```
 
 CI 在 PR、master push 与正式 tag 上运行：前端 lint / vitest / 构建 / E2E，Go 编译 / vet 与 Linux、Windows 双平台分片单测；`client-updater` 按 updater-core / wedge 矩阵并行执行 Gradle build（含单元测试与 jar）；独立 Qodana workflow 用 Community linter 扫描该 JVM 子项目（当前为信息性报告工件，不设阻断阈值，也不进入 release verify-ci）。发布 workflow 另以独立 metadata job 由 Git tag 派生版本并校验 Git ref 与 tag，构建 Go 产物并执行 Linux / Windows 原生 runner 的版本 smoke；全部通过后才创建 Release，jm 另可按需发布 npm 平台分包。
@@ -221,12 +148,24 @@ CI 在 PR、master push 与正式 tag 上运行：前端 lint / vitest / 构建 
 
 | 文档 | 内容 |
 |---|---|
+| [文档地图](docs/README.md) | 按任务查手册、技术参考和开发规范 |
+| [管理台页面索引](docs/wiki/pages.md) | 按页面名称或路径查功能、操作与权限 |
+| [安装与验收](docs/wiki/installation.md) | Linux、Windows、容器、跨主机接入与验证 |
+| [QUICKSTART.md](docs/QUICKSTART.md) | 下载、校验、首启和节点注册 |
+| [INSTANCES.md](docs/INSTANCES.md) | 搭建群组服或导入已有目录 |
+| [OPERATIONS.md](docs/OPERATIONS.md) | 备份、升级和常见故障 |
 | [DEPLOY.md](docs/DEPLOY.md) | 部署与运维手册（发布产物 / systemd / 网络与密钥 / 排障） |
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) | 系统架构（进程模型 / 通信协议 / 数据模型） |
 | [API.md](docs/API.md) | REST API 参考 |
 | [LOGS.md](docs/LOGS.md) | 日志系统说明书（进程文本 / 实例检索分析 / 实时跟随 / 排障） |
 | [PRD.md](docs/PRD.md) | 产品需求与功能索引 |
 | [CONVENTIONS.md](docs/CONVENTIONS.md) | 编码与协作规范 |
+
+## 反馈与贡献
+
+- 使用问题、功能建议和文档纠错请[选择对应模板](https://github.com/wcpe/JianManager/issues/new/choose)，附上版本和脱敏后的最小示例。
+- 疑似安全问题请走 [私下报告流程](SECURITY.md#4-漏洞报告)。请勿在公开 Issue 或 PR 提供敏感细节。
+- 提交前阅读 [贡献指南](CONTRIBUTING.md)、[协作约定](CODE_OF_CONDUCT.md) 和 [文档站说明](website/README.md)。自动化工具入口为 [AGENTS.md](AGENTS.md) 与 [CLAUDE.md](CLAUDE.md)。
 
 ## 📄 许可证
 

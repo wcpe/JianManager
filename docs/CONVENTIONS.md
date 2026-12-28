@@ -16,11 +16,11 @@
 
 ### 目录结构
 ```
-cmd/                    # 入口
+apps/                   # 可运行程序入口
 internal/               # 内部包，不可被外部导入
   controlplane/         # Control Plane 模块
   worker/               # Worker Node 模块
-  shared/               # 跨进程共享
+  platform/             # 基础设施与共享工具
 proto/                  # Protobuf 定义
 ```
 
@@ -167,11 +167,8 @@ docs: 更新 API.md 新增 bot 接口定义
 ```
 
 ### 分支
-- `main` — 稳定版本
-- `dev` — 开发分支
-- `feat/xxx` — 功能分支
-- `fix/xxx` — 修复分支
-- `hotfix/xxx` — 紧急修复分支
+
+主干为 `master`。短分支、紧急修复和合并约定见 [贡献指南](CONTRIBUTING.md#2-分支与流程)。
 
 ### 版本号
 

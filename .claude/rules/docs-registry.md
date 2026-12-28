@@ -14,6 +14,8 @@
 | PRD | `docs/PRD.md` |
 | ARCHITECTURE | `docs/ARCHITECTURE.md` |
 | API | `docs/API.md` |
+| 文档地图和固定手册 | `docs/README.md`、`docs/QUICKSTART.md`、`docs/INSTANCES.md`、`docs/OPERATIONS.md` |
+| 用户操作手册 | `docs/wiki/*.md`，逐篇在 [导航清单](../../website/guides.json) 登记，见 [ADR-121](../../docs/adr/121-documentation-site.md) |
 | 日志说明书 | `docs/LOGS.md` |
 | CHANGELOG | `CHANGELOG.md`（仓根） |
 | Conventions | `docs/CONVENTIONS.md` |
@@ -48,7 +50,7 @@ docs/specs/_evidence/     ← 验收记录
 | 运行期产物 | `temp://` / `/tmp`，不进仓 |
 
 **判定口径**：如果一个文件「删了不影响任何人理解当前系统」，它就不该在 `docs/` 里。
-历史决策进 ADR，需求状态进 PRD，详细规格进 spec——三者之外没有第四类容器。
+历史决策进 ADR，需求状态进 PRD，详细规格和验收进 spec。用户操作手册只描述当前使用流程。
 
 ## 为什么要这条
 

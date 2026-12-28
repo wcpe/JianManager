@@ -1,0 +1,37 @@
+{
+  "name": "@jianmanager/docs-site",
+  "version": "0.0.0",
+  "private": true,
+  "description": "JianManager 用户文档",
+  "scripts": {
+    "start": "docusaurus start",
+    "build": "docusaurus build && node scripts/index-headings.mjs",
+    "serve": "docusaurus serve",
+    "clear": "docusaurus clear",
+    "check": "node scripts/check-guides.mjs && tsc --noEmit && docusaurus build && node scripts/index-headings.mjs && node scripts/check-build.mjs"
+  },
+  "dependencies": {
+    "@docusaurus/core": "3.10.2",
+    "@docusaurus/preset-classic": "3.10.2",
+    "@mdx-js/react": "^3.1.1",
+    "@node-rs/jieba": "^2.0.4",
+    "clsx": "^2.1.1",
+    "docusaurus-lunr-search": "3.6.0",
+    "lunr": "^2.3.9",
+    "lunr-languages": "^1.22.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@docusaurus/module-type-aliases": "3.10.2",
+    "@docusaurus/theme-classic": "3.10.2",
+    "@docusaurus/tsconfig": "3.10.2",
+    "@docusaurus/types": "3.10.2",
+    "@types/node": "^22.20.8",
+    "typescript": "~5.6.3"
+  },
+  "packageManager": "pnpm@10.32.1",
+  "engines": {
+    "node": ">=20.0"
+  }
+}

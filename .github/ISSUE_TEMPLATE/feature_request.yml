@@ -1,0 +1,60 @@
+name: 功能建议
+description: 提出使用场景、预期能力和验收标准。
+title: "[建议] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请先搜索已有问题。公开内容请隐去密钥、地址、用户路径与玩家信息。
+        涉及安全问题时，请按 [安全说明](https://github.com/wcpe/JianManager/blob/master/SECURITY.md) 私下报告。
+  - type: dropdown
+    id: component
+    attributes:
+      label: 涉及组件
+      description: 选择最接近的范围。
+      options:
+        - 管理面板与 API
+        - Worker 与节点接入
+        - 实例、终端与文件
+        - 监控、日志与备份
+        - Bot 与自动化
+        - 客户端分发与更新器
+        - 命令行工具
+        - 安装与升级
+        - 其他或不确定
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: 使用场景与问题
+      description: 谁在什么操作中遇到了什么困难？
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 建议方案
+      description: 说明操作入口、输入和期望效果。
+    validations:
+      required: true
+  - type: textarea
+    id: alternative
+    attributes:
+      label: 替代方案
+      description: 目前如何处理，有哪些限制？
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 验收条件
+      description: 列出可以实际验证的结果。涉及权限、兼容性或数据迁移时请注明。
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 公开前确认
+      options:
+        - label: 已检查正文和附件，不含真实凭据、私有地址或个人信息。
+          required: true

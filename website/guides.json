@@ -1,0 +1,9 @@
+[
+  {"label": "开始使用", "items": ["QUICKSTART", "wiki/installation", "wiki/pages", "wiki/workspace"]},
+  {"label": "安装与部署", "items": ["DEPLOY", "wiki/networking", "wiki/cli"]},
+  {"label": "服务器运维", "items": ["wiki/nodes", "INSTANCES", "wiki/servers", "wiki/console"]},
+  {"label": "观测与自动化", "items": ["wiki/observability", "wiki/automation", "wiki/backups", "OPERATIONS", "LOGS"]},
+  {"label": "配置与发布", "items": ["wiki/configuration", "wiki/gitops"]},
+  {"label": "运营与分发", "items": ["wiki/players", "wiki/distribution"]},
+  {"label": "平台管理", "items": ["wiki/access", "wiki/assistant", "wiki/platform"]}
+]

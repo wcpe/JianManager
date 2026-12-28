@@ -1,0 +1,29 @@
+:root {
+  --ifm-color-primary: #096e50;
+  --ifm-color-primary-dark: #086348;
+  --ifm-color-primary-darker: #085e44;
+  --ifm-color-primary-darkest: #064d38;
+  --ifm-color-primary-light: #0a7958;
+  --ifm-color-primary-lighter: #0a7f5c;
+  --ifm-color-primary-lightest: #0c8f68;
+  --ifm-font-family-base: system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+  --ifm-line-height-base: 1.8;
+  --ifm-heading-line-height: 1.35;
+  --ifm-navbar-shadow: 0 1px 0 var(--ifm-color-emphasis-200);
+}
+[data-theme='dark'] {
+  --ifm-color-primary: #68e1b6;
+  --ifm-color-primary-dark: #4cdca9;
+  --ifm-color-primary-darker: #3fd9a2;
+  --ifm-color-primary-darkest: #24bd88;
+  --ifm-color-primary-light: #84e6c3;
+  --ifm-color-primary-lighter: #91e9ca;
+  --ifm-color-primary-lightest: #baf1de;
+}
+.markdown { overflow-wrap: anywhere; }
+.markdown th { white-space: nowrap; }
+.markdown h1 { font-size: clamp(1.75rem, 4vw, 2.5rem); }
+.navbar__search-input { min-width: 13rem; }
+@media (max-width: 576px) {
+  .navbar__search-input { min-width: 0; }
+}

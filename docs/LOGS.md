@@ -1,17 +1,14 @@
 # 日志系统说明书 — JianManager
 
-> 本文是**日志系统的唯一入口**。要说清“日志怎么产生、存哪、怎么查、出问题怎么看”，先看这里。
-> 按 `doc-evolution.md`：本文**原地更新**，反映当前真貌；历史设计取舍在 ADR（只追加不删）。
-
-**先分清三件完全不同的事**（这是最容易混淆的地方）：
+排查问题时，先确定要查的是面板或节点本身、某个游戏服的输出，还是一次管理操作。常见症状见下方的排障速查。节点接入和升级问题也可以对照 [运维手册](OPERATIONS.md)。
 
 | | 管什么 | 实现 | 保留策略 |
 |---|---|---|---|
 | **① 进程自身日志** | CP/Worker 进程自己的运行日志 | `internal/platform/rollog`（进程内） | 按大小 + 份数 + 天数，异步 gzip |
-| **② 实例日志（数据面）** | 8 个游戏服进程的 stdout/stderr/文件 | `internal/worker/logs/logtail` + `tailer` → VictoriaLogs | VL 的 `retention_period` + 磁盘上限 |
+| **② 实例日志（数据面）** | 各游戏服进程的 stdout/stderr/文件 | `internal/worker/logs/logtail` + `tailer` → VictoriaLogs | VL 的 `retention_period` + 磁盘上限 |
 | **③ 平台审计日志** | 谁在面板上做了什么 | CP 数据库 `audit_logs` 表 | 数据库保留 |
 
-三者不共享任何代码路径，也不互相同步。**改其中一个不影响另外两个**——历史上多次在这点上误判。
+三类日志的保留策略彼此独立。例如，缩短进程日志的保留期不会清理游戏服的检索数据。
 
 ---
 

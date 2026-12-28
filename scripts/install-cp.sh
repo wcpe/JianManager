@@ -3,7 +3,7 @@
 #  见：下载 GitHub Releases 产物 + 可执行权限 + 启动提示；不做 systemd 服务化。
 #
 # 用法示例：
-#   curl -fsSL https://raw.githubusercontent.com/wcpe/JianManager/dev/scripts/install-cp.sh | sh
+#   curl -fsSLO https://raw.githubusercontent.com/wcpe/JianManager/master/scripts/install-cp.sh
 #   sh install-cp.sh --install-dir /opt/jianmanager --start
 #   sh install-cp.sh --variant slim
 set -eu
