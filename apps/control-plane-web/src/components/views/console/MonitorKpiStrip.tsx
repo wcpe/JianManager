@@ -148,7 +148,7 @@ function KpiTile({
     <Card
       data-testid={testId}
       data-health-state={healthState}
-      className="min-w-0 gap-0 px-2.5 py-2"
+      className="min-w-0 gap-0 px-2 py-1.5 sm:px-2.5 sm:py-2"
     >
       <div className="flex items-center justify-between gap-1.5 text-[10px] text-muted-foreground">
         <span className="truncate">{label}</span>
@@ -158,7 +158,8 @@ function KpiTile({
       </div>
       <div
         className={cn(
-          'mt-0.5 min-w-0 break-words text-[15px] font-semibold tracking-[-.01em] tabular-nums',
+          // 避免默认 22.5px 行高让整排卡片多出半个像素，导致桌面滚轮提前停下。
+          'mt-0.5 min-w-0 break-words text-[15px]/[22px] font-semibold tracking-[-.01em] tabular-nums',
           valueClassName,
         )}
       >
@@ -239,7 +240,14 @@ export default function MonitorKpiStrip({
   }
 
   return (
-    <div data-testid="monitor-kpi-strip" className={cn('grid min-w-0 grid-cols-2 gap-2', !stopped && 'sm:grid-cols-3 xl:grid-cols-6')}>
+    <div
+      data-testid="monitor-kpi-strip"
+      className={cn(
+        'grid min-w-0 grid-cols-2 gap-1.5 sm:gap-2',
+        // 常规手机用两行展示六项读数，为实例告警和时间筛选留出空间。
+        !stopped && 'min-[22.5rem]:grid-cols-3 xl:grid-cols-6',
+      )}
+    >
       {!stopped && (
         <>
           <KpiTile
@@ -256,7 +264,7 @@ export default function MonitorKpiStrip({
           <KpiTile
             testId="monitor-kpi-memory"
             label={t('serverConsole.monitorKpi.memory')}
-            valueClassName={cn('font-mono', memWarn && 'text-status-warning')}
+            valueClassName={cn('font-mono max-sm:text-[13px]', memWarn && 'text-status-warning')}
             note={memoryNote}
             spark={sparks?.memory}
             sparkClassName="text-status-info"
@@ -308,7 +316,7 @@ export default function MonitorKpiStrip({
             <span
               key={port.key}
               data-testid={port.testId}
-              className="inline-flex items-center gap-1 rounded-md bg-muted/70 px-1.5 py-0.5"
+              className="inline-flex max-w-full flex-wrap items-center gap-1 rounded-md bg-muted/70 px-1.5 py-0.5"
             >
               <span className="text-muted-foreground">{port.label}</span>
               <span className="font-mono tabular-nums">:{port.value}</span>

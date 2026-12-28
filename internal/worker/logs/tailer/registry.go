@@ -245,6 +245,11 @@ func (r *Registry) Snapshot() []FileState {
 // 代价：快照与写盘之间可能有新的 Put，那些更新会留在内存里等下一轮，
 // 不影响正确性（丢的只是「最后一次进度」的重读窗口，与不 fsync 同一取舍）。
 func (r *Registry) Flush() error {
+	return r.flush(writeRegistrySnapshot)
+}
+
+// flush 在锁内取出本轮快照，将独立的副本交给锁外的写入函数。
+func (r *Registry) flush(write func(path string, snapshot []FileState) error) error {
 	// 第一步：在锁内只做「拷快照 + 清脏标记」，这两个操作都是纯内存、微秒级。
 	r.mu.Lock()
 	if !r.dirty {
@@ -263,8 +268,10 @@ func (r *Registry) Flush() error {
 	path := r.path
 	r.dirty = false
 	r.mu.Unlock()
+	return write(path, snapshot)
+}
 
-	// 第二步：排序 + 序列化 + 写文件 + rename，均在锁外。
+func writeRegistrySnapshot(path string, snapshot []FileState) error {
 	// 排序：同内容两次写出逐字节相同，便于 diff 排障。
 	sortFileStates(snapshot)
 

@@ -503,6 +503,33 @@ body {
   box-shadow: inset 12px 0 18px -18px rgb(var(--shadow-color) / 0.5);
 }
 
+.jm-workspace-inset {
+  --jm-workspace-padding: clamp(6px, 0.8vw, 12px);
+  padding: var(--jm-workspace-padding);
+}
+
+/* 小数留白与图表高度叠加时，Chromium 滚轮可能比滚动上限提前 1px 停下。
+   只在实例监控激活时对齐上下边界，保留原有列宽和其他工作区的间距。 */
+@supports (padding-block: round(nearest, 1vw, 1px)) {
+  .jm-workspace-inset:has(.jm-monitor-viewport) {
+    padding-block: round(nearest, var(--jm-workspace-padding), 1px);
+  }
+}
+
+/* 横屏和短屏手机的状态卡会挤掉监控区。把滚动交给实例容器，让页头也能划出视口。 */
+@media (max-height: 32rem), (max-width: 40rem) and (max-height: 40rem) {
+  .jm-monitor-viewport {
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+  }
+
+  .jm-monitor-viewport > #instance-tabpanel-monitor {
+    flex: none;
+    overflow: visible;
+    overscroll-behavior-y: auto;
+  }
+}
+
 .jm-page-stack {
   width: 100%;
   min-width: 0;

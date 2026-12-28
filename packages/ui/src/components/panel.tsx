@@ -25,6 +25,7 @@ import { shadowTransition, cardSurface, cardSurfaceTone } from '../lib/interacti
 export function Panel({
   title,
   actions,
+  wrapActions,
   children,
   className,
   bodyClassName,
@@ -37,6 +38,8 @@ export function Panel({
   title?: React.ReactNode
   /** 标题栏右侧操作区（按钮/选择器等）。 */
   actions?: React.ReactNode
+  /** 操作组本身超过面板宽度时，将控件分行排列。 */
+  wrapActions?: boolean
   /** 内容区额外类名（覆盖默认 padding）。 */
   bodyClassName?: string
   /** 标题左侧语义图标块（传入图标元素时显示）。 */
@@ -92,7 +95,11 @@ export function Panel({
             )}
             {title && <div className="truncate text-[13px] font-semibold tracking-wide text-foreground">{title}</div>}
           </div>
-          {actions && <div className="ml-auto flex shrink-0 items-center gap-1">{actions}</div>}
+          {actions && (
+            <div className={cn('ml-auto flex shrink-0 items-center gap-1', wrapActions && 'max-w-full flex-wrap gap-2')}>
+              {actions}
+            </div>
+          )}
         </div>
       )}
       <div data-slot="panel-body" className={cn('min-h-0 flex-1 p-3', bodyClassName)}>

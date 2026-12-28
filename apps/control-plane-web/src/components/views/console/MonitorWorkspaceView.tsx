@@ -1,4 +1,4 @@
-import { useMemo, type KeyboardEvent, type ReactNode } from 'react'
+import { useLayoutEffect, useMemo, useRef, type KeyboardEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { cn } from '@jianmanager/ui'
@@ -48,6 +48,18 @@ export default function MonitorWorkspaceView({
   badges,
 }: MonitorWorkspaceViewProps) {
   const { t } = useTranslation()
+  const workspaceRef = useRef<HTMLDivElement>(null)
+  const navRef = useRef<HTMLElement>(null)
+  // 只在导航已吸顶时回到工作区开头。切换分区不能沿用上一张长图的滚动位置，
+  // 也不要在用户仍能看见 KPI 时把摘要推出视口。
+  useLayoutEffect(() => {
+    const workspace = workspaceRef.current
+    const nav = navRef.current
+    if (workspace && nav && workspace.getBoundingClientRect().top < nav.getBoundingClientRect().top) {
+      workspace.scrollIntoView({ block: 'start' })
+    }
+  }, [activeSection])
+
   // 按固定分区顺序过滤并按 key 去重，保持导航顺序稳定。
   const visibleSections = useMemo(
     () => MONITOR_SECTIONS.filter((key) => sections.includes(key)),
@@ -87,15 +99,17 @@ export default function MonitorWorkspaceView({
 
   return (
     <div
+      ref={workspaceRef}
       data-testid="monitor-workspace"
       className="grid min-w-0 grid-cols-1 items-start gap-4 lg:grid-cols-[200px_minmax(0,1fr)]"
     >
-      <aside className="min-w-0 lg:sticky lg:top-3">
+      <aside className="min-w-0 lg:self-stretch">
         <nav
+          ref={navRef}
           role="tablist"
           aria-label={t('serverConsole.monitorNavLabel')}
           aria-orientation="vertical"
-          className="flex min-w-0 gap-1 overflow-x-auto rounded-2xl border border-border/70 bg-card/80 p-2 shadow-xs lg:flex-col lg:overflow-visible"
+          className="sticky top-0 z-10 flex min-w-0 gap-1 overflow-x-auto rounded-2xl border border-border/70 bg-card/80 p-2 shadow-xs lg:top-3 lg:flex-col lg:overflow-visible"
         >
           {navGroups.map((group, index) => (
             <div
@@ -127,7 +141,7 @@ export default function MonitorWorkspaceView({
                     onClick={() => onSectionChange(key)}
                     onKeyDown={(event) => handleKeyDown(event, key)}
                     className={cn(
-                      'relative flex h-8 shrink-0 items-center gap-2 whitespace-nowrap rounded-lg px-2.5 text-left text-xs font-medium transition-colors duration-hover ease-ios focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:w-full',
+                      'relative flex h-8 shrink-0 items-center gap-2 whitespace-nowrap rounded-lg px-2.5 max-[23rem]:px-2 text-left text-xs font-medium transition-colors duration-hover ease-ios focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:w-full',
                       active
                         ? 'bg-primary/10 text-primary'
                         : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground',

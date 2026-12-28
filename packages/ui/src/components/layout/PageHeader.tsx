@@ -37,6 +37,7 @@ export function PageHeader({
   description,
   help,
   actions,
+  wrapActions,
   breadcrumbs,
   className,
   ...props
@@ -61,6 +62,8 @@ export function PageHeader({
   help?: React.ReactNode
   /** 右侧操作区（按钮组等）。 */
   actions?: React.ReactNode
+  /** 窄屏时允许操作组移到标题下方，并在组内换行。 */
+  wrapActions?: boolean
   /** 面包屑层级；通常只由多步流程页传。 */
   breadcrumbs?: PageBreadcrumb[]
 }) {
@@ -103,7 +106,7 @@ export function PageHeader({
         </nav>
       )}
       {/* 标题行单独一层：不传面包屑时这一层的样式与旧版外层完全一致，行为不变。 */}
-      <div className="flex items-center justify-between gap-[15px]">
+      <div className={cn('flex items-center justify-between gap-[15px]', wrapActions && 'flex-wrap gap-y-2')}>
         <div className="flex min-w-0 items-center gap-1.5">
           <h1 className="truncate text-xl font-bold text-foreground">
             {title}
@@ -129,7 +132,11 @@ export function PageHeader({
             </span>
           )}
         </div>
-        {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
+        {actions && (
+          <div className={cn('flex shrink-0 items-center gap-2', wrapActions && 'max-w-full flex-wrap')}>
+            {actions}
+          </div>
+        )}
       </div>
     </div>
   )

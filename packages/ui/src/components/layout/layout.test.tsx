@@ -73,6 +73,17 @@ describe('PageShell 三种壳态', () => {
 })
 
 describe('PageHeader 页头', () => {
+  it('仅在启用操作换行时让标题与按钮组分行，按钮组宽度不超过页头', () => {
+    const actions = <button type="button">时间范围</button>
+    const { rerender } = render(<PageHeader title="监控" actions={actions} />)
+    const group = screen.getByRole('button', { name: '时间范围' }).parentElement
+    expect(group?.parentElement).not.toHaveClass('flex-wrap')
+    expect(group).not.toHaveClass('flex-wrap')
+    rerender(<PageHeader title="监控" actions={actions} wrapActions />)
+    expect(group?.parentElement).toHaveClass('flex-wrap')
+    expect(group).toHaveClass('flex-wrap', 'max-w-full')
+  })
+
   it('渲染标题，并把说明收进标题旁的问号图标', () => {
     const { container } = render(<PageHeader title="实例" description="跨节点查找服务器。" />)
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('实例')

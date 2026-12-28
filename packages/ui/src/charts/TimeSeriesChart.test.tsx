@@ -1,4 +1,4 @@
-import { act, fireEvent, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createElement } from 'react'
 import { TimeSeriesChart, type ChartSeries } from './TimeSeriesChart'
@@ -43,6 +43,9 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  // Recharts 卸载时会调度动画帧和后备定时器，须在恢复真实时钟前处理完。
+  cleanup()
+  vi.runOnlyPendingTimers()
   vi.useRealTimers()
   vi.unstubAllGlobals()
 })

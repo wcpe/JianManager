@@ -272,6 +272,8 @@ export function TimeSeriesChart({
   // 点击钉住该时刻——tooltip 定格常驻可离开图表对照他处，Esc/再点同一时刻/解除按钮解锁。
   const [pinnedTs, setPinnedTs] = useState<string | null>(null)
   const [hoverTs, setHoverTs] = useState<string | null>(null)
+  // 触屏滚动时浏览器会取消指针；悬浮提示需随手势收起，下一次点按或鼠标进入再恢复。
+  const [pointerCancelled, setPointerCancelled] = useState(false)
   useEffect(() => {
     if (pinnedTs == null) return
     const onKeyDown = (event: KeyboardEvent) => {
@@ -364,6 +366,9 @@ export function TimeSeriesChart({
       <div
         ref={containerRef}
         role="img"
+        onPointerCancel={() => setPointerCancelled(true)}
+        onPointerEnter={() => setPointerCancelled(false)}
+        onFocus={() => setPointerCancelled(false)}
         aria-label={chartAccessibleName(series, ariaLabel, emptyHint)}
         /* 传了 onClickTs 时用 pointer 光标暗示「可点击钉住时刻」；不改 recharts 内部的
            hover 十字线（Tooltip cursor），避免影响既有的悬停视觉反馈。 */
@@ -371,6 +376,8 @@ export function TimeSeriesChart({
       >
         {effectiveWidth > 0 && (
           <LineChart
+            // 调整窗口到防抖重绘之间，上一帧的宽度不能撑开外层工作区。
+            className="max-w-full"
             width={effectiveWidth}
             height={height}
             data={data}
@@ -428,6 +435,7 @@ export function TimeSeriesChart({
               />
             )}
             <Tooltip
+              active={pointerCancelled ? false : undefined}
               /* 
                 统一钻取 tooltip：不再区分「默认/定制」两条路径——所有图恒定渲染
                 全精度时间点 + 各序列精确值 + 缺测显式标注 + 指标含义说明图标；
@@ -486,7 +494,7 @@ export function TimeSeriesChart({
               <ReferenceLine y={crosshairPrimary.value} stroke="var(--muted-foreground)" strokeDasharray="3 3" strokeOpacity={0.4} />
             )}
             {series.length > 1 && (
-              <Legend wrapperStyle={{ fontSize: 11 }} iconType="plainline" iconSize={12} />
+              <Legend wrapperStyle={{ fontSize: 11, maxWidth: '100%' }} iconType="plainline" iconSize={12} />
             )}
             {referenceLines.map((line) => (
               <ReferenceLine

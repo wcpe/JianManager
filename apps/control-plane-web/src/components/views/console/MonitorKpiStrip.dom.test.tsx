@@ -70,7 +70,7 @@ describe('MonitorKpiStrip', () => {
     )
 
     const strip = screen.getByTestId('monitor-kpi-strip')
-    expect(strip).toHaveClass('grid', 'grid-cols-2', 'sm:grid-cols-3', 'xl:grid-cols-6')
+    expect(strip).toHaveClass('grid', 'grid-cols-2', 'min-[22.5rem]:grid-cols-3', 'xl:grid-cols-6')
     for (const id of ['cpu', 'memory', 'threads', 'uptime', 'health', 'ports']) {
       expect(screen.getByTestId(`monitor-kpi-${id}`)).toBeInTheDocument()
     }

@@ -1,4 +1,4 @@
-import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Brush, CartesianGrid, Legend, Line, LineChart, ReferenceLine, XAxis, YAxis } from 'recharts'
 import { formatterFor, type PlotSeries } from '../lib/monitor-metrics'
@@ -9,8 +9,16 @@ import { crosshairPrimaryValue, nextPinnedTs } from '../lib/chart-drilldown'
 
 const CHART_COLORS = ['var(--chart-1)', 'var(--chart-2)', 'var(--chart-3)', 'var(--chart-4)', 'var(--chart-5)']
 
+type SampleIndex = { index: number }
+
 /** 容器连续变化时短暂防抖，避免侧栏动画逐帧重绘，同时不让图表停顿数秒。 */
 const CHART_RESIZE_DEBOUNCE_MS = 160
+// Recharts 在滑块外侧绘制时间。给两端的 HH:mm 或 MM-DD 留白，不缩窄主图。
+const BRUSH_LABEL_SPACE = 52
+const BRUSH_HANDLE_WIDTH = 8
+// 触屏轻点会连续合成 mousemove 和 click。让点击和移动按顺序在同一帧处理，
+// 否则 click 会读到上一次的采样点，首次点按也无法钉住读数。
+const CHART_FRAME_EVENTS = ['mousemove', 'touchmove', 'pointermove', 'scroll', 'wheel', 'click'] as const
 
 /** 据跨度选 X 轴时间格式：≤24h 显示时:分，更长显示月-日（与 TimeSeriesChart 一致）。 */
 function makeTickFormatter(spanMs: number): (ts: string) => string {
@@ -71,6 +79,15 @@ export function MonitorChart({
     return [...byTs.values()].sort((a, b) => (String(a.ts) < String(b.ts) ? -1 : 1))
   }, [series])
 
+  // Recharts 在 data 引用变化时先把拖选条重置到全段。滑块有焦点时，受控选区虽会恢复，
+  // 滑块坐标却会停在末端。等长轮询复用采样下标，时间和值通过 dataKey 读取最新一帧。
+  const samples = useMemo(() => Array.from({ length: rows.length }, (_, index) => ({ index })), [rows.length])
+  const sampleTime = useCallback(({ index }: SampleIndex) => rows[index]?.ts, [rows])
+  const lines = useMemo(() => series.map((s) => ({
+    series: s,
+    value: ({ index }: SampleIndex) => rows[index]?.[s.key],
+  })), [series, rows])
+
   const timestamps = useMemo(() => rows.map((r) => String(r.ts)), [rows])
   const fullSpanMs = useMemo(() => {
     if (rows.length < 2) return 0
@@ -85,8 +102,14 @@ export function MonitorChart({
   // 既避免越界又不必用 effect 重置（实时前移时保留用户已选窗口的相对位置）。
   const [brushIdx, setBrushIdx] = useState<{ start: number; end: number } | null>(null)
   const lastIdx = Math.max(rows.length - 1, 0)
-  const startIndex = Math.min(Math.max(brushIdx?.start ?? 0, 0), lastIdx)
-  const endIndex = Math.min(Math.max(brushIdx?.end ?? lastIdx, 0), lastIdx)
+  const clampedStartIndex = Math.min(Math.max(brushIdx?.start ?? 0, 0), lastIdx)
+  const clampedEndIndex = Math.min(Math.max(brushIdx?.end ?? lastIdx, 0), lastIdx)
+  // A selected window can become empty when polling returns fewer samples than the
+  // previous window. Keep a usable range instead of collapsing both travellers onto
+  // the last sample, which hides the line until the next manual drag.
+  const collapsedSelection = rows.length > 1 && clampedStartIndex >= clampedEndIndex
+  const startIndex = collapsedSelection ? 0 : clampedStartIndex
+  const endIndex = collapsedSelection ? lastIdx : clampedEndIndex
 
   const onBrushChange = useCallback((range: { startIndex?: number; endIndex?: number }) => {
     if (range.startIndex == null || range.endIndex == null) return
@@ -130,11 +153,15 @@ export function MonitorChart({
 
   // 容器实测宽度直喂 LineChart，规避 ResponsiveContainer 在 0 尺寸容器内 width(-1) 告警（BUG-007）。
   const [width, setWidth] = useState(0)
+  const chartHostRef = useRef<HTMLDivElement | null>(null)
+  const focusedBrushRef = useRef<'start' | 'end' | null>(null)
+  const previousRowsLengthRef = useRef(rows.length)
   const observerRef = useRef<ResizeObserver | null>(null)
   const debounceRef = useRef<number | undefined>(undefined)
   const lastWidthRef = useRef(0)
   const hasMeasuredRef = useRef(false)
   const containerRef = useCallback((el: HTMLDivElement | null) => {
+    chartHostRef.current = el
     observerRef.current?.disconnect()
     window.clearTimeout(debounceRef.current)
     if (!el) {
@@ -160,6 +187,32 @@ export function MonitorChart({
     observerRef.current = observer
   }, [])
 
+  // Recharts needs a keyed Brush when the sample count changes so its scale is
+  // rebuilt. Preserve the traveller that the user was editing across that
+  // remount, while leaving focus alone when they moved to another control.
+  useLayoutEffect(() => {
+    if (previousRowsLengthRef.current !== rows.length) {
+      const target = focusedBrushRef.current
+      const sliders = chartHostRef.current?.querySelectorAll<HTMLElement>('[role="slider"]')
+      const slider = target && sliders ? sliders[target === 'start' ? 0 : 1] : undefined
+      slider?.focus({ preventScroll: true })
+      previousRowsLengthRef.current = rows.length
+    }
+  }, [rows.length])
+
+  const rememberBrushFocus = useCallback((event: FocusEvent<HTMLDivElement>) => {
+    if ((event.target as HTMLElement).getAttribute('role') !== 'slider') return
+    const sliders = chartHostRef.current?.querySelectorAll<HTMLElement>('[role="slider"]')
+    focusedBrushRef.current = sliders?.[0] === event.target ? 'start' : sliders?.[1] === event.target ? 'end' : null
+  }, [])
+
+  const clearBrushFocus = useCallback((event: FocusEvent<HTMLDivElement>) => {
+    const next = event.relatedTarget as HTMLElement | null
+    if (!next || !event.currentTarget.contains(next) || next.getAttribute('role') !== 'slider') {
+      focusedBrushRef.current = null
+    }
+  }, [])
+
   useEffect(() => () => {
     observerRef.current?.disconnect()
     window.clearTimeout(debounceRef.current)
@@ -182,7 +235,8 @@ export function MonitorChart({
   const fmt = valueFormatter ?? ((v: number) => String(v))
   const tickFormatter = makeTickFormatter(visibleSpanMs)
   const fullTickFormatter = makeTickFormatter(fullSpanMs)
-  const canBrush = showBrush && rows.length > 4
+  const brushWidth = width - 2 * BRUSH_LABEL_SPACE
+  const canBrush = showBrush && rows.length > 4 && brushWidth > 2 * BRUSH_HANDLE_WIDTH
 
   return (
     <div>
@@ -236,16 +290,20 @@ export function MonitorChart({
       {/* role="img" + aria-label：为什么与 TimeSeriesChart 同一处理，见 charts/TimeSeriesChart.tsx 的同位置注释。 */}
       <div
         ref={containerRef}
+        onFocusCapture={rememberBrushFocus}
+        onBlurCapture={clearBrushFocus}
         role="img"
         aria-label={chartAccessibleName(series, ariaLabel, emptyHint)}
         style={{ height, width: '100%' }}
       >
         {width > 0 && (
           <LineChart
+            className="max-w-full"
             width={width}
             height={height}
-            data={rows}
-            margin={{ top: 6, right: 12, bottom: 0, left: 4 }}
+            data={samples}
+            throttledEvents={CHART_FRAME_EVENTS}
+            margin={{ top: 6, right: 12, bottom: canBrush ? 4 : 0, left: 4 }}
             onMouseMove={(s) => {
               const label = (s as { activeLabel?: string | number }).activeLabel
               setHoverTs(label != null ? String(label) : null)
@@ -260,7 +318,7 @@ export function MonitorChart({
           >
             <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
             <XAxis
-              dataKey="ts"
+              dataKey={sampleTime}
               tickFormatter={tickFormatter}
               tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }}
               stroke="var(--border)"
@@ -273,12 +331,12 @@ export function MonitorChart({
               stroke="var(--border)"
               width={yAxisWidth}
             />
-            {series.length > 1 && <Legend wrapperStyle={{ fontSize: 11 }} iconType="plainline" iconSize={12} />}
-            {series.map((s, i) => (
+            {series.length > 1 && <Legend wrapperStyle={{ fontSize: 11, maxWidth: '100%' }} iconType="plainline" iconSize={12} />}
+            {lines.map(({ series: s, value }, i) => (
               <Line
                 key={s.key}
                 type="monotone"
-                dataKey={s.key}
+                dataKey={value}
                 name={s.name}
                 stroke={s.color ?? CHART_COLORS[i % CHART_COLORS.length]}
                 strokeWidth={1.5}
@@ -305,9 +363,13 @@ export function MonitorChart({
             )}
             {canBrush && (
               <Brush
-                dataKey="ts"
+                // 样本数变化时同步重建拖选轴的比例尺，避免用旧刻度定位新选区的端点。
+                key={rows.length}
+                dataKey={sampleTime}
+                x={BRUSH_LABEL_SPACE}
+                width={brushWidth}
                 height={22}
-                travellerWidth={8}
+                travellerWidth={BRUSH_HANDLE_WIDTH}
                 gap={2}
                 stroke="var(--primary)"
                 fill="var(--muted)"

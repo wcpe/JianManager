@@ -102,6 +102,9 @@ jobs:
       - name: 纯逻辑测试（vitest node 项目）
         run: pnpm --filter control-plane-web exec vitest run --project node
 
+      - name: 组件库纯逻辑与源码边界测试
+        run: pnpm --filter @jianmanager/ui test:node
+
       # devmock 的测试**不在** control-plane-web 的 vitest 项目里（它是独立 workspace 包，
       # 有自管 test 脚本）。拆分 job 时曾漏掉这一步，导致 8 个文件 / 60 个用例（含本 PR
       # 新增的 log-acq-contract 契约测试）从 CI 中完全消失——假绿。
@@ -147,6 +150,9 @@ jobs:
       - name: 组件 / 页面测试（vitest dom 分片 ${{ matrix.shard }}/4）
         run: pnpm --filter control-plane-web exec vitest run --project dom --shard=${{ matrix.shard }}/4
 
+      - name: 组件库渲染与交互测试（分片 ${{ matrix.shard }}/4）
+        run: pnpm --filter @jianmanager/ui test:dom --shard=${{ matrix.shard }}/4
+
   web-static:
     runs-on: ubuntu-24.04
     steps:
@@ -179,6 +185,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          pnpm --filter @jianmanager/ui exec tsc --noEmit
           pnpm --filter control-plane-web exec tsc -b --noEmit
           pnpm --filter control-plane-web lint
 
