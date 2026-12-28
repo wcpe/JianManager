@@ -15,6 +15,15 @@ import { Panel } from './panel'
  * 样式类名只做弱断言（断言"包含某个布局类"而非完整类串），阶段 4 重做样式时不应被误伤。
  */
 describe('Panel', () => {
+  it('仅在允许操作换行时约束控件组宽度', () => {
+    const actions = <button type="button">筛选</button>
+    const { rerender } = render(<Panel title="排行" actions={actions} />)
+    const group = screen.getByRole('button', { name: '筛选' }).parentElement
+    expect(group).not.toHaveClass('flex-wrap')
+    rerender(<Panel title="排行" actions={actions} wrapActions />)
+    expect(group).toHaveClass('flex-wrap', 'max-w-full')
+  })
+
   it('无标题栏时只渲染内容区', () => {
     render(<Panel>纯内容</Panel>)
 

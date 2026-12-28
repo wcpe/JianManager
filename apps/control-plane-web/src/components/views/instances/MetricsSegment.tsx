@@ -410,14 +410,12 @@ export default function MetricsSegment({
     <div className={cn('flex flex-col gap-3', embedded ? 'min-w-0' : 'min-h-0 flex-1 p-4')}>
       {/* 区间选择常驻：改区间是本页主操作，不该被曲线滚出视野。 */}
       <div className="flex flex-none flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+        <div className="flex min-w-0 flex-auto flex-wrap items-center gap-2">
           <h3 className="text-xs font-semibold">{t('metrics.title')}</h3>
           {/* 数据来源标注：探针 / SLP 直探 / Query 直探。 */}
           <MetricSourceChips metrics={metrics ?? {}} />
         </div>
-        <div className="shrink-0">
-          <RangePicker value={range} onChange={onRangeChange} />
-        </div>
+        <RangePicker value={range} onChange={onRangeChange} />
       </div>
       {/* 本页唯一滚动容器（：滚动收口在卡内，顶栏与 Tab 栏不滚）。内嵌时改自然流，滚动交给工作区。 */}
       <div className={cn('space-y-3', !embedded && 'min-h-0 flex-1 overflow-auto')}>

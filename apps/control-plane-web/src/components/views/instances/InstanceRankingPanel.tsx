@@ -113,8 +113,9 @@ export function InstanceRankingPanel({
     <Panel
       title={t('ranking.title')}
       icon={<Trophy className="size-4" />}
+      wrapActions
       actions={
-        <div className="flex items-center gap-2">
+        <>
           <Select value={metric} onValueChange={(v) => onMetricChange(v as RankingMetric)}>
             <SelectTrigger size="sm" className="w-[136px]">
               <SelectValue />
@@ -152,7 +153,7 @@ export function InstanceRankingPanel({
               ))}
             </SelectContent>
           </Select>
-        </div>
+        </>
       }
     >
       {data?.scoped && <p className="mb-2 text-meta text-muted-foreground">{t('ranking.scoped')}</p>}

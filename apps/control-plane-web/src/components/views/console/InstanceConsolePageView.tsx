@@ -310,6 +310,7 @@ export function InstanceConsolePageView({
           // 终端输出的虚拟列表会按全部日志高度撑开外层（远程实测超过 50,000px），
           // 输出区自身就没有滚动余量，底部命令栏也会被路由壳裁掉。
           activeTabIsTool && 'min-h-0 flex-1 overflow-hidden',
+          activeTab === 'monitor' && 'jm-monitor-viewport',
         )}
       >
         {showLifecycleBanner && (
@@ -655,7 +656,10 @@ export function InstanceConsolePageView({
                         ? 'h-[calc(100dvh-28rem)] min-h-[240px] sm:h-[calc(100dvh-24rem)] sm:min-h-[280px] md:h-[calc(100dvh-20rem)] xl:h-[calc(100dvh-13rem)]'
                         : cardLikeTab ? 'min-h-0 flex-1' : 'min-h-0')
                     : 'hidden',
-                  isResourceTab || cardLikeTab ? 'overflow-hidden' : 'overflow-visible',
+                  // 监控分区按内容自然排版，整个页签共享一个滚动区。
+                  tab === 'monitor'
+                    ? 'overflow-y-auto overscroll-y-contain'
+                    : isResourceTab || cardLikeTab ? 'overflow-hidden' : 'overflow-visible',
                 )}
               >
                 {cache.get(tab)}

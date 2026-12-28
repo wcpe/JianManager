@@ -503,6 +503,20 @@ body {
   box-shadow: inset 12px 0 18px -18px rgb(var(--shadow-color) / 0.5);
 }
 
+/* 横屏和短屏手机的状态卡会挤掉监控区。把滚动交给实例容器，让页头也能划出视口。 */
+@media (max-height: 32rem), (max-width: 40rem) and (max-height: 40rem) {
+  .jm-monitor-viewport {
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+  }
+
+  .jm-monitor-viewport > #instance-tabpanel-monitor {
+    flex: none;
+    overflow: visible;
+    overscroll-behavior-y: auto;
+  }
+}
+
 .jm-page-stack {
   width: 100%;
   min-width: 0;

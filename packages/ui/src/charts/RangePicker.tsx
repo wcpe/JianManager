@@ -40,7 +40,7 @@ export function RangePicker({
           aria-label={r}
           onClick={() => onChange(r)}
           className={cn(
-            'h-7 shrink-0 px-2.5',
+            'h-7 shrink-0 px-2.5 max-[23rem]:px-1.5',
             value === r ? 'shadow-soft' : 'text-muted-foreground hover:text-foreground',
           )}
         >
