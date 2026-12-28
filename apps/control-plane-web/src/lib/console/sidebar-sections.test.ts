@@ -23,6 +23,7 @@ import {
   isGroupInSubtree,
   mergeTargetGroups,
   rowId,
+  sectionBranchKey,
   type PanelRow,
 } from './sidebar-sections'
 import { emptySidebarFreeLayout, type SidebarFreeLayout } from './free-layout'
@@ -118,6 +119,29 @@ describe('flattenSidebarLines', () => {
     expect(cursor).toBe(lines.length)
   })
 
+  it('分段可折叠：只保留段头并把折叠态写入行模型', () => {
+    const sections = buildSections({
+      rows,
+      mode: 'node',
+      nodeLabelOf: nodes,
+      nodeOrder,
+      networkKeyOf: new Map(),
+      labels,
+    })
+    const collapsedKey = sectionBranchKey(sections[0]!.key)
+    const lines = flattenSidebarLines({
+      mode: 'node',
+      sections,
+      treeLines: [],
+      collapsedSections: { [collapsedKey]: true },
+    })
+
+    const first = lines[0]
+    expect(first?.kind).toBe('section-head')
+    expect(first?.kind === 'section-head' && first.collapsed).toBe(true)
+    expect(lines.filter((line) => line.kind === 'server')).toHaveLength(rows.length - sections[0]!.rows.length)
+  })
+
   it('排序与分组正交：同一分组下按创建时间排序，段头不变、段内顺序改变', () => {
     // 「按创建时间排序」不再是分组维度（不再是单段无组头），而是段内比较器。
     const sections = buildSections({
@@ -191,6 +215,33 @@ describe('flattenSidebarLines', () => {
     expect(empty).toBeDefined()
     expect(empty?.kind === 'group-branch' && empty.count).toBe(0)
     expect(empty?.kind === 'group-branch' && empty.hasChildren).toBe(false)
+  })
+
+  it('文件树模式：祖先与子组重复标记同一实例时只渲染最深层一份', () => {
+    const groupTree = [
+      makeGroup(10, '集群', null, [1, 2]),
+      makeGroup(11, '大区', 10, [1]),
+      makeGroup(12, '小区', 11, [1]),
+    ]
+    const treeLines = buildGroupTreeLines({ rows, groupTree })
+    const instanceLines = treeLines.filter((line) => line.kind === 'instance')
+    expect(instanceLines.map((line) => rowId(line.row))).toEqual([2, 1])
+    expect(instanceLines.find((line) => rowId(line.row) === 1)?.node.id).toBe(12)
+  })
+
+  it('文件树模式：同层多组归属按稳定顺序落一组，组计数与可见实例一致', () => {
+    const groupTree = [
+      makeGroup(20, '根', null, [1, 2]),
+      makeGroup(21, '甲', 20, [1]),
+      makeGroup(22, '乙', 20, [1, 2]),
+    ]
+    const treeLines = buildGroupTreeLines({ rows, groupTree })
+    const instanceLines = treeLines.filter((line) => line.kind === 'instance')
+    expect(instanceLines.map((line) => rowId(line.row))).toEqual([1, 2])
+    expect(instanceLines.map((line) => line.node.id)).toEqual([21, 22])
+    expect(treeLines.find((line) => line.kind === 'group' && line.node.id === 21)?.count).toBe(1)
+    expect(treeLines.find((line) => line.kind === 'group' && line.node.id === 22)?.count).toBe(1)
+    expect(treeLines.find((line) => line.kind === 'group' && line.node.id === 20)?.count).toBe(2)
   })
 
   it('文件树：置顶成员在分隔线上方、普通成员在下方；顺序保留置顶偏好', () => {

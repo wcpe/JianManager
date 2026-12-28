@@ -60,10 +60,14 @@ void testI18n.use(initReactI18next).init({
           consoleBacktrackMenu: '历史回溯与跳转',
           terminalHistory: '历史',
           terminalReconnect: '重新连接',
+          consoleConnectionConnected: '终端已连接',
+          consoleConnectionConnecting: '终端连接中',
+          consoleConnectionClosed: '终端已断开',
           terminalRedecode: '编码重解',
           terminalTheme: '终端主题',
           terminalFontDown: '缩小字号',
           terminalFontUp: '放大字号',
+          terminalFontShortcutHint: '快捷键：Ctrl/Cmd + 加减号或滚轮',
           terminalExitFullscreen: '退出全屏',
           terminalFullscreen: '全屏',
           consoleImmersiveEnter: '专注终端',
@@ -203,6 +207,40 @@ describe('InstanceConsoleView（实例控制台受控视图）', () => {
     expect(commandBar).toHaveClass('sticky', 'bottom-0', 'shrink-0')
   })
 
+  it('字号快捷控件支持按钮、Ctrl/Cmd 加减号和修饰键滚轮', () => {
+    const onFontSizeChange = vi.fn()
+    const { container } = renderView({ onFontSizeChange, fontSize: 14 })
+    const controls = screen.getByTestId('terminal-font-quick-controls')
+    expect(controls).toHaveAttribute('title', '快捷键：Ctrl/Cmd + 加减号或滚轮')
+
+    fireEvent.click(screen.getByTestId('terminal-font-increase'))
+    expect(onFontSizeChange).toHaveBeenLastCalledWith(15)
+    fireEvent.click(screen.getByTestId('terminal-font-decrease'))
+    expect(onFontSizeChange).toHaveBeenLastCalledWith(13)
+
+    const shell = container.querySelector('[data-testid="console-workspace-shell"]')!
+    const output = screen.getByTestId('console-output')
+    fireEvent.keyDown(shell, { key: '+', ctrlKey: true })
+    expect(onFontSizeChange).toHaveBeenLastCalledWith(15)
+    fireEvent.keyDown(shell, { key: '=', ctrlKey: true })
+    expect(onFontSizeChange).toHaveBeenLastCalledWith(15)
+    fireEvent.keyDown(shell, { key: '-', ctrlKey: true })
+    expect(onFontSizeChange).toHaveBeenLastCalledWith(13)
+    fireEvent.wheel(output, { deltaY: -100, ctrlKey: true })
+    expect(onFontSizeChange).toHaveBeenLastCalledWith(15)
+    fireEvent.wheel(output, { deltaY: 100, ctrlKey: true })
+    expect(onFontSizeChange).toHaveBeenLastCalledWith(13)
+  })
+
+  it('命令输入框内的修饰键和滚轮不改变字号', () => {
+    const onFontSizeChange = vi.fn()
+    renderView({ onFontSizeChange, fontSize: 14 })
+    const input = screen.getByRole('textbox', { name: '控制台命令输入' })
+    fireEvent.keyDown(input, { key: '+', ctrlKey: true })
+    fireEvent.wheel(input, { deltaY: -100, ctrlKey: true })
+    expect(onFontSizeChange).not.toHaveBeenCalled()
+  })
+
   it('searchOpen 为假时不渲染搜索面板。', () => {
     renderView({ searchOpen: false })
     expect(screen.queryByRole('search')).toBeNull()
@@ -221,6 +259,22 @@ describe('InstanceConsoleView（实例控制台受控视图）', () => {
     expect(screen.getByRole('textbox', { name: '控制台命令输入' })).toBeDisabled()
     expect(screen.getByRole('button', { name: '发送' })).toBeDisabled()
     expect(screen.getByText('实例未运行')).toBeInTheDocument()
+  })
+
+  it('终端连接断开时显示连接态并阻止发送命令。', () => {
+    vi.spyOn(terminalSessionManager, 'acquire').mockImplementation(() => {})
+    vi.spyOn(terminalSessionManager, 'getState').mockReturnValue('closed')
+    vi.spyOn(terminalSessionManager, 'onStateChange').mockReturnValue(() => {})
+    const reconnect = vi.fn()
+    renderView({
+      fetchToken: vi.fn(async () => ({ wsUrl: 'ws://test', token: 'token' })),
+      toolbarActions: { reconnect },
+    })
+    expect(screen.getByTestId('terminal-connection-state')).toHaveAttribute('aria-label', '终端已断开')
+    expect(screen.getByRole('textbox', { name: '控制台命令输入' })).toBeDisabled()
+    expect(within(screen.getByTestId('terminal-connection-state')).getByText('终端已断开')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('console-reconnect-from-command-bar'))
+    expect(reconnect).toHaveBeenCalledOnce()
   })
 
   it('终端主题：根节点按主题写入 CSS 变量与 data 属性，输出区使用主题变量类', () => {

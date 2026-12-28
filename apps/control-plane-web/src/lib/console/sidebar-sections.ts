@@ -238,7 +238,46 @@ export function buildGroupTreeLines(args: {
   const rowByInstanceId = new Map<number, PanelRow>()
   for (const row of rows) rowByInstanceId.set(rowId(row), row)
 
-  /** 子树去重实例数（只算落在当前窗口里的，避免出现「计数 30 但一行都没有」）。 */
+  /**
+   * 拓扑同步会把成员同时标记在集群、大区和小区等祖先节点上。
+   * 侧栏只在最深层的归属节点渲染实例，避免同一实例沿层级重复出现。
+   * 同深度存在多个归属时保留 groupTree 的稳定顺序，避免列表每次刷新跳动。
+   */
+  const parentByGroupId = new Map<number, number | null>(
+    groupTree.map((group) => [group.id, group.parentId ?? null]),
+  )
+  const depthMemo = new Map<number, number>()
+  const resolving = new Set<number>()
+  const depthOf = (groupId: number): number => {
+    const cached = depthMemo.get(groupId)
+    if (cached !== undefined) return cached
+    if (resolving.has(groupId)) return 0
+    resolving.add(groupId)
+    const parentId = parentByGroupId.get(groupId)
+    const depth = parentId != null && parentByGroupId.has(parentId) ? depthOf(parentId) + 1 : 0
+    resolving.delete(groupId)
+    depthMemo.set(groupId, depth)
+    return depth
+  }
+  const displayGroupByInstance = new Map<number, { groupId: number; depth: number }>()
+  for (const group of groupTree) {
+    const depth = depthOf(group.id)
+    for (const instanceId of group.memberInstanceIds ?? []) {
+      if (!rowByInstanceId.has(instanceId)) continue
+      const previous = displayGroupByInstance.get(instanceId)
+      if (!previous || depth > previous.depth) {
+        displayGroupByInstance.set(instanceId, { groupId: group.id, depth })
+      }
+    }
+  }
+
+  /**
+   * 子树里实际会渲染的实例数。
+   *
+   * 组同步数据会把同一实例写进祖先节点，且脏数据还可能把它写进同深度的
+   * 多个组。只按原始成员求并集会让未展示该实例的兄弟组仍显示虚高计数，
+   * 因此计数与 displayGroupByInstance 共用同一归属裁决。
+   */
   const subtreeCount = (node: InstanceGroupNode): number => {
     const ids = new Set<number>()
     const stack: InstanceGroupNode[] = [node]
@@ -247,7 +286,10 @@ export function buildGroupTreeLines(args: {
       const current = stack.pop() as InstanceGroupNode
       if (seen.has(current.id)) continue
       seen.add(current.id)
-      for (const id of current.memberInstanceIds ?? []) if (rowByInstanceId.has(id)) ids.add(id)
+      for (const id of current.memberInstanceIds ?? []) {
+        if (!rowByInstanceId.has(id)) continue
+        if (displayGroupByInstance.get(id)?.groupId === current.id) ids.add(id)
+      }
       stack.push(...(childrenOf.get(current.id) ?? []))
     }
     return ids.size
@@ -265,7 +307,10 @@ export function buildGroupTreeLines(args: {
       out.push({ kind: 'group', key: `g:${node.id}`, node, depth, count, hasChildren, collapsed })
       if (collapsed) continue
       // 直接成员按 id 序；子组只渲染自己的直接成员，不重复祖先的。
-      const memberIds = (node.memberInstanceIds ?? []).slice().sort((a, b) => a - b)
+      const memberIds = (node.memberInstanceIds ?? [])
+        .filter((id) => displayGroupByInstance.get(id)?.groupId === node.id)
+        .slice()
+        .sort((a, b) => a - b)
       const memberSet = new Set(memberIds)
       // 文件夹内置顶：只展示仍在本组且落在当前窗口内的直接成员，顺序沿用置顶列表顺序。
       const rawPins = folderPins[String(node.id)] ?? []
@@ -384,6 +429,17 @@ export function freeFolderBranchKey(folderId: string): string {
   return `freefolder:${folderId}`
 }
 
+/**
+ * 分段列表（按节点、群组、标签等）共用的折叠态键。
+ *
+ * 分段和后端分组树都存放在同一个 console store 里，因此加上独立前缀，
+ * 避免节点名称恰好与分组 id 产生碰撞。键只依赖稳定的 section key，
+ * 不把当前行数据写进去，刷新后仍能保持用户的收起选择。
+ */
+export function sectionBranchKey(sectionKey: string): string {
+  return `section:${sectionKey}`
+}
+
 /** 
  * 把「分段（sections）」或「文件树（tree）」两种渲染形态铺平成**一条可虚拟化的行序列**。
  *
@@ -393,7 +449,15 @@ export function freeFolderBranchKey(folderId: string): string {
  * `mode === 'groupTree'` 走文件树分支，其余走分段分支；两者互斥（`treeLines` 在其它维度为空）。
  */
 export type SidebarFlatLine =
-  | { kind: 'section-head'; key: string; label: string; count: number }
+  | {
+      kind: 'section-head'
+      key: string
+      /** 直接用于折叠持久化的键，避免渲染层从行 key 反向解析。 */
+      branchKey: string
+      label: string
+      count: number
+      collapsed: boolean
+    }
   | {
       kind: 'group-branch'
       key: string
@@ -552,8 +616,10 @@ export function flattenSidebarLines(args: {
   treeLines: GroupTreeLine[]
   /** 自由模式行（由 `buildFreeLayoutLines` 生成）。 */
   freeLines?: SidebarFlatLine[]
+  /** 按节点/群组/标签分段时，各分段的折叠态。 */
+  collapsedSections?: Record<string, boolean>
 }): SidebarFlatLine[] {
-  const { mode, sections, treeLines, freeLines = [] } = args
+  const { mode, sections, treeLines, freeLines = [], collapsedSections = {} } = args
   if (mode === 'free') return freeLines
   if (mode === 'groupTree') {
     return treeLines.map((line): SidebarFlatLine => {
@@ -592,9 +658,18 @@ export function flattenSidebarLines(args: {
   }
   const out: SidebarFlatLine[] = []
   for (const section of sections) {
+    const collapsed = collapsedSections[sectionBranchKey(section.key)] === true
     if (section.label !== '') {
-      out.push({ kind: 'section-head', key: `${section.key}:head`, label: section.label, count: section.rows.length })
+      out.push({
+        kind: 'section-head',
+        key: `${section.key}:head`,
+        branchKey: sectionBranchKey(section.key),
+        label: section.label,
+        count: section.rows.length,
+        collapsed,
+      })
     }
+    if (collapsed) continue
     for (const row of section.rows) {
       out.push({ kind: 'server', key: `${section.key}:${row.kind}:${rowId(row)}`, row, indent: 0 })
     }

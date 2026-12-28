@@ -117,6 +117,32 @@ beforeEach(() => {
   vi.restoreAllMocks()
 })
 
+describe('SidebarResourcePanel 分组工具条与分段折叠', () => {
+  it('分组方式常驻显示并可直接切换', async () => {
+    const user = userEvent.setup()
+    renderPanel()
+
+    const selector = screen.getByRole('combobox', { name: '分组方式' })
+    expect(selector).toBeInTheDocument()
+    await user.click(selector)
+    await user.click(await screen.findByRole('option', { name: '按分组' }))
+    expect(localStorage.getItem('jm.sidebar.groupMode')).toBe('groupTree')
+  })
+
+  it('节点分段支持折叠并通过 console store 回调持久化', async () => {
+    const user = userEvent.setup()
+    const { actions } = renderPanel({
+      instances: [makeInstance(7, 'lobby-01'), makeInstance(8, 'lobby-02')],
+      nodes,
+    })
+
+    const head = screen.getByRole('button', { name: /node-main.*展开\/折叠/ })
+    expect(screen.getAllByTestId('sidebar-resource-row')).toHaveLength(2)
+    await user.click(head)
+    expect(actions.onToggleGroupCollapsed).toHaveBeenCalledWith('section:node:node-main')
+  })
+})
+
 describe('SidebarResourcePanel 分组树', () => {
   beforeEach(() => {
     localStorage.setItem('jm.sidebar.groupMode', 'groupTree')
@@ -615,12 +641,25 @@ describe('SidebarResourcePanel 实例卡片与置顶增强', () => {
     expect(row.className).toContain('h-[56px]')
     expect(within(row).getByText('插件服')).toBeInTheDocument()
     expect(within(row).getByText('启动参数缺失')).toBeInTheDocument()
-    expect(within(row).getByTestId('sidebar-row-tags')).toHaveTextContent('prod')
+    expect(within(row).getByTestId('sidebar-row-environment')).toHaveTextContent('生产环境')
     expect(within(row).getByTestId('sidebar-row-tags')).toHaveTextContent('自由')
     const metrics = within(row).getByTestId('sidebar-row-metrics')
-    expect(metrics).toHaveTextContent('CPU')
-    expect(metrics).toHaveTextContent('TPS')
-    expect(metrics).toHaveTextContent('--')
+    expect(metrics).toHaveTextContent('暂无实时指标')
+    expect(metrics).toHaveAttribute('title', '暂无实时指标（实例可能已停止或未部署探针）')
+  })
+
+  it('兼容旧环境元数据并用可理解的文案替代 environment/namespace 技术标签', () => {
+    renderPanel({
+      instances: [
+        makeInstance(7, 'dev-velocity', {
+          tags: '["environment:dev","namespace:dev"]',
+        }),
+      ],
+    })
+    const row = screen.getByTestId('sidebar-resource-row')
+    expect(within(row).getByTestId('sidebar-row-environment')).toHaveTextContent('开发环境')
+    expect(within(row).queryByTestId('sidebar-row-tags')).not.toBeInTheDocument()
+    expect(within(row).getByTestId('sidebar-row-environment')).toHaveAttribute('title', '环境: dev')
   })
 
   it('全局置顶实例卡片与普通卡片一致：展示名称/在线、徽标/备注/标签与指标', () => {
@@ -638,12 +677,11 @@ describe('SidebarResourcePanel 实例卡片与置顶增强', () => {
     expect(within(pinned).getByText('插件服')).toBeInTheDocument()
     expect(within(pinned).getByText('启动参数缺失')).toBeInTheDocument()
     const tags = within(pinned).getByTestId('sidebar-row-tags')
-    expect(tags).toHaveTextContent('prod')
+    expect(within(pinned).getByTestId('sidebar-row-environment')).toHaveTextContent('生产环境')
     expect(tags).toHaveTextContent('自由')
     const metrics = within(pinned).getByTestId('sidebar-row-metrics')
-    expect(metrics).toHaveTextContent('CPU')
-    expect(metrics).toHaveTextContent('TPS')
-    expect(metrics).toHaveTextContent('--')
+    expect(metrics).toHaveTextContent('暂无实时指标')
+    expect(metrics).toHaveAttribute('title', '暂无实时指标（实例可能已停止或未部署探针）')
   })
 
   it('全局置顶实例会进入指标取数集合并展示与普通卡片一致的实时指标', async () => {

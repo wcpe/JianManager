@@ -208,6 +208,27 @@ const STATUS_FILTER_LABEL_KEY: Record<StatusFilterKey, string> = {
   stopped: 'sidebarResource.filterStopped',
 }
 
+/** 环境值的用户界面文案。未知值保留原值，方便识别自定义环境。 */
+const ENVIRONMENT_LABEL_KEY: Record<string, string> = {
+  prod: 'sidebarResource.environmentProd',
+  production: 'sidebarResource.environmentProd',
+  dev: 'sidebarResource.environmentDev',
+  development: 'sidebarResource.environmentDev',
+  test: 'sidebarResource.environmentTest',
+  testing: 'sidebarResource.environmentTest',
+  stage: 'sidebarResource.environmentStaging',
+  staging: 'sidebarResource.environmentStaging',
+  preprod: 'sidebarResource.environmentStaging',
+  'pre-prod': 'sidebarResource.environmentStaging',
+}
+
+function environmentDisplayOf(raw: string, translate: (key: string) => string): string {
+  const value = raw.trim()
+  if (!value) return ''
+  const key = ENVIRONMENT_LABEL_KEY[value.toLowerCase()]
+  return key ? translate(key) : value
+}
+
 /** 实例状态 → 筛选键（与资源树的点色分类同源：`statusDotKind`）。 */
 function statusFilterKeyOf(status: string): StatusFilterKey {
   const kind = statusDotKind(status)
@@ -1271,8 +1292,14 @@ export function SidebarResourcePanel({
    * 两种渲染形态共用同一份窗口计算——否则分组方式切换会各走一条渲染路径，容易出现两套漂移。
    */
   const lines = useMemo(
-    () => flattenSidebarLines({ mode, sections, treeLines, freeLines }),
-    [mode, sections, treeLines, freeLines],
+    () => flattenSidebarLines({
+      mode,
+      sections,
+      treeLines,
+      freeLines,
+      collapsedSections: actions.collapsedGroups,
+    }),
+    [mode, sections, treeLines, freeLines, actions.collapsedGroups],
   )
 
   /** 
@@ -1378,7 +1405,15 @@ export function SidebarResourcePanel({
 
   const renderLine = (line: SidebarFlatLine) => {
     if (line.kind === 'section-head') {
-      return <SectionHeader key={line.key} label={line.label} count={line.count} />
+      return (
+        <SectionHeader
+          key={line.key}
+          label={line.label}
+          count={line.count}
+          collapsed={line.collapsed}
+          onToggle={() => actions.onToggleGroupCollapsed(line.branchKey)}
+        />
+      )
     }
     if (line.kind === 'free-folder') {
       return (
@@ -1609,41 +1644,46 @@ export function SidebarResourcePanel({
             className="h-7 pl-7 text-xs"
           />
         </div>
+        {/*
+          分组方式是侧栏的主导航，始终露出当前选择，避免用户每次都要打开
+          「筛选与排序」菜单才能调整。分组选择与筛选排序分开，常用操作更容易定位。
+        */}
+        <NativeSelect
+          value={mode}
+          onChange={(event) => changeMode(event.target.value as GroupMode)}
+          aria-label={t('sidebarResource.groupMode')}
+          size="sm"
+          className="h-7 w-[86px] shrink-0 px-1.5 text-[11px]"
+          data-testid="sidebar-group-mode-select"
+        >
+          {GROUP_MODES.map((item) => (
+            <option key={item} value={item}>{t(GROUP_MODE_LABEL_KEY[item])}</option>
+          ))}
+        </NativeSelect>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button
               type="button"
               variant="invisible"
               size="auto"
-              aria-label={t('sidebarResource.filterAndGroup')}
-              title={t('sidebarResource.filterAndGroup')}
+              aria-label={`${t('sidebarResource.filterAndGroup')} · ${t(GROUP_MODE_LABEL_KEY[mode])}`}
+              title={t('sidebarResource.filterAndSort')}
               className={cn(
-                'flex h-7 shrink-0 items-center gap-1 rounded-md border border-border px-1.5 text-[11px] font-normal text-muted-foreground transition-colors hover:bg-muted hover:text-foreground',
+                'flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border text-muted-foreground transition-colors hover:bg-muted hover:text-foreground',
                 // 【焦点环改由 Button 承担】此前这里手写 `focus-visible:outline-none` + focusRing
                 // 来压掉 Chrome 默认的黑框；换成库里的 Button 后，它自带 outline-none 与
                 // 同源（2px 主色 + 40% 底）的焦点环，手写那两段已多余。
-                (statusFilter.size > 0 || mode !== DEFAULT_GROUP_MODE || sort !== DEFAULT_SORT_MODE) && 'border-primary/50 text-primary',
+                (statusFilter.size > 0 || sort !== DEFAULT_SORT_MODE) && 'border-primary/50 text-primary',
               )}
             >
               <SlidersHorizontal className="size-3.5 shrink-0" />
-              {/* 当前分组方式与筛选状态都在这一个按钮上：侧栏横向空间紧张，不再单独占一个下拉。 */}
-              <span className="max-w-[64px] truncate">{t(GROUP_MODE_LABEL_KEY[mode])}</span>
+              <span className="sr-only">{t(GROUP_MODE_LABEL_KEY[mode])}</span>
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-44">
             {/*
-              三组：分组 / 排序 / 筛选。分组与排序**正交**——此前它们是同一个维度
-              （选了「按名称」就等于放弃分组），拆开后「按节点分组 + 按名称排序」才表达得出来。
-              「置顶」不在这里：它已提升为列表上方的独立区（可拖拽放入）。
+              排序与状态筛选独立于分组选择。「置顶」保留为列表上方的独立区。
             */}
-            <DropdownMenuLabel className="text-[10px] font-normal text-muted-foreground/70">{t('sidebarResource.groupMode')}</DropdownMenuLabel>
-            {GROUP_MODES.map((item) => (
-              <DropdownMenuItem key={item} className="text-xs" onSelect={() => changeMode(item)}>
-                {t(GROUP_MODE_LABEL_KEY[item])}
-                {mode === item && <Check className="ml-auto size-3.5" />}
-              </DropdownMenuItem>
-            ))}
-            <DropdownMenuSeparator />
             <DropdownMenuLabel className="text-[10px] font-normal text-muted-foreground/70">{t('sidebarResource.sortMode')}</DropdownMenuLabel>
             {SORT_MODES.map((item) => (
               <DropdownMenuItem key={item} className="text-xs" onSelect={() => changeSort(item)}>
@@ -3062,15 +3102,35 @@ function FreeFolderPinHead({
 }
 
 /** 分组头：名称 + 计数（纯展示）。 */
-function SectionHeader({ label, count }: { label: string; count: number }) {
+function SectionHeader({
+  label,
+  count,
+  collapsed,
+  onToggle,
+}: {
+  label: string
+  count: number
+  collapsed: boolean
+  onToggle: () => void
+}) {
+  const { t } = useTranslation()
   return (
-    <div
+    <button
+      type="button"
       data-slot="sidebar-resource-group-head"
-      className="flex h-[26px] items-center gap-1 rounded-[var(--radius)] px-[6px] text-[10px] tracking-[.5px] text-muted-foreground/70"
+      aria-expanded={!collapsed}
+      aria-label={`${label} · ${t('instanceGroups.toggle')}`}
+      onClick={onToggle}
+      className="group/section flex h-[26px] w-full items-center gap-1 rounded-[var(--radius)] px-[4px] text-left text-[10px] tracking-[.5px] text-muted-foreground/70 transition-colors hover:bg-muted hover:text-foreground"
     >
+      {collapsed ? (
+        <ChevronRight className="size-3 shrink-0" aria-hidden="true" />
+      ) : (
+        <ChevronDown className="size-3 shrink-0" aria-hidden="true" />
+      )}
       <span className="min-w-0 flex-1 truncate">{label}</span>
       <span className="shrink-0 font-mono text-[10px] text-muted-foreground/60">{count}</span>
-    </div>
+    </button>
   )
 }
 
@@ -3293,9 +3353,12 @@ function ServerRowImpl({
   const cpuText = formatCpuPct(snapshot?.cpuPct ?? null) || '--'
   const memText = formatMemGb(snapshot?.memUsedBytes ?? null) || '--'
   const tpsText = formatTps(snapshot?.tps ?? null) || '--'
-  const briefTags = inst
-    ? [envOf(inst), ...freeTagsOf(inst)].filter(Boolean).slice(0, 2).join(' · ')
-    : ''
+  const hasMetricData = Boolean(
+    snapshot && (snapshot.cpuPct != null || snapshot.memUsedBytes != null || snapshot.tps != null),
+  )
+  const environment = inst ? envOf(inst) : ''
+  const environmentLabel = environmentDisplayOf(environment, t)
+  const briefTags = inst ? freeTagsOf(inst).filter(Boolean).slice(0, 1).join(' · ') : ''
   const hasReason = Boolean(inst?.statusReason?.trim())
   return (
     <ContextMenu>
@@ -3496,16 +3559,35 @@ function ServerRowImpl({
                         </span>
                       </>
                     )}
-                    {briefTags && (
+                    {(environmentLabel || briefTags) && (
                       <>
                         {hasReason && (
                           <span className="shrink-0 text-[10px] leading-[12px] text-muted-foreground/40">·</span>
                         )}
                         <span
-                          data-testid="sidebar-row-tags"
-                          className="min-w-0 truncate text-[10px] leading-[12px] text-muted-foreground/50"
+                          className="flex min-w-0 items-center gap-1 truncate text-[10px] leading-[12px] text-muted-foreground/50"
+                          title={environment ? `${t('sidebarResource.environment')}: ${environment}` : undefined}
                         >
-                          {briefTags}
+                          {environmentLabel && (
+                            <span
+                              data-testid="sidebar-row-environment"
+                              title={environment ? `${t('sidebarResource.environment')}: ${environment}` : undefined}
+                              className="shrink-0 rounded-[var(--radius-tiny)] border border-primary/20 bg-primary/5 px-[3px] text-[9px] leading-[11px] text-primary/80"
+                            >
+                              {environmentLabel}
+                            </span>
+                          )}
+                          {environmentLabel && briefTags && (
+                            <span className="shrink-0 text-[10px] leading-[12px] text-muted-foreground/40">·</span>
+                          )}
+                          {briefTags && (
+                            <span
+                              data-testid="sidebar-row-tags"
+                              className="min-w-0 truncate"
+                            >
+                              {briefTags}
+                            </span>
+                          )}
                         </span>
                       </>
                     )}
@@ -3513,10 +3595,13 @@ function ServerRowImpl({
                   <span
                     data-slot="sidebar-row-metrics"
                     data-testid="sidebar-row-metrics"
+                    title={inst && !hasMetricData ? t('sidebarResource.peekNoMetrics') : undefined}
                     className="block h-[12px] truncate whitespace-nowrap text-[9px] leading-[12px] tabular-nums text-muted-foreground/70"
                   >
                     {inst
-                      ? `CPU ${cpuText} · ${t('sidebarResource.peekMem')} ${memText} · TPS ${tpsText}`
+                      ? hasMetricData
+                        ? `CPU ${cpuText} · ${t('sidebarResource.peekMem')} ${memText} · TPS ${tpsText}`
+                        : <span title={t('sidebarResource.peekNoMetrics')}>{t('sidebarResource.noRealtimeMetrics')}</span>
                       : '--'}
                   </span>
                 </span>
@@ -3647,7 +3732,9 @@ function ServerPeekCard({
   const statusLabel = t(STATUS_LABEL_KEY[status] ?? 'instances.stopped')
   const inst = row.kind === 'instance' ? row.inst : undefined
   const snapshot = inst ? metrics.get(inst.uuid) : undefined
-  const tags = inst ? [envOf(inst), ...freeTagsOf(inst)].filter(Boolean).slice(0, 4) : []
+  const environment = inst ? envOf(inst) : ''
+  const environmentLabel = environmentDisplayOf(environment, t)
+  const tags = inst ? [environmentLabel, ...freeTagsOf(inst)].filter(Boolean).slice(0, 4) : []
 
   const beats = snapshot?.heartbeat ?? []
   const beatActive = beats.filter((b) => b === true).length
@@ -3745,8 +3832,13 @@ function ServerPeekCard({
       )}
       {tags.length > 0 && (
         <div className="flex flex-wrap items-center gap-1">
-          {tags.map((tag) => (
-            <Badge key={tag} variant="secondary" className="font-normal">
+          {tags.map((tag, index) => (
+            <Badge
+              key={tag}
+              variant="secondary"
+              className="font-normal"
+              title={index === 0 && environment ? `${t('sidebarResource.environment')}: ${environment}` : undefined}
+            >
               {tag}
             </Badge>
           ))}

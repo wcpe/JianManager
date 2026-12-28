@@ -7,6 +7,11 @@ import type { InstanceInfo } from './instance-types'
 /** 环境/大区/小区维度复用 Tags 字段的约定前缀：随标签模块统一声明，此处再导出保调用点不变。 */
 export { ENV_TAG_PREFIX, REGION_TAG_PREFIX, ZONE_TAG_PREFIX }
 
+/** 兼容早期 Beacon/导入数据使用的环境标签前缀。新数据统一写入 `env:`。 */
+export const LEGACY_ENV_TAG_PREFIX = 'environment:'
+/** Beacon 导入的命名空间标签属于技术元数据，不应作为用户标签重复展示。 */
+export const NAMESPACE_TAG_PREFIX = 'namespace:'
+
 /** 
  * 把实例 `tags` 字段规范化为字符串数组。
  * 后端将 JSON 列原样以字符串返回（空标签为 ""，有标签为 `'["env:prod"]'`，清空为 "null"），
@@ -38,6 +43,9 @@ export function envOf(inst: Pick<InstanceInfo, 'tags'>): string {
     if (tag.startsWith(ENV_TAG_PREFIX)) {
       return tag.slice(ENV_TAG_PREFIX.length).trim()
     }
+    if (tag.toLowerCase().startsWith(LEGACY_ENV_TAG_PREFIX)) {
+      return tag.slice(LEGACY_ENV_TAG_PREFIX.length).trim()
+    }
   }
   return ''
 }
@@ -53,6 +61,8 @@ export function freeTagsOf(inst: Pick<InstanceInfo, 'tags'>): string[] {
   return parseTags(inst.tags).filter(
     (t) =>
       !t.startsWith(ENV_TAG_PREFIX) &&
+      !t.toLowerCase().startsWith(LEGACY_ENV_TAG_PREFIX) &&
+      !t.toLowerCase().startsWith(NAMESPACE_TAG_PREFIX) &&
       !t.startsWith(REGION_TAG_PREFIX) &&
       !t.startsWith(ZONE_TAG_PREFIX),
   )

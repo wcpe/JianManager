@@ -8,6 +8,7 @@ import {
   useState,
   useSyncExternalStore,
   type KeyboardEvent,
+  type WheelEvent,
   type MouseEvent,
   type ReactNode,
 } from 'react'
@@ -28,7 +29,7 @@ import { findConsoleMatches } from '@/lib/console/console-search'
 import type { ConsoleSearchMatch } from '@/lib/console/console-search'
 import { useDirectorRender } from '@/lib/director/director-render'
 import { terminalSessionManager } from '@/lib/console/terminal-session-manager'
-import type { FetchTerminalCreds } from '@/lib/console/terminal-session-manager'
+import type { FetchTerminalCreds, TerminalSessionState } from '@/lib/console/terminal-session-manager'
 import {
   Dialog,
   DialogContent,
@@ -105,6 +106,8 @@ const LEVEL_FILTERS: readonly {
 ]
 /** 自动换行偏好键（可用性增强）：默认关，等高路径保持原行为。 */
 const WRAP_PREF_KEY = 'console.wrapText'
+const TERMINAL_FONT_MIN = 11
+const TERMINAL_FONT_MAX = 20
 
 function readWrapPref(): boolean {
   try { return localStorage.getItem(WRAP_PREF_KEY) === '1' } catch { return false }
@@ -230,6 +233,38 @@ export function InstanceConsoleView({
    */
   const anchorSelectionRef = useRef('')
 
+  const changeFontSize = useCallback(
+    (delta: number) => {
+      if (!onFontSizeChange) return
+      onFontSizeChange(Math.max(TERMINAL_FONT_MIN, Math.min(TERMINAL_FONT_MAX, fontSize + delta)))
+    },
+    [fontSize, onFontSizeChange],
+  )
+
+  // 终端内用 Ctrl/Cmd + 加减号或 Ctrl/Cmd + 滚轮调整字号。保留修饰键是为了不吞掉
+  // 命令输入里的普通加减号，也避免滚轮上下滚动日志时误触字号变化。
+  const handleTerminalKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const target = event.target
+    const editable = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement
+      || (target instanceof HTMLElement && target.isContentEditable)
+    if (editable || !onFontSizeChange || !(event.ctrlKey || event.metaKey) || event.altKey) return
+    // US 键盘的加号通常由 `=` 键配合 Shift 产生，但浏览器在 Ctrl+= 时
+    // 常把 key 报成 `=`，两种形态都接受。
+    const increase = event.key === '+' || event.key === '='
+    const decrease = event.key === '-' || event.key === '_'
+    if (!increase && !decrease) return
+    event.preventDefault()
+    changeFontSize(increase ? 1 : -1)
+  }
+
+  const handleTerminalWheel = (event: WheelEvent<HTMLDivElement>) => {
+    const target = event.target instanceof Element ? event.target : null
+    if (!target?.closest('[data-testid="console-output"]')) return
+    if (!onFontSizeChange || !(event.ctrlKey || event.metaKey) || event.deltaY === 0) return
+    event.preventDefault()
+    changeFontSize(event.deltaY < 0 ? 1 : -1)
+  }
+
   // ---- 会话订阅----
   useEffect(() => {
     if (isLoading || !fetchToken) return
@@ -241,6 +276,51 @@ export function InstanceConsoleView({
     }
     // 故意不依赖 readOnly/fontSize：实例状态与字号变化不重建订阅、不断连。
   }, [fetchToken, instanceId, isLoading, persistSession])
+
+  // 连接状态独立于输出缓冲订阅。连接中/已断开时继续让输入框可写，会造成命令只在本地回显、
+  // 实际没有发到服务器的错觉，因此命令栏和工具栏都消费这一状态。
+  // 会话管理器是状态真源。这里仅用一个版本号触发重渲染，避免把连接状态复制成
+  // 另一份容易过期的 React 状态。
+  const [, refreshSessionState] = useState(0)
+  useEffect(() => {
+    if (!fetchToken || isLoading) return
+    return terminalSessionManager.onStateChange(instanceId, () => refreshSessionState((value) => value + 1))
+  }, [fetchToken, instanceId, isLoading])
+
+  const sessionState: TerminalSessionState =
+    !fetchToken || isLoading ? (isLoading ? 'connecting' : 'connected') : terminalSessionManager.getState(instanceId) ?? 'connecting'
+
+  const connectionBlocked = Boolean(fetchToken) && (isLoading || sessionState !== 'connected')
+  const connectionLabel = isLoading || sessionState === 'connecting'
+    ? t('instanceDetail.consoleConnectionConnecting')
+    : sessionState === 'connected'
+    ? t('instanceDetail.consoleConnectionConnected')
+    : t('instanceDetail.consoleConnectionClosed')
+  const connectionDotClass = isLoading || sessionState === 'connecting'
+    ? 'animate-pulse bg-amber-400'
+    : sessionState === 'connected'
+    ? 'bg-emerald-400'
+    : 'bg-rose-400'
+
+  // 断线时把恢复动作放到命令栏旁边。用户不需要先理解工具栏布局，看到
+  // 「终端已断开」就能直接恢复连接。连接中不显示按钮，避免重复拨号。
+  const reconnectAction =
+    connectionBlocked &&
+    !isLoading &&
+    sessionState !== 'connecting' &&
+    toolbarActions?.reconnect ? (
+      <Button
+        type="button"
+        size="xs"
+        variant="outline"
+        data-testid="console-reconnect-from-command-bar"
+        onClick={toolbarActions.reconnect}
+        className="border-[var(--terminal-border)] text-[var(--terminal-muted)] hover:text-[var(--terminal-fg-strong)]"
+      >
+        <RotateCcw className="mr-1 size-3" aria-hidden="true" />
+        {t('instanceDetail.terminalReconnect')}
+      </Button>
+    ) : undefined
 
   useEffect(() => {
     terminalSessionManager.setPaused(instanceId, !directorActive)
@@ -275,13 +355,13 @@ export function InstanceConsoleView({
   // ---- 命令提交 ----
   const submitCommand = useCallback(
     (line: string) => {
-      if (readOnly) return
+      if (readOnly || connectionBlocked) return
       // 回显与下发都在管理器内完成：回显必须落在常驻缓冲里，才能跨卸载留存。
       terminalSessionManager.sendCommand(instanceId, line)
       // 持久化写盘与内存态同源（相邻去重 + 500 条上限都在模块内）。
       setHistory(pushCommandHistory(instanceId, line))
     },
-    [instanceId, readOnly],
+    [connectionBlocked, instanceId, readOnly],
   )
 
   const fillCommandDraft = useCallback((command: string) => {
@@ -742,7 +822,7 @@ export function InstanceConsoleView({
                   size="icon"
                   variant="ghost"
                   aria-label={t('instanceDetail.terminalFontDown')}
-                  onClick={() => onFontSizeChange(Math.max(11, fontSize - 1))}
+                  onClick={() => changeFontSize(-1)}
                   className="size-7 rounded p-0 text-[var(--terminal-muted)] hover:bg-[var(--terminal-active)] hover:text-[var(--terminal-fg-strong)] sm:size-6"
                 >
                   <ZoomOut className="size-3.5" />
@@ -757,7 +837,7 @@ export function InstanceConsoleView({
                   size="icon"
                   variant="ghost"
                   aria-label={t('instanceDetail.terminalFontUp')}
-                  onClick={() => onFontSizeChange(Math.min(20, fontSize + 1))}
+                  onClick={() => changeFontSize(1)}
                   className="size-7 rounded p-0 text-[var(--terminal-muted)] hover:bg-[var(--terminal-active)] hover:text-[var(--terminal-fg-strong)] sm:size-6"
                 >
                   <ZoomIn className="size-3.5" />
@@ -893,6 +973,7 @@ export function InstanceConsoleView({
       : {}),
   }
   const shownToolbarItems = toolbarLayout.shown.filter((id) => toolbarItemNodes[id] !== undefined)
+  const fontSizeIsShown = shownToolbarItems.includes('fontSize')
 
   const moreActions: ConsoleToolbarMoreActions = {
     levelFilter,
@@ -946,6 +1027,8 @@ export function InstanceConsoleView({
     <div
       data-testid="console-workspace-shell"
       className="relative flex h-full min-h-0 w-full min-w-0 flex-1 flex-col gap-3 sm:flex-row sm:items-start"
+      onKeyDown={handleTerminalKeyDown}
+      onWheel={handleTerminalWheel}
     >
       {/* 一体壳：圆角深色面板把过滤条/输出区/命令栏包成一台连续终端，
           overflow-hidden 让子层边缘服从圆角，不再各自为政拼缝。 */}
@@ -1028,6 +1111,57 @@ export function InstanceConsoleView({
             data-testid="terminal-output-toolbar"
             className="flex h-9 flex-none items-center gap-1 border-b border-[var(--terminal-border)] bg-[var(--terminal-panel)] px-1 text-[11px] text-[var(--terminal-muted)] sm:h-8 sm:px-1.5"
           >
+            {fetchToken && (
+              <div
+                data-testid="terminal-connection-state"
+                role="status"
+                aria-label={connectionLabel}
+                title={connectionLabel}
+                className="flex shrink-0 items-center gap-1 rounded px-1.5 py-1 text-[10px] text-[var(--terminal-muted)]"
+              >
+                <span aria-hidden className={cn('size-1.5 rounded-full', connectionDotClass)} />
+                <span className="hidden whitespace-nowrap md:inline">{connectionLabel}</span>
+              </div>
+            )}
+            {onFontSizeChange && !fontSizeIsShown && (
+              <div
+                data-testid="terminal-font-quick-controls"
+                role="group"
+                aria-label={t('instanceDetail.consoleToolbarFontSize')}
+                title={t('instanceDetail.terminalFontShortcutHint')}
+                className="flex shrink-0 items-center rounded-md border border-[var(--terminal-border)] bg-[var(--terminal-input)]"
+              >
+                <ConsoleTooltip label={t('instanceDetail.terminalFontDown')}>
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="ghost"
+                    aria-label={t('instanceDetail.terminalFontDown')}
+                    data-testid="terminal-font-decrease"
+                    onClick={() => changeFontSize(-1)}
+                    className="size-7 rounded p-0 text-[var(--terminal-muted)] hover:bg-[var(--terminal-active)] hover:text-[var(--terminal-fg-strong)] sm:size-6"
+                  >
+                    <ZoomOut className="size-3.5" />
+                  </Button>
+                </ConsoleTooltip>
+                <span data-testid="terminal-font-size-value" className="min-w-7 px-0.5 text-center font-mono text-[10px] tabular-nums text-[var(--terminal-muted)]">
+                  {fontSize}px
+                </span>
+                <ConsoleTooltip label={t('instanceDetail.terminalFontUp')}>
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="ghost"
+                    aria-label={t('instanceDetail.terminalFontUp')}
+                    data-testid="terminal-font-increase"
+                    onClick={() => changeFontSize(1)}
+                    className="size-7 rounded p-0 text-[var(--terminal-muted)] hover:bg-[var(--terminal-active)] hover:text-[var(--terminal-fg-strong)] sm:size-6"
+                  >
+                    <ZoomIn className="size-3.5" />
+                  </Button>
+                </ConsoleTooltip>
+              </div>
+            )}
             <TooltipProvider delayDuration={100} skipDelayDuration={0}>
               <div
                 data-toolbar-align={toolbarLayout.align}
@@ -1090,9 +1224,9 @@ export function InstanceConsoleView({
       </div>
 
       <ConsoleCommandBar
-        disabled={readOnly}
-        disabledReason={readOnly ? disabledReason : undefined}
-        action={disabledAction}
+        disabled={readOnly || connectionBlocked}
+        disabledReason={connectionBlocked ? connectionLabel : readOnly ? disabledReason : undefined}
+        action={connectionBlocked ? reconnectAction : disabledAction}
         onSubmit={submitCommand}
         history={history}
         draftRequest={draftRequest}
