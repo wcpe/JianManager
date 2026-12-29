@@ -465,3 +465,37 @@ func TestPluginEventOverflowDisconnectsOnlySlowSubscriber(t *testing.T) {
 		require.Empty(t, s.pluginEventSubs)
 	})
 }
+
+func TestSendPluginCommandBanDeliveryEvidence(t *testing.T) {
+	for _, action := range []string{"ban", "unban"} {
+		t.Run(action, func(t *testing.T) {
+			req := &workerpb.SendPluginCommandRequest{InstanceUuid: "review-target", Wait: true, Command: &workerpb.PluginCommand{Action: action, RequestId: "request", Target: "Example"}}
+			for _, srv := range []*Server{{}, {bridge: ws.NewPluginBridgeServer(bridgeTestSecret)}} {
+				resp, err := srv.SendPluginCommand(t.Context(), req)
+				require.NoError(t, err)
+				require.False(t, resp.Success)
+				require.Equal(t, "not_sent", resp.Outcome)
+			}
+			s, conn, nextEvent := newReceiptBridge(t, req.InstanceUuid)
+			closed := make(chan error, 1)
+			go func() {
+				var frame map[string]any
+				if err := conn.ReadJSON(&frame); err != nil {
+					closed <- err
+					return
+				}
+				closed <- conn.Close()
+			}()
+			resp, err := s.SendPluginCommand(t.Context(), req)
+			require.NoError(t, err)
+			require.NoError(t, <-closed)
+			require.False(t, resp.Success)
+			require.Equal(t, "transport", resp.Outcome)
+			nextEvent(ws.PluginEventDisconnected)
+			again, err := s.SendPluginCommand(t.Context(), req)
+			require.NoError(t, err)
+			require.Equal(t, resp.Error, again.Error)
+			require.Equal(t, "not_sent", again.Outcome)
+		})
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -104,6 +105,7 @@ type PlayerActionResult struct {
 	ScopeIncomplete bool               `json:"scopeIncomplete,omitempty"` // 解封范围中仍有未触达的后端
 	UnknownTargets  bool               `json:"unknownTargets,omitempty"`  // 缺少可核对的封禁目标
 	AlreadyUnbanned bool               `json:"alreadyUnbanned,omitempty"` // 同一记录已解除，不重复派发
+	RecheckRequired bool               `json:"recheckRequired,omitempty"` // 部分目标需重新核对，只提示跳过，不返回其他记录
 }
 
 // PlayerActionItem 单后端上的动作结果。
@@ -280,9 +282,15 @@ func (s *PlayerService) Unban(player string, scope PlayerActionScope, scopeIDs [
 		return s.fanout(player, pluginActionUnban, "", targets), nil
 	}
 	plan := planUnban(bans, targets)
+	if scope.RecordUUID != "" && len(plan.targets) > 0 {
+		if err := s.protectNewerBans(player, bans[0].ID, &plan); err != nil {
+			return nil, fmt.Errorf("核对解封目标失败: %w", err)
+		}
+	}
 	res := s.fanout(player, pluginActionUnban, "", plan.targets)
 	res.ScopeIncomplete = plan.incomplete
 	res.UnknownTargets = plan.unknown
+	res.RecheckRequired = plan.recheck
 	if res.Succeeded > 0 {
 		if err := plan.saveReceipts(s.db, res.Results); err != nil {
 			return res, fmt.Errorf("解封已下发但更新记录失败: %w", err)
@@ -296,12 +304,44 @@ type unbanPlan struct {
 	progress   []unbanProgress
 	incomplete bool
 	unknown    bool
+	recheck    bool
 }
 
 type unbanProgress struct {
 	id      uint
 	done    []string
 	pending []string
+}
+
+// 原生 pardon 只认玩家名，不能识别它对应哪条封禁。旧记录尚未收到解封回执时，
+// 必须保护后来对同一目标生效或可能生效的封禁，已解除的目标则不再拦截。
+// 仅用跨范围的结果排除待下发目标，不把其他记录的范围、数量或内容返回给调用者。
+func (s *PlayerService) protectNewerBans(player string, recordID uint, plan *unbanPlan) error {
+	q := s.db.Model(&model.BanRecord{}).Where("id > ? AND active = ?", recordID, true)
+	// SQLite 的 lower 只支持 ASCII。自定义玩家名包含非 ASCII 时按批做 Unicode 核对。
+	if !strings.ContainsFunc(player, func(r rune) bool { return r > 127 }) {
+		q = q.Where("LOWER(player_name) = ?", strings.ToLower(player))
+	}
+	var batch []model.BanRecord
+	err := q.Select("id", "player_name", "scope", "scope_id", "target_uuids", "uncertain_target_uuids", "unbanned_target_uuids").FindInBatches(&batch, 128, func(_ *gorm.DB, _ int) error {
+		for _, newer := range batch {
+			if !strings.EqualFold(player, newer.PlayerName) {
+				continue
+			}
+			blocked := planUnban([]model.BanRecord{newer}, plan.targets).targets
+			if len(blocked) == 0 {
+				continue
+			}
+			skip := make(map[string]bool, len(blocked))
+			for _, target := range blocked {
+				skip[target.UUID] = true
+			}
+			plan.targets = slices.DeleteFunc(plan.targets, func(target model.Instance) bool { return skip[target.UUID] })
+			plan.incomplete, plan.recheck = true, true
+		}
+		return nil
+	}).Error
+	return err
 }
 
 // saveReceipts 只更新派发前选定的记录。保存进度时不重新查询当前群组，也不跨远程调用持有事务。
@@ -791,6 +831,10 @@ func (s *PlayerService) execPluginCommand(inst *model.Instance, action, target s
 		return "", false, "探针指令调用失败", true
 	}
 	if !resp.Success {
+		// 仅在节点确认写出前就已拒绝时排除该目标。写出后断线也可能返回相同错误文本。
+		if resp.Outcome == "not_sent" {
+			return "", false, fallbackMsg(resp.Error), false
+		}
 		// 旧节点没有结果分类，传输中断也可能发生在实际执行之后。
 		// Bukkit 主线程等待超时会先回失败，已排队的动作仍可能在之后执行。
 		unknown := resp.Outcome != "receipt" || strings.Contains(resp.Error, "超时") || strings.Contains(strings.ToLower(resp.Error), "timeout")

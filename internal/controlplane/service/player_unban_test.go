@@ -570,3 +570,140 @@ func TestUnbanRetrySkipsCompletedTargetsAfterReban(t *testing.T) {
 	require.Len(t, active, 1)
 	require.Equal(t, a.ID, active[0].ScopeID)
 }
+
+// 已下发的解封没有收到回执时，重试旧记录必须保护后来重新生效的同名封禁。
+type pendingTargetWorker struct {
+	workerpb.WorkerServiceClient
+	failUnban  string
+	banOutcome string
+	status     map[string]bool
+	unbans     []string
+}
+
+func (w *pendingTargetWorker) SendPluginCommand(_ context.Context, r *workerpb.SendPluginCommandRequest, _ ...grpc.CallOption) (*workerpb.SendPluginCommandResponse, error) {
+	id := r.InstanceUuid
+	resp := &workerpb.SendPluginCommandResponse{RequestId: r.Command.RequestId, Outcome: "receipt", Success: true}
+	switch r.Command.Action {
+	case "ban":
+		if w.banOutcome != "not_sent" {
+			w.status[id] = true
+		}
+		if w.banOutcome != "" {
+			resp.Success = false
+			resp.Outcome = w.banOutcome
+			resp.Error = "探针未连接"
+		}
+	case "unban":
+		w.unbans = append(w.unbans, id)
+		w.status[id] = false
+		if w.failUnban == id {
+			resp.Success = false
+			resp.Outcome = "transport"
+			resp.Error = "探针未连接"
+		}
+	}
+	return resp, nil
+}
+
+func TestUnbanPendingTargetProtectsNewerBan(t *testing.T) {
+	for _, tc := range []struct{ name, oldName, newName, secondOutcome string }{
+		{"confirmed", "Example", "Example", ""},
+		{"uncertain", "Example", "example", "transport"},
+		{"localized", "Éxample", "éXample", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := newPlayerTestDB(t)
+			svc, _ := newUnbanService(t, db)
+			a := mkBackend(t, db, "a", model.InstanceStatusRunning)
+			b := mkBackend(t, db, "b", model.InstanceStatusRunning)
+			w := &pendingTargetWorker{failUnban: b.UUID, status: map[string]bool{}}
+			svc.pool.SetWorkerClientForTest("unban-test-node", w)
+			_, err := svc.Ban(tc.oldName, PlayerActionScope{}, 1, nil, false)
+			require.NoError(t, err)
+			var record model.BanRecord
+			require.NoError(t, db.First(&record).Error)
+			target := PlayerActionScope{RecordUUID: record.UUID}
+			first, err := svc.Unban(tc.oldName, target, nil, false)
+			require.NoError(t, err)
+			require.Equal(t, 1, first.Succeeded)
+			require.True(t, first.Results[1].OutcomeUnknown)
+			require.False(t, w.status[b.UUID])
+			w.failUnban = ""
+			w.banOutcome = tc.secondOutcome
+			_, err = svc.Ban(tc.newName, PlayerActionScope{InstanceID: b.ID}, 1, nil, false)
+			require.NoError(t, err)
+			w.unbans = nil
+			// 重启后再次操作旧记录，必须按实际落库的目标和回执重新核对。
+			svc = NewPlayerService(db, svc.pool)
+			next, err := svc.Unban(tc.oldName, target, []uint{a.ID, b.ID}, true)
+			require.NoError(t, err)
+			require.True(t, next.ScopeIncomplete)
+			require.True(t, next.RecheckRequired)
+			require.Zero(t, next.Total)
+			require.Empty(t, w.unbans)
+			require.True(t, w.status[b.UUID])
+			var old model.BanRecord
+			require.NoError(t, db.First(&old, record.ID).Error)
+			require.True(t, old.Active)
+			require.Equal(t, []string{a.UUID}, old.UnbannedTargetUUIDs)
+			encoded, err := json.Marshal(next)
+			require.NoError(t, err)
+			require.NotContains(t, string(encoded), b.UUID)
+		})
+	}
+}
+
+func TestUnbanNewerRecordOnlyProtectsPendingTargets(t *testing.T) {
+	db := newPlayerTestDB(t)
+	svc, w := newUnbanService(t, db)
+	a := mkBackend(t, db, "a", model.InstanceStatusRunning)
+	b := mkBackend(t, db, "b", model.InstanceStatusRunning)
+	c := mkBackend(t, db, "c", model.InstanceStatusRunning)
+	require.NoError(t, svc.recordBan("Example", PlayerActionScope{}, 1, []string{a.UUID, b.UUID}))
+	var first model.BanRecord
+	require.NoError(t, db.First(&first).Error)
+	// 操作员只看得见 a、b；更新的群组当前只包含 c，但封禁时也覆盖 a、b。
+	group := model.Network{Name: "private"}
+	require.NoError(t, db.Create(&group).Error)
+	require.NoError(t, db.Create(&model.NetworkMember{NetworkID: group.ID, InstanceID: c.ID}).Error)
+	newer := model.BanRecord{Scope: model.BanScopeNetwork, ScopeID: group.ID, PlayerName: "example", TargetUUIDs: []string{a.UUID, b.UUID, c.UUID}, UnbannedTargetUUIDs: []string{a.UUID}, OperatorID: 1, Active: true}
+	require.NoError(t, db.Create(&newer).Error)
+	result, err := svc.Unban("Example", PlayerActionScope{RecordUUID: first.UUID}, []uint{a.ID, b.ID}, true)
+	require.NoError(t, err)
+	require.Equal(t, []string{a.UUID}, w.calls)
+	require.True(t, result.RecheckRequired)
+	require.True(t, result.ScopeIncomplete)
+	require.Equal(t, 1, result.Succeeded)
+	raw, err := json.Marshal(result)
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), newer.UUID)
+	require.NotContains(t, string(raw), group.Name)
+	require.NotContains(t, string(raw), b.UUID)
+	require.NotContains(t, string(raw), c.UUID)
+	var old model.BanRecord
+	require.NoError(t, db.First(&old, first.ID).Error)
+	require.True(t, old.Active)
+	require.Equal(t, []string{a.UUID}, old.UnbannedTargetUUIDs)
+}
+
+func TestUnbanExcludesDefinitelyUnsentTarget(t *testing.T) {
+	db := newPlayerTestDB(t)
+	svc, _ := newUnbanService(t, db)
+	b := mkBackend(t, db, "b", model.InstanceStatusRunning)
+	// 该服已有独立封禁，且 Worker 明确未发出本次命令。
+	w := &pendingTargetWorker{banOutcome: "not_sent", status: map[string]bool{b.UUID: true}}
+	svc.pool.SetWorkerClientForTest("unban-test-node", w)
+	result, err := svc.Ban("Example", PlayerActionScope{InstanceID: b.ID}, 1, nil, false)
+	require.NoError(t, err)
+	require.Equal(t, 1, result.Failed)
+	require.False(t, result.Results[0].OutcomeUnknown)
+	var record model.BanRecord
+	require.NoError(t, db.First(&record).Error)
+	require.Equal(t, []string{}, record.UncertainTargetUUIDs)
+	require.Empty(t, record.TargetUUIDs)
+	result, err = svc.Unban("Example", PlayerActionScope{RecordUUID: record.UUID}, nil, false)
+	require.NoError(t, err)
+	require.Zero(t, result.Total)
+	require.Empty(t, w.unbans)
+	require.True(t, w.status[b.UUID])
+}

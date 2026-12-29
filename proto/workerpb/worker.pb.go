@@ -13733,7 +13733,7 @@ type SendPluginCommandResponse struct {
 	// output 是探针执行指令的输出（list/whitelist 等查询结果；wait=true 且执行成功时填充）。
 	Output string `protobuf:"bytes,4,opt,name=output,proto3" json:"output,omitempty"`
 	// outcome 区分「已收到探针回执」与传输/等待失败：receipt 表示 success/error 来自探针确认回执；
-	// transport 表示未连接、发送失败或等待超时。旧 Worker 留空时 CP 必须按结果未知保守处理。
+	// not_sent 表示封禁或解封命令确认未写出。transport 或旧节点留空时按结果未知保守处理。
 	Outcome string `protobuf:"bytes,5,opt,name=outcome,proto3" json:"outcome,omitempty"`
 }
 

@@ -140,6 +140,7 @@ describe('PlayersPage（mock 假后端）', () => {
     { total: 2, succeeded: 1, failed: 1 },
     { total: 0, succeeded: 0, failed: 0 },
     { total: 0, succeeded: 0, failed: 0, scopeIncomplete: true, unknownTargets: true },
+    { total: 1, succeeded: 1, failed: 0, scopeIncomplete: true, recheckRequired: true },
     { total: 2, succeeded: 1, failed: 1, scopeIncomplete: true, unknownTargets: true },
     { total: 1, succeeded: 1, failed: 0, scopeIncomplete: true },
   ])('按原群组解封，未完整生效时不提示成功 $total/$succeeded/$failed', async (result) => {
@@ -163,6 +164,7 @@ describe('PlayersPage（mock 假后端）', () => {
     await user.click(within(dialog).getByRole('button', { name: '解封' }))
     await waitFor(() => expect(failure).toHaveBeenCalled())
     expect(success).not.toHaveBeenCalled()
+    if ('recheckRequired' in result) expect(failure).toHaveBeenCalledWith(expect.stringMatching(/1.*0.*重新核对/))
     if ('unknownTargets' in result) expect(failure).toHaveBeenCalledWith(expect.stringContaining('缺少可核对的封禁目标'))
     if ('unknownTargets' in result && result.total) expect(failure).toHaveBeenCalledWith(expect.stringMatching(/1.*1.*缺少可核对的封禁目标/))
     expect(body).toEqual({ networkId: 7, recordUuid: 'test-ban-7' })

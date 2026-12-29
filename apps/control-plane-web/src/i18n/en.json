@@ -279,6 +279,7 @@
     "batchBanConfirm": "{{count}} player(s) selected across {{servers}} subserver(s); bans are submitted globally by player name, once per duplicated name.",
     "alreadyUnbanned": "This ban for {{player}} was already lifted. No command was repeated.",
     "receiptUnknown": "Some commands have no confirmed receipt. Check the affected backends.",
+    "unbanRecheck": "Some bans need to be verified again. The affected targets were skipped.",
     "unbanTitle": "Unban Player",
     "confirmTarget": "Confirm this action on player {{player}} (subserver {{server}})?",
     "unbanConfirm": "Unban {{player}} for this scope? {{scope}}.",

@@ -279,6 +279,7 @@
     "batchBanConfirm": "已选择 {{count}} 名玩家，涉及 {{servers}} 个子服；封禁按玩家名全局执行，同名多服只提交一次。",
     "alreadyUnbanned": "{{player}} 的这条封禁记录已解除，未重复下发。",
     "receiptUnknown": "部分指令没有收到明确回执，请核对后端实际状态。",
+    "unbanRecheck": "部分目标的封禁状态需要重新核对，已跳过相关解封。",
     "unbanTitle": "解封玩家",
     "confirmTarget": "确认对玩家 {{player}}（子服 {{server}}）执行此操作？",
     "unbanConfirm": "确认解封玩家 {{player}}？操作范围为{{scope}}。",

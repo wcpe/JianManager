@@ -192,8 +192,13 @@ const pluginCommandTimeout = 5 * time.Second
 // 让 CP 聚合多后端时不因单点失败中断、并向前端展示优雅降级（取代退役的 RCON 路径）。
 func (s *Server) SendPluginCommand(ctx context.Context, req *workerpb.SendPluginCommandRequest) (*workerpb.SendPluginCommandResponse, error) {
 	requestID := req.Command.GetRequestId()
+	// 封禁台账必须区分写出前无会话与写出后断连。两者可能返回相同的错误文本。
+	unavailableOutcome := "transport"
+	if req.Command.GetDomain() == "" && (req.Command.GetAction() == "ban" || req.Command.GetAction() == "unban") {
+		unavailableOutcome = "not_sent"
+	}
 	if s.bridge == nil {
-		return &workerpb.SendPluginCommandResponse{Success: false, Error: "本节点未启用插件桥", RequestId: requestID, Outcome: "transport"}, nil
+		return &workerpb.SendPluginCommandResponse{Success: false, Error: "本节点未启用插件桥", RequestId: requestID, Outcome: unavailableOutcome}, nil
 	}
 	payload := pluginCommandFrame(req.Command)
 
@@ -203,7 +208,7 @@ func (s *Server) SendPluginCommand(ctx context.Context, req *workerpb.SendPlugin
 			return &workerpb.SendPluginCommandResponse{Success: false, Error: err.Error(), RequestId: requestID, Outcome: "transport"}, nil
 		}
 		if !ok {
-			return &workerpb.SendPluginCommandResponse{Success: false, Error: "探针未连接", RequestId: requestID, Outcome: "transport"}, nil
+			return &workerpb.SendPluginCommandResponse{Success: false, Error: "探针未连接", RequestId: requestID, Outcome: unavailableOutcome}, nil
 		}
 		return &workerpb.SendPluginCommandResponse{Success: true, RequestId: requestID}, nil
 	}
@@ -227,7 +232,10 @@ func (s *Server) SendPluginCommand(ctx context.Context, req *workerpb.SendPlugin
 		bridgeID = ws.ProbeReadRequestPrefix + uuid.NewString()
 		payload["requestId"] = bridgeID
 	}
-	session, _ := s.bridge.CommandSession(req.InstanceUuid)
+	session, connected := s.bridge.CommandSession(req.InstanceUuid)
+	if !connected {
+		return &workerpb.SendPluginCommandResponse{Error: ws.ErrBridgeNotConnected.Error(), RequestId: requestID, Outcome: unavailableOutcome}, nil
+	}
 	res, err := session.SendCommandAndWaitContext(ctx, bridgeID, payload, timeout)
 	if err != nil {
 		// 调用方截止与桥计时器可能同时到期。诊断读取在写出前后保持相同的超时语义。
