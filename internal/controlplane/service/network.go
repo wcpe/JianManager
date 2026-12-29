@@ -177,7 +177,7 @@ type NetworkTopoBrief struct {
 }
 
 // TopoBriefs 返回所有群组的分组概要（id/name/成员归属），供拓扑聚合端点。
-// 成员归属仅收敛到「实际存在的实例 ID」——existing 为存在的实例 ID 集合（proxy+backend），
+// 成员归属仅收敛到「实际存在的实例 ID」——existing 由调用方提供，含注册拓扑及获准展示的实例，
 // 不在其中的悬空成员被剔除，与 api.md「悬空成员不出现」一致。
 func (s *NetworkService) TopoBriefs(existing map[uint]bool) ([]NetworkTopoBrief, error) {
 	var networks []model.Network
