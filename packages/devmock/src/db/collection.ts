@@ -22,6 +22,8 @@ export interface Collection<T extends Entity> {
   /** 局部更新；返回更新后的行（不存在返回 undefined）。 */
   update(id: T['id'], patch: Partial<T>): T | undefined
   remove(id: T['id']): void
+  /** 等价于逐行删除所有记录，保留自增序号，不重新播种。 */
+  clear(): void
 }
 
 /** 
@@ -60,6 +62,9 @@ export function createCollection<T extends Entity>(seedFn: () => T[] = () => [])
     },
     remove(id) {
       rows = rows.filter((r) => String(r.id) !== String(id))
+    },
+    clear() {
+      rows = []
     },
   }
   self.seed()

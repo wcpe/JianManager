@@ -28,7 +28,7 @@ afterAll(() => server.close())
 afterEach(() => { server.resetHandlers(); resetDb(); clearInjections() })
 beforeEach(async () => {
   const collection = db<(typeof rows)[number]>('logs')
-  for (const row of collection.list()) collection.remove(row.id)
+  collection.clear()
   for (const row of rows) collection.insert(row)
   auth = await login()
   const response = await fetch(`${BASE}/logs/federation?${new URLSearchParams(scope)}`, { headers: auth })
@@ -123,7 +123,7 @@ describe('日志域桩查询能力', () => {
 
   it('时间桶数量有界，超出上限诚实截断而非伪造精确完整', async () => {
     const collection = db<(typeof rows)[number]>('logs')
-    for (const row of collection.list()) collection.remove(row.id)
+    collection.clear()
     for (let index = 0; index < 300; index++) collection.insert({ ...rows[0]!, id: index + 1, time: new Date(Date.parse(scope.from) + index * 1000).toISOString() })
     const response = await get('/stats', { viewId: '', timeBucket: '1s', to: '2026-11-10T00:05:00.000Z' })
     expect(response.status).toBe(200)
