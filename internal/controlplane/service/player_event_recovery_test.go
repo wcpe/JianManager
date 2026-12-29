@@ -117,15 +117,14 @@ func TestPlayerRosterIdleLeaseNeedsPositiveEvidence(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := NewPlayerEventService(nil, nil)
 		defer s.Stop()
-		var calls int
-		worker := &leaseWorker{query: func(ctx context.Context, id string) (*workerpb.QueryBridgeStatusResponse, error) {
-			calls++
-			if calls == 1 {
+		worker := &leaseWorker{}
+		worker.query = func(ctx context.Context, id string) (*workerpb.QueryBridgeStatusResponse, error) {
+			if worker.calls.Load() == 1 {
 				return &workerpb.QueryBridgeStatusResponse{Connected: true}, nil
 			}
 			<-ctx.Done()
 			return nil, ctx.Err()
-		}}
+		}
 		s.consumeEvent("node", &workerpb.PluginEvent{Type: "connected", InstanceUuid: "sample"})
 		s.consumeEvent("node", &workerpb.PluginEvent{Type: "player_join", InstanceUuid: "sample", PlayerName: "Alex"})
 		go s.watchLeases()
@@ -133,7 +132,7 @@ func TestPlayerRosterIdleLeaseNeedsPositiveEvidence(t *testing.T) {
 		synctest.Wait()
 		time.Sleep(probeLease / 2)
 		synctest.Wait()
-		require.Equal(t, 1, calls)
+		require.EqualValues(t, 1, worker.calls.Load())
 		time.Sleep(probeLease/2 + time.Second)
 		synctest.Wait()
 		require.True(t, s.IsProbeConnected("sample"))
