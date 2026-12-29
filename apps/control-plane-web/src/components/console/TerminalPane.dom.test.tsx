@@ -37,7 +37,7 @@ async function findOutput() {
 }
 
 async function findSocket() {
-  await waitFor(() => expect(wsSockets.length).toBeGreaterThan(0))
+  await waitFor(() => expect(wsSockets.at(-1)?.readyState).toBe(MockWebSocket.OPEN))
   return wsSockets.at(-1)!
 }
 
@@ -305,7 +305,7 @@ describe('TerminalPane（mock 假后端）', () => {
 
     const input = screen.getByRole('searchbox', { name: '搜索终端输入' })
     await user.type(input, 'stop')
-    expect(screen.getByRole('status')).toHaveTextContent('第 1 / 2 项')
+    expect(within(screen.getByRole('search')).getByRole('status')).toHaveTextContent('第 1 / 2 项')
 
     await user.keyboard('{Escape}')
     expect(screen.queryByRole('searchbox', { name: '搜索终端输入' })).not.toBeInTheDocument()
@@ -330,19 +330,19 @@ describe('TerminalPane（mock 假后端）', () => {
     await user.click(screen.getByRole('button', { name: '搜索终端' }))
     await user.type(screen.getByRole('searchbox', { name: '搜索终端输入' }), 'stop')
 
-    expect(screen.getByRole('status')).toHaveTextContent('第 1 / 3 项')
+    expect(within(screen.getByRole('search')).getByRole('status')).toHaveTextContent('第 1 / 3 项')
     expect(document.querySelectorAll('mark[data-terminal-search-match="true"]')).toHaveLength(3)
     expect(document.querySelector('mark[data-terminal-search-current="true"]')).toHaveTextContent('stop')
     // 当前项落在第 1 行（seq 0），取代旧实现对 scrollToLine(0) 的断言。
     expect(currentMatchSeq()).toBe('0')
 
     await user.click(screen.getByRole('button', { name: '下一条匹配' }))
-    expect(screen.getByRole('status')).toHaveTextContent('第 2 / 3 项')
+    expect(within(screen.getByRole('search')).getByRole('status')).toHaveTextContent('第 2 / 3 项')
     expect(document.querySelectorAll('mark[data-terminal-search-current="true"]')).toHaveLength(1)
     expect(currentMatchSeq()).toBe('1')
 
     await user.click(screen.getByRole('button', { name: '上一条匹配' }))
-    expect(screen.getByRole('status')).toHaveTextContent('第 1 / 3 项')
+    expect(within(screen.getByRole('search')).getByRole('status')).toHaveTextContent('第 1 / 3 项')
     expect(currentMatchSeq()).toBe('0')
   })
 
@@ -453,16 +453,14 @@ describe('TerminalPane 活路径接线（名册与提示通道必须注入）', 
   it('命令栏补全用得上 /players 的本实例名册', async () => {
     const user = userEvent.setup()
     loginMockUser()
-    renderWithProviders(<TerminalPane instanceId={1} hideHeader />)
-
+    const { queryClient } = renderWithProviders(<TerminalPane instanceId={1} hideHeader />)
     const input = await screen.findByRole('textbox', { name: '控制台命令输入' })
-    // seed 的 /players 返回 Alice(instanceId=1) 与 Bob(instanceId=2)：只有本实例的 Alice 该进候选。
+    // 等待名册和终端分别就绪。只触发一次补全，避免在等待断言中反复改写输入。
+    await waitFor(() => expect(queryClient.getQueryState(['players', 'online'])?.status).toBe('success'))
+    await waitFor(() => expect(input).toBeEnabled())
     await user.type(input, 'kick Al')
-    // /players 是异步查询：名册到位前 Tab 无可补（不吞键），故重试到补全生效为止。
-    await waitFor(() => {
-      fireEvent.keyDown(input, { key: 'Tab' })
-      expect(input).toHaveValue('kick Alice ')
-    })
+    await user.keyboard('{Tab}')
+    expect(input).toHaveValue('kick Alice ')
   })
 
   it('复制回执：输出区复制结果接回 toast，而不是静默丢弃', async () => {

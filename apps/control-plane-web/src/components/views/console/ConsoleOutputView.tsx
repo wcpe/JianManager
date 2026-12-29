@@ -214,6 +214,8 @@ export interface ConsoleOutputViewProps {
   /** 因环形缓冲溢出被丢弃的行数；>0 时顶部挂「更早日志需回溯」锚点（据此加载）。 */
   droppedCount: number
   fontSize: number
+  /** 仅日志视口处理字号快捷键，其他区域保留浏览器原有缩放。 */
+  onFontStep?: (delta: 1 | -1) => void
   /** ANSI 16 色调色板（由当前终端主题注入；缺省沿用旧 xterm 默认色板）。 */
   ansiPalette?: readonly string[]
   /** 搜索命中（全量）；为空即不高亮。 */
@@ -573,6 +575,7 @@ export function ConsoleOutputView({
   lines,
   droppedCount,
   fontSize,
+  onFontStep,
   ansiPalette,
   matches = [],
   currentMatch,
@@ -664,6 +667,20 @@ export function ConsoleOutputView({
     overscan: OVERSCAN,
     sizes: heights ?? undefined,
   })
+
+  // React 委托的滚轮监听器无法取消浏览器默认缩放，仅在可调字号的日志区注册非被动监听器。
+  useEffect(() => {
+    const viewport = containerRef.current
+    if (!viewport || !onFontStep) return
+    const handleWheel = (event: WheelEvent) => {
+      if (event.defaultPrevented || isEditableTarget(event.target) || event.altKey) return
+      if (!(event.ctrlKey || event.metaKey) || !event.deltaY) return
+      event.preventDefault()
+      onFontStep(event.deltaY < 0 ? 1 : -1)
+    }
+    viewport.addEventListener('wheel', handleWheel, { passive: false })
+    return () => viewport.removeEventListener('wheel', handleWheel)
+  }, [containerRef, onFontStep])
 
   useEffect(() => {
     // crossSize（来自 hook 的 ResizeObserver）镜像进 state，供下一轮 heights 消费。
@@ -1044,6 +1061,14 @@ export function ConsoleOutputView({
     // 输出区未来可能承载搜索/过滤输入框；输入框中的复制必须保留浏览器原生语义。
     if (isEditableTarget(event.target)) return
     const modifier = event.ctrlKey || event.metaKey
+    if (modifier && onFontStep && !event.altKey && !event.defaultPrevented) {
+      const increase = event.key === '+' || event.key === '='
+      if (increase || event.key === '-' || event.key === '_') {
+        event.preventDefault()
+        onFontStep(increase ? 1 : -1)
+        return
+      }
+    }
     if (modifier && event.key.toLowerCase() === 'c') {
       // 有锚点/矩形选区或仍处在拖拽中时，内部复制优先于原生 DOM 复制。
       if (selectionRange || rectangularSelection || dragRef.current) {

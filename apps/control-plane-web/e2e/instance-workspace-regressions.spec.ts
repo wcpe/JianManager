@@ -91,6 +91,40 @@ test('关键配置切换分区后保留文件引用和内联值', async ({ page 
   await expect(page.getByTestId('config-surface-save')).toBeEnabled()
 })
 
+test('终端独立缩放日志，保留命令草稿和指标开关', async ({ page }) => {
+  await login(page)
+  await page.goto('/instances/1?tab=terminal')
+  const metrics = page.getByTestId('instance-metric-strip')
+  const toggle = page.getByTestId('instance-metric-toggle')
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  await expect(metrics).toBeHidden()
+  await toggle.click()
+  await expect(metrics).toBeVisible()
+  await toggle.click()
+  await expect(metrics).toBeHidden()
+
+  const terminal = page.getByTestId('terminal-pane-body')
+  const output = terminal.getByTestId('console-output')
+  const size = terminal.getByTestId('terminal-font-size-value')
+  const input = terminal.getByTestId('console-command-input')
+  await expect(terminal.getByTestId('terminal-connection-state')).toHaveAccessibleName('终端已连接')
+  await expect(input).toBeEnabled()
+  await input.fill('list')
+  await expect(size).toHaveText('14px')
+  await terminal.getByRole('button', { name: '放大字号' }).click()
+  await expect(size).toHaveText('15px')
+  await output.press('Control+-')
+  await expect(size).toHaveText('14px')
+  const consumed = await output.evaluate((el) => {
+    const wheel = new WheelEvent('wheel', { bubbles: true, cancelable: true, ctrlKey: true, deltaY: -90 })
+    el.dispatchEvent(wheel)
+    return wheel.defaultPrevented
+  })
+  expect(consumed).toBe(true)
+  await expect(size).toHaveText('15px')
+  await expect(input).toHaveValue('list')
+})
+
 test('F11 在普通终端和专注终端之间往返', async ({ page }) => {
   await login(page)
   await page.goto('/instances/1?tab=terminal')

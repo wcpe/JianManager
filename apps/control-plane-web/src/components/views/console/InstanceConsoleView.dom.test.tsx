@@ -1,5 +1,5 @@
 import { afterEach, describe, it, expect, vi } from 'vitest'
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import i18n from 'i18next'
 import { initReactI18next, I18nextProvider } from 'react-i18next'
@@ -150,6 +150,11 @@ function historyBacktrack(over: Partial<ConsoleHistoryState> = {}): ConsoleHisto
   }
 }
 
+// 旧布局明确把字号收进「更多」，拖动测试也使用这份布局以免依赖默认顺序。
+function seedStowedFontLayout() {
+  localStorage.setItem('jm.console.toolbarLayout', JSON.stringify({ shown: ['tools'], stowed: ['wrap', 'fontSize'] }))
+}
+
 function renderView(props: Partial<ComponentProps<typeof InstanceConsoleView>> = {}) {
   const onNotify = vi.fn()
   const merged = {
@@ -167,6 +172,7 @@ function renderView(props: Partial<ComponentProps<typeof InstanceConsoleView>> =
 }
 
 afterEach(() => {
+  vi.restoreAllMocks()
   try {
     localStorage.removeItem('jm.console.toolbarLayout')
     localStorage.removeItem('console.wrapText')
@@ -209,7 +215,7 @@ describe('InstanceConsoleView（实例控制台受控视图）', () => {
 
   it('字号快捷控件支持按钮、Ctrl/Cmd 加减号和修饰键滚轮', () => {
     const onFontSizeChange = vi.fn()
-    const { container } = renderView({ onFontSizeChange, fontSize: 14 })
+    renderView({ onFontSizeChange, fontSize: 14 })
     const controls = screen.getByTestId('terminal-font-quick-controls')
     expect(controls).toHaveAttribute('title', '快捷键：Ctrl/Cmd + 加减号或滚轮')
 
@@ -218,18 +224,42 @@ describe('InstanceConsoleView（实例控制台受控视图）', () => {
     fireEvent.click(screen.getByTestId('terminal-font-decrease'))
     expect(onFontSizeChange).toHaveBeenLastCalledWith(13)
 
-    const shell = container.querySelector('[data-testid="console-workspace-shell"]')!
     const output = screen.getByTestId('console-output')
-    fireEvent.keyDown(shell, { key: '+', ctrlKey: true })
-    expect(onFontSizeChange).toHaveBeenLastCalledWith(15)
-    fireEvent.keyDown(shell, { key: '=', ctrlKey: true })
-    expect(onFontSizeChange).toHaveBeenLastCalledWith(15)
-    fireEvent.keyDown(shell, { key: '-', ctrlKey: true })
-    expect(onFontSizeChange).toHaveBeenLastCalledWith(13)
-    fireEvent.wheel(output, { deltaY: -100, ctrlKey: true })
-    expect(onFontSizeChange).toHaveBeenLastCalledWith(15)
-    fireEvent.wheel(output, { deltaY: 100, ctrlKey: true })
-    expect(onFontSizeChange).toHaveBeenLastCalledWith(13)
+    expect(fireEvent.keyDown(output, { key: '+', ctrlKey: true })).toBe(false)
+    expect(fireEvent.keyDown(output, { key: '=', metaKey: true })).toBe(false)
+    expect(fireEvent.keyDown(output, { key: '-', ctrlKey: true })).toBe(false)
+    expect(onFontSizeChange.mock.calls).toEqual([[15], [13], [15], [15], [13]])
+  })
+
+  it('只在日志区拦截修饰键滚轮，普通滚动和工具栏缩放交给浏览器', () => {
+    const onFontSizeChange = vi.fn()
+    renderView({ onFontSizeChange, fontSize: 14 })
+    const output = screen.getByTestId('console-output')
+    const toolbar = screen.getByTestId('terminal-output-toolbar')
+    expect(fireEvent.wheel(output, { deltaY: 80 })).toBe(true)
+    expect(fireEvent.wheel(output, { deltaY: 0, metaKey: true })).toBe(true)
+    expect(fireEvent.wheel(toolbar, { deltaY: 80, ctrlKey: true })).toBe(true)
+    expect(onFontSizeChange).not.toHaveBeenCalled()
+    expect(fireEvent.wheel(output, { deltaY: -80, ctrlKey: true, cancelable: true })).toBe(false)
+    expect(fireEvent.wheel(output, { deltaY: 80, metaKey: true, cancelable: true })).toBe(false)
+    expect(onFontSizeChange.mock.calls).toEqual([[15], [13]])
+  })
+
+  it('工具栏按钮获得焦点时保留浏览器缩放快捷键', () => {
+    const onFontSizeChange = vi.fn()
+    renderView({ onFontSizeChange })
+    const button = screen.getByTestId('terminal-font-increase')
+    expect(fireEvent.keyDown(button, { key: '+', ctrlKey: true })).toBe(true)
+    expect(onFontSizeChange).not.toHaveBeenCalled()
+  })
+
+  it.each([[11, '-', 70], [20, '+', -70]] as const)('到达 %i 像素边界时快捷键和滚轮均不越界', (fontSize, key, deltaY) => {
+    const onFontSizeChange = vi.fn()
+    renderView({ onFontSizeChange, fontSize })
+    const output = screen.getByTestId('console-output')
+    fireEvent.keyDown(output, { key, ctrlKey: true })
+    fireEvent.wheel(output, { deltaY, metaKey: true })
+    expect(onFontSizeChange.mock.calls).toEqual([[fontSize], [fontSize]])
   })
 
   it('命令输入框内的修饰键和滚轮不改变字号', () => {
@@ -275,6 +305,59 @@ describe('InstanceConsoleView（实例控制台受控视图）', () => {
     expect(within(screen.getByTestId('terminal-connection-state')).getByText('终端已断开')).toBeInTheDocument()
     fireEvent.click(screen.getByTestId('console-reconnect-from-command-bar'))
     expect(reconnect).toHaveBeenCalledOnce()
+  })
+
+  it('只读实例断线后保留操作原因与启动入口，不用重连替代启动', () => {
+    vi.spyOn(terminalSessionManager, 'acquire').mockImplementation(() => {})
+    vi.spyOn(terminalSessionManager, 'getState').mockReturnValue('closed')
+    const start = vi.fn()
+    renderView({
+      readOnly: true,
+      disabledReason: '实例已崩溃',
+      disabledAction: <button onClick={start}>启动实例</button>,
+      fetchToken: vi.fn(),
+      toolbarActions: { reconnect: vi.fn() },
+    })
+    const bar = within(screen.getByTestId('terminal-command-bar'))
+    expect(bar.getByText('实例已崩溃')).toBeVisible()
+    fireEvent.click(bar.getByRole('button', { name: '启动实例' }))
+    expect(start).toHaveBeenCalledOnce()
+    expect(screen.getByTestId('terminal-connection-state')).toHaveAttribute('aria-label', '终端已断开')
+  })
+
+  it('复用已断开的会话时立刻反映接管期间的自动重连', () => {
+    const state = vi.spyOn(terminalSessionManager, 'getState').mockReturnValue('closed')
+    vi.spyOn(terminalSessionManager, 'acquire').mockImplementation(() => {
+      state.mockReturnValue('connecting')
+    })
+    renderView({ fetchToken: vi.fn(), toolbarActions: { reconnect: vi.fn() } })
+    expect(screen.getByTestId('terminal-connection-state')).toHaveAttribute('aria-label', '终端连接中')
+    expect(screen.queryByTestId('console-reconnect-from-command-bar')).not.toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: '控制台命令输入' })).toBeDisabled()
+  })
+
+  it('重连期间保持输入禁用，连接恢复后允许发送并移除恢复入口', () => {
+    vi.spyOn(terminalSessionManager, 'acquire').mockImplementation(() => {})
+    const state = vi.spyOn(terminalSessionManager, 'getState').mockReturnValue('closed')
+    const subscription = vi.spyOn(terminalSessionManager, 'onStateChange').mockReturnValue(() => {})
+    const send = vi.spyOn(terminalSessionManager, 'sendCommand').mockReturnValue(true)
+    renderView({ fetchToken: vi.fn(), toolbarActions: { reconnect: vi.fn() } })
+    const update = subscription.mock.calls.at(-1)![1]
+    const input = screen.getByRole('textbox', { name: '控制台命令输入' })
+    expect(input).toBeDisabled()
+    expect(screen.getByTestId('console-reconnect-from-command-bar')).toBeEnabled()
+    state.mockReturnValue('connecting')
+    act(() => update('connecting'))
+    expect(input).toBeDisabled()
+    expect(screen.queryByTestId('console-reconnect-from-command-bar')).not.toBeInTheDocument()
+    state.mockReturnValue('connected')
+    act(() => update('connected'))
+    expect(input).toBeEnabled()
+    expect(send).not.toHaveBeenCalled()
+    fireEvent.change(input, { target: { value: 'list' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(send).toHaveBeenCalledWith(7, 'list')
+    clearCommandHistory(7)
   })
 
   it('终端主题：根节点按主题写入 CSS 变量与 data 属性，输出区使用主题变量类', () => {
@@ -330,12 +413,34 @@ describe('InstanceConsoleView（实例控制台受控视图）', () => {
     expect(screen.getByTestId('console-tool-wrap-switch')).toHaveAttribute('aria-checked', 'true')
   })
 
+  it('旧布局收纳的字号控件不会常驻，重新显示后也可以再次收纳', async () => {
+    const user = userEvent.setup()
+    seedStowedFontLayout()
+    const onFontSizeChange = vi.fn()
+    renderView({ onFontSizeChange, fontSize: 14 })
+    const toolbar = within(screen.getByTestId('terminal-output-toolbar'))
+    expect(toolbar.queryByRole('group', { name: '字号' })).toBeNull()
+    fireEvent.keyDown(screen.getByTestId('console-output'), { key: '+', ctrlKey: true })
+    expect(onFontSizeChange).toHaveBeenCalledWith(15)
+
+    await user.click(toolbar.getByRole('button', { name: '终端工具' }))
+    await user.click(screen.getByRole('tab', { name: /工具栏/ }))
+    const stowed = screen.getByTestId('console-toolbar-row-stowed-fontSize')
+    await user.click(within(stowed).getByRole('button', { name: '显示到工具栏' }))
+    expect(toolbar.getByRole('group', { name: '字号' })).toBeInTheDocument()
+
+    const shown = screen.getByTestId('console-toolbar-row-shown-fontSize')
+    await user.click(within(shown).getByRole('button', { name: '收纳到更多菜单' }))
+    expect(toolbar.queryByRole('group', { name: '字号' })).toBeNull()
+    expect(JSON.parse(localStorage.getItem('jm.console.toolbarLayout') ?? '{}').stowed).toContain('fontSize')
+  })
+
   it('工具侧栏「工具栏」卡片可收纳/显示项、切换对齐与图标+文字模式，并持久化', async () => {
     const user = userEvent.setup()
     const { container } = renderView({ onFontSizeChange: vi.fn() })
     const toolbar = container.querySelector('[data-testid="terminal-output-toolbar"]') as HTMLElement
     const bar = toolbar.querySelector('[data-toolbar-align]') as HTMLElement
-    expect(toolbar.querySelector('[data-console-toolbar-item="fontSize"]')).toBeNull()
+    expect(within(toolbar).getByRole('group', { name: '字号' })).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: '终端工具' }))
     const sidebar = screen.getByTestId('console-tool-sidebar')
@@ -401,6 +506,7 @@ describe('InstanceConsoleView（实例控制台受控视图）', () => {
 
   it.each(['布局编辑器', '更多菜单'])('%s 取消拖动只清除预览，正常松开才写入新顺序', async (surface) => {
     const user = userEvent.setup()
+    seedStowedFontLayout()
     renderView({ onFontSizeChange: vi.fn() })
     const more = surface === '更多菜单'
     if (more) {
@@ -433,7 +539,7 @@ describe('InstanceConsoleView（实例控制台受控视图）', () => {
   })
 
   it('拖拽布局项时显示跟随指针的浮起预览', () => {
-    try { localStorage.removeItem('jm.console.toolbarLayout') } catch { /* ignore */ }
+    seedStowedFontLayout()
     renderView({ onFontSizeChange: vi.fn() })
     fireEvent.click(screen.getByRole('button', { name: '终端工具' }))
     fireEvent.click(screen.getByRole('tab', { name: /工具栏/ }))
@@ -504,7 +610,7 @@ describe('InstanceConsoleView（实例控制台受控视图）', () => {
 
 describe('历史命令的运行状态与草稿', () => {
   const instanceId = 8
-  const view = (readOnly = false, hidden = false) => (
+  const view = (readOnly = false, hidden = false, fetchToken?: ComponentProps<typeof InstanceConsoleView>['fetchToken']) => (
     <I18nextProvider i18n={testI18n}>
       <Activity mode={hidden ? 'hidden' : 'visible'}>
         <InstanceConsoleView
@@ -512,6 +618,7 @@ describe('历史命令的运行状态与草稿', () => {
           historyBacktrack={historyBacktrack()}
           onNotify={vi.fn()}
           readOnly={readOnly}
+          fetchToken={fetchToken}
         />
       </Activity>
     </I18nextProvider>
@@ -541,6 +648,26 @@ describe('历史命令的运行状态与草稿', () => {
     await user.click(execute)
     expect(send).not.toHaveBeenCalled()
     rerender(view())
+    await user.click(execute)
+    expect(send).toHaveBeenCalledExactlyOnceWith(instanceId, '历史草稿')
+  })
+
+  it('终端断线时也禁用历史命令执行，恢复后只发送一次', async () => {
+    const user = userEvent.setup()
+    pushCommandHistory(instanceId, '历史草稿')
+    vi.spyOn(terminalSessionManager, 'acquire').mockImplementation(() => {})
+    const state = vi.spyOn(terminalSessionManager, 'getState').mockReturnValue('closed')
+    const subscription = vi.spyOn(terminalSessionManager, 'onStateChange').mockReturnValue(() => {})
+    const send = vi.spyOn(terminalSessionManager, 'sendCommand').mockReturnValue(true)
+    render(view(false, false, vi.fn()))
+    fireEvent.contextMenu(await history(user))
+    const execute = await screen.findByTestId('console-command-context-execute')
+    expect(execute).toBeDisabled()
+    await user.click(execute)
+    expect(send).not.toHaveBeenCalled()
+    state.mockReturnValue('connected')
+    act(() => subscription.mock.calls.at(-1)![1]('connected'))
+    expect(execute).toBeEnabled()
     await user.click(execute)
     expect(send).toHaveBeenCalledExactlyOnceWith(instanceId, '历史草稿')
   })
