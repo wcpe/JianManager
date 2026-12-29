@@ -35,6 +35,9 @@ type BanRecord struct {
 	Scope BanScope `gorm:"type:varchar(16);not null;default:global" json:"scope"`
 	// ScopeID 范围目标 ID：network 时为 NetworkID，instance 时为 InstanceID，global 时为 0。
 	ScopeID uint `gorm:"default:0" json:"scopeId"`
+	// TargetUUIDs 冻结封禁成功回执对应的实例，避免群组变动后将新成员当成原目标。
+	// 旧记录缺省为 NULL；仅供核对，不把调用者当前不可见的实例发给浏览器。
+	TargetUUIDs []string `gorm:"column:target_uuids;serializer:json" json:"-"`
 	// OperatorID 执行封禁的用户 ID（关联审计）。
 	OperatorID uint `gorm:"not null;index" json:"operatorId"`
 	// Active 是否仍被本平台视为生效；解封置 false，保留记录用于追溯。

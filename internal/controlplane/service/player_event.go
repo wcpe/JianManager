@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -27,9 +28,11 @@ const (
 // 由 Worker 经 gRPC StreamPluginEvents 上报的 workerpb.PluginEvent 翻译而来，
 // 并按需补充实例 DB ID 与名称（前端按实例/群组订阅、展示所在子服）。
 type PlayerEvent struct {
-	InstanceUUID string `json:"instanceUuid"`
-	InstanceID   uint   `json:"instanceId"`
-	InstanceName string `json:"instanceName"`
+	RosterReset  bool          `json:"rosterReset,omitempty"`
+	Roster       *OnlineRoster `json:"-"`
+	InstanceUUID string        `json:"instanceUuid"`
+	InstanceID   uint          `json:"instanceId"`
+	InstanceName string        `json:"instanceName"`
 	// Type 取值与探针事件一致：connected | disconnected | heartbeat | player_join | player_quit | chat | cross_server。
 	Type       string `json:"type"`
 	Timestamp  int64  `json:"timestamp"`
@@ -48,81 +51,114 @@ type rosterPlayer struct {
 	Server string `json:"server"`
 }
 
-// playerRoster 维护「实例 UUID → 在线玩家集合」的实时名册。
-//
-// 由探针经反向 WS 实时推送的 join/quit/cross_server 事件演进而来，给前端提供「实时在线列表」，
-// 与 RCON/list 的轮询快照互补（探针在位时以名册为准，更实时）。探针 connected 时重置该实例名册
-// （以新一轮 join 为准），disconnected 时清空（在线状态不可知，降级为空 + 前端提示未连入）。
+// 与 Worker 的桥读超时一致，使用面板接收时间，避免节点时钟偏差。
+const probeLease = 90 * time.Second
+
+type rosterEntry struct {
+	node       string
+	seen       time.Time
+	incomplete bool
+	players    map[string]string
+	revision   uint64
+	lastSync   time.Time
+	syncing    bool
+}
+
 type playerRoster struct {
-	mu sync.RWMutex
-	// byInstance[instanceUUID][playerName] = 当前所在子服名。
-	byInstance map[string]map[string]string
+	mu         sync.RWMutex
+	byInstance map[string]*rosterEntry
 }
 
-// newPlayerRoster 创建空名册。
 func newPlayerRoster() *playerRoster {
-	return &playerRoster{byInstance: make(map[string]map[string]string)}
+	return &playerRoster{byInstance: make(map[string]*rosterEntry)}
 }
 
-// apply 据一条探针事件演进名册。心跳只补齐连接状态，不重置在线集合。
 func (r *playerRoster) apply(evt *workerpb.PluginEvent) {
+	r.observe("", evt, time.Now())
+}
+
+// observe 返回是否恢复连接、是否接收本事件。心跳或玩家事件只能证明会话存活，不能证明名单完整。
+func (r *playerRoster) observe(node string, evt *workerpb.PluginEvent, now time.Time) (recovered, accepted bool) {
+	id := evt.InstanceUuid
+	if id == "" {
+		return false, true
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	entry := r.byInstance[id]
+	// 同一实例的新连接已接管状态，不能再向浏览器转发旧节点的迟到帧。
+	if entry != nil && entry.node != node && evt.Type != "connected" && now.Sub(entry.seen) < probeLease {
+		return false, false
+	}
+	if evt.Type == "disconnected" {
+		if entry == nil || entry.node != node {
+			return false, false
+		}
+		delete(r.byInstance, id)
+		return false, true
+	}
 	switch evt.Type {
-	case "connected":
-		// 探针（重）连入：重置该实例名册，避免残留上一会话的陈旧在线。
-		r.byInstance[evt.InstanceUuid] = make(map[string]string)
-	case "heartbeat":
-		// CP 重新订阅时可能错过 connected。心跳证明桥在线，但不能触发重连补推或清空已观察到的玩家。
-		if evt.InstanceUuid != "" {
-			r.ensure(evt.InstanceUuid)
-		}
-	case "disconnected":
-		// 探针断开：在线状态不可知，清空（前端据 connected 标志提示未连入）。
-		delete(r.byInstance, evt.InstanceUuid)
-	case "player_join":
+	case "player_join", "cross_server":
 		if evt.PlayerName == "" {
-			return
+			return false, true
 		}
-		r.ensure(evt.InstanceUuid)[evt.PlayerName] = evt.Server
+	case "connected", "heartbeat":
 	case "player_quit":
-		if m := r.byInstance[evt.InstanceUuid]; m != nil {
-			delete(m, evt.PlayerName)
+		if entry == nil || entry.node != node {
+			return false, true
 		}
+	default:
+		return false, true
+	}
+	recovered = entry == nil || entry.node != node || now.Sub(entry.seen) >= probeLease
+	if recovered || evt.Type == "connected" {
+		entry = &rosterEntry{node: node, incomplete: true, players: make(map[string]string)}
+		r.byInstance[id] = entry
+	}
+	entry.seen = now
+	if evt.Type != "heartbeat" {
+		entry.revision++
+	}
+	switch evt.Type {
+	case "player_join":
+		entry.players[evt.PlayerName] = evt.Server
+	case "player_quit":
+		delete(entry.players, evt.PlayerName)
 	case "cross_server":
-		// 跨服路由：玩家切到 toServer（进入/切换记为在线于目标子服）。
-		if evt.PlayerName == "" {
-			return
-		}
 		dest := evt.ToServer
 		if dest == "" {
 			dest = evt.Server
 		}
-		r.ensure(evt.InstanceUuid)[evt.PlayerName] = dest
+		entry.players[evt.PlayerName] = dest
 	}
+	return recovered, true
 }
 
-// ensure 返回（必要时创建）某实例的名册 map。调用方须持写锁。
-func (r *playerRoster) ensure(instanceUUID string) map[string]string {
-	m := r.byInstance[instanceUUID]
-	if m == nil {
-		m = make(map[string]string)
-		r.byInstance[instanceUUID] = m
-	}
-	return m
+// OnlineRoster 是在同一把锁内读取的连接状态与玩家集合。
+type OnlineRoster struct {
+	Connected  bool           `json:"connected"`
+	Incomplete bool           `json:"rosterIncomplete,omitempty"`
+	Players    []rosterPlayer `json:"players"`
 }
 
-// snapshot 返回某实例当前在线名册（按玩家名排序，便于稳定展示）。
-func (r *playerRoster) snapshot(instanceUUID string) []rosterPlayer {
+func (r *playerRoster) current(id string, now time.Time) OnlineRoster {
 	r.mu.RLock()
-	defer r.mu.RUnlock()
-	m := r.byInstance[instanceUUID]
-	out := make([]rosterPlayer, 0, len(m))
-	for name, server := range m {
-		out = append(out, rosterPlayer{Name: name, Server: server})
+	entry := r.byInstance[id]
+	if entry == nil || now.Sub(entry.seen) >= probeLease {
+		r.mu.RUnlock()
+		return OnlineRoster{Players: []rosterPlayer{}}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	out := OnlineRoster{Connected: true, Incomplete: entry.incomplete, Players: make([]rosterPlayer, 0, len(entry.players))}
+	for name, server := range entry.players {
+		out.Players = append(out.Players, rosterPlayer{Name: name, Server: server})
+	}
+	r.mu.RUnlock()
+	sort.Slice(out.Players, func(i, j int) bool { return out.Players[i].Name < out.Players[j].Name })
 	return out
+}
+
+func (r *playerRoster) snapshot(id string) []rosterPlayer {
+	return r.current(id, time.Now()).Players
 }
 
 // PlayerEventService 订阅所有 Worker 的插件事件流（StreamPluginEvents），维护实时在线名册，
@@ -146,6 +182,9 @@ type PlayerEventService struct {
 	// 扇出与业务事件重复落库。订阅 goroutine 退出时清除标记，使节点真正重连后仍能重建订阅。
 	streamMu  sync.Mutex
 	streaming map[string]struct{}
+	leaseOnce sync.Once
+	updateMu  sync.Mutex // 串行化状态与通知，避免过期通知落在新心跳之后。
+	syncSlots chan struct{}
 
 	// businessStream 是业务事件（domain 非空）的纯透传出口：本服务作为
 	// StreamPluginEvents 的唯一消费点，把业务帧交给它写环形缓冲并扇出，绝不在本服务内解析业务语义。
@@ -216,11 +255,12 @@ type playerSub struct {
 func NewPlayerEventService(pool *cpgrpc.ClientPool, db *gorm.DB) *PlayerEventService {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &PlayerEventService{
-		pool:   pool,
-		db:     db,
-		roster: newPlayerRoster(),
-		ctx:    ctx,
-		cancel: cancel,
+		pool:      pool,
+		db:        db,
+		roster:    newPlayerRoster(),
+		syncSlots: make(chan struct{}, 4),
+		ctx:       ctx,
+		cancel:    cancel,
 	}
 }
 
@@ -274,12 +314,51 @@ func (s *PlayerEventService) InstanceUUIDByID(ctx context.Context, id uint) (str
 	return inst.UUID, nil
 }
 
-// IsProbeConnected 返回某实例是否有探针在线（名册存在即视为在线，connected 或首个心跳时建、disconnected 时删）。
+// LiveRoster 返回供 SSE 初始化使用的原子快照。
+func (s *PlayerEventService) LiveRoster(id string) OnlineRoster {
+	return s.roster.current(id, time.Now())
+}
+
+// IsProbeConnected 即使清理定时器尚未运行，也不能把过期会话当作重启成功的证据。
 func (s *PlayerEventService) IsProbeConnected(instanceUUID string) bool {
 	s.roster.mu.RLock()
 	defer s.roster.mu.RUnlock()
-	_, ok := s.roster.byInstance[instanceUUID]
-	return ok
+	entry := s.roster.byInstance[instanceUUID]
+	return entry != nil && time.Since(entry.seen) < probeLease
+}
+
+// 每个节点只有一个读循环。断流时只移除该节点的会话，定时检查则只移除过期项。
+func (s *PlayerEventService) invalidateRosters(node string, now time.Time) {
+	s.updateMu.Lock()
+	defer s.updateMu.Unlock()
+	var ids []string
+	s.roster.mu.Lock()
+	for id, entry := range s.roster.byInstance {
+		if (node != "" && node == entry.node) || (node == "" && now.Sub(entry.seen) >= probeLease) {
+			delete(s.roster.byInstance, id)
+			ids = append(ids, id)
+		}
+	}
+	s.roster.mu.Unlock()
+	for _, id := range ids {
+		if s.bridgeState != nil {
+			s.bridgeState(id, false)
+		}
+		s.broadcast(PlayerEvent{InstanceUUID: id, Type: "disconnected", Timestamp: now.UnixMilli()})
+	}
+}
+
+func (s *PlayerEventService) watchLeases() {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case now := <-ticker.C:
+			s.invalidateRosters("", now)
+		}
+	}
 }
 
 // StartWorkerStream 启动到指定 Worker 的插件事件流订阅（每节点单飞F4）。
@@ -299,6 +378,7 @@ func (s *PlayerEventService) StartWorkerStream(nodeUUID string) {
 		slog.Debug("PlayerEventService: 插件事件流已订阅，忽略重复触发", "nodeUUID", nodeUUID)
 		return
 	}
+	s.leaseOnce.Do(func() { go s.watchLeases() })
 	s.streaming[nodeUUID] = struct{}{}
 	s.streamMu.Unlock()
 
@@ -379,54 +459,62 @@ func managedEventPayload(frame map[string]any) (map[string]any, bool) {
 	return nil, false
 }
 
-// streamFromWorker 从单个 Worker 拉取插件事件流：演进名册 + 翻译 + 扇出。
+// 每次断流先撤销连接证据，再从池中获取当前隧道。旧客户端不会用于新一轮订阅。
 func (s *PlayerEventService) streamFromWorker(nodeUUID string, client *cpgrpc.Client) {
-	slog.Info("PlayerEventService: 开始订阅 Worker 插件事件流", "nodeUUID", nodeUUID)
-	for {
+	for s.ctx.Err() == nil {
+		stream, err := client.Worker.StreamPluginEvents(s.ctx, &workerpb.StreamPluginEventsRequest{})
+		if err == nil {
+			for {
+				var evt *workerpb.PluginEvent
+				evt, err = stream.Recv()
+				if err != nil {
+					break
+				}
+				s.consumeEvent(nodeUUID, evt)
+			}
+		}
+		s.invalidateRosters(nodeUUID, time.Now())
+		if s.ctx.Err() != nil || s.pool == nil {
+			return
+		}
+		slog.Info("Worker 插件事件流中断", "nodeUUID", nodeUUID, "err", err)
 		select {
 		case <-s.ctx.Done():
 			return
-		default:
+		case <-time.After(time.Second):
 		}
-
-		stream, err := client.Worker.StreamPluginEvents(s.ctx, &workerpb.StreamPluginEventsRequest{})
-		if err != nil {
-			slog.Warn("PlayerEventService: 订阅 Worker 插件事件流失败", "nodeUUID", nodeUUID, "err", err)
+		var ok bool
+		client, ok = s.pool.Get(nodeUUID)
+		if !ok {
 			return
 		}
-
-		for {
-			evt, err := stream.Recv()
-			if err != nil {
-				slog.Info("PlayerEventService: Worker 插件事件流断开", "nodeUUID", nodeUUID, "err", err)
-				break
-			}
-			// 带业务域（domain 非空）的事件不在本服务内做业务处理：JM 不做任何业务语义
-			//。它们只走纯透传通道：写内存环形缓冲 + 扇出给 SSE 订阅者，
-			// 不落库、不聚合、也不演进在线名册。
-			if evt.Domain != "" {
-				s.businessStream.Ingest(nodeUUID, evt)
-				continue
-			}
-			// 先演进名册（连接/在线集合），再翻译扇出。
-			s.roster.apply(evt)
-			// 探针（重）连入：通知旁路钩子（的离线目标自动补推）。
-			// 钩子必须非阻塞，否则会卡住本节点所有实例的实时事件。
-			if evt.Type == "connected" && s.probeConnected != nil {
-				s.probeConnected(evt.InstanceUuid)
-			}
-			// 桥连接事实：独立通知，供对账矩阵判定在线与否（与上面的补推钩子语义不同）。
-			if s.bridgeState != nil && (evt.Type == "connected" || evt.Type == "disconnected") {
-				s.bridgeState(evt.InstanceUuid, evt.Type == "connected")
-			}
-			// 托管模式回执/状态：同样经本流到达，路由给托管服务的处理器。
-			// 只在 type 命中时解析 payload——托管帧几百毫秒一条，为主流路径省一次 JSON 解析。
-			if s.managedEvent != nil && isManagedBridgeEventType(evt.Type) {
-				s.dispatchManagedEvent(evt)
-			}
-			s.broadcast(s.translate(evt))
-		}
 	}
+}
+
+func (s *PlayerEventService) consumeEvent(node string, evt *workerpb.PluginEvent) {
+	if evt.Domain != "" {
+		s.businessStream.Ingest(node, evt)
+		return
+	}
+	if s.managedEvent != nil && isManagedBridgeEventType(evt.Type) {
+		s.dispatchManagedEvent(evt)
+	}
+	translated := s.translate(evt)
+	s.updateMu.Lock()
+	defer s.updateMu.Unlock()
+	recovered, accepted := s.roster.observe(node, evt, time.Now())
+	if !accepted {
+		return
+	}
+	translated.RosterReset = recovered && evt.Type != "connected"
+	// 心跳恢复只通知连接事实，配置补推只由真正的连接事件触发。
+	if evt.Type == "connected" && s.probeConnected != nil {
+		s.probeConnected(evt.InstanceUuid)
+	}
+	if s.bridgeState != nil && (recovered || evt.Type == "connected" || evt.Type == "disconnected") {
+		s.bridgeState(evt.InstanceUuid, evt.Type != "disconnected")
+	}
+	s.broadcast(translated)
 }
 
 // translate 把 workerpb.PluginEvent 翻译为前端事件，并补充实例 DB ID/名称（按 UUID 查 DB）。

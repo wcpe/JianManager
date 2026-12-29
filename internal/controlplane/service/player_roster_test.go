@@ -17,9 +17,10 @@ import (
 
 type rosterWorker struct {
 	workerpb.WorkerServiceClient
-	metrics  *workerpb.GetInstanceMetricsResponse
-	manifest string
-	calls    []string
+	metrics      *workerpb.GetInstanceMetricsResponse
+	manifest     string
+	playerOutput string
+	calls        []string
 }
 
 func (w *rosterWorker) SendPluginCommand(_ context.Context, r *workerpb.SendPluginCommandRequest, _ ...grpc.CallOption) (*workerpb.SendPluginCommandResponse, error) {
@@ -29,9 +30,13 @@ func (w *rosterWorker) SendPluginCommand(_ context.Context, r *workerpb.SendPlug
 	}
 	if w.metrics == nil {
 		if r.Command.Action == "whitelist" {
-			return &workerpb.SendPluginCommandResponse{Success: true, Output: `{"players":["DemoA"], "readOnly":true}`, RequestId: r.Command.RequestId}, nil
+			return &workerpb.SendPluginCommandResponse{Success: true, Output: `{"players":["DemoA"], "readOnly":true,"unresolvedCount":2}`, RequestId: r.Command.RequestId}, nil
 		}
-		return &workerpb.SendPluginCommandResponse{Success: true, Output: `{"players":[{"name":"DemoA"},{"name":"DemoB"}]}`, RequestId: r.Command.RequestId}, nil
+		output := w.playerOutput
+		if output == "" {
+			output = `{"players":[{"name":"DemoA"},{"name":"DemoB"}]}`
+		}
+		return &workerpb.SendPluginCommandResponse{Success: true, Output: output, RequestId: r.Command.RequestId}, nil
 	}
 	return &workerpb.SendPluginCommandResponse{Success: false, Error: "UNSUPPORTED", RequestId: r.Command.RequestId}, nil
 }
@@ -116,13 +121,19 @@ func TestRosterCapabilitiesIsolatedAndInvalidated(t *testing.T) {
 	require.True(t, allowed.Available)
 	require.True(t, allowed.ReadOnly)
 	require.Equal(t, []string{"DemoA"}, allowed.Players)
+	require.Equal(t, 2, allowed.UnresolvedCount)
+	for _, action := range []string{"add", "remove"} {
+		_, err = svc.WhitelistAction(first.ID, action, "Example")
+		require.ErrorIs(t, err, ErrWhitelistReadOnly)
+		require.Equal(t, "serverops.whitelist", worker.calls[len(worker.calls)-1])
+	}
 
 	// TTL 到期后即使没有收到重连事件也会重新读取清单。
 	entry, _ := svc.rosterCapabilities.Load(second.UUID)
 	entry.(*rosterCapabilityEntry).expires = time.Time{}
 	worker.manifest = `{"domains":{"serverops":{"specDeclared":true,"actions":[]}}}`
 	require.True(t, svc.rosterCapabilitiesFor(second).playersMissing)
-	require.Equal(t, []string{"jbis.manifest", "jbis.manifest", "serverops.players", "jbis.manifest", "serverops.whitelist", "jbis.manifest"}, worker.calls)
+	require.Equal(t, []string{"jbis.manifest", "jbis.manifest", "serverops.players", "jbis.manifest", "serverops.whitelist", "serverops.whitelist", "serverops.whitelist", "jbis.manifest"}, worker.calls)
 }
 
 func (w *rosterWorker) GetInstanceMetrics(context.Context, *workerpb.GetInstanceMetricsRequest, ...grpc.CallOption) (*workerpb.GetInstanceMetricsResponse, error) {

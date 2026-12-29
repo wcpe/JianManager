@@ -188,6 +188,11 @@ func (h *PlayerHandler) WhitelistAction(c *gin.Context) {
 	}
 	item, err := h.playerSvc.WhitelistAction(id, req.Action, req.Player)
 	if err != nil {
+		if errors.Is(err, service.ErrWhitelistReadOnly) {
+			h.recordAudit(c, "player.whitelist."+req.Action+".failed", req.Player, map[string]any{"instanceId": id, "error": err.Error()})
+			c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "WHITELIST_READ_ONLY", "message": err.Error()})
+			return
+		}
 		if errors.Is(err, service.ErrInstanceNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "NOT_FOUND", "message": "实例不存在"})
 			return
@@ -285,9 +290,8 @@ func (h *PlayerHandler) PlayersEvents(c *gin.Context) {
 	defer unsub()
 
 	// 初始帧：当前探针连接状态 + 在线名册快照，前端据此渲染初始在线列表与未连入提示。
-	snapshot := h.eventSvc.OnlineSnapshot(instanceUUID)
-	connected := h.eventSvc.IsProbeConnected(instanceUUID)
-	initBytes, err := json.Marshal(gin.H{"connected": connected, "players": snapshot})
+	snapshot := h.eventSvc.LiveRoster(instanceUUID)
+	initBytes, err := json.Marshal(snapshot)
 	if err != nil {
 		slog.Error("序列化玩家 SSE 初始帧失败", "instanceUUID", instanceUUID, "error", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "INTERNAL_ERROR"})
@@ -305,6 +309,9 @@ func (h *PlayerHandler) PlayersEvents(c *gin.Context) {
 	}
 	c.Writer.Flush()
 
+	if snapshot.Incomplete {
+		h.eventSvc.RequestRosterSync(instanceUUID, h.playerSvc)
+	}
 	ctx := c.Request.Context()
 	for {
 		select {
@@ -314,11 +321,18 @@ func (h *PlayerHandler) PlayersEvents(c *gin.Context) {
 			if !ok {
 				return
 			}
-			data, err := json.Marshal(evt)
+			if evt.RosterReset || evt.Type == "connected" || evt.Type == "heartbeat" {
+				h.eventSvc.RequestRosterSync(instanceUUID, h.playerSvc)
+			}
+			eventName, payload := "player", any(evt)
+			if evt.Roster != nil {
+				eventName, payload = "roster", evt.Roster
+			}
+			data, err := json.Marshal(payload)
 			if err != nil {
 				continue
 			}
-			if _, err := fmt.Fprintf(c.Writer, "event: player\ndata: %s\n\n", data); err != nil {
+			if _, err := fmt.Fprintf(c.Writer, "event: %s\ndata: %s\n\n", eventName, data); err != nil {
 				slog.Debug("玩家事件 SSE 写入失败", "err", err)
 				return
 			}
