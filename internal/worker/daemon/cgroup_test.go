@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -88,9 +89,14 @@ func TestWriteCgroupIsolationFailureReceipt(t *testing.T) {
 	receipt := filepath.Join(dir, "cgroup-isolation-failures", "inst_a.json")
 	raw, err := os.ReadFile(receipt)
 	require.NoError(t, err)
-	assert.Contains(t, string(raw), `{"action":"cgroup.isolate_failed",`)
-	assert.Contains(t, string(raw), `"instance_uuid":"inst/a"`)
-	assert.Contains(t, string(raw), `"error":"permission denied"`)
+	var got cgroupIsolationFailureReceipt
+	require.NoError(t, json.Unmarshal(raw, &got))
+	assert.Equal(t, "cgroup.isolate_failed", got.Action)
+	assert.Equal(t, "inst/a", got.InstanceUUID)
+	assert.Equal(t, "permission denied", got.Error)
+	assert.Zero(t, got.CPULimit)
+	assert.Zero(t, got.MemLimitMB)
+	assert.False(t, got.OccurredAt.IsZero())
 }
 
 // TestCgroupIsolationEnabledByEnv 锁定运行期逃生开关的取值口径（默认开启）。
