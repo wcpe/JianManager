@@ -205,3 +205,21 @@ it('代理服旧的 TPS 缺测值不显示为负数或停摆，真实零值仍�
   expect(snapshot(-1)).toMatchObject({ tps: null, heartbeat: [null], series: { tps: [] } })
   expect(snapshot(0)).toMatchObject({ tps: 0, heartbeat: [false] })
 })
+
+it('当前值不能跨缺测断点回填，历史点仍保留，零值可用', () => {
+  const end = Date.parse('2026-12-01T12:10:00Z')
+  const sample = (avg: number | null, seconds: number) => ({
+    ts: new Date(end - seconds * 1000).toISOString(), avg, min: avg, max: avg,
+  })
+  for (const last of [null, -1, 0]) {
+    const snapshot = snapshotFromSeries(['inst_tps', 'inst_players_online', 'inst_heap_used'].map(metricKey => ({
+      metricKey, unit: '', world: '', points: [sample(20, 600), sample(last, 30)],
+    })), end)
+    const current = last === 0 ? 0 : null
+    expect(snapshot).toMatchObject({ tps: current, players: current, memUsedBytes: current })
+    expect(snapshot.series?.tps[0]?.value).toBe(20)
+  }
+  expect(snapshotFromSeries([{
+    metricKey: 'inst_tps', unit: 'tps', world: '', points: [sample(0, 90)],
+  }], end).tps).toBeNull()
+})

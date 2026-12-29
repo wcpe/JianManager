@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { Card } from '@jianmanager/ui/components/card'
 import { cn } from '@jianmanager/ui'
 import { isInstanceProcessStopped } from '@/lib/metrics/metrics-source'
-import type { InstanceMetricsData } from '@/lib/instances/instance-metrics'
+import { readInstanceCpu, type InstanceMetricsData } from '@/lib/instances/instance-metrics'
 import type { ServerStateResponse } from '@/lib/console/server-state'
 
 type HealthState = 'reachable' | 'timeout' | 'unreachable' | 'unknown'
@@ -199,7 +199,7 @@ export default function MonitorKpiStrip({
   const { t } = useTranslation()
 
   const stopped = isInstanceProcessStopped(status)
-  const cpu = finiteNumber(metrics?.cpuPercent)
+  const cpu = finiteNumber(readInstanceCpu(metrics))
   const cpuWarn = cpu != null && cpu > 85
 
   const mem = finiteNumber(metrics?.memoryMb)

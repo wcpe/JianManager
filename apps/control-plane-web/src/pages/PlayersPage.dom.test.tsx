@@ -9,6 +9,7 @@ import { server } from '@jianmanager/devmock/server'
 import { db } from '@jianmanager/devmock/db'
 import { useAuthStore } from '@/stores/auth'
 import type { Session } from '@jianmanager/devmock/handlers/domains/auth'
+import { PlayersLiveTabView } from '@/components/views/players/PlayersPageView'
 import PlayersPage from './PlayersPage'
 
 /** 
@@ -138,6 +139,8 @@ describe('PlayersPage（mock 假后端）', () => {
   it.each([
     { total: 2, succeeded: 1, failed: 1 },
     { total: 0, succeeded: 0, failed: 0 },
+    { total: 0, succeeded: 0, failed: 0, scopeIncomplete: true, unknownTargets: true },
+    { total: 2, succeeded: 1, failed: 1, scopeIncomplete: true, unknownTargets: true },
     { total: 1, succeeded: 1, failed: 0, scopeIncomplete: true },
   ])('按原群组解封，未完整生效时不提示成功 $total/$succeeded/$failed', async (result) => {
     const user = userEvent.setup()
@@ -160,19 +163,30 @@ describe('PlayersPage（mock 假后端）', () => {
     await user.click(within(dialog).getByRole('button', { name: '解封' }))
     await waitFor(() => expect(failure).toHaveBeenCalled())
     expect(success).not.toHaveBeenCalled()
+    if ('unknownTargets' in result) expect(failure).toHaveBeenCalledWith(expect.stringContaining('缺少可核对的封禁目标'))
+    if ('unknownTargets' in result && result.total) expect(failure).toHaveBeenCalledWith(expect.stringMatching(/1.*1.*缺少可核对的封禁目标/))
     expect(body).toEqual({ networkId: 7 })
     expect(dialog).toBeVisible()
     vi.restoreAllMocks()
   })
 
+  it('心跳仅确认连通时不宣称实时在线零人', () => {
+    renderWithProviders(<PlayersLiveTabView instanceId={1} connected rosterIncomplete roster={[]} events={[]}
+      picker={{ items: [], total: 0, disabled: false, onQueryChange: vi.fn() }} onInstanceChange={vi.fn()} />)
+    expect(screen.getByText('实时在线人数未知')).toBeVisible()
+    expect(screen.queryByText('当前无在线玩家')).toBeNull()
+    expect(screen.queryByText('实时在线 0 人')).toBeNull()
+  })
+
   it('白名单只读时不渲染增删表单', async () => {
     loginMockAdmin()
     server.use(http.get('/api/v1/instances/:id/whitelist', () => Response.json({
-      available: true, players: ['ReadonlyName'], readOnly: true,
+      available: true, players: ['ReadonlyName'], readOnly: true, unresolvedCount: 1,
     })))
     renderWithProviders(<PlayersPage />, { route: '/players?tab=whitelist' })
     expect(await screen.findByText('ReadonlyName')).toBeVisible()
     expect(screen.getByText(/只读/)).toBeVisible()
+    expect(screen.getByText(/1 个白名单档案无法解析姓名/)).toBeVisible()
     expect(screen.queryByPlaceholderText('输入玩家名加入白名单')).toBeNull()
     expect(screen.queryByRole('button', { name: '删除' })).toBeNull()
   })

@@ -79,8 +79,8 @@ const WINDOW_RESOLUTION: MetricResolution = 'raw'
 /** 侧栏 5m raw 约 10 个样本，比 1h 聚合的 12 个桶更少，且不混入上一小时的旧 CPU 口径。 */
 const LIGHT_RANGE = '5m'
 
-/** CPU 只看最新原始样本，以服务端查询结束时间判断新鲜度，避免浏览器时钟偏差。 */
-function latestCpu(points: SeriesPoint[], asOf?: number): number | null {
+/** 当前读数只看最新原始样本，以服务端查询结束时间判断新鲜度，避免浏览器时钟偏差。 */
+function latestValue(points: SeriesPoint[], asOf?: number): number | null {
   const point = points.at(-1)
   if (point?.avg == null || !Number.isFinite(point.avg) || point.avg < 0) return null
   if (asOf != null && Number.isFinite(asOf)) {
@@ -88,15 +88,6 @@ function latestCpu(points: SeriesPoint[], asOf?: number): number | null {
     if (!Number.isFinite(sampledAt) || asOf - sampledAt >= MAX_AGE_MS) return null
   }
   return point.avg
-}
-
-/** 末点有效值（avg 口径，与图表一致）；全为缺测时 null。 */
-function lastAvg(points: SeriesPoint[]): number | null {
-  for (let i = points.length - 1; i >= 0; i--) {
-    const v = points[i]?.avg
-    if (v != null && Number.isFinite(v)) return v
-  }
-  return null
 }
 
 /** 单实例序列组 → 行内快照（纯函数，导出供针对性测试）。 */
@@ -107,11 +98,11 @@ export function snapshotFromSeries(series: MetricSeries[], asOf?: number): Insta
     p.avg != null && p.avg < 0 ? { ...p, avg: null } : p,
   )
   return {
-    tps: lastAvg(tpsPoints),
-    cpuPct: latestCpu(byKey.get('inst_cpu_pct')?.points ?? [], asOf),
-    memUsedBytes: lastAvg(byKey.get('inst_heap_used')?.points ?? []),
-    players: lastAvg(byKey.get('inst_players_online')?.points ?? []),
-    playersMax: lastAvg(byKey.get('inst_players_max')?.points ?? []),
+    tps: latestValue(tpsPoints, asOf),
+    cpuPct: latestValue(byKey.get('inst_cpu_pct')?.points ?? [], asOf),
+    memUsedBytes: latestValue(byKey.get('inst_heap_used')?.points ?? [], asOf),
+    players: latestValue(byKey.get('inst_players_online')?.points ?? [], asOf),
+    playersMax: latestValue(byKey.get('inst_players_max')?.points ?? [], asOf),
     // 心跳三态：缺测 null、值 >0 活跃、=0 停摆（TPS 归零即无活动）。
     heartbeat: tpsPoints.slice(-HEARTBEAT_SLOTS).map((p) => (p.avg == null ? null : p.avg > 0)),
     /* 

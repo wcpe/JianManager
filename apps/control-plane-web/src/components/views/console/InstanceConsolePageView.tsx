@@ -72,7 +72,7 @@ import { isInstanceProcessStopped } from '@/lib/metrics/metrics-source'
 import { instanceLifecycleControls, instanceLifecyclePresentation } from '@/lib/instances/instance-lifecycle-status'
 import { isInstanceToolTab } from '@/lib/instances/instance-console-tabs'
 import type { TabKey } from '@/lib/instances/instance-console-tabs'
-import { readTickMetrics, type InstanceMetricsData } from '@/lib/instances/instance-metrics'
+import { readInstanceCpu, readTickMetrics, type InstanceMetricsData } from '@/lib/instances/instance-metrics'
 import type { InstanceInfo } from '@/lib/instances/instance-types'
 import { instanceStatusLevel } from '@jianmanager/ui/lib/threshold'
 
@@ -282,6 +282,7 @@ export function InstanceConsolePageView({
     ? t('instances.lifecycle.lastOperationFailed') : t('serverConsole.lastStartFailed')
   const stopped = isInstanceProcessStopped(instance.status)
   const richMetricsAvailable = metrics?.probeAvailable ?? false
+  const cpu = readInstanceCpu(metrics)
   const { tps, msptMillis, tpsLow, msptHigh } = readTickMetrics(metrics)
   const { netRx, netTx } = metricPreferences.visible
   const rx = lastPoint(metricSeries?.netRx)
@@ -553,11 +554,11 @@ export function InstanceConsolePageView({
                     <InstanceMetricCard
                       metric="cpu"
                       label={t('serverConsole.cpu')}
-                      value={`${Math.round(metrics?.cpuPercent ?? 0)}%`}
+                      value={cpu == null ? t('metrics.unavailable') : `${Math.round(cpu)}%`}
                       points={metricSeries?.cpu}
                       style={metricPreferences.style}
                       color="var(--chart-4)"
-                      tone={(metrics?.cpuPercent ?? 0) > 85 ? 'warn' : undefined}
+                      tone={cpu != null && cpu > 85 ? 'warn' : undefined}
                       testId="instance-metric-card-cpu"
                       className="xl:min-w-0 xl:flex-1"
                     />

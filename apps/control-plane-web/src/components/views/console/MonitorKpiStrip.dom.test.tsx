@@ -236,3 +236,10 @@ describe('MonitorKpiStrip', () => {
     expect(within(ports).queryByText('未声明端口')).not.toBeInTheDocument()
   })
 })
+
+it.each([[false, 95, '—'], [true, 0, '0%'], [true, 12.5, '13%']] as const)(
+  'CPU 可用位 %s 决定是否显示 %s', (cpuAvailable, cpuPercent, expected) => {
+    renderWithProviders(<MonitorKpiStrip status="RUNNING" metrics={metrics({ cpuAvailable, cpuPercent })} />)
+    expect(within(screen.getByTestId('monitor-kpi-cpu')).getByText(expected)).toBeVisible()
+  },
+)

@@ -224,6 +224,18 @@ describe('InstancePlayersSegment（mock 假后端）', () => {
     expect(bans.getByText('Alice').closest('tr')).toHaveTextContent('已解除')
   })
 
+  it('白名单仅有未解析档案时显示实际总数和缺失提示', async () => {
+    loginMockAdmin()
+    server.use(http.get(API('/instances/1/whitelist'), () => HttpResponse.json({
+      instanceId: 1, available: true, players: [], readOnly: true, unresolvedCount: 2,
+    })))
+    renderWithProviders(<InstancePlayersSegment instanceId={1} />)
+    const whitelist = within(panelByTitle('白名单'))
+    expect(await whitelist.findByText(/2 个白名单档案无法解析姓名/)).toBeVisible()
+    expect(whitelist.getByText('白名单成员').parentElement).toHaveTextContent('白名单成员2')
+    expect(whitelist.queryByText(/白名单为空/)).toBeNull()
+  })
+
   it('只读白名单展示成员，收起写入口', async () => {
     loginMockAdmin()
     server.use(http.get(API('/instances/1/whitelist'), () => HttpResponse.json({

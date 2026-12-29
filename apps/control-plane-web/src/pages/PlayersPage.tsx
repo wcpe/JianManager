@@ -110,7 +110,7 @@ export default function PlayersPage() {
   const [livePick, setLivePick] = useState<InstanceInfo | null>(null)
   // 未选即首个实例（候选异步到达后自动落位，与原先一致）；选中态优先，且不随候选窗口收窄而漂移。
   const liveEffective = livePick ?? liveFeed.defaultInstance ?? null
-  const { connected, roster, events } = usePlayerEvents(tab === 'live' ? liveEffective?.id ?? null : null)
+  const { connected, rosterIncomplete, roster, events } = usePlayerEvents(tab === 'live' ? liveEffective?.id ?? null : null)
 
   // ── 封禁记录 ──
   const [bansActiveOnly, setBansActiveOnly] = useState(false)
@@ -190,6 +190,7 @@ export default function PlayersPage() {
       liveInstanceId={liveEffective?.id ?? null}
       onLiveInstanceChange={(_id, inst) => setLivePick(inst ?? null)}
       probeConnected={connected}
+      rosterIncomplete={rosterIncomplete}
       roster={roster}
       events={events}
       bans={bans}

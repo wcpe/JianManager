@@ -17,3 +17,12 @@ describe('ContextChip 实例摘要', () => {
     expect((await screen.findByText(/32%/)).textContent).toBe('CPU 32% · 2G' + suffix)
   })
 })
+
+it('实例 CPU 缺测时隐藏占位值，内存仍可见', async () => {
+  loginMockUser()
+  server.use(http.get(API('/instances/1/metrics'), () => HttpResponse.json({
+    probeAvailable: true, tps: -1, cpuAvailable: false, cpuPercent: 95, memoryMb: 2048,
+  })))
+  renderWithProviders(<ContextChip chipKey="instance-1" label="demo" entity={{ type: 'instance', id: 1 }} onRemove={vi.fn()} />)
+  expect((await screen.findByText(/2G/)).textContent).toBe('2G')
+})

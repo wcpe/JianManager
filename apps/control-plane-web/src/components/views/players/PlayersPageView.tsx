@@ -487,6 +487,7 @@ export interface PlayersLiveTabViewProps {
   /** 探针是否在位连接（false 时降级提示）。 */
   connected: boolean
   /** 实时在线名册（探针在位时由事件流维护）。 */
+  rosterIncomplete?: boolean
   roster: RosterEntry[]
   /** 最近事件流（倒序）。 */
   events: PlayerEventRow[]
@@ -501,6 +502,7 @@ export function PlayersLiveTabView({
   instanceId,
   onInstanceChange,
   connected,
+  rosterIncomplete,
   roster,
   events,
 }: PlayersLiveTabViewProps) {
@@ -582,9 +584,16 @@ export function PlayersLiveTabView({
             {/* 实时在线名册 */}
             <div className="border rounded-lg">
               <div className="px-3 py-2 border-b bg-muted/50 text-sm font-medium">
-                {t('players.liveOnlineCount', { count: roster.length })}
+                {connected && !rosterIncomplete
+                  ? t('players.liveOnlineCount', { count: roster.length })
+                  : t('players.liveRosterUnknown')}
               </div>
-              {roster.length === 0 ? (
+              {connected && rosterIncomplete && (
+                <p className="px-3 py-2 text-xs text-status-warning" role="status">
+                  {t('players.liveRosterPartial', { count: roster.length })}
+                </p>
+              )}
+              {roster.length === 0 ? connected && !rosterIncomplete && (
                 <p className="text-center text-muted-foreground text-sm py-6">{t('players.liveNoOnline')}</p>
               ) : (
                 <Table>
@@ -888,6 +897,9 @@ export function PlayersWhitelistTabView({
         <p className="text-muted-foreground text-sm">{t('players.noBackends')}</p>
       ) : (
         <>
+          {!!whitelist?.unresolvedCount && (
+            <p role="status" className="mb-2 text-sm text-status-warning">{t('players.whitelistUnresolved', { count: whitelist.unresolvedCount })}</p>
+          )}
           {whitelist?.readOnly && <p className="mb-2 text-sm text-muted-foreground">{t('players.whitelistReadOnly')}</p>}
           {whitelist?.available && !whitelist.readOnly && (
             <form onSubmit={(e) => void add(e)} className="flex gap-2 mb-4 max-w-md">
@@ -940,7 +952,7 @@ export function PlayersWhitelistTabView({
                       )}
                     </TableRow>
                   ))}
-                  {(!whitelist || whitelist.players.length === 0) && (
+                  {(whitelist?.available && !whitelist.unresolvedCount && whitelist.players.length === 0) && (
                     <TableRow>
                       <TableCell colSpan={whitelist?.readOnly ? 1 : 2} className="text-center text-muted-foreground">
                         {t('players.whitelistEmpty')}
@@ -1006,6 +1018,7 @@ export interface PlayersPageViewProps {
   /** 探针是否在位连接（降级提示用）。 */
   probeConnected: boolean
   /** 实时在线名册（订阅结果，由容器注入）。 */
+  rosterIncomplete?: boolean
   roster: RosterEntry[]
   /** 最近事件流（订阅结果，由容器注入）。 */
   events: PlayerEventRow[]
@@ -1058,6 +1071,7 @@ export function PlayersPageView({
   liveInstanceId,
   onLiveInstanceChange,
   probeConnected,
+  rosterIncomplete,
   roster,
   events,
   bans,
@@ -1127,6 +1141,7 @@ export function PlayersPageView({
             instanceId={liveInstanceId}
             onInstanceChange={onLiveInstanceChange}
             connected={probeConnected}
+            rosterIncomplete={rosterIncomplete}
             roster={roster}
             events={events}
           />

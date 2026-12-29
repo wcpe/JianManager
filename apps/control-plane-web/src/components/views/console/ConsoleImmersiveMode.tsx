@@ -15,7 +15,7 @@ import {
 } from '@jianmanager/ui/components/dialog'
 import { clampRatio, findPane, instanceIdsInTrees, paneCount, paneLeaves, removePane, replacePaneInstance, reidTree, setSplitRatio, splitPane } from '@/lib/console/console-immersive-layout'
 import type { ImmersivePaneLeaf, ImmersivePaneSplit, ImmersivePaneTree, PaneSplitDirection } from '@/lib/console/console-immersive-layout'
-import { readTickMetrics } from '@/lib/instances/instance-metrics'
+import { readInstanceCpu, readTickMetrics } from '@/lib/instances/instance-metrics'
 import { terminalSessionManager } from '@/lib/console/terminal-session-manager'
 import { terminalThemeVars, type TerminalThemeId } from '@/lib/console/terminal-themes'
 
@@ -52,6 +52,7 @@ export interface ImmersiveMetricsBrief {
   /** 在线数是否可得（探针 → SLP → Query 任一来源；不可得时显「不可用」而非 0）。 */
   playersAvailable: boolean
   onlinePlayers: number
+  cpuAvailable?: boolean
   cpuPercent: number
 }
 
@@ -606,6 +607,7 @@ function ImmersiveHeader({
   const instance = paneData.instance
   const metrics = paneData.metrics
   const { tps } = readTickMetrics(metrics)
+  const cpu = readInstanceCpu(metrics)
 
   return (
     // 方案 A 命令枢纽条：单行 h-11——身份（状态点+实例名+状态徽章）| 指标段 | 动作组。
@@ -634,7 +636,7 @@ function ImmersiveHeader({
             不以 0 冒充「0 人在线」（447）。 */}
         <MetricSegment label="TPS" value={tps?.toFixed(1) ?? t('metrics.unavailable')} />
         <MetricSegment label={t('serverConsole.online')} value={metrics?.playersAvailable ? String(metrics.onlinePlayers) : t('metrics.unavailable')} />
-        <MetricSegment label="CPU" value={metrics ? `${Math.round(metrics.cpuPercent)}%` : '—'} />
+        <MetricSegment label="CPU" value={cpu != null ? `${Math.round(cpu)}%` : '—'} />
         <MetricSegment label={t('instanceDetail.consoleImmersivePaneCount')} value={`${count}/${maxPanes}`} />
       </span>
 

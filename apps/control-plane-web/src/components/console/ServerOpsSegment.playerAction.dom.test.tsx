@@ -147,6 +147,14 @@ describe('ServerOpsSegment 运维能力与玩家治理', () => {
     expect(dispatched()).toEqual(['players'])
   })
 
+  it('未解析档案不会显示为白名单空列表', async () => {
+    mocks.fetchBusinessManifest.mockResolvedValueOnce(manifest('whitelist'))
+    mocks.dispatchBusiness.mockResolvedValueOnce(output({ enabled: true, players: [], unresolvedCount: 1 }))
+    renderWithProviders(<ServerOpsSegment instanceId={1} />)
+    expect(await screen.findByText(/1 个白名单档案无法解析姓名/)).toBeVisible()
+    expect(screen.queryByText('名单为空')).toBeNull()
+  })
+
   it('概览读取失败不阻止独立的白名单查询', async () => {
     mocks.fetchBusinessManifest.mockResolvedValueOnce(manifest('status', 'whitelist'))
     mocks.dispatchBusiness.mockResolvedValueOnce({ available: false, error: '概览暂缺' })

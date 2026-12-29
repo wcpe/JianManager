@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
+import { useTranslation } from 'react-i18next'
 import { dispatchBusiness, fetchBusinessManifest } from '@/api/business'
 import { executeBusinessBatch, previewBusinessBatch } from '@/api/businessBatch'
 import { tickValue } from '@/lib/instances/instance-metrics'
@@ -90,6 +91,7 @@ interface ConfigFile extends ConfigFileInfo {
 }
 
 interface Whitelist {
+  unresolvedCount?: number
   enabled: boolean
   players: string[]
 }
@@ -493,6 +495,7 @@ function PlayersSection({ instanceId, canUpdate }: SectionProps) {
 }
 
 function WhitelistSection({ instanceId, canUpdate }: SectionProps) {
+  const { t } = useTranslation()
   const reload = useReloadServerOps(instanceId)
   const whitelist = useQuery({
     queryKey: ['serverops-whitelist', instanceId],
@@ -539,7 +542,10 @@ function WhitelistSection({ instanceId, canUpdate }: SectionProps) {
             {name} ×
           </button>
         ) : <span key={name} className="text-xs">{name}</span>)}
-        {whitelist.data.players.length === 0 && (
+        {!!whitelist.data.unresolvedCount && (
+          <span role="status" className="text-xs text-status-warning">{t('players.whitelistUnresolved', { count: whitelist.data.unresolvedCount })}</span>
+        )}
+        {!whitelist.data.unresolvedCount && whitelist.data.players.length === 0 && (
           <span className="text-xs text-muted-foreground">名单为空</span>
         )}
       </div>

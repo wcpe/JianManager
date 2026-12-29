@@ -141,7 +141,7 @@ function GovernanceSummary({
   const onlineCount = onlineError || !online || backend?.available === false
     ? '—'
     : backend?.onlineCount ?? (backend?.rosterIncomplete || (!backend && online.players.length === 0) ? '—' : online.players.length)
-  const whitelistCount = whitelist?.available ? whitelist.players.length : '—'
+  const whitelistCount = whitelist?.available ? whitelist.players.length + (whitelist.unresolvedCount ?? 0) : '—'
   const activeBanCount = bans.filter((ban) => ban.active).length
   const isDegraded = onlineError || backend?.available === false || backend?.rosterIncomplete
     || (whitelist?.available === false && !whitelistUnsupported(whitelist))
@@ -593,11 +593,14 @@ function WhitelistPanel({
     <Panel className="flex-none" icon={<ListChecks className="size-3.5" />} title={t('players.tab_whitelist')}>
       <div className="mb-3 flex items-center justify-between rounded-md bg-muted/40 px-3 py-2 text-sm">
         <span className="text-muted-foreground">{summaryLabel(t, 'players.whitelistCountLabel', '白名单成员')}</span>
-        <span className="font-semibold tabular-nums">{!whitelistLoading && whitelist?.available ? whitelist.players.length : '—'}</span>
+        <span className="font-semibold tabular-nums">{!whitelistLoading && whitelist?.available ? whitelist.players.length + (whitelist.unresolvedCount ?? 0) : '—'}</span>
       </div>
       {/* 单行输入添加：行内微交互，不属「弹出表单」模态纪律范畴。
           宽度与下方行卡片列表取同一上限——原先表单 max-w-md、列表 max-w-md、
           而在线列表却铺满整宽，同一页三种宽度策略本身就是病症之一。 */}
+      {!!whitelist?.unresolvedCount && (
+        <p role="status" className="mb-2 text-sm text-status-warning">{t('players.whitelistUnresolved', { count: whitelist.unresolvedCount })}</p>
+      )}
       {whitelist?.readOnly && <p className="mb-2 text-sm text-muted-foreground">{t('players.whitelistReadOnly')}</p>}
       {whitelist?.available && !whitelist.readOnly && (
         <form onSubmit={(e) => void add(e)} className="mb-3 flex max-w-[700px] flex-col gap-2 sm:flex-row">
@@ -627,7 +630,7 @@ function WhitelistPanel({
         whitelistUnsupported(whitelist)
           ? <p className="text-sm text-muted-foreground">{t('players.whitelistUnsupported')}</p>
           : <p className="text-sm text-status-warning">{whitelist.error || t('players.whitelistUnavailable')}</p>
-      ) : !whitelist || whitelist.players.length === 0 ? (
+      ) : !whitelist || whitelist.players.length === 0 ? !whitelist?.unresolvedCount && (
         <EmptyState
           icon={<ListChecks />}
           title={t('players.whitelistEmpty')}

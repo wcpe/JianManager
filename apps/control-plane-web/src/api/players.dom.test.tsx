@@ -17,11 +17,15 @@ function playerStream() {
   })
   return {
     response: { ok: true, body },
-    init(name: string, connected = true) {
-      const snapshot = { connected, players: name ? [{ name, server: 'lobby' }] : [] }
+    init(name: string, connected = true, rosterIncomplete = false) {
+      const snapshot = { connected, rosterIncomplete, players: name ? [{ name, server: 'lobby' }] : [] }
       stream.enqueue(new TextEncoder().encode('event: init\ndata: ' + JSON.stringify(snapshot) + '\n\n'))
     },
-    player(event: { type: string; playerName?: string; server?: string }) {
+    roster(name: string) {
+      const snapshot = { connected: true, players: [{ name, server: 'lobby' }] }
+      stream.enqueue(new TextEncoder().encode('event: roster\ndata: ' + JSON.stringify(snapshot) + '\n\n'))
+    },
+    player(event: { type: string; rosterReset?: boolean; playerName?: string; server?: string }) {
       stream.enqueue(new TextEncoder().encode('event: player\ndata: ' + JSON.stringify(event) + '\n\n'))
     },
     close: () => stream.close(),
@@ -52,6 +56,29 @@ describe('玩家事件订阅', () => {
     const current = hook.result.current
     await act(async () => stream.player({ type: 'heartbeat' }))
     expect(hook.result.current).toBe(current)
+    hook.unmount()
+    stream.close()
+  })
+
+  it('心跳恢复和重订阅保留名单不完整状态，仅完整快照结束降级且保留事件历史', async () => {
+    const stream = playerStream()
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(stream.response))
+    const hook = renderHook(() => usePlayerEvents(1))
+    await act(async () => stream.init('', false))
+    await act(async () => stream.player({ type: 'heartbeat' }))
+    expect(hook.result.current).toMatchObject({ connected: true, rosterIncomplete: true, roster: [] })
+    await act(async () => stream.init('Alex', true, true))
+    expect(hook.result.current.rosterIncomplete).toBe(true)
+    await act(async () => stream.player({ type: 'connected' }))
+    expect(hook.result.current.rosterIncomplete).toBe(true)
+    const history = hook.result.current.events
+    await act(async () => stream.roster('Alice'))
+    expect(hook.result.current.rosterIncomplete).toBe(false)
+    expect(hook.result.current.roster[0]?.name).toBe('Alice')
+    expect(hook.result.current.events).toBe(history)
+    await act(async () => stream.player({ type: 'heartbeat', rosterReset: true }))
+    expect(hook.result.current).toMatchObject({ roster: [], connected: true, rosterIncomplete: true })
+    expect(hook.result.current.events).toBe(history)
     hook.unmount()
     stream.close()
   })

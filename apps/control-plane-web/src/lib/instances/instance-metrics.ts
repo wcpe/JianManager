@@ -22,6 +22,13 @@ export function readTickMetrics(metrics?: { probeAvailable: boolean; tps: number
   }
 }
 
+/** 旧面板未提供可用位时仍显示原有读数。新面板可区分缺测与真实零值。 */
+export function readInstanceCpu(metrics?: { cpuAvailable?: boolean; cpuPercent?: number }): number | undefined {
+  const value = metrics?.cpuPercent
+  return metrics?.cpuAvailable !== false && value != null && Number.isFinite(value) && value >= 0 && value <= 100
+    ? value : undefined
+}
+
 /** 单个世界的实时统计。 */
 export interface WorldMetric {
   name: string
@@ -75,6 +82,7 @@ export interface InstanceMetricsData extends ObservedRegionSnapshot {
   memoryMb: number
   msptMillis: number
   threads: number
+  cpuAvailable?: boolean
   cpuPercent: number
   heapMaxMb: number
   uptimeSeconds: number
