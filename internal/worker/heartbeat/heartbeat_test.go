@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"runtime"
 	"strconv"
 	"syscall"
 	"testing"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/wcpe/JianManager/internal/platform/directprobe"
 	"github.com/wcpe/JianManager/internal/worker/metrics"
@@ -29,7 +31,9 @@ serverprobe_players_online 7
 serverprobe_heap_used_bytes 1073741824
 serverprobe_heap_max_bytes 2147483648
 serverprobe_threads 42
-serverprobe_system_cpu_load 0.25
+serverprobe_system_cpu_load 0.95
+serverprobe_process_cpu_load 1.0
+serverprobe_process_cpu_cores 1.0
 serverprobe_uptime_seconds 3600
 serverprobe_world_loaded_chunks{world="world"} 100
 serverprobe_world_entities{world="world"} 50
@@ -70,11 +74,39 @@ func TestCollectInstanceMetrics_ScrapesRunningWithProbe(t *testing.T) {
 	require.Equal(t, int32(7), s.PlayersOnline)
 	require.Equal(t, int64(1073741824), s.HeapUsedBytes)
 	require.Equal(t, int32(42), s.Threads)
-	require.InDelta(t, 0.25, s.CpuLoad, 1e-9)
+	require.InDelta(t, 1/float64(runtime.NumCPU()), s.CpuLoad, 1e-9)
+	require.Equal(t, new(1/float64(runtime.NumCPU())), s.ProcessCpuFraction)
 	require.Len(t, s.Worlds, 1)
 	require.Equal(t, "world", s.Worlds[0].Name)
 	require.Equal(t, int64(100), s.Worlds[0].LoadedChunks)
 	require.Equal(t, int64(50), s.Worlds[0].Entities)
+}
+
+func TestFillInstanceMetricSampleProcessCPUWire(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		snap *metrics.ProbeSnapshot
+		want *float64
+	}{
+		{"absent", nil, nil},
+		{"host only", &metrics.ProbeSnapshot{SystemCPULoad: 0.95}, nil},
+		{"idle", &metrics.ProbeSnapshot{SystemCPULoad: 0.95, ProcessCPUCores: new(0.0)}, new(0.0)},
+		{"busy", &metrics.ProbeSnapshot{ProcessCPUCores: new(float64(runtime.NumCPU()) / 8)}, new(0.125)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var sample, got workerpb.InstanceMetricSample
+			fillInstanceMetricSample(&sample, metrics.Orchestrate(tc.snap, nil, nil))
+			wire, err := proto.Marshal(&sample)
+			require.NoError(t, err)
+			require.NoError(t, proto.Unmarshal(wire, &got))
+			require.Equal(t, tc.want, got.ProcessCpuFraction)
+			if tc.want == nil {
+				require.Equal(t, -1.0, got.CpuLoad)
+			} else {
+				require.Equal(t, *tc.want, got.CpuLoad)
+			}
+		})
+	}
 }
 
 func TestCollectInstanceMetrics_ProbeErrorMarksUnavailable(t *testing.T) {

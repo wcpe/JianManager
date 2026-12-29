@@ -719,6 +719,9 @@ BridgeStatus:
     connected:
       type: boolean
       description: 探针是否已连入本机 Worker
+    connectionUnknown:
+      type: boolean
+      description: 无法核实连接状态时为 true，此时不能依据 connected 判断离线
     error:
       type: string
       description: |
@@ -749,6 +752,10 @@ BridgeStatus:
       description: 在途配置重载数
     probeVersion:
       type: string
+      description: 探针桥协议版本
+    runningVersion:
+      type: string
+      description: 当前已连接探针上报的插件版本，旧探针未上报时省略
 
 SubscriptionRequest:
   type: object

@@ -1,11 +1,15 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import api from '@/api/client'
+import { PROBE_DEPLOY_TIMEOUT_MS } from '@/lib/instances/probe-deployment'
 
-/** 探针在线更新状态（409）：连接状态 + 当前解析版本 + 上次推送时间。 */
+/** 探针在线更新状态（409）：桥连接状态 + 运行版本 + 解析目标版本 + 上次推送时间。 */
 export interface ProbeUpdateStatus {
   instanceId: number
   instanceUuid: string
   probeConnected: boolean
+  connectionUnknown?: boolean
+  /** 由当前桥会话报告。旧探针或断线时缺省。 */
+  runningVersion?: string
   versionId: number
   version: string
   versionSha256: string
@@ -26,7 +30,7 @@ export interface ProbeUpdateResult {
   instanceId: number
   deployed: boolean
   restarted: boolean
-  probeConnected: boolean
+  probeConnected?: boolean
   versionId: number
   version: string
   /** 兼容旧服务端响应；新版 UI 不再使用内嵌制品字段。 */
@@ -38,7 +42,7 @@ export interface ProbeUpdateResult {
   message: string
 }
 
-/** 查询某实例探针在线更新状态（连接/内嵌版本/上次推送）。 */
+/** 查询某实例探针在线更新状态（连接/运行版本/下发目标/上次推送）。 */
 export function useProbeUpdateStatus(instanceId: number, enabled = true) {
   return useQuery({
     queryKey: ['probe-update', instanceId],
@@ -53,7 +57,7 @@ export function useUpdateProbe(instanceId: number) {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (restart: boolean) =>
-      api.post<ProbeUpdateResult>(`/instances/${instanceId}/probe/update`, { restart }).then((r) => r.data),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['probe-update', instanceId] }),
+      api.post<ProbeUpdateResult>(`/instances/${instanceId}/probe/update`, { restart }, { timeout: PROBE_DEPLOY_TIMEOUT_MS }).then((r) => r.data),
+    onSettled: () => { void qc.invalidateQueries({ queryKey: ['probe-update', instanceId] }) },
   })
 }

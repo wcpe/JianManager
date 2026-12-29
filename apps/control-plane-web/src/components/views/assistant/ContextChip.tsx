@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 
 import api from '@/api/client'
-import type { InstanceMetricsData } from '@/lib/instances/instance-metrics'
+import { readInstanceCpu, readTickMetrics, type InstanceMetricsData } from '@/lib/instances/instance-metrics'
 import type { PageContextEntityRef } from '@/lib/assistant/page-context'
 
 /** 
@@ -92,10 +92,12 @@ export function ContextChip({
   } else if (metrics) {
     const parts: string[] = []
     if (metrics.probeAvailable) {
-      parts.push(`${t('assistant.chipCpu', 'CPU')} ${Math.round(metrics.cpuPercent)}%`)
+      const cpu = readInstanceCpu(metrics)
+      if (cpu != null) parts.push(`${t('assistant.chipCpu', 'CPU')} ${Math.round(cpu)}%`)
       parts.push(formatMb(metrics.memoryMb))
-      if (Number.isFinite(metrics.tps)) {
-        parts.push(`TPS ${Math.round(metrics.tps * 10) / 10}`)
+      const { tps } = readTickMetrics(metrics)
+      if (tps !== null) {
+        parts.push(`TPS ${Math.round(tps * 10) / 10}`)
       }
     } else if (metrics.slpAvailable || metrics.queryAvailable) {
       // 无探针但有 SLP/Query：能给的就只有版本与在线人数。

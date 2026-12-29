@@ -6,7 +6,45 @@ import { Button } from '@jianmanager/ui/components/button'
 import { Card } from '@jianmanager/ui/components/card'
 import { NativeSelect } from '@jianmanager/ui/components/native-select'
 import { cn } from '@jianmanager/ui'
+import { probeResultUnknown } from '@/lib/instances/probe-deployment'
 import type { ProbeUpdateCardData } from '@/components/views/instances/MetricsSegment'
+
+type ProbeRuntime = Pick<ProbeUpdateCardData, 'connectionUnknown' | 'bridgeConnected' | 'metricsActive' | 'runningVersion'>
+
+function probeStatusLabel(data: ProbeRuntime) {
+  if (data.connectionUnknown) return 'probe.connectionUnknown'
+  if (data.bridgeConnected) return 'probe.connected'
+  return data.metricsActive ? 'probe.metricsActive' : 'probe.disconnected'
+}
+
+function RunningVersionRow({ version }: { version?: string }) {
+  const { t } = useTranslation()
+  return (
+    <div className="flex items-start justify-between gap-3">
+      <dt className="shrink-0 text-muted-foreground">{t('probe.runningVersion')}</dt>
+      <dd className="min-w-0 break-all text-right font-mono text-foreground">
+        {version || t('probe.unknownVersion')}
+      </dd>
+    </div>
+  )
+}
+
+/** 代理上的插件桥可独立连接，但面板只向后端服下发探针。 */
+export function ProxyProbeStatus({ data }: { data: ProbeRuntime }) {
+  const { t } = useTranslation()
+  return (
+    <Card data-testid="probe-settings-card" className="min-w-0 space-y-3 p-4">
+      <div className="flex items-center gap-2 text-sm font-semibold">
+        <Radar className="size-4" aria-hidden="true" />
+        {t(probeStatusLabel(data))}
+      </div>
+      <dl className="text-xs">
+        <RunningVersionRow version={data.runningVersion} />
+      </dl>
+      <p className="text-xs text-muted-foreground">{t('probe.proxyReadOnly')}</p>
+    </Card>
+  )
+}
 
 /**
  * 探针设置分区的展示层（无取数）：与监控页共用同一份状态语义，但改为设置工作台卡片排版。
@@ -27,12 +65,8 @@ export function ProbeSettingsCard({
 }) {
   const { t } = useTranslation()
   const [noticeVisible, setNoticeVisible] = useState(false)
-  const probeRunning = data.bridgeConnected || data.metricsActive
-  const statusLabel = data.bridgeConnected
-    ? t('probe.connected')
-    : data.metricsActive
-      ? t('probe.metricsActive')
-      : t('probe.disconnected')
+  const probeRunning = !data.connectionUnknown && (data.bridgeConnected || data.metricsActive)
+  const statusLabel = t(probeStatusLabel(data))
 
   const showNotice = () => {
     setNoticeVisible(true)
@@ -45,6 +79,10 @@ export function ProbeSettingsCard({
       notify('success', r.restarted ? t('probe.updatedRestarted') : t('probe.updatedPending'))
       showNotice()
     } catch (e) {
+      if (probeResultUnknown(e)) {
+        notify('error', t('probe.updateUnknown'))
+        return
+      }
       const msg = (e as { response?: { data?: { message?: string } } })?.response?.data?.message
       notify('error', msg ? `${t('probe.updateFailed')}：${msg}` : t('probe.updateFailed'))
     }
@@ -55,6 +93,10 @@ export function ProbeSettingsCard({
       notify('success', t('probe.versionChanged'))
       showNotice()
     } catch (e) {
+      if (probeResultUnknown(e)) {
+        notify('error', t('probe.updateUnknown'))
+        return
+      }
       const msg = (e as { response?: { data?: { message?: string } } })?.response?.data?.message
       notify('error', msg || t('probe.versionChangeFailed'))
     }
@@ -120,10 +162,10 @@ export function ProbeSettingsCard({
 
       <div className="grid min-w-0 grid-cols-1 gap-3 xl:grid-cols-[minmax(0,1fr)_minmax(0,.8fr)]">
         <Card className="min-w-0 p-3.5">
-          <div className="text-xs font-semibold text-foreground">{t('probe.uiVersionTitle', { defaultValue: '探针版本' })}</div>
+          <div className="text-xs font-semibold text-foreground">{t('probe.selectedVersion')}</div>
           <div className="mt-3 space-y-3 text-xs">
             <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-              <span className="font-mono text-lg font-semibold tracking-[-.02em] text-foreground">
+              <span className="min-w-0 break-all font-mono text-lg font-semibold tracking-[-.02em] text-foreground">
                 {data.version || '—'}
               </span>
               {data.versionOrigin && (
@@ -138,7 +180,7 @@ export function ProbeSettingsCard({
               </label>
               <NativeSelect
                 id={`probe-version-${instanceId}`}
-                className="min-w-0 w-full text-xs sm:min-w-52 sm:w-auto"
+                className="w-full min-w-0 max-w-full text-xs sm:w-auto"
                 size="sm"
                 value={String(data.selectionVersionId)}
                 disabled={data.changing || data.selectableVersions.length === 0}
@@ -159,10 +201,7 @@ export function ProbeSettingsCard({
         <Card className="min-w-0 p-3.5">
           <div className="text-xs font-semibold text-foreground">{t('probe.uiRuntimeTitle', { defaultValue: '运行信息' })}</div>
           <dl className="mt-3 space-y-2 text-[11px]">
-            <div className="flex items-start justify-between gap-3">
-              <dt className="text-muted-foreground">{t('probe.selectedVersion')}</dt>
-              <dd className="min-w-0 truncate text-right font-mono text-foreground">{data.version || '—'}</dd>
-            </div>
+            <RunningVersionRow version={data.runningVersion} />
             <div className="flex items-start justify-between gap-3">
               <dt className="text-muted-foreground">{t('probe.uiOrigin')}</dt>
               <dd className="min-w-0 truncate text-right text-foreground">
@@ -184,7 +223,7 @@ export function ProbeSettingsCard({
           {data.versionError || t('probe.noVersion')}
         </div>
       )}
-      {!probeRunning && data.versionId > 0 && (
+      {!data.connectionUnknown && !probeRunning && data.versionId > 0 && (
         <div className="rounded-xl border border-status-warning/30 bg-status-warning/[0.08] px-3 py-2 text-xs text-status-warning">
           {t('probe.installHint')}
         </div>

@@ -487,6 +487,7 @@ export interface PlayersLiveTabViewProps {
   /** 探针是否在位连接（false 时降级提示）。 */
   connected: boolean
   /** 实时在线名册（探针在位时由事件流维护）。 */
+  rosterIncomplete?: boolean
   roster: RosterEntry[]
   /** 最近事件流（倒序）。 */
   events: PlayerEventRow[]
@@ -501,6 +502,7 @@ export function PlayersLiveTabView({
   instanceId,
   onInstanceChange,
   connected,
+  rosterIncomplete,
   roster,
   events,
 }: PlayersLiveTabViewProps) {
@@ -582,9 +584,16 @@ export function PlayersLiveTabView({
             {/* 实时在线名册 */}
             <div className="border rounded-lg">
               <div className="px-3 py-2 border-b bg-muted/50 text-sm font-medium">
-                {t('players.liveOnlineCount', { count: roster.length })}
+                {connected && !rosterIncomplete
+                  ? t('players.liveOnlineCount', { count: roster.length })
+                  : t('players.liveRosterUnknown')}
               </div>
-              {roster.length === 0 ? (
+              {connected && rosterIncomplete && (
+                <p className="px-3 py-2 text-xs text-status-warning" role="status">
+                  {t('players.liveRosterPartial', { count: roster.length })}
+                </p>
+              )}
+              {roster.length === 0 ? connected && !rosterIncomplete && (
                 <p className="text-center text-muted-foreground text-sm py-6">{t('players.liveNoOnline')}</p>
               ) : (
                 <Table>
@@ -704,7 +713,7 @@ export interface PlayersBansTabViewProps {
   /** 筛选变更上报（容器写回并触发重新取数）。 */
   onActiveOnlyChange: (activeOnly: boolean) => void
   /** 解封上报；返回是否成功——成功才收起确认弹窗（失败保留弹窗便于重试，与原页一致）。 */
-  onUnban: (name: string) => Promise<boolean>
+  onUnban: (record: BanRecord) => Promise<boolean>
 }
 
 /** 封禁记录 Tab：记录表 + 作用域列 + 行内解封（二次确认，scope=group 角色门禁）。 */
@@ -716,16 +725,23 @@ export function PlayersBansTabView({
   onUnban,
 }: PlayersBansTabViewProps) {
   const { t } = useTranslation()
-  const [pending, setPending] = useState<string | null>(null)
+  const [pending, setPending] = useState<BanRecord | null>(null)
+  const [unbanning, setUnbanning] = useState(false)
 
   const doUnban = async () => {
     if (!pending) return
     const target = pending
     // 原页仅在 mutation 成功回调里 setPending(null)：失败保留弹窗，便于用户重试或取消。
-    if (await onUnban(target)) setPending(null)
+    setUnbanning(true)
+    try {
+      if (await onUnban(target)) setPending(null)
+    } finally {
+      setUnbanning(false)
+    }
   }
 
-  const scopeLabel = (scope: string) => t(`players.scope_${scope}`, { defaultValue: scope })
+  const scopeLabel = ({ scope, scopeId }: BanRecord) =>
+    t(`players.scope_${scope}`, { defaultValue: scope }) + (scope === 'global' ? '' : ` #${scopeId}`)
 
   return (
     <div>
@@ -759,7 +775,7 @@ export function PlayersBansTabView({
                 <TableRow key={b.id}>
                   <TableCell className="font-medium">{b.playerName}</TableCell>
                   <TableCell className="text-muted-foreground">{b.reason || '--'}</TableCell>
-                  <TableCell>{scopeLabel(b.scope)}</TableCell>
+                  <TableCell>{scopeLabel(b)}</TableCell>
                   <TableCell className="text-muted-foreground">{b.operator?.username || '--'}</TableCell>
                   <TableCell className="text-muted-foreground">{new Date(b.createdAt).toLocaleString()}</TableCell>
                   <TableCell>
@@ -770,7 +786,7 @@ export function PlayersBansTabView({
                   </TableCell>
                   <TableCell className="text-right">
                     {b.active && (
-                      <Button variant="link" size="xs" className="h-auto p-0" onClick={() => setPending(b.playerName)}>
+                      <Button variant="link" size="xs" className="h-auto p-0" onClick={() => setPending(b)}>
                         {t('players.unban')}
                       </Button>
                     )}
@@ -793,7 +809,8 @@ export function PlayersBansTabView({
       <DangerConfirm
         open={pending !== null}
         title={t('players.unbanTitle')}
-        description={t('players.unbanConfirm', { player: pending || '' })}
+        pending={unbanning}
+        description={pending ? t('players.unbanConfirm', { player: pending.playerName, scope: scopeLabel(pending) }) : ''}
         confirmLabel={t('players.unban')}
         scope="group"
         onConfirm={() => void doUnban()}
@@ -880,20 +897,26 @@ export function PlayersWhitelistTabView({
         <p className="text-muted-foreground text-sm">{t('players.noBackends')}</p>
       ) : (
         <>
-          <form onSubmit={(e) => void add(e)} className="flex gap-2 mb-4 max-w-md">
-            {/* 换用 Input 原语（同页其它输入框都走它，原生 <input> 会丢焦点环与主题变量）；
-                原先只有 placeholder，读屏取不到名字，故显式给 aria-label。 */}
-            <Input
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              className="flex-1"
-              placeholder={t('players.whitelistAddPlaceholder')}
-              aria-label={t('players.whitelistAddPlaceholder')}
-            />
-            <Button type="submit" disabled={pending || !name.trim()}>
-              {t('players.whitelistAdd')}
-            </Button>
-          </form>
+          {!!whitelist?.unresolvedCount && (
+            <p role="status" className="mb-2 text-sm text-status-warning">{t('players.whitelistUnresolved', { count: whitelist.unresolvedCount })}</p>
+          )}
+          {whitelist?.readOnly && <p className="mb-2 text-sm text-muted-foreground">{t('players.whitelistReadOnly')}</p>}
+          {whitelist?.available && !whitelist.readOnly && (
+            <form onSubmit={(e) => void add(e)} className="flex gap-2 mb-4 max-w-md">
+              {/* 换用 Input 原语（同页其它输入框都走它，原生 <input> 会丢焦点环与主题变量）；
+                  原先只有 placeholder，读屏取不到名字，故显式给 aria-label。 */}
+              <Input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                className="flex-1"
+                placeholder={t('players.whitelistAddPlaceholder')}
+                aria-label={t('players.whitelistAddPlaceholder')}
+              />
+              <Button type="submit" disabled={pending || !name.trim()}>
+                {t('players.whitelistAdd')}
+              </Button>
+            </form>
+          )}
 
           {isLoading ? (
             <p className="text-muted-foreground">{t('common.loading')}</p>
@@ -906,30 +929,32 @@ export function PlayersWhitelistTabView({
               </Button>
             </div>
           ) : whitelist && !whitelist.available ? (
-            <p className="text-sm text-amber-600">{t('players.whitelistUnavailable')}</p>
+            <p className="text-sm text-amber-600">{whitelist.error || t('players.whitelistUnavailable')}</p>
           ) : (
             <div className="border rounded-lg max-w-md">
               <Table>
                 <TableHeader className="bg-muted/50">
                   <TableRow>
                     <TableHead>{t('players.playerName')}</TableHead>
-                    <TableHead className="text-right">{t('common.actions')}</TableHead>
+                    {!whitelist?.readOnly && <TableHead className="text-right">{t('common.actions')}</TableHead>}
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {whitelist?.players.map((p) => (
                     <TableRow key={p}>
                       <TableCell className="font-medium">{p}</TableCell>
-                      <TableCell className="text-right">
-                        <Button variant="link" size="xs" className="h-auto p-0 text-status-danger hover:text-status-danger" onClick={() => void onRemove(p)}>
-                          {t('common.delete')}
-                        </Button>
-                      </TableCell>
+                      {!whitelist.readOnly && (
+                        <TableCell className="text-right">
+                          <Button variant="link" size="xs" className="h-auto p-0 text-status-danger hover:text-status-danger" onClick={() => void onRemove(p)}>
+                            {t('common.delete')}
+                          </Button>
+                        </TableCell>
+                      )}
                     </TableRow>
                   ))}
-                  {(!whitelist || whitelist.players.length === 0) && (
+                  {(whitelist?.available && !whitelist.unresolvedCount && whitelist.players.length === 0) && (
                     <TableRow>
-                      <TableCell colSpan={2} className="text-center text-muted-foreground">
+                      <TableCell colSpan={whitelist?.readOnly ? 1 : 2} className="text-center text-muted-foreground">
                         {t('players.whitelistEmpty')}
                       </TableCell>
                     </TableRow>
@@ -993,6 +1018,7 @@ export interface PlayersPageViewProps {
   /** 探针是否在位连接（降级提示用）。 */
   probeConnected: boolean
   /** 实时在线名册（订阅结果，由容器注入）。 */
+  rosterIncomplete?: boolean
   roster: RosterEntry[]
   /** 最近事件流（订阅结果，由容器注入）。 */
   events: PlayerEventRow[]
@@ -1005,7 +1031,7 @@ export interface PlayersPageViewProps {
   /** 筛选变更上报。 */
   onBansActiveOnlyChange: (activeOnly: boolean) => void
   /** 解封上报；成功才收起确认弹窗。 */
-  onUnban: (name: string) => Promise<boolean>
+  onUnban: (record: BanRecord) => Promise<boolean>
   /** 白名单的后端子服候选与键入上报（容器按 `tab === 'whitelist'` 门控的服务端搜索注入）。 */
   whitelistPicker: PlayersInstancePickerInjection
   /** 白名单查询目标实例 id（容器解析「未选即首个」）；null 表示无候选。 */
@@ -1045,6 +1071,7 @@ export function PlayersPageView({
   liveInstanceId,
   onLiveInstanceChange,
   probeConnected,
+  rosterIncomplete,
   roster,
   events,
   bans,
@@ -1114,6 +1141,7 @@ export function PlayersPageView({
             instanceId={liveInstanceId}
             onInstanceChange={onLiveInstanceChange}
             connected={probeConnected}
+            rosterIncomplete={rosterIncomplete}
             roster={roster}
             events={events}
           />

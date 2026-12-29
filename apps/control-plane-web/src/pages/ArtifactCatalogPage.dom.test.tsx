@@ -54,7 +54,7 @@ describe('服务端制品版本', () => {
     const references = { legacyRefCount: 7, currentBindings: 3, rollbackBindings: 2, catalogVersions: 0 }
     server.use(http.get(API('/artifact-catalog/assets/1'), () => HttpResponse.json({ assetId: 1, versions: [], references })))
     renderWithProviders(<Workspace />, { route: catalogPath })
-    await screen.findByText('paper-1.20.4')
+    await screen.findByRole('button', { name: '导入制品' })
     expect(window.location.pathname).toBe(catalogPath)
     const row = await assetRow('paper-1.20.4')
     expect(row.getByText('待整理')).toBeVisible()
@@ -179,6 +179,8 @@ describe('服务端制品版本', () => {
     await user.type(dialog.getByLabelText('名称（可选）'), 'Synthetic')
     await user.upload(dialog.getByLabelText('文件'), new File([`jar-${type}`], 'synthetic.jar'))
     await user.click(dialog.getByRole('button', { name: '导入制品' }))
+    // 导入先按类型刷新，名称防抖生效后才只剩新制品。等最终结果，避免检查已卸载的中间行。
+    expect(await screen.findByText('共 1 条')).toBeVisible()
     const row = await assetRow('Synthetic')
     expect(row.getByText('待整理')).toBeVisible()
     expect(row.getByRole('button', { name: '登记版本' })).toBeEnabled()

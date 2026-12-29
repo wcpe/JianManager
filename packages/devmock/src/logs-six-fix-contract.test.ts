@@ -30,7 +30,7 @@ async function exportRows(params: Record<string, string>) {
 describe('日志mock必须验证scope/view而非恒成功', () => {
   it('同view固定页、整窗真实区分，并拒绝错配scope/入页游标/页大小', async () => {
     const collection = db<{ id: number; source: string; level: string; message: string; time: string; nodeId: number; instanceId: number }>('logs')
-    for (const row of collection.list()) collection.remove(row.id)
+    collection.clear()
     for (let index = 0; index < 161; index++) collection.insert({ id: index + 1, source: 'instance', level: 'info', message: `mock-${index}`, time: new Date(Date.now() - index).toISOString(), nodeId: 1, instanceId: 1 })
     db<{ id: number; status: number }>('nodes').insert({ id: 99, status: 0 })
     collection.insert({ id: 1000, source: 'instance', level: 'info', message: 'mock-offline', time: new Date().toISOString(), nodeId: 99, instanceId: 99 })
@@ -62,7 +62,7 @@ describe('日志mock必须验证scope/view而非恒成功', () => {
       event_id: `boundary-event-${index}`, fields: { original: `UTC原始边界-${index}` },
     }))
     const collection = db<(typeof rows)[number]>('logs')
-    for (const row of collection.list()) collection.remove(row.id)
+    collection.clear()
     for (const row of rows) collection.insert(row)
     const scope = { view: 'node_instance', from, to, limit: '100' }
     const expected = [rows[1], rows[0]]

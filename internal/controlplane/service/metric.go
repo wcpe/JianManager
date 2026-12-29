@@ -273,6 +273,14 @@ func (s *MetricService) Ingest(samples []Sample) error {
 	})
 }
 
+// instanceCPUPercent 只接收新版节点显式提供的进程占比。旧字段可能是整机负载或单核百分比。
+func instanceCPUPercent(load *float64) *float64 {
+	if load != nil && *load >= 0 && *load <= 1 {
+		return new(*load * 100)
+	}
+	return nil
+}
+
 // IngestHeartbeat 把一次心跳负载落库为时序样本：节点 CPU/内存/磁盘/网络速率 +
 // 每实例 ServerProbe 富指标（含分世界）。网络速率据相邻心跳累计字节差推导（首拍与计数器
 // 回绕时不出速率样本）。探针不可用的实例写 NULL 断点，缺测不补假值。
@@ -368,6 +376,13 @@ func (s *MetricService) ingestHeartbeatWithCapacity(req *workerpb.HeartbeatReque
 		s.vlDropMu.Unlock()
 	}
 
+	// 代理服等没有 TPS/MSPT 的实例以负值标记缺测。保留真实的零值。
+	nonNegative := func(v float64) *float64 {
+		if v < 0 {
+			return nil
+		}
+		return ptr(v)
+	}
 	// 每实例 ServerProbe 快照（instance 维度 + 分世界 world 维度）。
 	for _, im := range req.InstanceMetrics {
 		iid := im.InstanceUuid
@@ -380,17 +395,14 @@ func (s *MetricService) ingestHeartbeatWithCapacity(req *workerpb.HeartbeatReque
 		// 探针指标（TPS/MSPT/JVM/世界）：仅探针提供。探针不可用 → TPS 写 NULL 断点（曲线断开，不补假值）。
 		if im.ProbeAvailable {
 			samples = append(samples,
-				instSample(model.MetricInstTPS, "tps", ptr(im.Tps)),
-				instSample(model.MetricInstMSPT, "ms", ptr(im.MsptMillis)),
+				instSample(model.MetricInstTPS, "tps", nonNegative(im.Tps)),
+				instSample(model.MetricInstCPUPct, "pct", instanceCPUPercent(im.ProcessCpuFraction)),
+				instSample(model.MetricInstMSPT, "ms", nonNegative(im.MsptMillis)),
 				instSample(model.MetricInstHeapUsed, "bytes", ptr(float64(im.HeapUsedBytes))),
 				instSample(model.MetricInstHeapMax, "bytes", ptr(float64(im.HeapMaxBytes))),
 				instSample(model.MetricInstThreads, "count", ptr(float64(im.Threads))),
 				instSample(model.MetricInstUptime, "seconds", ptr(im.UptimeSeconds)),
 			)
-			// 系统 CPU 0~1，<0 表示探针未取到 → 跳过该指标。
-			if im.CpuLoad >= 0 {
-				samples = append(samples, instSample(model.MetricInstCPUPct, "pct", ptr(im.CpuLoad*100)))
-			}
 			// GC 速率：探针累计 counter（次数/耗时）据相邻心跳差推导速率。
 			// 差为负（实例重启 counter 归零）→ 跳过该拍，不产生负速率假尖峰；首拍无前值同样跳过。
 			// m3 修复：读前值与写现值放进**同一段**临界区（与上方 lastNet 同构），
@@ -458,29 +470,23 @@ func (s *MetricService) ingestHeartbeatWithCapacity(req *workerpb.HeartbeatReque
 			// 探针不可用：TPS 与 GC 速率均写 NULL 断点（缺测不补假值）。
 			samples = append(samples,
 				instSample(model.MetricInstTPS, "tps", nil),
+				instSample(model.MetricInstCPUPct, "pct", nil),
 				instSample(model.MetricInstGCCount, "count_per_sec", nil),
 				instSample(model.MetricInstGCTime, "ms_per_sec", nil),
 			)
 		}
 
 		// 在线人数：仅当**在线人数本身可用**时落点，三源皆无/该指标缺测 → NULL 断点。
-		// 判定主用 im.PlayersOnlineAvailable（Worker 置位，Query 有响应但缺 numplayers 时为 false）。
-		//
-		// 兼容判定（447 复审 N1）：不置该位的旧/中间版本 Worker 有两个来源可安全回退——
-		//  · 探针可用：探针必然给出 players_online（serverprobe_players_online / 代理回退），旧 CP 亦按此判定；
-		//  · SLP 可用：`players.online` 是 SLP 协议**必带**字段（不像 Query 的 numplayers 可缺），直探命中即有真值。
-		// 中间版本 Worker 正是「有直探、置 SlpAvailable=true + 真实 PlayersOnline，但缺 players_online_available」，
-		// 若不回退会把 SLP-only 实例的在线人数整段写成 NULL，污染全网总在线合计与 bot 容量采样。
-		// **Query-only 仍不信任**：Query 可响应而缺 numplayers，回退会重新引入「伪造 0」。
-		if im.PlayersOnlineAvailable || im.ProbeAvailable || im.SlpAvailable {
+		// 真实零必须有显式可用位。旧节点未设置该位时，仅探针或 SLP 上报的正人数可以安全回填。
+		// 收到探针或 SLP 响应不代表包含人数，不能直接采用 protobuf 的默认零。
+		legacyCount := im.PlayersOnline > 0 && (im.ProbeAvailable || im.SlpAvailable)
+		if (im.PlayersOnlineAvailable && im.PlayersOnline >= 0) || legacyCount {
 			samples = append(samples, instSample(model.MetricInstPlayersOnline, "count", ptr(float64(im.PlayersOnline))))
 		} else {
 			samples = append(samples, instSample(model.MetricInstPlayersOnline, "count", nil))
 		}
 
-		// 人数上限：与在线人数同一套「可用才落点」口径，但**不做**上面那条兼容回退——
-		// 上限不像在线人数那样在三源里都必带（SLP 的 `players.max` 必带，Query 的 `maxplayers` 可缺，
-		// 探针不提供），回退会重新引入「伪造上限」。因此只看显式可用位。
+		// SLP 和 Query 都可能缺少人数上限，探针也不提供。只采用显式可用的上限。
 		if im.MaxPlayersAvailable {
 			samples = append(samples, instSample(model.MetricInstPlayersMax, "count", ptr(float64(im.MaxPlayers))))
 		} else {

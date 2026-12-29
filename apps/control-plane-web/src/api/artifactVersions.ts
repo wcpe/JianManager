@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import api from '@/api/client'
+import { PROBE_DEPLOY_TIMEOUT_MS } from '@/lib/instances/probe-deployment'
 
 export interface ArtifactPackage {
   id: number
@@ -205,8 +206,8 @@ export function useInstanceProbeVersion(instanceId: number) {
 export function useSetInstanceProbeVersion(instanceId: number) {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (versionId: number) => api.put(`/instances/${instanceId}/probe-version`, { versionId }).then((r) => r.data),
-    onSuccess: () => {
+    mutationFn: (versionId: number) => api.put(`/instances/${instanceId}/probe-version`, { versionId }, { timeout: PROBE_DEPLOY_TIMEOUT_MS }).then((r) => r.data),
+    onSettled: () => {
       qc.invalidateQueries({ queryKey: ['instance-probe-version', instanceId] })
       qc.invalidateQueries({ queryKey: ['probe-update', instanceId] })
     },

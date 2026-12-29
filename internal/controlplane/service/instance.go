@@ -2575,6 +2575,7 @@ type MetricsData struct {
 	MSPTMillis     float32       `json:"msptMillis"`
 	Threads        int32         `json:"threads"`
 	CPUPercent     float64       `json:"cpuPercent"`
+	CPUAvailable   bool          `json:"cpuAvailable"`
 	HeapMaxMB      int64         `json:"heapMaxMb"`
 	UptimeSeconds  float64       `json:"uptimeSeconds"`
 	Worlds         []WorldMetric `json:"worlds"`
@@ -2691,7 +2692,6 @@ func (s *InstanceService) GetMetricsWithObservedRegions(parent context.Context, 
 		MemoryMB:       resp.MemoryMb,
 		MSPTMillis:     resp.MsptMillis,
 		Threads:        resp.Threads,
-		CPUPercent:     resp.CpuPercent,
 		HeapMaxMB:      resp.HeapMaxMb,
 		UptimeSeconds:  resp.UptimeSeconds,
 		ProbeAvailable: resp.ProbeAvailable,
@@ -2714,6 +2714,10 @@ func (s *InstanceService) GetMetricsWithObservedRegions(parent context.Context, 
 		SlpAvailable:         resp.SlpAvailable,
 		QueryAvailable:       resp.QueryAvailable,
 		SourceMask:           sourceMaskFromBytes(resp.SourceMask),
+	}
+	if cpu := instanceCPUPercent(resp.ProcessCpuFraction); cpu != nil {
+		data.CPUPercent = *cpu
+		data.CPUAvailable = true
 	}
 	if includeObservedRegions {
 		snapshot := resp.GetObservedRegionSnapshot()

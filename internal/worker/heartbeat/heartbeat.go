@@ -634,7 +634,12 @@ func fillInstanceMetricSample(sample *workerpb.InstanceMetricSample, tel *metric
 	sample.HeapUsedBytes = tel.HeapUsedBytes
 	sample.HeapMaxBytes = tel.HeapMaxBytes
 	sample.Threads = tel.Threads
-	sample.CpuLoad = tel.CPULoad
+	sample.ProcessCpuFraction = tel.ProcessCPUFraction()
+	// 旧面板仍读 cpu_load。新面板只认带存在性的进程字段，避免混入旧节点的整机负载。
+	sample.CpuLoad = -1
+	if sample.ProcessCpuFraction != nil {
+		sample.CpuLoad = *sample.ProcessCpuFraction
+	}
 	sample.UptimeSeconds = tel.UptimeSeconds
 	// GC：探针 cumulative counter，CP 侧据相邻心跳差推导速率。
 	sample.GcCountTotal = tel.GCCountTotal

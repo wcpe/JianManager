@@ -26,6 +26,7 @@ import {
   TableRow,
 } from '@jianmanager/ui/components/table'
 import DangerConfirm from '@/components/views/common/DangerConfirm'
+import { unbanFailure } from '@/lib/players/player'
 import type { BanRecord, OnlinePlayer, OnlinePlayersResult, PlayerActionResult, WhitelistResult } from '@/lib/players/player'
 
 /** 提示通道：视图算好文案交外壳展示（本包不弹 toast）。 */
@@ -82,7 +83,8 @@ export interface InstancePlayersSegmentProps {
   /** 封禁玩家。 */
   onBan: (payload: { name: string; reason?: string }) => Promise<PlayerActionResult>
   /** 解封玩家。 */
-  onUnban: (name: string) => Promise<void>
+  onUnban: (record: BanRecord) => Promise<PlayerActionResult>
+  manageBansLink: ReactNode
   /** 白名单增删。 */
   onWhitelistAction: (payload: { action: 'add' | 'remove'; player: string }) => Promise<void>
   /** 提示通道。 */
@@ -139,7 +141,7 @@ function GovernanceSummary({
   const onlineCount = onlineError || !online || backend?.available === false
     ? '—'
     : backend?.onlineCount ?? (backend?.rosterIncomplete || (!backend && online.players.length === 0) ? '—' : online.players.length)
-  const whitelistCount = whitelist?.available ? whitelist.players.length : '—'
+  const whitelistCount = whitelist?.available ? whitelist.players.length + (whitelist.unresolvedCount ?? 0) : '—'
   const activeBanCount = bans.filter((ban) => ban.active).length
   const isDegraded = onlineError || backend?.available === false || backend?.rosterIncomplete
     || (whitelist?.available === false && !whitelistUnsupported(whitelist))
@@ -254,7 +256,8 @@ function OnlinePlayersPanel({
       const run = confirm.kind === 'kick' ? onKick : onBan
       const res = await run({ name: confirm.player.name, reason: reason || undefined })
       const message = t('players.actionResult', { succeeded: res.succeeded, failed: res.failed })
-      notify(res.failed > 0 ? 'error' : 'success', message)
+      notify(res.failed > 0 ? 'error' : 'success', res.results?.some(item => item.outcomeUnknown)
+        ? message + ' · ' + t('players.receiptUnknown') : message)
     } catch {
       notify('error', t('common.error'))
     } finally {
@@ -364,9 +367,9 @@ function OnlinePlayersPanel({
  * 一条长封禁原因原先能把整表推宽、把时间/操作列挤出视野。现在只有原因列吃剩余宽度并省略号截断，
  * 全文走 title 悬停；其余六列按内容量给定宽，时间列右对齐等宽字体便于纵向比对。
  */
-function BansPanel({ bans, bansLoading = false, onUnban, notify }: InstancePlayersSegmentProps) {
+function BansPanel({ instanceId, manageBansLink, bans, bansLoading = false, onUnban, notify }: InstancePlayersSegmentProps) {
   const { t } = useTranslation()
-  const [pendingUnban, setPendingUnban] = useState<string | null>(null)
+  const [pendingUnban, setPendingUnban] = useState<BanRecord | null>(null)
   const [unbanning, setUnbanning] = useState(false)
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<'all' | 'active' | 'lifted'>('all')
@@ -376,13 +379,18 @@ function BansPanel({ bans, bansLoading = false, onUnban, notify }: InstancePlaye
     const target = pendingUnban
     setUnbanning(true)
     try {
-      await onUnban(target)
-      notify('success', t('players.unbanned', { player: target }))
+      const result = await onUnban(target)
+      const failure = unbanFailure(result, t)
+      if (failure) {
+        notify('error', failure)
+        return
+      }
+      notify('success', t(result.alreadyUnbanned ? 'players.alreadyUnbanned' : 'players.unbanned', { player: target.playerName }))
+      setPendingUnban(null)
     } catch {
       notify('error', t('common.error'))
     } finally {
       setUnbanning(false)
-      setPendingUnban(null)
     }
   }
 
@@ -512,11 +520,11 @@ function BansPanel({ bans, bansLoading = false, onUnban, notify }: InstancePlaye
                   </TableCell>
                   <TableCell className="mt-2 block border-0 p-0 text-left lg:mt-0 lg:table-cell lg:px-2 lg:py-1.5 lg:text-right">
                     <span className="mr-2 text-xs font-medium text-muted-foreground lg:hidden">{t('common.actions')}</span>
-                    {b.active && (
-                      <Button variant="link" size="xs" className="h-auto p-0" onClick={() => setPendingUnban(b.playerName)}>
+                    {b.active && (b.scope === 'instance' && b.scopeId === instanceId ? (
+                      <Button variant="link" size="xs" className="h-auto p-0" onClick={() => setPendingUnban(b)}>
                         {t('players.unban')}
                       </Button>
-                    )}
+                    ) : manageBansLink)}
                   </TableCell>
                 </TableRow>
               ))}
@@ -530,7 +538,7 @@ function BansPanel({ bans, bansLoading = false, onUnban, notify }: InstancePlaye
       <DangerConfirm
         open={pendingUnban !== null}
         title={t('players.unbanTitle')}
-        description={t('players.unbanConfirm', { player: pendingUnban || '' })}
+        description={t('players.unbanConfirm', { player: pendingUnban?.playerName || '', scope: t('players.scope_instance') + ' #' + instanceId })}
         confirmLabel={t('players.unban')}
         scope="group"
         pending={unbanning}
@@ -587,12 +595,16 @@ function WhitelistPanel({
     <Panel className="flex-none" icon={<ListChecks className="size-3.5" />} title={t('players.tab_whitelist')}>
       <div className="mb-3 flex items-center justify-between rounded-md bg-muted/40 px-3 py-2 text-sm">
         <span className="text-muted-foreground">{summaryLabel(t, 'players.whitelistCountLabel', '白名单成员')}</span>
-        <span className="font-semibold tabular-nums">{!whitelistLoading && whitelist?.available ? whitelist.players.length : '—'}</span>
+        <span className="font-semibold tabular-nums">{!whitelistLoading && whitelist?.available ? whitelist.players.length + (whitelist.unresolvedCount ?? 0) : '—'}</span>
       </div>
       {/* 单行输入添加：行内微交互，不属「弹出表单」模态纪律范畴。
           宽度与下方行卡片列表取同一上限——原先表单 max-w-md、列表 max-w-md、
           而在线列表却铺满整宽，同一页三种宽度策略本身就是病症之一。 */}
-      {whitelist?.available && (
+      {!!whitelist?.unresolvedCount && (
+        <p role="status" className="mb-2 text-sm text-status-warning">{t('players.whitelistUnresolved', { count: whitelist.unresolvedCount })}</p>
+      )}
+      {whitelist?.readOnly && <p className="mb-2 text-sm text-muted-foreground">{t('players.whitelistReadOnly')}</p>}
+      {whitelist?.available && !whitelist.readOnly && (
         <form onSubmit={(e) => void add(e)} className="mb-3 flex max-w-[700px] flex-col gap-2 sm:flex-row">
           <Input
             value={name}
@@ -620,11 +632,11 @@ function WhitelistPanel({
         whitelistUnsupported(whitelist)
           ? <p className="text-sm text-muted-foreground">{t('players.whitelistUnsupported')}</p>
           : <p className="text-sm text-status-warning">{whitelist.error || t('players.whitelistUnavailable')}</p>
-      ) : !whitelist || whitelist.players.length === 0 ? (
+      ) : !whitelist || whitelist.players.length === 0 ? !whitelist?.unresolvedCount && (
         <EmptyState
           icon={<ListChecks />}
           title={t('players.whitelistEmpty')}
-          description={summaryLabel(t, 'players.whitelistEmptyHint', '在上方输入玩家名并点击添加，即可授予该实例白名单权限')}
+          description={whitelist?.readOnly ? undefined : summaryLabel(t, 'players.whitelistEmptyHint', '在上方输入玩家名并点击添加，即可授予该实例白名单权限')}
         />
       ) : (
         <PlayerRowList label={t('players.tab_whitelist')}>
@@ -632,7 +644,7 @@ function WhitelistPanel({
             <PlayerRow
               key={p}
               name={p}
-              actions={
+              actions={!whitelist.readOnly && (
                 <Button
                   variant="link"
                   size="xs"
@@ -641,7 +653,7 @@ function WhitelistPanel({
                 >
                   {t('common.delete')}
                 </Button>
-              }
+              )}
             />
           ))}
         </PlayerRowList>

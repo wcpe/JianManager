@@ -4,6 +4,8 @@ import { http, HttpResponse } from 'msw'
 
 import { API } from '@jianmanager/devmock/api'
 import { server } from '@jianmanager/devmock/server'
+import i18n from '@/i18n'
+import { buildWatchItems } from '@/components/views/console/console-kpi-parts'
 import { loginMockUser } from '@/test/auth'
 import { renderWithProviders } from '@/test/render'
 import InstanceConsolePage from './InstanceConsolePage'
@@ -78,6 +80,31 @@ describe('InstanceConsolePage 采集优先级链三态（447）', () => {
     expect(chip).toHaveTextContent('探针')
     expect(chip).toHaveTextContent('SLP 直探')
     expect(chip).toHaveTextContent('Query 直探')
+  })
+
+  it.each([
+    [-1, -1, '不可用', '不可用'],
+    [-1, 0, '不可用', '0ms'],
+    [0, -1, '0.0', '不可用'],
+  ] as const)('探针在线时独立判断 TPS %s / MSPT %s，保留真实零值', async (tps, msptMillis, tpsLabel, msptLabel) => {
+    stubMetrics({ tps, msptMillis, probeAvailable: true, playersAvailable: true, onlinePlayers: 12, maxPlayers: 20, maxPlayersAvailable: true })
+    renderWithProviders(<InstanceConsolePage instanceId={1} />, { route: '/instances/1' })
+    await screen.findAllByText('12/20')
+    expect(vitalValue('TPS').textContent).toBe(tpsLabel)
+    expect(vitalValue('MSPT').textContent).toBe(msptLabel)
+  })
+
+  it('缺测不触发低 TPS 或高 MSPT 告警，保留真实停摆和高延迟告警', () => {
+    const alerts = (tps: number, msptMillis: number) => buildWatchItems({
+      metrics: { tps, msptMillis, cpuPercent: 13, probeAvailable: true },
+      probeConnected: true,
+      mcSemantics: true,
+      t: i18n.t,
+    })
+    expect(alerts(-1, -1)).toEqual([])
+    expect(alerts(Number.NaN, Number.POSITIVE_INFINITY)).toEqual([])
+    expect(alerts(0, -1)).toEqual([i18n.t('serverConsole.watch.tpsLow')])
+    expect(alerts(-1, 51)).toEqual([i18n.t('serverConsole.watch.msptHigh')])
   })
 
   it('仅直探（SLP）：在线回落到 SLP 真实值，TPS 仍「不可用」，来源芯片仅标 SLP', async () => {

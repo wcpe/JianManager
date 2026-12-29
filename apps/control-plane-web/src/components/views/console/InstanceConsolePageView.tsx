@@ -72,7 +72,7 @@ import { isInstanceProcessStopped } from '@/lib/metrics/metrics-source'
 import { instanceLifecycleControls, instanceLifecyclePresentation } from '@/lib/instances/instance-lifecycle-status'
 import { isInstanceToolTab } from '@/lib/instances/instance-console-tabs'
 import type { TabKey } from '@/lib/instances/instance-console-tabs'
-import type { InstanceMetricsData } from '@/lib/instances/instance-metrics'
+import { readInstanceCpu, readTickMetrics, type InstanceMetricsData } from '@/lib/instances/instance-metrics'
 import type { InstanceInfo } from '@/lib/instances/instance-types'
 import { instanceStatusLevel } from '@jianmanager/ui/lib/threshold'
 
@@ -282,6 +282,8 @@ export function InstanceConsolePageView({
     ? t('instances.lifecycle.lastOperationFailed') : t('serverConsole.lastStartFailed')
   const stopped = isInstanceProcessStopped(instance.status)
   const richMetricsAvailable = metrics?.probeAvailable ?? false
+  const cpu = readInstanceCpu(metrics)
+  const { tps, msptMillis, tpsLow, msptHigh } = readTickMetrics(metrics)
   const { netRx, netTx } = metricPreferences.visible
   const rx = lastPoint(metricSeries?.netRx)
   const tx = lastPoint(metricSeries?.netTx)
@@ -306,6 +308,9 @@ export function InstanceConsolePageView({
       <div
         className={cn(
           'flex min-w-0 flex-col gap-1.5',
+          // 手机上的底部工作区导航是 fixed 浮层，内容页签需要预留它的高度。
+          // 工具页（终端/文件）有自己的固定视口与内部滚动，不能再压缩可用高度。
+          !activeTabIsTool && 'pb-[calc(4.75rem+max(env(safe-area-inset-bottom),0.5rem))] sm:pb-0',
           // 工具页必须把剩余视口高度传给页签面板。没有这一级的 min-h-0 + flex-1，
           // 终端输出的虚拟列表会按全部日志高度撑开外层（远程实测超过 50,000px），
           // 输出区自身就没有滚动余量，底部命令栏也会被路由壳裁掉。
@@ -511,11 +516,11 @@ export function InstanceConsolePageView({
                     <InstanceMetricCard
                       metric="tps"
                       label={t('serverConsole.tps')}
-                      value={richMetricsAvailable ? formatNumber(metrics?.tps, 1) : t('metrics.unavailable')}
+                      value={tps !== null ? tps.toFixed(1) : t('metrics.unavailable')}
                       points={metricSeries?.tps}
                       style={metricPreferences.style}
                       color="var(--chart-1)"
-                      tone={richMetricsAvailable && metrics?.tps != null && metrics.tps < 18 ? 'warn' : undefined}
+                      tone={tpsLow ? 'warn' : undefined}
                       testId="instance-metric-card-tps"
                       className="xl:min-w-0 xl:flex-1"
                     />
@@ -524,11 +529,11 @@ export function InstanceConsolePageView({
                     <InstanceMetricCard
                       metric="mspt"
                       label={t('serverConsole.mspt')}
-                      value={richMetricsAvailable ? `${formatNumber(metrics?.msptMillis, 0)}ms` : t('metrics.unavailable')}
+                      value={msptMillis !== null ? `${msptMillis.toFixed(0)}ms` : t('metrics.unavailable')}
                       points={metricSeries?.mspt}
                       style={metricPreferences.style}
                       color="var(--chart-2)"
-                      tone={richMetricsAvailable && metrics?.msptMillis != null && metrics.msptMillis > 50 ? 'danger' : undefined}
+                      tone={msptHigh ? 'danger' : undefined}
                       testId="instance-metric-card-mspt"
                       className="xl:min-w-0 xl:flex-1"
                     />
@@ -549,11 +554,11 @@ export function InstanceConsolePageView({
                     <InstanceMetricCard
                       metric="cpu"
                       label={t('serverConsole.cpu')}
-                      value={`${Math.round(metrics?.cpuPercent ?? 0)}%`}
+                      value={cpu == null ? t('metrics.unavailable') : `${Math.round(cpu)}%`}
                       points={metricSeries?.cpu}
                       style={metricPreferences.style}
                       color="var(--chart-4)"
-                      tone={(metrics?.cpuPercent ?? 0) > 85 ? 'warn' : undefined}
+                      tone={cpu != null && cpu > 85 ? 'warn' : undefined}
                       testId="instance-metric-card-cpu"
                       className="xl:min-w-0 xl:flex-1"
                     />

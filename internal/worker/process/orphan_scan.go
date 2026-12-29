@@ -2,6 +2,7 @@ package process
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -143,8 +144,9 @@ type OrphanScanner struct {
 	// warnedUnmanaged 记录「开关关闭时已告警过」的未纳管进程对（key=实例 UUID，value=wrapper/java PID
 	// 签名），用于降噪：同一进程对只在首次出现或 PID 变化时告警 + 落审计，其余轮次静默。
 	// 仅由扫描 goroutine 读写，经 warnMu 保护（ScanOnce 是导出方法，可能与 Start 的 ticker 并发）。
-	warnedUnmanaged map[string]string
-	warnMu          sync.Mutex
+	warnedUnmanaged        map[string]string
+	dockerPermissionDenied bool // 同一个权限故障只告警一次，恢复后重新武装，由 warnMu 保护。
+	warnMu                 sync.Mutex
 
 	// unmanagedLive 是本轮「未纳管 + 活」进程对的保护快照：第 0 相发现后写入，第二相（direct 孤儿）
 	// 据此把它们的处置**降级为 warn**（本缺陷修复，只有 autoAdopt=false 时填充，每轮整体替换）。
@@ -642,9 +644,20 @@ func (s *OrphanScanner) handleDirectOrphan(finding *OrphanFinding) {
 // scanDockerLeftovers 列出本平台容器，识别内存表未认作 RUNNING 却仍存在的容器（含已退出）。
 func (s *OrphanScanner) scanDockerLeftovers(ctx context.Context) []OrphanFinding {
 	containers, err := s.listContainers(ctx)
+	// 保持原扫描频率，以便管理员修复权限后下轮即可发现容器。
+	denied := errors.Is(err, os.ErrPermission)
+	s.warnMu.Lock()
+	wasDenied := s.dockerPermissionDenied
+	s.dockerPermissionDenied = denied
+	s.warnMu.Unlock()
 	if err != nil {
-		slog.Warn("docker 残留扫描：容器枚举失败，跳过本轮", "error", err)
+		if !denied || !wasDenied {
+			s.log().Warn("docker 残留扫描：容器枚举失败，跳过本轮", "error", err)
+		}
 		return nil
+	}
+	if wasDenied {
+		s.log().Info("docker 残留扫描：容器枚举权限已恢复")
 	}
 	var out []OrphanFinding
 	for _, c := range containers {

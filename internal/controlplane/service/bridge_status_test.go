@@ -77,6 +77,7 @@ func TestBridge_QueryStatus_OK(t *testing.T) {
 			"lastDisconnectReason": "network_reset",
 			"lastConnectedAtMs": 1761217200000,
 			"version": "2",
+			"pluginVersion": "1.2.3",
 			"sender": {"commandResultQueue": 2, "reliableQueue": 5,
 			           "bestEffortDropped": 7, "reliableRejected": 1, "spillDropped": 2},
 			"pools": {"cmd": {"queued": 3}, "event": {"queued": 4},
@@ -92,6 +93,7 @@ func TestBridge_QueryStatus_OK(t *testing.T) {
 	assert.Equal(t, int64(3), res.ReconnectCount)
 	assert.Equal(t, "network_reset", res.LastDisconnectReason)
 	assert.Equal(t, "2", res.ProbeVersion)
+	assert.Equal(t, "1.2.3", res.RunningVersion)
 	// 队列深度 = commandResultQueue(2) + reliableQueue(5) + cmd.queued(3) + event.queued(4)
 	assert.Equal(t, int64(14), res.QueueDepth)
 	// 丢弃 = bestEffortDropped(7) + reliableRejected(1) + spillDropped(2)

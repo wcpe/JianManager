@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 
 import type { MetricSeriesResponse } from '@/api/metrics'
 import { useMonitorData } from './useMonitorData'
-import type { InstanceMetricsData } from '@/lib/instances/instance-metrics'
+import { readInstanceCpu, type InstanceMetricsData } from '@/lib/instances/instance-metrics'
 import { ProcessPanel } from '@/components/views/instances/ProcessPanel'
 import { HealthPanel } from '@/components/views/instances/HealthPanel'
 import type { MonitorSectionKey } from '@/lib/instances/instance-monitor-sections'
@@ -57,7 +57,7 @@ export default function MonitorTabSegment({
   const { instance, metrics, serverState, generation } = data
   const isBackend = instance?.role === 'backend'
   const processMetrics = useMemo(() => ({
-    cpuPercent: knownMetric(metrics?.cpuPercent),
+    cpuPercent: readInstanceCpu(metrics),
     memoryMb: knownMetric(metrics?.memoryMb),
     heapMaxMb: knownMetric(metrics?.heapMaxMb),
     threads: knownMetric(metrics?.threads, true),

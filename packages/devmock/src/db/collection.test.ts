@@ -25,6 +25,16 @@ describe('createCollection（内存假后端集合）', () => {
     expect(c.get(1)).toBeUndefined()
   })
 
+  it('clear 删除种子和新增行，保留自增序号，reset 仍能恢复种子', () => {
+    const c = createCollection<Row>(() => [{ id: 1, name: 'seed' }])
+    const added = c.insert({ name: 'extra' })
+    c.clear()
+    expect(c.list()).toEqual([])
+    expect(c.insert({ name: 'next' }).id).toBe(added.id + 1)
+    c.reset()
+    expect(c.list()).toEqual([{ id: 1, name: 'seed' }])
+  })
+
   it('reset 回到种子初值，不被先前改动污染（用例隔离）', () => {
     const c = createCollection<Row>(() => [{ id: 1, name: 'seed' }])
     c.update(1, { name: 'changed' })
