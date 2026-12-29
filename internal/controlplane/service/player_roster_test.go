@@ -29,7 +29,7 @@ func (w *rosterWorker) SendPluginCommand(_ context.Context, r *workerpb.SendPlug
 	}
 	if w.metrics == nil {
 		if r.Command.Action == "whitelist" {
-			return &workerpb.SendPluginCommandResponse{Success: true, Output: `{"players":["DemoA"]}`, RequestId: r.Command.RequestId}, nil
+			return &workerpb.SendPluginCommandResponse{Success: true, Output: `{"players":["DemoA"], "readOnly":true}`, RequestId: r.Command.RequestId}, nil
 		}
 		return &workerpb.SendPluginCommandResponse{Success: true, Output: `{"players":[{"name":"DemoA"},{"name":"DemoB"}]}`, RequestId: r.Command.RequestId}, nil
 	}
@@ -77,7 +77,7 @@ func TestRosterCapabilitiesRequireDeclaredActions(t *testing.T) {
 		{"invalid", `{"specDeclared":true,"actions":[{}]}`, false, rosterCapabilities{}},
 		{"empty", `{"specDeclared":true,"actions":[]}`, true, rosterCapabilities{playersMissing: true, whitelistMissing: true}},
 		{"players", `{"specDeclared":true,"actions":[{"name":"players"}]}`, true, rosterCapabilities{whitelistMissing: true}},
-		{"whitelist", `{"specDeclared":true,"actions":[{"name":"whitelist"}]}`, true, rosterCapabilities{playersMissing: true}},
+		{"whitelist", `{"specDeclared":true,"actions":[{"name":"whitelist"}]}`, true, rosterCapabilities{playersMissing: true, whitelistDeclared: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			caps, known := parseRosterCapabilities(json.RawMessage(`{"domains":{"serverops":` + tc.domain + `}}`))
@@ -114,6 +114,7 @@ func TestRosterCapabilitiesIsolatedAndInvalidated(t *testing.T) {
 	allowed, err := svc.Whitelist(first.ID)
 	require.NoError(t, err)
 	require.True(t, allowed.Available)
+	require.True(t, allowed.ReadOnly)
 	require.Equal(t, []string{"DemoA"}, allowed.Players)
 
 	// TTL 到期后即使没有收到重连事件也会重新读取清单。

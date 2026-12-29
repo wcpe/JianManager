@@ -92,12 +92,13 @@ type OnlinePlayersResult struct {
 
 // PlayerActionResult 踢/封/解封在多后端上的执行汇总。
 type PlayerActionResult struct {
-	Player    string             `json:"player"`
-	Action    string             `json:"action"`
-	Total     int                `json:"total"`
-	Succeeded int                `json:"succeeded"`
-	Failed    int                `json:"failed"`
-	Results   []PlayerActionItem `json:"results"`
+	Player          string             `json:"player"`
+	Action          string             `json:"action"`
+	Total           int                `json:"total"`
+	Succeeded       int                `json:"succeeded"`
+	Failed          int                `json:"failed"`
+	Results         []PlayerActionItem `json:"results"`
+	ScopeIncomplete bool               `json:"scopeIncomplete,omitempty"` // 解封范围中仍有未触达的后端
 }
 
 // PlayerActionItem 单后端上的动作结果。
@@ -201,14 +202,7 @@ func (s *PlayerService) Ban(player string, scope PlayerActionScope, operatorID u
 	return res, nil
 }
 
-// Unban 解封玩家：向目标后端集合的探针下发 unban 指令，并把对应封禁记录置为失效。
-//
-// 台账更新必须与**命令目标**同口径：命令只发给调用者可见的后端，台账却只按玩家名更新时，
-// A 组解封会把 B 组同名玩家的 active 记录一并标成已解除（B 的游戏服实际没收到 unban）。
-// 因此：
-//   - 指定 InstanceID → 只失效该实例的记录，外加同名字的 global 记录（global 本来就涵盖它）；
-//   - 指定 NetworkID  → 只失效该群组记录 + global；
-//   - 未指定（当前可达集合）→ 只失效可见实例上生效的 instance 记录 + 可见群组记录 + global。
+// Unban 仅在本次下发全部成功时解除已完整覆盖的台账记录。
 func (s *PlayerService) Unban(player string, scope PlayerActionScope, scopeIDs []uint, scoped bool) (*PlayerActionResult, error) {
 	player = strings.TrimSpace(player)
 	if player == "" {
@@ -218,42 +212,73 @@ func (s *PlayerService) Unban(player string, scope PlayerActionScope, scopeIDs [
 	if err != nil {
 		return nil, err
 	}
-	res := s.fanout(player, pluginActionUnban, "", targets)
-
-	// 解封该玩家在**同一范围**内仍生效的封禁记录（保留历史，置 Active=false + 解封时间）。
-	now := time.Now()
-	q := s.db.Model(&model.BanRecord{}).Where("player_name = ? AND active = ?", player, true)
-	switch {
-	case scope.InstanceID > 0:
-		q = q.Where("scope = ? OR (scope = ? AND scope_id = ?)", model.BanScopeGlobal, model.BanScopeInstance, scope.InstanceID)
-	case scope.NetworkID > 0:
-		q = q.Where("scope = ? OR (scope = ? AND scope_id = ?)", model.BanScopeGlobal, model.BanScopeNetwork, scope.NetworkID)
-	default:
-		// 未指定范围：以权限可见集合为界。全局记录同样失效（本次命令已覆盖全部可达后端）。
-		var networkIDs []uint
-		if len(scopeIDs) > 0 {
-			if err := s.db.Model(&model.NetworkMember{}).
-				Where("instance_id IN ?", scopeIDs).
-				Distinct().Pluck("network_id", &networkIDs).Error; err != nil {
-				return res, fmt.Errorf("解封已下发但查询可见群组失败: %w", err)
-			}
-		}
-		clause := "scope = ? OR (scope = ? AND scope_id IN ?)"
-		args := []any{model.BanScopeGlobal, model.BanScopeInstance, scopeIDs}
-		if len(networkIDs) > 0 {
-			clause += " OR (scope = ? AND scope_id IN ?)"
-			args = append(args, model.BanScopeNetwork, networkIDs)
-		}
-		q = q.Where("("+clause+")", args...)
+	if len(targets) == 0 {
+		return nil, ErrNoReachableBackend
 	}
-	if err := q.Updates(map[string]interface{}{"active": false, "unbanned_at": now}).Error; err != nil {
+	// 派发前固定记录 ID，避免等待探针期间新增的同名封禁被一并解除。
+	ids, incomplete, err := s.coveredBanIDs(player, scope, targets)
+	if err != nil {
+		return nil, fmt.Errorf("查询解封范围失败: %w", err)
+	}
+	res := s.fanout(player, pluginActionUnban, "", targets)
+	res.ScopeIncomplete = incomplete
+	if res.Failed != 0 || len(ids) == 0 {
+		return res, nil
+	}
+	if err := s.db.Model(&model.BanRecord{}).Where("id IN ? AND active = ?", ids, true).
+		Updates(map[string]any{"active": false, "unbanned_at": time.Now()}).Error; err != nil {
 		return res, fmt.Errorf("解封已下发但更新记录失败: %w", err)
 	}
 	return res, nil
 }
 
+// coveredBanIDs 显式单服或群组操作只处理同范围记录。未指定范围仍向全部
+// 可见运行中后端下发，但没有覆盖的群组和全局封禁必须保留。
+func (s *PlayerService) coveredBanIDs(player string, scope PlayerActionScope, targets []model.Instance) ([]uint, bool, error) {
+	var ids []uint
+	q := s.db.Model(&model.BanRecord{}).Where("player_name = ? AND active = ?", player, true)
+	if scope.InstanceID > 0 {
+		err := q.Where("scope = ? AND scope_id = ?", model.BanScopeInstance, scope.InstanceID).Pluck("id", &ids).Error
+		return ids, false, err
+	}
+	targetIDs := make([]uint, len(targets))
+	for i := range targets {
+		targetIDs[i] = targets[i].ID
+	}
+	missing := s.db.Model(&model.Instance{}).Where("role = ? AND id NOT IN ?", model.InstanceRoleBackend, targetIDs)
+	if scope.NetworkID > 0 {
+		members := s.db.Model(&model.NetworkMember{}).Select("instance_id").Where("network_id = ?", scope.NetworkID)
+		missing = missing.Where("id IN (?)", members)
+	}
+	var absent []uint
+	if err := missing.Pluck("id", &absent).Error; err != nil {
+		return nil, false, err
+	}
+	if scope.NetworkID > 0 {
+		if len(absent) > 0 {
+			return nil, true, nil
+		}
+		err := q.Where("scope = ? AND scope_id = ?", model.BanScopeNetwork, scope.NetworkID).Pluck("id", &ids).Error
+		return ids, false, err
+	}
+	// 群组必须命中至少一个目标，并且没有遗漏后端。代理不属于治理目标。
+	networks := s.db.Model(&model.NetworkMember{}).Select("network_id").Where("instance_id IN ?", targetIDs)
+	if len(absent) > 0 {
+		excluded := s.db.Model(&model.NetworkMember{}).Select("network_id").Where("instance_id IN ?", absent)
+		networks = networks.Where("network_id NOT IN (?)", excluded)
+	}
+	covered := s.db.Where("scope = ? AND scope_id IN ?", model.BanScopeInstance, targetIDs).
+		Or("scope = ? AND scope_id IN (?)", model.BanScopeNetwork, networks)
+	if len(absent) == 0 {
+		covered = covered.Or("scope = ?", model.BanScopeGlobal)
+	}
+	err := q.Where(covered).Pluck("id", &ids).Error
+	return ids, len(absent) > 0, err
+}
+
 // WhitelistResult 白名单查询结果。
 type WhitelistResult struct {
+	ReadOnly   bool     `json:"readOnly,omitempty"`
 	InstanceID uint     `json:"instanceId"`
 	Available  bool     `json:"available"`
 	Players    []string `json:"players"`
@@ -266,10 +291,8 @@ func (s *PlayerService) Whitelist(instanceID uint) (*WhitelistResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	if players, ok, bizErr := s.serverOpsWhitelist(b); ok {
-		return &WhitelistResult{InstanceID: instanceID, Available: true, Players: players}, nil
-	} else if bizErr != "" {
-		return &WhitelistResult{InstanceID: instanceID, Available: false, Players: []string{}, Error: bizErr}, nil
+	if result := s.serverOpsWhitelist(b); result != nil {
+		return result, nil
 	}
 	out, available, execErr := s.execPluginCommand(b, pluginActionWhitelistList, "", nil)
 	res := &WhitelistResult{InstanceID: instanceID, Available: available, Players: []string{}}
@@ -339,30 +362,36 @@ func (s *PlayerService) playersFromMetrics(inst *model.Instance, unavailable str
 
 // serverOpsWhitelist 读取当前探针提供的 serverops.whitelist。业务桥不可用时
 // 交给旧的 whitelist_list action 回退，兼容尚未升级的探针。
-func (s *PlayerService) serverOpsWhitelist(inst *model.Instance) ([]string, bool, string) {
+func (s *PlayerService) serverOpsWhitelist(inst *model.Instance) *WhitelistResult {
 	if s.business == nil {
-		return nil, false, ""
+		return nil
 	}
-	if s.rosterCapabilitiesFor(inst).whitelistMissing {
-		return nil, false, "UNSUPPORTED: 当前探针未提供白名单查询能力"
+	result := &WhitelistResult{InstanceID: inst.ID, Players: []string{}}
+	caps := s.rosterCapabilitiesFor(inst)
+	if caps.whitelistMissing {
+		result.Error = "UNSUPPORTED: 当前探针未提供白名单查询能力"
+		return result
 	}
 	res, err := s.business.Dispatch(inst.ID, "serverops", "whitelist", "{}")
 	if err != nil || res == nil {
-		return nil, false, ""
+		return nil
 	}
 	if !res.Available {
-		// 保留探针返回的能力限制，前端可明确告知“白名单能力不适用”，
-		// 而不是再回退到已退役的 root action 并显示探针不可达。
-		if strings.Contains(strings.ToUpper(res.Error), "UNSUPPORTED") {
-			return nil, false, res.Error
+		if !caps.whitelistDeclared && !strings.Contains(strings.ToUpper(res.Error), "UNSUPPORTED") {
+			return nil
 		}
-		return nil, false, ""
+		result.Error = fallbackMsg(res.Error)
+		return result
 	}
-	players, err := parseServerOpsWhitelist(res.Output)
+	players, readOnly, err := parseServerOpsWhitelist(res.Output)
 	if err != nil {
-		return nil, false, "业务回执无法解析"
+		result.Error = "业务回执无法解析"
+		return result
 	}
-	return players, true, ""
+	result.Available = true
+	result.Players = players
+	result.ReadOnly = readOnly
+	return result
 }
 
 // WhitelistAction 对单个后端子服的白名单增/删（探针 whitelist_add|whitelist_remove）。
@@ -685,15 +714,16 @@ func parseServerOpsPlayers(raw json.RawMessage) ([]string, error) {
 }
 
 // parseServerOpsWhitelist 解析 serverops.whitelist 的结构化回执。
-func parseServerOpsWhitelist(raw json.RawMessage) ([]string, error) {
+func parseServerOpsWhitelist(raw json.RawMessage) ([]string, bool, error) {
 	var payload struct {
-		Players []string `json:"players"`
-	}
-	if len(raw) == 0 || string(raw) == "null" {
-		return []string{}, nil
+		Players  []string `json:"players"`
+		ReadOnly bool     `json:"readOnly"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
-		return nil, err
+		return nil, false, err
+	}
+	if payload.Players == nil {
+		return nil, false, errors.New("白名单回执缺少玩家列表")
 	}
 	players := make([]string, 0, len(payload.Players))
 	for _, player := range payload.Players {
@@ -701,7 +731,7 @@ func parseServerOpsWhitelist(raw json.RawMessage) ([]string, error) {
 			players = append(players, name)
 		}
 	}
-	return players, nil
+	return players, payload.ReadOnly, nil
 }
 
 // parseWhitelist 从 `whitelist list` 输出解析白名单玩家名。

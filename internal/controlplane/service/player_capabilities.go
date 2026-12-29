@@ -11,8 +11,9 @@ import (
 // 清单只用于跳过确定不支持的自动查询。未知时沿用原有派发和降级流程，
 // 已声明的动作仍须经过 BusinessService 的只读策略校验。
 type rosterCapabilities struct {
-	playersMissing   bool
-	whitelistMissing bool
+	playersMissing    bool
+	whitelistMissing  bool
+	whitelistDeclared bool
 }
 
 type rosterCapabilityEntry struct {
@@ -78,6 +79,7 @@ func parseRosterCapabilities(output json.RawMessage) (rosterCapabilities, bool) 
 			caps.playersMissing = false
 		case "whitelist":
 			caps.whitelistMissing = false
+			caps.whitelistDeclared = true
 		case "":
 			return rosterCapabilities{}, false
 		}

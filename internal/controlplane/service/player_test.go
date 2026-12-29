@@ -89,9 +89,12 @@ func TestParseServerOpsPlayers(t *testing.T) {
 }
 
 func TestParseServerOpsWhitelist(t *testing.T) {
-	players, err := parseServerOpsWhitelist(json.RawMessage(`{"enabled":true,"players":[" Alice ","bob"]}`))
+	players, readOnly, err := parseServerOpsWhitelist(json.RawMessage(`{"enabled":true,"players":[" Alice ","bob"]}`))
 	require.NoError(t, err)
 	require.Equal(t, []string{"Alice", "bob"}, players)
+	require.False(t, readOnly)
+	_, _, err = parseServerOpsWhitelist(json.RawMessage(`{"readOnly": true}`))
+	require.Error(t, err)
 }
 
 func TestCleanColors(t *testing.T) {
@@ -143,7 +146,7 @@ func TestPlayerService_Ban_RecordScopes(t *testing.T) {
 	require.Equal(t, net.ID, netRec.ScopeID)
 }
 
-func TestPlayerService_Unban_DeactivatesRecords(t *testing.T) {
+func TestPlayerService_Unban_NoTargetsPreservesRecords(t *testing.T) {
 	db := newPlayerTestDB(t)
 	svc := NewPlayerService(db, nil)
 	op := &model.User{Username: "admin", Role: model.RolePlatformAdmin}
@@ -153,12 +156,12 @@ func TestPlayerService_Unban_DeactivatesRecords(t *testing.T) {
 	require.NoError(t, err)
 
 	_, err = svc.Unban("target", PlayerActionScope{}, nil, false)
-	require.NoError(t, err)
+	require.ErrorIs(t, err, ErrNoReachableBackend)
 
 	var rec model.BanRecord
 	require.NoError(t, db.Where("player_name = ?", "target").First(&rec).Error)
-	require.False(t, rec.Active)
-	require.NotNil(t, rec.UnbannedAt)
+	require.True(t, rec.Active)
+	require.Nil(t, rec.UnbannedAt)
 }
 
 func TestPlayerService_ListBans_Filter(t *testing.T) {
@@ -170,7 +173,10 @@ func TestPlayerService_ListBans_Filter(t *testing.T) {
 	_, _ = svc.Ban("alice", PlayerActionScope{}, op.ID, nil, false)
 	_, _ = svc.Ban("bob", PlayerActionScope{}, op.ID, nil, false)
 	// 解封 bob → Active=false
-	_, _ = svc.Unban("bob", PlayerActionScope{}, nil, false)
+	svc, _ = newUnbanService(t, db)
+	mkBackend(t, db, "backend", model.InstanceStatusRunning)
+	_, err := svc.Unban("bob", PlayerActionScope{}, nil, false)
+	require.NoError(t, err)
 
 	all, err := svc.ListBans(BanFilter{})
 	require.NoError(t, err)
