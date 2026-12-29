@@ -970,6 +970,7 @@
 - **关联 FR**: FR-068 / FR-409 ｜ **关联 ADR**: ADR-083
 
 ### POST /api/v1/instances/:id/probe/update
+- 调用节点后未收到部署回执时返回 `502 PROBE_DEPLOYMENT_UNCONFIRMED`。制品可能已替换，需核实后再操作。
 - 更新和切换版本完成后返回部署结果，不再等待桥状态查询。界面独立刷新连接状态。若客户端在下发过程中断开，制品仍可能落盘，面板不会在已知请求取消后发起新的重启。未收到结果时请先核对下发时间和实例状态。
 - **描述**: 将当前解析的已缓存 ServerProbe 版本经 `DeployServerProbe` 下发给 Worker。Worker 只从 CP-local 短期 URL 拉取 jar、校验 SHA-256 后原子替换 `plugins/ServerProbe.jar`；不传 jar 字节或依赖缓存（**下次重启生效**）。`restart=true` 时推送后立即重启实例使其生效
 - **权限**: `instance.operate` ｜ **审计**: `instance.probe.update`
@@ -1292,7 +1293,7 @@
 ### POST /api/v1/players/:name/unban
 
 - 台账解封传 `{ "recordUuid":"<封禁记录 UUID>" }`，可额外提供匹配原记录的 `instanceId` 或 `networkId`。从封禁列表取得 UUID，重试必须使用同一值。已关闭的记录返回 `alreadyUnbanned=true`、`total=0`，不会再次派发。
-- 仅处理该记录中已经确认封禁或结果待核对的原目标，且须仍在当前可操作范围内。已成功解封的目标会持久化，部分失败后只重试剩余目标。新成员不会代替已移出的成员。旧单服记录按原单服核对，无法核对的记录返回 `unknownTargets=true` 和 `scopeIncomplete=true`。
+- 仅处理该记录中已经确认封禁或结果待核对的原目标，且须仍在当前可操作范围内。已成功解封的目标会持久化，部分失败后只重试剩余目标。旧记录与更新的生效封禁重叠时，跳过相应实例并返回 `recheckRequired=true`，请核对最新封禁。新成员不会代替已移出的成员。旧单服记录按原单服核对，无法核对的记录返回 `unknownTargets=true` 和 `scopeIncomplete=true`。
 - 原生解封需显式传 `{ "native":true, "instanceId":1 }`。可改用 `networkId` 指定群组，省略范围将向全部可操作的运行中后端下发。原生操作不修改台账。
 - 旧客户端仅传范围或空请求体返回 `400 INVALID_REQUEST`，请升级后再操作。两种模式互斥。台账不存在、玩家或范围不匹配时返回 `404 BAN_NOT_FOUND`，无可用目标时返回 `422 NO_REACHABLE_BACKEND`。
 - 权限为 `instance.operate` 或 `player.manage`，审计动作是 `player.unban`。执行汇总与 kick 相同，另含上文的可选标志。出现 `scopeIncomplete=true` 时仍有目标未覆盖。

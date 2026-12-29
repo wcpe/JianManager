@@ -32,6 +32,9 @@ const (
 // ErrProbeNotEmbedded 保留旧错误名以兼容调用方；现在表示 CP 没有可下发的制品版本库。
 var ErrProbeNotEmbedded = errors.New("控制平面没有已缓存并选中的 ServerProbe 制品版本，无法推送更新")
 
+// ErrProbeDeploymentUnconfirmed 表示已调用节点但未拿到可确认的部署回执。
+var ErrProbeDeploymentUnconfirmed = errors.New("部署结果待核对，请先检查目标实例的制品和运行状态")
+
 // ProbeUpdateService 探针在线更新服务。
 // 复用 InstanceService 的 gRPC 客户端池与 DB，批量更新走同步路径以精确计数（镜像 InstanceBatchService）。
 type ProbeUpdateService struct {
@@ -430,8 +433,9 @@ func (s *ProbeUpdateService) deployVersionTo(inst *model.Instance, version *mode
 		cfg,
 		identity,
 	))
-	if err != nil {
-		return fmt.Errorf("gRPC DeployServerProbe 失败: %w", err)
+	if err != nil || resp == nil {
+		// 传输中断可能发生在节点完成替换之后，不能据此断定部署失败或继续重启。
+		return ErrProbeDeploymentUnconfirmed
 	}
 	if !resp.Success {
 		return fmt.Errorf("Worker 部署探针失败: %s", resp.Error)

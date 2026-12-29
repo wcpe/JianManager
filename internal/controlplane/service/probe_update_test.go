@@ -405,10 +405,18 @@ func TestApplyProbeApplicableScope_NullRoleIncluded(t *testing.T) {
 type probeDeployWorker struct {
 	bridgeFakeWorker
 	deployments int
+	deployErr   error
+	reject      bool
 }
 
 func (w *probeDeployWorker) DeployServerProbe(_ context.Context, _ *workerpb.DeployServerProbeRequest, _ ...grpc.CallOption) (*workerpb.DeployServerProbeResponse, error) {
 	w.deployments++
+	if w.deployErr != nil {
+		return nil, w.deployErr
+	}
+	if w.reject {
+		return &workerpb.DeployServerProbeResponse{Success: false, Error: "rejected"}, nil
+	}
 	return &workerpb.DeployServerProbeResponse{Success: true}, nil
 }
 
@@ -456,4 +464,22 @@ func TestProbeUpdateUnknownVersusDisconnected(t *testing.T) {
 	check(false, false)
 	worker.statusResp = &workerpb.QueryBridgeStatusResponse{Success: false, Connected: true, Error: "timeout"}
 	check(true, false)
+}
+
+func TestProbeUpdateRequiresExplicitReceipt(t *testing.T) {
+	b, inst, node := newBridgeFixture(t, nil)
+	require.NoError(t, b.db.Model(inst).Update("probe_port", 29585).Error)
+	svc := NewProbeUpdateService(b.db, b.pool, nil, seedCachedServerProbe(t, b.db))
+	worker := &probeDeployWorker{deployErr: context.DeadlineExceeded}
+	b.pool.SetWorkerClientForTest(node.UUID, worker)
+	result, err := svc.UpdateWithBaseURL(inst.ID, "https://cp.example.test")
+	require.Nil(t, result)
+	require.ErrorIs(t, err, ErrProbeDeploymentUnconfirmed)
+	require.Nil(t, svc.lastPushedAt(inst.UUID))
+	worker.deployErr = nil
+	worker.reject = true
+	_, err = svc.UpdateWithBaseURL(inst.ID, "https://cp.example.test")
+	require.ErrorContains(t, err, "rejected")
+	require.NotErrorIs(t, err, ErrProbeDeploymentUnconfirmed)
+	require.Zero(t, worker.statusCalls)
 }

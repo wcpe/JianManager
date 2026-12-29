@@ -105,6 +105,8 @@ func (h *ProbeUpdateHandler) respondUpdateErr(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, gorm.ErrRecordNotFound):
 		c.JSON(http.StatusNotFound, gin.H{"error": "NOT_FOUND", "message": "实例不存在"})
+	case errors.Is(err, service.ErrProbeDeploymentUnconfirmed):
+		c.JSON(http.StatusBadGateway, gin.H{"error": "PROBE_DEPLOYMENT_UNCONFIRMED", "message": err.Error()})
 	case errors.Is(err, service.ErrProbeNotEmbedded):
 		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "PROBE_NOT_EMBEDDED", "message": err.Error()})
 	default:

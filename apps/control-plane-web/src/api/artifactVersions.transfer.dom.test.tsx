@@ -42,6 +42,7 @@ describe('ServerProbe jar 传输请求超时', () => {
     expect(putMock.mock.calls[0][2].timeout).toBeGreaterThan(30_000)
     expect(refresh).toHaveBeenCalledWith({ queryKey: ['probe-update', 3] })
     expect(probeResultUnknown({ code: 'ECONNABORTED' })).toBe(true)
+    expect(probeResultUnknown({ response: { status: 502 } })).toBe(true)
     expect(probeResultUnknown({ response: { status: 504 } })).toBe(true)
     expect(probeResultUnknown({ response: { status: 422 } })).toBe(false)
   })
