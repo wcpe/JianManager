@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"math"
@@ -14,6 +15,49 @@ import (
 	"strings"
 	"time"
 )
+
+type cgroupIsolationFailureReceipt struct {
+	Action       string    `json:"action"`
+	InstanceUUID string    `json:"instance_uuid"`
+	CPULimit     float64   `json:"cpu_limit,omitempty"`
+	MemLimitMB   int64     `json:"mem_limit_mb,omitempty"`
+	Error        string    `json:"error"`
+	OccurredAt   time.Time `json:"occurred_at"`
+}
+
+// writeCgroupIsolationFailureReceipt 将 wrapper 启动期的迁移失败落到 Worker 数据目录。
+// 此时 wrapper 可能还没监听 socket，不能只依赖 CP 审计回调或后续 PID 恢复。
+func writeCgroupIsolationFailureReceipt(pidDir, instanceUUID string, cpuLimit float64, memLimitMB int64, cause error) error {
+	if pidDir == "" || instanceUUID == "" || cause == nil {
+		return nil
+	}
+	receipts := filepath.Join(pidDir, "cgroup-isolation-failures")
+	if err := os.MkdirAll(receipts, 0o700); err != nil {
+		return err
+	}
+	name := strings.NewReplacer("/", "_", "\\", "_").Replace(instanceUUID)
+	path := filepath.Join(receipts, name+".json")
+	payload, err := json.Marshal(cgroupIsolationFailureReceipt{
+		Action:       "cgroup.isolate_failed",
+		InstanceUUID: instanceUUID,
+		CPULimit:     cpuLimit,
+		MemLimitMB:   memLimitMB,
+		Error:        cause.Error(),
+		OccurredAt:   time.Now().UTC(),
+	})
+	if err != nil {
+		return err
+	}
+	tmp := path + fmt.Sprintf(".tmp-%d", os.Getpid())
+	if err := os.WriteFile(tmp, append(payload, '\n'), 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
 
 // maxCgroupDescendantScan 限制单次后代枚举的 PID 上限（防止 /proc 异常膨胀时无界循环）。
 const maxCgroupDescendantScan = 4096

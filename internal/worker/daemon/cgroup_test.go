@@ -82,6 +82,17 @@ func TestCgroupPathContains(t *testing.T) {
 	assert.False(t, cgroupPathContains("/user.slice/jianmanager-daemons-other", "/user.slice/jianmanager-daemons"))
 }
 
+func TestWriteCgroupIsolationFailureReceipt(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, writeCgroupIsolationFailureReceipt(dir, "inst/a", 0, 0, errors.New("permission denied")))
+	receipt := filepath.Join(dir, "cgroup-isolation-failures", "inst_a.json")
+	raw, err := os.ReadFile(receipt)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `{"action":"cgroup.isolate_failed"}`)
+	assert.Contains(t, string(raw), `{"instance_uuid":"inst/a"}`)
+	assert.Contains(t, string(raw), `{"error":"permission denied"}`)
+}
+
 // TestCgroupIsolationEnabledByEnv 锁定运行期逃生开关的取值口径（默认开启）。
 func TestCgroupIsolationEnabledByEnv(t *testing.T) {
 	for _, off := range []string{"0", "false", "FALSE", "no", "off", "Off", "disabled", " 0 "} {
