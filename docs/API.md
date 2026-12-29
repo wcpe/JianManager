@@ -455,7 +455,7 @@
     "groupId": 1
   }
   ```
-- **说明**: `processType=docker` 时 `image` 必填（容器镜像引用，默认 Docker Hub，本地缺失时启动前自动拉取，FR-078/ADR-019）；其它启动方式忽略 `image`。docker 模式宿主端口（FR-032 端口池分配）映射到容器内端口（MC 约定 25565），工作目录 bind-mount 到容器 `/data`。`cpuLimit`（核数，可小数）/`memLimitMb`（MiB）/`diskLimitMb`（MiB）为 docker 模式资源限额（FR-079/ADR-019），`0`、负值或缺省=不限制，仅 docker 模式生效（其它启动方式忽略）；启动时 `cpuLimit`→`HostConfig.NanoCPUs`、`memLimitMb`→`HostConfig.Memory` 注入容器 cgroup，`diskLimitMb` 当前仅持久化展示，不向 bind mount 假装注入强制限制。`consoleEncoding` 控制台输出编码：`auto`（缺省）=自动判定+类型记忆（同类型服务器一次判对全群生效，Worker 持久化于节点 `etc/console-encoding-memory.json`），`utf8`/`gbk`=显式钉死（解码器旁路全部启发式，首字节起按指定编码解码）；变更对下次启动生效。
+- **说明**: `processType=docker` 时 `image` 必填（容器镜像引用，默认 Docker Hub，本地缺失时启动前自动拉取，FR-078/ADR-019）；其它启动方式忽略 `image`。docker 模式宿主端口（FR-032 端口池分配）映射到容器内端口（MC 约定 25565），工作目录 bind-mount 到容器 `/data`。`cpuLimit`（核数，可小数）/`memLimitMb`（MiB）/`diskLimitMb`（MiB）为资源限额，`0`、负值或缺省表示无显式上限。Linux daemon 接收 CPU 和内存配置，内存硬上限另计 25% 余量并向上取整到 MiB。Docker 启动时 `cpuLimit`→`HostConfig.NanoCPUs`、`memLimitMb`→`HostConfig.Memory` 注入容器 cgroup，`diskLimitMb` 当前仅持久化展示，不向 bind mount 假装注入强制限制。`consoleEncoding` 控制台输出编码：`auto`（缺省）=自动判定+类型记忆（同类型服务器一次判对全群生效，Worker 持久化于节点 `etc/console-encoding-memory.json`），`utf8`/`gbk`=显式钉死（解码器旁路全部启发式，首字节起按指定编码解码）；变更对下次启动生效。
 
 ### GET /api/v1/instances/:id
 - **描述**: 实例详情
@@ -487,7 +487,7 @@
     "diskLimitMb": 0
   }
   ```
-- **说明**: `tags` 传数组（含空数组 `[]` 清空）覆盖标签；环境维度复用 `env:` 前缀（FR-047），无独立字段。`cpuLimit`/`memLimitMb`/`diskLimitMb` 为 docker 模式资源限额（FR-079），传值覆盖、缺省/`null` 不变；`0` 或负值会归一化为不限制。变更对实例下一次启动生效，仅 docker 模式生效；磁盘限额当前仅持久化展示，不强制限制 bind mount 工作目录。
+- **说明**: `tags` 传数组（含空数组 `[]` 清空）覆盖标签；环境维度复用 `env:` 前缀（FR-047），无独立字段。`cpuLimit`/`memLimitMb`/`diskLimitMb` 传值覆盖，缺省或 `null` 不变，`0` 或负值清除显式配置。CPU 和内存设置在 Docker 或 Linux daemon 下次启动时生效。受限 Linux daemon 仍可能从 `-Xmx` 推导保护上限。磁盘限额仅持久化展示。
 - **`role`（FR-433）**: 取值 `backend`/`proxy`/`universal`/`beacon`。用于纠正建实例时的角色误选——如 BungeeCord 代理被建成 `backend` 时，群组拓扑（查 `role='proxy'`）与代理注册都认不出它。**非法值返回 400**（与 `POST /instances` 的 grandfather 语义刻意不同：创建时未指定/非法静默回落 `universal` 以兼容旧调用，而更新是显式改角色，静默回落会让调用方误以为改成功）。**不做隐式级联**：把 `proxy` 改成其他角色时，该实例原有的 `server_registrations` 保留而非自动清理——与「删除 network 不触及注册关系」同口径，避免误删运维数据；如需清理请走 `DELETE /proxies/:id/registrations/:rid`。`beacon` 为配套服务实例角色（如 Beacon 控制面），属非群组服角色：不参与 proxy↔backend 拓扑、不适用 MC 探针与后端注册、不参与玩家查询。
 - **`type`（FR-454）**: 取值 `minecraft_java`/`generic`（**非法值返回 400**）。与 `role` 是**两个独立字段**，改 `role` 不会替调用方猜 `type`。**硬不变量**：`role=beacon` ⇒ `type=generic`——传 `role=beacon` 时 `type` 一律被归一为 `generic`（即便同请求显式传 `minecraft_java`），并把 `probe_port` 归零；改为其它不适用探针的角色/类型（`proxy`、`generic`）时 `probe_port` 同样归零。因此把 Beacon 实例改回可加载探针的 MC 服务端时，必须**同时显式传** `{"role":"backend","type":"minecraft_java"}`——否则实例会停留在 `IsProbeApplicable=false`（不分配探针端口、不采集 `/metrics`）。未改 `role`/`type` 的普通更新不触碰 `type`/`probe_port`。
 - **关联 FR**: FR-005, FR-047, FR-079（资源限额）, FR-433（角色）, FR-454（role/type 与探针端口自洽）
@@ -521,6 +521,7 @@
 参数无效返回 400，未登录返回 401，缺少操作权限返回 403，实例不存在或不在可访问范围返回 404 `NOT_FOUND`，内部复核失败返回 500 `INTERNAL_ERROR`。
 
 ### POST /api/v1/instances/:id/start
+- Linux daemon 预检会核对用户及其他祖先 cgroup 的可用内存。预检拒绝时返回 `PREFLIGHT_FAILED` 并说明限制及所需额度。预检不占位，Worker 执行时会重新检查并发预约，异步拒绝原因见实例状态。受限层级的 JVM 保护与生效条件见[部署指南](DEPLOY.md#用户内存上限与实例启动)。
 - **描述**: 启动实例。启动前依次过：在途长操作闸（FR-319 二轮②/FR-331，FR-323 补漏扩展：关联本实例的 provision/import/clone 任务未终态即 422 拒绝，文案按 kind 区分「搭建中/导入中/克隆中」并引导看任务中心）、内存水位预警闸（FR-317）、同步预检（FR-314）
 - **关联 FR**: FR-005、FR-314、FR-317、FR-319、FR-323、FR-331
 - **权限**: `instance.operate`
@@ -1066,7 +1067,7 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 - **权限**: `instance.read`（且实例须可访问；不可访问按存在性隐藏返回 404）
 - **响应**: `200`，`[{ "id":1, "instanceId":3, "occurredAt":"2026-07-13T02:15:00Z", "exitCode":1, "signal":"killed", "durationMs":2500, "tailOutput":"...", "rootCause":"oom", "signature":"Java heap space", "confidence":0.92, "evidenceLines":["java.lang.OutOfMemoryError: Java heap space"], "correlation": {"nearOom":true,"rssAtCrash":1073741824,"memLimitMb":1024,"heapUsedMax":0,"gcNote":"GC 关联待 FR-465 落地"}, "createdAt":"..." }]`
   - `exitCode`：进程退出码，无法获知时为 `-1`；`signal`：Unix 终止信号名，Windows / 非信号退出为空
-  - `tailOutput`：崩溃前终端尾部输出（Worker 侧截取，≤200 行 / 64KB）
+  - `tailOutput` 保留崩溃前终端尾部输出。经 Worker 核实的 Linux cgroup OOM 在最后一行附带内核计数摘要，合计仍不超过 200 行和 64 KiB。
   - `rootCause`（FR-470）：`oom` / `port_in_use` / `class_not_found` / `jvm_args` / `permission` / `segfault` / `corrupt_data` / `unknown`；**FR-470 之前入库的旧快照为空**（读侧按 unknown 渲染）
   - `signature`：归一化「同类指纹」（抹掉时间戳/地址/行号），用于同类聚合
   - `evidenceLines`：命中规则的原文行（最多 8 行），供人复核启发式判定

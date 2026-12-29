@@ -381,6 +381,8 @@ func (s *Server) registerInstanceFromProto(req *workerpb.CreateInstanceRequest) 
 			s.manager.SetConsoleEncoding(req.InstanceUuid, req.ConsoleEncoding, req.Type, req.ProcessType, req.StartCommand)
 			if req.ProcessType == string(process.ProcessTypeDocker) {
 				s.manager.SetDockerConfig(req.InstanceUuid, req.Image, portMappingsFromProto(req.PortMappings), req.CpuLimit, req.MemLimitMb, req.DiskLimitMb)
+			} else if req.ProcessType == string(process.ProcessTypeDaemon) {
+				s.manager.SetResourceLimits(req.InstanceUuid, req.CpuLimit, req.MemLimitMb)
 			}
 			return false, nil
 		}
@@ -389,6 +391,8 @@ func (s *Server) registerInstanceFromProto(req *workerpb.CreateInstanceRequest) 
 	// docker 模式：把镜像、端口映射与资源限额存到实例记账，启动时随 spec 定型。
 	if req.ProcessType == string(process.ProcessTypeDocker) {
 		s.manager.SetDockerConfig(req.InstanceUuid, req.Image, portMappingsFromProto(req.PortMappings), req.CpuLimit, req.MemLimitMb, req.DiskLimitMb)
+	} else if req.ProcessType == string(process.ProcessTypeDaemon) {
+		s.manager.SetResourceLimits(req.InstanceUuid, req.CpuLimit, req.MemLimitMb)
 	}
 	// 直探端口：新登记实例同步记下 server_port / query_port（心跳据此直探）。
 	s.manager.SetServerPort(req.InstanceUuid, int(req.ServerPort))

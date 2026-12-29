@@ -456,7 +456,7 @@ func (c BotWorkerConfig) ApplyEnvForShard(perShardMax int) []string {
 
 // MemoryGuardConfig 启动内存闸配置。
 type MemoryGuardConfig struct {
-	// ReserveMB 保留水位（MB）；0 = 默认策略 max(512MB, 总内存 10%)。
+	// ReserveMB 是宿主及每个受限祖先的保留量（MiB），零值按各自容量计算。
 	ReserveMB int64 `mapstructure:"reserve_mb"`
 	// Disabled 显式关闭守卫（应急逃生口，如误判阻塞关键启动时）。
 	Disabled bool `mapstructure:"disabled"`

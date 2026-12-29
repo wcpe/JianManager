@@ -75,3 +75,14 @@ func TestMemoryGate_MissingFieldsFailsOpen(t *testing.T) {
 	inst := memGateFixture(t, db, 0, 0, 10*time.Second)
 	require.NoError(t, svc.memoryGate(inst))
 }
+
+func TestMemoryGate_DaemonIncludesHeadroom(t *testing.T) {
+	t.Setenv("JIANMANAGER_MEMORY_GUARD_RESERVE_MB", "")
+	db := newMemGateDB(t)
+	svc := NewInstanceService(db, nil, nil)
+	inst := memGateFixture(t, db, 8192, 6192, 5*time.Second)
+	inst.MemLimitMB = 1024
+	require.ErrorContains(t, svc.memoryGate(inst), "1280")
+	inst.ProcessType = model.ProcessTypeDocker
+	require.NoError(t, svc.memoryGate(inst))
+}

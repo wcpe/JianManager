@@ -122,3 +122,27 @@ func TestSetResourceLimitsIsIdempotentForUnknownInstance(t *testing.T) {
 	mgr := process.NewManager(t.TempDir())
 	require.NotPanics(t, func() { mgr.SetResourceLimits("n3-nonexistent", 1, 1) })
 }
+
+func TestDaemonRegistrationAndPreflightUseLatestLimit(t *testing.T) {
+	ctx := context.Background()
+	m := process.NewManager(t.TempDir())
+	m.SetMemReader(func() (int64, int64, error) { return 2000, 8192, nil })
+	s := NewServer(m, "node-a", nil, nil, nil)
+	req := &workerpb.CreateInstanceRequest{InstanceUuid: "limited", Name: "limited", WorkDir: t.TempDir(),
+		StartCommand: "launcher", ProcessType: string(process.ProcessTypeDaemon), MemLimitMb: 1024}
+	for _, limit := range []int64{1024, 2048, 0} {
+		req.MemLimitMb = limit
+		resp, err := s.CreateInstance(ctx, req)
+		require.NoError(t, err)
+		require.True(t, resp.Success)
+		inst, ok := m.GetInstance(req.InstanceUuid)
+		require.True(t, ok)
+		require.Equal(t, limit, inst.MemLimitMB)
+		if limit != 0 {
+			got, err := s.PreflightStartInstance(ctx, &workerpb.InstanceActionRequest{InstanceUuid: req.InstanceUuid})
+			require.NoError(t, err)
+			require.False(t, got.Success)
+			require.Contains(t, got.Error, "内存")
+		}
+	}
+}

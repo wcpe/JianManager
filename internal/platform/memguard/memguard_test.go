@@ -81,3 +81,24 @@ func TestCheck(t *testing.T) {
 		t.Fatalf("等于水位线应放行: %v", err)
 	}
 }
+
+func TestLaunchMB(t *testing.T) {
+	for _, tc := range []struct {
+		command    string
+		configured int64
+		daemon     bool
+		want       int64
+	}{
+		{"java -Xmx4G", 0, true, 5120},
+		{"java -Xmx64M", 0, true, 329},
+		{"launcher", 0, true, 768},
+		{"launcher", 1025, true, 1282},
+		{"launcher", 1025, false, 1025},
+		{"java -Xmx4G", 0, false, 4966},
+	} {
+		got, err := LaunchMB(tc.command, tc.configured, tc.daemon)
+		if err != nil || got != tc.want {
+			t.Errorf("%+v => %d, %v", tc, got, err)
+		}
+	}
+}

@@ -227,7 +227,7 @@ type CreateInstanceRequest struct {
 	EnvVars          map[string]string  `json:"envVars"`
 	// Image 是 docker 模式的容器镜像引用；仅 processType=docker 时使用。
 	Image string `json:"image"`
-	// CPULimit/MemLimitMB/DiskLimitMB 是 docker 模式资源限额；仅 processType=docker 使用，0=不限制。
+	// CPU 和内存限额在 Docker 与 Linux daemon 启动时使用。零值表示未指定实例限额。
 	CPULimit    float64 `json:"cpuLimit"`
 	MemLimitMB  int64   `json:"memLimitMb"`
 	DiskLimitMB int64   `json:"diskLimitMb"`
@@ -870,7 +870,7 @@ type UpdateInstanceFields struct {
 	// ——否则实例会永久停留在 IsProbeApplicable=false，且此前无任何 API 可修回（本字段即为修回入口）。
 	// 非法值直接拒绝（不静默回落）。role=beacon 时本字段被忽略并强制归一为 generic（硬不变量）。
 	Type *model.InstanceType
-	// CPULimit/MemLimitMB/DiskLimitMB 是 docker 模式资源限额；nil=不变，0=清除限制。
+	// 实例资源限额，nil 保持现状，0 清除显式配置。
 	CPULimit    *float64
 	MemLimitMB  *int64
 	DiskLimitMB *int64
@@ -960,7 +960,7 @@ func (s *InstanceService) Update(id uint, f UpdateInstanceFields) (*model.Instan
 		}
 		updates["tags"] = string(raw)
 	}
-	// docker 资源限额：传指针即写入（含 0=清除限制）。变更对下一次启动生效（启动时随 spec 定型）。
+	// 实例资源限额：传指针即写入（含 0=清除限制）。变更对下一次启动生效（启动时随 spec 定型）。
 	if f.CPULimit != nil {
 		updates["cpu_limit"] = normalizeCPULimit(*f.CPULimit)
 	}
@@ -1483,7 +1483,10 @@ func (s *InstanceService) memoryGate(instance *model.Instance) error {
 		return nil
 	}
 	availMB := node.MemoryMB - node.MemoryUsedMB
-	required := memguard.EstimateStartMB(instance.StartCommand, instance.MemLimitMB)
+	required, err := memguard.LaunchMB(instance.StartCommand, effectiveMemLimitMB(instance), instance.ProcessType == model.ProcessTypeDaemon)
+	if err != nil {
+		return &PreflightError{Reason: err.Error()}
+	}
 	reserve := memguard.ReserveMB(node.MemoryMB)
 	if err := memguard.Check(availMB, required, reserve); err != nil {
 		return fmt.Errorf("节点 %s %w", node.Name, err)

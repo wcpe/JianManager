@@ -139,7 +139,9 @@ func TestConfigureCgroupLimitsWritesHardLimits(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), nil, 0o644))
 	}
 
-	require.NoError(t, configureCgroupLimits(dir, 1.5, 2048))
+	hardMB, err := cgroupMemoryLimitMB(2048)
+	require.NoError(t, err)
+	require.NoError(t, writeCgroupLimits(dir, 1.5, hardMB))
 
 	read := func(name string) string {
 		raw, err := os.ReadFile(filepath.Join(dir, name))
@@ -173,8 +175,8 @@ func TestConfigureCgroupLimitsRejectsInvalidValues(t *testing.T) {
 	for _, name := range []string{"cpu.max", "memory.max", "memory.oom.group", "memory.swap.max"} {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), nil, 0o644))
 	}
-	assert.Error(t, configureCgroupLimits(dir, -0.1, 1024))
-	assert.Error(t, configureCgroupLimits(dir, 1, -1))
+	assert.Error(t, writeCgroupLimits(dir, -0.1, 1024))
+	assert.Error(t, writeCgroupLimits(dir, 1, -1))
 }
 
 func TestEnableCgroupControllersWritesMissingControllers(t *testing.T) {
@@ -422,4 +424,34 @@ func TestParseSystemctlProps(t *testing.T) {
 	t.Run("空输出得空映射", func(t *testing.T) {
 		assert.Empty(t, parseSystemctlProps(""))
 	})
+}
+
+func TestCgroupColdCreatesRootBeforeEnabling(t *testing.T) {
+	root := t.TempDir()
+	injectCgroupFS(t, root, "/app.slice/worker.service")
+	t.Setenv(EnvCgroupIsolation, "1")
+	// 普通目录没有内核提供的控制器文件。失败也应发生在创建父目录之后、迁入之前。
+	_, err := EscapeWorkerUnitCgroupWithLimits("first", 0, 64)
+	require.Error(t, err)
+	require.DirExists(t, filepath.Join(root, "app.slice", daemonCgroupDirName))
+	require.NoFileExists(t, filepath.Join(root, "app.slice", daemonCgroupDirName, "first", "cgroup.procs"))
+}
+
+func TestCgroupNeverRetuneLiveLeaf(t *testing.T) {
+	root := t.TempDir()
+	injectCgroupFS(t, root, "/app.slice/worker.service")
+	t.Setenv(EnvCgroupIsolation, "1")
+	leaf := filepath.Join(root, "app.slice", daemonCgroupDirName, "active")
+	require.NoError(t, os.MkdirAll(leaf, 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(leaf), "cgroup.subtree_control"), []byte("memory"), 0644))
+	for k, v := range map[string]string{"cgroup.events": "populated 1\nfrozen 0\n", "cgroup.procs": "232\n", "memory.max": "1073741824", "cpu.max": "25000 100000"} {
+		require.NoError(t, os.WriteFile(filepath.Join(leaf, k), []byte(v), 0644))
+	}
+	_, err := EscapeWorkerUnitCgroupWithLimits("active", 0, 64)
+	assert.Error(t, err)
+	for k, v := range map[string]string{"cgroup.procs": "232\n", "memory.max": "1073741824", "cpu.max": "25000 100000"} {
+		data, e := os.ReadFile(filepath.Join(leaf, k))
+		require.NoError(t, e)
+		assert.Equal(t, v, string(data))
+	}
 }

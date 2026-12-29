@@ -2132,7 +2132,7 @@
     "resourceLimitTitle": "Resource Limits for {{name}}",
     "resourceLimitHint": "Leave empty for unlimited; injected into the container cgroup on next start",
     "diskLimitHint": "Leave empty for unlimited; recorded for display only in this version",
-    "resourceLimitDockerOnly": "Resource limits require Docker mode (direct/daemon do not support cgroup limits)",
+    "resourceLimitDockerOnly": "This editor is for Docker limits only. Linux daemon instances check available memory and any shared cgroup limits before starting.",
     "resourceLimitSaved": "Resource limits saved; effective on next start",
     "nodePort": "Node:Port",
     "sectionBasic": "Basic",

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/wcpe/JianManager/internal/platform/memguard"
 	"github.com/wcpe/JianManager/internal/worker/daemon"
 )
 
@@ -44,6 +45,8 @@ type daemonStrategy struct {
 	// wrapperPID 独立保存 PID 记录。Windows 上无法打开句柄时仍需保留已确认的 PID，供心跳与状态快照使用。
 	wrapperPID int
 	generation string
+	recovered  bool
+	oomExited  bool // 已回收本代 wrapper 且内核确认其独立组无存活进程。
 	conn       net.Conn
 	state      InstanceState
 	closed     bool
@@ -120,15 +123,17 @@ func (d *daemonStrategy) Start(ctx context.Context) error {
 		return fmt.Errorf("实例 %s 启动中止：检测到已有 wrapper 在托管该实例（socket 仍可拨通），拒绝新旧并存", d.spec.UUID)
 	}
 
-	d.mu.Lock()
-	defer d.mu.Unlock()
-
 	// 清理可能残留的旧 socket 文件（Unix）
 	addr := daemon.SocketAddr(d.pidDir, d.spec.UUID)
 	daemon.RemoveSocket(addr)
 
 	// 构造 wrapper 配置，通过环境变量传递（避免命令行转义问题）
+	budget, err := memguard.LaunchMB(d.spec.StartCommand, d.spec.MemLimitMB, true)
+	if err != nil {
+		return err
+	}
 	cfg := daemon.WrapperConfig{
+		BudgetMB:                   budget,
 		InstanceUUID:               d.spec.UUID,
 		Generation:                 uuid.NewString(),
 		StartCommand:               d.spec.StartCommand,
@@ -146,14 +151,12 @@ func (d *daemonStrategy) Start(ctx context.Context) error {
 	}
 	cfgBytes, err := json.Marshal(cfg)
 	if err != nil {
-		d.state = StateCrashed
 		return fmt.Errorf("编码 wrapper 配置失败: %w", err)
 	}
 
 	// wrapper 复用当前 worker 二进制，通过 daemon 子命令模式启动
 	exePath, err := os.Executable()
 	if err != nil {
-		d.state = StateCrashed
 		return fmt.Errorf("获取 worker 可执行文件路径失败: %w", err)
 	}
 
@@ -166,6 +169,30 @@ func (d *daemonStrategy) Start(ctx context.Context) error {
 	// Linux/macOS: setsid 新建会话；Windows: CREATE_NEW_PROCESS_GROUP。
 	setDetachedAttr(cmd)
 
+	// 等候旧代退出可能耗时很久。真正创建进程前再用当前读数检查一次。
+	var hardMB int64
+	heapDeclared := memguard.ParseXmxMB(d.spec.StartCommand) > 0
+	if d.spec.MemLimitMB > 0 || d.spec.CPULimit > 0 || heapDeclared {
+		bounded, err := d.mgr.recheckDaemonMemory(d.spec)
+		if err != nil {
+			return err
+		}
+		// 共享受限 slice 中，只有 -Xmx 的实例也须把可能的堆外失控留在本组内。
+		// 无有限祖先、无可识别堆参数或显式关闭内存守卫时不推导新上限。
+		if d.spec.MemLimitMB > 0 || (heapDeclared && bounded) {
+			hardMB = budget
+		}
+	}
+	cg, err := daemon.BindLaunchCgroup(cmd, d.spec.UUID, d.spec.CPULimit, hardMB)
+	if err != nil {
+		return fmt.Errorf("%w: %v", errDaemonAdmission, err)
+	}
+	if cg != nil {
+		defer cg.Close()
+	}
+	// 内存硬限从创建进程时起就生效。wrapper 自身也可能在写 PID 记录前被内核杀死。
+	baseline := daemon.MemoryAtLaunch(cg)
+
 	// wrapper 的日志走独立流，避免与游戏服输出混淆
 	cmd.Stdout = newSlogWriter(d.spec.UUID, "wrapper-stdout")
 	cmd.Stderr = newSlogWriter(d.spec.UUID, "wrapper-stderr")
@@ -175,9 +202,13 @@ func (d *daemonStrategy) Start(ctx context.Context) error {
 		return fmt.Errorf("启动 wrapper 未执行: %w", err)
 	}
 	if err := cmd.Start(); err != nil {
-		d.state = StateCrashed
+		if cg != nil {
+			return fmt.Errorf("%w: 无法在目标 cgroup 创建 wrapper，请检查内核和委托权限: %v", errDaemonAdmission, err)
+		}
 		return fmt.Errorf("启动 wrapper 失败: %w", err)
 	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	// 上一代已通过退出检查，但读取协程可能还没来得及解除旧连接。
 	if d.conn != nil {
 		_ = d.conn.Close()
@@ -186,6 +217,8 @@ func (d *daemonStrategy) Start(ctx context.Context) error {
 	d.wrapperCmd = cmd
 	d.wrapperPID = cmd.Process.Pid
 	d.generation = cfg.Generation
+	d.recovered = false
+	d.oomExited = false
 	d.state = StateRunning
 	slog.Info("daemon wrapper 已启动", "instanceId", d.spec.UUID, "wrapperPid", cmd.Process.Pid)
 
@@ -198,7 +231,7 @@ func (d *daemonStrategy) Start(ctx context.Context) error {
 	go d.connectLoop(addr, cmd, d.connectDone)
 
 	// 回收 wrapper 进程（wrapper 正常运行时不会退出）
-	go d.reapWrapper(cmd)
+	go d.reapWrapper(cmd, baseline)
 	return nil
 }
 
@@ -268,10 +301,16 @@ func (d *daemonStrategy) readLoop(conn net.Conn) {
 		// 在这里排空；若 wrapper 只是重启而实例仍存活，后续输出会开启新的判定纪元。
 		d.mgr.flushOutputStreams(d.spec.UUID)
 		d.mu.Lock()
+		recovered := d.conn == conn && d.recovered && !d.closed
+		generation, pid := d.generation, d.wrapperPID
 		if d.conn == conn {
 			d.conn = nil
 		}
 		d.mu.Unlock()
+		// 接管的 wrapper 没有本 Worker 的 Wait 协程。仅计数增量能证明 OOM。
+		if recovered {
+			d.mgr.captureDaemonOOM(d.spec.UUID, generation, pid, 0)
+		}
 	}()
 	for {
 		fr, err := daemon.Decode(conn)
@@ -304,12 +343,7 @@ func (d *daemonStrategy) readLoop(conn net.Conn) {
 					// 退出事件先于 socket 关闭到达：崩溃快照同步取终端缓冲，必须先排空
 					// 无换行的尾部输出；连接关闭时的兜底 flush 仍保留，兼容旧 wrapper。
 					d.mgr.flushOutputStreams(d.spec.UUID)
-					d.mgr.emitCrash(d.spec.UUID, CrashInfo{
-						ExitCode:   ev.ExitCode,
-						Signal:     ev.Signal,
-						DurationMs: ev.DurationMs,
-						OccurredAt: time.Now(),
-					})
+					d.reportExitEvent(ev)
 				}
 			}
 		}
@@ -317,7 +351,7 @@ func (d *daemonStrategy) readLoop(conn net.Conn) {
 }
 
 // reapWrapper 回收 wrapper 进程（仅在 wrapper 退出时触发）。
-func (d *daemonStrategy) reapWrapper(cmd *exec.Cmd) {
+func (d *daemonStrategy) reapWrapper(cmd *exec.Cmd, baseline daemon.MemoryBaseline) {
 	if cmd == nil {
 		return
 	}
@@ -337,7 +371,21 @@ func (d *daemonStrategy) reapWrapper(cmd *exec.Cmd) {
 		// 未请求停止时 wrapper 退出 = 崩溃（含连续快速崩溃放弃重启）
 		d.state = StateCrashed
 	}
+	generation := d.generation
 	d.mu.Unlock()
+	if _, sig := daemon.ExitInfo(cmd.ProcessState); sig == "killed" {
+		initial := daemon.PIDRecord{InstanceUUID: d.spec.UUID, Generation: generation, Memory: baseline}
+		if record, ok := daemon.InspectOOM(initial); ok && record.Empty {
+			d.mu.Lock()
+			if d.wrapperCmd == cmd && d.generation == generation {
+				d.oomExited = true
+			}
+			d.mu.Unlock()
+			d.mgr.reportDaemonOOM(record, 0)
+		} else {
+			d.mgr.captureDaemonOOM(d.spec.UUID, generation, cmd.Process.Pid, 0)
+		}
+	}
 	// wrapper 的退出不等于业务退出。重新读取当前策略，迟到的回收协程不回写上一代状态。
 	d.mgr.refreshLifecycle(d.spec.UUID)
 }
@@ -741,6 +789,8 @@ func (d *daemonStrategy) setWrapperIdentity(rec *daemon.PIDRecord) {
 	// PID 已由上游存活探测与归属复核确认，句柄获取失败不应抹掉它的观测身份。
 	d.wrapperPID = pid
 	d.generation = rec.Generation
+	d.recovered = true
+	d.oomExited = false
 	d.wrapperCmd = nil
 	if proc, err := os.FindProcess(pid); err == nil {
 		d.wrapperCmd = exec.Command("") // 占位，进程已存在

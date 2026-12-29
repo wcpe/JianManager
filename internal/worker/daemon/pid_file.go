@@ -13,13 +13,15 @@ import (
 // Worker 重启后读取此文件：wrapper pid 存活则 reconnect socket 恢复管理，
 // 否则清理文件。java pid 用于诊断/展示。
 type PIDRecord struct {
-	WrapperPID   int    `json:"wrapper_pid"`
-	Generation   string `json:"generation,omitempty"` // 每次启动 wrapper 分配，区分 PID 复用。
-	JavaPID      int    `json:"java_pid"`
-	SocketAddr   string `json:"socket_addr"` // Unix Socket 路径或 Named Pipe 名称
-	InstanceUUID string `json:"instance_uuid"`
-	WorkDir      string `json:"work_dir"`             // 实例工作目录，供 Worker 重启恢复后做文件/配置操作
-	ProbePort    int    `json:"probe_port,omitempty"` // ServerProbe /metrics 端口，供 Worker 重启恢复后心跳继续自采
+	Memory       MemoryBaseline `json:"memory,omitzero"`
+	BudgetMB     int64          `json:"budget_mb,omitempty"`
+	WrapperPID   int            `json:"wrapper_pid"`
+	Generation   string         `json:"generation,omitempty"` // 每次启动 wrapper 分配，区分 PID 复用。
+	JavaPID      int            `json:"java_pid"`
+	SocketAddr   string         `json:"socket_addr"` // Unix Socket 路径或 Named Pipe 名称
+	InstanceUUID string         `json:"instance_uuid"`
+	WorkDir      string         `json:"work_dir"`             // 实例工作目录，供 Worker 重启恢复后做文件/配置操作
+	ProbePort    int            `json:"probe_port,omitempty"` // ServerProbe /metrics 端口，供 Worker 重启恢复后心跳继续自采
 }
 
 // PIDFile PID 文件管理。

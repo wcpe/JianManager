@@ -23,6 +23,7 @@ import (
 // WrapperConfig 是 daemon wrapper 子进程的启动配置。
 // 通过环境变量从 Worker 传递给 wrapper 子进程（避免命令行长度/转义问题）。
 type WrapperConfig struct {
+	BudgetMB     int64  `json:"budget_mb,omitempty"`
 	InstanceUUID string `json:"instance_uuid"`
 	Generation   string `json:"generation,omitempty"`
 	StartCommand string `json:"start_command"`
@@ -87,9 +88,10 @@ const (
 // 与 Worker 双向帧通信（转发 stdio + 接收控制命令）、维护 PID 文件。
 // 守护进程 Wrapper 模式。
 type Wrapper struct {
-	cfg     WrapperConfig
-	pidFile *PIDFile
-	addr    string
+	cgroupDir string
+	cfg       WrapperConfig
+	pidFile   *PIDFile
+	addr      string
 
 	mu            sync.Mutex
 	javaCmd       *exec.Cmd
@@ -185,7 +187,7 @@ func (w *Wrapper) run(ready chan<- struct{}) error {
 	// 事故的根因是 KillMode=control-group 对整个单元 cgroup 发 SIGTERM，setsid 逃不出 cgroup）。
 	//
 	// 位置是硬约束：必须在 startJava 之前——子进程 fork 时继承父进程当时的 cgroup，先迁后生才能让
-	// java（及 sh -c 包裹）一并落在隔离目录内，一起免疫单元级 SIGTERM。迁移失败只告警、保持原状。
+	// java（及 sh -c 包裹）一并落在隔离目录内，一起免疫单元级 SIGTERM。配置硬限时失败必须退出。
 	if dir, err := EscapeWorkerUnitCgroupWithLimits(w.cfg.InstanceUUID, w.cfg.CPULimit, w.cfg.MemLimitMB); err != nil {
 		slog.Warn("daemon 子树迁出 Worker 单元 cgroup 失败，保持原有 cgroup（重启系统单元时会被连坐）",
 			"instanceId", w.cfg.InstanceUUID, "error", err)
@@ -193,6 +195,7 @@ func (w *Wrapper) run(ready chan<- struct{}) error {
 			return fmt.Errorf("配置 daemon cgroup 硬限制失败: %w", err)
 		}
 	} else if dir != "" {
+		w.cgroupDir = dir
 		slog.Info("daemon 子树已迁出 Worker 单元 cgroup（重启单元不再连坐）",
 			"instanceId", w.cfg.InstanceUUID, "cgroup", dir)
 		// 正常退出时回收自己的隔离目录；被强杀（kill -9）时留空壳，由 Worker 启动清扫兜底。
@@ -217,6 +220,7 @@ func (w *Wrapper) run(ready chan<- struct{}) error {
 
 	// 写 PID 文件（wrapper pid + socket 地址，java pid 启动后补写）
 	if err := w.pidFile.WriteRecord(PIDRecord{
+		Memory: memoryBaseline(w.cgroupDir), BudgetMB: w.cfg.BudgetMB,
 		WrapperPID:   os.Getpid(),
 		Generation:   w.cfg.Generation,
 		InstanceUUID: w.cfg.InstanceUUID,
@@ -329,6 +333,7 @@ func (w *Wrapper) startJava() error {
 	w.javaStarting = true
 	w.mu.Unlock()
 
+	baseline := memoryBaseline(w.cgroupDir)
 	cmd := buildJavaCmd(w.cfg)
 	javaStdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -363,6 +368,8 @@ func (w *Wrapper) startJava() error {
 	if rec == nil {
 		rec = &PIDRecord{}
 	}
+	rec.Memory = baseline
+	rec.BudgetMB = w.cfg.BudgetMB
 	rec.JavaPID = javaPID
 	rec.WrapperPID = os.Getpid()
 	rec.Generation = w.cfg.Generation

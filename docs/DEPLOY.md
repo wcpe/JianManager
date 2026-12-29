@@ -266,7 +266,7 @@ JM_SSH_HOST=node.example.com bash scripts/rollback-worker.sh "$WORKER_RELEASE"
 
 四层模型 `CP → Worker → wrapper(setsid 游离) → sh -c → java` 承诺「重启 Worker 不牵连服务器」。`setsid` 让 wrapper 逃出 Worker 的**进程组**，但逃不出 systemd 的 **cgroup**：`KillMode=control-group`（systemd 默认值）会在停止 unit 时向该 unit cgroup 内的**全部**进程发 SIGTERM。
 
-运行期还有一层防护（wrapper 自迁到单元同级的 `jianmanager-daemons/`，见 [ADR-097](adr/097-daemon-cgroup-isolation.md)），但它**有失效场景**：当 Worker 所在单元归 root（如手工把 Worker 跑在 `/system.slice/ssh.service` 里）时，非特权用户对源与目标的**共同祖先**（cgroup 根）没有写权限，内核拒绝迁移——此时 **`KillMode=process` 是唯一防线**。2026-10-09 真机事故正是这两层同时失效：实际 unit 是手工 `systemd-run` 创建的 transient 单元（未带该项，落到默认 `control-group`），13 个实例又因源单元归 root 无法运行期隔离。
+运行期还有一层防护（实例使用单元同级的 `jianmanager-daemons/`，见 [ADR-097](adr/097-daemon-cgroup-isolation.md) 和 [ADR-122](adr/122-daemon-memory-admission.md)），但它**有失效场景**：当 Worker 所在单元归 root（如手工把 Worker 跑在 `/system.slice/ssh.service` 里）时，非特权用户对源与目标的**共同祖先**（cgroup 根）没有写权限，内核拒绝迁移——此时 **`KillMode=process` 是唯一防线**。2026-10-09 真机事故正是这两层同时失效：实际 unit 是手工 `systemd-run` 创建的 transient 单元（未带该项，落到默认 `control-group`），13 个实例又因源单元归 root 无法运行期隔离。
 
 #### 正确做法
 
@@ -361,6 +361,23 @@ management:
 - 覆盖**任何**部署方式（含手工 `systemd-run`、手写 unit 等不走脚本的场景）；
 - 非 systemd 环境（前台运行、容器、cgroup v1）与任何查询失败（`systemctl` 缺失、D-Bus 不可达、超时）一律静默跳过，不引入新的失败面；
 - 可用 `JM_DAEMON_CGROUP_ISOLATION=0` 关闭（该开关同时关闭运行期隔离，此时不再告警以免误导）。
+
+#### 用户内存上限与实例启动
+
+Linux 上先用实际 Java PID 和 Worker PID 查看 `/proc/<PID>/cgroup`。systemd 用户服务下，两者通常都属于 `user-UID.slice`，并分别位于 Worker 单元和它旁边的 `jianmanager-daemons/<实例 UUID>`。只给 Worker 服务设上限不能覆盖迁出的实例。自定义 slice 以进程的实际路径为准。应急 SSH 和控制面宜使用独立管理账户或独立的上层预算，避免跟游戏进程一起耗尽额度。
+
+Worker 在启动前同时检查主机可用内存和目标路径上每层有限的 `memory.max`、`memory.high`。同一层以较小值为准，扣除该层 `memory.current` 和其他实例尚未用到的预留额度后，还要留管理余量。默认主机保留总量的 10%，至少 512 MiB。每个受限祖先按本层容量保留 10%，向上取整且至少 16 MiB。可在 `worker.yml` 设置 `memory_guard.reserve_mb` 指定绝对保留量，重启 Worker 后生效。调整前应核实最小的共享额度，配置过高会拒绝新启动。
+
+- Linux daemon 显式设置 `memLimitMb` 时，Worker 给堆外内存额外留四分之一，向上取整到 MiB。例如两个实例各填 4096 MiB，实际硬上限合计 10 GiB。8 GiB 的用户组装不下这两个预算。
+- 没有显式内存限额，但启动命令包含可识别的 `-Xmx` 时，按堆大小的 125% 与堆大小的 115% 加 256 MiB 中较大值估算。若启用内存守卫、目标位于可隔离的服务层级且祖先设有限额，Worker 将这份预算作为新实例的保护上限。启动脚本隐藏堆参数时，建议显式设置限额。未识别到堆且没有显式内存配置时按 768 MiB 预检，不能保证业务实际用量。
+- 带硬限的启动需要 Linux cgroup v2、支持 `CLONE_INTO_CGROUP` 的内核（Linux 5.7 起）、可用的 `clone3` 及可写的委托层级。系统必须向实例根提供相应控制器。仅给 Worker 单元配置 `Delegate=` 不代表有权写入它的同级目录。限额无法生效时启动失败，原有实例不会被重新限额。守卫默认开启，`memory_guard.disabled` 会关闭 Worker 内存预检与自动推导的上限，仍会执行显式硬限。
+- 看到内存不足时，先核对报错中的限制层级、剩余、预留与本次需求。降低本次启动的内存需求或安排在容量足够的节点，避免直接调低仍在运行的父组上限。按需调整配置后再单独启动被拒的实例。
+
+#### 确认内存耗尽记录
+
+在实例的崩溃诊断中查看快照。Worker 检测到实例组本次运行的 `oom_kill` 增量时，即使 wrapper 一同退出，也会在 Worker 的实例 PID 文件旁原子保存 `<实例 UUID>.oom.json`，每个实例保留最近一条。文件含运行代号、观察时间、事件计数、可用的峰值和压力读数。网络故障时本地记录仍可查，面板快照按原机制尽力上报。恢复时补采的时间是发现事件的时间。
+
+查看故障前后各层 `memory.events.local`、`memory.pressure` 和系统内核日志。父组的 `oom` 增加且子组的 `oom_kill` 增加时，可能是父组触顶、子组内进程被选中。只有 `high` 或压力时间增加时也会卡顿。手动强杀没有相应的内核计数增量，不会生成内核 OOM 记录。若整个用户组消失、系统已重启或旧版 PID 文件缺少基线，计数可能无法恢复，建议保留独立于该用户的系统日志。
 
 #### 契约用例（「重启不连坐」的自动化验收）
 

@@ -57,7 +57,7 @@ type CommandSpec struct {
 	// docker 策略注入 HostConfig.NanoCPUs，daemon 策略写入 systemd 委托的 cgroup v2 cpu.max；0=不限制。
 	CPULimit float64
 	// MemLimitMB 是实例内存上限（MiB）。
-	// docker 策略注入 HostConfig.Memory，daemon 策略写入 systemd 委托的 cgroup v2 memory.max；0=不限制。
+	// Docker 直接注入 HostConfig.Memory。Linux daemon 另计余量，零值在受限祖先下可由堆上限推导。
 	MemLimitMB int64
 	// DiskLimitMB 是 docker 模式的磁盘上限（MiB），仅持久化与展示，v1 不注入 HostConfig。
 	// bind-mount 工作目录无法用 HostConfig 简单施加磁盘配额（依赖存储驱动），留作前向兼容。

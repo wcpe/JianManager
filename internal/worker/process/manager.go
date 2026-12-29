@@ -54,8 +54,9 @@ type Instance struct {
 	Image string
 	// PortMappings 是 docker 模式的容器端口↔宿主端口映射；仅 docker 实例使用。
 	PortMappings []PortMapping
-	// CPULimit / MemLimitMB / DiskLimitMB 是 docker 模式的资源限额；
-	// 仅 docker 实例使用，值在 Start 时随 spec 定型。0=不限制；DiskLimitMB v1 仅记账不注入。
+	// 两项均受 m.mu 保护。pending 覆盖预检和重启停机窗口，active 只在本代存活期间计入。
+	pendingMemoryMB, activeMemoryMB int64
+	// CPU 与内存配置用于 daemon 和 Docker，磁盘上限仅记账。
 	CPULimit            float64
 	MemLimitMB          int64
 	DiskLimitMB         int64
@@ -102,9 +103,9 @@ type CrashInfo struct {
 	Signal string
 	// DurationMs 本次运行时长（毫秒）。
 	DurationMs int64
-	// OOMKilled 容器被 cgroup OOM killer 终止。仅 docker 模式可判定：
-	// 容器退出码恒为 137 且宿主侧无信号，只有 ContainerInspect 的 State.OOMKilled 能给出这个事实。
+	// OOMKilled 来自容器状态或本次实例 cgroup 的内核证据。OOMDetail 仅含计数摘要。
 	OOMKilled bool
+	OOMDetail string
 	// OccurredAt 崩溃发生时刻。
 	OccurredAt time.Time
 }
@@ -130,6 +131,8 @@ type Manager struct {
 	onStateChange func(instanceUUID string, oldState, newState InstanceState)
 	// onCrash 进程非正常退出回调，用于组装崩溃快照上报 CP。
 	onCrash func(instanceID string, info CrashInfo)
+	// 恢复 PID 时上报器可能尚未拿到节点身份，每个实例暂存最近一条。
+	startupOOM map[string]CrashInfo
 	// onInstanceStart 「新一轮运行开始」回调（缺陷修复）；用于按本次运行重置跨运行共享状态。
 	onInstanceStart func(instanceID string)
 	// outputDecoders 是每实例的流式字符集解码器（见 output_decoder.go）。
@@ -155,8 +158,9 @@ type Manager struct {
 	// encodingMemory 是类型编码记忆（见 encoding_memory.go）；nil=未启用（测试零值）。
 	encodingMemory *encodingMemory
 	// memGuard 启动内存闸配置；readMem 系统内存读数器（nil=真读数，测试注入）。
-	memGuard MemGuardConfig
-	readMem  readSysMem
+	memGuard         MemGuardConfig
+	readMem          readSysMem
+	readMemoryBudget func(bool, []string) (daemon.MemoryBudget, error)
 	// recoverDial / recoverKillTree / recoverPIDAlive / recoverSleep 是接管扫描兜底路径
 	// 的可注入桩：nil=真实现（strategy.Reconnect / daemon.KillPIDTree /
 	// daemon.IsPIDAlive / time.Sleep），测试注入以免真拨号、真杀进程、真等待。
@@ -316,10 +320,6 @@ func (m *Manager) clearForeignRuntime(uuid string) {
 
 // NewManager 创建进程管理器。
 func NewManager(serversDir string) *Manager {
-	// 启动清扫：回收被强杀（kill -9）的 wrapper 留下的**空**隔离 cgroup 目录
-	// （见 internal/worker/daemon/cgroup.go「daemon 子树脱离 Worker 单元 cgroup」）。
-	// 只删空目录、失败静默，对非 systemd 环境与测试环境均为无副作用的空操作。
-	daemon.SweepEmptyDaemonCgroupDirs()
 	return &Manager{
 		instances:           make(map[string]*Instance),
 		serversDir:          serversDir,
@@ -621,15 +621,36 @@ func (m *Manager) SetInstanceStartHandler(handler func(instanceID string)) {
 // SetCrashHandler 设置进程非正常退出回调。// 各策略在崩溃判定路径（direct/docker waitLoop、daemon 经 wrapper 退出事件）捕获现场后
 // 经此扇出；回调须快速返回（上报本身应异步），不得阻塞策略的崩溃处理。
 func (m *Manager) SetCrashHandler(handler func(instanceID string, info CrashInfo)) {
+	// 只交换回调和待上报集合，不能在 Manager 锁内调用外部回调。
+	m.mu.Lock()
 	m.onCrash = handler
+	pending := m.startupOOM
+	if handler != nil {
+		m.startupOOM = nil
+	}
+	m.mu.Unlock()
+	if handler != nil {
+		for id, info := range pending {
+			handler(id, info)
+		}
+	}
 }
 
 // emitCrash 触发崩溃回调（未设置则忽略）。
 // 同时把本次崩溃计入熔断滚动窗口（覆盖 direct/docker waitLoop 与 daemon 退出事件三条崩溃来源）。
 func (m *Manager) emitCrash(instanceID string, info CrashInfo) {
 	m.noteProcessCrash(instanceID)
-	if m.onCrash != nil {
-		m.onCrash(instanceID, info)
+	m.mu.Lock()
+	handler := m.onCrash
+	if handler == nil && info.OOMDetail != "" {
+		if m.startupOOM == nil {
+			m.startupOOM = make(map[string]CrashInfo)
+		}
+		m.startupOOM[instanceID] = info
+	}
+	m.mu.Unlock()
+	if handler != nil {
+		handler(instanceID, info)
 	}
 }
 
@@ -1171,7 +1192,16 @@ func (m *Manager) startWithPolicy(ctx context.Context, uuid string, inst *Instan
 	// 启动前实时内存闸（先于 Java 预检——对所有 processType 普适）：
 	// 可用内存不足以再塞下这个实例即拒绝，保持原状态返回明确错误。
 	// docker 模式同样过闸（容器内存也吃宿主，按 MemLimitMB 估算）。
-	if err := m.preflightMemory(inst); err != nil {
+	requiredMB, err := m.reserveMemoryLocked(inst)
+	if err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	if inst.State != StateStopped && inst.State != StateCrashed || inst.backupOp != backupIdle || inst.strategyStale {
+		m.mu.Unlock()
+		return fmt.Errorf("实例在启动内存检查期间已变化，请重试")
+	}
+	if err := ctx.Err(); err != nil {
 		m.mu.Unlock()
 		return err
 	}
@@ -1218,6 +1248,7 @@ func (m *Manager) startWithPolicy(ctx context.Context, uuid string, inst *Instan
 	}
 	strategy := inst.strategy
 	oldState := inst.State
+	inst.activeMemoryMB = requiredMB
 	inst.State = StateStarting
 	inst.stopFailure = ""
 	inst.confirmedAtMs = 0
@@ -1248,6 +1279,13 @@ func (m *Manager) startWithPolicy(ctx context.Context, uuid string, inst *Instan
 		startErr = strategy.Start(ctx)
 	}
 	if err := startErr; err != nil {
+		if errors.Is(err, errDaemonAdmission) {
+			m.mu.Lock()
+			inst.State = oldState
+			m.mu.Unlock()
+			m.emitStateChange(uuid, StateStarting, oldState)
+			return err
+		}
 		if errors.Is(err, daemon.ErrStartWaitCanceled) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			// 调用方取消 ⇒ 本次既未启动、也未判定失败（可重试）：**不是崩溃**，保持原状态。
 			// 置 CRASHED 会把「请求被取消」污染成「实例崩溃」，运维据此排查会南辕北辙。
@@ -1418,6 +1456,7 @@ func (m *Manager) restartLockedContext(ctx context.Context, uuid string, inst *I
 	m.mu.RLock()
 	state := inst.State
 	pending := inst.launchSpecPending
+	isDaemon := inst.processType == ProcessTypeDaemon
 	m.mu.RUnlock()
 	// PID 收养只证明当前控制通道可用，不能据此先停服务器再用空规格自愈。
 	if pending {
@@ -1425,6 +1464,19 @@ func (m *Manager) restartLockedContext(ctx context.Context, uuid string, inst *I
 	}
 	// 运行中（含启动/停止中）先优雅停止、等旧进程退出；STOPPED/CRASHED 无活跃进程，直接（重）启动。
 	if state == StateRunning || state == StateStarting || state == StateStopping {
+		// 旧服尚在，若替换所需的增量放不下，不能先停服。保留这笔额度直至新一代接手。
+		if isDaemon {
+			m.mu.Lock()
+			need, err := m.reserveMemoryLocked(inst)
+			if err == nil {
+				inst.pendingMemoryMB = need
+			}
+			m.mu.Unlock()
+			if err != nil {
+				return err
+			}
+			defer func() { m.mu.Lock(); inst.pendingMemoryMB = 0; m.mu.Unlock() }()
+		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -1896,6 +1948,8 @@ func (m *Manager) RecoverDaemonInstances() (int, error) {
 		return 0, fmt.Errorf("读取 PID 目录失败: %w", err)
 	}
 
+	// 空目录仍含上次内核 OOM 证据。先复核 PID 记录，再清扫，防止 Worker 与实例同死时丢失记录。
+	defer daemon.SweepEmptyDaemonCgroupDirs()
 	recovered := 0
 	// pending 收集「首拨失败、需后台继续重试」的记录；非空时在返回前启动后台重试协程。
 	pending := make([]startupTakeoverTask, 0)
@@ -1931,6 +1985,7 @@ func (m *Manager) RecoverDaemonInstances() (int, error) {
 				m.observeOrphanAtStartup(instanceUUID, rec, "startup_wrapper_gone_java_alive")
 				continue
 			}
+			m.captureDaemonOOM(instanceUUID, rec.Generation, rec.WrapperPID, 0)
 			slog.Info("daemon wrapper 已不存活，清理残留", "instanceId", rec.InstanceUUID, "wrapperPid", rec.WrapperPID)
 			_ = os.Remove(pidPath)
 			if rec.SocketAddr != "" {

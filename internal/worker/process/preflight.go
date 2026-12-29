@@ -145,6 +145,11 @@ func (m *Manager) PreflightStart(uuid string) ([]PreflightCheckResult, error) {
 	serverPort := inst.ServerPort
 	ptype := inst.processType
 	state := inst.State
+	var plan memoryPlan
+	var memoryErr error
+	if ptype == ProcessTypeDaemon {
+		plan, memoryErr = m.memoryPlanLocked(inst, false)
+	}
 	// 本实例自己的根进程 PID（daemon=wrapper、direct/docker=子进程）。重启时该进程仍在，
 	// work_dir_busy 必须把它及其后代排除，否则会挡住 RUNNING 实例的重启（回归修复）。
 	ownRootPID := 0
@@ -157,6 +162,14 @@ func (m *Manager) PreflightStart(uuid string) ([]PreflightCheckResult, error) {
 		return []PreflightCheckResult{{Name: "docker", OK: true, Message: "docker 实例跳过本地启动预检"}}, nil
 	}
 
+	if ptype == ProcessTypeDaemon {
+		if memoryErr == nil {
+			memoryErr = plan.check()
+		}
+		if memoryErr != nil {
+			return []PreflightCheckResult{toPreflightCheck("memory", memoryErr)}, nil
+		}
+	}
 	checks := []PreflightCheckResult{
 		toPreflightCheck("java_runtime", preflightJavaVersion(CommandSpec{
 			StartCommand: startCmd,

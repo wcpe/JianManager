@@ -44,8 +44,8 @@ import (
 //   - 只在自身 cgroup **确为 systemd service 单元**（末段形如 `*.service`）时生效：手工前台运行
 //     （session/scope）、容器内（cgroup 根或非 systemd 层级）一律不动，避免在无 systemd 的
 //     环境里做无意义甚至有害的迁移。
-//   - 任何一步失败（无权限、cgroup v1 无 `0::` 行、只读 cgroupfs）都只告警并**保持原状**，
-//     行为与修复前完全一致，不引入新的失败面。
+//   - 未要求硬限时迁移失败只告警。要求硬限时必须在创建 wrapper 前核实目标组，
+//     避免无法执行限额的进程进入共享用户组。
 //   - 显式停止/删除实例的语义不变：那些路径按进程组（`Setpgid`/负 pgid）与 PID 终止
 //     （`daemon.KillPIDTree`、`process.killProcessTree`），与 cgroup 归属无关，故迁出后照样能停。
 const (
@@ -169,7 +169,7 @@ func KillModeProtectsDaemonSubtree(killMode string) bool {
 // ownCgroup 允许是「Worker 单元 cgroup」或「已隔离实例自身的 cgroup」两种形态：
 // 后者（形如 `…/jianmanager-daemons/<uuid>`）直接返回自身，便于 wrapper 退出时清理自己的目录。
 func DaemonCgroupDirFor(ownCgroup, instanceUUID string) (string, bool) {
-	if instanceUUID == "" {
+	if instanceUUID == "" || instanceUUID == "." || instanceUUID == ".." || filepath.Base(instanceUUID) != instanceUUID {
 		return "", false
 	}
 	clean := filepath.Clean(strings.TrimSpace(ownCgroup))
