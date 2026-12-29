@@ -43,6 +43,7 @@ func TestEnvFromTags(t *testing.T) {
 	// 多个 env 标签取首个
 	assert.Equal(t, "dev", EnvFromTags([]string{"env:dev", "env:prod"}))
 	assert.Equal(t, "test", EnvFromTags([]string{"env: test "}))
+	assert.Equal(t, "qa", EnvFromTags([]string{"env: ", "env:qa", "env:dev"}))
 }
 
 func TestMatchEnv(t *testing.T) {
