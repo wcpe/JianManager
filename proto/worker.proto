@@ -397,6 +397,8 @@ service WorkerService {
   rpc SampleGitOpsConfig(SampleGitOpsConfigRequest) returns (SampleGitOpsConfigResponse);
   // CreateWorldBackup 在停写期间将指定世界和插件持久数据备份到独立加密仓库。
   rpc CreateWorldBackup(CreateWorldBackupRequest) returns (CreateWorldBackupResponse);
+  // Velocity 探针只接受校验过的制品引用和托管身份，旧节点不能回退到后端部署。
+  rpc DeployVelocityProbe(DeployServerProbeRequest) returns (DeployServerProbeResponse);
 }
 
 // === 注册 ===

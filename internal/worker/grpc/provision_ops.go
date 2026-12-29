@@ -594,9 +594,16 @@ const serverProbeJarName = "ServerProbe.jar"
 // DeployServerProbe 将 ServerProbe 探针 jar 与 config.yml 写入实例 plugins 目录（建服自动部署）。
 // jar 为空（CP 未捆绑探针）时仅写 config，便于运维后续手动放入 jar 即按分配端口开启 /metrics；实例须已注册。
 func (s *Server) DeployServerProbe(ctx context.Context, req *workerpb.DeployServerProbeRequest) (*workerpb.DeployServerProbeResponse, error) {
+	return s.deployProbe(ctx, req, false)
+}
+
+func (s *Server) deployProbe(ctx context.Context, req *workerpb.DeployServerProbeRequest, velocity bool) (*workerpb.DeployServerProbeResponse, error) {
 	inst, exists := s.manager.GetInstance(req.InstanceUuid)
 	if !exists {
 		return &workerpb.DeployServerProbeResponse{Success: false, Error: fmt.Sprintf("实例 %s 未注册", req.InstanceUuid)}, nil
+	}
+	if velocity && !validVelocityDeployment(inst.WorkDir, req) {
+		return &workerpb.DeployServerProbeResponse{Error: "需要 Velocity 目录、托管身份和有效制品引用"}, nil
 	}
 	pluginsDir := filepath.Join(inst.WorkDir, "plugins")
 	if err := os.MkdirAll(pluginsDir, 0o755); err != nil {
@@ -624,6 +631,13 @@ func (s *Server) DeployServerProbe(ctx context.Context, req *workerpb.DeployServ
 		if err != nil {
 			_ = os.Remove(candidate)
 			return &workerpb.DeployServerProbeResponse{Success: false, Error: err.Error()}, nil
+		}
+		if velocity {
+			defer func() { _ = os.Remove(candidate) }()
+			if err := installVelocityProbe(pluginsDir, candidate, req.IdentityJson); err != nil {
+				return &workerpb.DeployServerProbeResponse{Error: err.Error()}, nil
+			}
+			return &workerpb.DeployServerProbeResponse{Success: true}, nil
 		}
 		if err := os.Rename(candidate, filepath.Join(pluginsDir, serverProbeJarName)); err != nil {
 			_ = os.Remove(candidate)
