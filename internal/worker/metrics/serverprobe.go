@@ -4,9 +4,11 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // ProbeSnapshot 是从 ServerProbe `/metrics` 解析出的服务器运维指标子集。
@@ -15,16 +17,17 @@ import (
 // `/metrics` 暴露 TPS/MSPT/JVM/线程/世界等指标；Worker 周期抓取本机端点并解析为本快照，
 // 取代此前基于 RCON `list`/`tps` 文本解析的粗指标。
 type ProbeSnapshot struct {
-	TPS            float64              // serverprobe_tps{window="1m"}
-	MSPTAvgMillis  float64              // serverprobe_mspt_seconds{quantile="avg"} 转毫秒
-	PlayersOnline  int32                // serverprobe_players_online（代理端回退 proxy_players_online）
-	HeapUsedBytes  int64                // serverprobe_heap_used_bytes
-	HeapMaxBytes   int64                // serverprobe_heap_max_bytes
-	Threads        int32                // serverprobe_threads
-	ProcessCPULoad *float64             // JVM 进程 CPU 占整机比例，nil 为缺测，0 为真实空闲
-	SystemCPULoad  float64              // serverprobe_system_cpu_load（0~1，<0 表示不可用）
-	UptimeSeconds  float64              // serverprobe_uptime_seconds
-	Worlds         map[string]WorldStat // 按世界名聚合的世界负载
+	sampledAt       time.Time            // 原始采样时刻，重读快照时保持不变。
+	TPS             float64              // serverprobe_tps{window="1m"}
+	MSPTAvgMillis   float64              // serverprobe_mspt_seconds{quantile="avg"} 转毫秒
+	PlayersOnline   int32                // serverprobe_players_online（代理端回退 proxy_players_online）
+	HeapUsedBytes   int64                // serverprobe_heap_used_bytes
+	HeapMaxBytes    int64                // serverprobe_heap_max_bytes
+	Threads         int32                // serverprobe_threads
+	ProcessCPUCores *float64             // 采样窗口内占用的逻辑核数，nil 为缺测，0 为真实空闲
+	SystemCPULoad   float64              // serverprobe_system_cpu_load（0~1，<0 表示不可用）
+	UptimeSeconds   float64              // serverprobe_uptime_seconds
+	Worlds          map[string]WorldStat // 按世界名聚合的世界负载
 	observedRegionData
 
 	// GC：cumulative counter，跨收集器（gc 标签）求和。不直接当曲线用，CP 侧据相邻差推导速率。
@@ -103,7 +106,7 @@ func ScrapeServerProbe(host string, port int, token string) (*ProbeSnapshot, err
 // parseServerProbeMetrics 解析 Prometheus 文本，提取关心的 serverprobe_* 指标。
 // 纯函数、无 IO，便于对真实 /metrics 样本穷举测试。
 func parseServerProbeMetrics(text string) *ProbeSnapshot {
-	snap := &ProbeSnapshot{TPS: -1, MSPTAvgMillis: -1, Worlds: map[string]WorldStat{}}
+	snap := &ProbeSnapshot{PlayersOnline: -1, TPS: -1, MSPTAvgMillis: -1, Worlds: map[string]WorldStat{}}
 	// gcTimeVariant 记录 GC 耗时首个命中的指标命名变体（见下方 S2 说明）。
 	gcTimeVariant := ""
 	var observed observedProm
@@ -135,10 +138,12 @@ func parseServerProbeMetrics(text string) *ProbeSnapshot {
 				snap.MSPTAvgMillis = s.value * 1000
 			}
 		case "serverprobe_players_online":
-			snap.PlayersOnline = int32(s.value)
+			if validPlayerCount(s.value) {
+				snap.PlayersOnline = int32(s.value)
+			}
 		case "serverprobe_proxy_players_online":
 			// 代理端无 players_online，用代理总在线回退。
-			if snap.PlayersOnline == 0 {
+			if snap.PlayersOnline < 0 && validPlayerCount(s.value) {
 				snap.PlayersOnline = int32(s.value)
 			}
 		case "serverprobe_heap_used_bytes":
@@ -147,8 +152,11 @@ func parseServerProbeMetrics(text string) *ProbeSnapshot {
 			snap.HeapMaxBytes = int64(s.value)
 		case "serverprobe_threads":
 			snap.Threads = int32(s.value)
-		case "serverprobe_process_cpu_load":
-			snap.ProcessCPULoad = &s.value
+		case "serverprobe_process_cpu_cores":
+			snap.ProcessCPUCores = &s.value
+		case "serverprobe_snapshot_timestamp_seconds":
+			// 显式上报的非法时间不能降级为“刚刚采集”。
+			snap.sampledAt = time.UnixMilli(int64(s.value * 1000))
 		case "serverprobe_system_cpu_load":
 			snap.SystemCPULoad = s.value
 		case "serverprobe_uptime_seconds":
@@ -186,7 +194,14 @@ func parseServerProbeMetrics(text string) *ProbeSnapshot {
 		}
 	}
 	snap.observedRegionData = observed.result()
+	if !snap.sampledAt.IsZero() {
+		snap.observedRegionData.collectedAtMs = snap.sampledAt.UnixMilli()
+	}
 	return snap
+}
+
+func validPlayerCount(value float64) bool {
+	return value >= 0 && value <= math.MaxInt32 && value == math.Trunc(value)
 }
 
 // parsePromLine 解析一行 Prometheus exposition：`name{k="v",...} value` 或 `name value`。

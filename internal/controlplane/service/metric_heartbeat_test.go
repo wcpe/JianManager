@@ -623,3 +623,28 @@ func TestMetric_ProxyOmitsWorldAndHostMetrics(t *testing.T) {
 		require.Nil(t, metric.Points[0].Avg)
 	}
 }
+
+func TestMetric_ProbeWithoutPlayerCount(t *testing.T) {
+	svc := newMetricSvc(t)
+	base := metricBase()
+	for i, sample := range []*workerpb.InstanceMetricSample{
+		{ProbeAvailable: true},
+		{SlpAvailable: true},
+		{ProbeAvailable: true, PlayersOnlineAvailable: true},
+		{SlpAvailable: true, PlayersOnlineAvailable: true},
+	} {
+		sample.InstanceUuid = "instance"
+		req := &workerpb.HeartbeatRequest{NodeUuid: "node-1", InstanceMetrics: []*workerpb.InstanceMetricSample{sample}}
+		require.NoError(t, svc.ingestHeartbeatAt(req, base.Add(time.Duration(i)*time.Second)))
+	}
+	from, to := wideWindow(base)
+	_, series, err := svc.QuerySeries(SeriesQuery{Scope: model.MetricScopeInstance, InstanceID: "instance", From: from, To: to, Resolution: "raw"})
+	require.NoError(t, err)
+	players := findSeries(series, model.MetricInstPlayersOnline, "")
+	require.NotNil(t, players)
+	require.Len(t, players.Points, 4)
+	require.Nil(t, players.Points[0].Avg)
+	require.Nil(t, players.Points[1].Avg)
+	require.Equal(t, new(0.0), players.Points[2].Avg)
+	require.Equal(t, new(0.0), players.Points[3].Avg)
+}

@@ -176,3 +176,23 @@ func jsonVarIntLen(b []byte) int {
 	writeVarInt(&buf, int32(len(b)))
 	return buf.Len()
 }
+
+func TestProbeMissingSLPOnlineAllowsQueryFallback(t *testing.T) {
+	query := buildQuerySnapshot(map[string]string{"numplayers": "7"}, nil)
+	for _, data := range []string{`{}`, `{"players":{"max":10}}`, `{"players":{"online":null}}`, `{"players":{"online":-1}}`} {
+		slp, err := parseSLPStatusJSON([]byte(data))
+		require.NoError(t, err)
+		require.False(t, Orchestrate(nil, slp, nil).PlayersOnlineAvailable)
+		tel := Orchestrate(nil, slp, query)
+		require.True(t, tel.PlayersOnlineAvailable)
+		require.EqualValues(t, 7, tel.PlayersOnline)
+	}
+	slp, err := parseSLPStatusJSON([]byte(`{"players":{"online":0}}`))
+	require.NoError(t, err)
+	tel := Orchestrate(nil, slp, query)
+	require.True(t, tel.PlayersOnlineAvailable)
+	require.Zero(t, tel.PlayersOnline)
+	for _, invalid := range []string{"-1", "4294967296"} {
+		require.False(t, buildQuerySnapshot(map[string]string{"numplayers": invalid}, nil).PlayersOnlineAvailable)
+	}
+}

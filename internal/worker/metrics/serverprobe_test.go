@@ -1,7 +1,10 @@
 package metrics
 
 import (
+	"fmt"
+	"runtime"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -120,11 +123,14 @@ func TestInstanceCPURejectsHostAndPreservesZero(t *testing.T) {
 		data string
 		want float64
 	}{
-		{`{"cpuLoad":0.95,"processCpuLoad":0.12}`, 0.12},
+		{`{"cpuLoad":0.95,"processCpuLoad":0.12}`, -1},
 		{`{"cpuLoad":0.95}`, -1},
-		{`{"processCpuLoad":0}`, 0},
+		{`{"processCpuLoad":0}`, -1},
 		{`{"processCpuLoad":-1}`, -1},
 		{`{"processCpuLoad":1.5}`, -1},
+		{`{"processCpuCores":0,"processCpuLoad":0.99}`, 0},
+		{`{"processCpuCores":1,"processCpuLoad":1}`, 1 / float64(runtime.NumCPU())},
+		{`{"processCpuCores":-1}`, -1},
 	} {
 		snap, ok := ProbeSnapshotFromPushed([]byte(tc.data))
 		require.True(t, ok)
@@ -134,4 +140,75 @@ func TestInstanceCPURejectsHostAndPreservesZero(t *testing.T) {
 	assert.Equal(t, -1.0, Orchestrate(host, nil, nil).CPULoad)
 	assert.Equal(t, -1.0, host.TPS)
 	assert.Equal(t, -1.0, host.MSPTAvgMillis)
+}
+
+func TestInstanceCPURejectsQuotaRelativeLoad(t *testing.T) {
+	for _, tc := range []struct {
+		usage *float64
+		want  float64
+	}{
+		{nil, -1}, {new(-1.0), -1}, {new(0.0), 0}, {new(1.0), 0.125}, {new(2.5), 0.3125}, {new(8.0), 1}, {new(9.0), -1},
+	} {
+		require.Equal(t, tc.want, cpuFractionFromCores(tc.usage, 8))
+	}
+	legacy := parseServerProbeMetrics("serverprobe_process_cpu_load 1.0")
+	require.Nil(t, Orchestrate(legacy, nil, nil).ProcessCPUFraction())
+	current := parseServerProbeMetrics("serverprobe_process_cpu_cores 1.0\nserverprobe_process_cpu_load 1.0")
+	require.Equal(t, new(1/float64(runtime.NumCPU())), Orchestrate(current, nil, nil).ProcessCPUFraction())
+}
+
+func TestProbeAgeAtConsumption(t *testing.T) {
+	now := time.Now().Truncate(time.Millisecond)
+	snap, ok := ProbeSnapshotFromPushedFrame([]byte(fmt.Sprintf(`{"timestampMs":%d,"tps":20,"playersOnline":1,"processCpuCores":1}`, now.UnixMilli())), now.Add(time.Minute).Unix())
+	require.True(t, ok)
+	require.True(t, orchestrateAt(&snap, nil, nil, now.Add(probeMetricTTL-time.Millisecond)).ProbeAvailable)
+	for _, age := range []time.Duration{probeMetricTTL, 10 * time.Minute, 11 * time.Minute} {
+		tel := orchestrateAt(&snap, &SLPSnapshot{PlayersOnline: 7}, nil, now.Add(age))
+		require.False(t, tel.ProbeAvailable)
+		require.Nil(t, tel.ProcessCPUFraction())
+		require.EqualValues(t, 7, tel.PlayersOnline)
+	}
+	httpSnap := parseServerProbeMetrics(fmt.Sprintf("serverprobe_snapshot_timestamp_seconds %d\nserverprobe_tps 20", now.Add(-time.Hour).Unix()))
+	require.False(t, Orchestrate(httpSnap, nil, nil).ProbeAvailable)
+}
+
+func TestProbeMissingCountDoesNotOverrideDirectProbes(t *testing.T) {
+	pushed, ok := ProbeSnapshotFromPushed([]byte(`{"tps":20}`))
+	require.True(t, ok)
+	for _, probe := range []*ProbeSnapshot{&pushed, parseServerProbeMetrics("serverprobe_tps 20"), parseServerProbeMetrics("serverprobe_players_online NaN")} {
+		require.False(t, Orchestrate(probe, nil, nil).PlayersOnlineAvailable)
+		slp := Orchestrate(probe, &SLPSnapshot{PlayersOnline: 7}, nil)
+		require.True(t, slp.PlayersOnlineAvailable)
+		require.EqualValues(t, 7, slp.PlayersOnline)
+		query := Orchestrate(probe, nil, &QuerySnapshot{PlayersOnline: 6, PlayersOnlineAvailable: true})
+		require.EqualValues(t, 6, query.PlayersOnline)
+	}
+	zero, ok := ProbeSnapshotFromPushed([]byte(`{"playersOnline":0}`))
+	require.True(t, ok)
+	for _, probe := range []*ProbeSnapshot{&zero, parseServerProbeMetrics("serverprobe_players_online 0\nserverprobe_proxy_players_online 5")} {
+		tel := Orchestrate(probe, &SLPSnapshot{PlayersOnline: 7}, nil)
+		require.True(t, tel.PlayersOnlineAvailable)
+		require.Zero(t, tel.PlayersOnline)
+	}
+}
+
+func TestProbeAgeHTTPRepeatedBody(t *testing.T) {
+	const text = "serverprobe_snapshot_timestamp_seconds 1700000000.125\nserverprobe_process_cpu_cores 1\nserverprobe_players_online 9\nserverprobe_tps 20\n"
+	collected := time.UnixMilli(1700000000125)
+	for _, elapsed := range []time.Duration{time.Second, 90 * time.Second, 10 * time.Minute} {
+		snapshot := parseServerProbeMetrics(text)
+		require.Equal(t, collected, snapshot.sampledAt)
+		tel := orchestrateAt(snapshot, nil, nil, collected.Add(elapsed))
+		if elapsed < 90*time.Second {
+			require.True(t, tel.ProbeAvailable)
+			require.NotNil(t, tel.ProcessCPUFraction())
+			require.True(t, tel.PlayersOnlineAvailable)
+			require.Equal(t, 20.0, tel.TPS)
+		} else {
+			require.False(t, tel.ProbeAvailable)
+			require.Nil(t, tel.ProcessCPUFraction())
+			require.False(t, tel.PlayersOnlineAvailable)
+			require.Zero(t, tel.TPS)
+		}
+	}
 }

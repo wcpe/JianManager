@@ -48,7 +48,15 @@ func (s *PushedSnapshotStore) Store(instanceUUID string, snap ProbeSnapshot) {
 	if s == nil || instanceUUID == "" {
 		return
 	}
+	// 无时间戳的旧推送以首次接收为基准。已有时间戳的重复推送不能续期。
+	if snap.sampledAt.IsZero() {
+		snap.sampledAt = time.Now().Truncate(time.Millisecond)
+	}
 	s.mu.Lock()
+	if current, ok := s.data[instanceUUID]; ok && current.sampledAt.After(snap.sampledAt) {
+		s.mu.Unlock()
+		return
+	}
 	s.data[instanceUUID] = snap
 	s.mu.Unlock()
 }
@@ -82,20 +90,20 @@ func (s *PushedSnapshotStore) Forget(instanceUUID string) {
 //
 // 全部用指针：探针对不可用字段**直接不输出该键**，零值无法区分“真的是 0”与“没给”。
 type PushedMetrics struct {
-	TPS            *float64                   `json:"tps"`
-	MSPTAvgSec     *float64                   `json:"msptAvg"` // 秒，需 *1000 转毫秒
-	MSPTP95Sec     *float64                   `json:"msptP95"` // 秒
-	PlayersOnline  *int32                     `json:"playersOnline"`
-	HeapUsed       *int64                     `json:"heapUsed"`
-	HeapMax        *int64                     `json:"heapMax"`
-	Threads        *int32                     `json:"threads"`
-	ProcessCPULoad *float64                   `json:"processCpuLoad"`
-	UptimeSeconds  *float64                   `json:"uptimeSeconds"`
-	GCCountTotal   *float64                   `json:"gcCountTotal"`
-	GCTimeMillis   *float64                   `json:"gcTimeMillis"`
-	Worlds         map[string]PushedWorldStat `json:"worlds"`
-	TimestampMs    *int64                     `json:"timestampMs"`
-	Platform       string                     `json:"platform"`
+	TPS             *float64                   `json:"tps"`
+	MSPTAvgSec      *float64                   `json:"msptAvg"` // 秒，需 *1000 转毫秒
+	MSPTP95Sec      *float64                   `json:"msptP95"` // 秒
+	PlayersOnline   *int32                     `json:"playersOnline"`
+	HeapUsed        *int64                     `json:"heapUsed"`
+	HeapMax         *int64                     `json:"heapMax"`
+	Threads         *int32                     `json:"threads"`
+	ProcessCPUCores *float64                   `json:"processCpuCores"`
+	UptimeSeconds   *float64                   `json:"uptimeSeconds"`
+	GCCountTotal    *float64                   `json:"gcCountTotal"`
+	GCTimeMillis    *float64                   `json:"gcTimeMillis"`
+	Worlds          map[string]PushedWorldStat `json:"worlds"`
+	TimestampMs     *int64                     `json:"timestampMs"`
+	Platform        string                     `json:"platform"`
 	observedRegionPayload
 
 	// ── 桥自身的中转指标（本通道）─────────────────────────────────
@@ -124,7 +132,7 @@ type PushedWorldStat struct {
 //
 // 转换规则与 HTTP 路径（parseServerProbeMetrics）**逐字段对齐**：
 //   - MSPT：秒 → 毫秒（*1000）
-//   - 不可用：保留 [ProbeSnapshot] 的既有哨兵语义（TPS/MSPT 用 -1，其余为 0）
+//   - 不可用：保留 [ProbeSnapshot] 的既有哨兵语义（TPS、MSPT 和玩家数用 -1，进程核数用 nil）
 //   - 世界表：缺项不建条目
 //
 // @param raw metric_snapshot.payload.metrics 的原始 JSON。
@@ -136,7 +144,7 @@ func ProbeSnapshotFromPushed(raw json.RawMessage) (ProbeSnapshot, bool) {
 // ProbeSnapshotFromPushedFrame 解析托管帧的指标对象，保留外层 payload.ts 的秒时间。
 // 内层有毫秒采样时刻时优先使用它，不能拿 Worker 接收时刻替代延迟到达的帧时间。
 func ProbeSnapshotFromPushedFrame(raw json.RawMessage, tsSeconds int64) (ProbeSnapshot, bool) {
-	snap := ProbeSnapshot{Worlds: map[string]WorldStat{}, TPS: -1, MSPTAvgMillis: -1}
+	snap := ProbeSnapshot{PlayersOnline: -1, Worlds: map[string]WorldStat{}, TPS: -1, MSPTAvgMillis: -1}
 	if len(raw) == 0 {
 		return snap, false
 	}
@@ -150,7 +158,7 @@ func ProbeSnapshotFromPushedFrame(raw json.RawMessage, tsSeconds int64) (ProbeSn
 	if m.MSPTAvgSec != nil {
 		snap.MSPTAvgMillis = *m.MSPTAvgSec * 1000
 	}
-	if m.PlayersOnline != nil {
+	if m.PlayersOnline != nil && *m.PlayersOnline >= 0 {
 		snap.PlayersOnline = *m.PlayersOnline
 	}
 	if m.HeapUsed != nil {
@@ -162,8 +170,8 @@ func ProbeSnapshotFromPushedFrame(raw json.RawMessage, tsSeconds int64) (ProbeSn
 	if m.Threads != nil {
 		snap.Threads = *m.Threads
 	}
-	// 旧版 cpuLoad 表示宿主机负载，不能拿它填充实例 CPU。
-	snap.ProcessCPULoad = m.ProcessCPULoad
+	// 旧 cpuLoad 可能为整机值，processCpuLoad 可能以 JVM 配额为分母。
+	snap.ProcessCPUCores = m.ProcessCPUCores
 	if m.UptimeSeconds != nil {
 		snap.UptimeSeconds = *m.UptimeSeconds
 	}
@@ -226,10 +234,15 @@ func ProbeSnapshotFromPushedFrame(raw json.RawMessage, tsSeconds int64) (ProbeSn
 	// 两处时间均缺失时保留缺测，不能把排队的旧帧当作刚采集的样本。
 	var collectedAt int64
 	now := time.Now()
-	if m.TimestampMs != nil && *m.TimestampMs > 0 && *m.TimestampMs <= now.UnixMilli() {
-		collectedAt = *m.TimestampMs
+	if m.TimestampMs != nil {
+		if *m.TimestampMs > 0 && *m.TimestampMs <= now.UnixMilli() {
+			collectedAt = *m.TimestampMs
+		}
 	} else if tsSeconds > 0 && tsSeconds <= now.Unix() {
 		collectedAt = tsSeconds * 1000
+	}
+	if m.TimestampMs != nil || tsSeconds != 0 {
+		snap.sampledAt = time.UnixMilli(collectedAt)
 	}
 	snap.observedRegionData = m.observedRegionPayload.data(m.Platform, collectedAt)
 	return snap, true

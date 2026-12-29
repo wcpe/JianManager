@@ -205,16 +205,17 @@ func TestGetInstanceResourceSnapshot_StoppedDoesNotFabricateMetrics(t *testing.T
 
 func TestGetInstanceMetrics_ProbeOverridesSystemMetrics(t *testing.T) {
 	probe := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `serverprobe_tps{window="1m"} 19.5
+		_, _ = fmt.Fprintf(w, `serverprobe_tps{window="1m"} 19.5
 serverprobe_players_online 7
 serverprobe_heap_used_bytes 268435456
 serverprobe_heap_max_bytes 1073741824
 serverprobe_mspt_seconds{quantile="avg"} 0.0125
 serverprobe_threads 42
 serverprobe_system_cpu_load 0.95
-serverprobe_process_cpu_load 0.125
+serverprobe_process_cpu_load 1.0
+serverprobe_process_cpu_cores %g
 serverprobe_uptime_seconds 777
-`)
+`, float64(runtime.NumCPU())/8)
 	}))
 	defer probe.Close()
 	_, portText, err := net.SplitHostPort(strings.TrimPrefix(probe.URL, "http://"))
@@ -243,16 +244,16 @@ func TestGetInstanceMetrics_UsesFreshPushedSnapshot(t *testing.T) {
 	srv, _, uuid := startMetricsRunningInstance(t)
 	store := metrics.NewPushedSnapshotStore()
 	store.Store(uuid, metrics.ProbeSnapshot{
-		TPS:            19.5,
-		MSPTAvgMillis:  12.5,
-		PlayersOnline:  7,
-		HeapUsedBytes:  256 * 1024 * 1024,
-		HeapMaxBytes:   1024 * 1024 * 1024,
-		Threads:        42,
-		SystemCPULoad:  0.95,
-		ProcessCPULoad: new(0.125),
-		UptimeSeconds:  777,
-		Worlds:         map[string]metrics.WorldStat{"world": {LoadedChunks: 1200}},
+		TPS:             19.5,
+		MSPTAvgMillis:   12.5,
+		PlayersOnline:   7,
+		HeapUsedBytes:   256 * 1024 * 1024,
+		HeapMaxBytes:    1024 * 1024 * 1024,
+		Threads:         42,
+		SystemCPULoad:   0.95,
+		ProcessCPUCores: new(float64(runtime.NumCPU()) / 8),
+		UptimeSeconds:   777,
+		Worlds:          map[string]metrics.WorldStat{"world": {LoadedChunks: 1200}},
 	})
 	srv.SetProbeSnapshotReader(store)
 
@@ -800,4 +801,18 @@ func helperShellCommand(javaPath string) *exec.Cmd {
 		return exec.Command("cmd.exe", "/d", "/s", "/c", command)
 	}
 	return exec.Command("sh", "-c", command)
+}
+
+func TestGetInstanceMetrics_StalePushCannotOverrideLiveData(t *testing.T) {
+	srv, _, id := startMetricsRunningInstance(t)
+	store := metrics.NewPushedSnapshotStore()
+	srv.SetProbeSnapshotReader(store)
+	sample, ok := metrics.ProbeSnapshotFromPushedFrame([]byte(`{"tps":20,"playersOnline":9,"heapUsed":99887766,"processCpuCores":1}`), time.Now().Add(-10*time.Minute).Unix())
+	require.True(t, ok)
+	store.Store(id, sample)
+	resp, err := srv.GetInstanceMetrics(context.Background(), &workerpb.GetInstanceMetricsRequest{InstanceUuid: id})
+	require.NoError(t, err)
+	assert.False(t, resp.ProbeAvailable)
+	assert.False(t, resp.PlayersAvailable)
+	assert.Zero(t, resp.Tps)
 }

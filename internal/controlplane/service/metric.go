@@ -477,23 +477,16 @@ func (s *MetricService) ingestHeartbeatWithCapacity(req *workerpb.HeartbeatReque
 		}
 
 		// 在线人数：仅当**在线人数本身可用**时落点，三源皆无/该指标缺测 → NULL 断点。
-		// 判定主用 im.PlayersOnlineAvailable（Worker 置位，Query 有响应但缺 numplayers 时为 false）。
-		//
-		// 兼容判定（447 复审 N1）：不置该位的旧/中间版本 Worker 有两个来源可安全回退——
-		//  · 探针可用：探针必然给出 players_online（serverprobe_players_online / 代理回退），旧 CP 亦按此判定；
-		//  · SLP 可用：`players.online` 是 SLP 协议**必带**字段（不像 Query 的 numplayers 可缺），直探命中即有真值。
-		// 中间版本 Worker 正是「有直探、置 SlpAvailable=true + 真实 PlayersOnline，但缺 players_online_available」，
-		// 若不回退会把 SLP-only 实例的在线人数整段写成 NULL，污染全网总在线合计与 bot 容量采样。
-		// **Query-only 仍不信任**：Query 可响应而缺 numplayers，回退会重新引入「伪造 0」。
-		if im.PlayersOnlineAvailable || im.ProbeAvailable || im.SlpAvailable {
+		// 真实零必须有显式可用位。旧节点未设置该位时，仅探针或 SLP 上报的正人数可以安全回填。
+		// 收到探针或 SLP 响应不代表包含人数，不能直接采用 protobuf 的默认零。
+		legacyCount := im.PlayersOnline > 0 && (im.ProbeAvailable || im.SlpAvailable)
+		if (im.PlayersOnlineAvailable && im.PlayersOnline >= 0) || legacyCount {
 			samples = append(samples, instSample(model.MetricInstPlayersOnline, "count", ptr(float64(im.PlayersOnline))))
 		} else {
 			samples = append(samples, instSample(model.MetricInstPlayersOnline, "count", nil))
 		}
 
-		// 人数上限：与在线人数同一套「可用才落点」口径，但**不做**上面那条兼容回退——
-		// 上限不像在线人数那样在三源里都必带（SLP 的 `players.max` 必带，Query 的 `maxplayers` 可缺，
-		// 探针不提供），回退会重新引入「伪造上限」。因此只看显式可用位。
+		// SLP 和 Query 都可能缺少人数上限，探针也不提供。只采用显式可用的上限。
 		if im.MaxPlayersAvailable {
 			samples = append(samples, instSample(model.MetricInstPlayersMax, "count", ptr(float64(im.MaxPlayers))))
 		} else {
