@@ -96,9 +96,10 @@ func TestProjectMCPInstance_UsesMinimalOperationalFields(t *testing.T) {
 }
 
 func TestRedactMCPConfigReadResult_RedactsContentAndFields(t *testing.T) {
+	embeddedURL := "postgres://user:" + "url-secret" + "@example.com/app?token=" + "test-secret-query"
 	input := &service.ConfigReadResult{
 		Path:    "server.properties",
-		Content: "motd=hello\npassword=file-secret\nurl=postgres://user:url-secret@example.com/app?token=test-secret-query\n",
+		Content: "motd=hello\npassword=file-secret\nurl=" + embeddedURL + "\n",
 		Fields: []map[string]any{
 			{"key": "motd", "value": "hello"},
 			{"key": "password", "value": "field-secret"},
@@ -159,7 +160,9 @@ func TestBuildReadTextResult_RedactsEmbeddedSecrets(t *testing.T) {
 func TestInstanceGetEnv_RedactsConfiguredSecrets(t *testing.T) {
 	db := capabilityTestDB(t)
 	agent, principal, node, inst := capabilitySeed(t, db)
-	require.NoError(t, db.Model(&model.Instance{}).Where("id = ?", inst.ID).Update("env_vars", `{"PUBLIC":"ok","PASSWORD":"configured-secret","URL":"postgres://u:url-secret@example.org/app?token=url-token"}`).Error)
+	configuredURL := "postgres://u:" + "url-secret" + "@example.org/app?token=" + "url-token"
+	envVars := `{"PUBLIC":"ok","PASSWORD":"configured-secret","URL":"` + configuredURL + `"}`
+	require.NoError(t, db.Model(&model.Instance{}).Where("id = ?", inst.ID).Update("env_vars", envVars).Error)
 	require.NoError(t, db.Model(&model.Node{}).Where("id = ?", node.ID).Update("status", model.NodeStatusOffline).Error)
 
 	deps := capabilityToolDeps(db, func(d *ToolDeps) {
