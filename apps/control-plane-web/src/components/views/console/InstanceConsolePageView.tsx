@@ -16,7 +16,7 @@
  *失败原因横幅搭建中禁启损毁重建TPS 真时序瘦身顶栏、
  *445/448 页签重组与能力门控失败原因复制423 视口自适应与分栏运行态漂移）
  */
-import { Activity, memo, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Activity, memo, useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   AlertTriangle,
@@ -253,6 +253,8 @@ export function InstanceConsolePageView({
 }: InstanceConsolePageViewProps) {
   const { t } = useTranslation()
   const [metricSettingsOpen, setMetricSettingsOpen] = useState(false)
+  // 热缓存中的其他实例也保留在 DOM 中，开关必须只关联当前面板的指标条。
+  const metricStripId = useId()
   // 终端页优先把输出区留给日志。指标仍保留在 DOM 中，默认收起并由用户按需展开，
   // 这样切换页签或刷新数据不会丢失当前的指标样式配置。
   const [statusBarState, setStatusBarState] = useState({ instanceId: instance.id, expanded: false })
@@ -488,7 +490,7 @@ export function InstanceConsolePageView({
                           size="sm"
                           variant="ghost"
                           aria-expanded={statusBarExpanded}
-                          aria-controls="instance-metric-strip"
+                          aria-controls={metricStripId}
                           aria-label={statusBarExpanded ? t('serverConsole.collapseMetrics', '收起指标') : t('serverConsole.expandMetrics', '展开指标')}
                           title={statusBarExpanded ? t('serverConsole.collapseMetrics', '收起指标') : t('serverConsole.expandMetrics', '展开指标')}
                           data-testid="instance-metric-toggle"
@@ -532,7 +534,7 @@ export function InstanceConsolePageView({
                 </div>
                 {!stopped && <div
                   data-testid="instance-metric-strip"
-                  id="instance-metric-strip"
+                  id={metricStripId}
                   title={t('serverConsole.metricRightClickHint', '右键设置样式')}
                   hidden={!statusBarExpanded}
                   className="order-2 grid w-full min-w-0 grid-cols-2 items-stretch gap-1.5 sm:grid-cols-3 lg:grid-cols-4 xl:flex-1 xl:grid-cols-[repeat(auto-fit,minmax(84px,1fr))]"
