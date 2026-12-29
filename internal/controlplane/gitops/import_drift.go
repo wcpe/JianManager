@@ -439,6 +439,9 @@ func (s *ImportDriftService) ResolveConflict(ctx context.Context, ownerID, id ui
 		if err := validateImportText(content); err != nil {
 			return nil, err
 		}
+		if err := ValidateTopologyDocument(row.Path, content, batch.Environment); err != nil {
+			return nil, err
+		}
 	case "git", "legacy", "instance", "target":
 		available := map[string]string{"git": row.GitHash, "legacy": row.LegacyHash, "instance": row.InstanceHash, "target": row.TargetHash}
 		if available[decision] == "" {

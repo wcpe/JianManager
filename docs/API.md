@@ -1747,6 +1747,26 @@
 
 错误体为 `{error:string, message?:string}`。管理及通知认证失败为 401，权限不足为 403。参数非法为 `400 INVALID_REQUEST`，未绑定或通知未启用为 `404 NOT_FOUND`，版本冲突或已停用为 `409 SOURCE_CHANGED` 或 `409 SOURCE_DISABLED`，通知超限为 `413 PAYLOAD_TOO_LARGE`，引用不可用为 `422 REFERENCE_UNAVAILABLE`。查询分支失败为 502，检查异常通过 `lastErrorCode` 呈现，区分 `GITHUB_TIMEOUT`、`GITHUB_UNAVAILABLE`、`GITHUB_AUTH`、`GITHUB_RATE_LIMITED`、`BRANCH_NOT_FOUND`、`GITHUB_INVALID_RESPONSE` 及 `REFERENCE_UNAVAILABLE`。内部错误为 `500 INTERNAL_ERROR`。
 
+### Beacon 拓扑发布（FR-614）
+
+启用前关闭 `beacon.push-enabled`。旧式注册推送只能指向一个命名空间，同时启用两种发布方式将拒绝启动。删除实例仅清理 JM 本地记录、组织分组和代理映射。Beacon 的停用、解绑与归档仍需在对应命名空间单独执行。
+
+配置 `beacon.endpoint`、`beacon.topology-namespaces` 和独立的 `JIANMANAGER_BEACON_TOPOLOGY_TOKEN`。名单为空时不注册发布路由，环境变量 `JIANMANAGER_BEACON_TOPOLOGY_NAMESPACES` 可用逗号分隔。地址须为 HTTPS，数字回环地址也允许 HTTP。管理密钥需具备 Beacon 的 `full` 权限，作用域可能超过本应用的名单。发布与 Agent 注册、实例推送各用独立凭据。
+
+每个环境可在 `environments/<env>/topology.yaml` 声明一份 `beacon.wcpe.dev/v1alpha1` 的 `BeaconTopology`。导入校验名称和引用，创建、验证和重新加载清单时比对所引用的 `instances/<instanceRef>/instance.yaml`。环境、namespace、实例名、serverId 和角色必须匹配。规范 JSON 上限为 65535 字节。清单创建、验证、普通文件交付均不会直接发布拓扑。
+
+| 请求 | 权限与参数 | 结果 |
+|---|---|---|
+| `POST /api/v1/gitops/manifests/:id/topology/preview` | 平台管理员本人，提交 `{"operation":"apply"}` 或 `{"operation":"rollback"}` | 200，返回 `plan`、`planDigest`、虚拟大区差异 `changes` 和 `alreadyApplied` |
+| `POST /api/v1/gitops/manifests/:id/topology/apply` | 同一申请人提交 `{"planDigest":"预览返回值","reason":"变更理由"}` | 202，返回 `approvalId`、`status` 和 `created`，待审重复请求复用审批单 |
+| `POST /api/v1/gitops/manifests/:id/topology/rollback` | 使用已核对发布过的历史清单 ID 和该次回滚预览摘要，必填理由 | 202，独立审批，按新版本重发旧映射 |
+| `GET /api/v1/gitops/topology/approvals/:id/preview` | 复核人持有 `approval.decide`，参数为待审批单 ID | 200，复算差异并核对审批冻结摘要 |
+| `POST /api/v1/approvals/:id/approve` 或 `/reject` | 另一位拥有 `approval.decide` 的用户人工操作 | 沿用审批中心，执行结果由 `GET /api/v1/approvals/:id` 查询 |
+
+发布使用人类会话，申请人必须仍能访问自己创建的已验证发布清单。提交和执行均校验基线。审批后 JM 再次核实双方权限、清单、绑定及目标实例快照。Beacon 以期望版本和摘要为条件执行写入。网络故障、408、429 和 5xx 最多尝试三轮，每次重发前先回读。已按同一来源提交和摘要生效时只对账。持续失败需重新预览、重新审批。4xx 拒绝、版本或数据漂移不会盲目覆盖。
+
+`403 TOPOLOGY_FORBIDDEN` 表示身份或命名空间不允许。基线漂移和缺少历史记录返回 409，缺失或非法拓扑返回 422，Beacon 拒绝或不可用返回 502 或 503。回滚后应在 Git 提交相应恢复，避免下次发布重新引入原变更。回滚要求原清单仍为 verified 且仓库绑定和目标快照仍匹配。实例已变更时可按恢复后的 Git 提交重新生成和验证清单。
+
 ### GitOps 工作区与配置基线（FR-590～593）
 
 工作区管理、分支编辑、基线预览和密钥引用接口见 [GitOps 工作区契约](specs/gitops-workspace/api.md)。每个工作区绑定操作员 ID，文件写入携带 revision，`main/master` 分支拒绝推送；工作区根路径与实例运行目录、世界、备份和凭据目录隔离。密钥接口仅接受环境变量名并返回可用性，不返回环境变量值。

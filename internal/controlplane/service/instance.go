@@ -1102,8 +1102,13 @@ func (s *InstanceService) deleteInternal(id, expectedNodeID uint) error {
 	}
 
 	if err := s.db.Transaction(func(tx *gorm.DB) error {
-		// 删除组关联
-		tx.Where("instance_id = ?", id).Delete(&model.GroupInstance{})
+		// 资源分组与控制台目录独立存储，必须在同一事务中清理两种关联。
+		if err := tx.Where("instance_id = ?", id).Delete(&model.GroupInstance{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("instance_id = ?", id).Delete(&model.InstanceGroupMember{}).Error; err != nil {
+			return err
+		}
 		// 级联删除群组服关系：作为代理或后端的注册记录、群组成员关系。
 		tx.Where("proxy_id = ? OR backend_id = ?", id, id).Delete(&model.ServerRegistration{})
 		tx.Where("instance_id = ?", id).Delete(&model.NetworkMember{})
@@ -1149,10 +1154,8 @@ func (s *InstanceService) deleteInternal(id, expectedNodeID uint) error {
 		return err
 	}
 
-	// 拓扑推送（§3.1）：实例删除 = 需在 Beacon 侧归档记录。
-	// 刻意放在事务**提交成功之后**：事务失败时实例仍在本地，推删除会让两侧不一致。
-	// 传入删除前的实例快照（instance 是本函数开头读出的副本，名字仍在），故投影不依赖已删的记录。
-	s.pushTopologyAsync(beaconPushEventDelete, instance)
+	// 旧的单空间推送只能注册实例。删除不应重新注册已退役的服务。
+	// Beacon 资产归档由明确指定命名空间的运维流程单独处理。
 	return nil
 }
 

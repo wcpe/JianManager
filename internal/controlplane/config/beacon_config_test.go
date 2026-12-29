@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -57,5 +59,44 @@ func TestValidateBeaconConfig(t *testing.T) {
 				t.Fatalf("错误信息未含 %q，实际: %v", tc.wantErr, err)
 			}
 		})
+	}
+}
+
+func TestBeaconTopologyOptIn(t *testing.T) {
+	t.Setenv("JIANMANAGER_BEACON_TOPOLOGY_NAMESPACES", "test,dev")
+	t.Setenv("JIANMANAGER_BEACON_TOPOLOGY_TOKEN", "bk_test")
+	path := filepath.Join(t.TempDir(), "control-plane.yml")
+	if err := os.WriteFile(path, []byte("beacon:\n  endpoint: https://beacon.example\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(cfg.Beacon.TopologyNamespaces, ",") != "test,dev" || len(cfg.Beacon.TopologyNamespaces) != 2 || cfg.Beacon.TopologyToken != "bk_test" {
+		t.Fatal("topology environment bindings missing")
+	}
+	if err := ValidateBeaconConfig(cfg.Beacon); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Beacon.TopologyNamespaces = []string{"*"}
+	if ValidateBeaconConfig(cfg.Beacon) == nil {
+		t.Fatal("wildcard allowed")
+	}
+	cfg.Beacon.TopologyNamespaces = []string{"test"}
+	cfg.Beacon.TopologyToken = ""
+	if ValidateBeaconConfig(cfg.Beacon) == nil {
+		t.Fatal("missing token allowed")
+	}
+}
+
+func TestBeaconTopologyRejectsGlobalRegistrationPush(t *testing.T) {
+	cfg := BeaconConfig{Namespace: "prod", PushEnabled: true, Endpoint: "http://127.0.0.1:1", TopologyNamespaces: []string{"dev", "test"}, TopologyToken: "test-only"}
+	if err := ValidateBeaconConfig(cfg); err == nil || !strings.Contains(err.Error(), "push-enabled") {
+		t.Fatalf("全局推送与分环境拓扑发布不能共存，实际错误 %v", err)
+	}
+	cfg.PushEnabled = false
+	if err := ValidateBeaconConfig(cfg); err != nil {
+		t.Fatal(err)
 	}
 }

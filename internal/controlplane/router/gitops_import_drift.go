@@ -404,7 +404,7 @@ func gitopsImportError(c *gin.Context, err error) {
 		status = http.StatusBadRequest
 	case gitops.ErrConflictUnresolved, gitops.ErrCollectionInProgress, gitops.ErrRevisionConflict, gitops.ErrWorkspaceBusy:
 		status = http.StatusConflict
-	case gitops.ErrAllowlistViolation, gitops.ErrSensitivePath, gitops.ErrInvalidReference:
+	case gitops.ErrAllowlistViolation, gitops.ErrSensitivePath, gitops.ErrInvalidReference, gitops.ErrTopologyInvalid:
 		status = http.StatusUnprocessableEntity
 	case gitops.ErrWorkerUnavailable:
 		status = http.StatusBadGateway

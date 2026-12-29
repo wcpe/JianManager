@@ -80,7 +80,7 @@ func (s *ImportDriftService) AdoptManagedFile(ctx context.Context, ownerID, inst
 			break
 		}
 	}
-	if entry == nil || batch.State != ImportStateConfirmed || batch.WorkspaceID == 0 || !entry.Selected || entry.State != ImportStateConfirmed || entry.InstanceID != instanceID || !gitopsconfig.SamplePath(entry.TargetPath) || !ValidRemotePath(entry.RepoPath) || !sampleDigest.MatchString(entry.SourceHash) {
+	if entry == nil || IsTopologyPath(entry.TargetPath) || IsTopologyPath(entry.RepoPath) || batch.State != ImportStateConfirmed || batch.WorkspaceID == 0 || !entry.Selected || entry.State != ImportStateConfirmed || entry.InstanceID != instanceID || !gitopsconfig.SamplePath(entry.TargetPath) || !ValidRemotePath(entry.RepoPath) || !sampleDigest.MatchString(entry.SourceHash) {
 		return zero, ErrNotFound
 	}
 

@@ -95,7 +95,7 @@ func newImportEnv(t *testing.T) (*ImportServerService, *fakeImportWorker, *gorm.
 		t.Cleanup(func() { _ = sqlDB.Close() })
 	}
 	require.NoError(t, db.AutoMigrate(&model.Instance{}, &model.Node{}, &model.NodeJDK{},
-		&model.GroupInstance{}, &model.ServerRegistration{}, &model.NetworkMember{},
+		&model.GroupInstance{}, &model.InstanceGroupMember{}, &model.ServerRegistration{}, &model.NetworkMember{},
 		&model.Backup{}, &model.InstanceSnapshot{}))
 
 	pool := cpgrpc.NewClientPool()

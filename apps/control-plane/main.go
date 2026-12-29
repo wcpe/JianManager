@@ -37,6 +37,7 @@ import (
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/controlplane/router"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
+	"github.com/wcpe/JianManager/internal/controlplane/topology"
 	"github.com/wcpe/JianManager/internal/platform/dataroot"
 	"github.com/wcpe/JianManager/internal/platform/grpctransport"
 	"github.com/wcpe/JianManager/internal/platform/httpclient"
@@ -1247,6 +1248,15 @@ func main() {
 	gitOpsWorkspaceSvc := gitops.NewWorkspaceService(db).WithRemote(gitOpsSvc)
 	gitOpsImportDriftSvc := gitops.NewImportDriftService(db, gitOpsWorkspaceSvc, pool).WithGitReader(gitOpsSvc)
 	gitOpsManifestSvc := gitops.NewManifestService(db, gitOpsSvc, gitOpsWorkspaceSvc)
+	var topologyRelease *service.TopologyReleaseService
+	if len(cfg.Beacon.TopologyNamespaces) > 0 {
+		client, err := topology.NewClient(cfg.Beacon.Endpoint, cfg.Beacon.TopologyToken, outboundProvider.Client)
+		if err != nil {
+			log.Fatalf("拓扑发布配置无效: %v", err)
+		}
+		topologyRelease = service.NewTopologyReleaseService(db, gitOpsManifestSvc, approvalSvc, authzSvc, client, cfg.Beacon.TopologyNamespaces)
+		topologyRelease.Register(approvalExec)
+	}
 	gitOpsRollbackSvc := gitops.NewRollbackService(db)
 	capacitySvc := service.NewCapacityService(db, taskSvc)
 	gitOpsImportDriftSvc.StartSampling()
@@ -1263,6 +1273,7 @@ func main() {
 		GitOpsWorkspace:   gitOpsWorkspaceSvc,
 		GitOpsImportDrift: gitOpsImportDriftSvc,
 		GitOpsManifest:    gitOpsManifestSvc,
+		TopologyRelease:   topologyRelease,
 		GitOpsRollback:    gitOpsRollbackSvc,
 		Capacity:          capacitySvc,
 		Permission:        authzSvc.Permissions(),

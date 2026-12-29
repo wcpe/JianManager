@@ -22,7 +22,7 @@ func newCloneTestDB(t *testing.T) *gorm.DB {
 	if sqlDB, derr := db.DB(); derr == nil {
 		t.Cleanup(func() { _ = sqlDB.Close() })
 	}
-	require.NoError(t, db.AutoMigrate(&model.Instance{}, &model.ServerRegistration{}, &model.GroupInstance{}))
+	require.NoError(t, db.AutoMigrate(&model.Instance{}, &model.ServerRegistration{}, &model.GroupInstance{}, &model.InstanceGroupMember{}))
 	return db
 }
 

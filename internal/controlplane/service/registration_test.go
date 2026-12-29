@@ -21,7 +21,7 @@ func newRegTestDB(t *testing.T) *gorm.DB {
 	if sqlDB, derr := db.DB(); derr == nil {
 		t.Cleanup(func() { _ = sqlDB.Close() })
 	}
-	require.NoError(t, db.AutoMigrate(&model.Node{}, &model.Instance{}, &model.ServerRegistration{}, &model.Network{}, &model.NetworkMember{}, &model.GroupInstance{},
+	require.NoError(t, db.AutoMigrate(&model.Node{}, &model.Instance{}, &model.ServerRegistration{}, &model.Network{}, &model.NetworkMember{}, &model.GroupInstance{}, &model.InstanceGroupMember{},
 		&model.Backup{}, &model.InstanceSnapshot{}))
 	return db
 }

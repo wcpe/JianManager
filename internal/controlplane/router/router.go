@@ -37,7 +37,8 @@ type Services struct {
 	// GitOpsImportDrift 提供 P4 导入、采集、冲突裁决与漂移采样。
 	GitOpsImportDrift *gitops.ImportDriftService
 	// GitOpsManifest 提供 P5 不可变发布清单及验证。
-	GitOpsManifest *gitops.ManifestService
+	GitOpsManifest  *gitops.ManifestService
+	TopologyRelease *service.TopologyReleaseService
 	// GitOpsRollback 提供 P7 回退候选、回退意图和目标级状态。
 	GitOpsRollback *gitops.RollbackService
 	// NodeProxy 节点级出站代理管控；nil 时节点代理端点关闭。
@@ -421,6 +422,9 @@ func setupWithAccessLog(svcs *Services, jwtSecret string, access gin.LoggerConfi
 	}
 	if svcs.GitOpsImportDrift != nil {
 		registerGitOpsImportDrift(protected, svcs.GitOpsImportDrift, svcs.Authz, svcs.InstanceGroup, svcs.Audit)
+	}
+	if svcs.TopologyRelease != nil {
+		registerTopologyRelease(protected, svcs.TopologyRelease, svcs.Audit)
 	}
 	if svcs.GitOpsManifest != nil {
 		registerGitOpsManifest(protected, svcs.GitOpsManifest, svcs.Authz, svcs.Audit)

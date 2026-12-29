@@ -207,15 +207,12 @@ func (s *ManifestService) Create(ctx context.Context, actor uint, in ManifestCre
 	if err != nil {
 		return ManifestCreateResult{}, err
 	}
-	views := make([]ManifestItemView, len(items))
-	for i, item := range items {
-		views[i] = ManifestItemView{TargetID: item.TargetID, Kind: item.Kind, Path: item.Path, Version: item.Version, Digest: item.Digest, SecretReference: item.SecretReference, Source: item.Source}
-	}
-	canonical, err := CanonicalManifestJSON(src.Commit, src.Tree, in.Environment, configDigest, lockDigest, targetDigest, views)
+	manifest := &model.ReleaseManifest{Revision: in.ExpectedRevision, SourceCommit: src.Commit, SourceTree: src.Tree, Environment: in.Environment, ArtifactLockID: in.ArtifactLockID, ConfigDigest: configDigest, ArtifactLockDigest: lockDigest, TargetSnapshotDigest: targetDigest, State: ManifestStateCandidate, CreatedBy: actor, SupersedesID: in.SupersedesID}
+	digest, err := releaseDigest(*manifest, items)
 	if err != nil {
 		return ManifestCreateResult{}, err
 	}
-	digest := ManifestDigest(canonical)
+	manifest.Digest = digest
 	var existing model.ReleaseManifest
 	if err := s.db.WithContext(ctx).Where("created_by = ? AND digest = ?", actor, digest).First(&existing).Error; err == nil {
 		return ManifestCreateResult{Manifest: &existing, Reused: true}, nil
@@ -223,7 +220,6 @@ func (s *ManifestService) Create(ctx context.Context, actor uint, in ManifestCre
 		return ManifestCreateResult{}, err
 	}
 
-	manifest := &model.ReleaseManifest{Revision: in.ExpectedRevision, SourceCommit: src.Commit, SourceTree: src.Tree, Environment: in.Environment, ArtifactLockID: in.ArtifactLockID, ConfigDigest: configDigest, ArtifactLockDigest: lockDigest, TargetSnapshotDigest: targetDigest, Digest: digest, State: ManifestStateCandidate, CreatedBy: actor, SupersedesID: in.SupersedesID}
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(manifest).Error; err != nil {
 			return err
@@ -280,7 +276,7 @@ func parseArtifactLock(lock model.ReleaseArtifactLock) ([]artifactLockEntry, err
 		entries[i].Digest = strings.ToLower(strings.TrimSpace(entries[i].Digest))
 		entries[i].SecretReference = strings.TrimSpace(entries[i].SecretReference)
 		entries[i].Source = strings.ToLower(strings.TrimSpace(entries[i].Source))
-		if entries[i].Kind == "" || entries[i].Path == "" || !manifestDigestPattern.MatchString(entries[i].Digest) {
+		if entries[i].Kind == "" || entries[i].Kind == BeaconTopologyKind || entries[i].Path == "" || IsTopologyPath(entries[i].Path) || !manifestDigestPattern.MatchString(entries[i].Digest) {
 			return nil, ErrMissingArtifactDigest
 		}
 		key, err := digestJSON(entries[i])
@@ -315,6 +311,11 @@ func parseArtifactLock(lock model.ReleaseArtifactLock) ([]artifactLockEntry, err
 		return a.Source < b.Source
 	})
 	return entries, nil
+}
+
+func lockMatches(lock model.ReleaseArtifactLock, items []artifactLockEntry, expected string) bool {
+	digest, err := digestJSON(items)
+	return err == nil && digest == expected && strings.EqualFold(strings.TrimSpace(lock.Digest), expected)
 }
 
 func artifactLockEntryRequiresCatalog(entry artifactLockEntry) bool {
@@ -385,11 +386,20 @@ func (s *ManifestService) collectItems(ctx context.Context, actor uint, src mode
 	if s.remote == nil {
 		return nil, "", ErrSourceUnavailable
 	}
-	files, err := s.remote.ReadRemoteFiles(ctx, src, src.Commit, src.Tree, nil)
+	prefix := "environments/" + in.Environment + "/"
+	files, err := s.remote.ReadRemoteFiles(ctx, src, src.Commit, src.Tree, func(name string) bool {
+		return strings.HasPrefix(name, prefix) && (ValidRemotePath(name) || IsTopologyPath(name))
+	})
 	if err != nil {
 		return nil, "", ErrSourceUnavailable
 	}
 	files = filterEnvironmentFiles(files, in.Environment)
+	topologyManifest, declaration, err := topologyFromFiles(files, in.Environment)
+	if err != nil {
+		return nil, "", err
+	}
+	// 拓扑由 Beacon 按环境应用，不参与 Worker 的配置分发、漂移检查或密钥注入。
+	delete(files, declaration.Path)
 	if err := s.validateP4State(ctx, actor, in.Environment, in.TargetIDs, files); err != nil {
 		return nil, "", err
 	}
@@ -409,6 +419,9 @@ func (s *ManifestService) collectItems(ctx context.Context, actor uint, src mode
 				return nil, "", e
 			}
 			for _, effective := range preview.Items {
+				if IsTopologyPath(effective.Path) {
+					continue
+				}
 				sum := sha256.Sum256([]byte(effective.ValueMasked))
 				items = append(items, model.ReleaseManifestItem{TargetID: target, Kind: "effective_config", Path: effective.Path, Digest: hex.EncodeToString(sum[:]), Source: effective.Source})
 			}
@@ -445,6 +458,12 @@ func (s *ManifestService) collectItems(ctx context.Context, actor uint, src mode
 		if !manifestDigestPattern.MatchString(items[i].Digest) {
 			return nil, "", ErrMissingArtifactDigest
 		}
+	}
+	if declaration.Kind != "" {
+		if err := validateTopologyInstances(topologyManifest, files, items); err != nil {
+			return nil, "", err
+		}
+		items = append(items, declaration)
 	}
 	configItems := sortedManifestConfigItems(items)
 	configDigest, err := digestJSON(configItems)
@@ -626,7 +645,6 @@ func (s *ManifestService) collectTargets(ctx context.Context, actor uint, enviro
 	for _, row := range driftRows {
 		driftByTarget[row.InstanceID] = row.State
 	}
-	views := make([]map[string]any, 0, len(ids))
 	out := make([]model.ReleaseManifestTargetSnapshot, 0, len(ids))
 	for _, id := range ids {
 		i := byID[id]
@@ -641,12 +659,19 @@ func (s *ManifestService) collectTargets(ctx context.Context, actor uint, enviro
 		if driftState == "" {
 			driftState = "unknown"
 		}
-		views = append(views, map[string]any{"targetId": id, "status": status, "online": online, "capabilitiesDigest": capDigest, "snapshotDigest": snapDigest, "driftState": driftState})
 		out = append(out, model.ReleaseManifestTargetSnapshot{TargetID: id, InstanceRevision: uint64(i.UpdatedAt.UnixNano()), Status: status, Online: online, Authorized: true, CapabilitiesDigest: capDigest, SnapshotDigest: snapDigest, DriftState: driftState})
 	}
-	sort.Slice(views, func(i, j int) bool { return views[i]["targetId"].(uint) < views[j]["targetId"].(uint) })
-	digest, err := digestJSON(views)
+	digest, err := snapshotDigest(out)
 	return digest, out, err
+}
+
+func snapshotDigest(snapshots []model.ReleaseManifestTargetSnapshot) (string, error) {
+	views := make([]map[string]any, 0, len(snapshots))
+	for _, snap := range snapshots {
+		views = append(views, map[string]any{"targetId": snap.TargetID, "status": snap.Status, "online": snap.Online, "capabilitiesDigest": snap.CapabilitiesDigest, "snapshotDigest": snap.SnapshotDigest, "driftState": snap.DriftState})
+	}
+	sort.Slice(views, func(i, j int) bool { return views[i]["targetId"].(uint) < views[j]["targetId"].(uint) })
+	return digestJSON(views)
 }
 
 func (s *ManifestService) Get(ctx context.Context, id uint) (*model.ReleaseManifest, error) {
@@ -665,23 +690,28 @@ func (s *ManifestService) Get(ctx context.Context, id uint) (*model.ReleaseManif
 
 // GetVisible 只返回当前操作者创建且所有目标仍在授权范围内的清单。
 func (s *ManifestService) GetVisible(ctx context.Context, actor, id uint) (*model.ReleaseManifest, error) {
+	manifest, _, err := s.visibleManifest(ctx, actor, id)
+	return manifest, err
+}
+
+func (s *ManifestService) visibleManifest(ctx context.Context, actor, id uint) (*model.ReleaseManifest, []model.ReleaseManifestTargetSnapshot, error) {
 	manifest, err := s.Get(ctx, id)
 	if err != nil || actor == 0 || manifest.CreatedBy != actor {
-		return nil, ErrNotFound
+		return nil, nil, ErrNotFound
 	}
 	var targets []model.ReleaseManifestTargetSnapshot
 	if err := s.db.WithContext(ctx).Where("manifest_id = ?", id).Find(&targets).Error; err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(targets) == 0 {
-		return nil, ErrNotFound
+		return nil, nil, ErrNotFound
 	}
 	for _, target := range targets {
 		if !manifestTargetAllowed(ctx, target.TargetID) {
-			return nil, ErrNotFound
+			return nil, nil, ErrNotFound
 		}
 	}
-	return manifest, nil
+	return manifest, targets, nil
 }
 
 // List 按操作者和目标授权先过滤，再计算分页和总数，避免越权泄漏数量。
@@ -760,18 +790,20 @@ func (s *ManifestService) ItemsVisible(ctx context.Context, actor, id uint, kind
 }
 
 func (s *ManifestService) Verify(ctx context.Context, actor, id uint) (ManifestVerification, error) {
-	manifest, err := s.GetVisible(ctx, actor, id)
+	manifest, snaps, err := s.visibleManifest(ctx, actor, id)
 	if err != nil {
 		return ManifestVerification{}, err
 	}
 	if manifest.State == ManifestStateSuperseded {
 		return ManifestVerification{}, ErrManifestImmutable
 	}
-	var snaps []model.ReleaseManifestTargetSnapshot
-	if err := s.db.WithContext(ctx).Where("manifest_id = ?", id).Find(&snaps).Error; err != nil {
-		return ManifestVerification{}, err
-	}
 	reasons := make([]ManifestReason, 0)
+	if _, err := s.frozenItems(ctx, *manifest, snaps); err != nil {
+		if !errors.Is(err, ErrInputChanged) {
+			return ManifestVerification{}, err
+		}
+		reasons = append(reasons, ManifestReason{Code: string(ErrInputChanged), Message: "清单条目或目标快照与冻结摘要不符"})
+	}
 	var src model.GitOpsSource
 	sourceCurrent := s.db.WithContext(ctx).First(&src, singletonID).Error == nil && src.Commit == manifest.SourceCommit && src.Tree == manifest.SourceTree && src.Revision == manifest.Revision && src.Enabled
 	if !sourceCurrent {
@@ -785,17 +817,19 @@ func (s *ManifestService) Verify(ctx context.Context, actor, id uint) (ManifestV
 		lock, lockErr := s.artifactLock(ctx, manifest.ArtifactLockID)
 		if lockErr != nil {
 			reasons = append(reasons, ManifestReason{Code: string(ErrMissingArtifactDigest), Message: "制品锁不可用"})
-		} else if lockItems, parseErr := parseArtifactLock(lock); parseErr != nil || !strings.EqualFold(strings.TrimSpace(lock.Digest), func() string { d, _ := digestJSON(lockItems); return d }()) {
+		} else if lockItems, parseErr := parseArtifactLock(lock); parseErr != nil || !lockMatches(lock, lockItems, manifest.ArtifactLockDigest) {
 			reasons = append(reasons, ManifestReason{Code: string(ErrMissingArtifactDigest), Message: "制品锁摘要已变化"})
 		} else if err := s.validateArtifactLockAvailability(ctx, lockItems); err != nil {
 			reasons = append(reasons, ManifestReason{Code: string(ErrMissingArtifactDigest), Message: "制品目录内容已变化或不可用"})
 		} else {
 			input := ManifestCreateRequest{SourceCommit: manifest.SourceCommit, Environment: manifest.Environment, ArtifactLockID: manifest.ArtifactLockID, TargetIDs: targetIDs, ExpectedRevision: manifest.Revision}
-			_, configDigest, itemErr := s.collectItems(ctx, actor, src, input, lockItems)
+			items, configDigest, itemErr := s.collectItems(ctx, actor, src, input, lockItems)
 			if itemErr != nil {
 				reasons = append(reasons, ManifestReason{Code: string(ErrInputChanged), Message: "有效配置、漂移或密钥状态已变化"})
 			} else if configDigest != manifest.ConfigDigest {
 				reasons = append(reasons, ManifestReason{Code: string(ErrInputChanged), Message: "配置摘要已变化"})
+			} else if digest, err := releaseDigest(*manifest, items); err != nil || digest != manifest.Digest {
+				reasons = append(reasons, ManifestReason{Code: string(ErrInputChanged), Message: "发布内容或拓扑与冻结摘要不符"})
 			}
 			if targetDigest, _, targetErr := s.collectTargets(ctx, actor, manifest.Environment, targetIDs); targetErr != nil {
 				reasons = append(reasons, ManifestReason{Code: string(ErrTargetUnsupported), Message: "目标能力、在线状态或漂移状态不满足"})
@@ -824,8 +858,16 @@ func (s *ManifestService) Verify(ctx context.Context, actor, id uint) (ManifestV
 	}
 	raw, _ := json.Marshal(reasons)
 	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&model.ReleaseManifest{}).Where("id = ?", id).Update("state", state).Error; err != nil {
-			return err
+		result := tx.Model(&model.ReleaseManifest{}).Where("id = ? AND state = ? AND digest = ?", id, manifest.State, manifest.Digest).Update("state", state)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			// MySQL 对未改变状态的重复验证可能返回 0。
+			var current model.ReleaseManifest
+			if err := tx.First(&current, id).Error; err != nil || current.State != state || current.Digest != manifest.Digest {
+				return ErrManifestImmutable
+			}
 		}
 		return tx.Create(&model.ReleaseManifestVerification{ManifestID: id, State: state, Reasons: string(raw), VerifiedBy: actor, VerifiedAt: time.Now().UTC()}).Error
 	}); err != nil {
