@@ -122,7 +122,10 @@ func Orchestrate(probe *ProbeSnapshot, slp *SLPSnapshot, query *QuerySnapshot) *
 		t.HeapUsedBytes = probe.HeapUsedBytes
 		t.HeapMaxBytes = probe.HeapMaxBytes
 		t.Threads = probe.Threads
-		t.CPULoad = probe.SystemCPULoad
+		t.CPULoad = -1
+		if cpu := probe.ProcessCPULoad; cpu != nil && *cpu >= 0 && *cpu <= 1 {
+			t.CPULoad = *cpu
+		}
 		t.UptimeSeconds = probe.UptimeSeconds
 		t.Worlds = probe.Worlds
 		t.observed = probe.observedRegionData

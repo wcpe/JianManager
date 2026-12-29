@@ -2112,7 +2112,7 @@ type InstanceMetricSample struct {
 	HeapUsedBytes  int64          `protobuf:"varint,6,opt,name=heap_used_bytes,json=heapUsedBytes,proto3" json:"heap_used_bytes,omitempty"`
 	HeapMaxBytes   int64          `protobuf:"varint,7,opt,name=heap_max_bytes,json=heapMaxBytes,proto3" json:"heap_max_bytes,omitempty"`
 	Threads        int32          `protobuf:"varint,8,opt,name=threads,proto3" json:"threads,omitempty"`
-	CpuLoad        float64        `protobuf:"fixed64,9,opt,name=cpu_load,json=cpuLoad,proto3" json:"cpu_load,omitempty"` // 0~1 系统 CPU；<0 不可用
+	CpuLoad        float64        `protobuf:"fixed64,9,opt,name=cpu_load,json=cpuLoad,proto3" json:"cpu_load,omitempty"` // 0~1 JVM 进程 CPU；<0 不可用
 	UptimeSeconds  float64        `protobuf:"fixed64,10,opt,name=uptime_seconds,json=uptimeSeconds,proto3" json:"uptime_seconds,omitempty"`
 	Worlds         []*WorldMetric `protobuf:"bytes,11,rep,name=worlds,proto3" json:"worlds,omitempty"`
 	MsptP95Millis  float64        `protobuf:"fixed64,12,opt,name=mspt_p95_millis,json=msptP95Millis,proto3" json:"mspt_p95_millis,omitempty"` // ServerProbe 最近 60 秒原始 Tick 时长 p95；老探针缺失时为零值并由 probe_available/上层缺测语义判定

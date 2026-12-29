@@ -15,15 +15,16 @@ import (
 // `/metrics` 暴露 TPS/MSPT/JVM/线程/世界等指标；Worker 周期抓取本机端点并解析为本快照，
 // 取代此前基于 RCON `list`/`tps` 文本解析的粗指标。
 type ProbeSnapshot struct {
-	TPS           float64              // serverprobe_tps{window="1m"}
-	MSPTAvgMillis float64              // serverprobe_mspt_seconds{quantile="avg"} 转毫秒
-	PlayersOnline int32                // serverprobe_players_online（代理端回退 proxy_players_online）
-	HeapUsedBytes int64                // serverprobe_heap_used_bytes
-	HeapMaxBytes  int64                // serverprobe_heap_max_bytes
-	Threads       int32                // serverprobe_threads
-	SystemCPULoad float64              // serverprobe_system_cpu_load（0~1，<0 表示不可用）
-	UptimeSeconds float64              // serverprobe_uptime_seconds
-	Worlds        map[string]WorldStat // 按世界名聚合的世界负载
+	TPS            float64              // serverprobe_tps{window="1m"}
+	MSPTAvgMillis  float64              // serverprobe_mspt_seconds{quantile="avg"} 转毫秒
+	PlayersOnline  int32                // serverprobe_players_online（代理端回退 proxy_players_online）
+	HeapUsedBytes  int64                // serverprobe_heap_used_bytes
+	HeapMaxBytes   int64                // serverprobe_heap_max_bytes
+	Threads        int32                // serverprobe_threads
+	ProcessCPULoad *float64             // JVM 进程 CPU 占整机比例，nil 为缺测，0 为真实空闲
+	SystemCPULoad  float64              // serverprobe_system_cpu_load（0~1，<0 表示不可用）
+	UptimeSeconds  float64              // serverprobe_uptime_seconds
+	Worlds         map[string]WorldStat // 按世界名聚合的世界负载
 	observedRegionData
 
 	// GC：cumulative counter，跨收集器（gc 标签）求和。不直接当曲线用，CP 侧据相邻差推导速率。
@@ -102,7 +103,7 @@ func ScrapeServerProbe(host string, port int, token string) (*ProbeSnapshot, err
 // parseServerProbeMetrics 解析 Prometheus 文本，提取关心的 serverprobe_* 指标。
 // 纯函数、无 IO，便于对真实 /metrics 样本穷举测试。
 func parseServerProbeMetrics(text string) *ProbeSnapshot {
-	snap := &ProbeSnapshot{Worlds: map[string]WorldStat{}}
+	snap := &ProbeSnapshot{TPS: -1, MSPTAvgMillis: -1, Worlds: map[string]WorldStat{}}
 	// gcTimeVariant 记录 GC 耗时首个命中的指标命名变体（见下方 S2 说明）。
 	gcTimeVariant := ""
 	var observed observedProm
@@ -146,6 +147,8 @@ func parseServerProbeMetrics(text string) *ProbeSnapshot {
 			snap.HeapMaxBytes = int64(s.value)
 		case "serverprobe_threads":
 			snap.Threads = int32(s.value)
+		case "serverprobe_process_cpu_load":
+			snap.ProcessCPULoad = &s.value
 		case "serverprobe_system_cpu_load":
 			snap.SystemCPULoad = s.value
 		case "serverprobe_uptime_seconds":

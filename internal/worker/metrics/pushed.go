@@ -82,20 +82,20 @@ func (s *PushedSnapshotStore) Forget(instanceUUID string) {
 //
 // 全部用指针：探针对不可用字段**直接不输出该键**，零值无法区分“真的是 0”与“没给”。
 type PushedMetrics struct {
-	TPS           *float64                   `json:"tps"`
-	MSPTAvgSec    *float64                   `json:"msptAvg"` // 秒，需 *1000 转毫秒
-	MSPTP95Sec    *float64                   `json:"msptP95"` // 秒
-	PlayersOnline *int32                     `json:"playersOnline"`
-	HeapUsed      *int64                     `json:"heapUsed"`
-	HeapMax       *int64                     `json:"heapMax"`
-	Threads       *int32                     `json:"threads"`
-	CPULoad       *float64                   `json:"cpuLoad"`
-	UptimeSeconds *float64                   `json:"uptimeSeconds"`
-	GCCountTotal  *float64                   `json:"gcCountTotal"`
-	GCTimeMillis  *float64                   `json:"gcTimeMillis"`
-	Worlds        map[string]PushedWorldStat `json:"worlds"`
-	TimestampMs   *int64                     `json:"timestampMs"`
-	Platform      string                     `json:"platform"`
+	TPS            *float64                   `json:"tps"`
+	MSPTAvgSec     *float64                   `json:"msptAvg"` // 秒，需 *1000 转毫秒
+	MSPTP95Sec     *float64                   `json:"msptP95"` // 秒
+	PlayersOnline  *int32                     `json:"playersOnline"`
+	HeapUsed       *int64                     `json:"heapUsed"`
+	HeapMax        *int64                     `json:"heapMax"`
+	Threads        *int32                     `json:"threads"`
+	ProcessCPULoad *float64                   `json:"processCpuLoad"`
+	UptimeSeconds  *float64                   `json:"uptimeSeconds"`
+	GCCountTotal   *float64                   `json:"gcCountTotal"`
+	GCTimeMillis   *float64                   `json:"gcTimeMillis"`
+	Worlds         map[string]PushedWorldStat `json:"worlds"`
+	TimestampMs    *int64                     `json:"timestampMs"`
+	Platform       string                     `json:"platform"`
 	observedRegionPayload
 
 	// ── 桥自身的中转指标（本通道）─────────────────────────────────
@@ -162,9 +162,8 @@ func ProbeSnapshotFromPushedFrame(raw json.RawMessage, tsSeconds int64) (ProbeSn
 	if m.Threads != nil {
 		snap.Threads = *m.Threads
 	}
-	if m.CPULoad != nil {
-		snap.SystemCPULoad = *m.CPULoad
-	}
+	// 旧版 cpuLoad 表示宿主机负载，不能拿它填充实例 CPU。
+	snap.ProcessCPULoad = m.ProcessCPULoad
 	if m.UptimeSeconds != nil {
 		snap.UptimeSeconds = *m.UptimeSeconds
 	}

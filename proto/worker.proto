@@ -751,7 +751,7 @@ message InstanceMetricSample {
   int64 heap_used_bytes = 6;
   int64 heap_max_bytes = 7;
   int32 threads = 8;
-  double cpu_load = 9;        // 0~1 系统 CPU；<0 不可用
+  double cpu_load = 9;        // 0~1 JVM 进程 CPU；<0 不可用
   double uptime_seconds = 10;
   repeated WorldMetric worlds = 11;
   double mspt_p95_millis = 12; // ServerProbe 最近 60 秒原始 Tick 时长 p95；老探针缺失时为零值并由 probe_available/上层缺测语义判定

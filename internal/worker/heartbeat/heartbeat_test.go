@@ -29,7 +29,8 @@ serverprobe_players_online 7
 serverprobe_heap_used_bytes 1073741824
 serverprobe_heap_max_bytes 2147483648
 serverprobe_threads 42
-serverprobe_system_cpu_load 0.25
+serverprobe_system_cpu_load 0.95
+serverprobe_process_cpu_load 0.25
 serverprobe_uptime_seconds 3600
 serverprobe_world_loaded_chunks{world="world"} 100
 serverprobe_world_entities{world="world"} 50

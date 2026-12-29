@@ -699,7 +699,10 @@ func (s *Server) GetInstanceMetrics(ctx context.Context, req *workerpb.GetInstan
 		resp.Tps = float32(tel.TPS)
 		resp.MsptMillis = float32(tel.MSPTMillis)
 		resp.Threads = tel.Threads
-		resp.CpuPercent = tel.CPULoad * 100
+		// 老探针没有 JVM 进程 CPU 时保留上方的进程或容器采样。
+		if tel.CPULoad >= 0 {
+			resp.CpuPercent = tel.CPULoad * 100
+		}
 		if tel.HeapUsedBytes > 0 {
 			resp.MemoryMb = tel.HeapUsedBytes / (1024 * 1024)
 		}

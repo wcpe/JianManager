@@ -114,3 +114,24 @@ serverprobe_gc_time_seconds_total{gc="A"} 2
 `)
 	assert.InDelta(t, 2000, mixed2.GCTimeMillis, 0.001, "异变体不得重复累加")
 }
+
+func TestInstanceCPURejectsHostAndPreservesZero(t *testing.T) {
+	for _, tc := range []struct {
+		data string
+		want float64
+	}{
+		{`{"cpuLoad":0.95,"processCpuLoad":0.12}`, 0.12},
+		{`{"cpuLoad":0.95}`, -1},
+		{`{"processCpuLoad":0}`, 0},
+		{`{"processCpuLoad":-1}`, -1},
+		{`{"processCpuLoad":1.5}`, -1},
+	} {
+		snap, ok := ProbeSnapshotFromPushed([]byte(tc.data))
+		require.True(t, ok)
+		assert.Equal(t, tc.want, Orchestrate(&snap, nil, nil).CPULoad, tc.data)
+	}
+	host := parseServerProbeMetrics("serverprobe_system_cpu_load 0.95")
+	assert.Equal(t, -1.0, Orchestrate(host, nil, nil).CPULoad)
+	assert.Equal(t, -1.0, host.TPS)
+	assert.Equal(t, -1.0, host.MSPTAvgMillis)
+}

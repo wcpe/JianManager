@@ -210,7 +210,8 @@ serverprobe_heap_used_bytes 268435456
 serverprobe_heap_max_bytes 1073741824
 serverprobe_mspt_seconds{quantile="avg"} 0.0125
 serverprobe_threads 42
-serverprobe_system_cpu_load 0.125
+serverprobe_system_cpu_load 0.95
+serverprobe_process_cpu_load 0.125
 serverprobe_uptime_seconds 777
 `)
 	}))
@@ -240,15 +241,16 @@ func TestGetInstanceMetrics_UsesFreshPushedSnapshot(t *testing.T) {
 	srv, _, uuid := startMetricsRunningInstance(t)
 	store := metrics.NewPushedSnapshotStore()
 	store.Store(uuid, metrics.ProbeSnapshot{
-		TPS:           19.5,
-		MSPTAvgMillis: 12.5,
-		PlayersOnline: 7,
-		HeapUsedBytes: 256 * 1024 * 1024,
-		HeapMaxBytes:  1024 * 1024 * 1024,
-		Threads:       42,
-		SystemCPULoad: 0.125,
-		UptimeSeconds: 777,
-		Worlds:        map[string]metrics.WorldStat{"world": {LoadedChunks: 1200}},
+		TPS:            19.5,
+		MSPTAvgMillis:  12.5,
+		PlayersOnline:  7,
+		HeapUsedBytes:  256 * 1024 * 1024,
+		HeapMaxBytes:   1024 * 1024 * 1024,
+		Threads:        42,
+		SystemCPULoad:  0.95,
+		ProcessCPULoad: new(0.125),
+		UptimeSeconds:  777,
+		Worlds:         map[string]metrics.WorldStat{"world": {LoadedChunks: 1200}},
 	})
 	srv.SetProbeSnapshotReader(store)
 
