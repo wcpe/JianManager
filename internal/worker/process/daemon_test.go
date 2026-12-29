@@ -12,9 +12,11 @@ import (
 	"github.com/wcpe/JianManager/internal/worker/daemon"
 )
 
-// 进程内 wrapper 的测试配置只在当前用例生效。提前断言失败也要回收子进程。
-func startManagedTestWrapper(t *testing.T, cfg daemon.WrapperConfig) <-chan error {
+// 先登记管理器收尾，再登记进程回收。清理按逆序执行，即使用例提前失败，
+// 也会先退出 wrapper，再等最后一批实例清单写完，最后由测试框架删除目录。
+func startManagedTestWrapper(t *testing.T, cfg daemon.WrapperConfig) (*Manager, <-chan error) {
 	t.Helper()
+	m := newDaemonTestManager(t, cfg.PIDDir)
 	t.Setenv("JIANMANAGER_GRACEFUL_STOP_TIMEOUT", "2s")
 	t.Setenv("JIANMANAGER_START_WAIT_PRIOR_EXIT_TIMEOUT", "1s")
 	ready := make(chan struct{}, 1)
@@ -33,7 +35,7 @@ func startManagedTestWrapper(t *testing.T, cfg daemon.WrapperConfig) <-chan erro
 		waitManagedTestWrapper(t, done)
 	})
 	waitDaemonWrapperReady(t, ready, done)
-	return done
+	return m, done
 }
 
 func waitManagedTestWrapper(t *testing.T, done <-chan error) {
@@ -97,7 +99,7 @@ func TestManager_DaemonRecover(t *testing.T) {
 		AutoRestart:  false,
 		PIDDir:       pidDir,
 	}
-	done := startManagedTestWrapper(t, cfg)
+	m2, done := startManagedTestWrapper(t, cfg)
 
 	// 等 wrapper 写好 PID 文件
 	pidPath := filepath.Join(pidDir, uuid+".pid")
@@ -107,7 +109,6 @@ func TestManager_DaemonRecover(t *testing.T) {
 	}, 3*time.Second, 100*time.Millisecond)
 
 	// 第二阶段：新 Manager（模拟 Worker 重启），恢复
-	m2 := newDaemonTestManager(t, pidDir)
 	recovered, err := m2.RecoverDaemonInstances()
 	require.NoError(t, err)
 	// 不能断言 recovered==1：两阶段化后 RecoverDaemonInstances 只同步做「快速首拨」，
@@ -138,7 +139,7 @@ func TestManager_DaemonStopAllGraceful(t *testing.T) {
 		AutoRestart:  false,
 		PIDDir:       pidDir,
 	}
-	done := startManagedTestWrapper(t, cfg)
+	m, done := startManagedTestWrapper(t, cfg)
 
 	pidPath := filepath.Join(pidDir, uuid+".pid")
 	require.Eventually(t, func() bool {
@@ -148,7 +149,6 @@ func TestManager_DaemonStopAllGraceful(t *testing.T) {
 	rec, _ := daemon.NewPIDFile(pidPath).ReadRecord()
 	wrapperPID := rec.WrapperPID
 
-	m := NewManager(pidDir)
 	require.NoError(t, m.Create(uuid, "Daemon", stopAwareCommand(), "", pidDir, nil, false, ProcessTypeDaemon, "", "", 0, 0))
 	// 用 recover 接管已运行的 wrapper
 	recovered, recErr := m.RecoverDaemonInstances()
@@ -194,7 +194,18 @@ func TestManager_DaemonEnableRestartReArmsWrapper(t *testing.T) {
 		AutoRestart:  true,
 		PIDDir:       pidDir,
 	}
-	done := startManagedTestWrapper(t, cfg)
+	// 这项检查紧挨临时目录回收执行。只等 wrapper 退出时，异步写入仍可能在创建或替换文件。
+	var m *Manager
+	t.Cleanup(func() {
+		if m == nil {
+			return
+		}
+		m.indexMu.Lock()
+		defer m.indexMu.Unlock()
+		assert.Nil(t, m.indexDone, "回收目录前实例清单应已写完")
+		assert.False(t, m.indexDirty, "回收目录前不应有待写的清单变更")
+	})
+	m, done := startManagedTestWrapper(t, cfg)
 
 	pidPath := filepath.Join(pidDir, uuid+".pid")
 	pf := daemon.NewPIDFile(pidPath)
@@ -208,7 +219,6 @@ func TestManager_DaemonEnableRestartReArmsWrapper(t *testing.T) {
 		return true
 	}, 5*time.Second, 20*time.Millisecond, "应能读到首个 Java pid")
 
-	m := NewManager(pidDir)
 	require.NoError(t, m.Create(uuid, "Daemon", stopAwareCommand(), "", pidDir, nil, true, ProcessTypeDaemon, "", "", 0, 0))
 	recovered, recErr := m.RecoverDaemonInstances()
 	require.NoError(t, recErr)
