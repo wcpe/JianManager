@@ -357,6 +357,10 @@ func (h *MetricHandler) SeriesBatch(c *gin.Context) {
 		rng = "24h"
 	}
 	dur, ok := metricRangeDurations[rng]
+	// 侧栏只要最新原始样本。短窗口仅对批量查询开放，不改变其他图表的时间档。
+	if rng == "5m" {
+		dur, ok = 5*time.Minute, true
+	}
 	if !ok {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_RANGE", "message": "range 非法"})
 		return

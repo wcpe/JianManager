@@ -71,6 +71,28 @@ func TestMetricSeriesBatch_AdminOK(t *testing.T) {
 	}
 }
 
+func TestMetricSeriesBatch_RecentRawWindow(t *testing.T) {
+	db := setupTestDB(t)
+	r := setupTestRouter(db)
+	token := getAdminToken(t, r)
+	node := createTestNode(t, db)
+	inst := makeInstanceWithMetric(t, db, node.UUID, node.ID, 0, "recent")
+	body := map[string]any{
+		"scope": "instance", "targetIds": []string{inst.UUID},
+		"metrics": []string{"inst_tps"}, "range": "5m", "resolution": "raw",
+	}
+	w := makeRequest(r, "POST", "/api/v1/metrics/series/batch", body, token)
+	if w.Code != http.StatusOK {
+		t.Fatalf("查询侧栏时间窗口失败: %d %s", w.Code, w.Body.String())
+	}
+	resp := parseJSON(t, w)
+	from, errFrom := time.Parse(time.RFC3339Nano, resp["from"].(string))
+	to, errTo := time.Parse(time.RFC3339Nano, resp["to"].(string))
+	if errFrom != nil || errTo != nil || to.Sub(from) != 5*time.Minute || resp["resolution"] != "raw" {
+		t.Fatalf("期望最近 5 分钟的原始样本，实际为 %v", resp)
+	}
+}
+
 func TestMetricSeriesBatch_EmptyTargets(t *testing.T) {
 	db := setupTestDB(t)
 	r := setupTestRouter(db)

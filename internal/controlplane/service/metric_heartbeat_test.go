@@ -582,3 +582,22 @@ func findOverviewTrend(ov OverviewResult, metricKey string) *OverviewTrend {
 	}
 	return nil
 }
+
+func TestMetric_ProxyOmitsWorldAndHostMetrics(t *testing.T) {
+	svc := newMetricSvc(t)
+	base := metricBase()
+	require.NoError(t, svc.ingestHeartbeatAt(&workerpb.HeartbeatRequest{
+		NodeUuid: "node", InstanceMetrics: []*workerpb.InstanceMetricSample{
+			{InstanceUuid: "proxy", ProbeAvailable: true, Tps: -1, MsptMillis: -1, CpuLoad: -1},
+		},
+	}, base))
+	from, to := wideWindow(base)
+	_, series, err := svc.QuerySeries(SeriesQuery{Scope: model.MetricScopeInstance, InstanceID: "proxy", From: from, To: to, Resolution: "raw"})
+	require.NoError(t, err)
+	for _, key := range []string{model.MetricInstTPS, model.MetricInstMSPT} {
+		metric := findSeries(series, key, "")
+		require.NotNil(t, metric)
+		require.Nil(t, metric.Points[0].Avg)
+	}
+	require.Nil(t, findSeries(series, model.MetricInstCPUPct, ""))
+}

@@ -368,6 +368,13 @@ func (s *MetricService) ingestHeartbeatWithCapacity(req *workerpb.HeartbeatReque
 		s.vlDropMu.Unlock()
 	}
 
+	// 代理服等没有 TPS/MSPT 的实例以负值标记缺测。保留真实的零值。
+	nonNegative := func(v float64) *float64 {
+		if v < 0 {
+			return nil
+		}
+		return ptr(v)
+	}
 	// 每实例 ServerProbe 快照（instance 维度 + 分世界 world 维度）。
 	for _, im := range req.InstanceMetrics {
 		iid := im.InstanceUuid
@@ -380,15 +387,15 @@ func (s *MetricService) ingestHeartbeatWithCapacity(req *workerpb.HeartbeatReque
 		// 探针指标（TPS/MSPT/JVM/世界）：仅探针提供。探针不可用 → TPS 写 NULL 断点（曲线断开，不补假值）。
 		if im.ProbeAvailable {
 			samples = append(samples,
-				instSample(model.MetricInstTPS, "tps", ptr(im.Tps)),
-				instSample(model.MetricInstMSPT, "ms", ptr(im.MsptMillis)),
+				instSample(model.MetricInstTPS, "tps", nonNegative(im.Tps)),
+				instSample(model.MetricInstMSPT, "ms", nonNegative(im.MsptMillis)),
 				instSample(model.MetricInstHeapUsed, "bytes", ptr(float64(im.HeapUsedBytes))),
 				instSample(model.MetricInstHeapMax, "bytes", ptr(float64(im.HeapMaxBytes))),
 				instSample(model.MetricInstThreads, "count", ptr(float64(im.Threads))),
 				instSample(model.MetricInstUptime, "seconds", ptr(im.UptimeSeconds)),
 			)
-			// 系统 CPU 0~1，<0 表示探针未取到 → 跳过该指标。
-			if im.CpuLoad >= 0 {
+			// JVM 进程 CPU 占整机比例，探针缺测时不伪造值。
+			if im.CpuLoad >= 0 && im.CpuLoad <= 1 {
 				samples = append(samples, instSample(model.MetricInstCPUPct, "pct", ptr(im.CpuLoad*100)))
 			}
 			// GC 速率：探针累计 counter（次数/耗时）据相邻心跳差推导速率。

@@ -736,9 +736,12 @@ serverprobe_mspt_seconds{quantile="avg"}    → MSPT（毫秒）
 serverprobe_players_online                  → 在线人数（代理端回退 proxy_players_online）
 serverprobe_heap_used_bytes / max_bytes     → 内存 used/max
 serverprobe_threads                         → 线程
-serverprobe_system_cpu_load                 → CPU 占用（0~1，前端转 %）
+serverprobe_process_cpu_load                → JVM 进程 CPU（0~1，Worker 实时查询和 CP 时序均转为百分比）
 serverprobe_uptime_seconds                  → 运行时长
 serverprobe_world_{loaded_chunks,entities,tile_entities}{world=}  → 按世界负载
+```
+
+托管桥的 `metric_snapshot` 只用 `processCpuLoad` 作为进程 CPU。旧帧中的 `cpuLoad` 可能包含整机负载，缺少有效进程值时实时查询保留 Worker 的进程或容器采样，心跳 `cpu_load` 以负值标记缺测。代理服未提供的 TPS、MSPT 在时序中记为空值。
 
 ### 6.2.2 插件桥反向 WebSocket（探针 ↔ Worker，token，FR-065 / ADR-016）
 
