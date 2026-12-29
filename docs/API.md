@@ -997,6 +997,10 @@
 
 ### GET / PUT /api/v1/instances/:id/probe-version
 
+Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true}`。先升级 Worker，并为 Java 代理添加 `platform:velocity` 标签。必须选择支持托管身份的已缓存 ServerProbe 版本。节点校验 Velocity 目录和插件描述，在 `plugins/serverprobe` 写入托管身份，不分配后端探针端口，不覆盖本机配置。收到部署成功回执才登记实例版本。旧 Worker、无身份或不匹配的制品会拒绝本次推送。更新后由操作者选择重启时间。批量更新仍排除代理。
+
+常规后端模式沿用以下规则。
+
 - **描述**: 读取或设置实例显式版本。`PUT` 的 `{ "versionId": 0 }` 表示恢复继承；非零值必须是已缓存版本。保存后立即通知该实例 Worker 拉取，运行中实例不自动重启
 - **权限**: `GET instance.read`；`PUT instance.operate`
 - **GET 响应**: `{ "instanceId":3, "versionId":0, "resolvedVersion":{ "id":12, "version":"0.2.0" }, "origin":"node" }`

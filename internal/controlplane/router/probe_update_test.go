@@ -197,3 +197,19 @@ func TestProbeUpdateUnconfirmedResponse(t *testing.T) {
 	require.Equal(t, http.StatusBadGateway, w.Code)
 	require.Equal(t, "PROBE_DEPLOYMENT_UNCONFIRMED", parseJSON(t, w)["error"])
 }
+
+// TestVelocityProbeVersionRefusesBackend 覆盖显式代理分支，不得给后端写入不适用的版本。
+func TestVelocityProbeVersionRefusesBackend(t *testing.T) {
+	db := setupTestDB(t)
+	r := setupTestRouter(db)
+	token := getAdminToken(t, r)
+	node := createTestNode(t, db)
+	inst := &model.Instance{NodeID: node.ID, Name: "backend", Type: model.InstanceTypeMinecraftJava, Role: model.InstanceRoleBackend, ProcessType: model.ProcessTypeDaemon, StartCommand: "test", Status: model.InstanceStatusStopped}
+	require.NoError(t, db.Create(inst).Error)
+	w := makeRequest(r, "PUT", "/api/v1/instances/"+itoa(inst.ID)+"/probe-version", map[string]any{"versionId": 7, "managedVelocity": true}, token)
+	require.Equal(t, http.StatusUnprocessableEntity, w.Code)
+	assert.Contains(t, parseJSON(t, w)["message"], "platform:velocity")
+	var loaded model.Instance
+	require.NoError(t, db.First(&loaded, inst.ID).Error)
+	assert.Zero(t, loaded.ProbeVersionID)
+}

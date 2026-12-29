@@ -175,7 +175,8 @@ func (h *ProbeUpdateHandler) Batch(c *gin.Context) {
 
 type setInstanceProbeVersionRequest struct {
 	// VersionID 为 0 时恢复继承；保存后仍立即按解析后的有效版本通知 Worker 拉取。
-	VersionID uint `json:"versionId"`
+	VersionID       uint `json:"versionId"`
+	ManagedVelocity bool `json:"managedVelocity"`
 }
 
 // Version GET /instances/:id/probe-version — 返回实例显式覆盖和最终继承解析结果。
@@ -223,6 +224,15 @@ func (h *ProbeUpdateHandler) SetVersion(c *gin.Context) {
 	var req setInstanceProbeVersionRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "请求参数错误"})
+		return
+	}
+	if req.ManagedVelocity {
+		res, err := h.updateSvc.DeployVelocityVersion(id, req.VersionID, selfUpdateRequestBaseURL(c))
+		if err != nil {
+			h.respondUpdateErr(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, res)
 		return
 	}
 	// 适用性判定必须置于任何副作用之前，且先于制品库可用性检查——「该实例不适用探针」是

@@ -141,6 +141,7 @@ const (
 	WorkerService_ProbeInstanceEvidence_FullMethodName       = "/worker.WorkerService/ProbeInstanceEvidence"
 	WorkerService_SampleGitOpsConfig_FullMethodName          = "/worker.WorkerService/SampleGitOpsConfig"
 	WorkerService_CreateWorldBackup_FullMethodName           = "/worker.WorkerService/CreateWorldBackup"
+	WorkerService_DeployVelocityProbe_FullMethodName         = "/worker.WorkerService/DeployVelocityProbe"
 )
 
 // WorkerServiceClient is the client API for WorkerService service.
@@ -165,7 +166,7 @@ type WorkerServiceClient interface {
 	// Heartbeat 双向心跳流，Worker 上报资源指标。
 	Heartbeat(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[HeartbeatRequest, HeartbeatResponse], error)
 	// ReportCrashSnapshot Worker 上报实例崩溃快照（CP 侧实现）：进程非正常退出
-	// （退出码 ≠ 0 或 RUNNING/STARTING 态意外退出）时携带节点身份上报现场（退出码/信号/
+	//（退出码 ≠ 0 或 RUNNING/STARTING 态意外退出）时携带节点身份上报现场（退出码/信号/
 	// 时长/尾部输出），CP 持久化并按实例滚动保留最近 5 条。与注册/心跳同信道（隧道/直拨
 	// 双模式天然可用）；老 CP 返回 Unimplemented，Worker 记日志丢弃、不阻塞状态机。
 	ReportCrashSnapshot(ctx context.Context, in *ReportCrashSnapshotRequest, opts ...grpc.CallOption) (*ReportCrashSnapshotResponse, error)
@@ -488,6 +489,8 @@ type WorkerServiceClient interface {
 	SampleGitOpsConfig(ctx context.Context, in *SampleGitOpsConfigRequest, opts ...grpc.CallOption) (*SampleGitOpsConfigResponse, error)
 	// CreateWorldBackup 在停写期间将指定世界和插件持久数据备份到独立加密仓库。
 	CreateWorldBackup(ctx context.Context, in *CreateWorldBackupRequest, opts ...grpc.CallOption) (*CreateWorldBackupResponse, error)
+	// Velocity 探针只接受校验过的制品引用和托管身份，旧节点不能回退到后端部署。
+	DeployVelocityProbe(ctx context.Context, in *DeployServerProbeRequest, opts ...grpc.CallOption) (*DeployServerProbeResponse, error)
 }
 
 type workerServiceClient struct {
@@ -1808,6 +1811,16 @@ func (c *workerServiceClient) CreateWorldBackup(ctx context.Context, in *CreateW
 	return out, nil
 }
 
+func (c *workerServiceClient) DeployVelocityProbe(ctx context.Context, in *DeployServerProbeRequest, opts ...grpc.CallOption) (*DeployServerProbeResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DeployServerProbeResponse)
+	err := c.cc.Invoke(ctx, WorkerService_DeployVelocityProbe_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // WorkerServiceServer is the server API for WorkerService service.
 // All implementations must embed UnimplementedWorkerServiceServer
 // for forward compatibility.
@@ -1830,7 +1843,7 @@ type WorkerServiceServer interface {
 	// Heartbeat 双向心跳流，Worker 上报资源指标。
 	Heartbeat(grpc.BidiStreamingServer[HeartbeatRequest, HeartbeatResponse]) error
 	// ReportCrashSnapshot Worker 上报实例崩溃快照（CP 侧实现）：进程非正常退出
-	// （退出码 ≠ 0 或 RUNNING/STARTING 态意外退出）时携带节点身份上报现场（退出码/信号/
+	//（退出码 ≠ 0 或 RUNNING/STARTING 态意外退出）时携带节点身份上报现场（退出码/信号/
 	// 时长/尾部输出），CP 持久化并按实例滚动保留最近 5 条。与注册/心跳同信道（隧道/直拨
 	// 双模式天然可用）；老 CP 返回 Unimplemented，Worker 记日志丢弃、不阻塞状态机。
 	ReportCrashSnapshot(context.Context, *ReportCrashSnapshotRequest) (*ReportCrashSnapshotResponse, error)
@@ -2153,6 +2166,8 @@ type WorkerServiceServer interface {
 	SampleGitOpsConfig(context.Context, *SampleGitOpsConfigRequest) (*SampleGitOpsConfigResponse, error)
 	// CreateWorldBackup 在停写期间将指定世界和插件持久数据备份到独立加密仓库。
 	CreateWorldBackup(context.Context, *CreateWorldBackupRequest) (*CreateWorldBackupResponse, error)
+	// Velocity 探针只接受校验过的制品引用和托管身份，旧节点不能回退到后端部署。
+	DeployVelocityProbe(context.Context, *DeployServerProbeRequest) (*DeployServerProbeResponse, error)
 	mustEmbedUnimplementedWorkerServiceServer()
 }
 
@@ -2528,6 +2543,9 @@ func (UnimplementedWorkerServiceServer) SampleGitOpsConfig(context.Context, *Sam
 }
 func (UnimplementedWorkerServiceServer) CreateWorldBackup(context.Context, *CreateWorldBackupRequest) (*CreateWorldBackupResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method CreateWorldBackup not implemented")
+}
+func (UnimplementedWorkerServiceServer) DeployVelocityProbe(context.Context, *DeployServerProbeRequest) (*DeployServerProbeResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method DeployVelocityProbe not implemented")
 }
 func (UnimplementedWorkerServiceServer) mustEmbedUnimplementedWorkerServiceServer() {}
 func (UnimplementedWorkerServiceServer) testEmbeddedByValue()                       {}
@@ -4650,6 +4668,24 @@ func _WorkerService_CreateWorldBackup_Handler(srv interface{}, ctx context.Conte
 	return interceptor(ctx, in, info, handler)
 }
 
+func _WorkerService_DeployVelocityProbe_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeployServerProbeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(WorkerServiceServer).DeployVelocityProbe(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: WorkerService_DeployVelocityProbe_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(WorkerServiceServer).DeployVelocityProbe(ctx, req.(*DeployServerProbeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // WorkerService_ServiceDesc is the grpc.ServiceDesc for WorkerService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -5096,6 +5132,10 @@ var WorkerService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "CreateWorldBackup",
 			Handler:    _WorkerService_CreateWorldBackup_Handler,
+		},
+		{
+			MethodName: "DeployVelocityProbe",
+			Handler:    _WorkerService_DeployVelocityProbe_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

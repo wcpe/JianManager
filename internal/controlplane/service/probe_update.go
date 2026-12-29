@@ -5,9 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
 
 	cpgrpc "github.com/wcpe/JianManager/internal/controlplane/grpc"
@@ -199,10 +202,7 @@ func (s *ProbeUpdateService) UpdateWithBaseURL(instanceID uint, baseURL string) 
 	if err := s.db.Preload("Node").First(&inst, instanceID).Error; err != nil {
 		return nil, err
 	}
-	// 不适用探针的实例不推送：ServerProbe 是 Bukkit 插件，仅 Minecraft Java 服务端
-	// 可加载——代理端（BungeeCord/Waterfall/Velocity）无法加载；通用二进制（type=generic）与
-	// Beacon（role=beacon）不是 MC Java 进程。推了也白推（此前仅排除 proxy，对 beacon/binary
-	// 会推入无效 Bukkit jar）。置于版本解析之前：不适用与是否已选探针版本无关。
+	// 后端更新保持独立。Velocity 需显式选择支持托管的制品，批量更新也不纳入代理。
 	if reason := probeInapplicableReason(&inst); reason != "" {
 		return nil, errors.New(reason)
 	}
@@ -370,7 +370,7 @@ func probeInapplicableReason(inst *model.Instance) string {
 	}
 	switch inst.Role {
 	case model.InstanceRoleProxy:
-		return "代理实例不适用 ServerProbe 探针（Bukkit 插件，代理端无法加载），无需推送"
+		return "代理实例不适用后端探针更新，Velocity 请单独指定托管探针版本"
 	case model.InstanceRoleBeacon:
 		return "Beacon 实例不适用 ServerProbe 探针（非 Minecraft Java 服务端），无需推送"
 	default:
@@ -389,6 +389,40 @@ func (s *ProbeUpdateService) ApplicabilityReason(instanceID uint) (string, error
 	return probeInapplicableReason(&inst), nil
 }
 
+// DeployVelocityVersion 仅供单实例选择已缓存的 Velocity 制品。必须拿到节点回执才记录目标版本。
+func (s *ProbeUpdateService) DeployVelocityVersion(id, versionID uint, baseURL string) (*ProbeUpdateResult, error) {
+	var inst model.Instance
+	if err := s.db.Preload("Node").First(&inst, id).Error; err != nil {
+		return nil, err
+	}
+	if versionID == 0 || inst.Type != model.InstanceTypeMinecraftJava || inst.Role != model.InstanceRoleProxy ||
+		!slices.Contains(model.ParseTags(inst.Tags), "platform:velocity") {
+		return nil, errors.New("需要带 platform:velocity 标签的 Java 代理和明确的制品版本")
+	}
+	if s.artifacts == nil {
+		return nil, ErrProbeNotEmbedded
+	}
+	pkg, _, err := s.artifacts.EnsureDefaultServerProbe()
+	if err != nil {
+		return nil, err
+	}
+	version, err := s.artifacts.cachedVersionInPackage(pkg.ID, versionID)
+	if err != nil {
+		return nil, err
+	}
+	if err = s.sendProbe(&inst, version, baseURL, true); err != nil {
+		return nil, err
+	}
+	result := s.db.Model(&model.Instance{}).Where("id = ? AND uuid = ? AND node_id = ? AND role = ? AND tags = ? AND probe_version_id = ?",
+		inst.ID, inst.UUID, inst.NodeID, inst.Role, inst.Tags, inst.ProbeVersionID).Update("probe_version_id", versionID)
+	if result.Error != nil || result.RowsAffected != 1 {
+		return nil, ErrProbeDeploymentUnconfirmed
+	}
+	s.markPushed(inst.UUID)
+	return &ProbeUpdateResult{InstanceID: inst.ID, Deployed: true, VersionID: versionID, Version: version.Version,
+		EmbeddedVersion: version.Version, EmbeddedFingerprint: version.ExpectedSHA256, Message: "Velocity 探针已就位，下次重启生效"}, nil
+}
+
 // deployVersionTo 下发已缓存制品的 CP 本地 URL；不传 jar 字节或运行库压缩包。
 // 部署前确保实例已分配探针端口（补口）：导入/历史实例 probe_port=0 时自动补口并
 // 幂等重注册 Worker，避免写出 `port: 0` 的探针配置（探针绑到 OS 随机端口，监控永无数据）。
@@ -404,6 +438,10 @@ func (s *ProbeUpdateService) deployVersionTo(inst *model.Instance, version *mode
 			return fmt.Errorf("实例 %s 探针端口补分配未生效，取消部署", inst.Name)
 		}
 	}
+	return s.sendProbe(inst, version, baseURL, false)
+}
+
+func (s *ProbeUpdateService) sendProbe(inst *model.Instance, version *model.ArtifactVersion, baseURL string, velocity bool) error {
 	client, err := s.workerForDeployment(inst)
 	if err != nil {
 		return err
@@ -421,18 +459,25 @@ func (s *ProbeUpdateService) deployVersionTo(inst *model.Instance, version *mode
 	// 在线更新同样要带托管身份：否则一台已托管的探针在“更新探针”后
 	// 会因为身份没被重下发而继续用旧 credential——旧 token 到期/轮换后就再也连不上。
 	identity := s.buildManagedIdentity(inst.UUID, inst.Node.WSPort)
-	cfg := buildServerProbeConfig(inst.ProbePort, s.bridgeBlock(inst.UUID, inst.Node.WSPort))
-	if identity != "" {
+	deploy := client.Worker.DeployServerProbe
+	var cfg string
+	switch {
+	case velocity:
+		if identity == "" || s.bridge == nil || s.bridge.jwtSecret == "" || inst.Node.WSPort < 1 || inst.Node.WSPort > 65535 {
+			return errors.New("Velocity 探针必须使用有效的插件桥托管身份")
+		}
+		deploy = client.Worker.DeployVelocityProbe
+	case identity != "":
 		cfg = buildManagedProbeConfig(inst.ProbePort)
+	default:
+		cfg = buildServerProbeConfig(inst.ProbePort, s.bridgeBlock(inst.UUID, inst.Node.WSPort))
 	}
-	resp, err := client.Worker.DeployServerProbe(ctx, buildDeployServerProbeDownloadRequest(
-		inst.UUID,
-		downloadURL,
-		version.ExpectedSHA256,
-		version.Version,
-		cfg,
-		identity,
+	resp, err := deploy(ctx, buildDeployServerProbeDownloadRequest(
+		inst.UUID, downloadURL, version.ExpectedSHA256, version.Version, cfg, identity,
 	))
+	if velocity && status.Code(err) == codes.Unimplemented {
+		return errors.New("Worker 不支持 Velocity 托管探针，请先更新节点")
+	}
 	if err != nil || resp == nil {
 		// 传输中断可能发生在节点完成替换之后，不能据此断定部署失败或继续重启。
 		return ErrProbeDeploymentUnconfirmed
