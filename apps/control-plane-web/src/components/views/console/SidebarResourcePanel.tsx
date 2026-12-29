@@ -96,6 +96,7 @@ import { RoleBadge } from '@/components/views/instances/InstanceTableParts'
 import InstanceTagsDialog from '@/components/views/instances/InstanceTagsDialog'
 import DangerConfirm from '@/components/views/common/DangerConfirm'
 import { statusDotKind } from '@/lib/instances/instance-tree'
+import type { TopologyNetwork } from '@/api/topology'
 import { envOf, freeTagsOf, parseTags } from '@/lib/instances/instance-grouping'
 import {
   editableTagsOf,
@@ -444,8 +445,8 @@ export interface SidebarResourcePanelProps {
   loadedCount: number
   /** 权威总数（截断提示用）。 */
   totalCount?: number
-  /** 实例 id → 群组名（「按群组」分组方式用；一台实例可命中多个群组，取首个）。 */
-  networkKeyOf: Map<number, string[]>
+  /** 实例所属的首个拓扑群组。 */
+  networkOf: ReadonlyMap<number, TopologyNetwork>
   /** 后端组织分组树（「按分组」分组方式用；`GET /instance-groups` 的扁平节点）。 */
   groupTree: InstanceGroupNode[]
   /** 打开服务器（接线层负责导航与「最近打开」记账）。 */
@@ -475,7 +476,7 @@ export function SidebarResourcePanel({
   onQueryChange,
   loadedCount,
   totalCount,
-  networkKeyOf,
+  networkOf,
   groupTree,
   onOpen,
   freeLayout,
@@ -1258,11 +1259,11 @@ export function SidebarResourcePanel({
             mode,
             nodeLabelOf,
             nodeOrder,
-            networkKeyOf,
+            networkOf,
             sort,
             labels: { ungrouped: t('sidebarResource.ungrouped') },
           }),
-    [rows, mode, nodeLabelOf, nodeOrder, networkKeyOf, sort, t],
+    [rows, mode, nodeLabelOf, nodeOrder, networkOf, sort, t],
   )
 
   /** 「按分组」维度走文件树（带层级缩进、折叠与空组），其余维度走分段列表。 */

@@ -235,6 +235,25 @@ describe('WorkspaceSidebar 工作区侧栏（重构件）', () => {
     expect(panel.getByText('lobby-01')).toBeVisible()
   })
 
+  it('群组折叠只隐藏拓扑中的成员，重进工作区仍能展开原群组', async () => {
+    const user = userEvent.setup()
+    localStorage.setItem('jm.sidebar.groupMode', 'network')
+    const initial = renderWithProviders(<WorkspaceSidebar />, { route: '/instances' })
+    const panel = () => within(screen.getByTestId('sidebar-resource-panel'))
+    const group = () => panel().getByRole('button', { name: '生存群组 · 展开/折叠' })
+    expect(panel().getByText('lobby-01')).toBeVisible()
+    await user.click(group())
+    expect(group()).toHaveAttribute('aria-expanded', 'false')
+    expect(panel().queryByText('lobby-01')).not.toBeInTheDocument()
+    expect(panel().getByText('survival-01')).toBeVisible()
+    initial.unmount()
+
+    renderWithProviders(<WorkspaceSidebar />, { route: '/instances' })
+    expect(group()).toHaveAttribute('aria-expanded', 'false')
+    await user.click(group())
+    expect(panel().getByText('lobby-01')).toBeVisible()
+  })
+
   it('单独的筛选菜单可排序并按状态过滤，保持当前分组维度', async () => {
     const user = userEvent.setup()
     renderWithProviders(<WorkspaceSidebar />, { route: '/instances' })

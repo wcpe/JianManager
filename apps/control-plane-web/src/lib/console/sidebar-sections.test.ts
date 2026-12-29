@@ -18,6 +18,7 @@ import {
   buildSections,
   canMergeGroupInto,
   canReparentGroup,
+  firstNetworkByInstance,
   flattenSidebarLines,
   freeFolderBranchKey,
   isGroupInSubtree,
@@ -89,7 +90,7 @@ describe('flattenSidebarLines', () => {
       mode: 'node',
       nodeLabelOf: nodes,
       nodeOrder,
-      networkKeyOf: new Map(),
+      networkOf: new Map(),
       labels,
     })
     const lines = flattenSidebarLines({ mode: 'node', sections, treeLines: [] })
@@ -119,13 +120,71 @@ describe('flattenSidebarLines', () => {
     expect(cursor).toBe(lines.length)
   })
 
+  it('同名节点分别折叠，节点更名和实例顺序变化均不转移折叠状态', () => {
+    const build = (names: Map<number, string>, input = rows) => buildSections({
+      rows: input,
+      mode: 'node',
+      nodeLabelOf: names,
+      nodeOrder,
+      networkOf: new Map(),
+      labels,
+    })
+    const sections = build(new Map([[1, '同名'], [2, '同名']]), [rows[1]!, rows[0]!, rows[2]!])
+    expect(sections.map((section) => section.rows.map(rowId))).toEqual([[1, 3], [2]])
+    expect(new Set(sections.map((section) => section.label)).size).toBe(2)
+    const collapsedSections = { [sectionBranchKey(sections[0]!.key)]: true }
+    const renamed = build(new Map([[1, '新名称'], [2, '同名']]))
+    expect(renamed.map((section) => section.label)).toEqual(['新名称', '同名'])
+    const lines = flattenSidebarLines({ mode: 'node', sections: renamed, treeLines: [], collapsedSections })
+    expect(lines.flatMap((line) => line.kind === 'server' ? [rowId(line.row)] : [])).toEqual([2])
+  })
+
+  it('群组更名后延续首个成员关系的折叠状态，同名群组与未分组分别计数', () => {
+    const build = (name: string) => buildSections({
+      rows,
+      mode: 'network',
+      nodeLabelOf: nodes,
+      nodeOrder,
+      networkOf: firstNetworkByInstance([
+        { id: 8, name, memberInstanceIds: [1] },
+        { id: 9, name: '未分组', memberInstanceIds: [1, 2] },
+      ]),
+      labels,
+    })
+    const sections = build('未分组')
+    expect(sections.map((section) => section.rows.map(rowId))).toEqual([[1], [2], [3]])
+    expect(new Set(sections.map((section) => section.label)).size).toBe(3)
+    const collapsedSections = { [sectionBranchKey(sections[0]!.key)]: true }
+    const lines = flattenSidebarLines({ mode: 'network', sections: build('改名'), treeLines: [], collapsedSections })
+    expect(lines.flatMap((line) => line.kind === 'server' ? [rowId(line.row)] : [])).toEqual([2, 3])
+  })
+
+  it('真实标签与未分组同名时分开显示，切换语言只改变未分组标题', () => {
+    const tagged = { ...makeInstance(4, 'tagged'), tags: '["未分组"]' }
+    const build = (ungrouped: string) => buildSections({
+      rows: [row(makeInstance(1, 'alpha')), row(tagged)],
+      mode: 'tag',
+      nodeLabelOf: nodes,
+      nodeOrder,
+      networkOf: new Map(),
+      labels: { ungrouped },
+    })
+    const zh = build('未分组')
+    const en = build('Ungrouped')
+    expect(zh.map((section) => section.rows.map(rowId))).toEqual([[4], [1]])
+    expect(zh[0]!.label).not.toBe(zh[1]!.label)
+    const collapsedSections = { [sectionBranchKey(zh[1]!.key)]: true }
+    const lines = flattenSidebarLines({ mode: 'tag', sections: en, treeLines: [], collapsedSections })
+    expect(lines.flatMap((line) => line.kind === 'server' ? [rowId(line.row)] : [])).toEqual([4])
+  })
+
   it('分段可折叠：只保留段头并把折叠态写入行模型', () => {
     const sections = buildSections({
       rows,
       mode: 'node',
       nodeLabelOf: nodes,
       nodeOrder,
-      networkKeyOf: new Map(),
+      networkOf: new Map(),
       labels,
     })
     const collapsedKey = sectionBranchKey(sections[0]!.key)
@@ -149,7 +208,7 @@ describe('flattenSidebarLines', () => {
       mode: 'node',
       nodeLabelOf: nodes,
       nodeOrder,
-      networkKeyOf: new Map(),
+      networkOf: new Map(),
       labels,
       sort: 'created',
     })
@@ -173,7 +232,7 @@ describe('flattenSidebarLines', () => {
       mode: 'node',
       nodeLabelOf: nodes,
       nodeOrder,
-      networkKeyOf: new Map(),
+      networkOf: new Map(),
       labels,
       sort: 'status',
     })

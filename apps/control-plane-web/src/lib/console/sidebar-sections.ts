@@ -7,6 +7,7 @@
  * 本地自定义分组（原 `custom` 模式）已删除：换机即失且与后端分组树（`instance_group_nodes`）
  * 语义重复。此处的分组归属**只读不写**，一切组织归以分组树为准。
  */
+import type { TopologyNetwork } from '@/api/topology'
 import { envOf, freeTagsOf } from '@/lib/instances/instance-grouping'
 import { statusDotKind } from '@/lib/instances/instance-status'
 import { groupBranchKey } from '@/lib/instances/instance-group-tree'
@@ -105,58 +106,79 @@ function byName(a: PanelRow, b: PanelRow): number {
   return rowName(a).localeCompare(rowName(b))
 }
 
-/** 
- * 按分组方式切段（纯函数，便于针对性测试）：
- * - pinned：收藏顺序的单段（未加载的收藏回落快照行）；
- * - node / network / tag：按对应键分组，未命中归「未分组」（置尾）。
- *
- * 「段内怎么排」由 `sort`（{@link SortMode}）单独决定，与分组正交；
- * 「置顶」不再是分组维度，而是列表上方独立的一块区（见 `SidebarResourcePanel`）。
- */
+/** 每个实例只取拓扑顺序中的首个群组，保留群组标识供折叠状态使用。 */
+export function firstNetworkByInstance(networks: readonly TopologyNetwork[]): Map<number, TopologyNetwork> {
+  const result = new Map<number, TopologyNetwork>()
+  for (const network of networks) {
+    for (const id of network.memberInstanceIds) {
+      if (!result.has(id)) result.set(id, network)
+    }
+  }
+  return result
+}
+
+/** 按节点、群组或标签切段，分段标识独立于显示名称和界面语言。 */
 export function buildSections(args: {
   rows: PanelRow[]
   mode: GroupMode
   nodeLabelOf: Map<number, string>
   nodeOrder: Map<number, number>
-  /** 实例 id → 群组名数组：一台实例可命中多个群组，侧栏一行一台故取首个键。 */
-  networkKeyOf: Map<number, string[]>
+  networkOf: ReadonlyMap<number, TopologyNetwork>
   /** 段内排序（与分组正交）。缺省按名称，与拆分前的行为一致。 */
   sort?: SortMode
   labels: { ungrouped: string }
 }): PanelSection[] {
-  const { rows, mode, nodeLabelOf, nodeOrder, networkKeyOf, labels, sort = DEFAULT_SORT_MODE } = args
+  const { rows, mode, nodeLabelOf, nodeOrder, networkOf, labels, sort = DEFAULT_SORT_MODE } = args
   const compare = comparatorOf(sort)
-
-  // node / network / tag：单级分组，未命中归「未分组」并置尾。
-  const keyOf = (row: PanelRow): string => {
-    if (mode === 'node') return nodeLabelOf.get(rowNodeId(row)) ?? `#${rowNodeId(row)}`
-    const inst = row.kind === 'instance' ? row.inst : undefined
-    if (!inst) return labels.ungrouped
-    // 多群组归属取首个键（侧栏一行一台，不合并成一串）；无归属归「未分组」。
-    if (mode === 'network') return networkKeyOf.get(inst.id)?.[0] ?? labels.ungrouped
-    return envOf(inst) || freeTagsOf(inst)[0] || labels.ungrouped
-  }
-
-  const buckets = new Map<string, PanelRow[]>()
+  const buckets = new Map<number | string | null, PanelSection>()
+  const labelCounts = new Map<string, number>()
   for (const row of rows) {
-    const key = keyOf(row)
-    const list = buckets.get(key)
-    if (list) list.push(row)
-    else buckets.set(key, [row])
+    let id: number | string | null = null
+    let label = labels.ungrouped
+    if (mode === 'node') {
+      id = rowNodeId(row)
+      label = nodeLabelOf.get(id) || `#${id}`
+    } else if (mode === 'network') {
+      const network = networkOf.get(rowId(row))
+      if (network) {
+        id = network.id
+        label = network.name || `#${id}`
+      }
+    } else if (row.kind === 'instance') {
+      const tag = envOf(row.inst) || freeTagsOf(row.inst)[0]
+      if (tag) {
+        id = tag
+        label = tag
+      }
+    }
+    const section = buckets.get(id)
+    if (section) {
+      section.rows.push(row)
+    } else {
+      // 「未分组」独立占一个键，即使真实的标签或群组也叫这个名字。
+      const key = id === null ? `ungrouped:${mode}` : `${mode}:${id}`
+      buckets.set(id, { key, label, rows: [row] })
+      labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1)
+    }
   }
 
   const entries = [...buckets.entries()]
-  if (mode === 'node') {
-    // 节点段按节点列表顺序（离线节点也有稳定位置），未知节点按 id 置尾。
-    entries.sort((a, b) => {
-      const ia = nodeOrder.get(Number(a[0].replace(/^#/, ''))) ?? Number.MAX_SAFE_INTEGER
-      const ib = nodeOrder.get(Number(b[0].replace(/^#/, ''))) ?? Number.MAX_SAFE_INTEGER
-      return ia - ib
-    })
-  } else {
-    entries.sort((a, b) => (a[0] === labels.ungrouped ? 1 : b[0] === labels.ungrouped ? -1 : a[0].localeCompare(b[0])))
-  }
-  return entries.map(([key, list]) => ({ key: `${mode}:${key}`, label: key, rows: list.sort(compare) }))
+  entries.sort(([a, left], [b, right]) => {
+    if (mode === 'node' && typeof a === 'number' && typeof b === 'number') {
+      const ia = nodeOrder.get(a) ?? Number.MAX_SAFE_INTEGER
+      const ib = nodeOrder.get(b) ?? Number.MAX_SAFE_INTEGER
+      return ia - ib || a - b
+    }
+    if (a === null || b === null) return a === b ? 0 : a === null ? 1 : -1
+    return left.label.localeCompare(right.label) || left.key.localeCompare(right.key)
+  })
+  return entries.map(([id, section]) => {
+    if (id !== null && (labelCounts.get(section.label) ?? 0) > 1) {
+      section.label = typeof id === 'number' ? `${section.label} (#${id})` : `“${section.label}”`
+    }
+    section.rows.sort(compare)
+    return section
+  })
 }
 
 /** 分组树的一行：组头（含层级、折叠态与计数）、文件夹内置顶区头或组内实例。 */

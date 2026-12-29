@@ -95,7 +95,7 @@ function panelProps(overrides: Partial<SidebarResourcePanelProps> = {}) {
     onQueryChange: vi.fn(),
     loadedCount: 1,
     totalCount: 1,
-    networkKeyOf: new Map(),
+    networkOf: new Map(),
     groupTree: [],
     onOpen,
     actions,
@@ -129,6 +129,34 @@ describe('SidebarResourcePanel 分组工具条与分段折叠', () => {
     expect(localStorage.getItem('jm.sidebar.groupMode')).toBe('groupTree')
   })
 
+  it('同名节点只折叠所选节点，重新载入后仍可单独展开', async () => {
+    const user = userEvent.setup()
+    const first = makeInstance(7, 'lobby-01')
+    const second = makeInstance(8, 'lobby-02', { nodeId: 2 })
+    const sharedNodes = [1, 2].map((id) => ({ ...nodes[0]!, id, name: 'shared' }))
+    const onToggleGroupCollapsed = vi.fn()
+    const panel = panelProps({
+      instances: [second, first],
+      nodes: sharedNodes,
+      actions: makeActions({ onToggleGroupCollapsed }),
+    })
+    const initial = renderWithProviders(<SidebarResourcePanel {...panel.props} />)
+    const headers = screen.getAllByRole('button', { name: /shared.*展开\/折叠/ })
+    expect(headers).toHaveLength(2)
+    await user.click(headers[0]!)
+    const key = onToggleGroupCollapsed.mock.calls[0]![0] as string
+    initial.unmount()
+    renderPanel({
+      instances: [first, second],
+      nodes: [{ ...sharedNodes[0]!, name: 'renamed' }, sharedNodes[1]!],
+      actions: makeActions({ collapsedGroups: { [key]: true }, onToggleGroupCollapsed }),
+    })
+    expect(screen.queryByText(first.name)).not.toBeInTheDocument()
+    expect(screen.getByText(second.name)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /renamed.*展开\/折叠/ }))
+    expect(onToggleGroupCollapsed).toHaveBeenLastCalledWith(key)
+  })
+
   it('节点分段支持折叠并通过 console store 回调持久化', async () => {
     const user = userEvent.setup()
     const { actions } = renderPanel({
@@ -139,7 +167,7 @@ describe('SidebarResourcePanel 分组工具条与分段折叠', () => {
     const head = screen.getByRole('button', { name: /node-main.*展开\/折叠/ })
     expect(screen.getAllByTestId('sidebar-resource-row')).toHaveLength(2)
     await user.click(head)
-    expect(actions.onToggleGroupCollapsed).toHaveBeenCalledWith('section:node:node-main')
+    expect(actions.onToggleGroupCollapsed).toHaveBeenCalledWith('section:node:1')
   })
 })
 
