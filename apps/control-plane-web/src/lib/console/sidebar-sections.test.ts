@@ -229,6 +229,27 @@ describe('flattenSidebarLines', () => {
     expect(instanceLines.find((line) => rowId(line.row) === 1)?.node.id).toBe(12)
   })
 
+  it('文件树的重复成员只显示一次，置顶与普通行共用相同的归属和计数', () => {
+    const lines = buildGroupTreeLines({
+      rows,
+      groupTree: [makeGroup(10, '根', null, [1, 2]), makeGroup(11, '分区', 10, [2, 1, 2, 1])],
+      folderPins: { '11': [2, 2] },
+    })
+    expect(lines.filter((line) => line.kind === 'instance').map((line) => rowId(line.row))).toEqual([2, 1])
+    expect(lines.filter((line) => line.kind === 'group').map((line) => line.count)).toEqual([2, 2])
+  })
+
+  it('不可达的循环分组不抢占正常节点里的实例，孤立的分组按根节点展示', () => {
+    const groupTree = [
+      makeGroup(1, '正常', null, [1]),
+      makeGroup(2, '循环', 3, [1]),
+      makeGroup(3, '循环子组', 2, []),
+      makeGroup(4, '孤立', 99, [2]),
+    ]
+    const tree = buildGroupTreeLines({ rows, groupTree })
+    expect(tree.filter((line) => line.kind === 'instance').map((line) => rowId(line.row))).toEqual([1, 2])
+  })
+
   it('文件树模式：同层多组归属按稳定顺序落一组，组计数与可见实例一致', () => {
     const groupTree = [
       makeGroup(20, '根', null, [1, 2]),

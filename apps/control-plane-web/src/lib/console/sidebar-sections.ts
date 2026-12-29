@@ -216,9 +216,8 @@ function groupChildrenOf(groupTree: InstanceGroupNode[]): Map<number | null, Ins
  * 【折叠优先】`collapsedGroups` 按 `igroup:<id>`（与分组管理树共用 console store 持久记忆）
  * 判定：折叠的组只输出组头，其成员与子树整枝不输出。
  *
- * 【M:N】同一实例可属多个组，因此会在每个所属组下**各出现一次**——这是分组语义不是重复。
- * 子组只展示自己的直接成员（成员归属不向上重复展示），避免同一实例在整条祖先链上刷屏；
- * 组头计数用子树去重数，与 `instanceCount` 口径一致。
+ * 【多组归属】侧栏只显示一个实例行，优先选最深的可达分组，同层按接口顺序选第一组。
+ * 组头计数包含子树内分配到的实例，折叠不改变计数，也不修改后端的多组成员关系。
  */
 export function buildGroupTreeLines(args: {
   rows: PanelRow[]
@@ -238,61 +237,42 @@ export function buildGroupTreeLines(args: {
   const rowByInstanceId = new Map<number, PanelRow>()
   for (const row of rows) rowByInstanceId.set(rowId(row), row)
 
-  /**
-   * 拓扑同步会把成员同时标记在集群、大区和小区等祖先节点上。
-   * 侧栏只在最深层的归属节点渲染实例，避免同一实例沿层级重复出现。
-   * 同深度存在多个归属时保留 groupTree 的稳定顺序，避免列表每次刷新跳动。
-   */
-  const parentByGroupId = new Map<number, number | null>(
-    groupTree.map((group) => [group.id, group.parentId ?? null]),
-  )
-  const depthMemo = new Map<number, number>()
-  const resolving = new Set<number>()
-  const depthOf = (groupId: number): number => {
-    const cached = depthMemo.get(groupId)
-    if (cached !== undefined) return cached
-    if (resolving.has(groupId)) return 0
-    resolving.add(groupId)
-    const parentId = parentByGroupId.get(groupId)
-    const depth = parentId != null && parentByGroupId.has(parentId) ? depthOf(parentId) + 1 : 0
-    resolving.delete(groupId)
-    depthMemo.set(groupId, depth)
-    return depth
+  // 只在从根可达的分组里选择归属。循环引用形成的孤立分支不能抢走可见实例。
+  const depthById = new Map<number, number>()
+  const ordered = [...(childrenOf.get(null) ?? [])]
+  for (const group of ordered) {
+    if (depthById.has(group.id)) continue
+    const parentDepth = group.parentId == null ? undefined : depthById.get(group.parentId)
+    depthById.set(group.id, parentDepth == null ? 0 : parentDepth + 1)
+    for (const child of childrenOf.get(group.id) ?? []) ordered.push(child)
   }
-  const displayGroupByInstance = new Map<number, { groupId: number; depth: number }>()
+
+  // 祖先与子组可能同时登记同一实例。选最深的分组，同层保留返回顺序中的第一个。
+  const ownerByInstance = new Map<number, { groupId: number; depth: number }>()
   for (const group of groupTree) {
-    const depth = depthOf(group.id)
-    for (const instanceId of group.memberInstanceIds ?? []) {
-      if (!rowByInstanceId.has(instanceId)) continue
-      const previous = displayGroupByInstance.get(instanceId)
-      if (!previous || depth > previous.depth) {
-        displayGroupByInstance.set(instanceId, { groupId: group.id, depth })
-      }
+    const depth = depthById.get(group.id)
+    if (depth === undefined) continue
+    for (const id of group.memberInstanceIds ?? []) {
+      if (!rowByInstanceId.has(id)) continue
+      const previous = ownerByInstance.get(id)
+      if (!previous || depth > previous.depth) ownerByInstance.set(id, { groupId: group.id, depth })
     }
   }
 
-  /**
-   * 子树里实际会渲染的实例数。
-   *
-   * 组同步数据会把同一实例写进祖先节点，且脏数据还可能把它写进同深度的
-   * 多个组。只按原始成员求并集会让未展示该实例的兄弟组仍显示虚高计数，
-   * 因此计数与 displayGroupByInstance 共用同一归属裁决。
-   */
-  const subtreeCount = (node: InstanceGroupNode): number => {
-    const ids = new Set<number>()
-    const stack: InstanceGroupNode[] = [node]
-    const seen = new Set<number>()
-    while (stack.length > 0) {
-      const current = stack.pop() as InstanceGroupNode
-      if (seen.has(current.id)) continue
-      seen.add(current.id)
-      for (const id of current.memberInstanceIds ?? []) {
-        if (!rowByInstanceId.has(id)) continue
-        if (displayGroupByInstance.get(id)?.groupId === current.id) ids.add(id)
-      }
-      stack.push(...(childrenOf.get(current.id) ?? []))
+  // 每个实例只写入一个直接成员表。自底向上累加一次，避免每个组头都重扫整棵子树。
+  const members = new Map<number, number[]>()
+  for (const [id, { groupId }] of ownerByInstance) {
+    const list = members.get(groupId)
+    if (list) list.push(id)
+    else members.set(groupId, [id])
+  }
+  const counts = new Map<number, number>()
+  for (const { id, parentId } of ordered.reverse()) {
+    const count = (counts.get(id) ?? 0) + (members.get(id)?.length ?? 0)
+    counts.set(id, count)
+    if (parentId != null && depthById.has(parentId)) {
+      counts.set(parentId, (counts.get(parentId) ?? 0) + count)
     }
-    return ids.size
   }
 
   const out: GroupTreeLine[] = []
@@ -301,16 +281,13 @@ export function buildGroupTreeLines(args: {
     for (const node of childrenOf.get(parentId) ?? []) {
       if (visited.has(node.id)) continue
       visited.add(node.id)
-      const count = subtreeCount(node)
+      const count = counts.get(node.id) ?? 0
       const hasChildren = (childrenOf.get(node.id) ?? []).length > 0
       const collapsed = Boolean(collapsedGroups[groupBranchKey(node.id)])
       out.push({ kind: 'group', key: `g:${node.id}`, node, depth, count, hasChildren, collapsed })
       if (collapsed) continue
       // 直接成员按 id 序；子组只渲染自己的直接成员，不重复祖先的。
-      const memberIds = (node.memberInstanceIds ?? [])
-        .filter((id) => displayGroupByInstance.get(id)?.groupId === node.id)
-        .slice()
-        .sort((a, b) => a - b)
+      const memberIds = (members.get(node.id) ?? []).sort((a, b) => a - b)
       const memberSet = new Set(memberIds)
       // 文件夹内置顶：只展示仍在本组且落在当前窗口内的直接成员，顺序沿用置顶列表顺序。
       const rawPins = folderPins[String(node.id)] ?? []

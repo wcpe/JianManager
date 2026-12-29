@@ -662,6 +662,29 @@ describe('SidebarResourcePanel 实例卡片与置顶增强', () => {
     expect(within(row).getByTestId('sidebar-row-environment')).toHaveAttribute('title', '环境: dev')
   })
 
+  it('没有环境标签时，服务器行保留两个不同的自由标签', () => {
+    renderPanel({ instances: [makeInstance(7, 'tagged', { tags: '["大厅","大厅","测试服","其他"]' })] })
+    const row = within(screen.getByTestId('sidebar-resource-row'))
+    expect(row.queryByTestId('sidebar-row-environment')).toBeNull()
+    expect(row.getByTestId('sidebar-row-tags')).toHaveTextContent(/^大厅 · 测试服$/)
+  })
+
+  it('自由标签与环境译名相同时，列表和预览各显示一次并保留其他标签', async () => {
+    const user = userEvent.setup()
+    renderPanel({
+      instances: [
+        makeInstance(7, 'imported-dev', { tags: '["environment:dev","开发环境","微型服"]' }),
+      ],
+    })
+    const row = within(screen.getByTestId('sidebar-resource-row'))
+    await user.hover(row.getByText('imported-dev'))
+    const peek = within(await screen.findByTestId('sidebar-resource-peek'))
+    for (const surface of [row, peek]) {
+      expect(surface.getAllByText('开发环境')).toHaveLength(1)
+      expect(surface.getByText('微型服')).toBeInTheDocument()
+    }
+  })
+
   it('全局置顶实例卡片与普通卡片一致：展示名称/在线、徽标/备注/标签与指标', () => {
     localStorage.setItem(FAVORITES_KEY, JSON.stringify([favoriteSeed(8, 'survival-01')]))
     renderPanel({
@@ -1046,7 +1069,7 @@ describe('SidebarResourcePanel 实例卡片与置顶增强', () => {
     expect(actions.notify).toHaveBeenCalledWith('success', '已创建文件夹「survival-01 + lobby-01」')
     // UI 自动切到自由模式并展示新文件夹。
     await waitFor(() =>
-      expect(screen.getByRole('button', { name: /筛选与分组/ })).toHaveTextContent('自由模式'),
+      expect(screen.getByRole('combobox', { name: '分组方式' })).toHaveTextContent('自由模式'),
     )
     expect(await screen.findByText('survival-01 + lobby-01')).toBeInTheDocument()
   })

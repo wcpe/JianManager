@@ -5770,7 +5770,6 @@
     "truncated": "仅显示前 {{loaded}} / {{total}} 台，输入关键字以缩小范围",
     "peekOpen": "点击进入控制台",
     "peekCreated": "创建于",
-    "filterAndGroup": "筛选与分组",
     "peekMetrics": "运行指标",
     "peekCpu": "CPU",
     "peekMem": "内存",

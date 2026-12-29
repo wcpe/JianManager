@@ -115,6 +115,7 @@ describe('WorkspaceSidebar 工作区侧栏（重构件）', () => {
     loginAsAdmin()
     useConsoleStore.setState({
       sidebarCollapsed: false,
+      collapsedGroups: {},
       lastWorkspaceKey: null,
       sidebarWidth: SIDEBAR_WIDTH_DEFAULT,
     })
@@ -194,11 +195,10 @@ describe('WorkspaceSidebar 工作区侧栏（重构件）', () => {
 
     expect(within(resource).getByTestId('sidebar-resource-panel')).toBeInTheDocument()
     expect(within(resource).getByRole('textbox', { name: '搜索服务器' })).toBeInTheDocument()
-    expect(within(resource).getByRole('button', { name: /筛选与分组/ })).toBeInTheDocument()
-    // 维度选择并入「筛选与分组」按钮（点击后是菜单里的「分组方式」分组）。
-    expect(within(resource).getByRole('button', { name: /筛选与分组/ })).toBeInTheDocument()
-    expect(within(resource).queryByRole('combobox')).toBeNull()
-    // 服务器选择器已删（「服务器选择器直接删掉」）。
+    const panel = within(resource)
+    expect(panel.getAllByRole('combobox')).toHaveLength(1)
+    expect(panel.getByRole('combobox', { name: '分组方式' })).toHaveTextContent('按节点')
+    expect(panel.getByRole('button', { name: '筛选与排序' })).toBeEnabled()
     expect(within(resource).queryByRole('button', { name: '选择服务器' })).toBeNull()
 
     // 默认分组方式=按节点：组头取节点名，行取窗口实例（名称序）。
@@ -207,6 +207,52 @@ describe('WorkspaceSidebar 工作区侧栏（重构件）', () => {
     expect(within(resource).getByText('lobby-01')).toBeInTheDocument()
     expect(within(resource).getByText('survival-01')).toBeInTheDocument()
     expect(within(resource).getByText('mini-01')).toBeInTheDocument()
+  })
+
+  it('切换分组会更新实例归属，返回节点视图时仍保留该节点的折叠选择', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<WorkspaceSidebar />, { route: '/instances' })
+    const panel = within(screen.getByTestId('sidebar-resource-panel'))
+    const section = () => panel.getByRole('button', { name: 'node-main · 展开/折叠' })
+    const mode = panel.getByRole('combobox', { name: '分组方式' })
+    await user.click(section())
+    expect(section()).toHaveAttribute('aria-expanded', 'false')
+    expect(panel.queryByText('lobby-01')).not.toBeInTheDocument()
+    expect(panel.getByText('mini-01')).toBeVisible()
+
+    await user.click(mode)
+    await user.click(await screen.findByRole('option', { name: '按分组' }))
+    expect(panel.getByText('生存服组')).toBeVisible()
+    expect(panel.getByText('lobby-01')).toBeVisible()
+    expect(panel.queryByText('node-main')).not.toBeInTheDocument()
+
+    await user.click(mode)
+    await user.click(await screen.findByRole('option', { name: '按节点' }))
+    expect(section()).toHaveAttribute('aria-expanded', 'false')
+    expect(panel.queryByText('lobby-01')).not.toBeInTheDocument()
+    await user.click(section())
+    expect(section()).toHaveAttribute('aria-expanded', 'true')
+    expect(panel.getByText('lobby-01')).toBeVisible()
+  })
+
+  it('单独的筛选菜单可排序并按状态过滤，保持当前分组维度', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<WorkspaceSidebar />, { route: '/instances' })
+    const panel = within(screen.getByTestId('sidebar-resource-panel'))
+    const filter = panel.getByRole('button', { name: '筛选与排序' })
+    const mode = panel.getByRole('combobox', { name: '分组方式' })
+    await user.click(filter)
+    const menu = within(await screen.findByRole('menu'))
+    expect(menu.queryByRole('menuitem', { name: '按分组' })).not.toBeInTheDocument()
+    await user.click(menu.getByRole('menuitem', { name: '按状态（异常优先）' }))
+    const rows = panel.getAllByTestId('sidebar-resource-row')
+    expect(within(rows[0]).getByText('survival-01')).toBeVisible()
+    await user.click(filter)
+    await user.click(await screen.findByRole('menuitem', { name: '运行中' }))
+    expect(panel.getByText('lobby-01')).toBeVisible()
+    expect(panel.queryByText('survival-01')).not.toBeInTheDocument()
+    expect(panel.queryByText('mini-01')).not.toBeInTheDocument()
+    expect(mode).toHaveTextContent('按节点')
   })
 
   it('服务器列表虚拟化：只挂载可视窗口内的行，不随窗口总量线性增长', () => {

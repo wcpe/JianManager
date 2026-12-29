@@ -2,7 +2,7 @@
  * @file SidebarResourcePanel：侧栏「资源」面板（重构件）——一行工具条 + 服务器列表。
  *
  * 结构（自上而下）：
- * 1. **一行工具条**：左=搜索（服务端 `q`，防抖在接线层）；右=筛选（状态下拉，多选）+ 分组方式（下拉）；
+ * 1. **一行工具条**包含搜索（服务端 `q`，防抖在接线层）、分组方式和筛选与排序菜单。
  * 2. **服务器列表**：按所选分组方式分段渲染（组头 + 行）；行悬停出「置顶/取消置顶」，
  *    悬停预览卡（HoverCard）展示缩略信息（状态/节点:端口/类型/角色/标签/创建时间）。
  *
@@ -209,7 +209,7 @@ const STATUS_FILTER_LABEL_KEY: Record<StatusFilterKey, string> = {
 }
 
 /** 环境值的用户界面文案。未知值保留原值，方便识别自定义环境。 */
-const ENVIRONMENT_LABEL_KEY: Record<string, string> = {
+const ENVIRONMENT_LABEL_KEY = new Map(Object.entries({
   prod: 'sidebarResource.environmentProd',
   production: 'sidebarResource.environmentProd',
   dev: 'sidebarResource.environmentDev',
@@ -220,13 +220,23 @@ const ENVIRONMENT_LABEL_KEY: Record<string, string> = {
   staging: 'sidebarResource.environmentStaging',
   preprod: 'sidebarResource.environmentStaging',
   'pre-prod': 'sidebarResource.environmentStaging',
-}
+}))
 
 function environmentDisplayOf(raw: string, translate: (key: string) => string): string {
   const value = raw.trim()
   if (!value) return ''
-  const key = ENVIRONMENT_LABEL_KEY[value.toLowerCase()]
+  const key = ENVIRONMENT_LABEL_KEY.get(value.toLowerCase())
   return key ? translate(key) : value
+}
+
+/** 自由标签可能与本地化后的环境名称相同，去重后再截取，给其他标签留出位置。 */
+function displayTagsOf(inst: InstanceInfo | undefined, translate: (key: string) => string) {
+  const environment = inst ? envOf(inst) : ''
+  const environmentLabel = environmentDisplayOf(environment, translate)
+  const tags = new Set(inst ? freeTagsOf(inst) : [])
+  tags.delete('')
+  tags.delete(environmentLabel)
+  return { environment, environmentLabel, tags: [...tags] }
 }
 
 /** 实例状态 → 筛选键（与资源树的点色分类同源：`statusDotKind`）。 */
@@ -303,7 +313,7 @@ export type SidebarResourceNotice = (kind: 'success' | 'error', message: string)
  * 视图不取数、不发请求、不弹 toast；分组/标签/生命周期/权限全部经此注入。
  */
 export interface SidebarResourceActions {
-  /** 分组树折叠态（键 `igroup:<id>`，由 console store 持久化）。 */
+  /** console store 持久化分组树、自由文件夹与列表分段的折叠态。 */
   collapsedGroups: Record<string, boolean>
   onToggleGroupCollapsed: (branchKey: string) => void
   /** 创建分组（parentId 省略/null=根分组）；可返回新建分组 id 供后续加入成员。 */
@@ -1666,7 +1676,7 @@ export function SidebarResourcePanel({
               type="button"
               variant="invisible"
               size="auto"
-              aria-label={`${t('sidebarResource.filterAndGroup')} · ${t(GROUP_MODE_LABEL_KEY[mode])}`}
+              aria-label={t('sidebarResource.filterAndSort')}
               title={t('sidebarResource.filterAndSort')}
               className={cn(
                 'flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border text-muted-foreground transition-colors hover:bg-muted hover:text-foreground',
@@ -1677,7 +1687,6 @@ export function SidebarResourcePanel({
               )}
             >
               <SlidersHorizontal className="size-3.5 shrink-0" />
-              <span className="sr-only">{t(GROUP_MODE_LABEL_KEY[mode])}</span>
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-44">
@@ -1699,7 +1708,7 @@ export function SidebarResourcePanel({
                 onSelect={() => {
                   /* 
                     【选完即关】此前刻意 `preventDefault()` 保持菜单打开，理由是「筛选是就地多选、
-                    便于连续勾选」。实测判断：侧栏这个菜单同时装着「分组方式」与「筛选」两组，
+                    便于连续勾选」。实测判断：侧栏这个菜单同时装着「排序方式」与「筛选」两组，
                     保持打开反而让用户不确定这次点击生效了没有——用户反馈的「选择框不消失」即指此。
                     多选成本并没有变大：重开菜单仍能看到已勾选状态。
                   */
@@ -3356,9 +3365,8 @@ function ServerRowImpl({
   const hasMetricData = Boolean(
     snapshot && (snapshot.cpuPct != null || snapshot.memUsedBytes != null || snapshot.tps != null),
   )
-  const environment = inst ? envOf(inst) : ''
-  const environmentLabel = environmentDisplayOf(environment, t)
-  const briefTags = inst ? freeTagsOf(inst).filter(Boolean).slice(0, 1).join(' · ') : ''
+  const { environment, environmentLabel, tags: freeTags } = displayTagsOf(inst, t)
+  const briefTags = freeTags.slice(0, environmentLabel ? 1 : 2).join(' · ')
   const hasReason = Boolean(inst?.statusReason?.trim())
   return (
     <ContextMenu>
@@ -3732,9 +3740,8 @@ function ServerPeekCard({
   const statusLabel = t(STATUS_LABEL_KEY[status] ?? 'instances.stopped')
   const inst = row.kind === 'instance' ? row.inst : undefined
   const snapshot = inst ? metrics.get(inst.uuid) : undefined
-  const environment = inst ? envOf(inst) : ''
-  const environmentLabel = environmentDisplayOf(environment, t)
-  const tags = inst ? [environmentLabel, ...freeTagsOf(inst)].filter(Boolean).slice(0, 4) : []
+  const { environment, environmentLabel, tags: freeTags } = displayTagsOf(inst, t)
+  const tags = (environmentLabel ? [environmentLabel, ...freeTags] : freeTags).slice(0, 4)
 
   const beats = snapshot?.heartbeat ?? []
   const beatActive = beats.filter((b) => b === true).length

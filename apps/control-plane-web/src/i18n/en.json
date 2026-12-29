@@ -5734,7 +5734,6 @@
     "truncated": "Showing first {{loaded}} / {{total}} — keep typing to narrow down",
     "peekOpen": "Open console",
     "peekCreated": "Created",
-    "filterAndGroup": "Filter & group",
     "peekMetrics": "Live metrics",
     "peekCpu": "CPU",
     "peekMem": "Memory",
