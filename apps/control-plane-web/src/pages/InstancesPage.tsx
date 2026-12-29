@@ -19,7 +19,7 @@ import { useDebounced } from '@/lib/hooks/use-debounced'
 import { resolveCapabilities } from '@/lib/instances/capabilities'
 import { InstanceWorktableCard } from '@/components/console/InstanceWorktableCard'
 import { InstanceGroupManager } from '@/components/console/InstanceGroupManager'
-import { buildGroupTreeSource, buildKeyMap, collectEnvs, collectTags, groupInstances, groupInstancesByGroupTree, parseTags, GROUP_DIMENSIONS } from '@/lib/instances/instance-grouping'
+import { buildGroupTreeSource, buildKeyMap, collectInstanceFilterOptions, groupInstances, groupInstancesByGroupTree, parseTags, GROUP_DIMENSIONS } from '@/lib/instances/instance-grouping'
 import type { GroupDimension } from '@/lib/instances/instance-grouping'
 import { runtimeDriftOf } from '@/lib/runtime-assets/runtime-drift'
 import { summarizeInstances, summaryFilterStatus } from '@/lib/instances/instance-summary'
@@ -520,8 +520,10 @@ export default function InstancesPage() {
     [instances, selectedNodeId],
   )
   // 环境 / 标签候选由「已加载分页」推导（见下方 FilterSelect 处的局限说明）。
-  const envOptions = useMemo(() => collectEnvs(scopedAllInstances), [scopedAllInstances])
-  const tagOptions = useMemo(() => collectTags(scopedAllInstances), [scopedAllInstances])
+  const { envOptions, tagOptions } = useMemo(
+    () => collectInstanceFilterOptions(filtersCollapsed ? [] : scopedAllInstances),
+    [filtersCollapsed, scopedAllInstances],
+  )
   // 节点 id → 名称：行渲染逐行调用 `nodeName`，若每次线性 `find` 节点表，
   // 「可见行 × 节点数」会随两侧规模一起放大，故先建索引再查。
   const nodeNameById = useMemo(() => {

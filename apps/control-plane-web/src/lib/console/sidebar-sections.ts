@@ -7,6 +7,7 @@
  * 本地自定义分组（原 `custom` 模式）已删除：换机即失且与后端分组树（`instance_group_nodes`）
  * 语义重复。此处的分组归属**只读不写**，一切组织归以分组树为准。
  */
+import type { TopologyNetwork } from '@/api/topology'
 import { envOf, freeTagsOf } from '@/lib/instances/instance-grouping'
 import { statusDotKind } from '@/lib/instances/instance-status'
 import { groupBranchKey } from '@/lib/instances/instance-group-tree'
@@ -105,58 +106,79 @@ function byName(a: PanelRow, b: PanelRow): number {
   return rowName(a).localeCompare(rowName(b))
 }
 
-/** 
- * 按分组方式切段（纯函数，便于针对性测试）：
- * - pinned：收藏顺序的单段（未加载的收藏回落快照行）；
- * - node / network / tag：按对应键分组，未命中归「未分组」（置尾）。
- *
- * 「段内怎么排」由 `sort`（{@link SortMode}）单独决定，与分组正交；
- * 「置顶」不再是分组维度，而是列表上方独立的一块区（见 `SidebarResourcePanel`）。
- */
+/** 每个实例只取拓扑顺序中的首个群组，保留群组标识供折叠状态使用。 */
+export function firstNetworkByInstance(networks: readonly TopologyNetwork[]): Map<number, TopologyNetwork> {
+  const result = new Map<number, TopologyNetwork>()
+  for (const network of networks) {
+    for (const id of network.memberInstanceIds) {
+      if (!result.has(id)) result.set(id, network)
+    }
+  }
+  return result
+}
+
+/** 按节点、群组或标签切段，分段标识独立于显示名称和界面语言。 */
 export function buildSections(args: {
   rows: PanelRow[]
   mode: GroupMode
   nodeLabelOf: Map<number, string>
   nodeOrder: Map<number, number>
-  /** 实例 id → 群组名数组：一台实例可命中多个群组，侧栏一行一台故取首个键。 */
-  networkKeyOf: Map<number, string[]>
+  networkOf: ReadonlyMap<number, TopologyNetwork>
   /** 段内排序（与分组正交）。缺省按名称，与拆分前的行为一致。 */
   sort?: SortMode
   labels: { ungrouped: string }
 }): PanelSection[] {
-  const { rows, mode, nodeLabelOf, nodeOrder, networkKeyOf, labels, sort = DEFAULT_SORT_MODE } = args
+  const { rows, mode, nodeLabelOf, nodeOrder, networkOf, labels, sort = DEFAULT_SORT_MODE } = args
   const compare = comparatorOf(sort)
-
-  // node / network / tag：单级分组，未命中归「未分组」并置尾。
-  const keyOf = (row: PanelRow): string => {
-    if (mode === 'node') return nodeLabelOf.get(rowNodeId(row)) ?? `#${rowNodeId(row)}`
-    const inst = row.kind === 'instance' ? row.inst : undefined
-    if (!inst) return labels.ungrouped
-    // 多群组归属取首个键（侧栏一行一台，不合并成一串）；无归属归「未分组」。
-    if (mode === 'network') return networkKeyOf.get(inst.id)?.[0] ?? labels.ungrouped
-    return envOf(inst) || freeTagsOf(inst)[0] || labels.ungrouped
-  }
-
-  const buckets = new Map<string, PanelRow[]>()
+  const buckets = new Map<number | string | null, PanelSection>()
+  const labelCounts = new Map<string, number>()
   for (const row of rows) {
-    const key = keyOf(row)
-    const list = buckets.get(key)
-    if (list) list.push(row)
-    else buckets.set(key, [row])
+    let id: number | string | null = null
+    let label = labels.ungrouped
+    if (mode === 'node') {
+      id = rowNodeId(row)
+      label = nodeLabelOf.get(id) || `#${id}`
+    } else if (mode === 'network') {
+      const network = networkOf.get(rowId(row))
+      if (network) {
+        id = network.id
+        label = network.name || `#${id}`
+      }
+    } else if (row.kind === 'instance') {
+      const tag = envOf(row.inst) || freeTagsOf(row.inst)[0]
+      if (tag) {
+        id = tag
+        label = tag
+      }
+    }
+    const section = buckets.get(id)
+    if (section) {
+      section.rows.push(row)
+    } else {
+      // 「未分组」独立占一个键，即使真实的标签或群组也叫这个名字。
+      const key = id === null ? `ungrouped:${mode}` : `${mode}:${id}`
+      buckets.set(id, { key, label, rows: [row] })
+      labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1)
+    }
   }
 
   const entries = [...buckets.entries()]
-  if (mode === 'node') {
-    // 节点段按节点列表顺序（离线节点也有稳定位置），未知节点按 id 置尾。
-    entries.sort((a, b) => {
-      const ia = nodeOrder.get(Number(a[0].replace(/^#/, ''))) ?? Number.MAX_SAFE_INTEGER
-      const ib = nodeOrder.get(Number(b[0].replace(/^#/, ''))) ?? Number.MAX_SAFE_INTEGER
-      return ia - ib
-    })
-  } else {
-    entries.sort((a, b) => (a[0] === labels.ungrouped ? 1 : b[0] === labels.ungrouped ? -1 : a[0].localeCompare(b[0])))
-  }
-  return entries.map(([key, list]) => ({ key: `${mode}:${key}`, label: key, rows: list.sort(compare) }))
+  entries.sort(([a, left], [b, right]) => {
+    if (mode === 'node' && typeof a === 'number' && typeof b === 'number') {
+      const ia = nodeOrder.get(a) ?? Number.MAX_SAFE_INTEGER
+      const ib = nodeOrder.get(b) ?? Number.MAX_SAFE_INTEGER
+      return ia - ib || a - b
+    }
+    if (a === null || b === null) return a === b ? 0 : a === null ? 1 : -1
+    return left.label.localeCompare(right.label) || left.key.localeCompare(right.key)
+  })
+  return entries.map(([id, section]) => {
+    if (id !== null && (labelCounts.get(section.label) ?? 0) > 1) {
+      section.label = typeof id === 'number' ? `${section.label} (#${id})` : `“${section.label}”`
+    }
+    section.rows.sort(compare)
+    return section
+  })
 }
 
 /** 分组树的一行：组头（含层级、折叠态与计数）、文件夹内置顶区头或组内实例。 */
@@ -216,9 +238,9 @@ function groupChildrenOf(groupTree: InstanceGroupNode[]): Map<number | null, Ins
  * 【折叠优先】`collapsedGroups` 按 `igroup:<id>`（与分组管理树共用 console store 持久记忆）
  * 判定：折叠的组只输出组头，其成员与子树整枝不输出。
  *
- * 【M:N】同一实例可属多个组，因此会在每个所属组下**各出现一次**——这是分组语义不是重复。
- * 子组只展示自己的直接成员（成员归属不向上重复展示），避免同一实例在整条祖先链上刷屏；
- * 组头计数用子树去重数，与 `instanceCount` 口径一致。
+ * 【多组归属】侧栏只显示一行，优先采用仍为直接成员的置顶。无置顶或有多份旧置顶时，
+ * 在同等优先级的可达分组中选最深的一组，同层按接口顺序选第一组。
+ * 组头计数包含子树内分配到的实例，折叠不改变计数，也不修改后端的多组成员关系。
  */
 export function buildGroupTreeLines(args: {
   rows: PanelRow[]
@@ -238,19 +260,49 @@ export function buildGroupTreeLines(args: {
   const rowByInstanceId = new Map<number, PanelRow>()
   for (const row of rows) rowByInstanceId.set(rowId(row), row)
 
-  /** 子树去重实例数（只算落在当前窗口里的，避免出现「计数 30 但一行都没有」）。 */
-  const subtreeCount = (node: InstanceGroupNode): number => {
-    const ids = new Set<number>()
-    const stack: InstanceGroupNode[] = [node]
-    const seen = new Set<number>()
-    while (stack.length > 0) {
-      const current = stack.pop() as InstanceGroupNode
-      if (seen.has(current.id)) continue
-      seen.add(current.id)
-      for (const id of current.memberInstanceIds ?? []) if (rowByInstanceId.has(id)) ids.add(id)
-      stack.push(...(childrenOf.get(current.id) ?? []))
+  // 只在从根可达的分组里选择归属。循环引用形成的孤立分支不能抢走可见实例。
+  const depthById = new Map<number, number>()
+  const ordered = [...(childrenOf.get(null) ?? [])]
+  for (const group of ordered) {
+    if (depthById.has(group.id)) continue
+    const parentDepth = group.parentId == null ? undefined : depthById.get(group.parentId)
+    depthById.set(group.id, parentDepth == null ? 0 : parentDepth + 1)
+    for (const child of childrenOf.get(group.id) ?? []) ordered.push(child)
+  }
+
+  // 跨组置顶会保留原分组的成员关系。先按用户的置顶选择归属，相同优先级按深度和接口顺序选择。
+  const ownerByInstance = new Map<number, { groupId: number; depth: number; pinned: boolean }>()
+  for (const group of groupTree) {
+    const depth = depthById.get(group.id)
+    if (depth === undefined) continue
+    const pins = folderPins[String(group.id)]
+    const pinnedIds = pins?.length ? new Set(pins) : undefined
+    for (const id of group.memberInstanceIds ?? []) {
+      if (!rowByInstanceId.has(id)) continue
+      const pinned = pinnedIds?.has(id) ?? false
+      const previous = ownerByInstance.get(id)
+      if (previous) {
+        if (previous.pinned && !pinned) continue
+        if (previous.pinned === pinned && previous.depth >= depth) continue
+      }
+      ownerByInstance.set(id, { groupId: group.id, depth, pinned })
     }
-    return ids.size
+  }
+
+  // 每个实例只写入一个直接成员表。自底向上累加一次，避免每个组头都重扫整棵子树。
+  const members = new Map<number, number[]>()
+  for (const [id, { groupId }] of ownerByInstance) {
+    const list = members.get(groupId)
+    if (list) list.push(id)
+    else members.set(groupId, [id])
+  }
+  const counts = new Map<number, number>()
+  for (const { id, parentId } of ordered.reverse()) {
+    const count = (counts.get(id) ?? 0) + (members.get(id)?.length ?? 0)
+    counts.set(id, count)
+    if (parentId != null && depthById.has(parentId)) {
+      counts.set(parentId, (counts.get(parentId) ?? 0) + count)
+    }
   }
 
   const out: GroupTreeLine[] = []
@@ -259,13 +311,13 @@ export function buildGroupTreeLines(args: {
     for (const node of childrenOf.get(parentId) ?? []) {
       if (visited.has(node.id)) continue
       visited.add(node.id)
-      const count = subtreeCount(node)
+      const count = counts.get(node.id) ?? 0
       const hasChildren = (childrenOf.get(node.id) ?? []).length > 0
       const collapsed = Boolean(collapsedGroups[groupBranchKey(node.id)])
       out.push({ kind: 'group', key: `g:${node.id}`, node, depth, count, hasChildren, collapsed })
       if (collapsed) continue
       // 直接成员按 id 序；子组只渲染自己的直接成员，不重复祖先的。
-      const memberIds = (node.memberInstanceIds ?? []).slice().sort((a, b) => a - b)
+      const memberIds = (members.get(node.id) ?? []).sort((a, b) => a - b)
       const memberSet = new Set(memberIds)
       // 文件夹内置顶：只展示仍在本组且落在当前窗口内的直接成员，顺序沿用置顶列表顺序。
       const rawPins = folderPins[String(node.id)] ?? []
@@ -384,6 +436,17 @@ export function freeFolderBranchKey(folderId: string): string {
   return `freefolder:${folderId}`
 }
 
+/**
+ * 分段列表（按节点、群组、标签等）共用的折叠态键。
+ *
+ * 分段和后端分组树都存放在同一个 console store 里，因此加上独立前缀，
+ * 避免节点名称恰好与分组 id 产生碰撞。键只依赖稳定的 section key，
+ * 不把当前行数据写进去，刷新后仍能保持用户的收起选择。
+ */
+export function sectionBranchKey(sectionKey: string): string {
+  return `section:${sectionKey}`
+}
+
 /** 
  * 把「分段（sections）」或「文件树（tree）」两种渲染形态铺平成**一条可虚拟化的行序列**。
  *
@@ -393,7 +456,15 @@ export function freeFolderBranchKey(folderId: string): string {
  * `mode === 'groupTree'` 走文件树分支，其余走分段分支；两者互斥（`treeLines` 在其它维度为空）。
  */
 export type SidebarFlatLine =
-  | { kind: 'section-head'; key: string; label: string; count: number }
+  | {
+      kind: 'section-head'
+      key: string
+      /** 直接用于折叠持久化的键，避免渲染层从行 key 反向解析。 */
+      branchKey: string
+      label: string
+      count: number
+      collapsed: boolean
+    }
   | {
       kind: 'group-branch'
       key: string
@@ -552,8 +623,10 @@ export function flattenSidebarLines(args: {
   treeLines: GroupTreeLine[]
   /** 自由模式行（由 `buildFreeLayoutLines` 生成）。 */
   freeLines?: SidebarFlatLine[]
+  /** 按节点/群组/标签分段时，各分段的折叠态。 */
+  collapsedSections?: Record<string, boolean>
 }): SidebarFlatLine[] {
-  const { mode, sections, treeLines, freeLines = [] } = args
+  const { mode, sections, treeLines, freeLines = [], collapsedSections = {} } = args
   if (mode === 'free') return freeLines
   if (mode === 'groupTree') {
     return treeLines.map((line): SidebarFlatLine => {
@@ -592,9 +665,18 @@ export function flattenSidebarLines(args: {
   }
   const out: SidebarFlatLine[] = []
   for (const section of sections) {
+    const collapsed = collapsedSections[sectionBranchKey(section.key)] === true
     if (section.label !== '') {
-      out.push({ kind: 'section-head', key: `${section.key}:head`, label: section.label, count: section.rows.length })
+      out.push({
+        kind: 'section-head',
+        key: `${section.key}:head`,
+        branchKey: sectionBranchKey(section.key),
+        label: section.label,
+        count: section.rows.length,
+        collapsed,
+      })
     }
+    if (collapsed) continue
     for (const row of section.rows) {
       out.push({ kind: 'server', key: `${section.key}:${row.kind}:${rowId(row)}`, row, indent: 0 })
     }

@@ -42,7 +42,9 @@ func (d *lifecycleDaemon) EnableAutoRestart() error  { return nil }
 func newDaemonTestManager(t *testing.T, dir string) *Manager {
 	t.Helper()
 	m := NewManager(dir)
-	t.Cleanup(func() { m.waitInstanceIndexIdle(3 * time.Second) })
+	t.Cleanup(func() {
+		require.True(t, m.waitInstanceIndexIdle(3*time.Second), "等待实例清单异步写入结束超时")
+	})
 	return m
 }
 

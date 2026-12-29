@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { Maximize2, Minimize2, PanelLeftClose, PanelTop, Plus, RefreshCw, X, type LucideIcon } from 'lucide-react'
@@ -155,6 +155,28 @@ function pickSplitDirection(): PaneSplitDirection {
   return 'horizontal'
 }
 
+/** 底栏只观察当前面板，不接管会话。尚未建连的面板不显示连接结论。 */
+function FocusedConnection({ instanceId }: { instanceId: number }) {
+  const { t } = useTranslation()
+  const subscribe = useCallback(
+    (notify: () => void) => terminalSessionManager.onStateChange(instanceId, notify),
+    [instanceId],
+  )
+  const state = useSyncExternalStore(subscribe, () => terminalSessionManager.getState(instanceId))
+  if (!state) return null
+  const label = state === 'connected'
+    ? t('instanceDetail.terminalStatusConnected')
+    : state === 'connecting'
+      ? t('instanceDetail.consoleConnectionConnecting')
+      : t('instanceDetail.consoleConnectionClosed')
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      <span aria-hidden className="size-1.5 rounded-full bg-current" />
+      {label}
+    </span>
+  )
+}
+
 /** 
  * 沉浸控制台工作台。
  *
@@ -213,10 +235,11 @@ export function ConsoleImmersiveMode({
 
   // 完整布局用于持久化；窄屏只投影可读的 pane，回到宽屏后原布局仍可恢复。
   const visibleLayout = useMemo(() => limitPaneTree(layout, maxPanes), [layout, maxPanes])
-  const effectiveMaximizedPaneId = useMemo(
-    () => (maximizedPaneId && findPane(visibleLayout, maximizedPaneId) ? maximizedPaneId : null),
+  const maximizedPane = useMemo(
+    () => (maximizedPaneId ? findPane(visibleLayout, maximizedPaneId) : null),
     [maximizedPaneId, visibleLayout],
   )
+  const effectiveMaximizedPaneId = maximizedPane?.id ?? null
 
   // 布局持久化：写入幂等且量级极小（几 KB），随布局/焦点变化直接落。
   useEffect(() => {
@@ -481,7 +504,7 @@ export function ConsoleImmersiveMode({
 
       <main className="relative flex min-h-0 flex-1 overflow-hidden bg-[var(--terminal-bg)] p-2 sm:p-3">
         <div className="flex min-h-0 min-w-0 flex-1">
-          {effectiveMaximizedPaneId ? renderTree(findPane(visibleLayout, effectiveMaximizedPaneId) ?? focusedPane) : renderTree(visibleLayout)}
+          {renderTree(maximizedPane ?? visibleLayout)}
         </div>
       </main>
 
@@ -489,10 +512,7 @@ export function ConsoleImmersiveMode({
         data-testid="console-immersive-status-bar"
         className="flex h-7 shrink-0 items-center gap-3 bg-[var(--terminal-status)] px-3 text-[11px] font-medium text-[var(--terminal-status-fg)]"
       >
-        <span className="inline-flex items-center gap-1.5">
-          <span aria-hidden className="size-1.5 rounded-full bg-current" />
-          {t('instanceDetail.terminalStatusConnected')}
-        </span>
+        <FocusedConnection instanceId={(maximizedPane ?? focusedPane).instanceId} />
         <span className="opacity-80">{t('instanceDetail.terminalStatusPaneCount', { count: paneCount(visibleLayout), max: maxPanes })}</span>
         <span className="ml-auto hidden opacity-80 sm:inline">{t('instanceDetail.terminalChromeLabel')}</span>
       </footer>

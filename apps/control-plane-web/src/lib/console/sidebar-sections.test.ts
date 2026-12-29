@@ -18,11 +18,13 @@ import {
   buildSections,
   canMergeGroupInto,
   canReparentGroup,
+  firstNetworkByInstance,
   flattenSidebarLines,
   freeFolderBranchKey,
   isGroupInSubtree,
   mergeTargetGroups,
   rowId,
+  sectionBranchKey,
   type PanelRow,
 } from './sidebar-sections'
 import { emptySidebarFreeLayout, type SidebarFreeLayout } from './free-layout'
@@ -88,7 +90,7 @@ describe('flattenSidebarLines', () => {
       mode: 'node',
       nodeLabelOf: nodes,
       nodeOrder,
-      networkKeyOf: new Map(),
+      networkOf: new Map(),
       labels,
     })
     const lines = flattenSidebarLines({ mode: 'node', sections, treeLines: [] })
@@ -118,6 +120,87 @@ describe('flattenSidebarLines', () => {
     expect(cursor).toBe(lines.length)
   })
 
+  it('同名节点分别折叠，节点更名和实例顺序变化均不转移折叠状态', () => {
+    const build = (names: Map<number, string>, input = rows) => buildSections({
+      rows: input,
+      mode: 'node',
+      nodeLabelOf: names,
+      nodeOrder,
+      networkOf: new Map(),
+      labels,
+    })
+    const sections = build(new Map([[1, '同名'], [2, '同名']]), [rows[1]!, rows[0]!, rows[2]!])
+    expect(sections.map((section) => section.rows.map(rowId))).toEqual([[1, 3], [2]])
+    expect(new Set(sections.map((section) => section.label)).size).toBe(2)
+    const collapsedSections = { [sectionBranchKey(sections[0]!.key)]: true }
+    const renamed = build(new Map([[1, '新名称'], [2, '同名']]))
+    expect(renamed.map((section) => section.label)).toEqual(['新名称', '同名'])
+    const lines = flattenSidebarLines({ mode: 'node', sections: renamed, treeLines: [], collapsedSections })
+    expect(lines.flatMap((line) => line.kind === 'server' ? [rowId(line.row)] : [])).toEqual([2])
+  })
+
+  it('群组更名后延续首个成员关系的折叠状态，同名群组与未分组分别计数', () => {
+    const build = (name: string) => buildSections({
+      rows,
+      mode: 'network',
+      nodeLabelOf: nodes,
+      nodeOrder,
+      networkOf: firstNetworkByInstance([
+        { id: 8, name, memberInstanceIds: [1] },
+        { id: 9, name: '未分组', memberInstanceIds: [1, 2] },
+      ]),
+      labels,
+    })
+    const sections = build('未分组')
+    expect(sections.map((section) => section.rows.map(rowId))).toEqual([[1], [2], [3]])
+    expect(new Set(sections.map((section) => section.label)).size).toBe(3)
+    const collapsedSections = { [sectionBranchKey(sections[0]!.key)]: true }
+    const lines = flattenSidebarLines({ mode: 'network', sections: build('改名'), treeLines: [], collapsedSections })
+    expect(lines.flatMap((line) => line.kind === 'server' ? [rowId(line.row)] : [])).toEqual([2, 3])
+  })
+
+  it('真实标签与未分组同名时分开显示，切换语言只改变未分组标题', () => {
+    const tagged = { ...makeInstance(4, 'tagged'), tags: '["未分组"]' }
+    const build = (ungrouped: string) => buildSections({
+      rows: [row(makeInstance(1, 'alpha')), row(tagged)],
+      mode: 'tag',
+      nodeLabelOf: nodes,
+      nodeOrder,
+      networkOf: new Map(),
+      labels: { ungrouped },
+    })
+    const zh = build('未分组')
+    const en = build('Ungrouped')
+    expect(zh.map((section) => section.rows.map(rowId))).toEqual([[4], [1]])
+    expect(zh[0]!.label).not.toBe(zh[1]!.label)
+    const collapsedSections = { [sectionBranchKey(zh[1]!.key)]: true }
+    const lines = flattenSidebarLines({ mode: 'tag', sections: en, treeLines: [], collapsedSections })
+    expect(lines.flatMap((line) => line.kind === 'server' ? [rowId(line.row)] : [])).toEqual([4])
+  })
+
+  it('分段可折叠：只保留段头并把折叠态写入行模型', () => {
+    const sections = buildSections({
+      rows,
+      mode: 'node',
+      nodeLabelOf: nodes,
+      nodeOrder,
+      networkOf: new Map(),
+      labels,
+    })
+    const collapsedKey = sectionBranchKey(sections[0]!.key)
+    const lines = flattenSidebarLines({
+      mode: 'node',
+      sections,
+      treeLines: [],
+      collapsedSections: { [collapsedKey]: true },
+    })
+
+    const first = lines[0]
+    expect(first?.kind).toBe('section-head')
+    expect(first?.kind === 'section-head' && first.collapsed).toBe(true)
+    expect(lines.filter((line) => line.kind === 'server')).toHaveLength(rows.length - sections[0]!.rows.length)
+  })
+
   it('排序与分组正交：同一分组下按创建时间排序，段头不变、段内顺序改变', () => {
     // 「按创建时间排序」不再是分组维度（不再是单段无组头），而是段内比较器。
     const sections = buildSections({
@@ -125,7 +208,7 @@ describe('flattenSidebarLines', () => {
       mode: 'node',
       nodeLabelOf: nodes,
       nodeOrder,
-      networkKeyOf: new Map(),
+      networkOf: new Map(),
       labels,
       sort: 'created',
     })
@@ -149,7 +232,7 @@ describe('flattenSidebarLines', () => {
       mode: 'node',
       nodeLabelOf: nodes,
       nodeOrder,
-      networkKeyOf: new Map(),
+      networkOf: new Map(),
       labels,
       sort: 'status',
     })
@@ -191,6 +274,86 @@ describe('flattenSidebarLines', () => {
     expect(empty).toBeDefined()
     expect(empty?.kind === 'group-branch' && empty.count).toBe(0)
     expect(empty?.kind === 'group-branch' && empty.hasChildren).toBe(false)
+  })
+
+  it('文件树模式：祖先与子组重复标记同一实例时只渲染最深层一份', () => {
+    const groupTree = [
+      makeGroup(10, '集群', null, [1, 2]),
+      makeGroup(11, '大区', 10, [1]),
+      makeGroup(12, '小区', 11, [1]),
+    ]
+    const treeLines = buildGroupTreeLines({ rows, groupTree })
+    const instanceLines = treeLines.filter((line) => line.kind === 'instance')
+    expect(instanceLines.map((line) => rowId(line.row))).toEqual([2, 1])
+    expect(instanceLines.find((line) => rowId(line.row) === 1)?.node.id).toBe(12)
+  })
+
+  it('文件树的重复成员只显示一次，置顶与普通行共用相同的归属和计数', () => {
+    const lines = buildGroupTreeLines({
+      rows,
+      groupTree: [makeGroup(10, '根', null, [1, 2]), makeGroup(11, '分区', 10, [2, 1, 2, 1])],
+      folderPins: { '11': [2, 2] },
+    })
+    expect(lines.filter((line) => line.kind === 'instance').map((line) => rowId(line.row))).toEqual([2, 1])
+    expect(lines.filter((line) => line.kind === 'group').map((line) => line.count)).toEqual([2, 2])
+  })
+
+  it('不可达的循环分组不抢占正常节点里的实例，孤立的分组按根节点展示', () => {
+    const groupTree = [
+      makeGroup(1, '正常', null, [1]),
+      makeGroup(2, '循环', 3, [1]),
+      makeGroup(3, '循环子组', 2, []),
+      makeGroup(4, '孤立', 99, [2]),
+    ]
+    const tree = buildGroupTreeLines({ rows, groupTree })
+    expect(tree.filter((line) => line.kind === 'instance').map((line) => rowId(line.row))).toEqual([1, 2])
+  })
+
+  it('文件树模式：同层多组归属按稳定顺序落一组，组计数与可见实例一致', () => {
+    const groupTree = [
+      makeGroup(20, '根', null, [1, 2]),
+      makeGroup(21, '甲', 20, [1]),
+      makeGroup(22, '乙', 20, [1, 2]),
+    ]
+    const treeLines = buildGroupTreeLines({ rows, groupTree })
+    const instanceLines = treeLines.filter((line) => line.kind === 'instance')
+    expect(instanceLines.map((line) => rowId(line.row))).toEqual([1, 2])
+    expect(instanceLines.map((line) => line.node.id)).toEqual([21, 22])
+    expect(treeLines.find((line) => line.kind === 'group' && line.node.id === 21)?.count).toBe(1)
+    expect(treeLines.find((line) => line.kind === 'group' && line.node.id === 22)?.count).toBe(1)
+    expect(treeLines.find((line) => line.kind === 'group' && line.node.id === 20)?.count).toBe(2)
+  })
+
+  it('显式置顶优先于默认归属，取消后回到最深分组，非成员的旧置顶不生效', () => {
+    const groupTree = [
+      makeGroup(10, '根', null, [1]),
+      makeGroup(11, '分区', 10, [1, 2]),
+      makeGroup(12, '其他', null, []),
+    ]
+    const pinned = buildGroupTreeLines({ rows, groupTree, folderPins: { '10': [1], '12': [2] } })
+    expect(pinned.filter((line) => line.kind === 'instance').map((line) => [
+      rowId(line.row), line.node.id, line.pinScope,
+    ])).toEqual([[1, 10, 'folder'], [2, 11, undefined]])
+    expect(pinned.filter((line) => line.kind === 'group').map((line) => line.count)).toEqual([2, 1, 0])
+
+    const normal = buildGroupTreeLines({ rows, groupTree })
+    expect(normal.filter((line) => line.kind === 'instance').map((line) => line.node.id)).toEqual([11, 11])
+  })
+
+  it('多份旧置顶按深度和接口顺序只显示一次，折叠目标组不会把成员移回其他组', () => {
+    const groupTree = [
+      makeGroup(10, '根', null, [1]),
+      makeGroup(12, '首组', 10, [1]),
+      makeGroup(11, '次组', 10, [1]),
+    ]
+    const folderPins = { '10': [1], '11': [1], '12': [1] }
+    const shown = buildGroupTreeLines({ rows, groupTree, folderPins })
+    expect(shown.filter((line) => line.kind === 'instance').map((line) => line.node.id)).toEqual([12])
+
+    const folded = buildGroupTreeLines({ rows, groupTree, folderPins, collapsedGroups: { 'igroup:12': true } })
+    expect(folded.filter((line) => line.kind === 'instance')).toHaveLength(0)
+    expect(folded.filter((line) => line.kind === 'group').map((line) => [line.node.id, line.count]))
+      .toEqual([[10, 1], [11, 0], [12, 1]])
   })
 
   it('文件树：置顶成员在分隔线上方、普通成员在下方；顺序保留置顶偏好', () => {

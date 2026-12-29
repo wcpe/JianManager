@@ -39,12 +39,15 @@ describe('控制台工具栏布局偏好', () => {
   it('默认只显示高频项，收纳其余项，且两区并集覆盖全部工具栏项', () => {
     const layout = getConsoleToolbarLayout()
     expect(layout.shown).toEqual([...DEFAULT_CONSOLE_TOOLBAR_LAYOUT.shown])
-    expect(layout.shown).toEqual(['filters', 'search', 'backtrack', 'tools', 'reconnect', 'copy', 'fullscreen'])
-    expect(layout.stowed).toEqual(expect.arrayContaining(['wrap', 'history', 'redecode', 'theme', 'fontSize', 'immersive']))
+    expect(layout.shown).toEqual(['fontSize', 'filters', 'search', 'backtrack', 'tools', 'reconnect', 'copy', 'fullscreen'])
+    expect(layout.stowed).toEqual(expect.arrayContaining(['wrap', 'history', 'redecode', 'theme', 'immersive']))
     expect([...layout.shown, ...layout.stowed].sort()).toEqual([...CONSOLE_TOOLBAR_ITEMS].sort())
   })
 
   it('显示/收纳切换会持久化，并可跨区移动', () => {
+    toggleConsoleToolbarItem('fontSize')
+    expect(getConsoleToolbarLayout().shown).not.toContain('fontSize')
+    expect(JSON.parse(localStorage.getItem(CONSOLE_TOOLBAR_LAYOUT_KEY) ?? '{}').stowed).toContain('fontSize')
     toggleConsoleToolbarItem('fontSize')
     expect(getConsoleToolbarLayout().shown).toContain('fontSize')
     expect(JSON.parse(localStorage.getItem(CONSOLE_TOOLBAR_LAYOUT_KEY) ?? '{}').shown).toContain('fontSize')

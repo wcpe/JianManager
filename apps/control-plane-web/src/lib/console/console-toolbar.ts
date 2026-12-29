@@ -47,7 +47,9 @@ export interface ConsoleToolbarLayout {
 /** localStorage 键；`jm.console.*` 与侧栏 `jm.sidebar.*` 命名空间对齐。 */
 export const CONSOLE_TOOLBAR_LAYOUT_KEY = 'jm.console.toolbarLayout'
 
-const DEFAULT_SHOWN: readonly ConsoleToolbarItemId[] = ['filters', 'search', 'backtrack', 'tools', 'reconnect', 'copy', 'fullscreen']
+const DEFAULT_SHOWN: readonly ConsoleToolbarItemId[] = [
+  'fontSize', 'filters', 'search', 'backtrack', 'tools', 'reconnect', 'copy', 'fullscreen',
+]
 
 /** 默认只保留高频入口；其余全部收纳进「更多」菜单，用户可拖回工具栏。 */
 export const DEFAULT_CONSOLE_TOOLBAR_LAYOUT: Readonly<ConsoleToolbarLayout> = {

@@ -92,6 +92,29 @@ describe('InstanceConsoleCache 跨服热缓存', () => {
     vi.useRealTimers()
   })
 
+  it('缓存多个实例时，每个指标开关只关联自己的指标条，切回保留展开状态', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<CacheHarness />, { route: '/instances/1' })
+    const first = await screen.findByRole('button', { name: '展开指标' })
+    const strip = screen.getByTestId('instance-metric-strip')
+    await user.click(first)
+    expect(strip).toBeVisible()
+
+    await user.click(screen.getByRole('button', { name: `open-${IDS[1]}` }))
+    const second = await screen.findByRole('button', { name: '展开指标' })
+    const strips = screen.getAllByTestId('instance-metric-strip')
+    expect(strips).toHaveLength(2)
+    const other = strips.find((item) => item !== strip)
+    expect(second.getAttribute('aria-controls')).not.toBe(first.getAttribute('aria-controls'))
+    expect(document.getElementById(first.getAttribute('aria-controls')!)).toBe(strip)
+    expect(document.getElementById(second.getAttribute('aria-controls')!)).toBe(other)
+    expect(other).not.toBeVisible()
+
+    await user.click(screen.getByRole('button', { name: `open-${IDS[0]}` }))
+    expect(await screen.findByRole('button', { name: '收起指标' })).toBe(first)
+    expect(strip).toBeVisible()
+  })
+
   it('3 服循环切换：组件不重建、各自 WS 保持、缓冲连续', async () => {
     const user = userEvent.setup()
     renderWithProviders(<CacheHarness />, { route: '/instances/1?tab=terminal' })

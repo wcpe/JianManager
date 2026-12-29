@@ -78,6 +78,25 @@ describe('InstanceConsolePage', () => {
     expect(screen.getByRole('button', { name: '实例操作' })).toHaveAttribute('title', '实例操作')
   })
 
+  it('指标条默认收起，并支持按需展开与再次收起', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<InstanceConsolePage instanceId={1} />)
+
+    const metricStrip = await screen.findByTestId('instance-metric-strip')
+    const expand = await screen.findByRole('button', { name: '展开指标' })
+    expect(expand).toHaveAttribute('aria-expanded', 'false')
+    expect(metricStrip).not.toBeVisible()
+
+    await user.click(expand)
+    const collapse = await screen.findByRole('button', { name: '收起指标' })
+    expect(collapse).toHaveAttribute('aria-expanded', 'true')
+    expect(metricStrip).toBeVisible()
+
+    await user.click(collapse)
+    expect(await screen.findByRole('button', { name: '展开指标' })).toHaveAttribute('aria-expanded', 'false')
+    expect(metricStrip).not.toBeVisible()
+  })
+
   it('最近日志正文只出现一次，动态区保留状态和崩溃诊断。', async () => {
     server.use(http.get('*/api/v1/logs/federation', () => HttpResponse.json({
       sourceTag: 'federated',

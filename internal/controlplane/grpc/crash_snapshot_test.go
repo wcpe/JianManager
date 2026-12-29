@@ -145,24 +145,43 @@ func TestReportCrashSnapshot_ClassifiesAndStats(t *testing.T) {
 
 // TestReportCrashSnapshot_TrendSurvivesPrune 趋势不受 K=5 裁剪影响（spec §4 验收 ④）。
 func TestReportCrashSnapshot_TrendSurvivesPrune(t *testing.T) {
-	h, db, node, inst := newCrashSnapshotHandler(t)
-	base := time.Now().Add(-time.Hour).Truncate(time.Millisecond)
+	// 崩溃统计按 UTC 自然日聚合。固定输入，覆盖裁剪恰好删掉前一天全部快照的情况。
+	for _, tc := range []struct {
+		name  string
+		start time.Time
+		want  map[string]int
+	}{
+		{"同一天", time.Date(2024, time.February, 29, 12, 0, 0, 0, time.UTC), map[string]int{"2024-02-29": 7}},
+		{"跨午夜", time.Date(2024, time.February, 29, 23, 58, 0, 0, time.UTC), map[string]int{"2024-02-29": 2, "2024-03-01": 5}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, db, node, inst := newCrashSnapshotHandler(t)
+			for i := 0; i < 7; i++ {
+				req := crashReq(node, inst, tc.start.Add(time.Duration(i)*time.Minute), 1)
+				req.Signal = ""
+				req.TailOutput = "java.net.BindException: Address already in use"
+				_, err := h.ReportCrashSnapshot(crashCtx(node), req)
+				require.NoError(t, err)
+			}
 
-	for i := 0; i < 7; i++ {
-		req := crashReq(node, inst, base.Add(time.Duration(i)*time.Minute), 1)
-		req.Signal = ""
-		req.TailOutput = "java.net.BindException: Address already in use"
-		_, err := h.ReportCrashSnapshot(crashCtx(node), req)
-		require.NoError(t, err)
+			var snaps []model.InstanceCrashSnapshot
+			require.NoError(t, db.Where("instance_id = ?", inst.ID).Order("occurred_at ASC").Find(&snaps).Error)
+			require.Len(t, snaps, 5, "快照仍按 K=5 裁剪")
+			for i, snap := range snaps {
+				assert.Equal(t, tc.start.Add(time.Duration(i+2)*time.Minute).UnixMilli(), snap.OccurredAt.UnixMilli())
+			}
+
+			var stats []model.InstanceCrashStat
+			require.NoError(t, db.Where("instance_id = ?", inst.ID).Find(&stats).Error)
+			require.Len(t, stats, len(tc.want))
+			counts := make(map[string]int, len(stats))
+			for _, stat := range stats {
+				assert.Equal(t, "port_in_use", stat.RootCause)
+				counts[stat.BucketDay] = stat.Count
+			}
+			assert.Equal(t, tc.want, counts, "每日统计应完整保留全部 7 次上报")
+		})
 	}
-
-	var snapCount int64
-	require.NoError(t, db.Model(&model.InstanceCrashSnapshot{}).Where("instance_id = ?", inst.ID).Count(&snapCount).Error)
-	assert.EqualValues(t, 5, snapCount, "快照仍按 K=5 裁剪")
-
-	var stat model.InstanceCrashStat
-	require.NoError(t, db.Where("instance_id = ? AND root_cause = ?", inst.ID, "port_in_use").First(&stat).Error)
-	assert.Equal(t, 7, stat.Count, "统计应完整记录 7 次，不受快照裁剪影响")
 }
 
 // TestReportCrashSnapshot_ClassifyFailureStillPersists m-8：分类/统计失败不得阻断崩溃现场落库。

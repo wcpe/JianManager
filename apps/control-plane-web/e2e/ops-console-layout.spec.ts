@@ -39,14 +39,16 @@ test.describe('运维控制台布局（mock 模式真浏览器）', () => {
     // 不落在侧栏的服务器运维快捷区（实测侧栏链接只有 首页 / 服务器 / 节点 / 开源协议）。
     // 原本那条断言靠的是旧的一级平铺结构，已不成立；跨域入口改由顶栏工作区承担。
 
-    // 资源区仍在同一侧栏内：搜索框 + 分组方式按钮。
-    // 【为何不再有「选择服务器」】侧栏重构后资源定位改为
-    // 「资源面板内的搜索 + 固定三段（置顶 / 后端分组树 / 标签）」，`ServerSelector`（含
-    // 「选择服务器」按钮）已删除——见 WorkspaceSidebar.dom.test 的对齐断言。
-    // 分组方式按钮的可及名随当前维度变化（默认「按节点」，菜单里可切「筛选与分组」
-    // 的其它维度），故用两选一的正则。
-    await expect(sidebar.getByTestId('sidebar-resource-panel')).toBeVisible()
-    await expect(sidebar.getByRole('button', { name: /按节点|筛选与分组/ }).first()).toBeVisible()
+    const resource = sidebar.getByTestId('sidebar-resource-panel')
+    const groupMode = resource.getByRole('combobox', { name: '分组方式' })
+    await expect(groupMode).toHaveText('按节点')
+    await expect(resource.getByRole('button', { name: '筛选与排序' })).toBeVisible()
+    await groupMode.click()
+    await page.getByRole('option', { name: '按标签', exact: true }).click()
+    await expect(groupMode).toHaveText('按标签')
+    await groupMode.click()
+    await page.getByRole('option', { name: '按节点', exact: true }).click()
+    await expect(groupMode).toHaveText('按节点')
     await expect(sidebar.getByRole('button', { name: '选择服务器', exact: true })).toHaveCount(0)
     // 方案 C：品牌 Logo 位于顶栏品牌区，节点作用域下拉已下线。
     await expect(page.locator('[data-slot="console-header"]').getByText('JianManager')).toBeVisible()

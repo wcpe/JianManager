@@ -2,7 +2,7 @@
  * @file SidebarResourcePanel：侧栏「资源」面板（重构件）——一行工具条 + 服务器列表。
  *
  * 结构（自上而下）：
- * 1. **一行工具条**：左=搜索（服务端 `q`，防抖在接线层）；右=筛选（状态下拉，多选）+ 分组方式（下拉）；
+ * 1. **一行工具条**包含搜索（服务端 `q`，防抖在接线层）、分组方式和筛选与排序菜单。
  * 2. **服务器列表**：按所选分组方式分段渲染（组头 + 行）；行悬停出「置顶/取消置顶」，
  *    悬停预览卡（HoverCard）展示缩略信息（状态/节点:端口/类型/角色/标签/创建时间）。
  *
@@ -96,6 +96,7 @@ import { RoleBadge } from '@/components/views/instances/InstanceTableParts'
 import InstanceTagsDialog from '@/components/views/instances/InstanceTagsDialog'
 import DangerConfirm from '@/components/views/common/DangerConfirm'
 import { statusDotKind } from '@/lib/instances/instance-tree'
+import type { TopologyNetwork } from '@/api/topology'
 import { envOf, freeTagsOf, parseTags } from '@/lib/instances/instance-grouping'
 import {
   editableTagsOf,
@@ -208,6 +209,37 @@ const STATUS_FILTER_LABEL_KEY: Record<StatusFilterKey, string> = {
   stopped: 'sidebarResource.filterStopped',
 }
 
+/** 环境值的用户界面文案。未知值保留原值，方便识别自定义环境。 */
+const ENVIRONMENT_LABEL_KEY = new Map(Object.entries({
+  prod: 'sidebarResource.environmentProd',
+  production: 'sidebarResource.environmentProd',
+  dev: 'sidebarResource.environmentDev',
+  development: 'sidebarResource.environmentDev',
+  test: 'sidebarResource.environmentTest',
+  testing: 'sidebarResource.environmentTest',
+  stage: 'sidebarResource.environmentStaging',
+  staging: 'sidebarResource.environmentStaging',
+  preprod: 'sidebarResource.environmentStaging',
+  'pre-prod': 'sidebarResource.environmentStaging',
+}))
+
+function environmentDisplayOf(raw: string, translate: (key: string) => string): string {
+  const value = raw.trim()
+  if (!value) return ''
+  const key = ENVIRONMENT_LABEL_KEY.get(value.toLowerCase())
+  return key ? translate(key) : value
+}
+
+/** 自由标签可能与本地化后的环境名称相同，去重后再截取，给其他标签留出位置。 */
+function displayTagsOf(inst: InstanceInfo | undefined, translate: (key: string) => string) {
+  const environment = inst ? envOf(inst) : ''
+  const environmentLabel = environmentDisplayOf(environment, translate)
+  const tags = new Set(inst ? freeTagsOf(inst) : [])
+  tags.delete('')
+  tags.delete(environmentLabel)
+  return { environment, environmentLabel, tags: [...tags] }
+}
+
 /** 实例状态 → 筛选键（与资源树的点色分类同源：`statusDotKind`）。 */
 function statusFilterKeyOf(status: string): StatusFilterKey {
   const kind = statusDotKind(status)
@@ -282,7 +314,7 @@ export type SidebarResourceNotice = (kind: 'success' | 'error', message: string)
  * 视图不取数、不发请求、不弹 toast；分组/标签/生命周期/权限全部经此注入。
  */
 export interface SidebarResourceActions {
-  /** 分组树折叠态（键 `igroup:<id>`，由 console store 持久化）。 */
+  /** console store 持久化分组树、自由文件夹与列表分段的折叠态。 */
   collapsedGroups: Record<string, boolean>
   onToggleGroupCollapsed: (branchKey: string) => void
   /** 创建分组（parentId 省略/null=根分组）；可返回新建分组 id 供后续加入成员。 */
@@ -413,8 +445,8 @@ export interface SidebarResourcePanelProps {
   loadedCount: number
   /** 权威总数（截断提示用）。 */
   totalCount?: number
-  /** 实例 id → 群组名（「按群组」分组方式用；一台实例可命中多个群组，取首个）。 */
-  networkKeyOf: Map<number, string[]>
+  /** 实例所属的首个拓扑群组。 */
+  networkOf: ReadonlyMap<number, TopologyNetwork>
   /** 后端组织分组树（「按分组」分组方式用；`GET /instance-groups` 的扁平节点）。 */
   groupTree: InstanceGroupNode[]
   /** 打开服务器（接线层负责导航与「最近打开」记账）。 */
@@ -444,7 +476,7 @@ export function SidebarResourcePanel({
   onQueryChange,
   loadedCount,
   totalCount,
-  networkKeyOf,
+  networkOf,
   groupTree,
   onOpen,
   freeLayout,
@@ -768,9 +800,9 @@ export function SidebarResourcePanel({
       if (!alreadyMember) {
         await actions.onAddGroupMembers({ id: groupId, instanceIds: [sourceId] })
       }
-      pinInstanceToFolder(groupId, sourceId)
+      pinInstanceToFolder(groupId, sourceId, 'move')
       if (scope?.kind === 'global') unpinGlobalInstance(sourceId)
-      else if (scope?.kind === 'folder' && scope.groupId !== groupId) unpinFolderInstance(scope.groupId, sourceId)
+      else if (scope?.kind === 'folder' && scope.groupId !== groupId) notify('success', t('sidebarResource.unpinnedFromFolder'))
       else if (scope?.kind === 'freeFolder') {
         void applyFreeLayout((layout) => unpinInstanceInFreeFolder(layout, scope.folderId, sourceId))
       }
@@ -1220,18 +1252,18 @@ export function SidebarResourcePanel({
 
   const sections = useMemo(
     () =>
-      mode === 'free'
+      mode === 'free' || mode === 'groupTree'
         ? []
         : buildSections({
             rows,
             mode,
             nodeLabelOf,
             nodeOrder,
-            networkKeyOf,
+            networkOf,
             sort,
             labels: { ungrouped: t('sidebarResource.ungrouped') },
           }),
-    [rows, mode, nodeLabelOf, nodeOrder, networkKeyOf, sort, t],
+    [rows, mode, nodeLabelOf, nodeOrder, networkOf, sort, t],
   )
 
   /** 「按分组」维度走文件树（带层级缩进、折叠与空组），其余维度走分段列表。 */
@@ -1271,8 +1303,14 @@ export function SidebarResourcePanel({
    * 两种渲染形态共用同一份窗口计算——否则分组方式切换会各走一条渲染路径，容易出现两套漂移。
    */
   const lines = useMemo(
-    () => flattenSidebarLines({ mode, sections, treeLines, freeLines }),
-    [mode, sections, treeLines, freeLines],
+    () => flattenSidebarLines({
+      mode,
+      sections,
+      treeLines,
+      freeLines,
+      collapsedSections: actions.collapsedGroups,
+    }),
+    [mode, sections, treeLines, freeLines, actions.collapsedGroups],
   )
 
   /** 
@@ -1378,7 +1416,15 @@ export function SidebarResourcePanel({
 
   const renderLine = (line: SidebarFlatLine) => {
     if (line.kind === 'section-head') {
-      return <SectionHeader key={line.key} label={line.label} count={line.count} />
+      return (
+        <SectionHeader
+          key={line.key}
+          label={line.label}
+          count={line.count}
+          collapsed={line.collapsed}
+          onToggle={() => actions.onToggleGroupCollapsed(line.branchKey)}
+        />
+      )
     }
     if (line.kind === 'free-folder') {
       return (
@@ -1609,41 +1655,45 @@ export function SidebarResourcePanel({
             className="h-7 pl-7 text-xs"
           />
         </div>
+        {/*
+          分组方式是侧栏的主导航，始终露出当前选择，避免用户每次都要打开
+          「筛选与排序」菜单才能调整。分组选择与筛选排序分开，常用操作更容易定位。
+        */}
+        <NativeSelect
+          value={mode}
+          onChange={(event) => changeMode(event.target.value as GroupMode)}
+          aria-label={t('sidebarResource.groupMode')}
+          size="sm"
+          className="h-7 w-[86px] shrink-0 px-1.5 text-[11px]"
+          data-testid="sidebar-group-mode-select"
+        >
+          {GROUP_MODES.map((item) => (
+            <option key={item} value={item}>{t(GROUP_MODE_LABEL_KEY[item])}</option>
+          ))}
+        </NativeSelect>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button
               type="button"
               variant="invisible"
               size="auto"
-              aria-label={t('sidebarResource.filterAndGroup')}
-              title={t('sidebarResource.filterAndGroup')}
+              aria-label={t('sidebarResource.filterAndSort')}
+              title={t('sidebarResource.filterAndSort')}
               className={cn(
-                'flex h-7 shrink-0 items-center gap-1 rounded-md border border-border px-1.5 text-[11px] font-normal text-muted-foreground transition-colors hover:bg-muted hover:text-foreground',
+                'flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border text-muted-foreground transition-colors hover:bg-muted hover:text-foreground',
                 // 【焦点环改由 Button 承担】此前这里手写 `focus-visible:outline-none` + focusRing
                 // 来压掉 Chrome 默认的黑框；换成库里的 Button 后，它自带 outline-none 与
                 // 同源（2px 主色 + 40% 底）的焦点环，手写那两段已多余。
-                (statusFilter.size > 0 || mode !== DEFAULT_GROUP_MODE || sort !== DEFAULT_SORT_MODE) && 'border-primary/50 text-primary',
+                (statusFilter.size > 0 || sort !== DEFAULT_SORT_MODE) && 'border-primary/50 text-primary',
               )}
             >
               <SlidersHorizontal className="size-3.5 shrink-0" />
-              {/* 当前分组方式与筛选状态都在这一个按钮上：侧栏横向空间紧张，不再单独占一个下拉。 */}
-              <span className="max-w-[64px] truncate">{t(GROUP_MODE_LABEL_KEY[mode])}</span>
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-44">
             {/*
-              三组：分组 / 排序 / 筛选。分组与排序**正交**——此前它们是同一个维度
-              （选了「按名称」就等于放弃分组），拆开后「按节点分组 + 按名称排序」才表达得出来。
-              「置顶」不在这里：它已提升为列表上方的独立区（可拖拽放入）。
+              排序与状态筛选独立于分组选择。「置顶」保留为列表上方的独立区。
             */}
-            <DropdownMenuLabel className="text-[10px] font-normal text-muted-foreground/70">{t('sidebarResource.groupMode')}</DropdownMenuLabel>
-            {GROUP_MODES.map((item) => (
-              <DropdownMenuItem key={item} className="text-xs" onSelect={() => changeMode(item)}>
-                {t(GROUP_MODE_LABEL_KEY[item])}
-                {mode === item && <Check className="ml-auto size-3.5" />}
-              </DropdownMenuItem>
-            ))}
-            <DropdownMenuSeparator />
             <DropdownMenuLabel className="text-[10px] font-normal text-muted-foreground/70">{t('sidebarResource.sortMode')}</DropdownMenuLabel>
             {SORT_MODES.map((item) => (
               <DropdownMenuItem key={item} className="text-xs" onSelect={() => changeSort(item)}>
@@ -1659,7 +1709,7 @@ export function SidebarResourcePanel({
                 onSelect={() => {
                   /* 
                     【选完即关】此前刻意 `preventDefault()` 保持菜单打开，理由是「筛选是就地多选、
-                    便于连续勾选」。实测判断：侧栏这个菜单同时装着「分组方式」与「筛选」两组，
+                    便于连续勾选」。实测判断：侧栏这个菜单同时装着「排序方式」与「筛选」两组，
                     保持打开反而让用户不确定这次点击生效了没有——用户反馈的「选择框不消失」即指此。
                     多选成本并没有变大：重开菜单仍能看到已勾选状态。
                   */
@@ -3061,16 +3111,36 @@ function FreeFolderPinHead({
   )
 }
 
-/** 分组头：名称 + 计数（纯展示）。 */
-function SectionHeader({ label, count }: { label: string; count: number }) {
+/** 单层分段的折叠按钮，始终显示分段总数。 */
+function SectionHeader({
+  label,
+  count,
+  collapsed,
+  onToggle,
+}: {
+  label: string
+  count: number
+  collapsed: boolean
+  onToggle: () => void
+}) {
+  const { t } = useTranslation()
   return (
-    <div
+    <button
+      type="button"
       data-slot="sidebar-resource-group-head"
-      className="flex h-[26px] items-center gap-1 rounded-[var(--radius)] px-[6px] text-[10px] tracking-[.5px] text-muted-foreground/70"
+      aria-expanded={!collapsed}
+      aria-label={`${label} · ${t('instanceGroups.toggle')}`}
+      onClick={onToggle}
+      className="group/section flex h-[26px] w-full items-center gap-1 rounded-[var(--radius)] px-[4px] text-left text-[10px] tracking-[.5px] text-muted-foreground/70 transition-colors hover:bg-muted hover:text-foreground"
     >
+      {collapsed ? (
+        <ChevronRight className="size-3 shrink-0" aria-hidden="true" />
+      ) : (
+        <ChevronDown className="size-3 shrink-0" aria-hidden="true" />
+      )}
       <span className="min-w-0 flex-1 truncate">{label}</span>
       <span className="shrink-0 font-mono text-[10px] text-muted-foreground/60">{count}</span>
-    </div>
+    </button>
   )
 }
 
@@ -3293,9 +3363,11 @@ function ServerRowImpl({
   const cpuText = formatCpuPct(snapshot?.cpuPct ?? null) || '--'
   const memText = formatMemGb(snapshot?.memUsedBytes ?? null) || '--'
   const tpsText = formatTps(snapshot?.tps ?? null) || '--'
-  const briefTags = inst
-    ? [envOf(inst), ...freeTagsOf(inst)].filter(Boolean).slice(0, 2).join(' · ')
-    : ''
+  const hasMetricData = Boolean(
+    snapshot && (snapshot.cpuPct != null || snapshot.memUsedBytes != null || snapshot.tps != null),
+  )
+  const { environment, environmentLabel, tags: freeTags } = displayTagsOf(inst, t)
+  const briefTags = freeTags.slice(0, environmentLabel ? 1 : 2).join(' · ')
   const hasReason = Boolean(inst?.statusReason?.trim())
   return (
     <ContextMenu>
@@ -3496,16 +3568,35 @@ function ServerRowImpl({
                         </span>
                       </>
                     )}
-                    {briefTags && (
+                    {(environmentLabel || briefTags) && (
                       <>
                         {hasReason && (
                           <span className="shrink-0 text-[10px] leading-[12px] text-muted-foreground/40">·</span>
                         )}
                         <span
-                          data-testid="sidebar-row-tags"
-                          className="min-w-0 truncate text-[10px] leading-[12px] text-muted-foreground/50"
+                          className="flex min-w-0 items-center gap-1 truncate text-[10px] leading-[12px] text-muted-foreground/50"
+                          title={environment ? `${t('sidebarResource.environment')}: ${environment}` : undefined}
                         >
-                          {briefTags}
+                          {environmentLabel && (
+                            <span
+                              data-testid="sidebar-row-environment"
+                              title={environment ? `${t('sidebarResource.environment')}: ${environment}` : undefined}
+                              className="shrink-0 rounded-[var(--radius-tiny)] border border-primary/20 bg-primary/5 px-[3px] text-[9px] leading-[11px] text-primary/80"
+                            >
+                              {environmentLabel}
+                            </span>
+                          )}
+                          {environmentLabel && briefTags && (
+                            <span className="shrink-0 text-[10px] leading-[12px] text-muted-foreground/40">·</span>
+                          )}
+                          {briefTags && (
+                            <span
+                              data-testid="sidebar-row-tags"
+                              className="min-w-0 truncate"
+                            >
+                              {briefTags}
+                            </span>
+                          )}
                         </span>
                       </>
                     )}
@@ -3513,10 +3604,13 @@ function ServerRowImpl({
                   <span
                     data-slot="sidebar-row-metrics"
                     data-testid="sidebar-row-metrics"
+                    title={inst && !hasMetricData ? t('sidebarResource.peekNoMetrics') : undefined}
                     className="block h-[12px] truncate whitespace-nowrap text-[9px] leading-[12px] tabular-nums text-muted-foreground/70"
                   >
                     {inst
-                      ? `CPU ${cpuText} · ${t('sidebarResource.peekMem')} ${memText} · TPS ${tpsText}`
+                      ? hasMetricData
+                        ? `CPU ${cpuText} · ${t('sidebarResource.peekMem')} ${memText} · TPS ${tpsText}`
+                        : <span title={t('sidebarResource.peekNoMetrics')}>{t('sidebarResource.noRealtimeMetrics')}</span>
                       : '--'}
                   </span>
                 </span>
@@ -3647,7 +3741,8 @@ function ServerPeekCard({
   const statusLabel = t(STATUS_LABEL_KEY[status] ?? 'instances.stopped')
   const inst = row.kind === 'instance' ? row.inst : undefined
   const snapshot = inst ? metrics.get(inst.uuid) : undefined
-  const tags = inst ? [envOf(inst), ...freeTagsOf(inst)].filter(Boolean).slice(0, 4) : []
+  const { environment, environmentLabel, tags: freeTags } = displayTagsOf(inst, t)
+  const tags = (environmentLabel ? [environmentLabel, ...freeTags] : freeTags).slice(0, 4)
 
   const beats = snapshot?.heartbeat ?? []
   const beatActive = beats.filter((b) => b === true).length
@@ -3745,8 +3840,13 @@ function ServerPeekCard({
       )}
       {tags.length > 0 && (
         <div className="flex flex-wrap items-center gap-1">
-          {tags.map((tag) => (
-            <Badge key={tag} variant="secondary" className="font-normal">
+          {tags.map((tag, index) => (
+            <Badge
+              key={tag}
+              variant="secondary"
+              className="font-normal"
+              title={index === 0 && environment ? `${t('sidebarResource.environment')}: ${environment}` : undefined}
+            >
               {tag}
             </Badge>
           ))}

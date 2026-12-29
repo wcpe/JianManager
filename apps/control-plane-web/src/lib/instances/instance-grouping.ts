@@ -1,11 +1,16 @@
 import type { InstanceGroupNode } from './instance-group'
 import { buildGroupTree, type GroupTreeNode } from './instance-group-tree'
 import { resolveCapabilities } from './capabilities'
-import { ENV_TAG_PREFIX, REGION_TAG_PREFIX, ZONE_TAG_PREFIX } from './instance-tags'
+import { ENV_TAG_PREFIX, REGION_TAG_PREFIX, ZONE_TAG_PREFIX, partitionInstanceTags } from './instance-tags'
 import type { InstanceInfo } from './instance-types'
 
 /** 环境/大区/小区维度复用 Tags 字段的约定前缀：随标签模块统一声明，此处再导出保调用点不变。 */
 export { ENV_TAG_PREFIX, REGION_TAG_PREFIX, ZONE_TAG_PREFIX }
+
+/** 兼容早期 Beacon/导入数据使用的环境标签前缀。新数据统一写入 `env:`。 */
+export const LEGACY_ENV_TAG_PREFIX = 'environment:'
+/** Beacon 导入的命名空间标签属于技术元数据，不应作为用户标签重复展示。 */
+export const NAMESPACE_TAG_PREFIX = 'namespace:'
 
 /** 
  * 把实例 `tags` 字段规范化为字符串数组。
@@ -30,54 +35,54 @@ export function parseTags(raw: unknown): string[] {
 }
 
 /** 
- * 从实例标签中提取环境维度值（去掉 `env:` 前缀），取首个 env 标签。
- * 无 env 标签时返回空串，表示「未分环境」。
+ * 优先取第一个非空的 env: 值，旧版导入的 environment: 只在没有标准标签时生效。
  */
 export function envOf(inst: Pick<InstanceInfo, 'tags'>): string {
+  let legacy = ''
   for (const tag of parseTags(inst.tags)) {
     if (tag.startsWith(ENV_TAG_PREFIX)) {
-      return tag.slice(ENV_TAG_PREFIX.length).trim()
+      const value = tag.slice(ENV_TAG_PREFIX.length).trim()
+      if (value) return value
+    } else if (!legacy && tag.toLowerCase().startsWith(LEGACY_ENV_TAG_PREFIX)) {
+      legacy = tag.slice(LEGACY_ENV_TAG_PREFIX.length).trim()
     }
   }
-  return ''
+  return legacy
 }
 
 /** 
  * 实例的自由标签（剔除已单独成列/成组的前缀标签）。
  *
- * 剔除 `env:`（环境）、`region:`（大区）、`zone:`（小区）三种前缀：
- * 前两者在列表里各有独立列与独立筛选，后者（大区·小区）已由专属列/卡片左上角承载；
+ * 剔除新旧环境标签、命名空间以及大区、小区标签。
+ * 环境和分区在列表里有独立列，命名空间仅用于导入。
  * 留在自由标签里会把同一信息画第二遍，还挤占本就不宽的行宽。
  */
 export function freeTagsOf(inst: Pick<InstanceInfo, 'tags'>): string[] {
   return parseTags(inst.tags).filter(
     (t) =>
       !t.startsWith(ENV_TAG_PREFIX) &&
+      !t.toLowerCase().startsWith(LEGACY_ENV_TAG_PREFIX) &&
+      !t.toLowerCase().startsWith(NAMESPACE_TAG_PREFIX) &&
       !t.startsWith(REGION_TAG_PREFIX) &&
       !t.startsWith(ZONE_TAG_PREFIX),
   )
 }
 
-/** 
- * 收集实例集合中出现过的环境值（去重、字典序），供筛选下拉用。
- * 仅含至少一个实例标注的环境，避免下拉出现空选项。
+/**
+ * 同一页的环境与标签候选共用一次解析。后端按 env: 精确过滤，
+ * 旧导入标签只在展示时兼容，筛选时保留原值。
  */
-export function collectEnvs(instances: InstanceInfo[]): string[] {
-  const set = new Set<string>()
+export function collectInstanceFilterOptions(instances: InstanceInfo[]) {
+  const envs = new Set<string>()
+  const tags = new Set<string>()
   for (const inst of instances) {
-    const env = envOf(inst)
-    if (env) set.add(env)
+    const parsed = parseTags(inst.tags)
+    if (parsed.length === 0) continue
+    const { env, free } = partitionInstanceTags(parsed)
+    if (env) envs.add(env)
+    for (const tag of free) tags.add(tag)
   }
-  return [...set].sort()
-}
-
-/** 收集实例集合中出现过的自由标签（去重、字典序），供筛选下拉用。 */
-export function collectTags(instances: InstanceInfo[]): string[] {
-  const set = new Set<string>()
-  for (const inst of instances) {
-    for (const tag of freeTagsOf(inst)) set.add(tag)
-  }
-  return [...set].sort()
+  return { envOptions: [...envs].sort(), tagOptions: [...tags].sort() }
 }
 
 /** 分组维度。 */

@@ -72,15 +72,32 @@ export function isFolderPinned(groupId: number, instanceId: number, pins: Folder
   return getFolderPinIds(groupId, pins).includes(instanceId)
 }
 
-/** 幂等：把实例置顶到分组（已置顶则空操作；新置顶追加到末尾，保留既有顺序）。 */
-export function pinInstanceToFolder(groupId: number, instanceId: number): void {
+// 同一实例可能有多份历史置顶。只复制需要修改的列表，保留其他实例的顺序。
+function withoutPins(pins: FolderPins, instanceId: number, exceptKey?: string): FolderPins {
+  let next = pins
+  for (const [key, list] of Object.entries(pins)) {
+    if (key === exceptKey || !list.includes(instanceId)) continue
+    if (next === pins) next = { ...pins }
+    const rest = list.filter((id) => id !== instanceId)
+    if (rest.length > 0) next[key] = rest
+    else delete next[key]
+  }
+  return next
+}
+
+/** 普通置顶追加到组内末尾。跨组拖放一次更新来源和目标，避免中间状态和旧置顶抢占。 */
+export function pinInstanceToFolder(groupId: number, instanceId: number, mode: 'add' | 'move' = 'add'): void {
   if (!Number.isInteger(groupId) || groupId <= 0) return
   if (!Number.isInteger(instanceId) || instanceId <= 0) return
   const pins = getFolderPins()
   const key = String(groupId)
   const list = pins[key] ?? []
-  if (list.includes(instanceId)) return
-  write({ ...pins, [key]: [...list, instanceId] })
+  const next = mode === 'move' ? withoutPins(pins, instanceId, key) : pins
+  if (list.includes(instanceId)) {
+    if (next !== pins) write(next)
+    return
+  }
+  write({ ...next, [key]: [...list, instanceId] })
 }
 
 /** 幂等：把实例从指定分组的置顶中移除（不存在则空操作；清空后移除该分组键）。 */
@@ -99,14 +116,8 @@ export function unpinInstanceFromFolder(groupId: number, instanceId: number): vo
 /** 幂等：把实例从所有分组的文件夹置顶中移除（用于拖出置顶 / 聚合建组后的清理）。 */
 export function removeInstanceFromAllFolderPins(instanceId: number): void {
   const pins = getFolderPins()
-  let changed = false
-  const next: FolderPins = {}
-  for (const [key, list] of Object.entries(pins)) {
-    const filtered = list.filter((id) => id !== instanceId)
-    if (filtered.length !== list.length) changed = true
-    if (filtered.length > 0) next[key] = filtered
-  }
-  if (changed) write(next)
+  const next = withoutPins(pins, instanceId)
+  if (next !== pins) write(next)
 }
 
 /** 订阅文件夹内置顶变更；返回退订函数。 */

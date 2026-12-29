@@ -95,7 +95,7 @@ function panelProps(overrides: Partial<SidebarResourcePanelProps> = {}) {
     onQueryChange: vi.fn(),
     loadedCount: 1,
     totalCount: 1,
-    networkKeyOf: new Map(),
+    networkOf: new Map(),
     groupTree: [],
     onOpen,
     actions,
@@ -115,6 +115,60 @@ const waitForMenu = () => screen.findByRole('menu')
 beforeEach(() => {
   localStorage.clear()
   vi.restoreAllMocks()
+})
+
+describe('SidebarResourcePanel 分组工具条与分段折叠', () => {
+  it('分组方式常驻显示并可直接切换', async () => {
+    const user = userEvent.setup()
+    renderPanel()
+
+    const selector = screen.getByRole('combobox', { name: '分组方式' })
+    expect(selector).toBeInTheDocument()
+    await user.click(selector)
+    await user.click(await screen.findByRole('option', { name: '按分组' }))
+    expect(localStorage.getItem('jm.sidebar.groupMode')).toBe('groupTree')
+  })
+
+  it('同名节点只折叠所选节点，重新载入后仍可单独展开', async () => {
+    const user = userEvent.setup()
+    const first = makeInstance(7, 'lobby-01')
+    const second = makeInstance(8, 'lobby-02', { nodeId: 2 })
+    const sharedNodes = [1, 2].map((id) => ({ ...nodes[0]!, id, name: 'shared' }))
+    const onToggleGroupCollapsed = vi.fn()
+    const panel = panelProps({
+      instances: [second, first],
+      nodes: sharedNodes,
+      actions: makeActions({ onToggleGroupCollapsed }),
+    })
+    const initial = renderWithProviders(<SidebarResourcePanel {...panel.props} />)
+    const headers = screen.getAllByRole('button', { name: /shared.*展开\/折叠/ })
+    expect(headers).toHaveLength(2)
+    await user.click(headers[0]!)
+    const key = onToggleGroupCollapsed.mock.calls[0]![0] as string
+    initial.unmount()
+    renderPanel({
+      instances: [first, second],
+      nodes: [{ ...sharedNodes[0]!, name: 'renamed' }, sharedNodes[1]!],
+      actions: makeActions({ collapsedGroups: { [key]: true }, onToggleGroupCollapsed }),
+    })
+    expect(screen.queryByText(first.name)).not.toBeInTheDocument()
+    expect(screen.getByText(second.name)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /renamed.*展开\/折叠/ }))
+    expect(onToggleGroupCollapsed).toHaveBeenLastCalledWith(key)
+  })
+
+  it('节点分段支持折叠并通过 console store 回调持久化', async () => {
+    const user = userEvent.setup()
+    const { actions } = renderPanel({
+      instances: [makeInstance(7, 'lobby-01'), makeInstance(8, 'lobby-02')],
+      nodes,
+    })
+
+    const head = screen.getByRole('button', { name: /node-main.*展开\/折叠/ })
+    expect(screen.getAllByTestId('sidebar-resource-row')).toHaveLength(2)
+    await user.click(head)
+    expect(actions.onToggleGroupCollapsed).toHaveBeenCalledWith('section:node:1')
+  })
 })
 
 describe('SidebarResourcePanel 分组树', () => {
@@ -140,6 +194,17 @@ describe('SidebarResourcePanel 分组树', () => {
     const toggle = within(row).getByRole('button', { name: '展开/折叠' })
     await user.click(toggle)
     expect(actions.onToggleGroupCollapsed).toHaveBeenCalledWith('igroup:100')
+  })
+
+  it('分组树无需为隐藏的实例构造另一套标签分段', () => {
+    const sections = vi.spyOn(sidebarSections, 'buildSections')
+    renderPanel({
+      groupTree: [makeGroup(100, '集群', null, [7])],
+      actions: makeActions({ collapsedGroups: { 'igroup:100': true } }),
+    })
+    expect(screen.getByTestId('sidebar-group-row-100')).toBeInTheDocument()
+    expect(screen.queryByTestId('sidebar-resource-row')).toBeNull()
+    expect(sections).not.toHaveBeenCalled()
   })
 
   it('折叠的组只显示组头，不渲染其子组与成员', () => {
@@ -615,12 +680,48 @@ describe('SidebarResourcePanel 实例卡片与置顶增强', () => {
     expect(row.className).toContain('h-[56px]')
     expect(within(row).getByText('插件服')).toBeInTheDocument()
     expect(within(row).getByText('启动参数缺失')).toBeInTheDocument()
-    expect(within(row).getByTestId('sidebar-row-tags')).toHaveTextContent('prod')
+    expect(within(row).getByTestId('sidebar-row-environment')).toHaveTextContent('生产环境')
     expect(within(row).getByTestId('sidebar-row-tags')).toHaveTextContent('自由')
     const metrics = within(row).getByTestId('sidebar-row-metrics')
-    expect(metrics).toHaveTextContent('CPU')
-    expect(metrics).toHaveTextContent('TPS')
-    expect(metrics).toHaveTextContent('--')
+    expect(metrics).toHaveTextContent('暂无实时指标')
+    expect(metrics).toHaveAttribute('title', '暂无实时指标（实例可能已停止或未部署探针）')
+  })
+
+  it('兼容旧环境元数据并用可理解的文案替代 environment/namespace 技术标签', () => {
+    renderPanel({
+      instances: [
+        makeInstance(7, 'dev-velocity', {
+          tags: '["environment:dev","namespace:dev"]',
+        }),
+      ],
+    })
+    const row = screen.getByTestId('sidebar-resource-row')
+    expect(within(row).getByTestId('sidebar-row-environment')).toHaveTextContent('开发环境')
+    expect(within(row).queryByTestId('sidebar-row-tags')).not.toBeInTheDocument()
+    expect(within(row).getByTestId('sidebar-row-environment')).toHaveAttribute('title', '环境: dev')
+  })
+
+  it('没有环境标签时，服务器行保留两个不同的自由标签', () => {
+    renderPanel({ instances: [makeInstance(7, 'tagged', { tags: '["大厅","大厅","测试服","其他"]' })] })
+    const row = within(screen.getByTestId('sidebar-resource-row'))
+    expect(row.queryByTestId('sidebar-row-environment')).toBeNull()
+    expect(row.getByTestId('sidebar-row-tags')).toHaveTextContent(/^大厅 · 测试服$/)
+  })
+
+  it('自由标签与环境译名相同时，列表和预览各显示一次并保留其他标签', async () => {
+    const user = userEvent.setup()
+    renderPanel({
+      instances: [
+        makeInstance(7, 'imported-dev', { tags: '["environment:dev","开发环境","微型服"]' }),
+      ],
+    })
+    const row = within(screen.getByTestId('sidebar-resource-row'))
+    await user.hover(row.getByText('imported-dev'))
+    const peek = within(await screen.findByTestId('sidebar-resource-peek'))
+    for (const surface of [row, peek]) {
+      expect(surface.getAllByText('开发环境')).toHaveLength(1)
+      expect(surface.getByText('微型服')).toBeInTheDocument()
+    }
   })
 
   it('全局置顶实例卡片与普通卡片一致：展示名称/在线、徽标/备注/标签与指标', () => {
@@ -638,12 +739,11 @@ describe('SidebarResourcePanel 实例卡片与置顶增强', () => {
     expect(within(pinned).getByText('插件服')).toBeInTheDocument()
     expect(within(pinned).getByText('启动参数缺失')).toBeInTheDocument()
     const tags = within(pinned).getByTestId('sidebar-row-tags')
-    expect(tags).toHaveTextContent('prod')
+    expect(within(pinned).getByTestId('sidebar-row-environment')).toHaveTextContent('生产环境')
     expect(tags).toHaveTextContent('自由')
     const metrics = within(pinned).getByTestId('sidebar-row-metrics')
-    expect(metrics).toHaveTextContent('CPU')
-    expect(metrics).toHaveTextContent('TPS')
-    expect(metrics).toHaveTextContent('--')
+    expect(metrics).toHaveTextContent('暂无实时指标')
+    expect(metrics).toHaveAttribute('title', '暂无实时指标（实例可能已停止或未部署探针）')
   })
 
   it('全局置顶实例会进入指标取数集合并展示与普通卡片一致的实时指标', async () => {
@@ -924,7 +1024,8 @@ describe('SidebarResourcePanel 实例卡片与置顶增强', () => {
     localStorage.setItem('jm.sidebar.groupMode', 'groupTree')
     localStorage.setItem(FOLDER_PINS_KEY, JSON.stringify({ '102': [7] }))
     const groupTree = [makeGroup(102, '甲区', null, [7]), makeGroup(103, '乙区', null, [])]
-    const { actions } = renderPanel({ groupTree })
+    const { props, actions } = panelProps({ groupTree })
+    const panel = renderWithProviders(<SidebarResourcePanel {...props} />)
     const pinRow = await screen.findByTestId('sidebar-folder-pin-row')
     fireEvent.dragStart(pinRow, { dataTransfer: makeDataTransfer() })
     const head = screen.getByTestId('sidebar-folder-pin-head-103')
@@ -937,6 +1038,16 @@ describe('SidebarResourcePanel 实例卡片与置顶增强', () => {
     )
     expect(actions.notify).toHaveBeenCalledWith('success', '已取消文件夹置顶')
     expect(actions.notify).toHaveBeenCalledWith('success', '已置顶到文件夹「乙区」')
+
+    // 加入乙区不会删除甲区成员关系。重新打开后，核对置顶实际出现的位置。
+    panel.unmount()
+    renderPanel({ groupTree: [makeGroup(102, '甲区', null, [7]), makeGroup(103, '乙区', null, [7])] })
+    expect(screen.getAllByTestId('sidebar-folder-pin-row')).toHaveLength(1)
+    expect(screen.queryByTestId('sidebar-resource-row')).toBeNull()
+    expect(screen.queryByTestId('sidebar-folder-pin-head-102')).toBeNull()
+    expect(screen.getByTestId('sidebar-folder-pin-head-103')).toBeInTheDocument()
+    expect(within(screen.getByTestId('sidebar-group-row-102')).getByText('0')).toBeInTheDocument()
+    expect(within(screen.getByTestId('sidebar-group-row-103')).getByText('1')).toBeInTheDocument()
   })
 
   it('拖分组到列表空白根区域：仍按 GROUP_DRAG_MIME 移回根分组', async () => {
@@ -1008,7 +1119,7 @@ describe('SidebarResourcePanel 实例卡片与置顶增强', () => {
     expect(actions.notify).toHaveBeenCalledWith('success', '已创建文件夹「survival-01 + lobby-01」')
     // UI 自动切到自由模式并展示新文件夹。
     await waitFor(() =>
-      expect(screen.getByRole('button', { name: /筛选与分组/ })).toHaveTextContent('自由模式'),
+      expect(screen.getByRole('combobox', { name: '分组方式' })).toHaveTextContent('自由模式'),
     )
     expect(await screen.findByText('survival-01 + lobby-01')).toBeInTheDocument()
   })

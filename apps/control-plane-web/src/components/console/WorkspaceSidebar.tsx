@@ -33,7 +33,7 @@ import { usePermissionsStore } from '@/stores/permissions'
 import { useThemeStore } from '@/stores/theme'
 import { useDebounced } from '@/lib/hooks/use-debounced'
 import { recordRecentServer, type StorableInstance } from '@/lib/console/server-selection'
-import { buildKeyMap } from '@/lib/instances/instance-grouping'
+import { firstNetworkByInstance } from '@/lib/console/sidebar-sections'
 import { buildInstanceConsolePath } from '@/lib/instances/instance-tab-preferences'
 import { activeInstanceIdFromPath } from '@/lib/console/workspace-navigation'
 import { useWorkspaceNavigation } from './use-workspace-navigation'
@@ -112,11 +112,7 @@ export default function WorkspaceSidebar() {
     canReadInstances,
   )
 
-  // 按群组的方式：实例 id → 群组名（拓扑成员映射；与实例列表页「按群组」同一数据源）。
-  const networkKeyOf = useMemo(() => {
-    const groups = (topology?.networks ?? []).map((n) => ({ key: n.name, instanceIds: n.memberInstanceIds }))
-    return buildKeyMap(groups)
-  }, [topology])
+  const networkOf = useMemo(() => firstNetworkByInstance(topology?.networks ?? []), [topology])
 
   // 按分组的方式：后端组织分组树（`GET /instance-groups`，一次请求、无 per-group N+1）。
   const { data: groupTree } = useInstanceGroups({ enabled: canReadInstances })
@@ -228,7 +224,7 @@ export default function WorkspaceSidebar() {
         loadedCount={search?.items?.length ?? 0}
         totalCount={search?.total}
         onOpen={openFromPanel}
-        networkKeyOf={networkKeyOf}
+        networkOf={networkOf}
         groupTree={groupTree ?? []}
         freeLayout={canReadInstances && !layoutError ? freeLayout : undefined}
         onRetryFreeLayout={canReadInstances && layoutError ? retryLayout : undefined}
@@ -243,7 +239,7 @@ export default function WorkspaceSidebar() {
       nodes,
       resourceQuery,
       openFromPanel,
-      networkKeyOf,
+      networkOf,
       groupTree,
       freeLayout,
       layoutError,
