@@ -82,7 +82,6 @@ func TestCgroupPathContains(t *testing.T) {
 	assert.False(t, cgroupPathContains("/user.slice/jianmanager-daemons-other", "/user.slice/jianmanager-daemons"))
 }
 
-<<<<<<< HEAD
 func TestWriteCgroupIsolationFailureReceipt(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, writeCgroupIsolationFailureReceipt(dir, "inst/a", 0, 0, errors.New("permission denied")))
@@ -94,8 +93,6 @@ func TestWriteCgroupIsolationFailureReceipt(t *testing.T) {
 	assert.Contains(t, string(raw), `"error":"permission denied"`)
 }
 
-=======
->>>>>>> origin/master
 // TestCgroupIsolationEnabledByEnv 锁定运行期逃生开关的取值口径（默认开启）。
 func TestCgroupIsolationEnabledByEnv(t *testing.T) {
 	for _, off := range []string{"0", "false", "FALSE", "no", "off", "Off", "disabled", " 0 "} {
@@ -443,4 +440,3 @@ func TestParseSystemctlProps(t *testing.T) {
 		assert.Empty(t, parseSystemctlProps(""))
 	})
 }
-
