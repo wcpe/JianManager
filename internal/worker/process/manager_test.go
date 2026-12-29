@@ -130,6 +130,20 @@ func TestNewStrategy_Routing(t *testing.T) {
 	}
 }
 
+func TestDaemonWrapperDoesNotApplyDockerResourceLimits(t *testing.T) {
+	m := NewManager(t.TempDir())
+	d := newDaemonStrategy(m, CommandSpec{
+		UUID:        "daemon-resource-test",
+		ProcessType: ProcessTypeDaemon,
+		CPULimit:    2,
+		MemLimitMB:  128,
+	})
+
+	cfg := d.wrapperConfig()
+	assert.Zero(t, cfg.CPULimit, "daemon cgroup 只能做隔离，不能套用 Docker CPU 限额")
+	assert.Zero(t, cfg.MemLimitMB, "daemon cgroup 只能做隔离，不能套用 Docker 内存限额")
+}
+
 // TestManager_DockerStartWithoutImageFails docker 策略缺镜像名时启动失败并置 CRASHED。
 // docker 模式已落地，但未提供 image 时无法创建容器，按启动失败处理。
 // 注：完整的 docker 生命周期（拉镜像/创建/attach/停止）经注入 fake 客户端在 docker_test.go 覆盖。

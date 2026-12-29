@@ -65,6 +65,28 @@ func newDaemonStrategy(mgr *Manager, spec CommandSpec) *daemonStrategy {
 	}
 }
 
+// wrapperConfig 组装 daemon wrapper 配置。
+//
+// CPULimit/MemLimitMB 是 Docker cgroup 限额。daemon 进程的 cgroup 只负责把
+// wrapper/Java 从 Worker unit 中隔离，不能把 daemon 的宿主资源硬限额写入该
+// cgroup。否则旧配置或配额字段会意外把游戏服压死，甚至触发 OOM 组杀。
+func (d *daemonStrategy) wrapperConfig() daemon.WrapperConfig {
+	return daemon.WrapperConfig{
+		InstanceUUID:               d.spec.UUID,
+		Generation:                 uuid.NewString(),
+		StartCommand:               d.spec.StartCommand,
+		StopCommand:                d.spec.StopCommand,
+		WorkDir:                    d.spec.WorkDir,
+		EnvVars:                    d.spec.EnvVars,
+		JavaHome:                   d.spec.JavaHome,
+		JDKBinPath:                 d.spec.JDKBinPath,
+		AutoRestart:                d.spec.AutoRestart,
+		PIDDir:                     d.pidDir,
+		ProbePort:                  d.spec.ProbePort,
+		GracefulStopTimeoutSeconds: d.spec.GracefulStopTimeoutSeconds,
+	}
+}
+
 func (d *daemonStrategy) Start(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("实例 %s 启动中止: %w", d.spec.UUID, err)
@@ -128,22 +150,7 @@ func (d *daemonStrategy) Start(ctx context.Context) error {
 	daemon.RemoveSocket(addr)
 
 	// 构造 wrapper 配置，通过环境变量传递（避免命令行转义问题）
-	cfg := daemon.WrapperConfig{
-		InstanceUUID:               d.spec.UUID,
-		Generation:                 uuid.NewString(),
-		StartCommand:               d.spec.StartCommand,
-		StopCommand:                d.spec.StopCommand,
-		WorkDir:                    d.spec.WorkDir,
-		EnvVars:                    d.spec.EnvVars,
-		JavaHome:                   d.spec.JavaHome,
-		JDKBinPath:                 d.spec.JDKBinPath,
-		AutoRestart:                d.spec.AutoRestart,
-		PIDDir:                     d.pidDir,
-		ProbePort:                  d.spec.ProbePort,
-		GracefulStopTimeoutSeconds: d.spec.GracefulStopTimeoutSeconds,
-		CPULimit:                   d.spec.CPULimit,
-		MemLimitMB:                 d.spec.MemLimitMB,
-	}
+	cfg := d.wrapperConfig()
 	cfgBytes, err := json.Marshal(cfg)
 	if err != nil {
 		d.state = StateCrashed

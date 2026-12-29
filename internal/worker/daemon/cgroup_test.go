@@ -76,6 +76,12 @@ func TestDaemonCgroupDirFor(t *testing.T) {
 	assert.False(t, ok)
 }
 
+func TestCgroupPathContains(t *testing.T) {
+	assert.True(t, cgroupPathContains("/user.slice/jianmanager-daemons/inst", "/user.slice/jianmanager-daemons"))
+	assert.True(t, cgroupPathContains("/user.slice/jianmanager-daemons", "/user.slice/jianmanager-daemons"))
+	assert.False(t, cgroupPathContains("/user.slice/jianmanager-daemons-other", "/user.slice/jianmanager-daemons"))
+}
+
 // TestCgroupIsolationEnabledByEnv 锁定运行期逃生开关的取值口径（默认开启）。
 func TestCgroupIsolationEnabledByEnv(t *testing.T) {
 	for _, off := range []string{"0", "false", "FALSE", "no", "off", "Off", "disabled", " 0 "} {

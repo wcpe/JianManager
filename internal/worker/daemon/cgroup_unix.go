@@ -217,6 +217,12 @@ func MigratePIDTreeToCgroup(rootPID int, instanceUUID string) (int, error) {
 		if pid <= 0 || !IsPIDAlive(pid) {
 			continue
 		}
+		// 接管路径可能重复执行，而 wrapper/java 已经在目标叶 cgroup 中。
+		// 这类 PID 已经受到保护，不能被当成“零迁移失败”写入误告警。
+		if current, readErr := pidCgroupPath(pid); readErr == nil && cgroupPathContains(current, target) {
+			moved++
+			continue
+		}
 		if err := movePIDToCgroup(pid, dir); err != nil {
 			// 单个进程迁移失败（已退出/权限）不阻断其余：wrapper 或 java 至少一侧迁成功仍有收益，
 			// 且失败只告警——绝不因此改动进程状态。
@@ -227,6 +233,25 @@ func MigratePIDTreeToCgroup(rootPID int, instanceUUID string) (int, error) {
 		moved++
 	}
 	return moved, nil
+}
+
+func pidCgroupPath(pid int) (string, error) {
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", pid))
+	if err != nil {
+		return "", err
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "0::"); ok {
+			return strings.TrimSpace(rest), nil
+		}
+	}
+	return "", fmt.Errorf("pid %d 无 cgroup2 层级行", pid)
+}
+
+func cgroupPathContains(current, target string) bool {
+	current = filepath.Clean(strings.TrimSpace(current))
+	target = filepath.Clean(strings.TrimSpace(target))
+	return current == target || strings.HasPrefix(current, target+string(filepath.Separator))
 }
 
 // ensureCgroupDir 幂等创建 cgroup 目录（cgroupfs 上 mkdir 即建 cgroup）。
