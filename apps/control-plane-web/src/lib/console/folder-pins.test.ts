@@ -37,6 +37,30 @@ describe('folder-pins 持久化与幂等', () => {
     unsubscribe()
   })
 
+  it('跨组拖放时一次替换旧置顶，保留目标顺序和其他实例，重复拖放不广播', () => {
+    pinInstanceToFolder(10, 3)
+    pinInstanceToFolder(10, 4)
+    pinInstanceToFolder(20, 3)
+    pinInstanceToFolder(30, 1)
+    const before = getFolderPins()
+    const observed: ReturnType<typeof getFolderPins>[] = []
+    const unsubscribe = subscribeFolderPins(() => observed.push(getFolderPins()))
+    try {
+      pinInstanceToFolder(30, 3, 'move')
+      pinInstanceToFolder(30, 3, 'move')
+      expect(observed).toEqual([{ '10': [4], '30': [1, 3] }])
+      expect(before).toEqual({ '10': [3, 4], '20': [3], '30': [1] })
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it('拖回已置顶的分组会清理其他旧置顶，目标顺序不变', () => {
+    localStorage.setItem(FOLDER_PINS_KEY, JSON.stringify({ '10': [3], '20': [1, 3, 2] }))
+    pinInstanceToFolder(20, 3, 'move')
+    expect(getFolderPins()).toEqual({ '20': [1, 3, 2] })
+  })
+
   it('取消置顶幂等：不存在是空操作；清空后移除分组键', () => {
     pinInstanceToFolder(10, 3)
     const listener = vi.fn()

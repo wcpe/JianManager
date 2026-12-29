@@ -168,6 +168,17 @@ describe('SidebarResourcePanel 分组树', () => {
     expect(actions.onToggleGroupCollapsed).toHaveBeenCalledWith('igroup:100')
   })
 
+  it('分组树无需为隐藏的实例构造另一套标签分段', () => {
+    const sections = vi.spyOn(sidebarSections, 'buildSections')
+    renderPanel({
+      groupTree: [makeGroup(100, '集群', null, [7])],
+      actions: makeActions({ collapsedGroups: { 'igroup:100': true } }),
+    })
+    expect(screen.getByTestId('sidebar-group-row-100')).toBeInTheDocument()
+    expect(screen.queryByTestId('sidebar-resource-row')).toBeNull()
+    expect(sections).not.toHaveBeenCalled()
+  })
+
   it('折叠的组只显示组头，不渲染其子组与成员', () => {
     const groupTree = [
       makeGroup(100, '集群', null, [7]),
@@ -985,7 +996,8 @@ describe('SidebarResourcePanel 实例卡片与置顶增强', () => {
     localStorage.setItem('jm.sidebar.groupMode', 'groupTree')
     localStorage.setItem(FOLDER_PINS_KEY, JSON.stringify({ '102': [7] }))
     const groupTree = [makeGroup(102, '甲区', null, [7]), makeGroup(103, '乙区', null, [])]
-    const { actions } = renderPanel({ groupTree })
+    const { props, actions } = panelProps({ groupTree })
+    const panel = renderWithProviders(<SidebarResourcePanel {...props} />)
     const pinRow = await screen.findByTestId('sidebar-folder-pin-row')
     fireEvent.dragStart(pinRow, { dataTransfer: makeDataTransfer() })
     const head = screen.getByTestId('sidebar-folder-pin-head-103')
@@ -998,6 +1010,16 @@ describe('SidebarResourcePanel 实例卡片与置顶增强', () => {
     )
     expect(actions.notify).toHaveBeenCalledWith('success', '已取消文件夹置顶')
     expect(actions.notify).toHaveBeenCalledWith('success', '已置顶到文件夹「乙区」')
+
+    // 加入乙区不会删除甲区成员关系。重新打开后，核对置顶实际出现的位置。
+    panel.unmount()
+    renderPanel({ groupTree: [makeGroup(102, '甲区', null, [7]), makeGroup(103, '乙区', null, [7])] })
+    expect(screen.getAllByTestId('sidebar-folder-pin-row')).toHaveLength(1)
+    expect(screen.queryByTestId('sidebar-resource-row')).toBeNull()
+    expect(screen.queryByTestId('sidebar-folder-pin-head-102')).toBeNull()
+    expect(screen.getByTestId('sidebar-folder-pin-head-103')).toBeInTheDocument()
+    expect(within(screen.getByTestId('sidebar-group-row-102')).getByText('0')).toBeInTheDocument()
+    expect(within(screen.getByTestId('sidebar-group-row-103')).getByText('1')).toBeInTheDocument()
   })
 
   it('拖分组到列表空白根区域：仍按 GROUP_DRAG_MIME 移回根分组', async () => {

@@ -265,6 +265,38 @@ describe('flattenSidebarLines', () => {
     expect(treeLines.find((line) => line.kind === 'group' && line.node.id === 20)?.count).toBe(2)
   })
 
+  it('显式置顶优先于默认归属，取消后回到最深分组，非成员的旧置顶不生效', () => {
+    const groupTree = [
+      makeGroup(10, '根', null, [1]),
+      makeGroup(11, '分区', 10, [1, 2]),
+      makeGroup(12, '其他', null, []),
+    ]
+    const pinned = buildGroupTreeLines({ rows, groupTree, folderPins: { '10': [1], '12': [2] } })
+    expect(pinned.filter((line) => line.kind === 'instance').map((line) => [
+      rowId(line.row), line.node.id, line.pinScope,
+    ])).toEqual([[1, 10, 'folder'], [2, 11, undefined]])
+    expect(pinned.filter((line) => line.kind === 'group').map((line) => line.count)).toEqual([2, 1, 0])
+
+    const normal = buildGroupTreeLines({ rows, groupTree })
+    expect(normal.filter((line) => line.kind === 'instance').map((line) => line.node.id)).toEqual([11, 11])
+  })
+
+  it('多份旧置顶按深度和接口顺序只显示一次，折叠目标组不会把成员移回其他组', () => {
+    const groupTree = [
+      makeGroup(10, '根', null, [1]),
+      makeGroup(12, '首组', 10, [1]),
+      makeGroup(11, '次组', 10, [1]),
+    ]
+    const folderPins = { '10': [1], '11': [1], '12': [1] }
+    const shown = buildGroupTreeLines({ rows, groupTree, folderPins })
+    expect(shown.filter((line) => line.kind === 'instance').map((line) => line.node.id)).toEqual([12])
+
+    const folded = buildGroupTreeLines({ rows, groupTree, folderPins, collapsedGroups: { 'igroup:12': true } })
+    expect(folded.filter((line) => line.kind === 'instance')).toHaveLength(0)
+    expect(folded.filter((line) => line.kind === 'group').map((line) => [line.node.id, line.count]))
+      .toEqual([[10, 1], [11, 0], [12, 1]])
+  })
+
   it('文件树：置顶成员在分隔线上方、普通成员在下方；顺序保留置顶偏好', () => {
     const groupTree = [
       makeGroup(1, '华东', null, [1, 2]),

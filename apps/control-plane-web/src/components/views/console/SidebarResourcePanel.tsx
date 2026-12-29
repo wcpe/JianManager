@@ -799,9 +799,9 @@ export function SidebarResourcePanel({
       if (!alreadyMember) {
         await actions.onAddGroupMembers({ id: groupId, instanceIds: [sourceId] })
       }
-      pinInstanceToFolder(groupId, sourceId)
+      pinInstanceToFolder(groupId, sourceId, 'move')
       if (scope?.kind === 'global') unpinGlobalInstance(sourceId)
-      else if (scope?.kind === 'folder' && scope.groupId !== groupId) unpinFolderInstance(scope.groupId, sourceId)
+      else if (scope?.kind === 'folder' && scope.groupId !== groupId) notify('success', t('sidebarResource.unpinnedFromFolder'))
       else if (scope?.kind === 'freeFolder') {
         void applyFreeLayout((layout) => unpinInstanceInFreeFolder(layout, scope.folderId, sourceId))
       }
@@ -1251,7 +1251,7 @@ export function SidebarResourcePanel({
 
   const sections = useMemo(
     () =>
-      mode === 'free'
+      mode === 'free' || mode === 'groupTree'
         ? []
         : buildSections({
             rows,
@@ -3110,7 +3110,7 @@ function FreeFolderPinHead({
   )
 }
 
-/** 分组头：名称 + 计数（纯展示）。 */
+/** 单层分段的折叠按钮，始终显示分段总数。 */
 function SectionHeader({
   label,
   count,

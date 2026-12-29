@@ -216,7 +216,8 @@ function groupChildrenOf(groupTree: InstanceGroupNode[]): Map<number | null, Ins
  * 【折叠优先】`collapsedGroups` 按 `igroup:<id>`（与分组管理树共用 console store 持久记忆）
  * 判定：折叠的组只输出组头，其成员与子树整枝不输出。
  *
- * 【多组归属】侧栏只显示一个实例行，优先选最深的可达分组，同层按接口顺序选第一组。
+ * 【多组归属】侧栏只显示一行，优先采用仍为直接成员的置顶。无置顶或有多份旧置顶时，
+ * 在同等优先级的可达分组中选最深的一组，同层按接口顺序选第一组。
  * 组头计数包含子树内分配到的实例，折叠不改变计数，也不修改后端的多组成员关系。
  */
 export function buildGroupTreeLines(args: {
@@ -247,15 +248,22 @@ export function buildGroupTreeLines(args: {
     for (const child of childrenOf.get(group.id) ?? []) ordered.push(child)
   }
 
-  // 祖先与子组可能同时登记同一实例。选最深的分组，同层保留返回顺序中的第一个。
-  const ownerByInstance = new Map<number, { groupId: number; depth: number }>()
+  // 跨组置顶会保留原分组的成员关系。先按用户的置顶选择归属，相同优先级按深度和接口顺序选择。
+  const ownerByInstance = new Map<number, { groupId: number; depth: number; pinned: boolean }>()
   for (const group of groupTree) {
     const depth = depthById.get(group.id)
     if (depth === undefined) continue
+    const pins = folderPins[String(group.id)]
+    const pinnedIds = pins?.length ? new Set(pins) : undefined
     for (const id of group.memberInstanceIds ?? []) {
       if (!rowByInstanceId.has(id)) continue
+      const pinned = pinnedIds?.has(id) ?? false
       const previous = ownerByInstance.get(id)
-      if (!previous || depth > previous.depth) ownerByInstance.set(id, { groupId: group.id, depth })
+      if (previous) {
+        if (previous.pinned && !pinned) continue
+        if (previous.pinned === pinned && previous.depth >= depth) continue
+      }
+      ownerByInstance.set(id, { groupId: group.id, depth, pinned })
     }
   }
 
