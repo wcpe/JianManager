@@ -349,10 +349,54 @@ describe('InstancesPage（mock 假后端）', () => {
     }
   })
 
+  it('当前页可选其他页的环境和标签，选择后回到第一页并保留节点范围', async () => {
+    const user = userEvent.setup()
+    const searches: URLSearchParams[] = []
+    const optionQueries: URLSearchParams[] = []
+    server.use(
+      http.get(API('/instances/search'), ({ request }) => {
+        const query = new URL(request.url).searchParams
+        searches.push(query)
+        return HttpResponse.json({
+          items: [{
+            id: 1, uuid: 'one', nodeId: 2, name: 'only-on-page',
+            type: 'minecraft_java', role: 'universal', processType: 'daemon', status: 'STOPPED',
+            tags: '["env:local","first-page"]',
+          }],
+          total: 320, page: Number(query.get('page')), pageSize: 50,
+        })
+      }),
+      http.get(API('/instances/filter-options'), ({ request }) => {
+        const params = new URL(request.url).searchParams
+        optionQueries.push(params)
+        return HttpResponse.json({
+          envOptions: ['local', 'other-env'], tagOptions: ['first-page', 'other-tag'],
+        })
+      }),
+    )
+    renderWithProviders(<InstancesPage />, { route: '/instances?nodeId=2&view=list&page=2&pageSize=50' })
+    await screen.findByText('only-on-page')
+    await user.click(await screen.findByRole('combobox', { name: '环境' }))
+    await user.click(await screen.findByRole('option', { name: 'other-env' }))
+    await waitFor(() => expect(searches.at(-1)?.get('env')).toBe('other-env'))
+    expect(searches.at(-1)?.get('page')).toBe('1')
+    await user.click(screen.getByRole('combobox', { name: '标签' }))
+    await user.click(await screen.findByRole('option', { name: 'other-tag' }))
+    await waitFor(() => expect(searches.at(-1)?.get('tag')).toBe('other-tag'))
+    expect(searches.at(-1)?.get('env')).toBe('other-env')
+    expect(searches.at(-1)?.get('nodeId')).toBe('2')
+    expect(optionQueries[0]?.get('nodeId')).toBe('2')
+    expect(optionQueries[0]?.has('page')).toBe(false)
+    expect(optionQueries[0]?.has('pageSize')).toBe(false)
+  })
+
   it('重新展开筛选时，旧环境按原标签查询，不会提交服务端无法识别的环境条件', async () => {
     const user = userEvent.setup()
     const searches: URLSearchParams[] = []
     server.use(
+      // 旧版控制面将此路径视为实例编号，返回 400。
+      http.get(API('/instances/filter-options'), () =>
+        HttpResponse.json({ error: 'INVALID_REQUEST', message: '无效的 ID' }, { status: 400 })),
       http.get(API('/instances/search'), ({ request }) => {
         searches.push(new URL(request.url).searchParams)
         return HttpResponse.json({
@@ -376,6 +420,24 @@ describe('InstancesPage（mock 假后端）', () => {
     await user.click(await screen.findByRole('option', { name: 'environment:dev' }))
     await waitFor(() => expect(searches.at(-1)?.get('tag')).toBe('environment:dev'))
     expect(searches.at(-1)?.has('env')).toBe(false)
+  })
+
+  it('旧筛选不再命中时保留已选值，允许单独清除环境或标签', async () => {
+    const user = userEvent.setup()
+    const searches = recordListQueries()
+    server.use(http.get(API('/instances/filter-options'), () =>
+      HttpResponse.json({ envOptions: [], tagOptions: [] })))
+    renderWithProviders(<InstancesPage />, { route: '/instances?env=retired&tag=sunset&view=list' })
+    await waitFor(() => expect(searches('nodeId')).toHaveLength(1))
+    const env = screen.getByRole('combobox', { name: '环境' })
+    expect(env).toBeEnabled()
+    expect(env).toHaveTextContent('retired')
+    await user.click(env)
+    await user.click(await screen.findByRole('option', { name: /环境.*全部/ }))
+    await waitFor(() => expect(searches('nodeId')).toHaveLength(2))
+    expect(screen.getByRole('combobox', { name: '标签' })).toHaveTextContent('sunset')
+    expect(new URLSearchParams(window.location.search).get('tag')).toBe('sunset')
+    expect(new URLSearchParams(window.location.search).has('env')).toBe(false)
   })
 
   it('筛选面板可折叠，避免小屏长工具条横向翻屏', async () => {

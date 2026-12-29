@@ -355,3 +355,21 @@ describe('侧栏个人布局与组织分组', () => {
     expect(after).toContainEqual(expect.objectContaining({ id: child.id, parentId: 3, sort: 0 }))
   })
 })
+
+describe('群组与实例筛选候选', () => {
+  it('候选取自同一群组的所有页，按另一维度收窄并保留原始标签', async () => {
+    const inst = db<MockInstance>('instances')
+    inst.update(10, { tags: '["env:prod","a","region:west","zone:one"]' })
+    inst.update(11, { tags: '["env:test","a","environment:legacy"]' })
+    inst.update(12, { tags: '["env:test","b","b"]' })
+    const options = async (params: string) => {
+      const res = await fetch(`${BASE}/instances/filter-options?networkId=1&pageSize=1${params}`, { headers: authHeaders })
+      expect(res.status).toBe(200)
+      return res.json()
+    }
+    expect(await options('')).toEqual({
+      envOptions: ['prod', 'test'], tagOptions: ['a', 'b', 'environment:legacy'],
+    })
+    expect(await options('&env=prod&tag=b')).toEqual({ envOptions: ['test'], tagOptions: ['a'] })
+  })
+})

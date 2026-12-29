@@ -1,6 +1,7 @@
 import { HttpResponse, type HttpResponseResolver } from 'msw'
 import { domainRoute } from '@jianmanager/devmock/inject'
 import { db } from '@jianmanager/devmock/db'
+import type { NetworkDetail } from '@jianmanager/devmock/contracts'
 import { requireAuth } from '@jianmanager/devmock/auth-middleware'
 import { capabilityProfileFor, type MockCapabilityProfile } from '@jianmanager/devmock/capability-profile'
 import { mockDataScaleProfile } from '@jianmanager/devmock/runtime-control'
@@ -733,7 +734,9 @@ function parseTags(raw: string): string[] {
   if (!raw || raw === 'null') return []
   try {
     const v: unknown = JSON.parse(raw)
-    return Array.isArray(v) ? v.filter((t): t is string => typeof t === 'string') : []
+    return Array.isArray(v)
+      ? v.filter((t): t is string => typeof t === 'string').map((t) => t.trim()).filter(Boolean)
+      : []
   } catch {
     return []
   }
@@ -751,8 +754,10 @@ function filterInstancesByQuery(url: URL): MockInstance[] {
   // 不必为此拉全量实例列表（千级约 1MB/轮）。与真后端 /instances/search?uuid= 对齐。
   const uuid = url.searchParams.get('uuid')
   const q = (url.searchParams.get('q') ?? '').trim().toLowerCase()
-  // 组织分组按**子树**过滤（含自身与全部后代），与 GET /instance-groups/:id/instances 同口径。
-  // 前端侧栏选组后直接带 groupId 走服务端过滤，不能靠本地裁剪窗口——成员可能全在窗口之外。
+  const networkMembers = networkId
+    ? new Set(db<NetworkDetail>('networks').get(Number(networkId))?.members.map((member) => member.instanceId) ?? [])
+    : null
+  // 组织分组按子树过滤，与群组成员筛选独立。
   const subtreeOf = groupId ? new Set(subtreeInstanceIds(Number(groupId))) : null
   return instances.list((i) => {
     if (uuid && i.uuid !== uuid) return false
@@ -761,11 +766,11 @@ function filterInstancesByQuery(url: URL): MockInstance[] {
     if (role && i.role !== role) return false
     if (q && !i.name.toLowerCase().includes(q)) return false
     if (subtreeOf && !subtreeOf.has(i.id)) return false
+    if (networkMembers && !networkMembers.has(i.id)) return false
+    if (!env && !tag) return true
     const tags = parseTags(i.tags)
-    if (env && !tags.includes(`env:${env}`)) return false
+    if (env && firstEnvironment(tags) !== env) return false
     if (tag && !tags.includes(tag)) return false
-    // networkId 在假后端无群组关系映射，留作不收敛（仅鉴权/形参占位）。
-    void networkId
     return true
   })
 }
@@ -786,14 +791,6 @@ function sortInstances(rows: MockInstance[], url: URL): MockInstance[] {
     return byText(a.name, b.name) * order || (a.id - b.id)
   })
   return sorted
-}
-
-function countBy(rows: MockInstance[], key: 'status' | 'role' | 'processType'): Record<string, number> {
-  return rows.reduce<Record<string, number>>((acc, row) => {
-    const value = row[key]
-    acc[value] = (acc[value] ?? 0) + 1
-    return acc
-  }, {})
 }
 
 /** 该组**直接**挂载（不含后代）的实例 ID，对应树视图 memberInstanceIds。 */
@@ -838,55 +835,35 @@ function memberView(instanceId: number) {
   }
 }
 
-function filteredInstances(url: URL): MockInstance[] {
-  const q = url.searchParams.get('q')?.trim().toLowerCase()
-  const nodeId = url.searchParams.get('nodeId')
-  const status = url.searchParams.get('status')
-  const role = url.searchParams.get('role')
-  const groupId = url.searchParams.get('groupId')
-  const env = url.searchParams.get('env')
-  const tag = url.searchParams.get('tag')
-  const networkId = url.searchParams.get('networkId')
-  const groupIds = groupId ? new Set(subtreeInstanceIds(Number(groupId))) : null
-
-  return instances.list((i) => {
-    if (q && !i.name.toLowerCase().includes(q)) return false
-    if (nodeId && String(i.nodeId) !== nodeId) return false
-    if (status && i.status !== status) return false
-    if (role && i.role !== role) return false
-    if (groupIds && !groupIds.has(i.id)) return false
-    const tags = parseTags(i.tags)
-    if (env && !tags.includes(`env:${env}`)) return false
-    if (tag && !tags.includes(tag)) return false
-    // networkId 在假后端无群组关系映射，留作不收敛（仅鉴权/形参占位）。
-    void networkId
-    return true
-  })
-}
-
-function sortedInstances(rows: MockInstance[], url: URL): MockInstance[] {
-  const sort = url.searchParams.get('sort') ?? 'name'
-  const order = url.searchParams.get('order') === 'desc' ? -1 : 1
-  const value = (row: MockInstance) => {
-    if (sort === 'status') return row.status
-    if (sort === 'createdAt') return row.createdAt
-    if (sort === 'nodeId') return row.nodeId
-    return row.name
+function firstEnvironment(tags: string[]) {
+  for (const tag of tags) {
+    if (!tag.startsWith('env:')) continue
+    const value = tag.slice(4).trim()
+    if (value) return value
   }
-  return [...rows].sort((a, b) => {
-    const av = value(a)
-    const bv = value(b)
-    if (av < bv) return -1 * order
-    if (av > bv) return 1 * order
-    return a.id - b.id
-  })
+  return ''
 }
 
-function pageParam(url: URL): { page: number; pageSize: number } {
-  const page = Math.max(1, Number(url.searchParams.get('page') ?? 1) || 1)
-  const rawSize = Number(url.searchParams.get('pageSize') ?? 50) || 50
-  const pageSize = Math.min(200, Math.max(1, rawSize))
-  return { page, pageSize }
+/** 分页和候选共用可见范围，两个下拉框各自只排除自身条件。 */
+function instanceFilterOptions(url: URL) {
+  const criteria = new URL(url)
+  const env = criteria.searchParams.get('env')?.trim()
+  const tag = criteria.searchParams.get('tag')?.trim()
+  criteria.searchParams.delete('env')
+  criteria.searchParams.delete('tag')
+  const rows = filterInstancesByQuery(criteria)
+  const envs = new Set<string>()
+  const tags = new Set<string>()
+  for (const row of rows) {
+    const values = parseTags(row.tags)
+    const current = firstEnvironment(values)
+    if (current && (!tag || values.includes(tag))) envs.add(current)
+    if (env && current !== env) continue
+    for (const value of values) {
+      if (!value.startsWith('env:') && !value.startsWith('region:') && !value.startsWith('zone:')) tags.add(value)
+    }
+  }
+  return { envOptions: [...envs].sort(), tagOptions: [...tags].sort() }
 }
 
 function aggregateRows(rows: MockInstance[]) {
@@ -1053,22 +1030,13 @@ export const handlers = [
   domainRoute('get', '/instances/aggregate', (info) => {
     const denied = requireAuth(info)
     if (denied) return denied
-    const url = new URL(info.request.url)
-    const rows = filterInstancesByQuery(url)
-    const byNode = [...rows.reduce<Map<number, number>>((acc, row) => {
-      acc.set(row.nodeId, (acc.get(row.nodeId) ?? 0) + 1)
-      return acc
-    }, new Map()).entries()]
-      .sort(([a], [b]) => a - b)
-      .map(([nodeId, count]) => ({ nodeId, count }))
-    return HttpResponse.json({
-      total: rows.length,
-      byStatus: countBy(rows, 'status'),
-      byNode,
-      byRole: countBy(rows, 'role'),
-      // 与真后端 ByProcessType 对齐（含全部枚举键零补）。
-      byProcessType: { direct: 0, daemon: 0, docker: 0, rcon: 0, ...countBy(rows, 'processType') },
-    })
+    return HttpResponse.json(aggregateRows(filterInstancesByQuery(new URL(info.request.url))))
+  }),
+
+  domainRoute('get', '/instances/filter-options', (info) => {
+    const denied = requireAuth(info)
+    if (denied) return denied
+    return HttpResponse.json(instanceFilterOptions(new URL(info.request.url)))
   }),
 
   domainRoute('get', '/instances', (info) => {
@@ -1086,29 +1054,13 @@ export const handlers = [
       if (status && i.status !== status) return false
       if (role && i.role !== role) return false
       const tags = parseTags(i.tags)
-      if (env && !tags.includes(`env:${env}`)) return false
+      if (env && firstEnvironment(tags) !== env) return false
       if (tag && !tags.includes(tag)) return false
       // networkId 在假后端无群组关系映射，留作不收敛（仅鉴权/形参占位）。
       void networkId
       return true
     })
     return HttpResponse.json(withCapabilities(rows))
-  }),
-
-  domainRoute('get', '/instances/search', (info) => {
-    const denied = requireAuth(info)
-    if (denied) return denied
-    const url = new URL(info.request.url)
-    const rows = sortedInstances(filteredInstances(url), url)
-    const { page, pageSize } = pageParam(url)
-    const start = (page - 1) * pageSize
-    return HttpResponse.json({ items: withCapabilities(rows.slice(start, start + pageSize)), total: rows.length, page, pageSize })
-  }),
-
-  domainRoute('get', '/instances/aggregate', (info) => {
-    const denied = requireAuth(info)
-    if (denied) return denied
-    return HttpResponse.json(aggregateRows(filteredInstances(new URL(info.request.url))))
   }),
 
   domainRoute('post', '/instances', async (info) => {
