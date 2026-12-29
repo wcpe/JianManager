@@ -749,6 +749,10 @@ BridgeStatus:
       description: 在途配置重载数
     probeVersion:
       type: string
+      description: 探针桥协议版本
+    runningVersion:
+      type: string
+      description: 当前已连接探针上报的插件版本，旧探针未上报时省略
 
 SubscriptionRequest:
   type: object

@@ -714,6 +714,7 @@
 - **错误**: 400 `INVALID_SCOPE`/`INVALID_RANGE`/`INVALID_RESOLUTION`；403 `FORBIDDEN`；404 `TARGET_NOT_FOUND`
 
 ### POST /api/v1/metrics/series/batch
+- 批量查询额外支持 `range="5m"`。实例侧栏配合 `resolution="raw"` 读取最近五分钟的原始样本，避免将已结束的聚合窗口当作当前值。
 - **描述**: 多目标一次批量取历史曲线（消节点实例对比 N+1）。逐 targetId 复用 `scope=instance` 的 `instance.read` 鉴权，越权/不存在目标不报错、剔除进 `skipped`
 - **关联 FR**: FR-340（增强 FR-060）
 - **权限**: 登录；`scope=instance` 按 `instance.read` 逐目标收敛
@@ -934,6 +935,7 @@
 - **权限**: `instance.read`（且实例须可访问）
 - **响应**: `text/event-stream`
   - 首帧 `event: init`，`data` 为 `{ "connected": true, "players":[{"name":"alice","server":"lobby"}] }`（当前探针连接状态 + 实时在线名册快照）
+  - 面板重启后，首帧可能先于探针心跳到达。`heartbeat` 表示当前桥会话在线，客户端保留名册和事件历史，不执行 `connected` 的清空逻辑。心跳不包含上线前已有的玩家名单。
   - 增量 `event: player`，`data` 为单条事件 `{ "instanceUuid":"...","instanceId":3,"instanceName":"lobby","type":"player_join","timestamp":1719000000,"playerName":"alice","playerUuid":"...","server":"lobby" }`（`type` ∈ connected/disconnected/heartbeat/player_join/player_quit/chat/cross_server；cross_server 附 `fromServer`/`toServer`；chat 附 `message`）
 - **关联 FR**: FR-066
 
@@ -952,6 +954,7 @@
 响应 `{available,reasonCode,data,collectedAt,truncated}`，列表可传 `limit`（默认 50，1–200）。离线、超时和旧版不支持以 HTTP 200、`available=false` 与固定原因区分，空结果则为可用的空集合。400 参数非法，401 未认证，403 无权，404 实例不可见，429 请求过于频繁，500 控制面内部错误。具体字段、预算和错误枚举见[浏览器诊断契约](specs/serverprobe-diagnostics/api.md)。
 
 ### GET /api/v1/instances/:id/probe/update
+- `probeConnected` 使用 Worker 返回的实时桥连接状态。可选的 `runningVersion` 来自在线探针自身，未连接或旧探针未上报时省略。`version`、`versionId`、`versionSha256` 和 `versionOrigin` 仅表示目标制品及其来源。选择或下发版本不会改变正在运行的插件。
 - **描述**: 探针在线更新状态（FR-068/FR-409）：探针连接状态、按实例 → Worker → 全局解析后的已缓存版本、继承来源与上次下发时间
 - **权限**: `instance.read`
 - **响应**: `{ "instanceId":3, "instanceUuid":"...", "probeConnected":true, "versionId":12, "version":"0.2.0", "versionSha256":"...", "versionOrigin":"node", "lastPushedAt":"2026-08-24T10:00:00Z" }`。未选择已缓存版本时返回 `versionError`，不伪造可下发内容。
@@ -1181,6 +1184,7 @@
 - **关联 FR**: FR-116 ｜ **关联 ADR**: ADR-026, ADR-027
 
 ### GET /api/v1/instances/:id/bridge/status
+- `probeVersion` 是桥协议版本。可选的 `runningVersion` 是在线探针上报的插件版本。
 - **描述**: 探针桥**线路**健康度（FR-580）。数字描述的是「CP ↔ Worker ↔ 探针」这条通道本身，不含任何业务语义：连没连、重连几次、队列多深、丢了几帧、几个重载在途
 - **权限**: `instance.read`
 - **响应** (200): `{ "instanceId":3, "connected":true, "connectedSince":"...", "reconnectCount":0, "lastDisconnectReason":"", "queueDepth":0, "droppedFrames":0, "pendingReloads":0, "probeVersion":"...", "fetchedAt":"...", "error":"" }`
@@ -1273,12 +1277,14 @@
 - **关联 FR**: FR-054
 
 ### POST /api/v1/players/:name/unban
-- **描述**: 解封玩家，经探针插件桥下发 pardon（FR-067），并把该玩家仍生效的封禁记录置为失效（保留历史）
+- 通过探针插件桥解封玩家。至少一个目标且全部下发成功后，才解除本次完整覆盖的生效记录，保留历史。指定单服或群组时只处理对应范围，未指定范围时只处理实际覆盖的记录。
+- 返回与 kick 相同的执行汇总。`failed` 大于零时保留封禁记录。`scopeIncomplete=true` 表示仍有后端未覆盖，不能据此宣布整个范围解封成功。无可用目标时返回 `422 NO_REACHABLE_BACKEND`。
 - **权限**: `instance.operate` | **审计**: `player.unban`
 - **请求**: `{ "instanceId":0, "networkId":0 }`（可选）
 - **关联 FR**: FR-054
 
 ### GET /api/v1/instances/:id/whitelist
+- 可选字段 `readOnly=true` 表示探针只支持读取名单。管理台展示名单并隐藏增删操作，旧探针没有该字段时沿用原行为。
 - **描述**: 查询单后端子服白名单（FR-067）。若探针声明的 `serverops` 动作清单明确缺少 `whitelist`，返回 `available=false` 和不支持的原因。此时不能将空数组解释为白名单人数为零。
 - **权限**: `instance.read`
 - **响应**: `{ "instanceId":3,"available":true,"players":["alice","bob"] }`
