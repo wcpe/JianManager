@@ -642,6 +642,7 @@
 - **错误**: 400 `INVALID_REQUEST`（action 非法 / 目标皆空 / command 缺 command / 超上限）；403 `FORBIDDEN`
 
 ### GET /api/v1/instances/:id/metrics
+- `cpuAvailable` 表示实例的进程或容器 CPU 读数可用。`cpuPercent` 以宿主逻辑核总容量为分母，范围 0 到 100。缺测或 Worker 仅提供旧版字段时，`cpuAvailable=false`，此时忽略数值占位，不能据此触发告警。
 - **描述**: 实例指标。采集优先级链 `探针 → SLP → Query → 不可用`（FR-446/447，ADR-092）：经 ServerProbe `/metrics` 取富指标（TPS/MSPT/堆/线程/世界），探针缺失该指标时用 MC 直探回填基础信息（MOTD/版本/在线/最大人数/玩家名单/插件/地图）。**RCON 已退役 FR-067/ADR-016**。缺测以**显式可用性位**表达——
   **不再以 `tps=-1` / `onlinePlayers=-1` / `--` 伪值占位**；`*Available=false` 即「不可用」，前端据此渲染「不可用」。
 - **关联 FR**: FR-010, FR-446, FR-447 ｜ **关联 ADR**: ADR-092
@@ -654,6 +655,7 @@
     "memoryMb": 391,
     "msptMillis": 0.60,
     "threads": 59,
+    "cpuAvailable": true,
     "cpuPercent": 7.9,
     "heapMaxMb": 2048,
     "uptimeSeconds": 112.7,
@@ -934,8 +936,11 @@
 - **描述**: SSE 推送某实例（探针）的实时玩家事件（FR-066）。CP 订阅各 Worker 的 `StreamPluginEvents`（探针经反向 WS 上报），按实例 UUID 过滤后扇出。探针未连入时事件流为空（前端据 `connected` 降级提示）。子服端（Bukkit 探针）报本服 `player_join`/`player_quit`/`chat`，代理端（BC 探针）报 `player_join`/`player_quit`/`cross_server`（精确跨服路由）
 - **权限**: `instance.read`（且实例须可访问）
 - **响应**: `text/event-stream`
-  - 首帧 `event: init`，`data` 为 `{ "connected": true, "players":[{"name":"alice","server":"lobby"}] }`（当前探针连接状态 + 实时在线名册快照）
-  - 面板重启后，首帧可能先于探针心跳到达。`heartbeat` 表示当前桥会话在线，客户端保留名册和事件历史，不执行 `connected` 的清空逻辑。心跳不包含上线前已有的玩家名单。
+  - 首帧 `event: init`，`data` 为 `{ "connected": true, "rosterIncomplete":true, "players":[{"name":"alice","server":"lobby"}] }`（当前探针连接状态 + 实时在线名册快照）
+  - `init` 中的 `rosterIncomplete=true` 表示当前只有增量事件，没有可核对的完整名单。重新连接也要等待名单同步。人数不确定时不显示在线总数。
+  - 正在订阅的后端实例会尝试补取完整名单。核对总人数后发送 `event: roster`，数据结构与 `init` 相同，替换已知名单并保留事件历史。查询期间的成员变更或重连会使该快照失效。无法提供完整名单的实例继续展示已观察到的玩家。
+  - Worker 事件流断开时，面板撤销该节点的在线标记并向订阅者发送断开事件。没有收到明确断开事件时，连接证据在 90 秒后过期。
+  - 面板重启后，首帧可能先于探针心跳到达。`heartbeat` 表示当前桥会话在线，客户端保留名册和事件历史，不执行 `connected` 的清空逻辑。心跳不包含上线前已有的玩家名单。若事件带有 `rosterReset=true`，前一会话已经失效，应先清空旧名单并标记不完整，再应用该事件。
   - 增量 `event: player`，`data` 为单条事件 `{ "instanceUuid":"...","instanceId":3,"instanceName":"lobby","type":"player_join","timestamp":1719000000,"playerName":"alice","playerUuid":"...","server":"lobby" }`（`type` ∈ connected/disconnected/heartbeat/player_join/player_quit/chat/cross_server；cross_server 附 `fromServer`/`toServer`；chat 附 `message`）
 - **关联 FR**: FR-066
 
@@ -1278,12 +1283,14 @@
 
 ### POST /api/v1/players/:name/unban
 - 通过探针插件桥解封玩家。至少一个目标且全部下发成功后，才解除本次完整覆盖的生效记录，保留历史。指定单服或群组时只处理对应范围，未指定范围时只处理实际覆盖的记录。
+- 存在生效记录时，仅对封禁成功回执中的实例与当前可操作目标的交集下发。群组新成员不会代替已离开的原目标。缺少快照的旧单服记录按原单服核对。旧群组、旧全局或没有成功回执的记录无法确认目标时，返回 `unknownTargets=true` 和 `scopeIncomplete=true`，保留对应记录。没有匹配台账时仍可按指定范围解除原生封禁。
 - 返回与 kick 相同的执行汇总。`failed` 大于零时保留封禁记录。`scopeIncomplete=true` 表示仍有后端未覆盖，不能据此宣布整个范围解封成功。无可用目标时返回 `422 NO_REACHABLE_BACKEND`。
 - **权限**: `instance.operate` | **审计**: `player.unban`
 - **请求**: `{ "instanceId":0, "networkId":0 }`（可选）
 - **关联 FR**: FR-054
 
 ### GET /api/v1/instances/:id/whitelist
+- `unresolvedCount` 为未解析出姓名的档案数，缺省按 0 处理。总数等于该值加上 `players` 的长度。仅有未解析档案时，名单仍有成员。
 - 可选字段 `readOnly=true` 表示探针只支持读取名单。管理台展示名单并隐藏增删操作，旧探针没有该字段时沿用原行为。
 - **描述**: 查询单后端子服白名单（FR-067）。若探针声明的 `serverops` 动作清单明确缺少 `whitelist`，返回 `available=false` 和不支持的原因。此时不能将空数组解释为白名单人数为零。
 - **权限**: `instance.read`
@@ -1291,6 +1298,7 @@
 - **关联 FR**: FR-054
 
 ### POST /api/v1/instances/:id/whitelist
+- 探针声明治理入口只读时返回 `422 WHITELIST_READ_ONLY`，不下发增删命令。
 - **描述**: 单后端子服白名单增删（经探针插件桥 `whitelist add|remove`，FR-067）
 - **权限**: `instance.write` | **审计**: `player.whitelist.add` / `player.whitelist.remove`
 - **请求**: `{ "action":"add", "player":"alice" }`（`action`：`add`/`remove`）
