@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -180,11 +181,13 @@ type PlayerEventService struct {
 
 	// streamMu/streaming 保证每节点只起一条插件事件流订阅（F4）：重复订阅会导致事件重复
 	// 扇出与业务事件重复落库。订阅 goroutine 退出时清除标记，使节点真正重连后仍能重建订阅。
-	streamMu  sync.Mutex
-	streaming map[string]struct{}
-	leaseOnce sync.Once
-	updateMu  sync.Mutex // 串行化状态与通知，避免过期通知落在新心跳之后。
-	syncSlots chan struct{}
+	streamMu     sync.Mutex
+	streaming    map[string]struct{}
+	leaseOnce    sync.Once
+	updateMu     sync.Mutex // 串行化状态与通知，避免过期通知落在新心跳之后。
+	syncSlots    chan struct{}
+	leaseSlots   chan struct{}
+	leasePending map[string]*bridgeVerification // updateMu 保护，真实连接事件使在途核实失效。
 
 	// businessStream 是业务事件（domain 非空）的纯透传出口：本服务作为
 	// StreamPluginEvents 的唯一消费点，把业务帧交给它写环形缓冲并扇出，绝不在本服务内解析业务语义。
@@ -255,12 +258,14 @@ type playerSub struct {
 func NewPlayerEventService(pool *cpgrpc.ClientPool, db *gorm.DB) *PlayerEventService {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &PlayerEventService{
-		pool:      pool,
-		db:        db,
-		roster:    newPlayerRoster(),
-		syncSlots: make(chan struct{}, 4),
-		ctx:       ctx,
-		cancel:    cancel,
+		pool:         pool,
+		db:           db,
+		roster:       newPlayerRoster(),
+		syncSlots:    make(chan struct{}, 4),
+		leaseSlots:   make(chan struct{}, 8),
+		leasePending: make(map[string]*bridgeVerification),
+		ctx:          ctx,
+		cancel:       cancel,
 	}
 }
 
@@ -281,7 +286,7 @@ func (s *PlayerEventService) Subscribe(filter string) (<-chan PlayerEvent, func(
 		removed := false
 		for i, sub := range s.subs {
 			if sub.ch == ch {
-				s.subs = append(s.subs[:i], s.subs[i+1:]...)
+				s.subs = slices.Delete(s.subs, i, i+1)
 				removed = true
 				break
 			}
@@ -331,6 +336,11 @@ func (s *PlayerEventService) IsProbeConnected(instanceUUID string) bool {
 func (s *PlayerEventService) invalidateRosters(node string, now time.Time) {
 	s.updateMu.Lock()
 	defer s.updateMu.Unlock()
+	for id, pending := range s.leasePending {
+		if node != "" && pending.node == node {
+			delete(s.leasePending, id)
+		}
+	}
 	var ids []string
 	s.roster.mu.Lock()
 	for id, entry := range s.roster.byInstance {
@@ -464,6 +474,8 @@ func (s *PlayerEventService) streamFromWorker(nodeUUID string, client *cpgrpc.Cl
 	for s.ctx.Err() == nil {
 		stream, err := client.Worker.StreamPluginEvents(s.ctx, &workerpb.StreamPluginEventsRequest{})
 		if err == nil {
+			streamCtx, cancel := context.WithCancel(s.ctx)
+			go s.verifyIdleBridges(streamCtx, nodeUUID, client.Worker)
 			for {
 				var evt *workerpb.PluginEvent
 				evt, err = stream.Recv()
@@ -472,6 +484,7 @@ func (s *PlayerEventService) streamFromWorker(nodeUUID string, client *cpgrpc.Cl
 				}
 				s.consumeEvent(nodeUUID, evt)
 			}
+			cancel()
 		}
 		s.invalidateRosters(nodeUUID, time.Now())
 		if s.ctx.Err() != nil || s.pool == nil {
@@ -502,6 +515,17 @@ func (s *PlayerEventService) consumeEvent(node string, evt *workerpb.PluginEvent
 	translated := s.translate(evt)
 	s.updateMu.Lock()
 	defer s.updateMu.Unlock()
+	// 查询桥状态期间到达了新的在线或断线证据。即使旧的实例条目已被删除，也不能让旧回执复活它。
+	switch evt.Type {
+	case "heartbeat", "connected", "disconnected", "player_join", "player_quit", "cross_server":
+		if pending := s.leasePending[evt.InstanceUuid]; pending != nil && (pending.node == node || evt.Type == "connected") {
+			delete(s.leasePending, evt.InstanceUuid)
+		}
+	}
+	s.applyEventLocked(node, evt, translated)
+}
+
+func (s *PlayerEventService) applyEventLocked(node string, evt *workerpb.PluginEvent, translated PlayerEvent) {
 	recovered, accepted := s.roster.observe(node, evt, time.Now())
 	if !accepted {
 		return
@@ -541,19 +565,26 @@ func (s *PlayerEventService) translate(evt *workerpb.PluginEvent) PlayerEvent {
 	return out
 }
 
-// broadcast 按订阅过滤扇出事件给所有订阅者（消费过慢则丢弃，绝不阻塞产生方）。
+// 一旦丢失增量或完整名册，终止该 SSE 订阅。浏览器自动重连，首帧重新获取当前名册。
+// 摘除和写入均持有排它锁，关闭后的订阅不会再次投递或被取消回调重复关闭。
 func (s *PlayerEventService) broadcast(evt PlayerEvent) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	for _, sub := range s.subs {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.subs = slices.DeleteFunc(s.subs, func(sub playerSub) bool {
 		if sub.filter != "" && sub.filter != evt.InstanceUUID {
-			continue
+			return false
 		}
 		select {
 		case sub.ch <- evt:
+			return false
 		default:
+			close(sub.ch)
+			// 中止转发已断档的历史积压，有限缓冲已关闭，排空不会等待。
+			for range sub.ch {
+			}
+			return true
 		}
-	}
+	})
 }
 
 // Stop 停止服务。

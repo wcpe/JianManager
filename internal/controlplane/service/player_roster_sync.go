@@ -39,7 +39,7 @@ func (s *PlayerEventService) RequestRosterSync(id string, players *PlayerService
 		if err := players.db.WithContext(s.ctx).Where("uuid = ?", id).First(&inst).Error; err != nil || inst.Role != model.InstanceRoleBackend || inst.Status != model.InstanceStatusRunning {
 			return
 		}
-		names, backend := players.serverOpsPlayers(&inst)
+		names, backend, _ := players.queryPlayers(&inst)
 		// 缺少总人数、抽样、重复姓名均不能证明完整。代理的跨服归属也不能用后端列表替代。
 		if backend == nil || !backend.Available || backend.RosterIncomplete || backend.OnlineCount == nil {
 			return

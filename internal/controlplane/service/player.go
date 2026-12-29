@@ -20,8 +20,10 @@ import (
 
 // 玩家管理相关错误。
 var (
-	ErrNoReachableBackend = errors.New("没有可达的后端子服")
-	ErrInvalidBanScope    = errors.New("不支持的封禁范围")
+	ErrNoReachableBackend  = errors.New("没有可达的后端子服")
+	ErrInvalidBanScope     = errors.New("不支持的封禁范围")
+	ErrBanNotFound         = errors.New("封禁记录不存在")
+	ErrPlayerActionPending = errors.New("该玩家已有封禁或解封操作正在执行")
 )
 
 // 探针治理指令 action（与探针侧 BridgePlayerGovernor 约定一致）。
@@ -50,6 +52,7 @@ type PlayerService struct {
 	pool               *cpgrpc.ClientPool
 	business           *BusinessService
 	instances          *InstanceService
+	pendingBans        sync.Map // 仅登记待完成的玩家，跨节点派发期间不持锁。
 	rosterCapabilities sync.Map // 实例 UUID → *rosterCapabilityEntry
 }
 
@@ -100,20 +103,25 @@ type PlayerActionResult struct {
 	Results         []PlayerActionItem `json:"results"`
 	ScopeIncomplete bool               `json:"scopeIncomplete,omitempty"` // 解封范围中仍有未触达的后端
 	UnknownTargets  bool               `json:"unknownTargets,omitempty"`  // 缺少可核对的封禁目标
+	AlreadyUnbanned bool               `json:"alreadyUnbanned,omitempty"` // 同一记录已解除，不重复派发
 }
 
 // PlayerActionItem 单后端上的动作结果。
 type PlayerActionItem struct {
-	InstanceID   uint   `json:"instanceId"`
-	InstanceName string `json:"instanceName"`
-	OK           bool   `json:"ok"`
-	Output       string `json:"output,omitempty"`
-	Error        string `json:"error,omitempty"`
+	InstanceID     uint   `json:"instanceId"`
+	InstanceName   string `json:"instanceName"`
+	OK             bool   `json:"ok"`
+	OutcomeUnknown bool   `json:"outcomeUnknown,omitempty"`
+	Output         string `json:"output,omitempty"`
+	Error          string `json:"error,omitempty"`
 }
 
 // PlayerActionScope 踢/封/解封的作用范围。
 // 三者互斥，按 InstanceID > NetworkID > 全部（scopeIDs）优先级解析目标后端集合。
 type PlayerActionScope struct {
+	// RecordUUID 绑定台账操作。Native 显式执行原生解封，不能与记录号混用。
+	RecordUUID string
+	Native     bool
 	// InstanceID 仅作用于单个后端子服。
 	InstanceID uint
 	// NetworkID 作用于一个群组内的全部后端子服。
@@ -142,7 +150,7 @@ func (s *PlayerService) OnlinePlayers(scopeIDs []uint, scoped bool) (*OnlinePlay
 			}
 			continue
 		}
-		out, available, execErr := s.execPluginCommand(&b, pluginActionList, "", nil)
+		out, available, execErr, _ := s.execPluginCommand(&b, pluginActionList, "", nil)
 		st := BackendStatus{InstanceID: b.ID, InstanceName: b.Name, Available: available}
 		if !available {
 			st.Error = execErr
@@ -188,6 +196,11 @@ func (s *PlayerService) Ban(player string, scope PlayerActionScope, operatorID u
 	if player == "" {
 		return nil, fmt.Errorf("玩家名不能为空")
 	}
+	key := strings.ToLower(player)
+	if _, pending := s.pendingBans.LoadOrStore(key, struct{}{}); pending {
+		return nil, ErrPlayerActionPending
+	}
+	defer s.pendingBans.Delete(key)
 	targets, err := s.resolveTargets(scope, scopeIDs, scoped)
 	if err != nil {
 		return nil, err
@@ -197,23 +210,64 @@ func (s *PlayerService) Ban(player string, scope PlayerActionScope, operatorID u
 	// 发起封禁即留档，但只有成功回执能证明某台服实际执行了封禁。
 	// fanout 按派发顺序收集结果，直接保留本次派发的 UUID，避免重新读取已变动的成员关系。
 	confirmed := make([]string, 0, res.Succeeded)
+	// 新记录明确写入空数组，迁移后为 NULL 的旧单服记录才使用 scope_id 恢复。
+	uncertain := make([]string, 0, res.Failed)
 	for i, item := range res.Results {
 		if item.OK {
 			confirmed = append(confirmed, targets[i].UUID)
+		} else if item.OutcomeUnknown {
+			uncertain = append(uncertain, targets[i].UUID)
 		}
 	}
-	if err := s.recordBan(player, scope, operatorID, confirmed); err != nil {
+	if err := s.recordBan(player, scope, operatorID, confirmed, uncertain...); err != nil {
 		// 记录失败不回滚已下发的封禁命令，仅告警（命令已对在线后端生效）。
 		return res, fmt.Errorf("封禁已下发但记录入库失败: %w", err)
 	}
 	return res, nil
 }
 
-// Unban 仅在本次下发全部成功时解除已完整覆盖的台账记录。
+// Unban 逐目标记录解封进度，只有整条记录的全部原目标确认解除后才关闭。
 func (s *PlayerService) Unban(player string, scope PlayerActionScope, scopeIDs []uint, scoped bool) (*PlayerActionResult, error) {
 	player = strings.TrimSpace(player)
 	if player == "" {
 		return nil, fmt.Errorf("玩家名不能为空")
+	}
+	if (scope.InstanceID != 0 && scope.NetworkID != 0) || (scope.Native && scope.RecordUUID != "") {
+		return nil, ErrInvalidBanScope
+	}
+	key := strings.ToLower(player)
+	if _, pending := s.pendingBans.LoadOrStore(key, struct{}{}); pending {
+		return nil, ErrPlayerActionPending
+	}
+	defer s.pendingBans.Delete(key)
+	var bans []model.BanRecord
+	if !scope.Native {
+		var err error
+		bans, err = s.unbanRecords(player, scope, scopeIDs, scoped)
+		if err != nil {
+			return nil, err
+		}
+		if scope.RecordUUID != "" {
+			ban := bans[0]
+			if !ban.Active {
+				return &PlayerActionResult{Player: player, Action: pluginActionUnban, AlreadyUnbanned: true, Results: []PlayerActionItem{}}, nil
+			}
+			switch ban.Scope {
+			case model.BanScopeInstance:
+				if ban.ScopeID == 0 {
+					return nil, ErrInvalidBanScope
+				}
+				scope.InstanceID = ban.ScopeID
+			case model.BanScopeNetwork:
+				if ban.ScopeID == 0 {
+					return nil, ErrInvalidBanScope
+				}
+				scope.NetworkID = ban.ScopeID
+			case model.BanScopeGlobal:
+			default:
+				return nil, ErrInvalidBanScope
+			}
+		}
 	}
 	targets, err := s.resolveTargets(scope, scopeIDs, scoped)
 	if err != nil {
@@ -222,52 +276,98 @@ func (s *PlayerService) Unban(player string, scope PlayerActionScope, scopeIDs [
 	if len(targets) == 0 {
 		return nil, ErrNoReachableBackend
 	}
-	// 派发前固定记录 ID，避免等待探针期间新增的同名封禁被一并解除。
-	plan, err := s.planUnban(player, scope, targets, scopeIDs, scoped)
-	if err != nil {
-		return nil, fmt.Errorf("查询解封范围失败: %w", err)
+	if scope.Native {
+		return s.fanout(player, pluginActionUnban, "", targets), nil
 	}
+	plan := planUnban(bans, targets)
 	res := s.fanout(player, pluginActionUnban, "", plan.targets)
 	res.ScopeIncomplete = plan.incomplete
 	res.UnknownTargets = plan.unknown
-	if res.Failed != 0 || len(plan.coveredIDs) == 0 {
-		return res, nil
-	}
-	if err := s.db.Model(&model.BanRecord{}).Where("id IN ? AND active = ?", plan.coveredIDs, true).
-		Updates(map[string]any{"active": false, "unbanned_at": time.Now()}).Error; err != nil {
-		return res, fmt.Errorf("解封已下发但更新记录失败: %w", err)
+	if res.Succeeded > 0 {
+		if err := plan.saveReceipts(s.db, res.Results); err != nil {
+			return res, fmt.Errorf("解封已下发但更新记录失败: %w", err)
+		}
 	}
 	return res, nil
 }
 
 type unbanPlan struct {
 	targets    []model.Instance
-	coveredIDs []uint
+	progress   []unbanProgress
 	incomplete bool
 	unknown    bool
 }
 
-// planUnban 只向原封禁目标与本次可操作实例的交集派发。每条记录独立核对是否覆盖，
-// 已退出群组、停服、不可见或已被替换的原实例不能由新成员的成功回执代替。
-func (s *PlayerService) planUnban(player string, scope PlayerActionScope, targets []model.Instance, scopeIDs []uint, scoped bool) (unbanPlan, error) {
-	q := s.db.Model(&model.BanRecord{}).Where("player_name = ? AND active = ?", player, true)
+type unbanProgress struct {
+	id      uint
+	done    []string
+	pending []string
+}
+
+// saveReceipts 只更新派发前选定的记录。保存进度时不重新查询当前群组，也不跨远程调用持有事务。
+func (plan unbanPlan) saveReceipts(db *gorm.DB, results []PlayerActionItem) error {
+	succeeded := make(map[string]bool)
+	for i, item := range results {
+		if item.OK {
+			succeeded[plan.targets[i].UUID] = true
+		}
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		for _, progress := range plan.progress {
+			done := progress.done
+			for _, id := range progress.pending {
+				if succeeded[id] {
+					done = append(done, id)
+				}
+			}
+			if len(done) == len(progress.done) {
+				continue
+			}
+			record := model.BanRecord{UnbannedTargetUUIDs: done, Active: true}
+			if len(done) == len(progress.done)+len(progress.pending) {
+				now := time.Now()
+				record.Active = false
+				record.UnbannedAt = &now
+			}
+			if err := tx.Model(&model.BanRecord{}).Where("id = ? AND active = ?", progress.id, true).
+				Select("unbanned_target_uuids", "active", "unbanned_at").Updates(&record).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// unbanRecords 对已解除记录也执行玩家名、范围、可见性核对，避免通过重试查询不可见记录。
+func (s *PlayerService) unbanRecords(player string, scope PlayerActionScope, scopeIDs []uint, scoped bool) ([]model.BanRecord, error) {
+	q := s.db.Model(&model.BanRecord{}).Where("player_name = ?", player)
+	if scoped {
+		q = s.scopeBanQuery(q, scopeIDs)
+	}
+	if scope.RecordUUID != "" {
+		q = q.Where("uuid = ?", scope.RecordUUID)
+	} else {
+		// 保留服务层按范围处理现有台账，空集不再隐式回退到原生指令。
+		q = q.Where("active = ?", true)
+	}
 	switch {
 	case scope.InstanceID > 0:
 		q = q.Where("scope = ? AND scope_id = ?", model.BanScopeInstance, scope.InstanceID)
 	case scope.NetworkID > 0:
 		q = q.Where("scope = ? AND scope_id = ?", model.BanScopeNetwork, scope.NetworkID)
-	case scoped:
-		// 群组成员可能已变动。仅有原目标的权限，不能修改当前不可见群组的台账。
-		q = s.scopeBanQuery(q, scopeIDs)
 	}
 	var bans []model.BanRecord
-	if err := q.Select("id", "scope", "scope_id", "target_uuids").Find(&bans).Error; err != nil {
-		return unbanPlan{}, err
+	if err := q.Select("id", "scope", "scope_id", "active", "target_uuids", "uncertain_target_uuids", "unbanned_target_uuids").Find(&bans).Error; err != nil {
+		return nil, fmt.Errorf("查询解封范围失败: %w", err)
 	}
 	if len(bans) == 0 {
-		// 允许管理未通过面板登记的原生封禁。已有台账但交集为空时绝不回退到此路径。
-		return unbanPlan{targets: targets}, nil
+		return nil, ErrBanNotFound
 	}
+	return bans, nil
+}
+
+// planUnban 只向原成功或结果未知的目标与当前可操作实例的交集派发。
+func planUnban(bans []model.BanRecord, targets []model.Instance) unbanPlan {
 	byID := make(map[uint]string, len(targets))
 	available := make(map[string]bool, len(targets))
 	for _, target := range targets {
@@ -277,35 +377,39 @@ func (s *PlayerService) planUnban(player string, scope PlayerActionScope, target
 	var plan unbanPlan
 	selected := make(map[string]bool)
 	for _, ban := range bans {
-		original := ban.TargetUUIDs
-		if original == nil && ban.Scope == model.BanScopeInstance {
-			// 旧单服记录的范围本身可定位目标，旧群组和全局记录无法从现状推断原名单。
+		original := append(ban.TargetUUIDs, ban.UncertainTargetUUIDs...)
+		if ban.UncertainTargetUUIDs == nil && len(original) == 0 && ban.Scope == model.BanScopeInstance {
+			// 旧单服可能没有快照或仅保存空数组。旧群组和全局记录无法从现状推断原名单。
 			original = []string{byID[ban.ScopeID]}
 		}
 		if len(original) == 0 {
 			plan.incomplete, plan.unknown = true, true
 			continue
 		}
-		covered := true
+		done := make(map[string]bool, len(ban.UnbannedTargetUUIDs))
+		for _, id := range ban.UnbannedTargetUUIDs {
+			done[id] = true
+		}
+		progress := unbanProgress{id: ban.ID, done: ban.UnbannedTargetUUIDs}
 		for _, id := range original {
+			if done[id] {
+				continue
+			}
+			progress.pending = append(progress.pending, id)
 			if id == "" || !available[id] {
-				covered = false
+				plan.incomplete = true
 				continue
 			}
 			selected[id] = true
 		}
-		if covered {
-			plan.coveredIDs = append(plan.coveredIDs, ban.ID)
-		} else {
-			plan.incomplete = true
-		}
+		plan.progress = append(plan.progress, progress)
 	}
 	for _, target := range targets {
 		if selected[target.UUID] {
 			plan.targets = append(plan.targets, target)
 		}
 	}
-	return plan, nil
+	return plan
 }
 
 // WhitelistResult 白名单查询结果。
@@ -327,7 +431,7 @@ func (s *PlayerService) Whitelist(instanceID uint) (*WhitelistResult, error) {
 	if result := s.serverOpsWhitelist(b); result != nil {
 		return result, nil
 	}
-	out, available, execErr := s.execPluginCommand(b, pluginActionWhitelistList, "", nil)
+	out, available, execErr, _ := s.execPluginCommand(b, pluginActionWhitelistList, "", nil)
 	res := &WhitelistResult{InstanceID: instanceID, Available: available, Players: []string{}}
 	if !available {
 		res.Error = execErr
@@ -339,32 +443,42 @@ func (s *PlayerService) Whitelist(instanceID uint) (*WhitelistResult, error) {
 
 // serverOpsPlayers 只在业务桥未提供结果时返回空状态，交由旧通道回退。
 func (s *PlayerService) serverOpsPlayers(inst *model.Instance) ([]string, *BackendStatus) {
+	names, status, fallback := s.queryPlayers(inst)
+	if fallback != "" {
+		return s.playersFromMetrics(inst, fallback)
+	}
+	return names, status
+}
+
+// queryPlayers 只读本次 serverops.players 的结果。仅在线列表可按原因降级到指标，
+// 事件名册不能用旧指标或没有姓名的零人数快照覆盖已收到的增量。
+func (s *PlayerService) queryPlayers(inst *model.Instance) ([]string, *BackendStatus, string) {
 	if s.business == nil {
-		return nil, nil
+		return nil, nil, ""
 	}
 	if s.rosterCapabilitiesFor(inst).playersMissing {
-		return s.playersFromMetrics(inst, "探针未提供在线名单且实时指标不可用")
+		return nil, nil, "探针未提供在线名单且实时指标不可用"
 	}
 	res, err := s.business.Dispatch(inst.ID, "serverops", "players", "{}")
 	if err != nil || res == nil {
-		return nil, nil
+		return nil, nil, ""
 	}
 	if !res.Available {
 		if !strings.Contains(strings.ToUpper(res.Error), "UNSUPPORTED") {
-			return nil, nil
+			return nil, nil, ""
 		}
-		return s.playersFromMetrics(inst, res.Error)
+		return nil, nil, res.Error
 	}
 	backend := &BackendStatus{InstanceID: inst.ID, InstanceName: inst.Name}
 	players, total, err := parseServerOpsPlayers(res.Output)
 	if err != nil {
 		backend.Error = "业务回执无法解析"
-		return nil, backend
+		return nil, backend, ""
 	}
 	backend.Available = true
 	backend.OnlineCount = total
 	backend.RosterIncomplete = total != nil && int(*total) != len(players)
-	return players, backend
+	return players, backend, ""
 }
 
 func (s *PlayerService) playersFromMetrics(inst *model.Instance, unavailable string) ([]string, *BackendStatus) {
@@ -460,7 +574,7 @@ func (s *PlayerService) WhitelistAction(instanceID uint, action, player string) 
 			return &PlayerActionItem{InstanceID: b.ID, InstanceName: b.Name, Error: current.Error}, nil
 		}
 	}
-	out, available, execErr := s.execPluginCommand(b, pluginAction, player, nil)
+	out, available, execErr, _ := s.execPluginCommand(b, pluginAction, player, nil)
 	item := &PlayerActionItem{InstanceID: b.ID, InstanceName: b.Name, OK: available, Output: out}
 	if !available {
 		item.Error = execErr
@@ -525,13 +639,14 @@ func (s *PlayerService) scopeBanQuery(q *gorm.DB, scopeIDs []uint) *gorm.DB {
 }
 
 // recordBan 按范围写入封禁记录。
-func (s *PlayerService) recordBan(player string, scope PlayerActionScope, operatorID uint, targets []string) error {
+func (s *PlayerService) recordBan(player string, scope PlayerActionScope, operatorID uint, targets []string, uncertain ...string) error {
 	rec := &model.BanRecord{
-		PlayerName:  player,
-		TargetUUIDs: targets,
-		Reason:      strings.TrimSpace(scope.Reason),
-		OperatorID:  operatorID,
-		Active:      true,
+		PlayerName:           player,
+		TargetUUIDs:          targets,
+		UncertainTargetUUIDs: uncertain,
+		Reason:               strings.TrimSpace(scope.Reason),
+		OperatorID:           operatorID,
+		Active:               true,
 	}
 	switch {
 	case scope.InstanceID > 0:
@@ -629,8 +744,8 @@ func (s *PlayerService) fanout(player, action, reason string, targets []model.In
 	res := &PlayerActionResult{Player: player, Action: action, Total: len(targets), Results: []PlayerActionItem{}}
 	for i := range targets {
 		t := targets[i]
-		out, available, execErr := s.execPluginCommand(&t, action, player, &reason)
-		item := PlayerActionItem{InstanceID: t.ID, InstanceName: t.Name, OK: available, Output: out}
+		out, available, execErr, uncertain := s.execPluginCommand(&t, action, player, &reason)
+		item := PlayerActionItem{InstanceID: t.ID, InstanceName: t.Name, OK: available, Output: out, OutcomeUnknown: uncertain}
 		if available {
 			res.Succeeded++
 		} else {
@@ -644,16 +759,15 @@ func (s *PlayerService) fanout(player, action, reason string, targets []model.In
 
 // execPluginCommand 经 Worker 的 SendPluginCommand(wait=true) 在指定实例的探针上执行一条治理/查询指令。
 // target 为目标玩家名（list/whitelist_list 时为空），reason 仅 kick/ban 用（nil 表示不带）。
-// 返回 (输出, 是否可用, 错误信息文本)。任何失败（节点未连/探针未连/超时/执行失败）均归为「不可用」，
-// 由调用方优雅降级（取代退役的 RCON 路径）。
-func (s *PlayerService) execPluginCommand(inst *model.Instance, action, target string, reason *string) (output string, available bool, errMsg string) {
+// 结果未知与明确失败都不可用，但只有前者需要保留目标等待后续解封核对。
+func (s *PlayerService) execPluginCommand(inst *model.Instance, action, target string, reason *string) (output string, available bool, errMsg string, uncertain bool) {
 	var node model.Node
 	if err := s.db.First(&node, inst.NodeID).Error; err != nil {
-		return "", false, "节点不存在"
+		return "", false, "节点不存在", false
 	}
 	client, ok := s.pool.Get(node.UUID)
 	if !ok {
-		return "", false, "节点未连接"
+		return "", false, "节点未连接", false
 	}
 
 	cmd := &workerpb.PluginCommand{
@@ -673,13 +787,16 @@ func (s *PlayerService) execPluginCommand(inst *model.Instance, action, target s
 		Command:      cmd,
 		Wait:         true,
 	})
-	if err != nil {
-		return "", false, "探针指令调用失败"
+	if err != nil || resp == nil {
+		return "", false, "探针指令调用失败", true
 	}
 	if !resp.Success {
-		return "", false, fallbackMsg(resp.Error)
+		// 旧节点没有结果分类，传输中断也可能发生在实际执行之后。
+		// Bukkit 主线程等待超时会先回失败，已排队的动作仍可能在之后执行。
+		unknown := resp.Outcome != "receipt" || strings.Contains(resp.Error, "超时") || strings.Contains(strings.ToLower(resp.Error), "timeout")
+		return "", false, fallbackMsg(resp.Error), unknown
 	}
-	return resp.Output, true, ""
+	return resp.Output, true, "", false
 }
 
 // fallbackMsg 兜底错误文案。

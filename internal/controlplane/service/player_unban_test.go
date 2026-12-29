@@ -31,7 +31,7 @@ func (w *unbanWorker) SendPluginCommand(_ context.Context, r *workerpb.SendPlugi
 		w.onDispatch()
 	}
 	ok := r.Wait && (r.Command.Action == "unban" || r.Command.Action == "ban") && !w.fail[r.InstanceUuid]
-	return &workerpb.SendPluginCommandResponse{Success: ok, RequestId: r.Command.RequestId}, nil
+	return &workerpb.SendPluginCommandResponse{Success: ok, Outcome: "receipt", RequestId: r.Command.RequestId}, nil
 }
 
 func newUnbanService(t *testing.T, db *gorm.DB) (*PlayerService, *unbanWorker) {
@@ -207,7 +207,7 @@ func TestUnbanConfirmedTargetsOnly(t *testing.T) {
 	for _, allFailed := range []bool{false, true} {
 		name := "partial"
 		if allFailed {
-			name = "no-receipt"
+			name = "all-rejected"
 		}
 		t.Run(name, func(t *testing.T) {
 			db := newPlayerTestDB(t)
@@ -267,7 +267,9 @@ func TestUnbanLegacyRecords(t *testing.T) {
 	require.NoError(t, db.Where("active = ?", true).Find(&active).Error)
 	require.Len(t, active, 2)
 	// 无面板记录的原生封禁仍可按范围操作。
-	res, err = svc.Unban("Bob", PlayerActionScope{}, nil, false)
+	_, err = svc.Unban("Bob", PlayerActionScope{}, nil, false)
+	require.ErrorIs(t, err, ErrBanNotFound)
+	res, err = svc.Unban("Bob", PlayerActionScope{Native: true}, nil, false)
 	require.NoError(t, err)
 	require.Equal(t, 1, res.Succeeded)
 	require.Equal(t, []string{one.UUID, one.UUID}, worker.calls)
@@ -286,17 +288,25 @@ func TestBanRecordTargetsMigration(t *testing.T) {
 			if round == 0 {
 				require.NoError(t, db.Create(&model.BanRecord{PlayerName: "Legacy", Scope: model.BanScopeGlobal, OperatorID: 1}).Error)
 				require.NoError(t, db.Migrator().DropColumn(&model.BanRecord{}, "TargetUUIDs"))
+				require.NoError(t, db.Migrator().DropColumn(&model.BanRecord{}, "UncertainTargetUUIDs"))
+				require.NoError(t, db.Migrator().DropColumn(&model.BanRecord{}, "UnbannedTargetUUIDs"))
+				require.False(t, db.Migrator().HasColumn(&model.BanRecord{}, "UnbannedTargetUUIDs"))
+				require.False(t, db.Migrator().HasColumn(&model.BanRecord{}, "UncertainTargetUUIDs"))
 				require.False(t, db.Migrator().HasColumn(&model.BanRecord{}, "TargetUUIDs"))
 				return
 			}
 			if round == 1 {
-				require.NoError(t, db.Create(&model.BanRecord{PlayerName: "Current", Scope: model.BanScopeGlobal, OperatorID: 1, TargetUUIDs: []string{"a", "b"}}).Error)
+				require.NoError(t, db.Create(&model.BanRecord{PlayerName: "Current", Scope: model.BanScopeGlobal, OperatorID: 1, TargetUUIDs: []string{"a", "b"}, UncertainTargetUUIDs: []string{"c"}, UnbannedTargetUUIDs: []string{"a"}}).Error)
 			}
 			var records []model.BanRecord
 			require.NoError(t, db.Order("id").Find(&records).Error)
 			require.Len(t, records, 2)
 			require.True(t, records[0].Active)
 			require.Nil(t, records[0].TargetUUIDs)
+			require.Nil(t, records[0].UncertainTargetUUIDs)
+			require.Nil(t, records[0].UnbannedTargetUUIDs)
+			require.Equal(t, []string{"a"}, records[1].UnbannedTargetUUIDs)
+			require.Equal(t, []string{"c"}, records[1].UncertainTargetUUIDs)
 			require.Equal(t, []string{"a", "b"}, records[1].TargetUUIDs)
 			t.Logf("启动轮次 %d，旧记录仍有效，目标快照 %v", round, records[1].TargetUUIDs)
 		}()
@@ -322,4 +332,241 @@ func TestUnbanKeepsHiddenNetworkRecord(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, active, 1)
 	require.Equal(t, model.BanScopeNetwork, active[0].Scope)
+}
+
+// 模拟后端先执行，再丢失封禁回执。后续解封必须覆盖所有可能已生效的目标。
+type lostBanReceiptWorker struct {
+	workerpb.WorkerServiceClient
+	missing  string
+	failure  string
+	banned   map[string]bool
+	unbanned []string
+}
+
+func (w *lostBanReceiptWorker) SendPluginCommand(_ context.Context, r *workerpb.SendPluginCommandRequest, _ ...grpc.CallOption) (*workerpb.SendPluginCommandResponse, error) {
+	resp := &workerpb.SendPluginCommandResponse{Success: true, Outcome: "receipt", RequestId: r.Command.RequestId}
+	switch r.Command.Action {
+	case "ban":
+		w.banned[r.InstanceUuid] = true
+		if r.InstanceUuid == w.missing {
+			resp.Success = false
+			switch w.failure {
+			case "rpc":
+				return nil, context.DeadlineExceeded
+			case "timeout":
+				resp.Error = "主线程执行超时"
+			case "legacy":
+				resp.Outcome = ""
+			default:
+				resp.Outcome = "transport"
+			}
+		}
+	case "unban":
+		w.unbanned = append(w.unbanned, r.InstanceUuid)
+		w.banned[r.InstanceUuid] = false
+	}
+	return resp, nil
+}
+
+func TestUnbanIncludesUnacknowledgedTargets(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		single  bool
+		failure string
+	}{
+		{"partial", false, "transport"},
+		{"single", true, "transport"},
+		{"rpc", false, "rpc"},
+		{"unknown-legacy", true, "legacy"},
+		{"main-thread-timeout", false, "timeout"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := newPlayerTestDB(t)
+			svc, _ := newUnbanService(t, db)
+			a := mkBackend(t, db, "a", model.InstanceStatusRunning)
+			b := mkBackend(t, db, "b", model.InstanceStatusRunning)
+			w := &lostBanReceiptWorker{missing: b.UUID, failure: tc.failure, banned: map[string]bool{}}
+			svc.pool.SetWorkerClientForTest("unban-test-node", w)
+			scope := PlayerActionScope{}
+			expected := []string{b.UUID}
+			if tc.single {
+				scope.InstanceID = b.ID
+			}
+			result, err := svc.Ban("Example", scope, 1, nil, false)
+			require.NoError(t, err)
+			require.Equal(t, 1, result.Failed)
+			require.True(t, result.Results[len(result.Results)-1].OutcomeUnknown)
+			require.True(t, w.banned[b.UUID])
+			var record model.BanRecord
+			require.NoError(t, db.First(&record).Error)
+			require.Equal(t, []string{b.UUID}, record.UncertainTargetUUIDs)
+			body, err := json.Marshal(record)
+			require.NoError(t, err)
+			require.NotContains(t, string(body), b.UUID)
+			mkBackend(t, db, "added", model.InstanceStatusRunning)
+			scope.RecordUUID = record.UUID
+			if !tc.single {
+				// 无权覆盖 B 时，A 的成功回执仍不能关闭整条记录。
+				partial, err := svc.Unban("Example", scope, []uint{a.ID}, true)
+				require.NoError(t, err)
+				require.True(t, partial.ScopeIncomplete)
+				require.True(t, w.banned[b.UUID])
+				require.Equal(t, []string{a.UUID}, w.unbanned)
+				var current model.BanRecord
+				require.NoError(t, db.First(&current).Error)
+				require.True(t, current.Active)
+				w.unbanned = nil
+			}
+			res, err := svc.Unban("Example", scope, nil, false)
+			require.NoError(t, err)
+			require.False(t, res.ScopeIncomplete)
+			require.Equal(t, expected, w.unbanned)
+			require.False(t, w.banned[b.UUID])
+			var current model.BanRecord
+			require.NoError(t, db.First(&current).Error)
+			require.False(t, current.Active)
+		})
+	}
+}
+
+func TestUnbanRecordRetryDoesNotExpandOrAffectReban(t *testing.T) {
+	db := newPlayerTestDB(t)
+	svc, worker := newUnbanService(t, db)
+	a := mkBackend(t, db, "a", model.InstanceStatusRunning)
+	b := mkBackend(t, db, "b", model.InstanceStatusRunning)
+	n := model.Network{Name: "group"}
+	require.NoError(t, db.Create(&n).Error)
+	group := PlayerActionScope{NetworkID: n.ID}
+	require.NoError(t, db.Create(&model.NetworkMember{NetworkID: n.ID, InstanceID: a.ID}).Error)
+	_, err := svc.Ban("Example", group, 1, nil, false)
+	require.NoError(t, err)
+	var record model.BanRecord
+	require.NoError(t, db.First(&record).Error)
+	require.NoError(t, db.Create(&model.NetworkMember{NetworkID: n.ID, InstanceID: b.ID}).Error)
+	worker.calls = nil
+	target := PlayerActionScope{RecordUUID: record.UUID}
+	worker.onDispatch = func() {
+		_, err := svc.Unban("Example", target, nil, false)
+		require.ErrorIs(t, err, ErrPlayerActionPending)
+		_, err = svc.Ban("example", group, 1, nil, false)
+		require.ErrorIs(t, err, ErrPlayerActionPending)
+	}
+	res, err := svc.Unban("Example", target, nil, false)
+	require.NoError(t, err)
+	require.Equal(t, 1, res.Succeeded)
+	require.Equal(t, []string{a.UUID}, worker.calls)
+	worker.onDispatch = nil
+	_, err = svc.Ban("Example", group, 1, nil, false)
+	require.NoError(t, err)
+	worker.calls = nil
+	target.NetworkID = n.ID
+	res, err = svc.Unban("Example", target, nil, false)
+	require.NoError(t, err)
+	require.True(t, res.AlreadyUnbanned)
+	require.Zero(t, res.Total)
+	require.Empty(t, worker.calls)
+	active, err := svc.ListBans(BanFilter{ActiveOnly: true})
+	require.NoError(t, err)
+	require.Len(t, active, 1)
+	require.NotEqual(t, record.UUID, active[0].UUID)
+}
+
+func TestUnbanRecordRequiresMatchingVisibleScope(t *testing.T) {
+	db := newPlayerTestDB(t)
+	svc, worker := newUnbanService(t, db)
+	a := mkBackend(t, db, "a", model.InstanceStatusRunning)
+	b := mkBackend(t, db, "b", model.InstanceStatusRunning)
+	require.NoError(t, svc.recordBan("Example", PlayerActionScope{InstanceID: a.ID}, 1, []string{a.UUID}))
+	var record model.BanRecord
+	require.NoError(t, db.First(&record).Error)
+	for _, other := range []PlayerActionScope{
+		{RecordUUID: record.UUID, NetworkID: 1},
+		{RecordUUID: record.UUID, InstanceID: b.ID},
+		{RecordUUID: "missing"},
+	} {
+		_, err := svc.Unban("Example", other, nil, false)
+		require.ErrorIs(t, err, ErrBanNotFound)
+	}
+	scope := PlayerActionScope{RecordUUID: record.UUID}
+	_, err := svc.Unban("Other", scope, nil, false)
+	require.ErrorIs(t, err, ErrBanNotFound)
+	_, err = svc.Unban("Example", scope, []uint{b.ID}, true)
+	require.ErrorIs(t, err, ErrBanNotFound)
+	scope.Native = true
+	_, err = svc.Unban("Example", scope, nil, false)
+	require.ErrorIs(t, err, ErrInvalidBanScope)
+	require.Empty(t, worker.calls)
+}
+
+func TestUnbanLegacySingleEmptySnapshot(t *testing.T) {
+	db := newPlayerTestDB(t)
+	svc, worker := newUnbanService(t, db)
+	one := mkBackend(t, db, "one", model.InstanceStatusRunning)
+	scope := PlayerActionScope{InstanceID: one.ID}
+	// 上一版本在没拿到回执时只留下 target_uuids=[]，新列在数据库里为 NULL。
+	require.NoError(t, svc.recordBan("LegacySingle", scope, 1, []string{}))
+	var old model.BanRecord
+	require.NoError(t, db.First(&old).Error)
+	require.Nil(t, old.UncertainTargetUUIDs)
+	require.Equal(t, []string{}, old.TargetUUIDs)
+	result, err := svc.Unban("LegacySingle", PlayerActionScope{RecordUUID: old.UUID}, nil, false)
+	require.NoError(t, err)
+	require.Equal(t, 1, result.Succeeded)
+	require.Equal(t, []string{one.UUID}, worker.calls)
+	// 新版本对明确拒绝与回执未知分别存储，不能因单服兼容而向确知未封禁的实例下发。
+	worker.fail[one.UUID] = true
+	_, err = svc.Ban("Rejected", scope, 1, nil, false)
+	require.NoError(t, err)
+	var current model.BanRecord
+	require.NoError(t, db.Where("player_name = ?", "Rejected").First(&current).Error)
+	require.Equal(t, []string{}, current.UncertainTargetUUIDs)
+	worker.calls = nil
+	result, err = svc.Unban("Rejected", PlayerActionScope{RecordUUID: current.UUID}, nil, false)
+	require.NoError(t, err)
+	require.Zero(t, result.Total)
+	require.Empty(t, worker.calls)
+}
+
+func TestUnbanRetrySkipsCompletedTargetsAfterReban(t *testing.T) {
+	db := newPlayerTestDB(t)
+	svc, worker := newUnbanService(t, db)
+	a := mkBackend(t, db, "a", model.InstanceStatusRunning)
+	b := mkBackend(t, db, "b", model.InstanceStatusRunning)
+	_, err := svc.Ban("Example", PlayerActionScope{}, 1, nil, false)
+	require.NoError(t, err)
+	var record model.BanRecord
+	require.NoError(t, db.First(&record).Error)
+	target := PlayerActionScope{RecordUUID: record.UUID}
+	worker.calls = nil
+	worker.fail[b.UUID] = true
+	part, err := svc.Unban("Example", target, nil, false)
+	require.NoError(t, err)
+	require.Equal(t, 1, part.Failed)
+	require.Equal(t, 1, part.Succeeded)
+	require.Equal(t, []string{a.UUID, b.UUID}, worker.calls)
+	var pending model.BanRecord
+	require.NoError(t, db.First(&pending).Error)
+	require.True(t, pending.Active)
+	require.Equal(t, []string{a.UUID}, pending.UnbannedTargetUUIDs)
+	// 模拟面板重启。重试旧记录不能影响 A 后来单独下发的封禁。
+	svc = NewPlayerService(db, svc.pool)
+	_, err = svc.Ban("Example", PlayerActionScope{InstanceID: a.ID}, 1, nil, false)
+	require.NoError(t, err)
+	worker.calls = nil
+	worker.fail[b.UUID] = false
+	result, err := svc.Unban("Example", target, nil, false)
+	require.NoError(t, err)
+	require.Equal(t, 1, result.Succeeded)
+	require.Equal(t, []string{b.UUID}, worker.calls)
+	var closed model.BanRecord
+	require.NoError(t, db.First(&closed, record.ID).Error)
+	require.False(t, closed.Active)
+	require.Equal(t, []string{a.UUID, b.UUID}, closed.UnbannedTargetUUIDs)
+	body, err := json.Marshal(closed)
+	require.NoError(t, err)
+	require.NotContains(t, string(body), a.UUID)
+	active, err := svc.ListBans(BanFilter{ActiveOnly: true})
+	require.NoError(t, err)
+	require.Len(t, active, 1)
+	require.Equal(t, a.ID, active[0].ScopeID)
 }
