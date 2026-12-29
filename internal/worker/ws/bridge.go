@@ -30,6 +30,8 @@ const ProbeReadRequestPrefix = "probe-read:"
 const (
 	bridgePongWait  = 90 * time.Second
 	bridgeWriteWait = 10 * time.Second
+	// 只限制向面板上报的频率，控制帧和旧版文本 ping 仍逐条回应。
+	bridgeHeartbeatMinInterval = 5 * time.Second
 )
 
 // 校验错误，供握手与单测区分失败原因。
@@ -164,6 +166,9 @@ type PluginSession struct {
 	notFolia atomic.Bool
 	Conn     *websocket.Conn
 	writeMu  sync.Mutex // 串行化写，避免 ping/pong 与下发指令并发写同一连接
+
+	// 只有本会话的读循环及其同步 ping 回调读写。新连接第一次 ping 立即上报。
+	lastHeartbeat time.Time
 
 	// pending 是本会话上「已下发、待 command_result」的同步等待者，键为 request_id。
 	// 读循环收到匹配的 command_result 时投递到对应 channel；调用方超时/会话断开则清理。
@@ -431,6 +436,10 @@ func (s *PluginBridgeServer) handleSession(session *PluginSession) {
 			return err
 		}
 		err := session.Conn.WriteControl(websocket.PongMessage, []byte(appData), time.Now().Add(bridgeWriteWait))
+		if err == nil {
+			s.emitHeartbeat(session, time.Now())
+			return nil
+		}
 		if errors.Is(err, websocket.ErrCloseSent) {
 			return nil
 		}
@@ -462,6 +471,24 @@ func (s *PluginBridgeServer) handleSession(session *PluginSession) {
 	}
 }
 
+// 心跳让重订阅的面板恢复既有会话的在线状态，不重复触发 connected 的配置补推。
+// 接替中的旧连接不再上报。会话表只在 CommandSession 查找时加锁，回调在锁外执行。
+func (s *PluginBridgeServer) emitHeartbeat(session *PluginSession, now time.Time) {
+	if now.Sub(session.lastHeartbeat) < bridgeHeartbeatMinInterval {
+		return
+	}
+	current, ok := s.CommandSession(session.InstanceID)
+	if !ok || current.session != session {
+		return
+	}
+	session.lastHeartbeat = now
+	s.emit(PluginEvent{
+		InstanceUUID: session.InstanceID,
+		Type:         PluginEventHeartbeat,
+		Timestamp:    now.UnixMilli(),
+	})
+}
+
 // dispatchFrame 分发一帧已解析的上行帧（原始帧，或分片重组出的原帧）。
 //
 // allowChunk=false 表示"这已经是重组结果"，不再尝试分片：重组出的帧若又声明
@@ -473,11 +500,7 @@ func (s *PluginBridgeServer) dispatchFrame(session *PluginSession, msg bridgeMes
 			slog.Debug("发送插件桥心跳响应失败", "instanceId", session.InstanceID, "error", err)
 			return
 		}
-		s.emit(PluginEvent{
-			InstanceUUID: session.InstanceID,
-			Type:         PluginEventHeartbeat,
-			Timestamp:    time.Now().UnixMilli(),
-		})
+		s.emitHeartbeat(session, time.Now())
 	case "hello":
 		// 记录探针自报的平台/版本，供后续事件与连接状态展示携带。
 		session.Platform = msg.Platform

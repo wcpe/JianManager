@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -80,6 +81,32 @@ func newReceiptBridge(t *testing.T, instance string) (*Server, *websocket.Conn, 
 	}
 	nextEvent(ws.PluginEventConnected)
 	return s, conn, nextEvent
+}
+
+// 面板取消订阅时，心跳发送方可能已拿到订阅快照、尚未执行投递。
+// 固定这个交错顺序，避免依赖并发调度或 sleep 才能复现。
+func TestPluginHeartbeatDuringUnsubscribe(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := new(Server)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		stream := &recordingEventStream[workerpb.PluginEvent]{ctx: ctx, events: make(chan *workerpb.PluginEvent, 1)}
+		done := make(chan error, 1)
+		go func() { done <- s.StreamPluginEvents(&workerpb.StreamPluginEventsRequest{}, stream) }()
+		synctest.Wait()
+		require.Len(t, s.pluginEventSubs, 1)
+		inFlight := s.pluginEventSubs[0]
+
+		cancel()
+		synctest.Wait()
+		require.ErrorIs(t, <-done, context.Canceled)
+		require.Empty(t, s.pluginEventSubs)
+		heartbeat := &workerpb.PluginEvent{InstanceUuid: "inst-1", Type: ws.PluginEventHeartbeat}
+		require.NotPanics(t, func() { inFlight <- heartbeat })
+		s.EmitPluginEvent(heartbeat)
+		require.Len(t, inFlight, 1, "后续心跳不能再投递到旧订阅")
+		require.Empty(t, stream.events)
+	})
 }
 
 // TestSendPluginCommand_ReceiptScope 只有同步核心诊断回执不进入事件流。

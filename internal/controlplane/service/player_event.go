@@ -64,7 +64,7 @@ func newPlayerRoster() *playerRoster {
 	return &playerRoster{byInstance: make(map[string]map[string]string)}
 }
 
-// apply 据一条探针事件演进名册。仅处理影响在线集合的事件，其余（heartbeat/chat）忽略。
+// apply 据一条探针事件演进名册。心跳只补齐连接状态，不重置在线集合。
 func (r *playerRoster) apply(evt *workerpb.PluginEvent) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -72,6 +72,11 @@ func (r *playerRoster) apply(evt *workerpb.PluginEvent) {
 	case "connected":
 		// 探针（重）连入：重置该实例名册，避免残留上一会话的陈旧在线。
 		r.byInstance[evt.InstanceUuid] = make(map[string]string)
+	case "heartbeat":
+		// CP 重新订阅时可能错过 connected。心跳证明桥在线，但不能触发重连补推或清空已观察到的玩家。
+		if evt.InstanceUuid != "" {
+			r.ensure(evt.InstanceUuid)
+		}
 	case "disconnected":
 		// 探针断开：在线状态不可知，清空（前端据 connected 标志提示未连入）。
 		delete(r.byInstance, evt.InstanceUuid)
@@ -269,7 +274,7 @@ func (s *PlayerEventService) InstanceUUIDByID(ctx context.Context, id uint) (str
 	return inst.UUID, nil
 }
 
-// IsProbeConnected 返回某实例是否有探针在线（名册存在即视为在线，connected 时建、disconnected 时删）。
+// IsProbeConnected 返回某实例是否有探针在线（名册存在即视为在线，connected 或首个心跳时建、disconnected 时删）。
 func (s *PlayerEventService) IsProbeConnected(instanceUUID string) bool {
 	s.roster.mu.RLock()
 	defer s.roster.mu.RUnlock()

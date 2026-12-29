@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -81,15 +82,16 @@ func (s *Server) StreamPluginEvents(req *workerpb.StreamPluginEventsRequest, str
 	s.pluginEventMu.Unlock()
 
 	defer func() {
+		// 只从订阅表摘除。EmitPluginEvent 可能还持有旧快照，直接关闭会让在途心跳发送 panic。
+		// 本循环是唯一读者，旧快照释放后通道及其缓冲随即可回收。
 		s.pluginEventMu.Lock()
 		for i, sub := range s.pluginEventSubs {
 			if sub == ch {
-				s.pluginEventSubs = append(s.pluginEventSubs[:i], s.pluginEventSubs[i+1:]...)
+				s.pluginEventSubs = slices.Delete(s.pluginEventSubs, i, i+1)
 				break
 			}
 		}
 		s.pluginEventMu.Unlock()
-		close(ch)
 	}()
 
 	slog.Info("StreamPluginEvents 订阅开始", "filter", req.InstanceUuid)
@@ -98,10 +100,7 @@ func (s *Server) StreamPluginEvents(req *workerpb.StreamPluginEventsRequest, str
 		select {
 		case <-stream.Context().Done():
 			return stream.Context().Err()
-		case evt, ok := <-ch:
-			if !ok {
-				return nil
-			}
+		case evt := <-ch:
 			if req.InstanceUuid != "" && evt.InstanceUuid != req.InstanceUuid {
 				continue
 			}

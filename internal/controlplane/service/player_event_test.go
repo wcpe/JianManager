@@ -243,3 +243,15 @@ func TestPlayerEventsSubscribeAfterStop(t *testing.T) {
 	svc.Stop()
 	require.Empty(t, svc.subs)
 }
+
+func TestPlayerRosterRecoversOnHeartbeatAfterResubscribe(t *testing.T) {
+	s := &PlayerEventService{roster: newPlayerRoster()}
+	beat := &workerpb.PluginEvent{InstanceUuid: "game", Type: "heartbeat"}
+	s.roster.apply(beat)
+	require.True(t, s.IsProbeConnected("game"))
+	s.roster.apply(&workerpb.PluginEvent{InstanceUuid: "game", Type: "player_join", PlayerName: "Alex"})
+	s.roster.apply(beat)
+	require.Len(t, s.OnlineSnapshot("game"), 1)
+	s.roster.apply(&workerpb.PluginEvent{InstanceUuid: "game", Type: "disconnected"})
+	require.False(t, s.IsProbeConnected("game"))
+}
