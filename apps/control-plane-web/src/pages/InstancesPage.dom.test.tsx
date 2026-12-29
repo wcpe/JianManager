@@ -349,6 +349,35 @@ describe('InstancesPage（mock 假后端）', () => {
     }
   })
 
+  it('重新展开筛选时，旧环境按原标签查询，不会提交服务端无法识别的环境条件', async () => {
+    const user = userEvent.setup()
+    const searches: URLSearchParams[] = []
+    server.use(
+      http.get(API('/instances/search'), ({ request }) => {
+        searches.push(new URL(request.url).searchParams)
+        return HttpResponse.json({
+          items: [{
+            id: 1, uuid: 'imported-instance', nodeId: 1, name: 'imported-server',
+            type: 'minecraft_java', role: 'backend', processType: 'daemon', status: 'STOPPED',
+            tags: JSON.stringify(['environment:dev', 'namespace:dev']),
+          }],
+          total: 1, page: 1, pageSize: 200,
+        })
+      }),
+    )
+    renderWithProviders(<InstancesPage />, { route: '/instances?view=list&groupBy=none' })
+    await screen.findByText('imported-server')
+    const toggle = screen.getByRole('button', { name: '筛选' })
+    await user.click(toggle)
+    expect(screen.queryByRole('combobox', { name: '标签' })).toBeNull()
+    await user.click(toggle)
+    expect(screen.getByRole('combobox', { name: '环境' })).toBeDisabled()
+    await user.click(screen.getByRole('combobox', { name: '标签' }))
+    await user.click(await screen.findByRole('option', { name: 'environment:dev' }))
+    await waitFor(() => expect(searches.at(-1)?.get('tag')).toBe('environment:dev'))
+    expect(searches.at(-1)?.has('env')).toBe(false)
+  })
+
   it('筛选面板可折叠，避免小屏长工具条横向翻屏', async () => {
     const user = userEvent.setup()
     renderWithProviders(<InstancesPage />, { route: '/instances' })

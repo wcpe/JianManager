@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { envOf, freeTagsOf, collectEnvs, collectTags, groupInstances, groupInstancesByGroupTree, buildGroupTreeSource, groupTreeKey, regionOf, zoneOf, GROUP_DIMENSIONS, dimensionNeedsKeyMap, buildKeyMap, dimensionValueOf } from '@/lib/instances/instance-grouping'
+import { envOf, freeTagsOf, collectInstanceFilterOptions, groupInstances, groupInstancesByGroupTree, buildGroupTreeSource, groupTreeKey, regionOf, zoneOf, GROUP_DIMENSIONS, dimensionNeedsKeyMap, buildKeyMap, dimensionValueOf } from '@/lib/instances/instance-grouping'
 import type { InstanceInfo } from '@/api/instances'
 import type { InstanceGroupNode } from '@/api/instanceGroups'
 
@@ -45,7 +45,7 @@ describe('envOf / freeTagsOf', () => {
   })
 })
 
-describe('collectEnvs / collectTags', () => {
+describe('collectInstanceFilterOptions', () => {
   const list = [
     inst(1, 1, ['env:prod', 'survival']),
     inst(2, 1, ['env:dev', 'survival']),
@@ -53,10 +53,35 @@ describe('collectEnvs / collectTags', () => {
     inst(4, 2, null),
   ]
   it('收集去重排序的环境', () => {
-    expect(collectEnvs(list)).toEqual(['dev', 'prod'])
+    expect(collectInstanceFilterOptions(list).envOptions).toEqual(['dev', 'prod'])
+  })
+  it('旧版环境在侧栏有可读名称，服务端筛选仍使用实际存储的标签', () => {
+    const imported = inst(5, 2, ['environment:dev', 'namespace:dev', 'region:r1'])
+    const native = inst(6, 2, ['env:prod', 'zone:z1'])
+    expect(envOf(imported)).toBe('dev')
+    expect(freeTagsOf(imported)).toEqual([])
+    expect(collectInstanceFilterOptions([imported, native])).toEqual({
+      envOptions: ['prod'],
+      tagOptions: ['environment:dev', 'namespace:dev'],
+    })
+  })
+  it('一次遍历同时收集环境和标签，每个实例的标签字段只取一次', () => {
+    let reads = 0
+    const items = list.map((item) => ({
+      ...item,
+      get tags() {
+        reads++
+        return item.tags
+      },
+    }))
+    expect(collectInstanceFilterOptions(items)).toEqual({
+      envOptions: ['dev', 'prod'],
+      tagOptions: ['lobby', 'survival'],
+    })
+    expect(reads).toBe(items.length)
   })
   it('收集去重排序的自由标签（不含 env）', () => {
-    expect(collectTags(list)).toEqual(['lobby', 'survival'])
+    expect(collectInstanceFilterOptions(list).tagOptions).toEqual(['lobby', 'survival'])
   })
 })
 
