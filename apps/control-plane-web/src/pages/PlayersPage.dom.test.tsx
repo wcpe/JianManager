@@ -1,6 +1,7 @@
 import { beforeAll, describe, it, expect, vi } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/react'
 import { http } from 'msw'
+import { toast } from 'sonner'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders } from '@/test/render'
 import { loginMockUser } from '@/test/auth'
@@ -132,6 +133,48 @@ describe('PlayersPage（mock 假后端）', () => {
     expect(screen.queryByText('Alice')).not.toBeInTheDocument()
     expect(screen.getByText('Bob')).toBeInTheDocument()
     expect(screen.getByText('survival · 1 人')).toBeInTheDocument()
+  })
+
+  it.each([
+    { total: 2, succeeded: 1, failed: 1 },
+    { total: 0, succeeded: 0, failed: 0 },
+    { total: 1, succeeded: 1, failed: 0, scopeIncomplete: true },
+  ])('按原群组解封，未完整生效时不提示成功 $total/$succeeded/$failed', async (result) => {
+    const user = userEvent.setup()
+    loginMockAdmin()
+    const failure = vi.spyOn(toast, 'error')
+    const success = vi.spyOn(toast, 'success')
+    let body: unknown
+    server.use(
+      http.get('/api/v1/bans', () => Response.json([
+        { id: 1, scope: 'network', scopeId: 7, playerName: 'Alice', active: true, createdAt: '2026-01-01' },
+      ])),
+      http.post('/api/v1/players/:name/unban', async ({ request }) => {
+        body = await request.json()
+        return Response.json({ ...result, results: [] })
+      }),
+    )
+    renderWithProviders(<PlayersPage />, { route: '/players?tab=bans' })
+    await user.click(await screen.findByRole('button', { name: '解封' }))
+    const dialog = await screen.findByRole('dialog')
+    await user.click(within(dialog).getByRole('button', { name: '解封' }))
+    await waitFor(() => expect(failure).toHaveBeenCalled())
+    expect(success).not.toHaveBeenCalled()
+    expect(body).toEqual({ networkId: 7 })
+    expect(dialog).toBeVisible()
+    vi.restoreAllMocks()
+  })
+
+  it('白名单只读时不渲染增删表单', async () => {
+    loginMockAdmin()
+    server.use(http.get('/api/v1/instances/:id/whitelist', () => Response.json({
+      available: true, players: ['ReadonlyName'], readOnly: true,
+    })))
+    renderWithProviders(<PlayersPage />, { route: '/players?tab=whitelist' })
+    expect(await screen.findByText('ReadonlyName')).toBeVisible()
+    expect(screen.getByText(/只读/)).toBeVisible()
+    expect(screen.queryByPlaceholderText('输入玩家名加入白名单')).toBeNull()
+    expect(screen.queryByRole('button', { name: '删除' })).toBeNull()
   })
 
   it('解封写操作 → 封禁记录状态联动（生效中 → 已解除）', async () => {

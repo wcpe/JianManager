@@ -80,6 +80,12 @@ interface BanRow {
   operator?: { id: number; username: string }
 }
 
+function banScope({ instanceId, networkId }: { instanceId?: number; networkId?: number }): Pick<BanRow, 'scope' | 'scopeId'> {
+  if (instanceId) return { scope: 'instance', scopeId: instanceId }
+  if (networkId) return { scope: 'network', scopeId: networkId }
+  return { scope: 'global', scopeId: 0 }
+}
+
 /** 单后端白名单行：每实例一条，players 为名单。 */
 interface WhitelistRow {
   id: number
@@ -662,13 +668,12 @@ export const handlers = [
     const denied = requireAuth(info)
     if (denied) return denied
     const name = decodeURIComponent(String(info.params.name))
-    const body = (await info.request.json().catch(() => ({}))) as { reason?: string }
+    const body = (await info.request.json().catch(() => ({}))) as { reason?: string; instanceId?: number; networkId?: number }
     bans.insert({
       uuid: `b-${name}`,
       playerName: name,
       reason: body.reason || '',
-      scope: 'global',
-      scopeId: 0,
+      ...banScope(body),
       operatorId: 1,
       active: true,
       createdAt: new Date().toISOString(),
@@ -690,7 +695,9 @@ export const handlers = [
     const denied = requireAuth(info)
     if (denied) return denied
     const name = decodeURIComponent(String(info.params.name))
-    for (const b of bans.list((x) => x.playerName === name && x.active)) {
+    const { scope, scopeId } = banScope(await info.request.json().catch(() => ({})) as { instanceId?: number; networkId?: number })
+    for (const b of bans.list((x) => x.playerName === name && x.active &&
+      (scope === 'global' || (x.scope === scope && x.scopeId === scopeId)))) {
       bans.update(b.id, { active: false, unbannedAt: new Date().toISOString() })
     }
     return HttpResponse.json({

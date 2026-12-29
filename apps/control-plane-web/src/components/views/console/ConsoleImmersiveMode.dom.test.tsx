@@ -118,6 +118,16 @@ describe('ConsoleImmersiveMode（沉浸工作台受控视图）', () => {
     expect(screen.getByTestId('console-immersive-status-bar')).toHaveTextContent('面板 1/2')
   })
 
+  it('探针在线但 TPS 缺测时显示不可用，在线人数仍显示实测值', () => {
+    renderImmersive({
+      usePaneData: () => ({
+        metrics: { probeAvailable: true, tps: -1, playersAvailable: true, onlinePlayers: 7, cpuPercent: 31 },
+      }),
+    })
+    expect(screen.getByText('TPS').nextElementSibling).toHaveTextContent('不可用')
+    expect(screen.getByText('在线').nextElementSibling).toHaveTextContent('7')
+  })
+
   it('使用动态视口高度，并在卸载时恢复滚动状态与进入前焦点。', () => {
     const restoreTarget = document.createElement('button')
     restoreTarget.textContent = '恢复焦点'

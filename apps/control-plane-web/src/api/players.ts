@@ -203,6 +203,10 @@ export function usePlayerEvents(instanceId: number | null): PlayerEventsState {
     const applyEvent = (evt: PlayerEvent) => {
       const m = rosterRef.current
       switch (evt.type) {
+        case 'heartbeat':
+          // 面板重启后可能错过 connected。心跳只恢复连接，不重排名册或写入事件历史。
+          setState((s) => s.connected ? s : { ...s, connected: true })
+          return
         case 'connected':
           m.clear()
           setState((s) => ({ ...s, connected: true }))
@@ -222,10 +226,7 @@ export function usePlayerEvents(instanceId: number | null): PlayerEventsState {
           break
       }
       emitRoster()
-      // 仅把有意义的玩家事件入事件面板（心跳不入）。
-      if (evt.type !== 'heartbeat') {
-        setState((s) => ({ ...s, events: [evt, ...s.events].slice(0, MAX_EVENTS) }))
-      }
+      setState((s) => ({ ...s, events: [evt, ...s.events].slice(0, MAX_EVENTS) }))
     }
 
     let retryTimer: ReturnType<typeof setTimeout> | null = null

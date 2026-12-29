@@ -5,6 +5,23 @@
  * 避免两处各写一份。
  */
 
+/** 探针用负值表示没有对应的 TPS / MSPT。真实的零值仍是有效读数。 */
+export function tickValue(value: number | null | undefined): number | null {
+  return value != null && Number.isFinite(value) && value >= 0 ? value : null
+}
+
+/** 探针在线不代表两个指标都可采集。卡片着色和关注事项使用同一组有效值及阈值。 */
+export function readTickMetrics(metrics?: { probeAvailable: boolean; tps: number; msptMillis?: number }) {
+  const tps = metrics?.probeAvailable ? tickValue(metrics.tps) : null
+  const msptMillis = metrics?.probeAvailable ? tickValue(metrics.msptMillis) : null
+  return {
+    tps,
+    msptMillis,
+    tpsLow: tps !== null && tps < 18,
+    msptHigh: msptMillis !== null && msptMillis > 50,
+  }
+}
+
 /** 单个世界的实时统计。 */
 export interface WorldMetric {
   name: string

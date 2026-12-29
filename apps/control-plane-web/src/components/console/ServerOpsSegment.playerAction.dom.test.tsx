@@ -92,6 +92,19 @@ describe('ServerOpsSegment 运维能力与玩家治理', () => {
     })
   })
 
+  it('运维快照缺测时不标红 TPS，不给 MSPT 占位文案加单位', async () => {
+    mocks.fetchBusinessManifest.mockResolvedValueOnce(manifest('status'))
+    mocks.dispatchBusiness.mockResolvedValueOnce(output({
+      ...status,
+      tick: { ...status.tick, tps1: -1, mspt: -1, available: false },
+    }))
+    renderWithProviders(<ServerOpsSegment instanceId={1} />)
+    const tps = (await screen.findByText('TPS (1m)')).nextElementSibling
+    expect(tps).toHaveTextContent('不可用')
+    expect(tps).not.toHaveClass('text-destructive')
+    expect(screen.getByText('MSPT').nextElementSibling?.textContent).toBe('不可用')
+  })
+
   it('等待清单后只请求 Folia 支持的配置，读权限不显示写入操作', async () => {
     const user = userEvent.setup()
     let resolve!: (result: ReturnType<typeof manifest>) => void

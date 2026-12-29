@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { useInstanceSearch, type InstanceInfo } from '@/api/instances'
 import { useOnlinePlayers, useKickPlayer, useBanPlayer, useUnbanPlayer, useBans, useWhitelist, useWhitelistAction, usePlayerEvents, type PlayerActionResult } from '@/api/players'
+import { unbanFailure, type BanRecord } from '@/lib/players/player'
 import { useDebounced } from '@/lib/hooks/use-debounced'
 import { useTabParam } from '@/lib/hooks/use-tab-param'
 import { CANDIDATE_LIMIT } from '@/components/views/instances/InstancePicker'
@@ -118,9 +119,19 @@ export default function PlayersPage() {
   // 解封走 DangerConfirm scope=group 的前端角色门禁：包内视图不持鉴权状态，判定结果由本层注入。
 
   /** 解封：成功返回 true（视图据此收起确认弹窗），失败保留弹窗便于重试——与原页 onSuccess 语义一致。 */
-  const handleUnban = async (name: string) => {
+  const handleUnban = async ({ playerName: name, scope, scopeId }: BanRecord) => {
+    const target = scope === 'global' ? {} : scope === 'instance' && scopeId > 0 ? { instanceId: scopeId }
+      : scope === 'network' && scopeId > 0 ? { networkId: scopeId } : undefined
+    if (!target) {
+      toast.error(t('players.unbanNoTarget'))
+      return false
+    }
     try {
-      await unban.mutateAsync({ name })
+      const failure = unbanFailure(await unban.mutateAsync({ name, scope: target }), t)
+      if (failure) {
+        toast.error(failure)
+        return false
+      }
       toast.success(t('players.unbanned', { player: name }))
       return true
     } catch {

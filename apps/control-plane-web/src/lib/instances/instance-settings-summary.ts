@@ -109,15 +109,15 @@ export function summarizeConfigSurface(
 
 /**
  * 将探针的桥接/指标/版本数据归并为设置页可用的状态类别。
- * 查询失败优先于连接状态，避免错误数据被误显示为在线。
+ * 目标制品解析与运行中的探针相互独立，优先展示已确认的在线状态。
  */
 export function classifyProbeStatus(
   input?: InstanceSettingsProbeInput | null,
 ): InstanceSettingsProbeKind {
   if (!input) return 'unknown'
-  if (input.versionError?.trim()) return 'error'
   if (input.probeConnected) return 'connected'
   if (input.metricsActive) return 'metrics-only'
+  if (input.versionError?.trim()) return 'error'
   if (input.versionId === 0) return 'not-installed'
   return 'disconnected'
 }

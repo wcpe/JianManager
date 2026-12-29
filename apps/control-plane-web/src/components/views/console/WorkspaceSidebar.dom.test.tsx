@@ -323,6 +323,13 @@ describe('WorkspaceSidebar（工作区侧栏受控视图·重构件）', () => {
     expect(screen.getByRole('link', { name: '用户管理' })).toBeInTheDocument()
   })
 
+  it('长开发版本保留完整提示，许可入口始终单行显示', () => {
+    const appVersion = '1.2.3-dev+g123456789.integration.2'
+    renderSidebar({ appVersion })
+    expect(screen.getByTitle(`v${appVersion}`)).toHaveClass('truncate')
+    expect(screen.getByRole('link', { name: /开源协议/ })).toHaveClass('shrink-0', 'whitespace-nowrap')
+  })
+
   it('底部偏好块：版本号、许可入口与注入的主题切换。', () => {
     renderSidebar()
     expect(screen.getByText('v1.2.3')).toBeInTheDocument()

@@ -1,3 +1,5 @@
+import type { TFunction } from 'i18next'
+
 /** 
  * 玩家治理的核心契约。
  *
@@ -36,6 +38,7 @@ export interface PlayerActionResult {
   total: number
   succeeded: number
   failed: number
+  scopeIncomplete?: boolean
   results: { instanceId: number; instanceName: string; ok: boolean; output?: string; error?: string }[]
 }
 
@@ -58,6 +61,7 @@ export interface BanRecord {
 export interface WhitelistResult {
   instanceId: number
   available: boolean
+  readOnly?: boolean
   players: string[]
   error?: string
 }
@@ -75,4 +79,13 @@ export interface PlayerActionItem {
   ok: boolean
   output?: string
   error?: string
+}
+
+/** HTTP 成功仅代表取得了回执。范围缺失、零目标或任一失败都不能提示已解封。 */
+export function unbanFailure(result: PlayerActionResult, t: TFunction): string | undefined {
+  if (!result.total) return t('players.unbanNoTarget')
+  if (result.failed || result.succeeded !== result.total) {
+    return t('players.unbanFailed', { succeeded: result.succeeded, failed: result.failed })
+  }
+  if (result.scopeIncomplete) return t('players.unbanIncomplete')
 }

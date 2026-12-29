@@ -402,11 +402,11 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
   const probeBadgeState = useMemo<{ text: string; tone?: 'green' | 'amber' | 'neutral' }>(() => {
     if (!showProbe) return { text: '', tone: 'neutral' }
     if (settingsProbe.isLoading) return { text: '', tone: 'neutral' }
-    const active = !!settingsProbe.data?.probeConnected || !!metrics?.probeAvailable
-    return active
-      ? { text: t('serverConsole.settingsProbeActive'), tone: 'green' }
-      : { text: t('serverConsole.settingsProbeInactive'), tone: 'amber' }
-  }, [showProbe, metrics?.probeAvailable, settingsProbe.data?.probeConnected, settingsProbe.isLoading, t])
+    if (settingsProbe.isError) return { text: '!', tone: 'amber' }
+    if (settingsProbe.data?.probeConnected) return { text: t('serverConsole.settingsProbeActive'), tone: 'green' }
+    if (metrics?.probeAvailable) return { text: t('serverConsole.settingsProbeMetricsOnly'), tone: 'amber' }
+    return { text: t('serverConsole.settingsProbeInactive'), tone: 'amber' }
+  }, [showProbe, metrics?.probeAvailable, settingsProbe.data?.probeConnected, settingsProbe.isLoading, settingsProbe.isError, t])
 
   // 跳转统一走包内 renderLink 插槽（包内不认路由）：两处入口共用一套注入实现。
   const renderLink = useCallback(({ to, className, children }: InstanceConsoleLinkArgs) => (

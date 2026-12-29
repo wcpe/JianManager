@@ -13,11 +13,7 @@
  *   已取到的目标靠 30s 节拍刷新。
  * - 30s 轮询 + `placeholderData: keepPreviousData`（窗口切换期间保留上一批数据，避免整表闪空）。
  *
- * 【缓存放在哪、为什么不放组件状态】它必须是「跨多次请求累积」的，但两条常规路线都被 React
- * 规则拦住：放 state 就得在 effect 里同步 `setState`（`react-hooks/set-state-in-effect`），
- * 放 ref 就得在渲染期读它（`react-hooks/refs`）。因此把读写都收进 **queryFn**
- * （异步、非渲染期，规则允许），渲染期只读 React Query 的 `data`——
- * 累积缓存随查询结果一起被 React Query 管理，组件里没有任何额外状态。
+ * 滚动时在模块级缓存里拼接多次响应。侧栏短窗与列表长窗独立，只有真实响应能更新缓存。
  * @input api/metrics（useMetricSeriesBatch）、InstanceInfo、InstanceMetricSnapshot、HEARTBEAT_SLOTS
  * @output useInstanceWindowMetrics、snapshotFromSeries（导出供针对性测试）
  * @sync InstanceRowMetrics.tsx（快照契约与心跳格数同源）、InstancesPage.tsx（容器装配）
@@ -48,10 +44,10 @@ const MAX_TARGETS = 50
 /** 刷新节拍（毫秒）：与后端采样/轮询周期一致。 */
 const REFRESH_MS = 30_000
 
-/** 缓存值跨过几个节拍后重取（1 = 每拍都刷）。 */
-const STALE_TICKS = 1
+/** 允许两次采样延迟，超过三拍不再把旧值当作当前读数。 */
+const MAX_AGE_MS = 3 * REFRESH_MS
 
-/** 一条缓存：快照 + 取得时的节拍号（节拍号决定它何时算过期）。 */
+/** 使用绝对时间，卸载重挂后不会沿用上一组件的相对计数。 */
 interface CachedSnapshot {
   snapshot: InstanceMetricSnapshot
   tick: number
@@ -73,26 +69,26 @@ interface CachedSnapshot {
  *   `resetWindowMetricsCache()`（或改为按租户分桶）。
  * - 测试间会残留 → 用 `resetWindowMetricsCache()` 在每个用例前清空。
  */
-const snapshotCache = new Map<string, CachedSnapshot>()
+const fullCache = new Map<string, CachedSnapshot>()
+const lightCache = new Map<string, CachedSnapshot>()
 
 /** 窗口取数区间与粒度：1h raw（30s 采样）——心跳带取末 40 点 ≈ 近 20 分钟。 */
 const WINDOW_RANGE: MetricRange = '1h'
 const WINDOW_RESOLUTION: MetricResolution = 'raw'
 
-/** 
- * 轻量模式的区间与粒度（侧栏用）：只需要**末点**（当前人数 / 上限 / TPS / CPU / 内存），
- * 不需要 1h 的 120 个采样点，更不需要心跳带（侧栏不画心跳带，悬停卡的心跳来自同一批数据，
- * 但侧栏滚一屏就是几十台——1h raw × 5 指标 × 30 台，实测响应 575KB）。
- *
- * 取 `1h + 5m` 聚合档：走预聚合表 `metric_rollup5ms`（后端 `queryPoints` 的三档选择），
- * **每个目标每指标只有 12 个桶**（1h ÷ 5m），而 1h raw 是 120 个点——小一个数量级。
- * 末点即「最近一个 5 分钟桶」，对侧栏完全够用（它本来就是 30s 刷新一次的近似值）。
- *
- * 【为什么不用 24h + 5m】桶数 = 区间 ÷ 粒度：24h ÷ 5m = 288 个桶，比 1h raw 的 120 点还多，
- * 实测响应反而从 575KB 涨到 915KB。选档位的判据是**桶数**，不是粒度名字看起来更「粗」。
- */
-const LIGHT_RANGE: MetricRange = '1h'
-const LIGHT_RESOLUTION: MetricResolution = '5m'
+/** 侧栏 5m raw 约 10 个样本，比 1h 聚合的 12 个桶更少，且不混入上一小时的旧 CPU 口径。 */
+const LIGHT_RANGE = '5m'
+
+/** CPU 只看最新原始样本，以服务端查询结束时间判断新鲜度，避免浏览器时钟偏差。 */
+function latestCpu(points: SeriesPoint[], asOf?: number): number | null {
+  const point = points.at(-1)
+  if (point?.avg == null || !Number.isFinite(point.avg) || point.avg < 0) return null
+  if (asOf != null && Number.isFinite(asOf)) {
+    const sampledAt = Date.parse(point.ts)
+    if (!Number.isFinite(sampledAt) || asOf - sampledAt >= MAX_AGE_MS) return null
+  }
+  return point.avg
+}
 
 /** 末点有效值（avg 口径，与图表一致）；全为缺测时 null。 */
 function lastAvg(points: SeriesPoint[]): number | null {
@@ -104,12 +100,15 @@ function lastAvg(points: SeriesPoint[]): number | null {
 }
 
 /** 单实例序列组 → 行内快照（纯函数，导出供针对性测试）。 */
-export function snapshotFromSeries(series: MetricSeries[]): InstanceMetricSnapshot {
+export function snapshotFromSeries(series: MetricSeries[], asOf?: number): InstanceMetricSnapshot {
   const byKey = new Map(series.map((s) => [s.metricKey, s]))
-  const tpsPoints = byKey.get('inst_tps')?.points ?? []
+  // 兼容旧面板写入的 -1，避免把代理服缺测当作停摆或绘制负值。
+  const tpsPoints = (byKey.get('inst_tps')?.points ?? []).map((p) =>
+    p.avg != null && p.avg < 0 ? { ...p, avg: null } : p,
+  )
   return {
     tps: lastAvg(tpsPoints),
-    cpuPct: lastAvg(byKey.get('inst_cpu_pct')?.points ?? []),
+    cpuPct: latestCpu(byKey.get('inst_cpu_pct')?.points ?? [], asOf),
     memUsedBytes: lastAvg(byKey.get('inst_heap_used')?.points ?? []),
     players: lastAvg(byKey.get('inst_players_online')?.points ?? []),
     playersMax: lastAvg(byKey.get('inst_players_max')?.points ?? []),
@@ -157,14 +156,12 @@ function thin(points: SeriesPoint[]): { ts: string; value: number }[] {
 export function useInstanceWindowMetrics(
   visible: InstanceInfo[],
   options: {
-    /** 
-     * 轻量模式（侧栏用）：只要末点值，`range/resolution` 换成预聚合档以大幅缩小响应。
-     * 代价是心跳带只有 5 分钟粒度的粗格——侧栏不展示心跳，故无影响。
-     */
+    /** 侧栏只取 5 分钟原始样本，列表仍保留 1 小时的缩略图和心跳。 */
     light?: boolean
   } = {},
 ): Map<string, InstanceMetricSnapshot> {
   const light = options.light === true
+  const snapshotCache = light ? lightCache : fullCache
   const targetIds = useMemo(() => {
     const seen = new Set<string>()
     for (const inst of visible) {
@@ -187,9 +184,12 @@ export function useInstanceWindowMetrics(
    * 刷新节拍：每 `REFRESH_MS` 推进一次，是「同一批目标再拉一遍」的唯一表达方式
    * （查询键不变就永远命中缓存），同时作为缓存过期判定的基准。
    */
-  const [tick, setTick] = useState(0)
+  const [tick, setTick] = useState(() => Date.now())
   useEffect(() => {
-    const timer = window.setInterval(() => setTick((n) => n + 1), REFRESH_MS)
+    const timer = window.setInterval(() => {
+      const now = Date.now()
+      setTick((previous) => Math.max(now, previous + REFRESH_MS))
+    }, REFRESH_MS)
     return () => window.clearInterval(timer)
   }, [])
 
@@ -203,40 +203,42 @@ export function useInstanceWindowMetrics(
       stableIds
         .filter((uuid) => {
           const hit = snapshotCache.get(uuid)
-          return !hit || tick - hit.tick >= STALE_TICKS
+          return !hit || tick - hit.tick >= REFRESH_MS
         })
         .slice(0, MAX_TARGETS),
-    [stableIds, tick],
+    [snapshotCache, stableIds, tick],
   )
 
-  const { data } = useMetricSeriesBatch({
+  const { data, isPlaceholderData } = useMetricSeriesBatch({
     scope: 'instance',
     targetIds: fetchIds,
     range: light ? LIGHT_RANGE : WINDOW_RANGE,
     metrics: WINDOW_METRIC_KEYS,
-    resolution: light ? LIGHT_RESOLUTION : WINDOW_RESOLUTION,
+    resolution: WINDOW_RESOLUTION,
     refreshToken: tick,
   })
 
   return useMemo(() => {
-    // 新到的一批并入模块级缓存（渲染期纯写一个普通容器，非 state / 非 ref）。
-    if (data) {
+    // keepPreviousData 可能来自另一种粒度或上一拍，不能给它续期或写进当前窗口。
+    if (data && !isPlaceholderData) {
+      const asOf = Date.parse(data.to)
       for (const [uuid, series] of Object.entries(data.series)) {
-        snapshotCache.set(uuid, { snapshot: snapshotFromSeries(series), tick })
+        snapshotCache.set(uuid, { snapshot: snapshotFromSeries(series, asOf), tick })
       }
     }
     // 只返回视口内目标的快照：滑出视口的旧值不参与渲染。
     const out = new Map<string, InstanceMetricSnapshot>()
     for (const uuid of stableIds) {
       const hit = snapshotCache.get(uuid)
-      if (hit) out.set(uuid, hit.snapshot)
+      if (hit && tick - hit.tick < MAX_AGE_MS) out.set(uuid, hit.snapshot)
     }
     return out
     // `data` 到场即重建；`tick`/`stableIds` 变化时视口或新鲜度变了，同样要重算。
-  }, [data, stableIds, tick])
+  }, [data, isPlaceholderData, snapshotCache, stableIds, tick])
 }
 
 /** 清空累积缓存（测试用：模块级容器跨用例会残留）。 */
 export function resetWindowMetricsCache(): void {
-  snapshotCache.clear()
+  fullCache.clear()
+  lightCache.clear()
 }

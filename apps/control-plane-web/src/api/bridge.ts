@@ -33,6 +33,8 @@ export interface BridgeStatus {
   pendingReloads: number
   /** 探针协议版本。 */
   probeVersion: string
+  /** 插件自报的运行版本，旧版探针不提供。 */
+  runningVersion?: string
   /** 本次快照的采集时刻（RFC3339）。 */
   fetchedAt?: string
   /** 降级原因（节点未连 / 探针未连 / 查询失败）；正常时缺省。 */

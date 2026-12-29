@@ -1,4 +1,5 @@
-import { beforeAll, describe, it, expect } from 'vitest'
+import { beforeAll, describe, it, expect, vi } from 'vitest'
+import { toast } from 'sonner'
 import { http, HttpResponse } from 'msw'
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -158,8 +159,7 @@ describe('InstancePlayersSegment（mock 假后端）', () => {
     expect((banBody as unknown as { reason?: string })?.reason).toBe('违规')
   })
 
-  it('封禁列表全量渲染（不按实例过滤），生效封禁带 scope 徽章且可解封', async () => {
-    const user = userEvent.setup()
+  it('封禁列表全量渲染，跨范围记录引导到玩家管理', async () => {
     loginMockAdmin()
     renderWithProviders(<InstancePlayersSegment instanceId={1} />)
 
@@ -176,15 +176,65 @@ describe('InstancePlayersSegment（mock 假后端）', () => {
     expect(within(grieferRow).getByText('全局')).toBeInTheDocument()
     expect(within(bansPanel).getByText('Spammer')).toBeInTheDocument()
 
-    // 解封 Griefer：行内「解封」→ DangerConfirm，确认后状态联动为「已解除」。
-    await user.click(within(grieferRow).getByRole('button', { name: '解封' }))
+    expect(within(grieferRow).queryByRole('button', { name: '解封' })).toBeNull()
+    expect(within(grieferRow).getByRole('link')).toHaveAttribute('href', '/players?tab=bans')
+  })
+
+  it('本服解封失败保留封禁记录和确认弹窗', async () => {
+    loginMockAdmin()
+    const user = userEvent.setup()
+    const fail = vi.spyOn(toast, 'error')
+    const success = vi.spyOn(toast, 'success')
+    let body: unknown
+    server.use(
+      http.get(API('/bans'), () => HttpResponse.json([
+        { id: 1, scope: 'instance', scopeId: 1, playerName: 'Alice', active: true, createdAt: '2026-01-01' },
+      ])),
+      http.post(API('/players/:name/unban'), async ({ request }) => {
+        body = await request.json()
+        return HttpResponse.json({ total: 1, succeeded: 0, failed: 1, results: [{ ok: false }] })
+      }),
+    )
+    renderWithProviders(<InstancePlayersSegment instanceId={1} />)
+    await user.click(await within(panelByTitle('封禁记录')).findByRole('button', { name: '解封' }))
     const dialog = await screen.findByRole('dialog', { name: '解封玩家' })
     await user.click(within(dialog).getByRole('button', { name: '解封' }))
+    await waitFor(() => expect(fail).toHaveBeenCalledWith(expect.stringContaining('成功 0，失败 1')))
+    expect(body).toEqual({ instanceId: 1 })
+    expect(success).not.toHaveBeenCalled()
+    expect(dialog).toBeVisible()
+    expect(within(panelByTitle('封禁记录')).getByText('Alice').closest('tr')).toHaveTextContent('生效中')
+    vi.restoreAllMocks()
+  })
 
-    await waitFor(() => {
-      const after = within(panelByTitle('封禁记录')).getByText('Griefer').closest('tr') as HTMLElement
-      expect(within(after).getByText('已解除')).toBeInTheDocument()
-    })
+  it('单服记录可在实例内确认解封，仅成功后收起弹窗并刷新台账', async () => {
+    loginMockAdmin()
+    const user = userEvent.setup()
+    renderWithProviders(<InstancePlayersSegment instanceId={1} />)
+    const online = panelByTitle('在线玩家')
+    await within(online).findByText('Alice')
+    await user.click(within(playerRow(online, 'Alice')).getByRole('button', { name: '封禁' }))
+    const ban = await screen.findByRole('dialog', { name: '封禁玩家' })
+    await user.click(within(ban).getByRole('button', { name: '封禁' }))
+    const bans = within(panelByTitle('封禁记录'))
+    await user.click(await bans.findByRole('button', { name: '解封' }))
+    const unban = await screen.findByRole('dialog', { name: '解封玩家' })
+    await user.click(within(unban).getByRole('button', { name: '解封' }))
+    await waitFor(() => expect(unban).not.toBeInTheDocument())
+    expect(bans.getByText('Alice').closest('tr')).toHaveTextContent('已解除')
+  })
+
+  it('只读白名单展示成员，收起写入口', async () => {
+    loginMockAdmin()
+    server.use(http.get(API('/instances/1/whitelist'), () => HttpResponse.json({
+      instanceId: 1, available: true, players: ['WhitelistName'], readOnly: true,
+    })))
+    renderWithProviders(<InstancePlayersSegment instanceId={1} />)
+    const whitelist = within(panelByTitle('白名单'))
+    expect(await whitelist.findByText('WhitelistName')).toBeVisible()
+    expect(whitelist.getByText(/只读/)).toBeVisible()
+    expect(whitelist.queryByRole('textbox')).toBeNull()
+    expect(whitelist.queryByRole('button', { name: '删除' })).toBeNull()
   })
 
   it('探针未提供白名单查询时不误报离线或零人，也不展示无法使用的表单', async () => {
@@ -253,10 +303,10 @@ describe('InstancePlayersSegment（mock 假后端）', () => {
     expect(bans).toHaveClass('max-h-full', 'min-h-0', 'flex-none')
     expect((within(bans).getByText('Griefer').closest('table') as HTMLElement).parentElement?.parentElement).toHaveClass('overflow-auto')
 
-    // 三块各自的入口动作都还在且可点：白名单删除、封禁解封、在线踢出（点开确认弹窗为止）。
+    // 三块各自的入口动作都还在且可点：白名单删除、跨范围封禁管理、在线踢出（点开确认弹窗为止）。
     expect(within(playerRow(whitelist, 'Bob')).getByRole('button', { name: '删除' })).toBeEnabled()
     const grieferRow = within(bans).getByText('Griefer').closest('tr') as HTMLElement
-    expect(within(grieferRow).getByRole('button', { name: '解封' })).toBeEnabled()
+    expect(within(grieferRow).getByRole('link', { name: '玩家管理' })).toHaveAttribute('href', '/players?tab=bans')
     await user.click(within(playerRow(online, 'Alice')).getByRole('button', { name: '踢出' }))
     expect(await screen.findByRole('dialog', { name: '踢出玩家' })).toBeInTheDocument()
   })

@@ -3,6 +3,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { dispatchBusiness, fetchBusinessManifest } from '@/api/business'
 import { executeBusinessBatch, previewBusinessBatch } from '@/api/businessBatch'
+import { tickValue } from '@/lib/instances/instance-metrics'
 import { newUUID } from '@/lib/shared/uuid'
 import { Button } from '@jianmanager/ui/components/button'
 import { Checkbox } from '@jianmanager/ui/components/checkbox'
@@ -300,6 +301,8 @@ function StatusSection({ instanceId, canUpdate }: SectionProps) {
 
   const data = status.data
   if (data === undefined) return null
+  const tps = tickValue(data.tick.tps1)
+  const mspt = tickValue(data.tick.mspt)
 
   return (
     <>
@@ -307,10 +310,10 @@ function StatusSection({ instanceId, canUpdate }: SectionProps) {
         <Stat label="在线玩家" value={`${data.server.onlinePlayers}`} unit={`/ ${data.server.maxPlayers}`} />
         <Stat
           label="TPS (1m)"
-          value={data.tick.tps1 < 0 ? '不可用' : data.tick.tps1.toFixed(2)}
-          tone={data.tick.tps1 >= 19 ? 'text-status-success' : data.tick.tps1 >= 15 ? 'text-amber-600' : 'text-destructive'}
+          value={tps?.toFixed(2) ?? '不可用'}
+          tone={tps === null ? undefined : tps >= 19 ? 'text-status-success' : tps >= 15 ? 'text-amber-600' : 'text-destructive'}
         />
-        <Stat label="MSPT" value={data.tick.mspt < 0 ? '不可用' : data.tick.mspt.toFixed(2)} unit="ms" />
+        <Stat label="MSPT" value={mspt?.toFixed(2) ?? '不可用'} unit={mspt === null ? undefined : 'ms'} />
         <Stat label="堆内存" value={`${data.jvm.heapUsedMb}`} unit={`/ ${data.jvm.heapMaxMb} MB`} />
       </div>
 

@@ -25,7 +25,8 @@ function statusWith(overrides: Partial<BridgeStatus> = {}): BridgeStatus {
     queueDepth: 0,
     droppedFrames: 0,
     pendingReloads: 0,
-    probeVersion: '1.2.3',
+    probeVersion: '2',
+    runningVersion: '1.2.3',
     fetchedAt: new Date().toISOString(),
     ...overrides,
   }
@@ -39,7 +40,8 @@ describe('BridgeStatusPanel', () => {
       <BridgeStatusPanel status={statusWith()} onRefresh={noop} />,
     )
     expect(screen.getByText('已连接')).toBeInTheDocument()
-    expect(screen.getByText(/1\.2\.3/)).toBeInTheDocument()
+    expect(screen.getByText('探针 1.2.3')).toBeInTheDocument()
+    expect(screen.getByText('桥协议 2')).toBeInTheDocument()
   })
 
   it('未连接时显示未连接，而不是空态', () => {

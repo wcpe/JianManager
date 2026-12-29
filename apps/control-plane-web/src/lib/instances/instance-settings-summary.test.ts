@@ -60,10 +60,12 @@ describe('instance-settings-summary', () => {
       expect(classifyProbeStatus({ probeConnected: false, metricsActive: false, versionId: 1 })).toBe('disconnected')
     })
 
-    it('缺省数据未知，版本错误优先归为失败', () => {
+    it('缺省数据未知，下发目标解析失败不能掩盖运行状态', () => {
       expect(classifyProbeStatus()).toBe('unknown')
       expect(classifyProbeStatus(null)).toBe('unknown')
-      expect(classifyProbeStatus({ probeConnected: true, versionError: '制品解析失败' })).toBe('error')
+      expect(classifyProbeStatus({ probeConnected: true, versionError: '制品解析失败' })).toBe('connected')
+      expect(classifyProbeStatus({ metricsActive: true, versionError: '制品解析失败' })).toBe('metrics-only')
+      expect(classifyProbeStatus({ versionError: '制品解析失败' })).toBe('error')
     })
   })
 })

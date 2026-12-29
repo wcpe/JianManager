@@ -1,11 +1,13 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import api from '@/api/client'
 
-/** 探针在线更新状态（409）：连接状态 + 当前解析版本 + 上次推送时间。 */
+/** 探针在线更新状态（409）：桥连接状态 + 运行版本 + 解析目标版本 + 上次推送时间。 */
 export interface ProbeUpdateStatus {
   instanceId: number
   instanceUuid: string
   probeConnected: boolean
+  /** 由当前桥会话报告。旧探针或断线时缺省。 */
+  runningVersion?: string
   versionId: number
   version: string
   versionSha256: string
@@ -38,7 +40,7 @@ export interface ProbeUpdateResult {
   message: string
 }
 
-/** 查询某实例探针在线更新状态（连接/内嵌版本/上次推送）。 */
+/** 查询某实例探针在线更新状态（连接/运行版本/下发目标/上次推送）。 */
 export function useProbeUpdateStatus(instanceId: number, enabled = true) {
   return useQuery({
     queryKey: ['probe-update', instanceId],

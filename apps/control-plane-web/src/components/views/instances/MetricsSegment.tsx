@@ -19,11 +19,13 @@ export type MetricsNotice = (kind: 'success' | 'error', message: string) => void
 
 /** 探针更新卡所需的全部数据；`null` 表示不渲染（能力不适用或状态未就绪）。 */
 export interface ProbeUpdateCardData {
-  /** 插件桥 WS 名册是否连上。 */
+  /** 插件桥是否有活动会话。 */
   bridgeConnected: boolean
   /** 运行时 metrics 是否采得到（与 TPS 同源）。 */
   metricsActive: boolean
-  /** 当前解析版本。 */
+  /** 当前桥会话报告的插件版本，未知时不回填目标版本。 */
+  runningVersion?: string
+  /** 配置解析出的下发目标版本。 */
   version: string
   /** 版本来源（继承/实例自选等）。 */
   versionOrigin?: string
@@ -59,7 +61,7 @@ export interface ResourceLimitData {
  * 实例可显式选择已缓存版本或恢复继承；切换后立即通知 Worker 拉取，但只在下次重启生效。
  *
  * 连接态分两路（真机 F2 修正）：
- * - 插件桥 WS 名册（st.probeConnected）：玩家事件/业务写依赖
+ * - 插件桥 WS 会话（st.probeConnected）：玩家事件/业务写依赖
  * - 运行时 metrics.probeAvailable：Worker 抓 /metrics 成功即视为探针在跑（控制台 TPS 同源）
  * 二者任一为真 → 展示「运行中」；仅桥连成功 → 「已连接」；否则「未连接」。
  * 未选择可用版本不影响「探针已在实例内运行」的事实。
