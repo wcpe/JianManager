@@ -77,6 +77,32 @@ func registerTopologyRelease(protected *gin.RouterGroup, svc *service.TopologyRe
 	}
 }
 
+func registerTopologyLock(protected *gin.RouterGroup, svc *service.TopologyReleaseService, manifests *gitops.ManifestService, authz *service.AuthzService, audit *service.AuditService) {
+	protected.POST("/gitops/topology/locks", manifestAudit(audit), middleware.RequirePerm("release.read"), middleware.RequirePerm("release.write"), func(c *gin.Context) {
+		if middleware.GetAgentPrincipal(c) != nil || middleware.GetUserTokenPrincipal(c) != nil || !middleware.IsPlatformAdmin(c) || currentUserID(c) == 0 {
+			topologyError(c, service.ErrTopologyForbidden)
+			return
+		}
+		var in gitops.TopologyLockRequest
+		if !decodeManifestJSON(c, &in) {
+			manifestError(c, gitops.ErrInvalidRequest)
+			return
+		}
+		if !svc.AllowsNamespace(in.Environment) {
+			topologyError(c, service.ErrTopologyForbidden)
+			return
+		}
+		ctx := gitops.WithManifestTargetAccess(c.Request.Context(), manifestTargetCheck(c, authz))
+		id, err := manifests.CreateTopologyLock(ctx, in)
+		if err != nil {
+			topologyError(c, err)
+			return
+		}
+		c.Set(manifestAuditTarget, id)
+		c.JSON(http.StatusOK, gin.H{"artifactLockId": id})
+	})
+}
+
 func topologyError(c *gin.Context, err error) {
 	status, code := http.StatusConflict, "TOPOLOGY_DRIFT"
 	switch {

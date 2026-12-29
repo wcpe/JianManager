@@ -86,6 +86,23 @@ func (s *ManifestService) LoadTopology(ctx context.Context, actor, id uint) (top
 	if actual.Path != expected.Path || actual.Digest != expected.Digest {
 		return zero, ErrInputChanged
 	}
+	if strings.HasPrefix(m.ArtifactLockID, topologyLockPrefix) {
+		lock, err := s.artifactLock(ctx, m.ArtifactLockID)
+		if err != nil {
+			return zero, err
+		}
+		entries, err := parseArtifactLock(lock)
+		if err != nil || !lockMatches(lock, entries, m.ArtifactLockDigest) {
+			return zero, ErrMissingArtifactDigest
+		}
+		input := ManifestCreateRequest{Environment: m.Environment, ArtifactLockID: m.ArtifactLockID, SourceCommit: m.SourceCommit}
+		for _, target := range snaps {
+			input.TargetIDs = append(input.TargetIDs, target.TargetID)
+		}
+		if err = s.checkTopologyLock(ctx, input, files, entries); err != nil {
+			return zero, err
+		}
+	}
 	if err := validateTopologyInstances(declaration, files, items); err != nil {
 		return zero, err
 	}

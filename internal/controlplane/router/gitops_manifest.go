@@ -147,6 +147,8 @@ func manifestAudit(audit *service.AuditService) gin.HandlerFunc {
 		}
 		action, targetType := "", "release_manifest"
 		switch c.FullPath() {
+		case "/api/v1/gitops/topology/locks":
+			action, targetType = "gitops.topology.lock", "release_artifact_lock"
 		case "/api/v1/gitops/manifests/:id/topology/preview":
 			action = "gitops.topology.preview"
 		case "/api/v1/gitops/manifests/:id/topology/apply":

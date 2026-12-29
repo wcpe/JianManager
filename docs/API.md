@@ -1757,11 +1757,14 @@
 
 | 请求 | 权限与参数 | 结果 |
 |---|---|---|
+| `POST /api/v1/gitops/topology/locks` | 平台管理员本人提交 `sourceCommit`、`environment`、`targetIds`、`expectedRevision`，环境须在白名单内 | 200，返回可供创建清单使用的 `artifactLockId`。仅冻结 Git 中与目标实例对应的身份文件，重复请求复用相同配置锁 |
 | `POST /api/v1/gitops/manifests/:id/topology/preview` | 平台管理员本人，提交 `{"operation":"apply"}` 或 `{"operation":"rollback"}` | 200，返回 `plan`、`planDigest`、虚拟大区差异 `changes` 和 `alreadyApplied` |
 | `POST /api/v1/gitops/manifests/:id/topology/apply` | 同一申请人提交 `{"planDigest":"预览返回值","reason":"变更理由"}` | 202，返回 `approvalId`、`status` 和 `created`，待审重复请求复用审批单 |
 | `POST /api/v1/gitops/manifests/:id/topology/rollback` | 使用已核对发布过的历史清单 ID 和该次回滚预览摘要，必填理由 | 202，独立审批，按新版本重发旧映射 |
 | `GET /api/v1/gitops/topology/approvals/:id/preview` | 复核人持有 `approval.decide`，参数为待审批单 ID | 200，复算差异并核对审批冻结摘要 |
 | `POST /api/v1/approvals/:id/approve` 或 `/reject` | 另一位拥有 `approval.decide` 的用户人工操作 | 沿用审批中心，执行结果由 `GET /api/v1/approvals/:id` 查询 |
+
+仅发布拓扑时可先创建配置锁，再用同一提交、环境、目标和来源修订调用 `POST /api/v1/gitops/manifests`，附上服务端返回的锁编号。通过 `POST /api/v1/gitops/manifests/:id/verify` 后再预览。锁记录标识、路径和摘要，不含配置正文，不代表插件或核心已交付。选择既有制品锁的发布仍执行原有目录和摘要校验。
 
 发布使用人类会话，申请人必须仍能访问自己创建的已验证发布清单。提交和执行均校验基线。审批后 JM 再次核实双方权限、清单、绑定及目标实例快照。Beacon 以期望版本和摘要为条件执行写入。网络故障、408、429 和 5xx 最多尝试三轮，每次重发前先回读。已按同一来源提交和摘要生效时只对账。持续失败需重新预览、重新审批。4xx 拒绝、版本或数据漂移不会盲目覆盖。
 

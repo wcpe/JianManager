@@ -67,6 +67,11 @@ type TopologyPreview struct {
 	AlreadyApplied bool                        `json:"alreadyApplied"`
 }
 
+// AllowsNamespace 与预览和执行共用同一份发布白名单。
+func (s *TopologyReleaseService) AllowsNamespace(ns string) bool {
+	return s != nil && ns != "" && slices.Contains(s.namespaces, ns)
+}
+
 func planDigest(plan TopologyPlan) string {
 	raw, _ := json.Marshal(plan)
 	return fmt.Sprintf("%x", sha256.Sum256(raw))
@@ -88,7 +93,7 @@ func (s *TopologyReleaseService) load(ctx context.Context, actor, id uint, op st
 	if err != nil {
 		return empty, zero, err
 	}
-	if !slices.Contains(s.namespaces, release.Environment) {
+	if !s.AllowsNamespace(release.Environment) {
 		return empty, zero, ErrTopologyForbidden
 	}
 	m, err := s.manifests.LoadTopology(ctx, actor, id)
@@ -110,7 +115,7 @@ func (s *TopologyReleaseService) load(ctx context.Context, actor, id uint, op st
 	targets := map[string]model.InstanceRole{}
 	for _, snap := range snaps {
 		var inst model.Instance
-		if !snap.Authorized || snap.TargetID == 0 || db.First(&inst, snap.TargetID).Error != nil || uint64(inst.UpdatedAt.UnixNano()) != snap.InstanceRevision {
+		if !snap.Authorized || snap.TargetID == 0 || db.First(&inst, snap.TargetID).Error != nil || !gitops.TargetMatches(release.ArtifactLockID, inst, snap) {
 			return empty, zero, gitops.ErrInputChanged
 		}
 		if _, dup := targets[inst.Name]; dup {

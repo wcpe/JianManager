@@ -425,6 +425,9 @@ func setupWithAccessLog(svcs *Services, jwtSecret string, access gin.LoggerConfi
 	}
 	if svcs.TopologyRelease != nil {
 		registerTopologyRelease(protected, svcs.TopologyRelease, svcs.Audit)
+		if svcs.GitOpsManifest != nil {
+			registerTopologyLock(protected, svcs.TopologyRelease, svcs.GitOpsManifest, svcs.Authz, svcs.Audit)
+		}
 	}
 	if svcs.GitOpsManifest != nil {
 		registerGitOpsManifest(protected, svcs.GitOpsManifest, svcs.Authz, svcs.Audit)

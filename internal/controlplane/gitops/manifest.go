@@ -203,7 +203,7 @@ func (s *ManifestService) Create(ctx context.Context, actor uint, in ManifestCre
 	if err != nil {
 		return ManifestCreateResult{}, err
 	}
-	targetDigest, snapshots, err := s.collectTargets(ctx, actor, in.Environment, in.TargetIDs)
+	targetDigest, snapshots, err := s.collectTargets(ctx, actor, in.Environment, in.TargetIDs, in.ArtifactLockID)
 	if err != nil {
 		return ManifestCreateResult{}, err
 	}
@@ -394,6 +394,9 @@ func (s *ManifestService) collectItems(ctx context.Context, actor uint, src mode
 		return nil, "", ErrSourceUnavailable
 	}
 	files = filterEnvironmentFiles(files, in.Environment)
+	if err := s.checkTopologyLock(ctx, in, files, locks); err != nil {
+		return nil, "", err
+	}
 	topologyManifest, declaration, err := topologyFromFiles(files, in.Environment)
 	if err != nil {
 		return nil, "", err
@@ -625,7 +628,7 @@ func containsTarget(ids []uint, id uint) bool {
 	return false
 }
 
-func (s *ManifestService) collectTargets(ctx context.Context, actor uint, environment string, ids []uint) (string, []model.ReleaseManifestTargetSnapshot, error) {
+func (s *ManifestService) collectTargets(ctx context.Context, actor uint, environment string, ids []uint, lockID string) (string, []model.ReleaseManifestTargetSnapshot, error) {
 	var instances []model.Instance
 	if err := s.db.WithContext(ctx).Where("id IN ?", ids).Find(&instances).Error; err != nil {
 		return "", nil, err
@@ -655,11 +658,16 @@ func (s *ManifestService) collectTargets(ctx context.Context, actor uint, enviro
 		}
 		capDigest, _ := digestJSON(map[string]any{"type": i.Type, "role": i.Role, "processType": i.ProcessType, "kind": i.KindOrInfer()})
 		snapDigest, _ := digestJSON(map[string]any{"id": i.ID, "uuid": i.UUID, "nodeId": i.NodeID, "status": i.Status, "revision": i.UpdatedAt.UnixNano()})
+		revision := uint64(i.UpdatedAt.UnixNano())
+		if strings.HasPrefix(lockID, topologyLockPrefix) {
+			snapDigest = topologySnapshot(i)
+			revision = i.LifecycleRevision
+		}
 		driftState := driftByTarget[id]
 		if driftState == "" {
 			driftState = "unknown"
 		}
-		out = append(out, model.ReleaseManifestTargetSnapshot{TargetID: id, InstanceRevision: uint64(i.UpdatedAt.UnixNano()), Status: status, Online: online, Authorized: true, CapabilitiesDigest: capDigest, SnapshotDigest: snapDigest, DriftState: driftState})
+		out = append(out, model.ReleaseManifestTargetSnapshot{TargetID: id, InstanceRevision: revision, Status: status, Online: online, Authorized: true, CapabilitiesDigest: capDigest, SnapshotDigest: snapDigest, DriftState: driftState})
 	}
 	digest, err := snapshotDigest(out)
 	return digest, out, err
@@ -831,7 +839,7 @@ func (s *ManifestService) Verify(ctx context.Context, actor, id uint) (ManifestV
 			} else if digest, err := releaseDigest(*manifest, items); err != nil || digest != manifest.Digest {
 				reasons = append(reasons, ManifestReason{Code: string(ErrInputChanged), Message: "发布内容或拓扑与冻结摘要不符"})
 			}
-			if targetDigest, _, targetErr := s.collectTargets(ctx, actor, manifest.Environment, targetIDs); targetErr != nil {
+			if targetDigest, _, targetErr := s.collectTargets(ctx, actor, manifest.Environment, targetIDs, manifest.ArtifactLockID); targetErr != nil {
 				reasons = append(reasons, ManifestReason{Code: string(ErrTargetUnsupported), Message: "目标能力、在线状态或漂移状态不满足"})
 			} else if targetDigest != manifest.TargetSnapshotDigest {
 				reasons = append(reasons, ManifestReason{Code: string(ErrInputChanged), Message: "目标快照摘要已变化"})
@@ -848,7 +856,7 @@ func (s *ManifestService) Verify(ctx context.Context, actor, id uint) (ManifestV
 			reasons = append(reasons, ManifestReason{TargetID: snap.TargetID, Code: string(ErrTargetUnsupported)})
 			continue
 		}
-		if uint64(inst.UpdatedAt.UnixNano()) != snap.InstanceRevision {
+		if !TargetMatches(manifest.ArtifactLockID, inst, snap) {
 			reasons = append(reasons, ManifestReason{TargetID: snap.TargetID, Code: string(ErrInputChanged), Message: "目标快照已漂移"})
 		}
 	}
