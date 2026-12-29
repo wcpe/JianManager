@@ -719,6 +719,9 @@ BridgeStatus:
     connected:
       type: boolean
       description: 探针是否已连入本机 Worker
+    connectionUnknown:
+      type: boolean
+      description: 无法核实连接状态时为 true，此时不能依据 connected 判断离线
     error:
       type: string
       description: |

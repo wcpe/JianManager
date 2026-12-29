@@ -642,6 +642,7 @@
 - **错误**: 400 `INVALID_REQUEST`（action 非法 / 目标皆空 / command 缺 command / 超上限）；403 `FORBIDDEN`
 
 ### GET /api/v1/instances/:id/metrics
+- 进程核数来自新版探针的 `processCpuCores` 或 `serverprobe_process_cpu_cores`。节点按宿主逻辑核数换算，避免 JVM 配额导致分母变化。托管推送和独立指标的原始采样到期后不再生成新的探针读数。在线人数缺失时允许 SLP、Query 依次补充，未报告人数不能解释为零。
 - `cpuAvailable` 表示实例的进程或容器 CPU 读数可用。`cpuPercent` 以宿主逻辑核总容量为分母，范围 0 到 100。缺测或 Worker 仅提供旧版字段时，`cpuAvailable=false`，此时忽略数值占位，不能据此触发告警。
 - **描述**: 实例指标。采集优先级链 `探针 → SLP → Query → 不可用`（FR-446/447，ADR-092）：经 ServerProbe `/metrics` 取富指标（TPS/MSPT/堆/线程/世界），探针缺失该指标时用 MC 直探回填基础信息（MOTD/版本/在线/最大人数/玩家名单/插件/地图）。**RCON 已退役 FR-067/ADR-016**。缺测以**显式可用性位**表达——
   **不再以 `tps=-1` / `onlinePlayers=-1` / `--` 伪值占位**；`*Available=false` 即「不可用」，前端据此渲染「不可用」。
@@ -938,7 +939,9 @@
 - **响应**: `text/event-stream`
   - 首帧 `event: init`，`data` 为 `{ "connected": true, "rosterIncomplete":true, "players":[{"name":"alice","server":"lobby"}] }`（当前探针连接状态 + 实时在线名册快照）
   - `init` 中的 `rosterIncomplete=true` 表示当前只有增量事件，没有可核对的完整名单。重新连接也要等待名单同步。人数不确定时不显示在线总数。
-  - 正在订阅的后端实例会尝试补取完整名单。核对总人数后发送 `event: roster`，数据结构与 `init` 相同，替换已知名单并保留事件历史。查询期间的成员变更或重连会使该快照失效。无法提供完整名单的实例继续展示已观察到的玩家。
+  - 正在订阅的后端实例只从权威玩家查询补取完整名单，仅有在线人数或抽样时保持不完整状态。核对总人数后发送 `event: roster`，数据结构与 `init` 相同，替换已知名单并保留事件历史。查询期间的成员变更或重连会使该快照失效。无法提供完整名单的实例继续展示已观察到的玩家。
+  - 消费端缓冲区溢出时，慢订阅会被关闭。浏览器重连后重新读取首帧，节点流重建时重新校验连接与名单。事件历史不保证补发。
+  - 无心跳的旧节点由面板通过现有隧道核实连接。仅在主动查询获得在线证据后续期，状态查询失败不续期。
   - Worker 事件流断开时，面板撤销该节点的在线标记并向订阅者发送断开事件。没有收到明确断开事件时，连接证据在 90 秒后过期。
   - 面板重启后，首帧可能先于探针心跳到达。`heartbeat` 表示当前桥会话在线，客户端保留名册和事件历史，不执行 `connected` 的清空逻辑。心跳不包含上线前已有的玩家名单。若事件带有 `rosterReset=true`，前一会话已经失效，应先清空旧名单并标记不完整，再应用该事件。
   - 增量 `event: player`，`data` 为单条事件 `{ "instanceUuid":"...","instanceId":3,"instanceName":"lobby","type":"player_join","timestamp":1719000000,"playerName":"alice","playerUuid":"...","server":"lobby" }`（`type` ∈ connected/disconnected/heartbeat/player_join/player_quit/chat/cross_server；cross_server 附 `fromServer`/`toServer`；chat 附 `message`）
@@ -959,6 +962,7 @@
 响应 `{available,reasonCode,data,collectedAt,truncated}`，列表可传 `limit`（默认 50，1–200）。离线、超时和旧版不支持以 HTTP 200、`available=false` 与固定原因区分，空结果则为可用的空集合。400 参数非法，401 未认证，403 无权，404 实例不可见，429 请求过于频繁，500 控制面内部错误。具体字段、预算和错误枚举见[浏览器诊断契约](specs/serverprobe-diagnostics/api.md)。
 
 ### GET /api/v1/instances/:id/probe/update
+- `connectionUnknown=true` 表示节点不可达、调用失败或缺少明确的连接证据。此时不能根据 `probeConnected=false` 宣称探针离线。Worker 确认连接存在但插件无法返回版本时，仍显示连接在线。
 - `probeConnected` 使用 Worker 返回的实时桥连接状态。可选的 `runningVersion` 来自在线探针自身，未连接或旧探针未上报时省略。`version`、`versionId`、`versionSha256` 和 `versionOrigin` 仅表示目标制品及其来源。选择或下发版本不会改变正在运行的插件。
 - **描述**: 探针在线更新状态（FR-068/FR-409）：探针连接状态、按实例 → Worker → 全局解析后的已缓存版本、继承来源与上次下发时间
 - **权限**: `instance.read`
@@ -966,6 +970,7 @@
 - **关联 FR**: FR-068 / FR-409 ｜ **关联 ADR**: ADR-083
 
 ### POST /api/v1/instances/:id/probe/update
+- 更新和切换版本完成后返回部署结果，不再等待桥状态查询。界面独立刷新连接状态。若客户端在下发过程中断开，制品仍可能落盘，面板不会在已知请求取消后发起新的重启。未收到结果时请先核对下发时间和实例状态。
 - **描述**: 将当前解析的已缓存 ServerProbe 版本经 `DeployServerProbe` 下发给 Worker。Worker 只从 CP-local 短期 URL 拉取 jar、校验 SHA-256 后原子替换 `plugins/ServerProbe.jar`；不传 jar 字节或依赖缓存（**下次重启生效**）。`restart=true` 时推送后立即重启实例使其生效
 - **权限**: `instance.operate` ｜ **审计**: `instance.probe.update`
 - **请求**: `{ "restart": false }`
@@ -1189,6 +1194,7 @@
 - **关联 FR**: FR-116 ｜ **关联 ADR**: ADR-026, ADR-027
 
 ### GET /api/v1/instances/:id/bridge/status
+- `connectionUnknown=true` 表示未能核实连接状态。
 - `probeVersion` 是桥协议版本。可选的 `runningVersion` 是在线探针上报的插件版本。
 - **描述**: 探针桥**线路**健康度（FR-580）。数字描述的是「CP ↔ Worker ↔ 探针」这条通道本身，不含任何业务语义：连没连、重连几次、队列多深、丢了几帧、几个重载在途
 - **权限**: `instance.read`
@@ -1281,12 +1287,15 @@
 - **响应**: 同 kick 的执行汇总
 - **关联 FR**: FR-054
 
+- 封禁和解封的 `results[].outcomeUnknown=true` 表示指令可能已执行但没有确定回执。该项计入 `failed`，后续解封仍核对原目标。同一玩家的操作正在执行时返回 `409 PLAYER_ACTION_PENDING`。
+
 ### POST /api/v1/players/:name/unban
-- 通过探针插件桥解封玩家。至少一个目标且全部下发成功后，才解除本次完整覆盖的生效记录，保留历史。指定单服或群组时只处理对应范围，未指定范围时只处理实际覆盖的记录。
-- 存在生效记录时，仅对封禁成功回执中的实例与当前可操作目标的交集下发。群组新成员不会代替已离开的原目标。缺少快照的旧单服记录按原单服核对。旧群组、旧全局或没有成功回执的记录无法确认目标时，返回 `unknownTargets=true` 和 `scopeIncomplete=true`，保留对应记录。没有匹配台账时仍可按指定范围解除原生封禁。
-- 返回与 kick 相同的执行汇总。`failed` 大于零时保留封禁记录。`scopeIncomplete=true` 表示仍有后端未覆盖，不能据此宣布整个范围解封成功。无可用目标时返回 `422 NO_REACHABLE_BACKEND`。
-- **权限**: `instance.operate` | **审计**: `player.unban`
-- **请求**: `{ "instanceId":0, "networkId":0 }`（可选）
+
+- 台账解封传 `{ "recordUuid":"<封禁记录 UUID>" }`，可额外提供匹配原记录的 `instanceId` 或 `networkId`。从封禁列表取得 UUID，重试必须使用同一值。已关闭的记录返回 `alreadyUnbanned=true`、`total=0`，不会再次派发。
+- 仅处理该记录中已经确认封禁或结果待核对的原目标，且须仍在当前可操作范围内。已成功解封的目标会持久化，部分失败后只重试剩余目标。新成员不会代替已移出的成员。旧单服记录按原单服核对，无法核对的记录返回 `unknownTargets=true` 和 `scopeIncomplete=true`。
+- 原生解封需显式传 `{ "native":true, "instanceId":1 }`。可改用 `networkId` 指定群组，省略范围将向全部可操作的运行中后端下发。原生操作不修改台账。
+- 旧客户端仅传范围或空请求体返回 `400 INVALID_REQUEST`，请升级后再操作。两种模式互斥。台账不存在、玩家或范围不匹配时返回 `404 BAN_NOT_FOUND`，无可用目标时返回 `422 NO_REACHABLE_BACKEND`。
+- 权限为 `instance.operate` 或 `player.manage`，审计动作是 `player.unban`。执行汇总与 kick 相同，另含上文的可选标志。出现 `scopeIncomplete=true` 时仍有目标未覆盖。
 - **关联 FR**: FR-054
 
 ### GET /api/v1/instances/:id/whitelist

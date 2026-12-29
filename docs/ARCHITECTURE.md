@@ -736,12 +736,15 @@ serverprobe_mspt_seconds{quantile="avg"}    → MSPT（毫秒）
 serverprobe_players_online                  → 在线人数（代理端回退 proxy_players_online）
 serverprobe_heap_used_bytes / max_bytes     → 内存 used/max
 serverprobe_threads                         → 线程
-serverprobe_process_cpu_load                → JVM 进程 CPU（0~1，Worker 实时查询和 CP 时序均转为百分比）
+serverprobe_process_cpu_cores               → JVM 进程占用的逻辑核数
+serverprobe_snapshot_timestamp_seconds      → 原始采样时间（秒）
 serverprobe_uptime_seconds                  → 运行时长
 serverprobe_world_{loaded_chunks,entities,tile_entities}{world=}  → 按世界负载
 ```
 
-托管桥的 `metric_snapshot` 只用 `processCpuLoad` 作为进程 CPU。旧帧中的 `cpuLoad` 可能包含整机负载，缺少有效进程值时实时查询保留 Worker 的进程或容器采样，新 Worker 在心跳和实时查询中通过可选字段 `process_cpu_fraction` 传递占总容量的比例，同时填写旧字段以兼容旧面板。新面板不采用来源不明确的旧 CPU 字段，缺测时历史记录为空值，实时接口返回 `cpuAvailable=false`。实时查询回退到 Docker 系统与容器的 CPU 增量比，或以 200 毫秒的进程增量除以逻辑核数。代理服未提供的 TPS、MSPT 在时序中记为空值。
+探针用进程 CPU 时间增量除以单调时钟增量，经托管桥的 `processCpuCores` 或 HTTP 端点上报。Worker 再按宿主逻辑核数换算。旧 JMX 值可能使用配额分母，新 Worker 忽略 `cpuLoad` 和 `processCpuLoad`。实时查询回退到容器 CPU 增量与系统总增量之比，或以 200 毫秒窗口计算进程占比。心跳与实时查询通过可选字段 `process_cpu_fraction` 传递，缺测时历史记为空值，实时接口返回 `cpuAvailable=false`。
+
+托管帧用 `timestampMs` 标记原始采样时间。Worker 拒绝倒序推送，取用快照时按 90 秒检查时效。新探针重复发送同一快照不会续期。旧帧没有原始时间时按外层的发送时刻或节点接收时刻判断，旧 HTTP 端点只能按抓取时间判断。保留旧版本的区域诊断降级语义。
 
 ### 6.2.2 插件桥反向 WebSocket（探针 ↔ Worker，token，FR-065 / ADR-016）
 
@@ -1103,7 +1106,7 @@ QQGatewayConnection ──1:N──▶ QQDiscoveredGroup  # FR-495（逻辑归�
 | artifact_reconcile_diffs (FR-349) | run_id, channel_id, kind(missing/orphan), asset_id/sha256, object_key, size, last_modified, status(open/resolved), resolved_at, resolved_action(marked_lost/cleaned/stale), resolve_error, created_at（差异快照与显式处置状态） |
 | artifact_reconcile_settings (FR-349) | id=1, enabled(default true), interval_hours(default 24，[1,720]), next_run_at, updated_at（定期对账单行设置） |
 | logs (FR-049) | source(instance/control_plane/worker), level(debug/info/warn/error), instance_id, instance_uuid, node_id, stream(stdout/stderr), message, time；复合索引 (source,time)/(level,time)/(instance_id,time)/(node_id,time)，关键字检索走 message 列谓词 |
-| ban_records (V2) | uuid, player_name, reason, scope(network/instance/global), scope_id, target_uuids（可空 JSON，封禁成功的实例 UUID 集合，仅内部核对）, operator_id(FK), active, created_at, unbanned_at（玩家封禁台账，FR-054；保留历史治理记录，解封置 active=false 保留历史） |
+| ban_records (V2) | uuid, player_name, reason, scope(network/instance/global), scope_id, target_uuids（已封禁）, uncertain_target_uuids（结果待核对）, unbanned_target_uuids（已解封，三列均为可空 JSON 实例 UUID 列表，仅内部核对）, operator_id(FK), active, created_at, unbanned_at（玩家封禁台账，FR-054；保留历史治理记录，解封置 active=false 保留历史） |
 | platform_settings (V2) | key(PK), value, updated_at（平台配置 DB 覆盖层，仅存被显式覆盖的白名单键；生效优先级 DB 覆盖 > 环境变量 > YAML 默认，FR-063/ADR-015）。network 类键 `proxy.url`（敏感脱敏）/`proxy.no_proxy` 为 CP 全局出站代理（FR-185/ADR-043），保存即重建 CP 出站持有者并作为各节点默认代理（优先级 settings DB > control-plane.yml > env）。FR-326 加性键 `instance_reverse_reconcile.grace_period`（默认 10m）/`instance_reverse_reconcile.auto_dispose`（默认 false）护栏读侧即时生效。FR-405 的 `platform.public_base_url` 是后续所有绝对链接的唯一 HTTP/HTTPS 公共基址，`invite.smtp.*` 用于受控邀请；SMTP 密码只存 `${ENV_VAR}` 引用且读取时脱敏 |
 | user_invitations (FR-405) | email, token_hash（SHA-256，UNIQUE，不存明文）, token_prefix（识别用、不对外）, role（固定 member）, expires_at, created_by_id, used_at, revoked_at, email_sent_at, email_delivery, created_at, deleted_at；管理员签发，公开接受端以条件更新原子消费，失效状态统一拒绝 |
 | orphan_runtimes (V2, FR-326) | uuid, node_uuid, instance_uuid, worker_state, worker_pid, status(pending/confirmed/disposed/cancelled), first_seen_at, last_seen_at, disposed_at, dispose_mode(auto/manual), last_error（无主运行时反向对账跟踪：Worker 有、CP 无记录；宽限+默认不自动杀；见 ADR-079） |
