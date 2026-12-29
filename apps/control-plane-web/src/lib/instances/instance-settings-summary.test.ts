@@ -62,6 +62,7 @@ describe('instance-settings-summary', () => {
 
     it('缺省数据未知，下发目标解析失败不能掩盖运行状态', () => {
       expect(classifyProbeStatus()).toBe('unknown')
+      expect(classifyProbeStatus({ connectionUnknown: true, metricsActive: true })).toBe('unknown')
       expect(classifyProbeStatus(null)).toBe('unknown')
       expect(classifyProbeStatus({ probeConnected: true, versionError: '制品解析失败' })).toBe('connected')
       expect(classifyProbeStatus({ metricsActive: true, versionError: '制品解析失败' })).toBe('metrics-only')

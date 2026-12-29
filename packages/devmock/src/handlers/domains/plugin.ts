@@ -670,7 +670,7 @@ export const handlers = [
     const name = decodeURIComponent(String(info.params.name))
     const body = (await info.request.json().catch(() => ({}))) as { reason?: string; instanceId?: number; networkId?: number }
     bans.insert({
-      uuid: `b-${name}`,
+      uuid: crypto.randomUUID(),
       playerName: name,
       reason: body.reason || '',
       ...banScope(body),
@@ -690,15 +690,25 @@ export const handlers = [
     })
   }),
 
-  // 解封：把该玩家仍生效的封禁记录置为失效（写操作联动）。
+  // 台账按 UUID 精确解封。重试已关闭的记录不能影响后来新增的封禁。
   domainRoute('post', '/players/:name/unban', async (info) => {
     const denied = requireAuth(info)
     if (denied) return denied
     const name = decodeURIComponent(String(info.params.name))
-    const { scope, scopeId } = banScope(await info.request.json().catch(() => ({})) as { instanceId?: number; networkId?: number })
-    for (const b of bans.list((x) => x.playerName === name && x.active &&
-      (scope === 'global' || (x.scope === scope && x.scopeId === scopeId)))) {
-      bans.update(b.id, { active: false, unbannedAt: new Date().toISOString() })
+    const body = await info.request.json().catch(() => ({})) as { recordUuid?: string; native?: boolean; instanceId?: number; networkId?: number }
+    if (!!body.recordUuid === !!body.native) {
+      return HttpResponse.json({ error: 'INVALID_REQUEST' }, { status: 400 })
+    }
+    if (body.recordUuid) {
+      const record = bans.find((b) => b.playerName === name && b.uuid === body.recordUuid)
+      const { scope, scopeId } = banScope(body)
+      if (!record || (scope !== 'global' && (record.scope !== scope || record.scopeId !== scopeId))) {
+        return HttpResponse.json({ error: 'BAN_NOT_FOUND' }, { status: 404 })
+      }
+      if (!record.active) return HttpResponse.json({
+        player: name, action: 'unban', total: 0, succeeded: 0, failed: 0, results: [], alreadyUnbanned: true,
+      })
+      bans.update(record.id, { active: false, unbannedAt: new Date().toISOString() })
     }
     return HttpResponse.json({
       player: name,

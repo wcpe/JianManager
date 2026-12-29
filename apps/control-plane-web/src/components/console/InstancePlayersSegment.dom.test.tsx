@@ -188,7 +188,7 @@ describe('InstancePlayersSegment（mock 假后端）', () => {
     let body: unknown
     server.use(
       http.get(API('/bans'), () => HttpResponse.json([
-        { id: 1, scope: 'instance', scopeId: 1, playerName: 'Alice', active: true, createdAt: '2026-01-01' },
+        { id: 1, uuid: 'test-ban-1', scope: 'instance', scopeId: 1, playerName: 'Alice', active: true, createdAt: '2026-01-01' },
       ])),
       http.post(API('/players/:name/unban'), async ({ request }) => {
         body = await request.json()
@@ -200,7 +200,7 @@ describe('InstancePlayersSegment（mock 假后端）', () => {
     const dialog = await screen.findByRole('dialog', { name: '解封玩家' })
     await user.click(within(dialog).getByRole('button', { name: '解封' }))
     await waitFor(() => expect(fail).toHaveBeenCalledWith(expect.stringContaining('成功 0，失败 1')))
-    expect(body).toEqual({ instanceId: 1 })
+    expect(body).toEqual({ instanceId: 1, recordUuid: 'test-ban-1' })
     expect(success).not.toHaveBeenCalled()
     expect(dialog).toBeVisible()
     expect(within(panelByTitle('封禁记录')).getByText('Alice').closest('tr')).toHaveTextContent('生效中')

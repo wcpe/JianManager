@@ -150,7 +150,7 @@ describe('PlayersPage（mock 假后端）', () => {
     let body: unknown
     server.use(
       http.get('/api/v1/bans', () => Response.json([
-        { id: 1, scope: 'network', scopeId: 7, playerName: 'Alice', active: true, createdAt: '2026-01-01' },
+        { id: 1, uuid: 'test-ban-7', scope: 'network', scopeId: 7, playerName: 'Alice', active: true, createdAt: '2026-01-01' },
       ])),
       http.post('/api/v1/players/:name/unban', async ({ request }) => {
         body = await request.json()
@@ -165,8 +165,37 @@ describe('PlayersPage（mock 假后端）', () => {
     expect(success).not.toHaveBeenCalled()
     if ('unknownTargets' in result) expect(failure).toHaveBeenCalledWith(expect.stringContaining('缺少可核对的封禁目标'))
     if ('unknownTargets' in result && result.total) expect(failure).toHaveBeenCalledWith(expect.stringMatching(/1.*1.*缺少可核对的封禁目标/))
-    expect(body).toEqual({ networkId: 7 })
+    expect(body).toEqual({ networkId: 7, recordUuid: 'test-ban-7' })
     expect(dialog).toBeVisible()
+    vi.restoreAllMocks()
+  })
+
+  it('迟到的解封重试继续绑定原记录，已解除时收起弹窗并提示没有再次下发', async () => {
+    loginMockAdmin()
+    const user = userEvent.setup()
+    const success = vi.spyOn(toast, 'success')
+    const bodies: unknown[] = []
+    server.use(
+      http.get('/api/v1/bans', () => Response.json([
+        { id: 8, uuid: 'test-original', scope: 'global', scopeId: 0, playerName: 'Alex', active: true, createdAt: '2026-01-01' },
+      ])),
+      http.post('/api/v1/players/:name/unban', async ({ request }) => {
+        bodies.push(await request.json())
+        if (bodies.length === 1) return Response.json({}, { status: 504 })
+        return Response.json({ total: 0, failed: 0, succeeded: 0, results: [], alreadyUnbanned: true })
+      }),
+    )
+    renderWithProviders(<PlayersPage />, { route: '/players?tab=bans' })
+    await user.click(await screen.findByRole('button', { name: '解封' }))
+    const dialog = await screen.findByRole('dialog')
+    const confirm = within(dialog).getByRole('button', { name: '解封' })
+    await user.click(confirm)
+    await waitFor(() => expect(bodies).toHaveLength(1))
+    await waitFor(() => expect(confirm).toBeEnabled())
+    await user.click(confirm)
+    await waitFor(() => expect(dialog).not.toBeInTheDocument())
+    expect(bodies).toEqual([{ recordUuid: 'test-original' }, { recordUuid: 'test-original' }])
+    expect(success).toHaveBeenCalledWith(expect.stringContaining('未重复下发'))
     vi.restoreAllMocks()
   })
 

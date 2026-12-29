@@ -48,7 +48,7 @@ export default function InstancePlayersSegment({ instanceId }: { instanceId: num
       }
       // 解封必须带当前实例作用域：后端按 scope 收敛台账，不带 scope 会
       // 把其他实例/网络中同名玩家的生效封禁一起标成已解除。
-      onUnban={(name) => unban.mutateAsync({ name, scope: { instanceId } })}
+      onUnban={({ playerName, uuid }) => unban.mutateAsync({ name: playerName, recordUuid: uuid, scope: { instanceId } })}
       manageBansLink={<Link to="/players?tab=bans" className="text-xs text-primary hover:underline">{t('players.manageBans')}</Link>}
       onWhitelistAction={(payload) => whitelistAction.mutateAsync(payload).then(() => undefined)}
       notify={(kind, message) => {

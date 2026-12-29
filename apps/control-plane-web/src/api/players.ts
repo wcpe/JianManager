@@ -61,8 +61,10 @@ export function useBanPlayer() {
 export function useUnbanPlayer() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: ({ name, scope }: { name: string; scope?: PlayerActionScope }) =>
-      api.post<PlayerActionResult>(`/players/${encodeURIComponent(name)}/unban`, scope ?? {}).then((r) => r.data),
+    mutationFn: ({ name, recordUuid, scope }: { name: string; recordUuid: string; scope: PlayerActionScope }) => {
+      if (!recordUuid) throw new Error('Missing ban record UUID')
+      return api.post<PlayerActionResult>(`/players/${encodeURIComponent(name)}/unban`, { ...scope, recordUuid }).then((r) => r.data)
+    },
     onSuccess: () => qc.invalidateQueries({ queryKey: ['bans'] }),
   })
 }

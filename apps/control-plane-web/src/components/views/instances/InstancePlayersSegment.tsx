@@ -83,7 +83,7 @@ export interface InstancePlayersSegmentProps {
   /** 封禁玩家。 */
   onBan: (payload: { name: string; reason?: string }) => Promise<PlayerActionResult>
   /** 解封玩家。 */
-  onUnban: (name: string) => Promise<PlayerActionResult>
+  onUnban: (record: BanRecord) => Promise<PlayerActionResult>
   manageBansLink: ReactNode
   /** 白名单增删。 */
   onWhitelistAction: (payload: { action: 'add' | 'remove'; player: string }) => Promise<void>
@@ -256,7 +256,8 @@ function OnlinePlayersPanel({
       const run = confirm.kind === 'kick' ? onKick : onBan
       const res = await run({ name: confirm.player.name, reason: reason || undefined })
       const message = t('players.actionResult', { succeeded: res.succeeded, failed: res.failed })
-      notify(res.failed > 0 ? 'error' : 'success', message)
+      notify(res.failed > 0 ? 'error' : 'success', res.results?.some(item => item.outcomeUnknown)
+        ? message + ' · ' + t('players.receiptUnknown') : message)
     } catch {
       notify('error', t('common.error'))
     } finally {
@@ -368,7 +369,7 @@ function OnlinePlayersPanel({
  */
 function BansPanel({ instanceId, manageBansLink, bans, bansLoading = false, onUnban, notify }: InstancePlayersSegmentProps) {
   const { t } = useTranslation()
-  const [pendingUnban, setPendingUnban] = useState<string | null>(null)
+  const [pendingUnban, setPendingUnban] = useState<BanRecord | null>(null)
   const [unbanning, setUnbanning] = useState(false)
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<'all' | 'active' | 'lifted'>('all')
@@ -378,12 +379,13 @@ function BansPanel({ instanceId, manageBansLink, bans, bansLoading = false, onUn
     const target = pendingUnban
     setUnbanning(true)
     try {
-      const failure = unbanFailure(await onUnban(target), t)
+      const result = await onUnban(target)
+      const failure = unbanFailure(result, t)
       if (failure) {
         notify('error', failure)
         return
       }
-      notify('success', t('players.unbanned', { player: target }))
+      notify('success', t(result.alreadyUnbanned ? 'players.alreadyUnbanned' : 'players.unbanned', { player: target.playerName }))
       setPendingUnban(null)
     } catch {
       notify('error', t('common.error'))
@@ -519,7 +521,7 @@ function BansPanel({ instanceId, manageBansLink, bans, bansLoading = false, onUn
                   <TableCell className="mt-2 block border-0 p-0 text-left lg:mt-0 lg:table-cell lg:px-2 lg:py-1.5 lg:text-right">
                     <span className="mr-2 text-xs font-medium text-muted-foreground lg:hidden">{t('common.actions')}</span>
                     {b.active && (b.scope === 'instance' && b.scopeId === instanceId ? (
-                      <Button variant="link" size="xs" className="h-auto p-0" onClick={() => setPendingUnban(b.playerName)}>
+                      <Button variant="link" size="xs" className="h-auto p-0" onClick={() => setPendingUnban(b)}>
                         {t('players.unban')}
                       </Button>
                     ) : manageBansLink)}
@@ -536,7 +538,7 @@ function BansPanel({ instanceId, manageBansLink, bans, bansLoading = false, onUn
       <DangerConfirm
         open={pendingUnban !== null}
         title={t('players.unbanTitle')}
-        description={t('players.unbanConfirm', { player: pendingUnban || '', scope: t('players.scope_instance') + ' #' + instanceId })}
+        description={t('players.unbanConfirm', { player: pendingUnban?.playerName || '', scope: t('players.scope_instance') + ' #' + instanceId })}
         confirmLabel={t('players.unban')}
         scope="group"
         pending={unbanning}

@@ -87,6 +87,7 @@ export default function PlayersPage() {
     const mutation = kind === 'kick' ? kick : ban
     let succeeded = 0
     let failed = 0
+    let uncertain = false
     const progress = () => t('players.actionResult', { succeeded, failed })
     const toastId = toast.loading(progress())
     for (const name of names) {
@@ -94,12 +95,13 @@ export default function PlayersPage() {
         const res: PlayerActionResult = await mutation.mutateAsync({ name, scope: { reason: reason || undefined } })
         succeeded += res.succeeded
         failed += res.failed
+        uncertain ||= !!res.results?.some(item => item.outcomeUnknown)
       } catch {
         failed += 1
       }
       toast.loading(progress(), { id: toastId })
     }
-    const message = progress()
+    const message = uncertain ? progress() + ' · ' + t('players.receiptUnknown') : progress()
     if (failed > 0) toast.error(message, { id: toastId })
     else toast.success(message, { id: toastId })
   }
@@ -119,7 +121,7 @@ export default function PlayersPage() {
   // 解封走 DangerConfirm scope=group 的前端角色门禁：包内视图不持鉴权状态，判定结果由本层注入。
 
   /** 解封：成功返回 true（视图据此收起确认弹窗），失败保留弹窗便于重试——与原页 onSuccess 语义一致。 */
-  const handleUnban = async ({ playerName: name, scope, scopeId }: BanRecord) => {
+  const handleUnban = async ({ playerName: name, uuid: recordUuid, scope, scopeId }: BanRecord) => {
     const target = scope === 'global' ? {} : scope === 'instance' && scopeId > 0 ? { instanceId: scopeId }
       : scope === 'network' && scopeId > 0 ? { networkId: scopeId } : undefined
     if (!target) {
@@ -127,12 +129,13 @@ export default function PlayersPage() {
       return false
     }
     try {
-      const failure = unbanFailure(await unban.mutateAsync({ name, scope: target }), t)
+      const result = await unban.mutateAsync({ name, recordUuid, scope: target })
+      const failure = unbanFailure(result, t)
       if (failure) {
         toast.error(failure)
         return false
       }
-      toast.success(t('players.unbanned', { player: name }))
+      toast.success(t(result.alreadyUnbanned ? 'players.alreadyUnbanned' : 'players.unbanned', { player: name }))
       return true
     } catch {
       toast.error(t('common.error'))

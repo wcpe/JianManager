@@ -19,6 +19,7 @@ export interface BridgeStatus {
   instanceId: number
   /** 探针是否已连入本机 Worker。 */
   connected: boolean
+  connectionUnknown?: boolean
   /** 本次连接建立的时刻（RFC3339）。从未连过时缺省。 */
   connectedSince?: string
   /** 探针启动以来的重连次数。 */

@@ -35,6 +35,7 @@ export default function ProbeSettingsSegment({ instanceId }: { instanceId: numbe
   }
   const runtime = {
     bridgeConnected: !!status.probeConnected,
+    connectionUnknown: status.connectionUnknown,
     metricsActive: running && !!metrics?.probeAvailable,
     runningVersion: status.runningVersion,
   }

@@ -44,6 +44,15 @@ describe('BridgeStatusPanel', () => {
     expect(screen.getByText('桥协议 2')).toBeInTheDocument()
   })
 
+  it('节点失联时提示待确认，保留降级原因', () => {
+    renderWithProviders(<BridgeStatusPanel status={statusWith({
+      connectionUnknown: true, connected: false, error: '节点不可达',
+    })} onRefresh={noop} />)
+    expect(screen.getByText('探针连接待确认')).toBeVisible()
+    expect(screen.getByText('节点不可达')).toBeVisible()
+    expect(screen.queryByText('未连接')).toBeNull()
+  })
+
   it('未连接时显示未连接，而不是空态', () => {
     renderWithProviders(
       <BridgeStatusPanel status={statusWith({ connected: false })} onRefresh={noop} />,

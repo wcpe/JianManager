@@ -22,6 +22,17 @@ describe('探针版本设置', () => {
     expect(screen.queryByTestId('probe-settings-unavailable')).not.toBeInTheDocument()
   })
 
+  it('桥查询无法确认时保留目标版本，不显示离线或安装建议', async () => {
+    mockInject('get', '/instances/:id/probe/update', {
+      kind: 'status', status: 200,
+      body: { instanceId: 1, probeConnected: false, connectionUnknown: true, versionId: 1, version: '0.9.5' },
+    })
+    renderWithProviders(<ProbeSettingsSegment instanceId={1} />)
+    expect(await screen.findByText('探针连接待确认')).toBeVisible()
+    expect(screen.getByText('目标版本').nextElementSibling).toHaveTextContent('0.9.5')
+    expect(screen.queryByText(/探针未连接/)).toBeNull()
+  })
+
   it('代理实例只展示桥连接和运行版本，不提供下发入口', async () => {
     mockInject('get', '/instances/:id/probe/update', {
       kind: 'status',

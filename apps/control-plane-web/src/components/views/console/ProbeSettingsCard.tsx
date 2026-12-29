@@ -6,11 +6,13 @@ import { Button } from '@jianmanager/ui/components/button'
 import { Card } from '@jianmanager/ui/components/card'
 import { NativeSelect } from '@jianmanager/ui/components/native-select'
 import { cn } from '@jianmanager/ui'
+import { probeResultUnknown } from '@/lib/instances/probe-deployment'
 import type { ProbeUpdateCardData } from '@/components/views/instances/MetricsSegment'
 
-type ProbeRuntime = Pick<ProbeUpdateCardData, 'bridgeConnected' | 'metricsActive' | 'runningVersion'>
+type ProbeRuntime = Pick<ProbeUpdateCardData, 'connectionUnknown' | 'bridgeConnected' | 'metricsActive' | 'runningVersion'>
 
 function probeStatusLabel(data: ProbeRuntime) {
+  if (data.connectionUnknown) return 'probe.connectionUnknown'
   if (data.bridgeConnected) return 'probe.connected'
   return data.metricsActive ? 'probe.metricsActive' : 'probe.disconnected'
 }
@@ -63,7 +65,7 @@ export function ProbeSettingsCard({
 }) {
   const { t } = useTranslation()
   const [noticeVisible, setNoticeVisible] = useState(false)
-  const probeRunning = data.bridgeConnected || data.metricsActive
+  const probeRunning = !data.connectionUnknown && (data.bridgeConnected || data.metricsActive)
   const statusLabel = t(probeStatusLabel(data))
 
   const showNotice = () => {
@@ -77,6 +79,10 @@ export function ProbeSettingsCard({
       notify('success', r.restarted ? t('probe.updatedRestarted') : t('probe.updatedPending'))
       showNotice()
     } catch (e) {
+      if (probeResultUnknown(e)) {
+        notify('error', t('probe.updateUnknown'))
+        return
+      }
       const msg = (e as { response?: { data?: { message?: string } } })?.response?.data?.message
       notify('error', msg ? `${t('probe.updateFailed')}：${msg}` : t('probe.updateFailed'))
     }
@@ -87,6 +93,10 @@ export function ProbeSettingsCard({
       notify('success', t('probe.versionChanged'))
       showNotice()
     } catch (e) {
+      if (probeResultUnknown(e)) {
+        notify('error', t('probe.updateUnknown'))
+        return
+      }
       const msg = (e as { response?: { data?: { message?: string } } })?.response?.data?.message
       notify('error', msg || t('probe.versionChangeFailed'))
     }
@@ -213,7 +223,7 @@ export function ProbeSettingsCard({
           {data.versionError || t('probe.noVersion')}
         </div>
       )}
-      {!probeRunning && data.versionId > 0 && (
+      {!data.connectionUnknown && !probeRunning && data.versionId > 0 && (
         <div className="rounded-xl border border-status-warning/30 bg-status-warning/[0.08] px-3 py-2 text-xs text-status-warning">
           {t('probe.installHint')}
         </div>

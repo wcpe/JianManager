@@ -39,8 +39,9 @@ export interface PlayerActionResult {
   succeeded: number
   failed: number
   scopeIncomplete?: boolean
+  alreadyUnbanned?: boolean
   unknownTargets?: boolean
-  results: { instanceId: number; instanceName: string; ok: boolean; output?: string; error?: string }[]
+  results: { instanceId: number; instanceName: string; ok: boolean; outcomeUnknown?: boolean; output?: string; error?: string }[]
 }
 
 /** 封禁记录。 */
@@ -85,6 +86,8 @@ export interface PlayerActionItem {
 
 /** HTTP 成功仅代表取得了回执。范围缺失、零目标或任一失败都不能提示已解封。 */
 export function unbanFailure(result: PlayerActionResult, t: TFunction): string | undefined {
+  if (result.alreadyUnbanned) return
+  if (result.results?.some(item => item.outcomeUnknown)) return t('players.receiptUnknown')
   if (result.unknownTargets || result.scopeIncomplete) {
     const warning = t(result.unknownTargets ? 'players.unbanUnknownTargets' : 'players.unbanIncomplete')
     if (!result.total) return warning

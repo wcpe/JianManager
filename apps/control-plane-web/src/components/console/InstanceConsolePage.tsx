@@ -403,10 +403,11 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
     if (!showProbe) return { text: '', tone: 'neutral' }
     if (settingsProbe.isLoading) return { text: '', tone: 'neutral' }
     if (settingsProbe.isError) return { text: '!', tone: 'amber' }
+    if (settingsProbe.data?.connectionUnknown) return { text: t('probe.connectionUnknown'), tone: 'amber' }
     if (settingsProbe.data?.probeConnected) return { text: t('serverConsole.settingsProbeActive'), tone: 'green' }
     if (metrics?.probeAvailable) return { text: t('serverConsole.settingsProbeMetricsOnly'), tone: 'amber' }
     return { text: t('serverConsole.settingsProbeInactive'), tone: 'amber' }
-  }, [showProbe, metrics?.probeAvailable, settingsProbe.data?.probeConnected, settingsProbe.isLoading, settingsProbe.isError, t])
+  }, [showProbe, metrics?.probeAvailable, settingsProbe.data?.connectionUnknown, settingsProbe.data?.probeConnected, settingsProbe.isLoading, settingsProbe.isError, t])
 
   // 跳转统一走包内 renderLink 插槽（包内不认路由）：两处入口共用一套注入实现。
   const renderLink = useCallback(({ to, className, children }: InstanceConsoleLinkArgs) => (
@@ -638,6 +639,7 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
                   configLoading={settingsConfig.isLoading}
                   configError={settingsConfig.isError}
                   probeConnected={!!settingsProbe.data?.probeConnected}
+                  connectionUnknown={settingsProbe.data?.connectionUnknown}
                   metricsActive={!!metrics?.probeAvailable}
                   probeVersionId={settingsProbe.data?.versionId}
                   probeVersionError={settingsProbe.data?.versionError}
@@ -869,6 +871,7 @@ function InstanceSettingsOverviewSection({
   configLoading,
   configError,
   probeConnected,
+  connectionUnknown,
   metricsActive,
   probeVersionId,
   probeVersionError,
@@ -902,6 +905,7 @@ function InstanceSettingsOverviewSection({
   configLoading: boolean
   configError: boolean
   probeConnected: boolean
+  connectionUnknown?: boolean
   metricsActive: boolean
   probeVersionId?: number
   probeVersionError?: string
@@ -916,6 +920,7 @@ function InstanceSettingsOverviewSection({
   const configSummary = summarizeConfigSurface(configItems)
   const probeKind = classifyProbeStatus({
     probeConnected,
+    connectionUnknown,
     metricsActive,
     versionId: probeVersionId,
     versionError: probeVersionError,
@@ -1127,6 +1132,7 @@ function InstanceSettingsOverviewSection({
                   ? t('common.loading')
                   : probeError || probeKind === 'error'
                     ? t('serverConsole.quotaLoadFailed', { defaultValue: '读取失败' })
+                    : probeKind === 'unknown' ? t('probe.connectionUnknown')
                     : probeKind === 'connected'
                       ? t('serverConsole.settingsProbeActive')
                       : probeKind === 'metrics-only'
