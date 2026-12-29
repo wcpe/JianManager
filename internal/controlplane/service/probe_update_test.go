@@ -189,7 +189,7 @@ func TestProbeUpdate_ResolveTargets_Filter(t *testing.T) {
 }
 
 // TestProbeUpdate_Update_RejectsProxy 真机回归（对 BungeeCord 代理点「更新探针」失败且原因被吞）：
-// ServerProbe 是 Bukkit 插件，代理端无法加载——代理实例单发推送直接拒绝并带明确原因，
+// 后端更新不能给代理安装插件。显式 Velocity 托管推送通过独立路径执行。
 // 不再走完整推送链路后在依赖预置阶段才失败。守卫置于内嵌检查之前（不依赖内嵌产物可测）。
 func TestProbeUpdate_Update_RejectsProxy(t *testing.T) {
 	db := newProbeUpdateTestDB(t)

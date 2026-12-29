@@ -608,7 +608,7 @@ type ReportStartupProgressRequest struct {
 	// 节点自称的名字（CP 侧用于在未注册时也能展示「谁在启动」）。
 	Name string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
 	// 当前阶段标识，取值与 Worker 侧 startup.Phase 对齐
-	// （config / dataroot / identity / process_recover / ingest_state_load / register / heartbeat）。
+	//（config / dataroot / identity / process_recover / ingest_state_load / register / heartbeat）。
 	Phase string `protobuf:"bytes,2,opt,name=phase,proto3" json:"phase,omitempty"`
 	// 该阶段耗时（毫秒）。0 表示阶段刚开始、尚未结束（用于让面板显示「卡在这一段」）。
 	PhaseElapsedMs int64 `protobuf:"varint,3,opt,name=phase_elapsed_ms,json=phaseElapsedMs,proto3" json:"phase_elapsed_ms,omitempty"`
@@ -620,7 +620,6 @@ type ReportStartupProgressRequest struct {
 	// 鉴权二选一（与 Register 一致的两种身份）：
 	//   - 首次启动：enrollment token 明文；
 	//   - 已有身份：node_uuid + node_secret。
-	//
 	// 两者都没有时 CP 拒绝——不允许匿名上报，否则任何进程都能伪造「某节点在启动」。
 	EnrollToken string `protobuf:"bytes,7,opt,name=enroll_token,json=enrollToken,proto3" json:"enroll_token,omitempty"`
 	NodeUuid    string `protobuf:"bytes,8,opt,name=node_uuid,json=nodeUuid,proto3" json:"node_uuid,omitempty"`
@@ -1203,7 +1202,7 @@ type HeartbeatRequest struct {
 	//
 	// 兼容策略与前序字段一致：**新增**字段，老 CP 忽略未知字段、老 Worker 不发（空列表），
 	// 两侧都不改变既有语义。空列表 = 该 Worker 不支持该项，CP 侧保持既有值不动
-	// （不回退成 0：清空会让用量凭空归零 → 低估占用 → 超卖）。
+	//（不回退成 0：清空会让用量凭空归零 → 低估占用 → 超卖）。
 	//
 	// 单实例粒度而非节点总量：配额按「组内实例集合」核算，节点总量无法归因到组。
 	WorkDirUsages []*InstanceWorkDirUsage `protobuf:"bytes,42,rep,name=work_dir_usages,json=workDirUsages,proto3" json:"work_dir_usages,omitempty"`
@@ -11882,7 +11881,6 @@ type DeployServerProbeRequest struct {
 	// 两者在探针侧是两个独立开关，语义不同：
 	//   - config_yaml → 独立模式的本地行为（监听面、采集参数、bridge 段）；
 	//   - identity_json → **托管模式开关**（存在即托管，删除即回退）。
-	//
 	// 把它们揉进同一个文件会让“切换模式”变成改配置文件的一大段，无法原子地开关。
 	// 分开送也让 Worker 能用“原子写 + 0600”单独保护这份带凭证的文件。
 	//
@@ -15325,7 +15323,6 @@ type TerminalFrame struct {
 	unknownFields protoimpl.UnknownFields
 
 	// Types that are assignable to Kind:
-	//
 	//	*TerminalFrame_Open
 	//	*TerminalFrame_Frame
 	Kind isTerminalFrame_Kind `protobuf_oneof:"kind"`
@@ -17097,7 +17094,6 @@ type BotFleetEvent struct {
 	unknownFields protoimpl.UnknownFields
 
 	// Types that are assignable to Event:
-	//
 	//	*BotFleetEvent_RuntimeSnapshot
 	//	*BotFleetEvent_ActionEvent
 	Event isBotFleetEvent_Event `protobuf_oneof:"event"`
@@ -19887,7 +19883,6 @@ type LogSearchResponse struct {
 	// 与 coverage 的语义**严格分开**（不可混用、不可合并）：
 	//   - coverage 回答「这个分区还能不能查」（logcoord 的分区可查询性，值域是枚举状态）；
 	//   - 本字段回答「这个分区**内部**有哪些位置的数据已被确认永久缺失」（逐区间，值域是位置）。
-	//
 	// 缺了它，下游只能看到"有数据"，而无法知道某个区间是**确实没有**、还是**永久丢了**——
 	// 那正是"静默跳过"：查询结果看起来完整，实际中间少了一段且无人告知。
 	IngestPositionGaps []*IngestPositionGap `protobuf:"bytes,9,rep,name=ingest_position_gaps,json=ingestPositionGaps,proto3" json:"ingest_position_gaps,omitempty"`
@@ -27223,7 +27218,7 @@ var file_proto_worker_proto_rawDesc = []byte{
 	0x4b, 0x5f, 0x46, 0x41, 0x49, 0x4c, 0x45, 0x44, 0x10, 0x03, 0x12, 0x16, 0x0a, 0x12, 0x4c, 0x4f,
 	0x47, 0x5f, 0x54, 0x41, 0x53, 0x4b, 0x5f, 0x43, 0x41, 0x4e, 0x43, 0x45, 0x4c, 0x4c, 0x45, 0x44,
 	0x10, 0x04, 0x12, 0x12, 0x0a, 0x0e, 0x4c, 0x4f, 0x47, 0x5f, 0x54, 0x41, 0x53, 0x4b, 0x5f, 0x53,
-	0x54, 0x41, 0x4c, 0x45, 0x10, 0x05, 0x32, 0xd3, 0x4d, 0x0a, 0x0d, 0x57, 0x6f, 0x72, 0x6b, 0x65,
+	0x54, 0x41, 0x4c, 0x45, 0x10, 0x05, 0x32, 0xaf, 0x4e, 0x0a, 0x0d, 0x57, 0x6f, 0x72, 0x6b, 0x65,
 	0x72, 0x53, 0x65, 0x72, 0x76, 0x69, 0x63, 0x65, 0x12, 0x3d, 0x0a, 0x08, 0x52, 0x65, 0x67, 0x69,
 	0x73, 0x74, 0x65, 0x72, 0x12, 0x17, 0x2e, 0x77, 0x6f, 0x72, 0x6b, 0x65, 0x72, 0x2e, 0x52, 0x65,
 	0x67, 0x69, 0x73, 0x74, 0x65, 0x72, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x18, 0x2e,
@@ -27844,11 +27839,16 @@ var file_proto_worker_proto_rawDesc = []byte{
 	0x2e, 0x43, 0x72, 0x65, 0x61, 0x74, 0x65, 0x57, 0x6f, 0x72, 0x6c, 0x64, 0x42, 0x61, 0x63, 0x6b,
 	0x75, 0x70, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x21, 0x2e, 0x77, 0x6f, 0x72, 0x6b,
 	0x65, 0x72, 0x2e, 0x43, 0x72, 0x65, 0x61, 0x74, 0x65, 0x57, 0x6f, 0x72, 0x6c, 0x64, 0x42, 0x61,
-	0x63, 0x6b, 0x75, 0x70, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x42, 0x2c, 0x5a, 0x2a,
-	0x67, 0x69, 0x74, 0x68, 0x75, 0x62, 0x2e, 0x63, 0x6f, 0x6d, 0x2f, 0x77, 0x63, 0x70, 0x65, 0x2f,
-	0x4a, 0x69, 0x61, 0x6e, 0x4d, 0x61, 0x6e, 0x61, 0x67, 0x65, 0x72, 0x2f, 0x70, 0x72, 0x6f, 0x74,
-	0x6f, 0x2f, 0x77, 0x6f, 0x72, 0x6b, 0x65, 0x72, 0x70, 0x62, 0x62, 0x06, 0x70, 0x72, 0x6f, 0x74,
-	0x6f, 0x33,
+	0x63, 0x6b, 0x75, 0x70, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x5a, 0x0a, 0x13,
+	0x44, 0x65, 0x70, 0x6c, 0x6f, 0x79, 0x56, 0x65, 0x6c, 0x6f, 0x63, 0x69, 0x74, 0x79, 0x50, 0x72,
+	0x6f, 0x62, 0x65, 0x12, 0x20, 0x2e, 0x77, 0x6f, 0x72, 0x6b, 0x65, 0x72, 0x2e, 0x44, 0x65, 0x70,
+	0x6c, 0x6f, 0x79, 0x53, 0x65, 0x72, 0x76, 0x65, 0x72, 0x50, 0x72, 0x6f, 0x62, 0x65, 0x52, 0x65,
+	0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x21, 0x2e, 0x77, 0x6f, 0x72, 0x6b, 0x65, 0x72, 0x2e, 0x44,
+	0x65, 0x70, 0x6c, 0x6f, 0x79, 0x53, 0x65, 0x72, 0x76, 0x65, 0x72, 0x50, 0x72, 0x6f, 0x62, 0x65,
+	0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x42, 0x2c, 0x5a, 0x2a, 0x67, 0x69, 0x74, 0x68,
+	0x75, 0x62, 0x2e, 0x63, 0x6f, 0x6d, 0x2f, 0x77, 0x63, 0x70, 0x65, 0x2f, 0x4a, 0x69, 0x61, 0x6e,
+	0x4d, 0x61, 0x6e, 0x61, 0x67, 0x65, 0x72, 0x2f, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x2f, 0x77, 0x6f,
+	0x72, 0x6b, 0x65, 0x72, 0x70, 0x62, 0x62, 0x06, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x33,
 }
 
 var (
@@ -28440,130 +28440,132 @@ var file_proto_worker_proto_depIdxs = []int32{
 	241, // 261: worker.WorkerService.ProbeInstanceEvidence:input_type -> worker.ProbeInstanceEvidenceRequest
 	297, // 262: worker.WorkerService.SampleGitOpsConfig:input_type -> worker.SampleGitOpsConfigRequest
 	300, // 263: worker.WorkerService.CreateWorldBackup:input_type -> worker.CreateWorldBackupRequest
-	8,   // 264: worker.WorkerService.Register:output_type -> worker.RegisterResponse
-	10,  // 265: worker.WorkerService.ReportStartupProgress:output_type -> worker.ReportStartupProgressResponse
-	26,  // 266: worker.WorkerService.Heartbeat:output_type -> worker.HeartbeatResponse
-	12,  // 267: worker.WorkerService.ReportCrashSnapshot:output_type -> worker.ReportCrashSnapshotResponse
-	14,  // 268: worker.WorkerService.ReportOrphanAudit:output_type -> worker.ReportOrphanAuditResponse
-	29,  // 269: worker.WorkerService.CreateInstance:output_type -> worker.CreateInstanceResponse
-	31,  // 270: worker.WorkerService.ResyncInstances:output_type -> worker.ResyncInstancesResponse
-	33,  // 271: worker.WorkerService.StartInstance:output_type -> worker.InstanceActionResponse
-	33,  // 272: worker.WorkerService.StopInstance:output_type -> worker.InstanceActionResponse
-	33,  // 273: worker.WorkerService.RestartInstance:output_type -> worker.InstanceActionResponse
-	33,  // 274: worker.WorkerService.KillInstance:output_type -> worker.InstanceActionResponse
-	37,  // 275: worker.WorkerService.InspectManagedProcess:output_type -> worker.ManagedProcessInspectResponse
-	38,  // 276: worker.WorkerService.TerminateManagedProcess:output_type -> worker.ManagedProcessActionResponse
-	33,  // 277: worker.WorkerService.PreflightStartInstance:output_type -> worker.InstanceActionResponse
-	33,  // 278: worker.WorkerService.AdoptForeignRuntime:output_type -> worker.InstanceActionResponse
-	33,  // 279: worker.WorkerService.AdoptInPlaceRuntime:output_type -> worker.InstanceActionResponse
-	40,  // 280: worker.WorkerService.SendCommand:output_type -> worker.SendCommandResponse
-	41,  // 281: worker.WorkerService.GetInstanceStatus:output_type -> worker.GetInstanceStatusResponse
-	43,  // 282: worker.WorkerService.ListInstances:output_type -> worker.ListInstancesResponse
-	46,  // 283: worker.WorkerService.StreamInstanceEvents:output_type -> worker.InstanceEvent
-	255, // 284: worker.WorkerService.GetLogCapabilities:output_type -> worker.GetLogCapabilitiesResponse
-	285, // 285: worker.WorkerService.LogCreateView:output_type -> worker.LogCreateViewResponse
-	257, // 286: worker.WorkerService.LogSearch:output_type -> worker.LogSearchResponse
-	261, // 287: worker.WorkerService.LogStats:output_type -> worker.LogStatsResponse
-	263, // 288: worker.WorkerService.LogFields:output_type -> worker.LogFieldsResponse
-	266, // 289: worker.WorkerService.LogFacets:output_type -> worker.LogFacetsResponse
-	270, // 290: worker.WorkerService.LogStreams:output_type -> worker.LogStreamsResponse
-	272, // 291: worker.WorkerService.LogStreamFieldNames:output_type -> worker.LogStreamFieldNamesResponse
-	275, // 292: worker.WorkerService.LogStreamFieldValues:output_type -> worker.LogStreamFieldValuesResponse
-	252, // 293: worker.WorkerService.LogTail:output_type -> worker.LogEvent
-	252, // 294: worker.WorkerService.LogTailLive:output_type -> worker.LogEvent
-	277, // 295: worker.WorkerService.LogRehydrate:output_type -> worker.LogTaskResponse
-	279, // 296: worker.WorkerService.LogArchiveStatus:output_type -> worker.LogArchiveStatusResponse
-	282, // 297: worker.WorkerService.LogRuntimeStatus:output_type -> worker.LogRuntimeStatusResponse
-	277, // 298: worker.WorkerService.LogRuntimeControl:output_type -> worker.LogTaskResponse
-	277, // 299: worker.WorkerService.LogMigratePartition:output_type -> worker.LogTaskResponse
-	288, // 300: worker.WorkerService.LogCutoverReadiness:output_type -> worker.LogCutoverReadinessResponse
-	277, // 301: worker.WorkerService.LogResolveIngestGaps:output_type -> worker.LogTaskResponse
-	277, // 302: worker.WorkerService.LogImportArchives:output_type -> worker.LogTaskResponse
-	292, // 303: worker.WorkerService.LogClearIdentityConflicts:output_type -> worker.LogClearIdentityConflictsResponse
-	48,  // 304: worker.WorkerService.IssueTerminalToken:output_type -> worker.IssueTerminalTokenResponse
-	50,  // 305: worker.WorkerService.ListFiles:output_type -> worker.ListFilesResponse
-	57,  // 306: worker.WorkerService.ReadFile:output_type -> worker.ReadFileResponse
-	59,  // 307: worker.WorkerService.HashFile:output_type -> worker.HashFileResponse
-	61,  // 308: worker.WorkerService.WriteFile:output_type -> worker.WriteFileResponse
-	63,  // 309: worker.WorkerService.DeleteFile:output_type -> worker.DeleteFileResponse
-	65,  // 310: worker.WorkerService.RenameFile:output_type -> worker.RenameFileResponse
-	65,  // 311: worker.WorkerService.RestoreFromTrash:output_type -> worker.RenameFileResponse
-	53,  // 312: worker.WorkerService.CheckPathAccess:output_type -> worker.CheckPathAccessResponse
-	55,  // 313: worker.WorkerService.ChmodPath:output_type -> worker.ChmodPathResponse
-	67,  // 314: worker.WorkerService.DownloadArchive:output_type -> worker.DownloadArchiveChunk
-	69,  // 315: worker.WorkerService.DownloadFile:output_type -> worker.DownloadFileChunk
-	71,  // 316: worker.WorkerService.UploadFile:output_type -> worker.UploadFileResponse
-	74,  // 317: worker.WorkerService.SearchFiles:output_type -> worker.SearchFilesResponse
-	194, // 318: worker.WorkerService.ListArchiveEntries:output_type -> worker.ListArchiveEntriesResponse
-	196, // 319: worker.WorkerService.ReadArchiveEntry:output_type -> worker.ReadArchiveEntryResponse
-	198, // 320: worker.WorkerService.DecompileClass:output_type -> worker.DecompileClassResponse
-	77,  // 321: worker.WorkerService.ListConfigFiles:output_type -> worker.ListConfigFilesResponse
-	82,  // 322: worker.WorkerService.ReadConfig:output_type -> worker.ReadConfigResponse
-	84,  // 323: worker.WorkerService.WriteConfig:output_type -> worker.WriteConfigResponse
-	86,  // 324: worker.WorkerService.ValidateConfig:output_type -> worker.ValidateConfigResponse
-	92,  // 325: worker.WorkerService.GetNodeMetrics:output_type -> worker.GetNodeMetricsResponse
-	91,  // 326: worker.WorkerService.PullSelfLog:output_type -> worker.PullSelfLogResponse
-	94,  // 327: worker.WorkerService.GetInstanceMetrics:output_type -> worker.GetInstanceMetricsResponse
-	96,  // 328: worker.WorkerService.GetInstanceResourceSnapshot:output_type -> worker.GetInstanceResourceSnapshotResponse
-	99,  // 329: worker.WorkerService.GetInstanceEnv:output_type -> worker.GetInstanceEnvResponse
-	117, // 330: worker.WorkerService.ListJDKs:output_type -> worker.ListJDKsResponse
-	122, // 331: worker.WorkerService.InstallJDK:output_type -> worker.InstallJDKResponse
-	124, // 332: worker.WorkerService.RemoveJDK:output_type -> worker.RemoveJDKResponse
-	121, // 333: worker.WorkerService.JDKCatalog:output_type -> worker.JDKCatalogResponse
-	144, // 334: worker.WorkerService.ProbeJDK:output_type -> worker.ProbeJDKResponse
-	147, // 335: worker.WorkerService.ScanRuntimes:output_type -> worker.ScanRuntimesResponse
-	149, // 336: worker.WorkerService.ProbeRuntime:output_type -> worker.ProbeRuntimeResponse
-	126, // 337: worker.WorkerService.DownloadCore:output_type -> worker.DownloadCoreResponse
-	128, // 338: worker.WorkerService.InstallForgeServer:output_type -> worker.InstallForgeServerResponse
-	130, // 339: worker.WorkerService.FetchBinary:output_type -> worker.FetchBinaryProgress
-	133, // 340: worker.WorkerService.ListArtifactCache:output_type -> worker.ListArtifactCacheResponse
-	135, // 341: worker.WorkerService.EvictArtifactCache:output_type -> worker.EvictArtifactCacheResponse
-	137, // 342: worker.WorkerService.ClearArtifactCache:output_type -> worker.ClearArtifactCacheResponse
-	139, // 343: worker.WorkerService.SetArtifactCacheCap:output_type -> worker.SetArtifactCacheCapResponse
-	142, // 344: worker.WorkerService.BrowseDir:output_type -> worker.BrowseDirResponse
-	151, // 345: worker.WorkerService.DeployServerProbe:output_type -> worker.DeployServerProbeResponse
-	153, // 346: worker.WorkerService.CloneWorkDir:output_type -> worker.CloneWorkDirResponse
-	155, // 347: worker.WorkerService.RemoveInstance:output_type -> worker.RemoveInstanceResponse
-	22,  // 348: worker.WorkerService.DisposeOrphanRuntime:output_type -> worker.DisposeOrphanRuntimeResponse
-	158, // 349: worker.WorkerService.ListImages:output_type -> worker.ListImagesResponse
-	160, // 350: worker.WorkerService.PullImage:output_type -> worker.PullImageResponse
-	162, // 351: worker.WorkerService.RemoveImage:output_type -> worker.RemoveImageResponse
-	166, // 352: worker.WorkerService.CreateBackup:output_type -> worker.CreateBackupResponse
-	168, // 353: worker.WorkerService.RestoreBackup:output_type -> worker.RestoreBackupResponse
-	170, // 354: worker.WorkerService.TestStorageBackend:output_type -> worker.TestStorageBackendResponse
-	101, // 355: worker.WorkerService.CreateBot:output_type -> worker.CreateBotResponse
-	103, // 356: worker.WorkerService.DeleteBot:output_type -> worker.DeleteBotResponse
-	105, // 357: worker.WorkerService.ListBots:output_type -> worker.ListBotsResponse
-	108, // 358: worker.WorkerService.SetBotBehavior:output_type -> worker.SetBotBehaviorResponse
-	110, // 359: worker.WorkerService.SendBotCommand:output_type -> worker.SendBotCommandResponse
-	112, // 360: worker.WorkerService.RunBotScript:output_type -> worker.RunBotScriptResponse
-	114, // 361: worker.WorkerService.StreamBotEvents:output_type -> worker.BotEvent
-	209, // 362: worker.WorkerService.GetBotCapacity:output_type -> worker.GetBotCapacityResponse
-	213, // 363: worker.WorkerService.ApplyBotBatch:output_type -> worker.ApplyBotBatchResponse
-	217, // 364: worker.WorkerService.GetBotFleetSnapshot:output_type -> worker.GetBotFleetSnapshotResponse
-	220, // 365: worker.WorkerService.StreamBotFleetEvents:output_type -> worker.BotFleetEvent
-	224, // 366: worker.WorkerService.SignalBotActions:output_type -> worker.SignalBotActionsResponse
-	232, // 367: worker.WorkerService.ApplyBotCommandSchedules:output_type -> worker.ApplyBotCommandSchedulesResponse
-	236, // 368: worker.WorkerService.ReleaseBotCommandSchedules:output_type -> worker.ReleaseBotCommandSchedulesResponse
-	240, // 369: worker.WorkerService.CancelBotCommandSchedules:output_type -> worker.CancelBotCommandSchedulesResponse
-	172, // 370: worker.WorkerService.StreamPluginEvents:output_type -> worker.PluginEvent
-	175, // 371: worker.WorkerService.SendPluginCommand:output_type -> worker.SendPluginCommandResponse
-	177, // 372: worker.WorkerService.QueryServerState:output_type -> worker.QueryServerStateResponse
-	179, // 373: worker.WorkerService.QueryBridgeStatus:output_type -> worker.QueryBridgeStatusResponse
-	181, // 374: worker.WorkerService.SetBridgeSubscription:output_type -> worker.SetBridgeSubscriptionResponse
-	183, // 375: worker.WorkerService.QueryBusinessStatus:output_type -> worker.QueryBusinessStatusResponse
-	185, // 376: worker.WorkerService.ReloadProbeConfig:output_type -> worker.ReloadProbeConfigResponse
-	187, // 377: worker.WorkerService.GetVersion:output_type -> worker.GetVersionResponse
-	189, // 378: worker.WorkerService.CheckDocker:output_type -> worker.CheckDockerResponse
-	191, // 379: worker.WorkerService.UpgradeWorker:output_type -> worker.UpgradeWorkerResponse
-	199, // 380: worker.WorkerService.TerminalSession:output_type -> worker.TerminalFrame
-	205, // 381: worker.WorkerService.InspectServerDir:output_type -> worker.InspectServerDirResponse
-	207, // 382: worker.WorkerService.ImportServerDir:output_type -> worker.ImportServerDirResponse
-	243, // 383: worker.WorkerService.ProbeInstanceEvidence:output_type -> worker.ProbeInstanceEvidenceResponse
-	299, // 384: worker.WorkerService.SampleGitOpsConfig:output_type -> worker.SampleGitOpsConfigResponse
-	301, // 385: worker.WorkerService.CreateWorldBackup:output_type -> worker.CreateWorldBackupResponse
-	264, // [264:386] is the sub-list for method output_type
-	142, // [142:264] is the sub-list for method input_type
+	150, // 264: worker.WorkerService.DeployVelocityProbe:input_type -> worker.DeployServerProbeRequest
+	8,   // 265: worker.WorkerService.Register:output_type -> worker.RegisterResponse
+	10,  // 266: worker.WorkerService.ReportStartupProgress:output_type -> worker.ReportStartupProgressResponse
+	26,  // 267: worker.WorkerService.Heartbeat:output_type -> worker.HeartbeatResponse
+	12,  // 268: worker.WorkerService.ReportCrashSnapshot:output_type -> worker.ReportCrashSnapshotResponse
+	14,  // 269: worker.WorkerService.ReportOrphanAudit:output_type -> worker.ReportOrphanAuditResponse
+	29,  // 270: worker.WorkerService.CreateInstance:output_type -> worker.CreateInstanceResponse
+	31,  // 271: worker.WorkerService.ResyncInstances:output_type -> worker.ResyncInstancesResponse
+	33,  // 272: worker.WorkerService.StartInstance:output_type -> worker.InstanceActionResponse
+	33,  // 273: worker.WorkerService.StopInstance:output_type -> worker.InstanceActionResponse
+	33,  // 274: worker.WorkerService.RestartInstance:output_type -> worker.InstanceActionResponse
+	33,  // 275: worker.WorkerService.KillInstance:output_type -> worker.InstanceActionResponse
+	37,  // 276: worker.WorkerService.InspectManagedProcess:output_type -> worker.ManagedProcessInspectResponse
+	38,  // 277: worker.WorkerService.TerminateManagedProcess:output_type -> worker.ManagedProcessActionResponse
+	33,  // 278: worker.WorkerService.PreflightStartInstance:output_type -> worker.InstanceActionResponse
+	33,  // 279: worker.WorkerService.AdoptForeignRuntime:output_type -> worker.InstanceActionResponse
+	33,  // 280: worker.WorkerService.AdoptInPlaceRuntime:output_type -> worker.InstanceActionResponse
+	40,  // 281: worker.WorkerService.SendCommand:output_type -> worker.SendCommandResponse
+	41,  // 282: worker.WorkerService.GetInstanceStatus:output_type -> worker.GetInstanceStatusResponse
+	43,  // 283: worker.WorkerService.ListInstances:output_type -> worker.ListInstancesResponse
+	46,  // 284: worker.WorkerService.StreamInstanceEvents:output_type -> worker.InstanceEvent
+	255, // 285: worker.WorkerService.GetLogCapabilities:output_type -> worker.GetLogCapabilitiesResponse
+	285, // 286: worker.WorkerService.LogCreateView:output_type -> worker.LogCreateViewResponse
+	257, // 287: worker.WorkerService.LogSearch:output_type -> worker.LogSearchResponse
+	261, // 288: worker.WorkerService.LogStats:output_type -> worker.LogStatsResponse
+	263, // 289: worker.WorkerService.LogFields:output_type -> worker.LogFieldsResponse
+	266, // 290: worker.WorkerService.LogFacets:output_type -> worker.LogFacetsResponse
+	270, // 291: worker.WorkerService.LogStreams:output_type -> worker.LogStreamsResponse
+	272, // 292: worker.WorkerService.LogStreamFieldNames:output_type -> worker.LogStreamFieldNamesResponse
+	275, // 293: worker.WorkerService.LogStreamFieldValues:output_type -> worker.LogStreamFieldValuesResponse
+	252, // 294: worker.WorkerService.LogTail:output_type -> worker.LogEvent
+	252, // 295: worker.WorkerService.LogTailLive:output_type -> worker.LogEvent
+	277, // 296: worker.WorkerService.LogRehydrate:output_type -> worker.LogTaskResponse
+	279, // 297: worker.WorkerService.LogArchiveStatus:output_type -> worker.LogArchiveStatusResponse
+	282, // 298: worker.WorkerService.LogRuntimeStatus:output_type -> worker.LogRuntimeStatusResponse
+	277, // 299: worker.WorkerService.LogRuntimeControl:output_type -> worker.LogTaskResponse
+	277, // 300: worker.WorkerService.LogMigratePartition:output_type -> worker.LogTaskResponse
+	288, // 301: worker.WorkerService.LogCutoverReadiness:output_type -> worker.LogCutoverReadinessResponse
+	277, // 302: worker.WorkerService.LogResolveIngestGaps:output_type -> worker.LogTaskResponse
+	277, // 303: worker.WorkerService.LogImportArchives:output_type -> worker.LogTaskResponse
+	292, // 304: worker.WorkerService.LogClearIdentityConflicts:output_type -> worker.LogClearIdentityConflictsResponse
+	48,  // 305: worker.WorkerService.IssueTerminalToken:output_type -> worker.IssueTerminalTokenResponse
+	50,  // 306: worker.WorkerService.ListFiles:output_type -> worker.ListFilesResponse
+	57,  // 307: worker.WorkerService.ReadFile:output_type -> worker.ReadFileResponse
+	59,  // 308: worker.WorkerService.HashFile:output_type -> worker.HashFileResponse
+	61,  // 309: worker.WorkerService.WriteFile:output_type -> worker.WriteFileResponse
+	63,  // 310: worker.WorkerService.DeleteFile:output_type -> worker.DeleteFileResponse
+	65,  // 311: worker.WorkerService.RenameFile:output_type -> worker.RenameFileResponse
+	65,  // 312: worker.WorkerService.RestoreFromTrash:output_type -> worker.RenameFileResponse
+	53,  // 313: worker.WorkerService.CheckPathAccess:output_type -> worker.CheckPathAccessResponse
+	55,  // 314: worker.WorkerService.ChmodPath:output_type -> worker.ChmodPathResponse
+	67,  // 315: worker.WorkerService.DownloadArchive:output_type -> worker.DownloadArchiveChunk
+	69,  // 316: worker.WorkerService.DownloadFile:output_type -> worker.DownloadFileChunk
+	71,  // 317: worker.WorkerService.UploadFile:output_type -> worker.UploadFileResponse
+	74,  // 318: worker.WorkerService.SearchFiles:output_type -> worker.SearchFilesResponse
+	194, // 319: worker.WorkerService.ListArchiveEntries:output_type -> worker.ListArchiveEntriesResponse
+	196, // 320: worker.WorkerService.ReadArchiveEntry:output_type -> worker.ReadArchiveEntryResponse
+	198, // 321: worker.WorkerService.DecompileClass:output_type -> worker.DecompileClassResponse
+	77,  // 322: worker.WorkerService.ListConfigFiles:output_type -> worker.ListConfigFilesResponse
+	82,  // 323: worker.WorkerService.ReadConfig:output_type -> worker.ReadConfigResponse
+	84,  // 324: worker.WorkerService.WriteConfig:output_type -> worker.WriteConfigResponse
+	86,  // 325: worker.WorkerService.ValidateConfig:output_type -> worker.ValidateConfigResponse
+	92,  // 326: worker.WorkerService.GetNodeMetrics:output_type -> worker.GetNodeMetricsResponse
+	91,  // 327: worker.WorkerService.PullSelfLog:output_type -> worker.PullSelfLogResponse
+	94,  // 328: worker.WorkerService.GetInstanceMetrics:output_type -> worker.GetInstanceMetricsResponse
+	96,  // 329: worker.WorkerService.GetInstanceResourceSnapshot:output_type -> worker.GetInstanceResourceSnapshotResponse
+	99,  // 330: worker.WorkerService.GetInstanceEnv:output_type -> worker.GetInstanceEnvResponse
+	117, // 331: worker.WorkerService.ListJDKs:output_type -> worker.ListJDKsResponse
+	122, // 332: worker.WorkerService.InstallJDK:output_type -> worker.InstallJDKResponse
+	124, // 333: worker.WorkerService.RemoveJDK:output_type -> worker.RemoveJDKResponse
+	121, // 334: worker.WorkerService.JDKCatalog:output_type -> worker.JDKCatalogResponse
+	144, // 335: worker.WorkerService.ProbeJDK:output_type -> worker.ProbeJDKResponse
+	147, // 336: worker.WorkerService.ScanRuntimes:output_type -> worker.ScanRuntimesResponse
+	149, // 337: worker.WorkerService.ProbeRuntime:output_type -> worker.ProbeRuntimeResponse
+	126, // 338: worker.WorkerService.DownloadCore:output_type -> worker.DownloadCoreResponse
+	128, // 339: worker.WorkerService.InstallForgeServer:output_type -> worker.InstallForgeServerResponse
+	130, // 340: worker.WorkerService.FetchBinary:output_type -> worker.FetchBinaryProgress
+	133, // 341: worker.WorkerService.ListArtifactCache:output_type -> worker.ListArtifactCacheResponse
+	135, // 342: worker.WorkerService.EvictArtifactCache:output_type -> worker.EvictArtifactCacheResponse
+	137, // 343: worker.WorkerService.ClearArtifactCache:output_type -> worker.ClearArtifactCacheResponse
+	139, // 344: worker.WorkerService.SetArtifactCacheCap:output_type -> worker.SetArtifactCacheCapResponse
+	142, // 345: worker.WorkerService.BrowseDir:output_type -> worker.BrowseDirResponse
+	151, // 346: worker.WorkerService.DeployServerProbe:output_type -> worker.DeployServerProbeResponse
+	153, // 347: worker.WorkerService.CloneWorkDir:output_type -> worker.CloneWorkDirResponse
+	155, // 348: worker.WorkerService.RemoveInstance:output_type -> worker.RemoveInstanceResponse
+	22,  // 349: worker.WorkerService.DisposeOrphanRuntime:output_type -> worker.DisposeOrphanRuntimeResponse
+	158, // 350: worker.WorkerService.ListImages:output_type -> worker.ListImagesResponse
+	160, // 351: worker.WorkerService.PullImage:output_type -> worker.PullImageResponse
+	162, // 352: worker.WorkerService.RemoveImage:output_type -> worker.RemoveImageResponse
+	166, // 353: worker.WorkerService.CreateBackup:output_type -> worker.CreateBackupResponse
+	168, // 354: worker.WorkerService.RestoreBackup:output_type -> worker.RestoreBackupResponse
+	170, // 355: worker.WorkerService.TestStorageBackend:output_type -> worker.TestStorageBackendResponse
+	101, // 356: worker.WorkerService.CreateBot:output_type -> worker.CreateBotResponse
+	103, // 357: worker.WorkerService.DeleteBot:output_type -> worker.DeleteBotResponse
+	105, // 358: worker.WorkerService.ListBots:output_type -> worker.ListBotsResponse
+	108, // 359: worker.WorkerService.SetBotBehavior:output_type -> worker.SetBotBehaviorResponse
+	110, // 360: worker.WorkerService.SendBotCommand:output_type -> worker.SendBotCommandResponse
+	112, // 361: worker.WorkerService.RunBotScript:output_type -> worker.RunBotScriptResponse
+	114, // 362: worker.WorkerService.StreamBotEvents:output_type -> worker.BotEvent
+	209, // 363: worker.WorkerService.GetBotCapacity:output_type -> worker.GetBotCapacityResponse
+	213, // 364: worker.WorkerService.ApplyBotBatch:output_type -> worker.ApplyBotBatchResponse
+	217, // 365: worker.WorkerService.GetBotFleetSnapshot:output_type -> worker.GetBotFleetSnapshotResponse
+	220, // 366: worker.WorkerService.StreamBotFleetEvents:output_type -> worker.BotFleetEvent
+	224, // 367: worker.WorkerService.SignalBotActions:output_type -> worker.SignalBotActionsResponse
+	232, // 368: worker.WorkerService.ApplyBotCommandSchedules:output_type -> worker.ApplyBotCommandSchedulesResponse
+	236, // 369: worker.WorkerService.ReleaseBotCommandSchedules:output_type -> worker.ReleaseBotCommandSchedulesResponse
+	240, // 370: worker.WorkerService.CancelBotCommandSchedules:output_type -> worker.CancelBotCommandSchedulesResponse
+	172, // 371: worker.WorkerService.StreamPluginEvents:output_type -> worker.PluginEvent
+	175, // 372: worker.WorkerService.SendPluginCommand:output_type -> worker.SendPluginCommandResponse
+	177, // 373: worker.WorkerService.QueryServerState:output_type -> worker.QueryServerStateResponse
+	179, // 374: worker.WorkerService.QueryBridgeStatus:output_type -> worker.QueryBridgeStatusResponse
+	181, // 375: worker.WorkerService.SetBridgeSubscription:output_type -> worker.SetBridgeSubscriptionResponse
+	183, // 376: worker.WorkerService.QueryBusinessStatus:output_type -> worker.QueryBusinessStatusResponse
+	185, // 377: worker.WorkerService.ReloadProbeConfig:output_type -> worker.ReloadProbeConfigResponse
+	187, // 378: worker.WorkerService.GetVersion:output_type -> worker.GetVersionResponse
+	189, // 379: worker.WorkerService.CheckDocker:output_type -> worker.CheckDockerResponse
+	191, // 380: worker.WorkerService.UpgradeWorker:output_type -> worker.UpgradeWorkerResponse
+	199, // 381: worker.WorkerService.TerminalSession:output_type -> worker.TerminalFrame
+	205, // 382: worker.WorkerService.InspectServerDir:output_type -> worker.InspectServerDirResponse
+	207, // 383: worker.WorkerService.ImportServerDir:output_type -> worker.ImportServerDirResponse
+	243, // 384: worker.WorkerService.ProbeInstanceEvidence:output_type -> worker.ProbeInstanceEvidenceResponse
+	299, // 385: worker.WorkerService.SampleGitOpsConfig:output_type -> worker.SampleGitOpsConfigResponse
+	301, // 386: worker.WorkerService.CreateWorldBackup:output_type -> worker.CreateWorldBackupResponse
+	151, // 387: worker.WorkerService.DeployVelocityProbe:output_type -> worker.DeployServerProbeResponse
+	265, // [265:388] is the sub-list for method output_type
+	142, // [142:265] is the sub-list for method input_type
 	142, // [142:142] is the sub-list for extension type_name
 	142, // [142:142] is the sub-list for extension extendee
 	0,   // [0:142] is the sub-list for field type_name
