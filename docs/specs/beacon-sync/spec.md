@@ -35,7 +35,7 @@ JianManager（实例生命周期管理）与 Beacon（区服配置中心）是**
 | 事件 | 是否推送 | 理由 |
 |---|---|---|
 | 实例创建 | ✅ | 需在 Beacon 建立 server 记录 |
-| 实例删除 | ✅ | 需归档 Beacon 侧记录 |
+| 实例删除 | ❌ | 仅清理本地记录和关联，使用按命名空间授权的独立流程归档对应 Beacon 资产 |
 | 实例改名 | ✅ | `serverId` 语义变更，需同步 |
 | 实例改归属（role/tags） | ✅ | 影响区服分派 |
 | **实例启停 / 重启** | ❌ | 高频操作，且 Beacon 的在线状态由 agent 心跳自行维护，无需推送 |
@@ -85,6 +85,8 @@ beacon:
   # 是否启用推送
   push-enabled: false
 ```
+
+启用 `beacon.topology-namespaces` 后必须关闭 `beacon.push-enabled`，避免不同命名空间共用同一个注册目标。
 
 **启动期校验（fail-fast）**：启用 `push-enabled` 时 `endpoint` 与 `namespace` 均为必需项，缺失在**启动期**报错拒绝启动（`ValidateBeaconConfig`，与 `ValidateJWTSecret` 同处调用）。
 
@@ -176,7 +178,7 @@ beacon:
 | 位置 | 改动 |
 |---|---|
 | `internal/controlplane/service/beacon_sync.go`（新） | 推送与拉取服务 |
-| `internal/controlplane/service/instance.go` | 创建/改名/删除后异步触发推送 |
+| `internal/controlplane/service/instance.go` | 创建、改名或变更归属后异步触发注册，删除不触发 |
 | `internal/controlplane/service/instance_group.go` | 拉取时建树 |
 | `internal/controlplane/router/`（新） | 手动触发拉取的端点 |
 | `internal/controlplane/mcp/tools_instance_group.go` | 可选：MCP 触发拉取 |

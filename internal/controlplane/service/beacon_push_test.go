@@ -113,6 +113,7 @@ func newBeaconPushTestDB(t *testing.T) *gorm.DB {
 		&model.AuditLog{},
 		&model.User{},
 		&model.GroupInstance{},
+		&model.InstanceGroupMember{},
 		&model.ServerRegistration{},
 		&model.NetworkMember{},
 		&model.InstanceCrashSnapshot{},
@@ -192,6 +193,8 @@ func TestBeaconPush_CreateSendsRegisterRequest(t *testing.T) {
 	inst := seedBeaconPushInstance(t, db, "r1-z1-g1")
 	pushSvc.PushInstance(0, "127.0.0.1", beaconPushEventCreate, inst)
 	awaitBeaconPushRequests(t, mock, 1)
+	// 收到请求时异步审计可能仍在写入，等本次推送完整结束。
+	pushSvc.Shutdown()
 
 	rec := mock.recordsSnapshot()[0]
 	require.Equal(t, BeaconAPIPathAgentRegister, rec.Path)
@@ -456,8 +459,8 @@ func TestInstanceCreateHook_PushesAfterSuccess(t *testing.T) {
 	require.Equal(t, inst.Name, rec.Payload.ServerID)
 }
 
-// TestInstanceDeleteHook_PushesOnlyAfterCommit 删除路径接了推送钩子，且推送在事务提交后才发。
-func TestInstanceDeleteHook_PushesAfterCommit(t *testing.T) {
+// 删除已归档实例时，即使旧单空间推送已开启也不应向注册端点发送请求。
+func TestInstanceDeleteHook_DoesNotRegisterRetiredInstance(t *testing.T) {
 	mock := newBeaconPushMock(t, 0)
 	db := newBeaconPushTestDB(t)
 	node := &model.Node{
@@ -478,23 +481,26 @@ func TestInstanceDeleteHook_PushesAfterCommit(t *testing.T) {
 	svc.SetBeaconPush(pushSvc)
 
 	inst := &model.Instance{
-		NodeID: node.ID, Name: "r1-z1-del", Type: model.InstanceTypeMinecraftJava,
+		NodeID: node.ID, Name: "example-retired-backend", Type: model.InstanceTypeMinecraftJava,
 		Role: model.InstanceRoleBackend, ProcessType: model.ProcessTypeDirect,
 		StartCommand: "./run.sh", Status: model.InstanceStatusStopped,
 	}
 	require.NoError(t, db.Create(inst).Error)
 
+	require.NoError(t, db.Create(&model.InstanceGroupMember{GroupID: 7, InstanceID: inst.ID}).Error)
+	require.NoError(t, db.Create(&model.InstanceGroupMember{GroupID: 7, InstanceID: inst.ID + 1}).Error)
 	require.NoError(t, svc.Delete(inst.ID))
-	awaitBeaconPushRequests(t, mock, 1)
+	var memberships []model.InstanceGroupMember
+	require.NoError(t, db.Find(&memberships).Error)
+	require.Len(t, memberships, 1)
+	require.Equal(t, inst.ID+1, memberships[0].InstanceID)
 	pushSvc.Shutdown()
-
-	rec := mock.recordsSnapshot()[0]
-	require.Equal(t, "r1-z1-del", rec.Payload.ServerID, "推送必须用删除前的实例快照")
-	require.Equal(t, "prod", rec.Payload.Namespace)
+	require.Zero(t, mock.requestCount(), "不能重新注册已退役的实例")
+	var remaining int64
+	require.NoError(t, db.Model(&model.Instance{}).Where("id = ?", inst.ID).Count(&remaining).Error)
+	require.Zero(t, remaining, "本地删除仍应正常提交")
 }
 
-// TestInstanceDeleteHook_SkipsPushWhenDeleteFails 删除失败（事务未提交）不得推删除——
-// 否则两侧不一致（本地实例还在，Beacon 已归档）。
 func TestInstanceDeleteHook_SkipsPushWhenDeleteFails(t *testing.T) {
 	mock := newBeaconPushMock(t, 0)
 	svc, pushSvc, db := newBeaconPushTestEnv(t, mock, true)

@@ -720,6 +720,7 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-611 | MCP 排查只读诊断：节点/实例健康列表与实例问题摘要，复用 `observability.read`，联合任务/告警按需校验 `task.read` / `alert.read` [规格][s206] | P1 | ✅ 已交付 |
 | FR-612 | MCP 配置、文件、插件与密钥安全面：统一请求、能力/范围、审批、CAS、脱敏与一次性密钥揭示边界 [规格](specs/mcp-ops-governance/fr-612-security.md) | P1 | 🔨 开发中 |
 | FR-613 | 仅支持本机 Go mcbot，统一单体操作、批量行为、脚本、场景与命令调度的执行回执和失败诊断 [规格](specs/botworker-grpc/spec.md) | P1 | 🔨 开发中 |
+| FR-614 | 按受管提交生成实例配置锁，冻结 GitOps 清单并发布 Beacon 拓扑，支持限定拓扑导入、默认双人审批、首次非生产发布的逐单管理员自审、版本冲突保护、读回和历史清单回滚 [接口](API.md#beacon-拓扑发布fr-614) | P0 | 🔨 开发中，已完成隔离管理面联调 |
 ### 范围外（后续版本，暂不纳入 V1）
 
 | 编号 | 需求 | 预计版本 |

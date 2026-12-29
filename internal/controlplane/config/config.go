@@ -150,6 +150,11 @@ type BinaryConfig struct {
 // **可选协同，绝非依赖**：三个字段全部可选，endpoint 留空即整体跳过协同
 // （推送不发起、拉取端点返回未配置提示），未部署 Beacon 时本平台全部功能不受影响。
 type BeaconConfig struct {
+	// 默认审批人与申请人分离。非生产首次发布可逐单声明平台管理员自审授权。
+	TopologyAdminReviews []TopologyAdminReview `mapstructure:"topology-admin-reviews"`
+	// 环境级拓扑发布单独授权，不复用 Agent 或实例推送密钥。
+	TopologyNamespaces []string `mapstructure:"topology-namespaces"`
+	TopologyToken      string   `mapstructure:"topology-token" json:"-"`
 	// Endpoint Beacon 基址（如 http://beacon.internal:8090），不带路径与尾斜杠。
 	// 留空 = 不启用协同（默认）。
 	Endpoint string `mapstructure:"endpoint"`
@@ -277,6 +282,22 @@ func ValidateJWTSecret(secret string, devMode bool) error {
 // 未校验 pull-enabled：拉取失败会直接反馈给发起人（手动触发、同步返回错误），
 // 不需要启动期拦截。
 func ValidateBeaconConfig(c BeaconConfig) error {
+	if err := validateTopologyAdminReviews(c); err != nil {
+		return err
+	}
+	if len(c.TopologyNamespaces) > 0 {
+		if c.PushEnabled {
+			return errors.New("启用 GitOps 拓扑发布前必须关闭旧版单命名空间 beacon.push-enabled")
+		}
+		if strings.TrimSpace(c.Endpoint) == "" || strings.TrimSpace(c.TopologyToken) == "" {
+			return errors.New("启用拓扑发布需要 Beacon 地址和独立管理密钥")
+		}
+		for _, ns := range c.TopologyNamespaces {
+			if strings.TrimSpace(ns) == "" || ns != strings.TrimSpace(ns) || ns == "*" {
+				return errors.New("拓扑发布需要显式指定命名空间")
+			}
+		}
+	}
 	if !c.PushEnabled {
 		return nil
 	}
@@ -530,6 +551,8 @@ func loadConfigWith(readConfig func(*viper.Viper) error) (*Config, error) {
 	v.SetDefault("artifact_download_hosts", []string{})
 	// Beacon 可选协同：默认全关——未配置 endpoint 即整体跳过，
 	// 未部署 Beacon 时本平台全部功能正常、无任何报错。
+	v.SetDefault("beacon.topology-namespaces", []string{})
+	v.SetDefault("beacon.topology-token", "")
 	v.SetDefault("beacon.endpoint", "")
 	v.SetDefault("beacon.token", "")
 	v.SetDefault("beacon.namespace", "")
@@ -556,9 +579,11 @@ func loadConfigWith(readConfig func(*viper.Viper) error) (*Config, error) {
 		return nil, fmt.Errorf("绑定客户端密钥加密环境变量失败: %w", err)
 	}
 	for key, env := range map[string]string{
-		"grpc.tls.enabled":   "JIANMANAGER_GRPC_TLS_ENABLED",
-		"grpc.tls.cert_file": "JIANMANAGER_GRPC_TLS_CERT_FILE",
-		"grpc.tls.key_file":  "JIANMANAGER_GRPC_TLS_KEY_FILE",
+		"beacon.topology-token":      "JIANMANAGER_BEACON_TOPOLOGY_TOKEN",
+		"beacon.topology-namespaces": "JIANMANAGER_BEACON_TOPOLOGY_NAMESPACES",
+		"grpc.tls.enabled":           "JIANMANAGER_GRPC_TLS_ENABLED",
+		"grpc.tls.cert_file":         "JIANMANAGER_GRPC_TLS_CERT_FILE",
+		"grpc.tls.key_file":          "JIANMANAGER_GRPC_TLS_KEY_FILE",
 	} {
 		if err := v.BindEnv(key, env); err != nil {
 			return nil, fmt.Errorf("绑定 %s 失败: %w", env, err)

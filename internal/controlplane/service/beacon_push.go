@@ -19,7 +19,7 @@ import (
 
 // Beacon 推送侧实现。
 //
-// 触发时机刻意**只覆盖拓扑变更**：实例创建 / 删除 / 改名 / 改归属（role、tags）。
+// 触发时机刻意**只覆盖拓扑变更**：实例创建 / 改名 / 改归属（role、tags）。
 // 实例启停与重启**绝不推送**——高频操作（批量重启 60 台 = 120 次推送），且 Beacon 的在线
 // 状态本就由 agent 心跳自维护，推送只会造成重复真源。
 //
@@ -43,7 +43,6 @@ const (
 // 推送事件类型（写入审计 detail，便于按变更原因甄别）。
 const (
 	beaconPushEventCreate    = "create"
-	beaconPushEventDelete    = "delete"
 	beaconPushEventRename    = "rename"
 	beaconPushEventOwnership = "ownership"
 )
@@ -51,7 +50,7 @@ const (
 // BeaconPushClientConfig 是 Beacon 推送客户端配置。
 //
 // **可选协同，绝非依赖**：Endpoint 为空即整体跳过（连 goroutine 都不起）；PushEnabled=false
-// 时同样不发起任何请求。未部署 Beacon 时实例创建/删除/改名全部照常成功、无任何报错。
+// 时同样不发起任何请求。未部署 Beacon 时实例创建/改名全部照常成功、无任何报错。
 type BeaconPushClientConfig struct {
 	// Endpoint Beacon 基址；留空表示未配置协同。
 	Endpoint string
@@ -190,7 +189,7 @@ func (c *BeaconPushClient) PushServer(ctx context.Context, payload BeaconServerP
 //
 // 三条硬约束：
 //  1. **可选协同，绝非依赖**：未配置 endpoint（或未开 push-enabled）时 PushInstance 立即返回，
-//     不起 goroutine、不写审计、不返回错误——实例创建/删除/改名全部照常成功。
+//     不起 goroutine、不写审计、不返回错误——实例创建/改名全部照常成功。
 //  2. **异步**：推送在 goroutine 中执行，绝不进入用户操作的响应路径（决策 3A）。
 //  3. **不重试、不回滚、不阻塞**：失败只写审计与告警；本机操作已成功，不因外部系统不可达而撤销。
 type BeaconPushService struct {
@@ -262,13 +261,13 @@ func (s *BeaconPushService) Shutdown() {
 
 // PushInstance 异步推送一次实例拓扑变更（§3.1/§3.3）。
 //
-// 调用点只应是**拓扑变更**：实例创建 / 删除 / 改名 / 改归属（role、tags）。
+// 调用点只应是**拓扑变更**：实例创建 / 改名 / 改归属（role、tags）。
 // 实例启停与重启**不得**调用本方法（刻意决策：高频且与 agent 心跳形成重复真源）。
 //
 // 未配置端点或未开启 push-enabled 时**整体跳过**：不起 goroutine、不写审计、不返回错误，
-// 调用方（instance.go 的创建/删除/更新路径）因此完全不必感知 Beacon 是否存在。
+// 调用方（instance.go 的创建/更新路径）因此完全不必感知 Beacon 是否存在。
 //
-// userID / ip 是触发本次变更的操作者与来源（审计主体）；删除场景传入删除前的实例快照。
+// userID / ip 是触发本次变更的操作者与来源（审计主体）。
 func (s *BeaconPushService) PushInstance(userID uint, ip, event string, inst *model.Instance) {
 	if s == nil || inst == nil || !s.Enabled() {
 		return

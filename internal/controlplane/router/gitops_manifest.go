@@ -147,6 +147,14 @@ func manifestAudit(audit *service.AuditService) gin.HandlerFunc {
 		}
 		action, targetType := "", "release_manifest"
 		switch c.FullPath() {
+		case "/api/v1/gitops/topology/locks":
+			action, targetType = "gitops.topology.lock", "release_artifact_lock"
+		case "/api/v1/gitops/manifests/:id/topology/preview":
+			action = "gitops.topology.preview"
+		case "/api/v1/gitops/manifests/:id/topology/apply":
+			action = "gitops.topology.apply.request"
+		case "/api/v1/gitops/manifests/:id/topology/rollback":
+			action = "gitops.topology.rollback.request"
 		case "/api/v1/gitops/manifests":
 			action = "gitops.manifest.create"
 		case "/api/v1/gitops/manifests/:id/verify":
@@ -219,7 +227,7 @@ func manifestError(c *gin.Context, err error) {
 		status = http.StatusNotFound
 	case gitops.ErrInputChanged, gitops.ErrManifestImmutable:
 		status = http.StatusConflict
-	case gitops.ErrMissingArtifactDigest, gitops.ErrSecretUnavailable, gitops.ErrTargetUnsupported:
+	case gitops.ErrMissingArtifactDigest, gitops.ErrSecretUnavailable, gitops.ErrTargetUnsupported, gitops.ErrTopologyInvalid, gitops.ErrTopologyMissing:
 		status = http.StatusUnprocessableEntity
 	case gitops.ErrSourceUnavailable:
 		status = http.StatusBadGateway

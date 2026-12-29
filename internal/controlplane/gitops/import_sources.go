@@ -35,6 +35,7 @@ type importPlan struct {
 	files             map[string]*importFile
 	legacy            []legacyInput
 	snapshots         []SnapshotResponse
+	topologyPath      string
 	allowlistRevision uint64
 	bytes             int
 }
@@ -90,6 +91,15 @@ func (p *importPlan) add(name, kind, text string, layer *legacyInput) error {
 	if err := validateImportText(text); err != nil {
 		return err
 	}
+	if err := ValidateTopologyDocument(name, text, p.batch.Environment); err != nil {
+		return err
+	}
+	if IsTopologyPath(name) {
+		if (kind != ImportSourceFlatGit && kind != importSourceTarget) || (p.topologyPath != "" && p.topologyPath != name) {
+			return ErrTopologyInvalid
+		}
+		p.topologyPath = name
+	}
 	p.bytes += len(text)
 	if p.bytes > importMaxBytes {
 		return ErrPayloadTooLarge
@@ -128,6 +138,8 @@ func (p *importPlan) add(name, kind, text string, layer *legacyInput) error {
 	}
 	prefix := "environments/" + p.batch.Environment + "/"
 	switch {
+	case IsTopologyPath(name):
+		e.InstanceID, e.TargetKind, e.RepoPath = 0, BeaconTopologyKind, prefix+name
 	case e.InstanceID != 0:
 		e.TargetKind, e.RepoPath = "instance_override", prefix+"instances/"+fmt.Sprint(e.InstanceID)+"/"+name
 	case p.batch.Type != "":
@@ -164,6 +176,10 @@ func (p *importPlan) matches(entries []model.GitOpsImportEntry) bool {
 }
 
 func (s *ImportDriftService) readImportSources(ctx context.Context, ownerID uint, in ImportPreviewRequest) (*importPlan, error) {
+	topologyOnly := in.SourceType == ImportSourceTopologyGit
+	if topologyOnly && (in.Environment == "" || in.Type != "" || in.InstanceID != 0 || in.CollectionID != "" || len(in.LegacyVersionIDs) > 0) {
+		return nil, ErrInvalidRequest
+	}
 	if in.Environment == "" {
 		in.Environment = "default"
 	}
@@ -178,7 +194,7 @@ func (s *ImportDriftService) readImportSources(ctx context.Context, ownerID uint
 	legacyIDs := slices.Clone(in.LegacyVersionIDs)
 	var primary uint
 	switch in.SourceType {
-	case ImportSourceFlatGit:
+	case ImportSourceFlatGit, ImportSourceTopologyGit:
 		if in.SourceID != singletonID || !objectID.MatchString(in.Revision) {
 			return nil, ErrInvalidRequest
 		}
@@ -246,7 +262,7 @@ func (s *ImportDriftService) readImportSources(ctx context.Context, ownerID uint
 		return nil, importDBError(err)
 	}
 	if !p.source.Enabled || !objectID.MatchString(p.source.Commit) || !objectID.MatchString(p.source.Tree) ||
-		(in.SourceType == ImportSourceFlatGit && in.Revision != p.source.Commit) {
+		((topologyOnly || in.SourceType == ImportSourceFlatGit) && in.Revision != p.source.Commit) {
 		return nil, ErrSourceChanged
 	}
 	ids, err := json.Marshal(in.LegacyVersionIDs)
@@ -265,10 +281,17 @@ func (s *ImportDriftService) readImportSources(ctx context.Context, ownerID uint
 	if s.gitReader == nil {
 		return nil, errUnavailable
 	}
-	if in.SourceType == ImportSourceFlatGit {
-		// 已分层目录不是平铺来源；只在确定了精确目标后读取，避免递归导入和读取其他环境。
+	if topologyOnly || in.SourceType == ImportSourceFlatGit {
+		// 已分层目录只读取本环境的拓扑声明，普通配置仍按平铺来源导入。
+		prefix := "environments/" + in.Environment + "/"
 		files, err := s.gitReader.ReadImportFiles(ctx, p.source, func(name string) bool {
-			return !strings.HasPrefix(name, "environments/") && checkImportPath(name) == nil
+			if topologyOnly {
+				return strings.HasPrefix(name, prefix) && IsTopologyPath(name)
+			}
+			if strings.HasPrefix(name, "environments/") {
+				return strings.HasPrefix(name, prefix) && IsTopologyPath(name)
+			}
+			return checkImportPath(name) == nil
 		})
 		if err != nil {
 			if errors.Is(err, ErrInvalidReference) {
@@ -280,6 +303,16 @@ func (s *ImportDriftService) readImportSources(ctx context.Context, ownerID uint
 			return nil, ErrSourceChanged
 		}
 		for name, text := range files {
+			if topologyOnly && (!strings.HasPrefix(name, prefix) || !IsTopologyPath(name)) {
+				return nil, ErrInvalidPath
+			}
+			if relative, found := strings.CutPrefix(name, prefix); found {
+				// 已有平铺来源时，环境中的同名文件由 readImportTargets 读取并生成冲突。
+				if _, exists := files[relative]; exists {
+					continue
+				}
+				name = relative
+			}
 			if err := p.add(name, ImportSourceFlatGit, text, nil); err != nil {
 				return nil, err
 			}
@@ -411,6 +444,9 @@ func (p *importPlan) selectedSource(e model.GitOpsImportEntry, conflict model.Gi
 	if kind == importSourceManual {
 		if conflict.ManualContent == "" {
 			return "", "", "", ErrConflictUnresolved
+		}
+		if err := ValidateTopologyDocument(e.TargetPath, conflict.ManualContent, p.batch.Environment); err != nil {
+			return "", "", "", err
 		}
 		return kind, fmt.Sprintf("%d:%d", conflict.ID, conflict.Revision), conflict.ManualContent, validateImportText(conflict.ManualContent)
 	}

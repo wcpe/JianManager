@@ -82,7 +82,7 @@ func newConfirmationRig(t *testing.T) *confirmationRig {
 	db := newStatelessTestDB(t)
 	require.NoError(t, db.AutoMigrate(
 		&model.Node{}, &model.Instance{}, &model.InstanceBinaryBinding{}, &model.Backup{}, &model.InstanceSnapshot{},
-		&model.ApprovalTicket{}, &model.ApprovalReceipt{}, &model.GroupInstance{}, &model.NetworkMember{},
+		&model.ApprovalTicket{}, &model.ApprovalReceipt{}, &model.GroupInstance{}, &model.InstanceGroupMember{}, &model.NetworkMember{},
 		&model.ServerRegistration{}, &model.InstanceCrashSnapshot{}, &model.PlatformSetting{},
 	))
 	node := &model.Node{ID: 8, UUID: "active-node", Name: "活动节点", Status: model.NodeStatusOnline}

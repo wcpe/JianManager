@@ -33,6 +33,10 @@ const (
 	ErrPayloadTooLarge Code = "PAYLOAD_TOO_LARGE"
 	// ErrInternal 表示持久化等内部操作失败。
 	ErrInternal Code = "INTERNAL_ERROR"
+	// ErrTopologyInvalid 表示 GitOps 中的 Beacon 拓扑文件未通过声明式契约校验。
+	ErrTopologyInvalid Code = "TOPOLOGY_INVALID"
+	// ErrTopologyMissing 表示该发布清单没有拓扑声明。
+	ErrTopologyMissing Code = "TOPOLOGY_MISSING"
 
 	errUnavailable     Code = "GITHUB_UNAVAILABLE"
 	errTimeout         Code = "GITHUB_TIMEOUT"

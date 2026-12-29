@@ -54,7 +54,9 @@ const ApprovalTTL = 24 * time.Hour
 
 // ApprovalService 审批票据服务。
 type ApprovalService struct {
-	db *gorm.DB
+	// 启动时装配，默认没有任何可自审的拓扑计划。
+	topologyReview *TopologyReleaseService
+	db             *gorm.DB
 	// now 便于测试替换时钟（过期判定与 TTL 都依赖它）。
 	now func() time.Time
 	// settings 平台设置读取器（approval.ticket_ttl 覆盖）；nil 时用 ApprovalTTL 常量默认。
@@ -382,6 +384,8 @@ type DecideApprovalParams struct {
 	ActorUserID uint
 	// ActorIsAgent 调用方是否 Agent 身份。**为 true 时一律拒绝**（spec §2 第 5 条）。
 	ActorIsAgent bool
+	// 集群拓扑审批只允许人类会话。
+	ActorIsUserToken bool
 	// ActorCanSelfDecide 决策人是否被允许批准自己提交的票（平台管理员为 true）。
 	//
 	// 审批约束的是自动化/Agent 代办（MCP、Agent Token）；平台管理员在后台的
@@ -407,11 +411,15 @@ func (s *ApprovalService) Decide(ctx context.Context, p DecideApprovalParams) (*
 	if err := s.db.First(&t, p.TicketID).Error; err != nil {
 		return nil, ErrApprovalNotFound
 	}
-	// 申请人不可自批：判据是申请人归属（助理委托链同样记委托用户 id），
-	// 不是权限节点——但平台管理员例外（人工后台操作代表真人本人，不走审批语义；
-	// 审批用来约束自动化/Agent 代办）。非管理员即使持 approval.decide 也要拒。
-	if !p.ActorCanSelfDecide && p.ActorUserID != 0 && t.ApplicantUserID != 0 && p.ActorUserID == t.ApplicantUserID {
-		return nil, ErrApprovalSelfDecision
+	// 拓扑默认独立复核，单人维护仍要求平台管理员登录并逐单作出决定。
+	topologyAction := t.Action == model.TopologyApplyAction || t.Action == model.TopologyRollbackAction
+	if topologyAction && (p.ActorIsUserToken || p.ActorUserID == 0) {
+		return nil, ErrApprovalAgentCannotDecide
+	}
+	if p.ActorUserID != 0 && p.ActorUserID == t.ApplicantUserID {
+		if !p.ActorCanSelfDecide || (topologyAction && (!p.Approve || !s.topologyReview.canReviewOwn(&t))) {
+			return nil, ErrApprovalSelfDecision
+		}
 	}
 	if t.Status != model.ApprovalStatusPending {
 		if t.Status == model.ApprovalStatusExpired || s.isExpired(&t) {
