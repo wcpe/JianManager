@@ -86,7 +86,8 @@ func (h *ProbeUpdateHandler) Update(c *gin.Context) {
 		return
 	}
 
-	if req.Restart {
+	// 客户端在制品下发期间已断开时，不再发起新的重启动作。
+	if req.Restart && c.Request.Context().Err() == nil {
 		if rerr := h.instanceSvc.Restart(id); rerr != nil {
 			// 推送已成功；重启失败不回滚 jar（已就位下次重启仍生效），仅在响应里标注。
 			slog.Warn("探针推送后重启失败（jar 已就位，下次手动重启生效）", "instanceId", id, "err", rerr)

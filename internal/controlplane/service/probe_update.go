@@ -75,6 +75,7 @@ type ProbeUpdateStatus struct {
 	InstanceID          uint               `json:"instanceId"`
 	InstanceUUID        string             `json:"instanceUuid"`
 	ProbeConnected      bool               `json:"probeConnected"`
+	ConnectionUnknown   bool               `json:"connectionUnknown,omitempty"`
 	RunningVersion      string             `json:"runningVersion,omitempty"`
 	EmbeddedVersion     string             `json:"embeddedVersion"`
 	EmbeddedFingerprint string             `json:"embeddedFingerprint"`
@@ -92,10 +93,11 @@ type ProbeUpdateStatus struct {
 
 // ProbeUpdateResult 单实例推送结果。
 type ProbeUpdateResult struct {
-	InstanceID          uint   `json:"instanceId"`
-	Deployed            bool   `json:"deployed"`
-	Restarted           bool   `json:"restarted"`
-	ProbeConnected      bool   `json:"probeConnected"`
+	InstanceID uint `json:"instanceId"`
+	Deployed   bool `json:"deployed"`
+	Restarted  bool `json:"restarted"`
+	// 写入完成不再同步查询桥状态，客户端单独刷新状态。
+	ProbeConnected      *bool  `json:"probeConnected,omitempty"`
 	EmbeddedVersion     string `json:"embeddedVersion"`
 	EmbeddedFingerprint string `json:"embeddedFingerprint"`
 	LibrariesAvailable  bool   `json:"librariesAvailable"`
@@ -152,11 +154,12 @@ func (s *ProbeUpdateService) Status(instanceID uint) (*ProbeUpdateStatus, error)
 	}
 	status := queryBridgeStatus(s.pool, &inst, inst.Node.UUID)
 	result := &ProbeUpdateStatus{
-		InstanceID:     inst.ID,
-		InstanceUUID:   inst.UUID,
-		ProbeConnected: status.Connected,
-		RunningVersion: status.RunningVersion,
-		LastPushedAt:   s.lastPushedAt(inst.UUID),
+		InstanceID:        inst.ID,
+		InstanceUUID:      inst.UUID,
+		ProbeConnected:    status.Connected,
+		ConnectionUnknown: status.ConnectionUnknown,
+		RunningVersion:    status.RunningVersion,
+		LastPushedAt:      s.lastPushedAt(inst.UUID),
 	}
 	if s.artifacts == nil {
 		result.VersionError = "制品版本库未配置"
@@ -212,7 +215,6 @@ func (s *ProbeUpdateService) UpdateWithBaseURL(instanceID uint, baseURL string) 
 		return &ProbeUpdateResult{
 			InstanceID:          inst.ID,
 			Deployed:            true,
-			ProbeConnected:      queryBridgeStatus(s.pool, &inst, inst.Node.UUID).Connected,
 			EmbeddedVersion:     version.Version,
 			EmbeddedFingerprint: version.ExpectedSHA256,
 			VersionID:           version.ID,

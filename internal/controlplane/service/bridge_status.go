@@ -62,6 +62,8 @@ type BridgeStatusResult struct {
 	InstanceID uint `json:"instanceId"`
 	// Connected 探针是否已连入本机 Worker。
 	Connected bool `json:"connected"`
+	// ConnectionUnknown 表示本次未能核实桥连接，不能据此推断探针离线。
+	ConnectionUnknown bool `json:"connectionUnknown,omitempty"`
 	// ConnectedSince 本次连接建立的时刻（RFC3339）。从未连过时省略。
 	ConnectedSince string `json:"connectedSince,omitempty"`
 	// ReconnectCount 自探针启动以来的重连次数（探针侧 `reconnects`）。
@@ -244,7 +246,7 @@ func (s *BridgeService) QueryBridgeStatus(instanceID uint) (*BridgeStatusResult,
 // 面板重启后既有连接不会再次发送 connected。设置和桥状态均以 Worker 的活动会话为准，
 // 探针未连、旧版本或查询超时时仍保留可用字段，不阻止目标制品解析。
 func queryBridgeStatus(pool *cpgrpc.ClientPool, inst *model.Instance, nodeUUID string) *BridgeStatusResult {
-	result := &BridgeStatusResult{InstanceID: inst.ID}
+	result := &BridgeStatusResult{InstanceID: inst.ID, ConnectionUnknown: true}
 	if nodeUUID == "" {
 		result.Error = "节点不存在"
 		return result
@@ -269,10 +271,12 @@ func queryBridgeStatus(pool *cpgrpc.ClientPool, inst *model.Instance, nodeUUID s
 // applyBridgeStatusResponse 把 Worker 回执映射为契约形态（抽出便于单测）。
 func applyBridgeStatusResponse(result *BridgeStatusResult, resp *workerpb.QueryBridgeStatusResponse) {
 	if resp == nil {
+		result.ConnectionUnknown = true
 		result.Error = "无桥状态响应"
 		return
 	}
 	result.Connected = resp.Connected
+	result.ConnectionUnknown = !resp.Success && !resp.Connected
 	if resp.FetchedAtMs > 0 {
 		result.FetchedAt = formatEpochMillis(resp.FetchedAtMs)
 	}

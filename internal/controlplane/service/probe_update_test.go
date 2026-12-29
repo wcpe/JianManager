@@ -1,12 +1,14 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 	"time"
 
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 	"gorm.io/gorm"
 
 	cpgrpc "github.com/wcpe/JianManager/internal/controlplane/grpc"
@@ -398,4 +400,60 @@ func TestApplyProbeApplicableScope_NullRoleIncluded(t *testing.T) {
 	require.NoError(t, applyProbeApplicableScope(db.Model(&model.Instance{})).Find(&got).Error)
 	require.Len(t, got, 1, "role IS NULL 的历史行应被视为适用探针，不被 SQL 误排除")
 	require.True(t, model.IsProbeApplicable(got[0].Type, got[0].Role), "SQL 判定与 Go 判定同口径")
+}
+
+type probeDeployWorker struct {
+	bridgeFakeWorker
+	deployments int
+}
+
+func (w *probeDeployWorker) DeployServerProbe(_ context.Context, _ *workerpb.DeployServerProbeRequest, _ ...grpc.CallOption) (*workerpb.DeployServerProbeResponse, error) {
+	w.deployments++
+	return &workerpb.DeployServerProbeResponse{Success: true}, nil
+}
+
+func TestProbeUpdateDoesNotWaitForBridge(t *testing.T) {
+	b, inst, node := newBridgeFixture(t, nil)
+	require.NoError(t, b.db.Model(inst).Update("probe_port", 29585).Error)
+	svc := NewProbeUpdateService(b.db, b.pool, nil, seedCachedServerProbe(t, b.db))
+	worker := &probeDeployWorker{}
+	worker.statusErr = context.DeadlineExceeded
+	b.pool.SetWorkerClientForTest(node.UUID, worker)
+	res, err := svc.UpdateWithBaseURL(inst.ID, "https://cp.example.test")
+	require.NoError(t, err)
+	require.True(t, res.Deployed)
+	require.Equal(t, 1, worker.deployments)
+	require.Zero(t, worker.statusCalls, "写入回执不能被桥查询阻塞")
+	data, err := json.Marshal(res)
+	require.NoError(t, err)
+	require.NotContains(t, string(data), "probeConnected")
+	status, err := svc.Status(inst.ID)
+	require.NoError(t, err)
+	require.True(t, status.ConnectionUnknown)
+	require.NotNil(t, status.LastPushedAt)
+	require.Equal(t, 1, worker.statusCalls)
+}
+
+func TestProbeUpdateUnknownVersusDisconnected(t *testing.T) {
+	b, inst, node := newBridgeFixture(t, nil)
+	svc := NewProbeUpdateService(b.db, b.pool, nil, seedCachedServerProbe(t, b.db))
+	check := func(connected, unknown bool) {
+		t.Helper()
+		st, err := svc.Status(inst.ID)
+		require.NoError(t, err)
+		require.Equal(t, connected, st.ProbeConnected)
+		require.Equal(t, unknown, st.ConnectionUnknown)
+		require.Equal(t, "0.9.0", st.Version)
+	}
+	check(false, true)
+	worker := &bridgeFakeWorker{statusErr: context.DeadlineExceeded}
+	b.pool.SetWorkerClientForTest(node.UUID, worker)
+	check(false, true)
+	worker.statusErr = nil
+	worker.statusResp = &workerpb.QueryBridgeStatusResponse{Success: false, Connected: false}
+	check(false, true)
+	worker.statusResp = &workerpb.QueryBridgeStatusResponse{Success: true, Connected: false}
+	check(false, false)
+	worker.statusResp = &workerpb.QueryBridgeStatusResponse{Success: false, Connected: true, Error: "timeout"}
+	check(true, false)
 }
