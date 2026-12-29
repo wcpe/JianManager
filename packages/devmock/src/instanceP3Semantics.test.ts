@@ -357,6 +357,22 @@ describe('侧栏个人布局与组织分组', () => {
 })
 
 describe('群组与实例筛选候选', () => {
+  it('拓扑包含真实的未注册成员，忽略不存在的成员', async () => {
+    const inst = db<MockInstance>('instances')
+    inst.update(1, { role: 'universal' })
+    const result = await fetch(`${BASE}/networks/1/members`, {
+      method: 'POST',
+      headers: { ...authHeaders, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ instanceIds: [1, 999999] }),
+    })
+    expect(result.status).toBe(200)
+    const response = await fetch(`${BASE}/topology`, { headers: authHeaders })
+    const data = await response.json() as { networks: { id: number; memberInstanceIds: number[] }[] }
+    const members = data.networks.find((network) => network.id === 1)!.memberInstanceIds
+    expect(members).toContain(1)
+    expect(members).not.toContain(999999)
+  })
+
   it('候选取自同一群组的所有页，按另一维度收窄并保留原始标签', async () => {
     const inst = db<MockInstance>('instances')
     inst.update(10, { tags: '["env:prod","a","region:west","zone:one"]' })
