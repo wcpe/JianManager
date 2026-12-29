@@ -23,7 +23,7 @@ type SLPSnapshot struct {
 	Motd          string   // description 扁平化 + 剥离颜色码后的纯文本
 	Version       string   // version.name，如 "1.20.4"
 	Protocol      int      // version.protocol
-	PlayersOnline int32    // players.online
+	PlayersOnline int32    // players.online，缺项、null 或无效时为 -1
 	PlayersMax    int32    // players.max
 	PlayerSample  []string // players.sample 的玩家名（弱信息，不保证返回）
 	Favicon       string   // data:image/png;base64,...（可空）
@@ -143,8 +143,8 @@ type slpStatusResponse struct {
 		Protocol int    `json:"protocol"`
 	} `json:"version"`
 	Players struct {
-		Max    int `json:"max"`
-		Online int `json:"online"`
+		Max    int    `json:"max"`
+		Online *int32 `json:"online"`
 		Sample []struct {
 			Name string `json:"name"`
 			ID   string `json:"id"`
@@ -164,9 +164,12 @@ func parseSLPStatusJSON(raw []byte) (*SLPSnapshot, error) {
 		Motd:          stripColorCodes(flattenChat(resp.Description)),
 		Version:       resp.Version.Name,
 		Protocol:      resp.Version.Protocol,
-		PlayersOnline: int32(resp.Players.Online),
+		PlayersOnline: -1,
 		PlayersMax:    int32(resp.Players.Max),
 		Favicon:       resp.Favicon,
+	}
+	if online := resp.Players.Online; online != nil && *online >= 0 {
+		snap.PlayersOnline = *online
 	}
 	for _, s := range resp.Players.Sample {
 		if s.Name != "" {

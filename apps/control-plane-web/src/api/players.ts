@@ -61,8 +61,10 @@ export function useBanPlayer() {
 export function useUnbanPlayer() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: ({ name, scope }: { name: string; scope?: PlayerActionScope }) =>
-      api.post<PlayerActionResult>(`/players/${encodeURIComponent(name)}/unban`, scope ?? {}).then((r) => r.data),
+    mutationFn: ({ name, recordUuid, scope }: { name: string; recordUuid: string; scope: PlayerActionScope }) => {
+      if (!recordUuid) throw new Error('Missing ban record UUID')
+      return api.post<PlayerActionResult>(`/players/${encodeURIComponent(name)}/unban`, { ...scope, recordUuid }).then((r) => r.data)
+    },
     onSuccess: () => qc.invalidateQueries({ queryKey: ['bans'] }),
   })
 }
@@ -133,6 +135,7 @@ export interface PlayerEvent {
   instanceId: number
   instanceName: string
   type: PlayerEventType
+  rosterReset?: boolean
   timestamp: number
   playerName?: string
   playerUuid?: string
@@ -151,6 +154,7 @@ export interface RosterPlayer {
 
 /** usePlayerEvents 返回的实时状态。 */
 export interface PlayerEventsState {
+  rosterIncomplete: boolean
   /** 探针是否在位连接（false 时在线列表降级、提示未连入）。 */
   connected: boolean
   /** 实时在线名册（探针在位时由事件流维护）。 */
@@ -172,7 +176,7 @@ const MAX_EVENTS = 100
  * @param instanceId 实例 DB ID；为 null 时不连接。
  */
 export function usePlayerEvents(instanceId: number | null): PlayerEventsState {
-  const [state, setState] = useState<PlayerEventsState>({ connected: false, roster: [], events: [] })
+  const [state, setState] = useState<PlayerEventsState>({ connected: false, rosterIncomplete: false, roster: [], events: [] })
   // 名册以 Map 维护便于增删改，扇出到 state 时再转数组。
   const rosterRef = useRef<Map<string, string>>(new Map())
 
@@ -181,13 +185,13 @@ export function usePlayerEvents(instanceId: number | null): PlayerEventsState {
     rosterRef.current = new Map()
     if (instanceId === null || !useAuthStore.getState().accessToken) {
       // 异步重置，避免在 effect 体内同步 setState（react-hooks/set-state-in-effect）。
-      queueMicrotask(() => setState({ connected: false, roster: [], events: [] }))
+      queueMicrotask(() => setState({ connected: false, rosterIncomplete: false, roster: [], events: [] }))
       return
     }
 
     // 切换实例时清空上一实例的展示（异步，避免 effect 同步体内 setState）；
     // 连上后服务端首帧 init 会立即回填最新名册与连接状态。
-    queueMicrotask(() => setState({ connected: false, roster: [], events: [] }))
+    queueMicrotask(() => setState({ connected: false, rosterIncomplete: false, roster: [], events: [] }))
 
     const base = api.defaults.baseURL || ''
     const url = `${base}/instances/${instanceId}/players/events`
@@ -202,14 +206,23 @@ export function usePlayerEvents(instanceId: number | null): PlayerEventsState {
 
     const applyEvent = (evt: PlayerEvent) => {
       const m = rosterRef.current
+      if (evt.rosterReset) {
+        // 失效清理前的首个新心跳也必须丢弃旧会话的完整名单。
+        m.clear()
+        setState((s) => ({ ...s, connected: true, rosterIncomplete: true, roster: [] }))
+      }
       switch (evt.type) {
+        case 'heartbeat':
+          // 面板重启后可能错过 connected。心跳只恢复连接，不重排名册或写入事件历史。
+          setState((s) => s.connected ? s : { ...s, connected: true, rosterIncomplete: true })
+          return
         case 'connected':
           m.clear()
-          setState((s) => ({ ...s, connected: true }))
+          setState((s) => ({ ...s, connected: true, rosterIncomplete: true }))
           break
         case 'disconnected':
           m.clear()
-          setState((s) => ({ ...s, connected: false }))
+          setState((s) => ({ ...s, connected: false, rosterIncomplete: false }))
           break
         case 'player_join':
           if (evt.playerName) m.set(evt.playerName, evt.server || '')
@@ -222,10 +235,7 @@ export function usePlayerEvents(instanceId: number | null): PlayerEventsState {
           break
       }
       emitRoster()
-      // 仅把有意义的玩家事件入事件面板（心跳不入）。
-      if (evt.type !== 'heartbeat') {
-        setState((s) => ({ ...s, events: [evt, ...s.events].slice(0, MAX_EVENTS) }))
-      }
+      setState((s) => ({ ...s, events: [evt, ...s.events].slice(0, MAX_EVENTS) }))
     }
 
     let retryTimer: ReturnType<typeof setTimeout> | null = null
@@ -233,7 +243,7 @@ export function usePlayerEvents(instanceId: number | null): PlayerEventsState {
       if (controller.signal.aborted || retryTimer !== null) return
       // HTTP 流结束后，名册已不再实时。保留历史事件，直到新快照到达才恢复在线状态。
       rosterRef.current.clear()
-      setState((s) => ({ ...s, connected: false, roster: [] }))
+      setState((s) => ({ ...s, connected: false, rosterIncomplete: false, roster: [] }))
       retryTimer = setTimeout(() => {
         retryTimer = null
         void connect()
@@ -279,14 +289,16 @@ export function usePlayerEvents(instanceId: number | null): PlayerEventsState {
             if (line.startsWith('data: ')) {
               const payload = line.slice(6)
               try {
-                if (currentEvent === 'init') {
-                  const init = JSON.parse(payload) as { connected: boolean; players: RosterPlayer[] }
+                if (currentEvent === 'init' || currentEvent === 'roster') {
+                  const initial = currentEvent === 'init'
+                  const init = JSON.parse(payload) as { connected: boolean; rosterIncomplete?: boolean; players: RosterPlayer[] }
                   rosterRef.current = new Map((init.players || []).map((p) => [p.name, p.server]))
-                  setState({
+                  setState((previous) => ({
                     connected: init.connected,
+                    rosterIncomplete: !!init.rosterIncomplete,
                     roster: (init.players || []).slice().sort((a, b) => a.name.localeCompare(b.name)),
-                    events: [],
-                  })
+                    events: initial ? [] : previous.events,
+                  }))
                 } else if (currentEvent === 'player') {
                   applyEvent(JSON.parse(payload) as PlayerEvent)
                 }

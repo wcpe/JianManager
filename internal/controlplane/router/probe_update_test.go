@@ -2,12 +2,15 @@ package router
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/controlplane/service"
 )
 
 // TestProbeUpdate_RoutesRegisterNoConflict 路由注册不 panic（静态段 /instances/probe/update
@@ -185,4 +188,12 @@ func TestProbeUpdate_Batch_NotEmbedded(t *testing.T) {
 	require.Equal(t, http.StatusUnprocessableEntity, w.Code)
 	m := parseJSON(t, w)
 	assert.Equal(t, "PROBE_NOT_EMBEDDED", m["error"])
+}
+
+func TestProbeUpdateUnconfirmedResponse(t *testing.T) {
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	(&ProbeUpdateHandler{}).respondUpdateErr(c, service.ErrProbeDeploymentUnconfirmed)
+	require.Equal(t, http.StatusBadGateway, w.Code)
+	require.Equal(t, "PROBE_DEPLOYMENT_UNCONFIRMED", parseJSON(t, w)["error"])
 }

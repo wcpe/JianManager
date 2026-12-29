@@ -79,19 +79,34 @@ func TestParseWhitelist(t *testing.T) {
 }
 
 func TestParseServerOpsPlayers(t *testing.T) {
-	players, err := parseServerOpsPlayers(json.RawMessage(`{"total":2,"max":20,"players":[{"name":" Alice "},{"name":"bob","world":"world"}]}`))
+	players, total, err := parseServerOpsPlayers(json.RawMessage(`{"total":2,"max":20,"players":[{"name":" Alice "},{"name":"bob","world":"world"}]}`))
 	require.NoError(t, err)
 	require.Equal(t, []string{"Alice", "bob"}, players)
 
-	players, err = parseServerOpsPlayers(json.RawMessage(`{"total":0,"max":20,"players":[]}`))
+	require.NotNil(t, total)
+	require.EqualValues(t, 2, *total)
+	players, total, err = parseServerOpsPlayers(json.RawMessage(`{"total":0,"max":20,"players":[]}`))
 	require.NoError(t, err)
+	require.NotNil(t, total)
+	require.Zero(t, *total)
 	require.Empty(t, players)
 }
 
 func TestParseServerOpsWhitelist(t *testing.T) {
-	players, err := parseServerOpsWhitelist(json.RawMessage(`{"enabled":true,"players":[" Alice ","bob"]}`))
+	players, readOnly, missing, err := parseServerOpsWhitelist(json.RawMessage(`{"enabled":true,"players":[" Alice ","bob"]}`))
 	require.NoError(t, err)
 	require.Equal(t, []string{"Alice", "bob"}, players)
+	require.False(t, readOnly)
+	require.Zero(t, missing)
+	players, readOnly, missing, err = parseServerOpsWhitelist(json.RawMessage(`{"players":["  "],"readOnly":true,"unresolvedCount":1}`))
+	require.NoError(t, err)
+	require.True(t, readOnly)
+	require.Equal(t, 2, missing)
+	require.Empty(t, players)
+	_, _, _, err = parseServerOpsWhitelist(json.RawMessage(`{"players":[],"unresolvedCount":-1}`))
+	require.Error(t, err)
+	_, _, _, err = parseServerOpsWhitelist(json.RawMessage(`{"readOnly": true}`))
+	require.Error(t, err)
 }
 
 func TestCleanColors(t *testing.T) {
@@ -143,7 +158,7 @@ func TestPlayerService_Ban_RecordScopes(t *testing.T) {
 	require.Equal(t, net.ID, netRec.ScopeID)
 }
 
-func TestPlayerService_Unban_DeactivatesRecords(t *testing.T) {
+func TestPlayerService_Unban_NoTargetsPreservesRecords(t *testing.T) {
 	db := newPlayerTestDB(t)
 	svc := NewPlayerService(db, nil)
 	op := &model.User{Username: "admin", Role: model.RolePlatformAdmin}
@@ -153,24 +168,29 @@ func TestPlayerService_Unban_DeactivatesRecords(t *testing.T) {
 	require.NoError(t, err)
 
 	_, err = svc.Unban("target", PlayerActionScope{}, nil, false)
-	require.NoError(t, err)
+	require.ErrorIs(t, err, ErrNoReachableBackend)
 
 	var rec model.BanRecord
 	require.NoError(t, db.Where("player_name = ?", "target").First(&rec).Error)
-	require.False(t, rec.Active)
-	require.NotNil(t, rec.UnbannedAt)
+	require.True(t, rec.Active)
+	require.Nil(t, rec.UnbannedAt)
 }
 
 func TestPlayerService_ListBans_Filter(t *testing.T) {
 	db := newPlayerTestDB(t)
-	svc := NewPlayerService(db, nil)
+	svc, _ := newUnbanService(t, db)
+	mkBackend(t, db, "backend", model.InstanceStatusRunning)
 	op := &model.User{Username: "admin", Role: model.RolePlatformAdmin}
 	require.NoError(t, db.Create(op).Error)
 
-	_, _ = svc.Ban("alice", PlayerActionScope{}, op.ID, nil, false)
-	_, _ = svc.Ban("bob", PlayerActionScope{}, op.ID, nil, false)
+	for _, name := range []string{"alice", "bob"} {
+		result, err := svc.Ban(name, PlayerActionScope{}, op.ID, nil, false)
+		require.NoError(t, err)
+		require.Equal(t, 1, result.Succeeded)
+	}
 	// 解封 bob → Active=false
-	_, _ = svc.Unban("bob", PlayerActionScope{}, nil, false)
+	_, err := svc.Unban("bob", PlayerActionScope{}, nil, false)
+	require.NoError(t, err)
 
 	all, err := svc.ListBans(BanFilter{})
 	require.NoError(t, err)

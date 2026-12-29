@@ -2,7 +2,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tansta
 import { toast } from 'sonner'
 // 序列与实时指标契约已回迁应用侧（受控视图与业务页面共用）；此处原样再导出，调用点无需改动。
 // 本地绑定供本文件的查询泛型使用。
-import type { InstanceMetricsData } from '@/lib/instances/instance-metrics'
+import { tickValue, type InstanceMetricsData } from '@/lib/instances/instance-metrics'
 import type { PlayerTrendResult } from '@/lib/players/player-trend'
 import type { SLOResult } from '@/lib/metrics/slo'
 import type { RankingMetric, RankingResult } from '@/lib/instances/ranking'
@@ -73,6 +73,18 @@ export interface MetricSeriesResponse {
   series: MetricSeries[]
 }
 
+/** 在进入查询缓存前修正旧版响应的负值哨兵，保留时间戳以便图表显示断点。 */
+function normalizeTickSeries(series: MetricSeries[]) {
+  for (const row of series ?? []) {
+    if (row.metricKey !== 'inst_tps' && row.metricKey !== 'inst_mspt') continue
+    for (const point of row.points ?? []) {
+      point.avg = tickValue(point.avg)
+      point.min = tickValue(point.min)
+      point.max = tickValue(point.max)
+    }
+  }
+}
+
 /** 节点关联的共享 Bot Worker 运行时历史响应。 */
 export interface BotRuntimeMetricResponse {
   resolution: string
@@ -132,6 +144,7 @@ export function useMetricSeries(params: {
       if (metrics?.length) q.set('metrics', metrics.join(','))
       if (resolution && resolution !== 'auto') q.set('resolution', resolution)
       const { data } = await api.get<MetricSeriesResponse>(`/metrics/series?${q.toString()}`)
+      normalizeTickSeries(data.series)
       return data
     },
     enabled: enabled && !!targetId,
@@ -185,7 +198,7 @@ export interface MetricSeriesBatchResponse {
 export function useMetricSeriesBatch(params: {
   scope: 'instance'
   targetIds: string[]
-  range: MetricRange
+  range: MetricRange | '5m'
   /** 指标键过滤（逗号合并下发）；不传返回各目标全部序列。 */
   metrics?: string[]
   /** 聚合粒度档位；auto/留空=按区间自动选档。 */
@@ -228,6 +241,7 @@ export function useMetricSeriesBatch(params: {
         range,
         ...(resolution && resolution !== 'auto' ? { resolution } : {}),
       })
+      for (const series of Object.values(data.series ?? {})) normalizeTickSeries(series)
       return data
     },
     enabled: enabled && targetIds.length > 0,

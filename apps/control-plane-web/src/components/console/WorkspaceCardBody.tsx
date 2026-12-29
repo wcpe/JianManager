@@ -82,7 +82,7 @@ export default function WorkspaceCardBody({ instanceId, type, persistTerminal = 
       // 是下面两块的前提——探针没连时域状态与下发台都只会显示降级，先看到原因比先看到结果有用。
       // 它只展示通道事实（连接/队列/丢弃/重载）与订阅设置，不涉及任何业务语义。
       return (
-        <div className="flex h-full min-h-0 flex-col overflow-y-auto">
+        <div className="flex h-full min-h-0 flex-col overflow-y-auto pb-[calc(4.75rem+max(env(safe-area-inset-bottom),0.5rem))] sm:pb-0">
           <div className="shrink-0 px-3 pt-3">
             <BridgeStatusSegment instanceId={instanceId} className="max-h-96 overflow-y-auto" />
           </div>

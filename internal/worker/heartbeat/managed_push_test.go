@@ -69,7 +69,8 @@ func TestObservedRegionHeartbeatRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	var got workerpb.InstanceMetricSample
 	require.NoError(t, proto.Unmarshal(wire, &got))
-	assert.Equal(t, 19.0, got.Tps)
+	assert.False(t, got.ProbeAvailable, "旧区域证据仍可诊断，但过期 TPS 不得重新写成当前值")
+	assert.Zero(t, got.Tps)
 	assert.Empty(t, got.Worlds, "区域汇总不能污染原有世界时序")
 	s := got.ObservedRegionSnapshot
 	require.NotNil(t, s)
@@ -116,4 +117,32 @@ func TestObservedRegionHeartbeatNodeBudget(t *testing.T) {
 	assert.Positive(t, full)
 	assert.Positive(t, trimmed)
 	assert.LessOrEqual(t, withRegions-proto.Size(req), 256<<10)
+}
+
+func TestManagedPushNoRejuvenation(t *testing.T) {
+	const id = "expired-metrics"
+	store := PushedSnapshotStore()
+	defer store.Forget(id)
+	inst := []process.InstanceSnapshot{{UUID: id, State: "RUNNING"}}
+	raw := []byte(fmt.Sprintf(`{"timestampMs":%d,"tps":20,"playersOnline":9,"processCpuCores":1}`, time.Now().Add(-10*time.Minute).UnixMilli()))
+	snap, ok := metrics.ProbeSnapshotFromPushedFrame(raw, time.Now().Unix())
+	require.True(t, ok)
+	for range 2 {
+		store.Store(id, snap)
+		samples := collectInstanceMetrics(inst)
+		require.Len(t, samples, 1)
+		require.False(t, samples[0].ProbeAvailable)
+		require.False(t, samples[0].PlayersOnlineAvailable)
+		require.Nil(t, samples[0].ProcessCpuFraction)
+		require.Zero(t, samples[0].Tps)
+	}
+	fresh, ok := metrics.ProbeSnapshotFromPushedFrame([]byte(`{"tps":19}`), time.Now().Unix())
+	require.True(t, ok)
+	store.Store(id, fresh)
+	store.Store(id, snap)
+	samples := collectInstanceMetrics(inst)
+	require.Len(t, samples, 1)
+	require.Equal(t, 19.0, samples[0].Tps)
+	require.False(t, samples[0].PlayersOnlineAvailable)
+	require.Zero(t, samples[0].PlayersOnline)
 }

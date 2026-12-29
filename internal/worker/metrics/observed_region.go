@@ -96,7 +96,7 @@ func (data *observedRegionData) sort() {
 // ObservedRegionSnapshot 在消费时判断缓存龄期，不能在心跳重读时刷新采样时间。
 // 无探针或旧推送没有区域能力证据时返回 nil，供实时请求按需补查。
 func (t *InstanceTelemetry) ObservedRegionSnapshot() *workerpb.ObservedRegionSnapshot {
-	if t == nil || !t.ProbeAvailable || t.observed.freshness == "" {
+	if t == nil || t.observed.freshness == "" {
 		return nil
 	}
 	return t.observed.snapshot(time.Now())

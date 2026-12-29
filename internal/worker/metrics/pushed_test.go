@@ -3,6 +3,7 @@ package metrics
 import (
 	"encoding/json"
 	"testing"
+	"time"
 )
 
 // TestProbeSnapshotFromPushedUnits 验证单位换算与缺项语义。
@@ -89,5 +90,23 @@ func TestPushedStoreLifecycle(t *testing.T) {
 	nilStore.Store("x", ProbeSnapshot{})
 	if _, ok := nilStore.Load("x"); ok {
 		t.Fatal("nil store 应返回 false")
+	}
+}
+
+func TestPushedStoreFallbackDoesNotMaskSameMillisecondFrame(t *testing.T) {
+	store := NewPushedSnapshotStore()
+	store.Store("sample", ProbeSnapshot{TPS: 12})
+	first, ok := store.Load("sample")
+	if !ok {
+		t.Fatal("旧帧未写入")
+	}
+	// 新探针用毫秒表示采样时刻，旧帧接收时间不得因为纳秒精度被视为更晚。
+	if !first.sampledAt.Equal(first.sampledAt.Truncate(time.Millisecond)) {
+		t.Fatal("接收时间未对齐毫秒")
+	}
+	store.Store("sample", ProbeSnapshot{TPS: 20, sampledAt: first.sampledAt.Truncate(time.Millisecond)})
+	second, ok := store.Load("sample")
+	if !ok || second.TPS != 20 {
+		t.Fatal("同一毫秒内的新推送被忽略")
 	}
 }

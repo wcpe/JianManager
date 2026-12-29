@@ -32,9 +32,8 @@ const (
 // ErrProbeNotEmbedded 保留旧错误名以兼容调用方；现在表示 CP 没有可下发的制品版本库。
 var ErrProbeNotEmbedded = errors.New("控制平面没有已缓存并选中的 ServerProbe 制品版本，无法推送更新")
 
-// ProbeConnChecker 查询某实例的探针是否经插件桥反向 WS 连入（066）。
-// 生产环境由 PlayerEventService.IsProbeConnected 注入；为 nil 时一律视为未连入（仅影响展示）。
-type ProbeConnChecker func(instanceUUID string) bool
+// ErrProbeDeploymentUnconfirmed 表示已调用节点但未拿到可确认的部署回执。
+var ErrProbeDeploymentUnconfirmed = errors.New("部署结果待核对，请先检查目标实例的制品和运行状态")
 
 // ProbeUpdateService 探针在线更新服务。
 // 复用 InstanceService 的 gRPC 客户端池与 DB，批量更新走同步路径以精确计数（镜像 InstanceBatchService）。
@@ -43,8 +42,6 @@ type ProbeUpdateService struct {
 	pool      *cpgrpc.ClientPool
 	bridge    *PluginBridgeService
 	artifacts *ArtifactVersionService
-	// connCheck 注入探针连接状态查询（066 插件桥会话），nil 表示一律未连入。
-	connCheck ProbeConnChecker
 	// instanceSvc 供部署前补分配缺失的探针端口（补口）；nil 时缺端口实例拒绝部署并给出明确原因。
 	instanceSvc *InstanceService
 
@@ -70,11 +67,6 @@ func NewProbeUpdateService(db *gorm.DB, pool *cpgrpc.ClientPool, bridge *PluginB
 	}
 }
 
-// SetConnChecker 注入探针连接状态查询（在线名册）。在 main 装配阶段调用，避免服务间循环依赖。
-func (s *ProbeUpdateService) SetConnChecker(c ProbeConnChecker) {
-	s.connCheck = c
-}
-
 // SetInstanceService 注入实例服务（补口）：部署前为导入/历史实例补分配缺失的探针端口。
 // 在 main 装配阶段调用；不注入时缺端口实例在部署阶段得到明确错误而非写出 port: 0 的坏配置。
 func (s *ProbeUpdateService) SetInstanceService(svc *InstanceService) {
@@ -86,6 +78,8 @@ type ProbeUpdateStatus struct {
 	InstanceID          uint               `json:"instanceId"`
 	InstanceUUID        string             `json:"instanceUuid"`
 	ProbeConnected      bool               `json:"probeConnected"`
+	ConnectionUnknown   bool               `json:"connectionUnknown,omitempty"`
+	RunningVersion      string             `json:"runningVersion,omitempty"`
 	EmbeddedVersion     string             `json:"embeddedVersion"`
 	EmbeddedFingerprint string             `json:"embeddedFingerprint"`
 	EmbeddedAvailable   bool               `json:"embeddedAvailable"`
@@ -102,10 +96,11 @@ type ProbeUpdateStatus struct {
 
 // ProbeUpdateResult 单实例推送结果。
 type ProbeUpdateResult struct {
-	InstanceID          uint   `json:"instanceId"`
-	Deployed            bool   `json:"deployed"`
-	Restarted           bool   `json:"restarted"`
-	ProbeConnected      bool   `json:"probeConnected"`
+	InstanceID uint `json:"instanceId"`
+	Deployed   bool `json:"deployed"`
+	Restarted  bool `json:"restarted"`
+	// 写入完成不再同步查询桥状态，客户端单独刷新状态。
+	ProbeConnected      *bool  `json:"probeConnected,omitempty"`
 	EmbeddedVersion     string `json:"embeddedVersion"`
 	EmbeddedFingerprint string `json:"embeddedFingerprint"`
 	LibrariesAvailable  bool   `json:"librariesAvailable"`
@@ -157,14 +152,17 @@ type ProbeUpdateBatchResult struct {
 // Status 返回某实例的探针更新状态。实例不存在返回 gorm.ErrRecordNotFound。
 func (s *ProbeUpdateService) Status(instanceID uint) (*ProbeUpdateStatus, error) {
 	var inst model.Instance
-	if err := s.db.First(&inst, instanceID).Error; err != nil {
+	if err := s.db.Preload("Node", func(db *gorm.DB) *gorm.DB { return db.Select("id", "uuid") }).First(&inst, instanceID).Error; err != nil {
 		return nil, err
 	}
+	status := queryBridgeStatus(s.pool, &inst, inst.Node.UUID)
 	result := &ProbeUpdateStatus{
-		InstanceID:     inst.ID,
-		InstanceUUID:   inst.UUID,
-		ProbeConnected: s.isConnected(inst.UUID),
-		LastPushedAt:   s.lastPushedAt(inst.UUID),
+		InstanceID:        inst.ID,
+		InstanceUUID:      inst.UUID,
+		ProbeConnected:    status.Connected,
+		ConnectionUnknown: status.ConnectionUnknown,
+		RunningVersion:    status.RunningVersion,
+		LastPushedAt:      s.lastPushedAt(inst.UUID),
 	}
 	if s.artifacts == nil {
 		result.VersionError = "制品版本库未配置"
@@ -220,7 +218,6 @@ func (s *ProbeUpdateService) UpdateWithBaseURL(instanceID uint, baseURL string) 
 		return &ProbeUpdateResult{
 			InstanceID:          inst.ID,
 			Deployed:            true,
-			ProbeConnected:      s.isConnected(inst.UUID),
 			EmbeddedVersion:     version.Version,
 			EmbeddedFingerprint: version.ExpectedSHA256,
 			VersionID:           version.ID,
@@ -436,8 +433,9 @@ func (s *ProbeUpdateService) deployVersionTo(inst *model.Instance, version *mode
 		cfg,
 		identity,
 	))
-	if err != nil {
-		return fmt.Errorf("gRPC DeployServerProbe 失败: %w", err)
+	if err != nil || resp == nil {
+		// 传输中断可能发生在节点完成替换之后，不能据此断定部署失败或继续重启。
+		return ErrProbeDeploymentUnconfirmed
 	}
 	if !resp.Success {
 		return fmt.Errorf("Worker 部署探针失败: %s", resp.Error)
@@ -498,13 +496,6 @@ func (s *ProbeUpdateService) bridgeBlock(instanceUUID string, wsPort int) string
 		return ""
 	}
 	return s.bridge.BuildBridgeConfigBlock(pluginBridgeWSURL(wsPort), instanceUUID, token)
-}
-
-func (s *ProbeUpdateService) isConnected(instanceUUID string) bool {
-	if s.connCheck == nil {
-		return false
-	}
-	return s.connCheck(instanceUUID)
 }
 
 func (s *ProbeUpdateService) markPushed(instanceUUID string) {

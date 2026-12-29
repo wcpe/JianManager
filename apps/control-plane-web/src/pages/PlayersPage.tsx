@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { useInstanceSearch, type InstanceInfo } from '@/api/instances'
 import { useOnlinePlayers, useKickPlayer, useBanPlayer, useUnbanPlayer, useBans, useWhitelist, useWhitelistAction, usePlayerEvents, type PlayerActionResult } from '@/api/players'
+import { unbanFailure, type BanRecord } from '@/lib/players/player'
 import { useDebounced } from '@/lib/hooks/use-debounced'
 import { useTabParam } from '@/lib/hooks/use-tab-param'
 import { CANDIDATE_LIMIT } from '@/components/views/instances/InstancePicker'
@@ -86,6 +87,7 @@ export default function PlayersPage() {
     const mutation = kind === 'kick' ? kick : ban
     let succeeded = 0
     let failed = 0
+    let uncertain = false
     const progress = () => t('players.actionResult', { succeeded, failed })
     const toastId = toast.loading(progress())
     for (const name of names) {
@@ -93,12 +95,13 @@ export default function PlayersPage() {
         const res: PlayerActionResult = await mutation.mutateAsync({ name, scope: { reason: reason || undefined } })
         succeeded += res.succeeded
         failed += res.failed
+        uncertain ||= !!res.results?.some(item => item.outcomeUnknown)
       } catch {
         failed += 1
       }
       toast.loading(progress(), { id: toastId })
     }
-    const message = progress()
+    const message = uncertain ? progress() + ' · ' + t('players.receiptUnknown') : progress()
     if (failed > 0) toast.error(message, { id: toastId })
     else toast.success(message, { id: toastId })
   }
@@ -109,7 +112,7 @@ export default function PlayersPage() {
   const [livePick, setLivePick] = useState<InstanceInfo | null>(null)
   // 未选即首个实例（候选异步到达后自动落位，与原先一致）；选中态优先，且不随候选窗口收窄而漂移。
   const liveEffective = livePick ?? liveFeed.defaultInstance ?? null
-  const { connected, roster, events } = usePlayerEvents(tab === 'live' ? liveEffective?.id ?? null : null)
+  const { connected, rosterIncomplete, roster, events } = usePlayerEvents(tab === 'live' ? liveEffective?.id ?? null : null)
 
   // ── 封禁记录 ──
   const [bansActiveOnly, setBansActiveOnly] = useState(false)
@@ -118,10 +121,21 @@ export default function PlayersPage() {
   // 解封走 DangerConfirm scope=group 的前端角色门禁：包内视图不持鉴权状态，判定结果由本层注入。
 
   /** 解封：成功返回 true（视图据此收起确认弹窗），失败保留弹窗便于重试——与原页 onSuccess 语义一致。 */
-  const handleUnban = async (name: string) => {
+  const handleUnban = async ({ playerName: name, uuid: recordUuid, scope, scopeId }: BanRecord) => {
+    const target = scope === 'global' ? {} : scope === 'instance' && scopeId > 0 ? { instanceId: scopeId }
+      : scope === 'network' && scopeId > 0 ? { networkId: scopeId } : undefined
+    if (!target) {
+      toast.error(t('players.unbanNoTarget'))
+      return false
+    }
     try {
-      await unban.mutateAsync({ name })
-      toast.success(t('players.unbanned', { player: name }))
+      const result = await unban.mutateAsync({ name, recordUuid, scope: target })
+      const failure = unbanFailure(result, t)
+      if (failure) {
+        toast.error(failure)
+        return false
+      }
+      toast.success(t(result.alreadyUnbanned ? 'players.alreadyUnbanned' : 'players.unbanned', { player: name }))
       return true
     } catch {
       toast.error(t('common.error'))
@@ -179,6 +193,7 @@ export default function PlayersPage() {
       liveInstanceId={liveEffective?.id ?? null}
       onLiveInstanceChange={(_id, inst) => setLivePick(inst ?? null)}
       probeConnected={connected}
+      rosterIncomplete={rosterIncomplete}
       roster={roster}
       events={events}
       bans={bans}

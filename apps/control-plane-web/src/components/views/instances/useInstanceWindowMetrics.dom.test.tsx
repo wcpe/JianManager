@@ -12,7 +12,7 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 
-import { resetWindowMetricsCache, useInstanceWindowMetrics } from './useInstanceWindowMetrics'
+import { resetWindowMetricsCache, snapshotFromSeries, useInstanceWindowMetrics } from './useInstanceWindowMetrics'
 import api from '@/api/client'
 import type { InstanceInfo } from '@/lib/instances/instance-types'
 
@@ -74,6 +74,71 @@ describe('useInstanceWindowMetrics 增量取数', () => {
     expect(lastTargets()).toEqual(['u-1', 'u-2', 'u-3'])
   })
 
+  it('侧栏只取 5m raw，切换至列表不复用短窗或占位响应，切回仍命中独立缓存', async () => {
+    const visible = [inst(1)]
+    const { result, rerender } = renderHook(
+      ({ light }) => useInstanceWindowMetrics(visible, { light }),
+      { wrapper: makeWrapper(), initialProps: { light: true } },
+    )
+    await waitFor(() => expect(result.current.get('u-1')?.players).toBe(7))
+    expect(mockedPost.mock.calls[0][1]).toMatchObject({ range: '5m', resolution: 'raw', targetIds: ['u-1'] })
+
+    const full = batchResponse(['u-1'])
+    full.data.series['u-1'][1] = { metricKey: 'inst_players_online', points: [{ avg: 9 }] }
+    let resolve!: (response: ReturnType<typeof batchResponse>) => void
+    mockedPost.mockImplementationOnce(() => new Promise((done) => { resolve = done }) as never)
+    rerender({ light: false })
+    expect(mockedPost.mock.calls[1][1]).toMatchObject({ range: '1h', resolution: 'raw', targetIds: ['u-1'] })
+    expect(result.current.has('u-1')).toBe(false)
+    resolve(full)
+    await waitFor(() => expect(result.current.get('u-1')?.players).toBe(9))
+
+    rerender({ light: true })
+    expect(result.current.get('u-1')?.players).toBe(7)
+    expect(mockedPost.mock.calls).toHaveLength(2)
+  })
+
+  it('同模式重挂使用绝对时间判断缓存，过期后重新请求，不闪回旧快照', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const visible = [inst(1)]
+    const mount = () => renderHook(() => useInstanceWindowMetrics(visible, { light: true }), { wrapper: makeWrapper() })
+    const first = mount()
+    await waitFor(() => expect(first.result.current.size).toBe(1))
+    first.unmount()
+    vi.setSystemTime(Date.now() + 10_000)
+    const fresh = mount()
+    expect(fresh.result.current.size).toBe(1)
+    expect(mockedPost).toHaveBeenCalledTimes(1)
+    fresh.unmount()
+
+    vi.setSystemTime(Date.now() + 90_000)
+    const expired = mount()
+    expect(expired.result.current.size).toBe(0)
+    await waitFor(() => expect(expired.result.current.size).toBe(1))
+    expect(mockedPost).toHaveBeenCalledTimes(2)
+  })
+
+  it('侧栏 CPU 采用服务端时间校验最新样本，缺测不回填旧主机值，保留实际空闲', async () => {
+    const to = '2026-12-01T12:05:00Z'
+    const body = batchResponse(['u-1', 'u-2', 'u-3'])
+    const old = { ts: '2026-12-01T12:03:30Z', avg: 76 }
+    for (const [uuid, points] of Object.entries({
+      'u-1': [old],
+      'u-2': [old, { ts: '2026-12-01T12:04:30Z', avg: 0 }],
+      'u-3': [{ ts: '2026-12-01T12:04:00Z', avg: 26 }, { ts: '2026-12-01T12:04:30Z', avg: null }],
+    })) {
+      body.data.series[uuid].push({ metricKey: 'inst_cpu_pct', points })
+    }
+    mockedPost.mockResolvedValueOnce({ data: { ...body.data, to } })
+    const visible = [inst(1), inst(2), inst(3)]
+    const { result } = renderHook(() => useInstanceWindowMetrics(visible, { light: true }), { wrapper: makeWrapper() })
+    await waitFor(() => expect(result.current.size).toBe(3))
+    expect(result.current.get('u-1')?.cpuPct).toBeNull()
+    expect(result.current.get('u-2')?.cpuPct).toBe(0)
+    expect(result.current.get('u-3')?.cpuPct).toBeNull()
+    expect(mockedPost).toHaveBeenCalledTimes(1)
+  })
+
   it('窗口平移时只请求**新增**目标，已缓存的不再重复下发', async () => {
     const { result, rerender } = renderHook(
       ({ visible }: { visible: InstanceInfo[] }) => useInstanceWindowMetrics(visible),
@@ -130,4 +195,31 @@ describe('useInstanceWindowMetrics 增量取数', () => {
     await waitFor(() => expect(mockedPost.mock.calls.length).toBeGreaterThan(before))
     expect(lastTargets().sort()).toEqual(['u-1', 'u-2'])
   })
+})
+
+it('代理服旧的 TPS 缺测值不显示为负数或停摆，真实零值仍为停摆', () => {
+  const snapshot = (avg: number) => snapshotFromSeries([{
+    metricKey: 'inst_tps', unit: 'tps', world: '',
+    points: [{ ts: '2026-12-01T12:00:00Z', avg, min: avg, max: avg }],
+  }])
+  expect(snapshot(-1)).toMatchObject({ tps: null, heartbeat: [null], series: { tps: [] } })
+  expect(snapshot(0)).toMatchObject({ tps: 0, heartbeat: [false] })
+})
+
+it('当前值不能跨缺测断点回填，历史点仍保留，零值可用', () => {
+  const end = Date.parse('2026-12-01T12:10:00Z')
+  const sample = (avg: number | null, seconds: number) => ({
+    ts: new Date(end - seconds * 1000).toISOString(), avg, min: avg, max: avg,
+  })
+  for (const last of [null, -1, 0]) {
+    const snapshot = snapshotFromSeries(['inst_tps', 'inst_players_online', 'inst_heap_used'].map(metricKey => ({
+      metricKey, unit: '', world: '', points: [sample(20, 600), sample(last, 30)],
+    })), end)
+    const current = last === 0 ? 0 : null
+    expect(snapshot).toMatchObject({ tps: current, players: current, memUsedBytes: current })
+    expect(snapshot.series?.tps[0]?.value).toBe(20)
+  }
+  expect(snapshotFromSeries([{
+    metricKey: 'inst_tps', unit: 'tps', world: '', points: [sample(0, 90)],
+  }], end).tps).toBeNull()
 })

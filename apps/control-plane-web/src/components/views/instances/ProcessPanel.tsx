@@ -1,3 +1,4 @@
+import { readInstanceCpu } from '@/lib/instances/instance-metrics'
 import { useTranslation } from 'react-i18next'
 import { Cpu, Gauge, MemoryStick, Timer, Waypoints } from 'lucide-react'
 
@@ -7,6 +8,7 @@ import { cn } from '@jianmanager/ui'
 
 /** 进程指标（本组件所需的最小结构；外壳传 API 返回项会结构兼容）。 */
 export interface ProcessMetricsView {
+  cpuAvailable?: boolean
   cpuPercent?: number
   memoryMb?: number
   /** JVM 堆上限；> 0 表示有 JVM 堆语义，否则按 RSS 呈现。 */
@@ -40,7 +42,7 @@ export interface ProcessPanelProps {
 export function ProcessPanel({ metrics, embedded = false }: ProcessPanelProps) {
   const { t } = useTranslation()
 
-  const cpu = metrics?.cpuPercent
+  const cpu = readInstanceCpu(metrics)
   const mem = metrics?.memoryMb
   const heapMax = metrics?.heapMaxMb ?? 0
   const hasHeap = heapMax > 0

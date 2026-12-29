@@ -1,6 +1,7 @@
 import { beforeAll, describe, it, expect, vi } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/react'
 import { http } from 'msw'
+import { toast } from 'sonner'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders } from '@/test/render'
 import { loginMockUser } from '@/test/auth'
@@ -8,6 +9,7 @@ import { server } from '@jianmanager/devmock/server'
 import { db } from '@jianmanager/devmock/db'
 import { useAuthStore } from '@/stores/auth'
 import type { Session } from '@jianmanager/devmock/handlers/domains/auth'
+import { PlayersLiveTabView } from '@/components/views/players/PlayersPageView'
 import PlayersPage from './PlayersPage'
 
 /** 
@@ -132,6 +134,92 @@ describe('PlayersPage（mock 假后端）', () => {
     expect(screen.queryByText('Alice')).not.toBeInTheDocument()
     expect(screen.getByText('Bob')).toBeInTheDocument()
     expect(screen.getByText('survival · 1 人')).toBeInTheDocument()
+  })
+
+  it.each([
+    { total: 2, succeeded: 1, failed: 1 },
+    { total: 0, succeeded: 0, failed: 0 },
+    { total: 0, succeeded: 0, failed: 0, scopeIncomplete: true, unknownTargets: true },
+    { total: 1, succeeded: 1, failed: 0, scopeIncomplete: true, recheckRequired: true },
+    { total: 2, succeeded: 1, failed: 1, scopeIncomplete: true, unknownTargets: true },
+    { total: 1, succeeded: 1, failed: 0, scopeIncomplete: true },
+  ])('按原群组解封，未完整生效时不提示成功 $total/$succeeded/$failed', async (result) => {
+    const user = userEvent.setup()
+    loginMockAdmin()
+    const failure = vi.spyOn(toast, 'error')
+    const success = vi.spyOn(toast, 'success')
+    let body: unknown
+    server.use(
+      http.get('/api/v1/bans', () => Response.json([
+        { id: 1, uuid: 'test-ban-7', scope: 'network', scopeId: 7, playerName: 'Alice', active: true, createdAt: '2026-01-01' },
+      ])),
+      http.post('/api/v1/players/:name/unban', async ({ request }) => {
+        body = await request.json()
+        return Response.json({ ...result, results: [] })
+      }),
+    )
+    renderWithProviders(<PlayersPage />, { route: '/players?tab=bans' })
+    await user.click(await screen.findByRole('button', { name: '解封' }))
+    const dialog = await screen.findByRole('dialog')
+    await user.click(within(dialog).getByRole('button', { name: '解封' }))
+    await waitFor(() => expect(failure).toHaveBeenCalled())
+    expect(success).not.toHaveBeenCalled()
+    if ('recheckRequired' in result) expect(failure).toHaveBeenCalledWith(expect.stringMatching(/1.*0.*重新核对/))
+    if ('unknownTargets' in result) expect(failure).toHaveBeenCalledWith(expect.stringContaining('缺少可核对的封禁目标'))
+    if ('unknownTargets' in result && result.total) expect(failure).toHaveBeenCalledWith(expect.stringMatching(/1.*1.*缺少可核对的封禁目标/))
+    expect(body).toEqual({ networkId: 7, recordUuid: 'test-ban-7' })
+    expect(dialog).toBeVisible()
+    vi.restoreAllMocks()
+  })
+
+  it('迟到的解封重试继续绑定原记录，已解除时收起弹窗并提示没有再次下发', async () => {
+    loginMockAdmin()
+    const user = userEvent.setup()
+    const success = vi.spyOn(toast, 'success')
+    const bodies: unknown[] = []
+    server.use(
+      http.get('/api/v1/bans', () => Response.json([
+        { id: 8, uuid: 'test-original', scope: 'global', scopeId: 0, playerName: 'Alex', active: true, createdAt: '2026-01-01' },
+      ])),
+      http.post('/api/v1/players/:name/unban', async ({ request }) => {
+        bodies.push(await request.json())
+        if (bodies.length === 1) return Response.json({}, { status: 504 })
+        return Response.json({ total: 0, failed: 0, succeeded: 0, results: [], alreadyUnbanned: true })
+      }),
+    )
+    renderWithProviders(<PlayersPage />, { route: '/players?tab=bans' })
+    await user.click(await screen.findByRole('button', { name: '解封' }))
+    const dialog = await screen.findByRole('dialog')
+    const confirm = within(dialog).getByRole('button', { name: '解封' })
+    await user.click(confirm)
+    await waitFor(() => expect(bodies).toHaveLength(1))
+    await waitFor(() => expect(confirm).toBeEnabled())
+    await user.click(confirm)
+    await waitFor(() => expect(dialog).not.toBeInTheDocument())
+    expect(bodies).toEqual([{ recordUuid: 'test-original' }, { recordUuid: 'test-original' }])
+    expect(success).toHaveBeenCalledWith(expect.stringContaining('未重复下发'))
+    vi.restoreAllMocks()
+  })
+
+  it('心跳仅确认连通时不宣称实时在线零人', () => {
+    renderWithProviders(<PlayersLiveTabView instanceId={1} connected rosterIncomplete roster={[]} events={[]}
+      picker={{ items: [], total: 0, disabled: false, onQueryChange: vi.fn() }} onInstanceChange={vi.fn()} />)
+    expect(screen.getByText('实时在线人数未知')).toBeVisible()
+    expect(screen.queryByText('当前无在线玩家')).toBeNull()
+    expect(screen.queryByText('实时在线 0 人')).toBeNull()
+  })
+
+  it('白名单只读时不渲染增删表单', async () => {
+    loginMockAdmin()
+    server.use(http.get('/api/v1/instances/:id/whitelist', () => Response.json({
+      available: true, players: ['ReadonlyName'], readOnly: true, unresolvedCount: 1,
+    })))
+    renderWithProviders(<PlayersPage />, { route: '/players?tab=whitelist' })
+    expect(await screen.findByText('ReadonlyName')).toBeVisible()
+    expect(screen.getByText(/只读/)).toBeVisible()
+    expect(screen.getByText(/1 个白名单档案无法解析姓名/)).toBeVisible()
+    expect(screen.queryByPlaceholderText('输入玩家名加入白名单')).toBeNull()
+    expect(screen.queryByRole('button', { name: '删除' })).toBeNull()
   })
 
   it('解封写操作 → 封禁记录状态联动（生效中 → 已解除）', async () => {

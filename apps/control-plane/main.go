@@ -749,7 +749,7 @@ func main() {
 	//   - restart 方式复用 InstanceService.Restart：**必须用 Restart 而不是 Stop+Start**——
 	//     停/起都是异步委托，Stop 返回时实例仍在 STOPPING，紧接着的 Start 会撞上启动预检
 	//     （实例状态非法）而直接失败；Restart 在 Worker 侧一次完成停→起，语义才对得上。
-	// 探针连通判定取在线名册（与 probeUpdateSvc 同一口径）。
+	// 生效编排的探针连通判定取在线名册。
 	configActivationSvc.SetRestarter(func(inst *model.Instance) error {
 		return instanceSvc.Restart(inst.ID)
 	})
@@ -757,9 +757,8 @@ func main() {
 
 	// 探针在线更新服务（409）：Worker 从 CP 本地 CAS 拉取已选 jar，
 	// 不再经 gRPC 传输探针字节。复用 pluginBridgeSvc 重新生成探针 config 的 bridge 段（实例级 token）；
-	// 探针连接状态取在线名册（IsProbeConnected）。
+	// 探针更新状态直接查询 Worker 的活动桥会话。
 	probeUpdateSvc := service.NewProbeUpdateService(db, pool, pluginBridgeSvc, artifactVersionSvc)
-	probeUpdateSvc.SetConnChecker(playerEventSvc.IsProbeConnected)
 	// 补口：部署探针前为导入/历史实例补分配缺失的探针端口（probe_port=0 会写出坏配置）。
 	probeUpdateSvc.SetInstanceService(instanceSvc)
 

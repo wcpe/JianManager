@@ -1,6 +1,7 @@
 /* eslint-disable react-refresh/only-export-components -- 视图与随其导出的纯逻辑/变体同文件（沿用原组织方式），非组件导出按仓库约定在此豁免 */
 import type { LucideIcon } from 'lucide-react'
 import type { TFunction } from 'i18next'
+import { readInstanceCpu, readTickMetrics } from '@/lib/instances/instance-metrics'
 import { cn } from '@jianmanager/ui'
 import { Card } from '@jianmanager/ui/components/card'
 
@@ -64,7 +65,7 @@ export function buildWatchItems({
   t,
 }: {
   status?: string
-  metrics?: { tps: number; msptMillis: number; cpuPercent: number; probeAvailable: boolean }
+  metrics?: { tps: number; msptMillis: number; cpuPercent: number; cpuAvailable?: boolean; probeAvailable: boolean }
   probeConnected?: boolean
   /** 是否 MC 世界语义：TPS/MSPT 与探针相关告警只对世界语义实例成立。 */
   mcSemantics: boolean
@@ -75,9 +76,10 @@ export function buildWatchItems({
   if (status === 'CRASHED') items.push(t('serverConsole.watch.crashed'))
   if (status === 'STARTING' || status === 'STOPPING') items.push(t('serverConsole.watch.transition'))
   // TPS/MSPT 与探针在线是世界语义专属：proxy/二进制/beacon 不该出现这些 MC 告警。
-  if (mcSemantics && metrics?.probeAvailable && metrics.tps < 18) items.push(t('serverConsole.watch.tpsLow'))
-  if (mcSemantics && metrics?.probeAvailable && metrics.msptMillis > 50) items.push(t('serverConsole.watch.msptHigh'))
-  if (metrics?.cpuPercent != null && metrics.cpuPercent > 85) items.push(t('serverConsole.watch.cpuHigh'))
+  const { tpsLow, msptHigh } = readTickMetrics(metrics)
+  if (mcSemantics && tpsLow) items.push(t('serverConsole.watch.tpsLow'))
+  if (mcSemantics && msptHigh) items.push(t('serverConsole.watch.msptHigh'))
+  if ((readInstanceCpu(metrics) ?? 0) > 85) items.push(t('serverConsole.watch.cpuHigh'))
   if (mcSemantics && !probeConnected) items.push(t('serverConsole.watch.probeOffline'))
   return items
 }

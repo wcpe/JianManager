@@ -1,10 +1,13 @@
 package process
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -407,3 +410,27 @@ func (f *fakePIDStrategy) Close() error                { return nil }
 func (f *fakePIDStrategy) GetPID() int                 { return f.pid }
 
 var _ IProcessCommand = (*fakePIDStrategy)(nil)
+
+func TestDockerPermissionWarningTracksTransitions(t *testing.T) {
+	s, _, _ := newTestScanner(t, t.TempDir(), OrphanPolicyWarn)
+	var output bytes.Buffer
+	s.logger = slog.New(slog.NewTextHandler(&output, nil))
+	calls := 0
+	s.listContainers = func(context.Context) ([]ManagedContainer, error) {
+		calls++
+		if calls == 3 {
+			return nil, nil
+		}
+		if calls == 5 {
+			return nil, errors.New("transient failure")
+		}
+		return nil, &os.PathError{Op: "dial", Path: "docker.sock", Err: os.ErrPermission}
+	}
+	for range 5 {
+		s.scanDockerLeftovers(context.Background())
+	}
+	require.Equal(t, 5, calls)
+	assert.Equal(t, 2, strings.Count(output.String(), "docker.sock"))
+	assert.Equal(t, 1, strings.Count(output.String(), "权限已恢复"))
+	assert.Contains(t, output.String(), "transient failure")
+}

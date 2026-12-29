@@ -65,6 +65,38 @@ describe('BcPlayersPanel（跨服玩家，devmock）', () => {
     expect(await screen.findByTestId('bc-players')).toBeInTheDocument()
   })
 
+  it.each([[], ['Alice']].map(names => ({ names })))('按在线总数汇总抽样子服，保留已知姓名 $names', async ({ names }) => {
+    server.use(http.get(API('/players'), () => HttpResponse.json({
+      players: [...names.map(name => ({ name, instanceId: 11 })), { name: 'Other', instanceId: 42 }],
+      backends: [
+        { instanceId: 11, available: true, onlineCount: 2, rosterIncomplete: true },
+        { instanceId: 12, available: true, onlineCount: 0 },
+        { instanceId: 42, available: true, onlineCount: 21 },
+      ],
+    })))
+    renderWithProviders(<BcPlayersPanel instanceId={10} />)
+    expect(await screen.findByText(/本代理已注册子服共 2 人在线/)).toBeVisible()
+    expect(screen.getByText(/玩家名单不完整/)).toBeVisible()
+    expect(screen.getAllByText('无在线玩家')).toHaveLength(1)
+    expect(screen.queryByText('Other')).toBeNull()
+    if (names.length) expect(screen.getByText('Alice')).toBeVisible()
+  })
+
+  it('所有子服人数缺失时不把样本或过期姓名当成总人数', async () => {
+    server.use(http.get(API('/players'), () => HttpResponse.json({
+      players: [{ name: 'Alice', instanceId: 11 }, { name: 'Stale', instanceId: 12 }],
+      backends: [
+        { instanceId: 11, available: true, rosterIncomplete: true },
+        { instanceId: 12, available: false, onlineCount: 80 },
+      ],
+    })))
+    renderWithProviders(<BcPlayersPanel instanceId={10} />)
+    expect(await screen.findByText('Alice')).toBeVisible()
+    expect(screen.getByTestId('bc-players')).toHaveTextContent('在线人数未知')
+    expect(screen.queryByText('Stale')).toBeNull()
+    expect(screen.queryByText('无在线玩家')).toBeNull()
+  })
+
   it('探针不可达子服不计入总数，并显式标注口径（不含 N 个不可达子服）', async () => {
     server.use(
       http.get(API('/players'), () =>

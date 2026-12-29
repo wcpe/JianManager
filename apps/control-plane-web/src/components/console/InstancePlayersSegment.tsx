@@ -1,3 +1,5 @@
+import { Link } from 'react-router'
+import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { useBanPlayer, useBans, useKickPlayer, useOnlinePlayers, useUnbanPlayer, useWhitelist, useWhitelistAction } from '@/api/players'
 import InstancePlayersSegmentView from '@/components/views/instances/InstancePlayersSegment'
@@ -10,6 +12,7 @@ import InstancePlayersSegmentView from '@/components/views/instances/InstancePla
  * 保留同路径的默认导出与同一套 props，调用点无需改动。
  */
 export default function InstancePlayersSegment({ instanceId }: { instanceId: number }) {
+  const { t } = useTranslation()
   const { data: online, isLoading: onlineLoading, isError: onlineError, refetch: refetchOnline } = useOnlinePlayers()
   const { data: bans, isLoading: bansLoading } = useBans()
   const {
@@ -45,7 +48,8 @@ export default function InstancePlayersSegment({ instanceId }: { instanceId: num
       }
       // 解封必须带当前实例作用域：后端按 scope 收敛台账，不带 scope 会
       // 把其他实例/网络中同名玩家的生效封禁一起标成已解除。
-      onUnban={(name) => unban.mutateAsync({ name, scope: { instanceId } }).then(() => undefined)}
+      onUnban={({ playerName, uuid }) => unban.mutateAsync({ name: playerName, recordUuid: uuid, scope: { instanceId } })}
+      manageBansLink={<Link to="/players?tab=bans" className="text-xs text-primary hover:underline">{t('players.manageBans')}</Link>}
       onWhitelistAction={(payload) => whitelistAction.mutateAsync(payload).then(() => undefined)}
       notify={(kind, message) => {
         if (kind === 'success') toast.success(message)

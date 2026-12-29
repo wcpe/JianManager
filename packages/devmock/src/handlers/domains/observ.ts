@@ -841,6 +841,8 @@ function snapshotMetricTime(at: string) {
 */
 function rangePlan(range: string): { count: number; step: number } {
   switch (range) {
+    case '5m':
+      return { count: 5, step: 60_000 }
     case '1h':
       return { count: 60, step: 60_000 }
     case '6h':

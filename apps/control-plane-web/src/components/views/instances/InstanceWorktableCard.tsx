@@ -1,3 +1,4 @@
+import { readInstanceCpu } from '@/lib/instances/instance-metrics'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Cpu, MemoryStick, Users, Zap, Play, Square, RotateCw, Server, Globe } from 'lucide-react'
@@ -41,6 +42,7 @@ export interface InstanceWorktableCardInstanceView {
 
 /** 实时指标（本组件所需的最小结构）。 */
 export interface InstanceWorktableMetricsView {
+  cpuAvailable?: boolean
   cpuPercent?: number
   memoryMb?: number
   /** JVM 堆上限（探针）；> 0 时优先作为内存条分母。 */
@@ -173,7 +175,7 @@ export function InstanceWorktableCard({
   const busy = lifecycle.transitioning
 
   // 缺测不能退回 0；合法的零 CPU / 零内存仍是可展示的测量值。
-  const cpuPct = running ? nonnegative(metrics?.cpuPercent) : null
+  const cpuPct = running ? nonnegative(readInstanceCpu(metrics)) : null
   const memMb = running ? nonnegative(metrics?.memoryMb) : null
   const heapMax = nonnegative(metrics?.heapMaxMb)
   const configuredMax = nonnegative(inst.memLimitMb)

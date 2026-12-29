@@ -1,3 +1,5 @@
+import type { TFunction } from 'i18next'
+
 /** 
  * 玩家治理的核心契约。
  *
@@ -36,7 +38,11 @@ export interface PlayerActionResult {
   total: number
   succeeded: number
   failed: number
-  results: { instanceId: number; instanceName: string; ok: boolean; output?: string; error?: string }[]
+  scopeIncomplete?: boolean
+  alreadyUnbanned?: boolean
+  recheckRequired?: boolean
+  unknownTargets?: boolean
+  results: { instanceId: number; instanceName: string; ok: boolean; outcomeUnknown?: boolean; output?: string; error?: string }[]
 }
 
 /** 封禁记录。 */
@@ -58,6 +64,8 @@ export interface BanRecord {
 export interface WhitelistResult {
   instanceId: number
   available: boolean
+  readOnly?: boolean
+  unresolvedCount?: number
   players: string[]
   error?: string
 }
@@ -75,4 +83,22 @@ export interface PlayerActionItem {
   ok: boolean
   output?: string
   error?: string
+}
+
+/** HTTP 成功仅代表取得了回执。范围缺失、零目标或任一失败都不能提示已解封。 */
+export function unbanFailure(result: PlayerActionResult, t: TFunction): string | undefined {
+  if (result.alreadyUnbanned) return
+  const warnings: string[] = []
+  if (result.results?.some(item => item.outcomeUnknown)) warnings.push(t('players.receiptUnknown'))
+  if (result.recheckRequired) warnings.push(t('players.unbanRecheck'))
+  if (result.unknownTargets) warnings.push(t('players.unbanUnknownTargets'))
+  if (!warnings.length && result.scopeIncomplete) warnings.push(t('players.unbanIncomplete'))
+  if (warnings.length) {
+    if (result.total) warnings.unshift(t('players.actionResult', { succeeded: result.succeeded, failed: result.failed }))
+    return warnings.join(' · ')
+  }
+  if (!result.total) return t('players.unbanNoTarget')
+  if (result.failed || result.succeeded !== result.total) {
+    return t('players.unbanFailed', { succeeded: result.succeeded, failed: result.failed })
+  }
 }

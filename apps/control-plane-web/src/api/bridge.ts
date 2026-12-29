@@ -19,6 +19,7 @@ export interface BridgeStatus {
   instanceId: number
   /** 探针是否已连入本机 Worker。 */
   connected: boolean
+  connectionUnknown?: boolean
   /** 本次连接建立的时刻（RFC3339）。从未连过时缺省。 */
   connectedSince?: string
   /** 探针启动以来的重连次数。 */
@@ -33,6 +34,8 @@ export interface BridgeStatus {
   pendingReloads: number
   /** 探针协议版本。 */
   probeVersion: string
+  /** 插件自报的运行版本，旧版探针不提供。 */
+  runningVersion?: string
   /** 本次快照的采集时刻（RFC3339）。 */
   fetchedAt?: string
   /** 降级原因（节点未连 / 探针未连 / 查询失败）；正常时缺省。 */

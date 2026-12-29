@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -31,6 +33,8 @@ func NewPlayerHandler(playerSvc *service.PlayerService, eventSvc *service.Player
 
 // playerActionRequest 踢/封/解封请求体（范围与原因均可选）。
 type playerActionRequest struct {
+	RecordUUID string `json:"recordUuid,omitempty"`
+	Native     bool   `json:"native,omitempty"`
 	// InstanceID 仅作用于单后端子服（最高优先级）。
 	InstanceID uint `json:"instanceId"`
 	// NetworkID 作用于一个群组内的后端子服。
@@ -85,7 +89,17 @@ func (h *PlayerHandler) action(c *gin.Context, kind string) {
 	player := c.Param("name")
 
 	var req playerActionRequest
-	if c.Request.ContentLength > 0 {
+	if kind == "unban" {
+		// 台账解封和原生解封互斥。拒绝缺参和多段请求，不能因解析失败扩大到全局。
+		decoder := json.NewDecoder(c.Request.Body)
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&req) != nil || decoder.Decode(&struct{}{}) != io.EOF ||
+			(req.Native == (strings.TrimSpace(req.RecordUUID) != "")) ||
+			(req.InstanceID > 0 && req.NetworkID > 0) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "解封须指定唯一的封禁记录或显式原生操作"})
+			return
+		}
+	} else if c.Request.ContentLength > 0 {
 		if err := c.ShouldBindJSON(&req); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "请求参数错误"})
 			return
@@ -106,7 +120,7 @@ func (h *PlayerHandler) action(c *gin.Context, kind string) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "INTERNAL_ERROR", "message": "查询失败"})
 		return
 	}
-	scope := service.PlayerActionScope{InstanceID: req.InstanceID, NetworkID: req.NetworkID, Reason: req.Reason}
+	scope := service.PlayerActionScope{InstanceID: req.InstanceID, NetworkID: req.NetworkID, Reason: req.Reason, RecordUUID: req.RecordUUID, Native: req.Native}
 
 	var res *service.PlayerActionResult
 	switch kind {
@@ -118,6 +132,14 @@ func (h *PlayerHandler) action(c *gin.Context, kind string) {
 		res, err = h.playerSvc.Unban(player, scope, scopeIDs, scoped)
 	}
 	if err != nil {
+		if errors.Is(err, service.ErrPlayerActionPending) {
+			c.JSON(http.StatusConflict, gin.H{"error": "PLAYER_ACTION_PENDING", "message": err.Error()})
+			return
+		}
+		if errors.Is(err, service.ErrBanNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "BAN_NOT_FOUND", "message": err.Error()})
+			return
+		}
 		if errors.Is(err, service.ErrNoReachableBackend) {
 			c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "NO_REACHABLE_BACKEND", "message": "没有可达的后端子服"})
 			return
@@ -188,6 +210,11 @@ func (h *PlayerHandler) WhitelistAction(c *gin.Context) {
 	}
 	item, err := h.playerSvc.WhitelistAction(id, req.Action, req.Player)
 	if err != nil {
+		if errors.Is(err, service.ErrWhitelistReadOnly) {
+			h.recordAudit(c, "player.whitelist."+req.Action+".failed", req.Player, map[string]any{"instanceId": id, "error": err.Error()})
+			c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "WHITELIST_READ_ONLY", "message": err.Error()})
+			return
+		}
 		if errors.Is(err, service.ErrInstanceNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "NOT_FOUND", "message": "实例不存在"})
 			return
@@ -285,9 +312,8 @@ func (h *PlayerHandler) PlayersEvents(c *gin.Context) {
 	defer unsub()
 
 	// 初始帧：当前探针连接状态 + 在线名册快照，前端据此渲染初始在线列表与未连入提示。
-	snapshot := h.eventSvc.OnlineSnapshot(instanceUUID)
-	connected := h.eventSvc.IsProbeConnected(instanceUUID)
-	initBytes, err := json.Marshal(gin.H{"connected": connected, "players": snapshot})
+	snapshot := h.eventSvc.LiveRoster(instanceUUID)
+	initBytes, err := json.Marshal(snapshot)
 	if err != nil {
 		slog.Error("序列化玩家 SSE 初始帧失败", "instanceUUID", instanceUUID, "error", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "INTERNAL_ERROR"})
@@ -305,6 +331,9 @@ func (h *PlayerHandler) PlayersEvents(c *gin.Context) {
 	}
 	c.Writer.Flush()
 
+	if snapshot.Incomplete {
+		h.eventSvc.RequestRosterSync(instanceUUID, h.playerSvc)
+	}
 	ctx := c.Request.Context()
 	for {
 		select {
@@ -314,11 +343,18 @@ func (h *PlayerHandler) PlayersEvents(c *gin.Context) {
 			if !ok {
 				return
 			}
-			data, err := json.Marshal(evt)
+			if evt.RosterReset || evt.Type == "connected" || evt.Type == "heartbeat" {
+				h.eventSvc.RequestRosterSync(instanceUUID, h.playerSvc)
+			}
+			eventName, payload := "player", any(evt)
+			if evt.Roster != nil {
+				eventName, payload = "roster", evt.Roster
+			}
+			data, err := json.Marshal(payload)
 			if err != nil {
 				continue
 			}
-			if _, err := fmt.Fprintf(c.Writer, "event: player\ndata: %s\n\n", data); err != nil {
+			if _, err := fmt.Fprintf(c.Writer, "event: %s\ndata: %s\n\n", eventName, data); err != nil {
 				slog.Debug("玩家事件 SSE 写入失败", "err", err)
 				return
 			}

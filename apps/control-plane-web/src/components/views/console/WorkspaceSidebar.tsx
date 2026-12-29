@@ -636,14 +636,14 @@ function SidebarPreferences({
         <div className="overflow-hidden">
           {/* 版本行与上面一行按钮之间只留 2px：两行本是同一块，多余留白只会把底部区撑高。 */}
           <div className="flex items-center justify-between gap-2 px-1 pt-[2px]">
-            <span className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground/80">
-              <span className="size-1.5 rounded-full bg-status-success" />
-              v{appVersion}
+            <span className="inline-flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground/80">
+              <span className="size-1.5 shrink-0 rounded-full bg-status-success" />
+              <span className="truncate" title={`v${appVersion}`}>v{appVersion}</span>
             </span>
             {renderLink({
               to: '/licenses',
               className:
-                'flex items-center gap-1 rounded text-[11px] text-muted-foreground/70 transition-colors hover:text-foreground hover:underline',
+                'flex shrink-0 items-center gap-1 whitespace-nowrap rounded text-[11px] text-muted-foreground/70 transition-colors hover:text-foreground hover:underline',
               children: (
                 <>
                   <Scale className="size-3 shrink-0" />

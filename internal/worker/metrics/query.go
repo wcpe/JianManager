@@ -347,7 +347,7 @@ func buildQuerySnapshot(kv map[string]string, players []string) *QuerySnapshot {
 		Map:         kv["map"],
 		PlayerNames: players,
 	}
-	if v, err := strconv.Atoi(strings.TrimSpace(kv["numplayers"])); err == nil {
+	if v, err := strconv.ParseInt(strings.TrimSpace(kv["numplayers"]), 10, 32); err == nil && v >= 0 {
 		snap.PlayersOnline = int32(v)
 		snap.PlayersOnlineAvailable = true
 	}

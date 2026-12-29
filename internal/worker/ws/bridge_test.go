@@ -313,3 +313,67 @@ func TestBridgeSessionHandoff(t *testing.T) {
 	require.True(t, s.IsConnected("handoff"))
 	require.Equal(t, 2, s.SessionCount())
 }
+
+// ServerProbe 发的是 WebSocket 控制帧。空闲会话即使一直没有 JSON ping 或玩家事件，
+// 面板重新订阅也需要靠心跳恢复连接状态。连续 ping 都要回 pong，但只需上报一次。
+func TestBridge_ControlPingRestoresHeartbeat(t *testing.T) {
+	s := NewPluginBridgeServer(testSecret)
+	events := make(chan PluginEvent, 16)
+	s.SetEventHandler(func(e PluginEvent) { events <- e })
+	srv := httptest.NewServer(s.Handler())
+	defer srv.Close()
+
+	nextEvent := func(kind string) {
+		t.Helper()
+		select {
+		case evt := <-events:
+			require.Equal(t, "inst-1", evt.InstanceUUID)
+			require.Equal(t, kind, evt.Type)
+			require.Positive(t, evt.Timestamp)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("等待 %s 超时", kind)
+		}
+	}
+
+	// 顶替连接不继承旧连接的心跳节流时间。
+	for range 2 {
+		conn := readyProbe(t, srv.URL, "inst-1")
+		nextEvent(PluginEventConnected)
+		var pongs []string
+		conn.SetPongHandler(func(payload string) error {
+			pongs = append(pongs, payload)
+			return nil
+		})
+		for _, payload := range []string{"", "ping2"} {
+			require.NoError(t, conn.WriteControl(websocket.PingMessage, []byte(payload), time.Now().Add(5*time.Second)))
+		}
+		// 用后续事件作为读循环的同步点，不用 sleep 猜测前面的控制帧是否已处理。
+		require.NoError(t, conn.WriteJSON(bridgeMessage{Type: "event", Event: "player_join"}))
+		nextEvent(PluginEventHeartbeat)
+		nextEvent("player_join")
+		ok, err := s.SendCommand("inst-1", bridgeMessage{Type: "command"})
+		require.NoError(t, err)
+		require.True(t, ok)
+		var command bridgeMessage
+		require.NoError(t, conn.ReadJSON(&command))
+		require.Equal(t, "command", command.Type)
+		require.Equal(t, []string{"", "ping2"}, pongs)
+	}
+}
+
+func TestBridge_HeartbeatRateAndSessionIdentity(t *testing.T) {
+	s := NewPluginBridgeServer(testSecret)
+	old := &PluginSession{InstanceID: "inst-1"}
+	current := &PluginSession{InstanceID: "inst-1"}
+	s.sessions["inst-1"] = current
+	var timestamps []int64
+	s.SetEventHandler(func(e PluginEvent) { timestamps = append(timestamps, e.Timestamp) })
+
+	start := time.Now()
+	next := start.Add(bridgeHeartbeatMinInterval)
+	s.emitHeartbeat(old, start)
+	s.emitHeartbeat(current, start)
+	s.emitHeartbeat(current, next.Add(-time.Millisecond))
+	s.emitHeartbeat(current, next)
+	require.Equal(t, []int64{start.UnixMilli(), next.UnixMilli()}, timestamps)
+}

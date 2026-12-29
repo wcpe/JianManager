@@ -120,10 +120,15 @@ export function BridgeStatusPanel({
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant={status.connected ? 'default' : 'secondary'} className="gap-1">
             <Radio className={cn('size-3', status.connected && 'text-emerald-500')} />
-            {status.connected ? t('bridgeStatus.connected') : t('bridgeStatus.disconnected')}
+            {status.connectionUnknown ? t('probe.connectionUnknown') : status.connected ? t('bridgeStatus.connected') : t('bridgeStatus.disconnected')}
           </Badge>
+          {status.runningVersion ? (
+            <Badge variant="outline" className="max-w-full break-all whitespace-normal">
+              {t('bridgeStatus.probeVersion', { version: status.runningVersion })}
+            </Badge>
+          ) : null}
           {status.probeVersion ? (
-            <Badge variant="outline">{t('bridgeStatus.probeVersion', { version: status.probeVersion })}</Badge>
+            <Badge variant="outline">{t('bridgeStatus.protocolVersion', { version: status.probeVersion })}</Badge>
           ) : null}
           {status.fetchedAt ? (
             <span className="text-xs text-muted-foreground">

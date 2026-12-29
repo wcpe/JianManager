@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"log/slog"
+	"runtime"
 	"time"
 
 	"github.com/wcpe/JianManager/internal/platform/directprobe"
@@ -108,10 +109,39 @@ type InstanceTelemetry struct {
 	QueryErr error
 }
 
+// ProcessCPUFraction 是实例专用的可选占比。探针未提供采样时不能用结构体零值冒充空闲。
+func (t *InstanceTelemetry) ProcessCPUFraction() *float64 {
+	if t.ProbeAvailable && t.CPULoad >= 0 && t.CPULoad <= 1 {
+		return new(t.CPULoad)
+	}
+	return nil
+}
+
+// 采样间隔为 30 秒。超过三拍不能把同一份快照反复上报为最新值。
+const probeMetricTTL = 90 * time.Second
+
+func cpuFractionFromCores(usage *float64, cores int) float64 {
+	if usage != nil && cores > 0 && *usage >= 0 && *usage <= float64(cores) {
+		return *usage / float64(cores)
+	}
+	return -1
+}
+
 // Orchestrate 按「探针 → SLP → Query → 不可用」优先级链合并三个来源。
-// 纯函数、无 IO，三个入参可为 nil（对应来源不可用），便于穷举三态组合测试。
+// 三个入参可为 nil（对应来源不可用）。实时请求和心跳在同一处核对原始采样时间。
 func Orchestrate(probe *ProbeSnapshot, slp *SLPSnapshot, query *QuerySnapshot) *InstanceTelemetry {
+	return orchestrateAt(probe, slp, query, time.Now())
+}
+
+func orchestrateAt(probe *ProbeSnapshot, slp *SLPSnapshot, query *QuerySnapshot, now time.Time) *InstanceTelemetry {
 	t := &InstanceTelemetry{}
+	if probe != nil && !probe.sampledAt.IsZero() {
+		if age := now.Sub(probe.sampledAt); age < 0 || age >= probeMetricTTL {
+			// 保留区域诊断的原始时间与过期证据，不能把通用指标作为当前值。
+			t.observed = probe.observedRegionData
+			probe = nil
+		}
+	}
 
 	// 探针为权威来源：提供 TPS/MSPT/JVM/分世界，以及在线人数（三档中最细）。
 	if probe != nil {
@@ -122,7 +152,7 @@ func Orchestrate(probe *ProbeSnapshot, slp *SLPSnapshot, query *QuerySnapshot) *
 		t.HeapUsedBytes = probe.HeapUsedBytes
 		t.HeapMaxBytes = probe.HeapMaxBytes
 		t.Threads = probe.Threads
-		t.CPULoad = probe.SystemCPULoad
+		t.CPULoad = cpuFractionFromCores(probe.ProcessCPUCores, runtime.NumCPU())
 		t.UptimeSeconds = probe.UptimeSeconds
 		t.Worlds = probe.Worlds
 		t.observed = probe.observedRegionData
@@ -130,15 +160,17 @@ func Orchestrate(probe *ProbeSnapshot, slp *SLPSnapshot, query *QuerySnapshot) *
 		t.GCTimeMillis = probe.GCTimeMillis
 		t.Bridge = probe.Bridge
 		// 探针无最大人数/MOTD/版本/名单；仅在线人数可用。
-		t.PlayersOnline = probe.PlayersOnline
-		t.PlayersOnlineAvailable = true
+		if probe.PlayersOnline >= 0 {
+			t.PlayersOnline = probe.PlayersOnline
+			t.PlayersOnlineAvailable = true
+		}
 	}
 
 	// SLP 为直探保底：MOTD/版本/favicon 的主来源，并回填探针缺的在线/最大人数。
 	if slp != nil {
 		t.SLPAvailable = true
 		t.Sources |= SourceSLP
-		if !t.PlayersOnlineAvailable {
+		if !t.PlayersOnlineAvailable && slp.PlayersOnline >= 0 {
 			t.PlayersOnline = slp.PlayersOnline
 			t.PlayersOnlineAvailable = true
 		}

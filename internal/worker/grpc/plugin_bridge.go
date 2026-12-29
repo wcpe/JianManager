@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/wcpe/JianManager/internal/worker/ws"
@@ -50,60 +53,64 @@ func (s *Server) SetPluginBridge(b *ws.PluginBridgeServer) {
 	})
 }
 
-// EmitPluginEvent 把一条插件事件非阻塞地扇出给所有 StreamPluginEvents 订阅者。
-// 订阅者消费太慢则丢弃，绝不阻塞产生方（WS 读循环），与实例事件总线同策略。
-func (s *Server) EmitPluginEvent(evt *workerpb.PluginEvent) {
-	s.pluginEventMu.Lock()
-	subs := make([]chan *workerpb.PluginEvent, len(s.pluginEventSubs))
-	copy(subs, s.pluginEventSubs)
-	s.pluginEventMu.Unlock()
-	if evt == nil || len(subs) == 0 {
-		return
-	}
-	// 各订阅者并行序列化，不能在发送时改写同一个事件。
-	// 只清洗一次副本，以免无效 UTF-8 断开整条流或修改调用方的输入。
-	evt = preparePluginEventForSend(proto.CloneOf(evt))
-	for _, ch := range subs {
-		select {
-		case ch <- evt:
-		default:
-		}
-	}
+// 消费过慢时只结束落后的订阅，通知控制面重新获取当前名单。
+// 事件队列不关闭，避免发送方与取消订阅并发时误写已关闭通道。
+type pluginEventSubscription struct {
+	filter   string
+	events   chan *workerpb.PluginEvent
+	overflow chan struct{}
 }
 
-// StreamPluginEvents 订阅某实例（或全部）探针经反向 WS 上报的事件流。
-// CP 调用后 Worker 持续推送 connected/disconnected/heartbeat 及（下游）业务事件。
-// instance_uuid 为空时订阅所有实例；流关闭时自动取消订阅。
-func (s *Server) StreamPluginEvents(req *workerpb.StreamPluginEventsRequest, stream workerpb.WorkerService_StreamPluginEventsServer) error {
-	ch := make(chan *workerpb.PluginEvent, 64)
-	s.pluginEventMu.Lock()
-	s.pluginEventSubs = append(s.pluginEventSubs, ch)
-	s.pluginEventMu.Unlock()
+func newPluginEventSubscription(filter string) *pluginEventSubscription {
+	return &pluginEventSubscription{filter: filter, events: make(chan *workerpb.PluginEvent, 64), overflow: make(chan struct{})}
+}
 
+// EmitPluginEvent 非阻塞扇出。丢失一条增量后继续投递会让下游永远持有错误的名册。
+func (s *Server) EmitPluginEvent(evt *workerpb.PluginEvent) {
+	if evt == nil {
+		return
+	}
+	evt = preparePluginEventForSend(proto.CloneOf(evt))
+	s.pluginEventMu.Lock()
+	defer s.pluginEventMu.Unlock()
+	s.pluginEventSubs = slices.DeleteFunc(s.pluginEventSubs, func(sub *pluginEventSubscription) bool {
+		if sub.filter != "" && sub.filter != evt.InstanceUuid {
+			return false
+		}
+		select {
+		case sub.events <- evt:
+			return false
+		default:
+			close(sub.overflow)
+			return true
+		}
+	})
+}
+
+// StreamPluginEvents 订阅某实例（或全部）的探针事件。队列溢出时控制面会按断流流程重建订阅。
+func (s *Server) StreamPluginEvents(req *workerpb.StreamPluginEventsRequest, stream workerpb.WorkerService_StreamPluginEventsServer) error {
+	sub := newPluginEventSubscription(req.InstanceUuid)
+	s.pluginEventMu.Lock()
+	s.pluginEventSubs = append(s.pluginEventSubs, sub)
+	s.pluginEventMu.Unlock()
 	defer func() {
 		s.pluginEventMu.Lock()
-		for i, sub := range s.pluginEventSubs {
-			if sub == ch {
-				s.pluginEventSubs = append(s.pluginEventSubs[:i], s.pluginEventSubs[i+1:]...)
-				break
-			}
-		}
+		s.pluginEventSubs = slices.DeleteFunc(s.pluginEventSubs, func(item *pluginEventSubscription) bool { return item == sub })
 		s.pluginEventMu.Unlock()
-		close(ch)
 	}()
-
 	slog.Info("StreamPluginEvents 订阅开始", "filter", req.InstanceUuid)
-
 	for {
 		select {
 		case <-stream.Context().Done():
 			return stream.Context().Err()
-		case evt, ok := <-ch:
-			if !ok {
-				return nil
-			}
-			if req.InstanceUuid != "" && evt.InstanceUuid != req.InstanceUuid {
-				continue
+		case <-sub.overflow:
+			return status.Error(codes.ResourceExhausted, "插件事件队列溢出，请重新订阅")
+		case evt := <-sub.events:
+			// 如果发送期间已经积压，不再排空失效队列。
+			select {
+			case <-sub.overflow:
+				return status.Error(codes.ResourceExhausted, "插件事件队列溢出，请重新订阅")
+			default:
 			}
 			if err := stream.Send(evt); err != nil {
 				return err
@@ -185,8 +192,13 @@ const pluginCommandTimeout = 5 * time.Second
 // 让 CP 聚合多后端时不因单点失败中断、并向前端展示优雅降级（取代退役的 RCON 路径）。
 func (s *Server) SendPluginCommand(ctx context.Context, req *workerpb.SendPluginCommandRequest) (*workerpb.SendPluginCommandResponse, error) {
 	requestID := req.Command.GetRequestId()
+	// 封禁台账必须区分写出前无会话与写出后断连。两者可能返回相同的错误文本。
+	unavailableOutcome := "transport"
+	if req.Command.GetDomain() == "" && (req.Command.GetAction() == "ban" || req.Command.GetAction() == "unban") {
+		unavailableOutcome = "not_sent"
+	}
 	if s.bridge == nil {
-		return &workerpb.SendPluginCommandResponse{Success: false, Error: "本节点未启用插件桥", RequestId: requestID, Outcome: "transport"}, nil
+		return &workerpb.SendPluginCommandResponse{Success: false, Error: "本节点未启用插件桥", RequestId: requestID, Outcome: unavailableOutcome}, nil
 	}
 	payload := pluginCommandFrame(req.Command)
 
@@ -196,7 +208,7 @@ func (s *Server) SendPluginCommand(ctx context.Context, req *workerpb.SendPlugin
 			return &workerpb.SendPluginCommandResponse{Success: false, Error: err.Error(), RequestId: requestID, Outcome: "transport"}, nil
 		}
 		if !ok {
-			return &workerpb.SendPluginCommandResponse{Success: false, Error: "探针未连接", RequestId: requestID, Outcome: "transport"}, nil
+			return &workerpb.SendPluginCommandResponse{Success: false, Error: "探针未连接", RequestId: requestID, Outcome: unavailableOutcome}, nil
 		}
 		return &workerpb.SendPluginCommandResponse{Success: true, RequestId: requestID}, nil
 	}
@@ -220,7 +232,10 @@ func (s *Server) SendPluginCommand(ctx context.Context, req *workerpb.SendPlugin
 		bridgeID = ws.ProbeReadRequestPrefix + uuid.NewString()
 		payload["requestId"] = bridgeID
 	}
-	session, _ := s.bridge.CommandSession(req.InstanceUuid)
+	session, connected := s.bridge.CommandSession(req.InstanceUuid)
+	if !connected {
+		return &workerpb.SendPluginCommandResponse{Error: ws.ErrBridgeNotConnected.Error(), RequestId: requestID, Outcome: unavailableOutcome}, nil
+	}
 	res, err := session.SendCommandAndWaitContext(ctx, bridgeID, payload, timeout)
 	if err != nil {
 		// 调用方截止与桥计时器可能同时到期。诊断读取在写出前后保持相同的超时语义。
