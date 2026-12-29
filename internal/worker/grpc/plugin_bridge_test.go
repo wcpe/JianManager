@@ -13,6 +13,8 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/wcpe/JianManager/internal/worker/ws"
 	"github.com/wcpe/JianManager/proto/workerpb"
@@ -65,8 +67,9 @@ func connectStateBridge(t *testing.T, bridge *ws.PluginBridgeServer, instance st
 // 在连入前挂好真实事件回调，订阅与控制面相同的扇出通道。
 func newReceiptBridge(t *testing.T, instance string) (*Server, *websocket.Conn, func(string)) {
 	t.Helper()
-	events := make(chan *workerpb.PluginEvent, 8)
-	s := &Server{pluginEventSubs: []chan *workerpb.PluginEvent{events}}
+	sub := newPluginEventSubscription("")
+	events := sub.events
+	s := &Server{pluginEventSubs: []*pluginEventSubscription{sub}}
 	s.SetPluginBridge(ws.NewPluginBridgeServer(bridgeTestSecret))
 	_, conn := connectStateBridge(t, s.bridge, instance)
 	require.NoError(t, conn.SetReadDeadline(time.Now().Add(3*time.Second)))
@@ -95,7 +98,7 @@ func TestPluginHeartbeatDuringUnsubscribe(t *testing.T) {
 		go func() { done <- s.StreamPluginEvents(&workerpb.StreamPluginEventsRequest{}, stream) }()
 		synctest.Wait()
 		require.Len(t, s.pluginEventSubs, 1)
-		inFlight := s.pluginEventSubs[0]
+		inFlight := s.pluginEventSubs[0].events
 
 		cancel()
 		synctest.Wait()
@@ -426,4 +429,39 @@ func TestPluginCommandFrame_BusinessPrincipal(t *testing.T) {
 			assert.Equal(t, "fixture-governance", frame["reason"])
 		})
 	}
+}
+
+func TestPluginEventOverflowDisconnectsOnlySlowSubscriber(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := new(Server)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		slow := &recordingEventStream[workerpb.PluginEvent]{ctx: ctx, events: make(chan *workerpb.PluginEvent)}
+		other := &recordingEventStream[workerpb.PluginEvent]{ctx: ctx, events: make(chan *workerpb.PluginEvent, 1)}
+		done := make(chan error, 2)
+		go func() { done <- s.StreamPluginEvents(&workerpb.StreamPluginEventsRequest{}, slow) }()
+		go func() {
+			done <- s.StreamPluginEvents(&workerpb.StreamPluginEventsRequest{InstanceUuid: "other"}, other)
+		}()
+		synctest.Wait()
+		require.Len(t, s.pluginEventSubs, 2)
+		capacity := cap(s.pluginEventSubs[0].events)
+		s.EmitPluginEvent(&workerpb.PluginEvent{InstanceUuid: "busy", Type: "connected"})
+		synctest.Wait()
+		// 首次 Send 仍在等待，后面的增量填满队列。另一个实例的订阅不受影响。
+		for range capacity + 1 {
+			s.EmitPluginEvent(&workerpb.PluginEvent{InstanceUuid: "busy", Type: "player_join"})
+		}
+		synctest.Wait()
+		require.Len(t, s.pluginEventSubs, 1)
+		require.Equal(t, "connected", (<-slow.events).Type)
+		synctest.Wait()
+		require.Equal(t, codes.ResourceExhausted, status.Code(<-done))
+		s.EmitPluginEvent(&workerpb.PluginEvent{InstanceUuid: "other", Type: "heartbeat"})
+		require.Equal(t, "heartbeat", (<-other.events).Type)
+		cancel()
+		synctest.Wait()
+		require.ErrorIs(t, <-done, context.Canceled)
+		require.Empty(t, s.pluginEventSubs)
+	})
 }

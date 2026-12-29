@@ -124,7 +124,7 @@ type Server struct {
 	// pluginEventMu 保护 pluginEventSubs，StreamPluginEvents 订阅/取消订阅时加锁。
 	// 插件事件与实例事件刻意分两套订阅者总线：二者消费方、过滤维度、生命周期均不同。
 	pluginEventMu   sync.Mutex
-	pluginEventSubs []chan *workerpb.PluginEvent
+	pluginEventSubs []*pluginEventSubscription
 
 	// restartFn 是自更新替换二进制后执行的重启动作；nil 时用默认 selfupdate.Restart。
 	// 由 SetRestartFunc 注入（测试用，避免真重启）。

@@ -10,6 +10,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/wcpe/JianManager/internal/worker/ws"
@@ -51,58 +53,64 @@ func (s *Server) SetPluginBridge(b *ws.PluginBridgeServer) {
 	})
 }
 
-// EmitPluginEvent 把一条插件事件非阻塞地扇出给所有 StreamPluginEvents 订阅者。
-// 订阅者消费太慢则丢弃，绝不阻塞产生方（WS 读循环），与实例事件总线同策略。
-func (s *Server) EmitPluginEvent(evt *workerpb.PluginEvent) {
-	s.pluginEventMu.Lock()
-	subs := make([]chan *workerpb.PluginEvent, len(s.pluginEventSubs))
-	copy(subs, s.pluginEventSubs)
-	s.pluginEventMu.Unlock()
-	if evt == nil || len(subs) == 0 {
-		return
-	}
-	// 各订阅者并行序列化，不能在发送时改写同一个事件。
-	// 只清洗一次副本，以免无效 UTF-8 断开整条流或修改调用方的输入。
-	evt = preparePluginEventForSend(proto.CloneOf(evt))
-	for _, ch := range subs {
-		select {
-		case ch <- evt:
-		default:
-		}
-	}
+// 消费过慢时只结束落后的订阅，通知控制面重新获取当前名单。
+// 事件队列不关闭，避免发送方与取消订阅并发时误写已关闭通道。
+type pluginEventSubscription struct {
+	filter   string
+	events   chan *workerpb.PluginEvent
+	overflow chan struct{}
 }
 
-// StreamPluginEvents 订阅某实例（或全部）探针经反向 WS 上报的事件流。
-// CP 调用后 Worker 持续推送 connected/disconnected/heartbeat 及（下游）业务事件。
-// instance_uuid 为空时订阅所有实例；流关闭时自动取消订阅。
-func (s *Server) StreamPluginEvents(req *workerpb.StreamPluginEventsRequest, stream workerpb.WorkerService_StreamPluginEventsServer) error {
-	ch := make(chan *workerpb.PluginEvent, 64)
-	s.pluginEventMu.Lock()
-	s.pluginEventSubs = append(s.pluginEventSubs, ch)
-	s.pluginEventMu.Unlock()
+func newPluginEventSubscription(filter string) *pluginEventSubscription {
+	return &pluginEventSubscription{filter: filter, events: make(chan *workerpb.PluginEvent, 64), overflow: make(chan struct{})}
+}
 
-	defer func() {
-		// 只从订阅表摘除。EmitPluginEvent 可能还持有旧快照，直接关闭会让在途心跳发送 panic。
-		// 本循环是唯一读者，旧快照释放后通道及其缓冲随即可回收。
-		s.pluginEventMu.Lock()
-		for i, sub := range s.pluginEventSubs {
-			if sub == ch {
-				s.pluginEventSubs = slices.Delete(s.pluginEventSubs, i, i+1)
-				break
-			}
+// EmitPluginEvent 非阻塞扇出。丢失一条增量后继续投递会让下游永远持有错误的名册。
+func (s *Server) EmitPluginEvent(evt *workerpb.PluginEvent) {
+	if evt == nil {
+		return
+	}
+	evt = preparePluginEventForSend(proto.CloneOf(evt))
+	s.pluginEventMu.Lock()
+	defer s.pluginEventMu.Unlock()
+	s.pluginEventSubs = slices.DeleteFunc(s.pluginEventSubs, func(sub *pluginEventSubscription) bool {
+		if sub.filter != "" && sub.filter != evt.InstanceUuid {
+			return false
 		}
+		select {
+		case sub.events <- evt:
+			return false
+		default:
+			close(sub.overflow)
+			return true
+		}
+	})
+}
+
+// StreamPluginEvents 订阅某实例（或全部）的探针事件。队列溢出时控制面会按断流流程重建订阅。
+func (s *Server) StreamPluginEvents(req *workerpb.StreamPluginEventsRequest, stream workerpb.WorkerService_StreamPluginEventsServer) error {
+	sub := newPluginEventSubscription(req.InstanceUuid)
+	s.pluginEventMu.Lock()
+	s.pluginEventSubs = append(s.pluginEventSubs, sub)
+	s.pluginEventMu.Unlock()
+	defer func() {
+		s.pluginEventMu.Lock()
+		s.pluginEventSubs = slices.DeleteFunc(s.pluginEventSubs, func(item *pluginEventSubscription) bool { return item == sub })
 		s.pluginEventMu.Unlock()
 	}()
-
 	slog.Info("StreamPluginEvents 订阅开始", "filter", req.InstanceUuid)
-
 	for {
 		select {
 		case <-stream.Context().Done():
 			return stream.Context().Err()
-		case evt := <-ch:
-			if req.InstanceUuid != "" && evt.InstanceUuid != req.InstanceUuid {
-				continue
+		case <-sub.overflow:
+			return status.Error(codes.ResourceExhausted, "插件事件队列溢出，请重新订阅")
+		case evt := <-sub.events:
+			// 如果发送期间已经积压，不再排空失效队列。
+			select {
+			case <-sub.overflow:
+				return status.Error(codes.ResourceExhausted, "插件事件队列溢出，请重新订阅")
+			default:
 			}
 			if err := stream.Send(evt); err != nil {
 				return err
