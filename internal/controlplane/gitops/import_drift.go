@@ -15,6 +15,8 @@ import (
 const (
 	// ImportSourceFlatGit 按平台绑定的提交读取平铺仓库。
 	ImportSourceFlatGit = "flat_git"
+	// ImportSourceTopologyGit 仅处理指定环境的拓扑声明，目录中的运维文件不属于该来源。
+	ImportSourceTopologyGit = "topology_git"
 	// ImportSourceLegacy 按旧平台配置文件和层版本读取原文。
 	ImportSourceLegacy = "legacy"
 	// ImportStatePreview 表示已冻结输入、尚未确认。

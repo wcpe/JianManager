@@ -54,7 +54,9 @@ const ApprovalTTL = 24 * time.Hour
 
 // ApprovalService 审批票据服务。
 type ApprovalService struct {
-	db *gorm.DB
+	// 启动时装配，默认没有任何可自审的拓扑计划。
+	topologyReview *TopologyReleaseService
+	db             *gorm.DB
 	// now 便于测试替换时钟（过期判定与 TTL 都依赖它）。
 	now func() time.Time
 	// settings 平台设置读取器（approval.ticket_ttl 覆盖）；nil 时用 ApprovalTTL 常量默认。
@@ -409,13 +411,15 @@ func (s *ApprovalService) Decide(ctx context.Context, p DecideApprovalParams) (*
 	if err := s.db.First(&t, p.TicketID).Error; err != nil {
 		return nil, ErrApprovalNotFound
 	}
-	// 拓扑会影响整个命名空间，平台管理员也必须交由另一位用户复核。
+	// 拓扑默认独立复核，单人维护仍要求平台管理员登录并逐单作出决定。
 	topologyAction := t.Action == model.TopologyApplyAction || t.Action == model.TopologyRollbackAction
 	if topologyAction && (p.ActorIsUserToken || p.ActorUserID == 0) {
 		return nil, ErrApprovalAgentCannotDecide
 	}
-	if (!p.ActorCanSelfDecide || topologyAction) && p.ActorUserID != 0 && p.ActorUserID == t.ApplicantUserID {
-		return nil, ErrApprovalSelfDecision
+	if p.ActorUserID != 0 && p.ActorUserID == t.ApplicantUserID {
+		if !p.ActorCanSelfDecide || (topologyAction && (!p.Approve || !s.topologyReview.canReviewOwn(&t))) {
+			return nil, ErrApprovalSelfDecision
+		}
 	}
 	if t.Status != model.ApprovalStatusPending {
 		if t.Status == model.ApprovalStatusExpired || s.isExpired(&t) {

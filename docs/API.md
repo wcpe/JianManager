@@ -1762,7 +1762,11 @@
 | `POST /api/v1/gitops/manifests/:id/topology/apply` | 同一申请人提交 `{"planDigest":"预览返回值","reason":"变更理由"}` | 202，返回 `approvalId`、`status` 和 `created`，待审重复请求复用审批单 |
 | `POST /api/v1/gitops/manifests/:id/topology/rollback` | 使用已核对发布过的历史清单 ID 和该次回滚预览摘要，必填理由 | 202，独立审批，按新版本重发旧映射 |
 | `GET /api/v1/gitops/topology/approvals/:id/preview` | 复核人持有 `approval.decide`，参数为待审批单 ID | 200，复算差异并核对审批冻结摘要 |
-| `POST /api/v1/approvals/:id/approve` 或 `/reject` | 另一位拥有 `approval.decide` 的用户人工操作 | 沿用审批中心，执行结果由 `GET /api/v1/approvals/:id` 查询 |
+| `POST /api/v1/approvals/:id/approve` 或 `/reject` | 默认由拥有 `approval.decide` 的另一位用户人工操作，首次非生产发布的管理员逐单授权见下文 | 沿用审批中心，执行结果由 `GET /api/v1/approvals/:id` 查询 |
+
+拓扑导入可用 `POST /api/v1/gitops/imports/preview`，选择 `sourceType=topology_git` 并指定绑定 ID、当前提交和环境。只读取该环境目录内的拓扑声明，仍检查敏感内容、重复拓扑及环境归属。普通平铺文件导入用 `flat_git`。
+
+默认不允许申请人批准自己的拓扑单。单管理员维护时可在控制面本机配置 `beacon.topology-admin-reviews` 数组，每项包含 `namespace`、`ticket-id` 与预览返回的完整 `plan-digest`。仅限已列入发布白名单的 test 和 dev，且必须是首次从修订 0 发布至 1。该运维授权只能在服务启动时装配。部署人员应先逐单核对摘要，完成维护后清除配置。它不代替审批动作，仍需申请方以具备自审资格的平台管理员身份显式批准。审批和执行均复核权限、票据和计划，审计标记 `selfReview`。生产、后续修订和回滚保留独立复核，令牌不能作出审批决定。
 
 仅发布拓扑时可先创建配置锁，再用同一提交、环境、目标和来源修订调用 `POST /api/v1/gitops/manifests`，附上服务端返回的锁编号。通过 `POST /api/v1/gitops/manifests/:id/verify` 后再预览。锁记录标识、路径和摘要，不含配置正文，不代表插件或核心已交付。选择既有制品锁的发布仍执行原有目录和摘要校验。
 

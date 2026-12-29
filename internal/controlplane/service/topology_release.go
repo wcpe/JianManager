@@ -28,16 +28,17 @@ type topologySource interface {
 }
 
 type TopologyReleaseService struct {
-	db         *gorm.DB
-	manifests  topologySource
-	approvals  *ApprovalService
-	authz      *AuthzService
-	client     *topology.Client
-	namespaces []string
+	db           *gorm.DB
+	manifests    topologySource
+	approvals    *ApprovalService
+	authz        *AuthzService
+	client       *topology.Client
+	namespaces   []string
+	adminReviews map[uint]adminReview
 }
 
 func NewTopologyReleaseService(db *gorm.DB, manifests topologySource, approvals *ApprovalService, authz *AuthzService, client *topology.Client, namespaces []string) *TopologyReleaseService {
-	return &TopologyReleaseService{db, manifests, approvals, authz, client, slices.Clone(namespaces)}
+	return &TopologyReleaseService{db: db, manifests: manifests, approvals: approvals, authz: authz, client: client, namespaces: slices.Clone(namespaces)}
 }
 
 func (s *TopologyReleaseService) Register(exec *ApprovalExecutor) {
@@ -244,12 +245,12 @@ func (s *TopologyReleaseService) execute(ctx context.Context, t *model.ApprovalT
 	var approved TopologyPlan
 	raw, _ := payload["plan"].(string)
 	if json.Unmarshal([]byte(raw), &approved) != nil || planDigest(approved) != payload["planDigest"] ||
-		t.ApplicantKind != model.ApprovalApplicantHuman || t.Status != model.ApprovalStatusExecuting || t.DecidedByUserID == nil || *t.DecidedByUserID == t.ApplicantUserID || t.ApplicantUserID != approved.Actor ||
+		t.ApplicantKind != model.ApprovalApplicantHuman || t.Status != model.ApprovalStatusExecuting || t.DecidedByUserID == nil || t.ApplicantUserID != approved.Actor ||
 		t.Action != "gitops.topology."+approved.Operation || t.TargetType != "release_manifest" || t.TargetID != fmt.Sprint(approved.ManifestID) {
 		return nil, ErrApprovalPayloadTampered
 	}
 	decider, err := s.authz.LoadUserAccess(*t.DecidedByUserID)
-	if err != nil || !decider.Can("approval.decide") {
+	if err != nil || !decider.Can("approval.decide") || (*t.DecidedByUserID == t.ApplicantUserID && !s.canReviewOwn(t)) {
 		return nil, ErrTopologyForbidden
 	}
 	p, m, err := s.load(ctx, approved.Actor, approved.ManifestID, approved.Operation)

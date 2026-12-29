@@ -217,7 +217,7 @@ func (h *ApprovalHandler) decide(c *gin.Context, approve bool) {
 			action = "approval.approved"
 		}
 		h.audit.RecordSafe(uid, action, t.TargetType, t.TargetID,
-			fmt.Sprintf(`{"ticketId":%d,"action":%q,"applicantUserId":%d}`, t.ID, t.Action, t.ApplicantUserID), "")
+			fmt.Sprintf(`{"ticketId":%d,"action":%q,"applicantUserId":%d,"selfReview":%t}`, t.ID, t.Action, t.ApplicantUserID, t.ApplicantUserID == uid), "")
 	}
 	// 批准后**立即触发执行**。
 	//
