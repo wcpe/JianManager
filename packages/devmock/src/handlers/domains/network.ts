@@ -322,8 +322,9 @@ export const handlers = [
     for (const inst of instances.list((i) => i.role === 'proxy')) proxyIds.add(inst.id)
     for (const r of allRegs) proxyIds.add(r.proxyId)
 
-    // 存在的实例 ID 集合（proxy + 有效 backend），供裁剪 network 悬空成员。
-    const existing = new Set<number>()
+    // 群组可包含未注册后端与独立实例，悬空成员不出现在拓扑中。
+    const allInstances = instances.list()
+    const existing = new Set(allInstances.map((i) => i.id))
 
     const proxies: TopologyProxy[] = [...proxyIds]
       .sort((a, b) => a - b)
@@ -333,8 +334,6 @@ export const handlers = [
           .filter((r) => r.proxyId === pid)
           .sort((a, b) => a.priority - b.priority || a.id - b.id)
           .map(toRegistration)
-        existing.add(pid)
-        for (const r of regs) existing.add(r.backendId)
         return {
           id: pid,
           name: inst?.name ?? `proxy-${pid}`,
@@ -352,7 +351,7 @@ export const handlers = [
     }))
 
     // 全量实例投影（453）：含未注册实例与配套服务，供拓扑完整网络视图。
-    const briefs: TopologyInstance[] = instances.list().map((i) => ({
+    const briefs: TopologyInstance[] = allInstances.map((i) => ({
       id: i.id,
       name: i.name,
       type: i.type,

@@ -75,6 +75,11 @@ export interface InstanceNodeCount {
   count: number
 }
 
+export interface InstanceFilterOptions {
+  envOptions: string[]
+  tagOptions: string[]
+}
+
 export interface InstanceAggregate {
   total: number
   byStatus: Record<string, number>
@@ -163,6 +168,22 @@ export function useInfiniteInstanceSearch(params: Omit<InstanceSearchParams, 'pa
       return loaded < lastPage.total ? lastPage.page + 1 : undefined
     },
     refetchInterval: INSTANCE_FALLBACK_POLL_MS,
+  })
+}
+
+/** 候选按筛选范围缓存，翻页和切换排序不重复查询。老控制面会把路径当作实例编号。 */
+export function useInstanceFilterOptions(params: InstanceListParams & { q?: string }, enabled: boolean) {
+  return useQuery({
+    queryKey: ['instances', 'filter-options', params],
+    queryFn: async ({ signal }) => {
+      const response = await api.get<InstanceFilterOptions>('/instances/filter-options', {
+        params,
+        signal,
+        validateStatus: (status) => status === 200 || status === 400 || status === 404,
+      })
+      return response.status === 200 ? response.data : null
+    },
+    enabled,
   })
 }
 

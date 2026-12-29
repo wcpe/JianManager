@@ -5,7 +5,7 @@ import { useLocation, useNavigate, useSearchParams } from 'react-router'
 import { usePageContext } from '@/lib/assistant/page-context'
 import { useTranslation } from 'react-i18next'
 import { Zap, Globe, Plus, FolderTree, HardDriveDownload, Search, SlidersHorizontal, Settings2, Bookmark, Trash2, ServerCog, CircleCheck, CircleSlash, TriangleAlert, ChevronDown } from 'lucide-react'
-import { useSearchInstances, useInstanceAggregate, useStartInstance, useStopInstance, useRestartInstance, useInstanceLifecyclePendingMap, useDeleteInstance, useKillInstance, useAdoptInstanceRuntime, isProvisioningInstance, type InstanceInfo } from '@/api/instances'
+import { useSearchInstances, useInstanceAggregate, useInstanceFilterOptions, useStartInstance, useStopInstance, useRestartInstance, useInstanceLifecyclePendingMap, useDeleteInstance, useKillInstance, useAdoptInstanceRuntime, isProvisioningInstance, type InstanceInfo } from '@/api/instances'
 import type { InstanceListParams, InstanceSearchParams } from '@/api/instances'
 import { useNodes } from '@/api/nodes'
 import { useNetworks } from '@/api/networks'
@@ -216,6 +216,11 @@ function readPageSize(searchParams: URLSearchParams): number {
 function readPage(searchParams: URLSearchParams): number {
   const value = Number(searchParams.get('page'))
   return Number.isInteger(value) && value > 0 ? value : 1
+}
+
+// 旧视图中的组合可能已无结果。保留选中项，用户仍能单独清除这个条件。
+function withSelectedOption(options: string[], selected: string): string[] {
+  return selected && selected !== ALL && !options.includes(selected) ? [selected, ...options] : options
 }
 
 function readParamOrAll(searchParams: URLSearchParams, key: string): string {
@@ -434,6 +439,7 @@ export default function InstancesPage() {
   */
   const {
     data: searchData,
+    isPlaceholderData,
     isLoading,
     isFetching,
   } = useSearchInstances({ ...instanceSearchParams, page }, searchSettled)
@@ -445,6 +451,10 @@ export default function InstancesPage() {
     return next
   }, [params])
   const { data: aggregate } = useInstanceAggregate(aggregateParams)
+  const { data: filterOptions } = useInstanceFilterOptions(
+    { ...params, q: debouncedSearchQuery.trim() || undefined },
+    !filtersCollapsed && searchSettled,
+  )
   const { data: nodes } = useNodes()
   const { data: networks } = useNetworks()
   // `network` / `groupTree` 维度取数：均为一次请求、无 N+1；按维度分别按需预取——
@@ -519,11 +529,17 @@ export default function InstancesPage() {
     () => (selectedNodeId == null ? instances : instances.filter((i) => i.nodeId === selectedNodeId)),
     [instances, selectedNodeId],
   )
-  // 环境 / 标签候选由「已加载分页」推导（见下方 FilterSelect 处的局限说明）。
-  const { envOptions, tagOptions } = useMemo(
-    () => collectInstanceFilterOptions(filtersCollapsed ? [] : scopedAllInstances),
-    [filtersCollapsed, scopedAllInstances],
-  )
+  // 候选独立于当前页。旧版控制面缺少该字段时才使用本页数据，不能借用上一节点的占位行。
+  const { envOptions, tagOptions } = useMemo(() => {
+    if (filtersCollapsed) return { envOptions: [], tagOptions: [] }
+    const options = filterOptions === null && !isPlaceholderData
+      ? collectInstanceFilterOptions(scopedAllInstances)
+      : filterOptions
+    return {
+      envOptions: withSelectedOption(options?.envOptions ?? [], env),
+      tagOptions: withSelectedOption(options?.tagOptions ?? [], tag),
+    }
+  }, [env, tag, filterOptions, filtersCollapsed, isPlaceholderData, scopedAllInstances])
   // 节点 id → 名称：行渲染逐行调用 `nodeName`，若每次线性 `find` 节点表，
   // 「可见行 × 节点数」会随两侧规模一起放大，故先建索引再查。
   const nodeNameById = useMemo(() => {
@@ -1266,13 +1282,6 @@ export default function InstancesPage() {
               onChange={setNetworkFilter}
               options={(networks ?? []).map((n) => ({ value: String(n.id), label: n.name }))}
             />
-            {/* 已知局限（本次不修，需后端补 facet）：环境 / 标签候选由**已加载分页**推导
-                （见 `envOptions` / `tagOptions`），因此
-                ① 尚未加载到的环境 / 标签在此根本选不到——在「已加载 200 / 共 1200」时
-                   用户可能找不到某个确实存在的标签；
-                ② 滚动续取后候选会突然变多，同一个下拉的内容随加载进度变化。
-                根治要后端在 /instances/search（或 aggregate）上给出全量 facet（distinct 值 + 计数），
-                前端不擅自改接口契约，故此处只标注局限。 */}
             <FilterSelect
               label={t('grouping.filterEnv')}
               value={env}

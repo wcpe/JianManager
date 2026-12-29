@@ -571,6 +571,10 @@ type InstanceSearchParams struct {
 	Order    string
 	Page     int
 	PageSize int
+
+	// 仅由已鉴权的处理器填充。非 nil 的空集合必须收敛到零行。
+	AllowedInstanceIDs []uint `json:"-"`
+	AllowedNodeIDs     []uint `json:"-"`
 }
 
 // Normalize 归一化分页/排序边界：Page≥1、PageSize∈[1,max]（默认 50）、Sort 白名单、Order∈{asc,desc}。
@@ -614,7 +618,7 @@ type InstanceAggregate struct {
 	ByProcessType map[string]int64 `json:"byProcessType"`
 }
 
-// applySearchFilters 把可下推维度附加到查询；env/tag 用引号定界 LIKE 精确下推到 SQL
+// applySearchFilters 把可下推维度附加到查询；env/tag 在 SQL 中按 JSON 数组元素精确匹配
 // （分页路径不能再 Go 后置过滤，否则破坏 page/total 一致性），并加名称子串 q。
 // 不含 GroupID / 权限作用域（由 scopedBase 按管理员/非管理员分别 JOIN）。
 func applySearchFilters(q *gorm.DB, p InstanceSearchParams) *gorm.DB {
@@ -634,13 +638,7 @@ func applySearchFilters(q *gorm.DB, p InstanceSearchParams) *gorm.DB {
 		q = q.Joins("JOIN network_members ON network_members.instance_id = instances.id").
 			Where("network_members.network_id = ?", *p.NetworkID)
 	}
-	// env/tag 引号定界 LIKE：tags 存 JSON 数组（如 ["env:prod","x"]），匹配带引号的整元素精度足够。
-	if env := strings.TrimSpace(p.Env); env != "" {
-		q = q.Where("instances.tags LIKE ?", "%\""+model.EnvTagPrefix+env+"\"%")
-	}
-	if tag := strings.TrimSpace(p.Tag); tag != "" {
-		q = q.Where("instances.tags LIKE ?", "%\""+tag+"\"%")
-	}
+	q = filterInstanceTags(q, p.Env, p.Tag)
 	if query := strings.TrimSpace(p.Query); query != "" {
 		q = q.Where("instances.name LIKE ?", "%"+query+"%")
 	}
@@ -652,6 +650,12 @@ func applySearchFilters(q *gorm.DB, p InstanceSearchParams) *gorm.DB {
 // GroupInstance.InstanceID 唯一，JOIN 不产重复行，故 Count 计数准确。
 func (s *InstanceService) scopedBase(scope []uint, p InstanceSearchParams) *gorm.DB {
 	q := applySearchFilters(s.db.Model(&model.Instance{}), p)
+	if p.AllowedInstanceIDs != nil {
+		q = q.Where("instances.id IN ?", p.AllowedInstanceIDs)
+	}
+	if p.AllowedNodeIDs != nil {
+		q = q.Where("instances.node_id IN ?", p.AllowedNodeIDs)
+	}
 	if p.GroupID != nil {
 		q = q.Joins("JOIN group_instances gi_filter ON gi_filter.instance_id = instances.id").
 			Where("gi_filter.group_id = ?", *p.GroupID)

@@ -47,11 +47,6 @@ func (h *TopologyHandler) Get(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "INTERNAL_ERROR", "message": err.Error()})
 		return
 	}
-	networks, err := h.net.TopoBriefs(existing)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "INTERNAL_ERROR", "message": err.Error()})
-		return
-	}
 	// 实例投影（453）：未注册实例作为孤立节点上拓扑；一次 IN 查询，无 N+1。
 	// 非管理员按可访问实例集合收敛（scope 非 nil）；平台管理员取全量（scope=nil）。
 	instances := []service.TopologyInstanceBrief{}
@@ -80,6 +75,16 @@ func (h *TopologyHandler) Get(c *gin.Context) {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "INTERNAL_ERROR", "message": err.Error()})
 			return
 		}
+		// 注册关系只覆盖代理和已注册后端。群组还可包含独立实例、配套服务等，
+		// 仅从当前调用者可见的投影补齐，不另查全表，也不引入不可见的独立成员。
+		for _, instance := range instances {
+			existing[instance.ID] = true
+		}
+	}
+	networks, err := h.net.TopoBriefs(existing)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "INTERNAL_ERROR", "message": err.Error()})
+		return
 	}
 	c.JSON(http.StatusOK, topologyResponse{Proxies: proxies, Networks: networks, Instances: instances})
 }

@@ -67,17 +67,12 @@ func (h *InstanceHandler) List(c *gin.Context) {
 
 // Search 分页搜索实例：q 名称子串 + 多维筛选 + 排序 + 分页，返回 {items,total,page,pageSize}。
 func (h *InstanceHandler) Search(c *gin.Context) {
-	access := getAccess(c)
-	if access == nil || !access.HasPermission(service.PermInstanceRead) {
-		c.JSON(http.StatusForbidden, gin.H{"error": "FORBIDDEN", "message": "权限不足"})
-		return
-	}
-	p, ok := parseInstanceSearchParams(c, access.IsPlatformAdmin)
+	p, scope, ok := authorizedInstanceQuery(c)
 	if !ok {
 		return
 	}
 	p.Normalize()
-	items, total, err := h.instanceSvc.SearchInstances(instanceQueryScope(access), p)
+	items, total, err := h.instanceSvc.SearchInstances(scope, p)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "INTERNAL_ERROR", "message": "查询实例列表失败"})
 		return
@@ -87,21 +82,30 @@ func (h *InstanceHandler) Search(c *gin.Context) {
 
 // Aggregate 实例维度计数：同筛选下按状态/节点/角色分组计数，供前端筛选 chip / 分组头。
 func (h *InstanceHandler) Aggregate(c *gin.Context) {
-	access := getAccess(c)
-	if access == nil || !access.HasPermission(service.PermInstanceRead) {
-		c.JSON(http.StatusForbidden, gin.H{"error": "FORBIDDEN", "message": "权限不足"})
-		return
-	}
-	p, ok := parseInstanceSearchParams(c, access.IsPlatformAdmin)
+	p, scope, ok := authorizedInstanceQuery(c)
 	if !ok {
 		return
 	}
-	agg, err := h.instanceSvc.AggregateInstances(instanceQueryScope(access), p)
+	agg, err := h.instanceSvc.AggregateInstances(scope, p)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "INTERNAL_ERROR", "message": "聚合实例计数失败"})
 		return
 	}
 	c.JSON(http.StatusOK, agg)
+}
+
+// FilterOptions 按当前用户的可见范围返回跨页的环境和标签，不重复查询状态计数。
+func (h *InstanceHandler) FilterOptions(c *gin.Context) {
+	p, scope, ok := authorizedInstanceQuery(c)
+	if !ok {
+		return
+	}
+	options, err := h.instanceSvc.FilterOptions(scope, p)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "INTERNAL_ERROR", "message": "查询实例筛选候选失败"})
+		return
+	}
+	c.JSON(http.StatusOK, options)
 }
 
 // parseInstanceSearchParams 从 query 解析搜索/筛选/分页参数。
@@ -117,7 +121,7 @@ func parseInstanceSearchParams(c *gin.Context, isAdmin bool) (service.InstanceSe
 	if v := c.Query("uuid"); v != "" {
 		p.UUID = &v
 	}
-	// 三个查询入口使用相同的 ID 规则，不能将无效条件悄悄丢弃或当成 0。
+	// 查询入口使用相同的 ID 规则，不能将无效条件悄悄丢弃或当成 0。
 	for _, key := range []string{"nodeId", "networkId", "groupId"} {
 		if key == "groupId" && !isAdmin {
 			continue
@@ -156,6 +160,32 @@ func parseInstanceSearchParams(c *gin.Context, isAdmin bool) (service.InstanceSe
 		p.PageSize = parseIntDefault(v, 0)
 	}
 	return p, true
+}
+
+// 令牌指定的节点与实例范围取交集，和用户组限制同时生效。不能用 nil 表示空授权。
+func authorizedInstanceQuery(c *gin.Context) (service.InstanceSearchParams, []uint, bool) {
+	access := getAccess(c)
+	if access == nil || !access.HasPermission(service.PermInstanceRead) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "FORBIDDEN", "message": "权限不足"})
+		return service.InstanceSearchParams{}, nil, false
+	}
+	p, ok := parseInstanceSearchParams(c, access.IsPlatformAdmin)
+	if !ok {
+		return p, nil, false
+	}
+	ids := func(scope map[uint]struct{}) []uint {
+		if scope == nil {
+			return nil
+		}
+		out := make([]uint, 0, len(scope))
+		for id := range scope {
+			out = append(out, id)
+		}
+		return out
+	}
+	p.AllowedInstanceIDs = ids(access.TokenScopedInstanceIDs)
+	p.AllowedNodeIDs = ids(access.TokenScopedNodeIDs)
+	return p, instanceQueryScope(access), true
 }
 
 // instanceQueryScope 返回查询作用域：平台管理员 nil（不限组）；否则其可访问组（空集=无可见实例）。
@@ -839,6 +869,7 @@ func (h *InstanceHandler) RegisterRoutes(rg *gin.RouterGroup) {
 		// 静态段与 /:id 同级共存（gin v1.12 支持）：分页搜索 + 维度聚合。
 		instances.GET("/search", h.Search)
 		instances.GET("/aggregate", h.Aggregate)
+		instances.GET("/filter-options", h.FilterOptions)
 		instances.POST("", h.Create)
 		instances.GET("/:id", h.Get)
 		instances.PUT("/:id", h.Update)

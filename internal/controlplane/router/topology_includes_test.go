@@ -150,3 +150,57 @@ func TestTopologyInstancesScoped(t *testing.T) {
 	require.NotNil(t, bobTopo.Instances)
 	require.Empty(t, bobTopo.Instances)
 }
+
+func TestTopologyNetworkIncludesVisibleUnregisteredMembers(t *testing.T) {
+	db := setupTestDB(t)
+	r := setupNetworkResourceRouter(t, db)
+	admin := getAdminToken(t, r)
+	node := createTestNode(t, db)
+	group := createGroupViaAPI(t, r, admin, "可见实例")
+	network := model.Network{Name: "mixed"}
+	require.NoError(t, db.Create(&network).Error)
+
+	ids := make([]uint, 0, 3)
+	for i, role := range []model.InstanceRole{model.InstanceRoleUniversal, model.InstanceRoleBeacon, model.InstanceRoleBackend} {
+		inst := createNetworkResourceInstance(t, db, node.ID, string(role), role, 25565+i)
+		ids = append(ids, inst.ID)
+		require.NoError(t, db.Create(&model.NetworkMember{NetworkID: network.ID, InstanceID: inst.ID}).Error)
+		if role != model.InstanceRoleBeacon {
+			require.NoError(t, db.Create(&model.GroupInstance{GroupID: group, InstanceID: inst.ID}).Error)
+		}
+	}
+	// 即便关联行尚未清理，也不能把已删除实例当成成员。
+	require.NoError(t, db.Create(&model.NetworkMember{NetworkID: network.ID, InstanceID: 99999}).Error)
+
+	viewer := func(name string, join bool) string {
+		t.Helper()
+		token := getMemberToken(t, r, name, "password123")
+		id := findUserIDByUsername(t, db, name)
+		setGlobalRole(t, db, id, model.RoleGroupViewer)
+		if join {
+			addMemberViaAPI(t, r, admin, group, id, model.GroupMemberRoleMember)
+		}
+		return token
+	}
+	for _, tc := range []struct {
+		name  string
+		token string
+		want  []uint
+	}{
+		{"管理员包含全部有效角色", admin, ids},
+		{"只读账号只补齐可见实例", viewer("topology-reader", true), []uint{ids[0], ids[2]}},
+		{"空授权不补齐成员", viewer("topology-empty", false), []uint{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := makeRequest(r, http.MethodGet, "/api/v1/topology", nil, tc.token)
+			require.Equal(t, http.StatusOK, resp.Code)
+			var got topologyRespFull
+			require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &got))
+			require.Empty(t, got.Proxies)
+			require.Len(t, got.Networks, 1)
+			require.Equal(t, network.ID, got.Networks[0].ID)
+			require.NotNil(t, got.Networks[0].MemberInstanceIDs)
+			require.ElementsMatch(t, tc.want, got.Networks[0].MemberInstanceIDs)
+		})
+	}
+}

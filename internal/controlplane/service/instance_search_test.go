@@ -242,3 +242,96 @@ func TestSearchAndAggregate_PermissionScope(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(3), total)
 }
+
+func TestInstanceFilterOptionsRespectScopeAndDimensions(t *testing.T) {
+	db := newSearchTestDB(t)
+	svc := NewInstanceService(db, nil, nil)
+	now := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i, row := range []struct {
+		tags      string
+		inGroup   bool
+		inNetwork bool
+	}{
+		{`["env:prod","a","env:ignored","region:west","zone:one","a"]`, true, true},
+		{`["env:test","b","environment:old","namespace:test"]`, true, true},
+		{`["env:outside-group","external"]`, false, true},
+		{`["env:outside-network","unrelated"]`, true, false},
+		{"not-json", true, true},
+		{"null", true, true},
+	} {
+		inst := seedInst(t, db, fmt.Sprintf("server-%d", i), 1, model.InstanceStatusStopped, model.InstanceRoleUniversal, row.tags, now)
+		if row.inGroup {
+			require.NoError(t, db.Create(&model.GroupInstance{GroupID: 7, InstanceID: inst.ID}).Error)
+		}
+		if row.inNetwork {
+			require.NoError(t, db.Create(&model.NetworkMember{NetworkID: 9, InstanceID: inst.ID}).Error)
+		}
+	}
+	networkID := uint(9)
+	params := InstanceSearchParams{InstanceFilter: InstanceFilter{NetworkID: &networkID}, Page: 5, PageSize: 1}
+	all, err := svc.AggregateInstances([]uint{7}, params)
+	require.NoError(t, err)
+	require.EqualValues(t, 4, all.Total)
+	options, err := svc.FilterOptions([]uint{7}, params)
+	require.NoError(t, err)
+	require.Equal(t, &InstanceFilterOptions{EnvOptions: []string{"prod", "test"}, TagOptions: []string{"a", "b", "environment:old", "namespace:test"}}, options)
+	params.Env, params.Tag = "prod", "b"
+	filtered, err := svc.AggregateInstances([]uint{7}, params)
+	require.NoError(t, err)
+	require.Zero(t, filtered.Total)
+	options, err = svc.FilterOptions([]uint{7}, params)
+	require.NoError(t, err)
+	require.Equal(t, &InstanceFilterOptions{EnvOptions: []string{"test"}, TagOptions: []string{"a"}}, options)
+}
+
+func TestInstanceFilterOptionsMatchSearchLiterals(t *testing.T) {
+	db := newSearchTestDB(t)
+	svc := NewInstanceService(db, nil, nil)
+	now := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	only := seedInst(t, db, "one", 1, model.InstanceStatusStopped, model.InstanceRoleUniversal, `["env:qa_1","a%b","cat_1","MiXeD","a\"b","a\\b"]`, now)
+	seedInst(t, db, "two", 1, model.InstanceStatusStopped, model.InstanceRoleUniversal, `["env:qaX1","axb","catX1","mixed"]`, now)
+	for _, tc := range []struct {
+		name   string
+		filter InstanceFilter
+	}{
+		{"环境下划线", InstanceFilter{Env: "qa_1"}},
+		{"百分号", InstanceFilter{Tag: "a%b"}},
+		{"下划线", InstanceFilter{Tag: "cat_1"}},
+		{"大小写", InstanceFilter{Tag: "MiXeD"}},
+		{"引号", InstanceFilter{Tag: "a\"b"}},
+		{"反斜杠", InstanceFilter{Tag: "a\\b"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := InstanceSearchParams{InstanceFilter: tc.filter}
+			items, total, err := svc.SearchInstances(nil, p)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, total)
+			require.Len(t, items, 1)
+			require.Equal(t, only.ID, items[0].ID)
+			agg, err := svc.AggregateInstances(nil, p)
+			require.NoError(t, err)
+			require.Equal(t, total, agg.Total)
+		})
+	}
+}
+
+func TestInstanceFilterOptionsFirstValidEnvironment(t *testing.T) {
+	db := newSearchTestDB(t)
+	svc := NewInstanceService(db, nil, nil)
+	start := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i, tags := range []string{`["env: ","env: qa ","env:other","blue"]`, `["env:dev","env:qa","blue"]`, "invalid", `{"tag":"blue"}`, "null"} {
+		seedInst(t, db, fmt.Sprintf("item-%d", i), 1, model.InstanceStatusStopped, model.InstanceRoleBackend, tags, start)
+	}
+	params := InstanceSearchParams{InstanceFilter: InstanceFilter{Env: "qa", Tag: "blue"}}
+	results, total, err := svc.SearchInstances(nil, params)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, total)
+	require.Len(t, results, 1)
+	require.Equal(t, "item-0", results[0].Name)
+	agg, err := svc.AggregateInstances(nil, params)
+	require.NoError(t, err)
+	require.Equal(t, total, agg.Total)
+	options, err := svc.FilterOptions(nil, params)
+	require.NoError(t, err)
+	require.Equal(t, &InstanceFilterOptions{EnvOptions: []string{"dev", "qa"}, TagOptions: []string{"blue"}}, options)
+}

@@ -3,8 +3,7 @@ import { login } from './helpers'
 
 /** 
  *实例列表页重设计（1000+ 实例）· 单机（Playwright + mock 模式）验收。
- * 覆盖 spec §5：1200 mock 实例下 `/instances` 首屏只请求分页搜索 `GET /instances/search`
- * 与聚合 `GET /instances/aggregate`，不再请求裸数组 `GET /instances`；虚拟渲染只挂可视窗口。
+ * 验证千台实例下的分页搜索、聚合和跨页筛选候选。虚拟渲染只挂载可视窗口。
  * 证据落 .tmp/acceptance。
  */
 
@@ -72,4 +71,39 @@ test('URL 深链刷新后恢复筛选/排序/视图', async ({ page }) => {
       ),
     )
     .toBe(true)
+})
+
+test('翻页复用同一份筛选候选，可直接选中其他页的标签', async ({ page }) => {
+  await login(page)
+  const options: URLSearchParams[] = []
+  const counts: URLSearchParams[] = []
+  page.on('request', (request) => {
+    const { pathname, searchParams } = new URL(request.url())
+    if (pathname === '/api/v1/instances/filter-options') options.push(searchParams)
+    if (pathname === '/api/v1/instances/aggregate') counts.push(searchParams)
+  })
+  await page.goto('/instances?view=list&groupBy=none&sort=name&pageSize=50')
+  const table = page.getByTestId('instances-table-virtual')
+  const tag = page.getByRole('combobox', { name: '标签', exact: true })
+  await expect(tag).toBeEnabled()
+  await expect(table).toBeVisible()
+  const pageTwo = page.waitForResponse((response) => {
+    const url = new URL(response.url())
+    return url.pathname === '/api/v1/instances/search' && url.searchParams.get('page') === '2'
+  })
+  await page.getByRole('button', { name: '下一页', exact: true }).click()
+  const result = await (await pageTwo).json() as { items: { name: string }[] }
+  expect(result.items.some((item) => item.name === 'survival-world')).toBe(false)
+  await tag.click()
+  const world = page.getByRole('option', { name: 'world', exact: true })
+  await expect(world).toBeVisible()
+  expect(options).toHaveLength(1)
+  expect([...options[0]!.keys()]).toEqual([])
+  expect(counts.filter((params) => params.size === 0)).toHaveLength(1)
+  await world.click()
+  await expect(table).toHaveAttribute('data-total-count', '1')
+  await expect(table.getByText('survival-world', { exact: true })).toBeVisible()
+  const selected = new URL(page.url()).searchParams
+  expect(selected.get('tag')).toBe('world')
+  expect(selected.has('page')).toBe(false)
 })

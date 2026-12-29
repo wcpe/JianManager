@@ -1,4 +1,4 @@
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import api from '@/api/client'
 
 /** 成员实例按运行状态的计数桶（五态零补齐）。 */
@@ -72,13 +72,30 @@ export function useNetwork(id: number) {
   })
 }
 
+/** 群组成员与名称也用于常驻侧栏。仅刷新受该群组成员变化影响的实例查询。 */
+async function invalidateNetworkViews(qc: QueryClient, membershipId?: number) {
+  const updates = [
+    qc.invalidateQueries({ queryKey: ['networks'] }),
+    qc.invalidateQueries({ queryKey: ['topology'] }),
+  ]
+  if (membershipId !== undefined) {
+    updates.push(qc.invalidateQueries({
+      queryKey: ['instances'],
+      predicate: ({ queryKey }) => queryKey.some((part) =>
+        typeof part === 'object' && part !== null && 'networkId' in part && part.networkId === membershipId,
+      ),
+    }))
+  }
+  await Promise.all(updates)
+}
+
 /** 创建群组。 */
 export function useCreateNetwork() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (body: { name: string; description?: string }) =>
       api.post<NetworkSummary>('/networks', body),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['networks'] }),
+    onSuccess: () => invalidateNetworkViews(qc),
   })
 }
 
@@ -88,10 +105,7 @@ export function useUpdateNetwork(id: number) {
   return useMutation({
     mutationFn: (body: { name?: string; description?: string }) =>
       api.patch<NetworkDetail>(`/networks/${id}`, body),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['networks'] })
-      qc.invalidateQueries({ queryKey: ['networks', id] })
-    },
+    onSuccess: () => invalidateNetworkViews(qc),
   })
 }
 
@@ -100,7 +114,7 @@ export function useDeleteNetwork() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (id: number) => api.delete(`/networks/${id}`),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['networks'] }),
+    onSuccess: (_, id) => invalidateNetworkViews(qc, id),
   })
 }
 
@@ -110,10 +124,7 @@ export function useAddNetworkMembers(id: number) {
   return useMutation({
     mutationFn: (instanceIds: number[]) =>
       api.post(`/networks/${id}/members`, { instanceIds }),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['networks'] })
-      qc.invalidateQueries({ queryKey: ['networks', id] })
-    },
+    onSuccess: () => invalidateNetworkViews(qc, id),
   })
 }
 
@@ -122,10 +133,7 @@ export function useRemoveNetworkMember(id: number) {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (instanceId: number) => api.delete(`/networks/${id}/members/${instanceId}`),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['networks'] })
-      qc.invalidateQueries({ queryKey: ['networks', id] })
-    },
+    onSuccess: () => invalidateNetworkViews(qc, id),
   })
 }
 

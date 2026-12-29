@@ -51,12 +51,14 @@ func NormalizeTags(tags []string) []string {
 	return out
 }
 
-// EnvFromTags 返回实例的环境维度值（去掉 `env:` 前缀后的部分），取首个 env 标签。
+// EnvFromTags 返回实例的环境维度值（去掉 `env:` 前缀后的部分），取首个非空的 env 标签。
 // 无 env 标签时返回空串，表示「未分环境」。
 func EnvFromTags(tags []string) string {
 	for _, t := range tags {
 		if strings.HasPrefix(t, EnvTagPrefix) {
-			return strings.TrimSpace(strings.TrimPrefix(t, EnvTagPrefix))
+			if value := strings.TrimSpace(strings.TrimPrefix(t, EnvTagPrefix)); value != "" {
+				return value
+			}
 		}
 	}
 	return ""

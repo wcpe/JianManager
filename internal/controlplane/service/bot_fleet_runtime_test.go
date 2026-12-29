@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/glebarez/sqlite"
@@ -970,47 +971,53 @@ func TestBotFleetSubscriptionManager_SnapshotApplyDoesNotHoldSubscriptionGate(t 
 }
 
 func TestBotFleetSubscriptionManager_LateOldBaselineIsDiscardedBeforeApply(t *testing.T) {
-	h := newBotFleetRuntimeHarness(t)
-	require.NoError(t, h.db.Model(h.bot).Updates(map[string]any{
-		"status": model.BotStatusConnected, "worker_epoch": "initial", "worker_epoch_generation": 5, "last_event_seq": 9,
-	}).Error)
-	require.NoError(t, h.db.Model(h.batch).Update("connected_count", 1).Error)
-	late := h.snapshot(3, 6, 1, "disconnected")
-	late.WorkerEpoch = "late-old-baseline"
-	restart := h.snapshot(3, 1, 1, "connected")
-	restart.WorkerEpoch = "restart"
-	first := &botFleetBlockedSnapshot{started: make(chan struct{}), release: make(chan struct{}), response: &workerpb.GetBotFleetSnapshotResponse{Bots: []*workerpb.BotRuntimeSnapshot{late}}}
-	second := &botFleetBlockedSnapshot{started: make(chan struct{}), release: make(chan struct{}), response: &workerpb.GetBotFleetSnapshotResponse{Bots: []*workerpb.BotRuntimeSnapshot{restart}}}
-	client := &botFleetSequencedSubscriptionClient{snapshots: []*botFleetBlockedSnapshot{first, second}}
-	coordinator := NewBotFleetRuntimeCoordinator(h.service, client, nil)
-	manager := NewBotFleetSubscriptionManager(coordinator)
-	t.Cleanup(manager.Close)
-	target := BotFleetSubscriptionTarget{NodeID: h.node.ID, NodeUUID: h.node.UUID, SessionUUID: h.session.UUID}
+	synctest.Test(t, func(t *testing.T) {
+		h := newBotFleetRuntimeHarness(t)
+		require.NoError(t, h.db.Model(h.bot).Updates(map[string]any{
+			"status": model.BotStatusConnected, "worker_epoch": "initial", "worker_epoch_generation": 5, "last_event_seq": 9,
+		}).Error)
+		require.NoError(t, h.db.Model(h.batch).Update("connected_count", 1).Error)
+		late := h.snapshot(3, 6, 1, "disconnected")
+		late.WorkerEpoch = "late-old-baseline"
+		restart := h.snapshot(3, 1, 1, "connected")
+		restart.WorkerEpoch = "restart"
+		first := &botFleetBlockedSnapshot{started: make(chan struct{}), release: make(chan struct{}), response: &workerpb.GetBotFleetSnapshotResponse{Bots: []*workerpb.BotRuntimeSnapshot{late}}}
+		second := &botFleetBlockedSnapshot{started: make(chan struct{}), release: make(chan struct{}), response: &workerpb.GetBotFleetSnapshotResponse{Bots: []*workerpb.BotRuntimeSnapshot{restart}}}
+		client := &botFleetSequencedSubscriptionClient{snapshots: []*botFleetBlockedSnapshot{first, second}}
+		coordinator := NewBotFleetRuntimeCoordinator(h.service, client, nil)
+		manager := NewBotFleetSubscriptionManager(coordinator)
+		defer manager.Close()
+		// 断言提前退出时也先释放正在等待的快照，避免 Close 等待订阅退出时相互阻塞。
+		releaseFirst := sync.OnceFunc(func() { close(first.release) })
+		releaseSecond := sync.OnceFunc(func() { close(second.release) })
+		defer releaseFirst()
+		defer releaseSecond()
+		target := BotFleetSubscriptionTarget{NodeID: h.node.ID, NodeUUID: h.node.UUID, SessionUUID: h.session.UUID}
 
-	manager.Ensure(target)
-	<-first.started
-	oldGeneration := manager.subscriptionGeneration(target)
-	manager.StopSession(h.session.UUID)
-	manager.Ensure(target)
-	<-second.started
-	require.Greater(t, manager.subscriptionGeneration(target), oldGeneration)
+		manager.Ensure(target)
+		<-first.started
+		oldGeneration := manager.subscriptionGeneration(target)
+		manager.StopSession(h.session.UUID)
+		manager.Ensure(target)
+		<-second.started
+		require.Greater(t, manager.subscriptionGeneration(target), oldGeneration)
 
-	close(first.release)
-	require.Never(t, func() bool {
-		return h.reload(t).WorkerEpoch == "late-old-baseline"
-	}, 100*time.Millisecond, 10*time.Millisecond)
-	loaded := h.reload(t)
-	require.Equal(t, "initial", loaded.WorkerEpoch)
-	require.Equal(t, model.BotStatusConnected, loaded.Status)
-	require.Equal(t, 1, h.reloadBatch(t).ConnectedCount)
+		// 新快照仍停在第二道闸。先让旧订阅处理完迟到的响应，再由测试本身读取一次结果。
+		releaseFirst()
+		synctest.Wait()
+		loaded := h.reload(t)
+		require.Equal(t, "initial", loaded.WorkerEpoch)
+		require.Equal(t, model.BotStatusConnected, loaded.Status)
+		require.Equal(t, 1, h.reloadBatch(t).ConnectedCount)
 
-	close(second.release)
-	require.Eventually(t, func() bool {
+		releaseSecond()
+		synctest.Wait()
 		loaded = h.reload(t)
-		return loaded.WorkerEpochGeneration == 1 && loaded.WorkerEpoch == "restart"
-	}, time.Second, 10*time.Millisecond)
-	require.Equal(t, model.BotStatusConnected, loaded.Status)
-	require.Equal(t, 1, h.reloadBatch(t).ConnectedCount)
+		require.Equal(t, int64(1), loaded.WorkerEpochGeneration)
+		require.Equal(t, "restart", loaded.WorkerEpoch)
+		require.Equal(t, model.BotStatusConnected, loaded.Status)
+		require.Equal(t, 1, h.reloadBatch(t).ConnectedCount)
+	})
 }
 
 func TestBotFleetSubscriptionManager_OldGenerationCannotOverwriteRestartBaseline(t *testing.T) {

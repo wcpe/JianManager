@@ -15,7 +15,7 @@
 
 - **描述**: 全量群组拓扑聚合——所有 `role=proxy` 实例概要 + 各自注册列表（条目与 `GET /proxies/:id/registrations` 的 `RegistrationView` 同构）+ network 成员归属索引。service 层固定次数 IN 查询组装，无 N+1。
 - **关联 FR**: FR-335（消费方：`TopologyGraph` 拓扑视图）
-- **权限**: 平台管理员（与 `/proxies/:id/registrations`、`/networks` 同组，`RequireRole(platform_admin)` 中间件）
+- **权限**: 持有 `network.read` 或 `network.manage` 权限
 - **Query**: 无（全量；按 network 过滤为后续预留，本期不做）
 - **响应** (200):
   ```json
@@ -78,7 +78,7 @@
   ```
   - `proxies[].registrations` 条目与既有 `GET /proxies/:id/registrations` 响应元素同构（`model.ServerRegistration` JSON + `backend` 概要）；后端实例已删时 `backend: null`（既有容错语义）。
   - `registrations` 排序 `priority asc, id asc`（与单代理列表一致）。
-  - `networks[].memberInstanceIds` 为实例数值 ID（含 proxy 与 backend），供前端分组布局；悬空成员（实例已删）不出现。
+  - `networks[].memberInstanceIds` 为实例数值 ID，供前端分组布局。群组成员除代理和已注册后端外，还包括调用者可见的通用实例、配套服务和未注册后端。群组归属与代理注册独立，已删除的实例不会列入成员。
   - `instances` 为实例最小投影（FR-452/453，`service.TopologyInstanceBrief`）：`id/name/type/role/status/nodeId/serverPort/tags`，含**未注册实例与配套服务**（beacon、独立服务、已建未挂 BC 的后端），供拓扑完整网络视图与列表页 `network` 维度分组。`tags` 为 JSON 列原文（与列表接口一致，空为 `""`），前端统一 `parseTags` 解析。单条 `SELECT ... WHERE id IN (可访问实例) ORDER BY id asc`，无 N+1。
   - **权限收敛（FR-453 自审修复）**：本路由守卫为 `network.read`（组管理员/组运维/组只读亦持有），故 `instances` 投影**按调用者可访问实例集合收敛**——平台管理员取全量，非管理员仅含其可访问用户组下的实例（无可访问组 → `instances: []`，不回落全量）。`proxies`/`networks` 维持既有全量契约不变。
   - 无 proxy 时 `proxies: []`；无可见实例时 `instances: []`（前端空态）。
