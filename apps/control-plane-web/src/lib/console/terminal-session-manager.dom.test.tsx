@@ -99,6 +99,28 @@ describe('TerminalSessionManager 状态机（296后缓冲为行缓冲）', () =>
     vi.useRealTimers()
   })
 
+  it('状态订阅可早于面板建连，按实例隔离并在释放后跟随重建，退订即停止', async () => {
+    const states: string[] = []
+    const unsubscribe = manager.onStateChange(1, (state) => states.push(state))
+    manager.acquire(2, credsStub())
+    await flush()
+    lastSocket().serverOpen()
+    expect(states).toEqual([])
+
+    manager.acquire(1, credsStub())
+    await flush()
+    lastSocket().serverOpen()
+    manager.dispose(1)
+    manager.acquire(1, credsStub())
+    await flush()
+    lastSocket().serverOpen()
+    expect(states).toEqual(['connecting', 'connected', 'closed', 'connecting', 'connected'])
+
+    unsubscribe()
+    lastSocket().close()
+    expect(states).toHaveLength(5)
+  })
+
   it('acquire 首次创建会话：现取 token 连 WS，open 后转 connected', async () => {
     const fetchCreds = credsStub()
     manager.acquire(1, fetchCreds)

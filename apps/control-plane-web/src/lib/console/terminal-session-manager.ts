@@ -132,7 +132,6 @@ interface TerminalSession {
   paused: boolean
   pending: PendingOutput[]
   outputListeners: Set<(text: string) => void>
-  stateListeners: Set<(state: TerminalSessionState) => void>
   disposed: boolean
   /** 连接代际：reconnect/dispose 后使在途 fetchCreds 结果作废。 */
   generation: number
@@ -159,6 +158,8 @@ export class TerminalSessionManager {
    * 会话也可能中途被 LRU 淘汰而组件仍挂载。挂管理器才不会漏通知。
    */
   private lineListeners = new Map<number, Set<() => void>>()
+  // 专注终端的状态条可能早于面板订阅，也可能跨越同一实例的会话重建。
+  private stateListeners = new Map<number, Set<(state: TerminalSessionState) => void>>()
 
   /** 
    * 获取（或创建）实例终端会话。首次创建即现取 token 连 WS；
@@ -191,11 +192,11 @@ export class TerminalSessionManager {
       paused: false,
       pending: [],
       outputListeners: new Set(),
-      stateListeners: new Set(),
       disposed: false,
       generation: 0,
     }
     this.sessions.set(instanceId, session)
+    this.notifyState(instanceId, session.state)
     void this.connect(session)
   }
 
@@ -400,10 +401,18 @@ export class TerminalSessionManager {
 
   /** 订阅会话状态变化（渲染壳按需展示连接态）。 */
   onStateChange(instanceId: number, listener: (state: TerminalSessionState) => void): () => void {
-    const session = this.sessions.get(instanceId)
-    if (!session) return () => {}
-    session.stateListeners.add(listener)
-    return () => session.stateListeners.delete(listener)
+    let listeners = this.stateListeners.get(instanceId)
+    if (!listeners) {
+      listeners = new Set()
+      this.stateListeners.set(instanceId, listeners)
+    }
+    listeners.add(listener)
+    return () => {
+      listeners.delete(listener)
+      if (listeners.size === 0 && this.stateListeners.get(instanceId) === listeners) {
+        this.stateListeners.delete(instanceId)
+      }
+    }
   }
 
   /** 整体释放该实例会话：断 WS + 丢缓冲（LRU 淘汰 / 独立表面释放 / 登出）。 */
@@ -417,8 +426,8 @@ export class TerminalSessionManager {
     session.ws = null
     ws?.close()
     session.outputListeners.clear()
-    session.stateListeners.clear()
     this.sessions.delete(instanceId)
+    this.notifyState(instanceId, 'closed')
     // 通知仍挂载的渲染壳：会话已消失，快照回落空数组。
     this.notifyLines(instanceId)
   }
@@ -434,7 +443,13 @@ export class TerminalSessionManager {
   private setState(session: TerminalSession, state: TerminalSessionState): void {
     if (session.state === state) return
     session.state = state
-    for (const listener of session.stateListeners) listener(state)
+    this.notifyState(session.instanceId, state)
+  }
+
+  private notifyState(instanceId: number, state: TerminalSessionState): void {
+    const listeners = this.stateListeners.get(instanceId)
+    if (!listeners) return
+    for (const listener of listeners) listener(state)
   }
 
   private notifyLines(instanceId: number): void {

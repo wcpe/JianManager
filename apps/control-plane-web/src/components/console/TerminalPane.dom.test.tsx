@@ -57,6 +57,31 @@ function currentMatchSeq() {
  * 已无 xterm 对象可断言（原「这条路径零 xterm」的守卫随之退场）。
  */
 describe('TerminalPane（mock 假后端）', () => {
+  it('专注终端断线后状态一致，在原面板重新连接即可恢复输入', async () => {
+    const user = userEvent.setup()
+    loginMockUser()
+    const { container } = renderWithProviders(<TerminalPane instanceId={1} hideHeader />)
+    const socket = await findSocket()
+    fireEvent.keyDown(container.firstElementChild!, { key: 'F11', bubbles: true })
+    const pane = within(await screen.findByLabelText('专注终端工作台'))
+    const footer = pane.getByTestId('console-immersive-status-bar')
+    const input = pane.getByRole('textbox', { name: '控制台命令输入' })
+    expect(input).toBeEnabled()
+    expect(footer).toHaveTextContent('已连接')
+
+    act(() => socket.close())
+    expect(input).toBeDisabled()
+    expect(pane.getByTestId('terminal-connection-state')).toHaveAccessibleName('终端已断开')
+    expect(footer).toHaveTextContent('终端已断开')
+
+    await user.click(pane.getByTestId('console-reconnect-from-command-bar'))
+    await waitFor(() => expect(input).toBeEnabled())
+    expect(wsSockets).toHaveLength(2)
+    expect(footer).toHaveTextContent('已连接')
+    expect(pane.queryByTestId('console-reconnect-from-command-bar')).toBeNull()
+    expect(pane.getByTestId('terminal-connection-state')).toHaveAccessibleName('终端已连接')
+  })
+
   it('F11 进入沉浸模式，覆盖实例详情外壳而不改当前路由', async () => {
     loginMockUser()
     const { container } = renderWithProviders(<TerminalPane instanceId={1} hideHeader />)

@@ -47,6 +47,8 @@ void testI18n.use(initReactI18next).init({
           consoleImmersivePickerReplaceHint: '选一个实例替换当前面板',
           terminalChromeLabel: '终端页签栏',
           terminalStatusConnected: '已连接',
+          consoleConnectionConnecting: '终端连接中',
+          consoleConnectionClosed: '终端已断开',
           terminalStatusReadOnly: '只读',
           terminalStatusPaneCount: '面板 {{count}}/{{max}}',
         },
@@ -114,7 +116,7 @@ describe('ConsoleImmersiveMode（沉浸工作台受控视图）', () => {
     const root = screen.getByTestId('console-immersive-mode')
     expect(root).toHaveAttribute('data-terminal-theme', 'midnight')
     expect(root).toHaveStyle({ '--terminal-bg': '#000000', '--terminal-chrome': '#d7d7d7' })
-    expect(screen.getByTestId('console-immersive-status-bar')).toHaveTextContent('已连接')
+    expect(screen.getByTestId('console-immersive-status-bar')).not.toHaveTextContent('已连接')
     expect(screen.getByTestId('console-immersive-status-bar')).toHaveTextContent('面板 1/2')
   })
 
@@ -126,6 +128,23 @@ describe('ConsoleImmersiveMode（沉浸工作台受控视图）', () => {
     })
     expect(screen.getByText('TPS').nextElementSibling).toHaveTextContent('不可用')
     expect(screen.getByText('在线').nextElementSibling).toHaveTextContent('7')
+  })
+
+  it('状态条只显示当前聚焦面板的连接状态', async () => {
+    const state = vi.spyOn(terminalSessionManager, 'getState')
+      .mockImplementation((id) => id === 1 ? 'connected' : 'closed')
+    try {
+      renderImmersive()
+      const footer = screen.getByTestId('console-immersive-status-bar')
+      expect(footer).toHaveTextContent('已连接')
+      fireEvent.click(screen.getByRole('button', { name: '左右分屏' }))
+      fireEvent.click(await screen.findByRole('button', { name: /lobby/ }))
+      expect(footer).toHaveTextContent('终端已断开')
+      fireEvent.click(screen.getByText('pane-1'))
+      expect(footer).toHaveTextContent('已连接')
+    } finally {
+      state.mockRestore()
+    }
   })
 
   it('使用动态视口高度，并在卸载时恢复滚动状态与进入前焦点。', () => {

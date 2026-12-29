@@ -276,14 +276,13 @@ export function InstanceConsoleView({
   // 「终端已断开」就能直接恢复连接。连接中不显示按钮，避免重复拨号。
   const reconnectAction =
     connectionBlocked &&
-    sessionState !== 'connecting' &&
-    toolbarActions?.reconnect ? (
+    sessionState !== 'connecting' ? (
       <Button
         type="button"
         size="xs"
         variant="outline"
         data-testid="console-reconnect-from-command-bar"
-        onClick={toolbarActions.reconnect}
+        onClick={toolbarActions?.reconnect ?? (() => terminalSessionManager.reconnect(instanceId))}
         className="border-[var(--terminal-border)] text-[var(--terminal-muted)] hover:text-[var(--terminal-fg-strong)]"
       >
         <RotateCcw className="mr-1 size-3" aria-hidden="true" />
