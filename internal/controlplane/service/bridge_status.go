@@ -76,6 +76,8 @@ type BridgeStatusResult struct {
 	PendingReloads int64 `json:"pendingReloads"`
 	// ProbeVersion 探针协议版本（探针侧回执的 `version`）。
 	ProbeVersion string `json:"probeVersion"`
+	// RunningVersion 只取当前桥会话上报的插件版本，旧探针缺省。
+	RunningVersion string `json:"runningVersion,omitempty"`
 	// FetchedAt 本次快照的采集时刻（RFC3339）。
 	FetchedAt string `json:"fetchedAt,omitempty"`
 	// Error 降级原因（节点未连/探针未连/查询失败）；成功时为空。
@@ -96,6 +98,7 @@ type bridgeStatusWire struct {
 	LastDisconnectReason string `json:"lastDisconnectReason"`
 	LastConnectedAtMs    int64  `json:"lastConnectedAtMs"`
 	Version              string `json:"version"`
+	PluginVersion        string `json:"pluginVersion"`
 	Sender               struct {
 		CommandResultQueue int64 `json:"commandResultQueue"`
 		ReliableQueue      int64 `json:"reliableQueue"`
@@ -235,15 +238,21 @@ func (s *BridgeService) QueryBridgeStatus(instanceID uint) (*BridgeStatusResult,
 	if err != nil {
 		return nil, err
 	}
-	result := &BridgeStatusResult{InstanceID: instanceID}
-	if node.UUID == "" {
+	return queryBridgeStatus(s.pool, &inst, node.UUID), nil
+}
+
+// 面板重启后既有连接不会再次发送 connected。设置和桥状态均以 Worker 的活动会话为准，
+// 探针未连、旧版本或查询超时时仍保留可用字段，不阻止目标制品解析。
+func queryBridgeStatus(pool *cpgrpc.ClientPool, inst *model.Instance, nodeUUID string) *BridgeStatusResult {
+	result := &BridgeStatusResult{InstanceID: inst.ID}
+	if nodeUUID == "" {
 		result.Error = "节点不存在"
-		return result, nil
+		return result
 	}
-	client, ok := s.pool.Get(node.UUID)
+	client, ok := pool.Get(nodeUUID)
 	if !ok {
 		result.Error = "节点未连接"
-		return result, nil
+		return result
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), bridgeStatusTimeout)
@@ -251,10 +260,10 @@ func (s *BridgeService) QueryBridgeStatus(instanceID uint) (*BridgeStatusResult,
 	resp, err := client.Worker.QueryBridgeStatus(ctx, &workerpb.QueryBridgeStatusRequest{InstanceUuid: inst.UUID})
 	if err != nil {
 		result.Error = "桥状态查询调用失败"
-		return result, nil
+		return result
 	}
 	applyBridgeStatusResponse(result, resp)
-	return result, nil
+	return result
 }
 
 // applyBridgeStatusResponse 把 Worker 回执映射为契约形态（抽出便于单测）。
@@ -287,6 +296,7 @@ func applyBridgeStatusResponse(result *BridgeStatusResult, resp *workerpb.QueryB
 	result.ReconnectCount = wire.Reconnects
 	result.LastDisconnectReason = wire.LastDisconnectReason
 	result.ProbeVersion = wire.Version
+	result.RunningVersion = strings.TrimSpace(wire.PluginVersion)
 	result.QueueDepth = wire.Sender.CommandResultQueue + wire.Sender.ReliableQueue +
 		wire.Pools.Command.Queued + wire.Pools.Event.Queued
 	// 丢弃 = 可丢事件被丢 + 可靠通道被拒 + 落盘缓冲挤掉。

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 
 	cpgrpc "github.com/wcpe/JianManager/internal/controlplane/grpc"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/proto/workerpb"
 )
 
 func newProbeUpdateTestDB(t *testing.T) *gorm.DB {
@@ -48,14 +50,13 @@ func TestProbeUpdate_Status_NotFound(t *testing.T) {
 	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
 }
 
-// TestProbeUpdate_Status_ConnAndVersion 验证状态：连接由 checker 决定，
+// TestProbeUpdate_Status_ConnAndVersion 未关联节点时无法确认在线，
 // 未配置制品库时明确报告不可下发，lastPushedAt 推送前为 nil。
 func TestProbeUpdate_Status_ConnAndVersion(t *testing.T) {
 	db := newProbeUpdateTestDB(t)
 	svc := NewProbeUpdateService(db, cpgrpc.NewClientPool(), nil)
 	inst := mkProbeInstance(t, db, "smp", 1)
 
-	// 未注入 checker：一律未连入。
 	st, err := svc.Status(inst.ID)
 	require.NoError(t, err)
 	require.False(t, st.ProbeConnected)
@@ -63,12 +64,44 @@ func TestProbeUpdate_Status_ConnAndVersion(t *testing.T) {
 	require.False(t, st.EmbeddedAvailable)
 	require.Equal(t, "制品版本库未配置", st.VersionError)
 	require.Equal(t, inst.UUID, st.InstanceUUID)
+}
 
-	// 注入 checker：仅该实例 UUID 视为已连入。
-	svc.SetConnChecker(func(uuid string) bool { return uuid == inst.UUID })
-	st, err = svc.Status(inst.ID)
-	require.NoError(t, err)
-	require.True(t, st.ProbeConnected)
+// 面板重启时探针与 Worker 的桥仍在线，玩家事件名册尚未建立。
+// 连接取自当前会话，运行版本只认插件自报，不回填桥协议版本或下发目标。
+func TestProbeUpdate_StatusAfterPanelRestart(t *testing.T) {
+	worker := &bridgeFakeWorker{statusResp: &workerpb.QueryBridgeStatusResponse{}}
+	bridge, inst, _ := newBridgeFixture(t, worker)
+	svc := NewProbeUpdateService(bridge.db, bridge.pool, nil, seedCachedServerProbe(t, bridge.db))
+	for i, tc := range []struct {
+		connected   bool
+		success     bool
+		payload     string
+		wantVersion string
+	}{
+		{true, true, `{"version":"2","pluginVersion":"1.2.3"}`, "1.2.3"},
+		{true, true, `{"version":"2"}`, ""},
+		{true, false, "", ""},
+		{false, true, `{"pluginVersion":"1.2.3"}`, ""},
+	} {
+		worker.statusResp.Connected = tc.connected
+		worker.statusResp.Success = tc.success
+		worker.statusResp.StatusJson = tc.payload
+		st, err := svc.Status(inst.ID)
+		require.NoError(t, err)
+		require.Equal(t, tc.connected, st.ProbeConnected)
+		require.Equal(t, i+1, worker.statusCalls)
+		require.Equal(t, "0.9.0", st.Version)
+		require.Empty(t, st.VersionError)
+		body, err := json.Marshal(st)
+		require.NoError(t, err)
+		var response map[string]any
+		require.NoError(t, json.Unmarshal(body, &response))
+		if tc.wantVersion == "" {
+			require.NotContains(t, response, "runningVersion")
+		} else {
+			require.Equal(t, tc.wantVersion, response["runningVersion"])
+		}
+	}
 }
 
 // TestProbeUpdate_LastPushed 标记推送后 Status 的 lastPushedAt 非空且接近当前时间。
