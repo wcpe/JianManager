@@ -31,6 +31,7 @@ FR-247 已提供实例服务端分页搜索与聚合地基，但前端实例页�
 
 - `GET /api/v1/instances/search`
 - `GET /api/v1/instances/aggregate`
+- `GET /api/v1/instances/filter-options`（筛选栏展开时）
 
 旧 `useInstances()` 保留给尚未迁移的页面，但 `/instances` 页面不再依赖它作为主数据源。
 
@@ -38,6 +39,7 @@ mock 模式必须同步补齐同名 MSW 端点：
 
 - `GET /instances/search`：支持 `q/status/nodeId/role/networkId/env/tag/sort/order/page/pageSize`，返回 `{items,total,page,pageSize}`。
 - `GET /instances/aggregate`：与后端聚合结构一致，至少返回 `total/byStatus/byNode/byRole`。
+- `GET /instances/filter-options` 在可见范围内返回跨页的 `envOptions` 和 `tagOptions`。翻页与更改排序不重复取候选。
 - `/instances` 页面 Playwright 验收需拦截网络请求，断言首屏不再请求裸数组 `GET /instances`。
 
 ### 3.2 URL 状态
@@ -79,7 +81,7 @@ FR-244 增量目标：
 ## 5. 验收标准
 
 - 1200 mock 实例下 `/instances` 首屏只请求分页数据。
-- 1200 mock 实例下 `/instances` 首屏不请求裸数组 `GET /instances`，只请求 `GET /instances/search` 与聚合端点。
+- 1200 mock 实例下 `/instances` 首屏不请求裸数组 `GET /instances`，使用分页搜索、聚合和筛选候选端点，不额外请求第二份全局计数。
 - DOM 渲染项数量低于可视窗口 + overscan。
 - URL 深链刷新后恢复筛选/排序/视图。
 - 鼠标侧键从详情回列表恢复滚动位置。

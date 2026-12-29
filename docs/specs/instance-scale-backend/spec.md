@@ -41,7 +41,15 @@
   ```
   约定：UI 渲染"某维度筛选 chip 计数"时，调用方**自行省略该维度的筛选**再请求（如要"全状态计数"则不传 `status`），后端只忠实地对传入筛选集做分组计数——保持后端单一、把"分面要不要排除自身"交给调用方。
 
-### 2.3 兼容性
+
+### 2.3 `GET /api/v1/instances/filter-options` — 跨页候选
+- **用途**。为实例列表提供跨页的环境与标签候选。沿用 FR-247 的实例搜索作用域。
+- **权限**。需要 `instance.read`。非平台管理员限定在可访问的用户组内，忽略请求中的 `groupId`。受限令牌还要同时满足节点和实例范围。
+- **查询**。支持与分页搜索相同的 `q`、`nodeId`、`networkId`、`groupId`、`role`、`status`、`uuid`、`env` 和 `tag`。忽略排序、页码和每页数量。环境候选保留标签条件，忽略当前环境条件，标签候选反之。
+- **响应**。成功返回 200，例如 `{"envOptions":["dev","prod"],"tagOptions":["environment:legacy","lobby"]}`。两个数组按值去重、升序排列，空结果为 `[]`。首个有效的 `env:` 值作为环境。标签排除 `env:`、`region:`、`zone:`，旧版导入的 `environment:` 与 `namespace:` 保留原值用于标签查询。
+- **错误**。无效资源编号返回 400 `INVALID_REQUEST`，未认证返回 401，无读取权限返回 403 `FORBIDDEN`，查询失败返回 500 `INTERNAL_ERROR`。
+
+### 2.4 兼容性
 - `GET /instances`（裸数组全量）**保持不变**；既有消费方（mock、未迁移页面、测试）不受影响。新端点纯增量。
 
 ## 3. 设计（怎么做）
@@ -52,7 +60,7 @@
 - 新增 `InstanceSearchParams`：嵌 `InstanceFilter` + `Query string` `Sort string` `Order string` `Page int` `PageSize int`。
 - `SearchInstances(scope []uint, p InstanceSearchParams) (items []model.Instance, total int64, err error)`：
   - `scope == nil` → 平台管理员全量；`scope` 非空 → JOIN `group_instances` 限定可访问组（`len==0` 由 handler 提前返回空，不进此函数）。
-  - 复用筛选下推；**env/tag 改在 SQL 侧**精确 LIKE（`tags LIKE '%"env:prod"%'` / `'%"<tag>"%'`，JSON 引号定界，避免分页后再 Go 后置过滤破坏 page/total 一致性）。
+  - 环境和标签在分页前按 JSON 数组的元素精确匹配。环境按第一个非空的 `env:` 标签判断，大小写及特殊字符按原值处理。
   - `q` → `name LIKE '%q%'`。
   - `COUNT(*)` 取 `total` → `Order(<col> <dir>, id asc)`（二级 `id` 保证跨页稳定）`.Limit(pageSize).Offset((page-1)*pageSize)`。
   - sort 白名单映射列名（`name`/`status`/`created_at`/`node_id`），非法值回退 `name`；order 非 `desc` 即 `asc`。**禁止**把原始 sort 串拼进 SQL（防注入）。
@@ -65,6 +73,7 @@
 
 ### 3.2 Router 层（`internal/controlplane/router/instance.go`）
 - `GET /instances/search` → `(h *InstanceHandler) Search`：鉴权 → 解析 query（含 page/pageSize/sort/order 边界）→ 组装 `InstanceSearchParams` → 取 scope（管理员 nil / 否则 `accessibleGroupIDs`，空则直接返回 `{items:[],total:0,page,pageSize}`）→ `SearchInstances` → 信封 JSON。
+- `GET /instances/filter-options` 通过相同鉴权和查询范围获取去重的候选值，不重复计算聚合计数。
 - `GET /instances/aggregate` → `(h *InstanceHandler) Aggregate`：同鉴权/scope → `AggregateInstances` → JSON。
 - 注册在实例路由组（注意：放在 `/instances/:id` 之前或用静态段，避免 `:id` 吞掉 `search`/`aggregate`）。
 
@@ -94,6 +103,6 @@
 - [ ] **真机（规模）**：seed ≥300（目标演示 1000）实例后，`/instances/search?page=1&pageSize=50` 即时返回首页 50 + 正确 `total`；翻页 `page=2` 不重不漏；`/instances/aggregate` 计数与 seed 分布一致；`q` 过滤生效。响应明显快于全量拉（payload 由全量→单页）。
 
 ## 6. 风险 / 待定
-- **env/tag 用 SQL LIKE**（替代老的 Go 后置精确过滤）：JSON 引号定界（`"env:prod"`）精度足够；极端构造的标签子串理论上误命中，概率可忽略，写测试覆盖典型用例。若发现误命中再升级为 JSON 函数（SQLite `json_each` / MySQL `JSON_CONTAINS`）。
+- **环境与标签精确筛选**。SQLite 使用 `json_each`，MySQL 8 使用 `JSON_TABLE`。空值、无效 JSON 和非数组记录按无标签处理。
 - **默认排序 `name asc`**：便于浏览；调用方可覆盖。若产品更想"最近创建优先"，改默认 `createdAt desc`（待审确认）。
 - **offset 分页**：深翻页（page 数千）有 offset 成本，但实例规模目标 1000s，可接受；不引入游标。

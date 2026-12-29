@@ -409,6 +409,13 @@
   `total` 为当前筛选下全量条数；越界 `page` → `items: []` 且 `total` 不变。
 - **示例**: `?q=survival&status=RUNNING&sort=name&order=asc&page=2&pageSize=50`
 
+### GET /api/v1/instances/filter-options
+- **用途**。为实例列表提供跨页的环境与标签候选。沿用 FR-247 的实例搜索作用域。
+- **权限**。需要 `instance.read`。非平台管理员限定在可访问的用户组内，忽略请求中的 `groupId`。受限令牌还要同时满足节点和实例范围。
+- **查询**。支持与分页搜索相同的 `q`、`nodeId`、`networkId`、`groupId`、`role`、`status`、`uuid`、`env` 和 `tag`。忽略排序、页码和每页数量。环境候选保留标签条件，忽略当前环境条件，标签候选反之。
+- **响应**。成功返回 200，例如 `{"envOptions":["dev","prod"],"tagOptions":["environment:legacy","lobby"]}`。两个数组按值去重、升序排列，空结果为 `[]`。首个有效的 `env:` 值作为环境。标签排除 `env:`、`region:`、`zone:`，旧版导入的 `environment:` 与 `namespace:` 保留原值用于标签查询。
+- **错误**。无效资源编号返回 400 `INVALID_REQUEST`，未认证返回 401，无读取权限返回 403 `FORBIDDEN`，查询失败返回 500 `INTERNAL_ERROR`。
+
 ### GET /api/v1/instances/aggregate
 - **描述**: 实例维度计数（FR-247）。同筛选下按状态/节点/角色分组计数，供前端筛选 chip / 分组头不拉全集即得计数。
 - **关联 FR**: FR-247
@@ -1398,10 +1405,10 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 - **关联 FR**: FR-035
 
 ### GET /api/v1/topology
-- **描述**: 一次性返回全部 proxy 及其注册（含 backend 概要）+ 全部群组的成员实例 ID（消拓扑页逐 proxy/逐 network 的双 N+1）。registrations 与 `GET /proxies/:id/registrations` 同构、按 `priority asc,id asc` 排序，backend 已删则为 null
+- **描述**: 一次性返回全部 proxy 及其注册（含 backend 概要）+ 全部群组的成员实例 ID（消拓扑页逐 proxy/逐 network 的双 N+1）。registrations 与 `GET /proxies/:id/registrations` 同构、按 `priority asc,id asc` 排序，backend 已删则为 null。群组成员除代理和已注册后端外，还包括调用者可见的通用实例、配套服务和未注册后端。群组归属与代理注册独立，已删除的实例不会列入成员。
 - **关联 FR**: FR-335（增强 FR-145）
-- **权限**: 平台管理员
-- **响应** (200): `{ "proxies":[{ "id","name","status","serverPort","nodeId","registrations":[RegistrationView] }], "networks":[{ "id","name","memberInstanceIds":[...] }] }`；`403`/`500`
+- **权限**: `network.read` 或 `network.manage`。实例投影按可访问实例集合收敛。
+- **响应** (200): `{ "proxies":[{ "id","name","status","serverPort","nodeId","registrations":[RegistrationView] }], "networks":[{ "id","name","memberInstanceIds":[...] }], "instances":[{ "id","name","type","role","status","nodeId","serverPort","tags" }] }`；`403`/`500`
 
 ### GET / POST /api/v1/proxies/:id/registrations，PATCH / DELETE …/:rid
 - **描述**: 管理 proxy↔backend 注册（M:N）；POST/PATCH/DELETE 落库后同步写代理 servers/priorities/forced-host 并下发 Velocity secret
