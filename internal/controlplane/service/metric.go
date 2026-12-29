@@ -273,6 +273,14 @@ func (s *MetricService) Ingest(samples []Sample) error {
 	})
 }
 
+// instanceCPUPercent 只接收新版节点显式提供的进程占比。旧字段可能是整机负载或单核百分比。
+func instanceCPUPercent(load *float64) *float64 {
+	if load != nil && *load >= 0 && *load <= 1 {
+		return new(*load * 100)
+	}
+	return nil
+}
+
 // IngestHeartbeat 把一次心跳负载落库为时序样本：节点 CPU/内存/磁盘/网络速率 +
 // 每实例 ServerProbe 富指标（含分世界）。网络速率据相邻心跳累计字节差推导（首拍与计数器
 // 回绕时不出速率样本）。探针不可用的实例写 NULL 断点，缺测不补假值。
@@ -388,16 +396,13 @@ func (s *MetricService) ingestHeartbeatWithCapacity(req *workerpb.HeartbeatReque
 		if im.ProbeAvailable {
 			samples = append(samples,
 				instSample(model.MetricInstTPS, "tps", nonNegative(im.Tps)),
+				instSample(model.MetricInstCPUPct, "pct", instanceCPUPercent(im.ProcessCpuFraction)),
 				instSample(model.MetricInstMSPT, "ms", nonNegative(im.MsptMillis)),
 				instSample(model.MetricInstHeapUsed, "bytes", ptr(float64(im.HeapUsedBytes))),
 				instSample(model.MetricInstHeapMax, "bytes", ptr(float64(im.HeapMaxBytes))),
 				instSample(model.MetricInstThreads, "count", ptr(float64(im.Threads))),
 				instSample(model.MetricInstUptime, "seconds", ptr(im.UptimeSeconds)),
 			)
-			// JVM 进程 CPU 占整机比例，探针缺测时不伪造值。
-			if im.CpuLoad >= 0 && im.CpuLoad <= 1 {
-				samples = append(samples, instSample(model.MetricInstCPUPct, "pct", ptr(im.CpuLoad*100)))
-			}
 			// GC 速率：探针累计 counter（次数/耗时）据相邻心跳差推导速率。
 			// 差为负（实例重启 counter 归零）→ 跳过该拍，不产生负速率假尖峰；首拍无前值同样跳过。
 			// m3 修复：读前值与写现值放进**同一段**临界区（与上方 lastNet 同构），
@@ -465,6 +470,7 @@ func (s *MetricService) ingestHeartbeatWithCapacity(req *workerpb.HeartbeatReque
 			// 探针不可用：TPS 与 GC 速率均写 NULL 断点（缺测不补假值）。
 			samples = append(samples,
 				instSample(model.MetricInstTPS, "tps", nil),
+				instSample(model.MetricInstCPUPct, "pct", nil),
 				instSample(model.MetricInstGCCount, "count_per_sec", nil),
 				instSample(model.MetricInstGCTime, "ms_per_sec", nil),
 			)

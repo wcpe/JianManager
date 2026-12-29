@@ -40,16 +40,17 @@ func TestMetric_IngestHeartbeat_NodeAndInstance(t *testing.T) {
 		DiskUsedMb:   10240,
 		LoadAvg1:     3.5,
 		InstanceMetrics: []*workerpb.InstanceMetricSample{{
-			InstanceUuid:   "inst-1",
-			ProbeAvailable: true,
-			Tps:            19.5,
-			MsptMillis:     12.3,
-			PlayersOnline:  7,
-			HeapUsedBytes:  1 << 30,
-			HeapMaxBytes:   2 << 30,
-			Threads:        42,
-			CpuLoad:        0.25, // → 25 pct
-			UptimeSeconds:  3600,
+			InstanceUuid:       "inst-1",
+			ProbeAvailable:     true,
+			Tps:                19.5,
+			MsptMillis:         12.3,
+			PlayersOnline:      7,
+			HeapUsedBytes:      1 << 30,
+			HeapMaxBytes:       2 << 30,
+			Threads:            42,
+			CpuLoad:            0.95,      // 兼容字段不得覆盖新进程采样
+			ProcessCpuFraction: new(0.25), // → 25 pct
+			UptimeSeconds:      3600,
 			Worlds: []*workerpb.WorldMetric{
 				{Name: "world", LoadedChunks: 100, Entities: 50, TileEntities: 20},
 			},
@@ -583,6 +584,28 @@ func findOverviewTrend(ov OverviewResult, metricKey string) *OverviewTrend {
 	return nil
 }
 
+func TestMetric_InstanceCPURejectsLegacyAndPreservesGaps(t *testing.T) {
+	svc := newMetricSvc(t)
+	base := metricBase()
+	for i, load := range []*float64{new(0.125), nil, new(0.0), new(1.1), new(-1.0)} {
+		req := &workerpb.HeartbeatRequest{NodeUuid: "node", InstanceMetrics: []*workerpb.InstanceMetricSample{{
+			InstanceUuid: "sample", ProbeAvailable: true, CpuLoad: 0.95, ProcessCpuFraction: load,
+		}}}
+		require.NoError(t, svc.ingestHeartbeatAt(req, base.Add(time.Duration(i)*30*time.Second)))
+	}
+	from, to := wideWindow(base)
+	_, series, err := svc.QuerySeries(SeriesQuery{Scope: model.MetricScopeInstance, InstanceID: "sample", From: from, To: to, Resolution: "raw"})
+	require.NoError(t, err)
+	cpu := findSeries(series, model.MetricInstCPUPct, "")
+	require.NotNil(t, cpu)
+	require.Len(t, cpu.Points, 5)
+	require.Equal(t, new(12.5), cpu.Points[0].Avg)
+	require.Nil(t, cpu.Points[1].Avg, "旧节点的 cpu_load 可能来自整机，必须断开曲线")
+	require.Equal(t, new(0.0), cpu.Points[2].Avg)
+	require.Nil(t, cpu.Points[3].Avg)
+	require.Nil(t, cpu.Points[4].Avg)
+}
+
 func TestMetric_ProxyOmitsWorldAndHostMetrics(t *testing.T) {
 	svc := newMetricSvc(t)
 	base := metricBase()
@@ -594,10 +617,9 @@ func TestMetric_ProxyOmitsWorldAndHostMetrics(t *testing.T) {
 	from, to := wideWindow(base)
 	_, series, err := svc.QuerySeries(SeriesQuery{Scope: model.MetricScopeInstance, InstanceID: "proxy", From: from, To: to, Resolution: "raw"})
 	require.NoError(t, err)
-	for _, key := range []string{model.MetricInstTPS, model.MetricInstMSPT} {
+	for _, key := range []string{model.MetricInstTPS, model.MetricInstMSPT, model.MetricInstCPUPct} {
 		metric := findSeries(series, key, "")
 		require.NotNil(t, metric)
 		require.Nil(t, metric.Points[0].Avg)
 	}
-	require.Nil(t, findSeries(series, model.MetricInstCPUPct, ""))
 }
