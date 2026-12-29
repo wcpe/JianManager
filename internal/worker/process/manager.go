@@ -1002,7 +1002,7 @@ type dockerStatser interface {
 	Stats(ctx context.Context) (cpuPercent float64, memBytes int64, memLimitBytes int64, ok bool)
 }
 
-// GetInstanceDockerStats 采集 docker 实例的容器资源指标（CPU%/内存/内存上限，字节）。
+// GetInstanceDockerStats 采集容器 CPU 占整机容量的百分比（<0 缺测）、内存及其上限（字节）。
 // 非 docker 实例、未运行或采集失败返回 ok=false，调用方据此回退 OS 进程内存路径。
 func (m *Manager) GetInstanceDockerStats(ctx context.Context, uuid string) (cpuPercent float64, memBytes int64, memLimitBytes int64, ok bool) {
 	m.mu.RLock()

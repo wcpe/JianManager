@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -627,6 +628,14 @@ func (s *Server) GetNodeMetrics(ctx context.Context, req *workerpb.GetNodeMetric
 	}, nil
 }
 
+// gopsutil 的 100% 表示占满一个逻辑核。与 JVM 进程指标统一为占整机容量的比例。
+func processLoadFromCorePercent(cpu float64, cores int) *float64 {
+	if cores > 0 && cpu >= 0 && cpu <= 100*float64(cores) {
+		return new(cpu / (100 * float64(cores)))
+	}
+	return nil
+}
+
 // GetInstanceMetrics 获取实例指标（采集优先级链 `探针 → SLP → Query → 不可用`447）。
 // 与心跳链路共用 metrics.CollectInstanceTelemetry：抓 ServerProbe /metrics（富指标：
 // TPS/MSPT/堆/线程/世界）；探针缺失时用 SLP/Query 直探回填 MOTD/版本/在线人数/最大人数/
@@ -645,33 +654,6 @@ func (s *Server) GetInstanceMetrics(ctx context.Context, req *workerpb.GetInstan
 	// 仅运行中的实例有指标
 	if state != "RUNNING" {
 		return resp, nil
-	}
-
-	// docker 容器：宿主 PID 在 Docker Desktop/WSL2 下通常不是可见进程，OS 进程内存采不到，
-	// 改用 Engine API 的 cgroup 统计取 CPU%/内存（#6）；非 docker 实例回退 OS 进程内存近似 MC JVM 内存。
-	if cpu, mem, memLimit, ok := s.manager.GetInstanceDockerStats(ctx, req.InstanceUuid); ok {
-		resp.MemoryMb = mem / (1024 * 1024)
-		resp.CpuPercent = cpu
-		// 容器内存上限作内存条分母（未配置限额时为宿主总内存）。docker 无 JVM 探针，
-		// 复用 HeapMaxMb 字段承载「内存上限」语义，仅卡片实时视图消费（不入时序）。
-		resp.HeapMaxMb = memLimit / (1024 * 1024)
-	} else if pid := s.manager.GetInstancePID(req.InstanceUuid); pid > 0 {
-		// 受管根进程在 daemon 模式是 Go wrapper（RSS ~20MB），真实游戏 JVM 隔着中间 sh 层；
-		// 必须解析到游戏进程本身再采样，否则概览/卡片显示 wrapper 体格（真机 1.4GB 显 20MB）。
-		if proc := resolveGameProc(ctx, int32(pid)); proc != nil {
-			if memInfo, err := proc.MemoryInfoWithContext(ctx); err == nil && memInfo != nil {
-				resp.MemoryMb = int64(memInfo.RSS / 1024 / 1024)
-			}
-			// 系统级基础指标：无需 ServerProbe，直接采进程 CPU%/运行时长，让未部署/未连探针的
-			// 运行中实例在概览也有真实 CPU 与运行时长（内存 RSS 上面已采）。CPUPercent 为累计 CPU%
-			// （与进程采样器同源、非阻塞）；uptime 由进程创建时刻推算。探针可用时下方会覆盖。
-			if cpu, err := proc.CPUPercentWithContext(ctx); err == nil {
-				resp.CpuPercent = cpu
-			}
-			if createMs, err := proc.CreateTimeWithContext(ctx); err == nil && createMs > 0 {
-				resp.UptimeSeconds = float64(time.Now().UnixMilli()-createMs) / 1000
-			}
-		}
 	}
 
 	// 采集优先级链 `探针 → SLP → Query → 不可用`：与心跳链路共用同一编排函数，
@@ -694,15 +676,45 @@ func (s *Server) GetInstanceMetrics(ctx context.Context, req *workerpb.GetInstan
 	}
 	tel := metrics.CollectInstanceTelemetry(collectCfg)
 
+	resp.ProcessCpuFraction = tel.ProcessCPUFraction()
+	// docker 容器：宿主 PID 在 Docker Desktop/WSL2 下通常不是可见进程，OS 进程内存采不到，
+	// 改用 Engine API 的 cgroup 统计取 CPU%/内存（#6）；非 docker 实例回退 OS 进程内存近似 MC JVM 内存。
+	if cpu, mem, memLimit, ok := s.manager.GetInstanceDockerStats(ctx, req.InstanceUuid); ok {
+		resp.MemoryMb = mem / (1024 * 1024)
+		if resp.ProcessCpuFraction == nil && cpu >= 0 && cpu <= 100 {
+			resp.ProcessCpuFraction = new(cpu / 100)
+		}
+		// 容器内存上限作内存条分母（未配置限额时为宿主总内存）。docker 无 JVM 探针，
+		// 复用 HeapMaxMb 字段承载「内存上限」语义，仅卡片实时视图消费（不入时序）。
+		resp.HeapMaxMb = memLimit / (1024 * 1024)
+	} else if pid := s.manager.GetInstancePID(req.InstanceUuid); pid > 0 {
+		// 受管根进程在 daemon 模式是 Go wrapper（RSS ~20MB），真实游戏 JVM 隔着中间 sh 层；
+		// 必须解析到游戏进程本身再采样，否则概览/卡片显示 wrapper 体格（真机 1.4GB 显 20MB）。
+		if proc := resolveGameProc(ctx, int32(pid)); proc != nil {
+			if memInfo, err := proc.MemoryInfoWithContext(ctx); err == nil && memInfo != nil {
+				resp.MemoryMb = int64(memInfo.RSS / 1024 / 1024)
+			}
+			// 仅探针缺测时采近期增量。CPUPercentWithContext 是进程终生平均值，不能作为实时负载。
+			if resp.ProcessCpuFraction == nil {
+				if cpu, err := proc.PercentWithContext(ctx, 200*time.Millisecond); err == nil {
+					resp.ProcessCpuFraction = processLoadFromCorePercent(cpu, runtime.NumCPU())
+				}
+			}
+			if createMs, err := proc.CreateTimeWithContext(ctx); err == nil && createMs > 0 {
+				resp.UptimeSeconds = float64(time.Now().UnixMilli()-createMs) / 1000
+			}
+		}
+	}
+
+	if resp.ProcessCpuFraction != nil {
+		resp.CpuPercent = *resp.ProcessCpuFraction * 100 // 兼容旧面板
+	}
+
 	// 探针深度指标（TPS/MSPT/JVM/世界）。
 	if tel.ProbeAvailable {
 		resp.Tps = float32(tel.TPS)
 		resp.MsptMillis = float32(tel.MSPTMillis)
 		resp.Threads = tel.Threads
-		// 老探针没有 JVM 进程 CPU 时保留上方的进程或容器采样。
-		if tel.CPULoad >= 0 {
-			resp.CpuPercent = tel.CPULoad * 100
-		}
 		if tel.HeapUsedBytes > 0 {
 			resp.MemoryMb = tel.HeapUsedBytes / (1024 * 1024)
 		}

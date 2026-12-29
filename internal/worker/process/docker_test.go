@@ -139,7 +139,7 @@ func (f *fakeDockerClient) statsBody() string {
 	if s != "" {
 		return s
 	}
-	// cpu 增量 5e8 / 系统增量 1e10 × 2 核 ×100 = 10%；usage 200MiB 扣 inactive_file 50MiB = 150MiB。
+	// cpu 增量 5e8 / 系统增量 1e10 ×100 = 5%；usage 200MiB 扣 inactive_file 50MiB = 150MiB。
 	return `{
 		"cpu_stats":    {"cpu_usage": {"total_usage": 1500000000}, "system_cpu_usage": 20000000000, "online_cpus": 2},
 		"precpu_stats": {"cpu_usage": {"total_usage": 1000000000}, "system_cpu_usage": 10000000000, "online_cpus": 2},
@@ -406,8 +406,8 @@ func TestDockerStrategy_Stats(t *testing.T) {
 
 	cpu, mem, limit, ok := d.Stats(context.Background())
 	require.True(t, ok, "运行中的 docker 实例应能采到指标")
-	// cpuDelta=5e8, sysDelta=1e10, 2 核 → (0.5/10)*2*100 = 10%。
-	assert.InDelta(t, 10.0, cpu, 0.01)
+	// cpuDelta=5e8, sysDelta=1e10, 占整机容量 5%，不再乘以核数。
+	assert.InDelta(t, 5.0, cpu, 0.01)
 	// usage 200MiB 扣 inactive_file 50MiB = 150MiB。
 	assert.Equal(t, int64(150*1024*1024), mem)
 	assert.Equal(t, int64(1024*1024*1024), limit)
@@ -416,6 +416,21 @@ func TestDockerStrategy_Stats(t *testing.T) {
 	require.NoError(t, d.Kill())
 	_, _, _, ok = d.Stats(context.Background())
 	assert.False(t, ok, "非运行态应返回 ok=false")
+}
+
+func TestDockerCPUPercentUsesTotalCapacity(t *testing.T) {
+	var s containertypes.StatsResponse
+	s.CPUStats.OnlineCPUs = 8
+	s.CPUStats.SystemUsage = 1600
+	s.CPUStats.CPUUsage.TotalUsage = 200
+	require.Equal(t, -1.0, dockerCPUPercent(&s), "未预热不能冒充空闲")
+	s.PreCPUStats.SystemUsage = 800
+	s.PreCPUStats.CPUUsage.TotalUsage = 100
+	require.Equal(t, 12.5, dockerCPUPercent(&s), "八核中占满一核")
+	s.PreCPUStats.CPUUsage.TotalUsage = 200
+	require.Zero(t, dockerCPUPercent(&s), "真实空闲必须保留")
+	s.PreCPUStats.CPUUsage.TotalUsage = 201
+	require.Equal(t, -1.0, dockerCPUPercent(&s), "计数器回退")
 }
 
 // TestPortConfig 验证端口映射转 Docker ExposedPorts/PortBindings。

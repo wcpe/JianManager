@@ -751,7 +751,7 @@ message InstanceMetricSample {
   int64 heap_used_bytes = 6;
   int64 heap_max_bytes = 7;
   int32 threads = 8;
-  double cpu_load = 9;        // 0~1 JVM 进程 CPU；<0 不可用
+  double cpu_load = 9;        // 旧节点可能上报整机占比，仅供兼容旧面板。
   double uptime_seconds = 10;
   repeated WorldMetric worlds = 11;
   double mspt_p95_millis = 12; // ServerProbe 最近 60 秒原始 Tick 时长 p95；老探针缺失时为零值并由 probe_available/上层缺测语义判定
@@ -813,6 +813,8 @@ message InstanceMetricSample {
   // 没有它，CP 会把“不知道”画成“健康”，而那正是本项监控要防的事。
   bool bridge_metrics_present = 35;
   ObservedRegionSnapshot observed_region_snapshot = 36;
+  // JVM 进程 CPU 占比（0..1）。旧节点或探针缺测时省略，显式 0 表示空闲。
+  optional double process_cpu_fraction = 37;
 }
 
 // ProcessMetricSample 受管实例进程 TOPN 快照。
@@ -1502,7 +1504,7 @@ message GetInstanceMetricsResponse {
   // 以下为 ServerProbe 富指标；探针不可用时为零值，probe_available=false。
   float mspt_millis = 4;
   int32 threads = 5;
-  double cpu_percent = 6;
+  double cpu_percent = 6;     // 仅供旧面板读取。旧节点的单位及来源不统一。
   int64 heap_max_mb = 7;
   double uptime_seconds = 8;
   repeated WorldMetric worlds = 9;
@@ -1531,6 +1533,8 @@ message GetInstanceMetricsResponse {
   bool map_available = 28;
   bool player_names_partial = 29;      // true=名单取自 SLP sample（可能不完整，非实名）
   ObservedRegionSnapshot observed_region_snapshot = 30;
+  // JVM、进程或容器近期 CPU 占总容量的比例（0..1）。旧节点或缺测时省略。
+  optional double process_cpu_fraction = 31;
 }
 
 // GetInstanceResourceSnapshotRequest 查询实例根进程及其完整子进程树的资源快照。

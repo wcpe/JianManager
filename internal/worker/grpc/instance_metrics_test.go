@@ -56,32 +56,22 @@ func runMetricsJava(t *testing.T, javaPath string) {
 	require.NoError(t, err)
 	created, err := proc.CreateTime()
 	require.NoError(t, err)
-	// 系统指标按进程累计 CPU 时间计算。只有对应的测试需要先取得一个非零样本，
-	// 其余进程树、控制与推送用例不制造负载。不在整个进程存活期间忙等。
-	if os.Getenv(metricsHelperCPUEnv) == "true" {
-		budget := time.Now().Add(5 * time.Second)
-		for {
-			used, err := proc.Times()
-			require.NoError(t, err)
-			if used.User+used.System > 0 {
-				break
-			}
-			if time.Now().After(budget) {
-				t.Fatal("未能取得非零的进程 CPU 样本")
-			}
-			// 首次计时可能尚未达到操作系统的统计粒度，先在内存中运行一个短时间片。
-			until := time.Now().Add(10 * time.Millisecond)
-			for time.Now().Before(until) {
-			}
-		}
-	}
 	data, err := json.Marshal(metricsJavaReady{PID: proc.Pid, CreateTime: created})
 	require.NoError(t, err)
 	// 先写完身份再发布，避免父进程读到半条记录。
 	staged := javaPath + ".ready.tmp"
 	require.NoError(t, os.WriteFile(staged, data, 0o600))
 	require.NoError(t, os.Rename(staged, javaPath+".ready"))
+	// 实时回退按短窗口采样，仅预热一次无法覆盖窗口。需要负载的用例在前 5 秒内
+	// 每轮运行一个短时间片，其他进程树和推送用例保持空闲。
+	busy := os.Getenv(metricsHelperCPUEnv) == "true"
+	budget := time.Now().Add(5 * time.Second)
 	pollMetricsCondition(time.Minute, 50*time.Millisecond, func() bool {
+		if busy && time.Now().Before(budget) {
+			until := time.Now().Add(10 * time.Millisecond)
+			for time.Now().Before(until) {
+			}
+		}
 		_, err := os.Stat(javaPath + ".stop")
 		if err != nil && !os.IsNotExist(err) {
 			t.Fatal(err)
@@ -136,6 +126,15 @@ func TestMetricsProcessRefCleanupWaitsWithoutTreeSnapshot(t *testing.T) {
 	require.Empty(t, fixture.watches, "该路径不能依赖已采集的树快照")
 }
 
+func TestProcessLoadFromCorePercent(t *testing.T) {
+	require.Equal(t, new(0.125), processLoadFromCorePercent(100, 8))
+	require.Equal(t, new(0.0), processLoadFromCorePercent(0, 8))
+	require.Equal(t, new(1.0), processLoadFromCorePercent(800, 8))
+	require.Nil(t, processLoadFromCorePercent(-1, 8))
+	require.Nil(t, processLoadFromCorePercent(100, 0))
+	require.Nil(t, processLoadFromCorePercent(900, 8))
+}
+
 func TestGetInstanceMetrics_RunningWithoutProbeUsesSystemMetrics(t *testing.T) {
 	srv, _, uuid := startMetricsInstance(t, "", true)
 
@@ -154,6 +153,8 @@ func TestGetInstanceMetrics_RunningWithoutProbeUsesSystemMetrics(t *testing.T) {
 	assert.Zero(t, resp.OnlinePlayers)
 	assert.Greater(t, resp.MemoryMb, int64(0), "无探针时应返回游戏进程 RSS")
 	assert.Greater(t, resp.CpuPercent, float64(0), "无探针时应返回游戏进程 CPU")
+	require.NotNil(t, resp.ProcessCpuFraction)
+	assert.InDelta(t, resp.CpuPercent, *resp.ProcessCpuFraction*100, 1e-9)
 	assert.Greater(t, resp.UptimeSeconds, float64(0), "无探针时应返回游戏进程运行时长")
 }
 
@@ -234,6 +235,7 @@ serverprobe_uptime_seconds 777
 	assert.InDelta(t, 12.5, resp.MsptMillis, 0.01)
 	assert.Equal(t, int32(42), resp.Threads)
 	assert.InDelta(t, 12.5, resp.CpuPercent, 0.01)
+	assert.Equal(t, new(0.125), resp.ProcessCpuFraction)
 	assert.InDelta(t, 777, resp.UptimeSeconds, 0.01)
 }
 
@@ -264,6 +266,7 @@ func TestGetInstanceMetrics_UsesFreshPushedSnapshot(t *testing.T) {
 	assert.InDelta(t, 12.5, resp.MsptMillis, 0.01)
 	assert.Equal(t, int32(42), resp.Threads)
 	assert.InDelta(t, 12.5, resp.CpuPercent, 0.01)
+	assert.Equal(t, new(0.125), resp.ProcessCpuFraction)
 	assert.InDelta(t, 777, resp.UptimeSeconds, 0.01)
 }
 
@@ -340,6 +343,7 @@ func TestGetInstanceMetrics_StoppedDoesNotFabricateMetrics(t *testing.T) {
 	assert.Zero(t, resp.OnlinePlayers)
 	assert.Zero(t, resp.MemoryMb)
 	assert.Zero(t, resp.CpuPercent)
+	assert.Nil(t, resp.ProcessCpuFraction)
 	assert.Zero(t, resp.UptimeSeconds)
 }
 

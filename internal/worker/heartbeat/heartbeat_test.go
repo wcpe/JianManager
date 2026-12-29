@@ -14,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/wcpe/JianManager/internal/platform/directprobe"
 	"github.com/wcpe/JianManager/internal/worker/metrics"
@@ -72,10 +73,38 @@ func TestCollectInstanceMetrics_ScrapesRunningWithProbe(t *testing.T) {
 	require.Equal(t, int64(1073741824), s.HeapUsedBytes)
 	require.Equal(t, int32(42), s.Threads)
 	require.InDelta(t, 0.25, s.CpuLoad, 1e-9)
+	require.Equal(t, new(0.25), s.ProcessCpuFraction)
 	require.Len(t, s.Worlds, 1)
 	require.Equal(t, "world", s.Worlds[0].Name)
 	require.Equal(t, int64(100), s.Worlds[0].LoadedChunks)
 	require.Equal(t, int64(50), s.Worlds[0].Entities)
+}
+
+func TestFillInstanceMetricSampleProcessCPUWire(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		snap *metrics.ProbeSnapshot
+		want *float64
+	}{
+		{"absent", nil, nil},
+		{"host only", &metrics.ProbeSnapshot{SystemCPULoad: 0.95}, nil},
+		{"idle", &metrics.ProbeSnapshot{SystemCPULoad: 0.95, ProcessCPULoad: new(0.0)}, new(0.0)},
+		{"busy", &metrics.ProbeSnapshot{ProcessCPULoad: new(0.125)}, new(0.125)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var sample, got workerpb.InstanceMetricSample
+			fillInstanceMetricSample(&sample, metrics.Orchestrate(tc.snap, nil, nil))
+			wire, err := proto.Marshal(&sample)
+			require.NoError(t, err)
+			require.NoError(t, proto.Unmarshal(wire, &got))
+			require.Equal(t, tc.want, got.ProcessCpuFraction)
+			if tc.want == nil {
+				require.Equal(t, -1.0, got.CpuLoad)
+			} else {
+				require.Equal(t, *tc.want, got.CpuLoad)
+			}
+		})
+	}
 }
 
 func TestCollectInstanceMetrics_ProbeErrorMarksUnavailable(t *testing.T) {

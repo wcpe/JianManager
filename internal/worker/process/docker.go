@@ -461,19 +461,20 @@ func (d *dockerStrategy) Stats(ctx context.Context) (cpuPercent float64, memByte
 	return dockerCPUPercent(&v), int64(dockerMemUsage(v.MemoryStats)), int64(v.MemoryStats.Limit), true
 }
 
-// dockerCPUPercent 按 docker CLI 口径算容器 CPU 占用：当前与上次采样的 CPU 增量除以系统 CPU 增量，
-// 再乘在线核数。precpu 为零（未预热）或增量非正时返回 0。
+// dockerCPUPercent 与实例 JVM 指标共用整机容量分母。系统增量已包含所有核，不能再乘在线核数。
+// 基线未预热或计数器回退时用 -1 表示 CPU 缺测，保留独立可用的内存数据。
 func dockerCPUPercent(v *containertypes.StatsResponse) float64 {
-	cpuDelta := float64(v.CPUStats.CPUUsage.TotalUsage) - float64(v.PreCPUStats.CPUUsage.TotalUsage)
-	sysDelta := float64(v.CPUStats.SystemUsage) - float64(v.PreCPUStats.SystemUsage)
-	onlineCPUs := float64(v.CPUStats.OnlineCPUs)
-	if onlineCPUs == 0 {
-		onlineCPUs = float64(len(v.CPUStats.CPUUsage.PercpuUsage))
+	prev, current := v.PreCPUStats, v.CPUStats
+	if prev.SystemUsage == 0 || current.SystemUsage <= prev.SystemUsage ||
+		current.CPUUsage.TotalUsage < prev.CPUUsage.TotalUsage {
+		return -1
 	}
-	if sysDelta > 0 && cpuDelta > 0 {
-		return (cpuDelta / sysDelta) * onlineCPUs * 100.0
+	cpuDelta := current.CPUUsage.TotalUsage - prev.CPUUsage.TotalUsage
+	sysDelta := current.SystemUsage - prev.SystemUsage
+	if cpuDelta > sysDelta {
+		return -1
 	}
-	return 0
+	return float64(cpuDelta) / float64(sysDelta) * 100
 }
 
 // dockerMemUsage 扣除页缓存得到容器真实内存占用（与 docker stats 一致）：

@@ -108,6 +108,14 @@ type InstanceTelemetry struct {
 	QueryErr error
 }
 
+// ProcessCPUFraction 是实例专用的可选占比。探针未提供采样时不能用结构体零值冒充空闲。
+func (t *InstanceTelemetry) ProcessCPUFraction() *float64 {
+	if t.ProbeAvailable && t.CPULoad >= 0 && t.CPULoad <= 1 {
+		return new(t.CPULoad)
+	}
+	return nil
+}
+
 // Orchestrate 按「探针 → SLP → Query → 不可用」优先级链合并三个来源。
 // 纯函数、无 IO，三个入参可为 nil（对应来源不可用），便于穷举三态组合测试。
 func Orchestrate(probe *ProbeSnapshot, slp *SLPSnapshot, query *QuerySnapshot) *InstanceTelemetry {
