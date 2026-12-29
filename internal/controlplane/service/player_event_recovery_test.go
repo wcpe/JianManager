@@ -168,3 +168,96 @@ func TestPlayerRosterLateVerificationCannotRestoreDisconnectedSession(t *testing
 		require.Empty(t, s.leasePending)
 	})
 }
+
+func TestPlayerRosterColdBridgeRetry(t *testing.T) {
+	for _, scenario := range []string{"recover", "deleted", "moved", "disconnect", "stream-ended", "explicit-offline"} {
+		t.Run(scenario, func(t *testing.T) {
+			db := newBusinessTestDB(t)
+			node := &model.Node{Name: "node", UUID: "test-node"}
+			require.NoError(t, db.Create(node).Error)
+			inst := mkBizInstance(t, db, "legacy", node.ID)
+			require.NoError(t, db.Model(inst).Update("role", nil).Error)
+			s := NewPlayerEventService(nil, db)
+			defer s.Stop()
+			worker := &leaseWorker{}
+			worker.query = func(context.Context, string) (*workerpb.QueryBridgeStatusResponse, error) {
+				if worker.calls.Load() == 1 {
+					return nil, context.DeadlineExceeded
+				}
+				return &workerpb.QueryBridgeStatusResponse{Success: true, Connected: scenario != "explicit-offline"}, nil
+			}
+			check := func(initial bool) {
+				s.checkBridgeLeases(s.ctx, node.UUID, worker, initial)
+				require.Eventually(t, func() bool { return len(s.leaseSlots) == 0 }, 5*time.Second, 5*time.Millisecond)
+			}
+			check(true)
+			require.EqualValues(t, 1, worker.calls.Load(), "空角色的旧实例也应进入冷启动核对")
+			require.False(t, s.IsProbeConnected(inst.UUID))
+			check(false)
+			require.EqualValues(t, 1, worker.calls.Load(), "退避期间不能密集重查")
+			s.updateMu.Lock()
+			pending := s.leasePending[inst.UUID]
+			if pending != nil {
+				pending.retryAt = time.Now().Add(-time.Second)
+			}
+			s.updateMu.Unlock()
+			require.NotNil(t, pending)
+			switch scenario {
+			case "deleted":
+				require.NoError(t, db.Delete(inst).Error)
+			case "moved":
+				require.NoError(t, db.Model(inst).Update("node_id", node.ID+1).Error)
+			case "disconnect":
+				s.consumeEvent(node.UUID, &workerpb.PluginEvent{Type: "disconnected", InstanceUuid: inst.UUID})
+			case "stream-ended":
+				s.invalidateRosters(node.UUID, time.Now())
+			}
+			check(false)
+			wanted := 1
+			if scenario == "recover" || scenario == "explicit-offline" {
+				wanted = 2
+			}
+			require.EqualValues(t, wanted, worker.calls.Load())
+			require.Equal(t, scenario == "recover", s.IsProbeConnected(inst.UUID))
+			s.updateMu.Lock()
+			left := len(s.leasePending)
+			s.updateMu.Unlock()
+			require.Zero(t, left)
+		})
+	}
+}
+
+func TestPlayerRosterLeaseRecoversAfterExpiryAndLongBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := NewPlayerEventService(nil, nil)
+		defer s.Stop()
+		worker := &leaseWorker{}
+		worker.query = func(context.Context, string) (*workerpb.QueryBridgeStatusResponse, error) {
+			if worker.calls.Load() <= 5 {
+				return &workerpb.QueryBridgeStatusResponse{Success: false}, nil
+			}
+			return &workerpb.QueryBridgeStatusResponse{Success: true, Connected: true}, nil
+		}
+		s.consumeEvent("node", &workerpb.PluginEvent{Type: "connected", InstanceUuid: "sample"})
+		s.consumeEvent("node", &workerpb.PluginEvent{Type: "player_join", InstanceUuid: "sample", PlayerName: "Example"})
+		go s.watchLeases()
+		go s.verifyIdleBridges(s.ctx, "node", worker)
+		synctest.Wait()
+		// 首次 45 秒，随后 60、90、150、270 秒。核实失败不会延长任何在线状态。
+		time.Sleep(271 * time.Second)
+		synctest.Wait()
+		require.EqualValues(t, 5, worker.calls.Load())
+		require.False(t, s.IsProbeConnected("sample"))
+		require.Empty(t, s.OnlineSnapshot("sample"))
+		time.Sleep(118 * time.Second)
+		synctest.Wait()
+		require.EqualValues(t, 5, worker.calls.Load(), "达到上限后仍应等待完整退避时间")
+		time.Sleep(time.Second)
+		synctest.Wait()
+		require.EqualValues(t, 6, worker.calls.Load(), "重试间隔上限为两分钟")
+		require.True(t, s.IsProbeConnected("sample"))
+		require.True(t, s.LiveRoster("sample").Incomplete)
+		require.Empty(t, s.OnlineSnapshot("sample"))
+		require.Empty(t, s.leasePending)
+	})
+}

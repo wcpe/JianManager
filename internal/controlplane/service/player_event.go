@@ -187,7 +187,7 @@ type PlayerEventService struct {
 	updateMu     sync.Mutex // 串行化状态与通知，避免过期通知落在新心跳之后。
 	syncSlots    chan struct{}
 	leaseSlots   chan struct{}
-	leasePending map[string]*bridgeVerification // updateMu 保护，真实连接事件使在途核实失效。
+	leasePending map[string]*bridgeVerification // updateMu 保护，真实连接事件撤销在途核实和待重试项。
 
 	// businessStream 是业务事件（domain 非空）的纯透传出口：本服务作为
 	// StreamPluginEvents 的唯一消费点，把业务帧交给它写环形缓冲并扇出，绝不在本服务内解析业务语义。
@@ -529,6 +529,10 @@ func (s *PlayerEventService) applyEventLocked(node string, evt *workerpb.PluginE
 	recovered, accepted := s.roster.observe(node, evt, time.Now())
 	if !accepted {
 		return
+	}
+	if recovered {
+		// 新节点可能先以心跳恢复，不能被上一节点遗留的重试挡住。
+		delete(s.leasePending, evt.InstanceUuid)
 	}
 	translated.RosterReset = recovered && evt.Type != "connected"
 	// 心跳恢复只通知连接事实，配置补推只由真正的连接事件触发。
