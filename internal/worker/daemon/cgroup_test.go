@@ -85,7 +85,7 @@ func TestCgroupPathContains(t *testing.T) {
 
 func TestWriteCgroupIsolationFailureReceipt(t *testing.T) {
 	dir := t.TempDir()
-	require.NoError(t, writeCgroupIsolationFailureReceipt(dir, "inst/a", 0, 0, errors.New("permission denied")))
+	require.NoError(t, writeCgroupIsolationFailureReceipt(dir, "inst/a", 1.5, 2048, errors.New("permission denied")))
 	receipt := filepath.Join(dir, "cgroup-isolation-failures", "inst_a.json")
 	raw, err := os.ReadFile(receipt)
 	require.NoError(t, err)
@@ -94,8 +94,8 @@ func TestWriteCgroupIsolationFailureReceipt(t *testing.T) {
 	assert.Equal(t, "cgroup.isolate_failed", got.Action)
 	assert.Equal(t, "inst/a", got.InstanceUUID)
 	assert.Equal(t, "permission denied", got.Error)
-	assert.Zero(t, got.CPULimit)
-	assert.Zero(t, got.MemLimitMB)
+	assert.Equal(t, 1.5, got.CPULimit)
+	assert.Equal(t, int64(2048), got.MemLimitMB)
 	assert.False(t, got.OccurredAt.IsZero())
 }
 
