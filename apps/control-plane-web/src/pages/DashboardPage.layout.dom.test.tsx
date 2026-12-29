@@ -9,13 +9,16 @@ import { loginMockUser } from '@/test/auth'
 import { renderWithProviders } from '@/test/render'
 import { useConsoleStore } from '@/stores/console'
 import DashboardPage from './DashboardPage'
-// 布局用例仍挂载真实控制台。先加载路由模块，避免把首次转换整个依赖树的耗时算进 DOM 等待。
+// 布局用例挂载真实控制台和实例列表。先加载路由模块，避免把首次转换整个依赖树的耗时算进 DOM 等待。
 import './InstanceDetailPage'
+import './InstancesPage'
 
 vi.mock('@/api/events', () => ({
   useInstanceEvents: () => undefined,
 }))
-vi.mock('@/api/instances', () => ({
+// 布局夹具只替换实例数据和操作，保留路由所需的其他导出和真实的筛选查询。
+vi.mock('@/api/instances', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/api/instances')>(),
   useInstances: () => ({ data: [{ id: 2, uuid: 'i-lobby', name: 'lobby-proxy', status: 'STOPPED' }] }),
   useInstanceSearch: () => ({ data: { items: [], total: 0, page: 1, pageSize: 30 } }),
   useInstance: () => ({ data: { id: 2, uuid: 'i-lobby', name: 'lobby-proxy', status: 'STOPPED', nodeId: 1, serverPort: 25577 } }),
@@ -29,19 +32,16 @@ vi.mock('@/api/instances', () => ({
   useDeleteInstance: () => ({ mutate: () => undefined }),
   useAdoptInstanceRuntime: () => ({ mutate: () => undefined }),
   useInstanceLifecyclePendingMap: () => new Map(),
-  // 侧栏资源面板的标签编辑走实例更新 mutation，整模块 mock 需同步提供。
+  // 侧栏资源面板的标签编辑走实例更新 mutation，这里固定为成功。
   useUpdateInstance: () => ({ mutateAsync: async () => undefined }),
-  // 实例控制台始终初始化重建 mutation，布局测试的整模块 mock 必须同步提供。
+  // 实例控制台始终初始化重建 mutation，布局测试不触发实际重建。
   useRebuildInstance: () => ({ mutate: () => undefined }),
-  // 路由挂 InstanceConsolePage 时会调用，工厂 mock 需带上（恒 false=非搭建中）。
+  // 路由挂 InstanceConsolePage 时会调用，固定为非搭建中。
   isProvisioningInstance: () => false,
   // 同上，损毁重建在途判定也已收敛为 api/instances 的具名导出（恒 false=非重建中）。
   isRebuildingInstance: () => false,
   // 实例控制台在设置页签读取运行环境；布局测试路由为概览页，禁用态空数据即可。
   useInstanceEnv: () => ({ data: undefined, isLoading: false, isError: false }),
-  // 崩溃诊断卡经 crashSnapshots.ts 引用该常量（真模块），工厂 mock 缺它会在
-  // 懒加载片段落地时抛「No export is defined」偶发炸布局用例。
-  INSTANCE_QUERY_GC_TIME_MS: 15 * 60_000,
 }))
 vi.mock('@/api/nodes', () => ({
   useNodes: () => ({ data: [{ id: 1, name: 'alpha', status: 1, diskUsage: 12 }] }),
@@ -141,6 +141,20 @@ describe('DashboardPage 宽屏布局', () => {
     expect(within(header).getByRole('navigation', { name: '工作区' })).toBeInTheDocument()
     // 顶栏不输出页名：页名只由内容页的大标题承担。
     expect(container.querySelector('[aria-label="breadcrumb"]')).toBeNull()
+  })
+
+  it('从工作区进入实例页后能选择当前页以外的标签', async () => {
+    const user = userEvent.setup()
+    server.use(
+      http.get(API('/instances/filter-options'), () =>
+        HttpResponse.json({ envOptions: [], tagOptions: ['other-page'] })),
+    )
+    renderWithProviders(<DashboardPage />, { route: '/instances?view=list' })
+    const tags = await screen.findByRole('combobox', { name: '标签' })
+    await waitFor(() => expect(tags).toBeEnabled())
+    await user.click(tags)
+    await user.click(await screen.findByRole('option', { name: 'other-page' }))
+    await waitFor(() => expect(new URLSearchParams(window.location.search).get('tag')).toBe('other-page'))
   })
 
   it('移动端提供可见导航入口，并能展开导航面板', async () => {
