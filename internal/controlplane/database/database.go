@@ -415,6 +415,10 @@ func AutoMigrate(db *gorm.DB) error {
 	if err := migrateArtifactVersionSourceVersionIndex(db); err != nil {
 		return err
 	}
+	// 上一步已确认来源与版本原文的唯一索引，旧摘要列不再承担唯一性。
+	if err := migrateArtifactVersionLegacyDigest(db); err != nil {
+		return err
+	}
 	if err := migrateArtifactCatalogDigestIndex(db); err != nil {
 		return err
 	}
@@ -1366,6 +1370,19 @@ func migrateArtifactVersionSourceVersionIndex(db *gorm.DB) error {
 	}
 	if err := db.Migrator().CreateIndex(&model.ArtifactVersion{}, artifactVersionSourceVersionIndexName); err != nil {
 		return fmt.Errorf("创建制品来源版本唯一索引失败: %w", err)
+	}
+	return nil
+}
+
+// migrateArtifactVersionLegacyDigest 移除旧制品版本表中遗留的必填摘要列。
+// 当前 ArtifactVersion 仅写版本原文，AutoMigrate 不会清理模型中不存在的列。
+// 制品目录 artifact_catalog_versions 仍使用摘要参与唯一约束，不在此处变更。
+func migrateArtifactVersionLegacyDigest(db *gorm.DB) error {
+	if !db.Migrator().HasColumn("artifact_versions", "version_digest") {
+		return nil
+	}
+	if err := db.Exec("ALTER TABLE artifact_versions DROP COLUMN version_digest").Error; err != nil {
+		return fmt.Errorf("清理制品版本表旧摘要列失败: %w", err)
 	}
 	return nil
 }
