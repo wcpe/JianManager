@@ -443,3 +443,4 @@ func TestParseSystemctlProps(t *testing.T) {
 		assert.Empty(t, parseSystemctlProps(""))
 	})
 }
+
