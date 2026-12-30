@@ -1132,6 +1132,9 @@ func (s *InstanceService) deleteInternal(id, expectedNodeID uint) error {
 	if instance.ImportState == model.ImportStatePending {
 		return ErrImportPending
 	}
+	if instance.RuntimeDriftPID > 0 && !instance.WorkDirInPlace {
+		return fmt.Errorf("%w: 工作目录存在未纳管进程（PID %d），请先核对并接管后再删除", ErrInstanceRunning, instance.RuntimeDriftPID)
+	}
 	if instance.Status == model.InstanceStatusDamaged || instance.ProvisionSpec != "" || strings.HasPrefix(instance.StatusReason, "搭建中") {
 		if err := ensureProvisionIdle(s.db, id); err != nil {
 			return err
@@ -3100,7 +3103,16 @@ func minRSS(rows []model.ProcessMetricSnapshot) uint64 {
 }
 
 func managedProcessDetailFromProto(resp *workerpb.ManagedProcessInspectResponse, instance *model.Instance, node *model.Node, history ManagedProcessHistory, diagnostics []ManagedProcessDiagnostic) *ManagedProcessDetail {
-	out := &ManagedProcessDetail{Instance: managedProcessInstanceSummary(instance, node), RootPID: resp.RootPid, Target: managedProcessInfoFromProto(resp.Target), History: history, Diagnostics: diagnostics}
+	out := &ManagedProcessDetail{
+		Instance: managedProcessInstanceSummary(instance, node),
+		RootPID:  resp.RootPid, Target: managedProcessInfoFromProto(resp.Target), History: history,
+		Ancestors:   make([]ManagedProcessInfo, 0, len(resp.Ancestors)),
+		Children:    make([]ManagedProcessInfo, 0, len(resp.Children)),
+		Diagnostics: diagnostics,
+	}
+	if out.Diagnostics == nil {
+		out.Diagnostics = []ManagedProcessDiagnostic{}
+	}
 	for _, ancestor := range resp.Ancestors {
 		out.Ancestors = append(out.Ancestors, managedProcessInfoFromProto(ancestor))
 	}
@@ -3203,6 +3215,9 @@ func (s *InstanceService) preflightStart(instance *model.Instance) error {
 }
 
 func (s *InstanceService) preflightStartContext(parent context.Context, instance *model.Instance) error {
+	if instance.RuntimeDriftPID > 0 {
+		return &PreflightError{Reason: fmt.Sprintf("实例工作目录已有未纳管进程（PID %d），请先核对并接管，或等待进程退出后刷新", instance.RuntimeDriftPID)}
+	}
 	if err := importReady(instance); err != nil {
 		return err
 	}

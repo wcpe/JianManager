@@ -1,13 +1,17 @@
 package router
 
 import (
+	"context"
 	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"google.golang.org/grpc"
+
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/proto/workerpb"
 )
 
 // TestNode_Delete_Online_Online 节点在线时不能删除。
@@ -300,12 +304,18 @@ func TestNode_Maintenance_RejectsScheduling(t *testing.T) {
 	assert.Equal(t, "NODE_MAINTENANCE", parseJSON(t, w)["error"])
 }
 
-// TestNode_Drain_StopsRunning 排空停止节点上运行实例。
+type drainAckWorker struct{ workerpb.WorkerServiceClient }
+
+func (drainAckWorker) StopInstance(context.Context, *workerpb.InstanceActionRequest, ...grpc.CallOption) (*workerpb.InstanceActionResponse, error) {
+	return &workerpb.InstanceActionResponse{Success: true}, nil
+}
+
 func TestNode_Drain_StopsRunning(t *testing.T) {
 	db := setupTestDB(t)
-	r := setupTestRouter(db)
+	r, pool := setupDeleteTestRouter(db)
 	token := getAdminToken(t, r)
 	node := createTestNode(t, db)
+	pool.SetWorkerClientForTest(node.UUID, drainAckWorker{})
 
 	inst := &model.Instance{
 		NodeID:       node.ID,
@@ -323,7 +333,7 @@ func TestNode_Drain_StopsRunning(t *testing.T) {
 
 	var fromDB model.Instance
 	require.NoError(t, db.First(&fromDB, inst.ID).Error)
-	assert.Equal(t, model.InstanceStatusStopping, fromDB.Status)
+	assert.Equal(t, model.InstanceStatusStopped, fromDB.Status)
 }
 
 // TestNode_Drain_AdminOnly 普通成员不能排空节点。
@@ -351,4 +361,21 @@ func TestNode_Maintenance_Audited(t *testing.T) {
 	var count int64
 	db.Model(&model.AuditLog{}).Where("action = ? AND target_type = ?", "node.maintenance", "node").Count(&count)
 	assert.Equal(t, int64(1), count)
+}
+
+func TestNodeMaintenanceRequiresExplicitValue(t *testing.T) {
+	db := setupTestDB(t)
+	r := setupTestRouter(db)
+	token := getAdminToken(t, r)
+	node := createTestNode(t, db)
+	path := "/api/v1/nodes/" + itoa(node.ID) + "/maintenance"
+	require.NoError(t, db.Model(node).Update("maintenance", true).Error)
+	for _, payload := range []map[string]any{{}, {"enabled": nil}} {
+		response := makeRequest(r, "POST", path, payload, token)
+		require.Equal(t, http.StatusBadRequest, response.Code)
+	}
+	var got model.Node
+	require.NoError(t, db.First(&got, node.ID).Error)
+	require.True(t, got.Maintenance)
+	require.Equal(t, http.StatusOK, makeRequest(r, "POST", path, map[string]any{"enabled": false}, token).Code)
 }

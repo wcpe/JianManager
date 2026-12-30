@@ -101,7 +101,7 @@ func (h *NodeHandler) Get(c *gin.Context) {
 
 type maintenanceRequest struct {
 	// Enabled 置/解维护模式：true=cordon（禁新调度），false=解除。
-	Enabled bool `json:"enabled"`
+	Enabled *bool `json:"enabled" binding:"required"`
 }
 
 // Maintenance 置/解节点维护模式（cordon，仅平台管理员）。参见。
@@ -121,7 +121,7 @@ func (h *NodeHandler) Maintenance(c *gin.Context) {
 		return
 	}
 
-	node, err := h.nodeSvc.SetMaintenance(id, req.Enabled)
+	node, err := h.nodeSvc.SetMaintenance(id, *req.Enabled)
 	if err != nil {
 		if errors.Is(err, service.ErrNodeNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "NOT_FOUND", "message": "节点不存在"})
@@ -145,7 +145,7 @@ func (h *NodeHandler) Drain(c *gin.Context) {
 		return
 	}
 
-	result, err := h.nodeSvc.Drain(id)
+	result, err := h.nodeSvc.DrainContext(c.Request.Context(), id)
 	if err != nil {
 		if errors.Is(err, service.ErrNodeNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "NOT_FOUND", "message": "节点不存在"})
@@ -235,7 +235,7 @@ func (h *NodeHandler) GetArchived(c *gin.Context) {
 // PurgeArchived 彻底清理归档节点（硬删库记录，不清理远端文件）。
 // PurgeArchived 清理归档节点（写）。
 func (h *NodeHandler) PurgeArchived(c *gin.Context) {
-	if !requireNodeManage(c) {
+	if !requireNodeManage(c) || !requireUserTokenCapability(c, service.AgentCapabilityNodeDestructive) {
 		return
 	}
 	id, err := parseID(c)
