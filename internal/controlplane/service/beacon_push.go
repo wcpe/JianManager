@@ -135,30 +135,60 @@ func (c *BeaconPushClient) Namespace() string {
 //
 // 语义严格对齐「不重试、不回滚、不阻塞」（决策 3A）：本方法只做一次请求并把结果如实返回，
 // 不含任何重试或补偿。返回 nil 表示**已成功投递**，不表示「已在 Beacon 生效」——Beacon 侧
-// allow-machine-register 关闭时注册落 pending（成功投递但不生效），该状态由 Beacon 侧审计呈现
+// allow-machine-register 关闭时注册落 pending（成功投递但不生效），在审计中与投递状态分开记录
 // （spec §3.2 明文：JianManager 侧视为成功投递但不生效）。
 func (c *BeaconPushClient) PushServer(ctx context.Context, payload BeaconServerPush) error {
+	_, err := c.pushWithReceipt(ctx, payload)
+	return err
+}
+
+// classifyBeaconRegistration 仅提取已知回执枚举。未回传机器注册字段的旧服务只确认投递。
+func classifyBeaconRegistration(body []byte) (string, error) {
+	var receipt struct {
+		Status            string `json:"status"`
+		MachineRegistered *bool  `json:"machineRegistered"`
+	}
+	if json.Unmarshal(body, &receipt) != nil {
+		return "unconfirmed", nil
+	}
+	switch strings.ToLower(strings.TrimSpace(receipt.Status)) {
+	case "denied", "rejected", "failed":
+		return "rejected", fmt.Errorf("Beacon 拒绝注册")
+	case "pending":
+		return "pending", nil
+	case "", "active", "ok", "registered", "success":
+		if receipt.MachineRegistered != nil {
+			if *receipt.MachineRegistered {
+				return "registered", nil
+			}
+			return "not_registered", nil
+		}
+	}
+	return "unconfirmed", nil
+}
+
+func (c *BeaconPushClient) pushWithReceipt(ctx context.Context, payload BeaconServerPush) (string, error) {
 	if c == nil || !c.base.Enabled() {
-		return ErrBeaconNotConfigured
+		return "", ErrBeaconNotConfigured
 	}
 	if !c.pushEnabled {
-		return ErrBeaconPushDisabled
+		return "", ErrBeaconPushDisabled
 	}
 	if strings.TrimSpace(payload.Namespace) == "" {
-		return errBeaconNamespaceUnset
+		return "", errBeaconNamespaceUnset
 	}
 	if strings.TrimSpace(payload.ServerID) == "" {
-		return fmt.Errorf("推送 serverId 为空")
+		return "", fmt.Errorf("推送 serverId 为空")
 	}
 
 	raw, err := json.Marshal(payload)
 	if err != nil {
-		return fmt.Errorf("序列化推送体失败: %w", err)
+		return "", fmt.Errorf("序列化推送体失败: %w", err)
 	}
 	endpoint := c.base.Endpoint() + BeaconAPIPathAgentRegister
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
 	if err != nil {
-		return fmt.Errorf("%w: 构造请求失败: %v", ErrBeaconUnreachable, err)
+		return "", fmt.Errorf("%w: 构造请求失败", ErrBeaconUnreachable)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
@@ -170,19 +200,19 @@ func (c *BeaconPushClient) PushServer(ctx context.Context, payload BeaconServerP
 
 	resp, err := c.base.httpClient().Do(req)
 	if err != nil {
-		return fmt.Errorf("%w: 请求 %s 失败: %v", ErrBeaconUnreachable, BeaconAPIPathAgentRegister, err)
+		return "", fmt.Errorf("%w: 请求 %s 失败", ErrBeaconUnreachable, BeaconAPIPathAgentRegister)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return fmt.Errorf("%w: 读取注册响应失败: %v", ErrBeaconUnreachable, err)
+		return "", fmt.Errorf("%w: 读取注册响应失败", ErrBeaconUnreachable)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("%w: %s 返回 HTTP %d: %s",
-			ErrBeaconUnreachable, BeaconAPIPathAgentRegister, resp.StatusCode, truncateBeaconBody(body))
+		return "", fmt.Errorf("%w: %s 返回 HTTP %d",
+			ErrBeaconUnreachable, BeaconAPIPathAgentRegister, resp.StatusCode)
 	}
-	return nil
+	return classifyBeaconRegistration(body)
 }
 
 // BeaconPushService 实现「向 Beacon 推送拓扑变更」。
@@ -301,16 +331,16 @@ func (s *BeaconPushService) push(userID uint, ip, event string, payload BeaconSe
 	ctx, cancel := context.WithTimeout(s.bgCtx, beaconDefaultTimeout)
 	defer cancel()
 
-	err := s.client.PushServer(ctx, payload)
+	registration, err := s.client.pushWithReceipt(ctx, payload)
 	if err != nil {
 		// 失败处理（决策 3A）：只写审计与告警——不重试、不回滚、不阻塞。
-		s.recordPush(userID, ip, event, payload, err)
+		s.recordPush(userID, ip, event, payload, registration, err)
 		slog.Warn("Beacon 拓扑推送失败（不重试、不影响本机操作）",
 			"event", event, "serverId", payload.ServerID, "error", err)
 		return
 	}
-	s.recordPush(userID, ip, event, payload, nil)
-	slog.Info("Beacon 拓扑推送成功", "event", event, "serverId", payload.ServerID)
+	s.recordPush(userID, ip, event, payload, registration, nil)
+	slog.Info("Beacon 拓扑已投递", "registration", registration, "event", event, "serverId", payload.ServerID)
 }
 
 // buildPayload 把实例行投影为推送请求体（纯数据，脱离 DB 与指针）。
@@ -344,17 +374,17 @@ func (s *BeaconPushService) instanceAddress(inst *model.Instance) string {
 
 // recordPush 写推送审计（成功 ok / 失败 fail + 错误详情）。
 // 审计失败不阻断（与拉取同口径）。
-func (s *BeaconPushService) recordPush(userID uint, ip, event string, payload BeaconServerPush, pushErr error) {
+func (s *BeaconPushService) recordPush(userID uint, ip, event string, payload BeaconServerPush, registration string, pushErr error) {
 	if s.audit == nil {
 		return
 	}
 	if pushErr != nil {
 		s.audit.RecordResultSafe(userID, AuditActionBeaconPushFail, AuditTargetBeaconPush, payload.ServerID,
-			fmt.Sprintf(`{"event":%q,"namespace":%q}`, event, payload.Namespace), ip, false, pushErr.Error())
+			fmt.Sprintf(`{"event":%q,"namespace":%q,"registration":%q}`, event, payload.Namespace, registration), ip, false, pushErr.Error())
 		return
 	}
-	detail := fmt.Sprintf(`{"event":%q,"namespace":%q,"role":%q,"address":%q}`,
-		event, payload.Namespace, payload.Role, payload.Address)
+	detail := fmt.Sprintf(`{"event":%q,"namespace":%q,"role":%q,"registration":%q}`,
+		event, payload.Namespace, payload.Role, registration)
 	s.audit.RecordResultSafe(userID, AuditActionBeaconPushOK, AuditTargetBeaconPush, payload.ServerID, detail, ip, true, "")
 }
 
