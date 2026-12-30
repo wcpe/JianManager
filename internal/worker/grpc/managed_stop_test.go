@@ -160,6 +160,7 @@ func TestManagedStopTaskKinds(t *testing.T) {
 		"WriteFile":            process.StopTaskFileDeployment,
 		"DeployServerProbe":    process.StopTaskFileDeployment,
 		"FetchBinary":          process.StopTaskArtifactSwitch,
+		"ManageMcbot":          process.StopTaskArtifactSwitch,
 		"InstallJDK":           process.StopTaskArtifactSwitch,
 		"StopInstance":         process.StopTaskShutdown,
 		"AdoptInPlaceRuntime":  process.StopTaskTakeover,

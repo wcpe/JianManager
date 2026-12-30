@@ -15,6 +15,7 @@ import { catalogReferenceCount } from './artifact-catalog'
 
 /** 假后端节点（字段同 web/src/api/nodes.ts NodeInfo；deletedAt 仅归档行有值）。 */
 interface MockNode {
+  mcbotVersion?: string
   id: number
   uuid: string
   name: string
@@ -533,8 +534,9 @@ function isArchived(n: MockNode): boolean {
 
 /** 一个 NodeInfo 视图（剔除 mock 内部字段；活跃列表不带 deletedAt）。 */
 function toNodeInfo(n: MockNode) {
-  const { workerVersion: _w, backupVersion: _b, deletedAt: _d, ...info } = n
+  const { workerVersion: _w, backupVersion: _b, mcbotVersion: _m, deletedAt: _d, ...info } = n
   void _w
+  void _m
   void _b
   void _d
   return info
@@ -542,10 +544,20 @@ function toNodeInfo(n: MockNode) {
 
 /** 归档节点视图：公开字段 + deletedAt。 */
 function toArchivedNode(n: MockNode) {
-  const { workerVersion: _w, backupVersion: _b, ...info } = n
+  const { workerVersion: _w, backupVersion: _b, mcbotVersion: _m, ...info } = n
   void _w
+  void _m
   void _b
   return { ...info, deletedAt: n.deletedAt ?? '' }
+}
+
+function mcbotStatus(node: MockNode) {
+  const currentVersion = node.mcbotVersion ?? 'v1.0.0'
+  const latestVersion = 'v1.1.0'
+  return {
+    currentVersion, latestVersion, platform: [node.os, node.arch].join('/'),
+    sha256: 'ab12'.repeat(16), busy: node.status !== 1, updated: false, updateAvailable: currentVersion !== latestVersion,
+  }
 }
 
 function workerAssetId(os: string, arch: string) {
@@ -799,6 +811,28 @@ export const handlers = [
       return HttpResponse.json({ error: 'NOT_FOUND', message: '节点不存在' }, { status: 404 })
     }
     return HttpResponse.json(toNodeInfo(n))
+  }),
+
+  domainRoute('get', '/nodes/:id/mcbot', (info) => {
+    const denied = requireAuth(info)
+    if (denied) return denied
+    const node = nodes.get(Number(info.params.id))
+    if (!node || isArchived(node)) return HttpResponse.json({ message: '节点不存在' }, { status: 404 })
+    return HttpResponse.json(mcbotStatus(node))
+  }),
+
+  domainRoute('post', '/nodes/:id/mcbot', async (info) => {
+    const denied = requireAuth(info)
+    if (denied) return denied
+    const node = nodes.get(Number(info.params.id))
+    if (!node || isArchived(node)) return HttpResponse.json({ message: '节点不存在' }, { status: 404 })
+    const target = await info.request.json() as { version?: string; sha256?: string }
+    const current = mcbotStatus(node)
+    if (current.busy || target.version !== current.latestVersion || target.sha256 !== current.sha256) {
+      return HttpResponse.json({ message: '节点繁忙或版本有变化，请重新检查' }, { status: 409 })
+    }
+    nodes.update(node.id, { mcbotVersion: current.latestVersion })
+    return HttpResponse.json({ ...current, currentVersion: current.latestVersion, updated: current.updateAvailable, updateAvailable: false })
   }),
 
   domainRoute('post', '/nodes/:id/maintenance', async (info) => {

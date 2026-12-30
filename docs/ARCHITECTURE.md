@@ -1607,6 +1607,7 @@ web/
 
 - Worker 按 `bot_worker.shards` 启动独立的 Go `mcbot` 子进程，默认单片、节点总容量 50。每片以 `JM_BOT_WORKER_MAX_BOTS` 传入独立容量。未设置 `bot_worker.binary` 时 Bot 请求失败，不影响其他节点能力。
 - `internal/worker/bot` 负责进程生命周期、批次切分、路由和快照合并；`proto/botworker.proto` 定义本机命令和事件流。子进程只接受本机 Worker 委托，不访问控制面或数据库。
+- 节点管理员经管理台或 MCP 检查 mcbot 更新。控制面通过反向隧道调 WorkerService.ManageMcbot，Worker 执行平台匹配、制品校验、准入互斥、分片切换与回滚。更新不重启 Worker 或游戏实例。
 - 连接、行为、场景、脚本与命令计划由 mcbot 执行。控制面解析编排并保留 V1 行为兼容，不再分发脚本归档或管理节点的 npm 依赖。节点运行时页仍提供 JDK 安装、登记、扫描、日志平台和采集规则。
 - Worker 依据世代丢弃旧事件和迟到回执。崩溃后按退避策略重启并重放期望运行的 Bot，连续崩溃触发熔断。详见 [本机契约](specs/botworker-grpc/api.md)。
 

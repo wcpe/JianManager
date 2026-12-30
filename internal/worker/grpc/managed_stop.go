@@ -166,7 +166,7 @@ func managedTaskKind(method string) process.StopTaskKind {
 		"DeleteFile", "RenameFile", "ChmodPath", "RemoveInstance", "DeployServerProbe", "DeployVelocityProbe":
 		return process.StopTaskFileDeployment
 	case "DownloadCore", "FetchBinary", "Store", "InstallForgeServer", "InstallJDK", "RemoveJDK",
-		"PullImage", "RemoveImage", "UpgradeWorker", "EvictArtifactCache", "ClearArtifactCache", "SetArtifactCacheCap":
+		"PullImage", "RemoveImage", "UpgradeWorker", "ManageMcbot", "EvictArtifactCache", "ClearArtifactCache", "SetArtifactCacheCap":
 		return process.StopTaskArtifactSwitch
 	case "StartInstance", "RestartInstance", "CreateInstance", "CreateBot":
 		return process.StopTaskStartup

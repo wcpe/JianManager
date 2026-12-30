@@ -29,3 +29,7 @@ Worker 按事件来源分片检查进程代次。分片重启使旧订阅失效�
 `WorkerService.RunBotScript` 接收非空的 `script_id`、显式的 `bot_uuids` 和包含 1 至 1024 个步骤的 `steps_json` 数组。目标不得重复、缺失或由 Fleet 管理。步骤的 `duration` 单位为毫秒，动作与本机 `RunScript` 一致。
 
 Worker 派发前检查整批目标，分片按序受理。某片拒绝后停止后续派发，并尝试撤回此前已受理分片上的同一脚本。已执行动作无法撤销。`success` 表示派发受理，运行进度由事件上报。
+
+## 运行时维护
+
+WorkerService.ManageMcbot 支持检查和更新。空请求只读，更新须携带服务端发布的版本和摘要。进程不接受客户端提供的地址、路径或参数。控制面接口与 MCP 见 [API 说明](../../API.md)。
