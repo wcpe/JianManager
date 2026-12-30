@@ -1,4 +1,67 @@
 {
+  "topologyCompare": {
+    "title": "GitOps 与 Beacon 拓扑核对",
+    "proxy": "代理",
+    "unknown": "待核对",
+    "absent": "未列入",
+    "instance": "实例 / 服务标识",
+    "desired": "Git 期望",
+    "published": "Beacon 已发布",
+    "live": "实时状态",
+    "links": "代理连接",
+    "result": "核对结果",
+    "entry": "公共大厅池 {{id}}",
+    "groups": "虚拟大区",
+    "pools": "服务器池",
+    "refresh": "重新核对",
+    "sampled": "核对时间 {{time}}",
+    "scoped": "只显示授权范围内的实例和连接。",
+    "search": "搜索实例、小区或虚拟大区",
+    "differences": "仅看差异 · {{count}}",
+    "summary": "显示 {{shown}} / {{total}} 台",
+    "loading": "正在读取期望、已发布和实时拓扑…",
+    "error": "无法获取核对结果，请检查权限与拓扑服务。",
+    "empty": "没有符合条件的实例",
+    "clean": "拓扑无差异",
+    "node": {
+      "online": "在线",
+      "offline": "未在线",
+      "unknown": "未知",
+      "degraded": "降级"
+    },
+    "source": {
+      "unavailable": "暂不可用",
+      "invalid": "声明无效或版本变化",
+      "conflict": "回读冲突"
+    },
+    "publication": {
+      "matched": "发布版本一致",
+      "pending": "有待发布变更",
+      "unpublished": "尚未发布",
+      "receipt_mismatch": "发布回执不一致",
+      "unknown": "发布状态未知"
+    },
+    "observation": {
+      "verified": "身份已核验",
+      "mismatch": "身份冲突",
+      "legacy": "身份未核验"
+    },
+    "issue": {
+      "jm_missing": "JM 缺少实例",
+      "git_missing": "Git 未声明",
+      "beacon_missing": "尚未发布",
+      "ambiguous": "标识不唯一",
+      "identity": "身份不符",
+      "placement": "归属不符",
+      "offline": "运行中但未上线",
+      "runtime_placement": "实时归属不符",
+      "process": "进程状态不符",
+      "alias": "代理别名不符",
+      "registration": "代理连接不符",
+      "unregistered": "未注册到代理",
+      "unmanaged": "未纳管"
+    }
+  },
   "provision": {
     "entry": "一键搭建",
     "title": "一键搭建后端子服",

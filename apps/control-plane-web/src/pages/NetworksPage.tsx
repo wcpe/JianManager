@@ -9,6 +9,7 @@ import { useInstanceSearch } from '@/api/instances'
 import { useNodes } from '@/api/nodes'
 import { useDebounced } from '@/lib/hooks/use-debounced'
 import TopologyGraph from '@/components/console/TopologyGraph'
+import TopologyComparison from '@/components/console/TopologyComparison'
 import { NetworkInstancePickerView, NetworksPageView } from '@/components/views/networks/NetworksPageView'
 import type { NetworksInstancePickerArgs, NetworkView } from '@/components/views/networks/NetworksPageView'
 
@@ -180,7 +181,7 @@ export default function NetworksPage() {
           onError: () => toast.error(t('common.error')),
         })
       }}
-      renderTopology={() => <TopologyGraph />}
+      renderTopology={() => <><TopologyComparison /><TopologyGraph /></>}
       renderInstancePicker={(args) => <NetworkInstanceCandidates {...args} />}
     />
   )

@@ -68,7 +68,7 @@ func canonicalSourcePath(namespace string) string {
 
 // 管理密钥只发往已配置地址，任何响应错误均不回显响应体。
 func (c *Client) request(ctx context.Context, method, path string, body []byte) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, method, c.endpoint+"/admin/v2/topology/"+path, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, method, c.endpoint+path, bytes.NewReader(body))
 	if err != nil {
 		return nil, ErrRejected
 	}
@@ -102,7 +102,7 @@ func (c *Client) request(ctx context.Context, method, path string, body []byte) 
 }
 
 func (c *Client) Current(ctx context.Context, namespace string) (Current, error) {
-	raw, err := c.request(ctx, http.MethodGet, "current?namespace="+url.QueryEscape(namespace), nil)
+	raw, err := c.request(ctx, http.MethodGet, "/admin/v2/topology/current?namespace="+url.QueryEscape(namespace), nil)
 	if err != nil {
 		return Current{}, err
 	}
@@ -168,7 +168,7 @@ func (c *Client) Publish(ctx context.Context, in ApplyRequest) (Current, error) 
 		if curr.Revision != in.ExpectedRevision || curr.ManifestDigest != in.ExpectedDigest {
 			return Current{}, ErrDrift
 		}
-		_, err = c.request(ctx, http.MethodPost, "apply", raw)
+		_, err = c.request(ctx, http.MethodPost, "/admin/v2/topology/apply", raw)
 		if err != nil && !errors.Is(err, ErrUnavailable) {
 			return Current{}, err
 		}

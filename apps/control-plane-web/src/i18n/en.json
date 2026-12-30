@@ -1,4 +1,67 @@
 {
+  "topologyCompare": {
+    "title": "GitOps and Beacon topology",
+    "proxy": "Proxy",
+    "unknown": "Unknown",
+    "absent": "Missing",
+    "instance": "Instance / server ID",
+    "desired": "Git desired",
+    "published": "Beacon published",
+    "live": "Live status",
+    "links": "Proxy connections",
+    "result": "Findings",
+    "entry": "Entry lobby {{id}}",
+    "groups": "Route groups",
+    "pools": "Pools",
+    "refresh": "Recheck",
+    "sampled": "Checked at {{time}}",
+    "scoped": "Only authorized instances and their connections are shown.",
+    "search": "Search instances, zones or groups",
+    "differences": "Differences only · {{count}}",
+    "summary": "Showing {{shown}} / {{total}}",
+    "loading": "Reading desired, published and live topology…",
+    "error": "Could not compare topology. Check your access and service availability.",
+    "empty": "No matching instances",
+    "clean": "Topology matches",
+    "node": {
+      "online": "Online",
+      "offline": "Offline",
+      "unknown": "Unknown",
+      "degraded": "Degraded"
+    },
+    "source": {
+      "unavailable": "Unavailable",
+      "invalid": "Invalid or stale declaration",
+      "conflict": "Readback conflict"
+    },
+    "publication": {
+      "matched": "Revision matches",
+      "pending": "Pending changes",
+      "unpublished": "Not published",
+      "receipt_mismatch": "Receipt mismatch",
+      "unknown": "Publish status unknown"
+    },
+    "observation": {
+      "verified": "Identity verified",
+      "mismatch": "Identity conflict",
+      "legacy": "Identity unverified"
+    },
+    "issue": {
+      "jm_missing": "Missing instance",
+      "git_missing": "Missing declaration",
+      "beacon_missing": "Not published",
+      "ambiguous": "Ambiguous binding",
+      "identity": "Identity differs",
+      "placement": "Placement differs",
+      "offline": "Running but offline",
+      "runtime_placement": "Live placement differs",
+      "process": "Process differs",
+      "alias": "Alias differs",
+      "registration": "Edges differ",
+      "unregistered": "Not registered",
+      "unmanaged": "Unmanaged"
+    }
+  },
   "provision": {
     "entry": "Provision",
     "title": "Provision Backend Server",
