@@ -317,7 +317,7 @@ func (scan *configScan) file(name string, info fs.FileInfo) (code string) {
 	if err := gitopsconfig.ValidateSampleText(text); err != nil {
 		return sampleSensitive
 	}
-	file := &workerpb.GitOpsConfigFile{Path: name, SizeBytes: info.Size(), ModTime: info.ModTime().Unix(), Sha256: hash}
+	file := &workerpb.GitOpsConfigFile{SemanticSha256: gitopsconfig.SemanticDigest(name, text), Path: name, SizeBytes: info.Size(), ModTime: info.ModTime().Unix(), Sha256: hash}
 	if scan.content {
 		file.Content = data
 	}

@@ -1813,6 +1813,8 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 
 大厅后端可声明 `lobbyClusterId`。其值须与本命名空间 `base/entry.yaml` 中的大厅池编号一致，入口清单成员必须完整且互斥于小区、虚拟大区和选服池。Beacon 核对现有归属，成员变更仍由资产管理流程办理。
 
+漂移列表支持按 `state=equivalent` 筛选。该状态要求有效的采样时间、进程代次、两个不同的文件摘要以及相同的语义摘要。原始摘要仍展示给操作者。`reason=semantic_match` 表示配置值等价。密钥、歧义配置或旧版 Worker 缺少语义证明时保持原有的漂移或未知判据。
+
 实例目录导入使用 `POST /api/v1/gitops/imports/preview`。请求指定 `sourceType=instance_git`、`sourceId`、当前绑定提交 `revision`、`environment` 和 `instanceId`。JM 根据实例名称定位 `environments/<env>/instances/<name>/instance.yaml`。实例需要匹配的 `environment` 和 `namespace` 标签，代理还要有 `platform:velocity`。角色、目录、端口或允许清单不匹配时拒绝导入。后端仅读取 `files/server.properties` 和 `files/config/` 下的允许文件，代理只读取 `files/velocity.toml`。此来源不与旧配置层、类型或采集批次混用。
 
 同一来源、实例路径与文件摘要未变时，新提交重新确认并接管会在原记录上推进版本，随后由 Worker 重新采样。只交付实例配置时，创建清单可省略 `artifactLockId`，服务端将绑定提交和已接管的精确文件集合。每个文件都会回读，内容一致时跳过写入。仅落盘时，目标停在 `readback_ok`，激活步骤标记为 `skipped`。

@@ -163,7 +163,7 @@ func validateSample(req *workerpb.SampleGitOpsConfigRequest, out *workerpb.Sampl
 			return sampleFailure{ErrPayloadTooLarge, "too_large"}
 		}
 		total += f.SizeBytes
-		if !sampleDigest.MatchString(f.Sha256) || f.SizeBytes == 0 && f.Sha256 != importDigest("") {
+		if (f.SemanticSha256 != "" && !sampleDigest.MatchString(f.SemanticSha256)) || !sampleDigest.MatchString(f.Sha256) || f.SizeBytes == 0 && f.Sha256 != importDigest("") {
 			return sampleFailure{ErrSourceChanged, "invalid_digest"}
 		}
 		if req.IncludeContent {
