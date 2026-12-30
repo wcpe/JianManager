@@ -80,6 +80,8 @@ const (
 	containerManagedLabelValue = "true"
 	// containerInstanceLabelKey 记录容器所属实例 UUID，供与容器名交叉核对。
 	containerInstanceLabelKey = "com.jianmanager.instance"
+	// 同一个引擎可以供多套部署、多个节点使用，实例名不能证明所属节点。
+	containerWorkerLabelKey = "com.jianmanager.worker"
 )
 
 // containerName 返回实例对应的容器名（jianmanager-<uuid>）。
@@ -156,6 +158,10 @@ func (d *dockerStrategy) Start(ctx context.Context) error {
 	}
 
 	exposed, bindings := portConfig(d.spec.PortMappings)
+	owner, err := d.mgr.dockerOwner()
+	if err != nil {
+		return fmt.Errorf("确定容器所属节点失败: %w", err)
+	}
 
 	cfg := &containertypes.Config{
 		Image:        image,
@@ -166,6 +172,7 @@ func (d *dockerStrategy) Start(ctx context.Context) error {
 		Labels: map[string]string{
 			containerManagedLabelKey:  containerManagedLabelValue,
 			containerInstanceLabelKey: d.spec.UUID,
+			containerWorkerLabelKey:   owner,
 		},
 		// tty=false + 三路 attach：stdout/stderr 多路复用，便于分流到日志采集。
 		Tty:          false,
@@ -227,6 +234,12 @@ func (d *dockerStrategy) Start(ctx context.Context) error {
 		d.closeAttachLocked()
 		return err
 	}
+	// Engine 可能执行启动后丢失回执。发令前必须先留下可跨 Worker 代次核对的容器 ID。
+	if err := d.mgr.saveDockerRun(d.spec.UUID, d.containerID); err != nil {
+		d.closeAttachLocked()
+		d.state = StateCrashed
+		return fmt.Errorf("记录容器启动信息失败: %w", err)
+	}
 	if err := d.cli.ContainerStart(ctx, d.containerID, containertypes.StartOptions{}); err != nil {
 		// 不重放启动。按本次创建返回的 ID 复核，不能以请求取消推断新容器没有运行。
 		d.state = StateStarting
@@ -276,6 +289,7 @@ func (d *dockerStrategy) confirmStartLocked() InstanceState {
 	info, err := d.cli.ContainerInspect(ctx, d.containerID)
 	switch {
 	case errdefs.IsNotFound(err):
+		d.mgr.forgetDockerRun(d.containerID)
 		d.containerID = ""
 	case err != nil || info.ContainerJSONBase == nil || info.State == nil:
 		return StateStarting
@@ -288,6 +302,7 @@ func (d *dockerStrategy) confirmStartLocked() InstanceState {
 		if err != nil && !errdefs.IsNotFound(err) {
 			return StateStarting
 		}
+		d.mgr.forgetDockerRun(d.containerID)
 		d.containerID = ""
 	case info.State.Status != "exited" && !info.State.Dead:
 		return StateStarting
@@ -358,7 +373,10 @@ func (d *dockerStrategy) waitLoop(cli client.APIClient, containerID string) {
 	// 容器退出码取自 ContainerWait（docker 记容器退出码）；Wait 出错无法获知时取 -1。
 	var exitCode int64 = -1
 	select {
-	case st := <-statusCh:
+	case st, ok := <-statusCh:
+		if ok && st.Error == nil {
+			d.mgr.forgetDockerRun(containerID)
+		}
 		exitCode = st.StatusCode
 	case err := <-errCh:
 		slog.Debug("ContainerWait 错误", "instanceId", d.spec.UUID, "err", err)
@@ -457,7 +475,7 @@ func (d *dockerStrategy) Kill() error {
 	d.mu.Unlock()
 
 	if cli == nil || containerID == "" {
-		return verifyDetachedDocker(d.spec.UUID)
+		return verifyDetachedDocker(d.mgr, d.spec.UUID)
 	}
 	// 强制终止并删除容器，确保停止后端口/卷彻底释放（停/删干净）。
 	if err := cli.ContainerKill(context.Background(), containerID, "SIGKILL"); err != nil {
@@ -466,6 +484,7 @@ func (d *dockerStrategy) Kill() error {
 	if err := cli.ContainerRemove(context.Background(), containerID, containertypes.RemoveOptions{Force: true}); err != nil && !errdefs.IsNotFound(err) {
 		return err
 	}
+	d.mgr.forgetDockerRun(containerID)
 	return nil
 }
 
@@ -625,7 +644,7 @@ func dockerContainerRunning(ctx context.Context, name string) (bool, error) {
 
 // 重连后内存中可能没有容器句柄。不能将句柄丢失当作已经停服，
 // 尤其不能在 Docker 不可达或容器仍在运行时允许删除挂载的目录。
-func verifyDetachedDocker(uuid string) error {
+func verifyDetachedDocker(m *Manager, uuid string) error {
 	cli, err := dockerClientFromEnv()
 	if err != nil {
 		return err
@@ -633,7 +652,7 @@ func verifyDetachedDocker(uuid string) error {
 	defer cli.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	d := dockerStrategy{cli: cli, spec: CommandSpec{UUID: uuid}}
+	d := dockerStrategy{mgr: m, cli: cli, spec: CommandSpec{UUID: uuid}}
 	return d.removeExistingContainer(ctx)
 }
 
@@ -652,12 +671,18 @@ func (d *dockerStrategy) removeExistingContainer(ctx context.Context) error {
 			if c.ID == "" || c.Labels[containerManagedLabelKey] != containerManagedLabelValue || c.Labels[containerInstanceLabelKey] != d.spec.UUID {
 				return fmt.Errorf("同名容器 %s 无法确认属于当前实例，请先核对", d.containerName())
 			}
+			if owner := c.Labels[containerWorkerLabelKey]; owner != "" {
+				if current, err := d.mgr.dockerOwner(); err != nil || current != owner {
+					return fmt.Errorf("同名容器 %s 不属于当前节点，请先核对", d.containerName())
+				}
+			}
 			if c.State != "exited" && c.State != "dead" && c.State != "created" {
 				return fmt.Errorf("同名容器 %s 尚未退出，请先核对运行状态", d.containerName())
 			}
 			if err := d.cli.ContainerRemove(ctx, c.ID, containertypes.RemoveOptions{}); err != nil && !errdefs.IsNotFound(err) {
 				return fmt.Errorf("清理已停止容器失败: %w", err)
 			}
+			d.mgr.forgetDockerRun(c.ID)
 			return nil
 		}
 	}

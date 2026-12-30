@@ -236,7 +236,7 @@ func dialInstance(pidDir string, target instanceInfo) (net.Conn, error) {
 	if err != nil || !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("实例 PID 记录无效")
 	}
-	conn, err := daemon.Dial(addr)
+	conn, err := dialInstancePeer(pidDir, target, addr)
 	if err != nil {
 		return nil, err
 	}
@@ -245,10 +245,6 @@ func dialInstance(pidDir string, target instanceInfo) (net.Conn, error) {
 		current.SocketAddr != target.SocketAddr || (current.InstanceUUID != "" && current.InstanceUUID != target.UUID) {
 		_ = conn.Close()
 		return nil, fmt.Errorf("实例 PID 记录已变化，拒绝发送命令")
-	}
-	if err := verifyInstancePeer(conn, target.WrapperPID, info, pidDir); err != nil {
-		_ = conn.Close()
-		return nil, err
 	}
 	return conn, nil
 }

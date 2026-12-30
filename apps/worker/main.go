@@ -381,7 +381,7 @@ func runWorker(ctx context.Context, shutdown context.CancelFunc) error {
 	}
 
 	// 所有 Worker 出站 gRPC 连接共享同一传输策略；TLS 配置错误时拒绝启动，绝不降级明文。
-	dialer, err := cfg.GRPC.TLS.Dialer()
+	dialer, err := cfg.PanelDialer()
 	if err != nil {
 		return fmt.Errorf("gRPC TLS 配置无效，拒绝启动: %w", err)
 	}
@@ -1786,6 +1786,10 @@ func multilineRuleSource(cfg *workercfg.Config) string {
 // 在首次发起连接前校验面板绑定。首注册只有收到成功回执后才保存绑定，避免拒绝时留下假身份。
 func checkManagedBinding(etcDir, addr string, cfg *workercfg.Config, hasIdentity bool) (register.Binding, error) {
 	var empty register.Binding
+	dialer, err := cfg.PanelDialer()
+	if err != nil {
+		return empty, err
+	}
 	binding, err := register.LoadBinding(etcDir)
 	if err != nil {
 		return empty, err
@@ -1794,7 +1798,7 @@ func checkManagedBinding(etcDir, addr string, cfg *workercfg.Config, hasIdentity
 		if _, err := os.Lstat(filepath.Join(etcDir, "jmctl-enroll.token.inflight")); !os.IsNotExist(err) || binding != nil {
 			return empty, fmt.Errorf("上次注册结果待核对，禁止重新提交")
 		}
-		first, err := register.NewBinding(addr, cfg.GRPC.TLS)
+		first, err := register.BindingFromDialer(addr, dialer)
 		if err != nil {
 			return empty, err
 		}
@@ -1806,11 +1810,8 @@ func checkManagedBinding(etcDir, addr string, cfg *workercfg.Config, hasIdentity
 	if binding == nil {
 		return empty, fmt.Errorf("已有节点身份但面板绑定缺失，需先核对原部署")
 	}
-	if err := binding.ValidateCurrent(addr, cfg.GRPC.TLS); err != nil {
+	if err := binding.ValidateDialer(addr, dialer); err != nil {
 		return empty, fmt.Errorf("面板绑定发生漂移，拒绝重连: %w", err)
-	}
-	if binding.TLSEnabled && binding.CAFingerprint == "" && cfg.GRPC.TLS.CAFile != "" {
-		return empty, fmt.Errorf("面板 CA 信任来源已改变，拒绝重连")
 	}
 	return *binding, nil
 }

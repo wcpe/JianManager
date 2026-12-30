@@ -10,6 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -88,6 +90,49 @@ func TestBackupRestoreResumeWithEmptyOriginals(t *testing.T) {
 	require.NoError(t, checkPendingRestore(b.root))
 }
 
+func TestBackupRestoreMissingRegisteredConfig(t *testing.T) {
+	b := newBackupFixture(t)
+	target, err := b.capture("", "backup")
+	require.NoError(t, err)
+	cfg := filepath.Join(b.root, "cp", "control-plane.yml")
+	etc := filepath.Join(b.root, "cp", "data", "etc")
+	require.NoError(t, os.Remove(cfg))
+	require.NoError(t, os.RemoveAll(etc))
+	original, restoreOriginal := inspectRepairService, inspectRestoreService
+	t.Cleanup(func() { inspectRepairService, inspectRestoreService = original, restoreOriginal })
+	inspectRepairService = func(ctx context.Context, root string, c jmctlManifestComponent) (registrationState, error) {
+		if c.Role == "control-plane" {
+			for _, name := range []string{cfg, etc} {
+				if _, err := os.Lstat(name); err != nil {
+					return registrationState{}, err
+				}
+			}
+		}
+		return original(ctx, root, c)
+	}
+	stopped, checks := false, 0
+	inspectRestoreService = func(_ context.Context, root string, c jmctlManifestComponent, allowed map[string]string, source string) (registrationState, error) {
+		checks++
+		require.Equal(t, b.root, root)
+		require.Equal(t, "control-plane", c.Role)
+		require.Equal(t, target.Files, allowed)
+		require.Equal(t, target.Directory, source)
+		return registrationState{Stopped: stopped}, nil
+	}
+	args := []string{"--dir", b.root, "--from", target.Directory}
+	require.Error(t, runBackup("backup", []string{"--dir", b.root}))
+	require.Zero(t, checks)
+	require.Error(t, runBackup("restore", append(args, "--yes")))
+	require.Positive(t, checks)
+	stopped = true
+	require.NoError(t, runBackup("restore", args))
+	require.NoFileExists(t, cfg)
+	require.NoDirExists(t, etc)
+	require.NoError(t, runBackup("restore", append(args, "--yes")))
+	require.NoError(t, b.verifyFiles(b.root, target))
+	require.NoError(t, checkBackupPrivate(etc))
+}
+
 func TestBackupRestoreInterrupted(t *testing.T) {
 	b := newBackupFixture(t)
 	db, wal := "cp/data/jianmanager.db", "cp/data/jianmanager.db-wal"
@@ -158,12 +203,62 @@ func TestBackupRestoreProcessExit(t *testing.T) {
 			require.Equal(t, 74, cmd.ProcessState.ExitCode(), string(out))
 			require.ErrorIs(t, checkPendingRestore(b.root), errPartial)
 			checkRepairBytes(t, filepath.Join(b.root, db), phase)
+			entries, err := os.ReadDir(b.index)
+			require.NoError(t, err)
+			for _, entry := range entries {
+				if strings.HasPrefix(entry.Name(), "restore-") {
+					require.NoFileExists(t, filepath.Join(b.index, entry.Name(), "cp/control-plane.yml"))
+				}
+			}
+			// 已换名或已暂存的文件不能因续办再复制。模拟没有空间创建新的副本。
+			copyFile := copySnapshotFile
+			t.Cleanup(func() { copySnapshotFile = copyFile })
+			copySnapshotFile = func(src, dst *os.Root, rel string) (string, error) {
+				if dst != nil {
+					return "", syscall.ENOSPC
+				}
+				return copyFile(src, dst, rel)
+			}
 			require.NoError(t, runBackup("restore", []string{"--dir", b.root, "--from", target.Directory, "--yes"}))
 			require.NoError(t, checkPendingRestore(b.root))
+			entries, err = os.ReadDir(b.index)
+			require.NoError(t, err)
+			for _, entry := range entries {
+				require.False(t, strings.HasPrefix(entry.Name(), "restore-"))
+			}
 			require.NoError(t, b.verifyFiles(b.root, target))
 			records, err := b.list()
 			require.NoError(t, err)
 			require.Len(t, records, 2)
+		})
+	}
+}
+
+func TestBackupOutputVolumeBeforeAndAfterCreation(t *testing.T) {
+	for _, when := range []string{"parent", "created"} {
+		t.Run(when, func(t *testing.T) {
+			b := newBackupFixture(t)
+			parent := t.TempDir()
+			dest := filepath.Join(parent, "new")
+			old := probeBackupVolume
+			t.Cleanup(func() { probeBackupVolume = old })
+			probeBackupVolume = func(path string) error {
+				if when == "parent" && sameJmctlPath(path, parent) {
+					return syscall.EXDEV
+				}
+				if when == "created" && sameJmctlPath(path, dest) {
+					if _, e := os.Stat(path); e == nil {
+						items, err := os.ReadDir(path)
+						require.NoError(t, err)
+						require.Empty(t, items)
+						return syscall.EXDEV
+					}
+				}
+				return old(path)
+			}
+			_, err := b.capture(dest, "backup")
+			require.ErrorIs(t, err, syscall.EXDEV)
+			require.NoDirExists(t, dest)
 		})
 	}
 }

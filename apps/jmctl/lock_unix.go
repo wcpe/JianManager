@@ -27,3 +27,23 @@ func lockDeploymentName(name string) (func(), error) {
 }
 
 func lockFile(f *os.File) error { return unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB) }
+
+// 抽象名称隔离于网络命名空间。共享同一本机目录的维护进程还须在同一个 inode 上互斥。
+func lockDeploymentDirectory(path string, expected os.FileInfo) (func(), error) {
+	dir, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	info, err := dir.Stat()
+	if err == nil && !os.SameFile(info, expected) {
+		err = errJmctlManifestUnsafe
+	}
+	if err == nil {
+		err = lockFile(dir)
+	}
+	if err != nil {
+		_ = dir.Close()
+		return nil, err
+	}
+	return func() { _ = dir.Close() }, nil
+}

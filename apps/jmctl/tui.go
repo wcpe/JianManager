@@ -211,6 +211,9 @@ func tuiDeploymentLabel(c jmctlDeploymentCandidate) string {
 	label := "未受管 · 只读"
 	if c.CanManage() {
 		label = "受管"
+		if c.Manifest != nil && c.Manifest.PendingInstall != nil {
+			label = "受管 · 安装待续办"
+		}
 	} else if c.Kind == "conflict" {
 		label = "归属冲突 · 只读"
 	}
@@ -228,7 +231,10 @@ func (ui *jmctlTUI) manage(c jmctlDeploymentCandidate) string {
 	ui.execute("status", overview...)
 	var targets []jmctlDiscoveredComponent
 	var items []tuiItem
-	if c.CanManage() {
+	pending := c.CanManage() && c.Manifest != nil && c.Manifest.PendingInstall != nil
+	if pending {
+		items = append(items, tuiItem{"resume-install", "续办上次安装"})
+	} else if c.CanManage() {
 		for _, component := range c.Components {
 			var label string
 			switch component.Role {
@@ -253,7 +259,7 @@ func (ui *jmctlTUI) manage(c jmctlDeploymentCandidate) string {
 		items = append(items, tuiItem{"install", "添加组件"})
 	}
 	items = append(items, tuiItem{"status", "刷新状态"}, tuiItem{"doctor", "诊断"}, tuiItem{"select", "选择其他部署或新装"})
-	if c.CanManage() {
+	if c.CanManage() && !pending {
 		items = append(items, tuiItem{"check-update", "检查更新"}, tuiItem{"upgrade", "整套升级"},
 			tuiItem{"rollback", "整套回滚"}, tuiItem{"backup", "备份与恢复"}, tuiItem{"services", "批量启停与自启"})
 	} else if c.Kind == "legacy" {
@@ -280,6 +286,8 @@ func (ui *jmctlTUI) manage(c jmctlDeploymentCandidate) string {
 		ui.execute("doctor", overview...)
 	case "install":
 		ui.install(&c, nil)
+	case "resume-install":
+		ui.resumeInstall(c)
 	case "import":
 		return ui.importLegacy(c.Root)
 	case "backup":

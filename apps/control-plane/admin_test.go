@@ -69,6 +69,40 @@ func TestManagedControlPlaneImportedJWT(t *testing.T) {
 	}
 }
 
+func TestManagedPanelDatabaseMatchesServiceAndAccountCommands(t *testing.T) {
+	cfg, _, db := managedPanelFiles(t)
+	other := filepath.Join(t.TempDir(), "other.db")
+	for _, tc := range []struct{ key, value string }{
+		{"JIANMANAGER_DATABASE_DSN", other},
+		{"JIANMANAGER_DATABASE_DRIVER", "mysql"},
+		{dataroot.EnvVar, t.TempDir()},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			t.Setenv(tc.key, tc.value)
+			_, err := loadControlPlaneConfig(cfg)
+			require.ErrorContains(t, err, "不匹配")
+			var out bytes.Buffer
+			err = runResetPassword([]string{"-c", cfg, "-list", "--json"}, strings.NewReader(""), &out)
+			require.ErrorContains(t, err, "不匹配")
+			require.Empty(t, out.String())
+			require.NoFileExists(t, other)
+			require.NoFileExists(t, db)
+		})
+	}
+	ok, err := loadControlPlaneConfig(cfg)
+	require.NoError(t, err)
+	require.Equal(t, db, ok.Database.DSN)
+	require.NoFileExists(t, db)
+	require.NoError(t, os.WriteFile(db, nil, 0600))
+	_, err = loadControlPlaneConfig(cfg)
+	require.ErrorContains(t, err, "空文件")
+	t.Setenv("JIANMANAGER_JMCTL_MANAGED", "0")
+	t.Setenv("JIANMANAGER_DATABASE_DSN", other)
+	legacy, err := loadControlPlaneConfig(cfg)
+	require.NoError(t, err)
+	require.Equal(t, other, legacy.Database.DSN)
+}
+
 func TestPanelResetPasswordStdinAndLegacy(t *testing.T) {
 	cfg, _, path := managedPanelFiles(t)
 	db, err := database.New(config.DatabaseConfig{Driver: "sqlite", DSN: path})

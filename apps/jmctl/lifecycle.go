@@ -105,10 +105,12 @@ func manageObservedService(ctx context.Context, target serviceTarget, action ser
 	stopping := action == serviceStop || action == serviceRestart && before.Running
 	if stopping {
 		if err := issueServiceCommand(ctx, target, serviceStop); err != nil {
-			if ctx.Err() != nil {
-				return result, errors.Join(errPartial, ctx.Err(), err)
+			// 调用方退出或总线断连不代表服务管理器未收到停机指令。只有明确拒绝或命令未启动才可取消。
+			var startErr *exec.Error
+			if errors.Is(err, ErrServicePermission) || errors.Is(err, ErrServiceUnsupported) || errors.As(err, &startErr) {
+				return result, err
 			}
-			return result, err
+			return result, errors.Join(errPartial, ctx.Err(), err)
 		}
 		if err := waitServiceState(ctx, target, false); err != nil {
 			return result, errors.Join(errPartial, err)

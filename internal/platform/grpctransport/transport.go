@@ -2,6 +2,7 @@
 package grpctransport
 
 import (
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
@@ -49,7 +50,13 @@ type ClientTLS struct {
 
 // Dialer 在启动时构造一次。零值兼容旧的明文部署，重连始终使用同一套凭据。
 type Dialer struct {
-	creds credentials.TransportCredentials
+	creds                     credentials.TransportCredentials
+	serverName, caFingerprint string
+}
+
+// TLSIdentity 只返回创建这套连接凭据时实际使用的非秘密绑定信息。
+func (d Dialer) TLSIdentity() (enabled bool, serverName, caFingerprint string) {
+	return d.creds != nil, d.serverName, d.caFingerprint
 }
 
 // Dialer 仅在指定 CA 文件时替换系统根。服务名为空时由 gRPC 根据目标地址推导。
@@ -64,6 +71,7 @@ func (c ClientTLS) Dialer() (Dialer, error) {
 		}
 	}
 	cfg := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: c.ServerName}
+	dialer := Dialer{serverName: c.ServerName}
 	if c.CAFile != "" {
 		data, err := os.ReadFile(c.CAFile)
 		if err != nil {
@@ -73,8 +81,10 @@ func (c ClientTLS) Dialer() (Dialer, error) {
 		if !cfg.RootCAs.AppendCertsFromPEM(data) {
 			return Dialer{}, fmt.Errorf("grpc.tls.ca_file 中没有有效的 PEM 证书")
 		}
+		dialer.caFingerprint = fmt.Sprintf("%x", sha256.Sum256(data))
 	}
-	return Dialer{creds: credentials.NewTLS(cfg)}, nil
+	dialer.creds = credentials.NewTLS(cfg)
+	return dialer, nil
 }
 
 // NewClient 创建独立连接，保留各调用方自己的超时、重试与关闭时机。

@@ -41,6 +41,8 @@ func usage() {
   jmctl cp open [--dir DIR]
   jmctl worker list [--dir DIR]
   jmctl worker enroll [--dir DIR] [--name NAME] [--token-stdin]
+  jmctl worker fix-tls --dir DIR --name NAME --grpc-tls-ca-file FILE
+    [--grpc-tls-server-name HOST] [--yes]  预览或修正尚未注册的同机节点 TLS 信任
   jmctl worker stop|restart [--preview --json] [--accept-impact FINGERPRINT]
   jmctl cp|worker logs [--lines N] [-f]
   jmctl cp|worker repair [--source DIR]     同版修复

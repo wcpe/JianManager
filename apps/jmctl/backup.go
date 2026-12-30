@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
@@ -38,6 +39,8 @@ type backupTarget struct {
 	root, index, version, components string
 	manifest                         *jmctlManifest
 	services                         []componentTarget
+	restoreFiles                     map[string]string
+	restoreDirectory                 string
 }
 
 func runBackup(action string, args []string) error {
@@ -88,13 +91,15 @@ func runBackup(action string, args []string) error {
 			return e
 		}
 		defer unlock()
-		if err = b.prepare(); err == nil {
-			switch action {
-			case "backup":
+		switch action {
+		case "backup":
+			if err = b.prepare(); err == nil {
 				var m backupManifest
 				m, err = b.capture(output, "backup")
 				records = []backupRecord{m.backupRecord}
-			case "restore":
+			}
+		case "restore":
+			if err = b.prepareComponents(); err == nil {
 				if !yes {
 					result = "preview"
 				}
@@ -135,6 +140,15 @@ func runBackup(action string, args []string) error {
 }
 
 func (b *backupTarget) prepare() error {
+	if err := b.prepareComponents(); err != nil {
+		return err
+	}
+	return b.checkStopped()
+}
+
+func (b *backupTarget) prepareComponents() error {
+	b.restoreFiles = nil
+	b.restoreDirectory = ""
 	services, tool, err := repairTargets(b.root, b.manifest, "", "")
 	if err != nil {
 		return err
@@ -162,7 +176,7 @@ func (b *backupTarget) prepare() error {
 		return err
 	}
 	b.components = fmt.Sprintf("%x", sha256.Sum256(data))
-	return b.checkStopped()
+	return nil
 }
 
 func (b backupTarget) checkStopped() error {
@@ -174,7 +188,7 @@ func (b backupTarget) checkStopped() error {
 		return errors.New("安装清单已变化，请重新核对部署")
 	}
 	for _, t := range b.services {
-		if err := checkRepairStopped(t); err != nil {
+		if err := b.checkComponentStopped(t); err != nil {
 			return fmt.Errorf("无法确认组件停机，请先安全停止服务: %w", err)
 		}
 		if t.Role == "worker" {
@@ -186,6 +200,22 @@ func (b backupTarget) checkStopped() error {
 		}
 	}
 	return nil
+}
+
+// 仅文件缺失或现有 Worker 配置损坏时，按已登记的恢复源重试。权限、运行状态、注册冲突均不可放宽。
+func (b backupTarget) checkComponentStopped(t componentTarget) error {
+	err := checkRepairStopped(t)
+	if len(b.restoreFiles) == 0 || (!errors.Is(err, os.ErrNotExist) && !errors.Is(err, errServiceWorkerConfig)) {
+		return err
+	}
+	state, err := inspectRestoreService(context.Background(), t.Root, t.Component, b.restoreFiles, b.restoreDirectory)
+	if err != nil {
+		return err
+	}
+	if !state.Stopped {
+		return fmt.Errorf("服务 %s 尚未停止，拒绝恢复", componentServiceUnit(t))
+	}
+	return checkUpgradeWorkerStopped(t)
 }
 
 // 部署 ID 是路径派生值。另在本次部署中保存私有摘要登记，快照自带的摘要不能作为信任依据。
@@ -214,6 +244,12 @@ func (b backupTarget) capture(output, kind string) (backupManifest, error) {
 			_ = os.RemoveAll(dir)
 		}
 	}()
+	if _, err := localSnapshotPath(dir); err != nil {
+		return m, err
+	}
+	if err := checkBackupPrivate(dir); err != nil {
+		return m, err
+	}
 	m.Directory = dir
 	m.Files, err = b.collect(b.root, dir)
 	if err != nil {

@@ -188,7 +188,11 @@ func collectServerStatus(dataDir string, withDisk bool, services func() []servic
 	}
 
 	if services == nil {
-		st.Services = detectServicesForRoot(st.DataRoot)
+		if dataDir != "" || os.Getenv(dataroot.EnvVar) != "" {
+			st.Services = detectServicesForRoot(st.DataRoot)
+		} else {
+			st.Services = detectServices()
+		}
 	} else {
 		st.Services = services()
 	}

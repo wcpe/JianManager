@@ -1,6 +1,7 @@
 package process
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -26,6 +27,10 @@ func TestDaemonStrategy_StopSendsDisableRestartFirst(t *testing.T) {
 	ln, err := daemon.Listen(addr)
 	require.NoError(t, err)
 	defer ln.Close()
+	// 替身与真实 wrapper 一样在接受连接前发布进程归属。
+	require.NoError(t, daemon.NewPIDFile(daemon.PIDFileName(pidDir, uuid)).WriteRecord(daemon.PIDRecord{
+		InstanceUUID: uuid, WrapperPID: os.Getpid(), SocketAddr: addr, WorkDir: pidDir,
+	}))
 
 	frames := make(chan string, 8)
 	go func() {

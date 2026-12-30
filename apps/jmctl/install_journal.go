@@ -21,11 +21,19 @@ import (
 	"github.com/google/uuid"
 )
 
-// 只保存安装参数摘要和文件摘要。实际发布目标必须从已验证的组件重新计算。
+// 续办保留非秘密选项，不保存凭据、私钥内容或临时解包目录。所有发布目标仍由组件重新计算。
 type pendingInstall struct {
-	Added int               `json:"added"`
-	Plan  string            `json:"plan"`
-	Files map[string]string `json:"files,omitempty"`
+	Added int                 `json:"added"`
+	Plan  string              `json:"plan"`
+	Files map[string]string   `json:"files,omitempty"`
+	Input *installResumeInput `json:"input,omitempty"`
+}
+
+type installResumeInput struct {
+	Mode        InstallMode    `json:"mode"`
+	Worker      string         `json:"worker,omitempty"`
+	LocalSource string         `json:"localSource,omitempty"`
+	Options     InstallOptions `json:"options"`
 }
 
 type installFile struct {
@@ -65,6 +73,13 @@ func (c *installChange) fingerprint(p *InstallPlan) (string, error) {
 		return "", err
 	}
 	return fmt.Sprintf("%x", sha256.Sum256(data)), nil
+}
+
+// 早期指纹保留用户输入的相对路径。仅恢复原参数拼写，绑定、配置和制品仍取本次实测值。
+func (c *installChange) legacyFingerprint(p *InstallPlan) (string, error) {
+	legacy := *p
+	legacy.Request.Options = p.rawOptions
+	return c.fingerprint(&legacy)
 }
 
 func (c *installChange) planFiles(p *InstallPlan) error {
@@ -116,6 +131,12 @@ func (c *installChange) planFiles(p *InstallPlan) error {
 		if err != nil {
 			return err
 		}
+		if old.PendingInstall.Input == nil && old.PendingInstall.Plan != digest {
+			digest, err = c.legacyFingerprint(p)
+			if err != nil {
+				return err
+			}
+		}
 		if len(c.add) != old.PendingInstall.Added || old.PendingInstall.Plan != digest ||
 			!reflect.DeepEqual(c.manifest.Components, old.Components) ||
 			old.LastOperation.Version != p.Manifest.Version || old.LastOperation.SourceType != p.Request.SourceType {
@@ -152,8 +173,26 @@ func (c *installChange) checkInitialRoot(p *InstallPlan) error {
 		return err
 	}
 	prefix := initialInstallPrefix(digest)
+	var legacyPrefix string
+	if len(entries) > 0 && !reflect.DeepEqual(p.rawOptions, p.Request.Options) {
+		sum, err := c.legacyFingerprint(p)
+		if err != nil {
+			return err
+		}
+		legacyPrefix = initialInstallPrefix(sum)
+	}
 	for _, entry := range entries {
+		// 导入器已核对旧部署和该次导入的暂存记录。普通安装没有这项许可。
+		if p.Request.importStage == ".jmctl-import-pending" && entry.Name() == p.Request.importStage && entry.IsDir() {
+			dir := filepath.Join(p.Root, entry.Name())
+			if rejectInstallLinks(dir) == nil && checkBackupPrivate(dir) == nil {
+				continue
+			}
+		}
 		suffix, match := strings.CutPrefix(entry.Name(), prefix)
+		if !match && legacyPrefix != "" {
+			suffix, match = strings.CutPrefix(entry.Name(), legacyPrefix)
+		}
 		_, parseErr := strconv.ParseUint(suffix, 10, 32)
 		info, statErr := entry.Info()
 		if !match || parseErr != nil || statErr != nil || !info.Mode().IsRegular() || isInstallLink(info) {
@@ -186,12 +225,21 @@ func (c *installChange) checkpoint(p *InstallPlan, phase string, files map[strin
 		if err != nil {
 			return err
 		}
-		manifest.PendingInstall = &pendingInstall{Added: len(c.add), Plan: digest, Files: files}
+		input := &installResumeInput{Mode: p.Request.Mode, Worker: p.Request.WorkerName, Options: p.Request.Options}
+		input.Options.Scope = manifest.ServiceScope
+		if p.Request.SourceType == "local" {
+			input.LocalSource = p.Request.Source
+		}
+		manifest.PendingInstall = &pendingInstall{Added: len(c.add), Plan: digest, Files: files, Input: input}
 	}
 	if err := writeManifestFile(p.Root, &manifest, p.snapshot == nil); err != nil {
 		return err
 	}
 	p.snapshot = &manifest
+	if phase == "staging" && p.Request.lease != nil {
+		// 自选根在首次暂存前即可从其他工作目录发现。索引只提供线索，不授予操作权限。
+		rememberDeployment(p.Root)
+	}
 	return nil
 }
 

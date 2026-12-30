@@ -60,6 +60,12 @@ func installReference(m *jmctlManifest, o installCLIArgs) (jmctlManifestComponen
 	if m == nil {
 		return jmctlManifestComponent{}, false
 	}
+	if m.PendingInstall != nil {
+		if op := m.LastOperation; op != nil && op.Kind == "install" {
+			return jmctlManifestComponent{Version: op.Version, SourceType: op.SourceType}, true
+		}
+		return jmctlManifestComponent{}, false
+	}
 	if o.mode == InstallWorker {
 		if c, ok := findManifestServiceComponent(m, "worker", o.worker); ok {
 			return c, true
@@ -69,4 +75,32 @@ func installReference(m *jmctlManifest, o installCLIArgs) (jmctlManifestComponen
 		return c, true
 	}
 	return findManifestServiceComponent(m, "jmctl", "")
+}
+
+// 先核对上一次操作再决定是否能下载。既有面板的来源不能替代本次新增节点的来源。
+func pendingInstallVersion(m *jmctlManifest, source string, mode InstallMode, worker, version string) (string, error) {
+	if m == nil || m.PendingInstall == nil {
+		return version, nil
+	}
+	check := *m
+	if err := resetPendingPlan(&check); err != nil {
+		return "", err
+	}
+	op := m.LastOperation
+	if !validInstallVersion(op.Version) || op.SourceType != source {
+		return "", fmt.Errorf("%w: 安装待办锁定了原制品来源和版本，请使用相同版本的原安装器或 --source 目录", errContinue)
+	}
+	if mode == "" {
+		mode = InstallAll
+	}
+	if worker == "" && mode == InstallAll {
+		worker = "default"
+	}
+	if in := m.PendingInstall.Input; in != nil && (mode != in.Mode || mode != InstallCP && worker != in.Worker) {
+		return "", fmt.Errorf("%w: 安装模式或节点与待办不符，请从菜单续办原安装", errRefused)
+	}
+	if version != "" && strings.TrimPrefix(version, "v") != strings.TrimPrefix(op.Version, "v") {
+		return "", fmt.Errorf("%w: 待办安装版本不匹配", errRefused)
+	}
+	return op.Version, nil
 }

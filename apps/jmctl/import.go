@@ -54,6 +54,7 @@ type legacyPlan struct {
 	Recovery      string       `json:"recovery"`
 	Warnings      []string     `json:"warnings"`
 	request       InstallRequest
+	pending       *pendingImport
 }
 
 func defaultImportDestination(legacyDir string) string {
@@ -143,7 +144,12 @@ func planLegacyImport(dir, dest, source string, apply bool) (*legacyPlan, error)
 			}
 		}
 	}
-	if entries, err := os.ReadDir(dst); len(entries) != 0 || (err != nil && !errors.Is(err, os.ErrNotExist)) {
+	pending, err := readPendingImport(root, dst, apply)
+	if err != nil {
+		return nil, err
+	}
+	initializing := pending != nil && pending.Phase == "initializing"
+	if entries, err := os.ReadDir(dst); pending == nil && len(entries) != 0 || initializing && len(entries) != 1 || (err != nil && !errors.Is(err, os.ErrNotExist)) {
 		return nil, errors.New("新目录不为空或不可读，不能覆盖")
 	}
 	p := &legacyPlan{SchemaVersion: 1, Operation: "import", Root: root, Destination: dst, Result: "preview", Apply: apply, Scope: defaultServiceScope(),
@@ -156,6 +162,10 @@ func planLegacyImport(dir, dest, source string, apply bool) (*legacyPlan, error)
 		p.Warnings = append(p.Warnings, "注册手动启动服务，不会启动进程或启用开机启动。")
 	}
 	r := InstallRequest{Source: source, Destination: dst, WorkerName: "default", SourceType: "local", Options: InstallOptions{NoAutostart: true, Scope: p.Scope}}
+	if initializing {
+		r.importStage = importPendingDir
+		pending = nil
+	}
 	if source == "" {
 		r.SourceType = "online"
 		if hasEmbeddedSource() {
@@ -163,7 +173,7 @@ func planLegacyImport(dir, dest, source string, apply bool) (*legacyPlan, error)
 		}
 	}
 	for _, role := range []string{"control-plane", "worker"} {
-		c, err := findLegacyPart(root, role)
+		c, err := findLegacyPart(root, role, pending)
 		if err != nil {
 			return nil, err
 		}
@@ -183,6 +193,9 @@ func planLegacyImport(dir, dest, source string, apply bool) (*legacyPlan, error)
 		if pathWithinJmctlRoot(a, b) || pathWithinJmctlRoot(b, a) {
 			return nil, errors.New("面板与节点数据根重叠，无法安全分离密钥和身份")
 		}
+		if err := checkImportDatabaseSeparation(p.Parts[0].Database, &p.Parts[1]); err != nil {
+			return nil, err
+		}
 		r.Mode = InstallAll
 	} else if p.Parts[0].Role == "worker" {
 		r.Mode = InstallWorker
@@ -190,7 +203,19 @@ func planLegacyImport(dir, dest, source string, apply bool) (*legacyPlan, error)
 		r.Mode = InstallCP
 	}
 	p.request = r
-	if source != "" {
+	if pending != nil {
+		p.pending = pending
+		p.TargetVersion = pending.Version
+		if err := p.checkImport(); err != nil {
+			return nil, err
+		}
+		if pending.Phase == "preparing" {
+			p.request.importStage = importPendingDir
+			p.Warnings = append(p.Warnings, "上次暂存未完成，确认后重新复制原目录，保留未核实的临时文件。")
+		} else {
+			p.Warnings = append(p.Warnings, "检测到未完成的导入，已复核原目录、标记和已发布内容，确认后仅补齐剩余步骤。")
+		}
+	} else if source != "" {
 		plan, err := PlanLocalInstall(r)
 		if err != nil {
 			return nil, err
@@ -221,15 +246,28 @@ func (p *legacyPlan) execute() error {
 		return err
 	}
 	defer releaseOld()
-	releaseNew, err := lockDeployment(p.Destination)
+	lease, err := acquireDeploymentLease(p.Destination, "")
 	if err != nil {
 		return err
 	}
-	defer releaseNew()
+	defer lease.release()
 	if err := p.offline(); err != nil {
 		return fmt.Errorf("%w: %w", errRefused, err)
 	}
+	if p.pending != nil && p.pending.Phase == "publishing" {
+		current, err := planLegacyImport(p.Root, p.Destination, p.request.Source, p.Apply)
+		if err != nil || !reflect.DeepEqual(current, p) {
+			return fmt.Errorf("%w: 续办计划已变化，请重新核对", errRefused)
+		}
+		if err := p.finishImport(lease); err != nil {
+			return err
+		}
+		rememberDeployment(p.Destination)
+		p.Result = "ok"
+		return p.registration()
+	}
 	req := p.request
+	req.lease = lease
 	source, cleanup, err := prepareUpgradeSource(context.Background(), req.Source, p.TargetVersion, req.Mode)
 	if err != nil {
 		return err

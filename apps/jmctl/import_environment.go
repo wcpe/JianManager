@@ -27,15 +27,12 @@ func (c *legacyPart) applyPanelEnvironment(doc map[string]any, env map[string]st
 		case "JIANMANAGER_SERVER_HOST":
 			legacyMap(doc, "server")["host"] = value
 		case "JIANMANAGER_SERVER_PORT", "JIANMANAGER_GRPC_PORT":
-			port, err := strconv.Atoi(value)
-			if err != nil || port < 1 || port > 65535 {
-				return errors.New("旧面板 service.env 监听端口无效")
-			}
+			// 端口的进制与范围按面板实际解码结果核对，保留前导零。
 			section := "server"
 			if key == "JIANMANAGER_GRPC_PORT" {
 				section = "grpc"
 			}
-			legacyMap(doc, section)["port"] = port
+			legacyMap(doc, section)["port"] = value
 		case "JIANMANAGER_GRPC_TLS_ENABLED", "JIANMANAGER_SERVER_DEV_MODE":
 			enabled, err := strconv.ParseBool(value)
 			if err != nil {

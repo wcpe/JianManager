@@ -24,6 +24,7 @@ type installCLIArgs struct {
 	version        string
 	online         bool
 	explicitOnline bool
+	resumeID       string
 }
 
 func parseInstallCLIArgs(args []string) (installCLIArgs, error) {
@@ -43,6 +44,7 @@ func parseInstallCLIArgs(args []string) (installCLIArgs, error) {
 	bindTargetValue(fs, "cp", "cp", &out.tls.ControlPlane)
 	bindTargetValue(fs, "version", "version", &out.version)
 	bindTargetValue(fs, "base-url", "base-url", &out.baseURL)
+	bindTargetValue(fs, "resume-id", "续办操作标识", &out.resumeID)
 	bindTargetValue(fs, "grpc-tls-cert-file", "grpc-tls-cert-file", &out.tls.CertFile)
 	bindTargetValue(fs, "grpc-tls-key-file", "grpc-tls-key-file", &out.tls.KeyFile)
 	bindTargetValue(fs, "grpc-tls-ca-file", "grpc-tls-ca-file", &out.tls.CAFile)
@@ -138,11 +140,16 @@ func runJmctlInstall(args []string) error {
 	if err != nil {
 		return err
 	}
-	unlock, err := lockDeploymentForInstall(root)
+	if o.mode != InstallWorker {
+		if err := validatePanelRoot(root); err != nil {
+			return err
+		}
+	}
+	lease, err := acquireDeploymentLease(root, "install")
 	if err != nil {
 		return err
 	}
-	defer unlock()
+	defer lease.release()
 	m, err := loadJmctlManifest(root)
 	if err != nil && !errors.Is(err, errJmctlManifestNotFound) {
 		return fmt.Errorf("%w: %v", errRefused, err)
@@ -152,6 +159,18 @@ func runJmctlInstall(args []string) error {
 	}
 	if m != nil && m.PendingUpgrade != nil {
 		return fmt.Errorf("%w: 升级未完成，请先核对版本和服务", errRefused)
+	}
+	if o.resumeID != "" && (m == nil || m.PendingInstall == nil || m.LastOperation == nil || m.LastOperation.ID != o.resumeID) {
+		return fmt.Errorf("%w: 待办安装已变化，请刷新菜单", errRefused)
+	}
+	kind := "local"
+	if o.online {
+		kind = "online"
+	} else if hasEmbeddedSource() {
+		kind = "offline"
+	}
+	if _, err := pendingInstallVersion(m, kind, o.mode, o.worker, o.version); err != nil {
+		return err
 	}
 	if ref, ok := installReference(m, o); ok && o.online {
 		if ref.SourceType != "online" && !o.explicitOnline {
@@ -164,19 +183,19 @@ func runJmctlInstall(args []string) error {
 	var result InstallResult
 	if o.online {
 		result, err = InstallFromRelease(context.Background(), OnlineInstallRequest{
+			lease:   lease,
 			BaseURL: o.baseURL, Version: o.version, Destination: root, Mode: o.mode, WorkerName: o.worker, Options: o.options,
 		})
 	} else {
-		kind := "local"
 		if hasEmbeddedSource() {
 			dir, cleanup, extractErr := prepareEmbeddedSource(o.mode)
 			if extractErr != nil {
 				return extractErr
 			}
 			defer cleanup()
-			o.source, kind = dir, "offline"
+			o.source = dir
 		}
-		result, err = InstallFromSource(InstallRequest{Source: o.source, Destination: root, Mode: o.mode, WorkerName: o.worker, Options: o.options, SourceType: kind})
+		result, err = InstallFromSource(InstallRequest{lease: lease, Source: o.source, Destination: root, Mode: o.mode, WorkerName: o.worker, Options: o.options, SourceType: kind})
 	}
 	if err != nil {
 		return err
@@ -186,6 +205,9 @@ func runJmctlInstall(args []string) error {
 	next := "程序与配置已就位，可使用 cp apply 或 worker apply 注册服务，指定 --dir " + quoteInstallRoot(root)
 	var nextArgs []string
 	if o.apply {
+		if err = lease.materialized(root); err != nil {
+			return fmt.Errorf("%w: 服务登记前无法复核安装根: %w", errPartial, err)
+		}
 		next, nextArgs, err = applyInstallation(root, o.mode, o.worker)
 		if err != nil {
 			return fmt.Errorf("%w: 文件已安装，服务阶段未完成，可原位续办。%w", errPartial, err)

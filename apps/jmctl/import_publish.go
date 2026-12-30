@@ -13,13 +13,14 @@ import (
 	"github.com/wcpe/JianManager/internal/worker/register"
 )
 
+var publishLegacyPart = publishInstallPath
+
 // 从备份构造新部署。只在两次核对源数据、一致性与停机状态后发布，最后一步由安装器提交清单。
 func (p *legacyPlan) publish(install *InstallPlan) (err error) {
 	change, err := install.prepare()
 	if err != nil {
 		return err
 	}
-	change.kind = "import"
 	change.manifest.ImportedFrom = p.Root
 	if change.manifest.Revision != 0 || len(change.add) != len(p.Parts)+1 {
 		return errors.New("新目录已被占用")
@@ -27,13 +28,16 @@ func (p *legacyPlan) publish(install *InstallPlan) (err error) {
 	if err = os.MkdirAll(p.Destination, 0700); err != nil {
 		return err
 	}
-	tmp, err := os.MkdirTemp(p.Destination, ".jmctl-import-")
-	if err != nil {
+	if err := install.Request.lease.materialized(p.Destination); err != nil {
 		return err
 	}
-	defer os.RemoveAll(tmp)
-	stage := filepath.Join(tmp, "private")
-	if err = makeInstallPrivateDir(stage); err != nil {
+	// 目标可能是独立挂载点。保留同卷暂存，先登记原计划，再复制文件。
+	pending := filepath.Join(p.Destination, importPendingDir)
+	if err := p.beginImport(pending, install); err != nil {
+		return err
+	}
+	stage := filepath.Join(pending, "ready")
+	if err = os.Mkdir(stage, 0700); err != nil {
 		return err
 	}
 	const backupDir = "legacy-backup"
@@ -41,17 +45,11 @@ func (p *legacyPlan) publish(install *InstallPlan) (err error) {
 	if err = makeInstallPrivateDir(backup); err != nil {
 		return err
 	}
-	allowed := map[string]string{}
-	for _, part := range p.Parts {
-		if part.current != "" {
-			allowed[filepath.Join(part.work, "current")] = part.current
-		}
-	}
+	allowed := p.importLinks(p.Root)
 	fingerprint, err := copyLegacyTree(p.Root, backup, allowed, nil)
 	if err != nil {
 		return fmt.Errorf("备份中止，旧文件未改动: %w", err)
 	}
-	publish := []string{backupDir}
 	for i, a := range install.Artifacts {
 		c := &change.add[i]
 		program := filepath.Join(stage, c.ProgramPath)
@@ -59,7 +57,6 @@ func (p *legacyPlan) publish(install *InstallPlan) (err error) {
 			return err
 		}
 		if c.Role == "jmctl" {
-			publish = append(publish, c.ProgramPath)
 			continue
 		}
 		part := p.Parts[i-1]
@@ -79,7 +76,6 @@ func (p *legacyPlan) publish(install *InstallPlan) (err error) {
 		if err = part.stage(p.Root, backup, stage, *c); err != nil {
 			return err
 		}
-		publish = append(publish, filepath.Dir(c.ConfigPath))
 	}
 	if again, err := copyLegacyTree(p.Root, "", allowed, nil); err != nil || again != fingerprint {
 		return fmt.Errorf("%w: 备份期间原文件发生变化，请重新预览", errRefused)
@@ -87,38 +83,10 @@ func (p *legacyPlan) publish(install *InstallPlan) (err error) {
 	if err = p.offline(); err != nil {
 		return fmt.Errorf("%w: %w", errRefused, err)
 	}
-	// 每个原工作目录只能归属一套新部署。重试或从父目录再次导入都不能复制相同身份。
-	markers := map[string]os.FileInfo{}
-	defer func() {
-		if err == nil {
-			return
-		}
-		for path, created := range markers {
-			if current, statErr := os.Lstat(path); statErr == nil && os.SameFile(created, current) {
-				err = errors.Join(err, os.Remove(path))
-			}
-		}
-	}()
-	for _, part := range p.Parts {
-		path := filepath.Join(part.work, legacyMarker)
-		if _, ok := markers[path]; ok {
-			continue
-		}
-		if err = rejectInstallLinks(path); err != nil {
-			return err
-		}
-		if err = writeNewServiceFile(path, []byte(p.Destination+"\n"+change.manifest.DeploymentID+"\n"), 0600); err != nil {
-			return err
-		}
-		if markers[path], err = os.Lstat(path); err != nil {
-			return err
-		}
-	}
-	if err = change.commit(install, stage, publish); err != nil {
+	if err := p.stageImportPlan(install, change, pending, fingerprint); err != nil {
 		return err
 	}
-	p.Backup = filepath.Join(p.Destination, backupDir)
-	return nil
+	return p.finishImport(install.Request.lease)
 }
 
 func (c *legacyPart) stage(root, backup, stage string, component jmctlManifestComponent) error {
@@ -132,10 +100,9 @@ func (c *legacyPart) stage(root, backup, stage string, component jmctlManifestCo
 	data := filepath.Join(stage, c.relativeData())
 	// 旧数据根中可能另存着同名历史库。备份完整保留，发布时主库和附属文件只取实际 DSN。
 	var reserved map[string]bool
-	dbSuffixes := []string{"", "-wal", "-shm", "-journal"}
 	if c.Role == "control-plane" {
 		reserved = make(map[string]bool)
-		for _, suffix := range dbSuffixes {
+		for _, suffix := range importDatabaseSuffixes {
 			reserved[discoveryPathKey("jianmanager.db"+suffix)] = true
 		}
 	}
@@ -147,7 +114,7 @@ func (c *legacyPart) stage(root, backup, stage string, component jmctlManifestCo
 		return err
 	}
 	if c.Role == "control-plane" {
-		for _, suffix := range dbSuffixes {
+		for _, suffix := range importDatabaseSuffixes {
 			src := fromBackup(c.Database + suffix)
 			if _, err := os.Stat(src); suffix != "" && errors.Is(err, os.ErrNotExist) {
 				continue
@@ -190,6 +157,9 @@ func (c *legacyPart) stage(root, backup, stage string, component jmctlManifestCo
 			return err
 		}
 		if filepath.Base(target) == installBinaryName("mcbot") {
+			if err := validateMcbotImage(target); err != nil {
+				return err
+			}
 			if err := os.Chmod(target, 0700); err != nil {
 				return err
 			}

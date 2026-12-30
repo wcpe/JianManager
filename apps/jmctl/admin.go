@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -113,11 +114,20 @@ func runPanelAdmin(action string, args []string) error {
 		return printJSONValue(map[string]any{"schemaVersion": 1, "target": t.Component.ServiceName, "operation": action, "result": result})
 	}
 	if action == "users" {
-		fmt.Printf("共 %d 个用户: %s\n", len(users), strings.Join(users, ", "))
+		fmt.Printf("共 %d 个用户: %s\n", len(users), formatPanelUserNames(users))
 	} else {
 		fmt.Printf("已重置 %q 的密码并解锁账号，原会话已失效。\n", o.user)
 	}
 	return nil
+}
+
+// 保留账号原文供 JSON 使用，仅在终端逐个转义，防止控制字符、分隔符或空白混淆目标。
+func formatPanelUserNames(names []string) string {
+	quoted := make([]string, len(names))
+	for i, name := range names {
+		quoted[i] = strconv.Quote(name)
+	}
+	return strings.Join(quoted, ", ")
 }
 
 func confirmPanelPassword(read func(int) ([]byte, error)) ([]byte, error) {
@@ -236,16 +246,11 @@ func decodePanelAccount(raw []byte, user string) ([]string, error) {
 		Users []string
 		Reset bool
 	}
-	if json.Unmarshal(raw, &result) != nil || (user == "" && result.Users == nil) || (user != "" && !result.Reset) {
+	if json.Unmarshal(raw, &result) != nil || (user == "" && (result.Users == nil || result.Reset)) || (user != "" && (!result.Reset || result.Users != nil)) {
 		if user != "" {
 			return nil, fmt.Errorf("%w: 未收到有效的重置回执，请核实结果", errPartial)
 		}
 		return nil, errors.New("未收到有效的面板用户列表")
-	}
-	for _, name := range result.Users {
-		if strings.IndexFunc(name, unicode.IsControl) >= 0 {
-			return nil, errors.New("面板用户名包含控制字符")
-		}
 	}
 	return result.Users, nil
 }

@@ -36,9 +36,10 @@ type workerStopActionPayload struct {
 }
 
 type workerStopPreview struct {
-	Fingerprint   string   `json:"fingerprint"`
-	Interruptions []string `json:"interruptions"`
-	Blocked       []string `json:"blocked"`
+	Fingerprint   string                   `json:"fingerprint"`
+	Interruptions []string                 `json:"interruptions"`
+	Blocked       []string                 `json:"blocked"`
+	Daemons       []process.DaemonIdentity `json:"daemons"`
 	expires       time.Time
 	evidence      process.StopPreflightEvidence
 }
@@ -197,11 +198,20 @@ func (h *workerLocalManagementHandler) previewStop(ctx context.Context) *workerS
 		return p
 	}
 	p := &workerStopPreview{Fingerprint: rand.Text(), Interruptions: []string{}, Blocked: []string{}, evidence: e, expires: time.Now().Add(workerPreviewTTL)}
+	p.Daemons = []process.DaemonIdentity{}
 	for _, block := range process.EvaluateStopPreflight(e).Blockers {
 		p.Blocked = append(p.Blocked, block.Message)
 	}
 	for _, target := range e.Targets {
-		if !target.Active || target.ProcessType == process.ProcessTypeDaemon {
+		if !target.Active {
+			continue
+		}
+		if target.ProcessType == process.ProcessTypeDaemon {
+			if identity, ok := target.PreservedDaemon(); ok {
+				p.Daemons = append(p.Daemons, identity)
+			} else if target.BlockReason == "" {
+				p.Blocked = append(p.Blocked, "守护实例保活证据不完整，请核对实例状态")
+			}
 			continue
 		}
 		label := strings.TrimSpace(target.Name + " " + target.ID)

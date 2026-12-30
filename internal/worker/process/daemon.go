@@ -300,7 +300,7 @@ func (d *daemonStrategy) tryInitialConnect(ctx context.Context, addr string, cmd
 	if skip {
 		return true
 	}
-	conn, err := daemon.Dial(addr)
+	conn, err := d.dialControl(addr)
 	if err != nil {
 		return false
 	}
@@ -493,7 +493,7 @@ func (d *daemonStrategy) Stop() error {
 // sendControlViaFreshDial 在临时连接上依次发送控制帧，返回后不再保留该连接。
 func (d *daemonStrategy) sendControlViaFreshDial(commands ...string) bool {
 	addr := daemon.SocketAddr(d.pidDir, d.spec.UUID)
-	conn, err := daemon.Dial(addr)
+	conn, err := d.dialControl(addr)
 	if err != nil {
 		return false
 	}
@@ -652,7 +652,7 @@ func (d *daemonStrategy) reconnectAndSend(f *daemon.Frame) error {
 	}
 
 	addr := daemon.SocketAddr(d.pidDir, d.spec.UUID)
-	conn, err := daemon.Dial(addr)
+	conn, err := d.dialControl(addr)
 	if err != nil {
 		return fmt.Errorf("重连 wrapper 失败: %w", err)
 	}
@@ -777,7 +777,7 @@ func (d *daemonStrategy) sendControl(cmd string) error {
 // Reconnect 在 Worker 重启后重新连接已存活的 wrapper。
 // 成功返回 true。由 Manager.RecoverDaemonInstances 调用。
 func (d *daemonStrategy) Reconnect(addr string) error {
-	conn, err := daemon.Dial(addr)
+	conn, err := d.dialControl(addr)
 	if err != nil {
 		return fmt.Errorf("reconnect wrapper 失败: %w", err)
 	}

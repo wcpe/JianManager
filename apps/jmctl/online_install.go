@@ -27,6 +27,7 @@ const (
 var releaseVersionPattern = regexp.MustCompile("^[0-9]+[.][0-9]+[.][0-9]+$")
 
 type OnlineInstallRequest struct {
+	lease       *deploymentLease
 	BaseURL     string
 	Version     string
 	Destination string
@@ -44,12 +45,28 @@ func InstallFromRelease(ctx context.Context, req OnlineInstallRequest) (InstallR
 	if hasEmbeddedSource() {
 		return InstallResult{}, errors.New("full 离线包不支持在线安装")
 	}
-	base, pinned, err := resolveReleaseSource(req.BaseURL, req.Version, version.Version)
+	if strings.TrimSpace(req.Destination) == "" {
+		return InstallResult{}, errors.New("在线安装需要 destination")
+	}
+	if req.lease == nil {
+		lease, err := acquireDeploymentLease(req.Destination, "install")
+		if err != nil {
+			return InstallResult{}, err
+		}
+		defer lease.release()
+		req.lease = lease
+	}
+	m, err := loadJmctlManifest(req.Destination)
+	if err != nil && !errors.Is(err, errJmctlManifestNotFound) {
+		return InstallResult{}, err
+	}
+	req.Version, err = pendingInstallVersion(m, "online", req.Mode, req.WorkerName, req.Version)
 	if err != nil {
 		return InstallResult{}, err
 	}
-	if strings.TrimSpace(req.Destination) == "" {
-		return InstallResult{}, errors.New("在线安装需要 destination")
+	base, pinned, err := resolveReleaseSource(req.BaseURL, req.Version, version.Version)
+	if err != nil {
+		return InstallResult{}, err
 	}
 	if req.Mode == "" {
 		req.Mode = InstallAll
@@ -71,6 +88,7 @@ func InstallFromRelease(ctx context.Context, req OnlineInstallRequest) (InstallR
 		return InstallResult{}, err
 	}
 	return InstallFromSource(InstallRequest{
+		lease:  req.lease,
 		Source: source, SourceType: "online", Destination: req.Destination,
 		Mode: req.Mode, WorkerName: req.WorkerName, Options: req.Options,
 	})

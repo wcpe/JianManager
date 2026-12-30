@@ -154,7 +154,11 @@ func registrationPreview(plan ServiceRegistrationPlan, action ServiceApplyAction
 
 func executeRegistration(ctx context.Context, result *ServiceApplyResult, sha string) (opErr error) {
 	plan, action := result.Plan, result.Action
-	current, err := queryRegistration(ctx, plan)
+	query := queryRegistration
+	if action == ServiceApplyActionApply || action == ServiceApplyActionEnable {
+		query = queryActivationRegistration
+	}
+	current, err := query(ctx, plan)
 	if action == ServiceApplyActionApply {
 		if err == nil {
 			result.Commands = nil
@@ -201,7 +205,7 @@ func executeRegistration(ctx context.Context, result *ServiceApplyResult, sha st
 		}
 		if created && (operation == "enable" || operation == "config") {
 			// 确认手动注册阶段已经完成且目标没有变化，才能允许下次开机启动。
-			if _, err := queryRegistration(ctx, plan); err != nil {
+			if _, err := query(ctx, plan); err != nil {
 				return err
 			}
 		}
@@ -223,7 +227,7 @@ func executeRegistration(ctx context.Context, result *ServiceApplyResult, sha st
 		}
 	}
 	result.Output = strings.TrimSpace(output.String())
-	after, err := queryRegistration(ctx, plan)
+	after, err := query(ctx, plan)
 	if action == ServiceApplyActionRemove {
 		if !errors.Is(err, ErrServiceTargetUnknown) {
 			return errors.Join(errors.New("未确认服务已注销"), err)

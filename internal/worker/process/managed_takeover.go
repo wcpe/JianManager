@@ -9,12 +9,30 @@ import (
 	"strings"
 )
 
+// DaemonIdentity 将 wrapper 和业务进程绑定到同一实例及 wrapper 运行代次。
+type DaemonIdentity struct {
+	InstanceUUID string `json:"instanceUuid"`
+	WrapperPID   int    `json:"wrapperPid"`
+	JavaPID      int    `json:"javaPid"`
+	Generation   string `json:"generation"`
+}
+
+// PreservedDaemon 从同一次负载复核中提取保活证据，避免再次读取发生换代的 PID 文件。
+func (t StopTargetEvidence) PreservedDaemon() (DaemonIdentity, bool) {
+	if t.ProcessType != ProcessTypeDaemon || !t.Active || !t.DaemonPreserved || t.BlockReason != "" ||
+		t.ID == "" || t.Generation == "" || t.PID <= 0 || len(t.ChildPIDs) != 1 || t.ChildPIDs[0] <= 0 || t.ChildPIDs[0] == t.PID {
+		return DaemonIdentity{}, false
+	}
+	return DaemonIdentity{InstanceUUID: t.ID, WrapperPID: t.PID, JavaPID: t.ChildPIDs[0], Generation: t.Generation}, true
+}
+
 // DaemonTakeoverReport 只列出本机守护实例标识，不暴露进程命令行和数据路径。
 type DaemonTakeoverReport struct {
-	Pending   []string `json:"pending"`
-	Failed    []string `json:"failed"`
-	Recovered []string `json:"recovered"`
-	Unknown   bool     `json:"unknown"`
+	Pending   []string         `json:"pending"`
+	Failed    []string         `json:"failed"`
+	Recovered []string         `json:"recovered"`
+	Unknown   bool             `json:"unknown"`
+	Daemons   []DaemonIdentity `json:"daemons"`
 }
 
 // Complete 在所有保活实例的本代控制连接均已核实后才允许确认重启完成。
@@ -25,7 +43,7 @@ func (r DaemonTakeoverReport) Complete() bool {
 // DaemonTakeoverStatus 同时核对在途重试、磁盘记录和已登记的控制连接。
 // 重试耗尽会移出在途集合，未被接管的记录仍须阻止误报就绪。这里只读，不拨号或执行清理。
 func (m *Manager) DaemonTakeoverStatus(ctx context.Context) DaemonTakeoverReport {
-	var report DaemonTakeoverReport
+	report := DaemonTakeoverReport{Daemons: []DaemonIdentity{}}
 	if m == nil || ctx.Err() != nil {
 		report.Unknown = true
 		return report
@@ -66,8 +84,9 @@ func (m *Manager) DaemonTakeoverStatus(ctx context.Context) DaemonTakeoverReport
 				report.Pending = append(report.Pending, id)
 				continue
 			}
-			if target.DaemonPreserved && target.BlockReason == "" {
+			if identity, ok := target.PreservedDaemon(); ok {
 				report.Recovered = append(report.Recovered, id)
+				report.Daemons = append(report.Daemons, identity)
 				continue
 			}
 		}

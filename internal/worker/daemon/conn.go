@@ -64,19 +64,10 @@ func DialTimeout(addr string, timeout time.Duration) (net.Conn, error) {
 	return platformDialTimeout(addr, timeout)
 }
 
-// dialProbe 为 SocketServed 提供短超时探活拨号。
-// Windows 命名管道实例繁忙时会等待可用实例，探活使用短超时避免阻塞数秒。
-func dialProbe(addr string) (net.Conn, error) {
-	if addr == "" {
-		return nil, fmt.Errorf("拨号地址为空")
-	}
-	return platformDialProbe(addr)
-}
-
 // platformDialDefaultTimeout 是 Windows 命名管道无显式超时拨号时的默认上限。
 // 管道实例繁忙时有界等待，调用方据失败重试；管道不存在时可能直接返回错误。
 const platformDialDefaultTimeout = 2 * time.Second
 
-// platformListen / platformDial / platformDialTimeout / platformDialProbe / RemoveSocket 由平台文件实现：
+// platformListen / platformDial / platformDialTimeout / SocketReachable / RemoveSocket 由平台文件实现：
 //   - conn_unix.go    （Linux/macOS: Unix Socket）
 //   - conn_windows.go （Windows: Named Pipe，基于 go-winio）

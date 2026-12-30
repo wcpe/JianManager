@@ -45,9 +45,7 @@ func readInstalledFile(t *testing.T, path string) []byte {
 func TestInstallGeneratedConfigLoadsWithProductionReaders(t *testing.T) {
 	req := installTestRequest(t)
 	root := req.Destination
-	bot := filepath.Join(req.Source, installBinaryName("mcbot"))
-	require.NoError(t, os.WriteFile(bot, []byte("local bot"), 0o755))
-	req.Options = InstallOptions{HTTPPort: 18080, GRPCPort: 19100, WSPort: 19102, MCBot: bot, NoAutostart: true}
+	req.Options = InstallOptions{HTTPPort: 18080, GRPCPort: 19100, WSPort: 19102, NoAutostart: true}
 	result, err := InstallFromSource(req)
 	require.NoError(t, err)
 	m, err := loadJmctlManifest(root)
@@ -92,8 +90,7 @@ func TestInstallGeneratedConfigLoadsWithProductionReaders(t *testing.T) {
 	require.Equal(t, 19102, w.WS.Port)
 	require.Equal(t, filepath.Join(w.DataDir, "etc", "jmctl-enroll.token"), w.EnrollTokenFile)
 	require.NoFileExists(t, w.EnrollTokenFile)
-	require.Equal(t, filepath.Join(workerRoot, "bin", installBinaryName("mcbot")), w.BotWorker.Binary)
-	require.Equal(t, readInstalledFile(t, bot), readInstalledFile(t, w.BotWorker.Binary))
+	require.Empty(t, w.BotWorker.Binary)
 	require.Equal(t, readInstalledFile(t, filepath.Join(root, installBinaryName("jmctl"))), readInstalledFile(t, filepath.Join(workerRoot, "versions", "1.2.3", "bin", installBinaryName("jmctl"))))
 }
 

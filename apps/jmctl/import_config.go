@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	cpconfig "github.com/wcpe/JianManager/internal/controlplane/config"
 	"github.com/wcpe/JianManager/internal/worker/register"
 	"gopkg.in/yaml.v3"
 )
@@ -32,12 +33,16 @@ func (c *legacyPart) prepare(root, dest string, req *InstallRequest) error {
 		}
 	}
 	var doc map[string]any
-	if yaml.Unmarshal(raw, &doc) != nil || doc == nil {
-		return errors.New("无法解析旧配置，请检查 YAML")
-	}
 	if c.Role == "control-plane" {
+		doc, err = legacyPanelDocument(raw)
+		if err != nil {
+			return err
+		}
 		err = c.prepareCP(root, dest, req, doc)
 	} else {
+		if yaml.Unmarshal(raw, &doc) != nil || doc == nil {
+			return errors.New("无法解析旧配置，请检查 YAML")
+		}
 		err = c.prepareWorker(root, dest, req, doc, raw)
 	}
 	if err != nil {
@@ -51,6 +56,9 @@ func (c *legacyPart) prepare(root, dest string, req *InstallRequest) error {
 	}
 	doc["data_dir"] = filepath.Join(dest, c.relativeData())
 	c.config, err = yaml.Marshal(doc)
+	if err == nil && c.Role == "control-plane" {
+		return validateImportedDatabase(c.config, dest)
+	}
 	return err
 }
 
@@ -62,6 +70,9 @@ func (c *legacyPart) relativeData() string {
 }
 
 func (c *legacyPart) prepareCP(root, dest string, req *InstallRequest, doc map[string]any) error {
+	if err := validatePanelRoot(dest); err != nil {
+		return err
+	}
 	env, err := legacyEnvironment(filepath.Join(c.work, "service.env"))
 	if err != nil {
 		return err
@@ -69,22 +80,24 @@ func (c *legacyPart) prepareCP(root, dest string, req *InstallRequest, doc map[s
 	if err := c.applyPanelEnvironment(doc, env); err != nil {
 		return err
 	}
-	var cfg installCPConfig
-	cfg.Server.Host = "0.0.0.0"
-	cfg.Server.Port, cfg.GRPC.Port = 8080, 9100
-	cfg.Database.Driver = "sqlite"
 	// 旧面板先按工作目录打开 SQLite，数据根只决定制品、凭据等文件的位置。
-	cfg.Database.DSN = "data/jianmanager.db"
 	raw, err := yaml.Marshal(doc)
-	if err != nil || yaml.Unmarshal(raw, &cfg) != nil {
+	if err != nil {
+		return errors.New("无法整理旧面板配置")
+	}
+	cfg, err := cpconfig.ParseYAML(raw)
+	if err != nil {
 		return errors.New("原面板配置格式不正确")
+	}
+	if cfg.Server.Port < 1 || cfg.Server.Port > 65535 || cfg.GRPC.Port < 1 || cfg.GRPC.Port > 65535 {
+		return errors.New("旧面板监听端口无效")
 	}
 	if cfg.Database.Driver != "sqlite" || cfg.Database.DSN == "" || strings.ContainsAny(cfg.Database.DSN, "?#") || strings.HasPrefix(cfg.Database.DSN, "file:") {
 		return errors.New("仅支持本机 SQLite 普通文件，外部数据库或 URI 需单独迁移")
 	}
-	cfg.DataDir = env["JIANMANAGER_DATA_DIR"]
-	if cfg.DataDir == "" {
-		cfg.DataDir = "data"
+	dataDir := env["JIANMANAGER_DATA_DIR"]
+	if dataDir == "" {
+		dataDir = "data"
 	}
 	c.Database, err = c.path(root, cfg.Database.DSN)
 	if err != nil {
@@ -93,7 +106,7 @@ func (c *legacyPart) prepareCP(root, dest string, req *InstallRequest, doc map[s
 	if st, err := os.Stat(c.Database); err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
 		return errors.New("面板原数据库不存在或为空，禁止初始化新库")
 	}
-	c.Data, err = c.path(root, cfg.DataDir)
+	c.Data, err = c.path(root, dataDir)
 	if err != nil {
 		return err
 	}
@@ -103,7 +116,7 @@ func (c *legacyPart) prepareCP(root, dest string, req *InstallRequest, doc map[s
 	db := legacyMap(doc, "database")
 	db["driver"], db["dsn"] = "sqlite", filepath.Join(dest, c.relativeData(), "jianmanager.db")
 	jwt := legacyMap(doc, "jwt")
-	secret, _ := jwt["secret"].(string)
+	secret := cfg.JWT.Secret
 	delete(jwt, "secret")
 	c.KeySource = "jwt.secret"
 	if env["JIANMANAGER_JWT_SECRET"] != "" {
@@ -221,8 +234,8 @@ func (c *legacyPart) prepareWorker(root, dest string, req *InstallRequest, doc m
 		if err != nil {
 			return err
 		}
-		if st, err := os.Stat(bin); err != nil || !st.Mode().IsRegular() {
-			return errors.New("旧 mcbot 路径不可用")
+		if err := validateMcbotImage(bin); err != nil {
+			return err
 		}
 		rel := filepath.Join(filepath.Dir(c.relativeData()), "bin", installBinaryName("mcbot"))
 		c.assets[rel] = bin

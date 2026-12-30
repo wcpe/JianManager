@@ -82,6 +82,7 @@ func (m *Manager) SnapshotStop(ctx context.Context) StopPreflightEvidence {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		e.LoadKnown = false
 	}
+	m.checkDockerStop(ctx, entries, &e, false)
 	for _, entry := range entries {
 		if id, ok := strings.CutSuffix(entry.Name(), ".pid"); ok && !supervised[id] {
 			e.TakeoverPending = true
@@ -106,7 +107,10 @@ func (m *Manager) inspectStopTarget(ctx context.Context, inst *Instance) (StopTa
 	m.mu.RLock()
 	target.Name, target.ProcessType = inst.Name, inst.processType
 	state, strategy := inst.State, inst.strategy
-	unknown := m.instances[inst.UUID] != inst || inst.AdoptedPID != 0 || inst.stopFailure != "" || inst.strategyResetting
+	// 上次停止可能仅因后代晚于外层命令退出而失败。持有原策略时允许重新核验进程组，
+	// 不重发停止命令，也不在预检时改写实例的生命周期状态。
+	recheckDirect := inst.pendingDirectGroup != nil && strategy == inst.pendingDirectGroup && state == StateStopping && target.ProcessType == ProcessTypeDirect
+	unknown := m.instances[inst.UUID] != inst || inst.AdoptedPID != 0 || (inst.stopFailure != "" && !recheckDirect) || inst.strategyResetting
 	backup := inst.backupOp
 	m.mu.RUnlock()
 	switch {
@@ -116,7 +120,7 @@ func (m *Manager) inspectStopTarget(ctx context.Context, inst *Instance) (StopTa
 		task.Kind = StopTaskRestore
 	case state == StateStarting:
 		task.Kind = StopTaskStartup
-	case state == StateStopping:
+	case state == StateStopping && !recheckDirect:
 		task.Kind = StopTaskShutdown
 	default:
 		task.Active = false
@@ -125,7 +129,7 @@ func (m *Manager) inspectStopTarget(ctx context.Context, inst *Instance) (StopTa
 		return target, task
 	}
 	target.Active = state == StateRunning
-	if unknown || (state != StateRunning && state != StateStopped && state != StateCrashed) {
+	if unknown || (!recheckDirect && state != StateRunning && state != StateStopped && state != StateCrashed) {
 		target.BlockReason = "实例状态或归属不明，请先在面板核实"
 		return target, task
 	}
@@ -213,11 +217,18 @@ func (m *Manager) StopManagedTarget(ctx context.Context, target StopTargetEviden
 	if err == nil && !ClassifyStopResults([]StopTargetEvidence{target}).RestartAllowed {
 		err = errors.New("退出结果未核实")
 	}
+	if d, ok := strategy.(*directStrategy); ok && err != nil && !notSent {
+		// 预检已确认的子进程可能另建了进程组。只保留供人工处置后复核的 PID，不向其发信号。
+		d.mu.Lock()
+		d.unconfirmedChildren = slices.Clone(target.ChildPIDs)
+		d.mu.Unlock()
+	}
 	m.mu.Lock()
 	if m.instances[target.ID] != inst || inst.strategy != strategy || inst.State != StateStopping {
 		m.mu.Unlock()
 		return target, errors.New("停止期间实例状态已变化")
 	}
+	inst.pendingDirectGroup = nil
 	if err != nil {
 		if notSent {
 			inst.State = StateRunning

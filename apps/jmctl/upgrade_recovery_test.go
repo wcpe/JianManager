@@ -18,12 +18,12 @@ func TestUpgradeRollbackBeforeStopCanCancel(t *testing.T) {
 	require.NoError(t, err)
 	f.opts.action, f.opts.source = "rollback", ""
 	f.events = nil
-	orig := f.lifecycle
-	f.lifecycle = func(context.Context, componentTarget, serviceAction, controlFlags) (any, error) {
+	orig := f.running
+	f.running = func(context.Context, componentTarget) (fleetObservation, error) {
 		panic("停机前中断")
 	}
 	require.PanicsWithValue(t, "停机前中断", func() { _, _ = f.run() })
-	f.lifecycle = orig
+	f.running = orig
 	f.opts.dryRun = true
 	result, err := f.run()
 	require.NoError(t, err)
@@ -41,6 +41,31 @@ func TestUpgradeRollbackBeforeStopCanCancel(t *testing.T) {
 	_, err = f.run()
 	require.NoError(t, err)
 	require.Equal(t, "v1", f.current[""])
+}
+
+func TestUpgradeInterruptedDuringStopRequiresConfirmation(t *testing.T) {
+	f := newManagedUpgradeFixture(t)
+	f.opts.role = "control-plane"
+	orig := f.lifecycle
+	f.lifecycle = func(_ context.Context, _ componentTarget, action serviceAction, flags controlFlags) (any, error) {
+		require.Equal(t, serviceStop, action)
+		require.NotNil(t, flags.expected)
+		panic("系统接收指令后中断")
+	}
+	require.PanicsWithValue(t, "系统接收指令后中断", func() { _, _ = f.run() })
+	f.lifecycle = orig
+	f.opts.action, f.opts.source = "rollback", ""
+	_, err := f.run()
+	require.ErrorIs(t, err, errPartial)
+	require.Empty(t, f.events)
+	m, err := loadJmctlManifest(f.opts.root)
+	require.NoError(t, err)
+	require.NotNil(t, m.PendingUpgrade)
+	require.Equal(t, &fleetObservation{Running: true, PID: 11, Generation: 22}, m.PendingUpgrade.UnconfirmedStop)
+	f.stopped[""] = true
+	_, err = f.run()
+	require.NoError(t, err)
+	require.Equal(t, []string{"start control-plane/ v1"}, f.events)
 }
 
 func TestUpgradeCPStopTimeoutPreservesOriginalIntent(t *testing.T) {
@@ -202,11 +227,15 @@ func TestServiceSwitchOnlyPendingRecoveryMayDiscardBadSource(t *testing.T) {
 	ctx, root := t.Context(), s.from.InstallRoot
 	require.NoError(t, switchManagedServiceBinary(ctx, root, original, next, true))
 	require.NoError(t, os.Remove(s.to.ProgramPath))
+	require.NoError(t, os.Remove(filepath.Dir(s.to.ProgramPath)))
 	require.ErrorContains(t, switchManagedServiceBinary(ctx, root, next, original, true), "校验失败")
 	m, err := loadJmctlManifest(root)
 	require.NoError(t, err)
 	m.PendingUpgrade = &upgradePending{Action: "upgrade", Phase: "restoring", Role: original.Role, Next: upgradeRecord(next, ""), Registered: true, Running: true}
 	require.NoError(t, writeJmctlManifest(root, m))
+	f.running = true
+	require.Error(t, switchManagedServiceBinary(ctx, root, next, original, true))
+	f.running = false
 	require.NoError(t, switchManagedServiceBinary(ctx, root, next, original, true))
 	checkSwitchFixture(t, f, s.from)
 }

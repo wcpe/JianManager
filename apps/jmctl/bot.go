@@ -2,7 +2,6 @@ package main
 
 import (
 	"crypto/sha256"
-	"debug/buildinfo"
 	"encoding/hex"
 	"errors"
 	"flag"
@@ -121,22 +120,11 @@ func inspectJmctlBotConfig(configPath, expectedDigest string) (jmctlBotStatus, e
 		status.State, status.Reason = jmctlBotInvalid, "mcbot 为空或不可执行"
 		return status, nil
 	}
-	build, err := buildinfo.ReadFile(status.Binary)
-	if err != nil || build.Path != "github.com/wcpe/mcbot/cmd/mcbot" {
-		status.State, status.Reason = jmctlBotInvalid, "无法确认 mcbot 的 Go 程序信息"
-		return status, nil
-	}
-	var platform, arch string
-	for _, setting := range build.Settings {
-		switch setting.Key {
-		case "GOOS":
-			platform = setting.Value
-		case "GOARCH":
-			arch = setting.Value
+	if err := validateMcbotImage(status.Binary); err != nil {
+		status.State, status.Reason = jmctlBotInvalid, err.Error()
+		if errors.Is(err, errMcbotPlatform) {
+			status.State = jmctlBotPlatformMismatch
 		}
-	}
-	if platform != runtime.GOOS || arch != runtime.GOARCH {
-		status.State, status.Reason = jmctlBotPlatformMismatch, "mcbot 与当前系统或架构不匹配"
 		return status, nil
 	}
 	status.State, status.Reason = jmctlBotUnknown, "制品检查通过，未取得受管 Worker 的运行回执"

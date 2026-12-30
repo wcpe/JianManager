@@ -242,6 +242,7 @@ func (m *Manager) adoptUnmanagedRecord(instanceUUID string, rec *daemon.PIDRecor
 	strategy := newDaemonStrategy(m, CommandSpec{
 		UUID: instanceUUID, WorkDir: rec.WorkDir, ProcessType: ProcessTypeDaemon, ProbePort: rec.ProbePort,
 	})
+	strategy.wrapperPID, strategy.generation = rec.WrapperPID, rec.Generation
 	// 单次拨号：失败即留待下一轮（扫描周期），不在本相内做长时间退避。
 	if err := m.dialWrapper(strategy, rec.SocketAddr); err != nil {
 		m.auditOrphan("orphan.adopt_failed", instanceUUID,

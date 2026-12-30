@@ -53,6 +53,9 @@ func detectServicesForRoot(dataRoot string) []serviceStatus {
 	if runtime.GOOS == "windows" {
 		return legacySCMStatus(dataRoot)
 	}
+	if dataRoot != "" {
+		return explicitDirectoryStatus(dataRoot)
+	}
 	hasSystemd := hasSystemctl()
 
 	// 仍需退到进程扫描的组件，批量收集后再统一扫一次进程表。

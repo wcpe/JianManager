@@ -45,9 +45,14 @@ func platformDialTimeout(addr string, timeout time.Duration) (net.Conn, error) {
 	return net.DialTimeout("unix", addr, timeout)
 }
 
-// platformDialProbe 在 Unix 上沿用标准拨号语义；不存在的 socket 本身会立即返回。
-func platformDialProbe(addr string) (net.Conn, error) {
-	return platformDial(addr)
+// SocketReachable 在 Unix 上沿用有界拨号语义，地址按实例目录隔离。
+func SocketReachable(addr string, timeout time.Duration) bool {
+	conn, err := DialTimeout(addr, timeout)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
 }
 
 // RemoveSocket 删除 Unix Socket 文件，忽略不存在错误。

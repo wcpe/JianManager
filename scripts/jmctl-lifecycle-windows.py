@@ -251,6 +251,7 @@ class Lifecycle:
             self.base.parent: "volume", self.base: "fixture", self.root: "root",
             self.manifest: "manifest", self.cp: "cp", self.worker: "worker",
             self.cp / "control-plane.yml": "config", self.worker / "worker.yml": "config",
+            self.cp / "data/etc/jmctl-jwt.key": "key",
             self.cp / "data/etc": "private", self.worker / "data/etc": "private",
         }
         return levels.get(path, "child") + "/" + match[1]
@@ -330,26 +331,58 @@ class Lifecycle:
         self.jm(key, "stop", *args)
         self.stopped(key)
 
-    def deny_unsafe(self, action):
-        # Only the fresh test config is changed. Remove the temporary ACE
+    def deny_unsafe(self, action, *, signing_key=False):
+        # Only a newly installed test file is changed. Remove the temporary ACE
         # before launching a service and verify the original contents.
-        config = self.cp / "control-plane.yml"
-        before = digest(config)
+        target = self.cp / ("data/etc/jmctl-jwt.key" if signing_key else "control-plane.yml")
+        level = "key" if signing_key else "config"
+        check(target.resolve() == target and target.is_file(), "private test file")
+        before = digest(target)
         users = "*S-1-5-32-545"
-        check(system("icacls.exe", config, "/grant", users + ":W").returncode == 0,
-              "create writable config fixture")
+        check(system("icacls.exe", target, "/grant", users + ":W").returncode == 0,
+              "create writable file fixture")
         try:
             reason = self.jm("cp", action, refusal="写权限不可信")["error"]
             tag = self.permission_failure(reason)
-            check(tag.startswith("config/acl-writer-") and reason.endswith(str(config)),
-                  "unsafe config check stopped at " + tag)
+            check(tag.startswith(level + "/acl-writer-") and reason.endswith(str(target)),
+                  "unsafe file check stopped at " + tag)
             expected = None if action == "apply" else (1, 0)
-            check(self.state("cp") == expected, "untrusted config caused SCM mutation")
+            check(self.state("cp") == expected, "untrusted file caused SCM mutation")
         finally:
-            # Restore only the fresh test config's original inherited ACL.
-            check(system("icacls.exe", config, "/reset").returncode == 0,
+            # Restore this fixture's inherited ACL before any service runs.
+            check(system("icacls.exe", target, "/reset").returncode == 0,
                   "remove temporary file permission")
-        check(digest(config) == before, "temporary config changed")
+        check(digest(target) == before, "temporary file changed")
+
+    def reject_unmanaged_bot(self):
+        path = self.worker / "worker.yml"
+        check(self.state("worker") is None and path.resolve() == path, "unregistered worker fixture")
+        original = path.read_bytes()
+        check(b"bot_worker:" not in original, "bot already configured")
+        # A different configured path must be refused by the registration
+        # check itself. No bot executable or service is launched.
+        alternate = json.dumps(str(self.base / "other-bot.exe"))
+        try:
+            path.write_bytes(original + f"\nbot_worker:\n  binary: {alternate}\n".encode())
+            self.jm("worker", "apply", refusal="机器人程序与受管节点目录不符")
+            check(self.state("worker") is None, "wrong bot path created a service")
+        finally:
+            path.write_bytes(original)
+
+    def reject_empty_backup(self):
+        # Before the very first panel start, exclusively create a disposable
+        # empty file. Never truncate a database to exercise this guard.
+        check(all(self.state(k) == (1, 0) for k in SERVICES), "stopped services before backup")
+        with self.db.open("xb"):
+            pass
+        try:
+            self.jm("backup", refusal="SQLite 主库为空")
+            check(self.jm("backup", "list")["snapshots"] == [], "invalid snapshot registered")
+        finally:
+            check(self.db.stat().st_size == 0 and self.state("cp") == (1, 0),
+                  "empty database fixture changed")
+            self.db.unlink()
+        print("PASS ordinary backup rejected empty SQLite without registering a snapshot", flush=True)
 
     def install(self):
         check(not self.root.exists() and all(self.state(k) is None for k in SERVICES), "fresh deployment")
@@ -362,12 +395,16 @@ class Lifecycle:
               "installation target")
         check(all(self.state(k) is None for k in SERVICES), "unexpected file-only registration")
         self.deny_unsafe("apply")
+        self.reject_unmanaged_bot()
         for key in SERVICES:
             self.jm(key, "apply")
             self.stopped(key)
             check(self.registration(key, self.first) == (2 if key == "cp" else 3), key + " startup type")
             verify_recovery(self.names[key])
         self.deny_unsafe("start")
+        self.deny_unsafe("start", signing_key=True)
+        print("PASS registration rejected bot path drift and startup rejected writable signing key", flush=True)
+        self.reject_empty_backup()
         self.jm("cp", "start")
         check(self.running("cp", self.first)["setupRequired"] is True, "new panel")
         pending = self.status("worker")
@@ -547,6 +584,25 @@ class Lifecycle:
                   "both service generations replaced")
             print("PASS", verb, "runtime versions, digests, identities and startup policy", flush=True)
 
+    def restore_missing_config(self, source):
+        config = self.cp / "control-plane.yml"
+        check(self.registration("cp", self.first) == 2
+              and all(self.state(k) == (1, 0) for k in SERVICES), "registered stopped deployment")
+        check(config.resolve() == config and digest(config) == self.stable[config]
+              and digest(Path(source) / "cp/control-plane.yml") == self.stable[config],
+              "known panel configuration in both fixture and snapshot")
+        config.unlink()
+        preview = self.jm("restore", "--from", source)
+        check(not config.exists() and preview["result"] == "preview"
+              and any("cp/control-plane.yml" in s.replace("\\", "/") for s in preview["changes"]),
+              "missing configuration preview")
+        result = self.jm("restore", "--from", source, "--yes")
+        check(result["changes"] == preview["changes"] and digest(config) == self.stable[config]
+              and self.registration("cp", self.first) == 2, "registered panel configuration restored")
+        for key in SERVICES:
+            self.stopped(key)
+        print("PASS restored missing configuration with both SCM services stopped", flush=True)
+
     def recover(self):
         self.stop("worker")
         self.stop("cp")
@@ -577,6 +633,7 @@ class Lifecycle:
               "snapshot restored")
         for key in SERVICES:
             self.stopped(key)
+        self.restore_missing_config(source)
         emergency = self.worker / "versions" / self.first / "bin/jmctl.exe"
         emergency.unlink()
         report = self.jm("worker", "repair", "--source", self.sources[self.first])
@@ -601,6 +658,24 @@ class Lifecycle:
         check(all(row["installPhase"] == "detached" and not row["managed"]
                   for row in rows if row["role"] != "jmctl"), "detached service records")
         print("PASS partial uninstall, remaining backup, data retention and deregistration", flush=True)
+
+    def file_only_uninstall(self):
+        check(not self.root.exists() and all(self.state(k) is None for k in SERVICES),
+              "fresh file-only deployment")
+        self.created = True
+        self.jm("install", "cp", "--source", self.sources[self.first], "--scope", "system",
+                "--grpc-bind", LOOPBACK, "--http-port", self.http, "--grpc-port", self.grpc)
+        check(self.state("cp") is None, "file install registered a service")
+        saved = {path: digest(path) for path in (
+            self.cp / "control-plane.yml", self.cp / "data/etc/jmctl-jwt.key",
+        )}
+        self.jm("cp", "uninstall", "--yes")
+        rows = [c for c in json.loads(self.manifest.read_bytes())["components"]
+                if c["role"] == "control-plane"]
+        check(len(rows) == 1 and rows[0]["installPhase"] == "detached" and not rows[0]["managed"]
+              and self.state("cp") is None and all(digest(p) == d for p, d in saved.items()),
+              "file-only uninstall must retain original key and configuration")
+        print("PASS file-only uninstall retained configuration and signing key without SCM", flush=True)
 
     def cleanup(self):
         # Fallback only for services owned by this temporary install on a
@@ -654,6 +729,17 @@ def main():
             case.uninstall()
         finally:
             case.cleanup()
+            remove = True
+        # Use a second installation root and separate local discovery index.
+        files = base / "files-only"
+        files.mkdir()
+        other = Lifecycle(files, *versions)
+        other.sources = case.sources
+        remove = False
+        try:
+            other.file_only_uninstall()
+        finally:
+            other.cleanup()
             remove = True
     finally:
         if remove:

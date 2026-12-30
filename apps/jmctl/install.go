@@ -13,7 +13,6 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"time"
 )
 
 // InstallMode controls which release components are staged.
@@ -27,6 +26,8 @@ const (
 
 // InstallRequest 将本地目录、在线下载和离线包解压后的制品交给同一安装流程。
 type InstallRequest struct {
+	lease       *deploymentLease
+	importStage string
 	Source      string
 	Destination string
 	Mode        InstallMode
@@ -38,12 +39,13 @@ type InstallRequest struct {
 
 // InstallPlan contains validated artifacts. Planning has no filesystem side effects.
 type InstallPlan struct {
-	Request   InstallRequest
-	Root      string
-	Manifest  ArtifactManifest
-	Artifacts []PlannedArtifact
-	snapshot  *jmctlManifest
-	planned   bool
+	Request    InstallRequest
+	Root       string
+	Manifest   ArtifactManifest
+	Artifacts  []PlannedArtifact
+	snapshot   *jmctlManifest
+	planned    bool
+	rawOptions InstallOptions
 }
 
 type PlannedArtifact struct {
@@ -102,15 +104,30 @@ func PlanLocalInstall(req InstallRequest) (*InstallPlan, error) {
 	if err := rejectInstallLinks(root); err != nil {
 		return nil, err
 	}
+	if req.Mode != InstallWorker {
+		if err := validatePanelRoot(root); err != nil {
+			return nil, err
+		}
+	}
 	req.Source, err = filepath.Abs(req.Source)
 	if err != nil {
 		return nil, err
+	}
+	// 向导可能从另一个工作目录重开，续办时仍须指向原先确认的材料。
+	rawOptions := req.Options
+	for _, path := range []*string{&req.Options.MCBot, &req.Options.TLS.CertFile, &req.Options.TLS.KeyFile, &req.Options.TLS.CAFile} {
+		if *path != "" {
+			*path, err = filepath.Abs(*path)
+			if err != nil {
+				return nil, err
+			}
+		}
 	}
 	manifest, err := LoadArtifactManifest(req.Source)
 	if err != nil {
 		return nil, err
 	}
-	p := &InstallPlan{Request: req, Root: root, Manifest: manifest}
+	p := &InstallPlan{Request: req, Root: root, Manifest: manifest, rawOptions: rawOptions}
 	for _, role := range roles {
 		entry, err := manifest.SelectArtifact(role, runtime.GOOS, runtime.GOARCH)
 		if err != nil {
@@ -173,7 +190,6 @@ func (p *InstallPlan) component(a PlannedArtifact) jmctlManifestComponent {
 }
 
 type installChange struct {
-	kind     string
 	manifest *jmctlManifest
 	settings installSettings
 	add      []jmctlManifestComponent
@@ -381,86 +397,41 @@ func ExecuteLocalInstall(p *InstallPlan) (InstallResult, error) {
 	if p == nil || p.Root == "" || len(p.Artifacts) == 0 {
 		return InstallResult{}, errors.New("安装计划为空")
 	}
+	lease := p.Request.lease
+	if lease == nil {
+		var err error
+		lease, err = acquireDeploymentLease(p.Root, "install")
+		if err != nil {
+			return InstallResult{}, err
+		}
+		defer lease.release()
+	}
 	change, err := p.prepare()
 	if err != nil {
 		return InstallResult{}, err
 	}
-	if len(change.add) == 0 && !change.restored {
-		return change.result, nil
+	if p.snapshot == nil {
+		if err := os.MkdirAll(p.Root, 0o750); err != nil {
+			return InstallResult{}, err
+		}
 	}
-	if err := os.MkdirAll(p.Root, 0o750); err != nil {
+	if err := lease.materialized(p.Root); err != nil {
 		return InstallResult{}, err
+	}
+	// 下载过程中目标可能刚由另一命名空间创建。即便无文件需补齐，后续服务登记也必须持有目录锁。
+	if err := checkPendingRestore(p.Root); err != nil {
+		return InstallResult{}, err
+	}
+	if len(change.add) == 0 && !change.restored {
+		if _, err := p.readSnapshot(); err != nil {
+			return InstallResult{}, err
+		}
+		return change.result, nil
 	}
 	if err := change.execute(p); err != nil {
 		return InstallResult{}, err
 	}
 	return change.result, nil
-}
-
-func (change *installChange) commit(p *InstallPlan, staging string, publish []string) (err error) {
-	// 旧部署导入单独生成服务计划，发生错误时只能回收本次实际创建的文件。
-	change.result.ServicePlans = nil
-	var created []string
-	var cleanupDirs []string
-	for _, name := range []string{"workers", "services"} {
-		dir := filepath.Join(p.Root, name)
-		if _, statErr := os.Lstat(dir); errors.Is(statErr, os.ErrNotExist) {
-			cleanupDirs = append(cleanupDirs, dir)
-		}
-	}
-	defer func() {
-		if err == nil {
-			return
-		}
-		for _, file := range change.result.ServicePlans {
-			_ = os.Remove(file)
-		}
-		for _, rel := range created {
-			if rollbackErr := os.Rename(filepath.Join(p.Root, rel), filepath.Join(staging, rel)); rollbackErr != nil {
-				err = errors.Join(err, fmt.Errorf("回收本次安装的 %s 失败: %w", rel, rollbackErr))
-			}
-		}
-		// 只移除本次创建的空目录，保留并发出现的任何文件。
-		for _, dir := range cleanupDirs {
-			if info, statErr := os.Lstat(dir); statErr == nil && info.IsDir() && !isInstallLink(info) {
-				_ = os.Remove(dir)
-			}
-		}
-	}()
-	for _, rel := range publish {
-		dst := filepath.Join(p.Root, rel)
-		if err := requireInstallAbsent(dst); err != nil {
-			return err
-		}
-		if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
-			return err
-		}
-		if err := os.Rename(filepath.Join(staging, rel), dst); err != nil {
-			return fmt.Errorf("发布 %s 失败: %w", rel, err)
-		}
-		created = append(created, rel)
-	}
-	if len(change.add) > 0 {
-		change.result.ServicePlans, err = WriteServiceRegistrationPlans(p.Root, change.add)
-		if err != nil {
-			return fmt.Errorf("写入服务注册计划失败: %w", err)
-		}
-	}
-	if _, err = p.readSnapshot(); err != nil {
-		return err
-	}
-	m := change.manifest
-	now := time.Now().UTC()
-	m.Revision++
-	kind := change.kind
-	if kind == "" {
-		kind = "install"
-	}
-	m.LastOperation = &jmctlManifestOperation{ID: fmt.Sprintf("%s-%d", m.DeploymentID, m.Revision), Kind: kind, Phase: "complete", Version: p.Manifest.Version, SourceType: p.Request.SourceType, StartedAt: now, UpdatedAt: now}
-	if err := writeJmctlManifest(p.Root, m); err != nil {
-		return fmt.Errorf("写入安装清单失败: %w", err)
-	}
-	return nil
 }
 
 func InstallFromSource(req InstallRequest) (InstallResult, error) {

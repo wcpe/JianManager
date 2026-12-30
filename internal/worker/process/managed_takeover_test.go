@@ -2,6 +2,7 @@ package process
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"testing"
@@ -35,8 +36,8 @@ func TestManagedTakeoverWaitsForRealControlConnection(t *testing.T) {
 				return daemon.CgroupMigration{Protected: 2}, nil
 			}
 			a, b := net.Pipe()
-			defer a.Close()
-			defer b.Close()
+			defer func() { _ = a.Close() }()
+			defer func() { _ = b.Close() }()
 			m.SetRecoverRetryBackoff([]time.Duration{time.Millisecond})
 			first := true
 			m.recoverDial = func(d *daemonStrategy, _ string) error {
@@ -69,6 +70,20 @@ func TestManagedTakeoverWaitsForRealControlConnection(t *testing.T) {
 			require.Equal(t, tc.connect, settled.Complete())
 			if tc.connect {
 				require.Equal(t, []string{id}, settled.Recovered)
+				data, err := json.Marshal(settled)
+				require.NoError(t, err)
+				var status struct {
+					Daemons []struct {
+						InstanceUUID, Generation string
+						WrapperPID, JavaPID      int
+					}
+				}
+				require.NoError(t, json.Unmarshal(data, &status))
+				require.Len(t, status.Daemons, 1, "不能只报告已接管的实例标识，必须提供进程身份")
+				require.Equal(t, id, status.Daemons[0].InstanceUUID)
+				require.Equal(t, rec.Generation, status.Daemons[0].Generation)
+				require.Equal(t, rec.WrapperPID, status.Daemons[0].WrapperPID)
+				require.Equal(t, rec.JavaPID, status.Daemons[0].JavaPID)
 				rec.Generation = "second"
 				require.NoError(t, pf.WriteRecord(*rec))
 				require.False(t, m.DaemonTakeoverStatus(t.Context()).Complete(), "旧代次连接不代表新实例已接管")

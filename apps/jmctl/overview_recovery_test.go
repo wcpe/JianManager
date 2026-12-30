@@ -22,6 +22,27 @@ func TestOverviewReportsInterruptedRestore(t *testing.T) {
 	require.Contains(t, strings.Join(report.Warnings, " "), "restore --from")
 }
 
+func TestOverviewFlagsLostDaemonWithoutLockingPanel(t *testing.T) {
+	root := t.TempDir()
+	m := &jmctlManifest{LastOperation: &jmctlManifestOperation{
+		Kind: "upgrade", ID: "op-a", Phase: "partial", AffectedWorker: "lobby",
+		DaemonGaps: []daemonTakeoverGap{{Expected: daemonIdentity{InstanceUUID: "game-a", WrapperPID: 17, JavaPID: 18, Generation: "old-generation"}}},
+	}}
+	require.False(t, m.hasPendingOperation())
+	found := jmctlDiscoveryResult{Candidates: []jmctlDeploymentCandidate{{Root: root, Manifest: m}}}
+	for _, doctor := range []bool{false, true} {
+		report := collectOverview(overviewOptions{doctor: doctor}, found)
+		if doctor {
+			require.False(t, *report.Passed)
+		}
+		warnings := strings.Join(report.Warnings, " ")
+		for _, value := range []string{"部分完成", "lobby", "game-a", "old-generation", "op-a"} {
+			require.Contains(t, warnings, value)
+		}
+		require.NotContains(t, warnings, "请用相同参数")
+	}
+}
+
 func TestOverviewReportsManagedWorkerRecovery(t *testing.T) {
 	target := overviewTestTarget(t, "worker")
 	var s overviewStatus

@@ -14,6 +14,8 @@ import (
 )
 
 var backupQQKey = regexp.MustCompile("^qq-[a-z0-9_-]+[.]key$")
+var probeBackupVolume = checkBackupVolume
+var copySnapshotFile = copyBackupFile
 
 func localSnapshotPath(path string) (string, error) {
 	if strings.ContainsAny(path, "\r\n\x00") || strings.Contains(path, "://") || strings.HasPrefix(path, "//") || strings.HasPrefix(path, `\\`) {
@@ -23,10 +25,23 @@ func localSnapshotPath(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := checkBackupVolume(abs); err != nil {
+	if err := rejectInstallLinks(abs); err != nil {
 		return "", err
 	}
-	if err := rejectInstallLinks(abs); err != nil {
+	// 输出目录必须是新建的。在创建之前核实最近已存在的父级，创建之后还要复查挂载点。
+	existing := abs
+	for {
+		_, err := os.Lstat(existing)
+		if err == nil {
+			break
+		}
+		parent := filepath.Dir(existing)
+		if !errors.Is(err, os.ErrNotExist) || parent == existing {
+			return "", err
+		}
+		existing = parent
+	}
+	if err := probeBackupVolume(existing); err != nil {
 		return "", err
 	}
 	return abs, nil
@@ -44,6 +59,9 @@ func ensureBackupIndex(index string) error {
 			if err := makeInstallPrivateDir(path); err != nil {
 				return err
 			}
+		}
+		if err := probeBackupVolume(path); err != nil {
+			return err
 		}
 		if err := checkBackupPrivate(path); err != nil {
 			return err
@@ -112,7 +130,7 @@ func (b backupTarget) collect(src, dst string) (map[string]string, error) {
 			}
 		}
 		for _, rel := range paths {
-			digest, err := copyBackupFile(input, output, rel)
+			digest, err := copySnapshotFile(input, output, rel)
 			if err != nil {
 				return nil, fmt.Errorf("核对文件 %s 失败: %w", rel, err)
 			}
@@ -181,6 +199,23 @@ func copyBackupFile(src, dst *os.Root, rel string) (string, error) {
 	return fmt.Sprintf("%x", h.Sum(nil)), nil
 }
 
+// 只做文件层检查。未首启时可以完全没有主库，但截断的主库或孤立附属文件不能作为恢复来源。
+func validateSnapshotSQLite(path string) error {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+			if _, err := os.Lstat(path + suffix); !errors.Is(err, os.ErrNotExist) {
+				return errors.New("SQLite 主库缺失，附属文件仍存在或无法核实")
+			}
+		}
+		return nil
+	}
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return errors.New("SQLite 主库为空或不可读，不能作为恢复来源")
+	}
+	return nil
+}
+
 func (b backupTarget) validateContents(dir string) error {
 	for _, t := range b.services {
 		c := t.Component
@@ -193,6 +228,9 @@ func (b backupTarget) validateContents(dir string) error {
 			data := componentDataRoot(t)
 			if cfg.DataDir != data || cfg.Database.Driver != "sqlite" || cfg.Database.DSN != filepath.Join(data, "jianmanager.db") {
 				return errors.New("仅支持受管面板的标准 SQLite 路径，外部数据库需单独备份")
+			}
+			if err := validateSnapshotSQLite(filepath.Join(dir, c.DataPath, "jianmanager.db")); err != nil {
+				return err
 			}
 			key, err := os.ReadFile(filepath.Join(etc, "jmctl-jwt.key"))
 			if err != nil || !validInstallJWTKey(key) {

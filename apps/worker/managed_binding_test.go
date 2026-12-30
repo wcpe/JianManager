@@ -181,3 +181,29 @@ func TestManagedEnrollmentRejectsOtherServiceOrDirectory(t *testing.T) {
 	require.NoFileExists(t, token+".inflight")
 	require.NoFileExists(t, register.BindingPath(etc))
 }
+
+func TestManagedEnrollmentUsesTransportSnapshot(t *testing.T) {
+	etc, _, loaded := managedBindingFixture(t, t.TempDir(), "127.0.0.1:9100", true)
+	ca := loaded.GRPC.TLS.CAFile
+	original, err := os.ReadFile(ca)
+	require.NoError(t, err)
+	expected, err := register.NewBinding(loaded.ControlPlane, loaded.GRPC.TLS)
+	require.NoError(t, err)
+	// 模拟创建传输后、首次注册或重连前运维轮换 CA。
+	require.NoError(t, os.WriteFile(ca, append(original, '\n'), 0600))
+	rotated, err := workercfg.Load(loaded.ConfigPath())
+	require.NoError(t, err)
+	got, err := checkManagedBinding(etc, loaded.ControlPlane, loaded, false)
+	require.NoError(t, err)
+	require.Equal(t, expected.CAFingerprint, got.CAFingerprint)
+	require.NoError(t, register.SaveBinding(etc, expected))
+	_, err = checkManagedBinding(etc, loaded.ControlPlane, loaded, true)
+	require.NoError(t, err)
+	// 反向轮换同样不能让使用另一份证书的连接通过。
+	require.NoError(t, os.WriteFile(ca, original, 0600))
+	_, err = checkManagedBinding(etc, rotated.ControlPlane, rotated, true)
+	require.Error(t, err)
+	require.NoError(t, os.Remove(register.BindingPath(etc)))
+	_, err = checkManagedBinding(etc, rotated.ControlPlane, rotated, false)
+	require.Error(t, err)
+}

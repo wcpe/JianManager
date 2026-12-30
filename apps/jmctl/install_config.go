@@ -223,11 +223,14 @@ func (s *installSettings) resolveTLS(p *InstallPlan, hadCP, hadWorker bool) erro
 		}
 		t.ControlPlane = net.JoinHostPort(host, strconv.Itoa(number))
 		// 显式填写本机地址与省略 --cp 使用相同的 TLS 规则。其他端口可能属于另一套部署。
-		ip := net.ParseIP(host)
-		if (hadCP || installCP) && number == s.cp.GRPC.Port &&
-			(host == "localhost" || ip.IsLoopback() || ip != nil && ip.Equal(net.ParseIP(s.grpcBind))) {
-			localHost = host
-			t.Enabled = t.Enabled || s.cp.GRPC.TLS.Enabled
+		if hadCP || installCP {
+			localHost, err = localPanelHost(t.ControlPlane, s.grpcBind, s.cp.GRPC.Port)
+			if err != nil {
+				return err
+			}
+			if localHost != "" {
+				t.Enabled = t.Enabled || s.cp.GRPC.TLS.Enabled
+			}
 		}
 		if host != "localhost" && !net.ParseIP(host).IsLoopback() && !t.Enabled && t.CAFile == "" && t.ServerName == "" && t.CertFile == "" {
 			return errors.New("非回环面板地址必须启用 gRPC TLS")
@@ -268,7 +271,17 @@ func (s *installSettings) resolveTLS(p *InstallPlan, hadCP, hadWorker bool) erro
 }
 
 func (s *installSettings) resolveBot(path string, mode InstallMode, existing bool) error {
+	target := filepath.Join(filepath.Dir(s.worker.DataDir), "bin", installBinaryName("mcbot"))
 	if path == "" {
+		if existing && s.worker.BotWorker.Binary != "" {
+			if !sameJmctlPath(target, s.worker.BotWorker.Binary) {
+				return errors.New("已有 mcbot 配置不属于受管目录")
+			}
+			if err := rejectInstallLinks(target); err != nil {
+				return err
+			}
+			return validateMcbotImage(target)
+		}
 		return nil
 	}
 	if mode == InstallCP {
@@ -281,17 +294,11 @@ func (s *installSettings) resolveBot(path string, mode InstallMode, existing boo
 	if err := rejectInstallLinks(src); err != nil {
 		return err
 	}
-	info, err := os.Stat(src)
-	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 ||
-		(runtime.GOOS == "windows") != strings.EqualFold(filepath.Ext(src), ".exe") {
-		return errors.New("mcbot 必须是本机平台的非空程序文件")
-	}
 	s.botSource = src
-	s.botDigest, _, err = sha256File(src)
+	s.botDigest, err = digestMcbotImage(src)
 	if err != nil {
 		return err
 	}
-	target := filepath.Join(filepath.Dir(s.worker.DataDir), "bin", installBinaryName("mcbot"))
 	if existing {
 		if target != s.worker.BotWorker.Binary {
 			return errors.New("续装不允许更改 mcbot 配置")

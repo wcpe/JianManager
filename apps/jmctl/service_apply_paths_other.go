@@ -2,4 +2,6 @@
 
 package main
 
-func validateServicePathPolicy(ServiceRegistrationPlan, bool) error { return ErrServiceUnsupported }
+func validateServicePathPolicy(ServiceRegistrationPlan, servicePathPolicy) error {
+	return ErrServiceUnsupported
+}

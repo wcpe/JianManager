@@ -17,6 +17,9 @@ func stageInterruptedInstall(t *testing.T, req InstallRequest) (*InstallPlan, *i
 	c, err := p.prepare()
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(p.Root, 0750))
+	if req.lease != nil {
+		require.NoError(t, req.lease.materialized(p.Root))
+	}
 	require.NoError(t, c.checkpoint(p, "staging", nil))
 	stage := filepath.Join(p.Root, ".jmctl-staging-"+p.snapshot.LastOperation.ID)
 	require.NoError(t, c.stageFiles(p, stage))
@@ -53,9 +56,10 @@ func TestInstallResumesAfterEveryPublication(t *testing.T) {
 			require.Equal(t, before, readInstalledFile(t, jmctlManifestPath(p.Root)))
 			_, err = lockDeployment(p.Root)
 			require.ErrorIs(t, err, errPartial)
-			release, err := lockDeploymentForInstall(p.Root)
+			lease, err := acquireDeploymentLease(p.Root, "install")
 			require.NoError(t, err)
-			defer release()
+			defer lease.release()
+			req.lease = lease
 			result, err := InstallFromSource(req)
 			require.NoError(t, err)
 			require.Equal(t, c.result.ServicePlans, result.ServicePlans)

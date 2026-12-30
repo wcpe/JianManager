@@ -12,7 +12,7 @@ import (
 const legacyMarker = ".jmctl-imported"
 
 // 只接受明确的工作目录与本机程序组合。不执行旧二进制、脚本或环境文件。
-func findLegacyPart(root, role string) (*legacyPart, error) {
+func findLegacyPart(root, role string, pending *pendingImport) (*legacyPart, error) {
 	dirs := []string{root}
 	names := []string{role, role + "-" + runtime.GOOS + "-" + runtime.GOARCH}
 	if role == "worker" {
@@ -83,6 +83,12 @@ func findLegacyPart(root, role string) (*legacyPart, error) {
 			return nil, fmt.Errorf("识别到多个 %s，请逐个指定旧目录", role)
 		}
 		for _, name := range []string{jmctlManifestFile, legacyMarker} {
+			if name == legacyMarker && pending != nil {
+				if _, err := pending.checkMarker(work); err != nil {
+					return nil, err
+				}
+				continue
+			}
 			if _, err := os.Lstat(filepath.Join(work, name)); !errors.Is(err, os.ErrNotExist) {
 				return nil, fmt.Errorf("%s 已登记或存在未结束的导入。请核对 %s 后在新目录按组件 apply 续办", work, name)
 			}

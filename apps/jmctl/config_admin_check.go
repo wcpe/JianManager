@@ -252,7 +252,30 @@ func checkConfigPortChanges(t componentTarget, old, next configAdminValues, prev
 	return current, nil
 }
 
-// 两个组件同根且直连本地面板时，可离线核对证书名称及显式 CA。系统信任与远端握手由 Worker 验证。
+// 只在端口相同、回环地址或与面板明确指定的 IP 相同时认定本机目标。
+// 同一端口的其他域名可以属于远端面板，不做 DNS 猜测。
+func localPanelHost(endpoint, bind string, port int) (string, error) {
+	host, raw, err := net.SplitHostPort(endpoint)
+	if err != nil || raw != strconv.Itoa(port) {
+		return "", nil
+	}
+	ip, listener := net.ParseIP(host), net.ParseIP(bind)
+	localhost := strings.EqualFold(host, "localhost")
+	if !localhost && !ip.IsLoopback() && (ip == nil || !ip.Equal(listener)) {
+		return "", nil
+	}
+	if bind == "" || (listener != nil && listener.IsUnspecified()) {
+		return host, nil
+	}
+	// 离线预检只接受 localhost 的标准映射。其他回环地址须显式填写绑定的 IP。
+	standardLocalhost := localhost && (listener.Equal(net.IPv4(127, 0, 0, 1)) || listener.Equal(net.IPv6loopback))
+	if standardLocalhost || (ip != nil && ip.Equal(listener)) {
+		return host, nil
+	}
+	return "", errors.New("本机 Worker 目标与面板 gRPC 监听地址不一致")
+}
+
+// 同机面板可从证书链离线验证服务名及 Worker 实际使用的系统或显式信任根。
 func checkLoopbackTLS(root string, cp installCPConfig, worker installWorkerConfig) error {
 	host, port, err := net.SplitHostPort(worker.ControlPlane)
 	if err != nil || (!strings.EqualFold(host, "localhost") && !net.ParseIP(host).IsLoopback()) || port != strconv.Itoa(cp.GRPC.Port) {
@@ -283,16 +306,18 @@ func checkLocalPanelTLS(root, host string, cp installCPConfig, worker installWor
 	if err != nil || cert.VerifyHostname(name) != nil || time.Now().Before(cert.NotBefore) || time.Now().After(cert.NotAfter) {
 		return errors.New("同机面板的 TLS 证书与 Worker 使用的服务名不符")
 	}
+	var roots *x509.CertPool
+	chain := x509.NewCertPool()
+	chain.AppendCertsFromPEM(rest)
 	if client.CAFile != "" {
-		roots, chain := x509.NewCertPool(), x509.NewCertPool()
-		chain.AppendCertsFromPEM(rest)
+		roots = x509.NewCertPool()
 		data, err := readConfigAdminFile(configTLSPath(componentTarget{Root: root, Role: "worker", Worker: worker.Name}, client.CAFile))
 		if err != nil || !roots.AppendCertsFromPEM(data) {
 			return errors.New("同机 Worker 的 TLS CA 文件无效")
 		}
-		if _, err := cert.Verify(x509.VerifyOptions{Roots: roots, Intermediates: chain, DNSName: name}); err != nil {
-			return errors.New("同机面板的 TLS 证书未通过 Worker CA 校验")
-		}
+	}
+	if _, err := cert.Verify(x509.VerifyOptions{Roots: roots, Intermediates: chain, DNSName: name}); err != nil {
+		return errors.New("同机面板的 TLS 证书未通过 Worker CA 校验，请用 --grpc-tls-ca-file 指定受信 CA")
 	}
 	return nil
 }

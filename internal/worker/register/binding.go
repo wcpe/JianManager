@@ -1,8 +1,6 @@
 package register
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,52 +27,49 @@ func BindingPath(etcDir string) string { return filepath.Join(etcDir, bindingFil
 
 // NewBinding 从当前生效配置构造绑定材料，并在 TLS 启用时校验 CA 文件。
 func NewBinding(controlPlane string, tlsConfig grpctransport.ClientTLS) (Binding, error) {
+	dialer, err := tlsConfig.Dialer()
+	if err != nil {
+		return Binding{}, err
+	}
+	return BindingFromDialer(controlPlane, dialer)
+}
+
+// BindingFromDialer 使用实际连接的凭据快照，避免证书轮换时再次读取另一份 CA。
+func BindingFromDialer(controlPlane string, dialer grpctransport.Dialer) (Binding, error) {
 	controlPlane = normalizeControlPlane(controlPlane)
 	if controlPlane == "" {
 		return Binding{}, errors.New("控制面地址为空")
 	}
-	b := Binding{ControlPlane: controlPlane, TLSEnabled: tlsConfig.Enabled, ServerName: strings.TrimSpace(tlsConfig.ServerName), BoundAt: time.Now().UTC()}
-	if tlsConfig.Enabled && strings.TrimSpace(tlsConfig.CAFile) != "" {
-		fingerprint, err := fileFingerprint(tlsConfig.CAFile)
-		if err != nil {
-			return Binding{}, fmt.Errorf("读取 TLS CA 文件失败: %w", err)
-		}
-		b.CAFingerprint = fingerprint
-	}
-	if _, err := tlsConfig.Dialer(); err != nil {
-		return Binding{}, err
-	}
-	return b, nil
+	enabled, name, fingerprint := dialer.TLSIdentity()
+	return Binding{ControlPlane: controlPlane, TLSEnabled: enabled, ServerName: name, CAFingerprint: fingerprint, BoundAt: time.Now().UTC()}, nil
 }
 
 // ValidateCurrent 在 Worker 重启前核对当前配置与首次绑定材料，漂移时拒绝自动换绑。
 func (b Binding) ValidateCurrent(controlPlane string, tlsConfig grpctransport.ClientTLS) error {
+	dialer, err := tlsConfig.Dialer()
+	if err != nil {
+		return err
+	}
+	return b.ValidateDialer(controlPlane, dialer)
+}
+
+// ValidateDialer 首注册与重连使用同一份 TLS 快照，系统根和显式 CA 之间也禁止自动切换。
+func (b Binding) ValidateDialer(controlPlane string, dialer grpctransport.Dialer) error {
+	enabled, name, fingerprint := dialer.TLSIdentity()
 	if strings.TrimSpace(b.ControlPlane) == "" {
 		return errors.New("本地面板绑定缺少控制面地址")
 	}
 	if normalizeControlPlane(controlPlane) != b.ControlPlane {
 		return fmt.Errorf("控制面地址发生漂移: 已绑定 %s，当前为 %s", b.ControlPlane, normalizeControlPlane(controlPlane))
 	}
-	if b.TLSEnabled != tlsConfig.Enabled {
+	if b.TLSEnabled != enabled {
 		return errors.New("控制面 TLS 模式发生漂移")
 	}
-	if strings.TrimSpace(b.ServerName) != strings.TrimSpace(tlsConfig.ServerName) {
+	if strings.TrimSpace(b.ServerName) != name {
 		return errors.New("控制面 TLS server name 发生漂移")
 	}
-	if b.CAFingerprint != "" {
-		if strings.TrimSpace(tlsConfig.CAFile) == "" {
-			return errors.New("控制面 CA 文件已绑定但当前配置缺失")
-		}
-		fingerprint, err := fileFingerprint(tlsConfig.CAFile)
-		if err != nil {
-			return fmt.Errorf("读取当前 TLS CA 文件失败: %w", err)
-		}
-		if !strings.EqualFold(fingerprint, b.CAFingerprint) {
-			return errors.New("控制面 TLS CA 指纹发生漂移")
-		}
-	}
-	if _, err := tlsConfig.Dialer(); err != nil {
-		return err
+	if !strings.EqualFold(fingerprint, b.CAFingerprint) {
+		return errors.New("控制面 TLS CA 指纹发生漂移")
 	}
 	return nil
 }
@@ -120,12 +115,3 @@ func SaveBinding(etcDir string, binding Binding) error {
 }
 
 func normalizeControlPlane(value string) string { return strings.ToLower(strings.TrimSpace(value)) }
-
-func fileFingerprint(path string) (string, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return "", err
-	}
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:]), nil
-}

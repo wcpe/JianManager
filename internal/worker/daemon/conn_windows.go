@@ -3,10 +3,13 @@
 package daemon
 
 import (
+	"errors"
 	"net"
 	"time"
+	"unsafe"
 
 	winio "github.com/Microsoft/go-winio"
+	"golang.org/x/sys/windows"
 )
 
 // 本文件在 Windows 上用 github.com/Microsoft/go-winio 实现命名管道。
@@ -81,9 +84,23 @@ func platformDialTimeout(addr string, timeout time.Duration) (net.Conn, error) {
 	return winio.DialPipe(addr, &t)
 }
 
-// platformDialProbe 用短超时探测命名管道，避免不存在的管道阻塞。
-func platformDialProbe(addr string) (net.Conn, error) {
-	return platformDialTimeout(addr, 50*time.Millisecond)
+var waitNamedPipe = windows.NewLazySystemDLL("kernel32.dll").NewProc("WaitNamedPipeW")
+
+// SocketReachable 只检查管道是否存在，不建立可能抢占原 Worker 的连接。
+// 忙碌或等待超时仍表示存在管道，不能据此启动第二个同名 wrapper。
+func SocketReachable(addr string, timeout time.Duration) bool {
+	if addr == "" {
+		return false
+	}
+	name, err := windows.UTF16PtrFromString(addr)
+	if err != nil {
+		return false
+	}
+	if timeout <= 0 || timeout > 50*time.Millisecond {
+		timeout = 50 * time.Millisecond
+	}
+	ok, _, callErr := waitNamedPipe.Call(uintptr(unsafe.Pointer(name)), uintptr(max(1, timeout.Milliseconds())))
+	return ok != 0 || errors.Is(callErr, windows.ERROR_SEM_TIMEOUT) || errors.Is(callErr, windows.ERROR_PIPE_BUSY)
 }
 
 // RemoveSocket 在 Windows 上是空操作：Named Pipe 无对应文件。

@@ -24,9 +24,14 @@ func checkLegacyOffline(root string) error {
 	if err := legacyServiceCheck(root); err != nil {
 		return err
 	}
+	return checkComponentProcessesOffline(root)
+}
+
+// 未注册的组件也可能是手动启动的。只核对指定目录下程序、工作目录和引用路径。
+func checkComponentProcessesOffline(root string) error {
 	procs, err := legacyProcesses()
 	if err != nil {
-		return fmt.Errorf("无法确认旧部署进程已退出: %w", err)
+		return fmt.Errorf("无法确认组件进程已退出: %w", err)
 	}
 	for _, p := range procs {
 		if p.Pid <= 0 || int(p.Pid) == os.Getpid() {
@@ -108,14 +113,15 @@ func checkLegacyInstances(dataRoot string) error {
 		if err != nil || !info.Mode().IsRegular() || isInstallLink(info) || info.Size() > 16<<20 {
 			return fmt.Errorf("实例记录不是普通文件或超过大小限制: %s", path)
 		}
-		if err := checkLegacyInstanceRecord(path); err != nil {
+		if err := checkOfflineIndex(path, false); err != nil {
 			return fmt.Errorf("请先核对旧实例记录 %s 并安全停服: %w", name, err)
 		}
 	}
 	return nil
 }
 
-func checkLegacyInstanceRecord(path string) error {
+// Docker 的实例表可能晚于容器运行状态。仅在调用方还会向本机引擎核对时跳过缓存状态。
+func checkOfflineIndex(path string, verifyDockerSeparately bool) error {
 	if strings.HasSuffix(path, ".pid") {
 		rec, err := daemon.NewPIDFile(path).ReadRecord()
 		if err != nil || rec.WrapperPID <= 0 {
@@ -142,6 +148,9 @@ func checkLegacyInstanceRecord(path string) error {
 		return errors.New("无法解析实例清单")
 	}
 	for _, instance := range idx.Instances {
+		if verifyDockerSeparately && instance.ProcessType == string(workerprocess.ProcessTypeDocker) && instance.UUID != "" {
+			continue
+		}
 		switch workerprocess.InstanceState(strings.ToUpper(instance.State)) {
 		case workerprocess.StateStopped, workerprocess.StateCrashed:
 		default:

@@ -22,6 +22,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/wcpe/JianManager/internal/platform/managedsvc"
 )
 
 // BotState Bot 状态。
@@ -682,6 +684,12 @@ type grpcStartInfo struct {
 }
 
 func (m *Manager) startGRPC(ctx context.Context) error {
+	// 子进程按需拉起或自动重试时，制品和目录权限可能已与服务登记时不同。
+	if managedsvc.Enabled() && m.binaryPath != "" {
+		if err := managedsvc.ValidateBotBinary(m.binaryPath); err != nil {
+			return fmt.Errorf("受管 mcbot 启动校验失败: %w", err)
+		}
+	}
 	m.mu.Lock()
 	info, err := m.startGRPCLocked(ctx)
 	m.mu.Unlock()
@@ -689,36 +697,38 @@ func (m *Manager) startGRPC(ctx context.Context) error {
 		return err
 	}
 
-	expectedGeneration := info.generation
-	inject := func(evt *BotWorkerEvent) {
-		m.handleReaderEvent(evt, expectedGeneration)
-	}
-	unhealthy := func(reason string) {
-		m.mu.Lock()
-		if m.activeReaderGeneration == expectedGeneration && m.cmd == info.child && m.cmd.Process != nil {
-			// 受管停机时中断信号会先断开事件流。只让本代 Wait 判定退出，不能由断流回调抢先强杀。
-			if m.stopping || m.managedResume != nil {
-				m.capacity.Ready = false
-				m.capacity.UnavailableReason = "Bot 停机期间事件流已断开"
-			} else {
-				slog.Warn("gRPC bot-worker 传输不健康，隔离并终止 child", "reason", reason, "generation", expectedGeneration)
-				_ = m.cmd.Process.Kill()
-			}
-		}
-		m.mu.Unlock()
-	}
-	transport, err := dialGRPCBotWorker(ctx, info.socketPath, info.generation, inject, unhealthy)
+	return m.attachGRPC(ctx, info, nil, "")
+}
+
+func (m *Manager) attachGRPC(ctx context.Context, info grpcStartInfo, previous *grpcTransport, epoch string) error {
+	transport, err := newGRPCBotWorker(info.socketPath, info.generation)
 	if err != nil {
 		return err
 	}
+	transport.inject = func(evt *BotWorkerEvent) { m.handleReaderEvent(evt, info.generation) }
+	transport.unhealthy = func(reason string) { m.onGRPCStreamLost(ctx, info, transport, reason) }
+	var resume *ShardEpoch
+	if previous != nil {
+		resume = &ShardEpoch{Epoch: epoch, Generation: info.generation}
+	}
+	consume, err := transport.prepareStream(ctx, resume)
+	if err != nil {
+		transport.close()
+		return err
+	}
 	m.mu.Lock()
-	if !m.running || m.stopping || m.cmd != info.child || m.activeReaderGeneration != info.generation {
+	if ctx.Err() != nil || !m.running || m.stopping || m.cmd != info.child || m.activeReaderGeneration != info.generation ||
+		m.transport != previous || (previous != nil && (m.managedResume != nil || m.capacity.WorkerEpoch != epoch)) {
 		m.mu.Unlock()
 		transport.close()
 		return fmt.Errorf("Bot Worker 启动状态已变化")
 	}
 	m.transport = transport
 	m.mu.Unlock()
+	if previous != nil {
+		previous.close()
+	}
+	go consume()
 	return nil
 }
 

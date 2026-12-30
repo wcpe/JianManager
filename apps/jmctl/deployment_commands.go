@@ -73,7 +73,7 @@ func planServiceChanges(ctx context.Context, items []deploymentOperation, action
 			item.State = "待注册，跳过"
 			continue
 		}
-		if err := verifyRegisteredTarget(ctx, t.Root, c); err != nil {
+		if err := verifyServiceAction(ctx, t.Root, c, serviceAction(action)); err != nil {
 			return fmt.Errorf("%s: %w", c.ServiceName, err)
 		}
 		st, err := queryManagedService(ctx, serviceTarget{Name: t.Role, Unit: c.ServiceName, Scope: c.ServiceScope, Managed: true})

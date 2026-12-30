@@ -50,6 +50,8 @@ func TestRootServicePaths(t *testing.T) {
 	p := f.plan
 	data := filepath.Join(p.WorkingDirectory, "data")
 	require.NoError(t, os.MkdirAll(filepath.Join(data, "etc"), 0700))
+	key := filepath.Join(data, "etc", "jmctl-jwt.key")
+	require.NoError(t, os.WriteFile(key, []byte("fixture"), 0600))
 	if os.Geteuid() != 0 {
 		// 普通用户所有的程序不能交给系统管理器以 root 启动。
 		require.ErrorIs(t, validateServicePaths(p), ErrServicePermission)
@@ -59,7 +61,7 @@ func TestRootServicePaths(t *testing.T) {
 	}
 	require.NoError(t, validateServicePaths(p))
 	require.NoError(t, checkUnitFile(p, true))
-	for _, path := range []string{p.InstallRoot, p.WorkingDirectory, filepath.Dir(p.ProgramPath), p.ProgramPath, p.Arguments[0], data, p.unitPath(), jmctlManifestPath(p.InstallRoot)} {
+	for _, path := range []string{p.InstallRoot, p.WorkingDirectory, filepath.Dir(p.ProgramPath), p.ProgramPath, p.Arguments[0], data, key, p.unitPath(), jmctlManifestPath(p.InstallRoot)} {
 		info, err := os.Stat(path)
 		require.NoError(t, err)
 		require.NoError(t, os.Chmod(path, info.Mode().Perm()|0o020))
@@ -70,6 +72,52 @@ func TestRootServicePaths(t *testing.T) {
 	require.NoError(t, os.Remove(p.unitPath()))
 	require.NoError(t, os.Symlink(p.ProgramPath, p.unitPath()))
 	require.ErrorIs(t, validateServicePaths(p), ErrServicePermission)
+}
+
+func TestSystemServiceExceptionalPaths(t *testing.T) {
+	f := installRepairFixture(t)
+	c, ok := findManifestServiceComponent(f.manifest, "worker", "lobby")
+	require.True(t, ok)
+	p, err := managedRegistrationPlan(f.root, c)
+	require.NoError(t, err)
+	if os.Geteuid() != 0 {
+		require.ErrorIs(t, checkDiscardServicePaths(p), ErrServicePermission)
+		return
+	}
+	binary := filepath.Join(p.WorkingDirectory, "bin", "mcbot")
+	original := readInstalledFile(t, p.Arguments[0])
+	cfg := append(original, fmt.Sprintf("\nbot_worker:\n  binary: %q\n", binary)...)
+	require.NoError(t, os.WriteFile(p.Arguments[0], cfg, 0600))
+	require.ErrorIs(t, checkServicePaths(p), os.ErrNotExist)
+	require.NoError(t, os.MkdirAll(filepath.Dir(binary), 0700))
+	require.NoError(t, os.WriteFile(binary, []byte("fixture"), 0750))
+	require.ErrorContains(t, checkServicePaths(p), "mcbot")
+	require.NoError(t, os.Chmod(binary, 0777))
+	require.ErrorIs(t, checkServicePaths(p), ErrServicePermission)
+	require.NoError(t, os.Remove(binary))
+	if src := os.Getenv("JM_TEST_MCBOT_BINARY"); src != "" {
+		require.NoError(t, copyLegacyFile(src, binary, nil))
+		require.NoError(t, os.Chmod(binary, 0750))
+		require.NoError(t, checkServicePaths(p))
+		require.NoError(t, os.Chmod(binary, 0600))
+		require.ErrorIs(t, checkServicePaths(p), errServiceBotImage)
+		require.NoError(t, os.Remove(binary))
+	}
+	cfg = original
+	require.NoError(t, os.Remove(p.Arguments[0]))
+	require.ErrorIs(t, checkRepairServicePaths(p), os.ErrNotExist)
+	restore := servicePathPolicy{restore: map[string]string{c.ConfigPath: testJmctlSHA(cfg)}, source: t.TempDir()}
+	legacyWrite(t, restore.source, c.ConfigPath, string(cfg))
+	require.NoError(t, checkExceptionalPaths(p, restore))
+	require.NoError(t, os.WriteFile(p.Arguments[0], cfg, 0600))
+	require.NoError(t, os.Remove(p.ProgramPath))
+	require.NoError(t, os.Remove(f.backup))
+	require.NoError(t, os.Remove(filepath.Dir(f.backup)))
+	require.NoError(t, os.Remove(filepath.Dir(p.ProgramPath)))
+	require.ErrorIs(t, checkRepairServicePaths(p), os.ErrNotExist)
+	require.NoError(t, checkDiscardServicePaths(p))
+	require.NoError(t, os.Chmod(filepath.Dir(filepath.Dir(p.ProgramPath)), 0777))
+	require.ErrorIs(t, checkDiscardServicePaths(p), ErrServicePermission)
 }
 
 func TestUserServiceLifecycle(t *testing.T) {

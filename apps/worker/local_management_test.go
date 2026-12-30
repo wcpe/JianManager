@@ -91,7 +91,7 @@ func TestWorkerLocalManagementPrepareCancelCommit(t *testing.T) {
 	require.Equal(t, p.Fingerprint, f.inspect(t).Fingerprint)
 	raw, err := json.Marshal(p)
 	require.NoError(t, err)
-	require.JSONEq(t, `{"fingerprint":"`+p.Fingerprint+`","interruptions":[],"blocked":[]}`, string(raw))
+	require.JSONEq(t, `{"fingerprint":"`+p.Fingerprint+`","interruptions":[],"blocked":[],"daemons":[]}`, string(raw))
 	op := f.reserve(t, p)
 	f.reject(t, "preview_stop", nil, localipc.ErrorUnavailable)
 	f.reject(t, "prepare_stop", workerStopPreparePayload{OperationID: "op-2", Fingerprint: p.Fingerprint}, localipc.ErrorUnavailable)

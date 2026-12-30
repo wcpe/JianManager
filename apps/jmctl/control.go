@@ -36,6 +36,11 @@ func runJmctlComponent(role string, args []string) error {
 		return runUpgrade(role, action, args)
 	case "config":
 		return runConfigAdmin(role, args)
+	case "fix-tls":
+		if role != "worker" {
+			return errUsage
+		}
+		return runFixWorkerTLS(args)
 	case "info", "users", "reset-password":
 		if role != "control-plane" {
 			return errUsage
@@ -202,9 +207,12 @@ func openPanel(t componentTarget, jsonOut bool) error {
 }
 
 type impactPreview struct {
-	Fingerprint   string   `json:"fingerprint"`
-	Interruptions []string `json:"interruptions"`
-	Blocked       []string `json:"blocked"`
+	Fingerprint   string           `json:"fingerprint"`
+	Interruptions []string         `json:"interruptions"`
+	Blocked       []string         `json:"blocked"`
+	Daemons       []daemonIdentity `json:"daemons"`
+	nodeUUID      string
+	generation    uint64
 }
 
 type componentRPC func(context.Context, componentTarget, int, uint64, string, any, any) (uint64, error)
@@ -215,7 +223,7 @@ func submitWorkerStop(ctx context.Context, t componentTarget, pid int, action se
 	if pid <= 0 {
 		return preview, fmt.Errorf("%w: 无法核对 Worker 主进程", errRefused)
 	}
-	var status struct{ Ready bool }
+	var status struct{ NodeUUID string }
 	gen, err := rpc(ctx, t, pid, 0, "status", nil, &status)
 	if err != nil || gen == 0 {
 		return preview, fmt.Errorf("%w: 无法核实 Worker 运行代次: %v", errRefused, err)
@@ -225,6 +233,12 @@ func submitWorkerStop(ctx context.Context, t componentTarget, pid int, action se
 	}
 	raw := preview.Fingerprint
 	preview.Fingerprint = string(action) + "-" + raw
+	preview.nodeUUID, preview.generation = status.NodeUUID, gen
+	if action == serviceRestart && len(preview.Blocked) == 0 {
+		if status.NodeUUID == "" || validateDaemonIdentities(preview.Daemons) != nil {
+			return preview, fmt.Errorf("%w: 缺少原节点身份或应保活的守护实例清单，请核对节点版本", errRefused)
+		}
+	}
 	if o.preview {
 		return preview, nil
 	}
@@ -278,7 +292,7 @@ func executeLifecycle(ctx context.Context, t componentTarget, action serviceActi
 			return nil, err
 		}
 	}
-	if err := verifyRegisteredTarget(ctx, t.Root, t.Component); err != nil {
+	if err := verifyServiceAction(ctx, t.Root, t.Component, action); err != nil {
 		return nil, err
 	}
 	unit := serviceTarget{Name: t.Role, Unit: t.Component.ServiceName, Scope: t.Component.ServiceScope, Managed: t.Component.Managed}
@@ -293,6 +307,7 @@ func executeLifecycle(ctx context.Context, t componentTarget, action serviceActi
 		}
 	}
 	requireStopped := false
+	var restarting *impactPreview
 	if t.Role == "worker" {
 		if action != serviceStart && st.Running {
 			impact, err := submitWorkerStop(ctx, t, st.PID, action, o, callComponentIPC)
@@ -307,7 +322,8 @@ func executeLifecycle(ctx context.Context, t componentTarget, action serviceActi
 			if action != serviceRestart {
 				return impact, nil
 			}
-			if err = verifyRegisteredTarget(ctx, t.Root, t.Component); err != nil {
+			restarting = &impact
+			if err = verifyActivationTarget(ctx, t.Root, t.Component); err != nil {
 				return nil, err
 			}
 			action, requireStopped = serviceStart, true
@@ -337,6 +353,14 @@ func executeLifecycle(ctx context.Context, t componentTarget, action serviceActi
 	}
 	if err == nil && action != serviceStop {
 		state, e := waitReady(ctx, t, unit)
+		if restarting != nil {
+			if e != nil {
+				return result, fmt.Errorf("%w: 重启后未核实节点及守护实例接管: %w", errPartial, e)
+			}
+			if e := restarting.verifyRestart(state); e != nil {
+				return result, e
+			}
+		}
 		if e != nil {
 			return result, e
 		}

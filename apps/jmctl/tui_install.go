@@ -13,6 +13,10 @@ import (
 // install 用和命令行相同的安装入口。即使服务注册失败也重新发现目标目录，
 // 让用户能看到已经登记的步骤并继续办理，不自动重试注册。
 func (ui *jmctlTUI) install(existing *jmctlDeploymentCandidate, restore *jmctlDiscoveredComponent) string {
+	if existing != nil && existing.CanManage() && existing.Manifest != nil && existing.Manifest.PendingInstall != nil {
+		ui.resumeInstall(*existing)
+		return existing.Root
+	}
 	source := "在线下载 · 官方 HTTPS 发行源 · " + version.Version
 	if ui.embedded {
 		source = "随附 full 离线包 · " + version.Version
@@ -63,7 +67,11 @@ func (ui *jmctlTUI) install(existing *jmctlDeploymentCandidate, restore *jmctlDi
 			return ""
 		}
 		root = abs
-		if len(ui.discover([]string{root}).Candidates) > 0 {
+		if result := ui.discover([]string{root}); len(result.Candidates) > 0 {
+			if c, err := selectJmctlCandidate(result, root); err == nil && c.CanManage() && c.Manifest != nil && c.Manifest.PendingInstall != nil {
+				ui.resumeInstall(c)
+				return root
+			}
 			fmt.Fprintln(ui.out, "目录中已有部署，请先核对状态。新装需选择空目录。")
 			return root
 		}
@@ -217,6 +225,88 @@ func (ui *jmctlTUI) install(existing *jmctlDeploymentCandidate, restore *jmctlDi
 		}
 	}
 	return root
+}
+
+// 只从登记的类型化字段生成参数。绝不把清单中的任意字符串解释为命令或自动授权注册服务。
+func (ui *jmctlTUI) resumeInstall(c jmctlDeploymentCandidate) {
+	m := c.Manifest
+	check := *m
+	if !ui.report(resetPendingPlan(&check)) {
+		return
+	}
+	op, in := m.LastOperation, m.PendingInstall.Input
+	fmt.Fprintf(ui.out, "\n续办安装 · %s · %s · %s\n安装根  %s\n", op.Version, op.SourceType, op.Phase, c.Root)
+	if in == nil {
+		fmt.Fprintln(ui.out, "此待办没有记录向导选项，请使用上次的 install 参数、目录和同版制品续办。")
+		return
+	}
+	o := in.Options
+	fmt.Fprintf(ui.out, "组件  %s  节点  %s  服务  %s\n", in.Mode, in.Worker, tuiServiceAccount(m.ServiceScope))
+	if op.SourceType == "offline" && !ui.embedded {
+		fmt.Fprintln(ui.out, "请用原版本的 full 离线安装器重新打开此部署。")
+		return
+	}
+	if op.SourceType != "offline" && ui.embedded {
+		fmt.Fprintln(ui.out, "请用轻量安装器按原来源续办。")
+		return
+	}
+	args := []string{string(in.Mode), "--dir", c.Root, "--resume-id", op.ID, "--scope", m.ServiceScope}
+	add := func(flag, value string) {
+		if value != "" {
+			args = append(args, flag, value)
+		}
+	}
+	switch op.SourceType {
+	case "local":
+		src := ui.read("原本地制品目录（0 取消）", in.LocalSource)
+		if src == "" || src == "0" {
+			return
+		}
+		add("--source", src)
+	case "online":
+		add("--version", op.Version)
+	case "offline":
+	default:
+		fmt.Fprintln(ui.out, "安装来源无效，请先诊断。")
+		return
+	}
+	if in.Mode != InstallCP {
+		add("--name", in.Worker)
+	}
+	add("--grpc-bind", o.GRPCBind)
+	add("--cp", o.TLS.ControlPlane)
+	add("--grpc-tls-cert-file", o.TLS.CertFile)
+	add("--grpc-tls-key-file", o.TLS.KeyFile)
+	add("--grpc-tls-ca-file", o.TLS.CAFile)
+	add("--grpc-tls-server-name", o.TLS.ServerName)
+	add("--mcbot", o.MCBot)
+	if o.TLS.Enabled {
+		args = append(args, "--grpc-tls")
+	}
+	if o.NoAutostart {
+		args = append(args, "--no-autostart")
+	}
+	if o.HTTPPort != 0 {
+		add("--http-port", strconv.Itoa(o.HTTPPort))
+	}
+	if o.GRPCPort != 0 {
+		add("--grpc-port", strconv.Itoa(o.GRPCPort))
+	}
+	if o.WSPort != 0 {
+		add("--ws-port", strconv.Itoa(o.WSPort))
+	}
+	if _, err := parseInstallCLIArgs(args); !ui.report(err) {
+		return
+	}
+	fmt.Fprintf(ui.out, "原参数  %s\n", strings.Join(args, " "))
+	switch strings.ToLower(ui.read("确认续办（f 仅完成文件安装，y 继续注册服务，回车取消）", "")) {
+	case "y":
+		args = append(args, "--apply")
+	case "f":
+	default:
+		return
+	}
+	ui.execute("install", args...)
 }
 
 func tuiServiceAccount(scope string) string {

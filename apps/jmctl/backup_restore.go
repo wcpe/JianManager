@@ -1,7 +1,6 @@
 package main
 
 import (
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"maps"
@@ -16,6 +15,11 @@ import (
 func (b backupTarget) restore(from string, apply bool) ([]backupRecord, []string, error) {
 	m, err := b.loadSnapshot(from)
 	if err != nil {
+		return nil, nil, err
+	}
+	b.restoreFiles = m.Files
+	b.restoreDirectory = m.Directory
+	if err := b.checkStopped(); err != nil {
 		return nil, nil, err
 	}
 	current, err := b.collect(b.root, "")
@@ -66,18 +70,6 @@ func (b backupTarget) restore(from string, apply bool) ([]backupRecord, []string
 		return records, changes, b.checkStopped()
 	}
 
-	stage := filepath.Join(b.index, "restore-"+rand.Text())
-	if err := makeInstallPrivateDir(stage); err != nil {
-		return nil, nil, err
-	}
-	defer os.RemoveAll(stage)
-	copied, err := b.collect(m.Directory, stage)
-	if err != nil {
-		return nil, nil, err
-	}
-	if !maps.Equal(copied, m.Files) {
-		return nil, nil, errors.New("暂存期间快照摘要发生变化")
-	}
 	if !resuming {
 		before, err = b.capture("", "before-restore")
 		if err != nil {
@@ -90,16 +82,95 @@ func (b backupTarget) restore(from string, apply bool) ([]backupRecord, []string
 			return nil, nil, err
 		}
 	}
-	if err := b.publishRestore(stage, before, next); err != nil {
+	stage := b.restoreStage(before)
+	if maps.Equal(current, next) {
+		// 强退可能恰好发生在最后一次换名之后。只做复核和清理，不再分配任何暂存空间。
+		if err := b.verifyFiles(b.root, backupManifest{Files: next}); err != nil {
+			return nil, nil, err
+		}
+		if err := b.checkStopped(); err != nil {
+			return nil, nil, err
+		}
+	} else {
+		err = stageRestoreChanges(stage, m, current)
+		if err == nil {
+			err = b.publishRestore(stage, before, next)
+		}
+	}
+	if err != nil {
 		if b.verifyFiles(b.root, before) != nil || b.checkStopped() != nil {
 			return nil, nil, fmt.Errorf("%w: 恢复未完成，请保持停机并用原快照续办: %w", errPartial, err)
 		}
-		return nil, nil, errors.Join(err, b.finishRestore())
+		return nil, nil, errors.Join(err, b.finishRestore(before))
 	}
-	if err := b.finishRestore(); err != nil {
+	if err := b.finishRestore(before); err != nil {
 		return nil, nil, err
 	}
 	return append(records, before.backupRecord), changes, nil
+}
+
+func checkRestoreStage(path string) error {
+	if _, err := localSnapshotPath(path); err != nil {
+		return err
+	}
+	if err := checkBackupPrivate(path); err != nil {
+		return err
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.IsDir() || isInstallLink(info) {
+		return errJmctlManifestUnsafe
+	}
+	return nil
+}
+
+// 只暂存确实需要替换的文件。中断留下的完整文件原地复用，部分写入的只重建该文件。
+func stageRestoreChanges(stage string, snapshot backupManifest, current map[string]string) error {
+	if _, err := os.Lstat(stage); errors.Is(err, os.ErrNotExist) {
+		if err := makeInstallPrivateDir(stage); err != nil {
+			return err
+		}
+	}
+	if err := checkRestoreStage(stage); err != nil {
+		return err
+	}
+	src, err := os.OpenRoot(snapshot.Directory)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	dst, err := os.OpenRoot(stage)
+	if err != nil {
+		return err
+	}
+	defer dst.Close()
+	for rel, digest := range snapshot.Files {
+		if current[rel] == digest {
+			continue
+		}
+		if !validArtifactFile(rel) || strings.Contains(rel, "..") {
+			return errJmctlManifestUnsafe
+		}
+		have, err := copyBackupFile(dst, nil, rel)
+		if err != nil {
+			return err
+		}
+		if have == digest {
+			continue
+		}
+		if have != "" {
+			if err := dst.Remove(filepath.FromSlash(rel)); err != nil {
+				return err
+			}
+		}
+		got, err := copySnapshotFile(src, dst, rel)
+		if err != nil {
+			return err
+		}
+		if got != digest {
+			return errors.New("暂存期间快照摘要发生变化")
+		}
+	}
+	return nil
 }
 
 func (b backupTarget) checkIdentity(m backupManifest) error {
@@ -149,17 +220,10 @@ func (b backupTarget) revertRestore(stage string, before backupManifest, next ma
 		return err
 	}
 	rollback := filepath.Join(stage, "original")
-	if err := makeInstallPrivateDir(rollback); err != nil {
+	if err := stageRestoreChanges(rollback, before, current); err != nil {
 		return err
 	}
-	old, err := b.collect(before.Directory, rollback)
-	if err != nil {
-		return err
-	}
-	if !maps.Equal(old, before.Files) {
-		return errors.New("恢复前快照已变化")
-	}
-	return b.replaceRestoreFiles(rollback, current, old)
+	return b.replaceRestoreFiles(rollback, current, before.Files)
 }
 
 func (b backupTarget) replaceRestoreFiles(stage string, current, next map[string]string) error {
@@ -192,6 +256,11 @@ func (b backupTarget) replaceRestoreFiles(stage string, current, next map[string
 		if digest != current[rel] {
 			return fmt.Errorf("文件已变化，拒绝覆盖 %s", rel)
 		}
+		if next[rel] != "" {
+			if err := b.ensureRestorePrivateDir(rel); err != nil {
+				return err
+			}
+		}
 		if err := root.MkdirAll(filepath.Dir(name), 0700); err != nil {
 			return err
 		}
@@ -210,4 +279,29 @@ func (b backupTarget) replaceRestoreFiles(stage string, current, next map[string
 		return err
 	}
 	return b.checkStopped()
+}
+
+// Windows 的 MkdirAll 不会隔离继承权限，恢复凭据前必须按安装时的方式创建私有目录。
+func (b backupTarget) ensureRestorePrivateDir(rel string) error {
+	for _, t := range b.services {
+		if !strings.HasPrefix(rel, t.Component.DataPath+"/etc/") {
+			continue
+		}
+		etc := filepath.Join(componentDataRoot(t), "etc")
+		if _, err := os.Lstat(etc); errors.Is(err, os.ErrNotExist) {
+			if b.restoreFiles[rel] == "" {
+				return errors.New("快照没有登记待补回的私有文件")
+			}
+			if err := makeInstallPrivateDir(etc); err != nil {
+				return err
+			}
+			if err := syncRestoreDir(filepath.Dir(etc)); err != nil {
+				return err
+			}
+		} else if err != nil {
+			return err
+		}
+		return checkBackupPrivate(etc)
+	}
+	return nil
 }

@@ -32,6 +32,12 @@ func newManagedUpgradeFixture(t *testing.T) *managedUpgradeFixture {
 		f.current[c.NodeName] = c.Version
 	}
 	f.current["survival"] = "v1"
+	f.running = func(_ context.Context, t componentTarget) (fleetObservation, error) {
+		if f.stopped[t.Worker] || f.current[t.Worker] != t.Component.Version {
+			return fleetObservation{}, errRefused
+		}
+		return fleetObservation{Running: true, PID: 11, Generation: 22}, nil
+	}
 	f.observe = func(_ context.Context, s serviceSwitch) (serviceSwitchState, error) {
 		name := s.from.NodeName
 		active := f.current[name]
@@ -65,7 +71,7 @@ func newManagedUpgradeFixture(t *testing.T) *managedUpgradeFixture {
 		require.Equal(t, f.current[c.NodeName], c.Version)
 		require.True(t, o.json)
 		if action == serviceStop && c.Role == "worker" {
-			preview := impactPreview{Fingerprint: "stop-" + c.NodeName + "-" + c.Version}
+			preview := impactPreview{Fingerprint: "stop-" + c.NodeName + "-" + c.Version, Daemons: []daemonIdentity{}}
 			if f.interrupted || f.denyRecovery && c.Version == "v2" {
 				preview.Interruptions = []string{"fixture"}
 			}

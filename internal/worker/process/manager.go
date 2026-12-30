@@ -71,6 +71,8 @@ type Instance struct {
 	operationMu   lifecycleGate
 	confirmedAtMs int64  // 最近一次确证业务进程的时间，不随未知读数推进。
 	stopFailure   string // 最近一次尚未完成的停止，供断线重连后继续核对。
+	// 只有普通停止明确报告进程组尚未清空时，才允许用同一策略的组状态复核。
+	pendingDirectGroup *directStrategy
 	// backupOp 记录当前实例是否被世界备份占用；仅在管理器锁下读写。
 	backupOp backupOperation
 	// launchSpecPending 只凭 PID 收养时为真，CP 补齐前不得先停后启。
@@ -929,7 +931,7 @@ func (m *Manager) SetResourceLimits(uuid string, cpuLimit float64, memLimitMB in
 }
 
 // SetLaunchConfig 刷新已存在实例的启动配置，供 CP 幂等重注册时下发。
-// 运行中的策略继续服务且仅标记过期；停止/崩溃态则立即丢弃旧策略，确保下一次启动采用新规格。
+// 运行中或仍持有未退出进程组的策略只标记过期。确认已退出后才允许按新规格重建。
 //
 // **熔断保护（CP-5，2026-10-12 修复）**：入参 autoRestart 是 CP 的**配置**，而熔断禁用是运行时
 // 的**保护态**，两者语义不同。熔断期间 CP 重推（隧道重连的 onOpen/Register/心跳兜底都会触发
@@ -957,7 +959,7 @@ func (m *Manager) SetLaunchConfig(uuid, startCommand, jdkPath, jdkBinPath string
 		if inst.strategy != nil {
 			_, observesDaemon := inst.strategy.(daemonObserver)
 			switch {
-			case inst.State == StateRunning || inst.State == StateStarting || inst.State == StateStopping || (broken && observesDaemon):
+			case inst.State == StateRunning || inst.State == StateStarting || inst.State == StateStopping || (broken && observesDaemon) || directGroupPending(inst.strategy):
 				inst.strategyStale = true
 			default:
 				stale = inst.strategy
@@ -1179,6 +1181,11 @@ func (m *Manager) startWithPolicy(ctx context.Context, uuid string, inst *Instan
 		}
 	}
 
+	if directGroupPending(inst.strategy) {
+		m.mu.Unlock()
+		return errDirectGroupPending
+	}
+
 	// Stop 收尾与配置更新可能交错：Stop 已检查 stale 后，SetLaunchConfig 才在 STOPPING 窗口
 	// 标记旧策略过期。Start 必须在构造新策略前锁外关闭旧策略，同时阻止并发启动穿透。
 	if inst.strategy != nil && inst.strategyStale {
@@ -1272,6 +1279,7 @@ func (m *Manager) startWithPolicy(ctx context.Context, uuid string, inst *Instan
 	inst.activeMemoryMB = requiredMB
 	inst.State = StateStarting
 	inst.stopFailure = ""
+	inst.pendingDirectGroup = nil
 	inst.confirmedAtMs = 0
 	m.mu.Unlock()
 
@@ -1402,6 +1410,10 @@ func (m *Manager) stopLocked(ctx context.Context, uuid string, inst *Instance) e
 		if !errors.Is(err, os.ErrProcessDone) || facts == nil || facts.Wrapper != processExited || facts.Business != processExited {
 			m.mu.Lock()
 			if m.instances[uuid] == inst && inst.strategy == strategy {
+				inst.pendingDirectGroup = nil
+				if errors.Is(err, errDirectGroupPending) {
+					inst.pendingDirectGroup, _ = strategy.(*directStrategy)
+				}
 				inst.stopFailure = "停止失败：" + err.Error()
 				if facts != nil {
 					inst.State = StateStopping
@@ -1419,6 +1431,13 @@ func (m *Manager) stopLocked(ctx context.Context, uuid string, inst *Instance) e
 		}
 	}
 
+	m.finishStopLocked(inst, strategy)
+	return nil
+}
+
+// 调用方持有实例生命周期锁，且已经核实当前策略退出。
+func (m *Manager) finishStopLocked(inst *Instance, strategy IProcessCommand) {
+	uuid := inst.UUID
 	// 运行期间保存过新规格时，保持 STOPPING 直到旧策略资源释放，再允许下一次 Start 重建。
 	m.mu.Lock()
 	replaceStrategy := inst.strategy == strategy && inst.strategyStale
@@ -1432,15 +1451,15 @@ func (m *Manager) stopLocked(ctx context.Context, uuid string, inst *Instance) e
 	}
 
 	m.mu.Lock()
-	oldState = inst.State
+	oldState := inst.State
 	inst.State = StateStopped
 	inst.CrashCount = 0
 	inst.stopFailure = ""
+	inst.pendingDirectGroup = nil
 	m.mu.Unlock()
 	// 人工/正常停止清空崩溃重启窗口（给予一次干净的重启配额，避免历史崩溃影响后续熔断判定）。
 	m.clearRestartWindow(uuid)
 	m.emitActionResult(uuid, strategy, oldState, StateStopped)
-	return nil
 }
 
 // Restart 优雅重启实例：运行中先发停止命令让游戏服正常关服（保存世界、释放 world/session.lock、
@@ -1555,7 +1574,7 @@ func (m *Manager) KillContext(ctx context.Context, uuid string) error {
 func (m *Manager) terminateStrategy(inst *Instance, strategy IProcessCommand) error {
 	if strategy == nil {
 		if inst.processType == ProcessTypeDocker {
-			return verifyDetachedDocker(inst.UUID)
+			return verifyDetachedDocker(m, inst.UUID)
 		}
 		return nil
 	}
@@ -1594,6 +1613,12 @@ func (m *Manager) killLocked(uuid string, inst *Instance) error {
 	m.mu.Lock()
 	oldState := inst.State
 	inst.State = StateStopped
+	// direct 核实整组清空、Docker 按原容器 ID 完成删除后，解除旧停机失败的阻断。
+	// daemon 的强停可能仅完成策略清理，仍须沿用自身的进程核验。
+	if inst.processType == ProcessTypeDirect || inst.processType == ProcessTypeDocker {
+		inst.stopFailure = ""
+		inst.pendingDirectGroup = nil
+	}
 	m.mu.Unlock()
 	// 强制终止同样清空崩溃重启窗口。
 	m.clearRestartWindow(uuid)
@@ -2054,6 +2079,8 @@ func (m *Manager) RecoverDaemonInstances() (int, error) {
 		// wrapper 存活：构造 daemon 策略并做**快速首拨**（语义与旧实现的首次拨号一致）。
 		// WorkDir 从 PID 记录恢复，否则文件/配置操作会因空工作目录失败（open :）。
 		strategy := newDaemonStrategy(m, CommandSpec{UUID: instanceUUID, WorkDir: rec.WorkDir, ProcessType: ProcessTypeDaemon, ProbePort: rec.ProbePort})
+		// 首拨与后台重试需核对扫描时的同一代 wrapper，不能接收随后换入的 PID 记录。
+		strategy.wrapperPID, strategy.generation = rec.WrapperPID, rec.Generation
 		if err := m.dialWrapper(strategy, rec.SocketAddr); err != nil {
 			// 首拨失败：不再就地阻塞重试，转入后台按配置序列继续（见 startStartupTakeoverRetries）。
 			//

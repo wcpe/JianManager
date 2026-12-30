@@ -14,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/wcpe/JianManager/internal/worker/daemon"
+	"github.com/wcpe/JianManager/internal/worker/process"
 )
 
 // 单独启动旧版目录中的测试程序，让命名管道提供真实的历史映像路径及 PID。
@@ -59,7 +60,7 @@ func TestEmergencyRetainedWorkerAfterUpgrade(t *testing.T) {
 	require.NoError(t, writeJmctlManifest(root, m))
 
 	id := fmt.Sprintf("jmctl-old-%d", os.Getpid())
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, old, "-test.run=^TestEmergencyOldImageHelper$")
 	cmd.Env = append(os.Environ(), "JMCTL_TEST_OLD_PIPE="+daemon.SocketAddr(dir, id))
@@ -76,6 +77,25 @@ func TestEmergencyRetainedWorkerAfterUpgrade(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "ready\n", line)
 	writePID(t, dir, id, cmd.Process.Pid)
+	// 第二套部署有同名节点、同一旧版本摘要和复制的实例记录。测试子进程
+	// 只接受一次连接，任何来自错误部署的拨号都会使正确的 stop 失效。
+	other, m2 := opsTestManifest(t, "lobby")
+	m2.Components[1] = *c
+	require.NoError(t, writeJmctlManifest(other, m2))
+	otherDir := filepath.Join(other, "workers", "lobby", "data", "var", "servers")
+	require.NoError(t, os.MkdirAll(otherDir, 0700))
+	rec, err := daemon.NewPIDFile(daemon.PIDFileName(dir, id)).ReadRecord()
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(rec.WorkDir, 0700))
+	require.NoError(t, daemon.NewPIDFile(daemon.PIDFileName(otherDir, id)).WriteRecord(*rec))
+	require.ErrorContains(t, runStop([]string{id, "--dir", other, "--worker=lobby"}), "不属于 Worker")
+	manager := process.NewManager(otherDir)
+	manager.SetRecoverRetryBackoff([]time.Duration{time.Millisecond})
+	n, err := manager.RecoverDaemonInstances()
+	require.NoError(t, err)
+	require.Zero(t, n)
+	require.True(t, manager.WaitStartupTakeover(3*time.Second))
+	require.False(t, manager.DaemonTakeoverStatus(ctx).Complete())
 	require.NoError(t, runStop([]string{id, "--dir", root, "--worker=lobby"}))
 	require.NoError(t, cmd.Wait())
 }
@@ -126,6 +146,10 @@ func TestLegacyStatusUsesInstalledWindowsServices(t *testing.T) {
 	}
 }
 
+func verifyEmergencyWorkerImage(m *jmctlManifest, c jmctlManifestComponent, image string) error {
+	return emergencyPipeOwner(m, c).VerifyImage(image)
+}
+
 func TestEmergencyMultipleWorkerVersions(t *testing.T) {
 	f, source := offlineUpgradeFixture(t)
 	require.NoError(t, runUpgrade("worker", "upgrade", []string{"--dir", f.root, "--source", source, "--worker=lobby"}))
@@ -167,7 +191,7 @@ func TestLegacySCMManualProcessFallbackAndErrors(t *testing.T) {
 		return []byte("1060"), errors.New("missing")
 	}
 	calls := 0
-	got := probeWindowsComponents("", nil, func(string) (map[string]int, error) {
+	got := probeScopedComponents("", nil, func(string) (map[string]int, error) {
 		calls++
 		return map[string]int{"worker": 101, "control-plane": 102}, nil
 	})
@@ -176,7 +200,7 @@ func TestLegacySCMManualProcessFallbackAndErrors(t *testing.T) {
 	require.Equal(t, 101, got[1].PID)
 	require.Equal(t, "process", got[1].Source)
 	require.True(t, got[1].Running)
-	got = probeWindowsComponents("", nil, func(string) (map[string]int, error) { return nil, errors.New("scan failed") })
+	got = probeScopedComponents("", nil, func(string) (map[string]int, error) { return nil, errors.New("scan failed") })
 	require.Equal(t, "unknown", got[1].Source)
 	lifecycleCommand = func(ctx context.Context, name string, args ...string) ([]byte, error) {
 		if args[1] == "jianmanager-cp" {
@@ -184,7 +208,7 @@ func TestLegacySCMManualProcessFallbackAndErrors(t *testing.T) {
 		}
 		return nil, errors.New("access denied")
 	}
-	got = probeWindowsComponents("", nil, func(string) (map[string]int, error) {
+	got = probeScopedComponents("", nil, func(string) (map[string]int, error) {
 		t.Fatal("已停止或查询失败时禁止依据同名进程覆盖服务状态")
 		return nil, nil
 	})

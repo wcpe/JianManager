@@ -21,7 +21,28 @@ func validateManagedWorkerPaths(path string, cfg *workercfg.Config) error {
 		cfg.EnrollTokenFile != filepath.Join(data, "etc", "jmctl-enroll.token") {
 		return errors.New("受管节点名称、配置或数据目录与服务目标不一致")
 	}
+	// 只允许恢复本节点标准数据根下的实例。首次启动时 var/servers 可以尚未创建。
+	servers := filepath.Join(data, "var", "servers")
+	if (cfg.ServersDir != "" && cfg.ServersDir != servers) || !managedLocalPath(servers, os.ModeDir, true) {
+		return errors.New("受管节点实例目录不属于本节点或包含链接")
+	}
+	// 服务登记核验的是固定的本机程序及其父目录，环境覆盖不得改变实际启动目标。
+	if binary := cfg.BotWorker.Normalize().Binary; binary != "" {
+		return managedsvc.ValidateBotBinary(binary)
+	}
 	return nil
+}
+
+// 逐级核对，不能只检查最终文件，否则可能经父目录链接访问另一套部署。
+func managedLocalPath(path string, kind os.FileMode, allowMissing bool) bool {
+	if parent := filepath.Dir(path); parent != path && !managedLocalPath(parent, os.ModeDir, allowMissing) {
+		return false
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return allowMissing && errors.Is(err, os.ErrNotExist)
+	}
+	return info.Mode().Type() == kind && !managedReparsePoint(info) && (kind != 0 || info.Size() > 0)
 }
 
 // 首注册只读取安装时确认的目标。尚未取得面板回执前不创建持久身份或绑定。

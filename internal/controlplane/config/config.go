@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -498,8 +499,20 @@ func Load(path string) (*Config, error) {
 	})
 }
 
-// 文件解析与内存解析共用默认值、环境变量优先级和策略解码器。
+// ParseYAML 用面板的默认值和解码器检查独立 YAML。导入器已将原服务环境覆盖写入文档，
+// 此处禁止再读取当前进程的环境，以免把本机其他面板的设置带入目标部署。
+func ParseYAML(data []byte) (*Config, error) {
+	return decodeConfig(func(v *viper.Viper) error {
+		v.SetConfigType("yaml")
+		return v.ReadConfig(bytes.NewReader(data))
+	}, false)
+}
+
 func loadConfigWith(readConfig func(*viper.Viper) error) (*Config, error) {
+	return decodeConfig(readConfig, true)
+}
+
+func decodeConfig(readConfig func(*viper.Viper) error, useEnvironment bool) (*Config, error) {
 	policyConfig := &businessActionConfigRegistry{DecoderRegistry: viper.NewCodecRegistry()}
 	v := viper.NewWithOptions(viper.WithDecoderRegistry(policyConfig))
 
@@ -570,34 +583,11 @@ func loadConfigWith(readConfig func(*viper.Viper) error) (*Config, error) {
 	v.SetDefault("business_cursor.retention_days", 7)
 	v.SetDefault("business_cursor.queue_size", 10_000)
 	v.SetDefault("business_cursor.batch_size", 500)
-	// 显式绑定任务约定的私钥环境变量名（敏感信息经 env 注入、不入库，config-files 规范）。
-	if err := v.BindEnv("client_dist.sign_priv_key", "JIANMANAGER_CLIENT_SIGN_PRIVKEY"); err != nil {
-		return nil, fmt.Errorf("绑定客户端签名私钥环境变量失败: %w", err)
-	}
-	// 拉取密钥可逆加密密钥：同惯例经 env 注入、不入库。
-	if err := v.BindEnv("client_dist.key_enc_secret", "JIANMANAGER_CLIENT_KEY_ENC_SECRET"); err != nil {
-		return nil, fmt.Errorf("绑定客户端密钥加密环境变量失败: %w", err)
-	}
-	for key, env := range map[string]string{
-		"beacon.topology-token":      "JIANMANAGER_BEACON_TOPOLOGY_TOKEN",
-		"beacon.topology-namespaces": "JIANMANAGER_BEACON_TOPOLOGY_NAMESPACES",
-		"grpc.tls.enabled":           "JIANMANAGER_GRPC_TLS_ENABLED",
-		"grpc.tls.cert_file":         "JIANMANAGER_GRPC_TLS_CERT_FILE",
-		"grpc.tls.key_file":          "JIANMANAGER_GRPC_TLS_KEY_FILE",
-	} {
-		if err := v.BindEnv(key, env); err != nil {
-			return nil, fmt.Errorf("绑定 %s 失败: %w", env, err)
+	if useEnvironment {
+		if err := bindEnvironment(v); err != nil {
+			return nil, err
 		}
 	}
-	if raw := os.Getenv("JIANMANAGER_GRPC_TRUSTED_CIDRS"); raw != "" {
-		v.Set("grpc.trusted_cidrs", strings.Split(raw, ","))
-	}
-
-	// 环境变量
-	v.SetEnvPrefix("JIANMANAGER")
-	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
-	v.AutomaticEnv()
-
 	if err := readConfig(v); err != nil {
 		var notFound viper.ConfigFileNotFoundError
 		if !errors.As(err, &notFound) {
@@ -615,6 +605,37 @@ func loadConfigWith(readConfig func(*viper.Viper) error) (*Config, error) {
 	}
 
 	return &cfg, nil
+}
+
+func bindEnvironment(v *viper.Viper) error {
+	// 显式绑定任务约定的私钥环境变量名（敏感信息经 env 注入、不入库，config-files 规范）。
+	if err := v.BindEnv("client_dist.sign_priv_key", "JIANMANAGER_CLIENT_SIGN_PRIVKEY"); err != nil {
+		return fmt.Errorf("绑定客户端签名私钥环境变量失败: %w", err)
+	}
+	// 拉取密钥可逆加密密钥：同惯例经 env 注入、不入库。
+	if err := v.BindEnv("client_dist.key_enc_secret", "JIANMANAGER_CLIENT_KEY_ENC_SECRET"); err != nil {
+		return fmt.Errorf("绑定客户端密钥加密环境变量失败: %w", err)
+	}
+	for key, env := range map[string]string{
+		"beacon.topology-token":      "JIANMANAGER_BEACON_TOPOLOGY_TOKEN",
+		"beacon.topology-namespaces": "JIANMANAGER_BEACON_TOPOLOGY_NAMESPACES",
+		"grpc.tls.enabled":           "JIANMANAGER_GRPC_TLS_ENABLED",
+		"grpc.tls.cert_file":         "JIANMANAGER_GRPC_TLS_CERT_FILE",
+		"grpc.tls.key_file":          "JIANMANAGER_GRPC_TLS_KEY_FILE",
+	} {
+		if err := v.BindEnv(key, env); err != nil {
+			return fmt.Errorf("绑定 %s 失败: %w", env, err)
+		}
+	}
+	if raw := os.Getenv("JIANMANAGER_GRPC_TRUSTED_CIDRS"); raw != "" {
+		v.Set("grpc.trusted_cidrs", strings.Split(raw, ","))
+	}
+
+	// 环境变量
+	v.SetEnvPrefix("JIANMANAGER")
+	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
+	v.AutomaticEnv()
+	return nil
 }
 
 // findConfigFile 在给定目录中按 .yml 优先、.yaml 兼容回退的顺序查找 <name>.<ext> 配置文件。

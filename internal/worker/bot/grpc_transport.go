@@ -34,10 +34,10 @@ type grpcTransport struct {
 	closed bool
 }
 
-// dialGRPCBotWorker 建连并建立事件流（子进程启动期 socket 未就绪，退避重试）。
+// newGRPCBotWorker 创建本机连接，后续通过首个 StreamEvents 等待套接字就绪。
 // 不用 grpc.WithBlock+DialContext——其与 unix resolver 相冲致永久超时（实测二分定案）；
 // NewClient 懒连接，靠 StreamEvents 首次调用自身等待传输就绪。
-func dialGRPCBotWorker(ctx context.Context, socketPath string, generation int64, inject func(*BotWorkerEvent), unhealthy func(string)) (*grpcTransport, error) {
+func newGRPCBotWorker(socketPath string, generation int64) (*grpcTransport, error) {
 	// 无自定义 dialer：grpc 原生解析 unix: target——实测自定义 dialer 收到的是
 	// canonical 串（unix:///path）而非裸路径，直接 dial 必炸（逐变量二分定案）。
 	conn, err := grpc.NewClient("unix:"+socketPath,
@@ -46,29 +46,34 @@ func dialGRPCBotWorker(ctx context.Context, socketPath string, generation int64,
 	if err != nil {
 		return nil, fmt.Errorf("gRPC bot-worker 建连失败: %w", err)
 	}
-	t := &grpcTransport{
+	return &grpcTransport{
 		conn:       conn,
 		client:     botworkerpb.NewBotWorkerServiceClient(conn),
 		generation: generation,
-		inject:     inject,
-		unhealthy:  unhealthy,
-	}
-	if err := t.startStream(ctx); err != nil {
-		conn.Close()
-		return nil, err
-	}
-	return t, nil
+	}, nil
 }
 
-// startStream 建立 StreamEvents 并起消费 goroutine。
-// WaitForReady：连接未就绪时 RPC 透明等待——子进程绑定 socket 的启动窗口被
-// grpc 客户端自身重试吸收，无需手搓重试循环；worker-ready 不到达即由
-// manager 层 ready 等待超时判失败（既有机制兜底）。
-func (t *grpcTransport) startStream(parent context.Context) error {
-	// 超时只限制等待套接字，建流成功后保留父上下文的取消信号。
+// 建流后由 Manager 先登记传输再放行消费，避免响应先于句柄切换。
+// 首次握手前也可能暂停。重连首帧总要核实代次和非空进程标识，已有标识不能改变。
+func (t *grpcTransport) prepareStream(parent context.Context, resume *ShardEpoch) (func(), error) {
 	ctx, cancel := context.WithCancel(parent)
 	timer := time.AfterFunc(grpcDialTimeout, cancel)
 	stream, err := t.client.StreamEvents(ctx, &botworkerpb.StreamEventsRequest{}, grpc.WaitForReady(true))
+	var ready *BotWorkerEvent
+	if err == nil && resume != nil {
+		var first *botworkerpb.BotWorkerEvent
+		first, err = stream.Recv()
+		if err == nil {
+			reply := first.GetWorkerReady()
+			if reply == nil || reply.WorkerEpoch == "" || (resume.Epoch != "" && reply.WorkerEpoch != resume.Epoch) ||
+				resume.Generation != t.generation || reply.WorkerEpochGeneration != t.generation ||
+				first.WorkerEpochGeneration != t.generation || !hasFeature(reply.Features, "fleet-v1") {
+				err = fmt.Errorf("恢复事件流时分片身份、代次或协议不匹配")
+			} else {
+				ready = convertGRPCEvent(first)
+			}
+		}
+	}
 	if !timer.Stop() {
 		err = context.DeadlineExceeded
 	} else if parent.Err() != nil {
@@ -76,11 +81,15 @@ func (t *grpcTransport) startStream(parent context.Context) error {
 	}
 	if err != nil {
 		cancel()
-		return fmt.Errorf("StreamEvents 建立失败: %w", err)
+		return nil, fmt.Errorf("StreamEvents 建立失败: %w", err)
 	}
 	t.streamCancel = cancel
-	go t.consumeStream(ctx, stream)
-	return nil
+	return func() {
+		if ready != nil {
+			t.inject(ready)
+		}
+		t.consumeStream(ctx, stream)
+	}, nil
 }
 
 // consumeStream 只将运行中的意外断流报告为故障。父进程停机也会取消分片上下文。

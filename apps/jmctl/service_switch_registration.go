@@ -53,8 +53,8 @@ func (s serviceSwitch) observe(ctx context.Context, restoring bool) (serviceSwit
 		state.registrationState = info.registrationState
 		if state.atTarget {
 			err = checkServicePaths(s.to)
-		} else if s.recovering {
-			err = checkRepairServicePaths(s.from)
+		} else if s.recovering && state.Stopped {
+			err = checkDiscardServicePaths(s.from)
 		} else {
 			err = checkServicePaths(s.from)
 		}
@@ -70,11 +70,16 @@ func (s serviceSwitch) observe(ctx context.Context, restoring bool) (serviceSwit
 		var err error
 		query := querySystemdRegistration
 		if s.recovering && !state.atTarget {
-			query = querySystemdRepairRegistration
+			query = querySystemdDiscardRegistration
 		}
 		state.registrationState, state.pendingReload, err = query(ctx, plan, state.atTarget || restoring || s.recovering)
 		if err != nil {
 			return state, err
+		}
+		if s.recovering && !state.atTarget && !state.Stopped {
+			if err := checkServicePaths(plan); err != nil {
+				return state, err
+			}
 		}
 	}
 	return state, ctx.Err()

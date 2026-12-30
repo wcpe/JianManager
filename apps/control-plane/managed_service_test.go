@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -24,7 +25,12 @@ import (
 func TestManagedControlPlaneUsesInstallationSecret(t *testing.T) {
 	dir := t.TempDir()
 	cfgFile := filepath.Join(dir, "control-plane.yml")
-	require.NoError(t, os.WriteFile(cfgFile, []byte("server:\n  host: 127.0.0.1\n"), 0600))
+	data := filepath.Join(dir, "data")
+	t.Setenv("JIANMANAGER_DATA_DIR", data)
+	t.Setenv("JIANMANAGER_DATABASE_DSN", "")
+	t.Setenv("JIANMANAGER_DATABASE_DRIVER", "")
+	cfgText := fmt.Sprintf("server:\n  host: 127.0.0.1\ndatabase:\n  driver: sqlite\n  dsn: %q\n", filepath.Join(data, "jianmanager.db"))
+	require.NoError(t, os.WriteFile(cfgFile, []byte(cfgText), 0600))
 	t.Setenv("JIANMANAGER_JMCTL_MANAGED", "1")
 	t.Setenv(managedsvc.WorkDirEnv, dir)
 	t.Setenv("JIANMANAGER_JWT_SECRET", "unmanaged")

@@ -26,7 +26,7 @@ func preflightUpgradeService(ctx context.Context, root string, c jmctlManifestCo
 			return registrationState{}, err
 		}
 	}
-	return registeredServiceState(ctx, root, c)
+	return inspectRegistration(ctx, root, c, queryActivationRegistration)
 }
 
 // 调用方持有部署锁，已完成停机和版本目录发布。中断续办时清单和服务可能尚未同时切换。
@@ -123,7 +123,7 @@ func (s serviceSwitch) apply(ctx context.Context) (opErr error) {
 	if s.registered {
 		check := checkServicePaths
 		if s.recovering {
-			check = checkRepairServicePaths
+			check = checkDiscardServicePaths
 		}
 		if err := check(s.from); err != nil {
 			return err

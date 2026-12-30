@@ -56,10 +56,11 @@ type overviewStatus struct {
 }
 
 type overviewTakeover struct {
-	Pending   []string `json:"pending"`
-	Failed    []string `json:"failed"`
-	Recovered []string `json:"recovered"`
-	Unknown   bool     `json:"unknown"`
+	Pending   []string         `json:"pending"`
+	Failed    []string         `json:"failed"`
+	Recovered []string         `json:"recovered"`
+	Unknown   bool             `json:"unknown"`
+	Daemons   []daemonIdentity `json:"daemons"`
 }
 
 type overviewProbe struct {

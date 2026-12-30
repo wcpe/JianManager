@@ -11,6 +11,7 @@ import (
 )
 
 type upgradeRuntime struct {
+	running       func(context.Context, componentTarget) (fleetObservation, error)
 	observe       func(context.Context, serviceSwitch) (serviceSwitchState, error)
 	inspect       func(context.Context, string, jmctlManifestComponent) (registrationState, error)
 	switchService func(context.Context, string, jmctlManifestComponent, jmctlManifestComponent, bool) error
@@ -20,6 +21,7 @@ type upgradeRuntime struct {
 
 func systemUpgradeRuntime() upgradeRuntime {
 	return upgradeRuntime{
+		running: observeUpgradeProcess,
 		observe: func(ctx context.Context, s serviceSwitch) (serviceSwitchState, error) { return s.observe(ctx, true) },
 		inspect: preflightUpgradeService, switchService: switchManagedServiceBinary,
 		lifecycle: executeLifecycle, healthy: upgradeHealthy,
@@ -42,6 +44,10 @@ func upgradeHealthy(ctx context.Context, t componentTarget, expectedNode string)
 	if err != nil {
 		return "", err
 	}
+	return checkUpgradeHealth(t, expectedNode, status, gen)
+}
+
+func checkUpgradeHealth(t componentTarget, expectedNode string, status overviewStatus, gen uint64) (string, error) {
 	if gen == 0 || status.Role != t.Role || status.Ready == nil || !*status.Ready ||
 		strings.TrimPrefix(status.Version, "v") != strings.TrimPrefix(t.Component.Version, "v") {
 		return "", errors.New("运行版本、角色或就绪检查未通过")
@@ -50,25 +56,40 @@ func upgradeHealthy(ctx context.Context, t componentTarget, expectedNode string)
 		expectedNode != "" && expectedNode != status.NodeUUID || status.TunnelOnline == nil || !*status.TunnelOnline) {
 		return "", errors.New("Worker 身份或隧道重连检查未通过")
 	}
+	if t.Role == "worker" && expectedNode != "" {
+		if t.Manifest == nil || t.Manifest.PendingUpgrade == nil {
+			return "", fmt.Errorf("%w: 缺少待办中的原实例记录", errPartial)
+		}
+		if err := t.Manifest.PendingUpgrade.checkTakeover(status.Takeover); err != nil {
+			return "", err
+		}
+	}
 	return status.NodeUUID, nil
 }
 
 // 一次只允许一个组件处于切换过程中。清单中的当前制品保持为旧版本，
 // 新服务通过就绪检查后才与清除待办、记录回退点一起原子提交。
 type upgradePending struct {
-	ID         string          `json:"id"`
-	Action     string          `json:"action"`
-	Phase      string          `json:"phase"`
-	Role       string          `json:"role"`
-	Worker     string          `json:"worker,omitempty"`
-	Next       upgradeRevision `json:"next"`
-	Registered bool            `json:"registered"`
-	Running    bool            `json:"running"`
-	NodeUUID   string          `json:"nodeUuid,omitempty"`
-	ConfigSHA  string          `json:"configSha256,omitempty"`
+	UnconfirmedStop *fleetObservation `json:"unconfirmedStop,omitempty"`
+	ID              string            `json:"id"`
+	Action          string            `json:"action"`
+	Phase           string            `json:"phase"`
+	Role            string            `json:"role"`
+	Worker          string            `json:"worker,omitempty"`
+	Next            upgradeRevision   `json:"next"`
+	Registered      bool              `json:"registered"`
+	Running         bool              `json:"running"`
+	NodeUUID        string            `json:"nodeUuid,omitempty"`
+	Daemons         []daemonIdentity  `json:"daemons,omitzero"`
+	LegacyEvidence  bool              `json:"legacyEvidence,omitempty"`
+	ConfigSHA       string            `json:"configSha256,omitempty"`
 }
 
 func (p upgradePending) checkpoint(t componentTarget, phase string) error {
+	return p.writeCheckpoint(t, phase, nil)
+}
+
+func (p upgradePending) writeCheckpoint(t componentTarget, phase string, loss *upgradeTakeoverLoss) error {
 	if err := checkUpgradeManifest(t.Root, t.Manifest); err != nil {
 		return err
 	}
@@ -81,6 +102,9 @@ func (p upgradePending) checkpoint(t componentTarget, phase string) error {
 	m.LastOperation = &jmctlManifestOperation{ID: p.ID, Kind: p.Action, Phase: phase, Version: p.Next.Version, SourceType: p.Next.SourceType, StartedAt: started, UpdatedAt: now}
 	m.Revision++
 	p.Phase = phase
+	if phase != "stopping" {
+		p.UnconfirmedStop = nil
+	}
 	m.PendingUpgrade = &p
 	switch phase {
 	case "verifying", "recovering":
@@ -88,11 +112,19 @@ func (p upgradePending) checkpoint(t componentTarget, phase string) error {
 			return err
 		}
 	case "complete":
+		if p.Action == "upgrade" {
+			if _, err := p.verifyRollbackSet(t); err != nil {
+				return err
+			}
+		}
 		m.PendingUpgrade = nil
 		m.Components = slices.Clone(m.Components)
 		for i, c := range m.Components {
 			if c.Role != t.Role || c.NodeName != t.Worker {
 				continue
+			}
+			if err := m.retainPreviousWorker(t); err != nil {
+				return err
 			}
 			if err := m.retainWorkerImage(c); err != nil {
 				return err
@@ -112,6 +144,14 @@ func (p upgradePending) checkpoint(t componentTarget, phase string) error {
 	case "recovered", "cancelled":
 		m.PendingUpgrade = nil
 	}
+	if loss != nil {
+		m.LastOperation.Phase = "partial"
+		m.LastOperation.AffectedWorker = t.Worker
+		m.LastOperation.DaemonGaps = loss.gaps
+		if phase == "recovered" {
+			m.LastOperation.Version, m.LastOperation.SourceType = t.Component.Version, t.Component.SourceType
+		}
+	}
 	if err := writeJmctlManifest(t.Root, &m); err != nil {
 		return err
 	}
@@ -126,6 +166,17 @@ func (rt upgradeRuntime) apply(ctx context.Context, change upgradeChange, action
 	accept := ""
 	if change.Impact != nil {
 		accept = change.Impact.Fingerprint
+		p.Daemons = slices.Clone(change.Impact.Daemons)
+	}
+	if p.Role == "worker" && p.Running {
+		if change.Impact == nil || p.NodeUUID == "" {
+			return fmt.Errorf("%w: 缺少节点身份或停机预检", errRefused)
+		}
+		if p.Daemons == nil {
+			p.LegacyEvidence = true
+		} else if err := validateDaemonIdentities(p.Daemons); err != nil {
+			return err
+		}
 	}
 	if err := p.precheck(ctx, rt, t); err != nil {
 		return err
@@ -160,11 +211,8 @@ func (p upgradePending) verifyFiles(t componentTarget) error {
 	if err := p.Next.validate(t.Role); err != nil {
 		return err
 	}
-	backup, err := upgradeBackup(t.Root, p.ID)
+	backup, err := p.verifyRollbackSet(t)
 	if err != nil {
-		return err
-	}
-	if err = verifyExistingBinary(filepath.Join(backup, t.Component.ProgramPath), t.Component.SHA256); err != nil {
 		return err
 	}
 	if t.Role == "jmctl" {
@@ -216,7 +264,20 @@ func (rt upgradeRuntime) advance(ctx context.Context, t componentTarget, accept 
 	p := *t.Manifest.PendingUpgrade
 	if p.Phase == "stopping" {
 		if p.Running {
-			if _, err := rt.lifecycle(ctx, t, serviceStop, controlFlags{json: true, accept: accept}); err != nil {
+			var observed *fleetObservation
+			if t.Role == "control-plane" {
+				state, err := rt.running(ctx, t)
+				if err != nil {
+					return errors.Join(err, p.checkpoint(t, "cancelled"))
+				}
+				observed = &state
+				// 发令前持久化原进程。系统已接受请求而本工具尚未收到回执时退出，续办也须按结果未知处理。
+				p.UnconfirmedStop = observed
+				if err := p.checkpoint(t, "stopping"); err != nil {
+					return err
+				}
+			}
+			if _, err := rt.lifecycle(ctx, t, serviceStop, controlFlags{json: true, accept: accept, expected: observed}); err != nil {
 				// 已提交但结果未知时保留记录，不能重发停机请求。
 				if errors.Is(err, errPartial) || errors.Is(err, ErrServiceTimeout) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 					return fmt.Errorf("%w: 停机结果待核实: %w", errPartial, err)
@@ -247,6 +308,12 @@ func (rt upgradeRuntime) advance(ctx context.Context, t componentTarget, accept 
 	current := t
 	current.Component = p.Next.component(t)
 	if err := rt.verifyActive(ctx, current, p); err != nil {
+		if loss, ok := errors.AsType[*upgradeTakeoverLoss](err); ok {
+			return p.reportLoss(t, "complete", loss)
+		}
+		if errors.Is(err, errTakeoverUnknown) {
+			return err
+		}
 		return rt.compensate(t, err)
 	}
 	if err := p.checkpoint(t, "complete"); err != nil {
@@ -292,13 +359,16 @@ func (rt upgradeRuntime) verifyActive(ctx context.Context, t componentTarget, p 
 func (rt upgradeRuntime) compensate(t componentTarget, cause error) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
-	if err := rt.restore(ctx, t, ""); err != nil {
+	if err := rt.restore(ctx, t, "", nil); err != nil {
+		if t.Manifest.PendingUpgrade == nil {
+			return errors.Join(cause, err)
+		}
 		return fmt.Errorf("%w: %v，恢复未完成，请核对后运行 rollback: %w", errPartial, cause, err)
 	}
 	return fmt.Errorf("本组件已恢复原程序: %w", cause)
 }
 
-func (rt upgradeRuntime) restore(ctx context.Context, t componentTarget, accept string) error {
+func (rt upgradeRuntime) restore(ctx context.Context, t componentTarget, accept string, expected *fleetObservation) error {
 	p := *t.Manifest.PendingUpgrade
 	if err := p.verifyOriginal(t); err != nil {
 		return err
@@ -314,7 +384,27 @@ func (rt upgradeRuntime) restore(ctx context.Context, t componentTarget, accept 
 			return err
 		}
 		if !state.Stopped {
-			if _, err = rt.lifecycle(ctx, current, serviceStop, controlFlags{json: true, accept: accept}); err != nil {
+			if t.Role == "worker" && accept == "" {
+				// 自动补偿同样要记录新服务接手后增加的实例；新增中断影响留待人工确认。
+				value, err := rt.lifecycle(ctx, current, serviceStop, controlFlags{json: true, preview: true})
+				if err != nil {
+					return err
+				}
+				impact, ok := value.(impactPreview)
+				if !ok || len(impact.Blocked) > 0 || len(impact.Interruptions) > 0 || !strings.HasPrefix(impact.Fingerprint, "stop-") || len(impact.Fingerprint) <= 5 {
+					return fmt.Errorf("%w: 恢复时节点停机影响待核实，请重新预览", errRefused)
+				}
+				if err := p.mergeDaemons(impact.Daemons); err != nil {
+					return err
+				}
+				if p.LegacyEvidence != t.Manifest.PendingUpgrade.LegacyEvidence || !slices.Equal(p.Daemons, t.Manifest.PendingUpgrade.Daemons) {
+					if err := p.checkpoint(t, "recovering"); err != nil {
+						return err
+					}
+				}
+				accept = impact.Fingerprint
+			}
+			if _, err = rt.lifecycle(ctx, current, serviceStop, controlFlags{json: true, accept: accept, expected: expected}); err != nil {
 				return err
 			}
 		}
@@ -339,6 +429,9 @@ func (rt upgradeRuntime) restore(ctx context.Context, t componentTarget, accept 
 		}
 	}
 	if err := rt.verifyActive(ctx, t, p); err != nil {
+		if loss, ok := errors.AsType[*upgradeTakeoverLoss](err); ok {
+			return p.reportLoss(t, "recovered", loss)
+		}
 		return err
 	}
 	return p.checkpoint(t, "recovered")
@@ -364,7 +457,9 @@ func (rt upgradeRuntime) resume(ctx context.Context, o upgradeOptions, targets [
 		return result, err
 	}
 	restore := p.Phase == "restoring" || p.Phase == "restarting" || p.Phase == "recovering" || o.action == "rollback" && p.Action == "upgrade"
-	if p.Phase == "stopping" && p.Running && !restore {
+	var expected *fleetObservation
+	unconfirmed := false
+	if p.Phase == "stopping" && p.Running && (!restore || p.UnconfirmedStop != nil) {
 		state, err := rt.inspect(ctx, t.Root, t.Component)
 		if err != nil {
 			return result, err
@@ -372,6 +467,14 @@ func (rt upgradeRuntime) resume(ctx context.Context, o upgradeOptions, targets [
 		if !state.Stopped {
 			if o.action != "rollback" {
 				return result, fmt.Errorf("%w: 上次停机未核实，请检查状态后运行 rollback 恢复", errPartial)
+			}
+			if p.UnconfirmedStop != nil && t.Role == "control-plane" {
+				live, err := rt.running(ctx, t)
+				if err != nil {
+					return result, err
+				}
+				expected = &live
+				unconfirmed = live == *p.UnconfirmedStop
 			}
 			// 上次可能只写完待办，亦可能已经发出停机。回退本身中断也允许核实原服务、解除待办。
 			restore = true
@@ -405,7 +508,7 @@ func (rt upgradeRuntime) resume(ctx context.Context, o upgradeOptions, targets [
 	var resume *upgradeSwitchRecovery
 	active := t
 	stop := false
-	if p.Registered && (p.Phase == "switching" || p.Phase == "restoring" || restore && (p.Phase == "verifying" || p.Phase == "recovering")) {
+	if p.Registered && (!p.Running || p.Phase == "switching" || p.Phase == "restoring" || restore && (p.Phase == "verifying" || p.Phase == "recovering")) {
 		var err error
 		resume, err = rt.checkInterruptedSwitch(ctx, t, p, restore)
 		if err != nil {
@@ -413,14 +516,27 @@ func (rt upgradeRuntime) resume(ctx context.Context, o upgradeOptions, targets [
 		}
 		active, stop = resume.active, resume.stop
 		change.ResumeStep = "继续切换"
-		if stop {
+		if stop && resume.atTarget {
+			change.ResumeStep = "停止自启服务并完成登记"
+		} else if stop {
 			change.ResumeStep = "停止自启服务并切换"
 		} else if resume.atTarget && !resume.pendingReload {
 			change.ResumeStep = "核对现有服务并完成登记"
 		}
 	}
-	if restore && p.Phase == "stopping" {
+	if restore && p.Phase == "stopping" && !stop {
 		change.ResumeStep = "核对并恢复原服务，本次不切换版本"
+	}
+	if stop {
+		live, err := rt.running(ctx, active)
+		if err != nil {
+			return result, err
+		}
+		expected = &live
+		resume.expected = expected
+	}
+	if expected != nil {
+		change.ObservedPID, change.Generation = expected.PID, expected.Generation
 	}
 	if stop && t.Role == "worker" {
 		value, err := rt.lifecycle(ctx, active, serviceStop, controlFlags{json: true, preview: true})
@@ -432,29 +548,48 @@ func (rt upgradeRuntime) resume(ctx context.Context, o upgradeOptions, targets [
 			return result, errRefused
 		}
 		change.Impact = &impact
+		if p.Running {
+			if err := p.mergeDaemons(impact.Daemons); err != nil {
+				return result, err
+			}
+		}
 	}
 	result = upgradeResult{SchemaVersion: 1, Operation: o.action, Target: t.Root, Version: next.Version, Revision: m.Revision,
 		Components: []upgradeComponentResult{change.upgradeComponentResult}, BackupID: p.ID,
 		Warning: upgradeWarning + " 本次只处理上次中断的组件，完成后请再次核对其他组件。"}
+	if unconfirmed {
+		result.Warning += " " + unconfirmedStopWarning
+		if m.LastOperation != nil && time.Since(m.LastOperation.UpdatedAt) < 45*time.Second {
+			result.Warning += " 目前仍在等待窗口内。"
+		}
+	}
 	if err := o.verifyPlan(&result); err != nil || o.dryRun {
 		return result, err
 	}
 	if err := o.confirmImpacts([]upgradeChange{change}); err != nil {
 		return result, err
 	}
+	if unconfirmed {
+		return result, rt.confirmRunningPanel(ctx, t, p, o.expected)
+	}
 	accept := ""
 	if change.Impact != nil {
 		accept = change.Impact.Fingerprint
 	}
 	if resume != nil {
+		if p.LegacyEvidence != t.Manifest.PendingUpgrade.LegacyEvidence || !slices.Equal(p.Daemons, t.Manifest.PendingUpgrade.Daemons) {
+			if err := p.checkpoint(t, p.Phase); err != nil {
+				return result, err
+			}
+		}
 		if err := resume.apply(ctx, rt, t, p, restore, accept); err != nil {
 			return result, err
 		}
 	}
 	if restore {
-		return result, rt.restore(ctx, t, accept)
+		return result, rt.restore(ctx, t, accept, expected)
 	}
-	if p.Phase == "stopping" {
+	if t.Manifest.PendingUpgrade.Phase == "stopping" {
 		if err := p.checkpoint(t, "switching"); err != nil {
 			return result, err
 		}

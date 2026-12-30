@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/google/uuid"
@@ -60,10 +61,59 @@ func emergencyBinary(program string) string {
 	return filepath.Join(filepath.Dir(program), "bin", installBinaryName("jmctl"))
 }
 
+// 回退会同时使用备份内的节点程序与轻量应急工具。不能用当前安装目录里的副本替代。
+func (p upgradePending) verifyRollbackSet(t componentTarget) (string, error) {
+	backup, err := upgradeBackup(t.Root, p.ID)
+	if err != nil {
+		return "", err
+	}
+	program := filepath.Join(backup, t.Component.ProgramPath)
+	if err = verifyExistingBinary(program, t.Component.SHA256); err != nil {
+		return "", err
+	}
+	if t.Role == "worker" {
+		tool, _ := findManifestServiceComponent(t.Manifest, "jmctl", "")
+		if err = verifyExistingBinary(emergencyBinary(program), upgradeEmergencySHA(t.Component, tool)); err != nil {
+			return "", fmt.Errorf("节点回退备份的应急工具不完整: %w", err)
+		}
+	}
+	return backup, nil
+}
+
+// 早期的清单只记录上一版本。覆盖回退点之前，核实仍在本机的上一版并保留其历史归属。
+func (m *jmctlManifest) retainPreviousWorker(t componentTarget) error {
+	p := t.Component.PreviousVersion
+	if runtime.GOOS != "windows" || t.Role != "worker" || p == nil {
+		return nil
+	}
+	key := workerImageKey(t.Worker, p.Version)
+	if key == "" {
+		return errors.New("旧版节点程序记录无效")
+	}
+	if digest, ok := m.RetainedWorkerImages[key]; ok && digest == p.SHA256 {
+		return nil
+	}
+	path, err := jmctlSafePath(t.Root, key)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err := verifyExistingBinary(path, p.SHA256); err != nil {
+		return fmt.Errorf("旧版节点程序校验失败: %w", err)
+	}
+	return m.retainWorkerImage(p.component(t))
+}
+
 func (rt upgradeRuntime) plan(ctx context.Context, t componentTarget, tool jmctlManifestComponent, artifacts map[string]PlannedArtifact, kind string) (upgradeChange, error) {
 	c := t.Component
 	if t.Role == "worker" {
 		c.EmergencySHA256 = upgradeEmergencySHA(c, tool)
+		check := *t.Manifest
+		if err := check.retainPreviousWorker(t); err != nil {
+			return upgradeChange{}, err
+		}
 	}
 	change := upgradeChange{target: t, next: upgradeRecord(c, "")}
 	change.Role, change.NodeName, change.Previous = c.Role, c.NodeName, c.Version
@@ -150,6 +200,11 @@ func (rt upgradeRuntime) plan(ctx context.Context, t componentTarget, tool jmctl
 		impact, ok := preview.(impactPreview)
 		if !ok || !strings.HasPrefix(impact.Fingerprint, "stop-") {
 			return change, errors.New("未取得 Worker 停机预览")
+		}
+		if len(impact.Blocked) == 0 && impact.Daemons != nil {
+			if err := validateDaemonIdentities(impact.Daemons); err != nil {
+				return change, err
+			}
 		}
 		change.Impact = &impact
 	}

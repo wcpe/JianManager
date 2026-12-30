@@ -40,5 +40,8 @@ func TestWorkerManagementDistinguishesReconnectingFromReady(t *testing.T) {
 	require.Equal(t, true, state["reconnecting"])
 	require.Equal(t, true, state["identitySaved"])
 	require.Equal(t, false, state["tunnelOnline"])
-	require.Empty(t, f.inspect(t).Blocked)
+	p := f.inspect(t)
+	require.Empty(t, p.Blocked)
+	require.Equal(t, []process.DaemonIdentity{}, p.Daemons)
+	require.Equal(t, p.Daemons, state["takeover"].(process.DaemonTakeoverReport).Daemons)
 }

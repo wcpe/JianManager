@@ -40,10 +40,85 @@ class WindowsLifecycleTest(unittest.TestCase):
         code = "acl-writer-0x00000040"
         for path, kind in ((self.case.base.parent, "volume"), (self.case.root, "root"),
                            (self.case.cp / "control-plane.yml", "config"),
+                           (self.case.cp / "data/etc/jmctl-jwt.key", "key"),
                            (self.case.base / "unknown", "child")):
             message = f"denied: [{code}] test: {path}"
             self.assertEqual(self.case.permission_failure(message), kind + "/" + code)
         self.assertEqual(self.case.permission_failure("no details"), "unknown")
+
+    def test_bot_config_is_reverted_even_if_refusal_check_fails(self):
+        self.case.worker.mkdir(parents=True)
+        path = self.case.worker / "worker.yml"
+        original = b"name: default\n"
+        path.write_bytes(original)
+
+        def reject(*args, refusal):
+            self.assertEqual(args, ("worker", "apply"))
+            self.assertIn("机器人程序", refusal)
+            self.assertIn(b"bot_worker:", path.read_bytes())
+            raise script.CheckFailed("simulated unexpected failure")
+
+        with patch.object(self.case, "state", return_value=None), \
+                patch.object(self.case, "jm", side_effect=reject), \
+                self.assertRaisesRegex(script.CheckFailed, "simulated"):
+            self.case.reject_unmanaged_bot()
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_wrong_acl_diagnostic_is_not_a_signing_key_refusal(self):
+        key = self.case.cp / "data/etc/jmctl-jwt.key"
+        key.parent.mkdir(parents=True)
+        key.write_bytes(b"placeholder")
+        wrong = {"error": f"[acl-writer-0x00000040] 写权限不可信: {self.case.manifest}"}
+        with patch.object(script, "system", return_value=subprocess.CompletedProcess([], 0)) as tool, \
+                patch.object(self.case, "jm", return_value=wrong), \
+                self.assertRaisesRegex(script.CheckFailed, "unsafe file"):
+            self.case.deny_unsafe("start", signing_key=True)
+        self.assertEqual(tool.call_args.args, ("icacls.exe", key, "/reset"))
+
+    def test_empty_database_probe_cannot_replace_existing_data(self):
+        self.case.db.parent.mkdir(parents=True)
+        self.case.db.write_bytes(b"existing")
+        with patch.object(self.case, "state", return_value=(1, 0)), \
+                patch.object(self.case, "jm") as cli, self.assertRaises(FileExistsError):
+            self.case.reject_empty_backup()
+        cli.assert_not_called()
+        self.assertEqual(self.case.db.read_bytes(), b"existing")
+
+    def test_failed_backup_must_not_leave_a_registered_snapshot(self):
+        self.case.db.parent.mkdir(parents=True)
+        with patch.object(self.case, "state", return_value=(1, 0)), \
+                patch.object(self.case, "jm", side_effect=[{}, {"snapshots": [{}]}]), \
+                self.assertRaisesRegex(script.CheckFailed, "registered"):
+            self.case.reject_empty_backup()
+        self.assertFalse(self.case.db.exists())
+
+    def test_restore_probe_protects_unexpected_panel_configuration(self):
+        self.case.cp.mkdir(parents=True)
+        path = self.case.cp / "control-plane.yml"
+        path.write_bytes(b"changed")
+        self.case.stable = {path: "unrecognized"}
+        with patch.object(self.case, "state", return_value=(1, 0)), \
+                patch.object(self.case, "registration", return_value=2), \
+                patch.object(self.case, "jm") as cli, self.assertRaises(script.CheckFailed):
+            self.case.restore_missing_config("snapshot")
+        cli.assert_not_called()
+        self.assertEqual(path.read_bytes(), b"changed")
+
+    def test_file_only_uninstall_does_not_trust_cli_success_alone(self):
+        def cli(*args):
+            if args[:2] == ("install", "cp"):
+                (self.case.cp / "data/etc").mkdir(parents=True)
+                (self.case.cp / "control-plane.yml").write_bytes(b"configuration")
+                (self.case.cp / "data/etc/jmctl-jwt.key").write_bytes(b"placeholder")
+                self.case.manifest.write_text(json.dumps({"components": [
+                    {"role": "control-plane", "installPhase": "installed", "managed": True},
+                ]}), encoding="utf-8")
+            return {"result": "ok"}
+
+        with patch.object(self.case, "state", return_value=None), \
+                patch.object(self.case, "jm", side_effect=cli), \
+                self.assertRaisesRegex(script.CheckFailed, "file-only uninstall"):
+            self.case.file_only_uninstall()
 
     @unittest.skipUnless(os.name == "nt", "requires the Windows security descriptor API")
     def test_fixture_creation_requests_only_system_and_administrators(self):

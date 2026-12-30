@@ -63,13 +63,15 @@ type jmctlManifestComponent struct {
 
 // jmctlManifestOperation 保存中断续办所需的非秘密状态。
 type jmctlManifestOperation struct {
-	ID         string    `json:"id"`
-	Kind       string    `json:"kind"`
-	Phase      string    `json:"phase"`
-	Version    string    `json:"version,omitempty"`
-	SourceType string    `json:"sourceType,omitempty"`
-	StartedAt  time.Time `json:"startedAt"`
-	UpdatedAt  time.Time `json:"updatedAt"`
+	AffectedWorker string              `json:"affectedWorker,omitempty"`
+	DaemonGaps     []daemonTakeoverGap `json:"daemonGaps,omitempty"`
+	ID             string              `json:"id"`
+	Kind           string              `json:"kind"`
+	Phase          string              `json:"phase"`
+	Version        string              `json:"version,omitempty"`
+	SourceType     string              `json:"sourceType,omitempty"`
+	StartedAt      time.Time           `json:"startedAt"`
+	UpdatedAt      time.Time           `json:"updatedAt"`
 }
 
 // 已补偿或未执行的升级也属于终态。仍有检查点时，以待办记录为准。
@@ -83,6 +85,8 @@ func (m *jmctlManifest) hasPendingOperation() bool {
 	switch m.LastOperation.Phase {
 	case "complete", "cancelled", "recovered":
 		return false
+	case "partial":
+		return m.LastOperation.Kind != "upgrade" && m.LastOperation.Kind != "rollback"
 	default:
 		return true
 	}

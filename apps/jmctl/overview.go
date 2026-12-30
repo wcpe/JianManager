@@ -149,6 +149,10 @@ func collectOverview(o overviewOptions, discovered jmctlDiscoveryResult) overvie
 			report.Warnings = append(report.Warnings, candidate.Root+" "+msg)
 		}
 		if candidate.Manifest != nil {
+			if last := candidate.Manifest.LastOperation; last != nil && last.Phase == "partial" {
+				healthy = false
+				report.Warnings = append(report.Warnings, candidate.Root+" 上次操作部分完成。"+upgradeGapNotice(last.ID, last.AffectedWorker, last.DaemonGaps))
+			}
 			if err := checkPendingRestore(candidate.Root); err != nil {
 				healthy = false
 				report.Warnings = append(report.Warnings, candidate.Root+" "+err.Error())

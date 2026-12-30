@@ -19,6 +19,8 @@ type liveComponent struct {
 	IdentitySaved bool
 	NodeUUID      string
 	TunnelOnline  bool
+	Takeover      *overviewTakeover
+	generation    uint64
 }
 
 func waitReady(ctx context.Context, t componentTarget, u serviceTarget) (liveComponent, error) {
@@ -32,8 +34,9 @@ func waitReady(ctx context.Context, t componentTarget, u serviceTarget) (liveCom
 		}
 		if e == nil && st.PID > 0 {
 			var current liveComponent
-			_, err := callComponentIPC(ctx, t, st.PID, 0, "status", nil, &current)
+			gen, err := callComponentIPC(ctx, t, st.PID, 0, "status", nil, &current)
 			if err == nil && current.Ready {
+				current.generation = gen
 				last = current
 				if t.Role == "control-plane" && current.SetupRequired != nil || t.Role == "worker" && current.IdentitySaved && current.NodeUUID != "" && current.TunnelOnline {
 					return current, nil
@@ -79,7 +82,7 @@ func enrollWorker(ctx context.Context, t componentTarget, o controlFlags) (any, 
 	if err := checkImportedOrigin(t.Root, t.Manifest); err != nil {
 		return nil, err
 	}
-	if err := verifyRegisteredTarget(ctx, t.Root, t.Component); err != nil {
+	if err := verifyActivationTarget(ctx, t.Root, t.Component); err != nil {
 		return nil, err
 	}
 	u := serviceTarget{Name: t.Role, Unit: t.Component.ServiceName, Scope: t.Component.ServiceScope, Managed: true}

@@ -24,18 +24,36 @@ type scmRegistration struct {
 var readSCMRegistration = inspectSCMRegistration
 var configureSCMRecovery = setSCMRecovery
 var checkServicePaths = validateServicePaths
+var checkServicePolicy = validateServicePathPolicy
 
 func validateServicePaths(plan ServiceRegistrationPlan) error {
-	return validateServicePathPolicy(plan, false)
+	return checkServicePolicy(plan, servicePathPolicy{})
 }
 
-// 仅修复或反向切换时容许待替换程序缺失。必须复查可信的父目录、配置、清单和服务归属。
+// 同版修复只放宽待替换的单个程序，不能用它重建失去归属证据的版本目录。
 func checkRepairServicePaths(plan ServiceRegistrationPlan) error {
+	return ignoreBrokenBot(checkExceptionalPaths(plan, servicePathPolicy{repair: true}))
+}
+
+// 仅用于丢弃失败版本的反向切换。切回目标始终通过完整校验。
+func checkDiscardServicePaths(plan ServiceRegistrationPlan) error {
+	return checkExceptionalPaths(plan, servicePathPolicy{discard: true})
+}
+
+func checkExceptionalPaths(plan ServiceRegistrationPlan, policy servicePathPolicy) error {
 	err := checkServicePaths(plan)
-	if !errors.Is(err, os.ErrNotExist) {
+	if !errors.Is(err, os.ErrNotExist) && !(len(policy.restore) > 0 && errors.Is(err, errServiceWorkerConfig)) {
 		return err
 	}
-	return validateServicePathPolicy(plan, true)
+	return checkServicePolicy(plan, policy)
+}
+
+// 仅非启动操作可忽略可选程序的内容错误。文件、权限和路径归属异常仍应返回给调用者。
+func ignoreBrokenBot(err error) error {
+	if errors.Is(err, errServiceBotImage) {
+		return nil
+	}
+	return err
 }
 
 func verifyNewSCMRegistration(plan ServiceRegistrationPlan) error {
@@ -62,6 +80,18 @@ func verifyRegisteredTarget(ctx context.Context, root string, c jmctlManifestCom
 	return err
 }
 
+func verifyActivationTarget(ctx context.Context, root string, c jmctlManifestComponent) error {
+	_, err := inspectRegistration(ctx, root, c, queryActivationRegistration)
+	return err
+}
+
+func verifyServiceAction(ctx context.Context, root string, c jmctlManifestComponent, action serviceAction) error {
+	if action == serviceStart || action == serviceRestart || action == "enable" {
+		return verifyActivationTarget(ctx, root, c)
+	}
+	return verifyRegisteredTarget(ctx, root, c)
+}
+
 func registeredServiceState(ctx context.Context, root string, c jmctlManifestComponent) (registrationState, error) {
 	return inspectRegistration(ctx, root, c, queryRegistration)
 }
@@ -78,11 +108,29 @@ func inspectRegistration(ctx context.Context, root string, c jmctlManifestCompon
 
 // 只在系统明确返回不存在时使用 ErrServiceTargetUnknown。权限、超时和路径冲突均不可当作空闲目标。
 func queryRegistration(ctx context.Context, plan ServiceRegistrationPlan) (registrationState, error) {
+	// 本机状态查询、受控停机和注销不能被已损坏的可选程序阻断。权限和归属仍严格核对。
+	return queryRegistrationWithPaths(ctx, plan, func(p ServiceRegistrationPlan) error {
+		return ignoreBrokenBot(checkServicePaths(p))
+	})
+}
+
+func queryActivationRegistration(ctx context.Context, plan ServiceRegistrationPlan) (registrationState, error) {
 	return queryRegistrationWithPaths(ctx, plan, checkServicePaths)
 }
 
 func queryRepairRegistration(ctx context.Context, plan ServiceRegistrationPlan) (registrationState, error) {
 	return queryRegistrationWithPaths(ctx, plan, checkRepairServicePaths)
+}
+
+var inspectRestoreService = inspectRestoreRegistration
+
+// 调用方已核对快照登记与摘要。仅在此只读复查中允许快照明确包含的受管文件缺失。
+func inspectRestoreRegistration(ctx context.Context, root string, c jmctlManifestComponent, allowed map[string]string, source string) (registrationState, error) {
+	return inspectRegistration(ctx, root, c, func(ctx context.Context, plan ServiceRegistrationPlan) (registrationState, error) {
+		return queryRegistrationWithPaths(ctx, plan, func(p ServiceRegistrationPlan) error {
+			return ignoreBrokenBot(checkExceptionalPaths(p, servicePathPolicy{restore: allowed, source: source}))
+		})
+	})
 }
 
 func queryRegistrationWithPaths(ctx context.Context, plan ServiceRegistrationPlan, check func(ServiceRegistrationPlan) error) (registrationState, error) {
@@ -114,8 +162,8 @@ func querySystemdRegistration(ctx context.Context, plan ServiceRegistrationPlan,
 	return querySystemdWithPaths(ctx, plan, allowPending, checkServicePaths)
 }
 
-func querySystemdRepairRegistration(ctx context.Context, plan ServiceRegistrationPlan, allowPending bool) (registrationState, bool, error) {
-	return querySystemdWithPaths(ctx, plan, allowPending, checkRepairServicePaths)
+func querySystemdDiscardRegistration(ctx context.Context, plan ServiceRegistrationPlan, allowPending bool) (registrationState, bool, error) {
+	return querySystemdWithPaths(ctx, plan, allowPending, checkDiscardServicePaths)
 }
 
 func querySystemdWithPaths(ctx context.Context, plan ServiceRegistrationPlan, allowPending bool, check func(ServiceRegistrationPlan) error) (registrationState, bool, error) {

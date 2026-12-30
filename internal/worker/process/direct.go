@@ -21,14 +21,16 @@ import (
 // Worker 作为游戏服进程的父进程，Worker 退出时游戏服随之退出。
 // 适用于开发/测试，或不需要进程隔离的场景。与 daemon 方式互补。
 type directStrategy struct {
-	mu     sync.Mutex
-	spec   CommandSpec
-	mgr    *Manager
-	cmd    *exec.Cmd
-	group  directProcessGroup // 受管实例每代独立跟踪。外层命令退出后仍可能有进程。
-	stdin  io.WriteCloser
-	exited chan struct{} // 每次启动独有，Wait 和输出收尾完成后才关闭。
-	state  InstanceState
+	mu    sync.Mutex
+	spec  CommandSpec
+	mgr   *Manager
+	cmd   *exec.Cmd
+	group directProcessGroup // 受管实例每代独立跟踪。外层命令退出后仍可能有进程。
+	// 受管停止未核实的已知后代。仅供人工停止或终止时重新核实。
+	unconfirmedChildren []int
+	stdin               io.WriteCloser
+	exited              chan struct{} // 每次启动独有，Wait 和输出收尾完成后才关闭。
+	state               InstanceState
 	// crashCount 记录连续崩溃次数，用于指数退避。成功重启后不清零，
 	// 持续崩溃退避逐步加长；正常停止时由 Manager 重置实例账面 CrashCount。
 	crashCount int
@@ -54,7 +56,7 @@ func (d *directStrategy) Start(ctx context.Context) error {
 	if d.closed || d.cmd != nil {
 		return fmt.Errorf("实例 %s 启动策略已关闭或上一代尚未退出", d.spec.UUID)
 	}
-	if !d.groupDrainedLocked() {
+	if d.groupPendingLocked() {
 		return fmt.Errorf("实例 %s 上一代进程组尚未确认退出", d.spec.UUID)
 	}
 	// 跨平台 shell 命令执行
@@ -184,9 +186,65 @@ func (d *directStrategy) groupDrainedLocked() bool {
 	return true
 }
 
-func (d *directStrategy) Stop() error { return d.terminate(false) }
+var errDirectGroupPending = errors.New("direct 实例上一代进程组尚未确认退出，保留进程记录")
 
-func (d *directStrategy) Kill() error { return d.terminate(true) }
+// 外层命令结束后，策略仍可能持有本代所有后代的唯一跟踪句柄。
+// 配置重推和重新启动都必须在丢弃旧策略前检查，不能只看实例状态。
+func directGroupPending(strategy IProcessCommand) bool {
+	d, ok := strategy.(*directStrategy)
+	if !ok {
+		return false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.groupPendingLocked()
+}
+
+func (d *directStrategy) groupPendingLocked() bool {
+	return len(d.unconfirmedChildren) != 0 || (d.group != 0 && (d.cmd != nil || !d.groupDrainedLocked()))
+}
+
+// 心跳或面板人工复核可以收尾已退出的同一代，但不能补发停止或影响新一代。
+func (m *Manager) recheckDirectStop(inst *Instance, d *directStrategy) InstanceState {
+	if !inst.operationMu.TryLock() {
+		return StateStopping
+	}
+	defer inst.operationMu.Unlock()
+	m.mu.RLock()
+	state := inst.State
+	same := m.instances[inst.UUID] == inst && inst.strategy == d && state == StateStopping &&
+		inst.pendingDirectGroup == d && !inst.strategyResetting && inst.AdoptedPID == 0
+	m.mu.RUnlock()
+	target := StopTargetEvidence{ID: inst.UUID, ProcessType: ProcessTypeDirect}
+	if !same || !inspectManagedProcess(context.Background(), d, &target) {
+		return state
+	}
+	m.finishStopLocked(inst, d)
+	return StateStopped
+}
+
+func (d *directStrategy) Stop() error { return d.terminateAndVerify(false) }
+
+func (d *directStrategy) Kill() error { return d.terminateAndVerify(true) }
+
+func (d *directStrategy) terminateAndVerify(force bool) error {
+	if err := d.terminate(force); err != nil {
+		return err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, pid := range d.unconfirmedChildren {
+		alive, err := daemon.ProbePID(pid)
+		if err != nil || alive {
+			return fmt.Errorf("direct 实例子进程 %d 尚未确认退出，请先核实", pid)
+		}
+	}
+	d.unconfirmedChildren = nil
+	if d.groupPendingLocked() {
+		return errDirectGroupPending
+	}
+	return nil
+}
 
 // terminate 在 Manager 的单实例操作锁内调用。等待时释放策略锁，否则 waitLoop 无法通知退出。
 // 不能等待整个 wg：崩溃退避中的旧协程还可能在等同一把单实例锁。
@@ -297,16 +355,14 @@ func (d *directStrategy) State() InstanceState {
 
 func (d *directStrategy) Close() error {
 	d.mu.Lock()
+	defer d.mu.Unlock()
 	if d.closed {
-		d.mu.Unlock()
 		return nil
 	}
-	d.closed = true
-	if d.group != 0 {
-		d.group.close()
-		d.group = 0
+	if d.groupPendingLocked() {
+		return errDirectGroupPending
 	}
-	d.mu.Unlock()
+	d.closed = true
 	// direct 模式没有持久连接，Close 不终止进程（由 Stop/Kill 负责）
 	return nil
 }

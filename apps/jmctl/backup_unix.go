@@ -30,9 +30,6 @@ func checkBackupVolume(path string) error {
 	}
 	var fs unix.Statfs_t
 	err := unix.Statfs(path, &fs)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
 	if err != nil {
 		return err
 	}

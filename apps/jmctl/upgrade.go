@@ -48,6 +48,8 @@ type upgradeComponentResult struct {
 	Registered      bool           `json:"registered"`
 	Running         bool           `json:"running"`
 	ResumeStep      string         `json:"resumeStep,omitempty"`
+	ObservedPID     int            `json:"observedPid,omitempty"`
+	Generation      uint64         `json:"generation,omitempty"`
 	Impact          *impactPreview `json:"impact,omitempty"`
 }
 
@@ -159,6 +161,13 @@ func upgradeEmergencySHA(c, tool jmctlManifestComponent) string {
 }
 
 func upgradeSelection(root string, m *jmctlManifest, role, worker string) ([]componentTarget, InstallMode, error) {
+	if role == "" || role == "control-plane" || role == "cp" {
+		if cp, ok := findManifestServiceComponent(m, "control-plane", ""); ok && cp.Managed {
+			if err := validatePanelRoot(root); err != nil {
+				return nil, "", err
+			}
+		}
+	}
 	if err := validateUpgradeLayout(root, m); err != nil {
 		return nil, "", err
 	}
@@ -244,6 +253,9 @@ func (o upgradeOptions) run(ctx context.Context, rt upgradeRuntime) (upgradeResu
 		artifacts, kind, result.Version = input.artifacts, input.kind, input.manifest.Version
 	}
 	result.SchemaVersion, result.Operation, result.Target, result.Revision, result.Warning = 1, o.action, root, m.Revision, upgradeWarning
+	if last := m.LastOperation; last != nil && last.Phase == "partial" {
+		result.Warning += " " + upgradeGapNotice(last.ID, last.AffectedWorker, last.DaemonGaps)
+	}
 	var changes []upgradeChange
 	for _, t := range targets {
 		change, err := rt.plan(ctx, t, tool.Component, artifacts, kind)

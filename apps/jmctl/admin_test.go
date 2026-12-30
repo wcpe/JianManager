@@ -223,13 +223,23 @@ func TestPanelRejectsMovedProgramAndChangedManifest(t *testing.T) {
 	require.ErrorIs(t, err, errRefused)
 }
 
+func TestPanelAccountListKeepsExactNames(t *testing.T) {
+	names, err := decodePanelAccount([]byte(`{"users":["normal"," has,space ","has\ttab","has\nline","\u001b[30m"]}`), "")
+	require.NoError(t, err)
+	require.Equal(t, `"normal", " has,space ", "has\ttab", "has\nline", "\x1b[30m"`, formatPanelUserNames(names))
+	require.Equal(t, []string{"normal", " has,space ", "has\ttab", "has\nline", "\x1b[30m"}, names)
+	raw, err := json.Marshal(names)
+	require.NoError(t, err)
+	require.JSONEq(t, `["normal"," has,space ","has\ttab","has\nline","\u001b[30m"]`, string(raw))
+}
+
 func TestPanelAccountRejectsPlaintextAndUnexpectedReceipts(t *testing.T) {
 	names, err := decodePanelAccount([]byte("{\"users\":[\"alice\",\"中文\"]}"), "")
 	require.NoError(t, err)
 	require.Equal(t, []string{"alice", "中文"}, names)
 	_, err = decodePanelAccount([]byte("{\"reset\":true}"), "alice")
 	require.NoError(t, err)
-	for _, raw := range []string{"新密码: test-secret", "{}", "{\"users\":[\"test-secret\\n\"]}", "{\"reset\":false}"} {
+	for _, raw := range []string{"新密码: test-secret", "{}", "{\"users\":[\"test-secret\\n\"],\"reset\":true}", "{\"reset\":false}"} {
 		_, err := decodePanelAccount([]byte(raw), "")
 		require.Error(t, err)
 		require.NotContains(t, err.Error(), "test-secret")

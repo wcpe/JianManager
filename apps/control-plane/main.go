@@ -215,7 +215,43 @@ func loadControlPlaneConfig(cfgPath string) (*config.Config, error) {
 		}
 		defer os.Unsetenv("JIANMANAGER_JWT_SECRET")
 	}
-	return config.Load(cfgPath)
+	cfg, err := config.Load(cfgPath)
+	if err != nil || !managedsvc.Enabled() {
+		return cfg, err
+	}
+	if err := validateManagedPanelDatabase(cfgPath, cfg.Database); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+var errManagedPanelDatabase = errors.New("面板数据库与受管数据根不匹配")
+
+// 受管服务和本机账号命令必须落在快照使用的同一数据库。验证环境覆盖后的
+// 生效值，且在 database.New 创建目录、打开库或执行迁移之前完成。
+func validateManagedPanelDatabase(cfgPath string, db config.DatabaseConfig) error {
+	work := os.Getenv(managedsvc.WorkDirEnv)
+	data := os.Getenv(dataroot.EnvVar)
+	path := filepath.Join(data, "jianmanager.db")
+	if !filepath.IsAbs(work) || cfgPath != filepath.Join(work, "control-plane.yml") ||
+		data != filepath.Join(work, "data") || db.Driver != "sqlite" || db.DSN != path ||
+		strings.ContainsAny(path, "?#") {
+		return errManagedPanelDatabase
+	}
+	if info, err := os.Lstat(data); err != nil || !info.IsDir() {
+		return errManagedPanelDatabase
+	}
+	st, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil // 仅服务首次启动可以创建新库，账号命令另行要求已有库。
+	}
+	if err != nil || !st.Mode().IsRegular() {
+		return errManagedPanelDatabase
+	}
+	if st.Size() == 0 {
+		return fmt.Errorf("%w: 现有数据库为空文件，请核实备份后恢复", errManagedPanelDatabase)
+	}
+	return nil
 }
 
 // 仅受管服务可限定 gRPC 的监听 IP。未配置时沿用全部接口，HTTP 地址独立配置。
@@ -1716,18 +1752,15 @@ func runResetPassword(args []string, stdin io.Reader, stdout io.Writer) error {
 		plain = string(value)
 	}
 	cfg, err := loadControlPlaneConfig(*cfgPath)
+	if errors.Is(err, errManagedPanelDatabase) {
+		return err
+	}
 	if err != nil {
 		return errors.New("无法加载面板配置，请核对配置文件与密钥")
 	}
 	if managedsvc.Enabled() {
 		// 受管安装只能操作自己的现有库，避免相对路径或配置漂移创建空库或改错账号。
-		data := os.Getenv(dataroot.EnvVar)
-		path := filepath.Join(data, "jianmanager.db")
-		if !filepath.IsAbs(data) || data != filepath.Join(os.Getenv(managedsvc.WorkDirEnv), "data") ||
-			cfg.Database.Driver != "sqlite" || cfg.Database.DSN != path || strings.ContainsAny(path, "?#") {
-			return errors.New("面板数据库与受管数据根不匹配")
-		}
-		if st, err := os.Lstat(path); err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
+		if st, err := os.Lstat(cfg.Database.DSN); err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
 			return errors.New("未找到受管面板数据库，请先完成面板初始化")
 		}
 	}

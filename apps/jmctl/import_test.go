@@ -55,9 +55,8 @@ func legacyFixture(t *testing.T, mode InstallMode) (string, InstallRequest) {
 	}
 	if mode != InstallCP {
 		legacyWrite(t, worker, installBinaryName("jianmanager-worker"), "original worker")
-		config := fmt.Sprintf("name: Lobby\ncontrol_plane: localhost:9100\ndata_dir: %q\nws:\n  port: 19202\nbot_worker:\n  binary: %q\nlog:\n  level: warn\n", filepath.Join(worker, "node-data"), "bin/"+installBinaryName("mcbot"))
+		config := fmt.Sprintf("name: Lobby\ncontrol_plane: localhost:9100\ndata_dir: %q\nws:\n  port: 19202\nlog:\n  level: warn\n", filepath.Join(worker, "node-data"))
 		legacyWrite(t, worker, "worker.yml", config)
-		legacyWrite(t, worker, filepath.Join("bin", installBinaryName("mcbot")), "original bot")
 		legacyWrite(t, worker, "node-data/var/servers/lobby/world/level.dat", "world")
 		legacyWrite(t, worker, "node-data/var/servers/lobby/logs/latest.log", "game log")
 		require.NoError(t, register.SaveIdentity(filepath.Join(worker, "node-data", "etc"), &register.Identity{NodeName: "Lobby", NodeUUID: "node-test", NodeSecret: "original identity", WSTokenSecret: "old ws"}))
@@ -105,7 +104,6 @@ func TestImportPreviewAndManagedLayout(t *testing.T) {
 		"cp/logs/control-plane.log":                                       "old service log",
 		"workers/lobby/data/var/servers/lobby/world/level.dat":            "world",
 		"workers/lobby/data/var/servers/lobby/logs/latest.log":            "game log",
-		"workers/lobby/bin/" + installBinaryName("mcbot"):                 "original bot",
 		"legacy-backup/worker/" + installBinaryName("jianmanager-worker"): "original worker",
 	} {
 		require.Equal(t, want, string(readInstalledFile(t, filepath.Join(dst, rel))), rel)
