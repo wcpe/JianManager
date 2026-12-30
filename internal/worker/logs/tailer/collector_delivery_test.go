@@ -88,3 +88,30 @@ func TestCollectorGzipEmitsFinalMultilineEventOnce(t *testing.T) {
 	require.Equal(t, sink.rows[0].Identity, sink.rows[1].Identity)
 	require.Empty(t, c.aggs)
 }
+
+func TestCollectorPreservesRecordRangeForSameSecond(t *testing.T) {
+	// 同秒事件按原字节位置排序，不能从去掉 CRLF 的文本长度反推。
+	first, second, third := "[10:01:02] 第一行\r\n    frame\r\n", "[10:01:02] 2\n", "[10:01:02] 3"
+	for _, archive := range []bool{false, true} {
+		path := filepath.Join(t.TempDir(), "latest.log")
+		c, sink := multilineCollector(t, path)
+		if archive {
+			writeGz(t, path+".gz", first+second+third)
+		} else {
+			appendTo(t, path, first[:15])
+			require.NoError(t, c.scanOnce(t.Context()))
+			require.NoError(t, c.readOnce(t.Context()))
+			appendTo(t, path, first[15:]+second+third)
+		}
+		require.NoError(t, c.scanOnce(t.Context()))
+		require.NoError(t, c.readOnce(t.Context()))
+		c.shutdown()
+		require.Len(t, sink.rows, 3)
+		var offset int64
+		for i, text := range []string{first, second, third} {
+			require.Equal(t, offset, sink.rows[i].RecordStart)
+			offset += int64(len(text))
+			require.Equal(t, offset, sink.rows[i].RecordEnd)
+		}
+	}
+}

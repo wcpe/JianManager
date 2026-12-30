@@ -34,6 +34,8 @@ const DefaultMultilineTimeout = 5 * time.Second
 // 所以 before 模式需要一个只有一行的待定缓冲，不能用普通的累积列表。
 type MultilineAggregator struct {
 	rule *Multiline
+	// 当前缓冲事件的原始区间，跨批次和超时冲刷保留。
+	recordStart, recordEnd int64
 
 	// lines 是 `after` 模式的累积缓冲。
 	lines []string
@@ -55,6 +57,48 @@ func NewMultilineAggregator(rule *Multiline, timeout time.Duration) *MultilineAg
 		timeout = DefaultMultilineTimeout
 	}
 	return &MultilineAggregator{rule: rule, timeout: timeout, lastAt: time.Now()}
+}
+
+// addRecord 为已有聚合器补充位点。新行既可能开启下一条事件，也可能闭合当前事件。
+// 以聚合器实际留下的缓冲为准，不重复解析多行正则。
+func (a *MultilineAggregator) addRecord(row Line, emit func(Line) error) error {
+	if a.rule == nil {
+		return emit(row)
+	}
+	hadPending := a.hasPending || len(a.lines) > 0
+	start, end := a.recordStart, a.recordEnd
+	events := a.Add(string(row.Content))
+	retained := a.hasPending || len(a.lines) > 0
+	if retained {
+		if !hadPending || len(events) > 0 {
+			a.recordStart = row.RecordStart
+		}
+		a.recordEnd = row.RecordEnd
+	}
+	for i, text := range events {
+		event := row
+		event.Content = []byte(text)
+		if i == 0 && hadPending {
+			event.RecordStart = start
+			// 新行留在下一条，或 before 的结束标记被单独输出。
+			if retained || len(events) > 1 {
+				event.RecordEnd = end
+			}
+		}
+		if err := emit(event); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (a *MultilineAggregator) flushRecords(path string, id FileIdentity, emit func(Line) error) error {
+	for _, text := range a.Flush() {
+		if err := emit(Line{Path: path, Identity: id, Content: []byte(text), RecordStart: a.recordStart, RecordEnd: a.recordEnd}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Dropped 返回因 max_lines 被丢弃的行数。

@@ -232,3 +232,13 @@ func TestSinkCountsEventsInsteadOfResponseStatus(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildRowIncludesTailerRecordRange(t *testing.T) {
+	line := tailer.Line{RecordStart: 128, RecordEnd: 258}
+	encoded, err := buildRow(line, "inst:7/file", "stdout", "2026-01-01T00:00:00Z", textInfo{text: "same second"})
+	require.NoError(t, err)
+	var fields map[string]string
+	require.NoError(t, json.Unmarshal([]byte(encoded), &fields))
+	require.Equal(t, "128", fields["record_start"])
+	require.Equal(t, "258", fields["record_end"])
+}

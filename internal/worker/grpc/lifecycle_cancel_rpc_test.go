@@ -14,6 +14,7 @@ import (
 	"github.com/wcpe/JianManager/proto/workerpb"
 	gogrpc "google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
@@ -28,6 +29,14 @@ func lifecycleRPCClient(t *testing.T, srv *Server, options ...gogrpc.ServerOptio
 	conn, err := gogrpc.NewClient("passthrough:///lifecycle", gogrpc.WithTransportCredentials(insecure.NewCredentials()), gogrpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return lis.Dial() }))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close(); rpc.Stop(); _ = lis.Close() })
+	// NewClient 惰性建连。不要把首次建连和 HTTP/2 握手消耗在排队取消用例的
+	// 80ms 调用预算中，否则高负载时可能根本没有进入要观测的服务端处理函数。
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn.Connect()
+	for state := conn.GetState(); state != connectivity.Ready; state = conn.GetState() {
+		require.True(t, conn.WaitForStateChange(ctx, state), "生命周期测试客户端建连超时")
+	}
 	return workerpb.NewWorkerServiceClient(conn)
 }
 

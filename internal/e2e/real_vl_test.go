@@ -185,6 +185,7 @@ func TestE2E_RealVictoriaLogs(t *testing.T) {
 			require.Equal(t, target+"/file", item.LogSourceID)
 			require.Equal(t, "INFO", item.Level)
 			require.NotEmpty(t, item.EventID)
+			require.Greater(t, item.RecordEnd, item.RecordStart)
 			_, duplicate := got[item.EventID]
 			require.False(t, duplicate)
 			got[item.EventID] = item.Message
@@ -196,6 +197,11 @@ func TestE2E_RealVictoriaLogs(t *testing.T) {
 	}
 	require.Equal(t, committed, got)
 	require.ElementsMatch(t, expected, messages)
+	// 同一个文件的 9 行共享时间戳。三页拼接后的降序结果须与文件逐行反向对应，
+	// 仅比较集合无法发现同秒事件被内容标识打乱。
+	for i, message := range messages {
+		require.Equal(t, expected[len(expected)-1-i], message)
+	}
 	params.Del("limit")
 	params.Del("cursor")
 	params.Del("viewId")
