@@ -45,6 +45,34 @@ class WindowsLifecycleTest(unittest.TestCase):
             self.assertEqual(self.case.permission_failure(message), kind + "/" + code)
         self.assertEqual(self.case.permission_failure("no details"), "unknown")
 
+    @unittest.skipUnless(os.name == "nt", "requires the Windows security descriptor API")
+    def test_fixture_creation_requests_only_system_and_administrators(self):
+        # Exercise the real conversion without creating an administrator-only
+        # directory on a developer's machine.
+        from ctypes import wintypes as w
+        import ctypes
+        real = ctypes.WinDLL
+        kernel = real("kernel32")
+        convert = real("advapi32").ConvertSecurityDescriptorToStringSecurityDescriptorW
+        convert.argtypes = (w.LPVOID, w.DWORD, w.DWORD, ctypes.POINTER(w.LPWSTR), w.LPVOID)
+
+        def verify(path, attributes):
+            sd = attributes._obj.descriptor
+            acl = w.LPWSTR()
+            self.assertTrue(convert(sd, 1, 4, ctypes.byref(acl), None))
+            try:
+                self.assertEqual(acl.value, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
+            finally:
+                kernel.LocalFree(acl)
+            return 0
+
+        kernel.LocalFree.argtypes = (w.LPVOID,)
+        kernel.LocalFree.restype = w.LPVOID
+        kernel.CreateDirectoryW = verify
+        with patch.object(ctypes, "WinDLL", side_effect=lambda name, **kw: kernel if name == "kernel32" else real(name, **kw)), \
+                self.assertRaisesRegex(script.CheckFailed, "create private fixture"):
+            script.private_fixture(self.case.base)
+
     def test_failed_preflight_never_stops_anything(self):
         with patch.object(self.case, "state", return_value=(4, 123)) as state, \
                 patch.object(self.case, "scm") as scm:

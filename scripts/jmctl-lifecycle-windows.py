@@ -17,7 +17,6 @@ import shutil
 import socket
 import subprocess
 import sys
-import tempfile
 import time
 import traceback
 from contextlib import ExitStack
@@ -68,6 +67,37 @@ def digest(path):
 def local_dir(path, parent):
     check(path.is_dir() and path.resolve() == path and path.parent == parent,
           "unexpected test directory")
+
+
+def private_fixture(parent):
+    # Set the complete protected DACL at creation. Editing inherited rights
+    # on a tempfile leaves any explicit creator grants in place.
+    from ctypes import wintypes as w
+
+    class SecurityAttributes(ctypes.Structure):
+        _fields_ = (("size", w.DWORD), ("descriptor", w.LPVOID), ("inherit", w.BOOL))
+
+    base = parent / ("jmctl-ci-" + secrets.token_hex(16))
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    create = kernel.CreateDirectoryW
+    create.argtypes = (w.LPCWSTR, ctypes.POINTER(SecurityAttributes))
+    create.restype = w.BOOL
+    kernel.LocalFree.argtypes = (w.LPVOID,)
+    kernel.LocalFree.restype = w.LPVOID
+    convert = ctypes.WinDLL("advapi32").ConvertStringSecurityDescriptorToSecurityDescriptorW
+    convert.argtypes = (w.LPCWSTR, w.DWORD, ctypes.POINTER(w.LPVOID), ctypes.POINTER(w.DWORD))
+    convert.restype = w.BOOL
+    sd = w.LPVOID()
+    # Full access only for LocalSystem and local administrators.
+    check(convert("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)", 1, ctypes.byref(sd), None),
+          "private fixture descriptor")
+    try:
+        security = SecurityAttributes(ctypes.sizeof(SecurityAttributes), sd, False)
+        check(create(str(base), ctypes.byref(security)), "create private fixture")
+    finally:
+        kernel.LocalFree(sd)
+    local_dir(base, parent)
+    return base
 
 
 def release(source, directory, version):
@@ -605,15 +635,9 @@ def main():
     # Avoid permission changes inherited from image-specific development tools.
     # Only change permissions on this invocation's newly created directory.
     parent = Path(Path(os.environ["SystemRoot"]).anchor).resolve(strict=True)
-    base = Path(tempfile.mkdtemp(prefix="jmctl-ci-", dir=parent))
-    local_dir(base, parent)
+    base = private_fixture(parent)
     remove = True
     try:
-        # Restrict all generated artifacts, configs, backups and logs to
-        # LocalSystem and the administrators on this runner.
-        acl = system("icacls.exe", base, "/inheritance:r", "/grant:r",
-                     "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F")
-        check(acl.returncode == 0, "private fixture permissions")
         case = Lifecycle(base, *versions)
         for version, src in zip(versions, (args.source, args.upgrade_source)):
             case.hashes[version] = release(src, case.sources[version], version)
