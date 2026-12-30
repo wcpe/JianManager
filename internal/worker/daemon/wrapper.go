@@ -187,8 +187,9 @@ func (w *Wrapper) run(ready chan<- struct{}) error {
 	// 位置是硬约束：必须在 startJava 之前——子进程 fork 时继承父进程当时的 cgroup，先迁后生才能让
 	// java（及 sh -c 包裹）一并落在隔离目录内，一起免疫单元级 SIGTERM。迁移失败只告警、保持原状。
 	if dir, err := EscapeWorkerUnitCgroupWithLimits(w.cfg.InstanceUUID, w.cfg.CPULimit, w.cfg.MemLimitMB); err != nil {
+		receiptErr := writeCgroupIsolationFailureReceipt(w.cfg.PIDDir, w.cfg.InstanceUUID, w.cfg.CPULimit, w.cfg.MemLimitMB, err)
 		slog.Warn("daemon 子树迁出 Worker 单元 cgroup 失败，保持原有 cgroup（重启系统单元时会被连坐）",
-			"instanceId", w.cfg.InstanceUUID, "error", err)
+			"action", "cgroup.isolate_failed", "instanceId", w.cfg.InstanceUUID, "error", err, "receiptError", receiptErr)
 		if w.cfg.CPULimit > 0 || w.cfg.MemLimitMB > 0 {
 			return fmt.Errorf("配置 daemon cgroup 硬限制失败: %w", err)
 		}

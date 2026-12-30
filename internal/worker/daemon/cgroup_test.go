@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -80,6 +81,22 @@ func TestCgroupPathContains(t *testing.T) {
 	assert.True(t, cgroupPathContains("/user.slice/jianmanager-daemons/inst", "/user.slice/jianmanager-daemons"))
 	assert.True(t, cgroupPathContains("/user.slice/jianmanager-daemons", "/user.slice/jianmanager-daemons"))
 	assert.False(t, cgroupPathContains("/user.slice/jianmanager-daemons-other", "/user.slice/jianmanager-daemons"))
+}
+
+func TestWriteCgroupIsolationFailureReceipt(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, writeCgroupIsolationFailureReceipt(dir, "inst/a", 1.5, 2048, errors.New("permission denied")))
+	receipt := filepath.Join(dir, "cgroup-isolation-failures", "inst_a.json")
+	raw, err := os.ReadFile(receipt)
+	require.NoError(t, err)
+	var got cgroupIsolationFailureReceipt
+	require.NoError(t, json.Unmarshal(raw, &got))
+	assert.Equal(t, "cgroup.isolate_failed", got.Action)
+	assert.Equal(t, "inst/a", got.InstanceUUID)
+	assert.Equal(t, "permission denied", got.Error)
+	assert.Equal(t, 1.5, got.CPULimit)
+	assert.Equal(t, int64(2048), got.MemLimitMB)
+	assert.False(t, got.OccurredAt.IsZero())
 }
 
 // TestCgroupIsolationEnabledByEnv 锁定运行期逃生开关的取值口径（默认开启）。
