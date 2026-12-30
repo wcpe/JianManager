@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/rand"
 	"errors"
 	"os"
 	"path/filepath"
@@ -9,6 +10,26 @@ import (
 
 	"golang.org/x/sys/windows"
 )
+
+// Windows 不支持对目录句柄执行文件同步。先同步文件本身，发布启动保护时再请求写穿。
+func writeRestoreMarker(path string, raw []byte) error {
+	tmp := filepath.Join(filepath.Dir(path), ".restore-"+rand.Text())
+	if err := atomicWrite(tmp, raw, 0600); err != nil {
+		return err
+	}
+	defer os.Remove(tmp)
+	from, err := windows.UTF16PtrFromString(tmp)
+	if err != nil {
+		return err
+	}
+	to, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return err
+	}
+	return windows.MoveFileEx(from, to, windows.MOVEFILE_WRITE_THROUGH)
+}
+
+func syncRestoreDir(string) error { return nil }
 
 func checkBackupVolume(path string) error {
 	vol := filepath.VolumeName(path)

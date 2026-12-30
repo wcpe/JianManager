@@ -31,15 +31,17 @@ func inspectManagedProcess(ctx context.Context, strategy IProcessCommand, target
 		}
 		d.mu.Lock()
 		state, cmd, started, stdin, closed := d.state, d.cmd, d.startedAt, d.stdin, d.closed
+		tracked := d.group != 0
+		exited := !target.Active && cmd == nil && !closed && d.groupDrainedLocked()
 		d.mu.Unlock()
 		if d.spec.UUID != target.ID {
 			return false
 		}
 		if !target.Active {
-			target.ExitVerified = cmd == nil && (state == StateStopped || state == StateCrashed)
+			target.ExitVerified = exited && (state == StateStopped || state == StateCrashed)
 			return target.ExitVerified
 		}
-		if state != StateRunning || closed || cmd == nil || cmd.Process == nil || started.IsZero() || stdin == nil {
+		if state != StateRunning || closed || !tracked || cmd == nil || cmd.Process == nil || started.IsZero() || stdin == nil {
 			return false
 		}
 		target.PID = cmd.Process.Pid
@@ -136,9 +138,11 @@ func stopManagedProcess(ctx context.Context, strategy IProcessCommand, target *S
 	}
 	var input io.WriteCloser
 	var cmd *exec.Cmd
+	var direct *directStrategy
 	var spec CommandSpec
 	switch d := strategy.(type) {
 	case *directStrategy:
+		direct = d
 		d.mu.Lock()
 		if d.closed || d.state != StateRunning || d.cmd == nil || d.cmd.Process == nil || d.cmd.Process.Pid != target.PID || d.stdin == nil {
 			d.mu.Unlock()
@@ -211,6 +215,13 @@ func stopManagedProcess(ctx context.Context, strategy IProcessCommand, target *S
 				}
 			}
 			if gone && ctx.Err() == nil {
+				// 停止命令本身也可能派生新进程，原有 PID 集合不能证明整代退出。
+				direct.mu.Lock()
+				empty := !direct.closed && direct.cmd == nil && direct.groupDrainedLocked()
+				direct.mu.Unlock()
+				if !empty {
+					continue
+				}
 				target.ExitVerified = true
 				return nil
 			}

@@ -54,11 +54,19 @@ func switchManagedServiceBinary(ctx context.Context, root string, before, after 
 	if !reflect.DeepEqual(expected, after) || sameJmctlPath(from.ProgramPath, to.ProgramPath) {
 		return fmt.Errorf("%w: 版本切换不能修改服务归属或开机策略", ErrServiceNotManaged)
 	}
-	for _, c := range []jmctlManifestComponent{before, after} {
+	// 只在本次已登记的反向切换中允许丢弃损坏的目标。旧版、注册归属和目录仍要完整核实。
+	p := m.PendingUpgrade
+	original := componentTarget{Root: root, Role: after.Role, Worker: after.NodeName, Component: after}
+	recovering := p != nil && p.Phase == "restoring" && p.Role == after.Role && p.Worker == after.NodeName &&
+		p.Registered == registered && reflect.DeepEqual(current, after) && reflect.DeepEqual(before, p.Next.component(original))
+	for i, c := range []jmctlManifestComponent{before, after} {
 		snapshot := *m
 		snapshot.Components = []jmctlManifestComponent{c}
 		if err := validateUpgradeLayout(from.InstallRoot, &snapshot); err != nil {
 			return fmt.Errorf("%w: %w", ErrServiceNotManaged, err)
+		}
+		if i == 0 && recovering {
+			continue
 		}
 		if err := verifyExistingBinary(filepath.Join(from.InstallRoot, c.ProgramPath), c.SHA256); err != nil {
 			return fmt.Errorf("服务程序校验失败: %w", err)
@@ -66,12 +74,13 @@ func switchManagedServiceBinary(ctx context.Context, root string, before, after 
 	}
 	op, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	return serviceSwitch{from: from, to: to, registered: registered}.apply(op)
+	return serviceSwitch{from: from, to: to, registered: registered, recovering: recovering}.apply(op)
 }
 
 type serviceSwitch struct {
 	from, to   ServiceRegistrationPlan
 	registered bool
+	recovering bool
 }
 
 func switchPlanPath(plan ServiceRegistrationPlan) string {
@@ -112,7 +121,11 @@ func readSwitchPlan(from, to ServiceRegistrationPlan) ([]byte, error) {
 
 func (s serviceSwitch) apply(ctx context.Context) (opErr error) {
 	if s.registered {
-		if err := checkServicePaths(s.from); err != nil {
+		check := checkServicePaths
+		if s.recovering {
+			check = checkRepairServicePaths
+		}
+		if err := check(s.from); err != nil {
 			return err
 		}
 		if err := checkServicePaths(s.to); err != nil {
@@ -123,16 +136,11 @@ func (s serviceSwitch) apply(ctx context.Context) (opErr error) {
 	if err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(s.to, "", "  ")
-	if err != nil {
-		return err
-	}
-	data = append(data, '\n')
 	state, err := s.inspect(ctx, false)
 	if err != nil {
 		return err
 	}
-	if !state.atTarget {
+	if !state.atTarget && !s.recovering {
 		defer func() {
 			if opErr != nil {
 				if err := s.restore(state.AutoStart); err != nil {
@@ -144,6 +152,15 @@ func (s serviceSwitch) apply(ctx context.Context) (opErr error) {
 	if err := s.publish(ctx, state); err != nil {
 		return err
 	}
+	return s.publishPlan(original)
+}
+
+func (s serviceSwitch) publishPlan(original []byte) error {
+	data, err := json.MarshalIndent(s.to, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
 	// 最后再提交计划。操作期间出现外部修改时不覆盖，也不将计划当作系统服务的归属证明。
 	current, err := readSwitchPlan(s.from, s.to)
 	if err != nil {
@@ -163,6 +180,11 @@ func (s serviceSwitch) restore(auto bool) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	back := serviceSwitch{from: s.to, to: s.from, registered: s.registered}
+	if back.registered {
+		if err := checkServicePaths(back.to); err != nil {
+			return err
+		}
+	}
 	state, err := back.inspect(ctx, true)
 	if err != nil {
 		return err

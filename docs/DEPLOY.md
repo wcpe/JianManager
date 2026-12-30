@@ -74,7 +74,11 @@ jmctl worker apply --dir DIR --name default
 jmctl cp start --dir DIR
 ```
 
-**日常操作。** 使用安装根中的轻量版。无法唯一定位部署时指定 `--dir DIR`，多个节点再用 `--name NAME` 选择。面板配置在 `cp/control-plane.yml`，节点配置在 `workers/NAME/worker.yml`，各自的 `data` 目录应随配置一并保留。
+**安装和续办。** 显式指定 `--online=false` 时，轻量版要求提供 `--source DIR`，full 使用内置制品。若在安装期间断电，请用相同的目录、选项和同版制品重试。程序会核对安装记录和已写入的文件，发现陌生内容时停止。自选目录会登记到当前账户的本机部署索引，索引只帮助定位，实际操作仍会核验目标。
+
+**服务权限。** Windows 的系统服务以 LocalSystem 身份运行。注册前请确认安装根、程序、配置及其父目录受保护。共享可写目录或其他普通账户可替换的目录会被拒绝。只安装文件仍可选个人目录。Linux 系统级服务要求受信任的 root 路径，用户级服务使用自己的管理器。
+
+**日常操作。** 使用安装根中的轻量版。无法唯一定位部署时指定 `--dir DIR`，多个节点再用 `--name NAME` 选择。面板配置在 `cp/control-plane.yml`，节点配置在 `workers/NAME/worker.yml`，各自的 `data` 目录应随配置一并保留。首次注册前应移除与已确认地址或 TLS 设置冲突的服务环境变量。
 
 | 目的 | 操作 |
 |---|---|

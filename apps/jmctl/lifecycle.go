@@ -67,6 +67,10 @@ var lifecycleCommand = func(ctx context.Context, name string, args ...string) ([
 // manageService 对已登记且归属已核验的目标执行一次服务操作。
 // 不接受未托管目标，也不按进程名补发服务变更。
 func manageService(ctx context.Context, target serviceTarget, action serviceAction, timeout time.Duration) (serviceOperationResult, error) {
+	return manageObservedService(ctx, target, action, timeout, nil)
+}
+
+func manageObservedService(ctx context.Context, target serviceTarget, action serviceAction, timeout time.Duration, expected *fleetObservation) (serviceOperationResult, error) {
 	if strings.TrimSpace(target.Name) == "" || strings.TrimSpace(target.Unit) == "" {
 		return serviceOperationResult{}, fmt.Errorf("%w: 缺少名称或服务标识", ErrServiceTargetUnknown)
 	}
@@ -84,6 +88,9 @@ func manageService(ctx context.Context, target serviceTarget, action serviceActi
 		return serviceOperationResult{}, err
 	}
 	result := serviceOperationResult{Action: action, Target: target.Name, Before: before}
+	if expected != nil && !expected.matches(before) {
+		return result, fmt.Errorf("%w: 服务进程已变化，请重新预览", errRefused)
+	}
 	if action == serviceStart && before.Running {
 		result.After = before
 		return result, ErrServiceAlreadyRunning
@@ -95,30 +102,35 @@ func manageService(ctx context.Context, target serviceTarget, action serviceActi
 
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	if action == serviceRestart && before.Running {
+	stopping := action == serviceStop || action == serviceRestart && before.Running
+	if stopping {
 		if err := issueServiceCommand(ctx, target, serviceStop); err != nil {
+			if ctx.Err() != nil {
+				return result, errors.Join(errPartial, ctx.Err(), err)
+			}
 			return result, err
 		}
 		if err := waitServiceState(ctx, target, false); err != nil {
-			return result, err
+			return result, errors.Join(errPartial, err)
 		}
 	}
-	if action == serviceRestart || action == serviceStart {
+	if action != serviceStop {
 		if err := issueServiceCommand(ctx, target, serviceStart); err != nil {
 			return result, err
 		}
-	} else {
-		if err := issueServiceCommand(ctx, target, serviceStop); err != nil {
+		if err := waitServiceState(ctx, target, true); err != nil {
 			return result, err
 		}
 	}
-	expectRunning := action != serviceStop
-	if err := waitServiceState(ctx, target, expectRunning); err != nil {
-		return result, err
-	}
 	after, err := queryManagedService(ctx, target)
 	if err != nil {
+		if stopping {
+			return result, errors.Join(errPartial, err)
+		}
 		return result, err
+	}
+	if after.Running != (action != serviceStop) {
+		return result, fmt.Errorf("%w: 服务状态在操作后再次变化", errPartial)
 	}
 	result.After = after
 	result.Changed = action == serviceRestart || before.Running != after.Running

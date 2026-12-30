@@ -14,6 +14,7 @@ import (
 
 	"github.com/wcpe/JianManager/internal/localipc"
 	"github.com/wcpe/JianManager/internal/version"
+	"github.com/wcpe/JianManager/internal/worker/bot"
 	"github.com/wcpe/JianManager/internal/worker/process"
 )
 
@@ -54,11 +55,13 @@ type workerLocalManagementHandler struct {
 	manager        *process.Manager
 	generation     uint64
 	nodeUUID       string
+	tunnelMu       sync.RWMutex
 	tunnelOnline   func() bool
 	takeoverFailed bool
 	extra          func(context.Context) ([]process.StopTargetEvidence, []process.StopTaskEvidence, bool)
 	stopBots       func(context.Context, []process.StopTargetEvidence) error
-	setStopping    func(bool)
+	botStatus      func() bot.ManagedBotReport
+	setStopping    func(bool) bool
 	shutdown       func()
 
 	// 本代 Worker 只允许一个短时准备。操作 ID 与随机凭据须同时匹配，不能跨代复用。
@@ -71,6 +74,13 @@ type workerLocalManagementHandler struct {
 
 func newWorkerLocalManagementHandler(manager *process.Manager, generation uint64) *workerLocalManagementHandler {
 	return &workerLocalManagementHandler{manager: manager, generation: generation}
+}
+
+// 重新注册成功后沿用同一 IPC 端点和运行代次，不能打断等待中的停机操作。
+func (h *workerLocalManagementHandler) attachTunnel(online func() bool) {
+	h.tunnelMu.Lock()
+	h.tunnelOnline = online
+	h.tunnelMu.Unlock()
 }
 
 func stopUnavailable(msg string) error {
@@ -91,12 +101,23 @@ func (h *workerLocalManagementHandler) Handle(ctx context.Context, req localipc.
 	}
 	if req.Action == "status" || req.Action == "health" {
 		saved := h.nodeUUID != ""
-		return map[string]any{
+		h.tunnelMu.RLock()
+		tunnel := h.tunnelOnline
+		h.tunnelMu.RUnlock()
+		takeover := h.manager.DaemonTakeoverStatus(ctx)
+		takeover.Unknown = takeover.Unknown || h.takeoverFailed
+		status := map[string]any{
 			"role": "worker", "generation": h.generation, "version": version.Version,
-			"ready":    saved && h.manager != nil && !h.stopping.Load(),
+			"ready":    saved && tunnel != nil && takeover.Complete() && !h.stopping.Load(),
 			"nodeUuid": h.nodeUUID, "identitySaved": saved,
-			"tunnelOnline": h.tunnelOnline != nil && h.tunnelOnline(),
-		}, nil
+			"tunnelOnline": tunnel != nil && tunnel(),
+			"reconnecting": saved && tunnel == nil,
+			"takeover":     takeover,
+		}
+		if req.Action == "status" && h.botStatus != nil {
+			status["bot"] = h.botStatus()
+		}
+		return status, nil
 	}
 
 	h.mu.Lock()
@@ -211,7 +232,9 @@ func (h *workerLocalManagementHandler) prepare(ctx context.Context, payload work
 		return nil, stopUnavailable("尚未确认本次停机的业务中断影响")
 	}
 	h.preview = nil
-	h.setStopping(true)
+	if !h.setStopping(true) {
+		return nil, stopUnavailable("停机准备期间有其他任务在执行，请等待完成并重新预检")
+	}
 	h.manager.SetManagedStopping(true)
 	e := h.snapshot(ctx)
 	if !time.Now().Before(p.expires) || ctx.Err() != nil || !reflect.DeepEqual(e, p.evidence) {

@@ -64,8 +64,20 @@ func findLegacyPart(root, role string) (*legacyPart, error) {
 				}
 			}
 		}
-		if config == "" && (role == "worker" || !fileExists(filepath.Join(work, "data", "jianmanager.db"))) {
-			continue
+		if config == "" {
+			if role == "worker" {
+				continue
+			}
+			if !fileExists(filepath.Join(work, "data", "jianmanager.db")) {
+				// 旧面板可以只用 service.env 指定 SQLite，无须存在 YAML 或默认主库。
+				env, err := legacyEnvironment(filepath.Join(work, "service.env"))
+				if err != nil {
+					return nil, err
+				}
+				if env["JIANMANAGER_DATABASE_DSN"] == "" {
+					continue
+				}
+			}
 		}
 		if found != nil {
 			return nil, fmt.Errorf("识别到多个 %s，请逐个指定旧目录", role)

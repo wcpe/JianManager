@@ -32,7 +32,9 @@ type repairFile struct {
 	mode   os.FileMode
 }
 
-var inspectRepairService = registeredServiceState
+var inspectRepairService = func(ctx context.Context, root string, c jmctlManifestComponent) (registrationState, error) {
+	return inspectRegistration(ctx, root, c, queryRepairRegistration)
+}
 
 func runRepair(role string, args []string) error {
 	if role == "" && len(args) > 0 && (args[0] == "cp" || args[0] == "worker" || args[0] == "control-plane") {
@@ -178,7 +180,7 @@ func repairTargets(root string, m *jmctlManifest, role, worker string) ([]compon
 		services = append(services, t)
 	} else {
 		for _, c := range m.Components {
-			if c.Role != "worker" && c.Role != "control-plane" {
+			if !c.Managed || c.InstallPhase == "detached" || (c.Role != "worker" && c.Role != "control-plane") {
 				continue
 			}
 			t, err := selectManifestComponent(root, m, c.Role, c.NodeName)

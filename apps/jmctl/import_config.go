@@ -36,7 +36,7 @@ func (c *legacyPart) prepare(root, dest string, req *InstallRequest) error {
 		return errors.New("无法解析旧配置，请检查 YAML")
 	}
 	if c.Role == "control-plane" {
-		err = c.prepareCP(root, dest, req, doc, raw)
+		err = c.prepareCP(root, dest, req, doc)
 	} else {
 		err = c.prepareWorker(root, dest, req, doc, raw)
 	}
@@ -61,35 +61,30 @@ func (c *legacyPart) relativeData() string {
 	return filepath.Join("cp", "data")
 }
 
-func (c *legacyPart) prepareCP(root, dest string, req *InstallRequest, doc map[string]any, raw []byte) error {
-	var cfg installCPConfig
-	cfg.Server.Host = "0.0.0.0"
-	cfg.Server.Port, cfg.GRPC.Port = 8080, 9100
-	cfg.Database.Driver = "sqlite"
-	if yaml.Unmarshal(raw, &cfg) != nil {
-		return errors.New("原面板配置格式不正确")
-	}
+func (c *legacyPart) prepareCP(root, dest string, req *InstallRequest, doc map[string]any) error {
 	env, err := legacyEnvironment(filepath.Join(c.work, "service.env"))
 	if err != nil {
 		return err
 	}
-	if env["JIANMANAGER_DATA_DIR"] != "" {
-		cfg.DataDir = env["JIANMANAGER_DATA_DIR"]
+	if err := c.applyPanelEnvironment(doc, env); err != nil {
+		return err
 	}
-	if env["JIANMANAGER_DATABASE_DRIVER"] != "" {
-		cfg.Database.Driver = env["JIANMANAGER_DATABASE_DRIVER"]
+	var cfg installCPConfig
+	cfg.Server.Host = "0.0.0.0"
+	cfg.Server.Port, cfg.GRPC.Port = 8080, 9100
+	cfg.Database.Driver = "sqlite"
+	// 旧面板先按工作目录打开 SQLite，数据根只决定制品、凭据等文件的位置。
+	cfg.Database.DSN = "data/jianmanager.db"
+	raw, err := yaml.Marshal(doc)
+	if err != nil || yaml.Unmarshal(raw, &cfg) != nil {
+		return errors.New("原面板配置格式不正确")
 	}
-	if env["JIANMANAGER_DATABASE_DSN"] != "" {
-		cfg.Database.DSN = env["JIANMANAGER_DATABASE_DSN"]
-	}
-	if cfg.Database.Driver != "sqlite" || strings.ContainsAny(cfg.Database.DSN, "?#") || strings.HasPrefix(cfg.Database.DSN, "file:") {
+	if cfg.Database.Driver != "sqlite" || cfg.Database.DSN == "" || strings.ContainsAny(cfg.Database.DSN, "?#") || strings.HasPrefix(cfg.Database.DSN, "file:") {
 		return errors.New("仅支持本机 SQLite 普通文件，外部数据库或 URI 需单独迁移")
 	}
+	cfg.DataDir = env["JIANMANAGER_DATA_DIR"]
 	if cfg.DataDir == "" {
 		cfg.DataDir = "data"
-	}
-	if cfg.Database.DSN == "" {
-		cfg.Database.DSN = filepath.Join(cfg.DataDir, "jianmanager.db")
 	}
 	c.Database, err = c.path(root, cfg.Database.DSN)
 	if err != nil {
@@ -101,9 +96,6 @@ func (c *legacyPart) prepareCP(root, dest string, req *InstallRequest, doc map[s
 	c.Data, err = c.path(root, cfg.DataDir)
 	if err != nil {
 		return err
-	}
-	if _, err := os.Stat(c.Data); errors.Is(err, os.ErrNotExist) && cfg.DataDir == "data" {
-		c.Data = filepath.Dir(c.Database)
 	}
 	req.Options.HTTPPort, req.Options.GRPCPort = cfg.Server.Port, cfg.GRPC.Port
 	server, grpc := legacyMap(doc, "server"), legacyMap(doc, "grpc")

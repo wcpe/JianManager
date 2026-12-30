@@ -10,7 +10,7 @@ import (
 )
 
 // 系统管理器以 root 运行程序，即使调用者仅持有服务操作授权。root 的用户管理器同样如此。
-func validateServicePaths(plan ServiceRegistrationPlan) error {
+func validateServicePathPolicy(plan ServiceRegistrationPlan, repair bool) error {
 	if plan.Platform != "linux" || (plan.ServiceScope == "user" && os.Geteuid() != 0) {
 		return nil
 	}
@@ -22,8 +22,16 @@ func validateServicePaths(plan ServiceRegistrationPlan) error {
 	if err := checkRootServicePath(root, root, os.ModeDir, false); err != nil {
 		return err
 	}
-	for _, file := range []string{jmctlManifestPath(root), plan.ProgramPath, plan.Arguments[0]} {
+	for _, file := range []string{jmctlManifestPath(root), plan.Arguments[0]} {
 		if err := checkRootServicePath(root, file, 0, false); err != nil {
+			return err
+		}
+	}
+	if err := checkRootServicePath(root, plan.ProgramPath, 0, false); err != nil {
+		if !repair || !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err := checkRootServicePath(root, filepath.Dir(plan.ProgramPath), os.ModeDir, false); err != nil {
 			return err
 		}
 	}

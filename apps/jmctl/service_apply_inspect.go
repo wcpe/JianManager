@@ -25,6 +25,19 @@ var readSCMRegistration = inspectSCMRegistration
 var configureSCMRecovery = setSCMRecovery
 var checkServicePaths = validateServicePaths
 
+func validateServicePaths(plan ServiceRegistrationPlan) error {
+	return validateServicePathPolicy(plan, false)
+}
+
+// 仅修复或反向切换时容许待替换程序缺失。必须复查可信的父目录、配置、清单和服务归属。
+func checkRepairServicePaths(plan ServiceRegistrationPlan) error {
+	err := checkServicePaths(plan)
+	if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return validateServicePathPolicy(plan, true)
+}
+
 func verifyNewSCMRegistration(plan ServiceRegistrationPlan) error {
 	info, err := readSCMRegistration(plan.ServiceName)
 	if err != nil {
@@ -50,17 +63,29 @@ func verifyRegisteredTarget(ctx context.Context, root string, c jmctlManifestCom
 }
 
 func registeredServiceState(ctx context.Context, root string, c jmctlManifestComponent) (registrationState, error) {
+	return inspectRegistration(ctx, root, c, queryRegistration)
+}
+
+func inspectRegistration(ctx context.Context, root string, c jmctlManifestComponent, query func(context.Context, ServiceRegistrationPlan) (registrationState, error)) (registrationState, error) {
 	plan, err := managedRegistrationPlan(root, c)
 	if err != nil {
 		return registrationState{}, err
 	}
 	probe, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	return queryRegistration(probe, plan)
+	return query(probe, plan)
 }
 
 // 只在系统明确返回不存在时使用 ErrServiceTargetUnknown。权限、超时和路径冲突均不可当作空闲目标。
 func queryRegistration(ctx context.Context, plan ServiceRegistrationPlan) (registrationState, error) {
+	return queryRegistrationWithPaths(ctx, plan, checkServicePaths)
+}
+
+func queryRepairRegistration(ctx context.Context, plan ServiceRegistrationPlan) (registrationState, error) {
+	return queryRegistrationWithPaths(ctx, plan, checkRepairServicePaths)
+}
+
+func queryRegistrationWithPaths(ctx context.Context, plan ServiceRegistrationPlan, check func(ServiceRegistrationPlan) error) (registrationState, error) {
 	if err := ctx.Err(); err != nil {
 		return registrationState{}, err
 	}
@@ -75,14 +100,25 @@ func queryRegistration(ctx context.Context, plan ServiceRegistrationPlan) (regis
 		if info.ImagePath != plan.scmImagePath() || !slices.Equal(info.Environment, plan.Environment) {
 			return registrationState{}, fmt.Errorf("%w: SCM 路径或受管环境不符 %s", ErrServiceNotManaged, plan.ServiceName)
 		}
+		if err := check(plan); err != nil {
+			return registrationState{}, err
+		}
 		return info.registrationState, nil
 	}
-	state, _, err := querySystemdRegistration(ctx, plan, false)
+	state, _, err := querySystemdWithPaths(ctx, plan, false, check)
 	return state, err
 }
 
 // 仅在续办版本切换时允许已核对内容的单元等待重载。正常启停不能使用未生效的定义。
 func querySystemdRegistration(ctx context.Context, plan ServiceRegistrationPlan, allowPending bool) (registrationState, bool, error) {
+	return querySystemdWithPaths(ctx, plan, allowPending, checkServicePaths)
+}
+
+func querySystemdRepairRegistration(ctx context.Context, plan ServiceRegistrationPlan, allowPending bool) (registrationState, bool, error) {
+	return querySystemdWithPaths(ctx, plan, allowPending, checkRepairServicePaths)
+}
+
+func querySystemdWithPaths(ctx context.Context, plan ServiceRegistrationPlan, allowPending bool, check func(ServiceRegistrationPlan) error) (registrationState, bool, error) {
 	if plan.Platform != "linux" || !validPlatformServiceScope(plan.Platform, plan.ServiceScope) {
 		return registrationState{}, false, ErrServiceUnsupported
 	}
@@ -107,7 +143,7 @@ func querySystemdRegistration(ctx context.Context, plan ServiceRegistrationPlan,
 		props["DropInPaths"] != "" || (props["NeedDaemonReload"] != "no" && !(allowPending && pending)) || props["UnitFileState"] == "" {
 		return registrationState{}, false, fmt.Errorf("%w: systemd 单元来源或加载状态不符 %s", ErrServiceNotManaged, unit)
 	}
-	if err := checkServicePaths(plan); err != nil {
+	if err := check(plan); err != nil {
 		return registrationState{}, false, err
 	}
 	if err := checkUnitFile(plan, false); err != nil {

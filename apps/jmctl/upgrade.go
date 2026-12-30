@@ -47,6 +47,7 @@ type upgradeComponentResult struct {
 	Changed         bool           `json:"changed"`
 	Registered      bool           `json:"registered"`
 	Running         bool           `json:"running"`
+	ResumeStep      string         `json:"resumeStep,omitempty"`
 	Impact          *impactPreview `json:"impact,omitempty"`
 }
 
@@ -119,6 +120,9 @@ func printUpgradeResult(result upgradeResult, jsonOut bool) error {
 			name += "/" + c.NodeName
 		}
 		fmt.Printf("%s %s → %s\n", name, c.Previous, c.Version)
+		if c.ResumeStep != "" {
+			fmt.Println(c.ResumeStep)
+		}
 	}
 	if result.BackupID != "" {
 		fmt.Println("程序及配置备份", filepath.Join(result.Target, "backups", result.BackupID))

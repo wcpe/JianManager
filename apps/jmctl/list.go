@@ -26,7 +26,7 @@ type instanceInfo struct {
 	Alive      bool   // wrapper 进程是否存活（IsPIDAlive 探测）
 }
 
-// 显式使用旧参数时保留无清单救援能力。默认仅在入口、工作目录及安装环境附近寻找清单，
+// 显式使用旧参数时保留无清单救援能力。默认优先在入口、工作目录及安装环境附近寻找清单，
 // 不依赖系统服务，也不把另一部署的 Worker 当作当前目录的默认节点。
 type emergencySelection struct {
 	targetSelection
@@ -74,7 +74,26 @@ func (s emergencySelection) serversDir() (string, error) {
 			root = abs
 		}
 		if root == "" && s.worker == "" {
-			return resolvePIDDir("", "")
+			legacyDir, legacyErr := resolvePIDDir("", "")
+			if legacyErr == nil {
+				return legacyDir, nil
+			}
+			// 独立应急入口找不到原有数据目录时，仍能离线找到仅安装文件的部署。
+			// 不扫描全机进程、服务；仅有唯一且清单有效的目标才可省略 --dir。
+			roots := indexedDeploymentRoots()
+			if dir, err := defaultInstallRoot(); err == nil {
+				if _, err := os.Lstat(jmctlManifestPath(dir)); !errors.Is(err, os.ErrNotExist) {
+					roots = append(roots, dir)
+				}
+			}
+			if len(roots) == 0 {
+				return "", legacyErr
+			}
+			candidate, err := selectJmctlCandidate(discoverJmctlDeployments(roots), "")
+			if err != nil {
+				return "", err
+			}
+			root = candidate.Root
 		}
 		s.root = root
 	}

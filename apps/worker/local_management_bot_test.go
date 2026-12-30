@@ -16,6 +16,26 @@ import (
 
 func init() { bot.HandleManagedSignalHelper() }
 
+func TestWorkerLocalManagementRefusesConcurrentUpdate(t *testing.T) {
+	f := newStopFixture(t)
+	busy := true
+	f.setStopping = func(paused bool) bool {
+		if paused && busy {
+			return false
+		}
+		f.paused.Store(paused)
+		return true
+	}
+	p := f.inspect(t)
+	f.reject(t, "prepare_stop", workerStopPreparePayload{OperationID: "op", Fingerprint: p.Fingerprint}, localipc.ErrorUnavailable)
+	require.False(t, f.paused.Load())
+	require.Nil(t, f.prepared)
+	require.Nil(t, f.preview)
+	busy = false
+	f.call(t, "cancel_stop", f.reserve(t, f.inspect(t)))
+	require.False(t, f.paused.Load())
+}
+
 // 使用实际 mcbot 验证两片的 gRPC、进程中断和 Wait。推迟拨号，不连接游戏服务器。
 func TestWorkerLocalManagementRealBotShards(t *testing.T) {
 	binary := os.Getenv("JM_TEST_MCBOT_BINARY")
@@ -41,12 +61,22 @@ func TestWorkerLocalManagementRealBotShards(t *testing.T) {
 		require.NoError(t, err)
 		return err
 	}
-	f.setStopping = func(paused bool) {
-		s.SetManagedStopping(paused)
+	f.botStatus = s.ManagedBotStatus
+	f.setStopping = func(paused bool) bool {
+		if !s.TrySetManagedStopping(paused) {
+			return false
+		}
 		f.paused.Store(paused)
+		return true
 	}
+	before := f.call(t, "status", nil).(map[string]any)["bot"].(bot.ManagedBotReport)
+	require.Equal(t, "not_started", before.State)
+	require.False(t, m.IsRunning())
 	require.NoError(t, m.Start(ctx))
 	require.NoError(t, m.WaitReady(ctx))
+	after := f.call(t, "status", nil).(map[string]any)["bot"].(bot.ManagedBotReport)
+	require.Equal(t, "ready", after.State)
+	require.Equal(t, 2, after.ReadyShards)
 	idle := f.inspect(t)
 	require.Empty(t, idle.Blocked)
 	require.Empty(t, idle.Interruptions)

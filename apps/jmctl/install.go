@@ -9,7 +9,9 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 )
@@ -40,6 +42,8 @@ type InstallPlan struct {
 	Root      string
 	Manifest  ArtifactManifest
 	Artifacts []PlannedArtifact
+	snapshot  *jmctlManifest
+	planned   bool
 }
 
 type PlannedArtifact struct {
@@ -175,6 +179,8 @@ type installChange struct {
 	add      []jmctlManifestComponent
 	restored bool
 	result   InstallResult
+	files    map[string]installFile
+	publish  []string
 }
 
 // 续办前连同本次未选中的组件一起复查布局，避免将其他部署的端口或配置当成可信来源。
@@ -226,25 +232,25 @@ func (p *InstallPlan) prepare() (*installChange, error) {
 	if !validPlatformServiceScope(runtime.GOOS, scope) {
 		return nil, errors.New("当前平台不支持指定的服务范围")
 	}
-	m, err := loadJmctlManifest(p.Root)
-	if errors.Is(err, errJmctlManifestNotFound) {
-		files, err := os.ReadDir(p.Root)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, err
-		}
-		if len(files) != 0 {
-			return nil, errors.New("安装目录非空且没有受管清单，禁止覆盖已有部署")
-		}
+	m, err := p.readSnapshot()
+	if err != nil {
+		return nil, err
+	}
+	if m == nil {
 		if scope == "" {
 			scope = "system"
 		}
 		m = &jmctlManifest{SchemaVersion: 1, DeploymentID: deploymentID(p.Root), InstallRoot: p.Root, ServiceScope: scope}
-	} else if err != nil {
-		return nil, err
 	} else if err := validateStableLayout(p.Root, m); err != nil {
 		return nil, err
 	} else if scope != "" && scope != m.ServiceScope {
 		return nil, errors.New("不能通过续装变更已有部署的服务范围")
+	} else if m.PendingInstall != nil {
+		if err := resetPendingPlan(m); err != nil {
+			return nil, err
+		}
+	} else if m.hasPendingOperation() {
+		return nil, errors.New("请先核对未完成的部署操作")
 	}
 	change := &installChange{manifest: m, result: InstallResult{Root: p.Root, Version: p.Manifest.Version, Manifest: jmctlManifestPath(p.Root)}}
 	if err := change.settings.resolve(p, m); err != nil {
@@ -320,8 +326,10 @@ func (p *InstallPlan) prepare() (*installChange, error) {
 				}
 				target = filepath.Dir(filepath.Join(p.Root, c.ConfigPath))
 			}
-			if err := requireInstallAbsent(target); err != nil {
-				return nil, err
+			if p.snapshot == nil || p.snapshot.PendingInstall == nil || p.snapshot.LastOperation.Phase != "publishing" {
+				if err := requireInstallAbsent(target); err != nil {
+					return nil, err
+				}
 			}
 			m.Components = append(m.Components, c)
 			change.add = append(change.add, c)
@@ -331,7 +339,28 @@ func (p *InstallPlan) prepare() (*installChange, error) {
 		}
 		change.result.Components = append(change.result.Components, InstalledEntry{Role: c.Role, NodeName: c.NodeName, InstallPhase: c.InstallPhase, Path: a.TargetPath, Version: c.Version, SHA256: c.SHA256})
 	}
+	if err := change.planFiles(p); err != nil {
+		return nil, err
+	}
 	return change, nil
+}
+
+// 计划阶段固定原清单，执行及提交阶段再次核验。新增组件、解除托管的内存变更不能改写快照。
+func (p *InstallPlan) readSnapshot() (*jmctlManifest, error) {
+	m, err := loadJmctlManifest(p.Root)
+	if err != nil && !errors.Is(err, errJmctlManifestNotFound) {
+		return nil, err
+	}
+	if p.planned && !reflect.DeepEqual(p.snapshot, m) {
+		return nil, fmt.Errorf("%w: 安装清单已变更，请重新预览", errRefused)
+	}
+	p.planned, p.snapshot = true, m
+	if m == nil {
+		return nil, nil
+	}
+	current := *m
+	current.Components = slices.Clone(m.Components)
+	return &current, nil
 }
 
 func requireInstallAbsent(path string) error {
@@ -362,47 +391,15 @@ func ExecuteLocalInstall(p *InstallPlan) (InstallResult, error) {
 	if err := os.MkdirAll(p.Root, 0o750); err != nil {
 		return InstallResult{}, err
 	}
-	staging, err := os.MkdirTemp(p.Root, ".jmctl-staging-")
-	if err != nil {
-		return InstallResult{}, err
-	}
-	defer os.RemoveAll(staging)
-	var publish []string
-	for _, c := range change.add {
-		var artifact PlannedArtifact
-		for _, a := range p.Artifacts {
-			if a.Entry.Role == c.Role {
-				artifact = a
-				break
-			}
-		}
-		stagedProgram := filepath.Join(staging, c.ProgramPath)
-		if err := stageInstallBinary(artifact.SourcePath, stagedProgram, c.SHA256); err != nil {
-			return InstallResult{}, err
-		}
-		if c.Role == "jmctl" {
-			publish = append(publish, c.ProgramPath)
-			continue
-		}
-		if c.Role == "worker" {
-			tool := p.Artifacts[0]
-			emergency := filepath.Join(filepath.Dir(stagedProgram), "bin", installBinaryName("jmctl"))
-			if err := stageInstallBinary(tool.SourcePath, emergency, c.EmergencySHA256); err != nil {
-				return InstallResult{}, err
-			}
-		}
-		if err := change.settings.write(staging, c); err != nil {
-			return InstallResult{}, err
-		}
-		publish = append(publish, filepath.Dir(c.ConfigPath))
-	}
-	if err := change.commit(p, staging, publish); err != nil {
+	if err := change.execute(p); err != nil {
 		return InstallResult{}, err
 	}
 	return change.result, nil
 }
 
 func (change *installChange) commit(p *InstallPlan, staging string, publish []string) (err error) {
+	// 旧部署导入单独生成服务计划，发生错误时只能回收本次实际创建的文件。
+	change.result.ServicePlans = nil
 	var created []string
 	var cleanupDirs []string
 	for _, name := range []string{"workers", "services"} {
@@ -449,6 +446,9 @@ func (change *installChange) commit(p *InstallPlan, staging string, publish []st
 			return fmt.Errorf("写入服务注册计划失败: %w", err)
 		}
 	}
+	if _, err = p.readSnapshot(); err != nil {
+		return err
+	}
 	m := change.manifest
 	now := time.Now().UTC()
 	m.Revision++
@@ -494,6 +494,9 @@ func stageInstallBinary(src, dst, digest string) error {
 	}
 	h := sha256.New()
 	_, copyErr := io.Copy(io.MultiWriter(out, h), in)
+	if copyErr == nil {
+		copyErr = out.Sync()
+	}
 	if err := errors.Join(copyErr, out.Close()); err != nil {
 		return err
 	}

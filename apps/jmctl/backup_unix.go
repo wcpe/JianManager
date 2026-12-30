@@ -11,6 +11,19 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func writeRestoreMarker(path string, raw []byte) error {
+	return atomicWrite(path, raw, 0600)
+}
+
+func syncRestoreDir(path string) error {
+	d, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}
+
 func checkBackupVolume(path string) error {
 	if runtime.GOOS != "linux" {
 		return nil

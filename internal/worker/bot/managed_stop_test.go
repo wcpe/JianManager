@@ -95,6 +95,44 @@ func TestManagedStopShardSnapshot(t *testing.T) {
 	require.False(t, known)
 }
 
+func TestManagedBotStatusRequiresCurrentShards(t *testing.T) {
+	s := newRetrySharded(t, 2, 8, newFakeShardEnv(2))
+	for _, sh := range s.shards {
+		sh.binaryPath = ""
+	}
+	require.Equal(t, "unconfigured", s.ManagedBotStatus().State)
+	for _, sh := range s.shards {
+		sh.binaryPath = "mcbot"
+	}
+	require.Equal(t, "not_started", s.ManagedBotStatus().State)
+	require.False(t, s.IsRunning())
+	for i, sh := range s.shards {
+		markShardStarted(sh)
+		sh.cmd = &exec.Cmd{Process: &os.Process{Pid: 23 + i}}
+		sh.activeReaderGeneration = 1
+		sh.capacity.WorkerEpochGeneration = 1
+		if i == 0 {
+			require.Equal(t, "unavailable", s.ManagedBotStatus().State)
+		}
+	}
+	report := s.ManagedBotStatus()
+	require.Equal(t, "ready", report.State)
+	require.Equal(t, 2, report.Shards)
+	require.Equal(t, 2, report.ReadyShards)
+	s.SetManagedStopping(true)
+	require.Equal(t, "unavailable", s.ManagedBotStatus().State)
+	s.SetManagedStopping(false)
+	s.shards[1].capacity.ObservedAt = time.Now().Add(-time.Minute)
+	require.Equal(t, "unavailable", s.ManagedBotStatus().State)
+	require.Equal(t, 1, s.ManagedBotStatus().ReadyShards)
+	s.shards[1].capacity.ObservedAt = time.Now()
+	s.shards[1].activeReaderGeneration++
+	require.Equal(t, "unavailable", s.ManagedBotStatus().State)
+	s.runtimeGate.Lock()
+	defer s.runtimeGate.Unlock()
+	require.Equal(t, "unknown", s.ManagedBotStatus().State)
+}
+
 func TestManagedStopBlocksShardStartAndRecovers(t *testing.T) {
 	env := newFakeShardEnv(2)
 	env.depsReady.Store(true)

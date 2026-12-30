@@ -32,20 +32,20 @@ func usage() {
   jmctl import --dir OLD [--destination DIR] [--source DIR] [--yes] [--apply]
   jmctl backup [list] [--dir DIR] [--output DIR]    含敏感数据，仅限本机保管
   jmctl restore --from DIR [--dir DIR] [--yes]      停服后校验恢复
-  jmctl start|restart|enable|disable [--dir DIR] [--yes]
-  jmctl stop --all [--dir DIR] [--yes]            批量操作默认预览
+  jmctl start|restart|enable|disable [--dir DIR] [--yes --expected-plan HASH]
+  jmctl stop --all [--dir DIR] [--yes --expected-plan HASH]  批量操作默认预览
   jmctl logs [cp|worker] [--name NAME] [-f]
   jmctl cp|worker config show|check|set|restore [--dir DIR] [--name NAME]
   jmctl cp|worker install|apply|enable|disable|status|start|stop|restart
     变更前核对 --dir DIR、--name NAME，apply --dry-run 只预览
   jmctl cp open [--dir DIR]
   jmctl worker list [--dir DIR]
-  jmctl worker enroll [--name NAME] [--token-stdin]
+  jmctl worker enroll [--dir DIR] [--name NAME] [--token-stdin]
   jmctl worker stop|restart [--preview --json] [--accept-impact FINGERPRINT]
   jmctl cp|worker logs [--lines N] [-f]
   jmctl cp|worker repair [--source DIR]     同版修复
   jmctl cp|worker uninstall --yes            解除服务并保留数据
-  jmctl bot status --config FILE [--sha256 HEX] [--json]
+  jmctl bot status [--dir DIR --name NAME | --config FILE] [--sha256 HEX] [--json]
   jmctl impact --evidence FILE|- [--json]   仅离线分析，不能授权服务停机
 
 本机应急（支持 --dir DIR --worker NAME、--data-dir DIR 或 --pid-dir DIR）

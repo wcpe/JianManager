@@ -38,9 +38,10 @@ jm list instances
 | 面板地址、版本、端口与目录 | `jmctl info` 或 `jmctl cp info`，用 `jmctl cp open` 打开浏览器 |
 | 进程日志 | `jmctl logs` 默认看面板，`jmctl logs worker --name default -f` 跟踪节点 |
 | 管理单项 | 在 `jmctl cp` 或 `jmctl worker` 后加 `start`、`stop`、`restart`、`enable` 或 `disable`，分别用于启动、停止、重启、开启或关闭自启 |
-| 管理整套部署 | `jmctl start`、`jmctl stop --all`、`jmctl restart`、`jmctl enable`、`jmctl disable` 默认预览。核对列表后追加 `--yes` 或 `--apply` 执行 |
+| 管理整套部署 | `jmctl start`、`jmctl stop --all`、`jmctl restart`、`jmctl enable`、`jmctl disable` 默认预览。核对列表后追加 `--yes --expected-plan HASH` 执行 |
+| 查看机器人状态 | `jmctl bot status --dir DIR --name default --json` 查询节点回执。单独检查配置可用 `--config FILE`，只有收到分片就绪回执才能确认可用 |
 
-整套启动、重启或启用自启会跳过待注册的节点。整套重启只处理运行中的服务。
+整套启动、重启或启用自启会跳过待注册的节点。整套重启只处理运行中的服务。将预览返回的 `fingerprint` 填入 `--expected-plan`。菜单自动携带该指纹。确认前部署修订、运行代次或影响有变化时，请重新预览。面板离线时，已有身份的节点在重连期间仍可核对负载并安全停机。重启节点后请确认隧道和原实例均已恢复。
 
 **先确认停机范围。** `jmctl stop UUID` 直接请求停止单个游戏实例。重启一个节点时用 `jmctl worker restart --name default --preview --json` 查看影响。整套操作也要逐个核对节点。direct、Docker 或 Bot 会话可能中断，确认后重新运行相同操作，去掉 `--preview`，按需逐项附上 `--accept-impact FINGERPRINT`，填入本次预览返回的指纹。`--yes` 不能替代这一步。
 
@@ -89,7 +90,9 @@ jmctl upgrade --dir DIR
 
 ### 备份与恢复
 
-先停止这套部署的受管服务，确认无未决注册。按上文预览并确认停机。快照包含受管配置、标准 SQLite 库及其附属文件、面板密钥、节点身份和绑定。请在本机私有存放，保留原路径及登记记录。游戏存档、外部数据库、外部 TLS 文件和一次性注册凭据不在快照内。
+先停止这套部署的受管服务，确认无未决注册。按上文预览并确认停机。快照包含受管配置、标准 SQLite 库及其附属文件、面板密钥、导入后由本机保管的 TLS 文件、节点身份和绑定。已解除托管的组件不再参与新快照。请在本机私有存放，保留原路径及登记记录。游戏存档、外部数据库、外部 TLS 文件和一次性注册凭据不在快照内。
+
+若恢复中断，请保持停机，使用原快照再次执行 `jmctl restore --dir DIR --from SNAPSHOT --yes`。完成前受管服务不能启动，其他修改也会被拒绝。不要手动删除恢复记录。
 
 ```text
 jmctl backup --dir DIR
@@ -103,7 +106,7 @@ jmctl restore --dir DIR --from SNAPSHOT
 
 旧部署默认只读。支持单面板、单节点或分别使用独立数据目录的一组面板和节点。面板使用旧目录内的 SQLite 和原会话密钥，节点需要已保存身份和原面板地址。新旧目录须互相独立，新目录为空。省略 `--destination` 时在旧路径后加 `-managed`。
 
-1. 用 `jmctl import --dir OLD --destination NEW` 预览，核对组件、数据、版本和阻塞原因。轻量版离线导入时加 `--source SOURCE`。
+1. 用 `jmctl import --dir OLD --destination NEW` 预览，核对组件、数据、版本和阻塞原因。轻量版离线导入时加 `--source SOURCE`。特别核对 SQLite 路径。旧面板未指定 DSN 时使用工作目录的 `data/jianmanager.db`，单独改变数据根不会改变这个默认值。核对原 `service.env` 以外的环境覆盖，目录导入无法推断服务管理器另行注入的值。
 2. 备份原部署，停用旧服务、自启任务和脚本，确认相关进程与实例均已退出，再次预览。
 3. 确认后执行 `jmctl import --dir OLD --destination NEW --yes --apply`，保留预览所用的来源参数。这里的 `--apply` 只注册手动启动的服务。省略它时需另行注册。
 4. 核对新目录中的私有备份及 `jmctl status --dir NEW`，再启动并验证账号、身份和连接。旧工作目录保留防重复导入标记。失败时按回执核对两边服务，切勿同时运行新旧两套。

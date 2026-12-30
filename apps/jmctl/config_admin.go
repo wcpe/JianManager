@@ -188,9 +188,10 @@ func manageConfigFile(t componentTarget, o configAdminOptions) (configAdminValue
 		return before.values, before.values, nil
 	}
 	next := raw
+	var previousOwner configPortOwner
 	switch o.action {
 	case "restore":
-		next, err = previousConfig(backup, raw)
+		next, previousOwner, err = previousConfig(backup, raw)
 	case "set":
 		next, err = before.update(o.changes)
 	}
@@ -207,8 +208,12 @@ func manageConfigFile(t componentTarget, o configAdminOptions) (configAdminValue
 	if err := after.check(t, before.values); err != nil {
 		return zero, zero, fmt.Errorf("%w: %w", errRefused, err)
 	}
+	owner, err := checkConfigPortChanges(t, before.values, after.values, previousOwner)
+	if err != nil {
+		return zero, zero, fmt.Errorf("%w: %w", errRefused, err)
+	}
 	if before.values != after.values && !o.dryRun {
-		if err := writeConfigWithBackup(path, backup, raw, next, atomicWrite); err != nil {
+		if err := writeConfigWithBackup(path, backup, raw, next, owner, atomicWrite); err != nil {
 			return zero, zero, err
 		}
 	}

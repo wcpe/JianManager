@@ -242,10 +242,8 @@ func executeRegistration(ctx context.Context, result *ServiceApplyResult, sha st
 }
 
 func preflightRegistration(plan ServiceRegistrationPlan, sha string) error {
-	if plan.Platform == "linux" {
-		if err := checkServicePaths(plan); err != nil {
-			return err
-		}
+	if err := checkServicePaths(plan); err != nil {
+		return err
 	}
 	for _, path := range []string{plan.ProgramPath, plan.Arguments[0]} {
 		info, err := os.Stat(path)

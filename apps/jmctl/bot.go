@@ -2,8 +2,10 @@ package main
 
 import (
 	"crypto/sha256"
+	"debug/buildinfo"
 	"encoding/hex"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -16,22 +18,34 @@ import (
 
 type jmctlBotState string
 
+type jmctlBotReport struct {
+	State       string `json:"state"`
+	Shards      int    `json:"shards"`
+	ReadyShards int    `json:"readyShards"`
+	BinaryID    string `json:"binaryId,omitempty"`
+}
+
 const (
 	jmctlBotUnconfigured     jmctlBotState = "unconfigured"
 	jmctlBotMissing          jmctlBotState = "missing"
 	jmctlBotPlatformMismatch jmctlBotState = "platform_mismatch"
 	jmctlBotDigestMismatch   jmctlBotState = "digest_mismatch"
+	jmctlBotInvalid          jmctlBotState = "invalid"
+	jmctlBotUnknown          jmctlBotState = "unknown"
+	jmctlBotNotStarted       jmctlBotState = "not_started"
+	jmctlBotUnavailable      jmctlBotState = "unavailable"
 	jmctlBotReady            jmctlBotState = "ready"
 )
 
 type jmctlBotStatus struct {
-	State    jmctlBotState `json:"state"`
-	Config   string        `json:"config"`
-	Binary   string        `json:"binary,omitempty"`
-	SHA256   string        `json:"sha256,omitempty"`
-	Expected string        `json:"expectedSha256,omitempty"`
-	Size     int64         `json:"size,omitempty"`
-	Reason   string        `json:"reason,omitempty"`
+	State    jmctlBotState   `json:"state"`
+	Config   string          `json:"config"`
+	Binary   string          `json:"binary,omitempty"`
+	SHA256   string          `json:"sha256,omitempty"`
+	Expected string          `json:"expectedSha256,omitempty"`
+	Size     int64           `json:"size,omitempty"`
+	Reason   string          `json:"reason,omitempty"`
+	Runtime  *jmctlBotReport `json:"runtime,omitempty"`
 }
 
 type jmctlBotConfig struct {
@@ -40,7 +54,7 @@ type jmctlBotConfig struct {
 	} `yaml:"bot_worker"`
 }
 
-// inspectJmctlBotConfig reads only the local worker configuration and binary metadata.
+// 静态检查不执行外部程序，也不能据此推断运行状态。
 func inspectJmctlBotConfig(configPath, expectedDigest string) (jmctlBotStatus, error) {
 	configPath = strings.TrimSpace(configPath)
 	if configPath == "" {
@@ -103,8 +117,29 @@ func inspectJmctlBotConfig(configPath, expectedDigest string) (jmctlBotStatus, e
 		status.Reason = "mcbot SHA-256 与预期不一致"
 		return status, nil
 	}
-	status.State = jmctlBotReady
-	status.Reason = "mcbot 文件和平台检查通过"
+	if status.Size == 0 || runtime.GOOS != "windows" && info.Mode().Perm()&0111 == 0 {
+		status.State, status.Reason = jmctlBotInvalid, "mcbot 为空或不可执行"
+		return status, nil
+	}
+	build, err := buildinfo.ReadFile(status.Binary)
+	if err != nil || build.Path != "github.com/wcpe/mcbot/cmd/mcbot" {
+		status.State, status.Reason = jmctlBotInvalid, "无法确认 mcbot 的 Go 程序信息"
+		return status, nil
+	}
+	var platform, arch string
+	for _, setting := range build.Settings {
+		switch setting.Key {
+		case "GOOS":
+			platform = setting.Value
+		case "GOARCH":
+			arch = setting.Value
+		}
+	}
+	if platform != runtime.GOOS || arch != runtime.GOARCH {
+		status.State, status.Reason = jmctlBotPlatformMismatch, "mcbot 与当前系统或架构不匹配"
+		return status, nil
+	}
+	status.State, status.Reason = jmctlBotUnknown, "制品检查通过，未取得受管 Worker 的运行回执"
 	return status, nil
 }
 
@@ -121,48 +156,113 @@ func jmctlFileSHA256(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// --config 不能退回到当前目录或另一部署的同名 Worker。
+func botTargetByConfig(configPath string) (componentTarget, bool) {
+	root, err := manifestRootFromEntry(configPath)
+	if err != nil || root == "" {
+		return componentTarget{}, false
+	}
+	m, err := loadJmctlManifest(root)
+	if err != nil {
+		return componentTarget{}, false
+	}
+	var selected componentTarget
+	for _, c := range m.Components {
+		if c.Role != "worker" || !sameJmctlPath(filepath.Join(root, c.ConfigPath), configPath) {
+			continue
+		}
+		if selected.Root != "" {
+			return componentTarget{}, false
+		}
+		selected, err = selectManifestComponent(root, m, "worker", c.NodeName)
+		if err != nil {
+			return componentTarget{}, false
+		}
+	}
+	return selected, selected.Root != ""
+}
+
+func (s *jmctlBotStatus) applyRuntime(c overviewComponent) {
+	if c.ServiceState == "stopped" || c.ServiceState == "unregistered" {
+		s.State, s.Reason = jmctlBotNotStarted, "Worker 服务未启动或未注册"
+		return
+	}
+	r := c.Bot
+	if c.Generation == 0 || r == nil || r.Shards <= 0 || r.ReadyShards < 0 || r.ReadyShards > r.Shards {
+		return
+	}
+	binary := s.Binary
+	if runtime.GOOS == "windows" {
+		binary = strings.ToLower(binary)
+	}
+	if r.BinaryID != fmt.Sprintf("%x", sha256.Sum256([]byte(binary))) {
+		s.Reason = "Worker 实际使用的 mcbot 路径与配置不一致或无法核实"
+		return
+	}
+	s.Runtime = r
+	switch {
+	case r.State == "ready" && r.ReadyShards == r.Shards:
+		s.State, s.Reason = jmctlBotReady, "所有机器人分片均已就绪"
+	case r.State == "not_started" && r.ReadyShards == 0:
+		s.State, s.Reason = jmctlBotNotStarted, "机器人按需启动，当前未启动"
+	default:
+		s.State, s.Reason = jmctlBotUnavailable, "存在未就绪分片或机器人暂停服务，请核对 Worker 日志"
+	}
+}
+
 func runJmctlBot(args []string) error {
 	if len(args) == 0 || args[0] != "status" {
-		return errors.New("用法: jmctl bot status --config worker.yml [--sha256 HEX] [--json]")
+		return fmt.Errorf("%w: jmctl bot status [--config worker.yml | --dir DIR --name NODE] [--sha256 HEX] [--json]", errUsage)
 	}
+	var selector targetSelection
 	var configPath, expected string
-	jsonOutput := false
-	for i := 1; i < len(args); i++ {
-		switch args[i] {
-		case "--config":
-			if i+1 >= len(args) {
-				return errors.New("--config 需要参数")
-			}
-			i++
-			configPath = args[i]
-		case "--sha256":
-			if i+1 >= len(args) {
-				return errors.New("--sha256 需要参数")
-			}
-			i++
-			expected = args[i]
-		case "--json":
-			jsonOutput = true
-		default:
-			return fmt.Errorf("bot status: 未知参数 %q", args[i])
+	var jsonOutput bool
+	fs := flag.NewFlagSet("bot status", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	selector.bind(fs)
+	bindTargetValue(fs, "config", "worker.yml 路径", &configPath)
+	bindTargetValue(fs, "sha256", "预期程序摘要", &expected)
+	fs.BoolVar(&jsonOutput, "json", false, "输出 JSON")
+	if fs.Parse(args[1:]) != nil || fs.NArg() > 0 || (configPath != "" && selector != (targetSelection{})) {
+		return fmt.Errorf("%w: 请单独指定配置路径或受管节点", errUsage)
+	}
+	var target componentTarget
+	if configPath == "" {
+		var err error
+		target, err = selector.resolve("worker")
+		if err != nil {
+			return err
 		}
+		configPath = componentConfigPath(target)
 	}
 	status, err := inspectJmctlBotConfig(configPath, expected)
 	if err != nil {
 		return err
 	}
+	if status.State == jmctlBotUnknown {
+		if target.Root == "" {
+			target, _ = botTargetByConfig(status.Config)
+		}
+		if target.Root != "" {
+			status.applyRuntime(inspectOverviewComponent(target, false))
+		}
+	}
 	if jsonOutput {
-		return printJSONValue(status)
-	}
-	fmt.Printf("Bot 状态: %s\n配置: %s\n", status.State, status.Config)
-	if status.Binary != "" {
-		fmt.Printf("程序: %s\n摘要: %s\n", status.Binary, status.SHA256)
-	}
-	if status.Reason != "" {
+		if err := printJSONValue(status); err != nil {
+			return err
+		}
+	} else {
+		fmt.Printf("Bot 状态: %s\n配置: %s\n", status.State, status.Config)
+		if status.Binary != "" {
+			fmt.Printf("程序: %s\n摘要: %s\n", status.Binary, status.SHA256)
+		}
+		if status.Runtime != nil {
+			fmt.Printf("就绪分片: %d/%d\n", status.Runtime.ReadyShards, status.Runtime.Shards)
+		}
 		fmt.Printf("说明: %s\n", status.Reason)
 	}
 	if status.State != jmctlBotReady {
-		return fmt.Errorf("mcbot 检查未通过: %s", status.State)
+		return errReported
 	}
 	return nil
 }

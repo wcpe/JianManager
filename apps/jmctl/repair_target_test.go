@@ -246,3 +246,17 @@ func TestInstallAndRepairRefusePendingUpgrade(t *testing.T) {
 	require.NoDirExists(t, filepath.Join(f.root, "workers", "second"))
 	require.Equal(t, before, readInstalledFile(t, jmctlManifestPath(f.root)))
 }
+
+func TestRepairWholeDeploymentSkipsDetached(t *testing.T) {
+	f := installRepairFixture(t)
+	worker, err := selectManifestComponent(f.root, f.manifest, "worker", "lobby")
+	require.NoError(t, err)
+	require.NoError(t, updateComponentPhase(worker, "detached", false))
+	require.NoError(t, os.Remove(f.worker))
+	require.NoError(t, os.Remove(f.panel))
+	require.NoError(t, runRepair("", []string{"--dir", f.root, "--source", f.source}))
+	checkRepairBytes(t, f.panel, "control-plane")
+	require.NoFileExists(t, f.worker)
+	require.ErrorIs(t, runRepair("worker", []string{"--dir", f.root, "--name", "lobby", "--source", f.source}), ErrServiceNotManaged)
+	require.NoFileExists(t, f.worker)
+}

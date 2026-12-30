@@ -40,15 +40,14 @@ type serverStatus struct {
 
 // serviceStatus 是一个组件的运行状态。
 //
-// 来源分两档：优先问 systemd（能拿到 PID 与启动时间，最准），
-// 无 systemd 或非服务方式启动时退回扫进程；两者都无则判为未运行。
+// 优先查询系统服务，未登记时只读探测进程。无法核实时在来源和说明中标注。
 type serviceStatus struct {
 	Name    string `json:"name"`
 	Unit    string `json:"unit,omitempty"`
 	Running bool   `json:"running"`
 	PID     int    `json:"pid,omitempty"`
 	Uptime  string `json:"uptime,omitempty"`
-	Source  string `json:"source"` // systemd | process | none
+	Source  string `json:"source"` // systemd | scm | process | none | unknown
 	Note    string `json:"note,omitempty"`
 }
 
@@ -97,7 +96,7 @@ func runServer(args []string) error {
 
 // runServerStatus 采集并打印部署概况。
 func runServerStatus(args []string) error {
-	st, asJSON, err := serverStatusFromArgs(args, detectServices)
+	st, asJSON, err := serverStatusFromArgs(args, nil)
 	if err != nil {
 		return err
 	}
@@ -188,8 +187,11 @@ func collectServerStatus(dataDir string, withDisk bool, services func() []servic
 		st.DiskUsageMB = &mb
 	}
 
-	// 组件运行状态：优先问 systemd，退回扫进程。
-	st.Services = services()
+	if services == nil {
+		st.Services = detectServicesForRoot(st.DataRoot)
+	} else {
+		st.Services = services()
+	}
 
 	if !st.DataRootOK {
 		st.Warnings = append(st.Warnings, "数据根不存在："+st.DataRoot+"（尚未初始化，或 --data-dir 指错了）")
@@ -247,7 +249,11 @@ func printServerStatus(st serverStatus) {
 			}
 			fmt.Printf("  ✓ %-14s 运行中%s%s\n", s.Name, extra, sourceTag(s))
 		} else {
-			line := fmt.Sprintf("  · %-14s 未运行", s.Name)
+			state := "未运行"
+			if s.Source == "unknown" {
+				state = "状态未知"
+			}
+			line := fmt.Sprintf("  · %-14s %s", s.Name, state)
 			if s.Note != "" {
 				line += " — " + s.Note
 			}
@@ -272,6 +278,8 @@ func sourceTag(s serviceStatus) string {
 	switch s.Source {
 	case "systemd":
 		return fmt.Sprintf("  [systemd: %s]", s.Unit)
+	case "scm":
+		return fmt.Sprintf("  [SCM: %s]", s.Unit)
 	case "process":
 		return "  [扫进程]"
 	default:

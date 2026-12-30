@@ -140,7 +140,19 @@ func collectOverview(o overviewOptions, discovered jmctlDiscoveryResult) overvie
 		}
 		if m := candidate.Manifest; m != nil && m.hasPendingOperation() {
 			healthy = false
-			report.Warnings = append(report.Warnings, candidate.Root+" 上次操作未完成，请核对安装进度")
+			msg := "上次操作未完成，请核对安装进度"
+			if m.PendingUpgrade != nil {
+				msg = "版本切换未完成，请核对服务后重新预览升级或回退"
+			} else if m.PendingInstall != nil {
+				msg = "安装未完成，请用相同参数和同版制品重试安装"
+			}
+			report.Warnings = append(report.Warnings, candidate.Root+" "+msg)
+		}
+		if candidate.Manifest != nil {
+			if err := checkPendingRestore(candidate.Root); err != nil {
+				healthy = false
+				report.Warnings = append(report.Warnings, candidate.Root+" "+err.Error())
+			}
 		}
 		report.Candidates = append(report.Candidates, candidate)
 	}
@@ -239,6 +251,18 @@ func printOverview(r overviewResult) {
 					nodeID = "未知"
 				}
 				fmt.Printf("    节点 UUID %s  身份保存 %s  隧道 %s\n", nodeID, overviewBool(c.IdentitySaved, "是", "否"), overviewBool(c.TunnelOnline, "在线", "离线"))
+				if t := c.Takeover; t != nil {
+					fmt.Printf("    守护实例  已接管 %d  接管中 %d  未接管 %d\n", len(t.Recovered), len(t.Pending), len(t.Failed))
+					if len(t.Pending) != 0 {
+						fmt.Printf("    接管中 %q\n", t.Pending)
+					}
+					if len(t.Failed) != 0 {
+						fmt.Printf("    未接管 %q\n", t.Failed)
+					}
+				}
+				if c.Bot != nil {
+					fmt.Printf("    机器人 %s  就绪分片 %d/%d\n", c.Bot.State, c.Bot.ReadyShards, c.Bot.Shards)
+				}
 			}
 			if c.DataPath != "" {
 				fmt.Println("    数据", c.DataPath)

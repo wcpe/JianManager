@@ -27,6 +27,7 @@ func runJmctlInteractive() error {
 		discover:       discoverJmctlDeployments,
 		previewUpgrade: executeUpgrade,
 		previewImport:  previewTUIImport,
+		previewFleet:   fleetCommand,
 		run: func(sub string, args []string) error {
 			switch sub {
 			case "list":
@@ -49,6 +50,7 @@ type jmctlTUI struct {
 	run            func(string, []string) error
 	previewUpgrade func(string, string, []string) (upgradeResult, error)
 	previewImport  func(string, string, string, bool) (func() error, error)
+	previewFleet   func(string, []string, *string) error
 	err            error
 }
 
@@ -62,8 +64,16 @@ func (ui *jmctlTUI) selectAction(title, back string, items []tuiItem) int {
 	return ui.choose(title, back, labels...)
 }
 
-// 只读取当前行，避免预读下一行并吞掉 enroll 的隐藏输入或应急终端的指令。
 func (ui *jmctlTUI) read(label, fallback string) string {
+	value := strings.TrimSpace(ui.readLine(label, fallback))
+	if value == "" && ui.err == nil {
+		return fallback
+	}
+	return value
+}
+
+// 只读取当前行，避免预读下一行并吞掉隐藏输入。用户名需要保留换行以外的原文。
+func (ui *jmctlTUI) readLine(label, fallback string) string {
 	if ui.err != nil {
 		return ""
 	}
@@ -80,10 +90,7 @@ func (ui *jmctlTUI) read(label, fallback string) string {
 			return ""
 		}
 		if ch[0] == '\n' {
-			if value := strings.TrimSpace(line.String()); value != "" {
-				return value
-			}
-			return fallback
+			return strings.TrimSuffix(line.String(), "\r")
 		}
 		line.WriteByte(ch[0])
 	}
@@ -317,8 +324,8 @@ func (ui *jmctlTUI) component(c jmctlDeploymentCandidate, component jmctlDiscove
 		ui.changeVersion(action, role, name, target)
 		return
 	case "reset-password":
-		user := ui.read("面板用户名（回车取消）", "")
-		if user == "" || !ui.confirm("确认重置用户 "+user+" 的密码并解锁？") {
+		user := ui.readLine("面板用户名（回车取消）", "")
+		if strings.TrimSpace(user) == "" || !ui.confirm(fmt.Sprintf("确认重置用户 %q 的密码并解锁？", user)) {
 			return
 		}
 		target = append(target, "--user", user)

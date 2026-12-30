@@ -53,3 +53,11 @@ func jmctlWindowsServiceEvidence() []jmctlExternalEvidence {
 		return cfg.BinaryPathName, err
 	})
 }
+
+func deploymentIndexOwner() string {
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return ""
+	}
+	return user.User.Sid.String()
+}

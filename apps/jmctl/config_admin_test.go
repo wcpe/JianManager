@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
@@ -41,6 +42,83 @@ func configAdminListener(t *testing.T) (net.Listener, string) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = ln.Close() })
 	return ln, strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
+}
+
+func TestConfigAdminRestoreOwnedListener(t *testing.T) {
+	prev := configPortProbe
+	defer func() { configPortProbe = prev }()
+	for _, role := range []string{"control-plane", "worker"} {
+		t.Run(role, func(t *testing.T) {
+			ln, _ := configAdminListener(t)
+			originalPort := ln.Addr().(*net.TCPAddr).Port
+			req := installTestRequest(t)
+			flag := "--http-port"
+			if role == "worker" {
+				req.Mode, req.Options.WSPort, flag = InstallWorker, originalPort, "--ws-port"
+			} else {
+				req.Mode, req.WorkerName, req.Options.HTTPPort = InstallCP, "", originalPort
+			}
+			_, err := InstallFromSource(req)
+			require.NoError(t, err)
+			target, err := (targetSelection{root: req.Destination}).resolve(role)
+			require.NoError(t, err)
+			path := componentConfigPath(target)
+			before := readInstalledFile(t, path)
+			pid, generation := os.Getpid(), uint64(71)
+			registered := true
+			configPortProbe = overviewProbe{
+				registration: func(context.Context, string, jmctlManifestComponent) (registrationState, error) {
+					if !registered {
+						return registrationState{}, ErrServiceNotManaged
+					}
+					return registrationState{}, nil
+				},
+				service: func(context.Context, serviceTarget) (serviceStatus, error) {
+					return serviceStatus{Running: true, PID: pid}, nil
+				},
+				ipc: func(_ context.Context, c componentTarget, _ int, _ uint64, action string, _ any, out any) (uint64, error) {
+					require.Equal(t, "status", action)
+					*out.(*overviewStatus) = overviewStatus{Role: c.Role, Version: c.Component.Version}
+					return generation, nil
+				},
+			}
+			newListener, newPort := configAdminListener(t)
+			require.NoError(t, newListener.Close())
+			require.NoError(t, runConfigAdmin(role, []string{"set", "--dir", req.Destination, flag, newPort}))
+			updated := readInstalledFile(t, path)
+			require.ErrorIs(t, runConfigAdmin(role, []string{"set", "--dir", req.Destination, flag, strconv.Itoa(originalPort)}), errRefused)
+			restore := []string{"restore", "--dir", req.Destination}
+			generation++
+			require.ErrorIs(t, runConfigAdmin(role, restore), errRefused)
+			generation--
+			pid++
+			require.ErrorIs(t, runConfigAdmin(role, restore), errRefused)
+			pid--
+			registered = false
+			require.ErrorIs(t, runConfigAdmin(role, restore), errRefused)
+			registered = true
+			require.NoError(t, runConfigAdmin(role, append(restore, "--dry-run")))
+			require.Equal(t, updated, readInstalledFile(t, path))
+			require.NoError(t, runConfigAdmin(role, restore))
+			require.Equal(t, before, readInstalledFile(t, path))
+		})
+	}
+}
+
+func TestConfigAdminBackupBindsListenerEvidence(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "previous.yml")
+	before, current := []byte("before"), []byte("current")
+	owner := configPortOwner{pid: 132, generation: 71, ports: [3]int{8080, 9100}}
+	saved := append(owner.header(before, current), before...)
+	require.NoError(t, os.WriteFile(path, saved, 0600))
+	raw, prior, err := previousConfig(path, current)
+	require.NoError(t, err)
+	require.Equal(t, before, raw)
+	require.Equal(t, owner, prior)
+	tampered := bytes.Replace(saved, []byte(" 71 "), []byte(" 72 "), 1)
+	require.NoError(t, os.WriteFile(path, tampered, 0600))
+	_, _, err = previousConfig(path, current)
+	require.ErrorContains(t, err, "备份损坏")
 }
 
 func TestConfigAdminPanelPreservesPrivateAndUnknownFields(t *testing.T) {
@@ -92,7 +170,7 @@ func TestConfigAdminPanelPreservesPrivateAndUnknownFields(t *testing.T) {
 	updated := readInstalledFile(t, cfg)
 	require.Contains(t, string(updated), "test-secret-cfg")
 	require.Contains(t, string(updated), "# 保留注释")
-	saved, err := previousConfig(backup, updated)
+	saved, _, err := previousConfig(backup, updated)
 	require.NoError(t, err)
 	require.Equal(t, original, saved)
 	require.NoError(t, runConfigAdmin("cp", args))
@@ -205,7 +283,7 @@ func TestConfigAdminRollbackAndDriftProtection(t *testing.T) {
 		}
 		return atomicWrite(path, data, mode)
 	}
-	require.ErrorIs(t, writeConfigWithBackup(cfg, backup, updated, raw, write), writeErr)
+	require.ErrorIs(t, writeConfigWithBackup(cfg, backup, updated, raw, configPortOwner{}, write), writeErr)
 	require.Equal(t, updated, readInstalledFile(t, cfg))
 	require.Equal(t, previous, readInstalledFile(t, backup))
 	manual := append(bytes.Clone(updated), []byte("# manual edit\n")...)

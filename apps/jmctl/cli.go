@@ -12,17 +12,18 @@ import (
 )
 
 type installCLIArgs struct {
-	mode        InstallMode
-	source      string
-	destination string
-	worker      string
-	apply       bool
-	options     InstallOptions
-	json        bool
-	tls         TLSInstallOptions
-	baseURL     string
-	version     string
-	online      bool
+	mode           InstallMode
+	source         string
+	destination    string
+	worker         string
+	apply          bool
+	options        InstallOptions
+	json           bool
+	tls            TLSInstallOptions
+	baseURL        string
+	version        string
+	online         bool
+	explicitOnline bool
 }
 
 func parseInstallCLIArgs(args []string) (installCLIArgs, error) {
@@ -77,6 +78,14 @@ func parseInstallCLIArgs(args []string) (installCLIArgs, error) {
 		}
 		out.destination = root
 	}
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "online" {
+			out.explicitOnline = true
+		}
+	})
+	if out.explicitOnline && !out.online && !hasEmbeddedSource() && out.source == "" {
+		return out, errors.New("已禁用在线取件，请用 --source 指定本地制品或使用 full 安装器")
+	}
 	remote := out.online || out.version != "" || out.baseURL != ""
 	if out.source != "" && remote {
 		return out, errors.New("--source 与在线取件参数互斥")
@@ -129,7 +138,7 @@ func runJmctlInstall(args []string) error {
 	if err != nil {
 		return err
 	}
-	unlock, err := lockDeployment(root)
+	unlock, err := lockDeploymentForInstall(root)
 	if err != nil {
 		return err
 	}
@@ -145,7 +154,7 @@ func runJmctlInstall(args []string) error {
 		return fmt.Errorf("%w: 升级未完成，请先核对版本和服务", errRefused)
 	}
 	if ref, ok := installReference(m, o); ok && o.online {
-		if ref.SourceType != "online" && !hasOption(args, "--online") {
+		if ref.SourceType != "online" && !o.explicitOnline {
 			return fmt.Errorf("%w: 原安装为离线来源，请提供原离线包或 --source", errContinue)
 		}
 		if o.version == "" {
@@ -173,9 +182,11 @@ func runJmctlInstall(args []string) error {
 		return err
 	}
 
-	next := "程序与配置已就位，可使用 cp apply 或 worker apply 注册服务"
+	rememberDeployment(result.Root)
+	next := "程序与配置已就位，可使用 cp apply 或 worker apply 注册服务，指定 --dir " + quoteInstallRoot(root)
+	var nextArgs []string
 	if o.apply {
-		next, err = applyInstallation(root, o.mode, o.worker)
+		next, nextArgs, err = applyInstallation(root, o.mode, o.worker)
 		if err != nil {
 			return fmt.Errorf("%w: 文件已安装，服务阶段未完成，可原位续办。%w", errPartial, err)
 		}
@@ -183,23 +194,31 @@ func runJmctlInstall(args []string) error {
 	if o.json {
 		return printJSONValue(struct {
 			InstallResult
-			Schema    int    `json:"schemaVersion"`
-			Operation string `json:"operation"`
-			Next      string `json:"nextAction"`
-		}{result, 1, "install", next})
+			Schema    int      `json:"schemaVersion"`
+			Operation string   `json:"operation"`
+			Next      string   `json:"nextAction"`
+			NextArgs  []string `json:"nextArgs,omitempty"`
+		}{result, 1, "install", next, nextArgs})
 	}
 	fmt.Printf("安装目录 %s\n版本 %s\n%s\n", result.Root, result.Version, next)
 	return nil
 }
-func hasOption(args []string, option string) bool {
-	for _, v := range args {
-		if v == option || strings.HasPrefix(v, option+"=") {
-			return true
-		}
+
+func quoteInstallRoot(root string) string {
+	escape := "'\\''"
+	if runtime.GOOS == "windows" {
+		escape = "''" // PowerShell 单引号字符串
 	}
-	return false
+	return "'" + strings.ReplaceAll(root, "'", escape) + "'"
 }
-func applyInstallation(root string, mode InstallMode, worker string) (string, error) {
+
+func enrollmentInstruction(root, name string) (string, []string) {
+	return "节点待注册，请在面板签发一次性凭据后运行 jmctl worker enroll --dir " + quoteInstallRoot(root) + " --name " + name,
+		[]string{"worker", "enroll", "--dir", root, "--name", name}
+}
+
+func applyInstallation(root string, mode InstallMode, worker string) (string, []string, error) {
+	var nextArgs []string
 	ctx := context.Background()
 	var next []string
 	for _, role := range []string{"control-plane", "worker"} {
@@ -212,25 +231,26 @@ func applyInstallation(root string, mode InstallMode, worker string) (string, er
 		}
 		t, err := (targetSelection{root: root, worker: name}).resolve(role)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		if _, err = ApplyManagedService(ctx, ServiceApplyRequest{Root: root, Role: role, Worker: name, Action: ServiceApplyActionApply}); err != nil {
-			return "", err
+			return "", nil, err
 		}
 		if role == "control-plane" {
 			if _, err = executeLifecycle(ctx, t, serviceStart, controlFlags{}); err != nil {
-				return "", err
+				return "", nil, err
 			}
 			addr, err := panelAddress(t)
 			if err != nil {
-				return "", err
+				return "", nil, err
 			}
 			next = append(next, "面板 "+addr+"，请在浏览器完成管理员初始化或登录")
 		} else if t.Component.InstallPhase == "pending-enrollment" {
-			next = append(next, "节点待注册，请在面板签发一次性凭据后运行 jmctl worker enroll --name "+name)
+			msg, args := enrollmentInstruction(root, name)
+			next, nextArgs = append(next, msg), args
 		} else {
 			next = append(next, "已保留原有节点身份，可用 worker status 核对连接状态")
 		}
 	}
-	return strings.Join(next, "\n"), nil
+	return strings.Join(next, "\n"), nextArgs, nil
 }

@@ -2,8 +2,6 @@ package main
 
 import (
 	"bytes"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -189,6 +187,7 @@ func (s *installSettings) resolveTLS(p *InstallPlan, hadCP, hadWorker bool) erro
 	}
 	installCP := p.Request.Mode != InstallWorker
 	installWorker := p.Request.Mode != InstallCP
+	var localHost string
 	if hadCP && installCP && t.CertFile == "" && t.KeyFile == "" {
 		t.CertFile, t.KeyFile = s.cp.GRPC.TLS.CertFile, s.cp.GRPC.TLS.KeyFile
 		t.Enabled = t.Enabled || s.cp.GRPC.TLS.Enabled
@@ -216,7 +215,6 @@ func (s *installSettings) resolveTLS(p *InstallPlan, hadCP, hadWorker bool) erro
 				host = "::1"
 			}
 			t.ControlPlane = net.JoinHostPort(host, strconv.Itoa(s.cp.GRPC.Port))
-			t.Enabled = t.Enabled || s.cp.GRPC.TLS.Enabled
 		}
 		host, port, err := net.SplitHostPort(strings.ToLower(strings.TrimSpace(t.ControlPlane)))
 		number, portErr := strconv.Atoi(port)
@@ -224,6 +222,13 @@ func (s *installSettings) resolveTLS(p *InstallPlan, hadCP, hadWorker bool) erro
 			return errors.New("Worker 的面板目标必须为 gRPC 主机名或 IP 和端口")
 		}
 		t.ControlPlane = net.JoinHostPort(host, strconv.Itoa(number))
+		// 显式填写本机地址与省略 --cp 使用相同的 TLS 规则。其他端口可能属于另一套部署。
+		ip := net.ParseIP(host)
+		if (hadCP || installCP) && number == s.cp.GRPC.Port &&
+			(host == "localhost" || ip.IsLoopback() || ip != nil && ip.Equal(net.ParseIP(s.grpcBind))) {
+			localHost = host
+			t.Enabled = t.Enabled || s.cp.GRPC.TLS.Enabled
+		}
 		if host != "localhost" && !net.ParseIP(host).IsLoopback() && !t.Enabled && t.CAFile == "" && t.ServerName == "" && t.CertFile == "" {
 			return errors.New("非回环面板地址必须启用 gRPC TLS")
 		}
@@ -248,6 +253,11 @@ func (s *installSettings) resolveTLS(p *InstallPlan, hadCP, hadWorker bool) erro
 			return errors.New("已有节点与面板地址或 TLS 参数不符，拒绝重新绑定")
 		}
 		s.worker.ControlPlane, s.worker.GRPC.TLS = t.ControlPlane, client
+		if localHost != "" {
+			if err := checkLocalPanelTLS(p.Root, localHost, s.cp, s.worker); err != nil {
+				return err
+			}
+		}
 		if tls.Binding != nil {
 			s.binding = *tls.Binding
 		} else {
@@ -422,33 +432,17 @@ func (s *installSettings) reuse(p *InstallPlan, c *jmctlManifestComponent) error
 	return nil
 }
 
-func (s *installSettings) write(staging string, c jmctlManifestComponent) error {
-	stagedData := filepath.Join(staging, c.DataPath)
-	if err := os.MkdirAll(stagedData, 0o700); err != nil {
-		return err
-	}
-	etc := filepath.Join(stagedData, "etc")
-	if err := makeInstallPrivateDir(etc); err != nil {
-		return err
-	}
+func (s *installSettings) planConfig(files map[string]installFile, c jmctlManifestComponent) error {
 	var config any
 	switch c.Role {
 	case "control-plane":
 		config = s.cp
-		secret := make([]byte, 32)
-		if _, err := rand.Read(secret); err != nil {
-			return err
-		}
-		if err := os.WriteFile(filepath.Join(etc, "jmctl-jwt.key"), []byte(hex.EncodeToString(secret)), 0o600); err != nil {
-			return err
-		}
+		files[filepath.Join(c.DataPath, "etc", "jmctl-jwt.key")] = installFile{mode: 0600, secret: true}
 	case "worker":
 		config = s.worker
 		if s.botSource != "" {
-			target := filepath.Join(staging, filepath.Dir(c.ConfigPath), "bin", installBinaryName("mcbot"))
-			if err := stageInstallBinary(s.botSource, target, s.botDigest); err != nil {
-				return err
-			}
+			target := filepath.Join(filepath.Dir(c.ConfigPath), "bin", installBinaryName("mcbot"))
+			files[target] = installFile{source: s.botSource, digest: s.botDigest}
 		}
 	default:
 		return errors.New("未知组件配置")
@@ -457,5 +451,6 @@ func (s *installSettings) write(staging string, c jmctlManifestComponent) error 
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(staging, c.ConfigPath), data, 0o600)
+	files[filepath.FromSlash(c.ConfigPath)] = installContent(data, 0600)
+	return nil
 }

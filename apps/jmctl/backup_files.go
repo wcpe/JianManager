@@ -90,9 +90,10 @@ func (b backupTarget) collect(src, dst string) (map[string]string, error) {
 		paths := []string{c.ConfigPath}
 		etc := c.DataPath + "/etc/"
 		if c.Role == "worker" {
-			paths = append(paths, etc+"node-identity.json", etc+"node-binding.json")
+			paths = append(paths, etc+"node-identity.json", etc+"node-binding.json", etc+"import-ca.pem")
 		} else {
-			paths = append(paths, etc+"jmctl-jwt.key", etc+"ws-token-secret.key", etc+"client-key-enc.key")
+			paths = append(paths, etc+"jmctl-jwt.key", etc+"ws-token-secret.key", etc+"client-key-enc.key",
+				etc+"import-cert_file.pem", etc+"import-key_file.pem")
 			for _, suffix := range []string{"", "-shm", "-wal", "-journal"} {
 				paths = append(paths, c.DataPath+"/jianmanager.db"+suffix)
 			}
@@ -197,6 +198,20 @@ func (b backupTarget) validateContents(dir string) error {
 			if err != nil || !validInstallJWTKey(key) {
 				return errors.New("面板签名密钥缺失或异常")
 			}
+			// 只映射导入时保存到受管目录的固定文件，不沿 YAML 引用读取外部证书。
+			tls := cfg.GRPC.TLS
+			certManaged := filepath.IsAbs(tls.CertFile) && sameJmctlPath(tls.CertFile, filepath.Join(data, "etc", "import-cert_file.pem"))
+			keyManaged := filepath.IsAbs(tls.KeyFile) && sameJmctlPath(tls.KeyFile, filepath.Join(data, "etc", "import-key_file.pem"))
+			if certManaged || keyManaged {
+				if !tls.Enabled || !certManaged || !keyManaged {
+					return errors.New("面板受管 TLS 证书与私钥需要成对恢复")
+				}
+				tls.CertFile = filepath.Join(etc, "import-cert_file.pem")
+				tls.KeyFile = filepath.Join(etc, "import-key_file.pem")
+				if _, err := tls.ServerOptions(); err != nil {
+					return errors.New("快照中的面板 TLS 证书或私钥缺失或不匹配")
+				}
+			}
 			continue
 		}
 		var cfg installWorkerConfig
@@ -207,6 +222,12 @@ func (b backupTarget) validateContents(dir string) error {
 			cfg.EnrollTokenFile != filepath.Join(componentDataRoot(t), "etc", "jmctl-enroll.token") ||
 			cfg.GRPC.TLS.Enabled != (c.TLSMode == "tls") || cfg.GRPC.TLS.ServerName != c.TLSServerName {
 			return errors.New("Worker 配置与受管节点或面板绑定不符")
+		}
+		if filepath.IsAbs(cfg.GRPC.TLS.CAFile) && sameJmctlPath(cfg.GRPC.TLS.CAFile, filepath.Join(componentDataRoot(t), "etc", "import-ca.pem")) {
+			cfg.GRPC.TLS.CAFile = filepath.Join(etc, "import-ca.pem")
+			if err := validateInstallWorkerBinding(c, cfg); err != nil {
+				return fmt.Errorf("Worker %s 快照 CA 缺失、无效或指纹不符", c.NodeName)
+			}
 		}
 		id, idErr := register.LoadIdentity(etc)
 		binding, bindErr := register.LoadBinding(etc)

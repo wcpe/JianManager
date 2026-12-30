@@ -330,6 +330,10 @@ func runWorker(ctx context.Context, shutdown context.CancelFunc) error {
 		if os.Getenv("JIANMANAGER_ENROLL_TOKEN") != "" {
 			return fmt.Errorf("受管 Worker 拒绝环境变量中的注册凭据")
 		}
+		if tokenFile := os.Getenv("JIANMANAGER_ENROLL_TOKEN_FILE"); tokenFile != "" &&
+			tokenFile != filepath.Join(filepath.Dir(cfgPath), "data", "etc", "jmctl-enroll.token") {
+			return fmt.Errorf("受管 Worker 拒绝从其他目录读取注册凭据")
+		}
 	}
 
 	// 未配置自检：无 worker.yml/.yaml 且无 etc/node-identity.json → 进 setup。
@@ -369,6 +373,11 @@ func runWorker(ctx context.Context, shutdown context.CancelFunc) error {
 			return fmt.Errorf("加载 Worker 配置失败: %w", err)
 		}
 		cfg = loaded
+		if managed {
+			if err := validateManagedWorkerPaths(cfgPath, cfg); err != nil {
+				return err
+			}
+		}
 	}
 
 	// 所有 Worker 出站 gRPC 连接共享同一传输策略；TLS 配置错误时拒绝启动，绝不降级明文。
@@ -492,6 +501,18 @@ func runWorker(ctx context.Context, shutdown context.CancelFunc) error {
 	if localIdentity != nil && localIdentity.WSTokenSecret != "" {
 		wsTokenSecret = localIdentity.WSTokenSecret
 	}
+	// 在恢复实例、发送启动报告或注册前核对实际使用的面板目标。
+	cpAddr := cfg.ControlPlane
+	if cpAddr == "" {
+		cpAddr = "localhost:9100"
+	}
+	var binding register.Binding
+	if managed {
+		binding, err = checkManagedBinding(etcDir, cpAddr, cfg, localIdentity != nil)
+		if err != nil {
+			return err
+		}
+	}
 
 	// 服务器工作目录根：默认数据根下 var/servers；配置 servers_dir 显式覆盖（兼容旧部署）。
 	serversDir := root.ServersDir()
@@ -563,17 +584,6 @@ func runWorker(ctx context.Context, shutdown context.CancelFunc) error {
 	//
 	// 装配顺序（N2）：必须在 RecoverDaemonInstances **之前**。接管兜底的处置/误杀拦截动作
 	// 就发生在启动恢复期，若回调晚装配，这些真孤儿处置只落 slog、进不了 CP 审计库（reviewer 无从查证）。
-	cpAddr := cfg.ControlPlane
-	if cpAddr == "" {
-		cpAddr = "localhost:9100"
-	}
-	var binding register.Binding
-	if managed {
-		binding, err = checkManagedBinding(etcDir, cpAddr, cfg, localIdentity != nil)
-		if err != nil {
-			return err
-		}
-	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -1246,6 +1256,7 @@ func runWorker(ctx context.Context, shutdown context.CancelFunc) error {
 	var regResult *register.Result
 	// identityForPersist 是当前节点身份的内存副本（心跳下发 WS 令牌密钥轮换时补写身份文件用）。
 	var identityForPersist *register.Identity
+	var localManagement *workerLocalManagementHandler
 
 	if setupResult != nil {
 		// 本次启动由 setup 完成首注册并已持久化身份：
@@ -1288,7 +1299,18 @@ func runWorker(ctx context.Context, shutdown context.CancelFunc) error {
 
 		var res *register.Result
 		if managed {
-			res, err = registerManagedWorker(ctx, etcDir, cfg.EnrollTokenFile, regCfg, binding)
+			localManagement = newWorkerLocalManagementHandler(manager, uint64(time.Now().UnixNano()))
+			localManagement.extra = workerServer.ManagedStopEvidence
+			localManagement.botStatus = workerServer.ManagedBotStatus
+			localManagement.stopBots = workerServer.StopManagedBots
+			localManagement.setStopping = workerServer.TrySetManagedStopping
+			localManagement.shutdown = shutdown
+			localManagement.takeoverFailed = recoverErr != nil
+			var ipcServer *localipc.Server
+			res, ipcServer, err = localManagement.registerWithManagement(ctx, root.Base(), etcDir, cfg.EnrollTokenFile, regCfg, binding)
+			if ipcServer != nil {
+				defer ipcServer.Close()
+			}
 		} else {
 			res, err = register.RegisterWithRetry(ctx, regCfg, 2*time.Second, 60*time.Second)
 		}
@@ -1457,23 +1479,8 @@ func runWorker(ctx context.Context, shutdown context.CancelFunc) error {
 	tunnelRunner.Start()
 	defer tunnelRunner.Stop()
 
-	if managed && ctx.Err() == nil {
-		generation := uint64(time.Now().UnixNano())
-		localManagement := newWorkerLocalManagementHandler(manager, generation)
-		localManagement.extra = workerServer.ManagedStopEvidence
-		localManagement.stopBots = workerServer.StopManagedBots
-		localManagement.setStopping = workerServer.SetManagedStopping
-		localManagement.shutdown = shutdown
-		localManagement.takeoverFailed = recoverErr != nil
-		localManagement.nodeUUID = nodeUUID
-		localManagement.tunnelOnline = tunnelRunner.Online
-		localID := filepath.Base(os.Getenv(managedsvc.WorkDirEnv))
-		ipcServer, ipcAddress, err := localipc.Start(ctx, root.Base(), root.Base(), localipc.RoleWorker, localID, generation, localManagement.Handle)
-		if err != nil {
-			return fmt.Errorf("启动 Worker 本机管理通道失败: %w", err)
-		}
-		defer ipcServer.Close()
-		slog.Info("Worker 本机管理通道就绪", "address", ipcAddress)
+	if localManagement != nil {
+		localManagement.attachTunnel(tunnelRunner.Online)
 	}
 	<-ctx.Done()
 	slog.Info("已收到退出请求，正在关闭 Worker")
@@ -1787,7 +1794,14 @@ func checkManagedBinding(etcDir, addr string, cfg *workercfg.Config, hasIdentity
 		if _, err := os.Lstat(filepath.Join(etcDir, "jmctl-enroll.token.inflight")); !os.IsNotExist(err) || binding != nil {
 			return empty, fmt.Errorf("上次注册结果待核对，禁止重新提交")
 		}
-		return register.NewBinding(addr, cfg.GRPC.TLS)
+		first, err := register.NewBinding(addr, cfg.GRPC.TLS)
+		if err != nil {
+			return empty, err
+		}
+		if err := verifyEnrollmentTarget(cfg, first); err != nil {
+			return empty, err
+		}
+		return first, nil
 	}
 	if binding == nil {
 		return empty, fmt.Errorf("已有节点身份但面板绑定缺失，需先核对原部署")

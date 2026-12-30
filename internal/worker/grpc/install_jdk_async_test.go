@@ -83,9 +83,7 @@ func TestManagedStopJDKWaitsForCanceledGoroutine(t *testing.T) {
 		require.True(t, s.CancelTask(req.TaskId))
 		s.DropTask(req.TaskId)
 		require.Empty(t, s.TaskSnapshots())
-		s.SetManagedStopping(true)
-		_, err = s.InstallJDK(t.Context(), req)
-		require.Error(t, err)
+		require.False(t, s.TrySetManagedStopping(true))
 		_, tasks, known := s.ManagedStopEvidence(t.Context())
 		require.True(t, known)
 		require.Len(t, tasks, 1)
@@ -95,6 +93,9 @@ func TestManagedStopJDKWaitsForCanceledGoroutine(t *testing.T) {
 		synctest.Wait()
 		_, tasks, _ = s.ManagedStopEvidence(t.Context())
 		require.Empty(t, tasks)
+		require.True(t, s.TrySetManagedStopping(true))
+		_, err = s.InstallJDK(t.Context(), req)
+		require.Error(t, err)
 	})
 }
 

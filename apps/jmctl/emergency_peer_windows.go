@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"golang.org/x/sys/windows"
 )
@@ -61,9 +62,33 @@ func verifyInstancePeer(conn net.Conn, wrapperPID int, record os.FileInfo, pidDi
 		if err := windows.QueryFullProcessImageName(h, 0, &image[0], &size); err != nil {
 			return fmt.Errorf("无法核对 wrapper 程序路径: %w", err)
 		}
-		if !sameJmctlPath(windows.UTF16ToString(image[:size]), filepath.Join(root, c.ProgramPath)) {
-			return fmt.Errorf("管道服务端程序不属于 Worker %s", c.NodeName)
-		}
+		return verifyEmergencyWorkerImage(m, c, windows.UTF16ToString(image[:size]))
 	}
-	return nil
+	return fmt.Errorf("实例 PID 目录不属于当前部署的 Worker")
+}
+
+func verifyEmergencyWorkerImage(m *jmctlManifest, c jmctlManifestComponent, image string) error {
+	// 从实际映像目录提取版本，重新构造所选节点唯一合法路径。
+	// 即使历史清单中误写了其他目录或节点的同名程序，也不能据此放行。
+	version := filepath.Base(filepath.Dir(image))
+	key := workerImageKey(c.NodeName, version)
+	foreign := fmt.Errorf("管道服务端程序不属于 Worker %s", c.NodeName)
+	if key == "" || !sameJmctlPath(image, filepath.Join(m.InstallRoot, key)) {
+		return foreign
+	}
+	digest := m.RetainedWorkerImages[key]
+	switch {
+	case strings.EqualFold(version, c.Version):
+		if !sameJmctlPath(image, filepath.Join(m.InstallRoot, c.ProgramPath)) {
+			return foreign
+		}
+		digest = c.SHA256
+	case c.PreviousVersion != nil && strings.EqualFold(version, c.PreviousVersion.Version):
+		// 旧清单只记录了上一个可回退版本。
+		digest = c.PreviousVersion.SHA256
+	}
+	if digest == "" {
+		return foreign
+	}
+	return verifyExistingBinary(image, digest)
 }

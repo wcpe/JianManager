@@ -75,6 +75,17 @@ func TestTUIInstallDefaultDirectoryAndFilesOnly(t *testing.T) {
 	}
 }
 
+func TestTUIResumeStepPrecedesHistoricalRunningState(t *testing.T) {
+	ui, out, calls := scriptedTUI([]string{"3", "本地包", ""})
+	ui.previewUpgrade = func(role, action string, args []string) (upgradeResult, error) {
+		return upgradeResult{Fingerprint: "plan", Components: []upgradeComponentResult{{Changed: true, Running: true, ResumeStep: "仅复核已运行的版本"}}}, nil
+	}
+	ui.changeVersion("upgrade", "", "整套部署", []string{"--dir", t.TempDir()})
+	require.Contains(t, out.String(), "仅复核已运行的版本")
+	require.NotContains(t, out.String(), "将重启服务")
+	require.Empty(t, *calls)
+}
+
 func TestTUIAdminTargets(t *testing.T) {
 	root := t.TempDir()
 	c := jmctlDeploymentCandidate{Root: root, Kind: "managed", Managed: true, Components: []jmctlDiscoveredComponent{
@@ -113,7 +124,7 @@ func TestTUIAdminTargets(t *testing.T) {
 			{"backup", "list", "--dir", root}, {"restore", "--dir", root, "--from", "snapshot"},
 		}},
 		{"批量停服", []string{"11", "2", "stop-a stop-b", "y"}, [][]string{
-			{"stop", "--all", "--dir", root, "--preview"}, {"stop", "--all", "--dir", root, "--accept-impact", "stop-a", "--accept-impact", "stop-b", "--yes"},
+			{"stop", "--dir", root, "--preview"}, {"stop", "--all", "--dir", root, "--expected-plan", "fleet-plan", "--accept-impact", "stop-a", "--accept-impact", "stop-b", "--yes"},
 		}},
 		{"取消批量启动", []string{"11", "1", ""}, [][]string{{"start", "--dir", root, "--preview"}}},
 	} {

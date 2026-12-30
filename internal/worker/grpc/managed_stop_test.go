@@ -3,6 +3,7 @@ package grpc
 import (
 	"context"
 	"io"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -41,6 +42,11 @@ func (s *stopTestServer) CreateWorldBackup(_ context.Context, _ *workerpb.Create
 	return &workerpb.CreateWorldBackupResponse{Success: true}, nil
 }
 
+func (s *stopTestServer) ManageMcbot(context.Context, *workerpb.ManageMcbotRequest) (*workerpb.ManageMcbotResponse, error) {
+	s.check()
+	return &workerpb.ManageMcbotResponse{}, nil
+}
+
 type stopTestStream struct {
 	grpc.ServerStream
 	check func()
@@ -62,7 +68,7 @@ func TestManagedStopConcurrentRPCs(t *testing.T) {
 	workerpb.RegisterArtifactCacheServiceServer(reg, cache)
 	empty := func(any) error { return nil }
 	stream := &stopTestStream{check: func() {
-		s.SetManagedStopping(true)
+		require.False(t, s.TrySetManagedStopping(true))
 		targets, tasks, known := s.ManagedStopEvidence(t.Context())
 		require.True(t, known)
 		require.Empty(t, targets)
@@ -77,6 +83,8 @@ func TestManagedStopConcurrentRPCs(t *testing.T) {
 			require.NotEmpty(t, task.Recovery)
 		}
 		require.False(t, process.EvaluateStopPreflight(process.StopPreflightEvidence{LoadKnown: known, LoadFresh: true, Tasks: tasks}).Allowed)
+	}}
+	checkPaused := func() {
 		for _, method := range []string{"CreateBackup", "CloneWorkDir", "ApplyBotBatch", "StartInstance", "WriteFile", "GetBotCapacity"} {
 			_, err := rec.unary[method](s, t.Context(), empty, nil)
 			require.Equal(t, codes.FailedPrecondition, status.Code(err), method)
@@ -87,7 +95,7 @@ func TestManagedStopConcurrentRPCs(t *testing.T) {
 			err := rec.stream[method](s, nil)
 			require.Equal(t, codes.FailedPrecondition, status.Code(err), method)
 		}
-	}}
+	}
 	s.check = func() {
 		err := rec.stream["Store"](cache, stream)
 		require.Equal(t, codes.InvalidArgument, status.Code(err))
@@ -101,7 +109,9 @@ func TestManagedStopConcurrentRPCs(t *testing.T) {
 	require.NoError(t, err)
 	_, tasks, _ := s.ManagedStopEvidence(t.Context())
 	require.Empty(t, tasks)
-	s.SetManagedStopping(false)
+	require.True(t, s.TrySetManagedStopping(true))
+	checkPaused()
+	require.True(t, s.TrySetManagedStopping(false))
 	resp, err := rec.unary["CreateBackup"](s, t.Context(), empty, nil)
 	require.NoError(t, err)
 	require.False(t, resp.(*workerpb.CreateBackupResponse).Success, "已进入实际 handler，测试实例未登记")
@@ -125,7 +135,7 @@ func (b *stopTestBotController) StopManagedShard(_ context.Context, shard bot.Ma
 func TestManagedStopBotEvidence(t *testing.T) {
 	b := &stopTestBotController{}
 	s := &Server{botMgr: b}
-	s.SetManagedStopping(true)
+	require.True(t, s.TrySetManagedStopping(true))
 	require.True(t, b.paused)
 	targets, tasks, known := s.ManagedStopEvidence(t.Context())
 	require.True(t, known)
@@ -141,12 +151,45 @@ func TestManagedStopBotEvidence(t *testing.T) {
 	require.NoError(t, s.StopManagedBots(t.Context(), targets))
 	require.Len(t, b.stopped, 1)
 	require.Equal(t, 1, b.stopped[0].Index)
-	s.SetManagedStopping(false)
+	require.True(t, s.TrySetManagedStopping(false))
 	require.False(t, b.paused)
 	require.Error(t, s.StopManagedBots(t.Context(), targets))
 	s.botMgr = &struct{ botManager }{}
 	_, _, known = s.ManagedStopEvidence(t.Context())
 	require.False(t, known, "不支持采集的管理器不能判作空载")
+}
+
+func TestManagedStopDoesNotPauseMcbotSwitch(t *testing.T) {
+	b := &stopTestBotController{}
+	s := &stopTestServer{Server: &Server{botMgr: b}}
+	rec := &stopTestRegistrar{unary: make(map[string]grpc.MethodHandler), stream: make(map[string]grpc.StreamHandler)}
+	workerpb.RegisterWorkerServiceServer(s.ManagedRegistrar(grpcmsg.WrapRegistrar(rec)), s)
+	switching, resume := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	defer release()
+	s.check = func() {
+		close(switching)
+		<-resume
+	}
+	update := func() error {
+		_, err := rec.unary["ManageMcbot"](s, t.Context(), func(any) error { return nil }, nil)
+		return err
+	}
+	done := make(chan error, 1)
+	go func() { done <- update() }()
+	select {
+	case <-switching:
+	case err := <-done:
+		t.Fatalf("未进入更新逻辑: %v", err)
+	}
+	// 旧分片已经停止，更新仍然需要拉起新版本或回退到旧版本。
+	require.False(t, s.TrySetManagedStopping(true))
+	require.False(t, b.paused)
+	release()
+	require.NoError(t, <-done)
+	require.True(t, s.TrySetManagedStopping(true))
+	require.True(t, b.paused)
+	require.Equal(t, codes.FailedPrecondition, status.Code(update()))
 }
 
 func TestManagedStopTaskKinds(t *testing.T) {

@@ -13,6 +13,15 @@ type serviceSwitchState struct {
 }
 
 func (s serviceSwitch) inspect(ctx context.Context, restoring bool) (serviceSwitchState, error) {
+	state, err := s.observe(ctx, restoring)
+	if err == nil && s.registered && !state.Stopped {
+		return state, fmt.Errorf("服务 %s 尚未停止，拒绝切换版本", s.from.ServiceName)
+	}
+	return state, err
+}
+
+// 断电重启后服务可能已经自启。只读识别实际注册，修改注册仍须经 inspect 确认已停。
+func (s serviceSwitch) observe(ctx context.Context, restoring bool) (serviceSwitchState, error) {
 	var state serviceSwitchState
 	if err := ctx.Err(); err != nil {
 		return state, err
@@ -42,6 +51,16 @@ func (s serviceSwitch) inspect(ctx context.Context, restoring bool) (serviceSwit
 			return state, fmt.Errorf("%w: SCM 路径或环境发生变化", ErrServiceNotManaged)
 		}
 		state.registrationState = info.registrationState
+		if state.atTarget {
+			err = checkServicePaths(s.to)
+		} else if s.recovering {
+			err = checkRepairServicePaths(s.from)
+		} else {
+			err = checkServicePaths(s.from)
+		}
+		if err != nil {
+			return state, err
+		}
 	} else {
 		// 原子发布后、daemon-reload 前退出可留下待重载状态。只有目标单元已落盘或正补偿时才能继续。
 		plan := s.from
@@ -49,13 +68,14 @@ func (s serviceSwitch) inspect(ctx context.Context, restoring bool) (serviceSwit
 			plan = s.to
 		}
 		var err error
-		state.registrationState, state.pendingReload, err = querySystemdRegistration(ctx, plan, state.atTarget || restoring)
+		query := querySystemdRegistration
+		if s.recovering && !state.atTarget {
+			query = querySystemdRepairRegistration
+		}
+		state.registrationState, state.pendingReload, err = query(ctx, plan, state.atTarget || restoring || s.recovering)
 		if err != nil {
 			return state, err
 		}
-	}
-	if !state.Stopped {
-		return state, fmt.Errorf("服务 %s 尚未停止，拒绝切换版本", s.from.ServiceName)
 	}
 	return state, ctx.Err()
 }

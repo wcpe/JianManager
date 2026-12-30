@@ -34,8 +34,16 @@ func parsePanelAdmin(action string, args []string) (panelAdminOptions, error) {
 	switch action {
 	case "info", "users":
 	case "reset-password":
-		bindTargetValue(fs, "user", "面板用户名", &o.user)
-		bindTargetValue(fs, "u", "面板用户名", &o.user)
+		// 面板按原文保存用户名，去掉首尾空白可能命中另一个账号。
+		setUser := func(value string) error {
+			if strings.TrimSpace(value) == "" || strings.HasPrefix(value, "--") || (o.user != "" && o.user != value) {
+				return errUsage
+			}
+			o.user = value
+			return nil
+		}
+		fs.Func("user", "面板用户名", setUser)
+		fs.Func("u", "面板用户名", setUser)
 		fs.BoolVar(&o.stdin, "password-stdin", false, "从管道读取单行新密码")
 	default:
 		return o, errUsage
@@ -85,7 +93,7 @@ func runPanelAdmin(action string, args []string) error {
 			// 子进程只读取这段受限输入，不能继承调用者的终端或管道。
 			password, err = io.ReadAll(io.LimitReader(os.Stdin, 75))
 		} else {
-			fmt.Fprintf(os.Stderr, "将重置 %s 的密码、解锁账号并使原会话失效。\n", o.user)
+			fmt.Fprintf(os.Stderr, "将重置 %q 的密码、解锁账号并使原会话失效。\n", o.user)
 			password, err = confirmPanelPassword(term.ReadPassword)
 		}
 		defer clear(password)
@@ -107,7 +115,7 @@ func runPanelAdmin(action string, args []string) error {
 	if action == "users" {
 		fmt.Printf("共 %d 个用户: %s\n", len(users), strings.Join(users, ", "))
 	} else {
-		fmt.Printf("已重置 %s 的密码并解锁账号，原会话已失效。\n", o.user)
+		fmt.Printf("已重置 %q 的密码并解锁账号，原会话已失效。\n", o.user)
 	}
 	return nil
 }

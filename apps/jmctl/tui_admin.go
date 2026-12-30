@@ -72,12 +72,14 @@ func (ui *jmctlTUI) services(root string) {
 	}
 	action := items[n].action
 	args := []string{"--dir", root}
+	var plan string
+	if !ui.report(ui.previewFleet(action, append(args, "--preview"), &plan)) || plan == "" {
+		return
+	}
 	if action == "stop" {
 		args = append([]string{"--all"}, args...)
 	}
-	if !ui.execute(action, append(args, "--preview")...) {
-		return
-	}
+	args = append(args, "--expected-plan", plan)
 	if action == "stop" || action == "restart" {
 		for _, value := range strings.Fields(ui.read("需中断时输入预览中的影响指纹（多个用空格分隔，无中断请回车）", "")) {
 			args = append(args, "--accept-impact", value)
@@ -187,7 +189,9 @@ func (ui *jmctlTUI) changeVersion(action, role, name string, target []string) {
 		}
 		changed = true
 		fmt.Fprintf(ui.out, "  %s %s  %s → %s", component.Role, component.NodeName, component.Previous, component.Version)
-		if component.Running {
+		if component.ResumeStep != "" {
+			fmt.Fprint(ui.out, " · ", component.ResumeStep)
+		} else if component.Running {
 			fmt.Fprint(ui.out, " · 将重启服务")
 		}
 		fmt.Fprintln(ui.out)

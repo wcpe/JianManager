@@ -25,24 +25,40 @@ func (b backupTarget) restore(from string, apply bool) ([]backupRecord, []string
 	if err := b.checkIdentity(m); err != nil {
 		return nil, nil, err
 	}
+	before, resuming, err := b.pendingRestore(m.Directory)
+	if err != nil {
+		return nil, nil, err
+	}
+	original := current
+	if resuming {
+		original = before.Files
+	}
 	changes := []string{}
-	next := maps.Clone(current)
+	next := maps.Clone(original)
 	for rel, digest := range m.Files {
+		next[rel] = digest
 		if digest != current[rel] {
-			next[rel] = digest
 			changes = append(changes, "恢复 "+rel)
 		}
 	}
 	// 旧 WAL 或回滚日志会污染恢复后的主库，只处理固定的 SQLite 附属文件。
 	const db = "cp/data/jianmanager.db"
-	if m.Files[db] == "" && current[db] != "" {
+	if m.Files[db] == "" && original[db] != "" {
 		return nil, nil, errors.New("快照缺少当前面板数据库，拒绝回退到未初始化状态")
 	}
 	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
-		if current[db+suffix] != "" && m.Files[db+suffix] == "" {
+		if m.Files[db+suffix] == "" {
 			delete(next, db+suffix)
+		}
+		if current[db+suffix] != "" && m.Files[db+suffix] == "" {
 			changes = append(changes, "移走旧附属文件 "+db+suffix)
 		}
+	}
+	if resuming {
+		if err := checkRestoreProgress(current, original, next); err != nil {
+			return nil, nil, err
+		}
+		changes = append(changes, "续办未完成的快照恢复")
 	}
 	slices.Sort(changes)
 	records := []backupRecord{m.backupRecord}
@@ -62,14 +78,25 @@ func (b backupTarget) restore(from string, apply bool) ([]backupRecord, []string
 	if !maps.Equal(copied, m.Files) {
 		return nil, nil, errors.New("暂存期间快照摘要发生变化")
 	}
-	before, err := b.capture("", "before-restore")
-	if err != nil {
-		return nil, nil, fmt.Errorf("无法保留恢复前快照: %w", err)
-	}
-	if !maps.Equal(before.Files, current) {
-		return nil, nil, errors.New("恢复前文件发生变化，请重新预览")
+	if !resuming {
+		before, err = b.capture("", "before-restore")
+		if err != nil {
+			return nil, nil, fmt.Errorf("无法保留恢复前快照: %w", err)
+		}
+		if !maps.Equal(before.Files, current) {
+			return nil, nil, errors.New("恢复前文件发生变化，请重新预览")
+		}
+		if err := b.beginRestore(m, before); err != nil {
+			return nil, nil, err
+		}
 	}
 	if err := b.publishRestore(stage, before, next); err != nil {
+		if b.verifyFiles(b.root, before) != nil || b.checkStopped() != nil {
+			return nil, nil, fmt.Errorf("%w: 恢复未完成，请保持停机并用原快照续办: %w", errPartial, err)
+		}
+		return nil, nil, errors.Join(err, b.finishRestore())
+	}
+	if err := b.finishRestore(); err != nil {
 		return nil, nil, err
 	}
 	return append(records, before.backupRecord), changes, nil
@@ -92,8 +119,50 @@ func (b backupTarget) checkIdentity(m backupManifest) error {
 	return nil
 }
 
-// 所有文件都在安装根内暂存和换名。保留恢复前快照，写入失败时逆序放回已移动的原件。
-func (b backupTarget) publishRestore(stage string, before backupManifest, next map[string]string) (err error) {
+// 恢复时始终保留原快照。正常错误尽力放回原件，强退后按记录重新验证文件集合并续办。
+func (b backupTarget) publishRestore(stage string, before backupManifest, next map[string]string) error {
+	current, err := b.collect(b.root, "")
+	if err != nil {
+		return err
+	}
+	if err := checkRestoreProgress(current, before.Files, next); err != nil {
+		return err
+	}
+	if err := b.replaceRestoreFiles(stage, current, next); err != nil {
+		if rollbackErr := b.revertRestore(stage, before, next); rollbackErr != nil {
+			return fmt.Errorf("%w: 原文件回退未完成，请保持停机并核对 %s: %w", errPartial, before.Directory, errors.Join(err, rollbackErr))
+		}
+		return err
+	}
+	return nil
+}
+
+func (b backupTarget) revertRestore(stage string, before backupManifest, next map[string]string) error {
+	current, err := b.collect(b.root, "")
+	if err != nil {
+		return err
+	}
+	if maps.Equal(current, before.Files) {
+		return nil
+	}
+	if err := checkRestoreProgress(current, before.Files, next); err != nil {
+		return err
+	}
+	rollback := filepath.Join(stage, "original")
+	if err := makeInstallPrivateDir(rollback); err != nil {
+		return err
+	}
+	old, err := b.collect(before.Directory, rollback)
+	if err != nil {
+		return err
+	}
+	if !maps.Equal(old, before.Files) {
+		return errors.New("恢复前快照已变化")
+	}
+	return b.replaceRestoreFiles(rollback, current, old)
+}
+
+func (b backupTarget) replaceRestoreFiles(stage string, current, next map[string]string) error {
 	root, err := os.OpenRoot(b.root)
 	if err != nil {
 		return err
@@ -106,29 +175,10 @@ func (b backupTarget) publishRestore(stage string, before backupManifest, next m
 	if err := b.checkStopped(); err != nil {
 		return err
 	}
-	moved := [][2]string{}
-	move := func(src, dst string) error {
-		if err := root.Rename(src, dst); err != nil {
-			return err
-		}
-		moved = append(moved, [2]string{src, dst})
-		return nil
-	}
-	defer func() {
-		if err == nil || len(moved) == 0 {
-			return
-		}
-		for _, item := range slices.Backward(moved) {
-			if rollbackErr := root.Rename(item[1], item[0]); rollbackErr != nil {
-				err = fmt.Errorf("%w: 恢复失败，原文件回退未完成，请保持停机并核对 %s: %w", errPartial, before.Directory, errors.Join(err, rollbackErr))
-				return
-			}
-		}
-	}()
-	all := maps.Clone(before.Files)
+	all := maps.Clone(current)
 	maps.Copy(all, next)
 	for _, rel := range slices.Sorted(maps.Keys(all)) {
-		if before.Files[rel] == next[rel] {
+		if current[rel] == next[rel] {
 			continue
 		}
 		if !validArtifactFile(rel) || strings.Contains(rel, "..") {
@@ -139,25 +189,21 @@ func (b backupTarget) publishRestore(stage string, before backupManifest, next m
 		if err != nil {
 			return err
 		}
-		if digest != before.Files[rel] {
+		if digest != current[rel] {
 			return fmt.Errorf("文件已变化，拒绝覆盖 %s", rel)
 		}
 		if err := root.MkdirAll(filepath.Dir(name), 0700); err != nil {
 			return err
 		}
-		if digest != "" {
-			old := filepath.Join(stageRel, "original", name)
-			if err := root.MkdirAll(filepath.Dir(old), 0700); err != nil {
+		if next[rel] == "" {
+			if err := root.Remove(name); err != nil {
 				return err
 			}
-			if err := move(name, old); err != nil {
-				return err
-			}
+		} else if err := root.Rename(filepath.Join(stageRel, name), name); err != nil {
+			return err
 		}
-		if next[rel] != "" {
-			if err := move(filepath.Join(stageRel, name), name); err != nil {
-				return err
-			}
+		if err := syncRestoreDir(filepath.Join(b.root, filepath.Dir(name))); err != nil {
+			return err
 		}
 	}
 	if err := b.verifyFiles(b.root, backupManifest{Files: next}); err != nil {

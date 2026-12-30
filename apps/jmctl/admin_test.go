@@ -97,6 +97,42 @@ func TestPanelAccountRejectsUnsafeArguments(t *testing.T) {
 	}
 }
 
+func TestPanelAccountExactName(t *testing.T) {
+	in, err := os.Open(os.DevNull)
+	require.NoError(t, err)
+	defer in.Close()
+	old := os.Stdin
+	os.Stdin = in
+	defer func() { os.Stdin = old }()
+	target := installAdminPanel(t)
+	for _, user := range []string{"alice", " alice", "alice ", "　用户　"} {
+		opts, err := parsePanelAdmin("reset-password", []string{"--user", user, "-u", user, "--password-stdin"})
+		require.NoError(t, err)
+		require.Equal(t, user, opts.user)
+		cmd, err := panelAccountCommand(t.Context(), target, opts.user, nil)
+		require.NoError(t, err)
+		require.Equal(t, user, cmd.Args[len(cmd.Args)-2])
+	}
+	for _, args := range [][]string{
+		{"--user", "  "}, {"--user", "--json"}, {"-u", "alice", "--user", " alice"}, {"--user", "alice\t"},
+	} {
+		_, err = parsePanelAdmin("reset-password", append(args, "--password-stdin"))
+		require.ErrorIs(t, err, errUsage)
+	}
+}
+
+func TestTUIResetPasswordExactName(t *testing.T) {
+	root := t.TempDir()
+	user := " alice "
+	ui, out, calls := scriptedTUI([]string{"17", user, "y", "unread"})
+	ui.component(jmctlDeploymentCandidate{Root: root}, jmctlDiscoveredComponent{Role: "control-plane"})
+	require.Equal(t, [][]string{{"cp", "reset-password", "--dir", root, "--user", user}}, *calls)
+	require.Contains(t, out.String(), `" alice "`)
+	unread, err := io.ReadAll(ui.in)
+	require.NoError(t, err)
+	require.Equal(t, "unread\r\n", string(unread))
+}
+
 func TestPanelAccountRequiresTwoHiddenEntries(t *testing.T) {
 	for _, tc := range []struct {
 		second     string

@@ -66,6 +66,41 @@ env:
   NODE_VERSION: '22'
 
 jobs:
+  # 在一次性 Windows 主机上验证真实 SCM 权限、重连、跨版本切换和停机恢复。
+  jmctl-lifecycle-windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.2'
+          cache: true
+      - name: 验证临时服务的归属与清理保护
+        run: python -B -X utf8 scripts/test_jmctl_lifecycle_windows.py -v
+      - name: 构建两个版本的本机管理制品
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($version in '1.2.3', '1.2.4') {
+            $dest = Join-Path $env:RUNNER_TEMP "jmctl-$version"
+            New-Item -ItemType Directory -Path $dest | Out-Null
+            foreach ($component in 'worker', 'control-plane', 'jmctl') {
+              go build -trimpath -ldflags "-s -w -X github.com/wcpe/JianManager/internal/version.Version=$version" -o (Join-Path $dest "$component.exe") "./apps/$component"
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+          }
+      - name: 验收面板与节点服务生命周期
+        shell: pwsh
+        run: |
+          python -X utf8 scripts/jmctl-lifecycle-windows.py --source "$env:RUNNER_TEMP/jmctl-1.2.3" --upgrade-source "$env:RUNNER_TEMP/jmctl-1.2.4"
+
   # vitest 的 node 项目（纯逻辑，无 DOM）单独成一个 job，与 web-static 并行。
   # 为什么拆：web-static 里 vitest 全 workspace 占 397s（占该 job 511s 的 77%），
   # 而 node 项目自身只要 ~10s——把纯逻辑测试挪到独立 runner 上并行，关键路径不再叠加。

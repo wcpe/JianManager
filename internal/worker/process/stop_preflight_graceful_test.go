@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,6 +23,18 @@ func TestManagedStopHelper(t *testing.T) {
 	if os.Getenv("JM_TEST_MANAGED_STOP") == "" {
 		return
 	}
+	if os.Getenv("JM_TEST_MANAGED_STOP") == "late-child" {
+		require.NoError(t, os.WriteFile("alive", nil, 0600))
+		require.Eventually(t, func() bool {
+			_, err := os.Stat("release")
+			return err == nil
+		}, 30*time.Second, 20*time.Millisecond)
+		require.NoError(t, os.WriteFile("released", nil, 0600))
+		return
+	}
+	if os.Getenv("JM_TEST_MANAGED_STOP") == "late-parent" {
+		require.NoError(t, os.WriteFile("ready", nil, 0600))
+	}
 	if os.Getenv("JM_TEST_MANAGED_STOP") == "wrapper" {
 		child := exec.Command(os.Args[0], "-test.run=^TestManagedStopHelper$")
 		child.Env = append(os.Environ(), "JM_TEST_MANAGED_STOP=child")
@@ -33,10 +47,80 @@ func TestManagedStopHelper(t *testing.T) {
 	scanner := bufio.NewScanner(os.Stdin)
 	for scanner.Scan() {
 		if scanner.Text() == "end" {
+			if os.Getenv("JM_TEST_MANAGED_STOP") == "late-parent" {
+				// 关服后才创建子进程，且不继承标准流。外层命令 Wait 可先于子进程完成。
+				child := exec.Command(os.Args[0], "-test.run=^TestManagedStopHelper$")
+				child.Env = append(os.Environ(), "JM_TEST_MANAGED_STOP=late-child")
+				require.NoError(t, child.Start())
+				require.NoError(t, child.Process.Release())
+			}
 			require.NoError(t, os.WriteFile("saved", []byte("ok"), 0600))
 			return
 		}
 	}
+}
+
+func TestManagedStopDirectTracksLateChild(t *testing.T) {
+	if runtime.GOOS != "windows" && runtime.GOOS != "linux" {
+		t.Skip("此平台不提供受管进程树核验")
+	}
+	t.Setenv("JIANMANAGER_JMCTL_MANAGED", "1")
+	t.Setenv("JM_TEST_MANAGED_STOP", "late-parent")
+	dir := t.TempDir()
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	spec := CommandSpec{UUID: "direct-late", WorkDir: dir, StopCommand: "end",
+		StartCommand: `"` + exe + `" -test.run=TestManagedStopHelper$`}
+	if runtime.GOOS == "windows" {
+		t.Setenv("JM_TEST_STOP_HELPER_EXE", `"`+exe+`"`)
+		spec.StartCommand = `%JM_TEST_STOP_HELPER_EXE% -test.run=TestManagedStopHelper$`
+	}
+	d := newDirectStrategy(NewManager(dir), spec)
+	require.NoError(t, d.Start(t.Context()))
+	exists := func(file string) bool {
+		_, err := os.Stat(filepath.Join(dir, file))
+		return err == nil
+	}
+	t.Cleanup(func() {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "release"), nil, 0600))
+		if exists("saved") {
+			require.Eventually(t, func() bool { return exists("released") }, 10*time.Second, 20*time.Millisecond)
+		}
+		_ = d.Kill()
+		_ = d.Close()
+		d.wg.Wait()
+	})
+	require.Eventually(t, func() bool { return exists("ready") }, 10*time.Second, 20*time.Millisecond)
+	target := StopTargetEvidence{ID: spec.UUID, Active: true, ProcessType: ProcessTypeDirect}
+	require.True(t, inspectManagedProcess(t.Context(), d, &target))
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	err = stopManagedProcess(ctx, d, &target)
+	require.Eventually(t, func() bool { return exists("alive") && exists("saved") }, 10*time.Second, 20*time.Millisecond)
+	require.Equal(t, StateStopped, d.State())
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.True(t, target.GracefulStopRequested)
+	require.False(t, target.ExitVerified)
+	target.Active = false
+	require.False(t, inspectManagedProcess(t.Context(), d, &target))
+	require.ErrorContains(t, d.Start(t.Context()), "上一代进程组")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "release"), nil, 0600))
+	require.Eventually(t, func() bool {
+		return exists("released") && inspectManagedProcess(t.Context(), d, &target)
+	}, 10*time.Second, 50*time.Millisecond)
+}
+
+// 非受管进程沿用普通启动和标准输入，不依赖 Windows Job 支持。
+func TestDirectUnmanagedCommand(t *testing.T) {
+	cmd := exec.Command(os.Args[0], "-test.run=^TestManagedStopHelper$")
+	cmd.Env = append(os.Environ(), "JM_TEST_MANAGED_STOP=child")
+	cmd.Dir = t.TempDir()
+	cmd.Stdin = strings.NewReader("end\n")
+	group, err := startDirectProcess(cmd, false)
+	require.NoError(t, err)
+	require.NoError(t, cmd.Wait())
+	require.Zero(t, group)
+	require.FileExists(t, filepath.Join(cmd.Dir, "saved"))
 }
 
 func TestManagedStopDirect(t *testing.T) {
@@ -51,7 +135,8 @@ func TestManagedStopDirect(t *testing.T) {
 	cmd.Env = append(os.Environ(), "JM_TEST_MANAGED_STOP=wrapper")
 	stdin, err := cmd.StdinPipe()
 	require.NoError(t, err)
-	require.NoError(t, cmd.Start())
+	d.group, err = startDirectProcess(cmd, true)
+	require.NoError(t, err)
 	d.cmd, d.stdin, d.state, d.startedAt = cmd, stdin, StateRunning, time.Now()
 	d.exited = make(chan struct{})
 	d.wg.Add(1)

@@ -17,6 +17,11 @@ func scriptedTUI(lines []string, deployments ...jmctlDeploymentCandidate) (*jmct
 	ui := &jmctlTUI{
 		in:  strings.NewReader(strings.Join(lines, "\r\n") + "\r\n"),
 		out: &output,
+		previewFleet: func(action string, args []string, plan *string) error {
+			*plan = "fleet-plan"
+			calls = append(calls, append([]string{action}, args...))
+			return nil
+		},
 		discover: func(dirs []string) jmctlDiscoveryResult {
 			var result jmctlDiscoveryResult
 			for _, c := range deployments {

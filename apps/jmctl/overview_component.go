@@ -14,39 +14,52 @@ import (
 // nil 表示未能观测。清单中的 Running 和 AutoStart 不能代替本次服务查询。
 type overviewComponent struct {
 	overviewTarget
-	Managed        bool      `json:"managed"`
-	InstallPhase   string    `json:"installPhase,omitempty"`
-	Version        string    `json:"version,omitempty"`
-	RuntimeVersion string    `json:"runtimeVersion,omitempty"`
-	ProgramPath    string    `json:"programPath,omitempty"`
-	ConfigPath     string    `json:"configPath,omitempty"`
-	DataPath       string    `json:"dataPath,omitempty"`
-	LogPath        string    `json:"logPath,omitempty"`
-	DiskUsageMB    *int64    `json:"diskUsageMb,omitempty"`
-	ServiceName    string    `json:"serviceName,omitempty"`
-	ServiceState   string    `json:"serviceState"`
-	AutoStart      *bool     `json:"autoStart"`
-	Running        *bool     `json:"running"`
-	PID            int       `json:"pid,omitempty"`
-	Generation     uint64    `json:"generation,omitempty"`
-	Ready          *bool     `json:"ready"`
-	SetupRequired  *bool     `json:"setupRequired"`
-	IdentitySaved  *bool     `json:"identitySaved"`
-	NodeUUID       string    `json:"nodeUuid,omitempty"`
-	TunnelOnline   *bool     `json:"tunnelOnline"`
-	Source         string    `json:"source"`
-	ObservedAt     time.Time `json:"observedAt"`
-	Issues         []string  `json:"issues,omitempty"`
+	Managed        bool              `json:"managed"`
+	InstallPhase   string            `json:"installPhase,omitempty"`
+	Version        string            `json:"version,omitempty"`
+	RuntimeVersion string            `json:"runtimeVersion,omitempty"`
+	ProgramPath    string            `json:"programPath,omitempty"`
+	ConfigPath     string            `json:"configPath,omitempty"`
+	DataPath       string            `json:"dataPath,omitempty"`
+	LogPath        string            `json:"logPath,omitempty"`
+	DiskUsageMB    *int64            `json:"diskUsageMb,omitempty"`
+	ServiceName    string            `json:"serviceName,omitempty"`
+	ServiceState   string            `json:"serviceState"`
+	AutoStart      *bool             `json:"autoStart"`
+	Running        *bool             `json:"running"`
+	PID            int               `json:"pid,omitempty"`
+	Generation     uint64            `json:"generation,omitempty"`
+	Ready          *bool             `json:"ready"`
+	SetupRequired  *bool             `json:"setupRequired"`
+	IdentitySaved  *bool             `json:"identitySaved"`
+	NodeUUID       string            `json:"nodeUuid,omitempty"`
+	TunnelOnline   *bool             `json:"tunnelOnline"`
+	Reconnecting   *bool             `json:"reconnecting,omitempty"`
+	Takeover       *overviewTakeover `json:"takeover,omitempty"`
+	Bot            *jmctlBotReport   `json:"bot,omitempty"`
+	Source         string            `json:"source"`
+	ObservedAt     time.Time         `json:"observedAt"`
+	Issues         []string          `json:"issues,omitempty"`
 }
 
 type overviewStatus struct {
-	Role          string `json:"role"`
-	Version       string `json:"version"`
-	Ready         *bool  `json:"ready"`
-	SetupRequired *bool  `json:"setupRequired"`
-	IdentitySaved *bool  `json:"identitySaved"`
-	NodeUUID      string `json:"nodeUuid"`
-	TunnelOnline  *bool  `json:"tunnelOnline"`
+	Role          string            `json:"role"`
+	Version       string            `json:"version"`
+	Ready         *bool             `json:"ready"`
+	SetupRequired *bool             `json:"setupRequired"`
+	IdentitySaved *bool             `json:"identitySaved"`
+	NodeUUID      string            `json:"nodeUuid"`
+	TunnelOnline  *bool             `json:"tunnelOnline"`
+	Reconnecting  *bool             `json:"reconnecting,omitempty"`
+	Takeover      *overviewTakeover `json:"takeover,omitempty"`
+	Bot           *jmctlBotReport   `json:"bot,omitempty"`
+}
+
+type overviewTakeover struct {
+	Pending   []string `json:"pending"`
+	Failed    []string `json:"failed"`
+	Recovered []string `json:"recovered"`
+	Unknown   bool     `json:"unknown"`
 }
 
 type overviewProbe struct {
@@ -185,10 +198,24 @@ func (c *overviewComponent) applyStatus(s overviewStatus) {
 		return
 	}
 	c.NodeUUID, c.TunnelOnline, c.IdentitySaved = s.NodeUUID, s.TunnelOnline, s.IdentitySaved
+	c.Reconnecting, c.Takeover, c.Bot = s.Reconnecting, s.Takeover, s.Bot
 	if s.IdentitySaved == nil || !*s.IdentitySaved || s.NodeUUID == "" {
 		c.Issues = append(c.Issues, "无法确认已保存的节点身份，请核对注册进度")
 	}
-	if s.TunnelOnline == nil || !*s.TunnelOnline {
+	if s.Reconnecting != nil && *s.Reconnecting {
+		c.Issues = append(c.Issues, "节点正在使用原身份重连面板，仍可预检本机停机影响")
+	} else if s.TunnelOnline == nil || !*s.TunnelOnline {
 		c.Issues = append(c.Issues, "隧道未连接或状态未知，请检查面板连接和节点日志")
+	}
+	if t := s.Takeover; t != nil {
+		if t.Unknown {
+			c.Issues = append(c.Issues, "无法核实守护实例的接管状态，请检查节点日志")
+		}
+		if len(t.Pending) != 0 {
+			c.Issues = append(c.Issues, "守护实例接管中，请等待接管完成")
+		}
+		if len(t.Failed) != 0 {
+			c.Issues = append(c.Issues, "存在未接管的守护实例，请核对实例和节点日志")
+		}
 	}
 }

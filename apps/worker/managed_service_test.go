@@ -43,10 +43,10 @@ func testRegistrationServer(t *testing.T, handler func(context.Context) (*worker
 func TestManagedWorkerRegistrationBoundaries(t *testing.T) {
 	for _, scenario := range []string{"accepted", "denied", "reply-lost", "write-failed"} {
 		t.Run(scenario, func(t *testing.T) {
-			etc := t.TempDir()
+			root := t.TempDir()
+			etc := filepath.Join(root, "workers", "worker-a", "data", "etc")
 			tokenFile := filepath.Join(etc, "jmctl-enroll.token")
 			marker := tokenFile + ".inflight"
-			require.NoError(t, os.WriteFile(tokenFile, []byte("test-value"), 0600))
 			var calls atomic.Int32
 			addr := testRegistrationServer(t, func(ctx context.Context) (*workerpb.RegisterResponse, error) {
 				attempt := calls.Add(1)
@@ -72,10 +72,11 @@ func TestManagedWorkerRegistrationBoundaries(t *testing.T) {
 				}
 				return &workerpb.RegisterResponse{NodeUuid: "node-a", NodeSecret: "value-a", WsTokenSecret: "value-b"}, nil
 			})
+			_, _, original := managedBindingFixture(t, root, addr, false)
 			if scenario == "write-failed" {
 				require.NoError(t, os.Mkdir(register.IdentityPath(etc), 0700))
 			}
-			binding, err := checkManagedBinding(etc, addr, &workercfg.Config{}, false)
+			binding, err := checkManagedBinding(etc, addr, original, false)
 			require.NoError(t, err)
 			cfg := register.Config{ControlPlaneAddr: addr, Host: "127.0.0.1", NodeName: "worker-a", EnrollToken: "test-value"}
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)

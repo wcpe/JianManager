@@ -31,7 +31,10 @@ func newStopFixture(t *testing.T) *workerStopFixture {
 	f.nodeUUID = "node-a"
 	f.tunnelOnline = func() bool { return true }
 	f.shutdown = func() { f.stopped.Add(1) }
-	f.setStopping = f.paused.Store
+	f.setStopping = func(paused bool) bool {
+		f.paused.Store(paused)
+		return true
+	}
 	f.extra = func(context.Context) ([]process.StopTargetEvidence, []process.StopTaskEvidence, bool) {
 		return f.bots, f.tasks, f.known
 	}
@@ -196,6 +199,7 @@ func TestWorkerStopGracefulHelper(t *testing.T) {
 }
 
 func TestWorkerLocalManagementGracefulDirect(t *testing.T) {
+	t.Setenv("JIANMANAGER_JMCTL_MANAGED", "1")
 	f := newStopFixture(t)
 	dir := t.TempDir()
 	exe, err := os.Executable()

@@ -32,6 +32,15 @@ func newManagedUpgradeFixture(t *testing.T) *managedUpgradeFixture {
 		f.current[c.NodeName] = c.Version
 	}
 	f.current["survival"] = "v1"
+	f.observe = func(_ context.Context, s serviceSwitch) (serviceSwitchState, error) {
+		name := s.from.NodeName
+		active := f.current[name]
+		from, to := filepath.Base(filepath.Dir(s.from.ProgramPath)), filepath.Base(filepath.Dir(s.to.ProgramPath))
+		if active != from && active != to {
+			return serviceSwitchState{}, ErrServiceNotManaged
+		}
+		return serviceSwitchState{registrationState: registrationState{Stopped: f.stopped[name]}, atTarget: active == to}, nil
+	}
 	f.inspect = func(_ context.Context, _ string, c jmctlManifestComponent) (registrationState, error) {
 		if c.Version != f.current[c.NodeName] {
 			return registrationState{}, ErrServiceNotManaged

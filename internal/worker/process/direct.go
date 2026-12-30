@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/wcpe/JianManager/internal/platform/managedsvc"
 	"github.com/wcpe/JianManager/internal/worker/daemon"
 )
 
@@ -24,6 +25,7 @@ type directStrategy struct {
 	spec   CommandSpec
 	mgr    *Manager
 	cmd    *exec.Cmd
+	group  directProcessGroup // 受管实例每代独立跟踪。外层命令退出后仍可能有进程。
 	stdin  io.WriteCloser
 	exited chan struct{} // 每次启动独有，Wait 和输出收尾完成后才关闭。
 	state  InstanceState
@@ -52,6 +54,9 @@ func (d *directStrategy) Start(ctx context.Context) error {
 	if d.closed || d.cmd != nil {
 		return fmt.Errorf("实例 %s 启动策略已关闭或上一代尚未退出", d.spec.UUID)
 	}
+	if !d.groupDrainedLocked() {
+		return fmt.Errorf("实例 %s 上一代进程组尚未确认退出", d.spec.UUID)
+	}
 	// 跨平台 shell 命令执行
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
@@ -60,7 +65,6 @@ func (d *directStrategy) Start(ctx context.Context) error {
 	} else {
 		cmd = exec.Command("sh", "-c", d.spec.StartCommand)
 	}
-	prepareDirectProcess(cmd)
 	cmd.Dir = d.spec.WorkDir
 	cmd.Stdout = &instanceWriter{manager: d.mgr, instanceID: d.spec.UUID, stream: "stdout"}
 	cmd.Stderr = &instanceWriter{manager: d.mgr, instanceID: d.spec.UUID, stream: "stderr"}
@@ -79,13 +83,15 @@ func (d *directStrategy) Start(ctx context.Context) error {
 		stdin.Close()
 		return err
 	}
-	if err := cmd.Start(); err != nil {
+	group, err := startDirectProcess(cmd, managedsvc.Enabled())
+	if err != nil {
 		stdin.Close()
 		d.state = StateCrashed
 		return fmt.Errorf("启动进程失败: %w", err)
 	}
 
 	d.cmd = cmd
+	d.group = group
 	d.exited = make(chan struct{})
 	d.stdin = stdin
 	d.state = StateRunning
@@ -115,6 +121,8 @@ func (d *directStrategy) waitLoop(cmd *exec.Cmd, exited chan struct{}) {
 	}
 	d.stdin = nil
 	d.cmd = nil
+	// 子进程仍存活时保留观测句柄，供受管停机和后续启动复核。
+	d.groupDrainedLocked()
 	// Stopping/Stopped 视为正常停止（Windows Kill 返回非零退出码）
 	if d.state == StateStopping || d.state == StateStopped {
 		d.state = StateStopped
@@ -161,6 +169,19 @@ func (d *directStrategy) waitLoop(cmd *exec.Cmd, exited chan struct{}) {
 			slog.Error("自动重启失败", "instanceId", d.spec.UUID, "error", restartErr)
 		}
 	}
+}
+
+// 调用方持有策略锁。只有确认本代已清空，才能释放跟踪资源并允许下一代启动。
+func (d *directStrategy) groupDrainedLocked() bool {
+	if d.group == 0 {
+		return true
+	}
+	if !d.group.empty() {
+		return false
+	}
+	d.group.close()
+	d.group = 0
+	return true
 }
 
 func (d *directStrategy) Stop() error { return d.terminate(false) }
@@ -281,6 +302,10 @@ func (d *directStrategy) Close() error {
 		return nil
 	}
 	d.closed = true
+	if d.group != 0 {
+		d.group.close()
+		d.group = 0
+	}
 	d.mu.Unlock()
 	// direct 模式没有持久连接，Close 不终止进程（由 Stop/Kill 负责）
 	return nil

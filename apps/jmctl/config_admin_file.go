@@ -151,24 +151,40 @@ func configBackupHeader(before, after []byte) []byte {
 	return fmt.Appendf(nil, "# jmctl-config-v1 %x %x\n", sha256.Sum256(before), sha256.Sum256(after))
 }
 
-func previousConfig(path string, current []byte) ([]byte, error) {
-	data, err := readConfigAdminFile(path)
-	if err != nil {
-		return nil, errors.New("上次配置备份不存在或不可读")
+// 只在改端口前确认了原监听归属时记录进程代次。摘要同时保护原配置、当前配置和归属信息。
+func (owner configPortOwner) header(before, after []byte) []byte {
+	if owner.pid == 0 {
+		return configBackupHeader(before, after)
 	}
-	_, prior, ok := bytes.Cut(data, []byte("\n"))
-	if !ok || !bytes.HasPrefix(data, configBackupHeader(prior, current)) {
-		return nil, errors.New("备份损坏或当前配置已被修改，拒绝恢复")
-	}
-	return prior, nil
+	meta := fmt.Appendf(nil, "# jmctl-config-v2 %d %d %d %d %d ", owner.pid, owner.generation, owner.ports[0], owner.ports[1], owner.ports[2])
+	hash := sha256.New()
+	hash.Write(meta)
+	hash.Write(configBackupHeader(before, after))
+	return fmt.Appendf(meta, "%x\n", hash.Sum(nil))
 }
 
-func writeConfigWithBackup(path, backup string, before, next []byte, write func(string, []byte, os.FileMode) error) error {
+func previousConfig(path string, current []byte) ([]byte, configPortOwner, error) {
+	data, err := readConfigAdminFile(path)
+	if err != nil {
+		return nil, configPortOwner{}, errors.New("上次配置备份不存在或不可读")
+	}
+	header, prior, ok := bytes.Cut(data, []byte("\n"))
+	var owner configPortOwner
+	if ok && len(header) <= 256 && bytes.HasPrefix(header, []byte("# jmctl-config-v2 ")) {
+		_, err = fmt.Sscanf(string(header), "# jmctl-config-v2 %d %d %d %d %d", &owner.pid, &owner.generation, &owner.ports[0], &owner.ports[1], &owner.ports[2])
+	}
+	if !ok || err != nil || !bytes.HasPrefix(data, owner.header(prior, current)) {
+		return nil, configPortOwner{}, errors.New("备份损坏或当前配置已被修改，拒绝恢复")
+	}
+	return prior, owner, nil
+}
+
+func writeConfigWithBackup(path, backup string, before, next []byte, owner configPortOwner, write func(string, []byte, os.FileMode) error) error {
 	oldBackup, err := readConfigAdminFile(backup)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("%w: 原备份路径不安全或不可读", errRefused)
 	}
-	contents := append(configBackupHeader(before, next), before...)
+	contents := append(owner.header(before, next), before...)
 	if err := write(backup, contents, 0600); err != nil {
 		return fmt.Errorf("无法备份配置，未写入新配置: %w", err)
 	}

@@ -79,7 +79,11 @@ func runBackup(action string, args []string) error {
 		records, err = b.list()
 	} else {
 		// 单部署非阻塞操作锁。持有至本次文件复制、复核或回退结束，不等待其他操作。
-		unlock, e := lockDeployment(root)
+		acquire := lockDeployment
+		if action == "restore" {
+			acquire = lockDeploymentForRestore
+		}
+		unlock, e := acquire(root)
 		if e != nil {
 			return e
 		}
@@ -141,6 +145,9 @@ func (b *backupTarget) prepare() error {
 	}
 	// 只锁定组件、制品和面板绑定，不因调整开机策略或正常启停而使快照失效。
 	stable := slices.Clone(b.manifest.Components)
+	stable = slices.DeleteFunc(stable, func(c jmctlManifestComponent) bool {
+		return !c.Managed || c.InstallPhase == "detached"
+	})
 	for i, c := range stable {
 		if err := verifyExistingBinary(filepath.Join(b.root, c.ProgramPath), c.SHA256); err != nil {
 			return err
@@ -231,12 +238,30 @@ func (b backupTarget) capture(output, kind string) (backupManifest, error) {
 	if err := atomicWrite(filepath.Join(dir, "manifest.json"), raw, 0600); err != nil {
 		return m, err
 	}
+	// 先确保持久化快照的所有层级，再登记摘要，避免中断只留下登记而没有原件。
+	dirs := map[string]bool{dir: true, filepath.Dir(dir): true}
+	for rel := range m.Files {
+		for p := filepath.Dir(filepath.Join(dir, rel)); !dirs[p]; p = filepath.Dir(p) {
+			dirs[p] = true
+		}
+	}
+	for _, path := range slices.Backward(slices.Sorted(maps.Keys(dirs))) {
+		if err := syncRestoreDir(path); err != nil {
+			return m, err
+		}
+	}
 	rec, err := json.Marshal(m.backupRecord)
 	if err != nil {
 		return m, err
 	}
 	if err := atomicWrite(b.receipt(raw), rec, 0600); err != nil {
 		return m, err
+	}
+	for _, path := range []string{b.index, filepath.Dir(b.index), b.root} {
+		if err := syncRestoreDir(path); err != nil {
+			_ = os.Remove(b.receipt(raw))
+			return m, err
+		}
 	}
 	complete = true
 	return m, nil
@@ -278,6 +303,18 @@ func (b backupTarget) list() ([]backupRecord, error) {
 }
 
 func (b backupTarget) loadSnapshot(from string) (backupManifest, error) {
+	m, err := b.readSnapshot(from)
+	if err != nil {
+		return m, err
+	}
+	if m.Count == 0 {
+		return m, errors.New("空快照不能作为恢复来源")
+	}
+	return m, b.validateContents(m.Directory)
+}
+
+// 恢复前可能已经存在损坏配置。核验原件时验证登记和全部文件，不能要求其内容本身已经修好。
+func (b backupTarget) readSnapshot(from string) (backupManifest, error) {
 	var m backupManifest
 	dir, err := localSnapshotPath(from)
 	if err != nil {
@@ -287,7 +324,7 @@ func (b backupTarget) loadSnapshot(from string) (backupManifest, error) {
 	if err != nil {
 		return m, err
 	}
-	if err := json.Unmarshal(raw, &m); err != nil || m.SchemaVersion != 1 || m.Count == 0 || m.Count != len(m.Files) {
+	if err := json.Unmarshal(raw, &m); err != nil || m.SchemaVersion != 1 || m.Files == nil || m.Count != len(m.Files) || (m.Count == 0 && m.Kind != "before-restore") {
 		return m, errors.New("快照清单损坏或格式不支持")
 	}
 	if m.DeploymentID != b.manifest.DeploymentID || m.Version != b.version || m.Components != b.components {
@@ -301,7 +338,7 @@ func (b backupTarget) loadSnapshot(from string) (backupManifest, error) {
 	if err := b.verifyFiles(dir, m); err != nil {
 		return m, err
 	}
-	return m, b.validateContents(dir)
+	return m, nil
 }
 
 func (b backupTarget) verifyFiles(dir string, m backupManifest) error {

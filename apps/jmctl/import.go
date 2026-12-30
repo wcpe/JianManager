@@ -32,6 +32,8 @@ type legacyPart struct {
 	current         string
 	config          []byte
 	secret          []byte
+	clientKey       []byte
+	wsSecret        []byte
 	binding         register.Binding
 	assets          map[string]string
 	identityHash    string
@@ -248,6 +250,7 @@ func (p *legacyPlan) execute() error {
 	if err := p.publish(install); err != nil {
 		return err
 	}
+	rememberDeployment(p.Destination)
 	p.Result = "ok"
 	return p.registration()
 }

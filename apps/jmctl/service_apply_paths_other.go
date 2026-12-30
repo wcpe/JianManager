@@ -1,6 +1,5 @@
-//go:build !linux
+//go:build !linux && !windows
 
 package main
 
-// 高权限 systemd 路径校验只在 Linux 执行。
-func validateServicePaths(ServiceRegistrationPlan) error { return nil }
+func validateServicePathPolicy(ServiceRegistrationPlan, bool) error { return ErrServiceUnsupported }

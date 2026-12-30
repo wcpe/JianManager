@@ -26,12 +26,13 @@ func printInstallPath(args []string) error {
 }
 
 type deploymentOperation struct {
-	Role   string         `json:"role"`
-	Node   string         `json:"node,omitempty"`
-	State  string         `json:"state"`
-	Impact *impactPreview `json:"impact,omitempty"`
-	target componentTarget
-	accept string
+	Role     string         `json:"role"`
+	Node     string         `json:"node,omitempty"`
+	State    string         `json:"state"`
+	Impact   *impactPreview `json:"impact,omitempty"`
+	target   componentTarget
+	accept   string
+	observed fleetObservation
 }
 
 func orderedServices(root string, m *jmctlManifest, action string) ([]deploymentOperation, error) {
@@ -79,6 +80,10 @@ func planServiceChanges(ctx context.Context, items []deploymentOperation, action
 		if err != nil {
 			return err
 		}
+		item.observed, err = observeFleetService(ctx, t, st)
+		if err != nil {
+			return err
+		}
 		item.State = "计划执行"
 		if st.Running && action == "start" || !st.Running && (action == "stop" || action == "restart") {
 			item.State = "保持原状"
@@ -113,19 +118,25 @@ func planServiceChanges(ctx context.Context, items []deploymentOperation, action
 }
 
 func runFleetCommand(action string, args []string) error {
+	return fleetCommand(action, args, nil)
+}
+
+func fleetCommand(action string, args []string, previewPlan *string) error {
 	var scope targetSelection
 	var yes, preview, jsonOut bool
+	var expected string
 	var accepted []string
 	fs := flag.NewFlagSet(action, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	scope.bind(fs)
+	bindTargetValue(fs, "expected-plan", "批量预览指纹", &expected)
 	fs.BoolVar(&yes, "yes", false, "执行")
 	fs.BoolVar(&yes, "apply", false, "执行")
 	fs.BoolVar(&preview, "preview", false, "预览")
 	fs.BoolVar(&preview, "dry-run", false, "预览")
 	fs.BoolVar(&jsonOut, "json", false, "JSON")
 	fs.Func("accept-impact", "指定节点中断确认", func(v string) error { accepted = append(accepted, v); return nil })
-	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || scope.worker != "" || yes && preview {
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || scope.worker != "" || yes && preview || expected != "" && !yes {
 		return fmt.Errorf("%w: 批量命令只允许指定一个部署；单独操作用 cp 或 worker 子命令", errUsage)
 	}
 	root, m, err := scope.manifest()
@@ -159,13 +170,20 @@ func runFleetCommand(action string, args []string) error {
 	if err = planServiceChanges(ctx, items, action, accepted); err != nil {
 		return err
 	}
+	fingerprint := fleetFingerprint(action, m, items)
+	if expected != "" && expected != fingerprint {
+		return fmt.Errorf("%w: 部署、服务状态或停机影响已变化，请重新预览", errRefused)
+	}
+	if previewPlan != nil {
+		*previewPlan = fingerprint
+	}
 	if yes {
 		if err = applyServiceChanges(ctx, items, action); err != nil {
 			return err
 		}
 	}
 	if jsonOut {
-		return printJSONValue(map[string]any{"schemaVersion": 1, "operation": action, "target": root, "preview": !yes, "components": items})
+		return printJSONValue(map[string]any{"schemaVersion": 1, "operation": action, "target": root, "preview": !yes, "components": items, "fingerprint": fingerprint})
 	}
 	fmt.Printf("部署 %s · %s\n", root, action)
 	for _, item := range items {
@@ -183,7 +201,7 @@ func runFleetCommand(action string, args []string) error {
 		}
 	}
 	if !yes {
-		fmt.Println("仅预览。确认后追加 --yes，涉及中断时同时传入各节点的 --accept-impact。")
+		fmt.Printf("仅预览。确认后追加 --yes --expected-plan %s，涉及中断时同时传入各节点的 --accept-impact。\n", fingerprint)
 	}
 	return nil
 }
@@ -205,7 +223,7 @@ func applyServiceChanges(ctx context.Context, items []deploymentOperation, actio
 		if action == "enable" || action == "disable" {
 			_, err = ApplyManagedService(ctx, ServiceApplyRequest{Root: t.Root, Role: t.Role, Worker: t.Worker, Action: ServiceApplyAction(action)})
 		} else {
-			_, err = executeLifecycle(ctx, t, serviceAction(action), controlFlags{json: true, accept: item.accept})
+			_, err = executeLifecycle(ctx, t, serviceAction(action), controlFlags{json: true, accept: item.accept, expected: &item.observed})
 		}
 		if err != nil {
 			if len(completed) > 0 {

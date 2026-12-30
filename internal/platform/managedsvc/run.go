@@ -69,6 +69,9 @@ func prepareDirectory() error {
 	if !filepath.IsAbs(dir) || !filepath.IsAbs(os.Getenv("JIANMANAGER_DATA_DIR")) {
 		return errors.New("受管服务的工作目录和数据目录必须是绝对路径")
 	}
+	if err := checkRestore(dir); err != nil {
+		return err
+	}
 	// Windows 服务默认从 System32 启动。配置与数据属于稳定目录，不能跟着版本目录切换。
 	if err := os.Chdir(dir); err != nil {
 		return fmt.Errorf("切换受管工作目录失败: %w", err)

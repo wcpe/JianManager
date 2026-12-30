@@ -33,18 +33,45 @@ type managedBotController interface {
 	StopManagedShard(context.Context, bot.ManagedStopShard) error
 }
 
-// SetManagedStopping 暂停或恢复反向隧道业务和本机 Bot 自动拉起。
-// 不持有任务锁调用 Bot 管理器，prepare 在本方法返回后重新采集完整快照。
-func (s *Server) SetManagedStopping(stopping bool) {
-	s.stopGate.mu.Lock()
-	s.stopGate.stopping = stopping
-	s.stopGate.mu.Unlock()
+// ManagedBotStatus 仅查询已经存在的分片，不调用会触发按需启动的业务入口。
+func (s *Server) ManagedBotStatus() bot.ManagedBotReport {
+	s.botEventMu.Lock()
+	manager := s.botMgr
+	s.botEventMu.Unlock()
+	if manager == nil {
+		return bot.ManagedBotReport{State: "unconfigured"}
+	}
+	if provider, ok := manager.(interface{ ManagedBotStatus() bot.ManagedBotReport }); ok {
+		return provider.ManagedBotStatus()
+	}
+	return bot.ManagedBotReport{State: "unknown"}
+}
+
+// TrySetManagedStopping 将在途检查和关闭准入串行化。已有任务（特别是分片
+// 切换及其回退）仍依赖启动能力，不能先暂停再复查。
+func (s *Server) TrySetManagedStopping(stopping bool) bool {
+	if stopping {
+		s.stopGate.mu.Lock()
+		if s.stopGate.stopping || len(s.stopGate.active) != 0 {
+			s.stopGate.mu.Unlock()
+			return false
+		}
+		s.stopGate.stopping = true
+		s.stopGate.mu.Unlock()
+	}
 	s.botEventMu.Lock()
 	controller, _ := s.botMgr.(managedBotController)
 	s.botEventMu.Unlock()
 	if controller != nil {
 		controller.SetManagedStopping(stopping)
 	}
+	if !stopping {
+		// 先恢复分片启动能力，再接收下一次更新。
+		s.stopGate.mu.Lock()
+		s.stopGate.stopping = false
+		s.stopGate.mu.Unlock()
+	}
+	return true
 }
 
 // ManagedStopEvidence 只读当前进程管理的分片和实际在途的任务。

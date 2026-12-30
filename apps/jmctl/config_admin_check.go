@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
@@ -31,7 +32,7 @@ func (d *configDocument) check(t componentTarget, old configAdminValues) error {
 	} else if err := checkPanelConfig(t, d.cp, etc); err != nil {
 		return err
 	}
-	return d.checkPeersAndPorts(t, old)
+	return d.checkPeers(t, old)
 }
 
 func configTLSPath(t componentTarget, path string) string {
@@ -129,14 +130,8 @@ func checkWorkerConfig(t componentTarget, w installWorkerConfig, etc string) err
 	return nil
 }
 
-func (d *configDocument) checkPeersAndPorts(t componentTarget, old configAdminValues) error {
+func (d *configDocument) checkPeers(t componentTarget, old configAdminValues) error {
 	next := d.values
-	requested := map[int]bool{}
-	for _, pair := range [][2]int{{old.HTTPPort, next.HTTPPort}, {old.GRPCPort, next.GRPCPort}, {old.WSPort, next.WSPort}} {
-		if pair[1] > 0 {
-			requested[pair[1]] = pair[0] != pair[1]
-		}
-	}
 	for _, c := range t.Manifest.Components {
 		if c.Role == "jmctl" || c.Role == t.Role && c.NodeName == t.Worker {
 			continue
@@ -167,25 +162,94 @@ func (d *configDocument) checkPeersAndPorts(t componentTarget, old configAdminVa
 			}
 		}
 		for _, port := range []int{peer.values.HTTPPort, peer.values.GRPCPort, peer.values.WSPort} {
-			if _, present := requested[port]; present {
+			if port > 0 && (port == next.HTTPPort || port == next.GRPCPort || port == next.WSPort) {
 				return fmt.Errorf("TCP %d 与同一部署内的其他组件配置冲突", port)
 			}
 		}
 	}
-	if old.HTTPPort == next.HTTPPort && old.GRPCPort == next.GRPCPort && old.WSPort == next.WSPort {
-		return nil
+	return nil
+}
+
+type configPortOwner struct {
+	pid        int
+	generation uint64
+	ports      [3]int
+}
+
+var configPortProbe = overviewProbe{registration: registeredServiceState, service: queryManagedService, ipc: callComponentIPC}
+
+// 监听表只提供 PID，需同时核对服务注册及本机通道的部署、进程与运行代次。
+func configListenerOwner(t componentTarget) configPortOwner {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	c := t.Component
+	reg, err := configPortProbe.registration(ctx, t.Root, c)
+	if err != nil || reg.Stopped {
+		return configPortOwner{}
 	}
-	// 仅读取本机监听表，不在 jmctl 中绑定端口或尝试连接。原端口可能仍由本服务使用。
+	state, err := configPortProbe.service(ctx, serviceTarget{Name: t.Role, Unit: c.ServiceName, Scope: c.ServiceScope, Managed: true})
+	if err != nil || !state.Running || state.PID <= 0 {
+		return configPortOwner{}
+	}
+	var status overviewStatus
+	gen, err := configPortProbe.ipc(ctx, t, state.PID, 0, "status", nil, &status)
+	if err != nil || gen == 0 || status.Role != t.Role || strings.TrimPrefix(status.Version, "v") != strings.TrimPrefix(c.Version, "v") {
+		return configPortOwner{}
+	}
+	return configPortOwner{pid: state.PID, generation: gen}
+}
+
+func checkConfigPortChanges(t componentTarget, old, next configAdminValues, previous configPortOwner) (configPortOwner, error) {
+	from := [3]int{old.HTTPPort, old.GRPCPort, old.WSPort}
+	to := [3]int{next.HTTPPort, next.GRPCPort, next.WSPort}
+	if from == to {
+		return configPortOwner{}, nil
+	}
+	// 仅读取本机监听表，不绑定端口。PID 不可见或存在多个不同监听者时，不能推断归属。
 	listeners, err := gnet.Connections("tcp")
 	if err != nil {
-		return errors.New("无法读取本机 TCP 监听表，拒绝更改端口")
+		return configPortOwner{}, errors.New("无法读取本机 TCP 监听表，拒绝更改端口")
 	}
+	pids := map[int]int{}
 	for _, conn := range listeners {
-		if conn.Status == "LISTEN" && requested[int(conn.Laddr.Port)] {
-			return fmt.Errorf("TCP %d 已在监听，请选择其他端口", conn.Laddr.Port)
+		if conn.Status != "LISTEN" {
+			continue
+		}
+		port, pid := int(conn.Laddr.Port), int(conn.Pid)
+		if seen, found := pids[port]; found && seen != pid {
+			pid = 0
+		}
+		pids[port] = pid
+	}
+	var current configPortOwner
+	for i, port := range to {
+		if port == from[i] {
+			continue
+		}
+		_, active := pids[from[i]]
+		_, occupied := pids[port]
+		if active || (occupied && previous.pid > 0) {
+			current = configListenerOwner(t)
+			break
 		}
 	}
-	return nil
+	for i, port := range to {
+		if port == from[i] {
+			continue
+		}
+		if current.pid > 0 && pids[from[i]] == current.pid {
+			current.ports[i] = from[i]
+		}
+		// 仅允许撤销到原服务同一代次仍持有的同一用途端口。普通 set 不携带原归属记录。
+		if pid, found := pids[port]; found && (pid <= 0 || previous.ports[i] != port || previous.pid != pid ||
+			current.pid != pid || current.generation != previous.generation) {
+			return configPortOwner{}, fmt.Errorf("TCP %d 已在监听，请选择其他端口", port)
+		}
+	}
+	if current.ports == [3]int{} {
+		return configPortOwner{}, nil
+	}
+	return current, nil
 }
 
 // 两个组件同根且直连本地面板时，可离线核对证书名称及显式 CA。系统信任与远端握手由 Worker 验证。
@@ -194,6 +258,10 @@ func checkLoopbackTLS(root string, cp installCPConfig, worker installWorkerConfi
 	if err != nil || (!strings.EqualFold(host, "localhost") && !net.ParseIP(host).IsLoopback()) || port != strconv.Itoa(cp.GRPC.Port) {
 		return nil
 	}
+	return checkLocalPanelTLS(root, host, cp, worker)
+}
+
+func checkLocalPanelTLS(root, host string, cp installCPConfig, worker installWorkerConfig) error {
 	server, client := cp.GRPC.TLS, worker.GRPC.TLS
 	if server.Enabled != client.Enabled {
 		return errors.New("同机 Worker 与面板的 gRPC TLS 模式不一致")

@@ -310,6 +310,36 @@ func TestRegistrationRejectsUnsafeSystemPaths(t *testing.T) {
 	require.Empty(t, f.mutations)
 }
 
+func TestSCMRegistrationAndStartRejectUnsafePaths(t *testing.T) {
+	f := mockService(t, "windows")
+	checkServicePaths = func(plan ServiceRegistrationPlan) error {
+		require.Equal(t, f.plan, plan)
+		return ErrServicePermission
+	}
+	require.ErrorIs(t, f.apply(t, ServiceApplyActionApply), ErrServicePermission)
+	require.Empty(t, f.mutations)
+	// 即使原有注册的路径和环境都匹配，权限已变化时也不能继续启动或启用自启。
+	f.registered, f.env = true, f.plan.Environment
+	_, err := queryRegistration(t.Context(), f.plan)
+	require.ErrorIs(t, err, ErrServicePermission)
+	require.ErrorIs(t, f.apply(t, ServiceApplyActionEnable), ErrServicePermission)
+	require.Empty(t, f.mutations)
+}
+
+func TestSCMSwitchChecksBothServicePaths(t *testing.T) {
+	f, sw := mockServiceSwitch(t, "windows", true)
+	for _, denied := range []string{sw.from.ProgramPath, sw.to.ProgramPath} {
+		checkServicePaths = func(plan ServiceRegistrationPlan) error {
+			if plan.ProgramPath == denied {
+				return ErrServicePermission
+			}
+			return nil
+		}
+		require.ErrorIs(t, sw.apply(t.Context()), ErrServicePermission)
+		require.Empty(t, f.mutations)
+	}
+}
+
 func TestServicePlanGRPCBind(t *testing.T) {
 	root := t.TempDir()
 	for _, platform := range []string{"linux", "windows"} {

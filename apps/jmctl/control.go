@@ -20,6 +20,7 @@ type controlFlags struct {
 	targetSelection
 	json, dryRun, preview, yes, stdin bool
 	accept                            string
+	expected                          *fleetObservation
 }
 
 func runJmctlComponent(role string, args []string) error {
@@ -108,7 +109,7 @@ func runJmctlComponent(role string, args []string) error {
 		if current.Manifest.Revision != t.Manifest.Revision {
 			return fmt.Errorf("%w: 清单已改变，请重新核对", errRefused)
 		}
-		if current.Manifest.hasPendingOperation() {
+		if !canRunComponentAction(current, action) {
 			return fmt.Errorf("%w: 请先处理未完成的版本切换或恢复操作", errRefused)
 		}
 		t = current
@@ -143,6 +144,17 @@ func runJmctlComponent(role string, args []string) error {
 		fmt.Println(progress)
 	}
 	return nil
+}
+
+func canRunComponentAction(t componentTarget, action string) bool {
+	m := t.Manifest
+	if !m.hasPendingOperation() {
+		return true
+	}
+	// 主机在切换节点期间重启时，原本手动启动的同机面板需要显式启动，
+	// 否则节点无法重新建立隧道。恢复锁与安装待办仍优先，不能启动其他目标。
+	return action == "start" && t.Role == "control-plane" && m.PendingInstall == nil &&
+		m.PendingUpgrade != nil && m.PendingUpgrade.Role == "worker"
 }
 
 func panelAddress(t componentTarget) (string, error) {
@@ -275,6 +287,12 @@ func executeLifecycle(ctx context.Context, t componentTarget, action serviceActi
 		return nil, err
 	}
 	// 不按服务名向已提交停机请求的 Worker 再次发出停止指令。
+	if o.expected != nil {
+		if err := o.expected.check(ctx, t, st); err != nil {
+			return nil, err
+		}
+	}
+	requireStopped := false
 	if t.Role == "worker" {
 		if action != serviceStart && st.Running {
 			impact, err := submitWorkerStop(ctx, t, st.PID, action, o, callComponentIPC)
@@ -292,9 +310,15 @@ func executeLifecycle(ctx context.Context, t componentTarget, action serviceActi
 			if err = verifyRegisteredTarget(ctx, t.Root, t.Component); err != nil {
 				return nil, err
 			}
-			action = serviceStart
+			action, requireStopped = serviceStart, true
 		} else if o.preview || action == serviceStop || action == "uninstall" {
 			return st, nil
+		} else if action == serviceRestart {
+			if o.accept != "" {
+				return nil, fmt.Errorf("%w: 节点已停止，原停机确认已失效", errRefused)
+			}
+			// 首次查询已停，只允许启动。禁止通用 restart 对刚自启的新代执行原生 stop。
+			action, requireStopped = serviceStart, true
 		}
 		if t.Component.InstallPhase == "pending-enrollment" && !st.Running {
 			return nil, fmt.Errorf("%w: 请先运行 worker enroll", errContinue)
@@ -303,7 +327,11 @@ func executeLifecycle(ctx context.Context, t componentTarget, action serviceActi
 	if action == "uninstall" {
 		action = serviceStop
 	}
-	result, err := manageService(ctx, unit, action, 45*time.Second)
+	before := o.expected
+	if requireStopped {
+		before = &fleetObservation{}
+	}
+	result, err := manageObservedService(ctx, unit, action, 45*time.Second, before)
 	if errors.Is(err, ErrServiceAlreadyRunning) || errors.Is(err, ErrServiceAlreadyStopped) {
 		err = nil
 	}

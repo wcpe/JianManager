@@ -47,7 +47,7 @@ func (p *legacyPlan) publish(install *InstallPlan) (err error) {
 			allowed[filepath.Join(part.work, "current")] = part.current
 		}
 	}
-	fingerprint, err := copyLegacyTree(p.Root, backup, allowed)
+	fingerprint, err := copyLegacyTree(p.Root, backup, allowed, nil)
 	if err != nil {
 		return fmt.Errorf("备份中止，旧文件未改动: %w", err)
 	}
@@ -81,7 +81,7 @@ func (p *legacyPlan) publish(install *InstallPlan) (err error) {
 		}
 		publish = append(publish, filepath.Dir(c.ConfigPath))
 	}
-	if again, err := copyLegacyTree(p.Root, "", allowed); err != nil || again != fingerprint {
+	if again, err := copyLegacyTree(p.Root, "", allowed, nil); err != nil || again != fingerprint {
 		return fmt.Errorf("%w: 备份期间原文件发生变化，请重新预览", errRefused)
 	}
 	if err = p.offline(); err != nil {
@@ -130,7 +130,16 @@ func (c *legacyPart) stage(root, backup, stage string, component jmctlManifestCo
 		return err
 	}
 	data := filepath.Join(stage, c.relativeData())
-	if _, err := copyLegacyTree(fromBackup(c.Data), data, nil); err != nil {
+	// 旧数据根中可能另存着同名历史库。备份完整保留，发布时主库和附属文件只取实际 DSN。
+	var reserved map[string]bool
+	dbSuffixes := []string{"", "-wal", "-shm", "-journal"}
+	if c.Role == "control-plane" {
+		reserved = make(map[string]bool)
+		for _, suffix := range dbSuffixes {
+			reserved[discoveryPathKey("jianmanager.db"+suffix)] = true
+		}
+	}
+	if _, err := copyLegacyTree(fromBackup(c.Data), data, nil, reserved); err != nil {
 		return err
 	}
 	etc := filepath.Join(data, "etc")
@@ -138,19 +147,21 @@ func (c *legacyPart) stage(root, backup, stage string, component jmctlManifestCo
 		return err
 	}
 	if c.Role == "control-plane" {
-		if !sameJmctlPath(c.Database, filepath.Join(c.Data, "jianmanager.db")) {
-			for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
-				src := fromBackup(c.Database + suffix)
-				if _, err := os.Stat(src); suffix != "" && errors.Is(err, os.ErrNotExist) {
-					continue
-				}
-				if err := copyLegacyFile(src, filepath.Join(data, "jianmanager.db"+suffix), nil); err != nil {
+		for _, suffix := range dbSuffixes {
+			src := fromBackup(c.Database + suffix)
+			if _, err := os.Stat(src); suffix != "" && errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err := copyLegacyFile(src, filepath.Join(data, "jianmanager.db"+suffix), nil); err != nil {
+				return err
+			}
+		}
+		for name, secret := range map[string][]byte{"jmctl-jwt.key": c.secret, "client-key-enc.key": c.clientKey, "ws-token-secret.key": c.wsSecret} {
+			if len(secret) != 0 {
+				if err := atomicWrite(filepath.Join(etc, name), secret, 0600); err != nil {
 					return err
 				}
 			}
-		}
-		if err := atomicWrite(filepath.Join(etc, "jmctl-jwt.key"), c.secret, 0600); err != nil {
-			return err
 		}
 	} else {
 		if err := verifyExistingBinary(register.IdentityPath(etc), c.identityHash); err != nil {
@@ -166,7 +177,7 @@ func (c *legacyPart) stage(root, backup, stage string, component jmctlManifestCo
 	}
 	logs := filepath.Join(c.work, "logs")
 	if info, err := os.Stat(fromBackup(logs)); err == nil && info.IsDir() && !sameJmctlPath(logs, c.Data) {
-		if _, err = copyLegacyTree(fromBackup(logs), filepath.Join(filepath.Dir(data), "logs"), nil); err != nil {
+		if _, err = copyLegacyTree(fromBackup(logs), filepath.Join(filepath.Dir(data), "logs"), nil, nil); err != nil {
 			return err
 		}
 	}
@@ -188,7 +199,7 @@ func (c *legacyPart) stage(root, backup, stage string, component jmctlManifestCo
 }
 
 // 对每个文件流式计算摘要。备份前后按同样的顺序核对文件名、权限及内容，包括 SQLite WAL、SHM 与回滚日志。
-func copyLegacyTree(src, dst string, allowed map[string]string) (string, error) {
+func copyLegacyTree(src, dst string, allowed map[string]string, reserved map[string]bool) (string, error) {
 	if err := rejectInstallLinks(src); err != nil {
 		return "", err
 	}
@@ -204,6 +215,12 @@ func copyLegacyTree(src, dst string, allowed map[string]string) (string, error) 
 		rel, err := filepath.Rel(src, path)
 		if err != nil || !filepath.IsLocal(rel) {
 			return errors.New("旧数据路径越界")
+		}
+		if len(reserved) != 0 && reserved[discoveryPathKey(rel)] {
+			if !info.Mode().IsRegular() || isInstallLink(info) {
+				return errors.New("面板目标库位置被非普通文件占用")
+			}
+			return nil
 		}
 		target := ""
 		if dst != "" {

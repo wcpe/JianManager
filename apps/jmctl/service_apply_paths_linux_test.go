@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -9,6 +10,40 @@ import (
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestRepairSystemServiceMissingProgram(t *testing.T) {
+	probe, command := inspectRepairService, serviceApplyCommand
+	t.Cleanup(func() { serviceApplyCommand = command })
+	f := installRepairFixture(t)
+	inspectRepairService = probe
+	w, err := selectManifestComponent(f.root, f.manifest, "worker", "lobby")
+	require.NoError(t, err)
+	plan, err := managedRegistrationPlan(f.root, w.Component)
+	require.NoError(t, err)
+	require.NotEqual(t, "user", plan.ServiceScope)
+	serviceApplyCommand = func(_ context.Context, exe string, args ...string) ([]byte, error) {
+		require.Equal(t, "systemctl", exe)
+		require.Equal(t, "show", args[0])
+		require.Equal(t, plan.ServiceName+".service", args[1])
+		return []byte(fmt.Sprintf("Id=%s.service\nLoadState=loaded\nActiveState=inactive\nMainPID=0\nFragmentPath=%s\nUnitFileState=linked\nNeedDaemonReload=no\n", plan.ServiceName, plan.unitPath())), nil
+	}
+	require.NoError(t, os.Remove(f.worker))
+	args := []string{"--dir", f.root, "--name", "lobby", "--source", f.source}
+	if os.Geteuid() != 0 {
+		require.ErrorIs(t, runRepair("worker", args), ErrServicePermission)
+		require.NoFileExists(t, f.worker)
+		return
+	}
+	require.ErrorIs(t, verifyRegisteredTarget(t.Context(), f.root, w.Component), os.ErrNotExist)
+	dir := filepath.Dir(f.worker)
+	require.NoError(t, os.Chmod(dir, 0777))
+	require.ErrorIs(t, runRepair("worker", args), ErrServicePermission)
+	require.NoFileExists(t, f.worker)
+	require.NoError(t, os.Chmod(dir, 0750))
+	require.NoError(t, runRepair("worker", args))
+	checkRepairBytes(t, f.worker, "worker")
+	require.NoError(t, verifyRegisteredTarget(t.Context(), f.root, w.Component))
+}
 
 func TestRootServicePaths(t *testing.T) {
 	f := mockService(t, "linux")

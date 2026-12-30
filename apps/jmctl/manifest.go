@@ -29,6 +29,10 @@ type jmctlManifest struct {
 	Revision       int64                    `json:"revision"`
 	LastOperation  *jmctlManifestOperation  `json:"lastOperation,omitempty"`
 	PendingUpgrade *upgradePending          `json:"pendingUpgrade,omitempty"`
+	PendingInstall *pendingInstall          `json:"pendingInstall,omitempty"`
+
+	// 只记已核验的 Worker 版本相对路径及摘要，供存活的 Windows wrapper 验明归属。
+	RetainedWorkerImages map[string]string `json:"retainedWorkerImages,omitempty"`
 }
 
 // jmctlManifestComponent 是组件安装事实。ProgramPath、ConfigPath 和 DataPath 必须是相对安装根的路径。
@@ -70,7 +74,7 @@ type jmctlManifestOperation struct {
 
 // 已补偿或未执行的升级也属于终态。仍有检查点时，以待办记录为准。
 func (m *jmctlManifest) hasPendingOperation() bool {
-	if m.PendingUpgrade != nil {
+	if m.PendingUpgrade != nil || m.PendingInstall != nil {
 		return true
 	}
 	if m.LastOperation == nil {
@@ -222,6 +226,10 @@ func isLowerHex(s string) bool {
 
 // writeJmctlManifest 写入清单，采用同目录临时文件和原子替换。
 func writeJmctlManifest(root string, manifest *jmctlManifest) error {
+	return writeManifestFile(root, manifest, false)
+}
+
+func writeManifestFile(root string, manifest *jmctlManifest, firstInstall bool) error {
 	if manifest == nil {
 		return errors.New("安装清单为空")
 	}
@@ -243,7 +251,14 @@ func writeJmctlManifest(root string, manifest *jmctlManifest) error {
 		return fmt.Errorf("编码安装清单失败: %w", err)
 	}
 	data = append(data, '\n')
-	tmp, err := os.CreateTemp(abs, ".install.json-*")
+	pattern := ".install.json-*"
+	if firstInstall {
+		if manifest.PendingInstall == nil {
+			return errors.New("首次安装缺少待办记录")
+		}
+		pattern = initialInstallPrefix(manifest.PendingInstall.Plan) + "*"
+	}
+	tmp, err := os.CreateTemp(abs, pattern)
 	if err != nil {
 		return fmt.Errorf("创建安装清单临时文件失败: %w", err)
 	}
@@ -261,7 +276,12 @@ func writeJmctlManifest(root string, manifest *jmctlManifest) error {
 	if err != nil {
 		return fmt.Errorf("写入安装清单失败: %w", err)
 	}
-	if err := os.Rename(tmpName, jmctlManifestPath(abs)); err != nil {
+	if manifest.LastOperation != nil && manifest.LastOperation.Kind == "install" {
+		err = publishInstallPath(tmpName, jmctlManifestPath(abs), !firstInstall)
+	} else {
+		err = os.Rename(tmpName, jmctlManifestPath(abs))
+	}
+	if err != nil {
 		return fmt.Errorf("替换安装清单失败: %w", err)
 	}
 	return nil
