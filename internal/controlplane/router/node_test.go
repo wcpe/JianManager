@@ -110,3 +110,17 @@ func TestNode_List_MultipleNodes(t *testing.T) {
 	resp := parseJSONArray(t, w)
 	assert.Len(t, resp, 2)
 }
+
+func TestNodeMcbotRoutesRequireManageAndConfirmation(t *testing.T) {
+	db := setupTestDB(t)
+	r := setupTestRouter(db)
+	node := createTestNode(t, db)
+	path := "/api/v1/nodes/" + itoa(node.ID) + "/mcbot"
+	for _, method := range []string{"GET", "POST"} {
+		w := makeRequest(r, method, path, nil, "")
+		require.Equal(t, http.StatusUnauthorized, w.Code)
+	}
+	token := getAdminToken(t, r)
+	require.Equal(t, http.StatusBadRequest, makeRequest(r, "POST", path, map[string]string{"version": "v1.2.3"}, token).Code)
+	require.Equal(t, http.StatusServiceUnavailable, makeRequest(r, "GET", path, nil, token).Code)
+}

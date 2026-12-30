@@ -244,6 +244,16 @@
 - **响应**: 更新后的节点对象（含 `maintenance`）
 - **审计**: `node.maintenance`
 
+### GET /api/v1/nodes/:id/mcbot
+
+需要 node.manage。Worker 按本机操作系统和架构检查官方最新正式版。返回 currentVersion、latestVersion、sha256、platform、updateAvailable、busy 和 updated。地址及本地文件路径不从调用方接收。
+
+### POST /api/v1/nodes/:id/mcbot
+
+需要 node.manage。请求体为检查后确认的 version 和 sha256。版本或摘要不符、运行中有 Bot、并发更新或部署失败时拒绝。成功时返回同一状态结构，updated 表示本次是否发生切换。同版同摘要幂等。旧 Worker 不支持此操作时返回 501。
+
+MCP 工具 node_mcbot_check 与 node_mcbot_update 要求 node.operate 及目标节点作用域。检查传 id，更新还须传 version 和 sha256。读写经节点服务及 Worker 反向隧道完成。
+
 ### POST /api/v1/nodes/:id/drain
 - 排空以请求开始时的运行实例为准，逐台复核归属和状态。等待 Worker 确认停止及平台状态落库，跳过仍在启动的实例。排空不会改变维护开关或迁移文件。
 - **关联 FR**: FR-048

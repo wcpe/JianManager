@@ -142,6 +142,7 @@ const (
 	WorkerService_SampleGitOpsConfig_FullMethodName          = "/worker.WorkerService/SampleGitOpsConfig"
 	WorkerService_CreateWorldBackup_FullMethodName           = "/worker.WorkerService/CreateWorldBackup"
 	WorkerService_DeployVelocityProbe_FullMethodName         = "/worker.WorkerService/DeployVelocityProbe"
+	WorkerService_ManageMcbot_FullMethodName                 = "/worker.WorkerService/ManageMcbot"
 )
 
 // WorkerServiceClient is the client API for WorkerService service.
@@ -491,6 +492,8 @@ type WorkerServiceClient interface {
 	CreateWorldBackup(ctx context.Context, in *CreateWorldBackupRequest, opts ...grpc.CallOption) (*CreateWorldBackupResponse, error)
 	// Velocity 探针只接受校验过的制品引用和托管身份，旧节点不能回退到后端部署。
 	DeployVelocityProbe(ctx context.Context, in *DeployServerProbeRequest, opts ...grpc.CallOption) (*DeployServerProbeResponse, error)
+	// ManageMcbot 核对节点原生 Bot 程序；更新时只接受上次检查确认的官方稳定版。
+	ManageMcbot(ctx context.Context, in *ManageMcbotRequest, opts ...grpc.CallOption) (*ManageMcbotResponse, error)
 }
 
 type workerServiceClient struct {
@@ -1821,6 +1824,16 @@ func (c *workerServiceClient) DeployVelocityProbe(ctx context.Context, in *Deplo
 	return out, nil
 }
 
+func (c *workerServiceClient) ManageMcbot(ctx context.Context, in *ManageMcbotRequest, opts ...grpc.CallOption) (*ManageMcbotResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ManageMcbotResponse)
+	err := c.cc.Invoke(ctx, WorkerService_ManageMcbot_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // WorkerServiceServer is the server API for WorkerService service.
 // All implementations must embed UnimplementedWorkerServiceServer
 // for forward compatibility.
@@ -2168,6 +2181,8 @@ type WorkerServiceServer interface {
 	CreateWorldBackup(context.Context, *CreateWorldBackupRequest) (*CreateWorldBackupResponse, error)
 	// Velocity 探针只接受校验过的制品引用和托管身份，旧节点不能回退到后端部署。
 	DeployVelocityProbe(context.Context, *DeployServerProbeRequest) (*DeployServerProbeResponse, error)
+	// ManageMcbot 核对节点原生 Bot 程序；更新时只接受上次检查确认的官方稳定版。
+	ManageMcbot(context.Context, *ManageMcbotRequest) (*ManageMcbotResponse, error)
 	mustEmbedUnimplementedWorkerServiceServer()
 }
 
@@ -2546,6 +2561,9 @@ func (UnimplementedWorkerServiceServer) CreateWorldBackup(context.Context, *Crea
 }
 func (UnimplementedWorkerServiceServer) DeployVelocityProbe(context.Context, *DeployServerProbeRequest) (*DeployServerProbeResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method DeployVelocityProbe not implemented")
+}
+func (UnimplementedWorkerServiceServer) ManageMcbot(context.Context, *ManageMcbotRequest) (*ManageMcbotResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ManageMcbot not implemented")
 }
 func (UnimplementedWorkerServiceServer) mustEmbedUnimplementedWorkerServiceServer() {}
 func (UnimplementedWorkerServiceServer) testEmbeddedByValue()                       {}
@@ -4686,6 +4704,24 @@ func _WorkerService_DeployVelocityProbe_Handler(srv interface{}, ctx context.Con
 	return interceptor(ctx, in, info, handler)
 }
 
+func _WorkerService_ManageMcbot_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ManageMcbotRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(WorkerServiceServer).ManageMcbot(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: WorkerService_ManageMcbot_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(WorkerServiceServer).ManageMcbot(ctx, req.(*ManageMcbotRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // WorkerService_ServiceDesc is the grpc.ServiceDesc for WorkerService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -5136,6 +5172,10 @@ var WorkerService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "DeployVelocityProbe",
 			Handler:    _WorkerService_DeployVelocityProbe_Handler,
+		},
+		{
+			MethodName: "ManageMcbot",
+			Handler:    _WorkerService_ManageMcbot_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

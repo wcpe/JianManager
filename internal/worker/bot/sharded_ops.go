@@ -33,6 +33,8 @@ const shardCallTimeout = 30 * time.Second
 // 合并规则：保持调用方传入的顺序（CP 侧按 assignments 顺序读取 results）。
 // 每片的回执按其收到的 configs 顺序拼接，最终按原下标回填。
 func (s *ShardedManager) ApplyBotBatch(ctx context.Context, requestID, batchID, idempotencyKey string, configs []BotConfig) (*BotWorkerEvent, error) {
+	s.runtimeGate.RLock()
+	defer s.runtimeGate.RUnlock()
 	// 要容量之前先给未就绪分片一次惰性自愈机会（带退避）。
 	// 动机（issue #102）：分片曾因运行时未部署而启动失败，此后没有 Ready 片，
 	// 一切创建都报「分片容量不足」，运维补齐 mcbot 后也只能重启整个 worker 才恢复。
@@ -352,6 +354,8 @@ func (s *ShardedManager) GetBot(botID string) (*BotState, bool) {
 // 先给未就绪分片一次惰性自愈机会（见 ApplyBotBatch 同处说明）：旧路径此前在分片
 // 启动失败后必然返回「分片容量不足，无法创建 Bot」，装齐依赖也无从恢复。
 func (s *ShardedManager) CreateBots(configs []BotConfig) error {
+	s.runtimeGate.RLock()
+	defer s.runtimeGate.RUnlock()
 	// 该旧接口签名没有 ctx：传入 nil 表示只受 recoveryWait 与 rootCtx（Stop）约束。
 	s.recoverUnreadyShards(nil, "create-bots")
 	for _, cfg := range configs {
@@ -413,6 +417,8 @@ func (s *ShardedManager) SendBotCommand(botID, command string) error {
 
 // RunScript 先解析全部目标的归属，再按分片顺序派发。原生接口要求显式目标。
 func (s *ShardedManager) RunScript(scriptID string, steps []ScriptStep, botIDs []string) error {
+	s.runtimeGate.RLock()
+	defer s.runtimeGate.RUnlock()
 	if len(botIDs) == 0 {
 		return fmt.Errorf("脚本缺少目标 Bot")
 	}

@@ -46,6 +46,8 @@ const (
 	// 节点与实例全生命周期扩展 action。
 	AgentActionNodeGet                    = "agent.node_get"
 	AgentActionNodeGetMetrics             = "agent.node_get_metrics"
+	AgentActionNodeMcbotCheck             = "agent.node_mcbot_check"
+	AgentActionNodeMcbotUpdate            = "agent.node_mcbot_update"
 	AgentActionNodeCheckDocker            = "agent.node_check_docker"
 	AgentActionNodeDrain                  = "agent.node_drain"
 	AgentActionNodeListArchived           = "agent.node_list_archived"

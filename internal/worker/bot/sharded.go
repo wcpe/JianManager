@@ -22,6 +22,10 @@ import (
 //
 // 片段数 = 1 时行为与直接用 Manager 完全一致（兼容旧部署）。
 type ShardedManager struct {
+	// 下载时不阻塞发压。最终核对、切换和恢复期间，与新建连接和分片自愈互斥。
+	runtimeGate   sync.RWMutex
+	runtimeUpdate sync.Mutex
+
 	shards []*Manager
 	// shardTotalCap 每片容量上限，用于分配时挑选目标片。
 	shardTotalCap int
@@ -196,6 +200,8 @@ func eventFromShard(event *BotWorkerEvent, index int) *BotWorkerEvent {
 // 「任一片在跑」——部分片启动成功后 Start 就再也不会被调用（issue #102 的永久性来源之一）；
 // 即便被调用，对已运行片重复 Start 只会拿到「Bot 管理器已在运行」并让整体误判为失败。
 func (s *ShardedManager) Start(_ context.Context) error {
+	s.runtimeGate.RLock()
+	defer s.runtimeGate.RUnlock()
 	s.mu.RLock()
 	stopped := s.stopped
 	s.mu.RUnlock()
@@ -500,6 +506,8 @@ func (s *ShardedManager) unavailableDetail() string {
 
 // Stop 停止所有分片。
 func (s *ShardedManager) Stop() {
+	s.runtimeGate.RLock()
+	defer s.runtimeGate.RUnlock()
 	s.mu.Lock()
 	// 先置位 stopped：在途自愈重试必须在下一步 rootCancel 之前就放弃，
 	// 否则它可能刚好在这个时间窗里又拉起一个新子进程。
@@ -574,6 +582,8 @@ func (s *ShardedManager) SubscribeEvents(buffer int) (<-chan *BotWorkerEvent, fu
 // 重启 worker，一次正常调用就能把容量救回来。已就绪的片不受影响（recoverUnreadyShards
 // 只处理未就绪片），因此健康路径的行为与之前完全一致。
 func (s *ShardedManager) WaitReady(ctx context.Context) error {
+	s.runtimeGate.RLock()
+	defer s.runtimeGate.RUnlock()
 	s.recoverUnreadyShards(ctx, "wait-ready")
 	for i, sh := range s.shards {
 		if err := sh.WaitReady(ctx); err != nil {

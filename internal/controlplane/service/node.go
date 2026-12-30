@@ -31,8 +31,9 @@ type NodeService struct {
 	db *gorm.DB
 	// instanceSvc 用于排空（drain）时停止节点上的运行实例。
 	// 同包内通过 SetInstanceService 注入，规避构造期循环依赖。
-	instanceSvc *InstanceService
-	pool        *cpgrpc.ClientPool
+	instanceSvc     *InstanceService
+	pool            *cpgrpc.ClientPool
+	botReservations *BotLoadReservationStore
 	// tunnelStatus 反向隧道状态来源；nil 表示未启用，响应恒 false。
 	tunnelStatus TunnelStatus
 }
