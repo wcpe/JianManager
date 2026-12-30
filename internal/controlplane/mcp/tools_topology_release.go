@@ -60,6 +60,8 @@ func execTopologyRelease(ctx context.Context, deps ToolDeps, p *service.AgentPri
 	switch {
 	case err == nil:
 		return toolOK(out)
+	case errors.Is(err, service.ErrTestLeaseBusy), errors.Is(err, service.ErrTestLeaseRequired), errors.Is(err, service.ErrTestLeaseReconcile):
+		return toolErr(service.TestLeaseMessage(err))
 	case errors.Is(err, service.ErrTopologyForbidden):
 		return toolForbidden(service.ErrAgentForbidden)
 	case errors.Is(err, topology.ErrDrift):

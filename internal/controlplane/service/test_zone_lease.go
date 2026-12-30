@@ -32,8 +32,9 @@ var (
 const allTestZones = "*"
 
 type TestLeaseService struct {
-	db  *gorm.DB
-	now func() time.Time
+	endpoints map[string]string
+	db        *gorm.DB
+	now       func() time.Time
 }
 
 func NewTestLeaseService(db *gorm.DB) *TestLeaseService {
@@ -49,16 +50,20 @@ type TestLeaseInput struct {
 
 // TestLeaseView 的 Key 仅在申请成功时返回一次，由当前会话持有。
 type TestLeaseView struct {
-	Namespace string     `json:"namespace"`
-	Zone      string     `json:"zone"`
-	Occupied  bool       `json:"occupied"`
-	InFlight  bool       `json:"inFlight"`
-	LeaseID   string     `json:"leaseId,omitempty"`
-	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
-	Key       string     `json:"leaseKey,omitempty"`
+	ReconcileRequired bool       `json:"reconcileRequired,omitempty"`
+	Namespace         string     `json:"namespace"`
+	Zone              string     `json:"zone"`
+	Occupied          bool       `json:"occupied"`
+	InFlight          bool       `json:"inFlight"`
+	LeaseID           string     `json:"leaseId,omitempty"`
+	ExpiresAt         *time.Time `json:"expiresAt,omitempty"`
+	Key               string     `json:"leaseKey,omitempty"`
 }
 
-type testScope struct{ namespace, zone string }
+type testScope struct {
+	namespace, zone string
+	pending         bool
+}
 
 func (scope testScope) overlaps(zone string) bool {
 	return scope.zone == allTestZones || zone == allTestZones || scope.zone == zone
@@ -105,7 +110,7 @@ func testScopeOf(inst model.Instance) (testScope, error) {
 	if shared || zone == "" {
 		zone = allTestZones
 	}
-	return testScope{env, zone}, nil
+	return testScope{namespace: env, zone: zone}, nil
 }
 
 func (s *TestLeaseService) target(ctx context.Context, p *AgentPrincipal, id uint, action string) (testScope, error) {
@@ -116,7 +121,7 @@ func (s *TestLeaseService) target(ctx context.Context, p *AgentPrincipal, id uin
 	if err != nil {
 		return testScope{}, ErrAgentForbidden
 	}
-	return testScopeOf(*inst)
+	return s.resolveScope(s.db.WithContext(ctx), *inst)
 }
 
 func testLeaseDigest(key string) string {
@@ -156,7 +161,7 @@ func (s *TestLeaseService) change(ctx context.Context, ns string, do func(*gorm.
 }
 
 func leaseView(scope testScope, slots []model.TestZoneLease, now time.Time) TestLeaseView {
-	v := TestLeaseView{Namespace: scope.namespace, Zone: scope.zone}
+	v := TestLeaseView{Namespace: scope.namespace, Zone: scope.zone, ReconcileRequired: scope.pending}
 	for _, l := range slots {
 		if !activeSlot(l, now) || !scope.overlaps(l.Zone) {
 			continue
@@ -239,13 +244,16 @@ func (s *TestLeaseService) Manage(ctx context.Context, p *AgentPrincipal, op str
 		return out, ErrTestLeaseInput
 	}
 	err = s.change(ctx, scope.namespace, func(tx *gorm.DB, slots []model.TestZoneLease, now time.Time) error {
-		if err := checkLockedScope(tx, p, action, in.ID, source); err != nil {
+		if err := s.checkLockedScope(tx, p, action, in.ID, source); err != nil {
 			return err
 		}
 		if in.NamespaceWide && op != "release" {
 			if err := authorizeLeaseNamespace(tx, p, scope.namespace, action); err != nil {
 				return err
 			}
+		}
+		if op == "acquire" && scope.pending && scope.zone != allTestZones {
+			return ErrTestLeaseReconcile
 		}
 		var current model.TestZoneLease
 		for _, slot := range slots {
@@ -339,6 +347,9 @@ func (s *TestLeaseService) claim(ctx context.Context, p *AgentPrincipal, action 
 		if len(scopes) > 0 && ns != scope.namespace {
 			return nil, ErrTestLeaseScope
 		}
+		if scope.pending && action != AgentActionGitOpsTopologyApply {
+			return nil, ErrTestLeaseReconcile
+		}
 		ns = scope.namespace
 		scopes = append(scopes, scope)
 	}
@@ -360,7 +371,7 @@ func (s *TestLeaseService) claim(ctx context.Context, p *AgentPrincipal, action 
 	claim := &TestLeaseClaim{service: s, operation: uuid.NewString(), action: action, targets: slices.Clone(ids)}
 	err := s.change(ctx, ns, func(tx *gorm.DB, slots []model.TestZoneLease, now time.Time) error {
 		for i, id := range ids {
-			if err := checkLockedScope(tx, p, action, id, scopes[i]); err != nil {
+			if err := s.checkLockedScope(tx, p, action, id, scopes[i]); err != nil {
 				return err
 			}
 		}
@@ -423,7 +434,7 @@ func (c *TestLeaseClaim) keepBusy(ctx context.Context) {
 }
 
 func TestLeaseMessage(err error) string {
-	for _, kind := range []error{ErrTestLeaseRequired, ErrTestLeaseBusy, ErrTestLeaseLost, ErrTestLeaseScope, ErrTestLeaseInput, ErrAgentForbidden} {
+	for _, kind := range []error{ErrTestLeaseReconcile, ErrTestLeaseRequired, ErrTestLeaseBusy, ErrTestLeaseLost, ErrTestLeaseScope, ErrTestLeaseInput, ErrAgentForbidden} {
 		if errors.Is(err, kind) {
 			if errors.Is(kind, ErrAgentForbidden) {
 				return "FORBIDDEN"
@@ -456,7 +467,7 @@ func (s *TestLeaseService) Revoke(ctx context.Context, actor uint, ns, id string
 }
 
 // 进程等待命名空间锁时，目标可能已被移动。只信任事务内重新授权后的记录。
-func checkLockedScope(tx *gorm.DB, p *AgentPrincipal, action string, id uint, want testScope) error {
+func (s *TestLeaseService) checkLockedScope(tx *gorm.DB, p *AgentPrincipal, action string, id uint, want testScope) error {
 	var inst model.Instance
 	if tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&inst, id).Error != nil {
 		return ErrAgentForbidden
@@ -464,7 +475,7 @@ func checkLockedScope(tx *gorm.DB, p *AgentPrincipal, action string, id uint, wa
 	if _, err := Authorize(p, action, AgentTrustedTarget{ResourceType: AgentResourceInstance, InstanceID: inst.ID, NodeID: inst.NodeID}); err != nil {
 		return ErrAgentForbidden
 	}
-	if actual, err := testScopeOf(inst); err != nil || actual != want {
+	if actual, err := s.resolveScope(tx, inst); err != nil || actual != want {
 		return ErrTestLeaseScope
 	}
 	return nil
@@ -476,6 +487,7 @@ func (s *TestLeaseService) CheckLeaseUpdate(ctx context.Context, p *AgentPrincip
 	if err != nil {
 		return ErrAgentForbidden
 	}
+	oldName := inst.Name
 	before, err := testScopeOf(*inst)
 	if err != nil {
 		return err
@@ -492,6 +504,9 @@ func (s *TestLeaseService) CheckLeaseUpdate(ctx context.Context, p *AgentPrincip
 			return ErrTestLeaseInput
 		}
 		inst.Tags = string(raw)
+	}
+	if s.endpoints[before.namespace] != "" && oldName != inst.Name {
+		return ErrTestLeaseScope
 	}
 	if next, err := testScopeOf(*inst); err != nil || next != before {
 		return ErrTestLeaseScope
@@ -525,7 +540,7 @@ func (s *TestLeaseService) Active(ctx context.Context) ([]TestLeaseView, error) 
 	now := s.now().UTC()
 	for _, l := range slots {
 		if activeSlot(l, now) {
-			out = append(out, leaseView(testScope{l.Namespace, l.Zone}, []model.TestZoneLease{l}, now))
+			out = append(out, leaseView(testScope{namespace: l.Namespace, zone: l.Zone}, []model.TestZoneLease{l}, now))
 		}
 	}
 	return out, nil

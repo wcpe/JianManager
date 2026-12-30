@@ -436,7 +436,7 @@ func CallTool(ctx context.Context, deps ToolDeps, p *service.AgentPrincipal, nam
 		return res
 	}
 
-	result := dispatchTool(ctx, deps, p, name, action, args)
+	result := dispatchTool(claim.DispatchContext(ctx), deps, p, name, action, args)
 	if isWriteOperation(service.ActionOperationOf(name)) {
 		reason := "not_required"
 		if deps.DevMode && (service.ApprovalDecisionFor(name) != "" || action == service.AgentActionGitOpsTopologyApply) {

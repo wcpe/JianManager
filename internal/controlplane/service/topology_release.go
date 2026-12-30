@@ -29,6 +29,7 @@ type topologySource interface {
 }
 
 type TopologyReleaseService struct {
+	testLeases   *TestLeaseService
 	db           *gorm.DB
 	manifests    topologySource
 	approvals    *ApprovalService
@@ -285,6 +286,11 @@ func (s *TopologyReleaseService) publish(ctx context.Context, approved TopologyP
 		}
 		agentID = &agent.TokenID
 	}
+	routing, err := s.testLeases.prepareRouting(ctx, p, m, agent)
+	if err != nil {
+		return nil, err
+	}
+	defer routing.allowRetry()
 	if p.Revision == p.ExpectedRevision {
 		// 仅用于丢失本地回执后的对账，不发送 apply。
 		state, err := s.client.Current(ctx, p.Namespace)
@@ -303,10 +309,22 @@ func (s *TopologyReleaseService) publish(ctx context.Context, approved TopologyP
 	pub := model.TopologyPublication{ApprovalID: approvalID, AgentTokenID: agentID, EndpointDigest: p.EndpointDigest, NamespaceID: p.NamespaceID, Namespace: p.Namespace, Revision: p.Revision, ManifestID: p.ManifestID, Operation: p.Operation, SourcePath: p.SourcePath, SourceCommit: p.SourceCommit, ManifestDigest: p.ManifestDigest}
 	db := s.db.WithContext(ctx)
 	var existing model.TopologyPublication
-	if err = db.Where("endpoint_digest = ? AND namespace_id = ? AND revision = ?", p.EndpointDigest, p.NamespaceID, p.Revision).Attrs(pub).FirstOrCreate(&existing).Error; err != nil {
-		return nil, ErrTopologyRecord
+	save := func(tx *gorm.DB) error {
+		if err := tx.Where("endpoint_digest = ? AND namespace_id = ? AND revision = ?", p.EndpointDigest, p.NamespaceID, p.Revision).Attrs(pub).FirstOrCreate(&existing).Error; err != nil {
+			return err
+		}
+		if existing.Namespace != p.Namespace || existing.SourcePath != p.SourcePath || existing.ManifestDigest != p.ManifestDigest || existing.SourceCommit != p.SourceCommit {
+			return ErrTopologyRecord
+		}
+		return routing.finish(tx)
 	}
-	if existing.Namespace != p.Namespace || existing.SourcePath != p.SourcePath || existing.ManifestDigest != p.ManifestDigest || existing.SourceCommit != p.SourceCommit {
+	// 未参与测试区互斥的发布保留原来的回执写入路径。
+	if routing != nil {
+		err = db.Transaction(save)
+	} else {
+		err = save(db)
+	}
+	if err != nil {
 		return nil, ErrTopologyRecord
 	}
 	return &existing, nil

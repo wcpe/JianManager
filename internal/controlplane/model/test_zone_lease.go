@@ -4,7 +4,11 @@ import "time"
 
 // TestLeaseNamespace 为跨分区与共享入口操作提供统一的事务锁。
 type TestLeaseNamespace struct {
-	Namespace string `gorm:"size:32;primaryKey"`
+	Namespace       string `gorm:"size:32;primaryKey"`
+	EndpointDigest  string `gorm:"size:64"`
+	ScopeJSON       string `gorm:"type:text"`
+	PublishingID    string `gorm:"size:36"`
+	PublishingUntil *time.Time
 }
 
 // TestZoneLease 每个测试范围只有一个槽位。换手生成新的租约编号，旧凭证不能续租。
