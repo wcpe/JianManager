@@ -28,13 +28,13 @@ func TestJmctlLogStreamRejectsJSON(t *testing.T) {
 
 func TestJmctlLogTailMasksCredentials(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "worker.log")
-	require.NoError(t, os.WriteFile(path, []byte("token=sample-value name=lobby\nAuthorization: Bearer sample-value\n"), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte("token=test-secret name=lobby\nAuthorization: Bearer test-secret\n"), 0o600))
 	got, err := readTail(path, 2)
 	require.NoError(t, err)
 	require.Len(t, got, 2)
 	require.Contains(t, got[0], "name=lobby")
 	for _, line := range got {
-		require.NotContains(t, line, "sample-value")
+		require.NotContains(t, line, "test-secret")
 	}
 }
 
