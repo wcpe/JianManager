@@ -9,7 +9,7 @@ import (
 )
 
 // ErrNotImplemented 表示该启动方式尚未实现。
-// docker/rcon 等未落地的策略统一返回此错误，避免误用。
+// 尚未支持的策略（如 rcon）统一返回此错误。
 var ErrNotImplemented = errors.New("该启动方式尚未实现")
 
 // ProcessType 启动方式，与 model.ProcessType 对齐。
@@ -30,7 +30,7 @@ type CommandSpec struct {
 	Name         string
 	StartCommand string
 	// StopCommand 优雅停止时写入进程 stdin 的命令（按实例角色派生：MC 后端 stop / 代理 end）。
-	// 空时由策略回退到默认 "stop"。仅 daemon 策略经 stdin 优雅关服时使用。
+	// daemon 和容器空值回退到 "stop"。direct Java 使用显式命令，其他 direct 进程走系统信号。
 	StopCommand string
 	WorkDir     string
 	EnvVars     map[string]string

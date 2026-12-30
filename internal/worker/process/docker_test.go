@@ -2,6 +2,7 @@ package process
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"strings"
@@ -494,4 +495,181 @@ func TestDockerEnv(t *testing.T) {
 	out := dockerEnv(map[string]string{"A": "1", "B": "2"})
 	assert.ElementsMatch(t, []string{"A=1", "B=2"}, out)
 	assert.Empty(t, dockerEnv(nil))
+}
+
+type dockerReceiptClient struct {
+	*fakeDockerClient
+	onStart     func()
+	items       []containertypes.Summary
+	uncertain   bool
+	failedReads int
+	removeErr   error
+	force       bool
+	created     int
+}
+
+func (f *dockerReceiptClient) ContainerStart(context.Context, string, containertypes.StartOptions) error {
+	f.created++
+	if f.onStart != nil {
+		f.onStart()
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+func (f *dockerReceiptClient) ContainerInspect(ctx context.Context, id string) (containertypes.InspectResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return containertypes.InspectResponse{}, err
+	}
+	if f.failedReads > 0 {
+		f.failedReads--
+		return containertypes.InspectResponse{}, errors.New("first check unavailable")
+	}
+	if f.uncertain || id != "fakecontainerid0001" {
+		return containertypes.InspectResponse{}, errors.New("no reply")
+	}
+	return containertypes.InspectResponse{ContainerJSONBase: &containertypes.ContainerJSONBase{State: &containertypes.State{Running: true, Pid: 4242}}}, nil
+}
+
+func (f *dockerReceiptClient) ContainerList(context.Context, containertypes.ListOptions) ([]containertypes.Summary, error) {
+	return f.items, nil
+}
+
+func (f *dockerReceiptClient) ContainerRemove(ctx context.Context, id string, opts containertypes.RemoveOptions) error {
+	f.force = opts.Force
+	if f.removeErr != nil {
+		return f.removeErr
+	}
+	return f.fakeDockerClient.ContainerRemove(ctx, id, opts)
+}
+
+func prepareReceiptDocker(t *testing.T) (*Manager, *dockerStrategy, *dockerReceiptClient) {
+	t.Helper()
+	m := NewManager(t.TempDir())
+	f := &dockerReceiptClient{fakeDockerClient: newFakeDockerClient()}
+	d := newDockerStrategy(m, CommandSpec{UUID: "container-test", Image: "example:latest", ProcessType: ProcessTypeDocker})
+	d.newClient = func() (client.APIClient, error) { return f, nil }
+	m.instances[d.spec.UUID] = &Instance{UUID: d.spec.UUID, Name: "test", State: StateStopped, processType: ProcessTypeDocker, strategy: d}
+	t.Cleanup(func() {
+		f.signalExit(0)
+		_ = d.Close()
+		if f.attachConn != nil {
+			_ = f.attachConn.Close()
+		}
+		d.wg.Wait()
+	})
+	return m, d, f
+}
+
+func TestDockerReceiptLostAfterLaunch(t *testing.T) {
+	for _, delayed := range []bool{false, true} {
+		t.Run(map[bool]string{false: "immediate", true: "next-heartbeat"}[delayed], func(t *testing.T) {
+			m, d, f := prepareReceiptDocker(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			f.onStart = cancel
+			f.uncertain = delayed
+			err := m.StartContext(ctx, d.spec.UUID)
+			if delayed {
+				require.Error(t, err)
+				state, _, inspectErr := m.InspectLifecycle(d.spec.UUID)
+				require.NoError(t, inspectErr)
+				require.Equal(t, StateStarting, state)
+				require.Error(t, m.Start(d.spec.UUID), "未确认时不能重复启动")
+				f.uncertain = false
+			} else {
+				require.NoError(t, err)
+			}
+			got := m.GetAllInstanceStates()
+			require.Len(t, got, 1)
+			require.Equal(t, "RUNNING", got[0].State)
+			require.Equal(t, 4242, got[0].PID)
+			require.Equal(t, 1, f.created)
+			require.False(t, f.removed)
+			require.NoError(t, f.attachConn.SetDeadline(time.Now().Add(2*time.Second)))
+			sent := make(chan error, 1)
+			go func() { sent <- d.SendCommand("status") }()
+			buf := make([]byte, 32)
+			n, err := f.attachConn.Read(buf)
+			require.NoError(t, err)
+			require.NoError(t, <-sent)
+			require.Equal(t, "status\n", string(buf[:n]))
+		})
+	}
+}
+
+func TestDockerStartKeepsActiveOrUnrelatedContainer(t *testing.T) {
+	for _, tc := range []struct {
+		name, state, owner string
+		restart            bool
+	}{
+		{"active", "running", "container-test", false},
+		{"unknown", "exited", "", false},
+		{"other", "exited", "other-instance", false},
+		{"retired", "exited", "container-test", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, d, f := prepareReceiptDocker(t)
+			labels := map[string]string{}
+			if tc.owner != "" {
+				labels[containerManagedLabelKey] = containerManagedLabelValue
+				labels[containerInstanceLabelKey] = tc.owner
+			}
+			f.items = []containertypes.Summary{{ID: "old-container", Names: []string{"/" + d.containerName()}, State: tc.state, Labels: labels}}
+			err := m.Start(d.spec.UUID)
+			if tc.restart {
+				require.NoError(t, err)
+				require.True(t, f.removed)
+			} else {
+				require.Error(t, err)
+				require.False(t, f.removed)
+				require.Empty(t, f.createName)
+			}
+			require.False(t, f.force)
+		})
+	}
+}
+
+func TestDockerKillFailureKeepsHandle(t *testing.T) {
+	m, d, f := prepareReceiptDocker(t)
+	require.NoError(t, m.Start(d.spec.UUID))
+	f.removeErr = errors.New("no removal receipt")
+	require.ErrorIs(t, m.Kill(d.spec.UUID), f.removeErr)
+	require.Same(t, d, m.instances[d.spec.UUID].strategy)
+	require.Equal(t, StateRunning, m.instances[d.spec.UUID].State)
+	f.removeErr = nil
+	require.NoError(t, m.Kill(d.spec.UUID))
+	require.Equal(t, StateStopped, m.instances[d.spec.UUID].State)
+}
+
+func TestDockerReceiptRecheckedBeforeReportingFailure(t *testing.T) {
+	m, d, f := prepareReceiptDocker(t)
+	f.onStart = func() {}
+	f.failedReads = 1
+	require.NoError(t, m.Start(d.spec.UUID))
+	require.Equal(t, StateRunning, d.State())
+	require.Equal(t, 1, f.created)
+}
+
+func TestDockerRemovalWithoutHandleRequiresEngineEvidence(t *testing.T) {
+	// 指向未监听的回环端口，不能访问主机上的 Docker。
+	t.Setenv("DOCKER_HOST", "tcp://127.0.0.1:0")
+	t.Setenv("DOCKER_TLS_VERIFY", "")
+	m := NewManager(t.TempDir())
+	inst := &Instance{UUID: "unconfirmed", Name: "unconfirmed", State: StateStopped, processType: ProcessTypeDocker}
+	m.instances[inst.UUID] = inst
+	require.Error(t, m.Kill(inst.UUID))
+	require.Error(t, m.Remove(inst.UUID))
+	require.Same(t, inst, m.instances[inst.UUID])
+}
+
+func TestDockerDelayedExitCannotCloseReplacement(t *testing.T) {
+	_, d, _ := prepareReceiptDocker(t)
+	old := newFakeDockerClient()
+	old.signalExit(137)
+	d.state = StateRunning
+	d.containerID = "new-generation"
+	d.wg.Add(1)
+	d.waitLoop(old, "old-generation")
+	require.Equal(t, StateRunning, d.State())
 }

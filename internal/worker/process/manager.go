@@ -1287,6 +1287,10 @@ func (m *Manager) startWithPolicy(ctx context.Context, uuid string, inst *Instan
 			m.emitStateChange(uuid, StateStarting, oldState)
 			return err
 		}
+		if errors.Is(err, errDockerStartPending) {
+			// 容器可能已在运行，保留 STARTING 和策略句柄，直到核对得到确定结果。
+			return err
+		}
 		if errors.Is(err, daemon.ErrStartWaitCanceled) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			// 调用方取消 ⇒ 本次既未启动、也未判定失败（可重试）：**不是崩溃**，保持原状态。
 			// 置 CRASHED 会把「请求被取消」污染成「实例崩溃」，运维据此排查会南辕北辙。
@@ -1527,13 +1531,16 @@ func (m *Manager) KillContext(ctx context.Context, uuid string) error {
 }
 
 // terminateStrategy 在实例操作锁内调用，等待退出期间不持有 Manager 的全局锁。
-// 直接进程未确认退出时保留句柄，避免下一次启动或删除误判。
+// 直接进程或容器未确认退出时保留句柄，避免下一次启动或删除误判。
 func (m *Manager) terminateStrategy(inst *Instance, strategy IProcessCommand) error {
 	if strategy == nil {
+		if inst.processType == ProcessTypeDocker {
+			return verifyDetachedDocker(inst.UUID)
+		}
 		return nil
 	}
 	if err := strategy.Kill(); err != nil {
-		if inst.processType == ProcessTypeDirect || inst.processType == "" {
+		if inst.processType == ProcessTypeDirect || inst.processType == "" || inst.processType == ProcessTypeDocker {
 			return fmt.Errorf("终止实例 %s 失败，保留进程记录: %w", inst.UUID, err)
 		}
 		slog.Warn("强制终止实例策略失败，继续清理生命周期状态", "instanceId", inst.UUID, "error", err)
