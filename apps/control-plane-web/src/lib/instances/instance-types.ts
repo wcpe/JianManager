@@ -47,6 +47,8 @@ export interface InstanceInfo {
   workDir: string
   /** 就地导入标记：工作目录为托管区外原目录，删除实例不删原目录。 */
   workDirInPlace?: boolean
+  /** 空值表示可用，搬迁失败或中断时只允许移除记录。 */
+  importState?: 'pending' | 'failed'
   /** docker 模式的容器镜像引用；非 docker 模式为空。 */
   image?: string
   /** docker 模式 CPU 核数上限；0=不限制，仅 docker 模式生效。 */
