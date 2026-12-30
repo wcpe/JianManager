@@ -1895,7 +1895,7 @@
       "readiness": "运行时就绪",
       "sections": "运行时分段",
       "mcbot": {
-        "title": "mcbot 发压器",
+        "title": "mcbot 机器人引擎",
         "help": "检查当前节点的原生 Bot 程序和官方最新稳定版。更新前请结束 Bot 任务并释放预留。",
         "check": "检查更新",
         "checking": "正在检查…",

@@ -5,6 +5,7 @@ test('节点 mcbot 检查、取消、确认与重新检查', async ({ page }) =>
   test.setTimeout(150_000)
   await login(page)
   await page.goto('/nodes?node=1&tab=runtime&sub=mcbot')
+  await expect(page.getByTestId('runtime-sub-mcbot')).toHaveText('mcbot 机器人引擎')
   const check = page.getByRole('button', { name: '检查更新', exact: true })
   const update = page.getByRole('button', { name: '更新 mcbot', exact: true })
   await check.click()
