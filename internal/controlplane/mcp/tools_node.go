@@ -9,6 +9,10 @@ import (
 // 节点域工具：详情/指标/Docker/排空/归档列表与清理。
 func init() {
 	registerToolSpecs(
+		toolSpec{Def: ToolDef{Name: "node_mcbot_check", Description: "检查节点现有 mcbot 和当前平台的最新稳定版，返回版本和 SHA-256（须 node.operate）", InputSchema: idSchema("节点 ID")}, Action: service.AgentActionNodeMcbotCheck, Exec: execNodeMcbot},
+		toolSpec{Def: ToolDef{Name: "node_mcbot_update", Description: "仅在空闲时安装已确认的官方 mcbot 版本。先调用 node_mcbot_check，原样传回 latestVersion 和 sha256（须 node.operate）",
+			InputSchema: map[string]any{"type": "object", "additionalProperties": false, "required": []string{"id", "version", "sha256"}, "properties": map[string]any{"id": resourceIDProp("节点 ID"), "version": stringProp("检查时的 latestVersion"), "sha256": stringProp("检查时的 sha256")}}},
+			Action: service.AgentActionNodeMcbotUpdate, Exec: execNodeMcbot},
 		toolSpec{
 			Def: ToolDef{
 				Name:        "node_get",
@@ -204,4 +208,41 @@ func execNodePurgeArchived(_ context.Context, deps ToolDeps, p *service.AgentPri
 		return toolErr("清理归档节点失败: " + err.Error())
 	}
 	return toolOK(r)
+}
+
+func execNodeMcbot(ctx context.Context, deps ToolDeps, p *service.AgentPrincipal, action string, args map[string]any) ToolResult {
+	id, err := requireID(args)
+	if err != nil {
+		return toolErr(err.Error())
+	}
+	if deps.Agent == nil {
+		return toolErr("策略服务不可用")
+	}
+	if _, err := deps.Agent.AuthorizeNodeAction(p, action, id); err != nil {
+		return toolForbidden(err)
+	}
+	if deps.Node == nil {
+		return toolErr("节点服务不可用")
+	}
+	var request *service.McbotUpdate
+	switch action {
+	case service.AgentActionNodeMcbotCheck:
+	case service.AgentActionNodeMcbotUpdate:
+		version, e := requireStringArg(args, "version")
+		if e != nil {
+			return toolErr(e.Error())
+		}
+		digest, e := requireStringArg(args, "sha256")
+		if e != nil {
+			return toolErr(e.Error())
+		}
+		request = &service.McbotUpdate{Version: version, SHA256: digest}
+	default:
+		return toolErr("无效的 mcbot 操作")
+	}
+	result, err := deps.Node.ManageMcbot(ctx, id, request)
+	if err != nil {
+		return toolErr(err.Error())
+	}
+	return toolOK(result)
 }

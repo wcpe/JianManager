@@ -305,6 +305,7 @@ func main() {
 	// 回填实例服务与 Worker 连接池，供节点排空（drain）和实时指标拉取复用。
 	nodeSvc.SetInstanceService(instanceSvc)
 	nodeSvc.SetClientPool(pool)
+	nodeSvc.SetBotReservations(botLoadSvcs.reservations)
 	jdkSvc := service.NewJDKService(db, pool)
 	// 节点运行时管理：制品缓存 + JDK 版本目录（foojay）+ 目录浏览，经 gRPC 委托 Worker。
 	nodeRuntimeSvc := service.NewNodeRuntimeService(db, pool)

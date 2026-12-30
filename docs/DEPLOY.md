@@ -169,7 +169,7 @@ bot_worker:
   shards: 1
 ```
 
-`binary` 指向与 Worker 同机部署的可执行文件（Windows 为 `mcbot.exe`），建议使用绝对路径。升级前停止 Bot 任务，部署引擎并重启 Worker。旧的 `bot_worker.mode` 和 `JIANMANAGER_BOT_WORKER_PATH` 不再选择执行引擎。缺少二进制时 Bot 请求失败，不会回退到脚本。
+`binary` 指向与 Worker 同机部署的可执行文件（Windows 为 `mcbot.exe`），建议使用绝对路径。可以在节点「运行时」的「mcbot 发压器」检查并更新已安装的官方稳定版。更新前停止 Bot 任务并释放压测预留。Worker 需有程序目录的写权限，文件系统需支持同目录硬链接。手动安装或替换路径后需重启 Worker。旧的 `bot_worker.mode` 和 `JIANMANAGER_BOT_WORKER_PATH` 不再选择执行引擎。缺少二进制时 Bot 请求失败，不会回退到脚本。
 
 ### 终端 / 探针监控 401 排查（FR-275/276，见 ADR-061）
 

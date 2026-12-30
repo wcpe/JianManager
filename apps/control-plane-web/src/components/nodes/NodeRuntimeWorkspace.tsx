@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
-import { Coffee, ScrollText, Settings2 } from 'lucide-react'
+import { Bot, Coffee, ScrollText, Settings2 } from 'lucide-react'
 import { Panel } from '@jianmanager/ui/components/panel'
 import { Button } from '@jianmanager/ui/components/button'
 import {
@@ -42,6 +42,7 @@ import { RuntimeReadinessStrip } from '@/components/views/nodes/RuntimeReadiness
 import { RuntimeInventoryTable } from '@/components/views/nodes/RuntimeInventoryTable'
 import { RuntimeAddDrawer, type RuntimeAddTab } from '@/components/nodes/RuntimeAddDrawer'
 import { LogRuntimeFlow, type LogRuntimeInstanceView } from '@/components/views/nodes/LogRuntimeFlow'
+import NodeMcbotRuntime from './NodeMcbotRuntime'
 import NodeLogAcqPanel from '@/components/logs/NodeLogAcqPanel'
 import type { NodeInfo } from '@/lib/nodes/node-types'
 
@@ -238,8 +239,13 @@ export default function NodeRuntimeWorkspace({ node, sub, onSub }: NodeRuntimeWo
           <Settings2 className="mr-1 inline size-3.5" aria-hidden />
           {t('nodes.runtime.sub.logAcq', '采集规则')}
         </Segment>
+        <Segment active={sub === 'mcbot'} onClick={() => onSub('mcbot')} data-testid="runtime-sub-mcbot">
+          <Bot className="mr-1 inline size-3.5" aria-hidden />
+          {t('nodes.runtime.mcbot.title')}
+        </Segment>
       </Segments>
 
+      {sub === 'mcbot' && <NodeMcbotRuntime key={node.id} node={node} />}
       {sub === 'inventory' && (
         <Panel title={t('nodes.runtime.inventoryTitle', '运行时清单')}>
           {jdksQ.isError ? (

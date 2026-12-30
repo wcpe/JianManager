@@ -327,8 +327,55 @@ func (h *NodeHandler) RegisterRoutes(rg *gin.RouterGroup) {
 		nodes.DELETE("/archived/:id", h.PurgeArchived)
 		nodes.GET("/:id", h.Get)
 		nodes.GET("/:id/metrics", h.Metrics)
+		nodes.GET("/:id/mcbot", h.Mcbot)
+		nodes.POST("/:id/mcbot", h.Mcbot)
 		nodes.POST("/:id/maintenance", h.Maintenance)
 		nodes.POST("/:id/drain", h.Drain)
 		nodes.DELETE("/:id", h.Delete)
 	}
+}
+
+// Mcbot 查看或更新节点上已安装的原生 Bot 程序。
+func (h *NodeHandler) Mcbot(c *gin.Context) {
+	if !requireNodeManage(c) || !requireUserTokenCapability(c, service.AgentCapabilityNodeOperate) {
+		return
+	}
+	id, err := parseID(c)
+	if err != nil {
+		return
+	}
+	var update *service.McbotUpdate
+	if c.Request.Method == http.MethodPost {
+		update = &service.McbotUpdate{}
+		if err = c.ShouldBindJSON(update); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "请确认 mcbot 版本和摘要"})
+			return
+		}
+	}
+	result, err := h.nodeSvc.ManageMcbot(c.Request.Context(), id, update)
+	if update != nil {
+		detail := map[string]any{"success": err == nil, "updated": result != nil && result.Updated}
+		if result != nil {
+			detail["version"] = result.CurrentVersion
+		}
+		h.recordNodeAudit(c, "node.mcbot.update", strconv.FormatUint(uint64(id), 10), detail)
+	}
+	if err != nil {
+		code := http.StatusUnprocessableEntity
+		switch {
+		case errors.Is(err, service.ErrNodeNotFound):
+			code = http.StatusNotFound
+		case errors.Is(err, service.ErrMcbotBusy):
+			code = http.StatusConflict
+		case errors.Is(err, service.ErrMcbotConfirmation):
+			code = http.StatusBadRequest
+		case errors.Is(err, service.ErrMcbotUnsupported):
+			code = http.StatusNotImplemented
+		case errors.Is(err, service.ErrMcbotUnavailable):
+			code = http.StatusServiceUnavailable
+		}
+		c.JSON(code, gin.H{"error": "MCBOT_OPERATION_FAILED", "message": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, result)
 }

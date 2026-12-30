@@ -19,11 +19,12 @@ type BotLoadReservationLease struct {
 
 // BotLoadReservationStore 维护 run→node/count 的 60 秒进程内软预留。
 type BotLoadReservationStore struct {
-	mu       sync.Mutex
-	clock    BotLoadClock
-	ttl      time.Duration
-	revision uint64
-	leases   map[uint]BotLoadReservationLease
+	mu             sync.Mutex
+	clock          BotLoadClock
+	ttl            time.Duration
+	revision       uint64
+	leases         map[uint]BotLoadReservationLease
+	runtimeUpdates map[uint]bool
 }
 
 // NewBotLoadReservationStore 创建软预留存储；CP 重启丢失是接受的边界。
@@ -71,6 +72,9 @@ func (s *BotLoadReservationStore) validateReplacementLocked(runID uint, desired,
 		if count < 0 {
 			return ErrBotLoadPreflightInvalid
 		}
+		if count > 0 && s.runtimeUpdates[nodeID] {
+			return fmt.Errorf("%w: 节点 %d 正在更新 mcbot", ErrBotLoadReservationCapacity, nodeID)
+		}
 		if usedByOthers[nodeID]+count > limits[nodeID] {
 			return fmt.Errorf("%w: 节点 %d 需要 %d，剩余 %d", ErrBotLoadReservationCapacity, nodeID, count, max(0, limits[nodeID]-usedByOthers[nodeID]))
 		}
@@ -109,6 +113,11 @@ func (s *BotLoadReservationStore) RestoreIfCurrent(runID uint, currentRevision u
 	if previous.RunID == 0 || len(previous.Reservations) == 0 || !previous.ExpiresAt.After(s.clock.Now()) {
 		delete(s.leases, runID)
 		return true
+	}
+	for id, n := range previous.Reservations {
+		if n > 0 && s.runtimeUpdates[id] {
+			return false
+		}
 	}
 	s.leases[runID] = cloneBotLoadLease(previous)
 	return true

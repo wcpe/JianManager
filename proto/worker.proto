@@ -399,6 +399,8 @@ service WorkerService {
   rpc CreateWorldBackup(CreateWorldBackupRequest) returns (CreateWorldBackupResponse);
   // Velocity 探针只接受校验过的制品引用和托管身份，旧节点不能回退到后端部署。
   rpc DeployVelocityProbe(DeployServerProbeRequest) returns (DeployServerProbeResponse);
+  // ManageMcbot 核对节点原生 Bot 程序；更新时只接受上次检查确认的官方稳定版。
+  rpc ManageMcbot(ManageMcbotRequest) returns (ManageMcbotResponse);
 }
 
 // === 注册 ===
@@ -3397,4 +3399,21 @@ message WorkerManagement {
   string sub = 6; // SubState
   string autostart = 7; // UnitFileState
   string restart = 8; // Restart
+}
+
+// 未指定更新时只检查。调用方不能选择下载地址、写入位置或执行参数。
+message ManageMcbotRequest {
+  bool update = 1;
+  string version = 2;
+  string sha256 = 3;
+}
+
+message ManageMcbotResponse {
+  string current_version = 1;
+  string latest_version = 2;
+  string sha256 = 3;
+  string platform = 4;
+  bool update_available = 5;
+  bool busy = 6;
+  bool updated = 7;
 }
