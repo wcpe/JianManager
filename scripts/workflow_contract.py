@@ -73,6 +73,21 @@ def check_cfr(job):
                 "反编译准备和验收必须执行，失败必须阻断")
 
 
+def check_release_jdk(job, java_version):
+    """内嵌反编译器后，执行全量 Go 测试的独立任务需要 javac。"""
+    setup = "actions/setup-java@v6"
+    options = action(job, setup)
+    require(java_version == "21" and options.get("java-version") == "${{ env.JAVA_VERSION }}",
+            "发布测试需要与构建一致的 Java 21")
+    require(options.get("java-package", "jdk") == "jdk", "发布测试需要完整 JDK")
+    java = next(step for step in job["steps"] if step.get("uses") == setup)
+    verify = command(job, "go test ./...")
+    require(job["steps"].index(java) < job["steps"].index(verify), "先安装 JDK 再测试")
+    for step in (java, verify):
+        require(step.get("continue-on-error", "false") == "false" and "if" not in step,
+                "JDK 安装和发布测试不能跳过或忽略错误")
+
+
 def check_jobs(ci, qodana, config):
     quality = ci["go-quality"]
     check_go(quality)
@@ -143,6 +158,7 @@ def main():
     check_triggers(ci["on"], release["on"], qodana["on"])
     check_jobs(ci["jobs"], qodana["jobs"], load("qodana-client-updater.yaml"))
     jobs = release["jobs"]
+    check_release_jdk(jobs["go-test"], release["env"]["JAVA_VERSION"])
     require(action(jobs["metadata"], "actions/checkout@v7").get("fetch-depth") == "0", "元数据需完整历史")
     for job in jobs.values():
         for step in job.get("steps", []):

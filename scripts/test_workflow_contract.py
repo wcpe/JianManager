@@ -2,7 +2,7 @@
 
 import unittest
 
-from workflow_contract import check_cfr, check_cursor_sample, check_dependencies, check_targets, check_triggers, check_windows, command
+from workflow_contract import check_cfr, check_cursor_sample, check_dependencies, check_release_jdk, check_targets, check_triggers, check_windows, command
 
 
 class WorkflowContractTest(unittest.TestCase):
@@ -31,6 +31,23 @@ class WorkflowContractTest(unittest.TestCase):
         for extra in ({"pull_request": {}}, {"push": ci["push"]}, {"push": {"tags": ["*"]}}):
             with self.subTest(extra=extra), self.assertRaises(ValueError):
                 check_triggers(ci, {**release, **extra}, ci)
+
+    def test_release_go_job_needs_its_own_jdk(self):
+        java = {"uses": "actions/setup-java@v6", "with": {
+            "distribution": "temurin", "java-version": "${{ env.JAVA_VERSION }}",
+        }}
+        verify = {"run": "go build ./...\ngo vet ./...\ngo test ./..."}
+        check_release_jdk({"steps": [java, verify]}, "21")
+        for steps in ([verify], [verify, java], [java, java, verify],
+                      [{**java, "if": "false"}, verify],
+                      [{**java, "continue-on-error": "true"}, verify],
+                      [java, {**verify, "if": "false"}],
+                      [{**java, "with": {**java["with"], "java-package": "jre"}}, verify],
+                      [{**java, "with": {**java["with"], "java-version": "8"}}, verify]):
+            with self.subTest(steps=steps), self.assertRaises(ValueError):
+                check_release_jdk({"steps": steps}, "21")
+        with self.assertRaises(ValueError):
+            check_release_jdk({"steps": [java, verify]}, "17")
 
     def test_commands(self):
         task = {"run": "echo hi\ngo   build  './...' # 编译"}
