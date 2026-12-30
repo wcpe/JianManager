@@ -98,6 +98,7 @@ func TestBindLaunchCgroupCreatesOnlyEmptyLimitedLeaf(t *testing.T) {
 	dir := filepath.Dir(leaf)
 	putControl(t, dir, "cgroup.subtree_control", "memory")
 	putControl(t, leaf, "cgroup.events", "populated 0")
+	putControl(t, leaf, "memory.events", "oom 0\noom_kill 0")
 	cmd := exec.Command("unused")
 	f, err := BindLaunchCgroup(cmd, "a", 0, 40)
 	require.NoError(t, err)
@@ -308,20 +309,22 @@ func TestProtectedLaunchReadbackAndAutoRestart(t *testing.T) {
 	_, _, leaf := memoryTree(t)
 	own := filepath.Join(filepath.Dir(testWorkerGroup), daemonCgroupDirName, "a")
 	ownCgroupReader = func() (string, error) { return own, nil }
-	require.NoError(t, verifyWrapperLimit("", 0))
-	require.Error(t, verifyWrapperLimit("", 64))
+	require.NoError(t, verifyWrapperLimit("", 0, 0))
+	require.Error(t, verifyWrapperLimit("", 0, 64))
 	require.Error(t, verifyMemoryLimit("", 64))
 	for _, entry := range []struct{ name, value, wrong string }{
 		{"memory.max", "67108864", "max"}, {"memory.swap.max", "0", "max"}, {"memory.oom.group", "1", "0"},
 	} {
-		require.ErrorContains(t, verifyWrapperLimit(leaf, 64), entry.name)
+		require.ErrorContains(t, verifyWrapperLimit(leaf, 0, 64), entry.name)
 		putControl(t, leaf, entry.name, entry.wrong)
-		require.ErrorContains(t, verifyWrapperLimit(leaf, 64), "未生效")
+		require.ErrorContains(t, verifyWrapperLimit(leaf, 0, 64), "未生效")
 		putControl(t, leaf, entry.name, entry.value)
 	}
-	require.NoError(t, verifyWrapperLimit(leaf, 64))
+	require.ErrorContains(t, verifyWrapperLimit(leaf, 0, 64), "oom_kill")
+	putControl(t, leaf, "memory.events", "oom 0\noom_kill 0")
+	require.NoError(t, verifyWrapperLimit(leaf, 0, 64))
 	ownCgroupReader = func() (string, error) { return testWorkerGroup, nil }
-	require.ErrorContains(t, verifyWrapperLimit(leaf, 64), "不在")
+	require.ErrorContains(t, verifyWrapperLimit(leaf, 0, 64), "不在")
 	// 自动重启走同一复核。在核实失败时不构建业务命令，也不写工作目录。
 	w := &Wrapper{cfg: WrapperConfig{InstanceUUID: "a", HardMemoryMB: 64, WorkDir: t.TempDir()}, cgroupDir: leaf}
 	require.ErrorContains(t, w.startJava(), "拒绝启动")
@@ -329,7 +332,7 @@ func TestProtectedLaunchReadbackAndAutoRestart(t *testing.T) {
 	require.Nil(t, w.javaCmd)
 	require.NoFileExists(t, filepath.Join(w.cfg.WorkDir, ".env"))
 	ownCgroupReader = func() (string, error) { return "", os.ErrPermission }
-	require.ErrorIs(t, verifyWrapperLimit(leaf, 64), os.ErrPermission)
+	require.ErrorIs(t, verifyWrapperLimit(leaf, 0, 64), os.ErrPermission)
 }
 
 func TestProbeExistingControlDoesNotChangeRunningLeaf(t *testing.T) {
@@ -339,6 +342,14 @@ func TestProbeExistingControlDoesNotChangeRunningLeaf(t *testing.T) {
 	putControl(t, leaf, "memory.max", "1073741824")
 	putControl(t, leaf, "memory.swap.max", "0")
 	putControl(t, leaf, "memory.oom.group", "1")
+	require.ErrorContains(t, checkExistingControls(leaf, 0, 64), "cgroup.events")
+	putControl(t, leaf, "cgroup.events", "frozen 0")
+	require.ErrorContains(t, checkExistingControls(leaf, 0, 64), "cgroup.events")
+	putControl(t, leaf, "cgroup.events", "populated 1\nfrozen 0")
+	require.ErrorContains(t, checkExistingControls(leaf, 0, 64), "oom_kill")
+	putControl(t, leaf, "memory.events", "oom 0")
+	require.ErrorContains(t, checkExistingControls(leaf, 0, 64), "oom_kill")
+	putControl(t, leaf, "memory.events", "oom 0\noom_kill 7")
 	require.NoError(t, checkExistingControls(leaf, 0, 64))
 	require.ErrorContains(t, checkExistingControls(leaf, 2, 64), "cpu.max")
 	for key, value := range map[string]string{"cgroup.procs": "328\n", "memory.max": "1073741824\n", "memory.swap.max": "0\n", "memory.oom.group": "1\n"} {
@@ -390,6 +401,7 @@ func TestWrapperRetryRespectsUpdatedParentCapacity(t *testing.T) {
 	putControl(t, leaf, "memory.swap.max", "0")
 	putControl(t, leaf, "memory.oom.group", "1")
 	putControl(t, leaf, "memory.current", "4194304")
+	putControl(t, leaf, "memory.events", "oom 0\noom_kill 0")
 	putControl(t, parent, "memory.high", "134217728")
 	putControl(t, parent, "memory.current", "100663296")
 	w := &Wrapper{cfg: WrapperConfig{InstanceUUID: "a", HardMemoryMB: 64, StartCommand: "exit 0", WorkDir: filepath.Join(t.TempDir(), "absent")}, cgroupDir: leaf, crashCount: 1}
@@ -397,4 +409,115 @@ func TestWrapperRetryRespectsUpdatedParentCapacity(t *testing.T) {
 	require.False(t, w.javaStarting)
 	require.Nil(t, w.javaCmd)
 	require.NoDirExists(t, w.cfg.WorkDir)
+}
+
+// 即使内存保护完好，已经丢失的实例 CPU 配额也不能悄悄放行下一代业务进程。
+func TestWrapperCPUQuotaDriftPreventsSpawn(t *testing.T) {
+	for _, tc := range []struct {
+		name, cpuMax string
+		hardMB       int64
+		retry        bool
+	}{
+		{"removed", "", 64, true},
+		{"unlimited", "max 100000", 64, true},
+		{"loosened", "90000 100000", 64, true},
+		{"smallerPeriod", "50000 50000", 64, true},
+		{"invalid", "no-quota", 64, false},
+		{"cpuOnly", "max 100000", 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, leaf := memoryTree(t)
+			ownCgroupReader = func() (string, error) {
+				return filepath.Join(filepath.Dir(testWorkerGroup), daemonCgroupDirName, "a"), nil
+			}
+			for k, v := range map[string]string{"memory.max": "67108864", "memory.swap.max": "0", "memory.oom.group": "1", "memory.current": "0"} {
+				putControl(t, leaf, k, v)
+			}
+			putControl(t, leaf, "memory.events", "oom 0\noom_kill 0")
+			if tc.cpuMax != "" {
+				putControl(t, leaf, "cpu.max", tc.cpuMax)
+			}
+			dir := t.TempDir()
+			cfg := WrapperConfig{PIDDir: dir, InstanceUUID: "a", CPULimit: .5, HardMemoryMB: tc.hardMB, WorkDir: filepath.Join(dir, "absent"), StartCommand: "exit 0"}
+			w := &Wrapper{cfg: cfg, cgroupDir: leaf}
+			if tc.retry {
+				w.crashCount = 1
+			}
+			require.ErrorContains(t, w.startJava(), "cpu.max")
+			require.False(t, w.javaStarting)
+			require.Nil(t, w.javaCmd)
+			require.NoFileExists(t, filepath.Join(dir, "a.oom.json"))
+			data, err := os.ReadFile(filepath.Join(dir, "cgroup-isolation-failures", "a.json"))
+			require.NoError(t, err)
+			var event cgroupIsolationFailureReceipt
+			require.NoError(t, json.Unmarshal(data, &event))
+			require.Equal(t, 0.5, event.CPULimit)
+			require.Equal(t, "cgroup.isolate_failed", event.Action)
+			require.Contains(t, event.Error, "cpu.max")
+		})
+	}
+}
+
+// 不因上级 CPU 限流、内存单独委托、等效周期或更严格的管理员限制而误拒绝。
+func TestCPUQuotaReadbackHonorsEffectiveRate(t *testing.T) {
+	parent, _, leaf := memoryTree(t)
+	putControl(t, parent, "cpu.max", "12500 100000")
+	putControl(t, parent, "cpu.weight", "50")
+	putControl(t, parent, "cpu.stat", "nr_periods 100\nnr_throttled 99")
+	require.NoError(t, verifyLaunchLimits(leaf, 0, 0))
+	require.ErrorContains(t, verifyLaunchLimits(leaf, .5, 0), "cpu.max")
+	for _, v := range []string{"50000 100000", "25000 50000", "40000 100000", "100000 200000"} {
+		putControl(t, leaf, "cpu.max", v)
+		require.NoError(t, verifyLaunchLimits(leaf, .5, 0), v)
+		raw, err := os.ReadFile(filepath.Join(leaf, "cpu.max"))
+		require.NoError(t, err)
+		require.Equal(t, v+"\n", string(raw))
+	}
+	for _, v := range []string{"max 100000", "50001 100000", "1000 0", "-1 100000", "0 100000", "1000 1000001", "2000 100000 extra", "18446744073709551615 100000"} {
+		putControl(t, leaf, "cpu.max", v)
+		require.ErrorContains(t, verifyLaunchLimits(leaf, .5, 0), "cpu.max", v)
+	}
+	for _, v := range []float64{-1, .001, math.NaN(), math.Inf(1), math.MaxFloat64} {
+		require.Error(t, writeCgroupLimits(leaf, v, 0))
+	}
+}
+
+func TestWrapperCPUOnlyRequiresMembership(t *testing.T) {
+	_, _, leaf := memoryTree(t)
+	putControl(t, leaf, "cpu.max", "50000 100000")
+	require.ErrorContains(t, verifyWrapperLimit(leaf, .5, 0), "不在")
+	ownCgroupReader = func() (string, error) {
+		return filepath.Join(filepath.Dir(testWorkerGroup), daemonCgroupDirName, "a"), nil
+	}
+	require.NoError(t, verifyWrapperLimit(leaf, .5, 0))
+	require.ErrorContains(t, verifyWrapperLimit(leaf, .5, 64), "memory.max")
+}
+
+func TestExistingGroupWriteOnlyLimitsCannotPassPreflight(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("需要非特权账户才能验证只写权限")
+	}
+	_, _, leaf := memoryTree(t)
+	for file, text := range map[string]string{
+		"cgroup.procs": "328", "cgroup.events": "populated 1", "memory.events": "oom 0\noom_kill 0",
+		"cpu.max": "50000 100000", "memory.max": "67108864", "memory.swap.max": "0", "memory.oom.group": "1",
+	} {
+		putControl(t, leaf, file, text)
+	}
+	require.NoError(t, checkExistingControls(leaf, .5, 64))
+	for _, name := range []string{"cpu.max", "memory.max", "memory.swap.max", "memory.oom.group"} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(leaf, name)
+			original, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.NoError(t, os.Chmod(path, 0200))
+			err = checkExistingControls(leaf, .5, 64)
+			require.NoError(t, os.Chmod(path, 0600))
+			require.ErrorIs(t, err, os.ErrPermission)
+			require.ErrorContains(t, err, name)
+			got, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.Equal(t, original, got)
+		})
+	}
 }

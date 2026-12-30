@@ -171,17 +171,44 @@ func prepareCgroup(dir string, cpuLimit float64, hardMB int64) error {
 
 const cgroupCPUPeriodUS int64 = 100000
 
-func checkEmptyCgroup(dir string) error {
+// 写入和读回使用相同的微秒取整规则。Linux CPU 带宽配额至少为 1 ms。
+func cpuQuotaUS(cores float64) (int64, error) {
+	if cores == 0 {
+		return 0, nil
+	}
+	quota := math.Ceil(cores * float64(cgroupCPUPeriodUS))
+	if math.IsNaN(quota) || quota < 1000 || quota >= float64(math.MaxInt64) {
+		return 0, fmt.Errorf("非法 CPU 限制，cpu.max 的配额必须至少为 1 毫秒且可表示")
+	}
+	return int64(quota), nil
+}
+
+// cgroupPopulated 在停止前也可调用，先确认下一代能够读取空闲状态。
+func cgroupPopulated(dir string) (bool, error) {
 	data, err := os.ReadFile(filepath.Join(dir, "cgroup.events"))
 	if err != nil {
-		return fmt.Errorf("无法确认实例 cgroup 空闲: %w", err)
+		return false, fmt.Errorf("无法读取实例 cgroup.events: %w", err)
 	}
-	for _, line := range strings.Split(string(data), "\n") {
-		if strings.TrimSpace(line) == "populated 0" {
-			return nil
+	for line := range strings.SplitSeq(string(data), "\n") {
+		switch strings.TrimSpace(line) {
+		case "populated 0":
+			return false, nil
+		case "populated 1":
+			return true, nil
 		}
 	}
-	return fmt.Errorf("实例 cgroup 非空或状态未知，拒绝修改在用资源限额")
+	return false, fmt.Errorf("无法确认 cgroup.events 中的实例占用状态")
+}
+
+func checkEmptyCgroup(dir string) error {
+	populated, err := cgroupPopulated(dir)
+	if err != nil {
+		return err
+	}
+	if populated {
+		return fmt.Errorf("实例 cgroup 非空，拒绝修改在用资源限额")
+	}
+	return nil
 }
 
 // enableCgroupControllers makes the requested controllers available to a newly created
@@ -208,7 +235,7 @@ func enableCgroupControllers(parent string, cpu, memory bool) error {
 		return nil
 	}
 	if err := os.WriteFile(path, []byte(strings.Join(missing, " ")), 0o644); err != nil {
-		return fmt.Errorf("启用 %s 的 cgroup 控制器失败: %w", parent, err)
+		return fmt.Errorf("无法为 %s 启用 cgroup 控制器 %s，请检查上级委托: %w", parent, strings.Join(missing, " "), err)
 	}
 	return nil
 }
@@ -216,18 +243,15 @@ func enableCgroupControllers(parent string, cpu, memory bool) error {
 // writeCgroupLimits 只接受已经过启动预算换算的硬上限，不在这里二次增加余量。
 // 组内超限时同时回收 wrapper 与 Java，不允许实例通过 swap 挤占宿主 IO。
 func writeCgroupLimits(dir string, cpuLimit float64, hardMB int64) error {
-	if cpuLimit < 0 || math.IsNaN(cpuLimit) || math.IsInf(cpuLimit, 0) {
-		return fmt.Errorf("非法 CPU 限制 %.3f", cpuLimit)
+	quota, err := cpuQuotaUS(cpuLimit)
+	if err != nil {
+		return err
 	}
 	if hardMB < 0 || hardMB > math.MaxInt64/bytesPerMiB {
 		return fmt.Errorf("非法内存限制 %d MiB", hardMB)
 	}
 	cpuValue := "max " + fmt.Sprint(cgroupCPUPeriodUS)
-	if cpuLimit > 0 {
-		quota := int64(math.Ceil(cpuLimit * float64(cgroupCPUPeriodUS)))
-		if quota < 1 {
-			quota = 1
-		}
+	if quota > 0 {
 		cpuValue = fmt.Sprintf("%d %d", quota, cgroupCPUPeriodUS)
 	}
 	memoryValue, swapValue, groupValue := "max", "max", "0"

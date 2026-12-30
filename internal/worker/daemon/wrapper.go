@@ -186,6 +186,12 @@ const (
 	StateCrashed  InstanceState = "CRASHED"
 )
 
+func (w *Wrapper) reportIsolationFailure(cause error) {
+	receiptErr := writeCgroupIsolationFailureReceipt(w.cfg.PIDDir, w.cfg.InstanceUUID, w.cfg.CPULimit, w.cfg.MemLimitMB, cause)
+	slog.Warn("daemon 实例 cgroup 隔离或限额校验失败",
+		"action", "cgroup.isolate_failed", "instanceId", w.cfg.InstanceUUID, "error", cause, "receiptError", receiptErr)
+}
+
 func (w *Wrapper) run(ready chan<- struct{}) error {
 	// 先把自身迁出 Worker 的 systemd 单元 cgroup（见 cgroup.go：2026-10-01「每次重启拖倒全部实例」
 	// 事故的根因是 KillMode=control-group 对整个单元 cgroup 发 SIGTERM，setsid 逃不出 cgroup）。
@@ -193,9 +199,7 @@ func (w *Wrapper) run(ready chan<- struct{}) error {
 	// 位置是硬约束：必须在 startJava 之前——子进程 fork 时继承父进程当时的 cgroup，先迁后生才能让
 	// java（及 sh -c 包裹）一并落在隔离目录内，一起免疫单元级 SIGTERM。配置硬限时失败必须退出。
 	if dir, err := EscapeWorkerUnitCgroupWithLimits(w.cfg.InstanceUUID, w.cfg.CPULimit, w.cfg.MemLimitMB); err != nil {
-		receiptErr := writeCgroupIsolationFailureReceipt(w.cfg.PIDDir, w.cfg.InstanceUUID, w.cfg.CPULimit, w.cfg.MemLimitMB, err)
-		slog.Warn("daemon 子树迁出 Worker 单元 cgroup 失败，保持原有 cgroup（重启系统单元时会被连坐）",
-			"action", "cgroup.isolate_failed", "instanceId", w.cfg.InstanceUUID, "error", err, "receiptError", receiptErr)
+		w.reportIsolationFailure(err)
 		if w.cfg.CPULimit > 0 || w.cfg.MemLimitMB > 0 || w.cfg.HardMemoryMB > 0 {
 			return fmt.Errorf("配置 daemon cgroup 硬限制失败: %w", err)
 		}
@@ -339,14 +343,16 @@ func (w *Wrapper) startJava() error {
 	retrying := w.crashCount > 0
 	w.mu.Unlock()
 
-	guardErr := verifyWrapperLimit(w.cgroupDir, w.cfg.HardMemoryMB)
-	if guardErr == nil && retrying {
+	guardErr := verifyWrapperLimit(w.cgroupDir, w.cfg.CPULimit, w.cfg.HardMemoryMB)
+	if guardErr != nil {
+		w.reportIsolationFailure(guardErr)
+	} else if retrying {
 		guardErr = checkRetryBudget(w.cgroupDir, w.cfg)
 	}
 	if guardErr != nil {
 		w.finishJavaStarting()
 		w.setState(StateCrashed)
-		return fmt.Errorf("无法确认内存保护，拒绝启动业务进程: %w", guardErr)
+		return fmt.Errorf("无法确认资源保护，拒绝启动业务进程: %w", guardErr)
 	}
 	baseline := memoryBaseline(w.cgroupDir)
 	cmd := buildJavaCmd(w.cfg)

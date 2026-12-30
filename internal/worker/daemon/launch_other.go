@@ -13,4 +13,4 @@ func BindLaunchCgroup(*exec.Cmd, string, float64, int64) (*os.File, error) { ret
 
 // ProbeLaunchCgroup 非 Linux 平台沿用既有启动方式。
 func ProbeLaunchCgroup(context.Context, string, float64, int64) error { return nil }
-func verifyWrapperLimit(string, int64) error                          { return nil }
+func verifyWrapperLimit(string, float64, int64) error                 { return nil }

@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"math/bits"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -66,6 +68,56 @@ func verifyMemoryLimit(dir string, hardMB int64) error {
 	return nil
 }
 
+// 独立内存限制生效后，wrapper 和业务进程可能被一起回收。必须能在
+// 启动前取得本组的基线，不能拿父组的 OOM 或业务退出码代替。
+func checkOOMAccounting(dir string, hardMB int64) error {
+	if hardMB > 0 {
+		if _, _, ok := memoryEvents(dir); !ok {
+			return errors.New("无法读取实例组 oom_kill 计数，请检查 memory 控制器和读权限")
+		}
+	}
+	return nil
+}
+
+// verifyLaunchLimits 检查实际叶组。用户 slice 可独立限流，不能把父组的
+// CPU 配额、权重或累计限流次数当作本实例的 cpu.max。
+func verifyLaunchLimits(dir string, cpu float64, hardMB int64) error {
+	if err := verifyMemoryLimit(dir, hardMB); err != nil {
+		return err
+	}
+	if err := checkOOMAccounting(dir, hardMB); err != nil {
+		return err
+	}
+	want, err := cpuQuotaUS(cpu)
+	if err != nil || want == 0 {
+		return err
+	}
+	if dir == "" {
+		return errors.New("缺少实例 cgroup，无法确认 cpu.max")
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "cpu.max"))
+	if err != nil {
+		return fmt.Errorf("无法读取实例 cpu.max: %w", err)
+	}
+	fields := strings.Fields(string(raw))
+	if len(fields) != 2 || fields[0] == "max" {
+		return fmt.Errorf("实例 cpu.max 未生效，要求上限 %d/%d", want, cgroupCPUPeriodUS)
+	}
+	quota, qerr := strconv.ParseUint(fields[0], 10, 64)
+	period, perr := strconv.ParseUint(fields[1], 10, 64)
+	if qerr != nil || perr != nil || quota < 1000 || period < 1000 || period > 1000000 {
+		return errors.New("实例 cpu.max 读数无效")
+	}
+	// 管理员可能采用另一周期或更严格的限制。按配额与周期的比值比较，
+	// 交叉相乘使用完整乘积，避免大数溢出。只读复核，不覆盖现有设置。
+	hi, lo := bits.Mul64(quota, uint64(cgroupCPUPeriodUS))
+	wantHi, wantLo := bits.Mul64(uint64(want), period)
+	if hi > wantHi || (hi == wantHi && lo > wantLo) {
+		return fmt.Errorf("实例 cpu.max 已放宽，要求上限 %d/%d，读到 %d/%d", want, cgroupCPUPeriodUS, quota, period)
+	}
+	return nil
+}
+
 // BindLaunchCgroup 在空叶组中设置并核实硬限。调用方保持 fd 到 Start 返回。
 func BindLaunchCgroup(cmd *exec.Cmd, id string, cpu float64, hardMB int64) (*os.File, error) {
 	if cpu == 0 && hardMB == 0 {
@@ -82,7 +134,7 @@ func bindCgroup(cmd *exec.Cmd, dir string, cpu float64, hardMB int64) (*os.File,
 	if err := prepareCgroup(dir, cpu, hardMB); err != nil {
 		return nil, err
 	}
-	if err := verifyMemoryLimit(dir, hardMB); err != nil {
+	if err := verifyLaunchLimits(dir, cpu, hardMB); err != nil {
 		return nil, err
 	}
 	fd, err := os.Open(dir)
@@ -97,17 +149,34 @@ func bindCgroup(cmd *exec.Cmd, dir string, cpu float64, hardMB int64) (*os.File,
 	return fd, nil
 }
 
-// checkExistingControls 只打开既有文件核验写权限，禁止 O_TRUNC、O_CREATE 或试写。
-// 同一父组下单独收紧了某个实例的权限时，仅验证临时组会误停旧进程。
+// checkExistingControls 复核实际叶组的目录、占用状态、限额文件和 OOM 基线。
+// 只打开文件确认所需读写权限，不截断、不创建、不试写，不要求旧实例组已空。
 func checkExistingControls(dir string, cpu float64, hardMB int64) error {
-	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+	group, err := os.Open(dir)
+	if errors.Is(err, os.ErrNotExist) {
 		return nil
-	} else if err != nil {
+	}
+	if err != nil {
+		return fmt.Errorf("无法打开当前实例 cgroup 目录，请检查委托权限: %w", err)
+	}
+	if err := group.Close(); err != nil {
+		return err
+	}
+	if _, err := cgroupPopulated(dir); err != nil {
+		return err
+	}
+	if err := checkOOMAccounting(dir, hardMB); err != nil {
 		return err
 	}
 	for _, key := range []string{"cgroup.procs", "cpu.max", "memory.max", "memory.swap.max", "memory.oom.group"} {
-		f, err := os.OpenFile(filepath.Join(dir, key), os.O_WRONLY, 0)
-		if errors.Is(err, os.ErrNotExist) && ((key == "cpu.max" && cpu == 0) || (strings.HasPrefix(key, "memory.") && hardMB == 0)) {
+		optional := (key == "cpu.max" && cpu == 0) || (strings.HasPrefix(key, "memory.") && hardMB == 0)
+		flags := os.O_WRONLY
+		if !optional && key != "cgroup.procs" {
+			// 下一代先写入再读回。只核实可写会在原进程停止后才发现不可读。
+			flags = os.O_RDWR
+		}
+		f, err := os.OpenFile(filepath.Join(dir, key), flags, 0)
+		if errors.Is(err, os.ErrNotExist) && optional {
 			continue
 		}
 		if err != nil {
@@ -121,8 +190,8 @@ func checkExistingControls(dir string, cpu float64, hardMB int64) error {
 }
 
 // verifyWrapperLimit 核对当前进程所属组，避免自动重启时已被迁走却沿用原目录的读数。
-func verifyWrapperLimit(dir string, hardMB int64) error {
-	if hardMB == 0 {
+func verifyWrapperLimit(dir string, cpu float64, hardMB int64) error {
+	if cpu == 0 && hardMB == 0 {
 		return nil
 	}
 	own, err := ownCgroupReader()
@@ -132,7 +201,7 @@ func verifyWrapperLimit(dir string, hardMB int64) error {
 	if dir == "" || cgroupFSPath(own) != dir {
 		return fmt.Errorf("wrapper 当前不在已核实的实例 cgroup")
 	}
-	return verifyMemoryLimit(dir, hardMB)
+	return verifyLaunchLimits(dir, cpu, hardMB)
 }
 
 // ProbeLaunchCgroup 不能用版本号或权限位猜测 clone3 是否可用。预检和停旧服前
