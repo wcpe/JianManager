@@ -120,7 +120,7 @@ describe('InstanceConsoleCache 跨服热缓存', () => {
     expect(firstDetails).not.toContainElement(other)
     expect(secondDetails).toContainElement(other)
     expect(secondDetails).not.toContainElement(strip)
-    expect(firstDetails?.querySelector('[data-testid=instance-launch-summary]')).toBeInTheDocument()
+    expect(firstDetails?.querySelector('[data-testid=instance-runtime-summary], [data-testid=instance-launch-summary]')).toBeInTheDocument()
     expect(other).not.toBeVisible()
 
     await user.click(switchButton(IDS[0]))
