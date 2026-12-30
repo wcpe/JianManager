@@ -356,7 +356,7 @@ class Lifecycle:
 
     def reject_unmanaged_bot(self):
         path = self.worker / "worker.yml"
-        check(self.state("worker") is None and path.resolve() == path, "unregistered worker fixture")
+        check(self.state("worker") is None and path.is_absolute() and path.parent.is_dir(), "unregistered worker fixture")
         original = path.read_bytes()
         check(b"bot_worker:" not in original, "bot already configured")
         # A different configured path must be refused by the registration
