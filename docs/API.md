@@ -1803,6 +1803,14 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 | `GET /api/v1/gitops/topology/approvals/:id/preview` | 复核人持有 `approval.decide`，参数为待审批单 ID | 200，复算差异并核对审批冻结摘要 |
 | `POST /api/v1/approvals/:id/approve` 或 `/reject` | 默认由拥有 `approval.decide` 的另一位用户人工操作，首次非生产发布的管理员逐单授权见下文 | 沿用审批中心，执行结果由 `GET /api/v1/approvals/:id` 查询 |
 
+#### 命名空间拓扑对账
+
+需要 `instance.read` 与 `release.read`。控制面启用拓扑发布后提供以下只读接口。
+
+- `GET /api/v1/gitops/topology/namespaces` 返回 `namespaces` 数组，内容取自配置的命名空间白名单。
+- `GET /api/v1/gitops/topology/overview?namespace=<name>` 按实例权限返回 `rows`、来源状态、Git 提交、发布提交、修订号与核对时间。单行含期望和已发布归属、JM 注册代理、实际连接的代理及差异代码。范围受限时过滤不可见实例及连线。调用方不能传入远端地址、分支、路径或目标实例列表。
+- 来源不可用时仍返回可读的其他信息，`runtimeState=unavailable` 时不能据此判定机器离线。接口不会修改分组、标签、归属或路由。
+
 #### 开发模式的 MCP 发布
 
 开启 `server.dev_mode` 且已配置 Beacon 发布客户端时，MCP 提供两个工具。仅支持白名单内的 `test` 和 `dev`。调用者必须使用有效的 V2 Agent 令牌，签发人须为清单所属的有效平台管理员。所有目标都要在令牌授权范围内，实例的环境标签、命名空间、冻结身份和当前 Git 版本都要匹配。

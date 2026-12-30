@@ -30,7 +30,7 @@
 | [实例文件](console.md#实例文件) | `/instances/:id/files` | 独立打开文件管理，查找、上传和编辑文件 |
 | [文件回收站](console.md#文件回收站) | `/instances/:id/files/trash` | 找回误删文件或永久清理 |
 | [分组管理](servers.md#分组管理) | `/networks` | 建立服务器群组、分配成员角色和整组启停 |
-| [网络拓扑](servers.md#网络拓扑) | `/networks/topology` | 核对代理、后端、未分组实例与禁用连线 |
+| [网络拓扑](servers.md#网络拓扑) | `/networks/topology` | 核对代理、后端、禁用连线和 GitOps、Beacon 的归属差异 |
 | [超级工作台](workspace.md#超级工作台) | `/super` | 将多台服务器的终端与指标放在同一画布 |
 | [导播台](workspace.md#导播台) | `/director` | 用预设创建场景，切换或轮播值班画面 |
 
