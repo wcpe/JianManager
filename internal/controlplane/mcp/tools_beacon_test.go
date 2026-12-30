@@ -141,3 +141,34 @@ func TestBeaconTools_PullUnreachableReportsError(t *testing.T) {
 	require.NoError(t, db.Model(&model.InstanceGroupNode{}).Count(&groups).Error)
 	require.Zero(t, groups, "不可达时本地零改动")
 }
+
+func TestGitOpsTopologyToolsAreDevelopmentOnly(t *testing.T) {
+	p := beaconV2Principal()
+	p.TokenID = 9
+	for _, name := range []string{"gitops_topology_preview", "gitops_topology_apply"} {
+		spec, ok := findToolSpec(name)
+		require.True(t, ok)
+		require.NotEmpty(t, spec.Def.InputSchema)
+		for _, tool := range toolsForDeployment(p, false) {
+			require.NotEqual(t, name, tool.Name)
+		}
+		visible := false
+		for _, tool := range toolsForDeployment(p, true) {
+			if tool.Name == name {
+				visible = true
+			}
+		}
+		require.True(t, visible)
+		args := map[string]any{"manifestId": float64(11), "namespace": "test"}
+		if name == "gitops_topology_apply" {
+			args["planDigest"] = "invalid"
+		}
+		require.True(t, CallTool(t.Context(), ToolDeps{}, p, name, args).IsError)
+		require.True(t, CallTool(t.Context(), ToolDeps{DevMode: true}, p, name, args).IsError)
+		kind, id := toolTargetByName(name, args)
+		require.Equal(t, "release_manifest", kind)
+		require.Equal(t, "11", id)
+	}
+	_, err := service.CanDiscover(beaconReadOnlyPrincipal(), service.AgentActionGitOpsTopologyApply)
+	require.ErrorIs(t, err, service.ErrAgentForbidden)
+}

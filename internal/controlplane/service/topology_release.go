@@ -10,10 +10,11 @@ import (
 	"strconv"
 	"strings"
 
+	"gorm.io/gorm"
+
 	"github.com/wcpe/JianManager/internal/controlplane/gitops"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/controlplane/topology"
-	"gorm.io/gorm"
 )
 
 var (
@@ -59,6 +60,7 @@ type TopologyPlan struct {
 	Revision         uint64 `json:"revision"`
 	SourceCommit     string `json:"sourceCommit"`
 	ManifestDigest   string `json:"manifestDigest"`
+	SourcePath       string `json:"sourcePath"`
 }
 
 type TopologyPreview struct {
@@ -129,7 +131,7 @@ func (s *TopologyReleaseService) load(ctx context.Context, actor, id uint, op st
 			return empty, zero, gitops.ErrInputChanged
 		}
 	}
-	return TopologyPlan{Actor: actor, Operation: op, ManifestID: id, ReleaseDigest: release.Digest, EndpointDigest: s.client.EndpointDigest(), Namespace: release.Environment, SourceCommit: release.SourceCommit, ManifestDigest: fmt.Sprintf("%x", sha256.Sum256(raw))}, m, nil
+	return TopologyPlan{Actor: actor, Operation: op, ManifestID: id, ReleaseDigest: release.Digest, EndpointDigest: s.client.EndpointDigest(), Namespace: release.Environment, SourcePath: "environments/" + release.Environment + "/topology.yaml", SourceCommit: release.SourceCommit, ManifestDigest: fmt.Sprintf("%x", sha256.Sum256(raw))}, m, nil
 }
 
 func (s *TopologyReleaseService) checkRollback(ctx context.Context, p TopologyPlan) error {
@@ -253,6 +255,14 @@ func (s *TopologyReleaseService) execute(ctx context.Context, t *model.ApprovalT
 	if err != nil || !decider.Can("approval.decide") || (*t.DecidedByUserID == t.ApplicantUserID && !s.canReviewOwn(t)) {
 		return nil, ErrTopologyForbidden
 	}
+	return s.publish(ctx, approved, &t.ID, nil)
+}
+
+// publish 共用冻结输入、版本前置条件、Beacon 回读和本地回执，来源必须唯一。
+func (s *TopologyReleaseService) publish(ctx context.Context, approved TopologyPlan, approvalID *uint, agent *AgentPrincipal) (*model.TopologyPublication, error) {
+	if (agent == nil) == (approvalID == nil) {
+		return nil, ErrTopologyForbidden
+	}
 	p, m, err := s.load(ctx, approved.Actor, approved.ManifestID, approved.Operation)
 	if err != nil {
 		return nil, err
@@ -267,6 +277,14 @@ func (s *TopologyReleaseService) execute(ctx context.Context, t *model.ApprovalT
 	if _, err = topology.PlanRevision(p.ExpectedRevision, p.ExpectedDigest, p.Revision, p.ManifestDigest); err != nil {
 		return nil, err
 	}
+	var agentID *uint
+	if agent != nil {
+		// Git 和 Beacon 远程读取耗时较长，写入前再确认调用主体与绑定。
+		if p.Operation != "apply" || s.checkAgentScope(ctx, agent, p.ManifestID, p.Namespace, true) != nil {
+			return nil, ErrTopologyForbidden
+		}
+		agentID = &agent.TokenID
+	}
 	if p.Revision == p.ExpectedRevision {
 		// 仅用于丢失本地回执后的对账，不发送 apply。
 		state, err := s.client.Current(ctx, p.Namespace)
@@ -277,19 +295,19 @@ func (s *TopologyReleaseService) execute(ctx context.Context, t *model.ApprovalT
 			return nil, topology.ErrDrift
 		}
 	} else {
-		_, err = s.client.Publish(ctx, topology.ApplyRequest{NamespaceID: p.NamespaceID, ExpectedRevision: p.ExpectedRevision, ExpectedDigest: p.ExpectedDigest, Revision: p.Revision, SourceCommit: p.SourceCommit, ManifestDigest: p.ManifestDigest, Manifest: m})
+		_, err = s.client.Publish(ctx, topology.ApplyRequest{NamespaceID: p.NamespaceID, ExpectedRevision: p.ExpectedRevision, ExpectedDigest: p.ExpectedDigest, Revision: p.Revision, SourcePath: p.SourcePath, SourceCommit: p.SourceCommit, ManifestDigest: p.ManifestDigest, Manifest: m})
 		if err != nil {
 			return nil, err
 		}
 	}
-	pub := model.TopologyPublication{ApprovalID: t.ID, EndpointDigest: p.EndpointDigest, NamespaceID: p.NamespaceID, Namespace: p.Namespace, Revision: p.Revision, ManifestID: p.ManifestID, Operation: p.Operation, SourceCommit: p.SourceCommit, ManifestDigest: p.ManifestDigest}
+	pub := model.TopologyPublication{ApprovalID: approvalID, AgentTokenID: agentID, EndpointDigest: p.EndpointDigest, NamespaceID: p.NamespaceID, Namespace: p.Namespace, Revision: p.Revision, ManifestID: p.ManifestID, Operation: p.Operation, SourcePath: p.SourcePath, SourceCommit: p.SourceCommit, ManifestDigest: p.ManifestDigest}
 	db := s.db.WithContext(ctx)
 	var existing model.TopologyPublication
 	if err = db.Where("endpoint_digest = ? AND namespace_id = ? AND revision = ?", p.EndpointDigest, p.NamespaceID, p.Revision).Attrs(pub).FirstOrCreate(&existing).Error; err != nil {
 		return nil, ErrTopologyRecord
 	}
-	if existing.Namespace != p.Namespace || existing.ManifestDigest != p.ManifestDigest || existing.SourceCommit != p.SourceCommit {
+	if existing.Namespace != p.Namespace || existing.SourcePath != p.SourcePath || existing.ManifestDigest != p.ManifestDigest || existing.SourceCommit != p.SourceCommit {
 		return nil, ErrTopologyRecord
 	}
-	return existing, nil
+	return &existing, nil
 }

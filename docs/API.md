@@ -1797,9 +1797,21 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 | `POST /api/v1/gitops/topology/locks` | 平台管理员本人提交 `sourceCommit`、`environment`、`targetIds`、`expectedRevision`，环境须在白名单内 | 200，返回可供创建清单使用的 `artifactLockId`。仅冻结 Git 中与目标实例对应的身份文件，重复请求复用相同配置锁 |
 | `POST /api/v1/gitops/manifests/:id/topology/preview` | 平台管理员本人，提交 `{"operation":"apply"}` 或 `{"operation":"rollback"}` | 200，返回 `plan`、`planDigest`、虚拟大区差异 `changes` 和 `alreadyApplied` |
 | `POST /api/v1/gitops/manifests/:id/topology/apply` | 同一申请人提交 `{"planDigest":"预览返回值","reason":"变更理由"}` | 202，返回 `approvalId`、`status` 和 `created`，待审重复请求复用审批单 |
+
+拓扑执行通过 Beacon 的 `sourcePath` 复核来源，固定为 `environments/<environment>/topology.yaml`。JM 会在提交、回读、幂等重试和本地发布记录中同时校验来源路径、Git 提交、manifest 摘要和 revision。
 | `POST /api/v1/gitops/manifests/:id/topology/rollback` | 使用已核对发布过的历史清单 ID 和该次回滚预览摘要，必填理由 | 202，独立审批，按新版本重发旧映射 |
 | `GET /api/v1/gitops/topology/approvals/:id/preview` | 复核人持有 `approval.decide`，参数为待审批单 ID | 200，复算差异并核对审批冻结摘要 |
 | `POST /api/v1/approvals/:id/approve` 或 `/reject` | 默认由拥有 `approval.decide` 的另一位用户人工操作，首次非生产发布的管理员逐单授权见下文 | 沿用审批中心，执行结果由 `GET /api/v1/approvals/:id` 查询 |
+
+#### 开发模式的 MCP 发布
+
+开启 `server.dev_mode` 且已配置 Beacon 发布客户端时，MCP 提供两个工具。仅支持白名单内的 `test` 和 `dev`。调用者必须使用有效的 V2 Agent 令牌，签发人须为清单所属的有效平台管理员。所有目标都要在令牌授权范围内，实例的环境标签、命名空间、冻结身份和当前 Git 版本都要匹配。
+
+1. 对已验证的完整拓扑清单调用 `gitops_topology_preview`，提交 `namespace` 与 `manifestId`。需要 `instance.read`。
+2. 核对预览的来源、前后版本和摘要后，调用 `gitops_topology_apply`，另传完整的 `planDigest`。还需要 `instance.write`。开发模式直接执行，写入 MCP 调用流水，Beacon 回读一致后以令牌编号登记发布记录。再次发布同一版本前重新预览，已应用的版本只核对回执。
+3. 这两个工具不接受拓扑正文、实例子集或回滚动作。关闭开发模式后工具不可用。人工审批接口继续使用独立复核策略。
+
+大厅后端可声明 `lobbyClusterId`。其值须与本命名空间 `base/entry.yaml` 中的大厅池编号一致，入口清单成员必须完整且互斥于小区、虚拟大区和选服池。Beacon 核对现有归属，成员变更仍由资产管理流程办理。
 
 实例目录导入使用 `POST /api/v1/gitops/imports/preview`。请求指定 `sourceType=instance_git`、`sourceId`、当前绑定提交 `revision`、`environment` 和 `instanceId`。JM 根据实例名称定位 `environments/<env>/instances/<name>/instance.yaml`。实例需要匹配的 `environment` 和 `namespace` 标签，代理还要有 `platform:velocity`。角色、目录、端口或允许清单不匹配时拒绝导入。后端仅读取 `files/server.properties` 和 `files/config/` 下的允许文件，代理只读取 `files/velocity.toml`。此来源不与旧配置层、类型或采集批次混用。
 
@@ -1809,7 +1821,7 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 
 拓扑导入可用 `POST /api/v1/gitops/imports/preview`，选择 `sourceType=topology_git` 并指定绑定 ID、当前提交和环境。只读取该环境目录内的拓扑声明，仍检查敏感内容、重复拓扑及环境归属。普通平铺文件导入用 `flat_git`。
 
-默认不允许申请人批准自己的拓扑单。单管理员维护时可在控制面本机配置 `beacon.topology-admin-reviews` 数组，每项包含 `namespace`、`ticket-id` 与预览返回的完整 `plan-digest`。仅限已列入发布白名单的 test 和 dev，且必须是首次从修订 0 发布至 1。该运维授权只能在服务启动时装配。部署人员应先逐单核对摘要，完成维护后清除配置。它不代替审批动作，仍需申请方以具备自审资格的平台管理员身份显式批准。审批和执行均复核权限、票据和计划，审计标记 `selfReview`。生产、后续修订和回滚保留独立复核，令牌不能作出审批决定。
+默认不允许申请人批准自己的拓扑单。单管理员维护时可在控制面本机配置 `beacon.topology-admin-reviews` 数组，每项包含 `namespace`、`ticket-id` 与预览返回的完整 `plan-digest`。仅限已列入发布白名单的 test 和 dev，且必须是首次从修订 0 发布至 1。该运维授权只能在服务启动时装配。部署人员应先逐单核对摘要，完成维护后清除配置。它不代替审批动作，仍需申请方以具备自审资格的平台管理员身份显式批准。审批和执行均复核权限、票据和计划，审计标记 `selfReview`。人工流程中的生产发布、后续修订和回滚保留独立复核，令牌不能作出审批决定。
 
 仅发布拓扑时可先创建配置锁，再用同一提交、环境、目标和来源修订调用 `POST /api/v1/gitops/manifests`，附上服务端返回的锁编号。通过 `POST /api/v1/gitops/manifests/:id/verify` 后再预览。锁记录标识、路径和摘要，不含配置正文，不代表插件或核心已交付。选择既有制品锁的发布仍执行原有目录和摘要校验。
 
