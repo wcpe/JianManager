@@ -138,7 +138,7 @@ func startRealWrapper(t *testing.T, cfg daemon.WrapperConfig) *realWrapperProc {
 	require.NoError(t, err)
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
-	// 自成进程组：收尾时按组精确终止，绝不波及 go test 自身（与 startIsolated 同口径）。
+	// 与 go test 隔离。wrapper 启动的业务进程还会建立自己的进程组。
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	require.NoError(t, cmd.Start())
@@ -149,12 +149,7 @@ func startRealWrapper(t *testing.T, cfg daemon.WrapperConfig) *realWrapperProc {
 		close(p.done)
 	}()
 	t.Cleanup(func() {
-		// 组内全部进程（wrapper + sh -c + java）：pgid == wrapper 的 pid。
-		_ = syscall.Kill(-p.PID, syscall.SIGKILL)
-		select {
-		case <-p.done:
-		case <-time.After(5 * time.Second):
-		}
+		p.stopFixture(t, daemon.SocketAddr(cfg.PIDDir, cfg.InstanceUUID))
 		_ = logFile.Close()
 		if t.Failed() {
 			t.Logf("wrapper 日志：\n%s", readFileOrEmpty(logPath))
@@ -166,6 +161,41 @@ func startRealWrapper(t *testing.T, cfg daemon.WrapperConfig) *realWrapperProc {
 		return statErr == nil
 	}, 10*time.Second, 20*time.Millisecond, "wrapper 未在 10s 内监听就绪")
 	return p
+}
+
+// 只杀 wrapper 会留下独立进程组中的 Java。先通过本用例的 socket 让 wrapper
+// 停止并 Wait 自己的子进程，再等测试回收 wrapper。已经退出的代次不再拨号。
+func (p *realWrapperProc) stopFixture(t *testing.T, addr string) {
+	t.Helper()
+	select {
+	case <-p.done:
+		return
+	default:
+	}
+	conn, err := daemon.DialTimeout(addr, time.Second)
+	if err == nil {
+		defer conn.Close()
+		for _, command := range []string{daemon.ControlStop, daemon.ControlKill} {
+			frame := daemon.Frame{
+				Header:  daemon.Header{Channel: daemon.ChannelControl, Type: daemon.TypeCommand},
+				Payload: []byte(command),
+			}
+			if err = conn.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
+				break
+			}
+			if err = frame.Encode(conn); err != nil {
+				break
+			}
+			if p.waitExit(5 * time.Second) {
+				return
+			}
+		}
+	}
+	// 初始化失败或控制通道不可用时只操作本测试持有的子进程句柄。
+	_ = p.Cmd.Process.Kill()
+	if !p.waitExit(5 * time.Second) {
+		t.Errorf("未能回收测试 wrapper %d，控制连接错误：%v", p.PID, err)
+	}
 }
 
 // waitPIDRecord 等 PID 文件写出**含 Java PID** 的记录（wrapper 启动 Java 后才补写）。
