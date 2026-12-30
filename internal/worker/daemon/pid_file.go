@@ -17,6 +17,8 @@ type PIDRecord struct {
 	BudgetMB     int64          `json:"budget_mb,omitempty"`
 	WrapperPID   int            `json:"wrapper_pid"`
 	Generation   string         `json:"generation,omitempty"` // 每次启动 wrapper 分配，区分 PID 复用。
+	JavaRunID    string         `json:"java_run_id,omitempty"`
+	SafeStopID   string         `json:"safe_stop_id,omitempty"`
 	JavaPID      int            `json:"java_pid"`
 	SocketAddr   string         `json:"socket_addr"` // Unix Socket 路径或 Named Pipe 名称
 	InstanceUUID string         `json:"instance_uuid"`
