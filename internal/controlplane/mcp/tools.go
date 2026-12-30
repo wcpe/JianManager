@@ -81,7 +81,8 @@ type ToolDeps struct {
 	// 实例分组；nil 时分组工具返回中文「服务不可用」。
 	InstanceGroup *service.InstanceGroupService
 	// BeaconSync Beacon 拓扑拉取映射；nil 时 beacon_topology_* 返回未启用提示。
-	BeaconSync *service.BeaconSyncService
+	BeaconSync  *service.BeaconSyncService
+	DevTopology *service.DevTopologyPublisher
 	// 群组服 Network 软标签与代理注册；nil 时对应工具返回中文「服务不可用」。
 	Network      *service.NetworkService
 	Registration *service.RegistrationService
@@ -322,11 +323,18 @@ func withAnnotations(s toolSpec) ToolDef {
 // ToolsForPrincipal 按 principal 的能力与潜在 scope 动态裁剪工具列表。
 // V1 仅显示兼容解释器确实可能允许的工具；V2 按 capability 与 scope 可用性过滤。
 func ToolsForPrincipal(p *service.AgentPrincipal) []ToolDef {
+	return toolsForDeployment(p, false)
+}
+
+func toolsForDeployment(p *service.AgentPrincipal, devTopology bool) []ToolDef {
 	if p == nil {
 		return nil
 	}
 	out := make([]ToolDef, 0, len(allToolSpecs))
 	for _, s := range allToolSpecs {
+		if (s.Action == service.AgentActionGitOpsTopologyPreview || s.Action == service.AgentActionGitOpsTopologyApply) && (!devTopology || p.TokenID == 0) {
+			continue
+		}
 		if _, err := service.CanDiscover(p, s.Action); err == nil {
 			out = append(out, withAnnotations(s))
 		}
@@ -356,6 +364,13 @@ func toolTargetByName(name string, args map[string]any) (targetType, targetID st
 	d, ok := service.DescribeAgentAction(action)
 	if !ok || d.ResourceType == service.AgentResourceNone {
 		return "", ""
+	}
+	if action == service.AgentActionGitOpsTopologyPreview || action == service.AgentActionGitOpsTopologyApply {
+		id, err := requireUintArg(args, "manifestId")
+		if err != nil {
+			return "", ""
+		}
+		return "release_manifest", strconv.FormatUint(uint64(id), 10)
 	}
 	id, ok := approvalTargetID(name, args)
 	if !ok {
@@ -401,7 +416,7 @@ func CallTool(ctx context.Context, deps ToolDeps, p *service.AgentPrincipal, nam
 	result := dispatchTool(ctx, deps, p, name, action, args)
 	if isWriteOperation(service.ActionOperationOf(name)) {
 		reason := "not_required"
-		if deps.DevMode && service.ApprovalDecisionFor(name) != "" {
+		if deps.DevMode && (service.ApprovalDecisionFor(name) != "" || action == service.AgentActionGitOpsTopologyApply) {
 			reason = "server.dev_mode"
 		}
 		result.Meta = map[string]any{"jianmanager/approval": toolApprovalPolicy(name, "direct", reason, deps.DevMode)}

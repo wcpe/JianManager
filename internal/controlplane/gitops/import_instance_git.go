@@ -185,3 +185,8 @@ func (s *ManifestService) instanceConfigOwners(ctx context.Context, in ManifestC
 	}
 	return owners, nil
 }
+
+// MatchesInstanceEnvironment 复用导入规则，要求两个环境标签一致且实例角色受支持。
+func MatchesInstanceEnvironment(inst model.Instance, env string) bool {
+	return (instanceImportBinding{Name: inst.Name, Tags: inst.Tags, Type: inst.Type, Role: inst.Role, WorkDir: inst.WorkDir, ServerPort: inst.ServerPort}).matchesEnvironment(env)
+}

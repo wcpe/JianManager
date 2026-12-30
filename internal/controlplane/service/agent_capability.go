@@ -462,6 +462,8 @@ func init() {
 // 与「删除分组」的破坏性语义不同；Beacon 不可达时更是一字节不改。
 // 全部 V1Allowed=false、HTTPInContract=false（HTTP 侧另有 /beacon/topology 路由）。
 var beaconDomainActions = []AgentActionDescriptor{
+	{Action: AgentActionGitOpsTopologyPreview, V2Capability: AgentCapabilityInstanceRead, ResourceType: AgentResourceInstance, Operation: AgentOperationRead, AgentSubjectOnly: true, RequiredPermissions: []string{"release.read"}},
+	{Action: AgentActionGitOpsTopologyApply, V2Capability: AgentCapabilityInstanceWrite, ResourceType: AgentResourceInstance, Operation: AgentOperationWrite, AgentSubjectOnly: true, RiskLevel: "high", RequiresConfirm: true, ConfirmField: "planDigest", RequiredPermissions: []string{"release.read", "release.write"}},
 	{Action: AgentActionBeaconTopologyPull, V2Capability: AgentCapabilityInstanceWrite, ResourceType: AgentResourceInstance, Operation: AgentOperationWrite},
 	{Action: AgentActionBeaconTopologyStatus, V2Capability: AgentCapabilityInstanceRead, ResourceType: AgentResourceInstance, Operation: AgentOperationRead},
 }
