@@ -148,7 +148,8 @@ describe('TerminalPane（mock 假后端）', () => {
 
     const input = await screen.findByRole('textbox', { name: '控制台命令输入' })
     expect(input).toBeDisabled()
-    expect(screen.getByText('实例未运行（STOPPED），命令输入已禁用')).toBeInTheDocument()
+    // 输入框从加载阶段起就常驻，等到实例请求返回后再核对停机原因。
+    expect(await screen.findByText('实例未运行（STOPPED），命令输入已禁用')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '启动实例' })).toBeEnabled()
   })
 

@@ -54,7 +54,7 @@ export default function WorkspaceCardBody({ instanceId, type, persistTerminal = 
       // 保留 overflow-y-auto 而非 hidden：xl 以下两栏降级为纵向堆叠、卡片改为纯内容驱动，
       // 总高会超出内容区，此时必须有人能滚（hidden 会把下半栏直接裁掉）。xl 及以上无溢出、无滚动条。
       return (
-        <div className="flex h-full min-h-0 flex-col overflow-y-auto p-3">
+        <div className="flex h-full min-h-0 flex-col overflow-y-auto overscroll-contain p-3">
           <PluginManager instanceId={instanceId} />
         </div>
       )
@@ -82,12 +82,10 @@ export default function WorkspaceCardBody({ instanceId, type, persistTerminal = 
       // 是下面两块的前提——探针没连时域状态与下发台都只会显示降级，先看到原因比先看到结果有用。
       // 它只展示通道事实（连接/队列/丢弃/重载）与订阅设置，不涉及任何业务语义。
       return (
-        <div className="flex h-full min-h-0 flex-col overflow-y-auto pb-[calc(4.75rem+max(env(safe-area-inset-bottom),0.5rem))] sm:pb-0">
-          <div className="shrink-0 px-3 pt-3">
-            <BridgeStatusSegment instanceId={instanceId} className="max-h-96 overflow-y-auto" />
-          </div>
-          <div className="shrink-0 px-3 pt-3">
-            <BusinessDomainStatus instanceId={instanceId} className="max-h-72" />
+        <div data-testid="instance-business-workspace" className="@container flex h-full min-h-0 flex-col gap-2 overflow-y-auto overscroll-contain p-2 sm:p-3">
+          <div className="grid shrink-0 grid-cols-1 items-start gap-2 @4xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
+            <BridgeStatusSegment key={instanceId} instanceId={instanceId} className="min-w-0" />
+            <BusinessDomainStatus instanceId={instanceId} className="min-w-0" />
           </div>
           <BusinessSegment instanceId={instanceId} />
         </div>

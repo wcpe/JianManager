@@ -1,4 +1,4 @@
-/** 
+/**
  * @file InstanceRowView：实例列表的行渲染件（平铺表与分组树表复用）——勾选 + 名称（proxy 内联展开 /
  *       就地导入徽章 / 运行态漂移标记）+ 类型 + 节点:端口 + 角色 + 环境与标签 + 状态 + 行内主操作与「⋯」菜单；
  *       proxy 展开时在行下追加后端摘要行。虚拟窗口逐行调用，故行内不持有任何取数或跨行共享状态。
@@ -36,11 +36,20 @@ import { DEFAULT_COLUMNS, type InstanceOptionalColumn } from '@/lib/instances/in
 import type { BusinessStatus } from '@/api/businessStatus'
 import { sameBusinessStatus, summarizeBusiness } from '@/lib/instances/business-summary'
 import { InstanceLifecycleStatus } from '@/lib/instances/InstanceLifecycleStatus'
+import type { InstanceActionAccess } from '@/lib/instances/instance-action-access'
+import { launchSummary } from '@/lib/instances/launch-summary'
 import { instanceLifecycleControls, instanceLifecyclePresentation } from '@/lib/instances/instance-lifecycle-status'
 
 /** 列设置的缺省可见集（常用三列，与 `readStoredColumns` 的缺省一致）。 */
 const ALL_OPTIONAL_COLUMNS: ReadonlySet<InstanceOptionalColumn> = new Set(DEFAULT_COLUMNS)
 
+/**
+ * 服务端类别 → 标签配色。
+ *
+ * 三档颜色要有区分度但不能抢状态色的注意力：
+ * 插件服（最常见）用主色、代理用信息色、二进制用中性灰。
+ * 状态仍由「状态」列与名称前的圆点承载，这里只表达「是什么」。
+ */
 /** 状态级别 → 名称前小圆点配色（与 StatusBadge 同源判据）。 */
 const STATUS_DOT_CLASS: Record<string, string> = {
   success: 'bg-status-success',
@@ -56,7 +65,7 @@ const KIND_CHIP_CLASS: Record<InstanceKind, string> = {
   binary: 'bg-muted text-muted-foreground',
 }
 
-/** 
+/**
  * 实例行高（px）：**声明值 = 真实值，由构造保证**。
  *
  * 数值依据（Chromium 1280 宽实测）：行内最高内容 = 操作列的 `Button size="xs"`（`h-6` = 24）
@@ -75,7 +84,7 @@ const KIND_CHIP_CLASS: Record<InstanceKind, string> = {
  */
 export const INSTANCE_ROW_HEIGHT = 64
 
-/** 
+/**
  * proxy 行内联后端摘要（展开时**追加**的那个 `<tr>`）高度（px）：同样写进行盒的行内 style。
  *
  * 语义是「追加行」而不是「该项总高」：展开的实例在虚拟模型里占
@@ -89,7 +98,7 @@ export const INSTANCE_ROW_HEIGHT = 64
  */
 export const INSTANCE_EXPANDED_ROW_HEIGHT = 160
 
-/** 
+/**
  * 行渲染件的受控边界：**不取数、不发请求、不碰路由**。
  * - 七类实例派生判断由容器注入：节点名（`nodeName`，容器查节点表）、是否代理（`isProxy`，按能力画像）、
  *   是否搭建中（`provisioning`，`isProvisioningInstance` 属应用侧 API）、运行态漂移（`drift`）、
@@ -106,7 +115,6 @@ export const INSTANCE_EXPANDED_ROW_HEIGHT = 160
  * 逐行 `sizes` 与这里的行内 style 共用（判据见其 `isRowExpanded`）。
  */
 export interface InstanceRowViewProps {
-  compact?: boolean
   /** 本行渲染的实例实体（虚拟窗口内逐行传入）。 */
   inst: InstanceInfo
   /** 所属节点名（容器由 `useNodes` 统一解析后注入，避免每行各自查节点表）。 */
@@ -114,26 +122,29 @@ export interface InstanceRowViewProps {
   /** 本行是否处于批量选中态（选择集归容器，与表头全选、批量栏共享）。 */
   selected: boolean
   /** 切换本行勾选。 */
-  onToggleSelect: () => void
+  onToggleSelect: (id: number, shiftKey: boolean) => void
+  access?: InstanceActionAccess
+  draggable?: boolean
+  compact?: boolean
   /** 是否代理实例（容器按能力画像 `bcTopology` 判定；行内不写死 `role === 'proxy'`）。 */
   isProxy?: boolean
   /** 是否搭建中（provision 未终态）：启动按钮硬性禁用并给提示。 */
   provisioning?: boolean
   /** 运行态漂移；无漂移为 `undefined`（行内据此决定是否出标记）。 */
   drift?: RuntimeDriftInfoView
-  /** 
+  /**
    * 可见窗口批量取数后的行内指标快照（容器注入，本件不取数）。
    * 缺省或全缺测时，指标列与心跳列以 `--` 呈现（不隐藏列）。
    */
   metrics?: InstanceMetricSnapshot
-  /** 
+  /**
    * 业务域状态（容器**批量**取回后按实例注入）。
    *
    * 缺省 `undefined` 表示"这行还没有域状态数据"（列未开启、批量未返回、或该台不在批里），
    * 此时单元格显示 `--` 而不是"未注册"——两者含义完全不同，不能混。
    */
   businessStatus?: BusinessStatus
-  /** 
+  /**
    * 可见的可选列（列设置，容器注入）。固定列（勾选/名称/节点:端口/状态/操作）不参与；
    * 缺省=全开（与旧行为一致，测试与既有使用点零改动）。
    */
@@ -158,13 +169,13 @@ export interface InstanceRowViewProps {
   onStart: () => void
   /** 停止。 */
   onStop: () => void
-  /** 
+  /**
    * 行右键菜单入口（用户提出）。只上报「哪一行、鼠标在哪」，菜单本身由**表格级单例**渲染
    * （见 InstancesPage 的 InstanceContextMenu）——每行挂一棵 Radix ContextMenu 会重演
    * 每行一个 Popover 的老问题（实测单次排序 300 次行渲染 / 880ms）。
    */
   onContextMenu?: (inst: InstanceInfo, x: number, y: number) => void
-  /** 
+  /**
    * 列顺序（表头拖拽换位的结果）。缺省为默认顺序。
    * 与表头、colgroup 共用同一份顺序——三处同源才不会错列。
    */
@@ -173,16 +184,18 @@ export interface InstanceRowViewProps {
   onKill: () => void
 }
 
-/** 
+/**
  * 实例列表单行：平铺虚拟表与分组树表共用同一渲染件。
  * 单元格内容（就地导入徽章、漂移标记、环境/标签徽标、状态徽章、按状态切换的主操作）与迁移前逐项一致。
  */
 function InstanceRowViewImpl({
   inst,
-  compact = false,
   nodeName,
   selected,
   onToggleSelect,
+  access,
+  draggable,
+  compact = false,
   isProxy = false,
   provisioning = false,
   drift,
@@ -206,7 +219,6 @@ function InstanceRowViewImpl({
   const { t } = useTranslation()
   const pendingAction = starting ? 'start' : stopping ? 'stop' : restarting ? 'restart' : undefined
   const lifecycle = instanceLifecyclePresentation(inst, { provisioning, pendingAction })
-  const controls = instanceLifecycleControls(inst)
   const statusLabel = t(lifecycle.labelKey, { defaultValue: lifecycle.labelFallback })
   /** 服务端类别（插件服 / 代理 / 二进制）：类型列标签与名称列图标共用同一判据。 */
   const kindOf = (i: InstanceInfo) => instanceKindOf(i)
@@ -219,39 +231,30 @@ function InstanceRowViewImpl({
   // 大区是虚拟分区（由 region: 标签推导），不做折叠层级，只作为一列归属信息呈现。
   const region = regionOf(inst)
   const zone = zoneOf(inst)
-  /** 
+  /**
    * 异常强化（常态弱化）：崩溃或存在运行态漂移的行给出左侧警示条 + 淡红底。
    * 只加背景与伪元素，不动行盒高度——虚拟窗口的 36px 模型不受影响（见 INSTANCE_ROW_HEIGHT）。
    */
+  const controls = instanceLifecycleControls(inst)
   const attention = lifecycle.kind === 'failed' || Boolean(drift)
+  const driftTitle = drift && [
+    t('serverConsole.runtimeDriftBadge'),
+    t('serverConsole.runtimeDriftBadgeTip', { pid: drift.pid }),
+    launchSummary({ type: inst.type, startCommand: drift.cmdline }).jar,
+  ].filter(Boolean).join(' · ')
 
   const cell_select = (
       <TableCell key="select">
-        <Checkbox checked={selected} onCheckedChange={onToggleSelect} aria-label={inst.name} />
+        <Checkbox checked={selected} onClick={(event) => onToggleSelect(inst.id, event.shiftKey)} aria-label={inst.name} />
       </TableCell>
   )
-  /** 
-   * 
-   * 大区 / 小区改为**两级徽章**：原来是一串 `r1 · z1` 纯文本——
-   * 两者层级不同却挤在一个文本里，读起来像同一个东西的两个值；
-   * 而 `r1`/`z1` 本身是标签值（运维自定的短码），加不加前缀都读不出层级。
-   * 徽章化之后：大区用中性底、小区用更浅的底，层级由「深浅 + 上下位置」表达，
-   * 同时省宽（纯文本要占 92px 也只够写四个字符）。
-   * 
-   */
   const cell_region = (
       <TableCell key="region" className="truncate whitespace-nowrap">
-        {/*
-          大区 / 小区：`r1 / z1` 斜杠分隔，**大区加粗**（层级更高）。
-          不用徽章：一行 50 条重复两枚色块太吵；斜杠 + 字重已足够表达「上级 / 下级」。
-          两者都是标签值（`region:` / `zone:`），后端没有独立的显示名，
-          因此保持原样展示——不要把 `r1` 擅自改写成别的文案，那会与分组树对不上。
-        */}
         {region || zone ? (
-          <span className="text-xs text-muted-foreground">
-            {region && <span className="font-semibold text-foreground">{region}</span>}
-            {region && zone && <span className="mx-1 text-muted-foreground/60">/</span>}
-            {zone && <span>{zone}</span>}
+          <span title={[region, zone].filter(Boolean).join('/')} className="block min-w-0 text-xs text-muted-foreground">
+            {region && <span className="block truncate font-semibold text-foreground">{region}</span>}
+            {region && zone && <span className="sr-only">/</span>}
+            {zone && <span className="block truncate">{zone}</span>}
           </span>
         ) : (
           <span className="text-xs text-muted-foreground/60">--</span>
@@ -260,7 +263,7 @@ function InstanceRowViewImpl({
   )
   const cell_name = (
       <TableCell key="name" className="font-medium max-md:px-0">
-        <div className="flex items-center gap-1.5">
+        <div className="flex min-w-0 items-center gap-1.5">
           {/*
             展开箭头占一个**固定宽度的槽位**（w-4），代理与后端行都保留它：
             原来只有代理行插入箭头，导致同一列里代理名比后端名右移约 18px——
@@ -289,7 +292,7 @@ function InstanceRowViewImpl({
             色点用与状态徽章同一判据（instanceStatusLevel），不会出现两处不一致。
           */}
           <span
-            className={cn('size-1.5 shrink-0 rounded-full', STATUS_DOT_CLASS[lifecycle.tone], lifecycle.transitioning && 'animate-pulse motion-reduce:animate-none')}
+            className={cn('size-1.5 shrink-0 rounded-full', compact && 'hidden', STATUS_DOT_CLASS[lifecycle.tone], lifecycle.transitioning && 'animate-pulse motion-reduce:animate-none')}
             title={statusLabel}
             aria-hidden="true"
           />
@@ -312,17 +315,13 @@ function InstanceRowViewImpl({
               {t('importServer.inPlaceBadge')}
             </Badge>
           )}
-          {/* 运行态漂移标记：目录下有未纳管活进程，面板状态可能不准（行内只做标记，
-              接管入口收在「⋯」菜单，避免每行多插一个破坏密度的按钮）。 */}
-          {/*
-            运行态漂移标记在**表格行里只显示图标**：完整徽章带「检测到未纳管进程」七字，
-            会把名称列撑宽并抬高整行（实测该行比其他行高约 20px，破坏表格行高一致）。
-            详情文案仍走 title，接管入口在「⋯」菜单里。
-          */}
+          {/* 标记不撑高行盒，悬停只给出 PID 与入口名。 */}
           {drift && (
             <span
               className="shrink-0 text-status-warning"
-              title={`${t('serverConsole.runtimeDriftBadge')}\n${drift.cmdline ?? ''}`}
+              title={driftTitle}
+              aria-label={driftTitle}
+              role="img"
               data-testid="runtime-drift-badge"
             >
               <TriangleAlert className="size-3.5" />
@@ -330,9 +329,10 @@ function InstanceRowViewImpl({
           )}
         </div>
         {compact && (
-          <div className="truncate text-[11px] font-normal text-muted-foreground">
-            {nodeName}{inst.serverPort > 0 ? ` · :${inst.serverPort}` : ''}
-            {inst.workDirInPlace && ` · ${t('importServer.inPlaceBadge')}`}
+          <div className="mt-0.5 flex min-w-0 items-baseline gap-1 text-[11px] font-normal text-muted-foreground">
+            <span className="truncate">{nodeName}</span>
+            {inst.workDirInPlace && <span className="shrink-0">{t('importServer.inPlaceBadge')}</span>}
+            {inst.serverPort > 0 && <span className="shrink-0 font-mono">:{inst.serverPort}</span>}
           </div>
         )}
       </TableCell>
@@ -379,11 +379,11 @@ function InstanceRowViewImpl({
           </div>
         </TableCell>
   )
-  /** 
-   * 
+  /**
+   *
    * 节点 / 端口：上行节点名、下行端口。两者性质不同（在哪 / 怎么连），
    * 拆开各自可读；端口弱化颜色，不与节点名抢注意力。
-   * 
+   *
    */
   const cell_nodePort = (
       <TableCell key="nodePort" className="whitespace-nowrap">
@@ -409,7 +409,7 @@ function InstanceRowViewImpl({
           />
         </TableCell>
   )
-  /* 
+  /*
     业务插件单元格：显示该实例探针注册了哪些业务域、有没有降级的。
 
     **只渲染不解释**：域数量与健康与否直接来自探针上报，不推断业务含义。
@@ -456,23 +456,23 @@ function InstanceRowViewImpl({
     </TableCell>
   )
   const cell_actions = (
-      <TableCell key="actions" className="sticky right-0 bg-card px-1">
+      <TableCell key="actions" className="sticky right-0 z-[1] border-l bg-card px-1">
         {/*
           【操作列只留图标】此前启动/停止/重启/强杀都是**文字**按钮（「强制终止」就占约 60px），
           四档状态叠加行尾「⋯」后把本列撑到 135px，导致表格在 1280 宽下横向溢出、
           「⋯」被挤出视口。改为图标按钮：可访问名与 tooltip 仍在（aria-label / title），
           视觉宽度降到约 24px/个，一键操作的能力一点没减。
-  
+
           行内只保留**当前状态下最常用**的那一个（停止态=启动、运行态=停止、过渡态=强杀），
           重启等偶发动作统一收进「⋯」菜单——与卡片视图可用动作保持一致。
         */}
-        <div className="flex items-center justify-end gap-0.5 max-md:[&_button]:size-9">
+        <div className={cn('flex items-center justify-end gap-0.5', compact && '[&_button]:size-9 [&_button]:p-0')}>
           {(inst.status === 'STOPPED' || inst.status === 'CRASHED') && (
             <span title={provisioning ? t('instances.provisioningBlocked') : t('instances.start')}>
               <Button
                 variant="ghost"
                 size="icon-xs"
-                disabled={!controls.start || provisioning || lifecycle.transitioning}
+                disabled={access?.operate === false || !controls.start || provisioning || lifecycle.transitioning}
                 onClick={onStart}
                 aria-label={t('instances.start')}
                 className="text-green-600 hover:text-green-700"
@@ -485,7 +485,7 @@ function InstanceRowViewImpl({
             <Button
               variant="ghost"
               size="icon-xs"
-              disabled={controls.pending || lifecycle.transitioning}
+              disabled={access?.operate === false || controls.pending || lifecycle.transitioning}
               onClick={onStop}
               aria-label={t('instances.stop')}
               title={t('instances.stop')}
@@ -499,6 +499,7 @@ function InstanceRowViewImpl({
               variant="ghost"
               size="icon-xs"
               onClick={onKill}
+              disabled={access?.operate === false}
               aria-label={t('instances.kill')}
               title={t('instances.kill')}
               className="text-yellow-600 hover:text-yellow-700"
@@ -523,7 +524,7 @@ function InstanceRowViewImpl({
     actions: cell_actions,
   }
 
-  /* 
+  /*
     本视图实际渲染的列顺序：与表头、colgroup 共用 computeVisibleColumns。
     【踩过坑】这三处曾各自算一遍，结果列顺序改了行没改（整表错位）、
     健康度格没跟随列设置、新增 business 列时 colgroup 漏加——
@@ -535,6 +536,7 @@ function InstanceRowViewImpl({
     <Fragment key={inst.id}>
       <TableRow
         data-instance-id={inst.id}
+        draggable={draggable}
         data-state={selected ? 'selected' : undefined}
         onContextMenu={
           onContextMenu
@@ -546,7 +548,7 @@ function InstanceRowViewImpl({
             : undefined
         }
         data-attention={attention ? 'true' : undefined}
-        /* 
+        /*
           【为什么不用 ::before 画左侧警示条】在 `<tr>` 上用伪元素会破坏表格列布局：
           浏览器把 `::before` 当行内盒参与该行的列分配，导致这一行的首格整体右移、
           列宽与其它行错开（实测崩溃行比普通行右移 34px，内容挤成一团）。
@@ -594,23 +596,11 @@ function InstanceRowViewImpl({
   )
 }
 
-/** 
- * 行组件的记忆化包装。
- *
- * 【为什么需要】一次排序点击会引发 6~7 次整表重渲染（URL 变化 → 查询状态变化 → 数据到达 →
- * 指标到达…）。此前没有记忆化，每一次都把 50 行 × 8 列全部重建：实测单次排序触发
- * `InstanceRowView` 渲染 300 次、耗时约 880ms，并出现 1.1s 的 "Update Blocked"。
- *
- * 【比较策略】只比较**决定输出**的数据与视图开关；以下两类 props 故意不参与比较：
- * - 函数 props（onToggleSelect / onStart / onStop / onKill / onToggleProxy）：容器每帧新建闭包，
- *   但语义由 `inst` 决定（都只捕获实例 id），`inst` 不变即等价。
- * - 元素插槽（menu / renderBackends）：`menu` 由 `buildMenu(inst)` 现造，`renderBackends` 是惰性插槽
- *   （仅展开时才调用）；它们的内容同样由 `inst` 与 `proxyExpanded` 决定，后者已参与比较。
- * `metrics` 是唯一的例外——它来自外部 Map，需按值比较（见下）。
- */
+/** 表头、权限、可见选择范围及操作状态变化时更新行。菜单和行内动作从同一份实例派生。 */
 export const InstanceRowView = memo(InstanceRowViewImpl, (prev, next) => {
-  if (prev.inst !== next.inst || prev.compact !== next.compact) return false
-  if (prev.selected !== next.selected) return false
+  if (prev.access !== next.access || prev.inst !== next.inst || prev.compact !== next.compact) return false
+  if (prev.selected !== next.selected || prev.draggable !== next.draggable) return false
+  if (prev.onToggleSelect !== next.onToggleSelect) return false
   if (prev.isProxy !== next.isProxy) return false
   if (prev.provisioning !== next.provisioning) return false
   if (prev.drift !== next.drift) return false
@@ -621,7 +611,7 @@ export const InstanceRowView = memo(InstanceRowViewImpl, (prev, next) => {
   if (prev.nodeName !== next.nodeName) return false
   // 列集合按内容比较：容器每次都可能传新 Set，引用不同但内容相同不该重渲染。
   if (!sameColumnSet(prev.columns, next.columns)) return false
-  /* 
+  /*
     列顺序必须参与比较。
     【这里踩过坑】表头拖拽换位后，表头变了而行内容没变——整表错位。
     根因就是这个比较器漏了 columnOrder：行组件被 memo 拦下，仍用旧顺序渲染，
@@ -629,13 +619,13 @@ export const InstanceRowView = memo(InstanceRowViewImpl, (prev, next) => {
     漏一个就是一次静默错位。
   */
   if (!sameKeyArray(prev.columnOrder, next.columnOrder)) return false
-  /* 
+  /*
     业务域状态同样必须进比较器：它决定「业务插件」这一格的渲染结果。
     批量轮询每次都会给出新对象，但域清单没变时不该重渲染整行——故按值比较。
   */
   if (!sameBusinessStatus(prev.businessStatus, next.businessStatus)) return false
-  // 指标按浅值比较：Map 每次轮询都会给出新对象，但数值没变时不该重渲染这一行。
-  return sameMetrics(prev.metrics, next.metrics)
+  // 窗口缓存保留未更新实例的快照引用。新批次即使末值、点数相同，走势也可能变化。
+  return prev.metrics === next.metrics
 })
 
 /** 列顺序按内容相等：数组引用每帧都可能变，顺序相同时不该重渲染。 */
@@ -653,28 +643,6 @@ function sameColumnSet(a: ReadonlySet<string> | undefined, b: ReadonlySet<string
   if (!a || !b) return false
   if (a.size !== b.size) return false
   for (const v of a) if (!b.has(v)) return false
-  return true
-}
-
-/** 行内指标浅值相等：逐字段比数值，`series` 只比长度与末值（曲线细节变了就该重画，这里保守取末值）。 */
-function sameMetrics(a: unknown, b: unknown): boolean {
-  if (a === b) return true
-  if (!a || !b) return false
-  const x = a as Record<string, unknown>
-  const y = b as Record<string, unknown>
-  for (const k of Object.keys(x)) {
-    const va = x[k]
-    const vb = y[k]
-    if (va === vb) continue
-    // series 是对象，按末值+长度粗判；其余字段（数字/null）直接比引用
-    if (va && vb && typeof va === 'object' && typeof vb === 'object') {
-      const sa = va as { tps?: unknown[] }
-      const sb = vb as { tps?: unknown[] }
-      if (sa.tps?.length !== sb.tps?.length) return false
-      continue
-    }
-    return false
-  }
   return true
 }
 

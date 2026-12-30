@@ -31,6 +31,7 @@ export interface MockInstance {
   status: string
   /** 当前状态原因（对齐 InstanceInfo.statusReason）：CRASHED 时给出具体崩溃原因，供浮窗显示。 */
   statusReason?: string
+  importState?: 'pending' | 'failed'
   crashCount?: number
   lifecycle?: {
     business: string
@@ -749,7 +750,8 @@ function filterInstancesByQuery(url: URL): MockInstance[] {
   const env = url.searchParams.get('env')
   const tag = url.searchParams.get('tag')
   const networkId = url.searchParams.get('networkId')
-  const groupId = url.searchParams.get('groupId')
+  const groupId = url.searchParams.get('instanceGroupId') ?? url.searchParams.get('groupId')
+  const process = url.searchParams.get('processType')
   // uuid 精确匹配：供前端把 URL 里的实例 uuid（下钻深链 ?instance=<uuid>）解析成数字 id，
   // 不必为此拉全量实例列表（千级约 1MB/轮）。与真后端 /instances/search?uuid= 对齐。
   const uuid = url.searchParams.get('uuid')
@@ -759,12 +761,17 @@ function filterInstancesByQuery(url: URL): MockInstance[] {
     : null
   // 组织分组按子树过滤，与群组成员筛选独立。
   const subtreeOf = groupId ? new Set(subtreeInstanceIds(Number(groupId))) : null
+  const nodeMatches = q ? new Set(db<{ id: number; name: string; host: string }>('nodes').list()
+    .filter(n => [n.name, n.host].some(value => value?.toLowerCase().includes(q))).map(n => n.id)) : null
   return instances.list((i) => {
     if (uuid && i.uuid !== uuid) return false
     if (nodeId && String(i.nodeId) !== nodeId) return false
     if (status && i.status !== status) return false
     if (role && i.role !== role) return false
-    if (q && !i.name.toLowerCase().includes(q)) return false
+    if (process && i.processType !== process) return false
+    if (q && !i.name.toLowerCase().includes(q) && !nodeMatches?.has(i.nodeId)
+      && !(i.serverPort && Number(q.replace(/^:/, '')) === i.serverPort)
+      && !parseTags(i.tags).some(value => value.toLowerCase().includes(q))) return false
     if (subtreeOf && !subtreeOf.has(i.id)) return false
     if (networkMembers && !networkMembers.has(i.id)) return false
     if (!env && !tag) return true
@@ -787,6 +794,8 @@ function sortInstances(rows: MockInstance[], url: URL): MockInstance[] {
   const sorted = [...rows].sort((a, b) => {
     if (sort === 'status') return byText(a.status, b.status) * order || (a.id - b.id)
     if (sort === 'createdAt') return byText(a.createdAt, b.createdAt) * order || (a.id - b.id)
+    if (sort === 'serverPort') return ((a.serverPort ?? 0) - (b.serverPort ?? 0)) * order || a.id - b.id
+    if (sort === 'role') return byText(a.role, b.role) * order || a.id - b.id
     if (sort === 'nodeId') return (a.nodeId - b.nodeId) * order || (a.id - b.id)
     return byText(a.name, b.name) * order || (a.id - b.id)
   })
@@ -1084,7 +1093,7 @@ export const handlers = [
       cpuLimit: body.cpuLimit ?? 0,
       memLimitMb: body.memLimitMb ?? 0,
       diskLimitMb: body.diskLimitMb ?? 0,
-      serverPort: 25600 + instances.list().length,
+      serverPort: body.serverPort ?? 0,
       autoStart: body.autoStart ?? false,
       autoRestart: body.autoRestart ?? true,
       tags: Array.isArray(body.tags) ? JSON.stringify(body.tags) : '',
@@ -1676,8 +1685,20 @@ export const handlers = [
     const id = Number(info.params.id)
     if (!instanceGroups.get(id))
       return HttpResponse.json({ error: 'INSTANCE_GROUP_NOT_FOUND', message: '分组不存在' }, { status: 404 })
-    const body = (await info.request.json()) as { name?: string; parentId?: number | null; marker?: string }
+    const body = (await info.request.json()) as { name?: string; parentId?: number | null; marker?: string; beforeId?: number }
     const patch: Partial<MockInstanceGroup> = {}
+    if (body.beforeId != null) {
+      const source = instanceGroups.get(id)!
+      const others = instanceGroups.list(g => g.parentId === source.parentId && g.id !== id)
+        .sort((a, b) => a.sort - b.sort || a.id - b.id)
+      const target = body.beforeId === 0 ? others.length : others.findIndex(g => g.id === body.beforeId)
+      if (target < 0) return HttpResponse.json({ error: 'INSTANCE_GROUP_ORDER' }, { status: 409 })
+      others.splice(target, 0, source)
+      others.forEach((g, sort) => instanceGroups.update(g.id, { sort }))
+    }
+    if (body.parentId && subtreeGroupIds(id).has(body.parentId)) {
+      return HttpResponse.json({ error: 'INSTANCE_GROUP_CYCLE' }, { status: 409 })
+    }
     if (body.marker !== undefined) {
       if (typeof body.marker !== 'string' || [...body.marker.trim()].length > 16) {
         return HttpResponse.json({ error: 'INVALID_REQUEST', message: '分组标记无效' }, { status: 400 })

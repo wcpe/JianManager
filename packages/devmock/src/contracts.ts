@@ -144,6 +144,7 @@ export interface SaveArtifactStorageBody {
 
 /** 长任务（与 web/src/api/tasks.ts Task 对齐）。 */
 export interface Task {
+  instanceId?: number
   id: number
   taskId: string
   nodeId: number

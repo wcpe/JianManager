@@ -24,6 +24,7 @@ export interface BcSegmentProps {
    * 未加载时传 undefined。
    */
   registrations?: BcRegistration[]
+  actions?: ReactNode
   /** 
    * 渲染子服链接（外壳注入）。包内不依赖路由库——它从不 import `react-router`，
    * 需要跳转的地方一律由外壳给渲染函数。
@@ -44,16 +45,31 @@ export interface BcSegmentProps {
  *
  * 受控视图：注册列表由外壳注入（它已持有 topology 查询），本视图不取数。
  */
-export default function BcSegment({ registrations: input, renderBackendLink }: BcSegmentProps) {
+export default function BcSegment({ registrations: input, actions, renderBackendLink }: BcSegmentProps) {
   const { t } = useTranslation()
   const registrations = input ?? []
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-4" data-testid="bc-segment">
+    <div className="flex min-w-0 flex-1 flex-col gap-2" data-testid="bc-segment">
+      <dl className="grid grid-cols-3 gap-2">
+        {[
+          [t('instanceOps.assigned'), registrations.length],
+          [t('instanceOps.available'), registrations.filter((item) => item.enabled).length],
+          [t('instanceOps.live'), registrations.filter((item) => item.backend?.status === 'RUNNING').length],
+        ].map(([label, count]) => (
+          <div key={label} className="rounded-md border bg-card p-2.5">
+            <dt className="text-xs text-muted-foreground">{label}</dt>
+            <dd className="mt-1 text-base font-semibold tabular-nums">{count}</dd>
+          </div>
+        ))}
+      </dl>
       {/* 子服列表 + 各自状态（唯一真源：registrations）。 */}
-      <Panel title={t('bc.subServers')} data-testid="bc-subservers">
+      <Panel title={t('bc.subServers')} actions={actions} icon={<Server className="size-4" />} data-testid="bc-subservers">
         {registrations.length === 0 ? (
-          <p className="p-3 text-xs text-muted-foreground">{t('bc.noSubServers')}</p>
+          <div className="space-y-2 py-4 text-center text-sm">
+            <p>{t('bc.noSubServers')}</p>
+            {actions && <p className="text-xs text-muted-foreground">{t('instanceOps.routeHint')}</p>}
+          </div>
         ) : (
           <ul className="divide-y">
             {registrations.map((r) => {

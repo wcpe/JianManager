@@ -44,6 +44,8 @@ export interface InstanceInfo {
   startCommand: string
   /** 绑定的 JDK id（0/缺省=未绑定，用系统 Java）。 */
   jdkId?: number
+  javaMajorVersion?: number
+  launchSpec?: string
   workDir: string
   /** 就地导入标记：工作目录为托管区外原目录，删除实例不删原目录。 */
   workDirInPlace?: boolean

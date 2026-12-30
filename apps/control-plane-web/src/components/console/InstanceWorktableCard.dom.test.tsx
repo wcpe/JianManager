@@ -8,7 +8,10 @@ import { API } from '@jianmanager/devmock/api'
 import { renderWithProviders } from '@/test/render'
 import { loginMockUser } from '@/test/auth'
 import type { InstanceInfo } from '@/lib/instances/instance-types'
+import { instanceActionAccess } from '@/lib/instances/instance-action-access'
 import { InstanceWorktableCard } from './InstanceWorktableCard'
+
+const access = instanceActionAccess(() => true)
 
 const instance: InstanceInfo = {
   id: 42, uuid: 'card-metrics-live', nodeId: 1, name: 'survival-card',
@@ -27,14 +30,14 @@ describe('InstanceWorktableCard 应用接线', () => {
     server.use(http.get(API('/instances/42/metrics'), fetchMetrics))
     loginMockUser()
     renderWithProviders(
-      <InstanceWorktableCard inst={instance} nodeName="host-a" nodeHost="10.0.0.42" roleBadge={null} menu={null} />,
+      <InstanceWorktableCard access={access} inst={instance} nodeName="host-a" nodeHost="192.0.2.42" roleBadge={null} menu={null} />,
     )
 
     expect(await screen.findByText('18%')).toBeInTheDocument()
     expect(screen.getByText('1.5 GiB / 4.0 GiB')).toBeInTheDocument()
     expect(screen.getByText('0 / 100')).toBeInTheDocument()
     expect(screen.getByText('19.9')).toBeInTheDocument()
-    expect(screen.getByText('10.0.0.42:25565')).toBeInTheDocument()
+    expect(screen.getByText('192.0.2.42:25565')).toBeInTheDocument()
     expect(fetchMetrics).toHaveBeenCalledTimes(1)
   })
 
@@ -52,7 +55,7 @@ describe('InstanceWorktableCard 应用接线', () => {
       })))
       loginMockUser()
       const { unmount } = renderWithProviders(
-        <InstanceWorktableCard inst={instance} nodeName="host-a" roleBadge={null} menu={null} />,
+        <InstanceWorktableCard access={access} inst={instance} nodeName="host-a" roleBadge={null} menu={null} />,
       )
       const el = await screen.findByText(c.tps.toFixed(1))
       expect(el.className, `${c.label}档 TPS ${c.tps} 应命中 ${c.expectClass}`).toContain(c.expectClass)
@@ -68,21 +71,21 @@ describe('InstanceWorktableCard 应用接线', () => {
     })))
     loginMockUser()
     renderWithProviders(
-      <InstanceWorktableCard inst={instance} nodeName="host-a" roleBadge={null} menu={null} />,
+      <InstanceWorktableCard access={access} inst={instance} nodeName="host-a" roleBadge={null} menu={null} />,
     )
     const el = await screen.findByText('100 / 100')
     expect(el.className).toContain('text-status-warning')
   })
 
-  it('停机态不向 Worker 轮询指标，保留缺测占位', () => {
+  it('停机态不向 Worker 轮询指标，展示启动参数', () => {
     const fetchMetrics = vi.fn(() => HttpResponse.json({ cpuPercent: 99 }))
     server.use(http.get(API('/instances/42/metrics'), fetchMetrics))
     loginMockUser()
     renderWithProviders(
-      <InstanceWorktableCard inst={{ ...instance, status: 'STOPPED' }} nodeName="host-a" roleBadge={null} menu={null} />,
+      <InstanceWorktableCard access={access} inst={{ ...instance, status: 'STOPPED' }} nodeName="host-a" roleBadge={null} menu={null} />,
     )
 
-    expect(screen.getAllByText('--').length).toBeGreaterThanOrEqual(2)
+    expect(screen.getByTestId('instance-card-launch')).toBeVisible()
     expect(screen.queryByText('99%')).not.toBeInTheDocument()
     expect(fetchMetrics).not.toHaveBeenCalled()
   })
@@ -90,7 +93,7 @@ describe('InstanceWorktableCard 应用接线', () => {
 
 function LifecycleHarness() {
   const start = useStartInstance()
-  return <InstanceWorktableCard inst={{ ...instance, status: 'STOPPED' }} nodeName="host-a" roleBadge={null} menu={null} onStart={() => start.mutate(42)} />
+  return <InstanceWorktableCard access={access} inst={{ ...instance, status: 'STOPPED' }} nodeName="host-a" roleBadge={null} menu={null} onStart={() => start.mutate(42)} />
 }
 
 describe('InstanceWorktableCard 共享 mutation 状态', () => {

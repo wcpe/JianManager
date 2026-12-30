@@ -78,6 +78,29 @@ function renderPane(props: Partial<ComponentProps<typeof TerminalPane>> = {}) {
 }
 
 describe('TerminalPane（工作区终端面板受控视图）', () => {
+  it('停止、启动连接、运行和断开保持同一条命令栏，启动过程只读且保留草稿', () => {
+    const pane = (status: string, isTokenLoading = false) => (
+      <I18nextProvider i18n={testI18n}>
+        <TerminalPane instanceId={7} status={status} isTokenLoading={isTokenLoading} historyBacktrack={historyStub()} />
+      </I18nextProvider>
+    )
+    const { rerender } = render(pane('STOPPED'))
+    const command = screen.getByTestId('console-command-input')
+    expect(command).toBeDisabled()
+    rerender(pane('STARTING', true))
+    expect(screen.getByTestId('console-command-input')).toBe(command)
+    expect(command).toBeDisabled()
+    rerender(pane('RUNNING'))
+    expect(command).toBeEnabled()
+    fireEvent.change(command, { target: { value: 'say world' } })
+    rerender(pane('STOPPING'))
+    expect(command).toBeDisabled()
+    rerender(pane('STOPPED'))
+    rerender(pane('RUNNING'))
+    expect(screen.getByTestId('console-command-input')).toBe(command)
+    expect(command).toHaveValue('say world')
+  })
+
   it('停机实例渲染注入的日志回放（不连 WS），并保留禁用的命令栏。', () => {
     const { renderStoppedLogs } = renderPane({ status: 'STOPPED' })
     expect(renderStoppedLogs).toHaveBeenCalled()

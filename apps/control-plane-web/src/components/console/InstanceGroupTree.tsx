@@ -1,5 +1,8 @@
 import { toast } from 'sonner'
-import { useInstanceGroups, useCreateInstanceGroup, useUpdateInstanceGroup, useDeleteInstanceGroup, useAddInstanceGroupMembers } from '@/api/instanceGroups'
+import { useTranslation } from 'react-i18next'
+import { Button } from '@jianmanager/ui/components/button'
+import { usePermissionsStore } from '@/stores/permissions'
+import { useInstanceGroups, useCreateInstanceGroup, useUpdateInstanceGroup, useDeleteInstanceGroup, useAddInstanceGroupMembers, useRemoveInstanceGroupMembers } from '@/api/instanceGroups'
 import { useConsoleStore } from '@/stores/console'
 import { InstanceGroupTree as InstanceGroupTreeView } from '@/components/views/instances/InstanceGroupTree'
 
@@ -14,13 +17,19 @@ export { INSTANCE_DND_MIME } from '@/components/views/instances/InstanceGroupTre
  */
 export function InstanceGroupTree({
   selectedGroupId,
+  selectedIds,
+  onClear,
   onSelect,
 }: {
   /** 当前选中组 id；null=未选（右列表显示「全部/未选」）。 */
   selectedGroupId: number | null
+  selectedIds?: number[]
+  onClear?: () => void
   onSelect: (groupId: number | null) => void
 }) {
-  const { data: groups, isLoading } = useInstanceGroups()
+  const { t } = useTranslation()
+  const canWrite = usePermissionsStore((s) => s.hasPerm('instance.write'))
+  const { data: groups, isLoading, isError, refetch } = useInstanceGroups()
   const collapsedGroups = useConsoleStore((s) => s.collapsedGroups)
   const toggleGroup = useConsoleStore((s) => s.toggleGroup)
 
@@ -28,11 +37,24 @@ export function InstanceGroupTree({
   const update = useUpdateInstanceGroup()
   const del = useDeleteInstanceGroup()
   const addMembers = useAddInstanceGroupMembers()
+  const removeMembers = useRemoveInstanceGroupMembers()
+
+  if (isError) return (
+    <div role="alert" className="space-y-2 text-sm">
+      <p>{t('instanceGroups.unavailable')}</p>
+      <Button variant="outline" onClick={() => void refetch()}>{t('grouping.retry')}</Button>
+    </div>
+  )
 
   return (
     <InstanceGroupTreeView
       selectedGroupId={selectedGroupId}
       onSelect={onSelect}
+      canWrite={canWrite}
+      selectedIds={selectedIds}
+      onClear={onClear}
+      onMove={(position) => update.mutateAsync(position).then(() => undefined)}
+      onRemove={(payload) => removeMembers.mutateAsync(payload).then(() => undefined)}
       groups={groups ?? []}
       loading={isLoading}
       collapsedGroups={collapsedGroups}

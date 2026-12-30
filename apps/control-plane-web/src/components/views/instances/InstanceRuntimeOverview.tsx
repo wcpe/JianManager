@@ -11,14 +11,16 @@ import type { InstanceMetricSnapshot } from './InstanceRowMetrics'
 
 /** 状态使用服务端全范围聚合；指标只汇总当前页已取得的采样，不额外逐服轮询。 */
 export interface InstanceRuntimeOverviewProps {
+  shortcuts?: ReactNode
+  initiallyCollapsed?: boolean
   counts: InstanceStatusCounts
   instances: InstanceInfo[]
   metrics: ReadonlyMap<string, InstanceMetricSnapshot>
 }
 
-export function InstanceRuntimeOverview({ counts, instances, metrics }: InstanceRuntimeOverviewProps) {
+export function InstanceRuntimeOverview({ counts, instances, metrics, shortcuts, initiallyCollapsed = false }: InstanceRuntimeOverviewProps) {
   const { t } = useTranslation()
-  const [collapsed, setCollapsed] = useState(false)
+  const [collapsed, setCollapsed] = useState(initiallyCollapsed)
   const current = useMemo(() => {
     const running = instances.filter((inst) => inst.status === 'RUNNING')
     const backends = running.filter((inst) => !resolveCapabilities(inst).capabilities.includes('bcTopology'))
@@ -70,16 +72,17 @@ export function InstanceRuntimeOverview({ counts, instances, metrics }: Instance
 
   return (
     <section aria-label={t('instances.overview.title', '服务器运行概览')} className="shrink-0 rounded-lg border bg-card" data-testid="instances-runtime-overview">
-      <div className="flex min-w-0 items-center justify-between gap-2 px-3 py-1.5">
-        <Button variant="invisible" size="auto" aria-expanded={!collapsed} aria-controls="instances-overview-body" onClick={() => setCollapsed((value) => !value)} className="gap-1.5 rounded px-1 py-0.5 text-xs font-semibold">
+      <div className="flex min-w-0 flex-wrap items-center gap-1 px-1 py-1 sm:gap-3 sm:px-2">
+        {shortcuts}
+        <Button variant="invisible" size="auto" title={t('instances.overview.title', '服务器运行概览')} aria-expanded={!collapsed} aria-controls="instances-overview-body" onClick={() => setCollapsed((value) => !value)} className="ml-auto h-8 gap-1 rounded px-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground">
           {collapsed ? <ChevronRight className="size-3.5" aria-hidden /> : <ChevronDown className="size-3.5" aria-hidden />}
           <Activity className="size-3.5 text-muted-foreground" aria-hidden />
-          {t('instances.overview.title', '服务器运行概览')}
+          <span className={shortcuts ? 'max-sm:sr-only' : undefined}>{t('instances.overview.title', '服务器运行概览')}</span>
         </Button>
-        <span className="text-right text-[11px] text-muted-foreground" title={t('instances.overview.scopeHint', '状态统计按所选节点、群组、环境和标签收敛，不受搜索词或状态筛选影响；指标仅含本页已采样服务器。')}>{t('instances.overview.scope', '状态：当前范围 · 指标：本页最近采样')}</span>
+        <span className={shortcuts ? 'sr-only' : 'hidden text-right text-[11px] text-muted-foreground sm:block'} title={t('instances.overview.scopeHint', '状态统计按所选节点、群组、环境和标签收敛，应用搜索词，忽略状态筛选；指标仅含本页已采样服务器。')}>{t('instances.overview.scope', '状态：当前范围 · 指标：本页最近采样')}</span>
       </div>
       {!collapsed && (
-        <div id="instances-overview-body" className="grid min-w-0 items-center gap-3 border-t border-border/60 px-3 py-2 lg:grid-cols-[minmax(240px,1fr)_minmax(0,2fr)]">
+        <div id="instances-overview-body" className="grid max-h-[35dvh] min-w-0 items-center gap-3 overflow-auto border-t border-border/60 px-3 py-2 lg:grid-cols-[minmax(240px,1fr)_minmax(0,2fr)]">
           <div className="flex min-w-0 items-center justify-center gap-3 sm:justify-start">
             <svg viewBox="0 0 96 96" className="size-24 shrink-0" role="img" aria-label={distributionLabel}>
               <circle cx="48" cy="48" r="34" fill="none" stroke="var(--muted)" strokeWidth="10" />

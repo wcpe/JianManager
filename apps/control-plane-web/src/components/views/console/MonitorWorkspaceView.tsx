@@ -101,15 +101,15 @@ export default function MonitorWorkspaceView({
     <div
       ref={workspaceRef}
       data-testid="monitor-workspace"
-      className="grid min-w-0 grid-cols-1 items-start gap-4 lg:grid-cols-[200px_minmax(0,1fr)]"
+      className="grid min-w-0 grid-cols-1 items-start gap-2 lg:grid-cols-[170px_minmax(0,1fr)] lg:gap-3"
     >
-      <aside className="min-w-0 lg:self-stretch">
+      <aside className="min-w-0 max-lg:sticky max-lg:top-0 max-lg:z-10 lg:self-stretch">
         <nav
           ref={navRef}
           role="tablist"
           aria-label={t('serverConsole.monitorNavLabel')}
           aria-orientation="vertical"
-          className="sticky top-0 z-10 flex min-w-0 gap-1 overflow-x-auto rounded-2xl border border-border/70 bg-card/80 p-2 shadow-xs lg:top-3 lg:flex-col lg:overflow-visible"
+          className="sticky top-0 z-10 flex min-w-0 gap-1 overflow-x-auto overscroll-x-contain rounded-lg border bg-card p-1 shadow-xs lg:top-3 lg:flex-col lg:overflow-visible"
         >
           {navGroups.map((group, index) => (
             <div
@@ -141,7 +141,7 @@ export default function MonitorWorkspaceView({
                     onClick={() => onSectionChange(key)}
                     onKeyDown={(event) => handleKeyDown(event, key)}
                     className={cn(
-                      'relative flex h-8 shrink-0 items-center gap-2 whitespace-nowrap rounded-lg px-2.5 max-[23rem]:px-2 text-left text-xs font-medium transition-colors duration-hover ease-ios focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:w-full',
+                      'relative flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 max-sm:h-10 max-[23rem]:px-1 text-left text-xs font-medium transition-colors duration-hover ease-ios focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:w-full',
                       active
                         ? 'bg-primary/10 text-primary'
                         : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground',
@@ -153,7 +153,7 @@ export default function MonitorWorkspaceView({
                         className="absolute inset-y-2 left-0 hidden w-0.5 rounded-r bg-primary lg:block"
                       />
                     )}
-                    <Icon className="size-3.5 shrink-0" aria-hidden="true" />
+                    <Icon className="size-3.5 shrink-0 max-[23rem]:hidden" aria-hidden="true" />
                     <span className="min-w-0 flex-1 truncate">{t(MONITOR_SECTION_LABEL_KEY[key])}</span>
                     {badge && (
                       <span

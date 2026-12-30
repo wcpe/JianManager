@@ -2,10 +2,10 @@
 // 本层保留取数（分页搜索 / 聚合 / 节点 / 群组 / 分组树）、URL 状态、批量选择与各弹窗目标的装配。
 import { lazy, startTransition, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router'
-import { usePermissionsStore } from '@/stores/permissions'
 import { usePageContext } from '@/lib/assistant/page-context'
 import { useTranslation } from 'react-i18next'
-import { Activity, RefreshCw, Zap, Globe, Plus, FolderTree, HardDriveDownload, Search, SlidersHorizontal, Settings2, Bookmark, Trash2, ServerCog, X, CircleCheck, CircleSlash, TriangleAlert, ChevronDown } from 'lucide-react'
+import { Activity, RefreshCw, Zap, Globe, Plus, FolderTree, HardDriveDownload, Search, SlidersHorizontal, Settings2, Bookmark, Trash2, ServerCog, CircleCheck, CircleSlash, TriangleAlert, ChevronDown, ArrowDownWideNarrow, ArrowUpNarrowWide, X } from 'lucide-react'
+import { Popover, PopoverContent, PopoverTrigger } from '@jianmanager/ui/components/popover'
 import { useSearchInstances, useInstanceAggregate, useInstanceFilterOptions, useStartInstance, useStopInstance, useRestartInstance, useInstanceLifecyclePendingMap, useDeleteInstance, useKillInstance, useAdoptInstanceRuntime, useRebuildInstance, isRebuildingInstance, isProvisioningInstance, type InstanceInfo } from '@/api/instances'
 import type { InstanceListParams, InstanceSearchParams } from '@/api/instances'
 import { useNodes } from '@/api/nodes'
@@ -18,10 +18,19 @@ import DangerConfirm from '@/components/views/common/DangerConfirm'
 import { ListActionBar } from '@/components/views/common/ListActionBar'
 import InstanceBatchBar from '@/components/instances/InstanceBatchBar'
 import { useListSearch } from '@/lib/hooks/use-list-search'
+import { Checkbox } from '@jianmanager/ui/components/checkbox'
+import { scrollableDialogContentClass, ScrollableDialogBody } from '@jianmanager/ui/components/scrollable-dialog'
 import { useDebounced } from '@/lib/hooks/use-debounced'
 import { resolveCapabilities } from '@/lib/instances/capabilities'
 import { InstanceWorktableCard } from '@/components/console/InstanceWorktableCard'
-import { InstanceGroupManager } from '@/components/console/InstanceGroupManager'
+import { InstanceGroupTree, INSTANCE_DND_MIME } from '@/components/console/InstanceGroupTree'
+import { useInstancePageWindow } from '@/lib/instances/use-instance-page-window'
+import { useInstanceSelection } from '@/lib/instances/use-instance-selection'
+import { useNarrowWorkspace } from '@/lib/hooks/use-narrow-workspace'
+import { useShallow } from 'zustand/react/shallow'
+import { instanceActionAccess } from '@/lib/instances/instance-action-access'
+import { usePermissionsStore } from '@/stores/permissions'
+import { cn } from '@jianmanager/ui'
 import { buildGroupTreeSource, buildKeyMap, collectInstanceFilterOptions, groupInstances, groupInstancesByGroupTree, parseTags, GROUP_DIMENSIONS } from '@/lib/instances/instance-grouping'
 import type { GroupDimension } from '@/lib/instances/instance-grouping'
 import { runtimeDriftOf } from '@/lib/runtime-assets/runtime-drift'
@@ -38,10 +47,6 @@ import {
 } from '@/lib/instances/instance-view-prefs'
 import { DataPanelSkeleton, PageHeader, PageHelp, PageShell } from '@jianmanager/ui/components/layout'
 import { Skeleton } from '@jianmanager/ui/components/skeleton'
-import { cn } from '@jianmanager/ui'
-import { Checkbox } from '@jianmanager/ui/components/checkbox'
-import { Popover, PopoverContent, PopoverTrigger } from '@jianmanager/ui/components/popover'
-import { scrollableDialogContentClass, ScrollableDialogBody } from '@jianmanager/ui/components/scrollable-dialog'
 import { ViewToggle } from '@jianmanager/ui/components/view-toggle'
 import type { ViewMode } from '@jianmanager/ui/components/view-toggle'
 import {
@@ -62,7 +67,7 @@ import { Input } from '@jianmanager/ui/components/input'
 import { SCROLL_KEY_PREFIX, buildInstanceTreeRows } from '@/components/views/instances/VirtualizedInstanceTables'
 import { FilterSelect, InstanceRowMenu, InstanceTableHeader } from '@/components/views/instances/InstanceTableParts'
 import { useInstanceWindowMetrics } from '@/components/views/instances/useInstanceWindowMetrics'
-import { BUSINESS_STATUS_BATCH_MAX, useBusinessStatusBatch, type BusinessStatus } from '@/api/businessStatus'
+import { useBusinessStatusBatch, type BusinessStatus } from '@/api/businessStatus'
 import type { InstanceSortKey, InstanceSortOrder } from '@/components/views/instances/InstanceTableParts'
 import { InstanceRowView } from '@/components/views/instances/InstanceRowView'
 import { BackendsInline, VirtualizedGroupedCardView } from '@/components/views/instances/InstanceCardViews'
@@ -70,13 +75,13 @@ import { PaginatedInstanceTable } from '@/components/views/instances/PaginatedIn
 import { InstancePaginationBar } from '@/components/views/instances/InstancePaginationBar'
 import { InstanceHealthHoverLayer } from '@/components/views/instances/InstanceRowSpark'
 import { InstanceRuntimeOverview } from '@/components/views/instances/InstanceRuntimeOverview'
+import { InstanceOperationConfirm, type InstanceOperation } from '@/components/views/instances/InstanceOperationConfirm'
 import { InstanceContextMenu } from '@/components/views/instances/InstanceContextMenu'
 import { buildContextMenuActions } from '@/components/views/instances/instanceContextMenuActions'
 import {
-  applySelectionClick,
-  clampColumnWidth,
   computeVisibleColumns,
-  invertSelection,
+  DEFAULT_COLUMN_ORDER,
+  clampColumnWidth,
   moveColumn,
   readStoredColumnOrder,
   readStoredColumnWidths,
@@ -88,6 +93,7 @@ import {
 import { InstanceGroupHeaderContent } from '@/components/views/instances/VirtualizedInstanceTables'
 
 // 列表首屏不加载尚未打开的安装、导入和编辑表单。
+const InstanceGroupManager = lazy(() => import('@/components/console/InstanceGroupManager').then(m => ({ default: m.InstanceGroupManager })))
 const ProvisionServerDialog = lazy(() => import('@/components/provision/ProvisionServerDialog'))
 const ProvisionProxyDialog = lazy(() => import('@/components/provision/ProvisionProxyDialog'))
 const ImportServerWizard = lazy(() => import('@/components/provision/ImportServerWizard'))
@@ -131,13 +137,16 @@ type InstanceUrlState = Partial<{
   env: string
   tag: string
   nodeId: string
+  processType: string
+  role: string
+  instanceGroupId: string
 }>
 
-const INSTANCE_SORT_KEYS: InstanceSortKey[] = ['name', 'status', 'createdAt', 'nodeId']
+const INSTANCE_SORT_KEYS: InstanceSortKey[] = ['createdAt', 'name', 'status', 'nodeId', 'serverPort', 'role']
 const DEFAULT_INSTANCE_PAGE_SIZE = 50
 const INSTANCE_PAGE_SIZES = [DEFAULT_INSTANCE_PAGE_SIZE, 100, 200] as const
 
-/** 
+/**
  * 实例搜索防抖（毫秒）：停止输入后才把 `q` 下发 `/instances/search`。
  *
  * 搜索词直接进 queryKey，不防抖就是「每个键击一次服务端搜索」——1000+ 实例下这既是
@@ -162,8 +171,8 @@ const COLUMN_LABEL_KEY: Record<InstanceOptionalColumn, string> = {
   business: 'instances.business.column',
 }
 
-/** 默认分组维度：region/zone 两级。 */
-const DEFAULT_GROUP_DIMENSION: GroupDimension = 'region'
+/** 默认按服务端顺序平铺，避免本地地域分组打乱跨页排序。 */
+const DEFAULT_GROUP_DIMENSION: GroupDimension = 'none'
 
 function readGroupDimension(searchParams: URLSearchParams): GroupDimension {
   const value = searchParams.get('groupBy')
@@ -171,7 +180,7 @@ function readGroupDimension(searchParams: URLSearchParams): GroupDimension {
   return DEFAULT_GROUP_DIMENSION
 }
 
-/** 
+/**
  * 无折叠项时复用的常量空集合（**共享只读实例，任何调用方都不得就地修改**；
  * 本页所有变更折叠态的路径都先 `new Set(...)` 再改副本）。
  *
@@ -254,9 +263,12 @@ function writeInstanceUrlState(searchParams: URLSearchParams, updates: InstanceU
   if (updates.env !== undefined) writeParam(searchParams, 'env', updates.env)
   if (updates.tag !== undefined) writeParam(searchParams, 'tag', updates.tag)
   if (updates.nodeId !== undefined) writeParam(searchParams, 'nodeId', updates.nodeId)
+  if (updates.processType !== undefined) writeParam(searchParams, 'processType', updates.processType)
+  if (updates.role !== undefined) writeParam(searchParams, 'role', updates.role)
+  if (updates.instanceGroupId !== undefined) writeParam(searchParams, 'instanceGroupId', updates.instanceGroupId)
 }
 
-/** 
+/**
  * proxy 行判定（能力画像 `bcTopology`）。
  *
  * 抽成模块级函数是为了让**行渲染与虚拟高度模型共用同一判据**：展开行会在同一虚拟「项」下
@@ -276,7 +288,7 @@ export default function InstancesPage() {
   const latestSearch = useListSearch()
   // 没有节点参数的首次访问继承页眉。显式选择或清除后，节点与页码随同一次导航生效。
   const [inheritNode, setInheritNode] = useState(!searchParams.has('nodeId'))
-  /** 
+  /**
    * 写回 URL 状态。`replace: true` 用 `history.replaceState` 原地改写当前条目，
    * 不往历史栈追加——高频来源（如搜索框逐键）必须走这条路，否则每敲一个字符
    * 就多一条历史记录，用户输 10 个字符后要按 11 次「返回」才离开本页。
@@ -284,8 +296,8 @@ export default function InstancesPage() {
   const updateUrl = useCallback((updates: InstanceUrlState, options?: { replace?: boolean }) => {
     const next = latestSearch()
     writeInstanceUrlState(next, updates)
-    // 节点继承和页码必须一起提交，否则会先用旧页码发一次无筛选请求。
     startTransition(() => {
+      // 清除继承的节点时，URL 原本就没有 nodeId，不能先清页眉、再切回第一页。
       if (updates.nodeId === ALL) setInheritNode(false)
       setSearchParams(next, { replace: options?.replace })
     })
@@ -306,26 +318,33 @@ export default function InstancesPage() {
     memLimitMb: number
     diskLimitMb: number
   } | null>(null)
-  const [deleteTarget, setDeleteTarget] = useState<{ id: number; name: string; inPlace?: boolean; importFailed?: boolean; running?: boolean } | null>(null)
-  const [rebuildTarget, setRebuildTarget] = useState<{ id: number; name: string } | null>(null)
-  const [killTarget, setKillTarget] = useState<{ id: number; name: string } | null>(null)
-  /* 
-    启停二次确认（用户提出）：启动/停止/重启都会打断正在游戏的玩家，尤其「停止」会把在线玩家直接踢下线，
-    误点代价不可忽略。此前行内图标按钮与「⋯」菜单都是**一发即执行**，没有任何确认。
-    这里统一收敛为「先置入待确认目标，DangerConfirm 确认后才发请求」——
-    与删除/强杀/接管漂移完全同一套纪律（那三处早已如此，只有启停是漏的）。
-  */
-  /** 右键菜单目标与光标坐标：**全表一份**，由行上报（见 InstanceContextMenu 的注释）。 */
+  const [operation, setOperation] = useState<InstanceOperation | null>(null)
   const [contextMenu, setContextMenu] = useState<{ inst: InstanceInfo; x: number; y: number } | null>(null)
-  const [lifecycleTarget, setLifecycleTarget] = useState<{ id: number; name: string; op: 'start' | 'stop' | 'restart' } | null>(null)
   // 接管运行态漂移：先把目标置入待确认，DangerConfirm 确认后才发请求（与强杀同款纪律）。
-  const [adoptTarget, setAdoptTarget] = useState<{ id: number; name: string; pid: number } | null>(null)
-  // 工作台卡 ⇄ 列表视图（§4.5）；运行实体默认卡片。
+  const [adoptTarget, setAdoptTarget] = useState<(Pick<InstanceInfo, 'id' | 'uuid' | 'nodeId' | 'name' | 'status'> & { pid: number }) | null>(null)
   const view = readViewMode(searchParams)
-  // 分组树表：折叠态入 URL（`?collapsed=`），切换维度即时重排（客户端聚合）。
   const collapsedGroups = useMemo(() => readCollapsed(searchParams), [searchParams])
-  // 「管理分组」由组织分组视图打开。
+  const narrow = useNarrowWorkspace()
+  const access = usePermissionsStore(useShallow((s) => instanceActionAccess(s.hasPerm)))
+  const canGroup = access.write
   const [groupManagerOpen, setGroupManagerOpen] = useState(false)
+  const [membershipOpen, setMembershipOpen] = useState(false)
+  // 按实际数据区宽度排版，工作台侧栏、分组面板与系统缩放都会改变可用宽度。
+  const [listWidth, setListWidth] = useState(0)
+  const [listRoot, setListRoot] = useState<HTMLDivElement | null>(null)
+  const measureList = useCallback((node: HTMLDivElement | null) => {
+    setListRoot(node)
+    if (!node) return
+    const measure = () => setListWidth(node.clientWidth)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(node)
+    return () => {
+      observer.disconnect()
+      setListRoot(null)
+    }
+  }, [])
+  const compact = listWidth > 0 && listWidth < 760
   // proxy 行 inline 展开已注册 backend 的代理 id 集合。
   const [expandedProxies, setExpandedProxies] = useState<Set<number>>(new Set())
 
@@ -341,12 +360,19 @@ export default function InstancesPage() {
   const networkId = readParamOrAll(searchParams, 'networkId')
   const env = readParamOrAll(searchParams, 'env')
   const tag = readParamOrAll(searchParams, 'tag')
+  const role = readParamOrAll(searchParams, 'role')
+  const processType = readParamOrAll(searchParams, 'processType')
+  const instanceGroupId = readParamOrAll(searchParams, 'instanceGroupId')
+  const selectedGroupId = instanceGroupId === ALL ? null : Number(instanceGroupId)
+  const selectGroup = (id: number | null) => {
+    updateUrl({ instanceGroupId: id == null ? ALL : String(id), groupBy: 'none', collapsed: '', page: '1' })
+    if (narrow) setGroupManagerOpen(false)
+  }
   const headerNodeId = useConsoleStore((s) => s.selectedNodeId)
   const setSelectedNodeId = useConsoleStore((s) => s.setSelectedNodeId)
   const nodeParam = searchParams.get('nodeId')
   const selectedNodeId = nodeParam !== null ? Number(nodeParam) : inheritNode ? headerNodeId : null
   const nodeId = selectedNodeId == null ? ALL : String(selectedNodeId)
-  const setNodeFilter = useCallback((value: string) => updateUrl({ nodeId: value, page: '1' }), [updateUrl])
   const statusFilter = readParamOrAll(searchParams, 'status')
 
   // 分组视图维度。
@@ -386,7 +412,7 @@ export default function InstancesPage() {
   const filtersOpen = mobile ? filterDialog : !filtersCollapsed
   // 列设置（页面重构件）：可见可选列持久化于 jm.instances.columns；缺省全开（旧行为不变）。
   const [visibleColumns, setVisibleColumns] = useState<Set<InstanceOptionalColumn>>(readStoredColumns)
-  /* 
+  /*
     列顺序（用户提出的表头拖拽换位）。与可见列分开存储：
     一个管「显示哪些列」、一个管「按什么顺序排」，两者正交——隐藏再显示某列时，
     它在顺序里的位置仍然保留，用户不用重排一遍。
@@ -398,7 +424,8 @@ export default function InstancesPage() {
   */
   const [columnWidths, setColumnWidths] = useState<InstanceColumnWidths>(readStoredColumnWidths)
   const columnWidthsRef = useRef(columnWidths)
-  // 保存视图包含网址参数和可见列。
+  // 保存视图：整串 search 快照 + 列集合（jm.instances.views）。恢复=导航回快照，
+  // 查询条件直接从 URL 读取，搜索框、视图和折叠项随后同步。
   const [savedViews, setSavedViews] = useState<SavedInstanceView[]>(readStoredViews)
   const [saveViewOpen, setSaveViewOpen] = useState(false)
   const [viewNameDraft, setViewNameDraft] = useState('')
@@ -407,7 +434,6 @@ export default function InstancesPage() {
     [location.pathname, location.search],
   )
 
-  // 视图和分组直接读取 URL。只在地址中的关键词改变时同步输入，切视图不能用旧 URL 覆盖新搜索。
   useEffect(() => {
     let cancelled = false
     queueMicrotask(() => { if (!cancelled && (latestSearch().get('q') ?? '') === urlQuery) setSearchQuery(urlQuery) })
@@ -433,9 +459,12 @@ export default function InstancesPage() {
     if (env !== ALL) p.env = env
     if (tag !== ALL) p.tag = tag
     if (nodeId !== ALL) p.nodeId = Number(nodeId)
+    if (selectedGroupId !== null) p.instanceGroupId = selectedGroupId
+    if (role !== ALL) p.role = role
+    if (processType !== ALL) p.processType = processType
     if (statusFilter !== ALL) p.status = statusFilter
     return p
-  }, [networkId, env, tag, nodeId, statusFilter])
+  }, [networkId, env, tag, nodeId, statusFilter, role, processType, selectedGroupId])
 
   const instanceSearchParams: Omit<InstanceSearchParams, 'page'> = useMemo(() => ({
     ...params,
@@ -444,34 +473,34 @@ export default function InstancesPage() {
     sort: sortKey,
     order: sortOrder,
   }), [debouncedSearchQuery, pageSize, params, sortKey, sortOrder])
-  /* 
+  /*
     列表改为**服务端分页**（之后的服务器页重构）：
     原先是无限滚动 + 虚拟窗口，一次滞千条；改成标准分页表格后，每页 pageSize 条，
     页码进 URL（已有 `page` 状态），刷新与深链都能回到同一页。
   */
   const {
     data: searchData,
+    isPlaceholderData,
     isLoading,
     isFetching,
-    isPlaceholderData,
     isError,
     refetch,
   } = useSearchInstances({ ...instanceSearchParams, page }, searchSettled)
   const instances = useMemo(() => searchData?.items ?? [], [searchData])
   const totalCount = searchData?.total ?? instances.length
   const lastPage = Math.max(1, Math.ceil(totalCount / pageSize))
-  const changingResults = !searchSettled || isPlaceholderData
+  const updating = !searchSettled || isPlaceholderData
   // 删除或停服可能使最后一页消失，不能拿上一页占位数据校正新查询的页码。
   useEffect(() => {
-    if (changingResults || isFetching || isError || !searchData || page <= lastPage || !totalCount) return
+    if (updating || isFetching || isError || !searchData || page <= lastPage || !totalCount) return
     updateUrl({ page: String(lastPage) }, { replace: true })
-  }, [changingResults, isFetching, isError, searchData, page, lastPage, totalCount, updateUrl])
+  }, [updating, isFetching, isError, searchData, page, lastPage, totalCount, updateUrl])
   const aggregateParams = useMemo(() => {
-    const next: InstanceListParams = { ...params }
+    const next = { ...params, q: debouncedSearchQuery.trim() || undefined }
     delete next.status
     return next
-  }, [params])
-  const { data: aggregate, refetch: refreshAggregate } = useInstanceAggregate(aggregateParams)
+  }, [params, debouncedSearchQuery])
+  const { data: aggregate, refetch: refreshAggregate } = useInstanceAggregate(aggregateParams, searchSettled)
   const { data: filterOptions } = useInstanceFilterOptions(
     { ...params, q: debouncedSearchQuery.trim() || undefined },
     filtersOpen && searchSettled,
@@ -482,17 +511,19 @@ export default function InstancesPage() {
   // network 维度只需 `/topology`（群组成员映射），groupTree 维度只需 `/instance-groups`（分组树）；
   // 其余维度两者皆不请求（避免「任一为真即同时预取」造成多余请求）。
   const { data: topology } = useTopology({ enabled: groupBy === 'network' })
-  const { data: groupTree } = useInstanceGroups({ enabled: groupBy === 'groupTree' })
+  const { data: groupTree } = useInstanceGroups({ enabled: groupBy === 'groupTree' || selectedGroupId !== null })
+  const selectedGroup = groupTree?.find((group) => group.id === selectedGroupId)
 
   const start = useStartInstance()
   const stop = useStopInstance()
   const restart = useRestartInstance()
   const lifecyclePending = useInstanceLifecyclePendingMap()
-  const canRebuild = usePermissionsStore(s => s.hasPerm('instance.operate') && (s.hasPerm('instance.create') || s.hasPerm('node.manage')))
   const rebuild = useRebuildInstance()
   const kill = useKillInstance()
   const adopt = useAdoptInstanceRuntime()
   const del = useDeleteInstance()
+  const operationRequest = operation && { start, stop, restart, kill, rebuild, delete: del }[operation.op]
+  const contextInstance = contextMenu && !updating && instances.find((inst) => inst.id === contextMenu.inst.id)
 
   const scopedAllInstances = useMemo(
     () => (selectedNodeId == null ? instances : instances.filter((i) => i.nodeId === selectedNodeId)),
@@ -542,44 +573,43 @@ export default function InstancesPage() {
     return groupInstances(instances, groupBy, networkKeyMap)
   }, [instances, groupBy, networkKeyMap, groupTree])
 
-  // 汇总头计数随页眉节点作用域收敛，但不受状态/标签等本页细筛选影响。
+  // 数量与点击后命中的状态严格一致，切换状态保留其余范围条件。
   const counts = useMemo(() => {
-    if (!aggregate) return summarizeInstances(scopedAllInstances)
+    if (!aggregate) return { ...summarizeInstances(scopedAllInstances), running: scopedAllInstances.filter((i) => i.status === 'RUNNING').length }
     const byStatus = aggregate.byStatus
     return {
       total: aggregate.total,
-      running: (byStatus.RUNNING ?? 0) + (byStatus.STARTING ?? 0) + (byStatus.STOPPING ?? 0),
+      running: byStatus.RUNNING ?? 0,
       stopped: byStatus.STOPPED ?? 0,
       crashed: byStatus.CRASHED ?? 0,
     }
   }, [aggregate, scopedAllInstances])
 
-  // 状态快捷筛选只查询 RUNNING，不能包含启动中和停止中的数量。
-  const runningCount = aggregate
-    ? aggregate.byStatus.RUNNING ?? 0
-    : scopedAllInstances.filter((inst) => inst.status === 'RUNNING').length
 
+  /**
+   * 搜索框：输入即时回显，但服务端 `q` 走防抖（见 `SEARCH_DEBOUNCE_MS`）。
+   * URL 同步改为 replace——逐键 push 会把历史栈塞满（输 10 个字符要按 11 次返回）。
+   */
   const setSearchQueryFilter = (value: string) => {
     setSearchQuery(value)
     updateUrl({ q: value, page: '1' }, { replace: true })
   }
-  const setNetworkFilter = useCallback((value: string) => {
-    updateUrl({ networkId: value, page: '1' })
-  }, [updateUrl])
-  const setEnvFilter = useCallback((value: string) => {
-    updateUrl({ env: value, page: '1' })
-  }, [updateUrl])
-  const setTagFilter = useCallback((value: string) => {
-    updateUrl({ tag: value, page: '1' })
-  }, [updateUrl])
-  const setStatusFilterParam = useCallback((value: string) => {
-    updateUrl({ status: value, page: '1' })
-  }, [updateUrl])
+  // 指标轮询、拖动表头和勾选行不改变筛选回调。URL 变化后再绑定最新条件。
+  const filters = useMemo(() => ({
+    network: (networkId: string) => updateUrl({ networkId, page: '1' }),
+    env: (env: string) => updateUrl({ env, page: '1' }),
+    tag: (tag: string) => updateUrl({ tag, page: '1' }),
+    node: (nodeId: string) => updateUrl({ nodeId, page: '1' }),
+    role: (role: string) => updateUrl({ role, page: '1' }),
+    process: (processType: string) => updateUrl({ processType, page: '1' }),
+    status: (status: string) => updateUrl({ status, page: '1' }),
+  }), [updateUrl])
+  const setStatusFilterParam = filters.status
   const setViewParam = (value: ViewMode) => {
     updateUrl({ view: value })
   }
   const setGroupByParam = (value: GroupDimension) => {
-    updateUrl({ groupBy: value, page: '1' })
+    updateUrl({ groupBy: value, page: '1', collapsed: '' })
   }
   const setSortKeyParam = (value: InstanceSortKey) => {
     updateUrl({ sort: value, page: '1' })
@@ -607,25 +637,23 @@ export default function InstancesPage() {
     updateUrl({ collapsed: writeCollapsed(next) })
   }
 
-  const hasActiveFilter =
-    searchQuery.trim() !== '' || networkId !== ALL || env !== ALL || tag !== ALL || nodeId !== ALL || statusFilter !== ALL
-  /** 
-   * 生效中的筛选条件数：给「筛选」按钮的徽标用。
-   * 只数面板里的五个维度，不含搜索词——搜索框自己就可见，重复计入会让人误以为
-   * 还有一个没找到的筛选条件。
-   */
-  const activeFilterCount = [networkId, env, tag, nodeId, statusFilter].filter((v) => v !== ALL).length
+  const activeFilterCount = [networkId, env, tag, nodeId, statusFilter, role, processType, instanceGroupId]
+    .filter((value) => value !== ALL).length
+  const hasActiveFilter = searchQuery.trim() !== '' || activeFilterCount > 0
   const resetFilters = () => {
     setSearchQuery('')
-    updateUrl({ q: '', networkId: ALL, env: ALL, tag: ALL, nodeId: ALL, status: ALL, page: '1' })
+    updateUrl({
+      q: '', networkId: ALL, env: ALL, tag: ALL, nodeId: ALL, status: ALL,
+      instanceGroupId: ALL, role: ALL, processType: ALL, page: '1', collapsed: '',
+    })
   }
 
-  // 汇总 chip 点击 → 设状态筛选（再点同项=清空），可发现「不正常的」（§6.3 #4）。
   const applySummaryFilter = (key: SummaryFilterKey) => {
     const target = summaryFilterStatus(key)
     const next = statusFilter === (target ?? ALL) ? ALL : (target ?? ALL)
     setStatusFilterParam(next)
   }
+
 
   const summaryStatCards = [
     {
@@ -635,12 +663,12 @@ export default function InstancesPage() {
       icon: ServerCog,
       tone: 'neutral' as const,
       active: statusFilter === ALL,
-      onClick: () => applySummaryFilter('all'),
+      onClick: () => setStatusFilterParam(ALL),
     },
     {
       key: 'running',
       label: t('instances.running'),
-      value: runningCount.toLocaleString('zh-CN'),
+      value: counts.running.toLocaleString('zh-CN'),
       icon: CircleCheck,
       tone: 'success' as const,
       active: statusFilter === 'RUNNING',
@@ -675,7 +703,7 @@ export default function InstancesPage() {
     DAMAGED: { text: t('instances.damaged'), variant: 'destructive' },
   }
 
-  /** 
+  /**
    * 按分组维度给出分组标题（各维度统一落此处）；空 key 显示该维度的「未分…」文案。
    * 多级维度由 `level` 区分层级（region：外层大区 / 内层小区；groupTree：按 `groupTreeLabels` 的组名）。
    */
@@ -720,56 +748,38 @@ export default function InstancesPage() {
     [treeRows],
   )
 
-  // 以实际显示顺序确定 Shift 连选区间，折叠组和已离开本页的实例不能被批量操作。
-  const selectionOrderIds = useMemo(() => Array.from(new Set(
-    treeRows.flatMap(row => row.kind === 'instance' ? [row.instance.id] : []),
-  )), [treeRows])
-  const scope = JSON.stringify([page, pageSize, nodeId, networkId, env, tag, statusFilter, searchQuery.trim(), sortKey, sortOrder, groupBy])
-  const [selection, setSelection] = useState<{ scope: string; ids: number[] }>({ scope, ids: [] })
-  const visibleIds = useMemo(() => new Set(selectionOrderIds), [selectionOrderIds])
-  const selectedIds = selection.scope === scope ? selection.ids.filter(id => visibleIds.has(id)) : []
-  if (selection.scope !== scope || selectedIds.length !== selection.ids.length) {
-    setSelection({ scope, ids: selectedIds })
-  }
-  const selectedIdSet = new Set(selectedIds)
-  const selectedInstances = instances.filter(i => selectedIdSet.has(i.id))
-  const setSelectedIds = (ids: number[]) => setSelection({ scope, ids })
-  const allSelected = selectionOrderIds.length > 0 && selectedIds.length === selectionOrderIds.length
-  const toggleAll = () => setSelectedIds(allSelected ? [] : selectionOrderIds)
-  const clearSelection = () => setSelectedIds([])
-  const invertAll = () => setSelectedIds([...invertSelection(selectionOrderIds, selectedIdSet)])
-  const toggleOne = (id: number) => setSelection(prev => ({
-    ...prev,
-    ids: prev.ids.includes(id) ? prev.ids.filter(selected => selected !== id) : [...prev.ids, id],
-  }))
-  const toggleOneWithModifiers = (id: number, keys: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }) => {
-    if (!keys.shiftKey) return toggleOne(id)
-    setSelectedIds([...applySelectionClick({
-      orderedIds: selectionOrderIds, selected: selectedIdSet, targetId: id, ...keys,
-    })])
-  }
+  const {
+    selectedIds, selectedIdSet, toggle, toggleAll, allSelected, clearSelection, setSelectedIds, invertAll, visibleCount,
+  } = useInstanceSelection(treeRows, JSON.stringify([instanceSearchParams, searchQuery.trim(), page, groupBy]))
   const selectAllLabel = `${t('instanceBatch.selectAll')} · ${t('instances.loadedOfTotal', {
-    loaded: selectionOrderIds.length, total: totalCount,
+    loaded: visibleCount,
+    total: totalCount,
   })}`
+  const selectedInstances = useMemo(
+    () => instances.filter((i) => selectedIdSet.has(i.id)),
+    [instances, selectedIdSet],
+  )
 
   const requestAdoption = (inst: InstanceInfo) => {
     const drift = runtimeDriftOf(inst)
-    if (drift) setAdoptTarget({ id: inst.id, name: inst.name, pid: drift.pid })
+    if (drift) setAdoptTarget({ id: inst.id, uuid: inst.uuid, nodeId: inst.nodeId, name: inst.name, status: inst.status, pid: drift.pid })
   }
-  const instanceMenu = (inst: InstanceInfo) => {
-    const drift = runtimeDriftOf(inst)
+  const menuProps = (inst: InstanceInfo) => {
     const target = { id: inst.id, name: inst.name }
+    const drift = runtimeDriftOf(inst)
     return {
-      inst,
+      inst, access,
       busy: lifecyclePending.get(inst.id)?.busy || (del.isPending && del.variables === inst.id) ||
         isRebuildingInstance(inst) || (rebuild.isPending && rebuild.variables === inst.id),
-      onRebuild: canRebuild ? () => setRebuildTarget(target) : undefined,
-      onStart: () => setLifecycleTarget({ ...target, op: 'start' }),
-      onStop: () => setLifecycleTarget({ ...target, op: 'stop' }),
-      onRestart: () => setLifecycleTarget({ ...target, op: 'restart' }),
-      onKill: () => setKillTarget(target),
-      onEditConfig: () => setEditConfigTarget(inst),
+      onRebuild: access.rebuild ? () => setOperation({ inst, op: 'rebuild' }) : undefined,
+      onTerminal: () => navigate('/instances/' + inst.id + '?tab=terminal'),
+      onFiles: () => navigate('/instances/' + inst.id + '?tab=resource'),
+      onStart: () => setOperation({ inst, op: 'start' }),
+      onStop: () => setOperation({ inst, op: 'stop' }),
+      onRestart: () => setOperation({ inst, op: 'restart' }),
+      onKill: () => setOperation({ inst, op: 'kill' }),
       onTags: () => setTagsTarget({ ...target, tags: parseTags(inst.tags) }),
+      onEditConfig: () => setEditConfigTarget(inst),
       onLimits: () => setLimitsTarget({
         ...target, processType: inst.processType, cpuLimit: inst.cpuLimit ?? 0,
         memLimitMb: inst.memLimitMb ?? 0, diskLimitMb: inst.diskLimitMb ?? 0,
@@ -777,14 +787,10 @@ export default function InstancesPage() {
       onProxy: () => setManageProxy(target),
       onClone: () => setCloneTarget(target),
       onAdoptRuntime: drift ? () => requestAdoption(inst) : undefined,
-      onDelete: () => setDeleteTarget({
-        ...target, inPlace: !!inst.workDirInPlace, importFailed: inst.importState === 'failed',
-        running: inst.status === 'RUNNING' || inst.status === 'STARTING' || inst.status === 'STOPPING',
-      }),
+      onDelete: () => setOperation({ inst, op: 'delete' }),
     }
   }
-  const buildMenu = (inst: InstanceInfo) => <InstanceRowMenu {...instanceMenu(inst)} />
-  const contextInstance = contextMenu && instances.find(item => item.id === contextMenu.inst.id)
+  const buildMenu = (inst: InstanceInfo) => <InstanceRowMenu {...menuProps(inst)} />
 
   const toggleProxy = (id: number) =>
     setExpandedProxies((prev) => {
@@ -794,25 +800,15 @@ export default function InstancesPage() {
       return next
     })
 
-  // 分页独立于监控端点的单次上限。大页按视口取数，滚到第 51 台之后仍有指标和业务状态。
-  const [tableWindowIds, setTableWindowIds] = useState<number[]>([])
-  const trackWindow = view === 'list' && instances.length > BUSINESS_STATUS_BATCH_MAX
-  const visibleInstances = useMemo(() => {
-    if (!trackWindow || !tableWindowIds.length) return instances
-    const ids = new Set(tableWindowIds)
-    const visible = instances.filter(instance => ids.has(instance.id))
-    return visible.length ? visible : instances
-  }, [instances, tableWindowIds, trackWindow])
+  const visibleInstances = useInstancePageWindow(listRoot, instances)
   const windowMetrics = useInstanceWindowMetrics(visibleInstances)
-
-  // 探针查询按需开启。停止滚动后取数，避免移动一行就发整批请求。
-  const businessColumnOn = view === 'list' && !mobile && visibleColumns.has('business')
-  const businessTargets = useMemo(
-    () => businessColumnOn ? visibleInstances.slice(0, BUSINESS_STATUS_BATCH_MAX).map(instance => instance.id) : [],
-    [businessColumnOn, visibleInstances],
+  const businessColumnOn = view === 'list' && !compact && visibleColumns.has('business') && !updating
+  const businessTargets = useDebounced(visibleInstances, 250)
+  const businessIds = useMemo(
+    () => businessTargets.map((item) => item.id),
+    [businessTargets],
   )
-  const businessIds = useDebounced(businessTargets, 300)
-  const { data: businessRows } = useBusinessStatusBatch(businessIds, businessColumnOn)
+  const { data: businessRows } = useBusinessStatusBatch(businessIds, businessColumnOn && visibleInstances === businessTargets)
   const businessById = useMemo(() => {
     const map = new Map<number, BusinessStatus>()
     for (const row of businessRows ?? []) {
@@ -821,8 +817,19 @@ export default function InstancesPage() {
     return map
   }, [businessRows])
 
-  const columnCount = computeVisibleColumns(columnOrder, visibleColumns, mobile).length
+  /**
+   * 当前表格实际渲染的列数：分组头行/空态占位的 colSpan 必须与之一致。
+   *
+   * 【为什么不再写死 11】列模型已从 11 列合并为 8 列（三列指标合并成健康度、身份列合并为一格），
+   * 此前仍按 11 减，colSpan 比实际列数大 3——浏览器会截断，视觉无害但语义错。
+   * 这里按「固定 6 列 + 两个可合并组是否可见」现算，与表头/行/colgroup 同一判据。
+   */
+  const columnCount = computeVisibleColumns(columnOrder, visibleColumns, compact).length
 
+  /**
+   * 表头拖拽换位：把 from 列移动到 to 列的位置，并持久化。
+   * `moveColumn` 是纯函数（钉住的列不参与），这里只负责落状态与存储。
+   */
   const reorderColumn = (from: InstanceColumnKey, to: InstanceColumnKey) => {
     setColumnOrder((prev) => {
       const next = moveColumn(prev, from, to)
@@ -910,7 +917,7 @@ export default function InstancesPage() {
     writeStoredViews(next)
   }
 
-  /** 
+  /**
    * 行装配：行展示件已入包（平铺表与分组树表共用），此处只注入数据与回调。
    * 逐行判别留在应用侧：节点名（查节点表）、代理画像、搭建中、运行态漂移、
    * 三个动作的按 id 在途态（别的行在提交不该禁用本行）。
@@ -920,10 +927,12 @@ export default function InstancesPage() {
   const renderRow = (inst: InstanceInfo) => (
     <InstanceRowView
       inst={inst}
-      compact={mobile}
       nodeName={nodeName(inst.nodeId)}
       selected={selectedIdSet.has(inst.id)}
-      onToggleSelect={() => toggleOne(inst.id)}
+      onToggleSelect={toggle}
+      compact={compact}
+      access={access}
+      draggable={canGroup && groupManagerOpen && !narrow}
       isProxy={isProxyInstance(inst)}
       provisioning={isProvisioningInstance(inst)}
       drift={runtimeDriftOf(inst)}
@@ -939,37 +948,37 @@ export default function InstancesPage() {
       restarting={lifecyclePending.get(inst.id)?.restarting}
       menu={buildMenu(inst)}
       onOpenInstance={openInstance}
-      onStart={() => setLifecycleTarget({ id: inst.id, name: inst.name, op: 'start' })}
-      onStop={() => setLifecycleTarget({ id: inst.id, name: inst.name, op: 'stop' })}
-      onKill={() => setKillTarget({ id: inst.id, name: inst.name })}
+      onStart={() => setOperation({ inst, op: 'start' })}
+      onStop={() => setOperation({ inst, op: 'stop' })}
+      onKill={() => setOperation({ inst, op: 'kill' })}
       onContextMenu={(row, x, y) => setContextMenu({ inst: row, x, y })}
     />
   )
 
-  const filters = (
-    <div id="instances-advanced-filters" className="jm-advanced grid min-w-0 grid-cols-1 gap-2 md:mt-2 md:grid-cols-3 lg:grid-cols-5">
+  const advancedFilters = (
+    <div id="instances-advanced-filters" className="jm-advanced grid min-w-0 grid-cols-1 items-center gap-2 sm:grid-cols-2 md:grid-cols-4 @5xl:grid-cols-8">
       <FilterSelect
         label={t('grouping.filterNetwork')}
         value={networkId}
-        onChange={setNetworkFilter}
+        onChange={filters.network}
         options={(networks ?? []).map((n) => ({ value: String(n.id), label: n.name }))}
       />
       <FilterSelect
         label={t('grouping.filterEnv')}
         value={env}
-        onChange={setEnvFilter}
+        onChange={filters.env}
         options={envOptions.map((e) => ({ value: e, label: t(`grouping.env_${e}`, { defaultValue: e }) }))}
       />
       <FilterSelect
         label={t('grouping.filterTag')}
         value={tag}
-        onChange={setTagFilter}
+        onChange={filters.tag}
         options={tagOptions.map((tg) => ({ value: tg, label: tg }))}
       />
       <FilterSelect
         label={t('grouping.filterNode')}
         value={nodeId}
-        onChange={setNodeFilter}
+        onChange={filters.node}
         options={(nodes ?? []).map((n) => ({ value: String(n.id), label: n.name }))}
       />
       <FilterSelect
@@ -978,7 +987,33 @@ export default function InstancesPage() {
         onChange={setStatusFilterParam}
         options={Object.entries(statusConfig).map(([k, v]) => ({ value: k, label: v.text }))}
       />
+      <FilterSelect
+        label={t('grouping.filterRole')}
+        value={role}
+        onChange={filters.role}
+        options={['backend', 'proxy', 'universal', 'beacon'].map((value) => ({ value, label: t(`networks.role_${value}`) }))}
+      />
+      <FilterSelect
+        label={t('grouping.filterProcess')}
+        value={processType}
+        onChange={filters.process}
+        options={['daemon', 'direct', 'docker', 'rcon'].map((value) => ({ value, label: value }))}
+      />
+      {!mobile && (
+        <Button variant="ghost" size="sm" onClick={resetFilters} disabled={!hasActiveFilter} className="min-w-0 text-muted-foreground">
+          {t('grouping.clearFilters')}
+        </Button>
+      )}
     </div>
+  )
+
+  const groupTreePanel = groupManagerOpen && (
+    <InstanceGroupTree
+      selectedGroupId={selectedGroupId}
+      onSelect={selectGroup}
+      selectedIds={updating ? [] : selectedIds}
+      onClear={clearSelection}
+    />
   )
 
   return (
@@ -1018,14 +1053,26 @@ export default function InstancesPage() {
               variant="outline"
               aria-label={t('instances.refreshList')}
               title={t('instances.refreshList')}
-              disabled={isFetching || changingResults}
+              disabled={isFetching || updating}
               onClick={() => { void refetch(); void refreshAggregate() }}
               className="size-9 p-0"
             >
               <RefreshCw className={cn('size-4', isFetching && 'animate-spin motion-reduce:animate-none')} />
             </Button>
+            <Button
+              className="h-9 gap-1.5 px-2.5"
+              variant={groupManagerOpen ? 'secondary' : 'outline'}
+              aria-label={t('instanceGroups.manage')}
+              title={t('instanceGroups.manage')}
+              aria-expanded={groupManagerOpen}
+              onClick={() => setGroupManagerOpen((open) => !open)}
+            >
+              <FolderTree className="size-4" />
+              <span className="jm-extra-label hidden md:inline">{t('instanceGroups.manage')}</span>
+            </Button>
             <div className="flex items-stretch">
               <Button
+                disabled={!access.create}
                 onClick={() => navigate('/instances/new', { state: { fromInstances: location.search } })}
                 className="rounded-r-none max-sm:px-2.5"
                 aria-label={t('instances.createInstance')}
@@ -1037,6 +1084,7 @@ export default function InstancesPage() {
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button
+                    disabled={!access.create}
                     aria-label={t('instances.moreCreateWays')}
                     title={t('instances.moreCreateWays')}
                     className="gap-1 rounded-l-none border-l border-primary-foreground/25 px-2.5"
@@ -1091,10 +1139,10 @@ export default function InstancesPage() {
             <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input
               type="search"
-              aria-label={t('instances.searchLabel')}
+              aria-label={t('grouping.searchLabel')}
               value={searchQuery}
               onChange={(event) => setSearchQueryFilter(event.target.value)}
-              placeholder={t('instances.searchPlaceholder')}
+              placeholder={t('grouping.searchHint')}
               className="h-10 pl-8 pr-9 md:h-9 [&::-webkit-search-cancel-button]:hidden"
             />
             {searchQuery && (
@@ -1102,6 +1150,48 @@ export default function InstancesPage() {
                 <X className="size-4" />
               </Button>
             )}
+          </div>
+          <div className="flex min-w-0 flex-1 items-center gap-1 @3xl:flex-none">
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button size="sm" variant="outline" className="h-9 min-w-0 shrink gap-1 max-sm:px-1.5"
+                  aria-label={t('grouping.quickSort')} title={t('grouping.sortBy')}>
+                  <span className="truncate">{t(`grouping.sort_${sortKey}`)}</span>
+                  <ChevronDown className="size-3.5" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start">
+                <DropdownMenuLabel>{t('grouping.sortBy')}</DropdownMenuLabel>
+                <DropdownMenuRadioGroup value={sortKey} onValueChange={(v) => setSortKeyParam(v as InstanceSortKey)}>
+                  {INSTANCE_SORT_KEYS.map((key) => (
+                    <DropdownMenuRadioItem key={key} value={key}>{t(`grouping.sort_${key}`)}</DropdownMenuRadioItem>
+                  ))}
+                </DropdownMenuRadioGroup>
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <Button size="icon-sm" variant="outline" aria-label={t('grouping.reverse')} className="size-9"
+              title={t(sortOrder === 'asc' ? 'grouping.orderAsc' : 'grouping.orderDesc')}
+              onClick={() => setSortOrderParam(sortOrder === 'asc' ? 'desc' : 'asc')}>
+              {sortOrder === 'asc' ? <ArrowUpNarrowWide /> : <ArrowDownWideNarrow />}
+            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button size="sm" variant="outline" aria-label={t('grouping.quickDisplay')}
+                  title={t('grouping.groupBy')} className="hidden h-9 @3xl:inline-flex">
+                  <FolderTree className="size-4" />
+                  {t(`grouping.dim_${groupBy}`)}
+                  <ChevronDown className="size-3.5" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start">
+                <DropdownMenuLabel>{t('grouping.groupBy')}</DropdownMenuLabel>
+                <DropdownMenuRadioGroup value={groupBy} onValueChange={(v) => setGroupByParam(v as GroupDimension)}>
+                  {GROUP_DIMENSIONS.map((dim) => (
+                    <DropdownMenuRadioItem key={dim} value={dim}>{t(`grouping.dim_${dim}`)}</DropdownMenuRadioItem>
+                  ))}
+                </DropdownMenuRadioGroup>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
           <ViewToggle
             value={view}
@@ -1111,19 +1201,14 @@ export default function InstancesPage() {
             listLabel={t('grouping.viewList')}
           />
           {/* 筛选：面板开合 + 生效条件数徽标——徽标让「我筛过东西」无需展开即可见。 */}
-          <div className="jm-filter-actions flex min-w-0 items-center gap-2">
-            {hasActiveFilter && (
-              <Button variant="ghost" size="sm" aria-label={t('grouping.clearFilters')} onClick={resetFilters} className={cn('h-9 px-2 text-xs text-muted-foreground', !activeFilterCount && 'jm-clear-only-search')}>
-                {t('instances.reset')}
-              </Button>
-            )}
+          <div className="jm-filter-actions flex min-w-0 items-center gap-1.5">
             <Button
-              variant="outline"
-              size="sm"
-              aria-label={t('grouping.filter')}
+              variant={filtersOpen ? 'secondary' : 'outline'}
+              className={cn('relative h-9 gap-1 px-2.5', (activeFilterCount > 0 || filtersOpen) && 'border-primary/50 text-primary')}
               title={t('grouping.filter')}
-              className={cn('h-9 gap-1 px-2.5', (activeFilterCount > 0 || filtersOpen) && 'border-primary/50 text-primary')}
+              size="sm"
               onClick={() => mobile ? setFilterDialog(true) : setFiltersCollapsed((v) => !v)}
+              aria-label={t('grouping.filter')}
               aria-expanded={filtersOpen}
               aria-controls={filtersOpen ? 'instances-advanced-filters' : undefined}
             >
@@ -1145,7 +1230,7 @@ export default function InstancesPage() {
               <DropdownMenuContent align="end" className="w-56">
                 <DropdownMenuLabel>{t('grouping.sortBy')}</DropdownMenuLabel>
                 <DropdownMenuRadioGroup value={sortKey} onValueChange={(v) => setSortKeyParam(v as InstanceSortKey)}>
-                  {(['createdAt', 'name', 'status', 'nodeId'] as const).map((key) => (
+                  {INSTANCE_SORT_KEYS.map((key) => (
                     <DropdownMenuRadioItem
                       key={key}
                       value={key}
@@ -1190,7 +1275,7 @@ export default function InstancesPage() {
                 </DropdownMenuRadioGroup>
                 {/* 列设置只对列表视图有意义：卡片没有「列」这一维度，在卡片视图下显示
                     这个入口等于给一个点了没反应（或只影响切回列表后的样子）的控件。 */}
-                {view === 'list' && !mobile && (
+                {view === 'list' && (
                   <>
                     <DropdownMenuSeparator />
                     <DropdownMenuLabel>{t('instances.columnsLabel')}</DropdownMenuLabel>
@@ -1204,13 +1289,19 @@ export default function InstancesPage() {
                         {t(COLUMN_LABEL_KEY[column])}
                       </DropdownMenuCheckboxItem>
                     ))}
+                    <DropdownMenuItem onSelect={() => {
+                      setColumnOrder([...DEFAULT_COLUMN_ORDER])
+                      writeStoredColumnOrder(DEFAULT_COLUMN_ORDER)
+                    }}>
+                      {t('grouping.resetOrder')}
+                    </DropdownMenuItem>
                     <DropdownMenuItem onSelect={resetAllColumnWidths}>
                       {t('instances.resetColumnWidths', '重置列宽')}
                     </DropdownMenuItem>
                   </>
                 )}
                 {/* 折叠控制只在有分组头时才有意义（平铺视图无处可折叠）。 */}
-                {groupBy !== 'none' && (
+                {groupBy !== 'none' && groupBy !== 'region' && (
                   <>
                     <DropdownMenuSeparator />
                     <DropdownMenuItem onSelect={() => setAllCollapsed(true, allCollapsibleGroupKeys)}>
@@ -1222,8 +1313,8 @@ export default function InstancesPage() {
                     >
                       {t('grouping.expandAll')}
                     </DropdownMenuItem>
-                    {groupBy === 'groupTree' && (
-                      <DropdownMenuItem onSelect={() => setGroupManagerOpen(true)}>
+                    {groupBy === 'groupTree' && canGroup && (
+                      <DropdownMenuItem onSelect={() => setMembershipOpen(true)}>
                         <FolderTree className="size-4" /> {t('instanceGroups.manage')}
                       </DropdownMenuItem>
                     )}
@@ -1278,12 +1369,12 @@ export default function InstancesPage() {
             </DropdownMenu>
           </div>
         </div>
-        {!mobile && filtersOpen && filters}
+        {!mobile && filtersOpen && advancedFilters}
         {mobile && filterDialog && (
           <Dialog open onOpenChange={setFilterDialog}>
             <DialogContent className={scrollableDialogContentClass}>
               <DialogHeader><DialogTitle>{t('grouping.filter')}</DialogTitle></DialogHeader>
-              <ScrollableDialogBody>{filters}</ScrollableDialogBody>
+              <ScrollableDialogBody>{advancedFilters}</ScrollableDialogBody>
               <DialogFooter>
                 <Button variant="outline" onClick={resetFilters}>{t('grouping.clearFilters')}</Button>
                 <Button onClick={() => setFilterDialog(false)}>{t('instances.showResults')}</Button>
@@ -1291,9 +1382,35 @@ export default function InstancesPage() {
             </DialogContent>
           </Dialog>
         )}
+        {(selectedGroupId != null || (!filtersOpen && hasActiveFilter)) && (
+          <div className="flex min-w-0 items-center gap-2 text-xs">
+            {selectedGroupId != null && (
+              <Button variant="secondary" size="sm" className="h-7 min-w-0 gap-1 text-xs text-primary"
+                aria-label={t('grouping.clearGroup')} onClick={() => selectGroup(null)}>
+                <FolderTree className="size-3.5" />
+                <span className="truncate">{selectedGroup?.name ?? '#' + instanceGroupId}</span>
+                <span className="text-muted-foreground">{t('grouping.subtree')}</span>
+                <X className="size-3" />
+              </Button>
+            )}
+            {!filtersOpen && hasActiveFilter && (
+              <Button variant="ghost" size="sm" onClick={resetFilters} className="ml-auto h-7 text-xs text-muted-foreground">
+                {t('grouping.clearFilters')}
+              </Button>
+            )}
+          </div>
+        )}
       </div>
 
       <Suspense fallback={<span role="status" className="sr-only">{t('common.loading')}</span>}>
+        {membershipOpen && canGroup && (
+          <Dialog open onOpenChange={setMembershipOpen}>
+            <DialogContent className="flex h-[90dvh] max-h-[90dvh] min-w-0 flex-col gap-2 overflow-y-auto p-3 sm:max-w-6xl" onOpenAutoFocus={event => event.preventDefault()}>
+              <DialogHeader className="shrink-0 px-1 py-1"><DialogTitle>{t('instanceGroups.manage')}</DialogTitle></DialogHeader>
+              <InstanceGroupManager />
+            </DialogContent>
+          </Dialog>
+        )}
         {showProvision && <ProvisionServerDialog open initialNodeId={selectedNodeId ?? undefined} onClose={() => setShowProvision(false)} />}
         {showProvisionProxy && <ProvisionProxyDialog open initialNodeId={selectedNodeId ?? undefined} onClose={() => setShowProvisionProxy(false)} />}
         {showImport && <ImportServerWizard open initialNodeId={selectedNodeId ?? undefined} onClose={() => setShowImport(false)} />}
@@ -1338,16 +1455,27 @@ export default function InstancesPage() {
         )}
       </Suspense>
 
-      {/*阶段 6 补丁：数据未到时不再只给一行「加载中」。页头与（吸附的）筛选条先渲染，
-          数据区用同壳骨架顶上：上面一条计数行占位、下面一张列表外壳 + 行占位，
-          与就绪态「计数行 + 列表」两段结构一致，数据到达原地替换而不整页跳。 */}
+      {narrow && groupManagerOpen && (
+        <Dialog open onOpenChange={setGroupManagerOpen}>
+          <DialogContent className="flex h-[min(86dvh,38rem)] min-h-0 flex-col p-3 pt-10" onOpenAutoFocus={event => event.preventDefault()}>
+            <DialogHeader className="sr-only"><DialogTitle>{t('instanceGroups.manage')}</DialogTitle></DialogHeader>
+            {groupTreePanel}
+          </DialogContent>
+        </Dialog>
+      )}
+      <div className="flex min-h-60 min-w-0 flex-1 gap-2">
+        {!narrow && groupManagerOpen && (
+          <aside className="sticky top-0 h-[min(78dvh,50rem)] w-64 shrink-0 self-start rounded-lg border bg-card p-2">
+            {groupTreePanel}
+          </aside>
+        )}
       {isError ? (
         <div role="alert" className="flex min-h-40 flex-1 flex-col items-center justify-center gap-3 text-sm">
           <p>{t('instances.loadFailed')}</p>
           <Button variant="outline" onClick={() => void refetch()}>{t('common.retry')}</Button>
         </div>
       ) : isLoading && instances.length === 0 ? (
-        <div className="space-y-3">
+        <div className="min-w-0 flex-1 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 px-1">
             <Skeleton className="h-4 w-40" />
             <Skeleton className="h-8 w-24" />
@@ -1356,9 +1484,16 @@ export default function InstancesPage() {
         </div>
       ) : (
         <div
-          aria-busy={changingResults || isFetching}
-          inert={changingResults}
-          className="jm-result-body inert:opacity-60"
+          className="jm-result-body flex-1 inert:opacity-60"
+          ref={measureList}
+          aria-busy={updating || isFetching} inert={updating}
+          onDragStartCapture={(event) => {
+            if (!groupManagerOpen || narrow || !canGroup || !(event.target instanceof Element)) return
+            const id = Number(event.target.closest('[data-instance-id]')?.getAttribute('data-instance-id'))
+            if (!id) return
+            event.dataTransfer.effectAllowed = 'copy'
+            event.dataTransfer.setData(INSTANCE_DND_MIME, JSON.stringify(selectedIdSet.has(id) ? selectedIds : [id]))
+          }}
         >
           <ListActionBar
             storageKey={scrollStorageKey}
@@ -1372,16 +1507,16 @@ export default function InstancesPage() {
                 <Checkbox
                   checked={allSelected || (selectedIds.length > 0 ? 'indeterminate' : false)}
                   onCheckedChange={toggleAll}
-                  disabled={!selectionOrderIds.length || changingResults}
+                  disabled={!visibleCount || updating}
                   aria-label={selectAllLabel}
                 />
                 {!selectedIds.length && <span>{t('instances.selectPage')}</span>}
               </label>
             )}
           >
-            {selectedInstances.length > 0 && (
+            {access.operate && selectedInstances.length > 0 && (
               <InstanceBatchBar
-                compact={mobile}
+                compact={mobile || compact}
                 selected={selectedInstances}
                 onClear={clearSelection}
                 onRetainFailed={setSelectedIds}
@@ -1415,15 +1550,17 @@ export default function InstancesPage() {
                       同一台实例在列表里会确认、在卡片里一点就停，安全语义不一致。
                     */
                     onAdoptRuntime={() => requestAdoption(args.inst)}
-                    onRebuild={canRebuild ? () => setRebuildTarget({ id: args.inst.id, name: args.inst.name }) : undefined}
-                    onStart={() => setLifecycleTarget({ id: args.inst.id, name: args.inst.name, op: 'start' })}
-                    onStop={() => setLifecycleTarget({ id: args.inst.id, name: args.inst.name, op: 'stop' })}
-                    onRestart={() => setLifecycleTarget({ id: args.inst.id, name: args.inst.name, op: 'restart' })}
+                    onRebuild={access.rebuild ? () => setOperation({ inst: args.inst, op: 'rebuild' }) : undefined}
                     onManageProxy={() => setManageProxy({ id: args.inst.id, name: args.inst.name })}
+                    selecting={selectedIds.length > 0}
+                    onStart={() => setOperation({ inst: args.inst, op: 'start' })}
+                    onStop={() => setOperation({ inst: args.inst, op: 'stop' })}
+                    onRestart={() => setOperation({ inst: args.inst, op: 'restart' })}
                     onContextMenu={(card, x, y) => setContextMenu({ inst: card, x, y })}
                     selected={selectedIdSet.has(args.inst.id)}
-                    selecting={selectedIds.length > 0}
-                    onToggleSelect={(modifiers) => toggleOneWithModifiers(args.inst.id, modifiers)}
+                    onToggleSelect={({ shiftKey }) => toggle(args.inst.id, shiftKey)}
+                    access={access}
+                    draggable={canGroup && groupManagerOpen && !narrow}
                     /* 身份徽章开关跟随列设置：卡片与表格展示同一组信息，用户关掉的列在卡片里也不显示。 */
                     showType={visibleColumns.has('type')}
                     showRole={visibleColumns.has('role')}
@@ -1442,7 +1579,8 @@ export default function InstancesPage() {
             </div>
           ) : (
             <PaginatedInstanceTable
-              onVisibleIds={trackWindow ? setTableWindowIds : undefined}
+              availableWidth={listWidth}
+              compact={compact}
               instances={instances}
               total={totalCount}
               page={page}
@@ -1450,7 +1588,6 @@ export default function InstancesPage() {
               isFetching={isFetching}
               onPageChange={(next) => updateUrl({ page: String(next) })}
               visibleColumns={visibleColumns}
-              compact={mobile}
               columnOrder={columnOrder}
               columnWidths={columnWidths}
               treeRows={groupBy === 'none' ? undefined : treeRows}
@@ -1476,9 +1613,9 @@ export default function InstancesPage() {
               )}
               header={
                 <InstanceTableHeader
+                  compact={compact}
                   t={t}
                   allSelected={allSelected || (selectedIds.length > 0 ? 'indeterminate' : false)}
-                  compact={mobile}
                   onToggleAll={toggleAll}
                   sortKey={sortKey}
                   sortOrder={sortOrder}
@@ -1486,8 +1623,8 @@ export default function InstancesPage() {
                   selectAllLabel={selectAllLabel}
                   visibleColumns={visibleColumns}
                   columnOrder={columnOrder}
-                  onReorderColumn={mobile ? undefined : reorderColumn}
-                  onColumnResize={mobile ? undefined : resizeColumn}
+                  onReorderColumn={reorderColumn}
+                  onColumnResize={compact ? undefined : resizeColumn}
                   onColumnResizeEnd={commitColumnWidths}
                   onResetColumnWidth={resetColumnWidth}
                 />
@@ -1495,17 +1632,6 @@ export default function InstancesPage() {
               renderRow={renderRow}
               emptyLabel={hasActiveFilter ? t('grouping.noMatch') : t('instances.empty')}
             />
-          )}
-          {/* 组织分组管理：收敛到 groupTree 维度下的可选面板，保留建组/移入能力。 */}
-          {groupBy === 'groupTree' && groupManagerOpen && (
-            <Dialog open onOpenChange={setGroupManagerOpen}>
-              <DialogContent className="flex max-h-[90dvh] min-w-0 flex-col gap-2 overflow-y-auto p-3 sm:max-w-6xl" onOpenAutoFocus={event => event.preventDefault()}>
-                <DialogHeader className="shrink-0 px-1 py-1">
-                  <DialogTitle>{t('instanceGroups.manage')}</DialogTitle>
-                </DialogHeader>
-                <InstanceGroupManager />
-              </DialogContent>
-            </Dialog>
           )}
           {/* 健康度悬浮面板：**全表单例**（全表只渲染这一个，与行数无关）。 */}
           <InstanceHealthHoverLayer />
@@ -1518,7 +1644,7 @@ export default function InstancesPage() {
               inst={contextInstance}
               position={{ x: contextMenu.x, y: contextMenu.y }}
               actions={buildContextMenuActions({
-                ...instanceMenu(contextInstance),
+                ...menuProps(contextInstance),
                 t: (key, fallback, opts) => t(key, { defaultValue: fallback, ...opts }),
               })}
               onClose={() => setContextMenu(null)}
@@ -1527,6 +1653,7 @@ export default function InstancesPage() {
         </div>
       )}
 
+      </div>
       {/* 保存视图：命名后落 jm.instances.views（同名覆盖）。 */}
       {saveViewOpen && (
         <Dialog open onOpenChange={setSaveViewOpen}>
@@ -1555,98 +1682,23 @@ export default function InstancesPage() {
         </Dialog>
       )}
 
-      {rebuildTarget && (
-        <DangerConfirm
-          open
-          title={t('danger.rebuildInstanceTitle', { name: rebuildTarget.name })}
-          description={t('danger.rebuildInstanceDesc')}
-          confirmLabel={t('serverConsole.rebuild')}
-          pending={rebuild.isPending}
+      {operation && operationRequest && (
+        <InstanceOperationConfirm
+          target={operation}
+          current={updating || isError ? undefined : instances.find((inst) => inst.id === operation.inst.id)}
+          allowed={access[operation.op]}
+          pending={operationRequest.isPending || !!lifecyclePending.get(operation.inst.id)?.busy}
           onConfirm={() => {
-            if (!rebuild.isPending && canRebuild) rebuild.mutate(rebuildTarget.id, { onSettled: () => setRebuildTarget(null) })
+            const id = operation.inst.id
+            if (operationRequest.isPending || !access[operation.op] || lifecyclePending.get(id)?.busy) return
+            if (operation.op === 'delete' || operation.op === 'kill' || operation.op === 'rebuild') {
+              operationRequest.mutate(id, { onSuccess: () => setOperation(null) })
+            } else {
+              operationRequest.mutate(id)
+              setOperation(null)
+            }
           }}
-          onCancel={() => { if (!rebuild.isPending) setRebuildTarget(null) }}
-        />
-      )}
-
-      {deleteTarget && (
-        <DangerConfirm
-          open
-          title={t('danger.deleteInstanceTitle', { name: deleteTarget?.name ?? '' })}
-          description={[
-            // 运行中删除先停止再删除，确认时明示进程处置方式。
-            deleteTarget?.running ? t('danger.deleteInstanceStopFirst') : null,
-            deleteTarget.importFailed ? t('instances.removeFailedImportHint')
-              : deleteTarget.inPlace ? t('importServer.deleteInPlaceDesc') : t('danger.deleteInstanceDesc'),
-          ].filter(Boolean).join(' ')}
-          confirmLabel={t('common.delete')}
-          confirmText={deleteTarget?.name}
-          scope="group"
-          pending={del.isPending}
-          onConfirm={() => del.mutate(deleteTarget.id, { onSuccess: () => setDeleteTarget(null) })}
-          onCancel={() => { if (!del.isPending) setDeleteTarget(null) }}
-        />
-      )}
-
-      {/*
-        启停二次确认：三个动作各自给一句「会发生什么」的说明。
-        - 停止会把在线玩家直接踢下线，不可撤销地打断一局游戏；
-        - 重启同理但会自己回来；
-        - 启动本身无破坏性，但仍确认一次（与另两个保持同一交互，避免「有的确认有的不确认」）。
-        scope 不传：启停只影响单台实例，与 node.operate 那类平台级权限无关。
-      */}
-      {lifecycleTarget && (
-        <DangerConfirm
-          open
-          title={t(
-            lifecycleTarget?.op === 'stop'
-              ? 'danger.stopInstanceTitle'
-              : lifecycleTarget?.op === 'restart'
-                ? 'danger.restartInstanceTitle'
-                : 'danger.startInstanceTitle',
-            { name: lifecycleTarget?.name ?? '' },
-          )}
-          description={t(
-            lifecycleTarget?.op === 'stop'
-              ? 'danger.stopInstanceDesc'
-              : lifecycleTarget?.op === 'restart'
-                ? 'danger.restartInstanceDesc'
-                : 'danger.startInstanceDesc',
-          )}
-          confirmLabel={t(
-            lifecycleTarget?.op === 'stop'
-              ? 'instances.stop'
-              : lifecycleTarget?.op === 'restart'
-                ? 'instances.restart'
-                : 'instances.start',
-          )}
-          pending={
-            (lifecycleTarget?.op === 'start' && start.isPending) ||
-            (lifecycleTarget?.op === 'stop' && stop.isPending) ||
-            (lifecycleTarget?.op === 'restart' && restart.isPending)
-          }
-          onConfirm={() => {
-            if (!lifecycleTarget) return
-            const { id, op } = lifecycleTarget
-            if (op === 'start') start.mutate(id)
-            else if (op === 'stop') stop.mutate(id)
-            else restart.mutate(id)
-            setLifecycleTarget(null)
-          }}
-          onCancel={() => setLifecycleTarget(null)}
-        />
-      )}
-
-      {killTarget && (
-        <DangerConfirm
-          open
-          title={t('danger.killInstanceTitle', { name: killTarget?.name ?? '' })}
-          description={t('danger.killInstanceDesc')}
-          confirmLabel={t('instances.kill')}
-          scope="group"
-          pending={kill.isPending}
-          onConfirm={() => kill.mutate(killTarget.id, { onSuccess: () => setKillTarget(null) })}
-          onCancel={() => { if (!kill.isPending) setKillTarget(null) }}
+          onCancel={() => { if (!operationRequest.isPending) setOperation(null) }}
         />
       )}
 
@@ -1660,9 +1712,12 @@ export default function InstancesPage() {
           scope="group"
           pending={adopt.isPending}
           onConfirm={() => {
-            if (adopt.isPending) return
+            if (adopt.isPending || !access.operate) return
             const current = instances.find(item => item.id === adoptTarget.id)
-            if (!current || runtimeDriftOf(current)?.pid !== adoptTarget.pid) {
+            if (updating || isError || !current || current.name !== adoptTarget.name || current.importState || isProvisioningInstance(current)
+              || current.nodeId !== adoptTarget.nodeId || current.uuid !== adoptTarget.uuid || current.status !== adoptTarget.status
+              || !['STOPPED', 'CRASHED'].includes(current.status) || lifecyclePending.get(current.id)?.busy
+              || runtimeDriftOf(current)?.pid !== adoptTarget.pid) {
               setAdoptTarget(null)
               void refetch()
               return

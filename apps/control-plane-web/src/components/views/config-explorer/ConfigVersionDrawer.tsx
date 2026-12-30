@@ -115,7 +115,7 @@ export default function ConfigVersionDrawer({
             </p>
           )}
 
-          <div className="flex-1 overflow-auto">
+          <div className="min-h-24 flex-1 overflow-auto">
             {versionsLoading ? (
               <p className="p-3 text-xs text-muted-foreground">{t('common.loading')}</p>
             ) : versionsFailed ? (
@@ -128,7 +128,7 @@ export default function ConfigVersionDrawer({
                   <li key={v.id} className="rounded border px-3 py-2 text-xs hover:bg-muted/30">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-medium">#{v.id}</span>
-                      <div className="flex shrink-0 gap-2">
+                      <div className="flex shrink-0 gap-2 max-sm:gap-1 max-sm:[&_button]:min-h-9 max-sm:[&_button]:min-w-9">
                         {/* 版本行内的三个文字动作：无外框，纯文字按钮（invisible + auto 交出全部盒模型） */}
                         <Button
                           type="button"
@@ -175,7 +175,7 @@ export default function ConfigVersionDrawer({
           </div>
 
           {diffFrom != null && diffTo != null && diffFrom !== diffTo && (
-            <div className="mt-2 max-h-48 overflow-auto rounded border bg-muted/30 p-2">
+            <div className="mt-2 max-h-[40dvh] overflow-auto rounded border bg-muted/30 p-2">
               <div className="mb-1 text-xs font-medium">
                 {t('configExplorer.diffTitle')} #{diffFrom} → #{diffTo}
               </div>

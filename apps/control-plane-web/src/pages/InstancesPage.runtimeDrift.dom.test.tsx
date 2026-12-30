@@ -54,9 +54,11 @@ describe('InstancesPage 运行态漂移', () => {
     */
     expect(badge.textContent).toBe('')
     expect(badge.getAttribute('title')).toContain('运行态漂移')
-    // tooltip 里带上未纳管进程的命令行（行内能给出的证据；PID 在「接管」确认框里给，
-    // 见下一条用例对 runtimeDriftAdoptDesc 的断言）。
+    // 能认出漂移进程，同时不把整条命令放进列表提示。
+    expect(badge.getAttribute('title')).toContain('41237')
     expect(badge.getAttribute('title')).toContain('paper.jar')
+    expect(badge.getAttribute('title')).not.toContain('-Xmx')
+    expect(badge.getAttribute('title')).not.toContain('nogui')
   })
 
   it('「⋯」菜单里的接管入口经二次确认后才发 adopt-runtime 请求', async () => {

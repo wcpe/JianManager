@@ -11,16 +11,7 @@ export const INSTANCE_OPTIONAL_COLUMNS = ['type', 'role', 'tags', 'metrics', 'ac
 
 export type InstanceOptionalColumn = (typeof INSTANCE_OPTIONAL_COLUMNS)[number]
 
-/** 
- * 缺省可见的可选列：**不全开**。
- *
- * 五列全开时实测表格总宽 1604px（Chromium 1280 宽，容器仅 974px），横向溢出 630px，
- * 「状态」被截、「操作」整列被挤出视口——默认视图反而看不到最该看的两个东西。
- * 其中「实时指标」(240) 与「心跳」(240) 是两步宽度大头，且都是**按需深看**的信息。
- *
- * 故缺省只开「类型 / 角色 / 标签」三列（合计约 386px），把状态与操作放回视口内；
- * 需要盯指标或心跳时在「显示 › 列」里勾选，勾选结果仍会被记住。
- */
+/** 身份、健康度两列默认显示，业务列按需打开。 */
 export const DEFAULT_COLUMNS: readonly InstanceOptionalColumn[] = ['type', 'role', 'tags', 'metrics', 'active']
 
 /** 
@@ -168,6 +159,34 @@ export function clampColumnWidth(key: InstanceColumnKey, width: number): number 
   return Math.round(Math.min(MAX_COLUMN_WIDTH, Math.max(min, width)))
 }
 
+/**
+ * 分组树、侧栏展开后按实际容器宽度压缩未手调的列，名称留作弹性列。
+ * 用户主动调宽的列保持原值，空间仍不足时才由表格横向滚动。
+ */
+export function fitInstanceColumns(keys: readonly InstanceColumnKey[], saved: InstanceColumnWidths = {}, available = 0) {
+  const widths: InstanceColumnWidths = {}
+  let minWidth = 0
+  const room = (key: InstanceColumnKey) =>
+    saved[key] == null && key !== 'actions' ? Math.max(0, (widths[key] ?? 0) - MIN_COLUMN_WIDTH[key]) : 0
+  for (const key of keys) {
+    const width = saved[key] ?? DEFAULT_COLUMN_WIDTHS[key]
+    widths[key] = key === 'actions' ? Math.max(76, width ?? 0) : width
+    minWidth += widths[key] ?? 184
+  }
+  // 边框与非浮动滚动条也要计入预算，避免固定操作列覆盖相邻表头。
+  if (available > 0 && minWidth > available - 14) {
+    const flexible = keys.reduce((sum, key) => sum + room(key), 0)
+    const ratio = Math.min(1, (minWidth - available + 14) / Math.max(1, flexible))
+    for (const key of keys) {
+      const cut = Math.ceil(room(key) * ratio)
+      if (!cut) continue
+      widths[key] = widths[key]! - cut
+      minWidth -= cut
+    }
+  }
+  return { widths, minWidth }
+}
+
 const WIDTHS_KEY = 'jm.instances.columnWidths'
 
 /** 读取用户拖过的列宽；缺省/损坏/未知列一律忽略，交给默认宽度。 */
@@ -269,8 +288,7 @@ export function moveColumn(
   const next = [...order]
   next.splice(fromIndex, 1)
   // 摘掉 from 后，若 from 在 to 之前，to 的下标已经左移 1。
-  const insertAt = fromIndex < toIndex ? toIndex : toIndex
-  next.splice(insertAt, 0, from)
+  next.splice(toIndex, 0, from)
   return next
 }
 

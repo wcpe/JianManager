@@ -8,6 +8,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from 'react'
+import { usePhoneScreen } from '@/lib/hooks/use-narrow-workspace'
 import { useTranslation } from 'react-i18next'
 import { CornerDownLeft, History, Terminal as TerminalIcon, User } from 'lucide-react'
 
@@ -113,6 +114,7 @@ export function ConsoleCommandBar({
   draftRequest,
 }: ConsoleCommandBarProps) {
   const { t } = useTranslation()
+  const phone = usePhoneScreen()
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const [value, setValue] = useState('')
   /** 历史游标：-1 = 正在编辑草稿，≥0 = 指向 history 的下标。 */
@@ -478,13 +480,6 @@ export function ConsoleCommandBar({
         immersive && 'px-2.5 py-2 sm:px-3',
       )}
     >
-      {disabled && disabledReason && (
-        <div className="mb-1.5 flex min-w-0 flex-wrap items-center gap-2 text-xs text-[var(--terminal-warning)]">
-          <span className="min-w-0 break-words">{disabledReason}</span>
-          {action}
-        </div>
-      )}
-
       {/* ^R 历史搜索浮层：浮在命令栏上方，不顶开布局（ui-modals 纪律：不内联展开挤占页面）。 */}
       {reverseSearch && (
         <div
@@ -602,7 +597,7 @@ export function ConsoleCommandBar({
             onBlur={() => setCompletion(null)}
             aria-label={t('instanceDetail.consoleCommandLabel')}
             placeholder={
-              disabled ? t('instanceDetail.consoleCommandDisabledPlaceholder') : t('instanceDetail.consoleCommandPlaceholder')
+              disabled ? '' : t(phone ? 'instanceOps.phonePrompt' : 'instanceDetail.consoleCommandPlaceholder')
             }
             // autoComplete/spellCheck 关掉：浏览器的表单补全与拼写红线对游戏服命令毫无意义。
             autoComplete="off"
@@ -615,8 +610,18 @@ export function ConsoleCommandBar({
               'disabled:cursor-not-allowed disabled:opacity-60',
             )}>
           </textarea>
+          {disabled && (disabledReason || action) && (
+            <div className="absolute inset-x-1 inset-y-px flex min-w-0 items-center gap-1 rounded bg-[var(--terminal-input)] text-xs">
+              {disabledReason && (
+                <span role="status" title={disabledReason} className="min-w-0 flex-1 truncate px-1 text-[var(--terminal-warning)]">
+                  {disabledReason}
+                </span>
+              )}
+              {action && <div className="ml-auto shrink-0">{action}</div>}
+            </div>
+          )}
           {/* Ghost 预览：等宽字体下用不可见的已输入文本占位，把候选剩余部分排在光标后。 */}
-          {ghost && (
+          {!disabled && ghost && (
             <span
               aria-hidden
               data-testid="console-completion-ghost"
@@ -629,6 +634,7 @@ export function ConsoleCommandBar({
           )}
         </div>
         <Button
+          aria-label={t('instanceDetail.consoleCommandSend')}
           size="sm"
           variant="default"
           className="h-8 shrink-0 bg-[var(--terminal-accent)] px-1.5 text-[var(--terminal-bg)] hover:brightness-110 sm:px-2"

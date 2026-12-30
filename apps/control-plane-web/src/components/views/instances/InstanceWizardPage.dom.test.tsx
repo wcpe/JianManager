@@ -27,6 +27,7 @@ void testI18n.use(initReactI18next).init({
         },
         nav: { allInstances: '全部实例' },
         nodes: { online: '在线', offline: '离线', starting: '启动中', maintenance: '维护中' },
+        networks: { role_backend: '后端', role_proxy: '代理', role_universal: '通用' },
         templates: { selectTemplate: '选择模板（可选）', noTemplate: '不使用模板' },
         instances: {
           createInstance: '创建实例', wizardSubtitle: '按步骤填写', wizardNext: '下一步',
@@ -126,6 +127,25 @@ describe('InstanceWizardPage（创建实例向导）', () => {
     await user.click(screen.getByRole('button', { name: /下一步/ }))
     expect(await screen.findByText(/Docker 不可用/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /下一步/ })).toBeDisabled()
+  })
+
+  it('确认页面显示角色和端口，端口越界时禁止继续', async () => {
+    const user = userEvent.setup()
+    const { props } = renderWizard({ initialNodeId: '1' })
+    await user.type(screen.getByPlaceholderText('Survival Server'), 'gateway')
+    await user.click(screen.getByText('后端'))
+    await user.click(await screen.findByText('代理'))
+    await user.click(screen.getByRole('button', { name: /下一步/ }))
+    const port = screen.getByPlaceholderText('25565')
+    await user.type(port, '65536')
+    expect(screen.getByRole('button', { name: /下一步/ })).toBeDisabled()
+    await user.clear(port)
+    await user.type(port, '25580')
+    await user.click(screen.getByRole('button', { name: /下一步/ }))
+    expect(screen.getByText('代理')).toBeVisible()
+    expect(screen.getByText('25580')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: '创建' }))
+    expect(props.onCreate).toHaveBeenCalledWith(expect.objectContaining({ role: 'proxy', serverPort: 25580 }))
   })
 
   it('确认步回显已填内容，提交按非 docker 形态收敛载荷并提示成功', async () => {

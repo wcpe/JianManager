@@ -32,6 +32,29 @@ async function beginSettingsDrag() {
 }
 
 describe('实例页签排序', () => {
+  it('手机滑动页签不启动拖拽，更多菜单可直接定位，设置里能点按调序', async () => {
+    const width = window.innerWidth
+    const user = userEvent.setup()
+    try {
+      Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true })
+      const { activate, reorder } = renderTabs()
+      const tab = screen.getByRole('tab', { name: '控制台' })
+      fireEvent.pointerDown(tab, { ...first, clientX: 60 })
+      fireEvent.pointerMove(tab, { ...first, clientX: 10 })
+      fireEvent.pointerUp(tab, first)
+      expect(reorder).not.toHaveBeenCalled()
+      expect(screen.queryByTestId('instance-tab-drag-ghost')).toBeNull()
+      await user.click(screen.getByTestId('instance-tab-more'))
+      await user.click(screen.getByTestId('instance-tab-more-resource'))
+      expect(activate).toHaveBeenCalledWith('resource')
+      await user.click(screen.getByTestId('instance-tab-settings'))
+      await user.click(screen.getByRole('button', { name: '下移概览页签' }))
+      expect(reorder).toHaveBeenCalledExactlyOnceWith(['terminal', 'overview', 'resource', 'players'])
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { value: width, configurable: true })
+    }
+  })
+
   it.each(['指针取消', '关闭弹层', '卸载'] as const)('偏好弹层%s后不保存，也不响应迟到的松开', async (reason) => {
     const { reorder, unmount } = renderTabs()
     await beginSettingsDrag()

@@ -841,7 +841,10 @@ describe('SidebarResourcePanel 实例卡片与置顶增强', () => {
     fireEvent.dragStart(row, { dataTransfer: makeDataTransfer() })
     const zone = screen.getByTestId('sidebar-pinned-zone')
     expect(zone.textContent).toBe('')
+    // 不能插入占位高度，否则开拖后「首行之前」的落点变成置顶区。
+    expect(zone).toHaveClass('absolute')
     const divider = screen.getByTestId('sidebar-pinned-divider')
+    expect(divider).toHaveClass('hidden')
     expect(divider.textContent).toBe('')
   })
 

@@ -2612,6 +2612,15 @@ export const handlers = [
       if (state === t.state) return t
       return { ...t, state, progress: state === 'succeeded' ? 100 : t.progress, updatedAt: new Date(now).toISOString() }
     })
+    if (url.searchParams.has('instanceId')) {
+      const id = Number(url.searchParams.get('instanceId'))
+      if (!Number.isSafeInteger(id) || id <= 0) return HttpResponse.json({ error: 'INVALID_REQUEST' }, { status: 400 })
+      items = items.filter(t => 'instanceId' in t && t.instanceId === id)
+      if (url.searchParams.get('activeFirst') === '1') {
+        const priority = (state: string) => Number(state !== 'running' && state !== 'pending')
+        items.sort((a, b) => priority(a.state) - priority(b.state))
+      }
+    }
     if (kind) items = items.filter((t) => t.kind === kind)
     if (state) items = items.filter((t) => t.state === state)
     if (nodeId) items = items.filter((t) => t.nodeId === Number(nodeId))

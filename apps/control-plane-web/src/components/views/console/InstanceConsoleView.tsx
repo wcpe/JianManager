@@ -62,6 +62,7 @@ import {
 import { ConsoleOutputView } from '@/components/views/console/ConsoleOutputView'
 import type { ConsoleOutputHandle } from '@/components/views/console/ConsoleOutputView'
 import { getTerminalTheme, terminalThemeVars, TERMINAL_THEMES, type TerminalThemeId } from '@/lib/console/terminal-themes'
+import { usePhoneScreen } from '@/lib/hooks/use-narrow-workspace'
 import { useConsoleToolbarLayout, type ConsoleToolbarItemId } from '@/lib/console/console-toolbar'
 
 /** 
@@ -103,13 +104,16 @@ const LEVEL_FILTERS: readonly {
   { value: 'warn', labelKey: 'instanceDetail.consoleFilterWarn', tooltipKey: 'instanceDetail.consoleToolbarFilterTipWarn', icon: TriangleAlert },
   { value: 'error', labelKey: 'instanceDetail.consoleFilterError', tooltipKey: 'instanceDetail.consoleToolbarFilterTipError', icon: CircleAlert },
 ]
-/** 自动换行偏好键（可用性增强）：默认关，等高路径保持原行为。 */
+/** 只保存用户手动调整的换行偏好，窄屏首次打开时优先显示完整行。 */
 const WRAP_PREF_KEY = 'console.wrapText'
 const TERMINAL_FONT_MIN = 11
 const TERMINAL_FONT_MAX = 20
 
-function readWrapPref(): boolean {
-  try { return localStorage.getItem(WRAP_PREF_KEY) === '1' } catch { return false }
+function readWrapPref(): boolean | null {
+  try {
+    const pref = localStorage.getItem(WRAP_PREF_KEY)
+    return pref === '0' ? false : pref === '1' ? true : null
+  } catch { return null }
 }
 
 /** TerminalPane 注入的终端操作回调（按钮渲染与菜单可点击执行共用同一组处理函数）。 */
@@ -134,6 +138,8 @@ export interface InstanceConsoleViewProps {
   readOnly?: boolean
   /** token 正在加载中，显示占位而非尝试连接。 */
   isLoading?: boolean
+  /** 日志回放与错误提示仅替换输出区域，让命令栏和草稿始终挂载。 */
+  inactiveOutput?: ReactNode
   fontSize?: number
   /** 外层工具栏控制的搜索框开关。 */
   searchOpen?: boolean
@@ -175,6 +181,7 @@ export function InstanceConsoleView({
   fetchToken,
   readOnly = false,
   isLoading = false,
+  inactiveOutput,
   fontSize = 14,
   searchOpen,
   onSearchOpenChange,
@@ -198,7 +205,25 @@ export function InstanceConsoleView({
   // 行缓冲经 useSyncExternalStore 消费：快照引用稳定（缓冲内部缓存），
   // 订阅登记挂在管理器而非会话上，故「先订阅、后 acquire」与「会话被 LRU 淘汰」都不漏通知。
   const subscribe = useCallback(
-    (onChange: () => void) => terminalSessionManager.subscribeLines(instanceId, onChange),
+    (onChange: () => void) => {
+      // 缓冲立即写入。一次刷新间隔内有连续输出时，合并后续渲染，避免逐帧重排整段日志。
+      let frame: number | undefined
+      let last = -Infinity
+      const update = () => {
+        frame = undefined
+        last = performance.now()
+        onChange()
+      }
+      const unsubscribe = terminalSessionManager.subscribeLines(instanceId, () => {
+        if (frame != null) return
+        if (performance.now() - last > 16) update()
+        else frame = window.requestAnimationFrame(update)
+      })
+      return () => {
+        if (frame != null) window.cancelAnimationFrame(frame)
+        unsubscribe()
+      }
+    },
     [instanceId],
   )
   const getSnapshot = useCallback(() => terminalSessionManager.getLines(instanceId), [instanceId])
@@ -218,11 +243,13 @@ export function InstanceConsoleView({
   const [draftRequest, setDraftRequest] = useState<{ value: string; token: number } | undefined>()
   const draftTokenRef = useRef(0)
   const [levelFilter, setLevelFilter] = useState<ConsoleLevelFilter>('all')
-  // 自动换行偏好（可用性增强）：跨实例与刷新保留，默认关（等高路径零行为变化）。
-  const [wrapText, setWrapText] = useState(readWrapPref)
-  useEffect(() => {
-    try { localStorage.setItem(WRAP_PREF_KEY, wrapText ? '1' : '0') } catch { /* 隐私模式忽略 */ }
-  }, [wrapText])
+  const phone = usePhoneScreen()
+  const [wrapPreference, setWrapPreference] = useState(readWrapPref)
+  const wrapText = wrapPreference ?? phone
+  const setWrapText = (enabled: boolean) => {
+    setWrapPreference(enabled)
+    try { localStorage.setItem(WRAP_PREF_KEY, enabled ? '1' : '0') } catch { /* 隐私模式忽略 */ }
+  }
   const outputRef = useRef<ConsoleOutputHandle>(null)
   /** 
    * 锚点选区的当前文本。
@@ -260,7 +287,7 @@ export function InstanceConsoleView({
 
   // 只读原因和启动入口由实例生命周期决定，断线仅在本可写入的终端接管命令栏。
   const connectionBlocked = !readOnly && Boolean(fetchToken) && sessionState !== 'connected'
-  const commandDisabled = readOnly || connectionBlocked
+  const commandDisabled = readOnly || connectionBlocked || isLoading || inactiveOutput != null
   const connectionLabel = sessionState === 'connecting'
     ? t('instanceDetail.consoleConnectionConnecting')
     : sessionState === 'connected'
@@ -283,7 +310,7 @@ export function InstanceConsoleView({
         variant="outline"
         data-testid="console-reconnect-from-command-bar"
         onClick={toolbarActions?.reconnect ?? (() => terminalSessionManager.reconnect(instanceId))}
-        className="border-[var(--terminal-border)] text-[var(--terminal-muted)] hover:text-[var(--terminal-fg-strong)]"
+        className="border-[var(--terminal-border)] bg-[var(--terminal-panel-2)] text-[var(--terminal-muted)] hover:text-[var(--terminal-fg-strong)]"
       >
         <RotateCcw className="mr-1 size-3" aria-hidden="true" />
         {t('instanceDetail.terminalReconnect')}
@@ -667,11 +694,11 @@ export function InstanceConsoleView({
       <ConsoleToolbarButton
         label={`${t('instanceDetail.consoleWrapToggle')}：${wrapText ? t('instanceDetail.consoleWrapOn') : t('instanceDetail.consoleWrapOff')}`}
         text={`${t('instanceDetail.consoleWrapToggle')}：${wrapText ? t('instanceDetail.consoleWrapOn') : t('instanceDetail.consoleWrapOff')}`}
-        showText
+        showText={!phone}
         active={wrapText}
         aria-pressed={wrapText}
         data-state={wrapText ? 'on' : 'off'}
-        onClick={() => setWrapText((value) => !value)}
+        onClick={() => setWrapText(!wrapText)}
         icon={
           <span className="relative inline-flex size-4 items-center justify-center">
             <WrapText className={wrapText ? 'size-3.5 text-emerald-500' : 'size-3.5 text-muted-foreground'} />
@@ -944,13 +971,20 @@ export function InstanceConsoleView({
         }
       : {}),
   }
-  const shownToolbarItems = toolbarLayout.shown.filter((id) => toolbarItemNodes[id] !== undefined)
+  const primary: ConsoleToolbarItemId[] = phone
+    ? ['search', 'wrap', 'history', 'tools', 'reconnect', 'fullscreen']
+    : toolbarLayout.shown
+  const shownToolbarItems = primary.filter((id) => toolbarItemNodes[id] !== undefined)
+  const mobileMore = phone
+    ? [...toolbarLayout.shown, ...toolbarLayout.stowed].filter((id) => !shownToolbarItems.includes(id))
+    : undefined
 
   const moreActions: ConsoleToolbarMoreActions = {
+    mobileMore,
     levelFilter,
     onLevelFilterChange: setLevelFilter,
     wrapText,
-    onWrapToggle: () => setWrapText((value) => !value),
+    onWrapToggle: () => setWrapText(!wrapText),
     searchVisible,
     onSearchToggle: () => setSearchVisible(!searchVisible),
     onReconnect: toolbarActions?.reconnect,
@@ -977,23 +1011,6 @@ export function InstanceConsoleView({
     oldestTime: historyBacktrack.oldestTime,
   }
 
-  if (isLoading) {
-    return (
-      <div
-        data-testid="terminal-workspace"
-        data-terminal-layout="fixed-height"
-        data-terminal-theme={theme.id}
-        style={terminalThemeVars(theme.id)}
-        className="relative flex h-full min-h-0 w-full min-w-0 items-center justify-center overflow-hidden rounded-lg border border-[var(--terminal-border)] bg-[var(--terminal-bg)] shadow-inner"
-      >
-        <div className="flex items-center gap-2 text-sm text-[var(--terminal-muted)]">
-          <div className="h-4 w-4 animate-spin rounded-full border-2 border-gray-400 border-t-transparent" />
-          {t('instanceDetail.connecting')}
-        </div>
-      </div>
-    )
-  }
-
   return (
     <div
       data-testid="console-workspace-shell"
@@ -1008,6 +1025,11 @@ export function InstanceConsoleView({
         style={terminalThemeVars(theme.id)}
         className="relative flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-[var(--terminal-border)] bg-[var(--terminal-panel)] shadow-inner"
       >
+      {isLoading ? (
+        <div role="status" className="flex min-h-0 flex-1 items-center justify-center gap-2 bg-[var(--terminal-bg)] text-sm text-[var(--terminal-muted)]">
+          {t('instanceDetail.connecting')}
+        </div>
+      ) : inactiveOutput ?? (
       <div data-testid="terminal-output-shell" className="relative flex h-full min-h-0 flex-1 gap-0">
         {searchVisible && (
           <div
@@ -1103,7 +1125,7 @@ export function InstanceConsoleView({
               >
                 {shownToolbarItems.map((id) => {
                   const mode = toolbarLayout.itemDisplayModes[id] ?? toolbarLayout.displayMode
-                  const item = toolbarItemNodes[id]?.(mode === 'icon-text')
+                  const item = toolbarItemNodes[id]?.(!phone && mode === 'icon-text')
                   return (
                     <div key={id} data-console-toolbar-item={id} className="flex shrink-0 items-center">
                       {item}
@@ -1153,6 +1175,7 @@ export function InstanceConsoleView({
         </div>
 
       </div>
+      )}
 
       <ConsoleCommandBar
         disabled={commandDisabled}
@@ -1312,7 +1335,7 @@ export function InstanceConsoleView({
       </Dialog>
       </div>
 
-        {toolSidebarOpen && (
+        {!isLoading && inactiveOutput == null && toolSidebarOpen && (
           <ConsoleToolSidebar
             openTabs={toolTabs}
             activeTab={activeToolTab}

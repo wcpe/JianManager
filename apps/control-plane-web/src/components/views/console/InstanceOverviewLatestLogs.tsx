@@ -126,7 +126,10 @@ export function InstanceOverviewLatestLogs({ logs, isLoading, isError, isIncompl
       {isError && <p role="alert" className="border-b bg-status-warning/10 px-3 py-1 text-[10px] text-status-warning">{t('serverConsole.overviewLogsFailed', { defaultValue: '暂时无法读取最近日志，可前往日志页查看。' })}</p>}
       {isLoading && <p role="status" className="px-3 py-2 text-[11px] text-muted-foreground">{t('common.loading')}</p>}
 
-      <div role="region" aria-label={title} tabIndex={0} className="h-[300px] min-w-0 overflow-y-auto text-[11px] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/30 sm:h-[360px]">
+      <div role="region" aria-label={title} tabIndex={0} className={cn(
+        'min-w-0 overflow-y-auto text-[11px] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/30',
+        rows.length > 0 ? 'h-[300px] sm:h-[360px]' : 'py-3 text-center',
+      )}>
         {rows.length > 0 && (
           <div aria-hidden className="grid grid-cols-[auto_auto_minmax(0,1fr)_auto] gap-x-2 border-b bg-muted/10 px-3 py-1 font-mono text-[10px] text-muted-foreground/70">
             <span>{t('serverConsole.logColumnTime', '时间')}</span>

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import i18n from 'i18next'
 import { initReactI18next, I18nextProvider } from 'react-i18next'
@@ -92,9 +92,42 @@ describe('StoppedLogsView（停机日志回放受控视图）', () => {
     expect(screen.getByText('加载中…')).toBeInTheDocument()
   })
 
-  it('手机端允许日志区在命令栏上方收缩，桌面端保留最小高度。', () => {
-    renderView()
-    expect(screen.getByTestId('stopped-logs-view')).toHaveClass('min-h-0', 'sm:min-h-[400px]')
+  it('短窗口可以压缩停机历史区，展开状态栏时保留最新行或手动浏览的位置', () => {
+    let onResize: (() => void) | undefined
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(fn: () => void) { onResize = fn }
+      observe() {}
+      disconnect() {}
+    })
+    try {
+      renderView()
+      const view = screen.getByTestId('stopped-logs-view')
+      expect(view).toHaveClass('min-h-0')
+      expect(view).not.toHaveClass('sm:min-h-[400px]')
+      const body = screen.getByTestId('stopped-logs-body')
+      let height = 400
+      let top = 600
+      Object.defineProperties(body, {
+        scrollHeight: { value: 1000 },
+        clientHeight: { get: () => height },
+        scrollTop: { get: () => top, set: (v: number) => { top = Math.min(1000 - height, v) } },
+      })
+      height = 300
+      onResize?.()
+      expect(top).toBe(700)
+      top = 60
+      fireEvent.scroll(body)
+      height = 200
+      onResize?.()
+      expect(top).toBe(60)
+      top = 800
+      fireEvent.scroll(body)
+      height = 150
+      onResize?.()
+      expect(top).toBe(850)
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('无历史日志时给居中空态卡片。', () => {

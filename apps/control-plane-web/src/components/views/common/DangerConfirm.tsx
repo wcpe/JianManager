@@ -56,6 +56,8 @@ export interface DangerConfirmProps {
   onCancel: () => void
   /** 确认操作在途：为真时确认按钮旋转并禁用，防止删除/停止等在途重复提交。 */
   pending?: boolean
+  /** 目标状态已经变化，保留说明和取消入口。 */
+  disabled?: boolean
 }
 
 /** 统一的危险操作确认弹窗，替代 window.confirm 与零散内联 ConfirmDialog。 */
@@ -69,6 +71,7 @@ export default function DangerConfirm({
   onConfirm,
   onCancel,
   pending = false,
+  disabled = false,
 }: DangerConfirmProps) {
   const { t } = useTranslation()
   const inputId = useId()
@@ -85,7 +88,7 @@ export default function DangerConfirm({
   }, [open])
 
   const textMatched = !confirmText || typed === confirmText
-  const canConfirm = !denied && textMatched
+  const canConfirm = !disabled && !denied && textMatched
 
   const handleConfirm = () => {
     if (!canConfirm || pending) return

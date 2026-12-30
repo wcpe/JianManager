@@ -33,7 +33,7 @@ export const TAB_CARD_TYPE: Partial<Record<TabKey, CardType>> = {
 }
 
 /** 需要固定视口并把内容滚动收口到页签内部的实例工具页。 */
-export const INSTANCE_TOOL_TABS = ['terminal', 'resource', 'plugins', 'monitor', 'business', 'bot'] as const
+export const INSTANCE_TOOL_TABS = ['terminal', 'resource', 'plugins', 'config', 'monitor', 'business', 'bot'] as const
 
 export function isInstanceToolTab(value: string | null | undefined): boolean {
   return value != null && (INSTANCE_TOOL_TABS as readonly string[]).includes(value)

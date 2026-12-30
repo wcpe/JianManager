@@ -59,6 +59,23 @@ export function useTasks(params: TaskListParams = {}) {
   })
 }
 
+/** 在用的任务排在历史任务之前。切服时不复用前一个实例的标题、链接或进度。 */
+export function useInstanceTask(instanceId: number, enabled: boolean) {
+  const params = { instanceId, activeFirst: 1, limit: 1 }
+  return useQuery({
+    queryKey: ['tasks', params],
+    enabled: enabled && instanceId > 0,
+    queryFn: async ({ signal }) => {
+      const { data } = await api.get<TaskPage>('/tasks', { params, signal })
+      // 旧面板可能忽略 instanceId，不能因此把其他实例的任务展示在这里。
+      return data.items.find(task => task.instanceId === instanceId) ?? null
+    },
+    staleTime: 0,
+    retry: false,
+    refetchInterval: query => tasksRefetchInterval(query.state.data ? [query.state.data] : []) || 30_000,
+  })
+}
+
 /** 强制停止任务。成功后失效任务列表（下次轮询拉到「取消中」/canceled）。 */
 export function useCancelTask() {
   const qc = useQueryClient()

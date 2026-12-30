@@ -198,10 +198,11 @@ describe('InstanceWorktableCard 卡内在线数/TPS 可用性', () => {
     expect(screen.getAllByText('不可用')).toHaveLength(1)
   })
 
-  it('停机态保留「--」（明确的不适用），不显示「不可用」', () => {
-    renderCard()
-    expect(screen.queryByText('不可用')).not.toBeInTheDocument()
-    expect(screen.getAllByText('--').length).toBeGreaterThanOrEqual(2)
+  it('停机卡片以启动参数代替无意义的实时读数，隐藏用户参数和私有路径', () => {
+    renderCard({ inst: { ...stoppedInst, processType: 'daemon', startCommand: 'java -Xms256M -Xmx2G -Dsample=opaque -jar hidden/lobby.jar' } })
+    expect(screen.getByTestId('instance-card-launch')).toHaveTextContent('-Xms256M -Xmx2G')
+    expect(screen.getByTestId('instance-card-launch')).toHaveTextContent('lobby.jar')
+    expect(screen.queryByText(/opaque|hidden\/|不可用|^--$/)).not.toBeInTheDocument()
   })
 })
 

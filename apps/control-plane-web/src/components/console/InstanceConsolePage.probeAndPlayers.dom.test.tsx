@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { screen } from '@testing-library/react'
+import { screen, waitFor } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 
 import { API } from '@jianmanager/devmock/api'
@@ -29,6 +29,14 @@ function overviewOf(instanceId: number) {
 describe('概览探针横幅按 mcSemantics 门控', () => {
   beforeEach(() => {
     loginMockUser()
+  })
+
+  it('代理概览提供实际资源趋势，不渲染空白世界指标卡', async () => {
+    overviewOf(2)
+    expect(await screen.findByRole('heading', { name: '资源趋势' })).toBeVisible()
+    expect(screen.queryByText(/该实例不适用 TPS/)).toBeNull()
+    expect(screen.queryByTestId('overview-series-toggle-tps')).toBeNull()
+    expect(screen.getByTestId('overview-series-toggle-cpu')).toHaveAttribute('aria-pressed', 'true')
   })
 
   it('backend（MC 世界语义）+ 探针未连 → 显示探针横幅', async () => {
@@ -71,6 +79,23 @@ describe('proxy 玩家页签走跨服分布（§2.3）', () => {
     expect(await screen.findByTestId('bc-players')).toBeInTheDocument()
     expect(screen.queryByText('在线玩家')).toBeNull()
     expect(screen.queryByText('封禁记录')).toBeNull()
+  })
+
+  it('玩家页的页头和名单使用同一台实例的人数，允许真实零人覆盖过时的指标', async () => {
+    server.use(
+      http.get(API('/instances/:id/metrics'), () => HttpResponse.json({
+        onlinePlayers: 9, playersAvailable: true, maxPlayersAvailable: true, maxPlayers: 30, probeAvailable: true,
+      })),
+      http.get(API('/players'), () => HttpResponse.json({
+        players: [],
+        backends: [
+          { instanceId: 2, instanceName: 'peer', available: true, onlineCount: 10 },
+          { instanceId: 1, instanceName: 'current', available: true, onlineCount: 0 },
+        ],
+      })),
+    )
+    renderWithProviders(<InstanceConsolePage instanceId={1} />, { route: '/instances/1?tab=players' })
+    await waitFor(() => expect(screen.getByTestId('instance-compact-metrics')).toHaveTextContent('0/30'))
   })
 
   it('backend 玩家页签仍渲染单实例名单，不渲染跨服面板', async () => {

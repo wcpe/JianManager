@@ -1,7 +1,8 @@
+import { launchSummary } from '@/lib/instances/launch-summary'
 import { readInstanceCpu } from '@/lib/instances/instance-metrics'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Cpu, MemoryStick, Users, Zap, Play, Square, RotateCw, Server, Globe, SquareTerminal, FolderOpen, Network } from 'lucide-react'
+import { Cpu, MemoryStick, Users, Zap, Play, Square, RotateCw, Server, Globe, FileCog, SquareTerminal, FolderOpen, Network } from 'lucide-react'
 
 import { MiniBar } from '@jianmanager/ui/components/mini-bar'
 import { Button } from '@jianmanager/ui/components/button'
@@ -24,6 +25,10 @@ export interface InstanceWorktableCardInstanceView extends LifecycleInstanceLike
   serverPort: number
   /** 配置的内存上限（探针与容器上限都取不到时的分母回退）。 */
   memLimitMb?: number
+  processType?: string
+  startCommand?: string
+  javaMajorVersion?: number
+  image?: string
   /** 
    * 大区 / 小区（由外壳从实例标签 `region:` / `zone:` 解析后注入）。
    *
@@ -102,7 +107,10 @@ export interface InstanceWorktableCardProps {
   menu: ReactNode
   /** 打开实例控制台；外壳注入（默认深链或自定义跳转）。 */
   onOpen?: (id: number) => void
-  onOpenTab?: (tab: 'terminal' | 'resource') => void
+  onTerminal?: () => void
+  onFiles?: () => void
+  draggable?: boolean
+  canOperate?: boolean
   selecting?: boolean
   selectionLabel?: string
   /** 
@@ -153,7 +161,10 @@ export function InstanceWorktableCard({
   restarting = false,
   menu,
   onOpen,
-  onOpenTab,
+  onTerminal,
+  onFiles,
+  draggable,
+  canOperate = true,
   selecting,
   selectionLabel,
   onContextMenu,
@@ -177,9 +188,13 @@ export function InstanceWorktableCard({
   const pendingAction = starting ? 'start' : stopping ? 'stop' : restarting ? 'restart' : undefined
   const lifecycle = instanceLifecyclePresentation(inst, { provisioning, pendingAction })
   const controls = instanceLifecycleControls(inst)
-  const busy = lifecycle.transitioning || controls.pending
+  const busy = !canOperate || lifecycle.transitioning || controls.pending
 
   // 缺测不能退回 0；合法的零 CPU / 零内存仍是可展示的测量值。
+  const launch = launchSummary(inst)
+  const heap = [launch.minHeap && '-Xms' + launch.minHeap, launch.maxHeap && '-Xmx' + launch.maxHeap].filter(Boolean).join(' ')
+  const launchTitle = [inst.processType, launch.major && 'Java ' + launch.major, launch.image ?? launch.jar].filter(Boolean).join(' · ')
+  const launchDetail = heap || (inst.memLimitMb ? fmtMem(inst.memLimitMb) : inst.type)
   const cpuPct = running ? nonnegative(readInstanceCpu(metrics)) : null
   const memMb = running ? nonnegative(metrics?.memoryMb) : null
   const heapMax = nonnegative(metrics?.heapMaxMb)
@@ -226,6 +241,8 @@ export function InstanceWorktableCard({
     <Card
       interactive
       data-testid="instance-worktable-card"
+      data-instance-id={inst.id}
+      draggable={draggable}
       data-selected={selected ? 'true' : undefined}
       className={cn(
         'jm-server-card @container relative flex min-h-0 min-w-0 flex-1 cursor-pointer flex-col gap-0 rounded-lg px-3 py-2.5',
@@ -316,16 +333,19 @@ export function InstanceWorktableCard({
           />
         </div>
       ) : (
-        <div className="my-2 flex min-h-0 flex-1 items-center justify-center gap-1.5 rounded-md bg-muted/35 px-2 text-xs text-muted-foreground">
-          <Cpu className="size-3 shrink-0" aria-hidden />
-          <span>{t('instances.card.stoppedNoMetrics', '已停止，无实时资源占用')}</span>
+        <div className="my-auto min-h-0 space-y-1 overflow-hidden rounded-md bg-muted/40 px-2 py-1.5 text-xs"
+          data-testid="instance-card-launch">
+          <div className="flex min-w-0 items-center gap-1.5 text-muted-foreground" title={launchTitle}>
+            <FileCog className="size-3.5 shrink-0" /><span className="truncate">{launchTitle || inst.type}</span>
+          </div>
+          <p className="truncate font-mono text-foreground" title={launchDetail}>{launchDetail}</p>
         </div>
       )}
 
       <div className="flex min-w-0 shrink-0 items-center justify-between gap-2 text-[11px] text-muted-foreground">
-        <span
+        {running && <span
           className="inline-flex min-w-0 items-center gap-1"
-          title={running && !playersAvailable ? t('instances.card.playersUnavailable', '在线人数需要 ServerProbe、SLP 或 Query 上报') : undefined}
+          title={!playersAvailable ? t('instances.card.playersUnavailable', '在线人数需要 ServerProbe、SLP 或 Query 上报') : undefined}
         >
           <Users className="size-3 shrink-0" aria-hidden />
           <span>{t('instances.card.players', '在线人数')}</span>
@@ -333,7 +353,7 @@ export function InstanceWorktableCard({
             'truncate font-medium tabular-nums',
             playersAvailable && (maxPlayersAvailable && onlinePlayers != null && maxPlayers != null && onlinePlayers >= maxPlayers ? 'text-status-warning' : 'text-foreground'),
           )}>{playersLabel}</span>
-        </span>
+        </span>}
         {isProxy && onManageProxy && (
           <Button
             variant="link" size="sm" className="h-7 shrink-0 gap-1 px-1 text-xs" disabled={provisioning}
@@ -342,7 +362,7 @@ export function InstanceWorktableCard({
             <Network className="size-3.5" />{t('proxy.manageBackends', '管理后端')}
           </Button>
         )}
-        {!isProxy && inst.type !== 'generic' && (
+        {running && !isProxy && inst.type !== 'generic' && (
           <span
             className="inline-flex min-w-0 items-center gap-1"
             title={running && !tpsAvailable ? t('instances.card.tpsUnavailable', 'TPS 需要 ServerProbe 上报') : undefined}
@@ -357,15 +377,15 @@ export function InstanceWorktableCard({
       </div>
 
       <div className="mt-2 flex shrink-0 items-center gap-1 border-t pt-2" onClick={event => event.stopPropagation()}>
-        {onOpenTab && (
-          <>
-            <Button variant="ghost" size="sm" className="h-9 gap-1 px-2" aria-label={t('instances.openConsole')} title={t('instances.openConsole')} onClick={() => onOpenTab('terminal')}>
-              <SquareTerminal className="size-4" /><span className="jm-shortcut hidden @[232px]:inline">{t('instances.openConsole')}</span>
-            </Button>
-            <Button variant="ghost" size="sm" className="h-9 gap-1 px-2" aria-label={t('instances.openFiles')} title={t('instances.openFiles')} onClick={() => onOpenTab('resource')}>
-              <FolderOpen className="size-4" /><span className="jm-shortcut hidden @[275px]:inline">{t('instances.openFiles')}</span>
-            </Button>
-          </>
+        {onTerminal && (
+          <Button variant="ghost" size="sm" className="h-9 gap-1 px-2" aria-label={t('grouping.openConsole')} title={t('grouping.openConsole')} onClick={onTerminal}>
+            <SquareTerminal className="size-4" /><span className="jm-shortcut hidden @[232px]:inline">{t('instances.openConsole')}</span>
+          </Button>
+        )}
+        {onFiles && (
+          <Button variant="ghost" size="sm" className="h-9 gap-1 px-2" aria-label={t('grouping.openFiles')} title={t('grouping.openFiles')} onClick={onFiles}>
+            <FolderOpen className="size-4" /><span className="jm-shortcut hidden @[275px]:inline">{t('instances.openFiles')}</span>
+          </Button>
         )}
         <div className="ml-auto flex items-center gap-1">
           {inst.status === 'DAMAGED' && !inst.importState && onRebuild && (
@@ -379,7 +399,7 @@ export function InstanceWorktableCard({
               {t('serverConsole.runtimeDriftAdopt')}
             </Button>
           )}
-          {stopped && !drift && (
+          {stopped && !drift && !inst.importState && (
             <span title={provisioning ? t('instances.provisioningBlocked') : undefined}>
               <Button
                 size="sm"

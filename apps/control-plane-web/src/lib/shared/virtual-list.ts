@@ -141,6 +141,8 @@ interface VirtualRowsOptions {
   overscan?: number
   fallbackViewportSize?: number
   fallbackCrossSize?: number
+  /** 终端高度变化后必须立即更新贴底位置，宽度动画仍走防抖。 */
+  trackHeight?: boolean
   /**
    * 变高模式：每行高度（px）。提供时 itemSize 只作为回退，
    * 窗口/总高/占位全部按前缀和计算（控制台自动换行用）。
@@ -163,6 +165,7 @@ export function useVirtualRows({
   overscan = 6,
   fallbackViewportSize = 640,
   fallbackCrossSize = 1024,
+  trackHeight = false,
   sizes,
   pageScroll = false,
   containerRef: externalRef,
@@ -247,9 +250,11 @@ export function useVirtualRows({
     // 提交 DOM 时直接读 clientHeight 会强制整个工作区同步布局。先用回退窗口，
     // 等浏览器完成布局后在首次尺寸通知里校准。后续通知仍需避开侧栏动画。
     let initial = true
+    let height = 0
     const resizeObserver = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
-      if (!initial) return debouncedMeasure()
+      if (!initial && (!trackHeight || el.clientHeight === height)) return debouncedMeasure()
       initial = false
+      if (trackHeight) height = el.clientHeight
       window.clearTimeout(timer)
       measure()
     })
@@ -265,7 +270,7 @@ export function useVirtualRows({
       resizeObserver?.disconnect()
       window.removeEventListener('resize', debouncedMeasure)
     }
-  }, [containerRef, measure])
+  }, [containerRef, measure, trackHeight])
 
   /**
    * 把当前滚动位置同步进 metrics（同值短路，与 measure 同一标准）。
@@ -358,6 +363,7 @@ export function useVirtualRows({
   return {
     containerRef,
     crossSize: metrics.crossSize,
+    viewportSize: metrics.viewportSize,
     onScroll,
     range,
     offsets,

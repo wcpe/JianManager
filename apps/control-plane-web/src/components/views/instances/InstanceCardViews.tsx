@@ -101,6 +101,7 @@ export function VirtualizedGroupedCardView({
    */
   const flowRows = useMemo<CardFlowRow[]>(() => {
     const out: CardFlowRow[] = []
+    let section = ''
     let buffer: InstanceInfo[] = []
     const flush = () => {
       for (let i = 0; i < buffer.length; i += columns) {
@@ -108,13 +109,14 @@ export function VirtualizedGroupedCardView({
         const head = items[0]
         // i < buffer.length 保证分片非空，故首项恒存在；判空只为收窄类型（卡片行的 key 取首项 id）。
         if (head === undefined) continue
-        out.push({ kind: 'cards', key: `cards:${head.id}`, items })
+        out.push({ kind: 'cards', key: `cards:${section}:${head.id}`, items })
       }
       buffer = []
     }
     for (const row of rows) {
       if (row.kind === 'group') {
         flush()
+        section = row.key
         out.push({ kind: 'group', key: row.key, group: row })
       } else {
         buffer.push(row.instance)

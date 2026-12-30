@@ -177,20 +177,20 @@ export function InstanceSettingsWorkspace({
   return (
     <div
       data-testid="instance-settings-workspace"
-      className="grid min-w-0 grid-cols-1 items-start gap-4 lg:grid-cols-[220px_minmax(0,1fr)]"
+      className="grid min-w-0 grid-cols-1 items-start gap-2 lg:grid-cols-[196px_minmax(0,1fr)] lg:gap-3"
     >
-      <aside className="min-w-0 lg:sticky lg:top-3">
+      <aside className="sticky top-0 z-10 min-w-0 lg:top-3">
         <nav
           aria-label={t('serverConsole.settingsNav.ariaLabel')}
           data-testid="instance-settings-nav"
-          className="flex min-w-0 gap-1 overflow-x-auto rounded-2xl border border-border/70 bg-card/80 p-2 shadow-xs lg:flex-col lg:overflow-visible"
+          className="grid min-w-0 grid-cols-4 gap-1 rounded-lg border bg-card p-1 shadow-xs lg:flex lg:flex-col"
         >
           {navItems.map((group, index) => (
             <div
               key={group.label}
               className={cn(
-                'flex shrink-0 items-center gap-1 lg:block',
-                index > 0 && 'border-l border-border/60 pl-1.5 lg:mt-2 lg:border-l-0 lg:border-t lg:pl-0 lg:pt-2',
+                'contents lg:block',
+                index > 0 && 'border-border/60 lg:mt-2 lg:border-t lg:pt-2',
               )}
             >
               <div className="hidden px-2 pb-1 text-[10px] font-semibold uppercase tracking-[.08em] text-muted-foreground/70 lg:block">
@@ -209,7 +209,7 @@ export function InstanceSettingsWorkspace({
                     title={t(SECTION_HINT_KEY[section])}
                     onClick={() => selectSection(section)}
                     className={cn(
-                      'relative flex h-8 shrink-0 items-center gap-2 whitespace-nowrap rounded-lg px-2.5 text-left text-xs font-medium transition-colors lg:w-full',
+                      'relative flex min-h-9 min-w-0 items-center justify-center gap-1.5 rounded-md px-0.5 py-1.5 text-xs font-medium transition-colors [overflow-wrap:anywhere] lg:w-full lg:justify-start lg:px-2.5 lg:text-left',
                       active
                         ? 'bg-primary/10 text-primary'
                         : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground',
@@ -221,8 +221,8 @@ export function InstanceSettingsWorkspace({
                         className="absolute inset-y-2 left-0 hidden w-0.5 rounded-r bg-primary lg:block"
                       />
                     )}
-                    <Icon className="size-3.5 shrink-0" aria-hidden="true" />
-                    <span className="min-w-0 flex-1 truncate">{t(SECTION_LABEL_KEY[section])}</span>
+                    <Icon className="hidden size-3.5 shrink-0 sm:block" aria-hidden="true" />
+                    <span className="min-w-0 lg:flex-1">{t(SECTION_LABEL_KEY[section])}</span>
                     {badge && (
                       <span
                         className={cn(

@@ -283,7 +283,7 @@ export function InstanceWizardPage({
   return (
     // 阶段 6 页面迁移：外壳改用 PageShell，保留 `mx-auto max-w-3xl`——向导是窄栏流程，
     // 不是全宽内容页（原型 `wizardPage` 也是 `.page > .wizard` 的窄栏包裹）。
-    <PageShell className="mx-auto max-w-3xl">
+    <PageShell className="mx-auto max-w-3xl max-sm:gap-2 max-sm:px-2">
       {/* 页头按原型 `wizardPage` 的形态：面包屑「实例 > 创建实例」+ 右侧「取消」。
           原先左侧的返回箭头按钮去掉——原型里流程页的返回语义由面包屑承载，
           它原先的 aria-label 是「返回」，与「取消」构成两个同义入口，属冗余。 */}
@@ -302,7 +302,7 @@ export function InstanceWizardPage({
       />
 
       {/* 步骤指示器 */}
-      <ol className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+      <ol className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm max-sm:text-xs">
         {steps.map((k, i) => (
           // aria-current="step" 标出「当前步骤」：原先当前步骤只靠底色与字重表达，
           // 读屏用户听不出自己在第几步（列表项顺序也只能推出相对位置）。
@@ -325,7 +325,7 @@ export function InstanceWizardPage({
         ))}
       </ol>
 
-      <Panel className="shrink-0" bodyClassName="space-y-4 p-4 sm:p-5">
+      <Panel className="shrink-0" bodyClassName="space-y-3 p-3 sm:p-5">
         {/* 大白话提示 */}
         <p className="rounded-md bg-primary/5 px-3 py-2 text-xs text-muted-foreground">
           {t(`instances.wizardHint.${step}`)}

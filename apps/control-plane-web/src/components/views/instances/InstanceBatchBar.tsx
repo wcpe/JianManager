@@ -22,6 +22,8 @@ import { canRunBatchAction, type InstanceBatchAction, type InstanceBatchResult }
 export interface BatchSelectedInstance extends LifecycleInstanceLike {
   id: number
   name: string
+  uuid?: string
+  pid?: number
 }
 
 /** 提示通道：视图算好文案交外壳展示（本包不弹 toast）。 */
@@ -156,7 +158,8 @@ export default function InstanceBatchBar({
 
   // 推送可能在确认框打开时改变选中项，既不追加新目标，也不再对状态已变的对象执行。
   const targetsChanged = !!confirmation && confirmation.targets.some(target =>
-    !selected.some(inst => inst.id === target.id && inst.name === target.name && canRunBatchAction(inst, confirmation.action)),
+    !selected.some(inst => inst.id === target.id && inst.name === target.name && inst.uuid === target.uuid
+      && inst.status === target.status && (target.pid ?? 0) === (inst.pid ?? 0) && canRunBatchAction(inst, confirmation.action)),
   )
   const isDanger = pending === 'kill'
   const confirmDisabled = running || targetsChanged || (isDanger && keyword !== confirmKeyword)

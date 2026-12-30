@@ -14,6 +14,7 @@ export interface Task {
   id: number
   taskId: string
   nodeId: number
+  instanceId?: number
   /** 任务种类，如 jdk_install。 */
   kind: string
   state: TaskState

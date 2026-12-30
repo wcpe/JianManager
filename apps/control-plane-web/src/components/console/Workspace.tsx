@@ -153,7 +153,7 @@ export default function Workspace() {
   const activeInstanceToolRoute =
     isInstanceRoute && isInstanceToolTab(new URLSearchParams(location.search).get('tab'))
   const isFixedViewportRoute =
-    activeInstanceToolRoute || isPermissionsRoute || isLogsRoute
+    location.pathname === '/instances/new' || activeInstanceToolRoute || isPermissionsRoute || isLogsRoute
   // 路由过渡容器 key 仅按 pathname——同页仅 query 变化（如发布向导 ?step= 步骤切换、列表筛选、
   // tab 切换）不得 remount 路由子树，否则会清空页内本地状态（如发布向导本地暂存的 drafts）。
   // 页面级切换（pathname 变）仍会换 key 重放进场动画。
@@ -181,7 +181,7 @@ export default function Workspace() {
   }
 
   return (
-    // 只为自带滚动的实例工具页、权限和日志分配剩余高度。
+    // 只为自带滚动的建服向导、实例工具页、权限和日志分配剩余高度。
     // 卡片型页签内部自行收口滚动，长横幅不会被视口骨架压缩。两条骨架分支的外边距必须同值。
     <div
       key={isFlowPage ? routeKey : undefined}

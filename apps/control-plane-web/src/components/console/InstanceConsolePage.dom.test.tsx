@@ -50,17 +50,57 @@ describe('InstanceConsolePage', () => {
     expect(screen.queryByRole('tab', { name: '健康检查' })).toBeNull()
     expect(screen.queryByTestId('instance-tab-more')).not.toBeInTheDocument()
 
-    // 密度治理：概览页签内 KPI 卡已覆盖指标条数字字段，指标条数字段在概览省略——
-    // CPU/内存/TPS/MSPT 在概览各只出现一次（KPI 卡），不再同屏双份。
-    expect(screen.getAllByText('CPU')).toHaveLength(1)
-    expect(screen.getAllByText('内存')).toHaveLength(1)
-    expect(screen.getAllByText('TPS').length).toBeGreaterThan(0)
-    expect(screen.getAllByText('MSPT').length).toBeGreaterThan(0)
+    // 同一个指标在收起和展开区各有一个读数，同屏只显示一份。
+    const compact = screen.getByTestId('instance-compact-metrics')
+    expect(compact).toBeVisible()
+    expect(screen.getByTestId('instance-metric-strip')).not.toBeVisible()
+    for (const label of ['CPU', '内存', 'TPS', 'MSPT']) {
+      expect(within(compact).getByText(label)).toBeVisible()
+    }
     // 三卡合流：「最近事件 / 关注事项 / 崩溃诊断」并为一条「动态与告警」流。
     expect(screen.getByText('动态与告警')).toBeInTheDocument()
     expect(screen.queryByText('最近事件')).toBeNull()
     expect(screen.queryByText('关注事项')).toBeNull()
     expect(screen.getByText('最近日志')).toBeInTheDocument()
+  })
+
+  it('停服可核对启动摘要和展开参数，敏感启动参数不进状态栏', async () => {
+    server.use(http.get('*/api/v1/instances/2', () => HttpResponse.json({
+      id: 2, name: 'gateway-with-long-name', uuid: 'sample', nodeId: 1, serverPort: 25577,
+      type: 'minecraft_java', role: 'proxy', status: 'STOPPED', processType: 'daemon', tags: [],
+      javaMajorVersion: 17, startCommand: 'java -Xms512M -Xmx2G -Dprivate=omit-me -jar libs/gateway.jar --key hidden-value',
+    })))
+    renderWithProviders(<InstanceConsolePage instanceId={2} />)
+    const bar = await screen.findByTestId('instance-status-bar')
+    expect(bar).toHaveTextContent('gateway-with-long-name')
+    expect(bar).toHaveTextContent('gateway.jar')
+    expect(bar).toHaveTextContent('2G')
+    expect(bar).not.toHaveTextContent('omit-me')
+    fireEvent.click(within(bar).getByTestId('instance-metric-toggle'))
+    const facts = within(bar).getByTestId('instance-launch-summary')
+    expect(facts).toHaveTextContent('-Xms512M')
+    expect(facts).toHaveTextContent('-Xmx2G')
+    expect(facts).toHaveTextContent('Java 17')
+    expect(bar).not.toHaveTextContent('hidden-value')
+    expect(within(bar).queryByTestId('instance-metric-strip')).toBeNull()
+    fireEvent.click(within(bar).getByTestId('instance-operate-start'))
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog).toHaveTextContent('启动会占用该实例配置的 CPU/内存')
+    expect(dialog).not.toHaveTextContent('结束当前进程')
+  })
+
+  it('运行时的缩略指标和任务条都会显示，进度链接命中当前实例', async () => {
+    server.use(http.get('*/api/v1/tasks', ({ request }) => {
+      const id = new URL(request.url).searchParams.get('instanceId')
+      return HttpResponse.json({ items: id === '1' ? [
+        { instanceId: 1, taskId: 'record-1', kind: 'backup_create', progress: 42, state: 'running', title: '归档任务' },
+      ] : [], total: 1 })
+    }))
+    renderWithProviders(<InstanceConsolePage instanceId={1} />)
+    const bar = await screen.findByTestId('instance-status-bar')
+    expect(within(bar).getByTestId('instance-compact-metrics')).toHaveTextContent('CPU')
+    await waitFor(() => expect(within(bar).getByTestId('instance-task-summary')).toHaveTextContent('42%'))
+    expect(within(bar).getByTestId('instance-task-summary').closest('a')).toHaveAttribute('href', '/tasks?task=record-1')
   })
 
   it('状态卡身份区与指标条保持紧凑响应式布局', async () => {
@@ -429,18 +469,12 @@ describe('InstanceConsolePage', () => {
     }
   })
 
-  it('文件配置页签使用响应式固定高度并在面板内部滚动', async () => {
+  it('文件配置占据页眉与标签下的剩余高度并在面板内部滚动', async () => {
     renderWithProviders(<InstanceConsolePage instanceId={1} />, { route: '/instances/1?tab=resource' })
 
     const panel = await screen.findByTestId('instance-resource-panel')
-    expect(panel).toHaveClass(
-      'h-[calc(100dvh-28rem)]',
-      'min-h-[240px]',
-      'sm:h-[calc(100dvh-24rem)]',
-      'md:h-[calc(100dvh-20rem)]',
-      'xl:h-[calc(100dvh-13rem)]',
-      'overflow-hidden',
-    )
+    expect(panel).toHaveClass('flex-1', 'min-h-0', 'overflow-hidden')
+    expect(panel.className).not.toContain('100dvh')
     expect(await screen.findByTestId('resource-explorer')).toHaveClass('h-full', 'min-h-0', 'overflow-hidden')
   })
 

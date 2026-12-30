@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 import {
   applySelectionClick,
+  fitInstanceColumns,
   clampColumnWidth,
   computeVisibleColumns,
   DEFAULT_COLUMN_ORDER,
@@ -358,5 +359,28 @@ describe('多选：invertSelection', () => {
     const next = invertSelection([1, 2], new Set([1, 99]))
     // 1 在可见集合里被去掉，2 被加上，99（别的页选的）原样保留
     expect([...next].sort()).toEqual([2, 99])
+  })
+})
+
+describe('分组目录展开后的列宽', () => {
+  const keys = DEFAULT_COLUMN_ORDER.filter(key => key !== 'business')
+
+  it('默认列在中等宽度完整显示，给名称和固定操作预留空间', () => {
+    for (const width of [760, 810, 866, 920]) {
+      const result = fitInstanceColumns(keys, {}, width)
+      expect(result.minWidth).toBeLessThanOrEqual(width - 14)
+      expect(result.widths.actions).toBeGreaterThanOrEqual(76)
+      expect(result.widths.name).toBeUndefined()
+      for (const key of keys) expect(result.widths[key] ?? 180).toBeGreaterThanOrEqual(MIN_COLUMN_WIDTH[key])
+    }
+  })
+
+  it('尊重手动调宽列，容器变宽后未调整的列恢复初始宽度', () => {
+    const user = { identity: 330 }
+    const small = fitInstanceColumns(keys, user, 770)
+    expect(small.widths.identity).toBe(330)
+    expect(small.minWidth).toBeGreaterThan(770)
+    expect(fitInstanceColumns(keys, user, 1300).widths.health).toBe(DEFAULT_COLUMN_WIDTHS.health)
+    expect(user).toEqual({ identity: 330 })
   })
 })

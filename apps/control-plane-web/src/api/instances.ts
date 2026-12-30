@@ -17,29 +17,15 @@ export const INSTANCE_QUERY_GC_TIME_MS = 15 * 60_000
 import type { InstanceInfo } from '@/lib/instances/instance-types'
 export type { InstanceInfo } from '@/lib/instances/instance-types'
 
-export { isProvisioningInstance } from '@/lib/instances/instance-lifecycle-status'
-
-/** 
- * 实例是否正在「损毁重建」。
- *
- * 与 `isProvisioningInstance` 同族：都是**读后端写入 statusReason 的中文前缀**来判定在途长操作，
- * 没有独立的状态字段。判据收敛到一处，避免同一信号在多个组件里各写一份前缀匹配
- * （原先只有 `InstanceConsolePage` 内联了 `statusReason?.startsWith('重建中')`）。
- *
- * ⚠️ 已知脆弱点（本次只做前端收敛，不动后端契约）：后端 `provision*.go` / `proxy.go` 把该原因
- * 固定写成「重建中：…」，前端只能靠这个前缀认。后端一旦改词（本地化、加前缀、改写措辞），
- * 这里会**静默失效**——按钮不再禁用、进行中的原因被当成失败横幅渲染，且不会有任何测试变红。
- * 真要根治需要后端给出结构化字段（如 `statusReasonCode` / `operation`），前端再改为读它。
- */
-export function isRebuildingInstance(inst: Pick<InstanceInfo, 'status' | 'statusReason'>): boolean {
-  return inst.status === 'DAMAGED' && (inst.statusReason ?? '').startsWith('重建中')
-}
+export { isProvisioningInstance, isRebuildingInstance } from '@/lib/instances/instance-lifecycle-status'
 
 /** 实例列表多维筛选参数：任意组合，留空表示该维度不过滤。 */
 export interface InstanceListParams {
   nodeId?: number
   status?: string
   groupId?: number
+  instanceGroupId?: number
+  processType?: string
   role?: string
   /** 群组（Network）ID。 */
   networkId?: number
@@ -57,7 +43,7 @@ export interface InstanceSearchParams extends InstanceListParams {
    * 无需为此拉全量实例列表。
    */
   uuid?: string
-  sort?: 'name' | 'status' | 'createdAt' | 'nodeId'
+  sort?: 'name' | 'status' | 'createdAt' | 'nodeId' | 'serverPort' | 'role'
   order?: 'asc' | 'desc'
   page?: number
   pageSize?: number
@@ -135,8 +121,8 @@ export function useInstanceSearch(params: InstanceSearchParams = {}, enabled = t
   return useQuery({
     queryKey: ['instances', 'search', params],
     enabled,
-    queryFn: async () => {
-      const { data } = await api.get<InstanceSearchResult>('/instances/search', { params })
+    queryFn: async ({ signal }) => {
+      const { data } = await api.get<InstanceSearchResult>('/instances/search', { params, signal })
       return data
     },
     refetchInterval: INSTANCE_FALLBACK_POLL_MS,
@@ -193,8 +179,8 @@ export function useInstanceAggregate(params: InstanceListParams & { q?: string }
     queryKey: ['instances', 'aggregate', params],
     // 推送意外断开时，状态汇总与分页数据按同一周期校正。
     refetchInterval: INSTANCE_FALLBACK_POLL_MS,
-    queryFn: async () => {
-      const { data } = await api.get<InstanceAggregate>('/instances/aggregate', { params })
+    queryFn: async ({ signal }) => {
+      const { data } = await api.get<InstanceAggregate>('/instances/aggregate', { params, signal })
       return data
     },
     enabled,
@@ -514,6 +500,8 @@ export function useDeleteInstance() {
     onSuccess: (_data, id) => {
       toast.success('实例已删除')
       qc.invalidateQueries({ queryKey: ['instances'] })
+      void qc.invalidateQueries({ queryKey: ['instanceGroups'] })
+      void qc.invalidateQueries({ queryKey: ['topology'] })
       // 从侧栏「最近打开/收藏」剔除，避免残留死链（BUG 修复）。
       removeServer(id)
     },
@@ -557,6 +545,14 @@ export function useInstanceBatch() {
       const { data } = await api.post<InstanceBatchResult>('/instances/batch', payload)
       return data
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['instances'] }),
+    onSuccess: (_result, request) => {
+      const targets = new Set(request.ids ?? [])
+      if (targets.size && request.action !== 'command') {
+        void qc.invalidateQueries({
+          predicate: ({ queryKey: [key, id] }) => ['instanceMetrics', 'server-state', 'instance-quota'].includes(String(key)) && targets.has(Number(id)),
+        })
+      }
+      return qc.invalidateQueries({ queryKey: ['instances'] })
+    },
   })
 }

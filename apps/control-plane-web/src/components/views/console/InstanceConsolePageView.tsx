@@ -56,6 +56,7 @@ import { InstanceOverviewLatestLogs } from './InstanceOverviewLatestLogs'
 import { InstancePanelFrame } from './InstancePanelFrame'
 import { InstanceMetricCard, type InstanceMetricSeriesMap, type SparklinePoint } from './InstanceMetricCard'
 import { InstanceMetricSettingsPanel } from '@/components/views/instances/InstanceMetricSettingsPanel'
+import { InstanceTaskSummary, LaunchSummary, type InstanceTaskProps } from './InstanceSummary'
 import { InstanceTabBar } from './InstanceTabBar'
 import {
   DEFAULT_INSTANCE_METRIC_PREFERENCES,
@@ -72,6 +73,7 @@ import type { LogEntry } from '@/lib/console/console-log-types'
 import { instanceStatusGlowClass } from '@/lib/instances/instance-glow'
 import { isInstanceProcessStopped } from '@/lib/metrics/metrics-source'
 import { instanceLifecycleControls, instanceLifecyclePresentation } from '@/lib/instances/instance-lifecycle-status'
+import { usePhoneScreen } from '@/lib/hooks/use-narrow-workspace'
 import { isInstanceToolTab } from '@/lib/instances/instance-console-tabs'
 import type { TabKey } from '@/lib/instances/instance-console-tabs'
 import { readInstanceCpu, readTickMetrics, type InstanceMetricsData } from '@/lib/instances/instance-metrics'
@@ -161,7 +163,7 @@ export interface InstanceConsoleInstanceActions {
  * 命名约定：会触发取数的状态（`activeTab` / `mountedTabs`）一律归容器；
  * 纯展示态（指标条折叠、窄视口分支、页签溢出）留本视图，不出现在这里。
  */
-export interface InstanceConsolePageViewProps {
+export interface InstanceConsolePageViewProps extends InstanceTaskProps {
   /** 实例详情（页头标题/状态/端口/节点归属，以及操作按钮可用态的派生源）。 */
   instance: InstanceInfo
   /** 节点归属展示信息（缺 `name` 时回落「未知节点」文案）。 */
@@ -228,6 +230,8 @@ export function InstanceConsolePageView({
   metrics,
   players,
   alertCount = 0,
+  task,
+  taskState,
   mcSemantics,
   visibleTabs,
   activeTab,
@@ -252,6 +256,7 @@ export function InstanceConsolePageView({
   metricSeries,
 }: InstanceConsolePageViewProps) {
   const { t } = useTranslation()
+  const phone = usePhoneScreen()
   const [metricSettingsOpen, setMetricSettingsOpen] = useState(false)
   // 热缓存中的其他实例也保留在 DOM 中，开关必须只关联当前面板的指标条。
   const metricStripId = useId()
@@ -275,7 +280,7 @@ export function InstanceConsolePageView({
     instanceLifecycleControls(instance, node?.offline)
   // 在途任务保留禁用的启动入口和任务中心提示，避免用户误以为操作已消失。
   const showStart = canStart || (provisioning && !pending)
-  const isDamaged = instance.status === 'DAMAGED'
+  const canRebuild = instance.status === 'DAMAGED' && !instance.importState
   // 失败原因横幅：只看 statusReason 非空、不看 status——Worker 心跳会把 CRASHED
   // 冲回 STOPPED，若以状态为前置条件横幅会随之消失；再次启动时 CP transition 清空 reason，
   // 横幅纯受查询数据驱动消失，不留本地状态。
@@ -286,8 +291,11 @@ export function InstanceConsolePageView({
   const lifecycleDetail = lifecycle.detailKey ? t(lifecycle.detailKey, { defaultValue: lifecycle.detail }) : lifecycle.detail
   const startFailReason = provisioning || rebuilding || showLifecycleBanner || instance.lifecycle?.circuitReason === instance.statusReason
     ? undefined : lifecycle.detail.trim()
-  const failureLabel = startFailReason && /^(?:停止|重启|强制停止|操作)失败/.test(startFailReason)
-    ? t('instances.lifecycle.lastOperationFailed') : t('serverConsole.lastStartFailed')
+  const operationFailure = /^(?:停止|重启|强制停止|操作)失败/.test(startFailReason ?? '')
+  const runningNotice = !operationFailure && instance.status === 'RUNNING' && lifecycle.kind === 'notice'
+  const failureLabel = instance.importState === 'failed' ? t('importServer.incomplete')
+    : operationFailure ? t('instances.lifecycle.lastOperationFailed')
+    : runningNotice ? t('instanceOps.runningNotice') : t('serverConsole.lastStartFailed')
   const stopped = isInstanceProcessStopped(instance.status)
   const richMetricsAvailable = metrics?.probeAvailable ?? false
   const cpu = readInstanceCpu(metrics)
@@ -306,6 +314,27 @@ export function InstanceConsolePageView({
     renderLink ? renderLink(args) : <a href={args.to} className={args.className}>{args.children}</a>
 
   const activeTabIsTool = isInstanceToolTab(activeTab)
+  const visible = metricPreferences.visible
+  const memory = metrics?.memoryMb
+  const brief = [
+    visible.online && instance.type !== 'generic' && [t('serverConsole.online'), players.onlineAvailable ? String(players.online) + (players.maxAvailable ? '/' + players.maxPlayers : '') : '—'],
+    visible.cpu && ['CPU', cpu == null ? '—' : Math.round(cpu) + '%'],
+    visible.memory && [t('serverConsole.memory'), memory == null || memory < 0 ? '—' : memory < 1024 ? Math.round(memory) + 'M' : formatGb(memory)],
+    visible.tps && mcSemantics && ['TPS', tps === null ? '—' : tps.toFixed(1)],
+    visible.mspt && mcSemantics && ['MSPT', msptMillis === null ? '—' : msptMillis.toFixed(0) + 'ms'],
+    (netRx || netTx) && [t('serverConsole.network'), networkReading(formatNetRateCompact)],
+  ].filter((entry): entry is string[] => !!entry)
+  const badge = (
+    <StatusBadge
+      level={pending ? 'warning' : instanceStatusLevel(instance.status)}
+      label={pending ? t('instances.lifecycle.unconfirmed') : t(`instances.${instance.status.toLowerCase()}`, instance.status)}
+      pulse={instance.status === 'STARTING' || instance.status === 'STOPPING'}
+    />
+  )
+  const toggleLabel = stopped
+    ? t(statusBarExpanded ? 'instanceOps.collapse' : 'instanceOps.expand')
+    : t(statusBarExpanded ? 'serverConsole.collapseMetrics' : 'serverConsole.expandMetrics')
+
 
   return (
     // 普通详情页签继续按自然高度排列；终端、文件配置等工具页签由 Workspace 提供固定视口，
@@ -326,19 +355,14 @@ export function InstanceConsolePageView({
           activeTab === 'monitor' && 'jm-monitor-viewport',
         )}
       >
-        {showLifecycleBanner && (
-          <div data-testid="instance-lifecycle-banner" data-lifecycle-kind={lifecycle.kind} role="status" className="flex shrink-0 items-start gap-2 rounded-md border border-status-warning/40 bg-status-warning/10 px-3 py-2 text-xs text-status-warning">
-            <Loader2 className="mt-0.5 size-3.5 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden />
-            <div className="min-w-0">
-              <p className="font-semibold">{lifecycleLabel}</p>
-              <p className="mt-0.5 whitespace-pre-wrap break-words">{lifecycleDetail}</p>
-            </div>
-          </div>
-        )}
         {startFailReason && (
           <div
             role="alert"
-            className="flex items-start gap-2 rounded-md border border-status-danger/40 bg-status-danger/10 px-3 py-2 text-xs text-status-danger"
+            className={cn(
+              'flex max-h-[22dvh] shrink-0 items-start gap-2 overflow-auto rounded-md border px-3 py-2 text-xs [overflow-wrap:anywhere]',
+              runningNotice ? 'border-status-warning/40 bg-status-warning/10 text-status-warning'
+                : 'border-status-danger/40 bg-status-danger/10 text-status-danger',
+            )}
           >
             <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
             <div className="min-w-0 flex-1">
@@ -388,12 +412,7 @@ export function InstanceConsolePageView({
             直接「启动」会双开（后端预检拦，但用户要先看到才有机会接管）。漂移字段由心跳写入，
             接管成功后后端清零 → 本条随查询刷新自动消失，不留本地状态。 */}
         {runtimeDriftBanner}
-        {/* 瘦身顶栏：标题只留实例名（原「服务器控制台 /」前缀与无信息副标题已删），
-            节点/端口/运行时长压成一行内联元信息，指标从 7 格 MetaCell 网格改为可收起的 pill 条。 */}
-        {/* 顶栏卡片：Card 渲染为 div。原 <header> 位于 <main> 之内（DashboardPage 的
-            `[data-slot="console-main"]`），按 HTML-AAM 映射为 generic 而非 banner landmark，
-            换成 div 不丢 landmark 语义。`instanceStatusGlowClass` 是状态光晕业务特性，
-            必须以 className 透传（Card 只当容器，光晕是装饰），backdrop-blur-sm 亦保留。 */}
+        {/* 身份、进度和缩略读数占用稳定行高，过渡状态不能把终端向下顶。 */}
         <Popover open={metricSettingsOpen} onOpenChange={setMetricSettingsOpen}>
           <PopoverAnchor asChild>
             <Card
@@ -402,139 +421,171 @@ export function InstanceConsolePageView({
                 event.preventDefault()
                 setMetricSettingsOpen(true)
               }}
-              className={cn('min-w-0 flex-none gap-0 px-2.5 py-2 backdrop-blur-sm sm:px-3', instanceStatusGlowClass(instance.status))}
+              className={cn('@container min-w-0 flex-none gap-0 px-2.5 py-1.5 sm:px-3', instanceStatusGlowClass(instance.status))}
             >
-              <div className="flex min-w-0 flex-wrap items-start gap-x-3 gap-y-2 xl:flex-nowrap">
-                <div className="order-1 flex w-full min-w-0 flex-col gap-1 xl:w-[min(22rem,34%)] xl:max-w-[22rem] xl:flex-none">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <StatusBadge
-                      level={pending ? 'warning' : instanceStatusLevel(instance.status)}
-                      label={pending ? t('instances.lifecycle.unconfirmed') : t(`instances.${instance.status.toLowerCase()}`, instance.status)}
-                      pulse={instance.status === 'STARTING' || instance.status === 'STOPPING'}
-                    />
-                    <h1 className="min-w-0 flex-1 truncate text-base font-semibold tracking-tight lg:text-lg">{instance.name}</h1>
-                    <div data-testid="instance-operate-actions" className="ml-auto flex shrink-0 items-center gap-1 self-center">
-                      {showStart && (
-                        <Button size="sm" className="h-7 gap-1 px-2 text-xs" aria-label={t('instances.start')} disabled={provisioning || !canOperate} data-testid="instance-operate-start" title={!canOperate ? t('permissions.operateDenied') : provisioning ? t('instances.provisioningBlocked') : t('instances.start')} onClick={actions.start}>
-                          <Play className="size-3.5" />
-                          <span className="hidden sm:inline">{t('instances.start')}</span>
-                        </Button>
-                      )}
-                      {isDamaged && (
-                        <Button size="sm" variant="ghost" className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:bg-muted hover:text-foreground" aria-label={t('serverConsole.rebuild')} disabled={rebuilding || !canOperate} data-testid="instance-operate-rebuild" title={!canOperate ? t('permissions.operateDenied') : rebuilding ? t('serverConsole.rebuilding') : t('serverConsole.rebuild')} onClick={actions.rebuild}>
-                          <Hammer className="size-3.5" />
-                          <span className="hidden sm:inline">{t('serverConsole.rebuild')}</span>
-                        </Button>
-                      )}
-                      {(canKill || isDamaged || showStart) && (
-                        <DropdownMenu>
-                          <DropdownMenuTrigger asChild>
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              aria-label={t('serverConsole.instanceOperations', '实例操作')}
-                              title={t('serverConsole.instanceOperations', '实例操作')}
-                              data-testid="instance-operate-menu"
-                              className="h-7 gap-1 rounded-md bg-muted/50 px-2 text-xs font-normal text-foreground/75 hover:bg-muted hover:text-foreground data-[state=open]:bg-muted data-[state=open]:text-foreground"
-                            >
-                              <MoreHorizontal className="size-3.5" />
-                              <span>{t('serverConsole.instanceOperations', '实例操作')}</span>
-                            </Button>
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end" className="w-44">
-                            {showStart && (
-                              <DropdownMenuItem disabled={provisioning || !canOperate} onClick={actions.start} data-testid="instance-operate-start-menu">
-                                <Play className="size-3.5" />
-                                {t('instances.start')}
-                              </DropdownMenuItem>
-                            )}
-                            {isDamaged && (
-                              <DropdownMenuItem disabled={rebuilding || !canOperate} onClick={actions.rebuild} data-testid="instance-operate-rebuild-menu">
-                                <Hammer className="size-3.5" />
-                                {t('serverConsole.rebuild')}
-                              </DropdownMenuItem>
-                            )}
-                            {canRestart && (
-                              <DropdownMenuItem disabled={!canOperate} onClick={actions.restart} data-testid="instance-operate-restart">
-                                <RotateCw className="size-3.5" />
-                                {t('serverConsole.restart')}
-                              </DropdownMenuItem>
-                            )}
-                            {canStop && (
-                              <DropdownMenuItem disabled={!canOperate} onClick={actions.stop} data-testid="instance-operate-stop">
-                                <Square className="size-3.5" />
-                                {t('serverConsole.stop')}
-                              </DropdownMenuItem>
-                            )}
-                            {canKill && (
-                              <DropdownMenuItem
-                                disabled={!canOperate}
-                                className="text-status-danger focus:text-status-danger"
-                                onClick={actions.kill}
-                                data-testid="instance-operate-kill"
-                              >
-                                <AlertTriangle className="size-3.5" />
-                                {t('serverConsole.kill')}
-                              </DropdownMenuItem>
-                            )}
-                            <DropdownMenuItem onClick={() => setMetricSettingsOpen(true)}>
-                              <MoreHorizontal className="size-3.5" />
-                              {t('serverConsole.metricStyleSettings', '指标样式设置')}
-                            </DropdownMenuItem>
-                          </DropdownMenuContent>
-                        </DropdownMenu>
-                      )}
-                      {!stopped && (
+              <div className="flex min-w-0 items-center gap-2 max-sm:min-h-10 max-sm:gap-1">
+                {!phone && badge}
+                <h1 title={instance.name} className={cn('min-w-0 flex-1 text-base font-semibold tracking-tight lg:text-lg', statusBarExpanded ? '[overflow-wrap:anywhere]' : 'truncate max-sm:line-clamp-2 max-sm:whitespace-normal max-sm:leading-5 max-sm:[overflow-wrap:anywhere]')}>
+                  {instance.name}
+                </h1>
+                {alertCount > 0 && (
+                  <button
+                    type="button" className="flex h-8 shrink-0 items-center gap-1 text-xs text-status-warning hover:underline"
+                    onClick={() => onActiveTabChange('overview')}
+                    title={t('serverConsole.alertsCount', { count: alertCount })}
+                    aria-label={t('serverConsole.alertsCount', { count: alertCount })}
+                  >
+                    <AlertTriangle className="size-3.5" />
+                    <span className="max-lg:hidden">{t('serverConsole.alertsCount', { count: alertCount })}</span>
+                    <span aria-hidden className="lg:hidden">{alertCount}</span>
+                  </button>
+                )}
+                <div data-testid="instance-operate-actions" className="ml-auto flex h-9 shrink-0 items-center gap-1 self-center max-sm:[&_button]:min-h-9 max-sm:[&_button]:min-w-9">
+                  {showStart && (
+                    <Button size="sm" className="h-7 gap-1 px-2 text-xs" aria-label={t('instances.start')} disabled={provisioning || !canOperate} data-testid="instance-operate-start" title={!canOperate ? t('permissions.operateDenied') : provisioning ? t('instances.provisioningBlocked') : t('instances.start')} onClick={actions.start}>
+                      <Play className="size-3.5" />
+                      <span className="hidden sm:inline">{t('instances.start')}</span>
+                    </Button>
+                  )}
+                  {canRebuild && (
+                    <Button size="sm" variant="ghost" className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:bg-muted hover:text-foreground" aria-label={t('serverConsole.rebuild')} disabled={rebuilding || !canOperate} data-testid="instance-operate-rebuild" title={!canOperate ? t('permissions.operateDenied') : rebuilding ? t('serverConsole.rebuilding') : t('serverConsole.rebuild')} onClick={actions.rebuild}>
+                      <Hammer className="size-3.5" />
+                      <span className="hidden sm:inline">{t('serverConsole.rebuild')}</span>
+                    </Button>
+                  )}
+                  {(canKill || canRebuild || showStart) && (
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
                         <Button
-                          type="button"
                           size="sm"
                           variant="ghost"
-                          aria-expanded={statusBarExpanded}
-                          aria-controls={metricStripId}
-                          aria-label={statusBarExpanded ? t('serverConsole.collapseMetrics', '收起指标') : t('serverConsole.expandMetrics', '展开指标')}
-                          title={statusBarExpanded ? t('serverConsole.collapseMetrics', '收起指标') : t('serverConsole.expandMetrics', '展开指标')}
-                          data-testid="instance-metric-toggle"
-                          className="h-7 shrink-0 gap-1 rounded-md bg-muted/50 px-1.5 text-xs font-normal text-foreground/75 hover:bg-muted hover:text-foreground"
-                          onClick={() => setStatusBarState({ instanceId: instance.id, expanded: !statusBarExpanded })}
+                          aria-label={t('serverConsole.instanceOperations', '实例操作')}
+                          title={t('serverConsole.instanceOperations', '实例操作')}
+                          data-testid="instance-operate-menu"
+                          className="h-7 gap-1 rounded-md bg-muted/50 px-2 text-xs font-normal text-foreground/75 hover:bg-muted hover:text-foreground data-[state=open]:bg-muted data-[state=open]:text-foreground"
                         >
-                          {statusBarExpanded ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
-                          <span className="hidden lg:inline">{statusBarExpanded ? t('serverConsole.collapseMetrics', '收起指标') : t('serverConsole.expandMetrics', '展开指标')}</span>
+                          <MoreHorizontal className="size-3.5" />
+                          <span className="max-sm:hidden">{t('serverConsole.instanceOperations', '实例操作')}</span>
                         </Button>
-                      )}
-                    </div>
-                  </div>
-                  <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px] text-muted-foreground">
-                    <span className="max-w-[7rem] truncate">{node?.name ?? t('console.unknownNode', { id: instance.nodeId })}</span>
-                    <span aria-hidden>·</span>
-                    <span className="font-mono">:{instance.serverPort || '—'}</span>
-                    {!stopped && (
-                      <>
-                        <span aria-hidden className="hidden md:inline">·</span>
-                        <span className="hidden whitespace-nowrap md:inline" title={t('serverConsole.uptime')}>{formatUptime(metrics?.uptimeSeconds)}</span>
-                        {/* 数据来源与节点元信息同处一行，靠左对齐；右侧只留给告警与实例操作。 */}
-                        <MetricSourceChips
-                          metrics={metrics ?? {}}
-                          compact
-                          className="ml-0.5 shrink-0 border-transparent bg-muted/50 px-1.5 py-0 text-[10px]"
-                        />
-                        {showProbeChip && <ProbeMissingChip />}
-                      </>
-                    )}
-                    {actions.showProcessStatus && (pending || instance.lifecycle?.circuitReason) && (
-                      <button
-                        type="button"
-                        className="font-medium text-status-warning underline underline-offset-2"
-                        title={instance.lifecycle?.circuitReason || instance.lifecycle?.pendingReason}
-                        onClick={actions.showProcessStatus}
-                      >
-                        {t(instance.lifecycle?.circuitReason ? 'instances.lifecycle.restartSuspended' : 'instances.lifecycle.viewStatus')}
-                      </button>
-                    )}
-                  </div>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" className="w-44">
+                        {showStart && (
+                          <DropdownMenuItem disabled={provisioning || !canOperate} onClick={actions.start} data-testid="instance-operate-start-menu">
+                            <Play className="size-3.5" />
+                            {t('instances.start')}
+                          </DropdownMenuItem>
+                        )}
+                        {canRebuild && (
+                          <DropdownMenuItem disabled={rebuilding || !canOperate} onClick={actions.rebuild} data-testid="instance-operate-rebuild-menu">
+                            <Hammer className="size-3.5" />
+                            {t('serverConsole.rebuild')}
+                          </DropdownMenuItem>
+                        )}
+                        {canRestart && (
+                          <DropdownMenuItem disabled={!canOperate} onClick={actions.restart} data-testid="instance-operate-restart">
+                            <RotateCw className="size-3.5" />
+                            {t('serverConsole.restart')}
+                          </DropdownMenuItem>
+                        )}
+                        {canStop && (
+                          <DropdownMenuItem disabled={!canOperate} onClick={actions.stop} data-testid="instance-operate-stop">
+                            <Square className="size-3.5" />
+                            {t('serverConsole.stop')}
+                          </DropdownMenuItem>
+                        )}
+                        {canKill && (
+                          <DropdownMenuItem
+                            disabled={!canOperate}
+                            className="text-status-danger focus:text-status-danger"
+                            onClick={actions.kill}
+                            data-testid="instance-operate-kill"
+                          >
+                            <AlertTriangle className="size-3.5" />
+                            {t('serverConsole.kill')}
+                          </DropdownMenuItem>
+                        )}
+                        <DropdownMenuItem onClick={() => setMetricSettingsOpen(true)}>
+                          <MoreHorizontal className="size-3.5" />
+                          {t('serverConsole.metricStyleSettings', '指标样式设置')}
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  )}
+                  <Button
+                    type="button" size="sm" variant="outline"
+                    aria-expanded={statusBarExpanded} aria-controls={metricStripId}
+                    aria-label={toggleLabel} title={toggleLabel} data-testid="instance-metric-toggle"
+                    className="h-8 gap-1.5 px-2 text-xs"
+                    onClick={() => setStatusBarState({ instanceId: instance.id, expanded: !statusBarExpanded })}
+                  >
+                    {statusBarExpanded ? <ChevronUp className="size-4" /> : <ChevronDown className="size-4" />}
+                    <span className="hidden sm:inline">{toggleLabel}</span>
+                  </Button>
                 </div>
+              </div>
+              <div className="flex min-w-0 flex-wrap items-center gap-x-3 text-xs">
+                <div className="flex h-8 min-w-0 flex-1 items-center gap-1.5 whitespace-nowrap text-muted-foreground @3xl:flex-none">
+                  {phone && badge}
+                  <span className="max-w-32 truncate" title={node?.name}>{node?.name ?? t('console.unknownNode', { id: instance.nodeId })}</span>
+                  <span className="font-mono tabular-nums">:{instance.serverPort || '—'}</span>
+                  {!stopped && !showLifecycleBanner && (
+                    <>
+                      <span className="tabular-nums max-[359px]:hidden">{formatUptime(metrics?.uptimeSeconds)}</span>
+                      <span className="hidden @lg:contents">
+                        <MetricSourceChips metrics={metrics ?? {}} compact className="shrink-0 border-transparent bg-muted/50 px-1.5 py-0 text-[10px]" />
+                        {showProbeChip && <ProbeMissingChip />}
+                      </span>
+                    </>
+                  )}
+                  {actions.showProcessStatus && (pending || instance.lifecycle?.circuitReason) && (
+                    <button
+                      type="button" className="min-w-0 truncate text-status-warning underline underline-offset-2"
+                      title={instance.lifecycle?.circuitReason || instance.lifecycle?.pendingReason}
+                      onClick={actions.showProcessStatus}
+                    >
+                      {t(instance.lifecycle?.circuitReason ? 'instances.lifecycle.restartSuspended' : 'instances.lifecycle.viewStatus')}
+                    </button>
+                  )}
+                </div>
+                <div className={cn(
+                  'order-3 h-8 w-full min-w-0 items-center @3xl:order-2 @3xl:w-auto @3xl:flex-1',
+                  statusBarExpanded && !showLifecycleBanner ? 'hidden' : 'flex',
+                )}>
+                  {showLifecycleBanner ? (
+                    <div data-testid="instance-lifecycle-banner" data-lifecycle-kind={lifecycle.kind} role="status"
+                      title={lifecycleDetail} className="flex min-w-0 items-center gap-1 text-status-warning">
+                      <Loader2 className="size-3.5 shrink-0 animate-spin motion-reduce:animate-none" />
+                      <span className="shrink-0 font-medium">{lifecycleLabel}</span>
+                      <span className="truncate">{lifecycleDetail}</span>
+                    </div>
+                  ) : stopped ? <LaunchSummary instance={instance} compact /> : (
+                    <div
+                      data-testid="instance-compact-metrics" aria-label={t('instanceOps.compact')}
+                      className="flex w-full min-w-0 items-center gap-3 overflow-x-auto whitespace-nowrap tabular-nums [scrollbar-width:none] max-sm:gap-2"
+                    >
+                      {brief.length ? brief.map(([label, value], index) => (
+                        <span key={label} className={cn('inline-flex shrink-0 items-baseline gap-1 text-muted-foreground',
+                          index >= 3 && 'max-[359px]:hidden', index >= 4 && 'max-[479px]:hidden', index >= 5 && 'max-[579px]:hidden',
+                        )}>
+                          {label}<strong className="font-mono font-semibold text-foreground">{value}</strong>
+                        </span>
+                      )) : <span className="text-muted-foreground">{t('instanceOps.noLive')}</span>}
+                    </div>
+                  )}
+                </div>
+                <div className="order-2 ml-auto flex max-w-[44%] shrink-0 justify-end @3xl:order-3 @3xl:max-w-[24%]">
+                  <InstanceTaskSummary task={task} taskState={taskState} link={linkTo} />
+                </div>
+              </div>
+              <div
+                id={metricStripId}
+                hidden={!statusBarExpanded}
+                className="mt-1.5 max-h-[min(34dvh,22rem)] space-y-3 overflow-y-auto overscroll-contain border-t pt-2"
+              >
+                {showLifecycleBanner && <p className="break-words text-xs text-status-warning">{lifecycleDetail}</p>}
+                <LaunchSummary instance={instance} />
                 {!stopped && <div
                   data-testid="instance-metric-strip"
-                  id={metricStripId}
                   title={t('serverConsole.metricRightClickHint', '右键设置样式')}
                   hidden={!statusBarExpanded}
                   className="order-2 grid w-full min-w-0 grid-cols-2 items-stretch gap-1.5 sm:grid-cols-3 lg:grid-cols-4 xl:flex-1 xl:grid-cols-[repeat(auto-fit,minmax(84px,1fr))]"
@@ -594,7 +645,7 @@ export function InstanceConsolePageView({
                     <InstanceMetricCard
                       metric="memory"
                       label={t('serverConsole.memory')}
-                      value={(metrics?.heapMaxMb ?? 0) > 0 ? `${formatGbNumber(metrics?.memoryMb)}/${formatGb(metrics?.heapMaxMb)}` : `${formatNumber(metrics?.memoryMb, 0)}M`}
+                      value={memory == null || memory < 0 ? t('metrics.unavailable') : (metrics?.heapMaxMb ?? 0) > 0 ? `${formatGbNumber(metrics?.memoryMb)}/${formatGb(metrics?.heapMaxMb)}` : `${formatNumber(metrics?.memoryMb, 0)}M`}
                       points={metricSeries?.memory}
                       style={metricPreferences.style}
                       color="var(--chart-5)"
@@ -615,13 +666,6 @@ export function InstanceConsolePageView({
                     />
                   )}
                 </div>}
-                {alertCount > 0 && (
-                  <div className="order-2 flex shrink-0 items-center xl:order-3">
-                    <span className="shrink-0 whitespace-nowrap text-[11px] text-status-danger">
-                      {t('serverConsole.alertsCount', '关注事项：{{count}}', { count: alertCount })}
-                    </span>
-                  </div>
-                )}
               </div>
             </Card>
           </PopoverAnchor>
@@ -674,8 +718,7 @@ export function InstanceConsolePageView({
               {/* 自然高度页面不再把页签锁进视口；终端、文件、监控等卡片型页签保留
                   稳定最小高度并隐藏外溢，让卡片内部的输出区/文件树自行滚动。
                   概览、玩家、备份等纵向页签按内容自然撑高，由 Workspace 整页滚动。
-                  文件配置是固定高度的工具工作区：高度按断点预留顶部状态卡/页签
-                  与移动底部导航，列表、目录树、收藏发现和编辑器都在面板内部滚动。 */}
+                  文件配置与终端共用剩余视口，避免按固定偏移推算高度。 */}
               <div
                 id={`instance-tabpanel-${tab}`}
                 role="tabpanel"
@@ -683,11 +726,7 @@ export function InstanceConsolePageView({
                 data-testid={isResourceTab ? 'instance-resource-panel' : undefined}
                 className={cn(
                   'flex min-w-0 flex-col',
-                  active
-                    ? (isResourceTab
-                        ? 'h-[calc(100dvh-28rem)] min-h-[240px] sm:h-[calc(100dvh-24rem)] sm:min-h-[280px] md:h-[calc(100dvh-20rem)] xl:h-[calc(100dvh-13rem)]'
-                        : cardLikeTab ? 'min-h-0 flex-1' : 'min-h-0')
-                    : 'hidden',
+                  active ? (cardLikeTab ? 'min-h-0 flex-1' : 'min-h-0') : 'hidden',
                   // 监控分区按内容自然排版，整个页签共享一个滚动区。
                   tab === 'monitor'
                     ? 'overflow-y-auto overscroll-y-contain'
@@ -803,17 +842,24 @@ export const InstanceConsoleOverviewPanel = memo(function InstanceConsoleOvervie
 }: InstanceConsoleOverviewPanelProps) {
   const { t } = useTranslation()
   const hasProbe = metrics?.probeAvailable ?? false
-  const overviewChartSeries = [
-    ...(mcSemantics
-      ? [
-          { key: 'tps', name: t('serverConsole.tps'), points: tpsPoints, color: 'var(--chart-1)', axis: 'left' as const, metric: 'tps' as InstanceChartMetricKey },
-          { key: 'mspt', name: t('serverConsole.mspt'), points: msptPoints, color: 'var(--chart-2)', axis: 'right' as const, metric: 'mspt' as InstanceChartMetricKey },
-          { key: 'online', name: t('serverConsole.onlinePlayersChart', '在线玩家'), points: metricSeries?.online ?? [], color: 'var(--chart-3)', axis: 'right' as const, metric: 'online' as InstanceChartMetricKey },
-        ]
-      : []),
-    { key: 'cpu', name: t('serverConsole.cpuChart', 'CPU 占用'), points: metricSeries?.cpu ?? [], color: 'var(--chart-4)', axis: 'right' as const, metric: 'cpu' as InstanceChartMetricKey },
-    { key: 'memory', name: t('serverConsole.memoryChart', '内存占用'), points: metricSeries?.memory ?? [], color: 'var(--chart-5)', axis: 'right' as const, metric: 'memory' as InstanceChartMetricKey },
-  ].filter((item) => metricPreferences.chartVisible[item.metric] !== false && item.points.length > 0)
+  // 代理和通用进程默认展示 CPU。图例只允许切换当前实例适用的序列。
+  const selection = metricPreferences.chartVisible
+  const chartVisible = !mcSemantics && !selection.cpu && !selection.memory ? { ...selection, cpu: true } : selection
+  const items: { key: InstanceChartMetricKey; name: string; points: SparklinePoint[]; color: string }[] = [
+    { key: 'tps', name: t('serverConsole.tps'), points: tpsPoints, color: 'var(--chart-1)' },
+    { key: 'mspt', name: t('serverConsole.mspt'), points: msptPoints, color: 'var(--chart-2)' },
+    { key: 'online', name: t('serverConsole.onlinePlayersChart'), points: metricSeries?.online ?? [], color: 'var(--chart-3)' },
+    { key: 'cpu', name: t('serverConsole.cpuChart'), points: metricSeries?.cpu ?? [], color: 'var(--chart-4)' },
+    { key: 'memory', name: t('serverConsole.memoryChart'), points: metricSeries?.memory ?? [], color: 'var(--chart-5)' },
+  ]
+  const available = mcSemantics ? items : items.filter(({ key }) => key === 'cpu' || key === 'memory')
+  const overviewChartSeries = available
+    .filter((item) => chartVisible[item.key] && item.points.some((point) => point.value != null))
+    .map((item, index) => ({ ...item, axis: index === 0 ? 'left' as const : 'right' as const }))
+  const toggleSeries = (key: InstanceChartMetricKey) => {
+    if (chartVisible[key] && !available.some((item) => item.key !== key && chartVisible[item.key])) return
+    onMetricPreferencesChange?.(toggleInstanceChartMetric({ ...metricPreferences, chartVisible }, key))
+  }
 
   // 图表高度跟随卡片拉伸：ResizeObserver 实测容器高（扣 padding 近似），下限 150。
   // 固定高在 1080p 下只画出 150px 迷你图、卡片其余全空——垂直填充的关键一环。
@@ -844,60 +890,49 @@ export const InstanceConsoleOverviewPanel = memo(function InstanceConsoleOvervie
 
       {/* 仅在 xl（1280px）以上分栏：1024/768 内容区通常还要扣除侧栏，概览保持单列，
           避免图表、日志和动态栏被压成不可读的窄列。 */}
-      <div data-testid="instance-overview-layout" className="grid min-w-0 items-start gap-3 xl:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
+      <div data-testid="instance-overview-layout" className="grid min-w-0 items-start gap-2 xl:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)] xl:gap-3">
         <div className="flex min-w-0 flex-col gap-3">
           <InstancePanelFrame
-            title={mcSemantics ? `${t('serverConsole.tps')} / ${t('serverConsole.mspt')}` : t('serverConsole.nonMcTitle')}
+            title={mcSemantics ? `${t('serverConsole.tps')} / ${t('serverConsole.mspt')}` : t('instanceOps.resourceTrend')}
             className="min-h-[140px]"
           >
-            {!mcSemantics ? (
-              <div className="flex min-h-[150px] items-center justify-center px-3 text-center text-xs text-muted-foreground">
-                {t('serverConsole.nonMcHint')}
-              </div>
-            ) : (
               <div className="px-2 py-2">
                 <div className="mb-2 flex flex-wrap items-center gap-1.5">
-                  {[
-                    { key: 'tps' as InstanceChartMetricKey, label: t('serverConsole.tps') },
-                    { key: 'mspt' as InstanceChartMetricKey, label: t('serverConsole.mspt') },
-                    { key: 'online' as InstanceChartMetricKey, label: t('serverConsole.onlinePlayersChart', '在线玩家') },
-                    { key: 'cpu' as InstanceChartMetricKey, label: t('serverConsole.cpuChart', 'CPU 占用') },
-                    { key: 'memory' as InstanceChartMetricKey, label: t('serverConsole.memoryChart', '内存占用') },
-                  ].map((item) => {
-                    const active = metricPreferences.chartVisible[item.key]
+                  {available.map((item) => {
+                    const active = chartVisible[item.key]
                     return (
                       <button
                         key={item.key}
                         type="button"
                         aria-pressed={active}
                         data-testid={`overview-series-toggle-${item.key}`}
-                        onClick={() => onMetricPreferencesChange?.(toggleInstanceChartMetric(metricPreferences, item.key))}
+                        onClick={() => toggleSeries(item.key)}
                         className={cn(
-                          'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] transition-colors',
+                          'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] transition-colors max-sm:min-h-8',
                           active ? 'border-primary/40 bg-primary/10 text-primary' : 'border-border text-muted-foreground hover:bg-muted/50',
                         )}
                       >
                         <span aria-hidden className={cn('size-1.5 rounded-full', active ? 'bg-current' : 'bg-muted-foreground/30')} />
-                        {item.label}
+                        {item.name}
                       </button>
                     )
                   })}
                 </div>
-                <div ref={chartBoxRef} className="h-[220px] min-h-[180px]">
+                <div ref={chartBoxRef} className="h-[180px] min-h-[160px] sm:h-[220px]">
                   <TimeSeriesChart
-                    series={overviewChartSeries.length > 0 ? overviewChartSeries : []}
+                    series={overviewChartSeries}
+                    yDomain={overviewChartSeries[0]?.key === 'tps' ? [0, 20] : [0, 'auto']}
                     height={chartHeight}
-                    emptyHint={hasProbe ? t('serverConsole.noSeriesYet') : t('serverConsole.probeUnavailable')}
+                    emptyHint={!mcSemantics || hasProbe ? t('serverConsole.noSeriesYet') : t('serverConsole.probeUnavailable')}
                     valueFormatter={(v, name) => {
                       if (name === t('serverConsole.mspt')) return `${v.toFixed(1)} ms`
                       if (name === t('serverConsole.cpuChart', 'CPU 占用')) return `${v.toFixed(1)}%`
                       if (name === t('serverConsole.memoryChart', '内存占用')) return `${v.toFixed(1)}%`
-                      return v.toFixed(1)
+                      return name ? v.toFixed(1) : String(Number(v.toFixed(3)))
                     }}
                   />
                 </div>
               </div>
-            )}
           </InstancePanelFrame>
           <InstanceOverviewLatestLogs
             logs={logs}

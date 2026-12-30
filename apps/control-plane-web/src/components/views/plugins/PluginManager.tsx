@@ -216,7 +216,7 @@ function PluginPanel(props: PluginManagerProps) {
         </div>
       }
     >
-      <header className="flex flex-wrap items-center justify-between gap-2 px-3 py-3 @lg:px-4">
+      <header className="flex flex-wrap items-center justify-between gap-1.5 px-2 py-2 @lg:px-4 @lg:py-3">
         <div className="min-w-0">
           <h3 className="text-base font-semibold">{title}</h3>
           {ready && (
@@ -260,11 +260,11 @@ function PluginPanel(props: PluginManagerProps) {
       ) : errorText ? (
         <p role="alert" className="p-4 text-sm text-destructive [overflow-wrap:anywhere]">{errorText}</p>
       ) : (
-        <Tabs value={dir} onValueChange={changeDir} className="min-w-0 gap-3">
+        <Tabs value={dir} onValueChange={changeDir} className="min-w-0 gap-2">
           <div className="px-2 @lg:px-4">
-            <TabsList aria-label={t('plugins.dir')} className="w-full justify-start gap-0.5 overflow-x-auto @xl:w-fit">
+            <TabsList aria-label={t('plugins.dir')} className="grid h-auto w-full grid-cols-2 gap-1 @xs:flex @xs:justify-start @xl:w-fit">
               {MANAGED_DIRS.map((key) => (
-                <TabsTrigger key={key} value={key} className="flex-auto gap-1 px-1 text-xs data-[state=active]:text-primary @sm:px-3 @xl:flex-none @xl:text-sm">
+                <TabsTrigger key={key} value={key} className="min-h-8 min-w-0 flex-auto gap-1 px-1 text-xs data-[state=active]:text-primary @sm:px-3 @xl:flex-none @xl:text-sm">
                   {dirLabel(t, key)}
                   <span className="rounded bg-foreground/5 px-1 text-xs tabular-nums">{plugins.filter((item) => item.dir === key).length}</span>
                 </TabsTrigger>

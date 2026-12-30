@@ -10,6 +10,9 @@ import { cn } from '@jianmanager/ui'
 import { Check } from 'lucide-react'
 
 import { useInstance, useInstanceEnv, useKillInstance, useRecheckInstance, useRebuildInstance, useRestartInstance, useStartInstance, useStopInstance, useUpdateInstance, isProvisioningInstance, isRebuildingInstance } from '@/api/instances'
+import { useInstanceTask } from '@/api/tasks'
+import { useOnlinePlayers } from '@/api/players'
+import { useNodeJDKs } from '@/api/jdks'
 import { usePermissionsStore } from '@/stores/permissions'
 import { useAuthStore } from '@/stores/auth'
 import { runtimeDriftOf } from '@/lib/runtime-assets/runtime-drift'
@@ -285,6 +288,11 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
   const kill = useKillInstance()
   const rebuild = useRebuildInstance()
   // 首批写门禁：无 instance.operate 时主操作按钮禁用（平台管理员 hasPerm 恒 true）。
+  const canReadTasks = usePermissionsStore(s => s.hasPerm('task.read'))
+  const recentTask = useInstanceTask(instanceId, canReadTasks && instance?.id === instanceId)
+  const canReadNodes = usePermissionsStore((s) => s.hasPerm('node.read'))
+  const { data: jdks } = useNodeJDKs(canReadNodes && instance?.jdkId ? instance.nodeId : 0)
+  const jdk = jdks?.find((item) => item.id === instance?.jdkId)
   const canOperate = usePermissionsStore((s) => s.hasPerm('instance.operate'))
   const canWrite = usePermissionsStore((s) => s.hasPerm('instance.write'))
   const canReadConfigs = usePermissionsStore((s) => s.hasPerm('file.read') && s.hasPerm('instance.read'))
@@ -323,7 +331,7 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
     const pick = (response: MetricSeriesResponse | undefined, key: string, world = '') =>
       (response?.series ?? [])
         .filter((item) => item.metricKey === key && (item.world ?? '') === world)
-        .flatMap((item) => item.points.map((point) => ({ ts: point.ts, value: point.avg })))
+        .flatMap((item) => item.points.map((point) => ({ ts: point.ts, value: point.avg != null && point.avg >= 0 ? point.avg : null })))
     const heapUsed = pick(headerInstanceSeries.data, 'inst_heap_used')
     const heapMax = pick(headerInstanceSeries.data, 'inst_heap_max')
     const maxByTs = new Map(heapMax.map((point) => [point.ts, point.value]))
@@ -338,7 +346,7 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
       mspt: pick(headerInstanceSeries.data, 'inst_mspt'),
       online: pick(headerInstanceSeries.data, 'inst_players_online'),
       cpu: pick(headerInstanceSeries.data, 'inst_cpu_pct'),
-      memory: memoryPct.length > 0 ? memoryPct : heapUsed.map((point) => ({ ts: point.ts, value: point.value ?? null })),
+      memory: memoryPct,
       netRx: net,
       netTx,
     }
@@ -347,8 +355,14 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
     if (instance) rememberLastTabForInstance(claimsUserId, instanceId, activeTab)
   }, [claimsUserId, instance, instanceId, activeTab])
   // 概览只消费指标查询的可用性位；深度 server-state 由健康页独占，避免所有页签都建立全量轮询。
-  const playersAvailable = metrics?.playersAvailable ?? false
-  const online = playersAvailable ? metrics!.onlinePlayers : 0
+  // 玩家页直接订阅名册缓存，沿用它的总数（包括真实零），不另开聚合请求。
+  const roster = useOnlinePlayers({ enabled: false })
+  const backend = live && activeTab === 'players' && profile.mcSemantics && !roster.isError
+    ? roster.data?.backends.find((entry) => entry.instanceId === instanceId)
+    : undefined
+  const rosterCount = backend?.available ? backend.onlineCount : undefined
+  const playersAvailable = rosterCount != null || !!metrics?.playersAvailable
+  const online = rosterCount ?? (metrics?.playersAvailable ? metrics.onlinePlayers : 0)
   const maxPlayersAvailable = metrics?.maxPlayersAvailable ?? false
   const maxPlayers = maxPlayersAvailable ? metrics!.maxPlayers : 0
   // 关注事项走 i18n（修硬编码中文）：告警文案直接进英文界面是验收硬伤。
@@ -739,11 +753,13 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
 
   return (
     <InstanceConsolePageView
-      instance={instance}
+      instance={jdk?.majorVersion ? { ...instance, javaMajorVersion: jdk.majorVersion } : instance}
       node={{ name: node?.name, diskUsage: node?.diskUsage, offline: node?.status === 0 }}
       metrics={metrics}
       players={{ online, maxPlayers, onlineAvailable: playersAvailable, maxAvailable: maxPlayersAvailable }}
       alertCount={watchItems.length}
+      task={canReadTasks && recentTask.data?.instanceId === instance.id ? recentTask.data : undefined}
+      taskState={!canReadTasks ? 'hidden' : recentTask.isError ? 'error' : recentTask.isLoading ? 'loading' : 'ready'}
       mcSemantics={profile.mcSemantics}
       visibleTabs={visibleTabs}
       activeTab={activeTab}
@@ -810,7 +826,7 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
               name: instance.name,
               action: lifecycleConfirm ? t(`instances.${lifecycleConfirm}`) : '',
             })}
-            description={t('danger.instanceLifecycleDesc')}
+            description={lifecycleConfirm ? t(`danger.${lifecycleConfirm}InstanceDesc`) : undefined}
             confirmLabel={lifecycleConfirm ? t(`instances.${lifecycleConfirm}`) : ''}
             scope="group"
             pending={start.isPending || stop.isPending || restart.isPending}
@@ -1034,7 +1050,7 @@ function InstanceSettingsOverviewSection({
         </div>
       </div>
 
-      <div className="grid min-w-0 grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid min-w-0 grid-cols-2 gap-2 xl:grid-cols-4">
         <SettingsMetricCard
           testId="instance-settings-runtime"
           label={t('serverConsole.settingsOverviewRuntime')}

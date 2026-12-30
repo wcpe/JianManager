@@ -91,26 +91,38 @@ export interface InstancePlayersSegmentProps {
   notify: PlayersNotice
 }
 
+// 管理口与读取名单是两种能力。只翻译已知回执，不把探针异常、参数或命令原文放进提示。
+function playerActionHint(result: PlayerActionResult, t: ReturnType<typeof useTranslation>['t']) {
+  if (result.results?.some(item => item.outcomeUnknown)) return t('players.receiptUnknown')
+  if (!result.total) return t('players.operationNoTarget')
+  const failure = result.results?.find(item => !item.ok)?.error?.trim()
+  if (failure === '本平台未实现治理执行' || failure?.startsWith('UNSUPPORTED')) {
+    return t('players.operationUnavailable')
+  }
+  return undefined
+}
+
 export default function InstancePlayersSegment(props: InstancePlayersSegmentProps) {
   // 聚合接口包含多个子服，摘要与明细共用同一份本实例数据。封禁保留全局视图。
   const { online, instanceId } = props
+  const sectionId = useId()
   const scopedOnline = useMemo(() => online && ({
     players: online.players.filter((player) => player.instanceId === instanceId),
     backends: online.backends.filter((backend) => backend.instanceId === instanceId),
   }), [online, instanceId])
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
-      <GovernanceSummary {...props} online={scopedOnline} />
+      <GovernanceSummary {...props} online={scopedOnline} sectionId={sectionId} />
       <div className="flex min-h-0 flex-1 flex-col gap-2 xl:flex-row">
         {/* 左栏 38%：两卡均内容驱动高度。xl 以下退成整页纵向堆叠，权重只在 xl 生效——
             窄屏若仍按权重分高度，两栏会互相挤压，页面该滚的时候滚不动。 */}
-        <div className="flex flex-none flex-col gap-2 xl:min-h-0 xl:flex-1">
-          <OnlinePlayersPanel {...props} online={scopedOnline} />
-          <WhitelistPanel {...props} />
+        <div className="flex min-w-0 flex-none flex-col gap-2 xl:min-h-0 xl:flex-1">
+          <OnlinePlayersPanel {...props} online={scopedOnline} sectionId={sectionId + '-online'} />
+          <WhitelistPanel {...props} sectionId={sectionId + '-whitelist'} />
         </div>
 
         {/* 右栏 62%：封禁记录是 7 列宽表，横向要空间、纵向要行数。 */}
-        <div className="flex flex-none flex-col xl:min-h-0 xl:flex-[1.6]">
+        <div id={sectionId + '-bans'} tabIndex={-1} className="@container/bans flex min-w-0 flex-none scroll-mt-2 flex-col xl:min-h-0 xl:flex-[1.6]">
           <BansPanel {...props} />
         </div>
       </div>
@@ -128,6 +140,7 @@ function whitelistUnsupported(whitelist: InstancePlayersSegmentProps['whitelist'
 
 /** 顶部治理摘要：把三类数据的当前规模与可用性放在同一视觉入口。 */
 function GovernanceSummary({
+  sectionId,
   online,
   onlineLoading = false,
   onlineError = false,
@@ -135,7 +148,7 @@ function GovernanceSummary({
   bansLoading = false,
   whitelist,
   whitelistLoading = false,
-}: InstancePlayersSegmentProps) {
+}: InstancePlayersSegmentProps & { sectionId: string }) {
   const { t } = useTranslation()
   const backend = online?.backends[0]
   const onlineCount = onlineError || !online || backend?.available === false
@@ -154,20 +167,31 @@ function GovernanceSummary({
         : summaryLabel(t, 'players.governancePending', '等待数据')
 
   const cards = [
-    { label: summaryLabel(t, 'players.governanceOnline', '在线'), value: onlineLoading ? '—' : onlineCount, tone: 'text-status-success' },
-    { label: summaryLabel(t, 'players.governanceWhitelist', '白名单'), value: whitelistLoading ? '—' : whitelistCount, tone: 'text-primary' },
-    { label: summaryLabel(t, 'players.governanceActiveBans', '有效封禁'), value: bansLoading ? '—' : activeBanCount, tone: 'text-status-danger' },
+    { section: 'online', label: summaryLabel(t, 'players.governanceOnline', '在线'), value: onlineLoading ? '—' : onlineCount, tone: 'text-status-success' },
+    { section: 'whitelist', label: summaryLabel(t, 'players.governanceWhitelist', '白名单'), value: whitelistLoading ? '—' : whitelistCount, tone: 'text-primary' },
+    { section: 'bans', label: summaryLabel(t, 'players.governanceActiveBans', '有效封禁'), value: bansLoading ? '—' : activeBanCount, tone: 'text-status-danger' },
     { label: summaryLabel(t, 'players.governanceDataStatus', '数据状态'), value: dataStatus, tone: isDegraded ? 'text-status-warning' : 'text-status-success' },
   ]
 
   return (
-    <section aria-label={summaryLabel(t, 'players.governanceSummary', '玩家治理摘要')} className="grid shrink-0 grid-cols-2 gap-2 xl:grid-cols-4">
-      {cards.map((card) => (
-        <div key={card.label} className="rounded-lg border bg-card px-3 py-2 shadow-sm">
-          <p className="text-xs text-muted-foreground">{card.label}</p>
-          <p className={`mt-1 truncate text-lg font-semibold tabular-nums ${card.tone}`}>{card.value}</p>
-        </div>
-      ))}
+    <section aria-label={summaryLabel(t, 'players.governanceSummary', '玩家治理摘要')} className="grid shrink-0 grid-cols-2 gap-1.5 sm:grid-cols-4">
+      {cards.map((card) => {
+        const body = <>
+          <span className="text-xs text-muted-foreground">{card.label}</span>
+          <span className={`min-w-0 truncate font-semibold tabular-nums sm:text-lg ${card.tone}`}>{card.value}</span>
+        </>
+        const style = 'flex min-w-0 items-center justify-between gap-1 rounded-md border bg-card px-2.5 py-2 sm:px-3'
+        if (!card.section) return <div key={card.label} className={style}>{body}</div>
+        const id = sectionId + '-' + card.section
+        return (
+          <button type="button" key={card.label} aria-controls={id} aria-label={card.label + ' ' + card.value} className={style + ' hover:border-primary/60 hover:bg-accent'}
+            onClick={() => {
+              const target = document.getElementById(id)
+              target?.focus({ preventScroll: true })
+              target?.scrollIntoView?.({ block: 'start' })
+            }}>{body}</button>
+        )
+      })}
     </section>
   )
 }
@@ -223,6 +247,7 @@ function PlayerRow({ name, actions }: { name: string; actions: ReactNode }) {
 
 /** 在线玩家：按本实例过滤的列表 + 踢/封（原因确认，scope 限定本实例）。 */
 function OnlinePlayersPanel({
+  sectionId,
   instanceId,
   online,
   onlineLoading = false,
@@ -231,7 +256,7 @@ function OnlinePlayersPanel({
   onKick,
   onBan,
   notify,
-}: InstancePlayersSegmentProps) {
+}: InstancePlayersSegmentProps & { sectionId: string }) {
   const { t } = useTranslation()
   const reasonId = useId()
   const [confirm, setConfirm] = useState<{ kind: PlayerActionKind; player: OnlinePlayer } | null>(null)
@@ -256,8 +281,9 @@ function OnlinePlayersPanel({
       const run = confirm.kind === 'kick' ? onKick : onBan
       const res = await run({ name: confirm.player.name, reason: reason || undefined })
       const message = t('players.actionResult', { succeeded: res.succeeded, failed: res.failed })
-      notify(res.failed > 0 ? 'error' : 'success', res.results?.some(item => item.outcomeUnknown)
-        ? message + ' · ' + t('players.receiptUnknown') : message)
+      const hint = playerActionHint(res, t)
+      const failed = !!hint || res.failed > 0 || res.succeeded !== res.total || res.results?.some(item => !item.ok)
+      notify(failed ? 'error' : 'success', hint ? (res.total ? message + ' · ' + hint : hint) : message)
     } catch {
       notify('error', t('common.error'))
     } finally {
@@ -268,7 +294,7 @@ function OnlinePlayersPanel({
 
   return (
     // flex-none：玩家数少时不被拉高，空白落到栏位空隙（spec §3.2 内容驱动卡）。
-    <Panel className="flex-none" icon={<Users className="size-3.5" />} title={t('players.tab_online')}>
+    <Panel id={sectionId} tabIndex={-1} className="flex-none scroll-mt-2" icon={<Users className="size-3.5" />} title={t('players.tab_online')}>
       {degraded && (
         <Alert variant="warning" className="mb-3 py-2">
           <AlertDescription className="text-xs">
@@ -291,7 +317,7 @@ function OnlinePlayersPanel({
           <Button type="button" variant="outline" size="sm" onClick={onRetryOnline}>{t('common.refresh')}</Button>
         </div>
       ) : players.length === 0 ? (
-        <EmptyState
+        <EmptyState className="gap-1 px-2 py-4 [&_svg]:size-5"
           icon={<Users />}
           title={degraded
             ? summaryLabel(t, 'players.onlineUnavailable', '探针不可达，无法确认在线状态')
@@ -382,7 +408,10 @@ function BansPanel({ instanceId, manageBansLink, bans, bansLoading = false, onUn
       const result = await onUnban(target)
       const failure = unbanFailure(result, t)
       if (failure) {
-        notify('error', failure)
+        // 解封已有范围不完整、待核对和未知目标等专门提示，不让通用操作提示覆盖它们。
+        const confirmed = result.total === 1 && !result.scopeIncomplete && !result.recheckRequired
+          && !result.unknownTargets && !result.results?.some(item => item.outcomeUnknown)
+        notify('error', confirmed ? playerActionHint(result, t) ?? failure : failure)
         return
       }
       notify('success', t(result.alreadyUnbanned ? 'players.alreadyUnbanned' : 'players.unbanned', { player: target.playerName }))
@@ -431,7 +460,7 @@ function BansPanel({ instanceId, manageBansLink, bans, bansLoading = false, onUn
           <RowsSkeleton />
         </div>
       ) : bans.length === 0 ? (
-        <EmptyState icon={<ShieldBan />} title={t('players.noBans')} />
+        <EmptyState className="gap-1 px-2 py-5 [&_svg]:size-5" icon={<ShieldBan />} title={t('players.noBans')} />
       ) : (
         <>
           <div className="flex flex-col gap-2 border-b px-3 py-2 sm:flex-row sm:items-center">
@@ -464,12 +493,12 @@ function BansPanel({ instanceId, manageBansLink, bans, bansLoading = false, onUn
             {t('players.banShowing', { defaultValue: '显示 {{shown}} / {{total}} 条', shown: filteredBans.length, total: bans.length })}
           </p>
           {filteredBans.length === 0 ? (
-            <EmptyState icon={<Search />} title={summaryLabel(t, 'players.banNoMatch', '没有匹配的封禁记录')} description={summaryLabel(t, 'players.banNoMatchHint', '尝试清除搜索词或切换筛选条件')} />
+            <EmptyState className="gap-1 px-2 py-5 [&_svg]:size-5" icon={<Search />} title={summaryLabel(t, 'players.banNoMatch', '没有匹配的封禁记录')} description={summaryLabel(t, 'players.banNoMatchHint', '尝试清除搜索词或切换筛选条件')} />
           ) : (
           <div className="min-h-0 overflow-auto">
           {/* 移动端仍复用同一份记录数据，但把表头和行改成紧凑卡片，避免固定宽表横向挤压。 */}
-          <Table className="block min-w-0 table-fixed lg:table lg:min-w-[760px]">
-            <TableHeader className="hidden lg:table-header-group">
+          <Table className="block min-w-0 table-fixed @3xl/bans:table @3xl/bans:min-w-[760px]">
+            <TableHeader className="hidden @3xl/bans:table-header-group">
               <TableRow>
                 <TableHead className="w-[8.5rem]">{t('players.playerName')}</TableHead>
                 {/* 无宽度 = 吃剩余空间：原因是唯一长度不可预期的列，让它当伸缩列。 */}
@@ -481,45 +510,45 @@ function BansPanel({ instanceId, manageBansLink, bans, bansLoading = false, onUn
                 <TableHead className="w-[4.5rem] text-right">{t('common.actions')}</TableHead>
               </TableRow>
             </TableHeader>
-            <TableBody className="block p-2 lg:table-row-group lg:p-0">
+            <TableBody className="block p-2 @3xl/bans:table-row-group @3xl/bans:p-0">
               {filteredBans.map((b) => (
                 <TableRow
                   key={b.id}
-                  className="mb-2 block rounded-lg border bg-card p-3 shadow-sm last:mb-0 lg:mb-0 lg:table-row lg:rounded-none lg:border-0 lg:bg-transparent lg:p-0 lg:shadow-none"
+                  className="mb-2 block rounded-lg border bg-card p-3 shadow-sm last:mb-0 @3xl/bans:mb-0 @3xl/bans:table-row @3xl/bans:rounded-none @3xl/bans:border-0 @3xl/bans:bg-transparent @3xl/bans:p-0 @3xl/bans:shadow-none"
                 >
-                  <TableCell className="flex items-center justify-between gap-2 border-0 p-0 font-medium lg:table-cell lg:px-2 lg:py-1.5">
-                    <span className="mr-2 text-xs font-medium text-muted-foreground lg:hidden">{t('players.playerName')}</span>
-                    <span className="min-w-0 truncate text-right lg:text-left">{b.playerName}</span>
+                  <TableCell className="flex items-center justify-between gap-2 border-0 p-0 font-medium @3xl/bans:table-cell @3xl/bans:px-2 @3xl/bans:py-1.5">
+                    <span className="mr-2 text-xs font-medium text-muted-foreground @3xl/bans:hidden">{t('players.playerName')}</span>
+                    <span className="min-w-0 truncate text-right @3xl/bans:text-left">{b.playerName}</span>
                   </TableCell>
                   {/* 桌面端截断，移动端允许换行，避免原因把卡片撑出视口。 */}
                   <TableCell
-                    className="mt-2 block whitespace-normal border-0 p-0 text-muted-foreground lg:mt-0 lg:table-cell lg:px-2 lg:py-1.5 lg:whitespace-nowrap"
+                    className="mt-2 block whitespace-normal border-0 p-0 text-muted-foreground @3xl/bans:mt-0 @3xl/bans:table-cell @3xl/bans:px-2 @3xl/bans:py-1.5 @3xl/bans:whitespace-nowrap"
                     title={b.reason || undefined}
                   >
-                    <span className="mr-2 text-xs font-medium text-muted-foreground lg:hidden">{t('players.reason')}</span>
-                    <span className="lg:block lg:overflow-hidden lg:text-ellipsis lg:whitespace-nowrap">{b.reason || '--'}</span>
+                    <span className="mr-2 text-xs font-medium text-muted-foreground @3xl/bans:hidden">{t('players.reason')}</span>
+                    <span className="@3xl/bans:block @3xl/bans:overflow-hidden @3xl/bans:text-ellipsis @3xl/bans:whitespace-nowrap">{b.reason || '--'}</span>
                   </TableCell>
-                  <TableCell className="mt-2 block border-0 p-0 lg:mt-0 lg:table-cell lg:px-2 lg:py-1.5">
-                    <span className="mr-2 text-xs font-medium text-muted-foreground lg:hidden">{t('players.scope')}</span>
+                  <TableCell className="mt-2 block border-0 p-0 @3xl/bans:mt-0 @3xl/bans:table-cell @3xl/bans:px-2 @3xl/bans:py-1.5">
+                    <span className="mr-2 text-xs font-medium text-muted-foreground @3xl/bans:hidden">{t('players.scope')}</span>
                     {scopeBadge(b)}
                   </TableCell>
-                  <TableCell className="mt-2 block truncate border-0 p-0 text-muted-foreground lg:mt-0 lg:table-cell lg:px-2 lg:py-1.5">
-                    <span className="mr-2 text-xs font-medium text-muted-foreground lg:hidden">{t('players.operator')}</span>
+                  <TableCell className="mt-2 block truncate border-0 p-0 text-muted-foreground @3xl/bans:mt-0 @3xl/bans:table-cell @3xl/bans:px-2 @3xl/bans:py-1.5">
+                    <span className="mr-2 text-xs font-medium text-muted-foreground @3xl/bans:hidden">{t('players.operator')}</span>
                     {b.operator?.username || '--'}
                   </TableCell>
-                  <TableCell className="mt-2 block border-0 p-0 text-left font-mono text-xs tabular-nums text-muted-foreground lg:mt-0 lg:table-cell lg:px-2 lg:py-1.5 lg:text-right">
-                    <span className="mr-2 font-sans text-xs font-medium text-muted-foreground lg:hidden">{t('players.banTime')}</span>
+                  <TableCell className="mt-2 block border-0 p-0 text-left font-mono text-xs tabular-nums text-muted-foreground @3xl/bans:mt-0 @3xl/bans:table-cell @3xl/bans:px-2 @3xl/bans:py-1.5 @3xl/bans:text-right">
+                    <span className="mr-2 font-sans text-xs font-medium text-muted-foreground @3xl/bans:hidden">{t('players.banTime')}</span>
                     {new Date(b.createdAt).toLocaleString()}
                   </TableCell>
-                  <TableCell className="mt-2 block border-0 p-0 lg:mt-0 lg:table-cell lg:px-2 lg:py-1.5">
-                    <span className="mr-2 text-xs font-medium text-muted-foreground lg:hidden">{t('common.status')}</span>
+                  <TableCell className="mt-2 block border-0 p-0 @3xl/bans:mt-0 @3xl/bans:table-cell @3xl/bans:px-2 @3xl/bans:py-1.5">
+                    <span className="mr-2 text-xs font-medium text-muted-foreground @3xl/bans:hidden">{t('common.status')}</span>
                     <span className={`inline-flex items-center gap-1.5 text-xs ${b.active ? 'text-status-danger' : 'text-muted-foreground'}`}>
                       <span className={`h-2 w-2 shrink-0 rounded-full ${b.active ? 'bg-status-danger' : 'bg-muted-foreground'}`} />
                       {b.active ? t('players.banActive') : t('players.banLifted')}
                     </span>
                   </TableCell>
-                  <TableCell className="mt-2 block border-0 p-0 text-left lg:mt-0 lg:table-cell lg:px-2 lg:py-1.5 lg:text-right">
-                    <span className="mr-2 text-xs font-medium text-muted-foreground lg:hidden">{t('common.actions')}</span>
+                  <TableCell className="mt-2 block border-0 p-0 text-left @3xl/bans:mt-0 @3xl/bans:table-cell @3xl/bans:px-2 @3xl/bans:py-1.5 @3xl/bans:text-right">
+                    <span className="mr-2 text-xs font-medium text-muted-foreground @3xl/bans:hidden">{t('common.actions')}</span>
                     {b.active && (b.scope === 'instance' && b.scopeId === instanceId ? (
                       <Button variant="link" size="xs" className="h-auto p-0" onClick={() => setPendingUnban(b)}>
                         {t('players.unban')}
@@ -551,13 +580,14 @@ function BansPanel({ instanceId, manageBansLink, bans, bansLoading = false, onUn
 
 /** 白名单：实例原生作用域的添加/删除 + 探针不可达与查询失败的降级重试。 */
 function WhitelistPanel({
+  sectionId,
   whitelist,
   whitelistLoading = false,
   whitelistError = false,
   onRetryWhitelist,
   onWhitelistAction,
   notify,
-}: InstancePlayersSegmentProps) {
+}: InstancePlayersSegmentProps & { sectionId: string }) {
   const { t } = useTranslation()
   const [name, setName] = useState('')
   const [pending, setPending] = useState(false)
@@ -592,8 +622,8 @@ function WhitelistPanel({
 
   return (
     // 同为内容驱动卡：白名单通常十几人，撑高只会在卡内留死区。
-    <Panel className="flex-none" icon={<ListChecks className="size-3.5" />} title={t('players.tab_whitelist')}>
-      <div className="mb-3 flex items-center justify-between rounded-md bg-muted/40 px-3 py-2 text-sm">
+    <Panel id={sectionId} tabIndex={-1} className="flex-none scroll-mt-2" icon={<ListChecks className="size-3.5" />} title={t('players.tab_whitelist')}>
+      <div className="mb-2 flex items-center justify-between rounded-md bg-muted/40 px-2 py-1 text-xs">
         <span className="text-muted-foreground">{summaryLabel(t, 'players.whitelistCountLabel', '白名单成员')}</span>
         <span className="font-semibold tabular-nums">{!whitelistLoading && whitelist?.available ? whitelist.players.length + (whitelist.unresolvedCount ?? 0) : '—'}</span>
       </div>
@@ -633,7 +663,7 @@ function WhitelistPanel({
           ? <p className="text-sm text-muted-foreground">{t('players.whitelistUnsupported')}</p>
           : <p className="text-sm text-status-warning">{whitelist.error || t('players.whitelistUnavailable')}</p>
       ) : !whitelist || whitelist.players.length === 0 ? !whitelist?.unresolvedCount && (
-        <EmptyState
+        <EmptyState className="gap-1 px-2 py-4 [&_svg]:size-5"
           icon={<ListChecks />}
           title={t('players.whitelistEmpty')}
           description={whitelist?.readOnly ? undefined : summaryLabel(t, 'players.whitelistEmptyHint', '在上方输入玩家名并点击添加，即可授予该实例白名单权限')}
