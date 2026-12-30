@@ -4994,6 +4994,29 @@ Agent 使用独立 Bearer Token（明文前缀 `jmat_`），与人类 JWT 分离
 
 ---
 
+### 测试区租约（FR-616）
+
+Agent Token V2 用 `instance.read` 查询，用 `instance.read` 和 `instance.life` 取得、续期或释放。写操作还要有对应工具本身的能力和每个目标的授权。所有范围均按控制面的实例字段解析。开启开发模式只改变原有审批行为，租约始终校验。
+
+| 操作 | MCP | HTTP |
+| --- | --- | --- |
+| 查看占用 | `test_lease_status` | `GET /api/v1/agent/instances/:id/test-lease` |
+| 申请 | `test_lease_acquire` | `POST /api/v1/agent/instances/:id/test-lease/acquire` |
+| 续期 | `test_lease_renew` | `POST /api/v1/agent/instances/:id/test-lease/renew` |
+| 释放 | `test_lease_release` | `POST /api/v1/agent/instances/:id/test-lease/release` |
+
+1. 传实例 `id`。默认锁定所在小区。共享入口自动覆盖整个命名空间。可显式传 `namespaceWide=true` 申请全区租约。显式全区查询、申请和续期会核对环境内全部受管实例的相应权限，权限收窄后持有人仍可通过有权访问的原实例释放。HTTP 查询用查询参数，变更用 JSON。申请和续期的 `ttlSeconds` 范围 60–7200 秒，默认 1800 秒。
+2. 只有申请成功的响应带 `leaseKey`。同一令牌的其他会话无法从状态查询取得。MCP 变更传 `leaseKey`，HTTP 变更用请求头 `X-JM-Test-Lease`。上传签票和消费都校验，下载和普通状态查询不占用。保持会话私有，禁止写入仓库或日志。
+3. 续租和释放使用相同范围。到期或换手需重新申请，旧审批不能复用。管理员可以通过登录会话查询 `GET /api/v1/gitops/test-leases`，用 `POST /api/v1/gitops/test-leases/:id/revoke` 和 JSON 字段 `namespace` 回收指定租约。这里的 `id` 是公开的 `leaseId`。已有操作进行中时需等待完成。
+
+| 错误码 | 调用方处理 |
+| --- | --- |
+| `TEST_LEASE_REQUIRED` | 先申请再执行。 |
+| `TEST_LEASE_BUSY` | 改选其他小区或等待释放，禁止连续重试。 |
+| `TEST_LEASE_SCOPE_CONFLICT` | 检查标签和批量目标。跨区或共享入口需在所有相关小区空闲时申请全区租约。 |
+| `TEST_LEASE_EXPIRED_OR_INVALID` | 停止当前写入并核对持有人或过期时间。 |
+| `TEST_LEASE_INVALID_INPUT` / `TEST_LEASE_UNAVAILABLE` | 校验参数或等待控制面恢复，操作未获准。 |
+
 ## Agent 流式传输数据面（FR-397）
 
 MCP 只承载小文本，大文件与二进制经票据换取的流式端点传输（控制与数据分离）。

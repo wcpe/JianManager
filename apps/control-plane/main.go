@@ -470,6 +470,7 @@ func main() {
 	enrollTokenSvc := service.NewEnrollTokenService(db)
 	// Agent 专用令牌 + 策略引擎：与人类 JWT 分离，默认只读 + 写白名单 + scope。
 	agentTokenSvc := service.NewAgentTokenService(db)
+	testLeases := service.NewTestLeaseService(db)
 	// 用户自助令牌：人类凭证 jmut_，权限 = token scope ∩ 用户 RBAC。
 	userTokenSvc := service.NewUserTokenService(db, authzSvc)
 	// 设备授权流程（RFC 8628）：CLI 通过浏览器确认换取 user_token。
@@ -905,6 +906,7 @@ func main() {
 	// 执行器：批准后由路由层触发。注入 taskSvc 使长操作经 RunAsync 承载，
 	// 避免出现两条互不相识的异步链路。
 	approvalExec := service.NewApprovalExecutor(db, approvalSvc, taskSvc)
+	approvalExec.SetTestLeases(testLeases)
 	// P6 GitOps 交付看板：登记批次/目标/步骤并复用统一审批与任务中心。
 	deliverySvc := service.NewDeliveryService(db, taskSvc, approvalSvc)
 	deliverySvc.SetDevMode(cfg.Server.DevMode)
@@ -993,8 +995,9 @@ func main() {
 	// Handler 不再持有 AgentTokenService（授权由 middleware.AgentAuth 前置完成），
 	// Agent 依赖只经 ToolDeps 供工具解析可信目标。
 	mcpToolDeps := mcp.ToolDeps{
-		Instance: instanceSvc,
-		Node:     nodeSvc,
+		TestLeases: testLeases,
+		Instance:   instanceSvc,
+		Node:       nodeSvc,
 		// 实例日志走联邦（真源在 Worker 的 VL）；不再注入 CP logs 表服务。
 		LogCoord:  logCoord,
 		Agent:     agentTokenSvc,
@@ -1288,7 +1291,8 @@ func main() {
 	gitOpsImportDriftSvc.StartSampling()
 	defer gitOpsImportDriftSvc.StopSampling()
 	r := router.Setup(&router.Services{
-		DevMode: cfg.Server.DevMode,
+		TestLeases: testLeases,
+		DevMode:    cfg.Server.DevMode,
 		// 插件桥就绪度：探针的 MCP 工具面在托管模式下只经桥暴露，
 		// 没有它就谈不上「已接入」，故由准备接口如实回报。
 		PluginBridgeReady: func() bool { return pluginBridgeSvc != nil },

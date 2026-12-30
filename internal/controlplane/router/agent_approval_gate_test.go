@@ -119,7 +119,7 @@ func TestAgentOps_StartDoesNotRequireApproval(t *testing.T) {
 	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/agent/instances/"+itoa(inst.ID)+"/start", nil)
 	c.Params = gin.Params{{Key: "id", Value: itoa(inst.ID)}}
 
-	blocked := ops.gateApproval(c, p, service.AgentActionInstanceStart, service.AgentResourceInstance, inst.ID)
+	blocked := ops.gateApproval(c, p, service.AgentActionInstanceStart, service.AgentResourceInstance, inst.ID, nil)
 	assert.False(t, blocked, "start 不应被审批闸拦下")
 
 	var tickets int64
@@ -142,7 +142,7 @@ func TestAgentOps_DevModeSkipsApprovalGate(t *testing.T) {
 	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/agent/instances/"+itoa(inst.ID)+"/stop", nil)
 	c.Params = gin.Params{{Key: "id", Value: itoa(inst.ID)}}
 
-	blocked := ops.gateApproval(c, p, service.AgentActionInstanceStop, service.AgentResourceInstance, inst.ID)
+	blocked := ops.gateApproval(c, p, service.AgentActionInstanceStop, service.AgentResourceInstance, inst.ID, nil)
 	assert.False(t, blocked, "开发模式下 stop 不应被审批闸拦下")
 
 	var tickets int64
@@ -180,7 +180,7 @@ func TestAgentOps_MaintenanceEnterRequiresApprovalWithNodeTarget(t *testing.T) {
 
 	// 离开维护是恢复操作，不在审批名单内——闸不得拦它。
 	blocked := ops.gateApproval(httptestRecorderContext(t, inst.NodeID),
-		p, service.AgentActionNodeMaintenanceLeave, service.AgentResourceNode, inst.NodeID)
+		p, service.AgentActionNodeMaintenanceLeave, service.AgentResourceNode, inst.NodeID, nil)
 	assert.False(t, blocked, "maintenance/leave 不应被审批闸拦下")
 }
 
