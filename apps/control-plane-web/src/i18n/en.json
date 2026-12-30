@@ -7927,14 +7927,14 @@
     "sample": "Sample now",
     "sampleFor": "Sample instance #{{id}}",
     "sampling": "Sampling…",
-    "driftState": { "unknown": "Unknown", "mismatch": "Drifted", "checked": "Match" },
+    "driftState": { "equivalent": "Equivalent", "unknown": "Unknown", "mismatch": "Drifted", "checked": "Match" },
     "reason": {
       "not_sampled": "Not sampled", "stale": "Stale sample", "offline": "Node offline", "read_failed": "Read failed",
       "timeout": "Sample timed out", "unsupported": "Sampling unsupported", "cancelled": "Sampling cancelled", "restarted": "Instance or node restarted",
       "missing": "File missing", "allowlist_violation": "Outside allowlist", "source_changed": "File changed during sampling",
       "invalid_digest": "Invalid digest", "invalid_generation": "Unverified instance generation", "invalid_expected_hash": "Invalid expected digest",
       "too_large": "Size limit exceeded", "sensitive_path": "Sensitive path", "unexpected_content": "Unexpected content returned",
-      "inconsistent": "Inconsistent sample", "hash_mismatch": "Digest mismatch"
+      "inconsistent": "Inconsistent sample", "semantic_match": "Different bytes, equivalent settings", "hash_mismatch": "Digest mismatch"
     },
     "errors": {
       "FORBIDDEN": "You do not have access to this workspace or instance. Check your permissions.",

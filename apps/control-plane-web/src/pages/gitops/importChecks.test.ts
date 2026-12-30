@@ -38,6 +38,8 @@ describe('导入输入和采样状态', () => {
 
   it('只有服务端明确核实且采样证据完整时才显示一致', () => {
     expect(driftState(row)).toBe('checked')
+    expect(driftState({ ...row, state: 'equivalent', reason: 'semantic_match', actualHash: 'b'.repeat(64) })).toBe('equivalent')
+    expect(driftState({ ...row, state: 'equivalent', reason: 'semantic_match' })).toBe('unknown')
     expect(driftState({ ...row, state: 'mismatch', actualHash: 'b'.repeat(64) })).toBe('mismatch')
     expect(driftState({ ...row, state: 'unknown' })).toBe('unknown')
     for (const reason of ['stale', 'not_sampled', 'restarted', 'offline', 'read_failed', 'timeout', 'invalid_generation']) {
