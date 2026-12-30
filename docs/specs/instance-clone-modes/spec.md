@@ -10,6 +10,7 @@
 2. **高级复制**：打开目录选择器，选要复制的文件夹，支持 **include / exclude 筛选**（空 include = 复制全部，等同原「直接复制」）。
 
 二者都仍排除运行态垃圾（session.lock/*.pid/logs/crash-reports/cache/usercache.json）。
+所有复制方式还会跳过邮件插件的本地 H2 队列目录以及各级目录内的 `mail_queue.*.db*` 数据、锁、跟踪文件和备份。目标实例已有的队列保持原样，其他插件的 H2 数据库按原规则处理。
 
 ## 2. 设计
 

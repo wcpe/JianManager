@@ -37,6 +37,19 @@ func TestPatchProperties(t *testing.T) {
 	require.Equal(t, 1, strings.Count(out, "server-port=")) // 不重复
 }
 
+func TestCloneFiltersExcludeMailboxQueue(t *testing.T) {
+	for _, mode := range []string{"quick", "advanced", ""} {
+		_, exclude := cloneFilters(CloneInstanceRequest{
+			Mode: mode, Include: []string{"plugins/**"}, Exclude: []string{"debug"},
+		})
+		require.Contains(t, exclude, "plugins/AllinMailBox/h2", "mode=%q", mode)
+		require.Contains(t, exclude, "mail_queue.*.db*", "mode=%q", mode)
+		if mode != "quick" {
+			require.Contains(t, exclude, "debug")
+		}
+	}
+}
+
 func TestClone_DryRunAndGuards(t *testing.T) {
 	db := newCloneTestDB(t)
 	instSvc := NewInstanceService(db, nil, nil)
