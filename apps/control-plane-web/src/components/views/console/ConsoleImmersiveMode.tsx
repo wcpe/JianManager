@@ -65,6 +65,8 @@ export interface ImmersiveInstanceOption {
 
 export interface ConsoleImmersiveModeProps {
   initialInstanceId: number
+  /** 从普通面板进入时，宿主始终持有这个实例的会话，包括等待凭据的阶段。 */
+  hostInstanceId?: number
   /** 当前终端主题，沉浸层与普通终端保持同一套 CSS 变量。 */
   terminalTheme: TerminalThemeId
   onExit: () => void
@@ -112,14 +114,15 @@ interface StoredImmersiveLayout {
 }
 
 /** 读布局快照；做最小形状校验，脏数据/旧格式一律当不存在（宁重开不崩）。 */
-function readStoredLayout(): StoredImmersiveLayout | null {
+function readStoredLayout(key: string, hostInstanceId?: number): StoredImmersiveLayout | null {
   try {
-    const raw = sessionStorage.getItem(LAYOUT_STORAGE_KEY)
+    const raw = sessionStorage.getItem(key)
     if (!raw) return null
     const parsed = JSON.parse(raw) as StoredImmersiveLayout | null
     if (!parsed || parsed.tree?.type == null || typeof parsed.focusedPaneId !== 'string') return null
     for (const leaf of paneLeaves(parsed.tree)) {
       if (typeof leaf.instanceId !== 'number') return null
+      if (hostInstanceId != null && leaf.instanceId !== hostInstanceId) return null
     }
     return parsed
   } catch {
@@ -185,6 +188,7 @@ function FocusedConnection({ instanceId }: { instanceId: number }) {
  */
 export function ConsoleImmersiveMode({
   initialInstanceId,
+  hostInstanceId,
   terminalTheme,
   onExit,
   renderPane,
@@ -198,12 +202,14 @@ export function ConsoleImmersiveMode({
   /** 提示通道的局部别名，避免逐处重复 optional 链。 */
   const notify = useCallback((kind: 'success' | 'error' | 'info', message: string) => onNotify?.(kind, message), [onNotify])
   const ids = useRef(0)
+  // 嵌入式专注面板只能复用自己的宿主数据。独立工作台仍保留多实例布局。
+  const layoutKey = hostInstanceId == null ? LAYOUT_STORAGE_KEY : `${LAYOUT_STORAGE_KEY}.host.${hostInstanceId}`
   // 恢复上次工作台布局（可用性增强）：快照 leaf 全部重编 id，避免与新会话的
   // `pane-<instanceId>-<n>` 生成序列撞车（React key 冲突 + 焦点错乱）。
   // 实例已删除的 pane 照常渲染：标题栏落 #id，「更换实例」一键可救。
   // useState 初始化器只跑一次，且用局部计数器而非 ref（渲染期不碰 ref）。
   const [restored] = useState(() => {
-    const snapshot = readStoredLayout()
+    const snapshot = readStoredLayout(layoutKey, hostInstanceId)
     if (!snapshot) return null
     let seq = 0
     const idMap = new Map<string, string>()
@@ -244,14 +250,19 @@ export function ConsoleImmersiveMode({
   // 布局持久化：写入幂等且量级极小（几 KB），随布局/焦点变化直接落。
   useEffect(() => {
     try {
-      sessionStorage.setItem(LAYOUT_STORAGE_KEY, JSON.stringify({ tree: layout, focusedPaneId }))
+      sessionStorage.setItem(layoutKey, JSON.stringify({ tree: layout, focusedPaneId }))
     } catch { /* 隐私模式等存不进就算了 */ }
-  }, [layout, focusedPaneId])
+  }, [layoutKey, layout, focusedPaneId])
 
   // 布局恒有至少一个叶子（split 只在叶子上分叉、removePane 不允许移除最后一个），
   // 故首叶必存在；窄屏若隐藏了原焦点，临时把动作焦点落到首个可见 pane。
   const focusedPane = findPane(visibleLayout, focusedPaneId) ?? paneLeaves(visibleLayout)[0] ?? initialPane
-  const sessionIds = useMemo(() => instanceIdsInTrees([visibleLayout]), [visibleLayout])
+  // 进入时尚未建连的宿主也会在后台获取凭据。专注层只管理额外面板，
+  // 不能用此刻是否已有 WebSocket 来判断退出时能否释放宿主会话。
+  const sessionIds = useMemo(
+    () => instanceIdsInTrees([visibleLayout]).filter((id) => id !== hostInstanceId),
+    [hostInstanceId, visibleLayout],
+  )
   const visiblePaneIds = useMemo(
     () => (effectiveMaximizedPaneId ? [effectiveMaximizedPaneId] : paneLeaves(visibleLayout).map((pane) => pane.id)),
     [effectiveMaximizedPaneId, visibleLayout],

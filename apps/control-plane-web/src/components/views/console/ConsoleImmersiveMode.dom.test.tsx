@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import i18n from 'i18next'
 import { initReactI18next, I18nextProvider } from 'react-i18next'
 import type { ReactNode } from 'react'
@@ -109,6 +109,27 @@ describe('ConsoleImmersiveMode（沉浸工作台受控视图）', () => {
     window.innerWidth = 1024
     document.body.style.overflow = ''
     document.documentElement.style.overflow = ''
+  })
+
+  it('实例专注模式不恢复也不覆盖其他面板的布局', () => {
+    const other = JSON.stringify({ tree: { type: 'leaf', id: 'other', instanceId: 2 }, focusedPaneId: 'other' })
+    sessionStorage.setItem('console.immersive.layout', other)
+    sessionStorage.setItem('console.immersive.layout.host.1', other)
+    renderImmersive({ initialInstanceId: 1, hostInstanceId: 1 })
+    expect(screen.getByText('pane-1')).toBeInTheDocument()
+    expect(screen.queryByText('pane-2')).toBeNull()
+    expect(sessionStorage.getItem('console.immersive.layout')).toBe(other)
+    cleanup()
+    renderImmersive()
+    expect(screen.getByText('pane-2')).toBeInTheDocument()
+  })
+
+  it('独立工作台退出时仍会释放本层新建的会话', () => {
+    renderImmersive()
+    act(() => terminalSessionManager.acquire(1, () => new Promise<never>(() => {})))
+    expect(terminalSessionManager.hasSession(1)).toBe(true)
+    cleanup()
+    expect(terminalSessionManager.hasSession(1)).toBe(false)
   })
 
   it('沉浸根节点沿用主题变量，并渲染页签栏与绿色状态条。', () => {

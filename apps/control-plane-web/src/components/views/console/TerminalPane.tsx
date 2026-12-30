@@ -332,7 +332,9 @@ export function TerminalPane({
 
       {immersive && !embeddedImmersive && (
         <ConsoleImmersiveMode
+          key={instanceId}
           initialInstanceId={instanceId}
+          hostInstanceId={instanceId}
           terminalTheme={themeId}
           onExit={() => setImmersive(false)}
           onNotify={onNotify}
