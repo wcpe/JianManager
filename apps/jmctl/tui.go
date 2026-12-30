@@ -24,7 +24,9 @@ func runJmctlInteractive() error {
 	}
 	ui := jmctlTUI{
 		in: os.Stdin, out: os.Stdout, embedded: hasEmbeddedSource(),
-		discover: discoverJmctlDeployments,
+		discover:       discoverJmctlDeployments,
+		previewUpgrade: executeUpgrade,
+		previewImport:  previewTUIImport,
 		run: func(sub string, args []string) error {
 			switch sub {
 			case "list":
@@ -40,12 +42,24 @@ func runJmctlInteractive() error {
 }
 
 type jmctlTUI struct {
-	in       io.Reader
-	out      io.Writer
-	embedded bool
-	discover func([]string) jmctlDiscoveryResult
-	run      func(string, []string) error
-	err      error
+	in             io.Reader
+	out            io.Writer
+	embedded       bool
+	discover       func([]string) jmctlDiscoveryResult
+	run            func(string, []string) error
+	previewUpgrade func(string, string, []string) (upgradeResult, error)
+	previewImport  func(string, string, string, bool) (func() error, error)
+	err            error
+}
+
+type tuiItem struct{ action, label string }
+
+func (ui *jmctlTUI) selectAction(title, back string, items []tuiItem) int {
+	labels := make([]string, len(items))
+	for i, item := range items {
+		labels[i] = item.label
+	}
+	return ui.choose(title, back, labels...)
 }
 
 // 只读取当前行，避免预读下一行并吞掉 enroll 的隐藏输入或应急终端的指令。
@@ -105,7 +119,11 @@ func (ui *jmctlTUI) execute(sub string, args ...string) bool {
 	if ui.err != nil {
 		return false
 	}
-	if err := ui.run(sub, args); err != nil {
+	return ui.report(ui.run(sub, args))
+}
+
+func (ui *jmctlTUI) report(err error) bool {
+	if err != nil {
 		if !errors.Is(err, errReported) {
 			fmt.Fprintf(ui.out, "\n%v\n", err)
 		}
@@ -162,6 +180,12 @@ func (ui *jmctlTUI) start() error {
 			var explicit []string
 			if root != "" {
 				explicit = []string{root}
+				// 仅重查单个根会丢失其他目录对同一部署标识的声明。
+				for _, candidate := range result.Candidates {
+					if candidate.Kind == "conflict" && !sameJmctlPath(candidate.Root, root) {
+						explicit = append(explicit, candidate.Root)
+					}
+				}
 			}
 			result = ui.discover(explicit)
 		}
@@ -190,9 +214,13 @@ func tuiDeploymentLabel(c jmctlDeploymentCandidate) string {
 func (ui *jmctlTUI) manage(c jmctlDeploymentCandidate) string {
 	fmt.Fprintln(ui.out, "\n"+tuiDeploymentLabel(c))
 	// 与命令行共用状态输出，包括旧部署的识别依据和冲突。
-	ui.execute("status", "--dir", c.Root)
+	overview := []string{"--dir", c.Root}
+	if c.Kind == "conflict" && c.Deployment != "" {
+		overview = []string{"--deployment", c.Deployment}
+	}
+	ui.execute("status", overview...)
 	var targets []jmctlDiscoveredComponent
-	var options []string
+	var items []tuiItem
 	if c.CanManage() {
 		for _, component := range c.Components {
 			var label string
@@ -213,30 +241,46 @@ func (ui *jmctlTUI) manage(c jmctlDeploymentCandidate) string {
 				continue
 			}
 			targets = append(targets, component)
-			options = append(options, label)
+			items = append(items, tuiItem{"component", label})
 		}
-		options = append(options, "添加组件")
+		items = append(items, tuiItem{"install", "添加组件"})
 	}
-	options = append(options, "刷新状态", "诊断", "选择其他部署或新装")
-	n := ui.choose("本机管理  "+c.Root, "退出", options...)
-	switch {
-	case n < 0:
+	items = append(items, tuiItem{"status", "刷新状态"}, tuiItem{"doctor", "诊断"}, tuiItem{"select", "选择其他部署或新装"})
+	if c.CanManage() {
+		items = append(items, tuiItem{"check-update", "检查更新"}, tuiItem{"upgrade", "整套升级"},
+			tuiItem{"rollback", "整套回滚"}, tuiItem{"backup", "备份与恢复"}, tuiItem{"services", "批量启停与自启"})
+	} else if c.Kind == "legacy" {
+		items = append(items, tuiItem{"import", "预览导入旧部署 · 保留原目录"})
+	}
+	n := ui.selectAction("本机管理  "+c.Root, "退出", items)
+	if n < 0 {
 		if ui.err == nil {
 			ui.err = io.EOF
 		}
-	case n < len(targets):
+		return ""
+	}
+	switch action := items[n].action; action {
+	case "component":
 		target := targets[n]
 		if target.InstallPhase == "detached" {
 			ui.install(&c, &target)
 		} else {
 			ui.component(c, target)
 		}
-	case n == len(options)-1:
+	case "select":
 		return ""
-	case n == len(options)-2:
-		ui.execute("doctor", "--dir", c.Root)
-	case c.CanManage() && n == len(targets):
+	case "doctor":
+		ui.execute("doctor", overview...)
+	case "install":
 		ui.install(&c, nil)
+	case "import":
+		return ui.importLegacy(c.Root)
+	case "backup":
+		ui.backup(c.Root)
+	case "services":
+		ui.services(c.Root)
+	case "check-update", "upgrade", "rollback":
+		ui.changeVersion(action, "", "整套部署", []string{"--dir", c.Root})
 	}
 	return c.Root
 }
@@ -244,29 +288,40 @@ func (ui *jmctlTUI) manage(c jmctlDeploymentCandidate) string {
 func (ui *jmctlTUI) component(c jmctlDeploymentCandidate, component jmctlDiscoveredComponent) {
 	role, name := "cp", "面板"
 	target := []string{"--dir", c.Root}
-	type item struct{ action, label string }
-	items := []item{
+	items := []tuiItem{
 		{"status", "查看状态"}, {"logs", "查看日志"}, {"start", "启动"}, {"stop", "停止"}, {"restart", "重启"},
-		{"apply", "注册系统服务"}, {"enable", "开启自动启动"}, {"disable", "关闭自动启动"},
+		{"apply", "注册服务"}, {"enable", "开启自动启动"}, {"disable", "关闭自动启动"},
 		{"repair", "同版修复"}, {"uninstall", "卸载服务并保留数据"},
 	}
 	if component.Role == "worker" {
 		role, name = "worker", "节点 / "+component.NodeName
 		target = append(target, "--name", component.NodeName)
-		items = append([]item{{"enroll", "接入节点或继续注册"}, {"list", "列出游戏实例"}, {"emergency", "进入应急终端"}}, items...)
+		items = append([]tuiItem{{"enroll", "接入节点或继续注册"}, {"list", "列出游戏实例"}, {"emergency", "进入应急终端"}}, items...)
 	} else {
-		items = append([]item{{"open", "打开本机面板 · 在浏览器中创建管理员或登录"}}, items...)
+		items = append([]tuiItem{{"open", "打开本机面板 · 在浏览器中创建管理员或登录"}}, items...)
 	}
-	var options []string
-	for _, item := range items {
-		options = append(options, item.label)
+	items = append(items, tuiItem{"config", "管理配置 · 端口与日志"}, tuiItem{"upgrade", "升级此组件"}, tuiItem{"rollback", "回滚此组件"})
+	if role == "cp" {
+		items = append(items, tuiItem{"info", "查看面板信息"}, tuiItem{"users", "列出面板用户"}, tuiItem{"reset-password", "重置用户密码并解锁"})
 	}
-	n := ui.choose(tuiDeploymentLabel(c)+"\n"+name, "返回", options...)
+	n := ui.selectAction(tuiDeploymentLabel(c)+"\n"+name, "返回", items)
 	if n < 0 {
 		return
 	}
 	action := items[n].action
 	switch action {
+	case "config":
+		ui.configure(role, name, target)
+		return
+	case "upgrade", "rollback":
+		ui.changeVersion(action, role, name, target)
+		return
+	case "reset-password":
+		user := ui.read("面板用户名（回车取消）", "")
+		if user == "" || !ui.confirm("确认重置用户 "+user+" 的密码并解锁？") {
+			return
+		}
+		target = append(target, "--user", user)
 	case "enroll":
 		fmt.Fprintln(ui.out, "在面板「节点 → 添加节点」签发一次性凭据。仅在隐藏输入提示出现后粘贴凭据，勿粘贴整条命令。")
 	case "list", "emergency":
@@ -281,8 +336,12 @@ func (ui *jmctlTUI) component(c jmctlDeploymentCandidate, component jmctlDiscove
 				target = append(target, "--source", source)
 			}
 		}
+	case "apply":
+		if !ui.execute(role, append([]string{"apply", "--dry-run"}, target...)...) || !ui.confirm("确认注册服务 · "+name+"？") {
+			return
+		}
 	case "stop", "restart", "uninstall":
-		if !ui.confirm("确认" + options[n] + " · " + name + " ？") {
+		if !ui.confirm("确认" + items[n].label + " · " + name + " ？") {
 			return
 		}
 		if action == "uninstall" {

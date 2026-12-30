@@ -169,3 +169,80 @@ func TestRepairStagingChecksBytesBeforePublish(t *testing.T) {
 	require.Error(t, applyRepair(f.root, []repairFile{file}, nil))
 	checkRepairBytes(t, f.worker, "damaged")
 }
+
+func TestInstallAndRepairAfterPanelOnlyUpgrade(t *testing.T) {
+	f, source := offlineUpgradeFixture(t)
+	require.NoError(t, runUpgrade("cp", "upgrade", []string{"--dir", f.root, "--source", source}))
+	req := InstallRequest{Source: source, Destination: f.root, Mode: InstallCP}
+	_, err := InstallFromSource(req)
+	require.NoError(t, err)
+	req.Mode, req.WorkerName = InstallWorker, "lobby"
+	_, err = InstallFromSource(req)
+	require.ErrorContains(t, err, "版本")
+	req.Source = f.source
+	_, err = InstallFromSource(req)
+	require.NoError(t, err)
+
+	req.WorkerName = "second"
+	_, err = InstallFromSource(req)
+	require.ErrorContains(t, err, "版本")
+	req.Source = source
+	result, err := InstallFromSource(req)
+	require.NoError(t, err)
+	require.Equal(t, "v1", result.Components[0].Version)
+	m := assertUpgradeVersions(t, f.root, "v1", "v2", map[string]string{"lobby": "v1", "second": "v2"})
+	c, ok := findManifestServiceComponent(m, "worker", "second")
+	require.True(t, ok)
+	require.Equal(t, testJmctlSHA([]byte("jmctl-v2")), c.EmergencySHA256)
+	_, err = InstallFromSource(req)
+	require.NoError(t, err)
+	emergency := filepath.Join(f.root, filepath.Dir(c.ProgramPath), "bin", installBinaryName("jmctl"))
+	require.NoError(t, os.Remove(emergency))
+	args := []string{"--dir", f.root, "--name", "second"}
+	require.ErrorIs(t, runRepair("worker", args), errRefused)
+	require.ErrorIs(t, runRepair("worker", append(args, "--source", f.source)), errRefused)
+	require.NoFileExists(t, emergency)
+	require.NoError(t, runRepair("worker", append(args, "--source", source)))
+	checkRepairBytes(t, emergency, "jmctl-v2")
+	checkRepairBytes(t, f.backup, "jmctl")
+	checkRepairBytes(t, f.tool, "jmctl")
+	require.NoError(t, runRepair("", []string{"--dir", f.root}))
+}
+
+func TestLegacyWorkerUsesOnlyMatchingRootTool(t *testing.T) {
+	f := installRepairFixture(t)
+	for i := range f.manifest.Components {
+		f.manifest.Components[i].EmergencySHA256 = ""
+		f.manifest.Components[i].ServiceScope = ""
+	}
+	require.NoError(t, writeJmctlManifest(f.root, f.manifest))
+	req := InstallRequest{Source: f.source, Destination: f.root, Mode: InstallWorker, WorkerName: "lobby"}
+	_, err := InstallFromSource(req)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(f.backup))
+	require.NoError(t, runRepair("worker", []string{"--dir", f.root}))
+	checkRepairBytes(t, f.backup, "jmctl")
+	// 仅版本号变化、内容相同也不能跨版本推断旧节点的应急副本。
+	f.manifest.Components[0].Version = "v2"
+	require.NoError(t, writeJmctlManifest(f.root, f.manifest))
+	_, err = InstallFromSource(req)
+	require.Error(t, err)
+	require.NoError(t, os.Remove(f.backup))
+	require.ErrorIs(t, runRepair("worker", []string{"--dir", f.root, "--source", f.source}), errRefused)
+	require.NoFileExists(t, f.backup)
+}
+
+func TestInstallAndRepairRefusePendingUpgrade(t *testing.T) {
+	f := installRepairFixture(t)
+	f.manifest.PendingUpgrade = &upgradePending{Action: "upgrade", Role: "control-plane", Phase: "stopping"}
+	require.NoError(t, writeJmctlManifest(f.root, f.manifest))
+	require.NoError(t, os.Remove(f.backup))
+	before := readInstalledFile(t, jmctlManifestPath(f.root))
+	req := InstallRequest{Source: f.source, Destination: f.root, Mode: InstallWorker, WorkerName: "second"}
+	_, err := InstallFromSource(req)
+	require.ErrorContains(t, err, "未完成")
+	require.ErrorIs(t, runRepair("worker", []string{"--dir", f.root, "--source", f.source}), errRefused)
+	require.NoFileExists(t, f.backup)
+	require.NoDirExists(t, filepath.Join(f.root, "workers", "second"))
+	require.Equal(t, before, readInstalledFile(t, jmctlManifestPath(f.root)))
+}

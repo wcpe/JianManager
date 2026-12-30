@@ -26,14 +26,14 @@ func prepareEmbeddedSource(mode InstallMode) (string, func(), error) {
 		return "", nil, err
 	}
 	cleanup := func() { _ = os.RemoveAll(dir) }
-	if err := extractOfflineSource(dir, *embeddedSource, version.Version, mode); err != nil {
+	if err := extractOfflineSource(dir, *embeddedSource, version.Version, mode, false); err != nil {
 		cleanup()
 		return "", nil, fmt.Errorf("解包内置离线制品失败: %w", err)
 	}
 	return dir, cleanup, nil
 }
 
-func extractOfflineSource(dir, data, expected string, mode InstallMode) error {
+func extractOfflineSource(dir, data, expected string, mode InstallMode, manifestOnly bool) error {
 	z, err := zip.NewReader(strings.NewReader(data), int64(len(data)))
 	if err != nil {
 		return err
@@ -67,6 +67,13 @@ func extractOfflineSource(dir, data, expected string, mode InstallMode) error {
 		entry, err := releaseArtifact(manifest, role, installBinaryName(role))
 		if err != nil {
 			return err
+		}
+		if manifestOnly {
+			file := files[entry.File]
+			if file == nil || file.UncompressedSize64 != uint64(entry.Size) {
+				return fmt.Errorf("离线包文件缺失或大小异常: %s", entry.File)
+			}
+			continue
 		}
 		if err := extractOfflineFile(dir, files, entry.File, entry.Size); err != nil {
 			return err

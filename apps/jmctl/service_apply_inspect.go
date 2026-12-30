@@ -23,6 +23,7 @@ type scmRegistration struct {
 
 var readSCMRegistration = inspectSCMRegistration
 var configureSCMRecovery = setSCMRecovery
+var checkServicePaths = validateServicePaths
 
 func verifyNewSCMRegistration(plan ServiceRegistrationPlan) error {
 	info, err := readSCMRegistration(plan.ServiceName)
@@ -63,6 +64,9 @@ func queryRegistration(ctx context.Context, plan ServiceRegistrationPlan) (regis
 	if err := ctx.Err(); err != nil {
 		return registrationState{}, err
 	}
+	if !validPlatformServiceScope(plan.Platform, plan.ServiceScope) {
+		return registrationState{}, ErrServiceUnsupported
+	}
 	if plan.Platform == "windows" {
 		info, err := readSCMRegistration(plan.ServiceName)
 		if err != nil {
@@ -73,29 +77,68 @@ func queryRegistration(ctx context.Context, plan ServiceRegistrationPlan) (regis
 		}
 		return info.registrationState, nil
 	}
+	state, _, err := querySystemdRegistration(ctx, plan, false)
+	return state, err
+}
+
+// 仅在续办版本切换时允许已核对内容的单元等待重载。正常启停不能使用未生效的定义。
+func querySystemdRegistration(ctx context.Context, plan ServiceRegistrationPlan, allowPending bool) (registrationState, bool, error) {
+	if plan.Platform != "linux" || !validPlatformServiceScope(plan.Platform, plan.ServiceScope) {
+		return registrationState{}, false, ErrServiceUnsupported
+	}
 	unit := plan.ServiceName + ".service"
-	out, err := serviceApplyCommand(ctx, "systemctl", "show", unit, "--property=Id,LoadState,ActiveState,MainPID,FragmentPath,DropInPaths,NeedDaemonReload,UnitFileState", "--all", "--no-pager")
+	args := systemctlArgs(plan.ServiceScope, "show", unit, "--property=Id,LoadState,ActiveState,MainPID,FragmentPath,DropInPaths,NeedDaemonReload,UnitFileState", "--all", "--no-pager")
+	out, err := serviceApplyCommand(ctx, "systemctl", args...)
 	if err := ctx.Err(); err != nil {
-		return registrationState{}, err
+		return registrationState{}, false, err
 	}
 	props := parseServiceProperties(string(out))
 	if props["LoadState"] == "not-found" && props["FragmentPath"] == "" && props["ActiveState"] == "inactive" {
-		return registrationState{}, fmt.Errorf("%w: %s", ErrServiceTargetUnknown, unit)
+		return registrationState{}, false, fmt.Errorf("%w: %s", ErrServiceTargetUnknown, unit)
 	}
 	if err != nil {
-		return registrationState{}, fmt.Errorf("读取 systemd 注册信息失败: %w", err)
+		if plan.ServiceScope == "user" {
+			return registrationState{}, false, fmt.Errorf("读取 systemctl --user 注册信息失败，请检查当前账号的登录会话和用户服务管理器: %w", err)
+		}
+		return registrationState{}, false, fmt.Errorf("读取 systemd 注册信息失败: %w", err)
 	}
-	if props["Id"] != unit || props["LoadState"] != "loaded" || props["FragmentPath"] != plan.unitPath() ||
-		props["DropInPaths"] != "" || props["NeedDaemonReload"] != "no" || props["UnitFileState"] == "" {
-		return registrationState{}, fmt.Errorf("%w: systemd 单元来源或加载状态不符 %s", ErrServiceNotManaged, unit)
+	pending := props["NeedDaemonReload"] == "yes"
+	if props["Id"] != unit || props["LoadState"] != "loaded" || !matchesSystemdFragment(plan, props["FragmentPath"]) ||
+		props["DropInPaths"] != "" || (props["NeedDaemonReload"] != "no" && !(allowPending && pending)) || props["UnitFileState"] == "" {
+		return registrationState{}, false, fmt.Errorf("%w: systemd 单元来源或加载状态不符 %s", ErrServiceNotManaged, unit)
+	}
+	if err := checkServicePaths(plan); err != nil {
+		return registrationState{}, false, err
 	}
 	if err := checkUnitFile(plan, false); err != nil {
-		return registrationState{}, err
+		return registrationState{}, false, err
 	}
 	return registrationState{
 		Stopped:   (props["ActiveState"] == "inactive" || props["ActiveState"] == "failed") && props["MainPID"] == "0",
 		AutoStart: props["UnitFileState"] == "enabled",
-	}, nil
+	}, pending, nil
+}
+
+// systemctl link 后，FragmentPath 可能是原文件，也可能是服务搜索目录中的链接。
+// 只接受当前范围的同名单层链接，原文件仍须通过路径和逐字节内容检查。
+func matchesSystemdFragment(plan ServiceRegistrationPlan, fragment string) bool {
+	want := plan.unitPath()
+	if fragment == want {
+		return true
+	}
+	dir := "/etc/systemd/system"
+	if plan.ServiceScope == "user" {
+		config, err := os.UserConfigDir()
+		if err != nil || !filepath.IsAbs(config) {
+			return false
+		}
+		dir = filepath.Join(config, "systemd", "user")
+	}
+	if fragment != filepath.Join(dir, filepath.Base(want)) {
+		return false
+	}
+	target, err := os.Readlink(fragment)
+	return err == nil && target == want
 }
 
 // 校验落盘内容和加载来源，避免同名服务、外部覆盖或待重载文件改变实际启动对象。

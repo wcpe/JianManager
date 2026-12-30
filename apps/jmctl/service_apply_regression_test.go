@@ -36,8 +36,11 @@ func mockService(t *testing.T, platform string) *mockRegistration {
 	require.NoError(t, writeJmctlManifest(root, &jmctlManifest{SchemaVersion: 1, DeploymentID: deploymentID(root), ServiceScope: "system", Revision: 1, Components: []jmctlManifestComponent{c}}))
 	fake := &mockRegistration{plan: plan, component: c, unitPath: plan.unitPath(), imagePath: plan.scmImagePath()}
 	oldCmd, oldInspect, oldRecovery := serviceApplyCommand, readSCMRegistration, configureSCMRecovery
+	oldPaths := checkServicePaths
+	checkServicePaths = func(ServiceRegistrationPlan) error { return nil }
 	t.Cleanup(func() {
 		serviceApplyCommand, readSCMRegistration, configureSCMRecovery = oldCmd, oldInspect, oldRecovery
+		checkServicePaths = oldPaths
 	})
 	readSCMRegistration = func(name string) (scmRegistration, error) {
 		require.Equal(t, plan.ServiceName, name)
@@ -57,6 +60,11 @@ func mockService(t *testing.T, platform string) *mockRegistration {
 	serviceApplyCommand = func(ctx context.Context, exe string, args ...string) ([]byte, error) {
 		require.NoError(t, ctx.Err())
 		require.NotContains(t, strings.Join(args, " "), "\x00")
+		if fake.plan.ServiceScope == "user" {
+			require.Equal(t, "systemctl", exe)
+			require.Equal(t, "--user", args[0])
+			args = args[1:]
+		}
 		if args[0] == "show" {
 			require.Equal(t, "systemctl", exe)
 			require.Equal(t, plan.ServiceName+".service", args[1])
@@ -205,11 +213,16 @@ func TestManagedRegistrationAutoStart(t *testing.T) {
 	}
 	f := mockService(t, runtime.GOOS)
 	root := f.plan.InstallRoot
+	// 升级记录重读后值相同、指针不同，不能据此认定组件在操作中被替换。
+	m, err := loadJmctlManifest(root)
+	require.NoError(t, err)
+	m.Components[0].PreviousVersion = &upgradeRevision{}
+	require.NoError(t, writeJmctlManifest(root, m))
 	ctx := t.Context()
 	require.ErrorIs(t, verifyRegisteredTarget(ctx, root, f.component), ErrServiceTargetUnknown)
 	bad := f.plan
 	bad.ProgramPath += ".modified"
-	_, err := ApplyServiceRegistrationPlan(ctx, bad, ServiceApplyActionApply, false, 0)
+	_, err = ApplyServiceRegistrationPlan(ctx, bad, ServiceApplyActionApply, false, 0)
 	require.ErrorIs(t, err, ErrServiceNotManaged)
 	for _, action := range []ServiceApplyAction{"", ServiceApplyActionStart, ServiceApplyActionStop, ServiceApplyActionRestart} {
 		_, err = ApplyManagedService(ctx, ServiceApplyRequest{Root: root, Role: "cp", Action: action})
@@ -225,8 +238,94 @@ func TestManagedRegistrationAutoStart(t *testing.T) {
 		require.True(t, result.Changed)
 		manifest, err := loadJmctlManifest(root)
 		require.NoError(t, err)
+		require.NotNil(t, manifest.Components[0].PreviousVersion)
 		require.Equal(t, action == ServiceApplyActionEnable, manifest.Components[0].AutoStart)
 		require.Equal(t, action == ServiceApplyActionDisable, manifest.Components[0].DisableAutostart)
+	}
+}
+
+func TestUserServiceRegistrationAndRecovery(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		t.Run(fmt.Sprintf("fail-%v", fail), func(t *testing.T) {
+			f := mockService(t, "linux")
+			f.component.ServiceScope = "user"
+			f.component.AutoStart = true
+			plan, err := buildServiceRegistrationPlan(f.plan.InstallRoot, f.component, "linux")
+			require.NoError(t, err)
+			require.Contains(t, plan.SystemdUnit, "WantedBy=default.target\n")
+			require.NotContains(t, plan.SystemdUnit, "multi-user.target")
+			f.plan = plan
+			if fail {
+				f.fail = "enable"
+				require.ErrorIs(t, f.apply(t, ServiceApplyActionApply), os.ErrPermission)
+				require.Equal(t, []string{"link", "daemon-reload", "enable", "disable", "daemon-reload"}, f.mutations)
+				require.False(t, f.registered)
+				return
+			}
+			require.NoError(t, f.apply(t, ServiceApplyActionApply))
+			require.True(t, f.registered && f.auto)
+			require.NoError(t, f.apply(t, ServiceApplyActionDisable))
+			require.True(t, f.registered && !f.auto)
+			require.NoError(t, f.apply(t, ServiceApplyActionEnable))
+			require.NoError(t, f.apply(t, ServiceApplyActionRemove))
+			require.False(t, f.registered)
+		})
+	}
+}
+
+func TestRegistrationRejectsUnsupportedScopes(t *testing.T) {
+	root := t.TempDir()
+	c := jmctlManifestComponent{Role: "control-plane", ProgramPath: "cp/control-plane", ServiceScope: "user"}
+	_, err := buildServiceRegistrationPlan(root, c, "windows")
+	require.ErrorIs(t, err, ErrServiceUnsupported)
+	c.ServiceScope = "unknown"
+	_, err = buildServiceRegistrationPlan(root, c, "linux")
+	require.ErrorIs(t, err, ErrServiceUnsupported)
+}
+
+func TestUserServiceDoesNotFallbackToSystem(t *testing.T) {
+	f := mockService(t, "linux")
+	f.plan.ServiceScope = "user"
+	calls := 0
+	serviceApplyCommand = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		calls++
+		require.Equal(t, "systemctl", name)
+		require.Equal(t, []string{"--user", "show"}, args[:2])
+		return nil, os.ErrPermission
+	}
+	require.ErrorIs(t, f.apply(t, ServiceApplyActionApply), os.ErrPermission)
+	require.Equal(t, 1, calls)
+}
+
+func TestRegistrationRejectsUnsafeSystemPaths(t *testing.T) {
+	f := mockService(t, "linux")
+	checkServicePaths = func(plan ServiceRegistrationPlan) error {
+		require.Equal(t, f.plan, plan)
+		return ErrServicePermission
+	}
+	require.ErrorIs(t, f.apply(t, ServiceApplyActionApply), ErrServicePermission)
+	require.NoFileExists(t, f.plan.unitPath())
+	f.registered = true
+	require.ErrorIs(t, f.apply(t, ServiceApplyActionEnable), ErrServicePermission)
+	require.Empty(t, f.mutations)
+}
+
+func TestServicePlanGRPCBind(t *testing.T) {
+	root := t.TempDir()
+	for _, platform := range []string{"linux", "windows"} {
+		for _, addr := range []string{"127.0.0.1", "::1"} {
+			c := jmctlManifestComponent{Role: "control-plane", ProgramPath: "cp/control-plane", GRPCBind: addr}
+			plan, err := buildServiceRegistrationPlan(root, c, platform)
+			require.NoError(t, err)
+			require.Contains(t, plan.Environment, "JIANMANAGER_JMCTL_GRPC_BIND="+addr)
+			if platform == "linux" {
+				require.Contains(t, plan.SystemdUnit, `Environment="JIANMANAGER_JMCTL_GRPC_BIND=`+addr+`"`)
+			}
+		}
+		for _, addr := range []string{"localhost", "127.0.0.1:9100", "127.0.0.1\nBAD=1"} {
+			_, err := buildServiceRegistrationPlan(root, jmctlManifestComponent{Role: "control-plane", ProgramPath: "cp/control-plane", GRPCBind: addr}, platform)
+			require.Error(t, err)
+		}
 	}
 }
 

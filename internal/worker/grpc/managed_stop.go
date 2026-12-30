@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -28,7 +29,8 @@ type managedStopGate struct {
 
 type managedBotController interface {
 	SetManagedStopping(bool)
-	ManagedStopSnapshot() ([]bot.ManagedStopShard, bool)
+	ManagedStopSnapshot(context.Context) ([]bot.ManagedStopShard, bool)
+	StopManagedShard(context.Context, bot.ManagedStopShard) error
 }
 
 // SetManagedStopping 暂停或恢复反向隧道业务和本机 Bot 自动拉起。
@@ -47,7 +49,7 @@ func (s *Server) SetManagedStopping(stopping bool) {
 
 // ManagedStopEvidence 只读当前进程管理的分片和实际在途的任务。
 // 返回值最后一项表示证据是否完整，缺少管理能力时不能把 Bot 视为空载。
-func (s *Server) ManagedStopEvidence() ([]process.StopTargetEvidence, []process.StopTaskEvidence, bool) {
+func (s *Server) ManagedStopEvidence(ctx context.Context) ([]process.StopTargetEvidence, []process.StopTaskEvidence, bool) {
 	g := &s.stopGate
 	g.mu.Lock()
 	tasks := make([]process.StopTaskEvidence, 0, len(g.active))
@@ -66,15 +68,44 @@ func (s *Server) ManagedStopEvidence() ([]process.StopTargetEvidence, []process.
 	if !ok {
 		return nil, tasks, false
 	}
-	shards, known := controller.ManagedStopSnapshot()
+	shards, known := controller.ManagedStopSnapshot(ctx)
+	return managedBotTargets(shards), tasks, known
+}
+
+func managedBotTargets(shards []bot.ManagedStopShard) []process.StopTargetEvidence {
 	targets := make([]process.StopTargetEvidence, 0, len(shards))
 	for _, shard := range shards {
 		targets = append(targets, process.StopTargetEvidence{
 			ID: fmt.Sprintf("bot-shard-%d", shard.Index), Name: fmt.Sprintf("Bot 分片 %d", shard.Index),
 			Generation: shard.Generation, PID: shard.PID, Active: true, BotShards: 1, BotConnections: shard.Connections,
+			BotSessions: slices.Clone(shard.Sessions),
 		})
 	}
-	return targets, tasks, known
+	return targets
+}
+
+// StopManagedBots 在实例收尾之后重新核对所有分片，避免慢速保存期间发生的会话变化被忽略。
+func (s *Server) StopManagedBots(ctx context.Context, expected []process.StopTargetEvidence) error {
+	// 任务锁与事件锁不嵌套，各自只读准入位、在途计数或管理器指针。所有分片 RPC 在锁外。
+	s.stopGate.mu.Lock()
+	paused := s.stopGate.stopping && len(s.stopGate.active) == 0
+	s.stopGate.mu.Unlock()
+	s.botEventMu.Lock()
+	controller, _ := s.botMgr.(managedBotController)
+	s.botEventMu.Unlock()
+	if !paused || controller == nil || len(expected) == 0 {
+		return fmt.Errorf("Bot 停机准备已失效")
+	}
+	shards, known := controller.ManagedStopSnapshot(ctx)
+	if !known || !reflect.DeepEqual(expected, managedBotTargets(shards)) {
+		return fmt.Errorf("Bot 负载已变化")
+	}
+	for _, shard := range shards {
+		if err := controller.StopManagedShard(ctx, shard); err != nil {
+			return fmt.Errorf("Bot 分片 %d 停止未核实: %w", shard.Index, err)
+		}
+	}
+	return ctx.Err()
 }
 
 func (g *managedStopGate) begin(method string, req any) (func(), error) {

@@ -1,0 +1,222 @@
+package main
+
+import (
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/wcpe/JianManager/internal/worker/register"
+)
+
+var backupQQKey = regexp.MustCompile("^qq-[a-z0-9_-]+[.]key$")
+
+func localSnapshotPath(path string) (string, error) {
+	if strings.ContainsAny(path, "\r\n\x00") || strings.Contains(path, "://") || strings.HasPrefix(path, "//") || strings.HasPrefix(path, `\\`) {
+		return "", errors.New("快照仅支持本机目录")
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	if err := checkBackupVolume(abs); err != nil {
+		return "", err
+	}
+	if err := rejectInstallLinks(abs); err != nil {
+		return "", err
+	}
+	return abs, nil
+}
+
+func ensureBackupIndex(index string) error {
+	if _, err := localSnapshotPath(filepath.Dir(index)); err != nil {
+		return err
+	}
+	for _, path := range []string{filepath.Dir(index), index} {
+		if err := rejectInstallLinks(path); err != nil {
+			return err
+		}
+		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+			if err := makeInstallPrivateDir(path); err != nil {
+				return err
+			}
+		}
+		if err := checkBackupPrivate(path); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func readBackupMetadata(path string) ([]byte, error) {
+	if err := rejectInstallLinks(path); err != nil {
+		return nil, err
+	}
+	if err := checkBackupPrivate(filepath.Dir(path)); err != nil {
+		return nil, err
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > 4<<20 {
+		return nil, errors.New("快照元数据文件无效")
+	}
+	return os.ReadFile(path)
+}
+
+// 明确列举受管文件。既不遍历业务数据目录，也不以快照清单或 YAML 中的路径决定读写目标。
+func (b backupTarget) collect(src, dst string) (map[string]string, error) {
+	input, err := os.OpenRoot(src)
+	if err != nil {
+		return nil, err
+	}
+	defer input.Close()
+	var output *os.Root
+	if dst != "" {
+		output, err = os.OpenRoot(dst)
+		if err != nil {
+			return nil, err
+		}
+		defer output.Close()
+	}
+	files := map[string]string{}
+	for _, t := range b.services {
+		c := t.Component
+		paths := []string{c.ConfigPath}
+		etc := c.DataPath + "/etc/"
+		if c.Role == "worker" {
+			paths = append(paths, etc+"node-identity.json", etc+"node-binding.json")
+		} else {
+			paths = append(paths, etc+"jmctl-jwt.key", etc+"ws-token-secret.key", etc+"client-key-enc.key")
+			for _, suffix := range []string{"", "-shm", "-wal", "-journal"} {
+				paths = append(paths, c.DataPath+"/jianmanager.db"+suffix)
+			}
+			qq, err := jmctlSafePath(src, etc+"qq")
+			if err != nil {
+				return nil, err
+			}
+			entries, err := os.ReadDir(qq)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return nil, err
+			}
+			for _, e := range entries {
+				if backupQQKey.MatchString(e.Name()) {
+					paths = append(paths, etc+"qq/"+e.Name())
+				}
+			}
+		}
+		for _, rel := range paths {
+			digest, err := copyBackupFile(input, output, rel)
+			if err != nil {
+				return nil, fmt.Errorf("核对文件 %s 失败: %w", rel, err)
+			}
+			if digest != "" {
+				files[rel] = digest
+			}
+		}
+	}
+	return files, nil
+}
+
+func copyBackupFile(src, dst *os.Root, rel string) (string, error) {
+	if _, err := jmctlSafePath(src.Name(), rel); err != nil {
+		return "", err
+	}
+	name := filepath.FromSlash(rel)
+	before, err := src.Lstat(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !before.Mode().IsRegular() || isInstallLink(before) {
+		return "", errors.New("拒绝链接或非普通文件")
+	}
+	in, err := src.Open(name)
+	if err != nil {
+		return "", err
+	}
+	defer in.Close()
+	info, err := in.Stat()
+	if err != nil || !os.SameFile(before, info) {
+		return "", errors.New("文件已变化")
+	}
+	if err := checkBackupHandle(in, info); err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	var w io.Writer = h
+	var out *os.File
+	if dst != nil {
+		if err := dst.MkdirAll(filepath.Dir(name), 0700); err != nil {
+			return "", err
+		}
+		out, err = dst.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if err != nil {
+			return "", err
+		}
+		w = io.MultiWriter(out, h)
+	}
+	n, err := io.Copy(w, io.LimitReader(in, info.Size()))
+	if out != nil {
+		if err == nil {
+			err = out.Sync()
+		}
+		err = errors.Join(err, out.Close())
+	}
+	if err != nil {
+		return "", err
+	}
+	after, err := src.Lstat(name)
+	if err != nil || !os.SameFile(info, after) || info.Size() != n || after.Size() != n || !info.ModTime().Equal(after.ModTime()) {
+		return "", errors.New("复制期间文件已变化")
+	}
+	return fmt.Sprintf("%x", h.Sum(nil)), nil
+}
+
+func (b backupTarget) validateContents(dir string) error {
+	for _, t := range b.services {
+		c := t.Component
+		etc := filepath.Join(dir, c.DataPath, "etc")
+		if c.Role == "control-plane" {
+			var cfg installCPConfig
+			if err := readInstallConfig(dir, c, &cfg); err != nil {
+				return err
+			}
+			data := componentDataRoot(t)
+			if cfg.DataDir != data || cfg.Database.Driver != "sqlite" || cfg.Database.DSN != filepath.Join(data, "jianmanager.db") {
+				return errors.New("仅支持受管面板的标准 SQLite 路径，外部数据库需单独备份")
+			}
+			key, err := os.ReadFile(filepath.Join(etc, "jmctl-jwt.key"))
+			if err != nil || !validInstallJWTKey(key) {
+				return errors.New("面板签名密钥缺失或异常")
+			}
+			continue
+		}
+		var cfg installWorkerConfig
+		if err := readInstallConfig(dir, c, &cfg); err != nil {
+			return err
+		}
+		if cfg.Name != c.NodeName || cfg.DataDir != componentDataRoot(t) || cfg.ControlPlane != c.ControlPlaneAddress ||
+			cfg.EnrollTokenFile != filepath.Join(componentDataRoot(t), "etc", "jmctl-enroll.token") ||
+			cfg.GRPC.TLS.Enabled != (c.TLSMode == "tls") || cfg.GRPC.TLS.ServerName != c.TLSServerName {
+			return errors.New("Worker 配置与受管节点或面板绑定不符")
+		}
+		id, idErr := register.LoadIdentity(etc)
+		binding, bindErr := register.LoadBinding(etc)
+		if idErr != nil || bindErr != nil || (id == nil) != (binding == nil) || (id == nil && c.InstallPhase != "pending-enrollment") {
+			return fmt.Errorf("Worker %s 身份或绑定不完整", c.NodeName)
+		}
+		if id != nil && ((id.NodeName == "" || localImportedName(id.NodeName) != c.NodeName) || binding.ControlPlane != c.ControlPlaneAddress ||
+			binding.TLSEnabled != cfg.GRPC.TLS.Enabled || binding.ServerName != c.TLSServerName || binding.CAFingerprint != c.TLSMaterialFingerprint) {
+			return fmt.Errorf("Worker %s 身份或绑定与部署不符", c.NodeName)
+		}
+	}
+	return nil
+}

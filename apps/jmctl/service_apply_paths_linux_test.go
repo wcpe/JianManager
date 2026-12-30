@@ -1,0 +1,105 @@
+package main
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestRootServicePaths(t *testing.T) {
+	f := mockService(t, "linux")
+	p := f.plan
+	data := filepath.Join(p.WorkingDirectory, "data")
+	require.NoError(t, os.MkdirAll(filepath.Join(data, "etc"), 0700))
+	if os.Geteuid() != 0 {
+		// 普通用户所有的程序不能交给系统管理器以 root 启动。
+		require.ErrorIs(t, validateServicePaths(p), ErrServicePermission)
+		p.ServiceScope = "user"
+		require.NoError(t, validateServicePaths(p))
+		return
+	}
+	require.NoError(t, validateServicePaths(p))
+	require.NoError(t, checkUnitFile(p, true))
+	for _, path := range []string{p.InstallRoot, p.WorkingDirectory, filepath.Dir(p.ProgramPath), p.ProgramPath, p.Arguments[0], data, p.unitPath(), jmctlManifestPath(p.InstallRoot)} {
+		info, err := os.Stat(path)
+		require.NoError(t, err)
+		require.NoError(t, os.Chmod(path, info.Mode().Perm()|0o020))
+		require.ErrorIs(t, validateServicePaths(p), ErrServicePermission, path)
+		require.NoError(t, os.Chmod(path, info.Mode().Perm()))
+	}
+	require.NoError(t, validateServicePaths(p))
+	require.NoError(t, os.Remove(p.unitPath()))
+	require.NoError(t, os.Symlink(p.ProgramPath, p.unitPath()))
+	require.ErrorIs(t, validateServicePaths(p), ErrServicePermission)
+}
+
+func TestUserServiceLifecycle(t *testing.T) {
+	f := mockService(t, "linux")
+	m, err := loadJmctlManifest(f.plan.InstallRoot)
+	require.NoError(t, err)
+	m.ServiceScope, m.Components[0].ServiceScope = "user", "user"
+	require.NoError(t, writeJmctlManifest(f.plan.InstallRoot, m))
+	f.plan, err = BuildServiceRegistrationPlan(m.InstallRoot, m.Components[0])
+	require.NoError(t, err)
+	_, err = ApplyManagedService(t.Context(), ServiceApplyRequest{Root: m.InstallRoot, Role: "cp", Action: ServiceApplyActionApply})
+	require.NoError(t, err)
+	require.NoError(t, verifyRegisteredTarget(t.Context(), m.InstallRoot, m.Components[0]))
+	old := lifecycleCommand
+	t.Cleanup(func() { lifecycleCommand = old })
+	unit := serviceTarget{Name: "control-plane", Unit: f.plan.ServiceName, Managed: true, Scope: "user"}
+	var operations []string
+	lifecycleCommand = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		require.Equal(t, "systemctl", name)
+		require.Equal(t, "--user", args[0])
+		require.Equal(t, unit.Unit, args[2])
+		if args[1] == "show" {
+			if f.running {
+				return []byte("LoadState=loaded\nActiveState=active\nMainPID=42\n"), nil
+			}
+			return []byte("LoadState=loaded\nActiveState=inactive\nMainPID=0\n"), nil
+		}
+		operations = append(operations, args[1])
+		f.running = args[1] == "start"
+		return nil, nil
+	}
+	for _, action := range []serviceAction{serviceStart, serviceRestart, serviceStop} {
+		_, err := manageService(t.Context(), unit, action, time.Second)
+		require.NoError(t, err)
+	}
+	require.Equal(t, []string{"start", "stop", "start", "stop"}, operations)
+}
+
+func TestUserServiceLinkedFragment(t *testing.T) {
+	f := mockService(t, "linux")
+	f.component.ServiceScope, f.component.AutoStart = "user", true
+	var err error
+	f.plan, err = BuildServiceRegistrationPlan(f.plan.InstallRoot, f.component)
+	require.NoError(t, err)
+	config := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", config)
+	// systemd 257 报告的是 link 创建的链接本身。模拟此时和 enable 后的同一路径。
+	link := filepath.Join(config, "systemd", "user", filepath.Base(f.plan.unitPath()))
+	require.NoError(t, os.MkdirAll(filepath.Dir(link), 0o700))
+	require.NoError(t, os.Symlink(f.plan.unitPath(), link))
+	f.unitPath = link
+	require.NoError(t, f.apply(t, ServiceApplyActionApply))
+	require.True(t, f.registered && f.auto)
+	f.mutations = nil
+
+	other := filepath.Join(t.TempDir(), filepath.Base(link))
+	require.NoError(t, os.Symlink(f.plan.unitPath(), other))
+	f.unitPath = other
+	require.ErrorIs(t, f.apply(t, ServiceApplyActionRemove), ErrServiceNotManaged)
+	f.unitPath = link
+	require.NoError(t, os.Remove(link))
+	require.NoError(t, os.Symlink(other, link))
+	require.ErrorIs(t, f.apply(t, ServiceApplyActionRemove), ErrServiceNotManaged)
+	require.NoError(t, os.Remove(link))
+	require.NoError(t, os.WriteFile(link, []byte(f.plan.SystemdUnit), 0o644))
+	require.ErrorIs(t, f.apply(t, ServiceApplyActionRemove), ErrServiceNotManaged)
+	require.Empty(t, f.mutations)
+}

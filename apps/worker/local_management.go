@@ -56,7 +56,8 @@ type workerLocalManagementHandler struct {
 	nodeUUID       string
 	tunnelOnline   func() bool
 	takeoverFailed bool
-	extra          func() ([]process.StopTargetEvidence, []process.StopTaskEvidence, bool)
+	extra          func(context.Context) ([]process.StopTargetEvidence, []process.StopTaskEvidence, bool)
+	stopBots       func(context.Context, []process.StopTargetEvidence) error
 	setStopping    func(bool)
 	shutdown       func()
 
@@ -153,13 +154,15 @@ func (h *workerLocalManagementHandler) snapshot(ctx context.Context) process.Sto
 		return process.StopPreflightEvidence{}
 	}
 	e := h.manager.SnapshotStop(ctx)
-	bots, tasks, known := h.extra()
+	bots, tasks, known := h.extra(ctx)
 	e.LoadKnown = e.LoadKnown && known
 	e.LoadFresh = e.LoadFresh && ctx.Err() == nil
 	e.Tasks = append(e.Tasks, tasks...)
 	for _, bot := range bots {
-		if bot.Active {
-			bot.BlockReason = "Bot 退出结果无法安全核实，请先通过面板处理"
+		if h.stopBots == nil || !bot.Active || bot.ProcessType != "" || bot.BotShards != 1 ||
+			bot.PID <= 0 || bot.Generation == "" || bot.BotConnections < 0 ||
+			(bot.BotConnections > 0 && len(bot.BotSessions) == 0) {
+			bot.BlockReason = "Bot 分片归属、会话或停止能力未核实，请重新预检"
 		}
 		e.Targets = append(e.Targets, bot)
 	}
@@ -187,7 +190,9 @@ func (h *workerLocalManagementHandler) previewStop(ctx context.Context) *workerS
 		case process.ProcessTypeDocker:
 			p.Interruptions = append(p.Interruptions, fmt.Sprintf("%s（Docker，容器 %s）", label, target.ContainerID))
 		default:
-			p.Interruptions = append(p.Interruptions, fmt.Sprintf("%s（Bot，%d 个分片，%d 个连接）", label, target.BotShards, target.BotConnections))
+			if target.BotConnections > 0 {
+				p.Interruptions = append(p.Interruptions, fmt.Sprintf("%s（PID %d，%d 个连接，会话摘要 %s）", label, target.PID, target.BotConnections, strings.Join(target.BotSessions, "、")))
+			}
 		}
 	}
 	h.preview = p
@@ -259,14 +264,27 @@ func (h *workerLocalManagementHandler) commit(ctx context.Context) (any, error) 
 	h.stopping.Store(true)
 	ctxStop, cancel := context.WithTimeout(ctx, workerStopTimeout)
 	defer cancel()
+	// 快照先列实例，再附加实际存活的 Bot 分片。实例停止后保留记录，分片收尾后必须消失。
+	var bots []process.StopTargetEvidence
 	for _, target := range current.Targets {
 		if !target.Active || target.ProcessType == process.ProcessTypeDaemon {
+			continue
+		}
+		if target.BotShards > 0 && target.ProcessType == "" {
+			bots = append(bots, target)
 			continue
 		}
 		if _, err := h.manager.StopManagedTarget(ctxStop, target); err != nil {
 			h.release()
 			return nil, stopUnavailable("停机未完成，" + target.ID + " 的退出结果未核实。请通过面板检查已停止及剩余实例")
 		}
+	}
+	if len(bots) > 0 {
+		if ctxStop.Err() != nil || h.stopBots(ctxStop, bots) != nil {
+			h.release()
+			return nil, stopUnavailable("Bot 分片或会话的退出未核实。请检查已停止及剩余负载，禁止自动重启")
+		}
+		current.Targets = current.Targets[:len(current.Targets)-len(bots)]
 	}
 	if !verifiedWorkerStop(current, h.snapshot(ctxStop)) || ctxStop.Err() != nil {
 		h.release()

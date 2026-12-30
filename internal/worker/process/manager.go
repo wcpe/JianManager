@@ -200,12 +200,12 @@ type Manager struct {
 	// 由孤儿扫描每轮经 SetForeignRuntimes 写入（60s 一拍），心跳每拍经 GetAllInstanceStates 读取
 	// 填充快照（避免心跳自己每拍全机枚举进程）。key=实例 UUID；空/nil 表示无漂移。由 mu 保护。
 	foreignRuntimes map[string]ForeignRuntime
-	// takeoverPending 记录「启动接管首拨失败、仍由后台按序列重试」的实例（见 recover_orphan.go）。
+	// takeoverPending 记录后台重试或正在周期收养的实例（见 recover_orphan.go）。
 	//
-	// 这些实例**尚未进入 instances 表**，但磁盘上确有属于本平台的活进程对（wrapper + Java）。
+	// 这些实例尚未登记或仍在完成登记后的 cgroup 隔离，磁盘上确有活进程对（wrapper + Java）。
 	// 运行期孤儿扫描若不知情，会踩两个坑：①第 0 相自动收养并发拨号，与接管重试争抢 wrapper 只保留
 	// 最新一条的控制连接；②direct 相把它们的进程判为「无主进程」，auto 档直接强杀在跑的服务器。
-	// 故在此显式声明「该实例由启动接管负责，扫描让路」，接管收尾（成功登记 / 失败落审计）后撤销。
+	// 接管收尾（完成隔离或失败落审计）后撤销，停机预检也要等到此时才能放行。
 	// 由 mu 保护。
 	takeoverPending map[string]takeoverPeer
 	// takeoverWG 跟踪后台接管重试协程，供测试与关闭路径等待其收敛。
@@ -1111,15 +1111,15 @@ func (m *Manager) startContext(ctx context.Context, uuid string, manual bool) er
 		return err
 	}
 	defer inst.operationMu.Unlock()
-	return m.startWithPolicy(ctx, uuid, inst, manual)
+	return m.startWithPolicy(ctx, uuid, inst, manual, nil)
 }
 
 // startLocked 在已持有实例生命周期锁时启动实例。
 func (m *Manager) startLocked(ctx context.Context, uuid string, inst *Instance) error {
-	return m.startWithPolicy(ctx, uuid, inst, false)
+	return m.startWithPolicy(ctx, uuid, inst, false, nil)
 }
 
-func (m *Manager) startWithPolicy(ctx context.Context, uuid string, inst *Instance, manual bool) error {
+func (m *Manager) startWithPolicy(ctx context.Context, uuid string, inst *Instance, manual bool, retry func(IProcessCommand) bool) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -1131,6 +1131,11 @@ func (m *Manager) startWithPolicy(ctx context.Context, uuid string, inst *Instan
 	if !exists || current != inst {
 		m.mu.Unlock()
 		return fmt.Errorf("实例 %s 不存在或已被替换", uuid)
+	}
+	// 自动重试必须等到取得生命周期锁才复核策略和代次，防止排队或停机准备期间旧代被替换。
+	if retry != nil && (inst.State != StateCrashed || !retry(inst.strategy) || !m.autoRestartAllowed(uuid)) {
+		m.mu.Unlock()
+		return nil
 	}
 	if inst.backupOp != backupIdle {
 		m.mu.Unlock()
@@ -1203,10 +1208,15 @@ func (m *Manager) startWithPolicy(ctx context.Context, uuid string, inst *Instan
 	// 启动前实时内存闸（先于 Java 预检——对所有 processType 普适）：
 	// 可用内存不足以再塞下这个实例即拒绝，保持原状态返回明确错误。
 	// docker 模式同样过闸（容器内存也吃宿主，按 MemLimitMB 估算）。
+	beforeAdmission := inst.strategy
 	requiredMB, err := m.reserveMemoryLocked(ctx, inst)
 	if err != nil {
 		m.mu.Unlock()
 		return err
+	}
+	if retry != nil && (inst.strategy != beforeAdmission || !m.autoRestartAllowed(uuid)) {
+		m.mu.Unlock()
+		return nil
 	}
 	if inst.State != StateStopped && inst.State != StateCrashed || inst.backupOp != backupIdle || inst.strategyStale {
 		m.mu.Unlock()
@@ -1956,7 +1966,7 @@ func (m *Manager) StopAll() {
 
 // RecoverDaemonInstances 在 Worker 重启后扫描 PID 目录，恢复仍存活的 daemon wrapper 连接。
 // 对每个 PID 文件：wrapper pid 存活且 socket 可达则 reconnect 并登记实例为 RUNNING；
-// 否则删除 PID 文件与残留 socket（清理）。
+// 只清理已核实退出的记录，归属或存活状态不明时保留 PID 文件供停机前核对。
 // 平台重启后通过 PID 文件重新连接已有 daemon。
 //
 // **两阶段执行（可用性缺陷修复）**：把旧实现的「初拨 + 就地 127s 递增重试」拆成
@@ -1994,13 +2004,21 @@ func (m *Manager) RecoverDaemonInstances() (int, error) {
 
 		rec, err := daemon.NewPIDFile(pidPath).ReadRecord()
 		if err != nil {
-			slog.Warn("读取 PID 文件失败，清理", "path", pidPath, "error", err)
-			_ = os.Remove(pidPath)
+			slog.Warn("读取 PID 文件失败，保留记录等待核对", "path", pidPath, "error", err)
+			continue
+		}
+		if instanceUUID == "" || (rec.InstanceUUID != "" && rec.InstanceUUID != instanceUUID) {
+			slog.Warn("PID 文件归属不符，保留记录等待核对", "path", pidPath)
+			continue
+		}
+		wrapperAlive, err := m.probePID(rec.WrapperPID)
+		if err != nil || rec.WrapperPID <= 0 {
+			slog.Warn("无法确认 wrapper 进程状态，保留记录等待核对", "instanceId", instanceUUID, "wrapperPid", rec.WrapperPID, "error", err)
 			continue
 		}
 
 		// wrapper 不存活：先看 Java 是否还在。
-		if rec.WrapperPID <= 0 || !m.pidAlive(rec.WrapperPID) {
+		if !wrapperAlive {
 			// wrapper 已死但 Java 仍活：**启动期不再强杀**（语义修订）。
 			//
 			// 旧行为按 PID 记录强杀 Java 树，理由是「wrapper 一走就再没人能
@@ -2013,9 +2031,16 @@ func (m *Manager) RecoverDaemonInstances() (int, error) {
 			// 故与的 `warn` 默认策略同口径：**只观测、保留 PID 文件**，交由周期孤儿扫描
 			// （按 policy 处置，默认 warn 仅告警）与的接管流程处理；显式 `auto` 策略仍由
 			// 周期扫描负责强杀，启动路径不再有任何静默破坏。
-			if rec.JavaPID > 0 && rec.JavaPID != rec.WrapperPID && m.pidAlive(rec.JavaPID) {
-				m.observeOrphanAtStartup(instanceUUID, rec, "startup_wrapper_gone_java_alive")
-				continue
+			if rec.JavaPID > 0 && rec.JavaPID != rec.WrapperPID {
+				alive, err := m.probePID(rec.JavaPID)
+				if err != nil {
+					slog.Warn("无法确认业务进程状态，保留记录等待核对", "instanceId", instanceUUID, "javaPid", rec.JavaPID, "error", err)
+					continue
+				}
+				if alive {
+					m.observeOrphanAtStartup(instanceUUID, rec, "startup_wrapper_gone_java_alive")
+					continue
+				}
 			}
 			m.captureDaemonOOM(instanceUUID, rec.Generation, rec.WrapperPID, 0)
 			slog.Info("daemon wrapper 已不存活，清理残留", "instanceId", rec.InstanceUUID, "wrapperPid", rec.WrapperPID)

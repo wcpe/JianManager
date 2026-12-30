@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -54,19 +54,28 @@ func parseInstallCLIArgs(args []string) (installCLIArgs, error) {
 	fs.BoolVar(&out.tls.Enabled, "grpc-tls", false, "grpc-tls")
 	fs.IntVar(&out.options.WSPort, "ws-port", 0, "ws-port")
 	fs.IntVar(&out.options.HTTPPort, "http-port", 0, "http-port")
+	bindTargetValue(fs, "grpc-bind", "gRPC 监听 IP", &out.options.GRPCBind)
 	fs.IntVar(&out.options.GRPCPort, "grpc-port", 0, "grpc-port")
-	scope := fs.String("scope", "system", "服务范围")
+	scope := fs.String("scope", "", "服务范围")
 	if err := fs.Parse(args); err != nil {
 		return out, err
 	}
 	if fs.NArg() != 0 || (out.mode != InstallAll && out.mode != InstallWorker && out.mode != InstallCP) {
 		return out, errors.New("请指定一种安装模式 all、cp 或 worker")
 	}
-	if *scope != "system" {
-		return out, errors.New("当前仅支持系统级服务")
+	if *scope != "" && *scope != "system" && (*scope != "user" || runtime.GOOS != "linux") {
+		return out, errors.New("服务范围应为 system 或 Linux 下的 user")
+	}
+	out.options.Scope = *scope
+	if out.options.GRPCBind != "" && (net.ParseIP(out.options.GRPCBind) == nil || out.mode == InstallWorker) {
+		return out, errors.New("--grpc-bind 仅可指定面板监听 IP")
 	}
 	if out.destination == "" {
-		return out, errors.New("请用 --dir 指定安装目录")
+		root, err := defaultInstallRoot()
+		if err != nil {
+			return out, err
+		}
+		out.destination = root
 	}
 	remote := out.online || out.version != "" || out.baseURL != ""
 	if out.source != "" && remote {
@@ -116,7 +125,7 @@ func runJmctlInstall(args []string) error {
 	if _, err = ValidateTLSInstall(o.tls, o.mode != InstallWorker); err != nil {
 		return fmt.Errorf("TLS 安装预检失败: %w", err)
 	}
-	root, err := filepath.Abs(o.destination)
+	root, err := expandInstallRoot(o.destination)
 	if err != nil {
 		return err
 	}
@@ -129,17 +138,18 @@ func runJmctlInstall(args []string) error {
 	if err != nil && !errors.Is(err, errJmctlManifestNotFound) {
 		return fmt.Errorf("%w: %v", errRefused, err)
 	}
-	if m != nil && o.online {
-		for _, c := range m.Components {
-			if c.Role != "jmctl" {
-				continue
-			}
-			if c.SourceType != "online" && !hasOption(args, "--online") {
-				return fmt.Errorf("%w: 原安装为离线来源，请提供原离线包或 --source", errContinue)
-			}
-			if o.version == "" {
-				o.version = c.Version
-			}
+	if m == nil && o.options.Scope == "" {
+		o.options.Scope = defaultServiceScope()
+	}
+	if m != nil && m.PendingUpgrade != nil {
+		return fmt.Errorf("%w: 升级未完成，请先核对版本和服务", errRefused)
+	}
+	if ref, ok := installReference(m, o); ok && o.online {
+		if ref.SourceType != "online" && !hasOption(args, "--online") {
+			return fmt.Errorf("%w: 原安装为离线来源，请提供原离线包或 --source", errContinue)
+		}
+		if o.version == "" {
+			o.version = ref.Version
 		}
 	}
 	var result InstallResult

@@ -34,7 +34,7 @@ Worker Node (Go) × 20~100
         └── ServerProbe 探针 jar (运行于游戏服 JVM, FR-010 监控见 ADR-014, 治理桥见 ADR-016)
 
 本机紧急（与 Agent 正交）：jmctl → daemon socket（FR-184/ADR-041；无 CP、无 jmat_）
-本机部署（FR-620）
+本机部署（FR-621）
     jmctl ┬→ Windows SCM / 系统级 systemd → CP、Worker 独立服务
           ├→ 本机 IPC → 组件状态与 Worker 停机检查
           └→ 安装制品（官方 HTTPS 发行源或本地离线包）
@@ -55,7 +55,7 @@ Worker Node (Go) × 20~100
 | jmagent（别名 `jm`） | Go 独立二进制 | 经 CP Agent API 的脚本/CI 入口（FR-385） |
 | IDE / MCP 客户端 | 任意 | 经 CP 内嵌 MCP（`/api/v1/mcp`，FR-389/489，ADR-077/096）持 jmat_ 调用：Streamable HTTP 无状态逐请求；SSE 兼容路径为长连 |
 | ~~mcp-bridge~~ | ~~Go 独立二进制~~ | ~~旧 stdio 适配（FR-386，已退役@FR-392）~~ |
-| jmctl | Go 独立二进制 | 本机安装与服务管理（FR-620 / ADR-123）、应急直连 daemon（FR-184 / ADR-041） |
+| jmctl | Go 独立二进制 | 本机安装与服务管理（FR-621 / ADR-123）、应急直连 daemon（FR-184 / ADR-041） |
 
 ## 3. 技术栈
 
@@ -1013,12 +1013,14 @@ Control Plane 新增一类**面向玩家公网**的 HTTP 分发端点（客户�
 
 ### 6.7 jmctl 本机管理与应急控制台（`apps/jmctl/`）
 
-#### 受管安装和服务（FR-620，[ADR-123](adr/123-jmctl-local-management.md)）
+#### 受管安装和服务（FR-621，[ADR-123](adr/123-jmctl-local-management.md)）
 
 - 轻量版在线安装按正式版本从官方 HTTPS 发行源获取 `manifest.json` 和所选制品，也可读取本地目录。full 单文件直接读取内嵌制品。安装前核对平台、版本、大小与 SHA-256。发行清单描述制品，本机 `install.json` 记录部署和组件归属，二者用途不同。
-- Windows SCM 和 Linux 系统级 systemd 分别托管 CP 和各 Worker。程序按版本存放，工作目录、配置和数据根按组件隔离。安装落盘、服务注册、进程启动、管理员初始化和节点接入分别判断。管理员在面板创建，节点身份由 Worker 持久化，反向隧道仍由 Worker 发起。
+- 受管安装默认写入当前用户的数据目录，允许指定独立安装根。Windows SCM 和 Linux 系统级或用户级 systemd 分别托管 CP 和各 Worker。程序按版本存放，工作目录、配置和数据根按组件隔离。安装落盘、服务注册、进程启动、管理员初始化和节点接入分别判断。管理员在面板创建，节点身份由 Worker 持久化，反向隧道仍由 Worker 发起。
 - 本机管理使用 Windows 命名管道或 Linux Unix 域套接字（`internal/localipc`），不增加 HTTP 端口。Worker 停机按目标和运行代次预检、准备、取消或提交。服务状态无法证明接管完成或负载为空。实机验证范围见[验收矩阵](specs/jmctl-local-management/spec.md#5-验收矩阵)。
-- 受管服务禁用旧自更新和回滚路径。对旧部署只读诊断，不依据进程名取得服务控制权。命令与操作顺序见[部署指南](DEPLOY.md)。
+- 整套服务操作先预览。停机预检区分 daemon 接管、direct 进程、Docker 容器和 Bot 分片。Worker 核对 Bot 心跳、分片代次和会话集合，按分片停止连接，复核清空并等待原进程退出。影响不明时拒绝继续。
+- 受管服务禁用旧自更新和回滚路径。`jmctl` 先核对制品和停机计划，按 CP、各 Worker、根工具顺序切换，定向操作仅处理选中组件。程序回退保留业务数据。旧部署只读发现，须单独确认停用旧启动方式后导入独立目录。
+- 账号管理由本机已校验的 CP 子命令执行。配置写入限制在端口和日志字段。停机备份和恢复在文件层核对部署、版本、摘要与身份绑定，不查询业务表。日常操作见[本机管理手册](wiki/cli.md)。
 
 #### 实例救援（FR-184，[ADR-041](adr/041-jmctl-emergency-console.md)）
 

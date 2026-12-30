@@ -35,7 +35,20 @@ const (
 type serviceTarget struct {
 	Name    string
 	Unit    string
+	Scope   string
 	Managed bool
+}
+
+// 旧系统服务的组件没有单独记录范围。未知范围不能回退到系统管理器。
+func validPlatformServiceScope(platform, scope string) bool {
+	return scope == "" || scope == "system" || (platform == "linux" && scope == "user")
+}
+
+func systemctlArgs(scope string, args ...string) []string {
+	if scope == "user" {
+		return append([]string{"--user"}, args...)
+	}
+	return args
 }
 
 type serviceOperationResult struct {
@@ -113,11 +126,14 @@ func manageService(ctx context.Context, target serviceTarget, action serviceActi
 }
 
 func issueServiceCommand(ctx context.Context, target serviceTarget, action serviceAction) error {
+	if !validPlatformServiceScope(runtime.GOOS, target.Scope) {
+		return ErrServiceUnsupported
+	}
 	var name string
 	var args []string
 	switch runtime.GOOS {
 	case "linux":
-		name, args = "systemctl", []string{string(action), target.Unit}
+		name, args = "systemctl", systemctlArgs(target.Scope, string(action), target.Unit)
 	case "windows":
 		name, args = "sc.exe", []string{string(action), target.Unit}
 	default:
@@ -139,12 +155,15 @@ func issueServiceCommand(ctx context.Context, target serviceTarget, action servi
 }
 
 func queryManagedService(ctx context.Context, target serviceTarget) (serviceStatus, error) {
+	if !validPlatformServiceScope(runtime.GOOS, target.Scope) {
+		return serviceStatus{}, ErrServiceUnsupported
+	}
 	if strings.TrimSpace(target.Name) == "" || strings.TrimSpace(target.Unit) == "" {
 		return serviceStatus{}, fmt.Errorf("%w: 缺少名称或服务标识", ErrServiceTargetUnknown)
 	}
 	switch runtime.GOOS {
 	case "linux":
-		out, err := lifecycleCommand(ctx, "systemctl", "show", target.Unit, "--property=ActiveState,MainPID,ActiveEnterTimestamp,LoadState", "--no-pager")
+		out, err := lifecycleCommand(ctx, "systemctl", systemctlArgs(target.Scope, "show", target.Unit, "--property=ActiveState,MainPID,ActiveEnterTimestamp,LoadState", "--no-pager")...)
 		if err != nil {
 			return serviceStatus{}, fmt.Errorf("查询 systemd 服务 %s 失败: %w", target.Unit, err)
 		}

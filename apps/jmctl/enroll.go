@@ -76,10 +76,13 @@ func enrollmentToken(o controlFlags) ([]byte, error) {
 }
 
 func enrollWorker(ctx context.Context, t componentTarget, o controlFlags) (any, error) {
+	if err := checkImportedOrigin(t.Root, t.Manifest); err != nil {
+		return nil, err
+	}
 	if err := verifyRegisteredTarget(ctx, t.Root, t.Component); err != nil {
 		return nil, err
 	}
-	u := serviceTarget{Name: t.Role, Unit: t.Component.ServiceName, Managed: true}
+	u := serviceTarget{Name: t.Role, Unit: t.Component.ServiceName, Scope: t.Component.ServiceScope, Managed: true}
 	st, err := queryManagedService(ctx, u)
 	if err != nil {
 		return nil, err

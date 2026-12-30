@@ -87,9 +87,17 @@ func parseWindowsServiceProgram(value string) string {
 }
 
 func jmctlSystemdEvidence() []jmctlExternalEvidence {
-	out, err := discoveryCommand("systemctl", "list-unit-files", "--type=service", "--no-pager", "--no-legend")
+	return append(systemdScopeEvidence("system"), systemdScopeEvidence("user")...)
+}
+
+func systemdScopeEvidence(scope string) []jmctlExternalEvidence {
+	out, err := discoveryCommand("systemctl", systemctlArgs(scope, "list-unit-files", "--type=service", "--no-pager", "--no-legend")...)
 	if err != nil {
 		return nil
+	}
+	prefix := "systemd:"
+	if scope == "user" {
+		prefix = "systemd-user:"
 	}
 	var result []jmctlExternalEvidence
 	for _, line := range strings.Split(string(out), "\n") {
@@ -98,7 +106,7 @@ func jmctlSystemdEvidence() []jmctlExternalEvidence {
 			continue
 		}
 		unit := strings.TrimSuffix(fields[0], ".service")
-		show, showErr := discoveryCommand("systemctl", "show", unit, "--property=ExecStart,WorkingDirectory,FragmentPath", "--no-pager")
+		show, showErr := discoveryCommand("systemctl", systemctlArgs(scope, "show", unit, "--property=ExecStart,WorkingDirectory,FragmentPath", "--no-pager")...)
 		if showErr != nil {
 			continue
 		}
@@ -114,7 +122,7 @@ func jmctlSystemdEvidence() []jmctlExternalEvidence {
 			}
 			for _, token := range append([]string{value}, strings.Fields(value)...) {
 				if root, ok := jmctlRootFromProgram(strings.Trim(token, `"`)); ok {
-					result = append(result, jmctlExternalEvidence{Root: root, Evidence: "systemd:" + unit})
+					result = append(result, jmctlExternalEvidence{Root: root, Evidence: prefix + unit})
 					break
 				}
 			}

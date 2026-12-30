@@ -31,6 +31,15 @@ func runJmctlComponent(role string, args []string) error {
 	}
 	action, args := args[0], args[1:]
 	switch action {
+	case "upgrade", "update", "rollback":
+		return runUpgrade(role, action, args)
+	case "config":
+		return runConfigAdmin(role, args)
+	case "info", "users", "reset-password":
+		if role != "control-plane" {
+			return errUsage
+		}
+		return runPanelAdmin(action, args)
 	case "install":
 		mode := "worker"
 		if role == "control-plane" {
@@ -99,6 +108,9 @@ func runJmctlComponent(role string, args []string) error {
 		if current.Manifest.Revision != t.Manifest.Revision {
 			return fmt.Errorf("%w: 清单已改变，请重新核对", errRefused)
 		}
+		if current.Manifest.hasPendingOperation() {
+			return fmt.Errorf("%w: 请先处理未完成的版本切换或恢复操作", errRefused)
+		}
 		t = current
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
@@ -138,6 +150,10 @@ func panelAddress(t componentTarget) (string, error) {
 	if err := readInstallConfig(t.Root, t.Component, &cfg); err != nil {
 		return "", err
 	}
+	return panelURL(cfg)
+}
+
+func panelURL(cfg installCPConfig) (string, error) {
 	host := cfg.Server.Host
 	if host == "" || host == "0.0.0.0" || host == "::" {
 		host = "127.0.0.1"
@@ -245,10 +261,15 @@ func submitWorkerStop(ctx context.Context, t componentTarget, pid int, action se
 }
 
 func executeLifecycle(ctx context.Context, t componentTarget, action serviceAction, o controlFlags) (any, error) {
+	if (action == serviceStart || action == serviceRestart) && !o.preview {
+		if err := checkImportedOrigin(t.Root, t.Manifest); err != nil {
+			return nil, err
+		}
+	}
 	if err := verifyRegisteredTarget(ctx, t.Root, t.Component); err != nil {
 		return nil, err
 	}
-	unit := serviceTarget{Name: t.Role, Unit: t.Component.ServiceName, Managed: t.Component.Managed}
+	unit := serviceTarget{Name: t.Role, Unit: t.Component.ServiceName, Scope: t.Component.ServiceScope, Managed: t.Component.Managed}
 	st, err := queryManagedService(ctx, unit)
 	if err != nil {
 		return nil, err

@@ -740,7 +740,7 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 
 | 编号 | 需求 | 优先级 | 状态 |
 |---|---|---|---|
-| FR-620 | 用 `jmctl` 在本机在线或离线部署面板和节点，分开管理系统服务，接入节点并在停机前核对负载，保留实例应急救援 [规格](specs/jmctl-local-management/spec.md) | P0 | 🔨 开发中·待验收 |
+| FR-621 | 用 `jmctl` 在本机安装或导入面板与节点，接入节点，按组件或整套管理服务与版本，维护账号和配置，备份恢复，核对停机影响并救援实例 [规格](specs/jmctl-local-management/spec.md) | P0 | 🔨 开发中·待验收 |
 
 ## 5. 非功能需求（NFR）
 

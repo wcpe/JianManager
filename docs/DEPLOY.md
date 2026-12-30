@@ -46,7 +46,7 @@ export JIANMANAGER_CONTROL_PLANE_GRPC=127.0.0.1:9100
 
 ### 3.1 用 jmctl 托管本机服务
 
-适用于包含下列制品的版本。请先核对发布页的版本、平台及 `checksums.txt`。Windows 需要管理系统服务的权限，Linux 需要系统级 systemd 和相应权限。请用新的安装目录，旧部署可先运行 `jmctl doctor --dir DIR` 只读检查。下文用 `DIR` 表示安装根，`SOURCE` 表示离线制品目录，`jmctl` 代表所选程序的实际路径。
+适用于包含下列制品的版本。请先核对发布页的版本、平台及 `checksums.txt`。默认安装位置和服务权限见[安装手册](wiki/installation.md#用-jmctl-安装)。Windows 注册 SCM 服务需管理员权限，Linux 普通用户默认用自己的 systemd，root 默认用系统级 systemd。请用新的安装目录，旧部署可先运行 `jmctl doctor --dir DIR` 只读检查。下文用 `DIR` 表示安装根，`SOURCE` 表示离线制品目录，`jmctl` 代表所选程序的实际路径。
 
 | 安装来源 | Windows x64 | Linux amd64 |
 |---|---|---|
@@ -57,7 +57,7 @@ export JIANMANAGER_CONTROL_PLANE_GRPC=127.0.0.1:9100
 - 轻量版默认按正式版本从官方 HTTPS 发行源获取 `manifest.json` 和所选制品，也可显式传 `--online`。开发构建可用本地制品。
 - full 单文件直接使用内嵌制品，省略来源参数。使用归档时先解压，运行其中的轻量版并传 `--source SOURCE`，指向包含 `manifest.json` 的目录。离线安装无需访问发行站点，接入节点仍需连通面板。
 
-**安装并接入。** 在交互终端直接运行程序可打开向导。命令行完整安装用 `jmctl install all --dir DIR --apply`。仅装面板将 `all` 换成 `cp`，仅装节点换成 `worker`。首次安装默认节点名为 `default`。面板 HTTP 默认仅监听本机，gRPC 默认监听所有网卡，请核对网络访问范围。跨主机安装时用 `--cp` 指定面板 gRPC 地址，并按[节点连接指南](wiki/networking.md)配置 TLS。
+**安装并接入。** 在交互终端直接运行程序可打开向导。`jmctl install` 直接在当前用户的数据目录安装完整文件并生成服务计划。要在自选目录安装并注册服务，用 `jmctl install all --dir DIR --apply`。Linux 可在新装时指定 `--scope user` 或 `--scope system`。仅装面板将 `all` 换成 `cp`，仅装节点换成 `worker`。首次安装默认节点名为 `default`。面板 HTTP 默认仅监听本机，gRPC 默认监听所有网卡，只接入本机节点时可用 `--grpc-bind 127.0.0.1`。跨主机安装时用 `--cp` 指定面板 gRPC 地址，并按[节点连接指南](wiki/networking.md)配置 TLS。
 
 1. `--apply` 注册所选系统服务，并启动本次安装的面板。Worker 等待接入。仅安装节点时直接到第 3 步。
 2. 运行 `jmctl cp status --dir DIR` 核对服务，再用 `jmctl cp open --dir DIR` 打开面板，在浏览器中创建管理员或登录。仅安装面板时到此结束。
@@ -83,7 +83,7 @@ jmctl cp start --dir DIR
 | 同版修复 | 确认目标已停，使用 `jmctl worker repair --dir DIR --name default --source SOURCE` 恢复与清单摘要匹配的制品 |
 | 解除托管 | 核实备份和停机影响后，执行 `jmctl worker uninstall --dir DIR --name default --yes` 或 `jmctl cp uninstall --dir DIR --yes`。保留原配置和数据，恢复时选择原目标及同版制品 |
 
-**停机前先核对负载。** 节点停止或重启可能中断游戏和容器。仍在运行的 Bot 分片会阻止停机，即使连接数为零也需要先处理。用 `jmctl worker restart --dir DIR --name default --preview --json` 预览本次重启影响。影响未知时保留服务并检查日志，恢复后核对实例及终端回执。管理器直接停机可能绕过检查。请勿将 `jmctl worker stop` 与第 13 节停止单个实例的 `jmctl stop` 混用。
+**停机前先核对负载。** 节点停止或重启可能中断游戏和容器。运行的 Bot 分片按实际会话核对影响。空闲分片也须受控退出，状态不完整或超时会阻止后续操作。用 `jmctl worker restart --dir DIR --name default --preview --json` 预览本次重启影响。影响未知时保留服务并检查日志，恢复后核对实例及终端回执。管理器直接停机可能绕过检查。`jmctl worker stop` 面向一个节点，`jmctl stop --all` 预览整套停机，`jmctl stop UUID` 直接请求停止单个实例（第 13 节）。整套操作、账号与配置维护、备份恢复和旧部署导入见[本机管理手册](wiki/cli.md#本机管理-jmctl)。
 
 ## 4. Control Plane 配置
 
@@ -239,7 +239,7 @@ bot_worker:
 
 升级前先按 [运维手册](OPERATIONS.md) 验证备份。
 
-通过第 3.1 节注册的受管组件暂不支持在线升级或回滚。同版修复只恢复匹配的制品。下述旧部署升级步骤不适用于这些服务。
+通过第 3.1 节安装的受管组件使用[本机升级与回退](wiki/cli.md#升级与回退)。同版修复只恢复匹配的制品。下述旧部署升级步骤不适用于受管服务。
 
 - 计划内二进制升级前先核对版本说明和服务托管方式。面板启动可能自动迁移数据库。Worker 能重连仍在运行的 daemon 进程，前提是服务管理器保留子进程，且身份、PID 记录与数据目录仍可用。容器重建或主机重启前要安排停服。
 - 除了数据库，还要备份面板密钥与制品、各节点身份、实例目录和外部依赖。按 [备份与恢复](wiki/backups.md) 执行一次还原验证。

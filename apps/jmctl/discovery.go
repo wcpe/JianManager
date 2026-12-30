@@ -146,6 +146,9 @@ func appendUniqueEvidence(existing []string, values ...string) []string {
 
 func jmctlCandidateRoots() []string {
 	var roots []string
+	if dir, err := defaultInstallRoot(); err == nil {
+		roots = append(roots, dir)
+	}
 	if env := strings.TrimSpace(os.Getenv("JIANMANAGER_INSTALL_ROOT")); env != "" {
 		roots = append(roots, env)
 	}

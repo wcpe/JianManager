@@ -74,8 +74,16 @@ func applyManagedService(ctx context.Context, req ServiceApplyRequest, expected 
 	if err != nil {
 		return result, err
 	}
-	if manifest.ServiceScope != "system" {
-		return result, fmt.Errorf("%w: 需要系统级服务清单", ErrServiceUnsupported)
+	if manifest.hasPendingOperation() {
+		return result, fmt.Errorf("%w: 请先完成上次版本切换或回滚", errRefused)
+	}
+	if req.Action == ServiceApplyActionEnable && !req.DryRun {
+		if err := checkImportedOrigin(root, manifest); err != nil {
+			return result, err
+		}
+	}
+	if manifest.ServiceScope == "" {
+		return result, fmt.Errorf("%w: 清单缺少服务范围", ErrServiceUnsupported)
 	}
 	role := req.Role
 	if role == "cp" {
@@ -118,7 +126,7 @@ func applyManagedService(ctx context.Context, req ServiceApplyRequest, expected 
 			return result, fmt.Errorf("系统策略已修改，重新读取清单失败: %w", err)
 		}
 		for i := range current.Components {
-			if current.DeploymentID == manifest.DeploymentID && current.Components[i] == c {
+			if current.DeploymentID == manifest.DeploymentID && current.ServiceScope == manifest.ServiceScope && reflect.DeepEqual(current.Components[i], c) {
 				current.Components[i].AutoStart = auto
 				current.Components[i].DisableAutostart = !auto
 				current.Revision++
@@ -187,7 +195,11 @@ func executeRegistration(ctx context.Context, result *ServiceApplyResult, sha st
 				return err
 			}
 		}
-		if created && (cmd[1] == "enable" || cmd[1] == "config") {
+		operation := cmd[1]
+		if operation == "--user" {
+			operation = cmd[2]
+		}
+		if created && (operation == "enable" || operation == "config") {
 			// 确认手动注册阶段已经完成且目标没有变化，才能允许下次开机启动。
 			if _, err := queryRegistration(ctx, plan); err != nil {
 				return err
@@ -195,7 +207,7 @@ func executeRegistration(ctx context.Context, result *ServiceApplyResult, sha st
 		}
 		out, err := serviceApplyCommand(ctx, cmd[0], cmd[1:]...)
 		if err != nil {
-			return fmt.Errorf("服务操作 %s %s 失败: %w %s", cmd[0], cmd[1], err, strings.TrimSpace(string(out)))
+			return fmt.Errorf("服务操作 %s %s 失败: %w %s", cmd[0], operation, err, strings.TrimSpace(string(out)))
 		}
 		if i == 0 && action == ServiceApplyActionApply {
 			created = true
@@ -230,6 +242,11 @@ func executeRegistration(ctx context.Context, result *ServiceApplyResult, sha st
 }
 
 func preflightRegistration(plan ServiceRegistrationPlan, sha string) error {
+	if plan.Platform == "linux" {
+		if err := checkServicePaths(plan); err != nil {
+			return err
+		}
+	}
 	for _, path := range []string{plan.ProgramPath, plan.Arguments[0]} {
 		info, err := os.Stat(path)
 		if err != nil {
@@ -284,6 +301,9 @@ func rollbackRegistration(plan ServiceRegistrationPlan) error {
 }
 
 func serviceApplyCommands(plan ServiceRegistrationPlan, action ServiceApplyAction) ([][]string, error) {
+	if !validPlatformServiceScope(plan.Platform, plan.ServiceScope) {
+		return nil, ErrServiceUnsupported
+	}
 	switch action {
 	case ServiceApplyActionApply, ServiceApplyActionEnable, ServiceApplyActionDisable, ServiceApplyActionRemove:
 	case ServiceApplyActionStart, ServiceApplyActionStop, ServiceApplyActionRestart:
@@ -325,10 +345,13 @@ func windowsServiceApplyCommands(plan ServiceRegistrationPlan, action ServiceApp
 
 func linuxServiceApplyCommands(plan ServiceRegistrationPlan, action ServiceApplyAction) [][]string {
 	name := plan.ServiceName + ".service"
-	link := []string{"systemctl", "link", plan.unitPath()}
-	reload := []string{"systemctl", "daemon-reload"}
-	enable := []string{"systemctl", "enable", plan.unitPath()}
-	disable := []string{"systemctl", "disable", name}
+	command := func(args ...string) []string {
+		return append([]string{"systemctl"}, systemctlArgs(plan.ServiceScope, args...)...)
+	}
+	link := command("link", plan.unitPath())
+	reload := command("daemon-reload")
+	enable := command("enable", plan.unitPath())
+	disable := command("disable", name)
 	switch action {
 	case ServiceApplyActionApply:
 		commands := [][]string{link, reload}

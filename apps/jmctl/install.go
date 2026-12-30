@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -168,6 +169,7 @@ func (p *InstallPlan) component(a PlannedArtifact) jmctlManifestComponent {
 }
 
 type installChange struct {
+	kind     string
 	manifest *jmctlManifest
 	settings installSettings
 	add      []jmctlManifestComponent
@@ -183,6 +185,12 @@ func (p *InstallPlan) validateLayout(m *jmctlManifest) error {
 		}
 		if (c.Role == "worker" && !validWorkerName(c.NodeName)) || (c.Role != "worker" && c.NodeName != "") {
 			return fmt.Errorf("安装清单中的组件名称无效: %s", c.Role)
+		}
+		if c.GRPCBind != "" && (c.Role != "control-plane" || net.ParseIP(c.GRPCBind) == nil) {
+			return errors.New("安装清单中的 gRPC 监听 IP 无效")
+		}
+		if c.Role == "jmctl" && (!c.Managed || c.InstallPhase == "detached") {
+			return errors.New("根工具未受管，禁止接管")
 		}
 		existing := *p
 		existing.Request.WorkerName = c.NodeName
@@ -200,12 +208,23 @@ func (p *InstallPlan) validateLayout(m *jmctlManifest) error {
 	return nil
 }
 
+func validateStableLayout(root string, m *jmctlManifest) error {
+	if m.PendingUpgrade != nil {
+		return errors.New("存在未完成的版本切换，请先完成升级或回滚")
+	}
+	return validateUpgradeLayout(root, m)
+}
+
 func (p *InstallPlan) prepare() (*installChange, error) {
 	if p.Request.Replace || !validInstallVersion(p.Manifest.Version) || p.Request.Mode != InstallCP && !validWorkerName(p.Request.WorkerName) {
 		return nil, errors.New("安装请求无效")
 	}
 	if err := rejectInstallLinks(jmctlManifestPath(p.Root)); err != nil {
 		return nil, err
+	}
+	scope := p.Request.Options.Scope
+	if !validPlatformServiceScope(runtime.GOOS, scope) {
+		return nil, errors.New("当前平台不支持指定的服务范围")
 	}
 	m, err := loadJmctlManifest(p.Root)
 	if errors.Is(err, errJmctlManifestNotFound) {
@@ -216,16 +235,18 @@ func (p *InstallPlan) prepare() (*installChange, error) {
 		if len(files) != 0 {
 			return nil, errors.New("安装目录非空且没有受管清单，禁止覆盖已有部署")
 		}
-		m = &jmctlManifest{SchemaVersion: 1, DeploymentID: deploymentID(p.Root), InstallRoot: p.Root, ServiceScope: "system"}
+		if scope == "" {
+			scope = "system"
+		}
+		m = &jmctlManifest{SchemaVersion: 1, DeploymentID: deploymentID(p.Root), InstallRoot: p.Root, ServiceScope: scope}
 	} else if err != nil {
 		return nil, err
-	} else if m.SchemaVersion != 1 || m.ServiceScope != "system" || m.DeploymentID != deploymentID(p.Root) || m.InstallRoot == "" || m.Revision < 1 {
-		return nil, errors.New("既有安装清单归属或版本不符，禁止接管")
+	} else if err := validateStableLayout(p.Root, m); err != nil {
+		return nil, err
+	} else if scope != "" && scope != m.ServiceScope {
+		return nil, errors.New("不能通过续装变更已有部署的服务范围")
 	}
 	change := &installChange{manifest: m, result: InstallResult{Root: p.Root, Version: p.Manifest.Version, Manifest: jmctlManifestPath(p.Root)}}
-	if err := p.validateLayout(m); err != nil {
-		return nil, err
-	}
 	if err := change.settings.resolve(p, m); err != nil {
 		return nil, err
 	}
@@ -233,6 +254,7 @@ func (p *InstallPlan) prepare() (*installChange, error) {
 	if err != nil || len(roles) != len(p.Artifacts) {
 		return nil, errors.New("安装计划与所选组件不符")
 	}
+	var tool jmctlManifestComponent
 	for i, a := range p.Artifacts {
 		entry, err := p.Manifest.SelectArtifact(roles[i], runtime.GOOS, runtime.GOARCH)
 		if err != nil || entry != a.Entry || entry.Version != p.Manifest.Version ||
@@ -241,6 +263,10 @@ func (p *InstallPlan) prepare() (*installChange, error) {
 			return nil, errors.New("安装计划与制品清单不一致")
 		}
 		c := p.component(a)
+		c.ServiceScope = m.ServiceScope
+		if c.Role == "worker" {
+			c.EmergencySHA256 = p.Artifacts[0].Entry.SHA256
+		}
 		change.settings.configure(&c)
 		var prior *jmctlManifestComponent
 		for idx := range m.Components {
@@ -251,7 +277,17 @@ func (p *InstallPlan) prepare() (*installChange, error) {
 			}
 		}
 		if prior != nil {
-			if prior.SHA256 != c.SHA256 {
+			if prior.ServiceScope != m.ServiceScope && !(prior.ServiceScope == "" && m.ServiceScope == "system") {
+				return nil, errors.New("已有组件与部署的服务范围不一致")
+			}
+			// 定向升级后根工具可与所选组件不同版。续装只核验原入口，绝不替换它。
+			if c.Role == "jmctl" && prior.Version != c.Version {
+				c = *prior
+			}
+			if prior.Version != c.Version {
+				return nil, fmt.Errorf("组件 %s 仅允许续装原版本，禁止升级或回滚", c.Role)
+			}
+			if prior.SHA256 != c.SHA256 || c.Role == "worker" && upgradeEmergencySHA(*prior, tool) != c.EmergencySHA256 {
 				return nil, fmt.Errorf("组件 %s 的归属、路径或摘要不符，禁止覆盖", c.Role)
 			}
 			if err := change.settings.reuse(p, prior); err != nil {
@@ -275,6 +311,13 @@ func (p *InstallPlan) prepare() (*installChange, error) {
 			}
 			target := a.TargetPath
 			if c.Role != "jmctl" {
+				version := tool.Version
+				if cp, ok := findManifestServiceComponent(m, "control-plane", ""); ok && c.Role == "worker" {
+					version = cp.Version
+				}
+				if c.Version != version {
+					return nil, fmt.Errorf("新增组件 %s 需要与部署的目标版本 %s 一致", c.Role, version)
+				}
 				target = filepath.Dir(filepath.Join(p.Root, c.ConfigPath))
 			}
 			if err := requireInstallAbsent(target); err != nil {
@@ -282,6 +325,9 @@ func (p *InstallPlan) prepare() (*installChange, error) {
 			}
 			m.Components = append(m.Components, c)
 			change.add = append(change.add, c)
+		}
+		if c.Role == "jmctl" {
+			tool = c
 		}
 		change.result.Components = append(change.result.Components, InstalledEntry{Role: c.Role, NodeName: c.NodeName, InstallPhase: c.InstallPhase, Path: a.TargetPath, Version: c.Version, SHA256: c.SHA256})
 	}
@@ -341,7 +387,7 @@ func ExecuteLocalInstall(p *InstallPlan) (InstallResult, error) {
 		if c.Role == "worker" {
 			tool := p.Artifacts[0]
 			emergency := filepath.Join(filepath.Dir(stagedProgram), "bin", installBinaryName("jmctl"))
-			if err := stageInstallBinary(tool.SourcePath, emergency, tool.Entry.SHA256); err != nil {
+			if err := stageInstallBinary(tool.SourcePath, emergency, c.EmergencySHA256); err != nil {
 				return InstallResult{}, err
 			}
 		}
@@ -406,7 +452,11 @@ func (change *installChange) commit(p *InstallPlan, staging string, publish []st
 	m := change.manifest
 	now := time.Now().UTC()
 	m.Revision++
-	m.LastOperation = &jmctlManifestOperation{ID: fmt.Sprintf("%s-%d", m.DeploymentID, m.Revision), Kind: "install", Phase: "complete", Version: p.Manifest.Version, SourceType: p.Request.SourceType, StartedAt: now, UpdatedAt: now}
+	kind := change.kind
+	if kind == "" {
+		kind = "install"
+	}
+	m.LastOperation = &jmctlManifestOperation{ID: fmt.Sprintf("%s-%d", m.DeploymentID, m.Revision), Kind: kind, Phase: "complete", Version: p.Manifest.Version, SourceType: p.Request.SourceType, StartedAt: now, UpdatedAt: now}
 	if err := writeJmctlManifest(p.Root, m); err != nil {
 		return fmt.Errorf("写入安装清单失败: %w", err)
 	}

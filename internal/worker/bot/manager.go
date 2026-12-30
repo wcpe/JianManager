@@ -694,10 +694,16 @@ func (m *Manager) startGRPC(ctx context.Context) error {
 		m.handleReaderEvent(evt, expectedGeneration)
 	}
 	unhealthy := func(reason string) {
-		slog.Warn("gRPC bot-worker 传输不健康，隔离并终止 child", "reason", reason, "generation", expectedGeneration)
 		m.mu.Lock()
 		if m.activeReaderGeneration == expectedGeneration && m.cmd == info.child && m.cmd.Process != nil {
-			_ = m.cmd.Process.Kill()
+			// 受管停机时中断信号会先断开事件流。只让本代 Wait 判定退出，不能由断流回调抢先强杀。
+			if m.stopping || m.managedResume != nil {
+				m.capacity.Ready = false
+				m.capacity.UnavailableReason = "Bot 停机期间事件流已断开"
+			} else {
+				slog.Warn("gRPC bot-worker 传输不健康，隔离并终止 child", "reason", reason, "generation", expectedGeneration)
+				_ = m.cmd.Process.Kill()
+			}
 		}
 		m.mu.Unlock()
 	}
@@ -761,6 +767,7 @@ func (m *Manager) startGRPCLocked(ctx context.Context) (grpcStartInfo, error) {
 // stdout 与 stderr 合并进取证尾巴（grpc 轨 stdout 不再是协议通道，可自由输出日志）。
 func (m *Manager) spawnGRPCLocked(ctx context.Context, binaryPath string, args []string) (*tailBuffer, error) {
 	cmd := exec.CommandContext(ctx, binaryPath, args...)
+	prepareManagedChild(cmd)
 	if len(m.extraEnv) > 0 {
 		cmd.Env = append(os.Environ(), m.extraEnv...)
 	}
@@ -1104,7 +1111,7 @@ func (m *Manager) sendCommand(cmd interface{}) error {
 		m.mu.Unlock()
 		return errManagedStopping
 	}
-	if !m.running || !m.hasWriterLocked() {
+	if !m.running || m.stopping || !m.hasWriterLocked() {
 		m.mu.Unlock()
 		return fmt.Errorf("Bot Worker 未运行")
 	}
@@ -1124,7 +1131,7 @@ func (m *Manager) sendRequest(ctx context.Context, requestID string, cmd interfa
 		m.mu.Unlock()
 		return nil, errManagedStopping
 	}
-	if !m.running || !m.hasWriterLocked() {
+	if !m.running || m.stopping || !m.hasWriterLocked() {
 		m.mu.Unlock()
 		return nil, fmt.Errorf("Bot Worker 未运行")
 	}

@@ -191,11 +191,7 @@ func repairTargets(root string, m *jmctlManifest, role, worker string) ([]compon
 	if len(services) == 0 {
 		return nil, tool.Component, errors.New("未找到受管服务组件")
 	}
-	p := InstallPlan{Root: root, Manifest: ArtifactManifest{Version: tool.Component.Version}}
-	if !validInstallVersion(tool.Component.Version) || m.DeploymentID != deploymentID(root) || m.ServiceScope != "system" || m.Revision < 1 {
-		return nil, tool.Component, errors.New("部署标识、服务范围或版本不符，无法核验修复归属")
-	}
-	if err := p.validateLayout(m); err != nil {
+	if err := validateStableLayout(root, m); err != nil {
 		return nil, tool.Component, fmt.Errorf("核对程序路径和服务归属失败: %w", err)
 	}
 	for _, t := range services {
@@ -214,6 +210,10 @@ func checkRepairStopped(t componentTarget) error {
 	if err == nil && !state.Stopped {
 		return fmt.Errorf("服务 %s 尚未停止，拒绝修复", componentServiceUnit(t))
 	}
+	return checkUpgradeWorkerStopped(t)
+}
+
+func checkUpgradeWorkerStopped(t componentTarget) error {
 	if t.Role != "worker" {
 		return nil
 	}
@@ -249,15 +249,16 @@ func checkRepairStopped(t componentTarget) error {
 func planRepair(root string, services []componentTarget, tool jmctlManifestComponent, source string) ([]repairFile, error) {
 	var files []repairFile
 	binaries := []jmctlManifestComponent{tool}
-	toolPaths := []string{filepath.Join(root, tool.ProgramPath)}
+	toolPaths := map[string][]string{tool.Version: {filepath.Join(root, tool.ProgramPath)}}
 	for _, t := range services {
 		c := t.Component
 		binaries = append(binaries, c)
 		if t.Role == "worker" {
 			copy := tool
+			copy.Version, copy.SHA256 = c.Version, upgradeEmergencySHA(c, tool)
 			copy.ProgramPath = filepath.ToSlash(filepath.Join(filepath.Dir(c.ProgramPath), "bin", installBinaryName("jmctl")))
 			binaries = append(binaries, copy)
-			toolPaths = append(toolPaths, filepath.Join(root, copy.ProgramPath))
+			toolPaths[c.Version] = append(toolPaths[c.Version], filepath.Join(root, copy.ProgramPath))
 		}
 		plan, err := managedRegistrationPlan(root, c)
 		if err != nil {
@@ -275,7 +276,7 @@ func planRepair(root string, services []componentTarget, tool jmctlManifestCompo
 	for _, c := range binaries {
 		var candidates []string
 		if c.Role == "jmctl" {
-			candidates = toolPaths
+			candidates = toolPaths[c.Version]
 		}
 		f, err := planRepairBinary(root, c, source, candidates)
 		if err != nil {

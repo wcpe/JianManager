@@ -63,7 +63,7 @@ func TestManagedStopConcurrentRPCs(t *testing.T) {
 	empty := func(any) error { return nil }
 	stream := &stopTestStream{check: func() {
 		s.SetManagedStopping(true)
-		targets, tasks, known := s.ManagedStopEvidence()
+		targets, tasks, known := s.ManagedStopEvidence(t.Context())
 		require.True(t, known)
 		require.Empty(t, targets)
 		require.Len(t, tasks, 2)
@@ -91,7 +91,7 @@ func TestManagedStopConcurrentRPCs(t *testing.T) {
 	s.check = func() {
 		err := rec.stream["Store"](cache, stream)
 		require.Equal(t, codes.InvalidArgument, status.Code(err))
-		_, tasks, _ := s.ManagedStopEvidence()
+		_, tasks, _ := s.ManagedStopEvidence(t.Context())
 		require.Len(t, tasks, 1, "流错误退出也要释放登记")
 	}
 	_, err := rec.unary["CreateWorldBackup"](s, t.Context(), func(req any) error {
@@ -99,7 +99,7 @@ func TestManagedStopConcurrentRPCs(t *testing.T) {
 		return nil
 	}, nil)
 	require.NoError(t, err)
-	_, tasks, _ := s.ManagedStopEvidence()
+	_, tasks, _ := s.ManagedStopEvidence(t.Context())
 	require.Empty(t, tasks)
 	s.SetManagedStopping(false)
 	resp, err := rec.unary["CreateBackup"](s, t.Context(), empty, nil)
@@ -109,12 +109,17 @@ func TestManagedStopConcurrentRPCs(t *testing.T) {
 
 type stopTestBotController struct {
 	botManager
-	paused bool
+	paused  bool
+	stopped []bot.ManagedStopShard
 }
 
 func (b *stopTestBotController) SetManagedStopping(v bool) { b.paused = v }
-func (b *stopTestBotController) ManagedStopSnapshot() ([]bot.ManagedStopShard, bool) {
-	return []bot.ManagedStopShard{{Index: 1, PID: 123, Connections: 2, Generation: "gen-a"}}, true
+func (b *stopTestBotController) ManagedStopSnapshot(context.Context) ([]bot.ManagedStopShard, bool) {
+	return []bot.ManagedStopShard{{Index: 1, PID: 123, Connections: 2, Generation: "gen-a", Sessions: []string{"id-a"}}}, true
+}
+func (b *stopTestBotController) StopManagedShard(_ context.Context, shard bot.ManagedStopShard) error {
+	b.stopped = append(b.stopped, shard)
+	return nil
 }
 
 func TestManagedStopBotEvidence(t *testing.T) {
@@ -122,17 +127,25 @@ func TestManagedStopBotEvidence(t *testing.T) {
 	s := &Server{botMgr: b}
 	s.SetManagedStopping(true)
 	require.True(t, b.paused)
-	targets, tasks, known := s.ManagedStopEvidence()
+	targets, tasks, known := s.ManagedStopEvidence(t.Context())
 	require.True(t, known)
 	require.Empty(t, tasks)
 	require.Equal(t, []process.StopTargetEvidence{{
 		ID: "bot-shard-1", Name: "Bot 分片 1", Generation: "gen-a", PID: 123,
-		Active: true, BotShards: 1, BotConnections: 2,
+		Active: true, BotShards: 1, BotConnections: 2, BotSessions: []string{"id-a"},
 	}}, targets)
+	targets[0].Generation = "gen-b"
+	require.Error(t, s.StopManagedBots(t.Context(), targets))
+	require.Empty(t, b.stopped)
+	targets[0].Generation = "gen-a"
+	require.NoError(t, s.StopManagedBots(t.Context(), targets))
+	require.Len(t, b.stopped, 1)
+	require.Equal(t, 1, b.stopped[0].Index)
 	s.SetManagedStopping(false)
 	require.False(t, b.paused)
+	require.Error(t, s.StopManagedBots(t.Context(), targets))
 	s.botMgr = &struct{ botManager }{}
-	_, _, known = s.ManagedStopEvidence()
+	_, _, known = s.ManagedStopEvidence(t.Context())
 	require.False(t, known, "不支持采集的管理器不能判作空载")
 }
 

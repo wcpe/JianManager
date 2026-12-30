@@ -53,8 +53,9 @@ func TestManagedStopDirect(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, cmd.Start())
 	d.cmd, d.stdin, d.state, d.startedAt = cmd, stdin, StateRunning, time.Now()
+	d.exited = make(chan struct{})
 	d.wg.Add(1)
-	go d.waitLoop()
+	go d.waitLoop(cmd, d.exited)
 	t.Cleanup(func() {
 		_ = stdin.Close()
 		d.wg.Wait()
@@ -76,6 +77,9 @@ func TestManagedStopDirect(t *testing.T) {
 	require.Contains(t, target.ChildPIDs, childPID)
 	require.Equal(t, cmd.Process.Pid, target.PID)
 	changed := target
+	changed.Generation = "old"
+	require.ErrorIs(t, stopManagedProcess(ctx, d, &changed), errManagedTargetChanged)
+	changed = target
 	changed.ChildPIDs = []int{os.Getpid()}
 	require.Error(t, stopManagedProcess(ctx, d, &changed))
 	require.Equal(t, StateRunning, d.State())
@@ -187,6 +191,9 @@ func TestManagedStopDocker(t *testing.T) {
 			require.True(t, inspectManagedProcess(t.Context(), d, &target))
 			require.Equal(t, d.containerID, target.ContainerID)
 			changed := target
+			changed.Generation = "old"
+			require.ErrorIs(t, stopManagedProcess(t.Context(), d, &changed), errManagedTargetChanged)
+			changed = target
 			changed.ContainerID = "stale-id"
 			require.Error(t, stopManagedProcess(t.Context(), d, &changed))
 			require.Equal(t, StateRunning, d.State())

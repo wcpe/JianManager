@@ -35,6 +35,21 @@ func TestEvaluateStopPreflightMarksInterruptibleTargets(t *testing.T) {
 	}
 }
 
+func TestManagedStopIdleBotShardStillRequiresExitEvidence(t *testing.T) {
+	bot := StopTargetEvidence{ID: "bot-idle", Active: true, BotShards: 1}
+	result := EvaluateStopPreflight(StopPreflightEvidence{LoadKnown: true, LoadFresh: true, Targets: []StopTargetEvidence{bot}})
+	if !result.Allowed || result.RequiresConfirmation {
+		t.Fatalf("空闲分片无需确认中断: %+v", result)
+	}
+	if ClassifyStopResults([]StopTargetEvidence{bot}).RestartAllowed {
+		t.Fatal("空闲分片未退出也不能自动重启")
+	}
+	bot.BotStopped = true
+	if !ClassifyStopResults([]StopTargetEvidence{bot}).RestartAllowed {
+		t.Fatal("空闲分片已退出应可重启")
+	}
+}
+
 func TestClassifyStopResultsBlocksRestartOnUnknownAndResiduals(t *testing.T) {
 	result := ClassifyStopResults([]StopTargetEvidence{
 		{ID: "direct-1", Active: true, ProcessType: ProcessTypeDirect, ExitVerified: true},

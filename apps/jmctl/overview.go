@@ -138,7 +138,7 @@ func collectOverview(o overviewOptions, discovered jmctlDiscoveryResult) overvie
 		if len(selected) == 0 || len(candidate.Conflicts) > 0 {
 			healthy = false
 		}
-		if m := candidate.Manifest; m != nil && m.LastOperation != nil && m.LastOperation.Phase != "complete" {
+		if m := candidate.Manifest; m != nil && m.hasPendingOperation() {
 			healthy = false
 			report.Warnings = append(report.Warnings, candidate.Root+" 上次操作未完成，请核对安装进度")
 		}

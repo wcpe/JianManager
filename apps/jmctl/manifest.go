@@ -18,37 +18,43 @@ const jmctlManifestFile = "install.json"
 
 // jmctlManifest 描述一个由 jmctl 创建的本机部署。清单只包含定位和完整性信息，不保存凭据。
 type jmctlManifest struct {
-	SchemaVersion int                      `json:"schemaVersion"`
-	DeploymentID  string                   `json:"deploymentId"`
-	Alias         string                   `json:"alias,omitempty"`
-	InstallRoot   string                   `json:"installRoot"`
-	ServiceScope  string                   `json:"serviceScope,omitempty"`
-	Owner         string                   `json:"owner,omitempty"`
-	Components    []jmctlManifestComponent `json:"components"`
-	Revision      int64                    `json:"revision"`
-	LastOperation *jmctlManifestOperation  `json:"lastOperation,omitempty"`
+	ImportedFrom   string                   `json:"importedFrom,omitempty"`
+	SchemaVersion  int                      `json:"schemaVersion"`
+	DeploymentID   string                   `json:"deploymentId"`
+	Alias          string                   `json:"alias,omitempty"`
+	InstallRoot    string                   `json:"installRoot"`
+	ServiceScope   string                   `json:"serviceScope,omitempty"`
+	Owner          string                   `json:"owner,omitempty"`
+	Components     []jmctlManifestComponent `json:"components"`
+	Revision       int64                    `json:"revision"`
+	LastOperation  *jmctlManifestOperation  `json:"lastOperation,omitempty"`
+	PendingUpgrade *upgradePending          `json:"pendingUpgrade,omitempty"`
 }
 
 // jmctlManifestComponent 是组件安装事实。ProgramPath、ConfigPath 和 DataPath 必须是相对安装根的路径。
 type jmctlManifestComponent struct {
-	Role                   string `json:"role"`
-	NodeName               string `json:"nodeName,omitempty"`
-	ServiceName            string `json:"serviceName,omitempty"`
-	Managed                bool   `json:"managed"`
-	ProgramPath            string `json:"programPath"`
-	SourceType             string `json:"sourceType,omitempty"`
-	Version                string `json:"version,omitempty"`
-	SHA256                 string `json:"sha256,omitempty"`
-	ConfigPath             string `json:"configPath,omitempty"`
-	DataPath               string `json:"dataPath,omitempty"`
-	AutoStart              bool   `json:"autoStart"`
-	DisableAutostart       bool   `json:"disableAutostart,omitempty"`
-	Running                bool   `json:"running,omitempty"`
-	InstallPhase           string `json:"installPhase,omitempty"`
-	ControlPlaneAddress    string `json:"controlPlaneAddress,omitempty"`
-	TLSMode                string `json:"tlsMode,omitempty"`
-	TLSServerName          string `json:"tlsServerName,omitempty"`
-	TLSMaterialFingerprint string `json:"tlsMaterialFingerprint,omitempty"`
+	ServiceScope           string           `json:"serviceScope,omitempty"`
+	Role                   string           `json:"role"`
+	NodeName               string           `json:"nodeName,omitempty"`
+	ServiceName            string           `json:"serviceName,omitempty"`
+	Managed                bool             `json:"managed"`
+	ProgramPath            string           `json:"programPath"`
+	SourceType             string           `json:"sourceType,omitempty"`
+	Version                string           `json:"version,omitempty"`
+	SHA256                 string           `json:"sha256,omitempty"`
+	EmergencySHA256        string           `json:"emergencySha256,omitempty"`
+	PreviousVersion        *upgradeRevision `json:"previousVersion,omitempty"`
+	ConfigPath             string           `json:"configPath,omitempty"`
+	DataPath               string           `json:"dataPath,omitempty"`
+	AutoStart              bool             `json:"autoStart"`
+	DisableAutostart       bool             `json:"disableAutostart,omitempty"`
+	Running                bool             `json:"running,omitempty"`
+	InstallPhase           string           `json:"installPhase,omitempty"`
+	ControlPlaneAddress    string           `json:"controlPlaneAddress,omitempty"`
+	GRPCBind               string           `json:"grpcBind,omitempty"`
+	TLSMode                string           `json:"tlsMode,omitempty"`
+	TLSServerName          string           `json:"tlsServerName,omitempty"`
+	TLSMaterialFingerprint string           `json:"tlsMaterialFingerprint,omitempty"`
 }
 
 // jmctlManifestOperation 保存中断续办所需的非秘密状态。
@@ -60,6 +66,22 @@ type jmctlManifestOperation struct {
 	SourceType string    `json:"sourceType,omitempty"`
 	StartedAt  time.Time `json:"startedAt"`
 	UpdatedAt  time.Time `json:"updatedAt"`
+}
+
+// 已补偿或未执行的升级也属于终态。仍有检查点时，以待办记录为准。
+func (m *jmctlManifest) hasPendingOperation() bool {
+	if m.PendingUpgrade != nil {
+		return true
+	}
+	if m.LastOperation == nil {
+		return false
+	}
+	switch m.LastOperation.Phase {
+	case "complete", "cancelled", "recovered":
+		return false
+	default:
+		return true
+	}
 }
 
 var (
@@ -114,9 +136,16 @@ func validateJmctlManifest(root string, manifest *jmctlManifest) error {
 			return fmt.Errorf("安装清单 installRoot 与实际目录不一致")
 		}
 	}
+	if !validPlatformServiceScope(runtime.GOOS, manifest.ServiceScope) {
+		return errors.New("安装清单服务范围无效")
+	}
 	seen := map[string]bool{}
 	for i := range manifest.Components {
 		c := &manifest.Components[i]
+		if c.Managed && (!validPlatformServiceScope(runtime.GOOS, c.ServiceScope) ||
+			(c.ServiceScope == "user") != (manifest.ServiceScope == "user")) {
+			return fmt.Errorf("安装清单组件 %s 服务范围与部署不一致", c.Role)
+		}
 		if strings.TrimSpace(c.Role) == "" || strings.TrimSpace(c.ProgramPath) == "" {
 			return fmt.Errorf("安装清单组件 %d 缺少 role 或 programPath", i)
 		}

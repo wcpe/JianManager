@@ -43,6 +43,7 @@ type StopTargetEvidence struct {
 	ContainerStopped       bool
 	BotShards              int
 	BotConnections         int
+	BotSessions            []string
 	BotStopped             bool
 	DaemonPreserved        bool
 	DaemonTakeoverVerified bool
@@ -75,7 +76,7 @@ type StopPreflightResult struct {
 
 // EvaluateStopPreflight 只根据现场快照判断是否可以进入用户确认和停机提交。
 // 负载未知、快照陈旧、不可安全取消的长任务和接管未完成都必须阻止提交。
-// 运行中的 direct、Docker 和 Bot 属于需要用户确认的中断影响，不在预检阶段伪装成空载。
+// 运行中的 direct、Docker 和在线 Bot 会话需要确认。空闲分片仍须在收尾时核实退出。
 func EvaluateStopPreflight(evidence StopPreflightEvidence) StopPreflightResult {
 	result := StopPreflightResult{Allowed: true}
 	if !evidence.LoadKnown {
@@ -113,7 +114,7 @@ func EvaluateStopPreflight(evidence StopPreflightEvidence) StopPreflightResult {
 		if target.ProcessType == ProcessTypeDaemon && !target.DaemonTakeoverVerified && !target.DaemonPreserved {
 			result.addBlocker(StopBlocker{Code: "daemon_unknown", Target: target.ID, Message: "daemon 实例的保活或接管状态无法核实"})
 		}
-		if target.ProcessType == ProcessTypeDirect || target.ProcessType == ProcessTypeDocker || target.BotShards > 0 || target.BotConnections > 0 {
+		if target.ProcessType == ProcessTypeDirect || target.ProcessType == ProcessTypeDocker || target.BotConnections > 0 {
 			result.RequiresConfirmation = true
 		}
 	}

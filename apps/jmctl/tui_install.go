@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"net"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -17,6 +16,8 @@ func (ui *jmctlTUI) install(existing *jmctlDeploymentCandidate, restore *jmctlDi
 	source := "在线下载 · 官方 HTTPS 发行源 · " + version.Version
 	if ui.embedded {
 		source = "随附 full 离线包 · " + version.Version
+	} else if existing != nil {
+		source = "在线下载 · 按原部署版本取件"
 	}
 	var args []string
 	options := []string{source}
@@ -47,11 +48,16 @@ func (ui *jmctlTUI) install(existing *jmctlDeploymentCandidate, restore *jmctlDi
 			return ""
 		}
 		mode = modes[n]
-		dir := ui.read("安装目录", "jm")
-		if dir == "" {
+		fallback, err := defaultInstallRoot()
+		if err != nil {
+			fmt.Fprintln(ui.out, "无法确定默认安装目录，请指定路径。", err)
+			fallback = ""
+		}
+		dir := ui.read("安装目录（回车使用默认目录，输入其他路径可更改，0 取消）", fallback)
+		if dir == "" || dir == "0" {
 			return ""
 		}
-		abs, err := filepath.Abs(dir)
+		abs, err := expandInstallRoot(dir)
 		if err != nil {
 			fmt.Fprintln(ui.out, err)
 			return ""
@@ -125,14 +131,26 @@ func (ui *jmctlTUI) install(existing *jmctlDeploymentCandidate, restore *jmctlDi
 		fmt.Fprintln(ui.out, "请核对安装参数 ·", err)
 		return root
 	}
-	account := "systemd · root"
-	if runtime.GOOS == "windows" {
-		account = "Windows SCM · LocalSystem"
+	scope := defaultServiceScope()
+	if existing != nil && existing.Manifest != nil {
+		if existing.Manifest.ServiceScope != "" {
+			scope = existing.Manifest.ServiceScope
+		}
+		if ref, ok := installReference(existing.Manifest, opts); ok && !ui.embedded && opts.online && ref.Version != "" {
+			source = "在线下载 · 官方 HTTPS 发行源 · " + ref.Version
+			if ref.SourceType != "online" {
+				args = append(args, "--online")
+			}
+		}
 	}
-	fmt.Fprintf(ui.out, "\n安装向导  3 / 4   核对安装\n  来源  %s\n  安装根  %s\n  系统服务  %s（需要管理员权限）\n", source, root, account)
+	fmt.Fprintf(ui.out, "\n安装向导  3 / 4   核对安装\n  来源  %s\n  安装根  %s\n  服务  %s\n", source, root, tuiServiceAccount(scope))
 	if restore == nil {
 		if mode != "worker" {
-			fmt.Fprintf(ui.out, "  面板  HTTP 127.0.0.1:%d，gRPC 端口 %d 监听所有网卡，安装后启动\n", opts.options.HTTPPort, opts.options.GRPCPort)
+			bind := opts.options.GRPCBind
+			if bind == "" {
+				bind = "所有网卡"
+			}
+			fmt.Fprintf(ui.out, "  面板  HTTP 127.0.0.1:%d，gRPC 端口 %d 监听 %s，注册服务后启动\n", opts.options.HTTPPort, opts.options.GRPCPort, bind)
 		}
 		if mode != "cp" {
 			ws := "自动选择"
@@ -150,22 +168,47 @@ func (ui *jmctlTUI) install(existing *jmctlDeploymentCandidate, restore *jmctlDi
 			fmt.Fprintln(ui.out, "  gRPC TLS  未启用")
 		}
 	}
-	fmt.Fprintln(ui.out, "受管组件暂不支持在线升级或回滚。")
+	apply := true
 	if restore != nil {
-		if !ui.confirm("确认同版恢复并注册系统服务？") {
+		if !ui.confirm("确认同版恢复并注册服务？") {
 			return ""
 		}
 	} else {
-		switch strings.ToLower(ui.read("确认安装并注册系统服务？（y 启用自启，m 关闭自启，回车取消）", "")) {
+		const confirmInstall = "确认安装（y 注册并启用自启，m 注册并关闭自启，f 仅安装文件，回车取消）"
+		prompt := confirmInstall
+		if runtime.GOOS == "linux" && existing == nil {
+			prompt += "，输入 s 切换服务范围"
+		}
+		choice := strings.ToLower(ui.read(prompt, ""))
+		if choice == "s" && runtime.GOOS == "linux" && existing == nil {
+			if scope == "user" {
+				scope = "system"
+			} else {
+				scope = "user"
+			}
+			args = append(args, "--scope", scope)
+			fmt.Fprintln(ui.out, "  服务 ", tuiServiceAccount(scope))
+			choice = strings.ToLower(ui.read(confirmInstall, ""))
+		}
+		switch choice {
 		case "y":
 		case "m":
 			args = append(args, "--no-autostart")
+		case "f":
+			apply = false
 		default:
 			return ""
 		}
 	}
 	fmt.Fprintln(ui.out, "\n安装向导  4 / 4   安装与接入")
-	if ui.execute("install", append(args, "--apply")...) {
+	if apply {
+		args = append(args, "--apply")
+	}
+	if ui.execute("install", args...) {
+		if !apply {
+			fmt.Fprintln(ui.out, "仅安装了文件。请在组件菜单注册服务，再启动面板或接入节点。")
+			return root
+		}
 		if mode != "worker" {
 			fmt.Fprintln(ui.out, "请从「管理面板」打开本机面板，在浏览器中创建管理员或登录。")
 		}
@@ -176,15 +219,40 @@ func (ui *jmctlTUI) install(existing *jmctlDeploymentCandidate, restore *jmctlDi
 	return root
 }
 
+func tuiServiceAccount(scope string) string {
+	if runtime.GOOS == "windows" {
+		return "Windows SCM · LocalSystem（注册需要管理员权限，无权限时可选 f 仅安装文件）"
+	}
+	if scope == "user" {
+		return "systemd --user · 当前用户"
+	}
+	return "systemd · root（注册需要管理员权限）"
+}
+
+func tuiPanelEndpoint(bind, port string) string {
+	switch bind {
+	case "", "0.0.0.0":
+		bind = "127.0.0.1"
+	case "::":
+		bind = "::1"
+	}
+	return net.JoinHostPort(bind, port)
+}
+
 func (ui *jmctlTUI) network(mode string, existing *jmctlDeploymentCandidate) []string {
 	var args []string
 	endpoint := "127.0.0.1:9100"
 	localTLS := false
 	if mode != "worker" {
 		http := ui.read("面板 HTTP 端口（仅 127.0.0.1）", "8080")
-		grpc := ui.read("面板 gRPC 端口（所有网卡，不修改防火墙）", "9100")
+		grpc := ui.read("面板 gRPC 端口或 IP:端口（默认所有网卡，不修改防火墙）", "9100")
+		var bind string
+		if ip, port, err := net.SplitHostPort(grpc); err == nil {
+			bind, grpc = ip, port
+			args = append(args, "--grpc-bind", bind)
+		}
 		args = append(args, "--http-port", http, "--grpc-port", grpc)
-		endpoint = "127.0.0.1:" + grpc
+		endpoint = tuiPanelEndpoint(bind, grpc)
 	} else {
 		if existing != nil {
 			if cp, ok := findManifestServiceComponent(existing.Manifest, "control-plane", ""); ok && cp.Managed {
@@ -193,7 +261,7 @@ func (ui *jmctlTUI) network(mode string, existing *jmctlDeploymentCandidate) []s
 					fmt.Fprintln(ui.out, err)
 					return nil
 				}
-				endpoint = "127.0.0.1:" + strconv.Itoa(cfg.GRPC.Port)
+				endpoint = tuiPanelEndpoint(cp.GRPCBind, strconv.Itoa(cfg.GRPC.Port))
 				localTLS = cfg.GRPC.TLS.Enabled
 			}
 		}
@@ -215,7 +283,7 @@ func (ui *jmctlTUI) network(mode string, existing *jmctlDeploymentCandidate) []s
 			args = append(args, "--ws-port", port)
 		}
 	}
-	remote := !net.ParseIP(host).IsLoopback() && !strings.EqualFold(host, "localhost")
+	remote := mode != "cp" && !net.ParseIP(host).IsLoopback() && !strings.EqualFold(host, "localhost")
 	if remote {
 		fmt.Fprintln(ui.out, "远端面板必须使用 gRPC TLS。")
 	} else if localTLS {

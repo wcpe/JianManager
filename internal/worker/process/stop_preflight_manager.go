@@ -27,9 +27,15 @@ func (m *Manager) SetManagedStopping(stopping bool) {
 }
 
 // 延迟重拉碰到准备窗口时不丢掉这次重试。等待期间实例或策略被替换就放弃。
-func (m *Manager) restartAfterCrash(uuid string, strategy IProcessCommand) error {
+func (m *Manager) restartAfterCrash(uuid string, stillCrashed func(IProcessCommand) bool) error {
+	ctx := context.Background()
 	for {
-		if err := m.Start(uuid); !errors.Is(err, errManagedStopping) {
+		inst, err := m.lockInstanceOperationContext(ctx, uuid)
+		if err == nil {
+			defer inst.operationMu.Unlock()
+			return m.startWithPolicy(ctx, uuid, inst, false, stillCrashed)
+		}
+		if !errors.Is(err, errManagedStopping) {
 			return err
 		}
 		m.mu.RLock()
@@ -37,13 +43,6 @@ func (m *Manager) restartAfterCrash(uuid string, strategy IProcessCommand) error
 		m.mu.RUnlock()
 		if resume != nil {
 			<-resume
-		}
-		m.mu.RLock()
-		inst := m.instances[uuid]
-		retry := inst != nil && inst.strategy == strategy && inst.State == StateCrashed
-		m.mu.RUnlock()
-		if !retry || !m.autoRestartAllowed(uuid) {
-			return nil
 		}
 	}
 }
@@ -138,6 +137,15 @@ func (m *Manager) inspectStopTarget(ctx context.Context, inst *Instance) (StopTa
 			break
 		}
 		if d, ok := strategy.(*daemonStrategy); ok {
+			// 准入复核被拒或启动提交前取消时保留了启动规格，但从未持有 wrapper。
+			// 仅按静态登记处理，磁盘上的旧代 PID 记录仍由 SnapshotStop 拦截。
+			d.mu.Lock()
+			unstarted := state == StateStopped && d.state == StateStopped && d.spec.UUID == inst.UUID &&
+				d.wrapperCmd == nil && d.wrapperPID == 0 && d.generation == "" && d.conn == nil && !d.recovered
+			d.mu.Unlock()
+			if unstarted {
+				break
+			}
 			pidFile := daemon.NewPIDFile(daemon.PIDFileName(m.pidDir, inst.UUID))
 			before, readErr := pidFile.ReadRecord()
 			facts := d.observeProcesses()

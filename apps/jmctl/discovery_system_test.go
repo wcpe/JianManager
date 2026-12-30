@@ -67,6 +67,9 @@ func TestDiscoverySystemdExecStartDoesNotPublishArguments(t *testing.T) {
 	t.Cleanup(func() { discoveryCommand = old })
 	discoveryCommand = func(name string, args ...string) ([]byte, error) {
 		require.Equal(t, "systemctl", name)
+		if args[0] == "--user" {
+			args = args[1:]
+		}
 		if args[0] == "list-unit-files" {
 			return []byte("unrelated.service enabled\njianmanager-test.service enabled\n"), nil
 		}
@@ -74,7 +77,10 @@ func TestDiscoverySystemdExecStartDoesNotPublishArguments(t *testing.T) {
 		return []byte(fmt.Sprintf("ExecStart={ path=%s ; argv[]=%s --token do-not-print ; }\n", program, program)), nil
 	}
 	result := jmctlSystemdEvidence()
-	require.Equal(t, []jmctlExternalEvidence{{Root: root, Evidence: "systemd:jianmanager-test"}}, result)
+	require.Equal(t, []jmctlExternalEvidence{
+		{Root: root, Evidence: "systemd:jianmanager-test"},
+		{Root: root, Evidence: "systemd-user:jianmanager-test"},
+	}, result)
 	require.Equal(t, result, dedupeExternalEvidence(append(result, result...)))
 }
 

@@ -1,5 +1,5 @@
 // Command jmctl 管理本机面板、节点和独立运行的游戏守护进程。
-// 只有在线安装访问发行站点。应急控制台始终通过本机 daemon 协议工作。
+// 安装、检查更新和升级可访问发行站点。应急控制台始终通过本机 daemon 协议工作。
 package main
 
 import (
@@ -16,13 +16,26 @@ func usage() {
 	fmt.Fprint(os.Stderr, `jmctl — JianManager 本机安装与管理
 
   jmctl                                   打开安装向导或管理菜单
-  jmctl install [all|cp|worker] --dir DIR [--source DIR|--online] [--apply]
+  jmctl install [all|cp|worker] [--dir DIR] [--source DIR|--online] [--apply]
+    默认安装到当前用户的数据目录。jmctl path 可查看默认路径。
+    --scope system|user（Linux 非 root 默认为 user） --grpc-bind IP
     --name NAME --cp HOST:PORT --ws-port N --http-port N --grpc-port N
     --grpc-tls --grpc-tls-cert-file FILE --grpc-tls-key-file FILE
     --grpc-tls-ca-file FILE --grpc-tls-server-name NAME --mcbot FILE
     --no-autostart --version VERSION --base-url URL
     未指定来源时，full 使用内嵌制品，轻量版在线取件。--apply 注册服务并启动面板。
   jmctl status|doctor [--dir DIR] [--name NAME] [--json]
+  jmctl info|open|users|reset-password [--dir DIR]  本机面板信息与账户维护
+  jmctl check-update [--dir DIR] [--source DIR] [--version VERSION]
+  jmctl upgrade|update|rollback [cp|worker] [--dir DIR] [--name NAME] [--dry-run]
+    升级可指定 --source DIR 或 --version VERSION，回滚使用本地保留版本。
+  jmctl import --dir OLD [--destination DIR] [--source DIR] [--yes] [--apply]
+  jmctl backup [list] [--dir DIR] [--output DIR]    含敏感数据，仅限本机保管
+  jmctl restore --from DIR [--dir DIR] [--yes]      停服后校验恢复
+  jmctl start|restart|enable|disable [--dir DIR] [--yes]
+  jmctl stop --all [--dir DIR] [--yes]            批量操作默认预览
+  jmctl logs [cp|worker] [--name NAME] [-f]
+  jmctl cp|worker config show|check|set|restore [--dir DIR] [--name NAME]
   jmctl cp|worker install|apply|enable|disable|status|start|stop|restart
     变更前核对 --dir DIR、--name NAME，apply --dry-run 只预览
   jmctl cp open [--dir DIR]
@@ -90,7 +103,12 @@ func runCLI(args []string) int {
 	case "emergency":
 		err = runEmergency(args)
 	case "stop":
-		err = runStop(args)
+		if len(args) > 0 && args[0] == "--all" {
+			legacy = false
+			err = runFleetCommand(sub, args[1:])
+		} else {
+			err = runStop(args)
+		}
 	case "kill":
 		err = runKill(args)
 	case "server":
@@ -138,10 +156,32 @@ func runManagedCommand(sub string, args []string) error {
 	case "bot":
 		return runJmctlBot(args)
 	case "install":
-		if len(args) == 0 && isInteractiveTerminal(os.Stdin) && isInteractiveTerminal(os.Stdout) {
-			return runJmctlInteractive()
-		}
 		return runJmctlInstall(args)
+	case "path":
+		return printInstallPath(args)
+	case "start", "restart", "enable", "disable":
+		return runFleetCommand(sub, args)
+	case "stop":
+		if len(args) > 0 && args[0] == "--all" {
+			return runFleetCommand(sub, args[1:])
+		}
+		return errUsage
+	case "logs", "config":
+		role := "control-plane"
+		if len(args) > 0 && (args[0] == "worker" || args[0] == "cp") {
+			role, args = args[0], args[1:]
+		}
+		return runJmctlComponent(role, append([]string{sub}, args...))
+	case "open", "info", "users", "reset-password":
+		return runJmctlComponent("control-plane", append([]string{sub}, args...))
+	case "check-update":
+		return runCheckUpdate(args)
+	case "upgrade", "update", "rollback":
+		return runUpgrade("", sub, args)
+	case "import":
+		return runImport(args)
+	case "backup", "restore":
+		return runBackup(sub, args)
 	case "repair":
 		return runRepair("", args)
 	case "cp", "worker":

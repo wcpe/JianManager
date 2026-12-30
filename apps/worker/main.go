@@ -86,6 +86,7 @@ func crashTail(output []byte, info process.CrashInfo) string {
 // 若以 `daemon` 子命令模式启动（由 daemonStrategy spawn），则运行 wrapper 而非 Worker 主进程。
 // 守护进程 Wrapper 模式。
 func main() {
+	bot.HandleManagedSignalHelper()
 	if version.Requested(os.Args[1:]) {
 		fmt.Println(version.Version)
 		return
@@ -1460,6 +1461,7 @@ func runWorker(ctx context.Context, shutdown context.CancelFunc) error {
 		generation := uint64(time.Now().UnixNano())
 		localManagement := newWorkerLocalManagementHandler(manager, generation)
 		localManagement.extra = workerServer.ManagedStopEvidence
+		localManagement.stopBots = workerServer.StopManagedBots
 		localManagement.setStopping = workerServer.SetManagedStopping
 		localManagement.shutdown = shutdown
 		localManagement.takeoverFailed = recoverErr != nil

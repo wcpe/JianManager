@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"log/slog"
 	"net"
@@ -16,6 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	// M4：内嵌 IANA 时区库。`/metrics/players/trend` 的 `tz` 参数依赖
 	// `time.LoadLocation`，而官方容器镜像（alpine）不带 tzdata，systemd/裸机也可能缺
@@ -24,8 +27,10 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/jhump/grpctunnel/tunnelpb"
+	"golang.org/x/term"
 	"google.golang.org/grpc"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 
 	"github.com/wcpe/JianManager/internal/controlplane/config"
 	"github.com/wcpe/JianManager/internal/controlplane/database"
@@ -174,7 +179,9 @@ func main() {
 		return
 	}
 	if len(os.Args) > 1 && os.Args[1] == "reset-password" {
-		runResetPassword(os.Args[2:])
+		if err := runResetPassword(os.Args[2:], os.Stdin, os.Stdout); err != nil {
+			log.Fatal(err)
+		}
 		return
 	}
 	os.Exit(managedsvc.Run(runControlPlane, closePlatformLogger))
@@ -191,7 +198,7 @@ func loadControlPlaneConfig(cfgPath string) (*config.Config, error) {
 		if err != nil {
 			return nil, fmt.Errorf("读取面板密钥失败: %w", err)
 		}
-		if !st.Mode().IsRegular() || st.Size() != 64 {
+		if !st.Mode().IsRegular() || st.Size() < 1 || st.Size() > 4096 {
 			return nil, fmt.Errorf("受管面板密钥文件无效")
 		}
 		key, err := os.ReadFile(keyPath)
@@ -199,7 +206,8 @@ func loadControlPlaneConfig(cfgPath string) (*config.Config, error) {
 			return nil, fmt.Errorf("读取面板密钥失败: %w", err)
 		}
 		secret := string(key)
-		if len(secret) != 64 || strings.Trim(secret, "0123456789abcdef") != "" {
+		// 导入保留原密钥的每个字节，不能修剪空格或重新编码，否则会吊销既有会话。
+		if len(secret) > 4096 || strings.ContainsAny(secret, "\x00\r\n") || config.ValidateJWTSecret(secret, false) != nil {
 			return nil, fmt.Errorf("受管面板密钥格式无效")
 		}
 		if err := os.Setenv("JIANMANAGER_JWT_SECRET", secret); err != nil {
@@ -208,6 +216,18 @@ func loadControlPlaneConfig(cfgPath string) (*config.Config, error) {
 		defer os.Unsetenv("JIANMANAGER_JWT_SECRET")
 	}
 	return config.Load(cfgPath)
+}
+
+// 仅受管服务可限定 gRPC 的监听 IP。未配置时沿用全部接口，HTTP 地址独立配置。
+func controlPlaneGRPCAddress(port int) (string, error) {
+	host := ""
+	if managedsvc.Enabled() {
+		host = os.Getenv("JIANMANAGER_JMCTL_GRPC_BIND")
+		if host != "" && net.ParseIP(host) == nil {
+			return "", errors.New("受管 gRPC 监听地址必须为 IP")
+		}
+	}
+	return net.JoinHostPort(host, fmt.Sprint(port)), nil
 }
 
 func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
@@ -227,6 +247,10 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 	}
 	if err := config.ValidateLogExportConfig(cfg.LogExport); err != nil {
 		return fmt.Errorf("日志导出配置无效: %w", err)
+	}
+	grpcAddr, err := controlPlaneGRPCAddress(cfg.GRPC.Port)
+	if err != nil {
+		return err
 	}
 	trustedNetworks, err := grpctransport.ParseTrustedCIDRs(cfg.GRPC.TrustedCIDRs)
 	if err != nil {
@@ -1578,7 +1602,6 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 	workerpb.RegisterWorkerServiceServer(grpcServer, grpcHandler)
 	tunnelpb.RegisterTunnelServiceServer(grpcServer, tunnelReg.Service())
 
-	grpcAddr := fmt.Sprintf(":%d", cfg.GRPC.Port)
 	httpSrv := &http.Server{Addr: addr, Handler: r}
 	return serveControlPlane(ctx, shutdown, httpSrv, grpcServer, grpcAddr, root.Base(), authSvc.SetupRequired, func() {
 		if err := recoverConnectedBotFleetSubscriptions(ctx, botLoadSvcs.execution, pool); err != nil {
@@ -1645,51 +1668,109 @@ func serveControlPlane(ctx context.Context, shutdown context.CancelFunc, httpSrv
 }
 
 // runResetPassword 本机应急重置用户密码子命令。
-// 用法: jianmanager-cp reset-password -u <用户名> [-c <config>] [-p <新密码>] [-list]
-// 不给 -p 时生成随机密码并打印。密码重置同时解锁账号（Status 置回 Active）。
-// 命令落在 CP 二进制自身而非 jmctl：数据库仅 Control Plane 可读写（架构不变量），
-// jmctl 不得直连 DB。CP 服务运行中亦可执行（SQLite 短写由驱动 busy 兜底）。
-func runResetPassword(args []string) {
-	fs := flag.NewFlagSet("reset-password", flag.ExitOnError)
+// jmctl 仅通过管道交付新密码，数据库查询、修改和旧会话吊销均由 CP 完成。
+// 保留直接调用的 -p 和自动生成模式，只有自动生成时才展示一次新密码。
+func runResetPassword(args []string, stdin io.Reader, stdout io.Writer) error {
+	fs := flag.NewFlagSet("reset-password", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
 	cfgPath := fs.String("c", "", "配置文件路径（默认与主程序相同解析规则）")
 	username := fs.String("u", "", "要重置的用户名")
-	password := fs.String("p", "", "新密码（留空自动生成 16 位随机密码）")
+	password := fs.String("p", "", "旧版参数，推荐使用 --password-stdin，未指定则生成随机密码")
+	fromStdin := fs.Bool("password-stdin", false, "从管道读取单行密码")
 	list := fs.Bool("list", false, "仅列出全部用户名后退出")
+	asJSON := fs.Bool("json", false, "机器可读结果，仅支持 -list 或 --password-stdin")
 	if err := fs.Parse(args); err != nil {
-		log.Printf("解析重置密码命令参数失败: %v", err)
-		return
+		if errors.Is(err, flag.ErrHelp) {
+			fs.SetOutput(stdout)
+			fs.PrintDefaults()
+			return nil
+		}
+		return errors.New("密码重置参数无效，请查看 reset-password --help")
 	}
-
-	cfg, err := config.Load(*cfgPath)
+	var explicit bool
+	fs.Visit(func(f *flag.Flag) { explicit = explicit || f.Name == "p" })
+	if fs.NArg() != 0 || *fromStdin && (explicit || *list) || *asJSON && !*list && !*fromStdin {
+		return errors.New("密码重置参数冲突，请查看 reset-password --help")
+	}
+	if !*list && *username == "" {
+		return errors.New("缺少 -u <用户名>（可先用 -list 查看现有用户）")
+	}
+	plain := *password
+	generated := !*list && !*fromStdin && plain == ""
+	if *fromStdin {
+		if f, ok := stdin.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
+			return errors.New("--password-stdin 仅接受管道或重定向输入")
+		}
+		// bcrypt 上限为 72 字节，额外允许 CRLF，并多读一字节检测超限。
+		raw, err := io.ReadAll(io.LimitReader(stdin, 75))
+		defer clear(raw)
+		value := raw
+		if bytes.HasSuffix(raw, []byte("\n")) {
+			value = bytes.TrimSuffix(raw[:len(raw)-1], []byte("\r"))
+		}
+		if err != nil || !utf8.Valid(value) || utf8.RuneCount(value) < 8 || len(value) > 72 ||
+			len(bytes.TrimSpace(value)) == 0 || bytes.ContainsAny(value, "\x00\r\n") {
+			return errors.New("新密码须为单行、至少 8 个字符且不超过 72 字节")
+		}
+		plain = string(value)
+	}
+	cfg, err := loadControlPlaneConfig(*cfgPath)
 	if err != nil {
-		log.Fatalf("加载配置失败: %v", err)
+		return errors.New("无法加载面板配置，请核对配置文件与密钥")
+	}
+	if managedsvc.Enabled() {
+		// 受管安装只能操作自己的现有库，避免相对路径或配置漂移创建空库或改错账号。
+		data := os.Getenv(dataroot.EnvVar)
+		path := filepath.Join(data, "jianmanager.db")
+		if !filepath.IsAbs(data) || data != filepath.Join(os.Getenv(managedsvc.WorkDirEnv), "data") ||
+			cfg.Database.Driver != "sqlite" || cfg.Database.DSN != path || strings.ContainsAny(path, "?#") {
+			return errors.New("面板数据库与受管数据根不匹配")
+		}
+		if st, err := os.Lstat(path); err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
+			return errors.New("未找到受管面板数据库，请先完成面板初始化")
+		}
 	}
 	db, err := database.New(cfg.Database)
 	if err != nil {
-		log.Fatalf("连接数据库失败: %v", err)
+		return errors.New("连接面板数据库失败")
 	}
+	if conn, err := db.DB(); err == nil {
+		defer conn.Close()
+	}
+	// 调试日志不得暴露更新语句中的密码摘要或混入 JSON。
+	db = db.Session(&gorm.Session{Logger: logger.Discard})
 
 	if *list {
-		var names []string
+		names := []string{}
 		if err := db.Model(&model.User{}).Order("id").Pluck("username", &names).Error; err != nil {
-			log.Fatalf("查询用户失败: %v", err)
+			return errors.New("查询用户失败")
 		}
-		fmt.Printf("共 %d 个用户: %s\n", len(names), strings.Join(names, ", "))
-		return
+		if *asJSON {
+			return json.NewEncoder(stdout).Encode(map[string][]string{"users": names})
+		}
+		_, err := fmt.Fprintf(stdout, "共 %d 个用户: %s\n", len(names), strings.Join(names, ", "))
+		return err
 	}
-
-	if *username == "" {
-		log.Fatal("缺少 -u <用户名>（可先用 -list 查看现有用户）")
-	}
-	plain := *password
-	if plain == "" {
+	if generated {
 		if plain, err = service.GenerateResetPassword(); err != nil {
-			log.Fatalf("%v", err)
+			return errors.New("生成随机密码失败")
 		}
 	}
 	user, err := service.ResetUserPassword(db, *username, plain)
-	if err != nil {
-		log.Fatalf("重置失败: %v", err)
+	if errors.Is(err, service.ErrUserNotFound) {
+		return service.ErrUserNotFound
 	}
-	fmt.Printf("密码已重置并解锁账号\n用户: %s\n新密码: %s\n", user.Username, plain)
+	if err != nil {
+		return errors.New("重置用户密码失败")
+	}
+	if *asJSON {
+		return json.NewEncoder(stdout).Encode(map[string]bool{"reset": true})
+	}
+	if _, err := fmt.Fprintf(stdout, "密码已重置并解锁账号\n用户: %s\n", user.Username); err != nil {
+		return err
+	}
+	if generated {
+		_, err = fmt.Fprintf(stdout, "新密码: %s\n", plain)
+	}
+	return err
 }

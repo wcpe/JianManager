@@ -32,7 +32,7 @@ func newStopFixture(t *testing.T) *workerStopFixture {
 	f.tunnelOnline = func() bool { return true }
 	f.shutdown = func() { f.stopped.Add(1) }
 	f.setStopping = f.paused.Store
-	f.extra = func() ([]process.StopTargetEvidence, []process.StopTaskEvidence, bool) {
+	f.extra = func(context.Context) ([]process.StopTargetEvidence, []process.StopTaskEvidence, bool) {
 		return f.bots, f.tasks, f.known
 	}
 	return f
@@ -268,7 +268,7 @@ func TestWorkerLocalManagementRefusesLateTask(t *testing.T) {
 	f := newStopFixture(t)
 	op := f.reserve(t, f.inspect(t))
 	reads := 0
-	f.extra = func() ([]process.StopTargetEvidence, []process.StopTaskEvidence, bool) {
+	f.extra = func(context.Context) ([]process.StopTargetEvidence, []process.StopTaskEvidence, bool) {
 		reads++
 		if reads == 2 {
 			return nil, []process.StopTaskEvidence{{ID: "late", Kind: process.StopTaskOperation, Active: true}}, true

@@ -152,13 +152,13 @@ func (d *directStrategy) waitLoop(cmd *exec.Cmd, exited chan struct{}) {
 		slog.Info("将在延迟后自动重启", "instanceId", d.spec.UUID, "delay", delay, "crashCount", crashCount)
 		time.Sleep(delay)
 
-		d.mu.Lock()
-		stillCrashed := d.state == StateCrashed && !d.closed && d.exited == exited
-		d.mu.Unlock()
-		if stillCrashed {
-			if restartErr := d.mgr.restartAfterCrash(d.spec.UUID, d); restartErr != nil {
-				slog.Error("自动重启失败", "instanceId", d.spec.UUID, "error", restartErr)
-			}
+		stillCrashed := func(current IProcessCommand) bool {
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			return current == d && d.state == StateCrashed && !d.closed && d.exited == exited
+		}
+		if restartErr := d.mgr.restartAfterCrash(d.spec.UUID, stillCrashed); restartErr != nil {
+			slog.Error("自动重启失败", "instanceId", d.spec.UUID, "error", restartErr)
 		}
 	}
 }

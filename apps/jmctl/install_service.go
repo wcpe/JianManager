@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -16,6 +17,7 @@ import (
 type ServiceRegistrationPlan struct {
 	InstallRoot      string   `json:"installRoot"`
 	Platform         string   `json:"platform"`
+	ServiceScope     string   `json:"serviceScope,omitempty"`
 	Role             string   `json:"role"`
 	NodeName         string   `json:"nodeName,omitempty"`
 	ServiceName      string   `json:"serviceName"`
@@ -39,6 +41,9 @@ func BuildServiceRegistrationPlan(root string, component jmctlManifestComponent)
 
 func buildServiceRegistrationPlan(root string, c jmctlManifestComponent, platform string) (ServiceRegistrationPlan, error) {
 	var plan ServiceRegistrationPlan
+	if !validPlatformServiceScope(platform, c.ServiceScope) {
+		return plan, fmt.Errorf("%w: %s 不支持服务范围 %q", ErrServiceUnsupported, platform, c.ServiceScope)
+	}
 	if strings.TrimSpace(root) == "" {
 		return plan, fmt.Errorf("缺少服务安装根")
 	}
@@ -103,12 +108,22 @@ func buildServiceRegistrationPlan(root string, c jmctlManifestComponent, platfor
 		},
 		AutoStart: c.AutoStart,
 	}
+	if c.Role == "control-plane" && c.GRPCBind != "" {
+		if net.ParseIP(c.GRPCBind) == nil {
+			return ServiceRegistrationPlan{}, fmt.Errorf("面板 gRPC 绑定地址无效")
+		}
+		plan.Environment = append(plan.Environment, "JIANMANAGER_JMCTL_GRPC_BIND="+c.GRPCBind)
+	}
 	switch platform {
 	case "windows":
 		// 开机策略在环境和恢复规则写入后单独切换，避免中断留下可自启的半成品。
 		plan.SCMCommand = []string{"sc.exe", "create", name, "binPath=", plan.scmImagePath(), "start=", "demand"}
 		plan.SCMRestartDelays = []int{5, 15, 30}
 	case "linux":
+		// 历史系统级计划不含此字段，保留其原始序列化形式以便升级时逐字节核验。
+		if c.ServiceScope == "user" {
+			plan.ServiceScope = "user"
+		}
 		plan.SystemdUnit = RenderSystemdUnit(plan)
 	default:
 		return ServiceRegistrationPlan{}, ErrServiceUnsupported
@@ -124,7 +139,7 @@ func (plan ServiceRegistrationPlan) unitPath() string {
 	return filepath.Join(plan.InstallRoot, "services", plan.ServiceName+".service")
 }
 
-// RenderSystemdUnit 为系统级 systemd 生成可链接的 unit，开机策略由 enable/disable 独立管理。
+// RenderSystemdUnit 生成可链接的 unit，启动策略由对应管理器的 enable/disable 独立管理。
 func RenderSystemdUnit(plan ServiceRegistrationPlan) string {
 	// WorkingDirectory 取整行路径，ExecStart 和 Environment 按单词解析。
 	// 百分号会展开为 systemd specifier，冒号前缀禁止解析路径中的环境变量。
@@ -142,7 +157,11 @@ func RenderSystemdUnit(plan ServiceRegistrationPlan) string {
 		// 只停止 Worker 主进程，保留同一 cgroup 中的实例守护进程。
 		b.WriteString("KillMode=process\n")
 	}
-	b.WriteString("Restart=on-failure\nRestartSec=5\nRestartPreventExitStatus=78\n\n[Install]\nWantedBy=multi-user.target\n")
+	target := "multi-user.target"
+	if plan.ServiceScope == "user" {
+		target = "default.target"
+	}
+	fmt.Fprintf(&b, "Restart=on-failure\nRestartSec=5\nRestartPreventExitStatus=78\n\n[Install]\nWantedBy=%s\n", target)
 	return b.String()
 }
 

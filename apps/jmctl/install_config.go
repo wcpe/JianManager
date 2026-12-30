@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -18,6 +19,8 @@ import (
 )
 
 type InstallOptions struct {
+	Scope                      string
+	GRPCBind                   string
 	TLS                        TLSInstallOptions
 	HTTPPort, GRPCPort, WSPort int
 	MCBot                      string
@@ -53,6 +56,7 @@ type installWorkerConfig struct {
 
 type installSettings struct {
 	cp                   installCPConfig
+	grpcBind             string
 	worker               installWorkerConfig
 	binding              register.Binding
 	botSource, botDigest string
@@ -83,6 +87,13 @@ func readInstallConfig(root string, c jmctlManifestComponent, dst any) error {
 
 func (s *installSettings) resolve(p *InstallPlan, m *jmctlManifest) error {
 	opts := p.Request.Options
+	if opts.GRPCBind != "" {
+		ip := net.ParseIP(opts.GRPCBind)
+		if ip == nil || p.Request.Mode == InstallWorker {
+			return errors.New("只能在安装面板时指定有效的 gRPC 监听 IP")
+		}
+		s.grpcBind = ip.String()
+	}
 	for _, port := range []int{opts.HTTPPort, opts.GRPCPort, opts.WSPort} {
 		if port < 0 || port > 65535 {
 			return errors.New("端口必须在 1 到 65535 之间")
@@ -93,6 +104,10 @@ func (s *installSettings) resolve(p *InstallPlan, m *jmctlManifest) error {
 	for _, c := range m.Components {
 		switch c.Role {
 		case "control-plane":
+			if s.grpcBind != "" && s.grpcBind != c.GRPCBind {
+				return errors.New("面板 gRPC 监听地址与安装参数不一致，禁止通过续装修改配置")
+			}
+			s.grpcBind = c.GRPCBind
 			if err := readInstallConfig(p.Root, c, &s.cp); err != nil {
 				return err
 			}
@@ -193,7 +208,14 @@ func (s *installSettings) resolveTLS(p *InstallPlan, hadCP, hadWorker bool) erro
 			t.Enabled = t.Enabled || old.Enabled
 		}
 		if t.ControlPlane == "" {
-			t.ControlPlane = net.JoinHostPort("127.0.0.1", strconv.Itoa(s.cp.GRPC.Port))
+			host := s.grpcBind
+			switch host {
+			case "", "0.0.0.0":
+				host = "127.0.0.1"
+			case "::":
+				host = "::1"
+			}
+			t.ControlPlane = net.JoinHostPort(host, strconv.Itoa(s.cp.GRPC.Port))
 			t.Enabled = t.Enabled || s.cp.GRPC.TLS.Enabled
 		}
 		host, port, err := net.SplitHostPort(strings.ToLower(strings.TrimSpace(t.ControlPlane)))
@@ -271,6 +293,9 @@ func (s *installSettings) resolveBot(path string, mode InstallMode, existing boo
 }
 
 func (s *installSettings) configure(c *jmctlManifestComponent) {
+	if c.Role == "control-plane" {
+		c.GRPCBind = s.grpcBind
+	}
 	if c.Role != "worker" {
 		return
 	}
@@ -315,7 +340,12 @@ func verifyExistingBinary(path, digest string) error {
 	return nil
 }
 
-// 同版续办只复核旧路径和凭据的存在性。启动时由服务本身加载和验证秘密。
+// 导入的会话密钥沿用原始字节。新装仍生成 32 字节随机值并编码为十六进制。
+func validInstallJWTKey(data []byte) bool {
+	return len(data) <= 4096 && len(bytes.TrimSpace(data)) > 0 && !bytes.ContainsAny(data, "\x00\r\n")
+}
+
+// 同版续办复核旧路径和凭据文件，禁止补写或替换秘密。
 func (s *installSettings) reuse(p *InstallPlan, c *jmctlManifestComponent) error {
 	program := filepath.Join(p.Root, c.ProgramPath)
 	if err := verifyExistingBinary(program, c.SHA256); err != nil {
@@ -342,9 +372,14 @@ func (s *installSettings) reuse(p *InstallPlan, c *jmctlManifestComponent) error
 		}
 		key := filepath.Join(etc, "jmctl-jwt.key")
 		info, err := os.Lstat(key)
-		if err != nil || !info.Mode().IsRegular() || isInstallLink(info) || info.Size() != 64 ||
+		if err != nil || !info.Mode().IsRegular() || isInstallLink(info) || info.Size() < 1 || info.Size() > 4096 ||
 			(runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0) {
 			return errors.New("面板原有私钥缺失或权限不安全，禁止重新生成")
+		}
+		secret, err := os.ReadFile(key)
+		defer clear(secret)
+		if err != nil || !validInstallJWTKey(secret) {
+			return errors.New("面板原有私钥格式无效，禁止重新生成")
 		}
 		return nil
 	}

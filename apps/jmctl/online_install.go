@@ -57,10 +57,6 @@ func InstallFromRelease(ctx context.Context, req OnlineInstallRequest) (InstallR
 	if req.Mode == InstallWorker && !validWorkerName(req.WorkerName) {
 		return InstallResult{}, errors.New("Worker 名称无效")
 	}
-	roles, err := releaseRoles(req.Mode)
-	if err != nil {
-		return InstallResult{}, err
-	}
 	client, err := releaseClient(base, req.Client)
 	if err != nil {
 		return InstallResult{}, err
@@ -71,30 +67,49 @@ func InstallFromRelease(ctx context.Context, req OnlineInstallRequest) (InstallR
 		return InstallResult{}, fmt.Errorf("创建在线安装暂存目录失败: %w", err)
 	}
 	defer os.RemoveAll(source)
-	if err := downloadReleaseFile(ctx, client, base, "manifest.json", filepath.Join(source, "manifest.json"), maxReleaseManifestSize); err != nil {
+	if _, err := fetchRelease(ctx, client, base, pinned, source, req.Mode, false); err != nil {
 		return InstallResult{}, err
-	}
-	manifest, err := LoadArtifactManifest(source)
-	if err != nil {
-		return InstallResult{}, err
-	}
-	if manifest.FormatVersion != 1 || (pinned != "" && strings.TrimPrefix(manifest.Version, "v") != pinned) {
-		return InstallResult{}, fmt.Errorf("发行清单格式或版本不匹配: 需要 %s，实际 %s", pinned, manifest.Version)
-	}
-	goos, goarch := targetOSArch()
-	for _, role := range roles {
-		entry, err := releaseArtifact(manifest, role, installBinaryName(role+"-"+goos+"-"+goarch))
-		if err != nil {
-			return InstallResult{}, err
-		}
-		if err := downloadReleaseFile(ctx, client, base, entry.File, filepath.Join(source, entry.File), entry.Size); err != nil {
-			return InstallResult{}, err
-		}
 	}
 	return InstallFromSource(InstallRequest{
 		Source: source, SourceType: "online", Destination: req.Destination,
 		Mode: req.Mode, WorkerName: req.WorkerName, Options: req.Options,
 	})
+}
+
+// 安装、升级与版本检查使用同一套发行清单约束。先校验全部选中条目，再下载大文件。
+func fetchRelease(ctx context.Context, client *http.Client, base *url.URL, pinned, source string, mode InstallMode, manifestOnly bool) (ArtifactManifest, error) {
+	roles, err := releaseRoles(mode)
+	if err != nil {
+		return ArtifactManifest{}, err
+	}
+	if err := downloadReleaseFile(ctx, client, base, "manifest.json", filepath.Join(source, "manifest.json"), maxReleaseManifestSize); err != nil {
+		return ArtifactManifest{}, err
+	}
+	manifest, err := LoadArtifactManifest(source)
+	if err != nil {
+		return ArtifactManifest{}, err
+	}
+	if manifest.FormatVersion != 1 || (pinned != "" && strings.TrimPrefix(manifest.Version, "v") != pinned) {
+		return ArtifactManifest{}, fmt.Errorf("发行清单格式或版本不匹配: 需要 %s，实际 %s", pinned, manifest.Version)
+	}
+	goos, goarch := targetOSArch()
+	entries := make([]ArtifactEntry, 0, len(roles))
+	for _, role := range roles {
+		entry, err := releaseArtifact(manifest, role, installBinaryName(role+"-"+goos+"-"+goarch))
+		if err != nil {
+			return ArtifactManifest{}, err
+		}
+		entries = append(entries, entry)
+	}
+	if manifestOnly {
+		return manifest, nil
+	}
+	for _, entry := range entries {
+		if err := downloadReleaseFile(ctx, client, base, entry.File, filepath.Join(source, entry.File), entry.Size); err != nil {
+			return ArtifactManifest{}, err
+		}
+	}
+	return manifest, nil
 }
 
 func releaseRoles(mode InstallMode) ([]string, error) {

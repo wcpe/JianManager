@@ -257,12 +257,15 @@ func TestInstallRejectsVersionDriftAndRollbackKeepsExistingPlans(t *testing.T) {
 	_, err := InstallFromSource(req)
 	require.NoError(t, err)
 	before := readInstalledFile(t, jmctlManifestPath(root))
-	req.Mode = InstallWorker
 	meta := filepath.Join(req.Source, "manifest.json")
 	release := readInstalledFile(t, meta)
 	require.NoError(t, os.WriteFile(meta, bytes.ReplaceAll(release, []byte("1.2.3"), []byte("1.2.4")), 0o600))
-	_, err = InstallFromSource(req)
-	require.ErrorContains(t, err, "版本")
+	for _, mode := range []InstallMode{InstallCP, InstallWorker} {
+		req.Mode = mode
+		_, err = InstallFromSource(req)
+		require.ErrorContains(t, err, "版本")
+	}
+	req.Mode = InstallWorker
 	require.NoError(t, os.WriteFile(meta, release, 0o600))
 	planPath := filepath.Join(root, "services", "jianmanager-"+deploymentID(root)+"-worker-lobby.json")
 	require.NoError(t, os.WriteFile(planPath, []byte("keep"), 0o600))
@@ -271,4 +274,102 @@ func TestInstallRejectsVersionDriftAndRollbackKeepsExistingPlans(t *testing.T) {
 	require.Equal(t, "keep", string(readInstalledFile(t, planPath)))
 	require.NoDirExists(t, filepath.Join(root, "workers"))
 	require.Equal(t, before, readInstalledFile(t, jmctlManifestPath(root)))
+}
+
+func TestInstallReusesPrivateImportedJWTWithoutRewriting(t *testing.T) {
+	req := installTestRequest(t)
+	req.Mode = InstallCP
+	_, err := InstallFromSource(req)
+	require.NoError(t, err)
+	key := filepath.Join(req.Destination, "cp", "data", "etc", "jmctl-jwt.key")
+	generated := readInstalledFile(t, key)
+	require.Len(t, generated, 64)
+	require.True(t, isLowerHex(string(generated)))
+	before := readInstalledFile(t, jmctlManifestPath(req.Destination))
+	for _, tc := range []struct {
+		name string
+		data []byte
+		ok   bool
+	}{
+		{"legacy", []byte(" test-key-from-import "), true},
+		{"limit", bytes.Repeat([]byte("a"), 4096), true},
+		{"empty", nil, false},
+		{"blank", []byte("   "), false},
+		{"nul", append(bytes.Repeat([]byte("a"), 63), 0), false},
+		{"cr", []byte("bad\rkey"), false},
+		{"lf", []byte("bad\nkey"), false},
+		{"too-long", bytes.Repeat([]byte("a"), 4097), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, os.WriteFile(key, tc.data, 0o600))
+			_, err := InstallFromSource(req)
+			if tc.ok {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+			}
+			require.True(t, bytes.Equal(tc.data, readInstalledFile(t, key)))
+			require.Equal(t, before, readInstalledFile(t, jmctlManifestPath(req.Destination)))
+		})
+	}
+}
+
+func TestInstallServiceScopeIsDeploymentWide(t *testing.T) {
+	req := installTestRequest(t)
+	req.Mode = InstallCP
+	req.Options.Scope = "unknown"
+	_, err := PlanLocalInstall(req)
+	require.Error(t, err)
+	req.Options.Scope = "user"
+	if runtime.GOOS != "linux" {
+		_, err := PlanLocalInstall(req)
+		require.Error(t, err)
+		req.Options.Scope = "system"
+	}
+	scope := req.Options.Scope
+	_, err = InstallFromSource(req)
+	require.NoError(t, err)
+	req.Mode, req.Options.Scope = InstallWorker, ""
+	_, err = InstallFromSource(req)
+	require.NoError(t, err)
+	m, err := loadJmctlManifest(req.Destination)
+	require.NoError(t, err)
+	require.Equal(t, scope, m.ServiceScope)
+	for _, c := range m.Components {
+		require.Equal(t, scope, c.ServiceScope)
+	}
+	req.Options.Scope = "system"
+	if scope == "system" {
+		req.Options.Scope = "user"
+	}
+	_, err = PlanLocalInstall(req)
+	require.Error(t, err)
+}
+
+func TestInstallLocksPanelGRPCBindAndUsesItForLocalWorkers(t *testing.T) {
+	req := installTestRequest(t)
+	req.Mode = InstallCP
+	req.Options.GRPCBind = "panel.example.com"
+	_, err := PlanLocalInstall(req)
+	require.Error(t, err)
+	req.Options.GRPCBind = "::1"
+	_, err = InstallFromSource(req)
+	require.NoError(t, err)
+	req.Options.GRPCBind = "127.0.0.1"
+	_, err = PlanLocalInstall(req)
+	require.ErrorContains(t, err, "监听")
+	req.Options.GRPCBind = ""
+	_, err = InstallFromSource(req)
+	require.NoError(t, err)
+	req.Mode = InstallWorker
+	_, err = InstallFromSource(req)
+	require.NoError(t, err)
+	m, err := loadJmctlManifest(req.Destination)
+	require.NoError(t, err)
+	require.Equal(t, "::1", m.Components[1].GRPCBind)
+	require.Empty(t, m.Components[2].GRPCBind)
+	require.Equal(t, "[::1]:9100", m.Components[2].ControlPlaneAddress)
+	req.Options.GRPCBind = "::1"
+	_, err = PlanLocalInstall(req)
+	require.Error(t, err)
 }

@@ -93,7 +93,7 @@ func (probe overviewProbe) inspect(target componentTarget, disk bool) overviewCo
 		return out
 	}
 	out.AutoStart = &registration.AutoStart
-	service, err := probe.service(ctx, serviceTarget{Name: c.Role, Unit: c.ServiceName, Managed: true})
+	service, err := probe.service(ctx, serviceTarget{Name: c.Role, Unit: c.ServiceName, Scope: c.ServiceScope, Managed: true})
 	if err != nil {
 		out.serviceError(err)
 		return out

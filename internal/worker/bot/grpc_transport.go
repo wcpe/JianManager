@@ -92,7 +92,6 @@ func (t *grpcTransport) consumeStream(ctx context.Context, stream grpc.ServerStr
 			closed := t.closed
 			t.mu.Unlock()
 			if !closed && ctx.Err() == nil {
-				slog.Warn("gRPC bot-worker 事件流断开，按 child 不健康处置", "error", err)
 				t.unhealthy(fmt.Sprintf("事件流断开: %v", err))
 			}
 			return

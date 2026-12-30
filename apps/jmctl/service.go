@@ -119,14 +119,21 @@ func hasSystemctl() bool {
 // 用 `systemctl show` 而非 `is-active`：前者一次就能拿到 LoadState（是否配置过）、
 // ActiveState、MainPID 与 ActiveEnterTimestamp，省去多次调用。
 func querySystemd(c componentSpec) (serviceStatus, bool) {
-	unit := findUnit(c.UnitPrefix)
+	if st, ok := querySystemdScope(c, "system"); ok {
+		return st, true
+	}
+	return querySystemdScope(c, "user")
+}
+
+func querySystemdScope(c componentSpec, scope string) (serviceStatus, bool) {
+	unit := findUnit(c.UnitPrefix, scope)
 	if unit == "" {
 		return serviceStatus{}, false
 	}
 
-	out, err := exec.Command("systemctl", "show", unit,
+	out, err := exec.Command("systemctl", systemctlArgs(scope, "show", unit,
 		"--property=ActiveState,MainPID,ActiveEnterTimestamp,LoadState",
-		"--no-pager").Output()
+		"--no-pager")...).Output()
 	if err != nil {
 		return serviceStatus{}, false
 	}
@@ -164,9 +171,9 @@ func querySystemd(c componentSpec) (serviceStatus, bool) {
 //
 // 用列表匹配而非直接猜名字：Worker 的 unit 名随安装目录派生，
 // 硬编码只在默认目录下才对。
-func findUnit(prefix string) string {
-	out, err := exec.Command("systemctl", "list-unit-files", "--type=service",
-		"--no-pager", "--no-legend").Output()
+func findUnit(prefix, scope string) string {
+	out, err := exec.Command("systemctl", systemctlArgs(scope, "list-unit-files", "--type=service",
+		"--no-pager", "--no-legend")...).Output()
 	if err != nil {
 		return ""
 	}
