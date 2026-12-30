@@ -5,8 +5,10 @@ package process
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -155,5 +157,125 @@ func TestDaemonLifecycleStopPrecedesInitialConnectLinux(t *testing.T) {
 		frame, err := daemon.Decode(conn)
 		require.NoError(t, err, "两条控制帧必须发往同一个连接")
 		require.Equal(t, want, string(frame.Payload))
+	}
+}
+
+// 在受 CPU 配额约束的节点，wrapper 可能晚于快速连接窗口才开始监听。
+// 使用虚拟时钟跨过十秒，真实 Unix socket 核实首次连接无需用户先发命令。
+func TestLateWrapperListenerConnectsWithoutManualCommand(t *testing.T) {
+	dir := shortDaemonPIDDir(t)
+	const id = "delayed"
+	addr := daemon.SocketAddr(dir, id)
+	synctest.Test(t, func(t *testing.T) {
+		m := NewManager(dir)
+		d := newDaemonStrategy(m, CommandSpec{UUID: id, WorkDir: dir, ProcessType: ProcessTypeDaemon})
+		d.state, d.wrapperCmd, d.wrapperPID, d.generation = StateRunning, &exec.Cmd{}, os.Getpid(), "first"
+		defer d.Close()
+		done := make(chan struct{})
+		go d.connectLoop(addr, d.wrapperCmd, done)
+		time.Sleep(10500 * time.Millisecond)
+		require.False(t, d.controlConnected())
+		ln, err := daemon.Listen(addr)
+		require.NoError(t, err)
+		defer ln.Close()
+		require.NoError(t, daemon.NewPIDFile(daemon.PIDFileName(dir, id)).WriteRecord(daemon.PIDRecord{
+			InstanceUUID: id, WrapperPID: os.Getpid(), Generation: "first", SocketAddr: addr, WorkDir: dir,
+		}))
+		select {
+		case <-done:
+			require.True(t, d.controlConnected(), "迟到的同代 wrapper 应恢复首次控制连接")
+		case <-time.After(5 * time.Second):
+			t.Fatal("首次建连没有完成")
+		}
+	})
+}
+
+func TestLateWrapperMustMatchCurrentGeneration(t *testing.T) {
+	for _, cause := range []string{"instance", "pid", "generation", "socket", "workDir", "dead", "replaced"} {
+		t.Run(cause, func(t *testing.T) {
+			dir := shortDaemonPIDDir(t)
+			const id = "late-check"
+			addr := daemon.SocketAddr(dir, id)
+			synctest.Test(t, func(t *testing.T) {
+				m := NewManager(dir)
+				m.SetRecoverRetryBackoff([]time.Duration{time.Second, 2 * time.Second})
+				if cause == "dead" {
+					m.recoverPIDAlive = func(int) bool { return false }
+				}
+				d := newDaemonStrategy(m, CommandSpec{UUID: id, WorkDir: dir, ProcessType: ProcessTypeDaemon})
+				d.state, d.wrapperCmd, d.wrapperPID, d.generation = StateRunning, &exec.Cmd{}, os.Getpid(), "first"
+				defer d.Close()
+				done := make(chan struct{})
+				go d.connectLoop(addr, d.wrapperCmd, done)
+				time.Sleep(10500 * time.Millisecond)
+				ln, err := daemon.Listen(addr)
+				require.NoError(t, err)
+				defer ln.Close()
+				rec := daemon.PIDRecord{InstanceUUID: id, WrapperPID: os.Getpid(), Generation: "first", SocketAddr: addr, WorkDir: dir}
+				switch cause {
+				case "instance":
+					rec.InstanceUUID = "other"
+				case "pid":
+					rec.WrapperPID++
+				case "generation":
+					rec.Generation = "second"
+				case "socket":
+					rec.SocketAddr = daemon.SocketAddr(dir, "other")
+				case "workDir":
+					rec.WorkDir = filepath.Join(dir, "different")
+				case "replaced":
+					d.mu.Lock()
+					d.wrapperCmd = &exec.Cmd{}
+					d.mu.Unlock()
+				}
+				pf := daemon.NewPIDFile(daemon.PIDFileName(dir, id))
+				require.NoError(t, pf.WriteRecord(rec))
+				select {
+				case <-done:
+				case <-time.After(4 * time.Second):
+					t.Fatal("重试未按配置结束")
+				}
+				require.False(t, d.controlConnected(), "不能接入不匹配的 wrapper")
+				got, err := pf.ReadRecord()
+				require.NoError(t, err)
+				require.Equal(t, rec, *got)
+			})
+		})
+	}
+}
+
+func TestLateWrapperRetryInterruptedByStopOrClose(t *testing.T) {
+	for _, op := range []string{"stop", "close", "kill"} {
+		t.Run(op, func(t *testing.T) {
+			dir := shortDaemonPIDDir(t)
+			synctest.Test(t, func(t *testing.T) {
+				m := NewManager(dir)
+				m.SetRecoverRetryBackoff([]time.Duration{time.Minute})
+				d := newDaemonStrategy(m, CommandSpec{UUID: "late-stop", WorkDir: dir, ProcessType: ProcessTypeDaemon})
+				d.state, d.wrapperCmd = StateRunning, &exec.Cmd{}
+				done := make(chan struct{})
+				go d.connectLoop(daemon.SocketAddr(dir, "late-stop"), d.wrapperCmd, done)
+				time.Sleep(11 * time.Second)
+				select {
+				case <-done:
+					t.Fatal("后台建连提前结束")
+				default:
+				}
+				switch op {
+				case "stop":
+					require.NoError(t, d.Stop())
+				case "close":
+					require.NoError(t, d.Close())
+				case "kill":
+					require.NoError(t, d.Kill())
+				}
+				select {
+				case <-done:
+				case <-time.After(time.Second):
+					t.Fatal("退避等待没有及时取消")
+				}
+				require.False(t, d.controlConnected())
+			})
+		})
 	}
 }

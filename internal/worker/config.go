@@ -378,7 +378,7 @@ func (c LogCatalogConfig) JournalSyncIntervalValue() (time.Duration, bool) {
 	return d, true
 }
 
-// RecoverConfig 接管恢复（Worker 重启后接管存活 wrapper）配置（①）。
+// RecoverConfig 用于 Worker 重启后的接管，以及首次控制连接延迟后的退避重试。
 type RecoverConfig struct {
 	// RetryBackoff 接管 reconnect 有界重试的间隔序列（逗号分隔的 duration 字符串，
 	// 默认 "1s,2s,4s,8s,16s,32s,64s"≈127s）。交接窗口的 socket 未就绪/资源紧张常是瞬时的，

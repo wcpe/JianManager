@@ -54,6 +54,8 @@ type daemonStrategy struct {
 	readWg sync.WaitGroup
 	// connectDone 在尝试连接 wrapper 完成后关闭（成功/失败）
 	connectDone chan struct{}
+	// 受 mu 保护。停止、换代、回收和关闭时唤醒正在退避的首次连接。
+	cancelConnect context.CancelFunc
 }
 
 // newDaemonStrategy 构造 daemon 策略。
@@ -204,6 +206,7 @@ func (d *daemonStrategy) Start(ctx context.Context) error {
 		_ = d.conn.Close()
 		d.conn = nil
 	}
+	d.cancelConnectLocked()
 	d.wrapperCmd = cmd
 	d.wrapperPID = cmd.Process.Pid
 	d.generation = cfg.Generation
@@ -225,34 +228,74 @@ func (d *daemonStrategy) Start(ctx context.Context) error {
 	return nil
 }
 
-// connectLoop 重试连接 wrapper socket，成功后启动输出读取循环。
+// 调用方持有 d.mu。仅发送取消信号，不等待拨号协程。
+func (d *daemonStrategy) cancelConnectLocked() {
+	if d.cancelConnect != nil {
+		d.cancelConnect()
+		d.cancelConnect = nil
+	}
+}
+
+func (d *daemonStrategy) pendingConnectLocked(cmd *exec.Cmd) bool {
+	return !d.closed && d.wrapperCmd == cmd && d.state == StateRunning && d.conn == nil
+}
+
+// connectLoop 先快速建连。CPU 被限流时，wrapper 可能还没运行到 Listen。
+// 后续只对同一代做有界退避重试，不重启实例、不发控制帧、不调用孤儿处置。
 func (d *daemonStrategy) connectLoop(addr string, cmd *exec.Cmd, done chan struct{}) {
 	defer close(done)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// d.mu 只用于登记取消函数和复制本代身份。读取 PID 文件、等待、获取管理器锁均在锁外。
+	d.mu.Lock()
+	if !d.pendingConnectLocked(cmd) {
+		d.mu.Unlock()
+		return
+	}
+	d.cancelConnect = cancel
+	pid, generation := d.wrapperPID, d.generation
+	d.mu.Unlock()
 
-	const maxWait = 10 * time.Second
-	deadline := time.Now().Add(maxWait)
-	for {
-		if time.Now().After(deadline) {
-			slog.Warn("连接 wrapper socket 超时", "instanceId", d.spec.UUID)
-			return
-		}
-		if d.tryInitialConnect(addr, cmd) {
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if d.tryInitialConnect(ctx, addr, cmd) {
 			return
 		}
 		select {
 		case <-time.After(100 * time.Millisecond):
-		case <-d.stopConnectCh():
+		case <-ctx.Done():
 			return
 		}
 	}
+
+	slog.Warn("wrapper 首次连接延迟，保留进程并按接管间隔重试", "instanceId", d.spec.UUID, "wrapperPid", pid)
+	pf := daemon.NewPIDFile(daemon.PIDFileName(d.pidDir, d.spec.UUID))
+	for _, delay := range d.mgr.recoverRetrySequence() {
+		select {
+		case <-time.After(delay):
+		case <-ctx.Done():
+			return
+		}
+		// PID 文件在监听就绪后才写入。锁外核实，避免误拨到其他代并替换其现有连接。
+		rec, err := pf.ReadRecord()
+		if err != nil || generation == "" || rec.Generation != generation || rec.InstanceUUID != d.spec.UUID ||
+			rec.WrapperPID != pid || rec.SocketAddr != addr ||
+			(rec.WorkDir != "" && d.spec.WorkDir != "" && !samePath(rec.WorkDir, d.spec.WorkDir)) || !d.mgr.pidAlive(pid) {
+			continue
+		}
+		if d.tryInitialConnect(ctx, addr, cmd) {
+			return
+		}
+	}
+	slog.Warn("wrapper 首次连接重试耗尽，保留进程和 PID 记录", "instanceId", d.spec.UUID, "wrapperPid", pid)
 }
 
 // tryInitialConnect 返回 true 表示结束重试，可能已连接，也可能本次启动已失效。
-func (d *daemonStrategy) tryInitialConnect(addr string, cmd *exec.Cmd) bool {
+func (d *daemonStrategy) tryInitialConnect(ctx context.Context, addr string, cmd *exec.Cmd) bool {
 	d.dialMu.Lock()
 	defer d.dialMu.Unlock()
 	d.mu.Lock()
-	skip := d.closed || d.wrapperCmd != cmd || d.state != StateRunning || d.conn != nil
+	skip := ctx.Err() != nil || !d.pendingConnectLocked(cmd)
 	d.mu.Unlock()
 	if skip {
 		return true
@@ -263,7 +306,7 @@ func (d *daemonStrategy) tryInitialConnect(addr string, cmd *exec.Cmd) bool {
 	}
 	// 在同一临界区检查关闭状态并登记读协程，避免与 Close 的 Wait 交错。
 	d.mu.Lock()
-	if d.closed || d.wrapperCmd != cmd || d.state != StateRunning || d.conn != nil {
+	if ctx.Err() != nil || !d.pendingConnectLocked(cmd) {
 		d.mu.Unlock()
 		_ = conn.Close()
 		return true
@@ -275,9 +318,6 @@ func (d *daemonStrategy) tryInitialConnect(addr string, cmd *exec.Cmd) bool {
 	go d.readLoop(conn)
 	return true
 }
-
-// stopConnectCh 返回一个在 Close 时关闭的信号通道（暂用 nil，连接循环靠超时退出）。
-func (d *daemonStrategy) stopConnectCh() <-chan struct{} { return nil }
 
 // readLoop 从 wrapper 读取帧：stdout/stderr 转发到 onOutput，control 响应忽略。
 func (d *daemonStrategy) readLoop(conn net.Conn) {
@@ -354,6 +394,7 @@ func (d *daemonStrategy) reapWrapper(cmd *exec.Cmd, baseline daemon.MemoryBaseli
 		d.mu.Unlock()
 		return
 	}
+	d.cancelConnectLocked()
 	if d.closed || d.state == StateStopping || d.state == StateStopped {
 		// 主动停止/关闭：wrapper 正常退出
 		d.state = StateStopped
@@ -387,6 +428,7 @@ func (d *daemonStrategy) Stop() error {
 		return err
 	}
 	d.mu.Lock()
+	d.cancelConnectLocked()
 	d.state = StateStopping
 	conn := d.conn
 	d.mu.Unlock()
@@ -506,6 +548,7 @@ func (d *daemonStrategy) EnableAutoRestart() error {
 
 func (d *daemonStrategy) Kill() error {
 	d.mu.Lock()
+	d.cancelConnectLocked()
 	conn := d.conn
 	cmd := d.wrapperCmd
 	d.mu.Unlock()
@@ -628,6 +671,7 @@ func (d *daemonStrategy) reconnectAndSend(f *daemon.Frame) error {
 		_ = conn.Close()
 		return fmt.Errorf("实例 %s 的控制连接已关闭", d.spec.UUID)
 	}
+	d.cancelConnectLocked()
 	old := d.conn
 	d.conn = conn
 	d.readWg.Add(1)
@@ -700,6 +744,7 @@ func (d *daemonStrategy) Close() error {
 		d.mu.Unlock()
 		return nil
 	}
+	d.cancelConnectLocked()
 	d.closed = true
 	conn := d.conn
 	d.mu.Unlock()
@@ -756,6 +801,7 @@ func (d *daemonStrategy) Reconnect(addr string) error {
 		_ = d.waitReadLoopsBounded(&d.readWg, time.Second)
 	}
 	d.mu.Lock()
+	d.cancelConnectLocked()
 	d.conn = conn
 	d.state = StateRunning
 	d.closed = false
