@@ -64,9 +64,14 @@ class WorkflowContractTest(unittest.TestCase):
             "steps": [{"env": {"JM_TARGETS": "linux/amd64 darwin/arm64"}},
                       {"env": {"JMCTL_TARGETS": "linux/amd64"}}],
         }
-        shipped = [{"goos": "darwin", "arch": "arm64", "pkgs": "./apps/jm"},
-                   {"goos": "linux", "arch": "amd64", "pkgs": "./..."}]
+        shipped = [{"goos": "darwin", "arch": "arm64", "pkgs": ["./apps/jm"]},
+                   {"goos": "linux", "arch": "amd64", "pkgs": [
+                       "./apps/control-plane", "./apps/worker", "./apps/jm", "./apps/jmctl",
+                   ]}]
         check_targets(build, shipped)
+        for packages in (["./..."], ["./apps/control-plane"], [], shipped[1]["pkgs"] + ["./apps/testutil"]):
+            with self.subTest(packages=packages), self.assertRaises(ValueError):
+                check_targets(build, [shipped[0], {**shipped[1], "pkgs": packages}])
         with self.assertRaises(ValueError):
             check_targets(build, shipped[1:])
         build["steps"][1]["env"]["JMCTL_TARGETS"] = "linux/amd64 darwin/arm64"

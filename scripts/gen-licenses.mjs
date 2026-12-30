@@ -5,12 +5,11 @@
 //
 // npm：license-checker-rseidelsohn（web devDependency）分别按 --production / --development 扫，
 //      运行时/开发分区即据此；作者取 publisher、链接取 repository、全文读 licenseFile。
-// Go ：go-licenses csv（实际链接进二进制的包集，比 go.mod 全图更贴近「真正分发」），
-//      版本/目录/全文用 go list -m 补全；go-licenses 不可用时回退 go list + 许可证启发式识别。
+// Go：按交付平台和入口枚举依赖。go-licenses 只补充许可证类型，缺失时从模块目录识别。
 // Java：调用仓库自带 Gradle wrapper 的 dependencies 标准输出，只收发行物实际 runtime/taboo 依赖；
 //       任一发行来源为空时直接失败，避免生成部分清单。
 
-import { execSync } from 'node:child_process'
+import { execFileSync, execSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync, statSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve } from 'node:path'
@@ -43,56 +42,38 @@ const DEPENDENCY_INPUT_FILES = [
 ]
 const FINGERPRINT_FILES = [...DEPENDENCY_INPUT_FILES, SCRIPT_FILE]
 
-/** 计算依赖输入指纹；锁文件未变时可复用已有 licenses.json。
- * 文件名按仓库相对路径参与哈希——绝对路径会让同一 checkout 换台机器
- * (或换个目录)指纹就变,指纹复用形同虚设。 */
-function sourceFingerprint() {
+/** 文件名使用仓库相对路径，文本换行统一，避免 Git 的换行设置影响跨平台校验。 */
+function sourceFingerprint(linked, readInput = (file) => existsSync(file) ? readFileSync(file, 'utf8') : '') {
   const hash = createHash('sha256')
   for (const file of FINGERPRINT_FILES) {
     // 分隔符归一为 /：Windows 上 relative 产 \\,同样的输入跨平台哈希不同。
     hash.update(relative(REPO_ROOT, file).replaceAll('\\', '/'))
     hash.update('\0')
-    if (existsSync(file)) {
-      hash.update(readFileSync(file))
-    }
+    hash.update(readInput(file).replaceAll('\r\n', '\n'))
     hash.update('\0')
   }
-  // Go 依赖的真实输入是源码 import 集而非 go.sum:import 在测试与运行时
-  // 代码间移动不改锁文件,链接集签名也要进指纹,否则清单过期也照用。
-  const linked = goLinkedModulePathsAll()
-  if (linked) hash.update([...linked].sort().join('\n'))
+  // 依赖从测试移入运行时并不一定改变锁文件，实际链接的模块集合也要计入指纹。
+  hash.update([...linked].sort().join('\n'))
   return hash.digest('hex')
 }
 
-/** 尝试读取已有清单的输入指纹。 */
-function existingSourceHash() {
-  try {
-    if (!existsSync(OUT_FILE)) return ''
-    const manifest = JSON.parse(readFileSync(OUT_FILE, 'utf8'))
-    return typeof manifest.sourceHash === 'string' ? manifest.sourceHash : ''
-  } catch {
-    return ''
+/** 缓存必须同时匹配输入指纹、全部发行来源和实际链接的 Go 模块。 */
+function manifestIsCurrent(manifest, sourceHash, linked) {
+  if (manifest?.sourceHash !== sourceHash || !Array.isArray(manifest.dependencies)) return false
+  const deps = manifest.dependencies
+  if (!REQUIRED_SCOPES.every((scope) => deps.some((dep) => dep.scope === scope))) return false
+  const remaining = new Set(linked)
+  for (const dep of deps) {
+    if (dep.scope === 'go' && !remaining.delete(dep.name)) return false
   }
+  return remaining.size === 0
 }
 
-/** 缓存清单也必须包含全部发行来源，防止沿用旧版三源结果。 */
-function existingManifestHasRequiredScopes() {
+function readManifest() {
   try {
-    const manifest = JSON.parse(readFileSync(OUT_FILE, 'utf8'))
-    return REQUIRED_SCOPES.every((scope) => manifest.dependencies?.some((dependency) => dependency.scope === scope))
+    return JSON.parse(readFileSync(OUT_FILE, 'utf8'))
   } catch {
-    return false
-  }
-}
-
-/** 兼容旧清单：没有 sourceHash 时，只要依赖输入没比输出新，就快速复用。 */
-function existingOutputIsFreshByMtime() {
-  try {
-    if (!existsSync(OUT_FILE)) return false
-    const outMtime = statSync(OUT_FILE).mtimeMs
-    return DEPENDENCY_INPUT_FILES.every((file) => !existsSync(file) || statSync(file).mtimeMs <= outMtime)
-  } catch {
-    return false
+    return null
   }
 }
 
@@ -229,56 +210,37 @@ function goModules() {
   return mods
 }
 
-/** 发行目标(GOOS/GOARCH × 包集)——与 release.yml 发货矩阵一一对应:
- * CP/Worker/jmctl 只出 linux+windows amd64;jm 客户端另发
- * linux/arm64、darwin/amd64、darwin/arm64。只扫发行的包:全量 ./...
- * 会把「该平台不发货」的包依赖误算进来(如 darwin worker 经 gopsutil
- * 拉入 purego,实际并无 darwin worker);arch 也需对齐,否则 arm64 独有
- * 依赖在 amd64 宿主扫描时被漏掉。 */
+// 完整发行版与仅提供命令行工具的平台使用不同的入口，避免纳入测试辅助包。
+const fullPackages = ['./apps/control-plane', './apps/worker', './apps/jm', './apps/jmctl']
 const SHIPPED_TARGETS = [
-  { goos: 'linux', arch: 'amd64', pkgs: './...' },
-  { goos: 'windows', arch: 'amd64', pkgs: './...' },
-  { goos: 'linux', arch: 'arm64', pkgs: './apps/jm' },
-  { goos: 'darwin', arch: 'amd64', pkgs: './apps/jm' },
-  { goos: 'darwin', arch: 'arm64', pkgs: './apps/jm' },
+  { goos: 'linux', arch: 'amd64', pkgs: fullPackages },
+  { goos: 'windows', arch: 'amd64', pkgs: fullPackages },
+  { goos: 'linux', arch: 'arm64', pkgs: ['./apps/jm'] },
+  { goos: 'darwin', arch: 'amd64', pkgs: ['./apps/jm'] },
+  { goos: 'darwin', arch: 'arm64', pkgs: ['./apps/jm'] },
 ]
 
-/** go list -deps <pkgs> → 某 GOOS 下指定包集实际 import 到的外部模块路径集。
- * 用于兜底路径排除 tool/test-only 依赖(x/tools、honnef、gotest.tools 等
- * 不被任何分发二进制链接,进清单属于误报)。失败返回 null 保持旧行为。 */
-function goLinkedModulePaths(goos, arch, pkgs) {
-  try {
-    const out = execSync(`go list -deps -f "{{if .Module}}{{.Module.Path}} {{.Module.Version}}{{end}}" ${pkgs}`, {
-      cwd: REPO_ROOT,
-      maxBuffer: MAX_BUFFER,
-      env: { ...process.env, GOOS: goos, GOARCH: arch },
-      stdio: ['ignore', 'pipe', 'ignore'],
-    }).toString()
-    const set = new Set()
-    for (const line of out.split(/\r?\n/)) {
-      const [p, v] = line.trim().split(/\s+/)
-      if (p && v) set.add(p) // 主模块自身无版本,自然跳过
-    }
-    return set
-  } catch (e) {
-    console.warn(`[gen-licenses] go list -deps (${goos}) 失败,fallback 不排除工具依赖:${e.message}`)
-    return null
+function goTargetOptions({ goos, arch }) {
+  return {
+    cwd: REPO_ROOT,
+    maxBuffer: MAX_BUFFER,
+    encoding: 'utf8',
+    env: { ...process.env, GOOS: goos, GOARCH: arch, CGO_ENABLED: '0' },
+    stdio: ['ignore', 'pipe', 'pipe'],
   }
 }
 
-/** 全部发行目标的链接模块并集;任一平台失败返回 null(退为不过滤)。 */
-function goLinkedModulePathsAll() {
+/** 任一目标解析失败都不能用整个模块图替代，也不能把不完整的并集写入缓存。 */
+function goLinkedModulePathsAll(run = execFileSync) {
   const all = new Set()
-  let complete = true
-  for (const { goos, arch, pkgs } of SHIPPED_TARGETS) {
-    const set = goLinkedModulePaths(goos, arch, pkgs)
-    if (set === null) {
-      complete = false
-      continue
-    }
-    for (const p of set) all.add(p)
+  const format = '{{if .Module}}{{if not .Module.Main}}{{.Module.Path}}{{end}}{{end}}'
+  for (const target of SHIPPED_TARGETS) {
+    const output = run('go', ['list', '-deps', '-f', format, ...target.pkgs], goTargetOptions(target))
+    const paths = output.trim().split(/\s+/).filter(Boolean)
+    if (!paths.length) throw new Error(`Go 依赖为空：${target.goos}/${target.arch}`)
+    for (const path of paths) all.add(path)
   }
-  return complete ? all : null
+  return all
 }
 
 /** go-licenses 可执行路径（GOPATH/bin），不存在返回空。 */
@@ -292,74 +254,50 @@ function goLicensesBin() {
   }
 }
 
-/** 扫 Go 依赖：go-licenses 选「真正链接」的模块集 + go list 补版本/全文。 */
-function scanGo() {
-  let mods
-  try {
-    mods = goModules()
-  } catch (e) {
-    console.warn(`[gen-licenses] 跳过 Go：go list 失败：${e.message}`)
-    return []
-  }
-  // 最长前缀匹配：包路径 → 模块。
+/** 工具可能只识别部分模块。按包路径最长前缀匹配，结果不决定模块是否入选。 */
+function goLicenseRows(mods, linked, csv, readText = readLicenseFromDir) {
   const sorted = [...mods].sort((a, b) => b.path.length - a.path.length)
-  const moduleOf = (pkgPath) => sorted.find((m) => pkgPath === m.path || pkgPath.startsWith(m.path + '/'))
+  const licenses = new Map()
+  for (const line of csv.split(/\r?\n/)) {
+    const [pkg, , license] = line.split(',')
+    if (!license || license === 'Unknown') continue
+    const mod = sorted.find((m) => pkg === m.path || pkg.startsWith(m.path + '/'))
+    if (mod && !licenses.has(mod.path)) licenses.set(mod.path, license)
+  }
 
-  const bin = goLicensesBin()
   const byPath = new Map()
-  if (bin) {
-    try {
-      const out = execSync(`"${bin}" csv ./...`, {
-        cwd: REPO_ROOT,
-        maxBuffer: MAX_BUFFER,
-        stdio: ['ignore', 'pipe', 'ignore'],
-      }).toString()
-      for (const line of out.split(/\r?\n/)) {
-        if (!line.trim()) continue
-        const [pkgPath, , licenseType] = line.split(',')
-        const mod = moduleOf(pkgPath)
-        if (!mod || byPath.has(mod.path)) continue
-        byPath.set(mod.path, {
-          name: mod.path,
-          version: mod.version,
-          license: licenseType || 'Unknown',
-          author: mod.path.split('/').slice(0, 2).join('/'),
-          url: `https://${mod.path}`,
-          scope: 'go',
-          ecosystem: 'go',
-          type: 'runtime',
-          licenseText: readLicenseFromDir(mod.dir),
-        })
-      }
-    } catch (e) {
-      console.warn(`[gen-licenses] go-licenses 扫描失败，回退 go list 启发式：${e.message}`)
-    }
-  } else {
-    console.warn('[gen-licenses] 未找到 go-licenses（go install github.com/google/go-licenses@latest），回退 go list 启发式')
+  for (const mod of mods) {
+    if (!linked.has(mod.path)) continue
+    const text = readText(mod.dir)
+    byPath.set(mod.path, {
+      name: mod.path,
+      version: mod.version,
+      license: licenses.get(mod.path) || detectLicense(text),
+      author: mod.path.split('/').slice(0, 2).join('/'),
+      url: `https://${mod.path}`,
+      scope: 'go',
+      ecosystem: 'go',
+      type: 'runtime',
+      licenseText: text,
+    })
   }
-
-  // 回退/兜底：go-licenses 没覆盖到的模块用 go list + 启发式补全（保证版本/全文不丢）。
-  // 只保留真正被源码 import 的模块——`go list -m all` 是全图,会把
-  // x/tools、honnef、gotest.tools 这类 tool/test-only 依赖也算进分发清单。
-  if (byPath.size === 0) {
-    const linked = goLinkedModulePathsAll()
-    for (const mod of mods) {
-      if (linked && !linked.has(mod.path)) continue
-      const text = readLicenseFromDir(mod.dir)
-      byPath.set(mod.path, {
-        name: mod.path,
-        version: mod.version,
-        license: detectLicense(text),
-        author: mod.path.split('/').slice(0, 2).join('/'),
-        url: `https://${mod.path}`,
-        scope: 'go',
-        ecosystem: 'go',
-        type: 'runtime',
-        licenseText: text,
-      })
-    }
-  }
+  if (byPath.size !== linked.size) throw new Error('无法取得全部发行模块的版本信息')
   return [...byPath.values()]
+}
+
+function scanGo(linked) {
+  const bin = goLicensesBin()
+  const reports = []
+  if (bin) {
+    for (const target of SHIPPED_TARGETS) {
+      try {
+        reports.push(execFileSync(bin, ['csv', ...target.pkgs], goTargetOptions(target)))
+      } catch {
+        console.warn(`[gen-licenses] ${target.goos}/${target.arch} 未取得许可证类型，从模块目录识别`)
+      }
+    }
+  }
+  return goLicenseRows(goModules(), linked, reports.join('\n'))
 }
 
 // ─────────────────────────────── Java / Gradle ───────────────────────────────
@@ -441,20 +379,22 @@ function assertRequiredScopes(dependencies) {
 // ─────────────────────────────────── 主流程 ───────────────────────────────────
 
 function main() {
-  const sourceHash = sourceFingerprint()
-  const cachedHash = existingSourceHash()
-  if (
-    !FORCE &&
-    existingManifestHasRequiredScopes() &&
-    (cachedHash === sourceHash || (!cachedHash && existingOutputIsFreshByMtime()))
-  ) {
+  const linked = goLinkedModulePathsAll()
+  const sourceHash = sourceFingerprint(linked)
+  const current = manifestIsCurrent(readManifest(), sourceHash, linked)
+  if (process.argv.includes('--check')) {
+    if (!current) throw new Error('许可证清单与发行输入不一致，请重新运行 node scripts/gen-licenses.mjs')
+    console.log(`[gen-licenses] 清单有效，覆盖 ${linked.size} 个 Go 模块`)
+    return
+  }
+  if (!FORCE && current) {
     console.log(`[gen-licenses] 依赖输入未变化，复用已有清单 → ${OUT_FILE}`)
-    process.exit(0)
+    return
   }
 
   const deps = [
     ...scanNpm('web', WEB_DIR),
-    ...scanGo(),
+    ...scanGo(linked),
     ...scanGradle('client-updater', CLIENT_UPDATER_DIR, ':updater-core', 'runtimeClasspath'),
   ]
   assertRequiredScopes(deps)
@@ -479,4 +419,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   main()
 }
 
-export { detectLicense, SHIPPED_TARGETS }
+export { detectLicense, goLicenseRows, goLinkedModulePathsAll, manifestIsCurrent, SHIPPED_TARGETS, sourceFingerprint }

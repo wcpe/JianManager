@@ -108,16 +108,15 @@ def check_jobs(ci, qodana, config):
 
 def check_targets(build, shipped):
     full = [(row["os"], row["arch"]) for row in build["strategy"]["matrix"]["include"]]
-    expected = [(os, arch, "./...") for os, arch in full]
+    expected = [(os, arch, "./apps/" + app) for os, arch in full for app in ("control-plane", "worker")]
     for app in ("jm", "jmctl"):
         key = app.upper() + "_TARGETS"
         values = [s["env"][key] for s in build["steps"] if key in s.get("env", {})]
         require(len(values) == 1 and values[0].split(), f"缺少唯一的 {key}")
         for target in values[0].split():
             os, arch = target.split("/")
-            if (os, arch) not in full:
-                expected.append((os, arch, "./apps/" + app))
-    actual = [(row["goos"], row["arch"], row["pkgs"]) for row in shipped]
+            expected.append((os, arch, "./apps/" + app))
+    actual = [(row["goos"], row["arch"], pkg) for row in shipped for pkg in row["pkgs"]]
     require(sorted(expected) == sorted(actual), f"许可清单发行目标不符，预期 {expected}，实际 {actual}")
 
 

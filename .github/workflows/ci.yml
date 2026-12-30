@@ -558,6 +558,9 @@ jobs:
       - name: 校验版本解析、TypeScript 配置与许可证识别
         run: node --test scripts/release-metadata.test.mjs scripts/typescript7-compat.test.mjs scripts/gen-licenses.test.mjs
 
+      - name: 校验发行许可证清单与依赖输入一致
+        run: node scripts/gen-licenses.mjs --check
+
       - name: 校验工作流、发行矩阵和 pnpm 依赖覆盖
         shell: bash
         run: |
