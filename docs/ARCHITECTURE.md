@@ -2047,6 +2047,7 @@ proxy:
 
 ### 13.5 一键复制子服
 - 复制产出独立新实例（系统分配新目录/端口）；拷贝 workDir 时排除 session.lock / logs / 缓存 / usercache。
+- 本地邮件队列由实例独占。控制面将队列目录及队列文件名模式加入所有复制方式的排除列表，Worker 在遍历时跳过命中项。
 - 配置引擎修正身份字段（端口 / 名称 / motd，可选 level-name），保留 forwarding secret；按勾选注册进 0/1/多个代理（写入各代理 servers + priorities）。
 
 ### 13.6 集群滚动编排与配置基线收敛（FR-457 / FR-458）
