@@ -22,13 +22,17 @@ export function InstanceWorktableCard({
   menu,
   onOpen,
   onStart,
+  onRebuild,
+  onAdoptRuntime,
   onStop,
   onRestart,
   onContextMenu,
+  onManageProxy,
   showType,
   showRole,
   showTags,
   selected,
+  selecting,
   onToggleSelect,
 }: {
   inst: InstanceInfo
@@ -50,9 +54,12 @@ export function InstanceWorktableCard({
    * 动作的确认流程属于页面级决策，接线层只做渲染，不该自己发写请求。
    */
   onStart?: () => void
+  onRebuild?: () => void
+  onAdoptRuntime?: () => void
   onStop?: () => void
   onRestart?: () => void
   /** 右键菜单入口（与列表视图共用页面级单例菜单）。 */
+  onManageProxy?: () => void
   onContextMenu?: (inst: InstanceInfo, x: number, y: number) => void
   /** 身份徽章开关：与表格列设置对齐。 */
   showType?: boolean
@@ -60,6 +67,7 @@ export function InstanceWorktableCard({
   showTags?: boolean
   /** 是否被批量选中（卡片视图补齐多选）。 */
   selected?: boolean
+  selecting?: boolean
   /** 勾选/点选（修饰键语义由页面统一实现）。 */
   onToggleSelect?: (modifiers: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }) => void
 }) {
@@ -87,6 +95,9 @@ export function InstanceWorktableCard({
       nodeName={nodeName}
       nodeHost={nodeHost}
       isProxy={isProxy}
+      onManageProxy={onManageProxy}
+      onRebuild={onRebuild}
+      onAdoptRuntime={onAdoptRuntime}
       provisioning={provisioning}
       drift={runtimeDriftOf(inst) ?? undefined}
       metrics={metrics}
@@ -96,6 +107,8 @@ export function InstanceWorktableCard({
       roleBadge={roleBadge}
       menu={menu}
       onOpen={openConsole}
+      selecting={selecting}
+      onOpenTab={tab => navigate(`/instances/${inst.id}?tab=${tab}`)}
       onStart={onStart ?? (() => {})}
       onStop={onStop ?? (() => {})}
       onRestart={onRestart ?? (() => {})}

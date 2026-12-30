@@ -102,6 +102,12 @@ describe('CloneInstanceDialog（mock 假后端，复制子服流程）', () => {
     // 预检不落库：实例数量不变，对话框仍在。
     expect(Number(screen.getByLabelText('instances-count').textContent ?? '0')).toBe(baseCount)
     expect(screen.getByText('复制子服 — survival-1')).toBeInTheDocument()
+    const name = screen.getAllByRole('textbox')[0]
+    await user.clear(name)
+    expect(screen.queryByText(/将分配/)).not.toBeInTheDocument()
+    await user.type(name, '  ')
+    expect(screen.getByRole('button', { name: '预检' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '复制' })).toBeDisabled()
   }, 15000)
 
   it('③ 提交复制 → 副本落集合联动 + 对话框关闭', async () => {

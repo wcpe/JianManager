@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import i18n from 'i18next'
 import { initReactI18next, I18nextProvider } from 'react-i18next'
@@ -172,6 +172,9 @@ describe('InstanceGroupTree', () => {
     const { notify } = renderTree({ onDelete: vi.fn<Props['onDelete']>().mockRejectedValue(new Error('409')) })
 
     await user.click(screen.getAllByRole('button', { name: '删除' })[0])
+    const confirm = within(await screen.findByRole('dialog'))
+    expect(notify).not.toHaveBeenCalled()
+    await user.click(confirm.getByRole('button', { name: '删除' }))
 
     await waitFor(() => expect(notify).toHaveBeenCalledWith('error', '分组非空，请先清空其子分组与成员实例'))
   })
@@ -181,6 +184,9 @@ describe('InstanceGroupTree', () => {
     const { notify, onSelect } = renderTree({ selectedGroupId: 1 })
 
     await user.click(screen.getAllByRole('button', { name: '删除' })[0])
+    const confirm = within(await screen.findByRole('dialog'))
+    expect(notify).not.toHaveBeenCalled()
+    await user.click(confirm.getByRole('button', { name: '删除' }))
 
     await waitFor(() => expect(notify).toHaveBeenCalledWith('success', '分组已删除'))
     expect(onSelect).toHaveBeenCalledWith(null)

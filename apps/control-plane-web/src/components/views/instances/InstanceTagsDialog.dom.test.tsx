@@ -82,6 +82,14 @@ describe('InstanceTagsDialog', () => {
     expect(vi.mocked(onSave).mock.calls[0][0]).toEqual(['env:prod', '生产', 'region:r1', '新增'])
   })
 
+  it('直接保存也会保留输入框中尚未按回车的标签', async () => {
+    const user = userEvent.setup()
+    const { onSave } = renderDialog()
+    await user.type(screen.getByPlaceholderText('输入标签后回车'), '  lobby  ')
+    await user.click(screen.getByRole('button', { name: '保存' }))
+    expect(onSave).toHaveBeenCalledWith(['env:prod', '生产', 'region:r1', 'lobby'])
+  })
+
   it('保存成功后才关闭', async () => {
     const user = userEvent.setup()
     const { onClose } = renderDialog({ onSave: vi.fn().mockResolvedValue(false) })

@@ -76,26 +76,31 @@ describe('InstanceBatchBar（实例批量操作）', () => {
   })
 
   it('部分失败时列出失败实例并保留失败项供重试', async () => {
+    let submitted: unknown
     server.use(
-      http.post(API('/instances/batch'), () => HttpResponse.json({
-        action: 'command',
-        requested: 2,
-        succeeded: 1,
-        failed: 1,
-        skipped: 0,
-        errors: [{ instanceId: 103, error: '实例未运行，无法下发命令' }],
-      })),
+      http.post(API('/instances/batch'), async ({ request }) => {
+        submitted = await request.json()
+        return HttpResponse.json({
+          action: 'command',
+          requested: 2,
+          succeeded: 1,
+          failed: 1,
+          skipped: 0,
+          errors: [{ instanceId: 102, error: '实例未运行，无法下发命令' }],
+        })
+      }),
     )
 
-    const { user, onRetainFailed } = renderBatchBar([running, stopped])
+    const { user, onRetainFailed } = renderBatchBar([running, runningB, stopped])
 
     await user.type(screen.getByPlaceholderText(/输入要下发到选中运行中实例的命令/), 'say partial')
     await user.click(screen.getByRole('button', { name: '下发命令' }))
     await user.click(within(await screen.findByRole('dialog', { name: '确认批量下发命令？' })).getByRole('button', { name: '执行' }))
 
     const failDialog = await screen.findByRole('dialog', { name: '部分操作失败' })
-    expect(within(failDialog).getByText('batch-stopped-c')).toBeInTheDocument()
+    expect(submitted).toEqual({ action: 'command', ids: [101, 102], command: 'say partial' })
+    expect(within(failDialog).getByText('batch-running-b')).toBeInTheDocument()
     expect(within(failDialog).getByText('实例未运行，无法下发命令')).toBeInTheDocument()
-    expect(onRetainFailed).toHaveBeenCalledWith([103])
+    expect(onRetainFailed).toHaveBeenCalledWith([102])
   })
 })

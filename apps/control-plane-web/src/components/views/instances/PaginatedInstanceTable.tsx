@@ -1,12 +1,12 @@
 import { Table, TableBody, TableCell, TableRow } from '@jianmanager/ui/components/table'
-import { Fragment, useRef, type ReactNode } from 'react'
+import { Fragment, useEffect, useRef, type ReactNode } from 'react'
 
 import type { InstanceInfo } from '@/api/instances'
 import {
   useStoredVirtualScroll,
   type InstanceTreeRow,
 } from '@/components/views/instances/VirtualizedInstanceTables'
-import { computeVisibleColumns, DEFAULT_COLUMN_WIDTHS, type InstanceColumnKey, type InstanceColumnWidths } from '@/lib/instances/instance-view-prefs'
+import { computeVisibleColumns, DEFAULT_COLUMN_WIDTHS, MIN_COLUMN_WIDTH, type InstanceColumnKey, type InstanceColumnWidths } from '@/lib/instances/instance-view-prefs'
 import { InstancePaginationBar } from '@/components/views/instances/InstancePaginationBar'
 
 /**
@@ -48,7 +48,11 @@ export function PaginatedInstanceTable({
   columnOrder,
   columnWidths,
   scrollStorageKey,
+  compact = false,
+  onVisibleIds,
 }: {
+  onVisibleIds?: (ids: number[]) => void
+  compact?: boolean
   instances: InstanceInfo[]
   /** 服务端总数（分页页数由它算）。 */
   total: number
@@ -86,6 +90,21 @@ export function PaginatedInstanceTable({
   scrollStorageKey?: string
 }) {
   const scrollRef = useRef<HTMLDivElement | null>(null)
+  // 大页保持标准表格，只有监控取数随滚动窗口变化。按 DOM 行而非固定行高定位，兼容分组头和代理展开行。
+  useEffect(() => {
+    const root = scrollRef.current
+    if (!root || !onVisibleIds || typeof IntersectionObserver === 'undefined') return
+    const visible = new Set<Element>()
+    const observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (entry.isIntersecting) visible.add(entry.target)
+        else visible.delete(entry.target)
+      }
+      if (visible.size) onVisibleIds([...new Set([...visible].map(row => Number(row.getAttribute('data-instance-id'))))])
+    }, { root, rootMargin: '220px 0px' })
+    root.querySelectorAll('tbody tr[data-instance-id]').forEach(row => observer.observe(row))
+    return () => observer.disconnect()
+  }, [instances, treeRows, onVisibleIds])
   // 滚动位置写入/恢复：与虚拟表、卡片视图同一实现（细节见 useStoredVirtualScroll）。
   // 未传 key 时退化为空串 —— sessionStorage 键为空串不会撞上任何真实条目。
   const handleScroll = useStoredVirtualScroll(scrollRef, () => {}, scrollStorageKey ?? '')
@@ -94,10 +113,20 @@ export function PaginatedInstanceTable({
     此前这里自己写了一份 present 判断，新增 business 列时漏加，导致 colgroup 少一个 <col>、
     整表列宽错位——这类「三处各算一遍」的漂移已经从结构上消除。
   */
-  const orderedColumnKeys = computeVisibleColumns(columnOrder, visibleColumns)
+  const orderedColumnKeys = computeVisibleColumns(columnOrder, visibleColumns, compact)
+  const widthOf = (key: InstanceColumnKey) => {
+    if (!compact) return resolveColumnWidth(key, columnWidths)
+    if (key === 'actions') return 88
+    if (key === 'status') return 70
+    if (key === 'select') return 36
+    return undefined
+  }
+  const minWidth = compact ? undefined : orderedColumnKeys.reduce(
+    (sum, key) => sum + (widthOf(key) ?? MIN_COLUMN_WIDTH[key]), 0,
+  )
 
   return (
-    <div className="flex min-h-0 flex-col gap-2">
+    <div className="flex min-h-0 flex-1 flex-col gap-2">
       {/*
         data-testid 沿用虚拟表的 `instances-table-virtual`：它表达的是「实例主表滚动区」这一语义，
         与实现是虚拟滚动还是服务端分页无关。测试与 e2e 依赖该锚点定位表体，
@@ -116,16 +145,13 @@ export function PaginatedInstanceTable({
         data-testid="instances-table-virtual"
         data-total-count={total}
       >
-        {/* overflow-auto 双向：列多时横向滚动，避免「状态/操作」列被裁在视口外。 */}
-        {/* 不设 min-w：各列本身已是 nowrap 紧凑内容，让表格按可用宽度自适应；
-            真放不下时 Table 自带的 overflow-x-auto 会接管横向滚动，不会裁掉右侧列。 */}
-        {/*
-          固定列宽（table-fixed + colgroup）。**必须固定**：自动布局会按每行内容重算列宽，
-          崩溃行的徽章/标签更宽，于是它整行的列边界与普通行错开（实测左移 24px）。
-          colgroup 的 `<col>` 数量与顺序必须与表头/行渲染**完全同源**（都用 visibleColumns 判断），
-          否则列数不匹配时错位更严重。
-        */}
-        <Table className="table-fixed">
+        {/* 外层统一处理纵向和横向滚动，固定列宽保证表头、分组和数据行对齐。 */}
+        <Table
+          className="table-fixed"
+          containerClassName="overflow-visible"
+          style={{ minWidth }}
+          stickyHeader
+        >
           {/*
             colgroup 由 `columnOrder` 驱动，与表头/行渲染**同一份顺序**：
             三处只要有一处不同源就会整表错列（先后踩过两次——状态/健康度写反、
@@ -133,7 +159,7 @@ export function PaginatedInstanceTable({
           */}
           <colgroup>
             {orderedColumnKeys.map((key) => {
-              const width = resolveColumnWidth(key, columnWidths)
+              const width = widthOf(key)
               return <col key={key} style={width ? { width } : undefined} />
             })}
           </colgroup>

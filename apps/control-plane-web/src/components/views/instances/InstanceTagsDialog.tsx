@@ -65,20 +65,24 @@ export default function InstanceTagsDialog({
   const [freeTags, setFreeTags] = useState<string[]>(tags.filter((tg) => !tg.startsWith(ENV_TAG_PREFIX)))
   const [draft, setDraft] = useState('')
 
-  const addDraft = () => {
-    const v = draft.trim()
-    if (!v) return
-    // 输入 env: 前缀的标签时归一到环境选择，避免双份环境标签。
-    if (v.startsWith(ENV_TAG_PREFIX)) {
-      setEnv(v.slice(ENV_TAG_PREFIX.length) || ENV_NONE)
-      setDraft('')
-      return
+  // 保存和「添加」对草稿做同样的归一化，手机上直接点保存也不会丢掉最后一个标签。
+  const mergeDraft = () => {
+    const value = draft.trim()
+    if (value.startsWith(ENV_TAG_PREFIX)) {
+      return { env: value.slice(ENV_TAG_PREFIX.length) || ENV_NONE, tags: freeTags }
     }
-    if (!freeTags.includes(v)) setFreeTags((prev) => [...prev, v])
+    return { env, tags: value && !freeTags.includes(value) ? [...freeTags, value] : freeTags }
+  }
+
+  const addDraft = () => {
+    const next = mergeDraft()
+    setEnv(next.env)
+    setFreeTags(next.tags)
     setDraft('')
   }
 
   const onDraftKey = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing) return
     if (e.key === 'Enter' || e.key === ',') {
       e.preventDefault()
       addDraft()
@@ -87,8 +91,9 @@ export default function InstanceTagsDialog({
 
   const submit = (e: FormEvent) => {
     e.preventDefault()
-    const merged = [...freeTags]
-    if (env !== ENV_NONE) merged.unshift(`${ENV_TAG_PREFIX}${env}`)
+    if (saving) return
+    const next = mergeDraft()
+    const merged = next.env === ENV_NONE ? next.tags : [`${ENV_TAG_PREFIX}${next.env}`, ...next.tags]
     void onSave(merged).then((ok) => {
       if (ok) onClose()
     })
@@ -105,7 +110,7 @@ export default function InstanceTagsDialog({
             <div>
               <label className="text-sm font-medium">{t('grouping.environment')}</label>
               <Select value={env} onValueChange={setEnv}>
-                <SelectTrigger className="w-full mt-1">
+                <SelectTrigger aria-label={t('grouping.environment')} className="w-full mt-1">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -161,7 +166,8 @@ export default function InstanceTagsDialog({
                   onChange={(e) => setDraft(e.target.value)}
                   onKeyDown={onDraftKey}
                   placeholder={t('grouping.addTagPlaceholder')}
-                  className="flex-1 px-3 py-2 border rounded-md bg-background text-sm"
+                  aria-label={t('grouping.freeTags')}
+                  className="min-w-0 flex-1 rounded-md border bg-background px-3 py-2 text-sm"
                 />
                 <Button type="button" variant="outline" onClick={addDraft}>
                   {t('grouping.addTag')}

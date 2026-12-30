@@ -1,4 +1,4 @@
-import { useEffect, useMemo, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Badge } from '@jianmanager/ui/components/badge'
 import { Button } from '@jianmanager/ui/components/button'
@@ -35,11 +35,8 @@ export interface BackendsInlineProps {
   onOpenInstance: (id: number) => void
 }
 
-/**
- * 卡片行高与分组管理器共用。行盒 304px，容纳独立地址行、资源读数和有界异常提示；
- * 行距另留 8px。改变卡片内容高度时必须同步此值，不能靠裁掉底栏维持虚拟定位。
- */
-export const CARD_ROW_HEIGHT = 312
+/** 虚拟行的高度包含底部间距，保留标题、指标和完整操作栏。 */
+export const CARD_ROW_HEIGHT = 240
 
 /** 卡片行的行间与列间留白（px）：行盒 = CARD_ROW_HEIGHT − 本值，故行距与行盒不会各自漂移。 */
 export const CARD_ROW_GAP = 8
@@ -97,7 +94,8 @@ export function VirtualizedGroupedCardView({
   renderCard: (args: InstanceCardRenderArgs) => ReactNode
   emptyLabel: string
 }) {
-  const columns = useCardColumns()
+  const area = useRef<HTMLDivElement>(null)
+  const columns = useCardColumns(area, CARD_ROW_GAP)
 
   /** 
    * 行模型 → 卡片行流：按 `columns` 把成员行打包成卡片行，组头行独立成行。
@@ -142,6 +140,7 @@ export function VirtualizedGroupedCardView({
     offsets,
     totalSize,
   } = useVirtualRows({
+    containerRef: area,
     total: flowRows.length,
     itemSize: CARD_ROW_HEIGHT,
     sizes,

@@ -195,6 +195,34 @@ describe('RollingBatchDialog 策略表单', () => {
     expect(vi.mocked(onCreate).mock.calls[0][0]).toMatchObject({ action: 'command', command: 'say hi' })
   })
 
+  it('批参数为空或负数时不能隐式变成单批全量，创建失败保留表单', async () => {
+    const user = userEvent.setup()
+    const { onCreate } = renderDialog({ onCreate: vi.fn<Props['onCreate']>().mockRejectedValue({ response: { data: { message: '已有进行中的任务' } } }) })
+    const size = screen.getByLabelText('批大小（台/批）')
+    const submit = screen.getByRole('button', { name: '开始编排' })
+    await user.clear(size)
+    expect(submit).toBeDisabled()
+    await user.type(size, '-1')
+    expect(submit).toBeDisabled()
+    await user.clear(size)
+    await user.type(size, '1')
+    await user.click(submit)
+    expect(await screen.findByRole('alert')).toHaveTextContent('已有进行中的任务')
+    expect(size).toHaveValue(1)
+    expect(onCreate).toHaveBeenCalledOnce()
+  })
+
+  it('滚动强制关服也要输入 FORCE，不能用编排绕开确认', async () => {
+    const user = userEvent.setup()
+    const { onCreate } = renderDialog()
+    await pickRadixOption('动作', '批量强制关服')
+    const submit = screen.getByRole('button', { name: '开始编排' })
+    expect(submit).toBeDisabled()
+    await user.type(screen.getByPlaceholderText('FORCE'), 'FORCE')
+    await user.click(submit)
+    await waitFor(() => expect(onCreate).toHaveBeenCalledOnce())
+  })
+
   it('未选实例时不能开始', () => {
     renderDialog({ selected: [] })
     expect(screen.getByRole('button', { name: '开始编排' })).toBeDisabled()

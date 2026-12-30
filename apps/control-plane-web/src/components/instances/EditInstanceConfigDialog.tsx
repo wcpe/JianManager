@@ -13,6 +13,8 @@ import EditInstanceConfigDialogView from '@/components/views/instances/EditInsta
 export default function EditInstanceConfigDialog({
   instanceId,
   instanceName,
+  serverPort,
+  portEditable,
   nodeId,
   jdkId,
   startCommand,
@@ -22,6 +24,8 @@ export default function EditInstanceConfigDialog({
 }: {
   instanceId: number
   instanceName: string
+  serverPort?: number
+  portEditable?: boolean
   /** 实例所属节点 id，用于列出该节点已登记的 JDK 供绑定。 */
   nodeId: number
   /** 当前绑定的 JDK id（0=未绑定/系统默认）。 */
@@ -43,6 +47,8 @@ export default function EditInstanceConfigDialog({
   return (
     <EditInstanceConfigDialogView
       instanceName={instanceName}
+      serverPort={serverPort}
+      portEditable={portEditable}
       startCommand={startCommand}
       jdkId={jdkId}
       autoRestart={autoRestart}
@@ -52,7 +58,7 @@ export default function EditInstanceConfigDialog({
       onSave={(payload) => update.mutateAsync({ id: instanceId, body: payload }).then(() => undefined)}
       notify={(kind, message) => {
         if (kind === 'success') toast.success(message)
-        else toast.error(message)
+        // 失败时 useUpdateInstance 已弹出错误，视图同时就地保留原因。
       }}
     />
   )

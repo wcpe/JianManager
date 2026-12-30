@@ -1,7 +1,7 @@
 import type { TFunction } from 'i18next'
-import { cloneElement, memo, useRef, useState, type ReactElement } from 'react'
+import { cloneElement, Fragment, memo, useRef, useState, type ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ArrowUpDown, Play, RotateCw, Square, Wrench } from 'lucide-react'
+import { ArrowUpDown, MoreHorizontal } from 'lucide-react'
 import { cn } from '@jianmanager/ui'
 import { Badge } from '@jianmanager/ui/components/badge'
 import { Button } from '@jianmanager/ui/components/button'
@@ -26,8 +26,7 @@ import {
   TableHeader,
   TableRow,
 } from '@jianmanager/ui/components/table'
-import { hasCapability, resolveCapabilities } from '@/lib/instances/capabilities'
-import type { InstanceInfo } from '@/lib/instances/instance-types'
+import { buildContextMenuActions, type InstanceMenuProps } from './instanceContextMenuActions'
 import {
   computeVisibleColumns,
   INSTANCE_OPTIONAL_COLUMNS,
@@ -182,7 +181,7 @@ function DraggableHead({
     className: cn(
       headProps.className,
       'select-none',
-      resizable && 'relative',
+      columnKey === 'actions' ? 'sticky right-0 z-10 bg-card text-center' : resizable && 'relative',
       draggable && 'cursor-grab active:cursor-grabbing',
       draggingKey === columnKey && 'opacity-40',
       // 插入位提示：左侧一条实色竖线（不用背景色，避免与表头 muted 底混淆）
@@ -201,6 +200,7 @@ function DraggableHead({
 export function InstanceTableHeader({
   t,
   allSelected,
+  compact = false,
   onToggleAll,
   sortKey,
   sortOrder,
@@ -214,7 +214,8 @@ export function InstanceTableHeader({
   onResetColumnWidth,
 }: {
   t: TFunction
-  allSelected: boolean
+  allSelected: boolean | 'indeterminate'
+  compact?: boolean
   onToggleAll: () => void
   sortKey: InstanceSortKey
   sortOrder: InstanceSortOrder
@@ -249,8 +250,8 @@ export function InstanceTableHeader({
   /* 
     列是否渲染 + 顺序：与行、colgroup 共用 computeVisibleColumns（三处同源，杜绝错列）。
   */
-  const ordered = computeVisibleColumns(columnOrder, visibleColumns)
-  const canDrag = Boolean(onReorderColumn)
+  const ordered = computeVisibleColumns(columnOrder, visibleColumns, compact)
+  const canDrag = !compact && Boolean(onReorderColumn)
 
   const renderHead = (key: InstanceColumnKey) => {
     switch (key) {
@@ -425,14 +426,17 @@ function FilterSelectImpl({
 }) {
   const { t } = useTranslation()
   return (
-    <Select value={value} onValueChange={onChange} disabled={options.length === 0}>
-      <SelectTrigger size="sm" className="w-40" aria-label={label}>
+    <Select value={value} onValueChange={onChange} disabled={!options.length && value === ALL}>
+      <SelectTrigger size="sm" className="min-w-0 w-full max-md:h-10" aria-label={label}>
         <SelectValue placeholder={label} />
       </SelectTrigger>
       <SelectContent>
         <SelectItem value={ALL}>
           {label}：{t('grouping.all')}
         </SelectItem>
+        {value !== ALL && !options.some(option => option.value === value) && (
+          <SelectItem value={value}>{value}</SelectItem>
+        )}
         {options.map((o) => (
           <SelectItem key={o.value} value={o.value}>
             {o.label}
@@ -453,7 +457,7 @@ function FilterSelectImpl({
  */
 export const FilterSelect = memo(FilterSelectImpl, (a, b) => {
   if (a.label !== b.label) return false
-  if (a.value !== b.value) return false
+  if (a.value !== b.value || a.onChange !== b.onChange) return false
   const ao: FilterOption[] = a.options
   const bo: FilterOption[] = b.options
   if (ao.length !== bo.length) return false
@@ -463,7 +467,6 @@ export const FilterSelect = memo(FilterSelectImpl, (a, b) => {
     if (!x || !y) return false
     if (x.value !== y.value || x.label !== y.label) return false
   }
-  // onChange 是容器内联闭包，语义由 value 决定，不参与比较
   return true
 })
 
@@ -474,110 +477,34 @@ export const FilterSelect = memo(FilterSelectImpl, (a, b) => {
  *
  * 导出供按键/能力画像门控的针对性测试直接挂载（避免整页渲染）。
  */
-export function InstanceRowMenu({
-  inst,
-  onStart,
-  onStop,
-  onRestart,
-  onTags,
-  onEditConfig,
-  onLimits,
-  onProxy,
-  onClone,
-  onAdoptRuntime,
-  onDelete,
-}: {
-  inst: InstanceInfo
-  /** 启动（非停止态不出现）。 */
-  onStart?: () => void
-  /** 停止（停止态不出现）。 */
-  onStop?: () => void
-  /** 重启（仅运行态出现）。 */
-  onRestart?: () => void
-  onTags: () => void
-  onEditConfig: () => void
-  onLimits: () => void
-  onProxy: () => void
-  onClone: () => void
-  /** 接管运行态漂移：仅在实例存在漂移时由调用方传入。 */
-  onAdoptRuntime?: () => void
-  onDelete: () => void
-}) {
+export function InstanceRowMenu(props: InstanceMenuProps) {
   const { t } = useTranslation()
-  // 克隆要求实例已停止（运行/过渡态禁用并提示原因，而非隐藏）；
-  // 删除运行态可用（先停再删），仅以 tooltip 提示行为。
-  const stopped = inst.status === 'STOPPED' || inst.status === 'CRASHED'
-
+  const actions = buildContextMenuActions({
+    ...props, t: (key, fallback) => t(key, { defaultValue: fallback }),
+  })
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="xs" aria-label={t('instances.moreActions')} className="px-1.5">
-          ⋯
+        <Button variant="ghost" size="xs" aria-label={t('instances.moreActions')} title={t('instances.moreActions')} className="size-7 p-0 max-md:size-9">
+          <MoreHorizontal className="size-4" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
-        {/*
-          生命周期动作（启动 / 停止 / 重启）按状态出现在菜单顶部。
-          列表行内只保留「当前状态最常用」的那一个按钮，其余落在这里——
-          卡片视图没有行内按钮，三档全部从这里走，两个视图的可用动作因此一致。
-        */}
-        {stopped && onStart && (
-          <DropdownMenuItem onSelect={onStart} data-testid="instance-menu-start">
-            <Play className="size-3.5" /> {t('instances.start')}
-          </DropdownMenuItem>
-        )}
-        {!stopped && onStop && (
-          <DropdownMenuItem onSelect={onStop} data-testid="instance-menu-stop">
-            <Square className="size-3.5" /> {t('instances.stop')}
-          </DropdownMenuItem>
-        )}
-        {inst.status === 'RUNNING' && onRestart && (
-          <DropdownMenuItem onSelect={onRestart} data-testid="instance-menu-restart">
-            <RotateCw className="size-3.5" /> {t('instances.restart')}
-          </DropdownMenuItem>
-        )}
-        {(onStart || onStop || onRestart) && <DropdownMenuSeparator />}
-        <DropdownMenuItem onSelect={onEditConfig}>{t('instances.editConfig')}</DropdownMenuItem>
-        <DropdownMenuItem onSelect={onTags}>{t('grouping.editTags')}</DropdownMenuItem>
-        {inst.processType === 'docker' && (
-          <DropdownMenuItem onSelect={onLimits}>{t('instances.resourceLimit')}</DropdownMenuItem>
-        )}
-        {resolveCapabilities(inst).capabilities.includes('bcTopology') && (
-          <DropdownMenuItem onSelect={onProxy}>{t('proxy.manageBackends')}</DropdownMenuItem>
-        )}
-        {/* 接管运行态漂移：工作目录下有未纳管活进程时出现；点击只开确认框，
-            真正下发由页面级 DangerConfirm 完成（与强杀同款：菜单不直接发写请求）。 */}
-        {onAdoptRuntime && (
-          <DropdownMenuItem onSelect={onAdoptRuntime} data-testid="instance-menu-adopt-runtime">
-            <Wrench className="size-3.5" />
-            {t('serverConsole.runtimeDriftAdopt')}
-          </DropdownMenuItem>
-        )}
-        {/* 「可克隆」由能力画像 `clone` 承担（仅后端子服类实例声明），不复用 `role === 'backend'`
-            硬编码，也不拿 `mcSemantics` 当门控（那是 MC 世界语义，proxy 无世界语义 ≠ 不可克隆）。 */}
-        {hasCapability(resolveCapabilities(inst), 'clone') && (
-          <DropdownMenuItem
-            title={stopped ? undefined : t('instances.cloneRunningHint')}
-            className={stopped ? undefined : 'opacity-50 cursor-not-allowed'}
-            onSelect={(e) => {
-              if (!stopped) {
-                e.preventDefault()
-                return
-              }
-              onClone()
-            }}
-          >
-            {t('clone.action')}
-          </DropdownMenuItem>
-        )}
-        <DropdownMenuSeparator />
-        <DropdownMenuItem
-          variant="destructive"
-          title={stopped ? undefined : t('instances.deleteRunningHint')}
-          onSelect={onDelete}
-        >
-          {t('common.delete')}
-        </DropdownMenuItem>
+      <DropdownMenuContent align="end" className="min-w-44">
+        {actions.map((action, index) => (
+          <Fragment key={action.key}>
+            {((action.danger && !actions[index - 1]?.danger) || (index > 0 && action.key === 'editConfig')) && <DropdownMenuSeparator />}
+            <DropdownMenuItem
+              data-testid={`instance-menu-${action.key}`}
+              disabled={action.disabled}
+              title={action.disabledHint ?? (action.key === 'delete' && props.inst.status === 'RUNNING' ? t('instances.deleteRunningHint') : undefined)}
+              onSelect={action.onSelect}
+              variant={action.danger ? 'destructive' : 'default'}
+              className="max-md:min-h-10"
+            >
+              {action.icon}{action.label}
+            </DropdownMenuItem>
+          </Fragment>
+        ))}
       </DropdownMenuContent>
     </DropdownMenu>
   )

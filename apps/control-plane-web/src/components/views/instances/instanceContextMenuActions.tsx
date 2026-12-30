@@ -1,136 +1,114 @@
-import { Pencil, Play, RotateCw, Square, Tag, Trash2, Wrench } from 'lucide-react'
+import { Copy, Network, Pencil, Play, RotateCw, Square, Tag, Trash2, Wrench, X } from 'lucide-react'
 
+import { hasRuntimeDrift } from '@/lib/runtime-assets/runtime-drift'
 import type { InstanceInfo } from '@/api/instances'
+import { hasCapability, resolveCapabilities } from '@/lib/instances/capabilities'
+import { instanceLifecycleControls, isProvisioningInstance } from '@/lib/instances/instance-lifecycle-status'
 
-/**
- * 实例「⋯」/右键菜单的动作表构造（纯函数）。
- *
- * 【为什么单独一个文件】`InstanceContextMenu.tsx` 导出的是组件，再导出一个普通函数会让
- * `react-refresh/only-export-components` 报「非组件导出」——该文件的 HMR 退化成整页刷新。
- * 把纯函数抽出来，组件文件就「只导出组件」，本文件「只导出函数」，各守其分。
- *
- * 抽出来还有个附带好处：本文件不 import React 组件库、不含 hooks，
- * 单测 `InstanceContextMenu.test.ts` 只装载这一份纯逻辑。
- */
-
-/** 一条菜单动作。 */
 export interface ContextMenuAction {
   key: string
   label: string
   icon?: React.ReactNode
   onSelect: () => void
-  /** 危险动作：标红并与上方动作以分隔线隔开。 */
   danger?: boolean
-  /** 禁用（如运行中不可克隆）：仍显示，但不可点。 */
   disabled?: boolean
-  /** 禁用原因（悬浮提示），与菜单里 title 一致。 */
   disabledHint?: string
 }
 
-/**
- * 把页面侧的实例状态翻译成菜单项（纯函数，便于单测直接断言顺序与禁用条件）。
- *
- * 顺序按「最常用在上、破坏性在下」排：启停 → 编辑配置 → 标签 → 代理 → 克隆 → 删除。
- * 与「⋯」下拉菜单的可用性判据同源（运行态不可克隆、删除始终可用+提示）。
- */
-export function buildContextMenuActions({
-  inst,
-  t,
-  onStart,
-  onStop,
-  onRestart,
-  onEditConfig,
-  onTags,
-  onLimits,
-  onProxy,
-  onClone,
-  onDelete,
-}: {
+export interface InstanceMenuProps {
   inst: InstanceInfo
-  t: (key: string, fallback: string, opts?: Record<string, unknown>) => string
-  onStart: () => void
-  onStop: () => void
-  onRestart: () => void
+  busy?: boolean
+  onRebuild?: () => void
+  onStart?: () => void
+  onStop?: () => void
+  onRestart?: () => void
+  onKill?: () => void
+  onAdoptRuntime?: () => void
   onEditConfig: () => void
   onTags: () => void
   onLimits: () => void
   onProxy: () => void
   onClone: () => void
   onDelete: () => void
+}
+
+/** 卡片、列表的更多操作与右键菜单共用状态、能力和禁用原因。 */
+export function buildContextMenuActions({
+  inst, t, busy, onRebuild, onStart, onStop, onRestart, onKill, onAdoptRuntime,
+  onEditConfig, onTags, onLimits, onProxy, onClone, onDelete,
+}: InstanceMenuProps & {
+  t: (key: string, fallback: string, opts?: Record<string, unknown>) => string
 }): ContextMenuAction[] {
-  // 克隆要求已停止：运行/过渡态禁用并说明原因，而不是把入口藏起来（藏了用户会以为是 bug）。
   const stopped = inst.status === 'STOPPED' || inst.status === 'CRASHED'
-  const running = inst.status === 'RUNNING'
+  const controls = instanceLifecycleControls(inst)
+  const profile = resolveCapabilities(inst)
+  const blocked = inst.importState === 'failed'
+    ? t('instances.importIncomplete', '导入未完成')
+    : isProvisioningInstance(inst)
+      ? t('instances.provisioningBlocked', '实例任务进行中')
+      : busy || controls.pending
+        ? t('instances.lifecycle.requestBusy', '请等待当前操作完成')
+        : undefined
   const actions: ContextMenuAction[] = []
-
-  if (stopped) {
+  if (inst.status === 'DAMAGED' && !inst.importState && onRebuild) {
     actions.push({
-      key: 'start',
-      label: t('instances.start', '启动'),
-      icon: <Play />,
-      onSelect: onStart,
-    })
-  } else {
-    actions.push({
-      key: 'stop',
-      label: t('instances.stop', '停止'),
-      icon: <Square />,
-      onSelect: onStop,
+      key: 'rebuild', label: t('serverConsole.rebuild', '重建'), icon: <RotateCw />, onSelect: onRebuild,
+      disabled: !!blocked, disabledHint: blocked,
     })
   }
-  if (running) {
+  if (stopped && onStart && !hasRuntimeDrift(inst)) {
     actions.push({
-      key: 'restart',
-      label: t('instances.restart', '重启'),
-      icon: <RotateCw />,
-      onSelect: onRestart,
+      key: 'start', label: t('instances.start', '启动'), icon: <Play />, onSelect: onStart,
+      disabled: !!blocked || !controls.start, disabledHint: blocked,
     })
   }
-
-  actions.push({
-    key: 'editConfig',
-    label: t('instances.editConfig', '编辑配置'),
-    icon: <Pencil />,
-    onSelect: onEditConfig,
-  })
-  actions.push({
-    key: 'tags',
-    label: t('grouping.editTags', '编辑标签'),
-    icon: <Tag />,
-    onSelect: onTags,
-  })
+  if (controls.stop && onStop) {
+    actions.push({
+      key: 'stop', label: t('instances.stop', '停止'), icon: <Square />, onSelect: onStop,
+      disabled: !!blocked, disabledHint: blocked,
+    })
+  }
+  if (inst.status === 'RUNNING' && onRestart) {
+    actions.push({
+      key: 'restart', label: t('instances.restart', '重启'), icon: <RotateCw />, onSelect: onRestart,
+      disabled: !!blocked || !controls.restart, disabledHint: blocked,
+    })
+  }
+  actions.push(
+    { key: 'editConfig', label: t('instances.editConfig', '编辑配置'), icon: <Pencil />, onSelect: onEditConfig },
+    { key: 'tags', label: t('grouping.editTags', '编辑标签'), icon: <Tag />, onSelect: onTags },
+  )
   if (inst.processType === 'docker') {
+    actions.push({ key: 'limits', label: t('instances.resourceLimit', '资源限额'), icon: <Wrench />, onSelect: onLimits })
+  }
+  if (hasCapability(profile, 'bcTopology')) {
+    actions.push({ key: 'proxy', label: t('proxy.manageBackends', '管理后端'), icon: <Network />, onSelect: onProxy })
+  }
+  if (onAdoptRuntime) {
     actions.push({
-      key: 'limits',
-      label: t('instances.resourceLimit', '资源限额'),
-      icon: <Wrench />,
-      onSelect: onLimits,
+      key: 'adopt-runtime', label: t('serverConsole.runtimeDriftAdopt', '接管运行态'), icon: <Wrench />,
+      onSelect: onAdoptRuntime, disabled: !!busy || !!inst.importState || !stopped || isProvisioningInstance(inst),
     })
   }
-  if (inst.role === 'proxy') {
+  if (hasCapability(profile, 'clone')) {
     actions.push({
-      key: 'proxy',
-      label: t('proxy.manageBackends', '管理后端'),
-      icon: <Wrench />,
-      onSelect: onProxy,
+      key: 'clone', label: t('clone.action', '复制'), icon: <Copy />, onSelect: onClone,
+      disabled: !stopped || !!blocked || hasRuntimeDrift(inst),
+      disabledHint: blocked ?? (stopped ? undefined : t('instances.cloneRunningHint', '请先停止实例再复制')),
+    })
+  }
+  if (onKill && controls.kill) {
+    actions.push({
+      key: 'kill', label: t('instances.kill', '强制终止'), icon: <X />, onSelect: onKill,
+      danger: true, disabled: !!busy,
     })
   }
   actions.push({
-    key: 'clone',
-    label: t('clone.action', '克隆'),
-    icon: <Wrench />,
-    onSelect: onClone,
-    disabled: !stopped,
-    disabledHint: stopped ? undefined : t('instances.cloneRunningHint', '运行中的实例不能克隆，请先停止'),
+    key: 'delete', label: t('common.delete', '删除'), icon: <Trash2 />, onSelect: onDelete, danger: true,
+    disabled: !!busy || isProvisioningInstance(inst) || (hasRuntimeDrift(inst) && !inst.workDirInPlace),
+    disabledHint: hasRuntimeDrift(inst) && !inst.workDirInPlace
+      ? t('serverConsole.runtimeDriftAdoptHint', '请先核对未纳管的进程')
+      : busy || isProvisioningInstance(inst) ? blocked : undefined,
   })
-
-  actions.push({
-    key: 'delete',
-    label: t('common.delete', '删除'),
-    icon: <Trash2 />,
-    onSelect: onDelete,
-    danger: true,
-  })
-
   return actions
 }

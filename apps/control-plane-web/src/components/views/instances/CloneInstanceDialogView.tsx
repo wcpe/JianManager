@@ -103,7 +103,7 @@ export default function CloneInstanceDialogView({
   const [motd, setMotd] = useState('')
   const [levelName, setLevelName] = useState('')
   const [proxyIds, setProxyIds] = useState<number[]>([])
-  const [preview, setPreview] = useState<ClonePreview | null>(null)
+  const [estimate, setEstimate] = useState<{ key: string; value: ClonePreview } | null>(null)
   // 复制模式：quick=核心+插件+根配置；advanced=按 include/exclude 筛选。
   const [mode, setMode] = useState<'quick' | 'advanced'>('quick')
   const [include, setInclude] = useState('')
@@ -111,18 +111,21 @@ export default function CloneInstanceDialogView({
 
   const nameError = validateRequired(name)
 
-  /** 当前草稿（原文）；请求体组装在容器完成。 */
-  const draft = (): CloneFormDraft => ({ name, motd, levelName, registerToProxyIds: proxyIds, mode, include, exclude })
-
+  const draft: CloneFormDraft = { name: name.trim(), motd, levelName, registerToProxyIds: proxyIds, mode, include, exclude }
+  // 预检可能晚于用户编辑完成，只展示与当前表单完全匹配的结果。
+  const draftKey = JSON.stringify(draft)
+  const preview = estimate?.key === draftKey ? estimate.value : null
   const runPreview = async () => {
-    const res = await onPreview(draft())
-    if (res) setPreview(res)
+    if (submitting || nameError) return
+    setEstimate(null)
+    const value = await onPreview(draft)
+    if (value) setEstimate({ key: draftKey, value })
   }
 
   const submit = async (e: FormEvent) => {
     e.preventDefault()
-    if (nameError) return
-    if (await onSubmit(draft())) onClose()
+    if (submitting || nameError) return
+    if (await onSubmit(draft)) onClose()
   }
 
   return (
@@ -140,7 +143,7 @@ export default function CloneInstanceDialogView({
           <ScrollableDialogBody className="space-y-3 py-2">
             <div>
               <FieldLabel required>{t('clone.name')}</FieldLabel>
-              <input value={name} onChange={(e) => setName(e.target.value)}
+              <input aria-label={t('clone.name')} maxLength={128} value={name} onChange={(e) => setName(e.target.value)}
                 aria-invalid={!!nameError}
                 className="w-full mt-1 px-3 py-2 border rounded-md bg-background text-sm aria-invalid:border-destructive" />
               <FieldError error={nameError} />
@@ -216,7 +219,7 @@ export default function CloneInstanceDialogView({
             </div>
 
             {preview && (
-              <div className="text-xs bg-muted/40 rounded-md p-3 space-y-1">
+              <div role="status" className="space-y-1 break-all rounded-md bg-muted/40 p-3 text-xs">
                 <p>{t('clone.allocated', {
                   server: preview.allocated.serverPort,
                   query: preview.allocated.queryPort,
@@ -228,14 +231,14 @@ export default function CloneInstanceDialogView({
             )}
           </ScrollableDialogBody>
 
-          <DialogFooter className="flex-row justify-end pt-2">
+          <DialogFooter className="flex-row flex-wrap justify-end pt-2">
             <Button type="button" variant="outline" onClick={onClose}>
               {t('common.cancel')}
             </Button>
-            <Button type="button" variant="outline" onClick={() => void runPreview()} disabled={submitting || !name}>
+            <Button type="button" variant="outline" onClick={() => void runPreview()} disabled={submitting || !!nameError}>
               {t('clone.preview')}
             </Button>
-            <Button type="submit" disabled={submitting || !name}>
+            <Button type="submit" disabled={submitting || !!nameError}>
               {submitting ? t('clone.cloning') : t('clone.submit')}
             </Button>
           </DialogFooter>

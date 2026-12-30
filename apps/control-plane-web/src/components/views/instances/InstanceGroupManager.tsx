@@ -1,10 +1,9 @@
-import { Fragment, useMemo, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ChevronRight, FolderTree, Tag } from 'lucide-react'
 import { Panel } from '@jianmanager/ui/components/panel'
 import { Badge } from '@jianmanager/ui/components/badge'
 import { Button } from '@jianmanager/ui/components/button'
-import { Checkbox } from '@jianmanager/ui/components/checkbox'
 import {
   Select,
   SelectContent,
@@ -67,6 +66,7 @@ export interface InstanceGroupManagerProps {
   subtreeIds: number[] | null
   /** 节点名解析（外壳按节点表解析，避免每卡各自查表）。 */
   nodeNameOf: (nodeId: number) => string
+  nodeHostOf?: (nodeId: number) => string | undefined
   /** 打开实例详情。 */
   onOpenInstance: (id: number) => void
   /** 
@@ -91,6 +91,7 @@ export function InstanceGroupManager({
   groups,
   subtreeIds,
   nodeNameOf,
+  nodeHostOf,
   onOpenInstance,
   onLifecycle,
   tree,
@@ -99,7 +100,7 @@ export function InstanceGroupManager({
   notify,
 }: InstanceGroupManagerProps) {
   const { t } = useTranslation()
-  const [selectedIds, setSelectedIds] = useState<number[]>([])
+  const [selected, setSelected] = useState<{ group: number | null; ids: number[] }>({ group: selectedGroupId, ids: [] })
 
   // 右列表数据：未选组=全部实例；选中组=子树实例集合过滤。
   const visible = useMemo<GroupManagerInstance[]>(() => {
@@ -113,14 +114,20 @@ export function InstanceGroupManager({
    * 3 个 mutation hook 与 `useInstanceMetrics`（运行态轮询），单卡成本远高于普通表格行。
    * 虚拟化把入 DOM 的卡片数从 1200 降到「视口行数 × 列数」，并顺带消掉这批轮询。
    */
-  const columns = useCardColumns()
+  const selectedIds = useMemo(() => {
+    if (selected.group !== selectedGroupId) return []
+    const active = new Set(visible.map(i => i.id))
+    return selected.ids.filter(id => active.has(id))
+  }, [selected, selectedGroupId, visible])
+  const area = useRef<HTMLDivElement>(null)
+  const columns = useCardColumns(area, CARD_ROW_GAP)
   const rowCount = Math.ceil(visible.length / columns)
   const {
     containerRef: gridScrollRef,
     onScroll: onGridScroll,
     range: gridRange,
     totalSize: gridTotalSize,
-  } = useVirtualRows({ total: rowCount, itemSize: CARD_ROW_HEIGHT, overscan: 4, fallbackViewportSize: 720 })
+  } = useVirtualRows({ containerRef: area, total: rowCount, itemSize: CARD_ROW_HEIGHT, overscan: 4, fallbackViewportSize: 720 })
 
   // 拖拽钉行：正在拖的那一行必须留在 DOM 里，理由见 renderRowIndexes 的说明。
   const [draggingId, setDraggingId] = useState<number | null>(null)
@@ -136,18 +143,27 @@ export function InstanceGroupManager({
   )
 
   const toggleOne = (id: number) =>
-    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
-  const clearSelection = () => setSelectedIds([])
+    setSelected({ group: selectedGroupId, ids: selectedIds.includes(id) ? selectedIds.filter(x => x !== id) : [...selectedIds, id] })
+  const clearSelection = () => setSelected({ group: selectedGroupId, ids: [] })
+  const changeGroup = (id: number | null) => {
+    if (selectedGroupId === id) return
+    clearSelection()
+    setDraggingId(null)
+    onSelectGroup(id)
+  }
+  useEffect(() => {
+    if (area.current) area.current.scrollTop = 0
+  }, [selectedGroupId])
 
   return (
-    <div className="grid grid-cols-1 gap-3 lg:grid-cols-[18rem_1fr]">
-      <Panel className="lg:h-[calc(100vh-16rem)]" bodyClassName="min-h-0 p-2">
-        {tree({ selectedGroupId, onSelect: onSelectGroup })}
+    <div className="grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] gap-2 max-lg:grid-rows-[clamp(12rem,30dvh,16rem)_minmax(19rem,1fr)] lg:grid-cols-[19rem_minmax(0,1fr)]">
+      <Panel className="min-w-0" bodyClassName="min-h-0 p-2">
+        {tree({ selectedGroupId, onSelect: changeGroup })}
       </Panel>
 
-      <Panel className="lg:h-[calc(100vh-16rem)]" bodyClassName="flex min-h-0 flex-col p-3">
+      <Panel className="min-w-0" bodyClassName="flex min-h-0 flex-col p-2">
         {/* 组路径面包屑 */}
-        <div className="mb-3 flex shrink-0 flex-wrap items-center gap-1 text-sm">
+        <div className="mb-2 flex shrink-0 flex-wrap items-center gap-1 break-all text-sm">
           <FolderTree className="size-4 text-primary" />
           {selectedGroupId === null ? (
             <span className="font-medium">{t('instanceGroups.allInstances')}</span>
@@ -179,63 +195,55 @@ export function InstanceGroupManager({
           </div>
         )}
 
-        {visible.length === 0 ? (
+        {visible.length === 0 && (
           <p className="py-10 text-center text-sm text-muted-foreground">
             {selectedGroupId === null ? t('instances.empty') : t('instanceGroups.groupEmpty')}
           </p>
-        ) : (
-          <div
-            ref={gridScrollRef}
-            onScroll={onGridScroll}
-            className="min-h-0 flex-1 overflow-y-auto"
-            data-testid="instance-group-grid"
-            data-total-count={visible.length}
-          >
-            {/* 外层撑起总高，每行绝对定位——虚拟化把入 DOM 的卡片数压到视口量级 */}
-            <div className="relative" style={{ height: gridTotalSize }}>
-              {renderRowIndexes(gridRange, draggingRowIndex).map((rowIndex) => (
-                <div
-                  key={rowIndex}
-                  className="absolute inset-x-0 grid grid-cols-1 gap-4 overflow-hidden sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
-                  // 行盒高度 = CARD_ROW_HEIGHT − CARD_ROW_GAP（行距 8）。
-                  // 注意 `gap-4` 是**列距 16**，与 `CARD_ROW_GAP=8` 并不同源——
-                  // 原文注释称「同源」已不成立（CARD_ROW_GAP 从 16 改成 8 时未同步这里）。
-                  // 列距保持 16 是视觉选择；行距必须等于 CARD_ROW_GAP，否则固定行盒会被撑破。
-                  //
-                  // **列数必须与 `useCardColumns` 的断点严格一致**（1 / sm2 / lg3 / xl4）：
-                  // 切片按 `columns` 张一行，网格少一列就会把多出的卡挤到隐式第二行，
-                  // 而这里行盒是固定高度——溢出会压到下一条虚拟行上。
-                  // 曾漏 `lg:grid-cols-3`：1024~1280 切 3 张、网格只有 2 列；
-                  // ≥1280 切 4 张、网格只有 3 列，桌面主流宽度直接可见。
-                  // `overflow-hidden` 是兜底：即使将来断点再漂移，也不会溢出到相邻行。
-                  style={{ top: rowIndex * CARD_ROW_HEIGHT, height: CARD_ROW_HEIGHT - CARD_ROW_GAP }}
-                >
-                  {visible.slice(rowIndex * columns, rowIndex * columns + columns).map((inst) => (
-                    <DraggableInstance
-                      key={inst.id}
-                      inst={inst}
-                      selected={selectedIds.includes(inst.id)}
-                      onToggle={() => toggleOne(inst.id)}
-                      selectedIds={selectedIds}
-                      onDragStateChange={setDraggingId}
-                    >
-                      <InstanceWorktableCard
-                        inst={inst}
-                        nodeName={nodeNameOf(inst.nodeId)}
-                        roleBadge={null}
-                        menu={null}
-                        onOpen={onOpenInstance}
-                        onStart={() => onLifecycle('start', inst.id)}
-                        onStop={() => onLifecycle('stop', inst.id)}
-                        onRestart={() => onLifecycle('restart', inst.id)}
-                      />
-                    </DraggableInstance>
-                  ))}
-                </div>
-              ))}
-            </div>
-          </div>
         )}
+        <div
+          ref={gridScrollRef}
+          onScroll={onGridScroll}
+          className="min-h-0 flex-1 overflow-y-auto"
+          data-testid="instance-group-grid"
+          data-total-count={visible.length}
+        >
+          {/* 外层撑起总高，每行绝对定位——虚拟化把入 DOM 的卡片数压到视口量级 */}
+          <div className="relative" style={{ height: gridTotalSize }}>
+            {renderRowIndexes(gridRange, draggingRowIndex).map((rowIndex) => (
+              <div
+                key={rowIndex}
+                className="absolute inset-x-0 grid overflow-hidden"
+                style={{ top: rowIndex * CARD_ROW_HEIGHT, height: CARD_ROW_HEIGHT - CARD_ROW_GAP, gap: CARD_ROW_GAP, gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
+              >
+                {visible.slice(rowIndex * columns, rowIndex * columns + columns).map((inst) => (
+                  <DraggableInstance
+                    key={inst.id}
+                    inst={inst}
+                    selected={selectedIds.includes(inst.id)}
+                    selectedIds={selectedIds}
+                    onDragStateChange={setDraggingId}
+                  >
+                    <InstanceWorktableCard
+                      inst={inst}
+                      nodeName={nodeNameOf(inst.nodeId)}
+                      nodeHost={nodeHostOf?.(inst.nodeId)}
+                      selected={selectedIds.includes(inst.id)}
+                      selecting={selectedIds.length > 0}
+                      selectionLabel={t('instanceGroups.selectInstance', { name: inst.name })}
+                      onToggleSelect={() => toggleOne(inst.id)}
+                      roleBadge={null}
+                      menu={null}
+                      onOpen={onOpenInstance}
+                      onStart={() => onLifecycle('start', inst.id)}
+                      onStop={() => onLifecycle('stop', inst.id)}
+                      onRestart={() => onLifecycle('restart', inst.id)}
+                    />
+                  </DraggableInstance>
+                ))}
+              </div>
+            ))}
+          </div>
+        </div>
       </Panel>
     </div>
   )
@@ -243,28 +251,25 @@ export function InstanceGroupManager({
 
 /** 
  * 可拖拽 + 可多选的实例卡包装。
- * 左上角复选框做批量选中；整块可拖入左树某组——拖拽载荷为「当前选中集合（含本卡）」的实例 ID 数组。
+ * 复选框由卡片渲染，整块可拖入左树某组。拖拽载荷为「当前选中集合（含本卡）」的实例 ID 数组。
  */
 function DraggableInstance({
   inst,
   selected,
-  onToggle,
   selectedIds,
   onDragStateChange,
   children,
 }: {
   inst: GroupManagerInstance
   selected: boolean
-  onToggle: () => void
   selectedIds: number[]
   /** 拖拽起止回调：父级据此把被拖行钉在渲染集合里，避免滚动时源元素被回收而中断拖拽。 */
   onDragStateChange?: (id: number | null) => void
   children: ReactNode
 }) {
-  const { t } = useTranslation()
   return (
     <div
-      className={cn('relative rounded-xl', selected && 'ring-2 ring-primary ring-offset-1 ring-offset-background')}
+      className={cn('relative min-w-0 rounded-xl', selected && 'ring-2 ring-primary ring-offset-1 ring-offset-background')}
       draggable
       onDragStart={(e) => {
         // 拖选中集合；若本卡未在选中集合内，则只拖本卡。
@@ -275,9 +280,6 @@ function DraggableInstance({
       }}
       onDragEnd={() => onDragStateChange?.(null)}
     >
-      <div className="absolute left-2 top-2 z-10">
-        <Checkbox checked={selected} onCheckedChange={onToggle} aria-label={t('instanceGroups.selectInstance', { name: inst.name })} />
-      </div>
       {children}
     </div>
   )
@@ -303,26 +305,34 @@ function MarkIntoGroupBar({
 }) {
   const { t } = useTranslation()
   const [target, setTarget] = useState<string>('')
+  const [busy, setBusy] = useState(false)
+  const validTarget = groups.some(g => String(g.id) === target)
 
   const submit = async () => {
-    if (!target) return
+    if (!validTarget || busy) return
+    setBusy(true)
     try {
       const res = await onAddMembers({ groupId: Number(target), instanceIds: selectedIds })
       notify('success', t('instanceGroups.markedCount', { count: res.added }))
       onDone()
     } catch {
       notify('error', t('instanceGroups.markFailed'))
+    } finally {
+      setBusy(false)
     }
   }
 
   const removeFromCurrent = async () => {
-    if (selectedGroupId === null) return
+    if (selectedGroupId === null || busy) return
+    setBusy(true)
     try {
       await onRemoveMembers({ groupId: selectedGroupId, instanceIds: selectedIds })
       notify('success', t('instanceGroups.removedCount', { count: selectedIds.length }))
       onDone()
     } catch {
       notify('error', t('instanceGroups.removeFailed'))
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -330,9 +340,9 @@ function MarkIntoGroupBar({
     <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border bg-accent/40 px-3 py-2">
       <Tag className="size-4 text-primary" />
       <span className="text-sm font-medium">{t('instanceGroups.selectedCount', { count: selectedIds.length })}</span>
-      <div className="ml-auto flex items-center gap-2">
-        <Select value={target} onValueChange={setTarget}>
-          <SelectTrigger size="sm" className="w-44">
+      <div className="ml-auto flex max-w-full flex-wrap items-center gap-2 max-sm:w-full max-sm:[&_button]:min-h-9">
+        <Select value={validTarget ? target : ''} disabled={busy} onValueChange={setTarget}>
+          <SelectTrigger size="sm" className="min-w-0 max-w-full flex-1 sm:w-44 sm:flex-auto">
             <SelectValue placeholder={t('instanceGroups.pickTargetGroup')} />
           </SelectTrigger>
           <SelectContent>
@@ -343,7 +353,7 @@ function MarkIntoGroupBar({
             ))}
           </SelectContent>
         </Select>
-        <Button size="sm" onClick={() => void submit()} disabled={!target}>
+        <Button size="sm" onClick={() => void submit()} disabled={busy || !validTarget}>
           {t('instanceGroups.markInto')}
         </Button>
         {selectedGroupId !== null && (
@@ -352,12 +362,12 @@ function MarkIntoGroupBar({
             variant="outline"
             className="text-destructive hover:text-destructive"
             title={t('instanceGroups.removeFromCurrentHint')}
-            onClick={() => void removeFromCurrent()}
+            disabled={busy} onClick={() => void removeFromCurrent()}
           >
             {t('instanceGroups.removeFromCurrent')}
           </Button>
         )}
-        <Button size="sm" variant="ghost" onClick={onDone}>
+        <Button size="sm" variant="ghost" disabled={busy} onClick={onDone}>
           {t('common.cancel')}
         </Button>
       </div>
