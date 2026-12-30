@@ -1448,6 +1448,7 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 
 ### POST /api/v1/instances/:id/clone
 - **描述**: 复制 backend 子服为独立新实例（同节点）：系统分配新目录/端口 → CloneWorkDir 复制 → 修正 server.properties 端口/rcon/motd/level-name（保留 forwarding secret）→ 可选注册进代理。`dryRun=true` 仅预检。**复制模式（FR-231）**：`mode=quick` 只复制核心 jar + plugins/ + 根配置（server.properties 及根 *.yml/*.properties，不含 world/logs/cache）；`mode=advanced`（或省略）按 `include`/`exclude` 筛选（include 空=复制全部）；两者都始终排除运行态垃圾
+- 预检和实际复制均排除本地邮件队列目录和任意层级的 `mail_queue.*.db*` 文件。自定义排除项继续生效。
 - **权限**: 平台管理员
 - **请求**: `{ "name":"lobby-2","motd":"","levelName":"","registerToProxyIds":[30],"dryRun":false, "mode":"quick", "include":["plugins","*.jar"], "exclude":["world"] }`
   - `mode`: `quick` / `advanced`（省略=advanced）；`include`/`exclude`: 顶层项的目录前缀或 basename glob（如 `plugins`、`*.jar`），仅 advanced 用

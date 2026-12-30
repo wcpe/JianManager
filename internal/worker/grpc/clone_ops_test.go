@@ -86,6 +86,33 @@ func TestCopyDirFiltered_QuickInclude(t *testing.T) {
 	require.NoDirExists(t, filepath.Join(dst, "logs"))
 }
 
+func TestCopyDirFilteredPreservesMailboxQueue(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	const queue = "plugins/AllinMailBox/h2"
+	const backup = "plugins/backups/old/AllinMailBox/h2/mail_queue.mv.db.bak"
+	writeCloneTmp(t, filepath.Join(src, queue, "mail_queue.mv.db"), "source")
+	writeCloneTmp(t, filepath.Join(src, queue, "mail_queue.lock.db"), "lock")
+	writeCloneTmp(t, filepath.Join(src, backup), "old queue")
+	writeCloneTmp(t, filepath.Join(src, "plugins/Other/data/mail_queue.trace.db"), "trace")
+	writeCloneTmp(t, filepath.Join(src, "plugins/Other/data/mail_queue.yml"), "settings")
+	writeCloneTmp(t, filepath.Join(src, "plugins/AllinMailBox/config.yml"), "config")
+	writeCloneTmp(t, filepath.Join(src, "plugins/Other/h2/other.mv.db"), "other")
+	writeCloneTmp(t, filepath.Join(dst, queue, "mail_queue.mv.db"), "target")
+
+	_, _, skipped, err := copyDirFiltered(src, dst, []string{"plugins"}, []string{queue, "mail_queue.*.db*"})
+	require.NoError(t, err)
+	require.Contains(t, skipped, queue)
+	data, err := os.ReadFile(filepath.Join(dst, queue, "mail_queue.mv.db"))
+	require.NoError(t, err)
+	require.Equal(t, "target", string(data))
+	require.NoFileExists(t, filepath.Join(dst, queue, "mail_queue.lock.db"))
+	require.NoFileExists(t, filepath.Join(dst, backup))
+	require.NoFileExists(t, filepath.Join(dst, "plugins/Other/data/mail_queue.trace.db"))
+	require.FileExists(t, filepath.Join(dst, "plugins/Other/data/mail_queue.yml"))
+	require.FileExists(t, filepath.Join(dst, "plugins/AllinMailBox/config.yml"))
+	require.FileExists(t, filepath.Join(dst, "plugins/Other/h2/other.mv.db"))
+}
+
 func writeCloneTmp(t *testing.T, p, content string) {
 	t.Helper()
 	require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o755))

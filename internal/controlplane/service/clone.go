@@ -31,6 +31,9 @@ var defaultCloneExcludes = []string{
 	"cache",
 	"usercache.json",
 	"libraries/.cache",
+	// 邮件队列只属于源实例。按文件名同时排除嵌套备份中的库、锁和跟踪文件。
+	"plugins/AllinMailBox/h2",
+	"mail_queue.*.db*",
 }
 
 // quickCloneIncludes 快速复制的 include 集：核心 jar + plugins/ + 根配置（顶层段匹配，不含 world/logs/cache）。
