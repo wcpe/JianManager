@@ -181,13 +181,17 @@ func (s *BackupService) CreateWithOptions(instanceID uint, name string, opts Cre
 		committed = true
 		return backup, nil
 	}
-	s.tasks.RunAsync(RunSpec{
+	taskID := s.tasks.RunAsync(RunSpec{
 		NodeID: s.backupNodeID(instanceID), InstanceID: instanceID, Kind: model.TaskKindBackupCreate,
 		Title: fmt.Sprintf("备份 %s", name),
 	}, func(_ context.Context, stage func(int, string)) (string, error) {
 		defer release()
 		return "", s.executeBackup(&async, stage)
 	})
+	if taskID == "" {
+		// RunAsync 未启动工作函数，名额由本方法的 defer 释放。
+		return nil, s.failBackup(&async, "备份未开始", errors.New("登记备份任务失败"))
+	}
 	committed = true
 	return backup, nil
 }
@@ -351,7 +355,7 @@ func (s *BackupService) Restore(backupID uint) error {
 		}()
 		return nil
 	}
-	s.tasks.RunAsync(RunSpec{
+	taskID := s.tasks.RunAsync(RunSpec{
 		NodeID: instance.NodeID, InstanceID: backup.InstanceID, Kind: model.TaskKindBackupRestore,
 		Title: fmt.Sprintf("恢复备份 %s", backup.Name),
 	}, func(_ context.Context, stage func(int, string)) (string, error) {
@@ -359,6 +363,10 @@ func (s *BackupService) Restore(backupID uint) error {
 		defer release()
 		return "", s.executeRestore(&backup, chain, stage)
 	})
+	if taskID == "" {
+		release()
+		return errors.New("登记恢复任务失败")
+	}
 	return nil
 }
 
@@ -517,7 +525,7 @@ func (s *BackupService) Delete(backupID uint) error {
 	// 注意：这里看的是**任务是否在途**，而不是 status 是否为 pending——
 	// 历史数据里存在从未启动任务、status 永远停在 pending 的残留行，
 	// 拿 status 当门禁会让它们永远删不掉。
-	if backup.Status == model.BackupStatusInProgress {
+	if backup.Status == model.BackupStatusInProgress || (backup.Status == model.BackupStatusPending && s.isCreateInFlight(backup.InstanceID)) {
 		return fmt.Errorf("%w：备份正在创建", ErrBackupInFlight)
 	}
 	// 恢复中的备份同样不得删除：replay 链已解析并在执行。

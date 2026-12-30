@@ -114,6 +114,48 @@ func TestInstanceGroup_DeleteNonEmptyRejected(t *testing.T) {
 	require.Equal(t, int64(1), instCount)
 }
 
+func TestInstanceGroup_QueryResolvesScopeOnce(t *testing.T) {
+	db := newGroupTreeTestDB(t)
+	root, err := NewInstanceGroupService(db).Create("root", nil)
+	require.NoError(t, err)
+	reads := 0
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:count_group_reads", func(tx *gorm.DB) {
+		if tx.Statement.Table == "instance_group_nodes" {
+			reads++
+		}
+	}))
+	svc := NewInstanceService(db, nil, nil)
+	t.Cleanup(svc.Shutdown)
+	filter := InstanceSearchParams{InstanceGroupID: &root.ID}
+	_, err = svc.AggregateInstances(nil, filter)
+	require.NoError(t, err)
+	require.Equal(t, 1, reads)
+	reads = 0
+	_, _, err = svc.SearchInstances(nil, filter)
+	require.NoError(t, err)
+	require.Equal(t, 1, reads)
+}
+
+func TestInstanceGroup_AddMembersRollsBackOnError(t *testing.T) {
+	db := newGroupTreeTestDB(t)
+	svc := NewInstanceGroupService(db)
+	group, err := svc.Create("test", nil)
+	require.NoError(t, err)
+	a := mkRoleInstance(t, db, "srv-a", model.InstanceRoleBackend)
+	b := mkRoleInstance(t, db, "srv-b", model.InstanceRoleBackend)
+
+	require.NoError(t, db.Exec(`CREATE TRIGGER reject_pair BEFORE INSERT ON instance_group_members
+		WHEN NEW.instance_id = 2 BEGIN SELECT RAISE(ABORT, 'test storage failure'); END`).Error)
+	require.Equal(t, uint(2), b.ID)
+	added, members, err := svc.AddMembers(group.ID, []uint{a.ID, b.ID})
+	require.ErrorContains(t, err, "test storage failure")
+	require.Zero(t, added)
+	require.Empty(t, members)
+	remaining, err := svc.Members(group.ID)
+	require.NoError(t, err)
+	require.Empty(t, remaining)
+}
+
 func TestInstanceGroup_MembersMNAndDedupCount(t *testing.T) {
 	db := newGroupTreeTestDB(t)
 	svc := NewInstanceGroupService(db)

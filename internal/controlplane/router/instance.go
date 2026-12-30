@@ -186,6 +186,23 @@ func authorizedInstanceQuery(c *gin.Context) (service.InstanceSearchParams, []ui
 		}
 		return out
 	}
+	if raw, provided := c.GetQuery("instanceGroupId"); provided {
+		id, err := parseResourceID(raw)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "instanceGroupId 须为正整数"})
+			return p, nil, false
+		}
+		group := uint(id)
+		p.InstanceGroupID = &group
+	}
+	switch value := model.ProcessType(c.Query("processType")); value {
+	case "", model.ProcessTypeDaemon, model.ProcessTypeDirect, model.ProcessTypeDocker, model.ProcessTypeRCON:
+		p.ProcessType = value
+	default:
+		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "启动方式无效"})
+		return p, nil, false
+	}
+	p.SearchNodes = access.HasPermission(service.PermNodeRead)
 	p.AllowedInstanceIDs = ids(access.TokenScopedInstanceIDs)
 	p.AllowedNodeIDs = ids(access.TokenScopedNodeIDs)
 	return p, instanceQueryScope(access), true
@@ -447,6 +464,9 @@ func (h *InstanceHandler) Update(c *gin.Context) {
 		switch {
 		case errors.Is(err, service.ErrInvalidInstancePort):
 			c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_PORT", "message": err.Error()})
+			return
+		case errors.Is(err, service.ErrImportNotReady):
+			c.JSON(http.StatusConflict, gin.H{"error": "IMPORT_NOT_READY", "message": err.Error()})
 			return
 		case errors.Is(err, service.ErrInstancePortBusy), errors.Is(err, service.ErrInstancePortConflict):
 			c.JSON(http.StatusConflict, gin.H{"error": "PORT_CONFLICT", "message": err.Error()})

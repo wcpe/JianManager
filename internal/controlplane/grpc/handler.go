@@ -1027,7 +1027,13 @@ func (h *ControlPlaneHandler) syncInstanceStates(nodeUUID string, states []*work
 			updates["lifecycle"] = nil
 		}
 		next := before.Status
+		// PID 是 Worker 该次确认的受管根进程（daemon 为 wrapper）。和状态用同一
+		// 归属、代次及截止时间条件写入，不能用外部进程或上次运行的 PID 代替。
+		updates["p_id"] = 0
 		if !pending {
+			if status == model.InstanceStatusRunning && s.Pid > 0 {
+				updates["p_id"] = int(s.Pid)
+			}
 			updates["status"] = status
 			next = status
 		}

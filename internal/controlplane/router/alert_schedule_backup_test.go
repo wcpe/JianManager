@@ -2,6 +2,7 @@ package router
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,8 +13,11 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 
+	cpgrpc "github.com/wcpe/JianManager/internal/controlplane/grpc"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/proto/workerpb"
 )
 
 // TestFile_WriteRequest_AllowsEmptyContent 验证写文件请求允许空内容。
@@ -364,12 +368,27 @@ func TestSchedule_ExecutionLogs_Empty(t *testing.T) {
 	assert.Equal(t, float64(1), logsResp["page"])
 }
 
+type queuedBackupWorker struct {
+	workerpb.WorkerServiceClient
+	finish <-chan struct{}
+}
+
+func (w queuedBackupWorker) CreateBackup(ctx context.Context, _ *workerpb.CreateBackupRequest, _ ...grpc.CallOption) (*workerpb.CreateBackupResponse, error) {
+	select {
+	case <-w.finish:
+		return &workerpb.CreateBackupResponse{Success: true, RelPath: "var/backups/full.tar.gz"}, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
 // TestBackup_CreateListDelete 备份创建→列表→删除完整流程。
 func TestBackup_CreateListDelete(t *testing.T) {
 	db := setupTestDB(t)
-	r := setupTestRouter(db)
+	pool := cpgrpc.NewClientPool()
+	r := setupTestRouterWithPool(db, pool)
 	token := getAdminToken(t, r)
-	createTestNode(t, db)
+	node := createTestNode(t, db)
 
 	// 创建实例
 	instBody := map[string]interface{}{
@@ -384,7 +403,10 @@ func TestBackup_CreateListDelete(t *testing.T) {
 	inst := parseJSON(t, w)
 	instID := uint(inst["id"].(float64))
 
-	// 创建备份
+	// 由测试决定节点何时完成归档，不依赖后台任务和 HTTP 的调度顺序。
+	finish := make(chan struct{}, 1)
+	defer close(finish)
+	pool.SetWorkerClientForTest(node.UUID, queuedBackupWorker{finish: finish})
 	backupBody := map[string]interface{}{
 		"name": "手动备份-20260617",
 	}
@@ -400,9 +422,17 @@ func TestBackup_CreateListDelete(t *testing.T) {
 	backups := parseJSONArray(t, w)
 	require.Len(t, backups, 1)
 
-	// 删除（先把状态置为终态：无 Worker 时异步创建会失败/停在 pending，
-	// 而删除已在途是对的保护行为，详见 TestBackup_DeleteRejectsInProgress）。
-	require.NoError(t, db.Model(&model.Backup{}).Where("id = ?", backupID).Update("status", model.BackupStatusFailed).Error)
+	// 节点完成前不能提交第二份或删除当前备份。
+	w = makeRequest(r, "POST", "/api/v1/instances/"+itoa(instID)+"/backups", backupBody, token)
+	require.Equal(t, http.StatusConflict, w.Code)
+	require.Equal(t, "OPERATION_IN_FLIGHT", parseJSON(t, w)["error"])
+	w = makeRequest(r, "DELETE", "/api/v1/backups/"+itoa(backupID), nil, token)
+	require.Equal(t, http.StatusConflict, w.Code)
+	finish <- struct{}{}
+	require.Eventually(t, func() bool {
+		var current model.Backup
+		return db.First(&current, backupID).Error == nil && current.Status == model.BackupStatusCompleted
+	}, 5*time.Second, 10*time.Millisecond)
 	w = makeRequest(r, "DELETE", "/api/v1/backups/"+itoa(backupID), nil, token)
 	assert.Equal(t, http.StatusOK, w.Code)
 

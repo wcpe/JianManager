@@ -181,6 +181,24 @@ func (h *InstanceGroupHandler) Update(c *gin.Context) {
 	if parentArg != nil && *parentArg != nil && !h.requireGroupWritable(c, **parentArg) {
 		return
 	}
+	// 调序与改父分开提交，避免一次拖放在并发移动后意外改变层级。
+	if value, ok := raw["beforeId"]; ok {
+		var before *uint
+		if len(raw) != 1 || json.Unmarshal(value, &before) != nil || before == nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "调序须单独提供有效的 beforeId"})
+			return
+		}
+		if !h.requireGroupWritable(c, *before) {
+			return
+		}
+		node, err := h.svc.PlaceBefore(id, *before)
+		if err != nil {
+			writeInstanceGroupError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, node)
+		return
+	}
 	node, err := h.svc.UpdateGroup(id, namePtr, parentArg, markerPtr)
 	if err != nil {
 		writeInstanceGroupError(c, err)
@@ -361,6 +379,8 @@ func writeInstanceGroupError(c *gin.Context, err error) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "INSTANCE_GROUP_NOT_FOUND", "message": err.Error()})
 	case errors.Is(err, service.ErrInstanceGroupParentNotFound):
 		c.JSON(http.StatusBadRequest, gin.H{"error": "INSTANCE_GROUP_PARENT_NOT_FOUND", "message": err.Error()})
+	case errors.Is(err, service.ErrInstanceGroupOrder):
+		c.JSON(http.StatusConflict, gin.H{"error": "INSTANCE_GROUP_ORDER", "message": err.Error()})
 	case errors.Is(err, service.ErrInstanceGroupCycle):
 		c.JSON(http.StatusConflict, gin.H{"error": "INSTANCE_GROUP_CYCLE", "message": err.Error()})
 	case errors.Is(err, service.ErrInstanceGroupNotEmpty):

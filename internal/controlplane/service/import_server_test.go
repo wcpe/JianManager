@@ -180,6 +180,7 @@ func TestImportServer_InPlace(t *testing.T) {
 // 搬迁导入：调 ImportServerDir（slug 与实例名派生一致），工作目录=托管区相对路径、无就地标记。
 func TestImportServer_Migrate(t *testing.T) {
 	svc, worker, _, node := newImportEnv(t)
+	worker.beforeMove = func() { require.Empty(t, worker.created, "同步搬迁也不能先注册") }
 	worker.importResp = &workerpb.ImportServerDirResponse{Success: true, WorkDir: `D:\data\var\servers\old-web-x`, Moved: true}
 
 	inst, _, err := svc.Import(context.Background(), ImportServerRequest{
@@ -192,6 +193,8 @@ func TestImportServer_Migrate(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Len(t, worker.importReqs, 1)
+	require.Empty(t, inst.ImportState)
+	require.Len(t, worker.created, 1)
 	assert.Equal(t, "migrate", worker.importReqs[0].Mode)
 	assert.True(t, strings.HasPrefix(worker.importReqs[0].TargetSlug, "old-web-"), "slug 应由实例名派生: %s", worker.importReqs[0].TargetSlug)
 
@@ -230,7 +233,8 @@ func TestImportServer_AsyncMigrationOwnsDirectoryOnlyAfterMove(t *testing.T) {
 			svc.instance.ResyncNode(node.UUID)
 			assert.Empty(t, worker.resynced, "Worker 重连也不能预建目标目录")
 			assert.Error(t, svc.instance.EnsureRegistered(inst))
-			assert.Error(t, svc.instance.Delete(inst.ID))
+			assert.Error(t, svc.instance.Start(inst.ID))
+			assert.ErrorIs(t, svc.instance.Delete(inst.ID), ErrImportPending)
 			assert.Empty(t, worker.removed)
 			close(release)
 			want := model.TaskStateSucceeded
@@ -241,10 +245,12 @@ func TestImportServer_AsyncMigrationOwnsDirectoryOnlyAfterMove(t *testing.T) {
 			current, err := svc.instance.GetByID(inst.ID)
 			require.NoError(t, err)
 			if moved {
+				assert.Empty(t, current.ImportState)
 				assert.Empty(t, current.StatusReason)
 				require.Len(t, worker.created, 1)
 				assert.Equal(t, "var/servers/"+worker.importReqs[0].TargetSlug, worker.created[0].WorkDir)
 			} else {
+				assert.Equal(t, model.ImportStateFailed, current.ImportState)
 				assert.Contains(t, current.StatusReason, "导入未完成")
 				assert.Error(t, svc.instance.Start(inst.ID))
 				assert.Error(t, svc.instance.Restart(inst.ID))
@@ -373,5 +379,51 @@ func TestImportServer_TaskRegistrationFailureDoesNotMove(t *testing.T) {
 	require.NoError(t, db.First(&inst).Error)
 	require.Equal(t, model.ImportStateFailed, inst.ImportState)
 	require.NoError(t, svc.instance.Delete(inst.ID))
+	require.True(t, worker.removed[0].SkipWorkDir)
+}
+
+func sampleMigration(t *testing.T, nodeID uint) ImportServerRequest {
+	t.Helper()
+	return ImportServerRequest{NodeID: nodeID, Path: t.TempDir(), Name: "migrating", Mode: "migrate", JarPath: "paper-1.20.4-497.jar", MemoryMb: 1024}
+}
+
+func TestImportServer_PortConflictNeverMovesSource(t *testing.T) {
+	s, worker, db, node := newImportEnv(t)
+	require.NoError(t, db.Create(&model.Instance{NodeID: node.ID, Name: "existing", UUID: "existing-port", ServerPort: 25577}).Error)
+	worker.importResp = &workerpb.ImportServerDirResponse{Success: true, Moved: true}
+	_, _, err := s.Import(t.Context(), sampleMigration(t, node.ID))
+	require.ErrorIs(t, err, ErrInstancePortConflict)
+	require.Empty(t, worker.importReqs)
+	require.Empty(t, worker.created)
+}
+
+func TestImportServer_ReservedDirectorySurvivesEarlyStart(t *testing.T) {
+	s, worker, db, node := newImportEnv(t)
+	require.NoError(t, db.AutoMigrate(&model.Task{}))
+	// 在任务写入之前，预检、人工复核或重连都不能接管预留目录。
+	inst, err := s.createImportedInstance(sampleMigration(t, node.ID), []byte(`{"memoryMb":1024,"coreJar":"server.jar"}`),
+		&ImportInspectResult{ServerPort: 25577}, "var/servers/opening")
+	require.NoError(t, err)
+	require.Equal(t, model.ImportStatePending, inst.ImportState)
+	require.Error(t, s.instance.Start(inst.ID))
+	require.Error(t, s.instance.Restart(inst.ID))
+	require.Error(t, s.instance.AdoptForeignRuntime(inst.ID))
+	_, err = s.instance.Update(inst.ID, UpdateInstanceFields{})
+	require.ErrorIs(t, err, ErrImportNotReady)
+	_, err = NewCloneService(db, s.pool, s.instance, nil).Clone(t.Context(), inst.ID, CloneInstanceRequest{DryRun: true})
+	require.Error(t, err)
+	observed, err := s.instance.RecheckLifecycle(t.Context(), inst.ID)
+	require.NoError(t, err)
+	require.Equal(t, inst.StatusReason, observed.StatusReason)
+	s.instance.updateStatusReasonOnly(inst.ID, "状态复核")
+	s.instance.ResyncNode(node.UUID)
+	require.Empty(t, worker.created)
+	require.Empty(t, worker.resynced)
+	require.ErrorIs(t, s.instance.Delete(inst.ID), ErrImportPending)
+	require.Empty(t, worker.removed)
+	require.NoError(t, RecoverInterruptedImports(db))
+	s.instance.updateStatusReasonOnly(inst.ID, "复核已结束")
+	require.NoError(t, s.instance.Delete(inst.ID))
+	require.Len(t, worker.removed, 1)
 	require.True(t, worker.removed[0].SkipWorkDir)
 }

@@ -112,6 +112,9 @@ func (s *CloneService) Clone(ctx context.Context, srcID uint, req CloneInstanceR
 	if src.Role != model.InstanceRoleBackend || src.Type != model.InstanceTypeMinecraftJava {
 		return nil, ErrSourceNotBackend
 	}
+	if err := importReady(&src); err != nil {
+		return nil, err
+	}
 	if src.Status != model.InstanceStatusStopped && src.Status != model.InstanceStatusCrashed {
 		return nil, ErrSourceRunning
 	}

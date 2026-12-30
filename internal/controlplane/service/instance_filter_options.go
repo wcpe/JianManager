@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"gorm.io/gorm"
@@ -104,4 +105,27 @@ func filterInstanceTags(q *gorm.DB, env, tag string) *gorm.DB {
 		q = q.Where(`EXISTS (SELECT 1 FROM `+elements+` WHERE jt.type = 'text' AND trim(jt.value) = ?)`, tag)
 	}
 	return q
+}
+
+// matchWorkspaceKeyword 只查询界面可见的字段，百分号和下划线按字面匹配。
+// 用户未获节点读取权限时，不以节点地址或名称作为搜索条件。
+func matchWorkspaceKeyword(q *gorm.DB, value string, searchNodes bool) *gorm.DB {
+	pattern := "%" + strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(strings.ToLower(value)) + "%"
+	parts := []string{"LOWER(instances.name) LIKE ? ESCAPE '!'"}
+	args := []any{pattern}
+	if port, err := strconv.ParseUint(strings.TrimPrefix(value, ":"), 10, 16); err == nil && port > 0 {
+		parts = append(parts, "instances.server_port = ?")
+		args = append(args, port)
+	}
+	if searchNodes {
+		parts = append(parts, "EXISTS (SELECT 1 FROM nodes n WHERE n.id = instances.node_id AND n.deleted_at IS NULL AND (LOWER(n.name) LIKE ? ESCAPE '!' OR LOWER(n.host) LIKE ? ESCAPE '!'))")
+		args = append(args, pattern, pattern)
+	}
+	const safeTags = `CASE WHEN json_valid(instances.tags) AND substr(trim(instances.tags), 1, 1) = '[' THEN instances.tags ELSE '[]' END`
+	if q.Name() == "mysql" {
+		parts = append(parts, `EXISTS (SELECT 1 FROM JSON_TABLE(`+safeTags+`, '$[*]' COLUMNS (item TEXT PATH '$')) AS jt WHERE LOWER(jt.item) LIKE ? ESCAPE '!')`)
+	} else {
+		parts = append(parts, `EXISTS (SELECT 1 FROM json_each(`+safeTags+`) AS jt WHERE jt.type='text' AND LOWER(jt.value) LIKE ? ESCAPE '!')`)
+	}
+	return q.Where("("+strings.Join(parts, " OR ")+")", append(args, pattern)...)
 }
