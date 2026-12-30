@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/platform/httpclient"
@@ -131,6 +132,28 @@ type NodeProxyVw struct {
 	GlobalDefaultURL string `json:"globalDefaultUrl"`
 	// Online 节点是否在线（离线时前端标注「待下发」，下次心跳生效）。
 	Online bool `json:"online"`
+}
+
+// UpdateNodeProxyBypass 只更新免代理列表。显示地址不带认证信息，不得把它写回真实地址。
+// 如果编辑期间自定义地址已发生变化，需重新加载页面核对后再改。
+func (s *NodeProxyService) UpdateNodeProxyBypass(nodeID uint, displayedURL, noProxy string) (*model.Node, error) {
+	var node model.Node
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&node, nodeID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrNodeNotFound
+			}
+			return err
+		}
+		if node.ProxyMode != NodeProxyModeCustom || node.ProxyURL == "" || httpclient.Sanitize(node.ProxyURL) != strings.TrimSpace(displayedURL) {
+			return fmt.Errorf("%w: 节点代理已变化，请刷新后重试", ErrSettingValueInvalid)
+		}
+		return tx.Model(&node).Update("proxy_no_proxy", strings.TrimSpace(noProxy)).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &node, nil
 }
 
 // NodeProxyView 返回节点代理对外视图（脱敏含凭据的 URL）。

@@ -7,6 +7,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/wcpe/JianManager/internal/controlplane/middleware"
+	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
 )
 
@@ -48,6 +49,7 @@ type updateNodeProxyRequest struct {
 	Mode    string `json:"mode" binding:"required"`
 	URL     string `json:"url"`
 	NoProxy string `json:"noProxy"`
+	KeepURL bool   `json:"keepUrl"`
 }
 
 // Update PATCH /nodes/:id/proxy — 设置节点继承全局/自定义代理（仅平台管理员，写审计）。
@@ -64,7 +66,16 @@ func (h *NodeProxyHandler) Update(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "请求参数错误"})
 		return
 	}
-	node, err := h.svc.UpdateNodeProxy(id, req.Mode, req.URL, req.NoProxy)
+	if req.KeepURL && req.Mode != service.NodeProxyModeCustom {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "仅自定义代理可以保留地址"})
+		return
+	}
+	var node *model.Node
+	if req.KeepURL {
+		node, err = h.svc.UpdateNodeProxyBypass(id, req.URL, req.NoProxy)
+	} else {
+		node, err = h.svc.UpdateNodeProxy(id, req.Mode, req.URL, req.NoProxy)
+	}
 	if err != nil {
 		switch {
 		case errors.Is(err, service.ErrNodeNotFound):
