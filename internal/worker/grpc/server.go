@@ -72,7 +72,8 @@ type Server struct {
 	// 由 SetInstanceLogSourceOverrides 注入。
 	logSourceOverrides InstanceLogSourceOverrides
 	// root 是本节点数据根，用于把 CP 下发的相对工作目录解析为绝对路径。
-	root *dataroot.Root
+	root           *dataroot.Root
+	managedByJmctl bool
 	// botMgr 管理本节点 Bot（Worker spawn Go mcbot 子进程，经本机 gRPC Unix socket 通信）。
 	// 为 nil 表示本节点未启用 Bot 能力，相关 RPC 返回明确错误。由 SetBotManager 注入。
 	//
@@ -150,6 +151,8 @@ type Server struct {
 	// InstallJDK 异步执行时经此表更新进度/日志；心跳侧读 Snapshot 随心跳上报给 CP。
 	// 非 nil（NewServer 初始化）。
 	tasks *taskreg.Registry
+	// stopGate 覆盖所有反向隧道连接和跨 RPC 执行的后台任务。
+	stopGate managedStopGate
 
 	// cache 节点本地内容寻址制品缓存。仅服务 DownloadCore 的核心 jar：
 	// 命中即从缓存秒拷到工作目录（免重下），未命中下载校验后存入。为 nil 表示未启用缓存
@@ -862,6 +865,10 @@ func (s *Server) InstallJDK(ctx context.Context, req *workerpb.InstallJDKRequest
 	if s.jdkMgr == nil {
 		return &workerpb.InstallJDKResponse{Success: false, Error: "JDK 管理器未启用"}, nil
 	}
+	finish, err := s.stopGate.begin("InstallJDK", req)
+	if err != nil {
+		return nil, err
+	}
 
 	// 异步路径：启动即返回 task_id，后台执行。
 	if req.TaskId != "" {
@@ -874,6 +881,7 @@ func (s *Server) InstallJDK(ctx context.Context, req *workerpb.InstallJDKRequest
 		version := req.Version // 具体版本（可选；非空经 foojay 解析）
 		installDir, mirrorBase := req.InstallDir, req.MirrorBase
 		go func() {
+			defer finish() // 心跳可先确认取消，实际安装协程退出后才允许停机。
 			defer cancel() // goroutine 退出即释放 context（正常完成/失败/被取消均释放）
 			info, err := s.jdkMgr.InstallWithProgress(taskCtx, vendor, major, version, arch, installDir, mirrorBase,
 				func(percent int, line string) {
@@ -906,6 +914,7 @@ func (s *Server) InstallJDK(ctx context.Context, req *workerpb.InstallJDKRequest
 	}
 
 	// 旧控制面的同步调用仍按指定版本解析来源，下载随本次 RPC 取消。
+	defer finish()
 	info, err := s.jdkMgr.InstallWithProgress(ctx, req.Vendor, int(req.MajorVersion), req.Version, req.Arch, req.InstallDir, req.MirrorBase, nil)
 	if err != nil {
 		return &workerpb.InstallJDKResponse{Success: false, Error: err.Error()}, nil

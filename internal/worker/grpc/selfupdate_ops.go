@@ -57,6 +57,9 @@ func (s *Server) GetVersion(ctx context.Context, req *workerpb.GetVersionRequest
 // 测试可经 SetRestartFunc 注入空操作避免真重启）。
 func (s *Server) UpgradeWorker(ctx context.Context, req *workerpb.UpgradeWorkerRequest) (*workerpb.UpgradeWorkerResponse, error) {
 	from := version.Version
+	if err := s.guardManagedUpdate(); err != nil {
+		return &workerpb.UpgradeWorkerResponse{Success: false, Error: err.Error(), FromVersion: from}, nil
+	}
 
 	// action=rollback：回滚本地升级前备份，不下载。
 	if strings.EqualFold(strings.TrimSpace(req.Action), workerRollbackAction) {

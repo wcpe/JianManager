@@ -1,0 +1,226 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"path/filepath"
+	"strings"
+)
+
+type installCLIArgs struct {
+	mode        InstallMode
+	source      string
+	destination string
+	worker      string
+	apply       bool
+	options     InstallOptions
+	json        bool
+	tls         TLSInstallOptions
+	baseURL     string
+	version     string
+	online      bool
+}
+
+func parseInstallCLIArgs(args []string) (installCLIArgs, error) {
+	out := installCLIArgs{mode: InstallAll}
+
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		out.mode = InstallMode(args[0])
+		args = args[1:]
+	}
+	fs := flag.NewFlagSet("install", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	bindTargetValue(fs, "dir", "dir", &out.destination)
+	bindTargetValue(fs, "destination", "destination", &out.destination)
+	bindTargetValue(fs, "source", "source", &out.source)
+	bindTargetValue(fs, "worker", "worker", &out.worker)
+	bindTargetValue(fs, "name", "name", &out.worker)
+	bindTargetValue(fs, "cp", "cp", &out.tls.ControlPlane)
+	bindTargetValue(fs, "version", "version", &out.version)
+	bindTargetValue(fs, "base-url", "base-url", &out.baseURL)
+	bindTargetValue(fs, "grpc-tls-cert-file", "grpc-tls-cert-file", &out.tls.CertFile)
+	bindTargetValue(fs, "grpc-tls-key-file", "grpc-tls-key-file", &out.tls.KeyFile)
+	bindTargetValue(fs, "grpc-tls-ca-file", "grpc-tls-ca-file", &out.tls.CAFile)
+	bindTargetValue(fs, "grpc-tls-server-name", "grpc-tls-server-name", &out.tls.ServerName)
+	bindTargetValue(fs, "mcbot", "mcbot", &out.options.MCBot)
+	fs.BoolVar(&out.online, "online", false, "online")
+	fs.BoolVar(&out.apply, "apply", false, "apply")
+	fs.BoolVar(&out.json, "json", false, "json")
+	fs.BoolVar(&out.options.NoAutostart, "no-autostart", false, "no-autostart")
+	fs.BoolVar(&out.tls.Enabled, "grpc-tls", false, "grpc-tls")
+	fs.IntVar(&out.options.WSPort, "ws-port", 0, "ws-port")
+	fs.IntVar(&out.options.HTTPPort, "http-port", 0, "http-port")
+	fs.IntVar(&out.options.GRPCPort, "grpc-port", 0, "grpc-port")
+	scope := fs.String("scope", "system", "服务范围")
+	if err := fs.Parse(args); err != nil {
+		return out, err
+	}
+	if fs.NArg() != 0 || (out.mode != InstallAll && out.mode != InstallWorker && out.mode != InstallCP) {
+		return out, errors.New("请指定一种安装模式 all、cp 或 worker")
+	}
+	if *scope != "system" {
+		return out, errors.New("当前仅支持系统级服务")
+	}
+	if out.destination == "" {
+		return out, errors.New("请用 --dir 指定安装目录")
+	}
+	remote := out.online || out.version != "" || out.baseURL != ""
+	if out.source != "" && remote {
+		return out, errors.New("--source 与在线取件参数互斥")
+	}
+	if hasEmbeddedSource() && (out.source != "" || remote) {
+		return out, errors.New("full 安装器仅使用内置制品")
+	}
+	out.online = !hasEmbeddedSource() && out.source == ""
+	if out.mode == InstallCP && (out.worker != "" || out.tls.ControlPlane != "" || out.options.MCBot != "" || out.options.WSPort != 0) {
+		return out, errors.New("仅安装面板时不能指定节点选项")
+	}
+	if out.mode == InstallWorker && (out.options.HTTPPort != 0 || out.options.GRPCPort != 0 || out.tls.CertFile != "" || out.tls.KeyFile != "") {
+		return out, errors.New("仅安装节点时不能指定面板监听配置或服务端密钥")
+	}
+	if out.worker == "" {
+		out.worker = "default"
+	}
+	if !validWorkerName(out.worker) {
+		return out, errors.New("Worker 名称无效")
+	}
+	for _, port := range []int{out.options.HTTPPort, out.options.GRPCPort, out.options.WSPort} {
+		if port < 0 || port > 65535 {
+			return out, errors.New("端口超出范围")
+		}
+	}
+	t := &out.tls
+	t.Enabled = t.Enabled || t.CAFile != "" || t.CertFile != "" || t.KeyFile != "" || t.ServerName != ""
+	if t.ControlPlane != "" {
+		host, _, err := net.SplitHostPort(t.ControlPlane)
+		if err != nil || host == "" {
+			return out, errors.New("--cp 需要 host:port")
+		}
+		if !t.Enabled && !strings.EqualFold(host, "localhost") && !net.ParseIP(host).IsLoopback() {
+			return out, errors.New("非回环面板连接需要 --grpc-tls")
+		}
+	}
+	out.options.TLS = out.tls
+	return out, nil
+}
+
+func runJmctlInstall(args []string) error {
+	o, err := parseInstallCLIArgs(args)
+	if err != nil {
+		return fmt.Errorf("%w: %v", errUsage, err)
+	}
+	if _, err = ValidateTLSInstall(o.tls, o.mode != InstallWorker); err != nil {
+		return fmt.Errorf("TLS 安装预检失败: %w", err)
+	}
+	root, err := filepath.Abs(o.destination)
+	if err != nil {
+		return err
+	}
+	unlock, err := lockDeployment(root)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	m, err := loadJmctlManifest(root)
+	if err != nil && !errors.Is(err, errJmctlManifestNotFound) {
+		return fmt.Errorf("%w: %v", errRefused, err)
+	}
+	if m != nil && o.online {
+		for _, c := range m.Components {
+			if c.Role != "jmctl" {
+				continue
+			}
+			if c.SourceType != "online" && !hasOption(args, "--online") {
+				return fmt.Errorf("%w: 原安装为离线来源，请提供原离线包或 --source", errContinue)
+			}
+			if o.version == "" {
+				o.version = c.Version
+			}
+		}
+	}
+	var result InstallResult
+	if o.online {
+		result, err = InstallFromRelease(context.Background(), OnlineInstallRequest{
+			BaseURL: o.baseURL, Version: o.version, Destination: root, Mode: o.mode, WorkerName: o.worker, Options: o.options,
+		})
+	} else {
+		kind := "local"
+		if hasEmbeddedSource() {
+			dir, cleanup, extractErr := prepareEmbeddedSource(o.mode)
+			if extractErr != nil {
+				return extractErr
+			}
+			defer cleanup()
+			o.source, kind = dir, "offline"
+		}
+		result, err = InstallFromSource(InstallRequest{Source: o.source, Destination: root, Mode: o.mode, WorkerName: o.worker, Options: o.options, SourceType: kind})
+	}
+	if err != nil {
+		return err
+	}
+
+	next := "程序与配置已就位，可使用 cp apply 或 worker apply 注册服务"
+	if o.apply {
+		next, err = applyInstallation(root, o.mode, o.worker)
+		if err != nil {
+			return fmt.Errorf("%w: 文件已安装，服务阶段未完成，可原位续办。%w", errPartial, err)
+		}
+	}
+	if o.json {
+		return printJSONValue(struct {
+			InstallResult
+			Schema    int    `json:"schemaVersion"`
+			Operation string `json:"operation"`
+			Next      string `json:"nextAction"`
+		}{result, 1, "install", next})
+	}
+	fmt.Printf("安装目录 %s\n版本 %s\n%s\n", result.Root, result.Version, next)
+	return nil
+}
+func hasOption(args []string, option string) bool {
+	for _, v := range args {
+		if v == option || strings.HasPrefix(v, option+"=") {
+			return true
+		}
+	}
+	return false
+}
+func applyInstallation(root string, mode InstallMode, worker string) (string, error) {
+	ctx := context.Background()
+	var next []string
+	for _, role := range []string{"control-plane", "worker"} {
+		if role == "control-plane" && mode == InstallWorker || role == "worker" && mode == InstallCP {
+			continue
+		}
+		name := ""
+		if role == "worker" {
+			name = worker
+		}
+		t, err := (targetSelection{root: root, worker: name}).resolve(role)
+		if err != nil {
+			return "", err
+		}
+		if _, err = ApplyManagedService(ctx, ServiceApplyRequest{Root: root, Role: role, Worker: name, Action: ServiceApplyActionApply}); err != nil {
+			return "", err
+		}
+		if role == "control-plane" {
+			if _, err = executeLifecycle(ctx, t, serviceStart, controlFlags{}); err != nil {
+				return "", err
+			}
+			addr, err := panelAddress(t)
+			if err != nil {
+				return "", err
+			}
+			next = append(next, "面板 "+addr+"，请在浏览器完成管理员初始化或登录")
+		} else if t.Component.InstallPhase == "pending-enrollment" {
+			next = append(next, "节点待注册，请在面板签发一次性凭据后运行 jmctl worker enroll --name "+name)
+		} else {
+			next = append(next, "已保留原有节点身份，可用 worker status 核对连接状态")
+		}
+	}
+	return strings.Join(next, "\n"), nil
+}

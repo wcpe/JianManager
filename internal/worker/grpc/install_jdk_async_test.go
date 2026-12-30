@@ -62,6 +62,42 @@ func TestServer_InstallJDK_Async_ReturnsImmediatelyAndRegisters(t *testing.T) {
 	})
 }
 
+func TestManagedStopJDKWaitsForCanceledGoroutine(t *testing.T) {
+	jdkMgr := jdk.NewManager(t.TempDir(), nil)
+	s := NewServer(process.NewManager(t.TempDir()), "node-a", nil, jdkMgr, nil)
+	synctest.Test(t, func(t *testing.T) {
+		proceed := make(chan struct{})
+		release := sync.OnceFunc(func() { close(proceed) })
+		defer release()
+		jdkMgr.SetHTTPClientProvider(func() *http.Client {
+			<-proceed
+			return &http.Client{}
+		})
+		req := &workerpb.InstallJDKRequest{
+			Vendor: "Temurin", MajorVersion: 21, Arch: "x64", TaskId: "task-1",
+			MirrorBase: "http://mirror.example.test",
+		}
+		_, err := s.InstallJDK(t.Context(), req)
+		require.NoError(t, err)
+		synctest.Wait()
+		require.True(t, s.CancelTask(req.TaskId))
+		s.DropTask(req.TaskId)
+		require.Empty(t, s.TaskSnapshots())
+		s.SetManagedStopping(true)
+		_, err = s.InstallJDK(t.Context(), req)
+		require.Error(t, err)
+		_, tasks, known := s.ManagedStopEvidence()
+		require.True(t, known)
+		require.Len(t, tasks, 1)
+		require.Equal(t, req.TaskId, tasks[0].ID)
+		require.Equal(t, process.StopTaskArtifactSwitch, tasks[0].Kind)
+		release()
+		synctest.Wait()
+		_, tasks, _ = s.ManagedStopEvidence()
+		require.Empty(t, tasks)
+	})
+}
+
 // 无 task_id 的旧调用也必须保留指定版本，不能改走该大版本的最新归档。
 func TestServer_InstallJDK_Sync_UsesRequestedVersion(t *testing.T) {
 	t.Setenv("JIANMANAGER_JDK_FOOJAY_BASE", artifacttest.URL)

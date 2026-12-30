@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -68,13 +69,15 @@ func streamOutput(conn io.Reader, out, errw io.Writer) error {
 func runEmergency(args []string) error {
 	fs := newFlagSet("emergency")
 	instanceFlag := fs.String("instance", "", "目标实例 UUID 或其唯一前缀（省略则交互选择）")
-	dataDirFlag := fs.String("data-dir", "", "数据根（默认自动推断；--pid-dir 为兼容别名）")
-	pidDirFlag := fs.String("pid-dir", "", "daemon PID 目录（--data-dir 的别名）")
+	var selection emergencySelection
+	selection.bind(fs)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-
-	pidDir, err := resolvePIDDir(*dataDirFlag, *pidDirFlag)
+	if fs.NArg() != 0 {
+		return fmt.Errorf("%s: 未知参数 %q", fs.Name(), fs.Arg(0))
+	}
+	pidDir, err := selection.serversDir()
 	if err != nil {
 		return err
 	}
@@ -91,7 +94,7 @@ func runEmergency(args []string) error {
 		return fmt.Errorf("实例 %s 的 wrapper 进程（PID %d）已不存活，无法连接", target.UUID, target.WrapperPID)
 	}
 
-	conn, err := daemon.Dial(target.SocketAddr)
+	conn, err := dialInstance(pidDir, target)
 	if err != nil {
 		return fmt.Errorf("连接实例 %s 的 socket 失败: %w", target.UUID, err)
 	}
@@ -206,4 +209,46 @@ func interact(conn net.Conn) error {
 			lastInt = now
 		}
 	}
+}
+
+// dialInstance 仅拨本节点约定的本机地址，连接后重读同一份记录，世代变更时不发任何帧。
+func dialInstance(pidDir string, target instanceInfo) (net.Conn, error) {
+	if target.UUID == "" || strings.ContainsAny(target.UUID, "/\\:") || filepath.Base(target.UUID) != target.UUID {
+		return nil, fmt.Errorf("实例 UUID 无效")
+	}
+	addr := daemon.SocketAddr(pidDir, target.UUID)
+	if isWindows() {
+		if !strings.EqualFold(addr, target.SocketAddr) {
+			return nil, fmt.Errorf("实例管道与 PID 记录不符")
+		}
+	} else {
+		recorded, err := filepath.Abs(target.SocketAddr)
+		expected, absErr := filepath.Abs(addr)
+		if err != nil || absErr != nil || expected != recorded {
+			return nil, fmt.Errorf("实例 socket 不属于目标 PID 目录")
+		}
+		if info, err := os.Lstat(addr); err != nil || info.Mode()&os.ModeSocket == 0 {
+			return nil, fmt.Errorf("实例 socket 文件无效")
+		}
+	}
+	path := daemon.PIDFileName(pidDir, target.UUID)
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("实例 PID 记录无效")
+	}
+	conn, err := daemon.Dial(addr)
+	if err != nil {
+		return nil, err
+	}
+	current, err := daemon.NewPIDFile(path).ReadRecord()
+	if err != nil || current.WrapperPID != target.WrapperPID || current.Generation != target.Generation ||
+		current.SocketAddr != target.SocketAddr || (current.InstanceUUID != "" && current.InstanceUUID != target.UUID) {
+		_ = conn.Close()
+		return nil, fmt.Errorf("实例 PID 记录已变化，拒绝发送命令")
+	}
+	if err := verifyInstancePeer(conn, target.WrapperPID, info, pidDir); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return conn, nil
 }

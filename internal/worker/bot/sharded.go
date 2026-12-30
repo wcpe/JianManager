@@ -44,7 +44,9 @@ type ShardedManager struct {
 
 	// stopped 由 Stop 置位：阻止自愈重试把已收束的分片重新拉起（否则会留下孤儿
 	// goroutine 与孤儿 mcbot 子进程）。
-	stopped bool
+	stopped         bool
+	managedStopping bool
+	managedMu       sync.Mutex
 
 	// startShard 可选的分片启动动作（仅测试注入，nil 时调用 Manager.Start），
 	// 与 Manager.startFn 同一惯例：让「启动失败 → 自愈重试」可在不 spawn 真进程的前提下被测。
@@ -198,7 +200,11 @@ func eventFromShard(event *BotWorkerEvent, index int) *BotWorkerEvent {
 func (s *ShardedManager) Start(_ context.Context) error {
 	s.mu.RLock()
 	stopped := s.stopped
+	paused := s.managedStopping
 	s.mu.RUnlock()
+	if paused {
+		return errManagedStopping
+	}
 	if stopped {
 		return fmt.Errorf("分片管理器已停止")
 	}
@@ -245,6 +251,11 @@ func (s *ShardedManager) launchShard(i int) error {
 	shardCtx, cancel := context.WithCancel(s.rootCtx)
 
 	s.mu.Lock()
+	if s.managedStopping {
+		s.mu.Unlock()
+		cancel()
+		return errManagedStopping
+	}
 	if s.stopped {
 		// Stop 与重试并发：已收束就不能再起子进程（否则留下孤儿进程/goroutine）。
 		s.mu.Unlock()
@@ -266,6 +277,10 @@ func (s *ShardedManager) launchShard(i int) error {
 		err = sh.Start(shardCtx)
 	}
 	if err != nil {
+		if err == errManagedStopping {
+			cancel()
+			return err
+		}
 		// 「已在运行」不是失败：并发的 ensureBotManager 或另一路自愈已经把它拉起来了。
 		// 记成失败会让诊断面误报，并平白给它加一段退避窗口。
 		if strings.Contains(err.Error(), "已在运行") {
@@ -357,7 +372,7 @@ func (s *ShardedManager) recoverUnreadyShards(parent context.Context, trigger st
 
 	var pending []int
 	s.mu.Lock()
-	if s.stopped {
+	if s.stopped || s.managedStopping {
 		s.mu.Unlock()
 		return
 	}

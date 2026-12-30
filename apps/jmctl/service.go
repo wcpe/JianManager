@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"os/exec"
 	"runtime"
 	"strconv"
@@ -46,6 +47,18 @@ var components = []componentSpec{
 // 进程表只扫一次、供所有组件复用：在 Windows 上每次 tasklist 要 0.8 秒左右，
 // 按组件各扫一次会让 status 无谓地慢一倍。
 func detectServices() []serviceStatus {
+	if runtime.GOOS == "windows" {
+		results := make([]serviceStatus, 0, len(components))
+		for _, component := range components {
+			status, err := queryManagedService(context.Background(), serviceTarget{Name: component.Name, Unit: component.UnitPrefix, Managed: true})
+			if err != nil {
+				results = append(results, serviceStatus{Name: component.Name, Unit: component.UnitPrefix, Source: "scm", Note: err.Error()})
+				continue
+			}
+			results = append(results, status)
+		}
+		return results
+	}
 	hasSystemd := hasSystemctl()
 
 	// 仍需退到进程扫描的组件，批量收集后再统一扫一次进程表。

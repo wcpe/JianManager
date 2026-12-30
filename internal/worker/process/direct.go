@@ -145,7 +145,7 @@ func (d *directStrategy) waitLoop() {
 		currentState := d.state
 		d.mu.Unlock()
 		if currentState == StateCrashed {
-			if restartErr := d.mgr.Start(d.spec.UUID); restartErr != nil {
+			if restartErr := d.mgr.restartAfterCrash(d.spec.UUID, d); restartErr != nil {
 				slog.Error("自动重启失败", "instanceId", d.spec.UUID, "error", restartErr)
 			}
 		}

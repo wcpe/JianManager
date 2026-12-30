@@ -1,6 +1,8 @@
 package main
 
 import (
+	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,11 +17,82 @@ import (
 // 仅含展示与寻址所需字段，不引入 Worker 的任何重量级状态。
 type instanceInfo struct {
 	UUID       string // 实例 UUID
+	Generation string
 	WrapperPID int    // daemon wrapper 进程 PID
 	JavaPID    int    // 被托管的 Java 进程 PID（诊断/展示）
+	ProbePort  int    // 同版修复时复核存活实例的探针端口
 	SocketAddr string // Unix Socket 路径 / Named Pipe 名称
 	WorkDir    string // 实例工作目录
 	Alive      bool   // wrapper 进程是否存活（IsPIDAlive 探测）
+}
+
+// 显式使用旧参数时保留无清单救援能力。默认仅在入口、工作目录及安装环境附近寻找清单，
+// 不依赖系统服务，也不把另一部署的 Worker 当作当前目录的默认节点。
+type emergencySelection struct {
+	targetSelection
+	dataDir, pidDir string
+}
+
+func (s *emergencySelection) bind(fs *flag.FlagSet) {
+	s.targetSelection.bind(fs)
+	bindTargetValue(fs, "data-dir", "数据根", &s.dataDir)
+	bindTargetValue(fs, "pid-dir", "daemon PID 目录或数据根", &s.pidDir)
+}
+
+func (s emergencySelection) serversDir() (string, error) {
+	var legacy string
+	if s.dataDir != "" || s.pidDir != "" {
+		var err error
+		legacy, err = resolvePIDDir(s.dataDir, s.pidDir)
+		if err != nil || s.targetSelection == (targetSelection{}) {
+			return legacy, err
+		}
+	}
+	if s.root == "" && s.deployment == "" {
+		exe, _ := os.Executable()
+		root, err := manifestRootFromEntry(exe)
+		if err != nil {
+			return "", err
+		}
+		cwd, _ := os.Getwd()
+		for _, dir := range []string{cwd, strings.TrimSpace(os.Getenv("JIANMANAGER_INSTALL_ROOT"))} {
+			if dir == "" {
+				continue
+			}
+			if _, err := os.Lstat(jmctlManifestPath(dir)); errors.Is(err, os.ErrNotExist) {
+				continue
+			} else if err != nil {
+				return "", err
+			}
+			abs, err := filepath.Abs(dir)
+			if err != nil {
+				return "", err
+			}
+			if root != "" && discoveryPathKey(root) != discoveryPathKey(abs) {
+				return "", fmt.Errorf("发现多个安装根，请用 --dir 指定目标")
+			}
+			root = abs
+		}
+		if root == "" && s.worker == "" {
+			return resolvePIDDir("", "")
+		}
+		s.root = root
+	}
+	target, err := s.targetSelection.resolve("worker")
+	if err != nil {
+		return "", err
+	}
+	servers := filepath.Join(componentDataRoot(target), "var", "servers")
+	if err := rejectInstallLinks(servers); err != nil {
+		return "", err
+	}
+	if legacy != "" {
+		abs, err := filepath.Abs(legacy)
+		if err != nil || discoveryPathKey(abs) != discoveryPathKey(servers) {
+			return "", fmt.Errorf("指定的 PID 目录与 Worker %q 不符", target.Worker)
+		}
+	}
+	return servers, nil
 }
 
 // resolvePIDDir 解析 daemon PID 文件目录，与 Worker 实际写入路径对齐。
@@ -118,8 +191,10 @@ func scanInstances(pidDir string) ([]instanceInfo, error) {
 		}
 		insts = append(insts, instanceInfo{
 			UUID:       uuid,
+			Generation: rec.Generation,
 			WrapperPID: rec.WrapperPID,
 			JavaPID:    rec.JavaPID,
+			ProbePort:  rec.ProbePort,
 			SocketAddr: rec.SocketAddr,
 			WorkDir:    rec.WorkDir,
 			Alive:      daemon.IsPIDAlive(rec.WrapperPID),
@@ -161,13 +236,15 @@ func resolvePrefix(insts []instanceInfo, prefix string) (instanceInfo, error) {
 func runList(args []string) error {
 	const jmctlName = "jmctl"
 	fs := newFlagSet("list")
-	dataDirFlag := fs.String("data-dir", "", "数据根（默认自动推断；--pid-dir 为兼容别名）")
-	pidDirFlag := fs.String("pid-dir", "", "daemon PID 目录（--data-dir 的别名）")
+	var selection emergencySelection
+	selection.bind(fs)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-
-	pidDir, err := resolvePIDDir(*dataDirFlag, *pidDirFlag)
+	if fs.NArg() != 0 {
+		return fmt.Errorf("%s: 未知参数 %q", fs.Name(), fs.Arg(0))
+	}
+	pidDir, err := selection.serversDir()
 	if err != nil {
 		return err
 	}
@@ -207,7 +284,7 @@ func runList(args []string) error {
 	// 一份可直接照做的下一步，解决「agent 连上来不知道能干什么」。
 	fmt.Printf(`
 下一步:
-  %s attach <uuid 前缀>     进入控制台（Ctrl+C 优雅停服）
+  %s emergency --instance <uuid 前缀>     进入控制台（Ctrl+C 优雅停服）
   %s stop <uuid 前缀>       优雅停服
   %s server status          查看部署概况（目录 / 配置 / 服务状态）
 

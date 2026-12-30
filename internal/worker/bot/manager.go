@@ -443,10 +443,12 @@ type Manager struct {
 	crashTimes       []time.Time
 	circuitOpenUntil time.Time
 	autoRestarting   bool
-	binaryPath       string
-	extraEnv         []string
-	shardIndex       int
-	transport        *grpcTransport
+	// managedResume 非空时暂停启动和重拉，取消受管停机时关闭并清空。
+	managedResume chan struct{}
+	binaryPath    string
+	extraEnv      []string
+	shardIndex    int
+	transport     *grpcTransport
 	// startFn 可注入，便于测试崩溃重放而不真实 spawn。
 	startFn func(ctx context.Context) error
 	// rootCtx 供后台自动重拉使用；Stop 时取消。
@@ -578,6 +580,10 @@ func (m *Manager) SubscribeEvents(buffer int) (<-chan *BotWorkerEvent, func()) {
 // Start 启动 Bot Worker 子进程。
 func (m *Manager) Start(ctx context.Context) error {
 	m.mu.Lock()
+	if m.managedResume != nil {
+		m.mu.Unlock()
+		return errManagedStopping
+	}
 	if m.running {
 		m.mu.Unlock()
 		return fmt.Errorf("Bot 管理器已在运行")
@@ -712,6 +718,9 @@ func (m *Manager) startGRPC(ctx context.Context) error {
 
 // startGRPCLocked 仅在短暂装配阶段持有 m.mu；gRPC 拨号在锁外执行。
 func (m *Manager) startGRPCLocked(ctx context.Context) (grpcStartInfo, error) {
+	if m.managedResume != nil {
+		return grpcStartInfo{}, errManagedStopping
+	}
 	if m.binaryPath == "" {
 		return grpcStartInfo{}, fmt.Errorf("未配置 bot_worker.binary")
 	}
@@ -928,7 +937,10 @@ func (m *Manager) runAutoRestart(ctx context.Context) {
 		if start == nil {
 			start = m.Start
 		}
-		if err := start(ctx); err != nil {
+		if err := m.whenManagedResumed(ctx, func() error { return start(ctx) }); err != nil {
+			if ctx.Err() != nil {
+				return
+			}
 			// 已在运行时视为可继续等 ready。
 			if !strings.Contains(err.Error(), "已在运行") {
 				slog.Warn("自动重拉 Bot Worker 失败", "attempt", attempt+1, "error", err)
@@ -978,9 +990,13 @@ func (m *Manager) replayDesiredRunning(ctx context.Context) error {
 		requestID := fmt.Sprintf("replay-%s-%d", epoch, batchOrdinal)
 		idempotencyKey := fmt.Sprintf("replay:%s:%d", epoch, batchOrdinal)
 		batchID := fmt.Sprintf("replay-batch-%s-%d", epoch, batchOrdinal)
-		if _, err := m.sendRequest(ctx, requestID, CreateBotsCommand{
+		cmd := CreateBotsCommand{
 			Cmd: "create-bots", RequestID: requestID, BatchID: batchID,
 			IdempotencyKey: idempotencyKey, Bots: chunk,
+		}
+		if err := m.whenManagedResumed(ctx, func() error {
+			_, err := m.sendRequest(ctx, requestID, cmd)
+			return err
 		}); err != nil {
 			errs = append(errs, err)
 		}
@@ -1084,6 +1100,10 @@ func (m *Manager) hasWriterLocked() bool {
 // sendCommand 向 Bot Worker 发送命令。
 func (m *Manager) sendCommand(cmd interface{}) error {
 	m.mu.Lock()
+	if _, creating := cmd.(CreateBotsCommand); creating && m.managedResume != nil {
+		m.mu.Unlock()
+		return errManagedStopping
+	}
 	if !m.running || !m.hasWriterLocked() {
 		m.mu.Unlock()
 		return fmt.Errorf("Bot Worker 未运行")
@@ -1100,6 +1120,10 @@ func (m *Manager) sendRequest(ctx context.Context, requestID string, cmd interfa
 		return nil, fmt.Errorf("requestId 不能为空")
 	}
 	m.mu.Lock()
+	if _, creating := cmd.(CreateBotsCommand); creating && m.managedResume != nil {
+		m.mu.Unlock()
+		return nil, errManagedStopping
+	}
 	if !m.running || !m.hasWriterLocked() {
 		m.mu.Unlock()
 		return nil, fmt.Errorf("Bot Worker 未运行")

@@ -9,19 +9,23 @@ import (
 	"net/http"
 	"net/http/pprof" // 冻结取证/堆剖面（P0 复盘 ✓，仅本机 ✓）
 	"os"
-	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
+	"github.com/google/uuid"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/connectivity"
+	"google.golang.org/grpc/status"
 
+	"github.com/wcpe/JianManager/internal/localipc"
 	"github.com/wcpe/JianManager/internal/platform/dataroot"
 	"github.com/wcpe/JianManager/internal/platform/directprobe"
 	"github.com/wcpe/JianManager/internal/platform/httpclient"
+	"github.com/wcpe/JianManager/internal/platform/managedsvc"
 	"github.com/wcpe/JianManager/internal/version"
 	workercfg "github.com/wcpe/JianManager/internal/worker"
 	"github.com/wcpe/JianManager/internal/worker/artifactcache"
@@ -85,7 +89,7 @@ func main() {
 	// 它们读的是 ingest 的采集索引库（SQLite），新架构没有索引库。
 	// **这是功能下线点**：`scripts/rollback-log-index.sh` 里的 `--export` 路径会退化为
 	// 直接读 sqlite3（该脚本本身还有兜底分支）。
-	runWorker()
+	os.Exit(managedsvc.Run(runWorker, closeProcessLogger))
 }
 
 /**
@@ -294,31 +298,52 @@ func dirSizeQuiet(dir string) int64 {
 	return total
 }
 
-func runWorker() {
+func runWorker(ctx context.Context, shutdown context.CancelFunc) error {
+	managed := managedsvc.Enabled()
 	// 启动分段计时。放在最前面，第一个 Mark 才有意义。
 	startup := newStartupTimer()
 
 	// Windows 服务默认 cwd=System32，会把 setup 写出的 worker.yml 落到错误位置且重启找不到（FIX-2/3）。
 	// 以服务身份运行时先把工作目录切到 exe 所在的安装目录（与 Linux systemd WorkingDirectory 对齐）。
-	chdirToExeDirIfService()
+	if !managed {
+		chdirToExeDirIfService()
+	}
 
 	// 加载配置：worker.yml + JIANMANAGER_ 环境变量覆盖。
 	// 配置可选参数从命令行第 1 个参数取（如 `worker /path/worker.yml`），缺省自动查找。
 	// 第 1 个参数仅当是「现存的配置文件路径」时才当配置文件；setup 的 --xxx flag 不算（见下自检）。
 	cfgPath := configPathArg()
+	if managed {
+		if cfgPath == "" || !filepath.IsAbs(cfgPath) {
+			return fmt.Errorf("受管 Worker 缺少指定的配置文件")
+		}
+		if os.Getenv("JIANMANAGER_ENROLL_TOKEN") != "" {
+			return fmt.Errorf("受管 Worker 拒绝环境变量中的注册凭据")
+		}
+	}
 
 	// 未配置自检：无 worker.yml/.yaml 且无 etc/node-identity.json → 进 setup。
 	// setup 采集入参（TTY 交互 / 无 TTY 参数+env）→ 写 worker.yml + 首注册 + 持久化身份 → 转 run。
 	// 已配置（有 yml / 有身份 / 显式传配置文件路径）→ 跳过 setup，走现有 run（现状零变化）。
 	var setupResult *setup.Result
 	if cfgPath == "" && !isConfigured() {
-		res, err := setup.Run(context.Background(), ".", setup.Options{
-			Args:  setupArgs(),
-			IsTTY: setup.IsStdinTTY(),
+		tty := setup.IsStdinTTY()
+		// 交互输入同步阻塞时，取消注册重试本身无法唤醒读操作。
+		stopRead := context.AfterFunc(ctx, func() {
+			if tty {
+				_ = os.Stdin.Close()
+			}
 		})
+		res, err := setup.Run(ctx, ".", setup.Options{
+			Args:  setupArgs(),
+			IsTTY: tty,
+		})
+		stopRead()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err != nil {
-			slog.Error("节点上线 setup 失败", "error", err)
-			os.Exit(1)
+			return fmt.Errorf("节点上线 setup 失败: %w", err)
 		}
 		setupResult = res
 		slog.Info("节点 setup 完成，转入正常运行", "nodeUUID", setupResult.Identity.NodeUUID)
@@ -331,8 +356,7 @@ func runWorker() {
 	} else {
 		loaded, err := workercfg.Load(cfgPath)
 		if err != nil {
-			slog.Error("加载 Worker 配置失败", "error", err)
-			os.Exit(1)
+			return fmt.Errorf("加载 Worker 配置失败: %w", err)
 		}
 		cfg = loaded
 	}
@@ -340,8 +364,7 @@ func runWorker() {
 	// 所有 Worker 出站 gRPC 连接共享同一传输策略；TLS 配置错误时拒绝启动，绝不降级明文。
 	dialer, err := cfg.GRPC.TLS.Dialer()
 	if err != nil {
-		slog.Error("gRPC TLS 配置无效，拒绝启动", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("gRPC TLS 配置无效，拒绝启动: %w", err)
 	}
 
 	// 2026-10-04（候选 2 测量）：按需开启互斥锁争用采样 —— m.mu 是全局热锁（代码侧 61 个调用点、
@@ -378,21 +401,21 @@ func runWorker() {
 	logLevelVar := new(slog.LevelVar)
 	logLevel, logLevelErr := cfg.LogLevel()
 	if logLevelErr != nil {
-		slog.Error("日志等级配置非法，拒绝启动", "error", logLevelErr)
-		os.Exit(1)
+		return fmt.Errorf("日志等级配置非法，拒绝启动: %w", logLevelErr)
 	}
 	logLevelVar.Set(logLevel)
 	logFormat, logFormatErr := cfg.LogFormat()
 	if logFormatErr != nil {
-		slog.Error("日志格式配置非法，拒绝启动", "error", logFormatErr)
-		os.Exit(1)
+		return fmt.Errorf("日志格式配置非法，拒绝启动: %w", logFormatErr)
 	}
 	// 日志落地：stderr 之外再写一份自轮转文件（见 process_log.go 的说明）。
 	// stderr 保留，因此前台/容器/CI 场景不变；文件供面板诊断与运维 grep。
 	//
 	// cfg.Log 传入轮转与保留策略（大小/份数/天数/压缩）：零值回退内置默认，
 	// 因此老配置不需要改。
-	installProcessLogger(cfg.DataDir, logLevelVar, logFormat, cfg.Log)
+	if err := installProcessLogger(cfg.DataDir, logLevelVar, logFormat, cfg.Log); err != nil {
+		return err
+	}
 	// 诊断接口需要知道日志文件在哪：注入路径提供者（见 internal/worker/grpc/self_log.go）。
 	// 为空时 PullSelfLog 返回结构化错误而不是空成功。
 	wgrpc.SetSelfLogPathProvider(ProcessLogPath)
@@ -419,13 +442,11 @@ func runWorker() {
 	// 启动按 worker.yml/env 基线构造；CP 下发为空时回退此基线。
 	artifactPolicy, err := httpclient.NewArtifactPolicy(cfg.ArtifactDownloadHosts)
 	if err != nil {
-		slog.Error("制品下载白名单配置无效", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("制品下载白名单配置无效: %w", err)
 	}
 	outboundProvider, err := httpclient.NewProvider(cfg.Proxy)
 	if err != nil {
-		slog.Error("初始化出站代理客户端失败", "proxy", httpclient.Sanitize(cfg.Proxy.URL), "error", err)
-		os.Exit(1)
+		return fmt.Errorf("初始化出站代理客户端失败 (proxy=%s): %w", httpclient.Sanitize(cfg.Proxy.URL), err)
 	}
 	if cfg.Proxy.URL != "" {
 		slog.Info("出站代理已启用", "proxy", httpclient.Sanitize(cfg.Proxy.URL), "noProxy", cfg.Proxy.NoProxy)
@@ -443,8 +464,7 @@ func runWorker() {
 	// 运行态数据全部收口到此根，整体可迁移。
 	root, err := dataroot.Init(cfg.DataDir)
 	if err != nil {
-		slog.Error("初始化数据根失败", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("初始化数据根失败: %w", err)
 	}
 
 	// 本地身份提前加载：WS 令牌密钥初始值优先取身份文件持久化值
@@ -453,8 +473,7 @@ func runWorker() {
 	etcDir := root.EtcDir()
 	localIdentity, idErr := register.LoadIdentity(etcDir)
 	if idErr != nil {
-		slog.Error("读取本地节点身份失败", "error", idErr)
-		os.Exit(1)
+		return fmt.Errorf("读取本地节点身份失败: %w", idErr)
 	}
 	if setupResult != nil {
 		// setup 刚完成首注册并持久化身份（含 CP 下发的 WS 令牌密钥），直接复用不重读。
@@ -538,6 +557,16 @@ func runWorker() {
 	if cpAddr == "" {
 		cpAddr = "localhost:9100"
 	}
+	var binding register.Binding
+	if managed {
+		binding, err = checkManagedBinding(etcDir, cpAddr, cfg, localIdentity != nil)
+		if err != nil {
+			return err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	orphanAuditReporter := orphanaudit.NewWithDialer(cpAddr, dialer)
 	// 进程退出前释放复用的上报连接与派发 goroutine（N4）。
 	defer orphanAuditReporter.Close()
@@ -583,7 +612,7 @@ func runWorker() {
 		orphanScanner := process.NewOrphanScanner(manager, cfg.OrphanScan.ScanInterval(), policy)
 		// 未纳管活进程的自动收养开关（默认开；此处接线使 orphan_scan.auto_adopt 生效）。
 		orphanScanner.SetAutoAdopt(cfg.OrphanScan.AutoAdoptEnabled())
-		scannerCtx, cancelScanner := context.WithCancel(context.Background())
+		scannerCtx, cancelScanner := context.WithCancel(ctx)
 		defer cancelScanner()
 		orphanScanner.Start(scannerCtx)
 	}
@@ -593,14 +622,14 @@ func runWorker() {
 	// 可经心跳响应下发覆盖（见下方 heartbeat.SetHealthPolicyApplier）。
 	healthScanner := process.NewHealthScanner(manager, !cfg.HealthScan.Disabled, cfg.HealthScan.ScanInterval(), cfg.HealthScan.HealthPolicy())
 	if !cfg.HealthScan.Disabled {
-		healthCtx, cancelHealth := context.WithCancel(context.Background())
+		healthCtx, cancelHealth := context.WithCancel(ctx)
 		defer cancelHealth()
 		healthScanner.Start(healthCtx)
 	}
 
 	// 一个 CPU 采样所有者发布窗口快照，周期采集、RPC 与心跳只读取同一结果。
 	cpuSampler := metrics.NewCPUSampler(30 * time.Second)
-	cpuSampler.Start(context.Background())
+	cpuSampler.Start(ctx)
 	defer cpuSampler.Stop()
 	collector := metrics.NewCollector(30*time.Second, cpuSampler)
 	collector.StartPeriodic(func(m metrics.NodeMetrics) {
@@ -613,6 +642,7 @@ func runWorker() {
 	defer collector.Stop()
 
 	workerServer := wgrpc.NewServer(manager, nodeUUID, collector, jdkMgr, root)
+	workerServer.SetManagedByJmctl(managed)
 	workerServer.SetProbeSnapshotReader(heartbeat.PushedSnapshotStore())
 	workerServer.SetManagementProbe(cfg.Management.Inspect)
 	// T11：装配 Worker 日志查询栈（Catalog+Planner+grpcsvc）。
@@ -623,23 +653,28 @@ func runWorker() {
 	var managedClients *managedLogClients
 	budgetConfig, budgetErr := cfg.LogVL.RuntimeBudget()
 	if budgetErr != nil {
-		slog.Error("日志资源预算配置非法", "error", budgetErr)
-		return
+		return fmt.Errorf("日志资源预算配置非法: %w", budgetErr)
 	}
 	resourceBudget, budgetErr := vlsup.NewBudgetController(budgetConfig)
 	if budgetErr != nil {
-		slog.Error("日志资源预算控制器创建失败", "error", budgetErr)
-		return
+		return fmt.Errorf("日志资源预算控制器创建失败: %w", budgetErr)
 	}
-	logRuntimeCtx, cancelLogRuntime := context.WithCancel(context.Background())
+	logRuntimeCtx, cancelLogRuntime := context.WithCancel(ctx)
 	defer cancelLogRuntime()
 	// 运行期自愈看护的取消函数（缺陷修复：VL 运行期崩溃后无自愈）。
 	// 必须在 StopAll 之前调用：先停止看护，再停进程，避免"刚停就被看护判成崩溃又拉起"。
-	var cancelVLGuardian context.CancelFunc
+	// 看护协程后注册 defer，会先于进程回收退出。注册未完成时也要回收本轮启动的 VL。
+	defer func() {
+		if vlSupervisor != nil {
+			stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			vlSupervisor.StopAll(stopCtx)
+		}
+	}()
 	managedBinary, managedSHA := cfg.LogVL.BinaryPath, cfg.LogVL.AssetSHA256
 	var packageErr error
 	if strings.TrimSpace(cfg.LogVL.PackagePath) != "" {
-		managedBinary, packageErr = vlsup.InstallApprovedPackage(context.Background(), cfg.LogVL.PackagePath,
+		managedBinary, packageErr = vlsup.InstallApprovedPackage(ctx, cfg.LogVL.PackagePath,
 			root.Abs("var/log/vl-assets"), runtime.GOOS, runtime.GOARCH)
 		if packageErr != nil {
 			slog.Error("VictoriaLogs 受管资产安装失败", "error", packageErr)
@@ -687,7 +722,7 @@ func runWorker() {
 				vlHTTPClient = clients.Main
 				rangeClient = clients.Ranges
 			}
-			if err = vlSupervisor.Start(context.Background(), vlsup.NamespaceHot); err != nil {
+			if err = vlSupervisor.Start(ctx, vlsup.NamespaceHot); err != nil {
 				slog.Error("VictoriaLogs 启动失败，保留运行期恢复接线", "error", err)
 			}
 			// 运行期自愈看护：过去只在启动路径做一次孤儿回收，VL 运行期崩溃（OOM、段损坏）后
@@ -699,8 +734,7 @@ func runWorker() {
 			// 且不改变任何显式操作语义；关闭用 JIANMANAGER_DISABLE_LOG_VL_GUARDIAN=1
 			// （与 JIANMANAGER_DISABLE_JDK 同口径，避免为开关改配置结构）。
 			if os.Getenv("JIANMANAGER_DISABLE_LOG_VL_GUARDIAN") != "1" {
-				guardCtx, cancelGuard := context.WithCancel(context.Background())
-				cancelVLGuardian = cancelGuard
+				guardCtx, cancelGuard := context.WithCancel(ctx)
 				// 兜底：任何提前返回/致命退出路径都不会留下看护 goroutine。
 				defer cancelGuard()
 				if guardErr := vlSupervisor.StartGuardian(guardCtx, vlsup.GuardianOptions{}); guardErr != nil {
@@ -709,7 +743,7 @@ func runWorker() {
 			}
 			// 受管 VL 启动是异步的：接线 ingest/查询前先等 HOT 就绪，避免启动期写连接被拒
 			// 导致采集运行时创建失败（重启时序 / Runbook C）。
-			hotReadyCtx, cancelHotReady := context.WithTimeout(context.Background(), 15*time.Second)
+			hotReadyCtx, cancelHotReady := context.WithTimeout(ctx, 15*time.Second)
 			if waitErr := vlSupervisor.WaitHealthy(hotReadyCtx, vlsup.NamespaceHot, 15*time.Second); waitErr != nil {
 				slog.Warn("VictoriaLogs HOT 未在超时内就绪，采集/查询将保持降级", "error", waitErr)
 			}
@@ -732,7 +766,7 @@ func runWorker() {
 		if vlErr != nil {
 			slog.Warn("VictoriaLogs 查询客户端配置无效，保持 LOG_UNSUPPORTED", "error", vlErr)
 		} else {
-			healthCtx, cancelHealth := context.WithTimeout(context.Background(), 3*time.Second)
+			healthCtx, cancelHealth := context.WithTimeout(ctx, 3*time.Second)
 			healthErr := vlClient.Health(healthCtx)
 			cancelHealth()
 			if healthErr != nil {
@@ -998,7 +1032,7 @@ func runWorker() {
 				defer runner.Stop()
 				// 周期性采集读数：新采集器的典型故障是「静默无数据」（路径推导错、
 				// 绑定没到达、VL 拒收），三者都不报错。没有读数就只能猜。
-				tailStatsCtx, cancelTailStats := context.WithCancel(context.Background())
+				tailStatsCtx, cancelTailStats := context.WithCancel(ctx)
 				defer cancelTailStats()
 				go sampleLogTailStats(tailStatsCtx, runner, time.Minute)
 				stats := runner.Stats()
@@ -1181,8 +1215,19 @@ func runWorker() {
 	wsAddr := localWSAddr(wsPort)
 	wsServer := &http.Server{Addr: wsAddr, Handler: wsMux}
 
-	// 注册到 Control Plane。
-	// Control Plane 未启动时 Worker 不退出，按指数退避重试直到注册成功。
+	// 收尾先停止隧道、心跳和 WS，再断开 daemon 并停止非守护实例。实例输出收完后再关闭日志栈。
+	defer manager.StopAll()
+
+	// 托管首注册前先确定本机端口可用，避免端口冲突消耗一次性凭据。
+	var wsListener net.Listener
+	if managed {
+		wsListener, err = net.Listen("tcp", wsAddr)
+		if err != nil {
+			return fmt.Errorf("监听本机 WS 端口失败: %w", err)
+		}
+		defer wsListener.Close()
+	}
+
 	// 崩溃快照上报：进程非正常退出时，把策略捕获的退出码/信号/时长 +
 	// 终端环形缓冲的尾部输出（最后 200 行 / 64KB）组装为快照，异步经 gRPC 上报 CP
 	// 持久化。上报失败（网络 / 老 CP Unimplemented）记日志丢弃，不阻塞状态机。
@@ -1239,23 +1284,22 @@ func runWorker() {
 		} else {
 			// 首次注册：携带一次性 enrollment token。缺 token 直接退出（避免无效注册无限重试刷日志）。
 			if cfg.EnrollToken == "" {
-				slog.Error("首次注册缺少 enrollment token：请在面板「添加节点」生成一键命令，" +
-					"或经 JIANMANAGER_ENROLL_TOKEN 提供。已有节点请确认本地身份文件 etc/node-identity.json 是否存在")
-				botMgr.Stop()
-				//nolint:gocritic // 此处已显式停止 Bot 管理器；进程必须以失败状态退出。
-				os.Exit(1)
+				return fmt.Errorf("首次注册缺少 enrollment token，请在面板「添加节点」生成新凭据，已有节点请核对 etc/node-identity.json")
 			}
 			regCfg.EnrollToken = cfg.EnrollToken
 		}
 
-		res, err := register.RegisterWithRetry(context.Background(), regCfg, 2*time.Second, 60*time.Second)
+		var res *register.Result
+		if managed {
+			res, err = registerManagedWorker(ctx, etcDir, cfg.EnrollTokenFile, regCfg, binding)
+		} else {
+			res, err = register.RegisterWithRetry(ctx, regCfg, 2*time.Second, 60*time.Second)
+		}
 		if err != nil {
-			slog.Error("注册到 Control Plane 失败", "error", err)
-			os.Exit(1)
+			return fmt.Errorf("注册到 Control Plane 失败: %w", err)
 		}
 		regResult = res
 		nodeUUID = regResult.NodeUUID
-		slog.Info("已注册到 Control Plane", "nodeUUID", nodeUUID)
 
 		// 首次注册成功后持久化身份（含 node_secret，0600），重启复用、不重复消费 token。
 		// CP 下发的 WS 令牌密钥一并持久化。
@@ -1266,13 +1310,15 @@ func runWorker() {
 				NodeName:      regCfg.NodeName,
 				WSTokenSecret: regResult.WSTokenSecret,
 			}
-			if err := register.SaveIdentity(etcDir, fresh); err != nil {
-				// 持久化失败不致命（本次仍在线），但重启会因无身份且 token 已失效而首注册失败，需告警。
-				slog.Warn("持久化节点身份失败，重启可能需重新签发 enrollment token", "error", err)
-			}
-			if cfg.EnrollTokenFile != "" {
-				if err := os.Remove(cfg.EnrollTokenFile); err != nil && !os.IsNotExist(err) {
-					slog.Warn("删除已消费 enrollment token 文件失败", "error", err)
+			if !managed {
+				if err := register.SaveIdentity(etcDir, fresh); err != nil {
+					// 持久化失败不致命（本次仍在线），但重启会因无身份且 token 已失效而首注册失败，需告警。
+					slog.Warn("持久化节点身份失败，重启可能需重新签发 enrollment token", "error", err)
+				}
+				if cfg.EnrollTokenFile != "" {
+					if err := os.Remove(cfg.EnrollTokenFile); err != nil && !os.IsNotExist(err) {
+						slog.Warn("删除已消费 enrollment token 文件失败", "error", err)
+					}
 				}
 			}
 			identityForPersist = fresh
@@ -1281,11 +1327,18 @@ func runWorker() {
 				// 重注册带来新 WS 令牌密钥（存量节点升级 / CP 轮换后的主路径）：补写身份文件。
 				identity.WSTokenSecret = regResult.WSTokenSecret
 				if err := register.SaveIdentity(etcDir, identity); err != nil {
+					if managed {
+						return fmt.Errorf("持久化 WS 令牌密钥失败: %w", err)
+					}
 					slog.Warn("持久化 WS 令牌密钥失败（内存已生效，重启后经注册自愈）", "error", err)
 				}
 			}
 			identityForPersist = identity
 		}
+	}
+	slog.Info("已注册到 Control Plane", "nodeUUID", nodeUUID)
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
 	// 节点身份就绪后崩溃快照上报可用：两条注册路径（setup 首注册 / 常规注册）在此汇合。
@@ -1302,29 +1355,30 @@ func runWorker() {
 		currentWSSecret = regResult.WSTokenSecret
 	}
 	if currentWSSecret == "" {
-		slog.Error("Control Plane 未下发 WS 令牌密钥，拒绝启动 WS 服务")
-		os.Exit(1)
+		return fmt.Errorf("Control Plane 未下发 WS 令牌密钥，拒绝启动 WS 服务")
 	}
+	if wsListener == nil {
+		wsListener, err = net.Listen("tcp", wsAddr)
+		if err != nil {
+			return fmt.Errorf("监听本机 WS 端口失败，请检查是否已有 Worker 在运行: %w", err)
+		}
+		defer wsListener.Close()
+	}
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := wsServer.Shutdown(shutdownCtx); err != nil {
+			slog.Warn("WS 服务关闭超时", "error", err)
+		}
+	}()
+	slog.Info("WebSocket 服务器就绪", "addr", wsAddr)
+	startup.Mark("wsReady")
+	startup.Report()
+	wsFailure := make(chan error, 1)
 	go func() {
-		slog.Info("WebSocket 服务器就绪", "addr", wsAddr)
-		startup.Mark("wsReady")
-		// 所有关键阶段都已就绪，这时输出分段耗时最有意义。
-		startup.Report()
-		if err := wsServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			// WS 监听失败是**致命**的：本节点已无法被 CP 接入终端与插件桥；
-			// 更关键的是，它通常意味着**另一个 Worker 实例正占着这个端口**。
-			//
-			// 历史上的错（2026-11-07 实测）：这里只打 ERROR 就返回，**主进程照常运行**。
-			// 于是两个 Worker 同时活着、同时采集同一批文件：
-			//   · 两份数据写进 VictoriaLogs（重复）
-			//   · 两边 registry 互相覆盖（各自以为自己读到不同位置）
-			// 而 registry 只有进程内锁、没有文件锁，两个进程谁也不知道对方存在。
-			//
-			// 一个节点只应有一个 Worker（启动脚本 / systemd unit 都是这个模型）。
-			// 所以这里必须退出，而不是降级继续跑：后者把"启动失败"变成"静默损坏"。
-			slog.Error("WebSocket 服务器退出，进程终止（一个节点只允许一个 Worker；"+
-				"端口被占通常意味着已有另一个实例在运行）", "addr", wsAddr, "error", err)
-			os.Exit(1)
+		if err := wsServer.Serve(wsListener); err != nil && err != http.ErrServerClosed {
+			wsFailure <- fmt.Errorf("%w: WebSocket 服务退出: %w", managedsvc.ErrRuntime, err)
+			shutdown()
 		}
 	}()
 
@@ -1384,42 +1438,40 @@ func runWorker() {
 
 	// 常驻反向隧道：把同一 workerServer 实现挂到隧道上，Worker 不监听 CP 直拨 gRPC 端口。
 	tunnelRunner := tunnel.NewWithDialer(cpAddr, nodeUUID, regResult.NodeSecret, func(reg grpc.ServiceRegistrar) {
+		if managed {
+			reg = workerServer.ManagedRegistrar(reg)
+		}
 		workerpb.RegisterWorkerServiceServer(reg, workerServer)
 		workerpb.RegisterArtifactCacheServiceServer(reg, wgrpc.NewArtifactCacheReceiver(artifactCache))
 	}, dialer)
 	tunnelRunner.Start()
 	defer tunnelRunner.Stop()
 
-	// 等待信号
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-	sig := <-sigCh
-
-	slog.Info("收到退出信号，正在关闭", "signal", sig)
-	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancelShutdown()
-	if err := wsServer.Shutdown(shutdownCtx); err != nil {
-		slog.Warn("WS 服务关闭超时", "error", err)
+	if managed && ctx.Err() == nil {
+		generation := uint64(time.Now().UnixNano())
+		localManagement := newWorkerLocalManagementHandler(manager, generation)
+		localManagement.extra = workerServer.ManagedStopEvidence
+		localManagement.setStopping = workerServer.SetManagedStopping
+		localManagement.shutdown = shutdown
+		localManagement.takeoverFailed = recoverErr != nil
+		localManagement.nodeUUID = nodeUUID
+		localManagement.tunnelOnline = tunnelRunner.Online
+		localID := filepath.Base(os.Getenv(managedsvc.WorkDirEnv))
+		ipcServer, ipcAddress, err := localipc.Start(ctx, root.Base(), root.Base(), localipc.RoleWorker, localID, generation, localManagement.Handle)
+		if err != nil {
+			return fmt.Errorf("启动 Worker 本机管理通道失败: %w", err)
+		}
+		defer ipcServer.Close()
+		slog.Info("Worker 本机管理通道就绪", "address", ipcAddress)
 	}
-	manager.StopAll()
-	cancelLogRuntime()
-	if err := logStack.LogRPC.Close(); err != nil {
-		slog.Warn("日志查询视图关闭失败", "error", err)
+	<-ctx.Done()
+	slog.Info("已收到退出请求，正在关闭 Worker")
+	select {
+	case err := <-wsFailure:
+		return err
+	default:
+		return nil
 	}
-	// 先停看护再停 VL：反过来的话，停止过程中进程退出会被看护判成崩溃并尝试拉起
-	// （epoch 已挡住，但显式取消更直白，也不留残余 goroutine）。
-	if cancelVLGuardian != nil {
-		cancelVLGuardian()
-	}
-	// 受管 VL 必须随 Worker 一起回收：否则它们会成为孤儿并继续占用 hot/cold/rehydrate
-	// 端口，导致下次启动的新 VL 因端口被占而立即退出（真机事故），采集面长期降级。
-	if vlSupervisor != nil {
-		vlSupervisor.StopAll(shutdownCtx)
-	}
-	// 日志文件放在最后关：上面每一条 Warn/Info 还要落到它里；
-	// Close 会等后台 gzip 收尾，避免刚 rename 的轮转档卡在未压缩状态。
-	closeProcessLogger()
-	slog.Info("Worker Node 已停止")
 }
 
 // localWSAddr 返回仅供本机终端回环桥与本机探针使用的 WebSocket 监听地址。
@@ -1711,4 +1763,191 @@ func multilineRuleSource(cfg *workercfg.Config) string {
 		return "配置显式指定"
 	}
 	return "默认规则（log_tailer.multiline.pattern 留空）"
+}
+
+// 在首次发起连接前校验面板绑定。首注册只有收到成功回执后才保存绑定，避免拒绝时留下假身份。
+func checkManagedBinding(etcDir, addr string, cfg *workercfg.Config, hasIdentity bool) (register.Binding, error) {
+	var empty register.Binding
+	binding, err := register.LoadBinding(etcDir)
+	if err != nil {
+		return empty, err
+	}
+	if !hasIdentity {
+		if _, err := os.Lstat(filepath.Join(etcDir, "jmctl-enroll.token.inflight")); !os.IsNotExist(err) || binding != nil {
+			return empty, fmt.Errorf("上次注册结果待核对，禁止重新提交")
+		}
+		return register.NewBinding(addr, cfg.GRPC.TLS)
+	}
+	if binding == nil {
+		return empty, fmt.Errorf("已有节点身份但面板绑定缺失，需先核对原部署")
+	}
+	if err := binding.ValidateCurrent(addr, cfg.GRPC.TLS); err != nil {
+		return empty, fmt.Errorf("面板绑定发生漂移，拒绝重连: %w", err)
+	}
+	if binding.TLSEnabled && binding.CAFingerprint == "" && cfg.GRPC.TLS.CAFile != "" {
+		return empty, fmt.Errorf("面板 CA 信任来源已改变，拒绝重连")
+	}
+	return *binding, nil
+}
+
+func registrationRejected(err error) bool {
+	switch status.Code(err) {
+	case codes.PermissionDenied, codes.Unauthenticated, codes.InvalidArgument, codes.NotFound:
+		return true
+	}
+	return false
+}
+
+// 首次接入的凭据仅可消费一次。已有身份只重连原节点，明确拒绝后不再重试。
+func registerManagedWorker(ctx context.Context, etcDir, tokenFile string, cfg register.Config, binding register.Binding) (*register.Result, error) {
+	if cfg.NodeUUID != "" {
+		for delay := 2 * time.Second; ; delay = min(delay*2, time.Minute) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			result, err := register.Register(ctx, cfg)
+			if err == nil {
+				if result.NodeUUID != cfg.NodeUUID || result.NodeSecret != cfg.NodeSecret {
+					return nil, fmt.Errorf("面板返回的节点身份不一致，需核对原部署")
+				}
+				return result, nil
+			}
+			if registrationRejected(err) {
+				return nil, fmt.Errorf("面板拒绝既有节点身份: %w", err)
+			}
+			slog.Warn("面板暂不可达，等待使用原身份重连", "retryIn", delay)
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(delay):
+			}
+		}
+	}
+
+	if filepath.Clean(tokenFile) != filepath.Join(etcDir, "jmctl-enroll.token") || cfg.EnrollToken == "" {
+		return nil, fmt.Errorf("受管首注册缺少指定的一次性凭据文件")
+	}
+	firstCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	if err := firstCtx.Err(); err != nil {
+		return nil, err
+	}
+	if err := claimEnrollment(tokenFile, cfg.EnrollToken); err != nil {
+		return nil, err
+	}
+	marker := tokenFile + ".inflight"
+	// 此处只等待已配置的 gRPC 传输建立，不调用 Register，未发出请求时可以确知凭据未被消费。
+	if err := awaitRegistrationTransport(firstCtx, cfg); err != nil {
+		if removeErr := os.Remove(marker); removeErr != nil {
+			return nil, fmt.Errorf("未发送注册请求，清理未决记录失败: %w", removeErr)
+		}
+		return nil, fmt.Errorf("未连接到面板，未发送注册请求: %w", err)
+	}
+	result, err := register.Register(firstCtx, cfg)
+	if err != nil {
+		if registrationRejected(err) {
+			if removeErr := os.Remove(marker); removeErr != nil {
+				return nil, fmt.Errorf("面板拒绝首次注册，清理未决记录失败: %w", removeErr)
+			}
+			return nil, fmt.Errorf("面板拒绝首次注册，请重新签发凭据: %w", err)
+		}
+		return nil, fmt.Errorf("首次注册结果待核对，禁止重复提交: %w", err)
+	}
+	fresh := &register.Identity{
+		NodeUUID: result.NodeUUID, NodeSecret: result.NodeSecret,
+		NodeName: cfg.NodeName, WSTokenSecret: result.WSTokenSecret,
+	}
+	if fresh.NodeUUID == "" || fresh.NodeSecret == "" {
+		return nil, fmt.Errorf("面板未返回完整的节点身份，注册结果待核对")
+	}
+	if err := register.SaveBinding(etcDir, binding); err != nil {
+		return nil, fmt.Errorf("保存面板绑定失败，注册结果待核对: %w", err)
+	}
+	if err := register.SaveIdentity(etcDir, fresh); err != nil {
+		return nil, fmt.Errorf("持久化节点身份失败，注册结果待核对: %w", err)
+	}
+	for _, path := range []string{register.BindingPath(etcDir), register.IdentityPath(etcDir)} {
+		if err := syncRegistrationFile(path); err != nil {
+			return nil, fmt.Errorf("节点身份或绑定刷盘失败，注册结果待核对: %w", err)
+		}
+	}
+	if err := syncRegistrationDir(etcDir); err != nil {
+		return nil, fmt.Errorf("注册目录刷盘失败，注册结果待核对: %w", err)
+	}
+	saved, err := register.LoadIdentity(etcDir)
+	if err != nil || saved == nil || *saved != *fresh {
+		return nil, fmt.Errorf("节点身份写入后核对失败，注册结果待核对")
+	}
+	if err := os.Remove(marker); err != nil {
+		slog.Warn("身份已持久化但注册未决记录清理失败", "error", err)
+	}
+	return result, nil
+}
+
+// claimEnrollment 在请求发出前持久记录尝试标识并删除凭据。发生中断时只留下非敏感标记。
+func claimEnrollment(tokenFile, token string) error {
+	data, err := os.ReadFile(tokenFile)
+	if err != nil {
+		return fmt.Errorf("读取注册凭据失败: %w", err)
+	}
+	current := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(data)), "JIANMANAGER_ENROLL_TOKEN="))
+	if current == "" || current != token {
+		return fmt.Errorf("一次性凭据已改变，拒绝注册")
+	}
+	file, err := os.OpenFile(tokenFile+".inflight", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("登记首次注册尝试失败，请先核对上次注册结果: %w", err)
+	}
+	if _, err = file.WriteString(uuid.NewString()); err == nil {
+		err = file.Sync()
+	}
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return fmt.Errorf("持久化首次注册记录失败: %w", err)
+	}
+	if err := os.Remove(tokenFile); err != nil {
+		return fmt.Errorf("移除一次性凭据失败，未发送注册请求: %w", err)
+	}
+	return syncRegistrationDir(filepath.Dir(tokenFile))
+}
+
+func syncRegistrationDir(path string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	dir, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("打开注册目录失败: %w", err)
+	}
+	defer dir.Close()
+	return dir.Sync()
+}
+
+func syncRegistrationFile(path string) error {
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return f.Sync()
+}
+
+func awaitRegistrationTransport(ctx context.Context, cfg register.Config) error {
+	conn, err := cfg.Dialer.NewClient(cfg.ControlPlaneAddr)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	conn.Connect()
+	for {
+		state := conn.GetState()
+		if state == connectivity.Ready {
+			return ctx.Err()
+		}
+		if !conn.WaitForStateChange(ctx, state) {
+			return ctx.Err()
+		}
+	}
 }

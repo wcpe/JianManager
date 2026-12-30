@@ -732,6 +732,12 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-105 | 邮件通知 | V1.1 |
 | FR-106 | WebSocket 用户→Control Plane（全局事件推送） | V1.1 |
 
+### 本机部署与服务管理
+
+| 编号 | 需求 | 优先级 | 状态 |
+|---|---|---|---|
+| FR-616 | 用 `jmctl` 在本机在线或离线部署面板和节点，分开管理系统服务，接入节点并在停机前核对负载，保留实例应急救援 [规格](specs/jmctl-local-management/spec.md) | P0 | 🔨 开发中·待验收 |
+
 ## 5. 非功能需求（NFR）
 
 - **部署**：单二进制（go:embed 前端，ADR-005）；SQLite 零配置起步、MySQL 生产；运行态数据收口单一数据根（FHS，便携可迁移，ADR-010）。

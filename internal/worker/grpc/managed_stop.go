@@ -1,0 +1,213 @@
+package grpc
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"sync"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/wcpe/JianManager/internal/worker/bot"
+	"github.com/wcpe/JianManager/internal/worker/process"
+	"github.com/wcpe/JianManager/proto/workerpb"
+)
+
+// 准入和登记共用一把锁。prepare 关闭准入后，在途业务要么已经完成，
+// 要么能在复查时看到。取消请求不代表清理完成，只有执行方能摘掉任务。
+type managedStopGate struct {
+	mu       sync.Mutex
+	stopping bool
+	next     uint64
+	active   map[uint64]process.StopTaskEvidence
+}
+
+type managedBotController interface {
+	SetManagedStopping(bool)
+	ManagedStopSnapshot() ([]bot.ManagedStopShard, bool)
+}
+
+// SetManagedStopping 暂停或恢复反向隧道业务和本机 Bot 自动拉起。
+// 不持有任务锁调用 Bot 管理器，prepare 在本方法返回后重新采集完整快照。
+func (s *Server) SetManagedStopping(stopping bool) {
+	s.stopGate.mu.Lock()
+	s.stopGate.stopping = stopping
+	s.stopGate.mu.Unlock()
+	s.botEventMu.Lock()
+	controller, _ := s.botMgr.(managedBotController)
+	s.botEventMu.Unlock()
+	if controller != nil {
+		controller.SetManagedStopping(stopping)
+	}
+}
+
+// ManagedStopEvidence 只读当前进程管理的分片和实际在途的任务。
+// 返回值最后一项表示证据是否完整，缺少管理能力时不能把 Bot 视为空载。
+func (s *Server) ManagedStopEvidence() ([]process.StopTargetEvidence, []process.StopTaskEvidence, bool) {
+	g := &s.stopGate
+	g.mu.Lock()
+	tasks := make([]process.StopTaskEvidence, 0, len(g.active))
+	for _, id := range slices.Sorted(maps.Keys(g.active)) {
+		tasks = append(tasks, g.active[id])
+	}
+	g.mu.Unlock()
+
+	s.botEventMu.Lock()
+	manager := s.botMgr
+	s.botEventMu.Unlock()
+	if manager == nil {
+		return nil, tasks, true
+	}
+	controller, ok := manager.(managedBotController)
+	if !ok {
+		return nil, tasks, false
+	}
+	shards, known := controller.ManagedStopSnapshot()
+	targets := make([]process.StopTargetEvidence, 0, len(shards))
+	for _, shard := range shards {
+		targets = append(targets, process.StopTargetEvidence{
+			ID: fmt.Sprintf("bot-shard-%d", shard.Index), Name: fmt.Sprintf("Bot 分片 %d", shard.Index),
+			Generation: shard.Generation, PID: shard.PID, Active: true, BotShards: 1, BotConnections: shard.Connections,
+		})
+	}
+	return targets, tasks, known
+}
+
+func (g *managedStopGate) begin(method string, req any) (func(), error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.stopping {
+		return nil, status.Error(codes.FailedPrecondition, "Worker 正在准备停机，暂停接收新任务")
+	}
+	// 此订阅会触发惰性启动，暂停时拒绝新订阅。长连接本身不阻塞停机。
+	if method == "StreamBotFleetEvents" {
+		return func() {}, nil
+	}
+	g.next++
+	key := g.next
+	if g.active == nil {
+		g.active = make(map[uint64]process.StopTaskEvidence)
+	}
+	kind := managedTaskKind(method)
+	var id string
+	switch r := req.(type) {
+	case *workerpb.CreateWorldBackupRequest:
+		id = r.GetRunId()
+		// 世界恢复和世界备份共享同一个 RPC，判别规则与 CreateWorldBackup 一致。
+		if strings.HasPrefix(id, "restore-") {
+			kind = process.StopTaskRestore
+		}
+	case *workerpb.CreateBackupRequest:
+		id = r.GetBackupUuid()
+	case *workerpb.InstallJDKRequest:
+		id = r.GetTaskId()
+	case *workerpb.ApplyBotBatchRequest:
+		id = r.GetBatchId()
+	}
+	if id == "" {
+		id = fmt.Sprintf("%s-%d", method, key)
+	}
+	g.active[key] = process.StopTaskEvidence{
+		ID: id, Kind: kind, Active: true, Stage: "执行 " + method,
+		Recovery: "等待操作结束，核对结果后重新预检",
+	}
+	return func() {
+		g.mu.Lock()
+		delete(g.active, key)
+		g.mu.Unlock()
+	}, nil
+}
+
+// 已知只读查询和常驻事件流不参与停机。新增 RPC 默认参与，避免漏掉新写操作。
+func managedTaskKind(method string) process.StopTaskKind {
+	switch method {
+	case "CreateBackup", "CreateWorldBackup":
+		return process.StopTaskBackup
+	case "RestoreBackup", "RestoreFromTrash", "LogRehydrate":
+		return process.StopTaskRestore
+	case "ImportServerDir", "CloneWorkDir", "LogMigratePartition", "LogImportArchives":
+		return process.StopTaskMigration
+	case "WriteFile", "WriteConfig", "UploadFile", "DownloadArchive", "DownloadFile",
+		"DeleteFile", "RenameFile", "ChmodPath", "RemoveInstance", "DeployServerProbe", "DeployVelocityProbe":
+		return process.StopTaskFileDeployment
+	case "DownloadCore", "FetchBinary", "Store", "InstallForgeServer", "InstallJDK", "RemoveJDK",
+		"PullImage", "RemoveImage", "UpgradeWorker", "EvictArtifactCache", "ClearArtifactCache", "SetArtifactCacheCap":
+		return process.StopTaskArtifactSwitch
+	case "StartInstance", "RestartInstance", "CreateInstance", "CreateBot":
+		return process.StopTaskStartup
+	case "KillInstance", "StopInstance", "TerminateManagedProcess", "DisposeOrphanRuntime", "DeleteBot":
+		return process.StopTaskShutdown
+	case "AdoptForeignRuntime", "AdoptInPlaceRuntime", "ResyncInstances":
+		return process.StopTaskTakeover
+	case "StreamInstanceEvents", "StreamBotEvents", "StreamPluginEvents", "LogTail", "LogTailLive",
+		"InspectManagedProcess", "PreflightStartInstance", "GetInstanceStatus", "ListInstances",
+		"GetLogCapabilities", "LogSearch", "LogStats", "LogFields", "LogFacets", "LogStreams",
+		"LogStreamFieldNames", "LogStreamFieldValues", "LogArchiveStatus", "LogRuntimeStatus", "LogCutoverReadiness",
+		"ListFiles", "ReadFile", "HashFile", "CheckPathAccess", "ListArchiveEntries", "ReadArchiveEntry",
+		"SearchFiles", "ListConfigFiles", "ReadConfig", "ValidateConfig", "GetNodeMetrics", "PullSelfLog",
+		"GetInstanceMetrics", "GetInstanceResourceSnapshot", "GetInstanceEnv", "ListJDKs", "JDKCatalog",
+		"ProbeJDK", "ScanRuntimes", "ProbeRuntime", "ListArtifactCache", "BrowseDir", "ListImages",
+		"ListBots", "QueryServerState", "QueryBridgeStatus", "QueryBusinessStatus", "GetVersion", "CheckDocker",
+		"InspectServerDir", "ProbeInstanceEvidence", "SampleGitOpsConfig":
+		return ""
+	default:
+		return process.StopTaskOperation
+	}
+}
+
+// ManagedRegistrar 在与消息大小守卫相同的注册边界拦截 Worker 和制品缓存服务。
+// 复制描述符避免重连叠加拦截器，流仅包裹整个 handler，不干预底层分块收发。
+func (s *Server) ManagedRegistrar(reg grpc.ServiceRegistrar) grpc.ServiceRegistrar {
+	return &managedRegistrar{reg: reg, gate: &s.stopGate}
+}
+
+type managedRegistrar struct {
+	reg  grpc.ServiceRegistrar
+	gate *managedStopGate
+}
+
+func (r *managedRegistrar) RegisterService(desc *grpc.ServiceDesc, impl any) {
+	wrapped := *desc
+	wrapped.Methods = slices.Clone(desc.Methods)
+	for i, m := range desc.Methods {
+		// InstallJDK 自行登记，异步时需要把释放动作交给真正执行安装的协程。
+		if managedTaskKind(m.MethodName) == "" || m.MethodName == "InstallJDK" {
+			continue
+		}
+		wrapped.Methods[i].Handler = func(srv any, ctx context.Context, dec func(any) error, outer grpc.UnaryServerInterceptor) (any, error) {
+			return m.Handler(srv, ctx, dec, func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+				run := func(ctx context.Context, req any) (any, error) {
+					finish, err := r.gate.begin(m.MethodName, req)
+					if err != nil {
+						return nil, err
+					}
+					defer finish()
+					return handler(ctx, req)
+				}
+				if outer != nil {
+					return outer(ctx, req, info, run)
+				}
+				return run(ctx, req)
+			})
+		}
+	}
+	wrapped.Streams = slices.Clone(desc.Streams)
+	for i, stream := range desc.Streams {
+		if managedTaskKind(stream.StreamName) == "" {
+			continue
+		}
+		wrapped.Streams[i].Handler = func(srv any, ss grpc.ServerStream) error {
+			finish, err := r.gate.begin(stream.StreamName, nil)
+			if err != nil {
+				return err
+			}
+			defer finish()
+			return stream.Handler(srv, ss)
+		}
+	}
+	r.reg.RegisterService(&wrapped, impl)
+}

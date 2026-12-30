@@ -1,4 +1,4 @@
-.PHONY: build build-cp build-worker build-jmctl build-jmagent build-web dev-cp dev-web lint vet test test-plain test-real-cfr e2e e2e-real-probe e2e-real-vl clean proto embed-web embed-install-scripts embed-cfr embed-client-updater embed-worker clear-worker-embed gen-licenses docker dist dist-bin dist-full dist-slim dist-all dist-bin-full dist-bin-slim dist-jm dist-jm-npm dist-jmctl dist-prep
+.PHONY: build build-cp build-worker build-jmctl build-jmagent build-web dev-cp dev-web lint vet test test-plain test-real-cfr e2e e2e-real-probe e2e-real-vl clean proto embed-web embed-install-scripts embed-cfr embed-client-updater embed-worker clear-worker-embed gen-licenses docker dist dist-bin dist-full dist-slim dist-all dist-bin-full dist-bin-slim dist-jm dist-jm-npm dist-jmctl dist-jmctl-full dist-prep
 
 # Windows 原生终端（PowerShell/cmd）下 GNU make 默认用 cmd.exe 执行 recipe，而本文件 recipe
 # 全为 POSIX 命令（mkdir -p / cp -r / sed …），cmd 下会报「命令语法不正确」。检测到
@@ -130,7 +130,7 @@ dist-full: dist-prep embed-worker dist-bin-full
 dist-slim: dist-prep clear-worker-embed dist-bin-slim
 
 # 一次产出 full + slim CP 与独立 worker（先 full 再 slim，避免 embed 目录互相污染）。
-dist-all: dist-full dist-slim dist-jm dist-jmctl
+dist-all: dist-full dist-slim dist-jm dist-jmctl dist-jmctl-full
 
 # 完整版二进制命名（ADR-036）：control-plane / worker × linux|windows amd64。
 dist-bin-full:
@@ -182,6 +182,10 @@ dist-jmctl:
 	mkdir -p dist
 	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$(DIST_LDFLAGS)" -o dist/jmctl-windows-amd64.exe ./apps/jmctl
 	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$(DIST_LDFLAGS)" -o dist/jmctl-linux-amd64 ./apps/jmctl
+
+# 从同版 CP、Worker、轻量 jmctl 生成两个平台的 full 单文件、归档和在线 manifest.json。
+dist-jmctl-full: dist-full dist-jmctl
+	go run ./scripts/jmctl-package -dist dist -version "$(VERSION)" -os all
 
 # 开发模式启动 Control Plane
 dev-cp:

@@ -18,6 +18,9 @@ import (
 // 无备份返回 ErrNoBackup。返回 (fromVersion, toVersion=备份版本, error)。
 func (s *SelfUpdateService) RollbackControlPlane(_ context.Context) (string, string, error) {
 	from := version.Version
+	if err := s.guardManagedSelfUpdate(); err != nil {
+		return from, "", err
+	}
 
 	if s.cpRollbackFn != nil {
 		to, err := s.cpRollbackFn()

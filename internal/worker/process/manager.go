@@ -113,6 +113,8 @@ type CrashInfo struct {
 // 它通过 IProcessCommand 策略接口支持多种启动方式（direct/daemon/docker），
 // 守护进程 Wrapper 模式。
 type Manager struct {
+	// managedResume 非空时暂停实例生命周期及备份准入，取消准备时关闭以恢复自动拉起。由 mu 保护。
+	managedResume chan struct{}
 	// 世界备份的外部进程检查。默认核对宿主进程工作目录。
 	inspectBackupDir func(context.Context, string) error
 	mu               sync.RWMutex
@@ -783,6 +785,9 @@ func (m *Manager) Create(uuid, name, startCommand, stopCommand, workDir string, 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	if m.managedResume != nil {
+		return errManagedStopping
+	}
 	if _, exists := m.instances[uuid]; exists {
 		return fmt.Errorf("实例 %s 已存在", uuid)
 	}
@@ -1038,7 +1043,12 @@ func (m *Manager) lockInstanceOperationContext(ctx context.Context, uuid string)
 	}
 	m.mu.RLock()
 	current, stillExists := m.instances[uuid]
+	stopping := m.managedResume != nil
 	m.mu.RUnlock()
+	if stopping {
+		inst.operationMu.Unlock()
+		return nil, errManagedStopping
+	}
 	if !stillExists || current != inst {
 		inst.operationMu.Unlock()
 		return nil, fmt.Errorf("实例 %s 不存在或已被替换", uuid)
@@ -1663,14 +1673,18 @@ func (m *Manager) GetInstance(uuid string) (*Instance, bool) {
 // SendCommand 向实例发送命令（通过 stdin）。
 func (m *Manager) SendCommand(uuid, command string) error {
 	m.mu.RLock()
+	if m.managedResume != nil {
+		m.mu.RUnlock()
+		return errManagedStopping
+	}
 	inst, exists := m.instances[uuid]
-	m.mu.RUnlock()
-
 	if !exists || inst.strategy == nil {
+		m.mu.RUnlock()
 		return fmt.Errorf("实例 %s 未运行", uuid)
 	}
-
-	return inst.strategy.SendCommand(command)
+	strategy := inst.strategy
+	m.mu.RUnlock()
+	return strategy.SendCommand(command)
 }
 
 // Remove 移除实例记录。
@@ -1690,6 +1704,10 @@ func (m *Manager) Remove(uuid string) error {
 // removeLocked 在已持有实例生命周期锁时移除实例记录。
 func (m *Manager) removeLocked(uuid string, inst *Instance) error {
 	m.mu.Lock()
+	if m.managedResume != nil {
+		m.mu.Unlock()
+		return errManagedStopping
+	}
 	current, exists := m.instances[uuid]
 	if !exists {
 		m.mu.Unlock()

@@ -1,0 +1,244 @@
+package main
+
+import (
+	"fmt"
+	"net"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+
+	"github.com/wcpe/JianManager/internal/version"
+)
+
+// install 用和命令行相同的安装入口。即使服务注册失败也重新发现目标目录，
+// 让用户能看到已经登记的步骤并继续办理，不自动重试注册。
+func (ui *jmctlTUI) install(existing *jmctlDeploymentCandidate, restore *jmctlDiscoveredComponent) string {
+	source := "在线下载 · 官方 HTTPS 发行源 · " + version.Version
+	if ui.embedded {
+		source = "随附 full 离线包 · " + version.Version
+	}
+	var args []string
+	options := []string{source}
+	if !ui.embedded {
+		options = append(options, "指定本地制品目录")
+	}
+	if existing == nil {
+		options = append(options, "打开或诊断已有部署")
+	}
+	n := ui.choose("安装向导  1 / 4   选择来源", "取消", options...)
+	switch {
+	case n < 0:
+		return ""
+	case existing == nil && n == len(options)-1:
+		return ui.read("部署目录", "")
+	case n == 1:
+		source = ui.read("包含 manifest.json 的目录", "")
+		if source == "" {
+			return ""
+		}
+		args = append(args, "--source", source)
+	}
+	var root, mode, name string
+	if existing == nil {
+		modes := []string{"all", "cp", "worker"}
+		n := ui.choose("安装向导  2 / 4   选择组件", "取消", "完整安装 · 面板与本机节点", "仅安装面板", "仅安装节点")
+		if n < 0 {
+			return ""
+		}
+		mode = modes[n]
+		dir := ui.read("安装目录", "jm")
+		if dir == "" {
+			return ""
+		}
+		abs, err := filepath.Abs(dir)
+		if err != nil {
+			fmt.Fprintln(ui.out, err)
+			return ""
+		}
+		root = abs
+		if len(ui.discover([]string{root}).Candidates) > 0 {
+			fmt.Fprintln(ui.out, "目录中已有部署，请先核对状态。新装需选择空目录。")
+			return root
+		}
+	} else {
+		root, mode = existing.Root, "worker"
+		if restore != nil {
+			name = restore.NodeName
+			if restore.Role == "control-plane" {
+				mode = "cp"
+			}
+			fmt.Fprintln(ui.out, "同版恢复，保留原配置、开机策略和数据 ·", restore.Version, mode, name)
+		} else {
+			options := []string{"添加节点"}
+			hasCP := false
+			for _, c := range existing.Components {
+				hasCP = hasCP || c.Role == "control-plane"
+			}
+			if !hasCP {
+				options = append(options, "添加面板")
+			}
+			switch ui.choose("添加组件 · "+root, "取消", options...) {
+			case -1:
+				return ""
+			case 1:
+				mode = "cp"
+			}
+		}
+	}
+	args = append([]string{mode, "--dir", root}, args...)
+	if restore == nil {
+		if mode != "cp" {
+			name = ui.read("本机节点标识（小写字母、数字或短横线）", "default")
+			if !validWorkerName(name) {
+				fmt.Fprintln(ui.out, "本机节点标识无效。")
+				return ""
+			}
+			if existing != nil {
+				for _, c := range existing.Components {
+					if c.Role == "worker" && strings.EqualFold(name, c.NodeName) {
+						fmt.Fprintln(ui.out, "本机标识已有登记。请在管理菜单选择对应节点，或使用新的标识。")
+						return ""
+					}
+				}
+			}
+		}
+		flags := ui.network(mode, existing)
+		if flags == nil {
+			return ""
+		}
+		args = append(args, flags...)
+		if mode != "cp" {
+			if bot := ui.read("本地 mcbot 程序路径（留空跳过）", ""); bot != "" {
+				args = append(args, "--mcbot", bot)
+			}
+		}
+	}
+	if name != "" {
+		args = append(args, "--name", name)
+	}
+	if ui.err != nil {
+		return ""
+	}
+	opts, err := parseInstallCLIArgs(args)
+	if err != nil {
+		fmt.Fprintln(ui.out, "请核对安装参数 ·", err)
+		return root
+	}
+	account := "systemd · root"
+	if runtime.GOOS == "windows" {
+		account = "Windows SCM · LocalSystem"
+	}
+	fmt.Fprintf(ui.out, "\n安装向导  3 / 4   核对安装\n  来源  %s\n  安装根  %s\n  系统服务  %s（需要管理员权限）\n", source, root, account)
+	if restore == nil {
+		if mode != "worker" {
+			fmt.Fprintf(ui.out, "  面板  HTTP 127.0.0.1:%d，gRPC 端口 %d 监听所有网卡，安装后启动\n", opts.options.HTTPPort, opts.options.GRPCPort)
+		}
+		if mode != "cp" {
+			ws := "自动选择"
+			if opts.options.WSPort != 0 {
+				ws = strconv.Itoa(opts.options.WSPort)
+			}
+			fmt.Fprintf(ui.out, "  节点  %s → %s · 本机 WS 端口 %s · 注册后启动\n", name, opts.tls.ControlPlane, ws)
+			if opts.options.MCBot != "" {
+				fmt.Fprintln(ui.out, "  机器人程序 ", opts.options.MCBot)
+			}
+		}
+		if opts.tls.Enabled {
+			fmt.Fprintln(ui.out, "  gRPC TLS  启用", opts.tls.ServerName)
+		} else {
+			fmt.Fprintln(ui.out, "  gRPC TLS  未启用")
+		}
+	}
+	fmt.Fprintln(ui.out, "受管组件暂不支持在线升级或回滚。")
+	if restore != nil {
+		if !ui.confirm("确认同版恢复并注册系统服务？") {
+			return ""
+		}
+	} else {
+		switch strings.ToLower(ui.read("确认安装并注册系统服务？（y 启用自启，m 关闭自启，回车取消）", "")) {
+		case "y":
+		case "m":
+			args = append(args, "--no-autostart")
+		default:
+			return ""
+		}
+	}
+	fmt.Fprintln(ui.out, "\n安装向导  4 / 4   安装与接入")
+	if ui.execute("install", append(args, "--apply")...) {
+		if mode != "worker" {
+			fmt.Fprintln(ui.out, "请从「管理面板」打开本机面板，在浏览器中创建管理员或登录。")
+		}
+		if mode != "cp" && restore == nil {
+			fmt.Fprintln(ui.out, "请从「管理节点」接入本机节点。也可稍后从安装目录重新打开 jmctl 继续。")
+		}
+	}
+	return root
+}
+
+func (ui *jmctlTUI) network(mode string, existing *jmctlDeploymentCandidate) []string {
+	var args []string
+	endpoint := "127.0.0.1:9100"
+	localTLS := false
+	if mode != "worker" {
+		http := ui.read("面板 HTTP 端口（仅 127.0.0.1）", "8080")
+		grpc := ui.read("面板 gRPC 端口（所有网卡，不修改防火墙）", "9100")
+		args = append(args, "--http-port", http, "--grpc-port", grpc)
+		endpoint = "127.0.0.1:" + grpc
+	} else {
+		if existing != nil {
+			if cp, ok := findManifestServiceComponent(existing.Manifest, "control-plane", ""); ok && cp.Managed {
+				var cfg installCPConfig
+				if err := readInstallConfig(existing.Root, cp, &cfg); err != nil {
+					fmt.Fprintln(ui.out, err)
+					return nil
+				}
+				endpoint = "127.0.0.1:" + strconv.Itoa(cfg.GRPC.Port)
+				localTLS = cfg.GRPC.TLS.Enabled
+			}
+		}
+		value := ui.read("面板 gRPC 地址（主机:端口）", endpoint)
+		localTLS = localTLS && value == endpoint
+		endpoint = value
+	}
+	if ui.err != nil {
+		return nil
+	}
+	host, _, err := net.SplitHostPort(endpoint)
+	if err != nil || host == "" || strings.ContainsAny(host, "@/\\") {
+		fmt.Fprintln(ui.out, "请使用主机名或 IP 加端口填写面板 gRPC 地址。")
+		return nil
+	}
+	if mode != "cp" {
+		args = append(args, "--cp", endpoint)
+		if port := ui.read("本机 WS 端口（留空自动选择，从 9102 开始）", ""); port != "" {
+			args = append(args, "--ws-port", port)
+		}
+	}
+	remote := !net.ParseIP(host).IsLoopback() && !strings.EqualFold(host, "localhost")
+	if remote {
+		fmt.Fprintln(ui.out, "远端面板必须使用 gRPC TLS。")
+	} else if localTLS {
+		fmt.Fprintln(ui.out, "本机面板已启用 gRPC TLS。")
+	} else if !ui.confirm("启用 gRPC TLS？") {
+		return args
+	}
+	args = append(args, "--grpc-tls")
+	if mode != "worker" {
+		cert := ui.read("面板 TLS 证书文件路径", "")
+		key := ui.read("面板 TLS 私钥文件路径", "")
+		if cert == "" || key == "" {
+			fmt.Fprintln(ui.out, "面板 TLS 需要证书和私钥文件。")
+			return nil
+		}
+		args = append(args, "--grpc-tls-cert-file", cert, "--grpc-tls-key-file", key)
+	}
+	if mode != "cp" {
+		if ca := ui.read("受信 CA 文件路径（留空使用系统信任）", ""); ca != "" {
+			args = append(args, "--grpc-tls-ca-file", ca)
+		}
+		server := ui.read("证书中的服务器名称", host)
+		args = append(args, "--grpc-tls-server-name", server)
+	}
+	return args
+}
