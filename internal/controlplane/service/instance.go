@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	cpgrpc "github.com/wcpe/JianManager/internal/controlplane/grpc"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
@@ -55,6 +56,13 @@ var validTransitions = map[model.InstanceStatus][]model.InstanceStatus{
 	model.InstanceStatusCrashed:  {model.InstanceStatusStarting},
 }
 
+// operationLockSet 按对象 ID 串行化状态改变，实例和滚动编排各持有自己的锁表。
+// 只有取还锁时占用映射锁，等待、数据库读写和 RPC 均在锁表临界区外。
+type operationLockSet struct {
+	operationLocksMu sync.Mutex
+	operationLocks   map[uint]*instanceOperationLock
+}
+
 type instanceOperationLock struct {
 	mu   sync.Mutex
 	refs int
@@ -86,8 +94,7 @@ type InstanceService struct {
 
 	// operationLocks 将同实例生命周期请求与其异步 Worker 委托串行到同一临界区，
 	// 防止删除越过在途启动后，旧实例指针又在 Worker 重建注册并启动孤儿进程。
-	operationLocksMu sync.Mutex
-	operationLocks   map[uint]*instanceOperationLock
+	operationLockSet
 
 	// nodePortAllocMu 节点级端口分配互斥：同节点「占用快照 → 端口落库」全程串行，
 	// 防跨实例并发分配选中同一端口（occupiedPortsForNode 是无事务快照，实例级操作锁
@@ -119,19 +126,25 @@ func (s *InstanceService) lockNodePortAlloc() func() {
 func NewInstanceService(db *gorm.DB, groupSvc *GroupService, pool *cpgrpc.ClientPool) *InstanceService {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &InstanceService{
-		db:             db,
-		groupSvc:       groupSvc,
-		pool:           pool,
-		bgCtx:          ctx,
-		bgCancel:       cancel,
-		operationLocks: make(map[uint]*instanceOperationLock),
+		db:       db,
+		groupSvc: groupSvc,
+		pool:     pool,
+		bgCtx:    ctx,
+		bgCancel: cancel,
 	}
 }
 
 // acquireInstanceOperation 获取单实例生命周期锁；返回函数必须且只能调用一次。
 // 引用计数让无等待者的锁及时移除，避免实例反复创建删除后长期积累锁对象。
 func (s *InstanceService) acquireInstanceOperation(id uint) func() {
+	return s.operationLockSet.acquire(id)
+}
+
+func (s *operationLockSet) acquire(id uint) func() {
 	s.operationLocksMu.Lock()
+	if s.operationLocks == nil {
+		s.operationLocks = make(map[uint]*instanceOperationLock)
+	}
 	lock := s.operationLocks[id]
 	if lock == nil {
 		lock = &instanceOperationLock{}
@@ -245,28 +258,26 @@ type CreateInstanceRequest struct {
 	ProbePort       int    `json:"probePort"`
 
 	// importWorkDir / importInPlace 仅供包内导入流程预置工作目录：
-	// 就地=原目录绝对路径、搬迁=已搬迁的系统分配相对路径，绕过下方系统分配。
+	// 就地=原目录绝对路径、搬迁=系统预留的目标相对路径，绕过下方系统分配。
 	// 未导出故 JSON 绑定不可注入——外部 API 依旧无法手填任意工作目录（原则不破）。
 	importWorkDir string
 	importInPlace bool
+	importPending bool
 }
 
-// Create 创建实例。
+// Create 创建内部编排的实例。搭建和克隆在分配端口前已经持有分配锁。
 func (s *InstanceService) Create(req CreateInstanceRequest) (*model.Instance, error) {
+	return s.create(req, false)
+}
+
+// CreateManual 手动建服必须校验选定节点和显式指定的端口，不得创建无节点或重复占口的记录。
+func (s *InstanceService) CreateManual(req CreateInstanceRequest) (*model.Instance, error) {
+	return s.create(req, true)
+}
+
+func (s *InstanceService) create(req CreateInstanceRequest, manual bool) (*model.Instance, error) {
 	if !validConsoleEncoding(req.ConsoleEncoding) {
 		return nil, fmt.Errorf("%w: %s（合法值 auto/utf8/gbk）", ErrInvalidConsoleEncoding, req.ConsoleEncoding)
-	}
-	// 调度拦截：维护模式（cordon）节点拒绝接纳新实例。
-	// 直接查目标节点的维护标记，避免 InstanceService 反向依赖 NodeService。
-	// 节点不存在时不在此处硬失败（沿用既有创建行为，注册/启动阶段另有校验），
-	// 仅当节点存在且处于维护模式时拒绝。
-	var target model.Node
-	if err := s.db.First(&target, req.NodeID).Error; err == nil {
-		if target.Maintenance {
-			return nil, ErrNodeInMaintenance
-		}
-	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, fmt.Errorf("查询目标节点失败: %w", err)
 	}
 
 	req.StartCommand = sanitizeStartCommand(req.StartCommand)
@@ -274,11 +285,11 @@ func (s *InstanceService) Create(req CreateInstanceRequest) (*model.Instance, er
 	// MC 结构化启动：提供 launchSpec 时由其派生 java 启动命令，
 	// 取代自由文本 start_command；启动时由 Worker 注入绑定 JDK 的 JAVA_HOME/PATH。
 	if spec, err := parseLaunchSpec(req.LaunchSpec); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %v", ErrInvalidLaunchSpec, err)
 	} else if spec != nil {
 		derived, derr := deriveStartCommand(spec)
 		if derr != nil {
-			return nil, derr
+			return nil, fmt.Errorf("%w: %v", ErrInvalidLaunchSpec, derr)
 		}
 		req.StartCommand = derived
 	}
@@ -355,6 +366,10 @@ func (s *InstanceService) Create(req CreateInstanceRequest) (*model.Instance, er
 		ProbePort:        probePort,
 		Status:           model.InstanceStatusStopped,
 	}
+	if req.importPending {
+		instance.ImportState = model.ImportStatePending
+		instance.StatusReason = importPendingReason
+	}
 	if len(req.EnvVars) > 0 {
 		raw, err := json.Marshal(req.EnvVars)
 		if err != nil {
@@ -363,7 +378,44 @@ func (s *InstanceService) Create(req CreateInstanceRequest) (*model.Instance, er
 		instance.EnvVars = string(raw)
 	}
 
-	err := s.db.Transaction(func(tx *gorm.DB) error {
+	if err := s.insertInstance(instance, req, manual); err != nil {
+		return nil, err
+	}
+	// 注册会在 Worker 上创建工作目录。异步导入必须等搬迁成功，才能注册并发布拓扑。
+	if req.importPending {
+		return instance, nil
+	}
+	if err := s.registerOnWorker(instance); err != nil {
+		slog.Warn("实例已创建但未注册到 Worker，启动时将重试", "instanceId", instance.UUID, "error", err)
+	}
+	s.pushTopologyAsync(beaconPushEventCreate, instance)
+	return instance, nil
+}
+
+func (s *InstanceService) insertInstance(instance *model.Instance, req CreateInstanceRequest, manual bool) error {
+	if manual && (instance.ServerPort != 0 || instance.QueryPort != 0 || instance.ProbePort != 0) {
+		release := s.lockNodePortAlloc()
+		defer release()
+		if err := s.checkCreatePorts(instance); err != nil {
+			return err
+		}
+	}
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		// 与下线事务锁定同一行，避免端口分配或规格校验期间节点已被删除或置为维护。
+		// 内部编排容许尚无注册记录的占位节点。已归档节点明确拒绝，不得视为占位。
+		var target model.Node
+		err := tx.Unscoped().Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", req.NodeID).Take(&target).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			if manual {
+				return ErrNodeNotFound
+			}
+		} else if err != nil {
+			return fmt.Errorf("查询目标节点失败: %w", err)
+		} else if target.DeletedAt.Valid {
+			return ErrNodeNotFound
+		} else if target.Maintenance {
+			return ErrNodeInMaintenance
+		}
 		// 配额检查：实例数 / Bot 数 / 存储空间
 		if req.GroupID > 0 {
 			var quota model.GroupQuota
@@ -432,20 +484,6 @@ func (s *InstanceService) Create(req CreateInstanceRequest) (*model.Instance, er
 
 		return nil
 	})
-	if err != nil {
-		return nil, err
-	}
-
-	// 同步注册实例到 Worker Node
-	if err := s.registerOnWorker(instance); err != nil {
-		slog.Warn("实例已创建但未注册到 Worker，启动时将重试", "instanceId", instance.UUID, "error", err)
-	}
-
-	// 拓扑推送：实例创建 = 需在 Beacon 建立 server 记录。异步、失败只写审计，
-	// 未配置协同则整体跳过——本函数的成功返回不受其影响（可选协同，绝非依赖）。
-	s.pushTopologyAsync(beaconPushEventCreate, instance)
-
-	return instance, nil
 }
 
 // InstanceFilter 聚合实例列表的多维筛选条件。
@@ -1091,6 +1129,9 @@ func (s *InstanceService) deleteInternal(id, expectedNodeID uint) error {
 	if expectedNodeID != 0 && instance.NodeID != expectedNodeID {
 		return ErrAgentForbidden
 	}
+	if instance.ImportState == model.ImportStatePending {
+		return ErrImportPending
+	}
 	stoppedForDelete := false
 	switch instance.Status {
 	case model.InstanceStatusRunning, model.InstanceStatusStarting, model.InstanceStatusStopping:
@@ -1353,11 +1394,11 @@ func (s *InstanceService) removeWorkerDataOnce(instance *model.Instance) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	// 就地导入实例：显式指示 Worker 跳过目录删除，
-	// 原目录归用户自管；Worker 托管区守卫是第二道保险。
+	// 原目录归用户自管。失败或中断的搬迁也不能删除可能属于别人的目标目录。
 	resp, err := client.Worker.RemoveInstance(ctx, &workerpb.RemoveInstanceRequest{
 		InstanceUuid: instance.UUID,
 		WorkDir:      instance.WorkDir,
-		SkipWorkDir:  instance.WorkDirInPlace,
+		SkipWorkDir:  instance.WorkDirInPlace || instance.ImportState != "",
 	})
 	if err != nil {
 		return fmt.Errorf("gRPC RemoveInstance 失败: %w", err)
@@ -1721,6 +1762,16 @@ func (s *InstanceService) AdoptForeignRuntime(id uint) error {
 		return err
 	}
 
+	if err := importReady(instance); err != nil {
+		return err
+	}
+	if instance.Status != model.InstanceStatusStopped && instance.Status != model.InstanceStatusCrashed {
+		return ErrInvalidTransition
+	}
+	if err := longOpInFlightGate(s.db, id); err != nil {
+		return err
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), adoptRuntimeTimeout)
 	defer cancel()
 
@@ -1737,8 +1788,8 @@ func (s *InstanceService) AdoptForeignRuntime(id uint) error {
 		s.updateStatusReasonOnly(instance.ID, reason)
 		return errors.New(reason)
 	}
-	if resp != nil && !resp.Success {
-		reason := "接管外来运行时失败: " + resp.Error
+	if resp == nil || !resp.Success {
+		reason := "接管外来运行时失败: " + resp.GetError()
 		s.updateStatusReasonOnly(instance.ID, reason)
 		return errors.New(reason)
 	}
@@ -1885,6 +1936,10 @@ func (s *InstanceService) EnsureProbePort(instance *model.Instance) (changed boo
 
 // registerOnWorkerLocked 注册当前实例；调用方必须持有对应实例生命周期锁。
 func (s *InstanceService) registerOnWorkerLocked(instance *model.Instance) error {
+	return s.registerOnWorkerContext(s.bgCtx, instance)
+}
+
+func (s *InstanceService) registerOnWorkerContext(parent context.Context, instance *model.Instance) error {
 	var node model.Node
 	if err := s.db.First(&node, instance.NodeID).Error; err != nil {
 		return fmt.Errorf("查找节点失败: %w", err)
@@ -1895,7 +1950,7 @@ func (s *InstanceService) registerOnWorkerLocked(instance *model.Instance) error
 		return fmt.Errorf("节点 %s 未连接", node.UUID)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 
 	spec, err := s.buildCreateInstanceRequest(instance)
@@ -1918,6 +1973,9 @@ func (s *InstanceService) registerOnWorkerLocked(instance *model.Instance) error
 // 计算 docker 端口映射。registerOnWorker（单实例补注册）与 ResyncNode（重连整节点重推）
 // 共用此翻译，确保两条路径下发给 Worker 的规格完全一致。
 func (s *InstanceService) buildCreateInstanceRequest(instance *model.Instance) (*workerpb.CreateInstanceRequest, error) {
+	if err := importReady(instance); err != nil {
+		return nil, err
+	}
 	// 把存储为 JSON 字符串的 EnvVars 解出来，原样下发给 Worker 注入到进程环境。
 	var envVars map[string]string
 	if strings.TrimSpace(instance.EnvVars) != "" {
@@ -2185,6 +2243,9 @@ func (s *InstanceService) ResyncNode(nodeUUID string) {
 
 	specs := make([]*workerpb.CreateInstanceRequest, 0, len(instances))
 	for i := range instances {
+		if instances[i].ImportState != "" {
+			continue
+		}
 		spec, err := s.buildCreateInstanceRequest(&instances[i])
 		if err != nil {
 			// 单条实例规格构造失败（如绑定 JDK 已删）不应拖垮整批重推：跳过该条，其余照常重推。
@@ -3133,6 +3194,13 @@ func (s *InstanceService) GetInstanceEnv(id uint) (*InstanceEnvData, error) {
 // 节点未连接返回 ErrNodeOffline（HTTP 409）；预检未过返回 *PreflightError（HTTP 422）并写 statusReason；
 // 老 Worker 无该 RPC（Unimplemented）则跳过预检、保持现有异步启动行为不变（向后兼容）。
 func (s *InstanceService) preflightStart(instance *model.Instance) error {
+	return s.preflightStartContext(s.bgCtx, instance)
+}
+
+func (s *InstanceService) preflightStartContext(parent context.Context, instance *model.Instance) error {
+	if err := importReady(instance); err != nil {
+		return err
+	}
 	// 代理启动前置校验（FIX，真机复现 BungeeCord「No servers defined」崩溃）：
 	// 无启用后端注册的代理直接启动，BungeeCord/Velocity 会在读到空 servers 段时抛
 	// IllegalArgumentException: No servers defined 崩溃。此为纯 CP 侧 DB 校验，先于节点连通/Worker RPC，
@@ -3163,14 +3231,14 @@ func (s *InstanceService) preflightStart(instance *model.Instance) error {
 	// 一定是真实失败（如工作目录不可创建、节点配置漂移）。失败必须升格为预检失败并携带
 	// 根因——否则预检只会报下游症状「实例未注册: <uuid>」，真正的根因（如 mkdir /app:
 	// permission denied）被 Debug 日志吞掉，排障得跨两台机器的日志对时序。
-	if regErr := s.registerOnWorkerLocked(instance); regErr != nil {
+	if regErr := s.registerOnWorkerContext(parent, instance); regErr != nil {
 		reason := "启动前实例重注册失败: " + regErr.Error()
 		slog.Warn("预检前实例注册失败，预检终止", "instanceId", instance.UUID, "error", regErr)
 		s.updateStatusReasonOnly(instance.ID, reason)
 		return &PreflightError{Reason: reason}
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 
 	resp, err := client.Worker.PreflightStartInstance(ctx, &workerpb.InstanceActionRequest{

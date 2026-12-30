@@ -20,6 +20,42 @@ import (
 // 路由映射 422（不存在路径等按 spec 归 4xx）。
 var ErrImportRejected = errors.New("导入被拒绝")
 
+// ErrImportPending 搬迁期间不能删除实例，避免搬迁成功后只留下孤立目录。
+var ErrImportPending = errors.New("实例正在导入中，请等待目录搬迁完成")
+
+const importPendingReason = "导入中：正在搬迁目录（完成前请勿启动）"
+
+func importReady(inst *model.Instance) error {
+	switch inst.ImportState {
+	case "":
+		return nil
+	case model.ImportStatePending:
+		return &PreflightError{Reason: ErrImportPending.Error()}
+	default:
+		return &PreflightError{Reason: "导入未完成，请在任务中心检查搬迁结果并核对目录后再导入"}
+	}
+}
+
+// RecoverInterruptedImports 在面板启动、开放 Worker 重连前调用。失去搬迁结果时不能重放、
+// 创建或清理目标目录。旧版本未存 import_state，按当时写入的两种明确标记保护已有记录。
+func RecoverInterruptedImports(db *gorm.DB) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&model.Instance{}).
+			Where("import_state = ? OR (COALESCE(import_state, '') = '' AND status_reason = ?)", model.ImportStatePending, importPendingReason).
+			Updates(map[string]any{"import_state": model.ImportStateFailed, "status_reason": "导入未完成：面板重启，请先核对原目录与目标目录"}).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&model.Instance{}).
+			Where("COALESCE(import_state, '') = '' AND status_reason LIKE ?", "导入未完成：%").
+			UpdateColumn("import_state", model.ImportStateFailed).Error; err != nil {
+			return err
+		}
+		return tx.Model(&model.Task{}).
+			Where("kind = ? AND state IN ?", model.TaskKindImport, []model.TaskState{model.TaskStatePending, model.TaskStateRunning}).
+			Updates(map[string]any{"state": model.TaskStateFailed, "error": "INTERRUPTED"}).Error
+	})
+}
+
 // ImportServerService 导入现有服务器：
 // 探测（代理 Worker InspectServerDir）→ 就地接管 / 搬迁托管区 → 登记实例
 // （结构化启动同 provision 路径）+ 探到的内嵌 JDK 登记进 node_jdks（managed=false）。
@@ -200,38 +236,78 @@ func (s *ImportServerService) Import(ctx context.Context, req ImportServerReques
 	if err != nil {
 		return nil, "", err
 	}
-	_ = s.db.Model(&model.Instance{}).Where("id = ?", inst.ID).
-		Update("status_reason", "导入中：正在搬迁目录（完成前请勿启动）").Error
 	nodeID, path := req.NodeID, req.Path
 	jdks, regJdks := inspect.Jdks, req.RegisterJdkPaths
 	taskID := s.tasks.RunAsync(RunSpec{
 		NodeID: nodeID, InstanceID: inst.ID, Kind: model.TaskKindImport,
 		Title: fmt.Sprintf("导入服务器 %s", inst.Name),
 	}, func(ctx context.Context, stage func(int, string)) (string, error) {
-		cli, cerr := s.workerClient(nodeID)
-		if cerr != nil {
-			_ = s.db.Model(&model.Instance{}).Where("id = ?", inst.ID).Update("status_reason", "导入未完成："+cerr.Error()).Error
-			return "", cerr
+		// 即便 RPC 超时或执行体异常，也不把未确认的目录交给实例管理。
+		finished := false
+		defer func() {
+			if !finished {
+				s.failMigration(inst.ID)
+			}
+		}()
+		cli, err := s.workerClient(nodeID)
+		if err != nil {
+			return "", err
 		}
-		if merr := s.migrateOnWorker(ctx, cli, path, slug, stage); merr != nil {
-			_ = s.db.Model(&model.Instance{}).Where("id = ?", inst.ID).Update("status_reason", "导入未完成："+merr.Error()).Error
-			return "", merr
+		if err := s.migrateOnWorker(ctx, cli, path, slug, stage); err != nil {
+			return "", err
 		}
+		if err := s.finishMigration(inst.ID); err != nil {
+			return "", err
+		}
+		finished = true
 		s.registerJdkPaths(nodeID, jdks, regJdks)
-		_ = s.db.Model(&model.Instance{}).Where("id = ?", inst.ID).Update("status_reason", "").Error
 		return "", nil
 	})
+	if taskID == "" {
+		s.failMigration(inst.ID)
+		return nil, "", errors.New("导入任务登记失败，原目录未移动")
+	}
 	return inst, taskID, nil
 }
 
-// createImportedInstance 建导入实例（结构化启动同 provision，；backend 角色可注册代理/可克隆）。
+func (s *ImportServerService) failMigration(id uint) {
+	if err := s.db.Model(&model.Instance{}).Where("id = ? AND import_state = ?", id, model.ImportStatePending).
+		Updates(map[string]any{"import_state": model.ImportStateFailed, "status_reason": "导入未完成：请查看任务详情并核对目录，移除实例时将保留目录"}).Error; err != nil {
+		slog.Error("记录搬迁失败状态失败", "instanceId", id, "error", err)
+	}
+}
+
+func (s *ImportServerService) finishMigration(id uint) error {
+	release := s.instance.acquireInstanceOperation(id)
+	defer release()
+	inst, err := s.instance.GetByID(id)
+	if err != nil {
+		return err
+	}
+	result := s.db.Model(inst).Where("import_state = ?", model.ImportStatePending).
+		Updates(map[string]any{"import_state": "", "status_reason": ""})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return errors.New("导入状态已改变，请核对目标目录")
+	}
+	// 与普通创建一致，Worker 临时离线可由重连或下次启动重试。
+	if err := s.instance.registerOnWorkerLocked(inst); err != nil {
+		slog.Warn("目录已搬迁，实例注册将在重连或启动时重试", "instanceId", id, "error", err)
+	}
+	s.instance.pushTopologyAsync(beaconPushEventCreate, inst)
+	return nil
+}
+
+// createImportedInstance 建导入实例（结构化启动同 provision，backend 角色可注册代理/可克隆）。
 func (s *ImportServerService) createImportedInstance(req ImportServerRequest, specJSON []byte, inspect *ImportInspectResult, relWorkDir string) (*model.Instance, error) {
 	return s.instance.Create(CreateInstanceRequest{
 		Kind:   model.InstanceKindPlugin, // 导入的是 MC 服务端目录（插件服）
 		NodeID: req.NodeID, Name: req.Name, Type: model.InstanceTypeMinecraftJava,
 		Role: model.InstanceRoleBackend, ProcessType: model.ProcessTypeDaemon, JDKID: req.JDKID,
 		LaunchSpec: string(specJSON), ServerPort: inspect.ServerPort, AutoRestart: true,
-		importWorkDir: relWorkDir, importInPlace: false,
+		importWorkDir: relWorkDir, importPending: s.tasks != nil,
 	})
 }
 

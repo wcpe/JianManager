@@ -249,6 +249,10 @@ func main() {
 	if err := database.AutoMigrate(db); err != nil {
 		log.Fatalf("数据库迁移失败: %v", err)
 	}
+	if err := service.RecoverInterruptedImports(db); err != nil {
+		log.Fatalf("恢复未完成的导入任务失败: %v", err)
+	}
+
 	// 解析并初始化项目自包含数据根（CP 拥有制品库 var/artifacts）。
 	root, err := dataroot.Init(os.Getenv(dataroot.EnvVar))
 	if err != nil {
