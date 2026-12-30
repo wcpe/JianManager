@@ -40,7 +40,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class MinecraftServerStub {
 
     private static final AtomicBoolean stopping = new AtomicBoolean(false);
-    private static volatile HttpServer httpServer;
     private static volatile String name = "stub";
     // 与 Go 夹具的事件编号一致。信号、EOF 以及 end 均不能冒充 stop 指令。
     private static final int READY = 1;
@@ -62,27 +61,31 @@ public final class MinecraftServerStub {
                 eventPort = Integer.parseInt(args[++i]);
             }
         }
-        Socket socket = new Socket("127.0.0.1", eventPort);
-        events = new DataOutputStream(socket.getOutputStream());
+        try (Socket socket = new Socket("127.0.0.1", eventPort)) {
+            events = new DataOutputStream(socket.getOutputStream());
+            Runtime.getRuntime().addShutdownHook(new Thread(() -> shutdown("SIGTERM-hook")));
 
-        Runtime.getRuntime().addShutdownHook(new Thread(new Runnable() {
-            @Override
-            public void run() {
-                shutdown("SIGTERM-hook");
+            log("Starting minecraft server stub " + name);
+            log("Done (0.421s)! For help, type \"help\"");
+
+            HttpServer server = metrics ? startHttp(0) : null;
+            ScheduledExecutorService ticker = Executors.newSingleThreadScheduledExecutor();
+            try {
+                events.writeByte(READY);
+                events.writeShort(server == null ? 0 : server.getAddress().getPort());
+                events.flush();
+                runUntilStopped(ticker);
+            } finally {
+                ticker.shutdownNow();
+                if (server != null) {
+                    server.stop(0);
+                }
             }
-        }));
-
-        log("Starting minecraft server stub " + name);
-        log("Done (0.421s)! For help, type \"help\"");
-
-        if (metrics) {
-            startHttp(0);
+            reportShutdown(NORMAL_EXIT);
         }
-        events.writeByte(READY);
-        events.writeShort(metrics ? httpServer.getAddress().getPort() : 0);
-        events.flush();
+    }
 
-        final ScheduledExecutorService ticker = Executors.newSingleThreadScheduledExecutor();
+    private static void runUntilStopped(ScheduledExecutorService ticker) throws InterruptedException {
         ticker.scheduleAtFixedRate(new Runnable() {
             private int n = 0;
 
@@ -129,11 +132,6 @@ public final class MinecraftServerStub {
 
         // 收到停止意图时保存可能尚未完成，等到 shutdown 确实收尾再退出。
         saved.await();
-        ticker.shutdownNow();
-        events.writeByte(NORMAL_EXIT);
-        events.flush();
-        socket.close();
-        System.exit(0);
     }
 
     private static void shutdown(String reason) {
@@ -142,24 +140,27 @@ public final class MinecraftServerStub {
         }
         try {
             if ("console-stop".equalsIgnoreCase(reason)) {
-                events.writeByte(CONSOLE_STOP);
+                reportShutdown(CONSOLE_STOP);
             }
             log("[Server thread/INFO] Stopping the server (" + reason + ")");
             log("[Server thread/INFO] Saving worlds");
-            HttpServer srv = httpServer;
-            if (srv != null) {
-                srv.stop(0);
-            }
-            events.writeByte(SAVED);
-            events.flush();
-        } catch (IOException ex) {
-            throw new IllegalStateException(ex);
+            reportShutdown(SAVED);
         } finally {
             saved.countDown();
         }
     }
 
-    private static void startHttp(int port) throws IOException {
+    // 用例可能先关闭事件接收端。回执写入失败不能中断保存和退出。
+    private static void reportShutdown(int event) {
+        try {
+            events.writeByte(event);
+            events.flush();
+        } catch (IOException ex) {
+            log("Shutdown event " + event + " not delivered: " + ex.getMessage());
+        }
+    }
+
+    private static HttpServer startHttp(int port) throws IOException {
         HttpServer srv = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 0);
         srv.createContext("/metrics", new HttpHandler() {
             @Override
@@ -173,9 +174,9 @@ public final class MinecraftServerStub {
                 os.close();
             }
         });
-        srv.setExecutor(Executors.newSingleThreadExecutor());
+        // 简单探针使用 HttpServer 自带的执行器，stop 不会回收外部线程池。
         srv.start();
-        httpServer = srv;
+        return srv;
     }
 
     private static void log(String line) {

@@ -14,6 +14,22 @@ import (
 	"github.com/wcpe/JianManager/internal/worker/daemon"
 )
 
+// 迁移后启动的新一代也有独立的业务进程组。等 wrapper 处理停止命令并回收
+// 子进程，再移除临时目录，避免只结束 wrapper 而把业务进程留给宿主。
+func stopMigratedFixture(t *testing.T, next *daemonStrategy) {
+	t.Helper()
+	defer next.Close()
+	pid := next.GetPID()
+	if pid == 0 {
+		return
+	}
+	child := javaPIDOf(t, next.pidDir, next.spec.UUID)
+	require.NoError(t, next.Stop())
+	require.Eventually(t, func() bool {
+		return !daemon.IsPIDAlive(pid) && !daemon.IsPIDAlive(child)
+	}, 5*time.Second, 20*time.Millisecond, "迁移测试的新一代进程未退出")
+}
+
 // 移动 socket inode 与 PID 文件，但保留记录中的旧路径，复现整体部署目录迁移后的现场。
 // wrapper/Java、归属复核、控制帧都走真实现；只关闭测试环境里的 cgroup 迁移。
 func TestMigratedDaemonSocketRecoversAndStops(t *testing.T) {
@@ -65,11 +81,11 @@ func TestMigratedDaemonSocketRecoversAndStops(t *testing.T) {
 			t.Setenv(adoptWrapperHelperEnv, "1")
 			t.Setenv(daemon.EnvCgroupIsolation, "0")
 			next := newDaemonStrategy(NewManager(newDir), CommandSpec{
-				UUID: h.uuid, WorkDir: h.workDir + "-moved", StartCommand: keepAliveCmd(),
+				UUID: h.uuid, WorkDir: h.workDir + "-moved", StartCommand: stopAwareCommand(),
 			})
 			bin := adoptWorkerBin(t)
 			next.wrapperCommand = func(string) *exec.Cmd { return exec.Command(bin, "daemon") }
-			t.Cleanup(func() { _ = next.Kill(); _ = next.Close() })
+			t.Cleanup(func() { stopMigratedFixture(t, next) })
 			require.NoError(t, next.Start(context.Background()), "停止旧代后，下一次 Start 应能成功")
 			nextPID := next.GetPID()
 			require.NotEqual(t, rec.WrapperPID, nextPID)
@@ -131,17 +147,20 @@ func TestMigratedDaemonGracefulStopThenStartWaitsForPriorExit(t *testing.T) {
 
 	t.Setenv(adoptWrapperHelperEnv, "1")
 	t.Setenv(daemon.EnvCgroupIsolation, "0")
-	next := newDaemonStrategy(m, CommandSpec{UUID: uuid, WorkDir: workDir, StartCommand: keepAliveCmd()})
+	next := newDaemonStrategy(m, CommandSpec{UUID: uuid, WorkDir: workDir, StartCommand: stopAwareCommand()})
 	bin := adoptWorkerBin(t)
 	next.wrapperCommand = func(string) *exec.Cmd { return exec.Command(bin, "daemon") }
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	done := make(chan error, 1)
-	go func() { done <- next.Start(ctx) }()
+	go func() {
+		defer close(done)
+		done <- next.Start(ctx)
+	}()
 	t.Cleanup(func() {
 		cancel()
 		_ = os.WriteFile(release, nil, 0o600)
-		_ = next.Kill()
-		_ = next.Close()
+		<-done
+		stopMigratedFixture(t, next)
 	})
 	select {
 	case err := <-done:
