@@ -166,3 +166,31 @@ it('F11 从普通终端进入专注模式，再按一次仅退出专注模式', 
   fireEvent.keyDown(window, { key: 'F11' })
   expect(screen.queryByTestId('console-immersive-status-bar')).toBeNull()
 })
+
+it('连接在进入专注模式后才创建，退出时仍归普通面板持有', () => {
+  const id = 77
+  const fetchToken = vi.fn(() => new Promise<never>(() => {}))
+  const pane = (loading: boolean) => (
+    <I18nextProvider i18n={testI18n}>
+      <TerminalPane instanceId={id} status="RUNNING" historyBacktrack={historyStub()}
+        persistSession isTokenLoading={loading} fetchToken={fetchToken} />
+    </I18nextProvider>
+  )
+  terminalSessionManager.pin(id)
+  try {
+    const view = render(pane(true))
+    fireEvent.keyDown(window, { key: 'F11' })
+    expect(screen.getByTestId('console-immersive-status-bar')).toBeInTheDocument()
+    expect(terminalSessionManager.hasSession(id)).toBe(false)
+    view.rerender(pane(false))
+    expect(terminalSessionManager.hasSession(id)).toBe(true)
+    fireEvent.keyDown(window, { key: 'F11' })
+    expect(screen.queryByTestId('console-immersive-status-bar')).toBeNull()
+    expect(terminalSessionManager.hasSession(id)).toBe(true)
+    terminalSessionManager.release(id)
+    expect(terminalSessionManager.hasSession(id)).toBe(true)
+    expect(fetchToken).toHaveBeenCalledTimes(1)
+  } finally {
+    terminalSessionManager.dispose(id)
+  }
+})
