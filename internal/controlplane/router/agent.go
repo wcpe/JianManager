@@ -328,6 +328,7 @@ func parseQueryTime(v string) (time.Time, error) {
 
 // AgentOpsHandler Agent 运维面（Bearer Agent Token）。
 type AgentOpsHandler struct {
+	testLeases  *service.TestLeaseService
 	agentSvc    *service.AgentTokenService
 	instanceSvc *service.InstanceService
 	nodeSvc     *service.NodeService
@@ -376,6 +377,10 @@ func (h *AgentOpsHandler) RegisterOpsRoutes(rg *gin.RouterGroup) {
 	g.POST("/instances/:id/start", h.Start)
 	g.POST("/instances/:id/stop", h.Stop)
 	g.POST("/instances/:id/restart", h.Restart)
+	if h.testLeases != nil {
+		g.GET("/instances/:id/test-lease", h.testLease)
+		g.POST("/instances/:id/test-lease/:operation", h.testLease)
+	}
 	if h.bizSvc != nil {
 		g.GET("/instances/:id/business/manifest", h.BusinessManifest)
 		g.POST("/instances/:id/business", h.BusinessCall)
@@ -605,7 +610,17 @@ func (h *AgentOpsHandler) lifecycle(c *gin.Context, action string, fn func(id, e
 	//
 	// 位置在授权之后、执行之前：越权请求不应变成一张等人批准的票
 	// （审批是「有权限的人决定要不要做」，不是给没有权限的人开后门）。
-	if h.gateApproval(c, p, action, service.AgentResourceInstance, uint(id)) {
+	var claim *service.TestLeaseClaim
+	if h.testLeases != nil {
+		claim, err = h.testLeases.Begin(c.Request.Context(), p, action, []uint{inst.ID}, c.GetHeader(leaseHeader))
+		if err != nil {
+			h.recordCall(c, p, action, auth.Capability, "instance", c.Param("id"), false, service.TestLeaseMessage(err))
+			testLeaseError(c, err)
+			return
+		}
+		defer claim.Done()
+	}
+	if h.gateApproval(c, p, action, service.AgentResourceInstance, uint(id), claim) {
 		return
 	}
 	// 授权通过后携带可信归属执行；派发前锁内重验归属。
@@ -771,6 +786,14 @@ func (h *AgentOpsHandler) BusinessCall(c *gin.Context) {
 
 	var res *service.BusinessResult
 	if resolved.Risk == service.BusinessActionRiskWrite {
+		if h.testLeases != nil {
+			claim, err := h.testLeases.Begin(c.Request.Context(), p, service.AgentActionInstanceBusinessCall, []uint{inst.ID}, c.GetHeader(leaseHeader))
+			if err != nil {
+				testLeaseError(c, err)
+				return
+			}
+			defer claim.Done()
+		}
 		res, err = h.bizSvc.DispatchWrite(inst.ID, resolved.Domain, resolved.Action, req.Payload, service.WriteContext{
 			TaskID:     req.OperationID,
 			Operator:   "agent:" + p.Name,
@@ -819,7 +842,7 @@ func (h *AgentOpsHandler) forbidCapability(c *gin.Context, msg, capability, inst
 // MCP 返回 `{status:"awaiting_approval", requestId}`；HTTP 用 **202 Accepted** 承载同一语义：
 // 请求已被接受处理，但业务动作尚未发生。不用 200，是因为 200 会被调用方当作「已完成」；
 // 不用 4xx，是因为这不是拒绝，而是等待人工决定。
-func (h *AgentOpsHandler) gateApproval(c *gin.Context, p *service.AgentPrincipal, action, targetType string, id uint) bool {
+func (h *AgentOpsHandler) gateApproval(c *gin.Context, p *service.AgentPrincipal, action, targetType string, id uint, claim *service.TestLeaseClaim) bool {
 	// 开发模式（server.dev_mode）：审批体系整体让路——与 MCP 侧 interceptApproval 的
 	// dev 旁路同口径（高危操作直接执行、不落票据）。身份授权（能力/scope）与动作名称
 	// 校验不在此放行：它们决定「能不能操作目标」，不是审批语义。
@@ -848,7 +871,7 @@ func (h *AgentOpsHandler) gateApproval(c *gin.Context, p *service.AgentPrincipal
 		Operation:       service.AgentOperationWrite,
 		TargetType:      targetType,
 		TargetID:        targetID,
-		Payload:         map[string]any{"id": id},
+		Payload:         claim.BindApproval(map[string]any{"id": id}),
 		Evidence:        service.CaptureTargetSnapshot(h.instanceSvc, h.nodeSvc, targetType, targetID),
 		ApplicantUserID: h.agentSvc.TokenOwnerUserID(p.TokenID),
 		ApplicantKind:   model.ApprovalApplicantAgent,
@@ -896,7 +919,7 @@ func (h *AgentOpsHandler) maintenance(c *gin.Context, action string, enabled boo
 	// 审批闸：与实例生命周期同口径（进入维护在需审名单里，离开维护免审）。
 	// 此前这里漏了调用，同一张 Token 走 HTTP 就能绕过 MCP 侧对
 	// node_maintenance_enter 的审批——三入口同策略只落实了两条。
-	if h.gateApproval(c, p, action, service.AgentResourceNode, uint(id)) {
+	if h.gateApproval(c, p, action, service.AgentResourceNode, uint(id), nil) {
 		return
 	}
 	if _, err := h.nodeSvc.SetMaintenance(uint(id), enabled); err != nil {

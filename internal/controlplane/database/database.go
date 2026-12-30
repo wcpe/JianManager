@@ -174,6 +174,9 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.HostProcessSnapshot{},
 		// Agent 专用令牌：与人类 JWT 分离，scope + 写白名单。
 		&model.AgentToken{},
+		&model.TestLeaseNamespace{},
+		&model.TestZoneLease{},
+		&model.TestLeaseEvent{},
 		// 用户自助令牌：与 Agent Token 分表，人类凭证，权限取交集。
 		&model.UserToken{},
 		// 设备授权一次性码（RFC 8628）。

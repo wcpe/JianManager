@@ -41,7 +41,7 @@ func init() {
 // execInstanceUpdateTags 用 RawMessage 判别三态：调用方必须显式给 tags 字段。
 // 由于 InputSchema 已把 tags 列为 required，此处的空值判别仅用于防御性处理
 // （如显式传 null）：null 视为不改动，避免把「传 null」误当成「清空」。
-func execInstanceUpdateTags(_ context.Context, deps ToolDeps, p *service.AgentPrincipal, action string, args map[string]any) ToolResult {
+func execInstanceUpdateTags(ctx context.Context, deps ToolDeps, p *service.AgentPrincipal, action string, args map[string]any) ToolResult {
 	id, e := requireID(args)
 	if e != nil {
 		return toolErr(e.Error())
@@ -65,6 +65,11 @@ func execInstanceUpdateTags(_ context.Context, deps ToolDeps, p *service.AgentPr
 	}
 	var f service.UpdateInstanceFields
 	f.Tags = &tags
+	if deps.TestLeases != nil {
+		if err := deps.TestLeases.CheckLeaseUpdate(ctx, p, action, id, f); err != nil {
+			return toolErr(service.TestLeaseMessage(err))
+		}
+	}
 	inst, err := deps.Instance.Update(id, f)
 	if err != nil {
 		return toolErr("更新标签失败: " + err.Error())
