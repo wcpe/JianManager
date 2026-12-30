@@ -106,6 +106,8 @@ func registerTopologyLock(protected *gin.RouterGroup, svc *service.TopologyRelea
 func topologyError(c *gin.Context, err error) {
 	status, code := http.StatusConflict, "TOPOLOGY_DRIFT"
 	switch {
+	case errors.Is(err, service.ErrTestLeaseBusy), errors.Is(err, service.ErrTestLeaseRequired), errors.Is(err, service.ErrTestLeaseReconcile):
+		code = service.TestLeaseMessage(err)
 	case errors.Is(err, service.ErrTopologyForbidden):
 		status, code = http.StatusForbidden, "TOPOLOGY_FORBIDDEN"
 	case errors.Is(err, service.ErrTopologyHistory):

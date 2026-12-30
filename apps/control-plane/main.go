@@ -1278,6 +1278,7 @@ func main() {
 			log.Fatalf("拓扑发布配置无效: %v", err)
 		}
 		topologyRelease = service.NewTopologyReleaseService(db, gitOpsManifestSvc, approvalSvc, authzSvc, client, cfg.Beacon.TopologyNamespaces)
+		topologyRelease.SetTestLeases(testLeases)
 		topologyRelease.ConfigureAdminReviews(cfg.Beacon.TopologyAdminReviews)
 		topologyRelease.Register(approvalExec)
 	}
