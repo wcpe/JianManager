@@ -87,3 +87,32 @@ func TestInstanceBatch_Stop_NotGatedByProvision(t *testing.T) {
 	require.Len(t, res.Errors, 1)
 	require.NotContains(t, res.Errors[0].Error, "搭建中")
 }
+
+func TestInstanceBatch_PreflightMatchesSingleOperation(t *testing.T) {
+	svc, id := newBatchGateHarness(t)
+	require.NoError(t, svc.db.AutoMigrate(&model.ServerRegistration{}))
+	require.NoError(t, svc.db.Model(&model.Task{}).Where("instance_id = ?", id).Update("state", model.TaskStateSucceeded).Error)
+	instSvc := NewInstanceService(svc.db, nil, svc.pool)
+	t.Cleanup(instSvc.Shutdown)
+	svc.SetInstanceService(instSvc)
+	for _, tc := range []struct {
+		role   model.InstanceRole
+		state  model.InstanceStatus
+		reason string
+	}{
+		{model.InstanceRoleProxy, model.InstanceStatusStopped, "后端"},
+		{model.InstanceRoleBackend, model.InstanceStatusDamaged, "损毁"},
+	} {
+		require.NoError(t, svc.db.Model(&model.Instance{}).Where("id = ?", id).Updates(map[string]any{"role": tc.role, "status": tc.state}).Error)
+		for _, action := range []InstanceBatchAction{InstanceBatchStart, InstanceBatchRestart} {
+			res, err := svc.Batch(InstanceBatchRequest{Action: action, IDs: []uint{id}}, nil, false)
+			require.NoError(t, err)
+			require.Len(t, res.Errors, 1)
+			require.Contains(t, res.Errors[0].Error, tc.reason)
+			inst, err := instSvc.GetByID(id)
+			require.NoError(t, err)
+			require.Equal(t, tc.state, inst.Status)
+			require.Zero(t, inst.LifecycleRevision)
+		}
+	}
+}

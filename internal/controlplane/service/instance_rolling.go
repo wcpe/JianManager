@@ -43,6 +43,7 @@ type InstanceRollingService struct {
 
 	mu       sync.Mutex
 	runtimes map[uint]*rollingRuntime
+	controls operationLockSet
 
 	// createMu 串行化「活跃编排冲突检查 + 落库」，与 mu（runtimes 映射）分离：
 	// 避免 create 期间的 DB 查询长时间占用 mu、阻塞运行态注册/清理（#I）。
@@ -75,27 +76,6 @@ func newRollingRuntime(state model.RollingState) *rollingRuntime {
 	rt := &rollingRuntime{state: state}
 	rt.cond = sync.NewCond(&rt.mu)
 	return rt
-}
-
-func (rt *rollingRuntime) setPaused() {
-	rt.mu.Lock()
-	rt.state = model.RollingStatePaused
-	rt.mu.Unlock()
-}
-
-func (rt *rollingRuntime) setRunning() {
-	rt.mu.Lock()
-	rt.state = model.RollingStateRunning
-	rt.cond.Broadcast()
-	rt.mu.Unlock()
-}
-
-func (rt *rollingRuntime) setCanceled() {
-	rt.mu.Lock()
-	rt.canceled = true
-	rt.state = model.RollingStateCanceled
-	rt.cond.Broadcast()
-	rt.mu.Unlock()
 }
 
 // waitRunnable 在批边界阻塞直到恢复运行；取消时立即返回。
@@ -219,7 +199,9 @@ func (s *InstanceRollingService) Create(req RollingRequest, scopeIDs []uint, sco
 	}
 	s.attachTargets(op, targets)
 	// 同步置 running 再异步启动，避免响应返回 pending（与 DB/docs/API.md 的 running 对齐）。
-	s.launch(s.sessionFromOp(op), targets)
+	if err := s.launch(s.sessionFromOp(op)); err != nil {
+		return nil, err
+	}
 	return s.Get(op.ID)
 }
 
@@ -265,6 +247,8 @@ func (s *InstanceRollingService) Get(opID uint) (*model.InstanceRollingOp, error
 
 // Pause 暂停（阻塞在批边界）。
 func (s *InstanceRollingService) Pause(opID uint) error {
+	release := s.controls.acquire(opID)
+	defer release()
 	op, err := s.Get(opID)
 	if err != nil {
 		return err
@@ -272,15 +256,14 @@ func (s *InstanceRollingService) Pause(opID uint) error {
 	if op.State != model.RollingStateRunning {
 		return fmt.Errorf("仅运行中的编排可暂停（当前 %s）", op.State)
 	}
-	if rt := s.runtime(opID); rt != nil {
-		rt.setPaused()
-	}
-	return s.setOpState(opID, model.RollingStatePaused)
+	return s.persistControl(opID, s.runtime(opID), model.RollingStatePaused)
 }
 
 // Resume 继续；进程重启后（内存运行态丢失）由 DB 游标续跑剩余批。
-// 「查询运行态 + 占位」在 s.mu 内原子完成，避免并发两次 Resume 双推进（竞态修复）。
+// 按编排 ID 串行查询和续跑，保证并发恢复只能产生一个执行会话。
 func (s *InstanceRollingService) Resume(opID uint) error {
+	release := s.controls.acquire(opID)
+	defer release()
 	op, err := s.Get(opID)
 	if err != nil {
 		return err
@@ -288,30 +271,17 @@ func (s *InstanceRollingService) Resume(opID uint) error {
 	if op.State != model.RollingStatePaused && op.State != model.RollingStateRunning {
 		return fmt.Errorf("仅暂停/运行中的编排可继续（当前 %s）", op.State)
 	}
-	// 原子占位：已有运行态则仅广播唤醒；否则新建 runtime 占坑后再拉起，杜绝双推进。
-	rt := newRollingRuntime(model.RollingStateRunning)
-	s.mu.Lock()
-	existing, ok := s.runtimes[opID]
-	if !ok {
-		s.runtimes[opID] = rt
+	if existing := s.runtime(opID); existing != nil {
+		return s.persistControl(opID, existing, model.RollingStateRunning)
 	}
-	s.mu.Unlock()
-	if ok {
-		existing.setRunning()
-		return s.setOpState(opID, model.RollingStateRunning)
+	if err := s.setOpState(opID, model.RollingStateRunning); err != nil {
+		return err
 	}
-	// 内存运行态缺失（CP 重启/首次）：按 DB 游标重新拉起。
 	session := s.sessionFromOp(op)
-	session.cursor = op.Cursor
 	session.succeeded = op.Succeeded
 	session.failed = op.Failed
 	session.errors = op.Errors
-	session.rt = rt
-	if err := s.setOpState(opID, model.RollingStateRunning); err != nil {
-		s.clearRuntime(opID)
-		return err
-	}
-	go s.run(session)
+	s.startSession(session)
 	return nil
 }
 
@@ -336,6 +306,8 @@ func (s *InstanceRollingService) RecoverInterrupted() error {
 
 // Cancel 取消后续批。
 func (s *InstanceRollingService) Cancel(opID uint) error {
+	release := s.controls.acquire(opID)
+	defer release()
 	op, err := s.Get(opID)
 	if err != nil {
 		return err
@@ -343,19 +315,47 @@ func (s *InstanceRollingService) Cancel(opID uint) error {
 	if op.State == model.RollingStateDone || op.State == model.RollingStateCanceled {
 		return nil
 	}
-	if rt := s.runtime(opID); rt != nil {
-		rt.setCanceled()
-	}
-	return s.setOpState(opID, model.RollingStateCanceled)
+	return s.persistControl(opID, s.runtime(opID), model.RollingStateCanceled)
 }
 
-func (s *InstanceRollingService) launch(session *rollingSession, targets []uint) {
-	rt := newRollingRuntime(model.RollingStateRunning)
+func (s *InstanceRollingService) runtime(id uint) *rollingRuntime {
 	s.mu.Lock()
-	s.runtimes[session.opID] = rt
+	defer s.mu.Unlock()
+	return s.runtimes[id]
+}
+
+// 调用方持有对应编排的控制锁。跨批边界的唤醒必须发生在状态写入之后，否则最后一批可能
+// 已经完成，迟到的 Resume 又把 done 改回 running。写入失败也必须保持原来的暂停状态。
+func (s *InstanceRollingService) persistControl(id uint, rt *rollingRuntime, state model.RollingState) error {
+	if rt == nil {
+		return s.setOpState(id, state)
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if err := s.setOpState(id, state); err != nil {
+		return err
+	}
+	rt.state = state
+	rt.canceled = state == model.RollingStateCanceled
+	rt.cond.Broadcast()
+	return nil
+}
+
+func (s *InstanceRollingService) launch(session *rollingSession) error {
+	release := s.controls.acquire(session.opID)
+	defer release()
+	if err := s.setOpState(session.opID, model.RollingStateRunning); err != nil {
+		return err
+	}
+	s.startSession(session)
+	return nil
+}
+
+func (s *InstanceRollingService) startSession(session *rollingSession) {
+	session.rt = newRollingRuntime(model.RollingStateRunning)
+	s.mu.Lock()
+	s.runtimes[session.opID] = session.rt
 	s.mu.Unlock()
-	session.rt = rt
-	s.setOpState(session.opID, model.RollingStateRunning)
 	go s.run(session)
 }
 
@@ -363,13 +363,13 @@ func (s *InstanceRollingService) run(session *rollingSession) {
 	defer s.clearRuntime(session.opID)
 	batches := formBatches(session.targets, session.batchSize)
 	for {
+		if session.cursor >= len(batches) {
+			s.finish(session, model.RollingStateDone)
+			return
+		}
 		session.rt.waitRunnable()
 		if session.rt.isCanceled() {
 			s.finish(session, model.RollingStateCanceled)
-			return
-		}
-		if session.cursor >= len(batches) {
-			s.finish(session, model.RollingStateDone)
 			return
 		}
 		batch := batches[session.cursor]
@@ -394,7 +394,10 @@ func (s *InstanceRollingService) runBatch(session *rollingSession, batch []uint)
 	insts, err := s.loadTargets(batch)
 	if err != nil {
 		slog.Error("滚动批加载目标失败", "opId", session.opID, "error", err)
-		return false
+		for _, id := range batch {
+			session.recordError(id, errors.New("加载目标实例失败"))
+		}
+		return true
 	}
 	req := InstanceBatchRequest{Action: session.action, Command: session.command}
 	var (
@@ -402,6 +405,18 @@ func (s *InstanceRollingService) runBatch(session *rollingSession, batch []uint)
 		sem    = make(chan struct{}, instanceBatchConcurrency)
 		failed atomic.Bool
 	)
+	if len(insts) != len(batch) {
+		found := make(map[uint]bool, len(insts))
+		for i := range insts {
+			found[insts[i].ID] = true
+		}
+		for _, id := range batch {
+			if !found[id] {
+				failed.Store(true)
+				session.recordError(id, ErrInstanceNotFound)
+			}
+		}
+	}
 	for i := range insts {
 		inst := insts[i]
 		wg.Add(1)
@@ -477,25 +492,35 @@ func (s *InstanceRollingService) finish(session *rollingSession, state model.Rol
 	raw, _ := json.Marshal(session.errors)
 	succeeded, failed := session.succeeded, session.failed
 	session.mu.Unlock()
-	err := s.db.Model(&model.InstanceRollingOp{}).Where("id = ?", session.opID).Updates(map[string]any{
-		"state":       state,
-		"succeeded":   succeeded,
-		"failed":      failed,
-		"errors_json": string(raw),
-	}).Error
+	err := s.db.Model(&model.InstanceRollingOp{}).
+		Where("id = ? AND state NOT IN ?", session.opID, []model.RollingState{model.RollingStateDone, model.RollingStateCanceled}).
+		Updates(map[string]any{
+			"state":       state,
+			"succeeded":   succeeded,
+			"failed":      failed,
+			"errors_json": string(raw),
+		}).Error
 	if err != nil {
 		slog.Warn("滚动编排终态落库失败", "opId", session.opID, "state", state, "error", err)
 	}
 }
 
 func (s *InstanceRollingService) setOpState(opID uint, state model.RollingState) error {
-	return s.db.Model(&model.InstanceRollingOp{}).Where("id = ?", opID).Update("state", state).Error
-}
-
-func (s *InstanceRollingService) runtime(opID uint) *rollingRuntime {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.runtimes[opID]
+	result := s.db.Model(&model.InstanceRollingOp{}).
+		Where("id = ? AND state IN ?", opID, []model.RollingState{model.RollingStatePending, model.RollingStateRunning, model.RollingStatePaused}).
+		Update("state", state)
+	if result.Error != nil || result.RowsAffected > 0 {
+		return result.Error
+	}
+	// 部分数据库对同值更新返回零行。同态请求幂等，终态不允许恢复。
+	current, err := s.Get(opID)
+	if err != nil {
+		return err
+	}
+	if current.State == state {
+		return nil
+	}
+	return fmt.Errorf("编排状态已改变（当前 %s）", current.State)
 }
 
 func (s *InstanceRollingService) clearRuntime(opID uint) {
