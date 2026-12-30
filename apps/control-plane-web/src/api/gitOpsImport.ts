@@ -5,7 +5,7 @@ import { usePermissionsStore } from '@/stores/permissions'
 import api from './client'
 import { sourceErrorCode, type GitHubSource } from './gitHubSource'
 
-export type ImportSource = 'flat_git' | 'legacy'
+export type ImportSource = 'flat_git' | 'legacy' | 'plugin_git' | 'instance_git'
 export type SourceDecision = 'git' | 'legacy' | 'instance' | 'target'
 export type ConflictDecision = SourceDecision | 'manual'
 export type DriftState = 'equivalent' | 'checked' | 'unknown' | 'mismatch'
@@ -27,11 +27,21 @@ interface InputHashes {
   targetHash?: string
 }
 
+export interface PluginReview {
+  mode: 'fields' | 'file'
+  serverType: string
+  origins: Record<string, 'global' | 'environment' | 'type' | 'instance'>
+  changed: string[]
+  remove?: string[]
+  allowCreate?: string[]
+}
+
 export interface ImportEntry extends InputHashes {
+  plugin?: PluginReview
   id: number
   targetPath: string
   repoPath: string
-  targetKind: 'type_baseline' | 'instance_override' | 'environment_baseline'
+  targetKind: 'type_baseline' | 'instance_override' | 'environment_baseline' | 'plugin_config'
   environment?: string
   instanceId?: number
   sourceKind: ImportSource | 'instance' | 'target' | 'manual' | ''
@@ -136,13 +146,14 @@ export function useImportScope() {
 const IMPORT_ERRORS = new Set([
   'FORBIDDEN', 'INVALID_REQUEST', 'INVALID_PATH', 'NOT_FOUND', 'SOURCE_CHANGED', 'REVISION_CONFLICT',
   'CONFLICT_UNRESOLVED', 'COLLECTION_IN_PROGRESS', 'ALLOWLIST_VIOLATION', 'SENSITIVE_PATH', 'WORKER_UNAVAILABLE',
+  'PLUGIN_FIELD_MISSING', 'PLUGIN_FIELD_CONFLICT', 'TARGET_UNSUPPORTED', 'INPUT_CHANGED', 'MANIFEST_INVALID',
   'WORKSPACE_BUSY', 'INVALID_REFERENCE', 'COLLECTION_INVALID', 'SOURCE_UNAVAILABLE', 'PAYLOAD_TOO_LARGE',
 ])
 
 /** 错误只按固定代码翻译；不渲染上游消息或带有合并正文的请求对象。 */
 export function importErrorCode(error: unknown) {
   if (isAxiosError(error) && error.response?.status === 403) return 'FORBIDDEN'
-  if (error instanceof Error && error.message === 'COLLECTION_INVALID') return 'COLLECTION_INVALID'
+  if (error instanceof Error && IMPORT_ERRORS.has(error.message)) return error.message
   const code = isAxiosError(error) ? error.response?.data?.error : error
   return typeof code === 'string' && IMPORT_ERRORS.has(code) ? code : sourceErrorCode(error)
 }
