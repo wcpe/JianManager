@@ -3336,6 +3336,8 @@ message GitOpsConfigFile {
   int64 size_bytes = 3;
   int64 mod_time = 4;
   bytes content = 5;
+  // 可选语义摘要。仅在允许的配置能够无歧义解析时提供，原始 sha256 保持不变。
+  string semantic_sha256 = 6;
 }
 
 // 代次随节点或实例重启变化。失败只返回固定错误码，不返回部分扫描结果。

@@ -64,6 +64,9 @@ func topologyFromFiles(files map[string]string, environment string) (topology.Ma
 		if err != nil {
 			return topology.Manifest{}, model.ReleaseManifestItem{}, err
 		}
+		if parsed.Spec.Source.Path != "" && parsed.Spec.Source.Path != name {
+			return topology.Manifest{}, model.ReleaseManifestItem{}, ErrTopologyInvalid
+		}
 		digest, err := parsed.CanonicalDigest()
 		if err != nil {
 			return topology.Manifest{}, model.ReleaseManifestItem{}, ErrTopologyInvalid

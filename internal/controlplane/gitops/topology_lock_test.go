@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/controlplane/topology"
 )
@@ -86,4 +87,25 @@ func TestTopologyLockRejectsUnboundTargetsAndMissingAuthority(t *testing.T) {
 	require.NoError(t, s.db.Model(&model.Instance{}).Where("id = ?", req.TargetIDs[0]).Update("name", "unrelated").Error)
 	_, err = s.Create(ctx, 7, in)
 	require.ErrorIs(t, err, ErrTargetUnsupported)
+}
+func TestTopologyLobbyMustMatchEntrySource(t *testing.T) {
+	m, err := topology.ParseYAML([]byte(validGitOpsTopology))
+	require.NoError(t, err)
+	m.Spec.Servers = append(m.Spec.Servers, topology.Server{ServerID: "public", InstanceRef: "public", Kind: "backend", AgentRole: "bukkit", LobbyClusterID: 30, DesiredState: "active"})
+	const path = "environments/prod/base/entry.yaml"
+	const entry = `apiVersion: jianmanager.io/v1alpha1
+kind: LobbyCluster
+metadata: {namespace: prod}
+spec: {lobbyClusterId: 30, proxy: edge-north, initial: public, members: [public]}`
+	require.NoError(t, validateTopologyLobby(m, map[string]string{path: entry}))
+	for _, value := range []string{"", entry + "\n---\na: b", strings.Replace(entry, "30", "31", 1), strings.Replace(entry, "prod", "other", 1), strings.Replace(entry, "edge-north", "other", 1), strings.Replace(entry, "[public]", "[other]", 1)} {
+		require.ErrorIs(t, validateTopologyLobby(m, map[string]string{path: value}), ErrTopologyInvalid)
+	}
+}
+
+func TestTopologyLockRejectsConflictingSourcePath(t *testing.T) {
+	files := topologyFixtureFiles()
+	files[topologyPath] = strings.Replace(validGitOpsTopology, "spec:", "spec:\n  source: {type: gitops, path: environments/other/topology.yaml}", 1)
+	_, _, err := topologyFromFiles(files, "prod")
+	require.ErrorIs(t, err, ErrTopologyInvalid)
 }

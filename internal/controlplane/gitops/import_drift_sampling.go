@@ -70,8 +70,8 @@ func (s *ImportDriftService) sampleDrift(ctx context.Context, ownerID, instanceI
 }
 
 type driftReading struct {
-	hash, generation string
-	failure          error
+	hash, semantic, generation string
+	failure                    error
 }
 
 func (s *ImportDriftService) sampleDriftPage(ctx context.Context, instanceID uint, rows []model.GitOpsDrift) error {
@@ -98,7 +98,7 @@ func (s *ImportDriftService) sampleDriftPage(ctx context.Context, instanceID uin
 			}
 		} else {
 			for _, file := range out.Files {
-				readings[file.Path] = driftReading{hash: file.Sha256, generation: out.Generation}
+				readings[file.Path] = driftReading{hash: file.Sha256, semantic: file.SemanticSha256, generation: out.Generation}
 			}
 		}
 	}
@@ -126,6 +126,13 @@ func (s *ImportDriftService) sampleDriftPage(ctx context.Context, instanceID uin
 
 func (r repository) saveDriftReadings(rows []model.GitOpsDrift, readings map[string]driftReading) error {
 	now := time.Now().UTC()
+	// 旧版本接管时没有语义列。仅在已确认工作区的原始摘要仍与接管记录相等时补齐。
+	for i, row := range rows {
+		reading := readings[row.Path]
+		if row.ExpectedSemanticHash == "" && row.OwnerID == 0 && row.SourceType == managedGitSourceType && reading.failure == nil && reading.semantic != "" && row.ExpectedHash != reading.hash {
+			rows[i].ExpectedSemanticHash = r.previousSemantic(row)
+		}
+	}
 	var conflict bool
 	err := r.db.Transaction(func(tx *gorm.DB) error {
 		for _, row := range rows {
@@ -133,12 +140,15 @@ func (r repository) saveDriftReadings(rows []model.GitOpsDrift, readings map[str
 			// 重试和有效期都据此与协调世界时比较，不能让本地时区的自动更新时间推迟失败重试。
 			values := map[string]any{"state": DriftStateUnknown, "reason": sampleReason(reading.failure), "updated_at": now}
 			if reading.failure == nil {
+				values["expected_semantic_hash"], values["actual_semantic_hash"] = row.ExpectedSemanticHash, reading.semantic
 				values["sampled_at"], values["actual_hash"], values["sample_generation"] = now, reading.hash, reading.generation
 				switch {
 				case !sampleDigest.MatchString(row.ExpectedHash):
 					values["reason"] = "invalid_expected_hash"
 				case reading.hash == row.ExpectedHash:
 					values["state"], values["reason"] = DriftStateChecked, "matched"
+				case sampleDigest.MatchString(reading.semantic) && reading.semantic == row.ExpectedSemanticHash:
+					values["state"], values["reason"] = DriftStateEquivalent, "semantic_match"
 				default:
 					values["state"], values["reason"] = DriftStateMismatch, "hash_mismatch"
 				}
@@ -249,9 +259,25 @@ func invalidDriftReason(row model.GitOpsDrift, now time.Time) string {
 		return "invalid_digest"
 	case row.SampleGeneration == "":
 		return "not_sampled"
+	case row.State == DriftStateEquivalent && row.Reason == "semantic_match" && row.ExpectedHash != row.ActualHash && row.ExpectedSemanticHash == row.ActualSemanticHash && sampleDigest.MatchString(row.ExpectedSemanticHash):
+		return ""
 	case row.State == DriftStateChecked && row.ExpectedHash == row.ActualHash, row.State == DriftStateMismatch && row.ExpectedHash != row.ActualHash:
 		return ""
 	default:
 		return "inconsistent"
 	}
+}
+
+func (r repository) previousSemantic(row model.GitOpsDrift) string {
+	var source struct{ Content string }
+	result := r.db.Table("gitops_managed_files AS mf").
+		Select("w.content").
+		Joins("JOIN gitops_import_batches AS b ON b.id = mf.batch_id AND b.source_id = mf.source_id AND b.binding_revision = mf.binding_revision").
+		Joins("JOIN gitops_workspace_files AS w ON w.workspace_id = b.workspace_id AND w.path = mf.repo_path").
+		Where("mf.instance_id = ? AND mf.environment = ? AND mf.path = ? AND mf.expected_hash = ? AND mf.source_commit = ? AND b.state = ?", row.InstanceID, row.Environment, row.Path, row.ExpectedHash, row.SourceRevision, ImportStateConfirmed).
+		Limit(1).Scan(&source)
+	if result.Error != nil || result.RowsAffected != 1 || importDigest(source.Content) != row.ExpectedHash {
+		return ""
+	}
+	return gitopsconfig.SemanticDigest(row.Path, source.Content)
 }

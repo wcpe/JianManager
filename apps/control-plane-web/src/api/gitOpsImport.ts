@@ -8,7 +8,7 @@ import { sourceErrorCode, type GitHubSource } from './gitHubSource'
 export type ImportSource = 'flat_git' | 'legacy'
 export type SourceDecision = 'git' | 'legacy' | 'instance' | 'target'
 export type ConflictDecision = SourceDecision | 'manual'
-export type DriftState = 'checked' | 'unknown' | 'mismatch'
+export type DriftState = 'equivalent' | 'checked' | 'unknown' | 'mismatch'
 export interface ImportRequest {
   sourceType: ImportSource
   sourceId: number

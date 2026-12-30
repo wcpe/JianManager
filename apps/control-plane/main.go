@@ -1051,7 +1051,6 @@ func main() {
 		// 开发模式（server.dev_mode）：探针门禁整体放开（probe_tools 不过滤、probe_diagnose 免名单）。
 		DevMode: cfg.Server.DevMode,
 	}
-	mcpHandler := mcp.NewHandler(mcpConns, mcpToolDeps, agentCallLogSvc)
 	// 助手调用平台工具的执行入口：按用户权限派生身份后走 MCP 的 CallTool。
 	//
 	// 关键点：助手**不另建执行路径**，审批拦截/能力判定/scope 校验/精确确认
@@ -1279,6 +1278,11 @@ func main() {
 		topologyRelease.ConfigureAdminReviews(cfg.Beacon.TopologyAdminReviews)
 		topologyRelease.Register(approvalExec)
 	}
+	// GitOps 发布只挂载到使用真实 Agent 令牌的 MCP 传输，助手不继承。
+	transportDeps := mcpToolDeps
+	transportDeps.DevTopology = service.NewDevTopologyPublisher(topologyRelease, cfg.Server.DevMode)
+	mcpHandler := mcp.NewHandler(mcpConns, transportDeps, agentCallLogSvc)
+	gitOpsManifestSvc.SetArtifactReader(artifactCatalogSvc.VerifyArtifactBlob)
 	gitOpsRollbackSvc := gitops.NewRollbackService(db)
 	capacitySvc := service.NewCapacityService(db, taskSvc)
 	gitOpsImportDriftSvc.StartSampling()

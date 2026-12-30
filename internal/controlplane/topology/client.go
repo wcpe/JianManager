@@ -45,6 +45,7 @@ type Current struct {
 	Namespace      string    `json:"namespace"`
 	Revision       uint64    `json:"revision"`
 	ManifestDigest string    `json:"manifestDigest"`
+	SourcePath     string    `json:"sourcePath"`
 	SourceCommit   string    `json:"sourceCommit"`
 	Consistent     bool      `json:"consistent"`
 	Manifest       *Manifest `json:"manifest"`
@@ -55,14 +56,19 @@ type ApplyRequest struct {
 	ExpectedRevision uint64   `json:"expectedRevision"`
 	ExpectedDigest   string   `json:"expectedDigest"`
 	Revision         uint64   `json:"revision"`
+	SourcePath       string   `json:"sourcePath"`
 	SourceCommit     string   `json:"sourceCommit"`
 	ManifestDigest   string   `json:"manifestDigest"`
 	Manifest         Manifest `json:"manifest"`
 }
 
+func canonicalSourcePath(namespace string) string {
+	return "environments/" + namespace + "/topology.yaml"
+}
+
 // 管理密钥只发往已配置地址，任何响应错误均不回显响应体。
 func (c *Client) request(ctx context.Context, method, path string, body []byte) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, method, c.endpoint+"/admin/v2/topology/"+path, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, method, c.endpoint+path, bytes.NewReader(body))
 	if err != nil {
 		return nil, ErrRejected
 	}
@@ -96,7 +102,7 @@ func (c *Client) request(ctx context.Context, method, path string, body []byte) 
 }
 
 func (c *Client) Current(ctx context.Context, namespace string) (Current, error) {
-	raw, err := c.request(ctx, http.MethodGet, "current?namespace="+url.QueryEscape(namespace), nil)
+	raw, err := c.request(ctx, http.MethodGet, "/admin/v2/topology/current?namespace="+url.QueryEscape(namespace), nil)
 	if err != nil {
 		return Current{}, err
 	}
@@ -104,6 +110,9 @@ func (c *Client) Current(ctx context.Context, namespace string) (Current, error)
 	var keys map[string]json.RawMessage
 	if json.Unmarshal(raw, &out) != nil || json.Unmarshal(raw, &keys) != nil || out.NamespaceID == 0 || out.Namespace != namespace || !out.Consistent {
 		return Current{}, ErrDrift
+	}
+	if out.SourcePath == "" {
+		out.SourcePath = canonicalSourcePath(namespace)
 	}
 	for _, k := range []string{"revision", "sourceCommit", "manifestDigest", "manifest"} {
 		if keys[k] == nil || (k != "manifest" && string(keys[k]) == "null") {
@@ -115,7 +124,7 @@ func (c *Client) Current(ctx context.Context, namespace string) (Current, error)
 			return Current{}, ErrDrift
 		}
 	} else {
-		if out.Manifest == nil || out.Manifest.Metadata.Namespace != namespace || !commitPattern.MatchString(out.SourceCommit) {
+		if out.Manifest == nil || out.Manifest.Metadata.Namespace != namespace || out.SourcePath != canonicalSourcePath(namespace) || !commitPattern.MatchString(out.SourceCommit) {
 			return Current{}, ErrDrift
 		}
 		digest, err := out.Manifest.CanonicalDigest()
@@ -128,6 +137,9 @@ func (c *Client) Current(ctx context.Context, namespace string) (Current, error)
 
 // 遇到超时先读回。确认已生效时不重复写入，只有仍处于批准的基线才允许重发。
 func (c *Client) Publish(ctx context.Context, in ApplyRequest) (Current, error) {
+	if in.SourcePath == "" {
+		in.SourcePath = canonicalSourcePath(in.Manifest.Metadata.Namespace)
+	}
 	raw, err := json.Marshal(in)
 	if err != nil {
 		return Current{}, ErrRejected
@@ -156,7 +168,7 @@ func (c *Client) Publish(ctx context.Context, in ApplyRequest) (Current, error) 
 		if curr.Revision != in.ExpectedRevision || curr.ManifestDigest != in.ExpectedDigest {
 			return Current{}, ErrDrift
 		}
-		_, err = c.request(ctx, http.MethodPost, "apply", raw)
+		_, err = c.request(ctx, http.MethodPost, "/admin/v2/topology/apply", raw)
 		if err != nil && !errors.Is(err, ErrUnavailable) {
 			return Current{}, err
 		}
@@ -178,5 +190,9 @@ func (c *Client) Publish(ctx context.Context, in ApplyRequest) (Current, error) 
 }
 
 func matches(c Current, req ApplyRequest) bool {
-	return c.NamespaceID == req.NamespaceID && c.Revision == req.Revision && c.ManifestDigest == req.ManifestDigest && c.SourceCommit == req.SourceCommit
+	path := req.SourcePath
+	if path == "" {
+		path = canonicalSourcePath(req.Manifest.Metadata.Namespace)
+	}
+	return c.NamespaceID == req.NamespaceID && c.Revision == req.Revision && c.ManifestDigest == req.ManifestDigest && c.SourcePath == path && c.SourceCommit == req.SourceCommit
 }

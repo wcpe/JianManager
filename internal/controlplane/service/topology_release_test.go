@@ -164,7 +164,9 @@ func TestTopologyApprovalApplyHistoryAndRollback(t *testing.T) {
 		require.Equal(t, model.ApprovalStatusSucceeded, persisted.Status)
 		var publication model.TopologyPublication
 		require.NoError(t, json.Unmarshal([]byte(persisted.ResultJSON), &publication))
-		require.Equal(t, ticket.ID, publication.ApprovalID)
+		require.NotNil(t, publication.ApprovalID)
+		require.Equal(t, ticket.ID, *publication.ApprovalID)
+		require.Nil(t, publication.AgentTokenID)
 		require.Equal(t, step.id, publication.ManifestID)
 		require.Equal(t, step.op, publication.Operation)
 		require.Equal(t, uint64(i+1), publication.Revision)
@@ -253,6 +255,7 @@ func TestTopologyApprovalReviewerRecomputesDiff(t *testing.T) {
 	preview, err := f.svc.Review(t.Context(), 8, ticket.ID)
 	require.NoError(t, err)
 	require.Equal(t, "test", preview.Plan.Namespace)
+	require.Equal(t, "environments/test/topology.yaml", preview.Plan.SourcePath)
 	require.Len(t, preview.Changes, 1)
 	_, err = f.svc.approvals.Decide(t.Context(), DecideApprovalParams{TicketID: ticket.ID, ActorUserID: 8, ActorIsUserToken: true, Approve: true})
 	require.ErrorIs(t, err, ErrApprovalAgentCannotDecide)
@@ -260,4 +263,68 @@ func TestTopologyApprovalReviewerRecomputesDiff(t *testing.T) {
 	_, err = f.svc.Review(t.Context(), 8, ticket.ID)
 	require.ErrorIs(t, err, topology.ErrDrift)
 	require.Zero(t, f.writes.Load())
+}
+
+func TestDevTopologyAgentPublishesWithTokenAudit(t *testing.T) {
+	f := newTopologyApprovalFixture(t)
+	ctx := t.Context()
+	db := f.svc.db
+	require.NoError(t, db.AutoMigrate(&model.ReleaseManifest{}, &model.GitOpsSource{}, &model.AgentToken{}))
+	var inst model.Instance
+	require.NoError(t, db.First(&inst).Error)
+	require.NoError(t, db.Model(&inst).Updates(map[string]any{"tags": `["namespace:test","environment:test"]`, "work_dir": "runtime/test", "server_port": 25565}).Error)
+	require.NoError(t, db.Model(&model.ReleaseManifestTargetSnapshot{}).Where("target_id = ?", inst.ID).Update("instance_revision", uint64(inst.UpdatedAt.UnixNano())).Error)
+	const actor = 7
+	token := &model.AgentToken{ID: 21, CreatedBy: actor, Name: "integration", PolicyVersion: AgentPolicyVersionV2, Capabilities: `["instance.read","instance.write"]`, ScopedNodeIDs: "[1]", ExpiresAt: time.Now().Add(time.Hour)}
+	require.NoError(t, db.Create(token).Error)
+	principal, err := NewAgentTokenService(db).PrincipalByID(token.ID)
+	require.NoError(t, err)
+	require.Nil(t, NewDevTopologyPublisher(f.svc, false))
+	dev := NewDevTopologyPublisher(f.svc, true)
+	source := model.GitOpsSource{ID: 1, GitOpsBinding: model.GitOpsBinding{Revision: 2, Enabled: true}, Tree: strings.Repeat("a", 40)}
+	require.NoError(t, db.Create(&source).Error)
+	for _, id := range []uint{1, 2} {
+		m, err := f.source.GetVisible(ctx, actor, id)
+		require.NoError(t, err)
+		m.ArtifactLockID = "topology-config-" + strings.Repeat("b", 64)
+		m.SourceTree, m.Revision = source.Tree, source.Revision
+		require.NoError(t, db.Create(m).Error)
+		require.NoError(t, db.Model(&source).Update("commit_sha", m.SourceCommit).Error)
+		for _, ns := range []string{"prod", "gateway", "dev", ""} {
+			_, err := dev.Preview(ctx, principal, id, ns)
+			require.ErrorIs(t, err, ErrTopologyForbidden)
+		}
+		limited := *principal
+		limited.ScopedNodeIDs = []uint{1234}
+		_, err = dev.Preview(ctx, &limited, id, "test")
+		require.ErrorIs(t, err, ErrTopologyForbidden)
+		preview, err := dev.Preview(ctx, principal, id, "test")
+		require.NoError(t, err)
+		limited = *principal
+		limited.Capabilities = []string{AgentCapabilityInstanceRead}
+		_, err = dev.Apply(ctx, &limited, id, "test", preview.PlanDigest)
+		require.ErrorIs(t, err, ErrTopologyForbidden)
+		_, err = dev.Apply(ctx, principal, id, "test", strings.Repeat("0", 64))
+		require.ErrorIs(t, err, topology.ErrDrift)
+		require.Equal(t, int32(id-1), f.writes.Load())
+		pub, err := dev.Apply(ctx, principal, id, "test", preview.PlanDigest)
+		require.NoError(t, err)
+		require.Positive(t, pub.ID)
+		require.Nil(t, pub.ApprovalID)
+		require.Equal(t, token.ID, *pub.AgentTokenID)
+		require.Equal(t, uint64(id), pub.Revision)
+		after, err := dev.Preview(ctx, principal, id, "test")
+		require.NoError(t, err)
+		require.True(t, after.AlreadyApplied)
+		again, err := dev.Apply(ctx, principal, id, "test", after.PlanDigest)
+		require.NoError(t, err)
+		require.Equal(t, pub.ID, again.ID)
+		require.Equal(t, int32(id), f.writes.Load())
+	}
+	var count int64
+	require.NoError(t, db.Model(&model.ApprovalTicket{}).Count(&count).Error)
+	require.Zero(t, count)
+	require.NoError(t, db.Model(token).Update("revoked", true).Error)
+	_, err = dev.Preview(ctx, principal, 2, "test")
+	require.ErrorIs(t, err, ErrTopologyForbidden)
 }

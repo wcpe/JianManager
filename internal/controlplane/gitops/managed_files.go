@@ -127,6 +127,7 @@ func (s *ImportDriftService) AdoptManagedFile(ctx context.Context, ownerID, inst
 		return zero, ErrSourceChanged
 	}
 
+	semantic := gitopsconfig.SemanticDigest(entry.TargetPath, text)
 	row := model.GitOpsManagedFile{
 		InstanceID: instanceID, Path: entry.TargetPath, Environment: entry.Environment, RepoPath: entry.RepoPath,
 		BatchID: batch.ID, EntryID: entry.ID, SourceID: source.ID, BindingRevision: source.Revision,
@@ -183,14 +184,14 @@ func (s *ImportDriftService) AdoptManagedFile(ctx context.Context, ownerID, inst
 			}
 		}
 		nowValues := map[string]any{
-			"expected_hash": entry.SourceHash, "actual_hash": "", "state": DriftStateUnknown, "reason": "not_sampled",
+			"expected_semantic_hash": semantic, "actual_semantic_hash": "", "expected_hash": entry.SourceHash, "actual_hash": "", "state": DriftStateUnknown, "reason": "not_sampled",
 			"source_type": managedGitSourceType, "source_revision": source.Commit, "collection_id": "",
 			"sample_generation": "", "sampled_at": nil, "updated_at": time.Now().UTC(),
 		}
 		return tx.Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "owner_id"}, {Name: "instance_id"}, {Name: "path"}, {Name: "environment"}},
 			DoUpdates: clause.Assignments(nowValues),
-		}).Create(&model.GitOpsDrift{OwnerID: 0, InstanceID: instanceID, Path: entry.TargetPath, Environment: entry.Environment, ExpectedHash: entry.SourceHash,
+		}).Create(&model.GitOpsDrift{OwnerID: 0, ExpectedSemanticHash: semantic, InstanceID: instanceID, Path: entry.TargetPath, Environment: entry.Environment, ExpectedHash: entry.SourceHash,
 			State: DriftStateUnknown, Reason: "not_sampled", SourceType: managedGitSourceType, SourceRevision: source.Commit}).Error
 	}); err != nil {
 		return zero, err

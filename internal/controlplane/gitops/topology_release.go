@@ -16,7 +16,11 @@ func releaseDigest(m model.ReleaseManifest, items []model.ReleaseManifestItem) (
 	for i, item := range items {
 		views[i] = ManifestItemView{TargetID: item.TargetID, Kind: item.Kind, Path: item.Path, Version: item.Version, Digest: item.Digest, SecretReference: item.SecretReference, Source: item.Source}
 	}
-	canonical, err := CanonicalManifestJSON(m.SourceCommit, m.SourceTree, m.Environment, m.ConfigDigest, m.ArtifactLockDigest, m.TargetSnapshotDigest, views)
+	var revision uint64
+	if manifestDigestPattern.MatchString(m.ArtifactLockID) {
+		revision = m.Revision
+	}
+	canonical, err := canonicalManifestJSON(revision, m.SourceCommit, m.SourceTree, m.Environment, m.ConfigDigest, m.ArtifactLockDigest, m.TargetSnapshotDigest, views)
 	if err != nil {
 		return "", err
 	}
@@ -74,7 +78,7 @@ func (s *ManifestService) LoadTopology(ctx context.Context, actor, id uint) (top
 	}
 	prefix := "environments/" + m.Environment + "/"
 	files, err := s.remote.ReadRemoteFiles(ctx, src, m.SourceCommit, m.SourceTree, func(name string) bool {
-		return strings.HasPrefix(name, prefix) && (IsTopologyPath(name) ||
+		return name == prefix+"base/entry.yaml" || strings.HasPrefix(name, prefix) && (IsTopologyPath(name) ||
 			strings.HasPrefix(name, prefix+"instances/") && strings.HasSuffix(name, "/instance.yaml"))
 	})
 	if err != nil {
@@ -174,6 +178,51 @@ func validateTopologyInstances(declaration topology.Manifest, files map[string]s
 	}
 	if err := declaration.ValidateBindings(bindings); err != nil {
 		return ErrTopologyInvalid
+	}
+	return nil
+}
+
+// validateTopologyLobby 核对 Git 中已有的公共入口声明，保留未声明大厅引用的旧版本。
+func validateTopologyLobby(m topology.Manifest, files map[string]string) error {
+	var poolID uint
+	members := map[string]bool{}
+	proxies := map[string]bool{}
+	for _, s := range m.Spec.Servers {
+		if s.Kind == "proxy" {
+			proxies[s.ServerID] = true
+		}
+		if s.LobbyClusterID == 0 {
+			continue
+		}
+		if poolID != 0 && poolID != s.LobbyClusterID {
+			return ErrTopologyInvalid
+		}
+		poolID = s.LobbyClusterID
+		members[s.ServerID] = true
+	}
+	if poolID == 0 {
+		return nil
+	}
+	var entry struct {
+		APIVersion string `yaml:"apiVersion"`
+		Kind       string
+		Metadata   struct{ Namespace string }
+		Spec       struct {
+			LobbyClusterID uint `yaml:"lobbyClusterId"`
+			Initial, Proxy string
+			Members        []string
+		}
+	}
+	decoder := yaml.NewDecoder(strings.NewReader(files["environments/"+m.Metadata.Environment+"/base/entry.yaml"]))
+	if decoder.Decode(&entry) != nil || decoder.Decode(new(any)) != io.EOF || entry.APIVersion != "jianmanager.io/v1alpha1" || entry.Kind != "LobbyCluster" || entry.Metadata.Namespace != m.Metadata.Namespace || entry.Spec.LobbyClusterID != poolID ||
+		!proxies[entry.Spec.Proxy] || !members[entry.Spec.Initial] || len(members) != len(entry.Spec.Members) {
+		return ErrTopologyInvalid
+	}
+	for _, id := range entry.Spec.Members {
+		if !members[id] {
+			return ErrTopologyInvalid
+		}
+		delete(members, id)
 	}
 	return nil
 }
