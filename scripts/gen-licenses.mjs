@@ -21,7 +21,7 @@ const REPO_ROOT = resolve(SCRIPT_DIR, '..')
 const WEB_DIR = join(REPO_ROOT, 'apps', 'control-plane-web')
 const CLIENT_UPDATER_DIR = join(REPO_ROOT, 'client-updater')
 const OUT_FILE = join(WEB_DIR, 'public', 'licenses.json')
-const REQUIRED_SCOPES = ['web', 'go', 'client-updater']
+const REQUIRED_GROUPS = ['web:runtime', 'web:dev', 'go:runtime', 'client-updater:runtime']
 
 const MAX_BUFFER = 128 * 1024 * 1024
 const MAX_LICENSE_TEXT = 64 * 1024
@@ -57,14 +57,19 @@ function sourceFingerprint(linked, readInput = (file) => existsSync(file) ? read
   return hash.digest('hex')
 }
 
-/** 缓存必须同时匹配输入指纹、全部发行来源和实际链接的 Go 模块。 */
+function missingGroups(dependencies) {
+  const groups = new Set(dependencies.map((dep) => dep.scope + ':' + dep.type))
+  return REQUIRED_GROUPS.filter((group) => !groups.has(group))
+}
+
+/** 缓存必须同时匹配输入指纹、发行分区和实际链接的 Go 模块及版本。 */
 function manifestIsCurrent(manifest, sourceHash, linked) {
   if (manifest?.sourceHash !== sourceHash || !Array.isArray(manifest.dependencies)) return false
   const deps = manifest.dependencies
-  if (!REQUIRED_SCOPES.every((scope) => deps.some((dep) => dep.scope === scope))) return false
+  if (missingGroups(deps).length) return false
   const remaining = new Set(linked)
   for (const dep of deps) {
-    if (dep.scope === 'go' && !remaining.delete(dep.name)) return false
+    if (dep.scope === 'go' && (dep.type !== 'runtime' || !remaining.delete(dep.name + '@' + dep.version))) return false
   }
   return remaining.size === 0
 }
@@ -145,29 +150,12 @@ function runLicenseChecker(targetDir, mode /* 'production' | 'development' */) {
   return JSON.parse(out.slice(start, end + 1))
 }
 
-/** 扫一个 npm 源，返回依赖数组。 */
-function scanNpm(scope, dir) {
-  if (!existsSync(join(dir, 'node_modules'))) {
-    console.warn(`[gen-licenses] 跳过 ${scope}：未安装依赖（${join(dir, 'node_modules')} 不存在）`)
-    return []
-  }
-  // 自身包名（排除根包，license-checker 会把被扫包自身也列出）。
-  let selfName = ''
-  try {
-    selfName = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).name || ''
-  } catch {
-    /* ignore */
-  }
-
+/** 两次扫描都必须成功，不能把残缺清单写入缓存。 */
+function npmLicenseRows(selfName, scan) {
   const byKey = new Map()
   for (const mode of ['production', 'development']) {
-    let result
-    try {
-      result = runLicenseChecker(dir, mode)
-    } catch (e) {
-      console.warn(`[gen-licenses] ${scope} ${mode} 扫描失败：${e.message}`)
-      continue
-    }
+    const result = scan(mode)
+    const previous = byKey.size
     for (const [key, meta] of Object.entries(result)) {
       const at = key.lastIndexOf('@')
       const name = at > 0 ? key.slice(0, at) : key
@@ -181,14 +169,21 @@ function scanNpm(scope, dir) {
         license: normLicense(meta.licenses),
         author: typeof meta.publisher === 'string' ? meta.publisher : '',
         url: typeof meta.repository === 'string' ? meta.repository : '',
-        scope,
+        scope: 'web',
         ecosystem: 'npm',
         type: mode === 'production' ? 'runtime' : 'dev',
         licenseText: readDeclaredLicenseText(meta.licenseFile, meta.licenses),
       })
     }
+    if (byKey.size === previous) throw new Error(`Web 许可证扫描缺少 ${mode} 依赖`)
   }
   return [...byKey.values()]
+}
+
+function scanWeb() {
+  if (!existsSync(join(WEB_DIR, 'node_modules'))) throw new Error('请先安装 Web 依赖')
+  const { name } = JSON.parse(readFileSync(join(WEB_DIR, 'package.json'), 'utf8'))
+  return npmLicenseRows(name, (mode) => runLicenseChecker(WEB_DIR, mode))
 }
 
 // ─────────────────────────────────── Go ───────────────────────────────────
@@ -231,9 +226,9 @@ function goTargetOptions({ goos, arch }) {
 }
 
 /** 任一目标解析失败都不能用整个模块图替代，也不能把不完整的并集写入缓存。 */
-function goLinkedModulePathsAll(run = execFileSync) {
+function goLinkedModules(run = execFileSync) {
   const all = new Set()
-  const format = '{{if .Module}}{{if not .Module.Main}}{{.Module.Path}}{{end}}{{end}}'
+  const format = '{{if .Module}}{{if not .Module.Main}}{{.Module.Path}}@{{.Module.Version}}{{end}}{{end}}'
   for (const target of SHIPPED_TARGETS) {
     const output = run('go', ['list', '-deps', '-f', format, ...target.pkgs], goTargetOptions(target))
     const paths = output.trim().split(/\s+/).filter(Boolean)
@@ -267,7 +262,7 @@ function goLicenseRows(mods, linked, csv, readText = readLicenseFromDir) {
 
   const byPath = new Map()
   for (const mod of mods) {
-    if (!linked.has(mod.path)) continue
+    if (!linked.has(mod.path + '@' + mod.version)) continue
     const text = readText(mod.dir)
     byPath.set(mod.path, {
       name: mod.path,
@@ -368,18 +363,10 @@ function scanGradle(scope, projectDir, projectPath, configuration) {
   }))
 }
 
-/** 所有发行来源必须非空，避免任何扫描失败被包装成看似成功的部分结果。 */
-function assertRequiredScopes(dependencies) {
-  const missing = REQUIRED_SCOPES.filter(
-    (scope) => !dependencies.some((dependency) => dependency.scope === scope),
-  )
-  if (missing.length > 0) throw new Error(`许可证清单缺少发行来源：${missing.join(', ')}`)
-}
-
 // ─────────────────────────────────── 主流程 ───────────────────────────────────
 
 function main() {
-  const linked = goLinkedModulePathsAll()
+  const linked = goLinkedModules()
   const sourceHash = sourceFingerprint(linked)
   const current = manifestIsCurrent(readManifest(), sourceHash, linked)
   if (process.argv.includes('--check')) {
@@ -393,11 +380,12 @@ function main() {
   }
 
   const deps = [
-    ...scanNpm('web', WEB_DIR),
+    ...scanWeb(),
     ...scanGo(linked),
     ...scanGradle('client-updater', CLIENT_UPDATER_DIR, ':updater-core', 'runtimeClasspath'),
   ]
-  assertRequiredScopes(deps)
+  const missing = missingGroups(deps)
+  if (missing.length) throw new Error(`许可证清单缺少发行分区：${missing.join(', ')}`)
   deps.sort((a, b) => a.scope.localeCompare(b.scope) || a.name.localeCompare(b.name))
 
   const manifest = {
@@ -419,4 +407,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   main()
 }
 
-export { detectLicense, goLicenseRows, goLinkedModulePathsAll, manifestIsCurrent, SHIPPED_TARGETS, sourceFingerprint }
+export { detectLicense, goLicenseRows, goLinkedModules, manifestIsCurrent, npmLicenseRows, SHIPPED_TARGETS, sourceFingerprint }
