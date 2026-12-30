@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"strconv"
 	"strings"
@@ -41,8 +42,9 @@ type ToolContent struct {
 
 // ToolDeps 工具调用依赖的 CP 服务（禁止在此复制策略）。
 type ToolDeps struct {
-	Instance *service.InstanceService
-	Node     *service.NodeService
+	TestLeases *service.TestLeaseService
+	Instance   *service.InstanceService
+	Node       *service.NodeService
 	// LogCoord 是日志联邦查询协调器（实例日志的真源在 Worker 的 VL 里）。
 	//
 	// 历史：这里原先是 *service.LogService（读 CP `logs` 表）。那张表正在废弃——
@@ -291,7 +293,7 @@ func ToolNames() []string {
 // 标注是 catalog 的投影，不在 ToolDef 手写，避免与 Operation 漂移。
 // 无法解析 action 时原样返回（如纯协议工具）。
 func withAnnotations(s toolSpec) ToolDef {
-	def := s.Def
+	def := leaseToolSchema(s.Def)
 	d, ok := service.DescribeAgentAction(s.Action)
 	if !ok {
 		return def
@@ -332,6 +334,9 @@ func toolsForDeployment(p *service.AgentPrincipal, devTopology bool) []ToolDef {
 	}
 	out := make([]ToolDef, 0, len(allToolSpecs))
 	for _, s := range allToolSpecs {
+		if strings.HasPrefix(s.Action, "agent.test_lease_") && p.TokenID == 0 {
+			continue
+		}
 		if (s.Action == service.AgentActionGitOpsTopologyPreview || s.Action == service.AgentActionGitOpsTopologyApply) && (!devTopology || p.TokenID == 0) {
 			continue
 		}
@@ -404,12 +409,30 @@ func CallTool(ctx context.Context, deps ToolDeps, p *service.AgentPrincipal, nam
 		return toolErr("未知工具: " + name + "（硬拒绝面操作不会注册为 tool）")
 	}
 
+	// 会话凭证只用于入口校验，不进入审批参数、适配器、下游 Worker 或响应元数据。
+	if _, exists := args[service.TestLeaseReference]; exists {
+		return toolErr("TEST_LEASE_INVALID_INPUT")
+	}
+	key, _ := args["leaseKey"].(string)
+	if _, ok := args["leaseKey"]; ok && !strings.HasPrefix(action, "agent.test_lease_") {
+		if !leaseGuarded(name) {
+			return toolErr("TEST_LEASE_INVALID_INPUT")
+		}
+		args = maps.Clone(args)
+		delete(args, "leaseKey")
+	}
+	claim, err := beginToolLease(ctx, deps, p, name, action, args, key)
+	if err != nil {
+		return toolErr(service.TestLeaseMessage(err))
+	}
+	defer claim.Done()
+
 	// 审批拦截必须在**任何分发之前**。
 	//
 	// 位置关键——`callContentTool` 在下面先行处理文件/配置/插件域，
 	// 若把拦截放在 switch 之后，`file_issue_transfer_ticket`（签票后可写盘的完整绕过路径）
 	// 就已经执行完了，审批形同虚设。
-	if blocked, res := interceptApproval(ctx, deps, p, name, action, args); blocked {
+	if blocked, res := interceptApproval(ctx, deps, p, name, action, claim.BindApproval(args)); blocked {
 		return res
 	}
 

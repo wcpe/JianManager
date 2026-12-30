@@ -915,7 +915,7 @@ Flags:   bit0=compressed(zlib)
 - **wrapper 已死而 Java 仍活时同样按孤儿处置（FR-436）**：wrapper 是 Java 的唯一受管入口，它一死就再没人能 stop 那个 Java（socket 随之消失、reconnect 无从谈起）。旧逻辑见到 wrapper 不存活便直接删 PID 文件——活着的 Java 从此不可发现：继续占服务端口与 Paper `session.lock`，面板却因实例已从注册表消失而显示 STOPPED，实例再也起不来（真机事故：控制面重启后 63 个实例集体失联，日志可见「daemon wrapper 已不存活，清理残留」却对应着仍在监听的 Java）。现先看 Java 是否还活，活则复用 FR-325 同源的强杀链路；wrapper 确已消失时跳过对它的杀树与存活复核——避免对已死 PID 刷无意义告警、且其 PGID 可能已被系统复用而误杀无关进程。
 - **优雅退出**：daemon 模式下 `Manager.StopAll` 只断开与 wrapper 的连接，不杀游戏服（direct 模式才终止进程）。
 - **Worker 重启后 wrapper 存活（FR-341，落地 ADR-003 承诺）**：daemon wrapper 须在 Worker 升级/崩溃/`systemctl restart` 后存活、由恢复的 Worker 经 socket 重连接管（即上条「PID 文件恢复」的 reconnect 分支，而非「清理残留」）。真机验证曾因三处叠加缺陷 wrapper 全被杀、只命中「清理残留」，已各个击破：① wrapper 的 stdout/stderr 是父 Worker 建立的 OS 管道，Worker 死后写 fd 1/2 触发 SIGPIPE、被 Go 运行时对标准流的默认动作终止——wrapper 启动即 `signal.Ignore(SIGPIPE)`（Unix，见 `daemon.IgnoreBrokenPipe`；Windows 无此语义为空操作），改为 EPIPE 丢弃不崩；② systemd worker 单元默认 `KillMode=control-group` 会连坐 SIGKILL cgroup 内经 setsid 脱离的 wrapper——单元改 `KillMode=process`（`install-worker.sh` + CP 内嵌副本，仅向主进程发信号，`install_scripts_test.go` 守护）；③ Worker 收到 SIGTERM 时先在 5 秒上限内关闭本地 WS 服务，再停止本地管理器；不再存在入站 gRPC server 的优雅停止等待。删除运行中实例仍强杀两棵进程树（上条 FR-310），与「重启存活」正交。
-- **运行期 cgroup 边界（FR-500、FR-616）** Linux systemd 服务下，daemon 实例使用 Worker 单元同级的 `jianmanager-daemons/<uuid>`。有硬限时 Worker 先准备空叶组并用 `CLONE_INTO_CGROUP` 在该组创建 wrapper，失败即拒绝。只有显式关闭内存守卫且没有硬限时才沿用自迁失败仅告警的兼容行为。接管旧进程保留既有迁移与归属检查。Worker 关闭仍只断开连接，显式停止、删除按既有进程组和 PID 语义处理。首次建连延迟时，Worker 在快速连接窗口后复用接管重试间隔，核对运行代号、实例、wrapper PID、控制地址和可用的工作目录信息，不进入孤儿处置流程。见 [进程隔离](adr/097-daemon-cgroup-isolation.md) 和 [内存准入](adr/122-daemon-memory-admission.md)。
+- **运行期 cgroup 边界（FR-500、FR-617）** Linux systemd 服务下，daemon 实例使用 Worker 单元同级的 `jianmanager-daemons/<uuid>`。有硬限时 Worker 先准备空叶组并用 `CLONE_INTO_CGROUP` 在该组创建 wrapper，失败即拒绝。只有显式关闭内存守卫且没有硬限时才沿用自迁失败仅告警的兼容行为。接管旧进程保留既有迁移与归属检查。Worker 关闭仍只断开连接，显式停止、删除按既有进程组和 PID 语义处理。首次建连延迟时，Worker 在快速连接窗口后复用接管重试间隔，核对运行代号、实例、wrapper PID、控制地址和可用的工作目录信息，不进入孤儿处置流程。见 [进程隔离](adr/097-daemon-cgroup-isolation.md) 和 [内存准入](adr/122-daemon-memory-admission.md)。
 
 #### docker 容器化实例生命周期（ADR-019，FR-078）
 
@@ -1511,6 +1511,7 @@ Workspace 将 `/logs` 纳入固定视口路由，`PageShell fixed`、内容区�
 - **配置漂移采样** Worker 在验证配置准入后通过 `GitOpsConfigFile.semantic_sha256` 返回可选语义摘要，普通采样不回传正文。控制面在 `gitops_drift` 保存 `expected_semantic_hash`、`actual_semantic_hash`，仅在确认工作区的原始摘要匹配时为历史记录补齐期望值。交付读回和并发控制仍使用原始字节摘要。
 - **审批边界**（FR-614）默认要求独立复核。受管测试环境首次上线时，可用命名空间、审批单 ID 和计划摘要对管理员本人显式授权。授权与已冻结的申请人、清单、来源提交、首版及 Beacon 端点绑定，失效的批准不得执行。审批请求体不接受授权范围，审计保留真实的申请人和决策人。
 - **拓扑配置锁**（FR-614）冻结受管 Git 提交、目标实例和身份文件。采样写入的时间戳及磁盘用量不参与此类清单的实例版本判定。身份、启动参数、节点、进程状态、生命周期修订变化仍会阻止审批执行。历史制品锁保留原比较规则。
+- **测试区租约**（FR-616）由控制面在 Agent 操作入口执行。Git 保持区划声明，JM 数据库记录短期会话和操作占用，Beacon 与 Worker 无需分发凭证。见[范围、回收与上线约束](specs/agent-test-lease/spec.md)。
 - **Beacon 拓扑发布**（FR-614）由 JM 控制面将 Git 期望拓扑冻结到发布清单。一个环境最多一个 `beacon_topology` 条目，`targetId=0` 标识环境级资源。实例配置与制品通过 Worker 交付，两类审批分开记录。环境级拓扑只通过管理 API 发布。JM 不能替代 Beacon Agent 上报在线状态。
 - **拓扑对账** 网络拓扑页按需读取已同步的 Git 提交、JM 实例与代理注册、Beacon 当前版本和运行快照。用命名空间和服务标识核对两份声明，再按实例引用与权限范围关联本地实例。只读接口不触发拉取映射、资产迁移、文件下发或实例启停。
 - **版本与恢复** 由 Beacon 按 namespace 事务更新实体映射和当前版本。JM 从 `topology/current` 读回规范清单，再以端点摘要、namespace ID 和 revision 为唯一键写入 `topology_publications`，记录来源提交、清单摘要、发布清单 ID、操作和时间。人工发布保留审批 ID。开发模式下，MCP 只对 test 与 dev 的已验证整套拓扑按摘要直接发布，记录实际令牌 ID。两条路径共用版本前置条件和回读核对。大厅池成员只引用现有归属，不加入选服池。两套数据库之间没有分布式事务。同一发布丢失回执后可重读并补记，不会自动改回旧映射。
@@ -1629,7 +1630,7 @@ STOPPED → STARTING → RUNNING → STOPPING → STOPPED
 
 **损毁态与重建（FR-342）**：一键搭建/代理搭建过程中任一阶段失败（下载/校验/配置写入/探针部署/Forge 安装器）的实例进入 `DAMAGED`（损毁），原始搭建参数存实例 `provision_spec`（JSON），失败原因写 `status_reason`。DAMAGED 由搭建/重建任务失败时直写（同 statusReason，不走 `transition()` 状态机）；`validTransitions[DAMAGED]` 留空 + `Start()` 显式守卫 → 损毁实例不可直接启动（返回 `PREFLIGHT_FAILED`「已损毁，请先重建」）。`POST /instances/:id/rebuild` 复用 `provision_spec` 重跑搭建到既有工作目录（覆盖残缺 jar/配置），成功直写 STOPPED、失败仍 DAMAGED，重建在途经长操作闸拦重复重建/启动。
 
-**启动内存检查（FR-317、FR-616）** 控制面用 90 秒内的有效心跳预判。Worker 对 daemon 同步预检，执行时核算主机、实例目标路径的所有可见有限祖先以及同一管理器的并发预留。每层分别检查较小的 `memory.max` 和 `memory.high` 减去实际占用、其他实例未来增长和管理余量后的容量。替换运行中实例前先计入本实例可核实的已用量，拒绝时保留旧服。默认保护下的 Linux daemon 在无法确认主机读数、有限祖先余量或独立 cgroup 能力时拒绝启动。Worker 在释放共享锁后使用同一父目录的临时组核验硬限和受限进程创建，对原实例组核实目录访问、占用状态和 OOM 计数，并以无截断方式检查下一代限额所需的读写权限。手工重启、自愈和先停后启的接管都必须在停机前完成该检查。
+**启动内存检查（FR-317、FR-617）** 控制面用 90 秒内的有效心跳预判。Worker 对 daemon 同步预检，执行时核算主机、实例目标路径的所有可见有限祖先以及同一管理器的并发预留。每层分别检查较小的 `memory.max` 和 `memory.high` 减去实际占用、其他实例未来增长和管理余量后的容量。替换运行中实例前先计入本实例可核实的已用量，拒绝时保留旧服。默认保护下的 Linux daemon 在无法确认主机读数、有限祖先余量或独立 cgroup 能力时拒绝启动。Worker 在释放共享锁后使用同一父目录的临时组核验硬限和受限进程创建，对原实例组核实目录访问、占用状态和 OOM 计数，并以无截断方式检查下一代限额所需的读写权限。手工重启、自愈和先停后启的接管都必须在停机前完成该检查。
 
 Linux daemon 仅从实例的 `envVars` 读取专用的 `JM_DAEMON_MEMORY_MB` 和 `JM_DAEMON_CPU_LIMIT`，不继承 Worker 环境中的同名键。显式内存上限增加四分之一后向上取整。只有 `-Xmx` 时使用堆的 125% 和堆的 115% 加 256 MiB 中较大值，为新 Linux daemon 设置同额保护。没有显式限额且无法识别最大堆、已知堆超过显式配置，或无法核实旧服的增长预算时拒绝启动。主机或目标祖先的内存 PSI `full avg10` 达到 10% 时暂缓启动和重启。启用的健康巡检按节点记录共享内存压力告警。在创建 wrapper 前、每次拉起业务进程前，均核对独立内存硬限和本组 OOM 计数的可读性。显式声明 CPU 配额时，按 `cpu.max` 的配额与周期比值核对上限，保留等效或更严格的设置。wrapper 在异常退出后重试时还会复核主机和共享祖先余量及内存压力。Docker 仍用其容器配置。Worker 启动期读取 `memory_guard.reserve_mb` 和 `memory_guard.disabled`。保留量、环境要求和排查步骤见[部署指南](DEPLOY.md#用户内存上限与实例启动)。
 

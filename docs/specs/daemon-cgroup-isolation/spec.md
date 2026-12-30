@@ -330,7 +330,7 @@ systemctl --user restart jm-prod-worker.service
 - **2026-10-27 新登记的残留：部署形态漂移**（详见 §4.5.1）：生产 CP 与 Worker 被 systemd 收养进 `vantaloom-runtime.service`（`KillMode=control-group`），`jm-prod-worker.service` 在册但 inactive。本项的运行期隔离在这里是**唯一防线**，且实测 19/19 生效；但这不改变「部署层没有防护」这个事实，需人工将进程重新纳入带 `KillMode=process` 的单元（或修正承载单元的 `KillMode`）。`jm-worker-node-main.service.d/10-killmode.conf` 已是孤儿 drop-in，应清理。
 
 <a id="memory-admission"></a>
-## 6. Linux 内存准入与 OOM 取证（FR-616）
+## 6. Linux 内存准入与 OOM 取证（FR-617）
 
 关联 FR-313、FR-317 和 [ADR-122](../../adr/122-daemon-memory-admission.md)。本节补充既有服务存活契约，覆盖手工启动、批量启动、重启与接管后的再次启动。
 

@@ -453,7 +453,7 @@ func execInstanceRebuild(ctx context.Context, deps ToolDeps, p *service.AgentPri
 	return toolOK(map[string]any{"taskId": taskID})
 }
 
-func execInstanceUpdateConfig(_ context.Context, deps ToolDeps, p *service.AgentPrincipal, action string, args map[string]any) ToolResult {
+func execInstanceUpdateConfig(ctx context.Context, deps ToolDeps, p *service.AgentPrincipal, action string, args map[string]any) ToolResult {
 	id, e := requireID(args)
 	if e != nil {
 		return toolErr(e.Error())
@@ -530,6 +530,11 @@ func execInstanceUpdateConfig(_ context.Context, deps ToolDeps, p *service.Agent
 	if v, ok := args["diskLimitMb"]; ok {
 		if n, e := toInt64(v); e == nil {
 			f.DiskLimitMB = &n
+		}
+	}
+	if deps.TestLeases != nil {
+		if err := deps.TestLeases.CheckLeaseUpdate(ctx, p, action, id, f); err != nil {
+			return toolErr(service.TestLeaseMessage(err))
 		}
 	}
 	inst, err := deps.Instance.Update(id, f)

@@ -44,8 +44,9 @@ type ApprovalAdapterWithResult func(ctx context.Context, t *model.ApprovalTicket
 
 // ApprovalExecutor 审批执行器。
 type ApprovalExecutor struct {
-	db  *gorm.DB
-	svc *ApprovalService
+	testLeases *TestLeaseService
+	db         *gorm.DB
+	svc        *ApprovalService
 	// tasks 用于承载长操作；为 nil 时退化为同步执行（仅测试/未装配场景）。
 	tasks *TaskService
 	// adapters action → 领域执行器（登记）。
@@ -55,6 +56,9 @@ type ApprovalExecutor struct {
 	// audit 审计写入。为 nil 时只跳过审计，不影响执行结论。
 	audit *AuditService
 }
+
+// SetTestLeases 在审批实际派发时重新确认租约。
+func (e *ApprovalExecutor) SetTestLeases(s *TestLeaseService) { e.testLeases = s }
 
 // SetAudit 注入审计服务（装配层调用；缺省 nil 时执行仍可用，但批准/执行不留痕）。
 func (e *ApprovalExecutor) SetAudit(a *AuditService) { e.audit = a }
@@ -165,6 +169,17 @@ func (e *ApprovalExecutor) Execute(ctx context.Context, ticketID uint) error {
 			fmt.Errorf("%w: %s", ErrApprovalNotRegistered, ticket.Action))
 	}
 
+	// 队列期间可能已换手。只在真正进入适配器时重验冻结的租约编号。
+	run := func(ctx context.Context) error {
+		claim, err := e.testLeases.beginApproved(ctx, &ticket, frozen)
+		if err != nil {
+			return err
+		}
+		defer claim.Done()
+		delete(frozen, TestLeaseReference)
+		return adapter(ctx, &ticket, frozen)
+	}
+
 	// 长操作经 RunAsync 承载：任务中心能看到，且与票据状态联动。
 	// 注意不能把 execErr 直接跨出 RunAsync——它是 fire-and-forget 的，
 	// 因此收尾（回执 + 票据终态）在 RunAsync 的 work 内部完成。
@@ -177,7 +192,7 @@ func (e *ApprovalExecutor) Execute(ctx context.Context, ticketID uint) error {
 			Detail:     "审批已批准，开始执行",
 		}, func(runCtx context.Context, stage func(int, string)) (string, error) {
 			stage(10, "执行中")
-			execErr := adapter(runCtx, &ticket, frozen)
+			execErr := run(runCtx)
 			stage(90, "收尾")
 			// 收尾在 work 内部完成，确保任务终态与票据终态一致。
 			_ = e.finish(ticketID, receiptID, execErr)
@@ -190,7 +205,7 @@ func (e *ApprovalExecutor) Execute(ctx context.Context, ticketID uint) error {
 	}
 
 	// 未装配 tasks：同步执行（仅测试场景）。
-	return e.finish(ticketID, receiptID, adapter(ctx, &ticket, frozen))
+	return e.finish(ticketID, receiptID, run(ctx))
 }
 
 // finish 写回执与票据终态（收尾集中一处，避免成功/失败两条路各写一遍）。
