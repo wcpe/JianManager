@@ -69,6 +69,7 @@ type InstanceService struct {
 	// 为 nil 时不下发，Worker 回退本地 env/默认。
 	settings   SettingsReader
 	logHolders *LogTargetHolderService
+	events     *EventService
 
 	// bgCtx/bgCancel 管理后台 Worker 委托 goroutine 的生命周期；bgWG 用于优雅关闭时 join，
 	// bgMu 保护「取消」与「登记新委托」之间的竞态（避免 WaitGroup 的 Add-after-Wait）。
@@ -99,6 +100,9 @@ type InstanceService struct {
 	// 由 main 装配阶段经 SetBeaconPush 注入，避免 service 层反向依赖装配顺序。
 	beaconPush *BeaconPushService
 }
+
+// SetEventService 注入生命周期完成通知。Worker 的进程事件可能早于面板的状态回写。
+func (s *InstanceService) SetEventService(events *EventService) { s.events = events }
 
 func (s *InstanceService) SetLogTargetHolderService(holders *LogTargetHolderService) {
 	s.logHolders = holders
@@ -2381,6 +2385,7 @@ func delegateRPCTimeout(action string, gracefulStopSeconds int32) time.Duration 
 
 // delegateToWorker 委托实例操作给 Worker Node。
 func (s *InstanceService) delegateToWorker(instance *model.Instance, action string) {
+	defer s.events.refreshInstance(instance.UUID)
 	// 捕获派发前的事实版本，迟到响应只能回写这一版本，不能覆盖新心跳或后续操作。
 	var observed model.Instance
 	if err := s.db.First(&observed, instance.ID).Error; err != nil || observed.UUID != instance.UUID || observed.NodeID != instance.NodeID {
