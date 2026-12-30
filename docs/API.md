@@ -1881,6 +1881,10 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 
 工作区管理、分支编辑、基线预览和密钥引用接口见 [GitOps 工作区契约](specs/gitops-workspace/api.md)。每个工作区绑定操作员 ID，文件写入携带 revision，`main/master` 分支拒绝推送；工作区根路径与实例运行目录、世界、备份和凭据目录隔离。密钥接口仅接受环境变量名并返回可用性，不返回环境变量值。
 
+### 受控发布与安全停服（FR-624）
+
+`POST /api/v1/gitops/safe-releases/preview` 预览单台后端停服、重启或已落盘 GitOps 批次生效，`POST /api/v1/gitops/safe-releases` 按预览摘要申请。以首次审批单号经 `GET /api/v1/gitops/safe-releases/:id` 查看执行状态。对子路径 `pause`、`retry`、`cancel`、`restore` 发起 POST 可暂停、继续、撤销或恢复，暂停以外的动作需独立复核。平台管理员人类 JWT 专用，详见 [请求、响应和错误](specs/safe-release/api.md)。
+
 ### POST /api/v1/gitops/artifact-locks
 
 - **关联 FR**：FR-599。从制品目录为指定实例锁定核心和插件版本，不上传制品、不写实例目录。

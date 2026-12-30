@@ -39,6 +39,7 @@ type Services struct {
 	// GitOpsManifest 提供 P5 不可变发布清单及验证。
 	GitOpsManifest  *gitops.ManifestService
 	TopologyRelease *service.TopologyReleaseService
+	SafeRelease     *service.SafeReleaseService
 	// GitOpsRollback 提供 P7 回退候选、回退意图和目标级状态。
 	GitOpsRollback *gitops.RollbackService
 	// NodeProxy 节点级出站代理管控；nil 时节点代理端点关闭。
@@ -428,6 +429,9 @@ func setupWithAccessLog(svcs *Services, jwtSecret string, access gin.LoggerConfi
 	}
 	if svcs.GitOpsImportDrift != nil {
 		registerGitOpsImportDrift(protected, svcs.GitOpsImportDrift, svcs.Authz, svcs.InstanceGroup, svcs.Audit)
+	}
+	if svcs.SafeRelease != nil {
+		registerSafeRelease(protected, svcs.SafeRelease, svcs.Audit)
 	}
 	if svcs.TopologyRelease != nil {
 		registerTopologyRelease(protected, svcs.TopologyRelease, svcs.Audit)
