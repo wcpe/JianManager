@@ -87,9 +87,10 @@ type SelfUpdateConfig struct {
 // SelfUpdateService 面板自更新编排。
 // CP 统一编排：检查更新（CP + 各节点版本对比）、CP 自升级、经 gRPC 令 Worker 升级、全网逐节点编排。
 type SelfUpdateService struct {
-	db   *gorm.DB
-	pool *cpgrpc.ClientPool
-	cfg  SelfUpdateConfig
+	db             *gorm.DB
+	pool           *cpgrpc.ClientPool
+	cfg            SelfUpdateConfig
+	managedByJmctl bool
 	// githubTokenFunc 运行时令牌读取器（settings.github.token 生效值），
 	// 非空返回值优先于 cfg.GitHubToken 基线；使设置面板改令牌即时生效。由 main 注入。
 	githubTokenFunc func() string
@@ -602,6 +603,9 @@ func (s *SelfUpdateService) resolveArtifact(ctx context.Context, component, goos
 // 返回 (fromVersion, toVersion, error)。替换成功后异步延迟重启，函数先返回让 HTTP 202 抵达前端。
 func (s *SelfUpdateService) UpgradeControlPlane(ctx context.Context, wantVersion string) (string, string, error) {
 	from := version.Version
+	if err := s.guardManagedSelfUpdate(); err != nil {
+		return from, "", err
+	}
 	feed, art, err := s.resolveArtifact(ctx, ComponentControlPlane, runtime.GOOS, runtime.GOARCH, wantVersion)
 	if err != nil {
 		return from, "", err

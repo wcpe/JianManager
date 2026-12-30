@@ -22,6 +22,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/wcpe/JianManager/internal/platform/managedsvc"
 )
 
 // BotState Bot 状态。
@@ -443,10 +445,12 @@ type Manager struct {
 	crashTimes       []time.Time
 	circuitOpenUntil time.Time
 	autoRestarting   bool
-	binaryPath       string
-	extraEnv         []string
-	shardIndex       int
-	transport        *grpcTransport
+	// managedResume 非空时暂停启动和重拉，取消受管停机时关闭并清空。
+	managedResume chan struct{}
+	binaryPath    string
+	extraEnv      []string
+	shardIndex    int
+	transport     *grpcTransport
 	// startFn 可注入，便于测试崩溃重放而不真实 spawn。
 	startFn func(ctx context.Context) error
 	// rootCtx 供后台自动重拉使用；Stop 时取消。
@@ -578,6 +582,10 @@ func (m *Manager) SubscribeEvents(buffer int) (<-chan *BotWorkerEvent, func()) {
 // Start 启动 Bot Worker 子进程。
 func (m *Manager) Start(ctx context.Context) error {
 	m.mu.Lock()
+	if m.managedResume != nil {
+		m.mu.Unlock()
+		return errManagedStopping
+	}
 	if m.running {
 		m.mu.Unlock()
 		return fmt.Errorf("Bot 管理器已在运行")
@@ -676,6 +684,12 @@ type grpcStartInfo struct {
 }
 
 func (m *Manager) startGRPC(ctx context.Context) error {
+	// 子进程按需拉起或自动重试时，制品和目录权限可能已与服务登记时不同。
+	if managedsvc.Enabled() && m.binaryPath != "" {
+		if err := managedsvc.ValidateBotBinary(m.binaryPath); err != nil {
+			return fmt.Errorf("受管 mcbot 启动校验失败: %w", err)
+		}
+	}
 	m.mu.Lock()
 	info, err := m.startGRPCLocked(ctx)
 	m.mu.Unlock()
@@ -683,35 +697,46 @@ func (m *Manager) startGRPC(ctx context.Context) error {
 		return err
 	}
 
-	expectedGeneration := info.generation
-	inject := func(evt *BotWorkerEvent) {
-		m.handleReaderEvent(evt, expectedGeneration)
-	}
-	unhealthy := func(reason string) {
-		slog.Warn("gRPC bot-worker 传输不健康，隔离并终止 child", "reason", reason, "generation", expectedGeneration)
-		m.mu.Lock()
-		if m.activeReaderGeneration == expectedGeneration && m.cmd == info.child && m.cmd.Process != nil {
-			_ = m.cmd.Process.Kill()
-		}
-		m.mu.Unlock()
-	}
-	transport, err := dialGRPCBotWorker(ctx, info.socketPath, info.generation, inject, unhealthy)
+	return m.attachGRPC(ctx, info, nil, "")
+}
+
+func (m *Manager) attachGRPC(ctx context.Context, info grpcStartInfo, previous *grpcTransport, epoch string) error {
+	transport, err := newGRPCBotWorker(info.socketPath, info.generation)
 	if err != nil {
 		return err
 	}
+	transport.inject = func(evt *BotWorkerEvent) { m.handleReaderEvent(evt, info.generation) }
+	transport.unhealthy = func(reason string) { m.onGRPCStreamLost(ctx, info, transport, reason) }
+	var resume *ShardEpoch
+	if previous != nil {
+		resume = &ShardEpoch{Epoch: epoch, Generation: info.generation}
+	}
+	consume, err := transport.prepareStream(ctx, resume)
+	if err != nil {
+		transport.close()
+		return err
+	}
 	m.mu.Lock()
-	if !m.running || m.stopping || m.cmd != info.child || m.activeReaderGeneration != info.generation {
+	if ctx.Err() != nil || !m.running || m.stopping || m.cmd != info.child || m.activeReaderGeneration != info.generation ||
+		m.transport != previous || (previous != nil && (m.managedResume != nil || m.capacity.WorkerEpoch != epoch)) {
 		m.mu.Unlock()
 		transport.close()
 		return fmt.Errorf("Bot Worker 启动状态已变化")
 	}
 	m.transport = transport
 	m.mu.Unlock()
+	if previous != nil {
+		previous.close()
+	}
+	go consume()
 	return nil
 }
 
 // startGRPCLocked 仅在短暂装配阶段持有 m.mu；gRPC 拨号在锁外执行。
 func (m *Manager) startGRPCLocked(ctx context.Context) (grpcStartInfo, error) {
+	if m.managedResume != nil {
+		return grpcStartInfo{}, errManagedStopping
+	}
 	if m.binaryPath == "" {
 		return grpcStartInfo{}, fmt.Errorf("未配置 bot_worker.binary")
 	}
@@ -752,6 +777,7 @@ func (m *Manager) startGRPCLocked(ctx context.Context) (grpcStartInfo, error) {
 // stdout 与 stderr 合并进取证尾巴（grpc 轨 stdout 不再是协议通道，可自由输出日志）。
 func (m *Manager) spawnGRPCLocked(ctx context.Context, binaryPath string, args []string) (*tailBuffer, error) {
 	cmd := exec.CommandContext(ctx, binaryPath, args...)
+	prepareManagedChild(cmd)
 	if len(m.extraEnv) > 0 {
 		cmd.Env = append(os.Environ(), m.extraEnv...)
 	}
@@ -928,7 +954,10 @@ func (m *Manager) runAutoRestart(ctx context.Context) {
 		if start == nil {
 			start = m.Start
 		}
-		if err := start(ctx); err != nil {
+		if err := m.whenManagedResumed(ctx, func() error { return start(ctx) }); err != nil {
+			if ctx.Err() != nil {
+				return
+			}
 			// 已在运行时视为可继续等 ready。
 			if !strings.Contains(err.Error(), "已在运行") {
 				slog.Warn("自动重拉 Bot Worker 失败", "attempt", attempt+1, "error", err)
@@ -978,9 +1007,13 @@ func (m *Manager) replayDesiredRunning(ctx context.Context) error {
 		requestID := fmt.Sprintf("replay-%s-%d", epoch, batchOrdinal)
 		idempotencyKey := fmt.Sprintf("replay:%s:%d", epoch, batchOrdinal)
 		batchID := fmt.Sprintf("replay-batch-%s-%d", epoch, batchOrdinal)
-		if _, err := m.sendRequest(ctx, requestID, CreateBotsCommand{
+		cmd := CreateBotsCommand{
 			Cmd: "create-bots", RequestID: requestID, BatchID: batchID,
 			IdempotencyKey: idempotencyKey, Bots: chunk,
+		}
+		if err := m.whenManagedResumed(ctx, func() error {
+			_, err := m.sendRequest(ctx, requestID, cmd)
+			return err
 		}); err != nil {
 			errs = append(errs, err)
 		}
@@ -1084,7 +1117,11 @@ func (m *Manager) hasWriterLocked() bool {
 // sendCommand 向 Bot Worker 发送命令。
 func (m *Manager) sendCommand(cmd interface{}) error {
 	m.mu.Lock()
-	if !m.running || !m.hasWriterLocked() {
+	if _, creating := cmd.(CreateBotsCommand); creating && m.managedResume != nil {
+		m.mu.Unlock()
+		return errManagedStopping
+	}
+	if !m.running || m.stopping || !m.hasWriterLocked() {
 		m.mu.Unlock()
 		return fmt.Errorf("Bot Worker 未运行")
 	}
@@ -1100,7 +1137,11 @@ func (m *Manager) sendRequest(ctx context.Context, requestID string, cmd interfa
 		return nil, fmt.Errorf("requestId 不能为空")
 	}
 	m.mu.Lock()
-	if !m.running || !m.hasWriterLocked() {
+	if _, creating := cmd.(CreateBotsCommand); creating && m.managedResume != nil {
+		m.mu.Unlock()
+		return nil, errManagedStopping
+	}
+	if !m.running || m.stopping || !m.hasWriterLocked() {
 		m.mu.Unlock()
 		return nil, fmt.Errorf("Bot Worker 未运行")
 	}

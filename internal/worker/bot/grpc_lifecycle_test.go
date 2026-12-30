@@ -39,7 +39,9 @@ func TestEventStreamOutlivesDialTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		failed := make(chan string, 1)
 		transport := &grpcTransport{client: streamClient{}, unhealthy: func(reason string) { failed <- reason }}
-		require.NoError(t, transport.startStream(t.Context()))
+		consume, err := transport.prepareStream(t.Context(), nil)
+		require.NoError(t, err)
+		go consume()
 		defer transport.close()
 		time.Sleep(2 * grpcDialTimeout)
 		synctest.Wait()
@@ -57,7 +59,9 @@ func TestEventStreamParentShutdownDoesNotReportFailure(t *testing.T) {
 		failed := make(chan string, 1)
 		transport := &grpcTransport{client: streamClient{}, unhealthy: func(reason string) { failed <- reason }}
 		defer transport.close()
-		require.NoError(t, transport.startStream(ctx))
+		consume, err := transport.prepareStream(ctx, nil)
+		require.NoError(t, err)
+		go consume()
 		cancel()
 		synctest.Wait()
 		require.Empty(t, failed)
@@ -72,7 +76,10 @@ func TestEventStreamDialCancellationAndTimeout(t *testing.T) {
 			dialing := make(chan struct{})
 			transport := &grpcTransport{client: streamClient{dialing: dialing}}
 			done := make(chan error, 1)
-			go func() { done <- transport.startStream(ctx) }()
+			go func() {
+				_, err := transport.prepareStream(ctx, nil)
+				done <- err
+			}()
 			<-dialing
 			start := time.Now()
 			if cancelParent {

@@ -47,8 +47,7 @@ func (p *PIDFile) ExitReceipt() *PIDFile { return NewPIDFile(p.path + ".exited")
 // **必须原子写**（临时文件 + rename）：PID 文件会被写入**两次**——wrapper 监听就绪后写
 // 「wrapper_pid + socket」，Java 拉起后再补写 java_pid（见 wrapper.go 的两次调用）。
 // 裸 os.WriteFile 是「截断 → 写入」，中间存在文件长度 0 或半截 JSON 的窗口；此刻若读到，
-// ReadRecord 会返回解析错误，而 RecoverDaemonInstances 对解析失败记录的处理是
-// **删除 PID 文件并跳过**——一个正在服务的实例就被静默移出账本，再也不会被接管。
+// ReadRecord 会返回解析错误，恢复时须保留未核实的现场，阻止将此节点误判为空载。
 // rename 在同一文件系统内是原子的，读者要么看到旧记录、要么看到新记录，永不会看到半截。
 func (p *PIDFile) WriteRecord(rec PIDRecord) error {
 	return p.writeRecord(rec, renamePIDFile)
@@ -90,7 +89,7 @@ func (p *PIDFile) Write(pid int) error {
 // writeFileAtomic 以「同目录临时文件 + fsync + rename」方式原子替换文件内容。
 //
 // 为何不用 os.WriteFile：它会先截断再写入，读者在窗口内会看到空文件或半截内容。
-// 对 PID 文件而言这个窗口有真实代价——解析失败即被当成脏记录删除（见 WriteRecord 注释）。
+// 对 PID 文件而言这个窗口有真实代价——解析失败会阻断对应实例的恢复和受管停机。
 // rename 在同目录（同一文件系统）内原子生效，读者只会看到完整的旧内容或完整的新内容。
 func writeFileAtomic(path string, data []byte, perm os.FileMode, replace func(string, string) error) error {
 	dir := filepath.Dir(path)

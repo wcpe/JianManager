@@ -1,39 +1,61 @@
-// Command jmctl 是 JianManager 的紧急控制台 CLI。
-//
-// 当 Control Plane 与 Worker Node 同时不可用时，daemon wrapper 仍托管着运行中的
-// 游戏服进程，并在本机暴露一个 Unix Socket / Windows 命名管道（二进制帧协议）。jmctl 绕过整个
-// 栈、纯本机、依赖极少地直连该 socket，做「最后一公里」运维：观察控制台输出、发指令、优雅停服 /
-// 强杀。它只链 internal/worker/daemon 帧协议包，不引入 gRPC / 数据库 / Worker 服务 / CP。
-//
-// 安全模型：纯本机、无网络面、不额外鉴权——能在本机读写守护进程 socket 即等同
-// 宿主级运维权限。浏览器/网络永不直触该 socket 的架构不变量不变。
+// Command jmctl 管理本机面板、节点和独立运行的游戏守护进程。
+// 安装、检查更新和升级可访问发行站点。应急控制台始终通过本机 daemon 协议工作。
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
+	"slices"
 
 	"github.com/wcpe/JianManager/internal/version"
 )
 
-// usage 打印命令总览。
 func usage() {
-	fmt.Fprint(os.Stderr, `jmctl — JianManager 紧急控制台（本机直连守护进程，CP/Worker 不可用时应急用）
+	fmt.Fprint(os.Stderr, `jmctl — JianManager 本机安装与管理
 
-用法:
-  jmctl list      [--data-dir DIR]                        列出本机全部 daemon 实例
-  jmctl emergency [--instance <uuid 前缀>] [--data-dir DIR] 交互式紧急终端（Ctrl+C 优雅停服，连按两次强杀）
-  jmctl stop      <uuid 前缀> [--data-dir DIR]             单发优雅停服后退出
-  jmctl kill      <uuid 前缀> [--data-dir DIR]             单发强制终止后退出
-  jmctl server status [--data-dir DIR] [--json]            本机部署概况（目录/配置/实例/占用）
+  jmctl                                   打开安装向导或管理菜单
+  jmctl install [all|cp|worker] [--dir DIR] [--source DIR|--online] [--apply]
+    默认安装到当前用户的数据目录。jmctl path 可查看默认路径。
+    --scope system|user（Linux 非 root 默认为 user） --grpc-bind IP
+    --name NAME --cp HOST:PORT --ws-port N --http-port N --grpc-port N
+    --grpc-tls --grpc-tls-cert-file FILE --grpc-tls-key-file FILE
+    --grpc-tls-ca-file FILE --grpc-tls-server-name NAME --mcbot FILE
+    --no-autostart --version VERSION --base-url URL
+    未指定来源时，full 使用内嵌制品，轻量版在线取件。--apply 注册服务并启动面板。
+  jmctl status|doctor [--dir DIR] [--name NAME] [--json]
+  jmctl info|open|users|reset-password [--dir DIR]  本机面板信息与账户维护
+  jmctl check-update [--dir DIR] [--source DIR] [--version VERSION]
+  jmctl upgrade|update|rollback [cp|worker] [--dir DIR] [--name NAME] [--dry-run]
+    升级可指定 --source DIR 或 --version VERSION，回滚使用本地保留版本。
+  jmctl import --dir OLD [--destination DIR] [--source DIR] [--yes] [--apply]
+  jmctl backup [list] [--dir DIR] [--output DIR]    含敏感数据，仅限本机保管
+  jmctl restore --from DIR [--dir DIR] [--yes]      停服后校验恢复
+  jmctl start|restart|enable|disable [--dir DIR] [--yes --expected-plan HASH]
+  jmctl stop --all [--dir DIR] [--yes --expected-plan HASH]  批量操作默认预览
+  jmctl logs [cp|worker] [--name NAME] [-f]
+  jmctl cp|worker config show|check|set|restore [--dir DIR] [--name NAME]
+  jmctl cp|worker install|apply|enable|disable|status|start|stop|restart
+    变更前核对 --dir DIR、--name NAME，apply --dry-run 只预览
+  jmctl cp open [--dir DIR]
+  jmctl worker list [--dir DIR]
+  jmctl worker enroll [--dir DIR] [--name NAME] [--token-stdin]
+  jmctl worker fix-tls --dir DIR --name NAME --grpc-tls-ca-file FILE
+    [--grpc-tls-server-name HOST] [--yes]  预览或修正尚未注册的同机节点 TLS 信任
+  jmctl worker stop|restart [--preview --json] [--accept-impact FINGERPRINT]
+  jmctl cp|worker logs [--lines N] [-f]
+  jmctl cp|worker repair [--source DIR]     同版修复
+  jmctl cp|worker uninstall --yes            解除服务并保留数据
+  jmctl bot status [--dir DIR --name NAME | --config FILE] [--sha256 HEX] [--json]
+  jmctl impact --evidence FILE|- [--json]   仅离线分析，不能授权服务停机
 
-所有 <uuid 前缀> 支持唯一前缀补全（类 docker/git 短 ID）。
-数据根定位（PID 目录 = 数据根/var/servers，与 Worker 实际写入路径对齐）：
-  --data-dir > $JIANMANAGER_DATA_DIR > 可执行文件上溯找 data/ > ./data
-  --pid-dir 保留为 --data-dir 的兼容别名（直指 PID 目录亦可）
-
-  jmctl --version                                         显示版本号
+本机应急（支持 --dir DIR --worker NAME、--data-dir DIR 或 --pid-dir DIR）
+  jmctl list
+  jmctl emergency [--instance UUID]
+  jmctl stop|kill UUID                      单个实例，支持唯一前缀
+  jmctl server status [--data-dir DIR] [--disk] [--json]
+  jmctl --version
 `)
 }
 
@@ -44,45 +66,129 @@ func newFlagSet(name string) *flag.FlagSet {
 	return fs
 }
 
-func main() {
-	// 版本先于一切解析。应急场景里「手上这份是哪个版本」直接影响能否对上
-	// 目标 daemon 的帧协议，且发行产物的冒烟校验正是靠它自证身份。
-	if version.Requested(os.Args[1:]) {
+var (
+	errReported = errors.New("已显示失败详情")
+	errContinue = errors.New("需要继续操作")
+	errRefused  = errors.New("拒绝变更")
+	errPartial  = errors.New("部分完成")
+	errUsage    = errors.New("参数无效")
+)
+
+func main() { os.Exit(runCLI(os.Args[1:])) }
+
+func runCLI(args []string) int {
+	if version.Requested(args) {
 		fmt.Println(version.Version)
-		return
+		return 0
 	}
-
-	if len(os.Args) < 2 {
+	if len(args) == 0 {
+		if !isInteractiveTerminal(os.Stdin) || !isInteractiveTerminal(os.Stdout) {
+			usage()
+			return 2
+		}
+		if err := runJmctlInteractive(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return 0
+	}
+	sub, args := args[0], args[1:]
+	if sub == "--help" || sub == "help" || sub == "-h" {
 		usage()
-		os.Exit(2)
+		return 0
 	}
-
-	sub := os.Args[1]
-	args := os.Args[2:]
-
 	var err error
+	legacy := true
 	switch sub {
 	case "list":
 		err = runList(args)
 	case "emergency":
 		err = runEmergency(args)
 	case "stop":
-		err = runStop(args)
+		if len(args) > 0 && args[0] == "--all" {
+			legacy = false
+			err = runFleetCommand(sub, args[1:])
+		} else {
+			err = runStop(args)
+		}
 	case "kill":
 		err = runKill(args)
 	case "server":
 		err = runServer(args)
-	case "-h", "--help", "help":
-		usage()
-		return
 	default:
-		fmt.Fprintf(os.Stderr, "未知子命令: %s\n\n", sub)
-		usage()
-		os.Exit(2)
+		legacy = false
+		if slices.Contains(args, "--help") || slices.Contains(args, "-h") {
+			usage()
+			return 0
+		}
+		err = runManagedCommand(sub, args)
 	}
+	if err == nil {
+		return 0
+	}
+	code := 1
+	if !legacy {
+		switch {
+		case errors.Is(err, errPartial):
+			code = 5
+		case errors.Is(err, errRefused), errors.Is(err, ErrServiceNotManaged), errors.Is(err, ErrServicePermission):
+			code = 4
+		case errors.Is(err, errContinue):
+			code = 3
+		case errors.Is(err, errUsage):
+			code = 2
+		}
+	}
+	if !errors.Is(err, errReported) {
+		if !legacy && slices.Contains(args, "--json") {
+			_ = printJSONValue(map[string]any{"schemaVersion": 1, "operation": sub, "result": "error", "error": err.Error(), "exitCode": code})
+		} else {
+			fmt.Fprintln(os.Stderr, "错误:", err)
+		}
+	}
+	return code
+}
 
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "错误: %v\n", err)
-		os.Exit(1)
+func runManagedCommand(sub string, args []string) error {
+	switch sub {
+	case "status", "doctor":
+		return runOverview("", args, sub == "doctor")
+	case "impact":
+		return runJmctlImpact(args)
+	case "bot":
+		return runJmctlBot(args)
+	case "install":
+		return runJmctlInstall(args)
+	case "path":
+		return printInstallPath(args)
+	case "start", "restart", "enable", "disable":
+		return runFleetCommand(sub, args)
+	case "stop":
+		if len(args) > 0 && args[0] == "--all" {
+			return runFleetCommand(sub, args[1:])
+		}
+		return errUsage
+	case "logs", "config":
+		role := "control-plane"
+		if len(args) > 0 && (args[0] == "worker" || args[0] == "cp") {
+			role, args = args[0], args[1:]
+		}
+		return runJmctlComponent(role, append([]string{sub}, args...))
+	case "open", "info", "users", "reset-password":
+		return runJmctlComponent("control-plane", append([]string{sub}, args...))
+	case "check-update":
+		return runCheckUpdate(args)
+	case "upgrade", "update", "rollback":
+		return runUpgrade("", sub, args)
+	case "import":
+		return runImport(args)
+	case "backup", "restore":
+		return runBackup(sub, args)
+	case "repair":
+		return runRepair("", args)
+	case "cp", "worker":
+		return runJmctlComponent(sub, args)
+	default:
+		return fmt.Errorf("%w，请执行 jmctl --help 查看可用命令", errUsage)
 	}
 }

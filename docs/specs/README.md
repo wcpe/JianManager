@@ -29,3 +29,7 @@
 4. 交付后归并回项目级文档（见上）。
 
 > spec 是中频文档：开发期动、交付后基本不动。涉及架构决策时在 spec 里**引用** ADR 编号，不重复决策正文。
+
+## 待评审的规格
+
+- **jmctl 本机部署与服务管理（第一版）** · [需求与验收](jmctl-local-management/spec.md) · [详细设计](jmctl-local-management/design.md)

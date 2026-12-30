@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"log/slog"
 	"net"
@@ -13,10 +15,10 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
-	"os/signal"
+	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
+	"unicode/utf8"
 
 	// M4：内嵌 IANA 时区库。`/metrics/players/trend` 的 `tz` 参数依赖
 	// `time.LoadLocation`，而官方容器镜像（alpine）不带 tzdata，systemd/裸机也可能缺
@@ -25,8 +27,10 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/jhump/grpctunnel/tunnelpb"
+	"golang.org/x/term"
 	"google.golang.org/grpc"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 
 	"github.com/wcpe/JianManager/internal/controlplane/config"
 	"github.com/wcpe/JianManager/internal/controlplane/database"
@@ -39,9 +43,11 @@ import (
 	"github.com/wcpe/JianManager/internal/controlplane/router"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
 	"github.com/wcpe/JianManager/internal/controlplane/topology"
+	"github.com/wcpe/JianManager/internal/localipc"
 	"github.com/wcpe/JianManager/internal/platform/dataroot"
 	"github.com/wcpe/JianManager/internal/platform/grpctransport"
 	"github.com/wcpe/JianManager/internal/platform/httpclient"
+	"github.com/wcpe/JianManager/internal/platform/managedsvc"
 	"github.com/wcpe/JianManager/internal/version"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
@@ -120,21 +126,18 @@ func recoverConnectedBotFleetSubscriptions(ctx context.Context, execution *servi
 
 // runControlPlaneServer 启动 HTTP 服务并阻塞至收到退出信号或 run 返回。
 //
-// 与 Worker 对齐（apps/worker/main.go 的 signal.Notify + closeProcessLogger）：
+// 与 Worker 对齐，取消进程时收尾并关闭日志。
 // 此前 CP 没有任何 signal 处理，SIGTERM 走默认处理直接杀进程，于是：
 //   - closePlatformLogger 全仓零调用——rollog.Writer.Close 里「等后台 gzip 收尾」
 //     那段永不执行，退出时会留下未压缩的 .gz.tmp（下次启动 sweepOrphanTmp 补压，
 //     数据不丢，但“退出时不留未压缩档”的承诺落空）；
 //   - HTTP 服务没有优雅关闭，在途请求被直接切断。
-//
-// sigCh 作为参数而非函数内创建：测试需要在不向自身进程发信号的前提下
-// 验证「收到退出信号后 closeLogger 被调用」——这是本次修复的唯一可观测契约。
 func runControlPlaneServer(
 	run func() error,
 	shutdown func(context.Context) error,
 	closeSubscriptions func(),
 	closeLogger func(),
-	sigCh <-chan os.Signal,
+	ctx context.Context,
 ) error {
 	errCh := make(chan error, 1)
 	go func() { errCh <- run() }()
@@ -156,8 +159,8 @@ func runControlPlaneServer(
 		// 旧实现只在 err != nil 时关 subscriptions，日志则从未关过。
 		finish()
 		return err
-	case sig := <-sigCh:
-		slog.Info("收到退出信号，正在关闭", "signal", sig)
+	case <-ctx.Done():
+		slog.Info("收到退出请求，正在关闭")
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if shutdown != nil {
@@ -170,46 +173,128 @@ func runControlPlaneServer(
 	}
 }
 
-// registerShutdownSignals 注册 CP 的退出信号（与 Worker 同口径：SIGINT/SIGTERM）。
-func registerShutdownSignals() (<-chan os.Signal, func()) {
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-	return sigCh, func() { signal.Stop(sigCh) }
-}
-
 func main() {
 	if version.Requested(os.Args[1:]) {
 		fmt.Println(version.Version)
 		return
 	}
 	if len(os.Args) > 1 && os.Args[1] == "reset-password" {
-		runResetPassword(os.Args[2:])
+		if err := runResetPassword(os.Args[2:], os.Stdin, os.Stdout); err != nil {
+			log.Fatal(err)
+		}
 		return
 	}
+	os.Exit(managedsvc.Run(runControlPlane, closePlatformLogger))
+}
+
+// 只在受管面板内注入密钥，配置解析后立即清除，避免后续子进程继承。
+func loadControlPlaneConfig(cfgPath string) (*config.Config, error) {
+	if managedsvc.Enabled() {
+		if !filepath.IsAbs(cfgPath) {
+			return nil, fmt.Errorf("受管面板缺少指定的配置文件")
+		}
+		keyPath := filepath.Join(os.Getenv(managedsvc.WorkDirEnv), "data", "etc", "jmctl-jwt.key")
+		st, err := os.Lstat(keyPath)
+		if err != nil {
+			return nil, fmt.Errorf("读取面板密钥失败: %w", err)
+		}
+		if !st.Mode().IsRegular() || st.Size() < 1 || st.Size() > 4096 {
+			return nil, fmt.Errorf("受管面板密钥文件无效")
+		}
+		key, err := os.ReadFile(keyPath)
+		if err != nil {
+			return nil, fmt.Errorf("读取面板密钥失败: %w", err)
+		}
+		secret := string(key)
+		// 导入保留原密钥的每个字节，不能修剪空格或重新编码，否则会吊销既有会话。
+		if len(secret) > 4096 || strings.ContainsAny(secret, "\x00\r\n") || config.ValidateJWTSecret(secret, false) != nil {
+			return nil, fmt.Errorf("受管面板密钥格式无效")
+		}
+		if err := os.Setenv("JIANMANAGER_JWT_SECRET", secret); err != nil {
+			return nil, fmt.Errorf("注入面板密钥失败: %w", err)
+		}
+		defer os.Unsetenv("JIANMANAGER_JWT_SECRET")
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil || !managedsvc.Enabled() {
+		return cfg, err
+	}
+	if err := validateManagedPanelDatabase(cfgPath, cfg.Database); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+var errManagedPanelDatabase = errors.New("面板数据库与受管数据根不匹配")
+
+// 受管服务和本机账号命令必须落在快照使用的同一数据库。验证环境覆盖后的
+// 生效值，且在 database.New 创建目录、打开库或执行迁移之前完成。
+func validateManagedPanelDatabase(cfgPath string, db config.DatabaseConfig) error {
+	work := os.Getenv(managedsvc.WorkDirEnv)
+	data := os.Getenv(dataroot.EnvVar)
+	path := filepath.Join(data, "jianmanager.db")
+	if !filepath.IsAbs(work) || cfgPath != filepath.Join(work, "control-plane.yml") ||
+		data != filepath.Join(work, "data") || db.Driver != "sqlite" || db.DSN != path ||
+		strings.ContainsAny(path, "?#") {
+		return errManagedPanelDatabase
+	}
+	if info, err := os.Lstat(data); err != nil || !info.IsDir() {
+		return errManagedPanelDatabase
+	}
+	st, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil // 仅服务首次启动可以创建新库，账号命令另行要求已有库。
+	}
+	if err != nil || !st.Mode().IsRegular() {
+		return errManagedPanelDatabase
+	}
+	if st.Size() == 0 {
+		return fmt.Errorf("%w: 现有数据库为空文件，请核实备份后恢复", errManagedPanelDatabase)
+	}
+	return nil
+}
+
+// 仅受管服务可限定 gRPC 的监听 IP。未配置时沿用全部接口，HTTP 地址独立配置。
+func controlPlaneGRPCAddress(port int) (string, error) {
+	host := ""
+	if managedsvc.Enabled() {
+		host = os.Getenv("JIANMANAGER_JMCTL_GRPC_BIND")
+		if host != "" && net.ParseIP(host) == nil {
+			return "", errors.New("受管 gRPC 监听地址必须为 IP")
+		}
+	}
+	return net.JoinHostPort(host, fmt.Sprint(port)), nil
+}
+
+func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 	cfgPath := ""
 	if len(os.Args) > 1 {
 		cfgPath = os.Args[1]
 	}
-	cfg, err := config.Load(cfgPath)
+	cfg, err := loadControlPlaneConfig(cfgPath)
 	if err != nil {
-		log.Fatalf("加载配置失败: %v", err)
+		return fmt.Errorf("加载配置失败: %w", err)
 	}
 	if err := config.ValidateJWTSecret(cfg.JWT.Secret, cfg.Server.DevMode); err != nil {
-		log.Fatalf("JWT 配置无效: %v", err)
+		return fmt.Errorf("JWT 配置无效: %w", err)
 	}
 	if err := config.ValidateBeaconConfig(cfg.Beacon); err != nil {
-		log.Fatalf("Beacon 协同配置无效: %v", err)
+		return fmt.Errorf("Beacon 协同配置无效: %w", err)
 	}
 	if err := config.ValidateLogExportConfig(cfg.LogExport); err != nil {
-		log.Fatalf("日志导出配置无效: %v", err)
+		return fmt.Errorf("日志导出配置无效: %w", err)
+	}
+	grpcAddr, err := controlPlaneGRPCAddress(cfg.GRPC.Port)
+	if err != nil {
+		return err
 	}
 	trustedNetworks, err := grpctransport.ParseTrustedCIDRs(cfg.GRPC.TrustedCIDRs)
 	if err != nil {
-		log.Fatalf("gRPC 可信网段配置无效: %v", err)
+		return fmt.Errorf("gRPC 可信网段配置无效: %w", err)
 	}
 	grpcServerOptions, err := cfg.GRPC.TLS.ServerOptions()
 	if err != nil {
-		log.Fatalf("gRPC TLS 配置无效: %v", err)
+		return fmt.Errorf("gRPC TLS 配置无效: %w", err)
 	}
 	// 在数据和网络服务初始化前验证整份动作策略，不带着部分规则启动。
 	actionRules := make([]service.BusinessActionPolicyRule, 0, len(cfg.BusinessActionPolicy))
@@ -218,7 +303,7 @@ func main() {
 	}
 	businessActionPolicy, err := service.NewBusinessActionPolicy(actionRules)
 	if err != nil {
-		log.Fatalf("business_action_policy 配置无效: %v", err)
+		return fmt.Errorf("business_action_policy 配置无效: %w", err)
 	}
 
 	// 日志装配：stdout 之外再写一份自轮转文件（见 process_log.go）。
@@ -231,23 +316,26 @@ func main() {
 	// 启动时按 yaml/env 基线构造；settings 服务就绪后再据 DB 覆盖重建（优先级 DB > yaml > env）。
 	artifactPolicy, err := httpclient.NewArtifactPolicy(cfg.ArtifactDownloadHosts)
 	if err != nil {
-		log.Fatalf("制品下载白名单配置无效: %v", err)
+		return fmt.Errorf("制品下载白名单配置无效: %w", err)
 	}
 	outboundProvider, err := httpclient.NewProvider(cfg.Proxy)
 	if err != nil {
-		log.Fatalf("初始化出站代理客户端失败 (proxy=%s): %v", httpclient.Sanitize(cfg.Proxy.URL), err)
+		return fmt.Errorf("初始化出站代理客户端失败 (proxy=%s): %w", httpclient.Sanitize(cfg.Proxy.URL), err)
 	}
 	if cfg.Proxy.URL != "" {
 		slog.Info("出站代理已启用", "proxy", httpclient.Sanitize(cfg.Proxy.URL), "noProxy", cfg.Proxy.NoProxy)
 	}
 
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	db, err := database.New(cfg.Database)
 	if err != nil {
-		log.Fatalf("连接数据库失败: %v", err)
+		return fmt.Errorf("连接数据库失败: %w", err)
 	}
 
-	if err := database.AutoMigrate(db); err != nil {
-		log.Fatalf("数据库迁移失败: %v", err)
+	if err := database.AutoMigrate(db.WithContext(ctx)); err != nil {
+		return fmt.Errorf("数据库迁移失败: %w", err)
 	}
 	if err := service.RecoverInterruptedProvisions(db); err != nil {
 		log.Fatalf("恢复未完成的搭建任务失败: %v", err)
@@ -259,7 +347,7 @@ func main() {
 	// 解析并初始化项目自包含数据根（CP 拥有制品库 var/artifacts）。
 	root, err := dataroot.Init(os.Getenv(dataroot.EnvVar))
 	if err != nil {
-		log.Fatalf("初始化数据根失败: %v", err)
+		return fmt.Errorf("初始化数据根失败: %w", err)
 	}
 	slog.Info("数据根就绪", "dataDir", root.Base())
 
@@ -269,7 +357,7 @@ func main() {
 	// 解析失败 fail-fast：WS 密钥不可用则终端/监控必坏，且绝不回退 jwt.secret 掩盖问题。
 	wsTokenSecret, wsSecretSource, err := service.ResolveWSTokenSecret(cfg.JWT.WSSecret, cfg.Server.DevMode, root.Abs("etc/ws-token-secret.key"))
 	if err != nil {
-		log.Fatalf("初始化 WS 令牌密钥失败: %v", err)
+		return fmt.Errorf("初始化 WS 令牌密钥失败: %w", err)
 	}
 	switch wsSecretSource {
 	case service.WSTokenSecretSourceGenerated:
@@ -281,13 +369,14 @@ func main() {
 	}
 
 	authSvc := service.NewAuthService(db, cfg.JWT)
+
 	userSvc := service.NewUserService(db)
 	groupSvc := service.NewGroupService(db)
 	nodeSvc := service.NewNodeService(db)
 	pool := cpgrpc.NewClientPool()
 	botLoadSvcs, err := assembleBotLoadServices(db, pool, cfg.JWT.Secret)
 	if err != nil {
-		log.Fatalf("初始化 Bot 分布式负载服务失败: %v", err)
+		return fmt.Errorf("初始化 Bot 分布式负载服务失败: %w", err)
 	}
 	defer botLoadSvcs.subscriptions.Close()
 	if botLoadSvcs.freshness != nil {
@@ -452,7 +541,7 @@ func main() {
 	// 面板平台视图读文件尾部。
 	assetSvc := service.NewAssetService(db, root)
 	artifactCatalogSvc := service.NewArtifactCatalogService(assetSvc)
-	if err := artifactCatalogSvc.CheckLocalAssets(context.Background()); err != nil {
+	if err := artifactCatalogSvc.CheckLocalAssets(ctx); err != nil {
 		slog.Warn("服务端制品本地可用性检查未完成，登记时仍会校验文件", "error", err)
 	}
 	// 制品入库下载（如服务端核心 IngestFromURL）经进程级出站代理。
@@ -467,7 +556,7 @@ func main() {
 	githubReleaseProvider := service.NewGitHubReleaseArtifactProvider(outboundProvider.Client, cfg.Update.GitHubToken)
 	artifactVersionSvc.SetProvider(model.ArtifactProviderGitHubRelease, githubReleaseProvider)
 	if _, _, err := artifactVersionSvc.EnsureDefaultServerProbe(); err != nil {
-		log.Fatalf("初始化 ServerProbe 制品版本库失败: %v", err)
+		return fmt.Errorf("初始化 ServerProbe 制品版本库失败: %w", err)
 	}
 	// 运行时与制品全局页聚合：跨节点 JDK 矩阵 + 引用实例 + 制品占用/去重/冷热。
 	runtimeAssetsSvc := service.NewRuntimeAssetsService(db)
@@ -490,7 +579,7 @@ func main() {
 		oauthIssuer = fmt.Sprintf("http://localhost:%d", cfg.Server.Port)
 	}
 	if u, err := url.Parse(oauthIssuer); err != nil || u.Scheme == "" || u.Host == "" {
-		log.Fatalf("oauth.issuer_url 必须是带 scheme 与 host 的绝对地址: %q", oauthIssuer)
+		return fmt.Errorf("oauth.issuer_url 必须是带 scheme 与 host 的绝对地址: %q", oauthIssuer)
 	}
 	oauthSvc := service.NewOAuthService(db, cfg.JWT.Secret, oauthIssuer)
 	// Agent 流式传输票据：MCP 不承载大文件字节，改签发短时单用途票据换取数据面。
@@ -498,8 +587,7 @@ func main() {
 	agentTransferSvc, err := service.NewAgentTransferTicketService(
 		service.DeriveAgentTransferTicketSecret([]byte(cfg.JWT.Secret)), agentTokenSvc, nil)
 	if err != nil {
-		slog.Error("初始化 Agent 传输票据服务失败", "error", err)
-		return
+		return fmt.Errorf("初始化 Agent 传输票据服务失败: %w", err)
 	}
 	// Agent 调用流水：读+写 Ops；默认保留 14 天；供 MCP 复用 Record。
 	agentCallLogSvc := service.NewAgentCallLogService(db)
@@ -531,6 +619,7 @@ func main() {
 	// 用持有者注入，使全局代理改动运行时即时生效（CP「检查更新」立即走新代理）。
 	selfUpdateSvc.SetHTTPClientProvider(outboundProvider.Client)
 	selfUpdateSvc.SetArtifactPolicy(artifactPolicy)
+	selfUpdateSvc.SetManagedByJmctl(strings.TrimSpace(os.Getenv("JIANMANAGER_JMCTL_MANAGED")) == "1")
 	// 内嵌 Worker 资产装配：安装/升级同版本 Worker 优先取内嵌、不出网。
 	// service 不隐式读 go:embed（测试与构建环境解耦），真实现由此处装配；
 	// 未注入（make embed-worker 未跑）时回退 缓存/远程 链路，打点便于排障。
@@ -555,8 +644,7 @@ func main() {
 	if err != nil {
 		if strings.TrimSpace(cfg.ClientDist.KeyEncSecret) != "" {
 			// 注入了非法 env 密钥：配错快失败，让运维即时修正。
-			slog.Error("初始化拉取密钥加密器失败", "error", err)
-			return
+			return fmt.Errorf("初始化拉取密钥加密器失败: %w", err)
 		}
 		// 自动生成/持久化失败：密钥不可查看，其余功能正常；记录真实原因便于排障。
 		slog.Warn("拉取密钥加密密钥自动生成/持久化失败，降级为不可查看；可检查数据根 etc/ 目录权限或经 JIANMANAGER_CLIENT_KEY_ENC_SECRET 注入密钥", "path", keyEncPath, "error", err)
@@ -1284,7 +1372,7 @@ func main() {
 	if len(cfg.Beacon.TopologyNamespaces) > 0 {
 		client, err := topology.NewClient(cfg.Beacon.Endpoint, cfg.Beacon.TopologyToken, outboundProvider.Client)
 		if err != nil {
-			log.Fatalf("拓扑发布配置无效: %v", err)
+			return fmt.Errorf("拓扑发布配置无效: %w", err)
 		}
 		topologyRelease = service.NewTopologyReleaseService(db, gitOpsManifestSvc, approvalSvc, authzSvc, client, cfg.Beacon.TopologyNamespaces)
 		topologyRelease.SetTestLeases(testLeases)
@@ -1492,7 +1580,7 @@ func main() {
 		eventSvc.StartWorkerStream(nodeUUID)
 		// 玩家事件流（探针经反向 WS 上报）同步订阅。
 		playerEventSvc.StartWorkerStream(nodeUUID)
-		if err := recoverConnectedBotFleetSubscriptions(context.Background(), botLoadSvcs.execution, pool, nodeUUID); err != nil {
+		if err := recoverConnectedBotFleetSubscriptions(ctx, botLoadSvcs.execution, pool, nodeUUID); err != nil {
 			slog.Warn("恢复 Worker 的 Bot Fleet 订阅失败", "nodeUUID", nodeUUID, "error", err)
 		}
 	}
@@ -1551,88 +1639,172 @@ func main() {
 	workerpb.RegisterWorkerServiceServer(grpcServer, grpcHandler)
 	tunnelpb.RegisterTunnelServiceServer(grpcServer, tunnelReg.Service())
 
-	grpcAddr := fmt.Sprintf(":%d", cfg.GRPC.Port)
+	httpSrv := &http.Server{Addr: addr, Handler: r}
+	return serveControlPlane(ctx, shutdown, httpSrv, grpcServer, grpcAddr, root.Base(), authSvc.SetupRequired, func() {
+		if err := recoverConnectedBotFleetSubscriptions(ctx, botLoadSvcs.execution, pool); err != nil {
+			slog.Warn("恢复已连接 Worker 的 Bot Fleet 订阅失败", "error", err)
+		}
+		cpgrpc.StartOfflineDetector(db)
+	})
+}
+
+// 两个监听都成功后才开放本机就绪查询。任一服务意外退出时也要撤销就绪并关闭另一端。
+func serveControlPlane(ctx context.Context, shutdown context.CancelFunc, httpSrv *http.Server, grpcServer *grpc.Server, grpcAddr, dataRoot string, setupRequired func() (bool, error), onStart func()) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	grpcListener, err := net.Listen("tcp", grpcAddr)
 	if err != nil {
-		slog.Error("监听 gRPC 端口失败", "error", err)
-		return
+		return fmt.Errorf("监听 gRPC 端口失败: %w", err)
 	}
+	defer grpcListener.Close()
+	httpListener, err := net.Listen("tcp", httpSrv.Addr)
+	if err != nil {
+		return fmt.Errorf("监听 HTTP 端口失败: %w", err)
+	}
+	defer httpListener.Close()
 
+	grpcFailure := make(chan error, 1)
+	defer grpcServer.Stop()
 	go func() {
-		slog.Info("gRPC 服务器就绪", "addr", grpcAddr)
 		if err := grpcServer.Serve(grpcListener); err != nil {
-			slog.Error("gRPC 服务器退出", "error", err)
+			grpcFailure <- fmt.Errorf("%w: gRPC 服务退出: %w", managedsvc.ErrRuntime, err)
+			shutdown()
 		}
 	}()
-	if err := recoverConnectedBotFleetSubscriptions(context.Background(), botLoadSvcs.execution, pool); err != nil {
-		slog.Warn("恢复已连接 Worker 的 Bot Fleet 订阅失败", "error", err)
+	slog.Info("gRPC 服务器就绪", "addr", grpcListener.Addr())
+	onStart()
+	if managedsvc.Enabled() && ctx.Err() == nil {
+		generation := uint64(time.Now().UnixNano())
+		ipcServer, ipcAddress, err := localipc.Start(ctx, dataRoot, dataRoot, localipc.RoleControlPlane, "", generation, func(_ context.Context, req localipc.Request) (any, error) {
+			if req.Action != "status" && req.Action != "health" {
+				return nil, &localipc.ProtocolError{Code: localipc.ErrorInvalidRequest, Message: "Control Plane 本机通道只支持 status 和 health"}
+			}
+			required, err := setupRequired()
+			if err != nil || ctx.Err() != nil {
+				return nil, &localipc.ProtocolError{Code: localipc.ErrorUnavailable, Message: "面板或管理员初始化状态不可用"}
+			}
+			return map[string]any{"role": "control-plane", "ready": true, "setupRequired": required, "version": version.Version, "generation": generation}, nil
+		})
+		if err != nil {
+			return fmt.Errorf("启动 Control Plane 本机管理通道失败: %w", err)
+		}
+		defer ipcServer.Close()
+		slog.Info("Control Plane 本机管理通道就绪", "address", ipcAddress)
 	}
-
-	// 启动离线检测器
-	cpgrpc.StartOfflineDetector(db)
-
-	// 换成显式 http.Server：r.Run 无法优雅关闭（gin 的 Run 内部自建 server，
-	// Shutdown 拿不到句柄）。
-	httpSrv := &http.Server{Addr: addr, Handler: r}
-	sigCh, stopSignals := registerShutdownSignals()
-	defer stopSignals()
-	if err := runControlPlaneServer(
-		func() error { return httpSrv.ListenAndServe() },
-		httpSrv.Shutdown,
-		botLoadSvcs.subscriptions.Close,
-		closePlatformLogger,
-		sigCh,
-	); err != nil {
-		slog.Error("启动服务器失败", "error", err)
+	err = runControlPlaneServer(func() error { return httpSrv.Serve(httpListener) }, httpSrv.Shutdown, nil, nil, ctx)
+	if err != nil {
+		return fmt.Errorf("%w: HTTP 服务退出: %w", managedsvc.ErrRuntime, err)
+	}
+	select {
+	case err := <-grpcFailure:
+		return err
+	default:
+		return nil
 	}
 }
 
 // runResetPassword 本机应急重置用户密码子命令。
-// 用法: jianmanager-cp reset-password -u <用户名> [-c <config>] [-p <新密码>] [-list]
-// 不给 -p 时生成随机密码并打印。密码重置同时解锁账号（Status 置回 Active）。
-// 命令落在 CP 二进制自身而非 jmctl：数据库仅 Control Plane 可读写（架构不变量），
-// jmctl 不得直连 DB。CP 服务运行中亦可执行（SQLite 短写由驱动 busy 兜底）。
-func runResetPassword(args []string) {
-	fs := flag.NewFlagSet("reset-password", flag.ExitOnError)
+// jmctl 仅通过管道交付新密码，数据库查询、修改和旧会话吊销均由 CP 完成。
+// 保留直接调用的 -p 和自动生成模式，只有自动生成时才展示一次新密码。
+func runResetPassword(args []string, stdin io.Reader, stdout io.Writer) error {
+	fs := flag.NewFlagSet("reset-password", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
 	cfgPath := fs.String("c", "", "配置文件路径（默认与主程序相同解析规则）")
 	username := fs.String("u", "", "要重置的用户名")
-	password := fs.String("p", "", "新密码（留空自动生成 16 位随机密码）")
+	password := fs.String("p", "", "旧版参数，推荐使用 --password-stdin，未指定则生成随机密码")
+	fromStdin := fs.Bool("password-stdin", false, "从管道读取单行密码")
 	list := fs.Bool("list", false, "仅列出全部用户名后退出")
+	asJSON := fs.Bool("json", false, "机器可读结果，仅支持 -list 或 --password-stdin")
 	if err := fs.Parse(args); err != nil {
-		log.Printf("解析重置密码命令参数失败: %v", err)
-		return
+		if errors.Is(err, flag.ErrHelp) {
+			fs.SetOutput(stdout)
+			fs.PrintDefaults()
+			return nil
+		}
+		return errors.New("密码重置参数无效，请查看 reset-password --help")
 	}
-
-	cfg, err := config.Load(*cfgPath)
+	var explicit bool
+	fs.Visit(func(f *flag.Flag) { explicit = explicit || f.Name == "p" })
+	if fs.NArg() != 0 || *fromStdin && (explicit || *list) || *asJSON && !*list && !*fromStdin {
+		return errors.New("密码重置参数冲突，请查看 reset-password --help")
+	}
+	if !*list && *username == "" {
+		return errors.New("缺少 -u <用户名>（可先用 -list 查看现有用户）")
+	}
+	plain := *password
+	generated := !*list && !*fromStdin && plain == ""
+	if *fromStdin {
+		if f, ok := stdin.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
+			return errors.New("--password-stdin 仅接受管道或重定向输入")
+		}
+		// bcrypt 上限为 72 字节，额外允许 CRLF，并多读一字节检测超限。
+		raw, err := io.ReadAll(io.LimitReader(stdin, 75))
+		defer clear(raw)
+		value := raw
+		if bytes.HasSuffix(raw, []byte("\n")) {
+			value = bytes.TrimSuffix(raw[:len(raw)-1], []byte("\r"))
+		}
+		if err != nil || !utf8.Valid(value) || utf8.RuneCount(value) < 8 || len(value) > 72 ||
+			len(bytes.TrimSpace(value)) == 0 || bytes.ContainsAny(value, "\x00\r\n") {
+			return errors.New("新密码须为单行、至少 8 个字符且不超过 72 字节")
+		}
+		plain = string(value)
+	}
+	cfg, err := loadControlPlaneConfig(*cfgPath)
+	if errors.Is(err, errManagedPanelDatabase) {
+		return err
+	}
 	if err != nil {
-		log.Fatalf("加载配置失败: %v", err)
+		return errors.New("无法加载面板配置，请核对配置文件与密钥")
+	}
+	if managedsvc.Enabled() {
+		// 受管安装只能操作自己的现有库，避免相对路径或配置漂移创建空库或改错账号。
+		if st, err := os.Lstat(cfg.Database.DSN); err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
+			return errors.New("未找到受管面板数据库，请先完成面板初始化")
+		}
 	}
 	db, err := database.New(cfg.Database)
 	if err != nil {
-		log.Fatalf("连接数据库失败: %v", err)
+		return errors.New("连接面板数据库失败")
 	}
+	if conn, err := db.DB(); err == nil {
+		defer conn.Close()
+	}
+	// 调试日志不得暴露更新语句中的密码摘要或混入 JSON。
+	db = db.Session(&gorm.Session{Logger: logger.Discard})
 
 	if *list {
-		var names []string
+		names := []string{}
 		if err := db.Model(&model.User{}).Order("id").Pluck("username", &names).Error; err != nil {
-			log.Fatalf("查询用户失败: %v", err)
+			return errors.New("查询用户失败")
 		}
-		fmt.Printf("共 %d 个用户: %s\n", len(names), strings.Join(names, ", "))
-		return
+		if *asJSON {
+			return json.NewEncoder(stdout).Encode(map[string][]string{"users": names})
+		}
+		_, err := fmt.Fprintf(stdout, "共 %d 个用户: %s\n", len(names), strings.Join(names, ", "))
+		return err
 	}
-
-	if *username == "" {
-		log.Fatal("缺少 -u <用户名>（可先用 -list 查看现有用户）")
-	}
-	plain := *password
-	if plain == "" {
+	if generated {
 		if plain, err = service.GenerateResetPassword(); err != nil {
-			log.Fatalf("%v", err)
+			return errors.New("生成随机密码失败")
 		}
 	}
 	user, err := service.ResetUserPassword(db, *username, plain)
-	if err != nil {
-		log.Fatalf("重置失败: %v", err)
+	if errors.Is(err, service.ErrUserNotFound) {
+		return service.ErrUserNotFound
 	}
-	fmt.Printf("密码已重置并解锁账号\n用户: %s\n新密码: %s\n", user.Username, plain)
+	if err != nil {
+		return errors.New("重置用户密码失败")
+	}
+	if *asJSON {
+		return json.NewEncoder(stdout).Encode(map[string]bool{"reset": true})
+	}
+	if _, err := fmt.Fprintf(stdout, "密码已重置并解锁账号\n用户: %s\n", user.Username); err != nil {
+		return err
+	}
+	if generated {
+		_, err = fmt.Fprintf(stdout, "新密码: %s\n", plain)
+	}
+	return err
 }

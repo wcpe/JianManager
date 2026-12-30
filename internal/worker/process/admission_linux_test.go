@@ -31,6 +31,9 @@ func TestDaemonAdmissionFailureRestoresState(t *testing.T) {
 		require.NoError(t, e)
 		require.Equal(t, from, st)
 		require.NoFileExists(t, filepath.Join(m.pidDir, "one.pid"))
+		if from == StateStopped {
+			require.True(t, EvaluateStopPreflight(m.SnapshotStop(t.Context())).Allowed, "准入拒绝后不存在待接管进程")
+		}
 	}
 }
 
@@ -48,6 +51,26 @@ func TestDaemonAdmissionRecheckRejectsChangedBudget(t *testing.T) {
 	spec.EnvVars["JM_DAEMON_MEMORY_MB"] = "512"
 	err = m.recheckDaemonMemory(spec, &daemon.WrapperConfig{})
 	require.ErrorContains(t, err, "规格")
+}
+
+func TestManagedStopAfterDaemonMemoryRecheckRejected(t *testing.T) {
+	m := newDaemonTestManager(t, t.TempDir())
+	require.NoError(t, m.Create("one", "one", "test-launcher -Xmx128M", "", t.TempDir(), nil, false, ProcessTypeDaemon, "", "", 0, 0))
+	m.SetMemReader(func() (int64, int64, error) { return 4096, 8192, nil })
+	m.probeLaunch = func(context.Context, string, float64, int64) error { return nil }
+	reads := 0
+	m.readMemoryBudget = func(bool, []string) (daemon.MemoryBudget, error) {
+		reads++
+		if reads == 2 {
+			return daemon.MemoryBudget{}, errors.New("二次核验失败")
+		}
+		return daemon.MemoryBudget{Isolated: true}, nil
+	}
+	err := m.Start("one")
+	require.ErrorIs(t, err, errDaemonAdmission)
+	require.ErrorContains(t, err, "二次核验失败")
+	require.Equal(t, StateStopped, mustGetState(t, m, "one"))
+	require.True(t, EvaluateStopPreflight(m.SnapshotStop(t.Context())).Allowed, "未创建 wrapper 的拒绝不能阻断停机")
 }
 
 func TestAdmissionHostReadFailureStillChecksFiniteLimit(t *testing.T) {

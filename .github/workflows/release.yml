@@ -23,7 +23,8 @@
 # 产物：
 #   - control-plane（full，内嵌双平台 Worker）/ control-plane-slim（不内嵌 Worker）
 #   - worker × linux/amd64 + windows/amd64
-#   共 6 个二进制 + checksums.txt；命名 `<component>[-slim]-<os>-<arch>[.exe]`（ADR-036 §1）。
+#   - jmctl 轻量版、full 单文件、full 归档及独立 manifest.json
+#   发行文件统一列入 checksums.txt，组件命名见 ADR-036 §1。
 #   jm Go CLI 另经 dist-jm 构建，并可通过 npm 平台分包分发。
 #
 # 内嵌：发布二进制内嵌全部可选资产——CP 内嵌前端 + 客户端更新器两件套，
@@ -476,6 +477,7 @@ jobs:
           LDFLAGS="-s -w -X github.com/wcpe/JianManager/internal/version.Version=${VERSION}"
           mkdir -p dist
           for target in $JMCTL_TARGETS; do
+            [[ "$target" == "${{ matrix.os }}/${{ matrix.arch }}" ]] || continue
             os="${target%%/*}"
             arch="${target##*/}"
             ext=""
@@ -485,6 +487,12 @@ jobs:
           done
           ls -l dist/jmctl-*
 
+      - name: 生成本平台 jmctl full 单文件和离线归档
+        shell: bash
+        env:
+          VERSION: ${{ needs.metadata.outputs.version }}
+        run: bash scripts/jmctl-package.sh dist "$VERSION" "${{ matrix.os }}" "${{ matrix.arch }}"
+
       - name: 上传二进制产物（供 smoke 校验，retention 1 天）
         uses: actions/upload-artifact@v7
         with:
@@ -492,7 +500,7 @@ jobs:
           path: dist/*
           retention-days: 1
 
-  # ───────────────────────── smoke：原生执行四个发布二进制并核对版本 ─────────────────────────
+  # ───────────────────────── smoke：原生执行发布二进制、核对版本与离线安装 ─────────────────────────
   smoke:
     needs: [metadata, build]
     if: needs.metadata.outputs.publish_release == 'true'
@@ -510,6 +518,8 @@ jobs:
           - { runner: windows-latest, artifact: binaries-windows-amd64, binary: jm-windows-amd64.exe }
           - { runner: ubuntu-24.04, artifact: binaries-linux-amd64, binary: jmctl-linux-amd64 }
           - { runner: windows-latest, artifact: binaries-windows-amd64, binary: jmctl-windows-amd64.exe }
+          - { runner: ubuntu-24.04, artifact: binaries-linux-amd64, binary: jmctl-full-linux-amd64 }
+          - { runner: windows-latest, artifact: binaries-windows-amd64, binary: jmctl-full-windows-amd64.exe }
     runs-on: ${{ matrix.runner }}
     steps:
       - name: 下载待验二进制
@@ -543,6 +553,25 @@ jobs:
           if ((Get-Item version-stderr.txt).Length -ne 0) { throw "二进制向 stderr 输出了内容" }
           if ($actual -ne $env:EXPECTED_VERSION) { throw "版本不一致：实际 $actual，期望 $env:EXPECTED_VERSION" }
 
+      - name: 验证 full 离线安装与轻量版文件一致
+        if: startsWith(matrix.binary, 'jmctl-full-')
+        shell: pwsh
+        env:
+          BINARY: ${{ matrix.binary }}
+          VERSION: ${{ needs.metadata.outputs.version }}
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP "offline-install"
+          $platform = $env:BINARY.Substring("jmctl-full-".Length)
+          $ext = [IO.Path]::GetExtension($env:BINARY)
+          & "./dist/$env:BINARY" install cp --dir $root
+          if ($LASTEXITCODE -ne 0) { throw "离线安装失败" }
+          foreach ($role in @("jmctl", "control-plane")) {
+            $file = if ($role -eq "jmctl") { "jmctl$ext" } else { "cp/versions/$env:VERSION/control-plane$ext" }
+            $actual = Get-FileHash -LiteralPath (Join-Path $root $file)
+            $expected = Get-FileHash -LiteralPath "./dist/$role-$platform"
+            if ($actual.Hash -ne $expected.Hash) { throw "$role 摘要不匹配" }
+          }
+
   # ───────────────────────── release：汇总 + checksums + 发布（唯一发布动作） ─────────────────────────
   # 说明用 gh release create --generate-notes 自动生成，只统计两 tag 之间合并的 PR——
   # 直推主干的提交不进说明，这正是本仓强制一切变更走 PR 的直接原因。
@@ -562,6 +591,22 @@ jobs:
           pattern: binaries-*
           path: dist
           merge-multiple: true
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: 汇总两个平台实际发布的文件名、大小和摘要供 jmctl 在线安装
+        shell: bash
+        env:
+          VERSION: ${{ needs.metadata.outputs.version }}
+        run: |
+          set -euo pipefail
+          go run ./scripts/jmctl-package -dist dist -version "$VERSION" -os manifest
+          for name in manifest.json jmctl-full-linux-amd64 jmctl-full-linux-amd64.tar.gz jmctl-full-windows-amd64.exe jmctl-full-windows-amd64.zip; do
+            test -s "dist/$name" || { echo "缺少发布文件 $name"; exit 1; }
+          done
 
       - name: 生成 checksums.txt（每件 sha256，ADR-036 §2）
         shell: bash

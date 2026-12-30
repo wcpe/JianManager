@@ -71,6 +71,8 @@ type Instance struct {
 	operationMu   lifecycleGate
 	confirmedAtMs int64  // 最近一次确证业务进程的时间，不随未知读数推进。
 	stopFailure   string // 最近一次尚未完成的停止，供断线重连后继续核对。
+	// 只有普通停止明确报告进程组尚未清空时，才允许用同一策略的组状态复核。
+	pendingDirectGroup *directStrategy
 	// backupOp 记录当前实例是否被世界备份占用；仅在管理器锁下读写。
 	backupOp backupOperation
 	// launchSpecPending 只凭 PID 收养时为真，CP 补齐前不得先停后启。
@@ -114,6 +116,8 @@ type CrashInfo struct {
 // 它通过 IProcessCommand 策略接口支持多种启动方式（direct/daemon/docker），
 // 守护进程 Wrapper 模式。
 type Manager struct {
+	// managedResume 非空时暂停实例生命周期及备份准入，取消准备时关闭以恢复自动拉起。由 mu 保护。
+	managedResume chan struct{}
 	// 世界备份的外部进程检查。默认核对宿主进程工作目录。
 	inspectBackupDir func(context.Context, string) error
 	mu               sync.RWMutex
@@ -198,12 +202,12 @@ type Manager struct {
 	// 由孤儿扫描每轮经 SetForeignRuntimes 写入（60s 一拍），心跳每拍经 GetAllInstanceStates 读取
 	// 填充快照（避免心跳自己每拍全机枚举进程）。key=实例 UUID；空/nil 表示无漂移。由 mu 保护。
 	foreignRuntimes map[string]ForeignRuntime
-	// takeoverPending 记录「启动接管首拨失败、仍由后台按序列重试」的实例（见 recover_orphan.go）。
+	// takeoverPending 记录后台重试或正在周期收养的实例（见 recover_orphan.go）。
 	//
-	// 这些实例**尚未进入 instances 表**，但磁盘上确有属于本平台的活进程对（wrapper + Java）。
+	// 这些实例尚未登记或仍在完成登记后的 cgroup 隔离，磁盘上确有活进程对（wrapper + Java）。
 	// 运行期孤儿扫描若不知情，会踩两个坑：①第 0 相自动收养并发拨号，与接管重试争抢 wrapper 只保留
 	// 最新一条的控制连接；②direct 相把它们的进程判为「无主进程」，auto 档直接强杀在跑的服务器。
-	// 故在此显式声明「该实例由启动接管负责，扫描让路」，接管收尾（成功登记 / 失败落审计）后撤销。
+	// 接管收尾（完成隔离或失败落审计）后撤销，停机预检也要等到此时才能放行。
 	// 由 mu 保护。
 	takeoverPending map[string]takeoverPeer
 	// takeoverWG 跟踪后台接管重试协程，供测试与关闭路径等待其收敛。
@@ -805,6 +809,9 @@ func (m *Manager) Create(uuid, name, startCommand, stopCommand, workDir string, 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	if m.managedResume != nil {
+		return errManagedStopping
+	}
 	if _, exists := m.instances[uuid]; exists {
 		return fmt.Errorf("实例 %s 已存在", uuid)
 	}
@@ -924,7 +931,7 @@ func (m *Manager) SetResourceLimits(uuid string, cpuLimit float64, memLimitMB in
 }
 
 // SetLaunchConfig 刷新已存在实例的启动配置，供 CP 幂等重注册时下发。
-// 运行中的策略继续服务且仅标记过期；停止/崩溃态则立即丢弃旧策略，确保下一次启动采用新规格。
+// 运行中或仍持有未退出进程组的策略只标记过期。确认已退出后才允许按新规格重建。
 //
 // **熔断保护（CP-5，2026-10-12 修复）**：入参 autoRestart 是 CP 的**配置**，而熔断禁用是运行时
 // 的**保护态**，两者语义不同。熔断期间 CP 重推（隧道重连的 onOpen/Register/心跳兜底都会触发
@@ -952,7 +959,7 @@ func (m *Manager) SetLaunchConfig(uuid, startCommand, jdkPath, jdkBinPath string
 		if inst.strategy != nil {
 			_, observesDaemon := inst.strategy.(daemonObserver)
 			switch {
-			case inst.State == StateRunning || inst.State == StateStarting || inst.State == StateStopping || (broken && observesDaemon):
+			case inst.State == StateRunning || inst.State == StateStarting || inst.State == StateStopping || (broken && observesDaemon) || directGroupPending(inst.strategy):
 				inst.strategyStale = true
 			default:
 				stale = inst.strategy
@@ -1060,7 +1067,12 @@ func (m *Manager) lockInstanceOperationContext(ctx context.Context, uuid string)
 	}
 	m.mu.RLock()
 	current, stillExists := m.instances[uuid]
+	stopping := m.managedResume != nil
 	m.mu.RUnlock()
+	if stopping {
+		inst.operationMu.Unlock()
+		return nil, errManagedStopping
+	}
 	if !stillExists || current != inst {
 		inst.operationMu.Unlock()
 		return nil, fmt.Errorf("实例 %s 不存在或已被替换", uuid)
@@ -1101,15 +1113,15 @@ func (m *Manager) startContext(ctx context.Context, uuid string, manual bool) er
 		return err
 	}
 	defer inst.operationMu.Unlock()
-	return m.startWithPolicy(ctx, uuid, inst, manual)
+	return m.startWithPolicy(ctx, uuid, inst, manual, nil)
 }
 
 // startLocked 在已持有实例生命周期锁时启动实例。
 func (m *Manager) startLocked(ctx context.Context, uuid string, inst *Instance) error {
-	return m.startWithPolicy(ctx, uuid, inst, false)
+	return m.startWithPolicy(ctx, uuid, inst, false, nil)
 }
 
-func (m *Manager) startWithPolicy(ctx context.Context, uuid string, inst *Instance, manual bool) error {
+func (m *Manager) startWithPolicy(ctx context.Context, uuid string, inst *Instance, manual bool, retry func(IProcessCommand) bool) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -1121,6 +1133,11 @@ func (m *Manager) startWithPolicy(ctx context.Context, uuid string, inst *Instan
 	if !exists || current != inst {
 		m.mu.Unlock()
 		return fmt.Errorf("实例 %s 不存在或已被替换", uuid)
+	}
+	// 自动重试必须等到取得生命周期锁才复核策略和代次，防止排队或停机准备期间旧代被替换。
+	if retry != nil && (inst.State != StateCrashed || !retry(inst.strategy) || !m.autoRestartAllowed(uuid)) {
+		m.mu.Unlock()
+		return nil
 	}
 	if inst.backupOp != backupIdle {
 		m.mu.Unlock()
@@ -1164,6 +1181,11 @@ func (m *Manager) startWithPolicy(ctx context.Context, uuid string, inst *Instan
 		}
 	}
 
+	if directGroupPending(inst.strategy) {
+		m.mu.Unlock()
+		return errDirectGroupPending
+	}
+
 	// Stop 收尾与配置更新可能交错：Stop 已检查 stale 后，SetLaunchConfig 才在 STOPPING 窗口
 	// 标记旧策略过期。Start 必须在构造新策略前锁外关闭旧策略，同时阻止并发启动穿透。
 	if inst.strategy != nil && inst.strategyStale {
@@ -1193,10 +1215,15 @@ func (m *Manager) startWithPolicy(ctx context.Context, uuid string, inst *Instan
 	// 启动前实时内存闸（先于 Java 预检——对所有 processType 普适）：
 	// 可用内存不足以再塞下这个实例即拒绝，保持原状态返回明确错误。
 	// docker 模式同样过闸（容器内存也吃宿主，按 MemLimitMB 估算）。
+	beforeAdmission := inst.strategy
 	requiredMB, err := m.reserveMemoryLocked(ctx, inst)
 	if err != nil {
 		m.mu.Unlock()
 		return err
+	}
+	if retry != nil && (inst.strategy != beforeAdmission || !m.autoRestartAllowed(uuid)) {
+		m.mu.Unlock()
+		return nil
 	}
 	if inst.State != StateStopped && inst.State != StateCrashed || inst.backupOp != backupIdle || inst.strategyStale {
 		m.mu.Unlock()
@@ -1252,6 +1279,7 @@ func (m *Manager) startWithPolicy(ctx context.Context, uuid string, inst *Instan
 	inst.activeMemoryMB = requiredMB
 	inst.State = StateStarting
 	inst.stopFailure = ""
+	inst.pendingDirectGroup = nil
 	inst.confirmedAtMs = 0
 	m.mu.Unlock()
 
@@ -1382,6 +1410,10 @@ func (m *Manager) stopLocked(ctx context.Context, uuid string, inst *Instance) e
 		if !errors.Is(err, os.ErrProcessDone) || facts == nil || facts.Wrapper != processExited || facts.Business != processExited {
 			m.mu.Lock()
 			if m.instances[uuid] == inst && inst.strategy == strategy {
+				inst.pendingDirectGroup = nil
+				if errors.Is(err, errDirectGroupPending) {
+					inst.pendingDirectGroup, _ = strategy.(*directStrategy)
+				}
 				inst.stopFailure = "停止失败：" + err.Error()
 				if facts != nil {
 					inst.State = StateStopping
@@ -1399,6 +1431,13 @@ func (m *Manager) stopLocked(ctx context.Context, uuid string, inst *Instance) e
 		}
 	}
 
+	m.finishStopLocked(inst, strategy)
+	return nil
+}
+
+// 调用方持有实例生命周期锁，且已经核实当前策略退出。
+func (m *Manager) finishStopLocked(inst *Instance, strategy IProcessCommand) {
+	uuid := inst.UUID
 	// 运行期间保存过新规格时，保持 STOPPING 直到旧策略资源释放，再允许下一次 Start 重建。
 	m.mu.Lock()
 	replaceStrategy := inst.strategy == strategy && inst.strategyStale
@@ -1412,15 +1451,15 @@ func (m *Manager) stopLocked(ctx context.Context, uuid string, inst *Instance) e
 	}
 
 	m.mu.Lock()
-	oldState = inst.State
+	oldState := inst.State
 	inst.State = StateStopped
 	inst.CrashCount = 0
 	inst.stopFailure = ""
+	inst.pendingDirectGroup = nil
 	m.mu.Unlock()
 	// 人工/正常停止清空崩溃重启窗口（给予一次干净的重启配额，避免历史崩溃影响后续熔断判定）。
 	m.clearRestartWindow(uuid)
 	m.emitActionResult(uuid, strategy, oldState, StateStopped)
-	return nil
 }
 
 // Restart 优雅重启实例：运行中先发停止命令让游戏服正常关服（保存世界、释放 world/session.lock、
@@ -1535,7 +1574,7 @@ func (m *Manager) KillContext(ctx context.Context, uuid string) error {
 func (m *Manager) terminateStrategy(inst *Instance, strategy IProcessCommand) error {
 	if strategy == nil {
 		if inst.processType == ProcessTypeDocker {
-			return verifyDetachedDocker(inst.UUID)
+			return verifyDetachedDocker(m, inst.UUID)
 		}
 		return nil
 	}
@@ -1574,6 +1613,12 @@ func (m *Manager) killLocked(uuid string, inst *Instance) error {
 	m.mu.Lock()
 	oldState := inst.State
 	inst.State = StateStopped
+	// direct 核实整组清空、Docker 按原容器 ID 完成删除后，解除旧停机失败的阻断。
+	// daemon 的强停可能仅完成策略清理，仍须沿用自身的进程核验。
+	if inst.processType == ProcessTypeDirect || inst.processType == ProcessTypeDocker {
+		inst.stopFailure = ""
+		inst.pendingDirectGroup = nil
+	}
 	m.mu.Unlock()
 	// 强制终止同样清空崩溃重启窗口。
 	m.clearRestartWindow(uuid)
@@ -1737,14 +1782,18 @@ func (m *Manager) GetInstance(uuid string) (*Instance, bool) {
 // SendCommand 向实例发送命令（通过 stdin）。
 func (m *Manager) SendCommand(uuid, command string) error {
 	m.mu.RLock()
+	if m.managedResume != nil {
+		m.mu.RUnlock()
+		return errManagedStopping
+	}
 	inst, exists := m.instances[uuid]
-	m.mu.RUnlock()
-
 	if !exists || inst.strategy == nil {
+		m.mu.RUnlock()
 		return fmt.Errorf("实例 %s 未运行", uuid)
 	}
-
-	return inst.strategy.SendCommand(command)
+	strategy := inst.strategy
+	m.mu.RUnlock()
+	return strategy.SendCommand(command)
 }
 
 // Remove 移除实例记录。
@@ -1764,6 +1813,10 @@ func (m *Manager) Remove(uuid string) error {
 // removeLocked 在已持有实例生命周期锁时移除实例记录。
 func (m *Manager) removeLocked(uuid string, inst *Instance) error {
 	m.mu.Lock()
+	if m.managedResume != nil {
+		m.mu.Unlock()
+		return errManagedStopping
+	}
 	current, exists := m.instances[uuid]
 	if !exists {
 		m.mu.Unlock()
@@ -1938,7 +1991,7 @@ func (m *Manager) StopAll() {
 
 // RecoverDaemonInstances 在 Worker 重启后扫描 PID 目录，恢复仍存活的 daemon wrapper 连接。
 // 对每个 PID 文件：wrapper pid 存活且 socket 可达则 reconnect 并登记实例为 RUNNING；
-// 否则删除 PID 文件与残留 socket（清理）。
+// 只清理已核实退出的记录，归属或存活状态不明时保留 PID 文件供停机前核对。
 // 平台重启后通过 PID 文件重新连接已有 daemon。
 //
 // **两阶段执行（可用性缺陷修复）**：把旧实现的「初拨 + 就地 127s 递增重试」拆成
@@ -1976,13 +2029,21 @@ func (m *Manager) RecoverDaemonInstances() (int, error) {
 
 		rec, err := daemon.NewPIDFile(pidPath).ReadRecord()
 		if err != nil {
-			slog.Warn("读取 PID 文件失败，清理", "path", pidPath, "error", err)
-			_ = os.Remove(pidPath)
+			slog.Warn("读取 PID 文件失败，保留记录等待核对", "path", pidPath, "error", err)
+			continue
+		}
+		if instanceUUID == "" || (rec.InstanceUUID != "" && rec.InstanceUUID != instanceUUID) {
+			slog.Warn("PID 文件归属不符，保留记录等待核对", "path", pidPath)
+			continue
+		}
+		wrapperAlive, err := m.probePID(rec.WrapperPID)
+		if err != nil || rec.WrapperPID <= 0 {
+			slog.Warn("无法确认 wrapper 进程状态，保留记录等待核对", "instanceId", instanceUUID, "wrapperPid", rec.WrapperPID, "error", err)
 			continue
 		}
 
 		// wrapper 不存活：先看 Java 是否还在。
-		if rec.WrapperPID <= 0 || !m.pidAlive(rec.WrapperPID) {
+		if !wrapperAlive {
 			// wrapper 已死但 Java 仍活：**启动期不再强杀**（语义修订）。
 			//
 			// 旧行为按 PID 记录强杀 Java 树，理由是「wrapper 一走就再没人能
@@ -1995,9 +2056,16 @@ func (m *Manager) RecoverDaemonInstances() (int, error) {
 			// 故与的 `warn` 默认策略同口径：**只观测、保留 PID 文件**，交由周期孤儿扫描
 			// （按 policy 处置，默认 warn 仅告警）与的接管流程处理；显式 `auto` 策略仍由
 			// 周期扫描负责强杀，启动路径不再有任何静默破坏。
-			if rec.JavaPID > 0 && rec.JavaPID != rec.WrapperPID && m.pidAlive(rec.JavaPID) {
-				m.observeOrphanAtStartup(instanceUUID, rec, "startup_wrapper_gone_java_alive")
-				continue
+			if rec.JavaPID > 0 && rec.JavaPID != rec.WrapperPID {
+				alive, err := m.probePID(rec.JavaPID)
+				if err != nil {
+					slog.Warn("无法确认业务进程状态，保留记录等待核对", "instanceId", instanceUUID, "javaPid", rec.JavaPID, "error", err)
+					continue
+				}
+				if alive {
+					m.observeOrphanAtStartup(instanceUUID, rec, "startup_wrapper_gone_java_alive")
+					continue
+				}
 			}
 			m.captureDaemonOOM(instanceUUID, rec.Generation, rec.WrapperPID, 0)
 			slog.Info("daemon wrapper 已不存活，清理残留", "instanceId", rec.InstanceUUID, "wrapperPid", rec.WrapperPID)
@@ -2011,6 +2079,8 @@ func (m *Manager) RecoverDaemonInstances() (int, error) {
 		// wrapper 存活：构造 daemon 策略并做**快速首拨**（语义与旧实现的首次拨号一致）。
 		// WorkDir 从 PID 记录恢复，否则文件/配置操作会因空工作目录失败（open :）。
 		strategy := newDaemonStrategy(m, CommandSpec{UUID: instanceUUID, WorkDir: rec.WorkDir, ProcessType: ProcessTypeDaemon, ProbePort: rec.ProbePort})
+		// 首拨与后台重试需核对扫描时的同一代 wrapper，不能接收随后换入的 PID 记录。
+		strategy.wrapperPID, strategy.generation = rec.WrapperPID, rec.Generation
 		if err := m.dialWrapper(strategy, rec.SocketAddr); err != nil {
 			// 首拨失败：不再就地阻塞重试，转入后台按配置序列继续（见 startStartupTakeoverRetries）。
 			//

@@ -11,13 +11,11 @@
 | `control-plane`(`.exe`) | Control Plane：唯一面向浏览器的 HTTP 入口，已内嵌前端 UI（单二进制） |
 | `worker`(`.exe`) | Worker Node：受 Control Plane 通过 gRPC 调度，管理本机游戏服进程、终端、指标、Bot |
 | `jm` | 人类侧命令行客户端：经 CP HTTPS + 用户令牌（`jmut_`）做日常运维；可直接使用 Release 中的 Go 二进制，也可通过 `npm install -g @jianmanager/jm` 安装 |
-| `jmctl`(`.exe`) | 紧急控制台：CP 与 Worker 全挂时本机直连 daemon socket 做最后救援（无网络面，见 §13） |
+| `jmctl`(`.exe`) | 本机部署与服务管理（第 3.1 节），以及面板和节点不可用时的实例救援（第 13 节） |
 | `checksums.txt` | 各平台二进制的 SHA-256 摘要 |
 
 `jm` 是独立的 Go CLI。直接运行 Release 二进制无需 Node.js；npm 安装的 `jm` 由本地 Node.js 启动器调用同一平台二进制，Worker 不使用这个启动器。
-`jmctl` 则**内嵌**在 CP 里（`make embed-jmctl`，~3MB）：Worker 安装与升级时经 CP 的
-`/downloads/jmctl-*` 路由同步分发到 `<Worker安装目录>/bin/`——jmctl 只操作本机 daemon 的
-pid/socket，和 Worker 同机部署才有意义，与 CP 同版本发布保证协议兼容。
+CP 内嵌轻量版 `jmctl`。原有 Worker 安装脚本及升级流程可通过 CP 的 `/downloads/jmctl-*` 路由取得同版救援工具。
 
 三进程模型：`浏览器 →(HTTP/WS)→ Control Plane →(gRPC)→ Worker Node →(spawn)→ Go mcbot`。
 Bot Worker 是 Worker 直接启动的 Go mcbot 子进程，经本机 gRPC Unix socket 通信；Worker 运行时不需要 Node.js。
@@ -45,6 +43,55 @@ export JIANMANAGER_CONTROL_PLANE_GRPC=127.0.0.1:9100
 ```
 
 一次性凭据只在子 shell 和它启动的进程中生效。在面板确认节点在线。正常退出后再次启动时保留数据目录和连接地址，直接运行 `./worker-linux-amd64`，无需重复传入注册凭据。
+
+### 3.1 用 jmctl 托管本机服务
+
+适用于包含下列制品的版本。请先核对发布页的版本、平台及 `checksums.txt`。默认安装位置和服务权限见[安装手册](wiki/installation.md#用-jmctl-安装)。Windows 注册 SCM 服务需管理员权限，Linux 普通用户默认用自己的 systemd，root 默认用系统级 systemd。请用新的安装目录，旧部署可先运行 `jmctl doctor --dir DIR` 只读检查。下文用 `DIR` 表示安装根，`SOURCE` 表示离线制品目录，`jmctl` 代表所选程序的实际路径。
+
+| 安装来源 | Windows x64 | Linux amd64 |
+|---|---|---|
+| 轻量版 | `jmctl-windows-amd64.exe` | `jmctl-linux-amd64` |
+| full 离线单文件 | `jmctl-full-windows-amd64.exe` | `jmctl-full-linux-amd64` |
+| 离线归档 | `jmctl-full-windows-amd64.zip` | `jmctl-full-linux-amd64.tar.gz` |
+
+- 轻量版默认按正式版本从官方 HTTPS 发行源获取 `manifest.json` 和所选制品，也可显式传 `--online`。开发构建可用本地制品。
+- full 单文件直接使用内嵌制品，省略来源参数。使用归档时先解压，运行其中的轻量版并传 `--source SOURCE`，指向包含 `manifest.json` 的目录。离线安装无需访问发行站点，接入节点仍需连通面板。
+
+**安装并接入。** 在交互终端直接运行程序可打开向导。`jmctl install` 直接在当前用户的数据目录安装完整文件并生成服务计划。要在自选目录安装并注册服务，用 `jmctl install all --dir DIR --apply`。Linux 可在新装时指定 `--scope user` 或 `--scope system`。仅装面板将 `all` 换成 `cp`，仅装节点换成 `worker`。首次安装默认节点名为 `default`。面板 HTTP 默认仅监听本机，gRPC 默认监听所有网卡，只接入本机节点时可用 `--grpc-bind 127.0.0.1`。跨主机安装时用 `--cp` 指定面板 gRPC 地址，并按[节点连接指南](wiki/networking.md)配置 TLS。
+
+1. `--apply` 注册所选系统服务，并启动本次安装的面板。Worker 等待接入。仅安装节点时直接到第 3 步。
+2. 运行 `jmctl cp status --dir DIR` 核对服务，再用 `jmctl cp open --dir DIR` 打开面板，在浏览器中创建管理员或登录。仅安装面板时到此结束。
+3. 在面板「节点 → 添加节点」签发一次性凭据，运行 `jmctl worker enroll --dir DIR --name default`，按提示只粘贴凭据。脚本可通过 `--token-stdin` 从标准输入提供凭据。不要把凭据写到命令行、日志或清单中。
+4. 运行 `jmctl worker status --dir DIR --name default` 核对身份和连接，在面板确认该节点在线。若接入中断，先核对已保存的节点身份与面板记录，保留原数据目录。
+
+**分步部署。** 如需先检查服务计划，改用 `jmctl install all --dir DIR`。省略 `--apply` 仍会写入程序、配置、安装清单和计划。下列命令依次预览服务注册、注册两项服务、启动面板。仅装一个组件时跳过另一个组件的命令。有面板时从第 2 步继续，仅装节点时从第 3 步继续。
+
+```text
+jmctl cp apply --dir DIR --dry-run
+jmctl worker apply --dir DIR --name default --dry-run
+jmctl cp apply --dir DIR
+jmctl worker apply --dir DIR --name default
+jmctl cp start --dir DIR
+```
+
+**安装和续办。** 显式指定 `--online=false` 时，轻量版要求提供 `--source DIR`，full 使用内置制品。若在安装期间断电，请用相同的目录、选项和同版制品重试。程序会核对安装记录和已写入的文件，发现陌生内容时停止。自选目录会登记到当前账户的本机部署索引，索引只帮助定位，实际操作仍会核验目标。
+
+**服务权限。** Windows 的系统服务以 LocalSystem 身份运行。注册前请确认安装根、程序、配置及其父目录受保护。共享可写目录或其他普通账户可替换的目录会被拒绝。只安装文件仍可选个人目录。Linux 系统级服务要求受信任的 root 路径，用户级服务使用自己的管理器。
+
+受管面板只打开本部署 `cp/data/jianmanager.db`。数据库驱动、路径和数据根在服务启动与账号命令中统一核对。受管节点使用自己的 `data/var/servers`，启用机器人时使用本节点 `bin` 下的 Go mcbot。请清除与这些约束冲突的环境覆盖。安装或导入机器人时会核对 Go 模块、命令入口、操作系统和架构，运行是否就绪还要核对分片回执。
+
+如果只装了文件，或注销服务后曾中断，可使用对应组件的 `uninstall --yes` 解除托管。工具要先确认服务未登记、进程已退出且目标明确，保留配置、数据和版本文件。服务状态未知、存在残留进程或无法核验权限时会拒绝。
+
+**日常操作。** 使用安装根中的轻量版。无法唯一定位部署时指定 `--dir DIR`，多个节点再用 `--name NAME` 选择。面板配置在 `cp/control-plane.yml`，节点配置在 `workers/NAME/worker.yml`，各自的 `data` 目录应随配置一并保留。首次注册前应移除与已确认地址或 TLS 设置冲突的服务环境变量。
+
+| 目的 | 操作 |
+|---|---|
+| 查看状态和日志 | `jmctl status --dir DIR` 查看概况，`jmctl worker logs --dir DIR --name default -f` 跟踪节点日志 |
+| 服务和开机策略 | 在 `jmctl cp` 或 `jmctl worker` 后使用 `start`、`stop`、`restart` 管理当前进程，`enable`、`disable` 控制开机启动 |
+| 同版修复 | 确认目标已停，使用 `jmctl worker repair --dir DIR --name default --source SOURCE` 恢复与清单摘要匹配的制品 |
+| 解除托管 | 核实备份和停机影响后，执行 `jmctl worker uninstall --dir DIR --name default --yes` 或 `jmctl cp uninstall --dir DIR --yes`。保留原配置和数据，恢复时选择原目标及同版制品 |
+
+**停机前先核对负载。** 节点停止或重启可能中断游戏和容器。运行的 Bot 分片按实际会话核对影响。空闲分片也须受控退出，状态不完整或超时会阻止后续操作。用 `jmctl worker restart --dir DIR --name default --preview --json` 预览本次重启影响。影响未知时保留服务并检查日志，恢复后核对实例及终端回执。管理器直接停机可能绕过检查。`jmctl worker stop` 面向一个节点，`jmctl stop --all` 预览整套停机，`jmctl stop UUID` 直接请求停止单个实例（第 13 节）。整套操作、账号与配置维护、备份恢复和旧部署导入见[本机管理手册](wiki/cli.md#本机管理-jmctl)。
 
 ## 4. Control Plane 配置
 
@@ -199,6 +246,8 @@ bot_worker:
 ## 9. 升级与备份
 
 升级前先按 [运维手册](OPERATIONS.md) 验证备份。
+
+通过第 3.1 节安装的受管组件使用[本机升级与回退](wiki/cli.md#升级与回退)。同版修复只恢复匹配的制品。下述旧部署升级步骤不适用于受管服务。
 
 - 计划内二进制升级前先核对版本说明和服务托管方式。面板启动可能自动迁移数据库。Worker 能重连仍在运行的 daemon 进程，前提是服务管理器保留子进程，且身份、PID 记录与数据目录仍可用。容器重建或主机重启前要安排停服。
 - 除了数据库，还要备份面板密钥与制品、各节点身份、实例目录和外部依赖。按 [备份与恢复](wiki/backups.md) 执行一次还原验证。
@@ -566,14 +615,13 @@ Worker 仍推荐面板 **「节点 → 添加节点」** 生成的一键命令�
 
 ## 13. 应急：CP 与 Worker 全挂时用 jmctl
 
-`jmctl` 是**纯本机**工具：直连 daemon 的 Unix socket / Windows 命名管道，无网络面、无鉴权
-（能在本机读写该 socket 即等同宿主级运维权限）。它不依赖 CP、Worker、数据库或 gRPC。
+`jmctl` 的实例应急命令直连本机 daemon 的 Unix socket 或 Windows 命名管道，依靠宿主机访问权限，无需联网、登录面板或启动 Worker。
 
 典型场景：CP 打不开、Worker 不再响应，但游戏服进程仍在 daemon 托管下运行。
 
 ### 13.1 安装
 
-jmctl **随 Worker 分发**，一般无需单独安装：
+受管部署可使用安装根的轻量版或节点版本目录下的 `bin/jmctl`（Windows 为 `bin/jmctl.exe`）。原有脚本安装的 Worker 按以下方式获取救援工具。
 
 - `install-worker.sh` / `install-worker.ps1` 装 Worker 时，自动把对应平台的 jmctl
   放到 `<Worker安装目录>/bin/jmctl[.exe]`（来源：CP 内嵌路由 `/downloads/jmctl-*`，
@@ -582,7 +630,7 @@ jmctl **随 Worker 分发**，一般无需单独安装：
 - Worker 每次升级成功后会同步更新同目录 `bin/jmctl` 到同一目标版本
   （sha256 校验 + 原子替换；失败仅记日志，Windows 文件锁失败留待下次重试）。
 
-> 注意顺序：**先起 CP，再装 Worker**。jmctl 来自 CP 内嵌路由，若装 Worker 时 CP
+> 使用原有脚本时先启动 CP，再安装 Worker。若装 Worker 时 CP
 > 还没起来，jmctl 会跳过（Worker 安装不受影响），等 Worker 下次升级时自动补装；
 > 也可届时手动取 `http://<CP>/downloads/jmctl-linux-amd64`（或 `-windows-amd64.exe`）。
 
@@ -607,5 +655,6 @@ jmctl list
 
 使用 `jmctl server status` 检查部署概况。可用 `--data-dir` 或 `JIANMANAGER_DATA_DIR` 指定节点数据根。`--pid-dir` 是兼容旧版本的参数。
 
-> 停止服务后 daemon 会按既有策略回收；恢复 CP/Worker 后实例状态以它们的心跳为准，
-> 必要时在面板上重新校准。本工具不写入任何业务数据。
+多节点受管部署请用 `jmctl list --dir DIR --worker NAME` 限定范围。进入应急终端或发送停服命令时附上同样的目标参数。
+
+> 恢复 CP 和 Worker 后，在面板核对节点心跳、实例状态与终端回执。服务重新运行并不能证明原游戏进程仍然存活。

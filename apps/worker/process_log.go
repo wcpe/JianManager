@@ -78,16 +78,16 @@ func closeProcessLogger() {
 
 // installProcessLogger 是 main 里的单点装配：打开文件、组装 handler、替换默认 logger。
 // 失败直接退出（日志完全不可写属于必须 fail-fast 的启动条件）。
-func installProcessLogger(dataDir string, lv *slog.LevelVar, format string, cfg workercfg.LogConfig) {
+func installProcessLogger(dataDir string, lv *slog.LevelVar, format string, cfg workercfg.LogConfig) error {
 	out, err := openProcessLogger(dataDir, cfg)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "[worker] 初始化进程日志失败: %v\n", err)
-		os.Exit(1)
+		return fmt.Errorf("初始化进程日志失败: %w", err)
 	}
 	opts := &slog.HandlerOptions{Level: lv}
 	if format == "json" {
 		slog.SetDefault(slog.New(slog.NewJSONHandler(out, opts)))
-		return
+		return nil
 	}
 	slog.SetDefault(slog.New(slog.NewTextHandler(out, opts)))
+	return nil
 }

@@ -91,7 +91,7 @@ func scanTasklistTable() map[string]int {
 		if len(fields) < 2 {
 			continue
 		}
-		name := strings.TrimSuffix(strings.ToLower(fields[0]), ".exe")
+		name := binaryBase(fields[0])
 		pid := atoiSafe(fields[1])
 		if name == "" || pid <= 0 {
 			continue
@@ -134,7 +134,17 @@ func binaryBase(p string) string {
 	if i := strings.LastIndexAny(b, `/\`); i >= 0 {
 		b = b[i+1:]
 	}
-	return strings.TrimSuffix(b, ".exe")
+	b = strings.TrimSuffix(strings.ToLower(b), ".exe")
+	// 同时兼容部署脚本改名后的文件和直接解压的正式制品，禁止按前缀猜测。
+	switch b {
+	case "jianmanager-worker", "worker-linux-amd64", "worker-windows-amd64":
+		return "worker"
+	case "jianmanager-cp", "jianmanager-control-plane", "control-plane-linux-amd64", "control-plane-windows-amd64",
+		"control-plane-slim-linux-amd64", "control-plane-slim-windows-amd64":
+		return "control-plane"
+	default:
+		return b
+	}
 }
 
 // splitCSVLine 按 CSV 规则切分一行（仅处理引号包裹与逗号，够 tasklist 用）。

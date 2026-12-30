@@ -34,6 +34,10 @@ Worker Node (Go) × 20~100
         └── ServerProbe 探针 jar (运行于游戏服 JVM, FR-010 监控见 ADR-014, 治理桥见 ADR-016)
 
 本机紧急（与 Agent 正交）：jmctl → daemon socket（FR-184/ADR-041；无 CP、无 jmat_）
+本机部署（FR-621）
+    jmctl ┬→ Windows SCM / 系统级或用户级 systemd → CP、Worker 独立服务
+          ├→ 本机 IPC → 组件状态与 Worker 停机检查
+          └→ 安装制品（官方 HTTPS 发行源或本地离线包）
 ```
 
 ## 2. 三进程模型
@@ -51,7 +55,7 @@ Worker Node (Go) × 20~100
 | jmagent（别名 `jm`） | Go 独立二进制 | 经 CP Agent API 的脚本/CI 入口（FR-385） |
 | IDE / MCP 客户端 | 任意 | 经 CP 内嵌 MCP（`/api/v1/mcp`，FR-389/489，ADR-077/096）持 jmat_ 调用：Streamable HTTP 无状态逐请求；SSE 兼容路径为长连 |
 | ~~mcp-bridge~~ | ~~Go 独立二进制~~ | ~~旧 stdio 适配（FR-386，已退役@FR-392）~~ |
-| jmctl | Go 独立二进制 | 本机紧急直连 daemon（FR-184 / ADR-041）；**不是** Agent 日常面 |
+| jmctl | Go 独立二进制 | 本机安装与服务管理（FR-621 / ADR-123）、应急直连 daemon（FR-184 / ADR-041） |
 
 ## 3. 技术栈
 
@@ -113,7 +117,7 @@ internal/controlplane/
 ```
 apps/jm/          # 人类侧 CLI（原 jmagent；经 CP HTTPS + 用户令牌 jmut_）
 # apps/mcp-bridge/  # 已退役（FR-392）；MCP 改 CP 内嵌 /api/v1/mcp
-apps/jmctl/       # 紧急 daemon CLI（FR-184）
+apps/jmctl/       # 本机部署、服务管理与实例应急 CLI（§6.7）
 ```
 
 ### 4.1 权限模型（RBAC）
@@ -231,7 +235,7 @@ MCP 申请回执只列出本调用方能使用的票据工具。待审、已批�
 | 模板所有权 | Agent 以平台级视角操作模板（等价 `isAdmin=true`、`userID=0`）：持 `bot.load` 即可管理全部模板，见 ADR-080 附注 |
 | 体量护栏 | 明细分页沿用 `normalizeProjectionPage`（默认 20、上限 100）；CSV 报告超 512KiB 只返回摘要与分页引导，不截断正文；SSE 流不开放，流式观测用轮询代替 |
 
-**与 jmctl 的边界**：jmctl 绕开 CP、直连本机 daemon（故障应急）；Agent 面**必须**经 CP，以便鉴权、scope、审计 `actor_kind=agent`。契约与可证门禁见 `docs/specs/agent-safety-gate/contract.md` 与 CI job `agent-gate`（FR-388 / FR-395）。本机冒烟证据见 `.tmp/acceptance-agent-smoke-2026-07-23.md`。
+`jmctl` 管理本机服务，应急命令直连本机 daemon。Agent 面**必须**经 CP，以便鉴权、scope、审计 `actor_kind=agent`。契约与可证门禁见 `docs/specs/agent-safety-gate/contract.md` 与 CI job `agent-gate`（FR-388 / FR-395）。本机冒烟证据见 `.tmp/acceptance-agent-smoke-2026-07-23.md`。
 
 ### 4.1.2 鉴权全景（凭证 → 入口 → 判定）
 
@@ -323,7 +327,7 @@ Control Plane 启动时会为当前已连接 Worker 恢复持久化活动批次�
 
 ```
 cmd/worker/main.go           # 含 daemon 子命令分支（wrapper 模式）
-cmd/jmctl/                    # 紧急控制台 CLI（list/emergency/stop/kill），仅链 daemon 帧协议包（§6.7，FR-184/ADR-041）
+apps/jmctl/                   # 本机管理入口，实例应急命令使用独立的 daemon 帧协议（§6.7）
 internal/worker/
   config.go                                      # 加载 worker.yml + env 覆盖（FR-080）
   heartbeat/                                     # 心跳负载、任务快照与代理配置下发处理
@@ -1007,14 +1011,29 @@ Control Plane 新增一类**面向玩家公网**的 HTTP 分发端点（客户�
 
 **接入指引 + 内嵌更新器 jar（FR-107/259）**：CP 经 `go:embed` 内嵌 wedge.jar（~30KB）+ updater-core.jar（`make embed-client-updater` 注入，CP 启动时自动归档入库供楔子拉取），经平台管理员端点 `GET /client-dist/updater-jars[/:component]` 下载 wedge（管理面 JWT，不用拉取密钥）。管理台频道详情「接入指引」Tab 面向**运营方**一页拿齐：下载 wedge.jar + 该频道**专属可复制** `jm-updater.json`（channel/API 根 endpoint/密钥占位，FR-259 起不再含签名公钥与 coreEndpoint 配置字段；可从频道密钥列表选择一把 revealable 密钥并自动填入明文，复制与下载同源）+ 启动器 `-javaagent:jm-updater\wedge.jar` 参数（相对路径推荐）+ 放置步骤 + 行为说明（fail-static/fail-open/进度窗/与 authlib-injector 共存）。updater-core 不在整合包内——楔子首次启动按 endpoint 自动拼接端点并拉取，运营可在「Core 版本」Tab 切换回滚。纯运营面、不改 OTA 协议/manifest/客户端 jar。
 
-### 6.7 jmctl 紧急控制台（本机直连守护进程 socket，`apps/jmctl/`，FR-184 / ADR-041）
+### 6.7 jmctl 本机管理与应急控制台（`apps/jmctl/`）
 
-当 Control Plane 与 Worker Node 同时不可用（崩溃/升级）时，daemon wrapper（§6.3，ADR-003）仍托管着运行中的游戏服进程，但**只有 Worker 会说守护进程帧协议**——运营者够不到那台进程（看不到输出、发不了指令、无法优雅停）。`jmctl` 是**独立轻量二进制**（控制面/Worker 之外的第三个 Go 入口），**绕过整个栈、纯本机、依赖极少**地直连守护进程 socket，做「最后一公里」应急运维。
+#### 受管安装和服务（FR-621，[ADR-123](adr/123-jmctl-local-management.md)）
 
-- **依赖边界**：只链 `internal/worker/daemon`（frame + conn + pid_file）与 stdlib-only 的 `internal/platform/dataroot`，**不引入** gRPC / 数据库 / Worker service / CP；编译产物约 3.6MB。依赖闭包经 `go list -deps ./apps/jmctl` 校验无重量级传递依赖（保证 daemon 包可独立链接，落地无需把帧协议下沉为更中立的包）。
-- **寻址与发现**：扫 `pidDir` 下全部 `<uuid>.pid`（`PIDRecord`）即发现本机受管实例，`IsPIDAlive` 探测 wrapper 存活，无需 CP/Worker。`pidDir` 解析优先级：`--pid-dir` > `$JIANMANAGER_DATA_DIR/var/servers` > `./data/var/servers`——**与 Worker 实际写入路径对齐**（`process.Manager` 的 `pidDir` 即 `serversDir` = 数据根下 `var/servers`，ADR-010；ADR-041「以 Worker 实际写入路径为准」据此定为 `var/servers` 而非泛指 `var/pid`）。
-- **命令集**（被帧协议界定）：`list`（非交互列本机全部 daemon：UUID/存活/wrapper·java PID/工作目录）、`emergency [--instance <uuid 前缀>]`（交互终端：无参数列存活实例供选择，`Dial` socket 后 Stdout/Stderr 帧实时流到终端、键入行作 Stdin 帧发入、`Ctrl+C` 发 Control 通道 `stop`、2 秒内连按两次发 `kill`、daemon 退出自动退出）、`stop <uuid 前缀>` / `kill <uuid 前缀>`（单发后退出）。所有 `<uuid>` 参数支持**唯一前缀补全**（类 docker/git 短 ID：唯一匹配自动选定、多匹配列候选报错、无匹配报错）。**不做 restart/创建**（启动命令派生属 Worker 职责，ADR-008，jmctl 无 launch spec）。
-- **安全模型（ADR-041 §3）**：纯本机、无网络面（只打开本机 socket，不监听端口）、不额外鉴权（能在本机读写守护进程 socket 即等同宿主级运维权限；token/JWT 在 CP 宕机态无处校验）。架构不变量「浏览器/网络永不直触守护进程 socket」不变——jmctl 仅限本机操作者。
+- 轻量版在线安装按正式版本从官方 HTTPS 发行源获取 `manifest.json` 和所选制品，也可读取本地目录。full 单文件直接读取内嵌制品。安装前核对平台、版本、大小与 SHA-256。发行清单描述制品，本机 `install.json` 记录部署和组件归属，二者用途不同。
+- 受管安装默认写入当前用户的数据目录，允许指定独立安装根。Windows SCM 和 Linux 系统级或用户级 systemd 分别托管 CP 和各 Worker。程序按版本存放，工作目录、配置和数据根按组件隔离。安装落盘、服务注册、进程启动、管理员初始化和节点接入分别判断。管理员在面板创建，节点身份由 Worker 持久化，反向隧道仍由 Worker 发起。
+- 本机管理使用 Windows 命名管道或 Linux Unix 域套接字（`internal/localipc`），不增加 HTTP 端口。Worker 停机按目标和运行代次预检、准备、取消或提交。服务状态无法证明接管完成或负载为空。实机验证范围见[验收矩阵](specs/jmctl-local-management/spec.md#5-验收矩阵)。
+- 已有身份的 Worker 在注册重试期间提供受限本机管理。节点就绪同时核对实例接管结果，Bot 状态单独报告。受管 direct 进程在 Linux 以进程组、在 Windows 以 Job 核验退出。daemon 的应急连接继续核对原进程和受信任的版本归属。
+- 在节点重启与升级交接时，旧代提供需保活实例的 UUID、守护和业务 PID、运行代次。新代逐项回报实际接管记录。切换前后记录不符时报告部分完成，不以空表判定成功。Docker 启动记录和归属标签用于离线重连期的负载核验。合并进程组证据时保留其他已知进程的退出要求。
+- 面板与维护入口使用同一受管 SQLite 布局。导入使用不读取当前进程环境的面板配置解码器，按旧服务环境重新核对实际库。旧标记、受保护暂存区及目标清单属于同一导入操作。停止或导入被中断时，续办重新校验目标和各阶段证据。
+- 同一部署的写操作按安装根互斥。安装清单记录暂存和发布进度，快照恢复在首次替换前保留恢复记录。恢复未结束时，服务入口和其他写操作都会拒绝继续。按账户保存的目录索引只帮助发现候选，不能代替清单或服务归属检查。
+- 整套服务操作先预览。停机预检区分 daemon 接管、direct 进程、Docker 容器和 Bot 分片。Worker 核对 Bot 心跳、分片代次和会话集合，按分片停止连接，复核清空并等待原进程退出。影响不明时拒绝继续。
+- 受管服务禁用旧自更新和回滚路径。`jmctl` 先核对制品和停机计划，按 CP、各 Worker、根工具顺序切换，定向操作仅处理选中组件。程序回退保留业务数据。旧部署只读发现，须单独确认停用旧启动方式后导入独立目录。
+- 账号管理由本机已校验的 CP 子命令执行。配置写入限制在端口和日志字段。停机备份和恢复在文件层核对部署、版本、摘要与身份绑定，不查询业务表。日常操作见[本机管理手册](wiki/cli.md)。
+
+#### 实例救援（FR-184，[ADR-041](adr/041-jmctl-emergency-console.md)）
+
+CP 与 Worker 同时不可用时，操作者仍可用 `jmctl` 直连存活的 daemon wrapper（§6.3）的本机 socket，查看控制台、发送指令或停止指定游戏实例。
+
+- 救援路径使用 `internal/worker/daemon` 的帧协议，无需下载制品、登录面板、读取业务库或联系 Worker 服务。
+- 按目标 Worker 的数据根查找 `var/servers/<uuid>.pid`，核对 wrapper 是否存活。无安装清单时仍可显式指定 `--data-dir`，兼容 `--pid-dir` 和 `JIANMANAGER_DATA_DIR`。
+- **命令集**（被帧协议界定）：`list`（非交互列本机全部 daemon：UUID/存活/wrapper·java PID/工作目录）、`emergency [--instance <uuid 前缀>]`（交互终端：无参数列存活实例供选择，`Dial` socket 后 Stdout/Stderr 帧实时流到终端、键入行作 Stdin 帧发入、`Ctrl+C` 发 Control 通道 `stop`、2 秒内连按两次发 `kill`、daemon 退出自动退出）、`stop <uuid 前缀>` / `kill <uuid 前缀>`（单发后退出）。所有 `<uuid>` 参数支持**唯一前缀补全**（类 docker/git 短 ID：唯一匹配自动选定、多匹配列候选报错、无匹配报错）。**实例应急命令不做 restart/创建**（启动命令派生属 Worker 职责，ADR-008，jmctl 无 launch spec）。
+- 按 ADR-041 §3，实例应急命令依赖宿主机对 daemon socket 的访问权限。浏览器和网络客户端不能直连该 socket。
 
 ## 7. 数据库模型
 
@@ -1985,9 +2004,9 @@ proxy:
 - **metadata**：完整 checkout Git 历史后执行 `scripts/release-metadata.mjs`，用 `git describe --tags --long --match 'v[0-9]*'` 把 Git tag 反解为版本（源码不存版本号，`internal/version/version.go` 的默认值只是构建期注入的占位），并联合校验 Git ref 与 SHA；统一输出 `version`、`release_tag`、`is_release`、`publish_release`，后续 job 不再各自推导版本。正式 tag `vX.Y.Z` 要求 tag 指向当前提交，Git tag / Release 保留 `v`，二进制与内嵌资产注入裸 `X.Y.Z`；tag 之后的开发态派生为 `X.Y.Z-dev+g<7位sha>`。位于正式 tag 提交上的普通分支 ref 只验证、不重复发布 `latest`。
 - **prepare-embeds**：构建前端、客户端更新器与 CFR，CP 内嵌前端和更新器，Worker 内嵌 CFR。mcbot 由执行节点单独部署。客户端 `wedge.jar` 和 `updater-core.jar` 必须非空。
 - **test**：还原同一批 embed 资产后运行 `go build ./...`、`go vet ./...`、`go test ./...`，以及前端 lint、vitest、生产构建和 Playwright E2E；门禁失败则不进入制品构建。
-- **build**：构建 Linux / Windows 的完整与精简版 Control Plane、Worker、jmctl 和五个平台的 jm。构建完整 CP 前注入同版本的两平台 Worker 与 manifest。
-- **smoke**：在 Linux 和 Windows 原生执行发布二进制，核对 `--version`、退出码和标准错误。
-- **release**：汇总各平台二进制并生成 `checksums.txt`（ADR-036 命名 / sha256 契约），说明由 `gh release create --generate-notes` 自动生成（只统计相邻两 tag 间合并的 PR，故必须「先合 PR 到主干、后打 tag」）。唯一发布动作是 push tag `vX.Y.Z`；`release.yml` 不监听主干 push 与 `pull_request`（非 tag ref 上源码版本解析不出合法版本），主干与 PR 的构建校验由 `ci.yml` 承担，`latest` 滚动预发布渠道已移除。
+- **build**：构建 Linux / Windows 的完整与精简版 Control Plane、Worker、jmctl 和五个平台的 jm。构建完整 CP 前注入同版本的两平台 Worker 与 manifest。CP 仅嵌入轻量版 `jmctl`，随后封装两平台 full 离线单文件和配套归档。
+- **smoke**：在 Linux 和 Windows 原生执行发布二进制，核对 `--version`、退出码和标准错误。另用 full 离线安装 CP，比对安装后的 CP 和轻量版 `jmctl` 与对应发行文件的摘要。
+- **release**：汇总各平台制品，生成 `jmctl` 在线安装使用的 `manifest.json` 和发行校验清单 `checksums.txt`（ADR-036 命名 / sha256 契约），说明由 `gh release create --generate-notes` 自动生成（只统计相邻两 tag 间合并的 PR，故必须「先合 PR 到主干、后打 tag」）。唯一发布动作是 push tag `vX.Y.Z`；`release.yml` 不监听主干 push 与 `pull_request`（非 tag ref 上源码版本解析不出合法版本），主干与 PR 的构建校验由 `ci.yml` 承担，`latest` 滚动预发布渠道已移除。
 
 部署路径见 [ADR-120](adr/120-native-bot-worker.md)。版本、命名与校验和规则不变；`jm` 仍可按平台分包发布到 npm。
 

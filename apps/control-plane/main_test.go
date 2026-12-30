@@ -3,8 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"os"
-	"syscall"
 	"testing"
 	"time"
 
@@ -105,7 +103,7 @@ func TestRunControlPlaneServer_ClosesSubscriptionsBeforeReturningError(t *testin
 		nil,
 		func() { closed = true },
 		nil,
-		make(chan os.Signal), // 永不触发：本用例走 run 自行返回这一支
+		context.Background(), // 永不触发：本用例走 run 自行返回这一支
 	)
 
 	require.ErrorIs(t, err, wantErr)
@@ -127,7 +125,7 @@ func TestRunControlPlaneServer_ClosesLoggerOnSignal(t *testing.T) {
 	subsCh := make(chan struct{}, 1)
 	loggerCh := make(chan struct{}, 1)
 
-	sigCh := make(chan os.Signal, 1)
+	ctx, cancel := context.WithCancel(t.Context())
 	errCh := make(chan error, 1)
 	go func() {
 		errCh <- runControlPlaneServer(
@@ -135,11 +133,11 @@ func TestRunControlPlaneServer_ClosesLoggerOnSignal(t *testing.T) {
 			func(context.Context) error { shutdownCh <- struct{}{}; return nil },
 			func() { subsCh <- struct{}{} },
 			func() { loggerCh <- struct{}{} },
-			sigCh,
+			ctx,
 		)
 	}()
 
-	sigCh <- syscall.SIGTERM
+	cancel()
 
 	select {
 	case err := <-errCh:
@@ -179,7 +177,7 @@ func TestRunControlPlaneServer_ClosesLoggerWhenRunFailsWithoutSignal(t *testing.
 		nil,
 		nil,
 		func() { loggerCalls <- struct{}{} },
-		make(chan os.Signal),
+		context.Background(),
 	)
 
 	require.ErrorIs(t, err, wantErr)

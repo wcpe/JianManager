@@ -48,6 +48,7 @@ type Config struct {
 	// 永远是「进程读的不是你改的那个文件」（cwd / exe 旁 / configs 三处都在搜索路径里，服务形态下
 	// cwd 还可能是 System32）。启动日志里打出实际读到的路径与生效的采集口径，一眼可判。
 	configPath   string
+	panelDialer  *grpctransport.Dialer
 	ControlPlane string     `mapstructure:"control_plane"`
 	GRPC         GRPCConfig `mapstructure:"grpc"`
 	NodeSecret   string     `mapstructure:"node_secret"`
@@ -1789,6 +1790,14 @@ func Load(path string) (*Config, error) {
 	return loadWithLogger(path, slog.Default())
 }
 
+// PanelDialer 复用配置加载时已验证的信任根。交互式 setup 构造的内存配置没有加载快照。
+func (c *Config) PanelDialer() (grpctransport.Dialer, error) {
+	if c.panelDialer != nil {
+		return *c.panelDialer, nil
+	}
+	return c.GRPC.TLS.Dialer()
+}
+
 func loadWithLogger(path string, logger *slog.Logger) (*Config, error) {
 	v := viper.New()
 
@@ -2045,9 +2054,11 @@ func loadWithLogger(path string, logger *slog.Logger) (*Config, error) {
 	if err := validateLogSources(cfg.LogSources); err != nil {
 		return nil, fmt.Errorf("log_sources: %w", err)
 	}
-	if _, err := cfg.GRPC.TLS.Dialer(); err != nil {
+	panelDialer, err := cfg.GRPC.TLS.Dialer()
+	if err != nil {
 		return nil, err
 	}
+	cfg.panelDialer = &panelDialer
 	// **无条件校验保留期一致性**（2026-10-21 架构复审）：旧实现在 `Enabled` 为假时
 	// 整段跳过，于是最危险的组合「搬运关闭 + VL retention 有限」**完全不报错**
 	// ⇒ 热层数据到期被 VictoriaLogs **直接删除**，不写审计、不经「删前归档」、

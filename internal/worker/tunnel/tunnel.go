@@ -8,6 +8,7 @@ import (
 	"context"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jhump/grpctunnel"
@@ -42,6 +43,7 @@ type Runner struct {
 
 	stopOnce sync.Once
 	stopCh   chan struct{}
+	online   atomic.Bool
 }
 
 // New 创建隧道运行器。register 回调在每次隧道（重）建立时调用一次。
@@ -69,6 +71,44 @@ func (r *Runner) Start() { go r.loop() }
 
 // Stop 停止隧道并退出维护循环（幂等）。
 func (r *Runner) Stop() { r.stopOnce.Do(func() { close(r.stopCh) }) }
+
+// Online 表示当前反向隧道已收到面板通过节点鉴权后发出的协商响应。
+func (r *Runner) Online() bool {
+	select {
+	case <-r.stopCh:
+		return false
+	default:
+		return r.online.Load()
+	}
+}
+
+// grpctunnel.Serve 直到断线才返回。观察它读取的响应头，避免把拨号成功、
+// 等待鉴权或只有错误尾部的流误判为在线。
+type observedClient struct {
+	tunnelpb.TunnelServiceClient
+	online *atomic.Bool
+}
+
+func (c observedClient) OpenReverseTunnel(ctx context.Context, opts ...grpc.CallOption) (tunnelpb.TunnelService_OpenReverseTunnelClient, error) {
+	stream, err := c.TunnelServiceClient.OpenReverseTunnel(ctx, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return observedStream{stream, c.online}, nil
+}
+
+type observedStream struct {
+	tunnelpb.TunnelService_OpenReverseTunnelClient
+	online *atomic.Bool
+}
+
+func (s observedStream) Header() (metadata.MD, error) {
+	md, err := s.TunnelService_OpenReverseTunnelClient.Header()
+	if values := md.Get("grpctunnel-negotiate"); err == nil && len(values) > 0 && values[0] == "on" {
+		s.online.Store(true)
+	}
+	return md, err
+}
 
 func (r *Runner) loop() {
 	// 稳定运行超过该时长即视为「上一次断开与本次无关」，重置退避。
@@ -111,7 +151,7 @@ func (r *Runner) serveOnce() error {
 	}
 	defer conn.Close()
 
-	rts := grpctunnel.NewReverseTunnelServer(tunnelpb.NewTunnelServiceClient(conn))
+	rts := grpctunnel.NewReverseTunnelServer(observedClient{tunnelpb.NewTunnelServiceClient(conn), &r.online})
 	// 消息尺寸守卫：grpctunnel 不接受 grpc.ServerOption，唯一天花板是 4GB 硬编码——
 	// 经 WrapRegistrar 在注册层施加 64MiB 双向上限。
 	r.register(grpcmsg.WrapRegistrar(rts))
@@ -122,6 +162,7 @@ func (r *Runner) serveOnce() error {
 	go func() {
 		select {
 		case <-r.stopCh:
+			cancel() // 即使尚未收到响应头，Stop 也要解除握手等待。
 			rts.Stop()
 		case <-ctx.Done():
 		}
@@ -132,6 +173,7 @@ func (r *Runner) serveOnce() error {
 	// goroutine 数据竞争（AppendToOutgoingContext 会重新赋值 ctx 变量）。
 	serveCtx := metadata.AppendToOutgoingContext(ctx, nodeUUIDHeader, r.nodeUUID, nodeSecretHeader, r.nodeSecret)
 	started, err := rts.Serve(serveCtx)
+	r.online.Store(false)
 	if !started {
 		slog.Debug("反向隧道未能建立", "error", err)
 	}

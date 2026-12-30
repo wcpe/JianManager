@@ -193,6 +193,12 @@ func (m *Manager) markTakeoverPending(instanceUUID string, rec *daemon.PIDRecord
 		return
 	}
 	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.markTakeoverPendingLocked(instanceUUID, rec)
+}
+
+// 启动重试和周期收养共用接管记录，直到控制连接和隔离处理都已收尾。
+func (m *Manager) markTakeoverPendingLocked(instanceUUID string, rec *daemon.PIDRecord) {
 	if m.takeoverPending == nil {
 		m.takeoverPending = make(map[string]takeoverPeer, 1)
 	}
@@ -202,7 +208,6 @@ func (m *Manager) markTakeoverPending(instanceUUID string, rec *daemon.PIDRecord
 		javaPID:      rec.JavaPID,
 		workDir:      rec.WorkDir,
 	}
-	m.mu.Unlock()
 }
 
 // clearTakeoverPending 撤销在飞声明：该实例的接管已收尾（成功登记或已落审计），扫描不必再让路。

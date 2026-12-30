@@ -209,6 +209,16 @@ func (m *Manager) instanceAdoptedOrLive(uuid string) bool {
 //
 // 拨号目标取自 PID 记录的 socket 地址（实例级唯一），拨通即证明该实例的 wrapper 正在服务。
 func (m *Manager) adoptUnmanagedRecord(instanceUUID string, rec *daemon.PIDRecord) bool {
+	// 发现与拨号之间可能已进入受管停机。准入和在飞登记必须在同一把锁下完成。
+	m.mu.Lock()
+	if _, pending := m.takeoverPending[instanceUUID]; pending || m.managedResume != nil {
+		m.mu.Unlock()
+		return false
+	}
+	m.markTakeoverPendingLocked(instanceUUID, rec)
+	m.mu.Unlock()
+	defer m.clearTakeoverPending(instanceUUID)
+
 	if ok, evidence := m.verifyAdoptOwnership(rec.WrapperPID, instanceUUID, rec.WorkDir, true); !ok {
 		m.auditOrphan("orphan.adopt_blocked", instanceUUID,
 			fmt.Sprintf(`{"instanceUuid":%q,"pid":%d,"role":"wrapper","reason":"ownership_unverified","evidence":%q,"workDir":%q}`,
@@ -232,6 +242,7 @@ func (m *Manager) adoptUnmanagedRecord(instanceUUID string, rec *daemon.PIDRecor
 	strategy := newDaemonStrategy(m, CommandSpec{
 		UUID: instanceUUID, WorkDir: rec.WorkDir, ProcessType: ProcessTypeDaemon, ProbePort: rec.ProbePort,
 	})
+	strategy.wrapperPID, strategy.generation = rec.WrapperPID, rec.Generation
 	// 单次拨号：失败即留待下一轮（扫描周期），不在本相内做长时间退避。
 	if err := m.dialWrapper(strategy, rec.SocketAddr); err != nil {
 		m.auditOrphan("orphan.adopt_failed", instanceUUID,
