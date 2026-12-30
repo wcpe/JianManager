@@ -917,6 +917,8 @@ Flags:   bit0=compressed(zlib)
 - **Worker 重启后 wrapper 存活（FR-341，落地 ADR-003 承诺）**：daemon wrapper 须在 Worker 升级/崩溃/`systemctl restart` 后存活、由恢复的 Worker 经 socket 重连接管（即上条「PID 文件恢复」的 reconnect 分支，而非「清理残留」）。真机验证曾因三处叠加缺陷 wrapper 全被杀、只命中「清理残留」，已各个击破：① wrapper 的 stdout/stderr 是父 Worker 建立的 OS 管道，Worker 死后写 fd 1/2 触发 SIGPIPE、被 Go 运行时对标准流的默认动作终止——wrapper 启动即 `signal.Ignore(SIGPIPE)`（Unix，见 `daemon.IgnoreBrokenPipe`；Windows 无此语义为空操作），改为 EPIPE 丢弃不崩；② systemd worker 单元默认 `KillMode=control-group` 会连坐 SIGKILL cgroup 内经 setsid 脱离的 wrapper——单元改 `KillMode=process`（`install-worker.sh` + CP 内嵌副本，仅向主进程发信号，`install_scripts_test.go` 守护）；③ Worker 收到 SIGTERM 时先在 5 秒上限内关闭本地 WS 服务，再停止本地管理器；不再存在入站 gRPC server 的优雅停止等待。删除运行中实例仍强杀两棵进程树（上条 FR-310），与「重启存活」正交。
 - **运行期 cgroup 边界（FR-500、FR-617）** Linux systemd 服务下，daemon 实例使用 Worker 单元同级的 `jianmanager-daemons/<uuid>`。有硬限时 Worker 先准备空叶组并用 `CLONE_INTO_CGROUP` 在该组创建 wrapper，失败即拒绝。只有显式关闭内存守卫且没有硬限时才沿用自迁失败仅告警的兼容行为。接管旧进程保留既有迁移与归属检查。Worker 关闭仍只断开连接，显式停止、删除按既有进程组和 PID 语义处理。首次建连延迟时，Worker 在快速连接窗口后复用接管重试间隔，核对运行代号、实例、wrapper PID、控制地址和可用的工作目录信息，不进入孤儿处置流程。见 [进程隔离](adr/097-daemon-cgroup-isolation.md) 和 [内存准入](adr/122-daemon-memory-admission.md)。
 
+direct 启动的进程按代记录退出信号。停止或重启须等待进程退出和输出流收尾。Java 实例优先通过控制台发送配置的停止命令。Unix 下启动时建立独立进程组，超时后按组终止。未确认退出时保留实例句柄，禁止直接删除工作目录。Linux 进程排行使用内核 comm，读取失败时跳过该进程。
+
 #### docker 容器化实例生命周期（ADR-019，FR-078）
 
 - **管理方式**：`dockerStrategy`（`process/docker.go`）作为 `IProcessCommand` 第三种实现，Worker 经本机 Docker Engine API（`github.com/docker/docker/client`，`FromEnv` 自动发现守护进程）管理容器，不叠 daemon wrapper（隔离由 Docker 守护进程提供）。CP 不直连 Docker，所有容器/镜像操作经 gRPC 委托 Worker。
@@ -1054,7 +1056,7 @@ QQGatewayConnection ──1:N──▶ QQDiscoveredGroup  # FR-495（逻辑归�
 | group_members | group_id, user_id, role(0=member/1=admin) |
 | group_quotas | group_id(UNIQUE), max_instances, max_bots, max_storage_mb |
 | nodes | uuid(UNIQUE，身份锚定键，ADR-039), name(活跃唯一：部分唯一索引 `uniq_nodes_name_active` WHERE deleted_at IS NULL，软删可释放名), host, grpc_port, ws_port, secret, status(0/1/2), maintenance(bool, cordon 维护模式，与在线/离线正交), os, arch, cpu_cores, memory_mb, disk_total_mb, load_avg1(V2, 系统负载, FR-062), managed_runtime_observed_at、bot_capacity_max(均为当前受管运行时快照，NULL=缺测)、bot_capacity_unavailable_reason(FR-400), proxy_mode(inherit/custom, 出站代理模式, 默认 inherit, FR-185/ADR-043), proxy_url(节点自定义代理, 仅 custom, 含凭据/API 脱敏), proxy_no_proxy(节点自定义免代理列表, 仅 custom), last_heartbeat, runtime_synced_at(V2, FR-301, 上次运行时库存从 Worker 同步成功时间——JDK syncFromWorker 成功即刷新, NULL=从未同步, 运行时资产页「上次同步」锚点), deleted_at |
-| instances | uuid, node_id(FK), name, type, role(proxy/backend/universal/beacon, V2；后三者非群组服角色，FR-433 支持经 API 变更), process_type, status, start_command, work_dir(系统分配), env_vars(JSON), auto_start, auto_restart, jdk_id(FK, V2), launch_spec(JSON: jvm_args/core_jar/args/omit_nogui, V2), image(docker 模式镜像引用, FR-078), container_id(docker 模式最近容器 ID), cpu_limit/mem_limit_mb/disk_limit_mb(docker 资源限额，0=不限制，磁盘仅展示), throttle_cpu_limit/throttle_mem_limit_mb(FR-467 throttle 档登记的**待收紧限额**，0=无；启动容器时生效限额取 min(配置限额, 待收紧限额)——cgroup 限额只能在创建容器时注入，不落库这个意图就等于限流永不发生), forwarding_secret(V2, Velocity 转发), proxy_online_mode(V2, 代理正版校验), server_port/query_port, probe_port(V2, ServerProbe /metrics 端口, 29940 段), mc_*, tags(JSON), work_dir_in_place(FR-302, 就地导入标记=工作目录在托管区外、删除不删原目录) |
+| instances | uuid, node_id(FK), name, type, role(proxy/backend/universal/beacon, V2；后三者非群组服角色，FR-433 支持经 API 变更), process_type, status, import_state(搬迁中 pending / 未确认 failed / 已就绪为空), start_command, work_dir(系统分配), env_vars(JSON), auto_start, auto_restart, jdk_id(FK, V2), launch_spec(JSON: jvm_args/core_jar/args/omit_nogui, V2), image(docker 模式镜像引用, FR-078), container_id(docker 模式最近容器 ID), cpu_limit/mem_limit_mb/disk_limit_mb(docker 资源限额，0=不限制，磁盘仅展示), throttle_cpu_limit/throttle_mem_limit_mb(FR-467 throttle 档登记的**待收紧限额**，0=无；启动容器时生效限额取 min(配置限额, 待收紧限额)——cgroup 限额只能在创建容器时注入，不落库这个意图就等于限流永不发生), forwarding_secret(V2, Velocity 转发), proxy_online_mode(V2, 代理正版校验), server_port/query_port, probe_port(V2, ServerProbe /metrics 端口, 29940 段), mc_*, tags(JSON), work_dir_in_place(FR-302, 就地导入标记=工作目录在托管区外、删除不删原目录) |
 | group_instances | group_id, instance_id(UNIQUE) |
 | instance_group_nodes (V2, FR-165) | uuid, name, parent_id(自引用 FK, NULL=根), sort, marker（最多 16 字符的展示标记）, deleted_at（实例组织分组树节点，邻接表表达多级嵌套；正交于用户组/网络群组，仅组织归类，ADR-033）；INDEX(parent_id) |
 | sidebar_free_layouts | id, user_id, payload, created_at, updated_at。UNIQUE(user_id) 保证每位用户只有一份侧栏自由布局。payload 保存版本和有序的实例、文件夹及置顶项，布局不授予实例访问权限。 |
@@ -1319,24 +1321,22 @@ Control Plane 持有数据库唯一读写入口，浏览器与 Worker/Bot 均不
 
 **点击节点** → 节点详情页（指标图表、实例列表、资源使用）
 
+节点维护只影响新调度。创建实例与退役节点在事务中核对同一节点，避免写入已归档节点。下线或归档清理时检查隧道和关联实例，同一事务更新实例、组织分组、版本绑定及代理注册，不委托 Worker 删除目录。
+
+排空与批量、滚动操作共用实例委托。面板按实例串行派发，在操作序号和超时保护下等待 Worker 停服回执。只有节点归属、操作序号与落库状态匹配才计入成功。滚动控制按编排编号串行，等待数据库时释放运行态注册表的锁。最后一批执行完成即结算。
+
+节点心跳先采集实例状态，再采集指标。一次采集可能跨过整次启停。面板保留已完成操作的终态，忽略迟到的过渡态。已确认的运行或停止状态与心跳相反且反向隧道可用时，面板按节点读取一次 Worker 内存清单，整批共享一秒的核对预算。冲突未核实则等待下一拍，不按实例重复查询。正常心跳不增加往返。没有隧道时仍按原有心跳对账，不直连节点。
+
+容器启动回执丢失时，Worker 按这次创建返回的容器 ID 查询引擎。若已运行则恢复输出、控制台和退出监听，未确认时保留启动中的登记并在后续查询中复核。下次启动只清理已停止且管理标签与目标实例一致的容器。
+
 #### 实例列表 `/instances`
 
-```
-┌──────────────────────────────────────────────────────┐
-│  实例管理                    [+ 创建实例]              │
-│                                                      │
-│  [筛选: 节点▼] [类型▼] [状态▼] [搜索...]              │
-│                                                      │
-│  ┌─────────────────────────────────────────────────┐ │
-│  │ 名称          │ 节点    │ 类型    │ 状态   │ 操作│ │
-│  │ Survival     │ node-01 │ MC Java │ 🟢运行 │ ▶⏸⟳🗑│ │
-│  │ Creative     │ node-01 │ MC Java │ ⏹停止 │ ▶⏸⟳🗑│ │
-│  │ Proxy        │ node-02 │ 通用    │ 🟢运行 │ ▶⏸⟳🗑│ │
-│  └─────────────────────────────────────────────────┘ │
-└──────────────────────────────────────────────────────┘
-```
+服务器列表（FR-618）在同一个控制台外壳内提供卡片、列表和分组。搜索、视图、分组、分页和折叠状态由 URL 恢复。卡片按内容区实测宽度排列。手机使用精简表格、筛选弹窗和批量操作弹窗。
 
-**操作按钮**: 启动(▶) / 停止(⏸) / 重启(⟳) / 强制终止(🗑) / 一键复制(⧉，仅 backend，V2)
+卡片与列表共用当前页可见实例的选择集和操作能力。批量确认固定目标清单，重新确认前不会因实时推送扩大范围。桌面和手机均可展开状态详情、前往终端、查看文件或管理代理后端。删除需输入实例名称，批量与滚动强制关服需输入 `FORCE`。
+
+浏览器从 `GET /instances/events` 订阅授权范围内的状态变化，合并短时间内的通知。Worker 的 `state_change` 可能先于数据库提交。面板在生命周期回写或长任务结束后另发 `instance_refresh`，引导重新读取实例与聚合信息。内部日志告警使用独立的完整事件订阅。
+
 **点击实例名** → 导航到 `/instances/:id` 并打开该实例的**服务器统一控制台**（见 §8.2「右=工作区」，FR-269；控制台顶部含启动/停止/重启/强制终止 + 打开终端，固定分区含概览 / 控制台 / 文件配置 / 监控 / 玩家 / 插件 / 备份定时 / 业务 / Bot）；FR-166 可组合卡片画布保留在超级工作台 / 导播台作为高级拼屏能力。
 **组织分组视图**（V2，FR-165/133）: 筛选栏「组织分组」开关切到「左分组树 + 右列表」专用形态（design §4.4）——左树多级嵌套（新建/嵌套子组/折叠优先/选中，节点挂子树聚合去重计数），补名称搜索、匹配上下文展示、虚拟渲染、`role=tree/treeitem`、`aria-selected/expanded` 与 Enter/Space 键盘操作；右列表复用工作台卡 + 组路径面包屑 + 批量「标记入组」，支持把实例拖入左树某组（HTML5 原生 DnD）。与既有多维筛选 + `groupBy` 维度分组**并列正交**，互不破坏。分组树正交于用户组（RBAC）与网络群组（部署），仅 CP 读写（`/instance-groups`，ADR-033）。
 
@@ -1392,30 +1392,11 @@ tmux 前缀键或键盘复制模式**。它与 `/super` 的鼠标画布、`/dire
 - **快捷预设**（原 Tab 降级而来，个人级 localStorage）：内置「运维台」（默认 = 大终端 + 状态 + 资源）/ 纯终端 / 资源；可「另存为」自定义预设。
 - **备份** 仍可经实例列表/详情操作入口与既有 `useBackups` API 使用（不再占工作区固定 Tab）。
 
-#### 创建实例（对话框）
+#### 创建实例 `/instances/new`
 
-```
-┌──────────────────────────────────────────┐
-│  创建实例（向导）                         │
-│                                          │
-│  角色: (●)Bukkit子服  ( )代理  ( )通用    │
-│  名称: [survival1                ]       │
-│  节点: [node-01              ▼]          │
-│  核心: [Paper 1.20.4         ▼] 自动下载  │
-│  JDK : [Temurin 17           ▼] 缺则安装  │
-│  内存: [2G]   JVM: [Aikar flags  ▼]      │
-│  工作目录: 系统自动分配（只读展示）        │
-│  ☑ 崩溃自动重启   ☐ 跟随节点自启          │
-│  注册到代理: [☑ proxyA   ☐ proxyB]        │
-│  用户组(权限): [Team A ▼]  群组: [生存大区▼]│
-│                                          │
-│       [取消]              [创建]         │
-└──────────────────────────────────────────┘
+手动创建依次选择节点、类型、角色和启动方式，填写启动命令并确认。模板提供初始类型和命令。Docker 实例另有镜像、环境变量和限额步骤，节点检测失败时不提交。创建后按名称定位新记录。用户可在完全停服后通过编辑配置修改登记端口。
 
-> 工作目录与端口由系统分配（不再由用户输入，见 §13.2）；MC 子服用结构化启动（绑定 JDK + 内存 + JVM 参数 + core jar），不再手填启动命令；代理/通用角色字段相应不同。
->
-> 对话框形态（FR-189）：套 `scrollableDialogContentClass` + `ScrollableDialogBody` 自适应壳（头/脚固定、正文超高内部滚动），宽 `sm:max-w-2xl`；字段按「基本 / 启动 / 高级」分区 + 双列网格缩短高度；**Docker 资源限额相关字段（镜像 / CPU / 内存 / 磁盘）仅启动方式=docker 时出现**，非 docker 不占位，并提示「留空/0 = 不限制」（磁盘仅记录展示）。「添加节点」对话框同套自适应壳，结果视图用「自动安装 / 手动连接」两 Tab（手动连接=已部署 Worker 凭 CP 地址 + 一次性 token 直接启动注册，复用同一签发结果），复制点统一走 `copyToClipboard`（兼容 HTTP 非安全上下文）。
-```
+一键搭建、搭建代理和导入在服务器列表内使用可滚动对话框。SpongeForge 走安装器流程，代理启动前须有启用的后端注册。异步导入在数据库预留目标路径时同时写入 `import_state=pending`，成功搬迁后再注册到 Worker。单实例补注册和整节点重推均跳过未就绪目录。控制面重启时将未确认的搬迁置为失败，删除此类记录不会删除磁盘目录。
 
 #### Bot 管理 `/bots`（全局总览，FR-040 / ADR-009：聚合优先、永不全量铺开）
 
@@ -2032,7 +2013,7 @@ proxy:
 
 ### 13.2 资源所有权（系统分配）
 - **工作目录**：系统在数据根 `var/servers` 下分配 `<name-slug>-<shortid>`（CP 分配并按相对路径登记，Worker 解析为绝对路径），用户不可输入，路径只读展示（取代 BUG-004 必填 UI，落位见 §11.1 / ADR-010）。
-- **端口**：端口池为新实例分配同节点唯一的 server-port/query/probe，代理监听端口同理；分配由 Worker 实施、CP 登记。
+- **端口** 一键搭建、代理搭建与克隆按节点自动分配。手动创建和停服后的登记更新使用同一分配锁检查冲突。导入沿用原配置。
 - **JDK/运行时**：按节点维护 `node_jdks` 注册表，支持安装多版本（默认 Adoptium）；JDK 装入数据根 `opt/jdks`（见 §11.1）；实例绑定 JDK，启动注入 JAVA_HOME/PATH。
 
 ### 13.3 配置引擎
