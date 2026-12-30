@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	cpgrpc "github.com/wcpe/JianManager/internal/controlplane/grpc"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
@@ -260,35 +262,64 @@ type DrainResult struct {
 	Errors       []string `json:"errors,omitempty"`
 }
 
-// Drain 排空节点：停止其上所有运行中（含启动中）的实例。
-// 复用 InstanceService.Stop（经 gRPC 委托 Worker 优雅停止），不做实例迁移（迁移为后续可选）。
-// 排空不强制要求节点已处于维护模式，但调用方通常先 cordon 再 drain 以防停止过程中又有新实例落入。
-// 参见。
+// Drain 排空节点上本次快照中的运行实例，不隐式修改维护状态。
 func (s *NodeService) Drain(id uint) (*DrainResult, error) {
-	if _, err := s.GetByID(id); err != nil {
+	return s.DrainContext(context.Background(), id)
+}
+
+// DrainContext 需要 Worker 的同步停止回执。Stop 只表示面板受理，可能仍在保存世界。
+func (s *NodeService) DrainContext(ctx context.Context, id uint) (*DrainResult, error) {
+	node, err := s.GetByID(id)
+	if err != nil {
 		return nil, err
 	}
 	if s.instanceSvc == nil {
-		return nil, fmt.Errorf("排空不可用：实例服务未注入")
+		return nil, errors.New("排空不可用：实例服务未注入")
 	}
-
-	// 仅停止处于 RUNNING 的实例：状态机只允许 RUNNING→STOPPING，
-	// STARTING 为瞬态（即将进入 RUNNING 或 CRASHED），不在此处强停以免无效转换。
-	// 已停止/崩溃的无需处理。
+	if node.Status != model.NodeStatusOnline || (s.tunnelStatus != nil && !node.TunnelConnected) {
+		return nil, ErrNodeOffline
+	}
 	var instances []model.Instance
-	if err := s.db.Where("node_id = ? AND status = ?", id, model.InstanceStatusRunning).
-		Find(&instances).Error; err != nil {
+	if err := s.db.WithContext(ctx).Select("id", "uuid", "node_id").
+		Where("node_id = ? AND status = ?", id, model.InstanceStatusRunning).Order("id").Find(&instances).Error; err != nil {
 		return nil, fmt.Errorf("查询节点实例失败: %w", err)
 	}
-
 	result := &DrainResult{Stopped: []uint{}, Failed: []uint{}}
-	for _, inst := range instances {
-		if err := s.instanceSvc.Stop(inst.ID); err != nil {
-			result.Failed = append(result.Failed, inst.ID)
-			result.Errors = append(result.Errors, fmt.Sprintf("实例 %d: %v", inst.ID, err))
+	if len(instances) == 0 {
+		return result, nil
+	}
+	if s.instanceSvc.pool == nil {
+		return nil, ErrNodeOffline
+	}
+	if _, ok := s.instanceSvc.pool.Get(node.UUID); !ok {
+		return nil, ErrNodeOffline
+	}
+	batch := NewInstanceBatchService(s.db, s.instanceSvc.pool)
+	batch.SetInstanceService(s.instanceSvc)
+	req := InstanceBatchRequest{Action: InstanceBatchStop, drainNodeID: id}
+	// 沿用批量动作的并发上限。每个槽位只有一个写入者，汇总时按实例 ID 排序。
+	failures := make([]error, len(instances))
+	var wg sync.WaitGroup
+	jobs := make(chan int)
+	for range min(len(instances), instanceBatchConcurrency) {
+		wg.Go(func() {
+			for index := range jobs {
+				failures[index] = batch.delegateBatchOneContext(ctx, req, &instances[index])
+			}
+		})
+	}
+	for i := range instances {
+		jobs <- i
+	}
+	close(jobs)
+	wg.Wait()
+	for i, failure := range failures {
+		if failure != nil {
+			result.Failed = append(result.Failed, instances[i].ID)
+			result.Errors = append(result.Errors, fmt.Sprintf("实例 %d: %v", instances[i].ID, failure))
 			continue
 		}
-		result.Stopped = append(result.Stopped, inst.ID)
+		result.Stopped = append(result.Stopped, instances[i].ID)
 	}
 	result.StoppedCount = len(result.Stopped)
 	return result, nil
@@ -329,53 +360,7 @@ type NodeDeleteResult struct {
 //
 // 软删除（gorm.DeletedAt）保留历史审计与实例归属；Worker 复连时 Register 重新建档获得新 UUID/secret。
 func (s *NodeService) Delete(id uint, force bool) (*NodeDeleteResult, error) {
-	node, err := s.GetByID(id)
-	if err != nil {
-		return nil, err
-	}
-	if node.Status == model.NodeStatusOnline {
-		return nil, fmt.Errorf("不能删除在线节点")
-	}
-
-	var instances []model.Instance
-	if err := s.db.Where("node_id = ?", id).Find(&instances).Error; err != nil {
-		return nil, fmt.Errorf("查询节点实例失败: %w", err)
-	}
-	if len(instances) > 0 && !force {
-		briefs := make([]NodeInstanceBrief, 0, len(instances))
-		for _, inst := range instances {
-			briefs = append(briefs, NodeInstanceBrief{ID: inst.ID, Name: inst.Name, Status: inst.Status})
-		}
-		return nil, &NodeHasInstancesError{Instances: briefs}
-	}
-
-	result := &NodeDeleteResult{}
-	err = s.db.Transaction(func(tx *gorm.DB) error {
-		if len(instances) > 0 {
-			ids := make([]uint, 0, len(instances))
-			for _, inst := range instances {
-				ids = append(ids, inst.ID)
-			}
-			if err := tx.Where("instance_id IN ?", ids).Delete(&model.GroupInstance{}).Error; err != nil {
-				return err
-			}
-			if err := tx.Where("proxy_id IN ? OR backend_id IN ?", ids, ids).Delete(&model.ServerRegistration{}).Error; err != nil {
-				return err
-			}
-			if err := tx.Where("instance_id IN ?", ids).Delete(&model.NetworkMember{}).Error; err != nil {
-				return err
-			}
-			if err := tx.Where("node_id = ?", id).Delete(&model.Instance{}).Error; err != nil {
-				return err
-			}
-			result.InstancesPurged = len(ids)
-		}
-		return tx.Delete(&model.Node{}, id).Error
-	})
-	if err != nil {
-		return nil, fmt.Errorf("删除节点失败: %w", err)
-	}
-	return result, nil
+	return s.retireNode(id, force, false)
 }
 
 // ArchivedNode 归档节点对外视图：公开字段 + deletedAt，不含 secret。
@@ -448,61 +433,69 @@ func (s *NodeService) GetArchived(id uint) (*ArchivedNode, error) {
 // Purge 彻底清理归档节点：硬删库记录；有实例须 force 级联硬删实例平台记录，
 // 不清理远端文件。活跃（未软删）节点返回 ErrNodeNotArchived。
 func (s *NodeService) Purge(id uint, force bool) (*NodeDeleteResult, error) {
-	var node model.Node
-	if err := s.db.Unscoped().Where("id = ?", id).First(&node).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, ErrNodeNotFound
-		}
-		return nil, fmt.Errorf("查询节点失败: %w", err)
-	}
-	if !node.DeletedAt.Valid {
-		return nil, ErrNodeNotArchived
-	}
+	return s.retireNode(id, force, true)
+}
 
-	// 含已软删实例（下线 force 后仍挂 node_id）。
-	var instances []model.Instance
-	if err := s.db.Unscoped().Where("node_id = ?", id).Find(&instances).Error; err != nil {
-		return nil, fmt.Errorf("查询节点实例失败: %w", err)
-	}
-	if len(instances) > 0 && !force {
-		briefs := make([]NodeInstanceBrief, 0, len(instances))
-		for _, inst := range instances {
-			briefs = append(briefs, NodeInstanceBrief{ID: inst.ID, Name: inst.Name, Status: inst.Status})
-		}
-		return nil, &NodeHasInstancesError{Instances: briefs}
-	}
-
+// retireNode 在同一次事务中重新核对节点、实例和级联对象。下线只处理活跃记录，
+// 清理归档还要检查此前软删除的实例。两条路径都不向 Worker 发送文件操作。
+func (s *NodeService) retireNode(id uint, force, purge bool) (*NodeDeleteResult, error) {
 	result := &NodeDeleteResult{}
 	err := s.db.Transaction(func(tx *gorm.DB) error {
+		query := tx
+		if purge {
+			query = tx.Unscoped().Session(&gorm.Session{})
+		}
+		var node model.Node
+		if err := query.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", id).Take(&node).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrNodeNotFound
+			}
+			return fmt.Errorf("查询节点失败: %w", err)
+		}
+		if purge && !node.DeletedAt.Valid {
+			return ErrNodeNotArchived
+		}
+		if (!purge && node.Status != model.NodeStatusOffline) || (s.tunnelStatus != nil && s.tunnelStatus.Connected(node.UUID)) {
+			return errors.New("不能删除在线节点或正在接入的节点，请先断开 Worker 并等待离线")
+		}
+		var instances []NodeInstanceBrief
+		if err := query.Model(&model.Instance{}).Select("id", "name", "status").Where("node_id = ?", id).Order("id").Find(&instances).Error; err != nil {
+			return fmt.Errorf("查询节点实例失败: %w", err)
+		}
+		if len(instances) > 0 && !force {
+			return &NodeHasInstancesError{Instances: instances}
+		}
 		if len(instances) > 0 {
 			ids := make([]uint, 0, len(instances))
 			for _, inst := range instances {
 				ids = append(ids, inst.ID)
 			}
-			if err := tx.Where("instance_id IN ?", ids).Delete(&model.GroupInstance{}).Error; err != nil {
-				return err
+			for _, modelRow := range []any{&model.GroupInstance{}, &model.InstanceGroupMember{}, &model.InstanceBinaryBinding{}, &model.NetworkMember{}} {
+				if err := tx.Where("instance_id IN ?", ids).Delete(modelRow).Error; err != nil {
+					return fmt.Errorf("清理实例关联失败: %w", err)
+				}
 			}
 			if err := tx.Where("proxy_id IN ? OR backend_id IN ?", ids, ids).Delete(&model.ServerRegistration{}).Error; err != nil {
-				return err
+				return fmt.Errorf("清理代理注册失败: %w", err)
 			}
-			if err := tx.Where("instance_id IN ?", ids).Delete(&model.NetworkMember{}).Error; err != nil {
-				return err
+			deleted := query.Where("node_id = ? AND id IN ?", id, ids).Delete(&model.Instance{})
+			if deleted.Error != nil {
+				return deleted.Error
 			}
-			if err := tx.Unscoped().Where("node_id = ?", id).Delete(&model.Instance{}).Error; err != nil {
-				return err
+			if deleted.RowsAffected != int64(len(ids)) {
+				return errors.New("节点上的实例已变化，请刷新后重试")
 			}
 			result.InstancesPurged = len(ids)
 		}
-		// 日志采集的 Worker 级覆盖键：键名以节点 UUID 为后缀，节点彻底删除后
-		// 必须清理，否则留下永不被消费的无主配置（§6 已登记该代价）。
-		// 注意只在此处（彻底清理）删——软删除/归档的节点仍可恢复，保留其配置是有价值的。
-		if err := deleteNodeScopedSettings(tx, node.UUID); err != nil {
-			return err
+		if purge {
+			if err := deleteNodeScopedSettings(tx, node.UUID); err != nil {
+				return err
+			}
 		}
-		return tx.Unscoped().Delete(&model.Node{}, id).Error
+		return query.Delete(&node).Error
 	})
 	if err != nil {
-		return nil, fmt.Errorf("清理归档节点失败: %w", err)
+		return nil, err
 	}
 	return result, nil
 }

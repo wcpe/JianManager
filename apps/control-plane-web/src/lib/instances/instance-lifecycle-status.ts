@@ -1,8 +1,14 @@
 import type { StatusLevel } from '@jianmanager/ui'
+import { hasRuntimeDrift, type RuntimeDriftFields } from '@/lib/runtime-assets/runtime-drift'
 
 export type InstanceLifecycleAction = 'start' | 'stop' | 'restart'
 export type InstanceLifecycleKind = 'running' | 'starting' | 'stopping' | 'stopped' | 'awaiting_confirmation' | 'failed' | 'provisioning' | 'notice' | 'submitting'
-export interface LifecycleInstanceLike { status: string; statusReason?: string; lifecycle?: { pendingReason?: string; business?: string; inFlight?: boolean; workerOffline?: boolean } }
+export interface LifecycleInstanceLike extends RuntimeDriftFields {
+  status: string
+  statusReason?: string
+  importState?: 'pending' | 'failed'
+  lifecycle?: { pendingReason?: string; business?: string; inFlight?: boolean; workerOffline?: boolean }
+}
 export interface InstanceLifecyclePresentation {
   kind: InstanceLifecycleKind
   tone: StatusLevel
@@ -15,7 +21,8 @@ export interface InstanceLifecyclePresentation {
 }
 
 /** 搭建、导入和克隆期间实例仍为 STOPPED，按控制面约定的原因前缀禁止启动。 */
-export function isProvisioningInstance(inst: Pick<LifecycleInstanceLike, 'status' | 'statusReason'>): boolean {
+export function isProvisioningInstance(inst: Pick<LifecycleInstanceLike, 'status' | 'statusReason' | 'importState'>): boolean {
+  if (inst.importState) return inst.importState === 'pending'
   return inst.status === 'STOPPED' && /^(搭建中|导入中|克隆中)/.test(inst.statusReason ?? '')
 }
 
@@ -27,11 +34,12 @@ export function instanceLifecycleControls(instance: LifecycleInstanceLike | unde
     lifecycle?.pendingReason || lifecycle?.inFlight || lifecycle?.workerOffline || (lifecycle && offline)
     || (instance && AWAITING_CONFIRMATION_PREFIX.test(instance.statusReason?.trim() ?? '') && !hasObservedTerminalState(instance)),
   )
+  const drift = !!instance && hasRuntimeDrift(instance)
   const stop = status === 'RUNNING' || status === 'STARTING'
   return {
     pending,
-    start: !pending && (status === 'CRASHED' || (instance?.status === 'STOPPED' && !isProvisioningInstance(instance))),
-    restart: !pending && stop,
+    start: !pending && !drift && !instance?.importState && (status === 'CRASHED' || (instance?.status === 'STOPPED' && !isProvisioningInstance(instance))),
+    restart: !pending && !drift && stop,
     stop,
     // 停止中不能再发停止或重启，仍可强制终止进程。
     kill: stop || status === 'STOPPING',
@@ -65,6 +73,12 @@ export function instanceLifecyclePresentation(
       labelKey: `instances.lifecycle.submitting_${action}`, labelFallback,
       detail: '正在提交请求，等待控制面受理', detailKey: 'instances.lifecycle.submittingDetail',
     }
+  }
+  if (inst.importState === 'failed') {
+    return { kind: 'failed', tone: 'danger', transitioning: false, detail, labelKey: 'instances.importIncomplete', labelFallback: '导入未完成' }
+  }
+  if (inst.importState === 'pending') {
+    return { kind: 'provisioning', tone: 'warning', transitioning: true, detail, labelKey: 'instances.importing', labelFallback: '正在导入' }
   }
   if (inst.lifecycle?.pendingReason) {
     return {

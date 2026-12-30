@@ -335,6 +335,7 @@ export function TerminalPane({
           key={instanceId}
           initialInstanceId={instanceId}
           hostInstanceId={instanceId}
+          usePaneData={() => ({ instance: { id: instanceId, name: instanceName ?? '#' + instanceId, status } })}
           terminalTheme={themeId}
           onExit={() => setImmersive(false)}
           onNotify={onNotify}
@@ -346,7 +347,7 @@ export function TerminalPane({
               onPaneFocus={onFocus}
               // 沉浸 pane 与底层主视图共享同一会话：pane 卸载（退出沉浸台）绝不能触发
               // release-dispose，否则会连带释放实例页主视图正在用的会话导致控制台空白。
-              // 会话生命周期由管理器 LRU兜底，这里只租不还。
+              // 进入和退出专注模式时，会话的可见性和释放都由原终端管理。
               persistSession
               // 沉浸 pane 复用外层已注入的取数面（状态 / 凭据 / 权限 / 回溯 / 名册 / 提示），不再各自取数。
               status={status}

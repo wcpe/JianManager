@@ -21,7 +21,7 @@ void testI18n.use(initReactI18next).init({
   resources: {
     'zh-CN': {
       translation: {
-        common: { close: '关闭', actions: '操作', error: '错误' },
+        common: { cancel: '取消', close: '关闭', actions: '操作', error: '错误' },
         proxy: {
           manageTitle: '管理后端 — {{name}}',
           resync: '重新同步',
@@ -35,6 +35,7 @@ void testI18n.use(initReactI18next).init({
           forcedHost: '强制域名',
           restricted: '限制直连',
           unregister: '取消注册',
+          confirmUnregister: '确认取消注册',
           noBackends: '暂无已注册后端',
           registerBackend: '注册后端',
           selectBackend: '选择后端',
@@ -200,8 +201,24 @@ describe('ProxyRegistrationsDialog', () => {
 
     await user.click(screen.getAllByRole('button', { name: '取消注册' })[1])
 
+    expect(onUnregister).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: '确认取消注册' }))
     await waitFor(() => expect(onUnregister).toHaveBeenCalledWith(7))
     expect(notify).toHaveBeenCalledWith('success', '已取消注册')
+  })
+
+  it('取消注册可中途返回，失败时保留记录供重试', async () => {
+    const user = userEvent.setup()
+    const { onUnregister, notify } = renderDialog({
+      onUnregister: vi.fn<Props['onUnregister']>().mockRejectedValue({ response: { data: { message: '写配置失败' } } }),
+    })
+    await user.click(screen.getByRole('button', { name: '取消注册' }))
+    await user.click(screen.getByRole('button', { name: '取消' }))
+    expect(onUnregister).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: '取消注册' }))
+    await user.click(screen.getByRole('button', { name: '确认取消注册' }))
+    await waitFor(() => expect(notify).toHaveBeenCalledWith('error', '写配置失败'))
+    expect(screen.getByText('lobby-01')).toBeInTheDocument()
   })
 
   it('resync：secret 不一致给警告，否则给成功', async () => {

@@ -236,6 +236,17 @@ export default function Toolbar({
       data-testid="explorer-toolbar"
       className="flex min-w-0 shrink-0 flex-wrap items-center gap-1 border-b bg-muted/30 px-2 py-1"
     >
+      {/* 两套工具栏共用一个文件选择器，切换窄屏时也必须保留 input。 */}
+      <input
+        ref={uploadRef}
+        type="file"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files?.length) onUpload(e.target.files)
+          e.target.value = ''
+        }}
+      />
       {!isMobileToolbar && <div data-testid="explorer-desktop-toolbar" className="hidden w-full min-w-0 flex-wrap items-center gap-1 sm:flex">
       {/* 分段等宿主控件。 */}
       {leading}
@@ -307,16 +318,6 @@ export default function Toolbar({
       >
         <Upload className="size-3.5" /> <span className="hidden sm:inline">{t('files.upload')}</span>
       </Button>
-      <input
-        ref={uploadRef}
-        type="file"
-        multiple
-        className="hidden"
-        onChange={(e) => {
-          if (e.target.files?.length) onUpload(e.target.files)
-          e.target.value = ''
-        }}
-      />
 
       {hasSelection && (
         <>

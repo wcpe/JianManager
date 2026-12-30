@@ -55,16 +55,15 @@ export function filterNodes(
   )
 }
 
-/** 单节点是否命中某个状态筛选。维护中优先于在线/离线（与状态徽章的判据一致）。 */
+/** 单节点是否命中某个状态筛选。维护模式只影响新调度，不改变心跳的在线状态。 */
 export function matchesStatus(node: NodeInfo, status: NodeStatusFilter): boolean {
   switch (status) {
     case 'all':
       return true
-    // 维护中的节点即使在线，也不该出现在「在线」筛选里——它的可用性语义已经变了。
     case 'maintenance':
       return node.maintenance
     case 'online':
-      return node.status === 1 && !node.maintenance
+      return node.status === 1
     case 'offline':
       return node.status === 0
   }

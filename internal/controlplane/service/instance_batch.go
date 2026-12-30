@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -101,10 +102,11 @@ func (in InstanceBatchFilterIn) ToFilter() InstanceBatchFilter {
 
 // InstanceBatchRequest 批量操作请求。目标由 IDs 或 Filter 二选一指定。
 type InstanceBatchRequest struct {
-	Action  InstanceBatchAction
-	IDs     []uint
-	Filter  *InstanceBatchFilter
-	Command string // action=command 时下发的命令
+	Action      InstanceBatchAction
+	IDs         []uint
+	Filter      *InstanceBatchFilter
+	Command     string // action=command 时下发的命令
+	drainNodeID uint   // 排空专用，在生命周期锁内复核目标，禁止跨节点停止。
 }
 
 // InstanceBatchError 批量操作单条失败明细。
@@ -269,8 +271,19 @@ func (s *InstanceBatchService) delegateBatchOneContext(parent context.Context, r
 		}
 		inst = &current
 	}
+	if req.drainNodeID != 0 {
+		if req.Action != InstanceBatchStop || inst.NodeID != req.drainNodeID || inst.Status != model.InstanceStatusRunning {
+			return errors.New("实例归属或运行状态已变化，请刷新后重新核对")
+		}
+		if inst.Node.Status != model.NodeStatusOnline {
+			return ErrNodeOffline
+		}
+	}
 
 	if err := parent.Err(); err != nil {
+		return err
+	}
+	if err := importReady(inst); err != nil {
 		return err
 	}
 	if inst.Node.UUID == "" {
@@ -287,18 +300,33 @@ func (s *InstanceBatchService) delegateBatchOneContext(parent context.Context, r
 	// 直发 Worker RPC，原先完全绕过单实例 Start 的闸——搭建/导入/克隆中实例会被启动到
 	// 半截工作目录。启动类动作先过同一道闸；闸拦只计 failed、不回写 CRASHED（实例本身无恙）。
 	if req.Action == InstanceBatchStart || req.Action == InstanceBatchRestart {
+		if inst.Status == model.InstanceStatusDamaged {
+			return &PreflightError{Reason: "实例已损毁（搭建未完成），请先重建再启动"}
+		}
 		if err := longOpInFlightGate(s.db, inst.ID); err != nil {
 			return err
+		}
+		// 批量和滚动操作不能绕过单机预检，尤其是未注册后端的代理与不可用的启动配置。
+		if s.instance != nil {
+			if req.Action == InstanceBatchStart {
+				if err := s.instance.memoryGate(inst); err != nil {
+					return err
+				}
+			}
+			if err := s.instance.preflightStartContext(parent, inst); err != nil {
+				return err
+			}
+			if err := parent.Err(); err != nil {
+				return err
+			}
 		}
 	}
 
 	if !ValidInstanceBatchAction(req.Action) {
 		return fmt.Errorf("不支持的批量动作: %s", req.Action)
 	}
-	if req.Action != InstanceBatchCommand {
-		if err := beginLifecycle(s.db, inst, inst.Status, 0); err != nil {
-			return err
-		}
+	if s.pool == nil {
+		return ErrNodeOffline
 	}
 	client, ok := s.pool.Get(inst.Node.UUID)
 	if !ok {
@@ -315,7 +343,8 @@ func (s *InstanceBatchService) delegateBatchOneContext(parent context.Context, r
 	if s.instance != nil {
 		gracefulStopSeconds = s.instance.gracefulStopTimeoutSeconds()
 	}
-	ctx, cancel := context.WithTimeout(parent, delegateRPCTimeout(string(req.Action), gracefulStopSeconds))
+	budget := delegateRPCTimeout(string(req.Action), gracefulStopSeconds)
+	ctx, cancel := context.WithTimeout(parent, budget)
 	defer cancel()
 
 	if req.Action == InstanceBatchCommand {
@@ -326,10 +355,33 @@ func (s *InstanceBatchService) delegateBatchOneContext(parent context.Context, r
 		if err != nil {
 			return fmt.Errorf("gRPC SendCommand 失败: %w", err)
 		}
+		if resp == nil {
+			return errors.New("Worker 未返回命令回执")
+		}
 		if !resp.Success {
 			return fmt.Errorf("Worker SendCommand 失败: %s", resp.Error)
 		}
 		return nil
+	}
+
+	// 与单实例共用过渡态和时限。否则保存期间的心跳会抢先写入 STOPPING，
+	// 使基于 RUNNING 的停止回执失效，面板却向操作者报告已排空。
+	transition := model.InstanceStatusStopping
+	if req.Action == InstanceBatchStart || req.Action == InstanceBatchRestart {
+		transition = model.InstanceStatusStarting
+	}
+	if inst.Status == model.InstanceStatusDamaged {
+		return ErrInvalidTransition
+	}
+	observed := *inst
+	if err := beginLifecycle(s.db, &observed, transition, budget); err != nil {
+		return err
+	}
+	observed.Status = transition
+	inst = &observed
+	if s.instance != nil {
+		s.instance.events.refreshInstance(inst.UUID)
+		defer s.instance.events.refreshInstance(inst.UUID)
 	}
 
 	// N-3：同单实例路径——启动/重启随附生效限额，使运行期配额收紧不依赖重注册成功。
@@ -365,12 +417,28 @@ func (s *InstanceBatchService) delegateBatchOneContext(parent context.Context, r
 		reconcileLifecycleObservation(s.db, client.Worker, inst, "gRPC 操作结果未知: "+err.Error())
 		return fmt.Errorf("gRPC %s 失败: %w", req.Action, err)
 	}
-	if resp != nil && !resp.Success {
+	if resp == nil {
+		return errors.New("Worker 未返回操作回执，请重新核对进程")
+	}
+	if !resp.Success {
 		reconcileLifecycleFailure(s.db, client.Worker, inst, string(req.Action), resp.Error)
 		return fmt.Errorf("Worker %s 失败: %s", req.Action, resp.Error)
 	}
 
-	completeLifecycle(s.db, client.Worker, inst, target)
+	// 批量、滚动和排空的计数必须对应本次操作的落库结果。操作被替代或实例
+	// 迁移时不能把旧 Worker 的成功回执计入新实例，也不能覆盖新的生命周期。
+	write := lifecycleQuery(s.db, inst).Updates(lifecycleChanges(target, ""))
+	if write.Error != nil {
+		return fmt.Errorf("回写操作结果失败: %w", write.Error)
+	}
+	if write.RowsAffected == 0 {
+		var current model.Instance
+		err := s.db.Select("node_id", "uuid", "lifecycle_revision", "status").First(&current, inst.ID).Error
+		if err != nil || current.UUID != inst.UUID || current.NodeID != inst.NodeID ||
+			current.LifecycleRevision != inst.LifecycleRevision || current.Status != target {
+			return errors.New("操作结果已变化，请重新核对实例状态")
+		}
+	}
 	return nil
 }
 

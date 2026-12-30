@@ -249,6 +249,12 @@ func main() {
 	if err := database.AutoMigrate(db); err != nil {
 		log.Fatalf("数据库迁移失败: %v", err)
 	}
+	if err := service.RecoverInterruptedProvisions(db); err != nil {
+		log.Fatalf("恢复未完成的搭建任务失败: %v", err)
+	}
+	if err := service.RecoverInterruptedImports(db); err != nil {
+		log.Fatalf("恢复未完成的导入任务失败: %v", err)
+	}
 
 	// 解析并初始化项目自包含数据根（CP 拥有制品库 var/artifacts）。
 	root, err := dataroot.Init(os.Getenv(dataroot.EnvVar))
@@ -415,6 +421,7 @@ func main() {
 		slog.Warn("seed permission role templates", "err", err)
 	}
 	eventSvc := service.NewEventService(pool)
+	instanceSvc.SetEventService(eventSvc)
 	// 日志中心：采集实例输出与平台日志入库、归档到数据根 var/log、按策略保留。
 	// CP `logs` 表已废弃（2026-10-29）：日志不再入库。
 	// 实例日志 → Worker 的 VL（经 /logs/federation 联邦查询）；
@@ -900,6 +907,7 @@ func main() {
 	// JDKService 据此把 JDK 安装改为异步（建任务→Worker 启动即返回 taskId）。
 	notificationSvc := service.NewNotificationService(db)
 	taskSvc := service.NewTaskService(db)
+	taskSvc.SetEventService(eventSvc)
 	// 493 平台审批中心：票据 + 执行器。
 	// 执行器注入 taskSvc：长操作经 RunAsync 承载，避免出现第二条互不相识的异步链路。
 	approvalSvc := service.NewApprovalService(db)

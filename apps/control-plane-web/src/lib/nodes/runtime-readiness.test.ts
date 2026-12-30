@@ -25,7 +25,7 @@ const byKey = (items: ReturnType<typeof evaluateReadiness>, key: string) =>
   items.find((i) => i.key === key)!
 
 describe('evaluateReadiness：Java', () => {
-  it('无 JDK → blocked 并给出安装动作（Java 服起不来，不是隐患而是不可用）', () => {
+  it('未登记 JDK 时按版本选择受阻并给出安装动作', () => {
     const item = byKey(evaluateReadiness(base({ jdks: [] })), 'java')
     expect(item.level).toBe('blocked')
     expect(item.action?.key).toBe('installJDK')

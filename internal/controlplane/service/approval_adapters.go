@@ -464,7 +464,10 @@ func RegisterApprovalAdapters(ex *ApprovalExecutor, d ApprovalAdapterDeps) []str
 			if err != nil {
 				return err
 			}
-			_, err = d.Node.Drain(id)
+			result, err := d.Node.DrainContext(ctx, id)
+			if err == nil && len(result.Failed) > 0 {
+				return fmt.Errorf("节点排空未完成，%d 个实例停止失败", len(result.Failed))
+			}
 			return err
 		})
 		// 进入维护：`SetMaintenance(id, true)`。离开维护是恢复操作，不在审批名单里。

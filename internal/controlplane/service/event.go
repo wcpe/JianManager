@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"sync"
+	"time"
 
 	cpgrpc "github.com/wcpe/JianManager/internal/controlplane/grpc"
 	"github.com/wcpe/JianManager/proto/workerpb"
@@ -26,7 +27,7 @@ type InstanceEvent struct {
 type EventService struct {
 	pool   *cpgrpc.ClientPool
 	mu     sync.RWMutex
-	subs   []chan InstanceEvent
+	subs   map[chan InstanceEvent]bool // true 只订阅状态，不向浏览器分发进程输出。
 	ctx    context.Context
 	cancel context.CancelFunc
 	// streamMu/streaming 保证每节点只起一条事件流订阅（F4）：重复的 StartWorkerStream
@@ -44,32 +45,41 @@ func NewEventService(pool *cpgrpc.ClientPool) *EventService {
 
 // Subscribe 订阅实例事件，返回只读 channel。取消时调用返回的函数。
 func (es *EventService) Subscribe() (<-chan InstanceEvent, func()) {
+	return es.subscribe(false)
+}
+
+// SubscribeState 是浏览器的状态通知通道。避免实例输出挤掉状态更新，也不让日志进入 SSE。
+func (es *EventService) SubscribeState() (<-chan InstanceEvent, func()) {
+	return es.subscribe(true)
+}
+
+func (es *EventService) subscribe(stateOnly bool) (<-chan InstanceEvent, func()) {
 	ch := make(chan InstanceEvent, 128)
 	es.mu.Lock()
-	es.subs = append(es.subs, ch)
-	es.mu.Unlock()
-
-	unsub := func() {
+	defer es.mu.Unlock()
+	if es.ctx.Err() != nil {
+		close(ch)
+		return ch, func() {}
+	}
+	if es.subs == nil {
+		es.subs = make(map[chan InstanceEvent]bool)
+	}
+	es.subs[ch] = stateOnly
+	return ch, func() {
 		es.mu.Lock()
-		// 只有「本次真的从 subs 里摘除了」才 close：unsub 可能被多次调用（例如 Stop 与
-		// defer 双路径），而对已关闭 channel 再次 close 会 panic —— 2026-09-28 生产实测
-		// 每次 CP 停止都 panic: close of closed channel（event.go:68 → alert_triggers.go:52
-		// → main.main），导致优雅关闭的后续步骤被跳过。
-		found := false
-		for i, sub := range es.subs {
-			if sub == ch {
-				es.subs = append(es.subs[:i], es.subs[i+1:]...)
-				found = true
-				break
-			}
-		}
-		es.mu.Unlock()
-		if found {
+		defer es.mu.Unlock()
+		if _, ok := es.subs[ch]; ok {
+			delete(es.subs, ch)
 			close(ch)
 		}
 	}
+}
 
-	return ch, unsub
+// refreshInstance 只通知浏览器重新读取面板记录，不把 Worker 回执当成最终状态，也不重复触发崩溃告警。
+func (es *EventService) refreshInstance(uuid string) {
+	if es != nil && uuid != "" {
+		es.broadcast(InstanceEvent{InstanceUUID: uuid, Type: "instance_refresh", Timestamp: time.Now().Unix()})
+	}
 }
 
 // StartWorkerStream 启动到指定 Worker 的事件流订阅（每节点单飞F4）。
@@ -146,7 +156,10 @@ func (es *EventService) broadcast(evt InstanceEvent) {
 	es.mu.RLock()
 	defer es.mu.RUnlock()
 
-	for _, ch := range es.subs {
+	for ch, stateOnly := range es.subs {
+		if stateOnly && evt.Type != "state_change" && evt.Type != "instance_refresh" {
+			continue
+		}
 		select {
 		case ch <- evt:
 		default:
@@ -159,7 +172,7 @@ func (es *EventService) broadcast(evt InstanceEvent) {
 func (es *EventService) Stop() {
 	es.cancel()
 	es.mu.Lock()
-	for _, ch := range es.subs {
+	for ch := range es.subs {
 		close(ch)
 	}
 	es.subs = nil

@@ -25,8 +25,10 @@ var (
 )
 
 type JDKService struct {
-	db   *gorm.DB
-	pool *cpgrpc.ClientPool
+	// 同节点的登记、编辑、卸载按顺序完成，避免覆盖正在删除的登记或重复登记同一路径。
+	edits operationLockSet
+	db    *gorm.DB
+	pool  *cpgrpc.ClientPool
 	// settings 提供平台设置生效值（jdk.mirror.<vendor>），使运行时配置的镜像源真生效；
 	// 为 nil 时安装走 Worker 本地 env/默认源。
 	settings SettingsReader
@@ -182,11 +184,38 @@ func (s *JDKService) ListWithRefs(nodeID uint) ([]JDKWithRefs, error) {
 	return out, nil
 }
 
+func (s *JDKService) validateRegistration(nodeID, excludeID uint, req *CreateJDKRequest) error {
+	req.Vendor = strings.TrimSpace(req.Vendor)
+	req.Version = strings.TrimSpace(req.Version)
+	req.Arch = strings.TrimSpace(req.Arch)
+	req.Path = strings.TrimSpace(req.Path)
+	if req.Vendor == "" || req.Version == "" || req.Arch == "" || req.Path == "" || req.MajorVersion <= 0 || req.MajorVersion > 2147483647 {
+		return errors.New("请填写完整的 JDK 信息，大版本应为正整数")
+	}
+	var duplicates int64
+	err := s.db.Model(&model.NodeJDK{}).Where("node_id = ? AND path = ? AND id <> ?", nodeID, req.Path, excludeID).Count(&duplicates).Error
+	if err != nil {
+		return err
+	}
+	if duplicates > 0 {
+		return errors.New("该路径已登记，请刷新运行时清单")
+	}
+	return nil
+}
+
 func (s *JDKService) Create(nodeID uint, req CreateJDKRequest) (*model.NodeJDK, error) {
+	release := s.edits.acquire(nodeID)
+	defer release()
+	if req.Managed {
+		return nil, errors.New("外部登记不能标记为托管，请通过节点安装 JDK")
+	}
 	if _, err := s.nodeByID(nodeID); err != nil {
 		return nil, err
 	}
-	jdk := &model.NodeJDK{NodeID: nodeID, Vendor: req.Vendor, MajorVersion: req.MajorVersion, Version: req.Version, Arch: req.Arch, Path: req.Path, Managed: req.Managed}
+	if err := s.validateRegistration(nodeID, 0, &req); err != nil {
+		return nil, err
+	}
+	jdk := &model.NodeJDK{NodeID: nodeID, Vendor: req.Vendor, MajorVersion: req.MajorVersion, Version: req.Version, Arch: req.Arch, Path: req.Path}
 	if err := s.db.Create(jdk).Error; err != nil {
 		return nil, fmt.Errorf("登记 JDK 失败: %w", err)
 	}
@@ -364,6 +393,8 @@ func (s *JDKService) Install(nodeID uint, req InstallJDKRequest) (*model.NodeJDK
 }
 
 func (s *JDKService) Delete(nodeID, jdkID uint) ([]model.Instance, error) {
+	release := s.edits.acquire(nodeID)
+	defer release()
 	jdks, err := s.List(nodeID)
 	if err != nil {
 		return nil, fmt.Errorf("查询 JDK 失败: %w", err)
@@ -400,19 +431,27 @@ func (s *JDKService) Delete(nodeID, jdkID uint) ([]model.Instance, error) {
 
 	// 仅「内部下载（托管）」的 JDK 才删除 Worker 上的文件；外部登记的只删记录、绝不动用户磁盘文件（细化：
 	// 外部 JDK 由用户自管，平台无权删其文件；托管 JDK 在平台 data 目录下，删记录时一并清理文件）。
-	if jdk.Managed && s.pool != nil {
-		if node, err := s.nodeByID(nodeID); err == nil {
-			if client, ok := s.pool.Get(node.UUID); ok {
-				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-				defer cancel()
-				resp, err := client.Worker.RemoveJDK(ctx, &workerpb.RemoveJDKRequest{Path: jdk.Path})
-				if err != nil {
-					return nil, fmt.Errorf("Worker RemoveJDK RPC 失败: %w", err)
-				}
-				if !resp.Success {
-					return nil, fmt.Errorf("Worker 拒绝删除: %s", resp.Error)
-				}
-			}
+	if jdk.Managed {
+		// 不能只删除平台记录而把安装目录丢在离线 Worker 上。
+		if s.pool == nil {
+			return nil, ErrNodeOffline
+		}
+		node, err := s.nodeByID(nodeID)
+		if err != nil {
+			return nil, err
+		}
+		client, ok := s.pool.Get(node.UUID)
+		if !ok || client == nil || client.Worker == nil {
+			return nil, ErrNodeOffline
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		resp, err := client.Worker.RemoveJDK(ctx, &workerpb.RemoveJDKRequest{Path: jdk.Path})
+		if err != nil {
+			return nil, fmt.Errorf("Worker RemoveJDK RPC 失败: %w", err)
+		}
+		if !resp.GetSuccess() {
+			return nil, fmt.Errorf("Worker 未确认删除: %s", resp.GetError())
 		}
 	}
 
@@ -421,6 +460,8 @@ func (s *JDKService) Delete(nodeID, jdkID uint) ([]model.Instance, error) {
 
 // Update modifies a registered JDK. Rejects if instances reference it.
 func (s *JDKService) Update(nodeID, jdkID uint, req CreateJDKRequest) (*model.NodeJDK, error) {
+	release := s.edits.acquire(nodeID)
+	defer release()
 	if _, err := s.nodeByID(nodeID); err != nil {
 		return nil, err
 	}
@@ -438,13 +479,19 @@ func (s *JDKService) Update(nodeID, jdkID uint, req CreateJDKRequest) (*model.No
 	if len(used) > 0 {
 		return nil, ErrJDKInUse
 	}
+	// 编辑登记只更新元数据。managed 来自 Worker 安装回执，表单缺省的 false 不能覆盖它。
+	if err := s.validateRegistration(nodeID, jdkID, &req); err != nil {
+		return nil, err
+	}
+	if (req.Managed && !jdk.Managed) || (jdk.Managed && req.Path != jdk.Path) {
+		return nil, errors.New("不能变更安装来源或托管 JDK 的目录")
+	}
 	updates := map[string]interface{}{
 		"vendor":        req.Vendor,
 		"major_version": req.MajorVersion,
 		"version":       req.Version,
 		"arch":          req.Arch,
 		"path":          req.Path,
-		"managed":       req.Managed,
 	}
 	if err := s.db.Model(&jdk).Updates(updates).Error; err != nil {
 		return nil, fmt.Errorf("update jdk failed: %w", err)

@@ -25,6 +25,7 @@ func capabilityTestDB(t *testing.T) *gorm.DB {
 	require.NoError(t, db.AutoMigrate(
 		&model.Node{}, &model.Instance{}, &model.AgentToken{}, &model.AgentCallLog{},
 		&model.GroupInstance{}, &model.ServerRegistration{}, &model.NetworkMember{},
+		&model.InstanceGroupMember{}, &model.InstanceBinaryBinding{},
 		&model.Task{}, &model.TaskLog{},
 		// NodeService.Purge 会在同一事务内清理该节点的 Worker 级采集覆盖键
 		// （platform_settings 的 `@node:<uuid>` 行），故本夹具必须建这张表，否则清理报
@@ -129,13 +130,20 @@ func TestConfirmDoesNotRevealOutOfScopeTarget(t *testing.T) {
 
 func TestPurgeArchivedUsesArchivedName(t *testing.T) {
 	db := capabilityTestDB(t)
-	agent, p, node, _ := capabilitySeed(t, db)
+	agent, p, node, inst := capabilitySeed(t, db)
+	require.NoError(t, db.Create(&model.InstanceGroupMember{InstanceID: inst.ID}).Error)
+	require.NoError(t, db.Create(&model.InstanceBinaryBinding{InstanceID: inst.ID}).Error)
 	require.NoError(t, db.Delete(node).Error)
 	deps := capabilityToolDeps(db, func(d *ToolDeps) { d.Agent = agent; d.Node = service.NewNodeService(db) })
 	res := CallTool(context.Background(), deps, p, "node_purge_archived", map[string]any{
 		"id": float64(node.ID), "confirmNodeName": node.Name, "force": true,
 	})
-	assert.False(t, res.IsError, "归档节点应可按其名称确认后清理: %v", res.Content)
+	require.False(t, res.IsError, "归档节点应可按其名称确认后清理: %v", res.Content)
+	for _, row := range []any{&model.InstanceGroupMember{}, &model.InstanceBinaryBinding{}} {
+		var count int64
+		require.NoError(t, db.Model(row).Where("instance_id = ?", inst.ID).Count(&count).Error)
+		assert.Zero(t, count)
+	}
 }
 
 func TestV1CannotSeeNewTools(t *testing.T) {

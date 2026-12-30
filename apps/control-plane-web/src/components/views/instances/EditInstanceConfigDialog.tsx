@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react'
+import { validatePort } from '@/lib/shared/form-validation'
 import { useTranslation } from 'react-i18next'
 import {
   ScrollableDialogBody,
@@ -20,8 +21,17 @@ import { Switch } from '@jianmanager/ui/components/switch'
 /** 提示通道：视图算好文案交外壳展示（本包不弹 toast）。 */
 export type EditInstanceConfigNotice = (kind: 'success' | 'error', message: string) => void
 
-/** 
- * 实例配置编辑器：随时改启动命令 / 绑定 JDK / 自动重启，经 PUT /instances/:id 持久化、对下次启动生效。
+type ConfigChange = {
+  name?: string
+  serverPort?: number
+  startCommand?: string
+  jdkId?: number
+  autoRestart?: boolean
+  consoleEncoding?: string
+}
+
+/**
+ * 名称与端口是登记信息，启动参数在下次启动时生效。
  * 重绑 JDK 是「实例未绑定 JDK / Java 版本不符崩溃」的解药——给已建实例补绑合适大版本的 JDK。
  *
  * 受控视图：不取数、不发请求、不弹 toast —— 可绑 JDK 选项由外壳按节点取好注入，
@@ -29,6 +39,9 @@ export type EditInstanceConfigNotice = (kind: 'success' | 'error', message: stri
  */
 export interface EditInstanceConfigDialogProps {
   instanceName: string
+  /** 仅 Minecraft 显示，0 表示未登记。 */
+  serverPort?: number
+  portEditable?: boolean
   startCommand: string
   /** 当前绑定的 JDK id（0=未绑定/系统默认）。 */
   jdkId: number
@@ -39,13 +52,15 @@ export interface EditInstanceConfigDialogProps {
   /** 可绑定的 JDK 选项（外壳按实例所属节点取）。 */
   jdkOptions: ComboboxOption[]
   /** 保存。失败请抛错，视图取服务端 message 提示；成功后视图自行关窗。 */
-  onSave: (payload: { startCommand: string; jdkId: number; autoRestart: boolean; consoleEncoding: string }) => Promise<void>
+  onSave: (payload: ConfigChange) => Promise<void>
   /** 提示通道。 */
   notify: EditInstanceConfigNotice
 }
 
 export default function EditInstanceConfigDialog({
   instanceName,
+  serverPort,
+  portEditable = false,
   startCommand,
   jdkId,
   autoRestart,
@@ -57,68 +72,87 @@ export default function EditInstanceConfigDialog({
 }: EditInstanceConfigDialogProps) {
   const { t } = useTranslation()
 
+  const [name, setName] = useState(instanceName)
+  const [port, setPort] = useState(serverPort ? String(serverPort) : '')
+  const [saveError, setSaveError] = useState('')
   const [cmd, setCmd] = useState(startCommand)
   const [jdk, setJdk] = useState(jdkId ? String(jdkId) : '')
   const [restart, setRestart] = useState(autoRestart)
   const [encoding, setEncoding] = useState(consoleEncoding || 'auto')
   const [saving, setSaving] = useState(false)
 
-  /* 
-    改进①「未修改保护」：什么都没改时保存按钮禁用。
-    此前无论是否改动都能点保存，会发一次与当前值完全相同的 PUT——既浪费一次写请求，
-    也会在审计里留下一条无意义的变更记录（排查「谁在改配置」时是噪音）。
-    jdk 用字符串态（''=未绑定），比较时对回数字，避免 '0' 与 '' 的假差异。
-  */
-  const jdkNumber = jdk ? Number(jdk) : 0
-  const dirty = cmd !== startCommand || jdkNumber !== jdkId || restart !== autoRestart || encoding !== (consoleEncoding || 'auto')
+  // 轮询期间实例配置可能被其他人更新，未触碰的字段不能用打开对话框时的快照回写。
+  const changes: ConfigChange = {}
+  if (name.trim() !== instanceName) changes.name = name.trim()
+  if (portEditable && serverPort !== undefined && Number(port) !== serverPort) changes.serverPort = Number(port)
+  if (cmd !== startCommand) changes.startCommand = cmd
+  if (Number(jdk) !== jdkId) changes.jdkId = Number(jdk)
+  if (restart !== autoRestart) changes.autoRestart = restart
+  if (encoding !== (consoleEncoding || 'auto')) changes.consoleEncoding = encoding
 
-  /* 
-    改进②「启动命令必填校验」：留空会让实例再也起不来，而此前可以静默保存一个空命令。
-    这里做最小非空校验（不猜命令格式：不同核心/包装器写法差异太大，误判比不判更有害）。
-  */
-  // docker 镜像实例的启动命令合法为空（入口在镜像内）：初始即空的命令允许保持空，
-  // 否则这类实例连「只改控制台编码」都无法保存；非空初始命令清空仍属非法。
-  const cmdEmpty = cmd.trim() === '' && startCommand.trim() !== ''
-  const canSubmit = dirty && !cmdEmpty && !saving
+  // 镜像的 entrypoint 可自行启动；已有非空命令不能意外清空。
+  const cmdEmpty = !cmd.trim() && !!startCommand.trim()
+  const invalidPort = portEditable && (!!validatePort(port) || (!!serverPort && !port.trim()))
+  const canSubmit = Object.keys(changes).length > 0 && !!name.trim() && !cmdEmpty && !invalidPort && !saving
 
   const submit = async (e: FormEvent) => {
     e.preventDefault()
     if (!canSubmit) return
     setSaving(true)
+    setSaveError('')
     try {
-      await onSave({
-        startCommand: cmd,
-        // jdk 留空=解绑（系统默认）；选中=绑定该 JDK。变更对下一次启动生效。
-        jdkId: jdk ? Number(jdk) : 0,
-        autoRestart: restart,
-        consoleEncoding: encoding,
-      })
+      await onSave(changes)
       notify('success', t('instances.configSaved'))
       onClose()
     } catch (err) {
       const msg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message
-      notify('error', msg || t('instances.configSaveFailed'))
+      const message = msg || t('instances.configSaveFailed')
+      setSaveError(message)
+      notify('error', message)
     } finally {
       setSaving(false)
     }
   }
 
   return (
-    <Dialog open onOpenChange={(next) => { if (!next) onClose() }}>
-      <DialogContent className={`${scrollableDialogContentClass} sm:max-w-md`}>
+    <Dialog open onOpenChange={(next) => { if (!next && !saving) onClose() }}>
+      <DialogContent className={`${scrollableDialogContentClass} sm:max-w-lg`}>
         <DialogHeader>
-          <DialogTitle>{t('instances.editConfigTitle', { name: instanceName })}</DialogTitle>
+          <DialogTitle className="min-w-0 pr-5 text-left leading-snug [overflow-wrap:anywhere]">{t('instances.editConfigTitle', { name: instanceName })}</DialogTitle>
         </DialogHeader>
         <form onSubmit={submit} className="flex min-h-0 flex-1 flex-col">
           <ScrollableDialogBody className="space-y-4">
+            <div className={serverPort === undefined ? '' : 'grid grid-cols-1 gap-3 sm:grid-cols-[1fr_8rem]'}>
+              <div className="min-w-0">
+                <FieldLabel htmlFor="edit-instance-name">{t('instances.instanceName')}</FieldLabel>
+                <Input
+                  id="edit-instance-name" value={name} maxLength={128}
+                  aria-required="true" aria-invalid={!name.trim()}
+                  onChange={event => setName(event.target.value)} className="mt-1"
+                />
+                {!name.trim() && <p className="mt-1 text-xs text-status-danger">{t('validation.required')}</p>}
+              </div>
+              {serverPort !== undefined && (
+                <div>
+                  <FieldLabel htmlFor="edit-instance-port">{t('instances.serverPort')}</FieldLabel>
+                  <Input
+                    id="edit-instance-port" inputMode="numeric" value={port} placeholder="25565"
+                    className="mt-1 tabular-nums" disabled={!portEditable}
+                    onChange={event => setPort(event.target.value)}
+                    aria-invalid={invalidPort} aria-describedby="edit-instance-port-hint"
+                  />
+                </div>
+              )}
+            </div>
+            {serverPort !== undefined && (
+              <p id="edit-instance-port-hint" className={invalidPort ? 'text-xs text-status-danger' : 'text-xs text-muted-foreground'}>
+                {invalidPort ? t('instances.serverPortInvalid') : portEditable ? t('instances.editPortHint') : t('instances.stopBeforeEditPort')}
+              </p>
+            )}
             <div>
-              <FieldLabel>{t('instanceDetail.startCommand')}</FieldLabel>
-              {/*
-                改进③：原来是裸 <input>，与对话框里其它字段（Combobox/Switch）的边框、圆角、
-                聚焦环都不一致；改用共享 Input 组件后视觉统一，也自动继承主题与暗色模式。
-                同时补 aria-invalid + 错误提示，不留「为什么保存按钮点不动」的疑问。
-              */}
+              <FieldLabel htmlFor="edit-instance-command">{t('instanceDetail.startCommand')}</FieldLabel>
               <Input
+                id="edit-instance-command"
                 value={cmd}
                 onChange={(e) => setCmd(e.target.value)}
                 className="mt-1 w-full font-mono text-sm"
@@ -136,7 +170,7 @@ export default function EditInstanceConfigDialog({
               <FieldLabel>{t('instances.jdkBinding')}</FieldLabel>
               <div className="mt-1">
                 <Combobox
-                  options={jdkOptions}
+                  options={[{ value: '0', label: t('instances.jdkSystemDefault') }, ...jdkOptions]}
                   value={jdk}
                   onChange={setJdk}
                   allowCustom={false}
@@ -172,8 +206,9 @@ export default function EditInstanceConfigDialog({
               </label>
             </div>
           </ScrollableDialogBody>
+          {saveError && <p role="alert" className="mt-2 break-words text-sm text-status-danger">{saveError}</p>}
           <DialogFooter className="pt-4">
-            <Button type="button" variant="outline" onClick={onClose}>
+            <Button type="button" variant="outline" disabled={saving} onClick={onClose}>
               {t('common.cancel')}
             </Button>
             <Button type="submit" disabled={!canSubmit}>

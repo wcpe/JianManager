@@ -74,7 +74,7 @@ export function InstanceIdentityBadges({
           {t(INSTANCE_KIND_LABEL_KEY[kind])}
         </span>
       )}
-      {showRole && <RoleBadge role={role} />}
+      {showRole && !(showType && kind === 'proxy' && role === 'proxy') && <RoleBadge role={role} />}
       {env && (
         <span className="shrink-0 rounded border border-primary/40 px-1.5 py-px text-[11px] text-primary">
           {t(`grouping.env_${env}`, { defaultValue: env })}

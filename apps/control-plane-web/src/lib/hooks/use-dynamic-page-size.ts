@@ -16,7 +16,7 @@ import { useEffect, useState } from 'react'
  * 不留余量时最后一行会「露一半」，视觉上像截断。宁可每页少一行。
  */
 export function useDynamicPageSize({
-  containerRef,
+  container,
   rowHeight,
   headerHeight,
   footerHeight,
@@ -24,7 +24,7 @@ export function useDynamicPageSize({
   max = 100,
 }: {
   /** 表格滚动容器（高度由布局决定）。 */
-  containerRef: React.RefObject<HTMLElement | null>
+  container: HTMLElement | null
   /** 单行高度（含分隔线）。 */
   rowHeight: number
   /** 表头高度。 */
@@ -36,55 +36,20 @@ export function useDynamicPageSize({
 }): number {
   const [size, setSize] = useState(min)
 
-  /*
-    ── 为什么需要「重试直到容器出现」 ──
-
-    依赖数组里除 `containerRef`（ref 对象，引用恒定）外全是常量/数字，effect 跑过一次
-    就不会再跑。而 ref 的宿主极可能是**条件渲染**的：
-
-      NodesPage 首屏 `listLoading` 为真 → 渲染 DataPanelSkeleton，NodeTable 未挂载；
-      卡片布局下同样不渲染 NodeTable。
-
-    于是首次 effect 执行时 `containerRef.current` 是 null。旧实现直接 `return`，
-    此后再无人重试 → `size` 永远停在 `min`（节点列表恒 5 行/页，且切布局、
-    来回导航都不恢复）。这不是理论风险：默认列表布局首屏必现。
-
-    修法用 rAF 轮询等容器出现（而不是把 `layout`/`listLoading` 传进来）：
-    后者要求每个调用方都记得同步这两个参数，漏一个就退化成本缺陷；
-    轮询只依赖 ref 本身，对调用方零要求。容器一旦出现即停止轮询。
-  */
+  // 回调 ref 在表格挂载、切换布局和卸载时更新 container。卡片与详情页无需逐帧等待表格。
   useEffect(() => {
-    let observer: ResizeObserver | null = null
-    let raf = 0
-    let disposed = false
-
-    const compute = (el: HTMLElement) => {
-      const available = el.clientHeight - headerHeight - footerHeight
-      // 预留 1 行余量，避免最后一行被小数像素裁掉半行。
+    if (!container) return
+    const compute = () => {
+      const available = container.clientHeight - headerHeight - footerHeight
       const rows = Math.floor(available / rowHeight) - 1
       setSize(Math.max(min, Math.min(max, rows)))
     }
-
-    const attach = () => {
-      if (disposed) return
-      const el = containerRef.current
-      if (!el) {
-        // 容器还没挂载：下一帧再试。
-        raf = requestAnimationFrame(attach)
-        return
-      }
-      compute(el)
-      observer = new ResizeObserver(() => compute(el))
-      observer.observe(el)
-    }
-
-    attach()
-    return () => {
-      disposed = true
-      if (raf) cancelAnimationFrame(raf)
-      observer?.disconnect()
-    }
-  }, [containerRef, rowHeight, headerHeight, footerHeight, min, max])
+    compute()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(compute)
+    observer.observe(container)
+    return () => observer.disconnect()
+  }, [container, rowHeight, headerHeight, footerHeight, min, max])
 
   return size
 }

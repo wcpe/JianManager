@@ -97,3 +97,17 @@ describe('InstanceRowMenu 克隆项门控', () => {
     expect(screen.getByRole('menuitem', { name: '复制' })).toBeInTheDocument()
   })
 })
+
+describe('实例运维入口一致性', () => {
+  it('搭建尚未完成时更多操作也不允许启动或复制', async () => {
+    renderWithProviders(
+      <InstanceRowMenu
+        inst={inst({ statusReason: '搭建中：正在下载' })}
+        onStart={noop} onTags={noop} onEditConfig={noop} onLimits={noop} onProxy={noop} onClone={noop} onDelete={noop}
+      />,
+    )
+    await openMenu()
+    expect(screen.getByTestId('instance-menu-start')).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByRole('menuitem', { name: '复制' })).toHaveAttribute('aria-disabled', 'true')
+  })
+})

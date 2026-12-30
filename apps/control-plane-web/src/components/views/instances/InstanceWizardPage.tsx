@@ -9,7 +9,8 @@ import { Combobox, type ComboboxOption } from '@jianmanager/ui/components/combob
 import { FieldLabel, FieldError } from '@jianmanager/ui/components/field-label'
 import { Switch } from '@jianmanager/ui/components/switch'
 import { cn } from '@jianmanager/ui'
-import { validateRequired, validateResourceLimitNumber, validateFields } from '@/lib/shared/form-validation'
+import { validatePort, validateRequired, validateResourceLimitNumber, validateFields } from '@/lib/shared/form-validation'
+import { useSubmitGuard } from '@/lib/hooks/use-submit-guard'
 import { useFieldGate } from '@/lib/hooks/use-field-gate'
 import { buildNodeOptions } from '@/lib/instances/instance-wizard-options'
 import type { NodeOptionInput, NodeStatusLabels } from '@/lib/instances/instance-wizard-options'
@@ -87,6 +88,8 @@ export interface InstanceWizardPageProps {
   initialNodeId: string
   /** 预填模板 id（外壳从 `?template=` 解析）。 */
   initialTemplateId: string
+  templatesLoading?: boolean
+  onCreated?: (name: string, node: string) => void
   /** 节点候选（含状态标签）。 */
   nodes?: NodeOptionInput[]
   /** 节点状态标签文案。 */
@@ -116,6 +119,8 @@ export interface InstanceWizardPageProps {
 export function InstanceWizardPage({
   initialNodeId,
   initialTemplateId,
+  templatesLoading,
+  onCreated,
   nodes,
   nodeStatusLabels,
   hasNoNodes,
@@ -133,28 +138,44 @@ export function InstanceWizardPage({
 
   const [name, setName] = useState('')
   const [nodeId, setNodeId] = useState(initialNodeId)
-  const [type, setType] = useState('minecraft_java')
+  const [templateId, setTemplateId] = useState(initialTemplateId)
+  const template = templates.find(tpl => String(tpl.id) === templateId)
+  // 深链打开时模板异步到达；未手动改写的字段始终采用当前模板。
+  const [typeOverride, setType] = useState<string>()
+  const type = typeOverride ?? (template?.type || 'minecraft_java')
+  const [role, setRole] = useState('backend')
+  const [port, setPort] = useState('')
+  const minecraft = type === 'minecraft_java'
   const [processType, setProcessType] = useState('daemon')
   const [image, setImage] = useState('')
   const [cpuLimit, setCpuLimit] = useState('')
   const [memLimitMb, setMemLimitMb] = useState('')
   const [diskLimitMb, setDiskLimitMb] = useState('')
-  const [startCommand, setStartCommand] = useState('java -Xmx2G -jar server.jar nogui')
+  const [commandOverride, setStartCommand] = useState<string>()
+  const startCommand = commandOverride ?? template?.startCommand ?? (minecraft ? 'java -Xmx2G -jar server.jar nogui' : '')
   const [autoRestart, setAutoRestart] = useState(true)
   const [groupId, setGroupId] = useState('')
-  const [templateId, setTemplateId] = useState(initialTemplateId)
   const [jdkId, setJdkId] = useState('')
   // docker 环境变量键值对：一键 Minecraft 预设注入 EULA=TRUE；可手动增删。
   const [envPairs, setEnvPairs] = useState<EnvVarPair[]>([])
-  const [pending, setPending] = useState(false)
+  const [submitError, setSubmitError] = useState('')
   const gate = useFieldGate()
 
   const isDocker = processType === 'docker'
   const nodeOptions: ComboboxOption[] = buildNodeOptions(nodes, nodeStatusLabels)
-  const templateOptions: ComboboxOption[] = templates.map((tpl) => ({ value: String(tpl.id), label: tpl.name }))
+  const chosenNode = nodes?.find(n => String(n.id) === nodeId)
+  const templateOptions: ComboboxOption[] = [
+    { value: '', label: t('templates.noTemplate') },
+    ...templates.map(tpl => ({ value: String(tpl.id), label: tpl.name })),
+  ]
+  const roleOptions: ComboboxOption[] = [
+    { value: 'backend', label: t('networks.role_backend') },
+    { value: 'proxy', label: t('networks.role_proxy') },
+    { value: 'universal', label: t('networks.role_universal') },
+  ]
   const typeOptions: ComboboxOption[] = [
     { value: 'minecraft_java', label: 'Minecraft Java' },
-    { value: 'generic', label: t('common.type') },
+    { value: 'generic', label: t('instances.genericType') },
   ]
   const processTypeOptions: ComboboxOption[] = [
     { value: 'daemon', label: `daemon (${t('common.enabled')})` },
@@ -163,10 +184,11 @@ export function InstanceWizardPage({
   ]
 
   const errors = validateFields(
-    { name, nodeId, startCommand, image, cpuLimit, memLimitMb, diskLimitMb },
+    { name, nodeId, port, startCommand, image, cpuLimit, memLimitMb, diskLimitMb },
     {
       name: [validateRequired],
       nodeId: [validateRequired],
+      port: minecraft && !isDocker ? [validatePort] : [],
       startCommand: isDocker ? [] : [validateRequired],
       image: isDocker ? [validateRequired] : [],
       cpuLimit: isDocker ? [validateResourceLimitNumber] : [],
@@ -185,8 +207,8 @@ export function InstanceWizardPage({
 
   // 单步是否可继续（仅校验该步内的必填项）。
   const stepValid = (k: StepKey): boolean => {
-    if (k === 'basic') return !errors.name && !errors.nodeId
-    if (k === 'launch') return !errors.startCommand
+    if (k === 'basic') return !errors.name && !errors.nodeId && !!chosenNode && !chosenNode.maintenance && (!templateId || !!template)
+    if (k === 'launch') return !errors.startCommand && !errors.port
     if (k === 'advanced') return !errors.image && !errors.cpuLimit && !errors.memLimitMb && !errors.diskLimitMb && !dockerCheck.fetching && !dockerCheck.blocked
     return true
   }
@@ -194,59 +216,66 @@ export function InstanceWizardPage({
   // 各步受校验字段：「下一步」点击视为该步提交，仅揭示该步字段错误（不波及后续步）。
   const STEP_FIELDS: Record<StepKey, string[]> = {
     basic: ['name', 'nodeId'],
-    launch: ['startCommand'],
+    launch: ['startCommand', 'port'],
     advanced: ['image', 'cpuLimit', 'memLimitMb', 'diskLimitMb'],
     review: [],
   }
 
   const onPickTemplate = (tid: string) => {
+    if (templateId === tid) return
     setTemplateId(tid)
-    if (tid) {
-      const tpl = templates.find((tpl) => String(tpl.id) === tid)
-      if (tpl) {
-        setStartCommand(tpl.startCommand)
-        setType(tpl.type || type)
-      }
-    }
+    setStartCommand(undefined)
+    setType(undefined)
+  }
+
+  const chooseNode = (id: string) => {
+    gate.touch('nodeId')
+    if (id !== nodeId) setJdkId('')
+    setNodeId(id)
+    onNodeChange(id)
   }
 
   // 一键 Minecraft docker 傻瓜建服：itzg 镜像 + EULA=TRUE + 空命令（交镜像 entrypoint 自管启动）。
   const applyMinecraftDockerPreset = () => {
     setType('minecraft_java')
+    setRole('backend')
     setImage('itzg/minecraft-server:latest')
     setEnvPairs([{ id: nextEnvPairId(), key: 'EULA', value: 'TRUE' }])
     setStartCommand('')
   }
 
-  const submit = async () => {
+  const { pending, run: submit } = useSubmitGuard(async () => {
     gate.submit()
     if (!steps.every(stepValid)) return
-    setPending(true)
+    setSubmitError('')
     try {
       await onCreate({
         nodeId: Number(nodeId),
-        name,
+        name: name.trim(),
         type,
+        role: minecraft ? role : 'universal',
         processType,
-        startCommand,
+        startCommand: startCommand.trim(),
+        serverPort: minecraft && !isDocker && port.trim() ? Number(port) : undefined,
         autoRestart,
         groupId: groupId ? Number(groupId) : undefined,
-        jdkId: jdkId ? Number(jdkId) : undefined,
-        image: isDocker ? image : undefined,
+        jdkId: !isDocker && jdkId ? Number(jdkId) : undefined,
+        image: isDocker ? image.trim() : undefined,
         cpuLimit: isDocker ? (cpuLimit.trim() ? Number(cpuLimit) : 0) : undefined,
         memLimitMb: isDocker ? (memLimitMb.trim() ? Number(memLimitMb) : 0) : undefined,
         diskLimitMb: isDocker ? (diskLimitMb.trim() ? Number(diskLimitMb) : 0) : undefined,
         envVars: isDocker ? envVarsFromPairs(envPairs) : undefined,
       })
       notify('success', t('instances.created', '实例已创建'))
-      onCancel()
+      if (onCreated) onCreated(name.trim(), nodeId)
+      else onCancel()
     } catch (err: unknown) {
       const msg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message
-      notify('error', msg || t('instances.createFailed'))
-    } finally {
-      setPending(false)
+      const detail = msg || t('instances.createFailed')
+      setSubmitError(detail)
+      notify('error', detail)
     }
-  }
+  })
 
   const nodeLabel = nodeOptions.find((o) => o.value === nodeId)?.label || nodeId
   const jdkLabel = jdkOptions.find((o) => o.value === jdkId)?.label || t('instances.jdkSystemDefault')
@@ -266,7 +295,7 @@ export function InstanceWizardPage({
           { label: t('instances.createInstance') },
         ]}
         actions={
-          <Button variant="outline" onClick={onCancel}>
+          <Button variant="outline" disabled={pending} onClick={onCancel}>
             {t('common.cancel')}
           </Button>
         }
@@ -296,7 +325,7 @@ export function InstanceWizardPage({
         ))}
       </ol>
 
-      <Panel bodyClassName="space-y-4 p-5">
+      <Panel className="shrink-0" bodyClassName="space-y-4 p-4 sm:p-5">
         {/* 大白话提示 */}
         <p className="rounded-md bg-primary/5 px-3 py-2 text-xs text-muted-foreground">
           {t(`instances.wizardHint.${step}`)}
@@ -305,27 +334,40 @@ export function InstanceWizardPage({
         {step === 'basic' && (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <Field label={t('instances.instanceName')} required error={gate.show('name', errors.name)}>
-              <input value={name} onChange={(e) => setName(e.target.value)} onBlur={() => gate.touch('name')} className={inputClass} placeholder="Survival Server" aria-invalid={!!gate.show('name', errors.name)} />
+              <input value={name} maxLength={128} autoComplete="off" onChange={(e) => setName(e.target.value)} onBlur={() => gate.touch('name')} className={inputClass} placeholder="Survival Server" aria-invalid={!!gate.show('name', errors.name)} />
             </Field>
             <Field label={t('instances.node')} required error={gate.show('nodeId', errors.nodeId)}>
               <div className="mt-1">
-                <Combobox options={nodeOptions} value={nodeId} onChange={(v) => { gate.touch('nodeId'); setNodeId(v); onNodeChange(v) }} allowCustom={false} placeholder={t('instances.selectNode')} invalid={!!gate.show('nodeId', errors.nodeId)} />
+                <Combobox options={nodeOptions} value={nodeId} onChange={chooseNode} allowCustom={false} placeholder={t('instances.selectNode')} invalid={!!gate.show('nodeId', errors.nodeId)} />
+                {nodeId && nodes && !chosenNode && <p role="alert" className="mt-1 text-xs text-destructive">{t('instances.invalidNode')}</p>}
+                {chosenNode?.maintenance && <p role="alert" className="mt-1 text-xs text-destructive">{t('instances.maintenanceNode')}</p>}
+                {chosenNode && !chosenNode.maintenance && chosenNode.status !== 1 && (
+                  <p className="mt-1 text-xs text-status-warning">{t('instances.nodeOfflineHint')}</p>
+                )}
                 {hasNoNodes && (
                   <p className="mt-1.5 text-xs text-muted-foreground">{t('instances.noNodesHint')}</p>
                 )}
               </div>
             </Field>
             <Field label={t('instances.type')}>
-              <div className="mt-1"><Combobox options={typeOptions} value={type} onChange={setType} /></div>
+              <div className="mt-1"><Combobox options={typeOptions} value={type} onChange={setType} allowCustom={false} /></div>
             </Field>
             <Field label={t('templates.selectTemplate').replace(/[（(].*[）)]/, '').trim()}>
               <div className="mt-1">
                 <Combobox options={templateOptions} value={templateId} onChange={onPickTemplate} allowCustom={false} placeholder={t('templates.noTemplate')} />
+                {templateId && !template && !templatesLoading && (
+                  <p role="alert" className="mt-1 text-xs text-destructive">{t('instances.templateMissing')}</p>
+                )}
               </div>
             </Field>
+            {minecraft && (
+              <Field label={t('instances.role')}>
+                <div className="mt-1"><Combobox options={roleOptions} value={role} onChange={setRole} allowCustom={false} /></div>
+              </Field>
+            )}
             <Field label={t('instances.group')}>
               <div className="mt-1">
-                <Combobox options={groupOptions} value={groupId} onChange={setGroupId} allowCustom={false} placeholder={t('instances.noGroup')} />
+                <Combobox options={[{ value: '', label: t('instances.noGroup') }, ...groupOptions]} value={groupId} onChange={setGroupId} allowCustom={false} placeholder={t('instances.noGroup')} />
               </div>
             </Field>
           </div>
@@ -337,14 +379,22 @@ export function InstanceWizardPage({
               <Field label={t('instanceDetail.processType')}>
                 <div className="mt-1"><Combobox options={processTypeOptions} value={processType} onChange={(v) => { setProcessType(v); onProcessTypeChange?.(v) }} allowCustom={false} /></div>
               </Field>
-              <Field label={t('instances.jdkOptional')}>
-                <div className="mt-1"><Combobox options={jdkOptions} value={jdkId} onChange={setJdkId} allowCustom={false} placeholder={t('instances.jdkSystemDefault')} /></div>
-              </Field>
+              {!isDocker && (
+                <Field label={t('instances.jdkOptional')}>
+                  <div className="mt-1"><Combobox options={[{ value: '', label: t('instances.jdkSystemDefault') }, ...jdkOptions]} value={jdkId} onChange={setJdkId} allowCustom={false} placeholder={t('instances.jdkSystemDefault')} /></div>
+                </Field>
+              )}
             </div>
             <Field label={t('instanceDetail.startCommand')} required={!isDocker} error={gate.show('startCommand', errors.startCommand)}>
               <input value={startCommand} onChange={(e) => setStartCommand(e.target.value)} onBlur={() => gate.touch('startCommand')} className={cn(inputClass, 'font-mono')} placeholder="java -Xmx2G -jar server.jar nogui" aria-invalid={!!gate.show('startCommand', errors.startCommand)} />
-              <p className="mt-1.5 text-xs text-muted-foreground">{isDocker ? t('instances.startCommandDockerHint') : t('instances.startCommandHint')}</p>
+              {(minecraft || isDocker) && <p className="mt-1.5 text-xs text-muted-foreground">{isDocker ? t('instances.startCommandDockerHint') : t('instances.startCommandHint')}</p>}
             </Field>
+            {minecraft && !isDocker && (
+              <Field label={t('instances.serverPort')} error={errors.port}>
+                <input value={port} onChange={e => setPort(e.target.value)} inputMode="numeric" placeholder="25565" className={inputClass} aria-invalid={!!errors.port} />
+                <p className="mt-1.5 text-xs text-muted-foreground">{t('instances.serverPortHint')}</p>
+              </Field>
+            )}
             <div className="flex items-center gap-2 text-sm">
               {/* 启用/禁用语义走 Switch；Radix Switch 是 button，故用 id + label htmlFor 关联文案 */}
               <Switch id="wizard-auto-restart" checked={autoRestart} onCheckedChange={setAutoRestart} />
@@ -367,13 +417,18 @@ export function InstanceWizardPage({
               </p>
             )}
             {dockerCheck.blocked && (
-              <p className="rounded-md border border-status-danger/40 bg-status-danger/5 px-3 py-2 text-xs text-status-danger">
-                {t('instances.dockerUnavailable')}
-                {dockerCheck.error ? `：${dockerCheck.error}` : ''}
-              </p>
+              <div role="alert" className="min-w-0 rounded-md border border-status-danger/40 bg-status-danger/5 px-3 py-2 text-xs leading-relaxed text-status-danger">
+                <p>{/permission denied|access is denied/i.test(dockerCheck.error ?? '') ? t('instances.dockerPermissionDenied') : t('instances.dockerUnavailable')}</p>
+                {dockerCheck.error && (
+                  <details className="mt-1">
+                    <summary className="cursor-pointer">{t('instances.diagnosticDetails')}</summary>
+                    <p className="mt-1 select-text font-mono [overflow-wrap:anywhere]">{dockerCheck.error}</p>
+                  </details>
+                )}
+              </div>
             )}
             {/* 一键 Minecraft 傻瓜建服：itzg 镜像 + EULA=TRUE + 空命令 */}
-            <div className="flex items-center justify-between gap-2 rounded-md border border-primary/30 bg-primary/5 p-3">
+            <div className="flex flex-col items-start justify-between gap-2 rounded-md border border-primary/30 bg-primary/5 p-3 sm:flex-row sm:items-center">
               <div className="min-w-0">
                 <p className="text-sm font-medium">{t('instances.dockerMcPresetTitle')}</p>
                 <p className="text-xs text-muted-foreground">{t('instances.dockerMcPresetHint')}</p>
@@ -407,12 +462,16 @@ export function InstanceWizardPage({
 
         {step === 'review' && (
           <dl className="divide-y rounded-md border text-sm">
-            <ReviewRow label={t('instances.instanceName')} value={name} />
+            <ReviewRow label={t('instances.instanceName')} value={name.trim()} />
             <ReviewRow label={t('instances.node')} value={nodeLabel} />
-            <ReviewRow label={t('instances.type')} value={type} />
+            <ReviewRow label={t('instances.type')} value={typeOptions.find(o => o.value === type)?.label ?? type} />
+            {minecraft && <ReviewRow label={t('instances.role')} value={roleOptions.find(o => o.value === role)?.label ?? role} />}
+            {minecraft && !isDocker && port.trim() && <ReviewRow label={t('instances.serverPort')} value={String(Number(port))} />}
+            {groupId && <ReviewRow label={t('instances.group')} value={groupOptions.find(o => o.value === groupId)?.label ?? groupId} />}
+            {template && <ReviewRow label={t('templates.selectTemplate')} value={template.name} />}
             <ReviewRow label={t('instanceDetail.processType')} value={processType} />
             <ReviewRow label={t('instanceDetail.startCommand')} value={startCommand} mono />
-            <ReviewRow label={t('instances.jdkOptional')} value={jdkLabel} />
+            {!isDocker && <ReviewRow label={t('instances.jdkOptional')} value={jdkLabel} />}
             {isDocker && <ReviewRow label={t('instances.dockerImage')} value={image} mono />}
             {isDocker && <ReviewRow label={t('instances.cpuLimit')} value={cpuLimit || t('instances.unlimited')} />}
             {isDocker && <ReviewRow label={t('instances.memLimit')} value={memLimitMb || t('instances.unlimited')} />}
@@ -422,18 +481,19 @@ export function InstanceWizardPage({
         )}
       </Panel>
 
-      {/* 底部导航 */}
-      <div className="flex items-center justify-between">
-        <Button type="button" variant="outline" onClick={() => (safeIdx === 0 ? onCancel() : setStepIdx(safeIdx - 1))}>
-          <ChevronLeft className="size-4" />
-          {safeIdx === 0 ? t('common.cancel') : t('common.back')}
-        </Button>
+      {submitError && <p role="alert" className="break-words text-sm text-destructive">{submitError}</p>}
+      <div className="sticky bottom-0 z-10 flex shrink-0 items-center justify-between gap-2 border-t bg-background py-2">
+        {safeIdx > 0 && (
+          <Button type="button" variant="outline" disabled={pending} onClick={() => { setSubmitError(''); setStepIdx(safeIdx - 1) }}>
+            <ChevronLeft className="size-4" /> {t('common.back')}
+          </Button>
+        )}
         {isLast ? (
-          <Button type="button" onClick={() => void submit()} disabled={pending || !steps.every(stepValid)}>
+          <Button type="button" className="ml-auto min-w-28" onClick={() => void submit()} disabled={pending || !steps.every(stepValid)}>
             {pending ? t('common.creating') : t('common.create')}
           </Button>
         ) : (
-          <Button type="button" onClick={() => { STEP_FIELDS[step].forEach(gate.touch); setStepIdx(safeIdx + 1) }} disabled={!stepValid(step)}>
+          <Button type="button" className="ml-auto min-w-28" onClick={() => { STEP_FIELDS[step].forEach(gate.touch); setStepIdx(safeIdx + 1) }} disabled={!stepValid(step)}>
             {t('instances.wizardNext')}
             <ChevronRight className="size-4" />
           </Button>
@@ -478,9 +538,9 @@ function Field({ label, required, error, children }: { label: string; required?:
 /** 确认页一行：标签 + 值（空显占位）。 */
 function ReviewRow({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
   return (
-    <div className="flex items-start justify-between gap-4 px-3 py-2">
+    <div className={cn('flex items-start justify-between gap-4 px-3 py-2', mono && 'max-sm:flex-col max-sm:gap-1')}>
       <dt className="shrink-0 text-muted-foreground">{label}</dt>
-      <dd className={cn('min-w-0 break-all text-right', mono && 'font-mono text-xs')}>{value || '—'}</dd>
+      <dd className={cn('min-w-0 max-w-full text-right [overflow-wrap:anywhere]', mono && 'font-mono text-xs leading-relaxed max-sm:text-left')}>{value || '—'}</dd>
     </div>
   )
 }

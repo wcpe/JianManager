@@ -2,6 +2,7 @@ package process
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -19,12 +20,13 @@ import (
 // Worker 作为游戏服进程的父进程，Worker 退出时游戏服随之退出。
 // 适用于开发/测试，或不需要进程隔离的场景。与 daemon 方式互补。
 type directStrategy struct {
-	mu    sync.Mutex
-	spec  CommandSpec
-	mgr   *Manager
-	cmd   *exec.Cmd
-	stdin io.WriteCloser
-	state InstanceState
+	mu     sync.Mutex
+	spec   CommandSpec
+	mgr    *Manager
+	cmd    *exec.Cmd
+	stdin  io.WriteCloser
+	exited chan struct{} // 每次启动独有，Wait 和输出收尾完成后才关闭。
+	state  InstanceState
 	// crashCount 记录连续崩溃次数，用于指数退避。成功重启后不清零，
 	// 持续崩溃退避逐步加长；正常停止时由 Manager 重置实例账面 CrashCount。
 	crashCount int
@@ -47,6 +49,9 @@ func (d *directStrategy) Start(ctx context.Context) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
+	if d.closed || d.cmd != nil {
+		return fmt.Errorf("实例 %s 启动策略已关闭或上一代尚未退出", d.spec.UUID)
+	}
 	// 跨平台 shell 命令执行
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
@@ -55,6 +60,7 @@ func (d *directStrategy) Start(ctx context.Context) error {
 	} else {
 		cmd = exec.Command("sh", "-c", d.spec.StartCommand)
 	}
+	prepareDirectProcess(cmd)
 	cmd.Dir = d.spec.WorkDir
 	cmd.Stdout = &instanceWriter{manager: d.mgr, instanceID: d.spec.UUID, stream: "stdout"}
 	cmd.Stderr = &instanceWriter{manager: d.mgr, instanceID: d.spec.UUID, stream: "stderr"}
@@ -80,40 +86,45 @@ func (d *directStrategy) Start(ctx context.Context) error {
 	}
 
 	d.cmd = cmd
+	d.exited = make(chan struct{})
 	d.stdin = stdin
 	d.state = StateRunning
 	d.startedAt = time.Now()
 	slog.Info("direct 实例已启动", "instanceId", d.spec.UUID, "pid", cmd.Process.Pid)
 
 	d.wg.Add(1)
-	go d.waitLoop()
+	go d.waitLoop(cmd, d.exited)
 	return nil
 }
 
 // waitLoop 等待进程退出并按需触发指数退避重启。
 // 重启通过回调 Manager.Start 完成，使状态机统一在 Manager 层记账。
-func (d *directStrategy) waitLoop() {
+func (d *directStrategy) waitLoop(cmd *exec.Cmd, exited chan struct{}) {
 	defer d.wg.Done()
-	cmd := d.cmd
 	err := cmd.Wait()
 	// Wait 返回时 stdout/stderr 拷贝已经结束；进程不会再补齐无换行的尾部。
 	// 先排空两条流的解码缓存，避免「Missing server.jar」这类短崩溃诊断消失。
 	d.mgr.flushOutputStreams(d.spec.UUID)
 
 	d.mu.Lock()
-	if d.stdin != nil {
-		d.stdin.Close()
+	// Cmd.Wait 已关闭本代 stdin。不要让旧的回收协程清空新代句柄。
+	if d.cmd != cmd {
+		close(exited)
+		d.mu.Unlock()
+		return
 	}
+	d.stdin = nil
+	d.cmd = nil
 	// Stopping/Stopped 视为正常停止（Windows Kill 返回非零退出码）
 	if d.state == StateStopping || d.state == StateStopped {
 		d.state = StateStopped
-		d.cmd = nil
+		close(exited)
 		d.mu.Unlock()
 		slog.Info("direct 实例已停止", "instanceId", d.spec.UUID)
 		return
 	}
 	d.state = StateCrashed
-	d.cmd = nil
+	close(exited)
 	d.crashCount++
 	crashCount := d.crashCount
 	startedAt := d.startedAt
@@ -142,9 +153,9 @@ func (d *directStrategy) waitLoop() {
 		time.Sleep(delay)
 
 		d.mu.Lock()
-		currentState := d.state
+		stillCrashed := d.state == StateCrashed && !d.closed && d.exited == exited
 		d.mu.Unlock()
-		if currentState == StateCrashed {
+		if stillCrashed {
 			if restartErr := d.mgr.Start(d.spec.UUID); restartErr != nil {
 				slog.Error("自动重启失败", "instanceId", d.spec.UUID, "error", restartErr)
 			}
@@ -152,35 +163,84 @@ func (d *directStrategy) waitLoop() {
 	}
 }
 
-func (d *directStrategy) Stop() error {
+func (d *directStrategy) Stop() error { return d.terminate(false) }
+
+func (d *directStrategy) Kill() error { return d.terminate(true) }
+
+// terminate 在 Manager 的单实例操作锁内调用。等待时释放策略锁，否则 waitLoop 无法通知退出。
+// 不能等待整个 wg：崩溃退避中的旧协程还可能在等同一把单实例锁。
+func (d *directStrategy) terminate(force bool) error {
 	d.mu.Lock()
-	cmd := d.cmd
-	d.state = StateStopping
-	d.mu.Unlock()
-	if cmd == nil || cmd.Process == nil {
+	cmd, stdin, exited := d.cmd, d.stdin, d.exited
+	if cmd == nil {
+		d.state = StateStopped
+		d.mu.Unlock()
 		return nil
 	}
-	// Windows 上 os.Interrupt 对多数进程无效，直接 Kill 更可靠
-	if runtime.GOOS == "windows" {
-		return killProcessTree(cmd)
+	d.state = StateStopping
+	d.mu.Unlock()
+
+	if !force {
+		grace := time.Duration(d.spec.GracefulStopTimeoutSeconds) * time.Second
+		if grace <= 0 {
+			grace = 30 * time.Second
+		}
+		if d.gracefulExit(cmd, stdin, exited, grace) {
+			return nil
+		}
 	}
-	if err := cmd.Process.Signal(os.Interrupt); err != nil {
-		return killProcessTree(cmd)
+	select {
+	case <-exited:
+		return nil
+	default:
 	}
-	return nil
+	if err := signalDirectProcess(cmd, true); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		select {
+		case <-exited:
+			return nil
+		default:
+			return err
+		}
+	}
+	select {
+	case <-exited:
+		return nil
+	case <-time.After(5 * time.Second):
+		return fmt.Errorf("未能确认 direct 进程 %d 退出", cmd.Process.Pid)
+	}
 }
 
-func (d *directStrategy) Kill() error {
-	d.mu.Lock()
-	cmd := d.cmd
-	// 先落 StateStopping（对齐 docker 策略）：waitLoop 以 Stopping/Stopped 判定「正常停止」，
-	// 否则强杀会被记成崩溃——既污染崩溃熔断窗口，又误发崩溃快照（复审项 8）。
-	d.state = StateStopping
-	d.mu.Unlock()
-	if cmd == nil || cmd.Process == nil {
-		return nil
+func (d *directStrategy) gracefulExit(cmd *exec.Cmd, stdin io.Writer, exited <-chan struct{}, grace time.Duration) bool {
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+	// 对支持控制台关服的 Java 服务先发 stop/end。写管道也受同一个超时限制。
+	sent := false
+	if d.spec.StopCommand != "" && isJavaStartCommand(d.spec.StartCommand) {
+		written := make(chan error, 1)
+		go func() {
+			_, err := fmt.Fprintln(stdin, d.spec.StopCommand)
+			written <- err
+		}()
+		select {
+		case <-exited:
+			return true
+		case err := <-written:
+			sent = err == nil
+		case <-timer.C:
+			return false
+		}
 	}
-	return killProcessTree(cmd)
+	if !sent {
+		if err := signalDirectProcess(cmd, false); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			return false
+		}
+	}
+	select {
+	case <-exited:
+		return true
+	case <-timer.C:
+		return false
+	}
 }
 
 // killProcessTree 终止进程及其子进程树。

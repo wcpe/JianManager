@@ -163,13 +163,13 @@ describe('filterNodes：状态筛选', () => {
     expect(filterNodes(all, '', 'maintenance').map((n) => n.name)).toEqual(['gamma'])
   })
 
-  it('online：排除维护中（维护中语义已变，不该算「在线可用」）', () => {
-    expect(filterNodes(all, '', 'online').map((n) => n.name)).toEqual(['alpha'])
+  it('online 与汇总计数一致，维护中的在线节点也可检查', () => {
+    expect(filterNodes(all, '', 'online').map((n) => n.name)).toEqual(['alpha', 'gamma'])
   })
 
   it('状态与搜索词是 AND', () => {
-    // 搜 'a'（alpha/gamma 都命中）但在 online 下只该留 alpha
-    expect(filterNodes(all, 'a', 'online').map((n) => n.name)).toEqual(['alpha'])
+    // 维护标志与联网状态正交。
+    expect(filterNodes(all, 'a', 'online').map((n) => n.name)).toEqual(['alpha', 'gamma'])
   })
 
   it('状态筛完再搜：无命中返回空', () => {

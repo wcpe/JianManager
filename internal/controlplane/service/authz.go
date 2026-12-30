@@ -215,6 +215,24 @@ func (a *UserAccess) CanAccessGroup(groupID uint) bool {
 	return ok
 }
 
+// CanReadInstanceEvent 按事件的 UUID 复用详情读取权限。资源范围内的令牌即使来自管理员也不能越界。
+func (s *AuthzService) CanReadInstanceEvent(access *UserAccess, uuid string) (bool, error) {
+	if access == nil || !access.HasPermission(PermInstanceRead) || uuid == "" {
+		return false, nil
+	}
+	if access.IsPlatformAdmin && access.TokenScopedInstanceIDs == nil && access.TokenScopedNodeIDs == nil {
+		return true, nil
+	}
+	var inst model.Instance
+	if err := s.db.Select("id").Where("uuid = ?", uuid).Take(&inst).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	return s.CanAccessInstance(access, inst.ID)
+}
+
 // CanAccessInstance 判断用户是否能访问指定实例。
 // 平台管理员全量放行；否则实例必须归属于其可访问的组。
 func (s *AuthzService) CanAccessInstance(access *UserAccess, instanceID uint) (bool, error) {

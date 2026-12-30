@@ -599,7 +599,8 @@ export function useManagedProcessDetail(instanceId: number | undefined, pid: num
     queryKey: ['managedProcessDetail', instanceId ?? 0, pid ?? 0],
     queryFn: async () => {
       const { data } = await api.get<ManagedProcessDetail>(`/instances/${instanceId}/processes/${pid}`)
-      return data
+      // 兼容旧面板的 nil slice。没有父进程、子进程或诊断项的正常进程仍可检查。
+      return { ...data, ancestors: data.ancestors ?? [], children: data.children ?? [], diagnostics: data.diagnostics ?? [] }
     },
     enabled: enabled && !!instanceId && !!pid,
     refetchInterval: enabled && instanceId && pid ? 10_000 : false,
@@ -705,7 +706,8 @@ export function useManagedProcessAction() {
     onSuccess: (result, params) => {
       toast.success(result.message || '进程处置已提交')
       qc.invalidateQueries({ queryKey: ['processTop'] })
-      qc.invalidateQueries({ queryKey: ['managedProcessDetail', params.instanceId, params.pid] })
+      // 处置成功后目标已退出。只标旧数据失效，避免弹窗关闭前重查刚消失的 PID。
+      qc.invalidateQueries({ queryKey: ['managedProcessDetail', params.instanceId, params.pid], refetchType: 'none' })
       qc.invalidateQueries({ queryKey: ['instances'] })
       qc.invalidateQueries({ queryKey: ['instance'] })
       qc.invalidateQueries({ queryKey: ['instanceMetrics'] })

@@ -1,5 +1,6 @@
 import { useTranslation } from 'react-i18next'
-import { Box } from 'lucide-react'
+import type { ReactNode } from 'react'
+import { Box, Boxes, Ellipsis, Plus, Server } from 'lucide-react'
 import { cn } from '@jianmanager/ui'
 import { Badge } from '@jianmanager/ui/components/badge'
 import { Card } from '@jianmanager/ui/components/card'
@@ -27,7 +28,11 @@ export function NodeActionsMenu({
   onDrain,
   onDelete,
   onShowDiagnostics,
+  canManage = true,
+  busy = false,
 }: {
+  canManage?: boolean
+  busy?: boolean
   node: NodeInfo
   onToggleMaintenance: () => void
   onDrain: () => void
@@ -41,58 +46,43 @@ export function NodeActionsMenu({
   onShowDiagnostics?: () => void
 }) {
   const { t } = useTranslation()
-  const online = node.status === 1
+  const reachable = node.status === 1 && node.tunnelConnected
+  const canRetire = node.status === 0 && !node.tunnelConnected
+  if (!canManage && !onShowDiagnostics) return null
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="sm" aria-label={t('nodes.actions')} className="px-2">
-          ⋯
+        <Button variant="ghost" size="sm" aria-label={t('nodes.actions')} title={t('nodes.actions')} className="size-9 shrink-0 p-0">
+          <Ellipsis className="size-4" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
-        <DropdownMenuItem onSelect={onToggleMaintenance}>
-          {node.maintenance ? t('nodes.uncordon') : t('nodes.cordon')}
-        </DropdownMenuItem>
+      <DropdownMenuContent align="end" className="min-w-40 [&_[role=menuitem]]:min-h-10">
+        {canManage && (
+          <DropdownMenuItem onSelect={onToggleMaintenance} disabled={busy}>
+            {node.maintenance ? t('nodes.uncordon') : t('nodes.cordon')}
+          </DropdownMenuItem>
+        )}
         {onShowDiagnostics && (
+          <DropdownMenuItem onSelect={onShowDiagnostics} disabled={!reachable} title={!reachable ? t('diagnostics.offlineHint') : undefined}>
+            {t('diagnostics.openNodeLog')}
+          </DropdownMenuItem>
+        )}
+        {canManage && (
           <>
             <DropdownMenuSeparator />
-            <DropdownMenuItem
-              title={online ? undefined : t('diagnostics.offlineHint')}
-              className={online ? undefined : 'opacity-50 cursor-not-allowed'}
-              onSelect={(e) => {
-                if (!online) {
-                  e.preventDefault()
-                  return
-                }
-                onShowDiagnostics()
-              }}
-            >
-              {t('diagnostics.openNodeLog')}
+            <DropdownMenuItem variant="destructive" onSelect={onDrain} disabled={busy || !reachable} title={!reachable ? t('nodes.waitingTunnel') : undefined}>
+              {t('nodes.drain')}
+            </DropdownMenuItem>
+            <DropdownMenuItem variant="destructive" onSelect={onDelete} disabled={busy || !canRetire} title={!canRetire ? t('nodes.deleteOnlineHint') : undefined}>
+              {t('nodes.delete')}
             </DropdownMenuItem>
           </>
         )}
-        <DropdownMenuSeparator />
-        <DropdownMenuItem variant="destructive" onSelect={onDrain}>
-          {t('nodes.drain')}
-        </DropdownMenuItem>
-        <DropdownMenuItem
-          variant="destructive"
-          title={online ? t('nodes.deleteOnlineHint') : undefined}
-          className={online ? 'opacity-50 cursor-not-allowed' : undefined}
-          onSelect={(e) => {
-            if (online) {
-              e.preventDefault()
-              return
-            }
-            onDelete()
-          }}
-        >
-          {t('nodes.delete')}
-        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   )
 }
+
 /** 左栏列表中的单条资源 mini 水位（离线置灰为空轨）。 */
 /** 
  * 单条资源水位。
@@ -141,7 +131,13 @@ export function NodeCard({
   selectable,
   selected,
   onToggleSelect,
+  onInstances,
+  onCreate,
+  menu,
 }: {
+  onInstances?: () => void
+  onCreate?: () => void
+  menu?: ReactNode
   node: NodeInfo
   instanceCount: number
   onOpen: () => void
@@ -153,108 +149,80 @@ export function NodeCard({
   const { t } = useTranslation()
   const online = node.status === 1
   const level = nodeStatusLevel(node.status)
-  const dotColor = `var(--status-${level === 'neutral' ? 'info' : level})`
-  const statusLabel = node.maintenance
-    ? t('nodes.maintenance')
-    : online
-      ? t('nodes.online')
-      : node.status === 2
-        ? t('nodes.starting')
-        : t('nodes.offline')
-
+  const statusLabel = node.maintenance ? t('nodes.maintenance') :
+    online ? t('nodes.online') : node.status === 2 ? t('nodes.starting') : t('nodes.offline')
+  const resources = [
+    { key: 'cpu', value: node.cpuUsage, text: formatNodeCpu(node.cpuUsage, node.cpuCores, online, t('nodes.coreUnit', '核')) },
+    { key: 'memory', value: node.memoryUsage, text: formatNodeCapacity(node.memoryUsage, node.memoryMb, online) },
+    { key: 'disk', value: node.diskUsage, text: formatNodeCapacity(node.diskUsage, node.diskTotalMb, online) },
+  ]
   return (
-    /* 整块可点击卡片 → Card 的 interactive（hover 抬升 + 焦点环）；额外 hover 涂层沿用原值。
-       语义：原为 <button>，Card 渲染 div，故补 role/tabIndex 与 Enter/Space 键处理保持键盘可达。 */
     <Card
       data-testid={`node-card-${node.id}`}
-      interactive
-      role="button"
-      tabIndex={0}
-      onClick={onOpen}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault()
-          onOpen()
-        }
-      }}
-      // 整张卡片是一个按钮，若不指定可访问名，读屏会把卡片里的全部文本（名 / host /
-      // 核数 / 内存 / 实例数 / 三项水位）串成一长串念出来；而且那串里含「在线」与数字，
-      // 会与状态 chip 的正则断言互相干扰（实测触发 strict mode 冲突）。
-      // 收敛为「节点名 + 状态」——状态 chip 已是页面级的概览，卡片这里表达的是「这台怎么样」。
-      aria-label={`${node.name} ${statusLabel}`}
-      className={cn(
-        'min-w-0 cursor-pointer gap-2 p-3 text-left transition-colors hover:bg-accent/40',
-        !online && 'opacity-70',
-      )}
+      className={cn('flex min-w-0 flex-col gap-2 rounded-lg px-3 py-2', selected && 'border-primary bg-primary/5 ring-1 ring-primary/50 ring-inset')}
     >
-      <div className="flex items-center gap-2">
-        {/*
-          勾选框放卡片左上：与整卡点击共存，必须 stopPropagation，
-          否则勾选会同时把卡片打开（批量选择直接变成跳转）。
-        */}
+      <div className="flex min-w-0 items-center gap-2">
         {selectable && (
-          <Checkbox
-            className="size-3.5 shrink-0 cursor-pointer"
-            checked={!!selected}
-            onCheckedChange={() => onToggleSelect?.(node.id)}
-            onClick={(e) => e.stopPropagation()}
-            aria-label={t('nodes.selectNode', { name: node.name })}
-            data-testid={`node-card-select-${node.id}`}
-          />
+          <label className="-ml-1.5 flex size-9 shrink-0 cursor-pointer items-center justify-center">
+            <Checkbox
+              checked={!!selected}
+              onCheckedChange={() => onToggleSelect?.(node.id)}
+              aria-label={t('nodes.selectNode', { name: node.name })}
+              data-testid={`node-card-select-${node.id}`}
+            />
+          </label>
         )}
-        <span
-          className={cn('size-2 shrink-0 rounded-full', online && 'animate-breathing')}
-          style={{ backgroundColor: dotColor, color: dotColor }}
-          aria-hidden
-        />
-        <span className="min-w-0 flex-1 truncate text-sm font-semibold" title={node.name}>
-          {node.name}
-        </span>
-        <StatusBadge level={level} label={statusLabel} />
+        <button
+          type="button" onClick={onOpen} title={node.name}
+          aria-label={`${node.name} ${statusLabel}`}
+          className="flex h-10 min-w-0 flex-1 items-center gap-1.5 rounded-md text-left text-sm font-semibold hover:text-primary focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <Server className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+          <span className="truncate">{node.name}</span>
+        </button>
+        <StatusBadge level={node.maintenance ? 'warning' : level} label={statusLabel} />
+        {menu}
       </div>
-      <div className="truncate text-[11px] text-muted-foreground" title={node.host}>
-        {node.host || '--'}
+      <div className="flex min-w-0 items-center justify-between gap-2 text-xs text-muted-foreground">
+        <span className="truncate font-mono" title={node.host}>{node.host || '--'}</span>
+        <span className="shrink-0">{node.os || '--'} / {node.arch || '--'}</span>
       </div>
-      <div className="grid min-w-0 grid-cols-2 gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
-        <span className="truncate" title={`${node.os} / ${node.arch}`}>
-          {node.os || '--'} / {node.arch || '--'}
+      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+        <span title={t('nodes.grpcPort')}>{node.grpcPort > 0 ? node.grpcPort : '--'} / {node.wsPort || '--'}</span>
+        <span className={online && !node.tunnelConnected ? 'text-status-warning' : ''}>
+          {node.tunnelConnected ? t('nodes.tunnelConnected') : t('nodes.tunnelDirect')}
         </span>
-        <span className="truncate" title={t('nodes.tunnel', '隧道')}>
-          {online ? (node.tunnelConnected ? t('nodes.tunnelConnected') : t('nodes.tunnelDirect')) : '--'}
-        </span>
-        <span className="tabular-nums" title={t('nodes.grpcPort')}>
-          {node.grpcPort > 0 ? `${node.grpcPort} / ${node.wsPort > 0 ? node.wsPort : '--'}` : '--'}
-        </span>
-        <span title={node.lastHeartbeat ?? undefined}>
-          {t('nodes.heartbeat', '心跳')} {relativeAge(node.lastHeartbeat)}
-        </span>
+        <span className="ml-auto" title={node.lastHeartbeat ?? undefined}>{t('nodes.heartbeat')} {relativeAge(node.lastHeartbeat)}</span>
       </div>
-      <div className="grid min-w-0 grid-cols-2 gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
-        <span className="tabular-nums">
-          {t('nodes.cpuCores')} {node.cpuCores > 0 ? `${node.cpuCores} ${t('nodes.coreUnit', '核')}` : '--'}
-        </span>
-        <span className="tabular-nums">
-          {t('nodes.memoryTotal', '内存总量')} {node.memoryMb > 0 ? formatFileSize(node.memoryMb * 1024 * 1024) : '--'}
-        </span>
-        <span className="inline-flex items-center gap-0.5">
-          <Box className="size-3" aria-hidden />
-          <span className="tabular-nums">{t('nodes.instances')} {instanceCount}</span>
-        </span>
-        <span className="tabular-nums">
-          {t('nodes.load', '负载')} {online && Number.isFinite(node.loadAvg1) ? node.loadAvg1.toFixed(2) : '--'}
-        </span>
+      <div className="flex flex-wrap items-center justify-between gap-x-2 text-[11px] tabular-nums text-muted-foreground">
+        <span>{t('nodes.cpuCores')} {node.cpuCores > 0 ? `${node.cpuCores} ${t('nodes.coreUnit')}` : '--'}</span>
+        <span>{t('nodes.memoryTotal')} {node.memoryMb > 0 ? formatFileSize(node.memoryMb * 1024 * 1024) : '--'}</span>
+        <span>{t('nodes.load')} {online && Number.isFinite(node.loadAvg1) ? node.loadAvg1.toFixed(2) : '--'}</span>
       </div>
-      <div className="grid min-w-0 grid-cols-1 gap-1 text-[11px] text-muted-foreground">
-        <div className="flex min-w-0 items-center gap-2">
-          <span className="tabular-nums">{t('nodes.cpu')} {formatNodeCpu(node.cpuUsage, node.cpuCores, online, t('nodes.coreUnit', '核'))}</span>
-          {online && Number.isFinite(node.cpuUsage) && <MiniBar value={node.cpuUsage * 100} className="w-16" />}
-        </div>
-        <span className="tabular-nums">
-          {t('nodes.memory')} {formatNodeCapacity(node.memoryUsage, node.memoryMb, online)}
-        </span>
-        <span className="tabular-nums">
-          {t('nodes.disk')} {formatNodeCapacity(node.diskUsage, node.diskTotalMb, online)}
-        </span>
+      <div className="grid min-w-0 gap-2 text-xs tabular-nums">
+        {resources.map(({ key, value, text }) => (
+          <div key={key} className="space-y-1">
+            <div className="flex flex-wrap justify-between gap-x-1">
+              <span className="text-muted-foreground">{t('nodes.' + key)} </span>
+              <span>{text}</span>
+            </div>
+            {online && Number.isFinite(value) && <MiniBar value={value * 100} className="w-full" />}
+          </div>
+        ))}
+      </div>
+      <div className="mt-auto flex min-w-0 flex-wrap items-center justify-between gap-1 border-t pt-2">
+        {onInstances ? (
+          <Button size="sm" variant="ghost" className="h-9 gap-1 px-2 text-xs" onClick={onInstances}>
+            <Boxes className="size-4" />{t('nodes.showInstances')} {instanceCount}
+          </Button>
+        ) : <span className="text-xs">{t('nodes.instances')} {instanceCount}</span>}
+        {onCreate && online && node.tunnelConnected && !node.maintenance ? (
+          <Button size="sm" variant="outline" onClick={onCreate} className="h-9 gap-1 px-2 text-xs">
+            <Plus className="size-4" />{t('nodes.quickCreate')}
+          </Button>
+        ) : (
+          <Button size="sm" variant="outline" onClick={onOpen} className="h-9 px-2 text-xs">{t('common.details')}</Button>
+        )}
       </div>
     </Card>
   )
@@ -417,7 +385,9 @@ export function ArchivedNodeList({
   onOpen,
   onPurge,
   purging,
+  canManage = true,
 }: {
+  canManage?: boolean
   nodes: ArchivedNode[]
   onOpen: (id: number) => void
   onPurge: (node: ArchivedNode) => void
@@ -430,7 +400,7 @@ export function ArchivedNodeList({
   return (
     <ul className="divide-y rounded-lg border bg-card/60">
       {nodes.map((n) => (
-        <li key={n.id} className="flex items-start gap-3 px-3 py-2">
+        <li key={n.id} className="flex flex-wrap items-start gap-3 px-3 py-2 max-sm:flex-col max-sm:[&>div]:w-full">
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5">
               <span className="truncate text-sm font-medium text-foreground">{n.name}</span>
@@ -450,9 +420,9 @@ export function ArchivedNodeList({
             <Button variant="ghost" size="sm" onClick={() => onOpen(n.id)}>
               {t('common.details')}
             </Button>
-            <Button variant="outline" size="sm" className="text-destructive" disabled={purging} onClick={() => onPurge(n)}>
+            {canManage && <Button variant="outline" size="sm" className="h-9 text-destructive" disabled={purging} onClick={() => onPurge(n)}>
               {t('nodes.purge')}
-            </Button>
+            </Button>}
           </div>
         </li>
       ))}

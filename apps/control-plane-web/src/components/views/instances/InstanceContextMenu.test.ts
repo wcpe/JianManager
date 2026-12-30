@@ -20,6 +20,7 @@ function makeInstance(over: Partial<InstanceInfo> = {}): InstanceInfo {
     status: 'STOPPED',
     processType: 'direct',
     role: 'backend',
+    type: 'minecraft_java',
     nodeId: 1,
     tags: [],
     ...over,
@@ -104,5 +105,31 @@ describe('右键菜单动作集合', () => {
       expect(action.key).toBeTruthy()
       expect(action.label).toBeTruthy()
     }
+  })
+})
+
+describe('右键状态与能力门控', () => {
+  it('目录搬迁在途拒绝删除，失败后只能移除记录，不能复制或启动', () => {
+    for (const importState of ['pending', 'failed'] as const) {
+      const actions = actionsFor(makeInstance({ importState }))
+      expect(actions.find(a => a.key === 'start')?.disabled).toBe(true)
+      expect(actions.find(a => a.key === 'clone')?.disabled).toBe(true)
+      expect(actions.find(a => a.key === 'delete')?.disabled).toBe(importState === 'pending')
+    }
+  })
+
+  it('搭建中不允许启动或复制', () => {
+    const actions = actionsFor(makeInstance({ type: 'minecraft_java', statusReason: '搭建中：正在写配置' }))
+    expect(actions.find(a => a.key === 'start')?.disabled).toBe(true)
+    expect(actions.find(a => a.key === 'clone')?.disabled).toBe(true)
+  })
+
+  it('只显示能力画像支持的动作，不为代理和通用进程提供复制', () => {
+    expect(keys(makeInstance({ type: 'minecraft_java', role: 'proxy' }))).not.toContain('clone')
+    expect(keys(makeInstance({ type: 'generic', role: 'universal' }))).not.toContain('clone')
+  })
+
+  it('正在停止时不再重复发停止请求', () => {
+    expect(keys(makeInstance({ status: 'STOPPING' }))).not.toContain('stop')
   })
 })

@@ -191,6 +191,8 @@ export function useInstanceFilterOptions(params: InstanceListParams & { q?: stri
 export function useInstanceAggregate(params: InstanceListParams & { q?: string } = {}, enabled = true) {
   return useQuery({
     queryKey: ['instances', 'aggregate', params],
+    // 推送意外断开时，状态汇总与分页数据按同一周期校正。
+    refetchInterval: INSTANCE_FALLBACK_POLL_MS,
     queryFn: async () => {
       const { data } = await api.get<InstanceAggregate>('/instances/aggregate', { params })
       return data
@@ -231,7 +233,7 @@ export function useInstance(id: number) {
 /** 同一 QueryClient 中的启停请求共享在途状态；不改写后端 status，避免预检未通过却先闪 STARTING。 */
 const LIFECYCLE_MUTATION_KEY = ['instance-lifecycle'] as const
 const lifecycleRequests = new WeakMap<QueryClient, Set<number>>()
-type LifecycleAction = 'start' | 'stop' | 'restart'
+type LifecycleAction = 'start' | 'stop' | 'restart' | 'kill'
 class LifecycleRequestBusyError extends Error {}
 
 async function postLifecycleRequest(qc: QueryClient, id: number, action: LifecycleAction) {
@@ -265,7 +267,7 @@ export function useInstanceLifecyclePendingMap(): ReadonlyMap<number, InstanceLi
     for (const { id, action } of pending) {
       const current = map.get(id) ?? { ...NO_LIFECYCLE_PENDING }
       if (action === 'start') current.starting = true
-      if (action === 'stop') current.stopping = true
+      if (action === 'stop' || action === 'kill') current.stopping = true
       if (action === 'restart') current.restarting = true
       current.busy = true
       map.set(id, current)
@@ -288,12 +290,14 @@ export function useInstanceLifecyclePending(id: number): InstanceLifecyclePendin
  *
  * instanceId 未知时只失效实例列表，不扫全量指标缓存。
  */
-function refreshInstanceQueries(qc: ReturnType<typeof useQueryClient>, instanceId: number | undefined) {
+function refreshInstanceQueries(qc: QueryClient, instanceId: number | undefined, stopping = false) {
   void qc.invalidateQueries({ queryKey: ['instances'] })
   if (instanceId == null) return
-  void qc.invalidateQueries({ queryKey: ['instances', instanceId] })
-  void qc.invalidateQueries({ queryKey: ['instanceMetrics', instanceId] })
-  void qc.invalidateQueries({ queryKey: ['server-state', instanceId] })
+  // 列表前缀已覆盖详情。停止已受理时，旧页面可能仍短暂处于 RUNNING。
+  // 只标记实时数据过期，避免向即将退出的进程追取指标；再次启用查询时会重取。
+  const refetchType = stopping ? 'none' : 'active'
+  void qc.invalidateQueries({ queryKey: ['instanceMetrics', instanceId], refetchType })
+  void qc.invalidateQueries({ queryKey: ['server-state', instanceId], refetchType })
   void qc.invalidateQueries({ queryKey: ['instance-quota', instanceId] })
 }
 
@@ -341,7 +345,7 @@ export function useStopInstance() {
     mutationKey: [...LIFECYCLE_MUTATION_KEY, 'stop'],
     mutationFn: (id: number) => postLifecycleRequest(qc, id, 'stop'),
     onSuccess: () => {
-      toast.success(t('instances.lifecycle.toastStopped', { defaultValue: '实例已停止' }))
+      toast.success(t('instances.lifecycle.toastStopping', { defaultValue: '实例停止中…' }))
     },
     onError: (err: Error) => {
       if (err instanceof LifecycleRequestBusyError) {
@@ -350,7 +354,7 @@ export function useStopInstance() {
       }
       toast.error(apiErrorMessage(err, t('instances.lifecycle.toastStopFailed', { defaultValue: '停止失败' })))
     },
-    onSettled: (_data, _err, instanceId) => refreshInstanceQueries(qc, instanceId),
+    onSettled: (_data, err, instanceId) => refreshInstanceQueries(qc, instanceId, !err),
   })
 }
 
@@ -371,22 +375,28 @@ export function useRestartInstance() {
       }
       toast.error(apiErrorMessage(err, t('instances.lifecycle.toastRestartFailed', { defaultValue: '重启失败' })))
     },
-    onSettled: (_data, _err, instanceId) => refreshInstanceQueries(qc, instanceId),
+    onSettled: (_data, err, instanceId) => refreshInstanceQueries(qc, instanceId, !err),
   })
 }
 
 /** 强制终止实例。 */
 export function useKillInstance() {
   const qc = useQueryClient()
+  const { t } = useTranslation()
   return useMutation({
-    mutationFn: (id: number) => api.post(`/instances/${id}/kill`),
+    mutationKey: [...LIFECYCLE_MUTATION_KEY, 'kill'],
+    mutationFn: (id: number) => postLifecycleRequest(qc, id, 'kill'),
     onSuccess: () => {
-      toast.success('实例已强制终止')
-      qc.invalidateQueries({ queryKey: ['instances'] })
+      toast.success(t('instances.lifecycle.toastKilling'))
     },
-    onError: (err: Error & { response?: { data?: { message?: string } } }) => {
-      toast.error(err.response?.data?.message || '终止失败')
+    onError: (err: Error) => {
+      if (err instanceof LifecycleRequestBusyError) {
+        toast.message(t('instances.lifecycle.requestBusy', { defaultValue: err.message }))
+        return
+      }
+      toast.error(apiErrorMessage(err, t('instances.lifecycle.toastKillFailed')))
     },
+    onSettled: (_data, err, instanceId) => refreshInstanceQueries(qc, instanceId, !err),
   })
 }
 
@@ -441,6 +451,7 @@ export function useRebuildInstance() {
 /** 可更新的实例字段（新增 tags：环境/标签维度）。 */
 export interface UpdateInstanceBody {
   name?: string
+  serverPort?: number
   startCommand?: string
   autoStart?: boolean
   autoRestart?: boolean

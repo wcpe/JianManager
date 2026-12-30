@@ -368,7 +368,7 @@ describe('NodesPage（mock 假后端）', () => {
     renderWithProviders(<NodesPage />)
 
     // 错误态：列表空（不出现 seed 节点名），页面整体仍渲染（搜索框可见）。
-    await screen.findByRole('textbox')
+    await screen.findByRole('searchbox')
     await waitFor(() => {
       expect(screen.queryByText('alpha')).not.toBeInTheDocument()
     })
@@ -668,6 +668,7 @@ describe('NodesPage（mock 假后端）', () => {
     renderWithProviders(<NodesPage />, { route: '/nodes?layout=list' })
 
     // 集群平均水位仍在
+    await userEvent.click(await screen.findByRole('button', { name: '节点运行概览' }))
     expect(await screen.findByTestId('nodes-avg-cpu')).toBeInTheDocument()
     // 折线图容器存在（高度已撑起，避免图表塌陷导致页面跳动）
     expect(await screen.findByTestId('nodes-cpu-chart')).toBeInTheDocument()

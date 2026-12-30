@@ -933,31 +933,52 @@ export const handlers = [
     const denied = requireAuth(info)
     if (denied) return denied
     const id = Number(info.params.id)
-    const nowSec = Math.floor(Date.now() / 1000)
+    return HttpResponse.json(mockBusinessStatus(id))
+  }),
+
+  domainRoute('post', '/instances/business/status/batch', async (info) => {
+    const denied = requireAuth(info)
+    if (denied) return denied
+    const body = await info.request.json() as { instanceIds: number[] }
+    const ids = [...new Set(body.instanceIds)]
+    if (ids.length > 50) return HttpResponse.json({ error: 'BATCH_TOO_LARGE' }, { status: 400 })
+    const instances = db<PluginTargetInstance>('instances')
     return HttpResponse.json({
-      instanceId: id,
-      instanceName: 'mock-instance',
-      probeConnected: true,
-      fetchedAt: new Date().toISOString(),
-      stale: false,
-      domains: [
-        {
-          domain: 'economy',
-          available: true,
-          manifestDigest: 'a3f2b8c1d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f',
-          lastDispatchAt: nowSec - 120,
-          dispatchCount: 1523,
-          failureCount: 7,
-        },
-        {
-          domain: 'inventory',
-          available: true,
-          manifestDigest: 'b4c3d2e1f0a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3',
-          lastDispatchAt: nowSec - 600,
-          dispatchCount: 88,
-          failureCount: 0,
-        },
-      ],
+      results: ids.map(instanceId => {
+        const instance = instances.get(instanceId)
+        return instance
+          ? { instanceId, notFound: false, status: mockBusinessStatus(instanceId, instance.name) }
+          : { instanceId, notFound: true }
+      }),
     })
   }),
 ]
+
+function mockBusinessStatus(id: number, instanceName = 'mock-instance') {
+  const nowSec = Math.floor(Date.now() / 1000)
+  return {
+    instanceId: id,
+    instanceName,
+    probeConnected: true,
+    fetchedAt: new Date().toISOString(),
+    stale: false,
+    domains: [
+      {
+        domain: 'economy',
+        available: true,
+        manifestDigest: 'a3f2b8c1d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f',
+        lastDispatchAt: nowSec - 120,
+        dispatchCount: 1523,
+        failureCount: 7,
+      },
+      {
+        domain: 'inventory',
+        available: true,
+        manifestDigest: 'b4c3d2e1f0a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3',
+        lastDispatchAt: nowSec - 600,
+        dispatchCount: 88,
+        failureCount: 0,
+      },
+    ],
+  }
+}

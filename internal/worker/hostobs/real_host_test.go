@@ -47,7 +47,7 @@ func TestRealHostCollection(t *testing.T) {
 		// 隐私边界（spec §2 不做）：comm 是进程名，不应包含空格分隔的完整命令行。
 		// cmdline 里常带密码/token，这条断言防止将来有人把 cmdline 塞进 Comm。
 		if len(p.Comm) > 64 {
-			t.Fatalf("comm 过长（疑似混入了 cmdline）: %q", p.Comm)
+			t.Fatalf("comm 过长（疑似混入了 cmdline），长度 %d", len(p.Comm))
 		}
 	}
 	// 按 CPU 降序

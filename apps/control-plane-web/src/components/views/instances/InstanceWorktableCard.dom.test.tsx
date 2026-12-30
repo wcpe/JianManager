@@ -25,6 +25,7 @@ void testI18n.use(initReactI18next).init({
   resources: {
     'zh-CN': {
       translation: {
+        serverConsole: { runtimeDriftAdopt: '接管' },
         metrics: { unavailable: '不可用' },
         nodes: { cpu: 'CPU', memory: '内存' },
         instances: {
@@ -148,6 +149,20 @@ describe('InstanceWorktableCard 生命周期状态', () => {
     expect(screen.getByText('操作结果待确认')).toBeInTheDocument()
     expect(screen.getByTestId('instance-lifecycle-status')).toHaveAttribute('title', expect.stringContaining(statusReason))
     expect(screen.getByTestId('instance-lifecycle-detail')).toHaveClass('text-status-warning')
+  })
+
+  it('触屏点击状态可读完整错误，管理后端不会误点进详情', async () => {
+    const user = userEvent.setup()
+    const onOpen = vi.fn()
+    const onManageProxy = vi.fn()
+    const statusReason = '代理未注册任何启用的后端，请先为该代理添加并启用至少一个后端子服，再启动。'
+    renderCard({ inst: { ...stoppedInst, role: 'proxy', statusReason }, isProxy: true, onManageProxy, onOpen })
+    await user.click(screen.getByTestId('instance-lifecycle-detail'))
+    expect(await screen.findByRole('dialog')).toHaveTextContent(statusReason)
+    await user.keyboard('{Escape}')
+    await user.click(screen.getByRole('button', { name: '管理后端' }))
+    expect(onManageProxy).toHaveBeenCalledOnce()
+    expect(onOpen).not.toHaveBeenCalled()
   })
 
   it('明确启动失败保留红色完整原因', () => {
@@ -282,4 +297,13 @@ describe('InstanceWorktableCard 指标与连接信息', () => {
     renderCard({ inst: runningInst, isProxy: true, metrics: { tps: 20, probeAvailable: true } })
     expect(screen.queryByText('TPS')).not.toBeInTheDocument()
   })
+})
+
+it('未纳管进程只能走接管入口，不能重复启动', async () => {
+  const onAdoptRuntime = vi.fn()
+  const { onStart } = renderCard({ drift: { pid: 123 }, onAdoptRuntime })
+  expect(screen.queryByRole('button', { name: '启动' })).toBeNull()
+  await userEvent.setup().click(screen.getByRole('button', { name: '接管' }))
+  expect(onAdoptRuntime).toHaveBeenCalledOnce()
+  expect(onStart).not.toHaveBeenCalled()
 })

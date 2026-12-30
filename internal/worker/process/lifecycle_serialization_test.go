@@ -216,3 +216,34 @@ func waitForResult(t *testing.T, done <-chan error, message string) error {
 		return nil
 	}
 }
+
+type failedTermination struct{ launchConfigStrategy }
+
+func (s *failedTermination) Kill() error { return context.DeadlineExceeded }
+
+func TestDirectTerminationFailureKeepsControl(t *testing.T) {
+	for _, action := range []string{"kill", "remove"} {
+		t.Run(action, func(t *testing.T) {
+			m := NewManager(t.TempDir())
+			const id = "failed-direct-termination"
+			require.NoError(t, createDirect(m, id, id, "unused", t.TempDir()))
+			s := &failedTermination{launchConfigStrategy{state: StateRunning}}
+			m.mu.Lock()
+			inst := m.instances[id]
+			inst.strategy, inst.State = s, StateRunning
+			m.mu.Unlock()
+			var err error
+			if action == "kill" {
+				err = m.Kill(id)
+			} else {
+				err = m.Remove(id)
+			}
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			after, ok := m.GetInstance(id)
+			require.True(t, ok)
+			require.Same(t, s, after.strategy)
+			require.False(t, s.closed)
+			require.Equal(t, StateRunning, after.State)
+		})
+	}
+}

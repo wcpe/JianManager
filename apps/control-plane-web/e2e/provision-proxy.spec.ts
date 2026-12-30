@@ -36,7 +36,7 @@ test.describe('搭建代理（mock 模式真浏览器）', () => {
     await page.getByRole('button', { name: '更多新建方式', exact: true }).click()
 
     await page.getByRole('menuitem', { name: '搭建代理', exact: true }).click()
-    await expect(page.getByRole('heading', { name: '搭建代理（BungeeCord/Waterfall/Velocity）' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: '搭建代理' })).toBeVisible()
     await expect(page.getByText('端口与工作目录由系统自动分配，无需填写')).toBeVisible()
 
     await page.getByPlaceholder('velocity-main').fill(name)

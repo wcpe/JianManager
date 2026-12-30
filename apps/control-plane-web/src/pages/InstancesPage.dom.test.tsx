@@ -734,12 +734,9 @@ describe('InstancesPage（mock 假后端）', () => {
 
   it('注入 500 → 列表不渲染任何种子实例（错误态非崩溃）', async () => {
     mockInject('get', '/instances/search', { kind: 'status', status: 500 })
-    // 显式用平铺视图：分组视图（groupBy 非 none）下表格拿到的是 treeRows，空表时不渲染
-    // 空态文案（见交付说明中记录的产品疑点），而本用例要断言的正是「空态文案 + 无种子行」。
     renderWithProviders(<InstancesPage />, { route: '/instances?groupBy=none' })
-
-    // 列表查询失败 → 空态文案出现，且不渲染任何种子实例行。
-    expect(await screen.findByText('暂无实例')).toBeInTheDocument()
+    expect(await screen.findByRole('alert')).toHaveTextContent('服务器列表加载失败')
+    expect(screen.queryByText('暂无实例')).not.toBeInTheDocument()
     expect(screen.queryByText('survival-1')).not.toBeInTheDocument()
   })
 

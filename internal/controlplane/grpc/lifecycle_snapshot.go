@@ -1,8 +1,10 @@
 package grpc
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
+	"time"
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/proto/workerpb"
@@ -57,4 +59,28 @@ func LifecycleJSON(o *model.InstanceLifecycle) string {
 		return `{"business":"unknown","wrapper":"unknown","pendingReason":"进程快照暂不可用"}`
 	}
 	return string(b)
+}
+
+// liveInstanceStates 读取 Worker 内存中的状态。无隧道时沿用心跳对账，
+// 不尝试直连。已连接但暂时取不到清单时返回空表，留待下一拍再核实。
+func (h *ControlPlaneHandler) liveInstanceStates(nodeUUID string) map[string]string {
+	if h.pool == nil {
+		return nil
+	}
+	client, ok := h.pool.Get(nodeUUID)
+	if !ok || client.Worker == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	reply, err := client.Worker.ListInstances(ctx, &workerpb.ListInstancesRequest{})
+	if err != nil {
+		slog.Warn("核对启停后的节点清单失败", "nodeUUID", nodeUUID, "error", err)
+		return map[string]string{}
+	}
+	states := make(map[string]string, len(reply.GetInstances()))
+	for _, item := range reply.GetInstances() {
+		states[item.GetInstanceUuid()] = item.GetState()
+	}
+	return states
 }

@@ -1,10 +1,14 @@
 package middleware
 
 import (
+	"context"
 	"log/slog"
 
 	"github.com/gin-gonic/gin"
 )
+
+// StatusClientClosedRequest 只用于访问日志标记浏览器提前断开连接的请求。
+const StatusClientClosedRequest = 499
 
 // respCaptureWriter 包装 gin ResponseWriter，捕获响应体前 cap 字节（错误取证用）。
 type respCaptureWriter struct {
@@ -40,6 +44,9 @@ func ErrorLog() gin.HandlerFunc {
 		c.Next()
 
 		status := c.Writer.Status()
+		if status == StatusClientClosedRequest && c.Request.Context().Err() == context.Canceled {
+			return
+		}
 		if status < 400 || status == 401 || status == 404 || status == 429 {
 			return
 		}

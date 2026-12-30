@@ -145,3 +145,38 @@ func TestAdoptForeignRuntime_InstanceNotFound(t *testing.T) {
 	err := svc.AdoptForeignRuntime(99999)
 	require.ErrorIs(t, err, ErrInstanceNotFound)
 }
+
+func TestUnmanagedRuntimeBlocksStartAndManagedDirectoryRemoval(t *testing.T) {
+	db := newNodeTestDB(t)
+	node := newTestNode(t, db, "adopt-node")
+	pool := cpgrpc.NewClientPool()
+	svc := NewInstanceService(db, nil, pool)
+	t.Cleanup(svc.Shutdown)
+	inst := newDriftInstance(t, db, node.ID, "drift-guard")
+	var preflight *PreflightError
+	require.ErrorAs(t, svc.Start(inst.ID), &preflight)
+	require.Contains(t, preflight.Reason, "接管")
+	batch := NewInstanceBatchService(db, pool)
+	batch.SetInstanceService(svc)
+	require.ErrorAs(t, batch.delegateBatchOne(InstanceBatchRequest{Action: InstanceBatchStart}, inst), &preflight)
+	require.ErrorIs(t, svc.Delete(inst.ID), ErrInstanceRunning)
+	require.NoError(t, db.First(inst, inst.ID).Error)
+	require.Equal(t, model.InstanceStatusStopped, inst.Status)
+	require.EqualValues(t, 4242, inst.RuntimeDriftPID)
+}
+
+func TestAdoptionCannotActivateIncompleteImport(t *testing.T) {
+	db := newNodeTestDB(t)
+	node := newTestNode(t, db, "adopt-node")
+	pool := cpgrpc.NewClientPool()
+	worker := &adoptCaptureWorker{resp: &workerpb.InstanceActionResponse{Success: true}}
+	pool.SetWorkerClientForTest(node.UUID, worker)
+	svc := NewInstanceService(db, nil, pool)
+	t.Cleanup(svc.Shutdown)
+	inst := newDriftInstance(t, db, node.ID, "import")
+	for _, state := range []string{model.ImportStatePending, model.ImportStateFailed} {
+		require.NoError(t, db.Model(inst).Update("import_state", state).Error)
+		require.Error(t, svc.AdoptForeignRuntime(inst.ID))
+	}
+	require.Zero(t, worker.calls)
+}

@@ -189,6 +189,10 @@ func (m *Manager) InspectLifecycle(uuid string) (InstanceState, *workerpb.Instan
 		return "", nil, fmt.Errorf("%w: %s", ErrInstanceNotFound, uuid)
 	}
 	state, strategy := inst.State, inst.strategy
+	if docker, ok := strategy.(*dockerStrategy); ok && state == StateStarting {
+		m.mu.RUnlock()
+		return m.recheckDockerStart(inst, docker), nil, nil
+	}
 	observer, ok := strategy.(daemonObserver)
 	_, broken := m.isCircuitBroken(uuid)
 	unsupervised := strategy == nil && inst.processType == ProcessTypeDaemon

@@ -1,9 +1,10 @@
 import { useTranslation } from 'react-i18next'
 import { cn } from '@jianmanager/ui'
+import { Popover, PopoverContent, PopoverTrigger } from '@jianmanager/ui/components/popover'
 import { StatusBadge } from '@jianmanager/ui/components/status-badge'
 import { instanceLifecyclePresentation, type InstanceLifecycleAction, type LifecycleInstanceLike } from './instance-lifecycle-status'
 
-/** 同一套状态语义用于卡片、列表；原文可通过 title 查看，不撑大固定行盒。 */
+/** 卡片和列表共用状态语义。触屏可点开完整原因，不改变虚拟行高。 */
 export function InstanceLifecycleStatus({
   inst, provisioning = false, pendingAction, compact = false,
 }: {
@@ -19,15 +20,14 @@ export function InstanceLifecycleStatus({
     ? t(presentation.detailKey, { defaultValue: presentation.detail })
     : presentation.detail
   const fullText = detail ? `${label}：${detail}` : label
-  return (
-    <div
-      className="min-w-0"
+  const status = (
+    <span
+      className="block min-w-0"
       data-testid="instance-lifecycle-status"
       data-lifecycle-kind={presentation.kind}
       title={fullText}
       aria-label={fullText}
       aria-busy={presentation.transitioning}
-      tabIndex={detail ? 0 : undefined}
     >
       <StatusBadge
         level={presentation.tone}
@@ -37,18 +37,39 @@ export function InstanceLifecycleStatus({
         className={compact ? 'block max-w-full truncate px-1 py-0 text-[11px] leading-5' : 'bg-transparent px-0 py-0'}
       />
       {detail && (
-        <p
+        <span
           className={cn(
             'mt-0.5 overflow-hidden text-[11px] leading-4',
-            compact ? 'truncate' : 'line-clamp-2',
+            compact ? 'block truncate' : 'line-clamp-2',
             presentation.tone === 'danger' ? 'text-status-danger' : 'text-status-warning',
           )}
           style={compact ? undefined : { maxHeight: 32 }}
           data-testid="instance-lifecycle-detail"
         >
           {detail}
-        </p>
+        </span>
       )}
-    </div>
+    </span>
+  )
+  if (!detail) return status
+  return (
+    <Popover>
+      <PopoverTrigger
+        className="block w-full min-w-0 max-w-full cursor-pointer rounded text-left underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+        aria-label={fullText}
+        onClick={event => event.stopPropagation()}
+      >
+        {status}
+      </PopoverTrigger>
+      <PopoverContent
+        aria-label={label}
+        collisionPadding={12}
+        className="max-h-[var(--radix-popover-content-available-height)] w-[min(22rem,calc(100vw-2rem))] overflow-auto text-sm"
+        onClick={event => event.stopPropagation()}
+      >
+        <strong className="font-semibold">{label}</strong>
+        <p className="mt-1 select-text whitespace-pre-wrap leading-relaxed [overflow-wrap:anywhere]">{detail}</p>
+      </PopoverContent>
+    </Popover>
   )
 }

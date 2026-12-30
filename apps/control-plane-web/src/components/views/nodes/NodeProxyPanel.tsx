@@ -1,9 +1,6 @@
-import { useState } from 'react'
 import { AlertTriangle, Link2, ShieldCheck } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { Button } from '@jianmanager/ui/components/button'
-import { Input } from '@jianmanager/ui/components/input'
-import { Segments, Segment } from '@jianmanager/ui/components/layout'
+import { NodeProxyEditor, type SaveNodeProxy } from './NodeConfigEditors'
 import { Skeleton } from '@jianmanager/ui/components/skeleton'
 
 /** 
@@ -46,7 +43,7 @@ export interface NodeProxyPanelProps {
   /** 保存在途：禁用保存按钮。 */
   saving?: boolean
   /** 保存代理配置。返回是否成功（组件不关心后续提示）。 */
-  onSave: (body: { mode: 'inherit' | 'custom'; url?: string; noProxy?: string }) => Promise<boolean>
+  onSave: SaveNodeProxy
 }
 
 export default function NodeProxyPanel({
@@ -80,22 +77,13 @@ function NodeProxyForm({
 }: {
   view: NodeProxyView
   saving: boolean
-  onSave: (body: { mode: 'inherit' | 'custom'; url?: string; noProxy?: string }) => Promise<boolean>
+  onSave: SaveNodeProxy
 }) {
   const { t } = useTranslation()
-  const [mode, setMode] = useState<'inherit' | 'custom'>(view.mode)
-  // URL 草稿：脱敏回显作初值（用户改才发完整地址）；空表示未填。
-  const [url, setUrl] = useState(view.url)
-  const [noProxy, setNoProxy] = useState(view.noProxy)
-
   const effectiveText =
     view.effectiveUrl || (view.effectiveNoProxy ? '' : t('nodeProxy.effectiveDirect'))
 
   // 保存结果由外壳负责提示；组件保留草稿，使用户可在失败后直接重试。
-  const save = async () => {
-    await onSave(mode === 'custom' ? { mode, url, noProxy } : { mode })
-  }
-
   return (
     <div className="space-y-4">
       {/* 标题与说明留在外层 Panel 的标题栏与 desc 里，这里只保留说明文字，避免同名标题渲染两遍。 */}
@@ -106,7 +94,7 @@ function NodeProxyForm({
         <Link2 className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
         <span className="text-muted-foreground">
           {t('nodeProxy.effective')}:{' '}
-          <code className="font-mono font-semibold text-foreground">{effectiveText || t('nodeProxy.effectiveDirect')}</code>
+          <code className="break-all font-mono font-semibold text-foreground">{effectiveText || t('nodeProxy.effectiveDirect')}</code>
         </span>
       </div>
       {/*
@@ -126,58 +114,7 @@ function NodeProxyForm({
         {t('nodes.proxySafety')}
       </p>
 
-      {/* 模式单选：继承全局 / 自定义 */}
-      <div className="space-y-1.5">
-        <p className="text-xs font-medium text-muted-foreground">{t('nodeProxy.mode')}</p>
-        <Segments aria-label={t('nodeProxy.mode')}>
-          {(['inherit', 'custom'] as const).map((m) => (
-            <Segment key={m} active={mode === m} onClick={() => setMode(m)}>
-              {t(`nodeProxy.${m}`)}
-            </Segment>
-          ))}
-        </Segments>
-      </div>
-
-      {mode === 'inherit' ? (
-        <p className="text-xs text-muted-foreground">
-          {t('nodeProxy.inheritHint')} ·{' '}
-          {view.globalDefaultUrl ? (
-            <>
-              {t('nodeProxy.globalDefault')}: <code className="font-mono">{view.globalDefaultUrl}</code>
-            </>
-          ) : (
-            t('nodeProxy.globalNone')
-          )}
-        </p>
-      ) : (
-        <div className="space-y-3">
-          <div className="space-y-1">
-            <label className="text-xs font-medium text-muted-foreground">{t('nodeProxy.url')}</label>
-            <Input
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-              placeholder={t('nodeProxy.urlPlaceholder')}
-              className="h-8"
-            />
-          </div>
-          <div className="space-y-1">
-            <label className="text-xs font-medium text-muted-foreground">{t('nodeProxy.noProxy')}</label>
-            <Input
-              value={noProxy}
-              onChange={(e) => setNoProxy(e.target.value)}
-              placeholder={t('nodeProxy.noProxyPlaceholder')}
-              className="h-8"
-            />
-          </div>
-          <p className="text-[11px] text-muted-foreground">{t('nodeProxy.maskedHint')}</p>
-        </div>
-      )}
-
-      <div className="flex justify-end">
-        <Button size="sm" onClick={save} disabled={saving}>
-          {saving ? t('common.saving', '保存中…') : t('common.save')}
-        </Button>
-      </div>
+      <NodeProxyEditor current={view} saving={saving} onSave={onSave} />
     </div>
   )
 }

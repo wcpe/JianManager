@@ -2,7 +2,6 @@ import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@jianmanager/ui/components/button'
 import { Input } from '@jianmanager/ui/components/input'
-import { Separator } from '@jianmanager/ui/components/separator'
 import { Layers, Boxes } from 'lucide-react'
 import {
   Dialog,
@@ -11,27 +10,26 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  DialogTrigger,
 } from '@jianmanager/ui/components/dialog'
 import { scrollableDialogContentClass, ScrollableDialogBody } from '@jianmanager/ui/components/scrollable-dialog'
-import type { InstanceBatchAction, InstanceBatchResult } from '@/lib/instances/instance-batch'
+import type { LifecycleInstanceLike } from '@/lib/instances/instance-lifecycle-status'
+import { canRunBatchAction, type InstanceBatchAction, type InstanceBatchResult } from '@/lib/instances/instance-batch'
 
 /** 批量栏所需的选中实例最小信息（含状态，用于状态感知禁用与失败明细）。 */
-export interface BatchSelectedInstance {
+export interface BatchSelectedInstance extends LifecycleInstanceLike {
   id: number
   name: string
-  status: string
 }
 
 /** 提示通道：视图算好文案交外壳展示（本包不弹 toast）。 */
 export type BatchNotice = (kind: 'success' | 'warning' | 'error', message: string) => void
 
-/** 危险动作（需输入关键字二次确认）。 */
-const DANGER_ACTIONS: InstanceBatchAction[] = ['kill']
-/** 需要弹窗二次确认的动作（启停/重启/强杀复述、命令复述）。 */
-const CONFIRM_ACTIONS: InstanceBatchAction[] = ['start', 'stop', 'restart', 'kill']
-
-const STARTABLE = ['STOPPED', 'CRASHED']
-const KILLABLE = ['RUNNING', 'STARTING', 'STOPPING']
+interface BatchConfirmation {
+  action: InstanceBatchAction
+  targets: BatchSelectedInstance[]
+  skipped: number
+}
 
 /** 
  * 实例批量操作栏：命令下发 + 启停/重启/强制关服。
@@ -43,6 +41,7 @@ const KILLABLE = ['RUNNING', 'STARTING', 'STOPPING']
  * 留在视图内。
  */
 export interface InstanceBatchBarProps {
+  compact?: boolean
   /** 当前选中的实例（含状态）。 */
   selected: BatchSelectedInstance[]
   /** 操作完成后清空选择的回调。 */
@@ -78,6 +77,7 @@ export interface InstanceBatchBarProps {
 }
 
 export default function InstanceBatchBar({
+  compact = false,
   selected,
   onClear,
   onInvert,
@@ -88,8 +88,10 @@ export default function InstanceBatchBar({
   businessBatchDialog,
 }: InstanceBatchBarProps) {
   const { t } = useTranslation()
+  const [actionsOpen, setActionsOpen] = useState(false)
   const [command, setCommand] = useState('')
-  const [pending, setPending] = useState<InstanceBatchAction | null>(null)
+  const [confirmation, setConfirmation] = useState<BatchConfirmation | null>(null)
+  const pending = confirmation?.action ?? null
   const [keyword, setKeyword] = useState('')
   const [failures, setFailures] = useState<{ name: string; error: string }[] | null>(null)
   const [running, setRunning] = useState(false)
@@ -98,22 +100,14 @@ export default function InstanceBatchBar({
   // 业务批量命令（JBIS）入口。
   const [businessBatchOpen, setBusinessBatchOpen] = useState(false)
 
-  const selectedIds = selected.map((s) => s.id)
-  const count = selectedIds.length
+  const count = selected.length
   const confirmKeyword = t('instanceBatch.confirmKeyword')
 
-  // 状态感知：所选集合里有无对应可操作实例，决定各动作是否可用。
-  const hasStartable = selected.some((s) => STARTABLE.includes(s.status))
-  const hasRunning = selected.some((s) => s.status === 'RUNNING')
-  const hasKillable = selected.some((s) => KILLABLE.includes(s.status))
-
-  const run = async (action: InstanceBatchAction) => {
-    if (count === 0) {
-      notify('error', t('instanceBatch.noTarget'))
-      return
-    }
+  const run = async ({ action, targets, skipped }: BatchConfirmation) => {
+    if (!targets.length || running) return
+    const ids = targets.map(target => target.id)
     const payload =
-      action === 'command' ? { action, ids: selectedIds, command } : { action, ids: selectedIds }
+      action === 'command' ? { action, ids, command } : { action, ids }
     setRunning(true)
     try {
       const res = await onRun(payload)
@@ -122,16 +116,16 @@ export default function InstanceBatchBar({
         // 部分/全部失败：列明细 + 仅保留失败项选择供重试，不清空。
         notify(
           'warning',
-          t('instanceBatch.partial', { succeeded: res.succeeded, failed: res.failed, skipped: res.skipped }),
-)
-        const nameOf = (id: number) => selected.find((s) => s.id === id)?.name ?? `#${id}`
+          t('instanceBatch.partial', { succeeded: res.succeeded, failed: res.failed, skipped: res.skipped + skipped }),
+        )
+        const nameOf = (id: number) => targets.find((s) => s.id === id)?.name ?? `#${id}`
         setFailures(errs.map((e) => ({ name: nameOf(e.instanceId), error: e.error })))
         onRetainFailed(errs.map((e) => e.instanceId))
       } else {
         notify(
           'success',
-          t('instanceBatch.result', { succeeded: res.succeeded, failed: res.failed, skipped: res.skipped }),
-)
+          t('instanceBatch.result', { succeeded: res.succeeded, failed: res.failed, skipped: res.skipped + skipped }),
+        )
         if (action === 'command') setCommand('')
         onClear()
       }
@@ -143,23 +137,24 @@ export default function InstanceBatchBar({
     }
   }
 
-  /** 点击动作：危险/需确认的弹窗确认，否则直接执行。 */
   const handleAction = (action: InstanceBatchAction) => {
     if (action === 'command' && command.trim() === '') {
       notify('error', t('instanceBatch.needCommand'))
       return
     }
-    if (action === 'command' || CONFIRM_ACTIONS.includes(action)) {
-      setKeyword('')
-      setPending(action)
-      return
-    }
-    void run(action)
+    const targets = selected.filter(inst => canRunBatchAction(inst, action))
+    if (!targets.length || running) return
+    setActionsOpen(false)
+    setKeyword('')
+    setConfirmation({ action, targets, skipped: count - targets.length })
   }
 
-  const isDanger = pending !== null && DANGER_ACTIONS.includes(pending)
-  // 危险操作要求输入关键字匹配后才放行（kill）。
-  const confirmDisabled = isDanger && keyword !== confirmKeyword
+  // 推送可能在确认框打开时改变选中项，既不追加新目标，也不再对状态已变的对象执行。
+  const targetsChanged = !!confirmation && confirmation.targets.some(target =>
+    !selected.some(inst => inst.id === target.id && inst.name === target.name && canRunBatchAction(inst, confirmation.action)),
+  )
+  const isDanger = pending === 'kill'
+  const confirmDisabled = running || targetsChanged || (isDanger && keyword !== confirmKeyword)
   const confirmTitleKey =
     pending === 'kill'
       ? 'instanceBatch.confirmKillTitle'
@@ -184,53 +179,32 @@ export default function InstanceBatchBar({
   /** 动作不可用的原因（状态感知禁用，返回 null 表示可用）。 */
   const disabledReason = (action: InstanceBatchAction): string | null => {
     if (count === 0) return t('instanceBatch.selectFirst')
-    if (action === 'command' && !hasRunning) return t('instanceBatch.noRunning')
-    if (action === 'start' && !hasStartable) return t('instanceBatch.noStartable')
-    if ((action === 'stop' || action === 'restart') && !hasRunning) return t('instanceBatch.noRunning')
-    if (action === 'kill' && !hasKillable) return t('instanceBatch.noKillable')
-    return null
+    if (selected.some(inst => canRunBatchAction(inst, action))) return null
+    if (action === 'start') return t('instanceBatch.noStartable')
+    if (action === 'kill') return t('instanceBatch.noKillable')
+    return t('instanceBatch.noRunning')
   }
 
-  return (
-    /*
-      【为何要 relative z-20】批量栏与表格是上下级 flex 兄弟，但表格的 thead 是
-      `sticky top-0 z-10`。当滚动容器高度被按压（批量栏出现后列表区变矮）时，
-      吸顶的表头会越过自己的滚动区，盖在批量栏上——实测 Playwright 报
-      「`<th data-column-key="region">` … intercepts pointer events」，
-      表现是「批量强制关服」按钮明明 enabled 却永远点不到（用户侧同样点不到，
-      不是测试问题）。批量栏作浮动操作条，层级高于表头才是正确语义。
-    */
-    <div className="relative z-20 flex flex-wrap items-center gap-2 rounded-lg border bg-muted/30 p-3">
-      <span className="text-sm text-muted-foreground">{t('instanceBatch.selected', { count })}</span>
-      <Button variant="ghost" size="sm" onClick={onClear} disabled={count === 0}>
-        {t('instanceBatch.clear')}
-      </Button>
-      {onInvert && (
-        /* 反选：不依赖「已选了几个」，空选时点它等于全选当前页，是有意义的入口。 */
-        <Button variant="ghost" size="sm" onClick={onInvert}>
-          {t('instanceBatch.invert', '反选')}
+  const actions = (
+    <>
+      <div className="col-span-2 flex min-w-0 items-center gap-1.5 md:min-w-56 md:flex-1">
+        <Input
+          value={command}
+          onChange={(e) => setCommand(e.target.value)}
+          placeholder={t('instanceBatch.commandPlaceholder')}
+          aria-label={t('instanceBatch.command')}
+          className="h-9 min-w-0 flex-1 md:h-8"
+        />
+        <Button
+          variant="secondary"
+          size="sm"
+          title={disabledReason('command') ?? undefined}
+          disabled={running || disabledReason('command') !== null}
+          onClick={() => handleAction('command')}
+        >
+          {t('instanceBatch.command')}
         </Button>
-)}
-
-      <Separator orientation="vertical" className="mx-2 h-5" />
-
-      <Input
-        value={command}
-        onChange={(e) => setCommand(e.target.value)}
-        placeholder={t('instanceBatch.commandPlaceholder')}
-        className="h-8 w-72 max-w-full"
-      />
-      <Button
-        variant="secondary"
-        size="sm"
-        title={disabledReason('command') ?? undefined}
-        disabled={running || disabledReason('command') !== null}
-        onClick={() => handleAction('command')}
-      >
-        {t('instanceBatch.command')}
-      </Button>
-
-      <Separator orientation="vertical" className="mx-2 h-5" />
+      </div>
 
       <Button
         variant="outline"
@@ -269,7 +243,7 @@ export default function InstanceBatchBar({
         {t('instanceBatch.kill')}
       </Button>
 
-      <Separator orientation="vertical" className="mx-2 h-5" />
+
 
       {/* 集群级滚动/分批/灰度编排：打开策略对话框，不再一次性扇出。 */}
       <Button
@@ -277,7 +251,7 @@ export default function InstanceBatchBar({
         size="sm"
         title={count === 0 ? t('instanceBatch.selectFirst') : undefined}
         disabled={count === 0}
-        onClick={() => setRollingOpen(true)}
+        onClick={() => { setActionsOpen(false); setRollingOpen(true) }}
         data-testid="instance-batch-rolling"
       >
         <Layers className="mr-1 size-3.5" />
@@ -296,13 +270,43 @@ export default function InstanceBatchBar({
           size="sm"
           title={count === 0 ? t('instanceBatch.selectFirst') : undefined}
           disabled={count === 0}
-          onClick={() => setBusinessBatchOpen(true)}
+          onClick={() => { setActionsOpen(false); setBusinessBatchOpen(true) }}
           data-testid="instance-batch-business"
         >
           <Boxes className="mr-1 size-3.5" />
           {t('businessBatch.open')}
         </Button>
       )}
+    </>
+  )
+
+  return (
+    <div className="relative z-20 flex shrink-0 flex-wrap items-center gap-1.5 rounded-lg border border-primary/25 bg-primary/5 px-2 py-1.5">
+      <span className="px-1 text-sm font-semibold tabular-nums text-primary">{t('instanceBatch.selected', { count })}</span>
+      <Button variant="ghost" size="sm" onClick={onClear} disabled={!count || running}>
+        {t('instanceBatch.clear')}
+      </Button>
+      {onInvert && (
+        <Button variant="ghost" size="sm" onClick={onInvert} disabled={running}>
+          {t('instanceBatch.invert', '反选')}
+        </Button>
+      )}
+      {compact ? (
+        <Dialog open={actionsOpen} onOpenChange={setActionsOpen}>
+          <DialogTrigger asChild>
+            <Button size="sm" className="ml-auto h-9" disabled={!count || running}>{t('instances.batchActions')}</Button>
+          </DialogTrigger>
+          <DialogContent className={scrollableDialogContentClass} onOpenAutoFocus={event => event.preventDefault()}>
+            <DialogHeader>
+              <DialogTitle>{t('instances.batchActions')}</DialogTitle>
+              <DialogDescription>{t('instanceBatch.selected', { count })}</DialogDescription>
+            </DialogHeader>
+            <ScrollableDialogBody>
+              <div className="grid grid-cols-2 gap-2 [&_button]:min-h-10">{actions}</div>
+            </ScrollableDialogBody>
+          </DialogContent>
+        </Dialog>
+      ) : actions}
 
       {/* 业务批量命令对话框：内容由外壳注入（视图不取数、不发请求）。 */}
       {businessBatchDialog && (
@@ -318,12 +322,23 @@ export default function InstanceBatchBar({
       )}
 
       {/* 启停/重启/强杀/命令下发的二次确认。 */}
-      <Dialog open={pending !== null} onOpenChange={(v) => { if (!v) setPending(null) }}>
-        <DialogContent>
+      <Dialog open={pending !== null} onOpenChange={(v) => { if (!v) setConfirmation(null) }}>
+        <DialogContent className={scrollableDialogContentClass}>
           <DialogHeader>
             <DialogTitle>{t(confirmTitleKey)}</DialogTitle>
-            <DialogDescription>{t(confirmDescKey, { count, command })}</DialogDescription>
+            <DialogDescription className="max-h-24 overflow-auto break-all">{t(confirmDescKey, { count: confirmation?.targets.length ?? 0, command })}</DialogDescription>
           </DialogHeader>
+          <ScrollableDialogBody>
+            {!!confirmation?.skipped && (
+              <p className="mb-2 text-xs text-muted-foreground">{t('instanceBatch.skippedInactive', { count: confirmation.skipped })}</p>
+            )}
+            {targetsChanged && <p role="alert" className="mb-2 text-sm text-status-danger">{t('instanceBatch.targetsChanged')}</p>}
+            <ul className="flex max-h-40 flex-wrap gap-1.5 overflow-auto">
+              {confirmation?.targets.map(({ id, name }) => (
+                <li key={id} className="rounded bg-muted px-2 py-1 text-xs break-all">{name}</li>
+              ))}
+            </ul>
+          </ScrollableDialogBody>
           {isDanger && (
             <div className="space-y-1">
               <p className="text-sm text-muted-foreground">
@@ -333,16 +348,16 @@ export default function InstanceBatchBar({
             </div>
           )}
           <DialogFooter>
-            <Button variant="outline" onClick={() => setPending(null)}>
+            <Button variant="outline" onClick={() => setConfirmation(null)}>
               {t('instanceBatch.cancel')}
             </Button>
             <Button
               variant="destructive"
               disabled={confirmDisabled}
               onClick={() => {
-                const action = pending
-                setPending(null)
-                if (action) void run(action)
+                if (!confirmation || confirmDisabled) return
+                setConfirmation(null)
+                void run(confirmation)
               }}
             >
               {t('instanceBatch.run')}
@@ -361,8 +376,8 @@ export default function InstanceBatchBar({
           <div className="max-h-60 space-y-1 overflow-y-auto text-sm">
             {(failures ?? []).map((f, i) => (
               <div key={i} className="flex items-start justify-between gap-3 rounded border px-2 py-1">
-                <span className="font-medium shrink-0">{f.name}</span>
-                <span className="text-destructive text-right">{f.error}</span>
+                <span className="min-w-0 max-w-1/2 font-medium break-all">{f.name}</span>
+                <span className="min-w-0 text-right break-all text-destructive">{f.error}</span>
               </div>
             ))}
           </div>

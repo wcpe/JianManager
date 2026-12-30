@@ -232,7 +232,9 @@ export function ConsoleImmersiveMode({
   const [pickerQuery, setPickerQuery] = useState('')
   const [pickerIndex, setPickerIndex] = useState(0)
   // 视口分级 pane 上限：窗口缩放实时跟随（拖出分屏后再缩窗也不会积压成小格子）。
-  const [maxPanes, setMaxPanes] = useState(readMaxPanes)
+  const [viewportLimit, setMaxPanes] = useState(readMaxPanes)
+  const singleInstance = hostInstanceId != null
+  const maxPanes = singleInstance ? 1 : viewportLimit
   useEffect(() => {
     const sync = () => setMaxPanes(readMaxPanes())
     window.addEventListener('resize', sync)
@@ -448,7 +450,7 @@ export function ConsoleImmersiveMode({
           basis={basis}
           usePaneData={usePaneData}
           onFocus={() => focusPane(tree.id)}
-          onReplace={() => {
+          onReplace={singleInstance ? undefined : () => {
             setPicker({ kind: 'replace', paneId: tree.id })
             setPickerQuery('')
             setPickerIndex(0)
@@ -506,7 +508,7 @@ export function ConsoleImmersiveMode({
         paneCount={paneCount(visibleLayout)}
         maxPanes={maxPanes}
         maximized={effectiveMaximizedPaneId !== null}
-        onAdd={() => requestSplit(pickSplitDirection())}
+        onAdd={singleInstance ? undefined : () => requestSplit(pickSplitDirection())}
         onSplitHorizontal={() => requestSplit('horizontal')}
         onSplitVertical={() => requestSplit('vertical')}
         onExit={onExit}
@@ -625,7 +627,7 @@ function ImmersiveHeader({
   paneCount: number
   maxPanes: number
   maximized: boolean
-  onAdd: () => void
+  onAdd?: () => void
   onSplitHorizontal: () => void
   onSplitVertical: () => void
   onExit: () => void
@@ -672,9 +674,11 @@ function ImmersiveHeader({
       </span>
 
       <span className="ml-auto flex shrink-0 items-center gap-1.5">
-        <HeaderAction icon={Plus} label={t('instanceDetail.consoleImmersiveAddPane')} onClick={onAdd} variant="primary" />
-        <HeaderAction icon={PanelLeftClose} label={t('instanceDetail.consoleImmersiveSplitHorizontal')} onClick={onSplitHorizontal} disabled={maximized} iconOnly />
-        <HeaderAction icon={PanelTop} label={t('instanceDetail.consoleImmersiveSplitVertical')} onClick={onSplitVertical} disabled={maximized} iconOnly />
+        {onAdd && <>
+          <HeaderAction icon={Plus} label={t('instanceDetail.consoleImmersiveAddPane')} onClick={onAdd} variant="primary" />
+          <HeaderAction icon={PanelLeftClose} label={t('instanceDetail.consoleImmersiveSplitHorizontal')} onClick={onSplitHorizontal} disabled={maximized} iconOnly />
+          <HeaderAction icon={PanelTop} label={t('instanceDetail.consoleImmersiveSplitVertical')} onClick={onSplitVertical} disabled={maximized} iconOnly />
+        </>}
         <Button
           type="button"
           variant="invisible"
@@ -762,7 +766,7 @@ function ImmersivePane({
   /** 父 split 指定的份额（拖拽后的 ratio）；未指定走 flex-1 均分。 */
   basis?: string
   onFocus: () => void
-  onReplace: () => void
+  onReplace?: () => void
   onToggleMaximize: () => void
   onClose: () => void
   usePaneData?: (instanceId: number) => { instance?: ImmersiveInstanceBrief; metrics?: ImmersiveMetricsBrief }
@@ -793,7 +797,7 @@ function ImmersivePane({
           <p className="truncate font-mono text-xs font-semibold text-[var(--terminal-fg-strong)]">{instance?.name ?? `#${pane.instanceId}`}</p>
           <p className="truncate text-[10px] text-[var(--terminal-muted)]">{status}</p>
         </div>
-        <div className="flex shrink-0 items-center gap-1">
+        {onReplace && <div className="flex shrink-0 items-center gap-1">
           <PaneAction label={t('instanceDetail.consoleImmersiveChangeInstance')} onClick={onReplace}>
             <RefreshCw className="size-3.5 shrink-0" />
             <span className="hidden px-0.5 text-[11px] font-medium sm:inline">{t('instanceDetail.consoleImmersiveChangeInstance')}</span>
@@ -802,7 +806,7 @@ function ImmersivePane({
             {maximized ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}
           </PaneAction>
           {canClose && <PaneAction label={t('instanceDetail.consoleImmersiveClosePane')} onClick={onClose}><X className="size-3.5" /></PaneAction>}
-        </div>
+        </div>}
       </header>
       <div className="min-h-0 min-w-0 flex-1 bg-[var(--terminal-bg)]">{children}</div>
     </section>

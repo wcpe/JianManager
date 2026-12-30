@@ -289,7 +289,10 @@ export function moveColumn(
 export function computeVisibleColumns(
   columnOrder: readonly InstanceColumnKey[] | undefined,
   visibleColumns: ReadonlySet<string> | undefined,
+  compact = false,
 ): InstanceColumnKey[] {
+  // 窄屏把节点和端口收进名称格，不覆盖桌面端保存的列序。
+  if (compact) return ['select', 'name', 'status', 'actions']
   const order = columnOrder ?? DEFAULT_COLUMN_ORDER
   const present = new Set<InstanceColumnKey>(['select', 'region', 'name', 'nodePort', 'status', 'actions'])
 

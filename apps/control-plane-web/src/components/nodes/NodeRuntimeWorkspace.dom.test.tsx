@@ -24,6 +24,7 @@ const state = {
   /** 采集面板收到的 active（用来断言「弹窗关着就不取数」）。 */
   logAcqActive: null as boolean | null,
   /** 日志运行时状态：默认「未启用」（无实例），用例可覆盖。 */
+  unsupported: false,
   logRuntime: { instances: [] as Array<Record<string, unknown>> } as
     | { instances: Array<Record<string, unknown>> }
     | undefined,
@@ -47,7 +48,11 @@ vi.mock('@/api/logRuntime', async (importOriginal) => {
     useLogRuntime: (_id: number, active: boolean) => {
       // 记录调用时的 active，用来断言「未进入 log sub 时不发日志请求」。
       state.logEnabled = active
-      return { data: state.logRuntime, isLoading: false, isFetching: false, isError: false, refetch: vi.fn() }
+      return {
+        data: state.logRuntime, isLoading: false, isFetching: false, isError: state.unsupported,
+        error: state.unsupported ? { response: { status: 501, data: { error: 'LOG_UNSUPPORTED' } } } : null,
+        refetch: vi.fn(),
+      }
     },
     useApprovedLogAssets: () => ({ data: [], refetch: vi.fn() }),
     useControlLogRuntime: () => ({ mutateAsync: vi.fn(), isPending: false }),
@@ -100,6 +105,7 @@ const node = (over: Partial<NodeInfo> = {}): NodeInfo =>
   }) as NodeInfo
 
 beforeEach(() => {
+  state.unsupported = false
   state.jdks = []
   state.runtimes = []
   state.logEnabled = false
@@ -118,11 +124,21 @@ describe('readRuntimeSub', () => {
 })
 
 describe('NodeRuntimeWorkspace', () => {
+  it('未启用日志运行时时停止等待，解释启用条件，不再建议直接下发', async () => {
+    state.unsupported = true
+    renderWithProviders(<NodeRuntimeWorkspace node={node()} sub="log" onSub={() => {}} />)
+    expect(await screen.findByTestId('runtime-readiness-log')).toHaveTextContent('未启用托管日志')
+    expect(screen.getByTestId('log-asset-dispatch')).toBeDisabled()
+    expect(screen.getByText(/log_vl/)).toBeInTheDocument()
+    expect(screen.queryByText('读取中…')).toBeNull()
+  })
+
   it('无 JDK 时就绪带给出 blocked 结论与安装动作（不是「暂无数据」）', async () => {
     renderWithProviders(<NodeRuntimeWorkspace node={node()} sub="inventory" onSub={() => {}} />)
     const javaCard = await screen.findByTestId('runtime-readiness-java')
     expect(javaCard.dataset.level).toBe('blocked')
-    expect(within(javaCard).getByText('无可用 JDK')).toBeInTheDocument()
+    expect(within(javaCard).getByText('未登记 JDK')).toBeInTheDocument()
+    expect(within(javaCard).getByText(/系统 Java 的实例不受影响/)).toBeInTheDocument()
     expect(within(javaCard).getByTestId('runtime-readiness-action-java')).toBeInTheDocument()
   })
 

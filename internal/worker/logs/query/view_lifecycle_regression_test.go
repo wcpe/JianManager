@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -81,73 +82,88 @@ func TestQuerySnapshotDeepCopyAndAbsoluteLifetime(t *testing.T) {
 func TestQueryRealRangePinSurvivesInvalidationUntilGoroutineExits(t *testing.T) {
 	for _, invalidation := range []string{"cancel-new", "ttl", "eviction", "worker-stop"} {
 		t.Run(invalidation, func(t *testing.T) {
-			cat, key := queryLeaseCatalog(t, nil)
-			opts := Options{MaxRetainedViews: 1}
-			if invalidation == "ttl" {
-				opts.ViewTTL = 40 * time.Millisecond
-			}
-			planner := NewPlannerWithOptions(cat, nil, opts)
-			t.Cleanup(func() { require.NoError(t, planner.Close()) })
-			entered, unblock := make(chan AuthoritativeRange, 1), make(chan struct{})
-			client := FuncRangeClient{SearchFn: func(_ context.Context, rng AuthoritativeRange, _ RangeQuery) (RangeResult, error) {
-				entered <- rng
-				<-unblock
-				return RangeResult{Exhausted: true}, nil
-			}}
-			svc := NewService(planner, client, "pin-fixture")
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			done := make(chan SearchResponse, 1)
-			go func() { done <- svc.Search(ctx, QueryRequest{AuthorizedTargets: []string{key.String()}}) }()
-			require.Equal(t, catalog.OwnerHot, (<-entered).Owner)
-			views := planner.Views()
-			require.Len(t, views, 1)
-			var viewID string
-			for id := range views {
-				viewID = id
-			}
-			switch invalidation {
-			case "cancel-new":
-				cancel()
-			case "eviction":
-				second := planner.Plan(PlanRequest{TargetIDs: []string{key.String()}})
-				require.Nil(t, second.Err)
-				require.NoError(t, planner.ReleaseView(second.View.ViewID))
-			case "worker-stop":
-				require.NoError(t, svc.Close())
-			}
-			require.Eventually(t, func() bool { _, ok := planner.GetView(viewID); return !ok }, time.Second, time.Millisecond)
-			_, err := planner.PinRead(viewID)
-			require.ErrorIs(t, err, catalog.ErrQueryViewStale)
-			// 在途读取期间，物理日不得可退休（等价于原来的 Detach 未被调用）。
-			if ok, reason := physicalDayRetirable(cat, key.UTCDay); ok {
-				t.Fatalf("在途读取期间物理日不得可退休，却放行了：%s", reason)
-			}
-			select {
-			case <-done:
-				t.Fatal("真实客户端尚未退出，Service 不得提前交还 pin")
-			default:
-			}
-			close(unblock)
-			select {
-			case response := <-done:
-				if invalidation == "cancel-new" {
-					require.Equal(t, ErrCodeCancelled, response.Err.Code)
-				} else {
-					require.Equal(t, ErrCodeViewStale, response.Err.Code)
-					require.Equal(t, EnumStale, response.Coverage.EnumerationState)
-					require.False(t, response.Exhausted)
-					require.Empty(t, response.NextCursor)
-				}
-			case <-time.After(time.Second):
-				t.Fatal("客户端退出后查询没有收敛")
-			}
-			// 客户端退出后仍不可退休：该日仍是 HOT 权威且未完成责任转移。
-			// 这一条比原来「Detach 被调用一次」更严格——它断言的是**门禁本身**的结论。
-			if ok, reason := physicalDayRetirable(cat, key.UTCDay); ok {
-				t.Fatalf("HOT 权威仍在时物理日不得可退休：%s", reason)
-			}
+			// 视图必须在客户端已取得 pin 后到期。用测试时钟驱动原定时器，
+			// 避免调度繁忙时 40ms 在客户端开始读取之前就耗尽。
+			synctest.Test(t, func(t *testing.T) { checkInFlightView(t, invalidation) })
 		})
+	}
+}
+
+func checkInFlightView(t *testing.T, invalidation string) {
+	cat, key := queryLeaseCatalog(t, nil)
+	opts := Options{MaxRetainedViews: 1}
+	if invalidation == "ttl" {
+		opts.ViewTTL = 40 * time.Millisecond
+	}
+	planner := NewPlannerWithOptions(cat, nil, opts)
+	t.Cleanup(func() { require.NoError(t, planner.Close()) })
+	entered, unblock := make(chan AuthoritativeRange, 1), make(chan struct{})
+	release := releaseOnce(func() { close(unblock) })
+	defer release()
+	client := FuncRangeClient{SearchFn: func(_ context.Context, rng AuthoritativeRange, _ RangeQuery) (RangeResult, error) {
+		entered <- rng
+		<-unblock
+		return RangeResult{Exhausted: true}, nil
+	}}
+	svc := NewService(planner, client, "pin-fixture")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan SearchResponse, 1)
+	go func() { done <- svc.Search(ctx, QueryRequest{AuthorizedTargets: []string{key.String()}}) }()
+	select {
+	case rng := <-entered:
+		require.Equal(t, catalog.OwnerHot, rng.Owner)
+	case result := <-done:
+		t.Fatalf("查询在客户端读取前提前退出: %v", result.Err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("客户端未开始读取")
+	}
+	views := planner.Views()
+	require.Len(t, views, 1)
+	var viewID string
+	for id := range views {
+		viewID = id
+	}
+	switch invalidation {
+	case "cancel-new":
+		cancel()
+	case "eviction":
+		second := planner.Plan(PlanRequest{TargetIDs: []string{key.String()}})
+		require.Nil(t, second.Err)
+		require.NoError(t, planner.ReleaseView(second.View.ViewID))
+	case "worker-stop":
+		require.NoError(t, svc.Close())
+	}
+	require.Eventually(t, func() bool { _, ok := planner.GetView(viewID); return !ok }, time.Second, time.Millisecond)
+	_, err := planner.PinRead(viewID)
+	require.ErrorIs(t, err, catalog.ErrQueryViewStale)
+	// 在途读取期间，物理日不得可退休（等价于原来的 Detach 未被调用）。
+	if ok, reason := physicalDayRetirable(cat, key.UTCDay); ok {
+		t.Fatalf("在途读取期间物理日不得可退休，却放行了：%s", reason)
+	}
+	select {
+	case <-done:
+		t.Fatal("真实客户端尚未退出，Service 不得提前交还 pin")
+	default:
+	}
+	release()
+	select {
+	case response := <-done:
+		if invalidation == "cancel-new" {
+			require.Equal(t, ErrCodeCancelled, response.Err.Code)
+		} else {
+			require.Equal(t, ErrCodeViewStale, response.Err.Code)
+			require.Equal(t, EnumStale, response.Coverage.EnumerationState)
+			require.False(t, response.Exhausted)
+			require.Empty(t, response.NextCursor)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("客户端退出后查询没有收敛")
+	}
+	// 客户端退出后仍不可退休：该日仍是 HOT 权威且未完成责任转移。
+	// 这一条比原来「Detach 被调用一次」更严格——它断言的是**门禁本身**的结论。
+	if ok, reason := physicalDayRetirable(cat, key.UTCDay); ok {
+		t.Fatalf("HOT 权威仍在时物理日不得可退休：%s", reason)
 	}
 }
 

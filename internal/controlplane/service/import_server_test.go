@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
@@ -24,6 +25,8 @@ type fakeImportWorker struct {
 	inspectPaths []string
 	importReqs   []*workerpb.ImportServerDirRequest
 	importResp   *workerpb.ImportServerDirResponse
+	beforeMove   func()
+	resynced     []*workerpb.CreateInstanceRequest
 	created      []*workerpb.CreateInstanceRequest
 	removed      []*workerpb.RemoveInstanceRequest
 	// adoptedInPlace 记录“不重启收养”的调用（导入流程会自动收养目录里的活进程）。
@@ -52,6 +55,9 @@ func (f *fakeImportWorker) InspectServerDir(_ context.Context, req *workerpb.Ins
 
 func (f *fakeImportWorker) ImportServerDir(_ context.Context, req *workerpb.ImportServerDirRequest, _ ...grpc.CallOption) (*workerpb.ImportServerDirResponse, error) {
 	f.importReqs = append(f.importReqs, req)
+	if f.beforeMove != nil {
+		f.beforeMove()
+	}
 	if f.importResp == nil {
 		return nil, errors.New("import 未预置")
 	}
@@ -66,6 +72,11 @@ func (f *fakeImportWorker) CreateInstance(_ context.Context, req *workerpb.Creat
 func (f *fakeImportWorker) RemoveInstance(_ context.Context, req *workerpb.RemoveInstanceRequest, _ ...grpc.CallOption) (*workerpb.RemoveInstanceResponse, error) {
 	f.removed = append(f.removed, req)
 	return &workerpb.RemoveInstanceResponse{Success: true, WorkDirSkipped: req.SkipWorkDir}, nil
+}
+
+func (f *fakeImportWorker) ResyncInstances(_ context.Context, req *workerpb.ResyncInstancesRequest, _ ...grpc.CallOption) (*workerpb.ResyncInstancesResponse, error) {
+	f.resynced = append(f.resynced, req.Instances...)
+	return &workerpb.ResyncInstancesResponse{Registered: int32(len(req.Instances))}, nil
 }
 
 func paperInspectResp() *workerpb.InspectServerDirResponse {
@@ -189,6 +200,65 @@ func TestImportServer_Migrate(t *testing.T) {
 }
 
 // jarPath 必须在探测候选内（防任意路径注入结构化启动）。
+// 生产装配启用任务中心。Worker 一旦收到注册就会 MkdirAll，先注册会让搬迁永远撞上已存在的目录。
+func TestImportServer_AsyncMigrationOwnsDirectoryOnlyAfterMove(t *testing.T) {
+	for _, moved := range []bool{true, false} {
+		label := "success"
+		if !moved {
+			label = "occupied"
+		}
+		t.Run(label, func(t *testing.T) {
+			svc, worker, db, node := newImportEnv(t)
+			require.NoError(t, db.AutoMigrate(&model.Task{}, &model.TaskLog{}, &model.Notification{}))
+			svc.SetTaskService(NewTaskService(db))
+			entered, release := make(chan struct{}), make(chan struct{})
+			worker.beforeMove = func() { close(entered); <-release }
+			worker.importResp = &workerpb.ImportServerDirResponse{Success: moved, Moved: moved, Error: "目标目录已存在"}
+			inst, taskID, err := svc.Import(context.Background(), ImportServerRequest{
+				NodeID: node.ID, Path: "/legacy/server", Mode: "migrate", Name: "legacy", JarPath: "paper-1.20.4-497.jar",
+			})
+			require.NoError(t, err)
+			require.NotEmpty(t, taskID)
+			select {
+			case <-entered:
+			case <-time.After(3 * time.Second):
+				close(release)
+				t.Fatal("搬迁任务没有开始")
+			}
+			assert.Contains(t, inst.StatusReason, "导入中")
+			assert.Empty(t, worker.created, "搬迁前不得预建目标目录")
+			svc.instance.ResyncNode(node.UUID)
+			assert.Empty(t, worker.resynced, "Worker 重连也不能预建目标目录")
+			assert.Error(t, svc.instance.EnsureRegistered(inst))
+			assert.Error(t, svc.instance.Delete(inst.ID))
+			assert.Empty(t, worker.removed)
+			close(release)
+			want := model.TaskStateSucceeded
+			if !moved {
+				want = model.TaskStateFailed
+			}
+			waitTaskState(t, svc.tasks, taskID, want)
+			current, err := svc.instance.GetByID(inst.ID)
+			require.NoError(t, err)
+			if moved {
+				assert.Empty(t, current.StatusReason)
+				require.Len(t, worker.created, 1)
+				assert.Equal(t, "var/servers/"+worker.importReqs[0].TargetSlug, worker.created[0].WorkDir)
+			} else {
+				assert.Contains(t, current.StatusReason, "导入未完成")
+				assert.Error(t, svc.instance.Start(inst.ID))
+				assert.Error(t, svc.instance.Restart(inst.ID))
+				svc.instance.ResyncNode(node.UUID)
+				assert.Empty(t, worker.resynced)
+				assert.Empty(t, worker.created)
+			}
+			require.NoError(t, svc.instance.Delete(inst.ID))
+			require.Len(t, worker.removed, 1)
+			assert.Equal(t, !moved, worker.removed[0].SkipWorkDir, "失败的导入不能取得目标目录的删除权")
+		})
+	}
+}
+
 func TestImportServer_RejectsUnknownJar(t *testing.T) {
 	svc, _, _, node := newImportEnv(t)
 
@@ -256,4 +326,52 @@ func TestImportServer_NodeErrors(t *testing.T) {
 	require.NoError(t, db.Create(offline).Error)
 	_, err = svc.Inspect(context.Background(), offline.ID, `D:\x`)
 	require.ErrorIs(t, err, ErrNodeOffline)
+}
+
+func TestRecoverInterruptedImportsProtectsReservedDirectories(t *testing.T) {
+	svc, worker, db, node := newImportEnv(t)
+	require.NoError(t, db.AutoMigrate(&model.Task{}))
+	for _, item := range []struct{ name, state, reason string }{
+		{"pending", model.ImportStatePending, ""},
+		{"legacy", "", importPendingReason},
+		{"occupied", "", "导入未完成：目标目录已存在"},
+		{"normal", "", ""},
+	} {
+		inst := &model.Instance{Name: item.name, NodeID: node.ID, ImportState: item.state, StatusReason: item.reason, Type: model.InstanceTypeMinecraftJava,
+			ProcessType: model.ProcessTypeDaemon, StartCommand: "java -jar server.jar", WorkDir: "var/servers/" + item.name}
+		require.NoError(t, db.Create(inst).Error)
+	}
+	require.NoError(t, db.Create(&model.Task{TaskID: "move", NodeID: node.ID, InstanceID: 1, Kind: model.TaskKindImport, State: model.TaskStateRunning}).Error)
+	require.NoError(t, RecoverInterruptedImports(db))
+	require.NoError(t, RecoverInterruptedImports(db))
+	var task model.Task
+	require.NoError(t, db.First(&task).Error)
+	require.Equal(t, model.TaskStateFailed, task.State)
+	svc.instance.ResyncNode(node.UUID)
+	require.Len(t, worker.resynced, 1)
+	require.Equal(t, "normal", worker.resynced[0].Name)
+	var failed []model.Instance
+	require.NoError(t, db.Where("import_state = ?", model.ImportStateFailed).Find(&failed).Error)
+	require.Len(t, failed, 3)
+	for _, inst := range failed {
+		require.NoError(t, svc.instance.Delete(inst.ID))
+		require.True(t, worker.removed[len(worker.removed)-1].SkipWorkDir)
+	}
+}
+
+func TestImportServer_TaskRegistrationFailureDoesNotMove(t *testing.T) {
+	svc, worker, db, node := newImportEnv(t)
+	// 模拟任务中心无法写入。导入记录没有目录所有权，仍可安全移除。
+	svc.SetTaskService(NewTaskService(db))
+	_, _, err := svc.Import(context.Background(), ImportServerRequest{
+		NodeID: node.ID, Path: "/legacy/server", Mode: "migrate", Name: "queue-failure", JarPath: "paper-1.20.4-497.jar",
+	})
+	require.ErrorContains(t, err, "任务登记失败")
+	require.Empty(t, worker.importReqs)
+	require.Empty(t, worker.created)
+	var inst model.Instance
+	require.NoError(t, db.First(&inst).Error)
+	require.Equal(t, model.ImportStateFailed, inst.ImportState)
+	require.NoError(t, svc.instance.Delete(inst.ID))
+	require.True(t, worker.removed[0].SkipWorkDir)
 }

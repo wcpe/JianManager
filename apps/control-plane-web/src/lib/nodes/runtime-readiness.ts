@@ -57,6 +57,8 @@ export interface ReadinessInput {
   logDiskUsedBytes?: number | null
   /** 各数据源是否已加载完（未加载完或取数报错→ unknown，不误判 blocked/warn）。 */
   loaded: { jdks: boolean; log: boolean }
+  jdkStatus?: string
+  logStatus?: string
 }
 
 /** 阈值：与全站资源水位口径一致（≥90 危险、≥80 注意）。 */
@@ -86,6 +88,7 @@ export function formatBytes(bytes: number): string {
  * 说成「未就绪」会让刚装完 JDK 还没建实例的用户以为装失败了。
  */
 function judgeJava(input: ReadinessInput): ReadinessItem {
+  if (input.jdkStatus) return { key: 'java', level: 'unknown', headline: input.jdkStatus }
   if (!input.loaded.jdks) {
     return { key: 'java', level: 'unknown', headline: '读取中…' }
   }
@@ -94,8 +97,8 @@ function judgeJava(input: ReadinessInput): ReadinessItem {
     return {
       key: 'java',
       level: 'blocked',
-      headline: '无可用 JDK',
-      detail: 'Java 实例无法启动，需先安装或登记一个 JDK',
+      headline: '未登记 JDK',
+      detail: '按版本选用前需安装或登记。直接使用系统 Java 的实例不受影响。',
       action: { key: 'installJDK', label: '安装 JDK' },
     }
   }
@@ -118,6 +121,7 @@ function judgeJava(input: ReadinessInput): ReadinessItem {
  * 那不是「有隐患」，是「整块能力不可用」。
  */
 function judgeLog(input: ReadinessInput): ReadinessItem {
+  if (input.logStatus) return { key: 'log', level: 'unknown', headline: input.logStatus }
   if (!input.loaded.log) {
     return { key: 'log', level: 'unknown', headline: '读取中…' }
   }

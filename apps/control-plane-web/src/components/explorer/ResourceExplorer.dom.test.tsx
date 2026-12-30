@@ -395,6 +395,15 @@ describe('ResourceExplorer（mock 假后端）', () => {
       expect(within(mobileActions).getByRole('button', { name: '搜索' })).toBeInTheDocument()
       expect(within(mobileActions).getByRole('button', { name: '回收站' })).toBeInTheDocument()
 
+      // 只验证按钮存在会漏掉上传 input 被桌面分支卸载的回归。
+      const picker = bar.querySelector<HTMLInputElement>('input[type=file]')
+      expect(picker).not.toBeNull()
+      const choose = vi.fn()
+      picker!.addEventListener('click', choose)
+      await user.click(within(mobileActions).getByRole('button', { name: '上传' }))
+      expect(choose).toHaveBeenCalledOnce()
+      expect(picker).toHaveAttribute('multiple')
+
       await user.click(within(mobileActions).getByRole('button', { name: '文件目录树' }))
       const drawer = await screen.findByTestId('resource-mobile-sidebar')
       expect(drawer).toBeVisible()

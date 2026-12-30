@@ -1,8 +1,26 @@
 import { describe, expect, it } from 'vitest'
 
-import { instanceLifecyclePresentation } from './instance-lifecycle-status'
+import { canRunBatchAction } from './instance-batch'
+import { instanceLifecycleControls, instanceLifecyclePresentation, isProvisioningInstance } from './instance-lifecycle-status'
 
 describe('instanceLifecyclePresentation', () => {
+  it('目录内仍有未纳管进程时普通、批量启动均需等待接管', () => {
+    const row = { status: 'STOPPED', runtimeDriftPid: 42 }
+    expect(instanceLifecycleControls(row).start).toBe(false)
+    expect(canRunBatchAction(row, 'start')).toBe(false)
+    expect(instanceLifecycleControls({ ...row, runtimeDriftPid: 0 }).start).toBe(true)
+  })
+
+  it('目录迁移中或未完成的实例均不能启动，失败后可移除记录', () => {
+    const pending = { status: 'STOPPED', importState: 'pending' as const }
+    const failed = { status: 'STOPPED', importState: 'failed' as const }
+    expect(isProvisioningInstance(pending)).toBe(true)
+    expect(instanceLifecycleControls(pending).start).toBe(false)
+    expect(instanceLifecycleControls(failed).start).toBe(false)
+    expect(instanceLifecyclePresentation(failed).kind).toBe('failed')
+    expect(isProvisioningInstance(failed)).toBe(false)
+  })
+
   it.each([
     ['操作失败，状态待心跳收敛: 启动失败: 上一代进程未在预算内退出', 'instances.lifecycle.operationFailed'],
     ['启动失败：上一代进程未在预算内退出', 'instances.lifecycle.startFailed'],

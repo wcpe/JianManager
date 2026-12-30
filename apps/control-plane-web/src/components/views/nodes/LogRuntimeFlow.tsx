@@ -1,3 +1,5 @@
+import { useState } from 'react'
+import DangerConfirm from '@/components/views/common/DangerConfirm'
 import { useTranslation } from 'react-i18next'
 import {
   Activity,
@@ -72,6 +74,7 @@ export interface LogRuntimeFlowView {
   instances: LogRuntimeInstanceView[]
   /** 审批资产是否已在本节点缓存。 */
   assetCached: boolean
+  unsupported?: boolean
   assetTag?: string
   assetSha?: string
   /** 查询/资产错误。 */
@@ -130,6 +133,7 @@ function InstanceCard({
 }) {
   const { t } = useTranslation()
   const running = inst.state === 'RUNNING'
+  const [confirm, setConfirm] = useState<'stop' | 'restart' | null>(null)
   const tone = stateTone(inst, online)
   // pct 为 null 时不画条：0% 的条会被读成「磁盘全空」，而事实是「没有读数」。
   const hasPct = typeof inst.diskPct === 'number'
@@ -137,6 +141,18 @@ function InstanceCard({
 
   return (
     <div className="rounded-lg border bg-background/60" data-testid="log-runtime-instance">
+      <DangerConfirm
+        open={!!confirm}
+        title={confirm === 'stop' ? t('nodes.confirmLogStop') : t('nodes.confirmLogRestart')}
+        description={t('nodes.logControlImpact')}
+        confirmLabel={confirm === 'stop' ? t('instances.stop') : t('instances.restart')}
+        pending={busy || !online || !running}
+        onCancel={() => setConfirm(null)}
+        onConfirm={() => {
+          if (confirm && online && running && !busy) onControl(inst.namespace, confirm)
+          setConfirm(null)
+        }}
+      />
       {/* 第一行：身份 + 状态 + 启停 */}
       <div className="flex flex-wrap items-center gap-2 border-b px-3 py-2">
         <Database className="size-4 shrink-0 text-muted-foreground" aria-hidden />
@@ -160,42 +176,45 @@ function InstanceCard({
           </span>
         )}
 
-        <div className="ml-auto flex items-center gap-1">
+        <div className="ml-auto flex flex-wrap items-center gap-1 max-sm:w-full max-sm:[&_button]:min-h-9">
           <Button
             type="button"
             variant="ghost"
-            size="icon-xs"
-            aria-label={t('logsRuntime.action.start', '启动')}
-            title={t('logsRuntime.action.start', '启动')}
+            size="sm"
+            className="gap-1 px-2"
+            aria-label={t('instances.start', '启动')}
+            title={t('instances.start', '启动')}
             disabled={busy || !online || running}
             data-testid="log-runtime-start"
             onClick={() => onControl(inst.namespace, 'start')}
           >
-            <Play className="size-4" />
+            <Play className="size-4" /> {t('instances.start')}
           </Button>
           <Button
             type="button"
             variant="ghost"
-            size="icon-xs"
-            aria-label={t('logsRuntime.action.stop', '停止')}
-            title={t('logsRuntime.action.stop', '停止')}
+            size="sm"
+            className="gap-1 px-2"
+            aria-label={t('instances.stop', '停止')}
+            title={t('instances.stop', '停止')}
             disabled={busy || !online || !running}
             data-testid="log-runtime-stop"
-            onClick={() => onControl(inst.namespace, 'stop')}
+            onClick={() => setConfirm('stop')}
           >
-            <Square className="size-4" />
+            <Square className="size-4" /> {t('instances.stop')}
           </Button>
           <Button
             type="button"
             variant="ghost"
-            size="icon-xs"
-            aria-label={t('logsRuntime.action.restart', '重启')}
-            title={t('logsRuntime.action.restart', '重启')}
+            size="sm"
+            className="gap-1 px-2"
+            aria-label={t('instances.restart', '重启')}
+            title={t('instances.restart', '重启')}
             disabled={busy || !online || !running}
             data-testid="log-runtime-restart"
-            onClick={() => onControl(inst.namespace, 'restart')}
+            onClick={() => setConfirm('restart')}
           >
-            <RotateCw className="size-4" />
+            <RotateCw className="size-4" /> {t('instances.restart')}
           </Button>
           {pending?.control && <LoaderCircle className="size-3 animate-spin text-muted-foreground" aria-hidden />}
           {inst.pid ? (
@@ -318,7 +337,7 @@ export function LogRuntimeFlow({
             type="file"
             accept=".gz,.zip"
             className="sr-only"
-            aria-label={t('logsRuntime.asset.chooseFile', '选择 VictoriaLogs 压缩包')}
+            aria-label={t('nodes.logUpload')}
             onChange={(e) => {
               const file = e.currentTarget.files?.[0]
               // 先清空 value：否则重选同一个文件不会触发 change。
@@ -338,14 +357,14 @@ export function LogRuntimeFlow({
             {pending?.upload ? <LoaderCircle className="mr-1 size-3 animate-spin" /> : <Upload className="mr-1 size-3" />}
             {pending?.upload
               ? t('logsRuntime.asset.uploading', '上传中…')
-              : t('logsRuntime.asset.chooseFile', '上传审批包')}
+              : t('nodes.logUpload')}
           </Button>
           <Button
             type="button"
             variant="outline"
             size="sm"
             className="h-6 px-2 text-[10px]"
-            disabled={busy || !view.online || !view.assetCached}
+            disabled={busy || !view.online || !view.assetCached || view.unsupported || !!view.error}
             title={t('logsRuntime.asset.dispatchHelp', '把审批过的资产下发到该节点并校验哈希')}
             data-testid="log-asset-dispatch"
             onClick={onInstall}
@@ -366,7 +385,12 @@ export function LogRuntimeFlow({
       )}
 
       {/* 主体：唯一的受管实例。未启用时给出可执行的下一步，而不是空表格。 */}
-      {primary ? (
+      {view.unsupported ? (
+        <div role="status" className="rounded-md border bg-muted/20 p-3 text-sm">
+          <p className="font-medium">{t('nodes.logNotManaged')}</p>
+          <p className="mt-1 text-xs text-muted-foreground">{t('nodes.logNotManagedHelp')}</p>
+        </div>
+      ) : primary ? (
         <InstanceCard
           inst={primary}
           online={view.online}

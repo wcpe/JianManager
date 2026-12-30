@@ -128,7 +128,7 @@ export function InstanceContextMenu({
       aria-label={t('instances.rowContextMenu', '「{{name}}」实例操作', { name: inst.name })}
       data-testid="instance-context-menu"
       className={cn(
-        'fixed z-50 min-w-40 rounded-md border bg-popover p-1 text-popover-foreground shadow-md',
+        'fixed z-50 max-h-[calc(100dvh-1rem)] min-w-40 max-w-[min(18rem,calc(100vw-1rem))] overflow-auto rounded-md border bg-popover p-1 text-popover-foreground shadow-md',
         // placement 未算出前先隐藏，避免首帧闪在错误坐标
         placement ? 'visible' : 'invisible',
       )}

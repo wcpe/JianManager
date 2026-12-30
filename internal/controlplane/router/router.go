@@ -766,7 +766,7 @@ func setupWithAccessLog(svcs *Services, jwtSecret string, access gin.LoggerConfi
 			NewBridgeHandler(svcs.Bridge, svcs.Authz).RegisterRoutes(permRead("instance.read"))
 		}
 
-		eventHandler := NewEventHandler(svcs.Event)
+		eventHandler := NewEventHandler(svcs.Event, svcs.Authz)
 		eventHandler.RegisterRoutes(permRead("instance.read", "node.read"))
 
 		// 组相关：列表/创建由 group:read/group:manage 节点控制，

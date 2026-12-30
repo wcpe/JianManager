@@ -3,9 +3,12 @@ package router
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 
@@ -52,15 +55,13 @@ type issueEnrollTokenRequest struct {
 // Issue POST /nodes/enroll-token — 签发一次性、限时的 enrollment token，返回明文 + 一键安装命令。
 func (h *EnrollTokenHandler) Issue(c *gin.Context) {
 	var req issueEnrollTokenRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		// 请求体可选：解析失败（如空 body）按全默认处理，不报错。
-		req = issueEnrollTokenRequest{}
+	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "节点名称或有效期格式错误"})
+		return
 	}
-
-	uid := h.currentUserID(c)
-	tok, plaintext, err := h.svc.Issue(strings.TrimSpace(req.NodeName), req.TTLMinutes, uid)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "INTERNAL_ERROR", "message": "签发 enrollment token 失败"})
+	req.NodeName = strings.TrimSpace(req.NodeName)
+	if utf8.RuneCountInString(req.NodeName) > 128 || strings.IndexFunc(req.NodeName, unicode.IsControl) >= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "节点名最多 128 个字符，不能包含控制字符"})
 		return
 	}
 
@@ -72,6 +73,13 @@ func (h *EnrollTokenHandler) Issue(c *gin.Context) {
 		return
 	}
 
+	// 下载地址准备成功后再签发，避免失败时残留用户无法使用的接入凭据。
+	uid := h.currentUserID(c)
+	tok, plaintext, err := h.svc.Issue(req.NodeName, req.TTLMinutes, uid)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "INTERNAL_ERROR", "message": "签发 enrollment token 失败"})
+		return
+	}
 	h.recordAudit(c, "node.enroll_token.create", map[string]any{
 		"tokenId":     tok.ID,
 		"tokenPrefix": tok.TokenPrefix,
@@ -192,7 +200,7 @@ func (h *EnrollTokenHandler) recordAudit(c *gin.Context, action string, detail m
 	h.audit.RecordSafe(h.currentUserID(c), action, "node_enroll_token", "", marshalAuditDetail(detail), c.ClientIP())
 }
 
-// RegisterRoutes 注册 enrollment token 路由（挂在平台管理员组下，无需再判 IsPlatformAdmin）。
+// RegisterRoutes 注册 enrollment token 路由（由路由层校验 node.manage）。
 func (h *EnrollTokenHandler) RegisterRoutes(rg *gin.RouterGroup) {
 	nodes := rg.Group("/nodes")
 	{
@@ -220,9 +228,9 @@ func requestHostname(c *gin.Context) string {
 // buildLinuxInstallCommand 拼 Linux/macOS 一键安装命令（curl 拉脚本 | sh）。
 func buildLinuxInstallCommand(scriptBase, grpcAddr, token, nodeName, binaryURL string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "curl -fsSL %s/install-worker.sh | sh -s -- --control-plane %s --token %s", scriptBase, grpcAddr, token)
+	fmt.Fprintf(&b, "curl -fsSL %s | sh -s -- --control-plane %s --token %s", shellSingleQuote(scriptBase+"/install-worker.sh"), shellSingleQuote(grpcAddr), token)
 	if nodeName != "" {
-		fmt.Fprintf(&b, " --name %s", nodeName)
+		fmt.Fprintf(&b, " --name %s", shellSingleQuote(nodeName))
 	}
 	if binaryURL != "" {
 		fmt.Fprintf(&b, " --download-url %s", shellSingleQuote(binaryURL))
@@ -237,9 +245,9 @@ func buildLinuxInstallCommand(scriptBase, grpcAddr, token, nodeName, binaryURL s
 // 字符串插值行报「Variable reference is not valid ':'」、函数从未定义（FIX-1，真机 PS 7.6 复现）。
 func buildWindowsInstallCommand(scriptBase, grpcAddr, token, nodeName, binaryURL string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "iex (iwr %s/install-worker.ps1 -UseBasicParsing).Content; Install-JianManagerWorker -ControlPlane %s -Token %s", scriptBase, grpcAddr, token)
+	fmt.Fprintf(&b, "iex (iwr %s -UseBasicParsing).Content; Install-JianManagerWorker -ControlPlane %s -Token %s", powershellSingleQuote(scriptBase+"/install-worker.ps1"), powershellSingleQuote(grpcAddr), token)
 	if nodeName != "" {
-		fmt.Fprintf(&b, " -Name %s", nodeName)
+		fmt.Fprintf(&b, " -Name %s", powershellSingleQuote(nodeName))
 	}
 	if binaryURL != "" {
 		fmt.Fprintf(&b, " -DownloadUrl %s", powershellSingleQuote(binaryURL))

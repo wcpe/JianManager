@@ -30,6 +30,8 @@ func newNodeTestDB(t *testing.T) *gorm.DB {
 		&model.Node{},
 		&model.Instance{},
 		&model.GroupInstance{},
+		&model.InstanceGroupMember{},
+		&model.InstanceBinaryBinding{},
 		&model.ServerRegistration{},
 		&model.NetworkMember{},
 		// Purge 会顺带清理该节点的 Worker 级日志采集覆盖键（见 node.go）。
@@ -170,13 +172,12 @@ func TestNodeService_Drain_StopsRunning(t *testing.T) {
 	db := newNodeTestDB(t)
 	nodeSvc := NewNodeService(db)
 	instSvc := NewInstanceService(db, NewGroupService(db), cpgrpc.NewClientPool())
-	// 无 Worker 连接：走委托旁路，否则 Stop 的同步 STOPPING 会被异步覆盖为 CRASHED
-	// （节点不可达），与下方断言竞态，并向共享内存库泄漏写入。
-	instSvc.SetDelegateBypassForTest(true)
 	nodeSvc.SetInstanceService(instSvc)
 
 	node := newTestNode(t, db, "n1")
 	other := newTestNode(t, db, "n2")
+	instSvc.pool.SetWorkerClientForTest(node.UUID, &drainWorker{})
+	t.Cleanup(instSvc.Shutdown)
 
 	running := &model.Instance{NodeID: node.ID, Name: "run", Type: model.InstanceTypeGeneric, ProcessType: model.ProcessTypeDirect, StartCommand: "x", Status: model.InstanceStatusRunning}
 	starting := &model.Instance{NodeID: node.ID, Name: "starting", Type: model.InstanceTypeGeneric, ProcessType: model.ProcessTypeDirect, StartCommand: "x", Status: model.InstanceStatusStarting}
@@ -189,14 +190,14 @@ func TestNodeService_Drain_StopsRunning(t *testing.T) {
 
 	result, err := nodeSvc.Drain(node.ID)
 	require.NoError(t, err)
-	// 仅 RUNNING 被停止（状态机只允许 RUNNING→STOPPING，STARTING 为瞬态不强停）。
+	// 排空只处理本次快照的 RUNNING 实例，STARTING 不强停。
 	require.Equal(t, 1, result.StoppedCount)
 	require.ElementsMatch(t, []uint{running.ID}, result.Stopped)
 
-	// 目标节点的运行实例进入 STOPPING（Stop 同步部分的状态转换）。
+	// 返回时 Worker 已确认停止。
 	var r1 model.Instance
 	require.NoError(t, db.First(&r1, running.ID).Error)
-	require.Equal(t, model.InstanceStatusStopping, r1.Status)
+	require.Equal(t, model.InstanceStatusStopped, r1.Status)
 
 	// STARTING 实例不被强停；已停止实例不动；其它节点实例不受影响。
 	var st1, s1, o1 model.Instance

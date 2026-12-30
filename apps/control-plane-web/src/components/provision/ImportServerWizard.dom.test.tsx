@@ -139,6 +139,13 @@ describe('ImportServerWizard', () => {
     // 下一步 → config 步：名称预填目录名，提交
     await user.click(screen.getByRole('button', { name: '下一步' }))
     const submitBtn = await screen.findByRole('button', { name: '导入' })
+    const memory = screen.getByPlaceholderText('2048')
+    await user.clear(memory)
+    await user.type(memory, '-2')
+    expect(submitBtn).toBeDisabled()
+    await user.clear(memory)
+    await user.type(memory, '256')
+    expect(submitBtn).toBeEnabled()
     await user.click(submitBtn)
 
     await waitFor(() =>
