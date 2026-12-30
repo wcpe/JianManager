@@ -2,9 +2,12 @@ package process
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -551,12 +554,14 @@ func prepareReceiptDocker(t *testing.T) (*Manager, *dockerStrategy, *dockerRecei
 	d.newClient = func() (client.APIClient, error) { return f, nil }
 	m.instances[d.spec.UUID] = &Instance{UUID: d.spec.UUID, Name: "test", State: StateStopped, processType: ProcessTypeDocker, strategy: d}
 	t.Cleanup(func() {
-		f.signalExit(0)
 		_ = d.Close()
+		f.signalExit(0)
 		if f.attachConn != nil {
 			_ = f.attachConn.Close()
 		}
 		d.wg.Wait()
+		// 心跳复核触发的清单写入由 Manager 管理，策略退出后仍可能在使用临时目录。
+		require.True(t, m.waitInstanceIndexIdle(3*time.Second), "等待实例清单写入结束超时")
 	})
 	return m, d, f
 }
@@ -586,6 +591,16 @@ func TestDockerReceiptLostAfterLaunch(t *testing.T) {
 			require.Equal(t, 4242, got[0].PID)
 			require.Equal(t, 1, f.created)
 			require.False(t, f.removed)
+			if delayed {
+				require.True(t, m.waitInstanceIndexIdle(3*time.Second), "心跳复核后未完成清单刷新")
+				raw, err := os.ReadFile(filepath.Join(m.serversDir, InstanceIndexFilename))
+				require.NoError(t, err)
+				var index InstanceIndex
+				require.NoError(t, json.Unmarshal(raw, &index))
+				require.Len(t, index.Instances, 1)
+				require.Equal(t, d.spec.UUID, index.Instances[0].UUID)
+				require.Equal(t, got[0].State, index.Instances[0].State)
+			}
 			require.NoError(t, f.attachConn.SetDeadline(time.Now().Add(2*time.Second)))
 			sent := make(chan error, 1)
 			go func() { sent <- d.SendCommand("status") }()
