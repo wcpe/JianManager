@@ -11,7 +11,7 @@ import {
   YAxis,
 } from 'recharts'
 import { chartAccessibleName } from '../lib/chart-a11y'
-import { crosshairPrimaryValue, nextPinnedTs } from '../lib/chart-drilldown'
+import { chartTapOptions, crosshairPrimaryValue, nextPinnedTs } from '../lib/chart-drilldown'
 import { nearestRowIndex, type SampleRow } from '../lib/chart-hover'
 
 /** 一条曲线序列（消费 /metrics/series 的点；value=avg，null 为缺测断点）。 */
@@ -397,6 +397,7 @@ export function TimeSeriesChart({
               : {})}
             {...(onClickTs
               ? {
+                  ...chartTapOptions(),
                   onClick: (state: { activeLabel?: string | number }) => {
                     const label = state.activeLabel != null ? String(state.activeLabel) : null
                     if (label != null) setPinnedTs((current) => nextPinnedTs(current, label))

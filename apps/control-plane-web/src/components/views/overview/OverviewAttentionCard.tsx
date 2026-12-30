@@ -24,7 +24,7 @@ import { Panel } from '@jianmanager/ui/components/panel'
 import type { AttentionEntry, AttentionSourceKind } from '@/lib/console/attention'
 import { formatDurationMagnitude, formatRelativeTime } from '@/lib/console/attention'
 import { AttentionPreviewRow } from '@/components/views/console/NotificationBell'
-import { OverviewLink, type OverviewLinkArgs } from '@/components/views/overview/OverviewPageView'
+import { OverviewLink, type OverviewLinkArgs } from './OverviewLink'
 
 /** 清单最多显示几条（其余走「查看全部」）。与页眉下拉预览窗口一致。 */
 const ATTENTION_LIST_LIMIT = 5
@@ -183,7 +183,7 @@ export function OverviewAttentionCard({
                 （其余走「查看全部」），整页也已是滚动态——再加 max-h 等于把设计上限 5 条
                 又压成可视 3 条，用户实测「被压缩」。曾经的上限是 fixed 视口时代的妥协。
               */}
-              <div>
+              <div className="jm-attention-list">
                 {visible.map((entry) => (
                   <AttentionPreviewRow
                     key={entry.key}

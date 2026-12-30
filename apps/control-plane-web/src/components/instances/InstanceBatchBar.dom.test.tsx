@@ -41,8 +41,9 @@ describe('InstanceBatchBar（实例批量操作）', () => {
     const { user, onClear } = renderBatchBar([running, runningB])
 
     expect(screen.getByText('已选 2 个')).toBeInTheDocument()
-    await user.type(screen.getByPlaceholderText(/输入要下发到选中运行中实例的命令/), 'say batch-probe')
     await user.click(screen.getByRole('button', { name: '下发命令' }))
+    await user.type(screen.getByPlaceholderText(/输入要下发到选中运行中实例的命令/), 'say batch-probe')
+    await user.click(screen.getByRole('button', { name: '核对命令' }))
 
     const dialog = await screen.findByRole('dialog', { name: '确认批量下发命令？' })
     expect(within(dialog).getByText(/say batch-probe/)).toBeInTheDocument()
@@ -63,7 +64,8 @@ describe('InstanceBatchBar（实例批量操作）', () => {
 
     const { user } = renderBatchBar([running])
 
-    await user.click(screen.getByRole('button', { name: '批量强制关服' }))
+    await user.click(screen.getByRole('button', { name: '更多批量操作' }))
+    await user.click(screen.getByRole('menuitem', { name: '批量强制关服' }))
     const dialog = await screen.findByRole('dialog', { name: '确认批量强制关服？' })
     const execute = within(dialog).getByRole('button', { name: '执行' })
     expect(execute).toBeDisabled()
@@ -93,8 +95,9 @@ describe('InstanceBatchBar（实例批量操作）', () => {
 
     const { user, onRetainFailed } = renderBatchBar([running, runningB, stopped])
 
-    await user.type(screen.getByPlaceholderText(/输入要下发到选中运行中实例的命令/), 'say partial')
     await user.click(screen.getByRole('button', { name: '下发命令' }))
+    await user.type(screen.getByPlaceholderText(/输入要下发到选中运行中实例的命令/), 'say partial')
+    await user.click(screen.getByRole('button', { name: '核对命令' }))
     await user.click(within(await screen.findByRole('dialog', { name: '确认批量下发命令？' })).getByRole('button', { name: '执行' }))
 
     const failDialog = await screen.findByRole('dialog', { name: '部分操作失败' })

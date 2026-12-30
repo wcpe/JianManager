@@ -241,6 +241,16 @@ export function useContextChips(
 ): ContextChip[] {
   const [removed, setRemoved] = useState<Set<string>>(new Set())
 
+  // 仅在父层尚未回写移除结果时临时隐藏芯片。回写成功后再次添加同一实体必须可见。
+  if (removed.size) {
+    const present = new Set([
+      ...Object.keys(value?.filters ?? {}).map(key => 'filter:' + key),
+      ...(value?.entities ?? []).map(entity => 'ent:' + entity.type + ':' + entity.id),
+    ])
+    const pending = [...removed].filter(key => present.has(key))
+    if (pending.length !== removed.size) setRemoved(new Set(pending))
+  }
+
   return useMemo(() => {
     if (!value) return []
     const chips: ContextChip[] = []
@@ -369,13 +379,15 @@ export function usePageContextChips(): {
    */
   const addEntity = useCallback(
     (entity: PageContextEntityRef) => {
-      const base: PageContextInput = effective ?? { pageKey: 'instances', entities: [] }
-      const list = base.entities ?? []
+      const list = effective?.entities ?? []
+      // 助手页手动附加的任务和告警使用对应的资源域，不要误标成实例。
+      const origin = entity.type === 'task' ? 'tasks' : entity.type === 'alert' ? 'alerts' : entity.type === 'node' ? 'nodes' : 'instances'
+      const base: PageContextInput = effective && (live || list.length > 0) ? effective : { pageKey: origin }
       if (list.some((e) => e.type === entity.type && String(e.id) === String(entity.id))) return
       if (list.length >= PAGE_CONTEXT_MAX_ENTITIES) return
       setOverride({ ...base, entities: [...list, entity] })
     },
-    [effective],
+    [effective, live],
   )
 
   return { chips, entities: effective?.entities ?? [], addEntity, buildSnapshot }

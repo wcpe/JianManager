@@ -1,8 +1,9 @@
-import { useMemo } from 'react'
+import { useMemo, useRef, useState } from 'react'
+import { PAGE_CONTEXT_MAX_ENTITIES, type PageContextEntityRef } from '@/lib/assistant/page-context'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router'
-import { AlertTriangle, ArrowRight, ClipboardList, MessageSquare, Server, Sparkles } from 'lucide-react'
-import { Badge, Button, Panel } from '@jianmanager/ui'
+import { AlertTriangle, ArrowLeft, ArrowUpRight, Check, ClipboardList, History, MessageSquare, MessageSquarePlus, Server, Sparkles } from 'lucide-react'
+import { Button, Panel } from '@jianmanager/ui'
 import { EmptyState } from '@jianmanager/ui/components/empty-state'
 import { PageHeader, PageShell } from '@jianmanager/ui/components/layout'
 import { useAlertEvents } from '@/api/alerts'
@@ -55,6 +56,52 @@ export default function AssistantHomePage() {
     就会退回到「首页一份、浮窗一份」的分裂状态——流式途中最容易露馅。
   */
   const chat = useAssistantChatCtx()
+  const inputRef = useRef<HTMLTextAreaElement>(null)
+  const [attention, setAttention] = useState<'instances' | 'alerts' | null>(null)
+
+  function focusInput() {
+    const input = inputRef.current
+    if (!input) return
+    input.focus({ preventScroll: true })
+    // 用户从下方的建议或摘要返回时，同时带回消息和输入栏。生成回复时不滚动页面。
+    const panel = input.closest<HTMLElement>('.jm-assistant-panel')
+    const workspace = panel?.closest<HTMLElement>('[data-workspace-scroll]')
+    const target = panel && workspace && panel.offsetHeight <= workspace.clientHeight
+      ? panel
+      : input.closest<HTMLElement>('.jm-compose') ?? input
+    target.scrollIntoView?.({ block: 'nearest' })
+  }
+
+  function fillQuestion(text: string) {
+    if (chat.running) return
+    const draft = chat.draft
+    if (!draft.trim().endsWith(text)) chat.setDraft(draft.trim() ? draft + '\n' + text : text)
+    focusInput()
+  }
+
+  function askAbout(entity: PageContextEntityRef, label: string) {
+    const attached = chat.contextChips.find(chip => chip.entity?.type === entity.type && String(chip.entity.id) === String(entity.id))
+    const full = !attached && chat.contextEntities.length >= PAGE_CONTEXT_MAX_ENTITIES
+    const name = t(attached ? 'operations.removeContext' : 'operations.askAbout', { name: label })
+    return (
+      <Button
+        type="button" variant="ghost" size="icon"
+        className="jm-ask-about" disabled={chat.running || full}
+        aria-pressed={!!attached} aria-label={name} title={full ? t('operations.contextFull') : name}
+        onClick={() => {
+          if (attached) {
+            attached.onRemove()
+            return
+          }
+          chat.addContextEntity(entity)
+          if (!chat.draft.trim()) chat.setDraft(t('operations.question.' + entity.type))
+          focusInput()
+        }}
+      >
+        {attached ? <Check aria-hidden /> : <Sparkles aria-hidden />}
+      </Button>
+    )
+  }
 
   const isPlatformAdmin = usePermissionsStore((s) => s.isPlatformAdmin)
   const username = useAuthStore((s) => s.username)
@@ -110,8 +157,21 @@ export default function AssistantHomePage() {
   const alerts = isPlatformAdmin ? (alertsQuery.data?.items ?? []) : []
   const tasks = tasksQuery.data?.items ?? []
   const crashed = crashedQuery.data?.items ?? []
+  const showAlerts = isPlatformAdmin && (attention === 'alerts' || (attention === null && crashedQuery.isSuccess && crashed.length === 0 && alerts.length > 0))
+  const attentionQuery = showAlerts ? alertsQuery : crashedQuery
   const totals = overviewQuery.data?.totals
   const recentConversations = (conversationsQuery.data ?? []).slice(0, 5)
+
+  // 显示已加载的目标名称，提交仍由快照序列化器仅发送类型和 ID。
+  const displayChips = chat.contextChips.map(chip => {
+    const { entity } = chip
+    if (!entity) return chip
+    const id = String(entity.id)
+    const name = entity.type === 'instance' ? crashed.find(item => String(item.id) === id)?.name
+      : entity.type === 'task' ? tasks.find(item => String(item.id) === id)?.title
+      : undefined
+    return name ? { ...chip, label: t('operations.contextName.' + entity.type, { name }) } : chip
+  })
 
   const greeting = useMemo(() => {
     const part = dayPartOf(new Date().getHours())
@@ -133,88 +193,83 @@ export default function AssistantHomePage() {
   }, [isPlatformAdmin, t])
 
   return (
-    <PageShell data-page="assistant-home">
+    <PageShell data-page="assistant-home" className="jm-flow-page jm-assistant-page">
       <PageHeader
         title={t('assistant.homeTitle', 'AI 助手')}
         description={t('assistant.homeSubtitle', '用自然语言查运维状态、排查问题。')}
+        className="jm-assistant-header"
         actions={
-          // AI 助手已是独立路由 /assistant：返回首页就是普通导航，不再有模式偏好。
-          <Button variant="outline" size="sm" asChild>
-            <Link to="/">
-              {t('assistant.homeBackHome', '返回首页')}
-              <ArrowRight className="ml-1 size-3.5" />
-            </Link>
-          </Button>
+          <>
+            <Button variant="ghost" size="sm" asChild>
+              <Link to="/" aria-label={t('assistant.homeBackHome')} title={t('assistant.homeBackHome')}>
+                <ArrowLeft aria-hidden /><span>{t('assistant.homeBackHome')}</span>
+              </Link>
+            </Button>
+            <Button variant="outline" size="sm" asChild>
+              <Link to="/assistant/history" aria-label={t('operations.history')} title={t('operations.history')}>
+                <History aria-hidden /><span>{t('operations.history')}</span>
+              </Link>
+            </Button>
+            <Button size="sm" disabled={chat.running} aria-label={t('operations.newChat')} title={t('operations.newChat')} onClick={() => { void chat.startNewConversation(); focusInput() }}>
+              <MessageSquarePlus aria-hidden /><span>{t('operations.newChat')}</span>
+            </Button>
+          </>
         }
       />
-
-      <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_20rem]">
-        {/* 主区：问候 → 对话 → 建议问题 → 最近会话（窄屏即按此单栏顺序）。 */}
-        <div className="flex min-h-0 flex-col gap-4">
-          <div>
-            <p className="text-sm font-medium">
-              {greeting}
-              {username ? `，${username}` : ''}
-            </p>
-            <p className="text-xs text-muted-foreground">
-              {t('assistant.homeGreetHint', '想了解什么？直接问，或从下面的问题开始。')}
-            </p>
+      <div className="grid jm-assistant-layout">
+        <div className="jm-assistant-main">
+          <div className="jm-assistant-greeting">
+            <span><Sparkles className="size-5" aria-hidden /></span>
+            <div>
+              <p className="text-sm font-medium">{greeting}{username ? '，' + username : ''}</p>
+              <p className="text-xs text-muted-foreground">{t('operations.assistantHint')}</p>
+            </div>
           </div>
 
-          <Panel
-            title={t('assistant.homeChatTitle', '对话')}
-            bodyClassName="flex min-h-0 flex-1 flex-col p-2"
-            className="flex min-h-0 flex-col"
-          >
-            <AssistantChatPanel
-              messages={chat.messages}
-              running={chat.running}
-              providerName={chat.providerName}
-              modelName={chat.modelName}
-              hint={
-                chat.noModel
-                  ? t(
-                      'assistant.chatNoModelHint',
-                      '尚未配置可用模型。请让平台管理员在「AI 助手」设置中添加供应商与模型。',
-                    )
-                  : null
-              }
-              onSend={chat.send}
-              onStop={chat.stop}
-              draft={chat.draft}
-              onDraftChange={chat.setDraft}
-              contextChips={chat.contextChips}
-              runError={chat.runError}
-              contextEntities={chat.contextEntities}
-              onAddContextEntity={chat.addContextEntity}
-              confirmationRunId={chat.runId}
-              toolCalls={chat.toolCalls}
-            />
-          </Panel>
+          <AssistantChatPanel
+            pageMode
+            conversationId={chat.conversationId}
+            inputRef={inputRef}
+            messages={chat.messages}
+            running={chat.running}
+            providerName={chat.providerName}
+            modelName={chat.modelName}
+            hint={
+              chat.noModel
+                ? t(
+                    'assistant.chatNoModelHint',
+                    '尚未配置可用模型。请让平台管理员在「AI 助手」设置中添加供应商与模型。',
+                  )
+                : null
+            }
+            onSend={chat.send}
+            onStop={chat.stop}
+            draft={chat.draft}
+            onDraftChange={chat.setDraft}
+            contextChips={displayChips}
+            runError={chat.runError}
+            contextEntities={chat.contextEntities}
+            onAddContextEntity={chat.addContextEntity}
+            confirmationRunId={chat.runId}
+            toolCalls={chat.toolCalls}
+          />
 
-          {/* 建议问题：点了直接发送，降低「不知道能问什么」的门槛。 */}
-          <Panel title={t('assistant.homeSuggestions', '可以这样问')}>
-            <div className="flex flex-wrap gap-1.5">
-              {suggestions.map((q) => (
-                <Button
-                  key={q}
-                  variant="ghost"
-                  size="sm"
-                  className="h-auto justify-start whitespace-normal py-1.5 text-left text-xs font-normal"
-                  disabled={chat.running}
-                  onClick={() => void chat.send(q)}
-                >
-                  <Sparkles className="mr-1.5 size-3.5 shrink-0 text-muted-foreground" />
-                  {q}
-                </Button>
-              ))}
-            </div>
+          <Panel
+            className="jm-prompts"
+            title={t('assistant.homeSuggestions', '可以这样问')}
+            actions={<span className="text-xs text-muted-foreground">{t('operations.insertPrompt')}</span>}
+          >
+            {suggestions.map(q => (
+              <button type="button" key={q} disabled={chat.running} onClick={() => fillQuestion(q)}>
+                <Sparkles className="size-4 shrink-0 text-primary" aria-hidden />
+                <span>{q}</span><ArrowUpRight className="ml-auto size-4 shrink-0" aria-hidden />
+              </button>
+            ))}
           </Panel>
         </div>
 
-        {/* 右栏：摘要。窄屏降为单列（grid-cols-1）。 */}
-        <div className="flex min-h-0 flex-col gap-4 overflow-y-auto">
-          {/* 异常实例 + 告警同属「需要关注」。两者都空时显示一句合并空态。 */}
+        <aside className="jm-assistant-side">
+          {/* 按当前可见来源显示状态。失败时保留重试入口，不用另一组数据掩盖错误。 */}
           <Panel
             title={
               <span className="flex items-center gap-1.5">
@@ -223,46 +278,43 @@ export default function AssistantHomePage() {
               </span>
             }
             actions={
-              isPlatformAdmin ? (
-                <Button variant="ghost" size="sm" asChild>
-                  <Link to="/alerts">{t('assistant.homeViewAll', '全部')}</Link>
-                </Button>
-              ) : null
+              <Button variant="ghost" size="sm" asChild>
+                <Link to={showAlerts ? '/alerts' : '/instances?status=CRASHED'}>{t('assistant.homeViewAll', '全部')}<ArrowUpRight /></Link>
+              </Button>
             }
           >
-            {crashedQuery.isError || (isPlatformAdmin && alertsQuery.isError) ? (
-              <p className="text-xs text-destructive">{t('assistant.homeLoadFailed', '加载失败，稍后可刷新重试')}</p>
-            ) : crashedQuery.isLoading || (isPlatformAdmin && alertsQuery.isLoading) ? (
+            {isPlatformAdmin && (
+              <div className="jm-alert-switch" role="group" aria-label={t('operations.attentionType')}>
+                <button type="button" aria-pressed={!showAlerts} onClick={() => setAttention('instances')}>
+                  {t('operations.exceptions')} <span>{crashedQuery.isError ? '—' : crashedQuery.data?.total ?? '…'}</span>
+                </button>
+                <button type="button" aria-pressed={showAlerts} onClick={() => setAttention('alerts')}>
+                  {t('operations.alerts')} <span>{alertsQuery.isError ? '—' : alertsQuery.data?.total ?? '…'}</span>
+                </button>
+              </div>
+            )}
+            {attentionQuery.isError ? (
+              <div role="alert" className="flex items-center justify-between gap-2">
+                <p className="text-xs text-destructive">{t('assistant.homeLoadFailed')}</p>
+                <Button variant="outline" size="sm" disabled={attentionQuery.isFetching} onClick={() => void attentionQuery.refetch()}>{t('common.retry')}</Button>
+              </div>
+            ) : attentionQuery.isLoading ? (
               <p className="text-xs text-muted-foreground">{t('common.loading')}</p>
-            ) : crashed.length === 0 && alerts.length === 0 ? (
-              <p className="text-xs text-muted-foreground">
-                {isPlatformAdmin
-                  ? t('assistant.homeAllClear', '当前没有异常实例，也没有未解决的告警。')
-                  : t('assistant.homeNoCrashed', '当前没有异常实例。')}
-              </p>
+            ) : !(showAlerts ? alerts : crashed).length ? (
+              <p className="py-2 text-xs text-muted-foreground">{showAlerts ? t('operations.noAlerts') : t('assistant.homeNoCrashed')}</p>
             ) : (
-              <ul className="space-y-1.5">
-                {crashed.map((inst) => (
-                  <li key={`i-${inst.id}`} className="flex items-start gap-1.5 text-xs">
-                    <Badge variant="destructive" className="mt-0.5 shrink-0">
-                      {inst.status}
-                    </Badge>
-                    <Link to={`/instances/${inst.id}`} className="min-w-0 flex-1 truncate hover:underline">
-                      {inst.name}
-                    </Link>
+              <ul className="jm-context-list jm-section-in" key={showAlerts ? 'alerts' : 'instances'}>
+                {showAlerts ? alerts.map(alert => (
+                  <li key={alert.id}>
+                    <span className="jm-context-state" data-state={alert.level}>{t('alerts.level_' + alert.level, alert.level)}</span>
+                    <span className="line-clamp-2 min-w-0 flex-1" title={alert.message}>{alert.message}</span>
+                    {askAbout({ type: 'alert', id: alert.id }, t('operations.alertNumber', { id: alert.id }))}
                   </li>
-                ))}
-                {alerts.map((a) => (
-                  <li key={`a-${a.id}`} className="flex items-start gap-1.5 text-xs">
-                    <Badge
-                      variant={a.level === 'critical' || a.level === 'error' ? 'destructive' : 'secondary'}
-                      className="mt-0.5 shrink-0"
-                    >
-                      {a.level}
-                    </Badge>
-                    <span className="min-w-0 flex-1 truncate" title={a.message}>
-                      {a.message}
-                    </span>
+                )) : crashed.map(inst => (
+                  <li key={inst.id}>
+                    <span className="jm-context-state" data-state="failed">{t('operations.crashed')}</span>
+                    <Link to={'/instances/' + inst.id} className="min-w-0 flex-1 truncate hover:underline" title={inst.name}>{inst.name}</Link>
+                    {askAbout({ type: 'instance', id: inst.id }, inst.name)}
                   </li>
                 ))}
               </ul>
@@ -278,7 +330,7 @@ export default function AssistantHomePage() {
             }
             actions={
               <Button variant="ghost" size="sm" asChild>
-                <Link to="/tasks">{t('assistant.homeViewAll', '全部')}</Link>
+                <Link to="/tasks">{t('assistant.homeViewAll', '全部')}<ArrowUpRight /></Link>
               </Button>
             }
             >
@@ -292,15 +344,14 @@ export default function AssistantHomePage() {
                 description={t('assistant.homeTasksEmptyHint', '部署、备份、批量操作会出现在这里。')}
               />
             ) : (
-              <ul className="space-y-1.5">
-                {tasks.map((task) => (
-                  <li key={task.id} className="flex items-center justify-between gap-2 text-xs">
-                    <span className="min-w-0 flex-1 truncate" title={task.title}>
-                      {task.title}
+              <ul className="jm-context-list">
+                {tasks.map(task => (
+                  <li key={task.id}>
+                    <span className="min-w-0 flex-1 truncate" title={task.title}>{task.title}</span>
+                    <span className="jm-context-state" data-state={task.state}>
+                      {task.cancelRequested ? t('tasks.state.canceling') : t('tasks.state.' + task.state, task.state)}
                     </span>
-                    <Badge variant="outline" className="shrink-0">
-                      {task.state}
-                    </Badge>
+                    {askAbout({ type: 'task', id: task.id }, task.title)}
                   </li>
                 ))}
               </ul>
@@ -323,7 +374,7 @@ export default function AssistantHomePage() {
               {overviewQuery.isError ? (
                 <p className="text-xs text-destructive">{t('assistant.homeLoadFailed', '加载失败，稍后可刷新重试')}</p>
               ) : totals ? (
-              <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-xs">
+              <dl className="jm-context-stats grid grid-cols-2 gap-2 text-xs">
                 <div className="flex items-center justify-between gap-2">
                   <dt className="text-muted-foreground">{t('assistant.homeNodes', '节点')}</dt>
                   <dd className="tabular-nums">
@@ -369,7 +420,9 @@ export default function AssistantHomePage() {
                   <li key={c.id}>
                     <button
                       type="button"
-                      onClick={() => chat.selectConversation(c.id)}
+                      aria-current={c.id === chat.conversationId ? 'true' : undefined}
+                      disabled={chat.running}
+                      onClick={() => { chat.selectConversation(c.id); focusInput() }}
                       className={
                         c.id === chat.conversationId
                           ? 'w-full truncate rounded px-2 py-1 text-left text-xs font-medium text-primary hover:bg-accent/60'
@@ -384,7 +437,7 @@ export default function AssistantHomePage() {
               )}
             </Panel>
           ) : null}
-        </div>
+        </aside>
       </div>
     </PageShell>
   )

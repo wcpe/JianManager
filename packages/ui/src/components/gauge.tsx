@@ -48,11 +48,12 @@ export function ResourceGauge({
   const offset = circ * (1 - pct / 100)
   const color = statusColorVar(lvl)
   return (
-    <div className="flex flex-col items-center gap-1">
-      <div className="relative" style={{ width: size, height: size }}>
-        <svg width={size} height={size} className="-rotate-90">
-          <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="var(--muted)" strokeWidth={thickness} />
+    <div className="jm-resource-gauge flex flex-col items-center gap-1.5" data-slot="resource-gauge">
+      <div className="jm-resource-gauge-viz relative" style={{ width: size, height: size, "--gauge-color": color } as React.CSSProperties}>
+        <svg width={size} height={size} className="-rotate-90" aria-hidden="true">
+          <circle className="jm-resource-gauge-track" cx={size / 2} cy={size / 2} r={r} fill="none" stroke="var(--muted)" strokeWidth={thickness} />
           <circle
+            className="jm-resource-gauge-value"
             cx={size / 2}
             cy={size / 2}
             r={r}
@@ -65,17 +66,17 @@ export function ResourceGauge({
             style={{ transition: 'stroke-dashoffset 0.4s ease' }}
           />
         </svg>
-        <div className="absolute inset-0 flex flex-col items-center justify-center">
+        <div className="jm-resource-gauge-core absolute inset-[12%] flex flex-col items-center justify-center rounded-full">
           <span
-            className={`font-semibold tabular-nums ${size < 56 ? 'text-sm' : 'text-lg'}`}
+            className={'jm-resource-gauge-number font-semibold tabular-nums ' + (size < 56 ? 'text-sm' : 'text-xl')}
             style={{ color }}
           >
             {Number.isFinite(value) ? value.toFixed(decimals) : '—'}
           </span>
-          {unit && <span className="text-[11px] text-muted-foreground">{unit}</span>}
+          {unit && <span className="jm-resource-gauge-unit text-[10px] font-medium text-muted-foreground">{unit}</span>}
         </div>
       </div>
-      {label && <span className="text-xs text-muted-foreground">{label}</span>}
+      {label && <span className="jm-resource-gauge-label text-xs font-medium text-muted-foreground">{label}</span>}
     </div>
   )
 }

@@ -1,3 +1,4 @@
+import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@jianmanager/ui/components/button'
@@ -42,9 +43,7 @@ export function InstancePaginationBar({
   const pageNumbers = Array.from({ length: Math.min(5, totalPages) }, (_, i) => windowStart + i)
 
   return (
-    <div className={`min-w-0 shrink-0 items-center justify-between gap-1 text-xs text-muted-foreground ${totalPages <= 1 ? 'hidden md:flex' : 'flex'}`}>
-      {/* 总数/当前页与「已加载」合并到同一行：原来它单独占一行 14px，
-          在固定视口下等于白吃掉半行数据区高度。 */}
+    <div data-slot="list-pagination" className="flex min-w-0 flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
       <span className="hidden tabular-nums md:inline" data-testid="instances-loaded-count">
         {t('instances.paginationSummary', {
           defaultValue: '已加载 {{loaded}} / 共 {{total}} 条，第 {{page}} / {{pages}} 页',
@@ -61,9 +60,10 @@ export function InstancePaginationBar({
           variant="outline"
           size="sm"
           disabled={page <= 1 || isFetching}
-          onClick={() => onPageChange(page - 1)}
+          aria-label={t('common.prevPage', '上一页')} onClick={() => onPageChange(page - 1)}
         >
-          {t('common.prevPage', '上一页')}
+          <ChevronLeft aria-hidden className="jm-pager-icon size-4" />
+          <span>{t('common.prevPage', '上一页')}</span>
         </Button>
         <span className="px-1 tabular-nums md:hidden" aria-current="page">{page} / {totalPages}</span>
         {pageNumbers.map((p) => (
@@ -85,9 +85,10 @@ export function InstancePaginationBar({
           variant="outline"
           size="sm"
           disabled={page >= totalPages || isFetching}
-          onClick={() => onPageChange(page + 1)}
+          aria-label={t('common.nextPage', '下一页')} onClick={() => onPageChange(page + 1)}
         >
-          {t('common.nextPage', '下一页')}
+          <ChevronRight aria-hidden className="jm-pager-icon size-4" />
+          <span>{t('common.nextPage', '下一页')}</span>
         </Button>
       </div>
     </div>

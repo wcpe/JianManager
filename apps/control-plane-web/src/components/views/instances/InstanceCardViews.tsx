@@ -9,7 +9,6 @@ import { useVirtualRows } from '@/lib/shared/virtual-list'
 import {
   groupRowHeight,
   InstanceGroupHeaderContent,
-  useStoredVirtualScroll,
   type InstanceTreeRow,
 } from '@/components/views/instances/VirtualizedInstanceTables'
 import { RoleBadge } from '@/components/views/instances/InstanceTableParts'
@@ -36,10 +35,10 @@ export interface BackendsInlineProps {
 }
 
 /** 虚拟行的高度包含底部间距，保留标题、指标和完整操作栏。 */
-export const CARD_ROW_HEIGHT = 240
+export const CARD_ROW_HEIGHT = 260
 
 /** 卡片行的行间与列间留白（px）：行盒 = CARD_ROW_HEIGHT − 本值，故行距与行盒不会各自漂移。 */
-export const CARD_ROW_GAP = 8
+export const CARD_ROW_GAP = 12
 
 /** 
  * 卡片行流里的一行：组头行独占一行，卡片行承载至多 `columns` 张卡。
@@ -71,7 +70,6 @@ export function VirtualizedGroupedCardView({
   loadedCount,
   onNeedMore,
   onToggleCollapse,
-  scrollStorageKey,
   nodeName,
   buildMenu,
   onOpenInstance,
@@ -86,7 +84,6 @@ export function VirtualizedGroupedCardView({
   loadedCount: number
   onNeedMore: () => void
   onToggleCollapse: (key: string) => void
-  scrollStorageKey: string
   nodeName: (id: number) => string
   buildMenu: (inst: InstanceInfo) => ReactNode
   onOpenInstance: (id: number) => void
@@ -140,6 +137,7 @@ export function VirtualizedGroupedCardView({
     offsets,
     totalSize,
   } = useVirtualRows({
+    pageScroll: true,
     containerRef: area,
     total: flowRows.length,
     itemSize: CARD_ROW_HEIGHT,
@@ -147,7 +145,6 @@ export function VirtualizedGroupedCardView({
     overscan: 4,
     fallbackViewportSize: 720,
   })
-  const handleScroll = useStoredVirtualScroll(containerRef, onScroll, scrollStorageKey)
 
   useEffect(() => {
     // 窗口尾部接近行流末尾即预取下一页（与表格视图同判据，只是单位换成了「行」）。
@@ -157,17 +154,10 @@ export function VirtualizedGroupedCardView({
   return (
     <div
       ref={containerRef}
-      onScroll={handleScroll}
+      onScroll={onScroll}
       data-testid="instances-card-virtual"
       data-total-count={totalCount}
-      /* 
-        【高度交给 flex 分配，不再猜一个 calc】原来是 `max-h-[calc(100vh-18rem)]`：
-        那个 18rem 是对「工具栏 + 筛选条 + 页头」高度的硬编码估算，只要上下新增一条
-        （本轮加了分页条）就会算错——表现为卡片在底部被裁掉、却又不出现滚动条。
-        现在容器是父级 flex 列里的 `flex-1` 子项，高度由布局真实算出；
-        `min-h-0` 是 flex 子项可收缩、内部滚动生效的前提（缺了它内容会把容器撑高）。
-      */
-      className="min-h-0 flex-1 overflow-auto pr-1"
+      className="min-w-0"
     >
       {/* 外层撑起模型总高，各显示行按 `offsets`（逐行高度前缀和）绝对定位 */}
       <div className="relative" style={{ height: totalSize }}>
@@ -210,7 +200,7 @@ export function VirtualizedGroupedCardView({
                 <div
                   key={inst.id}
                   data-testid="instances-card-virtual-item"
-                  className="h-full min-h-0 overflow-hidden"
+                  className="flex min-w-0 flex-col"
                 >
                   {renderCard({
                     inst,

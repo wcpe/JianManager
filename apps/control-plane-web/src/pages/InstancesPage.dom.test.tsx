@@ -161,9 +161,10 @@ describe('InstancesPage（mock 假后端）', () => {
     await waitFor(() => expect(new URLSearchParams(window.location.search).get('status')).toBe('RUNNING'))
 
     // 卡片为默认视图；列表必须显式写入 URL，返回卡片时移除该参数。
-    fireEvent.click(screen.getByRole('button', { name: '列表视图' }))
+    const toolbar = within(screen.getByRole('search', { name: '实例搜索与筛选' }))
+    fireEvent.click(toolbar.getByRole('button', { name: '列表视图' }))
     expect(new URLSearchParams(window.location.search).get('view')).toBe('list')
-    fireEvent.click(screen.getByRole('button', { name: '卡片视图' }))
+    fireEvent.click(toolbar.getByRole('button', { name: '卡片视图' }))
     expect(new URLSearchParams(window.location.search).get('view')).toBeNull()
   })
 

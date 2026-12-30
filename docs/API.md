@@ -805,6 +805,7 @@ MCP 工具 node_mcbot_check 与 node_mcbot_update 要求 node.operate 及目标�
 
 ### GET /api/v1/observability/overview
 - **描述**: 平台管理员首页的有界全景观测读模型；只汇总 Control Plane 已持久化的节点、实例、告警、任务和共享 Bot Worker 快照，不调用 Worker RPC。
+- **实例计数** `health.totalInstanceCount` 统计所有状态的实例，包括启动中、停止中和损毁实例。总数与运行、崩溃、停止三项计数来自同一次查询。
 - **关联 FR**: FR-402（复用 FR-400/FR-401）
 - **权限**: 平台管理员。
 - **Query**: 无。

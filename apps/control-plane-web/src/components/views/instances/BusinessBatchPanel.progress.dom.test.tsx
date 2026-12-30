@@ -227,7 +227,10 @@ describe('BusinessBatchPanel 进度显示', () => {
       />,
     )
 
-    const open = () => user.click(screen.getByTestId('instance-batch-business'))
+    const open = async () => {
+      await user.click(screen.getByRole('button', { name: '更多批量操作' }))
+      await user.click(screen.getByRole('menuitem', { name: '业务批量命令' }))
+    }
     await open()
     await fillRequiredFields(user)
     await user.type(screen.getByRole('textbox', { name: /^载荷（payload）/ }), '{{"example":1}')

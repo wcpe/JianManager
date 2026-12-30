@@ -28,6 +28,22 @@ beforeEach(() => {
 })
 
 describe('节点操作的可见范围和回执', () => {
+  it('卡片反选仅覆盖当前页，Esc 取消选择并恢复翻页操作', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<NodesPage />, { route: '/nodes?layout=card&size=2' })
+    const next = await screen.findByRole('button', { name: '快速翻到下一页' })
+    const first = screen.getByTestId('node-card-select-1')
+    const second = screen.getByTestId('node-card-select-2')
+    await user.click(first)
+    expect(next).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '反选' }))
+    expect(first).not.toBeChecked()
+    expect(second).toBeChecked()
+    await user.keyboard('{Escape}')
+    expect(second).not.toBeChecked()
+    expect(screen.getByRole('button', { name: '快速翻到下一页' })).toBeEnabled()
+  })
+
   it.each(['/nodes?node=999', '/nodes?view=archive&node=999'])('过期链接 %s 不能打开无关节点', async (route) => {
     const user = userEvent.setup()
     renderWithProviders(<NodesPage />, { route })

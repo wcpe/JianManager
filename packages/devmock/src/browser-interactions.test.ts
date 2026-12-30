@@ -23,11 +23,53 @@ async function signIn() {
 }
 
 describe('浏览器页面依赖的读取接口', () => {
-  it.each(['/user/tokens', '/assistant/runs/1/confirmations', '/instances/1/players/events'])(
+  it.each(['/nodes/startup-progress', '/nodes/enroll-tokens', '/user/tokens', '/assistant/runs/1/confirmations', '/instances/1/players/events'])(
     '%s 未登录不能读取', async (path) => {
       expect((await fetch(base + path)).status).toBe(401)
     },
   )
+
+  it('首页健康快照与服务器列表统计相同的全部实例', async () => {
+    const headers = await signIn()
+    const summary = await fetch(base + '/instances/aggregate', { headers })
+    const overview = await fetch(base + '/observability/overview', { headers })
+    const { total } = await summary.json() as { total: number }
+    expect(total).toBeGreaterThan(0)
+    expect(await overview.json()).toMatchObject({ health: { totalInstanceCount: total } })
+  })
+
+  it('资源明细按请求限制返回活跃节点，离线节点没有伪造读数', async () => {
+    const headers = await signIn()
+    const response = await fetch(base + '/metrics/resource-attribution?sort=memory&limit=5', { headers })
+    const snapshot = await response.json() as {
+      nodes: { name: string; status: string }[]
+      topProcesses: { rssBytes: number }[]
+    }
+    expect(snapshot.nodes.length).toBeLessThanOrEqual(5)
+    expect(snapshot.nodes.find(n => n.name === 'beta')).toMatchObject({
+      status: 'offline', cpuPct: null, loadPct: null, memoryUsedBytes: null,
+    })
+    expect(snapshot.nodes.map(n => n.name)).not.toContain('gamma-archived')
+    const memory = snapshot.topProcesses.map(p => p.rssBytes)
+    expect(memory.length).toBeGreaterThan(0)
+    expect(memory).toEqual([...memory].sort((a, b) => b - a))
+    const wall = await fetch(base + '/observability/health-wall', { headers })
+    const { nodes } = await wall.json() as { nodes: { name: string }[] }
+    expect(nodes.find(n => n.name === 'beta')).toMatchObject({
+      freshness: 'offline', cpuPct: null, memPct: null, diskPct: null,
+    })
+  })
+
+  it('节点启动进度和接入记录走独立接口，不被节点 ID 路由截获', async () => {
+    const headers = await signIn()
+    const progress = await fetch(base + '/nodes/startup-progress', { headers })
+    expect(progress.status).toBe(200)
+    expect(await progress.json()).toEqual({ items: [] })
+    const tokens = await fetch(base + '/nodes/enroll-tokens', { headers })
+    expect(tokens.status).toBe(200)
+    expect(await tokens.json()).toEqual(expect.any(Array))
+    expect((await fetch(base + '/nodes/98765432', { headers })).status).toBe(404)
+  })
 
   it('个人令牌初始为空，助手区分运行不存在和无需确认', async () => {
     const headers = await signIn()

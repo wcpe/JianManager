@@ -3,7 +3,6 @@ import { Fragment, useEffect, useRef, type ReactNode } from 'react'
 
 import type { InstanceInfo } from '@/api/instances'
 import {
-  useStoredVirtualScroll,
   type InstanceTreeRow,
 } from '@/components/views/instances/VirtualizedInstanceTables'
 import { computeVisibleColumns, DEFAULT_COLUMN_WIDTHS, MIN_COLUMN_WIDTH, type InstanceColumnKey, type InstanceColumnWidths } from '@/lib/instances/instance-view-prefs'
@@ -47,7 +46,6 @@ export function PaginatedInstanceTable({
   visibleColumns,
   columnOrder,
   columnWidths,
-  scrollStorageKey,
   compact = false,
   onVisibleIds,
 }: {
@@ -78,16 +76,6 @@ export function PaginatedInstanceTable({
   columnWidths?: InstanceColumnWidths
   /** 可见的可选列（决定 colgroup 的列数与宽度，必须与表头/行渲染同源）。 */
   visibleColumns?: ReadonlySet<string>
-  /**
-   * 滚动位置存储键（`jm.instances.scroll:<path><search>`）。
-   *
-   * 【为何必须传】换掉虚拟滚动后漏了这一项 → 列表视图「滚到什么位置、点进详情、后退回来」
-   * 不再回到原位置（卡片视图一直有，两个视图行为就不一致了）。
-   * 复用虚拟表同款的 `useStoredVirtualScroll`：容器换成普通分页表并不影响
-   * 「记住容器 scrollTop 并在下次挂载时恢复」这件事，滚动容器标识仍由同一个
-   * `instances-table-virtual` 承载。
-   */
-  scrollStorageKey?: string
 }) {
   const scrollRef = useRef<HTMLDivElement | null>(null)
   // 大页保持标准表格，只有监控取数随滚动窗口变化。按 DOM 行而非固定行高定位，兼容分组头和代理展开行。
@@ -101,13 +89,10 @@ export function PaginatedInstanceTable({
         else visible.delete(entry.target)
       }
       if (visible.size) onVisibleIds([...new Set([...visible].map(row => Number(row.getAttribute('data-instance-id'))))])
-    }, { root, rootMargin: '220px 0px' })
+    }, { root: root.closest('[data-workspace-scroll]'), rootMargin: '220px 0px' })
     root.querySelectorAll('tbody tr[data-instance-id]').forEach(row => observer.observe(row))
     return () => observer.disconnect()
   }, [instances, treeRows, onVisibleIds])
-  // 滚动位置写入/恢复：与虚拟表、卡片视图同一实现（细节见 useStoredVirtualScroll）。
-  // 未传 key 时退化为空串 —— sessionStorage 键为空串不会撞上任何真实条目。
-  const handleScroll = useStoredVirtualScroll(scrollRef, () => {}, scrollStorageKey ?? '')
   /* 
     colgroup 的列顺序：与表头/行共用同一个计算函数（见 computeVisibleColumns 的注释）。
     此前这里自己写了一份 present 判断，新增 business 列时漏加，导致 colgroup 少一个 <col>、
@@ -126,7 +111,7 @@ export function PaginatedInstanceTable({
   )
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-2">
+    <div className="flex min-w-0 flex-col gap-3">
       {/*
         data-testid 沿用虚拟表的 `instances-table-virtual`：它表达的是「实例主表滚动区」这一语义，
         与实现是虚拟滚动还是服务端分页无关。测试与 e2e 依赖该锚点定位表体，
@@ -140,12 +125,11 @@ export function PaginatedInstanceTable({
       */}
       <div
         ref={scrollRef}
-        onScroll={handleScroll}
-        className="min-h-0 flex-1 overflow-auto rounded-md border"
+        className="jm-result-table min-w-0 overflow-x-auto rounded-lg border"
         data-testid="instances-table-virtual"
         data-total-count={total}
       >
-        {/* 外层统一处理纵向和横向滚动，固定列宽保证表头、分组和数据行对齐。 */}
+        {/* 外层仅负责横向滚动，纵向交给页面，固定列宽保证表头、分组和数据行对齐。 */}
         <Table
           className="table-fixed"
           containerClassName="overflow-visible"

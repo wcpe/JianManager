@@ -125,7 +125,17 @@ export function virtualWindowVaried({
   }
 }
 
+// 页面滚动时使用工作区可视高度和相对列表顶部的偏移，列表自身只撑开内容。
+function scrollWindow(el: HTMLElement, pageScroll: boolean) {
+  const root = pageScroll ? el.closest<HTMLElement>('[data-workspace-scroll]') : null
+  return {
+    height: (root ?? el).clientHeight,
+    offset: root ? Math.max(0, root.getBoundingClientRect().top - el.getBoundingClientRect().top) : el.scrollTop,
+  }
+}
+
 interface VirtualRowsOptions {
+  pageScroll?: boolean
   total: number
   itemSize: number
   overscan?: number
@@ -154,6 +164,7 @@ export function useVirtualRows({
   fallbackViewportSize = 640,
   fallbackCrossSize = 1024,
   sizes,
+  pageScroll = false,
   containerRef: externalRef,
 }: VirtualRowsOptions) {
   const internalRef = useRef<HTMLDivElement>(null)
@@ -186,10 +197,11 @@ export function useVirtualRows({
   const measure = useCallback(() => {
     const el = containerRef.current
     if (!el) return
+    const viewport = scrollWindow(el, pageScroll)
     const next = {
-      viewportSize: el.clientHeight || fallbackViewportSize,
+      viewportSize: viewport.height || fallbackViewportSize,
       crossSize: el.clientWidth || fallbackCrossSize,
-      scrollOffset: el.scrollTop,
+      scrollOffset: viewport.offset,
     }
     lastScrollOffset.current = next.scrollOffset
     // 【必须做同值短路】侧栏开合会让内容区宽度**逐帧**变化，ResizeObserver 因此在整个 320ms
@@ -212,7 +224,7 @@ export function useVirtualRows({
           : next,
       )
     })
-  }, [containerRef, fallbackCrossSize, fallbackViewportSize])
+  }, [containerRef, fallbackCrossSize, fallbackViewportSize, pageScroll])
 
   useLayoutEffect(() => {
     const el = containerRef.current
@@ -267,11 +279,11 @@ export function useVirtualRows({
     scrollRafRef.current = null
     const el = containerRef.current
     if (!el) return
-    const next = el.scrollTop
+    const next = scrollWindow(el, pageScroll).offset
     if (lastScrollOffset.current === next) return
     lastScrollOffset.current = next
     setMetrics((prev) => (prev.scrollOffset === next ? prev : { ...prev, scrollOffset: next }))
-  }, [containerRef])
+  }, [containerRef, pageScroll])
 
   /**
    * 滚动事件处理器。
@@ -290,6 +302,20 @@ export function useVirtualRows({
 
   // 变高模式：sizes → 前缀和（每行新高度时 O(n) 重建，控制台量级下可忽略）。
   // 用累加器而不是回读 prefix[i]：与「prefix[i+1] = prefix[i] + h」逐项等价（prefix[0]=0）。
+  useLayoutEffect(() => {
+    if (!pageScroll) return
+    const root = containerRef.current?.closest<HTMLElement>('[data-workspace-scroll]')
+    if (!root) return
+    root.addEventListener('scroll', onScroll, { passive: true })
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+    observer?.observe(root)
+    measure()
+    return () => {
+      root.removeEventListener('scroll', onScroll)
+      observer?.disconnect()
+    }
+  }, [containerRef, pageScroll, onScroll, measure])
+
   const offsets = useMemo(() => {
     if (!sizes || sizes.length < total) return null
     const prefix = new Array<number>(total + 1)

@@ -51,7 +51,7 @@ export default function NodeListToolbar({
     <>
       <PageHeader
         title={t('nodes.title')} description={t('nodes.subtitle')}
-        className="max-[380px]:[&>div]:gap-1 max-[380px]:[&_h1]:text-lg"
+        className="jm-list-header max-[380px]:[&>div]:gap-1 max-[380px]:[&_h1]:text-lg"
         actions={(
           <>
             {!archive && (
@@ -59,7 +59,7 @@ export default function NodeListToolbar({
                 <PopoverTrigger asChild>
                   <Button variant="outline" title={t('nodes.runtimeOverview')} aria-label={t('nodes.runtimeOverview')} className="h-9 gap-1.5 px-2.5">
                     <Activity className="size-4" />
-                    <span className="hidden lg:inline">{t('nodes.runtimeOverview')}</span>
+                    <span className="jm-extra-label hidden lg:inline">{t('nodes.runtimeOverview')}</span>
                   </Button>
                 </PopoverTrigger>
                 <PopoverContent align="end" collisionPadding={10} className="max-h-[var(--radix-popover-content-available-height)] w-[min(56rem,calc(100vw-1.5rem))] overflow-auto p-0">
@@ -72,14 +72,14 @@ export default function NodeListToolbar({
             </Button>
             {onAdd && (
               <Button onClick={onAdd} aria-label={t('nodes.enroll.addNode')} title={t('nodes.enroll.addNode')} className="h-9 gap-1.5 px-2.5">
-                <Plus className="size-4" /><span className="max-[363px]:hidden">{t('nodes.enroll.addNode')}</span>
+                <Plus className="size-4" /><span className="jm-create-label max-[363px]:hidden">{t('nodes.enroll.addNode')}</span>
               </Button>
             )}
           </>
         )}
       />
       {!archive && (
-        <div role="group" aria-label={t('nodes.summaryLabel')} className="grid shrink-0 grid-cols-4 gap-1.5 md:gap-2 xl:grid-cols-[repeat(4,minmax(0,1fr))_repeat(3,minmax(0,0.72fr))]">
+        <div role="group" aria-label={t('nodes.summaryLabel')} className="jm-status-strip grid grid-cols-4 gap-2 xl:grid-cols-[repeat(4,minmax(0,1fr))_repeat(3,minmax(0,0.72fr))]">
           {counters.map(({ key, count, filter, icon: Icon, tone }) => {
             const current = filter === status
             const label = t('nodes.' + key)
@@ -88,7 +88,7 @@ export default function NodeListToolbar({
               <div key={key} data-testid={'nodes-kpi-' + key} className="min-w-0">
                 <button
                   type="button" data-slot="stat-card" aria-pressed={current}
-                  aria-label={label + ' ' + value}
+                  aria-label={label + ' ' + value} title={label}
                   onClick={() => onStatus(current ? 'all' : filter)}
                   className={cn(
                     'flex size-full min-w-0 flex-col items-center justify-center gap-0.5 rounded-lg border px-1 py-1.5 text-xs transition-colors md:flex-row md:gap-2 md:px-3 md:py-2.5',
@@ -109,7 +109,7 @@ export default function NodeListToolbar({
           ))}
         </div>
       )}
-      <div className="flex shrink-0 flex-wrap items-center gap-2 py-0.5">
+      <div className="jm-filter-panel jm-filter-row flex flex-wrap items-center gap-2">
         <div className="relative min-w-0 basis-full lg:max-w-sm lg:flex-1">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input type="search" value={query} onChange={e => onQuery(e.target.value)} className="h-9 pl-8 pr-9 [&::-webkit-search-cancel-button]:hidden"
@@ -130,7 +130,7 @@ export default function NodeListToolbar({
               variant={attention ? 'default' : 'outline'} size="sm" aria-pressed={attention}
               className="h-9 gap-1 px-2" aria-label={t('nodes.attentionSort')} onClick={onAttention} title={t('nodes.attentionSortHint')}
             >
-              <ArrowUpWideNarrow className="size-4" /><span className="max-[375px]:hidden">{t('nodes.attentionSort')}</span>
+              <ArrowUpWideNarrow className="size-4" /><span className="jm-attention-sort max-[375px]:hidden">{t('nodes.attentionSort')}</span>
             </Button>
             <Segments role="tablist" aria-label={t('nodes.layoutSwitch')} className="max-lg:ml-auto [&_button]:min-h-8">
               <Segment active={layout === 'list'} onClick={() => onLayout('list')} role="tab" aria-selected={layout === 'list'}>{t('nodes.layoutList')}</Segment>

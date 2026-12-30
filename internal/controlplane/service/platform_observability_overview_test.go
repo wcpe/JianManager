@@ -36,6 +36,9 @@ func TestPlatformObservabilityOverview_AggregatesBoundedSharedRuntime(t *testing
 		require.NoError(t, svc.db.Create(&model.AlertEvent{Level: "warn", Message: "active", FiredAt: base.Add(time.Duration(i) * time.Second)}).Error)
 		require.NoError(t, svc.db.Create(&model.Task{TaskID: "failed-" + string(rune('a'+i)), State: model.TaskStateFailed, Title: "failed", UpdatedAt: base.Add(time.Duration(i) * time.Second)}).Error)
 	}
+	for _, status := range []model.InstanceStatus{model.InstanceStatusRunning, model.InstanceStatusStopped, model.InstanceStatusStarting, model.InstanceStatusStopping, model.InstanceStatusDamaged} {
+		require.NoError(t, svc.db.Create(&model.Instance{UUID: "sample-" + string(status), NodeID: fresh.ID, Name: string(status), Status: status}).Error)
+	}
 
 	got, err := NewPlatformObservabilityService(svc.db).OverviewAt(base)
 	require.NoError(t, err)
@@ -43,6 +46,9 @@ func TestPlatformObservabilityOverview_AggregatesBoundedSharedRuntime(t *testing
 	require.Equal(t, 2, got.Health.OnlineNodeCount)
 	require.Equal(t, 1, got.Health.StaleNodeCount)
 	require.Equal(t, 1, got.Health.OfflineNodeCount)
+	require.Equal(t, 11, got.Health.TotalInstanceCount)
+	require.Equal(t, 1, got.Health.RunningInstanceCount)
+	require.Equal(t, 1, got.Health.StoppedInstanceCount)
 	require.Equal(t, 6, got.Health.CrashedInstanceCount)
 	require.Equal(t, true, got.Bots.SharedRuntime)
 	require.Equal(t, 2, got.Bots.NodeCount)
@@ -60,6 +66,7 @@ func TestPlatformObservabilityOverview_NoAvailableBotRuntimeIsUnavailable(t *tes
 
 	got, err := NewPlatformObservabilityService(svc.db).OverviewAt(metricBase())
 	require.NoError(t, err)
+	require.Zero(t, got.Health.TotalInstanceCount)
 	require.Zero(t, got.Bots.NodeCount)
 	require.Nil(t, got.Bots.EventLoopP95MS)
 	require.Len(t, got.Bots.Unavailable, 1)

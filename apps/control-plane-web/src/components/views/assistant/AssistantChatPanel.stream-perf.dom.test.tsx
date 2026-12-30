@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import { Profiler, memo, useState, type ReactNode } from 'react'
-import { render, act } from '@testing-library/react'
+import { render, act, fireEvent } from '@testing-library/react'
 import i18n from 'i18next'
 import { initReactI18next, I18nextProvider } from 'react-i18next'
 import { AssistantChatPanel } from '@/components/views/assistant/AssistantChatPanel'
@@ -44,6 +44,38 @@ function makeMessages(tokens: number): ChatMessage[] {
     { key: 'a1', role: 'assistant', content: '集群'.repeat(tokens), streaming: true },
   ]
 }
+
+it('流式回复遇到向上滚轮时立即暂停跟随，回到底部后继续跟随', () => {
+  const chat = (tokens: number) => (
+    <I18nextProvider i18n={testI18n}>
+      <AssistantChatPanel pageMode conversationId={1} messages={makeMessages(tokens)} running onSend={() => {}} onStop={() => {}} />
+    </I18nextProvider>
+  )
+  const { getByRole, rerender } = render(chat(1))
+  const log = getByRole('log')
+  let height = 480
+  let top = 300
+  Object.defineProperties(log, {
+    clientHeight: { value: 180 },
+    scrollHeight: { get: () => height },
+    scrollTop: { get: () => top, set: (y: number) => { top = Math.min(y, height - 180) } },
+  })
+
+  // 浏览器派发 wheel 与实际 scroll 之间也可能收到新片段。
+  fireEvent.wheel(log, { deltaY: -300 })
+  height += 7
+  rerender(chat(2))
+  expect(top).toBe(300)
+  top = 0
+  fireEvent.scroll(log)
+  rerender(chat(3))
+  expect(top).toBe(0)
+  top = height - 180
+  fireEvent.scroll(log)
+  height += 30
+  rerender(chat(4))
+  expect(top).toBe(height - 180)
+})
 
 describe('流式渲染 · 对话区外组件零重渲染', () => {
   it('连续 100 次 text_delta 追加，兄弟组件只渲染一次（挂载那次）', async () => {
