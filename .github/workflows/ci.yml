@@ -561,7 +561,7 @@ jobs:
       - name: 校验发行许可证清单与依赖输入一致
         run: node scripts/gen-licenses.mjs --check
 
-      - name: 校验工作流、发行矩阵和 pnpm 依赖覆盖
+      - name: 校验工作流、发行矩阵、需求编号和 pnpm 依赖覆盖
         shell: bash
         run: |
           set -euo pipefail

@@ -2,7 +2,10 @@
 
 import unittest
 
-from workflow_contract import check_cfr, check_cursor_sample, check_dependencies, check_release_jdk, check_targets, check_triggers, check_windows, command
+from workflow_contract import (
+    check_cfr, check_cursor_sample, check_dependencies, check_release_jdk,
+    check_requirement_ids, check_targets, check_triggers, check_windows, command,
+)
 
 
 class WorkflowContractTest(unittest.TestCase):
@@ -48,6 +51,20 @@ class WorkflowContractTest(unittest.TestCase):
                 check_release_jdk({"steps": steps}, "21")
         with self.assertRaises(ValueError):
             check_release_jdk({"steps": [java, verify]}, "17")
+
+    def test_requirement_ids_unique_across_tables(self):
+        def entry(number):
+            return f"| FR-{number:03d} | 虚构需求 | P1 | 开发中 |"
+
+        rows = [
+            "| 编号 | 退役原因 | 退役时点 |", entry(7), "",
+            "| 编号 | 需求 | 优先级 | 状态 |", "|---|---|---|---|", entry(7), entry(8), "",
+            "| 编号 | 需求 | 预计版本 |", entry(3),
+        ]
+        check_requirement_ids(rows)
+        for invalid in ([], rows[-2:], [*rows, entry(7)], [*rows, "", entry(3).replace(" |", "  |")]):
+            with self.subTest(lines=invalid), self.assertRaises(ValueError):
+                check_requirement_ids(invalid)
 
     def test_commands(self):
         task = {"run": "echo hi\ngo   build  './...' # 编译"}

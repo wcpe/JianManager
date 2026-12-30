@@ -611,7 +611,6 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-499 | 采集登记与长周期锁解耦，同步建管道/绑定，持久化有界尽力 [规格][s171] | P1 | ⚠️ **口径已变（2026-11-10 真机复核）**·原验收读数「登记本体 6.99ms / 1.246ms」所属的 `ingest` 四水位账本模型**已整体删除**（`internal/worker/logs/ingest/` 与 `ledger/` 在 HEAD 下均为 0 文件），**读数失去对象，不可直接沿用**。现有实现是 `tailer/registry.go`（Filebeat fingerprint 模型：`file_identity → offset`），登记走短临界区锁（6 处 `r.mu.Lock()`），**新模型不需要那道长周期锁去耦**，能力不缺失。真机证据：12 个 stream / 113 万条在采，采集正常。原记录保留于后：✅ 已交付@v0.24.0·**2026-11-01 补端到端计时**：dev 环境真实 CP→Worker 隧道实测 Worker 侧登记本体 `elapsedMs=6.99`、HTTP 全链路 26-39ms；入口埋点超 100ms 走 Warn。原记录：**生产复验产物已补**（2026-10-27，spec §7）：高负载（40 核 / load≈170 / 机械盘）下重测，整轮采集墙钟 11.95s 时登记仍 1.246ms 返回（`idempotent_rebind` 0.518ms），解算 385ms 内采集轮最坏单轮 11.9ms，`m.mu` 单次最长 1.298ms——事故面（登记被长轮次拖死）已有直接回归且读数强化。埋点超阈 100ms 时用 Warn，正常走 Debug；正常快路径日志在 INFO 级别下不打印，需 `/debug/log-level` 临时开 debug 才能看到。**2026-11-10 补：同一诉求在新模型上重新落实**——`tailer.Registry.Flush` 原先把「序列化 + 写文件 + rename」全放在 `r.mu` 内，而登记与查询走同一把锁，一次机械盘落盘就能把 harvester 进度登记全堵住（实测 2000 条时，Flush 期间其他协程只完成 3 次 Get、1 次 Put）。现改为锁内只拷快照 + 清脏标记，序列化与写盘在锁外（实测同一场景 Get 2184 次、Put 522 次）。代价：快照后晚到的 Put 留待下一轮落盘，不影响正确性（与「不 fsync」同一取舍），已有 `TestRegistry_PutsDuringFlushSurviveInMemory` 钉住 |
 | FR-500 | daemon自迁及接管后代cgroup隔离；Worker只断连，显式停止照旧 [规格][s170] | P0 | ✅ 已交付@v0.24.0·形式化验收全链完成 |
 | FR-501 | 采样与保留策略；抑制汇总事件必须保持区间守恒 R [规格][s172] | — | ❌ 已废弃·**实现对象已不存在（2026-11-10 核实）**·**三部分均已不存在**（本节历史记录保留于后）：① 采样 —— 全仓搜 `SamplingPolicy` 只有 2 处命中且都在 docs，**实现为 0**；`configs/worker.yml` 自述「采集侧采样已随旧链路删除（2026-11-06）：新采集器逐行写入、无采样实现」。② 保留执行器 —— `internal/worker/logs/retention/` 在 HEAD 下 **0 个文件**（本轮已删除并提交）。③ 不变量 R 的承重实现 `MergePositionRanges` 全仓 **0 处**，`config.go` 仅余一句注释。**本轮删除**：`retention` 包的保留执行器（Driver/Mover/Sweeper/ArchivePurge/VLDeleter，共 8332 行）连同 `archive_copy` 导出链一并移除；原因是单 VL 架构下这些执行器从未在真机启用过（`jm_log_retention_driver_enabled=0`，`worker.yml` 无 `log_retention` 段），且 `Mover` 生产恒传 `nil`——“搬运到冷层”在单 VL 下等价于“把分区抄到自己身上再删掉”。**到期处置现状**：由 VL 自身按 `-retentionPeriod=180d` 自治删除，不再经应用层三闸编排（这也意味着原设计中的“先导出副本再删”已不可用）。**历史交付记录保留如下**：✅ 已交付@v0.24.0·**2026-11-01 重写**：删「**删前归档硬规则**」与「冷搬运」——单 VL 架构下到期即按 `retention_period`（180d）删除，`archive_copy` 是**可选**导出（默认关），不是删除前置。archive_copy 已实现（导出→gzip→manifest 三重校验，次序判在 discard 之前）；热层回收已打通；查询面显式降级为 `LOG_ARCHIVE_MISSING`/`ARCHIVE_NOT_RESTORED`；导出目的地 local/s3/minio 已接线；删除三闸默认全关。 **2026-11-10 真机复核（纠正上文）**：原文写的「四类采样策略仍在生产」**与代码不符**——全仓搜 `SamplingPolicy` 只有 2 处命中且都在 docs，**实现为零**；`configs/worker.yml` 自己写着「采集侧采样（`log_ingest.sampling.*`）已随旧链路删除（2026-11-06）：新采集器逐行写入、无采样实现」。同理 `retention` 包在 HEAD 下 24 个文件仍在（另一任务正在删除中），但删除完成的版本里这一项也会一并消失。**结论**：本条维持「已延后」，但理由需改写为——**能力对象已不存在**（不是未做完），原属采样与保留-执行器两部分都已被架构变更取销；新采集器（tailer）逐行写入、不采样，到期删除交由 VL 自身 `-retentionPeriod`。本项不记「已交付」，否则会让人以为采样仍可配。 |
-
 | FR-502 | 四核心采集规则/轮转/实例路径覆盖，Velocity用logs/latest.log [规格][s173] | P1 | ✅ 已交付@v0.24.0·既有代码/回归/真机归真，不冒新增生产验收 |
 | FR-503 | 日志配置基线→平台默认→Worker覆盖，心跳≤30s热应用并持久化 [规格][s174] | P1 | ✅ 已交付@v0.24.0·节点只覆盖五个log.acq键 |
 | FR-505 | 不落盘采集架构：索引库 `:memory:`、事件段 tmpfs、WAL 纯内存、catalog 内存 journal | P0 | ✅ 已交付@v0.24.0·**2026-10-31 登记**（补登既有实现：这批改造原本无任何 FR 承载）。介质归属：VL 数据在磁盘 180d/100GiB，**采集游标 `ingest.cursor` 是唯一跨重启持久面**（每源一行、整表约 2KB、不 fsync、整表重写+rename 原子）。代价如实记录：重启后索引/事件段/WAL/缺口/暂停态全部归零，至多重读一段并重复投递；**VL 数据根丢失后无法再从事件段重建 projection**（ADR-095 已追记）。实测：索引 p50/p95 = 0ms、checkpoint 0 次；死守「机械盘不 fsync」裁定 |
@@ -669,7 +668,6 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-557 | 实例日志检索分析与字段探索 [规格][s196] | P1 | ✅ 已交付@v0.24.0 |
 | FR-558 | 实例日志安全高级查询表达式与预算控制 [规格][s197] | P1 | ✅ 已交付@v0.24.0 |
 | FR-559 | 实例日志浏览器端实时流式跟随 [规格][s198] | P1 | ✅ 已交付@v0.24.0 |
-
 | FR-560 | 用户令牌数据模型与服务（feat，净新）：新建 `user_token` 表（**不复用 agent_token**，审计主体分离），字段含 user_id/name/device_label/token_hash/token_prefix/scoped_node_ids/scoped_instance_ids/capabilities/expires_at/revoked/auth_version/last_used_at；明文 `jmut_*` 仅创建时返回一次；权限 = **token scope ∩ 用户 RBAC**（不能放大，降权自动收窄，AuthVersion 递增全部失效）→ `docs/specs/user-token/spec.md`（需 spec + ADR-112） | P0 | ✅ 已交付@v0.25.0 |
 | FR-561 | 用户令牌管理 API（feat，净新）：`POST/GET/DELETE /api/v1/user/tokens`；仅操作本人，平台管理员可吊销任意；与 `/agent/tokens` 完全隔离；越权 403 → `docs/specs/user-token/spec.md`（需 spec） | P0 | ✅ 已交付@v0.25.0 |
 | FR-562 | Device Authorization Grant（feat，净新，RFC 8628）：`/oauth/device/code`、`/oauth/device/token`（轮询含 slow_down）、`/oauth/device/authorize`（需 JWT）；状态机 pending→approved/denied/expired；user_code 8 位易读；interval 5s / expires 600s；轮询限流 → `docs/specs/user-token/spec.md`（需 spec） | P1 | ✅ 已交付@v0.25.0 |
@@ -690,7 +688,6 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-582 | ServerProbe MCP 深诊接入与实例详情钻取（依赖 ServerProbe FR-50）：按权限查看线程、玩家、取证和日志检索，探针离线时局部降级 [规格][s203] | P1 | ✅ 已交付 |
 | FR-583 | Folia 区域数据实例页展示（依赖 ServerProbe FR-49）：显示各已观测区域的 TPS、MSPT、实体和区块，非 Folia 实例隐藏区域面板 [规格][s202] | — | ✅ 已交付 |
 | FR-584 | 实例控制台与实例页重做（依赖 FR-585）：统一页眉、按能力分组的页签和状态操作，支持终端命令、滚动、搜索、重连及启动参数编辑 [规格][s204] | — | ✅ 已交付 |
-| FR-612 | 实例工作区紧凑重构与页签偏好：重做实例页概览、终端和统一面板壳，支持插件分类管理、关联配置跳转与配置编辑草稿保护，按用户记忆默认页签并让侧栏跨实例入口继承；保留能力画像、权限、深链和终端会话契约 [规格][s204] | — | 🔨 开发中 |
 | FR-585 | shadcn 升级与控件 primitives 统一层重写（ref，需 spec）：shadcn 依赖升级至最新，控件底层抽成统一 primitives 层到 packages/ui 并全站替换。**红线（ADR-103）**：只抽无业务语义原语（逐条过进包判据：被至少两处复用或纯展示、不 import 应用层、不依赖路由/查询库），业务视图与页面级视图一律留在应用侧不得入包。**验收**：全站控件替换完成；边界测试守门通过；lint/test 全绿；博物馆原语分区覆盖新控件 → `docs/specs/ui-primitives-unification.md` | P1 | ✅ 已交付
 | FR-586 | Magic UI 引入与动效体系（feat）：引入 Magic UI 组件库，建立动效 token 体系并落地主要页面。**验收**：博物馆演示分区覆盖；主要页面动效真机浏览验收 → `docs/specs/magicui-motion-system.md` | P2 | ✅ 已交付
 | FR-587 | 图表体系升级：全量 tooltip 与十字轴时间点钻取（feat，需 spec）：所有实例图表带 tooltip 图标说明，支持横纵轴十字线查看任意时间点数据。**验收**：实例页全部图表可十字钻取某时间点数值 → `docs/specs/chart-drilldown-system.md` | P1 | ✅ 已交付
@@ -721,6 +718,8 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-612 | MCP 配置、文件、插件与密钥安全面：统一请求、能力/范围、审批、CAS、脱敏与一次性密钥揭示边界 [规格](specs/mcp-ops-governance/fr-612-security.md) | P1 | 🔨 开发中 |
 | FR-613 | 仅支持本机 Go mcbot，统一单体操作、批量行为、脚本、场景与命令调度的执行回执和失败诊断 [规格](specs/botworker-grpc/spec.md) | P1 | 🔨 开发中 |
 | FR-614 | 按受管提交生成实例配置锁，冻结 GitOps 清单并发布 Beacon 拓扑，支持限定拓扑导入、默认双人审批、首次非生产发布的逐单管理员自审、版本冲突保护、读回和历史清单回滚 [接口](API.md#beacon-拓扑发布fr-614) | P0 | 🔨 开发中，已完成隔离管理面联调 |
+| FR-615 | 实例工作区紧凑重构与页签偏好：重做实例页概览、终端和统一面板壳，支持插件分类管理、关联配置跳转与配置编辑草稿保护，按用户记忆默认页签并让侧栏跨实例入口继承；保留能力画像、权限、深链和终端会话契约 [规格][s204] | — | 🔨 开发中 |
+
 ### 范围外（后续版本，暂不纳入 V1）
 
 | 编号 | 需求 | 预计版本 |

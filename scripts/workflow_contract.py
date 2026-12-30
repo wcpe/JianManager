@@ -1,5 +1,6 @@
 """按配置结构校验 CI、发布矩阵与锁文件。单测只传入内存对象。"""
 
+import csv
 import json
 import shlex
 import subprocess
@@ -88,6 +89,31 @@ def check_release_jdk(job, java_version):
                 "JDK 安装和发布测试不能跳过或忽略错误")
 
 
+def check_requirement_ids(lines):
+    """只校验需求登记表的首列，退役索引与正文引用不参与判重。"""
+    seen = {}
+    registry = False
+    main_table = False
+    has_main_rows = False
+    for line, row in enumerate(csv.reader(lines, delimiter="|", quoting=csv.QUOTE_NONE), 1):
+        if len(row) < 3 or row[0].strip():
+            continue
+        key = row[1].strip()
+        if key == "编号":
+            registry = row[2].strip() == "需求"
+            main_table = registry and len(row) >= 4 and row[3].strip() == "优先级"
+            continue
+        if not registry:
+            continue
+        prefix, _, number = key.partition("-")
+        if prefix != "FR" or not number.isdecimal():
+            continue
+        has_main_rows |= main_table
+        previous = seen.setdefault(int(number), line)
+        require(previous == line, f"需求编号 {key} 重复，见第 {previous} 与 {line} 行")
+    require(has_main_rows, "需求登记主表为空或无法解析")
+
+
 def check_jobs(ci, qodana, config):
     quality = ci["go-quality"]
     check_go(quality)
@@ -159,6 +185,8 @@ def main():
     check_jobs(ci["jobs"], qodana["jobs"], load("qodana-client-updater.yaml"))
     jobs = release["jobs"]
     check_release_jdk(jobs["go-test"], release["env"]["JAVA_VERSION"])
+    with (ROOT / "docs/PRD.md").open(encoding="utf-8") as register:
+        check_requirement_ids(register)
     require(action(jobs["metadata"], "actions/checkout@v7").get("fetch-depth") == "0", "元数据需完整历史")
     for job in jobs.values():
         for step in job.get("steps", []):
@@ -172,7 +200,7 @@ def main():
     check_targets(jobs["build"], json.loads(targets))
     check_cursor_sample(load("configs/control-plane.yml"))
     check_dependencies(load("package.json"), load("pnpm-workspace.yaml"), load("pnpm-lock.yaml"))
-    print("工作流、发行矩阵和依赖覆盖校验通过")
+    print("工作流、发行矩阵、需求编号和依赖覆盖校验通过")
 
 
 if __name__ == "__main__":
