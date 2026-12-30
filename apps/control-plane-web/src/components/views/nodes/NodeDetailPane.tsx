@@ -2,7 +2,9 @@
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useEffect, useState } from 'react'
-import { Server } from 'lucide-react'
+import { ArrowLeft, ChevronDown, Server } from 'lucide-react'
+import { Button } from '@jianmanager/ui/components/button'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@jianmanager/ui/components/dropdown-menu'
 import { ResourceGauge } from '@jianmanager/ui/components/gauge'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@jianmanager/ui/components/tooltip'
 import { formatFileSize } from '@/lib/shared/format-file-size'
@@ -48,6 +50,9 @@ export function groupOfTab(tab: DetailTab): string {
 
 export interface NodeDetailPaneProps {
   node: NodeInfo
+  compact?: boolean
+  canManage?: boolean
+  busy?: boolean
   instanceCount: number
   tab: DetailTab
   onTab: (t: DetailTab) => void
@@ -71,6 +76,9 @@ export interface NodeDetailPaneProps {
 }
 export function NodeDetailPane({
   node,
+  compact = false,
+  canManage = true,
+  busy = false,
   instanceCount,
   tab,
   onTab,
@@ -116,8 +124,8 @@ export function NodeDetailPane({
   })()
   /** 心跳相对时间（球旁的小字）。 */
   const heartbeatAge = (() => {
-    if (!node.lastHeartbeat) return '--'
-    const sec = Math.max(0, Math.round((ageBaseMs - new Date(node.lastHeartbeat).getTime()) / 1000))
+    if (!Number.isFinite(lastBeatMs)) return '--'
+    const sec = Math.max(0, Math.round((ageBaseMs - lastBeatMs) / 1000))
     if (sec < 60) return `${sec}s`
     const min = Math.round(sec / 60)
     if (min < 60) return `${min}m`
@@ -139,27 +147,66 @@ export function NodeDetailPane({
         ? t('nodes.starting')
         : t('nodes.offline')
 
+  const actions = (
+    <NodeActionsMenu
+      node={node} canManage={canManage} busy={busy}
+      onToggleMaintenance={onToggleMaintenance} onDrain={onDrain}
+      onDelete={onDelete} onShowDiagnostics={onShowDiagnostics}
+    />
+  )
+  const primaryTabs = DETAIL_TABS.slice(0, 3)
   return (
-    /* 
-      根容器用 flex 列 + `h-full`：让内容区（两栏）吃掉剩余高度。
-      原来 `space-y-3` 只是块级堆叠，子级拿不到可分配高度，
-      于是「左栏 331px + 右栏 457px」都只按自身内容高，下方留出 363px 空白——
-      这正是用户反复说的「太空」。
-    */
-    <div className="flex h-full min-h-0 flex-col gap-3">
-      {/* 阶段 6 第二步：身份块与分段 Tabs 合并为对象头（原型 `object-head` 的六段：
-          面包屑 → 名/状态/元信息/操作 → 指标条 → 工具导航）。
-          两个取舍：① 4 个环形仪表**不进 metrics**——原型 `object-stats` 是文字格，但
-v2 明确「资源仪表内联右置」，那个设计比原型新且是有意的，故留在内容区；
-          ② 隧道/维护徽标同理，对象头只有单个 status，它们在仪表行一并呈现。 */}
+    <div className="flex h-full min-h-0 min-w-0 flex-col gap-2">
+      {compact ? (
+        <header className="shrink-0 space-y-1 border-b bg-card px-1 pt-1" data-testid="node-mobile-header">
+          <div className="flex min-w-0 items-center gap-1">
+            <Button size="icon" variant="ghost" aria-label={t('nodes.backToList')} onClick={() => onNavigate('/nodes')}>
+              <ArrowLeft className="size-4" />
+            </Button>
+            <h1 className="sr-only">{node.name}</h1>
+            {nodeSelector}
+            <span
+              data-testid="node-detail-status-orb"
+              className={`ml-auto truncate px-1 text-xs font-medium ${node.maintenance ? 'text-status-warning' : online ? 'text-status-success' : 'text-status-danger'}`}
+            >
+              {statusLabel}
+            </span>
+            {actions}
+          </div>
+          <div className="flex flex-wrap items-center gap-x-3 px-2 text-[11px] tabular-nums text-muted-foreground">
+            <span>{t('nodes.instances')} {instanceCount}</span>
+            <span>{t('nodes.heartbeat')} {heartbeatAge}</span>
+            <span className={online && !node.tunnelConnected ? 'text-status-warning' : ''}>
+              {node.tunnelConnected ? t('nodes.tunnelConnected') : t('nodes.tunnelDirect')}
+            </span>
+          </div>
+          <nav aria-label={t('nodes.tools')} className="flex min-w-0 items-center justify-between gap-1">
+            {primaryTabs.map(key => (
+              <button type="button" key={key} onClick={() => onTab(key)} aria-current={tab === key ? 'page' : undefined}
+                className="h-10 flex-1 border-b-2 border-transparent text-sm aria-[current=page]:border-primary aria-[current=page]:font-semibold aria-[current=page]:text-primary">
+                {t(`nodes.tab.${key}`)}
+              </button>
+            ))}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button aria-label={t('nodes.extraTabs')} variant={!primaryTabs.includes(tab) ? 'secondary' : 'ghost'} size="sm" className="h-10 min-w-20 gap-1 px-2">
+                  {primaryTabs.includes(tab) ? t('nodes.more') : t(`nodes.tab.${tab}`)}
+                  <ChevronDown className="size-4" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="min-w-40 [&_[role=menuitem]]:min-h-11">
+                {DETAIL_TABS.slice(3).map(key => (
+                  <DropdownMenuItem key={key} aria-current={tab === key ? 'page' : undefined} onSelect={() => onTab(key)}>
+                    {t(`nodes.tab.${key}`)}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </nav>
+        </header>
+      ) : (
       <ObjectPageHeader
-        /*
-          【面包屑：节点管理 > 当前节点】
-          对象头只在层级 ≥2 时渲染面包屑（`showBreadcrumbs = breadcrumbs.length > 1`），
-          所以这里必须传两级，否则整段导航消失。
-          它曾在「节点详情页签重构」(56847ee4) 中被删，但本组件末尾的 `onNavigate`
-          （注释就写「面包屑导航」）一直保留着 —— 属漏删而非有意移除，现按原样恢复。
-        */
+        className="[&_[data-slot=object-tools]]:min-w-0 [&_[data-slot=object-tools]]:shrink"
         breadcrumbs={[
           { label: t('nodes.title'), to: '/nodes' },
           { label: node.name },
@@ -268,18 +315,10 @@ v2 明确「资源仪表内联右置」，那个设计比原型新且是有意�
           })),
         ])}
         toolsLabel={t('nodes.tools')}
-        /* 「⋯」更多操作挂在 tab 行右端：既不占头部主位，也不单独占一行。 */
-        toolsActions={
-          <NodeActionsMenu
-            node={node}
-            onToggleMaintenance={onToggleMaintenance}
-            onDrain={onDrain}
-            onDelete={onDelete}
-            onShowDiagnostics={onShowDiagnostics}
-          />
-        }
+        toolsActions={actions}
         onNavigate={onNavigate}
       />
+      )}
       {/*
         【概览不画曲线】曲线只在「监控」页签出现。
         原先概览顶部还有一条四图趋势带，和监控页签画的是同一份 `useMetricSeries`：
@@ -295,7 +334,7 @@ v2 明确「资源仪表内联右置」，那个设计比原型新且是有意�
         `min-h-full` 内层是关键：概览的两栏要「内容短时撑满、内容长时正常溢出」，
         只写 flex-1 在滚动容器里拿不到确定高度，就撑不满了。
       */}
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+      <div key={tab} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
         <div className="flex min-h-full flex-col" data-testid="node-detail-tab-body">
           {renderTab(tab, node)}
         </div>

@@ -124,7 +124,7 @@ export function useSetNodeMaintenance() {
 export function useDrainNode() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (id: number) => api.post<DrainResult>(`/nodes/${id}/drain`),
+    mutationFn: (id: number) => api.post<DrainResult>(`/nodes/${id}/drain`, undefined, { timeout: 120_000 }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['nodes'] })
       qc.invalidateQueries({ queryKey: ['instances'] })
@@ -223,6 +223,8 @@ export interface NodeProxyView {
 
 /** 设置节点代理请求：mode=inherit 时 url/noProxy 忽略；custom 时 url 必填。 */
 export interface UpdateNodeProxyBody {
+  /** 地址未改动时仅更新免代理列表，不将脱敏回显地址写回。 */
+  keepUrl?: boolean
   mode: 'inherit' | 'custom'
   url?: string
   noProxy?: string

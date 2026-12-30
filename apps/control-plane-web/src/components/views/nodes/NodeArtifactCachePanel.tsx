@@ -2,7 +2,8 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Trash2, Copy, Database, FileArchive, Search } from 'lucide-react'
 import { copyToClipboard } from '@/lib/shared/clipboard'
-import { capGiBToBytes, capBytesToGiB, describeCap } from '@/lib/artifacts/artifact-cache'
+import { CacheLimitEditor } from './NodeConfigEditors'
+import { describeCap } from '@/lib/artifacts/artifact-cache'
 import { formatFileSize } from '@/lib/shared/format-file-size'
 import type { ArtifactCacheItem, ArtifactCacheView } from '@/lib/artifacts/artifact-cache'
 import { Button } from '@jianmanager/ui/components/button'
@@ -66,23 +67,9 @@ export default function NodeArtifactCachePanel({
 }: NodeArtifactCachePanelProps) {
   const { t } = useTranslation()
 
-  const [capInput, setCapInput] = useState('')
-  const [capDirty, setCapDirty] = useState(false)
   const [pendingEvict, setPendingEvict] = useState<ArtifactCacheItem | null>(null)
   const [confirmClear, setConfirmClear] = useState(false)
   const [query, setQuery] = useState('')
-
-  // 上限输入：未编辑时回显服务端值（GB）；编辑后用本地值（稳定区，不切换隐显）。
-  // 上限 0 表示「不限」：回显成「0」会让人以为配额是零字节，与旁边的「不限」标签自相矛盾。
-  const capUnlimited = !capDirty && (data?.capBytes ?? 0) === 0
-  const capValue = capDirty ? capInput : capBytesToGiB(data?.capBytes ?? 0)
-
-  const handleSaveCap = async () => {
-    const bytes = capGiBToBytes(capValue)
-    const ok = await onSaveCap(bytes)
-    // 成功后退回回显态（显示服务端已生效的值）；失败保留输入，便于用户修正后重试。
-    if (ok) setCapDirty(false)
-  }
 
   const items = data?.items ?? []
   const totalBytes = data?.totalBytes ?? 0
@@ -101,7 +88,7 @@ export default function NodeArtifactCachePanel({
       <div className="space-y-2 rounded-md bg-muted/30 px-3 py-2.5">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div className="min-w-[200px] flex-1">
-            <div className="mb-1.5 flex items-baseline gap-2">
+            <div className="mb-1.5 flex flex-wrap items-baseline gap-2">
               <Database className="size-4 self-center text-muted-foreground" />
               <span className="text-sm text-muted-foreground">{t('artifactCache.total')}</span>
               <span className="font-mono text-base font-medium">{formatFileSize(totalBytes)}</span>
@@ -115,32 +102,17 @@ export default function NodeArtifactCachePanel({
               />
             )}
           </div>
-          <div className="flex items-center gap-2">
-          <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            {t('artifactCache.capInputLabel')}
-            <Input
-              // 不限（0）时留空并用占位说明，避免把「不限」显示成「0 GB」。
-              value={capUnlimited ? '' : capValue}
-              onChange={(e) => { setCapInput(e.target.value); setCapDirty(true) }}
-              inputMode="decimal"
-              placeholder={t('artifactCache.capUnlimited')}
-              className="h-7 w-20 text-sm"
-              aria-label={t('artifactCache.capInputLabel')}
-            />
-          </label>
-          <Button size="sm" variant="outline" onClick={handleSaveCap} disabled={capSaving || !capDirty}>
-            {t('common.save')}
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => setConfirmClear(true)}
-            disabled={clearing || items.length === 0}
-          >
-            <Trash2 className="size-3.5" />
-            {t('artifactCache.clearAll')}
-          </Button>
-          </div>
+          <CacheLimitEditor cap={capBytes} used={totalBytes} saving={capSaving || !!isLoading || !!isError || !!clearing} onSave={onSaveCap}>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setConfirmClear(true)}
+              disabled={clearing || capSaving || items.length === 0}
+            >
+              <Trash2 className="size-3.5" />
+              {t('artifactCache.clearAll')}
+            </Button>
+          </CacheLimitEditor>
         </div>
       </div>
 

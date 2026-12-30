@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { capGiBToBytes, capBytesToGiB, describeCap } from './artifact-cache'
+import { capGiBToBytes, capBytesToGiB, describeCap, parseCacheLimit } from './artifact-cache'
 
 describe('capGiBToBytes', () => {
   it('GB → 字节', () => {
@@ -36,5 +36,15 @@ describe('describeCap', () => {
   })
   it('非 0 格式化字节', () => {
     expect(describeCap(1024 * 1024 * 1024)).toBe('1.0 GB')
+  })
+})
+
+describe('编辑缓存上限', () => {
+  it.each(['', ' ', 'abc', '1GB', '-1', '1.2.3', 'NaN', '0.00000000001', '1000000000000'])('拒绝非法容量 %j', raw => {
+    expect(parseCacheLimit(raw)).toBeNull()
+  })
+  it('区分显式取消上限与小数容量', () => {
+    expect(parseCacheLimit('0')).toBe(0)
+    expect(parseCacheLimit(' .25 ')).toBe(268435456)
   })
 })
