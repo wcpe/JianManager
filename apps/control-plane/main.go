@@ -1365,6 +1365,9 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 	gitOpsManifestSvc := gitops.NewManifestService(db, gitOpsSvc, gitOpsWorkspaceSvc)
 	deliverySvc.SetDriftSampler(gitOpsImportDriftSvc.SampleDrift)
 	// GitOps 交付只从已验证清单绑定的不可变提交解析正文，禁止回读运行目录或接受客户端正文。
+	deliverySvc.SetPluginExecutor(func(ctx context.Context, actor uint, manifestID, digest string, target uint) (gitops.PluginReceipt, error) {
+		return gitOpsManifestSvc.DeliverPlugins(ctx, pool, actor, manifestID, digest, target)
+	})
 	deliverySvc.SetContentResolver(func(ctx context.Context, manifestID string, targetID uint, path string) ([]byte, error) {
 		return gitOpsManifestSvc.ResolveContent(ctx, manifestID, targetID, path)
 	})

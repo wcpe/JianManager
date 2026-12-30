@@ -14,7 +14,9 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
+	"github.com/wcpe/JianManager/internal/controlplane/gitops"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/platform/pluginconfig"
 )
 
 const TaskKindGitOpsDelivery = "gitops_delivery"
@@ -138,6 +140,7 @@ type DeliveryService struct {
 	audit     *AuditService
 	files     DeliveryFileAdapter
 	resolve   DeliveryContentResolver
+	plugins   PluginDeliveryExecutor
 	sample    func(context.Context, uint, uint) (uint, error)
 	devMode   bool
 	now       func() time.Time
@@ -570,6 +573,12 @@ func (s *DeliveryService) Execute(id uint) error {
 			s.failTarget(id, target.ID, "prepare", ErrDeliveryManifestChanged.Error())
 			continue
 		}
+		if pluginItems(items) {
+			if err := s.executePluginTarget(batch, target, items); err != nil {
+				return err
+			}
+			continue
+		}
 		exists := make(map[string]bool)
 		s.markStep(target.ID, "prepare", model.DeliveryStepRunning, "", "", "")
 		for _, item := range items {
@@ -879,4 +888,77 @@ func (s *DeliveryService) event(batchID uint, targetID *uint, kind string, paylo
 	if s.audit != nil {
 		s.audit.RecordSafe(userID, kind, "delivery_batch", strconv.FormatUint(uint64(batchID), 10), string(b), "")
 	}
+}
+
+// PluginDeliveryExecutor accepts a frozen manifest only. No raw node file
+// may go through the ordinary file management API.
+type PluginDeliveryExecutor func(context.Context, uint, string, string, uint) (gitops.PluginReceipt, error)
+
+func (s *DeliveryService) SetPluginExecutor(run PluginDeliveryExecutor) { s.plugins = run }
+
+func pluginItems(items []model.ReleaseManifestItem) bool {
+	for _, item := range items {
+		if strings.HasPrefix(strings.ToLower(item.Path), "plugins/") {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *DeliveryService) executePluginTarget(batch *model.DeliveryBatch, target model.DeliveryTarget, items []model.ReleaseManifestItem) error {
+	fail := func(step, code string) {
+		s.markStep(target.ID, step, model.DeliveryStepFailed, code, code, "")
+		s.failTarget(batch.ID, target.ID, step, code)
+	}
+	if s.plugins == nil {
+		fail("prepare", "PLUGIN_EXECUTOR_MISSING")
+		return nil
+	}
+	for _, item := range items {
+		if item.Kind != "config" || !pluginconfig.ValidPath(item.Path) {
+			fail("prepare", "PLUGIN_SCOPE_MISMATCH")
+			return nil
+		}
+	}
+	s.markStep(target.ID, "prepare", model.DeliveryStepSucceeded, "", "", "plugin_scope_checked")
+	if err := s.db.Model(batch).Update("state", model.DeliveryBatchApplying).Error; err != nil {
+		return err
+	}
+	s.markStep(target.ID, "apply", model.DeliveryStepRunning, "", "", "")
+	result, err := s.plugins(context.Background(), batch.CreatedBy, batch.ManifestID, batch.ManifestDigest, target.TargetID)
+	if err != nil {
+		fail("apply", string(gitops.ErrorCode(err)))
+		return nil
+	}
+	written := 0
+	for _, item := range items {
+		if result.Written[item.Path] {
+			written++
+		}
+	}
+	s.markStep(target.ID, "apply", model.DeliveryStepSucceeded, "", "", fmt.Sprintf("written:%d,unchanged:%d", written, len(items)-written))
+	if len(result.Digests) != len(items) {
+		fail("readback", "READBACK_FAILED")
+		return nil
+	}
+	for _, item := range items {
+		if result.Digests[item.Path] != item.Digest {
+			fail("readback", "READBACK_FAILED")
+			return nil
+		}
+		s.event(batch.ID, &target.ID, "delivery.file_readback", map[string]any{"path": item.Path, "digest": item.Digest, "instanceId": target.TargetID, "written": result.Written[item.Path]}, batch.CreatedBy)
+	}
+	if s.sample != nil {
+		if _, err := s.sample(context.Background(), batch.CreatedBy, target.TargetID); err != nil {
+			s.event(batch.ID, &target.ID, "delivery.sample_pending", map[string]any{"instanceId": target.TargetID}, batch.CreatedBy)
+		}
+	}
+	digest := deliveryFilesDigest(items)
+	s.markStep(target.ID, "readback", model.DeliveryStepSucceeded, "", "", digest)
+	s.markStep(target.ID, "activate", model.DeliveryStepSkipped, "", "", fmt.Sprintf("disk_written_pending_restart:%d", len(items)))
+	if err := s.db.Model(&model.DeliveryTarget{}).Where("id = ?", target.ID).Updates(map[string]any{"state": model.DeliveryTargetStateReadbackOK, "current_step": "", "last_error": "", "applied_digest": digest}).Error; err != nil {
+		return err
+	}
+	s.event(batch.ID, &target.ID, "delivery.target_readback", map[string]any{"files": len(items), "digest": digest, "activation": "disk_written_pending_restart", "backupId": result.BackupID}, batch.CreatedBy)
+	return nil
 }

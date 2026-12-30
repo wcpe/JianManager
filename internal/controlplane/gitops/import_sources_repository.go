@@ -218,6 +218,10 @@ func (s *ImportDriftService) confirmImport(ctx context.Context, batch model.GitO
 			SourceRevision: p.source.Revision, BranchPending: true, HeadCommit: p.source.Commit, HeadTree: p.source.Tree,
 			BaseCommit: p.source.Commit, BaseTree: p.source.Tree, State: "dirty", Revision: 1 + uint64(len(selected)),
 			RootPath: filepath.Join(workspaceRoot, fmt.Sprint(batch.OwnerID), uuid.NewString())}
+		// 插件来源只有确认回执。禁止把派生的节点规则当作声明提交回 Git。
+		if batch.SourceType == ImportSourcePluginGit {
+			ws.State = "clean"
+		}
 		if err := tx.Create(&ws).Error; err != nil {
 			return err
 		}
@@ -237,8 +241,10 @@ func (s *ImportDriftService) confirmImport(ctx context.Context, batch model.GitO
 			base, exists := p.files[e.TargetPath].texts[importSourceTarget]
 			file := model.GitOpsWorkspaceFile{WorkspaceID: ws.ID, Path: e.RepoPath, Content: text, Revision: 1,
 				BaseContent: base, BaseExists: exists}
-			if err := tx.Create(&file).Error; err != nil {
-				return err
+			if batch.SourceType != ImportSourcePluginGit {
+				if err := tx.Create(&file).Error; err != nil {
+					return err
+				}
 			}
 			mapping := model.GitOpsSourceMapping{BatchID: batch.ID, EntryID: e.ID, WorkspaceID: ws.ID, OwnerID: batch.OwnerID,
 				InstanceID: e.InstanceID, RepoPath: e.RepoPath, TargetPath: e.TargetPath, TargetKind: e.TargetKind, Environment: e.Environment,
@@ -250,7 +256,7 @@ func (s *ImportDriftService) confirmImport(ctx context.Context, batch model.GitO
 				Updates(map[string]any{"state": ImportStateConfirmed, "selected": true, "source_kind": kind, "source_hash": mapping.SourceHash, "size_bytes": len(text)})); err != nil {
 				return err
 			}
-			if e.InstanceID != 0 {
+			if e.InstanceID != 0 && batch.SourceType != ImportSourcePluginGit {
 				if err := r.setImportExpectation(mapping, text); err != nil {
 					return err
 				}

@@ -34,10 +34,12 @@ func registerGitOpsImportDrift(protected *gin.RouterGroup, svc *gitops.ImportDri
 	write.POST("/conflicts/:id/resolve", h.resolve)
 	collect.GET("/collection-allowlists/:instanceId", h.allowlist)
 	collect.POST("/collections", h.collect)
+	collect.POST("/plugins/impact", h.pluginImpact)
 	collect.GET("/collections/:id", h.history)
 	collect.GET("/drift", h.drift)
 	collect.POST("/drift/:instanceId/sample", h.sample)
 	managed := read.Group("", middleware.RequirePerm("instance.read"))
+	managed.POST("/managed-files/:instanceId/adopt-plugins", middleware.RequirePerm("workspace.write"), middleware.RequirePerm("instance.write"), h.adoptPlugins)
 	managed.POST("/managed-files/:instanceId/adopt", middleware.RequirePerm("workspace.write"), middleware.RequirePerm("instance.write"), h.adoptManagedFile)
 	managed.POST("/managed-files/:instanceId/release", middleware.RequirePerm("workspace.write"), middleware.RequirePerm("instance.write"), h.releaseManagedFile)
 	managed.GET("/managed-files/:instanceId", h.listManagedFiles)
@@ -379,6 +381,10 @@ func importAudit(audit *service.AuditService) gin.HandlerFunc {
 			action, target = "gitops.collection.create", "gitops_collection"
 		case "/api/v1/gitops/drift/:instanceId/sample":
 			action, target = "gitops.drift.sample", "instance"
+		case "/api/v1/gitops/plugins/impact":
+			action, target = "gitops.plugins.impact", "gitops_import"
+		case "/api/v1/gitops/managed-files/:instanceId/adopt-plugins":
+			action, target = "gitops.plugins.adopt", "instance"
 		case "/api/v1/gitops/managed-files/:instanceId/adopt":
 			action, target = "gitops.managed_file.adopt", "instance"
 		case "/api/v1/gitops/managed-files/:instanceId/release":
@@ -404,7 +410,7 @@ func gitopsImportError(c *gin.Context, err error) {
 		status = http.StatusBadRequest
 	case gitops.ErrConflictUnresolved, gitops.ErrCollectionInProgress, gitops.ErrRevisionConflict, gitops.ErrWorkspaceBusy:
 		status = http.StatusConflict
-	case gitops.ErrAllowlistViolation, gitops.ErrSensitivePath, gitops.ErrInvalidReference, gitops.ErrTopologyInvalid:
+	case gitops.ErrPluginConflict, gitops.ErrPluginMissing, gitops.ErrTargetUnsupported, gitops.ErrAllowlistViolation, gitops.ErrSensitivePath, gitops.ErrInvalidReference, gitops.ErrTopologyInvalid:
 		status = http.StatusUnprocessableEntity
 	case gitops.ErrWorkerUnavailable:
 		status = http.StatusBadGateway
@@ -414,4 +420,42 @@ func gitopsImportError(c *gin.Context, err error) {
 		return
 	}
 	c.JSON(status, gin.H{"error": code})
+}
+
+func (h importHandler) pluginImpact(c *gin.Context) {
+	var env, revision string
+	var ids []uint
+	if !decodeImportJSON(c, map[string]any{"environment": &env, "revision": &revision, "instanceIds": &ids}) || env == "" || !validImportEnvironment(env) || len(ids) == 0 || len(ids) > 64 || !validImportIDs(ids) {
+		gitopsImportError(c, gitops.ErrInvalidRequest)
+		return
+	}
+	if !h.checkTargets(c, ids) {
+		return
+	}
+	items, err := h.svc.PluginImpact(h.importContext(c), currentUserID(c), env, revision, ids)
+	if err != nil {
+		gitopsImportError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"items": items, "revision": revision, "environment": env})
+}
+func (h importHandler) adoptPlugins(c *gin.Context) {
+	id, ok := h.managedBodyInstanceParam(c)
+	if !ok {
+		return
+	}
+	var batchID uint
+	var entryIDs []uint
+	var sourceCommit string
+	if !decodeImportJSON(c, map[string]any{"batchId": &batchID, "entryIds": &entryIDs, "sourceCommit": &sourceCommit}) || batchID == 0 || batchID > math.MaxUint32 || len(entryIDs) == 0 || !validImportIDs(entryIDs) {
+		gitopsImportError(c, gitops.ErrInvalidRequest)
+		return
+	}
+	c.Set(importAuditTarget, c.Param("instanceId"))
+	out, err := h.svc.AdoptPluginFiles(h.importContext(c), currentUserID(c), id, batchID, entryIDs, sourceCommit)
+	if err != nil {
+		gitopsImportError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"items": out})
 }

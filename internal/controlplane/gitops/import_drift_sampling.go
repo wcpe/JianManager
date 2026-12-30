@@ -3,6 +3,7 @@ package gitops
 import (
 	"context"
 	"errors"
+	"github.com/wcpe/JianManager/internal/platform/pluginconfig"
 	"strconv"
 	"time"
 
@@ -81,6 +82,9 @@ func (s *ImportDriftService) sampleDriftPage(ctx context.Context, instanceID uin
 		if _, ok := readings[row.Path]; ok {
 			continue
 		}
+		if row.OwnerID == 0 && row.SourceType == managedGitSourceType && pluginconfig.ValidPath(row.Path) {
+			continue
+		}
 		if !gitopsconfig.SamplePath(row.Path) {
 			readings[row.Path] = driftReading{failure: sampleFailure{ErrAllowlistViolation, "allowlist_violation"}}
 			continue
@@ -101,6 +105,9 @@ func (s *ImportDriftService) sampleDriftPage(ctx context.Context, instanceID uin
 				readings[file.Path] = driftReading{hash: file.Sha256, semantic: file.SemanticSha256, generation: out.Generation}
 			}
 		}
+	}
+	if err := s.pluginDrift(ctx, instanceID, rows, readings); err != nil && failure == nil {
+		failure = err
 	}
 	if ctx.Err() != nil {
 		failure = sampleRPCFailure(ctx.Err())
@@ -253,7 +260,7 @@ func invalidDriftReason(row model.GitOpsDrift, now time.Time) string {
 		return "not_sampled"
 	case row.SampledAt.After(now) || !row.SampledAt.After(now.Add(-sampleFreshness)):
 		return "stale"
-	case !gitopsconfig.SamplePath(row.Path):
+	case !gitopsconfig.SamplePath(row.Path) && !(row.OwnerID == 0 && row.SourceType == managedGitSourceType && pluginconfig.ValidPath(row.Path)):
 		return "allowlist_violation"
 	case !sampleDigest.MatchString(row.ExpectedHash) || !sampleDigest.MatchString(row.ActualHash):
 		return "invalid_digest"

@@ -32,6 +32,8 @@ func (GitOpsImportBatch) TableName() string { return "gitops_import_batches" }
 
 // GitOpsImportEntry 只存各来源摘要和作用域，确认时从真实来源重读，预览不复制正文。
 type GitOpsImportEntry struct {
+	// 持久化字段名与来源，确认时重新计算，不缓存运行值。
+	PluginReview    string           `gorm:"type:text" json:"-"`
 	ID              uint             `gorm:"primaryKey" json:"id"`
 	BatchID         uint             `gorm:"not null;index;uniqueIndex:uniq_gitops_import_path" json:"batchId"`
 	InstanceID      uint             `gorm:"index" json:"instanceId,omitempty"`
