@@ -9,6 +9,7 @@ import { instanceQueryOptions, useInstance, useInstanceLifecyclePending, useStar
 import { useNodes } from '@/api/nodes'
 import { instanceLifecycleControls } from '@/lib/instances/instance-lifecycle-status'
 import { useOnlinePlayers } from '@/api/players'
+import { useInstanceMetrics } from '@/api/metrics'
 import { useTerminalToken } from '@/api/terminal'
 import { usePermissionsStore } from '@/stores/permissions'
 import { useConsoleHistory } from '@/lib/console/console-history'
@@ -23,6 +24,7 @@ export type TerminalPaneProps = Omit<
   TerminalPanePropsFull,
   | 'status'
   | 'instanceName'
+  | 'focusMetrics'
   | 'fetchToken'
   | 'onStartInstance'
   | 'isStarting'
@@ -47,6 +49,8 @@ export default function TerminalPane({ instanceId, ...rest }: TerminalPaneProps)
   const { t } = useTranslation()
   const client = useQueryClient()
   const { data: detail } = useInstance(instanceId)
+  // 专注视图沿用实例详情的指标缓存，不为隐藏面板或分屏追加轮询。
+  const { data: focusMetrics } = useInstanceMetrics(instanceId, false)
   const instance = detail?.id === instanceId ? detail : undefined
   const status = instance?.status ?? ''
   // 切换实例时不沿用上一台的确认框，即使两台都处于停机状态。
@@ -96,6 +100,7 @@ export default function TerminalPane({ instanceId, ...rest }: TerminalPaneProps)
         {...rest}
         status={status}
         instanceName={instance?.name}
+        focusMetrics={status === 'RUNNING' ? focusMetrics : undefined}
         fetchToken={fetchToken}
         onStartInstance={canStart ? () => setConfirmId(instanceId) : undefined}
         isStarting={startInstance.isPending}

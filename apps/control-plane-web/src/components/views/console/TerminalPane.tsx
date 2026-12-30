@@ -7,7 +7,7 @@ import { usePhoneScreen } from '@/lib/hooks/use-narrow-workspace'
 import { Button } from '@jianmanager/ui/components/button'
 import { cn } from '@jianmanager/ui'
 import { InstanceConsoleView, type ConsoleToolbarHandlers } from '@/components/views/console/InstanceConsoleView'
-import { ConsoleImmersiveMode } from '@/components/views/console/ConsoleImmersiveMode'
+import { ConsoleImmersiveMode, type ImmersiveMetricsBrief } from '@/components/views/console/ConsoleImmersiveMode'
 import { terminalSessionManager } from '@/lib/console/terminal-session-manager'
 import type { FetchTerminalCreds } from '@/lib/console/terminal-session-manager'
 import type { ConsoleHistoryState } from '@/lib/console/console-history'
@@ -91,6 +91,8 @@ export interface TerminalPaneProps {
   status?: string
   /** 实例名（面包屑展示；缺省回退 `#id`）。 */
   instanceName?: string
+  /** 实例页已经取得的读数，仅用于单实例专注模式。 */
+  focusMetrics?: ImmersiveMetricsBrief
   /** 
    * 现取一次性终端凭据（应用侧 `useTerminalToken` + refetch）。
    * 每次连接前现取：一次性 token 首连即被消费失效，复用会 401。
@@ -135,6 +137,7 @@ export function TerminalPane({
   onPaneFocus,
   status = '',
   instanceName,
+  focusMetrics,
   fetchToken,
   onStartInstance,
   isStarting = false,
@@ -318,7 +321,10 @@ export function TerminalPane({
           key={instanceId}
           initialInstanceId={instanceId}
           hostInstanceId={instanceId}
-          usePaneData={() => ({ instance: { id: instanceId, name: instanceName ?? '#' + instanceId, status } })}
+          usePaneData={() => ({
+            instance: { id: instanceId, name: instanceName || `#${instanceId}`, status },
+            metrics: focusMetrics,
+          })}
           terminalTheme={themeId}
           onExit={() => setImmersive(false)}
           onNotify={onNotify}
