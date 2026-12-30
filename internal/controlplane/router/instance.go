@@ -1,6 +1,7 @@
 package router
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strconv"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/wcpe/JianManager/internal/controlplane/middleware"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
 )
@@ -871,6 +873,12 @@ func (h *InstanceHandler) Metrics(c *gin.Context) {
 
 	metrics, err := h.instanceSvc.GetMetricsWithObservedRegions(c.Request.Context(), id, c.Query("observedRegions") == "true")
 	if err != nil {
+		// 切换到其他实例或页签时，浏览器会撤销未完成的指标请求。
+		// 区分客户端离开和节点超时，仍在等待的客户端应收到真实的错误。
+		if c.Request.Context().Err() == context.Canceled {
+			c.AbortWithStatus(middleware.StatusClientClosedRequest)
+			return
+		}
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "METRICS_UNAVAILABLE", "message": "无法获取指标"})
 		return
 	}

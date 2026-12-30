@@ -3,6 +3,7 @@ package router
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -112,4 +113,42 @@ func TestInstanceMetrics_ObservedRegionsAuthorizationAndOptIn(t *testing.T) {
 	require.Equal(t, "not_folia", body["observedRegionsFreshness"])
 	require.Equal(t, false, body["observedRegionsAvailable"])
 	require.Equal(t, 19.5, body["tps"])
+}
+
+type interruptedMetricsWorker struct {
+	workerpb.WorkerServiceClient
+	cancelCaller context.CancelFunc
+}
+
+func (w *interruptedMetricsWorker) GetInstanceMetrics(context.Context, *workerpb.GetInstanceMetricsRequest, ...grpc.CallOption) (*workerpb.GetInstanceMetricsResponse, error) {
+	if w.cancelCaller != nil {
+		w.cancelCaller()
+	}
+	return nil, context.Canceled
+}
+
+func TestInstanceMetricsClientCancellation(t *testing.T) {
+	db := setupTestDB(t)
+	pool := cpgrpc.NewClientPool()
+	r := setupTestRouterWithPool(db, pool)
+	token := getAdminToken(t, r)
+	node := createTestNode(t, db)
+	inst := model.Instance{Name: "metrics-test", NodeID: node.ID, Type: model.InstanceTypeGeneric, Status: model.InstanceStatusRunning}
+	require.NoError(t, db.Create(&inst).Error)
+	path := "/api/v1/instances/" + itoa(inst.ID) + "/metrics"
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	worker := &interruptedMetricsWorker{cancelCaller: cancel}
+	pool.SetWorkerClientForTest(node.UUID, worker)
+	q := httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil)
+	q.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, q)
+	require.Equal(t, 499, w.Code, "浏览器离开页面取消查询，不应报告节点故障")
+	require.Empty(t, w.Body.String())
+	// 即使底层返回相同错误，只要客户端仍在等待，就要保留 503。
+	worker.cancelCaller = nil
+	live := makeRequest(r, http.MethodGet, path, nil, token)
+	require.Equal(t, http.StatusServiceUnavailable, live.Code)
+	require.Contains(t, live.Body.String(), "METRICS_UNAVAILABLE")
 }
