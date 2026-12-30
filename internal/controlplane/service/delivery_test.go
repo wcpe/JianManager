@@ -125,6 +125,48 @@ func TestDeliveryServiceExecutesRealFileAdapter(t *testing.T) {
 	require.GreaterOrEqual(t, events, int64(2))
 }
 
+func TestDeliveryServiceExecutesEveryManifestFileForTarget(t *testing.T) {
+	db := newDeliverySliceDB(t)
+	require.NoError(t, db.AutoMigrate(&model.ReleaseManifest{}, &model.ReleaseManifestItem{}, &model.ReleaseManifestTargetSnapshot{}, &model.DeliveryEvent{}))
+	bodies := map[string][]byte{"server.properties": []byte("motd=stable"), "config/paper-global.yml": []byte("settings:\n  enabled: true\n")}
+	hashes := map[string]string{}
+	for path, body := range bodies {
+		sum := sha256.Sum256(body)
+		hashes[path] = hex.EncodeToString(sum[:])
+	}
+	require.NoError(t, db.Create(&model.ReleaseManifest{ID: 11, Digest: "manifest-multi", State: "verified", CreatedBy: 1}).Error)
+	for path, digest := range hashes {
+		require.NoError(t, db.Create(&model.ReleaseManifestItem{ManifestID: 11, TargetID: 51, Kind: "config", Path: path, Digest: digest, Source: "test"}).Error)
+	}
+	require.NoError(t, db.Create(&model.ReleaseManifestTargetSnapshot{ManifestID: 11, TargetID: 51, SnapshotDigest: "snapshot", Authorized: true, Online: true, Status: "running", DriftState: "clean"}).Error)
+	files := &deliveryFakeFiles{content: map[string][]byte{"server.properties": []byte("old"), "config/paper-global.yml": []byte("old\n")}}
+	svc := NewDeliveryService(db, nil, nil)
+	svc.SetDevMode(true)
+	svc.SetFileAdapter(files)
+	svc.SetContentResolver(func(_ context.Context, _ string, _ uint, path string) ([]byte, error) { return bodies[path], nil })
+	batch, _, err := svc.Create(DeliveryInput{ManifestID: "11", TargetIDs: []uint{51}, Mode: "auto", IdempotencyKey: "exec-multi-1"}, 1)
+	require.NoError(t, err)
+	require.NoError(t, svc.Execute(batch.ID))
+	var target model.DeliveryTarget
+	require.NoError(t, db.Where("batch_id = ?", batch.ID).First(&target).Error)
+	require.Equal(t, model.DeliveryTargetStateActivated, target.State)
+	require.Equal(t, 2, files.writes)
+	require.Equal(t, 2, files.activates)
+	require.Equal(t, target.ExpectedDigest, target.AppliedDigest)
+	next, _, err := svc.Create(DeliveryInput{ManifestID: "11", TargetIDs: []uint{51}, Mode: "auto", IdempotencyKey: "exec-multi-2"}, 1)
+	require.NoError(t, err)
+	require.NoError(t, svc.Execute(next.ID))
+	require.Equal(t, 2, files.writes, "重复下发不能改写同内容文件")
+	var events []model.DeliveryEvent
+	require.NoError(t, db.Where("batch_id = ? AND kind = ?", next.ID, "delivery.file_readback").Find(&events).Error)
+	require.Len(t, events, 2)
+	for _, event := range events {
+		require.Contains(t, event.Payload, `"written":false`)
+	}
+	_, _, err = svc.Create(DeliveryInput{ManifestID: "11", TargetIDs: []uint{51}, Mode: "auto", IdempotencyKey: "other-owner"}, 2)
+	require.ErrorIs(t, err, ErrDeliveryManifestNotFound)
+}
+
 func TestDeliveryServiceApprovalStaleBlocksExecution(t *testing.T) {
 	db := newDeliverySliceDB(t)
 	require.NoError(t, db.AutoMigrate(&model.ReleaseManifest{}, &model.ReleaseManifestItem{}, &model.ReleaseManifestTargetSnapshot{}))
@@ -155,4 +197,48 @@ func TestDeliveryServiceReclaimPreviewRequiresDeliveredTarget(t *testing.T) {
 	require.True(t, preview.Eligible)
 	_, err = svc.ConfirmReclaim(preview.PreviewID, "confirm", "reclaim-idem", 1)
 	require.NoError(t, err)
+}
+
+type deliveryDiskOnly struct{ *deliveryFakeFiles }
+
+func (deliveryDiskOnly) ActivationReceipt() string { return "disk_written_pending_restart" }
+func TestDeliveryPushOnlyResamplesWithoutRuntimeClaim(t *testing.T) {
+	db := newDeliverySliceDB(t)
+	require.NoError(t, db.AutoMigrate(&model.ReleaseManifest{}, &model.ReleaseManifestItem{}, &model.ReleaseManifestTargetSnapshot{}, &model.DeliveryEvent{}, &model.Task{}))
+	body := []byte("motd=stable")
+	sum := sha256.Sum256(body)
+	digest := hex.EncodeToString(sum[:])
+	require.NoError(t, db.Create(&model.ReleaseManifest{ID: 10, Digest: "manifest", State: "verified", CreatedBy: 1}).Error)
+	require.NoError(t, db.Create(&model.ReleaseManifestItem{ManifestID: 10, TargetID: 31, Kind: "config", Path: "server.properties", Digest: digest, Source: "test"}).Error)
+	require.NoError(t, db.Create(&model.ReleaseManifestTargetSnapshot{ManifestID: 10, TargetID: 31, Authorized: true, Online: true}).Error)
+	files := deliveryDiskOnly{&deliveryFakeFiles{content: map[string][]byte{"server.properties": body}}}
+	svc := NewDeliveryService(db, NewTaskService(db), nil)
+	svc.SetDevMode(true)
+	svc.SetFileAdapter(files)
+	svc.SetContentResolver(func(context.Context, string, uint, string) ([]byte, error) { return body, nil })
+	sampled := 0
+	svc.SetDriftSampler(func(_ context.Context, actor, id uint) (uint, error) {
+		require.Equal(t, uint(1), actor)
+		require.Equal(t, uint(31), id)
+		sampled++
+		return id, nil
+	})
+	batch, _, err := svc.Create(DeliveryInput{ManifestID: "10", TargetIDs: []uint{31}, Mode: "auto", IdempotencyKey: "readback-only"}, 1)
+	require.NoError(t, err)
+	require.NoError(t, svc.Execute(batch.ID))
+	require.Equal(t, 1, sampled)
+	require.Zero(t, files.writes)
+	current, err := svc.Get(batch.ID)
+	require.NoError(t, err)
+	require.Equal(t, model.DeliveryBatchSucceeded, current.State)
+	var task model.Task
+	require.NoError(t, db.First(&task, "task_id = ?", current.TaskID).Error)
+	require.Equal(t, model.TaskStateSucceeded, task.State)
+	targets, _, err := svc.Targets(batch.ID, "", 1, 10)
+	require.NoError(t, err)
+	require.Len(t, targets, 1)
+	require.Equal(t, model.DeliveryTargetStateReadbackOK, targets[0].State)
+	steps, err := svc.Steps(batch.ID, targets[0].ID)
+	require.NoError(t, err)
+	require.Equal(t, model.DeliveryStepSkipped, steps[3].State)
 }

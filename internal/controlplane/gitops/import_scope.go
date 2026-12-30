@@ -78,10 +78,8 @@ func (s *ImportDriftService) GetCollectionScoped(ctx context.Context, ownerID ui
 	return out, nil
 }
 
-// ListDriftScoped 在分页前同时收敛操作员、当前实例集合和显式筛选。
-// 仅不限范围时传 nil；非 nil 空集合必须返回空页，不得省略范围谓词。
-func (s *ImportDriftService) ListDriftScoped(ctx context.Context, ownerID, instanceID uint, state, environment, cursor string, scope []uint) ([]DriftResponse, string, error) {
-	db := s.db.WithContext(ctx)
+// visibleDrift 统一手动采样、列表和发布门禁的可见行，受管文件只看共享读数。
+func visibleDrift(db *gorm.DB, ownerID uint) *gorm.DB {
 	q := db.Model(&model.GitOpsDrift{})
 	if managedFileTableAvailable(db) {
 		q = q.Where(`
@@ -94,6 +92,14 @@ func (s *ImportDriftService) ListDriftScoped(ctx context.Context, ownerID, insta
 	} else {
 		q = q.Where("owner_id = ?", ownerID)
 	}
+	return q
+}
+
+// ListDriftScoped 在分页前同时收敛操作员、当前实例集合和显式筛选。
+// 仅不限范围时传 nil；非 nil 空集合必须返回空页，不得省略范围谓词。
+func (s *ImportDriftService) ListDriftScoped(ctx context.Context, ownerID, instanceID uint, state, environment, cursor string, scope []uint) ([]DriftResponse, string, error) {
+	db := s.db.WithContext(ctx)
+	q := visibleDrift(db, ownerID)
 	if cursor != "" {
 		after, err := strconv.ParseUint(cursor, 10, 63)
 		if err != nil || after == 0 || strconv.FormatUint(after, 10) != cursor {

@@ -7,9 +7,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"gopkg.in/yaml.v3"
 	"gorm.io/gorm/clause"
+
+	"github.com/wcpe/JianManager/internal/controlplane/model"
 )
 
 const topologyLockPrefix = "topology-config-"
@@ -122,7 +123,7 @@ func topologySnapshot(i model.Instance) string {
 
 // TargetMatches 兼容既有发布快照。新配置锁还要校验不可伪造的实例内容摘要。
 func TargetMatches(lockID string, i model.Instance, snap model.ReleaseManifestTargetSnapshot) bool {
-	if !strings.HasPrefix(lockID, topologyLockPrefix) {
+	if !strings.HasPrefix(lockID, topologyLockPrefix) && !strings.HasPrefix(lockID, instanceConfigLockPrefix) {
 		return uint64(i.UpdatedAt.UnixNano()) == snap.InstanceRevision
 	}
 	return snap.TargetID == i.ID && snap.InstanceRevision == i.LifecycleRevision && snap.SnapshotDigest == topologySnapshot(i) &&

@@ -22,7 +22,9 @@ const (
 	MaxBytes = 4 << 20
 	// MaxDepth 按目录段计数，包含配置根目录。
 	MaxDepth = 8
-	// Properties 是唯一允许采集的根文件。
+	// Velocity 只允许在显式指定的代理采样中读取。
+	Velocity = "velocity.toml"
+	// Properties 是默认采集的根文件。
 	Properties = "server.properties"
 	// Directory 是唯一允许遍历的根目录。
 	Directory = "config"
@@ -69,7 +71,7 @@ func ValidPath(name string) bool {
 
 // SamplePath 将仓库路径进一步收窄为允许从运行实例读取的配置路径。
 func SamplePath(name string) bool {
-	if name == Properties {
+	if name == Properties || name == Velocity {
 		return true
 	}
 	return strings.HasPrefix(name, Directory+"/") && strings.Count(name, "/") <= MaxDepth && ValidPath(name) && !strings.Contains(strings.ToLower(name), "/logs/")

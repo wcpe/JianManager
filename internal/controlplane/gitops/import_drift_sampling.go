@@ -6,10 +6,11 @@ import (
 	"strconv"
 	"time"
 
+	"gorm.io/gorm"
+
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/platform/gitopsconfig"
 	"github.com/wcpe/JianManager/proto/workerpb"
-	"gorm.io/gorm"
 )
 
 // SampleDrift 同步采样该操作员管理的实例路径，返回真实实例编号，不创建占位任务。
@@ -24,10 +25,13 @@ func (s *ImportDriftService) SampleDrift(ctx context.Context, ownerID, instanceI
 }
 
 func (r repository) sampleRows(ownerID, instanceID, after uint, due *time.Time) ([]model.GitOpsDrift, error) {
-	q := r.db.Where("owner_id = ? AND instance_id = ? AND id > ?", ownerID, instanceID, after)
-	if due != nil {
-		q = samplesDue(q, *due)
+	q := r.db.Model(&model.GitOpsDrift{})
+	if due == nil {
+		q = visibleDrift(r.db, ownerID)
+	} else {
+		q = samplesDue(q.Where("owner_id = ?", ownerID), *due)
 	}
+	q = q.Where("instance_id = ? AND id > ?", instanceID, after)
 	var rows []model.GitOpsDrift
 	err := q.Order("id ASC").Limit(gitopsconfig.MaxFiles).Find(&rows).Error
 	return rows, err

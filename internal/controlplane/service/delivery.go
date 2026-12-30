@@ -56,10 +56,34 @@ type DeliveryFileAdapter interface {
 type DeliveryContentResolver func(context.Context, string, uint, string) ([]byte, error)
 
 // FileServiceDeliveryAdapter 把现有 FileService 接入交付执行。
-type FileServiceDeliveryAdapter struct{ files *FileService }
+type FileServiceDeliveryAdapter struct {
+	files             *FileService
+	activate          func(context.Context, uint, string) error
+	activationReceipt string
+}
 
 func NewFileServiceDeliveryAdapter(files *FileService) *FileServiceDeliveryAdapter {
 	return &FileServiceDeliveryAdapter{files: files}
+}
+
+// SetActivator wires the platform's honest activation policy. A nil activator
+// keeps the adapter in registration-only mode and refuses execution.
+func (a *FileServiceDeliveryAdapter) SetActivator(fn func(context.Context, uint, string) error) {
+	a.activate = fn
+}
+
+// SetActivationReceipt describes a successful delivery activation step. It is
+// intentionally separate from the error channel because push_only is a valid,
+// successful disk delivery that still awaits a future process restart.
+func (a *FileServiceDeliveryAdapter) SetActivationReceipt(receipt string) {
+	a.activationReceipt = strings.TrimSpace(receipt)
+}
+
+func (a *FileServiceDeliveryAdapter) ActivationReceipt() string {
+	if a == nil || a.activationReceipt == "" {
+		return "activated"
+	}
+	return a.activationReceipt
 }
 func (a *FileServiceDeliveryAdapter) CheckPath(_ context.Context, id uint, path string) (PathAccess, error) {
 	if a == nil || a.files == nil {
@@ -87,7 +111,7 @@ func (a *FileServiceDeliveryAdapter) WriteFile(_ context.Context, id uint, path 
 	if a == nil || a.files == nil {
 		return ErrDeliveryExecutionMissing
 	}
-	return a.files.WriteFile(id, path, content)
+	return a.files.writeFile(id, path, content, true)
 }
 func (a *FileServiceDeliveryAdapter) DeleteFile(_ context.Context, id uint, path string) error {
 	if a == nil || a.files == nil {
@@ -95,8 +119,11 @@ func (a *FileServiceDeliveryAdapter) DeleteFile(_ context.Context, id uint, path
 	}
 	return a.files.DeleteFile(id, path)
 }
-func (a *FileServiceDeliveryAdapter) Activate(context.Context, uint, string) error {
-	return ErrDeliveryActivationMissing
+func (a *FileServiceDeliveryAdapter) Activate(ctx context.Context, id uint, path string) error {
+	if a == nil || a.activate == nil {
+		return ErrDeliveryActivationMissing
+	}
+	return a.activate(ctx, id, path)
 }
 
 // ReclaimFile 只有具备可恢复暂存能力的适配器才能实现，普通 FileService 刻意拒绝直接删除。
@@ -111,6 +138,7 @@ type DeliveryService struct {
 	audit     *AuditService
 	files     DeliveryFileAdapter
 	resolve   DeliveryContentResolver
+	sample    func(context.Context, uint, uint) (uint, error)
 	devMode   bool
 	now       func() time.Time
 }
@@ -157,8 +185,20 @@ func deliveryPolicyDigest(manifest string, targets []uint, mode string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func deliveryFilesDigest(items []model.ReleaseManifestItem) string {
+	if len(items) == 1 {
+		return items[0].Digest
+	}
+	digests := make(map[string]string, len(items))
+	for _, item := range items {
+		digests[item.Path] = item.Digest
+	}
+	raw, _ := json.Marshal(digests)
+	return fmt.Sprintf("%x", sha256.Sum256(raw))
+}
+
 // validateManifest 校验清单存在、状态和目标条目，并返回冻结摘要和路径条目。
-func (s *DeliveryService) validateManifest(manifestID string, targets []uint) (string, map[uint]model.ReleaseManifestItem, error) {
+func (s *DeliveryService) validateManifest(manifestID string, targets []uint, actor uint) (string, map[uint][]model.ReleaseManifestItem, error) {
 	if !s.hasTable(&model.ReleaseManifest{}) {
 		return "", nil, nil
 	}
@@ -173,6 +213,9 @@ func (s *DeliveryService) validateManifest(manifestID string, targets []uint) (s
 		}
 		return "", nil, err
 	}
+	if manifest.CreatedBy != actor || actor == 0 {
+		return "", nil, ErrDeliveryManifestNotFound
+	}
 	if manifest.State != "verified" {
 		return "", nil, fmt.Errorf("%w：清单状态为 %s", ErrDeliveryManifestChanged, manifest.State)
 	}
@@ -180,14 +223,14 @@ func (s *DeliveryService) validateManifest(manifestID string, targets []uint) (s
 	if err := s.db.Where("manifest_id = ? AND target_id IN ? AND kind IN ?", manifest.ID, targets, []string{"config", "effective_config"}).Order("id asc").Find(&rows).Error; err != nil {
 		return "", nil, err
 	}
-	items := make(map[uint]model.ReleaseManifestItem, len(targets))
+	items := make(map[uint][]model.ReleaseManifestItem, len(targets))
 	for _, row := range rows {
-		if _, ok := items[row.TargetID]; !ok && row.Path != "" {
-			items[row.TargetID] = row
+		if row.Path != "" {
+			items[row.TargetID] = append(items[row.TargetID], row)
 		}
 	}
 	for _, target := range targets {
-		if _, ok := items[target]; !ok {
+		if len(items[target]) == 0 {
 			return "", nil, fmt.Errorf("%w：目标 %d 缺少清单条目", ErrDeliveryManifestChanged, target)
 		}
 	}
@@ -223,7 +266,7 @@ func (s *DeliveryService) Create(in DeliveryInput, userID uint) (*model.Delivery
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, false, err
 	}
-	manifestDigest, items, err := s.validateManifest(in.ManifestID, targets)
+	manifestDigest, items, err := s.validateManifest(in.ManifestID, targets, userID)
 	if err != nil {
 		return nil, false, err
 	}
@@ -241,8 +284,9 @@ func (s *DeliveryService) Create(in DeliveryInput, userID uint) (*model.Delivery
 		}
 		for _, targetID := range targets {
 			target := &model.DeliveryTarget{BatchID: batch.ID, TargetID: targetID, State: model.DeliveryTargetStatePending}
-			if item, ok := items[targetID]; ok {
-				target.ExpectedDigest = item.Digest
+			if targetItems := items[targetID]; len(targetItems) > 0 {
+				// 多文件摘要覆盖全部路径，单文件保留原有摘要。
+				target.ExpectedDigest = deliveryFilesDigest(targetItems)
 			}
 			if err := tx.Create(target).Error; err != nil {
 				return err
@@ -455,23 +499,31 @@ func (s *DeliveryService) failTarget(batchID, targetID uint, step, errText strin
 	s.event(batchID, &targetID, "delivery.target_failed", map[string]any{"step": step, "error": errText}, 0)
 }
 
-func (s *DeliveryService) itemForTarget(batchID, targetID uint) (model.ReleaseManifestItem, error) {
+// SetDriftSampler 让交付后的读数与手动采样共享 Worker 代次及失效规则。
+func (s *DeliveryService) SetDriftSampler(sample func(context.Context, uint, uint) (uint, error)) {
+	s.sample = sample
+}
+
+func (s *DeliveryService) itemsForTarget(batchID, targetID uint) ([]model.ReleaseManifestItem, error) {
 	var batch model.DeliveryBatch
 	if err := s.db.First(&batch, batchID).Error; err != nil {
-		return model.ReleaseManifestItem{}, err
+		return nil, err
 	}
 	if !s.hasTable(&model.ReleaseManifestItem{}) {
-		return model.ReleaseManifestItem{}, ErrDeliveryExecutionMissing
+		return nil, ErrDeliveryExecutionMissing
 	}
 	mid, err := strconv.ParseUint(batch.ManifestID, 10, 64)
 	if err != nil {
-		return model.ReleaseManifestItem{}, ErrDeliveryManifestNotFound
+		return nil, ErrDeliveryManifestNotFound
 	}
-	var item model.ReleaseManifestItem
-	if err := s.db.Where("manifest_id = ? AND target_id = ? AND kind IN ?", uint(mid), targetID, []string{"config", "effective_config"}).Order("id asc").First(&item).Error; err != nil {
-		return item, ErrDeliveryManifestChanged
+	var items []model.ReleaseManifestItem
+	if err := s.db.Where("manifest_id = ? AND target_id = ? AND kind IN ?", uint(mid), targetID, []string{"config", "effective_config"}).Order("id asc").Find(&items).Error; err != nil {
+		return nil, err
 	}
-	return item, nil
+	if len(items) == 0 {
+		return nil, ErrDeliveryManifestChanged
+	}
+	return items, nil
 }
 
 // Execute 执行未成功目标，已成功目标不会重复写入。
@@ -486,6 +538,11 @@ func (s *DeliveryService) Execute(id uint) error {
 	if batch.State == model.DeliveryBatchPending && !s.devMode {
 		return ErrDeliveryApprovalRequired
 	}
+	if s.tasks != nil && batch.TaskID != "" {
+		if err := s.tasks.MarkRunning(batch.TaskID); err != nil {
+			return err
+		}
+	}
 	if batch.State == model.DeliveryBatchPending || batch.State == model.DeliveryBatchApproved || batch.State == model.DeliveryBatchApplying {
 		batch.State = model.DeliveryBatchPreparing
 		if err := s.db.Save(batch).Error; err != nil {
@@ -497,75 +554,158 @@ func (s *DeliveryService) Execute(id uint) error {
 		return err
 	}
 	for _, target := range targets {
-		if target.State == model.DeliveryTargetStateActivated || target.State == model.DeliveryTargetStateSkipped {
+		if target.State == model.DeliveryTargetStateActivated || target.State == model.DeliveryTargetStateSkipped || (target.State == model.DeliveryTargetStateReadbackOK && target.CurrentStep == "") {
 			continue
 		}
-		item, itemErr := s.itemForTarget(id, target.TargetID)
+		items, itemErr := s.itemsForTarget(id, target.TargetID)
 		if itemErr != nil && s.files != nil {
 			s.failTarget(id, target.ID, "prepare", itemErr.Error())
 			continue
-		}
-		path := item.Path
-		if path == "" {
-			path = "manifest/" + batch.ManifestID
 		}
 		if s.files == nil || s.resolve == nil {
 			s.failTarget(id, target.ID, "prepare", ErrDeliveryExecutionMissing.Error())
 			continue
 		}
+		if target.ExpectedDigest != deliveryFilesDigest(items) {
+			s.failTarget(id, target.ID, "prepare", ErrDeliveryManifestChanged.Error())
+			continue
+		}
+		exists := make(map[string]bool)
 		s.markStep(target.ID, "prepare", model.DeliveryStepRunning, "", "", "")
-		access, stepErr := s.files.CheckPath(context.Background(), target.TargetID, path)
-		if stepErr != nil || (access.Exists && !access.Writable) {
-			if stepErr == nil {
-				stepErr = errors.New("目标文件不可写")
+		for _, item := range items {
+			path := item.Path
+			if path == "" {
+				path = "manifest/" + batch.ManifestID
 			}
-			s.markStep(target.ID, "prepare", model.DeliveryStepFailed, "PREPARE_FAILED", stepErr.Error(), "")
-			s.failTarget(id, target.ID, "prepare", stepErr.Error())
+			access, stepErr := s.files.CheckPath(context.Background(), target.TargetID, path)
+			exists[path] = access.Exists
+			if stepErr != nil || access.IsDir || (access.Exists && !access.Writable) {
+				if stepErr == nil {
+					stepErr = errors.New("目标文件不可写")
+				}
+				s.markStep(target.ID, "prepare", model.DeliveryStepFailed, "PREPARE_FAILED", stepErr.Error(), path)
+				s.failTarget(id, target.ID, "prepare", stepErr.Error())
+				items = nil
+				break
+			}
+		}
+		if items == nil {
 			continue
 		}
-		s.markStep(target.ID, "prepare", model.DeliveryStepSucceeded, "", "", "path_checked")
+		s.markStep(target.ID, "prepare", model.DeliveryStepSucceeded, "", "", "paths_checked")
 		_ = s.db.Model(&model.DeliveryTarget{}).Where("id = ?", target.ID).Updates(map[string]any{"state": model.DeliveryTargetStatePrepared, "current_step": "apply"}).Error
-		content, resolveErr := s.resolve(context.Background(), batch.ManifestID, target.TargetID, path)
-		if resolveErr != nil {
-			s.markStep(target.ID, "apply", model.DeliveryStepFailed, "CONTENT_UNAVAILABLE", resolveErr.Error(), "")
-			s.failTarget(id, target.ID, "apply", resolveErr.Error())
-			continue
-		}
 		batch.State = model.DeliveryBatchApplying
 		_ = s.db.Model(&model.DeliveryBatch{}).Where("id = ?", id).Update("state", batch.State).Error
+		applyFailed := false
+		writes := make(map[string][]byte)
 		s.markStep(target.ID, "apply", model.DeliveryStepRunning, "", "", "")
-		if stepErr = s.files.WriteFile(context.Background(), target.TargetID, path, content); stepErr != nil {
-			s.markStep(target.ID, "apply", model.DeliveryStepFailed, "APPLY_FAILED", stepErr.Error(), "")
-			s.failTarget(id, target.ID, "apply", stepErr.Error())
-			continue
-		}
-		s.markStep(target.ID, "apply", model.DeliveryStepSucceeded, "", "", "written")
-		_ = s.db.Model(&model.DeliveryTarget{}).Where("id = ?", target.ID).Updates(map[string]any{"state": model.DeliveryTargetStateApplied, "current_step": "readback"}).Error
-		s.markStep(target.ID, "readback", model.DeliveryStepRunning, "", "", "")
-		actual, hashErr := s.files.HashFile(context.Background(), target.TargetID, path)
-		if hashErr != nil || (target.ExpectedDigest != "" && !strings.EqualFold(actual, target.ExpectedDigest)) {
-			if hashErr == nil {
-				hashErr = fmt.Errorf("读回摘要不匹配：期望 %s，实际 %s", target.ExpectedDigest, actual)
+		for _, item := range items {
+			body, err := s.resolve(context.Background(), batch.ManifestID, target.TargetID, item.Path)
+			if err != nil || fmt.Sprintf("%x", sha256.Sum256(body)) != item.Digest {
+				s.markStep(target.ID, "apply", model.DeliveryStepFailed, "CONTENT_UNAVAILABLE", ErrDeliveryManifestChanged.Error(), item.Path)
+				s.failTarget(id, target.ID, "apply", ErrDeliveryManifestChanged.Error())
+				applyFailed = true
+				break
 			}
-			s.markStep(target.ID, "readback", model.DeliveryStepFailed, "READBACK_FAILED", hashErr.Error(), actual)
-			s.failTarget(id, target.ID, "readback", hashErr.Error())
+			// 已是期望版本则只做读回，避免重复改写运行文件。
+			if !exists[item.Path] {
+				writes[item.Path] = body
+				continue
+			}
+			actual, err := s.files.HashFile(context.Background(), target.TargetID, item.Path)
+			if err != nil {
+				s.markStep(target.ID, "apply", model.DeliveryStepFailed, "HASH_FAILED", err.Error(), item.Path)
+				s.failTarget(id, target.ID, "apply", err.Error())
+				applyFailed = true
+				break
+			}
+			if actual != item.Digest {
+				writes[item.Path] = body
+			}
+		}
+		if applyFailed {
 			continue
 		}
-		s.markStep(target.ID, "readback", model.DeliveryStepSucceeded, "", "", actual)
-		_ = s.db.Model(&model.DeliveryTarget{}).Where("id = ?", target.ID).Updates(map[string]any{"state": model.DeliveryTargetStateReadbackOK, "current_step": "activate", "applied_digest": actual}).Error
+		for _, item := range items {
+			content, changed := writes[item.Path]
+			if !changed {
+				continue
+			}
+			if stepErr := s.files.WriteFile(context.Background(), target.TargetID, item.Path, content); stepErr != nil {
+				s.markStep(target.ID, "apply", model.DeliveryStepFailed, "APPLY_FAILED", stepErr.Error(), item.Path)
+				s.failTarget(id, target.ID, "apply", stepErr.Error())
+				applyFailed = true
+				break
+			}
+		}
+		if applyFailed {
+			continue
+		}
+		s.markStep(target.ID, "apply", model.DeliveryStepSucceeded, "", "", fmt.Sprintf("written:%d,unchanged:%d", len(writes), len(items)-len(writes)))
+		_ = s.db.Model(&model.DeliveryTarget{}).Where("id = ?", target.ID).Updates(map[string]any{"state": model.DeliveryTargetStateApplied, "current_step": "readback"}).Error
+		readbackFailed := false
+		filesDigest := deliveryFilesDigest(items)
+		s.markStep(target.ID, "readback", model.DeliveryStepRunning, "", "", "")
+		for _, item := range items {
+			path := item.Path
+
+			actual, hashErr := s.files.HashFile(context.Background(), target.TargetID, path)
+			if hashErr != nil || (item.Digest != "" && !strings.EqualFold(actual, item.Digest)) {
+				if hashErr == nil {
+					hashErr = fmt.Errorf("读回摘要不匹配：期望 %s，实际 %s", item.Digest, actual)
+				}
+				s.markStep(target.ID, "readback", model.DeliveryStepFailed, "READBACK_FAILED", hashErr.Error(), actual)
+				s.failTarget(id, target.ID, "readback", hashErr.Error())
+				readbackFailed = true
+				break
+			}
+			s.event(id, &target.ID, "delivery.file_readback", map[string]any{"path": path, "digest": actual, "instanceId": target.TargetID, "written": writes[path] != nil}, batch.CreatedBy)
+
+		}
+		if readbackFailed {
+			continue
+		}
+		if s.sample != nil {
+			// 读回证明和漂移采样分别记账。并发采样若已占用实例，后续周期会重试。
+			if _, err := s.sample(context.Background(), batch.CreatedBy, target.TargetID); err != nil {
+				s.event(id, &target.ID, "delivery.sample_pending", map[string]any{"instanceId": target.TargetID}, batch.CreatedBy)
+			}
+		}
+		s.markStep(target.ID, "readback", model.DeliveryStepSucceeded, "", "", filesDigest)
+		_ = s.db.Model(&model.DeliveryTarget{}).Where("id = ?", target.ID).Updates(map[string]any{"state": model.DeliveryTargetStateReadbackOK, "current_step": "activate", "applied_digest": filesDigest}).Error
 		s.markStep(target.ID, "activate", model.DeliveryStepRunning, "", "", "")
-		if stepErr = s.files.Activate(context.Background(), target.TargetID, path); stepErr != nil {
-			s.markStep(target.ID, "activate", model.DeliveryStepFailed, "ACTIVATE_FAILED", stepErr.Error(), "")
-			s.failTarget(id, target.ID, "activate", stepErr.Error())
+		for _, item := range items {
+			if stepErr := s.files.Activate(context.Background(), target.TargetID, item.Path); stepErr != nil {
+				s.markStep(target.ID, "activate", model.DeliveryStepFailed, "ACTIVATE_FAILED", stepErr.Error(), item.Path)
+				s.failTarget(id, target.ID, "activate", stepErr.Error())
+				applyFailed = true
+				break
+			}
+		}
+		if applyFailed {
 			continue
 		}
-		s.markStep(target.ID, "activate", model.DeliveryStepSucceeded, "", "", "activated")
+		receipt := "activated"
+		if described, ok := s.files.(interface{ ActivationReceipt() string }); ok {
+			receipt = described.ActivationReceipt()
+		}
+		if receipt == "disk_written_pending_restart" {
+			s.markStep(target.ID, "activate", model.DeliveryStepSkipped, "", "", fmt.Sprintf("%s:%d", receipt, len(items)))
+			if err := s.db.Model(&model.DeliveryTarget{}).Where("id = ?", target.ID).Updates(map[string]any{"state": model.DeliveryTargetStateReadbackOK, "current_step": ""}).Error; err != nil {
+				return err
+			}
+			s.event(id, &target.ID, "delivery.target_readback", map[string]any{"files": len(items), "digest": filesDigest, "activation": receipt}, batch.CreatedBy)
+			continue
+		}
+		s.markStep(target.ID, "activate", model.DeliveryStepSucceeded, "", "", fmt.Sprintf("%s:%d", receipt, len(items)))
 		_ = s.db.Model(&model.DeliveryTarget{}).Where("id = ?", target.ID).Updates(map[string]any{"state": model.DeliveryTargetStateActivated, "current_step": ""}).Error
-		s.event(id, &target.ID, "delivery.target_activated", map[string]any{"path": path, "digest": actual}, batch.CreatedBy)
+		s.event(id, &target.ID, "delivery.target_activated", map[string]any{"files": len(items), "digest": filesDigest, "activation": receipt}, batch.CreatedBy)
 	}
 	var failed, pending, skipped int64
 	s.db.Model(&model.DeliveryTarget{}).Where("batch_id = ? AND state = ?", id, model.DeliveryTargetStateFailed).Count(&failed)
-	s.db.Model(&model.DeliveryTarget{}).Where("batch_id = ? AND state IN ?", id, []model.DeliveryTargetState{model.DeliveryTargetStatePending, model.DeliveryTargetStatePrepared, model.DeliveryTargetStateApplied, model.DeliveryTargetStateReadbackOK}).Count(&pending)
+	if err := s.db.Model(&model.DeliveryTarget{}).Where("batch_id = ? AND (state IN ? OR (state = ? AND current_step <> ''))", id, []model.DeliveryTargetState{model.DeliveryTargetStatePending, model.DeliveryTargetStatePrepared, model.DeliveryTargetStateApplied}, model.DeliveryTargetStateReadbackOK).Count(&pending).Error; err != nil {
+		return err
+	}
 	s.db.Model(&model.DeliveryTarget{}).Where("batch_id = ? AND state = ?", id, model.DeliveryTargetStateSkipped).Count(&skipped)
 	final := model.DeliveryBatchSucceeded
 	if failed > 0 || skipped > 0 {
@@ -578,6 +718,18 @@ func (s *DeliveryService) Execute(id uint) error {
 		return err
 	}
 	s.event(id, nil, "delivery.finished", map[string]any{"state": final, "failed": failed, "pending": pending, "skipped": skipped}, batch.CreatedBy)
+	if s.tasks != nil && batch.TaskID != "" {
+		switch final {
+		case model.DeliveryBatchSucceeded:
+			if err := s.tasks.MarkSucceeded(batch.TaskID, fmt.Sprintf("批次 %d 的 %d 台实例文件均已读回", id, len(targets))); err != nil {
+				return err
+			}
+		case model.DeliveryBatchFailed:
+			if err := s.tasks.MarkFailed(batch.TaskID, "交付存在失败或跳过目标"); err != nil {
+				return err
+			}
+		}
+	}
 	if final == model.DeliveryBatchFailed {
 		return fmt.Errorf("交付存在失败或跳过目标")
 	}
@@ -609,10 +761,15 @@ func (s *DeliveryService) ReclaimPreview(manifestID string, targetID uint) (*Rec
 	}
 	preview := &ReclaimPreview{PreviewID: uuid.New().String(), ManifestID: manifestID, TargetID: targetID, Eligible: target.State == model.DeliveryTargetStateActivated, Digest: target.AppliedDigest}
 	if preview.Eligible {
-		if item, itemErr := s.itemForTarget(target.BatchID, targetID); itemErr == nil {
-			preview.Path = item.Path
+		if items, itemErr := s.itemsForTarget(target.BatchID, targetID); itemErr == nil && len(items) > 0 {
+			if len(items) != 1 {
+				preview.Eligible = false
+				preview.Reason = "多个文件不能按单一路径撤管"
+				return preview, nil
+			}
+			preview.Path = items[0].Path
 			if preview.Digest == "" {
-				preview.Digest = item.Digest
+				preview.Digest = items[0].Digest
 			}
 		}
 		if s.files != nil && preview.Path != "" {

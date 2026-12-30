@@ -1801,6 +1801,12 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 | `GET /api/v1/gitops/topology/approvals/:id/preview` | 复核人持有 `approval.decide`，参数为待审批单 ID | 200，复算差异并核对审批冻结摘要 |
 | `POST /api/v1/approvals/:id/approve` 或 `/reject` | 默认由拥有 `approval.decide` 的另一位用户人工操作，首次非生产发布的管理员逐单授权见下文 | 沿用审批中心，执行结果由 `GET /api/v1/approvals/:id` 查询 |
 
+实例目录导入使用 `POST /api/v1/gitops/imports/preview`。请求指定 `sourceType=instance_git`、`sourceId`、当前绑定提交 `revision`、`environment` 和 `instanceId`。JM 根据实例名称定位 `environments/<env>/instances/<name>/instance.yaml`。实例需要匹配的 `environment` 和 `namespace` 标签，代理还要有 `platform:velocity`。角色、目录、端口或允许清单不匹配时拒绝导入。后端仅读取 `files/server.properties` 和 `files/config/` 下的允许文件，代理只读取 `files/velocity.toml`。此来源不与旧配置层、类型或采集批次混用。
+
+同一来源、实例路径与文件摘要未变时，新提交重新确认并接管会在原记录上推进版本，随后由 Worker 重新采样。只交付实例配置时，创建清单可省略 `artifactLockId`，服务端将绑定提交和已接管的精确文件集合。每个文件都会回读，内容一致时跳过写入。仅落盘时，目标停在 `readback_ok`，激活步骤标记为 `skipped`。
+
+预览和确认沿用实例权限校验。确认会生成工作区文件与漂移期望，接管仍需单独选择。代理文件只按明确路径回读，默认采集范围不变。不同实例的同名文件在发布清单中只关联自己的目标。
+
 拓扑导入可用 `POST /api/v1/gitops/imports/preview`，选择 `sourceType=topology_git` 并指定绑定 ID、当前提交和环境。只读取该环境目录内的拓扑声明，仍检查敏感内容、重复拓扑及环境归属。普通平铺文件导入用 `flat_git`。
 
 默认不允许申请人批准自己的拓扑单。单管理员维护时可在控制面本机配置 `beacon.topology-admin-reviews` 数组，每项包含 `namespace`、`ticket-id` 与预览返回的完整 `plan-digest`。仅限已列入发布白名单的 test 和 dev，且必须是首次从修订 0 发布至 1。该运维授权只能在服务启动时装配。部署人员应先逐单核对摘要，完成维护后清除配置。它不代替审批动作，仍需申请方以具备自审资格的平台管理员身份显式批准。审批和执行均复核权限、票据和计划，审计标记 `selfReview`。生产、后续修订和回滚保留独立复核，令牌不能作出审批决定。

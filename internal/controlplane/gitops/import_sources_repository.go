@@ -36,6 +36,12 @@ func (r repository) verifyImportInputs(p *importPlan) error {
 	if src.GitOpsBinding != p.source.GitOpsBinding || src.Commit != p.source.Commit || src.Tree != p.source.Tree {
 		return ErrSourceChanged
 	}
+	if p.instance != nil {
+		current, err := instanceBinding(r.db, p.batch.InstanceID, true)
+		if err != nil || current != *p.instance {
+			return ErrSourceChanged
+		}
+	}
 	if len(p.legacy) > 0 {
 		ids := make([]uint, 0, len(p.legacy))
 		for _, input := range p.legacy {
