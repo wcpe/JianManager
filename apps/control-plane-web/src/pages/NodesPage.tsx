@@ -1,10 +1,14 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import { usePageContext } from '@/lib/assistant/page-context'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
-import { CircleCheck, Cpu, HardDrive, MemoryStick, Plus, Search, Server, WifiOff, Wrench } from 'lucide-react'
-import type { LucideIcon } from 'lucide-react'
+import { Server } from 'lucide-react'
+import { usePermissionsStore } from '@/stores/permissions'
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@jianmanager/ui/components/dialog'
+import { ScrollableDialogBody, scrollableDialogContentClass } from '@jianmanager/ui/components/scrollable-dialog'
+import NodeListToolbar from '@/components/views/nodes/NodeListToolbar'
+import { NodeBatchBar, type NodeBatchAction } from '@/components/views/nodes/NodeBatchBar'
 import { useNodes, useSetNodeMaintenance, useDrainNode, useDeleteNode, useArchivedNodes, usePurgeArchivedNode, useNodeStartupProgress, type NodeInfo, type ArchivedNode } from '@/api/nodes'
 import type { NodeDeleteBlockedInstance } from '@/api/nodes'
 import { useInstanceAggregate, useInstanceSearch } from '@/api/instances'
@@ -25,10 +29,7 @@ import {
 } from '@/api/metrics'
 import type { ManagedProcessAction } from '@/lib/console/managed-process'
 import { Panel } from '@jianmanager/ui/components/panel'
-import { Input } from '@jianmanager/ui/components/input'
-import { StatCard } from '@jianmanager/ui/components/stat-card'
-import { SummaryChips, type SummaryChip } from '@jianmanager/ui/components/summary-chips'
-import { CardsGrid, DataPanelSkeleton, PageHeader, PageShell, ScopeBar, Segment, Segments } from '@jianmanager/ui/components/layout'
+import { CardsGrid, DataPanelSkeleton, PageShell } from '@jianmanager/ui/components/layout'
 import { type ChartSeries } from '@jianmanager/ui'
 import { summarizeNodes } from '@/lib/nodes/node-summary'
 import {
@@ -55,15 +56,14 @@ import AddNodeDialogContainer from '@/components/nodes/AddNodeDialogContainer'
 import DiagnosticsLogDialog from '@/components/logs/DiagnosticsLogDialog'
 import { Button } from '@jianmanager/ui/components/button'
 import { BlockedByInstancesDialog } from '@/components/views/nodes/BlockedByInstancesDialog'
-import { ArchivedNodeList, NodeCard } from '@/components/views/nodes/NodeListParts'
-import { NodeUsageKpiCard } from '@/components/views/nodes/NodeUsageKpiCard'
+import { ArchivedNodeList, NodeActionsMenu, NodeCard } from '@/components/views/nodes/NodeListParts'
 import { NodePaginationBar } from '@/components/views/nodes/NodeTable'
 import { NodeOverviewSection } from '@/components/views/nodes/NodeOverviewSection'
 import { NodeInstanceList, type NodeInstanceUsage } from '@/components/views/nodes/NodeInstanceList'
 import { NodeTable, type NodeSortKey, type NodeSortOrder } from '@/components/views/nodes/NodeTable'
-import { NodeRuntimeOverview } from '@/components/views/nodes/NodeRuntimeOverview'
 import { NodeSelector } from '@/components/views/nodes/NodeSelector'
 import { NodeConfigSection } from '@/components/views/nodes/NodeConfigSection'
+import { useListSearch } from '@/lib/hooks/use-list-search'
 import { useDynamicPageSize } from '@/lib/hooks/use-dynamic-page-size'
 import {
   NODE_TABLE_ROW_HEIGHT,
@@ -130,24 +130,37 @@ function readDetailTab(searchParams: URLSearchParams): DetailTab {
   return DETAIL_TABS.includes(tab as DetailTab) ? (tab as DetailTab) : 'overview'
 }
 
-
-
-
 export default function NodesPage() {
   const { t } = useTranslation()
   // 选中节点与激活分段均入 URL（可寻址）：`?node=<id>` 深链（命令面板跳转携带）、
   // `?tab=<DetailTab>` 激活分段（默认 overview 省略）；`?view=active|archive` 页面视图。
   const [searchParams, setSearchParams] = useSearchParams()
+  const latestSearch = useListSearch()
   const navigate = useNavigate()
+  const canManage = usePermissionsStore(state => state.hasPerm('node.manage'))
+  const canCreate = usePermissionsStore(state => state.hasPerm('instance.create'))
+  const [compact, setCompact] = useState(() => window.matchMedia?.('(max-width: 959px)').matches ?? false)
+  useEffect(() => {
+    const media = window.matchMedia?.('(max-width: 959px)')
+    if (!media) return
+    const changed = () => setCompact(media.matches)
+    media.addEventListener?.('change', changed)
+    return () => media.removeEventListener?.('change', changed)
+  }, [])
   const view = readNodesView(searchParams)
   const isArchive = view === 'archive'
   /** 切换活跃 / 归档；同时清掉页码与选中，避免带着活跃节点的 page/id 进归档视图。 */
   const setView = (next: NodesView) => {
-    const params = new URLSearchParams(searchParams)
+    const params = latestSearch()
     if (next === 'archive') params.set('view', 'archive')
     else params.delete('view')
     params.delete('page')
     params.delete('node')
+    params.delete('tab')
+    params.delete('sub')
+    params.delete('q')
+    params.delete('status')
+    setQuery('')
     setSearchParams(params, { replace: true })
   }
 
@@ -164,11 +177,11 @@ export default function NodesPage() {
       [contextNodeId, view],
     ),
   )
-  const { data: nodes, isLoading, isError: nodesError, refetch: refetchNodes } = useNodes({
+  const { data: nodes, isLoading, isFetching: fetchingNodes, isError: nodesError, refetch: refetchNodes } = useNodes({
     refetchInterval: 30_000,
     enabled: !isArchive,
   })
-  const { data: archivedNodes, isLoading: archivedLoading, isError: archivedError, refetch: refetchArchived } = useArchivedNodes({
+  const { data: archivedNodes, isLoading: archivedLoading, isFetching: fetchingArchive, isError: archivedError, refetch: refetchArchived } = useArchivedNodes({
     enabled: isArchive,
   })
   // 正在启动的 Worker 进度。单独取数——它们尚未注册，不在 nodes 列表里。
@@ -179,14 +192,33 @@ export default function NodesPage() {
   //
   // 归档视图用不到实例数（归档列表只显示名称/主机/下线时间），故按视图门控取数：
   // 原先无条件请求，切到「归档」仍照发一次 /instances/aggregate。
-  const { data: aggregate } = useInstanceAggregate(undefined, !isArchive)
+  const { data: aggregate, refetch: refreshAggregate } = useInstanceAggregate(undefined, !isArchive)
 
   const selectedId = (() => {
     const n = Number(searchParams.get('node'))
-    return Number.isFinite(n) && n > 0 ? n : null
+    return Number.isSafeInteger(n) && n > 0 ? n : null
   })()
   const tab = readDetailTab(searchParams)
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useState(() => searchParams.get('q') ?? '')
+  useEffect(() => {
+    let cancelled = false
+    queueMicrotask(() => { if (!cancelled) setQuery(latestSearch().get('q') ?? '') })
+    return () => { cancelled = true }
+  }, [latestSearch])
+  const setSearch = (next: string) => {
+    setQuery(next)
+    const params = latestSearch()
+    if (next) params.set('q', next)
+    else params.delete('q')
+    params.delete('page')
+    setSearchParams(params, { replace: true })
+  }
+  const returnToList = () => {
+    const params = latestSearch()
+    for (const key of ['node', 'tab', 'sub']) params.delete(key)
+    setSearchParams(params, { replace: true })
+  }
+  const [problems, setProblems] = useState<string[]>([])
   const [pending, setPending] = useState<PendingAction | null>(null)
   // 进程日志诊断抽屉的目标节点：null = 未打开。
   // 与「日志中心」严格分开：这里只看该 Worker 进程自身最近几行，不做检索。
@@ -202,13 +234,13 @@ export default function NodesPage() {
 
   // 选中节点写入 URL（保留当前 tab/view 等其它参数）。
   const setSelectedId = (id: number) => {
-    const next = new URLSearchParams(searchParams)
+    const next = latestSearch()
     next.set('node', String(id))
     setSearchParams(next)
   }
   // 切换激活分段写入 URL（默认 overview 省略，保持链接简洁）。
   const setTab = (next: DetailTab) => {
-    const params = new URLSearchParams(searchParams)
+    const params = latestSearch()
     if (next === 'overview') params.delete('tab')
     else params.set('tab', next)
     // 切走 runtime 时清掉 sub：否则下次回来会带着上一次的二级位置，
@@ -222,7 +254,7 @@ export default function NodesPage() {
   */
   const runtimeSub = readRuntimeSub(searchParams.get('sub'))
   const setRuntimeSub = (next: RuntimeSub) => {
-    const params = new URLSearchParams(searchParams)
+    const params = latestSearch()
     // 缺省子段（inventory）不写进 URL，保持链接简洁（与 tab 的处理一致）。
     if (next === 'inventory') params.delete('sub')
     else params.set('sub', next)
@@ -285,9 +317,10 @@ export default function NodesPage() {
    * 状态筛选（用户提出）。走 URL 与其他筛选保持一致：可分享、刷新保持。
    * 与搜索词是 AND 关系（见 filterNodes）。
    */
-  const statusFilter = (searchParams.get('status') as NodeStatusFilter | null) ?? 'all'
+  const rawStatus = searchParams.get('status')
+  const statusFilter: NodeStatusFilter = rawStatus === 'online' || rawStatus === 'offline' || rawStatus === 'maintenance' ? rawStatus : 'all'
   const setStatusFilter = (next: NodeStatusFilter) => {
-    const params = new URLSearchParams(searchParams)
+    const params = latestSearch()
     if (next === 'all') params.delete('status')
     else params.set('status', next)
     // 换筛选后回到第 1 页：否则可能停在一个已不存在于新结果集的页码上。
@@ -299,30 +332,32 @@ export default function NodesPage() {
    * 动态分页：页大小 = 表格当前「一屏能放几行」，翻页即换屏。
    * 固定行数在两种情况下都不对：节点少时容器铺满但只放两行；小屏时一页放不下要滚。
    */
-  const nodesTableRef = useRef<HTMLDivElement | null>(null)
+  const [tableContainer, setTableContainer] = useState<HTMLDivElement | null>(null)
   const dynamicPageSize = useDynamicPageSize({
-    containerRef: nodesTableRef,
+    container: tableContainer,
     // 行高与节点表的实际样式一致，避免自动分页按 33px 估算而出现滚动或空白。
-    rowHeight: NODE_TABLE_ROW_HEIGHT,
+    rowHeight: compact ? 60 : NODE_TABLE_ROW_HEIGHT,
     headerHeight: 36,
     footerHeight: 0,
   })
-  const sizeParam = Number(searchParams.get('size'))
+  const rawSize = Number(searchParams.get('size'))
+  const sizeParam = Number.isSafeInteger(rawSize) && rawSize > 0 && rawSize <= 100 ? rawSize : 0
   /*
     每页条数：URL 的 `size` 优先，缺省走「按可视行数自动」。
     手动选大小后写进 URL（可分享），选回「自动」即清掉参数——两条路径共用同一份派生逻辑。
   */
-  const pageSize = sizeParam || dynamicPageSize
+  const pageSize = sizeParam || (layout === 'list' ? dynamicPageSize : 12)
   const changePageSize = (size: number | null) => {
-    const params = new URLSearchParams(searchParams)
+    const params = latestSearch()
     if (size === null) params.delete('size')
     else params.set('size', String(size))
     params.delete('page')
     setSearchParams(params, { replace: true })
   }
-  const page = Math.max(1, Number(searchParams.get('page')) || 1)
+  const rawPage = Number(searchParams.get('page'))
+  const page = Number.isSafeInteger(rawPage) && rawPage > 0 ? rawPage : 1
   const setPage = (next: number) => {
-    const params = new URLSearchParams(searchParams)
+    const params = latestSearch()
     params.set('page', String(next))
     setSearchParams(params, { replace: true })
   }
@@ -333,21 +368,23 @@ export default function NodesPage() {
    * 走 URL（`?sort=&order=`）而不是组件 state：与服务器页一致，链接可分享、刷新不丢。
    * 只对列表视图有意义——卡片视图是「概览」而非「比较」，不做排序。
    */
-  const sortKey = (searchParams.get('sort') as NodeSortKey | null) ?? null
-  const sortOrder = (searchParams.get('order') as NodeSortOrder | null) ?? 'asc'
+  const rawSort = searchParams.get('sort')
+  const sortKey = rawSort && ['name', 'status', 'cpu', 'memory', 'disk', 'instances', 'attention'].includes(rawSort)
+    ? rawSort as NodeSortKey : null
+  const sortOrder: NodeSortOrder = searchParams.get('order') === 'desc' ? 'desc' : 'asc'
   const setSort = (key: NodeSortKey) => {
-    const next = new URLSearchParams(searchParams)
+    const next = latestSearch()
     // 再点同一列切换方向；换列时从升序开始（与表格惯例一致）。
-    if (sortKey === key && sortOrder === 'asc') next.set('order', 'desc')
+    if (next.get('sort') === key && next.get('order') !== 'desc') next.set('order', 'desc')
     else {
       next.set('sort', key)
       next.set('order', 'asc')
     }
-    if (sortKey !== key) next.set('sort', key)
+    next.delete('page')
     setSearchParams(next, { replace: true })
   }
   const setLayout = (next: NodesLayout) => {
-    const params = new URLSearchParams(searchParams)
+    const params = latestSearch()
     params.set('layout', next)
     setSearchParams(params, { replace: true })
     try {
@@ -433,43 +470,26 @@ export default function NodesPage() {
   // 有效选中（进入默认选第一个幽灵选中回退）：基于搜索后的 filtered 派生——
   // 未显式选中/选中项不在筛选结果内 → 回退筛选结果第一个；搜索无匹配 → null（右栏落空态，不留旧详情）。
   // 派生而非用 effect 同步 state（避免 set-state-in-effect 级联；selectedId 仍保留用户最后点选）。
-  const effectiveSelectedId = useMemo(() => {
-    const pool = isArchive ? filteredArchived : filtered
-    if (pool.length === 0) return null
-    if (selectedId !== null && pool.some((n) => n.id === selectedId)) return selectedId
-    // pool 非空（上方已排除空池），首个元素必存在；判空仅用于类型收窄。
-    return pool[0]?.id ?? null
-  }, [filtered, filteredArchived, isArchive, selectedId])
-  // 选中节点解析为实时列表对象（节点下线→回退第一个，右栏随轮询刷新而非陈旧快照）。
-  const selected = useMemo(
-    () => (isArchive ? null : resolveSelectedNode(filtered, effectiveSelectedId)),
-    [filtered, effectiveSelectedId, isArchive],
-  )
-  const selectedArchived = useMemo(() => {
-    if (!isArchive || effectiveSelectedId === null) return null
-    return filteredArchived.find((n) => n.id === effectiveSelectedId) ?? null
-  }, [filteredArchived, effectiveSelectedId, isArchive])
-
-
+  // 路由指定的节点是唯一操作目标。它可能因维护或掉线离开之前的筛选，绝不能改为第一台。
+  const selected = isArchive ? null : resolveSelectedNode(nodes ?? [], selectedId)
+  const selectedArchived = isArchive ? archivedNodes?.find(node => node.id === selectedId) : null
   const [maintenanceTarget, setMaintenanceTarget] = useState<NodeInfo | null>(null)
-  /*
-    批量操作：勾选的节点 id 集合。
-    放在页面层而不是表格里——卡片视图与表格视图共用同一份选择，
-    切视图时不会丢；批量操作条也只需要读这一份状态。
-  */
-  const [selectedNodeIds, setSelectedNodeIds] = useState<ReadonlySet<number>>(new Set())
-  const toggleRowSelect = (id: number) => {
-    setSelectedNodeIds((prev) => {
-      const next = new Set(prev)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
-      return next
-    })
+  const scope = JSON.stringify([view, selectedId, effectivePage, sizeParam, query, statusFilter, sortKey, sortOrder])
+  const [selection, setSelection] = useState<{ scope: string; ids: ReadonlySet<number> }>({ scope, ids: new Set() })
+  const selectedNodes = scope === selection.scope && canManage ? pagedNodes.filter(node => selection.ids.has(node.id)) : []
+  const selectedNodeIds = new Set(selectedNodes.map(node => node.id))
+  if (scope !== selection.scope || selection.ids.size !== selectedNodes.length) {
+    setSelection({ scope, ids: selectedNodeIds })
   }
-  /** 批量确认弹窗：记录要做哪种批量动作。 */
-  const [batchAction, setBatchAction] = useState<'maintenanceOn' | 'drain' | null>(null)
   const [batchRunning, setBatchRunning] = useState(false)
-
+  const busy = batchRunning || drain.isPending || del.isPending || purge.isPending || setMaintenance.isPending
+  const toggleRowSelect = (id: number) => {
+    if (busy) return
+    const ids = new Set(selectedNodeIds)
+    if (ids.has(id)) ids.delete(id)
+    else ids.add(id)
+    setSelection({ scope, ids })
+  }
   const runMaintenance = (node: NodeInfo, enabled: boolean) => {
     setMaintenance.mutate(
       { id: node.id, enabled },
@@ -489,26 +509,37 @@ export default function NodesPage() {
    * 串行还有一个好处：任意一台失败不影响其余，最后统一汇报成功/失败台数。
    * 后端没有节点级批量端点，这里也不新造——单节点接口的权限/审计照旧生效。
    */
-  const runBatch = async (action: 'maintenanceOn' | 'maintenanceOff' | 'drain') => {
-    const targets = (nodes ?? []).filter((n) => selectedNodeIds.has(n.id))
-    if (targets.length === 0) return
+  const runBatch = async (action: NodeBatchAction, targets: NodeInfo[]) => {
+    if (busy || !targets.length) return
     setBatchRunning(true)
-    let ok = 0
-    const failed: string[] = []
-    for (const node of targets) {
-      try {
-        if (action === 'drain') await drain.mutateAsync(node.id)
-        else await setMaintenance.mutateAsync({ id: node.id, enabled: action === 'maintenanceOn' })
-        ok += 1
-      } catch (e) {
-        const msg = (e as { response?: { data?: { message?: string } } })?.response?.data?.message
-        failed.push(`${node.name}${msg ? `：${msg}` : ''}`)
+    const failures: string[] = []
+    const failedIds = new Set<number>()
+    let stopped = 0
+    try {
+      for (const node of targets) {
+        try {
+          if (action === 'drain') {
+            const { data } = await drain.mutateAsync(node.id)
+            stopped += data.stoppedCount
+            if (data.failed.length) {
+              failedIds.add(node.id)
+              failures.push(node.name + ' · ' + t('nodes.drainPartial', { stopped: data.stoppedCount, failed: data.failed.length }), ...(data.errors ?? []))
+            }
+          } else {
+            await setMaintenance.mutateAsync({ id: node.id, enabled: action === 'maintenanceOn' })
+          }
+        } catch (err) {
+          const msg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message
+          failures.push(node.name + ' · ' + (msg || t('common.error')))
+          failedIds.add(node.id)
+        }
       }
+      setSelection(current => current.scope === scope ? { scope, ids: failedIds } : current)
+      if (failures.length) setProblems(failures)
+      else toast.success(action === 'drain' ? t('nodes.drainDone', { count: stopped }) : t('nodes.batchDone', { count: targets.length }))
+    } finally {
+      setBatchRunning(false)
     }
-    setBatchRunning(false)
-    setSelectedNodeIds(new Set())
-    if (failed.length === 0) toast.success(t('nodes.batchDone', { count: ok }))
-    else toast.error(t('nodes.batchPartial', { ok, failed: failed.length, detail: failed.slice(0, 3).join('；') }))
   }
 
   // 进入维护会中断新实例调度（不影响运行实例、可退出回退），故进入方向加二次确认；退出无害直接执行。
@@ -532,13 +563,17 @@ export default function NodesPage() {
     setPending(null)
     if (kind === 'drain') {
       drain.mutate(node.id, {
-        onSuccess: (res) => toast.success(t('nodes.drainDone', { count: res.data.stoppedCount })),
+        onSuccess: ({ data }) => {
+          if (data.failed.length) {
+            setProblems([node.name + ' · ' + t('nodes.drainPartial', { stopped: data.stoppedCount, failed: data.failed.length }), ...(data.errors ?? [])])
+          } else toast.success(t('nodes.drainDone', { count: data.stoppedCount }))
+        },
         onError: (e: Error & { response?: { data?: { message?: string } } }) =>
           toast.error(e?.response?.data?.message || t('common.error')),
       })
     } else {
       del.mutate({ id: node.id }, {
-        onSuccess: () => toast.success(t('nodes.deleted')),
+        onSuccess: () => { toast.success(t('nodes.deleted')); if (selectedId === node.id) returnToList() },
         onError: (e: Error & { response?: { status?: number; data?: { error?: string; message?: string; instances?: NodeDeleteBlockedInstance[] } } }) => {
           // 名下有实例被守卫拒绝 → 弹实例清单模态（离线节点内含强制下线入口）。
           if (e?.response?.status === 409 && e.response.data?.error === 'NODE_HAS_INSTANCES') {
@@ -557,7 +592,10 @@ export default function NodesPage() {
     const { node } = forcePending
     setForcePending(null)
     del.mutate({ id: node.id, force: true }, {
-      onSuccess: (res) => toast.success(t('nodes.forceDeleted', { count: res.data.instancesPurged })),
+      onSuccess: (res) => {
+          toast.success(t('nodes.forceDeleted', { count: res.data.instancesPurged }))
+          if (selectedId === node.id) returnToList()
+        },
       onError: (e: Error & { response?: { data?: { message?: string } } }) =>
         toast.error(e?.response?.data?.message || t('common.error')),
     })
@@ -571,7 +609,7 @@ export default function NodesPage() {
     purge.mutate(
       { id: node.id },
       {
-        onSuccess: () => toast.success(t('nodes.purged')),
+        onSuccess: () => { toast.success(t('nodes.purged')); if (selectedId === node.id) returnToList() },
         onError: (e: Error & { response?: { status?: number; data?: { error?: string; message?: string; instances?: NodeDeleteBlockedInstance[] } } }) => {
           if (e?.response?.status === 409 && e.response.data?.error === 'NODE_HAS_INSTANCES') {
             setPurgeConflict({ node, instances: e.response.data.instances ?? [] })
@@ -590,105 +628,16 @@ export default function NodesPage() {
     purge.mutate(
       { id: node.id, force: true },
       {
-        onSuccess: (res) => toast.success(t('nodes.forcePurged', { count: res.data.instancesPurged })),
+        onSuccess: (res) => {
+          toast.success(t('nodes.forcePurged', { count: res.data.instancesPurged }))
+          if (selectedId === node.id) returnToList()
+        },
         onError: (e: Error & { response?: { data?: { message?: string } } }) =>
           toast.error(e?.response?.data?.message || t('common.error')),
       },
     )
   }
 
-  const summaryChips: SummaryChip[] = [
-    { key: 'online', label: t('nodes.online'), count: summary.online, level: 'success', breathing: summary.online > 0 },
-    { key: 'offline', label: t('nodes.offline'), count: summary.offline, level: 'danger' },
-    { key: 'maintenance', label: t('nodes.maintenance'), count: summary.maintenance, level: 'warning' },
-  ]
-  const gauge = (pct: number | null) => (pct === null ? '--' : `${pct.toFixed(0)}%`)
-
-  /** 
-   * KPI 大卡片（用户要求「和服务器列表一样，顶部 KPI 大卡片」）。
-   *
-   * 与服务器页同一套 `StatCard` + auto-fit 网格：数字优先于文字——
-   * 「几台在跑、几台挂了、集群还剩多少资源」是进这页最先要回答的三个问题。
-   * 前四张点一下就按状态筛（与旧 SummaryChips 行为一致），后三张是集群资源水位，不可点。
-   */
-  const nodeStatCards: Array<{
-    key: string
-    label: string
-    value: string
-    tone: 'neutral' | 'success' | 'danger' | 'warning' | 'info'
-    icon: LucideIcon
-    /** 资源占用类卡片的百分比；状态类不传。 */
-    gauge?: number | null
-    hint?: string
-    onClick?: () => void
-    active?: boolean
-  }> = [
-    {
-      key: 'total',
-      label: t('nodes.total', '节点总数'),
-      value: summary.total.toLocaleString('zh-CN'),
-      tone: 'neutral',
-      icon: Server,
-      // 点「总数」= 取消状态筛选，回到全部（等价于服务器页的「全部」卡）。
-      onClick: () => setStatusFilter('all'),
-      active: statusFilter === 'all',
-    },
-    {
-      key: 'online',
-      label: t('nodes.online'),
-      value: summary.online.toLocaleString('zh-CN'),
-      tone: 'success',
-      icon: CircleCheck,
-      // 点 KPI 卡即按该状态筛（与服务器页 StatCard 同一手感）；再点一次取消。
-      onClick: () => setStatusFilter(statusFilter === 'online' ? 'all' : 'online'),
-      active: statusFilter === 'online',
-    },
-    {
-      key: 'offline',
-      label: t('nodes.offline'),
-      value: summary.offline.toLocaleString('zh-CN'),
-      tone: summary.offline > 0 ? 'danger' : 'neutral',
-      icon: WifiOff,
-      onClick: () => setStatusFilter(statusFilter === 'offline' ? 'all' : 'offline'),
-      active: statusFilter === 'offline',
-    },
-    {
-      key: 'maintenance',
-      label: t('nodes.maintenance'),
-      value: summary.maintenance.toLocaleString('zh-CN'),
-      tone: summary.maintenance > 0 ? 'warning' : 'neutral',
-      icon: Wrench,
-      onClick: () => setStatusFilter(statusFilter === 'maintenance' ? 'all' : 'maintenance'),
-      active: statusFilter === 'maintenance',
-    },
-    {
-      key: 'cpu',
-      label: t('nodes.avgCpu', '平均 CPU'),
-      value: gauge(summary.cpuPct),
-      tone: 'info',
-      icon: Cpu,
-      gauge: summary.cpuPct,
-      hint: t('nodes.avgCpuHint', '在线节点 CPU 使用率均值'),
-    },
-    {
-      key: 'mem',
-      label: t('nodes.avgMem', '平均内存'),
-      value: gauge(summary.memPct),
-      tone: 'info',
-      icon: MemoryStick,
-      gauge: summary.memPct,
-      hint: t('nodes.avgMemHint', '在线节点内存使用率均值'),
-    },
-    {
-      key: 'disk',
-      label: t('nodes.avgDisk', '平均磁盘'),
-      value: gauge(summary.diskPct),
-      tone: 'info',
-      icon: HardDrive,
-      gauge: summary.diskPct,
-      hint: t('nodes.avgDiskHint', '在线节点磁盘使用率均值'),
-    },
-  ]
   const listLoading = isArchive ? archivedLoading : isLoading
   /** 
    * 列表取数失败（同款纪律）：不判 `isError` 时失败会渲染成「暂无节点」空态，
@@ -696,426 +645,19 @@ export default function NodesPage() {
    * 错误态与空态必须分开，且给出重试入口（查询自带 30s 轮询，但显式重试更快）。
    */
   const listError = isArchive ? archivedError : nodesError
-  const retryList = () => void (isArchive ? refetchArchived() : refetchNodes())
+  const retryList = () => {
+    if (isArchive) void refetchArchived()
+    else { void refetchNodes(); void refreshAggregate() }
+  }
 
   // 阶段 6 页面重做（照原型 `nodesPage()`）：本页拆成**列表态**与**详情态**。
   //
   // 判据用 `selectedId` —— 它就是「URL 里有没有 node 参数」（null 即没有）。
   // 不能用 `effectiveSelectedId`：后者在无参数时会回退到第一个节点，
   // 那样列表态会错误地自动选中一个，用户以为进了详情。
-  if (selectedId === null) {
-    // flex 列 + min-h-0：让第三段（表格）用 `flex-1` 吃掉剩余高度，
-    // 这样表格是「铺满」的而不是「内容多高就多高、下面留白」。
-    return (
-      <PageShell variant="fixed" data-page="nodes" className="flex min-h-0 flex-col gap-3">
-        <PageHeader
-          title={t('nodes.title')}
-          description={t('nodes.subtitle')}
-          actions={
-            <Button onClick={() => setAddOpen(true)}>
-              <Plus className="size-4" />
-              {t('nodes.enroll.addNode')}
-            </Button>
-          }
-        />
-        {/* 作用域条：状态计数即本页范围入口（点它按状态筛）+ 本地搜索（原型同款，
-            搜索框在 scope-bar 内而不是页头操作区）。 */}
-        {/*
-          三段式（用户指定）：
-          ① 顶部 KPI 大卡片  ② 节点运行概览图  ③ 铺满的节点表格
-          原先是「一排 chip + 卡片网格」，2 个节点时页面约 62% 是空白。
-        */}
-        {/*
-          KPI 卡与下面的运行概览都统计**活跃节点**（归档时全为 0 或停在旧值），
-          在归档视图里显示会让人以为归档节点还在跑。归档只保留归档列表本身。
-        */}
-        {!isArchive && (
-        <div
-          role="group"
-          aria-label={t('nodes.summaryLabel', '节点概览')}
-          /* 
-            7 张卡一行排下：可用宽度约 1040px（1280 视口减侧栏与内边距），
-            (1040 - 6×gap 10) / 7 ≈ 139px。取 minmax(120px,1fr) 留余量——
-            原先写 130px 时第 7 张被挤到第二行，白吃掉整行高度。
-            窄屏由 auto-fit 自动降列，不会溢出。
-          */
-          className="grid gap-2.5 [grid-template-columns:repeat(auto-fit,minmax(120px,1fr))]"
-        >
-          {nodeStatCards.map((card) => (
-            <div key={card.key} data-testid={`nodes-kpi-${card.key}`} className="min-w-0">
-            {card.gauge !== undefined ? (
-              /* 资源占用：环形仪表替代裸百分比，弧长直接表达「离满还有多远」。 */
-              <NodeUsageKpiCard
-                label={card.label}
-                icon={card.icon}
-                value={card.gauge}
-                hint={card.hint ?? card.label}
-              />
-            ) : (
-              <StatCard
-                label={card.label}
-                value={card.value}
-                icon={<card.icon className="size-3.5" aria-hidden="true" />}
-                tone={card.tone}
-                className="h-full w-full"
-                {...(card.onClick ? { onClick: card.onClick, active: card.active } : {})}
-              />
-            )}
-            </div>
-          ))}
-        </div>
-        )}
-
-        {/* ② 节点运行概览：集群平均水位 + 各节点负载对比（零额外请求，见组件内注释）。 */}
-        {!isArchive && <NodeRuntimeOverview nodes={nodes ?? []} summary={summary} />}
-
-        <ScopeBar>
-          {/* 归档视图下列表是已下线节点，活跃汇总 chips 会误导，直接不显示。 */}
-          {!isArchive && <SummaryChips chips={summaryChips} />}
-          {/*
-            视图切换：列表（默认）/ 卡片。
-            列表是「比较与巡检」的视角（列对齐、一屏多行），卡片是「少量节点时看概览」。
-            选择写入 localStorage 并同步 URL，刷新与分享都保持。
-          */}
-          {/*
-            「异常优先」快捷开关（用户提出「节点多了要能快速定位问题」）：
-            一键把离线/维护/高负载排到最前，而不是让用户去表头里翻排序方向。
-            等价于 sort=attention&order=asc，URL 可分享。
-          */}
-          <Button
-            type="button"
-            variant={sortKey === 'attention' ? 'default' : 'outline'}
-            size="sm"
-            onClick={() => {
-              const params = new URLSearchParams(searchParams)
-              if (sortKey === 'attention') {
-                params.delete('sort')
-                params.delete('order')
-              } else {
-                params.set('sort', 'attention')
-                params.set('order', 'asc')
-              }
-              params.delete('page')
-              setSearchParams(params, { replace: true })
-            }}
-            aria-pressed={sortKey === 'attention'}
-            title={t('nodes.attentionSortHint', '把离线 / 维护中 / 高负载的节点排到最前')}
-          >
-            {t('nodes.attentionSort', '异常优先')}
-          </Button>
-
-          {/*
-            活跃 / 归档 切换：归档功能此前没有任何界面入口（只能手输 ?view=archive），
-            等于把「已下线节点 + 清理」藏成了隐藏功能。
-          */}
-          <Segments role="tablist" aria-label={t('nodes.viewSwitch')}>
-            <Segment active={!isArchive} onClick={() => setView('active')} role="tab" aria-selected={!isArchive}>
-              {t('nodes.viewActive')}
-            </Segment>
-            <Segment active={isArchive} onClick={() => setView('archive')} role="tab" aria-selected={isArchive}>
-              {t('nodes.viewArchive')}
-            </Segment>
-          </Segments>
-
-          <Segments role="tablist" aria-label={t('nodes.layoutSwitch', '视图切换')}>
-            <Segment active={layout === 'list'} onClick={() => setLayout('list')} role="tab" aria-selected={layout === 'list'}>
-              {t('nodes.layoutList', '列表')}
-            </Segment>
-            <Segment active={layout === 'card'} onClick={() => setLayout('card')} role="tab" aria-selected={layout === 'card'}>
-              {t('nodes.layoutCard', '卡片')}
-            </Segment>
-          </Segments>
-          <div className="relative ml-auto">
-            <Search className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              value={query}
-              onChange={(e) => {
-                setQuery(e.target.value)
-                // 搜索改了结果集，停在第 N 页很可能已越界 → 表格显示「暂无节点」，看着像没搜到。
-                setPage(1)
-              }}
-              placeholder={t('nodes.searchPlaceholder')}
-              aria-label={t('nodes.searchPlaceholder')}
-              className="h-8 w-56 pl-7"
-            />
-          </div>
-        </ScopeBar>
-        {/*
-          批量操作条：只勾选后才出现。动作限于「维护 / 排空」——
-          删除不提供批量入口（破坏性且需要逐台确认实例级联，不适合一把梭）。
-        */}
-        {!isArchive && selectedNodeIds.size > 0 && (
-          <div
-            className="flex flex-wrap items-center gap-2 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2 text-xs"
-            data-testid="nodes-batch-bar"
-          >
-            <span className="font-medium text-foreground">{t('nodes.batchSelected', { count: selectedNodeIds.size })}</span>
-            {/* 全选本页：36 台节点逐台勾选不现实；只选当前页，避免「全选」含义随筛选漂移。 */}
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={batchRunning}
-              onClick={() => setSelectedNodeIds((prev) => {
-                const next = new Set(prev)
-                for (const n of pagedNodes) next.add(n.id)
-                return next
-              })}
-            >
-              {t('nodes.batchSelectPage')}
-            </Button>
-            <div className="ml-auto flex flex-wrap items-center gap-1.5">
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={batchRunning}
-                onClick={() => setBatchAction('maintenanceOn')}
-              >
-                {t('nodes.batchMaintenanceOn')}
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={batchRunning}
-                onClick={() => void runBatch('maintenanceOff')}
-              >
-                {t('nodes.batchMaintenanceOff')}
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                className="text-destructive"
-                disabled={batchRunning}
-                onClick={() => setBatchAction('drain')}
-              >
-                {t('nodes.batchDrain')}
-              </Button>
-              <Button size="sm" variant="ghost" disabled={batchRunning} onClick={() => setSelectedNodeIds(new Set())}>
-                {t('nodes.batchClear')}
-              </Button>
-            </div>
-          </div>
-        )}
-
-        {/*正在启动的 Worker。放在列表之上，因为它解释「为什么列表里还没有这台机器」——
-            旧事故中 8m39s 的启动期里主控台完全看不到该节点，运维无从判断是没装好还是正在加载。 */}
-        {!isArchive && (
-          <NodeStartupProgressPanel items={startupProgress ?? []} loading={startupLoading} />
-        )}
-        {listLoading ? (
-          <DataPanelSkeleton />
-        ) : listError ? (
-          <NodeListErrorState onRetry={retryList} />
-        ) : isArchive ? (
-          /* 归档视图：只用归档列表（归档节点没有实时水位，卡片视图对它没有意义）。 */
-          <ArchivedNodeList
-            nodes={filteredArchived}
-            onOpen={(id) => setSelectedId(id)}
-            onPurge={(n) => setPurgeTarget(n)}
-            purging={purge.isPending}
-          />
-        ) : (
-          layout === 'card' ? (
-            <div className="flex min-h-0 flex-1 flex-col gap-2">
-            <div className="min-h-0 flex-1 overflow-auto">
-            <CardsGrid
-              className="min-h-0 flex-none items-start content-start overflow-visible"
-              style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 360px), 1fr))' }}
-              data-testid="nodes-cards-grid"
-            >
-
-              {pagedNodes.map((node) => (
-                <NodeCard
-                  key={node.id}
-                  node={node}
-                  instanceCount={instanceCountByNode.get(node.id) ?? 0}
-                  onOpen={() => setSelectedId(node.id)}
-                  selectable
-                  selected={selectedNodeIds.has(node.id)}
-                  onToggleSelect={toggleRowSelect}
-                />
-              ))}
-            </CardsGrid>
-            </div>
-            {/* 卡片视图同样分页：此前直接 map 全量，超过一页的节点被静默隐藏。 */}
-            <NodePaginationBar
-              page={effectivePage}
-              pageSize={pageSize}
-              total={sortedNodes.length}
-              loaded={pagedNodes.length}
-              onPageChange={setPage}
-              onPageSizeChange={changePageSize}
-              autoSize={!sizeParam}
-              pageOutOfRange={pageOutOfRange}
-            />
-            </div>
-          ) : (
-            <NodeTable
-              nodes={pagedNodes}
-              instanceCountByNode={instanceCountByNode}
-              sortKey={sortKey}
-              sortOrder={sortOrder}
-              onSort={setSort}
-              onOpen={(id) => setSelectedId(id)}
-              columnOrder={columnOrder}
-              columnWidths={columnWidths}
-              onReorderColumn={reorderColumn}
-              onColumnResize={resizeColumn}
-              onColumnResizeEnd={commitColumnWidths}
-              onResetColumnWidth={resetColumnWidth}
-              containerRef={nodesTableRef}
-              selectedIds={selectedNodeIds}
-              onToggleRow={toggleRowSelect}
-              emptyKind={filtered.length === 0 && (query.trim() !== '' || statusFilter !== 'all') ? 'noMatch' : 'noNodes'}
-              pagination={{
-                page: effectivePage,
-                pageSize,
-                total: sortedNodes.length,
-                onPageChange: setPage,
-                onPageSizeChange: changePageSize,
-                autoSize: !sizeParam,
-                pageOutOfRange,
-              }}
-            />
-          )
-        )}
-        <AddNodeDialogContainer open={addOpen} onClose={() => setAddOpen(false)} />
-
-      {/* 批量破坏性动作的二次确认：维护会中断新实例调度，排空会停掉节点上全部实例。 */}
-      <DangerConfirm
-        open={batchAction !== null}
-        title={batchAction === 'drain' ? t('nodes.batchDrainTitle') : t('nodes.batchMaintenanceTitle')}
-        description={
-          batchAction === 'drain'
-            ? t('nodes.batchDrainDesc', { count: selectedNodeIds.size })
-            : t('nodes.batchMaintenanceDesc', { count: selectedNodeIds.size })
-        }
-        confirmLabel={batchAction === 'drain' ? t('nodes.drain') : t('nodes.batchMaintenanceOn')}
-        scope="platform"
-        onConfirm={() => {
-          const action = batchAction
-          setBatchAction(null)
-          if (action) void runBatch(action)
-        }}
-        onCancel={() => setBatchAction(null)}
-      />
-      </PageShell>
-    )
-  }
-
-  return (
-    // 全量对齐：详情态双栏（左栏节点列表 + 右栏详情）改用布局层 PageShell 的 fixed 壳态
-    // ——固定视口、内部区域自行滚动，与列表态共用同一套留白与纵向节奏。
-    // 原为手写骨架：jm-page-stack + h-[calc(100vh-8.25rem)] 硬编码视口高度 + 自定 gap。
-    <PageShell variant="fixed" data-page="nodes" className="gap-3 lg:flex-row">
-      {/*
-        节点列表已从详情态移除（用户决定）：它与列表页功能重叠——
-        列表页有完整的筛选/排序/分页，这里再放一份只有名字+状态点的列表，
-        等于同一批数据展示两遍，还占掉内容区约 288px。
-        切换节点改为顶部下拉选择器（见 NodeDetailPane 的 nodeSelector 插槽），
-        与云控制台「先选目标、再看详情」的动线一致。
-      */}
-
-      {/* 右栏：活跃详情 / 归档只读详情 */}
-      {/* 阶段 6 第二步：详情态改用 PageShell 的 tool 变体。
-          它原是裸 <section>——那时左栏列表与它同处一个 flex-row；两态分离后右栏独占整页，
-          滚动收口到它自身（tool 变体是 gap-0 p-0，不叠加默认留白）。 */}
-      <PageShell variant="tool" className="min-h-0 min-w-0 flex-1 overflow-y-auto">
-        {isArchive ? (
-          selectedArchived ? (
-            <ArchivedNodeDetailPane
-              key={selectedArchived.id}
-              node={selectedArchived}
-              onPurge={() => setPurgeTarget(selectedArchived)}
-              purging={purge.isPending}
-              onNavigate={navigate}
-              /* 归档节点之间也要能直接切换：下拉数据用归档列表，不能用活跃节点。 */
-              nodeSelector={
-                <NodeSelector
-                  nodes={filteredArchived}
-                  selectedId={selectedArchived.id}
-                  onSelect={(id) => setSelectedId(id)}
-                />
-              }
-            />
-          ) : (
-            <div className="grid h-full place-items-center rounded-lg border border-dashed bg-card/50 shadow-soft">
-              <div className="flex flex-col items-center gap-2 text-center text-muted-foreground">
-                <Server className="size-8 opacity-40" />
-                <p className="text-sm">{t('nodes.archiveSelectHint')}</p>
-              </div>
-            </div>
-          )
-        ) : selected ? (
-          <NodeDetailPane
-            key={selected.id}
-            node={selected}
-            instanceCount={instanceCountByNode.get(selected.id) ?? 0}
-            tab={tab}
-            onTab={setTab}
-            onToggleMaintenance={() => toggleMaintenance(selected)}
-            onDrain={() => setPending({ kind: 'drain', node: selected })}
-            onDelete={() => setPending({ kind: 'delete', node: selected })}
-            onShowDiagnostics={() => setDiagnosticsNode(selected)}
-            onNavigate={navigate}
-            /* 顶部下拉选择器替代原左栏列表：切换节点不必退回列表页。 */
-            nodeSelector={
-              <NodeSelector
-                nodes={nodes ?? []}
-                selectedId={selected.id}
-                onSelect={(id) => setSelectedId(id)}
-              />
-            }
-            renderTab={(tabKey, paneNode) => (
-              <>
-                {tabKey === 'overview' && <NodeOverviewContainer node={paneNode} />}
-                {/* 配置总览：汇总散落在各分区的可写配置 + 只读项，并给直达入口。 */}
-                {tabKey === 'config' && <NodeConfigContainer node={paneNode} onTab={setTab} />}
-                {/*
-                  每个页签都由外层 Panel 提供标题与边框（ports/proxy/probe 早就这么做了），
-                  否则切页签时有的分区有标题栏、有的像裸内容，用户会丢失「我在哪一区」的锚点。
-                  面板内部不再重复渲染同名标题。
-                */}
-                {/*
-                  运行时页签 = 三块独立面板，而不是「一个 JDK 面板里塞四件事」：
-                  JDK 资产、日志平台与采集规则。
-                  间距统一 space-y-3，与其它页签一致。
-                */}
-                {/* 运行时 = 一个工作台（就绪带 + 二级 sub：资产/日志/采集规则），
-                    不再是三块面板竖排。sub 由 URL `?sub=` 承载，可深链、可分享。 */}
-                {tabKey === 'runtime' && (
-                  <NodeRuntimeWorkspace node={paneNode} sub={runtimeSub} onSub={setRuntimeSub} />
-                )}
-                {tabKey === 'cache' && (
-                  <Panel title={t('artifactCache.title')}>
-                    <NodeArtifactCacheTab nodeId={paneNode.id} />
-                  </Panel>
-                )}
-                {tabKey === 'process' && <NodeProcessTab node={paneNode} />}
-                {tabKey === 'proxy' && (
-                  <Panel title={t('nodeProxy.title')}>
-                    <NodeProxyTab nodeId={paneNode.id} />
-                  </Panel>
-                )}
-                {tabKey === 'probe' && (
-                  <Panel title={t('probe.nodeVersionTitle')}>
-                    <NodeProbeVersionTab nodeId={paneNode.id} />
-                  </Panel>
-                )}
-                {tabKey === 'monitor' && <NodeMonitorChartsContainer node={paneNode} />}
-              </>
-            )}
-          />
-        ) : (
-          <div className="grid h-full place-items-center rounded-lg border border-dashed bg-card/50 shadow-soft">
-            <div className="flex flex-col items-center gap-2 text-center text-muted-foreground">
-              <Server className="size-8 opacity-40" />
-              <p className="text-sm">{t('nodes.selectHint')}</p>
-            </div>
-          </div>
-        )}
-      </PageShell>
-
-      <AddNodeDialogContainer open={addOpen} onClose={() => setAddOpen(false)} />
+  const dialogs = (
+    <>
+      {canManage && <AddNodeDialogContainer open={addOpen} onClose={() => setAddOpen(false)} />}
       <DiagnosticsLogDialog
         open={diagnosticsNode !== null}
         onOpenChange={(o) => {
@@ -1144,7 +686,7 @@ export default function NodesPage() {
         title={t('nodes.deleteBlockedTitle')}
         description={t('nodes.deleteBlockedDesc', { name: conflict?.node.name, count: conflict?.instances.length })}
         force={
-          conflict && conflict.node.status !== 1
+          conflict && conflict.node.status === 0 && !conflict.node.tunnelConnected
             ? { label: t('nodes.forceDelete'), hint: t('nodes.deleteBlockedForceHint') }
             : null
         }
@@ -1213,6 +755,280 @@ export default function NodesPage() {
         onConfirm={confirmForcePurge}
         onCancel={() => setForcePurgePending(null)}
       />
+      {problems.length > 0 && (
+        <Dialog open onOpenChange={open => { if (!open) setProblems([]) }}>
+          <DialogContent className={scrollableDialogContentClass}>
+            <DialogHeader><DialogTitle>{t('nodes.batchFailedTitle')}</DialogTitle></DialogHeader>
+            <ScrollableDialogBody>
+              <ul className="space-y-2 text-sm [overflow-wrap:anywhere]">
+                {problems.map((message, index) => <li key={index}>{message}</li>)}
+              </ul>
+            </ScrollableDialogBody>
+            <Button onClick={() => setProblems([])}>{t('common.close')}</Button>
+          </DialogContent>
+        </Dialog>
+      )}
+    </>
+  )
+
+  if (selectedId === null) {
+    return (
+      <PageShell variant="fixed" data-page="nodes" className="flex min-h-0 flex-col gap-2 overflow-y-auto">
+        <NodeListToolbar
+          nodes={nodes ?? []} summary={summary} archive={isArchive} layout={layout} status={statusFilter}
+          query={query} attention={sortKey === 'attention'} fetching={isArchive ? fetchingArchive : fetchingNodes}
+          unavailable={listLoading || listError} onRefresh={retryList} onAdd={canManage ? () => setAddOpen(true) : undefined}
+          onStatus={setStatusFilter} onView={setView} onLayout={setLayout} onQuery={setSearch}
+          onAttention={() => {
+            const params = latestSearch()
+            if (sortKey === 'attention') params.delete('sort')
+            else params.set('sort', 'attention')
+            params.delete('order')
+            params.delete('page')
+            setSearchParams(params, { replace: true })
+          }}
+        />
+        {selectedNodes.length > 0 && (
+          <NodeBatchBar
+            selected={selectedNodes}
+            busy={busy}
+            compact={compact}
+            onRun={runBatch}
+            selectPage={() => setSelection({ scope, ids: new Set(pagedNodes.map(node => node.id)) })}
+            clear={() => setSelection({ scope, ids: new Set() })}
+          />
+        )}
+        {!isArchive && (
+          <NodeStartupProgressPanel items={startupProgress ?? []} loading={startupLoading} />
+        )}
+        {listLoading ? (
+          <DataPanelSkeleton />
+        ) : listError ? (
+          <NodeListErrorState onRetry={retryList} />
+        ) : isArchive ? (
+          /* 归档视图：只用归档列表（归档节点没有实时水位，卡片视图对它没有意义）。 */
+          <div className="min-h-36 flex-1 overflow-auto">
+          <ArchivedNodeList
+            nodes={filteredArchived}
+            onOpen={(id) => setSelectedId(id)}
+            onPurge={(n) => setPurgeTarget(n)}
+            purging={purge.isPending}
+            canManage={canManage}
+          />
+          </div>
+        ) : (
+          layout === 'card' ? (
+            <div className="flex min-h-44 flex-1 flex-col gap-2">
+            <div className="min-h-0 flex-1 overflow-auto">
+            {!pagedNodes.length && <p role="status" className="py-10 text-center text-sm text-muted-foreground">
+              {t(query.trim() || statusFilter !== 'all' ? 'nodes.searchEmpty' : 'nodes.noNodes')}
+            </p>}
+            <CardsGrid
+              className="min-h-0 flex-none items-start content-start overflow-visible"
+              style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 360px), 1fr))' }}
+              data-testid="nodes-cards-grid"
+            >
+
+              {pagedNodes.map((node) => (
+                <NodeCard
+                  key={node.id}
+                  node={node}
+                  instanceCount={instanceCountByNode.get(node.id) ?? 0}
+                  onOpen={() => setSelectedId(node.id)}
+                  selectable={canManage}
+                  onInstances={() => navigate('/instances?nodeId=' + node.id)}
+                  onCreate={canCreate ? () => navigate('/instances/new?node=' + node.id) : undefined}
+                  menu={<NodeActionsMenu
+                    node={node}
+                    canManage={canManage}
+                    busy={busy}
+                    onToggleMaintenance={() => toggleMaintenance(node)}
+                    onDrain={() => setPending({ kind: 'drain', node })}
+                    onDelete={() => setPending({ kind: 'delete', node })}
+                    onShowDiagnostics={() => setDiagnosticsNode(node)}
+                  />}
+                  selected={selectedNodeIds.has(node.id)}
+                  onToggleSelect={toggleRowSelect}
+                />
+              ))}
+            </CardsGrid>
+            </div>
+            {/* 卡片视图同样分页：此前直接 map 全量，超过一页的节点被静默隐藏。 */}
+            <NodePaginationBar
+              page={effectivePage}
+              pageSize={pageSize}
+              total={sortedNodes.length}
+              loaded={pagedNodes.length}
+              onPageChange={setPage}
+              onPageSizeChange={changePageSize}
+              autoSize={!sizeParam}
+              pageOutOfRange={pageOutOfRange}
+            />
+            </div>
+          ) : (
+            <NodeTable
+              nodes={pagedNodes}
+              instanceCountByNode={instanceCountByNode}
+              sortKey={sortKey}
+              sortOrder={sortOrder}
+              onSort={setSort}
+              onOpen={(id) => setSelectedId(id)}
+              columnOrder={columnOrder}
+              columnWidths={columnWidths}
+              onReorderColumn={compact ? undefined : reorderColumn}
+              onColumnResize={compact ? undefined : resizeColumn}
+              onColumnResizeEnd={commitColumnWidths}
+              onResetColumnWidth={resetColumnWidth}
+              containerRef={setTableContainer}
+              selectedIds={selectedNodeIds}
+              onToggleRow={canManage ? toggleRowSelect : undefined}
+              compact={compact}
+              emptyKind={filtered.length === 0 && (query.trim() !== '' || statusFilter !== 'all') ? 'noMatch' : 'noNodes'}
+              pagination={{
+                page: effectivePage,
+                pageSize,
+                total: sortedNodes.length,
+                onPageChange: setPage,
+                onPageSizeChange: changePageSize,
+                autoSize: !sizeParam,
+                pageOutOfRange,
+              }}
+            />
+          )
+        )}
+          {dialogs}
+      </PageShell>
+    )
+  }
+
+  if (listLoading || listError || !(isArchive ? selectedArchived : selected)) {
+    return (
+      <PageShell variant="fixed" data-page="nodes">
+        <Button className="self-start" variant="outline" onClick={returnToList}>{t('nodes.backToList')}</Button>
+        {listLoading ? <DataPanelSkeleton /> : listError ? <NodeListErrorState onRetry={retryList} /> : (
+          <p role="alert" className="p-8 text-center text-sm text-muted-foreground">{t('nodes.missingTarget')}</p>
+        )}
+      </PageShell>
+    )
+  }
+
+  return (
+    // 全量对齐：详情态双栏（左栏节点列表 + 右栏详情）改用布局层 PageShell 的 fixed 壳态
+    // ——固定视口、内部区域自行滚动，与列表态共用同一套留白与纵向节奏。
+    // 原为手写骨架：jm-page-stack + h-[calc(100vh-8.25rem)] 硬编码视口高度 + 自定 gap。
+    <PageShell variant="fixed" data-page="nodes" className="gap-3 lg:flex-row">
+      {/*
+        节点列表已从详情态移除（用户决定）：它与列表页功能重叠——
+        列表页有完整的筛选/排序/分页，这里再放一份只有名字+状态点的列表，
+        等于同一批数据展示两遍，还占掉内容区约 288px。
+        切换节点改为顶部下拉选择器（见 NodeDetailPane 的 nodeSelector 插槽），
+        与云控制台「先选目标、再看详情」的动线一致。
+      */}
+
+      {/* 右栏：活跃详情 / 归档只读详情 */}
+      {/* 阶段 6 第二步：详情态改用 PageShell 的 tool 变体。
+          它原是裸 <section>——那时左栏列表与它同处一个 flex-row；两态分离后右栏独占整页，
+          滚动收口到它自身（tool 变体是 gap-0 p-0，不叠加默认留白）。 */}
+      <PageShell variant="tool" className="min-h-0 min-w-0 flex-1 overflow-y-auto">
+        {isArchive ? (
+          selectedArchived ? (
+            <ArchivedNodeDetailPane
+              key={selectedArchived.id}
+              node={selectedArchived}
+              onPurge={() => setPurgeTarget(selectedArchived)}
+              purging={purge.isPending || !canManage}
+              onNavigate={returnToList}
+              /* 归档节点之间也要能直接切换：下拉数据用归档列表，不能用活跃节点。 */
+              nodeSelector={
+                <NodeSelector
+                  nodes={archivedNodes ?? []}
+                  selectedId={selectedArchived.id}
+                  onSelect={(id) => setSelectedId(id)}
+                />
+              }
+            />
+          ) : (
+            <div className="grid h-full place-items-center rounded-lg border border-dashed bg-card/50 shadow-soft">
+              <div className="flex flex-col items-center gap-2 text-center text-muted-foreground">
+                <Server className="size-8 opacity-40" />
+                <p className="text-sm">{t('nodes.archiveSelectHint')}</p>
+              </div>
+            </div>
+          )
+        ) : selected ? (
+          <NodeDetailPane
+            key={selected.id}
+            compact={compact}
+            node={selected}
+            instanceCount={instanceCountByNode.get(selected.id) ?? 0}
+            tab={tab}
+            onTab={setTab}
+            onToggleMaintenance={() => toggleMaintenance(selected)}
+            onDrain={() => setPending({ kind: 'drain', node: selected })}
+            onDelete={() => setPending({ kind: 'delete', node: selected })}
+            onShowDiagnostics={() => setDiagnosticsNode(selected)}
+            onNavigate={returnToList}
+            canManage={canManage}
+            busy={busy}
+            /* 顶部下拉选择器替代原左栏列表：切换节点不必退回列表页。 */
+            nodeSelector={
+              <NodeSelector
+                nodes={nodes ?? []}
+                selectedId={selected.id}
+                onSelect={(id) => setSelectedId(id)}
+              />
+            }
+            renderTab={(tabKey, paneNode) => (
+              <>
+                {tabKey === 'overview' && <NodeOverviewContainer node={paneNode} />}
+                {/* 配置总览：汇总散落在各分区的可写配置 + 只读项，并给直达入口。 */}
+                {tabKey === 'config' && <NodeConfigContainer node={paneNode} onTab={setTab} />}
+                {/*
+                  每个页签都由外层 Panel 提供标题与边框（ports/proxy/probe 早就这么做了），
+                  否则切页签时有的分区有标题栏、有的像裸内容，用户会丢失「我在哪一区」的锚点。
+                  面板内部不再重复渲染同名标题。
+                */}
+                {/*
+                  运行时页签 = 三块独立面板，而不是「一个 JDK 面板里塞四件事」：
+                  JDK 资产、日志平台与采集规则。
+                  间距统一 space-y-3，与其它页签一致。
+                */}
+                {/* 运行时 = 一个工作台（就绪带 + 二级 sub：资产/日志/采集规则），
+                    不再是三块面板竖排。sub 由 URL `?sub=` 承载，可深链、可分享。 */}
+                {tabKey === 'runtime' && (
+                  <NodeRuntimeWorkspace node={paneNode} sub={runtimeSub} onSub={setRuntimeSub} />
+                )}
+                {tabKey === 'cache' && (
+                  <Panel title={t('artifactCache.title')}>
+                    <NodeArtifactCacheTab nodeId={paneNode.id} />
+                  </Panel>
+                )}
+                {tabKey === 'process' && <NodeProcessTab node={paneNode} />}
+                {tabKey === 'proxy' && (
+                  <Panel title={t('nodeProxy.title')}>
+                    <NodeProxyTab nodeId={paneNode.id} />
+                  </Panel>
+                )}
+                {tabKey === 'probe' && (
+                  <Panel title={t('probe.nodeVersionTitle')}>
+                    <NodeProbeVersionTab nodeId={paneNode.id} />
+                  </Panel>
+                )}
+                {tabKey === 'monitor' && <NodeMonitorChartsContainer node={paneNode} />}
+              </>
+            )}
+          />
+        ) : (
+          <div className="grid h-full place-items-center rounded-lg border border-dashed bg-card/50 shadow-soft">
+            <div className="flex flex-col items-center gap-2 text-center text-muted-foreground">
+              <Server className="size-8 opacity-40" />
+              <p className="text-sm">{t('nodes.selectHint')}</p>
+            </div>
+          </div>
+        )}
+      </PageShell>
+
+      {dialogs}
     </PageShell>
   )
 }
@@ -1305,6 +1121,8 @@ function NodeConfigContainer({ node, onTab }: { node: NodeInfo; onTab: (tab: Det
           ? {
               proxy: {
                 mode: proxy.mode,
+                url: proxy.url,
+                noProxy: proxy.noProxy,
                 effectiveUrl: proxy.effectiveUrl,
                 globalDefaultUrl: proxy.globalDefaultUrl,
                 // 代理经心跳下发：节点离线即「待下发」。
@@ -1312,8 +1130,8 @@ function NodeConfigContainer({ node, onTab }: { node: NodeInfo; onTab: (tab: Det
               },
             }
           : {}),
-        ...(cache ? { cacheCapBytes: cache.capBytes } : {}),
-        ...(probeCatalog
+        ...(cache ? { cacheCapBytes: cache.capBytes, cacheUsedBytes: cache.totalBytes } : {}),
+        ...(probeCatalog && probeSelection
           ? {
               probe: {
                 inherited: probeVersionId === 0,
@@ -1483,13 +1301,14 @@ function useNodeInstanceListData(nodeId: number) {
  */
 function NodeProcessTab({ node }: { node: NodeInfo }) {
   const { t } = useTranslation()
+  const canOperate = usePermissionsStore(state => state.hasPerm('instance.operate'))
   const [sort, setSort] = useState<ProcessSort>('cpu')
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState<ProcessTopItem | null>(null)
   const [pending, setPending] = useState<{ row: ProcessTopItem; action: ManagedProcessAction } | null>(null)
 
   // 节点离线时进程快照必然陈旧，干脆不取（空态会说明没有采样）。
-  const online = node.status === 1
+  const online = node.status === 1 && node.tunnelConnected !== false
   const { data: top, isLoading, isError } = useProcessTop({
     nodeId: node.uuid,
     sort,
@@ -1510,19 +1329,13 @@ function NodeProcessTab({ node }: { node: NodeInfo }) {
   const detail = useManagedProcessDetail(selected?.instanceId, selected?.pid, !!selected)
   const action = useManagedProcessAction()
 
-  const runAction = async () => {
-    if (!pending) return
-    try {
-      await action.mutateAsync({ instanceId: pending.row.instanceId, pid: pending.row.pid, action: pending.action })
-      toast.success(t('nodes.processActionDone'))
-      setPending(null)
-      // 详情弹窗开着时同步刷新，避免用户看着过期数据再点一次。
-      if (selected) void detail.refetch()
-    } catch (err) {
-      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message
-      toast.error(msg || t('nodes.processActionFailed'))
-      setPending(null)
-    }
+  const runAction = () => {
+    if (!pending || !canOperate || !online || action.isPending) return
+    // 成功后的进程已经退出。关闭详情，避免继续轮询旧 PID。消息与缓存刷新由 mutation 统一处理。
+    action.mutate(
+      { instanceId: pending.row.instanceId, pid: pending.row.pid, action: pending.action },
+      { onSuccess: () => setSelected(null), onSettled: () => setPending(null) },
+    )
   }
 
   return (
@@ -1530,7 +1343,8 @@ function NodeProcessTab({ node }: { node: NodeInfo }) {
       <NodeProcessPanel
         sort={sort}
         onSortChange={setSort}
-        rows={top ?? []}
+        rows={online ? top ?? [] : []}
+        canOperate={canOperate && online}
         instances={instances}
         isLoading={isLoading}
         isError={isError}
@@ -1548,6 +1362,7 @@ function NodeProcessTab({ node }: { node: NodeInfo }) {
       </Panel>
 
       <NodeProcessDetailDialog
+        canOperate={canOperate && online}
         open={selected !== null}
         onOpenChange={(open) => {
           if (!open) setSelected(null)
@@ -1576,8 +1391,9 @@ function NodeProcessTab({ node }: { node: NodeInfo }) {
         })} ${t('nodes.processConfirmRootCaveat')}`}
         confirmLabel={pending?.action === 'kill_tree' ? t('monitor.processKillTree') : t('monitor.processTerminate')}
         scope="platform"
-        onConfirm={() => void runAction()}
-        onCancel={() => setPending(null)}
+        pending={action.isPending}
+        onConfirm={runAction}
+        onCancel={() => { if (!action.isPending) setPending(null) }}
       />
     </div>
   )

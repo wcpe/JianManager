@@ -29,6 +29,7 @@ const (
 
 // 未确认的原文只在一次请求内存在；数据库只需要足够在下一次读取时复核的身份信息。
 type importPlan struct {
+	instance          *instanceImportBinding
 	batch             model.GitOpsImportBatch
 	source            model.GitOpsSource
 	paths             []string
@@ -121,7 +122,7 @@ func (p *importPlan) add(name, kind, text string, layer *legacyInput) error {
 	f.texts[kind] = text
 	e, digest := &f.entry, importDigest(text)
 	switch kind {
-	case ImportSourceFlatGit:
+	case ImportSourceFlatGit, ImportSourceInstanceGit:
 		e.GitHash = digest
 	case ImportSourceLegacy:
 		e.LegacyHash, e.LegacyVersionID, e.ScopeLevel, e.ScopeRefID = digest, layer.id, layer.scope, layer.refID
@@ -140,6 +141,8 @@ func (p *importPlan) add(name, kind, text string, layer *legacyInput) error {
 	switch {
 	case IsTopologyPath(name):
 		e.InstanceID, e.TargetKind, e.RepoPath = 0, BeaconTopologyKind, prefix+name
+	case p.instance != nil:
+		e.TargetKind, e.RepoPath = "instance_override", p.instance.root(e.Environment)+"files/"+name
 	case e.InstanceID != 0:
 		e.TargetKind, e.RepoPath = "instance_override", prefix+"instances/"+fmt.Sprint(e.InstanceID)+"/"+name
 	case p.batch.Type != "":
@@ -176,6 +179,10 @@ func (p *importPlan) matches(entries []model.GitOpsImportEntry) bool {
 }
 
 func (s *ImportDriftService) readImportSources(ctx context.Context, ownerID uint, in ImportPreviewRequest) (*importPlan, error) {
+	instanceOnly := in.SourceType == ImportSourceInstanceGit
+	if instanceOnly && (in.Environment == "" || in.InstanceID == 0 || in.Type != "" || in.CollectionID != "" || len(in.LegacyVersionIDs) != 0) {
+		return nil, ErrInvalidRequest
+	}
 	topologyOnly := in.SourceType == ImportSourceTopologyGit
 	if topologyOnly && (in.Environment == "" || in.Type != "" || in.InstanceID != 0 || in.CollectionID != "" || len(in.LegacyVersionIDs) > 0) {
 		return nil, ErrInvalidRequest
@@ -194,7 +201,7 @@ func (s *ImportDriftService) readImportSources(ctx context.Context, ownerID uint
 	legacyIDs := slices.Clone(in.LegacyVersionIDs)
 	var primary uint
 	switch in.SourceType {
-	case ImportSourceFlatGit, ImportSourceTopologyGit:
+	case ImportSourceFlatGit, ImportSourceTopologyGit, ImportSourceInstanceGit:
 		if in.SourceID != singletonID || !objectID.MatchString(in.Revision) {
 			return nil, ErrInvalidRequest
 		}
@@ -262,7 +269,7 @@ func (s *ImportDriftService) readImportSources(ctx context.Context, ownerID uint
 		return nil, importDBError(err)
 	}
 	if !p.source.Enabled || !objectID.MatchString(p.source.Commit) || !objectID.MatchString(p.source.Tree) ||
-		((topologyOnly || in.SourceType == ImportSourceFlatGit) && in.Revision != p.source.Commit) {
+		((instanceOnly || topologyOnly || in.SourceType == ImportSourceFlatGit) && in.Revision != p.source.Commit) {
 		return nil, ErrSourceChanged
 	}
 	ids, err := json.Marshal(in.LegacyVersionIDs)
@@ -281,7 +288,11 @@ func (s *ImportDriftService) readImportSources(ctx context.Context, ownerID uint
 	if s.gitReader == nil {
 		return nil, errUnavailable
 	}
-	if topologyOnly || in.SourceType == ImportSourceFlatGit {
+	if instanceOnly {
+		if err := s.readInstanceGit(ctx, p); err != nil {
+			return nil, err
+		}
+	} else if topologyOnly || in.SourceType == ImportSourceFlatGit {
 		// 已分层目录只读取本环境的拓扑声明，普通配置仍按平铺来源导入。
 		prefix := "environments/" + in.Environment + "/"
 		files, err := s.gitReader.ReadImportFiles(ctx, p.source, func(name string) bool {
@@ -343,7 +354,14 @@ func (s *ImportDriftService) readImportSources(ctx context.Context, ownerID uint
 		return nil, ErrSourceChanged
 	}
 	slices.Sort(p.paths)
-	if err := s.readImportTargets(ctx, p); err != nil {
+	if instanceOnly {
+		// 只读当前绑定提交，同一份 Git 对象既是来源也是工作区基线。
+		for _, name := range p.paths {
+			if err = p.add(name, importSourceTarget, p.files[name].texts[ImportSourceInstanceGit], nil); err != nil {
+				return nil, err
+			}
+		}
+	} else if err := s.readImportTargets(ctx, p); err != nil {
 		return nil, err
 	}
 	// 外部读取耗时不可预测，写入前以当前身份再次核实授权。

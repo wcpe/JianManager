@@ -52,6 +52,8 @@ func TestGitOpsSamplingRPC(t *testing.T) {
 		content, err := os.ReadFile(filepath.Join(root, file.Path))
 		require.NoError(t, err)
 		require.Equal(t, fmt.Sprintf("%x", sha256.Sum256(content)), file.Sha256)
+		require.NotEmpty(t, file.SemanticSha256)
+		require.Equal(t, gitopsconfig.SemanticDigest(file.Path, string(content)), file.SemanticSha256)
 		require.EqualValues(t, len(content), file.SizeBytes)
 	}
 	req.Paths, req.IncludeContent = []string{"config/engine/demo.yml"}, true
@@ -220,4 +222,29 @@ func TestGitOpsSamplingLimitsAndCancel(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "PAYLOAD_TOO_LARGE", out.ErrorCode)
 	require.Empty(t, out.Files)
+}
+
+func TestGitOpsSamplingVelocityExplicitOnly(t *testing.T) {
+	srv, root, id := newPermTestServer(t)
+	client := lifecycleRPCClient(t, srv)
+	sampleTestFile(t, root, "server.properties", "motd=example")
+	sampleTestFile(t, root, "velocity.toml", "show-max-players=20")
+	req := &workerpb.SampleGitOpsConfigRequest{InstanceUuid: id, AllowlistRevision: gitopsconfig.Revision}
+	out, err := client.SampleGitOpsConfig(t.Context(), req)
+	require.NoError(t, err)
+	require.Empty(t, out.ErrorCode)
+	require.Len(t, out.Files, 1)
+	require.Equal(t, "server.properties", out.Files[0].Path)
+	req.Paths = []string{"velocity.toml"}
+	req.IncludeContent = true
+	out, err = client.SampleGitOpsConfig(t.Context(), req)
+	require.NoError(t, err)
+	require.Empty(t, out.ErrorCode)
+	require.Len(t, out.Files, 1)
+	require.Equal(t, "velocity.toml", out.Files[0].Path)
+	req.Paths = []string{"server.properties", "velocity.toml"}
+	req.IncludeContent = false
+	out, err = client.SampleGitOpsConfig(t.Context(), req)
+	require.NoError(t, err)
+	require.NotEmpty(t, out.ErrorCode)
 }

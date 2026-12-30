@@ -74,3 +74,52 @@ func TestJDKService_ResolveForInstance(t *testing.T) {
 	require.NotNil(t, got)
 	require.Equal(t, b.Path, got.Path)
 }
+
+func TestJDK_EditKeepsInstallSourceAndManagedPath(t *testing.T) {
+	db := newJDKTestDB(t)
+	svc := NewJDKService(db, nil)
+	node := newTestNode(t, db, "jdk-example")
+	jdk := model.NodeJDK{NodeID: node.ID, Vendor: "Temurin", MajorVersion: 17, Version: "17.0.1", Arch: "x64", Path: "/opt/jdks/managed", Managed: true}
+	require.NoError(t, db.Create(&jdk).Error)
+	change := CreateJDKRequest{Vendor: "Temurin", MajorVersion: 17, Version: "17.0.2", Arch: "x64", Path: jdk.Path}
+	updated, err := svc.Update(node.ID, jdk.ID, change)
+	require.NoError(t, err)
+	require.True(t, updated.Managed)
+	require.Equal(t, "17.0.2", updated.Version)
+	change.Path = "/opt/jdks/external"
+	_, err = svc.Update(node.ID, jdk.ID, change)
+	require.Error(t, err)
+	_, err = svc.Delete(node.ID, jdk.ID)
+	require.ErrorIs(t, err, ErrNodeOffline)
+	var stored model.NodeJDK
+	require.NoError(t, db.First(&stored, jdk.ID).Error)
+	require.Equal(t, jdk.Path, stored.Path)
+	change.Managed = true
+	_, err = svc.Create(node.ID, change)
+	require.Error(t, err)
+}
+
+func TestJDK_ExternalUniqueAndValidated(t *testing.T) {
+	db := newJDKTestDB(t)
+	svc := NewJDKService(db, nil)
+	node := newTestNode(t, db, "jdk-example")
+	req := CreateJDKRequest{Vendor: "Temurin", MajorVersion: 17, Version: "17.0.1", Arch: "x64", Path: "/opt/jdks/external"}
+	jdk, err := svc.Create(node.ID, req)
+	require.NoError(t, err)
+	_, err = svc.Create(node.ID, req)
+	require.Error(t, err)
+	req.Managed = true
+	_, err = svc.Update(node.ID, jdk.ID, req)
+	require.Error(t, err)
+	for _, edit := range []func(*CreateJDKRequest){
+		func(r *CreateJDKRequest) { r.MajorVersion = -1 },
+		func(r *CreateJDKRequest) { r.Path = "  " },
+		func(r *CreateJDKRequest) { r.Version = "  " },
+	} {
+		next := req
+		next.Managed = false
+		edit(&next)
+		_, err = svc.Update(node.ID, jdk.ID, next)
+		require.Error(t, err)
+	}
+}

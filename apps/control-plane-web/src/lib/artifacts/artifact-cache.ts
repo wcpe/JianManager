@@ -50,3 +50,14 @@ export function describeCap(capBytes: number): string {
   if (!Number.isFinite(capBytes) || capBytes <= 0) return '不限'
   return formatFileSize(capBytes)
 }
+
+/** 编辑器必须显式输入 0 才会取消限制。拒绝部分匹配、溢出和舍入到零的正数。 */
+export function parseCacheLimit(input: string): number | null {
+  const normalized = input.trim()
+  if (!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(normalized)) return null
+  const value = Number(normalized)
+  if (!Number.isFinite(value)) return null
+  const bytes = capGiBToBytes(value)
+  if (!Number.isSafeInteger(bytes) || (bytes === 0 && /[1-9]/.test(normalized))) return null
+  return bytes
+}

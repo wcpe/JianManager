@@ -52,10 +52,17 @@ export function useLogRuntime(nodeId: number, active: boolean) {
     queryKey: ['log-runtime', nodeId],
     queryFn: async ({ signal }) => (await api.get<LogRuntimeStatus>(`/nodes/${nodeId}/log-runtime`, { signal })).data,
     enabled: nodeId > 0,
-    refetchInterval: active ? 10_000 : 60_000,
+    // 节点未配置托管日志或版本不支持时，持续轮询只会重复返回相同的错误。
+    retry: (attempt, error) => !isUnsupportedLogRuntime(error) && attempt < 1,
+    refetchInterval: query => isUnsupportedLogRuntime(query.state.error) ? false : active ? 10_000 : 60_000,
     // 就绪带要的只是「有没有在跑」，旧数据完全可以先显示再用新数据替换。
     staleTime: 30_000,
   })
+}
+
+export function isUnsupportedLogRuntime(error: unknown): boolean {
+  const response = (error as { response?: { status?: number; data?: { error?: string } } } | null)?.response
+  return response?.status === 501 || response?.data?.error === 'LOG_UNSUPPORTED'
 }
 
 /**

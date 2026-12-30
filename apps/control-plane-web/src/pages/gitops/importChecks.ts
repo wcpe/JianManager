@@ -33,6 +33,8 @@ export function collectionProblem(result: Collection, rules: CollectionAllowlist
 
 /** 旧实际值即使等于期望也不能将未知升级为一致；采样时刻和完整摘要同样不可缺。 */
 export function driftState(row: DriftItem): DriftState {
+  if (row.state === 'equivalent' && row.reason === 'semantic_match' && row.sampledAt && Number.isFinite(Date.parse(row.sampledAt)) &&
+    DIGEST.test(row.expectedHash ?? '') && DIGEST.test(row.actualHash ?? '') && row.expectedHash !== row.actualHash) return 'equivalent'
   if (row.state === 'mismatch') return 'mismatch'
   if (row.state === 'checked' && row.sampledAt && Number.isFinite(Date.parse(row.sampledAt)) && (!row.reason || row.reason === 'matched') &&
     DIGEST.test(row.expectedHash ?? '') && row.expectedHash === row.actualHash) return 'checked'

@@ -13,8 +13,10 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/platform/gitopsconfig"
 )
 
 const (
@@ -75,9 +77,10 @@ type ManifestCreateResult struct {
 }
 
 type ManifestService struct {
-	db        *gorm.DB
-	remote    *Service
-	workspace *WorkspaceService
+	artifactReader func(context.Context, model.Asset) error
+	db             *gorm.DB
+	remote         *Service
+	workspace      *WorkspaceService
 }
 
 // ReleaseManifestService 是面向装配层的语义别名。
@@ -120,6 +123,15 @@ type artifactLockEntry struct {
 
 // CanonicalManifestJSON 返回不含自增编号、时间和操作者的稳定规范化 JSON。
 func CanonicalManifestJSON(sourceCommit, sourceTree, environment, configDigest, artifactLockDigest, targetSnapshotDigest string, items []ManifestItemView) ([]byte, error) {
+	return canonicalManifestJSON(0, sourceCommit, sourceTree, environment, configDigest, artifactLockDigest, targetSnapshotDigest, items)
+}
+
+// 已有清单保留原规范化字节；使用有主锁的新清单同时冻结来源修订，避免同提交被旧修订复用。
+func canonicalManifestJSON(sourceRevision uint64, sourceCommit, sourceTree, environment, configDigest, artifactLockDigest, targetSnapshotDigest string, items []ManifestItemView) ([]byte, error) {
+	schema := 1
+	if sourceRevision != 0 {
+		schema = 2
+	}
 	ordered := append([]ManifestItemView(nil), items...)
 	sort.Slice(ordered, func(i, j int) bool {
 		a, b := ordered[i], ordered[j]
@@ -133,6 +145,7 @@ func CanonicalManifestJSON(sourceCommit, sourceTree, environment, configDigest, 
 	})
 	return json.Marshal(struct {
 		Schema               int                `json:"schema"`
+		SourceRevision       uint64             `json:"sourceRevision,omitempty"`
 		SourceCommit         string             `json:"sourceCommit"`
 		SourceTree           string             `json:"sourceTree"`
 		Environment          string             `json:"environment"`
@@ -140,7 +153,7 @@ func CanonicalManifestJSON(sourceCommit, sourceTree, environment, configDigest, 
 		ArtifactLockDigest   string             `json:"artifactLockDigest"`
 		TargetSnapshotDigest string             `json:"targetSnapshotDigest"`
 		Items                []ManifestItemView `json:"items"`
-	}{1, sourceCommit, sourceTree, environment, configDigest, artifactLockDigest, targetSnapshotDigest, ordered})
+	}{schema, sourceRevision, sourceCommit, sourceTree, environment, configDigest, artifactLockDigest, targetSnapshotDigest, ordered})
 }
 
 func ManifestDigest(data []byte) string {
@@ -157,7 +170,7 @@ func digestJSON(v any) (string, error) {
 }
 
 func (s *ManifestService) Create(ctx context.Context, actor uint, in ManifestCreateRequest) (ManifestCreateResult, error) {
-	if actor == 0 || in.ExpectedRevision == 0 || !manifestObjectPattern.MatchString(strings.ToLower(in.SourceCommit)) || strings.TrimSpace(in.Environment) == "" || len(in.Environment) > 128 || in.ArtifactLockID == "" || len(in.TargetIDs) == 0 || len(in.TargetIDs) > 256 {
+	if actor == 0 || in.ExpectedRevision == 0 || !manifestObjectPattern.MatchString(strings.ToLower(in.SourceCommit)) || strings.TrimSpace(in.Environment) == "" || len(in.Environment) > 128 || len(in.TargetIDs) == 0 || len(in.TargetIDs) > 256 {
 		return ManifestCreateResult{}, ErrInvalidRequest
 	}
 	seen := map[uint]bool{}
@@ -177,22 +190,19 @@ func (s *ManifestService) Create(ctx context.Context, actor uint, in ManifestCre
 	if !src.Enabled || src.Revision != in.ExpectedRevision || strings.ToLower(src.Commit) != strings.ToLower(in.SourceCommit) || !manifestObjectPattern.MatchString(src.Commit) || !manifestObjectPattern.MatchString(src.Tree) {
 		return ManifestCreateResult{}, ErrInputChanged
 	}
+	if strings.TrimSpace(in.ArtifactLockID) == "" {
+		lockID, lockErr := s.ensureInstanceConfigLock(ctx, src, in.Environment, in.TargetIDs)
+		if lockErr != nil {
+			return ManifestCreateResult{}, lockErr
+		}
+		in.ArtifactLockID = lockID
+	}
 
-	lock, err := s.artifactLock(ctx, in.ArtifactLockID)
+	prepared, err := s.prepareManifestLock(ctx, actor, in.ArtifactLockID, in.TargetIDs, nil)
 	if err != nil {
 		return ManifestCreateResult{}, err
 	}
-	lockItems, err := parseArtifactLock(lock)
-	if err != nil {
-		return ManifestCreateResult{}, err
-	}
-	lockDigest, err := digestJSON(lockItems)
-	if err != nil || !strings.EqualFold(strings.TrimSpace(lock.Digest), lockDigest) {
-		return ManifestCreateResult{}, ErrMissingArtifactDigest
-	}
-	if err := s.validateArtifactLockAvailability(ctx, lockItems); err != nil {
-		return ManifestCreateResult{}, err
-	}
+	lockDigest, lockItems := prepared.lock.Digest, prepared.items
 	if in.SupersedesID != 0 {
 		previous, getErr := s.GetVisible(ctx, actor, in.SupersedesID)
 		if getErr != nil || previous.ID == 0 || previous.State == ManifestStateSuperseded {
@@ -213,14 +223,28 @@ func (s *ManifestService) Create(ctx context.Context, actor uint, in ManifestCre
 		return ManifestCreateResult{}, err
 	}
 	manifest.Digest = digest
-	var existing model.ReleaseManifest
-	if err := s.db.WithContext(ctx).Where("created_by = ? AND digest = ?", actor, digest).First(&existing).Error; err == nil {
-		return ManifestCreateResult{Manifest: &existing, Reused: true}, nil
-	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-		return ManifestCreateResult{}, err
+	if !recheckArtifactAccess(ctx, in.TargetIDs) {
+		return ManifestCreateResult{}, ErrInputChanged
 	}
+	var reused bool
 
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := prepared.recheck(tx); err != nil {
+			return err
+		}
+		if err := recheckManifestSource(tx, src); err != nil {
+			return err
+		}
+		var existing model.ReleaseManifest
+		if err := tx.Where("created_by = ? AND digest = ?", actor, digest).First(&existing).Error; err == nil {
+			if existing.Revision != src.Revision || existing.ArtifactLockID != prepared.lock.ID || existing.ArtifactLockDigest != lockDigest {
+				return ErrInputChanged
+			}
+			manifest, reused = &existing, true
+			return recheckManifestTargets(tx, existing.ID, in.TargetIDs)
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
 		if err := tx.Create(manifest).Error; err != nil {
 			return err
 		}
@@ -246,7 +270,7 @@ func (s *ManifestService) Create(ctx context.Context, actor uint, in ManifestCre
 	if err != nil {
 		return ManifestCreateResult{}, err
 	}
-	return ManifestCreateResult{Manifest: manifest}, nil
+	return ManifestCreateResult{Manifest: manifest, Reused: reused}, nil
 }
 
 func (s *ManifestService) artifactLock(ctx context.Context, id string) (model.ReleaseArtifactLock, error) {
@@ -345,31 +369,27 @@ func artifactAssetAvailable(asset model.Asset) bool {
 	}
 }
 
-func (s *ManifestService) validateArtifactLockAvailability(ctx context.Context, entries []artifactLockEntry) error {
-	for _, entry := range entries {
-		if !artifactLockEntryRequiresCatalog(entry) {
-			continue
-		}
-		var asset model.Asset
-		if err := s.db.WithContext(ctx).Where("sha256 = ? AND type IN ?", entry.Digest, []model.AssetType{model.AssetTypeCore, model.AssetTypePlugin}).First(&asset).Error; err != nil {
-			return ErrMissingArtifactDigest
-		}
-		if !artifactAssetAvailable(asset) {
-			return ErrMissingArtifactDigest
-		}
-		var catalog model.ArtifactCatalogVersion
-		query := s.db.WithContext(ctx).Where("asset_id = ? AND sha256 = ?", asset.ID, entry.Digest)
-		if entry.Version != "" {
-			query = query.Where("version = ?", entry.Version)
-		}
-		if err := query.First(&catalog).Error; err != nil {
-			return ErrMissingArtifactDigest
-		}
+// 配置源的后台观测可能只更新提交或树而不增修订，落库前需同时锁定并比较三者。
+func recheckManifestSource(tx *gorm.DB, expected model.GitOpsSource) error {
+	var current model.GitOpsSource
+	err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id", "revision", "enabled", "commit_sha", "tree_sha").Take(&current, singletonID).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return ErrInputChanged
+	}
+	if err != nil {
+		return err
+	}
+	if !current.Enabled || current.Revision != expected.Revision || current.Commit != expected.Commit || current.Tree != expected.Tree {
+		return ErrInputChanged
 	}
 	return nil
 }
 
 func (s *ManifestService) collectItems(ctx context.Context, actor uint, src model.GitOpsSource, in ManifestCreateRequest, locks []artifactLockEntry) ([]model.ReleaseManifestItem, string, error) {
+	// 实例文件发布与 Beacon 拓扑分别锁定。文件清单仅接受已确认的受管路径。
+	if strings.HasPrefix(in.ArtifactLockID, instanceConfigLockPrefix) {
+		return s.instanceConfigItems(ctx, src, in, locks)
+	}
 	items := make([]model.ReleaseManifestItem, 0, len(locks)+len(in.TargetIDs))
 	for _, e := range locks {
 		targets := []uint{e.TargetID}
@@ -411,10 +431,91 @@ func (s *ManifestService) collectItems(ctx context.Context, actor uint, src mode
 		filePaths = append(filePaths, p)
 	}
 	sort.Strings(filePaths)
+	owners, err := s.instanceConfigOwners(ctx, in, files)
+	if err != nil {
+		return nil, "", err
+	}
+	// instance_git 的实例文件只能投影到它自己的运行目录。环境中的 base、types
+	// 和其他实例声明是 GitOps 输入，不能当成某个实例的可写运行文件下发。
+	var managedCount int64
+	if s.db.Migrator().HasTable(&model.GitOpsManagedFile{}) {
+		if err := s.db.WithContext(ctx).Model(&model.GitOpsManagedFile{}).
+			Where("instance_id IN ? AND environment = ?", in.TargetIDs, in.Environment).Count(&managedCount).Error; err != nil {
+			return nil, "", err
+		}
+	}
+	identityLocked := make(map[string]bool)
+	for _, lock := range locks {
+		if lock.Kind == "instance_identity" {
+			identityLocked[fmt.Sprintf("%d:%s", lock.TargetID, lock.Path)] = true
+		}
+	}
+	var selectedInstances []model.Instance
+	if err := s.db.WithContext(ctx).Where("id IN ?", in.TargetIDs).Find(&selectedInstances).Error; err != nil {
+		return nil, "", err
+	}
+	selectedNames := make(map[uint]string, len(selectedInstances))
+	for _, instance := range selectedInstances {
+		selectedNames[instance.ID] = instance.Name
+	}
 	for _, target := range in.TargetIDs {
 		for _, p := range filePaths {
+			itemPath := p
+			if owner, scoped := owners[p]; scoped {
+				// owner=0 表示文件属于本次发布之外的实例，不能退化成环境级文件。
+				if owner == 0 || owner != target {
+					continue
+				}
+				prefix := "environments/" + in.Environment + "/instances/"
+				rel, ok := strings.CutPrefix(p, prefix)
+				if !ok {
+					return nil, "", ErrInvalidPath
+				}
+				_, runtimePath, ok := strings.Cut(rel, "/files/")
+				if !ok || runtimePath == "" || IsTopologyPath(runtimePath) {
+					continue
+				}
+				itemPath = runtimePath
+			} else {
+				// instance.yaml is an identity assertion used by topology
+				// validation. It is recorded as identity metadata and is never
+				// treated as a writable runtime configuration file.
+				prefix := "environments/" + in.Environment + "/instances/"
+				if rel, ok := strings.CutPrefix(p, prefix); ok {
+					name, rest, split := strings.Cut(rel, "/")
+					if split && rest == "instance.yaml" {
+						if managedCount == 0 {
+							// Legacy topology releases may not carry identity entries in
+							// their artifact lock. Keep one source assertion in the
+							// manifest without making it a runtime delivery target.
+							if !identityLocked[fmt.Sprintf("0:%s", p)] {
+								sum := sha256.Sum256([]byte(files[p]))
+								items = append(items, model.ReleaseManifestItem{Kind: "instance_identity", Path: p, Digest: hex.EncodeToString(sum[:]), Source: "git"})
+								identityLocked[fmt.Sprintf("0:%s", p)] = true
+							}
+							continue
+						}
+						if selectedNames[target] != name {
+							continue
+						}
+						if !identityLocked[fmt.Sprintf("%d:%s", target, p)] {
+							sum := sha256.Sum256([]byte(files[p]))
+							items = append(items, model.ReleaseManifestItem{TargetID: target, Kind: "instance_identity", Path: p, Digest: hex.EncodeToString(sum[:]), Source: "git"})
+						}
+						continue
+					}
+				}
+				// 有实例纳管记录时，本次发布是 instance_git 发布，只纳入纳管文件。
+				// 旧的平铺 Git 配置没有纳管记录，继续保留原有环境级行为。
+				if managedCount > 0 {
+					continue
+				}
+				if strings.Contains(p, "/instances/") && strings.HasSuffix(p, "/instance.yaml") {
+					continue
+				}
+			}
 			sum := sha256.Sum256([]byte(files[p]))
-			items = append(items, model.ReleaseManifestItem{TargetID: target, Kind: "config", Path: p, Digest: hex.EncodeToString(sum[:]), Source: "git"})
+			items = append(items, model.ReleaseManifestItem{TargetID: target, Kind: "config", Path: itemPath, Digest: hex.EncodeToString(sum[:]), Source: "git"})
 		}
 		if s.workspace != nil {
 			preview, e := s.workspace.EffectiveConfigByType(ctx, actor, in.Environment, "", target, "")
@@ -507,7 +608,13 @@ func (s *ManifestService) validateP4State(ctx context.Context, actor uint, envir
 			return err
 		}
 	}
+	type slot struct {
+		id   uint
+		path string
+	}
+	managedPaths := make(map[slot]model.GitOpsManagedFile, len(managed))
 	for _, row := range managed {
+		managedPaths[slot{row.InstanceID, row.Path}] = row
 		if !manifestDigestPattern.MatchString(strings.ToLower(row.ExpectedHash)) {
 			return ErrInputChanged
 		}
@@ -526,13 +633,32 @@ func (s *ManifestService) validateP4State(ctx context.Context, actor uint, envir
 
 	var drift []model.GitOpsDrift
 	if s.db.Migrator().HasTable(&model.GitOpsDrift{}) {
-		if err := s.db.WithContext(ctx).
-			Where("(owner_id = ? OR owner_id = 0) AND instance_id IN ? AND environment = ?", actor, targets, environment).
+		if err := visibleDrift(s.db.WithContext(ctx), actor).
+			Where("instance_id IN ? AND environment = ?", targets, environment).
 			Find(&drift).Error; err != nil {
 			return err
 		}
 	}
 	for _, row := range drift {
+		if row.State == DriftStateEquivalent {
+			if invalidDriftReason(row, time.Now().UTC()) != "" {
+				return ErrInputChanged
+			}
+			var text string
+			var found bool
+			if mf, managed := managedPaths[slot{row.InstanceID, row.Path}]; managed {
+				if mf.ExpectedHash != row.ExpectedHash || mf.SourceCommit != row.SourceRevision {
+					return ErrInputChanged
+				}
+				text, found = files[mf.RepoPath]
+			} else {
+				text, found = remoteFileForPath(files, row.Path)
+			}
+			if !found || importDigest(text) != row.ExpectedHash || gitopsconfig.SemanticDigest(row.Path, text) != row.ExpectedSemanticHash {
+				return ErrInputChanged
+			}
+			continue
+		}
 		if row.State != DriftStateChecked || !manifestDigestPattern.MatchString(strings.ToLower(row.ExpectedHash)) || !strings.EqualFold(row.ExpectedHash, row.ActualHash) {
 			return ErrInputChanged
 		}
@@ -641,12 +767,20 @@ func (s *ManifestService) collectTargets(ctx context.Context, actor uint, enviro
 		byID[i.ID] = i
 	}
 	var driftRows []model.GitOpsDrift
-	if err := s.db.WithContext(ctx).Where("owner_id = ? AND instance_id IN ? AND environment = ?", actor, ids, environment).Find(&driftRows).Error; err != nil {
+	if err := visibleDrift(s.db.WithContext(ctx), actor).Where("instance_id IN ? AND environment = ?", ids, environment).Find(&driftRows).Error; err != nil {
 		return "", nil, err
 	}
 	driftByTarget := make(map[uint]string, len(ids))
 	for _, row := range driftRows {
-		driftByTarget[row.InstanceID] = row.State
+		// 一个实例可能有多个文件，不能让最后一行覆盖其他文件的漂移。
+		old := driftByTarget[row.InstanceID]
+		state := row.State
+		if state == DriftStateEquivalent {
+			state = DriftStateChecked
+		}
+		if old == "" || old == DriftStateChecked || state == DriftStateMismatch {
+			driftByTarget[row.InstanceID] = state
+		}
 	}
 	out := make([]model.ReleaseManifestTargetSnapshot, 0, len(ids))
 	for _, id := range ids {
@@ -659,7 +793,7 @@ func (s *ManifestService) collectTargets(ctx context.Context, actor uint, enviro
 		capDigest, _ := digestJSON(map[string]any{"type": i.Type, "role": i.Role, "processType": i.ProcessType, "kind": i.KindOrInfer()})
 		snapDigest, _ := digestJSON(map[string]any{"id": i.ID, "uuid": i.UUID, "nodeId": i.NodeID, "status": i.Status, "revision": i.UpdatedAt.UnixNano()})
 		revision := uint64(i.UpdatedAt.UnixNano())
-		if strings.HasPrefix(lockID, topologyLockPrefix) {
+		if strings.HasPrefix(lockID, topologyLockPrefix) || strings.HasPrefix(lockID, instanceConfigLockPrefix) {
 			snapDigest = topologySnapshot(i)
 			revision = i.LifecycleRevision
 		}
@@ -817,21 +951,18 @@ func (s *ManifestService) Verify(ctx context.Context, actor, id uint) (ManifestV
 	if !sourceCurrent {
 		reasons = append(reasons, ManifestReason{Code: string(ErrInputChanged), Message: "来源提交、树、修订或启用状态已变化"})
 	}
+	targetIDs := make([]uint, 0, len(snaps))
+	for _, snap := range snaps {
+		targetIDs = append(targetIDs, snap.TargetID)
+	}
+	var prepared *artifactSnapshot
 	if sourceCurrent {
-		targetIDs := make([]uint, 0, len(snaps))
-		for _, snap := range snaps {
-			targetIDs = append(targetIDs, snap.TargetID)
-		}
-		lock, lockErr := s.artifactLock(ctx, manifest.ArtifactLockID)
-		if lockErr != nil {
-			reasons = append(reasons, ManifestReason{Code: string(ErrMissingArtifactDigest), Message: "制品锁不可用"})
-		} else if lockItems, parseErr := parseArtifactLock(lock); parseErr != nil || !lockMatches(lock, lockItems, manifest.ArtifactLockDigest) {
-			reasons = append(reasons, ManifestReason{Code: string(ErrMissingArtifactDigest), Message: "制品锁摘要已变化"})
-		} else if err := s.validateArtifactLockAvailability(ctx, lockItems); err != nil {
-			reasons = append(reasons, ManifestReason{Code: string(ErrMissingArtifactDigest), Message: "制品目录内容已变化或不可用"})
+		prepared, err = s.prepareManifestLock(ctx, actor, manifest.ArtifactLockID, targetIDs, &manifest.ArtifactLockDigest)
+		if err != nil {
+			reasons = append(reasons, ManifestReason{Code: string(ErrorCode(err)), Message: "制品锁、目标范围或目录内容与冻结清单不符"})
 		} else {
 			input := ManifestCreateRequest{SourceCommit: manifest.SourceCommit, Environment: manifest.Environment, ArtifactLockID: manifest.ArtifactLockID, TargetIDs: targetIDs, ExpectedRevision: manifest.Revision}
-			items, configDigest, itemErr := s.collectItems(ctx, actor, src, input, lockItems)
+			items, configDigest, itemErr := s.collectItems(ctx, actor, src, input, prepared.items)
 			if itemErr != nil {
 				reasons = append(reasons, ManifestReason{Code: string(ErrInputChanged), Message: "有效配置、漂移或密钥状态已变化"})
 			} else if configDigest != manifest.ConfigDigest {
@@ -860,28 +991,57 @@ func (s *ManifestService) Verify(ctx context.Context, actor, id uint) (ManifestV
 			reasons = append(reasons, ManifestReason{TargetID: snap.TargetID, Code: string(ErrInputChanged), Message: "目标快照已漂移"})
 		}
 	}
-	state := "verified"
-	if len(reasons) > 0 {
-		state = ManifestStateInvalid
+	if !recheckArtifactAccess(ctx, targetIDs) {
+		reasons = append(reasons, ManifestReason{Code: string(ErrInputChanged), Message: "操作者或目标授权已变化"})
 	}
-	raw, _ := json.Marshal(reasons)
+	state := ManifestStateVerified
+	verifiedAt := time.Now().UTC()
 	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		result := tx.Model(&model.ReleaseManifest{}).Where("id = ? AND state = ? AND digest = ?", id, manifest.State, manifest.Digest).Update("state", state)
-		if result.Error != nil {
-			return result.Error
-		}
-		if result.RowsAffected == 0 {
-			// MySQL 对未改变状态的重复验证可能返回 0。
-			var current model.ReleaseManifest
-			if err := tx.First(&current, id).Error; err != nil || current.State != state || current.Digest != manifest.Digest {
-				return ErrManifestImmutable
+		if len(reasons) == 0 {
+			err := prepared.recheck(tx)
+			if err == nil {
+				err = recheckManifestTargets(tx, id, targetIDs)
+			}
+			if err != nil {
+				if !errors.Is(err, ErrInputChanged) {
+					return err
+				}
+				reasons = append(reasons, ManifestReason{Code: string(ErrInputChanged), Message: "制品锁、目录绑定或目标已变化"})
 			}
 		}
-		return tx.Create(&model.ReleaseManifestVerification{ManifestID: id, State: state, Reasons: string(raw), VerifiedBy: actor, VerifiedAt: time.Now().UTC()}).Error
+		var current model.ReleaseManifest
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND created_by = ?", id, actor).Take(&current).Error; err != nil {
+			return err
+		}
+		if current.State == ManifestStateSuperseded || current.State != manifest.State || current.Digest != manifest.Digest {
+			return ErrManifestImmutable
+		}
+		if current.ArtifactLockID != manifest.ArtifactLockID || current.ArtifactLockDigest != manifest.ArtifactLockDigest || current.Revision != manifest.Revision || current.SourceCommit != manifest.SourceCommit || current.SourceTree != manifest.SourceTree {
+			reasons = append(reasons, ManifestReason{Code: string(ErrInputChanged), Message: "清单冻结的来源或制品锁已变化"})
+		}
+		if sourceCurrent {
+			if err := recheckManifestSource(tx, src); err != nil {
+				if !errors.Is(err, ErrInputChanged) {
+					return err
+				}
+				reasons = append(reasons, ManifestReason{Code: string(ErrInputChanged), Message: "复核期间来源提交、树、修订或启用状态已变化"})
+			}
+		}
+		if len(reasons) > 0 {
+			state = ManifestStateInvalid
+		}
+		raw, err := json.Marshal(reasons)
+		if err != nil {
+			return err
+		}
+		if err := tx.Model(&model.ReleaseManifest{}).Where("id = ?", id).Update("state", state).Error; err != nil {
+			return err
+		}
+		return tx.Create(&model.ReleaseManifestVerification{ManifestID: id, State: state, Reasons: string(raw), VerifiedBy: actor, VerifiedAt: verifiedAt}).Error
 	}); err != nil {
 		return ManifestVerification{}, err
 	}
-	return ManifestVerification{ManifestID: id, State: state, Reasons: reasons, VerifiedAt: time.Now().UTC()}, nil
+	return ManifestVerification{ManifestID: id, State: state, Reasons: reasons, VerifiedAt: verifiedAt}, nil
 }
 
 func (s *ManifestService) Supersede(ctx context.Context, actor, id uint, reason string) (*model.ReleaseManifest, error) {

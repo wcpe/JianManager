@@ -394,7 +394,7 @@ func (h *Handler) dispatch(c *gin.Context, ctx context.Context, p *service.Agent
 		if notification {
 			return RPCResponse{}
 		}
-		return newResult(req.ID, map[string]any{"tools": ToolsForPrincipal(p)})
+		return newResult(req.ID, map[string]any{"tools": toolsForDeployment(p, h.deps.DevMode && h.deps.DevTopology != nil)})
 	case "tools/call":
 		if notification {
 			return RPCResponse{}

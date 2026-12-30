@@ -269,6 +269,7 @@ func (m *Manager) adoptUnmanagedRecord(instanceUUID string, rec *daemon.PIDRecor
 			cur.ProbePort = rec.ProbePort
 		}
 		cur.strategy = strategy
+		cur.activeMemoryMB = rec.BudgetMB
 		// 重连策略只负责当前控制通道；下一代必须按 CP 完整规格重建。
 		cur.strategyStale = true
 		cur.launchSpecPending = strings.TrimSpace(cur.StartCommand) == ""
@@ -291,6 +292,7 @@ func (m *Manager) adoptUnmanagedRecord(instanceUUID string, rec *daemon.PIDRecor
 	} else {
 		// StartedAt：同 buildAdoptStartedAt 的语义——收养即向 RUNNING 的一次跳变，必须写宽限期纪元。
 		m.instances[instanceUUID] = &Instance{
+			activeMemoryMB:    rec.BudgetMB,
 			UUID:              instanceUUID,
 			State:             StateRunning,
 			StartedAt:         time.Now(),

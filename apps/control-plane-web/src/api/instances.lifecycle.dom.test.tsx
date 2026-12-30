@@ -6,15 +6,17 @@ import { server } from '@jianmanager/devmock/server'
 import { API } from '@jianmanager/devmock/api'
 import { renderWithProviders } from '@/test/render'
 import { loginMockUser } from '@/test/auth'
-import { useInstance, useInstanceLifecyclePendingMap, useSearchInstances, useStartInstance, useStopInstance } from './instances'
+import { useInstanceMetrics } from './metrics'
+import { useInstance, useInstanceLifecyclePendingMap, useKillInstance, useRestartInstance, useSearchInstances, useStartInstance, useStopInstance } from './instances'
 
 function ConcurrentProbe() {
   const first = useStartInstance()
   const second = useStartInstance()
   const stop = useStopInstance()
+  const kill = useKillInstance()
   const pending = useInstanceLifecyclePendingMap()
   return <>
-    <button onClick={() => { first.mutate(42); second.mutate(42); stop.mutate(42) }}>同时提交</button>
+    <button onClick={() => { first.mutate(42); second.mutate(42); stop.mutate(42); kill.mutate(42) }}>同时提交</button>
     <button onClick={() => second.mutate(43)}>启动另一台</button>
     <output aria-label="pending42">{String(pending.get(42)?.starting ?? false)}</output>
     <output aria-label="pending43">{String(pending.get(43)?.starting ?? false)}</output>
@@ -33,7 +35,41 @@ function FailedPreflightProbe() {
   </>
 }
 
+function StopProbe({ action }: { action: 'stop' | 'restart' | 'kill' }) {
+  const stop = useStopInstance()
+  const restart = useRestartInstance()
+  const kill = useKillInstance()
+  const operation = { stop, restart, kill }[action]
+  const detail = useInstance(42)
+  const metrics = useInstanceMetrics(42, detail.data?.status === 'RUNNING')
+  return <>
+    <button onClick={() => operation.mutate(42)}>提交</button>
+    <output aria-label="state">{detail.data?.status}</output>
+    <output aria-label="sample">{metrics.data?.memoryMb}</output>
+  </>
+}
+
 describe('实例生命周期 mutation cache', () => {
+  it.each(['stop', 'restart', 'kill'] as const)('%s 受理后刷新状态，不向正在退出的进程追取指标', async action => {
+    loginMockUser()
+    const user = userEvent.setup()
+    let status = 'RUNNING'
+    const metrics = vi.fn(() => HttpResponse.json({ memoryMb: 64 }))
+    server.use(
+      http.get(API('/instances/42'), () => HttpResponse.json({ id: 42, status })),
+      http.get(API('/instances/42/metrics'), metrics),
+      http.post(API('/instances/42/' + action), () => {
+        status = 'STOPPING'
+        return HttpResponse.json({ message: '停止中' })
+      }),
+    )
+    renderWithProviders(<StopProbe action={action} />)
+    await waitFor(() => expect(screen.getByLabelText('sample')).toHaveTextContent('64'))
+    await user.click(screen.getByRole('button', { name: '提交' }))
+    await waitFor(() => expect(screen.getByLabelText('state')).toHaveTextContent('STOPPING'))
+    expect(metrics).toHaveBeenCalledTimes(1)
+  })
+
   it('同实例跨 hook/跨动作重复提交只发一次 HTTP，别的实例可同时发且保留各自在途态', async () => {
     loginMockUser()
     const user = userEvent.setup()
@@ -42,16 +78,19 @@ describe('实例生命周期 mutation cache', () => {
     const start42 = vi.fn(async () => { await gate; return HttpResponse.json({}) })
     const start43 = vi.fn(async () => { await gate; return HttpResponse.json({}) })
     const stop42 = vi.fn(() => HttpResponse.json({}))
+    const kill42 = vi.fn(() => HttpResponse.json({}))
     server.use(
       http.post(API('/instances/42/start'), start42),
       http.post(API('/instances/43/start'), start43),
       http.post(API('/instances/42/stop'), stop42),
+      http.post(API('/instances/42/kill'), kill42),
     )
     renderWithProviders(<ConcurrentProbe />)
     try {
       await user.click(screen.getByRole('button', { name: '同时提交' }))
       await waitFor(() => expect(start42).toHaveBeenCalledTimes(1))
       expect(stop42).not.toHaveBeenCalled()
+      expect(kill42).not.toHaveBeenCalled()
       expect(screen.getByLabelText('pending42')).toHaveTextContent('true')
       await user.click(screen.getByRole('button', { name: '启动另一台' }))
       await waitFor(() => expect(start43).toHaveBeenCalledTimes(1))

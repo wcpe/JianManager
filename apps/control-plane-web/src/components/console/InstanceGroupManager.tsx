@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Button } from '@jianmanager/ui/components/button'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router'
 import { toast } from 'sonner'
@@ -21,7 +22,7 @@ export function InstanceGroupManager() {
   const navigate = useNavigate()
   const [selectedGroupId, setSelectedGroupId] = useState<number | null>(null)
 
-  const { data: allInstances } = useInstances()
+  const { data: allInstances, isLoading, isError, refetch } = useInstances()
   const { data: nodes } = useNodes()
   const { data: groups } = useInstanceGroups()
   // 选中组时取其子树（含后代、去重）的实例 ID 集合；未选时不查（显示全部）。
@@ -44,6 +45,14 @@ export function InstanceGroupManager() {
   const instanceNameOf = (id: number) =>
     allInstances?.find((inst) => inst.id === id)?.name ?? `#${id}`
 
+  if (isLoading) return <p role="status" className="text-sm text-muted-foreground">{t('common.loading')}</p>
+  if (isError) return (
+    <div role="alert" className="flex items-center gap-2 text-sm">
+      {t('instances.loadFailed')}
+      <Button variant="outline" onClick={() => void refetch()}>{t('common.retry')}</Button>
+    </div>
+  )
+
   return (
     <>
       <InstanceGroupManagerView
@@ -53,6 +62,7 @@ export function InstanceGroupManager() {
         groups={groups ?? []}
         subtreeIds={subtreeIds ?? null}
         nodeNameOf={nodeNameOf}
+        nodeHostOf={(id) => nodes?.find(n => n.id === id)?.host}
         onOpenInstance={(id) => navigate(`/instances/${id}`)}
         onLifecycle={(action, instanceId) =>
           setLifecycleConfirm({ id: instanceId, name: instanceNameOf(instanceId), op: action })

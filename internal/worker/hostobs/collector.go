@@ -16,6 +16,11 @@ package hostobs
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -196,6 +201,23 @@ func (c *Collector) publish(s Snapshot) {
 	c.mu.Unlock()
 }
 
+// Linux 上 gopsutil 的 Name 会用 argv[0] 补全达到长度上限的 comm。
+// 浏览器等程序会把整串参数写入 argv[0]，因此仅采用内核 comm，读取失败不回退到命令行。
+func processName(ctx context.Context, p *process.Process) (string, error) {
+	if runtime.GOOS != "linux" {
+		return p.NameWithContext(ctx)
+	}
+	root := os.Getenv("HOST_PROC")
+	if root == "" {
+		root = "/proc"
+	}
+	data, err := os.ReadFile(filepath.Join(root, strconv.Itoa(int(p.Pid)), "comm"))
+	if err != nil {
+		return "", err
+	}
+	return strings.ToValidUTF8(strings.TrimSpace(string(data)), ""), nil
+}
+
 // collectProcesses 采整机 top-N 进程。
 func (c *Collector) collectProcesses(ctx context.Context) ([]ProcessSample, error) {
 	procs, err := c.processes()
@@ -206,7 +228,7 @@ func (c *Collector) collectProcesses(ctx context.Context) ([]ProcessSample, erro
 	for _, p := range procs {
 		// 单个进程取信息失败（权限不足/已退出）跳过即可——
 		// 一个进程读不到不该让整次采集失败。
-		name, nerr := p.Name()
+		name, nerr := processName(ctx, p)
 		if nerr != nil || name == "" {
 			continue
 		}

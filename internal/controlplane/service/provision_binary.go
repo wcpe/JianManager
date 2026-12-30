@@ -327,7 +327,9 @@ func (p *ProvisionService) ProvisionBinaryAsync(ctx context.Context, req Provisi
 		return "", nil
 	})
 	if taskID == "" {
-		return inst, "", errors.New("登记二进制搭建任务失败")
+		err := errors.New("登记二进制搭建任务失败")
+		markProvisionFailed(p.db, inst.ID, err)
+		return inst, "", err
 	}
 	return inst, taskID, nil
 }
@@ -393,7 +395,9 @@ func (p *ProvisionService) provisionBeaconPresetAsync(ctx context.Context, req P
 		return "", nil
 	})
 	if taskID == "" {
-		return inst, "", errors.New("登记 Beacon 搭建任务失败")
+		err := errors.New("登记 Beacon 搭建任务失败")
+		markProvisionFailed(p.db, inst.ID, err)
+		return inst, "", err
 	}
 	return inst, taskID, nil
 }
@@ -919,7 +923,9 @@ func (p *ProvisionService) rebuildBinaryInstance(ctx context.Context, inst *mode
 		return "", nil
 	})
 	if taskID == "" {
-		return "", errors.New("登记重建任务失败")
+		err := errors.New("登记重建任务失败")
+		markProvisionFailed(p.db, inst.ID, err)
+		return "", err
 	}
 	return taskID, nil
 }

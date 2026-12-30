@@ -225,6 +225,7 @@ type Services struct {
 	EnrollToken      *service.EnrollTokenService
 	// AgentToken Agent 专用令牌 + 策略引擎；nil 时 agent 端点关闭。
 	AgentToken *service.AgentTokenService
+	TestLeases *service.TestLeaseService
 	// UserToken 用户自助令牌与设备授权；
 	// nil 时 /user/tokens 与 /oauth/device 关闭。
 	UserToken *service.UserTokenService
@@ -366,7 +367,9 @@ func setupWithAccessLog(svcs *Services, jwtSecret string, access gin.LoggerConfi
 	// Agent 流式传输数据面：票据自身即完整凭据（HMAC 签名 + 一次性 + 实时重验），
 	// 故挂公开组而非 Agent 鉴权组；端点不接受任何路径/实例参数，无参数注入面。
 	if svcs.AgentTransfer != nil && svcs.File != nil && svcs.FileVersion != nil {
-		NewAgentTransferHandler(svcs.AgentTransfer, svcs.File, svcs.FileVersion).RegisterRoutes(api)
+		transferHandler := NewAgentTransferHandler(svcs.AgentTransfer, svcs.File, svcs.FileVersion)
+		transferHandler.testLeases = svcs.TestLeases
+		transferHandler.RegisterRoutes(api)
 	}
 
 	// 面向玩家的客户端分发消费端点（contract §4）：
@@ -414,6 +417,9 @@ func setupWithAccessLog(svcs *Services, jwtSecret string, access gin.LoggerConfi
 	}))
 	// 加载授权上下文（用户角色 + 组成员关系 + 权限树节点），供后续权限判断使用
 	protected.Use(middleware.LoadAccess(svcs.Authz))
+	if svcs.TestLeases != nil {
+		registerTestLeaseAdmin(protected, svcs.TestLeases)
+	}
 	if svcs.GitOps != nil {
 		registerGitOps(api, protected, svcs.GitOps, svcs.Audit)
 	}
@@ -425,6 +431,7 @@ func setupWithAccessLog(svcs *Services, jwtSecret string, access gin.LoggerConfi
 	}
 	if svcs.TopologyRelease != nil {
 		registerTopologyRelease(protected, svcs.TopologyRelease, svcs.Audit)
+		registerTopologyOverview(protected, svcs.TopologyRelease)
 		if svcs.GitOpsManifest != nil {
 			registerTopologyLock(protected, svcs.TopologyRelease, svcs.GitOpsManifest, svcs.Authz, svcs.Audit)
 		}
@@ -759,7 +766,7 @@ func setupWithAccessLog(svcs *Services, jwtSecret string, access gin.LoggerConfi
 			NewBridgeHandler(svcs.Bridge, svcs.Authz).RegisterRoutes(permRead("instance.read"))
 		}
 
-		eventHandler := NewEventHandler(svcs.Event)
+		eventHandler := NewEventHandler(svcs.Event, svcs.Authz)
 		eventHandler.RegisterRoutes(permRead("instance.read", "node.read"))
 
 		// 组相关：列表/创建由 group:read/group:manage 节点控制，
@@ -1079,6 +1086,7 @@ func setupWithAccessLog(svcs *Services, jwtSecret string, access gin.LoggerConfi
 		opsHandler := NewAgentOpsHandler(svcs.AgentToken, svcs.Instance, svcs.Node, svcs.Audit, svcs.AgentCallLog)
 		// 三入口同策略：HTTP/CLI 入口也必须过审批闸，
 		// 否则同一个 Token 换个 transport 就能跳过人工批准。
+		opsHandler.testLeases = svcs.TestLeases
 		opsHandler.SetApproval(svcs.Approval)
 		// 开发模式（server.dev_mode）：审批闸整体让路，与 MCP 侧同口径。
 		opsHandler.SetDevMode(svcs.DevMode)

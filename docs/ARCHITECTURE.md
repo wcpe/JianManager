@@ -34,7 +34,7 @@ Worker Node (Go) × 20~100
         └── ServerProbe 探针 jar (运行于游戏服 JVM, FR-010 监控见 ADR-014, 治理桥见 ADR-016)
 
 本机紧急（与 Agent 正交）：jmctl → daemon socket（FR-184/ADR-041；无 CP、无 jmat_）
-本机部署（FR-616）
+本机部署（FR-620）
     jmctl ┬→ Windows SCM / 系统级 systemd → CP、Worker 独立服务
           ├→ 本机 IPC → 组件状态与 Worker 停机检查
           └→ 安装制品（官方 HTTPS 发行源或本地离线包）
@@ -55,7 +55,7 @@ Worker Node (Go) × 20~100
 | jmagent（别名 `jm`） | Go 独立二进制 | 经 CP Agent API 的脚本/CI 入口（FR-385） |
 | IDE / MCP 客户端 | 任意 | 经 CP 内嵌 MCP（`/api/v1/mcp`，FR-389/489，ADR-077/096）持 jmat_ 调用：Streamable HTTP 无状态逐请求；SSE 兼容路径为长连 |
 | ~~mcp-bridge~~ | ~~Go 独立二进制~~ | ~~旧 stdio 适配（FR-386，已退役@FR-392）~~ |
-| jmctl | Go 独立二进制 | 本机安装与服务管理（FR-616 / ADR-122）、应急直连 daemon（FR-184 / ADR-041） |
+| jmctl | Go 独立二进制 | 本机安装与服务管理（FR-620 / ADR-123）、应急直连 daemon（FR-184 / ADR-041） |
 
 ## 3. 技术栈
 
@@ -632,6 +632,7 @@ Protobuf 定义位于 `proto/worker.proto`，包含：
 - 实例事件流：StreamInstanceEvents (server stream)
   - 同一流承载两类事件：`state_change`（状态转换）与 `stdout`/`stderr`（进程输出）。Worker 进程输出回调分流为「WS 终端广播 + 事件流上报」两路，互不阻塞。CP 侧 EventService **不再落库**（CP `logs` 表已删除，2026-10-29）：实例日志由 Worker 采集进 VL，CP 只经 `/logs/federation` 联邦查询；EventService 把两类事件都经 SSE 推前端。实例日志入库级别：优先解析行内结构化 `level=`（Go slog / logrus 等）；无结构化级别时 stderr→error、stdout→info（与前端控制台解析同源）
 - 崩溃快照上报：`ReportCrashSnapshot`（FR-313；CP 侧实现，Worker 调用，与注册/心跳同信道）——进程非正常退出（退出码≠0 或 RUNNING/STARTING 态意外退出）时 Worker 组装崩溃现场（退出码/信号/时长 + 终端环形缓冲尾部 200 行/64KB）异步上报，凭 `node_uuid+node_secret` 鉴权且实例须属于该节点；CP 落 `instance_crash_snapshots` 并同事务按实例滚动只留最近 5 条。上报失败（网络/老 CP `Unimplemented`）Worker 记日志丢弃不阻塞状态机；daemon 模式退出码经 wrapper 控制通道事件帧（`TypeEvent`+`java_exit` JSON）上抛，老 wrapper 不发帧、老 Worker 忽略未知帧，新旧互不炸。**FR-470 起**同一事务内再同步执行根因归类（`crashdiag` 纯函数规则引擎，产出根因/指纹/证据/置信度并回填分类列）并 upsert 一条日粒度统计 `instance_crash_stats`——统计独立于 K=5 裁剪，趋势因此完整；docker 容器被 cgroup OOM killer 杀掉时（`State.OOMKilled`，退出码恒 137 且宿主侧无信号）Worker 补 `killed` 信号，使归类能判 `oom`。**统计 upsert 失败不回滚现场**：崩溃现场不可重放，故只降级该条的趋势计入（可由 `reclassify` 幂等补跑），现场与分类结果照常落库
+- Linux daemon 的 PID 记录保存实例组标识、OOM 计数基线与启动预算。Worker 在 wrapper 回收、接管连接断开和启动恢复清理前核实计数。确认同一代实例被内核杀死后，先写入 PID 目录的 `<uuid>.oom.json`，再将摘要纳入上面的快照。身份初始化阶段每实例暂存最新一条，节点注册完成后交给上报器。未核实的 SIGKILL 保留原有启发式诊断，不生成内核证据。
 - 实例工作目录占用：`GetInstanceResourceSnapshot`（FR-399；CP 侧调用，Worker 实现）响应 FR-467 起新增 `work_dir_bytes` / `work_dir_available`——运行期配额强制的磁盘维度与进程指标**不同源**（看目录树大小而非 RSS），故独立采集（独立 10s 超时预算，不拖垮 3s 的进程快照）且有独立可用标记：统计失败时 CP 需明确「磁盘维度不可用」，不能把 0 当成「没占空间」（0 在配额判定里等于未超限，会静默放过超配额实例）
 - 文件操作：ListFiles, ReadFile, HashFile, WriteFile, UploadFile (client stream), DeleteFile, RenameFile（跨目录即移动）, DownloadFile (server stream), DownloadArchive (server stream), SearchFiles
   - `HashFile`（FR-468 §2.5）在 Worker 本地流式读盘算文件的 SHA-256，**只回传摘要**：供版本漂移检测比对「工作目录里实际文件」与绑定摘要，用于发现人工同名覆盖。**不复用 `ReadFile`**——后者带 10MiB 截断，对二进制会得出「前 10MiB 的摘要」这种看似成功实则错误的结论，且为校验把数十 MB 搬回 CP 纯属浪费带宽。`max_bytes>0` 时超限直接回 `too_large`（不计算），读盘错误落在 `error` 字段而非 gRPC error，使 CP 能把「文件不在/没权限」当成漂移信息呈现
@@ -918,14 +919,16 @@ Flags:   bit0=compressed(zlib)
 - **wrapper 已死而 Java 仍活时同样按孤儿处置（FR-436）**：wrapper 是 Java 的唯一受管入口，它一死就再没人能 stop 那个 Java（socket 随之消失、reconnect 无从谈起）。旧逻辑见到 wrapper 不存活便直接删 PID 文件——活着的 Java 从此不可发现：继续占服务端口与 Paper `session.lock`，面板却因实例已从注册表消失而显示 STOPPED，实例再也起不来（真机事故：控制面重启后 63 个实例集体失联，日志可见「daemon wrapper 已不存活，清理残留」却对应着仍在监听的 Java）。现先看 Java 是否还活，活则复用 FR-325 同源的强杀链路；wrapper 确已消失时跳过对它的杀树与存活复核——避免对已死 PID 刷无意义告警、且其 PGID 可能已被系统复用而误杀无关进程。
 - **优雅退出**：daemon 模式下 `Manager.StopAll` 只断开与 wrapper 的连接，不杀游戏服（direct 模式才终止进程）。
 - **Worker 重启后 wrapper 存活（FR-341，落地 ADR-003 承诺）**：daemon wrapper 须在 Worker 升级/崩溃/`systemctl restart` 后存活、由恢复的 Worker 经 socket 重连接管（即上条「PID 文件恢复」的 reconnect 分支，而非「清理残留」）。真机验证曾因三处叠加缺陷 wrapper 全被杀、只命中「清理残留」，已各个击破：① wrapper 的 stdout/stderr 是父 Worker 建立的 OS 管道，Worker 死后写 fd 1/2 触发 SIGPIPE、被 Go 运行时对标准流的默认动作终止——wrapper 启动即 `signal.Ignore(SIGPIPE)`（Unix，见 `daemon.IgnoreBrokenPipe`；Windows 无此语义为空操作），改为 EPIPE 丢弃不崩；② systemd worker 单元默认 `KillMode=control-group` 会连坐 SIGKILL cgroup 内经 setsid 脱离的 wrapper——单元改 `KillMode=process`（`install-worker.sh` + CP 内嵌副本，仅向主进程发信号，`install_scripts_test.go` 守护）；③ Worker 收到 SIGTERM 时先在 5 秒上限内关闭本地 WS 服务，再停止本地管理器；不再存在入站 gRPC server 的优雅停止等待。删除运行中实例仍强杀两棵进程树（上条 FR-310），与「重启存活」正交。
-- **运行期自持的 cgroup 边界（FR-500，ADR-097；补强 FR-341）**：上条②的 `KillMode=process` 只是**部署期**属性——2026-10-01 生产 unit 实测缺该项（生效 `KillMode=control-group` + `KillSignal=15`），`systemctl restart` 对单元 cgroup 内全员发 SIGTERM，11 台实例全灭；而 `setsid` 只逃脱**进程组**、逃不出 **cgroup**（Worker 与全部 wrapper 同处 `user.slice/…/app.slice/<单元>.service`），Worker 关闭路径当时已正确只断连（日志 `daemon 实例已断开连接（wrapper 继续运行）` 先于 `wrapper 进程退出 err="signal: terminated"`，且 11 个实例的 Java 自身日志同秒 `Stopping server` 证明 Java 被 cgroup 级 SIGTERM 直接打中）。现由代码在运行期自持该边界：wrapper 启动时**先自迁**到单元 cgroup 的同级目录 `…/app.slice/jianmanager-daemons/<实例 UUID>`（必须早于 `startJava`——子进程 fork 继承父进程当时的 cgroup），Worker 接管已在运行的 wrapper 时按 PPID 链连 java 后代一并迁移（覆盖「部署后第一个重启」）；同级而非更外层是内核要求（迁移者须对源与目标的共同祖先生效目录有写权限，`app.slice` 属用户可写），同级也保住用户会话语义（登出仍按 KillMode 回收）。仅在自身 cgroup 确为 `*.service` 单元时生效，失败只告警保持原状，`JM_DAEMON_CGROUP_ISOLATION=0` 可关；显式停止/删除照旧（按进程组与 PID 终止，与 cgroup 归属正交）。契约与验收见 `docs/specs/daemon-cgroup-isolation/spec.md`、`docs/specs/restart-resilience/spec.md` §7。
+- **运行期 cgroup 边界（FR-500、FR-617）** Linux systemd 服务下，daemon 实例使用 Worker 单元同级的 `jianmanager-daemons/<uuid>`。有硬限时 Worker 先准备空叶组并用 `CLONE_INTO_CGROUP` 在该组创建 wrapper，失败即拒绝。只有显式关闭内存守卫且没有硬限时才沿用自迁失败仅告警的兼容行为。接管旧进程保留既有迁移与归属检查。Worker 关闭仍只断开连接，显式停止、删除按既有进程组和 PID 语义处理。首次建连延迟时，Worker 在快速连接窗口后复用接管重试间隔，核对运行代号、实例、wrapper PID、控制地址和可用的工作目录信息，不进入孤儿处置流程。见 [进程隔离](adr/097-daemon-cgroup-isolation.md) 和 [内存准入](adr/122-daemon-memory-admission.md)。
+
+direct 启动的进程按代记录退出信号。停止或重启须等待进程退出和输出流收尾。Java 实例优先通过控制台发送配置的停止命令。Unix 下启动时建立独立进程组，超时后按组终止。未确认退出时保留实例句柄，禁止直接删除工作目录。Linux 进程排行使用内核 comm，读取失败时跳过该进程。
 
 #### docker 容器化实例生命周期（ADR-019，FR-078）
 
 - **管理方式**：`dockerStrategy`（`process/docker.go`）作为 `IProcessCommand` 第三种实现，Worker 经本机 Docker Engine API（`github.com/docker/docker/client`，`FromEnv` 自动发现守护进程）管理容器，不叠 daemon wrapper（隔离由 Docker 守护进程提供）。CP 不直连 Docker，所有容器/镜像操作经 gRPC 委托 Worker。
 - **容器模型**：一个实例 ⇄ 一个容器，命名 `jianmanager-<uuid>`；`tty=false` + 三路 attach（stdin/stdout/stderr）。`Start` 前若本地缺镜像则 `ImagePull` 拉取，随后 `ContainerCreate`→`ContainerAttach`→`ContainerStart`。
 - **工作目录/端口**：系统分配的实例工作目录（ADR-010 数据根的宿主绝对路径）bind-mount 到容器 `/data`，使文件/备份/配置走同一套宿主路径；端口经 `PortBindings` 把容器内端口（MC 约定 25565）发布到宿主端口（FR-032 端口池分配），不引入新网络面。
-- **资源限额（FR-079）**：CP 在实例模型/API 中持久化 `cpuLimit`（核数）、`memLimitMb`、`diskLimitMb`，创建/编辑时 `0`、负值或留空均归一化为不限制；启动下发经 `CreateInstance` proto 传给 Worker。Worker `dockerStrategy` 只把 CPU / 内存写进真实 Docker `HostConfig.NanoCPUs` / `HostConfig.Memory`，Docker stats 优先按容器 cgroup 口径回报 CPU% / 内存实际值 / 内存上限。磁盘限额在当前 bind-mount 工作目录模型下无法可靠强制，故仅持久化与前端展示，不向 `HostConfig.StorageOpt` 假装注入。
+- **资源限额（FR-079）**：CP 在实例模型/API 中持久化 `cpuLimit`（核数）、`memLimitMb`、`diskLimitMb`，创建/编辑时 `0`、负值或留空均归一化为无显式上限；启动下发经 `CreateInstance` proto 传给 Worker。这些字段不参与 daemon 的预算和硬限。Worker `dockerStrategy` 只把 CPU / 内存写进真实 Docker `HostConfig.NanoCPUs` / `HostConfig.Memory`，Docker stats 优先按容器 cgroup 口径回报 CPU% / 内存实际值 / 内存上限。磁盘限额在当前 bind-mount 工作目录模型下无法可靠强制，故仅持久化与前端展示，不向 `HostConfig.StorageOpt` 假装注入。
 - **stdio**：容器多路复用输出经 `stdcopy.StdCopy` 解复用为 stdout/stderr 路由到 `onOutput`（→ WS 终端 + 日志采集 FR-049）；终端输入与优雅停止命令经 attach 连接写入容器 stdin。
 - **状态机/重启**：容器退出由 `ContainerWait` 异步监听，非正常退出回写 CRASHED 并触发指数退避重启（与 direct 策略一致，统一在 Manager 层记账）。`Stop` 先经 stdin 下发停止命令再 `ContainerStop`（宽限期后 SIGKILL）；`Kill` 用 `ContainerKill`+`ContainerRemove` 确保端口/卷彻底释放。
 - **JDK**：docker 模式不注入宿主 JDK（JAVA_HOME/PATH），JDK 随镜像提供（ADR-008 的 JDK 注入对 docker 不适用）。
@@ -1010,7 +1013,7 @@ Control Plane 新增一类**面向玩家公网**的 HTTP 分发端点（客户�
 
 ### 6.7 jmctl 本机管理与应急控制台（`apps/jmctl/`）
 
-#### 受管安装和服务（FR-616，[ADR-122](adr/122-jmctl-local-management.md)）
+#### 受管安装和服务（FR-620，[ADR-123](adr/123-jmctl-local-management.md)）
 
 - 轻量版在线安装按正式版本从官方 HTTPS 发行源获取 `manifest.json` 和所选制品，也可读取本地目录。full 单文件直接读取内嵌制品。安装前核对平台、版本、大小与 SHA-256。发行清单描述制品，本机 `install.json` 记录部署和组件归属，二者用途不同。
 - Windows SCM 和 Linux 系统级 systemd 分别托管 CP 和各 Worker。程序按版本存放，工作目录、配置和数据根按组件隔离。安装落盘、服务注册、进程启动、管理员初始化和节点接入分别判断。管理员在面板创建，节点身份由 Worker 持久化，反向隧道仍由 Worker 发起。
@@ -1066,7 +1069,7 @@ QQGatewayConnection ──1:N──▶ QQDiscoveredGroup  # FR-495（逻辑归�
 | group_members | group_id, user_id, role(0=member/1=admin) |
 | group_quotas | group_id(UNIQUE), max_instances, max_bots, max_storage_mb |
 | nodes | uuid(UNIQUE，身份锚定键，ADR-039), name(活跃唯一：部分唯一索引 `uniq_nodes_name_active` WHERE deleted_at IS NULL，软删可释放名), host, grpc_port, ws_port, secret, status(0/1/2), maintenance(bool, cordon 维护模式，与在线/离线正交), os, arch, cpu_cores, memory_mb, disk_total_mb, load_avg1(V2, 系统负载, FR-062), managed_runtime_observed_at、bot_capacity_max(均为当前受管运行时快照，NULL=缺测)、bot_capacity_unavailable_reason(FR-400), proxy_mode(inherit/custom, 出站代理模式, 默认 inherit, FR-185/ADR-043), proxy_url(节点自定义代理, 仅 custom, 含凭据/API 脱敏), proxy_no_proxy(节点自定义免代理列表, 仅 custom), last_heartbeat, runtime_synced_at(V2, FR-301, 上次运行时库存从 Worker 同步成功时间——JDK syncFromWorker 成功即刷新, NULL=从未同步, 运行时资产页「上次同步」锚点), deleted_at |
-| instances | uuid, node_id(FK), name, type, role(proxy/backend/universal/beacon, V2；后三者非群组服角色，FR-433 支持经 API 变更), process_type, status, start_command, work_dir(系统分配), env_vars(JSON), auto_start, auto_restart, jdk_id(FK, V2), launch_spec(JSON: jvm_args/core_jar/args/omit_nogui, V2), image(docker 模式镜像引用, FR-078), container_id(docker 模式最近容器 ID), cpu_limit/mem_limit_mb/disk_limit_mb(docker 资源限额，0=不限制，磁盘仅展示), throttle_cpu_limit/throttle_mem_limit_mb(FR-467 throttle 档登记的**待收紧限额**，0=无；启动容器时生效限额取 min(配置限额, 待收紧限额)——cgroup 限额只能在创建容器时注入，不落库这个意图就等于限流永不发生), forwarding_secret(V2, Velocity 转发), proxy_online_mode(V2, 代理正版校验), server_port/query_port, probe_port(V2, ServerProbe /metrics 端口, 29940 段), mc_*, tags(JSON), work_dir_in_place(FR-302, 就地导入标记=工作目录在托管区外、删除不删原目录) |
+| instances | uuid, node_id(FK), name, type, role(proxy/backend/universal/beacon, V2；后三者非群组服角色，FR-433 支持经 API 变更), process_type, status, import_state(搬迁中 pending / 未确认 failed / 已就绪为空), start_command, work_dir(系统分配), env_vars(JSON), auto_start, auto_restart, jdk_id(FK, V2), launch_spec(JSON: jvm_args/core_jar/args/omit_nogui, V2), image(docker 模式镜像引用, FR-078), container_id(docker 模式最近容器 ID), cpu_limit/mem_limit_mb/disk_limit_mb(docker 资源限额，0=不限制，磁盘仅展示), throttle_cpu_limit/throttle_mem_limit_mb(FR-467 throttle 档登记的**待收紧限额**，0=无；启动容器时生效限额取 min(配置限额, 待收紧限额)——cgroup 限额只能在创建容器时注入，不落库这个意图就等于限流永不发生), forwarding_secret(V2, Velocity 转发), proxy_online_mode(V2, 代理正版校验), server_port/query_port, probe_port(V2, ServerProbe /metrics 端口, 29940 段), mc_*, tags(JSON), work_dir_in_place(FR-302, 就地导入标记=工作目录在托管区外、删除不删原目录) |
 | group_instances | group_id, instance_id(UNIQUE) |
 | instance_group_nodes (V2, FR-165) | uuid, name, parent_id(自引用 FK, NULL=根), sort, marker（最多 16 字符的展示标记）, deleted_at（实例组织分组树节点，邻接表表达多级嵌套；正交于用户组/网络群组，仅组织归类，ADR-033）；INDEX(parent_id) |
 | sidebar_free_layouts | id, user_id, payload, created_at, updated_at。UNIQUE(user_id) 保证每位用户只有一份侧栏自由布局。payload 保存版本和有序的实例、文件夹及置顶项，布局不授予实例访问权限。 |
@@ -1108,6 +1111,8 @@ QQGatewayConnection ──1:N──▶ QQDiscoveredGroup  # FR-495（逻辑归�
 | managed_instance_config_states (FR-573) | instance_id(UNIQUE), instance_uuid, config_version(探针观测版本), effective_json(探针生效值), cache_age_seconds(**NULL=从未成功应用**，0=刚刚生效过), mode(managed/standalone), reported_connection(**探针自报**，词表 online/degraded/unauthorized/disconnected，断连后为过期值), bridge_connected(桥事件判定), effective_connection(合成值，矩阵连接维度**以此为准**), capabilities_json, last_error, reported_at, bridge_updated_at（每实例"最新状态"覆盖式，不是历史） |
 | gitops_sources (FR-589) | id(单例主键 1), revision, owner, repo, branch, enabled, poll_seconds, token_env, webhook_env, state, sync_trigger, last_attempt_at, last_success_at, commit_sha, tree_sha, last_error_code, retry_at(上游限流截止时间) |
 | gitops_observations (FR-589) | id, owner, repo, branch(保留大小写), commit_sha, tree_sha, observed_at，UNIQUE(owner,repo,branch,commit_sha) |
+| release_artifact_locks (FR-599) | id(字符串主键), digest, entries(文本，新锁保存 `{schema:2,ownerId,entries}`，最多 60 KiB), available, created_at；旧锁不改写 |
+| release_manifests (FR-599) | id, revision, source_commit, source_tree, environment, artifact_lock_id, config_digest, artifact_lock_digest, target_snapshot_digest, digest, state, created_by, created_at, supersedes_id；UNIQUE(created_by,digest) |
 | instance_config_versions (V2) | instance_id(FK), file_path, content, author, created_at |
 | file_versions (V2) | instance_id(FK), file_path, content_hash, content(base64,二进制安全), size, author_id, rollback_of_version_id, created_at；INDEX(instance_id,file_path)（FR-051 通用文件改前快照） |
 | assets | type(core/plugin/image/video/archive/blob/client-file/client-pack/client-core/client-updater-core), name, version, filename, sha256(寻址+去重键), md5, size, content_type, source_url, metadata(JSON), storage_state(hot/archived/external/**lost**；lost=索引存在但外置对象缺失，FR-349), storage_backend(local/s3), storage_channel_id(FK artifact_storage_channels，0=本地/无渠道；位置由记录自述，FR-347), ref_count, rel_path(相对数据根=跨后端存储键), created_at, last_used_at；UNIQUE(type,sha256) |
@@ -1329,24 +1334,22 @@ Control Plane 持有数据库唯一读写入口，浏览器与 Worker/Bot 均不
 
 **点击节点** → 节点详情页（指标图表、实例列表、资源使用）
 
+节点维护只影响新调度。创建实例与退役节点在事务中核对同一节点，避免写入已归档节点。下线或归档清理时检查隧道和关联实例，同一事务更新实例、组织分组、版本绑定及代理注册，不委托 Worker 删除目录。
+
+排空与批量、滚动操作共用实例委托。面板按实例串行派发，在操作序号和超时保护下等待 Worker 停服回执。只有节点归属、操作序号与落库状态匹配才计入成功。滚动控制按编排编号串行，等待数据库时释放运行态注册表的锁。最后一批执行完成即结算。
+
+节点心跳先采集实例状态，再采集指标。一次采集可能跨过整次启停。面板保留已完成操作的终态，忽略迟到的过渡态。已确认的运行或停止状态与心跳相反且反向隧道可用时，面板按节点读取一次 Worker 内存清单，整批共享一秒的核对预算。冲突未核实则等待下一拍，不按实例重复查询。正常心跳不增加往返。没有隧道时仍按原有心跳对账，不直连节点。
+
+容器启动回执丢失时，Worker 按这次创建返回的容器 ID 查询引擎。若已运行则恢复输出、控制台和退出监听，未确认时保留启动中的登记并在后续查询中复核。下次启动只清理已停止且管理标签与目标实例一致的容器。
+
 #### 实例列表 `/instances`
 
-```
-┌──────────────────────────────────────────────────────┐
-│  实例管理                    [+ 创建实例]              │
-│                                                      │
-│  [筛选: 节点▼] [类型▼] [状态▼] [搜索...]              │
-│                                                      │
-│  ┌─────────────────────────────────────────────────┐ │
-│  │ 名称          │ 节点    │ 类型    │ 状态   │ 操作│ │
-│  │ Survival     │ node-01 │ MC Java │ 🟢运行 │ ▶⏸⟳🗑│ │
-│  │ Creative     │ node-01 │ MC Java │ ⏹停止 │ ▶⏸⟳🗑│ │
-│  │ Proxy        │ node-02 │ 通用    │ 🟢运行 │ ▶⏸⟳🗑│ │
-│  └─────────────────────────────────────────────────┘ │
-└──────────────────────────────────────────────────────┘
-```
+服务器列表（FR-618）在同一个控制台外壳内提供卡片、列表和分组。搜索、视图、分组、分页和折叠状态由 URL 恢复。卡片按内容区实测宽度排列。手机使用精简表格、筛选弹窗和批量操作弹窗。
 
-**操作按钮**: 启动(▶) / 停止(⏸) / 重启(⟳) / 强制终止(🗑) / 一键复制(⧉，仅 backend，V2)
+卡片与列表共用当前页可见实例的选择集和操作能力。批量确认固定目标清单，重新确认前不会因实时推送扩大范围。桌面和手机均可展开状态详情、前往终端、查看文件或管理代理后端。删除需输入实例名称，批量与滚动强制关服需输入 `FORCE`。
+
+浏览器从 `GET /instances/events` 订阅授权范围内的状态变化，合并短时间内的通知。Worker 的 `state_change` 可能先于数据库提交。面板在生命周期回写或长任务结束后另发 `instance_refresh`，引导重新读取实例与聚合信息。内部日志告警使用独立的完整事件订阅。
+
 **点击实例名** → 导航到 `/instances/:id` 并打开该实例的**服务器统一控制台**（见 §8.2「右=工作区」，FR-269；控制台顶部含启动/停止/重启/强制终止 + 打开终端，固定分区含概览 / 控制台 / 文件配置 / 监控 / 玩家 / 插件 / 备份定时 / 业务 / Bot）；FR-166 可组合卡片画布保留在超级工作台 / 导播台作为高级拼屏能力。
 **组织分组视图**（V2，FR-165/133）: 筛选栏「组织分组」开关切到「左分组树 + 右列表」专用形态（design §4.4）——左树多级嵌套（新建/嵌套子组/折叠优先/选中，节点挂子树聚合去重计数），补名称搜索、匹配上下文展示、虚拟渲染、`role=tree/treeitem`、`aria-selected/expanded` 与 Enter/Space 键盘操作；右列表复用工作台卡 + 组路径面包屑 + 批量「标记入组」，支持把实例拖入左树某组（HTML5 原生 DnD）。与既有多维筛选 + `groupBy` 维度分组**并列正交**，互不破坏。分组树正交于用户组（RBAC）与网络群组（部署），仅 CP 读写（`/instance-groups`，ADR-033）。
 
@@ -1402,30 +1405,11 @@ tmux 前缀键或键盘复制模式**。它与 `/super` 的鼠标画布、`/dire
 - **快捷预设**（原 Tab 降级而来，个人级 localStorage）：内置「运维台」（默认 = 大终端 + 状态 + 资源）/ 纯终端 / 资源；可「另存为」自定义预设。
 - **备份** 仍可经实例列表/详情操作入口与既有 `useBackups` API 使用（不再占工作区固定 Tab）。
 
-#### 创建实例（对话框）
+#### 创建实例 `/instances/new`
 
-```
-┌──────────────────────────────────────────┐
-│  创建实例（向导）                         │
-│                                          │
-│  角色: (●)Bukkit子服  ( )代理  ( )通用    │
-│  名称: [survival1                ]       │
-│  节点: [node-01              ▼]          │
-│  核心: [Paper 1.20.4         ▼] 自动下载  │
-│  JDK : [Temurin 17           ▼] 缺则安装  │
-│  内存: [2G]   JVM: [Aikar flags  ▼]      │
-│  工作目录: 系统自动分配（只读展示）        │
-│  ☑ 崩溃自动重启   ☐ 跟随节点自启          │
-│  注册到代理: [☑ proxyA   ☐ proxyB]        │
-│  用户组(权限): [Team A ▼]  群组: [生存大区▼]│
-│                                          │
-│       [取消]              [创建]         │
-└──────────────────────────────────────────┘
+手动创建依次选择节点、类型、角色和启动方式，填写启动命令并确认。模板提供初始类型和命令。Docker 实例另有镜像、环境变量和限额步骤，节点检测失败时不提交。创建后按名称定位新记录。用户可在完全停服后通过编辑配置修改登记端口。
 
-> 工作目录与端口由系统分配（不再由用户输入，见 §13.2）；MC 子服用结构化启动（绑定 JDK + 内存 + JVM 参数 + core jar），不再手填启动命令；代理/通用角色字段相应不同。
->
-> 对话框形态（FR-189）：套 `scrollableDialogContentClass` + `ScrollableDialogBody` 自适应壳（头/脚固定、正文超高内部滚动），宽 `sm:max-w-2xl`；字段按「基本 / 启动 / 高级」分区 + 双列网格缩短高度；**Docker 资源限额相关字段（镜像 / CPU / 内存 / 磁盘）仅启动方式=docker 时出现**，非 docker 不占位，并提示「留空/0 = 不限制」（磁盘仅记录展示）。「添加节点」对话框同套自适应壳，结果视图用「自动安装 / 手动连接」两 Tab（手动连接=已部署 Worker 凭 CP 地址 + 一次性 token 直接启动注册，复用同一签发结果），复制点统一走 `copyToClipboard`（兼容 HTTP 非安全上下文）。
-```
+一键搭建、搭建代理和导入在服务器列表内使用可滚动对话框。SpongeForge 走安装器流程，代理启动前须有启用的后端注册。异步导入在数据库预留目标路径时同时写入 `import_state=pending`，成功搬迁后再注册到 Worker。单实例补注册和整节点重推均跳过未就绪目录。控制面重启时将未确认的搬迁置为失败，删除此类记录不会删除磁盘目录。
 
 #### Bot 管理 `/bots`（全局总览，FR-040 / ADR-009：聚合优先、永不全量铺开）
 
@@ -1518,10 +1502,13 @@ Workspace 将 `/logs` 纳入固定视口路由，`PageShell fixed`、内容区�
 - **备份 `/backups`**: 按实例分组的备份列表，支持创建/恢复/删除
 - **GitHub 配置源 `/gitops/source`**（FR-589）位于观测与自动化域的配置管理入口，仅平台管理员可见。页面展示检查状态、触发方式和最近成功版本。更换仓库或分支后清空旧版本，失败时保留同一绑定的历史结果并提示异常。
 - **GitOps 工作区 `/gitops/workspaces`**（FR-590～593）由 Control Plane 持有操作员隔离的工作区元数据、文件草稿、提交链、冲突草稿、环境基线和实例覆盖。工作区根路径独立于实例运行目录；文件写入以 revision 乐观锁保护，主分支推送受保护。密钥只保存环境变量引用，预检仅返回可用性。
+- **配置漂移采样** Worker 在验证配置准入后通过 `GitOpsConfigFile.semantic_sha256` 返回可选语义摘要，普通采样不回传正文。控制面在 `gitops_drift` 保存 `expected_semantic_hash`、`actual_semantic_hash`，仅在确认工作区的原始摘要匹配时为历史记录补齐期望值。交付读回和并发控制仍使用原始字节摘要。
 - **审批边界**（FR-614）默认要求独立复核。受管测试环境首次上线时，可用命名空间、审批单 ID 和计划摘要对管理员本人显式授权。授权与已冻结的申请人、清单、来源提交、首版及 Beacon 端点绑定，失效的批准不得执行。审批请求体不接受授权范围，审计保留真实的申请人和决策人。
 - **拓扑配置锁**（FR-614）冻结受管 Git 提交、目标实例和身份文件。采样写入的时间戳及磁盘用量不参与此类清单的实例版本判定。身份、启动参数、节点、进程状态、生命周期修订变化仍会阻止审批执行。历史制品锁保留原比较规则。
+- **测试区租约**（FR-616）由控制面在 Agent 操作入口执行。Git 保持区划声明，JM 数据库记录短期会话、操作占用和随已确认发布回执更新的互斥范围，Beacon 与 Worker 无需分发凭证。见[范围、回收与上线约束](specs/agent-test-lease/spec.md)。
 - **Beacon 拓扑发布**（FR-614）由 JM 控制面将 Git 期望拓扑冻结到发布清单。一个环境最多一个 `beacon_topology` 条目，`targetId=0` 标识环境级资源。实例配置与制品通过 Worker 交付，两类审批分开记录。环境级拓扑只通过管理 API 发布。JM 不能替代 Beacon Agent 上报在线状态。
-- **版本与恢复** 由 Beacon 按 namespace 事务更新实体映射和当前版本。JM 从 `topology/current` 读回规范清单，再以端点摘要、namespace ID 和 revision 为唯一键写入 `topology_publications`，记录来源提交、清单摘要、发布清单 ID、审批 ID、操作和时间。两套数据库之间没有分布式事务。同一发布丢失回执后可重读并补记，不会自动改回旧映射。
+- **拓扑对账** 网络拓扑页按需读取已同步的 Git 提交、JM 实例与代理注册、Beacon 当前版本和运行快照。用命名空间和服务标识核对两份声明，再按实例引用与权限范围关联本地实例。只读接口不触发拉取映射、资产迁移、文件下发或实例启停。
+- **版本与恢复** 由 Beacon 按 namespace 事务更新实体映射和当前版本。JM 从 `topology/current` 读回规范清单，再以端点摘要、namespace ID 和 revision 为唯一键写入 `topology_publications`，记录来源提交、清单摘要、发布清单 ID、操作和时间。人工发布保留审批 ID。开发模式下，MCP 只对 test 与 dev 的已验证整套拓扑按摘要直接发布，记录实际令牌 ID。两条路径共用版本前置条件和回读核对。大厅池成员只引用现有归属，不加入选服池。两套数据库之间没有分布式事务。同一发布丢失回执后可重读并补记，不会自动改回旧映射。
 - **合区与拆区** 修改虚拟大区 `routeGroups[].zoneRefs`，保留每个物理小区的 `stableId`。删除声明只影响受管映射。已有服务器的归属迁移、代理实际选服、运行端点、角色数据都在此路径之外。
 - **模板 `/templates`**: 服务端模板列表，平台管理员可管理
 - **审计日志 `/audit`**: 操作日志表格，按用户/操作/时间筛选
@@ -1637,7 +1624,11 @@ STOPPED → STARTING → RUNNING → STOPPING → STOPPED
 
 **损毁态与重建（FR-342）**：一键搭建/代理搭建过程中任一阶段失败（下载/校验/配置写入/探针部署/Forge 安装器）的实例进入 `DAMAGED`（损毁），原始搭建参数存实例 `provision_spec`（JSON），失败原因写 `status_reason`。DAMAGED 由搭建/重建任务失败时直写（同 statusReason，不走 `transition()` 状态机）；`validTransitions[DAMAGED]` 留空 + `Start()` 显式守卫 → 损毁实例不可直接启动（返回 `PREFLIGHT_FAILED`「已损毁，请先重建」）。`POST /instances/:id/rebuild` 复用 `provision_spec` 重跑搭建到既有工作目录（覆盖残缺 jar/配置），成功直写 STOPPED、失败仍 DAMAGED，重建在途经长操作闸拦重复重建/启动。
 
-**启动前双闸（FR-317 内存水位守卫）**：STOPPED/CRASHED → STARTING 的转换前有两道内存闸，防止启动实例把节点内存跑满至失去响应（真机事故：Paper -Xmx2048M 致 8G 主机 swap 风暴、SSH/面板全失联）。① **CP 预警闸**（`InstanceService.memoryGate`）：按节点最近心跳（`memory_mb`/`memory_used_mb`，90s 内有效）预判 `可用 − 预估需求 < 保留水位` 即拒绝、不下发 RPC 不翻状态；心跳过旧/字段缺失放行（fail-open）。② **Worker 实时闸**（`process.Manager.preflightMemory`，先于 Java 版本预检、对 direct/daemon/docker 普适）：启动瞬间读系统可用内存做同一判定，被拒保持原状态并返回可操作错误。估算口径共享 `internal/platform/memguard`：docker 用 `MemLimitMB`，宿主解析 `-Xmx`（×1.15 + 256MB JVM 开销），解析不到用保守默认 768MB；保留水位默认 `max(512MB, 总内存 10%)`，Worker 侧可经 `worker.yml` `memory_guard.reserve_mb` 覆盖、`memory_guard.disabled` 应急关闭。读数失败一律 fail-open（守卫故障不应瘫痪启动能力）。 **在途搭建闸（FR-319）**：一键搭建异步化后实例秒回 STOPPED 可点启动，但核心可能还在后台下载——`InstanceService.Start` 查有无关联本实例、未终态的 `provision` 任务（`tasks.instance_id`），有则拒启引导看任务中心；配合 worker `DownloadCore` 临时文件 `.part`+原子 rename（下载窗口不留半截 jar）与实例 `statusReason=搭建中` 标注，堵住「点启动读到 corrupt/缺失 jar」。
+**启动内存检查（FR-317、FR-617）** 控制面用 90 秒内的有效心跳预判。Worker 对 daemon 同步预检，执行时核算主机、实例目标路径的所有可见有限祖先以及同一管理器的并发预留。每层分别检查较小的 `memory.max` 和 `memory.high` 减去实际占用、其他实例未来增长和管理余量后的容量。替换运行中实例前先计入本实例可核实的已用量，拒绝时保留旧服。默认保护下的 Linux daemon 在无法确认主机读数、有限祖先余量或独立 cgroup 能力时拒绝启动。Worker 在释放共享锁后使用同一父目录的临时组核验硬限和受限进程创建，对原实例组核实目录访问、占用状态和 OOM 计数，并以无截断方式检查下一代限额所需的读写权限。手工重启、自愈和先停后启的接管都必须在停机前完成该检查。
+
+Linux daemon 仅从实例的 `envVars` 读取专用的 `JM_DAEMON_MEMORY_MB` 和 `JM_DAEMON_CPU_LIMIT`，不继承 Worker 环境中的同名键。显式内存上限增加四分之一后向上取整。只有 `-Xmx` 时使用堆的 125% 和堆的 115% 加 256 MiB 中较大值，为新 Linux daemon 设置同额保护。没有显式限额且无法识别最大堆、已知堆超过显式配置，或无法核实旧服的增长预算时拒绝启动。主机或目标祖先的内存 PSI `full avg10` 达到 10% 时暂缓启动和重启。启用的健康巡检按节点记录共享内存压力告警。在创建 wrapper 前、每次拉起业务进程前，均核对独立内存硬限和本组 OOM 计数的可读性。显式声明 CPU 配额时，按 `cpu.max` 的配额与周期比值核对上限，保留等效或更严格的设置。wrapper 在异常退出后重试时还会复核主机和共享祖先余量及内存压力。Docker 仍用其容器配置。Worker 启动期读取 `memory_guard.reserve_mb` 和 `memory_guard.disabled`。保留量、环境要求和排查步骤见[部署指南](DEPLOY.md#用户内存上限与实例启动)。
+
+**在途搭建闸（FR-319）**：一键搭建异步化后实例秒回 STOPPED 可点启动，但核心可能还在后台下载——`InstanceService.Start` 查有无关联本实例、未终态的 `provision` 任务（`tasks.instance_id`），有则拒启引导看任务中心；配合 worker `DownloadCore` 临时文件 `.part`+原子 rename（下载窗口不留半截 jar）与实例 `statusReason=搭建中` 标注，堵住「点启动读到 corrupt/缺失 jar」。
 
 ## 10.1 日志体系全景（当前形态）
 
@@ -2035,7 +2026,7 @@ proxy:
 
 ### 13.2 资源所有权（系统分配）
 - **工作目录**：系统在数据根 `var/servers` 下分配 `<name-slug>-<shortid>`（CP 分配并按相对路径登记，Worker 解析为绝对路径），用户不可输入，路径只读展示（取代 BUG-004 必填 UI，落位见 §11.1 / ADR-010）。
-- **端口**：端口池为新实例分配同节点唯一的 server-port/query/probe，代理监听端口同理；分配由 Worker 实施、CP 登记。
+- **端口** 一键搭建、代理搭建与克隆按节点自动分配。手动创建和停服后的登记更新使用同一分配锁检查冲突。导入沿用原配置。
 - **JDK/运行时**：按节点维护 `node_jdks` 注册表，支持安装多版本（默认 Adoptium）；JDK 装入数据根 `opt/jdks`（见 §11.1）；实例绑定 JDK，启动注入 JAVA_HOME/PATH。
 
 ### 13.3 配置引擎
@@ -2070,6 +2061,14 @@ proxy:
 - 入库即算 sha256+md5；调用方提供期望校验和则比对，不符拒收。
 - 同 `(type, sha256)` 命中 → 复用记录并刷新 `last_used_at`，不重复落盘。
 - 入口：multipart 上传 / 从本地路径登记 / 下载入库（`IngestFromURL`，供 FR-034 建服取核心复用）。
+
+### 14.2a GitOps 制品锁与发布清单（FR-599）
+
+Control Plane 依照 [ADR-118](adr/118-server-artifact-catalog.md) 从目录版本解析核心和插件的逻辑身份，为每个目标确定交付路径。新锁按规范化条目计算内容摘要，再结合操作员身份派生锁 ID。同一操作员可幂等复用，相同内容跨操作员可比对摘要，但不能互用锁。锁不保存制品字节，建锁不向 Worker 下发任务。
+
+建锁、生成清单和复核时，控制面在事务外读取实际制品并核对长度与 SHA-256。进入短事务前，再次核验操作者的实时身份和全部目标授权；事务内锁定并复查目标实例、制品锁、目录版本及其资产绑定，不调用权限服务。对 S3 制品，事务内还须复核资产原渠道的端点、桶、区域、前缀和 SSL 设置是否与实读时一致。这些存储位置参数不参与制品锁或清单的内容摘要。
+
+使用目录制品锁的新清单的规范化摘要使用 `schema: 2`，纳入来源修订 `sourceRevision`，旧清单保留原摘要。新锁须匹配操作员和完整目标集合；复核还须比对清单冻结的锁摘要，失败只记录状态和原因，不改写冻结内容。无主旧制品锁只用于核验历史清单，不认领或用于新建清单。旧锁中的每个制品项须按类型、内容摘要和精确版本唯一定位目录记录并实读验证，否则阻断复核。详见[发布清单规格](specs/release-manifest/spec.md)。
 
 ### 14.3 生命周期与引用保护
 - `storage_state`(hot/archived/external) + `storage_backend`(local/s3) + `storage_channel_id` 驱动归档/外置；**位置由记录自述，不由全局状态推断**（FR-347）。归档只改状态与位置，DB 记录与引用（sha256）不变。

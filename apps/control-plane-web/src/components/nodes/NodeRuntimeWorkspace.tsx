@@ -18,6 +18,7 @@ import { Segments, Segment } from '@jianmanager/ui/components/layout'
 import { useNodeJDKsWithRefs, useDeleteJDK, useUpdateJDK } from '@/api/jdks'
 import {
   useLogRuntime,
+  isUnsupportedLogRuntime,
   useApprovedLogAssets,
   useControlLogRuntime,
   useInstallLogAsset,
@@ -61,6 +62,11 @@ export default function NodeRuntimeWorkspace({ node, sub, onSub }: NodeRuntimeWo
   const jdksQ = useNodeJDKsWithRefs(node.id)
   const logQ = useLogRuntime(node.id, sub === 'log')
   const assetsQ = useApprovedLogAssets(sub === 'log')
+  const logUnsupported = isUnsupportedLogRuntime(logQ.error)
+  const logStatus = logUnsupported
+    ? t('nodes.logNotManaged')
+    : logQ.isError || assetsQ.isError ? t('nodes.runtimeReadError') : undefined
+  const jdkStatus = jdksQ.isError ? t('nodes.runtimeReadError') : undefined
 
   // 日志存储指标（只在日志 sub 需要；就绪带在其它 sub 用缓存值即可，故这里也只在 log 打开）。
   const metricsQ = useMetricSeries({
@@ -101,6 +107,8 @@ export default function NodeRuntimeWorkspace({ node, sub, onSub }: NodeRuntimeWo
     () =>
       evaluateReadiness({
         nodeOnline: online,
+        logStatus,
+        jdkStatus,
         jdks: jdksQ.data?.map((j) => ({ managed: j.managed, majorVersion: j.majorVersion, refCount: j.refCount })),
         logRuntime: logQ.data ?? null,
         logAssetCached: approvedAsset?.cached,
@@ -113,6 +121,8 @@ export default function NodeRuntimeWorkspace({ node, sub, onSub }: NodeRuntimeWo
       }),
     [
       online,
+      logStatus,
+      jdkStatus,
       jdksQ.data,
       jdksQ.isLoading,
       jdksQ.isError,
@@ -232,7 +242,9 @@ export default function NodeRuntimeWorkspace({ node, sub, onSub }: NodeRuntimeWo
 
       {sub === 'inventory' && (
         <Panel title={t('nodes.runtime.inventoryTitle', '运行时清单')}>
-          <RuntimeInventoryTable
+          {jdksQ.isError ? (
+            <Button type="button" variant="outline" onClick={() => void jdksQ.refetch()}>{t('nodes.retryInventory')}</Button>
+          ) : <RuntimeInventoryTable
             rows={inventory}
             isLoading={jdksQ.isLoading}
             onOpenInstall={() => {
@@ -253,7 +265,7 @@ export default function NodeRuntimeWorkspace({ node, sub, onSub }: NodeRuntimeWo
                 else toast.error(t('common.copyFailed', '复制失败'))
               })
             }}
-          />
+          />}
         </Panel>
       )}
 
@@ -268,7 +280,8 @@ export default function NodeRuntimeWorkspace({ node, sub, onSub }: NodeRuntimeWo
               assetCached: !!approvedAsset?.cached,
               assetTag: approvedAsset?.tag,
               assetSha: approvedAsset?.executableSha256,
-              error: logQ.isError ? errMsg(logQ.error, t('logsRuntime.opFailed', '操作失败')) : null,
+              unsupported: logUnsupported,
+              error: logQ.isError && !logUnsupported ? errMsg(logQ.error, t('logsRuntime.opFailed', '操作失败')) : null,
             }}
             busy={control.isPending || installAsset.isPending || uploadAsset.isPending}
             pending={{
@@ -368,6 +381,7 @@ export default function NodeRuntimeWorkspace({ node, sub, onSub }: NodeRuntimeWo
           }
         }}
         deleting={delJDK.isPending}
+        saving={updateJDK.isPending}
       />
     </div>
   )

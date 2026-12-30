@@ -24,6 +24,8 @@ void testI18n.use(initReactI18next).init({
         console: { title: '控制台', split: '分屏', splitSoon: '即将支持' },
         permissions: { terminalDenied: '没有终端访问权限' },
         instanceDetail: {
+          consoleImmersiveAddPane: '添加面板',
+          consoleImmersiveChangeInstance: '切换实例',
           terminalConnectFailed: '终端连接失败',
           terminalWritable: '可写',
           terminalReadOnlyBadge: '只读',
@@ -165,4 +167,51 @@ it('F11 从普通终端进入专注模式，再按一次仅退出专注模式', 
   expect(screen.getByTestId('console-immersive-status-bar')).toBeInTheDocument()
   fireEvent.keyDown(window, { key: 'F11' })
   expect(screen.queryByTestId('console-immersive-status-bar')).toBeNull()
+})
+
+it('连接在进入专注模式后才创建，退出时仍归普通面板持有', () => {
+  const id = 77
+  const fetchToken = vi.fn(() => new Promise<never>(() => {}))
+  const pane = (loading: boolean) => (
+    <I18nextProvider i18n={testI18n}>
+      <TerminalPane instanceId={id} status="RUNNING" historyBacktrack={historyStub()}
+        persistSession isTokenLoading={loading} fetchToken={fetchToken} />
+    </I18nextProvider>
+  )
+  terminalSessionManager.pin(id)
+  try {
+    const view = render(pane(true))
+    fireEvent.keyDown(window, { key: 'F11' })
+    expect(screen.getByTestId('console-immersive-status-bar')).toBeInTheDocument()
+    expect(terminalSessionManager.hasSession(id)).toBe(false)
+    view.rerender(pane(false))
+    const visible = terminalSessionManager.getVisibleCount()
+    expect(terminalSessionManager.hasSession(id)).toBe(true)
+    fireEvent.keyDown(window, { key: 'F11' })
+    expect(screen.queryByTestId('console-immersive-status-bar')).toBeNull()
+    expect(terminalSessionManager.hasSession(id)).toBe(true)
+    expect(terminalSessionManager.getVisibleCount()).toBe(visible)
+    terminalSessionManager.release(id)
+    expect(terminalSessionManager.hasSession(id)).toBe(true)
+    expect(fetchToken).toHaveBeenCalledTimes(1)
+  } finally {
+    terminalSessionManager.dispose(id)
+  }
+})
+
+it('实例专注终端标出当前实例，分屏与切换入口留在多实例工作台', () => {
+  const key = 'console.immersive.layout.host.72'
+  sessionStorage.setItem(key, JSON.stringify({ tree: { type: 'leaf', id: 'other', instanceId: 13 }, focusedPaneId: 'other' }))
+  try {
+    renderPane({ instanceId: 72, status: 'RUNNING', instanceName: 'sample-server' })
+    fireEvent.keyDown(window, { key: 'F11' })
+    const focus = screen.getByTestId('console-immersive-mode')
+    expect(focus).toHaveTextContent('sample-server')
+    expect(focus).toHaveTextContent('RUNNING')
+    expect(focus).not.toHaveTextContent('#13')
+    expect(screen.queryByRole('button', { name: '添加面板' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '切换实例' })).toBeNull()
+  } finally {
+    sessionStorage.removeItem(key)
+  }
 })

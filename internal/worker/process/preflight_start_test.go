@@ -1,9 +1,12 @@
 package process
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/wcpe/JianManager/internal/worker/daemon"
 )
 
 func TestParseJarPath(t *testing.T) {
@@ -69,8 +72,12 @@ func TestManager_PreflightStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := NewManager(t.TempDir())
+	// 固定模拟容量和隔离能力，保留内存预检，使本用例可独立验证 JDK 和 jar 路径。
+	m.SetMemReader(func() (int64, int64, error) { return 4096, 8192, nil })
+	m.readMemoryBudget = func(bool, []string) (daemon.MemoryBudget, error) { return daemon.MemoryBudget{Isolated: true}, nil }
+	m.probeLaunch = func(context.Context, string, float64, int64) error { return nil }
 
-	if err := m.Create("u1", "inst1", "java -jar server.jar nogui", "", okDir, nil, false, ProcessTypeDaemon, "/opt/jdk21", "", 0, 0); err != nil {
+	if err := m.Create("u1", "inst1", "java -Xmx1G -jar server.jar nogui", "", okDir, nil, false, ProcessTypeDaemon, "/opt/jdk21", "", 0, 0); err != nil {
 		t.Fatalf("Create u1: %v", err)
 	}
 	checks, err := m.PreflightStart("u1")
@@ -84,7 +91,7 @@ func TestManager_PreflightStart(t *testing.T) {
 	}
 
 	missDir := t.TempDir()
-	if err := m.Create("u2", "inst2", "java -jar server.jar nogui", "", missDir, nil, false, ProcessTypeDaemon, "/opt/jdk21", "", 0, 0); err != nil {
+	if err := m.Create("u2", "inst2", "java -Xmx1G -jar server.jar nogui", "", missDir, nil, false, ProcessTypeDaemon, "/opt/jdk21", "", 0, 0); err != nil {
 		t.Fatalf("Create u2: %v", err)
 	}
 	checks2, err := m.PreflightStart("u2")

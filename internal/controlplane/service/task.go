@@ -31,6 +31,7 @@ type TaskService struct {
 	db *gorm.DB
 	// notifications 终态时发站内信（jdk 成功/失败）。可为 nil（不发信，仅落库）。
 	notifications *NotificationService
+	events        *EventService
 	// 世界备份由控制面持有调用上下文，取消时直接中断该调用，不等待节点任务心跳。
 	cancelWorldBackup func(string)
 }
@@ -39,6 +40,9 @@ type TaskService struct {
 func NewTaskService(db *gorm.DB) *TaskService {
 	return &TaskService{db: db}
 }
+
+// SetEventService 在任务状态落库后通知浏览器重新读取实例。
+func (s *TaskService) SetEventService(events *EventService) { s.events = events }
 
 // SetNotificationService 注入站内信服务，用于任务终态发信。
 // 在 main 装配阶段调用，避免构造期循环依赖。
@@ -416,6 +420,15 @@ func (s *TaskService) IngestSnapshots(nodeUUID string, snaps []*workerpb.TaskSna
 //   - jdk_install 成功：解析 result→落 model.NodeJDK + 发成功站内信；
 //   - 失败：发失败站内信。
 func (s *TaskService) finalizeTerminal(t *model.Task) {
+	if s.events != nil && t.InstanceID != 0 {
+		switch t.Kind {
+		case model.TaskKindImport, model.TaskKindClone, model.TaskKindProvision, model.TaskKindBinaryProvision:
+			var inst model.Instance
+			if err := s.db.Select("uuid").First(&inst, t.InstanceID).Error; err == nil {
+				s.events.refreshInstance(inst.UUID)
+			}
+		}
+	}
 	// 被强制停止：发中性「已停止」站内信，不落 JDK、不发「失败」。
 	if t.State == model.TaskStateCanceled {
 		s.notify(t.CreatedBy, model.NotificationLevelInfo, t.Title+" 已停止", "任务已被强制停止", t.TaskID)

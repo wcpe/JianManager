@@ -211,3 +211,20 @@ func TestReportCrashSnapshot_ClassifyFailureStillPersists(t *testing.T) {
 	assert.NotEmpty(t, snap.Evidence, "证据行必须落库")
 	assert.Greater(t, snap.Confidence, 0.0, "置信度必须落库")
 }
+
+func TestReportCrashSnapshotCgroupEvidence(t *testing.T) {
+	h, db, node, inst := newCrashSnapshotHandler(t)
+	req := crashReq(node, inst, time.Now(), -1)
+	req.Signal = "killed"
+	req.TailOutput = "[JM] cgroup v2 Out of memory，范围=实例，oom_kill=0→2，实例峰值=83886080 字节，硬限=83886080 字节"
+	_, err := h.ReportCrashSnapshot(crashCtx(node), req)
+	require.NoError(t, err)
+	var snap model.InstanceCrashSnapshot
+	require.NoError(t, db.Where("instance_id = ?", inst.ID).First(&snap).Error)
+	require.Equal(t, "oom", snap.RootCause)
+	require.GreaterOrEqual(t, snap.Confidence, 0.9)
+	require.Contains(t, snap.Evidence, "oom_kill")
+	var stat model.InstanceCrashStat
+	require.NoError(t, db.Where("instance_id = ?", inst.ID).First(&stat).Error)
+	require.Equal(t, 1, stat.Count)
+}

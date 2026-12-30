@@ -3,6 +3,7 @@ package process
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -16,6 +17,7 @@ import (
 	imagetypes "github.com/docker/docker/api/types/image"
 	"github.com/docker/docker/api/types/mount"
 	"github.com/docker/docker/client"
+	"github.com/docker/docker/errdefs"
 	"github.com/docker/docker/pkg/stdcopy"
 	"github.com/docker/go-connections/nat"
 )
@@ -28,6 +30,9 @@ const containerWorkDir = "/data"
 // dockerStopGracePeriod 是发送停止命令后等待容器自行退出的兜底上限。
 // 超过则由 Docker 守护进程 SIGKILL（ContainerStop 的 timeout 语义）。
 const dockerStopGracePeriod = 30 * time.Second
+
+// Engine 可能已经执行启动，但调用方在收到 HTTP 回执前取消。
+var errDockerStartPending = errors.New("容器启动结果待确认")
 
 // dockerStrategy 通过本机 Docker Engine API 管理容器化实例。
 // Worker 经本机 Docker 守护进程创建/启动/停止容器，stdio 经 attach 接现有终端与日志采集。
@@ -146,7 +151,9 @@ func (d *dockerStrategy) Start(ctx context.Context) error {
 	}
 
 	// 清理可能残留的同名旧容器（上次异常退出未清理），避免 create 撞名。
-	d.removeExistingContainer(ctx)
+	if err := d.removeExistingContainer(ctx); err != nil {
+		return err
+	}
 
 	exposed, bindings := portConfig(d.spec.PortMappings)
 
@@ -194,6 +201,13 @@ func (d *dockerStrategy) Start(ctx context.Context) error {
 		d.state = StateCrashed
 		return fmt.Errorf("创建容器失败: %w", err)
 	}
+	if created.ID == "" {
+		return errors.New("Docker 未返回容器 ID")
+	}
+	if d.attach != nil {
+		d.attach.Close()
+		d.attach = nil
+	}
 	d.containerID = created.ID
 
 	// attach 必须在 start 前建立，否则会丢失容器启动初期的输出。
@@ -209,21 +223,117 @@ func (d *dockerStrategy) Start(ctx context.Context) error {
 	}
 	d.attach = &attach
 
-	if err := d.cli.ContainerStart(ctx, d.containerID, containertypes.StartOptions{}); err != nil {
-		attach.Close()
-		d.attach = nil
-		d.state = StateCrashed
-		return fmt.Errorf("启动容器失败: %w", err)
+	if err := ctx.Err(); err != nil {
+		d.closeAttachLocked()
+		return err
 	}
+	if err := d.cli.ContainerStart(ctx, d.containerID, containertypes.StartOptions{}); err != nil {
+		// 不重放启动。按本次创建返回的 ID 复核，不能以请求取消推断新容器没有运行。
+		d.state = StateStarting
+		state := d.confirmStartLocked()
+		if state == StateStarting && ctx.Err() == nil {
+			// 短暂断线时在本次操作内再查一次，以免把已生效的启动报告成失败。
+			select {
+			case <-ctx.Done():
+			case <-time.After(250 * time.Millisecond):
+				state = d.confirmStartLocked()
+			}
+		}
+		switch state {
+		case StateRunning:
+			return nil
+		case StateStarting:
+			return fmt.Errorf("%w: %v", errDockerStartPending, err)
+		default:
+			return fmt.Errorf("启动容器失败: %w", err)
+		}
+	}
+	d.activateLocked()
+	return nil
+}
 
+func (d *dockerStrategy) closeAttachLocked() {
+	if d.attach != nil {
+		d.attach.Close()
+		d.attach = nil
+	}
+}
+
+func (d *dockerStrategy) activateLocked() {
 	d.state = StateRunning
 	d.startedAt = time.Now()
-	slog.Info("docker 实例已启动", "instanceId", d.spec.UUID, "container", d.containerID[:12], "image", image)
-
+	slog.Info("docker 实例已启动", "instanceId", d.spec.UUID, "container", d.containerID[:min(12, len(d.containerID))], "image", d.spec.Image)
 	d.wg.Add(2)
-	go d.pipeOutput(attach.Reader)
-	go d.waitLoop()
-	return nil
+	go d.pipeOutput(d.attach.Reader)
+	go d.waitLoop(d.cli, d.containerID)
+}
+
+// 仅在启动回执丢失时调用。请求已结束，给独立的只读复核设置短时限。
+// 容器尚在创建或引擎暂时不可达时保留连接与过渡态，交给下一次心跳继续核对。
+func (d *dockerStrategy) confirmStartLocked() InstanceState {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	info, err := d.cli.ContainerInspect(ctx, d.containerID)
+	switch {
+	case errdefs.IsNotFound(err):
+		d.containerID = ""
+	case err != nil || info.ContainerJSONBase == nil || info.State == nil:
+		return StateStarting
+	case info.State.Running:
+		d.activateLocked()
+		return StateRunning
+	case info.State.Status == "created":
+		// 删除未启动的创建结果时禁止强制删除。若并发启动已占用，等下次核对。
+		err = d.cli.ContainerRemove(ctx, d.containerID, containertypes.RemoveOptions{})
+		if err != nil && !errdefs.IsNotFound(err) {
+			return StateStarting
+		}
+		d.containerID = ""
+	case info.State.Status != "exited" && !info.State.Dead:
+		return StateStarting
+	}
+	d.closeAttachLocked()
+	d.state = StateStopped
+	return d.state
+}
+
+// 在实例操作锁内复核，不持有管理器全局锁。启动、清理与重试不会互相穿透。
+func (m *Manager) recheckDockerStart(inst *Instance, d *dockerStrategy) InstanceState {
+	if !inst.operationMu.TryLock() {
+		return StateStarting
+	}
+	defer inst.operationMu.Unlock()
+	m.mu.RLock()
+	current := m.instances[inst.UUID] == inst && inst.strategy == d && inst.State == StateStarting
+	state := inst.State
+	m.mu.RUnlock()
+	if !current {
+		return state
+	}
+	d.mu.Lock()
+	if d.state != StateStarting || d.closed || d.attach == nil {
+		d.mu.Unlock()
+		return state
+	}
+	next := d.confirmStartLocked()
+	startedAt := d.startedAt
+	d.mu.Unlock()
+	if next == StateStarting {
+		return next
+	}
+	m.mu.Lock()
+	if inst.State != StateStarting {
+		state = inst.State
+		m.mu.Unlock()
+		return state
+	}
+	inst.State = next
+	if next == StateRunning {
+		inst.StartedAt = startedAt
+	}
+	m.mu.Unlock()
+	m.emitObservedState(inst.UUID, StateStarting, next)
+	return next
 }
 
 // pipeOutput 把容器多路复用输出解复用为 stdout/stderr 路由到 Manager 输出回调。
@@ -241,16 +351,8 @@ func (d *dockerStrategy) pipeOutput(r io.Reader) {
 }
 
 // waitLoop 等待容器退出并按需触发指数退避重启（语义同 direct.waitLoop）。
-func (d *dockerStrategy) waitLoop() {
+func (d *dockerStrategy) waitLoop(cli client.APIClient, containerID string) {
 	defer d.wg.Done()
-
-	d.mu.Lock()
-	cli := d.cli
-	containerID := d.containerID
-	d.mu.Unlock()
-	if cli == nil || containerID == "" {
-		return
-	}
 
 	statusCh, errCh := cli.ContainerWait(context.Background(), containerID, containertypes.WaitConditionNotRunning)
 	// 容器退出码取自 ContainerWait（docker 记容器退出码）；Wait 出错无法获知时取 -1。
@@ -263,10 +365,12 @@ func (d *dockerStrategy) waitLoop() {
 	}
 
 	d.mu.Lock()
-	if d.attach != nil {
-		d.attach.Close()
-		d.attach = nil
+	// 重启可能已经沿用本策略创建新容器。旧容器的退出不能关掉新终端或报告新进程崩溃。
+	if d.containerID != containerID || d.closed {
+		d.mu.Unlock()
+		return
 	}
+	d.closeAttachLocked()
 	// Stopping/Stopped 视为正常停止（容器被 Stop/Kill）。
 	if d.state == StateStopping || d.state == StateStopped {
 		d.state = StateStopped
@@ -304,9 +408,9 @@ func (d *dockerStrategy) waitLoop() {
 		time.Sleep(delay)
 
 		d.mu.Lock()
-		currentState := d.state
+		restart := !d.closed && d.containerID == containerID && d.state == StateCrashed
 		d.mu.Unlock()
-		if currentState == StateCrashed {
+		if restart {
 			if restartErr := d.mgr.restartAfterCrash(d.spec.UUID, d); restartErr != nil {
 				slog.Error("自动重启失败", "instanceId", d.spec.UUID, "error", restartErr)
 			}
@@ -353,13 +457,16 @@ func (d *dockerStrategy) Kill() error {
 	d.mu.Unlock()
 
 	if cli == nil || containerID == "" {
-		return nil
+		return verifyDetachedDocker(d.spec.UUID)
 	}
 	// 强制终止并删除容器，确保停止后端口/卷彻底释放（停/删干净）。
 	if err := cli.ContainerKill(context.Background(), containerID, "SIGKILL"); err != nil {
 		slog.Debug("ContainerKill 失败（可能已退出）", "instanceId", d.spec.UUID, "err", err)
 	}
-	return cli.ContainerRemove(context.Background(), containerID, containertypes.RemoveOptions{Force: true})
+	if err := cli.ContainerRemove(context.Background(), containerID, containertypes.RemoveOptions{Force: true}); err != nil && !errdefs.IsNotFound(err) {
+		return err
+	}
+	return nil
 }
 
 func (d *dockerStrategy) SendCommand(command string) error {
@@ -404,15 +511,20 @@ func (d *dockerStrategy) Close() error {
 // GetPID 返回容器主进程在宿主上的 PID，未运行时返回 0。
 // 供 OS 层进程内存采集复用（与 direct/daemon 一致的指标路径）。
 func (d *dockerStrategy) GetPID() int {
-	d.mu.Lock()
+	// 启动可能正在拉镜像，不让一次心跳为获取 PID 阻塞整个管理器。
+	if !d.mu.TryLock() {
+		return 0
+	}
 	cli := d.cli
 	containerID := d.containerID
 	d.mu.Unlock()
 	if cli == nil || containerID == "" {
 		return 0
 	}
-	info, err := cli.ContainerInspect(context.Background(), containerID)
-	if err != nil || info.State == nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	info, err := cli.ContainerInspect(ctx, containerID)
+	if err != nil || info.ContainerJSONBase == nil || info.State == nil {
 		return 0
 	}
 	return info.State.Pid
@@ -511,28 +623,45 @@ func dockerContainerRunning(ctx context.Context, name string) (bool, error) {
 	return false, nil
 }
 
-// removeExistingContainer 删除同名残留容器（上次异常退出未清理时）。
-// 调用方持有 d.mu。
-func (d *dockerStrategy) removeExistingContainer(ctx context.Context) {
-	if d.cli == nil {
-		return
+// 重连后内存中可能没有容器句柄。不能将句柄丢失当作已经停服，
+// 尤其不能在 Docker 不可达或容器仍在运行时允许删除挂载的目录。
+func verifyDetachedDocker(uuid string) error {
+	cli, err := dockerClientFromEnv()
+	if err != nil {
+		return err
 	}
-	name := d.containerName()
-	// 按名精确查找（包含已停止容器）。
+	defer cli.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	d := dockerStrategy{cli: cli, spec: CommandSpec{UUID: uuid}}
+	return d.removeExistingContainer(ctx)
+}
+
+// removeExistingContainer 只清理由本实例创建且已经停止的旧容器。即使查询后
+// 容器恰好被拉起，非强制删除也会被 Docker 拒绝。调用方持有 d.mu。
+func (d *dockerStrategy) removeExistingContainer(ctx context.Context) error {
 	containers, err := d.cli.ContainerList(ctx, containertypes.ListOptions{All: true})
 	if err != nil {
-		return
+		return fmt.Errorf("核对同名容器失败: %w", err)
 	}
 	for _, c := range containers {
 		for _, n := range c.Names {
-			if strings.TrimPrefix(n, "/") == name {
-				if err := d.cli.ContainerRemove(ctx, c.ID, containertypes.RemoveOptions{Force: true}); err != nil {
-					slog.Warn("删除同名残留容器失败", "containerId", c.ID, "error", err)
-				}
-				return
+			if strings.TrimPrefix(n, "/") != d.containerName() {
+				continue
 			}
+			if c.ID == "" || c.Labels[containerManagedLabelKey] != containerManagedLabelValue || c.Labels[containerInstanceLabelKey] != d.spec.UUID {
+				return fmt.Errorf("同名容器 %s 无法确认属于当前实例，请先核对", d.containerName())
+			}
+			if c.State != "exited" && c.State != "dead" && c.State != "created" {
+				return fmt.Errorf("同名容器 %s 尚未退出，请先核对运行状态", d.containerName())
+			}
+			if err := d.cli.ContainerRemove(ctx, c.ID, containertypes.RemoveOptions{}); err != nil && !errdefs.IsNotFound(err) {
+				return fmt.Errorf("清理已停止容器失败: %w", err)
+			}
+			return nil
 		}
 	}
+	return nil
 }
 
 // dockerEnv 把实例自定义环境变量转为容器 Env 列表（KEY=VALUE）。

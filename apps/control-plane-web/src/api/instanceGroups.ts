@@ -111,7 +111,8 @@ export function useDeleteInstanceGroup() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (id: number) => api.delete(`/instance-groups/${id}`),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['instanceGroups'] }),
+    // 只能删除空组，其他组的子树成员没有变化。此刻仍挂载的旧成员查询会打到已删除的分组。
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['instanceGroups'], exact: true }),
   })
 }
 

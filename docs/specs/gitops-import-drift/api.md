@@ -4,7 +4,7 @@
 
 | 方法与路径 | 请求 | 成功响应 |
 |---|---|---|
-| POST `/gitops/imports/preview` | `{sourceType:'flat_git'\|'topology_git'\|'legacy',sourceId:number,revision:string,environment?:string,type?:string,legacyVersionIds?:number[],collectionId?:string,instanceId?:number}` | 200 `ImportPreview` |
+| POST `/gitops/imports/preview` | `{sourceType:'flat_git'\|'topology_git'\|'instance_git'\|'legacy',sourceId:number,revision:string,environment?:string,type?:string,legacyVersionIds?:number[],collectionId?:string,instanceId?:number}` | 200 `ImportPreview` |
 | GET `/gitops/imports/:id` | 无 | 200 `ImportPreview` |
 | POST `/gitops/imports/:id/confirm` | `{revision:number,entries:[{entryId:number,selected:boolean}]}` | 200 `ImportPreview`（含 `workspaceId`） |
 | GET `/gitops/collection-allowlists/:instanceId` | 无 | 200 `Allowlist` |
@@ -15,8 +15,21 @@
 | GET `/gitops/drift` | 可选 `instanceId,state,environment,cursor` | 200 `{items:DriftItem[],nextCursor:string\|null}` |
 | POST `/gitops/drift/:instanceId/sample` | 无 | 200 `{instanceId:number}` |
 
+`instance_git` 必须指定当前提交、环境和有权限的实例。根据 JM 实例名和仓库中的实例声明校验配置目录。预览、确认和接管分别重新核对身份。原始仓库路径保留在 `repoPath`，运行目录下的相对路径保留在 `targetPath`。后端和代理分开核对可采样路径。代理仅在显式请求时读取 `velocity.toml`。
+
+同一仓库绑定下，仅当 `instance_git` 的环境、实例、目标路径、仓库路径及正文摘要均与已接管记录一致时，才可用新提交的确认批次原位更新版本。接管记录保留原编号。旧采样随版本切换失效。手动采样、漂移列表与发布校验均优先使用同一条共享受管记录。
+
 `topology_git` 要求显式指定环境，只读取该环境的拓扑文件。禁止指定实例、旧层、类型或采集批次，保留敏感检查和确认时的提交复核。确认只更新工作区，不发布。
 
 平铺来源以仓库绑定 ID 和提交号定位，旧平台来源用文件 ID 和层版本编号字符串。预览项给出运行相对路径 `targetPath`、仓库路径 `repoPath`、各来源摘要和冲突编号。`target` 表示保留仓库分层目标，`git` 表示平铺来源。裁决后重新获取预览修订，再确认选中的条目。漂移状态 `unknown`、`checked`、`mismatch`；每页最多 100 条，仅有下一页时返回游标。
 
 `ImportPreview`、`Collection`、`DriftItem` 必须包含来源修订、路径、摘要、状态、时间和安全标记；不得返回密钥明文、世界内容或二进制内容。错误体 `{error:string,message?:string}`；400 `INVALID_REQUEST`/`INVALID_PATH`，401 `UNAUTHORIZED`，403 `FORBIDDEN`，404 `NOT_FOUND`，409 `SOURCE_CHANGED`/`CONFLICT_UNRESOLVED`/`COLLECTION_IN_PROGRESS`，422 `ALLOWLIST_VIOLATION`/`SENSITIVE_PATH`，502 `WORKER_UNAVAILABLE`。所有 endpoint 关联 FR-594、FR-595 或 FR-609 前置。
+
+## 配置语义核对
+
+`GET /gitops/drift` 新增 `equivalent`，原因码为 `semantic_match`。手动与定时采样、列表筛选和清单校验共用该判据。前端仍展示两个不同的文件摘要。清单校验会对冻结来源重新计算语义摘要。实际写入、版本比较和读回证明继续校验原始字节。
+
+- 服务器属性仅解释单行赋值，保留值尾空白。重复键、续行和歧义转义退回字节比较。
+- YAML 与代理 TOML 允许映射排序、空白和注释变化，保留标量类型及列表顺序。无法可靠解析时不生成语义摘要。
+- 仅当 Paper 的现代转发显式关闭时，缺省和空字符串转发密钥等价。仍执行原有敏感内容校验。
+- 升级控制面后旧 Worker 可继续工作，升级节点后才提供语义摘要。旧记录在首次需要比对时从原确认内容补齐，否则保守判为不同。

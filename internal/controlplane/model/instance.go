@@ -21,6 +21,12 @@ type InstanceLifecycle struct {
 	WorkerOffline bool   `json:"workerOffline,omitempty"`
 }
 
+// 未完成的搬迁没有取得目标目录的所有权。空值表示就绪（也涵盖普通、就地和历史实例）。
+const (
+	ImportStatePending = "pending"
+	ImportStateFailed  = "failed"
+)
+
 // InstanceStatus 实例状态。
 type InstanceStatus string
 
@@ -220,6 +226,7 @@ type Instance struct {
 	// （系统分配原则的唯一合法例外）。删除实例时 CP 据此指示 Worker 跳过目录删除，
 	// 原目录永不清理（双保险之一，另一道是 Worker 托管区守卫）。
 	WorkDirInPlace bool   `gorm:"default:false" json:"workDirInPlace"`
+	ImportState    string `gorm:"type:varchar(16);default:''" json:"importState,omitempty"`
 	EnvVars        string `gorm:"type:text" json:"envVars"` // JSON
 	// Image 是 docker 模式的容器镜像引用（如 itzg/minecraft-server:latest），仅 process_type=docker 使用。
 	Image string `gorm:"type:varchar(256)" json:"image"`

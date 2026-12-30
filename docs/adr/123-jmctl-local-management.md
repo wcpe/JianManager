@@ -1,6 +1,6 @@
-# ADR-122 jmctl 本机安装、系统服务与节点停机检查
+# ADR-123 jmctl 本机安装、系统服务与节点停机检查
 
-- 状态为 proposed，日期为 2026-12-29。对应 [FR-616](../specs/jmctl-local-management/spec.md)。
+- 状态为 proposed，日期为 2026-12-29。对应 [FR-620](../specs/jmctl-local-management/spec.md)。
 
 ## 背景
 

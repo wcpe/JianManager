@@ -129,6 +129,24 @@ describe('ProvisionServerDialog（mock 假后端，部署流程）', () => {
     )
   })
 
+  it('填写了无效构建号时不能静默搭建最新构建', async () => {
+    const user = userEvent.setup()
+    loginMockUser()
+    renderWithProviders(<DeployHarness />)
+    await user.type(await screen.findByPlaceholderText('lobby'), 'bad-build')
+    await pickCombo(user, document.body, '选择节点', 'alpha')
+    await pickCombo(user, document.body, '选择版本', '1.21')
+    const input = screen.getByPlaceholderText('最新构建')
+    for (const invalid of ['-1', '0', 'bad', '1.2', '1e3']) {
+      await user.clear(input)
+      await user.type(input, invalid)
+      expect(screen.getByRole('button', { name: '搭建' })).toBeDisabled()
+      expect(input).toHaveAttribute('aria-invalid', 'true')
+    }
+    await user.clear(input)
+    await waitFor(() => expect(screen.getByRole('button', { name: '搭建' })).toBeEnabled())
+  })
+
   it('② 填写并提交 → 实例集合联动新增 + 对话框关闭', async () => {
     const user = userEvent.setup()
     loginMockUser()

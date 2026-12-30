@@ -267,3 +267,30 @@ func TestInstance_Delete_Success(t *testing.T) {
 	w = makeRequest(r, "GET", "/api/v1/instances/"+itoa(id), nil, token)
 	assert.Equal(t, http.StatusNotFound, w.Code)
 }
+
+func TestInstance_Create_ManualGuards(t *testing.T) {
+	db := setupTestDB(t)
+	r := setupTestRouter(db)
+	token := getAdminToken(t, r)
+	createTestNode(t, db)
+	create := func(node, port, query, probe int, name string, want int) {
+		t.Helper()
+		w := makeRequest(r, "POST", "/api/v1/instances", map[string]any{
+			"nodeId": node, "name": name, "type": "minecraft_java", "processType": "daemon",
+			"startCommand": "java -jar server.jar", "serverPort": port, "queryPort": query, "probePort": probe,
+		}, token)
+		assert.Equal(t, want, w.Code, w.Body.String())
+	}
+	create(1, 25565, 25565, 28001, "main", http.StatusCreated)
+	create(1, 25565, 0, 0, "duplicate", http.StatusConflict)
+	create(1, 28001, 0, 0, "uses-probe", http.StatusConflict)
+	create(1, 0, 25565, 0, "uses-query", http.StatusConflict)
+	create(1, 25566, 0, 25566, "self", http.StatusBadRequest)
+	create(1, 65536, 0, 0, "overflow", http.StatusBadRequest)
+	create(1, 0, -1, 0, "negative", http.StatusBadRequest)
+	create(1, 0, 0, 0, "  ", http.StatusBadRequest)
+	create(404, 0, 0, 0, "absent", http.StatusNotFound)
+	create(1, 0, 0, 0, "unset", http.StatusCreated)
+	list := makeRequest(r, "GET", "/api/v1/instances", nil, token)
+	assert.Len(t, parseJSONArray(t, list), 2)
+}

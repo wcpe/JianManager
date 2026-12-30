@@ -63,3 +63,39 @@ func TestNodeRuntime_SetCap_RejectsNegative(t *testing.T) {
 		map[string]any{"capBytes": -1}, token)
 	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 }
+
+func TestNodeRuntime_SetCapRequiresExplicitLimit(t *testing.T) {
+	db := setupTestDB(t)
+	r := setupTestRouter(db)
+	token := getAdminToken(t, r)
+	node := createTestNode(t, db)
+	for _, body := range []map[string]any{{}, {"capBytes": nil}, {"capBytes": "not-a-limit"}} {
+		response := makeRequest(r, http.MethodPut, "/api/v1/nodes/"+itoa(node.ID)+"/artifact-cache/cap", body, token)
+		require.Equal(t, http.StatusBadRequest, response.Code)
+	}
+	// 0 是显式取消上限，必须到达 Worker（此测试节点未接入）。
+	w := makeRequest(r, http.MethodPut, "/api/v1/nodes/"+itoa(node.ID)+"/artifact-cache/cap", map[string]any{"capBytes": 0}, token)
+	require.Equal(t, http.StatusServiceUnavailable, w.Code)
+}
+
+func TestNodeProxy_EditBypassDoesNotReplaceAddress(t *testing.T) {
+	db := setupTestDB(t)
+	r := setupTestRouter(db)
+	token := getAdminToken(t, r)
+	node := createTestNode(t, db)
+	endpoint := "/api/v1/nodes/" + itoa(node.ID) + "/proxy"
+	original := "http://test-user@proxy.example.com:3128"
+	require.NoError(t, db.Model(node).Updates(map[string]any{"proxy_mode": "custom", "proxy_url": original}).Error)
+	edit := func(url string) int {
+		w := makeRequest(r, http.MethodPatch, endpoint, map[string]any{
+			"mode": "custom", "url": url, "keepUrl": true, "noProxy": "localhost",
+		}, token)
+		require.NotContains(t, w.Body.String(), "test-user")
+		return w.Code
+	}
+	require.Equal(t, http.StatusUnprocessableEntity, edit("http://another.example.com:3128"))
+	require.Equal(t, http.StatusOK, edit("http://proxy.example.com:3128"))
+	require.NoError(t, db.First(node, node.ID).Error)
+	require.Equal(t, original, node.ProxyURL)
+	require.Equal(t, "localhost", node.ProxyNoProxy)
+}

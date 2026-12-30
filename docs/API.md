@@ -239,22 +239,22 @@
 ### POST /api/v1/nodes/:id/maintenance
 - **描述**: 置/解节点维护模式（cordon）。维护中拒绝新实例调度到该节点，与在线/离线状态正交
 - **关联 FR**: FR-048
-- **权限**: 平台管理员
-- **请求**: `{ enabled: bool }`
+- 需要 `node.manage` 权限。
+- 请求体必须包含布尔值 `enabled`。缺失、空值或类型不正确时返回 400。
 - **响应**: 更新后的节点对象（含 `maintenance`）
 - **审计**: `node.maintenance`
 
 ### POST /api/v1/nodes/:id/drain
-- **描述**: 排空节点——停止其上所有 RUNNING 实例（复用实例停止 gRPC，不做迁移）。STARTING 为瞬态不强停
+- 排空以请求开始时的运行实例为准，逐台复核归属和状态。等待 Worker 确认停止及平台状态落库，跳过仍在启动的实例。排空不会改变维护开关或迁移文件。
 - **关联 FR**: FR-048
-- **权限**: 平台管理员（危险操作，前端二次确认）
-- **响应**: `{ stoppedCount, stopped: [id], failed: [id], errors?: [string] }`
+- 需要 `node.manage` 权限。
+- 返回 `{ stoppedCount, stopped: [id], failed: [id], errors?: [string] }`。部分失败时仍返回 200，请逐项检查 `failed` 和 `errors`。节点不存在时返回 404，节点离线或隧道未连接时返回 422。
 - **审计**: `node.drain`
 
 ### DELETE /api/v1/nodes/:id
-- **描述**: 主动下线节点：解除注册并保留记录（软删除），复连需重新注册。节点在线时拒绝（422，`force` 亦无效）。名下仍有实例时 409 拒绝并随响应列出实例（FR-309 守卫，防删节点留孤儿实例致其终端/操作全 404）；离线节点可 `?force=true` 显式级联软删名下实例的平台记录（含组/群组服/群组成员关联行），**不清理远端文件**（节点离线无法委托 Worker，实例文件留在节点机器上）。下线成功后主列表不可见，归档列表可见（FR-393）
+- 下线保留历史记录。只允许已离线且隧道已断开的节点。接入中或在线时返回 422，强制模式也不会跳过检查。有活跃实例时返回 409 和实例清单。强制下线会在同一个事务中清理实例的平台记录、分组、版本绑定和代理注册。节点文件不受影响。
 - **关联 FR**: FR-004, FR-048, FR-309, FR-393
-- **权限**: 平台管理员（危险操作，前端二次确认；强制级联另有独立输入名称确认）
+- 需要 `node.manage` 权限。使用用户令牌时还需要 `node.destructive` 能力。
 - **参数**: `force`（query，可选 bool）：离线节点显式级联删除名下实例记录
 - **响应**: `{ message, instancesPurged }`（非级联时 `instancesPurged=0`）
 - **错误码**: `409 NODE_HAS_INSTANCES`（名下有实例且未 force，响应含 `instances: [{ id, name, status }]`）、`422 BUSINESS_ERROR`（在线节点 / 节点不存在）、`400 INVALID_REQUEST`（force 参数非法）
@@ -263,23 +263,23 @@
 ### GET /api/v1/nodes/archived
 - **描述**: 已下线（软删）节点列表，按 `deleted_at` 倒序；主列表 `GET /nodes` 仍仅活跃节点
 - **关联 FR**: FR-393
-- **权限**: 平台管理员
+- 需要 `node.read` 或 `node.manage` 权限。
 - **响应** (200): `[{ id, uuid, name, host, grpcPort, wsPort, status, os, arch, cpuCores, memoryMb, diskTotalMb, maintenance, lastHeartbeat, createdAt, updatedAt, deletedAt }]`（不含 secret；空列表 `[]`）
 
 ### GET /api/v1/nodes/archived/:id
 - **描述**: 单个归档节点详情
 - **关联 FR**: FR-393
-- **权限**: 平台管理员
+- 需要 `node.read` 或 `node.manage` 权限。
 - **响应** (200): 同上单对象
 - **错误**: `404 NOT_FOUND`（非归档或不存在）
 
 ### DELETE /api/v1/nodes/archived/:id
 - **描述**: 彻底清理归档节点：硬删库记录；名下仍有实例记录（含下线时软删残留）未 `force` 时 409；`force=true` 同事务 Unscoped 硬删实例平台记录及关联行，**不清理远端文件**。活跃（未软删）节点调本接口 422
 - **关联 FR**: FR-394
-- **权限**: 平台管理员（危险操作，前端 DangerConfirm 输入节点名）
+- 需要 `node.manage` 权限。使用用户令牌时还需要 `node.destructive` 能力。
 - **参数**: `force`（query，可选 bool）
 - **响应** (200): `{ "message": "已清理", "instancesPurged": 0 }`
-- **错误**: `404 NOT_FOUND` / `409 NODE_HAS_INSTANCES` / `422 BUSINESS_ERROR`（未下线）/ `400 INVALID_REQUEST`
+- 记录不存在返回 404，尚有实例且没有强制确认返回 409，节点未下线或隧道仍在线返回 422，参数错误返回 400。
 - **审计**: `node.purge`
 
 ### GET /api/v1/nodes/repair/suspects
@@ -332,8 +332,8 @@
 ### POST /api/v1/nodes/enroll-token
 - **描述**: 签发一次性、限时的节点准入 enrollment token，返回明文 + Linux/Windows 一键安装命令（傻瓜部署）
 - **关联 FR**: FR-080（见 ADR-020）
-- **权限**: 平台管理员
-- **请求**（全部可选）: `{ nodeName?: string, ttlMinutes?: int(默认30, 1~1440) }`
+- 需要 `node.manage` 权限。
+- 请求字段均可选。`nodeName` 最多 128 个字符，名称内不能包含控制字符。有效期 `ttlMinutes` 为整数分钟，默认及非正值取 30，上限为 1440。空请求体沿用默认值，格式错误返回 400，不签发凭据。
 - **响应** `201`:
   ```json
   {
@@ -355,13 +355,13 @@
 ### GET /api/v1/nodes/enroll-tokens
 - **描述**: 列出 enrollment token（仅元数据：前缀/过期/消费状态/预设名，无明文）
 - **关联 FR**: FR-080
-- **权限**: 平台管理员
+- 需要 `node.manage` 权限。
 - **响应**: `[{ id, tokenPrefix, nodeName, expiresAt, used, usedAt, usedByNode, revoked, createdAt }]`
 
 ### DELETE /api/v1/nodes/enroll-tokens/:id
 - **描述**: 吊销未消费的 enrollment token（标记失效，立即不可用）
 - **关联 FR**: FR-080
-- **权限**: 平台管理员
+- 需要 `node.manage` 权限。
 - **错误码**: `404 ENROLL_TOKEN_NOT_FOUND`
 - **审计**: `node.enroll_token.revoke`
 
@@ -376,6 +376,7 @@
 ## 实例
 
 ### GET /api/v1/instances
+- 搬迁任务未取得目录所有权时，实例包含 `importState`。详情和分页搜索使用相同字段，取值见下方导入接口。
 - **描述**: 实例列表（按当前用户权限过滤）
 - **关联 FR**: FR-005, FR-047
 - **权限**: `instance.read`
@@ -390,6 +391,14 @@
 - 节点、用户组和群组的 ID 筛选值须为正整数。列表、分页搜索和计数均在收到空值、非数字或越界值时返回 `400 INVALID_REQUEST`。非平台管理员仍忽略 `groupId`。
 - **示例**: `?nodeId=1&networkId=2&env=prod&tag=survival&status=RUNNING`
 - **说明**: 返回**裸数组全量**（无分页）。面向 1000+ 规模请改用下面的 `GET /instances/search`（分页）+ `GET /instances/aggregate`（计数）。
+
+### GET /api/v1/instances/events
+
+需要 `instance.read`。浏览器通过 SSE 接收有权读取的实例的状态通知，用户组及令牌的节点、实例范围与单实例读取一致。长连接建立时先发送 `connected`，随后发送 `instance` 事件。每条数据包含 `instanceUuid`、`type`、`data` 和以秒计的 `timestamp`。
+
+- `state_change` 来自 Worker，可能先于面板的状态写入。
+- `instance_refresh` 在面板处理生命周期回执或搭建、克隆、导入任务结束后发出。收到时重新查询当前状态。刷新通知不代表操作成功。
+- 此通道不再发送标准输出和标准错误。查看日志请使用有相应权限的实例终端或日志接口。
 
 ### GET /api/v1/instances/search
 - **描述**: 分页搜索实例（FR-247，面向 1000+）。名称子串 + 多维筛选 + 排序 + 分页，避免前端全量拉。
@@ -433,6 +442,8 @@
   `byStatus`/`byRole` 含全部枚举键（零补 0）；`byNode` 仅含出现的节点（按 nodeId 升序）。
 
 ### POST /api/v1/instances
+- 手动创建时名称去除首尾空格后不能为空，输入最多 128 个字符。节点不存在返回 404，维护中的节点返回 422。
+- `serverPort`、`queryPort`、`probePort` 可省略或填 0，已登记的端口范围为 1–65535。游戏与 Query 端口可同号，探针端口须独立。同节点其他实例已登记的端口返回 409 `PORT_CONFLICT`，无效端口返回 400 `INVALID_PORT`。登记不会写入游戏配置。
 - **描述**: 创建实例
 - **关联 FR**: FR-005, FR-078（docker 模式）, FR-079（资源限额）
 - **权限**: `instance.create`
@@ -455,7 +466,7 @@
     "groupId": 1
   }
   ```
-- **说明**: `processType=docker` 时 `image` 必填（容器镜像引用，默认 Docker Hub，本地缺失时启动前自动拉取，FR-078/ADR-019）；其它启动方式忽略 `image`。docker 模式宿主端口（FR-032 端口池分配）映射到容器内端口（MC 约定 25565），工作目录 bind-mount 到容器 `/data`。`cpuLimit`（核数，可小数）/`memLimitMb`（MiB）/`diskLimitMb`（MiB）为 docker 模式资源限额（FR-079/ADR-019），`0`、负值或缺省=不限制，仅 docker 模式生效（其它启动方式忽略）；启动时 `cpuLimit`→`HostConfig.NanoCPUs`、`memLimitMb`→`HostConfig.Memory` 注入容器 cgroup，`diskLimitMb` 当前仅持久化展示，不向 bind mount 假装注入强制限制。`consoleEncoding` 控制台输出编码：`auto`（缺省）=自动判定+类型记忆（同类型服务器一次判对全群生效，Worker 持久化于节点 `etc/console-encoding-memory.json`），`utf8`/`gbk`=显式钉死（解码器旁路全部启发式，首字节起按指定编码解码）；变更对下次启动生效。
+- **说明**: `processType=docker` 时 `image` 必填（容器镜像引用，默认 Docker Hub，本地缺失时启动前自动拉取，FR-078/ADR-019）；其它启动方式忽略 `image`。docker 模式宿主端口（FR-032 端口池分配）映射到容器内端口（MC 约定 25565），工作目录 bind-mount 到容器 `/data`。`cpuLimit`（核数，可小数）/`memLimitMb`（MiB）/`diskLimitMb`（MiB）为资源限额，`0`、负值或缺省表示无显式上限。这些容器限额不适用于 daemon。Linux daemon 读取实例的 `envVars.JM_DAEMON_MEMORY_MB` 和可选的 `envVars.JM_DAEMON_CPU_LIMIT`，值均为字符串。内存显式指定时另计 25% 余量并向上取整到 MiB，未指定时从启动命令的 `-Xmx` 推导。Docker 启动时 `cpuLimit`→`HostConfig.NanoCPUs`、`memLimitMb`→`HostConfig.Memory` 注入容器 cgroup，`diskLimitMb` 当前仅持久化展示，不向 bind mount 假装注入强制限制。`consoleEncoding` 控制台输出编码：`auto`（缺省）=自动判定+类型记忆（同类型服务器一次判对全群生效，Worker 持久化于节点 `etc/console-encoding-memory.json`），`utf8`/`gbk`=显式钉死（解码器旁路全部启发式，首字节起按指定编码解码）；变更对下次启动生效。
 
 ### GET /api/v1/instances/:id
 - **描述**: 实例详情
@@ -464,6 +475,7 @@
 - **说明**: 详情/单查响应增 `capabilities` —— 按当前 `(type, role)` 现算的实例能力画像（FR-445/ADR-091，结构见 `model.InstanceCapabilityProfile`：`type`/`role`/`mcSemantics`/有序 `capabilities[]`/各能力 `sources`）。**不落库、不缓存**，仅在详情/单查路径填充（列表响应不带）；前端据此显隐详情页 Tab。Tab 显隐只由 `capabilities` 决定，`mcSemantics` 只影响同一 Tab 内字段取舍。MCP `agent_get_instance` 同源透出。
 
 ### PUT /api/v1/instances/:id
+- 只提交改动的字段。可选的 `name` 不能全为空白，最多 128 个字符。
 - 可选整数 `serverPort`（1–65535）、`queryPort`（0–65535，零取消 Query 登记）。MCP `instance_update_config` 同字段，沿用 `instance.configure`。仅已停止、无存活 PID 或漂移进程的 Minecraft Java 实例可以更新登记。自身服务和 Query 可同号，同节点其他实例的服务、Query、探针、历史 RCON 与本实例的探针、历史 RCON 均不可占用。无效值返回 400，实例未停稳或端口冲突返回 409。
 - 端口登记不改写游戏配置，不触发自动启停。先备份并用配置编辑接口修改实际监听，再更新登记、核对并启动。Worker 同步失败时启动前重新注册。未纳管程序的监听须在宿主机另行核对。
 - **描述**: 更新实例配置
@@ -487,12 +499,13 @@
     "diskLimitMb": 0
   }
   ```
-- **说明**: `tags` 传数组（含空数组 `[]` 清空）覆盖标签；环境维度复用 `env:` 前缀（FR-047），无独立字段。`cpuLimit`/`memLimitMb`/`diskLimitMb` 为 docker 模式资源限额（FR-079），传值覆盖、缺省/`null` 不变；`0` 或负值会归一化为不限制。变更对实例下一次启动生效，仅 docker 模式生效；磁盘限额当前仅持久化展示，不强制限制 bind mount 工作目录。
+- **说明**: `tags` 传数组（含空数组 `[]` 清空）覆盖标签；环境维度复用 `env:` 前缀（FR-047），无独立字段。`cpuLimit`/`memLimitMb`/`diskLimitMb` 传值覆盖，缺省或 `null` 不变，`0` 或负值清除显式配置。容器 CPU 和内存设置在 Docker 下次启动时生效。Linux daemon 使用实例的环境变量声明或 `-Xmx`，无法确定内存预算时默认拒绝启动。详见[部署指南](DEPLOY.md#用户内存上限与实例启动)。磁盘限额仅持久化展示。
 - **`role`（FR-433）**: 取值 `backend`/`proxy`/`universal`/`beacon`。用于纠正建实例时的角色误选——如 BungeeCord 代理被建成 `backend` 时，群组拓扑（查 `role='proxy'`）与代理注册都认不出它。**非法值返回 400**（与 `POST /instances` 的 grandfather 语义刻意不同：创建时未指定/非法静默回落 `universal` 以兼容旧调用，而更新是显式改角色，静默回落会让调用方误以为改成功）。**不做隐式级联**：把 `proxy` 改成其他角色时，该实例原有的 `server_registrations` 保留而非自动清理——与「删除 network 不触及注册关系」同口径，避免误删运维数据；如需清理请走 `DELETE /proxies/:id/registrations/:rid`。`beacon` 为配套服务实例角色（如 Beacon 控制面），属非群组服角色：不参与 proxy↔backend 拓扑、不适用 MC 探针与后端注册、不参与玩家查询。
 - **`type`（FR-454）**: 取值 `minecraft_java`/`generic`（**非法值返回 400**）。与 `role` 是**两个独立字段**，改 `role` 不会替调用方猜 `type`。**硬不变量**：`role=beacon` ⇒ `type=generic`——传 `role=beacon` 时 `type` 一律被归一为 `generic`（即便同请求显式传 `minecraft_java`），并把 `probe_port` 归零；改为其它不适用探针的角色/类型（`proxy`、`generic`）时 `probe_port` 同样归零。因此把 Beacon 实例改回可加载探针的 MC 服务端时，必须**同时显式传** `{"role":"backend","type":"minecraft_java"}`——否则实例会停留在 `IsProbeApplicable=false`（不分配探针端口、不采集 `/metrics`）。未改 `role`/`type` 的普通更新不触碰 `type`/`probe_port`。
 - **关联 FR**: FR-005, FR-047, FR-079（资源限额）, FR-433（角色）, FR-454（role/type 与探针端口自洽）
 
 ### DELETE /api/v1/instances/:id
+- 目录搬迁中返回 409 `IMPORT_PENDING`。搬迁失败的实例与就地接管的实例均跳过目录删除。
 - **描述**: 删除实例。运行中/启动中/停止中的实例由 CP 先同步停止再删（FR-310）：删除前经状态机合法转换（RUNNING/STARTING→STOPPING→STOPPED）同步调 Worker `StopInstance`（复用优雅停止链路，超时强杀进程树），停止失败中止删除并透传原因（记录保留可重试）；节点记录缺失、节点已离线或连接池无可用 Worker 时一律拒绝删除，避免 CP 记录消失而节点进程/目录成为孤儿，其中运行态无法停止返回 422 `INSTANCE_RUNNING`，其余清理路由失败返回 500 并携带明确原因。仅节点在线且 gRPC `RemoveInstance` 成功清理 Worker 注册、工作目录与派生索引后才删除 CP 记录；刚停止实例在优雅停止收敛窗口内对文件锁类清理失败有界重试。托管区（数据根 `var/servers`）外的历史手填目录与 FR-302 就地导入目录由 Worker/CP 双重 `SkipWorkDir` 保护，保留原目录但仍清理 Worker 注册后删除 CP 记录
 - **关联 FR**: FR-005、FR-310
 - **权限**: `instance.delete`
@@ -521,6 +534,7 @@
 参数无效返回 400，未登录返回 401，缺少操作权限返回 403，实例不存在或不在可访问范围返回 404 `NOT_FOUND`，内部复核失败返回 500 `INTERNAL_ERROR`。
 
 ### POST /api/v1/instances/:id/start
+- Linux daemon 默认同时核对内存预算、用户及其他祖先 cgroup 的余量、独立硬限、受限创建权限及内存组的 OOM 计数读取能力。共享内存压力过高、预算冲突或无法确认保护时拒绝启动，预检返回 `PREFLIGHT_FAILED` 和具体原因。预检不占位，Worker 执行时会重新检查并发预约，异步拒绝原因见实例状态。受限层级的 JVM 保护与生效条件见[部署指南](DEPLOY.md#用户内存上限与实例启动)。
 - **描述**: 启动实例。启动前依次过：在途长操作闸（FR-319 二轮②/FR-331，FR-323 补漏扩展：关联本实例的 provision/import/clone 任务未终态即 422 拒绝，文案按 kind 区分「搭建中/导入中/克隆中」并引导看任务中心）、内存水位预警闸（FR-317）、同步预检（FR-314）
 - **关联 FR**: FR-005、FR-314、FR-317、FR-319、FR-323、FR-331
 - **权限**: `instance.operate`
@@ -578,29 +592,32 @@
 - **响应**: `{ items:[{eventId,runId,runUuid,timestamp,type,stageIndex?,actionRunId?,botUuid?,executorNodeId?,stepId?,payload,legacy?}], total, page, pageSize, snapshotEventId }`
 
 ### POST /api/v1/instances/:id/stop
-- **描述**: 停止实例
+- 受理后返回 200 和 `{"message":"停止中"}`。此时可能仍在保存文件。以状态刷新后的 `STOPPED` 为准。
 - **关联 FR**: FR-005
 - **权限**: `instance.operate`
 
 ### POST /api/v1/instances/:id/restart
-- **描述**: 重启实例
+- Linux daemon 在停止前检查新一代所需的预算、CPU 和内存硬限，并核实原实例组的访问权限、占用状态与 OOM 计数读取能力。检查失败会拒绝重启并保留原进程。
 - **关联 FR**: FR-005
 - **权限**: `instance.operate`
 
 ### POST /api/v1/instances/:id/kill
-- **描述**: 强制终止实例
+- 受理强制终止请求后返回 200 和 `{"message":"强制终止中"}`。面板等待节点确认，期间显示 `STOPPING`。如果节点没有返回明确结果，面板会复核进程状态，客户端不应重复发送终止请求。
+- 损毁实例返回 422 `INVALID_TRANSITION`，保留重建所需的状态。
 - **关联 FR**: FR-005
 - **权限**: `instance.operate`
 
 ### POST /api/v1/instances/:id/adopt-runtime
-- **描述**: 接管实例工作目录下未被平台纳管的活进程（FR-471）——先做归属复核，再 SIGTERM 进程树等其优雅退出（超时升级 SIGKILL），随后以受管方式拉起，使面板状态与磁盘进程一一对应。用于「外部启动（tmux/脚本）的服务器在跑、平台却记 STOPPED」的脱节场景。**接管伴随一次重启**（无 wrapper 时无法经控制台通道优雅停服，这是能力边界）。无漂移时等价于一次正常启动（幂等）。漂移标记见实例对象的 `runtimeDriftPid`/`runtimeDriftCmdline`/`runtimeDriftAt`
+- Linux daemon 接管需要重新启动时，Worker 在发送终止信号前检查准入条件。检查失败不停止外来进程。
+- **描述**: 接管实例工作目录下未被平台纳管的活进程（FR-471）——先做归属复核，再 SIGTERM 进程树等其优雅退出（超时升级 SIGKILL），随后以受管方式拉起，使面板状态与磁盘进程一一对应。用于「外部启动（tmux/脚本）的服务器在跑、平台却记 STOPPED」的脱节场景。**接管伴随一次重启**（无 wrapper 时无法经控制台通道优雅停服，这是能力边界）。仅允许已停止或崩溃且导入、搭建、复制均已结束的实例。无漂移时尝试正常启动。漂移标记见实例对象的 `runtimeDriftPid`/`runtimeDriftCmdline`/`runtimeDriftAt`
 - **关联 FR**: FR-471
 - **权限**: `instance.operate`（资源级按可访问实例隔离）
 - **请求**: 无 body
 - **响应**: `200 { "message": "..." }`
-- **错误**: 404 `NOT_FOUND`（实例不存在/无权访问）；422（实例未注册 / 外来进程无法退出 / 启动失败，带具体原因）
+- **错误**: 404 `NOT_FOUND`（实例不存在/无权访问）；422 `ADOPT_FAILED`（状态不允许、长任务进行中、实例未注册、外来进程无法退出或启动失败）
 
 ### POST /api/v1/instances/:id/rebuild
+- 后端重建时沿用建服时的探针选择，明确设置 `installProbe=false` 的实例不会自动安装探针。已有重建任务时拒绝再次重建，在任务完成前删除返回 409 `PROVISION_PENDING`。
 - **描述**: 重建损毁（DAMAGED）实例（FR-342）——复用已存搭建参数（`ProvisionSpec`）重跑搭建到既有工作目录，无需重填。仅 `status=DAMAGED` 且有搭建参数的实例可重建；起后台任务返回 `{taskId}`，进度见任务中心；成功→STOPPED、失败→仍 DAMAGED。端点按实例 role 分派：代理（proxy）走代理重建（复用 `forwarding_secret`），后端/通用走 server 重建。损毁实例的 `start` 被拦（`PREFLIGHT_FAILED`「已损毁，请先重建」）
 - **关联 FR**: FR-342
 - **权限**: `instance.operate`
@@ -649,6 +666,7 @@
 - **错误**: 400 `INVALID_REQUEST`（action 非法 / 目标皆空 / command 缺 command / 超上限）；403 `FORBIDDEN`
 
 ### GET /api/v1/instances/:id/metrics
+- 浏览器离开页面主动取消读取时，面板访问日志记录 499。客户端仍在等待而指标服务不可用时，返回 503 `METRICS_UNAVAILABLE`。
 - 进程核数来自新版探针的 `processCpuCores` 或 `serverprobe_process_cpu_cores`。节点按宿主逻辑核数换算，避免 JVM 配额导致分母变化。托管推送和独立指标的原始采样到期后不再生成新的探针读数。在线人数缺失时允许 SLP、Query 依次补充，未报告人数不能解释为零。
 - `cpuAvailable` 表示实例的进程或容器 CPU 读数可用。`cpuPercent` 以宿主逻辑核总容量为分母，范围 0 到 100。缺测或 Worker 仅提供旧版字段时，`cpuAvailable=false`，此时忽略数值占位，不能据此触发告警。
 - **描述**: 实例指标。采集优先级链 `探针 → SLP → Query → 不可用`（FR-446/447，ADR-092）：经 ServerProbe `/metrics` 取富指标（TPS/MSPT/堆/线程/世界），探针缺失该指标时用 MC 直探回填基础信息（MOTD/版本/在线/最大人数/玩家名单/插件/地图）。**RCON 已退役 FR-067/ADR-016**。缺测以**显式可用性位**表达——
@@ -915,6 +933,7 @@
 - **错误**: 400 `INVALID_SCOPE`/`INVALID_RANGE`/`INVALID_THRESHOLD`；403 `FORBIDDEN`；404 `TARGET_NOT_FOUND`
 
 ### GET /api/v1/instances/:id/processes/:pid
+- 没有祖先进程、子进程或诊断结果时，对应字段 `ancestors`、`children`、`diagnostics` 返回空数组。
 - **描述**: 查询某实例当前受管进程树内目标 PID 的实时详情，并结合 `process_metric_snapshots` 最近窗口生成诊断标签。只返回该实例根进程及后代，不枚举、不泄露任意 OS 进程。
 - **关联 FR**: FR-407
 - **权限**: `instance.read`（且实例须可访问）
@@ -922,7 +941,7 @@
 - **错误**: 400 `INVALID_PID`；403 `FORBIDDEN`；404 `NOT_FOUND`；409 `INSTANCE_NOT_RUNNING`/`PID_NOT_MANAGED`；503 `NODE_OFFLINE`
 
 ### POST /api/v1/instances/:id/processes/:pid/actions
-- **描述**: 对受管实例的非根子进程执行 PID 级处置。执行前 CP 按实例鉴权并定位节点，Worker 再实时重验目标 PID 仍属于该实例当前进程树；根进程必须走实例级 stop/restart/kill。
+- 对受管实例执行进程处置。控制面核对实例权限，Worker 再核对目标 PID 是否属于当前进程树。处置根进程会导致实例退出，并可能触发自动重启。日常停服应优先走实例停止操作。
 - **关联 FR**: FR-408
 - **权限**: `instance.operate`（且实例须可访问）
 - **请求**: `{ "action": "terminate" | "kill_tree", "confirm": true }`
@@ -1066,7 +1085,7 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 - **权限**: `instance.read`（且实例须可访问；不可访问按存在性隐藏返回 404）
 - **响应**: `200`，`[{ "id":1, "instanceId":3, "occurredAt":"2026-07-13T02:15:00Z", "exitCode":1, "signal":"killed", "durationMs":2500, "tailOutput":"...", "rootCause":"oom", "signature":"Java heap space", "confidence":0.92, "evidenceLines":["java.lang.OutOfMemoryError: Java heap space"], "correlation": {"nearOom":true,"rssAtCrash":1073741824,"memLimitMb":1024,"heapUsedMax":0,"gcNote":"GC 关联待 FR-465 落地"}, "createdAt":"..." }]`
   - `exitCode`：进程退出码，无法获知时为 `-1`；`signal`：Unix 终止信号名，Windows / 非信号退出为空
-  - `tailOutput`：崩溃前终端尾部输出（Worker 侧截取，≤200 行 / 64KB）
+  - `tailOutput` 保留崩溃前终端尾部输出。经 Worker 核实的 Linux cgroup OOM 在最后一行附带内核计数摘要，合计仍不超过 200 行和 64 KiB。
   - `rootCause`（FR-470）：`oom` / `port_in_use` / `class_not_found` / `jvm_args` / `permission` / `segfault` / `corrupt_data` / `unknown`；**FR-470 之前入库的旧快照为空**（读侧按 unknown 渲染）
   - `signature`：归一化「同类指纹」（抹掉时间戳/地址/行号），用于同类聚合
   - `evidenceLines`：命中规则的原文行（最多 8 行），供人复核启发式判定
@@ -1433,6 +1452,7 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 - **关联 FR**: FR-302 | **Spec**: `docs/specs/import-existing-server/`
 
 ### POST /api/v1/instances/import
+- 搬迁异步受理时返回 `instance.importState=pending`，此时不能启动、复制或删除。Worker 搬迁成功后面板才下发注册，后续查询省略 `importState`。搬迁失败或控制面重启后无法确认结果时为 `failed`，禁止启动或复制，移除记录保留磁盘目录。
 - **描述**: 导入现成目录为受管实例（落地 ADR-007 预留的「导入已有目录」高级模式）。`mode=in_place` 就地接管（工作目录=原目录、托管区外例外，**删除实例不删原目录**）；`mode=migrate` 搬进系统分配的托管目录（同盘 rename 优先、跨盘拷贝+校验后清源）。结构化启动（ADR-008），端口沿用探测值不改文件；`registerJdkPaths` 逐个登记为节点 JDK（managed=false）
 - **权限**: 平台管理员
 - **请求**: `{ "nodeId":2,"path":"/srv/paper","mode":"in_place","name":"old-server","jarPath":"server.jar","jdkId":1,"registerJdkPaths":["/srv/paper/jre"],"memoryMb":2048 }`
@@ -1784,6 +1804,8 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 
 ### Beacon 拓扑发布（FR-614）
 
+旧通道推送审计的成功标记表示已投递。详情中的 `registration` 单独标明 `registered`、`not_registered`、`pending`、`rejected` 或 `unconfirmed`。只有机器注册回执明确为真才记为已注册。未确认回执不能用来判断在线或拓扑归属。明确拒绝记为失败，传输失败时没有注册结论。审计不保留远端错误原文。
+
 启用前关闭 `beacon.push-enabled`。旧式注册推送只能指向一个命名空间，同时启用两种发布方式将拒绝启动。删除实例仅清理 JM 本地记录、组织分组和代理映射。Beacon 的停用、解绑与归档仍需在对应命名空间单独执行。
 
 配置 `beacon.endpoint`、`beacon.topology-namespaces` 和独立的 `JIANMANAGER_BEACON_TOPOLOGY_TOKEN`。名单为空时不注册发布路由，环境变量 `JIANMANAGER_BEACON_TOPOLOGY_NAMESPACES` 可用逗号分隔。地址须为 HTTPS，数字回环地址也允许 HTTP。管理密钥需具备 Beacon 的 `full` 权限，作用域可能超过本应用的名单。发布与 Agent 注册、实例推送各用独立凭据。
@@ -1795,13 +1817,41 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 | `POST /api/v1/gitops/topology/locks` | 平台管理员本人提交 `sourceCommit`、`environment`、`targetIds`、`expectedRevision`，环境须在白名单内 | 200，返回可供创建清单使用的 `artifactLockId`。仅冻结 Git 中与目标实例对应的身份文件，重复请求复用相同配置锁 |
 | `POST /api/v1/gitops/manifests/:id/topology/preview` | 平台管理员本人，提交 `{"operation":"apply"}` 或 `{"operation":"rollback"}` | 200，返回 `plan`、`planDigest`、虚拟大区差异 `changes` 和 `alreadyApplied` |
 | `POST /api/v1/gitops/manifests/:id/topology/apply` | 同一申请人提交 `{"planDigest":"预览返回值","reason":"变更理由"}` | 202，返回 `approvalId`、`status` 和 `created`，待审重复请求复用审批单 |
+
+拓扑执行通过 Beacon 的 `sourcePath` 复核来源，固定为 `environments/<environment>/topology.yaml`。JM 会在提交、回读、幂等重试和本地发布记录中同时校验来源路径、Git 提交、manifest 摘要和 revision。
 | `POST /api/v1/gitops/manifests/:id/topology/rollback` | 使用已核对发布过的历史清单 ID 和该次回滚预览摘要，必填理由 | 202，独立审批，按新版本重发旧映射 |
 | `GET /api/v1/gitops/topology/approvals/:id/preview` | 复核人持有 `approval.decide`，参数为待审批单 ID | 200，复算差异并核对审批冻结摘要 |
 | `POST /api/v1/approvals/:id/approve` 或 `/reject` | 默认由拥有 `approval.decide` 的另一位用户人工操作，首次非生产发布的管理员逐单授权见下文 | 沿用审批中心，执行结果由 `GET /api/v1/approvals/:id` 查询 |
 
+#### 命名空间拓扑对账
+
+需要 `instance.read` 与 `release.read`。控制面启用拓扑发布后提供以下只读接口。
+
+- `GET /api/v1/gitops/topology/namespaces` 返回 `namespaces` 数组，内容取自配置的命名空间白名单。
+- `GET /api/v1/gitops/topology/overview?namespace=<name>` 按实例权限返回 `rows`、来源状态、Git 提交、发布提交、修订号与核对时间。单行含期望和已发布归属、JM 注册代理、实际连接的代理及差异代码。范围受限时过滤不可见实例及连线。调用方不能传入远端地址、分支、路径或目标实例列表。
+- 来源不可用时仍返回可读的其他信息，`runtimeState=unavailable` 时不能据此判定机器离线。接口不会修改分组、标签、归属或路由。
+
+#### 开发模式的 MCP 发布
+
+开启 `server.dev_mode` 且已配置 Beacon 发布客户端时，MCP 提供两个工具。仅支持白名单内的 `test` 和 `dev`。调用者必须使用有效的 V2 Agent 令牌，签发人须为清单所属的有效平台管理员。所有目标都要在令牌授权范围内，实例的环境标签、命名空间、冻结身份和当前 Git 版本都要匹配。
+
+1. 对已验证的完整拓扑清单调用 `gitops_topology_preview`，提交 `namespace` 与 `manifestId`。需要 `instance.read`。
+2. 核对预览的来源、前后版本和摘要后，调用 `gitops_topology_apply`，另传完整的 `planDigest`。还需要 `instance.write`。开发模式直接执行，写入 MCP 调用流水，Beacon 回读一致后以令牌编号登记发布记录。再次发布同一版本前重新预览，已应用的版本只核对回执。
+3. 这两个工具不接受拓扑正文、实例子集或回滚动作。关闭开发模式后工具不可用。人工审批接口继续使用独立复核策略。
+
+大厅后端可声明 `lobbyClusterId`。其值须与本命名空间 `base/entry.yaml` 中的大厅池编号一致，入口清单成员必须完整且互斥于小区、虚拟大区和选服池。Beacon 核对现有归属，成员变更仍由资产管理流程办理。
+
+漂移列表支持按 `state=equivalent` 筛选。该状态要求有效的采样时间、进程代次、两个不同的文件摘要以及相同的语义摘要。原始摘要仍展示给操作者。`reason=semantic_match` 表示配置值等价。密钥、歧义配置或旧版 Worker 缺少语义证明时保持原有的漂移或未知判据。
+
+实例目录导入使用 `POST /api/v1/gitops/imports/preview`。请求指定 `sourceType=instance_git`、`sourceId`、当前绑定提交 `revision`、`environment` 和 `instanceId`。JM 根据实例名称定位 `environments/<env>/instances/<name>/instance.yaml`。实例需要匹配的 `environment` 和 `namespace` 标签，代理还要有 `platform:velocity`。角色、目录、端口或允许清单不匹配时拒绝导入。后端仅读取 `files/server.properties` 和 `files/config/` 下的允许文件，代理只读取 `files/velocity.toml`。此来源不与旧配置层、类型或采集批次混用。
+
+同一来源、实例路径与文件摘要未变时，新提交重新确认并接管会在原记录上推进版本，随后由 Worker 重新采样。只交付实例配置时，创建清单可省略 `artifactLockId`，服务端将绑定提交和已接管的精确文件集合。每个文件都会回读，内容一致时跳过写入。仅落盘时，目标停在 `readback_ok`，激活步骤标记为 `skipped`。
+
+预览和确认沿用实例权限校验。确认会生成工作区文件与漂移期望，接管仍需单独选择。代理文件只按明确路径回读，默认采集范围不变。不同实例的同名文件在发布清单中只关联自己的目标。
+
 拓扑导入可用 `POST /api/v1/gitops/imports/preview`，选择 `sourceType=topology_git` 并指定绑定 ID、当前提交和环境。只读取该环境目录内的拓扑声明，仍检查敏感内容、重复拓扑及环境归属。普通平铺文件导入用 `flat_git`。
 
-默认不允许申请人批准自己的拓扑单。单管理员维护时可在控制面本机配置 `beacon.topology-admin-reviews` 数组，每项包含 `namespace`、`ticket-id` 与预览返回的完整 `plan-digest`。仅限已列入发布白名单的 test 和 dev，且必须是首次从修订 0 发布至 1。该运维授权只能在服务启动时装配。部署人员应先逐单核对摘要，完成维护后清除配置。它不代替审批动作，仍需申请方以具备自审资格的平台管理员身份显式批准。审批和执行均复核权限、票据和计划，审计标记 `selfReview`。生产、后续修订和回滚保留独立复核，令牌不能作出审批决定。
+默认不允许申请人批准自己的拓扑单。单管理员维护时可在控制面本机配置 `beacon.topology-admin-reviews` 数组，每项包含 `namespace`、`ticket-id` 与预览返回的完整 `plan-digest`。仅限已列入发布白名单的 test 和 dev，且必须是首次从修订 0 发布至 1。该运维授权只能在服务启动时装配。部署人员应先逐单核对摘要，完成维护后清除配置。它不代替审批动作，仍需申请方以具备自审资格的平台管理员身份显式批准。审批和执行均复核权限、票据和计划，审计标记 `selfReview`。人工流程中的生产发布、后续修订和回滚保留独立复核，令牌不能作出审批决定。
 
 仅发布拓扑时可先创建配置锁，再用同一提交、环境、目标和来源修订调用 `POST /api/v1/gitops/manifests`，附上服务端返回的锁编号。通过 `POST /api/v1/gitops/manifests/:id/verify` 后再预览。锁记录标识、路径和摘要，不含配置正文，不代表插件或核心已交付。选择既有制品锁的发布仍执行原有目录和摘要校验。
 
@@ -1812,6 +1862,14 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 ### GitOps 工作区与配置基线（FR-590～593）
 
 工作区管理、分支编辑、基线预览和密钥引用接口见 [GitOps 工作区契约](specs/gitops-workspace/api.md)。每个工作区绑定操作员 ID，文件写入携带 revision，`main/master` 分支拒绝推送；工作区根路径与实例运行目录、世界、备份和凭据目录隔离。密钥接口仅接受环境变量名并返回可用性，不返回环境变量值。
+
+### POST /api/v1/gitops/artifact-locks
+
+- **关联 FR**：FR-599。从制品目录为指定实例锁定核心和插件版本，不上传制品、不写实例目录。
+- **权限**：仅平台管理员；须具备 `release.read`、`release.write`、`instance.read` 和全部目标实例的访问权限。
+- **请求**：`application/json`，`{entries:{targetId:number,versionId:number}[]}`，1～256 项，分别指定实例和目录版本登记。请求体与持久化锁各限 60 KiB。服务端确定落点，不接受客户端指定路径或摘要。
+- **响应**：首次建锁 `201`，同一操作员重试且复核通过 `200`，均返回 `{id:string,digest:string,entryCount:number}`。相同内容跨操作员摘要相同、锁 ID 不同。
+- **清单引用**：将 `id` 作为 `POST /api/v1/gitops/manifests` 的 `artifactLockId`，目标集合须与锁完全一致。其他操作者的锁和无主的旧制品锁不能用于新制品清单。仅发布受管实例配置时可省略制品锁，由服务端生成配置锁。`POST /api/v1/gitops/manifests/:id/verify` 返回 `200` 仅表示已完成复核，还须检查 `state` 和 `reasons`。建锁错误码、清单查询与替代接口见[发布清单契约](specs/release-manifest/api.md)。
 
 > 配置引擎（FR-031）在工作目录内读写配置文件并维护**配置版本**（`instance_config_versions`，与文件版本分离）：保留注释的多格式读写、schema 表单/文本双模式、跨文件一致性校验、版本 diff/回滚。配置读写经 gRPC 委托 Worker。前端「配置」段复用 FR-070 资源管理器组件（左树右内容/编辑器 + 交互全集），叠加 schema 双模式编辑、收藏与配置版本（FR-071）。
 
@@ -1883,6 +1941,7 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 - **说明**: 直接经 `POST /configs/write` / `write-fields` 改到受管 `file` 项时，响应附 `warnings`（不静默覆盖，仅提示）
 
 ### POST /api/v1/instances/rolling
+- 批量和滚动启动、重启复用单实例的启动预检。启动另检查节点可用内存。执行到某批次时已删除的目标计入失败，按 `failFast` 决定是否继续。暂停和恢复以状态写入成功为准，已完成或已取消的编排不可恢复。
 - **描述**: 创建并启动实例滚动/分批/灰度编排会话（FR-457）。支持批大小、批间隔、失败即停、按比例灰度；`batchSize=0` 时单批全量（向后兼容旧批量语义）。逐台仍复用既有 per-instance RPC。`ratio` 灰度抽样**仅在 `filter` 模式生效**（`ids` 为显式指定，不抽样）。若目标集合与任一活跃编排（pending/running/paused）重叠则拒绝（幂等/互斥，spec §2.1）
 - **关联 FR**: FR-457
 - **权限**: `instance.operate`
@@ -3199,6 +3258,10 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 > 长耗时跨进程动作（首批：JDK 一键下载安装）改为异步任务：发起即返回 `taskId`，进度/日志/历史经心跳汇聚到 CP，完成发站内信。
 > 任务/站内信按归属隔离：非平台管理员只见自己发起的任务、只读/操作自己的站内信；平台管理员可见全部任务。
 
+### POST /api/v1/nodes/:id/jdks 与 PUT /api/v1/nodes/:id/jdks/:jid
+
+平台管理员登记已有 JDK 或编辑登记信息。需填写厂商 `vendor`、正整数大版本 `majorVersion`、版本 `version`、架构 `arch` 和路径 `path`。同一节点的路径不能重复。手工登记为外部安装，编辑不能改变安装来源或更换托管目录。直接被实例引用的记录拒绝修改。卸载托管 JDK 须经在线 Worker 确认后才移除记录。
+
 ### POST /api/v1/nodes/:id/jdks/install（行为变更）
 - JDK 镜像设置只接受不带查询参数的公网 HTTPS 443 基址。目录查询、厂商返回的归档地址和重定向都受 [Worker 取件策略](DEPLOY.md#制品下载范围) 约束。
 - **描述**: 一键下载安装 JDK（**异步化**）。建任务 + 令 Worker 启动即返回，立即回执 `taskId`；进度/完成在任务中心与站内信查看。取代原「同步阻塞最长 20min 返回 JDK 记录」。
@@ -3252,7 +3315,7 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 - **描述**: 设置缓存容量上限（字节，0=不限）。设定后即按新上限触发一次 LRU（`lastUsedAt` 升序）淘汰。写审计 `node.artifact_cache.set_cap`。
 - **关联 FR**: FR-178
 - **权限**: 平台管理员
-- **请求体**: `{ "capBytes": 1073741824 }`
+- 请求体必须显式指定 `capBytes`，单位为字节。例如 `{"capBytes": 1073741824}`。零表示不限，缺失、空值、负数或非整数返回 400。
 - **响应**: `{ "capBytes": 1073741824, "totalBytes": 0 }`
 - **错误码**: `400 INVALID_REQUEST`（上限为负）；`503 NODE_OFFLINE`
 
@@ -3347,7 +3410,7 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 - **描述**: 设置节点继承全局/自定义代理。`mode=custom` 时 `url` 必填且须为合法代理地址（http/https/socks5，复用 httpclient 校验）；`mode=inherit` 时清空自定义字段、改用全局默认。生效经心跳下发到 Worker。写审计 `node.proxy.set`（仅记录 mode，不记录敏感 URL）。
 - **关联 FR**: FR-185
 - **权限**: 平台管理员
-- **请求体**: `{ "mode": "inherit"|"custom", "url": "http://127.0.0.1:7890", "noProxy": "localhost,10.0.0.0/8" }`（inherit 时 `url`/`noProxy` 忽略）
+- 自定义代理的请求示例为 `{"mode":"custom","url":"https://proxy.example.com:8443","noProxy":"localhost"}`。如果仅修改免代理列表，可设置 `keepUrl: true` 并传现有的脱敏地址。服务端核对通过后只写 `noProxy`，地址已变化时返回 422。切回 `inherit` 时不能同时要求保留地址。
 - **响应**: 同 `GET`（脱敏视图）
 - **错误码**: `404 NOT_FOUND`（节点不存在）；`422 BUSINESS_ERROR`（mode 非法 / custom 缺地址 / 代理地址非法）
 
@@ -4955,6 +5018,32 @@ Agent 使用独立 Bearer Token（明文前缀 `jmat_`），与人类 JWT 分离
 | 400 | BAD_REQUEST | 签发时 V1/V2 字段混用、未知 capability、参数无效 |
 
 ---
+
+### 测试区租约（FR-616）
+
+Agent Token V2 用 `instance.read` 查询，用 `instance.read` 和 `instance.life` 取得、续期或释放。写操作还要有对应工具本身的能力和每个目标的授权。所有范围均按控制面的实例字段解析。开启开发模式只改变原有审批行为，租约始终校验。
+
+| 操作 | MCP | HTTP |
+| --- | --- | --- |
+| 查看占用 | `test_lease_status` | `GET /api/v1/agent/instances/:id/test-lease` |
+| 申请 | `test_lease_acquire` | `POST /api/v1/agent/instances/:id/test-lease/acquire` |
+| 续期 | `test_lease_renew` | `POST /api/v1/agent/instances/:id/test-lease/renew` |
+| 释放 | `test_lease_release` | `POST /api/v1/agent/instances/:id/test-lease/release` |
+
+已发布拓扑生效后，`zone` 表示互斥范围。独立小区使用稳定编号，已合并的小区返回相同的 `route:<code>`，共享入口返回 `*`。调用方只能提供目标实例，不能指定分区键。发布新版本或执行回滚前应先释放正在进行的分区测试。
+
+1. 传实例 `id`。默认锁定所在小区。共享入口自动覆盖整个命名空间。可显式传 `namespaceWide=true` 申请全区租约。显式全区查询、申请和续期会核对环境内全部受管实例的相应权限，权限收窄后持有人仍可通过有权访问的原实例释放。HTTP 查询用查询参数，变更用 JSON。申请和续期的 `ttlSeconds` 范围 60–7200 秒，默认 1800 秒。
+2. 只有申请成功的响应带 `leaseKey`。同一令牌的其他会话无法从状态查询取得。MCP 变更传 `leaseKey`，HTTP 变更用请求头 `X-JM-Test-Lease`。上传签票和消费都校验，下载和普通状态查询不占用。保持会话私有，禁止写入仓库或日志。
+3. 续租和释放使用相同范围。到期或换手需重新申请，旧审批不能复用。管理员可以通过登录会话查询 `GET /api/v1/gitops/test-leases`，用 `POST /api/v1/gitops/test-leases/:id/revoke` 和 JSON 字段 `namespace` 回收指定租约。这里的 `id` 是公开的 `leaseId`。已有操作进行中时需等待完成。
+
+| 错误码 | 调用方处理 |
+| --- | --- |
+| `TEST_LEASE_REQUIRED` | 先申请再执行。 |
+| `TEST_LEASE_BUSY` | 改选其他小区或等待释放，禁止连续重试。 |
+| `TEST_LEASE_RECONCILE_REQUIRED` | 读取 `test_lease_status`。若 `reconcileRequired=true`，请使用全区租约重新预览并核对完整拓扑，回执确认后再继续。 |
+| `TEST_LEASE_SCOPE_CONFLICT` | 检查标签和批量目标。跨区或共享入口需在所有相关小区空闲时申请全区租约。 |
+| `TEST_LEASE_EXPIRED_OR_INVALID` | 停止当前写入并核对持有人或过期时间。 |
+| `TEST_LEASE_INVALID_INPUT` / `TEST_LEASE_UNAVAILABLE` | 校验参数或等待控制面恢复，操作未获准。 |
 
 ## Agent 流式传输数据面（FR-397）
 

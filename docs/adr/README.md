@@ -18,7 +18,8 @@
 
 ## 索引（最近新增）
 
-- [ADR-122](122-jmctl-local-management.md) jmctl 本机安装、系统服务与节点停机检查（提议，部分修订 ADR-041）
+- [ADR-123](123-jmctl-local-management.md) jmctl 本机安装、系统服务与节点停机检查（提议，部分修订 ADR-041）
+- [ADR-122](122-daemon-memory-admission.md) Linux 实例启动预算、限额生效确认与 OOM 取证（提议）
 - [ADR-121](121-documentation-site.md) 用户文档、中文搜索与 Pages 发布（提议）
 - [ADR-120](120-native-bot-worker.md) 原生 Bot Worker、本机 gRPC 与编排回执
 - [ADR-119](119-world-backup.md) 世界与插件持久数据独立加密备份（停写、restic、专用仓库、保留与可信传输）

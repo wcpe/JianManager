@@ -33,6 +33,10 @@ const (
 	AgentActionListTasksBrief       = "agent.list_tasks_brief"
 	AgentActionListAlertsBrief      = "agent.list_alerts_brief"
 	AgentActionSystemOverview       = "agent.system_overview"
+	AgentActionTestLeaseStatus      = "agent.test_lease_status"
+	AgentActionTestLeaseAcquire     = "agent.test_lease_acquire"
+	AgentActionTestLeaseRenew       = "agent.test_lease_renew"
+	AgentActionTestLeaseRelease     = "agent.test_lease_release"
 	AgentActionInstanceStart        = "agent.instance_start"
 	AgentActionInstanceStop         = "agent.instance_stop"
 	AgentActionInstanceRestart      = "agent.instance_restart"
@@ -99,8 +103,10 @@ const (
 	// Beacon 拓扑拉取：手动触发把 Beacon 区服结构树映射为
 	// 本地分组树并补 region:/zone:/role: 标签。改的是实例归属与分组，故与实例分组同权限面
 	// （instance.write）；不做 destructive——它是幂等对账而非删除语义。
-	AgentActionBeaconTopologyPull   = "agent.beacon_topology_pull"
-	AgentActionBeaconTopologyStatus = "agent.beacon_topology_status"
+	AgentActionGitOpsTopologyPreview = "agent.gitops_topology_preview"
+	AgentActionGitOpsTopologyApply   = "agent.gitops_topology_apply"
+	AgentActionBeaconTopologyPull    = "agent.beacon_topology_pull"
+	AgentActionBeaconTopologyStatus  = "agent.beacon_topology_status"
 	// 群组服 Network 软标签与代理注册：仅承载运维归类与代理↔后端关系，
 	// 读走 instance.read、写走 instance.write（与实例分组同权限面）。
 	AgentActionNetworkList         = "agent.network_list"

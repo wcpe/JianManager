@@ -242,7 +242,7 @@ func (h importHandler) history(c *gin.Context) {
 func (h importHandler) drift(c *gin.Context) {
 	q, ok := importQuery(c, "instanceId", "state", "environment", "cursor")
 	state := q.Get("state")
-	if !ok || !validImportEnvironment(q.Get("environment")) || (state != "" && state != gitops.DriftStateChecked && state != gitops.DriftStateUnknown && state != gitops.DriftStateMismatch) {
+	if !ok || !validImportEnvironment(q.Get("environment")) || (state != "" && state != gitops.DriftStateChecked && state != gitops.DriftStateEquivalent && state != gitops.DriftStateUnknown && state != gitops.DriftStateMismatch) {
 		gitopsImportError(c, gitops.ErrInvalidRequest)
 		return
 	}

@@ -23,7 +23,7 @@ function toField(v: number): string {
 /** 
  * 实例资源限额编辑器：docker 模式实例的 CPU 核数 / 内存 / 磁盘上限，
  * 留空/0/负值=不限制。变更由外壳持久化，对下一次启动生效。
- * 非 docker 模式不提供编辑，仅提示需切换到 docker 模式。
+ * 非 Docker 模式不提供编辑，daemon 单独说明其内存预算来源。
  *
  * 受控视图：不取数、不发请求、不弹 toast——当前限额经 props 注入，
  * 保存经 `onSave` 上报（**留空回落 0** 的语义留在视图内，它是编辑器的输入约定）。
@@ -93,7 +93,11 @@ export default function EditInstanceLimitsDialog({
         {!isDocker ? (
           <>
             <ScrollableDialogBody>
-              <p className="text-sm text-muted-foreground">{t('instances.resourceLimitDockerOnly')}</p>
+              <p className="text-sm text-muted-foreground">
+                {processType === 'daemon'
+                  ? t('instances.resourceLimitDaemon')
+                  : t('instances.resourceLimitDockerOnly')}
+              </p>
             </ScrollableDialogBody>
             <DialogFooter className="pt-4">
               <Button type="button" variant="outline" onClick={onClose}>

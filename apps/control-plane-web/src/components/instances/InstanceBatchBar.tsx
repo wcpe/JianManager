@@ -15,11 +15,13 @@ export type { BatchSelectedInstance } from '@/components/views/instances/Instanc
  * 视图本身不取数、不发请求、不弹 toast。保留同路径导出与同一套 props，调用点无需改动。
  */
 export default function InstanceBatchBar({
+  compact,
   selected,
   onClear,
   onRetainFailed,
   onInvert,
 }: {
+  compact?: boolean
   selected: BatchSelectedInstance[]
   onClear: () => void
   onRetainFailed: (ids: number[]) => void
@@ -30,6 +32,7 @@ export default function InstanceBatchBar({
 
   return (
     <InstanceBatchBarView
+      compact={compact}
       selected={selected}
       onClear={onClear}
       onInvert={onInvert}

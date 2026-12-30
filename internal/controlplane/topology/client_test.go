@@ -19,9 +19,10 @@ func publishFixture(t *testing.T) (ApplyRequest, Current, Current) {
 	require.NoError(t, err)
 	digest, err := m.CanonicalDigest()
 	require.NoError(t, err)
-	before := Current{NamespaceID: 7, Namespace: "prod", Consistent: true}
-	in := ApplyRequest{NamespaceID: 7, Revision: 1, ManifestDigest: digest, SourceCommit: strings.Repeat("a", 40), Manifest: m}
-	after := Current{NamespaceID: 7, Namespace: "prod", Consistent: true, Revision: in.Revision, ManifestDigest: digest, SourceCommit: in.SourceCommit, Manifest: &m}
+	path := "environments/prod/topology.yaml"
+	before := Current{NamespaceID: 7, Namespace: "prod", Consistent: true, SourcePath: path}
+	in := ApplyRequest{NamespaceID: 7, Revision: 1, SourcePath: path, ManifestDigest: digest, SourceCommit: strings.Repeat("a", 40), Manifest: m}
+	after := Current{NamespaceID: 7, Namespace: "prod", Consistent: true, Revision: in.Revision, SourcePath: path, ManifestDigest: digest, SourceCommit: in.SourceCommit, Manifest: &m}
 	return in, before, after
 }
 

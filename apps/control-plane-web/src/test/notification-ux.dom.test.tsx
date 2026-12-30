@@ -83,13 +83,13 @@ describe('前端通知系统与 UX 标准化', () => {
     expect(await screen.findByText('实例启动中…')).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: '停止实例' }))
-    expect(await screen.findByText('实例已停止')).toBeInTheDocument()
+    expect(await screen.findByText('实例停止中…')).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: '重启实例' }))
     expect(await screen.findByText('实例重启中…')).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: '终止实例' }))
-    expect(await screen.findByText('实例已强制终止')).toBeInTheDocument()
+    expect(await screen.findByText('已请求强制终止，等待节点确认')).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: '删除实例' }))
     expect(await screen.findByText('实例已删除')).toBeInTheDocument()

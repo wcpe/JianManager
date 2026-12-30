@@ -125,6 +125,7 @@ export interface ProvisionServerLinkArgs {
 export interface ProvisionServerDialogViewProps {
   /** 是否展示对话框。 */
   open: boolean
+  initialNodeId?: number
   /** 可选节点（容器已过滤为启用态）。 */
   nodeOptions: ComboboxOption[]
   /** 该核心类型的可用 MC 版本（新→旧）；加载/失败态由下方两个标志区分。 */
@@ -135,6 +136,9 @@ export interface ProvisionServerDialogViewProps {
   versionsError?: boolean
   /** 选中节点上的 JDK 记录；**undefined = 尚未取到**（不参与阻断判定）。 */
   jdks?: ProvisionJdkOption[]
+  fetchingJdks?: boolean
+  jdksError?: boolean
+  onRefreshJdks?: () => void
   /** 核心解析结果（预览行与 Java 需求预检的数据源）；缺省 = 未解析或在解析中。 */
   resolved?: ProvisionResolvedCore | null
   /** 解析在途（预览行显示「加载中…」）。 */
@@ -159,11 +163,15 @@ export interface ProvisionServerDialogViewProps {
  */
 export default function ProvisionServerDialogView({
   open,
+  initialNodeId,
   nodeOptions,
   versions,
   versionsLoading = false,
   versionsError = false,
   jdks,
+  fetchingJdks = false,
+  jdksError = false,
+  onRefreshJdks,
   resolved,
   resolving = false,
   groupOptions,
@@ -176,7 +184,7 @@ export default function ProvisionServerDialogView({
   const { t } = useTranslation()
 
   const [name, setName] = useState('')
-  const [nodeId, setNodeId] = useState('')
+  const [nodeId, setNodeId] = useState(initialNodeId ? String(initialNodeId) : '')
   const [coreType, setCoreType] = useState('paper')
   const [mcVersion, setMcVersion] = useState('')
   const [build, setBuild] = useState('')
@@ -195,12 +203,14 @@ export default function ProvisionServerDialogView({
     label: `${j.vendor} ${j.majorVersion} (${j.version})`,
   }))
 
+  const unavailableNode = !!nodeId && !nodeOptions.some(option => option.value === nodeId)
   const errors = validateFields(
-    { name, nodeId, mcVersion, memoryMb },
+    { name, nodeId, mcVersion, memoryMb, build },
     {
       name: [validateRequired],
       nodeId: [validateRequired],
       mcVersion: [validateRequired],
+      build: [validatePositiveInt],
       memoryMb: [validatePositiveInt],
     },
   )
@@ -213,9 +223,14 @@ export default function ProvisionServerDialogView({
   const selectedJdk = (jdks ?? []).find((j) => String(j.id) === jdkId)
   let jdkBlockText: string | null = null
   let jdkWarnText: string | null = null
-  if (nodeId && mcVersion && requiredJava > 0 && jdks !== undefined) {
+  const jdkCheckRequired = !!nodeId && !!mcVersion && requiredJava > 0
+  if (jdkCheckRequired && jdksError) {
+    jdkBlockText = t('provision.jdkReadFailed')
+  } else if (jdkCheckRequired && jdks !== undefined) {
     if (jdks.length === 0) {
       jdkBlockText = t('provision.javaReqNoJdk', { version: mcVersion, java: requiredJava })
+    } else if (jdkId && !selectedJdk) {
+      jdkBlockText = t('provision.jdkMissing')
     } else if (!selectedJdk) {
       jdkWarnText = t('provision.javaReqUnverified', { version: mcVersion, java: requiredJava })
     } else if (selectedJdk.majorVersion < requiredJava) {
@@ -292,20 +307,21 @@ export default function ProvisionServerDialogView({
     installProbe,
   })
 
+  const submitBlocked = submitting || resolving || unavailableNode || hasErrors(errors) || !!jdkBlockText || (jdkCheckRequired && fetchingJdks)
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
     gate.submit()
-    if (hasErrors(errors) || jdkBlockText) return
+    if (submitBlocked) return
     // 失败（false，容器已弹 toast）时不关窗、不清草稿，便于修正后重试。
     if (await onSubmit(draft())) close()
   }
 
   /** 外链：优先走容器注入的路由链接，缺省退化为原生锚点（样式一致）。 */
   const link = (to: string, className: string, children: ReactNode) =>
-    renderLink ? renderLink({ to, className, children }) : <a href={to} className={className}>{children}</a>
+    renderLink ? renderLink({ to, className, children }) : <a href={to} target="_blank" rel="noopener noreferrer" className={className}>{children}</a>
 
   return (
-    <Dialog open={open} onOpenChange={(next) => { if (!next) close() }}>
+    <Dialog open={open} onOpenChange={(next) => { if (!next && !submitting) close() }}>
       <DialogContent
         showCloseButton={false}
         onPointerDownOutside={(event) => event.preventDefault()}
@@ -321,7 +337,7 @@ export default function ProvisionServerDialogView({
           <div>
             <FieldLabel required>{t('instances.instanceName')}</FieldLabel>
             <input
-              value={name}
+              value={name} maxLength={128}
               onChange={(e) => setName(e.target.value)}
               onBlur={() => gate.touch('name')}
               className="w-full mt-1 px-3 py-2 border rounded-md bg-background text-sm aria-invalid:border-destructive"
@@ -337,16 +353,22 @@ export default function ProvisionServerDialogView({
               <Combobox
                 options={nodeOptions}
                 value={nodeId}
-                onChange={(v) => { gate.touch('nodeId'); setNodeId(v); emitQuery({ nodeId: v }) }}
+                onChange={(v) => {
+                  gate.touch('nodeId')
+                  setNodeId(v)
+                  setJdkId('')
+                  jdkDefaultNodeRef.current = ''
+                  emitQuery({ nodeId: v })
+                }}
                 allowCustom={false}
                 placeholder={t('instances.selectNode')}
-                invalid={!!gate.show('nodeId', errors.nodeId)}
+                invalid={unavailableNode || !!gate.show('nodeId', errors.nodeId)}
               />
             </div>
-            <FieldError error={gate.show('nodeId', errors.nodeId)} />
+            <FieldError error={unavailableNode ? 'instances.unavailableNode' : gate.show('nodeId', errors.nodeId)} />
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-2 gap-3 max-[379px]:grid-cols-1">
             <div>
               <FieldLabel>{t('provision.coreType')}</FieldLabel>
               <Select value={coreType} onValueChange={changeCoreType}>
@@ -389,12 +411,14 @@ export default function ProvisionServerDialogView({
             <FieldLabel>{t('provision.build')}</FieldLabel>
             <input
               value={build}
+              aria-invalid={!!errors.build}
               onChange={(e) => { setBuild(e.target.value); emitQuery({ build: e.target.value }) }}
               inputMode="numeric"
               className="w-full mt-1 px-3 py-2 border rounded-md bg-background text-sm"
               placeholder={t('provision.latestBuild')}
             />
-            {mcVersion && (
+            <FieldError error={errors.build} />
+            {mcVersion && !errors.build && (
               <p className="mt-1 text-xs text-muted-foreground">
                 {resolving
                   ? t('common.loading')
@@ -405,7 +429,7 @@ export default function ProvisionServerDialogView({
             )}
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-2 gap-3 max-[379px]:grid-cols-1">
             <div>
               <FieldLabel>{t('provision.memory')}</FieldLabel>
               <input
@@ -423,7 +447,7 @@ export default function ProvisionServerDialogView({
               <FieldLabel>JDK</FieldLabel>
               <div className="mt-1">
                 <Combobox
-                  options={jdkOptions}
+                  options={[{ value: '', label: t('provision.noJdk') }, ...jdkOptions]}
                   value={jdkId}
                   onChange={setJdkId}
                   allowCustom={false}
@@ -435,24 +459,22 @@ export default function ProvisionServerDialogView({
           </div>
 
           {jdkBlockText && (
-            // JDK 版本阻塞提示：原为手写 `border-destructive/40 bg-destructive/10` 块，改用包的 destructive 档。
-            // 内边距保持 px-2.5 py-2（Alert 默认 px-4 py-3 在窄弹窗里吃掉太多横向空间）。
-            //
-            // 跳转链接为什么不放 AlertAction：AlertAction 是 <div> 区块，会把「去 JDK 面板安装」排到
-            // 文案下方、读屏先读完整段阻塞原因再读到链接——但更要命的是 AlertAction 无法与文案构成
-            // 一个句子，英文语序下「Go install a JDK」会脱离前半句独立成行。
-            // 这里让链接留在 AlertDescription 的同一个 <p> 里（原布局即行内），DOM 顺序＝朗读顺序＝
-            // 视觉顺序：先阻塞原因、后动作入口，三者一致。role 用组件默认的 alert（本弹窗无其它 alert 竞态）。
+            // 新标签页办理运行时登记，返回后可刷新候选而不清空建服草稿。
             <Alert variant="destructive" className="px-2.5 py-2 text-xs">
               <AlertDescription className="text-xs">
                 <p>
                   {jdkBlockText}{' '}
                   {link(
-                    '/runtime-assets',
+                    '/nodes?node=' + encodeURIComponent(nodeId) + '&tab=runtime',
                     'font-medium underline underline-offset-2',
                     t('provision.goInstallJdk'),
                   )}
                 </p>
+                {onRefreshJdks && (
+                  <Button type="button" size="sm" variant="outline" disabled={fetchingJdks} onClick={onRefreshJdks}>
+                    {t('provision.refreshJdks')}
+                  </Button>
+                )}
               </AlertDescription>
             </Alert>
           )}
@@ -512,10 +534,10 @@ export default function ProvisionServerDialogView({
           <DialogFooter className="flex-row justify-end pt-2">
             {/* 对话框按钮取标准两档：次动作用 outline、主动作用 default，
                 禁用态与焦点环由 Button 统一（原手写 disabled:pointer-events-none 重复）。 */}
-            <Button type="button" variant="outline" onClick={close}>
+            <Button type="button" variant="outline" disabled={submitting} onClick={close}>
               {t('common.cancel')}
             </Button>
-            <Button type="submit" disabled={submitting || hasErrors(errors) || !!jdkBlockText}>
+            <Button type="submit" disabled={submitBlocked}>
               {submitting ? t('provision.provisioning') : t('provision.submit')}
             </Button>
           </DialogFooter>

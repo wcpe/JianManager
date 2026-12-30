@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -76,6 +77,28 @@ func TestDaemonCgroupDirFor(t *testing.T) {
 	assert.False(t, ok)
 }
 
+func TestCgroupPathContains(t *testing.T) {
+	assert.True(t, cgroupPathContains("/user.slice/jianmanager-daemons/inst", "/user.slice/jianmanager-daemons"))
+	assert.True(t, cgroupPathContains("/user.slice/jianmanager-daemons", "/user.slice/jianmanager-daemons"))
+	assert.False(t, cgroupPathContains("/user.slice/jianmanager-daemons-other", "/user.slice/jianmanager-daemons"))
+}
+
+func TestWriteCgroupIsolationFailureReceipt(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, writeCgroupIsolationFailureReceipt(dir, "inst/a", 1.5, 2048, errors.New("permission denied")))
+	receipt := filepath.Join(dir, "cgroup-isolation-failures", "inst_a.json")
+	raw, err := os.ReadFile(receipt)
+	require.NoError(t, err)
+	var got cgroupIsolationFailureReceipt
+	require.NoError(t, json.Unmarshal(raw, &got))
+	assert.Equal(t, "cgroup.isolate_failed", got.Action)
+	assert.Equal(t, "inst/a", got.InstanceUUID)
+	assert.Equal(t, "permission denied", got.Error)
+	assert.Equal(t, 1.5, got.CPULimit)
+	assert.Equal(t, int64(2048), got.MemLimitMB)
+	assert.False(t, got.OccurredAt.IsZero())
+}
+
 // TestCgroupIsolationEnabledByEnv 锁定运行期逃生开关的取值口径（默认开启）。
 func TestCgroupIsolationEnabledByEnv(t *testing.T) {
 	for _, off := range []string{"0", "false", "FALSE", "no", "off", "Off", "disabled", " 0 "} {
@@ -139,7 +162,9 @@ func TestConfigureCgroupLimitsWritesHardLimits(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), nil, 0o644))
 	}
 
-	require.NoError(t, configureCgroupLimits(dir, 1.5, 2048))
+	hardMB, err := cgroupMemoryLimitMB(2048)
+	require.NoError(t, err)
+	require.NoError(t, writeCgroupLimits(dir, 1.5, hardMB))
 
 	read := func(name string) string {
 		raw, err := os.ReadFile(filepath.Join(dir, name))
@@ -173,8 +198,8 @@ func TestConfigureCgroupLimitsRejectsInvalidValues(t *testing.T) {
 	for _, name := range []string{"cpu.max", "memory.max", "memory.oom.group", "memory.swap.max"} {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), nil, 0o644))
 	}
-	assert.Error(t, configureCgroupLimits(dir, -0.1, 1024))
-	assert.Error(t, configureCgroupLimits(dir, 1, -1))
+	assert.Error(t, writeCgroupLimits(dir, -0.1, 1024))
+	assert.Error(t, writeCgroupLimits(dir, 1, -1))
 }
 
 func TestEnableCgroupControllersWritesMissingControllers(t *testing.T) {
@@ -185,6 +210,42 @@ func TestEnableCgroupControllersWritesMissingControllers(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join(dir, "cgroup.subtree_control"))
 	require.NoError(t, err)
 	assert.Equal(t, "+cpu +memory", strings.TrimSpace(string(raw)))
+}
+
+func TestMigratePIDTreeToCgroupDistinguishesSkippedFromDenied(t *testing.T) {
+	t.Setenv(EnvCgroupIsolation, "on")
+	const instance = "adopt-test"
+	const unit = "/system.slice/test-worker.service"
+	t.Run("非服务单元不迁移", func(t *testing.T) {
+		root := t.TempDir()
+		injectCgroupFS(t, root, "/user.slice/session.scope")
+		result, err := MigratePIDTreeToCgroup(os.Getpid(), instance)
+		require.NoError(t, err)
+		require.Equal(t, CgroupMigration{Skipped: true}, result)
+		entries, err := os.ReadDir(root)
+		require.NoError(t, err)
+		require.Empty(t, entries)
+	})
+	t.Run("目标拒绝写入仍算实际尝试", func(t *testing.T) {
+		root := t.TempDir()
+		injectCgroupFS(t, root, unit)
+		dir, ok := DaemonCgroupDirFor(unit, instance)
+		require.True(t, ok)
+		// 用目录占住写入目标，即使以特权用户执行也能确定性地拒绝写入。
+		require.NoError(t, os.MkdirAll(filepath.Join(root, dir, "cgroup.procs"), 0o755))
+		result, err := MigratePIDTreeToCgroup(os.Getpid(), instance)
+		require.NoError(t, err)
+		require.False(t, result.Skipped)
+		require.Zero(t, result.Protected)
+	})
+	t.Run("目录创建失败保留错误", func(t *testing.T) {
+		root := t.TempDir()
+		injectCgroupFS(t, root, unit)
+		require.NoError(t, os.WriteFile(filepath.Join(root, "system.slice"), nil, 0o600))
+		result, err := MigratePIDTreeToCgroup(os.Getpid(), instance)
+		require.Error(t, err)
+		require.False(t, result.Skipped)
+	})
 }
 
 // TestMigratePIDTreeToCgroupMovesDescendants 验证接管路径的迁移范围：wrapper 与其 java 是两棵进程组，
@@ -218,13 +279,14 @@ func TestMigratePIDTreeToCgroupMovesDescendants(t *testing.T) {
 	descendants := descendantsOf(child.Process.Pid)
 	require.Equal(t, []int{pid}, descendants, "必须找到替身 wrapper 报告的直接后代")
 
-	moved, err := MigratePIDTreeToCgroup(child.Process.Pid, "inst-adopt")
+	result, err := MigratePIDTreeToCgroup(child.Process.Pid, "inst-adopt")
 	require.NoError(t, err)
+	require.False(t, result.Skipped)
 	// 只迁 root 会让 java 留在会被连坐的 cgroup 里——故本条锁定「root + 全部后代」都被迁。
 	// 注：假挂载点是普通目录，多次 write 会因文件偏移互相覆盖（真实 cgroupfs 的 cgroup.procs 每次
 	// write 都是一条独立迁移指令，无此语义），故这里以迁移计数为判据；真实 cgroup 上的成员归属由
 	// process 包的端到端用例（cgroup 级 SIGTERM 后 wrapper 与 java 仍存活）出具证据。
-	assert.Equal(t, 1+len(descendants), moved, "wrapper 与其后代必须一并迁移")
+	assert.Equal(t, 1+len(descendants), result.Protected, "wrapper 与其后代必须一并迁移")
 
 	dir := filepath.Join(root, "/user.slice/user-1000.slice/user@1000.service/app.slice",
 		daemonCgroupDirName, "inst-adopt")
@@ -422,4 +484,34 @@ func TestParseSystemctlProps(t *testing.T) {
 	t.Run("空输出得空映射", func(t *testing.T) {
 		assert.Empty(t, parseSystemctlProps(""))
 	})
+}
+
+func TestCgroupColdCreatesRootBeforeEnabling(t *testing.T) {
+	root := t.TempDir()
+	injectCgroupFS(t, root, "/app.slice/worker.service")
+	t.Setenv(EnvCgroupIsolation, "1")
+	// 普通目录没有内核提供的控制器文件。失败也应发生在创建父目录之后、迁入之前。
+	_, err := EscapeWorkerUnitCgroupWithLimits("first", 0, 64)
+	require.Error(t, err)
+	require.DirExists(t, filepath.Join(root, "app.slice", daemonCgroupDirName))
+	require.NoFileExists(t, filepath.Join(root, "app.slice", daemonCgroupDirName, "first", "cgroup.procs"))
+}
+
+func TestCgroupNeverRetuneLiveLeaf(t *testing.T) {
+	root := t.TempDir()
+	injectCgroupFS(t, root, "/app.slice/worker.service")
+	t.Setenv(EnvCgroupIsolation, "1")
+	leaf := filepath.Join(root, "app.slice", daemonCgroupDirName, "active")
+	require.NoError(t, os.MkdirAll(leaf, 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(leaf), "cgroup.subtree_control"), []byte("memory"), 0644))
+	for k, v := range map[string]string{"cgroup.events": "populated 1\nfrozen 0\n", "cgroup.procs": "232\n", "memory.max": "1073741824", "cpu.max": "25000 100000"} {
+		require.NoError(t, os.WriteFile(filepath.Join(leaf, k), []byte(v), 0644))
+	}
+	_, err := EscapeWorkerUnitCgroupWithLimits("active", 0, 64)
+	assert.Error(t, err)
+	for k, v := range map[string]string{"cgroup.procs": "232\n", "memory.max": "1073741824", "cpu.max": "25000 100000"} {
+		data, e := os.ReadFile(filepath.Join(leaf, k))
+		require.NoError(t, e)
+		assert.Equal(t, v, string(data))
+	}
 }

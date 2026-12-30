@@ -21,6 +21,9 @@ void testI18n.use(initReactI18next).init({
       translation: {
         common: { cancel: '取消', save: '保存', saving: '保存中...' },
         instances: {
+          instanceName: '实例名称',
+          serverPort: '服务端口',
+          serverPortInvalid: '端口不合法',
           editConfigTitle: '编辑实例配置 · {{name}}',
           jdkBinding: '绑定 JDK',
           jdkBindingHint: '为实例绑定 JDK（重绑可解「未绑定 JDK / Java 版本不符崩溃」）；留空=用系统 Java。',
@@ -108,7 +111,6 @@ describe('EditInstanceConfigDialog', () => {
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
     expect(vi.mocked(onSave).mock.calls[0][0]).toEqual({
       startCommand: 'java -Xmx4G -jar server.jar',
-      consoleEncoding: 'auto',
       jdkId: 4,
       autoRestart: true,
     })
@@ -116,21 +118,46 @@ describe('EditInstanceConfigDialog', () => {
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
-  it('未绑定 JDK 时提交 jdkId=0（系统默认）', async () => {
+  it('只发改动字段，避免覆盖别人修改的命令和绑定', async () => {
     const user = userEvent.setup()
-    const { onSave } = renderDialog({ jdkId: 0 })
-
-    /* 
-      本轮新增「未修改保护」：无改动时保存按钮禁用（避免发一次与当前值相同的 PUT）。
-      这里先做一次无关改动（切自动重启）以解锁保存，再断言 jdkId 语义。
-    */
+    const { onSave } = renderDialog({ jdkId: 3 })
     await user.click(screen.getByRole('switch'))
-
     await user.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith({ autoRestart: true }))
+  })
 
-    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
-    // 本地状态为空串 → 载荷回 0，即「解绑 / 用系统 Java」这一语义。
-    expect(vi.mocked(onSave).mock.calls[0][0].jdkId).toBe(0)
+  it('可以显式解除已绑定的 JDK', async () => {
+    const user = userEvent.setup()
+    const { onSave } = renderDialog({ jdkId: 3 })
+    await user.click(screen.getByRole('button', { name: 'Temurin 21 (21.0.2)' }))
+    await user.click(await screen.findByText('不指定（使用系统 Java）'))
+    await user.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith({ jdkId: 0 }))
+  })
+
+  it('校验名称和已停服实例的登记端口，保留可重试的草稿', async () => {
+    const user = userEvent.setup()
+    const { onSave } = renderDialog({ serverPort: 25566, portEditable: true })
+    const name = screen.getByLabelText('实例名称')
+    const port = screen.getByLabelText('服务端口')
+    const save = screen.getByRole('button', { name: '保存' })
+    await user.clear(name)
+    await user.type(name, '   ')
+    expect(save).toBeDisabled()
+    await user.type(name, 'renamed ')
+    await user.clear(port)
+    await user.type(port, '65536')
+    expect(save).toBeDisabled()
+    expect(screen.getByText('端口不合法')).toBeInTheDocument()
+    await user.clear(port)
+    await user.type(port, '25567')
+    await user.click(save)
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith({ name: 'renamed', serverPort: 25567 }))
+  })
+
+  it('运行中只读登记端口', () => {
+    renderDialog({ serverPort: 25565, portEditable: false })
+    expect(screen.getByLabelText('服务端口')).toBeDisabled()
   })
 
   it('保存失败：优先显示服务端 message，且不关窗', async () => {

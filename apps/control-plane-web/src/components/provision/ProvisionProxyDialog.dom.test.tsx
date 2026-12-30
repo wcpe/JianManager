@@ -68,7 +68,7 @@ describe('ProvisionProxyDialog（mock 假后端，搭建代理流程）', () => 
     loginMockUser()
     renderWithProviders(<ProxyHarness />)
 
-    expect(await screen.findByText('搭建代理（BungeeCord/Waterfall/Velocity）')).toBeInTheDocument()
+    expect(await screen.findByText('搭建代理')).toBeInTheDocument()
 
     // 节点 Combobox：在线节点 alpha 可选，离线 beta 被过滤。
     await user.click(screen.getByText('选择节点'))
@@ -87,7 +87,7 @@ describe('ProvisionProxyDialog（mock 假后端，搭建代理流程）', () => 
     loginMockUser()
     renderWithProviders(<ProxyHarness />)
 
-    await screen.findByText('搭建代理（BungeeCord/Waterfall/Velocity）')
+    await screen.findByText('搭建代理')
     const list = screen.getByLabelText('instances-list')
     await waitFor(() => expect(within(list).getByText('survival-1')).toBeInTheDocument())
 
@@ -116,7 +116,7 @@ describe('ProvisionProxyDialog（mock 假后端，搭建代理流程）', () => 
     mockInject('post', '/instances/provision/proxy', { kind: 'status', status: 500 })
     renderWithProviders(<ProxyHarness />)
 
-    await screen.findByText('搭建代理（BungeeCord/Waterfall/Velocity）')
+    await screen.findByText('搭建代理')
     const list = screen.getByLabelText('instances-list')
     await waitFor(() => expect(within(list).getByText('survival-1')).toBeInTheDocument())
 
@@ -128,7 +128,7 @@ describe('ProvisionProxyDialog（mock 假后端，搭建代理流程）', () => 
 
     // 错误态：onError 不 close→对话框仍在；提交按钮回到可点；集合无新增代理。
     await waitFor(() => expect(screen.getByRole('button', { name: '搭建' })).toBeEnabled())
-    expect(screen.getByText('搭建代理（BungeeCord/Waterfall/Velocity）')).toBeInTheDocument()
+    expect(screen.getByText('搭建代理')).toBeInTheDocument()
     expect(within(list).queryByText('edge-fail')).not.toBeInTheDocument()
   })
 })

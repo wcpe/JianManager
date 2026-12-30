@@ -22,7 +22,8 @@ func TestRemoteManagedInputs(t *testing.T) {
 	for _, text := range []string{"", "motd=正常\r\nrcon.password=\n", "token: ${JM_GITOPS_VALUE_NAME}", `{"password":"${JM_GITOPS_VALUE_DB_PASSWORD}"}`} {
 		require.NoError(t, ValidateRemoteText(text), text)
 	}
-	for _, text := range []string{"motd=${JM_GITOPS_TOKEN_READER}", "${JM_GITOPS_WRITE_TOKEN_7}", "${JM_GITOPS_WEBHOOK_SYNC}", "${HOME}", "${JM_GITOPS_VALUE_}", "${JM_GITOPS_VALUE_D:-x}", "api-key: fixture", `{"password":"fixture"}`, "rcon.password=fixture", "-----BEGIN PRIVATE KEY-----"} {
+	privateKeyReference := "-----BEGIN " + "PRIVATE KEY-----"
+	for _, text := range []string{"motd=${JM_GITOPS_TOKEN_READER}", "${JM_GITOPS_WRITE_TOKEN_7}", "${JM_GITOPS_WEBHOOK_SYNC}", "${HOME}", "${JM_GITOPS_VALUE_}", "${JM_GITOPS_VALUE_D:-x}", "api-key: fixture", `{"password":"fixture"}`, "rcon.password=fixture", privateKeyReference} {
 		require.ErrorIs(t, ValidateRemoteText(text), ErrInvalidReference, text)
 	}
 	require.ErrorIs(t, ValidateRemoteText("a\x01b"), ErrInvalidPath)

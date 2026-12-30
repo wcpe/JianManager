@@ -251,6 +251,14 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           cache: true
 
+      # Go 测试会用内嵌的 CFR 反编译，再调用 javac 重编译并运行，需在本任务单独准备。
+      - name: 为发布测试准备 JDK
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+          java-package: jdk
+
       - name: 还原 CP embed 产物
         uses: actions/download-artifact@v8
         with:

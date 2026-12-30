@@ -35,10 +35,12 @@ export default defineConfig(({ mode }) => {
   // 仍保留 `process.env` 优先：shell 显式 `VITE_API_TARGET=... pnpm dev` 的行为不变。
   const env = loadEnv(mode, process.cwd(), 'VITE_')
   const apiTarget = process.env.VITE_API_TARGET ?? env.VITE_API_TARGET
+  const mockFlag = env.VITE_MOCK ?? (mode === 'mock' ? '1' : '0')
   return {
   // 注入前端版本号，运维控制台侧栏底部展示（来源见上）
   define: {
     __APP_VERSION__: JSON.stringify(appVersion),
+    'import.meta.env.VITE_MOCK': JSON.stringify(mockFlag),
   },
   build: {
     // safe-delete 环境下 vite 清空 dist/assets（>50 文件的批量 rmSync）会被拦截报错

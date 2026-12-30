@@ -36,18 +36,11 @@ import { DEFAULT_COLUMNS, type InstanceOptionalColumn } from '@/lib/instances/in
 import type { BusinessStatus } from '@/api/businessStatus'
 import { sameBusinessStatus, summarizeBusiness } from '@/lib/instances/business-summary'
 import { InstanceLifecycleStatus } from '@/lib/instances/InstanceLifecycleStatus'
-import { instanceLifecyclePresentation } from '@/lib/instances/instance-lifecycle-status'
+import { instanceLifecycleControls, instanceLifecyclePresentation } from '@/lib/instances/instance-lifecycle-status'
 
 /** 列设置的缺省可见集（常用三列，与 `readStoredColumns` 的缺省一致）。 */
 const ALL_OPTIONAL_COLUMNS: ReadonlySet<InstanceOptionalColumn> = new Set(DEFAULT_COLUMNS)
 
-/** 
- * 服务端类别 → 标签配色。
- *
- * 三档颜色要有区分度但不能抢状态色的注意力：
- * 插件服（最常见）用主色、代理用信息色、二进制用中性灰。
- * 状态仍由「状态」列与名称前的圆点承载，这里只表达「是什么」。
- */
 /** 状态级别 → 名称前小圆点配色（与 StatusBadge 同源判据）。 */
 const STATUS_DOT_CLASS: Record<string, string> = {
   success: 'bg-status-success',
@@ -113,6 +106,7 @@ export const INSTANCE_EXPANDED_ROW_HEIGHT = 160
  * 逐行 `sizes` 与这里的行内 style 共用（判据见其 `isRowExpanded`）。
  */
 export interface InstanceRowViewProps {
+  compact?: boolean
   /** 本行渲染的实例实体（虚拟窗口内逐行传入）。 */
   inst: InstanceInfo
   /** 所属节点名（容器由 `useNodes` 统一解析后注入，避免每行各自查节点表）。 */
@@ -185,6 +179,7 @@ export interface InstanceRowViewProps {
  */
 function InstanceRowViewImpl({
   inst,
+  compact = false,
   nodeName,
   selected,
   onToggleSelect,
@@ -211,6 +206,7 @@ function InstanceRowViewImpl({
   const { t } = useTranslation()
   const pendingAction = starting ? 'start' : stopping ? 'stop' : restarting ? 'restart' : undefined
   const lifecycle = instanceLifecyclePresentation(inst, { provisioning, pendingAction })
+  const controls = instanceLifecycleControls(inst)
   const statusLabel = t(lifecycle.labelKey, { defaultValue: lifecycle.labelFallback })
   /** 服务端类别（插件服 / 代理 / 二进制）：类型列标签与名称列图标共用同一判据。 */
   const kindOf = (i: InstanceInfo) => instanceKindOf(i)
@@ -244,7 +240,7 @@ function InstanceRowViewImpl({
    * 
    */
   const cell_region = (
-      <TableCell key="region" className="whitespace-nowrap">
+      <TableCell key="region" className="truncate whitespace-nowrap">
         {/*
           大区 / 小区：`r1 / z1` 斜杠分隔，**大区加粗**（层级更高）。
           不用徽章：一行 50 条重复两枚色块太吵；斜杠 + 字重已足够表达「上级 / 下级」。
@@ -263,14 +259,14 @@ function InstanceRowViewImpl({
       </TableCell>
   )
   const cell_name = (
-      <TableCell key="name" className="font-medium">
+      <TableCell key="name" className="font-medium max-md:px-0">
         <div className="flex items-center gap-1.5">
           {/*
             展开箭头占一个**固定宽度的槽位**（w-4），代理与后端行都保留它：
             原来只有代理行插入箭头，导致同一列里代理名比后端名右移约 18px——
             整列名字对不齐，扫读时像「代理是子级」。槽位共用后名称一律从同一 x 起排。
           */}
-          <span className="flex w-4 shrink-0 items-center justify-center">
+          <span className={cn('flex w-4 shrink-0 items-center justify-center', compact && !isProxy && 'hidden')}>
           {isProxy && (
             // 纯图标：展开该代理已注册的后端列表。
             // 原样式无固定盒模型（宽度即图标本身），故 invisible + auto 保住紧凑占位；
@@ -304,13 +300,14 @@ function InstanceRowViewImpl({
             type="button"
             variant="invisible"
             size="auto"
-            className="text-left text-[13px] text-primary hover:underline"
+            className="block min-w-0 truncate text-left text-[13px] text-primary hover:underline max-md:py-1"
+            title={inst.name}
             onClick={() => onOpenInstance?.(inst.id)}
           >
             {inst.name}
           </Button>
           {/* 就地导入徽章：工作目录在托管区外，删除实例不删原目录。 */}
-          {inst.workDirInPlace && (
+          {inst.workDirInPlace && !compact && (
             <Badge variant="outline" className="shrink-0 border-amber-500/50 text-amber-600 dark:text-amber-400">
               {t('importServer.inPlaceBadge')}
             </Badge>
@@ -332,10 +329,16 @@ function InstanceRowViewImpl({
             </span>
           )}
         </div>
+        {compact && (
+          <div className="truncate text-[11px] font-normal text-muted-foreground">
+            {nodeName}{inst.serverPort > 0 ? ` · :${inst.serverPort}` : ''}
+            {inst.workDirInPlace && ` · ${t('importServer.inPlaceBadge')}`}
+          </div>
+        )}
       </TableCell>
   )
   const cell_identity = (
-        <TableCell key="identity">
+        <TableCell key="identity" className="overflow-hidden">
           <div className="flex min-w-0 flex-col gap-1">
             {/* 第一行：类型 + 角色 + 环境 */}
             <div className="flex min-w-0 items-center gap-1">
@@ -350,7 +353,7 @@ function InstanceRowViewImpl({
                   {t(INSTANCE_KIND_LABEL_KEY[kindOf(inst)])}
                 </span>
               )}
-              {columns.has('role') && <RoleBadge role={inst.role} />}
+              {columns.has('role') && !(columns.has('type') && kindOf(inst) === 'proxy' && inst.role === 'proxy') && <RoleBadge role={inst.role} />}
               {instEnv && (
                 <span className="shrink-0 rounded border border-primary/40 px-1.5 py-px text-[11px] text-primary">
                   {envLabel}
@@ -453,7 +456,7 @@ function InstanceRowViewImpl({
     </TableCell>
   )
   const cell_actions = (
-      <TableCell key="actions">
+      <TableCell key="actions" className="sticky right-0 bg-card px-1">
         {/*
           【操作列只留图标】此前启动/停止/重启/强杀都是**文字**按钮（「强制终止」就占约 60px），
           四档状态叠加行尾「⋯」后把本列撑到 135px，导致表格在 1280 宽下横向溢出、
@@ -463,13 +466,13 @@ function InstanceRowViewImpl({
           行内只保留**当前状态下最常用**的那一个（停止态=启动、运行态=停止、过渡态=强杀），
           重启等偶发动作统一收进「⋯」菜单——与卡片视图可用动作保持一致。
         */}
-        <div className="flex items-center gap-0.5">
+        <div className="flex items-center justify-end gap-0.5 max-md:[&_button]:size-9">
           {(inst.status === 'STOPPED' || inst.status === 'CRASHED') && (
             <span title={provisioning ? t('instances.provisioningBlocked') : t('instances.start')}>
               <Button
                 variant="ghost"
                 size="icon-xs"
-                disabled={provisioning || lifecycle.transitioning}
+                disabled={!controls.start || provisioning || lifecycle.transitioning}
                 onClick={onStart}
                 aria-label={t('instances.start')}
                 className="text-green-600 hover:text-green-700"
@@ -482,7 +485,7 @@ function InstanceRowViewImpl({
             <Button
               variant="ghost"
               size="icon-xs"
-              disabled={lifecycle.transitioning}
+              disabled={controls.pending || lifecycle.transitioning}
               onClick={onStop}
               aria-label={t('instances.stop')}
               title={t('instances.stop')}
@@ -526,11 +529,12 @@ function InstanceRowViewImpl({
     健康度格没跟随列设置、新增 business 列时 colgroup 漏加——
     收成一个函数后，加列只改一处。
   */
-  const visibleColumnKeys = computeVisibleColumns(columnOrder, columns)
+  const visibleColumnKeys = computeVisibleColumns(columnOrder, columns, compact)
 
   return (
     <Fragment key={inst.id}>
       <TableRow
+        data-instance-id={inst.id}
         data-state={selected ? 'selected' : undefined}
         onContextMenu={
           onContextMenu
@@ -605,7 +609,7 @@ function InstanceRowViewImpl({
  * `metrics` 是唯一的例外——它来自外部 Map，需按值比较（见下）。
  */
 export const InstanceRowView = memo(InstanceRowViewImpl, (prev, next) => {
-  if (prev.inst !== next.inst) return false
+  if (prev.inst !== next.inst || prev.compact !== next.compact) return false
   if (prev.selected !== next.selected) return false
   if (prev.isProxy !== next.isProxy) return false
   if (prev.provisioning !== next.provisioning) return false

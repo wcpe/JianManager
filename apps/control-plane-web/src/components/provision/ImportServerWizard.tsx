@@ -130,7 +130,7 @@ export default function ImportServerWizard({ open, onClose, initialNodeId }: Imp
             },
             {
               onSuccess: (inst) => {
-                toast.success(t('importServer.success', { name: inst.name }))
+                toast.success(t(inst.importState === 'pending' ? 'instances.migrationSubmitted' : 'importServer.success', { name: inst.name }))
                 resolve({ ok: true, instanceId: inst.id })
               },
               onError: (err) => {

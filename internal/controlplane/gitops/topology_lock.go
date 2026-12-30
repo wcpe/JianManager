@@ -7,9 +7,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"gopkg.in/yaml.v3"
 	"gorm.io/gorm/clause"
+
+	"github.com/wcpe/JianManager/internal/controlplane/model"
 )
 
 const topologyLockPrefix = "topology-config-"
@@ -41,7 +42,7 @@ func (s *ManifestService) CreateTopologyLock(ctx context.Context, in TopologyLoc
 	}
 	prefix := "environments/" + in.Environment + "/"
 	files, err := s.remote.ReadRemoteFiles(ctx, src, src.Commit, src.Tree, func(p string) bool {
-		return strings.HasPrefix(p, prefix) && (IsTopologyPath(p) || strings.HasPrefix(p, prefix+"instances/") && strings.HasSuffix(p, "/instance.yaml"))
+		return p == prefix+"base/entry.yaml" || strings.HasPrefix(p, prefix) && (IsTopologyPath(p) || strings.HasPrefix(p, prefix+"instances/") && strings.HasSuffix(p, "/instance.yaml"))
 	})
 	if err != nil {
 		return "", ErrSourceUnavailable
@@ -69,12 +70,27 @@ func (s *ManifestService) topologyLock(ctx context.Context, in TopologyLockReque
 	if item.Kind == "" {
 		return empty, ErrTopologyMissing
 	}
+	if err := validateTopologyLobby(declaration, files); err != nil {
+		return empty, err
+	}
 	var instances []model.Instance
 	if err = s.db.WithContext(ctx).Where("id IN ?", in.TargetIDs).Order("id ASC").Find(&instances).Error; err != nil {
 		return empty, err
 	}
 	if len(instances) != len(in.TargetIDs) || len(instances) == 0 {
 		return empty, ErrTargetUnsupported
+	}
+	selectedNames := make(map[string]bool, len(instances))
+	for _, inst := range instances {
+		selectedNames[inst.Name] = true
+	}
+	if len(declaration.Spec.Servers) != len(selectedNames) {
+		return empty, ErrTargetUnsupported
+	}
+	for _, server := range declaration.Spec.Servers {
+		if !selectedNames[server.InstanceRef] {
+			return empty, ErrTargetUnsupported
+		}
 	}
 	ids := map[string]bool{}
 	names := map[string]bool{}
@@ -122,7 +138,7 @@ func topologySnapshot(i model.Instance) string {
 
 // TargetMatches 兼容既有发布快照。新配置锁还要校验不可伪造的实例内容摘要。
 func TargetMatches(lockID string, i model.Instance, snap model.ReleaseManifestTargetSnapshot) bool {
-	if !strings.HasPrefix(lockID, topologyLockPrefix) {
+	if !strings.HasPrefix(lockID, topologyLockPrefix) && !strings.HasPrefix(lockID, instanceConfigLockPrefix) {
 		return uint64(i.UpdatedAt.UnixNano()) == snap.InstanceRevision
 	}
 	return snap.TargetID == i.ID && snap.InstanceRevision == i.LifecycleRevision && snap.SnapshotDigest == topologySnapshot(i) &&
@@ -145,4 +161,10 @@ func (s *ManifestService) checkTopologyLock(ctx context.Context, in ManifestCrea
 		return ErrInputChanged
 	}
 	return nil
+}
+
+// IsTopologyLock 区分冻结了整个拓扑的配置锁和仅用于文件交付的实例锁。
+func IsTopologyLock(id string) bool {
+	d, ok := strings.CutPrefix(id, topologyLockPrefix)
+	return ok && manifestDigestPattern.MatchString(d)
 }

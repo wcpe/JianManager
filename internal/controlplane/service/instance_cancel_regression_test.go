@@ -25,6 +25,9 @@ type uncertainLifecycleWorker struct {
 func (w *uncertainLifecycleWorker) CreateInstance(context.Context, *workerpb.CreateInstanceRequest, ...grpc.CallOption) (*workerpb.CreateInstanceResponse, error) {
 	return &workerpb.CreateInstanceResponse{Success: true}, nil
 }
+func (w *uncertainLifecycleWorker) PreflightStartInstance(context.Context, *workerpb.InstanceActionRequest, ...grpc.CallOption) (*workerpb.InstanceActionResponse, error) {
+	return &workerpb.InstanceActionResponse{Success: true}, nil
+}
 func (w *uncertainLifecycleWorker) StartInstance(ctx context.Context, _ *workerpb.InstanceActionRequest, _ ...grpc.CallOption) (*workerpb.InstanceActionResponse, error) {
 	if w.waitForCancel {
 		close(w.entered)
@@ -34,7 +37,10 @@ func (w *uncertainLifecycleWorker) StartInstance(ctx context.Context, _ *workerp
 	if w.beforeReturn != nil {
 		w.beforeReturn()
 	}
-	return nil, w.actionErr
+	if w.actionErr != nil {
+		return nil, w.actionErr
+	}
+	return &workerpb.InstanceActionResponse{Success: true}, nil
 }
 func (w *uncertainLifecycleWorker) RestartInstance(ctx context.Context, r *workerpb.InstanceActionRequest, o ...grpc.CallOption) (*workerpb.InstanceActionResponse, error) {
 	return w.StartInstance(ctx, r, o...)
@@ -145,6 +151,66 @@ func TestRV016CPLateFailureDoesNotOverwriteHeartbeat(t *testing.T) {
 			got, err := svc.GetByID(inst.ID)
 			require.NoError(t, err)
 			require.Equal(t, model.InstanceStatusStopped, got.Status)
+		})
+	}
+}
+
+type killReceiptWorker struct {
+	uncertainLifecycleWorker
+	release  chan struct{}
+	response *workerpb.InstanceActionResponse
+}
+
+func (w *killReceiptWorker) KillInstance(ctx context.Context, _ *workerpb.InstanceActionRequest, _ ...grpc.CallOption) (*workerpb.InstanceActionResponse, error) {
+	close(w.entered)
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-w.release:
+		return w.response, nil
+	}
+}
+
+func TestKillWaitsForWorkerConfirmation(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		response *workerpb.InstanceActionResponse
+		want     model.InstanceStatus
+	}{
+		{"confirmed", &workerpb.InstanceActionResponse{Success: true}, model.InstanceStatusStopped},
+		{"missing", nil, model.InstanceStatusRunning},
+		{"failed", &workerpb.InstanceActionResponse{Error: "still running"}, model.InstanceStatusRunning},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			imports, _, db, node := newImportEnv(t)
+			w := &killReceiptWorker{
+				uncertainLifecycleWorker: uncertainLifecycleWorker{entered: make(chan struct{}), queryState: "RUNNING"},
+				release:                  make(chan struct{}), response: tc.response,
+			}
+			imports.pool.SetWorkerClientForTest(node.UUID, w)
+			inst := &model.Instance{NodeID: node.ID, Name: "kill", Type: model.InstanceTypeGeneric,
+				ProcessType: model.ProcessTypeDirect, StartCommand: "example", Status: model.InstanceStatusRunning}
+			require.NoError(t, db.Create(inst).Error)
+			instances := imports.instance
+			require.NoError(t, instances.Kill(inst.ID))
+			select {
+			case <-w.entered:
+			case <-time.After(2 * time.Second):
+				t.Fatal("强制终止请求未送达节点")
+			}
+			pending, err := instances.GetByID(inst.ID)
+			require.NoError(t, err)
+			require.Equal(t, model.InstanceStatusStopping, pending.Status)
+			require.NotNil(t, pending.LifecycleDeadlineAt)
+			close(w.release)
+			instances.bgWG.Wait()
+			final, err := instances.GetByID(inst.ID)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, final.Status)
+			require.Nil(t, final.LifecycleDeadlineAt)
+			if tc.want == model.InstanceStatusRunning {
+				require.NotEmpty(t, final.StatusReason)
+			}
 		})
 	}
 }

@@ -40,6 +40,7 @@ export interface RuntimeAddDrawerProps {
   onCloseDelete: () => void
   onConfirmDelete: () => void
   deleting?: boolean
+  saving?: boolean
 }
 
 export function RuntimeAddDrawer({
@@ -56,6 +57,7 @@ export function RuntimeAddDrawer({
   onCloseDelete,
   onConfirmDelete,
   deleting = false,
+  saving = false,
 }: RuntimeAddDrawerProps) {
   const { t } = useTranslation()
   const scan = useScanRuntimes(nodeId)
@@ -166,7 +168,7 @@ export function RuntimeAddDrawer({
           if (!o) onCloseEdit()
         }}
       >
-        <DialogContent className="max-w-md">
+        <DialogContent className="max-h-[90dvh] max-w-md overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <Pencil className="size-4" />
@@ -177,6 +179,7 @@ export function RuntimeAddDrawer({
             <JDKEditDialogBody
               key={editingJDK.id}
               editing={editingJDK}
+              saving={saving}
               onClose={onCloseEdit}
               onSave={onSaveEdit}
             />
@@ -210,10 +213,12 @@ export function RuntimeAddDrawer({
 /** 独立挂载的 JDK 编辑表单体：通过 key={editing.id} 保证每次打开/切换 JDK 草稿自动重置。 */
 function JDKEditDialogBody({
   editing,
+  saving,
   onClose,
   onSave,
 }: {
   editing: RuntimeInventoryRow
+  saving: boolean
   onClose: () => void
   onSave: RuntimeAddDrawerProps['onSaveEdit']
 }) {
@@ -225,6 +230,8 @@ function JDKEditDialogBody({
     arch: editing.arch,
     path: editing.path,
   })
+  const valid = Object.values(draft).every(value => value.trim()) &&
+    /^[1-9]\d*$/.test(draft.majorVersion) && Number(draft.majorVersion) <= 2147483647
 
   return (
     <>
@@ -242,6 +249,8 @@ function JDKEditDialogBody({
             <span className="text-xs font-medium">{label}</span>
             <Input
               value={draft[key]}
+              disabled={saving || (editing.managed && key === 'path')}
+              aria-invalid={!draft[key].trim() || (key === 'majorVersion' && !/^[1-9]\d*$/.test(draft.majorVersion))}
               onChange={(e) => setDraft((prev) => ({ ...prev, [key]: e.target.value }))}
               className="h-8"
             />
@@ -249,14 +258,15 @@ function JDKEditDialogBody({
         ))}
       </div>
       <DialogFooter>
-        <Button variant="outline" onClick={onClose}>
+        <Button variant="outline" disabled={saving} onClick={onClose}>
           {t('common.cancel', '取消')}
         </Button>
         <Button
+          disabled={saving || !valid}
           onClick={() => {
             void onSave(editing.id, {
               vendor: draft.vendor.trim(),
-              majorVersion: Number(draft.majorVersion) || editing.majorVersion,
+              majorVersion: Number(draft.majorVersion),
               version: draft.version.trim(),
               arch: draft.arch.trim(),
               path: draft.path.trim(),

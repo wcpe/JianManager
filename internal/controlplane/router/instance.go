@@ -1,12 +1,15 @@
 package router
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/wcpe/JianManager/internal/controlplane/middleware"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
 )
@@ -223,10 +226,10 @@ func (h *InstanceHandler) Get(c *gin.Context) {
 
 type createInstanceRequest struct {
 	NodeID           uint               `json:"nodeId" binding:"required"`
-	Name             string             `json:"name" binding:"required"`
-	Type             model.InstanceType `json:"type" binding:"required"`
-	Role             model.InstanceRole `json:"role"`
-	ProcessType      model.ProcessType  `json:"processType" binding:"required"`
+	Name             string             `json:"name" binding:"required,max=128"`
+	Type             model.InstanceType `json:"type" binding:"required,oneof=minecraft_java generic"`
+	Role             model.InstanceRole `json:"role" binding:"omitempty,oneof=backend proxy universal beacon"`
+	ProcessType      model.ProcessType  `json:"processType" binding:"required,oneof=direct daemon docker rcon"`
 	StartCommand     string             `json:"startCommand"`
 	JDKID            uint               `json:"jdkId"`
 	JavaMajorVersion int                `json:"javaMajorVersion"`
@@ -287,7 +290,12 @@ func (h *InstanceHandler) Create(c *gin.Context) {
 		autoRestart = *req.AutoRestart
 	}
 
-	instance, err := h.instanceSvc.Create(service.CreateInstanceRequest{
+	req.Name = strings.TrimSpace(req.Name)
+	if req.Name == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "实例名称不能为空"})
+		return
+	}
+	instance, err := h.instanceSvc.CreateManual(service.CreateInstanceRequest{
 		NodeID:           req.NodeID,
 		Name:             req.Name,
 		Type:             req.Type,
@@ -312,6 +320,20 @@ func (h *InstanceHandler) Create(c *gin.Context) {
 		ProbePort:        req.ProbePort,
 	})
 	if err != nil {
+		switch {
+		case errors.Is(err, service.ErrNodeNotFound):
+			c.JSON(http.StatusNotFound, gin.H{"error": "NODE_NOT_FOUND", "message": "目标节点不存在，请重新选择"})
+			return
+		case errors.Is(err, service.ErrInvalidInstancePort):
+			c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_PORT", "message": err.Error()})
+			return
+		case errors.Is(err, service.ErrInstancePortConflict):
+			c.JSON(http.StatusConflict, gin.H{"error": "PORT_CONFLICT", "message": err.Error()})
+			return
+		case errors.Is(err, service.ErrInvalidLaunchSpec):
+			c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": err.Error()})
+			return
+		}
 		if errors.Is(err, service.ErrQuotaExceeded) {
 			c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "QUOTA_EXCEEDED", "message": err.Error()})
 			return
@@ -340,7 +362,7 @@ func (h *InstanceHandler) Create(c *gin.Context) {
 type updateInstanceRequest struct {
 	ServerPort   *int    `json:"serverPort"`
 	QueryPort    *int    `json:"queryPort"`
-	Name         *string `json:"name"`
+	Name         *string `json:"name" binding:"omitempty,max=128"`
 	StartCommand *string `json:"startCommand"`
 	// LaunchSpec 结构化启动规格 JSON（MC 实例的 memoryMb/coreJar/jvmArgs）。
 	//
@@ -388,6 +410,13 @@ func (h *InstanceHandler) Update(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "请求参数错误"})
 		return
+	}
+	if req.Name != nil {
+		*req.Name = strings.TrimSpace(*req.Name)
+		if *req.Name == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "实例名称不能为空"})
+			return
+		}
 	}
 	if req.StartCommand != nil || req.EnvVars != nil || req.LaunchSpec != nil {
 		if !canManageInstanceLaunchSpec(c, h.authz, id) {
@@ -467,6 +496,14 @@ func (h *InstanceHandler) Delete(c *gin.Context) {
 	}
 
 	if err := h.instanceSvc.Delete(id); err != nil {
+		if errors.Is(err, service.ErrProvisionInFlight) {
+			c.JSON(http.StatusConflict, gin.H{"error": "PROVISION_PENDING", "message": err.Error()})
+			return
+		}
+		if errors.Is(err, service.ErrImportPending) {
+			c.JSON(http.StatusConflict, gin.H{"error": "IMPORT_PENDING", "message": err.Error()})
+			return
+		}
 		// 后运行中实例删除由 CP 编排「先停再删」，仅在无法停止（节点未连接等）时
 		// 返回 INSTANCE_RUNNING——透传具体原因与指引，而非笼统「需先停止」。
 		if errors.Is(err, service.ErrInstanceRunning) {
@@ -606,7 +643,7 @@ func (h *InstanceHandler) Kill(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"message": "已终止"})
+	c.JSON(http.StatusOK, gin.H{"message": "强制终止中"})
 }
 
 // AdoptRuntime 接管实例工作目录下的外来活进程。
@@ -836,6 +873,12 @@ func (h *InstanceHandler) Metrics(c *gin.Context) {
 
 	metrics, err := h.instanceSvc.GetMetricsWithObservedRegions(c.Request.Context(), id, c.Query("observedRegions") == "true")
 	if err != nil {
+		// 切换到其他实例或页签时，浏览器会撤销未完成的指标请求。
+		// 区分客户端离开和节点超时，仍在等待的客户端应收到真实的错误。
+		if c.Request.Context().Err() == context.Canceled {
+			c.AbortWithStatus(middleware.StatusClientClosedRequest)
+			return
+		}
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "METRICS_UNAVAILABLE", "message": "无法获取指标"})
 		return
 	}

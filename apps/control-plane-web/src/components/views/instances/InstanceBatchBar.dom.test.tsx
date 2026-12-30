@@ -207,6 +207,22 @@ describe('InstanceBatchBar', () => {
     expect(vi.mocked(onRun).mock.calls[0][0]).toEqual({ action: 'restart', ids: [1] })
   })
 
+  it.each([
+    ['批量启动', 'start', 2],
+    ['批量重启', 'restart', 1],
+    ['批量停止', 'stop', 1],
+    ['下发命令', 'command', 1],
+  ] as const)('混选时%s只提交确认框中可执行的对象', async (button, action, id) => {
+    const user = userEvent.setup()
+    const { onRun } = renderBar({ selected: [RUNNING, STOPPED, { ...STOPPED, id: 3, name: 'moving', importState: 'pending' }] })
+    if (action === 'command') await user.type(screen.getByPlaceholderText(/输入要下发/), 'status')
+    await user.click(screen.getByRole('button', { name: button }))
+    expect(screen.getByText(id === 1 ? RUNNING.name : STOPPED.name)).toBeInTheDocument()
+    expect(screen.queryByText('moving')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '执行' }))
+    await waitFor(() => expect(onRun).toHaveBeenCalledWith(expect.objectContaining({ action, ids: [id] })))
+  })
+
   it('全部成功：提示成功并清空选择', async () => {
     const user = userEvent.setup()
     const { notify, onClear, onRetainFailed } = renderBar({ selected: [STOPPED] })
@@ -223,7 +239,7 @@ describe('InstanceBatchBar', () => {
   it('部分失败：列明细、保留失败项选择、不清空选择', async () => {
     const user = userEvent.setup()
     const { notify, onClear, onRetainFailed } = renderBar({
-      selected: [RUNNING, STOPPED],
+      selected: [{ ...STOPPED, id: 1, name: 'secondary' }, STOPPED],
       onRun: vi.fn<Props['onRun']>().mockResolvedValue(
         okResult({
           requested: 2,

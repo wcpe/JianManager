@@ -3,6 +3,7 @@ package daemon
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -44,8 +45,8 @@ import (
 //   - 只在自身 cgroup **确为 systemd service 单元**（末段形如 `*.service`）时生效：手工前台运行
 //     （session/scope）、容器内（cgroup 根或非 systemd 层级）一律不动，避免在无 systemd 的
 //     环境里做无意义甚至有害的迁移。
-//   - 任何一步失败（无权限、cgroup v1 无 `0::` 行、只读 cgroupfs）都只告警并**保持原状**，
-//     行为与修复前完全一致，不引入新的失败面。
+//   - 未要求硬限时迁移失败只告警。要求硬限时必须在创建 wrapper 前核实目标组，
+//     避免无法执行限额的进程进入共享用户组。
 //   - 显式停止/删除实例的语义不变：那些路径按进程组（`Setpgid`/负 pgid）与 PID 终止
 //     （`daemon.KillPIDTree`、`process.killProcessTree`），与 cgroup 归属无关，故迁出后照样能停。
 const (
@@ -80,8 +81,17 @@ var ownCgroupReader = readOwnCgroupPath
 // 默认实现见平台文件（unix 调 systemctl；windows 无该问题面，恒失败）。
 var workerUnitKillModeReader = queryWorkerUnitKillMode
 
-// CgroupIsolationEnabled 报告是否启用 daemon 子树 cgroup 隔离（默认启用）。
+// CgroupMigration 记录接管时的隔离结果。未尝试迁移与尝试后没有进程得到保护必须区分。
+type CgroupMigration struct {
+	Skipped   bool
+	Protected int // 迁移成功或已在目标子树中的进程数
+}
+
+// CgroupIsolationEnabled 报告是否启用 daemon 子树 cgroup 隔离（Linux 默认启用）。
 func CgroupIsolationEnabled() bool {
+	if runtime.GOOS != "linux" {
+		return false
+	}
 	switch strings.ToLower(strings.TrimSpace(os.Getenv(EnvCgroupIsolation))) {
 	case "0", "false", "no", "off", "disable", "disabled":
 		return false
@@ -169,7 +179,7 @@ func KillModeProtectsDaemonSubtree(killMode string) bool {
 // ownCgroup 允许是「Worker 单元 cgroup」或「已隔离实例自身的 cgroup」两种形态：
 // 后者（形如 `…/jianmanager-daemons/<uuid>`）直接返回自身，便于 wrapper 退出时清理自己的目录。
 func DaemonCgroupDirFor(ownCgroup, instanceUUID string) (string, bool) {
-	if instanceUUID == "" {
+	if instanceUUID == "" || instanceUUID == "." || instanceUUID == ".." || filepath.Base(instanceUUID) != instanceUUID {
 		return "", false
 	}
 	clean := filepath.Clean(strings.TrimSpace(ownCgroup))

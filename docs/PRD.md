@@ -120,6 +120,7 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 - FR-611：[FR-611 MCP 排查只读诊断](specs/mcp-ops-governance/fr-611-diagnostics.md)。
 - FR-612：[FR-612 MCP 配置、文件、插件与密钥安全面](specs/mcp-ops-governance/fr-612-security.md)（开发中）。
 - FR-613：[FR-613 原生 Bot Worker 与测试编排](specs/botworker-grpc/spec.md)（开发中）。
+- FR-617 [实例内存准入与 OOM 取证](specs/daemon-cgroup-isolation/spec.md#memory-admission)
 - 其余已交付细节以表内既有规格与 [CHANGELOG](../CHANGELOG.md) 为准；本次不新增需求、验收或发布。
 
 > 验收后缀：全真栈＝真 UI/CP/Worker/外部进程端到端；四档＝单测/集测/单机与浏览器截图（后端 mock）。
@@ -554,7 +555,7 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-440 | MCP实例标签缺省不改/空清除/非空覆盖，须instance.write | P1 | ✅ 已交付@v0.23.0 |
 | FR-441 | asset/HTTPS URL/节点文件搭二进制，异步进度/损毁重建 | P1 | ✅ 已交付@v0.23.0·URL/节点文件真机；asset来源仅单测 |
 | FR-442 | Beacon可选搭建预设（制品库优先于GitHub，未部署不影响平台） | P1 | ✅ 已交付@v0.23.0·GitHub来源及初始化真机；库优先档未真机 |
-| FR-443 | Beacon拓扑尽力推送（不重试、不阻断/回滚本机，启停不推） | P2 | ✅ 已交付@v0.23.0·mock Beacon推送/不可达本机零阻塞已验 |
+| FR-443 | Beacon 拓扑尽力推送，分别审计投递与注册结果（不重试、不阻断/回滚本机，启停不推） | P2 | ✅ 已交付@v0.23.0·mock Beacon推送/不可达本机零阻塞已验 |
 | FR-444 | 手动拉Beacon集群/大区/小区为组树和标签；不可达零本地改动 | P2 | ✅ 已交付@v0.23.0 |
 | FR-445 | 类型×角色能力画像声明Tab/探针/MC语义，前端无硬编码分支 [规格][s135] | P1 | ✅ 已交付@v0.23.0 |
 | FR-446 | 无探针SLP取MOTD/版本/人数，Query取实名玩家/插件/地图 [规格][s136] | P1 | ✅ 已交付@v0.23.0 |
@@ -611,7 +612,6 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-499 | 采集登记与长周期锁解耦，同步建管道/绑定，持久化有界尽力 [规格][s171] | P1 | ⚠️ **口径已变（2026-11-10 真机复核）**·原验收读数「登记本体 6.99ms / 1.246ms」所属的 `ingest` 四水位账本模型**已整体删除**（`internal/worker/logs/ingest/` 与 `ledger/` 在 HEAD 下均为 0 文件），**读数失去对象，不可直接沿用**。现有实现是 `tailer/registry.go`（Filebeat fingerprint 模型：`file_identity → offset`），登记走短临界区锁（6 处 `r.mu.Lock()`），**新模型不需要那道长周期锁去耦**，能力不缺失。真机证据：12 个 stream / 113 万条在采，采集正常。原记录保留于后：✅ 已交付@v0.24.0·**2026-11-01 补端到端计时**：dev 环境真实 CP→Worker 隧道实测 Worker 侧登记本体 `elapsedMs=6.99`、HTTP 全链路 26-39ms；入口埋点超 100ms 走 Warn。原记录：**生产复验产物已补**（2026-10-27，spec §7）：高负载（40 核 / load≈170 / 机械盘）下重测，整轮采集墙钟 11.95s 时登记仍 1.246ms 返回（`idempotent_rebind` 0.518ms），解算 385ms 内采集轮最坏单轮 11.9ms，`m.mu` 单次最长 1.298ms——事故面（登记被长轮次拖死）已有直接回归且读数强化。埋点超阈 100ms 时用 Warn，正常走 Debug；正常快路径日志在 INFO 级别下不打印，需 `/debug/log-level` 临时开 debug 才能看到。**2026-11-10 补：同一诉求在新模型上重新落实**——`tailer.Registry.Flush` 原先把「序列化 + 写文件 + rename」全放在 `r.mu` 内，而登记与查询走同一把锁，一次机械盘落盘就能把 harvester 进度登记全堵住（实测 2000 条时，Flush 期间其他协程只完成 3 次 Get、1 次 Put）。现改为锁内只拷快照 + 清脏标记，序列化与写盘在锁外（实测同一场景 Get 2184 次、Put 522 次）。代价：快照后晚到的 Put 留待下一轮落盘，不影响正确性（与「不 fsync」同一取舍），已有 `TestRegistry_PutsDuringFlushSurviveInMemory` 钉住 |
 | FR-500 | daemon自迁及接管后代cgroup隔离；Worker只断连，显式停止照旧 [规格][s170] | P0 | ✅ 已交付@v0.24.0·形式化验收全链完成 |
 | FR-501 | 采样与保留策略；抑制汇总事件必须保持区间守恒 R [规格][s172] | — | ❌ 已废弃·**实现对象已不存在（2026-11-10 核实）**·**三部分均已不存在**（本节历史记录保留于后）：① 采样 —— 全仓搜 `SamplingPolicy` 只有 2 处命中且都在 docs，**实现为 0**；`configs/worker.yml` 自述「采集侧采样已随旧链路删除（2026-11-06）：新采集器逐行写入、无采样实现」。② 保留执行器 —— `internal/worker/logs/retention/` 在 HEAD 下 **0 个文件**（本轮已删除并提交）。③ 不变量 R 的承重实现 `MergePositionRanges` 全仓 **0 处**，`config.go` 仅余一句注释。**本轮删除**：`retention` 包的保留执行器（Driver/Mover/Sweeper/ArchivePurge/VLDeleter，共 8332 行）连同 `archive_copy` 导出链一并移除；原因是单 VL 架构下这些执行器从未在真机启用过（`jm_log_retention_driver_enabled=0`，`worker.yml` 无 `log_retention` 段），且 `Mover` 生产恒传 `nil`——“搬运到冷层”在单 VL 下等价于“把分区抄到自己身上再删掉”。**到期处置现状**：由 VL 自身按 `-retentionPeriod=180d` 自治删除，不再经应用层三闸编排（这也意味着原设计中的“先导出副本再删”已不可用）。**历史交付记录保留如下**：✅ 已交付@v0.24.0·**2026-11-01 重写**：删「**删前归档硬规则**」与「冷搬运」——单 VL 架构下到期即按 `retention_period`（180d）删除，`archive_copy` 是**可选**导出（默认关），不是删除前置。archive_copy 已实现（导出→gzip→manifest 三重校验，次序判在 discard 之前）；热层回收已打通；查询面显式降级为 `LOG_ARCHIVE_MISSING`/`ARCHIVE_NOT_RESTORED`；导出目的地 local/s3/minio 已接线；删除三闸默认全关。 **2026-11-10 真机复核（纠正上文）**：原文写的「四类采样策略仍在生产」**与代码不符**——全仓搜 `SamplingPolicy` 只有 2 处命中且都在 docs，**实现为零**；`configs/worker.yml` 自己写着「采集侧采样（`log_ingest.sampling.*`）已随旧链路删除（2026-11-06）：新采集器逐行写入、无采样实现」。同理 `retention` 包在 HEAD 下 24 个文件仍在（另一任务正在删除中），但删除完成的版本里这一项也会一并消失。**结论**：本条维持「已延后」，但理由需改写为——**能力对象已不存在**（不是未做完），原属采样与保留-执行器两部分都已被架构变更取销；新采集器（tailer）逐行写入、不采样，到期删除交由 VL 自身 `-retentionPeriod`。本项不记「已交付」，否则会让人以为采样仍可配。 |
-
 | FR-502 | 四核心采集规则/轮转/实例路径覆盖，Velocity用logs/latest.log [规格][s173] | P1 | ✅ 已交付@v0.24.0·既有代码/回归/真机归真，不冒新增生产验收 |
 | FR-503 | 日志配置基线→平台默认→Worker覆盖，心跳≤30s热应用并持久化 [规格][s174] | P1 | ✅ 已交付@v0.24.0·节点只覆盖五个log.acq键 |
 | FR-505 | 不落盘采集架构：索引库 `:memory:`、事件段 tmpfs、WAL 纯内存、catalog 内存 journal | P0 | ✅ 已交付@v0.24.0·**2026-10-31 登记**（补登既有实现：这批改造原本无任何 FR 承载）。介质归属：VL 数据在磁盘 180d/100GiB，**采集游标 `ingest.cursor` 是唯一跨重启持久面**（每源一行、整表约 2KB、不 fsync、整表重写+rename 原子）。代价如实记录：重启后索引/事件段/WAL/缺口/暂停态全部归零，至多重读一段并重复投递；**VL 数据根丢失后无法再从事件段重建 projection**（ADR-095 已追记）。实测：索引 p50/p95 = 0ms、checkpoint 0 次；死守「机械盘不 fsync」裁定 |
@@ -669,7 +669,6 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-557 | 实例日志检索分析与字段探索 [规格][s196] | P1 | ✅ 已交付@v0.24.0 |
 | FR-558 | 实例日志安全高级查询表达式与预算控制 [规格][s197] | P1 | ✅ 已交付@v0.24.0 |
 | FR-559 | 实例日志浏览器端实时流式跟随 [规格][s198] | P1 | ✅ 已交付@v0.24.0 |
-
 | FR-560 | 用户令牌数据模型与服务（feat，净新）：新建 `user_token` 表（**不复用 agent_token**，审计主体分离），字段含 user_id/name/device_label/token_hash/token_prefix/scoped_node_ids/scoped_instance_ids/capabilities/expires_at/revoked/auth_version/last_used_at；明文 `jmut_*` 仅创建时返回一次；权限 = **token scope ∩ 用户 RBAC**（不能放大，降权自动收窄，AuthVersion 递增全部失效）→ `docs/specs/user-token/spec.md`（需 spec + ADR-112） | P0 | ✅ 已交付@v0.25.0 |
 | FR-561 | 用户令牌管理 API（feat，净新）：`POST/GET/DELETE /api/v1/user/tokens`；仅操作本人，平台管理员可吊销任意；与 `/agent/tokens` 完全隔离；越权 403 → `docs/specs/user-token/spec.md`（需 spec） | P0 | ✅ 已交付@v0.25.0 |
 | FR-562 | Device Authorization Grant（feat，净新，RFC 8628）：`/oauth/device/code`、`/oauth/device/token`（轮询含 slow_down）、`/oauth/device/authorize`（需 JWT）；状态机 pending→approved/denied/expired；user_code 8 位易读；interval 5s / expires 600s；轮询限流 → `docs/specs/user-token/spec.md`（需 spec） | P1 | ✅ 已交付@v0.25.0 |
@@ -690,7 +689,6 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-582 | ServerProbe MCP 深诊接入与实例详情钻取（依赖 ServerProbe FR-50）：按权限查看线程、玩家、取证和日志检索，探针离线时局部降级 [规格][s203] | P1 | ✅ 已交付 |
 | FR-583 | Folia 区域数据实例页展示（依赖 ServerProbe FR-49）：显示各已观测区域的 TPS、MSPT、实体和区块，非 Folia 实例隐藏区域面板 [规格][s202] | — | ✅ 已交付 |
 | FR-584 | 实例控制台与实例页重做（依赖 FR-585）：统一页眉、按能力分组的页签和状态操作，支持终端命令、滚动、搜索、重连及启动参数编辑 [规格][s204] | — | ✅ 已交付 |
-| FR-612 | 实例工作区紧凑重构与页签偏好：重做实例页概览、终端和统一面板壳，支持插件分类管理、关联配置跳转与配置编辑草稿保护，按用户记忆默认页签并让侧栏跨实例入口继承；保留能力画像、权限、深链和终端会话契约 [规格][s204] | — | 🔨 开发中 |
 | FR-585 | shadcn 升级与控件 primitives 统一层重写（ref，需 spec）：shadcn 依赖升级至最新，控件底层抽成统一 primitives 层到 packages/ui 并全站替换。**红线（ADR-103）**：只抽无业务语义原语（逐条过进包判据：被至少两处复用或纯展示、不 import 应用层、不依赖路由/查询库），业务视图与页面级视图一律留在应用侧不得入包。**验收**：全站控件替换完成；边界测试守门通过；lint/test 全绿；博物馆原语分区覆盖新控件 → `docs/specs/ui-primitives-unification.md` | P1 | ✅ 已交付
 | FR-586 | Magic UI 引入与动效体系（feat）：引入 Magic UI 组件库，建立动效 token 体系并落地主要页面。**验收**：博物馆演示分区覆盖；主要页面动效真机浏览验收 → `docs/specs/magicui-motion-system.md` | P2 | ✅ 已交付
 | FR-587 | 图表体系升级：全量 tooltip 与十字轴时间点钻取（feat，需 spec）：所有实例图表带 tooltip 图标说明，支持横纵轴十字线查看任意时间点数据。**验收**：实例页全部图表可十字钻取某时间点数值 → `docs/specs/chart-drilldown-system.md` | P1 | ✅ 已交付
@@ -705,7 +703,7 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-596 | 统一管理核心与插件的制品版本、来源、内容摘要和使用关系，保留存量资产与回滚引用 [规格](specs/artifact-catalog/spec.md) | P0 | 🔨 开发中 |
 | FR-597 | 核心和插件制品支持本地与 RustFS 存储、按版本分发和节点完整性校验 | P0 | 📋 计划·首期 |
 | FR-598 | 可视化管理制品存储迁移、进度、失败续跑、缺失和孤立对象对账与处置 | P0 | 📋 计划·首期 |
-| FR-599 | 生成可复现的发布清单，锁定 Git 版本、有效配置、核心和插件版本与摘要及目标实例 [规格](specs/release-manifest/spec.md) | P0 | 📋 计划·首期 |
+| FR-599 | 生成可复现的发布清单，锁定 Git 版本、有效配置、核心和插件版本与摘要及目标实例 [规格](specs/release-manifest/spec.md) | P0 | ✅ 已交付 |
 | FR-600 | MCP 运维总览与统一调用者 subject：按用户 RBAC 与 Agent Token scope 交集查询节点、实例状态、任务和告警，新增有界系统总览 [规格][s205] | P1 | ✅ 已交付 |
 | FR-601 | MCP action/capability/resource/风险 catalog：统一工具 annotations、助手投影和 task/alert/system 权限元数据，保持 V1/V2 兼容 [规格][s205] | P1 | ✅ 已交付 |
 | FR-602 | 按实例预备并应用整版配置与制品，分别报告落盘、读回和生效结果，中断后可恢复 [规格](specs/delivery-dashboard/spec.md) | P0 | 📋 计划·首期 |
@@ -720,7 +718,13 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-611 | MCP 排查只读诊断：节点/实例健康列表与实例问题摘要，复用 `observability.read`，联合任务/告警按需校验 `task.read` / `alert.read` [规格][s206] | P1 | ✅ 已交付 |
 | FR-612 | MCP 配置、文件、插件与密钥安全面：统一请求、能力/范围、审批、CAS、脱敏与一次性密钥揭示边界 [规格](specs/mcp-ops-governance/fr-612-security.md) | P1 | 🔨 开发中 |
 | FR-613 | 仅支持本机 Go mcbot，统一单体操作、批量行为、脚本、场景与命令调度的执行回执和失败诊断 [规格](specs/botworker-grpc/spec.md) | P1 | 🔨 开发中 |
-| FR-614 | 按受管提交生成实例配置锁，冻结 GitOps 清单并发布 Beacon 拓扑，支持限定拓扑导入、默认双人审批、首次非生产发布的逐单管理员自审、版本冲突保护、读回和历史清单回滚 [接口](API.md#beacon-拓扑发布fr-614) | P0 | 🔨 开发中，已完成隔离管理面联调 |
+| FR-614 | 按受管提交生成实例配置锁，冻结 GitOps 清单并发布 Beacon 拓扑，支持大厅池归属核对、开发模式限域 MCP 发布、限定拓扑导入、默认双人审批、首次非生产发布的逐单管理员自审、版本冲突保护、读回和历史清单回滚 [接口](API.md#beacon-拓扑发布fr-614) | P0 | 🔨 开发中，已完成隔离管理面联调 |
+| FR-615 | 实例工作区紧凑重构与页签偏好：重做实例页概览、终端和统一面板壳，支持插件分类管理、关联配置跳转与配置编辑草稿保护，按用户记忆默认页签并让侧栏跨实例入口继承；保留能力画像、权限、深链和终端会话契约 [规格][s204] | — | 🔨 开发中 |
+| FR-616 | Agent 测试区租约，覆盖共享入口、写入授权和审批后重验，随已发布的虚拟大区合并、拆分和回滚 [规格](specs/agent-test-lease/spec.md) | P0 | 🔨 开发中 |
+| FR-617 | 启动前拒绝超出节点或用户内存预算的实例，保留在服进程并记录内存耗尽事件 [规格][s170] | — | ✅ 已交付 |
+| FR-618 | 服务器列表响应式操作，覆盖实例创建、迁移、单台与批量运维、滚动控制和安全删除 [指南](wiki/servers.md) | — | ✅ 已交付 |
+| FR-619 | 在桌面和手机上按当前范围管理节点和服务器，确认操作结果并安全退役节点 [规格](specs/node-page-redesign/spec.md) | P1 | ✅ 已交付 |
+
 ### 范围外（后续版本，暂不纳入 V1）
 
 | 编号 | 需求 | 预计版本 |
@@ -736,7 +740,7 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 
 | 编号 | 需求 | 优先级 | 状态 |
 |---|---|---|---|
-| FR-616 | 用 `jmctl` 在本机在线或离线部署面板和节点，分开管理系统服务，接入节点并在停机前核对负载，保留实例应急救援 [规格](specs/jmctl-local-management/spec.md) | P0 | 🔨 开发中·待验收 |
+| FR-620 | 用 `jmctl` 在本机在线或离线部署面板和节点，分开管理系统服务，接入节点并在停机前核对负载，保留实例应急救援 [规格](specs/jmctl-local-management/spec.md) | P0 | 🔨 开发中·待验收 |
 
 ## 5. 非功能需求（NFR）
 
@@ -812,6 +816,13 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 - **FR-606** 在独立备份存储中完成首次和增量加密备份，覆盖自定义世界名与选定插件数据。验证定时执行、保留策略、写入失败告警及上个恢复点仍可用。
 - **FR-607** 选两个时间点分别恢复至空的隔离位置，验证区块、插件数据及试启动。损坏备份拒绝启用，原实例不被覆盖。
 - **FR-608（后续）** 用 120 个逻辑实例验证单实例与类型级改动、批次、离线补发和中断恢复。统计预览耗时分位数、吞吐、峰值内存、查询及传输量，对照规格预算。逻辑实例压测与真实进程演练分开报告，不作为首期门槛。
+### 服务器列表与实例生命周期验收（FR-618）
+
+- 手机和桌面均可从卡片和列表选择当前页目标。切换视图保留选择，修改搜索或翻页清空选择。操作确认框仅列出适用的目标。
+- 手动创建拒绝失效节点和冲突端口。模板带入启动命令，修改实例只提交变更字段。复制预检随参数变化失效。
+- 搬迁完成前不得创建目标工作目录或启动实例。失败后移除记录保留目录。就地接管实例删除后保留原文件。
+- 直接启动的进程重启时必须先退出旧进程。按进程实际状态验证启停、终端命令、强制关服和运行中删除。暂停、继续和取消滚动任务不得改写终态。
+
 ### 验收边界与历史记录
 
 当前状态以 §4 各条首项结论为准。保留的早期阶段记录（如 FR-496 的索引迁移）不代表仍在开发，也不能作为现行架构的性能承诺。

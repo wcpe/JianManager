@@ -5,10 +5,8 @@ import { ArrowRight, History, Lock, Pencil, Settings2, SlidersHorizontal } from 
 import { Panel } from '@jianmanager/ui/components/panel'
 import { Button } from '@jianmanager/ui/components/button'
 import { Badge } from '@jianmanager/ui/components/badge'
-import { Input } from '@jianmanager/ui/components/input'
 import { NativeSelect } from '@jianmanager/ui/components/native-select'
-import { Segments, Segment } from '@jianmanager/ui/components/layout'
-import { capBytesToGiB, capGiBToBytes } from '@/lib/artifacts/artifact-cache'
+import { CacheLimitEditor, NodeProxyEditor, type SaveNodeProxy } from './NodeConfigEditors'
 import { formatFileSize } from '@/lib/shared/format-file-size'
 import { formatRelativeTime } from '@/lib/shared/relative-time'
 import type { NodeInfo } from '@/lib/nodes/node-types'
@@ -39,9 +37,10 @@ export interface NodeConfigCurrentValues {
    * 出口代理：`inherit` 继承全局 / `custom` 自定义，附生效地址（已脱敏）。
    * `pending` = 节点离线，改动要等下次心跳上线才生效（代理是心跳下发的）。
    */
-  proxy?: { mode: 'inherit' | 'custom'; effectiveUrl: string; globalDefaultUrl: string; pending?: boolean }
+  proxy?: { mode: 'inherit' | 'custom'; url: string; noProxy: string; effectiveUrl: string; globalDefaultUrl: string; pending?: boolean }
   /** 制品缓存上限（字节）；0 表示不限。 */
   cacheCapBytes?: number
+  cacheUsedBytes?: number
   /** 探针版本：继承全局时 version 为空，显示「继承全局（x.y.z）」。 */
   probe?: { inherited: boolean; version: string }
 }
@@ -79,7 +78,7 @@ export function NodeConfigSection({
    */
   onSaveCacheCap?: (capBytes: number) => Promise<boolean>
   onSaveProbeVersion?: (versionId: number) => Promise<boolean>
-  onSaveProxy?: (body: { mode: 'inherit' | 'custom'; url?: string; noProxy?: string }) => Promise<boolean>
+  onSaveProxy?: SaveNodeProxy
   /** 探针候选版本（内联下拉用）；缺省则该项不可内联编辑。 */
   probeOptions?: { id: number; version: string }[]
   /** 全局默认探针版本（展示「继承全局（x.y.z）」）。 */
@@ -94,11 +93,7 @@ export function NodeConfigSection({
     draft 存正在编辑的值，取消即丢弃。
   */
   const [editing, setEditing] = useState<string | null>(null)
-  const [capDraft, setCapDraft] = useState('')
   const [probeDraft, setProbeDraft] = useState(0)
-  const [proxyMode, setProxyMode] = useState<'inherit' | 'custom'>('inherit')
-  const [proxyUrl, setProxyUrl] = useState('')
-  const [proxyNoProxy, setProxyNoProxy] = useState('')
 
   /** 当前固定版本号 → 版本 id（编辑器初值；找不到按「继承全局」处理）。 */
   const probeIdOf = (version: string | undefined): number =>
@@ -106,13 +101,7 @@ export function NodeConfigSection({
 
   const openEditor = (key: string) => {
     setEditing(key)
-    if (key === 'cacheCap') setCapDraft(capBytesToGiB(currentValues?.cacheCapBytes ?? 0))
     if (key === 'probe') setProbeDraft(currentValues?.probe?.inherited ? 0 : probeIdOf(currentValues?.probe?.version))
-    if (key === 'proxy') {
-      setProxyMode(currentValues?.proxy?.mode ?? 'inherit')
-      setProxyUrl(currentValues?.proxy?.mode === 'custom' ? currentValues.proxy.effectiveUrl : '')
-      setProxyNoProxy('')
-    }
   }
   const closeEditor = () => setEditing(null)
 
@@ -208,9 +197,9 @@ export function NodeConfigSection({
 
   /** 哪几项支持内联快改。 */
   const inlineEditable = (key: string): boolean =>
-    (key === 'cacheCap' && !!onSaveCacheCap) ||
-    (key === 'probe' && !!onSaveProbeVersion && !!probeOptions?.length) ||
-    (key === 'proxy' && !!onSaveProxy)
+    (key === 'cacheCap' && !!onSaveCacheCap && currentValues?.cacheCapBytes != null) ||
+    (key === 'probe' && !!onSaveProbeVersion && !!probeOptions?.length && !!currentValues?.probe) ||
+    (key === 'proxy' && !!onSaveProxy && !!currentValues?.proxy)
 
   /**
    * 内联编辑区：一次只展开一行。
@@ -220,46 +209,33 @@ export function NodeConfigSection({
    */
   const renderEditor = (key: string) => {
     const cancel = (
-      <Button type="button" variant="ghost" size="sm" onClick={closeEditor}>
+      <Button type="button" variant="ghost" size="sm" disabled={savingInline} onClick={closeEditor}>
         {t('common.cancel')}
       </Button>
     )
-    if (key === 'cacheCap') {
+    if (key === 'cacheCap' && currentValues?.cacheCapBytes != null && onSaveCacheCap) {
       return (
-        <div className="mt-2 flex flex-wrap items-end gap-2 rounded-md border bg-muted/30 px-2.5 py-2" data-testid="node-config-editor-cacheCap">
-          <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">
-            {t('artifactCache.capInputLabel')}
-            <Input
-              value={capDraft}
-              onChange={(e) => setCapDraft(e.target.value)}
-              inputMode="decimal"
-              placeholder={t('artifactCache.capUnlimited')}
-              className="h-7 w-28 text-sm"
-            />
-          </label>
-          <Button
-            size="sm"
-            disabled={savingInline}
-            onClick={async () => {
-              const ok = await onSaveCacheCap!(capGiBToBytes(capDraft))
+        <div className="mt-2 rounded-md border bg-muted/30 px-2.5 py-2" data-testid="node-config-editor-cacheCap">
+          <CacheLimitEditor cap={currentValues.cacheCapBytes} used={currentValues.cacheUsedBytes ?? 0}
+            saving={savingInline} onSave={async bytes => {
+              const ok = await onSaveCacheCap(bytes)
               if (ok) closeEditor()
-            }}
-          >
-            {t('common.save')}
-          </Button>
-          {cancel}
+              return ok
+            }}>
+            {cancel}
+          </CacheLimitEditor>
         </div>
       )
     }
     if (key === 'probe') {
       return (
         <div className="mt-2 flex flex-wrap items-end gap-2 rounded-md border bg-muted/30 px-2.5 py-2" data-testid="node-config-editor-probe">
-          <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">
+          <label className="flex min-w-0 max-w-full flex-col gap-1 text-[11px] text-muted-foreground">
             {t('probe.nodeVersionTitle')}
             <NativeSelect
               value={String(probeDraft)}
               onChange={(e) => setProbeDraft(Number(e.target.value))}
-              className="h-7 w-56 text-sm"
+              className="h-9 w-56 max-w-full text-sm"
             >
               <option value="0">{t('probe.nodeInherit', { version: probeDefaultVersion || '—' })}</option>
               {(probeOptions ?? []).map((v) => (
@@ -283,55 +259,16 @@ export function NodeConfigSection({
         </div>
       )
     }
-    if (key === 'proxy') {
+    if (key === 'proxy' && currentValues?.proxy && onSaveProxy) {
       return (
-        <div className="mt-2 space-y-2 rounded-md border bg-muted/30 px-2.5 py-2" data-testid="node-config-editor-proxy">
-          <Segments aria-label={t('nodeProxy.mode')}>
-            {(['inherit', 'custom'] as const).map((m) => (
-              <Segment key={m} active={proxyMode === m} onClick={() => setProxyMode(m)}>
-                {t(`nodeProxy.${m}`)}
-              </Segment>
-            ))}
-          </Segments>
-          {proxyMode === 'custom' && (
-            <div className="flex flex-wrap items-end gap-2">
-              <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">
-                {t('nodeProxy.url')}
-                <Input
-                  value={proxyUrl}
-                  onChange={(e) => setProxyUrl(e.target.value)}
-                  placeholder="http://host:port"
-                  className="h-7 w-64 font-mono text-xs"
-                />
-              </label>
-              <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">
-                {t('nodeProxy.noProxy')}
-                <Input
-                  value={proxyNoProxy}
-                  onChange={(e) => setProxyNoProxy(e.target.value)}
-                  placeholder="localhost,127.0.0.1"
-                  className="h-7 w-56 font-mono text-xs"
-                />
-              </label>
-            </div>
-          )}
-          <div className="flex items-center gap-2">
-            <Button
-              size="sm"
-              disabled={savingInline}
-              onClick={async () => {
-                const ok = await onSaveProxy!(
-                  proxyMode === 'custom'
-                    ? { mode: 'custom', url: proxyUrl, noProxy: proxyNoProxy }
-                    : { mode: 'inherit' },
-                )
-                if (ok) closeEditor()
-              }}
-            >
-              {t('common.save')}
-            </Button>
+        <div className="mt-2 rounded-md border bg-muted/30 px-2.5 py-2" data-testid="node-config-editor-proxy">
+          <NodeProxyEditor current={currentValues.proxy} saving={savingInline} onSave={async body => {
+            const ok = await onSaveProxy(body)
+            if (ok) closeEditor()
+            return ok
+          }}>
             {cancel}
-          </div>
+          </NodeProxyEditor>
         </div>
       )
     }
@@ -381,7 +318,7 @@ export function NodeConfigSection({
                     className="px-2.5 py-2 transition-colors hover:bg-muted/40"
                     data-testid={`node-config-${item.key}`}
                   >
-                    <div className="flex items-start gap-3">
+                    <div className="flex min-w-0 items-start gap-3 max-md:flex-col max-md:gap-1">
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
                         <span className="text-xs font-semibold text-foreground">{item.label}</span>
@@ -393,7 +330,7 @@ export function NodeConfigSection({
                       </div>
                       <p className="mt-0.5 text-[11px] text-muted-foreground">{item.hint}</p>
                     </div>
-                    <div className="flex shrink-0 items-center gap-2">
+                    <div className="flex min-w-0 max-w-[65%] flex-wrap items-center gap-2 max-md:w-full max-md:max-w-full max-md:[&_button]:min-h-9">
                       {item.pending && (
                         <Badge
                           variant="outline"
@@ -403,12 +340,13 @@ export function NodeConfigSection({
                           {item.pending}
                         </Badge>
                       )}
-                      <span className="text-xs font-medium tabular-nums text-foreground/80">{item.value}</span>
+                      <span className="break-all text-xs font-medium tabular-nums text-foreground/80 max-md:mr-auto">{item.value}</span>
                       {inlineEditable(item.key) && (
                         <Button
                           type="button"
                           variant="ghost"
                           size="icon-sm"
+                          disabled={savingInline}
                           aria-label={t('common.edit')}
                           title={t('nodes.config.inlineEditHint')}
                           onClick={() => (editing === item.key ? closeEditor() : openEditor(item.key))}

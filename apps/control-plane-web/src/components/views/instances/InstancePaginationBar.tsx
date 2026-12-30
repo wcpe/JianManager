@@ -42,10 +42,10 @@ export function InstancePaginationBar({
   const pageNumbers = Array.from({ length: Math.min(5, totalPages) }, (_, i) => windowStart + i)
 
   return (
-    <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+    <div className={`min-w-0 shrink-0 items-center justify-between gap-1 text-xs text-muted-foreground ${totalPages <= 1 ? 'hidden md:flex' : 'flex'}`}>
       {/* 总数/当前页与「已加载」合并到同一行：原来它单独占一行 14px，
           在固定视口下等于白吃掉半行数据区高度。 */}
-      <span className="tabular-nums" data-testid="instances-loaded-count">
+      <span className="hidden tabular-nums md:inline" data-testid="instances-loaded-count">
         {t('instances.paginationSummary', {
           defaultValue: '已加载 {{loaded}} / 共 {{total}} 条，第 {{page}} / {{pages}} 页',
           loaded,
@@ -54,7 +54,8 @@ export function InstancePaginationBar({
           pages: totalPages,
         })}
       </span>
-      <div className="flex items-center gap-1">
+      <span className="min-w-0 truncate tabular-nums md:hidden">{t('instances.shortPagination', { total })}</span>
+      <div className="flex shrink-0 items-center gap-1 max-md:[&_button]:min-h-9 max-md:[&_button]:px-2.5">
         <Button
           type="button"
           variant="outline"
@@ -64,13 +65,14 @@ export function InstancePaginationBar({
         >
           {t('common.prevPage', '上一页')}
         </Button>
+        <span className="px-1 tabular-nums md:hidden" aria-current="page">{page} / {totalPages}</span>
         {pageNumbers.map((p) => (
           <Button
             key={p}
             type="button"
             variant={p === page ? 'default' : 'outline'}
             size="sm"
-            className="min-w-8 tabular-nums"
+            className="hidden min-w-8 tabular-nums md:inline-flex"
             disabled={isFetching}
             onClick={() => onPageChange(p)}
             aria-current={p === page ? 'page' : undefined}

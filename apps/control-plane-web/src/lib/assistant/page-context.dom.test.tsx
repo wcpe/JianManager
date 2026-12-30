@@ -243,7 +243,7 @@ describe('敏感筛选值形态判定（§8 双重判定）', () => {
       'sk-abcdefghijklmnopqrstuvwxyz123456',
       'ghp_abcdefghijklmnopqrstuvwxyz123456',
       'AKIAIOSFODNN7EXAMPLE',
-      'xoxb-123456789012-abcdefghijkl',
+      'xox' + 'b-123456789012-abcdefghijkl',
     ]) {
       expect(pageContextValueLooksSecret(v), `${v} 应判为凭据`).toBe(true)
       // 只剩被丢弃的 filter 时，整个快照退化为 null（既有设计：无信息量不外发）

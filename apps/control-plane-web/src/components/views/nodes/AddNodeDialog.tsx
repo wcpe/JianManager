@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useId, useState, type ReactNode, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Copy } from 'lucide-react'
 import {
@@ -54,12 +54,16 @@ function CommandBlock({ title, command, onCopyResult }: { title: string; command
     <div className="space-y-1">
       <div className="text-xs font-medium text-muted-foreground">{title}</div>
       <div className="flex items-start gap-2 rounded-md border bg-muted/50 p-2">
-        <code className="flex-1 break-all font-mono text-xs leading-relaxed">{command}</code>
+        <code className="min-w-0 flex-1 break-all font-mono text-xs leading-relaxed">{command}</code>
         <CopyButton text={command} label={t('nodes.enroll.copy', '复制')} onResult={onCopyResult} />
       </div>
     </div>
   )
 }
+
+// 节点名常带中文与空格。两种安装方式必须保留为一个参数。
+const linuxArg = (value: string) => "'" + value.replaceAll("'", "'\"'\"'") + "'"
+const windowsArg = (value: string) => "'" + value.replaceAll("'", "''") + "'"
 
 /** 单条手动步骤：序号说明 + 等宽命令 + 复制按钮（分步兜底，便于先审脚本再执行 / 管道被拦时用）。 */
 function ManualStep({ label, command, onCopyResult }: { label: string; command: string; onCopyResult?: (ok: boolean) => void }) {
@@ -68,7 +72,7 @@ function ManualStep({ label, command, onCopyResult }: { label: string; command: 
     <div className="space-y-1">
       <div className="text-xs text-muted-foreground">{label}</div>
       <div className="flex items-start gap-2 rounded-md border bg-muted/40 p-2">
-        <code className="flex-1 break-all font-mono text-xs leading-relaxed">{command}</code>
+        <code className="min-w-0 flex-1 break-all font-mono text-xs leading-relaxed">{command}</code>
         <CopyButton text={command} label={t('nodes.enroll.copy', '复制')} onResult={onCopyResult} />
       </div>
     </div>
@@ -86,10 +90,10 @@ function ManualInstallSection({ issued, onCopyResult }: { issued: IssuedEnrollTo
   const token = issued.token
   const name = issued.nodeName
 
-  const linuxDownload = `curl -fsSL ${base}/install-worker.sh -o install-worker.sh`
-  const linuxRun = `sh install-worker.sh --control-plane ${grpc} --token ${token}${name ? ` --name ${name}` : ''}`
-  const winDownload = `iwr ${base}/install-worker.ps1 -UseBasicParsing -OutFile install-worker.ps1`
-  const winRun = `.\\install-worker.ps1 -ControlPlane ${grpc} -Token ${token}${name ? ` -Name ${name}` : ''}`
+  const linuxDownload = `curl -fsSL ${linuxArg(base + '/install-worker.sh')} -o install-worker.sh`
+  const linuxRun = `sh install-worker.sh --control-plane ${linuxArg(grpc)} --token ${token}${name ? ` --name ${linuxArg(name)}` : ''}`
+  const winDownload = `iwr ${windowsArg(base + '/install-worker.ps1')} -UseBasicParsing -OutFile install-worker.ps1`
+  const winRun = `.\\install-worker.ps1 -ControlPlane ${windowsArg(grpc)} -Token ${token}${name ? ` -Name ${windowsArg(name)}` : ''}`
 
   return (
     <details className="rounded-md border bg-muted/20 p-2">
@@ -148,8 +152,8 @@ function ManualConnectTab({ issued, onCopyResult }: { issued: IssuedEnrollTokenV
   const name = issued.nodeName
 
   // 与 install 脚本最终调起的 worker 参数一致：直接以 CP 地址 + token 启动即注册上线。
-  const linuxRun = `worker --control-plane ${grpc} --token ${token}${name ? ` --name ${name}` : ''}`
-  const winRun = `.\\worker.exe --control-plane ${grpc} --token ${token}${name ? ` --name ${name}` : ''}`
+  const linuxRun = `worker --control-plane ${linuxArg(grpc)} --token ${token}${name ? ` --name ${linuxArg(name)}` : ''}`
+  const winRun = `.\\worker.exe --control-plane ${windowsArg(grpc)} --token ${token}${name ? ` --name ${windowsArg(name)}` : ''}`
 
   return (
     <div className="space-y-3">
@@ -188,28 +192,33 @@ export interface AddNodeDialogProps {
   onCopyResult?: (ok: boolean) => void
   /** 签发在途：禁用提交按钮。 */
   issuing?: boolean
+  pendingEnrollments?: ReactNode
 }
 
-export default function AddNodeDialog({ open, onClose, onIssue, onCopyResult, issuing = false }: AddNodeDialogProps) {
+export default function AddNodeDialog({ open, onClose, onIssue, onCopyResult, issuing = false, pendingEnrollments }: AddNodeDialogProps) {
   const { t } = useTranslation()
   const [nodeName, setNodeName] = useState('')
-  const [ttlMinutes, setTtlMinutes] = useState(30)
+  const id = useId()
+  const [ttl, setTtl] = useState('30')
+  const ttlMinutes = Number(ttl)
+  const validTTL = Number.isInteger(ttlMinutes) && ttlMinutes >= 1 && ttlMinutes <= 1440
   const [issued, setIssued] = useState<IssuedEnrollTokenView | null>(null)
 
   const reset = () => {
     setNodeName('')
-    setTtlMinutes(30)
+    setTtl('30')
     setIssued(null)
   }
 
   const handleClose = () => {
+    if (issuing) return
     reset()
     onClose()
   }
 
   const onSubmit = async (e: FormEvent) => {
     e.preventDefault()
-    if (issuing) return
+    if (issuing || !validTTL) return
     const res = await onIssue({ nodeName: nodeName.trim() || undefined, ttlMinutes })
     // 失败时保持表单态，用户可修正后重试（提示由外壳给出）。
     if (res) setIssued(res)
@@ -228,29 +237,42 @@ export default function AddNodeDialog({ open, onClose, onIssue, onCopyResult, is
             </DialogHeader>
             <ScrollableDialogBody className="space-y-3 py-2">
               <div className="space-y-1">
-                <label className="text-sm font-medium">{t('nodes.enroll.nodeName', '节点名（可选）')}</label>
+                <label htmlFor={id + '-name'} className="text-sm font-medium">{t('nodes.enroll.nodeName', '节点名（可选）')}</label>
                 <Input
+                  id={id + '-name'}
+                  maxLength={128}
+                  disabled={issuing}
                   value={nodeName}
                   onChange={(e) => setNodeName(e.target.value)}
                   placeholder={t('nodes.enroll.nodeNamePlaceholder', '留空则由 Worker 自动上报')}
                 />
               </div>
               <div className="space-y-1">
-                <label className="text-sm font-medium">{t('nodes.enroll.ttl', '有效期（分钟）')}</label>
+                <label htmlFor={id + '-ttl'} className="text-sm font-medium">{t('nodes.enroll.ttl', '有效期（分钟）')}</label>
                 <Input
+                  id={id + '-ttl'}
                   type="number"
+                  inputMode="numeric"
+                  required
+                  disabled={issuing}
+                  aria-invalid={!validTTL}
+                  aria-describedby={id + '-range'}
                   min={1}
                   max={1440}
-                  value={ttlMinutes}
-                  onChange={(e) => setTtlMinutes(Number(e.target.value) || 30)}
+                  value={ttl}
+                  onChange={(e) => setTtl(e.target.value)}
                 />
+                <p id={id + '-range'} className={validTTL ? 'text-xs text-muted-foreground' : 'text-xs text-destructive'}>
+                  {t('nodes.enrollTimeRange')}
+                </p>
               </div>
+              {pendingEnrollments}
             </ScrollableDialogBody>
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={handleClose}>
+              <Button type="button" variant="outline" onClick={handleClose} disabled={issuing}>
                 {t('common.cancel', '取消')}
               </Button>
-              <Button type="submit" disabled={issuing}>
+              <Button type="submit" disabled={issuing || !validTTL}>
                 {t('nodes.enroll.generate', '生成一键命令')}
               </Button>
             </DialogFooter>
@@ -264,7 +286,7 @@ export default function AddNodeDialog({ open, onClose, onIssue, onCopyResult, is
               </DialogDescription>
             </DialogHeader>
             <ScrollableDialogBody className="space-y-3 py-1">
-              <div className="text-xs text-muted-foreground">
+              <div className="break-all text-xs text-muted-foreground">
                 {t('nodes.enroll.expiresAt', '过期时间')}: {new Date(issued.expiresAt).toLocaleString()}
                 {issued.nodeName && <> · {t('nodes.enroll.nodeName', '节点名')}: {issued.nodeName}</>}
               </div>

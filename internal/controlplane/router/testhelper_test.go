@@ -263,6 +263,7 @@ func setupTestRouterWithAccess(db *gorm.DB, pool *cpgrpc.ClientPool, beaconSync 
 		SidebarFreeLayout: service.NewSidebarFreeLayoutService(db),
 		BeaconSync:        beaconSync,
 		NodeRuntime:       service.NewNodeRuntimeService(db, pool),
+		NodeProxy:         service.NewNodeProxyService(db, nil),
 		ProbeUpdate:       service.NewProbeUpdateService(db, pool, service.NewPluginBridgeService(jwtCfg.Secret)),
 		Terminal:          service.NewTerminalService(db, jwtCfg.Secret, "ws://localhost:8080"),
 		File:              fileSvc,

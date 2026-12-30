@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { Check, ChevronDown, Search, Server, ServerOff, Wrench } from 'lucide-react'
 
 import { cn } from '@jianmanager/ui'
+import { Popover, PopoverContent, PopoverTrigger } from '@jianmanager/ui/components/popover'
 import { Button } from '@jianmanager/ui/components/button'
 import { Input } from '@jianmanager/ui/components/input'
 
@@ -53,6 +54,7 @@ export function NodeSelector({
       q === '' || n.name.toLowerCase().includes(q) || n.host.toLowerCase().includes(q)
     const pool = nodes.filter(match)
     return [
+      { key: 'starting', label: t('nodes.starting'), items: pool.filter(n => n.status === 2 && !n.maintenance), icon: Server },
       { key: 'offline', label: t('nodes.offline'), items: pool.filter((n) => n.status === 0), icon: ServerOff },
       {
         key: 'maintenance',
@@ -72,17 +74,14 @@ export function NodeSelector({
   if (!selected) return null
 
   return (
-    <div className={cn('relative', className)}>
-      {/* 触发按钮：显示当前节点 + 状态点，点击展开选择面板。 */}
+    <Popover open={open} onOpenChange={next => { setOpen(next); if (!next) setQuery('') }}>
+      <PopoverTrigger asChild>
       <Button
         type="button"
         variant="outline"
         size="sm"
-        onClick={() => setOpen((v) => !v)}
-        aria-haspopup="listbox"
-        aria-expanded={open}
-        aria-label={t('nodes.selectNode', '选择节点')}
-        className="h-8 max-w-[280px] gap-1.5"
+        aria-label={t('nodes.switchNode', { name: selected.name })}
+        className={cn('h-9 max-w-[min(280px,42vw)] gap-1.5', className)}
       >
         <span
           className={cn(
@@ -96,20 +95,16 @@ export function NodeSelector({
           aria-hidden
         />
         <span className="truncate font-medium">{selected.name}</span>
-        <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">{selected.host}</span>
+        <span className="hidden max-w-36 truncate text-[11px] tabular-nums text-muted-foreground lg:inline">{selected.host}</span>
         <ChevronDown className={cn('size-3.5 shrink-0 transition-transform', open && 'rotate-180')} aria-hidden />
       </Button>
 
-      {open && (
-        <>
-          {/* 点击外部关闭：用一层透明遮罩承接，避免给 document 挂监听。 */}
-          <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} aria-hidden />
-          <div
-            role="listbox"
-            aria-label={t('nodes.selectNode', '选择节点')}
-            data-testid="node-selector-panel"
-            className="absolute left-0 top-full z-50 mt-1 flex max-h-[min(70vh,460px)] w-80 flex-col overflow-hidden rounded-md border bg-popover shadow-lg"
-          >
+      </PopoverTrigger>
+      <PopoverContent
+        align="start" collisionPadding={12}
+        aria-label={t('nodes.switchNodeList')} data-testid="node-selector-panel"
+        className="flex max-h-[min(var(--radix-popover-content-available-height),460px)] w-[min(20rem,calc(100vw-1.5rem))] flex-col overflow-hidden p-0"
+      >
             <div className="relative border-b p-2">
               <Search className="pointer-events-none absolute left-4 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
               <Input
@@ -121,7 +116,7 @@ export function NodeSelector({
                 className="h-8 pl-8 text-xs"
               />
             </div>
-            <div className="min-h-0 flex-1 overflow-y-auto p-1">
+            <div role="listbox" aria-label={t('nodes.switchNodeList')} className="min-h-0 flex-1 overflow-y-auto p-1">
               {groups.length === 0 ? (
                 <p className="px-2 py-4 text-center text-xs text-muted-foreground">{t('nodes.searchEmpty')}</p>
               ) : (
@@ -148,7 +143,7 @@ export function NodeSelector({
                             setQuery('')
                           }}
                           className={cn(
-                            'flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs outline-none',
+                            'flex min-h-10 w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs outline-none',
                             'transition-colors hover:bg-accent focus-visible:bg-accent',
                             active && 'bg-accent',
                           )}
@@ -165,7 +160,7 @@ export function NodeSelector({
                             aria-hidden
                           />
                           <span className="min-w-0 flex-1 truncate font-medium">{n.name}</span>
-                          <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">{n.host}</span>
+                          <span className="max-w-[45%] truncate text-[11px] tabular-nums text-muted-foreground">{n.host}</span>
                           {active && <Check className="size-3.5 shrink-0 text-primary" aria-hidden />}
                         </button>
                       )
@@ -174,9 +169,7 @@ export function NodeSelector({
                 ))
               )}
             </div>
-          </div>
-        </>
-      )}
-    </div>
+      </PopoverContent>
+    </Popover>
   )
 }

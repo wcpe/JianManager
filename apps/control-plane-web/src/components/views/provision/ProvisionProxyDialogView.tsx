@@ -104,6 +104,7 @@ export interface ProvisionProxySubmitResult {
 export interface ProvisionProxyDialogViewProps {
   /** 是否展示对话框。 */
   open: boolean
+  initialNodeId?: number
   /** 可选节点（容器已过滤为启用态）。 */
   nodeOptions: ComboboxOption[]
   /** 该代理类型的可用版本（bungeecord 下不被消费）；加载态由 `versionsLoading` 区分。 */
@@ -135,6 +136,7 @@ export interface ProvisionProxyDialogViewProps {
  */
 export default function ProvisionProxyDialogView({
   open,
+  initialNodeId,
   nodeOptions,
   versions,
   versionsLoading = false,
@@ -150,7 +152,7 @@ export default function ProvisionProxyDialogView({
   const { t } = useTranslation()
 
   const [name, setName] = useState('')
-  const [nodeId, setNodeId] = useState('')
+  const [nodeId, setNodeId] = useState(initialNodeId ? String(initialNodeId) : '')
   const [proxyType, setProxyType] = useState('velocity')
   const [version, setVersion] = useState('')
   const [jdkId, setJdkId] = useState('')
@@ -176,6 +178,7 @@ export default function ProvisionProxyDialogView({
     label: `${j.vendor} ${j.majorVersion} (${j.version})`,
   }))
 
+  const unavailableNode = !!nodeId && !nodeOptions.some(option => option.value === nodeId)
   const errors = validateFields(
     { name, nodeId, version, memoryMb },
     {
@@ -233,10 +236,11 @@ export default function ProvisionProxyDialogView({
     onlineMode,
   })
 
+  const submitBlocked = submitting || unavailableNode || hasErrors(errors)
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
     gate.submit()
-    if (hasErrors(errors)) return
+    if (submitBlocked) return
     const res = await onSubmit(draft())
     // 失败（null，容器已弹 toast）时不关窗、不清草稿；成功且无 secret 才关窗，有 secret 则切到留存步骤。
     if (!res) return
@@ -245,7 +249,7 @@ export default function ProvisionProxyDialogView({
   }
 
   return (
-    <Dialog open={open} onOpenChange={(next) => { if (!next) close() }}>
+    <Dialog open={open} onOpenChange={(next) => { if (!next && !submitting) close() }}>
       <DialogContent className={`${scrollableDialogContentClass} sm:max-w-md`}>
         {forwardingSecret ? (
           <>
@@ -268,15 +272,16 @@ export default function ProvisionProxyDialogView({
         ) : (
           <>
             <DialogHeader>
-              <DialogTitle>{t('proxy.title')}</DialogTitle>
-              <DialogDescription>{t('provision.systemAssigned')}</DialogDescription>
+              <DialogTitle className="text-left leading-snug">{t('proxy.title')}</DialogTitle>
+              <DialogDescription className="text-left text-xs leading-relaxed">{t('provision.systemAssigned')}</DialogDescription>
             </DialogHeader>
 
             <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
               <ScrollableDialogBody className="space-y-3 py-2">
+                <p className="rounded-md bg-muted/60 px-3 py-2 text-xs leading-relaxed text-muted-foreground">{t('proxy.registerFirst')}</p>
                 <div>
                   <FieldLabel required>{t('instances.instanceName')}</FieldLabel>
-                  <input value={name} onChange={(e) => setName(e.target.value)}
+                  <input value={name} maxLength={128} onChange={(e) => setName(e.target.value)}
                     onBlur={() => gate.touch('name')}
                     aria-invalid={!!gate.show('name', errors.name)}
                     className="w-full mt-1 px-3 py-2 border rounded-md bg-background text-sm aria-invalid:border-destructive" placeholder="velocity-main" />
@@ -289,21 +294,28 @@ export default function ProvisionProxyDialogView({
                     <Combobox
                       options={nodeOptions}
                       value={nodeId}
-                      onChange={(v) => { gate.touch('nodeId'); setNodeId(v); emitQuery({ nodeId: v }) }}
+                      onChange={(v) => {
+                        gate.touch('nodeId')
+                        setNodeId(v)
+                        setJdkId('')
+                        jdkDefaultNodeRef.current = ''
+                        emitQuery({ nodeId: v })
+                      }}
                       allowCustom={false}
                       placeholder={t('instances.selectNode')}
-                      invalid={!!gate.show('nodeId', errors.nodeId)}
+                      invalid={unavailableNode || !!gate.show('nodeId', errors.nodeId)}
                     />
                   </div>
-                  <FieldError error={gate.show('nodeId', errors.nodeId)} />
+                  <FieldError error={unavailableNode ? 'instances.unavailableNode' : gate.show('nodeId', errors.nodeId)} />
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-2 gap-3 max-[379px]:grid-cols-1">
                   <div>
                     <FieldLabel>{t('proxy.type')}</FieldLabel>
                     <div className="mt-1">
                       <Combobox
                         options={proxyTypeOptions}
+                        allowCustom={false}
                         value={proxyType}
                         onChange={(v) => {
                           setProxyType(v)
@@ -332,7 +344,7 @@ export default function ProvisionProxyDialogView({
                   <p className="text-xs text-muted-foreground">{t('provision.willDownload')}: {resolved.filename}</p>
                 )}
 
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-2 gap-3 max-[379px]:grid-cols-1">
                   <div>
                     <FieldLabel>{t('provision.memory')}</FieldLabel>
                     <input value={memoryMb} onChange={(e) => setMemoryMb(e.target.value)} inputMode="numeric"
@@ -345,7 +357,7 @@ export default function ProvisionProxyDialogView({
                     <FieldLabel>JDK</FieldLabel>
                     <div className="mt-1">
                       <Combobox
-                        options={jdkOptions}
+                        options={[{ value: '', label: t('provision.noJdk') }, ...jdkOptions]}
                         value={jdkId}
                         onChange={setJdkId}
                         allowCustom={false}
@@ -384,10 +396,10 @@ export default function ProvisionProxyDialogView({
               </ScrollableDialogBody>
 
               <DialogFooter className="flex-row justify-end pt-2">
-                <Button type="button" variant="outline" onClick={close}>
+                <Button type="button" variant="outline" disabled={submitting} onClick={close}>
                   {t('common.cancel')}
                 </Button>
-                <Button type="submit" disabled={submitting || hasErrors(errors)}>
+                <Button type="submit" disabled={submitBlocked}>
                   {submitting ? t('proxy.provisioning') : t('proxy.submit')}
                 </Button>
               </DialogFooter>

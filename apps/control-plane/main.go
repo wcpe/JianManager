@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
 	// M4：内嵌 IANA 时区库。`/metrics/players/trend` 的 `tz` 参数依赖
 	// `time.LoadLocation`，而官方容器镜像（alpine）不带 tzdata，systemd/裸机也可能缺
 	// /usr/share/zoneinfo —— 缺库时任何合法时区名都会解析失败。内嵌后跨部署形态一致。
@@ -276,6 +277,12 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 	if err := database.AutoMigrate(db.WithContext(ctx)); err != nil {
 		return fmt.Errorf("数据库迁移失败: %w", err)
 	}
+	if err := service.RecoverInterruptedProvisions(db); err != nil {
+		log.Fatalf("恢复未完成的搭建任务失败: %v", err)
+	}
+	if err := service.RecoverInterruptedImports(db); err != nil {
+		log.Fatalf("恢复未完成的导入任务失败: %v", err)
+	}
 
 	// 解析并初始化项目自包含数据根（CP 拥有制品库 var/artifacts）。
 	root, err := dataroot.Init(os.Getenv(dataroot.EnvVar))
@@ -443,6 +450,7 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 		slog.Warn("seed permission role templates", "err", err)
 	}
 	eventSvc := service.NewEventService(pool)
+	instanceSvc.SetEventService(eventSvc)
 	// 日志中心：采集实例输出与平台日志入库、归档到数据根 var/log、按策略保留。
 	// CP `logs` 表已废弃（2026-10-29）：日志不再入库。
 	// 实例日志 → Worker 的 VL（经 /logs/federation 联邦查询）；
@@ -498,6 +506,7 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 	enrollTokenSvc := service.NewEnrollTokenService(db)
 	// Agent 专用令牌 + 策略引擎：与人类 JWT 分离，默认只读 + 写白名单 + scope。
 	agentTokenSvc := service.NewAgentTokenService(db)
+	testLeases := service.NewTestLeaseService(db)
 	// 用户自助令牌：人类凭证 jmut_，权限 = token scope ∩ 用户 RBAC。
 	userTokenSvc := service.NewUserTokenService(db, authzSvc)
 	// 设备授权流程（RFC 8628）：CLI 通过浏览器确认换取 user_token。
@@ -926,17 +935,35 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 	// JDKService 据此把 JDK 安装改为异步（建任务→Worker 启动即返回 taskId）。
 	notificationSvc := service.NewNotificationService(db)
 	taskSvc := service.NewTaskService(db)
+	taskSvc.SetEventService(eventSvc)
 	// 493 平台审批中心：票据 + 执行器。
 	// 执行器注入 taskSvc：长操作经 RunAsync 承载，避免出现第二条互不相识的异步链路。
 	approvalSvc := service.NewApprovalService(db)
 	// 执行器：批准后由路由层触发。注入 taskSvc 使长操作经 RunAsync 承载，
 	// 避免出现两条互不相识的异步链路。
 	approvalExec := service.NewApprovalExecutor(db, approvalSvc, taskSvc)
+	approvalExec.SetTestLeases(testLeases)
 	// P6 GitOps 交付看板：登记批次/目标/步骤并复用统一审批与任务中心。
 	deliverySvc := service.NewDeliveryService(db, taskSvc, approvalSvc)
 	deliverySvc.SetDevMode(cfg.Server.DevMode)
 	deliverySvc.SetAudit(auditSvc)
-	deliverySvc.SetFileAdapter(service.NewFileServiceDeliveryAdapter(fileSvc))
+	deliveryAdapter := service.NewFileServiceDeliveryAdapter(fileSvc)
+	// GitOps delivery uses the same activation policy as the regular config
+	// delivery service. The first integration mode is push_only, so test/dev
+	// files are written and read back without restarting a game process.
+	deliveryAdapter.SetActivationReceipt("disk_written_pending_restart")
+	deliveryAdapter.SetActivator(func(ctx context.Context, instanceID uint, path string) error {
+		var inst model.Instance
+		if err := db.WithContext(ctx).First(&inst, instanceID).Error; err != nil {
+			return err
+		}
+		out := configActivationSvc.Activate(&inst, &model.ConfigDeliveryOrder{ActivationMethod: model.ActivationPushOnly}, path)
+		if !out.Succeeded() {
+			return fmt.Errorf("配置已落盘但未完成生效: %s", out.Message)
+		}
+		return nil
+	})
+	deliverySvc.SetFileAdapter(deliveryAdapter)
 	// 清单只保存摘要，正文必须由来源服务显式提供；未接入来源时执行会诚实失败，不伪造落盘。
 	// 执行前目标漂移校验：批准的是「那一刻的那件事」，
 	// 从批准到执行之间目标被改过（改名 / 换节点 / 换二进制等都会推进 updated_at），
@@ -1004,8 +1031,9 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 	// Handler 不再持有 AgentTokenService（授权由 middleware.AgentAuth 前置完成），
 	// Agent 依赖只经 ToolDeps 供工具解析可信目标。
 	mcpToolDeps := mcp.ToolDeps{
-		Instance: instanceSvc,
-		Node:     nodeSvc,
+		TestLeases: testLeases,
+		Instance:   instanceSvc,
+		Node:       nodeSvc,
 		// 实例日志走联邦（真源在 Worker 的 VL）；不再注入 CP logs 表服务。
 		LogCoord:  logCoord,
 		Agent:     agentTokenSvc,
@@ -1062,7 +1090,6 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 		// 开发模式（server.dev_mode）：探针门禁整体放开（probe_tools 不过滤、probe_diagnose 免名单）。
 		DevMode: cfg.Server.DevMode,
 	}
-	mcpHandler := mcp.NewHandler(mcpConns, mcpToolDeps, agentCallLogSvc)
 	// 助手调用平台工具的执行入口：按用户权限派生身份后走 MCP 的 CallTool。
 	//
 	// 关键点：助手**不另建执行路径**，审批拦截/能力判定/scope 校验/精确确认
@@ -1275,6 +1302,11 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 	gitOpsWorkspaceSvc := gitops.NewWorkspaceService(db).WithRemote(gitOpsSvc)
 	gitOpsImportDriftSvc := gitops.NewImportDriftService(db, gitOpsWorkspaceSvc, pool).WithGitReader(gitOpsSvc)
 	gitOpsManifestSvc := gitops.NewManifestService(db, gitOpsSvc, gitOpsWorkspaceSvc)
+	deliverySvc.SetDriftSampler(gitOpsImportDriftSvc.SampleDrift)
+	// GitOps 交付只从已验证清单绑定的不可变提交解析正文，禁止回读运行目录或接受客户端正文。
+	deliverySvc.SetContentResolver(func(ctx context.Context, manifestID string, targetID uint, path string) ([]byte, error) {
+		return gitOpsManifestSvc.ResolveContent(ctx, manifestID, targetID, path)
+	})
 	var topologyRelease *service.TopologyReleaseService
 	if len(cfg.Beacon.TopologyNamespaces) > 0 {
 		client, err := topology.NewClient(cfg.Beacon.Endpoint, cfg.Beacon.TopologyToken, outboundProvider.Client)
@@ -1282,15 +1314,22 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 			return fmt.Errorf("拓扑发布配置无效: %w", err)
 		}
 		topologyRelease = service.NewTopologyReleaseService(db, gitOpsManifestSvc, approvalSvc, authzSvc, client, cfg.Beacon.TopologyNamespaces)
+		topologyRelease.SetTestLeases(testLeases)
 		topologyRelease.ConfigureAdminReviews(cfg.Beacon.TopologyAdminReviews)
 		topologyRelease.Register(approvalExec)
 	}
+	// GitOps 发布只挂载到使用真实 Agent 令牌的 MCP 传输，助手不继承。
+	transportDeps := mcpToolDeps
+	transportDeps.DevTopology = service.NewDevTopologyPublisher(topologyRelease, cfg.Server.DevMode)
+	mcpHandler := mcp.NewHandler(mcpConns, transportDeps, agentCallLogSvc)
+	gitOpsManifestSvc.SetArtifactReader(artifactCatalogSvc.VerifyArtifactBlob)
 	gitOpsRollbackSvc := gitops.NewRollbackService(db)
 	capacitySvc := service.NewCapacityService(db, taskSvc)
 	gitOpsImportDriftSvc.StartSampling()
 	defer gitOpsImportDriftSvc.StopSampling()
 	r := router.Setup(&router.Services{
-		DevMode: cfg.Server.DevMode,
+		TestLeases: testLeases,
+		DevMode:    cfg.Server.DevMode,
 		// 插件桥就绪度：探针的 MCP 工具面在托管模式下只经桥暴露，
 		// 没有它就谈不上「已接入」，故由准备接口如实回报。
 		PluginBridgeReady: func() bool { return pluginBridgeSvc != nil },

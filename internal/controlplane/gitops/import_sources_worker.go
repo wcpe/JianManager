@@ -49,6 +49,8 @@ func sampleRPCFailure(err error) error {
 }
 
 type sampleTarget struct {
+	Role       model.InstanceRole
+	Tags       string
 	UUID       string
 	NodeUUID   string
 	NodeStatus model.NodeStatus
@@ -59,7 +61,7 @@ type sampleTarget struct {
 func (r repository) sampleTarget(id uint) (sampleTarget, error) {
 	var target sampleTarget
 	err := r.db.Model(&model.Instance{}).
-		Select("instances.uuid, instances.status, instances.started_at, nodes.uuid AS node_uuid, nodes.status AS node_status").
+		Select("instances.role, instances.tags, instances.uuid, instances.status, instances.started_at, nodes.uuid AS node_uuid, nodes.status AS node_status").
 		Joins("LEFT JOIN nodes ON nodes.id = instances.node_id AND nodes.deleted_at IS NULL").
 		Where("instances.id = ?", id).Take(&target).Error
 	return target, importDBError(err)
@@ -72,6 +74,9 @@ func (s *ImportDriftService) sampleWorker(ctx context.Context, id uint, req *wor
 	target, err := (repository{s.db.WithContext(ctx)}).sampleTarget(id)
 	if err != nil {
 		return nil, err
+	}
+	if slices.Contains(req.Paths, gitopsconfig.Velocity) && (len(req.Paths) != 1 || target.Role != model.InstanceRoleProxy || !slices.Contains(model.ParseTags(target.Tags), "platform:velocity")) {
+		return nil, sampleFailure{ErrAllowlistViolation, "allowlist_violation"}
 	}
 	if target.NodeStatus != model.NodeStatusOnline || target.NodeUUID == "" || target.UUID == "" || s.pool == nil {
 		return nil, sampleFailure{ErrWorkerUnavailable, "offline"}
@@ -158,7 +163,7 @@ func validateSample(req *workerpb.SampleGitOpsConfigRequest, out *workerpb.Sampl
 			return sampleFailure{ErrPayloadTooLarge, "too_large"}
 		}
 		total += f.SizeBytes
-		if !sampleDigest.MatchString(f.Sha256) || f.SizeBytes == 0 && f.Sha256 != importDigest("") {
+		if (f.SemanticSha256 != "" && !sampleDigest.MatchString(f.SemanticSha256)) || !sampleDigest.MatchString(f.Sha256) || f.SizeBytes == 0 && f.Sha256 != importDigest("") {
 			return sampleFailure{ErrSourceChanged, "invalid_digest"}
 		}
 		if req.IncludeContent {

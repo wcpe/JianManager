@@ -99,7 +99,7 @@ func (h *NodeRuntimeHandler) ClearArtifactCache(c *gin.Context) {
 
 type setCapRequest struct {
 	// CapBytes 容量上限（字节，0=不限）。
-	CapBytes int64 `json:"capBytes"`
+	CapBytes *int64 `json:"capBytes" binding:"required"`
 }
 
 // SetArtifactCacheCap PUT /nodes/:id/artifact-cache/cap — 设容量上限（破坏性，可能触发 LRU 淘汰，审计）。
@@ -116,16 +116,16 @@ func (h *NodeRuntimeHandler) SetArtifactCacheCap(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "请求参数错误"})
 		return
 	}
-	if req.CapBytes < 0 {
+	if *req.CapBytes < 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "上限不得为负"})
 		return
 	}
-	view, err := h.svc.SetArtifactCacheCap(nodeID, req.CapBytes)
+	view, err := h.svc.SetArtifactCacheCap(nodeID, *req.CapBytes)
 	if err != nil {
 		h.writeRuntimeErr(c, err)
 		return
 	}
-	h.recordAudit(c, "node.artifact_cache.set_cap", c.Param("id"), map[string]any{"nodeId": nodeID, "capBytes": req.CapBytes})
+	h.recordAudit(c, "node.artifact_cache.set_cap", c.Param("id"), map[string]any{"nodeId": nodeID, "capBytes": *req.CapBytes})
 	c.JSON(http.StatusOK, view)
 }
 

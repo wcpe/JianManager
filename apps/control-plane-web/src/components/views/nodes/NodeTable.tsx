@@ -243,6 +243,7 @@ export function NodeTable({
   onColumnResizeEnd,
   /** 双击列宽手柄恢复该列默认宽度。 */
   onResetColumnWidth,
+  compact = false,
   now: injectedNow,
   selectedIds,
   onToggleRow,
@@ -250,6 +251,7 @@ export function NodeTable({
   containerRef,
   emptyKind = 'noNodes',
 }: {
+  compact?: boolean
   nodes: NodeInfo[]
   instanceCountByNode: Map<number, number>
   sortKey: NodeSortKey | null
@@ -272,7 +274,7 @@ export function NodeTable({
    * 表格滚动容器的 ref 回传（动态分页用）。
    * 页面据此测量「一屏能放几行」，再把页大小喂回来——测量与切片在同一处，不会打架。
    */
-  containerRef?: React.RefObject<HTMLDivElement | null>
+  containerRef?: React.Ref<HTMLDivElement>
   /**
    * 空态原因：`noMatch` 表示有筛选/搜索条件但没匹配，`noNodes` 表示确实一台都没有。
    * 两者混用会让「搜错字」看起来像「集群里没有节点」。
@@ -327,7 +329,7 @@ export function NodeTable({
   /** 源列用 ref 兜底：state 更新异步，极快拖动或同步事件序列里闭包可能读到旧值。 */
   const dragSourceRef = useRef<NodeColumnKey | null>(null)
 
-  const orderedKeys = columnOrder.filter((k) => (NODE_DEFAULT_ORDER as readonly string[]).includes(k))
+  const orderedKeys: readonly NodeColumnKey[] = compact ? ['status', 'name', 'instances'] : columnOrder.filter((k) => (NODE_DEFAULT_ORDER as readonly string[]).includes(k))
   const tableMinWidth = orderedKeys.reduce(
     (sum, key) => sum + (columnWidths?.[key] ?? NODE_COLUMN_WIDTH[key] ?? 0),
     0,
@@ -362,37 +364,16 @@ export function NodeTable({
   }
 
   return (
-    /*
-      【高度为什么用视口算式而不是纯 flex-1】页面外壳链上有一层 `display:block` 的
-      滚动容器（`jm-workspace-bg`），`flex-1` 到那里就失去参照，PageShell 只剩内容高度，
-      表格于是「内容多高就多高」，下方留白。
-      这里按视口算出「表格可用高度」：视口 − 顶栏/页头/KPI/图表/工具栏的占位 − 页面内边距。
-      数值取实测：1280×900 下表格顶部在 447px（页头+KPI+图表+工具栏），底部还需 20px 呼吸，故 470px
-      = 447 + 23。改这个值时**必须实测表格顶部**：算小了会溢出视口，算大了又会退化成下限 240px。
-      卡片视图不需要这个约束（它是网格自流），所以只作用在表格容器上。
-    */
-    <div className="flex min-h-0 flex-1 flex-col gap-2">
-    <div
-      /*
-        不要再加 `flex-1`：父级是 `overflow:hidden` 的 flex 容器，`flex:1 1 0%` 会以
-        「父高 - 兄弟」重新分配高度，把显式 height 覆盖掉（实测写了 690px 却渲染 240px）。
-        这里只让 height 生效，滚动交给容器自己。
-      */
-      /*
-        【铺满策略】节点页已纳入「固定视口」骨架（Workspace 的 isFixedViewportRoute），
-        父级 flex 容器有确定高度，因此这里可以放心用 `flex-1` 吃掉剩余空间：
-        表格铺满、页面不滚动，行多时在表格**内部**滚动。
-        （早前不能这么做：那时父级是 `display:block` 的滚动容器，`flex-1` 失去参照，
-        显式高度又会被 `overflow:hidden` 的 flex 父级压回下限，两头都不可靠。）
-      */
-      ref={containerRef}
-      className="min-h-0 flex-1 overflow-x-auto overflow-y-auto rounded-md border"
-      data-testid="nodes-table"
+    <div className="flex min-h-44 flex-1 flex-col gap-2">
+      <div
+        ref={containerRef}
+        className="min-h-0 flex-1 overflow-auto rounded-md border"
+        data-testid="nodes-table"
     >
-      <Table className="table-fixed w-full min-w-0 max-w-none" style={{ minWidth: tableMinWidth }}>
+      <Table stickyHeader containerClassName="overflow-visible" className="w-full min-w-0 max-w-none table-fixed" style={{ minWidth: compact ? undefined : tableMinWidth }}>
         <colgroup>
           {orderedKeys.map((key) => {
-            const width = columnWidths?.[key] ?? NODE_COLUMN_WIDTH[key]
+            const width = compact ? (key === 'status' ? 92 : key === 'instances' ? 78 : undefined) : columnWidths?.[key] ?? NODE_COLUMN_WIDTH[key]
             return <col key={key} style={width ? { width } : undefined} />
           })}
         </colgroup>
@@ -434,14 +415,14 @@ export function NodeTable({
           {nodes.length === 0 ? (
             <TableRow>
               {/* 8 列：空态横跨整行，否则右侧会露出空白列边界。 */}
-              <TableCell colSpan={8} className="py-10 text-center text-sm text-muted-foreground">
+              <TableCell colSpan={orderedKeys.length} className="py-10 text-center text-sm text-muted-foreground">
                 {emptyKind === 'noMatch' ? t('nodes.emptyNoMatch', '没有匹配的节点，试试清空搜索或筛选') : t('nodes.empty', '暂无节点')}
               </TableCell>
             </TableRow>
           ) : (
             nodes.map((node) => {
               const online = node.status === 1
-              const level = nodeStatusLevel(node.status)
+              const level = node.maintenance ? 'warning' : nodeStatusLevel(node.status)
               /*
                 【三态而非二态】原来只分「在线/离线」，节点正在拉起（status=2）时
                 会被写成「离线」——运维据此会去查网络，而它其实正在启动。
@@ -454,7 +435,6 @@ export function NodeTable({
                   : node.status === 2
                     ? t('nodes.starting')
                     : t('nodes.offline')
-              const dotColor = `var(--status-${level === 'neutral' ? 'info' : level})`
               const hb = relativeTime(node.lastHeartbeat, now)
               const hbStale =
                 node.lastHeartbeat != null &&
@@ -470,7 +450,7 @@ export function NodeTable({
                   */}
                   {selectable && (
                     <Checkbox
-                      className="size-3.5 shrink-0 cursor-pointer"
+                      className="size-4 shrink-0 cursor-pointer max-lg:size-[18px]"
                       checked={selectedIds?.has(node.id) ?? false}
                       onCheckedChange={() => onToggleRow?.(node.id)}
                       onClick={(e) => e.stopPropagation()}
@@ -478,11 +458,6 @@ export function NodeTable({
                       data-testid={`node-select-${node.id}`}
                     />
                   )}
-                  <span
-                    className={cn('size-2 shrink-0 rounded-full', online && 'animate-breathing')}
-                    style={{ backgroundColor: dotColor, color: dotColor }}
-                    aria-hidden
-                  />
                   <StatusBadge level={level} label={statusLabel} className="bg-transparent px-0 py-0" />
                 </div>
               </TableCell>
@@ -496,11 +471,12 @@ export function NodeTable({
                     e.stopPropagation()
                     onOpen(node.id)
                   }}
-                  className="block max-w-full truncate text-left text-[13px] hover:text-primary"
+                  className="block w-full truncate text-left text-[13px] hover:text-primary"
                   title={node.name}
                 >
                   {node.name}
                 </button>
+                {compact && <div className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">{node.host || '--'}</div>}
               </TableCell>
               )
               const cell_address = (
@@ -566,7 +542,7 @@ export function NodeTable({
                     {t('nodes.tunnelUp', '已连')}
                   </span>
                 ) : (
-                  <span className="text-[11px] text-muted-foreground/60">{t('nodes.tunnelDown', '直拨')}</span>
+                  <span className="text-[11px] text-muted-foreground/60">{t('nodes.tunnelDown', '未连接')}</span>
                 )}
               </TableCell>
               )
@@ -615,7 +591,7 @@ export function NodeTable({
                   role="button"
                   aria-label={t('nodes.openNodeDetail', { name: node.name, defaultValue: '打开节点 {{name}} 详情' })}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
+                    if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
                       // 空格默认会滚动页面；阻止它，与卡片视图保持一致。
                       e.preventDefault()
                       onOpen(node.id)
@@ -685,8 +661,8 @@ export function NodePaginationBar({
   const pageNumbers = Array.from({ length: Math.min(5, totalPages) }, (_, i) => windowStart + i)
 
   return (
-    <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-      <span className="tabular-nums" data-testid="nodes-loaded-count">
+    <div className="flex shrink-0 flex-wrap items-center justify-between gap-1 text-xs text-muted-foreground">
+      <span className="hidden tabular-nums lg:inline" data-testid="nodes-loaded-count">
         {t('nodes.paginationSummary', {
           loaded,
           total,
@@ -700,22 +676,25 @@ export function NodePaginationBar({
           </span>
         )}
       </span>
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-1 max-lg:w-full max-lg:justify-between max-lg:[&_button]:min-h-9">
         {/*
           每页条数：默认「自动」= 按当前可视行数分页（节点页原设计）。
           手动选择后写入 URL，页大小可分享；选回「自动」即清掉该参数。
         */}
         {onPageSizeChange && (
           <label className="flex items-center gap-1 text-[11px] text-muted-foreground">
-            {t('nodes.pageSize', '每页')}
+            <span className="max-lg:hidden">{t('nodes.pageSize', '每页')}</span>
             <NativeSelect
-              className="h-7 w-20 text-xs"
+              className="h-9 w-20 px-2 text-xs"
               value={autoSize ? 'auto' : String(pageSize)}
               onChange={(e) => onPageSizeChange(e.target.value === 'auto' ? null : Number(e.target.value))}
               aria-label={t('nodes.pageSize', '每页')}
               data-testid="nodes-page-size"
             >
               <option value="auto">{t('nodes.pageSizeAuto', '自动')}</option>
+              {!autoSize && !NODE_PAGE_SIZES.some(value => value === pageSize) && (
+                <option value={pageSize}>{pageSize}</option>
+              )}
               {NODE_PAGE_SIZES.map((size) => (
                 <option key={size} value={size}>
                   {size}
@@ -727,13 +706,14 @@ export function NodePaginationBar({
         <Button type="button" variant="outline" size="sm" disabled={page <= 1} onClick={() => onPageChange(page - 1)}>
           {t('common.prevPage', { defaultValue: '上一页' })}
         </Button>
+        <span className="tabular-nums lg:hidden" aria-current="page">{page} / {totalPages}</span>
         {pageNumbers.map((p) => (
           <Button
             key={p}
             type="button"
             variant={p === page ? 'default' : 'outline'}
             size="sm"
-            className="min-w-8 tabular-nums"
+            className="hidden min-w-8 tabular-nums lg:inline-flex"
             onClick={() => onPageChange(p)}
             aria-current={p === page ? 'page' : undefined}
           >

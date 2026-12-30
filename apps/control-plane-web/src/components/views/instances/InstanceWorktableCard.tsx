@@ -1,7 +1,7 @@
 import { readInstanceCpu } from '@/lib/instances/instance-metrics'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Cpu, MemoryStick, Users, Zap, Play, Square, RotateCw, Server, Globe } from 'lucide-react'
+import { Cpu, MemoryStick, Users, Zap, Play, Square, RotateCw, Server, Globe, SquareTerminal, FolderOpen, Network } from 'lucide-react'
 
 import { MiniBar } from '@jianmanager/ui/components/mini-bar'
 import { Button } from '@jianmanager/ui/components/button'
@@ -10,15 +10,12 @@ import { Checkbox } from '@jianmanager/ui/components/checkbox'
 import { cn } from '@jianmanager/ui'
 import { InstanceIdentityBadges } from '@/components/views/instances/InstanceIdentityBadges'
 import { InstanceLifecycleStatus } from '@/lib/instances/InstanceLifecycleStatus'
-import { instanceLifecyclePresentation } from '@/lib/instances/instance-lifecycle-status'
-
-
+import { instanceLifecycleControls, instanceLifecyclePresentation, type LifecycleInstanceLike } from '@/lib/instances/instance-lifecycle-status'
 
 /** 实例展示数据（本组件所需的最小结构；外壳传 InstanceInfo 会结构兼容）。 */
-export interface InstanceWorktableCardInstanceView {
+export interface InstanceWorktableCardInstanceView extends LifecycleInstanceLike {
   id: number
   name: string
-  status: string
   /** 类型标识（如 minecraft_java）：用于推导「插件服 / 代理 / 二进制」类别徽章。 */
   type: string
   /** 角色（backend / proxy / universal）：身份徽章里与类型并列展示，与表格身份列同源。 */
@@ -27,8 +24,6 @@ export interface InstanceWorktableCardInstanceView {
   serverPort: number
   /** 配置的内存上限（探针与容器上限都取不到时的分母回退）。 */
   memLimitMb?: number
-  /** 状态原因（失败原因或搭建中提示，二者共用该字段）。 */
-  statusReason?: string
   /** 
    * 大区 / 小区（由外壳从实例标签 `region:` / `zone:` 解析后注入）。
    *
@@ -64,10 +59,7 @@ export interface InstanceWorktableDriftView {
   cmdline?: string
 }
 
-/** 可选故障提示的高度上限，完整文本仍可通过 title 读取。 */
-export const CARD_EXTRA_MAX_HEIGHT = 35
-
-/** 身份徽章保持紧凑单行；没有徽章时不留空白占位。 */
+/** 身份徽章保持单行，保证操作栏对齐。 */
 export const CARD_IDENTITY_HEIGHT = 24
 
 /** 
@@ -91,6 +83,7 @@ export interface InstanceWorktableCardProps {
   nodeHost?: string
   /** 是否为代理实例（外壳按能力画像判定）。 */
   isProxy?: boolean
+  onManageProxy?: () => void
   /** 是否搭建中（provision 未终态）：启动按钮硬性禁用并给提示。 */
   provisioning?: boolean
   /** 运行态漂移；无漂移为 undefined。 */
@@ -109,6 +102,9 @@ export interface InstanceWorktableCardProps {
   menu: ReactNode
   /** 打开实例控制台；外壳注入（默认深链或自定义跳转）。 */
   onOpen?: (id: number) => void
+  onOpenTab?: (tab: 'terminal' | 'resource') => void
+  selecting?: boolean
+  selectionLabel?: string
   /** 
    * 右键菜单入口：只上报**光标坐标**，不上报实例。
    *
@@ -118,6 +114,8 @@ export interface InstanceWorktableCardProps {
    */
   onContextMenu?: (x: number, y: number) => void
   onStart: () => void
+  onRebuild?: () => void
+  onAdoptRuntime?: () => void
   /** 停止。 */
   onStop: () => void
   /** 重启。 */
@@ -146,6 +144,7 @@ export function InstanceWorktableCard({
   nodeName,
   nodeHost,
   isProxy = false,
+  onManageProxy,
   provisioning = false,
   drift,
   metrics,
@@ -154,8 +153,13 @@ export function InstanceWorktableCard({
   restarting = false,
   menu,
   onOpen,
+  onOpenTab,
+  selecting,
+  selectionLabel,
   onContextMenu,
   onStart,
+  onRebuild,
+  onAdoptRuntime,
   onStop,
   onRestart,
   env,
@@ -172,7 +176,8 @@ export function InstanceWorktableCard({
   const stopped = inst.status === 'STOPPED' || inst.status === 'CRASHED'
   const pendingAction = starting ? 'start' : stopping ? 'stop' : restarting ? 'restart' : undefined
   const lifecycle = instanceLifecyclePresentation(inst, { provisioning, pendingAction })
-  const busy = lifecycle.transitioning
+  const controls = instanceLifecycleControls(inst)
+  const busy = lifecycle.transitioning || controls.pending
 
   // 缺测不能退回 0；合法的零 CPU / 零内存仍是可展示的测量值。
   const cpuPct = running ? nonnegative(readInstanceCpu(metrics)) : null
@@ -208,125 +213,57 @@ export function InstanceWorktableCard({
   const zone = inst.zone?.trim() ?? ''
   const regionZoneLabel = region && zone ? `${region} · ${zone}` : region || zone
 
+  const hasDetails = Boolean(lifecycle.detail || drift)
+  const selectionClick = (event: React.MouseEvent) => {
+    if (onToggleSelect && (selected || selecting || event.ctrlKey || event.metaKey || event.shiftKey)) {
+      onToggleSelect({ shiftKey: event.shiftKey, ctrlKey: event.ctrlKey, metaKey: event.metaKey })
+    } else {
+      onOpen?.(inst.id)
+    }
+  }
+
   return (
-    /* 
-      整块可点击（进入工作区）→ 保留原 onClick 语义与 interactive 的 hover 抬升；
-      业务特性全部留在 className/children 里：
-      - 状态光晕 `instanceStatusGlowClass`（伪元素画外圈，依赖容器自身圆角继承）；
-      - `hover:shadow-lift` 悬停反馈；
-      - 卡内各段自带 `mt-3` 节奏，故 gap-0 保持原纵向间距。
-    */
     <Card
       interactive
       data-testid="instance-worktable-card"
       data-selected={selected ? 'true' : undefined}
       className={cn(
-        // 虚拟列表提供固定行盒，内部提示和徽章有界，底部操作区始终保留。
-        'group relative flex h-full min-h-0 min-w-0 shrink-0 cursor-pointer flex-col gap-0 overflow-hidden p-3',
-        // 选中态用描边：卡片没有行高可挂，靠边框表达最省空间也最不易误读。
-        selected && 'ring-2 ring-primary/60 ring-offset-1',
+        '@container relative flex h-full min-h-0 min-w-0 cursor-pointer flex-col gap-0 overflow-hidden rounded-lg px-3 py-2',
+        selected && 'border-primary bg-primary/5 ring-1 ring-primary/50 ring-inset',
       )}
-      onClick={(event) => {
-        /* 
-          修饰键语义交给外壳（applySelectionClick）：Ctrl/Cmd 切换单项、Shift 连选、
-          无修饰键是「替换为单项」而不是「打开控制台」。
-          为什么无修饰键不打开：卡片一旦支持多选，单击的首要含义就是选它（与表格行一致——
-          表格里单击行也是选中，打开靠名称链接/双击）。保持两种视图手感一致。
-        */
-        if (selected || event.ctrlKey || event.metaKey || event.shiftKey) {
-          onToggleSelect?.({
-            shiftKey: event.shiftKey,
-            ctrlKey: event.ctrlKey,
-            metaKey: event.metaKey,
-          })
-          return
-        }
-        if (onToggleSelect) {
-          // 支持选择时，单击 = 选中（与表格行一致），打开走「⋯」或双击。
-          onToggleSelect({ shiftKey: false, ctrlKey: false, metaKey: false })
-          return
-        }
-        onOpen?.(inst.id)
-      }}
-      onDoubleClick={() => onOpen?.(inst.id)}
-      onContextMenu={
-        onContextMenu
-          ? (event) => {
-              // 阻止浏览器原生菜单，避免与本菜单叠出两套（与列表行同款处理）。
-              event.preventDefault()
-              onContextMenu(event.clientX, event.clientY)
-            }
-          : undefined
-      }
+      onClick={selectionClick}
+      onContextMenu={onContextMenu ? event => {
+        event.preventDefault()
+        onContextMenu(event.clientX, event.clientY)
+      } : undefined}
     >
-      {/*
-        勾选框：卡片视图补齐多选（用户提出）。放右上角且 `stopPropagation`——
-        否则点勾选会同时触发卡片的 onClick，变成「勾上又立刻按修饰键逻辑取消」。
-      */}
-      {onToggleSelect && (
-        // 为 Checkbox 向外扩展的触区留 12px，避免制造几像素的横向溢出。
-        <div className="absolute right-3 top-2 z-10" onClick={(e) => e.stopPropagation()}>
-          <Checkbox
-            checked={selected}
-            onCheckedChange={() => onToggleSelect({ shiftKey: false, ctrlKey: false, metaKey: false })}
-            aria-label={t('instanceBatch.selectOne', { name: inst.name, defaultValue: '选择 {{name}}' })}
-          />
-        </div>
-      )}
-      {/* 左上角：大区 · 小区。大区是虚拟分区，不做折叠层级，只以一行小字交代归属；
-          两者都空时不占位（不留空行，卡片高度由构造不变）。 */}
-      {regionZoneLabel && (
-        <div
-          data-testid="instance-card-region-zone"
-          className="mb-2 truncate text-micro text-muted-foreground"
-          title={regionZoneLabel}
+      <div className="flex h-9 shrink-0 items-center gap-2">
+        {onToggleSelect && (
+          <span className="mr-1 flex shrink-0 items-center" onClick={event => event.stopPropagation()}>
+            <Checkbox
+              checked={selected}
+              onClick={event => onToggleSelect({ shiftKey: event.shiftKey, ctrlKey: event.ctrlKey, metaKey: event.metaKey })}
+              aria-label={selectionLabel ?? t('instanceBatch.selectOne', { name: inst.name, defaultValue: '选择 {{name}}' })}
+            />
+          </span>
+        )}
+        <Button
+          type="button"
+          variant="invisible"
+          size="auto"
+          className="block min-w-0 flex-1 truncate py-1 text-left text-sm font-semibold hover:text-primary"
+          onClick={event => { event.stopPropagation(); onOpen?.(inst.id) }}
+          title={inst.name}
         >
-          {regionZoneLabel}
-        </div>
-      )}
-      {/* 头部：名称 + 状态徽章 + 菜单。去掉 40px 图标块——
-          卡片每行放 4 张后，图标块占掉近 1/6 宽度却不携带信息（状态已由徽章表达）。 */}
-      <div className={cn('flex min-w-0 shrink-0 items-start gap-2', onToggleSelect && 'pr-5')}>
-        <div className="min-w-0 flex-1">
-          {/* 卡片标题即进详情入口：外观是纯标题文字，取 invisible + auto。
-              onClick 内部 stopPropagation 阻止冒泡到卡片自身的选中逻辑，原样保留。 */}
-          <Button
-            type="button"
-            variant="invisible"
-            size="auto"
-            className="block max-w-full truncate text-left text-sm font-semibold hover:text-primary"
-            onClick={(e) => {
-              e.stopPropagation()
-              onOpen?.(inst.id)
-            }}
-            title={inst.name}
-          >
-            {inst.name}
-          </Button>
-          <div className="mt-0.5 min-w-0">
-            <InstanceLifecycleStatus inst={inst} provisioning={provisioning} pendingAction={pendingAction} compact={Boolean(drift)} />
-          </div>
-          {drift && (
-            <div
-              className="mt-1 shrink-0 overflow-hidden"
-              style={{ maxHeight: CARD_EXTRA_MAX_HEIGHT }}
-              data-testid="instance-card-extra"
-            >
-              <p className="truncate text-meta text-status-warning" title={drift.cmdline}>
-                {t('serverConsole.runtimeDriftDesc', { pid: drift.pid })}
-              </p>
-            </div>
-          )}
-        </div>
-        {/* 角色只在下面的身份徽章行展示，避免头部和正文重复。 */}
-        {/* 次要操作菜单（⋯）不冒泡到卡片，避免点菜单误开工作区（FIX-9）。 */}
-        <span onClick={(e) => e.stopPropagation()}>{menu}</span>
+          {inst.name}
+        </Button>
+        {!hasDetails && <InstanceLifecycleStatus inst={inst} provisioning={provisioning} pendingAction={pendingAction} />}
+        <span className="shrink-0" onClick={event => event.stopPropagation()}>{menu}</span>
       </div>
 
-      {/* 徽章按内容占位，只保留有界高度，不再用两行空槽挤压实时指标。 */}
       <div
-        className="mt-2 min-h-0 shrink-0 overflow-hidden"
-        style={{ maxHeight: CARD_IDENTITY_HEIGHT }}
+        className="flex min-h-0 shrink-0 items-center gap-2 overflow-hidden"
+        style={{ height: CARD_IDENTITY_HEIGHT }}
         data-testid="instance-card-identity"
         title={[env, ...freeTags].filter(Boolean).join(' · ')}
       >
@@ -341,21 +278,34 @@ export function InstanceWorktableCard({
           layout="row"
           className="overflow-hidden"
         />
+        {regionZoneLabel && (
+          <span data-testid="instance-card-region-zone" className="ml-auto max-w-[38%] truncate text-[11px] text-muted-foreground" title={regionZoneLabel}>
+            {regionZoneLabel}
+          </span>
+        )}
       </div>
-      {/* 节点归属与实际连接地址分别展示，避免把节点名误读为 IP。 */}
-      <div className="mt-2 min-w-0 shrink-0 space-y-1 text-xs text-muted-foreground">
-        <div className="flex min-w-0 items-center gap-1.5" title={nodeName}>
+      <div className="mt-1 flex min-w-0 shrink-0 items-center gap-2 text-xs text-muted-foreground">
+        <span className="flex min-w-0 max-w-[42%] items-center gap-1" title={nodeName}>
           <Server className="size-3 shrink-0" aria-hidden />
           <span className="truncate">{nodeName}</span>
-        </div>
-        <div className="flex min-w-0 items-center gap-1.5" title={endpoint} data-testid="instance-card-endpoint">
+        </span>
+        <span className="ml-auto flex min-w-0 items-center gap-1" title={endpoint} data-testid="instance-card-endpoint">
           <Globe className="size-3 shrink-0" aria-hidden />
           <span className="truncate font-mono text-[11px] tabular-nums">{endpoint}</span>
-        </div>
+        </span>
       </div>
 
-      {running ? (
-        <div className="mt-2 shrink-0 space-y-1.5">
+      {hasDetails ? (
+        <div className="my-1 flex min-h-0 flex-1 flex-col justify-center overflow-hidden">
+          <InstanceLifecycleStatus inst={inst} provisioning={provisioning} pendingAction={pendingAction} compact={Boolean(drift)} />
+          {drift && (
+            <p className="line-clamp-2 text-xs leading-4 text-status-warning" data-testid="instance-card-extra">
+              {t('serverConsole.runtimeDriftDesc', { pid: drift.pid })}
+            </p>
+          )}
+        </div>
+      ) : running ? (
+        <div className="my-1 grid min-h-0 flex-1 content-center gap-1">
           <ResourceLine icon={<Cpu className="size-3" />} label={t('nodes.cpu')} pct={cpuPct} valueLabel={cpuLabel} />
           <ResourceLine
             icon={<MemoryStick className="size-3" />}
@@ -366,69 +316,80 @@ export function InstanceWorktableCard({
           />
         </div>
       ) : (
-        /* 停止态：资源行只剩 `--` 占位是 40% 面积无信息的根源（审计实测）——
-           折叠为一行状态摘要，省下的纵向空间还给卡片呼吸感。 */
-        <div className="mt-2 flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground">
+        <div className="my-2 flex min-h-0 flex-1 items-center justify-center gap-1.5 rounded-md bg-muted/35 px-2 text-xs text-muted-foreground">
           <Cpu className="size-3 shrink-0" aria-hidden />
           <span>{t('instances.card.stoppedNoMetrics', '已停止，无实时资源占用')}</span>
         </div>
       )}
 
-      <div className="mt-auto flex min-w-0 shrink-0 items-end gap-2 border-t pt-2">
+      <div className="flex min-w-0 shrink-0 items-center justify-between gap-2 text-[11px] text-muted-foreground">
         <span
-          className="flex min-w-0 flex-1 flex-col gap-0.5"
+          className="inline-flex min-w-0 items-center gap-1"
           title={running && !playersAvailable ? t('instances.card.playersUnavailable', '在线人数需要 ServerProbe、SLP 或 Query 上报') : undefined}
         >
-          <span className="inline-flex items-center gap-1 text-[10px] text-muted-foreground">
-            <Users className="size-3 shrink-0" aria-hidden />
-            {t('instances.card.players', '在线人数')}
-          </span>
+          <Users className="size-3 shrink-0" aria-hidden />
+          <span>{t('instances.card.players', '在线人数')}</span>
           <span className={cn(
-            'truncate text-xs font-semibold tabular-nums',
-            running && !playersAvailable
-              ? 'font-normal text-muted-foreground'
-              : playersAvailable && maxPlayersAvailable && onlinePlayers != null && maxPlayers != null && onlinePlayers >= maxPlayers
-                ? 'text-status-warning'
-                : 'text-primary',
-          )}>
-            {playersLabel}
-          </span>
+            'truncate font-medium tabular-nums',
+            playersAvailable && (maxPlayersAvailable && onlinePlayers != null && maxPlayers != null && onlinePlayers >= maxPlayers ? 'text-status-warning' : 'text-foreground'),
+          )}>{playersLabel}</span>
         </span>
-        {!isProxy && (
+        {isProxy && onManageProxy && (
+          <Button
+            variant="link" size="sm" className="h-7 shrink-0 gap-1 px-1 text-xs" disabled={provisioning}
+            onClick={event => { event.stopPropagation(); onManageProxy() }}
+          >
+            <Network className="size-3.5" />{t('proxy.manageBackends', '管理后端')}
+          </Button>
+        )}
+        {!isProxy && inst.type !== 'generic' && (
           <span
-            className="flex min-w-0 flex-1 flex-col gap-0.5"
+            className="inline-flex min-w-0 items-center gap-1"
             title={running && !tpsAvailable ? t('instances.card.tpsUnavailable', 'TPS 需要 ServerProbe 上报') : undefined}
           >
-            <span className="inline-flex items-center gap-1 text-[10px] text-muted-foreground">
-              <Zap className="size-3 shrink-0" aria-hidden />
-              TPS
-            </span>
-            <span className={cn(
-              'truncate text-xs font-semibold tabular-nums',
-              tpsAvailable && tps != null
-                ? tps < 16 ? 'text-status-danger' : tps < 18 ? 'text-status-warning' : 'text-status-success'
-                : 'font-normal text-muted-foreground',
-            )}>{tpsLabel}</span>
+            <Zap className="size-3 shrink-0" aria-hidden />
+            <span>TPS</span>
+            <span className={cn('truncate font-medium tabular-nums', tpsAvailable && tps != null && (
+              tps < 16 ? 'text-status-danger' : tps < 18 ? 'text-status-warning' : 'text-status-success'
+            ))}>{tpsLabel}</span>
           </span>
         )}
-        <div className="ml-auto flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
-          {stopped && (
-            // 禁用按钮带 disabled:pointer-events-none，tooltip 由外层 span 承载。
+      </div>
+
+      <div className="mt-2 flex shrink-0 items-center gap-1 border-t pt-2" onClick={event => event.stopPropagation()}>
+        {onOpenTab && (
+          <>
+            <Button variant="ghost" size="sm" className="h-9 gap-1 px-2" aria-label={t('instances.openConsole')} title={t('instances.openConsole')} onClick={() => onOpenTab('terminal')}>
+              <SquareTerminal className="size-4" /><span className="hidden @[232px]:inline">{t('instances.openConsole')}</span>
+            </Button>
+            <Button variant="ghost" size="sm" className="h-9 gap-1 px-2" aria-label={t('instances.openFiles')} title={t('instances.openFiles')} onClick={() => onOpenTab('resource')}>
+              <FolderOpen className="size-4" /><span className="hidden @[275px]:inline">{t('instances.openFiles')}</span>
+            </Button>
+          </>
+        )}
+        <div className="ml-auto flex items-center gap-1">
+          {inst.status === 'DAMAGED' && !inst.importState && onRebuild && (
+            <Button size="sm" variant="outline" className="h-9 gap-1 px-2" onClick={onRebuild} disabled={busy}>
+              <RotateCw className="size-3.5" /> {t('serverConsole.rebuild')}
+            </Button>
+          )}
+          {stopped && drift && onAdoptRuntime && (
+            <Button size="sm" variant="outline" className="h-9 px-3" onClick={onAdoptRuntime}
+              disabled={busy || !!inst.importState} title={t('serverConsole.runtimeDriftAdoptHint')}>
+              {t('serverConsole.runtimeDriftAdopt')}
+            </Button>
+          )}
+          {stopped && !drift && (
             <span title={provisioning ? t('instances.provisioningBlocked') : undefined}>
               <Button
-                variant="ghost"
-                size="icon-xs"
-                disabled={provisioning || busy}
-                onClick={(e) => {
-                  // 阻止冒泡：卡片根 onClick 是「打开实例控制台」，动作按钮不该顺带跳页。
-                  e.stopPropagation()
-                  onStart()
-                }}
+                size="sm"
+                disabled={!controls.start || provisioning || busy}
+                onClick={onStart}
                 aria-label={t('instances.start')}
                 title={provisioning ? t('instances.provisioningBlocked') : t('instances.start')}
-                className="text-status-success hover:text-status-success"
+                className="h-9 gap-1.5 px-3"
               >
-                <Play className="size-3.5" />
+                <Play className="size-3.5" /> {t('instances.start')}
               </Button>
             </span>
           )}
@@ -436,31 +397,25 @@ export function InstanceWorktableCard({
             <>
               <Button
                 variant="ghost"
-                size="icon-xs"
-                disabled={busy}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  onRestart()
-                }}
+                size="icon"
+                disabled={!controls.restart || busy}
+                onClick={onRestart}
                 aria-label={t('instances.restart')}
                 title={t('instances.restart')}
-                className="text-status-info hover:text-status-info"
+                className="size-9"
               >
-                <RotateCw className="size-3.5" />
+                <RotateCw className="size-4" />
               </Button>
               <Button
-                variant="ghost"
-                size="icon-xs"
+                variant="outline"
+                size="sm"
                 disabled={busy}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  onStop()
-                }}
+                onClick={onStop}
                 aria-label={t('instances.stop')}
                 title={t('instances.stop')}
-                className="text-status-warning hover:text-status-warning"
+                className="h-9 gap-1.5 px-2.5"
               >
-                <Square className="size-3.5" />
+                <Square className="size-3.5" /> {t('instances.stop')}
               </Button>
             </>
           )}

@@ -18,6 +18,7 @@ import (
 // 票据即凭据——本端点不挂 Agent 鉴权中间件，也不接受任何路径/实例参数：
 // 授权上下文全部来自票据 claims，因此没有参数注入面。
 type AgentTransferHandler struct {
+	testLeases *service.TestLeaseService
 	tickets    *service.AgentTransferTicketService
 	fileSvc    *service.FileService
 	versionSvc *service.FileVersionService
@@ -58,6 +59,15 @@ func (h *AgentTransferHandler) Upload(c *gin.Context) {
 	claims, ok := h.consume(c, service.AgentTransferDirectionUpload)
 	if !ok {
 		return
+	}
+	// 签票和上传之间可能换手，消费票据后仍须持有当前区的租约。
+	if h.testLeases != nil {
+		claim, err := h.testLeases.BeginUpload(c.Request.Context(), claims, c.GetHeader(leaseHeader))
+		if err != nil {
+			testLeaseError(c, err)
+			return
+		}
+		defer claim.Done()
 	}
 	// 作者 ID 取 0：写入方为 Agent Token 而非平台用户，归属已由调用流水记录。
 	if err := h.versionSvc.SnapshotBeforeWrite(claims.InstanceID, claims.Path, 0); err != nil {

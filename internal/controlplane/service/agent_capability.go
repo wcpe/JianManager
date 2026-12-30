@@ -331,6 +331,10 @@ var agentActionCatalog = map[string]AgentActionDescriptor{
 // capabilityDomainActions 是节点/实例扩展 action，经 init 注入 catalog，
 // 保持 map 字面量本体不被并行分支争用（与其它域的追加风格一致）。
 var capabilityDomainActions = []AgentActionDescriptor{
+	{Action: AgentActionTestLeaseStatus, V2Capability: AgentCapabilityInstanceRead, ResourceType: AgentResourceInstance, Operation: AgentOperationRead, AgentSubjectOnly: true, Summary: "查看测试区占用"},
+	{Action: AgentActionTestLeaseAcquire, V2Capability: AgentCapabilityInstanceLife, ResourceType: AgentResourceInstance, Operation: AgentOperationWrite, AgentSubjectOnly: true, OutputClass: "credential", Summary: "申请测试区租约"},
+	{Action: AgentActionTestLeaseRenew, V2Capability: AgentCapabilityInstanceLife, ResourceType: AgentResourceInstance, Operation: AgentOperationWrite, AgentSubjectOnly: true, Summary: "续租测试区"},
+	{Action: AgentActionTestLeaseRelease, V2Capability: AgentCapabilityInstanceLife, ResourceType: AgentResourceInstance, Operation: AgentOperationWrite, AgentSubjectOnly: true, Summary: "释放测试区"},
 	{Action: AgentActionNodeGet, V2Capability: AgentCapabilityNodeRead, ResourceType: AgentResourceNode, Operation: AgentOperationRead,
 		Summary: "查看节点详情"},
 	{Action: AgentActionNodeGetMetrics, V2Capability: AgentCapabilityObservabilityRead, ResourceType: AgentResourceNode, Operation: AgentOperationRead,
@@ -462,6 +466,8 @@ func init() {
 // 与「删除分组」的破坏性语义不同；Beacon 不可达时更是一字节不改。
 // 全部 V1Allowed=false、HTTPInContract=false（HTTP 侧另有 /beacon/topology 路由）。
 var beaconDomainActions = []AgentActionDescriptor{
+	{Action: AgentActionGitOpsTopologyPreview, V2Capability: AgentCapabilityInstanceRead, ResourceType: AgentResourceInstance, Operation: AgentOperationRead, AgentSubjectOnly: true, RequiredPermissions: []string{"release.read"}},
+	{Action: AgentActionGitOpsTopologyApply, V2Capability: AgentCapabilityInstanceWrite, ResourceType: AgentResourceInstance, Operation: AgentOperationWrite, AgentSubjectOnly: true, RiskLevel: "high", RequiresConfirm: true, ConfirmField: "planDigest", RequiredPermissions: []string{"release.read", "release.write"}},
 	{Action: AgentActionBeaconTopologyPull, V2Capability: AgentCapabilityInstanceWrite, ResourceType: AgentResourceInstance, Operation: AgentOperationWrite},
 	{Action: AgentActionBeaconTopologyStatus, V2Capability: AgentCapabilityInstanceRead, ResourceType: AgentResourceInstance, Operation: AgentOperationRead},
 }

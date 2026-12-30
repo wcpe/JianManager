@@ -19,6 +19,7 @@
 ## 3. 设计（怎么做）
 
 - **Worker 侧**：复用既有 `internal/worker/daemon/buffer.go` 的 RingBuffer——终端 WS server（`internal/worker/ws/server.go`）已维护 per-instance 缓冲，快照尾部输出直接从该缓冲截取（不足 N 行取全部）；在进程管理器状态转 CRASHED / 意外退出路径组装快照并异步上报，上报失败（网络/老 CP `Unimplemented`）记日志丢弃，不阻塞状态机
+- **Linux daemon 的 OOM** 由 Worker 比对同一实例组本次运行的内核计数，在 PID 目录保存最近一次确认的证据。终端尾部留出一行记录摘要。wrapper 一同退出时，信号为 `killed`、退出码为 `-1`，未知运行时长记 0。恢复时补查使用观察时间，详见[内存准入规格](../daemon-cgroup-isolation/spec.md#memory-admission)。
 - **proto**：CP 侧 gRPC 服务新增 unary `ReportCrashSnapshot(ReportCrashSnapshotRequest) returns (Empty)`（Worker→CP 方向，与注册/心跳同信道——隧道/直拨双模式天然可用，不新增连接路径，符合架构不变量）
 - **CP 侧**：新表 `instance_crash_snapshots`（`instance_id` 索引 / `occurred_at` / `exit_code` / `signal` / `duration_ms` / `tail_output` TEXT），AutoMigrate 注册；插入后按实例修剪只留 K 条；实例删除时级联清快照
 - **REST API**：`GET /api/instances/:id/crash-snapshots`（权限 = 实例读权限节点，倒序返回）

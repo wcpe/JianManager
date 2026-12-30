@@ -200,3 +200,15 @@ func TestTopologyReleaseOptionalAndReservedKind(t *testing.T) {
 		require.ErrorIs(t, err, ErrMissingArtifactDigest)
 	}
 }
+
+func TestDesiredTopologyReadsPinnedSourceAndChecksBindings(t *testing.T) {
+	files := topologyFixtureFiles()
+	s, ctx, in := topologyReleaseFixture(t, files)
+	m, commit, err := s.DesiredTopology(ctx, in.Environment)
+	require.NoError(t, err)
+	require.Equal(t, in.SourceCommit, commit)
+	require.Len(t, m.Spec.Servers, 2)
+	delete(files, instancePath)
+	_, _, err = s.DesiredTopology(ctx, in.Environment)
+	require.ErrorIs(t, err, ErrTopologyInvalid)
+}

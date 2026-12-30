@@ -377,3 +377,83 @@ func TestRollingOp_BatchIntervalHonored(t *testing.T) {
 	require.Len(t, stamps, 2)
 	require.GreaterOrEqual(t, stamps[1].Sub(stamps[0]), 900*time.Millisecond, "批间应等待 BatchInterval")
 }
+
+// 恢复失败时运行时不能抢先唤醒下一批，也不得用迟到的控制请求覆盖终态。
+func TestRollingOp_ControlFollowsDurableState(t *testing.T) {
+	db := newRollingTestDB(t)
+	svc := newRollingSvcForTest(t, db, nil)
+	op := &model.InstanceRollingOp{Action: "restart", State: model.RollingStatePaused, TargetsJSON: "[1]", ErrorsJSON: "[]"}
+	require.NoError(t, db.Create(op).Error)
+	rt := newRollingRuntime(model.RollingStatePaused)
+	svc.runtimes[op.ID] = rt
+	fault := fmt.Errorf("state write failed")
+	require.NoError(t, db.Callback().Update().Before("gorm:update").Register("test:reject-resume", func(tx *gorm.DB) { tx.AddError(fault) }))
+	require.ErrorIs(t, svc.Resume(op.ID), fault)
+	require.Equal(t, model.RollingStatePaused, rt.state)
+	require.NoError(t, db.Callback().Update().Remove("test:reject-resume"))
+	require.NoError(t, svc.Resume(op.ID))
+	require.Equal(t, model.RollingStateRunning, rt.state)
+	svc.finish(&rollingSession{opID: op.ID, rt: rt}, model.RollingStateDone)
+	require.Error(t, svc.setOpState(op.ID, model.RollingStateRunning))
+	after, err := svc.Get(op.ID)
+	require.NoError(t, err)
+	require.Equal(t, model.RollingStateDone, after.State)
+}
+
+func TestRollingOp_MissingTargetIsAFailure(t *testing.T) {
+	db := newRollingTestDB(t)
+	ids := seedPlainInstances(t, db, 2)
+	require.NoError(t, db.Delete(&model.Instance{}, ids[1]).Error)
+	svc := newRollingSvcForTest(t, db, func(InstanceBatchRequest, *model.Instance) error { return nil })
+	session := &rollingSession{}
+	require.True(t, svc.runBatch(session, ids))
+	require.Equal(t, 1, session.succeeded)
+	require.Equal(t, 1, session.failed)
+	require.Len(t, session.errors, 1)
+	require.Equal(t, ids[1], session.errors[0].InstanceID)
+}
+
+// 最后一批已经在执行时，暂停只应影响后续批次，不能把完成回执挂在暂停状态。
+func TestRollingOp_PauseDuringFinalBatchFinishes(t *testing.T) {
+	db := newRollingTestDB(t)
+	ids := seedPlainInstances(t, db, 1)
+	entered, release := make(chan struct{}), make(chan struct{})
+	svc := newRollingSvcForTest(t, db, func(InstanceBatchRequest, *model.Instance) error {
+		close(entered)
+		<-release
+		return nil
+	})
+	op, err := svc.Create(RollingRequest{Action: InstanceBatchRestart, IDs: ids}, nil, false, 0)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = svc.Cancel(op.ID) })
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("最后一批未开始")
+	}
+	err = svc.Pause(op.ID)
+	close(release)
+	require.NoError(t, err)
+	finished := waitRollingState(t, svc, op.ID, model.RollingStateDone)
+	require.Equal(t, 1, finished.Succeeded)
+}
+
+// 操作一条编排的数据库时不能阻塞所有其他编排的注册、查询和清理。
+func TestRollingOp_ControlDoesNotHoldRegistryDuringWrite(t *testing.T) {
+	db := newRollingTestDB(t)
+	svc := newRollingSvcForTest(t, db, nil)
+	op := &model.InstanceRollingOp{Action: "restart", State: model.RollingStatePaused, TargetsJSON: "[1]", ErrorsJSON: "[]"}
+	require.NoError(t, db.Create(op).Error)
+	svc.runtimes[op.ID] = newRollingRuntime(model.RollingStatePaused)
+	require.NoError(t, db.Callback().Update().Before("gorm:update").Register("test:rolling-lock", func(tx *gorm.DB) {
+		if !svc.mu.TryLock() {
+			tx.AddError(fmt.Errorf("数据库写入期间持有全局运行态锁"))
+			return
+		}
+		svc.mu.Unlock()
+	}))
+	require.NoError(t, svc.Resume(op.ID))
+	require.NoError(t, svc.Pause(op.ID))
+	require.NoError(t, svc.Cancel(op.ID))
+}

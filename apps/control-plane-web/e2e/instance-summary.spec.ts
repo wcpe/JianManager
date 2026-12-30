@@ -18,15 +18,11 @@ test('汇总头计数可点设筛选 + 节点端口列 + 角色徽标（列表�
   await page.goto('/instances?view=list')
   await expect(page.locator('[data-page="instances"]')).toBeVisible()
 
-  // 1) 汇总卡：全部/运行/停止/崩溃 均在场，且是可点按钮（设状态筛选）。
-  //
-  // 【为何正则是「数 字 标签」而不是「标签 数」】汇总控件已从 `SummaryChips`（一排 pill，
-  // 结构是「标签 + 计数」）改为 `StatCard`（KPI 卡），后者的 DOM 顺序是 **先数值后标签**
-  // （`<span>{value}</span><span>{label}</span>`）——于是可及名是「721 运行」而不是「运行 721」。
-  // 旧写法 `/^运行 \d/` 一个也匹配不到（锚在开头） → 30 秒后报 element not found，
-  // 容易被当成“汇总头没渲染”。
+  // 按页面的状态组定位，不与同名的行内启停按钮混淆。
+  const summary = page.getByRole('group', { name: '实例状态概览' })
   const chipByLabel = (label: string) =>
-    page.getByRole('button', { name: new RegExp(`^[\\d,]+ ${label}$`) })
+    summary.getByRole('button', { name: new RegExp(`^${label} [\\d,]+$`) })
+  await expect(chipByLabel('全部')).toHaveAttribute('aria-pressed', 'true')
   const runningChip = chipByLabel('运行')
   const stoppedChip = chipByLabel('停止')
   const crashedChip = chipByLabel('崩溃')

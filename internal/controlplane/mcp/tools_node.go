@@ -142,7 +142,7 @@ func execNodeCheckDocker(_ context.Context, deps ToolDeps, p *service.AgentPrinc
 	return toolOK(r)
 }
 
-func execNodeDrain(_ context.Context, deps ToolDeps, p *service.AgentPrincipal, action string, args map[string]any) ToolResult {
+func execNodeDrain(ctx context.Context, deps ToolDeps, p *service.AgentPrincipal, action string, args map[string]any) ToolResult {
 	id, e := requireID(args)
 	if e != nil {
 		return toolErr(e.Error())
@@ -156,7 +156,7 @@ func execNodeDrain(_ context.Context, deps ToolDeps, p *service.AgentPrincipal, 
 	if deps.Node == nil {
 		return toolErr("节点服务不可用")
 	}
-	r, err := deps.Node.Drain(id)
+	r, err := deps.Node.DrainContext(ctx, id)
 	if err != nil {
 		return toolErr("排空失败: " + err.Error())
 	}

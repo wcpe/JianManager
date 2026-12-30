@@ -15,6 +15,8 @@ import (
 const (
 	// ImportSourceFlatGit 按平台绑定的提交读取平铺仓库。
 	ImportSourceFlatGit = "flat_git"
+	// ImportSourceInstanceGit 仅读取经实例声明核验的单实例文件目录。
+	ImportSourceInstanceGit = "instance_git"
 	// ImportSourceTopologyGit 仅处理指定环境的拓扑声明，目录中的运维文件不属于该来源。
 	ImportSourceTopologyGit = "topology_git"
 	// ImportSourceLegacy 按旧平台配置文件和层版本读取原文。
@@ -33,6 +35,8 @@ const (
 	ConflictStateResolved = "resolved"
 	// DriftStateChecked 表示本次成功读取并核验摘要。
 	DriftStateChecked = "checked"
+	// DriftStateEquivalent 表示字节不一致，但两个通过校验的语义摘要相同。
+	DriftStateEquivalent = "equivalent"
 	// DriftStateUnknown 表示当前不能证明一致。
 	DriftStateUnknown = "unknown"
 	// DriftStateMismatch 表示读到的摘要与期望不同。

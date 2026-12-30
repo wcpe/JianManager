@@ -15,7 +15,8 @@ import {
   DialogTitle,
 } from '@jianmanager/ui/components/dialog'
 import { cn } from '@jianmanager/ui'
-import type { InstanceBatchAction } from '@/lib/instances/instance-batch'
+import { scrollableDialogContentClass, ScrollableDialogBody } from '@jianmanager/ui/components/scrollable-dialog'
+import { canRunBatchAction, type InstanceBatchAction } from '@/lib/instances/instance-batch'
 import { isRollingActive } from '@/lib/instances/instance-rolling'
 import type { RollingControlAction, RollingCreatePayload, RollingOp } from '@/lib/instances/instance-rolling'
 import type { BatchSelectedInstance } from '@/components/views/instances/InstanceBatchBar'
@@ -55,35 +56,49 @@ export default function RollingBatchDialog({
 
   const [action, setAction] = useState<InstanceBatchAction>('restart')
   const [command, setCommand] = useState('')
-  const [batchSize, setBatchSize] = useState(5)
-  const [batchIntervalSec, setBatchIntervalSec] = useState(30)
+  const [size, setSize] = useState('5')
+  const [interval, setIntervalSeconds] = useState('30')
+  const [error, setError] = useState('')
+  const [keyword, setKeyword] = useState('')
   const [failFast, setFailFast] = useState(true)
   const [ratioPercent, setRatioPercent] = useState<number>(100)
 
+  const eligible = selected.filter(instance => canRunBatchAction(instance, action))
+  const validNumber = (value: string) => /^\d+$/.test(value) && Number.isSafeInteger(Number(value))
+  const invalidPolicy = !validNumber(size) || !validNumber(interval)
+  const confirmKeyword = t('instanceBatch.confirmKeyword', 'FORCE')
+  const blocked = submitting || !eligible.length || invalidPolicy ||
+    (action === 'command' && !command.trim()) || (action === 'kill' && keyword !== confirmKeyword)
+
   const submit = async () => {
+    if (blocked) return
     setSubmitting(true)
+    setError('')
     try {
       const op = await onCreate({
         action,
         // 目标经 filter（instanceIds）下发，而非 ids：后端灰度的 ratio 抽样仅在 filter 模式生效
         // （ids 模式为运维显式指定、不抽样）。若发 ids 又带 ratio，会静默退化为全量（安全方向反转）。
-        filter: { instanceIds: selected.map((s) => s.id) },
+        filter: { instanceIds: eligible.map((s) => s.id) },
         ...(action === 'command' ? { command } : {}),
-        batchSize: batchSize > 0 ? batchSize : 0,
-        batchIntervalSec: batchIntervalSec > 0 ? batchIntervalSec : 0,
+        batchSize: Number(size),
+        batchIntervalSec: Number(interval),
         failFast,
         // 100% 视作全量（ratio=0）；其余传入 (0,1) 触发灰度抽样。
         ratio: ratioPercent >= 100 ? 0 : ratioPercent / 100,
       })
       setOpId(op.id)
+    } catch (err) {
+      const message = (err as { response?: { data?: { message?: string } } })?.response?.data?.message
+      setError(message || t('rolling.createFailed'))
     } finally {
       setSubmitting(false)
     }
   }
 
   return (
-    <Dialog open onOpenChange={(next) => { if (!next) onClose() }}>
-      <DialogContent className="sm:max-w-lg">
+    <Dialog open onOpenChange={(next) => { if (!next && !submitting) onClose() }}>
+      <DialogContent className={`${scrollableDialogContentClass} sm:max-w-lg`}>
         <DialogHeader>
           <DialogTitle>{t('rolling.title')}</DialogTitle>
           <DialogDescription>
@@ -91,97 +106,114 @@ export default function RollingBatchDialog({
           </DialogDescription>
         </DialogHeader>
 
-        {opId ? (
-          progressSlot?.(opId)
-        ) : (
-          <div className="space-y-3">
-            <Field label={t('rolling.action')}>
-              {/* 动作是 5 项固定枚举，走组件库 Select（Radix）——统一触发器样式与键盘导航 */}
-              <Select value={action} onValueChange={(v) => setAction(v as InstanceBatchAction)}>
-                <SelectTrigger aria-label={t('rolling.action')} className="w-full" size="sm">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="restart">{t('instanceBatch.restart')}</SelectItem>
-                  <SelectItem value="start">{t('instanceBatch.start')}</SelectItem>
-                  <SelectItem value="stop">{t('instanceBatch.stop')}</SelectItem>
-                  <SelectItem value="kill">{t('instanceBatch.kill')}</SelectItem>
-                  <SelectItem value="command">{t('instanceBatch.command')}</SelectItem>
-                </SelectContent>
-              </Select>
-            </Field>
-
-            {action === 'command' && (
-              <Field label={t('rolling.command')}>
-                <Input
-                  aria-label={t('rolling.command')}
-                  className="h-8"
-                  value={command}
-                  onChange={(e) => setCommand(e.target.value)}
-                  placeholder={t('instanceBatch.commandPlaceholder')}
-                />
+        <ScrollableDialogBody>
+          {opId ? (
+            progressSlot?.(opId)
+          ) : (
+            <div className="space-y-3">
+              {eligible.length < selected.length && (
+                <p className="text-xs text-status-warning">{t('instanceBatch.skippedInactive', { count: selected.length - eligible.length })}</p>
+              )}
+              <Field label={t('rolling.action')}>
+                {/* 动作是 5 项固定枚举，走组件库 Select（Radix）——统一触发器样式与键盘导航 */}
+                <Select value={action} onValueChange={(v) => { setAction(v as InstanceBatchAction); setKeyword(''); setError('') }}>
+                  <SelectTrigger aria-label={t('rolling.action')} className="w-full" size="sm">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="restart">{t('instanceBatch.restart')}</SelectItem>
+                    <SelectItem value="start">{t('instanceBatch.start')}</SelectItem>
+                    <SelectItem value="stop">{t('instanceBatch.stop')}</SelectItem>
+                    <SelectItem value="kill">{t('instanceBatch.kill')}</SelectItem>
+                    <SelectItem value="command">{t('instanceBatch.command')}</SelectItem>
+                  </SelectContent>
+                </Select>
               </Field>
-            )}
 
-            <div className="grid grid-cols-2 gap-3">
-              <Field label={t('rolling.batchSize')}>
-                <Input
-                  aria-label={t('rolling.batchSize')}
-                  type="number"
-                  min={0}
-                  className="h-8"
-                  value={batchSize}
-                  onChange={(e) => setBatchSize(Number(e.target.value))}
-                />
-              </Field>
-              <Field label={t('rolling.batchInterval')}>
-                <Input
-                  aria-label={t('rolling.batchInterval')}
-                  type="number"
-                  min={0}
-                  className="h-8"
-                  value={batchIntervalSec}
-                  onChange={(e) => setBatchIntervalSec(Number(e.target.value))}
-                />
-              </Field>
-            </div>
+              {action === 'command' && (
+                <Field label={t('rolling.command')}>
+                  <Input
+                    aria-label={t('rolling.command')}
+                    className="h-8"
+                    value={command}
+                    onChange={(e) => setCommand(e.target.value)}
+                    placeholder={t('instanceBatch.commandPlaceholder')}
+                  />
+                </Field>
+              )}
 
-            <Field label={t('rolling.ratio')}>
-              <div className="flex flex-wrap gap-1">
-                {RATIO_PRESETS.map((p) => (
-                  // 比例胶囊是「描边 + 半透明填充」的开关片，选中态靠 border-primary/bg-primary/10 表达；
-                  // 若换用 outline 变体会引入阴影与 hover 底色，改变观感，故取 invisible + auto 保原样式。
-                  <Button
-                    key={p}
-                    type="button"
-                    variant="invisible"
-                    size="auto"
-                    aria-pressed={ratioPercent === p}
-                    onClick={() => setRatioPercent(p)}
-                    className={cn(
-                      'rounded-full border px-2.5 py-1 text-xs transition-colors',
-                      ratioPercent === p ? 'border-primary bg-primary/10 font-semibold text-primary' : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
-                    )}
-                  >
-                    {p === 100 ? t('rolling.ratioAll') : `${p}%`}
-                  </Button>
-                ))}
+              <div className="grid grid-cols-2 gap-3">
+                <Field label={t('rolling.batchSize')}>
+                  <Input
+                    aria-label={t('rolling.batchSize')}
+                    type="number"
+                    min={0}
+                    className="h-8"
+                    value={size}
+                    aria-invalid={!validNumber(size)}
+                    onChange={(e) => setSize(e.target.value)}
+                  />
+                </Field>
+                <Field label={t('rolling.batchInterval')}>
+                  <Input
+                    aria-label={t('rolling.batchInterval')}
+                    type="number"
+                    min={0}
+                    className="h-8"
+                    value={interval}
+                    aria-invalid={!validNumber(interval)}
+                    onChange={(e) => setIntervalSeconds(e.target.value)}
+                  />
+                </Field>
               </div>
-            </Field>
 
-            <label className="flex items-center gap-2 text-sm">
-              <Checkbox checked={failFast} onCheckedChange={(v) => setFailFast(v === true)} />
-              {t('rolling.failFast')}
-            </label>
-          </div>
-        )}
+              {invalidPolicy && <p className="text-xs text-status-danger">{t('rolling.invalidPolicy')}</p>}
+              <Field label={t('rolling.ratio')}>
+                <div className="flex flex-wrap gap-1">
+                  {RATIO_PRESETS.map((p) => (
+                    // 比例胶囊是「描边 + 半透明填充」的开关片，选中态靠 border-primary/bg-primary/10 表达；
+                    // 若换用 outline 变体会引入阴影与 hover 底色，改变观感，故取 invisible + auto 保原样式。
+                    <Button
+                      key={p}
+                      type="button"
+                      variant="invisible"
+                      size="auto"
+                      aria-pressed={ratioPercent === p}
+                      onClick={() => setRatioPercent(p)}
+                      className={cn(
+                        'rounded-full border px-2.5 py-1 text-xs transition-colors',
+                        ratioPercent === p ? 'border-primary bg-primary/10 font-semibold text-primary' : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
+                      )}
+                    >
+                      {p === 100 ? t('rolling.ratioAll') : `${p}%`}
+                    </Button>
+                  ))}
+                </div>
+              </Field>
+
+              <label className="flex items-center gap-2 text-sm">
+                <Checkbox aria-label={t('rolling.failFast')} checked={failFast} onCheckedChange={(v) => setFailFast(v === true)} />
+                {t('rolling.failFast')}
+              </label>
+              {action === 'kill' && (
+                <div className="space-y-1">
+                  <p className="text-sm text-status-danger">{t('instanceBatch.confirmKillDesc', { count: eligible.length })}</p>
+                  <Field label={t('instanceBatch.confirmKillTypeHint', { keyword: confirmKeyword })}>
+                    <Input value={keyword} placeholder={confirmKeyword} onChange={event => setKeyword(event.target.value)} />
+                  </Field>
+                </div>
+              )}
+              {error && <p role="alert" className="break-words text-sm text-status-danger">{error}</p>}
+            </div>
+          )}
+        </ScrollableDialogBody>
 
         <DialogFooter>
-          <Button variant="outline" onClick={onClose}>
+          <Button variant="outline" onClick={onClose} disabled={submitting}>
             {opId ? t('rolling.close') : t('common.cancel')}
           </Button>
           {!opId && (
-            <Button onClick={submit} disabled={submitting || selected.length === 0 || (action === 'command' && command.trim() === '')}>
+            <Button onClick={submit} variant={action === 'kill' ? 'destructive' : 'default'} disabled={blocked}>
               {submitting ? t('rolling.starting') : t('rolling.start')}
             </Button>
           )}
@@ -212,7 +244,7 @@ export function RollingProgress({
       <div className="flex items-center gap-2">
         <StatusBadge level={rollingStateLevel(op.state)} label={t(`rolling.state.${op.state}`)} />
         <span className="text-xs text-muted-foreground">
-          {t('rolling.opSummary', { action: op.action, batches: totalBatches(op), batchSize: op.batchSize })}
+          {t('rolling.opSummary', { action: t('instanceBatch.' + op.action, op.action), batches: totalBatches(op), batchSize: op.batchSize || op.requested })}
         </span>
       </div>
 

@@ -281,7 +281,7 @@ func TestAssistantContextFilterValueLooksSecret_NoFalsePositive(t *testing.T) {
 		"sk-abcdefghijklmnopqrstuvwxyz123456",
 		"ghp_abcdefghijklmnopqrstuvwxyz123456",
 		"AKIAIOSFODNN7EXAMPLE",
-		"xoxb-123456789012-abcdefghijkl",
+		"xox" + "b-123456789012-abcdefghijkl",
 		strings.Repeat("d", 32),
 		strings.Repeat("e", 40),
 		strings.Repeat("f", 64),

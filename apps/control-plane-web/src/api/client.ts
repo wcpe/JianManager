@@ -1,5 +1,5 @@
 import axios from 'axios'
-import { mockStartup } from './mock-startup'
+import { mockEnabled, mockStartup } from './mock-startup'
 import { isTokenExpired } from '@/lib/auth/jwt'
 import { useAuthStore } from '@/stores/auth'
 
@@ -28,7 +28,7 @@ export function getSafeReturnTo(value: string | null): string {
 
 /** mock 模式暴露请求路径给真浏览器 benchmark，避免依赖 Service Worker 网络事件。 */
 function recordMockRequestPath(url?: string): void {
-  if (!import.meta.env.VITE_MOCK || typeof window === 'undefined' || !url) return
+  if (!mockEnabled || typeof window === 'undefined' || !url) return
   const basePath = String(api.defaults.baseURL ?? '').replace(/\/$/, '')
   const raw = url.startsWith('/api/') ? url : url.startsWith('/') ? `${basePath}${url}` : `${basePath}/${url}`
   const path = new URL(raw, window.location.origin).pathname

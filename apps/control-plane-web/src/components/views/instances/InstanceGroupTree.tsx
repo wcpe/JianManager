@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ChevronDown, ChevronRight, FolderPlus, FolderTree, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useVirtualRows } from '@/lib/shared/virtual-list'
+import DangerConfirm from '@/components/views/common/DangerConfirm'
 import { Button } from '@jianmanager/ui/components/button'
 import { Input } from '@jianmanager/ui/components/input'
 import {
@@ -28,7 +29,7 @@ export const INSTANCE_DND_MIME = 'application/x-jm-instances'
  * 把呼吸空间折进行盒——行盒用本常量显式定高，「声明值 = 真实值」由构造保证。
  * 同一取舍见 `views/networks/NetworksPageView.tsx`。
  */
-const GROUP_TREE_ROW_HEIGHT = 34
+const GROUP_TREE_ROW_HEIGHT = 40
 
 /** 提示通道：视图算好文案交外壳展示（本包不弹 toast）。 */
 export type GroupTreeNotice = (kind: 'success' | 'error', message: string) => void
@@ -102,6 +103,7 @@ export function InstanceGroupTree({
     | null
   >(null)
   const [name, setName] = useState('')
+  const [deleting, setDeleting] = useState<InstanceGroupNode | null>(null)
   // 拖拽悬停高亮的组 id（拖实例经过时反馈可放置）。
   const [dropTarget, setDropTarget] = useState<number | null>(null)
   const [query, setQuery] = useState('')
@@ -139,7 +141,7 @@ export function InstanceGroupTree({
 
   const submitDialog = async () => {
     const trimmed = name.trim()
-    if (!trimmed || !dialog) return
+    if (!trimmed || !dialog || submitting) return
     setSubmitting(true)
     try {
       if (dialog.mode === 'create-root') {
@@ -158,6 +160,8 @@ export function InstanceGroupTree({
   }
 
   const handleDelete = async (node: InstanceGroupNode) => {
+    if (submitting) return
+    setSubmitting(true)
     try {
       await onDelete(node.id)
       if (selectedGroupId === node.id) onSelect(null)
@@ -165,6 +169,9 @@ export function InstanceGroupTree({
     } catch {
       // 非空组后端返回 409 INSTANCE_GROUP_NOT_EMPTY：提示先清空，不级联删（验收 §5）。
       notify('error', t('instanceGroups.deleteNotEmpty'))
+    } finally {
+      setSubmitting(false)
+      setDeleting(null)
     }
   }
 
@@ -193,7 +200,7 @@ export function InstanceGroupTree({
           <FolderTree className="size-4 text-primary" />
           {t('instanceGroups.treeTitle')}
         </div>
-        <Button variant="outline" size="xs" onClick={openCreateRoot}>
+        <Button variant="outline" size="sm" className="h-9" onClick={openCreateRoot}>
           <FolderPlus className="size-3.5" /> {t('instanceGroups.newRoot')}
         </Button>
       </div>
@@ -203,7 +210,7 @@ export function InstanceGroupTree({
           onChange={(e) => setQuery(e.target.value)}
           placeholder={t('instanceGroups.searchPlaceholder')}
           aria-label={t('instanceGroups.searchLabel')}
-          className="h-8"
+          className="h-9"
         />
       </div>
 
@@ -257,7 +264,7 @@ export function InstanceGroupTree({
                 onToggle={() => onToggleCollapsed(groupBranchKey(row.id))}
                 onCreateChild={() => openCreateChild(row)}
                 onRename={() => openRename(row)}
-                onDelete={() => void handleDelete(row)}
+                onDelete={() => setDeleting(row)}
                 onDragEnter={() => setDropTarget(row.id)}
                 onDragLeaveTarget={() => setDropTarget((cur) => (cur === row.id ? null : cur))}
                 onDropInstances={(ids) => void handleDropInstances(row.id, ids)}
@@ -268,7 +275,16 @@ export function InstanceGroupTree({
         )}
       </div>
 
-      <Dialog open={dialog !== null} onOpenChange={(o) => !o && setDialog(null)}>
+      <DangerConfirm
+        open={!!deleting}
+        title={t('instanceGroups.deleteConfirm', { name: deleting?.name ?? '' })}
+        description={t('instanceGroups.deleteNote')}
+        confirmLabel={t('common.delete')}
+        pending={submitting}
+        onCancel={() => { if (!submitting) setDeleting(null) }}
+        onConfirm={() => { if (deleting) void handleDelete(deleting) }}
+      />
+      <Dialog open={dialog !== null} onOpenChange={(o) => !o && !submitting && setDialog(null)}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>{dialogTitle}</DialogTitle>
@@ -279,7 +295,7 @@ export function InstanceGroupTree({
             onChange={(e) => setName(e.target.value)}
             placeholder={t('instanceGroups.namePlaceholder')}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') void submitDialog()
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) void submitDialog()
             }}
             maxLength={128}
           />
@@ -363,7 +379,7 @@ function GroupRow({
         selected ? 'bg-accent' : 'hover:bg-accent/50',
         isDropTarget && 'ring-2 ring-primary ring-inset',
       )}
-      style={{ paddingLeft: row.depth * 14, height: GROUP_TREE_ROW_HEIGHT }}
+      style={{ paddingLeft: Math.min(row.depth, 4) * 12, height: GROUP_TREE_ROW_HEIGHT }}
       onKeyDown={handleKeyDown}
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes(INSTANCE_DND_MIME)) {
@@ -409,7 +425,7 @@ function GroupRow({
       </Button>
       {/* hover 操作：建子组 / 改名 / 删。原样式宽度只有 px-1（约 20px），
           用 icon-xs 会撑到 24px 推开树行，故一律 invisible + auto 保住原占位。 */}
-      <div className="flex shrink-0 items-center opacity-0 transition-opacity group-hover:opacity-100">
+      <div className="flex shrink-0 items-center [&_button]:grid [&_button]:size-9 [&_button]:place-items-center [&_button]:rounded-md [&_button:hover]:bg-accent">
         <Button
           type="button"
           variant="invisible"

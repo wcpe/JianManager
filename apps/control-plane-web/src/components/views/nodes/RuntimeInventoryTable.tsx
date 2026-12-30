@@ -100,12 +100,12 @@ export function RuntimeInventoryTable({
   return (
     <div className="space-y-2" data-testid="runtime-inventory">
       {/* 工具条：搜索 + 新增入口。类型/来源 chips 在下一行，因为这一行已经有两颗按钮。 */}
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2 max-md:[&_button]:min-h-9 max-md:[&_button]:flex-1">
         <Input
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder={t('nodes.jdkSearchPlaceholder', '搜索厂商 / 版本 / 路径')}
-          className="h-8 min-w-0 flex-1"
+          className="h-9 min-w-0 flex-1 max-md:basis-full"
           aria-label={t('nodes.jdkSearchPlaceholder', '搜索厂商 / 版本 / 路径')}
         />
         <Button variant="outline" size="sm" onClick={onOpenScan} data-testid="runtime-open-scan">
@@ -158,10 +158,10 @@ export function RuntimeInventoryTable({
         <Table
           appearance="refined"
           containerClassName="rounded-md border"
-          className="min-w-[720px] text-sm"
+          className="text-sm max-lg:block lg:min-w-[650px]"
           data-testid="runtime-inventory-table"
         >
-          <TableHeader>
+          <TableHeader className="max-lg:hidden">
             <TableRow className="text-[11px]">
               <TableHead className="px-2.5 py-1.5 text-left font-medium">{t('nodes.runtime.col.type', '类型')}</TableHead>
               <TableHead className="px-2.5 py-1.5 text-left font-medium">{t('nodes.runtime.col.name', '名称')}</TableHead>
@@ -172,7 +172,7 @@ export function RuntimeInventoryTable({
               <TableHead className="w-8 px-1 py-1.5" />
             </TableRow>
           </TableHeader>
-          <TableBody>
+          <TableBody className="max-lg:grid max-lg:divide-y">
               {shown.map((row) => (
                 /*
                   每一行都可右键操作（与「⋯」菜单同一套动作）。
@@ -188,14 +188,14 @@ export function RuntimeInventoryTable({
                   onDelete={onDelete}
                   onCopyPath={onCopyPath}
                 >
-                <TableRow className="hover:bg-muted/30" data-testid={`runtime-row-${row.key}`}>
-                  <TableCell className="px-2.5 py-1.5">
+                <TableRow className="hover:bg-muted/30 max-lg:grid max-lg:min-w-0 max-lg:grid-cols-[1fr_auto_2.25rem] max-lg:items-center max-lg:gap-x-2 max-lg:gap-y-1 max-lg:p-2 max-lg:[&_td]:block max-lg:[&_td]:min-w-0 max-lg:[&_td]:border-0 max-lg:[&_td]:p-0" data-testid={`runtime-row-${row.key}`}>
+                  <TableCell className="px-2.5 py-1.5 max-lg:!hidden">
                     <span className="inline-flex items-center gap-1.5">
                       <TypeIcon type={row.type} className="size-3.5 text-muted-foreground" />
                       <span className="text-xs">{RUNTIME_TYPE_LABEL[row.type] ?? row.type}</span>
                     </span>
                   </TableCell>
-                  <TableCell className="px-2.5 py-1.5">
+                  <TableCell className="px-2.5 py-1.5 max-lg:col-start-1 max-lg:row-start-1 max-lg:truncate">
                     <span className="font-medium">{row.name}</span>
                     {row.type === 'jdk' && (
                       <Badge variant="secondary" className="ml-1.5 bg-accent px-1.5 py-0 text-[10px] font-medium text-primary">
@@ -203,10 +203,10 @@ export function RuntimeInventoryTable({
                       </Badge>
                     )}
                   </TableCell>
-                  <TableCell className="px-2.5 py-1.5 text-xs text-muted-foreground tabular-nums">
+                  <TableCell className="px-2.5 py-1.5 text-xs text-muted-foreground tabular-nums max-lg:col-start-1 max-lg:row-start-2 max-lg:truncate">
                     {[row.version, row.arch].filter(Boolean).join(' · ') || '--'}
                   </TableCell>
-                  <TableCell className="px-2.5 py-1.5">
+                  <TableCell className="px-2.5 py-1.5 max-lg:col-start-2 max-lg:row-start-1">
                     {/* 来源用图标+文字，颜色区分托管/外部（与旧 JDK 面板的来源徽章同语义）。 */}
                     <span
                       className={cn(
@@ -218,13 +218,13 @@ export function RuntimeInventoryTable({
                       {row.managed ? t('nodes.jdkManaged', '托管') : t('nodes.jdkExternal', '外部')}
                     </span>
                   </TableCell>
-                  <TableCell className="px-2.5 py-1.5">
+                  <TableCell className="px-2.5 py-1.5 max-lg:col-span-2 max-lg:col-start-2 max-lg:row-start-2 max-lg:text-right">
                     <RefsCell row={row} />
                   </TableCell>
-                  <TableCell className="max-w-[220px] px-2.5 py-1.5">
+                  <TableCell className="px-2.5 py-1.5 max-lg:col-span-3 max-lg:row-start-3 lg:max-w-[180px] xl:max-w-[220px]">
                     <button
                       type="button"
-                      className="flex w-full items-center gap-1 truncate font-mono text-[11px] text-muted-foreground hover:text-foreground"
+                      className="flex w-full items-center gap-1 truncate max-lg:min-h-8 font-mono text-[11px] text-muted-foreground hover:text-foreground"
                       title={row.path}
                       onClick={() => onCopyPath(row.path)}
                     >
@@ -232,7 +232,7 @@ export function RuntimeInventoryTable({
                       <Copy className="size-3 shrink-0" />
                     </button>
                   </TableCell>
-                  <TableCell className="px-1 py-1.5">
+                  <TableCell className="px-1 py-1.5 max-lg:col-start-3 max-lg:row-start-1 max-lg:[&_button]:size-9">
                     <RowMenu row={row} onEdit={onEdit} onDelete={onDelete} />
                   </TableCell>
                 </TableRow>

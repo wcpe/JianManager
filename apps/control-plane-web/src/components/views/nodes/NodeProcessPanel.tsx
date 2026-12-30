@@ -70,6 +70,7 @@ export interface NodeProcessPanelProps {
   onKillTree: (row: ProcessTopItem) => void
   /** 正在处置的 PID（按钮转圈/禁用）。 */
   pendingPid?: number | null
+  canOperate?: boolean
 }
 
 /**
@@ -95,6 +96,7 @@ export function NodeProcessPanel({
   onTerminate,
   onKillTree,
   pendingPid,
+  canOperate = true,
 }: NodeProcessPanelProps) {
   const { t } = useTranslation()
 
@@ -112,8 +114,9 @@ export function NodeProcessPanel({
   return (
     <Panel
       title={t('nodes.processTitle')}
+      wrapActions
       actions={
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           {/* 排序维度决定「CPU 高的在前」还是「内存高的在前」，与后端同一套枚举。 */}
           <Segments aria-label={t('nodes.processSort')}>
             {(['cpu', 'memory', 'io'] as const).map((k) => (
@@ -122,14 +125,14 @@ export function NodeProcessPanel({
               </Segment>
             ))}
           </Segments>
-          <div className="relative">
+          <div className="relative min-w-0 flex-1 basis-48">
             <Search className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
             <Input
               value={query}
               onChange={(e) => onQueryChange(e.target.value)}
               placeholder={t('nodes.processSearch')}
               aria-label={t('nodes.processSearch')}
-              className="h-8 w-48 pl-7 text-xs"
+              className="h-9 w-full min-w-0 pl-7 text-xs sm:min-w-48"
             />
           </div>
         </div>
@@ -150,8 +153,8 @@ export function NodeProcessPanel({
           {rows.length === 0 ? t('nodes.processEmpty') : t('nodes.processNoMatch')}
         </p>
       ) : (
-        <Table>
-          <TableHeader>
+        <Table className="max-xl:block">
+          <TableHeader className="max-xl:hidden">
             <TableRow>
               <TableHead>{t('nodes.processCol')}</TableHead>
               <TableHead>{t('nodes.processInstance')}</TableHead>
@@ -162,7 +165,7 @@ export function NodeProcessPanel({
               <TableHead className="text-right">{t('common.actions')}</TableHead>
             </TableRow>
           </TableHeader>
-          <TableBody>
+          <TableBody className="max-xl:grid max-xl:gap-2">
             {filtered.map((row) => {
               const inst = instances.get(row.instanceId)
               const busy = pendingPid === row.pid
@@ -174,13 +177,13 @@ export function NodeProcessPanel({
                 <TableRow
                   key={`${row.instanceId}:${row.pid}`}
                   data-testid="node-process-row"
-                  className="cursor-pointer"
+                  className="cursor-pointer max-xl:grid max-xl:min-w-0 max-xl:grid-cols-2 max-xl:gap-1.5 max-xl:rounded-md max-xl:border max-xl:p-2 max-xl:[&_td]:block max-xl:[&_td]:h-auto max-xl:[&_td]:min-w-0 max-xl:[&_td]:border-0 max-xl:[&_td]:p-0"
                   onClick={() => onInspect(row)}
                 >
-                  <TableCell className="max-w-[22rem]">
+                  <TableCell className="xl:max-w-[22rem]">
                     <div className="flex items-baseline gap-1.5">
                       <span className="font-mono text-[11px] text-muted-foreground">{row.pid}</span>
-                      <span className="font-medium text-foreground">{row.name}</span>
+                      <span className="truncate font-medium text-foreground">{row.name}</span>
                     </div>
                     {/* 命令行摘要：分辨「同一个 java 起的哪个服」最直接的线索。 */}
                     <div className="truncate text-[10px] text-muted-foreground" title={row.commandSummary}>
@@ -190,7 +193,7 @@ export function NodeProcessPanel({
                   <TableCell>
                     <div className="flex items-center gap-1.5">
                       <span className="truncate text-xs text-foreground">
-                        {inst?.name ?? t('nodes.processInstanceUnknown', { uuid: row.instanceUuid.slice(0, 8) })}
+                        {inst?.name ?? t('nodes.processInstanceUnknown', { uuid: row.instanceUuid?.slice(0, 8) || `#${row.instanceId}` })}
                       </span>
                       {inst && inst.role !== 'backend' && (
                         <Badge variant="outline" className="h-4 px-1 text-[10px] text-muted-foreground">
@@ -204,29 +207,34 @@ export function NodeProcessPanel({
                       </div>
                     )}
                   </TableCell>
-                  <TableCell className="text-right tabular-nums">{row.cpuPercent.toFixed(1)}%</TableCell>
-                  <TableCell className="text-right tabular-nums">{formatFileSize(row.rssBytes)}</TableCell>
-                  <TableCell className="text-right tabular-nums text-xs text-muted-foreground">
+                  <TableCell className="text-right tabular-nums max-xl:text-left"><span className="text-xs text-muted-foreground xl:hidden">CPU </span>{row.cpuPercent.toFixed(1)}%</TableCell>
+                  <TableCell className="text-right tabular-nums max-xl:text-left"><span className="text-xs text-muted-foreground xl:hidden">{t('nodes.memory')} </span>{formatFileSize(row.rssBytes)}</TableCell>
+                  <TableCell className="text-right tabular-nums text-xs text-muted-foreground max-xl:col-span-2 max-xl:truncate max-xl:text-left">
+                    <span className="xl:hidden">I/O </span>
                     {formatFileSize(row.readBytesPerSec)}/s · {formatFileSize(row.writeBytesPerSec)}/s
                   </TableCell>
-                  <TableCell className="font-mono text-[11px] text-muted-foreground">{row.user || '--'}</TableCell>
-                  <TableCell className="text-right">
-                    <div className="flex items-center justify-end gap-1" onClick={(e) => e.stopPropagation()}>
+                  <TableCell className="font-mono text-[11px] text-muted-foreground max-xl:col-span-2 max-xl:truncate">{row.user || '--'}</TableCell>
+                  <TableCell className="text-right max-xl:col-span-2">
+                    <div className="flex flex-wrap items-center justify-end gap-1 max-xl:justify-between max-xl:[&_button]:min-h-9" onClick={(e) => e.stopPropagation()}>
                       <Button variant="ghost" size="xs" onClick={() => onInspect(row)}>
                         {t('common.details')}
                       </Button>
-                      <Button variant="outline" size="xs" disabled={busy} onClick={() => onTerminate(row)}>
-                        {t('monitor.processTerminate')}
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        disabled={busy}
-                        className="text-destructive"
-                        onClick={() => onKillTree(row)}
-                      >
-                        {t('monitor.processKillTree')}
-                      </Button>
+                      {canOperate && (
+                        <>
+                          <Button variant="outline" size="xs" disabled={busy} onClick={() => onTerminate(row)}>
+                            {t('monitor.processTerminate')}
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            disabled={busy}
+                            className="text-destructive"
+                            onClick={() => onKillTree(row)}
+                          >
+                            {t('monitor.processKillTree')}
+                          </Button>
+                        </>
+                      )}
                     </div>
                   </TableCell>
                 </TableRow>
@@ -285,6 +293,7 @@ export interface NodeProcessDetailDialogProps {
   isError?: boolean
   /** 处置在途。 */
   pending?: boolean
+  canOperate?: boolean
   onAction: (action: ManagedProcessAction) => void
   /** 该进程所属实例名（详情里也有一份，这里用于标题兜底）。 */
   fallbackName?: string
@@ -294,7 +303,7 @@ export interface NodeProcessDetailDialogProps {
  * 进程详情：目标 + 祖先链 + 后代 + 诊断 + 窗口统计，并提供 PID 级处置。
  *
  * 与实例控制台的进程弹窗同源同语义（都用 `/metrics/processes/:pid/detail`）：
- * 根进程不允许 PID 级处置——那是实例级停止/重启该管的事，从进程这里杀根会绕过平台的生命周期。
+ * 处置根进程会导致实例退出，必须提示并二次确认。
  */
 export function NodeProcessDetailDialog({
   open,
@@ -304,6 +313,7 @@ export function NodeProcessDetailDialog({
   isError,
   pending,
   onAction,
+  canOperate = true,
   fallbackName,
 }: NodeProcessDetailDialogProps) {
   const { t } = useTranslation()
@@ -317,7 +327,7 @@ export function NodeProcessDetailDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl">
+      <DialogContent className="max-h-[90dvh] max-w-2xl overflow-y-auto [overflow-wrap:anywhere]">
         <DialogHeader>
           {/* 标题带图标 + 进程名：一打开就知道「点开的是哪个进程」，不用再扫字段。 */}
           <DialogTitle className="flex items-center gap-2">
@@ -347,11 +357,11 @@ export function NodeProcessDetailDialog({
         ) : isLoading || !detail || !target ? (
           <div className="space-y-2 py-2">
             <Skeleton className="h-4 w-56" />
-            <Skeleton className="h-4 w-72" />
-            <Skeleton className="h-4 w-64" />
+            <Skeleton className="h-4 w-72 max-w-full" />
+            <Skeleton className="h-4 w-64 max-w-full" />
           </div>
         ) : (
-          <div className="max-h-[65vh] space-y-3 overflow-auto pr-1">
+          <div className="space-y-3 pr-1">
             {/* 关键指标：CPU / 内存 / IO 加大加粗——排障先看这三个。 */}
             <div className="grid grid-cols-3 gap-2">
               <MetricTile
@@ -472,15 +482,17 @@ export function NodeProcessDetailDialog({
               </div>
             </section>
 
-            <div className="flex flex-wrap items-center justify-end gap-2 border-t pt-2">
-              <Button type="button" variant="outline" size="sm" disabled={pending} onClick={() => onAction('terminate')}>
-                {t('monitor.processTerminate')}
-              </Button>
-              <Button type="button" variant="destructive" size="sm" disabled={pending} onClick={() => onAction('kill_tree')}>
-                {t('monitor.processKillTree')}
-              </Button>
-            </div>
-            {isRoot && (
+            {canOperate && (
+              <div className="flex flex-wrap items-center justify-end gap-2 border-t pt-2">
+                <Button type="button" variant="outline" size="sm" disabled={pending} onClick={() => onAction('terminate')}>
+                  {t('monitor.processTerminate')}
+                </Button>
+                <Button type="button" variant="destructive" size="sm" disabled={pending} onClick={() => onAction('kill_tree')}>
+                  {t('monitor.processKillTree')}
+                </Button>
+              </div>
+            )}
+            {isRoot && canOperate && (
               <p className="flex items-start gap-1.5 text-[11px] text-status-warning">
                 <Info className="mt-0.5 size-3 shrink-0" aria-hidden />
                 {t('nodes.processRootKillHint')}

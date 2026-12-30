@@ -73,6 +73,15 @@ func crashSignal(info process.CrashInfo) string {
 	return ""
 }
 
+// crashTail 为内核证据保留最后一行，沿用崩溃快照的行数与字节上限。
+func crashTail(output []byte, info process.CrashInfo) string {
+	if info.OOMDetail != "" {
+		output = append(output[:len(output):len(output)], '\n')
+		output = append(output, info.OOMDetail...)
+	}
+	return crashreport.Tail(output, crashreport.DefaultTailLines, crashreport.DefaultTailBytes)
+}
+
 // main 是 Worker Node 入口。
 // 若以 `daemon` 子命令模式启动（由 daemonStrategy spawn），则运行 wrapper 而非 Worker 主进程。
 // 守护进程 Wrapper 模式。
@@ -1232,19 +1241,6 @@ func runWorker(ctx context.Context, shutdown context.CancelFunc) error {
 	// 终端环形缓冲的尾部输出（最后 200 行 / 64KB）组装为快照，异步经 gRPC 上报 CP
 	// 持久化。上报失败（网络 / 老 CP Unimplemented）记日志丢弃，不阻塞状态机。
 	crashReporter := crashreport.NewWithDialer(cpAddr, dialer)
-	manager.SetCrashHandler(func(instanceID string, info process.CrashInfo) {
-		crashReporter.Report(crashreport.Snapshot{
-			InstanceUUID: instanceID,
-			OccurredAt:   info.OccurredAt,
-			ExitCode:     info.ExitCode,
-			// docker 容器被 cgroup OOM killer 杀掉时，宿主侧拿不到信号，
-			// 用 "killed" 语义补齐（对齐 SIGKILL/137 口径），使 CP 的根因归类能判 oom；
-			// 非 OOM 情况沿用进程/容器给出的信号名。
-			Signal:     crashSignal(info),
-			DurationMs: info.DurationMs,
-			TailOutput: crashreport.Tail(terminalServer.BufferedOutput(instanceID), crashreport.DefaultTailLines, crashreport.DefaultTailBytes),
-		})
-	})
 
 	var regResult *register.Result
 	// identityForPersist 是当前节点身份的内存副本（心跳下发 WS 令牌密钥轮换时补写身份文件用）。
@@ -1343,6 +1339,19 @@ func runWorker(ctx context.Context, shutdown context.CancelFunc) error {
 
 	// 节点身份就绪后崩溃快照上报可用：两条注册路径（setup 首注册 / 常规注册）在此汇合。
 	crashReporter.SetIdentity(nodeUUID, regResult.NodeSecret)
+	manager.SetCrashHandler(func(instanceID string, info process.CrashInfo) {
+		crashReporter.Report(crashreport.Snapshot{
+			InstanceUUID: instanceID,
+			OccurredAt:   info.OccurredAt,
+			ExitCode:     info.ExitCode,
+			// docker 容器被 cgroup OOM killer 杀掉时，宿主侧拿不到信号，
+			// 用 "killed" 语义补齐（对齐 SIGKILL/137 口径），使 CP 的根因归类能判 oom；
+			// 非 OOM 情况沿用进程/容器给出的信号名。
+			Signal:     crashSignal(info),
+			DurationMs: info.DurationMs,
+			TailOutput: crashTail(terminalServer.BufferedOutput(instanceID), info),
+		})
+	})
 	// 孤儿处置审计上报（456）同样就绪：此后运行期扫描/接管兜底的处置动作可落 CP 审计库。
 	orphanAuditReporter.SetIdentity(nodeUUID, regResult.NodeSecret)
 
