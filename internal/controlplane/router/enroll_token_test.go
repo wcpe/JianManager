@@ -73,7 +73,7 @@ func TestEnrollToken_Issue_ReturnsPlaintextAndCommands(t *testing.T) {
 		t.Fatalf("响应应含 scriptBaseUrl，得到空")
 	}
 	linux, _ := resp["installCommandLinux"].(string)
-	if !strings.Contains(linux, plaintext) || !strings.Contains(linux, scriptBase+"/install-worker.sh") || !strings.Contains(linux, "--name edge-1") {
+	if !strings.Contains(linux, plaintext) || !strings.Contains(linux, scriptBase+"/install-worker.sh") || !strings.Contains(linux, "--name 'edge-1'") {
 		t.Fatalf("Linux 一键命令缺 token/脚本(基址)/节点名: %q", linux)
 	}
 	win, _ := resp["installCommandWindows"].(string)
@@ -257,5 +257,36 @@ func TestEnrollToken_ListAndRevoke(t *testing.T) {
 	delMissing := makeRequest(r, "DELETE", "/api/v1/nodes/enroll-tokens/99999", nil, token)
 	if delMissing.Code != http.StatusNotFound {
 		t.Fatalf("吊销不存在 token 应 404，得到 status=%d", delMissing.Code)
+	}
+}
+
+func TestEnrollToken_NodeNamesAndInvalidForm(t *testing.T) {
+	db := setupTestDB(t)
+	r := setupEnrollRouter(t, db)
+	admin := getAdminToken(t, r)
+	for _, payload := range []map[string]any{
+		{"nodeName": "示例\n节点"},
+		{"nodeName": strings.Repeat("节", 129)},
+		{"nodeName": "测试", "ttlMinutes": 1.5},
+	} {
+		if w := makeRequest(r, "POST", "/api/v1/nodes/enroll-token", payload, admin); w.Code != http.StatusBadRequest {
+			t.Fatalf("无效表单应返回 400，得到 %d", w.Code)
+		}
+	}
+	list := makeRequest(r, "GET", "/api/v1/nodes/enroll-tokens", nil, admin)
+	if list.Code != http.StatusOK || len(parseJSONArray(t, list)) != 0 {
+		t.Fatal("无效表单不应签发默认凭据")
+	}
+	name := "示例区 West 2"
+	res := makeRequest(r, "POST", "/api/v1/nodes/enroll-token", map[string]any{"nodeName": name, "ttlMinutes": 15}, admin)
+	if res.Code != http.StatusCreated {
+		t.Fatalf("签发失败 %d", res.Code)
+	}
+	fields := parseJSON(t, res)
+	for _, key := range []string{"installCommandLinux", "installCommandWindows"} {
+		command, _ := fields[key].(string)
+		if !strings.Contains(command, "'"+name+"'") {
+			t.Fatalf("%s 未保留节点名内的空格", key)
+		}
 	}
 }
