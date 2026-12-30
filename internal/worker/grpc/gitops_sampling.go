@@ -73,8 +73,8 @@ func (s *Server) SampleGitOpsConfig(ctx context.Context, req *workerpb.SampleGit
 	if inst.State != process.StateStopped && (inst.State != process.StateRunning || inst.StartedAt.IsZero()) {
 		return fail(sampleRestarted)
 	}
-	gen := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%d", sampleBootID, req.InstanceUuid, inst.WorkDir, inst.State, inst.StartedAt.UnixNano())))
-	out := &workerpb.SampleGitOpsConfigResponse{Generation: hex.EncodeToString(gen[:])}
+
+	out := &workerpb.SampleGitOpsConfigResponse{Generation: configGeneration(req.InstanceUuid, inst)}
 	if req.GenerationOnly {
 		return out, nil
 	}
@@ -355,4 +355,9 @@ func sampleWorld(text string) (string, bool) {
 		world = strings.ToLower(path.Base(value))
 	}
 	return world, true
+}
+
+func configGeneration(id string, inst process.ConfigSampleState) string {
+	gen := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%d", sampleBootID, id, inst.WorkDir, inst.State, inst.StartedAt.UnixNano())))
+	return hex.EncodeToString(gen[:])
 }

@@ -401,6 +401,8 @@ service WorkerService {
   rpc DeployVelocityProbe(DeployServerProbeRequest) returns (DeployServerProbeResponse);
   // ManageMcbot 核对节点原生 Bot 程序；更新时只接受上次检查确认的官方稳定版。
   rpc ManageMcbot(ManageMcbotRequest) returns (ManageMcbotResponse);
+  // 仅处理控制面解析后的明确插件目标。预览和采样不写盘，应用必须带回本代次逐文件凭据。
+  rpc ProcessGitOpsPlugins(PluginConfigRequest) returns (PluginConfigResponse);
 }
 
 // === 注册 ===
@@ -3416,4 +3418,35 @@ message ManageMcbotResponse {
   bool update_available = 5;
   bool busy = 6;
   bool updated = 7;
+}
+
+// 插件配置的正文只从控制面下行。节点仅返回受管字段差异和摘要。
+message PluginConfigInput {
+  string path = 1;
+  bytes plan = 2;
+  string expected_snapshot = 3;
+}
+
+message PluginConfigRequest {
+  string instance_uuid = 1;
+  uint64 revision = 2;
+  repeated PluginConfigInput files = 3;
+  bool apply = 4;
+  string expected_generation = 5;
+}
+
+message PluginConfigReading {
+  string path = 1;
+  string sha256 = 2;
+  string snapshot = 3;
+  repeated string changed_fields = 4;
+}
+
+message PluginConfigResponse {
+  string generation = 1;
+  repeated PluginConfigReading files = 2;
+  string error_code = 3;
+  string backup_id = 4;
+  // 仅失败时指出请求中哪一项目标被拒绝，从零开始。
+  uint32 failed_index = 5;
 }
