@@ -17,6 +17,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
 	// M4：内嵌 IANA 时区库。`/metrics/players/trend` 的 `tz` 参数依赖
 	// `time.LoadLocation`，而官方容器镜像（alpine）不带 tzdata，systemd/裸机也可能缺
 	// /usr/share/zoneinfo —— 缺库时任何合法时区名都会解析失败。内嵌后跨部署形态一致。
@@ -908,7 +909,23 @@ func main() {
 	deliverySvc := service.NewDeliveryService(db, taskSvc, approvalSvc)
 	deliverySvc.SetDevMode(cfg.Server.DevMode)
 	deliverySvc.SetAudit(auditSvc)
-	deliverySvc.SetFileAdapter(service.NewFileServiceDeliveryAdapter(fileSvc))
+	deliveryAdapter := service.NewFileServiceDeliveryAdapter(fileSvc)
+	// GitOps delivery uses the same activation policy as the regular config
+	// delivery service. The first integration mode is push_only, so test/dev
+	// files are written and read back without restarting a game process.
+	deliveryAdapter.SetActivationReceipt("disk_written_pending_restart")
+	deliveryAdapter.SetActivator(func(ctx context.Context, instanceID uint, path string) error {
+		var inst model.Instance
+		if err := db.WithContext(ctx).First(&inst, instanceID).Error; err != nil {
+			return err
+		}
+		out := configActivationSvc.Activate(&inst, &model.ConfigDeliveryOrder{ActivationMethod: model.ActivationPushOnly}, path)
+		if !out.Succeeded() {
+			return fmt.Errorf("配置已落盘但未完成生效: %s", out.Message)
+		}
+		return nil
+	})
+	deliverySvc.SetFileAdapter(deliveryAdapter)
 	// 清单只保存摘要，正文必须由来源服务显式提供；未接入来源时执行会诚实失败，不伪造落盘。
 	// 执行前目标漂移校验：批准的是「那一刻的那件事」，
 	// 从批准到执行之间目标被改过（改名 / 换节点 / 换二进制等都会推进 updated_at），
@@ -1247,6 +1264,11 @@ func main() {
 	gitOpsWorkspaceSvc := gitops.NewWorkspaceService(db).WithRemote(gitOpsSvc)
 	gitOpsImportDriftSvc := gitops.NewImportDriftService(db, gitOpsWorkspaceSvc, pool).WithGitReader(gitOpsSvc)
 	gitOpsManifestSvc := gitops.NewManifestService(db, gitOpsSvc, gitOpsWorkspaceSvc)
+	deliverySvc.SetDriftSampler(gitOpsImportDriftSvc.SampleDrift)
+	// GitOps 交付只从已验证清单绑定的不可变提交解析正文，禁止回读运行目录或接受客户端正文。
+	deliverySvc.SetContentResolver(func(ctx context.Context, manifestID string, targetID uint, path string) ([]byte, error) {
+		return gitOpsManifestSvc.ResolveContent(ctx, manifestID, targetID, path)
+	})
 	var topologyRelease *service.TopologyReleaseService
 	if len(cfg.Beacon.TopologyNamespaces) > 0 {
 		client, err := topology.NewClient(cfg.Beacon.Endpoint, cfg.Beacon.TopologyToken, outboundProvider.Client)

@@ -5,9 +5,10 @@ import (
 	"io"
 	"strings"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/controlplane/topology"
-	"gopkg.in/yaml.v3"
 )
 
 func releaseDigest(m model.ReleaseManifest, items []model.ReleaseManifestItem) (string, error) {
@@ -139,20 +140,23 @@ func validateTopologyInstances(declaration topology.Manifest, files map[string]s
 	if len(declaration.Spec.Servers) == 0 {
 		return nil
 	}
-	bindings := make(map[string]topology.InstanceBinding)
 	digests := make(map[string]string)
 	for _, item := range items {
-		if item.Kind == "config" && item.Source == "git" && strings.HasSuffix(item.Path, "/instance.yaml") {
+		// Identity entries come from the topology artifact lock. Config entries
+		// for instance.yaml may be projected to runtime paths, so use the lock
+		// path here to retain the frozen-source check.
+		if item.Source == "git" && (item.Kind == "instance_identity" || item.Kind == "config") && strings.HasSuffix(item.Path, "/instance.yaml") {
 			digests[item.Path] = item.Digest
 		}
 	}
+	bindings := make(map[string]topology.InstanceBinding)
 	for _, server := range declaration.Spec.Servers {
 		name := "environments/" + declaration.Metadata.Environment + "/instances/" + server.InstanceRef + "/instance.yaml"
 		text, ok := files[name]
 		if !ok {
 			return ErrTopologyInvalid
 		}
-		if ManifestDigest([]byte(text)) != digests[name] {
+		if expected := digests[name]; expected == "" || ManifestDigest([]byte(text)) != expected {
 			return ErrInputChanged
 		}
 		var instance topologyInstance
