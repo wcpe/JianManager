@@ -1683,10 +1683,12 @@ func (s *InstanceService) killInternal(id, expectedNodeID uint) error {
 		return ErrAgentForbidden
 	}
 
-	// 强制终止是逃生通道：从任意状态（含 RUNNING / STARTING）直接置 STOPPED，绕过状态机校验。
-	// 修 BUG——强杀原走 transition，RUNNING→STOPPED 不在 validTransitions（须经 STOPPING）被「无效的状态转换」
-	// 拦下，导致卡在 RUNNING/STARTING 的实例无法强停。validTransitions 仅约束正常生命周期，强杀不受其限。
-	if err := beginLifecycle(s.db, instance, model.InstanceStatusStopped, 0); err != nil {
+	// 强制终止仍允许打断卡住的启动或停止，但受理不等于进程已退出。
+	// 在回执到达前保护 STOPPING，失败沿用同一条节点状态复核路径。
+	if instance.Status == model.InstanceStatusDamaged {
+		return ErrInvalidTransition
+	}
+	if err := beginLifecycle(s.db, instance, model.InstanceStatusStopping, delegateRPCTimeout("kill", 0)); err != nil {
 		return err
 	}
 
@@ -2456,7 +2458,11 @@ func (s *InstanceService) delegateToWorker(instance *model.Instance, action stri
 		return
 	}
 
-	if resp != nil && !resp.Success {
+	if resp == nil {
+		reconcileLifecycleObservation(s.db, client.Worker, &observed, "Worker 未返回操作回执")
+		return
+	}
+	if !resp.Success {
 		slog.Error("Worker 操作未成功", "action", action, "instanceId", instance.UUID, "error", resp.Error)
 		reconcileLifecycleFailure(s.db, client.Worker, &observed, action, resp.Error)
 		return

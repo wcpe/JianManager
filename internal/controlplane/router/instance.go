@@ -606,7 +606,7 @@ func (h *InstanceHandler) Kill(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"message": "已终止"})
+	c.JSON(http.StatusOK, gin.H{"message": "强制终止中"})
 }
 
 // AdoptRuntime 接管实例工作目录下的外来活进程。
