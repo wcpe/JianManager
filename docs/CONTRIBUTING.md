@@ -122,10 +122,13 @@ await page.evaluate(() => new Promise((res) => {
 
 ```bash
 node --test scripts/release-metadata.test.mjs scripts/typescript7-compat.test.mjs scripts/gen-licenses.test.mjs
+node scripts/gen-licenses.mjs --check
 # 规则单测使用内存对象。独立的配置检查依赖 PyYAML。
-python3 -B -m unittest discover -s scripts -p test_workflow_contract.py
+python3 -B -m unittest discover -s scripts -p 'test_*.py'
 python3 scripts/workflow_contract.py
 ```
+
+依赖或发行入口变化后，先安装锁定的 pnpm 依赖，再用完整 JDK 21 和 Go 运行 `node scripts/gen-licenses.mjs`，将更新的清单一并提交。检查模式只验证清单，不改写文件。Go 范围以各平台交付入口的依赖并集为准，任一平台解析失败都会中止检查。发布任务在执行带 CFR 的 Go 测试前单独准备 JDK。
 
 完整版本生命周期仍以 [`.claude/rules/versioning.md`](../.claude/rules/versioning.md) 为准。
 
@@ -166,3 +169,15 @@ python3 scripts/workflow_contract.py
 - **凭据**：token / 密码 / 私钥一律不进仓库，配置里只留 `${ENV_VAR}` 引用（见 `configs/*.yml` 的既有写法）；`.env`、证书、密钥库由 `.gitignore` 拦截，需要给他人看结构时补 `*.example` 占位。
 - **过程产物**：临时脚本、探针、验收日志、扫描报告一律放 `.tmp/`（已被忽略、不入库），不要散落在仓库根或 `docs/`。
 - **提交前自查**：`git status` 看清将入库的文件；需要时手动跑一次隐私扫描（工作区 + 历史），确认无凭据 / PII / 内网信息后再提交。
+
+### 发行区间的历史夹具复核
+
+在完整的 Git 历史中，将 `PRIVACY_GUARD_SCAN` 指向本机 privacy-guard 的 `scan.py`，将 `PREVIOUS_TAG` 设为上个正式标签。
+
+```bash
+python3 scripts/release_privacy.py --scanner "$PRIVACY_GUARD_SCAN" --since "$PREVIOUS_TAG"
+```
+
+命令同时报告原始计数、已复核的历史测试夹具和剩余计数。只有原始提交、文件、行号、规则、指纹全部一致时，才单列已复核记录。新提交即使在同一位置重新引入相同内容也必须重新审查。工作树、暂存区和 PR 增量仍直接用 privacy-guard 检查。
+
+默认达到 major 即返回非零。单独验收 critical 时追加 `--fail-on critical`，其余级别仍计数。退出码 2 表示还有待处理的 critical，1 表示命中其他设定阈值，3 表示检查未能完成。勿将仅通过 critical 检查写成全部级别通过。

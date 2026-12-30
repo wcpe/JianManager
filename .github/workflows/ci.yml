@@ -568,7 +568,7 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/jm-workflow"
           py="$RUNNER_TEMP/jm-workflow/bin/python"
           "$py" -m pip install --quiet -r scripts/requirements-ci.txt
-          "$py" -B -m unittest discover -s scripts -p test_workflow_contract.py
+          "$py" -B -m unittest discover -s scripts -p 'test_*.py'
           "$py" scripts/workflow_contract.py
 
       # 在独立进程中观察真实的启动、停止、PID 复用与日志轮转。
