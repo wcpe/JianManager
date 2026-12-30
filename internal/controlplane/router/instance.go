@@ -494,6 +494,10 @@ func (h *InstanceHandler) Delete(c *gin.Context) {
 	}
 
 	if err := h.instanceSvc.Delete(id); err != nil {
+		if errors.Is(err, service.ErrProvisionInFlight) {
+			c.JSON(http.StatusConflict, gin.H{"error": "PROVISION_PENDING", "message": err.Error()})
+			return
+		}
 		if errors.Is(err, service.ErrImportPending) {
 			c.JSON(http.StatusConflict, gin.H{"error": "IMPORT_PENDING", "message": err.Error()})
 			return

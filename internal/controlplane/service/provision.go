@@ -255,7 +255,9 @@ func (p *ProvisionService) ProvisionServerAsyncWithBaseURL(ctx context.Context, 
 		return probeVersion, nil
 	})
 	if taskID == "" {
-		return inst, "", fmt.Errorf("登记搭建任务失败")
+		err := errors.New("登记搭建任务失败")
+		markProvisionFailed(p.db, inst.ID, err)
+		return inst, "", err
 	}
 	return inst, taskID, nil
 }
@@ -269,6 +271,41 @@ func (p *ProvisionService) InstanceRoleFor(id uint) (model.InstanceRole, error) 
 	return inst.Role, nil
 }
 
+// ErrProvisionInFlight 在重建或删除可能与目录写入冲突时返回，避免发出第二次覆盖操作。
+var ErrProvisionInFlight = errors.New("实例正在搭建或重建，请等待任务结束后再操作")
+
+var provisionTaskKinds = []string{model.TaskKindProvision, model.TaskKindBinaryProvision}
+
+func activeProvisions(db *gorm.DB) *gorm.DB {
+	return db.Model(&model.Task{}).Where("kind IN ? AND instance_id <> 0 AND state IN ?", provisionTaskKinds,
+		[]model.TaskState{model.TaskStatePending, model.TaskStateRunning})
+}
+
+func ensureProvisionIdle(db *gorm.DB, id uint) error {
+	var count int64
+	if err := activeProvisions(db).Where("instance_id = ?", id).Count(&count).Error; err != nil {
+		return fmt.Errorf("核对搭建任务失败: %w", err)
+	}
+	if count > 0 {
+		return ErrProvisionInFlight
+	}
+	return nil
+}
+
+// RecoverInterruptedProvisions 仅在单控制面启动时调用。RunAsync 的执行体已消失，
+// 只收回仍带搭建标记的记录，不覆盖落库完成的实例，也不自动重放文件写入。
+func RecoverInterruptedProvisions(db *gorm.DB) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&model.Instance{}).
+			Where("provision_spec <> '' AND ((status = ? AND status_reason LIKE ?) OR (status = ? AND status_reason LIKE ?))",
+				model.InstanceStatusStopped, "搭建中：%", model.InstanceStatusDamaged, "重建中：%").
+			Updates(map[string]any{"status": model.InstanceStatusDamaged, "status_reason": "搭建未完成：面板重启，请核对目录后再重建"}).Error; err != nil {
+			return err
+		}
+		return activeProvisions(tx).Updates(map[string]any{"state": model.TaskStateFailed, "error": "INTERRUPTED"}).Error
+	})
+}
+
 // RebuildInstance 重建损毁实例：复用已存搭建参数（ProvisionSpec）重跑搭建到既有工作目录，
 // 无需重填。仅 DAMAGED 且有 ProvisionSpec 的实例可重建；成功→STOPPED，失败→仍 DAMAGED。
 // 起后台任务（任务中心可见进度），返回任务 ID。
@@ -278,6 +315,9 @@ func (p *ProvisionService) RebuildInstance(ctx context.Context, instanceID uint,
 
 // RebuildInstanceWithBaseURL 重建时沿用请求可见的 CP 公共基址，以便 Worker 拉取探针。
 func (p *ProvisionService) RebuildInstanceWithBaseURL(ctx context.Context, instanceID uint, createdBy uint, probeBaseURL string) (string, error) {
+	// 与删除串行到登记完成，后台的在途任务随后持有目录的使用权。
+	release := p.instance.acquireInstanceOperation(instanceID)
+	defer release()
 	var inst model.Instance
 	if err := p.db.First(&inst, instanceID).Error; err != nil {
 		return "", err
@@ -295,6 +335,9 @@ func (p *ProvisionService) RebuildInstanceWithBaseURL(ctx context.Context, insta
 	if p.tasks == nil {
 		return "", fmt.Errorf("重建需任务中心底座")
 	}
+	if err := ensureProvisionIdle(p.db, inst.ID); err != nil {
+		return "", err
+	}
 	// binary 实例走二进制重建：取件方式与 MC 核心完全不同，且不重解析核心版本。
 	if IsBinaryCore(req.CoreType) {
 		return p.rebuildBinaryInstance(ctx, &inst, req, createdBy, probeBaseURL)
@@ -311,7 +354,7 @@ func (p *ProvisionService) RebuildInstanceWithBaseURL(ctx context.Context, insta
 	taskID := p.tasks.RunAsync(RunSpec{
 		NodeID: inst.NodeID, InstanceID: inst.ID, Kind: model.TaskKindProvision, Title: title, CreatedBy: createdBy,
 	}, func(ctx context.Context, stage func(int, string)) (string, error) {
-		if err := p.provisionOnWorkerWithBaseURL(ctx, &instCopy, core, onlineMode, stage, probeBaseURL); err != nil {
+		if err := p.provisionOnWorkerWithPolicy(ctx, &instCopy, core, onlineMode, stage, probeBaseURL, installProbeRequested(req)); err != nil {
 			// 重建仍失败：保持 DAMAGED，只更新原因（用户可再次重建）。
 			_ = p.db.Model(&model.Instance{}).Where("id = ?", inst.ID).
 				Update("status_reason", "重建未完成："+err.Error()).Error
@@ -324,7 +367,9 @@ func (p *ProvisionService) RebuildInstanceWithBaseURL(ctx context.Context, insta
 		return "", nil
 	})
 	if taskID == "" {
-		return "", fmt.Errorf("登记重建任务失败")
+		err := errors.New("登记重建任务失败")
+		markProvisionFailed(p.db, inst.ID, err)
+		return "", err
 	}
 	return taskID, nil
 }
@@ -539,8 +584,8 @@ func (p *ProvisionService) provisionOnWorkerWithPolicy(ctx context.Context, inst
 	//     此前的做法是只告警继续，结果是「建服成功」但实例上没有探针、也永远接不进控制面，
 	//     用户只能从别的页面发现缺件。现在把错误带回任务终态与实例 statusReason。
 	//   - 显式 installProbe=false：用户要一台纯服，跳过并在结果里标注未安装。
-	stage(85, "部署监控探针 …")
 	if installProbe {
+		stage(85, "部署监控探针 …")
 		if err := p.deployServerProbe(ctx, inst, &node, probeBaseURL); err != nil {
 			return fmt.Errorf("部署 ServerProbe 探针失败: %w", err)
 		}

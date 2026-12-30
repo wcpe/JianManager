@@ -239,6 +239,8 @@ func (p *ProxyService) runProxyProvision(ctx context.Context, req ProvisionProxy
 // RebuildProxy 重建损毁代理实例：复用已存 ProvisionSpec + forwarding_secret 重跑代理搭建到既有
 // 工作目录，无需重填。仅 DAMAGED 且有 ProvisionSpec 的代理可重建；成功→STOPPED、失败→仍 DAMAGED。
 func (p *ProxyService) RebuildProxy(ctx context.Context, instanceID uint, createdBy uint) (string, error) {
+	release := p.instance.acquireInstanceOperation(instanceID)
+	defer release()
 	var inst model.Instance
 	if err := p.db.First(&inst, instanceID).Error; err != nil {
 		return "", err
@@ -255,6 +257,9 @@ func (p *ProxyService) RebuildProxy(ctx context.Context, instanceID uint, create
 	}
 	if p.tasks == nil {
 		return "", fmt.Errorf("重建需任务中心底座")
+	}
+	if err := ensureProvisionIdle(p.db, inst.ID); err != nil {
+		return "", err
 	}
 	core, err := p.core.ResolveBuild(ctx, req.ProxyType, req.Version, req.Build)
 	if err != nil {
@@ -276,7 +281,9 @@ func (p *ProxyService) RebuildProxy(ctx context.Context, instanceID uint, create
 		return p.runProxyRebuild(ctx, req, &backgroundInstance, secret, core, stage)
 	})
 	if taskID == "" {
-		return "", fmt.Errorf("登记重建任务失败")
+		err := fmt.Errorf("登记重建任务失败")
+		markProvisionFailed(p.db, inst.ID, err)
+		return "", err
 	}
 	return taskID, nil
 }

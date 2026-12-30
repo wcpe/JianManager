@@ -249,6 +249,9 @@ func main() {
 	if err := database.AutoMigrate(db); err != nil {
 		log.Fatalf("数据库迁移失败: %v", err)
 	}
+	if err := service.RecoverInterruptedProvisions(db); err != nil {
+		log.Fatalf("恢复未完成的搭建任务失败: %v", err)
+	}
 	if err := service.RecoverInterruptedImports(db); err != nil {
 		log.Fatalf("恢复未完成的导入任务失败: %v", err)
 	}

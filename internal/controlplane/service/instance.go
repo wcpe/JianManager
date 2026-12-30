@@ -1132,6 +1132,11 @@ func (s *InstanceService) deleteInternal(id, expectedNodeID uint) error {
 	if instance.ImportState == model.ImportStatePending {
 		return ErrImportPending
 	}
+	if instance.Status == model.InstanceStatusDamaged || instance.ProvisionSpec != "" || strings.HasPrefix(instance.StatusReason, "搭建中") {
+		if err := ensureProvisionIdle(s.db, id); err != nil {
+			return err
+		}
+	}
 	stoppedForDelete := false
 	switch instance.Status {
 	case model.InstanceStatusRunning, model.InstanceStatusStarting, model.InstanceStatusStopping:
