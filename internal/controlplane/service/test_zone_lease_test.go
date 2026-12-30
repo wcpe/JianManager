@@ -219,3 +219,35 @@ func TestTestLeaseTopologyAndLegacyApprovals(t *testing.T) {
 	_, err = s.beginApproved(ctx, &model.ApprovalTicket{TargetID: "8", TargetType: AgentResourceInstance, Action: "instance_batch", ApplicantKind: model.ApprovalApplicantAgent}, map[string]any{"ids": []uint{8, 1}})
 	require.ErrorIs(t, err, ErrTestLeaseRequired)
 }
+
+func TestTestLeaseExplicitNamespaceRequiresFullScope(t *testing.T) {
+	s, p := newTestLeaseDB(t)
+	p.ScopedNodeIDs = nil
+	p.ScopedInstanceIDs = []uint{1, 2}
+	ctx := context.Background()
+	for _, op := range []string{"status", "acquire"} {
+		_, err := s.Manage(ctx, p, op, TestLeaseInput{ID: 1, NamespaceWide: true})
+		require.ErrorIs(t, err, ErrAgentForbidden)
+	}
+	a, err := s.Manage(ctx, p, "acquire", TestLeaseInput{ID: 1})
+	require.NoError(t, err)
+	require.Equal(t, "one", a.Zone)
+}
+
+func TestTestLeaseWideRenewRechecksScopeButAllowsRelease(t *testing.T) {
+	s, p := newTestLeaseDB(t)
+	ctx := context.Background()
+	wide := TestLeaseInput{ID: 1, NamespaceWide: true}
+	grant, err := s.Manage(ctx, p, "acquire", wide)
+	require.NoError(t, err)
+	wide.Key = grant.Key
+	p.ScopedNodeIDs = nil
+	p.ScopedInstanceIDs = []uint{1, 2}
+	_, err = s.Manage(ctx, p, "renew", wide)
+	require.ErrorIs(t, err, ErrAgentForbidden)
+	_, err = s.Manage(ctx, p, "release", wide)
+	require.NoError(t, err)
+	active, err := s.Active(ctx)
+	require.NoError(t, err)
+	require.Empty(t, active)
+}

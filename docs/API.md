@@ -5005,7 +5005,7 @@ Agent Token V2 用 `instance.read` 查询，用 `instance.read` 和 `instance.li
 | 续期 | `test_lease_renew` | `POST /api/v1/agent/instances/:id/test-lease/renew` |
 | 释放 | `test_lease_release` | `POST /api/v1/agent/instances/:id/test-lease/release` |
 
-1. 传实例 `id`。默认锁定所在小区。共享入口自动覆盖整个命名空间。可显式传 `namespaceWide=true` 申请全区租约。HTTP 查询用查询参数，变更用 JSON。申请和续期的 `ttlSeconds` 范围 60–7200 秒，默认 1800 秒。
+1. 传实例 `id`。默认锁定所在小区。共享入口自动覆盖整个命名空间。可显式传 `namespaceWide=true` 申请全区租约。显式全区查询、申请和续期会核对环境内全部受管实例的相应权限，权限收窄后持有人仍可通过有权访问的原实例释放。HTTP 查询用查询参数，变更用 JSON。申请和续期的 `ttlSeconds` 范围 60–7200 秒，默认 1800 秒。
 2. 只有申请成功的响应带 `leaseKey`。同一令牌的其他会话无法从状态查询取得。MCP 变更传 `leaseKey`，HTTP 变更用请求头 `X-JM-Test-Lease`。上传签票和消费都校验，下载和普通状态查询不占用。保持会话私有，禁止写入仓库或日志。
 3. 续租和释放使用相同范围。到期或换手需重新申请，旧审批不能复用。管理员可以通过登录会话查询 `GET /api/v1/gitops/test-leases`，用 `POST /api/v1/gitops/test-leases/:id/revoke` 和 JSON 字段 `namespace` 回收指定租约。这里的 `id` 是公开的 `leaseId`。已有操作进行中时需等待完成。
 

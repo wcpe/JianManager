@@ -172,6 +172,28 @@ func leaseView(scope testScope, slots []model.TestZoneLease, now time.Time) Test
 	return v
 }
 
+// 显式申请全区时，单个实例的权限不能扩展到其他区。只读取归属和授权所需的列。
+func authorizeLeaseNamespace(db *gorm.DB, p *AgentPrincipal, ns, action string) error {
+	var instances []model.Instance
+	if err := db.Select("id", "node_id", "tags", "role", "name").Find(&instances).Error; err != nil {
+		return err
+	}
+	for _, inst := range instances {
+		scope, err := testScopeOf(inst)
+		if err != nil || scope.namespace != ns {
+			continue
+		}
+		target := AgentTrustedTarget{ResourceType: AgentResourceInstance, InstanceID: inst.ID, NodeID: inst.NodeID}
+		if _, err := Authorize(p, AgentActionTestLeaseStatus, target); err != nil {
+			return ErrAgentForbidden
+		}
+		if _, err := Authorize(p, action, target); err != nil {
+			return ErrAgentForbidden
+		}
+	}
+	return nil
+}
+
 func (s *TestLeaseService) Manage(ctx context.Context, p *AgentPrincipal, op string, in TestLeaseInput) (TestLeaseView, error) {
 	var out TestLeaseView
 	if p == nil || p.TokenID == 0 || p.PolicyVersion != AgentPolicyVersionV2 {
@@ -189,6 +211,11 @@ func (s *TestLeaseService) Manage(ctx context.Context, p *AgentPrincipal, op str
 		scope.zone = allTestZones
 	}
 	if op == "status" {
+		if in.NamespaceWide {
+			if err := authorizeLeaseNamespace(s.db.WithContext(ctx), p, scope.namespace, AgentActionTestLeaseStatus); err != nil {
+				return out, err
+			}
+		}
 		var slots []model.TestZoneLease
 		if err := s.db.WithContext(ctx).Where("namespace = ?", scope.namespace).Find(&slots).Error; err != nil {
 			return out, err
@@ -214,6 +241,11 @@ func (s *TestLeaseService) Manage(ctx context.Context, p *AgentPrincipal, op str
 	err = s.change(ctx, scope.namespace, func(tx *gorm.DB, slots []model.TestZoneLease, now time.Time) error {
 		if err := checkLockedScope(tx, p, action, in.ID, source); err != nil {
 			return err
+		}
+		if in.NamespaceWide && op != "release" {
+			if err := authorizeLeaseNamespace(tx, p, scope.namespace, action); err != nil {
+				return err
+			}
 		}
 		var current model.TestZoneLease
 		for _, slot := range slots {
