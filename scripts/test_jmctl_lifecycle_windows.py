@@ -24,6 +24,11 @@ class WindowsLifecycleTest(unittest.TestCase):
         with patch.object(script, "reserve_ports", return_value=(31101, 31102, 31103)):
             self.case = script.Lifecycle(Path(temp.name), "1.2.3", "1.2.4")
 
+    def test_random_logins_always_registered_for_redaction(self):
+        first, second = self.case.new_password(), self.case.new_password()
+        self.assertNotEqual(first, second)
+        self.assertTrue(all(value in self.case.secrets for value in (first, second)))
+
     def test_not_a_local_installer(self):
         argv = ["test", "--source", ".", "--upgrade-source", "."]
         with patch.dict(os.environ, {"GITHUB_ACTIONS": "false"}), patch("sys.argv", argv), \

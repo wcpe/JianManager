@@ -29,10 +29,6 @@ ROLES = ("control-plane", "worker", "jmctl")
 SERVICES = ("cp", "worker")
 
 
-def temporary_password():
-    return secrets.token_urlsafe(26) + "!4Aa"
-
-
 class CheckFailed(Exception):
     """Only pass non-sensitive diagnostics through this exception."""
 
@@ -329,11 +325,15 @@ class Lifecycle:
               "worker awaits enrollment")
         print("PASS file install, ACL rejection, SCM registration and recovery policy", flush=True)
 
+    def new_password(self):
+        value = secrets.token_urlsafe(26) + "!4Aa"
+        self.secrets.append(value)
+        return value
+
     def enroll(self):
         user = "test_" + secrets.token_hex(5)
-        initial, self.password = temporary_password(), temporary_password()
+        initial, self.password = self.new_password(), self.new_password()
         self.user = user
-        self.secrets.extend((initial, self.password))
         self.auth = self.api("/setup", {"username": user, "password": initial})["accessToken"]
         self.secrets.append(self.auth)
         check(not self.api("/setup/status")["setupRequired"], "initialized panel")
@@ -505,8 +505,7 @@ class Lifecycle:
         check(snapshot["fileCount"] >= 6, "configuration, database, keys and identity")
         # Make a real account change through the panel, then require the
         # original password and original node to work after restoring SQLite.
-        changed_password = temporary_password()
-        self.secrets.append(changed_password)
+        changed_password = self.new_password()
         self.jm("cp", "start")
         self.jm("cp", "reset-password", "--user", self.user, "--password-stdin",
                 stdin=changed_password + "\n")
