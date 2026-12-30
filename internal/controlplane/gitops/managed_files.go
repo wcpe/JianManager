@@ -94,12 +94,33 @@ func (s *ImportDriftService) AdoptManagedFile(ctx context.Context, ownerID, inst
 	if !source.Enabled || source.Revision == 0 || source.Revision != batch.BindingRevision || sourceCommit != source.Commit || !objectID.MatchString(source.Commit) || !objectID.MatchString(source.Tree) || s.gitReader == nil {
 		return zero, ErrSourceChanged
 	}
-	files, err := s.gitReader.ReadImportFiles(ctx, source, func(name string) bool { return name == entry.RepoPath })
+	var binding instanceImportBinding
+	var declaration string
+	if batch.SourceType == ImportSourceInstanceGit {
+		if batch.SourceCommit != source.Commit || batch.SourceTree != source.Tree || entry.Environment != batch.Environment || entry.SourceKind != ImportSourceInstanceGit {
+			return zero, ErrSourceChanged
+		}
+		binding, err = instanceBinding(s.db.WithContext(ctx), instanceID, false)
+		if err != nil || !binding.matchesEnvironment(batch.Environment) ||
+			entry.RepoPath != binding.root(batch.Environment)+"files/"+entry.TargetPath ||
+			(binding.Role == model.InstanceRoleProxy) != (entry.TargetPath == gitopsconfig.Velocity) {
+			return zero, ErrSourceChanged
+		}
+		declaration = binding.root(batch.Environment) + "instance.yaml"
+	} else if entry.TargetPath == gitopsconfig.Velocity {
+		return zero, ErrNotFound
+	}
+	files, err := s.gitReader.ReadImportFiles(ctx, source, func(name string) bool { return name == entry.RepoPath || declaration != "" && name == declaration })
 	if err != nil {
 		if errors.Is(err, ErrInvalidReference) {
 			return zero, ErrSensitivePath
 		}
 		return zero, err
+	}
+	if declaration != "" {
+		if err = binding.validate(batch.Environment, files[declaration]); err != nil {
+			return zero, err
+		}
 	}
 	text, ok := files[entry.RepoPath]
 	if !ok || importDigest(text) != entry.SourceHash {
@@ -112,32 +133,59 @@ func (s *ImportDriftService) AdoptManagedFile(ctx context.Context, ownerID, inst
 		SourceCommit: source.Commit, SourceTree: source.Tree, ExpectedHash: entry.SourceHash, CreatedBy: ownerID,
 	}
 	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if declaration != "" {
+			var latest model.GitOpsSource
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&latest, source.ID).Error; err != nil {
+				return err
+			}
+			if latest.GitOpsBinding != source.GitOpsBinding || latest.Commit != source.Commit || latest.Tree != source.Tree {
+				return ErrSourceChanged
+			}
+			cur, checkErr := instanceBinding(tx, instanceID, true)
+			if checkErr != nil || cur != binding {
+				return ErrSourceChanged
+			}
+		}
 		var current model.GitOpsManagedFile
-		err := tx.Where("instance_id = ? AND path = ?", instanceID, entry.TargetPath).First(&current).Error
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("instance_id = ? AND path = ?", instanceID, entry.TargetPath).First(&current).Error
 		switch {
 		case err == nil:
-			if current.BatchID == row.BatchID && current.EntryID == row.EntryID && current.SourceID == row.SourceID && current.SourceCommit == row.SourceCommit && current.ExpectedHash == row.ExpectedHash {
+			if current.SourceID != row.SourceID || current.BindingRevision != row.BindingRevision || current.RepoPath != row.RepoPath || current.Environment != row.Environment || current.ExpectedHash != row.ExpectedHash {
+				return ErrSourceChanged
+			}
+			if current.BatchID == row.BatchID && current.EntryID == row.EntryID && current.SourceCommit == row.SourceCommit && current.SourceTree == row.SourceTree {
 				row = current
 				return nil
 			}
-			return ErrSourceChanged
-		case !errors.Is(err, gorm.ErrRecordNotFound):
-			if managedTableMissing(err) {
-				return err
-			}
-			return err
-		}
-		if err := tx.Create(&row).Error; err != nil {
-			var duplicate model.GitOpsManagedFile
-			if tx.Where("instance_id = ? AND path = ?", instanceID, entry.TargetPath).First(&duplicate).Error == nil {
+			// 只接续同一实例、同一仓库绑定和同一正文。拓扑单独前进无需先撤管。
+			// 新批次仍须完成预览和确认，提交切换后重新采样。
+			if declaration == "" || current.SourceCommit == row.SourceCommit {
 				return ErrSourceChanged
 			}
+			var previous model.GitOpsImportBatch
+			if err := tx.Where("id = ? AND instance_id = ? AND source_type = ? AND state = ?", current.BatchID, instanceID, ImportSourceInstanceGit, ImportStateConfirmed).First(&previous).Error; err != nil || previous.SourceCommit != current.SourceCommit || previous.SourceTree != current.SourceTree {
+				return ErrSourceChanged
+			}
+			if err := importCAS(tx.Model(&current).Where("source_commit = ? AND entry_id = ?", current.SourceCommit, current.EntryID).
+				Updates(map[string]any{"batch_id": row.BatchID, "entry_id": row.EntryID, "source_commit": row.SourceCommit, "source_tree": row.SourceTree})); err != nil {
+				return err
+			}
+			row.ID, row.CreatedAt, row.CreatedBy = current.ID, current.CreatedAt, current.CreatedBy
+		case !errors.Is(err, gorm.ErrRecordNotFound):
 			return err
+		default:
+			if err := tx.Create(&row).Error; err != nil {
+				var duplicate model.GitOpsManagedFile
+				if tx.Where("instance_id = ? AND path = ?", instanceID, entry.TargetPath).First(&duplicate).Error == nil {
+					return ErrSourceChanged
+				}
+				return err
+			}
 		}
 		nowValues := map[string]any{
 			"expected_hash": entry.SourceHash, "actual_hash": "", "state": DriftStateUnknown, "reason": "not_sampled",
 			"source_type": managedGitSourceType, "source_revision": source.Commit, "collection_id": "",
-			"sample_generation": "", "sampled_at": nil, "updated_at": row.CreatedAt,
+			"sample_generation": "", "sampled_at": nil, "updated_at": time.Now().UTC(),
 		}
 		return tx.Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "owner_id"}, {Name: "instance_id"}, {Name: "path"}, {Name: "environment"}},

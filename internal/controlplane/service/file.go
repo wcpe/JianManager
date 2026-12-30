@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/wcpe/JianManager/internal/controlplane/grpc"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/platform/gitopsconfig"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
 
@@ -301,13 +303,26 @@ func (s *FileService) ReadFileWindow(instanceID uint, path string, tailBytes int
 
 // WriteFile 写入文件内容。
 func (s *FileService) WriteFile(instanceID uint, path string, content []byte) error {
+	return s.writeFile(instanceID, path, content, false)
+}
+
+func (s *FileService) writeFile(instanceID uint, path string, content []byte, managedDelivery bool) error {
 	if err := validatePath(path); err != nil {
 		return err
 	}
 	if isTrashPath(path) {
 		return fmt.Errorf("不能写入回收站内容")
 	}
-	if err := CheckManagedFileWrite(s.db, instanceID, path); err != nil {
+	if managedDelivery {
+		// 仅限接管记录仍有效且正文与期望摘要完全一致的实例路径，禁止直接写入未替换的占位符。
+		if !gitopsconfig.SamplePath(path) || gitopsconfig.ValidateSampleText(string(content)) != nil || gitopsconfig.ValueReference.Match(content) {
+			return ErrDeliveryManifestChanged
+		}
+		var managed model.GitOpsManagedFile
+		if err := s.db.Where("instance_id = ? AND path = ? AND expected_hash = ?", instanceID, path, fmt.Sprintf("%x", sha256.Sum256(content))).First(&managed).Error; err != nil {
+			return ErrDeliveryManifestChanged
+		}
+	} else if err := CheckManagedFileWrite(s.db, instanceID, path); err != nil {
 		return err
 	}
 

@@ -155,6 +155,16 @@ func scanSample(ctx context.Context, workDir string, wanted map[string]bool, con
 		return nil, sampleChanged
 	}
 	scan := &configScan{ctx: ctx, root: root, wanted: wanted, content: content, seen: make(map[string]sampledFile)}
+	// 显式代理单文件采样，不扩大默认采集范围。
+	if wanted[gitopsconfig.Velocity] {
+		if len(wanted) != 1 {
+			return nil, sampleDenied
+		}
+		if code := scan.visit(gitopsconfig.Velocity, false); code != "" {
+			return nil, code
+		}
+		return scan, ""
+	}
 	// 不遍历实例根；只读两个固定入口。即使只回读子文件，也要先识别当前自定义世界目录。
 	if code := scan.visit(gitopsconfig.Properties, true); code != "" {
 		return nil, code

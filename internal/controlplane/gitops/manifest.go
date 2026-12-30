@@ -157,7 +157,7 @@ func digestJSON(v any) (string, error) {
 }
 
 func (s *ManifestService) Create(ctx context.Context, actor uint, in ManifestCreateRequest) (ManifestCreateResult, error) {
-	if actor == 0 || in.ExpectedRevision == 0 || !manifestObjectPattern.MatchString(strings.ToLower(in.SourceCommit)) || strings.TrimSpace(in.Environment) == "" || len(in.Environment) > 128 || in.ArtifactLockID == "" || len(in.TargetIDs) == 0 || len(in.TargetIDs) > 256 {
+	if actor == 0 || in.ExpectedRevision == 0 || !manifestObjectPattern.MatchString(strings.ToLower(in.SourceCommit)) || strings.TrimSpace(in.Environment) == "" || len(in.Environment) > 128 || len(in.TargetIDs) == 0 || len(in.TargetIDs) > 256 {
 		return ManifestCreateResult{}, ErrInvalidRequest
 	}
 	seen := map[uint]bool{}
@@ -176,6 +176,13 @@ func (s *ManifestService) Create(ctx context.Context, actor uint, in ManifestCre
 	}
 	if !src.Enabled || src.Revision != in.ExpectedRevision || strings.ToLower(src.Commit) != strings.ToLower(in.SourceCommit) || !manifestObjectPattern.MatchString(src.Commit) || !manifestObjectPattern.MatchString(src.Tree) {
 		return ManifestCreateResult{}, ErrInputChanged
+	}
+	if strings.TrimSpace(in.ArtifactLockID) == "" {
+		lockID, lockErr := s.ensureInstanceConfigLock(ctx, src, in.Environment, in.TargetIDs)
+		if lockErr != nil {
+			return ManifestCreateResult{}, lockErr
+		}
+		in.ArtifactLockID = lockID
 	}
 
 	lock, err := s.artifactLock(ctx, in.ArtifactLockID)
@@ -370,6 +377,10 @@ func (s *ManifestService) validateArtifactLockAvailability(ctx context.Context, 
 }
 
 func (s *ManifestService) collectItems(ctx context.Context, actor uint, src model.GitOpsSource, in ManifestCreateRequest, locks []artifactLockEntry) ([]model.ReleaseManifestItem, string, error) {
+	// 实例文件发布与 Beacon 拓扑分别锁定。文件清单仅接受已确认的受管路径。
+	if strings.HasPrefix(in.ArtifactLockID, instanceConfigLockPrefix) {
+		return s.instanceConfigItems(ctx, src, in, locks)
+	}
 	items := make([]model.ReleaseManifestItem, 0, len(locks)+len(in.TargetIDs))
 	for _, e := range locks {
 		targets := []uint{e.TargetID}
@@ -411,10 +422,91 @@ func (s *ManifestService) collectItems(ctx context.Context, actor uint, src mode
 		filePaths = append(filePaths, p)
 	}
 	sort.Strings(filePaths)
+	owners, err := s.instanceConfigOwners(ctx, in, files)
+	if err != nil {
+		return nil, "", err
+	}
+	// instance_git 的实例文件只能投影到它自己的运行目录。环境中的 base、types
+	// 和其他实例声明是 GitOps 输入，不能当成某个实例的可写运行文件下发。
+	var managedCount int64
+	if s.db.Migrator().HasTable(&model.GitOpsManagedFile{}) {
+		if err := s.db.WithContext(ctx).Model(&model.GitOpsManagedFile{}).
+			Where("instance_id IN ? AND environment = ?", in.TargetIDs, in.Environment).Count(&managedCount).Error; err != nil {
+			return nil, "", err
+		}
+	}
+	identityLocked := make(map[string]bool)
+	for _, lock := range locks {
+		if lock.Kind == "instance_identity" {
+			identityLocked[fmt.Sprintf("%d:%s", lock.TargetID, lock.Path)] = true
+		}
+	}
+	var selectedInstances []model.Instance
+	if err := s.db.WithContext(ctx).Where("id IN ?", in.TargetIDs).Find(&selectedInstances).Error; err != nil {
+		return nil, "", err
+	}
+	selectedNames := make(map[uint]string, len(selectedInstances))
+	for _, instance := range selectedInstances {
+		selectedNames[instance.ID] = instance.Name
+	}
 	for _, target := range in.TargetIDs {
 		for _, p := range filePaths {
+			itemPath := p
+			if owner, scoped := owners[p]; scoped {
+				// owner=0 表示文件属于本次发布之外的实例，不能退化成环境级文件。
+				if owner == 0 || owner != target {
+					continue
+				}
+				prefix := "environments/" + in.Environment + "/instances/"
+				rel, ok := strings.CutPrefix(p, prefix)
+				if !ok {
+					return nil, "", ErrInvalidPath
+				}
+				_, runtimePath, ok := strings.Cut(rel, "/files/")
+				if !ok || runtimePath == "" || IsTopologyPath(runtimePath) {
+					continue
+				}
+				itemPath = runtimePath
+			} else {
+				// instance.yaml is an identity assertion used by topology
+				// validation. It is recorded as identity metadata and is never
+				// treated as a writable runtime configuration file.
+				prefix := "environments/" + in.Environment + "/instances/"
+				if rel, ok := strings.CutPrefix(p, prefix); ok {
+					name, rest, split := strings.Cut(rel, "/")
+					if split && rest == "instance.yaml" {
+						if managedCount == 0 {
+							// Legacy topology releases may not carry identity entries in
+							// their artifact lock. Keep one source assertion in the
+							// manifest without making it a runtime delivery target.
+							if !identityLocked[fmt.Sprintf("0:%s", p)] {
+								sum := sha256.Sum256([]byte(files[p]))
+								items = append(items, model.ReleaseManifestItem{Kind: "instance_identity", Path: p, Digest: hex.EncodeToString(sum[:]), Source: "git"})
+								identityLocked[fmt.Sprintf("0:%s", p)] = true
+							}
+							continue
+						}
+						if selectedNames[target] != name {
+							continue
+						}
+						if !identityLocked[fmt.Sprintf("%d:%s", target, p)] {
+							sum := sha256.Sum256([]byte(files[p]))
+							items = append(items, model.ReleaseManifestItem{TargetID: target, Kind: "instance_identity", Path: p, Digest: hex.EncodeToString(sum[:]), Source: "git"})
+						}
+						continue
+					}
+				}
+				// 有实例纳管记录时，本次发布是 instance_git 发布，只纳入纳管文件。
+				// 旧的平铺 Git 配置没有纳管记录，继续保留原有环境级行为。
+				if managedCount > 0 {
+					continue
+				}
+				if strings.Contains(p, "/instances/") && strings.HasSuffix(p, "/instance.yaml") {
+					continue
+				}
+			}
 			sum := sha256.Sum256([]byte(files[p]))
-			items = append(items, model.ReleaseManifestItem{TargetID: target, Kind: "config", Path: p, Digest: hex.EncodeToString(sum[:]), Source: "git"})
+			items = append(items, model.ReleaseManifestItem{TargetID: target, Kind: "config", Path: itemPath, Digest: hex.EncodeToString(sum[:]), Source: "git"})
 		}
 		if s.workspace != nil {
 			preview, e := s.workspace.EffectiveConfigByType(ctx, actor, in.Environment, "", target, "")
@@ -526,8 +618,8 @@ func (s *ManifestService) validateP4State(ctx context.Context, actor uint, envir
 
 	var drift []model.GitOpsDrift
 	if s.db.Migrator().HasTable(&model.GitOpsDrift{}) {
-		if err := s.db.WithContext(ctx).
-			Where("(owner_id = ? OR owner_id = 0) AND instance_id IN ? AND environment = ?", actor, targets, environment).
+		if err := visibleDrift(s.db.WithContext(ctx), actor).
+			Where("instance_id IN ? AND environment = ?", targets, environment).
 			Find(&drift).Error; err != nil {
 			return err
 		}
@@ -641,12 +733,16 @@ func (s *ManifestService) collectTargets(ctx context.Context, actor uint, enviro
 		byID[i.ID] = i
 	}
 	var driftRows []model.GitOpsDrift
-	if err := s.db.WithContext(ctx).Where("owner_id = ? AND instance_id IN ? AND environment = ?", actor, ids, environment).Find(&driftRows).Error; err != nil {
+	if err := visibleDrift(s.db.WithContext(ctx), actor).Where("instance_id IN ? AND environment = ?", ids, environment).Find(&driftRows).Error; err != nil {
 		return "", nil, err
 	}
 	driftByTarget := make(map[uint]string, len(ids))
 	for _, row := range driftRows {
-		driftByTarget[row.InstanceID] = row.State
+		// 一个实例可能有多个文件，不能让最后一行覆盖其他文件的漂移。
+		old := driftByTarget[row.InstanceID]
+		if old == "" || old == DriftStateChecked || row.State == DriftStateMismatch {
+			driftByTarget[row.InstanceID] = row.State
+		}
 	}
 	out := make([]model.ReleaseManifestTargetSnapshot, 0, len(ids))
 	for _, id := range ids {
@@ -659,7 +755,7 @@ func (s *ManifestService) collectTargets(ctx context.Context, actor uint, enviro
 		capDigest, _ := digestJSON(map[string]any{"type": i.Type, "role": i.Role, "processType": i.ProcessType, "kind": i.KindOrInfer()})
 		snapDigest, _ := digestJSON(map[string]any{"id": i.ID, "uuid": i.UUID, "nodeId": i.NodeID, "status": i.Status, "revision": i.UpdatedAt.UnixNano()})
 		revision := uint64(i.UpdatedAt.UnixNano())
-		if strings.HasPrefix(lockID, topologyLockPrefix) {
+		if strings.HasPrefix(lockID, topologyLockPrefix) || strings.HasPrefix(lockID, instanceConfigLockPrefix) {
 			snapDigest = topologySnapshot(i)
 			revision = i.LifecycleRevision
 		}
