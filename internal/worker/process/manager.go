@@ -1526,6 +1526,30 @@ func (m *Manager) KillContext(ctx context.Context, uuid string) error {
 	return m.killLocked(uuid, inst)
 }
 
+// terminateStrategy 在实例操作锁内调用，等待退出期间不持有 Manager 的全局锁。
+// 直接进程未确认退出时保留句柄，避免下一次启动或删除误判。
+func (m *Manager) terminateStrategy(inst *Instance, strategy IProcessCommand) error {
+	if strategy == nil {
+		return nil
+	}
+	if err := strategy.Kill(); err != nil {
+		if inst.processType == ProcessTypeDirect || inst.processType == "" {
+			return fmt.Errorf("终止实例 %s 失败，保留进程记录: %w", inst.UUID, err)
+		}
+		slog.Warn("强制终止实例策略失败，继续清理生命周期状态", "instanceId", inst.UUID, "error", err)
+	}
+	m.mu.Lock()
+	if inst.strategy == strategy {
+		inst.strategy = nil
+		inst.strategyStale = false
+	}
+	m.mu.Unlock()
+	if err := strategy.Close(); err != nil {
+		slog.Warn("关闭实例策略失败", "instanceId", inst.UUID, "error", err)
+	}
+	return nil
+}
+
 // killLocked 在已持有实例生命周期锁时强制终止实例。
 func (m *Manager) killLocked(uuid string, inst *Instance) error {
 	m.mu.Lock()
@@ -1535,17 +1559,9 @@ func (m *Manager) killLocked(uuid string, inst *Instance) error {
 		return fmt.Errorf("实例 %s 不存在或已被替换", uuid)
 	}
 	strategy := inst.strategy
-	inst.strategy = nil
-	inst.strategyStale = false
 	m.mu.Unlock()
-
-	if strategy != nil {
-		if err := strategy.Kill(); err != nil {
-			slog.Warn("强制终止实例策略失败，继续清理生命周期状态", "instanceId", uuid, "error", err)
-		}
-		if err := strategy.Close(); err != nil {
-			slog.Warn("关闭实例策略失败，继续清理生命周期状态", "instanceId", uuid, "error", err)
-		}
+	if err := m.terminateStrategy(inst, strategy); err != nil {
+		return err
 	}
 
 	m.mu.Lock()
@@ -1755,17 +1771,9 @@ func (m *Manager) removeLocked(uuid string, inst *Instance) error {
 		return ErrWorldBackupInProgress
 	}
 	strategy := inst.strategy
-	inst.strategy = nil
-	inst.strategyStale = false
 	m.mu.Unlock()
-
-	if strategy != nil {
-		if err := strategy.Kill(); err != nil {
-			slog.Warn("移除实例时强制终止策略失败，继续删除实例记录", "instanceId", uuid, "error", err)
-		}
-		if err := strategy.Close(); err != nil {
-			slog.Warn("移除实例时关闭策略失败，继续删除实例记录", "instanceId", uuid, "error", err)
-		}
+	if err := m.terminateStrategy(inst, strategy); err != nil {
+		return err
 	}
 
 	m.mu.Lock()
