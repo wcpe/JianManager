@@ -18,6 +18,7 @@ type ProvisionProxyError = Error & { response?: { data?: { message?: string } } 
 
 interface ProvisionProxyDialogProps {
   open: boolean
+  initialNodeId?: number
   onClose: () => void
 }
 
@@ -34,12 +35,12 @@ interface ProvisionProxyDialogProps {
  *
  * 保留同路径默认导出与同名 props，调用点（InstancesPage）无需改动。
  */
-export default function ProvisionProxyDialog({ open, onClose }: ProvisionProxyDialogProps) {
+export default function ProvisionProxyDialog({ open, onClose, initialNodeId }: ProvisionProxyDialogProps) {
   const { t } = useTranslation()
   const { data: nodes } = useNodes()
   const { data: groups } = useGroups()
   // 取数查询键由视图上报（表单草稿留在视图内），本层只保存查询键本身。
-  const [query, setQuery] = useState(PROVISION_PROXY_QUERY_INIT)
+  const [query, setQuery] = useState(() => ({ ...PROVISION_PROXY_QUERY_INIT, nodeId: initialNodeId ? String(initialNodeId) : '' }))
 
   const { data: jdks } = useNodeJDKs(query.nodeId ? Number(query.nodeId) : 0)
   const needsVersion = needsProxyVersion(query.proxyType)
@@ -51,15 +52,16 @@ export default function ProvisionProxyDialog({ open, onClose }: ProvisionProxyDi
 
   const provision = useProvisionProxy()
 
-  // 系统可获取项 → 下拉选项。代理类型/版本允许自定义。
+  // 系统可获取项 → 下拉选项。版本允许自定义，代理类型限定为服务端支持的三种。
   const nodeOptions: ComboboxOption[] = (nodes ?? [])
-    .filter((n) => n.status === 1)
+    .filter((n) => n.status === 1 && n.tunnelConnected !== false && !n.maintenance)
     .map((n) => ({ value: String(n.id), label: n.name }))
   const groupOptions: ComboboxOption[] = (groups ?? []).map((g) => ({ value: String(g.id), label: g.name }))
 
   return (
     <ProvisionProxyDialogView
       open={open}
+      initialNodeId={initialNodeId}
       nodeOptions={nodeOptions}
       versions={versions ?? []}
       versionsLoading={versionsLoading}
@@ -78,9 +80,9 @@ export default function ProvisionProxyDialog({ open, onClose }: ProvisionProxyDi
         try {
           const res = await provision.mutateAsync({
             nodeId: Number(draft.nodeId),
-            name: draft.name,
+            name: draft.name.trim(),
             proxyType: draft.proxyType,
-            version: needsProxyVersion(draft.proxyType) ? draft.version : undefined,
+            version: needsProxyVersion(draft.proxyType) ? draft.version.trim() : undefined,
             jdkId: draft.jdkId ? Number(draft.jdkId) : undefined,
             memoryMb: draft.memoryMb ? Number(draft.memoryMb) : undefined,
             jvmArgs: args,

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useNavigate, useSearchParams } from 'react-router'
+import { useLocation, useNavigate, useSearchParams } from 'react-router'
 import { useQueryClient, useMutation } from '@tanstack/react-query'
 import { toast } from 'sonner'
 
@@ -25,10 +25,12 @@ export default function InstanceWizardPage() {
   const navigate = useNavigate()
   const qc = useQueryClient()
   const [searchParams] = useSearchParams()
+  const previous = useLocation().state?.fromInstances
+  const returnSearch = typeof previous === 'string' && previous.startsWith('?') ? previous : ''
 
   const { data: nodes } = useNodes()
   const { data: groups } = useGroups()
-  const { data: templates } = useTemplates()
+  const { data: templates, isLoading: templatesLoading } = useTemplates()
   const selectedNodeId = useConsoleStore((s) => s.selectedNodeId)
 
   // 向导内选中的节点：驱动 JDK 候选与 Docker 检测（初始值同视图，含 ?node= 预填）。
@@ -67,7 +69,8 @@ export default function InstanceWizardPage() {
         starting: t('nodes.starting'),
         maintenance: t('nodes.maintenance'),
       }}
-      hasNoNodes={(nodes?.length ?? 0) === 0}
+      hasNoNodes={nodes?.length === 0}
+      templatesLoading={templatesLoading}
       jdkOptions={jdkOptions}
       groupOptions={groupOptions}
       templates={templateOptions}
@@ -84,7 +87,13 @@ export default function InstanceWizardPage() {
         await create.mutateAsync(payload)
         qc.invalidateQueries({ queryKey: ['instances'] })
       }}
-      onCancel={() => navigate('/instances')}
+      onCancel={() => navigate('/instances' + returnSearch, { replace: true })}
+      onCreated={(name, node) => {
+        const params = new URLSearchParams({ q: name })
+        if (selectedNodeId != null) params.set('nodeId', node)
+        if (new URLSearchParams(returnSearch).get('view') === 'list') params.set('view', 'list')
+        navigate('/instances?' + params, { replace: true })
+      }}
       notify={(kind, message) => (kind === 'success' ? toast.success(message) : toast.error(message))}
     />
   )

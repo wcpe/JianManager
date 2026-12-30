@@ -254,3 +254,28 @@ describe('InstanceWizardPage（创建实例向导）', () => {
     expect(screen.getAllByLabelText('变量值')[1]).toBe(thirdValueBefore)
   })
 })
+
+describe('创建前的目标与命令校验', () => {
+  it('模板入口展示并提交模板命令，名称去掉首尾空格', async () => {
+    const user = userEvent.setup()
+    const { props } = renderWizard({
+      initialNodeId: '1', initialTemplateId: '5',
+      templates: [{ id: 5, name: '测试模板', type: 'generic', startCommand: 'sample-server --start' }],
+    })
+    await user.type(screen.getByPlaceholderText('Survival Server'), '  new-world  ')
+    await user.click(screen.getByRole('button', { name: /下一步/ }))
+    expect(screen.getByDisplayValue('sample-server --start')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: /下一步/ }))
+    await user.click(screen.getByRole('button', { name: '创建' }))
+    expect(props.onCreate).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'generic', name: 'new-world', startCommand: 'sample-server --start',
+    }))
+  })
+
+  it.each(['999', '1'])('节点 %s 不存在或已进入维护时不能继续', async initialNodeId => {
+    const user = userEvent.setup()
+    renderWizard({ initialNodeId, nodes: [{ id: 1, name: 'maintenance', status: 1, maintenance: true }] })
+    await user.type(screen.getByPlaceholderText('Survival Server'), 'new-server')
+    expect(screen.getByRole('button', { name: /下一步/ })).toBeDisabled()
+  })
+})

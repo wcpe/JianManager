@@ -70,9 +70,10 @@ describe('ProvisionServerDialog（版本-JDK 兼容预检）', () => {
     expect(blocked.textContent).toContain('Java 21')
     // 表单级阻断：提交按钮禁用。
     expect(screen.getByRole('button', { name: '搭建' })).toBeDisabled()
-    // 引导去 JDK 面板安装。
-    const link = screen.getByRole('link', { name: '去 JDK 面板安装' })
-    expect(link).toHaveAttribute('href', '/runtime-assets')
+    // 引导打开节点运行时。
+    const link = screen.getByRole('link', { name: '打开节点运行时' })
+    expect(link).toHaveAttribute('href', '/nodes?node=1&tab=runtime')
+    expect(link).toHaveAttribute('target', '_blank')
   })
 
   it('② 选 1.21.1（需 Java 21）且默认 JDK 21 满足 → 放行', async () => {
@@ -86,22 +87,29 @@ describe('ProvisionServerDialog（版本-JDK 兼容预检）', () => {
     // 等解析预览到位（javaMajorRequired 已返回），再断言无阻断。
     await screen.findByText(/将下载/)
     expect(screen.queryByText(/需要 Java/)).not.toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: '去 JDK 面板安装' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: '打开节点运行时' })).not.toBeInTheDocument()
     await waitFor(() => expect(screen.getByRole('button', { name: '搭建' })).toBeEnabled())
   })
 
   it('③ 节点无任何 JDK → 阻断并引导安装', async () => {
     const user = userEvent.setup()
     loginMockUser()
-    server.use(http.get(API('/nodes/:id/jdks'), () => HttpResponse.json([])))
+    let registered = false
+    server.use(http.get(API('/nodes/:id/jdks'), () => HttpResponse.json(
+      registered ? [{ id: 29, vendor: 'Temurin', majorVersion: 21, version: '21.0.2' }] : [],
+    )))
     renderWithProviders(<Harness />)
 
     await screen.findByRole('dialog', { name: '一键搭建后端子服' })
     await fillRequired(user, '1.21.1')
 
-    await screen.findByText(/未安装任何 JDK/)
+    await screen.findByText(/尚未登记 JDK/)
     expect(screen.getByText(/需要 Java 21\+/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '搭建' })).toBeDisabled()
-    expect(screen.getByRole('link', { name: '去 JDK 面板安装' })).toHaveAttribute('href', '/runtime-assets')
+    expect(screen.getByRole('link', { name: '打开节点运行时' })).toHaveAttribute('href', '/nodes?node=1&tab=runtime')
+    registered = true
+    await user.click(screen.getByRole('button', { name: '刷新 JDK 列表' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '搭建' })).toBeEnabled())
+    expect(screen.getByRole('button', { name: '1.21.1' })).toBeVisible()
   })
 })

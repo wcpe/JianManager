@@ -13,6 +13,7 @@
  * @since（组件受控化迁包；原导入现有服务器向导权限失败诊断与就地写预检）
  */
 import { useId, useState, type ReactNode } from 'react'
+import { validatePositiveInt } from '@/lib/shared/form-validation'
 import { useTranslation } from 'react-i18next'
 import { HardDriveDownload, MapPin, Truck, ShieldAlert } from 'lucide-react'
 import { Combobox, type ComboboxOption } from '@jianmanager/ui/components/combobox'
@@ -336,7 +337,7 @@ export default function ImportServerWizardView({
    */
   const runInspect = async (picked: string) => {
     const target = picked.trim()
-    if (!target || !nodeId) return
+    if (!target || !nodeId || inspecting || precheckBusy) return
     setPath(target)
     setPathDraft(target)
     setPermError('')
@@ -393,6 +394,7 @@ export default function ImportServerWizardView({
 
   /** 就地且写预检失败时禁止提交。migrate 不要求源可写。 */
   const submitBlocked = mode === 'in_place' && writePrecheckFailed
+  const formIncomplete = importing || precheckBusy || !name.trim() || !jarPath || !!validatePositiveInt(memoryMb)
 
   /** 当前草稿（原文）；请求体组装在容器完成。 */
   const draft = (): ImportServerFormDraft => ({
@@ -412,6 +414,7 @@ export default function ImportServerWizardView({
       onNotify?.('error', precheckHint || t('importServer.precheckBlocked'))
       return
     }
+    if (formIncomplete) return
     const res = await onSubmit(draft())
     if (!res.ok) return
     close()
@@ -435,7 +438,7 @@ export default function ImportServerWizardView({
   }
 
   return (
-    <Dialog open={open} onOpenChange={(next) => { if (!next) close() }}>
+    <Dialog open={open} onOpenChange={(next) => { if (!next && !importing) close() }}>
       <DialogContent
         showCloseButton={false}
         onPointerDownOutside={(event) => event.preventDefault()}
@@ -459,6 +462,10 @@ export default function ImportServerWizardView({
               inspecting={inspecting}
               onNodeChange={(v) => {
                 setNodeId(v)
+                setJdkId('')
+                setJdkPaths([])
+                setJarPath('')
+                setResult(null)
                 setPath('')
                 setPathDraft('')
                 setPermError('')
@@ -509,13 +516,14 @@ export default function ImportServerWizardView({
         </ScrollableDialogBody>
 
         <DialogFooter className="flex-row justify-end gap-2 pt-2">
-          <Button type="button" variant="outline" onClick={close}>
+          <Button type="button" variant="outline" disabled={importing} onClick={close}>
             {t('common.cancel')}
           </Button>
           {step !== 'dir' && (
             <Button
               type="button"
               variant="outline"
+              disabled={importing || precheckBusy}
               onClick={() => setStep(step === 'config' ? 'mode' : step === 'mode' ? 'inspect' : 'dir')}
             >
               {t('importServer.back')}
@@ -525,7 +533,7 @@ export default function ImportServerWizardView({
             <Button
               type="button"
               disabled={
-                (step === 'inspect' && !jarPath) ||
+                (step === 'inspect' && (!jarPath || precheckBusy)) ||
                 (step === 'mode' && mode === 'in_place' && writePrecheckFailed)
               }
               onClick={() => setStep(step === 'inspect' ? 'mode' : 'config')}
@@ -536,7 +544,7 @@ export default function ImportServerWizardView({
           {step === 'config' && (
             <Button
               type="button"
-              disabled={importing || !name.trim() || !jarPath || submitBlocked}
+              disabled={formIncomplete || submitBlocked}
               onClick={() => { void submit() }}
             >
               {importing ? t('importServer.importing') : t('importServer.submit')}
@@ -610,6 +618,7 @@ function ImportDirStep({
             options={nodeOptions}
             value={nodeId}
             onChange={onNodeChange}
+            disabled={inspecting}
             allowCustom={false}
             placeholder={t('importServer.selectNode')}
           />
@@ -622,6 +631,7 @@ function ImportDirStep({
             <div className="mt-1 flex gap-2">
               <input
                 value={pathDraft}
+                disabled={inspecting}
                 onChange={(e) => onPathDraftChange(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
@@ -934,6 +944,7 @@ function ImportConfigStep({
           value={name}
           onChange={(e) => onNameChange(e.target.value)}
           className="mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm"
+          maxLength={128}
           placeholder="old-server"
           aria-label={t('importServer.nameLabel')}
         />
@@ -943,12 +954,14 @@ function ImportConfigStep({
           <FieldLabel>{t('importServer.memoryLabel')}</FieldLabel>
           <input
             value={memoryMb}
+            aria-invalid={!!validatePositiveInt(memoryMb)}
             onChange={(e) => onMemoryChange(e.target.value)}
             inputMode="numeric"
             className="mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm"
             placeholder="2048"
             aria-label={t('importServer.memoryLabel')}
           />
+          {validatePositiveInt(memoryMb) && <p className="mt-1 text-xs text-status-danger">{t('validation.positive')}</p>}
         </div>
         <div>
           <FieldLabel>{t('importServer.jdkBindLabel')}</FieldLabel>
