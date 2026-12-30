@@ -44,7 +44,7 @@ func overviewTestTarget(t *testing.T, role string) componentTarget {
 	target := componentTarget{Root: root, Role: role, Worker: c.NodeName, Manifest: m, Component: c}
 	for _, path := range []string{filepath.Join(root, c.ProgramPath), componentConfigPath(target), componentLogPath(target)} {
 		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
-		require.NoError(t, os.WriteFile(path, []byte("secret: do-not-print\nws: {port: 9102}\n"), 0600))
+		require.NoError(t, os.WriteFile(path, []byte("secret: test-secret-overview\nws: {port: 9102}\n"), 0600))
 	}
 	require.NoError(t, writeJmctlManifest(root, m))
 	return target
@@ -160,7 +160,7 @@ func TestOverviewIPCFailurePreservesServiceOnly(t *testing.T) {
 	target := overviewTestTarget(t, "control-plane")
 	probe := overviewTestProbe(t, target, overviewStatus{})
 	probe.ipc = func(context.Context, componentTarget, int, uint64, string, any, any) (uint64, error) {
-		return 0, &localipc.ProtocolError{Code: localipc.ErrorPermissionDenied, Message: "do-not-print"}
+		return 0, &localipc.ProtocolError{Code: localipc.ErrorPermissionDenied, Message: "test-secret-overview"}
 	}
 	c := probe.inspect(target, false)
 	require.Equal(t, "running", c.ServiceState)
@@ -170,7 +170,7 @@ func TestOverviewIPCFailurePreservesServiceOnly(t *testing.T) {
 	require.Contains(t, c.Issues[0], "权限")
 	raw, err := json.Marshal(c)
 	require.NoError(t, err)
-	require.NotContains(t, string(raw), "do-not-print")
+	require.NotContains(t, string(raw), "test-secret-overview")
 }
 
 func TestOverviewDistinguishesIPCFailures(t *testing.T) {
@@ -182,10 +182,10 @@ func TestOverviewDistinguishesIPCFailures(t *testing.T) {
 		{&localipc.ProtocolError{Code: localipc.ErrorUnsupportedVersion}, "版本不兼容"},
 		{&localipc.ProtocolError{Code: localipc.ErrorTargetMismatch}, "身份不符"},
 		{&localipc.ProtocolError{Code: localipc.ErrorGenerationMismatch}, "重新查询"},
-		{errors.New("do-not-print"), "业务状态未知"},
+		{errors.New("test-secret-overview"), "业务状态未知"},
 	} {
 		require.Contains(t, overviewIPCError(tc.err), tc.message)
-		require.NotContains(t, overviewIPCError(tc.err), "do-not-print")
+		require.NotContains(t, overviewIPCError(tc.err), "test-secret-overview")
 	}
 }
 
@@ -213,7 +213,7 @@ func TestOverviewUsesNativeIPCForSelectedWorker(t *testing.T) {
 		if req.Action != "status" || req.NodeID != target.Worker || req.Permission != localipc.PermissionRead {
 			return nil, errors.New("unexpected request")
 		}
-		return map[string]any{"role": "worker", "ready": true, "version": "1.2.3", "identitySaved": true, "nodeUuid": "uuid-1", "tunnelOnline": true, "private": "do-not-print"}, nil
+		return map[string]any{"role": "worker", "ready": true, "version": "1.2.3", "identitySaved": true, "nodeUuid": "uuid-1", "tunnelOnline": true, "private": "test-secret-overview"}, nil
 	})
 	require.NoError(t, err)
 	defer server.Close()
@@ -229,7 +229,7 @@ func TestOverviewUsesNativeIPCForSelectedWorker(t *testing.T) {
 	require.True(t, *c.Ready && *c.IdentitySaved && *c.TunnelOnline)
 	data, err := json.Marshal(c)
 	require.NoError(t, err)
-	require.NotContains(t, string(data), "do-not-print")
+	require.NotContains(t, string(data), "test-secret-overview")
 }
 
 func TestOverviewUnreadablePathsAndInvalidPortConfig(t *testing.T) {
@@ -238,10 +238,10 @@ func TestOverviewUnreadablePathsAndInvalidPortConfig(t *testing.T) {
 	c.checkPaths(true)
 	require.Nil(t, c.DiskUsageMB)
 	require.Len(t, c.Issues, 3)
-	require.NoError(t, os.WriteFile(c.ConfigPath, []byte("ws: {port: do-not-print}"), 0600))
+	require.NoError(t, os.WriteFile(c.ConfigPath, []byte("ws: {port: test-secret-overview}"), 0600))
 	c.checkListeningPorts()
 	require.Len(t, c.Issues, 4)
-	require.NotContains(t, strings.Join(c.Issues, ","), "do-not-print")
+	require.NotContains(t, strings.Join(c.Issues, ","), "test-secret-overview")
 }
 
 func TestOverviewPortOwnership(t *testing.T) {
@@ -280,10 +280,10 @@ func captureOverview(t *testing.T, role string, args []string, doctor bool) (str
 
 func TestOverviewLegacyDoctorJSONAndReadOnly(t *testing.T) {
 	root := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(root, "worker.yml"), []byte("secret: do-not-print"), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "worker.yml"), []byte("secret: test-secret-overview"), 0600))
 	output, err := captureOverview(t, "", []string{"--dir", root, "--json"}, true)
 	require.ErrorIs(t, err, errReported)
-	require.NotContains(t, output, "do-not-print")
+	require.NotContains(t, output, "test-secret-overview")
 	var report overviewResult
 	require.NoError(t, json.Unmarshal([]byte(output), &report))
 	require.False(t, *report.Passed)
@@ -314,9 +314,9 @@ func TestOverviewFilteredDetachedAndConflictingDeployments(t *testing.T) {
 	require.Equal(t, "detached", report.Components[0].ServiceState)
 	_, err = captureOverview(t, "", []string{"--dir", target.Root, "--deployment=other"}, false)
 	require.ErrorIs(t, err, errUsage)
-	require.NoError(t, os.WriteFile(jmctlManifestPath(target.Root), []byte(`{"do-not-print":1}`), 0600))
+	require.NoError(t, os.WriteFile(jmctlManifestPath(target.Root), []byte(`{"test-secret-overview":1}`), 0600))
 	output, err = captureOverview(t, "", []string{"--json", "--dir", target.Root}, true)
 	require.ErrorIs(t, err, errReported)
 	require.Contains(t, output, "conflict")
-	require.NotContains(t, output, "do-not-print")
+	require.NotContains(t, output, "test-secret-overview")
 }
