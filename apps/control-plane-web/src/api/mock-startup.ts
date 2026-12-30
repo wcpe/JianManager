@@ -1,3 +1,6 @@
+// Vite 注入的是字符串，普通构建的 "0" 不能触发模拟数据或请求记录。
+export const mockEnabled = import.meta.env.VITE_MOCK === '1'
+
 // 外壳照常挂载，首批请求等 MSW 完成接管。启动失败时沿用入口的真后端回退。
 export let mockStartup: Promise<void> | undefined
 

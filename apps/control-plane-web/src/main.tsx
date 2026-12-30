@@ -10,7 +10,7 @@ import { queryClient } from '@/lib/shared/query-client'
 import { InitialRoute, prepareInitialRoute } from '@/lib/shared/initial-route'
 import { useAuthStore } from '@/stores/auth'
 import App from './App'
-import { trackMockStartup } from './api/mock-startup'
+import { mockEnabled, trackMockStartup } from './api/mock-startup'
 
 // 首屏无闪 + 登录/初始化页也套主题：在 React 挂载前先把
 // 主题色（data-theme）与明暗（class）套到 <html>，早于任何组件渲染。
@@ -27,7 +27,7 @@ initThemeFromStorage()
  *   `quiet`，不再把每个请求的 handler 与响应体打进控制台。
  * - worker 起来之后再挂调试面板，并给 queryClient 装上全局轮询控制（默认 1s 覆盖全部
  *   `refetchInterval`，见 components/devtools/mock-polling.ts）。
- * 面板与轮询控制都是动态 import，生产构建里 `import.meta.env.VITE_MOCK` 为假、
+ * 面板与轮询控制都是动态 import，生产构建里 `mockEnabled` 为假、
  * 这些分支会被静态消除，mock 相关代码不进产物。
  */
 async function enableMocking() {
@@ -54,7 +54,7 @@ async function installMockTools() {
 }
 
 // 模拟模式下先启动请求接管，避免登录、权限和刷新先打到 Vite 代理。
-if (import.meta.env.VITE_MOCK) {
+if (mockEnabled) {
   const worker = enableMocking()
   // 浏览器验收只等当前启动结果，开发面板的加载不阻塞登录。
   const status = window as Window & { __JM_MOCK_READY__?: boolean }
