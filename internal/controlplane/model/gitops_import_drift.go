@@ -151,21 +151,23 @@ func (GitOpsImportConflict) TableName() string { return "gitops_import_conflicts
 
 // GitOpsDrift 的期望值归属操作员、实例、路径和环境，尚未采样时不能判定一致。
 type GitOpsDrift struct {
-	ID               uint       `gorm:"primaryKey" json:"id"`
-	OwnerID          uint       `gorm:"not null;index;uniqueIndex:uniq_gitops_drift" json:"ownerId"`
-	InstanceID       uint       `gorm:"not null;index;uniqueIndex:uniq_gitops_drift" json:"instanceId"`
-	Path             string     `gorm:"type:varbinary(1024);not null;uniqueIndex:uniq_gitops_drift" json:"path"`
-	Environment      string     `gorm:"size:128;not null;uniqueIndex:uniq_gitops_drift" json:"environment,omitempty"`
-	ExpectedHash     string     `gorm:"type:char(64);index" json:"expectedHash,omitempty"`
-	ActualHash       string     `gorm:"type:char(64);index" json:"actualHash,omitempty"`
-	State            string     `gorm:"size:24;not null;index" json:"state"`
-	Reason           string     `gorm:"size:64" json:"reason,omitempty"`
-	SourceType       string     `gorm:"size:16" json:"sourceType,omitempty"`
-	SourceRevision   string     `gorm:"size:128" json:"sourceRevision,omitempty"`
-	CollectionID     string     `gorm:"size:64;index" json:"collectionId,omitempty"`
-	SampleGeneration string     `gorm:"type:char(64)" json:"-"`
-	SampledAt        *time.Time `json:"sampledAt,omitempty"`
-	UpdatedAt        time.Time  `json:"updatedAt"`
+	ExpectedSemanticHash string     `gorm:"type:char(64)" json:"-"`
+	ActualSemanticHash   string     `gorm:"type:char(64)" json:"-"`
+	ID                   uint       `gorm:"primaryKey" json:"id"`
+	OwnerID              uint       `gorm:"not null;index;uniqueIndex:uniq_gitops_drift" json:"ownerId"`
+	InstanceID           uint       `gorm:"not null;index;uniqueIndex:uniq_gitops_drift" json:"instanceId"`
+	Path                 string     `gorm:"type:varbinary(1024);not null;uniqueIndex:uniq_gitops_drift" json:"path"`
+	Environment          string     `gorm:"size:128;not null;uniqueIndex:uniq_gitops_drift" json:"environment,omitempty"`
+	ExpectedHash         string     `gorm:"type:char(64);index" json:"expectedHash,omitempty"`
+	ActualHash           string     `gorm:"type:char(64);index" json:"actualHash,omitempty"`
+	State                string     `gorm:"size:24;not null;index" json:"state"`
+	Reason               string     `gorm:"size:64" json:"reason,omitempty"`
+	SourceType           string     `gorm:"size:16" json:"sourceType,omitempty"`
+	SourceRevision       string     `gorm:"size:128" json:"sourceRevision,omitempty"`
+	CollectionID         string     `gorm:"size:64;index" json:"collectionId,omitempty"`
+	SampleGeneration     string     `gorm:"type:char(64)" json:"-"`
+	SampledAt            *time.Time `json:"sampledAt,omitempty"`
+	UpdatedAt            time.Time  `json:"updatedAt"`
 }
 
 // TableName 固定漂移状态表名。

@@ -52,6 +52,8 @@ func TestGitOpsSamplingRPC(t *testing.T) {
 		content, err := os.ReadFile(filepath.Join(root, file.Path))
 		require.NoError(t, err)
 		require.Equal(t, fmt.Sprintf("%x", sha256.Sum256(content)), file.Sha256)
+		require.NotEmpty(t, file.SemanticSha256)
+		require.Equal(t, gitopsconfig.SemanticDigest(file.Path, string(content)), file.SemanticSha256)
 		require.EqualValues(t, len(content), file.SizeBytes)
 	}
 	req.Paths, req.IncludeContent = []string{"config/engine/demo.yml"}, true

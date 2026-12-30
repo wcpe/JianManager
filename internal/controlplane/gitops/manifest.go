@@ -16,6 +16,7 @@ import (
 	"gorm.io/gorm/clause"
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/platform/gitopsconfig"
 )
 
 const (
@@ -607,7 +608,13 @@ func (s *ManifestService) validateP4State(ctx context.Context, actor uint, envir
 			return err
 		}
 	}
+	type slot struct {
+		id   uint
+		path string
+	}
+	managedPaths := make(map[slot]model.GitOpsManagedFile, len(managed))
 	for _, row := range managed {
+		managedPaths[slot{row.InstanceID, row.Path}] = row
 		if !manifestDigestPattern.MatchString(strings.ToLower(row.ExpectedHash)) {
 			return ErrInputChanged
 		}
@@ -633,6 +640,25 @@ func (s *ManifestService) validateP4State(ctx context.Context, actor uint, envir
 		}
 	}
 	for _, row := range drift {
+		if row.State == DriftStateEquivalent {
+			if invalidDriftReason(row, time.Now().UTC()) != "" {
+				return ErrInputChanged
+			}
+			var text string
+			var found bool
+			if mf, managed := managedPaths[slot{row.InstanceID, row.Path}]; managed {
+				if mf.ExpectedHash != row.ExpectedHash || mf.SourceCommit != row.SourceRevision {
+					return ErrInputChanged
+				}
+				text, found = files[mf.RepoPath]
+			} else {
+				text, found = remoteFileForPath(files, row.Path)
+			}
+			if !found || importDigest(text) != row.ExpectedHash || gitopsconfig.SemanticDigest(row.Path, text) != row.ExpectedSemanticHash {
+				return ErrInputChanged
+			}
+			continue
+		}
 		if row.State != DriftStateChecked || !manifestDigestPattern.MatchString(strings.ToLower(row.ExpectedHash)) || !strings.EqualFold(row.ExpectedHash, row.ActualHash) {
 			return ErrInputChanged
 		}
@@ -748,8 +774,12 @@ func (s *ManifestService) collectTargets(ctx context.Context, actor uint, enviro
 	for _, row := range driftRows {
 		// 一个实例可能有多个文件，不能让最后一行覆盖其他文件的漂移。
 		old := driftByTarget[row.InstanceID]
-		if old == "" || old == DriftStateChecked || row.State == DriftStateMismatch {
-			driftByTarget[row.InstanceID] = row.State
+		state := row.State
+		if state == DriftStateEquivalent {
+			state = DriftStateChecked
+		}
+		if old == "" || old == DriftStateChecked || state == DriftStateMismatch {
+			driftByTarget[row.InstanceID] = state
 		}
 	}
 	out := make([]model.ReleaseManifestTargetSnapshot, 0, len(ids))

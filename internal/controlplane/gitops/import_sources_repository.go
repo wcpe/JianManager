@@ -12,6 +12,7 @@ import (
 	"gorm.io/gorm/clause"
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/platform/gitopsconfig"
 )
 
 func (r repository) importPreview(ownerID, id uint) (*model.GitOpsImportBatch, []model.GitOpsImportEntry, error) {
@@ -250,7 +251,7 @@ func (s *ImportDriftService) confirmImport(ctx context.Context, batch model.GitO
 				return err
 			}
 			if e.InstanceID != 0 {
-				if err := r.setImportExpectation(mapping); err != nil {
+				if err := r.setImportExpectation(mapping, text); err != nil {
 					return err
 				}
 			}
@@ -265,12 +266,12 @@ func (s *ImportDriftService) confirmImport(ctx context.Context, batch model.GitO
 	})
 }
 
-func (r repository) setImportExpectation(m model.GitOpsSourceMapping) error {
+func (r repository) setImportExpectation(m model.GitOpsSourceMapping, text string) error {
 	// 切换期望不宣称已经采样；保留最近的实际读数，留给下一次采样重新判定。
-	row := model.GitOpsDrift{OwnerID: m.OwnerID, InstanceID: m.InstanceID, Path: m.TargetPath, Environment: m.Environment,
+	row := model.GitOpsDrift{ExpectedSemanticHash: gitopsconfig.SemanticDigest(m.TargetPath, text), OwnerID: m.OwnerID, InstanceID: m.InstanceID, Path: m.TargetPath, Environment: m.Environment,
 		ExpectedHash: m.SourceHash, State: DriftStateUnknown, Reason: "not_sampled", SourceType: m.SourceType, SourceRevision: m.SourceRevision}
 	return r.db.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "owner_id"}, {Name: "instance_id"}, {Name: "path"}, {Name: "environment"}},
-		DoUpdates: clause.AssignmentColumns([]string{"expected_hash", "state", "reason", "source_type", "source_revision", "updated_at"}),
+		DoUpdates: clause.AssignmentColumns([]string{"expected_semantic_hash", "actual_semantic_hash", "expected_hash", "state", "reason", "source_type", "source_revision", "updated_at"}),
 	}).Create(&row).Error
 }

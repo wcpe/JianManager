@@ -118,7 +118,7 @@ func (s *ImportDriftService) ListDriftScoped(ctx context.Context, ownerID, insta
 		q = q.Where("instance_id = ?", instanceID)
 	}
 	// 离线、过期或换代会使已有结论降为未知，不能在数据库中提前排除这些记录。
-	if state == DriftStateChecked || state == DriftStateMismatch {
+	if state == DriftStateChecked || state == DriftStateEquivalent || state == DriftStateMismatch {
 		q = q.Where("state = ?", state)
 	}
 	if environment != "" {

@@ -35,6 +35,8 @@ const (
 	ConflictStateResolved = "resolved"
 	// DriftStateChecked 表示本次成功读取并核验摘要。
 	DriftStateChecked = "checked"
+	// DriftStateEquivalent 表示字节不一致，但两个通过校验的语义摘要相同。
+	DriftStateEquivalent = "equivalent"
 	// DriftStateUnknown 表示当前不能证明一致。
 	DriftStateUnknown = "unknown"
 	// DriftStateMismatch 表示读到的摘要与期望不同。

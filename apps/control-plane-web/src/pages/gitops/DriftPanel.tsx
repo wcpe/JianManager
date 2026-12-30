@@ -12,12 +12,12 @@ import { importErrorCode, useDriftList, useSampleDrift, type DriftFilters, type 
 import { ImportAlert, ImportHash, ImportTime } from './ImportDetails'
 import { driftState, positiveId } from './importChecks'
 
-const STATES = ['unknown', 'mismatch', 'checked'] as const
-const LEVEL = { unknown: 'neutral', mismatch: 'warning', checked: 'success' } as const
+const STATES = ['unknown', 'mismatch', 'equivalent', 'checked'] as const
+const LEVEL = { unknown: 'neutral', mismatch: 'warning', equivalent: 'success', checked: 'success' } as const
 const REASONS = new Set([
   'not_sampled', 'stale', 'offline', 'read_failed', 'timeout', 'unsupported', 'cancelled', 'restarted', 'missing',
   'allowlist_violation', 'source_changed', 'invalid_digest', 'invalid_generation', 'invalid_expected_hash',
-  'too_large', 'sensitive_path', 'unexpected_content', 'inconsistent', 'hash_mismatch',
+  'too_large', 'sensitive_path', 'unexpected_content', 'inconsistent', 'hash_mismatch', 'semantic_match',
 ])
 
 /** 按服务端状态显示上次读数；采样失败后即使回读仍带旧值也不能据此宣布一致。 */
