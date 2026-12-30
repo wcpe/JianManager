@@ -411,13 +411,15 @@ MCP 工具 node_mcbot_check 与 node_mcbot_update 要求 node.operate 及目标�
 - 此通道不再发送标准输出和标准错误。查看日志请使用有相应权限的实例终端或日志接口。
 
 ### GET /api/v1/instances/search
-- **描述**: 分页搜索实例（FR-247，面向 1000+）。名称子串 + 多维筛选 + 排序 + 分页，避免前端全量拉。
+- **描述** 分页搜索实例，支持组合筛选和跨页排序（FR-247、FR-622）。
 - **关联 FR**: FR-247
 - **权限**: `instance.read`（非平台管理员强制按可访问组作用域，忽略 `groupId`）
 - **Query**（均可选，AND 组合）:
-  - `q` 名称子串（大小写不敏感）
+  - `q` 匹配实例名称、标签子串或完整游戏端口，例如 `25565`、`:25565`。有 `node.read` 权限时也可匹配所属节点名称和主机地址。百分号、下划线按字面值处理。
   - `nodeId` / `status` / `role` / `groupId` / `networkId` / `env` / `tag`（语义同 `GET /instances`）
-  - `sort` `name`|`status`|`createdAt`|`nodeId`（默认 `name`；非法值回退 `name`）
+  - `instanceGroupId` 为组织分组正整数 ID。包含所有子组，按实例去重，和用户组 `groupId`、网络群组 `networkId` 及可见范围取交集。
+  - `processType` 可选 `daemon`、`direct`、`docker` 或 `rcon`。无效类型或无效组织分组编号返回 400。
+  - `sort` 支持 `name`、`status`、`createdAt`、`nodeId`、`serverPort`、`role`，省略或未知时使用 `name`。同值按实例 ID 升序排列。
   - `order` `asc`|`desc`（默认 `asc`）
   - `page` 1 基（默认 `1`，<1 归 1）
   - `pageSize` 默认 `50`，上限 `200`（超过截断）
@@ -431,7 +433,7 @@ MCP 工具 node_mcbot_check 与 node_mcbot_update 要求 node.operate 及目标�
 ### GET /api/v1/instances/filter-options
 - **用途**。为实例列表提供跨页的环境与标签候选。沿用 FR-247 的实例搜索作用域。
 - **权限**。需要 `instance.read`。非平台管理员限定在可访问的用户组内，忽略请求中的 `groupId`。受限令牌还要同时满足节点和实例范围。
-- **查询**。支持与分页搜索相同的 `q`、`nodeId`、`networkId`、`groupId`、`role`、`status`、`uuid`、`env` 和 `tag`。忽略排序、页码和每页数量。环境候选保留标签条件，忽略当前环境条件，标签候选反之。
+- **查询** 支持与分页搜索相同的 `q`、`nodeId`、`networkId`、`groupId`、`instanceGroupId`、`processType`、`role`、`status`、`uuid`、`env` 和 `tag`。忽略排序、页码和每页数量。环境候选保留标签条件，忽略当前环境条件，标签候选反之。
 - **响应**。成功返回 200，例如 `{"envOptions":["dev","prod"],"tagOptions":["environment:legacy","lobby"]}`。两个数组按值去重、升序排列，空结果为 `[]`。首个有效的 `env:` 值作为环境。标签排除 `env:`、`region:`、`zone:`，旧版导入的 `environment:` 与 `namespace:` 保留原值用于标签查询。
 - **错误**。无效资源编号返回 400 `INVALID_REQUEST`，未认证返回 401，无读取权限返回 403 `FORBIDDEN`，查询失败返回 500 `INTERNAL_ERROR`。
 
@@ -439,7 +441,7 @@ MCP 工具 node_mcbot_check 与 node_mcbot_update 要求 node.operate 及目标�
 - **描述**: 实例维度计数（FR-247）。同筛选下按状态/节点/角色分组计数，供前端筛选 chip / 分组头不拉全集即得计数。
 - **关联 FR**: FR-247
 - **权限**: `instance.read`（作用域同 search）
-- **Query**: 与 `search` 相同的筛选维度（`q` + `nodeId/status/role/groupId/networkId/env/tag`），honor 全部传入项。渲染"某维度 chip 全量计数"时调用方自行省略该维度的筛选。
+- **查询** 支持与 `search` 相同的筛选条件，返回整个筛选范围的计数。服务器列表请求状态统计时仅省略 `status`，保留 `q`、组织分组和其余筛选。
 - **响应**:
   ```json
   {
@@ -479,13 +481,14 @@ MCP 工具 node_mcbot_check 与 node_mcbot_update 要求 node.operate 及目标�
 - **说明**: `processType=docker` 时 `image` 必填（容器镜像引用，默认 Docker Hub，本地缺失时启动前自动拉取，FR-078/ADR-019）；其它启动方式忽略 `image`。docker 模式宿主端口（FR-032 端口池分配）映射到容器内端口（MC 约定 25565），工作目录 bind-mount 到容器 `/data`。`cpuLimit`（核数，可小数）/`memLimitMb`（MiB）/`diskLimitMb`（MiB）为资源限额，`0`、负值或缺省表示无显式上限。这些容器限额不适用于 daemon。Linux daemon 读取实例的 `envVars.JM_DAEMON_MEMORY_MB` 和可选的 `envVars.JM_DAEMON_CPU_LIMIT`，值均为字符串。内存显式指定时另计 25% 余量并向上取整到 MiB，未指定时从启动命令的 `-Xmx` 推导。Docker 启动时 `cpuLimit`→`HostConfig.NanoCPUs`、`memLimitMb`→`HostConfig.Memory` 注入容器 cgroup，`diskLimitMb` 当前仅持久化展示，不向 bind mount 假装注入强制限制。`consoleEncoding` 控制台输出编码：`auto`（缺省）=自动判定+类型记忆（同类型服务器一次判对全群生效，Worker 持久化于节点 `etc/console-encoding-memory.json`），`utf8`/`gbk`=显式钉死（解码器旁路全部启发式，首字节起按指定编码解码）；变更对下次启动生效。
 
 ### GET /api/v1/instances/:id
-- **描述**: 实例详情
+- **描述** 实例详情。`pid` 是 Worker 心跳确认的受管根进程号。`daemon` 模式上报托管进程号。值为 0 表示尚未确认或未运行，外部漂移进程单列在 `runtimeDriftPid`。
 - **关联 FR**: FR-005, FR-445
 - **权限**: `instance:read`（且须可访问该实例）
 - **说明**: 详情/单查响应增 `capabilities` —— 按当前 `(type, role)` 现算的实例能力画像（FR-445/ADR-091，结构见 `model.InstanceCapabilityProfile`：`type`/`role`/`mcSemantics`/有序 `capabilities[]`/各能力 `sources`）。**不落库、不缓存**，仅在详情/单查路径填充（列表响应不带）；前端据此显隐详情页 Tab。Tab 显隐只由 `capabilities` 决定，`mcSemantics` 只影响同一 Tab 内字段取舍。MCP `agent_get_instance` 同源透出。
 
 ### PUT /api/v1/instances/:id
 - 只提交改动的字段。可选的 `name` 不能全为空白，最多 128 个字符。
+- 搬迁中或搬迁失败时拒绝更新，返回 409 `IMPORT_NOT_READY`。
 - 可选整数 `serverPort`（1–65535）、`queryPort`（0–65535，零取消 Query 登记）。MCP `instance_update_config` 同字段，沿用 `instance.configure`。仅已停止、无存活 PID 或漂移进程的 Minecraft Java 实例可以更新登记。自身服务和 Query 可同号，同节点其他实例的服务、Query、探针、历史 RCON 与本实例的探针、历史 RCON 均不可占用。无效值返回 400，实例未停稳或端口冲突返回 409。
 - 端口登记不改写游戏配置，不触发自动启停。先备份并用配置编辑接口修改实际监听，再更新登记、核对并启动。Worker 同步失败时启动前重新注册。未纳管程序的监听须在宿主机另行核对。
 - **描述**: 更新实例配置
@@ -1448,6 +1451,7 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 - **关联 FR**: FR-032（关系）/ FR-035（同步）
 
 ### POST /api/v1/instances/:id/clone
+- 未确认搬迁成功的目录不能作为源实例，返回 422 `CLONE_FAILED`。
 - **描述**: 复制 backend 子服为独立新实例（同节点）：系统分配新目录/端口 → CloneWorkDir 复制 → 修正 server.properties 端口/rcon/motd/level-name（保留 forwarding secret）→ 可选注册进代理。`dryRun=true` 仅预检。**复制模式（FR-231）**：`mode=quick` 只复制核心 jar + plugins/ + 根配置（server.properties 及根 *.yml/*.properties，不含 world/logs/cache）；`mode=advanced`（或省略）按 `include`/`exclude` 筛选（include 空=复制全部）；两者都始终排除运行态垃圾
 - 预检和实际复制均排除本地邮件队列目录和任意层级的 `mail_queue.*.db*` 文件。自定义排除项继续生效。
 - **权限**: 平台管理员
@@ -1464,6 +1468,7 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 - **关联 FR**: FR-302 | **Spec**: `docs/specs/import-existing-server/`
 
 ### POST /api/v1/instances/import
+- **登记与搬迁** 两种方式都先校验同节点端口。无效端口返回 400 `INVALID_PORT`，冲突返回 409 `PORT_CONFLICT`，均不移动源文件。
 - 搬迁异步受理时返回 `instance.importState=pending`，此时不能启动、复制或删除。Worker 搬迁成功后面板才下发注册，后续查询省略 `importState`。搬迁失败或控制面重启后无法确认结果时为 `failed`，禁止启动或复制，移除记录保留磁盘目录。
 - **描述**: 导入现成目录为受管实例（落地 ADR-007 预留的「导入已有目录」高级模式）。`mode=in_place` 就地接管（工作目录=原目录、托管区外例外，**删除实例不删原目录**）；`mode=migrate` 搬进系统分配的托管目录（同盘 rename 优先、跨盘拷贝+校验后清源）。结构化启动（ADR-008），端口沿用探测值不改文件；`registerJdkPaths` 逐个登记为节点 JDK（managed=false）
 - **权限**: 平台管理员
@@ -1499,6 +1504,7 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 - **错误**: 400 `INVALID_REQUEST`（名称空/超长）；400 `INSTANCE_GROUP_PARENT_NOT_FOUND`（父不存在）
 
 ### PUT /api/v1/instance-groups/:id
+- **同级调序** 单独提交 `{ "beforeId": 7 }` 移至同级分组 7 之前，`0` 表示末尾。源和锚点需可写。同一请求混用其他属性返回 400，跨级锚点或自引用返回 409 `INSTANCE_GROUP_ORDER`。跨级移动使用 `parentId`。
 - **描述** 支持重命名、移动和设置分组标记。省略 `parentId` 保持原父节点，传 `null` 移到根，传数字移到对应父节点。省略 `marker` 保留原标记，传空字符串清除标记，非空内容会去除首尾空白，最多 16 个字符。
 - **关联 FR**: FR-165
 - **权限**: `instance:write`
@@ -1529,7 +1535,7 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 - **错误**: 404 `INSTANCE_GROUP_NOT_FOUND`
 
 ### POST /api/v1/instance-groups/:id/members
-- **描述**: 批量将实例加入分组（幂等：已存在或不存在的实例跳过）
+- **描述** 将有权操作的实例批量加入分组。重复关联和不存在的实例跳过，写入失败时整次回滚。只增加当前分组成员关系，保留实例原有归属。
 - **关联 FR**: FR-165
 - **权限**: `instance:write`
 - **请求**: `{ "instanceIds": [10, 11] }`
@@ -2100,6 +2106,7 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 - **错误**: 400 `INVALID_REQUEST`（instanceId 缺失/非法）| 403 `FORBIDDEN`（缺 `bot:read`）| 404 `NOT_FOUND`（实例不存在或无权）| 500 `INTERNAL_ERROR`
 
 ### GET /api/v1/bots
+- **运行态** 手动 Bot 仍期望运行、原为在线或连接中，但成功获取的 Worker 清单没有对应进程时，返回断开状态和 `RUNTIME_MISSING`。查询失败不清空原记录。重新连接成功后清除该原因，压测或编队管理的 Bot 沿用各自的状态机。
 - **描述**: Bot 列表，分页 + 多维筛选（替换原扁平数组返回，FR-038）
 - **关联 FR**: FR-009, FR-038
 - **权限**: `bot:read`（资源级按可访问实例隔离）
@@ -2564,15 +2571,17 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 - **关联 FR**: FR-013, FR-056, FR-057, FR-171
 - **权限**: `backup.read` 或 `backup.write`
 - **请求**: `{ "name": "string", "incremental": false, "storageId": 0 }`
-- **错误**: 422 `BUSINESS_ERROR`（增量但无可作基准的已完成全量备份）
+- 同实例已有创建或恢复任务时返回 409 `OPERATION_IN_FLIGHT`。增量缺少可用的全量基准备份时返回 422 `BUSINESS_ERROR`。若任务登记失败，接口返回 500，记录标记为失败，释放名额后可以重试。
 
 ### POST /api/v1/backups/:id/restore
+- 同实例已有创建或恢复任务时返回 409 `OPERATION_IN_FLIGHT`。若恢复任务登记失败，返回 422 `BUSINESS_ERROR`，可重新发起。
 - **描述**: 恢复备份。增量备份沿父链回溯解析整链（全量基 + 各增量），委托 Worker 按序回放；远程备份先拉回本地再回放；有 `checksum` 的归档在解压前校验，不一致则拒绝恢复
 - **关联 FR**: FR-013, FR-056, FR-057, FR-171
 - **权限**: `backup.read` 或 `backup.write`
 - **错误**: 409 `INSTANCE_NOT_STOPPED`（实例进程可能存活——STARTING/RUNNING/STOPPING 时拒绝恢复，须先停止实例；STOPPED/CRASHED 放行）；422 `BUSINESS_ERROR`（备份未完成/链断裂等）
 
 ### DELETE /api/v1/backups/:id
+- 备份已排队且有对应的创建操作、正在归档或同实例正在恢复时返回 409 `OPERATION_IN_FLIGHT`。无在途操作的历史待处理记录仍可删除。
 - **描述**: 删除备份。被增量子备份依赖时拒绝（422），避免割裂备份链
 - **关联 FR**: FR-013, FR-056
 - **权限**: `backup.read` 或 `backup.write`
@@ -3427,11 +3436,12 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 - **错误码**: `404 NOT_FOUND`（节点不存在）；`422 BUSINESS_ERROR`（mode 非法 / custom 缺地址 / 代理地址非法）
 
 ### GET /api/v1/tasks
+- **实例任务** `instanceId` 精确筛选关联实例，须为正整数。与 `activeFirst=1` 一起使用时，先列出 `pending` 和 `running`，再列出终态任务。每部分均按创建时间和 ID 倒序排列。`limit=1` 可查询详情页任务摘要。原有归属限制和令牌作用域仍生效。
 - **描述**: 任务列表（`created_at DESC, id DESC` 倒序）分页信封。非平台管理员只见自己发起的（`total` 同口径），平台管理员见全部。
 - **关联 FR**: FR-183 / FR-227（筛选）/ FR-337（分页信封，**破坏性**：裸数组 → 信封）
 - **权限**: 所有认证用户（归属隔离）
 - **Query**: 分页 `?limit=100&offset=0`（`limit` 缺省 100、钳制 [1,500]；`offset` 缺省 0、负值归 0）；筛选（FR-227）`?kind=&state=&nodeId=&keyword=&since=&until=`（`since`/`until` 为 RFC3339；`keyword` 模糊匹配标题/详情）。非法整数/时间沿既有行为忽略该项取缺省
-- **响应**: `{ "items": [{ id, taskId, nodeId, kind, state, progress, title, detail, error, result, cancelRequested, createdBy, createdAt, updatedAt }], "total": 342, "limit": 100, "offset": 0 }`
+- **响应**: `{ "items": [{ id, taskId, nodeId, instanceId, kind, state, progress, title, detail, error, result, cancelRequested, createdBy, createdAt, updatedAt }], "total": 342, "limit": 100, "offset": 0 }`
   - `items[]` 元素字段与原裸数组元素完全一致，仅外层包裹信封（FR-337）
   - `total`: 同筛选 + 同归属隔离口径的命中总数；`limit`/`offset` 回显钳制后的实际生效值
   - `state`: `pending` / `running` / `succeeded` / `failed` / `canceled`；`progress`: 0~100
@@ -3650,6 +3660,8 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 实例注册消息 `CreateInstanceRequest` 另增可选字段 `log_target_id=19`、`log_acquire_mode=20`、`log_source_generation=21`，由 CP 统一创建/重连规格下发。Worker 将它们绑定到实例的受管日志采集面：Java 文件主源、通用进程 stdout/stderr 主源；缺字段保持旧 CP 兼容，不凭 UUID 猜测授权数字 ID。采集绑定失败时注册返回 `success=false`；已有实例 Resync 的绑定失败返回 `FailedPrecondition`。绑定持久化及无绑定实例禁止 cutover，见 FR-474 spec。
 
 ### 日志联邦查询端点（FR-479/480/482，**HTTP 已注册**）
+
+文件采集器在 `record_start` 和 `record_end` 中记录事件原始字节区间，含起点、不含终点。压缩日志使用解压后的偏移。相同时间、来源和代次的记录按字节位置倒序，终端回放时反转为原文件顺序。旧记录两项均为零时，无法从内容恢复同秒顺序。
 
 - **`GET /api/v1/logs/federation`** — 前端门面（FR-482）：内部调用 Search，返回 `{ok,sourceTag,items,coverage,quality,view,notes,…}`；coverage/quality 为 FR-473 snake_case
 - **`GET /api/v1/logs/federation/search|stats|facets`** / **`POST /api/v1/logs/federation/export`** — FR-480 精确端点；导出 incomplete 时不返回 NDJSON 附件
