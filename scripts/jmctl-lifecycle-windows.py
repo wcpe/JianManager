@@ -211,6 +211,20 @@ class Lifecycle:
         check(state and pid, key + " SCM state and PID")
         return int(state[1]), int(pid[1])
 
+    def permission_failure(self, reason):
+        # Report the failing level without exposing the runner path, SID or raw output.
+        match = re.search(r"\[(acl-[a-z0-9-]+)\]", reason)
+        if not match:
+            return "unknown"
+        path = Path(reason.rsplit(": ", 1)[-1])
+        levels = {
+            self.base.parent: "volume", self.base: "fixture", self.root: "root",
+            self.manifest: "manifest", self.cp: "cp", self.worker: "worker",
+            self.cp / "control-plane.yml": "config", self.worker / "worker.yml": "config",
+            self.cp / "data/etc": "private", self.worker / "data/etc": "private",
+        }
+        return levels.get(path, "child") + "/" + match[1]
+
     def jm(self, *args, stdin="", refusal=""):
         tool = self.sources[self.first] if args[0] == "install" else self.root
         target = ["--name", "default"] if args[0] == "worker" else []
@@ -228,6 +242,8 @@ class Lifecycle:
             reason = str(data.get("error", ""))
             tags = [s for s in ("权限", "注册", "启动", "服务", "路径", "摘要", "停机",
                                  "绑定", "监听", "就绪", "身份", "IPC", "SCM", "超时") if s in reason]
+            if "写权限不可信" in reason:
+                tags.append(self.permission_failure(reason))
             raise CheckFailed(f"{command} exit={result.returncode} tags={','.join(tags)}")
         return data
 
@@ -293,11 +309,15 @@ class Lifecycle:
         check(system("icacls.exe", config, "/grant", users + ":W").returncode == 0,
               "create writable config fixture")
         try:
-            self.jm("cp", action, refusal="写权限不可信")
+            reason = self.jm("cp", action, refusal="写权限不可信")["error"]
+            tag = self.permission_failure(reason)
+            check(tag.startswith("config/acl-writer-") and reason.endswith(str(config)),
+                  "unsafe config check stopped at " + tag)
             expected = None if action == "apply" else (1, 0)
             check(self.state("cp") == expected, "untrusted config caused SCM mutation")
         finally:
-            check(system("icacls.exe", config, "/remove:g", users).returncode == 0,
+            # Restore only the fresh test config's original inherited ACL.
+            check(system("icacls.exe", config, "/reset").returncode == 0,
                   "remove temporary file permission")
         check(digest(config) == before, "temporary config changed")
 
@@ -582,7 +602,9 @@ def main():
     versions = (args.version, args.upgrade_version)
     check(all(re.fullmatch(r"\d+\.\d+\.\d+", v) for v in versions)
           and versions[0] != versions[1], "two distinct fixture versions")
-    parent = Path(os.environ["ProgramFiles"]).resolve(strict=True)
+    # Avoid permission changes inherited from image-specific development tools.
+    # Only change permissions on this invocation's newly created directory.
+    parent = Path(Path(os.environ["SystemRoot"]).anchor).resolve(strict=True)
     base = Path(tempfile.mkdtemp(prefix="jmctl-ci-", dir=parent))
     local_dir(base, parent)
     remove = True

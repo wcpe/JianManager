@@ -36,6 +36,15 @@ class WindowsLifecycleTest(unittest.TestCase):
             script.main()
         system.assert_not_called()
 
+    def test_permissions_diagnostics_only_report_the_failing_level(self):
+        code = "acl-writer-0x00000040"
+        for path, kind in ((self.case.base.parent, "volume"), (self.case.root, "root"),
+                           (self.case.cp / "control-plane.yml", "config"),
+                           (self.case.base / "unknown", "child")):
+            message = f"denied: [{code}] test: {path}"
+            self.assertEqual(self.case.permission_failure(message), kind + "/" + code)
+        self.assertEqual(self.case.permission_failure("no details"), "unknown")
+
     def test_failed_preflight_never_stops_anything(self):
         with patch.object(self.case, "state", return_value=(4, 123)) as state, \
                 patch.object(self.case, "scm") as scm:

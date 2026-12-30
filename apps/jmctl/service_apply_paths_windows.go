@@ -43,14 +43,24 @@ func (t scmPathTrust) trusted(sid *windows.SID) bool {
 		t.admin != nil && sid.Equals(t.admin) || t.installer != nil && sid.Equals(t.installer))
 }
 
-func (t scmPathTrust) allows(sd *windows.SECURITY_DESCRIPTOR, ancestor bool) bool {
+// 空串表示通过。仅输出拒绝阶段和权限位，不包含账号、SID 或安全描述符。
+func (t scmPathTrust) rejection(sd *windows.SECURITY_DESCRIPTOR, ancestor bool) string {
+	if sd == nil {
+		return "acl-descriptor"
+	}
 	owner, _, err := sd.Owner()
-	if err != nil || !t.trusted(owner) {
-		return false
+	if err != nil || owner == nil {
+		return "acl-owner-read"
+	}
+	if !t.trusted(owner) {
+		if t.installer == nil {
+			return "acl-owner-lookup"
+		}
+		return "acl-owner"
 	}
 	acl, _, err := sd.DACL()
 	if err != nil || acl == nil {
-		return false
+		return "acl-dacl"
 	}
 	// 卷根允许其他用户新建无关子目录，但不允许替换现存目录、删除子项或改动权限。
 	const deleteChild = 0x40
@@ -61,22 +71,22 @@ func (t scmPathTrust) allows(sd *windows.SECURITY_DESCRIPTOR, ancestor bool) boo
 	}
 	for i := uint32(0); i < uint32(acl.AceCount); i++ {
 		var ace *windows.ACCESS_ALLOWED_ACE
-		if windows.GetAce(acl, i, &ace) != nil {
-			return false
+		if windows.GetAce(acl, i, &ace) != nil || ace == nil {
+			return "acl-ace"
 		}
 		inheritOnly := ace.Header.AceFlags&windows.INHERIT_ONLY_ACE != 0
 		if ace.Header.AceType == windows.ACCESS_DENIED_ACE_TYPE || ancestor && inheritOnly {
 			continue
 		}
 		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE {
-			return false
+			return fmt.Sprintf("acl-ace-type-0x%02x", ace.Header.AceType)
 		}
 		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
 		if ace.Mask&mask != 0 && !t.trusted(sid) && !(inheritOnly && sid.IsWellKnown(windows.WinCreatorOwnerSid)) {
-			return false
+			return fmt.Sprintf("acl-writer-0x%08x", uint32(ace.Mask))
 		}
 	}
-	return true
+	return ""
 }
 
 // LocalSystem 会在重启后自行加载已登记的文件。先从卷根逐级核验，再核对所有实际启动输入。
@@ -85,13 +95,16 @@ func validateServicePathPolicy(plan ServiceRegistrationPlan, repair bool) error 
 		return nil
 	}
 	trust := currentSCMTrust()
-	return checkSCMPaths(plan, repair, func(path string, ancestor bool) bool {
+	return checkSCMPaths(plan, repair, func(path string, ancestor bool) string {
 		sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
-		return err == nil && trust.allows(sd, ancestor)
+		if err != nil {
+			return "acl-descriptor"
+		}
+		return trust.rejection(sd, ancestor)
 	})
 }
 
-func checkSCMPaths(plan ServiceRegistrationPlan, repair bool, trusted func(string, bool) bool) error {
+func checkSCMPaths(plan ServiceRegistrationPlan, repair bool, rejection func(string, bool) string) error {
 	root := plan.InstallRoot
 	if !filepath.IsAbs(root) || len(filepath.VolumeName(root)) != 2 || len(plan.Arguments) != 1 {
 		return ErrServiceNotManaged
@@ -117,8 +130,8 @@ func checkSCMPaths(plan ServiceRegistrationPlan, repair bool, trusted func(strin
 		if isInstallLink(info) || info.Mode().Type() != kind {
 			return fmt.Errorf("%w: 服务路径类型异常或包含链接: %s", ErrServicePermission, path)
 		}
-		if !trusted(path, !pathWithinJmctlRoot(root, path)) {
-			return fmt.Errorf("%w: Windows 系统服务路径的所有者或写权限不可信，请由管理员在受保护目录安装: %s", ErrServicePermission, path)
+		if reason := rejection(path, !pathWithinJmctlRoot(root, path)); reason != "" {
+			return fmt.Errorf("%w: [%s] Windows 系统服务路径的所有者或写权限不可信，请由管理员在受保护目录安装: %s", ErrServicePermission, reason, path)
 		}
 		if kind == os.ModeDir {
 			checked[path] = true

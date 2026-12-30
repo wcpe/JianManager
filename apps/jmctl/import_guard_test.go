@@ -135,6 +135,54 @@ func TestLegacySystemdGuard(t *testing.T) {
 	require.ErrorContains(t, checkLegacySystemd(root, false), "inaccessible")
 }
 
+func TestLegacySystemdUsesActualEnableState(t *testing.T) {
+	saved := discoveryCommand
+	t.Cleanup(func() { discoveryCommand = saved })
+	for _, tc := range []struct {
+		name, listing string
+		want          []string
+	}{
+		{"empty", "", nil},
+		{"no enabled units", "old.service disabled enabled\nhelper.service static -\n", nil},
+		{"enabled and runtime", "custom.service enabled disabled\nother.service enabled-runtime -\ntemplate@.service enabled enabled\nmasked.service masked enabled\n", []string{"custom.service", "other.service"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checked := false
+			discoveryCommand = func(cmd string, argv ...string) ([]byte, error) {
+				require.Equal(t, "systemctl", cmd)
+				require.Equal(t, "--user", argv[0])
+				if argv[1] == "list-unit-files" {
+					// systemd 257 在状态过滤结果为空时会无输出退出 1。
+					for _, arg := range argv {
+						if strings.HasPrefix(arg, "--state") {
+							return nil, errors.New("exit status 1")
+						}
+					}
+					return []byte(tc.listing), nil
+				}
+				require.Equal(t, "show", argv[1])
+				require.Equal(t, append([]string{"*.service"}, tc.want...), argv[len(argv)-1-len(tc.want):])
+				require.NotContains(t, argv, "old.service")
+				require.NotContains(t, argv, "masked.service")
+				require.NotContains(t, argv, "template@.service")
+				checked = true
+				return nil, nil
+			}
+			require.NoError(t, checkLegacySystemd(t.TempDir(), true))
+			require.True(t, checked)
+		})
+	}
+	for _, failing := range []string{"list-unit-files", "show"} {
+		discoveryCommand = func(_ string, argv ...string) ([]byte, error) {
+			if argv[0] == failing {
+				return nil, errors.New("exit status 1")
+			}
+			return nil, nil
+		}
+		require.ErrorContains(t, checkLegacySystemd(t.TempDir(), false), "exit status 1")
+	}
+}
+
 func TestLegacyOfflineInstances(t *testing.T) {
 	data := t.TempDir()
 	require.NoError(t, checkLegacyInstances(data))

@@ -38,7 +38,24 @@ func TestSCMPathTrust(t *testing.T) {
 	} {
 		sd, err := windows.SecurityDescriptorFromString(tc.sddl)
 		require.NoError(t, err, tc.sddl)
-		require.Equal(t, tc.allowed, trust.allows(sd, tc.ancestor), tc.sddl)
+		require.Equal(t, tc.allowed, trust.rejection(sd, tc.ancestor) == "", tc.sddl)
+	}
+}
+
+func TestSCMPathRejectionCodes(t *testing.T) {
+	installer, err := windows.CreateWellKnownSid(windows.WinLocalServiceSid)
+	require.NoError(t, err)
+	trust := scmPathTrust{installer: installer}
+	require.Equal(t, "acl-descriptor", trust.rejection(nil, true))
+	for sddl, code := range map[string]string{
+		"O:BUD:P(A;;FA;;;SY)":     "acl-owner",
+		"O:BAD:NO_ACCESS_CONTROL": "acl-dacl",
+		"O:BAD:P(A;;0x40;;;BU)":   "acl-writer-0x00000040",
+		"O:BAD:P(A;;FW;;;WD)":     "acl-writer-0x00120116",
+	} {
+		sd, err := windows.SecurityDescriptorFromString(sddl)
+		require.NoError(t, err)
+		require.Equal(t, code, trust.rejection(sd, false))
 	}
 }
 
@@ -48,7 +65,7 @@ func TestSCMPathTrustRejectsUntrustedOperator(t *testing.T) {
 	sd, err := windows.SecurityDescriptorFromString("O:BAD:P(A;;FA;;;" + user.User.Sid.String() + ")")
 	require.NoError(t, err)
 	if !user.User.Sid.IsWellKnown(windows.WinLocalSystemSid) {
-		require.False(t, scmPathTrust{}.allows(sd, false))
+		require.NotEmpty(t, scmPathTrust{}.rejection(sd, false))
 	}
 }
 
@@ -61,15 +78,20 @@ func TestSCMPathTrustChecksRealObjects(t *testing.T) {
 	if err := validateServicePaths(p); err != nil {
 		require.ErrorIs(t, err, ErrServicePermission)
 	}
-	allow := func(string, bool) bool { return true }
+	allow := func(string, bool) string { return "" }
 	require.NoError(t, checkSCMPaths(p, false, allow))
 	for _, deny := range []string{filepath.Dir(p.InstallRoot), p.InstallRoot, p.WorkingDirectory,
 		filepath.Dir(p.ProgramPath), p.ProgramPath, p.Arguments[0], jmctlManifestPath(p.InstallRoot), etc} {
-		block := func(path string, ancestor bool) bool {
+		block := func(path string, ancestor bool) string {
 			require.Equal(t, !pathWithinJmctlRoot(p.InstallRoot, path), ancestor)
-			return path != deny
+			if path == deny {
+				return "acl-owner"
+			}
+			return ""
 		}
-		require.ErrorIs(t, checkSCMPaths(p, false, block), ErrServicePermission, deny)
+		err := checkSCMPaths(p, false, block)
+		require.ErrorIs(t, err, ErrServicePermission, deny)
+		require.ErrorContains(t, err, "[acl-owner] Windows 系统服务路径的所有者或写权限不可信，请由管理员在受保护目录安装: "+deny)
 		require.ErrorIs(t, checkSCMPaths(p, true, block), ErrServicePermission, deny)
 	}
 	require.NoError(t, os.Remove(p.ProgramPath))
