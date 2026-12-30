@@ -1282,6 +1282,7 @@ func main() {
 	transportDeps := mcpToolDeps
 	transportDeps.DevTopology = service.NewDevTopologyPublisher(topologyRelease, cfg.Server.DevMode)
 	mcpHandler := mcp.NewHandler(mcpConns, transportDeps, agentCallLogSvc)
+	gitOpsManifestSvc.SetArtifactReader(artifactCatalogSvc.VerifyArtifactBlob)
 	gitOpsRollbackSvc := gitops.NewRollbackService(db)
 	capacitySvc := service.NewCapacityService(db, taskSvc)
 	gitOpsImportDriftSvc.StartSampling()

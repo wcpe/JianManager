@@ -19,6 +19,72 @@ import (
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 )
 
+func TestCatalogVerifyArtifactBlobLocal(t *testing.T) {
+	assets, catalog := newCatalogTest(t)
+	ctx := context.Background()
+	a := catalogJAR(t, assets, model.AssetTypeCore, "original")
+	require.NoError(t, catalog.VerifyArtifactBlob(ctx, *a))
+
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	require.ErrorIs(t, catalog.VerifyArtifactBlob(canceled, *a), context.Canceled)
+	wrongSize := *a
+	wrongSize.Size++
+	require.ErrorIs(t, catalog.VerifyArtifactBlob(ctx, wrongSize), ErrChecksumMismatch)
+	archived := *a
+	archived.StorageState = model.AssetStorageArchived
+	require.ErrorIs(t, catalog.VerifyArtifactBlob(ctx, archived), ErrCatalogAssetUnavailable)
+	wrongType := *a
+	wrongType.Type = model.AssetTypeServerProbe
+	require.ErrorIs(t, catalog.VerifyArtifactBlob(ctx, wrongType), ErrCatalogAssetUnavailable)
+
+	path := assets.AbsPath(a)
+	require.NoError(t, os.WriteFile(path, bytes.Repeat([]byte{'!'}, int(a.Size)), 0o600))
+	require.ErrorIs(t, catalog.VerifyArtifactBlob(ctx, *a), ErrChecksumMismatch)
+	require.NoError(t, os.Remove(path))
+	require.ErrorIs(t, catalog.VerifyArtifactBlob(ctx, *a), ErrCatalogAssetUnavailable)
+}
+
+func TestCatalogVerifyArtifactBlobBoundChannel(t *testing.T) {
+	h := newMigrationHarness(t)
+	catalog := NewArtifactCatalogService(h.assets)
+	ctx := context.Background()
+	a := catalogJAR(t, h.assets, model.AssetTypePlugin, "original")
+	payload, err := os.ReadFile(h.assets.AbsPath(a))
+	require.NoError(t, err)
+	// 本地保留完好的同名副本，原绑定渠道的内容损坏或缺失时也不能回退读取。
+	key := objectKey(a.RelPath)
+	var reads atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/"+key {
+			t.Errorf("意外的制品请求：%s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		switch reads.Add(1) {
+		case 1:
+			_, _ = w.Write(payload)
+		case 2:
+			_, _ = w.Write(bytes.Repeat([]byte{'!'}, len(payload)))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	ch := h.createS3Channel(t, "original", srv.URL)
+	a.StorageBackend, a.StorageChannelID, a.StorageState = model.AssetBackendS3, ch.ID, model.AssetStorageExternal
+	require.NoError(t, catalog.VerifyArtifactBlob(ctx, *a))
+	require.EqualValues(t, 1, reads.Load())
+	unbound := *a
+	unbound.StorageChannelID = 0
+	require.ErrorIs(t, catalog.VerifyArtifactBlob(ctx, unbound), ErrCatalogAssetUnavailable)
+	require.ErrorIs(t, catalog.VerifyArtifactBlob(ctx, *a), ErrChecksumMismatch)
+	require.ErrorIs(t, catalog.VerifyArtifactBlob(ctx, *a), ErrCatalogAssetUnavailable)
+	a.StorageState = model.AssetStorageLost
+	require.ErrorIs(t, catalog.VerifyArtifactBlob(ctx, *a), ErrCatalogAssetUnavailable)
+	require.EqualValues(t, 3, reads.Load())
+}
+
 func TestCatalogRepairMissingNotDamaged(t *testing.T) {
 	assets, catalog := newCatalogTest(t)
 	ctx := context.Background()

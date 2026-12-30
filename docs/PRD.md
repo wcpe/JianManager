@@ -702,7 +702,7 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-596 | 统一管理核心与插件的制品版本、来源、内容摘要和使用关系，保留存量资产与回滚引用 [规格](specs/artifact-catalog/spec.md) | P0 | 🔨 开发中 |
 | FR-597 | 核心和插件制品支持本地与 RustFS 存储、按版本分发和节点完整性校验 | P0 | 📋 计划·首期 |
 | FR-598 | 可视化管理制品存储迁移、进度、失败续跑、缺失和孤立对象对账与处置 | P0 | 📋 计划·首期 |
-| FR-599 | 生成可复现的发布清单，锁定 Git 版本、有效配置、核心和插件版本与摘要及目标实例 [规格](specs/release-manifest/spec.md) | P0 | 📋 计划·首期 |
+| FR-599 | 生成可复现的发布清单，锁定 Git 版本、有效配置、核心和插件版本与摘要及目标实例 [规格](specs/release-manifest/spec.md) | P0 | ✅ 已交付 |
 | FR-600 | MCP 运维总览与统一调用者 subject：按用户 RBAC 与 Agent Token scope 交集查询节点、实例状态、任务和告警，新增有界系统总览 [规格][s205] | P1 | ✅ 已交付 |
 | FR-601 | MCP action/capability/resource/风险 catalog：统一工具 annotations、助手投影和 task/alert/system 权限元数据，保持 V1/V2 兼容 [规格][s205] | P1 | ✅ 已交付 |
 | FR-602 | 按实例预备并应用整版配置与制品，分别报告落盘、读回和生效结果，中断后可恢复 [规格](specs/delivery-dashboard/spec.md) | P0 | 📋 计划·首期 |
