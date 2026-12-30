@@ -229,7 +229,7 @@ func TestStartupTakeoverPendingAdoptionStillWorksAfterRetries(t *testing.T) {
 	m.recoverVerifyOwner = func(int, string, string, bool) bool { return true }
 	// 收养走的是收紧后的强特征复核（verifyAdoptOwnership），夹具 PID 非真实进程故注入桩。
 	m.adoptVerifyOwner = func(int, string, string, bool) (bool, string) { return true, "test_stub" }
-	m.recoverMigrate = func(int, string) (int, error) { return 0, nil } // 假 cgroup 迁移
+	m.recoverMigrate = func(int, string) (daemon.CgroupMigration, error) { return daemon.CgroupMigration{Skipped: true}, nil } // 假 cgroup 迁移
 	// 接管窗口内 socket 不可达；收敛后恢复可达（模拟「瞬时不可达」）。
 	var gate atomic.Bool
 	m.recoverDial = func(*daemonStrategy, string) error {

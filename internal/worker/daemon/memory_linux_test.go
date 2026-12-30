@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"math"
@@ -93,6 +94,7 @@ func TestMemoryBudgetRefusesBrokenFiniteReading(t *testing.T) {
 
 func TestBindLaunchCgroupCreatesOnlyEmptyLimitedLeaf(t *testing.T) {
 	_, _, leaf := memoryTree(t)
+	putControl(t, cgroupMountRoot, "cgroup.controllers", "memory pids")
 	dir := filepath.Dir(leaf)
 	putControl(t, dir, "cgroup.subtree_control", "memory")
 	putControl(t, leaf, "cgroup.events", "populated 0")
@@ -277,4 +279,122 @@ func TestCgroupOOMMissingTelemetryPreservesEvidence(t *testing.T) {
 		require.Contains(t, evidence.Detail(), "oom_kill=0→1")
 		require.NotContains(t, evidence.Detail(), "硬限")
 	}
+}
+
+func TestProtectedLaunchChecksRealMemoryController(t *testing.T) {
+	_, _, leaf := memoryTree(t)
+	require.NoError(t, os.Remove(leaf))
+	for _, controllers := range []string{"cpu pids", "", "memory_other"} {
+		putControl(t, cgroupMountRoot, "cgroup.controllers", controllers)
+		_, err := BindLaunchCgroup(exec.Command("unused"), "a", 0, 32)
+		require.ErrorContains(t, err, "cgroup v2")
+		require.NoDirExists(t, leaf)
+		require.ErrorContains(t, ProbeLaunchCgroup(t.Context(), "a", 0, 32), "memory")
+	}
+	require.NoError(t, ProbeLaunchCgroup(t.Context(), "a", 0, 0))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, ProbeLaunchCgroup(ctx, "a", 0, 32), context.Canceled)
+	putControl(t, cgroupMountRoot, "cgroup.controllers", "memory pids")
+	ownCgroupReader = func() (string, error) { return "", errors.New("broken path") }
+	_, err := launchDir("a")
+	require.ErrorContains(t, err, "broken path")
+	ownCgroupReader = func() (string, error) { return "/user.slice/foreground.scope", nil }
+	_, err = launchDir("a")
+	require.ErrorContains(t, err, "systemd")
+}
+
+func TestProtectedLaunchReadbackAndAutoRestart(t *testing.T) {
+	_, _, leaf := memoryTree(t)
+	own := filepath.Join(filepath.Dir(testWorkerGroup), daemonCgroupDirName, "a")
+	ownCgroupReader = func() (string, error) { return own, nil }
+	require.NoError(t, verifyWrapperLimit("", 0))
+	require.Error(t, verifyWrapperLimit("", 64))
+	require.Error(t, verifyMemoryLimit("", 64))
+	for _, entry := range []struct{ name, value, wrong string }{
+		{"memory.max", "67108864", "max"}, {"memory.swap.max", "0", "max"}, {"memory.oom.group", "1", "0"},
+	} {
+		require.ErrorContains(t, verifyWrapperLimit(leaf, 64), entry.name)
+		putControl(t, leaf, entry.name, entry.wrong)
+		require.ErrorContains(t, verifyWrapperLimit(leaf, 64), "未生效")
+		putControl(t, leaf, entry.name, entry.value)
+	}
+	require.NoError(t, verifyWrapperLimit(leaf, 64))
+	ownCgroupReader = func() (string, error) { return testWorkerGroup, nil }
+	require.ErrorContains(t, verifyWrapperLimit(leaf, 64), "不在")
+	// 自动重启走同一复核。在核实失败时不构建业务命令，也不写工作目录。
+	w := &Wrapper{cfg: WrapperConfig{InstanceUUID: "a", HardMemoryMB: 64, WorkDir: t.TempDir()}, cgroupDir: leaf}
+	require.ErrorContains(t, w.startJava(), "拒绝启动")
+	require.False(t, w.javaStarting)
+	require.Nil(t, w.javaCmd)
+	require.NoFileExists(t, filepath.Join(w.cfg.WorkDir, ".env"))
+	ownCgroupReader = func() (string, error) { return "", os.ErrPermission }
+	require.ErrorIs(t, verifyWrapperLimit(leaf, 64), os.ErrPermission)
+}
+
+func TestProbeExistingControlDoesNotChangeRunningLeaf(t *testing.T) {
+	_, _, leaf := memoryTree(t)
+	require.NoError(t, checkExistingControls(filepath.Join(leaf, "absent"), 0, 80))
+	putControl(t, leaf, "cgroup.procs", "328")
+	putControl(t, leaf, "memory.max", "1073741824")
+	putControl(t, leaf, "memory.swap.max", "0")
+	putControl(t, leaf, "memory.oom.group", "1")
+	require.NoError(t, checkExistingControls(leaf, 0, 64))
+	require.ErrorContains(t, checkExistingControls(leaf, 2, 64), "cpu.max")
+	for key, value := range map[string]string{"cgroup.procs": "328\n", "memory.max": "1073741824\n", "memory.swap.max": "0\n", "memory.oom.group": "1\n"} {
+		data, err := os.ReadFile(filepath.Join(leaf, key))
+		require.NoError(t, err)
+		require.Equal(t, value, string(data))
+	}
+	// 目录不能以只写方式打开，即使单测当前用户是 root 也能模拟权限失败。
+	require.NoError(t, os.Remove(filepath.Join(leaf, "memory.max")))
+	require.NoError(t, os.Mkdir(filepath.Join(leaf, "memory.max"), 0755))
+	require.ErrorContains(t, checkExistingControls(leaf, 0, 80), "memory.max")
+}
+
+func TestMemoryPressureTracksSharedAncestorsAndHost(t *testing.T) {
+	parent, worker, leaf := memoryTree(t)
+	host := filepath.Join(t.TempDir(), "memory")
+	root := filepath.Dir(leaf)
+	putControl(t, worker, "memory.pressure", "full avg10=99.00 total=990")
+	putControl(t, root, "memory.pressure", "some avg10=70.00 total=940\nfull avg10=0.02 total=3")
+	putControl(t, parent, "memory.pressure", "some avg10=60.00 total=850\nfull avg10=16.79 avg60=3.06 total=40")
+	require.NoError(t, os.WriteFile(host, []byte("full avg10=13.04 total=50\n"), 0600))
+	p := readMemoryPressure(root, host)
+	require.Equal(t, "user-a.slice", p.Group)
+	require.InDelta(t, 16.79, p.FullAvg10, 0.001)
+	require.ErrorContains(t, p.Check(), "PSI")
+	require.ErrorContains(t, p.Check(), "user-a.slice")
+	putControl(t, parent, "memory.pressure", "full avg10=0.02 total=40")
+	require.Equal(t, "主机", readMemoryPressure(root, host).Group)
+	require.NoError(t, os.Remove(host))
+	require.NoError(t, readMemoryPressure(root, host).Check(), "无主机 PSI 时仍应根据可读层级检查")
+	putControl(t, cgroupMountRoot, "memory.pressure", "full avg10=11.00 total=44")
+	require.Error(t, readMemoryPressure(root, host).Check(), "命名空间挂载点也可能拥塞")
+}
+
+func TestMemoryPressureIgnoresHistoricalAndMalformedValues(t *testing.T) {
+	_, _, leaf := memoryTree(t)
+	host := filepath.Join(t.TempDir(), "missing")
+	for _, data := range []string{"", "some avg10=100 total=300", "full avg10=0 avg60=91.7 total=90000", "full avg10=NaN", "full avg10=+Inf", "full avg10=-1", "full avg10=101", "full avg10=x"} {
+		putControl(t, leaf, "memory.pressure", data)
+		require.NoError(t, readMemoryPressure(leaf, host).Check(), data)
+	}
+}
+
+func TestWrapperRetryRespectsUpdatedParentCapacity(t *testing.T) {
+	parent, _, leaf := memoryTree(t)
+	own := filepath.Join(filepath.Dir(testWorkerGroup), daemonCgroupDirName, "a")
+	ownCgroupReader = func() (string, error) { return own, nil }
+	putControl(t, leaf, "memory.max", "67108864")
+	putControl(t, leaf, "memory.swap.max", "0")
+	putControl(t, leaf, "memory.oom.group", "1")
+	putControl(t, leaf, "memory.current", "4194304")
+	putControl(t, parent, "memory.high", "134217728")
+	putControl(t, parent, "memory.current", "100663296")
+	w := &Wrapper{cfg: WrapperConfig{InstanceUUID: "a", HardMemoryMB: 64, StartCommand: "exit 0", WorkDir: filepath.Join(t.TempDir(), "absent")}, cgroupDir: leaf, crashCount: 1}
+	require.ErrorContains(t, w.startJava(), "memory.high")
+	require.False(t, w.javaStarting)
+	require.Nil(t, w.javaCmd)
+	require.NoDirExists(t, w.cfg.WorkDir)
 }

@@ -26,7 +26,14 @@ func EscapeWorkerUnitCgroupWithLimits(instanceUUID string, cpuLimit float64, mem
 }
 
 // MigratePIDTreeToCgroup 在 Windows 上无事可做。
-func MigratePIDTreeToCgroup(rootPID int, instanceUUID string) (int, error) { return 0, nil }
+func MigratePIDTreeToCgroup(rootPID int, instanceUUID string) (CgroupMigration, error) {
+	return CgroupMigration{Skipped: true}, nil
+}
+
+// writeCgroupIsolationFailureReceipt Windows 无 cgroup2 隔离路径，无需写失败回执。
+func writeCgroupIsolationFailureReceipt(pidDir, instanceUUID string, cpuLimit float64, memLimitMB int64, cause error) error {
+	return nil
+}
 
 // RemoveDaemonCgroupDir 在 Windows 上无事可做。
 func RemoveDaemonCgroupDir(instanceUUID string) {}

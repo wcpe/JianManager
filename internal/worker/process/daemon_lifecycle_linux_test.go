@@ -35,6 +35,7 @@ func TestDaemonRestartAfterReapedWrapperLinux(t *testing.T) {
 	d.wrapperCmd, d.wrapperPID, d.generation = first.Cmd, first.PID, rec.Generation
 	inst := m.instances[id]
 	inst.strategy, inst.processType, inst.WorkDir = d, ProcessTypeDaemon, dir
+	inst.StartCommand = d.spec.StartCommand
 	require.NoError(t, d.Reconnect(rec.SocketAddr))
 	t.Cleanup(func() {
 		_ = d.Stop()

@@ -1,6 +1,7 @@
 package process
 
 import (
+	"context"
 	"errors"
 	"sync/atomic"
 	"testing"
@@ -75,11 +76,14 @@ func TestStart_MemGuardFailOpen(t *testing.T) {
 
 func newBudgetedDaemon(t *testing.T, m *Manager, id string) *fakeStrategy {
 	t.Helper()
+	if m.probeLaunch == nil {
+		m.probeLaunch = func(context.Context, string, float64, int64) error { return nil }
+	}
 	if m.readMemoryBudget == nil {
 		m.readMemoryBudget = func(bool, []string) (daemon.MemoryBudget, error) { return daemon.MemoryBudget{Isolated: true}, nil }
 	}
 	require.NoError(t, m.Create(id, id, "test-launcher -Xmx1G", "", t.TempDir(), nil, false, ProcessTypeDaemon, "", "", 0, 0))
-	m.SetResourceLimits(id, 0, 1024)
+	m.instances[id].EnvVars = map[string]string{"JM_DAEMON_MEMORY_MB": "1024"}
 	f := &fakeStrategy{state: StateStopped}
 	m.instances[id].strategy = f
 	return f
@@ -240,7 +244,10 @@ func TestAdmissionPreflightDoesNotReserve(t *testing.T) {
 func TestAdmissionRefusesSpecChangeDuringRead(t *testing.T) {
 	m := NewManager("")
 	f := newBudgetedDaemon(t, m, "a")
-	m.SetMemReader(func() (int64, int64, error) { m.SetResourceLimits("a", 0, 1800); return 6000, 8192, nil })
+	m.SetMemReader(func() (int64, int64, error) {
+		m.SetLaunchConfig("a", "test-launcher -Xmx1G", "", "", map[string]string{"JM_DAEMON_MEMORY_MB": "1800"}, false)
+		return 6000, 8192, nil
+	})
 	m.readMemoryBudget = func(bool, []string) (daemon.MemoryBudget, error) { return daemon.MemoryBudget{Isolated: true}, nil }
 	require.ErrorContains(t, m.Start("a"), "规格已变化")
 	require.Zero(t, f.startCount)
@@ -249,8 +256,12 @@ func TestAdmissionRefusesSpecChangeDuringRead(t *testing.T) {
 
 func TestAdmissionUnisolatedRunningUsageAlreadyCounted(t *testing.T) {
 	m := NewManager("")
-	a := newBudgetedDaemon(t, m, "a")
-	b := newBudgetedDaemon(t, m, "b")
+	// 用不依赖 Linux 硬限的 direct 路径验证无独立记账时的去重。
+	require.NoError(t, createDirect(m, "a", "a", "test -Xmx1G", "."))
+	require.NoError(t, createDirect(m, "b", "b", "test -Xmx1G", "."))
+	a, b := &fakeStrategy{state: StateStopped}, &fakeStrategy{state: StateStopped}
+	m.instances["a"].strategy = a
+	m.instances["b"].strategy = b
 	m.SetMemReader(func() (int64, int64, error) { return 2400, 8192, nil })
 	// 无独立内存记账时，主机读数已包含运行实例，不能再无期限扣除一整份。
 	m.readMemoryBudget = func(bool, []string) (daemon.MemoryBudget, error) { return daemon.MemoryBudget{}, nil }

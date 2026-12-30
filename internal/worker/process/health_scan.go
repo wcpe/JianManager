@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/wcpe/JianManager/internal/worker/daemon"
 	"github.com/wcpe/JianManager/internal/worker/metrics"
 )
 
@@ -826,6 +827,12 @@ func (s *HealthScanner) ScanOnce() []HealthReport {
 		return nil
 	}
 	uuids := s.mgr.ListInstances()
+	if len(uuids) > 0 {
+		// 按节点采样一次。即使没有退出或 OOM，也为共享层级的回收停顿留证。
+		if pressure := daemon.CurrentDaemonPressure(); pressure.Check() != nil {
+			slog.Warn("共享内存压力过高", "group", pressure.Group, "memoryFullAvg10", pressure.FullAvg10)
+		}
+	}
 	now := s.now()
 
 	reports := make([]HealthReport, 0, len(uuids))

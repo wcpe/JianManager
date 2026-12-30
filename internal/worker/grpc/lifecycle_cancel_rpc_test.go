@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"os"
+	"runtime"
 	"testing"
 	"time"
 
@@ -37,6 +38,8 @@ func TestRV016RPCStartAndRestartCancellation(t *testing.T) {
 		t.Run(action, func(t *testing.T) {
 			pidDir := t.TempDir()
 			m := process.NewManager(pidDir)
+			// 本用例需要进入上一代 PID 等待。测试进程没有 systemd 委托，单独验证取消路径。
+			m.SetMemGuard(process.MemGuardConfig{Disabled: true})
 			const uuid = "rv016-rpc"
 			require.NoError(t, m.Create(uuid, "实例", "sleep 60", "", t.TempDir(), nil, false, process.ProcessTypeDaemon, "", "", 0, 0))
 			require.NoError(t, daemon.NewPIDFile(daemon.PIDFileName(pidDir, uuid)).WriteRecord(daemon.PIDRecord{WrapperPID: os.Getpid(), JavaPID: os.Getpid(), InstanceUUID: uuid}))
@@ -112,4 +115,33 @@ func TestRV015RPCResyncFillsCompleteSpec(t *testing.T) {
 	require.True(t, inst.AutoRestart)
 	require.Equal(t, 120, inst.GracefulStopTimeoutSeconds)
 	require.Equal(t, process.StateStopped, inst.State)
+}
+
+// 真实 gRPC 调用也要把启动保护失败带回面板，不能只记录 Worker 日志。
+func TestLinuxDaemonMemoryProtectionRPC(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("仅 Linux daemon 支持 cgroup v2")
+	}
+	t.Setenv(daemon.EnvCgroupIsolation, "off")
+	pidDir := t.TempDir()
+	m := process.NewManager(pidDir)
+	m.SetMemReader(func() (int64, int64, error) { return 4096, 8192, nil })
+	const id = "guarded"
+	require.NoError(t, m.Create(id, id, "java -Xmx128M -jar server.jar", "stop", t.TempDir(), nil, false, process.ProcessTypeDaemon, "", "", 0, 0))
+	c := lifecycleRPCClient(t, NewServer(m, "node", nil, nil, nil))
+	req := &workerpb.InstanceActionRequest{InstanceUuid: id}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	for _, call := range []func(context.Context, *workerpb.InstanceActionRequest, ...gogrpc.CallOption) (*workerpb.InstanceActionResponse, error){
+		c.PreflightStartInstance, c.StartInstance, c.RestartInstance,
+	} {
+		resp, err := call(ctx, req)
+		require.NoError(t, err)
+		require.False(t, resp.Success)
+		require.Contains(t, resp.Error, "cgroup")
+		state, err := m.GetState(id)
+		require.NoError(t, err)
+		require.Equal(t, process.StateStopped, state)
+		require.NoFileExists(t, daemon.PIDFileName(pidDir, id))
+	}
 }

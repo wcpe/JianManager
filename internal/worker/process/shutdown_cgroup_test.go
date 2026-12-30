@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -173,10 +174,19 @@ func TestDaemonSubtreeSurvivesWorkerUnitCgroupKill(t *testing.T) {
 	assert.Empty(t, cgroupPIDs(t, unitDir), "Worker 单元 cgroup 内不应残留任何平台进程")
 
 	// ② Worker 关闭路径只断连、不杀实例。
+	// 接管进程可能在用户 scope 中，跳过迁移时不能把已隔离的子树记成失败。
+	var failedAudits atomic.Int32
+	onAudit := func(action, targetID, detail string, success bool, errMsg string) {
+		if action == "cgroup.isolate_failed" {
+			failedAudits.Add(1)
+		}
+	}
 	m := NewManager(pidDir)
+	m.SetOrphanAuditHandler(onAudit)
 	recovered, err := m.RecoverDaemonInstances()
 	require.NoError(t, err)
 	require.Equal(t, 1, recovered, "启动接管应重连存活 wrapper")
+	assert.Zero(t, failedAudits.Load(), "接管已隔离进程不应误报告警")
 	st, _ := m.GetState(uuid)
 	require.Equal(t, StateRunning, st)
 	m.StopAll()
@@ -195,9 +205,11 @@ func TestDaemonSubtreeSurvivesWorkerUnitCgroupKill(t *testing.T) {
 
 	// ④ 关闭后可被下一次启动接管（① 接管收养路径不受影响）。
 	m2 := NewManager(pidDir)
+	m2.SetOrphanAuditHandler(onAudit)
 	recovered2, err := m2.RecoverDaemonInstances()
 	require.NoError(t, err)
 	require.Equal(t, 1, recovered2, "重启后的 Worker 应能再次接管该 wrapper")
+	assert.Zero(t, failedAudits.Load(), "重复接管不应误报告警")
 	st2, _ := m2.GetState(uuid)
 	require.Equal(t, StateRunning, st2)
 

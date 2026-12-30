@@ -381,8 +381,6 @@ func (s *Server) registerInstanceFromProto(req *workerpb.CreateInstanceRequest) 
 			s.manager.SetConsoleEncoding(req.InstanceUuid, req.ConsoleEncoding, req.Type, req.ProcessType, req.StartCommand)
 			if req.ProcessType == string(process.ProcessTypeDocker) {
 				s.manager.SetDockerConfig(req.InstanceUuid, req.Image, portMappingsFromProto(req.PortMappings), req.CpuLimit, req.MemLimitMb, req.DiskLimitMb)
-			} else if req.ProcessType == string(process.ProcessTypeDaemon) {
-				s.manager.SetResourceLimits(req.InstanceUuid, req.CpuLimit, req.MemLimitMb)
 			}
 			return false, nil
 		}
@@ -391,8 +389,6 @@ func (s *Server) registerInstanceFromProto(req *workerpb.CreateInstanceRequest) 
 	// docker 模式：把镜像、端口映射与资源限额存到实例记账，启动时随 spec 定型。
 	if req.ProcessType == string(process.ProcessTypeDocker) {
 		s.manager.SetDockerConfig(req.InstanceUuid, req.Image, portMappingsFromProto(req.PortMappings), req.CpuLimit, req.MemLimitMb, req.DiskLimitMb)
-	} else if req.ProcessType == string(process.ProcessTypeDaemon) {
-		s.manager.SetResourceLimits(req.InstanceUuid, req.CpuLimit, req.MemLimitMb)
 	}
 	// 直探端口：新登记实例同步记下 server_port / query_port（心跳据此直探）。
 	s.manager.SetServerPort(req.InstanceUuid, int(req.ServerPort))
@@ -482,7 +478,7 @@ func (s *Server) applyActionLimits(req *workerpb.InstanceActionRequest) {
 // PreflightStartInstance 启动前同步预检：返回逐项检查聚合结果。success=全部通过，
 // message=拼接失败原因（供 CP 同步拦截配置错误、写 statusReason）。实例未注册按预检失败处理。
 func (s *Server) PreflightStartInstance(ctx context.Context, req *workerpb.InstanceActionRequest) (*workerpb.InstanceActionResponse, error) {
-	checks, err := s.manager.PreflightStart(req.InstanceUuid)
+	checks, err := s.manager.PreflightStartContext(ctx, req.InstanceUuid)
 	if err != nil {
 		slog.Warn("启动预检无法执行", "instanceId", req.InstanceUuid, "error", err)
 		return &workerpb.InstanceActionResponse{Success: false, Error: "启动预检无法执行: " + err.Error()}, nil

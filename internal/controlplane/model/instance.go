@@ -225,9 +225,9 @@ type Instance struct {
 	Image string `gorm:"type:varchar(256)" json:"image"`
 	// ContainerID 记录 docker 模式实例最近一次运行的容器 ID（排障/展示用，运行态由 Worker 持有）。
 	ContainerID string `gorm:"type:varchar(64)" json:"containerId"`
-	// CPULimit 是 Docker 或 Linux daemon 的 CPU 核数上限，0 表示无显式限制。
+	// CPULimit 是 docker 模式的 CPU 核数上限（如 1.5），启动时注入容器 cgroup；0=不限制。
 	CPULimit float64 `gorm:"default:0" json:"cpuLimit"`
-	// MemLimitMB 是实例内存配置（MiB）。Docker 直接使用，Linux daemon 另计堆外余量。
+	// MemLimitMB 是 docker 模式的内存上限（MiB），启动时注入容器 cgroup；0=不限制。
 	MemLimitMB int64 `gorm:"default:0" json:"memLimitMb"`
 	// DiskLimitMB 是 docker 模式的磁盘上限（MiB），仅持久化与展示，v1 不注入（依赖存储驱动）。
 	DiskLimitMB int64 `gorm:"default:0" json:"diskLimitMb"`

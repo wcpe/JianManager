@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"math"
@@ -16,6 +17,49 @@ import (
 
 	"github.com/wcpe/JianManager/internal/platform/memguard"
 )
+
+type cgroupIsolationFailureReceipt struct {
+	Action       string    `json:"action"`
+	InstanceUUID string    `json:"instance_uuid"`
+	CPULimit     float64   `json:"cpu_limit,omitempty"`
+	MemLimitMB   int64     `json:"mem_limit_mb,omitempty"`
+	Error        string    `json:"error"`
+	OccurredAt   time.Time `json:"occurred_at"`
+}
+
+// writeCgroupIsolationFailureReceipt 将 wrapper 启动期的迁移失败落到 Worker 数据目录。
+// 此时 wrapper 可能还没监听 socket，不能只依赖 CP 审计回调或后续 PID 恢复。
+func writeCgroupIsolationFailureReceipt(pidDir, instanceUUID string, cpuLimit float64, memLimitMB int64, cause error) error {
+	if pidDir == "" || instanceUUID == "" || cause == nil {
+		return nil
+	}
+	receipts := filepath.Join(pidDir, "cgroup-isolation-failures")
+	if err := os.MkdirAll(receipts, 0o700); err != nil {
+		return err
+	}
+	name := strings.NewReplacer("/", "_", "\\", "_").Replace(instanceUUID)
+	path := filepath.Join(receipts, name+".json")
+	payload, err := json.Marshal(cgroupIsolationFailureReceipt{
+		Action:       "cgroup.isolate_failed",
+		InstanceUUID: instanceUUID,
+		CPULimit:     cpuLimit,
+		MemLimitMB:   memLimitMB,
+		Error:        cause.Error(),
+		OccurredAt:   time.Now().UTC(),
+	})
+	if err != nil {
+		return err
+	}
+	tmp := path + fmt.Sprintf(".tmp-%d", os.Getpid())
+	if err := os.WriteFile(tmp, append(payload, '\n'), 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
 
 // maxCgroupDescendantScan 限制单次后代枚举的 PID 上限（防止 /proc 异常膨胀时无界循环）。
 const maxCgroupDescendantScan = 4096
@@ -224,31 +268,34 @@ func writeCgroupValue(path, value string) error {
 	return nil
 }
 
-// MigratePIDTreeToCgroup 把 rootPID 及其全部后代迁入该实例的隔离目录，返回成功迁移的进程数。
+// MigratePIDTreeToCgroup 把 rootPID 及其全部后代迁入该实例的隔离目录。
 // 供 Worker 接管**已在运行**的 daemon wrapper 时使用：那些 wrapper 由旧二进制 spawn，仍留在
 // Worker 单元 cgroup 内，若不迁移，下一次重启依旧会连坐杀掉它们（部署首个重启即验收场景）。
-func MigratePIDTreeToCgroup(rootPID int, instanceUUID string) (int, error) {
-	if rootPID <= 0 {
-		return 0, nil
-	}
-	if !CgroupIsolationEnabled() {
-		return 0, nil
+func MigratePIDTreeToCgroup(rootPID int, instanceUUID string) (CgroupMigration, error) {
+	if rootPID <= 0 || !CgroupIsolationEnabled() {
+		return CgroupMigration{Skipped: true}, nil
 	}
 	own, err := ownCgroupReader()
 	if err != nil {
-		return 0, err
+		return CgroupMigration{}, err
 	}
 	target, ok := DaemonCgroupDirFor(own, instanceUUID)
 	if !ok {
-		return 0, nil
+		return CgroupMigration{Skipped: true}, nil
 	}
 	dir := cgroupFSPath(target)
 	if err := ensureCgroupDir(dir); err != nil {
-		return 0, err
+		return CgroupMigration{}, err
 	}
-	moved := 0
+	var result CgroupMigration
 	for _, pid := range append([]int{rootPID}, descendantsOf(rootPID)...) {
 		if pid <= 0 || !IsPIDAlive(pid) {
+			continue
+		}
+		// 接管路径可能重复执行，而 wrapper/java 已经在目标叶 cgroup 中。
+		// 这类 PID 已经受到保护，不能被当成“零迁移失败”写入误告警。
+		if current, readErr := pidCgroupPath(pid); readErr == nil && cgroupPathContains(current, target) {
+			result.Protected++
 			continue
 		}
 		if err := movePIDToCgroup(pid, dir); err != nil {
@@ -258,9 +305,28 @@ func MigratePIDTreeToCgroup(rootPID int, instanceUUID string) (int, error) {
 				"instanceId", instanceUUID, "pid", pid, "cgroup", dir, "error", err)
 			continue
 		}
-		moved++
+		result.Protected++
 	}
-	return moved, nil
+	return result, nil
+}
+
+func pidCgroupPath(pid int) (string, error) {
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", pid))
+	if err != nil {
+		return "", err
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "0::"); ok {
+			return strings.TrimSpace(rest), nil
+		}
+	}
+	return "", fmt.Errorf("pid %d 无 cgroup2 层级行", pid)
+}
+
+func cgroupPathContains(current, target string) bool {
+	current = filepath.Clean(strings.TrimSpace(current))
+	target = filepath.Clean(strings.TrimSpace(target))
+	return current == target || strings.HasPrefix(current, target+string(filepath.Separator))
 }
 
 // ensureCgroupDir 幂等创建 cgroup 目录（cgroupfs 上 mkdir 即建 cgroup）。

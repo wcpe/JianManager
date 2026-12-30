@@ -2,7 +2,10 @@
 
 import unittest
 
-from workflow_contract import check_cfr, check_cursor_sample, check_dependencies, check_targets, check_triggers, check_windows, command
+from workflow_contract import (
+    check_cfr, check_cursor_sample, check_dependencies, check_release_jdk,
+    check_requirement_ids, check_targets, check_triggers, check_windows, command,
+)
 
 
 class WorkflowContractTest(unittest.TestCase):
@@ -31,6 +34,37 @@ class WorkflowContractTest(unittest.TestCase):
         for extra in ({"pull_request": {}}, {"push": ci["push"]}, {"push": {"tags": ["*"]}}):
             with self.subTest(extra=extra), self.assertRaises(ValueError):
                 check_triggers(ci, {**release, **extra}, ci)
+
+    def test_release_go_job_needs_its_own_jdk(self):
+        java = {"uses": "actions/setup-java@v6", "with": {
+            "distribution": "temurin", "java-version": "${{ env.JAVA_VERSION }}",
+        }}
+        verify = {"run": "go build ./...\ngo vet ./...\ngo test ./..."}
+        check_release_jdk({"steps": [java, verify]}, "21")
+        for steps in ([verify], [verify, java], [java, java, verify],
+                      [{**java, "if": "false"}, verify],
+                      [{**java, "continue-on-error": "true"}, verify],
+                      [java, {**verify, "if": "false"}],
+                      [{**java, "with": {**java["with"], "java-package": "jre"}}, verify],
+                      [{**java, "with": {**java["with"], "java-version": "8"}}, verify]):
+            with self.subTest(steps=steps), self.assertRaises(ValueError):
+                check_release_jdk({"steps": steps}, "21")
+        with self.assertRaises(ValueError):
+            check_release_jdk({"steps": [java, verify]}, "17")
+
+    def test_requirement_ids_unique_across_tables(self):
+        def entry(number):
+            return f"| FR-{number:03d} | 虚构需求 | P1 | 开发中 |"
+
+        rows = [
+            "| 编号 | 退役原因 | 退役时点 |", entry(7), "",
+            "| 编号 | 需求 | 优先级 | 状态 |", "|---|---|---|---|", entry(7), entry(8), "",
+            "| 编号 | 需求 | 预计版本 |", entry(3),
+        ]
+        check_requirement_ids(rows)
+        for invalid in ([], rows[-2:], [*rows, entry(7)], [*rows, "", entry(3).replace(" |", "  |")]):
+            with self.subTest(lines=invalid), self.assertRaises(ValueError):
+                check_requirement_ids(invalid)
 
     def test_commands(self):
         task = {"run": "echo hi\ngo   build  './...' # 编译"}
@@ -64,9 +98,14 @@ class WorkflowContractTest(unittest.TestCase):
             "steps": [{"env": {"JM_TARGETS": "linux/amd64 darwin/arm64"}},
                       {"env": {"JMCTL_TARGETS": "linux/amd64"}}],
         }
-        shipped = [{"goos": "darwin", "arch": "arm64", "pkgs": "./apps/jm"},
-                   {"goos": "linux", "arch": "amd64", "pkgs": "./..."}]
+        shipped = [{"goos": "darwin", "arch": "arm64", "pkgs": ["./apps/jm"]},
+                   {"goos": "linux", "arch": "amd64", "pkgs": [
+                       "./apps/control-plane", "./apps/worker", "./apps/jm", "./apps/jmctl",
+                   ]}]
         check_targets(build, shipped)
+        for packages in (["./..."], ["./apps/control-plane"], [], shipped[1]["pkgs"] + ["./apps/testutil"]):
+            with self.subTest(packages=packages), self.assertRaises(ValueError):
+                check_targets(build, [shipped[0], {**shipped[1], "pkgs": packages}])
         with self.assertRaises(ValueError):
             check_targets(build, shipped[1:])
         build["steps"][1]["env"]["JMCTL_TARGETS"] = "linux/amd64 darwin/arm64"

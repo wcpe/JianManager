@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/wcpe/JianManager/internal/platform/memguard"
 	"github.com/wcpe/JianManager/internal/worker/daemon"
 )
 
@@ -65,6 +64,25 @@ func newDaemonStrategy(mgr *Manager, spec CommandSpec) *daemonStrategy {
 		pidDir:      mgr.pidDir,
 		state:       StateStopped,
 		connectDone: make(chan struct{}),
+	}
+}
+
+// wrapperConfig 仅复制运行配置。Docker 限额和配额巡检的收紧值不能套用到 daemon。
+// Linux 的独立内存保护由 Worker 根据实例启动规格重新核实。
+func (d *daemonStrategy) wrapperConfig() daemon.WrapperConfig {
+	return daemon.WrapperConfig{
+		InstanceUUID:               d.spec.UUID,
+		Generation:                 uuid.NewString(),
+		StartCommand:               d.spec.StartCommand,
+		StopCommand:                d.spec.StopCommand,
+		WorkDir:                    d.spec.WorkDir,
+		EnvVars:                    d.spec.EnvVars,
+		JavaHome:                   d.spec.JavaHome,
+		JDKBinPath:                 d.spec.JDKBinPath,
+		AutoRestart:                d.spec.AutoRestart,
+		PIDDir:                     d.pidDir,
+		ProbePort:                  d.spec.ProbePort,
+		GracefulStopTimeoutSeconds: d.spec.GracefulStopTimeoutSeconds,
 	}
 }
 
@@ -128,26 +146,12 @@ func (d *daemonStrategy) Start(ctx context.Context) error {
 	daemon.RemoveSocket(addr)
 
 	// 构造 wrapper 配置，通过环境变量传递（避免命令行转义问题）
-	budget, err := memguard.LaunchMB(d.spec.StartCommand, d.spec.MemLimitMB, true)
-	if err != nil {
-		return err
-	}
-	cfg := daemon.WrapperConfig{
-		BudgetMB:                   budget,
-		InstanceUUID:               d.spec.UUID,
-		Generation:                 uuid.NewString(),
-		StartCommand:               d.spec.StartCommand,
-		StopCommand:                d.spec.StopCommand,
-		WorkDir:                    d.spec.WorkDir,
-		EnvVars:                    d.spec.EnvVars,
-		JavaHome:                   d.spec.JavaHome,
-		JDKBinPath:                 d.spec.JDKBinPath,
-		AutoRestart:                d.spec.AutoRestart,
-		PIDDir:                     d.pidDir,
-		ProbePort:                  d.spec.ProbePort,
-		GracefulStopTimeoutSeconds: d.spec.GracefulStopTimeoutSeconds,
-		CPULimit:                   d.spec.CPULimit,
-		MemLimitMB:                 d.spec.MemLimitMB,
+	cfg := d.wrapperConfig()
+	// 等待上一代退出期间预算和父组压力可能变化。只在复核后传递本代的限额。
+	if d.spec.ProcessType == ProcessTypeDaemon && runtime.GOOS == "linux" {
+		if err := d.mgr.recheckDaemonMemory(d.spec, &cfg); err != nil {
+			return err
+		}
 	}
 	cfgBytes, err := json.Marshal(cfg)
 	if err != nil {
@@ -169,21 +173,7 @@ func (d *daemonStrategy) Start(ctx context.Context) error {
 	// Linux/macOS: setsid 新建会话；Windows: CREATE_NEW_PROCESS_GROUP。
 	setDetachedAttr(cmd)
 
-	// 等候旧代退出可能耗时很久。真正创建进程前再用当前读数检查一次。
-	var hardMB int64
-	heapDeclared := memguard.ParseXmxMB(d.spec.StartCommand) > 0
-	if d.spec.MemLimitMB > 0 || d.spec.CPULimit > 0 || heapDeclared {
-		bounded, err := d.mgr.recheckDaemonMemory(d.spec)
-		if err != nil {
-			return err
-		}
-		// 共享受限 slice 中，只有 -Xmx 的实例也须把可能的堆外失控留在本组内。
-		// 无有限祖先、无可识别堆参数或显式关闭内存守卫时不推导新上限。
-		if d.spec.MemLimitMB > 0 || (heapDeclared && bounded) {
-			hardMB = budget
-		}
-	}
-	cg, err := daemon.BindLaunchCgroup(cmd, d.spec.UUID, d.spec.CPULimit, hardMB)
+	cg, err := daemon.BindLaunchCgroup(cmd, d.spec.UUID, cfg.CPULimit, cfg.HardMemoryMB)
 	if err != nil {
 		return fmt.Errorf("%w: %v", errDaemonAdmission, err)
 	}

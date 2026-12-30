@@ -558,14 +558,17 @@ jobs:
       - name: 校验版本解析、TypeScript 配置与许可证识别
         run: node --test scripts/release-metadata.test.mjs scripts/typescript7-compat.test.mjs scripts/gen-licenses.test.mjs
 
-      - name: 校验工作流、发行矩阵和 pnpm 依赖覆盖
+      - name: 校验发行许可证清单与依赖输入一致
+        run: node scripts/gen-licenses.mjs --check
+
+      - name: 校验工作流、发行矩阵、需求编号和 pnpm 依赖覆盖
         shell: bash
         run: |
           set -euo pipefail
           python3 -m venv "$RUNNER_TEMP/jm-workflow"
           py="$RUNNER_TEMP/jm-workflow/bin/python"
           "$py" -m pip install --quiet -r scripts/requirements-ci.txt
-          "$py" -B -m unittest discover -s scripts -p test_workflow_contract.py
+          "$py" -B -m unittest discover -s scripts -p 'test_*.py'
           "$py" scripts/workflow_contract.py
 
       # 在独立进程中观察真实的启动、停止、PID 复用与日志轮转。

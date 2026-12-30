@@ -915,14 +915,14 @@ Flags:   bit0=compressed(zlib)
 - **wrapper 已死而 Java 仍活时同样按孤儿处置（FR-436）**：wrapper 是 Java 的唯一受管入口，它一死就再没人能 stop 那个 Java（socket 随之消失、reconnect 无从谈起）。旧逻辑见到 wrapper 不存活便直接删 PID 文件——活着的 Java 从此不可发现：继续占服务端口与 Paper `session.lock`，面板却因实例已从注册表消失而显示 STOPPED，实例再也起不来（真机事故：控制面重启后 63 个实例集体失联，日志可见「daemon wrapper 已不存活，清理残留」却对应着仍在监听的 Java）。现先看 Java 是否还活，活则复用 FR-325 同源的强杀链路；wrapper 确已消失时跳过对它的杀树与存活复核——避免对已死 PID 刷无意义告警、且其 PGID 可能已被系统复用而误杀无关进程。
 - **优雅退出**：daemon 模式下 `Manager.StopAll` 只断开与 wrapper 的连接，不杀游戏服（direct 模式才终止进程）。
 - **Worker 重启后 wrapper 存活（FR-341，落地 ADR-003 承诺）**：daemon wrapper 须在 Worker 升级/崩溃/`systemctl restart` 后存活、由恢复的 Worker 经 socket 重连接管（即上条「PID 文件恢复」的 reconnect 分支，而非「清理残留」）。真机验证曾因三处叠加缺陷 wrapper 全被杀、只命中「清理残留」，已各个击破：① wrapper 的 stdout/stderr 是父 Worker 建立的 OS 管道，Worker 死后写 fd 1/2 触发 SIGPIPE、被 Go 运行时对标准流的默认动作终止——wrapper 启动即 `signal.Ignore(SIGPIPE)`（Unix，见 `daemon.IgnoreBrokenPipe`；Windows 无此语义为空操作），改为 EPIPE 丢弃不崩；② systemd worker 单元默认 `KillMode=control-group` 会连坐 SIGKILL cgroup 内经 setsid 脱离的 wrapper——单元改 `KillMode=process`（`install-worker.sh` + CP 内嵌副本，仅向主进程发信号，`install_scripts_test.go` 守护）；③ Worker 收到 SIGTERM 时先在 5 秒上限内关闭本地 WS 服务，再停止本地管理器；不再存在入站 gRPC server 的优雅停止等待。删除运行中实例仍强杀两棵进程树（上条 FR-310），与「重启存活」正交。
-- **运行期 cgroup 边界（FR-500、FR-615）** Linux systemd 服务下，daemon 实例使用 Worker 单元同级的 `jianmanager-daemons/<uuid>`。有硬限时 Worker 先准备空叶组并用 `CLONE_INTO_CGROUP` 在该组创建 wrapper，失败即拒绝。无硬限时 wrapper 在创建业务进程前自迁，失败只告警。接管旧进程保留既有迁移与归属检查。Worker 关闭仍只断开连接，显式停止、删除按既有进程组和 PID 语义处理。见 [进程隔离](adr/097-daemon-cgroup-isolation.md) 和 [内存准入](adr/122-daemon-memory-admission.md)。
+- **运行期 cgroup 边界（FR-500、FR-616）** Linux systemd 服务下，daemon 实例使用 Worker 单元同级的 `jianmanager-daemons/<uuid>`。有硬限时 Worker 先准备空叶组并用 `CLONE_INTO_CGROUP` 在该组创建 wrapper，失败即拒绝。只有显式关闭内存守卫且没有硬限时才沿用自迁失败仅告警的兼容行为。接管旧进程保留既有迁移与归属检查。Worker 关闭仍只断开连接，显式停止、删除按既有进程组和 PID 语义处理。见 [进程隔离](adr/097-daemon-cgroup-isolation.md) 和 [内存准入](adr/122-daemon-memory-admission.md)。
 
 #### docker 容器化实例生命周期（ADR-019，FR-078）
 
 - **管理方式**：`dockerStrategy`（`process/docker.go`）作为 `IProcessCommand` 第三种实现，Worker 经本机 Docker Engine API（`github.com/docker/docker/client`，`FromEnv` 自动发现守护进程）管理容器，不叠 daemon wrapper（隔离由 Docker 守护进程提供）。CP 不直连 Docker，所有容器/镜像操作经 gRPC 委托 Worker。
 - **容器模型**：一个实例 ⇄ 一个容器，命名 `jianmanager-<uuid>`；`tty=false` + 三路 attach（stdin/stdout/stderr）。`Start` 前若本地缺镜像则 `ImagePull` 拉取，随后 `ContainerCreate`→`ContainerAttach`→`ContainerStart`。
 - **工作目录/端口**：系统分配的实例工作目录（ADR-010 数据根的宿主绝对路径）bind-mount 到容器 `/data`，使文件/备份/配置走同一套宿主路径；端口经 `PortBindings` 把容器内端口（MC 约定 25565）发布到宿主端口（FR-032 端口池分配），不引入新网络面。
-- **资源限额（FR-079）**：CP 在实例模型/API 中持久化 `cpuLimit`（核数）、`memLimitMb`、`diskLimitMb`，创建/编辑时 `0`、负值或留空均归一化为无显式上限；启动下发经 `CreateInstance` proto 传给 Worker。Linux daemon 在独立实例组执行 CPU 和内存硬限，详见下文启动内存检查。Worker `dockerStrategy` 只把 CPU / 内存写进真实 Docker `HostConfig.NanoCPUs` / `HostConfig.Memory`，Docker stats 优先按容器 cgroup 口径回报 CPU% / 内存实际值 / 内存上限。磁盘限额在当前 bind-mount 工作目录模型下无法可靠强制，故仅持久化与前端展示，不向 `HostConfig.StorageOpt` 假装注入。
+- **资源限额（FR-079）**：CP 在实例模型/API 中持久化 `cpuLimit`（核数）、`memLimitMb`、`diskLimitMb`，创建/编辑时 `0`、负值或留空均归一化为无显式上限；启动下发经 `CreateInstance` proto 传给 Worker。这些字段不参与 daemon 的预算和硬限。Worker `dockerStrategy` 只把 CPU / 内存写进真实 Docker `HostConfig.NanoCPUs` / `HostConfig.Memory`，Docker stats 优先按容器 cgroup 口径回报 CPU% / 内存实际值 / 内存上限。磁盘限额在当前 bind-mount 工作目录模型下无法可靠强制，故仅持久化与前端展示，不向 `HostConfig.StorageOpt` 假装注入。
 - **stdio**：容器多路复用输出经 `stdcopy.StdCopy` 解复用为 stdout/stderr 路由到 `onOutput`（→ WS 终端 + 日志采集 FR-049）；终端输入与优雅停止命令经 attach 连接写入容器 stdin。
 - **状态机/重启**：容器退出由 `ContainerWait` 异步监听，非正常退出回写 CRASHED 并触发指数退避重启（与 direct 策略一致，统一在 Manager 层记账）。`Stop` 先经 stdin 下发停止命令再 `ContainerStop`（宽限期后 SIGKILL）；`Kill` 用 `ContainerKill`+`ContainerRemove` 确保端口/卷彻底释放。
 - **JDK**：docker 模式不注入宿主 JDK（JAVA_HOME/PATH），JDK 随镜像提供（ADR-008 的 JDK 注入对 docker 不适用）。
@@ -1625,9 +1625,9 @@ STOPPED → STARTING → RUNNING → STOPPING → STOPPED
 
 **损毁态与重建（FR-342）**：一键搭建/代理搭建过程中任一阶段失败（下载/校验/配置写入/探针部署/Forge 安装器）的实例进入 `DAMAGED`（损毁），原始搭建参数存实例 `provision_spec`（JSON），失败原因写 `status_reason`。DAMAGED 由搭建/重建任务失败时直写（同 statusReason，不走 `transition()` 状态机）；`validTransitions[DAMAGED]` 留空 + `Start()` 显式守卫 → 损毁实例不可直接启动（返回 `PREFLIGHT_FAILED`「已损毁，请先重建」）。`POST /instances/:id/rebuild` 复用 `provision_spec` 重跑搭建到既有工作目录（覆盖残缺 jar/配置），成功直写 STOPPED、失败仍 DAMAGED，重建在途经长操作闸拦重复重建/启动。
 
-**启动内存检查（FR-317、FR-615）** 控制面用 90 秒内的有效心跳预判。Worker 对 daemon 同步预检，执行时核算主机、实例目标路径的所有可见有限祖先以及同一管理器的并发预留。每层分别检查较小的 `memory.max` 和 `memory.high` 减去实际占用、其他实例未来增长和管理余量后的容量。替换运行中实例前先计入本实例可核实的已用量，拒绝时保留旧服。有限额度缺少有效用量读数时拒绝启动，主机读数失败不放弃独立的 cgroup 检查。
+**启动内存检查（FR-317、FR-616）** 控制面用 90 秒内的有效心跳预判。Worker 对 daemon 同步预检，执行时核算主机、实例目标路径的所有可见有限祖先以及同一管理器的并发预留。每层分别检查较小的 `memory.max` 和 `memory.high` 减去实际占用、其他实例未来增长和管理余量后的容量。替换运行中实例前先计入本实例可核实的已用量，拒绝时保留旧服。默认保护下的 Linux daemon 在无法确认主机读数、有限祖先余量或独立 cgroup 能力时拒绝启动。Worker 在释放共享锁后使用同一父目录的临时组核验硬限和受限进程创建，对原实例的控制文件只打开检查权限。手工重启、自愈和先停后启的接管都必须在停机前完成该检查。
 
-显式 daemon 内存上限增加四分之一后向上取整。只有 `-Xmx` 时使用堆的 125% 和堆的 115% 加 256 MiB 中较大值，在受限且可隔离的 Linux 服务层级为新进程设置同额保护。Docker 仍用其容器配置。Worker 启动期读取 `memory_guard.reserve_mb` 和 `memory_guard.disabled`。保留量、环境要求和排查步骤见[部署指南](DEPLOY.md#用户内存上限与实例启动)。
+Linux daemon 仅从实例的 `envVars` 读取专用的 `JM_DAEMON_MEMORY_MB` 和 `JM_DAEMON_CPU_LIMIT`，不继承 Worker 环境中的同名键。显式内存上限增加四分之一后向上取整。只有 `-Xmx` 时使用堆的 125% 和堆的 115% 加 256 MiB 中较大值，为新 Linux daemon 设置同额保护。没有显式限额且无法识别最大堆、已知堆超过显式配置，或无法核实旧服的增长预算时拒绝启动。主机或目标祖先的内存 PSI `full avg10` 达到 10% 时暂缓启动和重启。启用的健康巡检按节点记录共享内存压力告警。wrapper 在异常退出后重试时复核所属组、硬限、主机和共享祖先余量及内存压力。Docker 仍用其容器配置。Worker 启动期读取 `memory_guard.reserve_mb` 和 `memory_guard.disabled`。保留量、环境要求和排查步骤见[部署指南](DEPLOY.md#用户内存上限与实例启动)。
 
 **在途搭建闸（FR-319）**：一键搭建异步化后实例秒回 STOPPED 可点启动，但核心可能还在后台下载——`InstanceService.Start` 查有无关联本实例、未终态的 `provision` 任务（`tasks.instance_id`），有则拒启引导看任务中心；配合 worker `DownloadCore` 临时文件 `.part`+原子 rename（下载窗口不留半截 jar）与实例 `statusReason=搭建中` 标注，堵住「点启动读到 corrupt/缺失 jar」。
 

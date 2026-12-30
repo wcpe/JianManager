@@ -63,25 +63,8 @@ func memoryBaseline(dir string) MemoryBaseline {
 }
 
 func pressureFullUS(dir string) uint64 {
-	raw, err := os.ReadFile(filepath.Join(dir, "memory.pressure"))
-	if err != nil {
-		return 0
-	}
-	for line := range strings.SplitSeq(string(raw), "\n") {
-		if !strings.HasPrefix(line, "full ") {
-			continue
-		}
-		for _, field := range strings.Fields(line) {
-			if v, ok := strings.CutPrefix(field, "total="); ok {
-				total, err := strconv.ParseUint(v, 10, 64)
-				if err != nil {
-					return 0
-				}
-				return total
-			}
-		}
-	}
-	return 0
+	_, total := fullPressure(filepath.Join(dir, "memory.pressure"))
+	return total
 }
 
 // 诊断附加值不可读时省略该字段，不能用解析溢出的返回值污染已确认的事件。

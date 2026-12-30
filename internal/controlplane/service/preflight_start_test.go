@@ -49,6 +49,7 @@ func (f *fakeWorkerClient) StartInstance(ctx context.Context, in *workerpb.Insta
 func newPreflightFixture(t *testing.T) (*InstanceService, *cpgrpc.ClientPool, *model.Node, *model.Instance) {
 	t.Helper()
 	db := newNodeTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.Task{}))
 	node := newTestNode(t, db, "n1")
 	pool := cpgrpc.NewClientPool()
 	svc := NewInstanceService(db, NewGroupService(db), pool)
@@ -226,4 +227,27 @@ func TestRestartPreflight_DamagedRejected(t *testing.T) {
 	var pfErr *PreflightError
 	require.ErrorAs(t, err, &pfErr)
 	assert.Contains(t, pfErr.Reason, "损毁")
+}
+
+// Worker 的内存准入失败要在状态迁移前返回，面板保留在服状态并能解释拒绝原因。
+func TestRestartPreflight_DaemonMemoryRefusalPreservesRunning(t *testing.T) {
+	svc, pool, node, inst := newPreflightFixture(t)
+	defer svc.Shutdown()
+	require.NoError(t, svc.db.Model(inst).Update("status", model.InstanceStatusRunning).Error)
+	for _, reason := range []string{
+		"无法确认 cgroup 硬限，拒绝启动或重启",
+		"用户组内存不足（memory.high）",
+		"用户组内存压力过高（PSI full avg10=16.79%）",
+	} {
+		pool.SetWorkerClientForTest(node.UUID, &fakeWorkerClient{
+			preflightResp: &workerpb.InstanceActionResponse{Success: false, Error: reason},
+		})
+		var rejected *PreflightError
+		require.ErrorAs(t, svc.Restart(inst.ID), &rejected)
+		require.Equal(t, reason, rejected.Reason)
+		got, err := svc.GetByID(inst.ID)
+		require.NoError(t, err)
+		require.Equal(t, model.InstanceStatusRunning, got.Status)
+		require.Equal(t, reason, got.StatusReason)
+	}
 }

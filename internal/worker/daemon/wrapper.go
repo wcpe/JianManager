@@ -23,10 +23,14 @@ import (
 // WrapperConfig 是 daemon wrapper 子进程的启动配置。
 // 通过环境变量从 Worker 传递给 wrapper 子进程（避免命令行长度/转义问题）。
 type WrapperConfig struct {
-	BudgetMB     int64  `json:"budget_mb,omitempty"`
-	InstanceUUID string `json:"instance_uuid"`
-	Generation   string `json:"generation,omitempty"`
-	StartCommand string `json:"start_command"`
+	// HardMemoryMB 是 Worker 本代实际安装的上限，零值兼容未要求硬限的旧 wrapper。
+	HardMemoryMB        int64  `json:"hard_memory_mb,omitempty"`
+	MemoryReserveMB     int64  `json:"memory_reserve_mb,omitempty"`
+	MemoryGuardDisabled bool   `json:"memory_guard_disabled,omitempty"`
+	BudgetMB            int64  `json:"budget_mb,omitempty"`
+	InstanceUUID        string `json:"instance_uuid"`
+	Generation          string `json:"generation,omitempty"`
+	StartCommand        string `json:"start_command"`
 	// StopCommand 优雅停止时写入进程 stdin 的命令（不含换行）。
 	// 由 Control Plane 按实例角色派生（MC 后端用 stop，代理用 end）。
 	// 为空时 wrapper 回退到 MC 的 "stop"，保证旧实例/恢复路径行为不变。
@@ -189,9 +193,10 @@ func (w *Wrapper) run(ready chan<- struct{}) error {
 	// 位置是硬约束：必须在 startJava 之前——子进程 fork 时继承父进程当时的 cgroup，先迁后生才能让
 	// java（及 sh -c 包裹）一并落在隔离目录内，一起免疫单元级 SIGTERM。配置硬限时失败必须退出。
 	if dir, err := EscapeWorkerUnitCgroupWithLimits(w.cfg.InstanceUUID, w.cfg.CPULimit, w.cfg.MemLimitMB); err != nil {
+		receiptErr := writeCgroupIsolationFailureReceipt(w.cfg.PIDDir, w.cfg.InstanceUUID, w.cfg.CPULimit, w.cfg.MemLimitMB, err)
 		slog.Warn("daemon 子树迁出 Worker 单元 cgroup 失败，保持原有 cgroup（重启系统单元时会被连坐）",
-			"instanceId", w.cfg.InstanceUUID, "error", err)
-		if w.cfg.CPULimit > 0 || w.cfg.MemLimitMB > 0 {
+			"action", "cgroup.isolate_failed", "instanceId", w.cfg.InstanceUUID, "error", err, "receiptError", receiptErr)
+		if w.cfg.CPULimit > 0 || w.cfg.MemLimitMB > 0 || w.cfg.HardMemoryMB > 0 {
 			return fmt.Errorf("配置 daemon cgroup 硬限制失败: %w", err)
 		}
 	} else if dir != "" {
@@ -331,8 +336,18 @@ func (w *Wrapper) startJava() error {
 	}
 	w.state = StateStarting
 	w.javaStarting = true
+	retrying := w.crashCount > 0
 	w.mu.Unlock()
 
+	guardErr := verifyWrapperLimit(w.cgroupDir, w.cfg.HardMemoryMB)
+	if guardErr == nil && retrying {
+		guardErr = checkRetryBudget(w.cgroupDir, w.cfg)
+	}
+	if guardErr != nil {
+		w.finishJavaStarting()
+		w.setState(StateCrashed)
+		return fmt.Errorf("无法确认内存保护，拒绝启动业务进程: %w", guardErr)
+	}
 	baseline := memoryBaseline(w.cgroupDir)
 	cmd := buildJavaCmd(w.cfg)
 	javaStdin, err := cmd.StdinPipe()

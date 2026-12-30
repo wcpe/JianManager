@@ -44,6 +44,36 @@ const jvmOverheadMB = 256
 // defaultEstimateMB 解析不出内存声明时的保守默认（512 堆 + 开销）。
 const defaultEstimateMB = 512 + jvmOverheadMB
 
+// Limits 是本次启动明确声明的资源需求。daemon 与容器的配置来源互相独立。
+type Limits struct {
+	CPUCores float64
+	MemoryMB int64
+}
+
+// DaemonLimits 只读取当前实例的显式声明。不能继承 Worker 进程环境或把历史
+// Docker 限额、配额巡检的收紧值当成宿主进程的硬限。错误不回显环境变量值。
+func DaemonLimits(env map[string]string) (Limits, error) {
+	var limits Limits
+	if raw, ok := env["JM_DAEMON_MEMORY_MB"]; ok {
+		n, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+		if err != nil || n < 0 {
+			return Limits{}, fmt.Errorf("JM_DAEMON_MEMORY_MB 必须为非负整数（MiB）")
+		}
+		if _, err := DaemonLimitMB(n); err != nil {
+			return Limits{}, err
+		}
+		limits.MemoryMB = n
+	}
+	if raw, ok := env["JM_DAEMON_CPU_LIMIT"]; ok {
+		n, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+		if err != nil || n < 0 || math.IsNaN(n) || math.IsInf(n, 0) {
+			return Limits{}, fmt.Errorf("JM_DAEMON_CPU_LIMIT 必须为非负核数")
+		}
+		limits.CPUCores = n
+	}
+	return limits, nil
+}
+
 // DaemonLimitMB 返回实际写入 memory.max 的 MiB 数。进程组还要容纳堆外内存和
 // wrapper，给显式配置增加四分之一并向上取整。字节换算也必须可表示。
 func DaemonLimitMB(mb int64) (int64, error) {

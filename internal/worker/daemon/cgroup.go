@@ -3,6 +3,7 @@ package daemon
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -80,8 +81,17 @@ var ownCgroupReader = readOwnCgroupPath
 // 默认实现见平台文件（unix 调 systemctl；windows 无该问题面，恒失败）。
 var workerUnitKillModeReader = queryWorkerUnitKillMode
 
-// CgroupIsolationEnabled 报告是否启用 daemon 子树 cgroup 隔离（默认启用）。
+// CgroupMigration 记录接管时的隔离结果。未尝试迁移与尝试后没有进程得到保护必须区分。
+type CgroupMigration struct {
+	Skipped   bool
+	Protected int // 迁移成功或已在目标子树中的进程数
+}
+
+// CgroupIsolationEnabled 报告是否启用 daemon 子树 cgroup 隔离（Linux 默认启用）。
 func CgroupIsolationEnabled() bool {
+	if runtime.GOOS != "linux" {
+		return false
+	}
 	switch strings.ToLower(strings.TrimSpace(os.Getenv(EnvCgroupIsolation))) {
 	case "0", "false", "no", "off", "disable", "disabled":
 		return false

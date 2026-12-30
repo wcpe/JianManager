@@ -1,6 +1,7 @@
 package process
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"net"
@@ -127,6 +128,11 @@ type PreflightCheckResult struct {
 // 真机背景：外部启动的服务器在磁盘上跑、平台记 STOPPED，此时从面板点「启动」就会双开——
 // 撞 world/session.lock、抢端口、两个进程写同一批文件。这两项把双开拦在转 STARTING 之前。
 func (m *Manager) PreflightStart(uuid string) ([]PreflightCheckResult, error) {
+	return m.PreflightStartContext(context.Background(), uuid)
+}
+
+// PreflightStartContext 将预检的截止时间传给隔离能力检查，预检不保留额度。
+func (m *Manager) PreflightStartContext(ctx context.Context, uuid string) ([]PreflightCheckResult, error) {
 	m.mu.RLock()
 	inst, ok := m.instances[uuid]
 	if !ok {
@@ -164,7 +170,7 @@ func (m *Manager) PreflightStart(uuid string) ([]PreflightCheckResult, error) {
 
 	if ptype == ProcessTypeDaemon {
 		if memoryErr == nil {
-			memoryErr = plan.check()
+			memoryErr = plan.checkLaunch(ctx)
 		}
 		if memoryErr != nil {
 			return []PreflightCheckResult{toPreflightCheck("memory", memoryErr)}, nil

@@ -20,16 +20,16 @@ func TestRV014PeriodicAdoptionIsolation(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			f := newAdoptFixture(t)
 			moves := 0
-			f.m.recoverMigrate = func(pid int, uuid string) (int, error) {
+			f.m.recoverMigrate = func(pid int, uuid string) (daemon.CgroupMigration, error) {
 				moves++
 				require.Equal(t, adoptWrapperPID, pid)
 				require.Equal(t, adoptUUID, uuid)
 				// 可读状态证明没有持有 Manager 写锁，且只有登记胜出者进入迁移。
 				require.Equal(t, StateRunning, mustGetState(t, f.m, uuid))
 				if mode == "迁移失败" {
-					return 0, errors.New("无权限")
+					return daemon.CgroupMigration{}, errors.New("无权限")
 				}
-				return 2, nil
+				return daemon.CgroupMigration{Protected: 2}, nil
 			}
 			if mode == "归属失败" {
 				f.m.adoptVerifyOwner = func(int, string, string, bool) (bool, string) { return false, "test_denied" }

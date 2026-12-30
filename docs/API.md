@@ -455,7 +455,7 @@
     "groupId": 1
   }
   ```
-- **说明**: `processType=docker` 时 `image` 必填（容器镜像引用，默认 Docker Hub，本地缺失时启动前自动拉取，FR-078/ADR-019）；其它启动方式忽略 `image`。docker 模式宿主端口（FR-032 端口池分配）映射到容器内端口（MC 约定 25565），工作目录 bind-mount 到容器 `/data`。`cpuLimit`（核数，可小数）/`memLimitMb`（MiB）/`diskLimitMb`（MiB）为资源限额，`0`、负值或缺省表示无显式上限。Linux daemon 接收 CPU 和内存配置，内存硬上限另计 25% 余量并向上取整到 MiB。Docker 启动时 `cpuLimit`→`HostConfig.NanoCPUs`、`memLimitMb`→`HostConfig.Memory` 注入容器 cgroup，`diskLimitMb` 当前仅持久化展示，不向 bind mount 假装注入强制限制。`consoleEncoding` 控制台输出编码：`auto`（缺省）=自动判定+类型记忆（同类型服务器一次判对全群生效，Worker 持久化于节点 `etc/console-encoding-memory.json`），`utf8`/`gbk`=显式钉死（解码器旁路全部启发式，首字节起按指定编码解码）；变更对下次启动生效。
+- **说明**: `processType=docker` 时 `image` 必填（容器镜像引用，默认 Docker Hub，本地缺失时启动前自动拉取，FR-078/ADR-019）；其它启动方式忽略 `image`。docker 模式宿主端口（FR-032 端口池分配）映射到容器内端口（MC 约定 25565），工作目录 bind-mount 到容器 `/data`。`cpuLimit`（核数，可小数）/`memLimitMb`（MiB）/`diskLimitMb`（MiB）为资源限额，`0`、负值或缺省表示无显式上限。这些容器限额不适用于 daemon。Linux daemon 读取实例的 `envVars.JM_DAEMON_MEMORY_MB` 和可选的 `envVars.JM_DAEMON_CPU_LIMIT`，值均为字符串。内存显式指定时另计 25% 余量并向上取整到 MiB，未指定时从启动命令的 `-Xmx` 推导。Docker 启动时 `cpuLimit`→`HostConfig.NanoCPUs`、`memLimitMb`→`HostConfig.Memory` 注入容器 cgroup，`diskLimitMb` 当前仅持久化展示，不向 bind mount 假装注入强制限制。`consoleEncoding` 控制台输出编码：`auto`（缺省）=自动判定+类型记忆（同类型服务器一次判对全群生效，Worker 持久化于节点 `etc/console-encoding-memory.json`），`utf8`/`gbk`=显式钉死（解码器旁路全部启发式，首字节起按指定编码解码）；变更对下次启动生效。
 
 ### GET /api/v1/instances/:id
 - **描述**: 实例详情
@@ -487,7 +487,7 @@
     "diskLimitMb": 0
   }
   ```
-- **说明**: `tags` 传数组（含空数组 `[]` 清空）覆盖标签；环境维度复用 `env:` 前缀（FR-047），无独立字段。`cpuLimit`/`memLimitMb`/`diskLimitMb` 传值覆盖，缺省或 `null` 不变，`0` 或负值清除显式配置。CPU 和内存设置在 Docker 或 Linux daemon 下次启动时生效。受限 Linux daemon 仍可能从 `-Xmx` 推导保护上限。磁盘限额仅持久化展示。
+- **说明**: `tags` 传数组（含空数组 `[]` 清空）覆盖标签；环境维度复用 `env:` 前缀（FR-047），无独立字段。`cpuLimit`/`memLimitMb`/`diskLimitMb` 传值覆盖，缺省或 `null` 不变，`0` 或负值清除显式配置。容器 CPU 和内存设置在 Docker 下次启动时生效。Linux daemon 使用实例的环境变量声明或 `-Xmx`，无法确定内存预算时默认拒绝启动。详见[部署指南](DEPLOY.md#用户内存上限与实例启动)。磁盘限额仅持久化展示。
 - **`role`（FR-433）**: 取值 `backend`/`proxy`/`universal`/`beacon`。用于纠正建实例时的角色误选——如 BungeeCord 代理被建成 `backend` 时，群组拓扑（查 `role='proxy'`）与代理注册都认不出它。**非法值返回 400**（与 `POST /instances` 的 grandfather 语义刻意不同：创建时未指定/非法静默回落 `universal` 以兼容旧调用，而更新是显式改角色，静默回落会让调用方误以为改成功）。**不做隐式级联**：把 `proxy` 改成其他角色时，该实例原有的 `server_registrations` 保留而非自动清理——与「删除 network 不触及注册关系」同口径，避免误删运维数据；如需清理请走 `DELETE /proxies/:id/registrations/:rid`。`beacon` 为配套服务实例角色（如 Beacon 控制面），属非群组服角色：不参与 proxy↔backend 拓扑、不适用 MC 探针与后端注册、不参与玩家查询。
 - **`type`（FR-454）**: 取值 `minecraft_java`/`generic`（**非法值返回 400**）。与 `role` 是**两个独立字段**，改 `role` 不会替调用方猜 `type`。**硬不变量**：`role=beacon` ⇒ `type=generic`——传 `role=beacon` 时 `type` 一律被归一为 `generic`（即便同请求显式传 `minecraft_java`），并把 `probe_port` 归零；改为其它不适用探针的角色/类型（`proxy`、`generic`）时 `probe_port` 同样归零。因此把 Beacon 实例改回可加载探针的 MC 服务端时，必须**同时显式传** `{"role":"backend","type":"minecraft_java"}`——否则实例会停留在 `IsProbeApplicable=false`（不分配探针端口、不采集 `/metrics`）。未改 `role`/`type` 的普通更新不触碰 `type`/`probe_port`。
 - **关联 FR**: FR-005, FR-047, FR-079（资源限额）, FR-433（角色）, FR-454（role/type 与探针端口自洽）
@@ -521,7 +521,7 @@
 参数无效返回 400，未登录返回 401，缺少操作权限返回 403，实例不存在或不在可访问范围返回 404 `NOT_FOUND`，内部复核失败返回 500 `INTERNAL_ERROR`。
 
 ### POST /api/v1/instances/:id/start
-- Linux daemon 预检会核对用户及其他祖先 cgroup 的可用内存。预检拒绝时返回 `PREFLIGHT_FAILED` 并说明限制及所需额度。预检不占位，Worker 执行时会重新检查并发预约，异步拒绝原因见实例状态。受限层级的 JVM 保护与生效条件见[部署指南](DEPLOY.md#用户内存上限与实例启动)。
+- Linux daemon 默认同时核对内存预算、用户及其他祖先 cgroup 的余量、独立硬限与受限创建权限。共享内存压力过高、预算冲突或无法确认保护时拒绝启动，预检返回 `PREFLIGHT_FAILED` 和具体原因。预检不占位，Worker 执行时会重新检查并发预约，异步拒绝原因见实例状态。受限层级的 JVM 保护与生效条件见[部署指南](DEPLOY.md#用户内存上限与实例启动)。
 - **描述**: 启动实例。启动前依次过：在途长操作闸（FR-319 二轮②/FR-331，FR-323 补漏扩展：关联本实例的 provision/import/clone 任务未终态即 422 拒绝，文案按 kind 区分「搭建中/导入中/克隆中」并引导看任务中心）、内存水位预警闸（FR-317）、同步预检（FR-314）
 - **关联 FR**: FR-005、FR-314、FR-317、FR-319、FR-323、FR-331
 - **权限**: `instance.operate`
@@ -584,7 +584,7 @@
 - **权限**: `instance.operate`
 
 ### POST /api/v1/instances/:id/restart
-- **描述**: 重启实例
+- Linux daemon 在停止前检查新一代所需的内存预算与独立硬限。检查失败会拒绝重启并保留原进程。
 - **关联 FR**: FR-005
 - **权限**: `instance.operate`
 
@@ -594,6 +594,7 @@
 - **权限**: `instance.operate`
 
 ### POST /api/v1/instances/:id/adopt-runtime
+- Linux daemon 接管需要重新启动时，Worker 在发送终止信号前检查准入条件。检查失败不停止外来进程。
 - **描述**: 接管实例工作目录下未被平台纳管的活进程（FR-471）——先做归属复核，再 SIGTERM 进程树等其优雅退出（超时升级 SIGKILL），随后以受管方式拉起，使面板状态与磁盘进程一一对应。用于「外部启动（tmux/脚本）的服务器在跑、平台却记 STOPPED」的脱节场景。**接管伴随一次重启**（无 wrapper 时无法经控制台通道优雅停服，这是能力边界）。无漂移时等价于一次正常启动（幂等）。漂移标记见实例对象的 `runtimeDriftPid`/`runtimeDriftCmdline`/`runtimeDriftAt`
 - **关联 FR**: FR-471
 - **权限**: `instance.operate`（资源级按可访问实例隔离）

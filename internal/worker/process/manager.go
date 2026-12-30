@@ -56,7 +56,7 @@ type Instance struct {
 	PortMappings []PortMapping
 	// 两项均受 m.mu 保护。pending 覆盖预检和重启停机窗口，active 只在本代存活期间计入。
 	pendingMemoryMB, activeMemoryMB int64
-	// CPU 与内存配置用于 daemon 和 Docker，磁盘上限仅记账。
+	// Docker 的 CPU 与内存配置只用于容器，磁盘上限仅记账。
 	CPULimit            float64
 	MemLimitMB          int64
 	DiskLimitMB         int64
@@ -161,6 +161,7 @@ type Manager struct {
 	memGuard         MemGuardConfig
 	readMem          readSysMem
 	readMemoryBudget func(bool, []string) (daemon.MemoryBudget, error)
+	probeLaunch      launchProbe
 	// recoverDial / recoverKillTree / recoverPIDAlive / recoverSleep 是接管扫描兜底路径
 	// 的可注入桩：nil=真实现（strategy.Reconnect / daemon.KillPIDTree /
 	// daemon.IsPIDAlive / time.Sleep），测试注入以免真拨号、真杀进程、真等待。
@@ -169,7 +170,7 @@ type Manager struct {
 	recoverPIDAlive func(pid int) bool
 	recoverSleep    func(d time.Duration)
 	// recoverMigrate 隔离接管子树的测试接缝；nil 使用现有 cgroup 迁移实现。
-	recoverMigrate func(pid int, instanceUUID string) (int, error)
+	recoverMigrate func(pid int, instanceUUID string) (daemon.CgroupMigration, error)
 	// recoverBackoff 是接管 reconnect 的有界重试间隔序列（①）的注入点：
 	// 空/nil=默认 DefaultRecoverRetryBackoff（≈127s，覆盖分钟级瞬时故障）；
 	// 由 worker main 按配置 recover.retry_backoff 经 SetRecoverRetryBackoff 装配（测试注入小值）。
@@ -883,7 +884,7 @@ func (m *Manager) SetQueryPort(uuid string, port int) {
 func (m *Manager) SetDockerConfig(uuid, image string, mappings []PortMapping, cpuLimit float64, memLimitMB, diskLimitMB int64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if inst, ok := m.instances[uuid]; ok {
+	if inst, ok := m.instances[uuid]; ok && inst.processType == ProcessTypeDocker {
 		inst.Image = image
 		inst.PortMappings = mappings
 		inst.CPULimit = cpuLimit
@@ -892,7 +893,7 @@ func (m *Manager) SetDockerConfig(uuid, image string, mappings []PortMapping, cp
 	}
 }
 
-// SetResourceLimits 只刷新实例记账里的 CPU/内存限额，其余启动配置不动（N-3）。
+// SetResourceLimits 只刷新 Docker 实例记账里的 CPU/内存限额，其余启动配置不动（N-3）。
 //
 // 与 SetDockerConfig 的区别：后者要求 CP 把镜像/端口映射一并重推（一次完整重注册），
 // 而启动/重启请求随附的限额是**运行期配额收紧**这一个字段的变化，不该顺带重写镜像与端口。
@@ -909,7 +910,7 @@ func (m *Manager) SetResourceLimits(uuid string, cpuLimit float64, memLimitMB in
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	inst, ok := m.instances[uuid]
-	if !ok {
+	if !ok || inst.processType != ProcessTypeDocker {
 		return
 	}
 	if inst.CPULimit == cpuLimit && inst.MemLimitMB == memLimitMB {
@@ -1192,7 +1193,7 @@ func (m *Manager) startWithPolicy(ctx context.Context, uuid string, inst *Instan
 	// 启动前实时内存闸（先于 Java 预检——对所有 processType 普适）：
 	// 可用内存不足以再塞下这个实例即拒绝，保持原状态返回明确错误。
 	// docker 模式同样过闸（容器内存也吃宿主，按 MemLimitMB 估算）。
-	requiredMB, err := m.reserveMemoryLocked(inst)
+	requiredMB, err := m.reserveMemoryLocked(ctx, inst)
 	if err != nil {
 		m.mu.Unlock()
 		return err
@@ -1456,7 +1457,6 @@ func (m *Manager) restartLockedContext(ctx context.Context, uuid string, inst *I
 	m.mu.RLock()
 	state := inst.State
 	pending := inst.launchSpecPending
-	isDaemon := inst.processType == ProcessTypeDaemon
 	m.mu.RUnlock()
 	// PID 收养只证明当前控制通道可用，不能据此先停服务器再用空规格自愈。
 	if pending {
@@ -1465,18 +1465,11 @@ func (m *Manager) restartLockedContext(ctx context.Context, uuid string, inst *I
 	// 运行中（含启动/停止中）先优雅停止、等旧进程退出；STOPPED/CRASHED 无活跃进程，直接（重）启动。
 	if state == StateRunning || state == StateStarting || state == StateStopping {
 		// 旧服尚在，若替换所需的增量放不下，不能先停服。保留这笔额度直至新一代接手。
-		if isDaemon {
-			m.mu.Lock()
-			need, err := m.reserveMemoryLocked(inst)
-			if err == nil {
-				inst.pendingMemoryMB = need
-			}
-			m.mu.Unlock()
-			if err != nil {
-				return err
-			}
-			defer func() { m.mu.Lock(); inst.pendingMemoryMB = 0; m.mu.Unlock() }()
+		release, err := m.reserveReplacement(ctx, inst)
+		if err != nil {
+			return err
 		}
+		defer release()
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -1608,6 +1601,12 @@ func (m *Manager) AdoptForeignRuntime(uuid string) (int, error) {
 	m.mu.RLock()
 	workDir := inst.WorkDir
 	m.mu.RUnlock()
+
+	release, err := m.reserveReplacement(context.Background(), inst)
+	if err != nil {
+		return 0, err
+	}
+	defer release()
 
 	if err := m.terminateForeignProcessTree(uuid, workDir, fr); err != nil {
 		m.auditOrphan("orphan.foreign_runtime_adopt_blocked", uuid,
@@ -2041,32 +2040,29 @@ func (m *Manager) isolateAdoptedWrapper(instanceUUID string, rec *daemon.PIDReco
 	if migrate == nil {
 		migrate = daemon.MigratePIDTreeToCgroup
 	}
-	moved, err := migrate(rec.WrapperPID, instanceUUID)
+	result, err := migrate(rec.WrapperPID, instanceUUID)
 	if err != nil {
 		slog.Warn("接管实例的 daemon 子树迁出 Worker 单元 cgroup 失败，保持原状",
 			"instanceId", instanceUUID, "wrapperPid", rec.WrapperPID, "error", err)
 		m.auditOrphan("cgroup.isolate_failed", instanceUUID,
-			fmt.Sprintf(`{"wrapperPid":%d,"moved":%d,"reason":"迁移调用失败"}`, rec.WrapperPID, moved), false, err.Error())
+			fmt.Sprintf(`{"wrapperPid":%d,"moved":%d,"reason":"迁移调用失败"}`, rec.WrapperPID, result.Protected), false, err.Error())
 		return
 	}
-	if moved > 0 {
-		slog.Info("已把接管的 daemon 子树迁出 Worker 单元 cgroup（单元重启不再连坐）",
-			"instanceId", instanceUUID, "wrapperPid", rec.WrapperPID, "javaPid", rec.JavaPID, "moved", moved)
+	if result.Skipped {
 		return
 	}
-	// moved==0 且 wrapper 仍存活 = **一个进程都没迁成**，实例仍在 Worker 单元 cgroup 内，下一次
-	// `systemctl restart` 会被连坐杀掉。此前这里没有任何输出（`moved > 0` 分支不成立即静默返回），
-	// 真机后果（2026-10-09 事故）：13 个 wrapper 因源在当前用户无写权限的单元（如 /system.slice）
-	// 而无从迁移，逐进程 WARN 只落在 wrapper 侧日志里，CP 侧看不到「这批实例已无保护」。
-	//
-	// 因此显式落审计（非静默），让「无隔离保护」成为可观测事实而非隐性风险。注意与「wrapper 已退出」
-	// 区分：后者无需保护，不算失败。
+	if result.Protected > 0 {
+		slog.Info("接管的 daemon 进程已在隔离 cgroup 中",
+			"instanceId", instanceUUID, "wrapperPid", rec.WrapperPID, "javaPid", rec.JavaPID, "moved", result.Protected)
+		return
+	}
+	// 只有实际尝试过迁移、没有进程受保护且 wrapper 仍存活时才报告失败。
 	if !m.pidAlive(rec.WrapperPID) {
 		return
 	}
 	m.auditOrphan("cgroup.isolate_failed", instanceUUID,
-		fmt.Sprintf(`{"wrapperPid":%d,"javaPid":%d,"moved":0,"reason":"实例仍在 Worker 单元 cgroup 内，重启该单元会被连坐"}`,
+		fmt.Sprintf(`{"wrapperPid":%d,"javaPid":%d,"moved":0,"reason":"实例未确认隔离，重启 Worker 单元可能影响该实例"}`,
 			rec.WrapperPID, rec.JavaPID), false, "")
-	slog.Warn("接管实例未能获得 cgroup 隔离，实例仍在 Worker 单元 cgroup 内（重启该单元会被连坐）",
+	slog.Warn("接管实例未能确认 cgroup 隔离，重启 Worker 单元可能影响该实例",
 		"instanceId", instanceUUID, "wrapperPid", rec.WrapperPID)
 }

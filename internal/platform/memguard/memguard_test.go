@@ -102,3 +102,25 @@ func TestLaunchMB(t *testing.T) {
 		}
 	}
 }
+
+func TestDaemonLimitsRequireAnExplicitInstanceDeclaration(t *testing.T) {
+	t.Setenv("JM_DAEMON_MEMORY_MB", "1")
+	empty, err := DaemonLimits(nil)
+	if err != nil || empty != (Limits{}) {
+		t.Fatalf("不能继承 Worker 自身的环境变量: %+v, %v", empty, err)
+	}
+	got, err := DaemonLimits(map[string]string{"JM_DAEMON_MEMORY_MB": "1024", "JM_DAEMON_CPU_LIMIT": "1.5"})
+	if err != nil || got.MemoryMB != 1024 || got.CPUCores != 1.5 {
+		t.Fatalf("实例限额解析错误: %+v, %v", got, err)
+	}
+	for key, cases := range map[string][]string{
+		"JM_DAEMON_MEMORY_MB": {"", "1G", "-1", "9223372036854775807"},
+		"JM_DAEMON_CPU_LIMIT": {"", "NaN", "-1", "Inf"},
+	} {
+		for _, value := range cases {
+			if _, err := DaemonLimits(map[string]string{key: value}); err == nil {
+				t.Errorf("%s 无效时必须拒绝", key)
+			}
+		}
+	}
+}

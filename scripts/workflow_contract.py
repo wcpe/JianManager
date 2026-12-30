@@ -1,5 +1,6 @@
 """按配置结构校验 CI、发布矩阵与锁文件。单测只传入内存对象。"""
 
+import csv
 import json
 import shlex
 import subprocess
@@ -73,6 +74,46 @@ def check_cfr(job):
                 "反编译准备和验收必须执行，失败必须阻断")
 
 
+def check_release_jdk(job, java_version):
+    """内嵌反编译器后，执行全量 Go 测试的独立任务需要 javac。"""
+    setup = "actions/setup-java@v6"
+    options = action(job, setup)
+    require(java_version == "21" and options.get("java-version") == "${{ env.JAVA_VERSION }}",
+            "发布测试需要与构建一致的 Java 21")
+    require(options.get("java-package", "jdk") == "jdk", "发布测试需要完整 JDK")
+    java = next(step for step in job["steps"] if step.get("uses") == setup)
+    verify = command(job, "go test ./...")
+    require(job["steps"].index(java) < job["steps"].index(verify), "先安装 JDK 再测试")
+    for step in (java, verify):
+        require(step.get("continue-on-error", "false") == "false" and "if" not in step,
+                "JDK 安装和发布测试不能跳过或忽略错误")
+
+
+def check_requirement_ids(lines):
+    """只校验需求登记表的首列，退役索引与正文引用不参与判重。"""
+    seen = {}
+    registry = False
+    main_table = False
+    has_main_rows = False
+    for line, row in enumerate(csv.reader(lines, delimiter="|", quoting=csv.QUOTE_NONE), 1):
+        if len(row) < 3 or row[0].strip():
+            continue
+        key = row[1].strip()
+        if key == "编号":
+            registry = row[2].strip() == "需求"
+            main_table = registry and len(row) >= 4 and row[3].strip() == "优先级"
+            continue
+        if not registry:
+            continue
+        prefix, _, number = key.partition("-")
+        if prefix != "FR" or not number.isdecimal():
+            continue
+        has_main_rows |= main_table
+        previous = seen.setdefault(int(number), line)
+        require(previous == line, f"需求编号 {key} 重复，见第 {previous} 与 {line} 行")
+    require(has_main_rows, "需求登记主表为空或无法解析")
+
+
 def check_jobs(ci, qodana, config):
     quality = ci["go-quality"]
     check_go(quality)
@@ -108,16 +149,15 @@ def check_jobs(ci, qodana, config):
 
 def check_targets(build, shipped):
     full = [(row["os"], row["arch"]) for row in build["strategy"]["matrix"]["include"]]
-    expected = [(os, arch, "./...") for os, arch in full]
+    expected = [(os, arch, "./apps/" + app) for os, arch in full for app in ("control-plane", "worker")]
     for app in ("jm", "jmctl"):
         key = app.upper() + "_TARGETS"
         values = [s["env"][key] for s in build["steps"] if key in s.get("env", {})]
         require(len(values) == 1 and values[0].split(), f"缺少唯一的 {key}")
         for target in values[0].split():
             os, arch = target.split("/")
-            if (os, arch) not in full:
-                expected.append((os, arch, "./apps/" + app))
-    actual = [(row["goos"], row["arch"], row["pkgs"]) for row in shipped]
+            expected.append((os, arch, "./apps/" + app))
+    actual = [(row["goos"], row["arch"], pkg) for row in shipped for pkg in row["pkgs"]]
     require(sorted(expected) == sorted(actual), f"许可清单发行目标不符，预期 {expected}，实际 {actual}")
 
 
@@ -144,6 +184,9 @@ def main():
     check_triggers(ci["on"], release["on"], qodana["on"])
     check_jobs(ci["jobs"], qodana["jobs"], load("qodana-client-updater.yaml"))
     jobs = release["jobs"]
+    check_release_jdk(jobs["go-test"], release["env"]["JAVA_VERSION"])
+    with (ROOT / "docs/PRD.md").open(encoding="utf-8") as register:
+        check_requirement_ids(register)
     require(action(jobs["metadata"], "actions/checkout@v7").get("fetch-depth") == "0", "元数据需完整历史")
     for job in jobs.values():
         for step in job.get("steps", []):
@@ -157,7 +200,7 @@ def main():
     check_targets(jobs["build"], json.loads(targets))
     check_cursor_sample(load("configs/control-plane.yml"))
     check_dependencies(load("package.json"), load("pnpm-workspace.yaml"), load("pnpm-lock.yaml"))
-    print("工作流、发行矩阵和依赖覆盖校验通过")
+    print("工作流、发行矩阵、需求编号和依赖覆盖校验通过")
 
 
 if __name__ == "__main__":
