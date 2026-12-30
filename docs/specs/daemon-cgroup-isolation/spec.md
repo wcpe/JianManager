@@ -68,6 +68,8 @@ INFO Worker Node 已停止
 
 接管迁移按 `/proc/<pid>/stat` 的 PPID 链枚举 wrapper 的**全部后代**（wrapper 与 java 是两棵独立进程组，只迁 wrapper 会漏掉 java），逐个写目标 `cgroup.procs`；单个进程迁移失败不阻断其余。
 
+接管时，Windows、显式关闭隔离或当前不在可推导隔离目录的服务单元中，均返回跳过，不产生失败审计。已在目标子树的进程计入受保护数量。迁移调用返回错误，或实际尝试后没有进程受保护且 wrapper 仍在运行时，Worker 上报 `cgroup.isolate_failed`。启动期 wrapper 自迁失败时，日志和实例最近一次失败的 JSON 回执保存在节点侧，回执位于实例 PID 目录的 `cgroup-isolation-failures/` 子目录。
+
 ### 3.3 保守边界与生命周期
 
 - **只在自身 cgroup 确为 systemd service 单元**（末段形如 `*.service`）时生效。手工前台运行（session/scope）、容器内、cgroup v1 一律不动——那里不存在「重启单元连坐」的问题面。

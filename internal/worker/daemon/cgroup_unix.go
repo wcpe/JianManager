@@ -234,29 +234,26 @@ func writeCgroupValue(path, value string) error {
 	return nil
 }
 
-// MigratePIDTreeToCgroup 把 rootPID 及其全部后代迁入该实例的隔离目录，返回成功迁移的进程数。
+// MigratePIDTreeToCgroup 把 rootPID 及其全部后代迁入该实例的隔离目录。
 // 供 Worker 接管**已在运行**的 daemon wrapper 时使用：那些 wrapper 由旧二进制 spawn，仍留在
 // Worker 单元 cgroup 内，若不迁移，下一次重启依旧会连坐杀掉它们（部署首个重启即验收场景）。
-func MigratePIDTreeToCgroup(rootPID int, instanceUUID string) (int, error) {
-	if rootPID <= 0 {
-		return 0, nil
-	}
-	if !CgroupIsolationEnabled() {
-		return 0, nil
+func MigratePIDTreeToCgroup(rootPID int, instanceUUID string) (CgroupMigration, error) {
+	if rootPID <= 0 || !CgroupIsolationEnabled() {
+		return CgroupMigration{Skipped: true}, nil
 	}
 	own, err := ownCgroupReader()
 	if err != nil {
-		return 0, err
+		return CgroupMigration{}, err
 	}
 	target, ok := DaemonCgroupDirFor(own, instanceUUID)
 	if !ok {
-		return 0, nil
+		return CgroupMigration{Skipped: true}, nil
 	}
 	dir := cgroupFSPath(target)
 	if err := ensureCgroupDir(dir); err != nil {
-		return 0, err
+		return CgroupMigration{}, err
 	}
-	moved := 0
+	var result CgroupMigration
 	for _, pid := range append([]int{rootPID}, descendantsOf(rootPID)...) {
 		if pid <= 0 || !IsPIDAlive(pid) {
 			continue
@@ -264,7 +261,7 @@ func MigratePIDTreeToCgroup(rootPID int, instanceUUID string) (int, error) {
 		// 接管路径可能重复执行，而 wrapper/java 已经在目标叶 cgroup 中。
 		// 这类 PID 已经受到保护，不能被当成“零迁移失败”写入误告警。
 		if current, readErr := pidCgroupPath(pid); readErr == nil && cgroupPathContains(current, target) {
-			moved++
+			result.Protected++
 			continue
 		}
 		if err := movePIDToCgroup(pid, dir); err != nil {
@@ -274,9 +271,9 @@ func MigratePIDTreeToCgroup(rootPID int, instanceUUID string) (int, error) {
 				"instanceId", instanceUUID, "pid", pid, "cgroup", dir, "error", err)
 			continue
 		}
-		moved++
+		result.Protected++
 	}
-	return moved, nil
+	return result, nil
 }
 
 func pidCgroupPath(pid int) (string, error) {

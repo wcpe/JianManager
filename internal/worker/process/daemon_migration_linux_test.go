@@ -28,7 +28,7 @@ func TestMigratedDaemonSocketRecoversAndStops(t *testing.T) {
 			require.NoError(t, os.Rename(h.workDir, h.workDir+"-moved"))
 			t.Cleanup(func() { _ = os.RemoveAll(h.workDir + "-moved") })
 			h.m = newDaemonTestManager(t, newDir)
-			h.m.recoverMigrate = func(int, string) (int, error) { return 1, nil }
+			h.m.recoverMigrate = func(int, string) (daemon.CgroupMigration, error) { return daemon.CgroupMigration{Protected: 1}, nil }
 			h.m.SetRecoverRetryBackoff([]time.Duration{time.Millisecond})
 			t.Cleanup(func() {
 				h.m.WaitStartupTakeover(time.Second)
@@ -120,7 +120,7 @@ func TestMigratedDaemonGracefulStopThenStartWaitsForPriorExit(t *testing.T) {
 	require.NoError(t, os.Rename(rec.SocketAddr, daemon.SocketAddr(newDir, uuid)))
 	require.NoError(t, os.Rename(daemon.PIDFileName(oldDir, uuid), daemon.PIDFileName(newDir, uuid)))
 	m := newDaemonTestManager(t, newDir)
-	m.recoverMigrate = func(int, string) (int, error) { return 1, nil }
+	m.recoverMigrate = func(int, string) (daemon.CgroupMigration, error) { return daemon.CgroupMigration{Protected: 1}, nil }
 	n, err := m.RecoverDaemonInstances()
 	require.NoError(t, err)
 	require.Equal(t, 1, n)
