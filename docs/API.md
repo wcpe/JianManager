@@ -1786,6 +1786,8 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 
 ### Beacon 拓扑发布（FR-614）
 
+旧通道推送审计的成功标记表示已投递。详情中的 `registration` 单独标明 `registered`、`not_registered`、`pending`、`rejected` 或 `unconfirmed`。只有机器注册回执明确为真才记为已注册。未确认回执不能用来判断在线或拓扑归属。明确拒绝记为失败，传输失败时没有注册结论。审计不保留远端错误原文。
+
 启用前关闭 `beacon.push-enabled`。旧式注册推送只能指向一个命名空间，同时启用两种发布方式将拒绝启动。删除实例仅清理 JM 本地记录、组织分组和代理映射。Beacon 的停用、解绑与归档仍需在对应命名空间单独执行。
 
 配置 `beacon.endpoint`、`beacon.topology-namespaces` 和独立的 `JIANMANAGER_BEACON_TOPOLOGY_TOKEN`。名单为空时不注册发布路由，环境变量 `JIANMANAGER_BEACON_TOPOLOGY_NAMESPACES` 可用逗号分隔。地址须为 HTTPS，数字回环地址也允许 HTTP。管理密钥需具备 Beacon 的 `full` 权限，作用域可能超过本应用的名单。发布与 Agent 注册、实例推送各用独立凭据。

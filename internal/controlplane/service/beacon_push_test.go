@@ -62,13 +62,17 @@ func newBeaconPushMock(t *testing.T, status int) *beaconPushMock {
 			Path: r.URL.Path, Method: r.Method,
 			Token: r.Header.Get("X-Beacon-Token"), Payload: payload,
 		})
-		blocked, unblock := m.blocked, m.unblock
+		blocked, unblock, raw := m.blocked, m.unblock, m.rawBody
 		m.mu.Unlock()
 		if blocked != nil {
 			<-blocked
 		}
 		if unblock != nil {
 			<-unblock
+		}
+		if raw != nil {
+			_, _ = w.Write(raw)
+			return
 		}
 		if m.status != 0 {
 			w.WriteHeader(m.status)
@@ -291,7 +295,7 @@ func TestBeaconPush_UnreachableRecordsFailAudit(t *testing.T) {
 	require.True(t, logs[0].Failed)
 	require.Equal(t, "r1-z1-g1", logs[0].TargetID)
 	require.Equal(t, "10.1.2.3", logs[0].IP)
-	require.Equal(t, `Beacon 不可达: /beacon/v1/agent/register 返回 HTTP 500: {"error":"boom"}`, logs[0].Error)
+	require.Equal(t, `Beacon 不可达: /beacon/v1/agent/register 返回 HTTP 500`, logs[0].Error)
 	require.Empty(t, auditLogsByAction(t, db, AuditActionBeaconPushOK))
 }
 
@@ -603,4 +607,43 @@ func newBeaconPushWorkerPool(t *testing.T, nodeUUID string) *cpgrpc.ClientPool {
 	pool.SetWorkerClientForTest(nodeUUID, &fakeRemoveWorker{})
 	t.Cleanup(pool.Close)
 	return pool
+}
+
+func TestBeaconPushRegistrationReceipt(t *testing.T) {
+	for _, tt := range []struct {
+		name, body, registration string
+		failed                   bool
+	}{
+		{"confirmed", `{"machineRegistered":true,"identityId":"private-value"}`, "registered", false},
+		{"unregistered", `{"machineRegistered":false}`, "not_registered", false},
+		{"pending", `{"status":"pending","machineRegistered":true,"reason":"private-value"}`, "pending", false},
+		{"denied", `{"status":"denied","reason":"private-value","machineRegistered":true}`, "rejected", true},
+		{"legacy", `{"instanceKey":"private-value"}`, "unconfirmed", false},
+		{"empty", "", "unconfirmed", false},
+		{"malformed", "private-value", "unconfirmed", false},
+		{"unknown", `{"status":"private-value","machineRegistered":true}`, "unconfirmed", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			mock := newBeaconPushMock(t, 0)
+			mock.mu.Lock()
+			mock.rawBody = []byte(tt.body)
+			mock.mu.Unlock()
+			db := newBeaconPushTestDB(t)
+			client := NewBeaconPushClient(BeaconPushClientConfig{Endpoint: mock.srv.URL, Namespace: "test", PushEnabled: true, Token: "example"})
+			svc := NewBeaconPushService(db, client)
+			svc.SetAuditService(NewAuditService(db))
+			svc.push(1, "", beaconPushEventCreate, BeaconServerPush{Namespace: "test", ServerID: "example", Role: "bukkit", Address: "private-value"})
+			svc.Shutdown()
+			require.Equal(t, 1, mock.requestCount())
+			action := AuditActionBeaconPushOK
+			if tt.failed {
+				action = AuditActionBeaconPushFail
+			}
+			logs := auditLogsByAction(t, db, action)
+			require.Len(t, logs, 1)
+			require.Equal(t, tt.failed, logs[0].Failed)
+			require.NotContains(t, logs[0].Detail+logs[0].Error, "private-value")
+			require.Equal(t, tt.registration, auditcheck.Detail(t, logs[0].Detail)["registration"])
+		})
+	}
 }
