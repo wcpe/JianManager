@@ -50,7 +50,7 @@ func (m *Manager) safeReceipt(inst *Instance, target *workerpb.SafeLifecycleTarg
 		return nil, ErrSafeStopBlocked
 	}
 	facts := strategy.observeProcesses()
-	running := state == StateRunning && facts.Connected && facts.Business == processRunning && facts.Wrapper == processRunning
+	running := state == StateRunning && record.SafeStopID == "" && facts.Connected && facts.Business == processRunning && facts.Wrapper == processRunning
 	stopped := state == StateStopped && facts.Business == processExited && facts.Wrapper == processExited && record.SafeStopID != ""
 	after, err := file.ReadRecord()
 	if err != nil || *after != *record || (!running && !stopped) {

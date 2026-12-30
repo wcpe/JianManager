@@ -24,6 +24,8 @@ func TestSafeStopFrameGuards(t *testing.T) {
 	}
 	in := &safeStopStdin{}
 	w := &Wrapper{javaRunID: run, javaCmd: &exec.Cmd{Process: &os.Process{Pid: 1}}, state: StateRunning, javaStdin: in}
+	w.pidFile = NewPIDFile(PIDFileName(t.TempDir(), "test"))
+	require.NoError(t, w.pidFile.WriteRecord(PIDRecord{JavaRunID: run}))
 	for _, frame := range []string{CtrlSafeStop + " invalid", control(uuid.NewString(), time.Second), control(run, -time.Second), control(run, time.Minute)} {
 		w.handleControl(frame)
 		require.Empty(t, in.String())
@@ -46,7 +48,25 @@ func (*rejectedStdin) Write([]byte) (int, error) { return 0, os.ErrClosed }
 
 func TestSafeStopWriteFailureLeavesRunning(t *testing.T) {
 	w := &Wrapper{javaRunID: uuid.NewString(), javaCmd: &exec.Cmd{Process: &os.Process{Pid: 1}}, javaStdin: &rejectedStdin{}, state: StateRunning}
+	w.pidFile = NewPIDFile(PIDFileName(t.TempDir(), "test"))
+	require.NoError(t, w.pidFile.WriteRecord(PIDRecord{JavaRunID: w.javaRunID}))
 	w.handleControl(fmt.Sprintf("%s %s %s %d", CtrlSafeStop, w.javaRunID, uuid.NewString(), time.Now().Add(time.Second).UnixMilli()))
 	require.Equal(t, StateRunning, w.state)
 	require.Empty(t, w.safeStopID)
+}
+
+func TestGameRunIDOnlyExistsInProcessEnv(t *testing.T) {
+	cfg := WrapperConfig{WorkDir: t.TempDir(), EnvVars: map[string]string{gameRunKey: "untrusted", "jm_game_run_id": "untrusted", "OTHER": "ok"}}
+	cmd := buildJavaCmd(cfg)
+	id := uuid.NewString()
+	got := withGameRunID(cmd.Env, id)
+	require.Contains(t, got, gameRunKey+"="+id)
+	require.NotContains(t, got, gameRunKey+"=untrusted")
+	require.NotContains(t, got, "jm_game_run_id=untrusted")
+	require.Contains(t, got, "OTHER=ok")
+	data, err := os.ReadFile(cfg.WorkDir + "/.env")
+	require.NoError(t, err)
+	require.NotContains(t, string(data), gameRunKey)
+	require.NotContains(t, string(data), id)
+	require.NotContains(t, string(data), "untrusted")
 }

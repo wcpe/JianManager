@@ -360,7 +360,10 @@ func (w *Wrapper) startJava() error {
 		return fmt.Errorf("无法确认资源保护，拒绝启动业务进程: %w", guardErr)
 	}
 	baseline := memoryBaseline(w.cgroupDir)
+	// 每次启动都生成独立于 PID 的业务代次，和 Agent 通过进程环境共享。
+	runID := uuid.NewString()
 	cmd := buildJavaCmd(w.cfg)
+	cmd.Env = withGameRunID(cmd.Env, runID)
 	javaStdin, err := cmd.StdinPipe()
 	if err != nil {
 		w.finishJavaStarting()
@@ -379,7 +382,6 @@ func (w *Wrapper) startJava() error {
 	}
 
 	w.mu.Lock()
-	runID := uuid.NewString()
 	w.javaRunID, w.safeStopID, w.safeWriteDone = runID, "", nil
 	w.javaCmd = cmd
 	w.javaStdin = javaStdin
@@ -778,6 +780,9 @@ func (w *Wrapper) cleanupPIDFile() {
 	written := w.safeWriteDone
 	w.mu.Unlock()
 	// 子进程可能先于写入调用的返回退出。只在写入已完整确认时归属本次停服。
+	if rec != nil {
+		rec.SafeStopID = ""
+	}
 	if written != nil && rec != nil {
 		select {
 		case <-written:
@@ -862,7 +867,9 @@ func writeEnvFile(cfg WrapperConfig) {
 	b.WriteString("# 编辑请用控制台「环境变量」页签；本文件启动时按配置重写。\n")
 	keys := make([]string, 0, len(cfg.EnvVars))
 	for k := range cfg.EnvVars {
-		keys = append(keys, k)
+		if !strings.EqualFold(k, gameRunKey) {
+			keys = append(keys, k)
+		}
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
