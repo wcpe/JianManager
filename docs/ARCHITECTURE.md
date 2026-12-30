@@ -1095,6 +1095,8 @@ QQGatewayConnection ──1:N──▶ QQDiscoveredGroup  # FR-495（逻辑归�
 | managed_instance_config_states (FR-573) | instance_id(UNIQUE), instance_uuid, config_version(探针观测版本), effective_json(探针生效值), cache_age_seconds(**NULL=从未成功应用**，0=刚刚生效过), mode(managed/standalone), reported_connection(**探针自报**，词表 online/degraded/unauthorized/disconnected，断连后为过期值), bridge_connected(桥事件判定), effective_connection(合成值，矩阵连接维度**以此为准**), capabilities_json, last_error, reported_at, bridge_updated_at（每实例"最新状态"覆盖式，不是历史） |
 | gitops_sources (FR-589) | id(单例主键 1), revision, owner, repo, branch, enabled, poll_seconds, token_env, webhook_env, state, sync_trigger, last_attempt_at, last_success_at, commit_sha, tree_sha, last_error_code, retry_at(上游限流截止时间) |
 | gitops_observations (FR-589) | id, owner, repo, branch(保留大小写), commit_sha, tree_sha, observed_at，UNIQUE(owner,repo,branch,commit_sha) |
+| release_artifact_locks (FR-599) | id(字符串主键), digest, entries(文本，新锁保存 `{schema:2,ownerId,entries}`，最多 60 KiB), available, created_at；旧锁不改写 |
+| release_manifests (FR-599) | id, revision, source_commit, source_tree, environment, artifact_lock_id, config_digest, artifact_lock_digest, target_snapshot_digest, digest, state, created_by, created_at, supersedes_id；UNIQUE(created_by,digest) |
 | instance_config_versions (V2) | instance_id(FK), file_path, content, author, created_at |
 | file_versions (V2) | instance_id(FK), file_path, content_hash, content(base64,二进制安全), size, author_id, rollback_of_version_id, created_at；INDEX(instance_id,file_path)（FR-051 通用文件改前快照） |
 | assets | type(core/plugin/image/video/archive/blob/client-file/client-pack/client-core/client-updater-core), name, version, filename, sha256(寻址+去重键), md5, size, content_type, source_url, metadata(JSON), storage_state(hot/archived/external/**lost**；lost=索引存在但外置对象缺失，FR-349), storage_backend(local/s3), storage_channel_id(FK artifact_storage_channels，0=本地/无渠道；位置由记录自述，FR-347), ref_count, rel_path(相对数据根=跨后端存储键), created_at, last_used_at；UNIQUE(type,sha256) |
@@ -2057,6 +2059,14 @@ proxy:
 - 入库即算 sha256+md5；调用方提供期望校验和则比对，不符拒收。
 - 同 `(type, sha256)` 命中 → 复用记录并刷新 `last_used_at`，不重复落盘。
 - 入口：multipart 上传 / 从本地路径登记 / 下载入库（`IngestFromURL`，供 FR-034 建服取核心复用）。
+
+### 14.2a GitOps 制品锁与发布清单（FR-599）
+
+Control Plane 依照 [ADR-118](adr/118-server-artifact-catalog.md) 从目录版本解析核心和插件的逻辑身份，为每个目标确定交付路径。新锁按规范化条目计算内容摘要，再结合操作员身份派生锁 ID。同一操作员可幂等复用，相同内容跨操作员可比对摘要，但不能互用锁。锁不保存制品字节，建锁不向 Worker 下发任务。
+
+建锁、生成清单和复核时，控制面在事务外读取实际制品并核对长度与 SHA-256。进入短事务前，再次核验操作者的实时身份和全部目标授权；事务内锁定并复查目标实例、制品锁、目录版本及其资产绑定，不调用权限服务。对 S3 制品，事务内还须复核资产原渠道的端点、桶、区域、前缀和 SSL 设置是否与实读时一致。这些存储位置参数不参与制品锁或清单的内容摘要。
+
+使用目录制品锁的新清单的规范化摘要使用 `schema: 2`，纳入来源修订 `sourceRevision`，旧清单保留原摘要。新锁须匹配操作员和完整目标集合；复核还须比对清单冻结的锁摘要，失败只记录状态和原因，不改写冻结内容。无主旧制品锁只用于核验历史清单，不认领或用于新建清单。旧锁中的每个制品项须按类型、内容摘要和精确版本唯一定位目录记录并实读验证，否则阻断复核。详见[发布清单规格](specs/release-manifest/spec.md)。
 
 ### 14.3 生命周期与引用保护
 - `storage_state`(hot/archived/external) + `storage_backend`(local/s3) + `storage_channel_id` 驱动归档/外置；**位置由记录自述，不由全局状态推断**（FR-347）。归档只改状态与位置，DB 记录与引用（sha256）不变。

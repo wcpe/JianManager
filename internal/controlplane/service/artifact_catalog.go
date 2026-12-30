@@ -90,8 +90,14 @@ func NewArtifactCatalogService(assets *AssetService) *ArtifactCatalogService {
 	return &ArtifactCatalogService{assets: assets}
 }
 
+// VerifyArtifactBlob 在事务外按资产快照的原绑定读取一次，同时核对长度与摘要。
+// 调用方须在使用结果前复查资产绑定，避免把旧渠道的校验结果用于新绑定。
+func (s *ArtifactCatalogService) VerifyArtifactBlob(ctx context.Context, asset model.Asset) error {
+	return s.assets.readCatalogBlob(ctx, &asset, io.Discard)
+}
+
 // CheckLocalAssets 启动时按主键分批核对本地文件是否存在，重启后重新建立可用性视图。
-// 每批查询返回后才访问文件系统，大文件的摘要只在正式登记时计算。
+// 每批查询返回后才访问文件系统，启动检查不计算大文件摘要。
 func (s *ArtifactCatalogService) CheckLocalAssets(ctx context.Context) error {
 	var assets []model.Asset
 	return s.assets.db.WithContext(ctx).Select("id", "rel_path", "size").
@@ -137,7 +143,7 @@ func (s *ArtifactCatalogService) Register(ctx context.Context, req CatalogRegist
 	if a.SHA256 != req.SHA256 {
 		return nil, false, ErrChecksumMismatch
 	}
-	if err := s.assets.readCatalogBlob(ctx, &a, io.Discard); err != nil {
+	if err := s.VerifyArtifactBlob(ctx, a); err != nil {
 		return nil, false, err
 	}
 	versionDigest := model.IdentityDigest(req.Version)

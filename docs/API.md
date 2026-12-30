@@ -1833,6 +1833,14 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 
 工作区管理、分支编辑、基线预览和密钥引用接口见 [GitOps 工作区契约](specs/gitops-workspace/api.md)。每个工作区绑定操作员 ID，文件写入携带 revision，`main/master` 分支拒绝推送；工作区根路径与实例运行目录、世界、备份和凭据目录隔离。密钥接口仅接受环境变量名并返回可用性，不返回环境变量值。
 
+### POST /api/v1/gitops/artifact-locks
+
+- **关联 FR**：FR-599。从制品目录为指定实例锁定核心和插件版本，不上传制品、不写实例目录。
+- **权限**：仅平台管理员；须具备 `release.read`、`release.write`、`instance.read` 和全部目标实例的访问权限。
+- **请求**：`application/json`，`{entries:{targetId:number,versionId:number}[]}`，1～256 项，分别指定实例和目录版本登记。请求体与持久化锁各限 60 KiB。服务端确定落点，不接受客户端指定路径或摘要。
+- **响应**：首次建锁 `201`，同一操作员重试且复核通过 `200`，均返回 `{id:string,digest:string,entryCount:number}`。相同内容跨操作员摘要相同、锁 ID 不同。
+- **清单引用**：将 `id` 作为 `POST /api/v1/gitops/manifests` 的 `artifactLockId`，目标集合须与锁完全一致。其他操作者的锁和无主的旧制品锁不能用于新制品清单。仅发布受管实例配置时可省略制品锁，由服务端生成配置锁。`POST /api/v1/gitops/manifests/:id/verify` 返回 `200` 仅表示已完成复核，还须检查 `state` 和 `reasons`。建锁错误码、清单查询与替代接口见[发布清单契约](specs/release-manifest/api.md)。
+
 > 配置引擎（FR-031）在工作目录内读写配置文件并维护**配置版本**（`instance_config_versions`，与文件版本分离）：保留注释的多格式读写、schema 表单/文本双模式、跨文件一致性校验、版本 diff/回滚。配置读写经 gRPC 委托 Worker。前端「配置」段复用 FR-070 资源管理器组件（左树右内容/编辑器 + 交互全集），叠加 schema 双模式编辑、收藏与配置版本（FR-071）。
 
 ### GET /api/v1/instances/:id/configs/discover

@@ -1,6 +1,8 @@
 package router
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -66,6 +68,29 @@ func registerGitOpsManifest(protected *gin.RouterGroup, svc *gitops.ManifestServ
 		}
 		c.JSON(http.StatusOK, gin.H{"items": items, "total": total})
 	})
+	write.POST("/artifact-locks", func(c *gin.Context) {
+		if !canCreateArtifactLock(getAccess(c)) {
+			manifestError(c, gitops.ErrForbidden)
+			return
+		}
+		in, ok := decodeArtifactLock(c)
+		if !ok {
+			manifestError(c, gitops.ErrInvalidRequest)
+			return
+		}
+		ctx := manifestValidationContext(c, authz, true)
+		out, reused, err := svc.CreateArtifactLock(ctx, currentUserID(c), in)
+		if err != nil {
+			manifestError(c, err)
+			return
+		}
+		c.Set(manifestAuditTarget, out.ID)
+		status := http.StatusCreated
+		if reused {
+			status = http.StatusOK
+		}
+		c.JSON(status, out)
+	})
 	write.POST("/manifests", func(c *gin.Context) {
 		var in gitops.ManifestCreateRequest
 		if !decodeManifestJSON(c, &in) {
@@ -83,7 +108,7 @@ func registerGitOpsManifest(protected *gin.RouterGroup, svc *gitops.ManifestServ
 				return
 			}
 		}
-		result, err := svc.Create(gitops.WithManifestTargetAccess(c.Request.Context(), check), currentUserID(c), in)
+		result, err := svc.Create(manifestValidationContext(c, authz, true), currentUserID(c), in)
 		if err != nil {
 			manifestError(c, err)
 			return
@@ -101,10 +126,7 @@ func registerGitOpsManifest(protected *gin.RouterGroup, svc *gitops.ManifestServ
 			manifestError(c, gitops.ErrInvalidRequest)
 			return
 		}
-		check := func(target uint) bool {
-			return authz != nil && getAccess(c) != nil && getAccess(c).Can("instance.read") && canAccessInstance(c, authz, target)
-		}
-		out, err := svc.Verify(gitops.WithManifestTargetAccess(c.Request.Context(), check), currentUserID(c), id)
+		out, err := svc.Verify(manifestValidationContext(c, authz, false), currentUserID(c), id)
 		if err != nil {
 			manifestError(c, err)
 			return
@@ -155,6 +177,8 @@ func manifestAudit(audit *service.AuditService) gin.HandlerFunc {
 			action = "gitops.topology.apply.request"
 		case "/api/v1/gitops/manifests/:id/topology/rollback":
 			action = "gitops.topology.rollback.request"
+		case "/api/v1/gitops/artifact-locks":
+			action, targetType = "gitops.artifact_lock.create", "release_artifact_lock"
 		case "/api/v1/gitops/manifests":
 			action = "gitops.manifest.create"
 		case "/api/v1/gitops/manifests/:id/verify":
@@ -175,6 +199,73 @@ func manifestAudit(audit *service.AuditService) gin.HandlerFunc {
 		}
 		audit.RecordResultSafe(currentUserID(c), action, targetType, target, marshalAuditDetail(gin.H{"status": status}), c.ClientIP(), status < 400, code)
 	}
+}
+
+// 通用权限中间件对平台管理员直接放行，建锁还要求明确授予三个节点。
+func canCreateArtifactLock(access *service.UserAccess) bool {
+	if access == nil || !access.IsPlatformAdmin {
+		return false
+	}
+	for _, node := range []string{"release.read", "release.write", "instance.read"} {
+		if _, ok := access.Nodes[node]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func decodeArtifactLock(c *gin.Context) (gitops.ArtifactLockRequest, bool) {
+	var in gitops.ArtifactLockRequest
+	if c.ContentType() != "application/json" || c.Request.Body == nil || c.Request.URL.RawQuery != "" {
+		return in, false
+	}
+	var items []json.RawMessage
+	body := http.MaxBytesReader(c.Writer, c.Request.Body, 60<<10)
+	if !decodeImportObject(body, map[string]any{"entries": &items}) || len(items) == 0 || len(items) > 256 {
+		return in, false
+	}
+	in.Entries = make([]gitops.ArtifactLockInput, len(items))
+	for i, item := range items {
+		entry := &in.Entries[i]
+		fields := map[string]any{"targetId": &entry.TargetID, "versionId": &entry.VersionID}
+		if !decodeImportObject(bytes.NewReader(item), fields) || len(fields) != 0 {
+			return in, false
+		}
+	}
+	return in, true
+}
+
+// 制品校验可能跨越角色调整或会话失效。入事务前只重载一次身份，随后各目标共享新组关系，
+// 但仍受原请求的令牌能力和资源范围约束，不把更新后的身份写回请求上下文。
+func manifestValidationContext(c *gin.Context, authz *service.AuthzService, write bool) context.Context {
+	access := getAccess(c)
+	actor := currentUserID(c)
+	principal := middleware.GetUserTokenPrincipal(c)
+	ctx := gitops.WithManifestTargetAccess(c.Request.Context(), func(target uint) bool {
+		if authz == nil || !access.Can("instance.read") {
+			return false
+		}
+		allowed, err := authz.CanAccessInstance(access, target)
+		return err == nil && allowed
+	})
+	return gitops.WithArtifactLockRecheck(ctx, func() bool {
+		if authz == nil || access == nil || actor == 0 || actor != access.UserID {
+			return false
+		}
+		fresh, err := authz.LoadUserAccess(actor)
+		if err != nil || fresh.AuthVersion != access.AuthVersion || fresh.Role != access.Role ||
+			fresh.RoleKey != access.RoleKey || fresh.IsPlatformAdmin != access.IsPlatformAdmin {
+			return false
+		}
+		middleware.NarrowAccessForUserToken(fresh, principal)
+		fresh.TokenScopedNodeIDs = access.TokenScopedNodeIDs
+		fresh.TokenScopedInstanceIDs = access.TokenScopedInstanceIDs
+		if !fresh.Can("release.read") || !fresh.Can("instance.read") || (write && !fresh.Can("release.write")) {
+			return false
+		}
+		access = fresh
+		return true
+	})
 }
 
 func manifestTargetCheck(c *gin.Context, authz *service.AuthzService) func(uint) bool {
@@ -223,6 +314,12 @@ func manifestError(c *gin.Context, err error) {
 	switch code {
 	case gitops.ErrInvalidRequest:
 		status = http.StatusBadRequest
+	case gitops.ErrSignature:
+		status = http.StatusUnauthorized
+	case gitops.ErrForbidden:
+		status = http.StatusForbidden
+	case gitops.ErrInternal:
+		status = http.StatusInternalServerError
 	case gitops.ErrNotFound:
 		status = http.StatusNotFound
 	case gitops.ErrInputChanged, gitops.ErrManifestImmutable:

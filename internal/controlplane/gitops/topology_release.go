@@ -16,7 +16,11 @@ func releaseDigest(m model.ReleaseManifest, items []model.ReleaseManifestItem) (
 	for i, item := range items {
 		views[i] = ManifestItemView{TargetID: item.TargetID, Kind: item.Kind, Path: item.Path, Version: item.Version, Digest: item.Digest, SecretReference: item.SecretReference, Source: item.Source}
 	}
-	canonical, err := CanonicalManifestJSON(m.SourceCommit, m.SourceTree, m.Environment, m.ConfigDigest, m.ArtifactLockDigest, m.TargetSnapshotDigest, views)
+	var revision uint64
+	if manifestDigestPattern.MatchString(m.ArtifactLockID) {
+		revision = m.Revision
+	}
+	canonical, err := canonicalManifestJSON(revision, m.SourceCommit, m.SourceTree, m.Environment, m.ConfigDigest, m.ArtifactLockDigest, m.TargetSnapshotDigest, views)
 	if err != nil {
 		return "", err
 	}
