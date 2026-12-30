@@ -1483,7 +1483,24 @@ func (s *InstanceService) memoryGate(instance *model.Instance) error {
 		return nil
 	}
 	availMB := node.MemoryMB - node.MemoryUsedMB
-	required := memguard.EstimateStartMB(instance.StartCommand, instance.MemLimitMB)
+	limit := effectiveMemLimitMB(instance)
+	isDaemon := instance.ProcessType == model.ProcessTypeDaemon
+	if isDaemon {
+		// Docker 限额和历史配额收紧值不是 daemon 的启动规格。
+		var env map[string]string
+		if strings.TrimSpace(instance.EnvVars) != "" && json.Unmarshal([]byte(instance.EnvVars), &env) != nil {
+			return &PreflightError{Reason: "无法读取实例环境变量中的内存配置"}
+		}
+		limits, err := memguard.DaemonLimits(env)
+		if err != nil {
+			return &PreflightError{Reason: err.Error()}
+		}
+		limit = limits.MemoryMB
+	}
+	required, err := memguard.LaunchMB(instance.StartCommand, limit, isDaemon)
+	if err != nil {
+		return &PreflightError{Reason: err.Error()}
+	}
 	reserve := memguard.ReserveMB(node.MemoryMB)
 	if err := memguard.Check(availMB, required, reserve); err != nil {
 		return fmt.Errorf("节点 %s %w", node.Name, err)

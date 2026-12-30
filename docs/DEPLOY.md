@@ -266,7 +266,7 @@ JM_SSH_HOST=node.example.com bash scripts/rollback-worker.sh "$WORKER_RELEASE"
 
 四层模型 `CP → Worker → wrapper(setsid 游离) → sh -c → java` 承诺「重启 Worker 不牵连服务器」。`setsid` 让 wrapper 逃出 Worker 的**进程组**，但逃不出 systemd 的 **cgroup**：`KillMode=control-group`（systemd 默认值）会在停止 unit 时向该 unit cgroup 内的**全部**进程发 SIGTERM。
 
-运行期还有一层防护（wrapper 自迁到单元同级的 `jianmanager-daemons/`，见 [ADR-097](adr/097-daemon-cgroup-isolation.md)），但它**有失效场景**：当 Worker 所在单元归 root（如手工把 Worker 跑在 `/system.slice/ssh.service` 里）时，非特权用户对源与目标的**共同祖先**（cgroup 根）没有写权限，内核拒绝迁移——此时 **`KillMode=process` 是唯一防线**。2026-10-09 真机事故正是这两层同时失效：实际 unit 是手工 `systemd-run` 创建的 transient 单元（未带该项，落到默认 `control-group`），13 个实例又因源单元归 root 无法运行期隔离。
+运行期还有一层防护（实例使用单元同级的 `jianmanager-daemons/`，见 [ADR-097](adr/097-daemon-cgroup-isolation.md) 和 [ADR-122](adr/122-daemon-memory-admission.md)），但它**有失效场景**：当 Worker 所在单元归 root（如手工把 Worker 跑在 `/system.slice/ssh.service` 里）时，非特权用户对源与目标的**共同祖先**（cgroup 根）没有写权限，内核拒绝迁移——此时 **`KillMode=process` 是唯一防线**。2026-10-09 真机事故正是这两层同时失效：实际 unit 是手工 `systemd-run` 创建的 transient 单元（未带该项，落到默认 `control-group`），13 个实例又因源单元归 root 无法运行期隔离。
 
 #### 正确做法
 
@@ -361,6 +361,52 @@ management:
 - 覆盖**任何**部署方式（含手工 `systemd-run`、手写 unit 等不走脚本的场景）；
 - 非 systemd 环境（前台运行、容器、cgroup v1）与任何查询失败（`systemctl` 缺失、D-Bus 不可达、超时）一律静默跳过，不引入新的失败面；
 - 可用 `JM_DAEMON_CGROUP_ISOLATION=0` 关闭（该开关同时关闭运行期隔离，此时不再告警以免误导）。
+
+#### 用户内存上限与实例启动
+
+Linux 上先用实际 Java PID 和 Worker PID 查看 `/proc/<PID>/cgroup`。systemd 用户服务下，两者通常都属于 `user-UID.slice`，并分别位于 Worker 单元和它旁边的 `jianmanager-daemons/<实例 UUID>`。只给 Worker 服务设上限不能覆盖迁出的实例。自定义 slice 以进程的实际路径为准。应急 SSH 和控制面宜使用独立管理账户或独立的上层预算，避免跟游戏进程一起耗尽额度。
+
+Worker 在启动前同时检查主机可用内存和目标路径上每层有限的 `memory.max`、`memory.high`。同一层以较小值为准，扣除该层 `memory.current` 和其他实例尚未用到的预留额度后，还要留管理余量。默认主机保留总量的 10%，至少 512 MiB。每个受限祖先按本层容量保留 10%，向上取整且至少 16 MiB。可在 `worker.yml` 设置 `memory_guard.reserve_mb` 指定绝对保留量，重启 Worker 后生效。调整前应核实最小的共享额度，配置过高会拒绝新启动。
+
+**配置来源** 在面板为 Java 实例填写堆大小时，启动命令会包含 `-Xmx`，通常无需再设置限额。自定义脚本或非 Java 进程可以在实例的环境变量中单独声明预算。Worker 只读取控制面下发的实例配置，修改后在下次启动时生效。不要把值写在 Worker 服务的环境或业务脚本内部，准入检查发生在执行脚本之前。Docker 的 `cpuLimit`、`memLimitMb` 以及巡检产生的收紧值不会用于 daemon 的硬限。
+
+| 实例环境变量 | 示例 | 含义 |
+| --- | --- | --- |
+| `JM_DAEMON_MEMORY_MB` | `4096` | 非负整数，单位 MiB。填 0 或删除后从 `-Xmx` 推导，无法推导则默认拒绝启动 |
+| `JM_DAEMON_CPU_LIMIT` | `1.5` | 可选的 CPU 核数上限，填 0 或删除后仅受上级 CPU 配额约束。显式配置需委托 CPU 控制器。JM 使用 100 毫秒周期，最小可设配额为 1 毫秒，即 0.01 核 |
+
+- Linux daemon 显式设置 `JM_DAEMON_MEMORY_MB` 时，Worker 给堆外内存额外留四分之一，向上取整到 MiB。例如两个实例各填 4096 MiB，实际硬上限合计 10 GiB。8 GiB 的用户组装不下这两个预算。若命令中的 `-Xmx` 大于实例显式配置值，需先核对两者。额外的四分之一要留给堆外和管理开销。
+- 没有显式限额时，Worker 从启动命令的 `-Xmx` 计算上限，取堆大小的 125% 和堆大小的 115% 加 256 MiB 中较大值。即使上层没有配置内存限制，新启动的 Linux daemon 默认也要有自己的硬限。脚本隐藏堆参数、无法确定预算时，先在启动命令中明确 `-Xmx` 或配置 `JM_DAEMON_MEMORY_MB`。
+- Worker 重连时先恢复在服实例本代的预算。旧记录没有预算、也没有可核实的启动规格时，暂缓同一 Worker 上其他 Linux daemon 的新启动和替换，已运行的实例保持原状。
+- Linux 提供内存压力指标时，主机或目标组任一可见祖先的 `memory.pressure` 中 `full avg10` 达到 10% 就暂缓启动和重启。这是 JM 的保护阈值。压力下降后可重新发起请求。没有 PSI 接口时仍会核对容量和独立硬限。CPU 限流次数和 swap 已用量均不会单独触发这项拒绝。
+- 默认保护需要 Linux cgroup v2、memory 控制器、可用的 `clone3` 及 `CLONE_INTO_CGROUP` 支持（Linux 5.7 起）。Worker 必须有权在其 systemd 服务同级建立实例组。仅给 Worker 单元设置 `Delegate=` 不能证明同级目录可写。
+- 用户组的 `CPUQuota` 和 `CPUWeight` 无需在 JM 重复设置。共享 CPU 限流可能使业务和终端变慢。需要单独限制实例 CPU 时，检查 Worker 服务父级的 `cgroup.subtree_control` 是否包含 `cpu`，实例根的 `cgroup.controllers` 能否看到 `cpu`。在 Debian 12 用户服务对照中，为 Worker 配置 `Delegate=cpu memory` 后该层级具备 CPU 委托。应核实实际路径和权限，不能只看用户管理器的 `DelegateControllers`。
+- 预检会在实例组旁建立临时组，写入并读回限制，执行一次固定空命令测试受限创建能力，然后清理。若原实例组已存在，Worker 还会核实目录可打开、`cgroup.events` 状态可读、限额可按需读写且能取得本组 `oom_kill` 基线。该检查不会试写原实例的限额。创建新进程时再次核实目标组，wrapper 每次拉起业务进程前也会复核自身归属、CPU 和内存限制。进程异常退出后，wrapper 自动重试前还会重新检查整机与共享祖先的余量和内存压力。
+- **无法确认硬限时拒绝启动或重启。** 旧内核、混合挂载、权限不足、隔离被关闭或内存读数不可用时，先解决错误中指出的问题。运行中的实例会保留原 PID 和原限额，手动重启、自愈重启及需要停服的接管都会在停止前检查。仍可正常关服或接管存活的 wrapper。
+- `memory_guard.disabled` 是管理员显式关闭 Worker 内存守卫的应急开关，同时关闭自动推导上限，显式硬限仍须执行。保护失败时不要靠关闭守卫绕过检查。旧实例不会被在线迁移到新的硬限，建议先验证权限和预算，再安排维护窗口。
+- 看到内存不足时，先核对报错中的限制层级、剩余、预留与本次需求。降低本次启动的内存需求或安排在容量足够的节点，避免直接调低仍在运行的父组上限。按需调整配置后再单独启动被拒的实例。
+
+若显式声明的实例 CPU 配额变成无限、比声明更宽、缺失或无法读回，wrapper 拒绝自动重试并记录 `cgroup.isolate_failed`。核对实例 PID 目录下的 `cgroup-isolation-failures/<实例 UUID>.json`。采用其他周期但比值相同、或管理员收紧了限制时保留原值。JM 不会在业务运行期间主动修改 CPU 配额，也不会因限额变化主动结束在服进程。
+
+CPU 限流可能推迟 wrapper 开始监听的时间。前 10 秒未连通时，Worker 记录「wrapper 首次连接延迟」，然后沿用 `worker.yml` 的 `recover.retry_backoff` 间隔进行有限重试，默认再等待 1、2、4、8、16、32、64 秒。这个设置在 Worker 启动时读取。重试只连接身份匹配的同一代进程。耗尽后保留进程与 PID 记录，单靠连接延迟不会触发停服或新启动。若受限创建探测本身超时，Worker 不能确认保护已经生效，会提前拒绝本次请求。
+
+#### 确认内存耗尽记录
+
+在实例的崩溃诊断中查看快照。Worker 检测到实例组本次运行的 `oom_kill` 增量时，即使 wrapper 一同退出，也会在 Worker 的实例 PID 文件旁原子保存 `<实例 UUID>.oom.json`，每个实例保留最近一条。文件含运行代号、观察时间、事件计数、可用的峰值和压力读数。网络故障时本地记录仍可查，面板快照按原机制尽力上报。恢复时补采的时间是发现事件的时间。
+
+查看故障前后各层 `memory.events.local`、`memory.pressure` 和系统内核日志。父组的 `oom` 增加且子组的 `oom_kill` 增加时，可能是父组触顶、子组内进程被选中。只有 `high` 或压力时间增加时也会卡顿。手动强杀没有相应的内核计数增量，不会生成内核 OOM 记录。若整个用户组消失、系统已重启或旧版 PID 文件缺少基线，计数可能无法恢复，建议保留独立于该用户的系统日志。
+
+#### 卡顿但没有 OOM 记录
+
+在有已登记实例且启用健康巡检时，Worker 每轮按节点读取一次共享内存压力。日志中的「共享内存压力过高」包含压力最大的层级和 `memoryFullAvg10`，只说明近期有明显的内存停顿。巡检间隔内的短峰可能未被采到。拒绝启动时查看「拒绝 daemon 启动或重启」及面板返回的原因。
+
+从独立管理会话按同一时间间隔对照以下指标。只读取计数，不要在内存紧张时切换 swap、批量重启服务或在线调低父组上限。
+
+| 对照范围 | 观察项 |
+| --- | --- |
+| 主机 | `/proc/meminfo` 的可用内存、swap 容量和剩余量，`/proc/vmstat` 的 `pswpin`、`pswpout` 与 `pgscan_direct` 增量，`/proc/pressure/memory` 和 `/proc/pressure/io` |
+| 实例组和祖先 | 沿 Worker、Java 的实际 cgroup 路径逐层对照 `memory.current`、`memory.max`、`memory.high` 和 `memory.pressure`，并记录本层的 `high` 与 `max` 事件增量。组被回收或重建时重新采基线 |
+| CPU 与会话 | 同时比较 `cpu.stat` 中的 `nr_periods`、`nr_throttled` 和 `throttled_usec` 增量。登录失败另查 sshd 日志，连接被拒和内存耗尽应分别取证 |
 
 #### 契约用例（「重启不连坐」的自动化验收）
 

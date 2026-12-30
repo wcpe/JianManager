@@ -120,6 +120,7 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 - FR-611：[FR-611 MCP 排查只读诊断](specs/mcp-ops-governance/fr-611-diagnostics.md)。
 - FR-612：[FR-612 MCP 配置、文件、插件与密钥安全面](specs/mcp-ops-governance/fr-612-security.md)（开发中）。
 - FR-613：[FR-613 原生 Bot Worker 与测试编排](specs/botworker-grpc/spec.md)（开发中）。
+- FR-617 [实例内存准入与 OOM 取证](specs/daemon-cgroup-isolation/spec.md#memory-admission)
 - 其余已交付细节以表内既有规格与 [CHANGELOG](../CHANGELOG.md) 为准；本次不新增需求、验收或发布。
 
 > 验收后缀：全真栈＝真 UI/CP/Worker/外部进程端到端；四档＝单测/集测/单机与浏览器截图（后端 mock）。
@@ -720,6 +721,7 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-614 | 按受管提交生成实例配置锁，冻结 GitOps 清单并发布 Beacon 拓扑，支持大厅池归属核对、开发模式限域 MCP 发布、限定拓扑导入、默认双人审批、首次非生产发布的逐单管理员自审、版本冲突保护、读回和历史清单回滚 [接口](API.md#beacon-拓扑发布fr-614) | P0 | 🔨 开发中，已完成隔离管理面联调 |
 | FR-615 | 实例工作区紧凑重构与页签偏好：重做实例页概览、终端和统一面板壳，支持插件分类管理、关联配置跳转与配置编辑草稿保护，按用户记忆默认页签并让侧栏跨实例入口继承；保留能力画像、权限、深链和终端会话契约 [规格][s204] | — | 🔨 开发中 |
 | FR-616 | Agent 测试区租约，覆盖共享入口、写入授权和审批后重验，随已发布的虚拟大区合并、拆分和回滚 [规格](specs/agent-test-lease/spec.md) | P0 | 🔨 开发中 |
+| FR-617 | 启动前拒绝超出节点或用户内存预算的实例，保留在服进程并记录内存耗尽事件 [规格][s170] | — | ✅ 已交付 |
 
 ### 范围外（后续版本，暂不纳入 V1）
 

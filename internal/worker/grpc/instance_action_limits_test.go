@@ -122,3 +122,30 @@ func TestSetResourceLimitsIsIdempotentForUnknownInstance(t *testing.T) {
 	mgr := process.NewManager(t.TempDir())
 	require.NotPanics(t, func() { mgr.SetResourceLimits("n3-nonexistent", 1, 1) })
 }
+
+func TestDaemonRegistrationAndActionsIgnoreDockerLimits(t *testing.T) {
+	ctx := t.Context()
+	m := process.NewManager(t.TempDir())
+	m.SetMemReader(func() (int64, int64, error) { return 2000, 8192, nil })
+	s := NewServer(m, "node-a", nil, nil, nil)
+	req := &workerpb.CreateInstanceRequest{InstanceUuid: "limited", Name: "limited", WorkDir: t.TempDir(),
+		StartCommand: "launcher", ProcessType: string(process.ProcessTypeDaemon), CpuLimit: 1, MemLimitMb: 32}
+	for _, limit := range []string{"1024", "2048", "0"} {
+		req.EnvVars = map[string]string{"JM_DAEMON_MEMORY_MB": limit}
+		resp, err := s.CreateInstance(ctx, req)
+		require.NoError(t, err)
+		require.True(t, resp.Success)
+		s.applyActionLimits(&workerpb.InstanceActionRequest{InstanceUuid: req.InstanceUuid, WithLimits: true, CpuLimit: 0.5, MemLimitMb: 16})
+		inst, ok := m.GetInstance(req.InstanceUuid)
+		require.True(t, ok)
+		require.Zero(t, inst.CPULimit)
+		require.Zero(t, inst.MemLimitMB)
+		require.Equal(t, limit, inst.EnvVars["JM_DAEMON_MEMORY_MB"])
+		if limit != "0" {
+			got, err := s.PreflightStartInstance(ctx, &workerpb.InstanceActionRequest{InstanceUuid: req.InstanceUuid})
+			require.NoError(t, err)
+			require.False(t, got.Success)
+			require.Contains(t, got.Error, "内存")
+		}
+	}
+}

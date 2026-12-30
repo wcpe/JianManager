@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/wcpe/JianManager/internal/platform/memguard"
 )
 
 type cgroupIsolationFailureReceipt struct {
@@ -86,7 +88,7 @@ func readOwnCgroupPath() (string, error) {
 // java 及其 sh -c 包裹一并落在隔离目录内、一起免疫单元级 SIGTERM。
 //
 // 不返回错误即视为「无需迁移」（非 service 单元、隔离被开关关闭等）；返回错误表示尝试过但失败，
-// 调用方只告警、保持原状。
+// 无硬限制时调用方只告警，显式硬限制不能静默失效。
 func EscapeWorkerUnitCgroup(instanceUUID string) (string, error) {
 	return EscapeWorkerUnitCgroupWithLimits(instanceUUID, 0, 0)
 }
@@ -95,7 +97,11 @@ func EscapeWorkerUnitCgroup(instanceUUID string) (string, error) {
 // cgroup v2 的 CPU/内存硬限制。限制写入失败时返回错误，调用方可 fail-closed，避免实例
 // 在配置了限额的情况下退回到无保护运行。
 func EscapeWorkerUnitCgroupWithLimits(instanceUUID string, cpuLimit float64, memLimitMB int64) (string, error) {
+	limited := cpuLimit > 0 || memLimitMB > 0
 	if !CgroupIsolationEnabled() {
+		if limited {
+			return "", fmt.Errorf("已关闭 daemon cgroup 隔离，无法执行实例硬限制")
+		}
 		slog.Debug("daemon 子树 cgroup 隔离已由环境开关关闭", "env", EnvCgroupIsolation)
 		return "", nil
 	}
@@ -105,23 +111,24 @@ func EscapeWorkerUnitCgroupWithLimits(instanceUUID string, cpuLimit float64, mem
 	}
 	target, ok := DaemonCgroupDirFor(own, instanceUUID)
 	if !ok {
+		if limited {
+			return "", fmt.Errorf("无法定位 systemd 服务的实例 cgroup，拒绝无硬限制启动")
+		}
 		// 常见形态：手工前台运行 / 容器内 / cgroup v1——此时不存在「重启单元连坐」的问题面。
 		slog.Debug("当前 cgroup 非 systemd service 单元，跳过 daemon 子树隔离", "ownCgroup", own)
 		return "", nil
 	}
 	dir := cgroupFSPath(target)
-	if cpuLimit > 0 || memLimitMB > 0 {
-		if err := enableCgroupControllers(filepath.Dir(dir), cpuLimit > 0, memLimitMB > 0); err != nil {
-			return "", err
-		}
+	if target == own {
+		// Worker 已让内核直接在该组内创建 wrapper。禁止在活进程上重写上限。
+		return dir, nil
 	}
-	if err := ensureCgroupDir(dir); err != nil {
+	hardMB, err := cgroupMemoryLimitMB(memLimitMB)
+	if err != nil {
 		return "", err
 	}
-	if cpuLimit > 0 || memLimitMB > 0 {
-		if err := configureCgroupLimits(dir, cpuLimit, memLimitMB); err != nil {
-			return "", err
-		}
+	if err := prepareCgroup(dir, cpuLimit, hardMB); err != nil {
+		return "", err
 	}
 	if err := movePIDToCgroup(os.Getpid(), dir); err != nil {
 		return "", err
@@ -129,10 +136,80 @@ func EscapeWorkerUnitCgroupWithLimits(instanceUUID string, cpuLimit float64, mem
 	return dir, nil
 }
 
-const (
-	cgroupCPUPeriodUS           int64 = 100000
-	cgroupMemoryHeadroomPercent       = 25
-)
+func prepareCgroup(dir string, cpuLimit float64, hardMB int64) error {
+	limited := cpuLimit > 0 || hardMB > 0
+	parent := filepath.Dir(dir)
+	// 首次启动时内核只有在 mkdir 后才提供 subtree_control。
+	if err := ensureCgroupDir(parent); err != nil {
+		return err
+	}
+	if limited {
+		if err := enableCgroupControllers(parent, cpuLimit > 0, hardMB > 0); err != nil {
+			return err
+		}
+	}
+	// 即使只设置了 JVM 堆，也尽可能取得逐实例用量和 OOM 计数。不修改上层 slice。
+	if hardMB == 0 {
+		if err := enableCgroupControllers(parent, false, true); err != nil {
+			slog.Debug("实例组没有可用的 memory 控制器", "error", err)
+		}
+	}
+	// 上一代退出时目录可能仍有成员，内核会保留目录和限制。新建的无限额组
+	// 已有默认值，复用的组必须先确认没有活进程，才能清除上一代残留设置。
+	if err := os.Mkdir(dir, 0755); err == nil {
+		if !limited {
+			return nil
+		}
+	} else if !os.IsExist(err) {
+		return fmt.Errorf("创建实例 cgroup 失败: %w", err)
+	}
+	if err := checkEmptyCgroup(dir); err != nil {
+		return err
+	}
+	return writeCgroupLimits(dir, cpuLimit, hardMB)
+}
+
+const cgroupCPUPeriodUS int64 = 100000
+
+// 写入和读回使用相同的微秒取整规则。Linux CPU 带宽配额至少为 1 ms。
+func cpuQuotaUS(cores float64) (int64, error) {
+	if cores == 0 {
+		return 0, nil
+	}
+	quota := math.Ceil(cores * float64(cgroupCPUPeriodUS))
+	if math.IsNaN(quota) || quota < 1000 || quota >= float64(math.MaxInt64) {
+		return 0, fmt.Errorf("非法 CPU 限制，cpu.max 的配额必须至少为 1 毫秒且可表示")
+	}
+	return int64(quota), nil
+}
+
+// cgroupPopulated 在停止前也可调用，先确认下一代能够读取空闲状态。
+func cgroupPopulated(dir string) (bool, error) {
+	data, err := os.ReadFile(filepath.Join(dir, "cgroup.events"))
+	if err != nil {
+		return false, fmt.Errorf("无法读取实例 cgroup.events: %w", err)
+	}
+	for line := range strings.SplitSeq(string(data), "\n") {
+		switch strings.TrimSpace(line) {
+		case "populated 0":
+			return false, nil
+		case "populated 1":
+			return true, nil
+		}
+	}
+	return false, fmt.Errorf("无法确认 cgroup.events 中的实例占用状态")
+}
+
+func checkEmptyCgroup(dir string) error {
+	populated, err := cgroupPopulated(dir)
+	if err != nil {
+		return err
+	}
+	if populated {
+		return fmt.Errorf("实例 cgroup 非空，拒绝修改在用资源限额")
+	}
+	return nil
+}
 
 // enableCgroupControllers makes the requested controllers available to a newly created
 // child cgroup. systemd may rewrite subtree_control during reloads, so this is intentionally
@@ -158,53 +235,46 @@ func enableCgroupControllers(parent string, cpu, memory bool) error {
 		return nil
 	}
 	if err := os.WriteFile(path, []byte(strings.Join(missing, " ")), 0o644); err != nil {
-		return fmt.Errorf("启用 %s 的 cgroup 控制器失败: %w", parent, err)
+		return fmt.Errorf("无法为 %s 启用 cgroup 控制器 %s，请检查上级委托: %w", parent, strings.Join(missing, " "), err)
 	}
 	return nil
 }
 
-// configureCgroupLimits writes leaf limits before any instance process is moved in.
-// memory.max includes a 25% native-memory headroom above JM's fixed heap limit.
-// memory.oom.group groups the wrapper and Java process for OOM handling, while
-// memory.swap.max=0 avoids swap thrashing when the hard cap is reached.
-func configureCgroupLimits(dir string, cpuLimit float64, memLimitMB int64) error {
-	if cpuLimit < 0 || math.IsNaN(cpuLimit) || math.IsInf(cpuLimit, 0) {
-		return fmt.Errorf("非法 CPU 限制 %.3f", cpuLimit)
+// writeCgroupLimits 只接受已经过启动预算换算的硬上限，不在这里二次增加余量。
+// 组内超限时同时回收 wrapper 与 Java，不允许实例通过 swap 挤占宿主 IO。
+func writeCgroupLimits(dir string, cpuLimit float64, hardMB int64) error {
+	quota, err := cpuQuotaUS(cpuLimit)
+	if err != nil {
+		return err
 	}
-	if memLimitMB < 0 {
-		return fmt.Errorf("非法内存限制 %d MiB", memLimitMB)
+	if hardMB < 0 || hardMB > math.MaxInt64/bytesPerMiB {
+		return fmt.Errorf("非法内存限制 %d MiB", hardMB)
 	}
 	cpuValue := "max " + fmt.Sprint(cgroupCPUPeriodUS)
-	if cpuLimit > 0 {
-		quota := int64(math.Ceil(cpuLimit * float64(cgroupCPUPeriodUS)))
-		if quota < 1 {
-			quota = 1
-		}
+	if quota > 0 {
 		cpuValue = fmt.Sprintf("%d %d", quota, cgroupCPUPeriodUS)
 	}
-	if err := writeCgroupValue(filepath.Join(dir, "cpu.max"), cpuValue); err != nil {
-		if cpuLimit > 0 {
-			return err
-		}
+	memoryValue, swapValue, groupValue := "max", "max", "0"
+	if hardMB > 0 {
+		memoryValue = strconv.FormatInt(hardMB*bytesPerMiB, 10)
+		swapValue, groupValue = "0", "1"
 	}
-	memoryValue := "max"
-	if memLimitMB > 0 {
-		hardLimitMB, err := cgroupMemoryLimitMB(memLimitMB)
-		if err != nil {
-			return err
+	for _, setting := range []struct {
+		name, value string
+		required    bool
+	}{
+		{"cpu.max", cpuValue, cpuLimit > 0},
+		{"memory.max", memoryValue, hardMB > 0},
+		{"memory.oom.group", groupValue, hardMB > 0},
+		{"memory.swap.max", swapValue, hardMB > 0},
+	} {
+		path := filepath.Join(dir, setting.name)
+		if !setting.required {
+			if _, err := os.Stat(path); os.IsNotExist(err) {
+				continue
+			}
 		}
-		memoryValue = strconv.FormatInt(hardLimitMB*1024*1024, 10)
-	}
-	if err := writeCgroupValue(filepath.Join(dir, "memory.max"), memoryValue); err != nil {
-		if memLimitMB > 0 {
-			return err
-		}
-	}
-	if memLimitMB > 0 {
-		if err := writeCgroupValue(filepath.Join(dir, "memory.oom.group"), "1"); err != nil {
-			return err
-		}
-		if err := writeCgroupValue(filepath.Join(dir, "memory.swap.max"), "0"); err != nil {
+		if err := writeCgroupValue(path, setting.value); err != nil {
 			return err
 		}
 	}
@@ -212,19 +282,7 @@ func configureCgroupLimits(dir string, cpuLimit float64, memLimitMB int64) error
 }
 
 func cgroupMemoryLimitMB(memLimitMB int64) (int64, error) {
-	if memLimitMB <= 0 {
-		return memLimitMB, nil
-	}
-	if memLimitMB > math.MaxInt64/2 {
-		return 0, fmt.Errorf("内存限制 %d MiB 加 native 余量后溢出", memLimitMB)
-	}
-	extra := (memLimitMB / 100) * cgroupMemoryHeadroomPercent
-	extra += (memLimitMB%100*cgroupMemoryHeadroomPercent + 99) / 100
-	hardLimitMB := memLimitMB + extra
-	if hardLimitMB > math.MaxInt64/(1024*1024) {
-		return 0, fmt.Errorf("内存限制 %d MiB 加 native 余量后溢出", memLimitMB)
-	}
-	return hardLimitMB, nil
+	return memguard.DaemonLimitMB(memLimitMB)
 }
 
 func writeCgroupValue(path, value string) error {

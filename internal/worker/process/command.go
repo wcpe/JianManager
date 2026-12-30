@@ -53,11 +53,8 @@ type CommandSpec struct {
 	// PortMappings 是 docker 模式的容器端口↔宿主端口映射（宿主端口来自端口池）。
 	// 仅 docker 策略使用，发布容器内端口到宿主。
 	PortMappings []PortMapping
-	// CPULimit 是实例 CPU 核数上限（如 1.5 表示 1.5 核）。
-	// docker 策略注入 HostConfig.NanoCPUs，daemon 策略写入 systemd 委托的 cgroup v2 cpu.max；0=不限制。
-	CPULimit float64
-	// MemLimitMB 是实例内存上限（MiB）。
-	// docker 策略注入 HostConfig.Memory，daemon 策略写入 systemd 委托的 cgroup v2 memory.max；0=不限制。
+	// 仅用于 Docker。daemon 的资源声明随 EnvVars 独立下发。
+	CPULimit   float64
 	MemLimitMB int64
 	// DiskLimitMB 是 docker 模式的磁盘上限（MiB），仅持久化与展示，v1 不注入 HostConfig。
 	// bind-mount 工作目录无法用 HostConfig 简单施加磁盘配额（依赖存储驱动），留作前向兼容。

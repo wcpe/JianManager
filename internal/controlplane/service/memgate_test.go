@@ -75,3 +75,20 @@ func TestMemoryGate_MissingFieldsFailsOpen(t *testing.T) {
 	inst := memGateFixture(t, db, 0, 0, 10*time.Second)
 	require.NoError(t, svc.memoryGate(inst))
 }
+
+func TestMemoryGate_DaemonIncludesHeadroom(t *testing.T) {
+	t.Setenv("JIANMANAGER_MEMORY_GUARD_RESERVE_MB", "")
+	db := newMemGateDB(t)
+	svc := NewInstanceService(db, nil, nil)
+	inst := memGateFixture(t, db, 8192, 6192, 5*time.Second)
+	inst.MemLimitMB = 1024
+	inst.ThrottleMemLimitMB = 512
+	require.ErrorContains(t, svc.memoryGate(inst), "2611", "不使用 Docker 限额或配额巡检的收紧值")
+	inst.StartCommand = "launcher"
+	inst.EnvVars = `{"JM_DAEMON_MEMORY_MB":"1024"}`
+	require.ErrorContains(t, svc.memoryGate(inst), "1280")
+	inst.EnvVars = `{"JM_DAEMON_MEMORY_MB":"invalid"}`
+	require.ErrorContains(t, svc.memoryGate(inst), "JM_DAEMON_MEMORY_MB")
+	inst.ProcessType = model.ProcessTypeDocker
+	require.NoError(t, svc.memoryGate(inst))
+}

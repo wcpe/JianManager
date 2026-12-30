@@ -106,9 +106,16 @@ func (m *Manager) probePID(pid int) (bool, error) {
 // wrapper、控制连接、业务进程分别取证，缺记录/权限不足/归属不明都不能作为退出证据。
 func (d *daemonStrategy) observeProcesses() *workerpb.InstanceLifecycle {
 	d.mu.Lock()
-	pid, generation, connected := d.wrapperPID, d.generation, d.conn != nil
+	pid, generation, connected, oomExited := d.wrapperPID, d.generation, d.conn != nil, d.oomExited
 	d.mu.Unlock()
 	o := &workerpb.InstanceLifecycle{Business: processUnknown, Wrapper: processUnknown, Connected: connected, CheckedAtMs: time.Now().UnixMilli()}
+	// 仅在 Wait 已回收本代 wrapper、同一实例组有 OOM 增量并且 populated=0 时成立。
+	// 这条内核证据覆盖进程在首次写 PID 之前就耗尽内存的情况。
+	if oomExited {
+		o.Wrapper, o.Business, o.Connected = processExited, processExited, false
+		o.ConfirmedAtMs = o.CheckedAtMs
+		return o
+	}
 	pending := func(reason string) *workerpb.InstanceLifecycle { o.PendingReason = reason; return o }
 	if pid <= 0 {
 		return pending("缺少托管进程标识")

@@ -99,7 +99,7 @@ describe('EditInstanceLimitsDialog 资源限额编辑器', () => {
     })
   })
 
-  it('非 Docker 模式只提示资源限额需要 Docker，不提交更新', async () => {
+  it('direct 模式提示资源限额需要 Docker，不显示 daemon 设置或提交更新', async () => {
     const user = userEvent.setup()
     let called = false
     server.use(
@@ -122,6 +122,7 @@ describe('EditInstanceLimitsDialog 资源限额编辑器', () => {
     )
 
     expect(screen.getByText(/资源限额需 Docker 模式/)).toBeInTheDocument()
+    expect(screen.queryByText(/JM_DAEMON_MEMORY_MB/)).not.toBeInTheDocument()
     // Dialog 右上角 X 也走 i18n 后与页脚按钮同名为「关闭」，故按 data-slot 区分。
     await user.click(
       screen
@@ -129,5 +130,25 @@ describe('EditInstanceLimitsDialog 资源限额编辑器', () => {
         .find((el) => el.getAttribute('data-slot') === 'button')!,
     )
     expect(called).toBe(false)
+  })
+
+  it('daemon 模式说明内存预算来源，不提供 Docker 限额表单', () => {
+    renderWithProviders(
+      <EditInstanceLimitsDialog
+        instanceId={9}
+        instanceName="daemon-server"
+        processType="daemon"
+        cpuLimit={1}
+        memLimitMb={1024}
+        diskLimitMb={4096}
+        onClose={() => {}}
+      />,
+    )
+
+    const hint = screen.getByText(/JM_DAEMON_MEMORY_MB/)
+    expect(hint).toHaveTextContent('-Xmx')
+    expect(hint).toHaveTextContent('Docker')
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '保存' })).not.toBeInTheDocument()
   })
 })
