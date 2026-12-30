@@ -928,12 +928,34 @@ func (h *ControlPlaneHandler) syncInstanceStates(nodeUUID string, states []*work
 			previous[rows[i].UUID] = &rows[i]
 		}
 	}
+	// 节点先采集状态，再采集探针和进程指标。一拍心跳可能跨过整次启停。
+	// 只有已完成操作与心跳的运行/停止结论相反时，才通过现有反向隧道
+	// 校对当前清单。整批至多查询一次，不逐实例拉取进程证据。
+	live := sync.OnceValue(func() map[string]string {
+		return h.liveInstanceStates(nodeUUID)
+	})
 	for _, s := range states {
 		before := previous[s.InstanceUuid]
 		if before == nil {
 			continue
 		}
 		status := model.InstanceStatus(s.State)
+		// 面板在派发前已写入过渡态、递增操作序号。较慢的心跳可能在启动或
+		// 停止期间采样，却晚于最终回执到达，不能再为已结束的操作开启等待期。
+		// 保留旧数据的首次对账、崩溃后自动重启，以及所有后续终态上报。
+		if before.LifecycleRevision > 0 &&
+			(before.Status == model.InstanceStatusRunning || before.Status == model.InstanceStatusStopped) &&
+			(status == model.InstanceStatusStarting || status == model.InstanceStatusStopping) {
+			continue
+		}
+		if before.LifecycleRevision > 0 &&
+			((before.Status == model.InstanceStatusStopped && status == model.InstanceStatusRunning) ||
+				(before.Status == model.InstanceStatusRunning && status == model.InstanceStatusStopped)) {
+			if current := live(); current != nil && current[s.InstanceUuid] != s.State {
+				// 清单不一致或未能核实，不写入这份旧样本的状态、原因和进程快照。
+				continue
+			}
+		}
 		// status_reason 的待写值（nil=本拍无可写原因，不动该列）。
 		// 终验 Major：status 与 status_reason 的写入条件不同，必须拆成两条 UPDATE——
 		// status 恒写（仅带 DAMAGED 守卫），status_reason 在泛化原因场景下额外带「库中原因为空」
@@ -1011,11 +1033,13 @@ func (h *ControlPlaneHandler) syncInstanceStates(nodeUUID string, states []*work
 		}
 		if next == model.InstanceStatusStarting || next == model.InstanceStatusStopping {
 			// 旧数据第一次被心跳刷新时固定原时限，后续未决读数不能反复延后主动复核。
-			since := time.Now()
-			if next == before.Status {
-				since = before.UpdatedAt
+			deadline := before.UpdatedAt.Add(90 * time.Second)
+			if next != before.Status {
+				// Worker 自行发起（如崩溃后重启），没有面板委托需要保护。
+				// 允许下一拍立即收敛，不凭空制造 90 秒的在途锁。
+				deadline = time.Now()
 			}
-			updates["lifecycle_deadline_at"] = gorm.Expr("COALESCE(lifecycle_deadline_at, ?)", since.Add(90*time.Second))
+			updates["lifecycle_deadline_at"] = gorm.Expr("COALESCE(lifecycle_deadline_at, ?)", deadline)
 		} else if !pending {
 			updates["lifecycle_deadline_at"] = nil
 		}
