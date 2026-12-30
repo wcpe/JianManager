@@ -146,6 +146,7 @@
     "task": "任务",
     "taskFailed": "任务暂不可用",
     "staticTitle": "启动参数",
+    "runningTitle": "运行配置",
     "memoryLimit": "内存上限",
     "noLive": "未启用实时指标",
     "process": "进程",

@@ -146,6 +146,7 @@
     "task": "Tasks",
     "taskFailed": "Tasks unavailable",
     "staticTitle": "Launch parameters",
+    "runningTitle": "Runtime configuration",
     "memoryLimit": "Memory limit",
     "noLive": "Live readings disabled",
     "process": "Process",

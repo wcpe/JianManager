@@ -38,6 +38,7 @@ import { sameBusinessStatus, summarizeBusiness } from '@/lib/instances/business-
 import { InstanceLifecycleStatus } from '@/lib/instances/InstanceLifecycleStatus'
 import type { InstanceActionAccess } from '@/lib/instances/instance-action-access'
 import { launchSummary } from '@/lib/instances/launch-summary'
+import { fmtBytes } from '@/lib/metrics/metrics-format'
 import { instanceLifecycleControls, instanceLifecyclePresentation } from '@/lib/instances/instance-lifecycle-status'
 
 /** 列设置的缺省可见集（常用三列，与 `readStoredColumns` 的缺省一致）。 */
@@ -397,7 +398,30 @@ function InstanceRowViewImpl({
   )
   const cell_status = (
       <TableCell key="status">
-        <InstanceLifecycleStatus inst={inst} provisioning={provisioning} pendingAction={pendingAction} compact />
+        <div className="min-w-0">
+          <InstanceLifecycleStatus inst={inst} provisioning={provisioning} pendingAction={pendingAction} compact />
+          {inst.status === 'RUNNING' ? (
+            <div data-testid="instance-row-runtime" className="mt-0.5 truncate text-[10px] tabular-nums text-muted-foreground"
+              title={t('instanceOps.runningTitle', '运行配置')}>
+              {[
+                inst.pid && inst.pid > 0 ? 'PID ' + inst.pid : 'PID —',
+                '端口 ' + (inst.serverPort || '—'),
+                metrics?.cpuPct != null ? 'CPU ' + Math.round(metrics.cpuPct) + '%' : 'CPU —',
+                metrics?.memUsedBytes != null ? '内存 ' + fmtBytes(metrics.memUsedBytes) : '内存 —',
+              ].join(' · ')}
+            </div>
+          ) : (
+            <div data-testid="instance-row-config" className="mt-0.5 truncate text-[10px] tabular-nums text-muted-foreground"
+              title={t('instanceOps.staticTitle', '启动配置')}>
+              {[
+                inst.processType ?? inst.type,
+                launchSummary(inst).major ? 'Java ' + launchSummary(inst).major : null,
+                [launchSummary(inst).minHeap && '-Xms' + launchSummary(inst).minHeap, launchSummary(inst).maxHeap && '-Xmx' + launchSummary(inst).maxHeap].filter(Boolean).join(' '),
+                launchSummary(inst).jar,
+              ].filter(Boolean).join(' · ') || t('instanceOps.unknown', '未指定')}
+            </div>
+          )}
+        </div>
       </TableCell>
   )
   const cell_health = (

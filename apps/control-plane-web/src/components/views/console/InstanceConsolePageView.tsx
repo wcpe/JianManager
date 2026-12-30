@@ -583,7 +583,25 @@ export function InstanceConsolePageView({
                 className="mt-1.5 max-h-[min(34dvh,22rem)] space-y-3 overflow-y-auto overscroll-contain border-t pt-2"
               >
                 {showLifecycleBanner && <p className="break-words text-xs text-status-warning">{lifecycleDetail}</p>}
-                <LaunchSummary instance={instance} />
+                {stopped ? <LaunchSummary instance={instance} /> : (
+                  <dl data-testid="instance-runtime-summary" aria-label={t('instanceOps.runningTitle', '运行配置')}
+                    className="grid grid-cols-2 gap-x-3 gap-y-2 text-xs sm:grid-cols-3 xl:grid-cols-6">
+                    <div>
+                      <dt className="text-muted-foreground">{t('instanceOps.pid', '进程 PID')}</dt>
+                      <dd className="mt-0.5 font-mono font-medium tabular-nums">{instance.pid && instance.pid > 0 ? instance.pid : '—'}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-muted-foreground">{t('instanceOps.gamePort', '游戏端口')}</dt>
+                      <dd className="mt-0.5 font-mono font-medium tabular-nums">:{instance.serverPort || '—'}</dd>
+                    </div>
+                    {brief.map(([label, value]) => (
+                      <div key={label}>
+                        <dt className="text-muted-foreground">{label}</dt>
+                        <dd className="mt-0.5 font-mono font-medium tabular-nums">{value}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                )}
                 {!stopped && <div
                   data-testid="instance-metric-strip"
                   title={t('serverConsole.metricRightClickHint', '右键设置样式')}

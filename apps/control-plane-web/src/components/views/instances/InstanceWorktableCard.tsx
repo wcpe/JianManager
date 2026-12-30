@@ -2,7 +2,7 @@ import { launchSummary } from '@/lib/instances/launch-summary'
 import { readInstanceCpu } from '@/lib/instances/instance-metrics'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Cpu, MemoryStick, Users, Zap, Play, Square, RotateCw, Server, Globe, FileCog, SquareTerminal, FolderOpen, Network } from 'lucide-react'
+import { Activity, Cpu, MemoryStick, Users, Zap, Play, Square, RotateCw, Server, Globe, FileCog, SquareTerminal, FolderOpen, Network } from 'lucide-react'
 
 import { MiniBar } from '@jianmanager/ui/components/mini-bar'
 import { Button } from '@jianmanager/ui/components/button'
@@ -28,6 +28,10 @@ export interface InstanceWorktableCardInstanceView extends LifecycleInstanceLike
   processType?: string
   startCommand?: string
   javaMajorVersion?: number
+  jdkId?: number
+  autoStart?: boolean
+  autoRestart?: boolean
+  pid?: number
   image?: string
   /** 
    * 大区 / 小区（由外壳从实例标签 `region:` / `zone:` 解析后注入）。
@@ -193,8 +197,24 @@ export function InstanceWorktableCard({
   // 缺测不能退回 0；合法的零 CPU / 零内存仍是可展示的测量值。
   const launch = launchSummary(inst)
   const heap = [launch.minHeap && '-Xms' + launch.minHeap, launch.maxHeap && '-Xmx' + launch.maxHeap].filter(Boolean).join(' ')
-  const launchTitle = [inst.processType, launch.major && 'Java ' + launch.major, launch.image ?? launch.jar].filter(Boolean).join(' · ')
-  const launchDetail = heap || (inst.memLimitMb ? fmtMem(inst.memLimitMb) : inst.type)
+  const docker = inst.processType === 'docker'
+  const java = inst.type === 'minecraft_java'
+  const launchRuntime = launch.major ? 'Java ' + launch.major
+    : inst.jdkId ? 'JDK #' + inst.jdkId : '系统 Java'
+  const launchHeap = heap || (inst.memLimitMb ? fmtMem(inst.memLimitMb) : '未设置')
+   const launchEntries: Array<[string, string]> = [
+    [t('instanceOps.startMode', '启动方式'), inst.processType ?? inst.type],
+  ]
+  if (java && !docker) launchEntries.push([t('instanceOps.runner', '运行时'), launchRuntime])
+  if (docker) launchEntries.push([t('instances.dockerImage', '镜像'), launch.image ?? '未指定'])
+  if (java && !docker) {
+    launchEntries.push([t('instanceOps.heap', '堆内存'), launchHeap], [t('instanceOps.jar', '启动文件'), launch.jar ?? '未指定'])
+  }
+  if (docker) launchEntries.push([t('instanceOps.memoryLimit', '内存上限'), inst.memLimitMb ? fmtMem(inst.memLimitMb) : '不限'])
+  launchEntries.push(
+    [t('instanceOps.boot', '随节点启动'), inst.autoStart ? '开启' : '关闭'],
+    [t('instanceOps.restart', '崩溃重启'), inst.autoRestart ? '开启' : '关闭'],
+  )
   const cpuPct = running ? nonnegative(readInstanceCpu(metrics)) : null
   const memMb = running ? nonnegative(metrics?.memoryMb) : null
   const heapMax = nonnegative(metrics?.heapMaxMb)
@@ -333,15 +353,31 @@ export function InstanceWorktableCard({
           />
         </div>
       ) : (
-        <div className="my-auto min-h-0 space-y-1 overflow-hidden rounded-md bg-muted/40 px-2 py-1.5 text-xs"
+        <div className="my-auto min-h-0 overflow-hidden rounded-md bg-muted/40 px-2 py-1.5 text-xs"
           data-testid="instance-card-launch">
-          <div className="flex min-w-0 items-center gap-1.5 text-muted-foreground" title={launchTitle}>
-            <FileCog className="size-3.5 shrink-0" /><span className="truncate">{launchTitle || inst.type}</span>
+          <div className="mb-1.5 flex min-w-0 items-center gap-1.5 font-medium text-foreground">
+            <FileCog className="size-3.5 shrink-0 text-primary" />
+            <span>{t('instanceOps.staticTitle', '启动配置')}</span>
           </div>
-          <p className="truncate font-mono text-foreground" title={launchDetail}>{launchDetail}</p>
+          <div className="grid min-w-0 grid-cols-2 gap-x-3 gap-y-1.5">
+            {launchEntries.map(([label, value]) => (
+              <div key={label} className="min-w-0">
+                <div className="text-[10px] text-muted-foreground">{label}</div>
+                <div className="truncate font-mono text-[11px] text-foreground" title={value}>{value}</div>
+              </div>
+            ))}
+          </div>
         </div>
       )}
 
+      {running && (
+        <div data-testid="instance-card-runtime" className="my-1 flex min-w-0 items-center gap-2 rounded-md bg-primary/5 px-2 py-1 text-[11px] text-muted-foreground">
+          <Activity className="size-3 shrink-0 text-primary" aria-hidden />
+          <span className="font-medium text-primary">{t('instanceOps.runningTitle', '运行配置')}</span>
+          <span className="truncate" title={inst.pid ? String(inst.pid) : undefined}>PID {inst.pid && inst.pid > 0 ? inst.pid : '—'}</span>
+          <span className="truncate font-mono">:{inst.serverPort || '—'}</span>
+        </div>
+      )}
       <div className="flex min-w-0 shrink-0 items-center justify-between gap-2 text-[11px] text-muted-foreground">
         {running && <span
           className="inline-flex min-w-0 items-center gap-1"

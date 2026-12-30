@@ -89,6 +89,22 @@ describe('InstanceConsolePage', () => {
     expect(dialog).not.toHaveTextContent('结束当前进程')
   })
 
+  it('运行时展开后展示实际 PID、端口和运行指标配置', async () => {
+    server.use(http.get('*/api/v1/instances/1', () => HttpResponse.json({
+      id: 1, name: 'survival-1', uuid: 'sample', nodeId: 1, serverPort: 25565,
+      type: 'minecraft_java', role: 'backend', status: 'RUNNING', processType: 'daemon', pid: 9876,
+      tags: [], javaMajorVersion: 17, startCommand: 'java -Xmx2G -jar server.jar',
+    })))
+    renderWithProviders(<InstanceConsolePage instanceId={1} />)
+    const bar = await screen.findByTestId('instance-status-bar')
+    fireEvent.click(within(bar).getByTestId('instance-metric-toggle'))
+    const runtime = within(bar).getByTestId('instance-runtime-summary')
+    expect(runtime).toHaveTextContent('9876')
+    expect(runtime).toHaveTextContent(':25565')
+    expect(runtime).toHaveTextContent('CPU')
+    expect(runtime).toHaveTextContent('内存')
+  })
+
   it('运行时的缩略指标和任务条都会显示，进度链接命中当前实例', async () => {
     server.use(http.get('*/api/v1/tasks', ({ request }) => {
       const id = new URL(request.url).searchParams.get('instanceId')
