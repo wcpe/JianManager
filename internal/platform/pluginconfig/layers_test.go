@@ -66,6 +66,13 @@ func TestLayers(t *testing.T) {
 	_, err = d.Render("other/red", "lobby")
 	require.Error(t, err)
 }
+func TestReservedPluginPaths(t *testing.T) {
+	for _, file := range []string{"topology.yml", "region.yaml", "entities.yml", "poi.yml", "advancements.yml", "ssh-settings.yml"} {
+		path := "plugins/Example/" + file
+		require.False(t, ValidPath(path), path)
+		require.Empty(t, TargetPath("plugin-config/Example/"+file))
+	}
+}
 func TestBoundaries(t *testing.T) {
 	for _, p := range []string{"plugins/Example/config.yaml", demoFile, "plugins/X/关卡/第一关.yml"} {
 		require.True(t, ValidPath(p), p)
