@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { Badge } from '@jianmanager/ui/components/badge'
 import { Button } from '@jianmanager/ui/components/button'
 import { StatusBadge } from '@jianmanager/ui/components/status-badge'
-import { instanceStatusLevel } from '@jianmanager/ui/lib/threshold'
+import { instanceLifecyclePresentation } from '@/lib/instances/instance-lifecycle-status'
 import { useCardColumns } from '@/lib/hooks/use-card-columns'
 import { useVirtualRows } from '@/lib/shared/virtual-list'
 import {
@@ -244,6 +244,7 @@ export function BackendsInline({ registrations, isLoading = false, onOpenInstanc
       <ul className="space-y-1">
         {regs.map((r) => {
           const b = r.backend
+          const lifecycle = b && instanceLifecyclePresentation(b)
           return (
             <li key={r.id} className="flex items-center gap-3 text-sm">
               <span className="text-muted-foreground">{r.priority}</span>
@@ -262,10 +263,11 @@ export function BackendsInline({ registrations, isLoading = false, onOpenInstanc
                 <span className="font-medium">{r.alias || `#${r.backendId}`}</span>
               )}
               {r.alias && <span className="text-xs text-muted-foreground">({r.alias})</span>}
-              {b && (
+              {lifecycle && (
                 <StatusBadge
-                  level={instanceStatusLevel(b.status)}
-                  label={t(`instances.${b.status.toLowerCase()}`, b.status)}
+                  level={lifecycle.tone}
+                  label={t(lifecycle.labelKey, { defaultValue: lifecycle.labelFallback })}
+                  pulse={lifecycle.transitioning}
                   className="ml-auto"
                 />
               )}

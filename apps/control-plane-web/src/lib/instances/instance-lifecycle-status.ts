@@ -39,7 +39,7 @@ export function instanceLifecycleControls(instance: LifecycleInstanceLike | unde
   const status = instance?.status
   const lifecycle = instance?.lifecycle
   const pending = Boolean(
-    lifecycle?.pendingReason || lifecycle?.inFlight || lifecycle?.workerOffline || (lifecycle && offline)
+    lifecycle?.pendingReason || lifecycle?.inFlight || lifecycle?.workerOffline || offline
     || (instance && AWAITING_CONFIRMATION_PREFIX.test(instance.statusReason?.trim() ?? '') && !hasObservedTerminalState(instance)),
   )
   const drift = !!instance && hasRuntimeDrift(instance)
@@ -129,6 +129,12 @@ export function instanceLifecyclePresentation(
   // CRASHED/DAMAGED 是确定故障；STOPPED 的状态原因还可能是配额、回滚、巡检等信息，不能统称启动失败。
   if (inst.status === 'CRASHED' || inst.status === 'DAMAGED') {
     return { ...base, kind: 'failed', tone: 'danger', detail, transitioning: false }
+  }
+  if (inst.status !== 'RUNNING' && inst.status !== 'STOPPED') {
+    return {
+      kind: 'notice', tone: 'neutral', transitioning: false, labelKey: 'instances.unknownStatus',
+      labelFallback: '状态未知', detail: detail || inst.status,
+    }
   }
   if (detail) return { ...base, kind: 'notice', tone: 'warning', detail, transitioning: false }
   if (inst.status === 'RUNNING') return { ...base, kind: 'running', tone: 'success', detail: '', transitioning: false }

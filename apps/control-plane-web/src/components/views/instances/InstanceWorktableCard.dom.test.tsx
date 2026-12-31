@@ -34,6 +34,8 @@ void testI18n.use(initReactI18next).init({
           restart: '重启',
           stopped: '已停止',
           running: '运行中',
+          crashed: '崩溃',
+          damaged: '损毁',
           provisioningBlocked: '搭建/导入/克隆进行中（工作目录尚未就绪），暂不可启动；进度见任务中心',
         },
       },
@@ -130,6 +132,20 @@ describe('InstanceWorktableCard 点击卡片打开实例（FIX-9）', () => {
 })
 
 describe('InstanceWorktableCard 生命周期状态', () => {
+  it.each([
+    ['STOPPED', '已停止'],
+    ['CRASHED', '崩溃'],
+    ['DAMAGED', '损毁'],
+  ])('%s 保留明确状态，忽略上轮的 PID 和实时读数', (status, label) => {
+    renderCard({
+      inst: { ...stoppedInst, status, pid: 1234567 },
+      metrics: { cpuPercent: 31, memoryMb: 2048, onlinePlayers: 5, playersAvailable: true, tps: 19, probeAvailable: true },
+    })
+    expect(screen.getByTestId('instance-lifecycle-status')).toHaveTextContent(label)
+    expect(screen.queryByTestId('instance-card-runtime')).toBeNull()
+    expect(screen.queryByText(/1234567|CPU|在线人数|TPS|31%/)).toBeNull()
+  })
+
   it('HTTP 启动提交中立刻显示进行中说明并禁用重复启动', () => {
     renderCard({ starting: true })
     expect(screen.getByText('启动请求提交中')).toBeInTheDocument()
@@ -238,6 +254,7 @@ describe('InstanceWorktableCard 指标与连接信息', () => {
       metrics: { cpuPercent: 12, memoryMb: 1024, heapMaxMb: 2048, playersAvailable: true, onlinePlayers: 3, maxPlayersAvailable: true, maxPlayers: 20, probeAvailable: true, tps: 19.8 },
     })
     const runtime = screen.getByTestId('instance-card-runtime')
+    expect(screen.getByTestId('instance-lifecycle-status')).toHaveTextContent('运行中')
     expect(runtime).toHaveTextContent('运行配置')
     expect(runtime).toHaveTextContent('PID 4321')
     expect(runtime).toHaveTextContent(':25565')

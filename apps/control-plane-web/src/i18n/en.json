@@ -2262,6 +2262,7 @@
     "bootstrapBridgeUnavailable": "The plugin bridge is unavailable, so the probe cannot join the control plane."
   },
   "instances": {
+    "unknownStatus": "Unknown status",
     "dockerPermissionDenied": "The Worker cannot access Docker. Check the service account permissions or choose another launch mode.",
     "diagnosticDetails": "View diagnostic details",
     "migrationSubmitted": "Migration submitted for {{name}}. Follow the progress in Tasks.",

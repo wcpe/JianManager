@@ -2194,6 +2194,7 @@
     "bootstrapBridgeUnavailable": "插件桥不可用，探针将无法接入控制面。"
   },
   "instances": {
+    "unknownStatus": "状态未知",
     "dockerPermissionDenied": "Worker 无权连接 Docker，请检查运行账号的访问权限，或返回选择其他启动方式。",
     "diagnosticDetails": "查看诊断详情",
     "migrationSubmitted": "已提交「{{name}}」的迁移任务，请在任务中心查看进度。",
