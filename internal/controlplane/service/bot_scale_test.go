@@ -17,6 +17,8 @@ import (
 type fakeBotScaleWorker struct {
 	workerpb.WorkerServiceClient
 	listed             int
+	listErr            error
+	listNil            bool
 	setBehaviorCalls   []*workerpb.SetBotBehaviorRequest
 	createBotCalls     []*workerpb.CreateBotRequest
 	deleteBotCalls     []*workerpb.DeleteBotRequest
@@ -27,6 +29,9 @@ type fakeBotScaleWorker struct {
 
 func (w *fakeBotScaleWorker) ListBots(context.Context, *workerpb.ListBotsRequest, ...grpcapi.CallOption) (*workerpb.ListBotsResponse, error) {
 	w.listed++
+	if w.listErr != nil || w.listNil {
+		return nil, w.listErr
+	}
 	if w.listBotsResponse != nil {
 		return w.listBotsResponse, nil
 	}
@@ -316,4 +321,87 @@ func TestBotServiceBatchSetBehaviorWorkerFailureKeepsLedger(t *testing.T) {
 	var loaded model.Bot
 	require.NoError(t, db.First(&loaded, bot.ID).Error)
 	require.Equal(t, "idle", loaded.Behavior)
+}
+
+func TestBotScaleDeletedTargetUsesRecordedWorkerForObservationOnly(t *testing.T) {
+	db := newBotScaleDB(t)
+	pool := cpgrpc.NewClientPool()
+	svc := NewBotService(db, pool)
+	node := createBotScaleNode(t, db, "node", "sandbox-node")
+	inst := createBotScaleInstance(t, db, node.ID, "game", 25565)
+	missing := createBotScaleBot(t, db, inst.ID, "missing", model.BotStatusConnected, "idle")
+	live := createBotScaleBot(t, db, inst.ID, "live", model.BotStatusConnecting, "idle")
+	require.NoError(t, db.Model(&model.Bot{}).Where("instance_id = ?", inst.ID).
+		Updates(map[string]any{"desired_state": model.BotDesiredRunning, "worker_id": node.UUID}).Error)
+	require.NoError(t, db.Delete(&inst).Error)
+
+	// 目标已删除和节点暂时离线都不能证明 Bot 已经消失。
+	before, err := svc.GetByID(missing.ID)
+	require.NoError(t, err)
+	require.Equal(t, model.BotStatusConnected, before.Status)
+
+	worker := &fakeBotScaleWorker{listBotsResponse: &workerpb.ListBotsResponse{
+		Bots: []*workerpb.BotInfo{{BotUuid: live.UUID, Status: "connected"}},
+	}}
+	pool.SetWorkerClientForTest(node.UUID, worker)
+	list, err := svc.ListPaged(BotListQuery{}, nil, false)
+	require.NoError(t, err)
+	require.Equal(t, 1, worker.listed)
+	require.Len(t, list.Items, 2)
+	require.Equal(t, model.BotStatusDisconnected, list.Items[0].Status)
+	require.Equal(t, botStatusErrorCodeMissing, list.Items[0].LastError)
+	require.Equal(t, model.BotDesiredRunning, list.Items[0].DesiredState)
+	require.Equal(t, missing.DesiredStateGeneration, list.Items[0].DesiredStateGeneration)
+	require.Equal(t, missing.Config, list.Items[0].Config)
+	require.Equal(t, model.BotStatusConnected, list.Items[1].Status)
+
+	worker.listBotsResponse = nil
+	after, err := svc.GetByID(live.ID)
+	require.NoError(t, err)
+	require.Equal(t, model.BotStatusDisconnected, after.Status)
+	summary, err := svc.Summary(BotFilter{}, "", nil, false)
+	require.NoError(t, err)
+	require.Zero(t, summary.ByStatus["connected"])
+	require.EqualValues(t, 2, summary.ByStatus["disconnected"])
+	require.Error(t, svc.SendCommand(live.ID, "test"))
+	require.Empty(t, worker.commandCalls)
+}
+
+func TestBotScaleOrphanReconcileOnWorkerReconnect(t *testing.T) {
+	db := newBotScaleDB(t)
+	pool := cpgrpc.NewClientPool()
+	svc := NewBotService(db, pool)
+	node := createBotScaleNode(t, db, "node", "sandbox-node")
+	inst := createBotScaleInstance(t, db, node.ID, "game", 25565)
+	bot := createBotScaleBot(t, db, inst.ID, "visitor", model.BotStatusConnected, "idle")
+	worker := &fakeBotScaleWorker{}
+	pool.SetWorkerClientForTest(node.UUID, worker)
+	result, err := svc.Batch(BotBatchRequest{Action: BotBatchStart, IDs: []uint{bot.ID}}, nil, false)
+	require.NoError(t, err)
+	require.Equal(t, 1, result.Succeeded)
+	require.NoError(t, db.First(&bot, bot.ID).Error)
+	require.Equal(t, node.UUID, bot.WorkerID)
+	require.NoError(t, svc.ReconcileOrphanedBots(t.Context(), node.UUID))
+	require.Zero(t, worker.listed)
+	require.NoError(t, db.Delete(&inst).Error)
+	require.NoError(t, svc.ReconcileOrphanedBots(t.Context(), "other-worker"))
+	summary, err := svc.Summary(BotFilter{}, "", nil, false)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, summary.ByStatus["connecting"])
+	worker.listErr = context.DeadlineExceeded
+	require.ErrorIs(t, svc.ReconcileOrphanedBots(t.Context(), node.UUID), context.DeadlineExceeded)
+	worker.listErr, worker.listNil = nil, true
+	require.Error(t, svc.ReconcileOrphanedBots(t.Context(), node.UUID))
+	summary, err = svc.Summary(BotFilter{}, "", nil, false)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, summary.ByStatus["connecting"])
+	worker.listNil = false
+	for range 2 {
+		require.NoError(t, svc.ReconcileOrphanedBots(t.Context(), node.UUID))
+	}
+	require.Equal(t, 3, worker.listed)
+	summary, err = svc.Summary(BotFilter{}, "", nil, false)
+	require.NoError(t, err)
+	require.Zero(t, summary.ByStatus["connecting"])
+	require.EqualValues(t, 1, summary.ByStatus["disconnected"])
 }

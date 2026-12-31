@@ -250,45 +250,81 @@ func (s *BotService) ListPaged(query BotListQuery, scopeIDs []uint, scope bool) 
 	return &BotListResult{Items: out, Total: total, Page: page, PageSize: size}, nil
 }
 
-// refreshStatuses 按节点聚合批量拉取各 Bot 的实时状态并回填 DB（每个 Worker 仅一次 ListBots）。
-// 需 items 预加载 Instance.Node 与 ExecutorNode。Worker 离线或 Bot 不在列表中时保留上次状态。
+// ReconcileOrphanedBots 在原 Worker 重新连入时核对已失去目标实例的手动 Bot。
+// 这些 Bot 没有可供心跳对账的实例，汇总页也不会逐条读取它们。
+func (s *BotService) ReconcileOrphanedBots(ctx context.Context, nodeUUID string) error {
+	if nodeUUID == "" {
+		return nil
+	}
+	var bots []*model.Bot
+	err := s.db.WithContext(ctx).
+		Select("id", "uuid", "status", "desired_state", "desired_state_generation", "last_error").
+		Where("worker_id = ? AND executor_node_id IS NULL", nodeUUID).
+		Where("stress_session_id IS NULL AND load_batch_id IS NULL").
+		Where("desired_state = ? AND status IN ?", model.BotDesiredRunning, []model.BotStatus{model.BotStatusConnected, model.BotStatusConnecting}).
+		Where("instance_id NOT IN (?)", s.db.Model(&model.Instance{}).Select("id")).
+		Find(&bots).Error
+	if err != nil || len(bots) == 0 {
+		return err
+	}
+	return s.refreshWorkerBots(ctx, nodeUUID, bots)
+}
+
+// observationNodeUUID 仅用于读取名单。目标实例已删除时，手动 Bot 可以用创建成功时
+// 记录的 Worker 核对运行态。命令、重连和删除仍必须经执行节点解析器。
+func observationNodeUUID(bot *model.Bot) string {
+	if bot.LoadBatchID != nil {
+		return ""
+	}
+	if bot.ExecutorNodeID != nil {
+		if bot.ExecutorNode == nil || bot.ExecutorNode.ID != *bot.ExecutorNodeID {
+			return ""
+		}
+		return bot.ExecutorNode.UUID
+	}
+	if bot.Instance.ID == 0 && !isFleetOwnedBot(bot) && bot.DesiredState == model.BotDesiredRunning {
+		return bot.WorkerID
+	}
+	return bot.Instance.Node.UUID
+}
+
+// refreshStatuses 按节点聚合拉取，每个 Worker 仅一次 ListBots。预加载 Instance.Node
+// 与 ExecutorNode，只有成功取得的名单才能证明运行时缺失。
 func (s *BotService) refreshStatuses(bots []model.Bot) {
-	byNode := map[string][]int{}
+	byNode := map[string][]*model.Bot{}
 	for i := range bots {
-		if bots[i].LoadBatchID != nil {
-			continue
-		}
-		node := &bots[i].Instance.Node
-		if bots[i].ExecutorNodeID != nil && bots[i].ExecutorNode != nil && bots[i].ExecutorNode.UUID != "" {
-			node = bots[i].ExecutorNode
-		}
-		if node.UUID != "" {
-			byNode[node.UUID] = append(byNode[node.UUID], i)
+		if uuid := observationNodeUUID(&bots[i]); uuid != "" {
+			byNode[uuid] = append(byNode[uuid], &bots[i])
 		}
 	}
-	for nodeUUID, idxs := range byNode {
-		client, ok := s.pool.Get(nodeUUID)
-		if !ok {
-			continue
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		resp, err := client.Worker.ListBots(ctx, &workerpb.ListBotsRequest{})
-		cancel()
-		if err != nil {
-			continue
-		}
-		if resp == nil {
-			continue
-		}
-		live := make(map[string]string, len(resp.Bots))
-		for _, bi := range resp.Bots {
-			live[bi.GetBotUuid()] = bi.GetStatus()
-		}
-		for _, i := range idxs {
-			st, ok := live[bots[i].UUID]
-			s.applyBotObservation(&bots[i], st, ok)
-		}
+	for uuid, group := range byNode {
+		_ = s.refreshWorkerBots(context.Background(), uuid, group)
 	}
+}
+
+func (s *BotService) refreshWorkerBots(ctx context.Context, uuid string, bots []*model.Bot) error {
+	client, ok := s.pool.Get(uuid)
+	if !ok {
+		return fmt.Errorf("Worker %s 未连接", uuid)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	resp, err := client.Worker.ListBots(ctx, &workerpb.ListBotsRequest{})
+	if err != nil {
+		return err
+	}
+	if resp == nil {
+		return errors.New("Worker 未返回 Bot 清单")
+	}
+	live := make(map[string]string, len(resp.Bots))
+	for _, bi := range resp.Bots {
+		live[bi.GetBotUuid()] = bi.GetStatus()
+	}
+	for _, bot := range bots {
+		status, present := live[bot.UUID]
+		s.applyBotObservation(bot, status, present)
+	}
+	return nil
 }
 
 // Summary 计算 Bot 计数聚合，仅 DB 聚合不序列化 Bot 行。
@@ -714,6 +750,7 @@ func (s *BotService) delegateBatchOne(req BotBatchRequest, bot *model.Bot) error
 			"desired_state":            model.BotDesiredRunning,
 			"desired_state_generation": gorm.Expr("desired_state_generation + 1"),
 			"status":                   model.BotStatusConnecting,
+			"worker_id":                node.UUID,
 			"last_error":               "",
 		}).Error; err != nil {
 			// 不吞错误：写不进去就意味着意图没落账，调用方必须知道这次 start 是"半成功"。
