@@ -1465,6 +1465,10 @@ func (s *InstanceService) StartForExpectedNode(id, expectedNodeID uint) error {
 }
 
 func (s *InstanceService) startInternal(id, expectedNodeID uint) error {
+	return s.startWithGuard(id, expectedNodeID, nil)
+}
+
+func (s *InstanceService) startWithGuard(id, expectedNodeID uint, before func(*model.Instance) error) error {
 	releaseOperation := s.acquireInstanceOperation(id)
 	delegateOwnsOperation := false
 	defer func() {
@@ -1506,8 +1510,11 @@ func (s *InstanceService) startInternal(id, expectedNodeID uint) error {
 		return err
 	}
 
-	// 状态转换
-	if err := s.transition(id, model.InstanceStatusStarting, "启动"); err != nil {
+	if before != nil {
+		if err := before(instance); err != nil {
+			return err
+		}
+	} else if err := s.transition(id, model.InstanceStatusStarting, "启动"); err != nil {
 		return err
 	}
 

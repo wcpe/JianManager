@@ -3,9 +3,11 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -184,7 +186,13 @@ func (e *ApprovalExecutor) Execute(ctx context.Context, ticketID uint) error {
 	// 注意不能把 execErr 直接跨出 RunAsync——它是 fire-and-forget 的，
 	// 因此收尾（回执 + 票据终态）在 RunAsync 的 work 内部完成。
 	if e.tasks != nil {
-		e.tasks.RunAsync(RunSpec{
+		var timeout time.Duration
+		if ticket.Action == safeReleaseAction {
+			// 为排空、进程切换、冷启动和恢复准入预留独立的总时长。
+			timeout = 45 * time.Minute
+		}
+		taskID := e.tasks.RunAsync(RunSpec{
+			Timeout:    timeout,
 			InstanceID: instanceIDFromTarget(&ticket),
 			Kind:       model.TaskKindApprovalExecute,
 			Title:      fmt.Sprintf("审批执行：%s", ticket.Action),
@@ -195,12 +203,19 @@ func (e *ApprovalExecutor) Execute(ctx context.Context, ticketID uint) error {
 			execErr := run(runCtx)
 			stage(90, "收尾")
 			// 收尾在 work 内部完成，确保任务终态与票据终态一致。
-			_ = e.finish(ticketID, receiptID, execErr)
+			finishErr := e.finish(ticketID, receiptID, execErr)
 			if execErr != nil {
 				return "", execErr
 			}
+			// 操作可能已生效。回执未落库时不能报成功，也不能向任务中心透传数据库错误。
+			if ticket.Action == safeReleaseAction && finishErr != nil {
+				return "", errors.New("受控发布审批回执写入失败，请核对发布单和实际进程，勿重复执行")
+			}
 			return "审批执行完成", nil
 		})
+		if taskID == "" && ticket.Action == safeReleaseAction {
+			return e.finish(ticketID, receiptID, ErrSafeReleaseBlocked)
+		}
 		return nil
 	}
 

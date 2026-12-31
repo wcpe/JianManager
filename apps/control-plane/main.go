@@ -1369,6 +1369,7 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 		return gitOpsManifestSvc.ResolveContent(ctx, manifestID, targetID, path)
 	})
 	var topologyRelease *service.TopologyReleaseService
+	var safeRelease *service.SafeReleaseService
 	if len(cfg.Beacon.TopologyNamespaces) > 0 {
 		client, err := topology.NewClient(cfg.Beacon.Endpoint, cfg.Beacon.TopologyToken, outboundProvider.Client)
 		if err != nil {
@@ -1378,6 +1379,11 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 		topologyRelease.SetTestLeases(testLeases)
 		topologyRelease.ConfigureAdminReviews(cfg.Beacon.TopologyAdminReviews)
 		topologyRelease.Register(approvalExec)
+		safeRelease = service.NewSafeReleaseService(topologyRelease, instanceSvc, deliverySvc)
+		if err := safeRelease.RecoverInterrupted(); err != nil {
+			log.Fatalf("安全发布中断对账失败: %v", err)
+		}
+		safeRelease.Register(approvalExec)
 	}
 	// GitOps 发布只挂载到使用真实 Agent 令牌的 MCP 传输，助手不继承。
 	transportDeps := mcpToolDeps
@@ -1402,6 +1408,7 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 		GitOpsImportDrift: gitOpsImportDriftSvc,
 		GitOpsManifest:    gitOpsManifestSvc,
 		TopologyRelease:   topologyRelease,
+		SafeRelease:       safeRelease,
 		GitOpsRollback:    gitOpsRollbackSvc,
 		Capacity:          capacitySvc,
 		Permission:        authzSvc.Permissions(),

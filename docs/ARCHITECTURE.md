@@ -1121,6 +1121,7 @@ QQGatewayConnection ──1:N──▶ QQDiscoveredGroup  # FR-495（逻辑归�
 | managed_push_sessions (FR-573) | kind(push/rollback), scope, scope_ref_id, scope_name, config_version(CP 侧代数，单调递增，**不是**探针版本), values_json/removals_json/traced_json(**冻结快照**，回滚重推它而非按现层重新合并), reason, operator, batch_size(0=单批全量), failure_rate_threshold(默认 20，0=关闭熔断), ack_timeout_sec(默认 30), status, pause_kind/pause_reason, break_reason/break_threshold/break_observed, planned/applied/failed/timeout/skipped/pending_count, current_batch/total_batches, source_session_id, confirm_token, created_by, started_at/finished_at |
 | managed_push_targets (FR-573) | session_id(FK), instance_id, instance_uuid, instance_name, node_id, batch_no, state(pending/pushing/applied/rejected/failed/timeout/skipped), desired_version(本次目标版本), base_version(下发时用的探针基线，取自上次回执), ack_version(探针回执确认的版本), planned_payload_json(创建会话时冻结的合并载荷，随批推进防中途改层渗入), pushed_payload_json(实际发出载荷，回滚回放源), effective_json(探针回报的生效值), error_kind/error(分类见 API 文档), attempts, pushed_at, finished_at；UNIQUE(session_id,instance_id) |
 | managed_instance_config_states (FR-573) | instance_id(UNIQUE), instance_uuid, config_version(探针观测版本), effective_json(探针生效值), cache_age_seconds(**NULL=从未成功应用**，0=刚刚生效过), mode(managed/standalone), reported_connection(**探针自报**，词表 online/degraded/unauthorized/disconnected，断连后为过期值), bridge_connected(桥事件判定), effective_connection(合成值，矩阵连接维度**以此为准**), capabilities_json, last_error, reported_at, bridge_updated_at（每实例"最新状态"覆盖式，不是历史） |
+| safe_releases (FR-624) | id(首次审批单), operation_id(唯一), active_instance_id(可空唯一), instance_id, actor, approval_id, plan_json, phase, state, version, pause_requested, recovered, dispatch_until_ms, last_error, new_process_id, new_run_id, created_at, updated_at。操作号贯穿排空与恢复，状态和版本条件更新，控制面启动后把中断的执行转为暂停 |
 | gitops_sources (FR-589) | id(单例主键 1), revision, owner, repo, branch, enabled, poll_seconds, token_env, webhook_env, state, sync_trigger, last_attempt_at, last_success_at, commit_sha, tree_sha, last_error_code, retry_at(上游限流截止时间) |
 | gitops_observations (FR-589) | id, owner, repo, branch(保留大小写), commit_sha, tree_sha, observed_at，UNIQUE(owner,repo,branch,commit_sha) |
 | release_artifact_locks (FR-599) | id(字符串主键), digest, entries(文本，新锁保存 `{schema:2,ownerId,entries}`，最多 60 KiB), available, created_at；旧锁不改写 |
@@ -2096,6 +2097,10 @@ proxy:
 - 入库即算 sha256+md5；调用方提供期望校验和则比对，不符拒收。
 - 同 `(type, sha256)` 命中 → 复用记录并刷新 `last_used_at`，不重复落盘。
 - 入口：multipart 上传 / 从本地路径登记 / 下载入库（`IngestFromURL`，供 FR-034 建服取核心复用）。
+
+#### 业务就绪与受控发布
+
+面板的受控发布接口只处理显式选择的后端，保留现有推送交付和紧急运维行为。审批执行器通过原拓扑管理客户端读取当前拓扑及业务状态，并以独立操作号发起排空。由 Worker 注入的 `JM_GAME_RUN_ID` 必须与业务端上报的运行代次一致。管理端核对服务端断言、快照时效和独立人数证据后才使用节点的安全停服服务。重启或交付生效只在新代就绪并开放准入后完成，状态机及故障恢复见[受控发布接口](specs/safe-release/api.md)。
 
 ### 14.2a GitOps 制品锁与发布清单（FR-599）
 

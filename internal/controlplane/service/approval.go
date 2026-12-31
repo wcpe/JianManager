@@ -413,11 +413,11 @@ func (s *ApprovalService) Decide(ctx context.Context, p DecideApprovalParams) (*
 	}
 	// 拓扑默认独立复核，单人维护仍要求平台管理员登录并逐单作出决定。
 	topologyAction := t.Action == model.TopologyApplyAction || t.Action == model.TopologyRollbackAction
-	if topologyAction && (p.ActorIsUserToken || p.ActorUserID == 0) {
+	if (topologyAction || t.Action == safeReleaseAction) && (p.ActorIsUserToken || p.ActorUserID == 0) {
 		return nil, ErrApprovalAgentCannotDecide
 	}
 	if p.ActorUserID != 0 && p.ActorUserID == t.ApplicantUserID {
-		if !p.ActorCanSelfDecide || (topologyAction && (!p.Approve || !s.topologyReview.canReviewOwn(&t))) {
+		if t.Action == safeReleaseAction || !p.ActorCanSelfDecide || (topologyAction && (!p.Approve || !s.topologyReview.canReviewOwn(&t))) {
 			return nil, ErrApprovalSelfDecision
 		}
 	}

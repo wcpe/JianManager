@@ -727,6 +727,7 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-620 | 在节点检查和更新原生 mcbot，空闲时切换，启动失败自动恢复原版 [规格](specs/botworker-grpc/spec.md) | P1 | ✅ 已交付 |
 | FR-622 | 在手机和桌面上整理与筛选实例，按明确的目标执行运维操作，在详情中查看任务、指标和停机参数并稳定跟踪启动日志 [规格](specs/instance-list-redesign/spec.md) | — | ✅ 已交付 |
 | FR-623 | 节点按业务进程代次及实时人数执行安全停服，异常不强杀 [规格](specs/safe-release/spec.md) | — | ✅ 已交付 |
+| FR-624 | 按业务就绪与排空回执控制后端停服、重启和交付生效 [规格](specs/safe-release/spec.md) | — | ✅ 已交付 |
 
 ### 范围外（后续版本，暂不纳入 V1）
 

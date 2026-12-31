@@ -278,6 +278,7 @@ func AutoMigrate(db *gorm.DB) error {
 		// P5 可复现发布清单：元数据、条目、目标快照、验证和替代关系均不可变追加。
 		&model.ReleaseManifest{},
 		&model.TopologyPublication{},
+		&model.SafeRelease{},
 		&model.ReleaseManifestItem{},
 		&model.ReleaseManifestTargetSnapshot{},
 		&model.ReleaseManifestVerification{},
