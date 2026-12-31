@@ -9,7 +9,7 @@
  */
 import type { TopologyNetwork } from '@/api/topology'
 import { envOf, freeTagsOf } from '@/lib/instances/instance-grouping'
-import { statusDotKind } from '@/lib/instances/instance-status'
+import { sidebarInstanceStatus, type StatusFilterKey } from './sidebar-instance-status'
 import { groupBranchKey } from '@/lib/instances/instance-group-tree'
 import type { InstanceGroupNode } from '@/lib/instances/instance-group'
 import type { InstanceInfo } from '@/lib/instances/instance-types'
@@ -31,7 +31,7 @@ export const GROUP_MARKERS = ['gray', 'red', 'orange', 'yellow', 'green', 'blue'
 export type GroupMarker = (typeof GROUP_MARKERS)[number]
 
 /** 行模型：已加载实例（全量信息）或收藏快照（未加载时的兜底）。 */
-export type PanelRow = { kind: 'instance'; inst: InstanceInfo } | { kind: 'snapshot'; snap: StoredInstance }
+export type PanelRow = { kind: 'instance'; inst: InstanceInfo; offline?: boolean } | { kind: 'snapshot'; snap: StoredInstance }
 
 /** 
  * 分组维度（下拉项，持久化到 `jm.sidebar.groupMode`）。
@@ -39,11 +39,11 @@ export type PanelRow = { kind: 'instance'; inst: InstanceInfo } | { kind: 'snaps
  * 【为什么没有 `pinned` / `name` / `created` 了】这三项本质是**排序**不是分组：
  * - `pinned` 已提升为列表上方**独立的置顶区**（可拖拽放入），不再是一种分组方式；
  * - `name` / `created` 是把全部行排个序，分组结果都只有一段——挪进 {@link SortMode}。
- * 剩下三项才是真正「把服务器切成几段」的维度。
+ * `all` 保留排序和筛选，省略分段标题。
  */
-export type GroupMode = 'free' | 'node' | 'groupTree' | 'network' | 'tag'
+export type GroupMode = 'all' | 'free' | 'node' | 'groupTree' | 'network' | 'tag'
 
-export const GROUP_MODES: GroupMode[] = ['free', 'node', 'groupTree', 'network', 'tag']
+export const GROUP_MODES: GroupMode[] = ['all', 'free', 'node', 'groupTree', 'network', 'tag']
 
 /** 默认分组方式：按节点（运维看机器归属最常用）。 */
 export const DEFAULT_GROUP_MODE: GroupMode = 'node'
@@ -54,15 +54,23 @@ export const DEFAULT_GROUP_MODE: GroupMode = 'node'
  * 与分组分开之后，「按节点分组 + 按名称排序」这类组合才表达得出来——此前它们挤在同一个
  * 下拉里，选了按名称就等于放弃分组。
  */
-export type SortMode = 'name' | 'created' | 'status'
+export type SortMode = 'name' | 'created' | 'status' | 'port'
 
-export const SORT_MODES: SortMode[] = ['name', 'created', 'status']
+export const SORT_MODES: SortMode[] = ['name', 'created', 'status', 'port']
 
 /** 默认排序：名称升序（与既有行为一致）。 */
 export const DEFAULT_SORT_MODE: SortMode = 'name'
 
 /** 段内行比较器：分组决定「分到哪段」，排序决定「段内怎么排」。 */
-function comparatorOf(sort: SortMode): (a: PanelRow, b: PanelRow) => number {
+export function comparatorOf(sort: SortMode): (a: PanelRow, b: PanelRow) => number {
+  if (sort === 'port') {
+    // 未登记游戏端口的实例和收藏快照排在有效端口之后。
+    const port = (row: PanelRow) => {
+      const value = row.kind === 'instance' ? row.inst.serverPort : 0
+      return Number.isInteger(value) && value > 0 && value <= 65535 ? value : 65536
+    }
+    return (a, b) => port(a) - port(b) || byName(a, b)
+  }
   if (sort === 'created') {
     // 新→旧：创建时间可能缺失（快照行），缺的排最后。
     return (a, b) => {
@@ -75,14 +83,8 @@ function comparatorOf(sort: SortMode): (a: PanelRow, b: PanelRow) => number {
     }
   }
   if (sort === 'status') {
-    // 异常优先：运维扫侧栏时想先看到出问题的（与状态筛选的三分类同源判定）。
-    const weight = (row: PanelRow): number => {
-      const kind = statusDotKind(rowStatus(row))
-      if (kind === 'crashed') return 0
-      if (kind === 'transitioning') return 1
-      if (kind === 'running') return 2
-      return 3
-    }
+    const order: Record<StatusFilterKey, number> = { abnormal: 0, transition: 1, running: 2, stopped: 3 }
+    const weight = (row: PanelRow) => order[sidebarInstanceStatus(row).filter]
     return (a, b) => weight(a) - weight(b) || byName(a, b)
   }
   return byName
@@ -101,9 +103,11 @@ export const rowStatus = (row: PanelRow): string => (row.kind === 'instance' ? r
 export const rowNodeId = (row: PanelRow): number => (row.kind === 'instance' ? row.inst.nodeId : row.snap.nodeId)
 export const toStorable = (row: PanelRow): StorableInstance => (row.kind === 'instance' ? row.inst : row.snap)
 
-/** 一行名称比较（分组内排序统一走它；中文环境按本地排序规则）。 */
+// 复用本地化比较器，让 game-2 排在 game-10 前；同名实例不受接口返回顺序影响。
+const nameCollator = new Intl.Collator(undefined, { numeric: true })
+
 function byName(a: PanelRow, b: PanelRow): number {
-  return rowName(a).localeCompare(rowName(b))
+  return nameCollator.compare(rowName(a), rowName(b)) || rowId(a) - rowId(b)
 }
 
 /** 每个实例只取拓扑顺序中的首个群组，保留群组标识供折叠状态使用。 */
@@ -130,6 +134,7 @@ export function buildSections(args: {
 }): PanelSection[] {
   const { rows, mode, nodeLabelOf, nodeOrder, networkOf, labels, sort = DEFAULT_SORT_MODE } = args
   const compare = comparatorOf(sort)
+  if (mode === 'all') return [{ key: 'all', label: '', rows: [...rows].sort(compare) }]
   const buckets = new Map<number | string | null, PanelSection>()
   const labelCounts = new Map<string, number>()
   for (const row of rows) {
@@ -189,7 +194,7 @@ export type GroupTreeLine =
       node: InstanceGroupNode
       depth: number
       count: number
-      /** 是否存在子分组（决定是否显示展开/折叠箭头）。 */
+      /** 有可见成员或子组时可展开、折叠。 */
       hasChildren: boolean
       /** 当前是否折叠（折叠时其成员与子组不输出）。 */
       collapsed: boolean
@@ -224,16 +229,26 @@ function groupChildrenOf(groupTree: InstanceGroupNode[]): Map<number | null, Ins
     if (list) list.push(node)
     else childrenOf.set(parentId, [node])
   }
-  for (const list of childrenOf.values()) list.sort((a, b) => a.sort - b.sort || a.id - b.id)
   return childrenOf
+}
+
+// 只在从根可达的分组里选择归属。折叠不改变成员关系，孤立的循环分支也不能藏起实例。
+function reachableGroups(childrenOf: Map<number | null, InstanceGroupNode[]>) {
+  const depthById = new Map<number, number>()
+  const ordered = [...(childrenOf.get(null) ?? [])]
+  for (const group of ordered) {
+    if (depthById.has(group.id)) continue
+    const parentDepth = group.parentId == null ? undefined : depthById.get(group.parentId)
+    depthById.set(group.id, parentDepth == null ? 0 : parentDepth + 1)
+    for (const child of childrenOf.get(group.id) ?? []) ordered.push(child)
+  }
+  return { ordered, depthById }
 }
 
 /** 
  * 「按分组」维度：把窗口实例按后端分组树组织成**文件树**（可交互修订）。
  *
- * 【空组可见】分组是人工维护的组织骨架：空组也要显示出来，否则刚建完的新组
- * 立刻消失、用户既拖不进去也无从管理。计数仍只算当前窗口内命中的实例，
- * 避免出现「计数 30 但一行都没有」。
+ * 【空组可见】默认保留刚建好的空组供拖放。隐藏空组时按当前窗口内整棵子树的计数判断。
  *
  * 【折叠优先】`collapsedGroups` 按 `igroup:<id>`（与分组管理树共用 console store 持久记忆）
  * 判定：折叠的组只输出组头，其成员与子树整枝不输出。
@@ -245,6 +260,12 @@ function groupChildrenOf(groupTree: InstanceGroupNode[]): Map<number | null, Ins
 export function buildGroupTreeLines(args: {
   rows: PanelRow[]
   groupTree: InstanceGroupNode[]
+  sort?: SortMode
+  /** 聚焦组直接展示内容，忽略自身和祖先的折叠状态。 */
+  focusId?: number | null
+  hideEmpty?: boolean
+  /** 窗口被截断时按可见成员 ID 统计窗口外实例。全局置顶仍在独立区域，不计两次。 */
+  countBeyondWindow?: { pinnedIds: ReadonlySet<number> }
   /** 折叠态映射（键 `igroup:<id>`）；缺省全部展开。 */
   collapsedGroups?: Record<string, boolean>
   /** 文件夹内置顶偏好（groupId → 实例 id 列表，顺序即置顶顺序）。 */
@@ -252,23 +273,22 @@ export function buildGroupTreeLines(args: {
   /** 当前拖拽中的实例 id：用于空置顶文件夹显示紧凑落点行。 */
   draggingInstanceId?: number | null
 }): GroupTreeLine[] {
-  const { rows, groupTree, collapsedGroups = {}, folderPins = {}, draggingInstanceId = null } = args
+  const {
+    rows, groupTree, collapsedGroups = {}, folderPins = {}, draggingInstanceId = null,
+    sort = DEFAULT_SORT_MODE, focusId = null, hideEmpty = false, countBeyondWindow,
+  } = args
   if (groupTree.length === 0) return []
 
+  const compare = comparatorOf(sort)
   const childrenOf = groupChildrenOf(groupTree)
+  for (const list of childrenOf.values()) list.sort((a, b) => a.sort - b.sort || a.id - b.id)
+  // 单独进入文件夹后，仅在当前子树内分配多组成员。其他根目录里的置顶不能遮住此处的成员。
+  const focus = focusId == null ? undefined : groupTree.find(group => group.id === focusId)
+  if (focus) childrenOf.set(null, [focus])
+  const { ordered, depthById } = reachableGroups(childrenOf)
 
   const rowByInstanceId = new Map<number, PanelRow>()
   for (const row of rows) rowByInstanceId.set(rowId(row), row)
-
-  // 只在从根可达的分组里选择归属。循环引用形成的孤立分支不能抢走可见实例。
-  const depthById = new Map<number, number>()
-  const ordered = [...(childrenOf.get(null) ?? [])]
-  for (const group of ordered) {
-    if (depthById.has(group.id)) continue
-    const parentDepth = group.parentId == null ? undefined : depthById.get(group.parentId)
-    depthById.set(group.id, parentDepth == null ? 0 : parentDepth + 1)
-    for (const child of childrenOf.get(group.id) ?? []) ordered.push(child)
-  }
 
   // 跨组置顶会保留原分组的成员关系。先按用户的置顶选择归属，相同优先级按深度和接口顺序选择。
   const ownerByInstance = new Map<number, { groupId: number; depth: number; pinned: boolean }>()
@@ -278,7 +298,7 @@ export function buildGroupTreeLines(args: {
     const pins = folderPins[String(group.id)]
     const pinnedIds = pins?.length ? new Set(pins) : undefined
     for (const id of group.memberInstanceIds ?? []) {
-      if (!rowByInstanceId.has(id)) continue
+      if (!rowByInstanceId.has(id) && (!countBeyondWindow || countBeyondWindow.pinnedIds.has(id))) continue
       const pinned = pinnedIds?.has(id) ?? false
       const previous = ownerByInstance.get(id)
       if (previous) {
@@ -290,16 +310,18 @@ export function buildGroupTreeLines(args: {
   }
 
   // 每个实例只写入一个直接成员表。自底向上累加一次，避免每个组头都重扫整棵子树。
-  const members = new Map<number, number[]>()
-  for (const [id, { groupId }] of ownerByInstance) {
-    const list = members.get(groupId)
-    if (list) list.push(id)
-    else members.set(groupId, [id])
-  }
+  const members = new Map<number, PanelRow[]>()
   const counts = new Map<number, number>()
+  for (const [id, { groupId }] of ownerByInstance) {
+    counts.set(groupId, (counts.get(groupId) ?? 0) + 1)
+    const row = rowByInstanceId.get(id)
+    if (!row) continue
+    const list = members.get(groupId)
+    if (list) list.push(row)
+    else members.set(groupId, [row])
+  }
   for (const { id, parentId } of ordered.reverse()) {
-    const count = (counts.get(id) ?? 0) + (members.get(id)?.length ?? 0)
-    counts.set(id, count)
+    const count = counts.get(id) ?? 0
     if (parentId != null && depthById.has(parentId)) {
       counts.set(parentId, (counts.get(parentId) ?? 0) + count)
     }
@@ -307,18 +329,19 @@ export function buildGroupTreeLines(args: {
 
   const out: GroupTreeLine[] = []
   const visited = new Set<number>()
-  const walk = (parentId: number | null, depth: number) => {
-    for (const node of childrenOf.get(parentId) ?? []) {
+  const walk = (nodes: InstanceGroupNode[], depth: number) => {
+    for (const node of nodes) {
       if (visited.has(node.id)) continue
       visited.add(node.id)
       const count = counts.get(node.id) ?? 0
-      const hasChildren = (childrenOf.get(node.id) ?? []).length > 0
-      const collapsed = Boolean(collapsedGroups[groupBranchKey(node.id)])
-      out.push({ kind: 'group', key: `g:${node.id}`, node, depth, count, hasChildren, collapsed })
-      if (collapsed) continue
-      // 直接成员按 id 序；子组只渲染自己的直接成员，不重复祖先的。
-      const memberIds = (members.get(node.id) ?? []).sort((a, b) => a - b)
-      const memberSet = new Set(memberIds)
+      if (hideEmpty && count === 0) continue
+      const children = childrenOf.get(node.id) ?? []
+      if (depth >= 0) {
+        const hasChildren = members.has(node.id) || children.length > 0
+        const collapsed = Boolean(collapsedGroups[groupBranchKey(node.id)])
+        out.push({ kind: 'group', key: `g:${node.id}`, node, depth, count, hasChildren, collapsed })
+        if (collapsed) continue
+      }
       // 文件夹内置顶：只展示仍在本组且落在当前窗口内的直接成员，顺序沿用置顶列表顺序。
       const rawPins = folderPins[String(node.id)] ?? []
       const pinnedIds: number[] = []
@@ -326,7 +349,7 @@ export function buildGroupTreeLines(args: {
       for (const id of rawPins) {
         if (seenPinned.has(id)) continue
         seenPinned.add(id)
-        if (memberSet.has(id) && rowByInstanceId.has(id)) pinnedIds.push(id)
+        if (rowByInstanceId.has(id) && ownerByInstance.get(id)?.groupId === node.id) pinnedIds.push(id)
       }
       // 置顶成员在上、分隔线在中、普通成员在下。
       for (const id of pinnedIds) {
@@ -344,16 +367,16 @@ export function buildGroupTreeLines(args: {
           empty: pinnedIds.length === 0,
         })
       }
-      const pinnedSet = new Set(pinnedIds)
-      for (const id of memberIds) {
-        if (pinnedSet.has(id)) continue
-        const row = rowByInstanceId.get(id)
-        if (row) out.push({ kind: 'instance', key: `gi:${node.id}:${id}`, node, depth, row })
+      for (const row of (members.get(node.id) ?? []).sort(compare)) {
+        const id = rowId(row)
+        if (seenPinned.has(id)) continue
+        out.push({ kind: 'instance', key: `gi:${node.id}:${id}`, node, depth, row })
       }
-      walk(node.id, depth + 1)
+      if (children.length > 0) walk(children, depth + 1)
     }
   }
-  walk(null, 0)
+  if (focus) walk([focus], -1)
+  else walk(childrenOf.get(null) ?? [], 0)
   return out
 }
 
@@ -416,8 +439,8 @@ export function mergeTargetGroups(groupTree: InstanceGroupNode[], sourceId: numb
 
 /** 
  * 侧栏列表的**虚拟化行高**（px）。必须是真实渲染高度的**严格倍数**：
- * - 服务器行 32（两行：名称 14px + 备注 12px + 上下内边距）；
- * - 组头 26（单行小字）。
+ * - 服务器行 56；
+ * - 组头与自由文件夹头均为 32。
  *
  * 【为什么写在这里而不是组件里】行高一旦和 CSS 不一致，窗口算出来的位置就会与实际渲染
  * 逐行累积漂移（千行时可达数千像素，滚动到底部会看到空白）。护栏要求「itemSize 与真实
@@ -425,11 +448,11 @@ export function mergeTargetGroups(groupTree: InstanceGroupNode[], sourceId: numb
  * `sidebar-sections` 的单测会断言 `ROW_HEIGHT` 与 `sidebarRowHeight()` 一一对应。
  */
 export const SERVER_ROW_HEIGHT = 56
-export const GROUP_HEAD_HEIGHT = 26
+export const GROUP_HEAD_HEIGHT = 32
 /** 文件夹内置顶分隔线（纯分隔线 / 空态落点行）高度。 */
 export const FOLDER_PIN_HEAD_HEIGHT = 10
 /** 自由模式文件夹头（可折叠标题行）高度。 */
-export const FREE_FOLDER_HEIGHT = 28
+export const FREE_FOLDER_HEIGHT = 32
 
 /** 自由模式文件夹折叠记忆键（写入 console store collapsedGroups）。 */
 export function freeFolderBranchKey(folderId: string): string {
@@ -617,6 +640,26 @@ export function buildFreeLayoutLines(args: {
   return out
 }
 
+/** 末尾的未分组段按可达成员关系计算，不能从已折叠的渲染行反推。 */
+export function buildUngroupedLines(args: {
+  rows: PanelRow[]
+  groupTree: InstanceGroupNode[]
+  collapsedGroups?: Record<string, boolean>
+  sort?: SortMode
+  label: string
+}): SidebarFlatLine[] {
+  const { rows, groupTree, collapsedGroups = {}, sort = DEFAULT_SORT_MODE, label } = args
+  const remaining = new Map(rows.map((row) => [rowId(row), row]))
+  if (!remaining.size) return []
+  const { ordered } = reachableGroups(groupChildrenOf(groupTree))
+  for (const node of ordered) {
+    for (const id of node.memberInstanceIds ?? []) remaining.delete(id)
+    if (!remaining.size) return []
+  }
+  const section = { key: 'ungrouped:groupTree', label, rows: [...remaining.values()].sort(comparatorOf(sort)) }
+  return flattenSections([section], collapsedGroups)
+}
+
 export function flattenSidebarLines(args: {
   mode: GroupMode
   sections: PanelSection[]
@@ -663,10 +706,14 @@ export function flattenSidebarLines(args: {
       }
     })
   }
+  return flattenSections(sections, collapsedSections)
+}
+
+function flattenSections(sections: PanelSection[], collapsedSections: Record<string, boolean>): SidebarFlatLine[] {
   const out: SidebarFlatLine[] = []
   for (const section of sections) {
-    const collapsed = collapsedSections[sectionBranchKey(section.key)] === true
     if (section.label !== '') {
+      const collapsed = collapsedSections[sectionBranchKey(section.key)] === true
       out.push({
         kind: 'section-head',
         key: `${section.key}:head`,
@@ -675,8 +722,8 @@ export function flattenSidebarLines(args: {
         count: section.rows.length,
         collapsed,
       })
+      if (collapsed) continue
     }
-    if (collapsed) continue
     for (const row of section.rows) {
       out.push({ kind: 'server', key: `${section.key}:${row.kind}:${rowId(row)}`, row, indent: 0 })
     }

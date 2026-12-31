@@ -1,8 +1,8 @@
 /** 
- * @file SidebarResourcePanel：侧栏「资源」面板（重构件）——一行工具条 + 服务器列表。
+ * @file SidebarResourcePanel：侧栏「资源」面板（重构件）——搜索与视图工具条 + 服务器列表。
  *
  * 结构（自上而下）：
- * 1. **一行工具条**包含搜索（服务端 `q`，防抖在接线层）、分组方式和筛选与排序菜单。
+ * 1. **工具条**包含搜索（服务端 `q`，防抖在接线层）、分组方式和筛选与排序菜单。
  * 2. **服务器列表**：按所选分组方式分段渲染（组头 + 行）；行悬停出「置顶/取消置顶」，
  *    悬停预览卡（HoverCard）展示缩略信息（状态/节点:端口/类型/角色/标签/创建时间）。
  *
@@ -16,6 +16,7 @@
  * 分组树（`instance_group_nodes`）语义重复。分组归属一律以后端分组树为准。
  */
 import {
+  useLayoutEffect,
   useMemo,
   useState,
   type DragEvent as ReactDragEvent,
@@ -26,7 +27,8 @@ import { useTranslation } from 'react-i18next'
 import {
   ArrowUpToLine,
   Check,
-  ChevronDown,
+  ArrowRight,
+  FolderOpen,
   ChevronRight,
   Copy,
   Ellipsis,
@@ -41,8 +43,6 @@ import {
   Pin,
   Play,
   RotateCw,
-  Search,
-  SlidersHorizontal,
   Square,
   Tag,
   Trash2,
@@ -53,7 +53,6 @@ import { Button } from '@jianmanager/ui/components/button'
 // MIME 常量放在共享模块：聊天框也要识别同一种拖拽。两处字面量一旦漂移
 // 会静默失配（表现为「拖了没反应」且无任何日志），故只留一处真源。
 import { SERVER_DRAG_MIME, readServerDragId } from '@/lib/assistant/server-drag'
-import { instanceStatusLevel } from '@jianmanager/ui'
 import { Badge } from '@jianmanager/ui/components/badge'
 import {
   ContextMenu,
@@ -76,7 +75,6 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubContent,
@@ -90,12 +88,12 @@ import {
   ScrollableDialogBody,
   scrollableDialogContentClass,
 } from '@jianmanager/ui/components/scrollable-dialog'
-import { StatusBadge } from '@jianmanager/ui/components/status-badge'
-import InstanceStatusDot from '@/components/views/instances/InstanceStatusDot'
+import { runtimeDriftOf } from '@/lib/runtime-assets/runtime-drift'
+import { SidebarInstanceStatus } from './SidebarInstanceStatus'
 import { RoleBadge } from '@/components/views/instances/InstanceTableParts'
 import InstanceTagsDialog from '@/components/views/instances/InstanceTagsDialog'
 import DangerConfirm from '@/components/views/common/DangerConfirm'
-import { statusDotKind } from '@/lib/instances/instance-tree'
+import { sidebarInstanceStatus, type StatusFilterKey } from '@/lib/console/sidebar-instance-status'
 import type { TopologyNetwork } from '@/api/topology'
 import { envOf, freeTagsOf, parseTags } from '@/lib/instances/instance-grouping'
 import {
@@ -168,6 +166,7 @@ import {
   SORT_MODES,
   buildFreeLayoutLines,
   buildGroupTreeLines,
+  buildUngroupedLines,
   buildSections,
   canMergeGroupInto,
   canReparentGroup,
@@ -177,7 +176,6 @@ import {
   rowId,
   rowName,
   rowNodeId,
-  rowStatus,
   toStorable,
   type GroupMode,
   type PanelRow,
@@ -196,18 +194,8 @@ import {
 import type { InstanceGroupNode } from '@/lib/instances/instance-group'
 import { useAuthStore } from '@/stores/auth'
 import { readLastTabForInstance } from '@/lib/instances/instance-metric-prefs'
+import { FolderLocation, ServerListToolbar } from './ServerListToolbar'
 import { TAB_LABEL_KEY } from '@/lib/instances/instance-console-tabs'
-
-/** 状态筛选键（多选；空集=不筛）。 */
-type StatusFilterKey = 'running' | 'abnormal' | 'stopped'
-
-const STATUS_FILTERS: StatusFilterKey[] = ['running', 'abnormal', 'stopped']
-
-const STATUS_FILTER_LABEL_KEY: Record<StatusFilterKey, string> = {
-  running: 'sidebarResource.filterRunning',
-  abnormal: 'sidebarResource.filterAbnormal',
-  stopped: 'sidebarResource.filterStopped',
-}
 
 /** 环境值的用户界面文案。未知值保留原值，方便识别自定义环境。 */
 const ENVIRONMENT_LABEL_KEY = new Map(Object.entries({
@@ -238,30 +226,6 @@ function displayTagsOf(inst: InstanceInfo | undefined, translate: (key: string) 
   tags.delete('')
   tags.delete(environmentLabel)
   return { environment, environmentLabel, tags: [...tags] }
-}
-
-/** 实例状态 → 筛选键（与资源树的点色分类同源：`statusDotKind`）。 */
-function statusFilterKeyOf(status: string): StatusFilterKey {
-  const kind = statusDotKind(status)
-  if (kind === 'running') return 'running'
-  if (kind === 'crashed' || kind === 'transitioning') return 'abnormal'
-  return 'stopped'
-}
-
-/** 分组维度下拉的文案。 */
-const GROUP_MODE_LABEL_KEY: Record<GroupMode, string> = {
-  free: 'sidebarResource.modeFree',
-  node: 'sidebarResource.modeNode',
-  network: 'sidebarResource.modeNetwork',
-  groupTree: 'sidebarResource.modeGroupTree',
-  tag: 'sidebarResource.modeTag',
-}
-
-/** 排序维度下拉的文案。 */
-const SORT_MODE_LABEL_KEY: Record<SortMode, string> = {
-  name: 'sidebarResource.sortName',
-  created: 'sidebarResource.sortCreated',
-  status: 'sidebarResource.sortStatus',
 }
 
 /** 分组标记颜色 → 圆点样式（未知标记回退中性灰）。 */
@@ -423,16 +387,6 @@ function readStoredSort(): SortMode {
   }
 }
 
-/** 状态文案键（与实例列表行同源）。 */
-const STATUS_LABEL_KEY: Record<string, string> = {
-  STOPPED: 'instances.stopped',
-  STARTING: 'instances.starting',
-  RUNNING: 'instances.running',
-  STOPPING: 'instances.stopping',
-  CRASHED: 'instances.crashed',
-}
-
-
 export interface SidebarResourcePanelProps {
   /** 已加载的实例窗口（服务端搜索落定后）。 */
   instances: InstanceInfo[]
@@ -440,6 +394,10 @@ export interface SidebarResourcePanelProps {
   nodes: NodeInfo[]
   /** 服务端搜索落定值（受控；防抖在接线层）。 */
   query: string
+  groupState?: 'pending' | 'failed' | 'ready'
+  folderFocus?: { id: number | null; onChange: (id: number | null) => void }
+  pending?: boolean
+  searchFailed?: boolean
   onQueryChange: (value: string) => void
   /** 已加载条数（截断提示用）。 */
   loadedCount: number
@@ -474,6 +432,10 @@ export function SidebarResourcePanel({
   nodes,
   query,
   onQueryChange,
+  folderFocus,
+  groupState = 'ready',
+  pending: searchPending = false,
+  searchFailed: instanceSearchFailed = false,
   loadedCount,
   totalCount,
   networkOf,
@@ -487,7 +449,21 @@ export function SidebarResourcePanel({
 }: SidebarResourcePanelProps) {
   const { t } = useTranslation()
   const [statusFilter, setStatusFilter] = useState<Set<StatusFilterKey>>(() => new Set())
-  const [mode, setMode] = useState<GroupMode>(readStoredMode)
+  const [selectedMode, setMode] = useState<GroupMode>(readStoredMode)
+  const [localFolder, setLocalFolder] = useState<number | null>(null)
+  const { id: focusId, onChange: setFocusId } = folderFocus ?? { id: localFolder, onChange: setLocalFolder }
+  // 搜索由接线层请求全局结果，临时平铺以免目标藏在折叠的分支中。
+  const searching = query.trim().length > 0
+  const mode = searching ? 'all' : selectedMode
+  const pending = searchPending || (mode === 'groupTree' && groupState === 'pending')
+  const searchFailed = instanceSearchFailed || (mode === 'groupTree' && groupState === 'failed')
+  const path = useMemo(
+    () => mode === 'groupTree' && focusId != null ? groupPathOf(groupTree, focusId) : [],
+    [mode, groupTree, focusId],
+  )
+  const currentFolder = path.at(-1)
+  const hasFilter = statusFilter.size > 0
+  const truncated = totalCount !== undefined && loadedCount < totalCount
   const [sort, setSort] = useState<SortMode>(readStoredSort)
   /** 拖拽中的服务器（原生 HTML5 拖拽：`dataTransfer` 只需带 id）。 */
   const [draggingId, setDraggingId] = useState<number | null>(null)
@@ -570,6 +546,8 @@ export function SidebarResourcePanel({
   }
 
   const changeMode = (next: GroupMode) => {
+    if (searching) onQueryChange('')
+    setFocusId(null)
     setMode(next)
     try {
       localStorage.setItem(GROUP_MODE_KEY, next)
@@ -870,31 +848,23 @@ export function SidebarResourcePanel({
     setMergeDropKey(null)
   }
 
-  const matchesFilter = (status: string) => statusFilter.size === 0 || statusFilter.has(statusFilterKeyOf(status))
-
-  const instanceRows = useMemo<PanelRow[]>(
-    () => instances.filter((inst) => matchesFilter(inst.status)).map((inst) => ({ kind: 'instance', inst })),
-    // matchesFilter 只依赖 statusFilter：以它为依赖即可。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [instances, statusFilter],
-  )
-
-  /** 
-   * 置顶区：收藏顺序排在最上方，**独立于分组**（用户要求：不再是「置顶分组方式」）。
-   * 未加载进窗口的收藏回落快照行（名称/状态仍可展示，拖拽仍可用）。
-   */
-  const pinnedRows = useMemo<PanelRow[]>(
-    () => favorites
-      .map((snap): PanelRow => {
-        const inst = loadedById.get(snap.id)
-        return inst ? { kind: 'instance', inst } : { kind: 'snapshot', snap }
-      })
-      // 置顶区同样吃状态筛选：筛了「异常」时不该在置顶区看到运行中的收藏。
-      .filter((row) => matchesFilter(rowStatus(row))),
-    // matchesFilter 只依赖 statusFilter。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [favorites, loadedById, statusFilter],
-  )
+  // 列表、全局置顶、搜索、状态筛选和排序都以同一份节点与实例状态为准。
+  const { instanceRows, pinnedRows } = useMemo(() => {
+    const toRow = (inst: InstanceInfo): PanelRow => ({
+      kind: 'instance', inst, offline: nodeById.get(inst.nodeId)?.status === 0,
+    })
+    const matches = (row: PanelRow) => statusFilter.size === 0 || statusFilter.has(sidebarInstanceStatus(row).filter)
+    return {
+      instanceRows: instances.map(toRow).filter(matches),
+      pinnedRows: favorites
+        .filter(snap => !searching || loadedById.has(snap.id))
+        .map((snap): PanelRow => {
+          const inst = loadedById.get(snap.id)
+          return inst ? toRow(inst) : { kind: 'snapshot', snap }
+        })
+        .filter(matches),
+    }
+  }, [instances, favorites, loadedById, nodeById, searching, statusFilter])
 
   /** 置顶区里已出现的实例 id：从下面的分组列表中剔除，避免同一台出现两次。 */
   const pinnedIdSet = useMemo(() => new Set(pinnedRows.map(rowId)), [pinnedRows])
@@ -1102,9 +1072,7 @@ export function SidebarResourcePanel({
     event.preventDefault()
     event.stopPropagation()
     event.dataTransfer.dropEffect = 'move'
-    const rect = event.currentTarget.getBoundingClientRect()
-    const position =
-      rect.height > 0 ? freeInstanceDropPosition(event.clientY, rect.top, rect.height) : 'center'
+    const position = line.folderId != null ? folderDropPositionOf(event) : instanceDropPositionOf(event)
     setFreeDropTarget((prev) =>
       prev && prev.key === key && prev.position === position ? prev : { key, position },
     )
@@ -1167,7 +1135,10 @@ export function SidebarResourcePanel({
     }
     const instanceId = payload?.kind === 'instance' ? payload.instanceId : readServerDragId(dt)
     if (instanceId <= 0 || instanceId === targetId) return
-    const position = instanceDropPositionOf(event, fallback)
+    // 文件夹内只移动顺序，避免拖到成员中间时意外在根目录另建文件夹。
+    const position = line.folderId != null
+      ? folderDropPositionOf(event, fallback)
+      : instanceDropPositionOf(event, fallback)
     if (position === 'center') {
       mergeInstancesIntoFreeFolder(instanceId, targetId)
       return
@@ -1266,7 +1237,7 @@ export function SidebarResourcePanel({
     [rows, mode, nodeLabelOf, nodeOrder, networkOf, sort, t],
   )
 
-  /** 「按分组」维度走文件树（带层级缩进、折叠与空组），其余维度走分段列表。 */
+  /** 目录只在进入后查询子树。根视图按可见成员关系计数，避免把首屏外的成员当成空目录。 */
   const treeLines = useMemo(
     () =>
       mode === 'groupTree'
@@ -1275,10 +1246,21 @@ export function SidebarResourcePanel({
             groupTree,
             collapsedGroups: actions.collapsedGroups,
             folderPins,
+            sort,
+            focusId: currentFolder?.id,
+            hideEmpty: hasFilter,
+            countBeyondWindow: truncated && !hasFilter ? { pinnedIds: pinnedIdSet } : undefined,
             draggingInstanceId: draggingId,
           })
         : [],
-    [mode, rows, groupTree, actions.collapsedGroups, folderPins, draggingId],
+    [mode, rows, groupTree, actions.collapsedGroups, folderPins, sort, currentFolder, hasFilter, truncated, pinnedIdSet, draggingId],
+  )
+
+  const ungroupedLines = useMemo(
+    () => mode === 'groupTree' && !currentFolder ? buildUngroupedLines({
+      rows, groupTree, sort, collapsedGroups: actions.collapsedGroups, label: t('sidebarResource.ungrouped'),
+    }) : [],
+    [mode, currentFolder, rows, groupTree, sort, actions.collapsedGroups, t],
   )
 
   const freeDraggingInstanceId =
@@ -1302,23 +1284,17 @@ export function SidebarResourcePanel({
    * 扁平行模型（虚拟化的输入）：组头/组内实例/分段行/自由模式行统一成一条序列。
    * 两种渲染形态共用同一份窗口计算——否则分组方式切换会各走一条渲染路径，容易出现两套漂移。
    */
-  const lines = useMemo(
-    () => flattenSidebarLines({
-      mode,
-      sections,
-      treeLines,
-      freeLines,
-      collapsedSections: actions.collapsedGroups,
-    }),
-    [mode, sections, treeLines, freeLines, actions.collapsedGroups],
-  )
+  const lines = useMemo(() => {
+    const list = flattenSidebarLines({
+      mode, sections, treeLines, freeLines, collapsedSections: actions.collapsedGroups,
+    })
+    if (mode === 'free' && hasFilter) {
+      return list.filter(line => line.kind !== 'free-folder' || line.count > 0)
+    }
+    return ungroupedLines.length > 0 ? list.concat(ungroupedLines) : list
+  }, [mode, sections, treeLines, freeLines, actions.collapsedGroups, hasFilter, ungroupedLines])
 
-  /** 
-   * 每行高度（变高模式）：服务器行 56、文件夹置顶头 22、组头/段头 26、自由文件夹头 28。
-   *
-   * 【为什么不在行上留 margin】`space-y-*` / `mt-*` 不计入 `sizes`，千行时会累积到数千像素，
-   * 滚到底部能看到空白；间距一律折进行盒高度（护栏要求）。行内 padding 不改变外层高度。
-   */
+  // 行间距包含在固定行高内，避免虚拟滚动的累计误差。
   const rowSizes = useMemo(
     () =>
       lines.map((line) => {
@@ -1343,8 +1319,16 @@ export function SidebarResourcePanel({
     sizes: rowSizes,
   })
 
+  // 切换目录或缩小结果集时不能沿用深层列表的滚动偏移。
+  useLayoutEffect(() => {
+    const el = containerRef.current
+    if (el && el.scrollTop !== 0) {
+      el.scrollTop = 0
+      onScroll()
+    }
+  }, [containerRef, onScroll, mode, currentFolder?.id, sort, statusFilter, query])
+
   const visibleLines = lines.slice(range.start, range.end)
-  const truncated = totalCount !== undefined && loadedCount < totalCount
 
   /** 
    * 指标取数边界改到**真实可见行**（本轮性能修复的核心之一）。
@@ -1361,16 +1345,14 @@ export function SidebarResourcePanel({
     全局置顶行虽然从下方虚拟列表剔除了，仍必须进入指标取数集合；否则置顶后会丢失
     CPU/内存/TPS 快照，和普通卡片不一致。置顶数量有上限且优先级更高，故排在前面。
   */
-  const visibleInstances = useMemo(
-    () => [
-      ...pinnedRows.flatMap((row) => (row.kind === 'instance' ? [row.inst] : [])),
-      ...visibleLines.flatMap((line) =>
-        line.kind === 'server' && line.row.kind === 'instance' ? [line.row.inst] : [],
-      ),
-    ],
-    [pinnedRows, visibleLines],
-  )
-  // 轻量模式：侧栏只要末点（当前/最大人数、TPS、CPU、内存），不画心跳带。
+  const visibleInstances = useMemo(() => {
+    const live = (row: PanelRow) => row.kind === 'instance' && sidebarInstanceStatus(row).live ? [row.inst] : []
+    return [
+      ...pinnedRows.flatMap(live),
+      ...visibleLines.flatMap(line => line.kind === 'server' ? live(line.row) : []),
+    ]
+  }, [pinnedRows, visibleLines])
+  // 轻量模式：运行中实例只取末点（当前/最大人数、TPS、CPU、内存），不画心跳带。
   // 1h raw × 5 指标 × 一屏几十台实测 575KB/次；换 24h+5m 预聚合档后小两个数量级。
   const metrics = useInstanceWindowMetrics(visibleInstances, { light: true })
 
@@ -1413,6 +1395,11 @@ export function SidebarResourcePanel({
     }
     return null
   }, [mode, freeDrag, draggingGroupId, draggingId, lines, range.start, range.end])
+
+  // 实例行、分隔线等未接收的拖放也会冒泡，只有根提示和真实空白是移回根目录的目标。
+  const isRootTarget = (event: ReactDragEvent<HTMLDivElement>) =>
+    event.target === event.currentTarget ||
+    (event.target instanceof Element && Boolean(event.target.closest('[data-testid="sidebar-group-root-drop-hint"]')))
 
   const renderLine = (line: SidebarFlatLine) => {
     if (line.kind === 'section-head') {
@@ -1499,6 +1486,7 @@ export function SidebarResourcePanel({
           depth={line.depth}
           count={line.count}
           hasChildren={line.hasChildren}
+          remoteOnly={!line.hasChildren && line.count > 0}
           collapsed={line.collapsed}
           canWrite={actions.canWrite}
           writeDeniedHint={!actions.canWrite ? t('sidebarResource.writeDenied') : undefined}
@@ -1506,6 +1494,7 @@ export function SidebarResourcePanel({
           dragging={draggingGroupId === line.node.id}
           groupTree={groupTree}
           onToggle={() => actions.onToggleGroupCollapsed(groupBranchKey(line.node.id))}
+          onEnter={() => setFocusId(line.node.id)}
           onCreateChild={() => openCreateChildDialog(line.node)}
           onRename={() => openRenameGroupDialog(line.node)}
           onMarker={(marker) => void updateGroup(line.node.id, { marker }, 'sidebarResource.markerSaved')}
@@ -1571,6 +1560,7 @@ export function SidebarResourcePanel({
         pinScope={line.pinScope}
         metrics={metrics}
         indent={line.indent}
+        showPort={!isFree && sort === 'port'}
         currentGroupId={line.groupId}
         freeFolderId={isFree ? line.folderId : undefined}
         draggingId={draggingId}
@@ -1642,146 +1632,28 @@ export function SidebarResourcePanel({
     : undefined
 
   return (
-    <div data-testid="sidebar-resource-panel" className="relative flex min-h-0 flex-1 flex-col">
-      {/* 一行工具条：搜索 + 状态筛选 + 分组方式（唯一的维度选择）。 */}
-      <div data-slot="sidebar-resource-toolbar" className="mx-[9px] mb-[7px] mt-[10px] flex items-center gap-[4px]">
-        <div className="relative min-w-0 flex-1">
-          <Search className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground/60" />
-          <Input
-            value={query}
-            onChange={(event) => onQueryChange(event.target.value)}
-            placeholder={t('sidebarResource.searchPlaceholder')}
-            aria-label={t('sidebarResource.searchLabel')}
-            className="h-7 pl-7 text-xs"
-          />
-        </div>
-        {/*
-          分组方式是侧栏的主导航，始终露出当前选择，避免用户每次都要打开
-          「筛选与排序」菜单才能调整。分组选择与筛选排序分开，常用操作更容易定位。
-        */}
-        <NativeSelect
-          value={mode}
-          onChange={(event) => changeMode(event.target.value as GroupMode)}
-          aria-label={t('sidebarResource.groupMode')}
-          size="sm"
-          className="h-7 w-[86px] shrink-0 px-1.5 text-[11px]"
-          data-testid="sidebar-group-mode-select"
-        >
-          {GROUP_MODES.map((item) => (
-            <option key={item} value={item}>{t(GROUP_MODE_LABEL_KEY[item])}</option>
-          ))}
-        </NativeSelect>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button
-              type="button"
-              variant="invisible"
-              size="auto"
-              aria-label={t('sidebarResource.filterAndSort')}
-              title={t('sidebarResource.filterAndSort')}
-              className={cn(
-                'flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border text-muted-foreground transition-colors hover:bg-muted hover:text-foreground',
-                // 【焦点环改由 Button 承担】此前这里手写 `focus-visible:outline-none` + focusRing
-                // 来压掉 Chrome 默认的黑框；换成库里的 Button 后，它自带 outline-none 与
-                // 同源（2px 主色 + 40% 底）的焦点环，手写那两段已多余。
-                (statusFilter.size > 0 || sort !== DEFAULT_SORT_MODE) && 'border-primary/50 text-primary',
-              )}
-            >
-              <SlidersHorizontal className="size-3.5 shrink-0" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-44">
-            {/*
-              排序与状态筛选独立于分组选择。「置顶」保留为列表上方的独立区。
-            */}
-            <DropdownMenuLabel className="text-[10px] font-normal text-muted-foreground/70">{t('sidebarResource.sortMode')}</DropdownMenuLabel>
-            {SORT_MODES.map((item) => (
-              <DropdownMenuItem key={item} className="text-xs" onSelect={() => changeSort(item)}>
-                {t(SORT_MODE_LABEL_KEY[item])}
-                {sort === item && <Check className="ml-auto size-3.5" />}
-              </DropdownMenuItem>
-            ))}
-            <DropdownMenuSeparator />
-            <DropdownMenuLabel className="text-[10px] font-normal text-muted-foreground/70">{t('sidebarResource.filter')}</DropdownMenuLabel>
-            {STATUS_FILTERS.map((key) => (
-              <DropdownMenuItem
-                key={key}
-                onSelect={() => {
-                  /* 
-                    【选完即关】此前刻意 `preventDefault()` 保持菜单打开，理由是「筛选是就地多选、
-                    便于连续勾选」。实测判断：侧栏这个菜单同时装着「排序方式」与「筛选」两组，
-                    保持打开反而让用户不确定这次点击生效了没有——用户反馈的「选择框不消失」即指此。
-                    多选成本并没有变大：重开菜单仍能看到已勾选状态。
-                  */
-                  toggleStatusFilter(key)
-                }}
-              >
-                <Check className={cn('size-3.5', !statusFilter.has(key) && 'opacity-0')} />
-                {t(STATUS_FILTER_LABEL_KEY[key])}
-              </DropdownMenuItem>
-            ))}
-            {mode === 'groupTree' && (
-              <>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  className="text-xs"
-                  disabled={!actions.canWrite}
-                  title={!actions.canWrite ? t('sidebarResource.writeDenied') : undefined}
-                  onSelect={openCreateRootDialog}
-                  data-testid="sidebar-filter-menu-new-group"
-                >
-                  <FolderPlus className="size-3.5" />
-                  {t('sidebarResource.newGroup')}
-                </DropdownMenuItem>
-              </>
-            )}
-            {mode === 'free' && (
-              <>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  className="text-xs"
-                  disabled={!layoutReady}
-                  onSelect={openCreateFolderDialog}
-                  data-testid="sidebar-filter-menu-new-folder"
-                >
-                  <FolderPlus className="size-3.5" />
-                  {t('sidebarResource.newFolder')}
-                </DropdownMenuItem>
-              </>
-            )}
-          </DropdownMenuContent>
-        </DropdownMenu>
-        {mode === 'groupTree' && (
-          <Button
-            type="button"
-            variant="invisible"
-            size="auto"
-            onClick={openCreateRootDialog}
-            disabled={!actions.canWrite}
-            aria-label={t('sidebarResource.newGroup')}
-            title={!actions.canWrite ? t('sidebarResource.writeDenied') : t('sidebarResource.newGroup')}
-            data-testid="sidebar-resource-new-group"
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <FolderPlus className="size-3.5" />
-          </Button>
-        )}
-        {mode === 'free' && (
-          <Button
-            type="button"
-            variant="invisible"
-            size="auto"
-            disabled={!layoutReady}
-            onClick={openCreateFolderDialog}
-            aria-label={t('sidebarResource.newFolder')}
-            title={t('sidebarResource.newFolder')}
-            data-testid="sidebar-resource-new-folder"
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-          >
-            <FolderPlus className="size-3.5" />
-          </Button>
-        )}
-      </div>
+    <div data-testid="sidebar-resource-panel" className="@container/resources relative flex min-h-0 flex-1 flex-col">
+      <ServerListToolbar
+        mode={selectedMode}
+        onModeChange={changeMode}
+        query={query}
+        onQueryChange={onQueryChange}
+        sort={sort}
+        onSortChange={changeSort}
+        statusFilter={statusFilter}
+        onToggleFilter={toggleStatusFilter}
+        onClearFilters={() => setStatusFilter(new Set())}
+        create={mode === 'groupTree' ? {
+          label: t(currentFolder ? 'instanceGroups.newChild' : 'sidebarResource.newGroup'),
+          onClick: currentFolder ? () => openCreateChildDialog(currentFolder) : openCreateRootDialog,
+          disabled: !actions.canWrite || groupState !== 'ready',
+          title: !actions.canWrite ? t('sidebarResource.writeDenied') : undefined,
+        } : mode === 'free' ? {
+          label: t('sidebarResource.newFolder'),
+          onClick: openCreateFolderDialog,
+          disabled: !layoutReady,
+        } : undefined}
+      />
 
       {onRetryFreeLayout && (
         <div role="alert" className="flex items-center gap-2 px-2 py-1 text-xs text-muted-foreground">
@@ -1797,8 +1669,13 @@ export function SidebarResourcePanel({
         它**不参与**下面的虚拟化——收藏数量是人手工攒的（`FAVORITES_LIMIT=32` 上限），
         列表短、且是拖放落点（护栏要求：拖拽依赖元素持续存在，不能进滚动回收的集合）。
       */}
+      {searching && (
+        <div className="mx-3 mb-1 text-[11px] text-muted-foreground" role="status">
+          {t('sidebarResource.globalResults')}
+        </div>
+      )}
       <PinnedZone
-        rows={pinnedRows}
+        rows={searching && (pending || searchFailed) ? [] : pinnedRows}
         active={pinDropActive}
         draggingId={draggingId}
         nodeLabelOf={nodeLabelOf}
@@ -1821,6 +1698,7 @@ export function SidebarResourcePanel({
         onMergeDrop={(sourceId, targetId) => mergeInstancesIntoFreeFolder(sourceId, targetId)}
         activeInstanceId={activeInstanceId}
       />
+      <FolderLocation path={path} onNavigate={setFocusId} />
 
       {/*
         虚拟化列表：千级实例时只挂载可视窗口内的行（约 20 行），DOM 量从 N 降到常数。
@@ -1847,6 +1725,7 @@ export function SidebarResourcePanel({
           }
           if (!actions.canWrite) return
           const types = event.dataTransfer.types
+          if (types.includes(GROUP_DRAG_MIME) && !isRootTarget(event)) return
           if (!types.includes(GROUP_DRAG_MIME) && !types.includes(SERVER_DRAG_MIME)) return
           event.preventDefault()
           event.dataTransfer.dropEffect = 'move'
@@ -1859,6 +1738,7 @@ export function SidebarResourcePanel({
           if (!actions.canWrite) return
           const types = event.dataTransfer.types
           if (types.includes(GROUP_DRAG_MIME)) {
+            if (!isRootTarget(event)) return
             event.preventDefault()
             const groupId = Number.parseInt(event.dataTransfer.getData(GROUP_DRAG_MIME), 10)
             clearDragState()
@@ -1874,6 +1754,8 @@ export function SidebarResourcePanel({
           }
         }}
         data-slot="sidebar-resource-list"
+        data-folder-id={currentFolder?.id}
+        aria-busy={pending}
         data-group-root-drop-active={
           mode !== 'free' && draggingGroupId !== null && actions.canWrite ? 'true' : undefined
         }
@@ -1891,8 +1773,15 @@ export function SidebarResourcePanel({
             {t('sidebarResource.rootDropHint')}
           </div>
         )}
-        {lines.length === 0 ? (
-          mode === 'groupTree' && groupTree.length === 0 ? (
+        {pending ? (
+          <div role="status" className="space-y-2 px-1 py-2" aria-label={t('common.loading')}>
+            <div className="h-7 rounded-md bg-muted motion-safe:animate-pulse" />
+            <div className="h-7 w-3/4 rounded-md bg-muted motion-safe:animate-pulse" />
+          </div>
+        ) : searchFailed ? (
+          <p role="alert" className="px-2 py-3 text-xs text-muted-foreground">{t('sidebarResource.searchFailed')}</p>
+        ) : lines.length === 0 ? (
+          mode === 'groupTree' && groupTree.length === 0 && !hasFilter ? (
             <div data-testid="sidebar-group-empty" className="px-[8px] py-[10px] text-[11px] text-muted-foreground">
               <p className="font-medium text-foreground/80">{t('sidebarResource.noGroups')}</p>
               <p className="mt-0.5 text-[10px] leading-relaxed text-muted-foreground/70">
@@ -1904,12 +1793,17 @@ export function SidebarResourcePanel({
                 </Button>
               )}
             </div>
-          ) : (
-            <p className="px-[8px] py-[10px] text-[11px] text-muted-foreground">{t('sidebarResource.empty')}</p>
+          ) : !currentFolder && pinnedRows.length > 0 ? null : (
+            <p className="px-2 py-3 text-xs text-muted-foreground">
+              {t(currentFolder && !hasFilter
+                ? currentFolder.instanceCount > 0 ? 'sidebarResource.pinnedElsewhere' : 'sidebarResource.emptyFolder'
+                : 'sidebarResource.empty')}
+            </p>
           )
         ) : (
           // 上占位 + 窗口 + 下占位：占位撑出完整滚动高度，窗口内才是真实 DOM。
-          <div style={{ height: totalSize }}>
+          <div key={mode + ':' + (currentFolder?.id ?? 'root')} style={{ height: totalSize }}
+            className="motion-safe:animate-[jm-page-in_140ms_ease-out]">
             <div style={{ height: range.before }} />
             {visibleLines.map(renderLine)}
             {pinnedDraggedLine && renderLine(pinnedDraggedLine)}
@@ -1917,7 +1811,7 @@ export function SidebarResourcePanel({
           </div>
         )}
 
-        {truncated && (
+        {!pending && truncated && (
           <p className="px-[8px] pt-[8px] text-[10px] leading-relaxed text-muted-foreground/70">
             {t('sidebarResource.truncated', { loaded: loadedCount, total: totalCount })}
           </p>
@@ -2597,12 +2491,23 @@ function GroupRowMenuItems({
  * 右键与「更多」按钮共用同一组动作（更多按钮对触屏/窄屏常驻可见）；
  * 行本身可拖拽：拖到别的组行=嵌套，拖到列表空白=移回根，前端按 `canReparentGroup` 防环。
  */
+function FolderChevron({ collapsed }: { collapsed: boolean }) {
+  return <ChevronRight aria-hidden="true" className={cn('size-3.5 shrink-0 transition-transform duration-150 motion-reduce:transition-none', !collapsed && 'rotate-90')} />
+}
+
+function FolderGlyph({ collapsed }: { collapsed: boolean }) {
+  const Icon = collapsed ? Folder : FolderOpen
+  return <Icon aria-hidden="true" className="size-4 shrink-0 fill-primary/10 text-primary/85" />
+}
+
 function GroupTreeBranch({
   node,
   label,
   depth,
   count,
   hasChildren,
+  remoteOnly,
+  onEnter,
   collapsed,
   canWrite,
   writeDeniedHint,
@@ -2627,6 +2532,8 @@ function GroupTreeBranch({
   depth: number
   count: number
   hasChildren: boolean
+  remoteOnly: boolean
+  onEnter: () => void
   collapsed: boolean
   canWrite: boolean
   writeDeniedHint?: string
@@ -2674,17 +2581,23 @@ function GroupTreeBranch({
       data-slot="sidebar-resource-group-branch"
       data-testid={`sidebar-group-row-${node.id}`}
       data-marker={node.marker || undefined}
+      title={groupPathOf(groupTree, node.id).map(n => n.name).join(' / ')}
       data-drop-target={dropTarget || undefined}
       draggable={canWrite || undefined}
       onKeyDown={(event) => {
         if (event.target !== event.currentTarget) return
-        if ((event.key === 'Enter' || event.key === ' ') && hasChildren) {
+        if (event.key === 'ArrowRight') {
           event.preventDefault()
-          onToggle()
+          onEnter()
+        } else if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault()
+          if (remoteOnly) onEnter()
+          else if (hasChildren) onToggle()
         }
       }}
       onClick={() => {
-        if (hasChildren) onToggle()
+        if (remoteOnly) onEnter()
+        else if (hasChildren) onToggle()
       }}
       onDragStart={(event) => {
         if (!canWrite) return
@@ -2728,13 +2641,13 @@ function GroupTreeBranch({
         }
       }}
       className={cn(
-        'group/grp flex h-[26px] items-center gap-1 rounded-[var(--radius)] pr-[1px] text-[11px] font-medium text-foreground/80 transition-colors hover:bg-muted',
+        'group/grp flex h-8 min-w-0 items-center gap-1 rounded-md pr-0.5 text-xs font-medium transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/40',
+        depth === 0 ? 'pl-1' : depth === 1 ? 'pl-3 @max-[225px]/resources:pl-2' : 'pl-5 @max-[225px]/resources:pl-3',
         dropTarget && 'bg-primary/10 ring-1 ring-primary/40 ring-inset',
         dragging && 'opacity-50',
         canWrite && 'cursor-grab active:cursor-grabbing',
       )}
       style={{
-        paddingLeft: `${4 + depth * 14}px`,
         borderLeft: node.marker ? `2px solid ${MARKER_BORDER_COLOR[node.marker] ?? '#a1a1aa'}` : undefined,
       }}
     >
@@ -2751,19 +2664,29 @@ function GroupTreeBranch({
           title={t('instanceGroups.toggle')}
           className="flex size-[16px] shrink-0 items-center justify-center rounded-[var(--radius-mini)] text-muted-foreground hover:bg-muted-foreground/10 hover:text-foreground"
         >
-          {collapsed ? <ChevronRight className="size-3" /> : <ChevronDown className="size-3" />}
+          <FolderChevron collapsed={collapsed} />
         </Button>
       ) : (
         <span className="size-[16px] shrink-0" aria-hidden="true" />
       )}
+      <FolderGlyph collapsed={!hasChildren || collapsed} />
       {markerClass && (
-        <span
-          data-testid={`sidebar-group-marker-${node.id}`}
-          className={cn('size-2 shrink-0 rounded-full', markerClass)}
-        />
+        <span data-testid={`sidebar-group-marker-${node.id}`} className={cn('size-2 shrink-0 rounded-full', markerClass)} />
       )}
       <span className="min-w-0 flex-1 truncate">{label}</span>
-      <span className="shrink-0 font-mono text-[10px] tabular-nums text-muted-foreground/60">{count}</span>
+      <span className="shrink-0 text-[11px] font-normal tabular-nums text-muted-foreground">{count}</span>
+      <Button
+        type="button" variant="invisible" size="auto"
+        className="size-6 shrink-0 rounded text-muted-foreground hover:bg-background hover:text-primary [@media(hover:none)]:size-8"
+        aria-label={t('sidebarResource.enterFolder', { name: label })}
+        title={t('sidebarResource.enterFolder', { name: label })}
+        onClick={event => {
+          event.stopPropagation()
+          onEnter()
+        }}
+      >
+        <ArrowRight className="size-3.5" />
+      </Button>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button
@@ -2774,7 +2697,7 @@ function GroupTreeBranch({
             aria-label={t('sidebarResource.groupActions')}
             title={t('sidebarResource.groupActions')}
             data-testid={`sidebar-group-more-${node.id}`}
-            className="flex size-[18px] shrink-0 items-center justify-center rounded-[var(--radius-mini)] text-muted-foreground/60 hover:bg-muted-foreground/10 hover:text-foreground"
+            className="flex size-6 @max-[225px]/resources:size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground/70 transition-opacity hover:bg-muted-foreground/10 hover:text-foreground [@media(hover:none)]:size-8"
           >
             <Ellipsis className="size-3.5" />
           </Button>
@@ -2848,7 +2771,7 @@ function FolderPinHead({
         'flex h-[10px] items-center rounded-[var(--radius)] transition-colors',
         dropActive && 'bg-primary/5',
       )}
-      style={{ paddingLeft: `${4 + depth * 14}px`, paddingRight: '6px' }}
+      style={{ paddingLeft: `${4 + Math.min(2, Math.max(0, depth)) * 8}px`, paddingRight: '6px' }}
     >
       <span
         data-slot="folder-pin-divider"
@@ -2967,7 +2890,7 @@ function FreeFolderRow({
         }
       }}
       className={cn(
-        'relative flex h-[28px] cursor-grab items-center gap-1 rounded-[var(--radius)] pr-[2px] text-[11px] font-medium text-foreground/80 transition-colors hover:bg-muted active:cursor-grabbing',
+        'relative flex h-8 cursor-grab items-center gap-1 rounded-md pr-0.5 pl-1 text-xs font-medium transition-colors hover:bg-muted active:cursor-grabbing',
         dragging && 'opacity-50',
         dropPosition === 'inside' && 'bg-primary/10 ring-1 ring-primary/40 ring-inset',
       )}
@@ -2997,9 +2920,9 @@ function FreeFolderRow({
         data-testid={`sidebar-free-folder-toggle-${folder.id}`}
         className="flex size-[16px] shrink-0 items-center justify-center rounded-[var(--radius-mini)] text-muted-foreground hover:bg-muted-foreground/10 hover:text-foreground"
       >
-        {collapsed ? <ChevronRight className="size-3" /> : <ChevronDown className="size-3" />}
+        <FolderChevron collapsed={collapsed} />
       </Button>
-      <Folder className="size-3 shrink-0 text-muted-foreground" />
+      <FolderGlyph collapsed={collapsed} />
       <span
         className="min-w-0 flex-1 truncate"
         onClick={() => onToggle()}
@@ -3022,7 +2945,7 @@ function FreeFolderRow({
             aria-label={t('sidebarResource.folderActions')}
             title={t('sidebarResource.folderActions')}
             data-testid={`sidebar-free-folder-more-${folder.id}`}
-            className="flex size-[18px] shrink-0 items-center justify-center rounded-[var(--radius-mini)] text-muted-foreground/60 hover:bg-muted-foreground/10 hover:text-foreground"
+            className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground/70 transition-opacity hover:bg-muted-foreground/10 hover:text-foreground [@media(hover:none)]:size-8"
           >
             <Ellipsis className="size-3.5" />
           </Button>
@@ -3131,13 +3054,9 @@ function SectionHeader({
       aria-expanded={!collapsed}
       aria-label={`${label} · ${t('instanceGroups.toggle')}`}
       onClick={onToggle}
-      className="group/section flex h-[26px] w-full items-center gap-1 rounded-[var(--radius)] px-[4px] text-left text-[10px] tracking-[.5px] text-muted-foreground/70 transition-colors hover:bg-muted hover:text-foreground"
+      className="group/section flex h-8 w-full items-center gap-1 rounded-[var(--radius)] px-[4px] text-left text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
     >
-      {collapsed ? (
-        <ChevronRight className="size-3 shrink-0" aria-hidden="true" />
-      ) : (
-        <ChevronDown className="size-3 shrink-0" aria-hidden="true" />
-      )}
+      <FolderChevron collapsed={collapsed} />
       <span className="min-w-0 flex-1 truncate">{label}</span>
       <span className="shrink-0 font-mono text-[10px] text-muted-foreground/60">{count}</span>
     </button>
@@ -3294,7 +3213,7 @@ interface ServerRowFreeProps {
   onDrop?: (event: ReactDragEvent<HTMLDivElement>) => void
 }
 
-/** 服务器行：状态点 + 三行信息（名称/在线、徽标/备注/标签、紧凑指标）；悬停出置顶按钮与缩略信息卡。 */
+/** 服务器行：名称和人数、状态和标签、运行指标或状态原因；悬停出置顶按钮与缩略信息卡。 */
 function ServerRowImpl({
   row,
   nodeLabel,
@@ -3303,6 +3222,7 @@ function ServerRowImpl({
   pinScope,
   metrics,
   indent = 0,
+  showPort = false,
   currentGroupId,
   freeFolderId,
   menu,
@@ -3330,6 +3250,7 @@ function ServerRowImpl({
   metrics: Map<string, InstanceMetricSnapshot>
   /** 文件树层级缩进（单位：层）。非树维度为 0。 */
   indent?: number
+  showPort?: boolean
   /** 当前所在分组 id（仅「按分组」树内的实例行有；用于「从当前分组移除」与文件夹置顶）。 */
   currentGroupId?: number
   /** 自由模式下所属文件夹 id（用于文件夹置顶菜单）。 */
@@ -3358,11 +3279,11 @@ function ServerRowImpl({
 }) {
   const { t } = useTranslation()
   const name = rowName(row)
-  const status = rowStatus(row)
+  const status = sidebarInstanceStatus(row)
   const inst = row.kind === 'instance' ? row.inst : undefined
   const claimsUserId = useAuthStore((state) => state.claimsUserId)
   const lastTab = inst ? readLastTabForInstance(claimsUserId, inst.id) : null
-  const snapshot = inst ? metrics.get(inst.uuid) : undefined
+  const snapshot = inst && status.live ? metrics.get(inst.uuid) : undefined
   const cpuText = formatCpuPct(snapshot?.cpuPct ?? null) || '--'
   const memText = formatMemGb(snapshot?.memUsedBytes ?? null) || '--'
   const tpsText = formatTps(snapshot?.tps ?? null) || '--'
@@ -3371,7 +3292,12 @@ function ServerRowImpl({
   )
   const { environment, environmentLabel, tags: freeTags } = displayTagsOf(inst, t)
   const briefTags = freeTags.slice(0, environmentLabel ? 1 : 2).join(' · ')
-  const hasReason = Boolean(inst?.statusReason?.trim())
+  const reason = status.detail
+  const hasReason = status.live && Boolean(reason)
+  const lastKnown = status.previousKey && t('sidebarResource.savedStatus', { status: t(status.previousKey) })
+  const drift = inst && runtimeDriftOf(inst)
+  const endpoint = inst && inst.serverPort > 0 ? nodeLabel + ':' + inst.serverPort : nodeLabel
+  const detail = [lastKnown, drift && 'PID ' + drift.pid, reason].filter(Boolean).join(' · ') || endpoint
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild>
@@ -3417,13 +3343,11 @@ function ServerRowImpl({
                     event.dataTransfer.setData(SERVER_DRAG_MIME, String(id))
                     if (pinScope === 'folder' && currentGroupId != null) {
                       event.dataTransfer.setData(PIN_SCOPE_DRAG_MIME, `folder:${currentGroupId}`)
-                      event.dataTransfer.effectAllowed = 'move'
-                    } else {
-                      if (pinScope === 'global') {
-                        event.dataTransfer.setData(PIN_SCOPE_DRAG_MIME, 'global')
-                      }
-                      event.dataTransfer.effectAllowed = 'copyMove'
+                    } else if (pinScope === 'global') {
+                      event.dataTransfer.setData(PIN_SCOPE_DRAG_MIME, 'global')
                     }
+                    // 入组、置顶和排序分别使用 copy 或 move，源必须允许这两种落点。
+                    event.dataTransfer.effectAllowed = 'copyMove'
                     onDragStateChange?.(id)
                   }
                 : undefined
@@ -3477,6 +3401,7 @@ function ServerRowImpl({
           }}
           className={cn(
             'group/row relative flex h-[56px] items-center gap-1 rounded-[var(--radius)] pr-[3px] transition-colors',
+            indent > 0 && 'before:absolute before:inset-y-0 before:left-[11px] before:border-l before:border-border/80 @max-[225px]/resources:before:left-[6px]',
             pinScope === 'folder' && 'bg-primary/5',
             selected
               ? 'bg-primary/10 ring-1 ring-primary/40 ring-inset hover:bg-primary/15'
@@ -3513,17 +3438,13 @@ function ServerRowImpl({
                 variant="invisible"
                 size="auto"
                 onClick={onOpen}
-                title={`${name} · ${nodeLabel}`}
-                className="flex h-full min-w-0 flex-1 items-center gap-[6px] rounded-[var(--radius)] px-[6px] py-[2px] text-left"
-                style={indent > 0 ? { paddingLeft: `${6 + indent * 14}px` } : undefined}
+                title={[name, status.historical && t('sidebarResource.lastRecord'), t(status.labelKey), lastKnown, reason, endpoint].filter(Boolean).join(' · ')}
+                className={cn(
+                  'flex h-full min-w-0 flex-1 items-center gap-[6px] rounded-[var(--radius)] px-[6px] py-[2px] text-left',
+                  indent > 0 && 'pl-5 @max-[225px]/resources:pl-3.5',
+                )}
               >
-                <InstanceStatusDot status={status} />
-                {/*
-                  三行紧凑信息：
-                  1. 名称 +（文件夹置顶时）小 Pin 标识 + 上次页签 + 行尾在线人数；
-                  2. 类别徽标 + statusReason（有则显示）+ env/自由标签简短展示（单行 truncate）；
-                  3. CPU / 内存 / TPS 紧凑指标（缺测 --，9px 单行 truncate）。
-                */}
+                {/* 状态独占第二行开头，服务器名称和状态都不与工具按钮争抢同一段宽度。 */}
                 <span className="flex min-w-0 flex-1 flex-col justify-center gap-[1px]">
                   <span className="flex min-w-0 items-center gap-1">
                     {pinScope === 'folder' && (
@@ -3542,7 +3463,7 @@ function ServerRowImpl({
                       <span
                         data-testid="sidebar-last-tab"
                         title={`上次打开：${t(TAB_LABEL_KEY[lastTab])}`}
-                        className="max-w-[48px] shrink-0 truncate rounded border border-border/60 bg-muted/40 px-1 text-[9px] leading-[14px] text-muted-foreground/80"
+                        className="max-w-[48px] shrink-0 truncate rounded border @max-[245px]/resources:hidden border-border/60 bg-muted/40 px-1 text-[9px] leading-[14px] text-muted-foreground/80"
                       >
                         {t(TAB_LABEL_KEY[lastTab])}
                       </span>
@@ -3551,15 +3472,20 @@ function ServerRowImpl({
                       data-slot="sidebar-row-players"
                       className="shrink-0 font-mono text-[10px] tabular-nums leading-[14px] text-muted-foreground/60"
                     >
-                      {inst ? rowPlayerText(metrics.get(inst.uuid)) : ''}
+                      {status.live ? rowPlayerText(snapshot) : ''}
                     </span>
                   </span>
                   <span
                     data-slot="sidebar-row-info"
-                    className="flex h-[12px] min-w-0 items-center gap-1 overflow-hidden"
+                    className="flex h-4 min-w-0 items-center gap-1 overflow-hidden @max-[225px]/resources:gap-0.5"
                   >
+                    <SidebarInstanceStatus status={status} />
+                    {showPort && inst && inst.serverPort > 0 && (
+                      <span className="shrink-0 font-mono text-[10px] text-primary">:{inst.serverPort}</span>
+                    )}
+                    {!inst && <span className="truncate text-[10px] text-muted-foreground">{t('sidebarResource.lastRecord')}</span>}
                     {inst && (
-                      <span className="shrink-0 rounded-[var(--radius-tiny)] border border-border/70 bg-muted/60 px-[3px] text-[9px] leading-[11px] text-muted-foreground">
+                      <span className="shrink-0 rounded-[var(--radius-tiny)] border border-border/70 bg-muted/60 px-[3px] text-[9px] leading-[11px] text-muted-foreground @max-[225px]/resources:hidden">
                         {t(INSTANCE_KIND_LABEL_KEY[instanceKindOf(inst)])}
                       </span>
                     )}
@@ -3567,7 +3493,7 @@ function ServerRowImpl({
                       <>
                         <span className="shrink-0 text-[10px] leading-[12px] text-muted-foreground/40">·</span>
                         <span className="min-w-0 truncate text-[10px] leading-[12px] text-muted-foreground/60">
-                          {inst.statusReason?.trim()}
+                          {reason}
                         </span>
                       </>
                     )}
@@ -3607,19 +3533,22 @@ function ServerRowImpl({
                   <span
                     data-slot="sidebar-row-metrics"
                     data-testid="sidebar-row-metrics"
-                    title={inst && !hasMetricData ? t('sidebarResource.peekNoMetrics') : undefined}
-                    className="block h-[12px] truncate whitespace-nowrap text-[9px] leading-[12px] tabular-nums text-muted-foreground/70"
+                    title={status.live ? (hasMetricData ? undefined : t('sidebarResource.peekNoMetrics')) : detail}
+                    className={cn(
+                      'block h-[13px] truncate text-[10px] leading-[13px] tabular-nums text-muted-foreground',
+                      !status.live && reason && status.tone === 'danger' && 'text-danger-ink',
+                    )}
                   >
-                    {inst
+                    {status.live
                       ? hasMetricData
                         ? `CPU ${cpuText} · ${t('sidebarResource.peekMem')} ${memText} · TPS ${tpsText}`
                         : <span title={t('sidebarResource.peekNoMetrics')}>{t('sidebarResource.noRealtimeMetrics')}</span>
-                      : '--'}
+                      : detail}
                   </span>
                 </span>
               </Button>
             </HoverCardTrigger>
-            {draggingId == null && <HoverCardContent>
+            {draggingId == null && <HoverCardContent className="hidden sm:block">
               <ServerPeekCard row={row} nodeLabel={nodeLabel} metrics={metrics} />
             </HoverCardContent>}
           </HoverCard>
@@ -3662,7 +3591,7 @@ function ServerRowImpl({
             data-testid="sidebar-resource-pin"
             className={cn(
               'flex size-[20px] shrink-0 items-center justify-center rounded-[var(--radius-mini)] text-muted-foreground/50 opacity-0 transition-opacity hover:bg-muted-foreground/10 hover:text-foreground group-hover/row:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100',
-              pinned && 'opacity-100 text-primary',
+              pinned ? 'opacity-100 text-primary' : '@max-[225px]/resources:hidden',
             )}
           >
             <Pin className={cn('size-3.5', pinned && 'fill-current')} />
@@ -3696,7 +3625,7 @@ function ServerRowImpl({
  * 比较策略同 `InstanceRowView`：数据参与比较，每帧新建的闭包与 Map 按内容判断。
  */
 const ServerRow = memo(ServerRowImpl, (a, b) => {
-  if (a.row !== b.row) return false
+  if (a.row !== b.row || a.showPort !== b.showPort) return false
   if (a.nodeLabel !== b.nodeLabel) return false
   if (a.pinned !== b.pinned) return false
   if (a.folderPinned !== b.folderPinned) return false
@@ -3740,10 +3669,9 @@ function ServerPeekCard({
 }) {
   const { t } = useTranslation()
   const name = rowName(row)
-  const status = rowStatus(row)
-  const statusLabel = t(STATUS_LABEL_KEY[status] ?? 'instances.stopped')
+  const status = sidebarInstanceStatus(row)
   const inst = row.kind === 'instance' ? row.inst : undefined
-  const snapshot = inst ? metrics.get(inst.uuid) : undefined
+  const snapshot = inst && status.live ? metrics.get(inst.uuid) : undefined
   const { environment, environmentLabel, tags: freeTags } = displayTagsOf(inst, t)
   const tags = (environmentLabel ? [environmentLabel, ...freeTags] : freeTags).slice(0, 4)
 
@@ -3762,9 +3690,19 @@ function ServerPeekCard({
     <div data-testid="sidebar-resource-peek" className="space-y-1.5">
       <div className="flex items-center gap-2">
         <span className="min-w-0 flex-1 truncate text-sm font-medium">{name}</span>
-        <StatusBadge level={instanceStatusLevel(status)} label={statusLabel} />
+        <SidebarInstanceStatus status={status} />
       </div>
 
+      {(status.historical || status.previousKey) && (
+        <p className="text-xs text-muted-foreground">
+          {t('sidebarResource.savedStatus', { status: t(status.previousKey ?? status.labelKey) })}
+        </p>
+      )}
+      {status.detail && (
+        <p className="max-h-20 overflow-auto text-xs wrap-anywhere text-muted-foreground">
+          {status.detail}
+        </p>
+      )}
       {/* 运行指标：2×2 网格，`tabular-nums` 防数值跳动。 */}
       {snapshot ? (
         <div data-slot="sidebar-peek-metrics" className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px]">
@@ -3803,7 +3741,7 @@ function ServerPeekCard({
             </span>
           </span>
         </div>
-      ) : (
+      ) : status.live && (
         <div className="text-[11px] text-muted-foreground/70">{t('sidebarResource.peekNoMetrics')}</div>
       )}
 
